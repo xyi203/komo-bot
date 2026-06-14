@@ -7,11 +7,11 @@
 //!
 //! Everything is plain reqwest against the Bot API — no SDK dependency.
 //!
-//! Outbound replies are sent with `parse_mode=Markdown` so the agent's
-//! Markdown (bold, links, code blocks) renders formatted instead of as raw
-//! `*asterisks*` and backticks. Markdown the API rejects (unbalanced markers),
-//! or output too long to split safely, falls back to plain chunked text so a
-//! reply is never lost.
+//! Outbound replies are sent via `sendRichMessage` (Bot API 10.1) with the
+//! agent's CommonMark passed straight through as the rich message's `markdown`
+//! field — Telegram renders headings, lists, tables, block quotes, and inline
+//! styles natively (up to 32768 chars), so no client-side conversion or
+//! chunking is needed.
 //!
 //! Access control mirrors the feishu adapter: an `allow_from` user-id
 //! allowlist (empty = open), a `require_mention` gate for group chats
@@ -39,9 +39,6 @@ const TELEGRAM_BASE_URL: &str = "https://api.telegram.org";
 /// Long-poll wait passed to `getUpdates`.
 const POLL_TIMEOUT: Duration = Duration::from_secs(30);
 const RECONNECT_DELAY: Duration = Duration::from_secs(5);
-/// Telegram rejects messages over 4096 UTF-16 code units; longer replies
-/// are split into consecutive messages.
-const MAX_MESSAGE_UTF16: usize = 4096;
 
 /// Outbound side of the integration. Shared by the ingress channel (replies)
 /// and `TelegramNotifier` (proactive messages to the home chat).
@@ -98,54 +95,27 @@ impl TelegramSender {
         format!("{TELEGRAM_BASE_URL}/bot{}/{method}", self.bot_token)
     }
 
-    /// Send a message into a chat (works for both private and group chats),
-    /// formatted as Markdown for rich display.
-    ///
-    /// Markdown entities can't be split across messages, so output that fits
-    /// is sent whole; anything the API rejects (unbalanced markers) or too
-    /// long to send in one message falls back to plain, chunked text — a
-    /// reply is never lost.
+    /// Send the agent's text as a Rich Message (Bot API 10.1): the CommonMark
+    /// is passed straight through as the rich message's `markdown` field, which
+    /// Telegram renders natively (headings, lists, tables, quotes, inline styles).
     pub async fn send_text(&self, chat_id: &str, text: &str) -> anyhow::Result<()> {
         if text.is_empty() {
             return Ok(());
         }
-        if text.encode_utf16().count() <= MAX_MESSAGE_UTF16 {
-            match self.send_once(chat_id, text, Some("Markdown")).await {
-                Ok(()) => return Ok(()),
-                Err(error) => warn!(
-                    %error,
-                    chat = %chat_id,
-                    "telegram Markdown send rejected; retrying as plain text"
-                ),
-            }
-        }
-        for chunk in chunk_text(text, MAX_MESSAGE_UTF16) {
-            self.send_once(chat_id, &chunk, None).await?;
-        }
-        Ok(())
-    }
-
-    /// One `sendMessage` call, optionally with a `parse_mode`.
-    async fn send_once(
-        &self,
-        chat_id: &str,
-        text: &str,
-        parse_mode: Option<&str>,
-    ) -> anyhow::Result<()> {
-        let mut body = serde_json::json!({ "chat_id": chat_id, "text": text });
-        if let Some(mode) = parse_mode {
-            body["parse_mode"] = serde_json::Value::String(mode.to_string());
-        }
+        let body = serde_json::json!({
+            "chat_id": chat_id,
+            "rich_message": { "markdown": text },
+        });
         let response: ApiResponse<serde_json::Value> = self
             .http
-            .post(self.url("sendMessage"))
+            .post(self.url("sendRichMessage"))
             .json(&body)
             .send()
             .await?
             .json()
             .await?;
         if !response.ok {
-            anyhow::bail!("telegram send failed: {}", response.description);
+            anyhow::bail!("telegram sendRichMessage failed: {}", response.description);
         }
         Ok(())
     }
@@ -404,27 +374,6 @@ fn admit(message: Message, policy: &AdmitPolicy, bot_username: &str) -> Option<I
     })
 }
 
-/// Split `text` into pieces of at most `max` UTF-16 code units (the unit
-/// Telegram's length limit counts), never breaking a `char`.
-fn chunk_text(text: &str, max: usize) -> Vec<String> {
-    let mut chunks = Vec::new();
-    let mut current = String::new();
-    let mut units = 0;
-    for ch in text.chars() {
-        let len = ch.len_utf16();
-        if units + len > max && !current.is_empty() {
-            chunks.push(std::mem::take(&mut current));
-            units = 0;
-        }
-        current.push(ch);
-        units += len;
-    }
-    if !current.is_empty() {
-        chunks.push(current);
-    }
-    chunks
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -494,19 +443,5 @@ mod tests {
         let mut msg = message("hello", "private", 1);
         msg.from.as_mut().unwrap().is_bot = true;
         assert!(admit(msg, &AdmitPolicy::default(), "shion_bot").is_none());
-    }
-
-    #[test]
-    fn chunk_text_splits_on_utf16_units_without_breaking_chars() {
-        let chunks = chunk_text(&"啊".repeat(5), 2);
-        assert_eq!(chunks.len(), 3);
-        assert_eq!(chunks[0], "啊啊");
-        assert_eq!(chunks[2], "啊");
-
-        // '🚀' is 2 UTF-16 units; three of them at max 4 → 2 + 1.
-        let chunks = chunk_text(&"🚀".repeat(3), 4);
-        assert_eq!(chunks, vec!["🚀🚀", "🚀"]);
-
-        assert!(chunk_text("", 10).is_empty());
     }
 }

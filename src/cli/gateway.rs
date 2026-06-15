@@ -1,21 +1,24 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::{
     agent::{
-        daemon::{Maintenance, ReminderSweep, ReviewSweep, Schedule, TaskSweep},
+        daemon::{BriefingSweep, Maintenance, ReminderSweep, ReviewSweep, Schedule, TaskSweep},
         gateway::{Gateway, MaintenanceService},
         interaction::{ApprovalState, ChatApprover, GatewayDispatcher},
     },
     cli::wiring,
     domain::{
-        approval::Approver, gateway::MessageHandler, notify::Notifier, pairing::PairingRepository,
-        reminder::ReminderRepository, repository::SessionRepository, task::TaskRepository,
+        approval::Approver, gateway::MessageHandler, home::HomeRepository, notify::Notifier,
+        pairing::PairingRepository, reminder::ReminderRepository, repository::SessionRepository,
+        task::TaskRepository,
     },
     infra::{
         db::Db,
-        feishu::{FeishuChannel, FeishuNotifier, FeishuSender},
+        feishu::{FeishuChannel, FeishuSender},
+        home_notifier::{HomeNotifier, TextSender},
         macos_notifier::MacosNotifier,
-        telegram::{TelegramChannel, TelegramNotifier, TelegramSender},
+        telegram::{TelegramChannel, TelegramSender},
     },
 };
 
@@ -26,6 +29,9 @@ pub async fn run(db_url: &str, schedule_expr: &str) -> anyhow::Result<()> {
     // Fail fast on a bad schedule before opening the db.
     let review_schedule = Schedule::parse(schedule_expr)?;
     let reminder_schedule = Schedule::parse("* * * * *")?;
+    // Opt-in daily briefing: parse its schedule now so a typo fails at startup.
+    let briefing_expr = crate::config::briefing_schedule();
+    let briefing_schedule = briefing_expr.as_deref().map(Schedule::parse).transpose()?;
 
     let db = Arc::new(Db::connect(db_url).await?);
 
@@ -56,17 +62,35 @@ pub async fn run(db_url: &str, schedule_expr: &str) -> anyhow::Result<()> {
         .as_ref()
         .map(|cfg| Arc::new(TelegramSender::new(cfg.bot_token.clone())));
 
-    let notifier: Arc<dyn Notifier> = if let (Some(cfg), Some(sender)) = (&feishu, &feishu_sender)
-        && let Some(home) = &cfg.home_chat
-    {
-        Arc::new(FeishuNotifier::new(sender.clone(), home.clone()))
-    } else if let (Some(cfg), Some(sender)) = (&telegram, &telegram_sender)
-        && let Some(home) = &cfg.home_chat
-    {
-        Arc::new(TelegramNotifier::new(sender.clone(), home.clone()))
-    } else {
-        Arc::new(MacosNotifier)
-    };
+    // A single home notifier delivers all proactive output (reminders, task
+    // due notices, the shutdown notice). It resolves the home chat at
+    // notify-time — a `/sethome` override (db) wins over the config `home_chat`
+    // (feishu first, preserving the prior priority) — and degrades to the local
+    // macOS notifier when no chat home resolves.
+    let mut senders: HashMap<String, Arc<dyn TextSender>> = HashMap::new();
+    if let Some(sender) = &feishu_sender {
+        senders.insert("feishu".to_string(), sender.clone());
+    }
+    if let Some(sender) = &telegram_sender {
+        senders.insert("telegram".to_string(), sender.clone());
+    }
+    let config_home = feishu
+        .as_ref()
+        .and_then(|cfg| cfg.home_chat.clone())
+        .map(|chat| format!("feishu:{chat}"))
+        .or_else(|| {
+            telegram
+                .as_ref()
+                .and_then(|cfg| cfg.home_chat.clone())
+                .map(|chat| format!("telegram:{chat}"))
+        });
+    let home_repo: Arc<dyn HomeRepository> = db.clone();
+    let notifier: Arc<dyn Notifier> = Arc::new(HomeNotifier::new(
+        senders,
+        home_repo.clone(),
+        config_home,
+        Arc::new(MacosNotifier),
+    ));
 
     let reminder_repo: Arc<dyn ReminderRepository> = db.clone();
     let reminder_sweep: Arc<dyn Maintenance> = Arc::new(ReminderSweep {
@@ -76,12 +100,14 @@ pub async fn run(db_url: &str, schedule_expr: &str) -> anyhow::Result<()> {
     let task_repo: Arc<dyn TaskRepository> = db.clone();
     let task_sweep: Arc<dyn Maintenance> = Arc::new(TaskSweep {
         tasks: task_repo,
-        notifier,
+        notifier: notifier.clone(),
     });
 
     let handler: Arc<dyn MessageHandler> = Arc::new(wired.runtime);
     let sessions: Arc<dyn SessionRepository> = db.clone();
-    let dispatcher = Arc::new(GatewayDispatcher::new(handler, approvals, sessions));
+    let dispatcher = Arc::new(GatewayDispatcher::new(
+        handler, approvals, sessions, home_repo,
+    ));
     let mut gateway = Gateway::new(dispatcher)
         .with_maintenance(MaintenanceService {
             schedule: review_schedule,
@@ -95,6 +121,22 @@ pub async fn run(db_url: &str, schedule_expr: &str) -> anyhow::Result<()> {
             schedule: Schedule::parse("* * * * *")?,
             maintenance: task_sweep,
         });
+
+    // Daily briefing — only when the user opted in with `briefing_schedule`.
+    // Reads tasks + memories, composes on the aux LLM, delivers via the same
+    // home notifier as reminders.
+    if let Some(schedule) = briefing_schedule {
+        let briefing_sweep: Arc<dyn Maintenance> = Arc::new(BriefingSweep {
+            tasks: db.clone(),
+            memories: wired.memories.clone(),
+            llm: wired.aux_llm.clone(),
+            notifier: notifier.clone(),
+        });
+        gateway = gateway.with_maintenance(MaintenanceService {
+            schedule,
+            maintenance: briefing_sweep,
+        });
+    }
 
     // Senders outside `allow_from` go through the pairing handshake; the
     // pairing store is shared with the `shion pair` CLI via the same db.
@@ -117,9 +159,20 @@ pub async fn run(db_url: &str, schedule_expr: &str) -> anyhow::Result<()> {
         channels.push("telegram");
     }
 
+    // Send the offline notice on shutdown only when a chat channel exists; with
+    // none, the home notifier would fall back to a macOS popup, which is noise
+    // on a foreground Ctrl-C.
+    if !channels.is_empty() {
+        gateway = gateway.with_shutdown_notice(notifier);
+    }
+
     println!(
-        "Shion gateway — maintenance `{}`, reminders every minute, channels: {}. Ctrl-C to stop.\n",
+        "Shion gateway — maintenance `{}`, reminders every minute, briefing {}, channels: {}. Ctrl-C to stop.\n",
         schedule_expr,
+        briefing_expr
+            .as_deref()
+            .map(|e| format!("`{e}`"))
+            .unwrap_or_else(|| "off".to_string()),
         if channels.is_empty() {
             "none".to_string()
         } else {

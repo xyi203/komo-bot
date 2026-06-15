@@ -12,7 +12,7 @@
 //! Access control follows hermes-agent's feishu adapter: an `allow_from`
 //! open_id allowlist (empty = open), a `require_mention` gate for group
 //! chats (DMs always bypass), and an optional `home_chat` that receives
-//! proactive output (reminders) via `FeishuNotifier`.
+//! proactive output (reminders) via the shared `HomeNotifier`.
 
 use std::{
     collections::{HashSet, VecDeque},
@@ -37,7 +37,7 @@ use crate::{
         pairing::{Gate, PairingGuard},
     },
     config::FeishuConfig,
-    domain::{gateway::ReplySink, notify::Notifier, pairing::PairingRepository},
+    domain::{gateway::ReplySink, pairing::PairingRepository},
 };
 
 const FEISHU_BASE_URL: &str = "https://open.feishu.cn";
@@ -48,7 +48,7 @@ const DEDUP_CAPACITY: usize = 256;
 const RECONNECT_DELAY: Duration = Duration::from_secs(5);
 
 /// Outbound side of the integration: tenant token cache + message send.
-/// Shared by the ingress channel (replies) and `FeishuNotifier` (proactive
+/// Shared by the ingress channel (replies) and the `HomeNotifier` (proactive
 /// messages to the home chat).
 pub struct FeishuSender {
     app_id: String,
@@ -166,31 +166,6 @@ struct FeishuReplySink {
 impl ReplySink for FeishuReplySink {
     async fn send(&self, text: &str) -> anyhow::Result<()> {
         self.sender.send_text(&self.chat_id, text).await
-    }
-}
-
-/// Delivers proactive output (reminders) to the configured home chat,
-/// mirroring hermes-agent's home-channel concept.
-pub struct FeishuNotifier {
-    sender: Arc<FeishuSender>,
-    chat_id: String,
-}
-
-impl FeishuNotifier {
-    pub fn new(sender: Arc<FeishuSender>, chat_id: String) -> Self {
-        Self { sender, chat_id }
-    }
-}
-
-#[async_trait]
-impl Notifier for FeishuNotifier {
-    async fn notify(&self, title: &str, body: &str) -> anyhow::Result<()> {
-        let text = if body.is_empty() {
-            title.to_string()
-        } else {
-            format!("{title}\n{body}")
-        };
-        self.sender.send_text(&self.chat_id, &text).await
     }
 }
 

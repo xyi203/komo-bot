@@ -1,6 +1,7 @@
 pub mod approval;
 pub mod error;
 pub mod gateway;
+pub mod home;
 pub mod llm;
 pub mod memory;
 pub mod message;

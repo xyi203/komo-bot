@@ -16,7 +16,7 @@
 //! Access control mirrors the feishu adapter: an `allow_from` user-id
 //! allowlist (empty = open), a `require_mention` gate for group chats
 //! (DMs always bypass), and an optional `home_chat` that receives
-//! proactive output (reminders) via `TelegramNotifier`.
+//! proactive output (reminders) via the shared `HomeNotifier`.
 
 use std::{sync::Arc, time::Duration};
 
@@ -32,7 +32,7 @@ use crate::{
         pairing::{Gate, PairingGuard},
     },
     config::TelegramConfig,
-    domain::{gateway::ReplySink, notify::Notifier, pairing::PairingRepository},
+    domain::{gateway::ReplySink, pairing::PairingRepository},
 };
 
 const TELEGRAM_BASE_URL: &str = "https://api.telegram.org";
@@ -41,7 +41,7 @@ const POLL_TIMEOUT: Duration = Duration::from_secs(30);
 const RECONNECT_DELAY: Duration = Duration::from_secs(5);
 
 /// Outbound side of the integration. Shared by the ingress channel (replies)
-/// and `TelegramNotifier` (proactive messages to the home chat).
+/// and the `HomeNotifier` (proactive messages to the home chat).
 pub struct TelegramSender {
     bot_token: String,
     http: reqwest::Client,
@@ -176,30 +176,6 @@ struct TelegramReplySink {
 impl ReplySink for TelegramReplySink {
     async fn send(&self, text: &str) -> anyhow::Result<()> {
         self.sender.send_text(&self.chat_id, text).await
-    }
-}
-
-/// Delivers proactive output (reminders) to the configured home chat.
-pub struct TelegramNotifier {
-    sender: Arc<TelegramSender>,
-    chat_id: String,
-}
-
-impl TelegramNotifier {
-    pub fn new(sender: Arc<TelegramSender>, chat_id: String) -> Self {
-        Self { sender, chat_id }
-    }
-}
-
-#[async_trait]
-impl Notifier for TelegramNotifier {
-    async fn notify(&self, title: &str, body: &str) -> anyhow::Result<()> {
-        let text = if body.is_empty() {
-            title.to_string()
-        } else {
-            format!("{title}\n{body}")
-        };
-        self.sender.send_text(&self.chat_id, &text).await
     }
 }
 

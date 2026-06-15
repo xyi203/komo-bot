@@ -5,6 +5,7 @@ use tokio::sync::Mutex;
 use tracing::info;
 
 use crate::domain::{
+    home::HomeRepository,
     message::{Message, Role},
     pairing::{
         APPROVE_LOCKOUT_SECS, APPROVE_MAX_FAILURES, ApproveOutcome, PAIRING_CODE_TTL_SECS,
@@ -108,6 +109,18 @@ struct LockoutRecord {
     locked_until: i64,
 }
 
+/// Generic key/value settings. One row per setting (`id` is the key); the home
+/// channel set via `/sethome` lives under `id = "home_chat"`.
+#[derive(Debug, toasty::Model)]
+struct SettingRecord {
+    #[key]
+    id: String,
+    value: String,
+}
+
+/// Setting key for the runtime home channel (`/sethome`).
+const HOME_SETTING_KEY: &str = "home_chat";
+
 // ── Db ───────────────────────────────────────────────────────────────────────
 
 pub struct Db {
@@ -129,7 +142,8 @@ impl Db {
                 ReminderRecord,
                 TaskRecord,
                 PairingRecord,
-                LockoutRecord
+                LockoutRecord,
+                SettingRecord
             ))
             .connect(url)
             .await?;
@@ -427,6 +441,26 @@ impl TaskRepository for Db {
             .await?;
         Ok(())
     }
+
+    async fn find_by_source_message_id(
+        &self,
+        source: &str,
+        source_message_id: &str,
+    ) -> anyhow::Result<Option<Task>> {
+        // Dedup keys are only set on automated captures, so an empty key can
+        // never match a real extraction — bail before scanning.
+        if source_message_id.is_empty() {
+            return Ok(None);
+        }
+        let mut db = self.inner.lock().await;
+        let rows = toasty::query!(TaskRecord).exec(&mut *db).await?;
+        for record in rows {
+            if record.source == source && record.source_message_id == source_message_id {
+                return Ok(Some(task_from_record(record)?));
+            }
+        }
+        Ok(None)
+    }
 }
 
 // ── PairingRepository ─────────────────────────────────────────────────────────
@@ -571,6 +605,41 @@ impl PairingRepository for Db {
             }
             Err(_) => Ok(false),
         }
+    }
+}
+
+// ── HomeRepository ────────────────────────────────────────────────────────────
+
+#[async_trait]
+impl HomeRepository for Db {
+    async fn get(&self) -> anyhow::Result<Option<String>> {
+        let mut db = self.inner.lock().await;
+        match SettingRecord::get_by_id(&mut *db, HOME_SETTING_KEY).await {
+            Ok(record) => Ok(Some(record.value).filter(|v| !v.is_empty())),
+            Err(_) => Ok(None),
+        }
+    }
+
+    async fn set(&self, session_id: &str) -> anyhow::Result<()> {
+        let mut db = self.inner.lock().await;
+        match SettingRecord::get_by_id(&mut *db, HOME_SETTING_KEY).await {
+            Ok(mut record) => {
+                record
+                    .update()
+                    .value(session_id.to_string())
+                    .exec(&mut *db)
+                    .await?;
+            }
+            Err(_) => {
+                toasty::create!(SettingRecord {
+                    id: HOME_SETTING_KEY.to_string(),
+                    value: session_id.to_string(),
+                })
+                .exec(&mut *db)
+                .await?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -962,6 +1031,28 @@ mod tests {
 
         // Rotating an empty session is a no-op.
         assert!(SessionRepository::rotate(&db, sid).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn home_repository_roundtrips_and_overwrites() {
+        let db = Db::connect(&sqlite_url("shion_home_repo_test.db"))
+            .await
+            .unwrap();
+
+        assert!(HomeRepository::get(&db).await.unwrap().is_none());
+
+        HomeRepository::set(&db, "telegram:123456").await.unwrap();
+        assert_eq!(
+            HomeRepository::get(&db).await.unwrap().as_deref(),
+            Some("telegram:123456")
+        );
+
+        // /sethome from another chat replaces the home (one row per key).
+        HomeRepository::set(&db, "feishu:oc_home").await.unwrap();
+        assert_eq!(
+            HomeRepository::get(&db).await.unwrap().as_deref(),
+            Some("feishu:oc_home")
+        );
     }
 
     #[tokio::test]

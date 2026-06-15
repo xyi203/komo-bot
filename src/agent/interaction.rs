@@ -31,6 +31,7 @@ use crate::{
     domain::{
         approval::{ApprovalRequest, Approver, Risk},
         gateway::{MessageHandler, ReplySink},
+        home::HomeRepository,
         repository::SessionRepository,
     },
     services::tool_registry::{SessionContext, current_session, with_session},
@@ -204,6 +205,8 @@ pub enum Command {
     /// Resolve a pending approval.
     Approve(Decision),
     Deny,
+    /// Make this chat the home channel for proactive output.
+    SetHome,
     /// Ordinary message — run a turn.
     Plain(String),
 }
@@ -216,6 +219,7 @@ pub fn classify(text: &str) -> Command {
         "/approve" | "/yes" | "/y" | "/ok" => Command::Approve(Decision::Once),
         "/approve session" | "/approve all" => Command::Approve(Decision::Session),
         "/deny" | "/no" | "/n" => Command::Deny,
+        "/sethome" | "/home" => Command::SetHome,
         _ => Command::Plain(text.to_string()),
     }
 }
@@ -231,6 +235,7 @@ pub struct GatewayDispatcher {
     handler: Arc<dyn MessageHandler>,
     approvals: Arc<ApprovalState>,
     sessions: Arc<dyn SessionRepository>,
+    home: Arc<dyn HomeRepository>,
     inflight: Mutex<HashSet<String>>,
 }
 
@@ -239,11 +244,13 @@ impl GatewayDispatcher {
         handler: Arc<dyn MessageHandler>,
         approvals: Arc<ApprovalState>,
         sessions: Arc<dyn SessionRepository>,
+        home: Arc<dyn HomeRepository>,
     ) -> Self {
         Self {
             handler,
             approvals,
             sessions,
+            home,
             inflight: Mutex::new(HashSet::new()),
         }
     }
@@ -285,6 +292,19 @@ impl GatewayDispatcher {
                     Err(error) => warn!(%error, "session rotate failed (non-fatal)"),
                 }
                 let _ = sink.send("已开始新会话，之前的上下文已归档。").await;
+            }
+            Command::SetHome => {
+                let reply = match self.home.set(session_id).await {
+                    Ok(()) => {
+                        info!(session = %session_id, "home channel set via /sethome");
+                        "✅ 已将当前会话设为提醒与通知的接收频道。"
+                    }
+                    Err(error) => {
+                        warn!(%error, "failed to set home channel");
+                        "设置接收频道失败，请稍后再试。"
+                    }
+                };
+                let _ = sink.send(reply).await;
             }
             Command::Plain(input) => self.spawn_turn(session_id, input, sink),
         }
@@ -341,6 +361,8 @@ mod tests {
             Command::Approve(Decision::Session)
         );
         assert_eq!(classify("/deny"), Command::Deny);
+        assert_eq!(classify("/sethome"), Command::SetHome);
+        assert_eq!(classify(" /SetHome "), Command::SetHome);
         assert_eq!(classify("hello"), Command::Plain("hello".to_string()));
         // A leading slash inside a longer message is plain text.
         assert_eq!(

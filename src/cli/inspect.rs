@@ -67,6 +67,9 @@ pub async fn task_list(db_url: &str) -> anyhow::Result<()> {
         println!("{}:", status.as_str());
         for t in group {
             let mut line = format!("  {}  {}", t.id, t.title);
+            if !t.board.is_empty() {
+                line.push_str(&format!("  #{}", t.board));
+            }
             if !t.waiting_on.is_empty() {
                 line.push_str(&format!("  (waiting on: {})", t.waiting_on));
             }

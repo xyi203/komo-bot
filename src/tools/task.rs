@@ -25,6 +25,7 @@ struct TaskArgs {
     waiting_on: Option<String>,
     due: Option<String>,
     id: Option<String>,
+    board: Option<String>,
 }
 
 pub struct TaskTool {
@@ -52,6 +53,9 @@ fn parse_due(due: &str) -> anyhow::Result<i64> {
 /// One task as a display line (shared by list responses and confirmations).
 fn render(task: &Task) -> String {
     let mut line = format!("{} [{}] {}", task.id, task.status.as_str(), task.title);
+    if !task.board.is_empty() {
+        line.push_str(&format!(" #{}", task.board));
+    }
     if !task.waiting_on.is_empty() {
         line.push_str(&format!(" (waiting on: {})", task.waiting_on));
     }
@@ -75,7 +79,8 @@ impl Tool for TaskTool {
          action=\"capture\" collects a task or idea into the inbox (use status=\"todo\" \
          when it is already actionable, waiting_on when it is a commitment to/from \
          someone); action=\"list\" shows open tasks; action=\"update\" changes \
-         status/due/waiting_on/title/note by id; action=\"complete\" marks a task done. \
+         status/due/waiting_on/title/note/board by id; action=\"complete\" marks a task done. \
+         Optional `board` groups tasks by project; pass it on list to filter. \
          Tasks with a due time are delivered as notifications by the gateway."
     }
 
@@ -112,6 +117,10 @@ impl Tool for TaskTool {
                 "id": {
                     "type": "string",
                     "description": "Task id (action=update/complete)."
+                },
+                "board": {
+                    "type": "string",
+                    "description": "Project/grouping label (optional). On list, filters to this board."
                 }
             },
             "required": ["action"]
@@ -140,6 +149,9 @@ impl Tool for TaskTool {
                 if let Some(due) = args.due {
                     task.due_at = Some(parse_due(&due)?);
                 }
+                if let Some(board) = args.board {
+                    task.board = board;
+                }
                 self.tasks.save(&task).await?;
                 Ok(format!("Captured: {}", render(&task)))
             }
@@ -149,6 +161,9 @@ impl Tool for TaskTool {
                 if let Some(status) = args.status {
                     let wanted = parse_task_status(&status)?;
                     open.retain(|t| t.status == wanted);
+                }
+                if let Some(board) = &args.board {
+                    open.retain(|t| &t.board == board);
                 }
                 if open.is_empty() {
                     return Ok("No open tasks.".to_string());
@@ -184,6 +199,9 @@ impl Tool for TaskTool {
                     task.due_at = Some(parse_due(&due)?);
                     // A moved deadline should notify again.
                     task.due_notified_at = None;
+                }
+                if let Some(board) = args.board {
+                    task.board = board;
                 }
                 self.tasks.update(&task).await?;
                 Ok(format!("Updated: {}", render(&task)))
@@ -255,6 +273,19 @@ mod tests {
                 .ok_or_else(|| anyhow::anyhow!("not found"))?;
             *slot = task.clone();
             Ok(())
+        }
+        async fn find_by_source_message_id(
+            &self,
+            source: &str,
+            source_message_id: &str,
+        ) -> anyhow::Result<Option<Task>> {
+            Ok(self
+                .rows
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|t| t.source == source && t.source_message_id == source_message_id)
+                .cloned())
         }
     }
 

@@ -11,7 +11,7 @@ use crate::{
     domain::{
         approval::Approver, gateway::MessageHandler, home::HomeRepository, notify::Notifier,
         pairing::PairingRepository, reminder::ReminderRepository, repository::SessionRepository,
-        task::TaskRepository,
+        task::TaskRepository, todo::SessionTodoRepository,
     },
     infra::{
         db::Db,
@@ -105,8 +105,9 @@ pub async fn run(db_url: &str, schedule_expr: &str) -> anyhow::Result<()> {
 
     let handler: Arc<dyn MessageHandler> = Arc::new(wired.runtime);
     let sessions: Arc<dyn SessionRepository> = db.clone();
+    let todos: Arc<dyn SessionTodoRepository> = db.clone();
     let dispatcher = Arc::new(GatewayDispatcher::new(
-        handler, approvals, sessions, home_repo,
+        handler, approvals, sessions, home_repo, todos,
     ));
     let mut gateway = Gateway::new(dispatcher)
         .with_maintenance(MaintenanceService {

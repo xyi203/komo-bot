@@ -33,6 +33,7 @@ use crate::{
         gateway::{MessageHandler, ReplySink},
         home::HomeRepository,
         repository::SessionRepository,
+        todo::SessionTodoRepository,
     },
     services::tool_registry::{SessionContext, current_session, with_session},
 };
@@ -236,6 +237,7 @@ pub struct GatewayDispatcher {
     approvals: Arc<ApprovalState>,
     sessions: Arc<dyn SessionRepository>,
     home: Arc<dyn HomeRepository>,
+    todos: Arc<dyn SessionTodoRepository>,
     inflight: Mutex<HashSet<String>>,
 }
 
@@ -245,12 +247,14 @@ impl GatewayDispatcher {
         approvals: Arc<ApprovalState>,
         sessions: Arc<dyn SessionRepository>,
         home: Arc<dyn HomeRepository>,
+        todos: Arc<dyn SessionTodoRepository>,
     ) -> Self {
         Self {
             handler,
             approvals,
             sessions,
             home,
+            todos,
             inflight: Mutex::new(HashSet::new()),
         }
     }
@@ -283,6 +287,12 @@ impl GatewayDispatcher {
             }
             Command::New => {
                 self.approvals.clear(session_id);
+                // The working todo list is session-scoped; a fresh conversation
+                // starts with an empty one. (The session id is reused across the
+                // rotate, so the row must be cleared explicitly.)
+                if let Err(error) = self.todos.clear(session_id).await {
+                    warn!(%error, "failed to clear session todos (non-fatal)");
+                }
                 // Rotate (hermes-style): archive the old transcript, leave the
                 // chat's session empty for a fresh conversation.
                 match self.sessions.rotate(session_id).await {

@@ -17,6 +17,30 @@ pub struct SessionContext {
     pub sink: Arc<dyn ReplySink>,
 }
 
+impl SessionContext {
+    /// A context that knows the session but cannot talk back mid-turn (its sink
+    /// is a no-op). Used by the REPL and any caller that has a session id but no
+    /// channel to prompt on — enough for session-scoped tools like `todo`, while
+    /// a mid-turn approval prompt simply goes nowhere (the REPL gates approvals
+    /// at the TTY, not through this sink).
+    pub fn detached(session_id: &str) -> Self {
+        Self {
+            session_id: session_id.to_string(),
+            sink: Arc::new(NoopSink),
+        }
+    }
+}
+
+/// A [`ReplySink`] that drops everything — see [`SessionContext::detached`].
+struct NoopSink;
+
+#[async_trait::async_trait]
+impl ReplySink for NoopSink {
+    async fn send(&self, _text: &str) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
 tokio::task_local! {
     static SESSION: SessionContext;
 }

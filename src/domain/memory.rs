@@ -7,6 +7,14 @@ pub struct Memory {
     pub kind: MemoryKind,
     pub content: String,
     pub created_at: i64,
+    /// Session this memory was distilled from (`telegram:{chat_id}`, a cli
+    /// session uuid, …). Empty = written outside any session. Lets a later
+    /// answer trace *why* shion believes a fact (roadmap §6 governance).
+    pub source: String,
+    /// Optional governance TTL: a unix timestamp past which the memory is
+    /// treated as stale and hidden from recall (the file is kept, not deleted).
+    /// `None` = never expires.
+    pub expiry: Option<i64>,
 }
 
 impl Memory {
@@ -19,7 +27,14 @@ impl Memory {
             kind,
             content: content.into(),
             created_at: time::OffsetDateTime::now_utc().unix_timestamp(),
+            source: String::new(),
+            expiry: None,
         }
+    }
+
+    /// Whether this memory has expired as of `now` (a unix timestamp).
+    pub fn is_expired(&self, now: i64) -> bool {
+        self.expiry.is_some_and(|e| e <= now)
     }
 }
 

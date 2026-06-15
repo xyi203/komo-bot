@@ -23,11 +23,15 @@ use croner::Cron;
 use tracing::{error, info, warn};
 
 use crate::domain::{
+    llm::LlmClient,
+    memory::{Memory, MemoryRepository},
+    message::Message,
     notify::Notifier,
     reminder::{ReminderRepository, ReminderStatus},
     repository::SessionRepository,
     reviewer::Reviewer,
-    task::TaskRepository,
+    session::Session,
+    task::{Task, TaskRepository},
 };
 
 /// Stop the daemon once this many maintenance cycles fail back-to-back.
@@ -69,6 +73,10 @@ pub struct MaintenanceSummary {
     pub skills_written: usize,
     pub reminders_fired: usize,
     pub tasks_notified: usize,
+    /// Commitments the reviewer captured into the task inbox this sweep.
+    pub tasks_captured: usize,
+    /// Daily briefings composed and delivered this sweep (0 or 1).
+    pub briefings_sent: usize,
 }
 
 /// The fixed maintenance action: review every stored session that has at least
@@ -94,6 +102,7 @@ impl Maintenance for ReviewSweep {
                     summary.sessions_reviewed += 1;
                     summary.memories_written += outcome.memories_written.len();
                     summary.skills_written += outcome.skills_written.len();
+                    summary.tasks_captured += outcome.tasks_captured.len();
                 }
                 Err(error) => {
                     warn!(%error, session = %session.id, "session review failed (skipped)")
@@ -265,6 +274,138 @@ impl Maintenance for TaskSweep {
     }
 }
 
+/// Window for "recently learned" memories surfaced in the briefing.
+const BRIEFING_MEMORY_WINDOW_SECS: i64 = 7 * 86_400;
+/// Cap each briefing list so a large backlog can't produce an unreadable wall;
+/// truncation is disclosed in-line ("+N more") rather than hidden.
+const BRIEFING_SECTION_CAP: usize = 10;
+
+/// Daily proactive briefing: read the open tasks and recently-learned memories,
+/// let the aux LLM compose a short digest, and deliver it through the notifier
+/// (a channel `home_chat`, else macOS). Opt-in via `briefing_schedule`; the
+/// roadmap's §4 "morning briefing". Reuses the existing scheduler and notifier —
+/// no new delivery mechanism.
+pub struct BriefingSweep {
+    pub tasks: Arc<dyn TaskRepository>,
+    pub memories: Arc<dyn MemoryRepository>,
+    pub llm: Arc<dyn LlmClient>,
+    pub notifier: Arc<dyn Notifier>,
+}
+
+#[async_trait]
+impl Maintenance for BriefingSweep {
+    async fn run(&self) -> anyhow::Result<MaintenanceSummary> {
+        let mut summary = MaintenanceSummary::default();
+        let tasks = self.tasks.list_open().await?;
+        let memories = self.memories.list().await?;
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+
+        // Nothing on the plate → stay silent rather than ping an empty note.
+        let Some(prompt) = briefing_prompt(&tasks, &memories, now) else {
+            return Ok(summary);
+        };
+
+        // Same synthetic-session trick the reviewer uses: one user turn, no tools.
+        let session = Session {
+            id: "briefing".to_string(),
+            messages: vec![Message::user(prompt)],
+            created_at: now,
+        };
+        let text = self.llm.complete(&session).await?;
+        let text = text.trim();
+        if text.is_empty() {
+            return Ok(summary);
+        }
+        self.notifier
+            .notify("Shion daily briefing", text)
+            .await
+            .ok();
+        summary.briefings_sent = 1;
+        Ok(summary)
+    }
+}
+
+/// Render a unix timestamp in local time at minute precision for the digest.
+fn briefing_local_time(unix: i64) -> String {
+    chrono::DateTime::from_timestamp(unix, 0)
+        .map(|dt| {
+            dt.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_else(|| unix.to_string())
+}
+
+/// Build the briefing prompt from open tasks and recent memories. Returns
+/// `None` when there is nothing worth a proactive ping (no open tasks and no
+/// recent memories), so the sweep can skip delivery. Pure and clock-injected
+/// (`now`) so the digest is unit-testable without a real LLM or notifier.
+fn briefing_prompt(tasks: &[Task], memories: &[Memory], now: i64) -> Option<String> {
+    let recent: Vec<&Memory> = memories
+        .iter()
+        .filter(|m| now - m.created_at <= BRIEFING_MEMORY_WINDOW_SECS)
+        .collect();
+    if tasks.is_empty() && recent.is_empty() {
+        return None;
+    }
+
+    // A `with_overflow` helper: list up to the cap, then disclose how many were
+    // dropped instead of silently truncating.
+    let render_lines = |out: &mut String, lines: Vec<String>| {
+        for line in lines.iter().take(BRIEFING_SECTION_CAP) {
+            out.push_str(line);
+            out.push('\n');
+        }
+        if lines.len() > BRIEFING_SECTION_CAP {
+            out.push_str(&format!(
+                "- (+{} more)\n",
+                lines.len() - BRIEFING_SECTION_CAP
+            ));
+        }
+    };
+
+    let mut digest = String::new();
+    if !tasks.is_empty() {
+        // Oldest-first within the listing; the model is told to surface the
+        // urgent ones, so we keep the raw data ordered by due date then age.
+        let mut ordered: Vec<&Task> = tasks.iter().collect();
+        ordered.sort_by_key(|t| (t.due_at.unwrap_or(i64::MAX), t.created_at));
+        let lines: Vec<String> = ordered
+            .iter()
+            .map(|t| {
+                let mut line = format!("- [{}] {}", t.status.as_str(), t.title);
+                if let Some(due) = t.due_at {
+                    let tag = if due < now { "OVERDUE" } else { "due" };
+                    line.push_str(&format!(" ({tag} {})", briefing_local_time(due)));
+                }
+                if !t.waiting_on.is_empty() {
+                    line.push_str(&format!(" (waiting on: {})", t.waiting_on));
+                }
+                line
+            })
+            .collect();
+        digest.push_str(&format!("Open tasks ({}):\n", tasks.len()));
+        render_lines(&mut digest, lines);
+    }
+    if !recent.is_empty() {
+        let lines: Vec<String> = recent
+            .iter()
+            .map(|m| format!("- [{}] {}", m.kind.as_str(), m.content))
+            .collect();
+        digest.push_str(&format!("\nRecently learned ({}):\n", recent.len()));
+        render_lines(&mut digest, lines);
+    }
+
+    Some(format!(
+        "Compose a short, friendly daily briefing for the user from the items below. \
+         Lead with anything overdue or due today, then commitments waiting on others, \
+         then a brief note of what's newly learned. Be concise and warm; never invent \
+         anything not listed, and if nothing is urgent, say so plainly. Reply with the \
+         briefing text only — no preamble.\n\n{}",
+        digest.trim_end()
+    ))
+}
+
 /// Update the consecutive-failure counter and report whether the circuit breaker
 /// has tripped. Pulled out as a pure function so the breaker is unit-testable
 /// without driving the real clock.
@@ -312,6 +453,8 @@ where
                     memories = summary.memories_written,
                     skills = summary.skills_written,
                     reminders = summary.reminders_fired,
+                    tasks_captured = summary.tasks_captured,
+                    briefings = summary.briefings_sent,
                     elapsed_s = started.elapsed().as_secs(),
                     "maintenance cycle complete"
                 );
@@ -669,6 +812,19 @@ mod tests {
             *slot = task.clone();
             Ok(())
         }
+        async fn find_by_source_message_id(
+            &self,
+            source: &str,
+            source_message_id: &str,
+        ) -> anyhow::Result<Option<Task>> {
+            Ok(self
+                .tasks
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|t| t.source == source && t.source_message_id == source_message_id)
+                .cloned())
+        }
     }
 
     fn task_sweep_with(tasks: Vec<Task>) -> (TaskSweep, Arc<FakeTasks>, Arc<FakeNotifier>) {
@@ -740,5 +896,109 @@ mod tests {
         sweep.run().await.unwrap();
         let calls = notifier.calls.lock().unwrap();
         assert!(calls[0].1.contains("waiting on: alice"), "{}", calls[0].1);
+    }
+
+    // ── BriefingSweep ─────────────────────────────────────────────────────────
+
+    use crate::domain::memory::{Memory, MemoryKind, MemoryRepository};
+
+    struct FixedLlm(String);
+
+    #[async_trait]
+    impl LlmClient for FixedLlm {
+        async fn complete(&self, _session: &Session) -> anyhow::Result<String> {
+            Ok(self.0.clone())
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeMemories(Mutex<Vec<Memory>>);
+
+    #[async_trait]
+    impl MemoryRepository for FakeMemories {
+        async fn list(&self) -> anyhow::Result<Vec<Memory>> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+        async fn save(&self, memory: &Memory) -> anyhow::Result<()> {
+            self.0.lock().unwrap().push(memory.clone());
+            Ok(())
+        }
+    }
+
+    fn briefing_with(
+        tasks: Vec<Task>,
+        memories: Vec<Memory>,
+        reply: &str,
+    ) -> (BriefingSweep, Arc<FakeNotifier>) {
+        let notifier = Arc::new(FakeNotifier::default());
+        let sweep = BriefingSweep {
+            tasks: Arc::new(FakeTasks {
+                tasks: Mutex::new(tasks),
+            }),
+            memories: Arc::new(FakeMemories(Mutex::new(memories))),
+            llm: Arc::new(FixedLlm(reply.to_string())),
+            notifier: notifier.clone(),
+        };
+        (sweep, notifier)
+    }
+
+    #[test]
+    fn briefing_prompt_is_none_when_nothing_to_say() {
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        assert!(briefing_prompt(&[], &[], now).is_none());
+    }
+
+    #[test]
+    fn briefing_prompt_skips_stale_memories() {
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let mut old = Memory::new(MemoryKind::User, "ancient");
+        old.created_at = now - BRIEFING_MEMORY_WINDOW_SECS - 1;
+        // Only a stale memory, no tasks → nothing recent → no briefing.
+        assert!(briefing_prompt(&[], std::slice::from_ref(&old), now).is_none());
+    }
+
+    #[test]
+    fn briefing_prompt_marks_overdue_tasks() {
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let mut task = Task::new("file taxes".to_string());
+        task.status = TaskStatus::Todo;
+        task.due_at = Some(now - 3600);
+        let prompt = briefing_prompt(std::slice::from_ref(&task), &[], now).unwrap();
+        assert!(prompt.contains("file taxes"));
+        assert!(prompt.contains("OVERDUE"), "{prompt}");
+    }
+
+    #[tokio::test]
+    async fn briefing_sweep_sends_when_tasks_present() {
+        let mut task = Task::new("ship release".to_string());
+        task.status = TaskStatus::Todo;
+        let (sweep, notifier) = briefing_with(vec![task], vec![], "Good morning! One task today.");
+
+        let summary = sweep.run().await.unwrap();
+        assert_eq!(summary.briefings_sent, 1);
+        let calls = notifier.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "Shion daily briefing");
+        assert!(calls[0].1.contains("Good morning"));
+    }
+
+    #[tokio::test]
+    async fn briefing_sweep_stays_silent_when_nothing_open() {
+        let (sweep, notifier) = briefing_with(vec![], vec![], "should never be sent");
+
+        let summary = sweep.run().await.unwrap();
+        assert_eq!(summary.briefings_sent, 0);
+        assert!(notifier.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn briefing_sweep_silent_on_empty_llm_reply() {
+        let mut task = Task::new("review PR".to_string());
+        task.status = TaskStatus::Todo;
+        let (sweep, notifier) = briefing_with(vec![task], vec![], "   ");
+
+        let summary = sweep.run().await.unwrap();
+        assert_eq!(summary.briefings_sent, 0);
+        assert!(notifier.calls.lock().unwrap().is_empty());
     }
 }

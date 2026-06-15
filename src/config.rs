@@ -92,6 +92,7 @@ pub struct ShionEnv {
     pub base_url: Option<String>,
     pub aux_model: Option<String>,
     pub schedule: Option<String>,
+    pub briefing_schedule: Option<String>,
     pub max_turns: Option<usize>,
     pub review_interval: Option<usize>,
     pub skills_path: Option<String>,
@@ -125,6 +126,7 @@ impl ShionEnv {
             &mut self.base_url,
             &mut self.aux_model,
             &mut self.schedule,
+            &mut self.briefing_schedule,
             &mut self.skills_path,
         ] {
             if slot.as_deref().is_some_and(|s| s.is_empty()) {
@@ -196,6 +198,16 @@ pub fn maintenance_schedule() -> String {
         .unwrap_or_else(|| "0 * * * *".to_string())
 }
 
+/// Daily-briefing cron schedule: `SHION_BRIEFING_SCHEDULE` env >
+/// config.toml `briefing_schedule`. Opt-in (no default): the proactive
+/// briefing only runs when the user picks a time, so shion never starts
+/// pushing notifications uninvited.
+pub fn briefing_schedule() -> Option<String> {
+    ShionEnv::load_lenient()
+        .briefing_schedule
+        .or_else(|| FileConfig::load(&shion_home()).briefing_schedule)
+}
+
 /// Settings read from `~/.shion/config.toml`. All fields are optional;
 /// absent keys fall back to `SHION_*` env vars then built-in defaults.
 /// API keys must never appear here — keep them in `~/.shion/.env`.
@@ -208,6 +220,9 @@ pub struct FileConfig {
     pub aux_model: Option<String>,
     /// 5-field Unix cron expression for gateway maintenance (default: hourly).
     pub schedule: Option<String>,
+    /// 5-field Unix cron expression for the daily briefing. Unset = disabled
+    /// (the briefing is opt-in; e.g. `0 8 * * *` for 8am daily).
+    pub briefing_schedule: Option<String>,
     /// Maximum tool-calling round-trips per user turn (default: 30).
     pub max_turns: Option<usize>,
     /// Ingress channel declarations (`[channels.*]` tables), shaped after
@@ -578,6 +593,18 @@ mod tests {
         fs::write(dir.join("config.toml"), "schedule = \"*/30 * * * *\"\n").unwrap();
         let cfg = FileConfig::load(&dir);
         assert_eq!(cfg.schedule.as_deref(), Some("*/30 * * * *"));
+    }
+
+    #[test]
+    fn file_config_loads_briefing_schedule() {
+        let dir = tmp("briefing");
+        fs::write(
+            dir.join("config.toml"),
+            "briefing_schedule = \"0 8 * * *\"\n",
+        )
+        .unwrap();
+        let cfg = FileConfig::load(&dir);
+        assert_eq!(cfg.briefing_schedule.as_deref(), Some("0 8 * * *"));
     }
 
     #[test]

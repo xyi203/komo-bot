@@ -22,28 +22,43 @@ impl MdMemoryStore {
 }
 
 fn render_md(memory: &Memory) -> String {
-    format!(
-        "---\nkind: {}\ncreated_at: {}\n---\n\n{}\n",
+    // `source` and `expiry` are written only when set, so old hand-edited
+    // files and new captures both round-trip cleanly.
+    let mut front = format!(
+        "---\nkind: {}\ncreated_at: {}\n",
         memory.kind.as_str(),
-        memory.created_at,
-        memory.content
-    )
+        memory.created_at
+    );
+    if !memory.source.is_empty() {
+        front.push_str(&format!("source: {}\n", memory.source));
+    }
+    if let Some(expiry) = memory.expiry {
+        front.push_str(&format!("expiry: {expiry}\n"));
+    }
+    format!("{front}---\n\n{}\n", memory.content)
 }
 
 /// Parse a memory file written by [`render_md`]. Returns `None` when the file
 /// doesn't follow the frontmatter format (e.g. a stray hand-created note);
-/// such files are skipped rather than failing the whole listing.
+/// such files are skipped rather than failing the whole listing. `source` and
+/// `expiry` are optional — files predating them parse with the defaults.
 fn parse_md(id: &str, text: &str) -> Option<Memory> {
     let rest = text.strip_prefix("---\n")?;
     let (front, body) = rest.split_once("\n---\n")?;
 
     let mut kind = None;
     let mut created_at = None;
+    let mut source = String::new();
+    let mut expiry = None;
     for line in front.lines() {
         if let Some(v) = line.strip_prefix("kind:") {
             kind = Some(parse_memory_kind(v.trim()));
         } else if let Some(v) = line.strip_prefix("created_at:") {
             created_at = v.trim().parse::<i64>().ok();
+        } else if let Some(v) = line.strip_prefix("source:") {
+            source = v.trim().to_string();
+        } else if let Some(v) = line.strip_prefix("expiry:") {
+            expiry = v.trim().parse::<i64>().ok();
         }
     }
 
@@ -52,6 +67,8 @@ fn parse_md(id: &str, text: &str) -> Option<Memory> {
         kind: kind?,
         content: body.trim().to_string(),
         created_at: created_at?,
+        source,
+        expiry,
     })
 }
 
@@ -79,6 +96,10 @@ impl MemoryRepository for MdMemoryStore {
                 memories.push(memory);
             }
         }
+        // Governance (roadmap §6): expired memories are hidden from recall but
+        // their files are left on disk — pruning is a separate, deliberate act.
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        memories.retain(|m| !m.is_expired(now));
         memories.sort_by_key(|m| m.created_at);
         Ok(memories)
     }
@@ -141,6 +162,36 @@ mod tests {
         let rows = store.list().await.unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].content, "valid");
+    }
+
+    #[tokio::test]
+    async fn source_and_expiry_roundtrip() {
+        let store = temp_store("shion_md_memory_source_expiry");
+        let mut memory = Memory::new(MemoryKind::Project, "ships next week");
+        memory.source = "telegram:42".to_string();
+        memory.expiry = Some(9999999999);
+        store.save(&memory).await.unwrap();
+
+        let rows = store.list().await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].source, "telegram:42");
+        assert_eq!(rows[0].expiry, Some(9999999999));
+    }
+
+    #[tokio::test]
+    async fn expired_memories_are_hidden_from_list() {
+        let store = temp_store("shion_md_memory_expired");
+        store
+            .save(&Memory::new(MemoryKind::User, "still good"))
+            .await
+            .unwrap();
+        let mut stale = Memory::new(MemoryKind::User, "long gone");
+        stale.expiry = Some(1); // 1970 — already past
+        store.save(&stale).await.unwrap();
+
+        let rows = store.list().await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].content, "still good");
     }
 
     #[tokio::test]

@@ -15,6 +15,7 @@ use crate::{
     config::ModelConfig,
     domain::{
         approval::Approver,
+        llm::LlmClient,
         memory::MemoryRepository,
         repository::{SessionRepository, SkillRepository},
         reviewer::Reviewer,
@@ -29,7 +30,7 @@ use crate::{
     tools::{
         delegate::DelegateTool, file::FileTool, memory::MemoryTool, reminder::ReminderTool,
         session::SessionTool, shell::ShellTool, skill::SkillTool, task::TaskTool, time::TimeTool,
-        web_fetch::WebFetchTool, web_search::WebSearchTool,
+        todo::TodoTool, web_fetch::WebFetchTool, web_search::WebSearchTool,
     },
 };
 
@@ -39,6 +40,10 @@ pub struct Wiring {
     pub runtime: AgentRuntime,
     pub sessions: Arc<dyn SessionRepository>,
     pub reviewer: Arc<dyn Reviewer>,
+    /// The auxiliary (cheaper) LLM, reused by the daily briefing sweep.
+    pub aux_llm: Arc<dyn LlmClient>,
+    /// The markdown memory store, also read by the briefing sweep.
+    pub memories: Arc<dyn MemoryRepository>,
 }
 
 /// Build the agent against `db`, gating side-effecting tools through `approver`.
@@ -59,6 +64,7 @@ pub async fn build(db: Arc<Db>, approver: Arc<dyn Approver>) -> anyhow::Result<W
     tools.register(Arc::new(SessionTool::new(db.clone())));
     tools.register(Arc::new(ReminderTool::new(db.clone())));
     tools.register(Arc::new(TaskTool::new(db.clone())));
+    tools.register(Arc::new(TodoTool::new(db.clone())));
 
     // Memories live as markdown files under ~/.shion/memory/, shared by the
     // `memory` tool and the reflective reviewer.
@@ -128,8 +134,12 @@ pub async fn build(db: Arc<Db>, approver: Arc<dyn Approver>) -> anyhow::Result<W
     // Hand the same tool instances to the LLM so the model can call them.
     let llm = build_llm(&model_config, tools.tools(), preamble)?;
     let skill_repo: Arc<dyn SkillRepository> = db.clone();
-    let reviewer: Arc<dyn Reviewer> =
-        Arc::new(ReflectiveReviewer::new(aux_llm, memory_repo, skill_repo));
+    let reviewer: Arc<dyn Reviewer> = Arc::new(ReflectiveReviewer::new(
+        aux_llm.clone(),
+        memory_repo.clone(),
+        skill_repo,
+        db.clone(),
+    ));
 
     let runtime = AgentRuntime {
         planner: Box::new(KeywordPlanner),
@@ -145,5 +155,7 @@ pub async fn build(db: Arc<Db>, approver: Arc<dyn Approver>) -> anyhow::Result<W
         runtime,
         sessions: db.clone(),
         reviewer,
+        aux_llm,
+        memories: memory_repo,
     })
 }

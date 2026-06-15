@@ -16,6 +16,7 @@ use crate::domain::{
     session::Session,
     skill::Skill,
     task::{Task, TaskRepository, parse_task_status},
+    todo::{SessionTodoRepository, TodoItem},
 };
 
 // ── toasty models (infra-internal) ───────────────────────────────────────────
@@ -80,9 +81,21 @@ struct TaskRecord {
     due_at: i64,
     source: String,
     source_message_id: String,
+    board: String,
     due_notified_at: i64,
     created_at: i64,
     completed_at: i64,
+}
+
+/// Session-scoped working todo list (`domain/todo.rs`). One row per session;
+/// `items` is the JSON-serialized `Vec<TodoItem>`. Disposable working state —
+/// cleared on `/new` rotate.
+#[derive(Debug, toasty::Model)]
+struct SessionTodoRecord {
+    #[key]
+    session_id: String,
+    items: String, // JSON array of TodoItem
+    updated_at: i64,
 }
 
 #[derive(Debug, toasty::Model)]
@@ -141,6 +154,7 @@ impl Db {
                 SkillRecord,
                 ReminderRecord,
                 TaskRecord,
+                SessionTodoRecord,
                 PairingRecord,
                 LockoutRecord,
                 SettingRecord
@@ -394,6 +408,7 @@ impl TaskRepository for Db {
             due_at: task.due_at.unwrap_or(0),
             source: task.source.clone(),
             source_message_id: task.source_message_id.clone(),
+            board: task.board.clone(),
             due_notified_at: task.due_notified_at.unwrap_or(0),
             created_at: task.created_at,
             completed_at: task.completed_at.unwrap_or(0),
@@ -435,6 +450,7 @@ impl TaskRepository for Db {
             .status(task.status.as_str().to_string())
             .waiting_on(task.waiting_on.clone())
             .due_at(task.due_at.unwrap_or(0))
+            .board(task.board.clone())
             .due_notified_at(task.due_notified_at.unwrap_or(0))
             .completed_at(task.completed_at.unwrap_or(0))
             .exec(&mut *db)
@@ -460,6 +476,53 @@ impl TaskRepository for Db {
             }
         }
         Ok(None)
+    }
+}
+
+// ── SessionTodoRepository ─────────────────────────────────────────────────────
+
+#[async_trait]
+impl SessionTodoRepository for Db {
+    async fn get(&self, session_id: &str) -> anyhow::Result<Vec<TodoItem>> {
+        let mut db = self.inner.lock().await;
+        match SessionTodoRecord::get_by_session_id(&mut *db, session_id).await {
+            Ok(record) => Ok(serde_json::from_str(&record.items).unwrap_or_default()),
+            Err(_) => Ok(Vec::new()),
+        }
+    }
+
+    async fn set(&self, session_id: &str, items: &[TodoItem]) -> anyhow::Result<()> {
+        let json = serde_json::to_string(items)?;
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let mut db = self.inner.lock().await;
+        match SessionTodoRecord::get_by_session_id(&mut *db, session_id).await {
+            Ok(mut record) => {
+                record
+                    .update()
+                    .items(json)
+                    .updated_at(now)
+                    .exec(&mut *db)
+                    .await?;
+            }
+            Err(_) => {
+                toasty::create!(SessionTodoRecord {
+                    session_id: session_id.to_string(),
+                    items: json,
+                    updated_at: now,
+                })
+                .exec(&mut *db)
+                .await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn clear(&self, session_id: &str) -> anyhow::Result<()> {
+        let mut db = self.inner.lock().await;
+        if let Ok(record) = SessionTodoRecord::get_by_session_id(&mut *db, session_id).await {
+            record.delete().exec(&mut *db).await?;
+        }
+        Ok(())
     }
 }
 
@@ -710,6 +773,7 @@ fn task_from_record(record: TaskRecord) -> anyhow::Result<Task> {
         due_at: nonzero(record.due_at),
         source: record.source,
         source_message_id: record.source_message_id,
+        board: record.board,
         due_notified_at: nonzero(record.due_notified_at),
         created_at: record.created_at,
         completed_at: nonzero(record.completed_at),
@@ -863,6 +927,7 @@ mod tests {
         let mut task = Task::new("send weekly report".to_string());
         task.due_at = Some(9999999999);
         task.waiting_on = "boss".to_string();
+        task.board = "work".to_string();
 
         TaskRepository::save(&db, &task).await.unwrap();
         let open = TaskRepository::list_open(&db).await.unwrap();
@@ -871,6 +936,7 @@ mod tests {
         assert_eq!(open[0].status, TaskStatus::Inbox);
         assert_eq!(open[0].due_at, Some(9999999999));
         assert_eq!(open[0].waiting_on, "boss");
+        assert_eq!(open[0].board, "work");
         assert_eq!(open[0].due_notified_at, None);
 
         let mut updated = open[0].clone();
@@ -882,6 +948,68 @@ mod tests {
         let found = TaskRepository::find(&db, &task.id).await.unwrap().unwrap();
         assert_eq!(found.status, TaskStatus::Done);
         assert_eq!(found.completed_at, Some(123));
+    }
+
+    #[tokio::test]
+    async fn db_session_todo_set_get_clear() {
+        use crate::domain::todo::{TodoItem, TodoStatus};
+        let db = Db::connect(&sqlite_url("shion_session_todo_test.db"))
+            .await
+            .unwrap();
+
+        // Absent session reads as empty.
+        assert!(
+            SessionTodoRepository::get(&db, "s1")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        let items = vec![
+            TodoItem {
+                content: "step one".to_string(),
+                status: TodoStatus::InProgress,
+                active_form: "doing step one".to_string(),
+            },
+            TodoItem {
+                content: "step two".to_string(),
+                status: TodoStatus::Pending,
+                active_form: String::new(),
+            },
+        ];
+        SessionTodoRepository::set(&db, "s1", &items).await.unwrap();
+        let got = SessionTodoRepository::get(&db, "s1").await.unwrap();
+        assert_eq!(got, items);
+
+        // set replaces the whole list (upsert, not append).
+        let replaced = vec![TodoItem {
+            content: "only step".to_string(),
+            status: TodoStatus::Completed,
+            active_form: String::new(),
+        }];
+        SessionTodoRepository::set(&db, "s1", &replaced)
+            .await
+            .unwrap();
+        assert_eq!(
+            SessionTodoRepository::get(&db, "s1").await.unwrap(),
+            replaced
+        );
+
+        // Scoped per session.
+        assert!(
+            SessionTodoRepository::get(&db, "s2")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        SessionTodoRepository::clear(&db, "s1").await.unwrap();
+        assert!(
+            SessionTodoRepository::get(&db, "s1")
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]

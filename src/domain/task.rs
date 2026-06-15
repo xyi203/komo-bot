@@ -62,6 +62,10 @@ pub struct Task {
     pub source: String,
     /// Dedup key for automated extraction (reviewer); empty for manual captures.
     pub source_message_id: String,
+    /// Optional project/grouping label. Empty string = the default board. A
+    /// plain string (not a separate model) — multi-project grouping without the
+    /// weight of a Project entity (the roadmap §2 escape hatch, as hermes does).
+    pub board: String,
     /// When the due notification went out (at-most-once delivery guard).
     pub due_notified_at: Option<i64>,
     pub created_at: i64,
@@ -82,6 +86,7 @@ impl Task {
             due_at: None,
             source: String::new(),
             source_message_id: String::new(),
+            board: String::new(),
             due_notified_at: None,
             created_at: time::OffsetDateTime::now_utc().unix_timestamp(),
             completed_at: None,
@@ -97,4 +102,13 @@ pub trait TaskRepository: Send + Sync {
     async fn list_open(&self) -> anyhow::Result<Vec<Task>>;
     /// Overwrite every mutable field of the row matching `task.id`.
     async fn update(&self, task: &Task) -> anyhow::Result<()>;
+    /// Find an existing task by its automated-extraction dedup key
+    /// (`source` + `source_message_id`), across *all* statuses — so the reviewer
+    /// never re-captures a commitment the user already triaged, completed, or
+    /// cancelled. Returns `None` when nothing matches.
+    async fn find_by_source_message_id(
+        &self,
+        source: &str,
+        source_message_id: &str,
+    ) -> anyhow::Result<Option<Task>>;
 }

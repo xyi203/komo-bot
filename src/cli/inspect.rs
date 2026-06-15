@@ -9,7 +9,7 @@ use crate::{
         repository::SessionRepository,
         task::{TaskRepository, TaskStatus},
     },
-    infra::db::Db,
+    infra::{db::Db, kanban::KanbanDb},
 };
 
 fn local_time(unix: i64) -> String {
@@ -51,8 +51,8 @@ pub async fn cron_list(db_url: &str) -> anyhow::Result<()> {
 }
 
 /// List open tasks grouped by status (inbox first — it needs triage).
-pub async fn task_list(db_url: &str) -> anyhow::Result<()> {
-    let db = Db::connect(db_url).await?;
+pub async fn task_list(kanban_url: &str) -> anyhow::Result<()> {
+    let db = KanbanDb::connect(kanban_url).await?;
     let open = TaskRepository::list_open(&db).await?;
 
     if open.is_empty() {

@@ -185,8 +185,17 @@ pub fn ensure_shion_home() -> PathBuf {
 
 /// Default database URL: `sqlite:<shion_home>/shion.db`.
 /// Creates the config directory on first use so SQLite can create the file.
+/// Holds disposable state (sessions, messages, session todos, pairings,
+/// reminders, skills, settings) — deletable to reset.
 pub fn default_db_url() -> String {
     format!("sqlite:{}", ensure_shion_home().join("shion.db").display())
+}
+
+/// Kanban database URL: `sqlite:<shion_home>/kanban.db`. Durable cross-session
+/// tasks live here, separate from `shion.db` so resetting the latter never
+/// wipes real task data.
+pub fn default_kanban_db_url() -> String {
+    format!("sqlite:{}", ensure_shion_home().join("kanban.db").display())
 }
 
 /// Maintenance cron schedule: `SHION_SCHEDULE` env > config.toml `schedule`

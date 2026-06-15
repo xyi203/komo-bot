@@ -44,6 +44,8 @@ hermes-agent 把"任务"拆成了三层，各管各的：会话内 todo（极简
 - `source_message_id`：可空，自动提取时的去重键（hermes 的 `idempotency_key` 思路）
 - `created_at` / `completed_at`
 
+持久任务存在**独立的 `~/.shion/kanban.db`**（`infra/kanban.rs` 的 `KanbanDb`），与会话/消息所在的 `shion.db` 分开——后者是可随手删除的 dev 状态、且 toasty schema 变更要靠删库重建，kanban 是真实个人数据不能被这种重置波及。session todo（会话内、可丢弃）留在 `shion.db`。
+
 刻意不加的字段（hermes 的取舍验证过）：数值优先级（hermes todo 完全靠列表顺序表达优先级，够用）。**Project → `board` 字符串字段已落地**（`domain/task.rs` 的 `Task.board`，空串=默认 board）：`task` 工具 capture/update 可带 `board`，list 可按 board 过滤，`shion task list` 以 `#board` 展示——多项目分组而不建 Project 实体，正是 hermes kanban 的做法。
 
 **刻意不做依赖图与 owner。** 调研过 hermes kanban（`task_links` 的 parent/child 边、`claim_lock`/`worker_pid`/`task_runs` 等）和 Claude Code 的 Task\* 工具（`blockedBy`/`blocks` 双向同步 + `owner`=agent id）后确认：那两套都是为**自主多 worker 编排 / multi-agent swarm** 服务的（hermes 的 kanban 工具对普通 chat 默认不可见，只给 dispatcher spawn 的 worker 用）。shion 是单 turn 个人助理，没有 dispatcher、没有 worker 群，加 `blockedBy`/`blocks`/`owner` 只会是没有消费者的死结构（与 §6 "无消费者不加字段" 同一原则）。个人语境下 "这事卡在谁身上" 由 `waiting_on` 字符串覆盖。

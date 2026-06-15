@@ -20,9 +20,13 @@ shion gateway restart              # regenerate plist + restart (picks up a rein
 shion gateway status               # launchd state (state/pid/last exit code)
 ```
 
-`~/.shion/shion.db` is disposable developer state — delete it freely to reset.
-After a schema change (new toasty model/field), delete `~/.shion/shion.db` —
-`push_schema` only runs for newly created database files.
+`~/.shion/shion.db` is disposable developer state (sessions, messages, session
+todos, skills, reminders, pairings, settings) — delete it freely to reset.
+Durable cross-session **tasks live in a separate file, `~/.shion/kanban.db`**
+(`infra/kanban.rs`), so resetting `shion.db` never wipes real task data.
+After a schema change, delete the affected file — `push_schema` only runs for
+newly created database files: a `TaskRecord` field change means deleting
+`kanban.db`, any other model means `shion.db`.
 
 Building requires `protoc` (`brew install protobuf`): the feishu channel's websocket
 frames are protobuf, and `lark-websocket-protobuf` compiles its `.proto` at build time.
@@ -92,11 +96,11 @@ CLI → AgentRuntime → Planner → ToolRegistry → MessageRepository → Resp
 - `tool.rs` — `Tool` trait (name / description / execute)
 - `message.rs`, `session.rs` — core value types
 
-`infra/db.rs` — the only place toasty (SQLite ORM) appears
-- `Db` struct wraps `Arc<Mutex<toasty::Db>>`
-- implements both `SessionRepository` and `MessageRepository`
-- `Db::connect(url)` checks if the db file exists; calls `push_schema()` only for new databases (toasty's `push_schema` is not idempotent)
-- toasty model structs (`SessionRecord`, `MessageRecord`) are private to this file
+`infra/db.rs` + `infra/kanban.rs` — the only places toasty (SQLite ORM) appears
+- `Db` (`infra/db.rs`) wraps `Arc<Mutex<toasty::Db>>` over `shion.db`; implements every repository trait *except* `TaskRepository` (sessions, messages, skills, reminders, session todos, pairings, settings)
+- `KanbanDb` (`infra/kanban.rs`) is a second, independent connection over `kanban.db`; it holds only `TaskRecord` and implements `TaskRepository`. Separate file = durable tasks survive a `shion.db` reset
+- both: `connect(url)` checks if the db file exists; calls `push_schema()` only for new databases (toasty's `push_schema` is not idempotent)
+- toasty model structs are private to their file
 - SQLite URL format: `sqlite:./path.db` (single colon, not `sqlite://`)
 
 `agent/runtime.rs` — application logic
@@ -116,7 +120,7 @@ CLI → AgentRuntime → Planner → ToolRegistry → MessageRepository → Resp
 
 `tools/time.rs` — first built-in tool; returns RFC 3339 UTC timestamp
 
-`domain/task.rs` + `tools/task.rs` — durable cross-session tasks (roadmap §2's "kanban layer", shaped after hermes-agent)
+`domain/task.rs` + `tools/task.rs` — durable cross-session tasks (roadmap §2's "kanban layer", shaped after hermes-agent), persisted by `KanbanDb` in its own `kanban.db`
 - single `Task` model: `status` (`inbox`→`todo`→`done`, plus `waiting`/`cancelled`), `waiting_on` (set = a commitment), optional `due_at`, `source`/`source_message_id` (origin session + dedup key for reviewer commitment extraction, see `ReviewSweep`), `board` (optional project/grouping label — a plain string, not a Project entity; the §2 escape hatch, as hermes does)
 - `task` tool actions: `capture` (defaults to inbox) / `list` (filter by `status` and/or `board`) / `update` / `complete`; no `plan_today` — daily planning belongs to the briefing sweep
 - operator view: `shion task list` (open tasks grouped by status, board shown as `#board`)

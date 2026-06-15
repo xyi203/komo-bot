@@ -23,6 +23,7 @@ use crate::{
     },
     infra::{
         db::Db,
+        kanban::KanbanDb,
         llm::{PreambleFn, build_llm},
         md_memory::MdMemoryStore,
     },
@@ -46,8 +47,13 @@ pub struct Wiring {
     pub memories: Arc<dyn MemoryRepository>,
 }
 
-/// Build the agent against `db`, gating side-effecting tools through `approver`.
-pub async fn build(db: Arc<Db>, approver: Arc<dyn Approver>) -> anyhow::Result<Wiring> {
+/// Build the agent against `db` (sessions/messages/etc.) and `kanban` (durable
+/// tasks, a separate file), gating side-effecting tools through `approver`.
+pub async fn build(
+    db: Arc<Db>,
+    kanban: Arc<KanbanDb>,
+    approver: Arc<dyn Approver>,
+) -> anyhow::Result<Wiring> {
     let model_config = ModelConfig::from_env()?;
     // File operations are confined to the current working directory.
     let workspace = Arc::new(Workspace::current_dir()?);
@@ -63,7 +69,7 @@ pub async fn build(db: Arc<Db>, approver: Arc<dyn Approver>) -> anyhow::Result<W
     tools.register(Arc::new(WebSearchTool::new()));
     tools.register(Arc::new(SessionTool::new(db.clone())));
     tools.register(Arc::new(ReminderTool::new(db.clone())));
-    tools.register(Arc::new(TaskTool::new(db.clone())));
+    tools.register(Arc::new(TaskTool::new(kanban.clone())));
     tools.register(Arc::new(TodoTool::new(db.clone())));
 
     // Memories live as markdown files under ~/.shion/memory/, shared by the
@@ -138,7 +144,7 @@ pub async fn build(db: Arc<Db>, approver: Arc<dyn Approver>) -> anyhow::Result<W
         aux_llm.clone(),
         memory_repo.clone(),
         skill_repo,
-        db.clone(),
+        kanban.clone(),
     ));
 
     let runtime = AgentRuntime {

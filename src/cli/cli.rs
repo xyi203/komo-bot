@@ -119,12 +119,15 @@ pub async fn run() -> anyhow::Result<()> {
     // The database always lives in the config directory; use SHION_HOME to
     // point at a different home (e.g. for tests or a second instance).
     let db = crate::config::default_db_url();
+    // Durable tasks live in a separate file so resetting `shion.db` (disposable
+    // dev state) never wipes them.
+    let kanban = crate::config::default_kanban_db_url();
     match cli.command {
-        Commands::Chat => chat::run(&db).await,
+        Commands::Chat => chat::run(&db, &kanban).await,
         Commands::Gateway { action } => match action {
             None => {
                 let schedule = crate::config::maintenance_schedule();
-                gateway::run(&db, &schedule).await
+                gateway::run(&db, &kanban, &schedule).await
             }
             Some(GatewayAction::Start) => service::start(),
             Some(GatewayAction::Stop) => service::stop(),
@@ -139,7 +142,7 @@ pub async fn run() -> anyhow::Result<()> {
             SessionAction::Clean => inspect::session_clean(&db).await,
         },
         Commands::Task { action } => match action {
-            TaskAction::List => inspect::task_list(&db).await,
+            TaskAction::List => inspect::task_list(&kanban).await,
         },
         Commands::Pair { action } => match action {
             PairAction::List => pair::list(&db).await,

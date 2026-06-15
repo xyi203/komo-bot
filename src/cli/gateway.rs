@@ -17,6 +17,7 @@ use crate::{
         db::Db,
         feishu::{FeishuChannel, FeishuSender},
         home_notifier::{HomeNotifier, TextSender},
+        kanban::KanbanDb,
         macos_notifier::MacosNotifier,
         telegram::{TelegramChannel, TelegramSender},
     },
@@ -25,7 +26,7 @@ use crate::{
 /// Run the always-on gateway: a persistent process hosting the maintenance
 /// scheduler. Ingress channels will be declared in ~/.shion/config.toml and
 /// wired here. Runs until Ctrl-C.
-pub async fn run(db_url: &str, schedule_expr: &str) -> anyhow::Result<()> {
+pub async fn run(db_url: &str, kanban_url: &str, schedule_expr: &str) -> anyhow::Result<()> {
     // Fail fast on a bad schedule before opening the db.
     let review_schedule = Schedule::parse(schedule_expr)?;
     let reminder_schedule = Schedule::parse("* * * * *")?;
@@ -34,13 +35,15 @@ pub async fn run(db_url: &str, schedule_expr: &str) -> anyhow::Result<()> {
     let briefing_schedule = briefing_expr.as_deref().map(Schedule::parse).transpose()?;
 
     let db = Arc::new(Db::connect(db_url).await?);
+    // Durable tasks in their own file, separate from disposable session state.
+    let kanban = Arc::new(KanbanDb::connect(kanban_url).await?);
 
     // Tool actions that need approval are gated over the chat channel: the
     // agent sends an approval prompt and waits for the user's `/approve` (or
     // `/deny`) reply. Shared with the dispatcher so the reply resolves the wait.
     let approvals = Arc::new(ApprovalState::new());
     let approver: Arc<dyn Approver> = Arc::new(ChatApprover::new(approvals.clone()));
-    let wired = wiring::build(db.clone(), approver).await?;
+    let wired = wiring::build(db.clone(), kanban.clone(), approver).await?;
 
     let review_sweep: Arc<dyn Maintenance> = Arc::new(ReviewSweep {
         sessions: wired.sessions.clone(),
@@ -97,7 +100,7 @@ pub async fn run(db_url: &str, schedule_expr: &str) -> anyhow::Result<()> {
         reminders: reminder_repo,
         notifier: notifier.clone(),
     });
-    let task_repo: Arc<dyn TaskRepository> = db.clone();
+    let task_repo: Arc<dyn TaskRepository> = kanban.clone();
     let task_sweep: Arc<dyn Maintenance> = Arc::new(TaskSweep {
         tasks: task_repo,
         notifier: notifier.clone(),
@@ -128,7 +131,7 @@ pub async fn run(db_url: &str, schedule_expr: &str) -> anyhow::Result<()> {
     // home notifier as reminders.
     if let Some(schedule) = briefing_schedule {
         let briefing_sweep: Arc<dyn Maintenance> = Arc::new(BriefingSweep {
-            tasks: db.clone(),
+            tasks: kanban.clone(),
             memories: wired.memories.clone(),
             llm: wired.aux_llm.clone(),
             notifier: notifier.clone(),

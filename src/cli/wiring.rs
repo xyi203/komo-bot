@@ -25,7 +25,7 @@ use crate::{
         db::Db,
         kanban::KanbanDb,
         llm::{PreambleFn, build_llm},
-        md_memory::MdMemoryStore,
+        memory_db::MemoryDb,
     },
     services::{skill_registry::SkillRegistry, tool_registry::ToolRegistry},
     tools::{
@@ -72,11 +72,19 @@ pub async fn build(
     tools.register(Arc::new(TaskTool::new(kanban.clone())));
     tools.register(Arc::new(TodoTool::new(db.clone())));
 
-    // Memories live as markdown files under ~/.shion/memory/, shared by the
-    // `memory` tool and the reflective reviewer.
-    let memory_repo: Arc<dyn MemoryRepository> = Arc::new(MdMemoryStore::new(
-        crate::config::shion_home().join("memory"),
-    ));
+    // Memories live in their own SQLite file (~/.shion/memory.db), shared by the
+    // `memory` tool, the reflective reviewer, the L1 pinned injection, and the
+    // briefing sweep. On first run it seeds itself from any legacy markdown
+    // memories under ~/.shion/memory/ (a one-time, no-op-once-populated import).
+    let memory_db = MemoryDb::connect(&crate::config::default_memory_db_url()).await?;
+    let imported = memory_db
+        .import_legacy_markdown(&crate::config::shion_home().join("memory"))
+        .await
+        .unwrap_or(0);
+    if imported > 0 {
+        tracing::info!(imported, "migrated legacy markdown memories into memory.db");
+    }
+    let memory_repo: Arc<dyn MemoryRepository> = Arc::new(memory_db);
     tools.register(Arc::new(MemoryTool::new(memory_repo.clone())));
 
     // The delegate tool runs a separate, tool-less sub-agent on the (optionally
@@ -85,7 +93,8 @@ pub async fn build(
     let aux_config = model_config.aux_variant();
     let aux_builder = Arc::new(SystemPromptBuilder::new(&aux_config));
     let aux_preamble: PreambleFn = Arc::new(move || aux_builder.build());
-    let aux_llm = build_llm(&aux_config, Vec::new(), aux_preamble)?;
+    // Aux/delegate sub-agents must not be fed the user's memory library.
+    let aux_llm = build_llm(&aux_config, Vec::new(), aux_preamble, None)?;
     tools.register(Arc::new(DelegateTool::new(aux_llm.clone())));
 
     // Skills load from, in priority order (first to define a name wins):
@@ -137,8 +146,14 @@ pub async fn build(
     );
     let preamble: PreambleFn = Arc::new(move || prompt_builder.build());
 
-    // Hand the same tool instances to the LLM so the model can call them.
-    let llm = build_llm(&model_config, tools.tools(), preamble)?;
+    // Hand the same tool instances to the LLM so the model can call them, plus
+    // the memory store for L1 pinned injection (main agent only).
+    let llm = build_llm(
+        &model_config,
+        tools.tools(),
+        preamble,
+        Some(memory_repo.clone()),
+    )?;
     let skill_repo: Arc<dyn SkillRepository> = db.clone();
     let reviewer: Arc<dyn Reviewer> = Arc::new(ReflectiveReviewer::new(
         aux_llm.clone(),

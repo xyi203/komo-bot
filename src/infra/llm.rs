@@ -11,9 +11,11 @@ use rig::{
 };
 
 use crate::{
+    agent::system_prompt::render_pinned_memory_block,
     config::{ModelConfig, Provider},
     domain::{
         llm::LlmClient,
+        memory::{MemoryContext, MemoryRepository},
         message::{Message, Role},
         session::Session,
         tool::Tool,
@@ -38,6 +40,10 @@ pub struct RigLlm<M: CompletionModel> {
     max_turns: usize,
     /// Rebuilds the system prompt each turn (see [`PreambleFn`]).
     preamble: PreambleFn,
+    /// Optional long-term memory store. When set (the main agent), each turn's
+    /// L1 pinned profile is injected after the preamble. `None` for aux/delegate
+    /// sub-agents, which must not be fed the user's memory library.
+    memories: Option<Arc<dyn MemoryRepository>>,
 }
 
 #[async_trait]
@@ -63,8 +69,28 @@ where
         // (`Arc<model>` + an `Arc`-backed tool handle), and its `preamble` field
         // is public, so we clone-and-override rather than mutate shared state —
         // keeping concurrent sessions in the gateway independent.
+        let mut preamble = (self.preamble)();
+
+        // L1 pinned-memory injection: appended after the volatile tier so the
+        // stable+context+volatile prefix stays byte-stable (pinned changes only
+        // when the pinned set changes, far less than per turn). Failure is
+        // non-fatal — memory is background context, it must not fail a reply —
+        // but it is logged, or "why doesn't it know me today" is unanswerable.
+        if let Some(memories) = &self.memories {
+            let ctx = MemoryContext::from_session(&session.id);
+            match memories.pinned(&ctx).await {
+                Ok(pinned) => {
+                    if let Some(block) = render_pinned_memory_block(&pinned) {
+                        preamble.push_str("\n\n");
+                        preamble.push_str(&block);
+                    }
+                }
+                Err(error) => tracing::warn!(%error, "failed to load pinned memories"),
+            }
+        }
+
         let mut agent = self.agent.clone();
-        agent.preamble = Some((self.preamble)());
+        agent.preamble = Some(preamble);
 
         let reply = agent
             .prompt(prompt)
@@ -81,11 +107,14 @@ where
 /// per turn to (re)assemble the system prompt — typically wrapping a
 /// [`crate::agent::system_prompt::SystemPromptBuilder`]. The factory's initial
 /// output is baked into the agent; each turn overrides it. The concrete
-/// provider model type is erased.
+/// provider model type is erased. `memories` is the optional long-term store
+/// for L1 pinned injection — `Some` for the main agent, `None` for aux/delegate
+/// sub-agents.
 pub fn build_llm(
     config: &ModelConfig,
     tools: Vec<Arc<dyn Tool>>,
     preamble: PreambleFn,
+    memories: Option<Arc<dyn MemoryRepository>>,
 ) -> anyhow::Result<Arc<dyn LlmClient>> {
     let adapters: Vec<Box<dyn ToolDyn>> = tools
         .into_iter()
@@ -112,6 +141,7 @@ pub fn build_llm(
                 agent,
                 max_turns,
                 preamble,
+                memories: memories.clone(),
             }) as Arc<dyn LlmClient>
         }
         Provider::OpenAi => {
@@ -127,6 +157,7 @@ pub fn build_llm(
                 agent,
                 max_turns,
                 preamble,
+                memories: memories.clone(),
             }) as Arc<dyn LlmClient>
         }
         Provider::Anthropic => {
@@ -142,6 +173,7 @@ pub fn build_llm(
                 agent,
                 max_turns,
                 preamble,
+                memories: memories.clone(),
             }) as Arc<dyn LlmClient>
         }
         Provider::OpenRouter => {
@@ -157,6 +189,7 @@ pub fn build_llm(
                 agent,
                 max_turns,
                 preamble,
+                memories: memories.clone(),
             }) as Arc<dyn LlmClient>
         }
     };

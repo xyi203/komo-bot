@@ -951,7 +951,7 @@ mod tests {
     #[test]
     fn briefing_prompt_skips_stale_memories() {
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
-        let mut old = Memory::new(MemoryKind::User, "ancient");
+        let mut old = Memory::new(MemoryKind::Profile, "ancient");
         old.created_at = now - BRIEFING_MEMORY_WINDOW_SECS - 1;
         // Only a stale memory, no tasks → nothing recent → no briefing.
         assert!(briefing_prompt(&[], std::slice::from_ref(&old), now).is_none());

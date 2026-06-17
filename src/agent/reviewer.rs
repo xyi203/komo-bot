@@ -5,7 +5,10 @@ use serde::Deserialize;
 
 use crate::domain::{
     llm::LlmClient,
-    memory::{Memory, MemoryKind, MemoryRepository},
+    memory::{
+        Memory, MemoryConfidence, MemoryContext, MemoryKind, MemoryRepository, MemoryStatus,
+        parse_memory_kind,
+    },
     message::{Message, Role},
     repository::SkillRepository,
     reviewer::{ReviewOutcome, Reviewer, SELF_REVIEW_PROMPT},
@@ -52,17 +55,29 @@ impl Reviewer for ReflectiveReviewer {
             return Ok(ReviewOutcome::default());
         };
 
+        let ctx = MemoryContext::from_session(&session.id);
         let mut outcome = ReviewOutcome::default();
         for suggestion in suggestions.memories {
             if should_skip(&suggestion.content) {
                 continue;
             }
-            let mut memory = Memory::new(
-                suggestion.kind.unwrap_or(MemoryKind::User),
-                suggestion.content,
-            );
+            let kind = suggestion
+                .kind
+                .as_deref()
+                .map(parse_memory_kind)
+                .unwrap_or(MemoryKind::Fact);
+            let mut memory = Memory::new(kind, suggestion.content);
+            // Automated extraction is a low-trust suggestion: it lands as a
+            // Candidate the user confirms or discards (same governance as task
+            // inbox), never a pinned/active memory. Scope it to the origin so a
+            // channel-scoped fact never leaks into another chat.
+            memory.status = MemoryStatus::Candidate;
+            memory.confidence = MemoryConfidence::Extracted;
+            memory.scope = ctx.write_scope();
             // Tag the origin so a later answer can trace why shion believes this.
             memory.source = session.id.clone();
+            // Content-derived dedup key, so future dedup can recognize a re-extraction.
+            memory.source_message_id = memory_key(&memory.content);
             self.memories.save(&memory).await?;
             outcome.memories_written.push(memory.id);
         }
@@ -121,7 +136,20 @@ impl Reviewer for ReflectiveReviewer {
 /// over the whitespace-normalized lowercased title. Stable across sweeps and
 /// platforms, so the same obligation always maps to the same key.
 fn commitment_key(title: &str) -> String {
-    let norm = title
+    format!("commit-{:016x}", fnv1a(title))
+}
+
+/// Content-derived dedup key for an extracted memory (same FNV-1a-over-
+/// normalized-text scheme as [`commitment_key`]), so a re-extraction of the
+/// same fact maps to the same key.
+fn memory_key(content: &str) -> String {
+    format!("mem-{:016x}", fnv1a(content))
+}
+
+/// FNV-1a over whitespace-normalized lowercased text. Deterministic, dependency-
+/// free, stable across sweeps and platforms.
+fn fnv1a(text: &str) -> u64 {
+    let norm = text
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -131,7 +159,7 @@ fn commitment_key(title: &str) -> String {
         hash ^= *byte as u64;
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    format!("commit-{hash:016x}")
+    hash
 }
 
 fn review_prompt(session: &Session) -> String {
@@ -144,7 +172,7 @@ fn review_prompt(session: &Session) -> String {
 
     format!(
         "{SELF_REVIEW_PROMPT}\n\nReturn only JSON in this exact shape:\n\
-         {{\"memories\":[{{\"kind\":\"user|feedback|project|reference\",\"content\":\"...\"}}],\
+         {{\"memories\":[{{\"kind\":\"profile|preference|feedback|project|person|fact|decision|reference\",\"content\":\"...\"}}],\
          \"skills\":[{{\"name\":\"class-level-skill-name\",\"description\":\"...\",\
          \"instructions\":\"full patched skill body\"}}],\
          \"commitments\":[{{\"title\":\"short actionable obligation\",\
@@ -185,8 +213,11 @@ struct CommitmentSuggestion {
 
 #[derive(Debug, Deserialize)]
 struct MemorySuggestion {
+    /// A free-form kind string parsed leniently (`parse_memory_kind` accepts the
+    /// legacy `user` vocabulary and falls back to `fact`), so a model returning
+    /// an out-of-vocabulary kind never fails the whole extraction.
     #[serde(default)]
-    kind: Option<MemoryKind>,
+    kind: Option<String>,
     content: String,
 }
 
@@ -417,7 +448,39 @@ mod tests {
         .unwrap();
 
         assert_eq!(parsed.memories.len(), 1);
-        assert_eq!(parsed.memories[0].kind, Some(MemoryKind::User));
+        // Legacy `user` kind parses leniently to `Profile`.
+        assert_eq!(
+            parsed.memories[0].kind.as_deref().map(parse_memory_kind),
+            Some(MemoryKind::Profile)
+        );
+    }
+
+    #[tokio::test]
+    async fn extracted_memory_lands_as_scoped_candidate() {
+        let reply = r#"{"memories":[{"kind":"preference","content":"prefers concise replies"}],"skills":[],"commitments":[]}"#;
+        let tasks = Arc::new(FakeTasks::default());
+        let memories = Arc::new(FakeMemories::default());
+        let reviewer = ReflectiveReviewer::new(
+            Arc::new(FixedLlm(reply.to_string())),
+            memories.clone(),
+            Arc::new(FakeSkills::default()),
+            tasks,
+        );
+
+        reviewer.review(&session("telegram:42")).await.unwrap();
+
+        let rows = memories.0.lock().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].status, MemoryStatus::Candidate);
+        assert_eq!(rows[0].confidence, MemoryConfidence::Extracted);
+        assert_eq!(
+            rows[0].scope,
+            crate::domain::memory::MemoryScope::Channel {
+                platform: "telegram".into(),
+                chat_id: "42".into()
+            }
+        );
+        assert!(!rows[0].source_message_id.is_empty());
     }
 
     #[test]

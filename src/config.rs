@@ -198,6 +198,13 @@ pub fn default_kanban_db_url() -> String {
     format!("sqlite:{}", ensure_shion_home().join("kanban.db").display())
 }
 
+/// Memory database URL: `sqlite:<shion_home>/memory.db`. Durable long-term
+/// memories live here, separate from `shion.db` (like `kanban.db`) so resetting
+/// the session db never wipes real personal data.
+pub fn default_memory_db_url() -> String {
+    format!("sqlite:{}", ensure_shion_home().join("memory.db").display())
+}
+
 /// Maintenance cron schedule: `SHION_SCHEDULE` env > config.toml `schedule`
 /// > hourly default.
 pub fn maintenance_schedule() -> String {

@@ -18,15 +18,23 @@ shion gateway start                # install + start under launchd (auto-restart
 shion gateway stop                 # stop and remove from launchd
 shion gateway restart              # regenerate plist + restart (picks up a reinstalled binary)
 shion gateway status               # launchd state (state/pid/last exit code)
+
+shion memory list [--status S]     # list/triage memories (candidate/active/archived/rejected)
+shion memory search <query>        # substring search across all memories
+shion memory promote <id>          # candidate → active+confirmed
+shion memory reject <id>           # candidate → rejected
+shion memory pin <id>              # pin into the L1 per-turn profile (manual-only path)
 ```
 
 `~/.shion/shion.db` is disposable developer state (sessions, messages, session
 todos, skills, reminders, pairings, settings) — delete it freely to reset.
-Durable cross-session **tasks live in a separate file, `~/.shion/kanban.db`**
-(`infra/kanban.rs`), so resetting `shion.db` never wipes real task data.
-After a schema change, delete the affected file — `push_schema` only runs for
-newly created database files: a `TaskRecord` field change means deleting
-`kanban.db`, any other model means `shion.db`.
+Two kinds of **durable personal data live in their own files** so resetting
+`shion.db` never wipes them: cross-session **tasks in `~/.shion/kanban.db`**
+(`infra/kanban.rs`) and long-term **memories in `~/.shion/memory.db`**
+(`infra/memory_db.rs`). After a schema change, delete the affected file —
+`push_schema` only runs for newly created database files: a `TaskRecord` change
+means deleting `kanban.db`, a `MemoryRecord` change means `memory.db`, any other
+model means `shion.db`.
 
 Building requires `protoc` (`brew install protobuf`): the feishu channel's websocket
 frames are protobuf, and `lark-websocket-protobuf` compiles its `.proto` at build time.
@@ -96,10 +104,11 @@ CLI → AgentRuntime → Planner → ToolRegistry → MessageRepository → Resp
 - `tool.rs` — `Tool` trait (name / description / execute)
 - `message.rs`, `session.rs` — core value types
 
-`infra/db.rs` + `infra/kanban.rs` — the only places toasty (SQLite ORM) appears
-- `Db` (`infra/db.rs`) wraps `Arc<Mutex<toasty::Db>>` over `shion.db`; implements every repository trait *except* `TaskRepository` (sessions, messages, skills, reminders, session todos, pairings, settings)
+`infra/db.rs` + `infra/kanban.rs` + `infra/memory_db.rs` — the only places toasty (SQLite ORM) appears
+- `Db` (`infra/db.rs`) wraps `Arc<Mutex<toasty::Db>>` over `shion.db`; implements every repository trait *except* `TaskRepository`/`MemoryRepository` (sessions, messages, skills, reminders, session todos, pairings, settings)
 - `KanbanDb` (`infra/kanban.rs`) is a second, independent connection over `kanban.db`; it holds only `TaskRecord` and implements `TaskRepository`. Separate file = durable tasks survive a `shion.db` reset
-- both: `connect(url)` checks if the db file exists; calls `push_schema()` only for new databases (toasty's `push_schema` is not idempotent)
+- `MemoryDb` (`infra/memory_db.rs`) is a third, independent connection over `memory.db`; it holds only `MemoryRecord` and implements `MemoryRepository`. On first run it seeds itself from legacy `~/.shion/memory/*.md` via `import_legacy_markdown` (no-op once populated)
+- all: `connect(url)` checks if the db file exists; calls `push_schema()` only for new databases (toasty's `push_schema` is not idempotent)
 - toasty model structs are private to their file
 - SQLite URL format: `sqlite:./path.db` (single colon, not `sqlite://`)
 
@@ -132,12 +141,19 @@ CLI → AgentRuntime → Planner → ToolRegistry → MessageRepository → Resp
 - `todo` tool: call with no args to read; pass `todos` to replace the whole list (full-list replace, no merge). Reads the current session from the ambient turn context (`current_session`); inert (no session) for aux sub-agents and sweeps
 - the turn's session context is established for BOTH paths: the gateway dispatcher sets it (with a real `ReplySink`), and `AgentRuntime::handle_input` sets a *detached* context (no-op sink) when none exists, so the REPL gets `todo` too — see `SessionContext::detached`
 
+`domain/memory.rs` + `tools/memory.rs` + `infra/memory_db.rs` — long-term memory as three surfaces (roadmap §6/§1; design in `docs/memory-injection-plan.md`)
+- `Memory` model is governed and scoped: `kind` (profile/preference/feedback/project/person/fact/decision/reference), `status` (candidate→active, plus archived/rejected), `confidence` (extracted/inferred/confirmed/user_written), `importance`, `pinned`, `scope` (`MemoryScope` global/project/channel/session, serialized as `scope_type`+`scope_key`), `source`/`source_message_id`, timestamps, `expires_at`/`last_used_at`. `MemoryContext::from_session` derives the turn's `allowed_scopes` from the session id (chat → global+channel+session; CLI → global+session, **never** infers project from chat)
+- **L1 pinned** (done): `MemoryRepository::pinned(ctx)` filters `is_pinnable` (pinned + active + confirmed/user_written + identity-kind + in-scope); `system_prompt::render_pinned_memory_block` renders an ≤800-char block injected in `infra/llm.rs::complete` **after** the volatile tier (cache-stable), marked `<!-- shion:memory:pinned -->`, flagged as untrusted data. Main agent only (`build_llm(..., Some(repo))`); aux/delegate get `None`
+- **L2 tool/governance** (done): `memory` tool `save/search/list/update/promote/reject/archive`; `search` is scope-bounded (`MemoryQuery` + `rerank_score`: lexical `LIKE` + importance/confidence/recency, no embedding). Operator CLI `shion memory list/search/promote/reject/pin`. `pin` is the manual-only path into L1 — automated extraction never pins
+- reviewer writes extractions as `candidate + extracted`, scoped to the origin channel, deduped via `find_by_source_message_id` (same governance as task inbox — user triages candidates up to active/pinned)
+- **L3 active recall** (done): `MemoryRepository::recall(ctx, text, limit)` scores active, in-scope memories against the turn's user message by **token overlap** (`recall_terms` = ASCII words + CJK bigrams + stopword filter; `recall_score`), distinct from L2 `search`'s whole-query substring match. Top `RECALL_LIMIT`=5 rendered by `system_prompt::render_recalled_memory_block` into an ≤2000-char block (each line `source:`-tagged, untrusted caveat, `<!-- shion:memory:recall -->`), injected in `infra/llm.rs::complete` **after** pinned (fixed `volatile | pinned | recall` order; pinned hits deduped out of recall). Recall failure is non-fatal but `warn!`-logged. Surfaced memories get `last_used_at` stamped via `MemoryRepository::mark_used` (only touches `last_used_at`, not `updated_at`) on a spawned best-effort task off the reply path — a Phase 4 usage signal
+
 `cli/chat.rs` — wires everything together; creates `Arc<Db>` and passes it as both repos
 - Session ids are program-managed (uuid v7); every run starts a fresh session. `/new` and `/clear` are equivalent — both open a new session. There is no user-supplied session id and no `/session` subcommand.
 
 `agent/daemon.rs` — background maintenance supervisor, hosted by the gateway (pattern borrowed from gbrain's `autopilot` supervisor)
 - `Schedule` wraps `croner` (5-field Unix cron, e.g. `0 * * * *`); `Maintenance` trait is the scheduled unit of work
-- `ReviewSweep` is the one fixed action: run the reflective reviewer over every stored session with ≥1 user turn. Beyond memories/skills, the reviewer also extracts commitments ("I'll do X", "waiting on Y") and captures them as `inbox` tasks tagged with the origin `source` + a content-derived `source_message_id` dedup key (`find_by_source_message_id` guards against re-capturing across sweeps). Auto-extracted tasks only ever land in `inbox`, never `todo` — the user triages them (same governance as auto-written memories).
+- `ReviewSweep` is the one fixed action: run the reflective reviewer over every stored session with ≥1 user turn. Beyond memories/skills, the reviewer also extracts commitments ("I'll do X", "waiting on Y") and captures them as `inbox` tasks tagged with the origin `source` + a content-derived `source_message_id` dedup key (`find_by_source_message_id` guards against re-capturing across sweeps). Auto-extracted tasks only ever land in `inbox`, never `todo`, and extracted memories land as `candidate` (scoped to the origin channel, deduped by `find_by_source_message_id`), never pinned/active — the user triages both up the ladder (`shion task` / `shion memory promote|pin`).
 - `ReminderSweep` delivers due reminders via `Notifier` every minute (10-min grace window; older ones are marked `missed`)
 - `TaskSweep` notifies once when an open task comes due (the task stays open; `due_notified_at` is the at-most-once guard)
 - `BriefingSweep` is the opt-in daily briefing (roadmap §4): it reads open tasks + recently-learned memories, lets the aux LLM compose a short digest (`briefing_prompt` is the pure, clock-injected prompt builder — returns `None` when there's nothing worth a ping), and delivers it through the same `Notifier`. Only scheduled when `briefing_schedule` is set (no default — proactive pings stay opt-in); wired in `cli/gateway.rs`.

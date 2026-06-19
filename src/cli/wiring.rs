@@ -168,6 +168,7 @@ pub async fn build(
         tools,
         sessions: db.clone(),
         messages: db.clone(),
+        runs: db.clone(),
         reviewer: Some(reviewer.clone()),
         review_interval: env.review_interval.filter(|v| *v > 0).unwrap_or(10),
     };

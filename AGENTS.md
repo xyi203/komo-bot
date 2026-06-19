@@ -24,17 +24,30 @@ shion memory search <query>        # substring search across all memories
 shion memory promote <id>          # candidate → active+confirmed
 shion memory reject <id>           # candidate → rejected
 shion memory pin <id>              # pin into the L1 per-turn profile (manual-only path)
+
+shion run list [--limit N]         # recent runs (one per turn), newest first
+shion run inspect <id>             # one run in full: input, plan, outcome, every tool step
 ```
 
+Logs: a `tracing` subscriber is installed in `main.rs` (`init_tracing`) — without
+it every `info!`/`warn!`/`debug!` is a silent no-op. Output goes to stderr
+(launchd captures the gateway's via the plist's `StandardErrorPath` →
+`~/.shion/logs/gateway.err.log`). Level is `SHION_LOG` (e.g. `SHION_LOG=debug`),
+defaulting to `info,toasty=warn` (shion's own logs at info, ORM schema chatter
+muted). Each turn runs inside a `run` span (`run_id`) and each tool call inside a
+`tool` span (`name`/`seq`), so live logs line up with the persisted run ledger.
+
 `~/.shion/shion.db` is disposable developer state (sessions, messages, session
-todos, skills, reminders, pairings, settings) — delete it freely to reset.
+todos, skills, reminders, pairings, settings, **run ledger**) — delete it freely
+to reset.
 Two kinds of **durable personal data live in their own files** so resetting
 `shion.db` never wipes them: cross-session **tasks in `~/.shion/kanban.db`**
 (`infra/kanban.rs`) and long-term **memories in `~/.shion/memory.db`**
 (`infra/memory_db.rs`). After a schema change, delete the affected file —
 `push_schema` only runs for newly created database files: a `TaskRecord` change
 means deleting `kanban.db`, a `MemoryRecord` change means `memory.db`, any other
-model means `shion.db`.
+model means `shion.db` (e.g. a `RunRecord`/`RunStepRecord` change — the run
+ledger lives in `shion.db`).
 
 Building requires `protoc` (`brew install protobuf`): the feishu channel's websocket
 frames are protobuf, and `lark-websocket-protobuf` compiles its `.proto` at build time.
@@ -105,7 +118,7 @@ CLI → AgentRuntime → Planner → ToolRegistry → MessageRepository → Resp
 - `message.rs`, `session.rs` — core value types
 
 `infra/db.rs` + `infra/kanban.rs` + `infra/memory_db.rs` — the only places toasty (SQLite ORM) appears
-- `Db` (`infra/db.rs`) wraps `Arc<Mutex<toasty::Db>>` over `shion.db`; implements every repository trait *except* `TaskRepository`/`MemoryRepository` (sessions, messages, skills, reminders, session todos, pairings, settings)
+- `Db` (`infra/db.rs`) wraps `Arc<Mutex<toasty::Db>>` over `shion.db`; implements every repository trait *except* `TaskRepository`/`MemoryRepository` (sessions, messages, skills, reminders, session todos, pairings, settings, the **run ledger** `RunRepository`)
 - `KanbanDb` (`infra/kanban.rs`) is a second, independent connection over `kanban.db`; it holds only `TaskRecord` and implements `TaskRepository`. Separate file = durable tasks survive a `shion.db` reset
 - `MemoryDb` (`infra/memory_db.rs`) is a third, independent connection over `memory.db`; it holds only `MemoryRecord` and implements `MemoryRepository`. On first run it seeds itself from legacy `~/.shion/memory/*.md` via `import_legacy_markdown` (no-op once populated)
 - all: `connect(url)` checks if the db file exists; calls `push_schema()` only for new databases (toasty's `push_schema` is not idempotent)
@@ -113,8 +126,9 @@ CLI → AgentRuntime → Planner → ToolRegistry → MessageRepository → Resp
 - SQLite URL format: `sqlite:./path.db` (single colon, not `sqlite://`)
 
 `agent/runtime.rs` — application logic
-- `AgentRuntime` holds `Arc<dyn SessionRepository>` + `Arc<dyn MessageRepository>` — no knowledge of toasty
+- `AgentRuntime` holds `Arc<dyn SessionRepository>` + `Arc<dyn MessageRepository>` + `Arc<dyn RunRepository>` — no knowledge of toasty
 - `handle_input` owns the session lifecycle: load-or-create, append messages, dispatch plan, persist reply
+- `run_turn` wraps each turn in one ledger `Run` (open → set `RunContext` task-local + a `run` tracing span around `turn_body` → finalize with status/output/error). All ledger writes are best-effort (logged, never change the turn result). `turn_body` is the former `handle_input` body
 
 `agent/planner.rs` — `KeywordPlanner`
 - v0.1 rule-based: routes "time" / "now" / "时间" keywords to the `time` tool; everything else → `RespondDirectly` (answered by the LLM)
@@ -126,6 +140,8 @@ CLI → AgentRuntime → Planner → ToolRegistry → MessageRepository → Resp
 - sends the full session history: prior turns go through `with_history`, the latest user message is the prompt
 
 `services/tool_registry.rs` — `HashMap<String, Box<dyn Tool>>` with `register` / `execute`
+- `execute_isolated` is the single choke point **both** tool-invocation paths funnel through (LLM function-calling via `infra/rig_tool.rs`, and keyword-routed `ToolRegistry::execute`). It runs each tool on its own panic-catching task, and — when a `RunContext` is in scope (`current_run`) — records the call as a `RunStep` (best-effort) and wraps it in a `tool` tracing span. This is why the ledger sees **every** tool call, not just the keyword-routed ones
+- the `SessionContext` (`SESSION`) and `RunContext` (`RUN`) task-locals both ride here because rig's `ToolDyn::call` signature is fixed; `execute_isolated` re-establishes `SESSION` across its `spawn` and instruments the spawn with the tool span
 
 `tools/time.rs` — first built-in tool; returns RFC 3339 UTC timestamp
 
@@ -147,6 +163,15 @@ CLI → AgentRuntime → Planner → ToolRegistry → MessageRepository → Resp
 - **L2 tool/governance** (done): `memory` tool `save/search/list/update/promote/reject/archive`; `search` is scope-bounded (`MemoryQuery` + `rerank_score`: lexical `LIKE` + importance/confidence/recency, no embedding). Operator CLI `shion memory list/search/promote/reject/pin`. `pin` is the manual-only path into L1 — automated extraction never pins
 - reviewer writes extractions as `candidate + extracted`, scoped to the origin channel, deduped via `find_by_source_message_id` (same governance as task inbox — user triages candidates up to active/pinned)
 - **L3 active recall** (done): `MemoryRepository::recall(ctx, text, limit)` scores active, in-scope memories against the turn's user message by **token overlap** (`recall_terms` = ASCII words + CJK bigrams + stopword filter; `recall_score`), distinct from L2 `search`'s whole-query substring match. Top `RECALL_LIMIT`=5 rendered by `system_prompt::render_recalled_memory_block` into an ≤2000-char block (each line `source:`-tagged, untrusted caveat, `<!-- shion:memory:recall -->`), injected in `infra/llm.rs::complete` **after** pinned (fixed `volatile | pinned | recall` order; pinned hits deduped out of recall). Recall failure is non-fatal but `warn!`-logged. Surfaced memories get `last_used_at` stamped via `MemoryRepository::mark_used` (only touches `last_used_at`, not `updated_at`) on a spawned best-effort task off the reply path — a Phase 4 usage signal
+
+`domain/run.rs` + `RunRepository` (impl in `infra/db.rs`) — the **run ledger**: an execution/audit record of every agent turn (roadmap §7)
+- one `Run` per turn (`id`, `session_id`, `input`, `plan` summary, `status` running/done/failed, `final_output`, `error`, timestamps) and one `RunStep` per tool call (`seq`, `tool_name`, `args`, `result`, `error`, `ok`, timestamps). Lives in `shion.db` — execution state bound to a session, disposable like messages, **not** durable personal data
+- steps are captured at `execute_isolated` (see `services/tool_registry.rs`), so the ledger covers LLM-driven and keyword-routed tool calls alike. `RunContext` carries a shared `seq` counter so steps order stably even across the tool's spawned task
+- every write is best-effort (warn-logged, never fails a turn or a tool) — same contract as memory `mark_used`
+- **redaction**: step `args` are stored verbatim *except* each `Tool` may scrub its own via `Tool::redact_args` (default identity) — `shell` strips secret-looking substrings (`key=value`, `Bearer`, `--password`, high-entropy tokens), `file` drops the write `content` body. `result` is truncated but not scrubbed (shell *output* can still contain secrets — accepted, `shion.db` is local/disposable). Fields are length-capped (`RUN_FIELD_CAP`/`STEP_FIELD_CAP`)
+- aux sub-agents and maintenance sweeps run without a `RunContext`, so their tool use never enters the ledger
+- operator view: `shion run list [--limit N]` / `shion run inspect <id>` (`cli/inspect.rs`)
+- deliberately NOT in v1: a `recoverable` flag / `resume` (no consumer yet — roadmap §6's "no dead fields"); ledger pruning (runs accumulate like messages; a later operator action can trim)
 
 `cli/chat.rs` — wires everything together; creates `Arc<Db>` and passes it as both repos
 - Session ids are program-managed (uuid v7); every run starts a fresh session. `/new` and `/clear` are equivalent — both open a new session. There is no user-supplied session id and no `/session` subcommand.

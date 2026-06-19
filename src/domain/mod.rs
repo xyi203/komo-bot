@@ -11,6 +11,7 @@ pub mod planner;
 pub mod reminder;
 pub mod repository;
 pub mod reviewer;
+pub mod run;
 pub mod session;
 pub mod skill;
 pub mod task;

@@ -36,6 +36,11 @@ enum Commands {
         #[command(subcommand)]
         action: TaskAction,
     },
+    /// Inspect the run ledger (every agent turn and its tool steps)
+    Run {
+        #[command(subcommand)]
+        action: RunAction,
+    },
     /// Inspect and govern the long-term memory library
     Memory {
         #[command(subcommand)]
@@ -79,6 +84,21 @@ enum CronAction {
 enum TaskAction {
     /// List open tasks (inbox / todo / waiting), grouped by status
     List,
+}
+
+#[derive(Subcommand)]
+enum RunAction {
+    /// List recent runs (most recent first)
+    List {
+        /// Maximum number of runs to show
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Show one run in full, including every tool step
+    Inspect {
+        /// Run id (as shown by `run list`)
+        id: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -178,6 +198,10 @@ pub async fn run() -> anyhow::Result<()> {
         },
         Commands::Task { action } => match action {
             TaskAction::List => inspect::task_list(&kanban).await,
+        },
+        Commands::Run { action } => match action {
+            RunAction::List { limit } => inspect::run_list(&db, limit).await,
+            RunAction::Inspect { id } => inspect::run_inspect(&db, &id).await,
         },
         Commands::Memory { action } => {
             let url = crate::config::default_memory_db_url();

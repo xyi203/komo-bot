@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use tracing::{Instrument, info, info_span, warn};
 
 use crate::domain::{
-    error::DomainError,
     gateway::ReplySink,
     run::{RunRepository, RunStep, STEP_FIELD_CAP, truncate},
     tool::Tool,
@@ -91,6 +90,11 @@ impl RunContext {
     fn next_seq(&self) -> i64 {
         self.seq.fetch_add(1, Ordering::Relaxed)
     }
+
+    /// How many tool steps have been claimed so far (the post-turn count).
+    pub fn steps_count(&self) -> i64 {
+        self.seq.load(Ordering::Relaxed)
+    }
 }
 
 tokio::task_local! {
@@ -122,29 +126,11 @@ impl ToolRegistry {
         self.tools.insert(tool.name().to_string(), tool);
     }
 
-    pub fn get(&self, name: &str) -> Option<&dyn Tool> {
-        self.tools.get(name).map(|t| t.as_ref())
-    }
-
-    /// All registered tools, shared via `Arc` (e.g. to hand to the LLM agent).
+    /// All registered tools, shared via `Arc` (handed to the LLM agent in
+    /// `build_llm`). The registry is now purely this catalog — the LLM owns
+    /// tool dispatch via rig, so there is no keyword-routed execute path.
     pub fn tools(&self) -> Vec<Arc<dyn Tool>> {
         self.tools.values().cloned().collect()
-    }
-
-    pub async fn execute(&self, name: &str, input: String) -> anyhow::Result<String> {
-        let tool = self
-            .tools
-            .get(name)
-            .ok_or_else(|| DomainError::ToolNotFound(name.to_string()))?
-            .clone();
-        execute_isolated(tool, input).await
-    }
-
-    pub fn tool_descriptions(&self) -> Vec<(&str, &str)> {
-        self.tools
-            .values()
-            .map(|t| (t.name(), t.description()))
-            .collect()
     }
 }
 
@@ -354,20 +340,11 @@ mod tests {
 
     #[tokio::test]
     async fn panicking_tool_returns_error_instead_of_crashing() {
-        let mut registry = ToolRegistry::new();
-        registry.register(Arc::new(PanickingTool));
-        let err = registry
-            .execute("boom", String::new())
+        let err = execute_isolated(Arc::new(PanickingTool), String::new())
             .await
             .expect_err("panic should surface as an error");
         let msg = err.to_string();
         assert!(msg.contains("panicked"), "unexpected error: {msg}");
         assert!(msg.contains("kaboom"), "unexpected error: {msg}");
-    }
-
-    #[tokio::test]
-    async fn unknown_tool_is_an_error() {
-        let registry = ToolRegistry::new();
-        assert!(registry.execute("nope", String::new()).await.is_err());
     }
 }

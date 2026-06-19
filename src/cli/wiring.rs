@@ -9,8 +9,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use crate::{
     agent::{
-        planner::KeywordPlanner, reviewer::ReflectiveReviewer, runtime::AgentRuntime,
-        system_prompt::SystemPromptBuilder,
+        reviewer::ReflectiveReviewer, runtime::AgentRuntime, system_prompt::SystemPromptBuilder,
     },
     config::ModelConfig,
     domain::{
@@ -163,9 +162,7 @@ pub async fn build(
     ));
 
     let runtime = AgentRuntime {
-        planner: Box::new(KeywordPlanner),
         llm,
-        tools,
         sessions: db.clone(),
         messages: db.clone(),
         runs: db.clone(),

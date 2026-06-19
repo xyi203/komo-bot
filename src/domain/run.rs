@@ -60,15 +60,17 @@ pub fn parse_run_status(s: &str) -> anyhow::Result<RunStatus> {
     }
 }
 
-/// One agent turn: the user input, the planner decision, the final reply, and
-/// the outcome. Steps (tool calls) hang off it by `run_id`.
+/// One agent turn: the user input, a short outcome summary, the final reply,
+/// and the status. Steps (tool calls) hang off it by `run_id`.
 #[derive(Debug, Clone)]
 pub struct Run {
     pub id: String,
     pub session_id: String,
     /// The user message that started the turn (truncated to [`RUN_FIELD_CAP`]).
     pub input: String,
-    /// Planner decision summary: "respond" | "tool:<name>" | "multistep:<n>".
+    /// Post-turn summary: "respond" (no tools) or "<n> tool call(s)". The LLM
+    /// owns tool dispatch, so this is derived from the recorded step count, not
+    /// a planner decision.
     pub plan: String,
     pub status: RunStatus,
     /// The assistant reply (truncated). Empty until the turn finishes / on failure.

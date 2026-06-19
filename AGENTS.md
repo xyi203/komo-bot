@@ -106,15 +106,18 @@ Personal Agent framework v0.1, implemented in Rust. The codebase follows a DDD-s
 
 **Request flow:**
 ```
-CLI → AgentRuntime → Planner → ToolRegistry → MessageRepository → Response
+CLI/channel → AgentRuntime → LlmClient (rig agent loop) → RigTool → execute_isolated → tool
+                          ↘ MessageRepository · RunRepository (ledger) → Response
 ```
+The LLM owns tool dispatch: rig's function-calling loop (`agent.prompt().max_turns()`)
+decides and runs tool calls; `AgentRuntime` just persists messages, opens/closes the
+run-ledger entry, and returns the reply. There is no separate planner.
 
 **Layers and their responsibilities:**
 
 `domain/` — pure interfaces, no I/O, no external crates
 - `repository.rs` — `SessionRepository` (find/save) and `MessageRepository` (list_by_session/save); the two traits `AgentRuntime` depends on
-- `planner.rs` — `Planner` trait + `Plan` enum (`RespondDirectly`, `CallTool`, `MultiStep`)
-- `tool.rs` — `Tool` trait (name / description / execute)
+- `tool.rs` — `Tool` trait (name / description / execute / optional `redact_args`)
 - `message.rs`, `session.rs` — core value types
 
 `infra/db.rs` + `infra/kanban.rs` + `infra/memory_db.rs` — the only places toasty (SQLite ORM) appears
@@ -126,21 +129,18 @@ CLI → AgentRuntime → Planner → ToolRegistry → MessageRepository → Resp
 - SQLite URL format: `sqlite:./path.db` (single colon, not `sqlite://`)
 
 `agent/runtime.rs` — application logic
-- `AgentRuntime` holds `Arc<dyn SessionRepository>` + `Arc<dyn MessageRepository>` + `Arc<dyn RunRepository>` — no knowledge of toasty
-- `handle_input` owns the session lifecycle: load-or-create, append messages, dispatch plan, persist reply
-- `run_turn` wraps each turn in one ledger `Run` (open → set `RunContext` task-local + a `run` tracing span around `turn_body` → finalize with status/output/error). All ledger writes are best-effort (logged, never change the turn result). `turn_body` is the former `handle_input` body
+- `AgentRuntime` holds `Arc<dyn LlmClient>` + `Arc<dyn SessionRepository>` + `Arc<dyn MessageRepository>` + `Arc<dyn RunRepository>` — no knowledge of toasty, and (since the planner was removed) no tool routing of its own
+- `handle_input` owns the session lifecycle: load-or-create, append the user message, call the LLM (which drives any tool calls via rig), persist the reply
+- `run_turn` wraps each turn in one ledger `Run` (open → set `RunContext` task-local + a `run` tracing span around `turn_body` → finalize with status/output/error). All ledger writes are best-effort (logged, never change the turn result). `Run.plan` is a post-hoc summary derived from the recorded step count ("respond" or "<n> tool call(s)")
 
-`agent/planner.rs` — `KeywordPlanner`
-- v0.1 rule-based: routes "time" / "now" / "时间" keywords to the `time` tool; everything else → `RespondDirectly` (answered by the LLM)
+`domain/llm.rs` — `LlmClient` trait (`complete(&Session) -> String`); the single seam `AgentRuntime` calls to produce a reply
 
-`domain/llm.rs` — `LlmClient` trait (`complete(&Session) -> String`); the abstraction `AgentRuntime` calls for `RespondDirectly`
+`infra/llm.rs` — `RigLlm<M>`: `LlmClient` backed by the `rig` framework (`rig-core`, aliased as `rig`)
+- `build_llm` constructs it for the configured provider (deepseek/openai/anthropic/openrouter), exposing the tool catalog via function calling; rig's agent loop (`agent.prompt().max_turns()`) owns multi-step tool dispatch
+- sends the full session history: prior turns go through `with_history`, the latest user message is the prompt; rebuilds the tiered system prompt per turn and injects L1 pinned + L3 recalled memories (main agent only)
 
-`infra/llm.rs` — `DeepSeekClient`: `LlmClient` backed by the `rig` framework (`rig-core`, aliased as `rig`) against DeepSeek
-- `from_env()` reads `DEEPSEEK_API_KEY`; model `deepseek-chat`
-- sends the full session history: prior turns go through `with_history`, the latest user message is the prompt
-
-`services/tool_registry.rs` — `HashMap<String, Box<dyn Tool>>` with `register` / `execute`
-- `execute_isolated` is the single choke point **both** tool-invocation paths funnel through (LLM function-calling via `infra/rig_tool.rs`, and keyword-routed `ToolRegistry::execute`). It runs each tool on its own panic-catching task, and — when a `RunContext` is in scope (`current_run`) — records the call as a `RunStep` (best-effort) and wraps it in a `tool` tracing span. This is why the ledger sees **every** tool call, not just the keyword-routed ones
+`services/tool_registry.rs` — `ToolRegistry` is a `HashMap<String, Arc<dyn Tool>>` catalog (`register` / `tools`); the LLM owns dispatch, so there is no keyword-routed execute path
+- `execute_isolated` is the single choke point all tool calls funnel through (the LLM function-calling adapter `infra/rig_tool.rs::RigTool::call`). It runs each tool on its own panic-catching task, and — when a `RunContext` is in scope (`current_run`) — records the call as a `RunStep` (best-effort, args via `Tool::redact_args`) and wraps it in a `tool` tracing span. This is why the ledger sees **every** tool call
 - the `SessionContext` (`SESSION`) and `RunContext` (`RUN`) task-locals both ride here because rig's `ToolDyn::call` signature is fixed; `execute_isolated` re-establishes `SESSION` across its `spawn` and instruments the spawn with the tool span
 
 `tools/time.rs` — first built-in tool; returns RFC 3339 UTC timestamp
@@ -214,7 +214,7 @@ CLI → AgentRuntime → Planner → ToolRegistry → MessageRepository → Resp
 - **Add a tool**: implement `Tool` in `src/tools/`, register it in `cli/chat.rs`
 - **Swap LLM provider**: implement `LlmClient` (`domain/llm.rs`) for another backend and construct it in `cli/chat.rs`
 - **Swap persistence**: implement `SessionRepository + MessageRepository` for a different backend; no changes needed in `agent/` or `domain/`
-- **Upgrade planner**: replace `KeywordPlanner` with a model-based impl of `Planner`
+- **Add agent-loop control** (clarify / retry / budget — roadmap §8): build it as a layer in `AgentRuntime::turn_body` *above* `LlmClient`, or drive the tool-call loop in-house instead of delegating it to rig's `agent.prompt().max_turns()`. There is no planner to subclass — the loop currently lives inside rig
 - **Change the scheduled action**: implement `Maintenance` (`agent/daemon.rs`) and construct it in `cli/gateway.rs`
 - **Add a gateway ingress**: implement `Channel` (`agent/gateway.rs`) for a new transport (TCP/HTTP/chat platform), `add_channel` it in `cli/gateway.rs`, gated by a `~/.shion/config.toml` declaration — `infra/feishu.rs` is the reference implementation
 

@@ -179,6 +179,8 @@ maintenance 框架（`Schedule` + `Maintenance` trait）是现成的，加一个
 
 不需要一开始做复杂模型化 planner，但至少要把"一次请求一次回复"升级为"一个有状态执行单元"。
 
+**架构前提（2026-06 决定）：** 多步工具循环目前完全在 rig 的 agent loop（`infra/llm.rs` 的 `agent.prompt().max_turns()`）里，shion 看不见也控制不了中间步。上面这些能力（澄清/重试分类/预算/中途产物）都需要 shion 自己驱动这个循环——即把循环从 rig 收回 `AgentRuntime`，rig 只做单次 completion。这是个有回归风险的核心重写，**刻意推迟**：在没有任何一个上述功能做消费者时先收回循环，只会逐字复刻 rig 行为、徒增耦合与风险（同 §6「无消费者不加结构」）。正确做法是等某个具体控制点（首选"工具瞬时错误自动重试"或"token/次数预算上限"）真正要做时，由它的需求驱动着把循环收回来——那时循环的形状才有依据。曾评估过的"vestigial planner"（`KeywordPlanner`/`Plan`/`MultiStep`）已于同期删除，避免一个既不真编排又不让开的空壳抽象。
+
 ## 9. 可观察性与 inspect
 
 `shion cron list`、`shion session list/clean` 已经存在。随着状态增多，继续补齐：

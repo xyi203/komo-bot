@@ -124,7 +124,8 @@ run-ledger entry, and returns the reply. There is no separate planner.
 - `Db` (`infra/db.rs`) wraps `Arc<Mutex<toasty::Db>>` over `shion.db`; implements every repository trait *except* `TaskRepository`/`MemoryRepository` (sessions, messages, skills, reminders, session todos, pairings, settings, the **run ledger** `RunRepository`)
 - `KanbanDb` (`infra/kanban.rs`) is a second, independent connection over `kanban.db`; it holds only `TaskRecord` and implements `TaskRepository`. Separate file = durable tasks survive a `shion.db` reset
 - `MemoryDb` (`infra/memory_db.rs`) is a third, independent connection over `memory.db`; it holds only `MemoryRecord` and implements `MemoryRepository`. On first run it seeds itself from legacy `~/.shion/memory/*.md` via `import_legacy_markdown` (no-op once populated)
-- all: `connect(url)` checks if the db file exists; calls `push_schema()` only for new databases (toasty's `push_schema` is not idempotent)
+- all: `connect(url)` checks if the db file exists; calls `push_schema()` only for new databases (toasty's `push_schema` is not idempotent — no `IF NOT EXISTS`; toasty 0.7 has a migration engine internally but `Db` exposes no public "migrate" entry point, so adding a table to an existing file means deleting it to rebuild)
+- the `Arc<Mutex<toasty::Db>>` is required, not incidental: toasty's `exec` takes `&mut self` (no internal concurrency for statement exec), so every repository call serializes through this one lock. Concurrency would need per-op `Connection` checkout from toasty's pool — a larger refactor, not done
 - toasty model structs are private to their file
 - SQLite URL format: `sqlite:./path.db` (single colon, not `sqlite://`)
 

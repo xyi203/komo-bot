@@ -166,70 +166,51 @@ pub fn build_llm(
     // Seed the agent with an initial preamble; `complete` overrides it per turn.
     let initial = preamble();
 
+    // Each provider's client/agent type differs (erased to `Arc<dyn LlmClient>`
+    // at the end), so the four arms can't share a value — but the agent-build
+    // and `RigLlm` wrapping are identical. This macro factors that tail out;
+    // only one arm runs, so moving `adapters`/`preamble`/`memories` per arm is
+    // fine. `client` is the only thing that varies.
+    macro_rules! rig_llm {
+        ($client:expr) => {{
+            let agent = $client
+                .agent(model.clone())
+                .preamble(&initial)
+                .tools(adapters)
+                .build();
+            Arc::new(RigLlm {
+                agent,
+                max_turns,
+                preamble,
+                memories,
+            }) as Arc<dyn LlmClient>
+        }};
+    }
+
     let llm: Arc<dyn LlmClient> = match config.provider {
         Provider::DeepSeek => {
             let client = with_base_url(deepseek::Client::builder().api_key(key), base)
                 .build()
                 .context("failed to build DeepSeek client")?;
-            let agent = client
-                .agent(model)
-                .preamble(&initial)
-                .tools(adapters)
-                .build();
-            Arc::new(RigLlm {
-                agent,
-                max_turns,
-                preamble,
-                memories: memories.clone(),
-            }) as Arc<dyn LlmClient>
+            rig_llm!(client)
         }
         Provider::OpenAi => {
             let client = with_base_url(openai::Client::builder().api_key(key), base)
                 .build()
                 .context("failed to build OpenAI client")?;
-            let agent = client
-                .agent(model)
-                .preamble(&initial)
-                .tools(adapters)
-                .build();
-            Arc::new(RigLlm {
-                agent,
-                max_turns,
-                preamble,
-                memories: memories.clone(),
-            }) as Arc<dyn LlmClient>
+            rig_llm!(client)
         }
         Provider::Anthropic => {
             let client = with_base_url(anthropic::Client::builder().api_key(key), base)
                 .build()
                 .context("failed to build Anthropic client")?;
-            let agent = client
-                .agent(model)
-                .preamble(&initial)
-                .tools(adapters)
-                .build();
-            Arc::new(RigLlm {
-                agent,
-                max_turns,
-                preamble,
-                memories: memories.clone(),
-            }) as Arc<dyn LlmClient>
+            rig_llm!(client)
         }
         Provider::OpenRouter => {
             let client = with_base_url(openrouter::Client::builder().api_key(key), base)
                 .build()
                 .context("failed to build OpenRouter client")?;
-            let agent = client
-                .agent(model)
-                .preamble(&initial)
-                .tools(adapters)
-                .build();
-            Arc::new(RigLlm {
-                agent,
-                max_turns,
-                preamble,
-                memories: memories.clone(),
-            }) as Arc<dyn LlmClient>
+            rig_llm!(client)
         }
     };
     Ok(llm)

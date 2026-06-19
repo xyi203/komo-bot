@@ -12,5 +12,23 @@ async fn main() -> anyhow::Result<()> {
     // dotenvy never overwrites an already-set variable, so the first loader wins.
     let _ = dotenvy::dotenv();
     let _ = dotenvy::from_path(config::ensure_shion_home().join(".env"));
+    init_tracing();
     cli::run().await
+}
+
+/// Install the tracing subscriber. Without this every `info!`/`warn!`/`debug!`
+/// in the codebase is a no-op (events emitted, no consumer). Logs go to stderr
+/// (launchd captures the gateway's via the plist's `StandardErrorPath`); the
+/// level is controlled by `SHION_LOG` (e.g. `SHION_LOG=debug`), defaulting to
+/// `info`. `try_init` so a second call (e.g. in tests) is a harmless no-op.
+fn init_tracing() {
+    use tracing_subscriber::{EnvFilter, fmt};
+    // Default: shion's own logs at info, but mute the toasty ORM's per-connect
+    // schema chatter. `SHION_LOG` overrides the whole filter (e.g. `debug`).
+    let filter =
+        EnvFilter::try_from_env("SHION_LOG").unwrap_or_else(|_| EnvFilter::new("info,toasty=warn"));
+    let _ = fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .try_init();
 }

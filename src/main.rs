@@ -23,10 +23,14 @@ async fn main() -> anyhow::Result<()> {
 /// `info`. `try_init` so a second call (e.g. in tests) is a harmless no-op.
 fn init_tracing() {
     use tracing_subscriber::{EnvFilter, fmt};
-    // Default: shion's own logs at info, but mute the toasty ORM's per-connect
-    // schema chatter. `SHION_LOG` overrides the whole filter (e.g. `debug`).
-    let filter =
-        EnvFilter::try_from_env("SHION_LOG").unwrap_or_else(|_| EnvFilter::new("info,toasty=warn"));
+    // Default: shion's own logs at info, but mute two sources of noise —
+    // toasty's per-connect schema chatter, and rig's `prompt_request` INFO
+    // events, which log every tool call's *full result* verbatim (a wall of
+    // text for any list-returning tool). shion's own `tool ok` span line
+    // (name/seq/elapsed, no result) still records each call concisely.
+    // `SHION_LOG` overrides the whole filter (e.g. `debug` to see everything).
+    let filter = EnvFilter::try_from_env("SHION_LOG")
+        .unwrap_or_else(|_| EnvFilter::new("info,toasty=warn,rig_core=warn"));
     let _ = fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr)

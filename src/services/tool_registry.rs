@@ -134,6 +134,55 @@ impl ToolRegistry {
     }
 }
 
+/// Process-wide cap on the size of a tool result handed back to the LLM. A
+/// single tool returning tens of KB (a big file read, a full `/api/states`
+/// dump, a long web page) floods the context window *every subsequent turn*,
+/// since the result stays in history. Sized **above** the per-tool self-caps
+/// (`web_fetch` / `homeassistant` cap themselves at 8 KB) so it never fights a
+/// tool that already trims sensibly — it only catches the ones that don't.
+///
+/// Resolved once at startup from `max_tool_result_bytes`
+/// (`SHION_MAX_TOOL_RESULT_BYTES` env > config.toml > `DEFAULT_MAX_TOOL_RESULT_BYTES`)
+/// via [`set_tool_result_cap`]. A `OnceLock` rather than a threaded parameter
+/// because rig's `ToolDyn::call` signature is fixed — same reason the session /
+/// run contexts are ambient. Unset (tests, aux paths) → the built-in default.
+static TOOL_RESULT_CAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+
+/// Set the process-wide tool-result byte cap. Called once during wiring
+/// (`cli/wiring.rs`); a second call is ignored (first wins).
+pub fn set_tool_result_cap(bytes: usize) {
+    let _ = TOOL_RESULT_CAP.set(bytes);
+}
+
+fn tool_result_cap() -> usize {
+    TOOL_RESULT_CAP
+        .get()
+        .copied()
+        .unwrap_or(crate::config::DEFAULT_MAX_TOOL_RESULT_BYTES)
+}
+
+/// Truncate an over-long tool result at a UTF-8 char boundary, appending a
+/// marker that nudges the model to re-query more narrowly. Short results pass
+/// through untouched. Applied uniformly to every tool at the choke point below,
+/// so no individual tool has to implement its own ceiling.
+fn cap_tool_result(mut out: String) -> String {
+    let cap = tool_result_cap();
+    if out.len() <= cap {
+        return out;
+    }
+    let mut end = cap;
+    while !out.is_char_boundary(end) {
+        end -= 1;
+    }
+    out.truncate(end);
+    out.push_str(&format!(
+        "\n\n…[truncated: result exceeded the {} KB tool-result limit. Re-run with \
+         a narrower query — a filter, a specific id, or a smaller range — to see the rest.]",
+        cap / 1024
+    ));
+    out
+}
+
 /// Runs a tool on its own tokio task, isolated from the caller. This keeps
 /// tool work off the chat task's thread and — because `JoinHandle` catches
 /// panics — turns a panicking tool into an error reply instead of a process
@@ -217,7 +266,9 @@ pub async fn execute_isolated(tool: Arc<dyn Tool>, input: String) -> anyhow::Res
         }
     }
 
-    result
+    // Cap the LLM-facing result *after* the ledger records the original, so the
+    // audit trail stays faithful while the model's context stays bounded.
+    result.map(cap_tool_result)
 }
 
 fn now() -> i64 {
@@ -312,6 +363,52 @@ mod tests {
         assert!(!steps[0].ok);
         assert!(steps[0].error.contains("panicked"));
         assert!(steps[0].result.is_empty());
+    }
+
+    struct BigTool;
+    #[async_trait]
+    impl Tool for BigTool {
+        fn name(&self) -> &'static str {
+            "big"
+        }
+        fn description(&self) -> &'static str {
+            "returns a large result"
+        }
+        async fn execute(&self, _input: String) -> anyhow::Result<String> {
+            Ok("x".repeat(crate::config::DEFAULT_MAX_TOOL_RESULT_BYTES + 5000))
+        }
+    }
+
+    #[tokio::test]
+    async fn oversized_result_is_capped_with_marker() {
+        let out = execute_isolated(Arc::new(BigTool), String::new())
+            .await
+            .unwrap();
+        assert!(
+            out.len() <= crate::config::DEFAULT_MAX_TOOL_RESULT_BYTES + 200,
+            "should be capped"
+        );
+        assert!(
+            out.contains("truncated"),
+            "should carry the truncation marker"
+        );
+    }
+
+    #[tokio::test]
+    async fn small_result_passes_through_uncapped() {
+        let out = execute_isolated(Arc::new(EchoTool), "hi".into())
+            .await
+            .unwrap();
+        assert_eq!(out, "echoed: hi");
+    }
+
+    #[test]
+    fn cap_preserves_multibyte_boundaries() {
+        // A run of 3-byte CJK chars whose total exceeds the cap: the cut must
+        // land on a char boundary, not mid-codepoint (would panic otherwise).
+        let big = "界".repeat(crate::config::DEFAULT_MAX_TOOL_RESULT_BYTES); // 3 bytes each
+        let capped = cap_tool_result(big);
+        assert!(capped.contains("truncated"));
     }
 
     #[tokio::test]

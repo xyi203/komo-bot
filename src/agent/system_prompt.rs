@@ -443,6 +443,7 @@ mod tests {
             base_url: None,
             aux_model: None,
             max_turns: DEFAULT_MAX_TURNS,
+            max_tool_result_bytes: crate::config::DEFAULT_MAX_TOOL_RESULT_BYTES,
         }
     }
 

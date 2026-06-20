@@ -33,9 +33,14 @@ Logs: a `tracing` subscriber is installed in `main.rs` (`init_tracing`) — with
 it every `info!`/`warn!`/`debug!` is a silent no-op. Output goes to stderr
 (launchd captures the gateway's via the plist's `StandardErrorPath` →
 `~/.shion/logs/gateway.err.log`). Level is `SHION_LOG` (e.g. `SHION_LOG=debug`),
-defaulting to `info,toasty=warn` (shion's own logs at info, ORM schema chatter
-muted). Each turn runs inside a `run` span (`run_id`) and each tool call inside a
-`tool` span (`name`/`seq`), so live logs line up with the persisted run ledger.
+defaulting to `info,toasty=warn,rig_core=warn` (shion's own logs at info; ORM
+schema chatter muted; and rig's `prompt_request` INFO events muted — they log
+every tool call's *full result* verbatim, a wall of text for any list-returning
+tool). Each turn runs inside a `run` span (`run_id`) and each tool call inside a
+`tool` span (`name`/`seq`) and is recorded by shion's own concise `tool ok`
+line (name/seq/elapsed, no result), so live logs still line up with the
+persisted run ledger. Set `SHION_LOG=debug` (or `rig_core=info`) to see the full
+tool results again.
 
 `~/.shion/shion.db` is disposable developer state (sessions, messages, session
 todos, skills, reminders, pairings, settings, **run ledger**) — delete it freely
@@ -55,9 +60,38 @@ frames are protobuf, and `lark-websocket-protobuf` compiles its `.proto` at buil
 Runtime settings (provider/model/base_url/aux_model, maintenance `schedule`,
 the opt-in daily `briefing_schedule`, the `[channels.*]` tables) live in
 `~/.shion/config.toml`; credentials (API keys,
-`FEISHU_APP_ID` / `FEISHU_APP_SECRET`, `TELEGRAM_BOT_TOKEN`) only in
-`~/.shion/.env`. Priority: built-in defaults < config.toml < `SHION_*` env vars.
-`SHION_HOME` relocates the whole directory.
+`FEISHU_APP_ID` / `FEISHU_APP_SECRET`, `TELEGRAM_BOT_TOKEN`, `HASS_TOKEN`) only
+in `~/.shion/.env`. Priority: built-in defaults < config.toml < `SHION_*` env
+vars. `SHION_HOME` relocates the whole directory.
+
+Home Assistant keeps its URL and token in `.env` as a single self-contained
+block: `HASS_TOKEN` (required — a long-lived access token) and `HASS_URL`
+(optional, defaults to `http://homeassistant.local:8123`). These are shared by
+both HA surfaces. No token = neither the `homeassistant` tool nor the channel
+loads.
+
+```bash
+# ~/.shion/.env
+HASS_TOKEN=your-long-lived-access-token
+HASS_URL=http://192.168.1.100:8123   # optional; omit for homeassistant.local:8123
+```
+
+The `homeassistant` **tool** (agent controls HA) registers automatically once
+`HASS_TOKEN` is set — no config.toml needed. The HA **event channel** (HA
+pushes device events to the agent) is opt-in via `[channels.homeassistant]`,
+which carries only event-filter behavior (URL/token still come from `.env`).
+Forwarding is closed by default — set at least one of `watch_domains` /
+`watch_entities` / `watch_all`:
+
+```toml
+[channels.homeassistant]
+enabled = true
+watch_domains = ["binary_sensor", "lock", "alarm_control_panel"]
+watch_entities = ["cover.garage_door"]
+ignore_entities = ["binary_sensor.always_chatty"]
+watch_all = false            # forward every entity (overrides the watch lists)
+cooldown_seconds = 30        # per-entity min seconds between forwarded events
+```
 
 Env management: dotenvy loads `.env` files into the process env (`main.rs`); envy
 deserializes them into typed structs in `config.rs` (`ShionEnv` for `SHION_*`,
@@ -142,9 +176,14 @@ run-ledger entry, and returns the reply. There is no separate planner.
 
 `services/tool_registry.rs` — `ToolRegistry` is a `HashMap<String, Arc<dyn Tool>>` catalog (`register` / `tools`); the LLM owns dispatch, so there is no keyword-routed execute path
 - `execute_isolated` is the single choke point all tool calls funnel through (the LLM function-calling adapter `infra/rig_tool.rs::RigTool::call`). It runs each tool on its own panic-catching task, and — when a `RunContext` is in scope (`current_run`) — records the call as a `RunStep` (best-effort, args via `Tool::redact_args`) and wraps it in a `tool` tracing span. This is why the ledger sees **every** tool call
+- it also applies one global backstop on the LLM-facing result: `cap_tool_result` truncates any Ok result over the configured byte cap at a UTF-8 boundary and appends a "narrow your query" marker — applied *after* the ledger records the original, so the audit trail stays full while the model's context stays bounded. The cap is `max_tool_result_bytes` (`SHION_MAX_TOOL_RESULT_BYTES` env > config.toml > `DEFAULT_MAX_TOOL_RESULT_BYTES` = 16 KB), resolved at startup and installed via `set_tool_result_cap` (a `OnceLock`, since rig's `ToolDyn::call` signature can't take a parameter). Sized above the per-tool self-caps (`web_fetch`/`homeassistant` trim to 8 KB) so it only catches tools that don't self-trim; deterministic truncation, not LLM summarization. A tool that wants tighter or smarter trimming still does it itself
 - the `SessionContext` (`SESSION`) and `RunContext` (`RUN`) task-locals both ride here because rig's `ToolDyn::call` signature is fixed; `execute_isolated` re-establishes `SESSION` across its `spawn` and instruments the spawn with the tool span
 
 `tools/time.rs` — first built-in tool; returns RFC 3339 UTC timestamp
+
+`tools/homeassistant.rs` — `HomeAssistantTool`, the Home Assistant integration (reaches a smart-home instance over its REST API, 15s timeout). Four actions: `list_entities` (read; optional `domain` prefix + `area` filter), `get_state` (read one entity), and `list_services` (discover callable services per domain) are read-only; `call_service` (turn devices on/off, etc.) is side-effecting → gated through the shared `Approver` as `Risk::Normal` with a `homeassistant:{domain}.{service}` scope key (approve-for-session). Two safety floors *below* approval (HA has no service-level access control of its own): `domain`/`service`/`entity_id` are shape-validated (`valid_name` / `valid_entity_id`) to block path-traversal/SSRF in the request path, and a `BLOCKED_DOMAINS` list (`shell_command`, `command_line`, `python_script`, `pyscript`, `hassio`, `rest_command`) is refused outright — no approval unlocks it, like shell's hardline list. Registered only when `HASS_TOKEN` is set (`HASS_URL` optional, defaults to homeassistant.local:8123; resolved by `config::homeassistant_config`, wired in `cli/wiring.rs`)
+
+`infra/homeassistant.rs` — `HomeAssistantChannel`, HA as an event-ingress channel (`Channel`, like telegram/feishu but event-driven, not conversational). Opens HA's WebSocket API (`/api/websocket`), authenticates with `HASS_TOKEN`, subscribes to `state_changed`; each qualifying event is formatted into a human-readable line (domain-aware: climate/sensor/binary_sensor/light/switch/fan/lock/alarm) and dispatched as one turn under session `homeassistant:events`, with the reply delivered back as an HA persistent notification (`HomeAssistantSender`, also a `TextSender`). Event forwarding is **closed by default** (`Filters`): no `watch_domains`/`watch_entities` + `watch_all=false` ⇒ everything dropped; an `ignore_entities` list and a per-entity `cooldown_seconds` (default 30) cap the rate so a busy home doesn't fire an LLM call per sensor tick. Auto-reconnects with `[5,10,30,60]`s backoff. **No pairing** — it's a trusted local integration keyed by `HASS_TOKEN`, not a chat with arbitrary senders. Declared in `[channels.homeassistant]` (behavior only; URL/token shared with the tool), resolved by `config::homeassistant_channel_config`, wired in `cli/gateway.rs`. Approval-requiring tool calls during an HA-triggered turn are denied (no human at the keyboard), so HA events can read/notify but not perform `Risk::Normal` actions unattended.
 
 `domain/task.rs` + `tools/task.rs` — durable cross-session tasks (roadmap §2's "kanban layer", shaped after hermes-agent), persisted by `KanbanDb` in its own `kanban.db`
 - single `Task` model: `status` (`inbox`→`todo`→`done`, plus `waiting`/`cancelled`), `waiting_on` (set = a commitment), optional `due_at`, `source`/`source_message_id` (origin session + dedup key for reviewer commitment extraction, see `ReviewSweep`), `board` (optional project/grouping label — a plain string, not a Project entity; the §2 escape hatch, as hermes does)
@@ -189,7 +228,7 @@ run-ledger entry, and returns the reply. There is no separate planner.
 `agent/gateway.rs` — always-on gateway (pattern borrowed from hermes-agent's gateway: a persistent process hosting background services + ingress)
 - `MessageHandler` (`domain/gateway.rs`) is the pure seam between a transport and the agent; `AgentRuntime` implements it (an inbound message is one session turn)
 - `Channel` trait = a pluggable ingress; `Gateway` hosts N channels + N `MaintenanceService`s (the `daemon.rs` supervisor loop — review sweep on the config schedule, reminder + task sweeps every minute, optional daily briefing), all sharing one `watch` shutdown signal
-- channels are declared in `~/.shion/config.toml` and constructed in `cli/gateway.rs`; `feishu` and `telegram` are the wired channels
+- channels are declared in `~/.shion/config.toml` and constructed in `cli/gateway.rs`; `feishu`, `telegram`, and `homeassistant` (event ingress) are the wired channels
 - sender admission is two-layered: each channel's `admit` filters message shape (non-text, bot senders, group mention gate), then the shared `PairingGuard` (`agent/pairing.rs`, store in `domain/pairing.rs`) decides identity — config `allow_from` is pre-trusted, approved pairings pass, anyone else gets a pairing code (`shion pair approve <code>` on the host admits them; `cli/pair.rs`)
 - `GatewayDispatcher` (`agent/interaction.rs`) is the front door between a channel and the agent: a channel builds a `ReplySink` (`domain/gateway.rs`) for the chat and hands it each inbound message; the dispatcher classifies chat control commands and otherwise runs a turn. Channels no longer await turns or send agent replies themselves — the dispatcher owns that, and runs each turn on a spawned task so the receive loop keeps polling (which is what lets an `/approve` reply arrive mid-turn). One turn at a time per session.
 - chat control commands (any channel): `/new` (also `/clear`, `/reset`) rotates the session hermes-style (`SessionRepository::rotate` archives the old transcript under a fresh id, leaving the chat's session empty — the reviewer can still see it), clears approval state, and clears the session's working todo list; `/approve` (+ `/approve session`) and `/deny` resolve a pending approval; `/sethome` (also `/home`) makes the current chat the home channel for proactive output (persisted via `HomeRepository`, `domain/home.rs`)

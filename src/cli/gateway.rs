@@ -9,9 +9,15 @@ use crate::{
     },
     cli::wiring,
     domain::{
-        approval::Approver, gateway::MessageHandler, home::HomeRepository, notify::Notifier,
-        pairing::PairingRepository, reminder::ReminderRepository, repository::SessionRepository,
-        task::TaskRepository, todo::SessionTodoRepository,
+        approval::Approver,
+        gateway::{MessageHandler, WeChatLogin},
+        home::HomeRepository,
+        notify::Notifier,
+        pairing::PairingRepository,
+        reminder::ReminderRepository,
+        repository::SessionRepository,
+        task::TaskRepository,
+        todo::SessionTodoRepository,
     },
     infra::{
         messaging::{
@@ -20,7 +26,7 @@ use crate::{
             homeassistant::HomeAssistantChannel,
             macos_notifier::MacosNotifier,
             telegram::{TelegramChannel, TelegramSender},
-            wechat::{WeChatChannel, WeChatSender, build_bot},
+            wechat::{WeChatChannel, WeChatQrLogin, WeChatSender, build_bot},
         },
         persistence::{db::Db, kanban::KanbanDb},
     },
@@ -75,6 +81,16 @@ pub async fn run(db_url: &str, kanban_url: &str, schedule_expr: &str) -> anyhow:
     let wechat_sender = wechat_bot
         .as_ref()
         .map(|bot| Arc::new(WeChatSender::new(bot.clone())));
+    // Shared between the login coordinator (`/wechat login`) and the channel:
+    // a successful login pulses this so the channel starts polling without a
+    // restart.
+    let wechat_ready = Arc::new(tokio::sync::Notify::new());
+    let wechat_login: Option<Arc<dyn WeChatLogin>> = wechat_bot.as_ref().map(|_| {
+        Arc::new(WeChatQrLogin::new(
+            wechat_cred_path.clone(),
+            wechat_ready.clone(),
+        )) as Arc<dyn WeChatLogin>
+    });
 
     // A single home notifier delivers all proactive output (reminders, task
     // due notices, the shutdown notice). It resolves the home chat at
@@ -130,7 +146,12 @@ pub async fn run(db_url: &str, kanban_url: &str, schedule_expr: &str) -> anyhow:
     let sessions: Arc<dyn SessionRepository> = db.clone();
     let todos: Arc<dyn SessionTodoRepository> = db.clone();
     let dispatcher = Arc::new(GatewayDispatcher::new(
-        handler, approvals, sessions, home_repo, todos,
+        handler,
+        approvals,
+        sessions,
+        home_repo,
+        todos,
+        wechat_login,
     ));
     let mut gateway = Gateway::new(dispatcher)
         .with_maintenance(MaintenanceService {
@@ -187,6 +208,7 @@ pub async fn run(db_url: &str, kanban_url: &str, schedule_expr: &str) -> anyhow:
             bot.clone(),
             cfg,
             wechat_cred_path.clone(),
+            wechat_ready.clone(),
             pairings.clone(),
         )));
         channels.push("wechat");

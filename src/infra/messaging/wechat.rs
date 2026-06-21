@@ -8,30 +8,33 @@
 //! message and `tokio::spawn`s the async pairing + dispatch, then hands the
 //! thread to `run()` under a shutdown `select!`.
 //!
-//! Two consequences of the iLink protocol shape, both deliberate:
+//! Login is QR-based. Two ways to provision the credentials
+//! (`~/.shion/wechat/credentials.json`):
+//!   - on a host with a terminal: `shion wechat login` (renders the QR in-term);
+//!   - from chat: `/wechat login` on an already-working channel (e.g. Telegram)
+//!     drives [`WeChatQrLogin`], which delivers the QR back as a photo. This is
+//!     how a headless gateway (TrueNAS/Docker) is set up without shell access.
 //!
-//!   - **Login is QR-based and interactive.** The gateway can't render a QR, so
-//!     credentials must be provisioned once on the host with `shion wechat
-//!     login` (writes `~/.shion/wechat/credentials.json`); the channel is inert
-//!     until they exist. After that the gateway reuses them non-interactively.
-//!   - **Proactive sends need a prior inbound message.** `WeChatBot::send`
-//!     needs a `context_token`, which is only remembered after that user has
-//!     messaged the bot since the process started (the crate keeps it in
-//!     memory, not on disk). So `HomeNotifier` output (reminders/briefing)
-//!     reaches a WeChat user only once they've talked to the bot this run. This
-//!     is why the [`WeChatSender`] and [`WeChatChannel`] share **one** bot
-//!     instance — the channel's poll loop is what populates the token map the
-//!     sender reads.
+//! The channel **waits** for those credentials instead of dying without them:
+//! `serve` blocks on a [`Notify`] that `WeChatQrLogin` pulses on a successful
+//! login, so a freshly-provisioned account comes online with no restart.
+//!
+//! Proactive sends (`HomeNotifier`) need a `context_token`, only remembered
+//! after a user has messaged the bot since process start (kept in memory, not
+//! on disk) — which is why [`WeChatSender`] and [`WeChatChannel`] share **one**
+//! bot instance: the poll loop populates the token map the sender reads.
 //!
 //! DM-focused by design: an iLink bot identity generally can't be invited into
-//! ordinary WeChat groups, so there is no group/mention gate here — the
+//! ordinary WeChat groups, so there is no group/mention gate — the
 //! `PairingGuard` is the only admission control.
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
-use tokio::sync::watch;
+use qrcode::{Color, QrCode};
+use tokio::sync::{Notify, watch};
 use tracing::{error, info, warn};
 use wechatbot::{BotOptions, WeChatBot};
 
@@ -42,9 +45,15 @@ use crate::{
         pairing::{Gate, PairingGuard},
     },
     config::WeChatConfig,
-    domain::{gateway::ReplySink, pairing::PairingRepository},
+    domain::{
+        gateway::{ReplySink, WeChatLogin},
+        pairing::PairingRepository,
+    },
     infra::messaging::home_notifier::TextSender,
 };
+
+/// Backoff between poll-loop restarts (e.g. after a login or session error).
+const RECONNECT_DELAY: Duration = Duration::from_secs(5);
 
 /// Construct the shared bot. Created once at wiring time and handed to *both*
 /// the sender and the channel so they share the in-memory `context_token` map
@@ -55,12 +64,103 @@ pub fn build_bot(cred_path: &PathBuf) -> Arc<WeChatBot> {
         on_qr_url: Some(Box::new(|_| {
             warn!(
                 "wechat: QR login required but the gateway has no terminal — \
-                 run `shion wechat login` on the host"
+                 run `shion wechat login` on the host, or `/wechat login` from chat"
             );
         })),
         on_error: Some(Box::new(|e| warn!(error = %e, "wechat bot error"))),
         ..Default::default()
     }))
+}
+
+/// Render a QR payload to a scannable PNG (scaled up, with a quiet border).
+/// Uses the `image` crate's PNG codec only — no qrcode `image` feature, so we
+/// avoid pulling the heavy image-format/color-management deps.
+pub fn render_qr_png(content: &str) -> anyhow::Result<Vec<u8>> {
+    use image::{DynamicImage, GrayImage, ImageFormat, Luma};
+
+    const SCALE: usize = 8;
+    const QUIET: usize = 4;
+
+    let code = QrCode::new(content.as_bytes())?;
+    let colors = code.to_colors();
+    let w = code.width();
+    let dim = ((w + 2 * QUIET) * SCALE) as u32;
+
+    let mut img = GrayImage::from_pixel(dim, dim, Luma([255]));
+    for y in 0..w {
+        for x in 0..w {
+            if colors[y * w + x] != Color::Light {
+                let (px0, py0) = ((x + QUIET) * SCALE, (y + QUIET) * SCALE);
+                for dy in 0..SCALE {
+                    for dx in 0..SCALE {
+                        img.put_pixel((px0 + dx) as u32, (py0 + dy) as u32, Luma([0]));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut buf = std::io::Cursor::new(Vec::new());
+    DynamicImage::ImageLuma8(img).write_to(&mut buf, ImageFormat::Png)?;
+    Ok(buf.into_inner())
+}
+
+/// Drives an interactive QR login and delivers the QR to the requesting chat as
+/// a photo. Shares its `ready` signal with the [`WeChatChannel`] so a
+/// successful login wakes the waiting poll loop — no gateway restart needed.
+pub struct WeChatQrLogin {
+    cred_path: PathBuf,
+    ready: Arc<Notify>,
+}
+
+impl WeChatQrLogin {
+    pub fn new(cred_path: PathBuf, ready: Arc<Notify>) -> Self {
+        Self { cred_path, ready }
+    }
+}
+
+#[async_trait]
+impl WeChatLogin for WeChatQrLogin {
+    async fn run(&self, sink: Arc<dyn ReplySink>) -> anyhow::Result<String> {
+        // A throwaway bot just for login: it writes creds to the shared path,
+        // which the channel's serve loop is waiting on. Its QR callback ships
+        // the code to the chat as a photo.
+        let qr_sink = sink.clone();
+        let bot = WeChatBot::new(BotOptions {
+            cred_path: Some(self.cred_path.to_string_lossy().into_owned()),
+            on_qr_url: Some(Box::new(move |content| {
+                let sink = qr_sink.clone();
+                match render_qr_png(content) {
+                    Ok(png) => {
+                        tokio::spawn(async move {
+                            if let Err(error) = sink.send_photo(png, "用微信扫码登录 shion").await {
+                                let _ = sink
+                                    .send(&format!("二维码已生成但发送失败：{error}"))
+                                    .await;
+                            }
+                        });
+                    }
+                    Err(error) => {
+                        tokio::spawn(async move {
+                            let _ = sink.send(&format!("二维码渲染失败：{error}")).await;
+                        });
+                    }
+                }
+            })),
+            on_error: Some(Box::new(|e| warn!(error = %e, "wechat login error"))),
+            ..Default::default()
+        });
+
+        // `login(false)` reuses stored creds if present (returns at once), else
+        // runs the QR flow. Either way, on success creds are on disk.
+        let creds = bot
+            .login(false)
+            .await
+            .map_err(|e| anyhow::anyhow!("wechat login: {e}"))?;
+        // Wake the channel's serve loop so it starts polling immediately.
+        self.ready.notify_one();
+        Ok(creds.user_id)
+    }
 }
 
 /// Outbound side, shared by the channel (replies) and the `HomeNotifier`
@@ -106,6 +206,7 @@ pub struct WeChatChannel {
     bot: Arc<WeChatBot>,
     guard: Arc<PairingGuard>,
     cred_path: PathBuf,
+    ready: Arc<Notify>,
 }
 
 impl WeChatChannel {
@@ -113,6 +214,7 @@ impl WeChatChannel {
         bot: Arc<WeChatBot>,
         config: &WeChatConfig,
         cred_path: PathBuf,
+        ready: Arc<Notify>,
         pairings: Arc<dyn PairingRepository>,
     ) -> Self {
         Self {
@@ -123,36 +225,16 @@ impl WeChatChannel {
                 pairings,
             )),
             cred_path,
+            ready,
         }
     }
-}
 
-#[async_trait]
-impl Channel for WeChatChannel {
-    fn name(&self) -> &str {
-        "wechat"
-    }
-
-    async fn serve(
-        &self,
-        dispatcher: Arc<GatewayDispatcher>,
-        mut shutdown: watch::Receiver<bool>,
-    ) -> anyhow::Result<()> {
-        // No QR rendering in a daemon: stay inert until creds are provisioned
-        // interactively with `shion wechat login`.
-        if !self.cred_path.exists() {
-            warn!(
-                path = %self.cred_path.display(),
-                "wechat channel: no stored credentials; run `shion wechat login` on the host first"
-            );
-            return Ok(());
-        }
-
-        // The crate's `on_message` is a sync callback fired from inside `run()`.
-        // Clone owned data out of the borrowed message and spawn the async work
-        // (pairing + dispatch) so the poll loop keeps flowing — and so an
-        // `/approve` reply can land mid-turn, exactly like the other channels.
-        let dispatcher = dispatcher.clone();
+    /// Register the inbound handler on the shared bot (once). The crate's
+    /// `on_message` is a sync callback fired from inside `run()`, so we clone
+    /// owned data out of the borrowed message and `tokio::spawn` the async work
+    /// (pairing + dispatch) — keeping the poll loop flowing and letting an
+    /// `/approve` reply land mid-turn, like the other channels.
+    async fn register_handler(&self, dispatcher: Arc<GatewayDispatcher>) {
         let guard = self.guard.clone();
         let bot = self.bot.clone();
         self.bot
@@ -191,25 +273,61 @@ impl Channel for WeChatChannel {
                 });
             }))
             .await;
+    }
+}
 
-        // Creds exist, so this loads them without prompting for a QR.
-        if let Err(error) = self.bot.login(false).await {
-            error!(%error, "wechat login failed; channel stopped");
-            return Ok(());
-        }
-        info!("wechat channel connected");
+#[async_trait]
+impl Channel for WeChatChannel {
+    fn name(&self) -> &str {
+        "wechat"
+    }
 
-        // `run()` owns the long-poll loop; dropping its future on shutdown
-        // cancels the in-flight poll cleanly.
-        tokio::select! {
-            _ = shutdown.changed() => {}
-            result = self.bot.run() => {
-                if let Err(error) = result {
-                    error!(%error, "wechat poll loop stopped");
+    async fn serve(
+        &self,
+        dispatcher: Arc<GatewayDispatcher>,
+        mut shutdown: watch::Receiver<bool>,
+    ) -> anyhow::Result<()> {
+        self.register_handler(dispatcher).await;
+
+        loop {
+            // Wait until credentials exist. They may be provisioned later via
+            // `/wechat login` (which pulses `ready`) or `shion wechat login`.
+            while !self.cred_path.exists() {
+                info!(
+                    "wechat channel: waiting for credentials — run `/wechat login` from chat \
+                     or `shion wechat login` on the host"
+                );
+                tokio::select! {
+                    _ = shutdown.changed() => return Ok(()),
+                    _ = self.ready.notified() => {}
                 }
             }
+
+            // Creds exist → load them without a QR prompt, then poll.
+            if let Err(error) = self.bot.login(false).await {
+                error!(%error, "wechat login failed; retrying");
+                tokio::select! {
+                    _ = shutdown.changed() => return Ok(()),
+                    _ = tokio::time::sleep(RECONNECT_DELAY) => {}
+                }
+                continue;
+            }
+            info!("wechat channel connected");
+
+            // `run()` owns the long-poll loop; dropping its future on shutdown
+            // cancels the in-flight poll cleanly.
+            tokio::select! {
+                _ = shutdown.changed() => return Ok(()),
+                result = self.bot.run() => {
+                    if let Err(error) = result {
+                        error!(%error, "wechat poll loop stopped; will retry");
+                    }
+                }
+            }
+            tokio::select! {
+                _ = shutdown.changed() => return Ok(()),
+                _ = tokio::time::sleep(RECONNECT_DELAY) => {}
+            }
         }
-        info!("wechat channel stopped");
-        Ok(())
     }
 }

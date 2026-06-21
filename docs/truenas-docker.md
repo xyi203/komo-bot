@@ -129,24 +129,25 @@ interactive step; after it, the gateway reuses the stored credentials.
    Deploy/restart once. The channel starts **inert** and logs `no stored
    credentials` — that's expected; the rest of the gateway runs normally.
 
-2. **Provision credentials.** Two ways:
+2. **Provision credentials.** The cleanest way needs **no shell on the NAS** —
+   drive it from an existing chat channel:
 
-   - **Scan inside the container** (no file copying). `docker exec -it` gives a
-     TTY, so the QR renders right in your shell:
+   - **From Telegram (recommended).** With the `telegram` channel already
+     working, send the bot **`/wechat login`**. The gateway replies with the
+     login QR **as a photo**; scan it with the WeChat app and confirm. Creds are
+     written to `/data/wechat/credentials.json`, and the WeChat channel **comes
+     online immediately — no restart**. (The channel waits for credentials, so
+     it's fine that it booted without them.)
+   - **Scan inside the container.** `docker exec -it` gives a TTY, so the QR
+     renders in your shell:
      ```bash
      docker exec -it shion shion wechat login
      ```
-     Scan it with the WeChat app, confirm on your phone. Creds are written to
-     `/data/wechat/credentials.json` (persisted on the dataset).
    - **Or reuse a desktop login**: run `shion wechat login` on a machine with a
      screen, then copy its `~/.shion/wechat/credentials.json` to
-     `/mnt/<pool>/apps/shion/wechat/credentials.json` on the NAS.
+     `/mnt/<pool>/apps/shion/wechat/credentials.json` on the NAS and restart.
 
-3. **Restart so the channel picks up the creds** (it only checks at startup):
-   ```bash
-   docker compose restart shion          # or: docker restart shion
-   ```
-   `docker logs shion` should now show `wechat channel connected`.
+   `docker logs shion` (or `shion logs`) should show `wechat channel connected`.
 
 > **Run the gateway in exactly one place.** WeChat (and Telegram) authenticate
 > as a single identity; if both your Mac and the NAS run the channel against the

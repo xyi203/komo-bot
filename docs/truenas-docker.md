@@ -12,19 +12,37 @@ Linux VM instead.
 ## 1. Build and push the image
 
 shion builds on Linux unchanged (the macOS notifier degrades to a no-op; the
-launchd installer is `cfg`-gated off). The repo ships a multi-stage
-`Dockerfile`.
+launchd installer is `cfg`-gated off). The repo ships a multi-stage `Dockerfile`.
 
-> **Architecture matters.** TrueNAS is almost always `amd64`. If you build on an
-> Apple Silicon Mac, a plain `docker build` produces an `arm64` image that will
-> **not run on the NAS**. Use `buildx` with an explicit platform:
+### Option A — GitHub Actions (recommended)
+
+`.github/workflows/docker.yml` builds the image on GitHub's **native amd64**
+runners and pushes it to GHCR. No local Docker, no QEMU cross-build. It runs on
+every push to `main` (and on `v*` tags, and via the Actions tab → "Run
+workflow"). The image lands at:
+
+```
+ghcr.io/solren7/shion:latest
+```
+
+**Make the package pullable by the NAS.** GHCR packages are **private** by
+default. Either:
+
+- Open the package (GitHub → your profile → Packages → `shion` → Package
+  settings → Change visibility → Public), then the NAS pulls anonymously; **or**
+- Keep it private and log the NAS in with a Personal Access Token that has
+  `read:packages`:
+  ```bash
+  docker login ghcr.io -u solren7 -p <PAT_with_read:packages>
+  ```
+
+### Option B — build locally with buildx
+
+> **Architecture matters.** TrueNAS is almost always `amd64`. On an Apple
+> Silicon Mac, a plain `docker build` produces an `arm64` image that **won't run
+> on the NAS**. Use `buildx` with an explicit platform:
 
 ```bash
-# one-time: a builder that can cross-compile via QEMU
-docker buildx create --use --name shion-builder 2>/dev/null || true
-
-# build for the NAS arch and push to your registry (GHCR shown; log in first
-# with `docker login ghcr.io`). Rust release under emulation is slow — minutes.
 docker buildx build \
   --platform linux/amd64 \
   -t ghcr.io/solren7/shion:latest \

@@ -13,7 +13,7 @@ use crate::domain::{
     },
     reminder::{Reminder, ReminderRepository, ReminderStatus, parse_reminder_status},
     repository::{MessageRepository, SessionRepository, SkillRepository},
-    run::{Run, RunRepository, RunStep, parse_run_status},
+    run::{INTERRUPTED_ERROR, Run, RunRepository, RunStatus, RunStep, parse_run_status},
     session::Session,
     skill::Skill,
     todo::{SessionTodoRepository, TodoItem},
@@ -754,6 +754,26 @@ impl RunRepository for Db {
         }
         Ok(stale.len())
     }
+
+    async fn reconcile_interrupted(&self, now: i64) -> anyhow::Result<usize> {
+        let mut db = self.inner.lock().await;
+        let running = RunStatus::Running.as_str();
+        let rows = toasty::query!(RunRecord).exec(&mut *db).await?;
+        let mut reconciled = 0;
+        for mut record in rows {
+            if record.status == running {
+                record
+                    .update()
+                    .status(RunStatus::Failed.as_str().to_string())
+                    .error(INTERRUPTED_ERROR.to_string())
+                    .ended_at(now)
+                    .exec(&mut *db)
+                    .await?;
+                reconciled += 1;
+            }
+        }
+        Ok(reconciled)
+    }
 }
 
 // ── helpers ───────────────────────────────────────────────────────────────────
@@ -970,6 +990,48 @@ mod tests {
 
         // Nothing older than the floor → no-op.
         assert_eq!(RunRepository::prune(&db, 0).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn reconcile_interrupted_fails_only_running_runs() {
+        use crate::domain::run::{INTERRUPTED_ERROR, Run, RunStatus};
+        let db = Db::connect(&sqlite_url("shion_run_reconcile_test.db"))
+            .await
+            .unwrap();
+
+        // A run left mid-flight (status stays `Running`, as on a crash).
+        let stuck = Run::start("cli:crashed", "long task");
+        RunRepository::start(&db, &stuck).await.unwrap();
+
+        // A run that finished cleanly before the restart — must be untouched.
+        let mut done = Run::start("cli:ok", "quick task");
+        done.status = RunStatus::Done;
+        done.final_output = "reply".into();
+        done.ended_at = Some(500);
+        RunRepository::start(&db, &done).await.unwrap();
+        RunRepository::finish(&db, &done).await.unwrap();
+
+        let reconciled = RunRepository::reconcile_interrupted(&db, 1234)
+            .await
+            .unwrap();
+        assert_eq!(reconciled, 1);
+
+        let stuck = RunRepository::get(&db, &stuck.id).await.unwrap().unwrap();
+        assert_eq!(stuck.status, RunStatus::Failed);
+        assert_eq!(stuck.error, INTERRUPTED_ERROR);
+        assert_eq!(stuck.ended_at, Some(1234));
+
+        let done = RunRepository::get(&db, &done.id).await.unwrap().unwrap();
+        assert_eq!(done.status, RunStatus::Done);
+        assert_eq!(done.final_output, "reply");
+
+        // Idempotent: a second pass finds nothing still running.
+        assert_eq!(
+            RunRepository::reconcile_interrupted(&db, 9999)
+                .await
+                .unwrap(),
+            0
+        );
     }
 
     #[tokio::test]

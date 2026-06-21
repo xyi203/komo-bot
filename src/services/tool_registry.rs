@@ -318,6 +318,9 @@ mod tests {
         async fn prune(&self, _cutoff: i64) -> anyhow::Result<usize> {
             Ok(0)
         }
+        async fn reconcile_interrupted(&self, _now: i64) -> anyhow::Result<usize> {
+            Ok(0)
+        }
     }
 
     struct EchoTool;

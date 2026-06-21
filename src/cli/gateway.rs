@@ -51,6 +51,15 @@ pub async fn run(db_url: &str, kanban_url: &str, schedule_expr: &str) -> anyhow:
     let briefing_schedule = briefing_expr.as_deref().map(Schedule::parse).transpose()?;
 
     let db = Arc::new(Db::connect(db_url).await?);
+    // Reconcile runs left `Running` by a crashed earlier process (launchd
+    // restarts the gateway): flip them to failed/"interrupted" so the ledger is
+    // truthful. Best-effort — a reconciliation failure must not block startup.
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    match RunRepository::reconcile_interrupted(&*db, now).await {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(count = n, "reconciled interrupted runs on startup"),
+        Err(error) => tracing::warn!(%error, "failed to reconcile interrupted runs"),
+    }
     // Durable tasks in their own file, separate from disposable session state.
     let kanban = Arc::new(KanbanDb::connect(kanban_url).await?);
 

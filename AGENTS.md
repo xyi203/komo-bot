@@ -166,18 +166,23 @@ Personal Agent framework v0.1, implemented in Rust. The codebase follows a DDD-s
 
 **Request flow:**
 ```
-CLI/channel → AgentRuntime → LlmClient (rig agent loop) → RigTool → execute_isolated → tool
+CLI/channel → AgentRuntime ─ run_agent_loop ─┬→ LlmClient::begin_turn → TurnDriver (ONE rig completion / round)
+                                             └→ execute_isolated → tool   (loop until Step::Final)
                           ↘ MessageRepository · RunRepository (ledger) → Response
 ```
-The LLM owns tool dispatch: rig's function-calling loop (`agent.prompt().max_turns()`)
-decides and runs tool calls; `AgentRuntime` just persists messages, opens/closes the
-run-ledger entry, and returns the reply. There is no separate planner.
+shion owns the tool loop (roadmap §7): `AgentRuntime::run_agent_loop` drives the model one
+round at a time via `LlmClient::begin_turn` — rig performs a **single** completion per round,
+not its own multi-step loop — and runs any requested tools through `execute_isolated`,
+threading the results back until the model returns a final answer. A hard per-turn round
+budget (`max_turns`) forces a clean final answer once exceeded. There is still no separate
+planner *type* — the loop is this one method, which is where control points (budget today;
+clarify/resume next) live.
 
 **Layers and their responsibilities:**
 
 `domain/` — pure interfaces, no I/O, no external crates
 - `repository.rs` — `SessionRepository` (find/save) and `MessageRepository` (list_by_session/save); the two traits `AgentRuntime` depends on
-- `tool.rs` — `Tool` trait (name / description / execute / optional `redact_args`)
+- `tool.rs` — `Tool` trait (name / description / execute / optional `redact_args` / optional `idempotent`); `idempotent` (default `false`) opts a read-only tool into retry on an ambiguous transient failure — see `tool_registry.rs`
 - `message.rs`, `session.rs` — core value types
 
 `infra/` is layered by concern: `infra/messaging/` (ingress channels, outbound
@@ -196,20 +201,24 @@ kanban.db connections), and two cross-cutting files at the top level —
 - SQLite URL format: `sqlite:./path.db` (single colon, not `sqlite://`)
 
 `agent/runtime.rs` — application logic
-- `AgentRuntime` holds `Arc<dyn LlmClient>` + `Arc<dyn SessionRepository>` + `Arc<dyn MessageRepository>` + `Arc<dyn RunRepository>` — no knowledge of toasty, and (since the planner was removed) no tool routing of its own
-- `handle_input` owns the session lifecycle: load-or-create, append the user message, call the LLM (which drives any tool calls via rig), persist the reply
+- `AgentRuntime` holds `Arc<dyn LlmClient>` + `Arc<ToolRegistry>` (the catalog the loop dispatches against) + `max_turns` + `Arc<dyn SessionRepository>` + `Arc<dyn MessageRepository>` + `Arc<dyn RunRepository>` — no knowledge of toasty
+- `handle_input` owns the session lifecycle: load-or-create, append the user message, run the turn, persist the reply
+- `run_agent_loop` is shion's own tool-calling loop (roadmap §7): `llm.begin_turn` → `first()` → on `Step::ToolCalls`, dispatch each via `execute_isolated` (the same choke point, so ledger/approval/retry/cap all still apply) → `step(results)` → repeat until `Step::Final`. A tool error or unknown-tool name is fed back as the result string (the model recovers); only a driver/LLM error aborts the turn. Past the `max_turns` round budget it feeds a "budget reached" note in place of results and forces a final answer
 - `run_turn` wraps each turn in one ledger `Run` (open → set `RunContext` task-local + a `run` tracing span around `turn_body` → finalize with status/output/error). All ledger writes are best-effort (logged, never change the turn result). `Run.plan` is a post-hoc summary derived from the recorded step count ("respond" or "<n> tool call(s)")
 
-`domain/llm.rs` — `LlmClient` trait (`complete(&Session) -> String`); the single seam `AgentRuntime` calls to produce a reply
+`domain/llm.rs` — `LlmClient`: `complete(&Session) -> String` (one-shot, tool-less — delegate/reviewer/briefing) plus `begin_turn(&Session) -> Box<dyn TurnDriver>`, the seam `run_agent_loop` drives. A `TurnDriver` yields the turn's rounds as `Step` (`Final(String)` | `ToolCalls(Vec<ToolCallReq>)`) and takes `ToolOutcome`s back — all rig-agnostic. `begin_turn` has a default impl (a one-shot driver wrapping `complete`) so tool-less backends and test stubs need only `complete`
 
 `infra/llm.rs` — `RigLlm<M>`: `LlmClient` backed by the `rig` framework (`rig-core`, aliased as `rig`)
-- `build_llm` constructs it for the configured provider (deepseek/openai/anthropic/openrouter), exposing the tool catalog via function calling; rig's agent loop (`agent.prompt().max_turns()`) owns multi-step tool dispatch
-- sends the full session history: prior turns go through `with_history`, the latest user message is the prompt; rebuilds the tiered system prompt per turn and injects L1 pinned + L3 recalled memories (main agent only)
+- `build_llm` constructs it for the configured provider (deepseek/openai/anthropic/openrouter), exposing the tool catalog via function calling
+- `assemble` (shared by `complete` and `begin_turn`, run **once per turn**) splits the session into prompt + history, rebuilds the tiered system prompt, and injects L1 pinned + L3 recalled memories (main agent only)
+- `begin_turn` returns a `RigTurnDriver` that owns the per-turn agent clone + growing history; each round is one `agent.completion(prompt, history).send()` (rig does a single completion, shion owns the loop). It echoes the assistant turn back verbatim (text + tool calls + reasoning) and threads tool results via rig's own `Message::tool_result[_with_call_id]` (preserving both `id` and `call_id` so Anthropic and OpenAI-style providers both validate). `complete` still uses rig's `agent.prompt().max_turns()` — fine for the tool-less aux paths
 
-`services/tool_registry.rs` — `ToolRegistry` is a `HashMap<String, Arc<dyn Tool>>` catalog (`register` / `tools`); the LLM owns dispatch, so there is no keyword-routed execute path
-- `execute_isolated` is the single choke point all tool calls funnel through (the LLM function-calling adapter `infra/rig_tool.rs::RigTool::call`). It runs each tool on its own panic-catching task, and — when a `RunContext` is in scope (`current_run`) — records the call as a `RunStep` (best-effort, args via `Tool::redact_args`) and wraps it in a `tool` tracing span. This is why the ledger sees **every** tool call
+`services/tool_registry.rs` — `ToolRegistry` is a `HashMap<String, Arc<dyn Tool>>` catalog (`register` / `tools` / `get`); `run_agent_loop` looks a model-requested tool up via `get` and runs it through `execute_isolated`
+- `execute_isolated` is the single choke point all tool calls funnel through (called directly by `run_agent_loop`; `infra/rig_tool.rs::RigTool` still adapts the catalog into rig `ToolDefinition`s so the model sees the schemas). It runs each tool on its own panic-catching task, and — when a `RunContext` is in scope (`current_run`) — records the call as a `RunStep` (best-effort, args via `Tool::redact_args`) and wraps it in a `tool` tracing span. This is why the ledger sees **every** tool call
+- **transient-error retry** (roadmap §7): a failed call is retried with backoff when its error text is transient. Connection-level failures (refused/DNS — the request never landed) retry for any tool; ambiguous ones (timeout/5xx/429 — may have applied server-side) retry only for `Tool::idempotent()` tools, so a side effect is never double-applied. Terminal errors and panics never retry. Retries collapse into one ledger step (`TOOL_RETRY_MAX_ATTEMPTS`)
+- **soft tool-call budget**: a per-turn fan-out backstop (`MAX_TOOL_CALLS_PER_TURN`, against the run-ledger seq) refuses calls past the cap with an error the model sees — distinct from `run_agent_loop`'s `max_turns` *round* budget
 - it also applies one global backstop on the LLM-facing result: `cap_tool_result` truncates any Ok result over the configured byte cap at a UTF-8 boundary and appends a "narrow your query" marker — applied *after* the ledger records the original, so the audit trail stays full while the model's context stays bounded. The cap is `max_tool_result_bytes` (`SHION_MAX_TOOL_RESULT_BYTES` env > config.toml > `DEFAULT_MAX_TOOL_RESULT_BYTES` = 16 KB), resolved at startup and installed via `set_tool_result_cap` (a `OnceLock`, since rig's `ToolDyn::call` signature can't take a parameter). Sized above the per-tool self-caps (`web_fetch`/`homeassistant` trim to 8 KB) so it only catches tools that don't self-trim; deterministic truncation, not LLM summarization. A tool that wants tighter or smarter trimming still does it itself
-- the `SessionContext` (`SESSION`) and `RunContext` (`RUN`) task-locals both ride here because rig's `ToolDyn::call` signature is fixed; `execute_isolated` re-establishes `SESSION` across its `spawn` and instruments the spawn with the tool span
+- the `SessionContext` (`SESSION`) and `RunContext` (`RUN`) task-locals are set around the turn (`run_turn` sets `RUN`; the dispatcher / `handle_input` sets `SESSION`) and read here; `execute_isolated` re-establishes `SESSION` across its own `spawn` (a fresh task wouldn't inherit it) and instruments the spawn with the tool span
 
 `tools/time.rs` — first built-in tool; returns RFC 3339 UTC timestamp
 
@@ -293,7 +302,7 @@ kanban.db connections), and two cross-cutting files at the top level —
 - **Add a tool**: implement `Tool` in `src/tools/`, register it in `cli/chat.rs`
 - **Swap LLM provider**: implement `LlmClient` (`domain/llm.rs`) for another backend and construct it in `cli/chat.rs`
 - **Swap persistence**: implement `SessionRepository + MessageRepository` for a different backend; no changes needed in `agent/` or `domain/`
-- **Add agent-loop control** (clarify / retry / budget — roadmap §8): build it as a layer in `AgentRuntime::turn_body` *above* `LlmClient`, or drive the tool-call loop in-house instead of delegating it to rig's `agent.prompt().max_turns()`. There is no planner to subclass — the loop currently lives inside rig
+- **Add agent-loop control** (clarify / hard budget / resume — roadmap §7): the tool loop now lives in-house at `AgentRuntime::run_agent_loop`, so add control points there, between rounds. Retry and a soft fan-out budget already sit in `execute_isolated`; the loop owns the `max_turns` round budget. A new round-level signal (e.g. clarify-and-stop) is a new `Step` variant or a sentinel tool the loop recognizes; `LlmClient::begin_turn`/`TurnDriver` is the seam to extend, not rig
 - **Change the scheduled action**: implement `Maintenance` (`agent/daemon.rs`) and construct it in `cli/gateway.rs`
 - **Add a gateway ingress**: implement `Channel` (`agent/gateway.rs`) for a new transport (TCP/HTTP/chat platform), `add_channel` it in `cli/gateway.rs`, gated by a `~/.shion/config.toml` declaration — `infra/messaging/feishu.rs` is the reference implementation
 

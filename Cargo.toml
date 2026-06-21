@@ -16,7 +16,7 @@ dotenvy = "0.15"
 envy = "0.4"
 toml = "0.8"
 dirs = "5"
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "charset", "query", "json"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "charset", "query", "json", "multipart"] }
 open-lark = { version = "0.14", default-features = false, features = ["websocket", "im"] }
 rig = { package = "rig-core", version = "0.38" }
 tracing = "0.1"
@@ -31,3 +31,5 @@ tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
 futures-util = "0.3"
 wechatbot = "=0.3.2"
 qrcode = { version = "0.14.1", default-features = false }
+# PNG only — render the wechat login QR for delivery over chat (no image codecs we don't need).
+image = { version = "0.25", default-features = false, features = ["png"] }

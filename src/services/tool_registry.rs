@@ -199,6 +199,15 @@ const TOOL_RETRY_MAX_ATTEMPTS: usize = 3;
 /// waits the first entry, etc.); the last entry is reused beyond its length.
 const TOOL_RETRY_BACKOFF_MS: [u64; 2] = [250, 750];
 
+/// Soft per-turn tool-call budget (backstop). rig's `max_turns` (default 30)
+/// bounds *round-trips*, but a single round can request many tools at once;
+/// this caps the *total* calls per turn so a runaway loop can't fan out
+/// unbounded. Set generously above any legitimate turn — promote to config if a
+/// real consumer needs to tune it. Enforced in [`execute_isolated`] against the
+/// run-ledger seq, so it applies only to recorded turns (the main agent), never
+/// to aux sub-agents or sweeps (which have no counter and no tool loop anyway).
+const MAX_TOOL_CALLS_PER_TURN: i64 = 100;
+
 /// How a failed tool call may be retried. Classified from the error *text*
 /// only: tools format their `reqwest` errors into `anyhow!("…: {e}")`, which
 /// drops the typed error so the source chain can't be downcast — heuristic
@@ -294,59 +303,76 @@ pub async fn execute_isolated(tool: Arc<dyn Tool>, input: String) -> anyhow::Res
     // starts a fresh task that wouldn't otherwise inherit the task-local.
     let session_ctx = current_session();
 
-    let mut attempt: usize = 0;
-    let result = loop {
-        // Span so the tool's own logs carry the run's `seq`/`name`. Spans don't
-        // cross `tokio::spawn` on their own — instrument the spawned future. A
-        // fresh span per attempt keeps each retry's logs distinct.
-        let span = info_span!("tool", name, seq = seq_field, attempt);
-        let tool_attempt = tool.clone();
-        let input_attempt = input.clone();
-        let join = match session_ctx.clone() {
-            Some(ctx) => tokio::spawn(
-                SESSION
-                    .scope(
-                        ctx,
-                        async move { tool_attempt.execute(input_attempt).await },
-                    )
-                    .instrument(span),
-            ),
-            None => tokio::spawn(
-                async move { tool_attempt.execute(input_attempt).await }.instrument(span),
-            ),
-        };
-        let attempt_result = match join.await {
-            Ok(result) => result,
-            Err(join_err) if join_err.is_panic() => {
-                let panic = join_err.into_panic();
-                let msg = panic
-                    .downcast_ref::<String>()
-                    .map(String::as_str)
-                    .or_else(|| panic.downcast_ref::<&str>().copied())
-                    .unwrap_or("unknown panic");
-                Err(anyhow::anyhow!("tool `{name}` panicked: {msg}"))
-            }
-            Err(join_err) => Err(anyhow::anyhow!("tool `{name}` was cancelled: {join_err}")),
-        };
+    // Soft tool-call budget (backstop): once this turn has reached
+    // MAX_TOOL_CALLS_PER_TURN calls, refuse further ones with an error the
+    // model sees instead of executing them, so a runaway loop can't fan out
+    // unbounded. Inactive without a run ledger (seq_field = -1 < the cap).
+    let result = if seq_field >= MAX_TOOL_CALLS_PER_TURN {
+        warn!(
+            tool = name,
+            seq = seq_field,
+            budget = MAX_TOOL_CALLS_PER_TURN,
+            "tool-call budget reached for this turn; refusing"
+        );
+        Err(anyhow::anyhow!(
+            "tool-call budget of {MAX_TOOL_CALLS_PER_TURN} reached for this turn; \
+             stop calling tools and answer the user with what you already have."
+        ))
+    } else {
+        let mut attempt: usize = 0;
+        loop {
+            // Span so the tool's own logs carry the run's `seq`/`name`. Spans don't
+            // cross `tokio::spawn` on their own — instrument the spawned future. A
+            // fresh span per attempt keeps each retry's logs distinct.
+            let span = info_span!("tool", name, seq = seq_field, attempt);
+            let tool_attempt = tool.clone();
+            let input_attempt = input.clone();
+            let join = match session_ctx.clone() {
+                Some(ctx) => tokio::spawn(
+                    SESSION
+                        .scope(
+                            ctx,
+                            async move { tool_attempt.execute(input_attempt).await },
+                        )
+                        .instrument(span),
+                ),
+                None => tokio::spawn(
+                    async move { tool_attempt.execute(input_attempt).await }.instrument(span),
+                ),
+            };
+            let attempt_result = match join.await {
+                Ok(result) => result,
+                Err(join_err) if join_err.is_panic() => {
+                    let panic = join_err.into_panic();
+                    let msg = panic
+                        .downcast_ref::<String>()
+                        .map(String::as_str)
+                        .or_else(|| panic.downcast_ref::<&str>().copied())
+                        .unwrap_or("unknown panic");
+                    Err(anyhow::anyhow!("tool `{name}` panicked: {msg}"))
+                }
+                Err(join_err) => Err(anyhow::anyhow!("tool `{name}` was cancelled: {join_err}")),
+            };
 
-        match &attempt_result {
-            Err(error)
-                if attempt + 1 < TOOL_RETRY_MAX_ATTEMPTS
-                    && should_retry(error, tool.idempotent()) =>
-            {
-                let delay = TOOL_RETRY_BACKOFF_MS[attempt.min(TOOL_RETRY_BACKOFF_MS.len() - 1)];
-                warn!(
-                    tool = name,
-                    seq = seq_field,
-                    attempt = attempt + 1,
-                    delay_ms = delay,
-                    error = %format!("{error:#}"),
-                    "transient tool error; retrying"
-                );
-                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
-                attempt += 1;
+            match &attempt_result {
+                Err(error)
+                    if attempt + 1 < TOOL_RETRY_MAX_ATTEMPTS
+                        && should_retry(error, tool.idempotent()) =>
+                {
+                    let delay = TOOL_RETRY_BACKOFF_MS[attempt.min(TOOL_RETRY_BACKOFF_MS.len() - 1)];
+                    warn!(
+                        tool = name,
+                        seq = seq_field,
+                        attempt = attempt + 1,
+                        delay_ms = delay,
+                        error = %format!("{error:#}"),
+                        "transient tool error; retrying"
+                    );
+                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                    attempt += 1;
+                }
+                _ => break attempt_result,
             }
-            _ => break attempt_result,
         }
     };
 
@@ -685,6 +711,38 @@ mod tests {
                 .contains("connection refused")
         );
         assert_eq!(calls.load(Ordering::Relaxed), TOOL_RETRY_MAX_ATTEMPTS);
+    }
+
+    #[tokio::test]
+    async fn tool_call_budget_refuses_calls_past_the_cap() {
+        let repo = Arc::new(RecordingRuns {
+            steps: Mutex::new(Vec::new()),
+        });
+        let ctx = RunContext::new("run-budget".into(), repo.clone());
+        let (tool, calls) = flaky(0, "unused", false); // never fails; just counts
+        with_run(ctx, async {
+            // Calls up to the cap all execute.
+            for _ in 0..MAX_TOOL_CALLS_PER_TURN {
+                execute_isolated(tool.clone(), String::new()).await.unwrap();
+            }
+            // The next call is refused without ever reaching the tool.
+            let err = execute_isolated(tool.clone(), String::new())
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("budget"), "got: {err}");
+        })
+        .await;
+
+        // The tool ran exactly cap times; the refused call never reached it.
+        assert_eq!(
+            calls.load(Ordering::Relaxed) as i64,
+            MAX_TOOL_CALLS_PER_TURN
+        );
+        // The refusal is still recorded as a failed step, for audit visibility.
+        let steps = repo.steps.lock().unwrap();
+        assert_eq!(steps.len() as i64, MAX_TOOL_CALLS_PER_TURN + 1);
+        assert!(!steps.last().unwrap().ok);
+        assert!(steps.last().unwrap().error.contains("budget"));
     }
 
     #[tokio::test(start_paused = true)]

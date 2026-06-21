@@ -14,10 +14,13 @@
 # ---- builder ----------------------------------------------------------------
 FROM rust:1-bookworm AS builder
 
-# protoc for lark-websocket-protobuf's build script. (pin the rust tag, e.g.
-# rust:1.90-bookworm, if you want fully reproducible builds.)
+# protoc for lark-websocket-protobuf's build script. `libprotobuf-dev` is
+# required too: it ships the well-known protos (google/protobuf/descriptor.proto)
+# under /usr/include that protoc resolves imports against — `protobuf-compiler`
+# alone omits them, so the build fails with "descriptor.proto: File not found".
+# (pin the rust tag, e.g. rust:1.90-bookworm, for fully reproducible builds.)
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends protobuf-compiler \
+    && apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

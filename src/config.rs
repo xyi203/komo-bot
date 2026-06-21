@@ -366,6 +366,7 @@ pub struct ChannelsFileConfig {
     pub telegram: Option<TelegramFileConfig>,
     pub wechat: Option<WeChatFileConfig>,
     pub homeassistant: Option<HomeAssistantChannelFileConfig>,
+    pub api: Option<ApiFileConfig>,
 }
 
 /// `[channels.homeassistant]` table: HA as an event-ingress channel. The URL
@@ -552,6 +553,66 @@ pub fn telegram_config() -> anyhow::Result<Option<TelegramConfig>> {
         allowed_chats: telegram.allowed_chats,
         require_mention: telegram.require_mention.unwrap_or(true),
         home_chat: telegram.home_chat,
+    }))
+}
+
+/// Default loopback bind address for the HTTP API channel. Loopback-only by
+/// default so the API isn't reachable off-host without an explicit override.
+const DEFAULT_API_BIND: &str = "127.0.0.1";
+/// Default API port (kept distinct from hermes' 8642 to avoid a same-host clash).
+const DEFAULT_API_PORT: u16 = 8765;
+
+/// `[channels.api]` table: the OpenAI-compatible + dashboard HTTP API. The
+/// bearer key never lives here — it is read from `API_SERVER_KEY` (in
+/// `~/.shion/.env`), like the other channels' credentials.
+#[derive(Debug, Deserialize, Default)]
+#[serde(default)]
+pub struct ApiFileConfig {
+    pub enabled: bool,
+    /// Bind address (default `127.0.0.1`). Set `0.0.0.0` only behind a trusted
+    /// proxy — the key is the only auth.
+    pub bind: Option<String>,
+    /// Listen port (default 8765).
+    pub port: Option<u16>,
+}
+
+/// `API_*` server credentials from the environment (`~/.shion/.env`).
+#[derive(Debug, Deserialize, Default)]
+struct ApiEnv {
+    server_key: Option<String>,
+}
+
+/// Resolved HTTP API channel settings.
+pub struct ApiConfig {
+    pub bind: String,
+    pub port: u16,
+    pub server_key: String,
+}
+
+/// Resolve the HTTP API channel config. `None` means the channel is not
+/// enabled; an error means it is enabled but `API_SERVER_KEY` is missing
+/// (fail fast at startup — a keyless API is never started).
+pub fn api_config() -> anyhow::Result<Option<ApiConfig>> {
+    let file = FileConfig::load(&shion_home());
+    let Some(api) = file.channels.and_then(|c| c.api) else {
+        return Ok(None);
+    };
+    if !api.enabled {
+        return Ok(None);
+    }
+    let env: ApiEnv = envy::prefixed("API_").from_env().unwrap_or_default();
+    let server_key = env.server_key.filter(|s| !s.is_empty()).ok_or_else(|| {
+        anyhow::anyhow!(
+            "[channels.api] is enabled but API_SERVER_KEY is not set (put it in ~/.shion/.env)"
+        )
+    })?;
+    Ok(Some(ApiConfig {
+        bind: api
+            .bind
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| DEFAULT_API_BIND.to_string()),
+        port: api.port.unwrap_or(DEFAULT_API_PORT),
+        server_key,
     }))
 }
 

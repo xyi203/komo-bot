@@ -15,15 +15,18 @@ use crate::{
         approval::Approver,
         gateway::{MessageHandler, WeChatLogin},
         home::HomeRepository,
+        memory::MemoryRepository,
         notify::Notifier,
         pairing::PairingRepository,
         reminder::ReminderRepository,
-        repository::SessionRepository,
+        repository::{MessageRepository, SessionRepository},
+        run::RunRepository,
         task::TaskRepository,
         todo::SessionTodoRepository,
     },
     infra::{
         messaging::{
+            api::ApiChannel,
             feishu::{FeishuChannel, FeishuSender},
             home_notifier::{HomeNotifier, TextSender},
             homeassistant::HomeAssistantChannel,
@@ -81,6 +84,9 @@ pub async fn run(db_url: &str, kanban_url: &str, schedule_expr: &str) -> anyhow:
     // channel's poll loop populates the context-token map the sender reads.
     let wechat = crate::config::wechat_config()?;
     let wechat_cred_path = crate::config::wechat_cred_path();
+    // HTTP API channel (OpenAI-compatible + dashboard). Resolved early so a
+    // missing API_SERVER_KEY fails at startup, not on first request.
+    let api = crate::config::api_config()?;
     let wechat_bot = wechat.as_ref().map(|_| build_bot(&wechat_cred_path));
     let wechat_sender = wechat_bot
         .as_ref()
@@ -131,7 +137,7 @@ pub async fn run(db_url: &str, kanban_url: &str, schedule_expr: &str) -> anyhow:
     let notifier: Arc<dyn Notifier> = Arc::new(HomeNotifier::new(
         senders,
         home_repo.clone(),
-        config_home,
+        config_home.clone(),
         Arc::new(MacosNotifier),
     ));
 
@@ -150,7 +156,7 @@ pub async fn run(db_url: &str, kanban_url: &str, schedule_expr: &str) -> anyhow:
     let sessions: Arc<dyn SessionRepository> = db.clone();
     let todos: Arc<dyn SessionTodoRepository> = db.clone();
     let dispatcher = Arc::new(GatewayDispatcher::new(
-        handler,
+        handler.clone(),
         approvals,
         sessions,
         home_repo,
@@ -238,6 +244,33 @@ pub async fn run(db_url: &str, kanban_url: &str, schedule_expr: &str) -> anyhow:
     if let Some(cfg) = &ha_channel {
         gateway = gateway.add_channel(Box::new(HomeAssistantChannel::new(cfg)));
         channels.push("homeassistant");
+    }
+
+    // HTTP API channel: serves the local dashboard UI and any OpenAI-compatible
+    // client. It calls the handler directly (synchronous request/response), so
+    // it needs the repositories rather than just the dispatcher. Added last so
+    // `/api/status` can report every other channel that came up.
+    if let Some(cfg) = &api {
+        let enabled = {
+            let mut names: Vec<String> = channels.iter().map(|s| s.to_string()).collect();
+            names.push("api".to_string());
+            names
+        };
+        let messages: Arc<dyn MessageRepository> = db.clone();
+        let runs: Arc<dyn RunRepository> = db.clone();
+        let memories: Arc<dyn MemoryRepository> = wired.memories.clone();
+        gateway = gateway.add_channel(Box::new(ApiChannel::new(
+            cfg,
+            handler.clone(),
+            db.clone(),
+            messages,
+            kanban.clone(),
+            memories,
+            runs,
+            enabled,
+            config_home.clone(),
+        )));
+        channels.push("api");
     }
 
     // Send the offline notice on shutdown only when a chat channel exists; with

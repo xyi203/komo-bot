@@ -22,18 +22,25 @@ use crate::domain::{
 pub struct SessionContext {
     pub session_id: String,
     pub sink: Arc<dyn ReplySink>,
+    /// Whether a human can answer a mid-turn approval prompt on this channel.
+    /// Chat channels set this `true`; non-interactive callers (the REPL's
+    /// detached context, the HTTP API) set it `false` so a `Risk::Normal` /
+    /// `Risk::Dangerous` request is denied immediately instead of waiting out
+    /// the approval timeout against a sink no one is reading.
+    pub interactive: bool,
 }
 
 impl SessionContext {
     /// A context that knows the session but cannot talk back mid-turn (its sink
-    /// is a no-op). Used by the REPL and any caller that has a session id but no
-    /// channel to prompt on — enough for session-scoped tools like `todo`, while
-    /// a mid-turn approval prompt simply goes nowhere (the REPL gates approvals
-    /// at the TTY, not through this sink).
+    /// is a no-op, and it is non-interactive). Used by the REPL and any caller
+    /// that has a session id but no channel to prompt on — enough for
+    /// session-scoped tools like `todo`, while a mid-turn approval prompt is
+    /// auto-denied (the REPL gates approvals at the TTY, not through this sink).
     pub fn detached(session_id: &str) -> Self {
         Self {
             session_id: session_id.to_string(),
             sink: Arc::new(NoopSink),
+            interactive: false,
         }
     }
 }

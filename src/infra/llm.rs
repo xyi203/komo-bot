@@ -3,9 +3,13 @@ use std::sync::Arc;
 use anyhow::Context;
 use async_trait::async_trait;
 use rig::{
+    OneOrMany,
     agent::Agent,
     client::{ClientBuilder, CompletionClient},
-    completion::{CompletionModel, Message as RigMessage, Prompt},
+    completion::{
+        AssistantContent, Completion, CompletionModel, Message as RigMessage, Prompt,
+        message::{ToolResultContent, UserContent},
+    },
     providers::{anthropic, deepseek, openai, openrouter},
     tool::ToolDyn,
 };
@@ -14,7 +18,7 @@ use crate::{
     agent::system_prompt::{render_pinned_memory_block, render_recalled_memory_block},
     config::{ModelConfig, Provider},
     domain::{
-        llm::LlmClient,
+        llm::{LlmClient, Step, ToolCallReq, ToolOutcome, TurnDriver},
         memory::{MemoryContext, MemoryRepository},
         message::{Message, Role},
         session::Session,
@@ -50,12 +54,19 @@ pub struct RigLlm<M: CompletionModel> {
     memories: Option<Arc<dyn MemoryRepository>>,
 }
 
-#[async_trait]
-impl<M> LlmClient for RigLlm<M>
+impl<M> RigLlm<M>
 where
     M: CompletionModel + 'static,
 {
-    async fn complete(&self, session: &Session) -> anyhow::Result<String> {
+    /// Assemble this turn's `(preamble, prompt, history)`: split the session
+    /// into the latest user prompt + prior history, rebuild the system prompt,
+    /// and inject L1 pinned + L3 recalled memories (main agent only). Run once
+    /// per turn — never per tool-loop round (recall is keyed on the user
+    /// message, and re-running it each round would churn the cached prefix).
+    async fn assemble(
+        &self,
+        session: &Session,
+    ) -> anyhow::Result<(String, String, Vec<RigMessage>)> {
         // The current prompt is the most recent user message; everything before
         // it forms the conversation history sent to the model.
         let last_user_idx = session
@@ -128,16 +139,136 @@ where
             }
         }
 
+        Ok((preamble, prompt, history))
+    }
+
+    /// Clone the agent with this turn's assembled preamble installed.
+    fn agent_with_preamble(&self, preamble: String) -> Agent<M> {
         let mut agent = self.agent.clone();
         agent.preamble = Some(preamble);
+        agent
+    }
+}
 
-        let reply = agent
+#[async_trait]
+impl<M> LlmClient for RigLlm<M>
+where
+    M: CompletionModel + 'static,
+{
+    async fn complete(&self, session: &Session) -> anyhow::Result<String> {
+        // Tool-less callers (aux/delegate/reviewer/briefing): rig's own loop does
+        // a single completion and returns, since no tools are exposed.
+        let (preamble, prompt, history) = self.assemble(session).await?;
+        let reply = self
+            .agent_with_preamble(preamble)
             .prompt(prompt)
             .with_history(history)
             .max_turns(self.max_turns)
             .await
             .context("LLM completion failed")?;
         Ok(reply)
+    }
+
+    async fn begin_turn(&self, session: &Session) -> anyhow::Result<Box<dyn TurnDriver>> {
+        let (preamble, prompt, history) = self.assemble(session).await?;
+        Ok(Box::new(RigTurnDriver {
+            agent: self.agent_with_preamble(preamble),
+            history,
+            pending: Some(RigMessage::user(prompt)),
+        }))
+    }
+}
+
+/// A [`TurnDriver`] backed by a per-turn rig [`Agent`] clone. Holds the growing
+/// conversation history (excluding the not-yet-sent prompt) so each round is a
+/// single `agent.completion(...).send()` — rig does one completion, shion owns
+/// the loop.
+struct RigTurnDriver<M: CompletionModel> {
+    agent: Agent<M>,
+    history: Vec<RigMessage>,
+    /// The opening prompt; consumed by `first()`, then `None`.
+    pending: Option<RigMessage>,
+}
+
+impl<M> RigTurnDriver<M>
+where
+    M: CompletionModel + 'static,
+{
+    /// Send one round-trip: complete over `history + prompt`, then commit both
+    /// the prompt and the assistant turn (verbatim — text + tool calls +
+    /// reasoning together) to history so the next round sees a provider-correct
+    /// transcript.
+    async fn run(&mut self, prompt: RigMessage) -> anyhow::Result<Step> {
+        let resp = self
+            .agent
+            .completion(prompt.clone(), self.history.clone())
+            .await
+            .context("failed to build completion request")?
+            .send()
+            .await
+            .context("LLM completion failed")?;
+        self.history.push(prompt);
+        self.history.push(RigMessage::Assistant {
+            id: resp.message_id.clone(),
+            content: resp.choice.clone(),
+        });
+        Ok(choice_to_step(&resp.choice))
+    }
+}
+
+#[async_trait]
+impl<M> TurnDriver for RigTurnDriver<M>
+where
+    M: CompletionModel + 'static,
+{
+    async fn first(&mut self) -> anyhow::Result<Step> {
+        let prompt = self.pending.take().context("turn driver already started")?;
+        self.run(prompt).await
+    }
+
+    async fn step(&mut self, results: Vec<ToolOutcome>) -> anyhow::Result<Step> {
+        // One user message carrying every tool result, mirroring rig's own
+        // `tool_result_user_content`: key by `call_id` when present (OpenAI),
+        // else `id` (Anthropic).
+        let contents: Vec<UserContent> = results
+            .into_iter()
+            .map(|r| {
+                let content = ToolResultContent::from_tool_output(r.content);
+                match r.call_id {
+                    Some(call_id) => UserContent::tool_result_with_call_id(r.id, call_id, content),
+                    None => UserContent::tool_result(r.id, content),
+                }
+            })
+            .collect();
+        let content = OneOrMany::many(contents)
+            .map_err(|_| anyhow::anyhow!("no tool results to send back"))?;
+        self.run(RigMessage::User { content }).await
+    }
+}
+
+/// Split a model's assistant turn into shion's [`Step`]: any tool call makes it
+/// a [`Step::ToolCalls`]; otherwise the concatenated text is the final answer.
+/// Reasoning/image blocks are ignored for control flow (the driver still echoes
+/// them back into history verbatim).
+fn choice_to_step(choice: &OneOrMany<AssistantContent>) -> Step {
+    let mut calls = Vec::new();
+    let mut text = String::new();
+    for content in choice.iter() {
+        match content {
+            AssistantContent::ToolCall(tc) => calls.push(ToolCallReq {
+                id: tc.id.clone(),
+                call_id: tc.call_id.clone(),
+                name: tc.function.name.clone(),
+                args: tc.function.arguments.to_string(),
+            }),
+            AssistantContent::Text(t) => text.push_str(&t.text),
+            _ => {}
+        }
+    }
+    if calls.is_empty() {
+        Step::Final(text)
+    } else {
+        Step::ToolCalls(calls)
     }
 }
 

@@ -133,6 +133,13 @@ impl ToolRegistry {
         self.tools.insert(tool.name().to_string(), tool);
     }
 
+    /// Look up a tool by name for direct dispatch. The in-house tool loop
+    /// (`AgentRuntime::turn_body`) uses this to run a model-requested tool
+    /// through `execute_isolated`, now that shion owns the loop rather than rig.
+    pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
+        self.tools.get(name).cloned()
+    }
+
     /// All registered tools, shared via `Arc` (handed to the LLM agent in
     /// `build_llm`). The registry is now purely this catalog — the LLM owns
     /// tool dispatch via rig, so there is no keyword-routed execute path.

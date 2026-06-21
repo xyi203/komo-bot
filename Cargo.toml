@@ -35,3 +35,8 @@ qrcode = { version = "0.14.1", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png"] }
 # HTTP API channel: OpenAI-compatible + dashboard endpoints over a loopback port.
 axum = "0.8"
+
+[dev-dependencies]
+# `test-util` (not part of tokio's `full`) enables `#[tokio::test(start_paused)]`,
+# which auto-advances virtual time so retry-backoff tests don't sleep for real.
+tokio = { version = "1.52.0", features = ["full", "test-util"] }

@@ -1,6 +1,6 @@
 use clap::{Parser, Subcommand};
 
-use super::{chat, gateway, inspect, logs, memory, model, pair, service, wechat};
+use super::{chat, gateway, inspect, logs, memory, model, pair, service, wechat, workday};
 
 #[derive(Parser)]
 #[command(name = "shion", version, about = "Personal agent framework")]
@@ -61,6 +61,12 @@ enum Commands {
     Wechat {
         #[command(subcommand)]
         action: WechatAction,
+    },
+    /// Check the Chinese working-day calendar (statutory holidays + 调休).
+    /// Reports whether a date is a workday, fetching+caching its year if needed.
+    Workday {
+        /// Date to check (YYYY-MM-DD); defaults to today
+        date: Option<String>,
     },
     /// Print the gateway log (the launchd-captured tracing output)
     Logs {
@@ -248,6 +254,7 @@ pub async fn run() -> anyhow::Result<()> {
         Commands::Wechat { action } => match action {
             WechatAction::Login => wechat::login().await,
         },
+        Commands::Workday { date } => workday::check(date).await,
         Commands::Logs {
             lines,
             follow,

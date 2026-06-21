@@ -10,5 +10,6 @@ mod pair;
 mod service;
 mod wechat;
 mod wiring;
+mod workday;
 
 pub use cli::run;

@@ -30,6 +30,8 @@ shion run list [--limit N]         # recent runs (one per turn), newest first
 shion run inspect <id>             # one run in full: input, plan, outcome, every tool step
 
 shion wechat login                 # provision WeChat iLink creds by scanning a QR (run on the host)
+
+shion workday [YYYY-MM-DD]          # is a date a Chinese working day? (statutory holidays + 调休); defaults to today
 ```
 
 Logs: a `tracing` subscriber is installed in `main.rs` (`init_tracing`) — without
@@ -61,7 +63,8 @@ Building requires `protoc` (`brew install protobuf`): the feishu channel's webso
 frames are protobuf, and `lark-websocket-protobuf` compiles its `.proto` at build time.
 
 Runtime settings (provider/model/base_url/aux_model, maintenance `schedule`,
-the opt-in daily `briefing_schedule`, the `[channels.*]` tables) live in
+the opt-in daily `briefing_schedule` + its `briefing_workdays_only` gate, the
+`[channels.*]` tables) live in
 `~/.shion/config.toml`; credentials (API keys,
 `FEISHU_APP_ID` / `FEISHU_APP_SECRET`, `TELEGRAM_BOT_TOKEN`, `HASS_TOKEN`) only
 in `~/.shion/.env`. Priority: built-in defaults < config.toml < `SHION_*` env
@@ -246,6 +249,7 @@ kanban.db connections), and two cross-cutting files at the top level —
 - `ReminderSweep` delivers due reminders via `Notifier` every minute (10-min grace window; older ones are marked `missed`)
 - `TaskSweep` notifies once when an open task comes due (the task stays open; `due_notified_at` is the at-most-once guard)
 - `BriefingSweep` is the opt-in daily briefing (roadmap §4): it reads open tasks + recently-learned memories, lets the aux LLM compose a short digest (`briefing_prompt` is the pure, clock-injected prompt builder — returns `None` when there's nothing worth a ping), and delivers it through the same `Notifier`. Only scheduled when `briefing_schedule` is set (no default — proactive pings stay opt-in); wired in `cli/gateway.rs`.
+- `WorkdayGated` (also `agent/daemon.rs`) is a `Maintenance` decorator that gates any sweep to Chinese **working days** — the "上班才执行" gate. cron still picks the time slot; the gate decides whether today counts as a workday at all (statutory holiday → skip, ordinary weekend → skip, 调休 makeup weekend → run). Lookups go through `domain::workday::WorkdayCalendar`, degrading to a Monday–Friday default (`is_weekday`) on any data outage so a real workday never gets blocked. Opt-in via `briefing_workdays_only` (config.toml / `SHION_BRIEFING_WORKDAYS_ONLY`); when on, `cli/gateway.rs` wraps the briefing sweep. Calendar impl is `infra/workday.rs::HolidayCalendar`: it fetches one year at a time from a free holiday API (`api.jiejiariapi.com`, `date → isOffDay`) and caches each year to `~/.shion/workdays/{year}.json` — fetched the first time any date in a year is queried, then reused (a yearly refresh, no extra cron). `shion workday [date]` is the operator probe (also primes the cache).
 - `supervise` is the loop: sleep to the next cron fire, run the cycle, isolate per-cycle failures, and trip a circuit breaker after 5 consecutive failures
 - the OS-level supervisor install is `cli/service.rs` (`shion gateway start/stop/restart/status`, macOS launchd: `KeepAlive` auto-restart + `RunAtLoad`)
 

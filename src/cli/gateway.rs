@@ -3,7 +3,10 @@ use std::sync::Arc;
 
 use crate::{
     agent::{
-        daemon::{BriefingSweep, Maintenance, ReminderSweep, ReviewSweep, Schedule, TaskSweep},
+        daemon::{
+            BriefingSweep, Maintenance, ReminderSweep, ReviewSweep, Schedule, TaskSweep,
+            WorkdayGated,
+        },
         gateway::{Gateway, MaintenanceService},
         interaction::{ApprovalState, ChatApprover, GatewayDispatcher},
     },
@@ -29,6 +32,7 @@ use crate::{
             wechat::{WeChatChannel, WeChatQrLogin, WeChatSender, build_bot},
         },
         persistence::{db::Db, kanban::KanbanDb},
+        workday::HolidayCalendar,
     },
 };
 
@@ -171,12 +175,22 @@ pub async fn run(db_url: &str, kanban_url: &str, schedule_expr: &str) -> anyhow:
     // Reads tasks + memories, composes on the aux LLM, delivers via the same
     // home notifier as reminders.
     if let Some(schedule) = briefing_schedule {
-        let briefing_sweep: Arc<dyn Maintenance> = Arc::new(BriefingSweep {
+        let mut briefing_sweep: Arc<dyn Maintenance> = Arc::new(BriefingSweep {
             tasks: kanban.clone(),
             memories: wired.memories.clone(),
             llm: wired.aux_llm.clone(),
             notifier: notifier.clone(),
         });
+        // Opt-in: only fire on Chinese working days (statutory holidays and
+        // 调休-adjusted weekends respected). The calendar is built only when
+        // gating is on, so the holiday API is never touched otherwise.
+        if crate::config::briefing_workdays_only() {
+            let calendar = Arc::new(HolidayCalendar::new(crate::config::workday_cache_dir()));
+            briefing_sweep = Arc::new(WorkdayGated {
+                inner: briefing_sweep,
+                calendar,
+            });
+        }
         gateway = gateway.with_maintenance(MaintenanceService {
             schedule,
             maintenance: briefing_sweep,

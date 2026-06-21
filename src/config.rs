@@ -93,6 +93,7 @@ pub struct ShionEnv {
     pub aux_model: Option<String>,
     pub schedule: Option<String>,
     pub briefing_schedule: Option<String>,
+    pub briefing_workdays_only: Option<bool>,
     pub max_turns: Option<usize>,
     pub max_tool_result_bytes: Option<usize>,
     pub review_interval: Option<usize>,
@@ -225,6 +226,24 @@ pub fn briefing_schedule() -> Option<String> {
         .or_else(|| FileConfig::load(&shion_home()).briefing_schedule)
 }
 
+/// Whether the daily briefing should only fire on Chinese working days
+/// (statutory holidays and 调休-adjusted weekends respected): `SHION_BRIEFING_WORKDAYS_ONLY`
+/// env > config.toml `briefing_workdays_only` > `false`. When true, the briefing
+/// sweep is wrapped in a `WorkdayGated` that skips non-workdays.
+pub fn briefing_workdays_only() -> bool {
+    ShionEnv::load_lenient()
+        .briefing_workdays_only
+        .or_else(|| FileConfig::load(&shion_home()).briefing_workdays_only)
+        .unwrap_or(false)
+}
+
+/// Directory holding the cached Chinese workday calendar, one `{year}.json` per
+/// year: `<shion_home>/workdays/`. Disposable — delete a file to force a
+/// re-fetch from the holiday API.
+pub fn workday_cache_dir() -> PathBuf {
+    shion_home().join("workdays")
+}
+
 /// Settings read from `~/.shion/config.toml`. All fields are optional;
 /// absent keys fall back to `SHION_*` env vars then built-in defaults.
 /// API keys must never appear here — keep them in `~/.shion/.env`.
@@ -240,6 +259,9 @@ pub struct FileConfig {
     /// 5-field Unix cron expression for the daily briefing. Unset = disabled
     /// (the briefing is opt-in; e.g. `0 8 * * *` for 8am daily).
     pub briefing_schedule: Option<String>,
+    /// Gate the daily briefing to Chinese working days only (statutory holidays
+    /// and 调休-adjusted weekends respected). Default false.
+    pub briefing_workdays_only: Option<bool>,
     /// Maximum tool-calling round-trips per user turn (default: 30).
     pub max_turns: Option<usize>,
     /// Byte cap on a tool result handed back to the LLM, a global backstop

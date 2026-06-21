@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::domain::{
-    approval::{ApprovalRequest, Approver},
+    approval::{ActionRef, ApprovalRequest, Approver},
     tool::Tool,
 };
 
@@ -266,7 +266,11 @@ impl Tool for HomeAssistantTool {
                     .unwrap_or_default();
                 let request =
                     ApprovalRequest::normal(format!("Home Assistant: {domain}.{service}{target}"))
-                        .with_scope_key(format!("homeassistant:{domain}.{service}"));
+                        .with_scope_key(format!("homeassistant:{domain}.{service}"))
+                        .with_action(ActionRef::Service {
+                            domain: domain.to_string(),
+                            service: service.to_string(),
+                        });
                 if !self.approver.approve(&request).await {
                     return Ok("Service call rejected by user; nothing was changed.".to_string());
                 }
@@ -341,7 +345,11 @@ impl Tool for HomeAssistantTool {
                     .unwrap_or_default();
                 let request =
                     ApprovalRequest::normal(format!("Home Assistant: save automation {id}{name}"))
-                        .with_scope_key("homeassistant:automation.save".to_string());
+                        .with_scope_key("homeassistant:automation.save".to_string())
+                        .with_action(ActionRef::Service {
+                            domain: "automation".to_string(),
+                            service: "save".to_string(),
+                        });
                 if !self.approver.approve(&request).await {
                     return Ok("Automation save rejected by user; nothing was changed.".to_string());
                 }
@@ -376,7 +384,11 @@ impl Tool for HomeAssistantTool {
                     "The automation's config is permanently removed from automations.yaml."
                         .to_string(),
                 )
-                .with_scope_key("homeassistant:automation.delete".to_string());
+                .with_scope_key("homeassistant:automation.delete".to_string())
+                .with_action(ActionRef::Service {
+                    domain: "automation".to_string(),
+                    service: "delete".to_string(),
+                });
                 if !self.approver.approve(&request).await {
                     return Ok(
                         "Automation delete rejected by user; nothing was changed.".to_string()

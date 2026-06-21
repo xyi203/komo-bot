@@ -271,6 +271,91 @@ pub struct FileConfig {
     /// Ingress channel declarations (`[channels.*]` tables), shaped after
     /// hermes-agent's per-platform config blocks.
     pub channels: Option<ChannelsFileConfig>,
+    /// Configurable permission policy (`[policy]` + `[[policy.rule]]`).
+    pub policy: Option<PolicyFileConfig>,
+}
+
+/// `[policy]` table: the configurable permission layer (roadmap §3). Parsed into
+/// a `domain::policy::Policy` by [`policy_config`].
+#[derive(Debug, Deserialize, Default)]
+#[serde(default)]
+pub struct PolicyFileConfig {
+    /// Fallback for a `Risk::Normal` action no rule matches: `ask` (default,
+    /// = current behavior), `deny`, or `allow`. `Risk::Dangerous` always asks
+    /// unless an explicit `include_dangerous` allow rule grants it.
+    pub default_normal: Option<String>,
+    /// `[[policy.rule]]` entries, evaluated deny-first.
+    pub rule: Vec<PolicyRuleFileConfig>,
+}
+
+/// One `[[policy.rule]]` entry.
+#[derive(Debug, Deserialize, Default)]
+#[serde(default)]
+pub struct PolicyRuleFileConfig {
+    /// `shell` | `file` | `network` | `homeassistant`.
+    pub category: String,
+    /// `prefix` | `suffix` | `exact` | `contains`.
+    #[serde(rename = "match")]
+    pub matcher: String,
+    /// The string compared against the action's target (command/path/host/...).
+    pub value: String,
+    /// `allow` | `deny`.
+    pub effect: String,
+    /// `file`-only: `read` | `write`. Omit = either.
+    pub access: Option<String>,
+    /// Channel scope (`["cli", "feishu"]`). Omit/empty = all channels.
+    pub channels: Option<Vec<String>>,
+    /// Let an `allow` rule grant `Risk::Dangerous` actions too (default false).
+    pub include_dangerous: Option<bool>,
+}
+
+/// Resolve the permission policy from `~/.shion/config.toml`. Absent `[policy]`
+/// (or any invalid rule) degrades to the empty policy — i.e. the current
+/// interactive-only behavior, never more permissive.
+pub fn policy_config() -> crate::domain::policy::Policy {
+    FileConfig::load(&shion_home())
+        .policy
+        .map(build_policy)
+        .unwrap_or_default()
+}
+
+fn build_policy(cfg: PolicyFileConfig) -> crate::domain::policy::Policy {
+    use crate::domain::policy::{Policy, Verdict};
+
+    let default_normal = cfg
+        .default_normal
+        .as_deref()
+        .and_then(Verdict::parse_default)
+        .unwrap_or(Verdict::Ask);
+
+    let mut rules = Vec::new();
+    for (i, r) in cfg.rule.into_iter().enumerate() {
+        match build_rule(r) {
+            Some(rule) => rules.push(rule),
+            None => eprintln!("shion: [policy] rule #{i} is invalid, ignoring it"),
+        }
+    }
+    Policy::new(rules, default_normal)
+}
+
+fn build_rule(r: PolicyRuleFileConfig) -> Option<crate::domain::policy::Rule> {
+    use crate::domain::policy::{Access, Category, Effect, Matcher, Rule};
+
+    if r.value.is_empty() {
+        return None;
+    }
+    Some(Rule {
+        channels: r.channels.filter(|c| !c.is_empty()),
+        category: Category::parse(&r.category)?,
+        matcher: Matcher::parse(&r.matcher)?,
+        value: r.value,
+        access: match r.access {
+            Some(a) => Some(Access::parse(&a)?),
+            None => None,
+        },
+        effect: Effect::parse(&r.effect)?,
+        include_dangerous: r.include_dangerous.unwrap_or(false),
+    })
 }
 
 /// `[channels]` namespace in config.toml: one optional table per transport.

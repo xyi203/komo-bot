@@ -136,6 +136,10 @@ pub trait RunRepository: Send + Sync {
     async fn get(&self, id: &str) -> anyhow::Result<Option<Run>>;
     /// Steps for a run, ordered by `seq`.
     async fn steps(&self, run_id: &str) -> anyhow::Result<Vec<RunStep>>;
+    /// Delete every run started before `cutoff` (unix seconds) and its steps.
+    /// Returns the number of runs removed. The ledger accumulates like messages,
+    /// so this is the operator's manual prune (roadmap §9) — no automatic policy.
+    async fn prune(&self, cutoff: i64) -> anyhow::Result<usize>;
 }
 
 #[cfg(test)]

@@ -25,9 +25,14 @@ shion memory search <query>        # substring search across all memories
 shion memory promote <id>          # candidate → active+confirmed
 shion memory reject <id>           # candidate → rejected
 shion memory pin <id>              # pin into the L1 per-turn profile (manual-only path)
+shion memory report                # quality report: status/confidence counts + piles needing triage
 
 shion run list [--limit N]         # recent runs (one per turn), newest first
 shion run inspect <id>             # one run in full: input, plan, outcome, every tool step
+shion run prune --before <date>|--keep <N>   # trim the run ledger (delete old runs + their steps)
+
+shion skill list                   # registered skills (name, protected flag, description)
+shion doctor                       # config & gateway health: model+key, schedules, channels, home, recent failures
 
 shion wechat login                 # provision WeChat iLink creds by scanning a QR (run on the host)
 

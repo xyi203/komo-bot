@@ -1,6 +1,6 @@
 use clap::{Parser, Subcommand};
 
-use super::{chat, gateway, inspect, logs, memory, model, pair, service, wechat, workday};
+use super::{chat, doctor, gateway, inspect, logs, memory, model, pair, service, wechat, workday};
 
 #[derive(Parser)]
 #[command(name = "shion", version, about = "Personal agent framework")]
@@ -46,6 +46,13 @@ enum Commands {
         #[command(subcommand)]
         action: MemoryAction,
     },
+    /// Inspect registered skills
+    Skill {
+        #[command(subcommand)]
+        action: SkillAction,
+    },
+    /// Config & gateway health: model, schedules, channels, home, recent failures
+    Doctor,
     /// Manage channel pairing: unknown senders must be approved from this
     /// host before the agent talks to them
     Pair {
@@ -128,6 +135,16 @@ enum RunAction {
         /// Run id (as shown by `run list`)
         id: String,
     },
+    /// Prune old runs (and their tool steps) from the ledger. Pass exactly one
+    /// of --before or --keep.
+    Prune {
+        /// Delete runs started before this date (YYYY-MM-DD, local time)
+        #[arg(long, conflicts_with = "keep")]
+        before: Option<String>,
+        /// Keep only the N most recent runs, deleting everything older
+        #[arg(long, conflicts_with = "before")]
+        keep: Option<usize>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -158,6 +175,14 @@ enum MemoryAction {
         /// Memory id
         id: String,
     },
+    /// Quality report: counts by status/confidence + piles needing triage
+    Report,
+}
+
+#[derive(Subcommand)]
+enum SkillAction {
+    /// List registered skills (name, protected flag, description)
+    List,
 }
 
 #[derive(Subcommand)]
@@ -231,6 +256,7 @@ pub async fn run() -> anyhow::Result<()> {
         Commands::Run { action } => match action {
             RunAction::List { limit } => inspect::run_list(&db, limit).await,
             RunAction::Inspect { id } => inspect::run_inspect(&db, &id).await,
+            RunAction::Prune { before, keep } => run_prune(&db, before, keep).await,
         },
         Commands::Memory { action } => {
             let url = crate::config::default_memory_db_url();
@@ -240,8 +266,13 @@ pub async fn run() -> anyhow::Result<()> {
                 MemoryAction::Promote { id } => memory::promote(&url, &id).await,
                 MemoryAction::Reject { id } => memory::reject(&url, &id).await,
                 MemoryAction::Pin { id } => memory::pin(&url, &id).await,
+                MemoryAction::Report => memory::report(&url).await,
             }
         }
+        Commands::Skill { action } => match action {
+            SkillAction::List => inspect::skill_list(&db).await,
+        },
+        Commands::Doctor => doctor::doctor(&db).await,
         Commands::Pair { action } => match action {
             PairAction::List => pair::list(&db).await,
             PairAction::Approve { code } => pair::approve(&db, &code).await,
@@ -264,5 +295,35 @@ pub async fn run() -> anyhow::Result<()> {
             println!("shion {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
+    }
+}
+
+/// Resolve `run prune`'s `--before <date>` / `--keep N` into a cutoff timestamp,
+/// then prune. Exactly one of the two must be given (clap enforces mutual
+/// exclusion, but not presence).
+async fn run_prune(db: &str, before: Option<String>, keep: Option<usize>) -> anyhow::Result<()> {
+    let cutoff = match (before, keep) {
+        (Some(date), None) => parse_local_date(&date)?,
+        (None, Some(keep)) => match inspect::run_keep_cutoff(db, keep).await? {
+            Some(cutoff) => cutoff,
+            None => {
+                println!("Fewer than {} runs; nothing to prune.", keep + 1);
+                return Ok(());
+            }
+        },
+        _ => anyhow::bail!("pass exactly one of --before <YYYY-MM-DD> or --keep <N>"),
+    };
+    inspect::run_prune(db, cutoff).await
+}
+
+/// Parse a `YYYY-MM-DD` date as local-time midnight, returning a unix timestamp.
+fn parse_local_date(s: &str) -> anyhow::Result<i64> {
+    use chrono::TimeZone;
+    let date = chrono::NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d")
+        .map_err(|e| anyhow::anyhow!("invalid date `{s}` (expected YYYY-MM-DD): {e}"))?;
+    let midnight = date.and_hms_opt(0, 0, 0).expect("valid midnight");
+    match chrono::Local.from_local_datetime(&midnight).single() {
+        Some(dt) => Ok(dt.timestamp()),
+        None => anyhow::bail!("ambiguous local time for `{s}`"),
     }
 }

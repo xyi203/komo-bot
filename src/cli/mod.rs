@@ -1,6 +1,7 @@
 mod approver;
 mod chat;
 mod cli;
+mod doctor;
 mod gateway;
 mod inspect;
 mod logs;

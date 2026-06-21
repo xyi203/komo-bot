@@ -315,6 +315,9 @@ mod tests {
         async fn steps(&self, _run_id: &str) -> anyhow::Result<Vec<RunStep>> {
             Ok(Vec::new())
         }
+        async fn prune(&self, _cutoff: i64) -> anyhow::Result<usize> {
+            Ok(0)
+        }
     }
 
     struct EchoTool;

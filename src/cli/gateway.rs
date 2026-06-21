@@ -14,13 +14,15 @@ use crate::{
         task::TaskRepository, todo::SessionTodoRepository,
     },
     infra::{
-        db::Db,
-        feishu::{FeishuChannel, FeishuSender},
-        home_notifier::{HomeNotifier, TextSender},
-        homeassistant::HomeAssistantChannel,
-        kanban::KanbanDb,
-        macos_notifier::MacosNotifier,
-        telegram::{TelegramChannel, TelegramSender},
+        messaging::{
+            feishu::{FeishuChannel, FeishuSender},
+            home_notifier::{HomeNotifier, TextSender},
+            homeassistant::HomeAssistantChannel,
+            macos_notifier::MacosNotifier,
+            telegram::{TelegramChannel, TelegramSender},
+            wechat::{WeChatChannel, WeChatSender, build_bot},
+        },
+        persistence::{db::Db, kanban::KanbanDb},
     },
 };
 
@@ -65,6 +67,14 @@ pub async fn run(db_url: &str, kanban_url: &str, schedule_expr: &str) -> anyhow:
     let telegram_sender = telegram
         .as_ref()
         .map(|cfg| Arc::new(TelegramSender::new(cfg.bot_token.clone())));
+    // WeChat shares one bot instance between its sender and channel so the
+    // channel's poll loop populates the context-token map the sender reads.
+    let wechat = crate::config::wechat_config()?;
+    let wechat_cred_path = crate::config::wechat_cred_path();
+    let wechat_bot = wechat.as_ref().map(|_| build_bot(&wechat_cred_path));
+    let wechat_sender = wechat_bot
+        .as_ref()
+        .map(|bot| Arc::new(WeChatSender::new(bot.clone())));
 
     // A single home notifier delivers all proactive output (reminders, task
     // due notices, the shutdown notice). It resolves the home chat at
@@ -78,6 +88,9 @@ pub async fn run(db_url: &str, kanban_url: &str, schedule_expr: &str) -> anyhow:
     if let Some(sender) = &telegram_sender {
         senders.insert("telegram".to_string(), sender.clone());
     }
+    if let Some(sender) = &wechat_sender {
+        senders.insert("wechat".to_string(), sender.clone());
+    }
     let config_home = feishu
         .as_ref()
         .and_then(|cfg| cfg.home_chat.clone())
@@ -87,6 +100,12 @@ pub async fn run(db_url: &str, kanban_url: &str, schedule_expr: &str) -> anyhow:
                 .as_ref()
                 .and_then(|cfg| cfg.home_chat.clone())
                 .map(|chat| format!("telegram:{chat}"))
+        })
+        .or_else(|| {
+            wechat
+                .as_ref()
+                .and_then(|cfg| cfg.home_chat.clone())
+                .map(|chat| format!("wechat:{chat}"))
         });
     let home_repo: Arc<dyn HomeRepository> = db.clone();
     let notifier: Arc<dyn Notifier> = Arc::new(HomeNotifier::new(
@@ -162,6 +181,15 @@ pub async fn run(db_url: &str, kanban_url: &str, schedule_expr: &str) -> anyhow:
             pairings.clone(),
         )));
         channels.push("telegram");
+    }
+    if let (Some(cfg), Some(bot)) = (&wechat, &wechat_bot) {
+        gateway = gateway.add_channel(Box::new(WeChatChannel::new(
+            bot.clone(),
+            cfg,
+            wechat_cred_path.clone(),
+            pairings.clone(),
+        )));
+        channels.push("wechat");
     }
     // Whether an interactive chat channel exists — gates the shutdown notice
     // (HA is event-only, so an HA-only gateway must not pop a macOS notice).

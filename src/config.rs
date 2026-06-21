@@ -10,15 +10,20 @@ pub enum Provider {
     OpenAi,
     Anthropic,
     OpenRouter,
+    /// OpenAI Codex via the ChatGPT backend, authenticated with the Codex CLI's
+    /// OAuth tokens (`~/.codex/auth.json`) rather than an API key. See
+    /// `infra/codex.rs`.
+    Codex,
 }
 
 impl Provider {
     /// Every supported provider, in display order.
-    pub const ALL: [Provider; 4] = [
+    pub const ALL: [Provider; 5] = [
         Provider::DeepSeek,
         Provider::OpenAi,
         Provider::Anthropic,
         Provider::OpenRouter,
+        Provider::Codex,
     ];
 
     pub fn parse(s: &str) -> anyhow::Result<Self> {
@@ -27,9 +32,10 @@ impl Provider {
             "openai" | "oai" | "gpt" => Provider::OpenAi,
             "anthropic" | "claude" => Provider::Anthropic,
             "openrouter" | "or" => Provider::OpenRouter,
+            "codex" | "openai-codex" => Provider::Codex,
             other => anyhow::bail!(
                 "unknown provider `{other}` \
-                 (expected: deepseek | openai | anthropic | openrouter)"
+                 (expected: deepseek | openai | anthropic | openrouter | codex)"
             ),
         })
     }
@@ -41,6 +47,7 @@ impl Provider {
             Provider::OpenAi => "openai",
             Provider::Anthropic => "anthropic",
             Provider::OpenRouter => "openrouter",
+            Provider::Codex => "codex",
         }
     }
 
@@ -51,17 +58,30 @@ impl Provider {
             Provider::OpenAi => "gpt-4o-mini",
             Provider::Anthropic => "claude-3-5-sonnet-latest",
             Provider::OpenRouter => "deepseek/deepseek-chat",
+            // A slug the ChatGPT Codex backend currently accepts (others seen:
+            // gpt-5.4, gpt-5.4-mini). Account-/tier-dependent — override via
+            // config.toml `model`; discover live at GET /codex/models.
+            Provider::Codex => "gpt-5.5",
         }
     }
 
-    /// Environment variable holding this provider's API key.
+    /// Environment variable holding this provider's API key. Codex has none —
+    /// it authenticates from `~/.codex/auth.json` (see [`Provider::uses_api_key`]).
     pub fn api_key_var(self) -> &'static str {
         match self {
             Provider::DeepSeek => "DEEPSEEK_API_KEY",
             Provider::OpenAi => "OPENAI_API_KEY",
             Provider::Anthropic => "ANTHROPIC_API_KEY",
             Provider::OpenRouter => "OPENROUTER_API_KEY",
+            Provider::Codex => "",
         }
+    }
+
+    /// Whether this provider authenticates with an environment API key.
+    /// Codex is the exception: its credentials come from the Codex CLI's OAuth
+    /// login, resolved at build time in `infra/codex.rs`.
+    pub fn uses_api_key(self) -> bool {
+        !matches!(self, Provider::Codex)
     }
 }
 
@@ -160,6 +180,8 @@ impl ApiKeys {
             Provider::OpenAi => &self.openai_api_key,
             Provider::Anthropic => &self.anthropic_api_key,
             Provider::OpenRouter => &self.openrouter_api_key,
+            // Codex has no env API key (OAuth via ~/.codex/auth.json).
+            Provider::Codex => return None,
         };
         slot.as_deref().filter(|s| !s.is_empty())
     }
@@ -835,11 +857,19 @@ impl ModelConfig {
             .or(file.model)
             .unwrap_or_else(|| provider.default_model().to_string());
 
-        let key_var = provider.api_key_var();
-        let api_key = ApiKeys::load()
-            .key(provider)
-            .map(str::to_string)
-            .ok_or_else(|| anyhow::anyhow!("{key_var} is not set (required for {provider:?})"))?;
+        // Codex authenticates from `~/.codex/auth.json`, not an env key — its
+        // `api_key` field stays empty and is resolved in `infra/codex.rs`.
+        let api_key = if provider.uses_api_key() {
+            let key_var = provider.api_key_var();
+            ApiKeys::load()
+                .key(provider)
+                .map(str::to_string)
+                .ok_or_else(|| {
+                    anyhow::anyhow!("{key_var} is not set (required for {provider:?})")
+                })?
+        } else {
+            String::new()
+        };
 
         Ok(Self {
             provider,

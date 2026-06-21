@@ -24,6 +24,13 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 time = { version = "0.3", features = ["formatting", "macros"] }
 uuid = { version = "1.23.3", features = ["v4", "v7"] }
 sha2 = "0.10"
+# Decode the Codex OAuth access-token JWT to read its `exp` / account-id claims
+# (no signature verification — we only inspect the payload). See `infra/codex.rs`.
+base64 = "0.22"
+# Codex provider: a custom `rig` HTTP backend re-stamps the bearer per request,
+# so we touch `http`/`bytes` types directly (versions matched to rig + reqwest).
+http = "1"
+bytes = "1"
 croner = "3"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 rustyline = "15"

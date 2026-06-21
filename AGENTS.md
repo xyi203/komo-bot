@@ -75,6 +75,11 @@ the opt-in daily `briefing_schedule` + its `briefing_workdays_only` gate, the
 in `~/.shion/.env`. Priority: built-in defaults < config.toml < `SHION_*` env
 vars. `SHION_HOME` relocates the whole directory.
 
+The `codex` provider (`provider = "codex"`) is the exception to the API-key
+rule: it has no env key, authenticating instead from the Codex CLI's OAuth login
+at `~/.codex/auth.json` (run `codex` to create it; `$CODEX_HOME` honored). See
+`infra/codex.rs` in the Architecture section.
+
 Home Assistant keeps its URL and token in `.env` as a single self-contained
 block: `HASS_TOKEN` (required — a long-lived access token) and `HASS_URL`
 (optional, defaults to `http://homeassistant.local:8123`). These are shared by
@@ -209,9 +214,12 @@ kanban.db connections), and two cross-cutting files at the top level —
 `domain/llm.rs` — `LlmClient`: `complete(&Session) -> String` (one-shot, tool-less — delegate/reviewer/briefing) plus `begin_turn(&Session) -> Box<dyn TurnDriver>`, the seam `run_agent_loop` drives. A `TurnDriver` yields the turn's rounds as `Step` (`Final(String)` | `ToolCalls(Vec<ToolCallReq>)`) and takes `ToolOutcome`s back — all rig-agnostic. `begin_turn` has a default impl (a one-shot driver wrapping `complete`) so tool-less backends and test stubs need only `complete`
 
 `infra/llm.rs` — `RigLlm<M>`: `LlmClient` backed by the `rig` framework (`rig-core`, aliased as `rig`)
-- `build_llm` constructs it for the configured provider (deepseek/openai/anthropic/openrouter), exposing the tool catalog via function calling
+- `build_llm` constructs it for the configured provider (deepseek/openai/anthropic/openrouter/**codex**), exposing the tool catalog via function calling
 - `assemble` (shared by `complete` and `begin_turn`, run **once per turn**) splits the session into prompt + history, rebuilds the tiered system prompt, and injects L1 pinned + L3 recalled memories (main agent only)
 - `begin_turn` returns a `RigTurnDriver` that owns the per-turn agent clone + growing history; each round is one `agent.completion(prompt, history).send()` (rig does a single completion, shion owns the loop). It echoes the assistant turn back verbatim (text + tool calls + reasoning) and threads tool results via rig's own `Message::tool_result[_with_call_id]` (preserving both `id` and `call_id` so Anthropic and OpenAI-style providers both validate). `complete` still uses rig's `agent.prompt().max_turns()` — fine for the tool-less aux paths
+- the `stream` flag (set only for the Codex provider) flips both paths to rig's **streaming** completion, aggregating the streamed deltas back into one assistant turn (`stream_completion`) — the Codex backend rejects non-streamed requests, everyone else keeps the one-shot `send()`/`prompt()` path
+
+`infra/codex.rs` — the **Codex provider** (`provider = "codex"`), borrowed from hermes-agent's `openai-codex` OAuth path. Codex models run on the ChatGPT backend (`https://chatgpt.com/backend-api/codex`, an OpenAI **Responses API** surface), authenticated not with an env API key but with the OAuth tokens the official Codex CLI writes to `~/.codex/auth.json` (`$CODEX_HOME` honored). `CodexAuth` reads that token set, decodes the access-token JWT to know when it's expiring, and refreshes it against `auth.openai.com/oauth/token` (Codex CLI's pinned client id), writing the result back to `auth.json` so the CLI and shion stay in sync. `CodexHttpClient` is a custom `rig` `HttpClientExt` backend that, on **every** request: re-stamps a freshly-resolved `Authorization: Bearer` (so a long-running gateway survives the hourly token rotation), and reshapes rig's Responses body for the picky Codex backend (`adapt_codex_body`: lift the `system` message into the required top-level `instructions`, force `store: false`). Static Cloudflare-dodging headers (`originator: codex_cli_rs`, codex-shaped `User-Agent`, `ChatGPT-Account-ID` from the JWT) are baked into the client's default headers in `build_llm`; the SSE response, which the backend serves without a `Content-Type`, is stamped `text/event-stream` so rig's stream reader accepts it. No env key: `Provider::uses_api_key()` is false for Codex, so `ModelConfig::resolve` leaves `api_key` empty and `shion doctor` validates `~/.codex/auth.json` instead. Default model `gpt-5.5` (account-/tier-dependent — others seen: `gpt-5.4`, `gpt-5.4-mini`; discover live at `GET /codex/models`), overridable via config `model`.
 
 `services/tool_registry.rs` — `ToolRegistry` is a `HashMap<String, Arc<dyn Tool>>` catalog (`register` / `tools` / `get`); `run_agent_loop` looks a model-requested tool up via `get` and runs it through `execute_isolated`
 - `execute_isolated` is the single choke point all tool calls funnel through (called directly by `run_agent_loop`; `infra/rig_tool.rs::RigTool` still adapts the catalog into rig `ToolDefinition`s so the model sees the schemas). It runs each tool on its own panic-catching task, and — when a `RunContext` is in scope (`current_run`) — records the call as a `RunStep` (best-effort, args via `Tool::redact_args`) and wraps it in a `tool` tracing span. This is why the ledger sees **every** tool call

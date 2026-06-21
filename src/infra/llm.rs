@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use async_trait::async_trait;
+use futures_util::StreamExt;
 use rig::{
     OneOrMany,
     agent::Agent,
@@ -24,7 +25,10 @@ use crate::{
         session::Session,
         tool::Tool,
     },
-    infra::rig_tool::RigTool,
+    infra::{
+        codex::{CODEX_BASE_URL, CodexAuth, CodexHttpClient, codex_static_headers},
+        rig_tool::RigTool,
+    },
 };
 
 /// Produces the system prompt (preamble) on demand. Called once per user turn
@@ -52,6 +56,12 @@ pub struct RigLlm<M: CompletionModel> {
     /// L1 pinned profile is injected after the preamble. `None` for aux/delegate
     /// sub-agents, which must not be fed the user's memory library.
     memories: Option<Arc<dyn MemoryRepository>>,
+    /// Drive each round over the streaming API instead of one-shot `send()`.
+    /// Required by the ChatGPT Codex backend (it rejects non-streamed requests);
+    /// `false` for every other provider, which keeps the simpler non-streaming
+    /// path. The streamed chunks are aggregated back into one assistant turn, so
+    /// the rest of the loop is identical either way.
+    stream: bool,
 }
 
 impl<M> RigLlm<M>
@@ -159,8 +169,14 @@ where
         // Tool-less callers (aux/delegate/reviewer/briefing): rig's own loop does
         // a single completion and returns, since no tools are exposed.
         let (preamble, prompt, history) = self.assemble(session).await?;
-        let reply = self
-            .agent_with_preamble(preamble)
+        let agent = self.agent_with_preamble(preamble);
+        if self.stream {
+            // Codex: one streamed completion, aggregated to its text. (No tools
+            // are exposed here, so a single round is the whole answer.)
+            let (choice, _) = stream_completion(&agent, RigMessage::user(prompt), history).await?;
+            return Ok(choice_text(&choice));
+        }
+        let reply = agent
             .prompt(prompt)
             .with_history(history)
             .max_turns(self.max_turns)
@@ -175,6 +191,7 @@ where
             agent: self.agent_with_preamble(preamble),
             history,
             pending: Some(RigMessage::user(prompt)),
+            stream: self.stream,
         }))
     }
 }
@@ -188,6 +205,8 @@ struct RigTurnDriver<M: CompletionModel> {
     history: Vec<RigMessage>,
     /// The opening prompt; consumed by `first()`, then `None`.
     pending: Option<RigMessage>,
+    /// Stream each round instead of one-shot `send()` (see [`RigLlm::stream`]).
+    stream: bool,
 }
 
 impl<M> RigTurnDriver<M>
@@ -199,20 +218,25 @@ where
     /// reasoning together) to history so the next round sees a provider-correct
     /// transcript.
     async fn run(&mut self, prompt: RigMessage) -> anyhow::Result<Step> {
-        let resp = self
-            .agent
-            .completion(prompt.clone(), self.history.clone())
-            .await
-            .context("failed to build completion request")?
-            .send()
-            .await
-            .context("LLM completion failed")?;
+        let (choice, message_id) = if self.stream {
+            stream_completion(&self.agent, prompt.clone(), self.history.clone()).await?
+        } else {
+            let resp = self
+                .agent
+                .completion(prompt.clone(), self.history.clone())
+                .await
+                .context("failed to build completion request")?
+                .send()
+                .await
+                .context("LLM completion failed")?;
+            (resp.choice, resp.message_id)
+        };
         self.history.push(prompt);
         self.history.push(RigMessage::Assistant {
-            id: resp.message_id.clone(),
-            content: resp.choice.clone(),
+            id: message_id,
+            content: choice.clone(),
         });
-        Ok(choice_to_step(&resp.choice))
+        Ok(choice_to_step(&choice))
     }
 }
 
@@ -244,6 +268,45 @@ where
             .map_err(|_| anyhow::anyhow!("no tool results to send back"))?;
         self.run(RigMessage::User { content }).await
     }
+}
+
+/// Run one streamed completion to exhaustion and return the aggregated assistant
+/// turn — `(choice, message_id)`, the same pair the non-streaming `send()` yields.
+/// rig accumulates the streamed deltas into `choice`/`message_id` as the inner
+/// stream drains, so we consume every chunk (surfacing any provider error) and
+/// then read the final aggregate. Used for backends that require streaming
+/// (Codex); identical downstream handling to the one-shot path.
+async fn stream_completion<M>(
+    agent: &Agent<M>,
+    prompt: RigMessage,
+    history: Vec<RigMessage>,
+) -> anyhow::Result<(OneOrMany<AssistantContent>, Option<String>)>
+where
+    M: CompletionModel + 'static,
+{
+    let mut stream = agent
+        .completion(prompt, history)
+        .await
+        .context("failed to build completion request")?
+        .stream()
+        .await
+        .context("LLM completion failed")?;
+    while let Some(item) = stream.next().await {
+        item.context("LLM completion failed")?;
+    }
+    Ok((stream.choice.clone(), stream.message_id.clone()))
+}
+
+/// Concatenate the text blocks of an assistant turn (ignoring tool calls /
+/// reasoning) — the final answer for a tool-less completion.
+fn choice_text(choice: &OneOrMany<AssistantContent>) -> String {
+    let mut text = String::new();
+    for content in choice.iter() {
+        if let AssistantContent::Text(t) = content {
+            text.push_str(&t.text);
+        }
+    }
+    text
 }
 
 /// Split a model's assistant turn into shion's [`Step`]: any tool call makes it
@@ -294,6 +357,10 @@ pub fn build_llm(
     let key = config.api_key.clone();
     let base = config.base_url.as_deref();
     let max_turns = config.max_turns;
+    // The ChatGPT Codex backend only accepts streamed requests; everyone else
+    // uses the simpler one-shot path. Declared before `rig_llm!` so the macro's
+    // (hygienic) body can capture it alongside `max_turns`/`preamble`/`memories`.
+    let stream = matches!(config.provider, Provider::Codex);
     // Seed the agent with an initial preamble; `complete` overrides it per turn.
     let initial = preamble();
 
@@ -314,6 +381,7 @@ pub fn build_llm(
                 max_turns,
                 preamble,
                 memories,
+                stream,
             }) as Arc<dyn LlmClient>
         }};
     }
@@ -341,6 +409,22 @@ pub fn build_llm(
             let client = with_base_url(openrouter::Client::builder().api_key(key), base)
                 .build()
                 .context("failed to build OpenRouter client")?;
+            rig_llm!(client)
+        }
+        Provider::Codex => {
+            // Codex speaks the OpenAI Responses API (rig's default `openai`
+            // client) but at the ChatGPT backend, authenticated with the Codex
+            // CLI's OAuth tokens. `CodexHttpClient` re-stamps a fresh bearer on
+            // every request; the static Cloudflare-dodging headers are baked in
+            // here. `base` (config base_url) overrides the endpoint if set.
+            let auth = CodexAuth::load().context("loading Codex credentials")?;
+            let client = openai::Client::builder()
+                .api_key(auth.initial_access_token())
+                .base_url(base.unwrap_or(CODEX_BASE_URL))
+                .http_headers(codex_static_headers(auth.account_id()))
+                .http_client(CodexHttpClient::new(auth))
+                .build()
+                .context("failed to build Codex client")?;
             rig_llm!(client)
         }
     };

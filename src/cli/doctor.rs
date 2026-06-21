@@ -60,14 +60,23 @@ fn model_health() {
                 .model
                 .or(file.model)
                 .unwrap_or_else(|| provider.default_model().to_string());
-            let has_key = ApiKeys::load().key(provider).is_some();
-            let mark = if has_key { OK } else { BAD };
             println!("\nmodel: {} / {}", provider.name(), model);
-            println!(
-                "  {mark} {} {}",
-                provider.api_key_var(),
-                if has_key { "set" } else { "MISSING" }
-            );
+            if provider.uses_api_key() {
+                let has_key = ApiKeys::load().key(provider).is_some();
+                let mark = if has_key { OK } else { BAD };
+                println!(
+                    "  {mark} {} {}",
+                    provider.api_key_var(),
+                    if has_key { "set" } else { "MISSING" }
+                );
+            } else {
+                // Codex authenticates from ~/.codex/auth.json — validate that
+                // login rather than looking for an env key.
+                match crate::infra::codex::CodexAuth::load() {
+                    Ok(_) => println!("  {OK} Codex OAuth (~/.codex/auth.json)"),
+                    Err(e) => println!("  {BAD} Codex auth: {e}"),
+                }
+            }
         }
         Err(e) => println!("\nmodel: {BAD} {e}"),
     }

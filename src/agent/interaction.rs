@@ -344,7 +344,9 @@ impl GatewayDispatcher {
             let _ = sink.send("正在生成微信登录二维码，请稍候…").await;
             match login.run(sink.clone()).await {
                 Ok(user_id) => {
-                    let _ = sink.send(&format!("✅ 微信已连接（{user_id}），现在可以直接对话了。")).await;
+                    let _ = sink
+                        .send(&format!("✅ 微信已连接（{user_id}），现在可以直接对话了。"))
+                        .await;
                 }
                 Err(error) => {
                     warn!(%error, "wechat login via chat failed");

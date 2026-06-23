@@ -155,6 +155,26 @@ const HOME_SETTING_KEY: &str = "home_chat";
 
 // ── Db ───────────────────────────────────────────────────────────────────────
 
+/// Connection to `shion.db`. Every repository call serializes through one
+/// `Mutex`, and that serialization is **load-bearing**, not just a consequence
+/// of toasty's `&mut self` exec:
+///
+/// `toasty::Db` actually owns a connection pool (sized `cpu*2`), and
+/// `Db::connection(&self)` would let repository calls run concurrently with no
+/// lock at all. The blocker is the SQLite driver (`toasty-driver-sqlite` 0.4):
+/// for a **file** database its `max_connections()` is `None` (uncapped) and it
+/// opens each connection with plain `rusqlite::open` — **no WAL, no
+/// `busy_timeout`**. Let the pool hand out `cpu*2` such connections and any two
+/// concurrent writes race for SQLite's file lock and fail instantly with
+/// `SQLITE_BUSY` ("database is locked"). This `Mutex` is what serializes writes
+/// in-process and keeps that from ever happening.
+///
+/// Removing it safely is therefore not a shion-side change: the driver exposes
+/// no hook to set `busy_timeout`/WAL or to cap the file pool to 1, so real
+/// concurrency would mean vendoring/patching `toasty-driver-sqlite`. Until then
+/// the single lock is the correct compensating control. (The cost is that
+/// concurrent gateway turns serialize at the DB; acceptable for a personal
+/// agent's write volume.)
 pub struct Db {
     inner: Arc<Mutex<toasty::Db>>,
 }

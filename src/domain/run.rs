@@ -1,8 +1,7 @@
 //! The run ledger — an execution/audit record of every agent turn
 //! (docs/personal-agent-roadmap.md §7). One [`Run`] per user turn, with one
-//! [`RunStep`] per tool invocation (captured at the single choke point both the
-//! LLM function-calling path and the keyword-routed path funnel through,
-//! `services::tool_registry::execute_isolated`).
+//! [`RunStep`] per tool invocation (captured at the single choke point every
+//! tool call funnels through, `services::tool_registry::execute_isolated`).
 //!
 //! Runs are execution state bound to a session, so they live in `shion.db`
 //! (disposable dev state) alongside sessions/messages — not in the durable

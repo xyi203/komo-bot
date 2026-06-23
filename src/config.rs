@@ -159,21 +159,37 @@ impl ShionEnv {
     }
 }
 
-/// Provider API keys, read from the (unprefixed) environment via envy.
+/// Every credential shion reads, loaded once from the environment (and thus from
+/// `~/.shion/.env`, which dotenvy folds into the process env at startup) via
+/// envy. Secrets live ONLY here, never in `config.toml` — keeping behavior (the
+/// `*FileConfig` types) and secrets (this one) in separate types is shion's
+/// security boundary, which a single merged config would erode. envy maps each
+/// field to its SCREAMING_SNAKE_CASE name, so `feishu_app_id` reads `FEISHU_APP_ID`
+/// — the per-channel prefixes are encoded in the field names, no `envy::prefixed`
+/// call per channel. All fields are private; the channel resolvers in this module
+/// read them directly, and external callers go through [`Secrets::key`].
 #[derive(Debug, Deserialize, Default)]
-pub struct ApiKeys {
+pub struct Secrets {
+    // Provider API keys (their env vars are unprefixed).
     deepseek_api_key: Option<String>,
     openai_api_key: Option<String>,
     anthropic_api_key: Option<String>,
     openrouter_api_key: Option<String>,
+    // Channel credentials (formerly the per-channel `*Env` structs).
+    feishu_app_id: Option<String>,
+    feishu_app_secret: Option<String>,
+    telegram_bot_token: Option<String>,
+    api_server_key: Option<String>,
+    hass_token: Option<String>,
+    hass_url: Option<String>,
 }
 
-impl ApiKeys {
+impl Secrets {
     pub fn load() -> Self {
         envy::from_env().unwrap_or_default()
     }
 
-    /// The key for `provider`, treating empty strings as unset.
+    /// The API key for `provider`, treating empty strings as unset.
     pub fn key(&self, provider: Provider) -> Option<&str> {
         let slot = match provider {
             Provider::DeepSeek => &self.deepseek_api_key,
@@ -207,26 +223,31 @@ pub fn ensure_shion_home() -> PathBuf {
     home
 }
 
+/// `sqlite:<shion_home>/<file>`. Creates the config directory on first use so
+/// SQLite can create the database file.
+fn db_url(file: &str) -> String {
+    format!("sqlite:{}", ensure_shion_home().join(file).display())
+}
+
 /// Default database URL: `sqlite:<shion_home>/shion.db`.
-/// Creates the config directory on first use so SQLite can create the file.
 /// Holds disposable state (sessions, messages, session todos, pairings,
 /// reminders, skills, settings) — deletable to reset.
 pub fn default_db_url() -> String {
-    format!("sqlite:{}", ensure_shion_home().join("shion.db").display())
+    db_url("shion.db")
 }
 
 /// Kanban database URL: `sqlite:<shion_home>/kanban.db`. Durable cross-session
 /// tasks live here, separate from `shion.db` so resetting the latter never
 /// wipes real task data.
 pub fn default_kanban_db_url() -> String {
-    format!("sqlite:{}", ensure_shion_home().join("kanban.db").display())
+    db_url("kanban.db")
 }
 
 /// Memory database URL: `sqlite:<shion_home>/memory.db`. Durable long-term
 /// memories live here, separate from `shion.db` (like `kanban.db`) so resetting
 /// the session db never wipes real personal data.
 pub fn default_memory_db_url() -> String {
-    format!("sqlite:{}", ensure_shion_home().join("memory.db").display())
+    db_url("memory.db")
 }
 
 /// Maintenance cron schedule: `SHION_SCHEDULE` env > config.toml `schedule`
@@ -391,6 +412,18 @@ pub struct ChannelsFileConfig {
     pub api: Option<ApiFileConfig>,
 }
 
+/// Resolve a required channel credential read from `~/.shion/.env`. Channels
+/// keep secrets in the environment, never in `config.toml`; when a channel is
+/// `enabled` but its secret is absent (or empty), fail fast at startup with one
+/// uniform message instead of silently starting a half-configured channel.
+fn require_secret(value: Option<String>, channel: &str, var: &str) -> anyhow::Result<String> {
+    value.filter(|s| !s.is_empty()).ok_or_else(|| {
+        anyhow::anyhow!(
+            "[channels.{channel}] is enabled but {var} is not set (put it in ~/.shion/.env)"
+        )
+    })
+}
+
 /// `[channels.homeassistant]` table: HA as an event-ingress channel. The URL
 /// and token are *not* here — they come from `HASS_URL` / `HASS_TOKEN` (shared
 /// with the `homeassistant` tool). This table only carries event-filter
@@ -466,13 +499,6 @@ pub struct FeishuFileConfig {
     pub home_chat: Option<String>,
 }
 
-/// `FEISHU_*` app credentials from the environment (`~/.shion/.env`).
-#[derive(Debug, Deserialize, Default)]
-struct FeishuEnv {
-    app_id: Option<String>,
-    app_secret: Option<String>,
-}
-
 /// Resolved Feishu channel settings.
 pub struct FeishuConfig {
     pub app_id: String,
@@ -501,12 +527,6 @@ pub struct TelegramFileConfig {
     pub home_chat: Option<String>,
 }
 
-/// `TELEGRAM_*` bot credentials from the environment (`~/.shion/.env`).
-#[derive(Debug, Deserialize, Default)]
-struct TelegramEnv {
-    bot_token: Option<String>,
-}
-
 /// Resolved Telegram channel settings.
 pub struct TelegramConfig {
     pub bot_token: String,
@@ -519,16 +539,6 @@ pub struct TelegramConfig {
 /// Default Home Assistant URL when `HASS_URL` is unset.
 const DEFAULT_HASS_URL: &str = "http://homeassistant.local:8123";
 
-/// `HASS_*` Home Assistant settings from the environment (`~/.shion/.env`).
-/// Unlike the other backends, HA keeps both its URL and its token in `.env` as
-/// one self-contained block (`HASS_TOKEN` required, `HASS_URL` optional) rather
-/// than splitting the URL into config.toml.
-#[derive(Debug, Deserialize, Default)]
-struct HomeAssistantEnv {
-    token: Option<String>,
-    url: Option<String>,
-}
-
 /// Resolved Home Assistant settings.
 pub struct HomeAssistantConfig {
     pub base_url: String,
@@ -539,10 +549,10 @@ pub struct HomeAssistantConfig {
 /// (required) and `HASS_URL` (optional, defaults to homeassistant.local:8123).
 /// `None` means no token is set, so the `homeassistant` tool is not registered.
 pub fn homeassistant_config() -> Option<HomeAssistantConfig> {
-    let env: HomeAssistantEnv = envy::prefixed("HASS_").from_env().unwrap_or_default();
-    let token = env.token.filter(|s| !s.is_empty())?;
-    let base_url = env
-        .url
+    let secrets = Secrets::load();
+    let token = secrets.hass_token.filter(|s| !s.is_empty())?;
+    let base_url = secrets
+        .hass_url
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| DEFAULT_HASS_URL.to_string());
     Some(HomeAssistantConfig {
@@ -563,12 +573,11 @@ pub fn telegram_config() -> anyhow::Result<Option<TelegramConfig>> {
     if !telegram.enabled {
         return Ok(None);
     }
-    let env: TelegramEnv = envy::prefixed("TELEGRAM_").from_env().unwrap_or_default();
-    let bot_token = env.bot_token.filter(|s| !s.is_empty()).ok_or_else(|| {
-        anyhow::anyhow!(
-            "[channels.telegram] is enabled but TELEGRAM_BOT_TOKEN is not set (put it in ~/.shion/.env)"
-        )
-    })?;
+    let bot_token = require_secret(
+        Secrets::load().telegram_bot_token,
+        "telegram",
+        "TELEGRAM_BOT_TOKEN",
+    )?;
     Ok(Some(TelegramConfig {
         bot_token,
         allow_from: telegram.allow_from,
@@ -598,12 +607,6 @@ pub struct ApiFileConfig {
     pub port: Option<u16>,
 }
 
-/// `API_*` server credentials from the environment (`~/.shion/.env`).
-#[derive(Debug, Deserialize, Default)]
-struct ApiEnv {
-    server_key: Option<String>,
-}
-
 /// Resolved HTTP API channel settings.
 pub struct ApiConfig {
     pub bind: String,
@@ -622,12 +625,7 @@ pub fn api_config() -> anyhow::Result<Option<ApiConfig>> {
     if !api.enabled {
         return Ok(None);
     }
-    let env: ApiEnv = envy::prefixed("API_").from_env().unwrap_or_default();
-    let server_key = env.server_key.filter(|s| !s.is_empty()).ok_or_else(|| {
-        anyhow::anyhow!(
-            "[channels.api] is enabled but API_SERVER_KEY is not set (put it in ~/.shion/.env)"
-        )
-    })?;
+    let server_key = require_secret(Secrets::load().api_server_key, "api", "API_SERVER_KEY")?;
     Ok(Some(ApiConfig {
         bind: api
             .bind
@@ -696,20 +694,9 @@ pub fn feishu_config() -> anyhow::Result<Option<FeishuConfig>> {
     if !feishu.enabled {
         return Ok(None);
     }
-    let env: FeishuEnv = envy::prefixed("FEISHU_").from_env().unwrap_or_default();
-    let missing = |var: &'static str| {
-        anyhow::anyhow!(
-            "[channels.feishu] is enabled but {var} is not set (put it in ~/.shion/.env)"
-        )
-    };
-    let app_id = env
-        .app_id
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| missing("FEISHU_APP_ID"))?;
-    let app_secret = env
-        .app_secret
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| missing("FEISHU_APP_SECRET"))?;
+    let secrets = Secrets::load();
+    let app_id = require_secret(secrets.feishu_app_id, "feishu", "FEISHU_APP_ID")?;
+    let app_secret = require_secret(secrets.feishu_app_secret, "feishu", "FEISHU_APP_SECRET")?;
     Ok(Some(FeishuConfig {
         app_id,
         app_secret,
@@ -861,7 +848,7 @@ impl ModelConfig {
         // `api_key` field stays empty and is resolved in `infra/codex.rs`.
         let api_key = if provider.uses_api_key() {
             let key_var = provider.api_key_var();
-            ApiKeys::load()
+            Secrets::load()
                 .key(provider)
                 .map(str::to_string)
                 .ok_or_else(|| {
@@ -1027,7 +1014,7 @@ mod tests {
 
     #[test]
     fn api_keys_maps_provider_and_filters_empty() {
-        let keys = ApiKeys {
+        let keys = Secrets {
             deepseek_api_key: Some("sk-x".into()),
             openai_api_key: Some(String::new()),
             ..Default::default()

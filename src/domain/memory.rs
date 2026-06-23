@@ -269,7 +269,6 @@ impl MemoryScope {
 /// can never widen beyond what the context permits.
 #[derive(Debug, Clone)]
 pub struct MemoryContext {
-    pub session_id: String,
     pub allowed_scopes: Vec<MemoryScope>,
 }
 
@@ -286,10 +285,7 @@ impl MemoryContext {
             });
         }
         allowed_scopes.push(MemoryScope::Session(session_id.to_string()));
-        Self {
-            session_id: session_id.to_string(),
-            allowed_scopes,
-        }
+        Self { allowed_scopes }
     }
 
     /// The scope an automated write from this context should carry: the channel

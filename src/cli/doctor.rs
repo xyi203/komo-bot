@@ -13,7 +13,7 @@
 //! error message names the missing credential).
 
 use crate::config::{
-    self, ApiKeys, FileConfig, Provider, ShionEnv, api_config, feishu_config,
+    self, FileConfig, Provider, Secrets, ShionEnv, api_config, feishu_config,
     homeassistant_channel_config, homeassistant_config, telegram_config, wechat_config,
     wechat_cred_path,
 };
@@ -62,7 +62,7 @@ fn model_health() {
                 .unwrap_or_else(|| provider.default_model().to_string());
             println!("\nmodel: {} / {}", provider.name(), model);
             if provider.uses_api_key() {
-                let has_key = ApiKeys::load().key(provider).is_some();
+                let has_key = Secrets::load().key(provider).is_some();
                 let mark = if has_key { OK } else { BAD };
                 println!(
                     "  {mark} {} {}",

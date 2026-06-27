@@ -116,6 +116,7 @@ pub struct ShionEnv {
     pub briefing_workdays_only: Option<bool>,
     pub max_turns: Option<usize>,
     pub max_tool_result_bytes: Option<usize>,
+    pub max_history_messages: Option<usize>,
     pub review_interval: Option<usize>,
     pub skills_path: Option<String>,
 }
@@ -223,27 +224,27 @@ pub fn ensure_shion_home() -> PathBuf {
     home
 }
 
-/// `sqlite:<shion_home>/<file>`. Creates the config directory on first use so
-/// SQLite can create the database file.
+/// `turso:<shion_home>/<file>` (Turso engine). Creates the config directory on
+/// first use so the engine can create the database file.
 fn db_url(file: &str) -> String {
-    format!("sqlite:{}", ensure_shion_home().join(file).display())
+    format!("turso:{}", ensure_shion_home().join(file).display())
 }
 
-/// Default database URL: `sqlite:<shion_home>/shion.db`.
+/// Default database URL: `turso:<shion_home>/shion.db` (Turso engine).
 /// Holds disposable state (sessions, messages, session todos, pairings,
 /// reminders, skills, settings) — deletable to reset.
 pub fn default_db_url() -> String {
     db_url("shion.db")
 }
 
-/// Kanban database URL: `sqlite:<shion_home>/kanban.db`. Durable cross-session
+/// Kanban database URL: `turso:<shion_home>/kanban.db`. Durable cross-session
 /// tasks live here, separate from `shion.db` so resetting the latter never
 /// wipes real task data.
 pub fn default_kanban_db_url() -> String {
     db_url("kanban.db")
 }
 
-/// Memory database URL: `sqlite:<shion_home>/memory.db`. Durable long-term
+/// Memory database URL: `turso:<shion_home>/memory.db`. Durable long-term
 /// memories live here, separate from `shion.db` (like `kanban.db`) so resetting
 /// the session db never wipes real personal data.
 pub fn default_memory_db_url() -> String {
@@ -311,6 +312,11 @@ pub struct FileConfig {
     /// against context-window bloat (default: 16384). See
     /// `services::tool_registry::cap_tool_result`.
     pub max_tool_result_bytes: Option<usize>,
+    /// Max prior messages replayed as history per turn — the global backstop
+    /// against an ever-growing chat session sending its whole transcript to the
+    /// model every turn (default: 50; `0` = unlimited). See
+    /// `infra::llm::RigLlm::assemble`.
+    pub max_history_messages: Option<usize>,
     /// Ingress channel declarations (`[channels.*]` tables), shaped after
     /// hermes-agent's per-platform config blocks.
     pub channels: Option<ChannelsFileConfig>,
@@ -785,6 +791,8 @@ pub struct ModelConfig {
     pub max_turns: usize,
     /// Byte cap on a tool result handed back to the LLM (global backstop).
     pub max_tool_result_bytes: usize,
+    /// Max prior messages replayed as history per turn (`0` = unlimited).
+    pub max_history_messages: usize,
 }
 
 /// Built-in default for `max_turns` when neither `SHION_MAX_TURNS` nor
@@ -797,6 +805,13 @@ pub const DEFAULT_MAX_TURNS: usize = 30;
 /// catches tools that don't self-trim.
 pub const DEFAULT_MAX_TOOL_RESULT_BYTES: usize = 16 * 1024;
 
+/// Built-in default for `max_history_messages` when neither
+/// `SHION_MAX_HISTORY_MESSAGES` nor config.toml sets one. Counts prior messages
+/// (user + assistant alternating, so ~25 turns), enough context for a chat
+/// assistant while keeping a long-lived session's per-turn cost bounded. `0`
+/// disables the window (replay the whole transcript, the pre-windowing behavior).
+pub const DEFAULT_MAX_HISTORY_MESSAGES: usize = 50;
+
 impl fmt::Debug for ModelConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ModelConfig")
@@ -807,6 +822,7 @@ impl fmt::Debug for ModelConfig {
             .field("aux_model", &self.aux_model)
             .field("max_turns", &self.max_turns)
             .field("max_tool_result_bytes", &self.max_tool_result_bytes)
+            .field("max_history_messages", &self.max_history_messages)
             .finish()
     }
 }
@@ -872,6 +888,10 @@ impl ModelConfig {
                 .max_tool_result_bytes
                 .or(file.max_tool_result_bytes)
                 .unwrap_or(DEFAULT_MAX_TOOL_RESULT_BYTES),
+            max_history_messages: env
+                .max_history_messages
+                .or(file.max_history_messages)
+                .unwrap_or(DEFAULT_MAX_HISTORY_MESSAGES),
         })
     }
 
@@ -890,6 +910,7 @@ impl ModelConfig {
             aux_model: self.aux_model.clone(),
             max_turns: self.max_turns,
             max_tool_result_bytes: self.max_tool_result_bytes,
+            max_history_messages: self.max_history_messages,
         }
     }
 }
@@ -1056,6 +1077,7 @@ mod tests {
             aux_model: None,
             max_turns: DEFAULT_MAX_TURNS,
             max_tool_result_bytes: DEFAULT_MAX_TOOL_RESULT_BYTES,
+            max_history_messages: DEFAULT_MAX_HISTORY_MESSAGES,
         };
         let s = format!("{cfg:?}");
         assert!(

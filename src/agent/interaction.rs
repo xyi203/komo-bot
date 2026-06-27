@@ -58,6 +58,14 @@ pub enum Decision {
 pub struct ApprovalState {
     pending: Mutex<HashMap<String, oneshot::Sender<Decision>>>,
     approved: Mutex<HashMap<String, HashSet<String>>>,
+    /// Per-session serialization gate. A round's tool calls now run
+    /// concurrently (`AgentRuntime::run_agent_loop`), so two side-effecting
+    /// tools can ask for approval at once; holding this across the
+    /// prompt→await→resolve cycle keeps the single `pending` slot from being
+    /// raced (a second `register` would otherwise drop the first sender, denying
+    /// it). Per session, not global, so a slow approver in one chat never blocks
+    /// another chat's prompt.
+    gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     timeout: Duration,
 }
 
@@ -66,8 +74,21 @@ impl ApprovalState {
         Self {
             pending: Mutex::new(HashMap::new()),
             approved: Mutex::new(HashMap::new()),
+            gates: Mutex::new(HashMap::new()),
             timeout: APPROVAL_TIMEOUT,
         }
+    }
+
+    /// The approval gate for `session`, created on first use. Held by
+    /// [`ChatApprover`] across an interactive prompt so concurrent approvals in
+    /// the same session queue instead of racing the `pending` slot.
+    fn gate(&self, session: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.gates
+            .lock()
+            .unwrap()
+            .entry(session.to_string())
+            .or_default()
+            .clone()
     }
 
     /// Register a pending approval for `session`, returning the receiver the
@@ -117,6 +138,7 @@ impl ApprovalState {
     pub fn clear(&self, session: &str) {
         self.forget_pending(session);
         self.approved.lock().unwrap().remove(session);
+        self.gates.lock().unwrap().remove(session);
     }
 }
 
@@ -162,6 +184,19 @@ impl Approver for ChatApprover {
         }
 
         // Already approved this kind of action for the session?
+        if let Some(key) = &request.scope_key {
+            if self.state.is_session_approved(&ctx.session_id, key) {
+                return true;
+            }
+        }
+
+        // Serialize concurrent approvals for this session (a round's tools run
+        // concurrently now) so they don't race the single `pending` slot. Held
+        // until the decision resolves below.
+        let gate = self.state.gate(&ctx.session_id);
+        let _guard = gate.lock().await;
+        // A concurrent approval may have granted this scope "for session" while
+        // we waited on the gate — re-check so we don't prompt twice for it.
         if let Some(key) = &request.scope_key {
             if self.state.is_session_approved(&ctx.session_id, key) {
                 return true;

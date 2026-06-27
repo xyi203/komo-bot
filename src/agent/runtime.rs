@@ -171,12 +171,28 @@ impl AgentRuntime {
                     rounds += 1;
                     let over_budget = rounds > self.max_turns;
 
-                    let mut results = Vec::with_capacity(calls.len());
-                    for call in &calls {
-                        let content = if over_budget {
-                            BUDGET_REACHED_NOTE.to_string()
-                        } else {
-                            match self.tools.get(&call.name) {
+                    let results: Vec<ToolOutcome> = if over_budget {
+                        calls
+                            .iter()
+                            .map(|call| ToolOutcome {
+                                id: call.id.clone(),
+                                call_id: call.call_id.clone(),
+                                content: BUDGET_REACHED_NOTE.to_string(),
+                            })
+                            .collect()
+                    } else {
+                        // Run a round's tool calls concurrently. `execute_isolated`
+                        // already spawns each on its own task; doing them in a
+                        // sequential `for` only made them queue behind one another,
+                        // so a round of N reads paid N× latency. `join_all`
+                        // preserves order, so results still line up with `calls`.
+                        // Approval prompts stay safe under concurrency: the
+                        // interactive approver serializes them per session (its
+                        // single pending slot is never raced), so two
+                        // side-effecting tools in one round still prompt
+                        // one-at-a-time.
+                        let futures = calls.iter().map(|call| async move {
+                            let content = match self.tools.get(&call.name) {
                                 // A tool error is fed back as the result (the
                                 // model can recover), not propagated — only a
                                 // driver/LLM error aborts the turn.
@@ -186,14 +202,15 @@ impl AgentRuntime {
                                     Err(error) => format!("tool `{}` failed: {error:#}", call.name),
                                 },
                                 None => format!("error: unknown tool `{}`", call.name),
+                            };
+                            ToolOutcome {
+                                id: call.id.clone(),
+                                call_id: call.call_id.clone(),
+                                content,
                             }
-                        };
-                        results.push(ToolOutcome {
-                            id: call.id.clone(),
-                            call_id: call.call_id.clone(),
-                            content,
                         });
-                    }
+                        futures_util::future::join_all(futures).await
+                    };
 
                     let next = driver.step(results).await?;
                     // Over budget, the note went back as well-formed tool results;
@@ -303,8 +320,8 @@ mod tests {
 
     fn sqlite_url(name: &str) -> String {
         let path = std::env::temp_dir().join(name);
-        let _ = std::fs::remove_file(&path);
-        format!("sqlite:{}", path.display())
+        crate::infra::persistence::reset_test_db(&path);
+        format!("turso:{}", path.display())
     }
 
     fn call(name: &str, args: &str) -> ToolCallReq {

@@ -52,6 +52,11 @@ pub struct RigLlm<M: CompletionModel> {
     max_turns: usize,
     /// Rebuilds the system prompt each turn (see [`PreambleFn`]).
     preamble: PreambleFn,
+    /// Max prior messages replayed as history per turn (config
+    /// `max_history_messages`; `0` = unlimited). The backstop against a
+    /// long-lived chat session sending its entire transcript every turn — see
+    /// [`RigLlm::assemble`].
+    max_history_messages: usize,
     /// Optional long-term memory store. When set (the main agent), each turn's
     /// L1 pinned profile is injected after the preamble. `None` for aux/delegate
     /// sub-agents, which must not be fed the user's memory library.
@@ -85,10 +90,26 @@ where
             .rposition(|m| m.role == Role::User)
             .context("no user message to respond to")?;
         let prompt = session.messages[last_user_idx].content.clone();
-        let history: Vec<RigMessage> = session.messages[..last_user_idx]
-            .iter()
-            .filter_map(to_rig_message)
-            .collect();
+
+        // Window the replayed history to the most recent `max_history_messages`
+        // (0 = keep everything). Without this a long-lived chat session
+        // (telegram/feishu/wechat are keyed by chat id and only rotate on an
+        // explicit `/new`) would resend its entire transcript every turn —
+        // unbounded token cost and latency, eventually overflowing the context
+        // window. The stable system-prompt + memory prefix is untouched, so the
+        // upstream prompt cache is unaffected by trimming the tail.
+        let prior = &session.messages[..last_user_idx];
+        let mut window: &[Message] = match self.max_history_messages {
+            0 => prior,
+            n => &prior[prior.len().saturating_sub(n)..],
+        };
+        // The transcript strictly alternates user/assistant, so a tail cut can
+        // open on an assistant message; drop it so the history starts on a user
+        // turn (Anthropic rejects a leading assistant message).
+        if window.first().is_some_and(|m| m.role == Role::Assistant) {
+            window = &window[1..];
+        }
+        let history: Vec<RigMessage> = window.iter().filter_map(to_rig_message).collect();
 
         // Rebuild the system prompt for this turn. `Agent` is cheap to clone
         // (`Arc<model>` + an `Arc`-backed tool handle), and its `preamble` field
@@ -357,6 +378,7 @@ pub fn build_llm(
     let key = config.api_key.clone();
     let base = config.base_url.as_deref();
     let max_turns = config.max_turns;
+    let max_history_messages = config.max_history_messages;
     // The ChatGPT Codex backend only accepts streamed requests; everyone else
     // uses the simpler one-shot path. Declared before `rig_llm!` so the macro's
     // (hygienic) body can capture it alongside `max_turns`/`preamble`/`memories`.
@@ -380,6 +402,7 @@ pub fn build_llm(
                 agent,
                 max_turns,
                 preamble,
+                max_history_messages,
                 memories,
                 stream,
             }) as Arc<dyn LlmClient>

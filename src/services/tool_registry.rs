@@ -317,6 +317,12 @@ pub async fn execute_isolated(tool: Arc<dyn Tool>, input: String) -> anyhow::Res
     let ledger = run.as_ref().map(|r| (r.clone(), r.next_seq()));
     let redacted_args = ledger.as_ref().map(|_| tool.redact_args(&input));
     let started_at = now();
+    // Wall-clock timestamps (`now()`) are integer unix seconds — fine for the
+    // ledger's started/ended fields, but differencing them only yields whole
+    // seconds, so any sub-second tool would log `elapsed_ms = 0`. Measure the
+    // duration off a monotonic `Instant` instead, which keeps sub-second
+    // precision (and is immune to wall-clock jumps).
+    let started_instant = std::time::Instant::now();
     let seq_field = ledger.as_ref().map(|(_, s)| *s).unwrap_or(-1);
 
     // Carry the turn's session context into the spawned task; `tokio::spawn`
@@ -411,7 +417,7 @@ pub async fn execute_isolated(tool: Arc<dyn Tool>, input: String) -> anyhow::Res
             info!(
                 tool = name,
                 seq,
-                elapsed_ms = (ended_at - started_at) * 1000,
+                elapsed_ms = started_instant.elapsed().as_millis() as u64,
                 "tool ok"
             );
         } else {

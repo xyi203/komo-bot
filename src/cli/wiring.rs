@@ -194,6 +194,9 @@ pub async fn build(
         // same catalog (the LLM was handed clones of the same instances above).
         tools: Arc::new(tools),
         max_turns: model_config.max_turns,
+        // Mirror the LLM's history window so the turn loads exactly what the
+        // model will replay (no full-transcript read on long chat sessions).
+        history_window: model_config.max_history_messages,
         reviewer: Some(reviewer.clone()),
         review_interval: env.review_interval.filter(|v| *v > 0).unwrap_or(10),
     };

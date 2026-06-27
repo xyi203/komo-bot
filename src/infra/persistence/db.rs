@@ -251,29 +251,32 @@ impl SkillRepository for Db {
     }
 
     async fn save(&self, skill: &Skill) -> anyhow::Result<()> {
-        let mut conn = self.inner.connection().await?;
-        match SkillRecord::get_by_name(&mut conn, &skill.name).await {
-            Ok(mut record) => {
-                record
-                    .update()
-                    .description(skill.description.clone())
-                    .instructions(skill.instructions.clone())
-                    .protected(skill.protected)
+        with_write_retry(|| async {
+            let mut conn = self.inner.connection().await?;
+            match SkillRecord::get_by_name(&mut conn, &skill.name).await {
+                Ok(mut record) => {
+                    record
+                        .update()
+                        .description(skill.description.clone())
+                        .instructions(skill.instructions.clone())
+                        .protected(skill.protected)
+                        .exec(&mut conn)
+                        .await?;
+                }
+                Err(_) => {
+                    toasty::create!(SkillRecord {
+                        name: skill.name.clone(),
+                        description: skill.description.clone(),
+                        instructions: skill.instructions.clone(),
+                        protected: skill.protected,
+                    })
                     .exec(&mut conn)
                     .await?;
+                }
             }
-            Err(_) => {
-                toasty::create!(SkillRecord {
-                    name: skill.name.clone(),
-                    description: skill.description.clone(),
-                    instructions: skill.instructions.clone(),
-                    protected: skill.protected,
-                })
-                .exec(&mut conn)
-                .await?;
-            }
-        }
-        Ok(())
+            Ok(())
+        })
+        .await
     }
 }
 
@@ -287,6 +290,39 @@ impl SessionRepository for Db {
             Ok(record) => Ok(Some(session_from_record(&mut conn, record).await?)),
             Err(_) => Ok(None),
         }
+    }
+
+    async fn find_windowed(&self, id: &str, limit: usize) -> anyhow::Result<Option<Session>> {
+        // `limit == 0` means "no window" — fall back to the full load.
+        if limit == 0 {
+            return SessionRepository::find(self, id).await;
+        }
+        let mut conn = self.inner.connection().await?;
+        let Ok(record) = SessionRecord::get_by_id(&mut conn, id).await else {
+            return Ok(None);
+        };
+        // Pull the most recent `limit` messages via the `session_id` index
+        // (ORDER BY ... DESC LIMIT pushes both down to SQL), then restore
+        // chronological order for the caller.
+        let rows = toasty::query!(
+            MessageRecord FILTER .session_id == #id ORDER BY .timestamp DESC LIMIT #limit
+        )
+        .exec(&mut conn)
+        .await?;
+        let mut messages: Vec<Message> = rows
+            .into_iter()
+            .map(|r| Message {
+                role: parse_role(&r.role),
+                content: r.content,
+                timestamp: r.timestamp,
+            })
+            .collect();
+        messages.sort_by_key(|m| m.timestamp);
+        Ok(Some(Session {
+            id: record.id,
+            messages,
+            created_at: record.created_at,
+        }))
     }
 
     async fn list(&self) -> anyhow::Result<Vec<Session>> {
@@ -389,6 +425,20 @@ impl MessageRepository for Db {
         Ok(messages)
     }
 
+    async fn count_user_turns(&self, session_id: &str) -> anyhow::Result<usize> {
+        let mut conn = self.inner.connection().await?;
+        // COUNT(*) pushed down to SQL (via the `session_id` index), so the
+        // transcript is never materialized just to size the review cadence.
+        let role = format!("{:?}", Role::User).to_lowercase();
+        let n = toasty::query!(
+            MessageRecord FILTER .session_id == #session_id AND .role == #role
+        )
+        .count()
+        .exec(&mut conn)
+        .await?;
+        Ok(n as usize)
+    }
+
     async fn save(&self, session_id: &str, message: &Message) -> anyhow::Result<()> {
         // Concurrent across sessions (the gateway runs a turn per chat), so retry
         // on an MVCC commit conflict.
@@ -415,18 +465,21 @@ impl MessageRepository for Db {
 #[async_trait]
 impl ReminderRepository for Db {
     async fn save(&self, reminder: &Reminder) -> anyhow::Result<()> {
-        let mut conn = self.inner.connection().await?;
-        toasty::create!(ReminderRecord {
-            id: reminder.id.clone(),
-            message: reminder.message.clone(),
-            run_at: reminder.run_at,
-            status: reminder.status.as_str().to_string(),
-            schedule: reminder.schedule.clone(),
-            created_at: reminder.created_at,
+        with_write_retry(|| async {
+            let mut conn = self.inner.connection().await?;
+            toasty::create!(ReminderRecord {
+                id: reminder.id.clone(),
+                message: reminder.message.clone(),
+                run_at: reminder.run_at,
+                status: reminder.status.as_str().to_string(),
+                schedule: reminder.schedule.clone(),
+                created_at: reminder.created_at,
+            })
+            .exec(&mut conn)
+            .await?;
+            Ok(())
         })
-        .exec(&mut conn)
-        .await?;
-        Ok(())
+        .await
     }
 
     async fn list_pending(&self) -> anyhow::Result<Vec<Reminder>> {
@@ -441,21 +494,27 @@ impl ReminderRepository for Db {
     }
 
     async fn set_status(&self, id: &str, status: ReminderStatus) -> anyhow::Result<()> {
-        let mut conn = self.inner.connection().await?;
-        let mut record = ReminderRecord::get_by_id(&mut conn, id).await?;
-        record
-            .update()
-            .status(status.as_str().to_string())
-            .exec(&mut conn)
-            .await?;
-        Ok(())
+        with_write_retry(|| async {
+            let mut conn = self.inner.connection().await?;
+            let mut record = ReminderRecord::get_by_id(&mut conn, id).await?;
+            record
+                .update()
+                .status(status.as_str().to_string())
+                .exec(&mut conn)
+                .await?;
+            Ok(())
+        })
+        .await
     }
 
     async fn reschedule(&self, id: &str, next_run_at: i64) -> anyhow::Result<()> {
-        let mut conn = self.inner.connection().await?;
-        let mut record = ReminderRecord::get_by_id(&mut conn, id).await?;
-        record.update().run_at(next_run_at).exec(&mut conn).await?;
-        Ok(())
+        with_write_retry(|| async {
+            let mut conn = self.inner.connection().await?;
+            let mut record = ReminderRecord::get_by_id(&mut conn, id).await?;
+            record.update().run_at(next_run_at).exec(&mut conn).await?;
+            Ok(())
+        })
+        .await
     }
 }
 
@@ -474,35 +533,41 @@ impl SessionTodoRepository for Db {
     async fn set(&self, session_id: &str, items: &[TodoItem]) -> anyhow::Result<()> {
         let json = serde_json::to_string(items)?;
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
-        let mut conn = self.inner.connection().await?;
-        match SessionTodoRecord::get_by_session_id(&mut conn, session_id).await {
-            Ok(mut record) => {
-                record
-                    .update()
-                    .items(json)
-                    .updated_at(now)
+        with_write_retry(|| async {
+            let mut conn = self.inner.connection().await?;
+            match SessionTodoRecord::get_by_session_id(&mut conn, session_id).await {
+                Ok(mut record) => {
+                    record
+                        .update()
+                        .items(json.clone())
+                        .updated_at(now)
+                        .exec(&mut conn)
+                        .await?;
+                }
+                Err(_) => {
+                    toasty::create!(SessionTodoRecord {
+                        session_id: session_id.to_string(),
+                        items: json.clone(),
+                        updated_at: now,
+                    })
                     .exec(&mut conn)
                     .await?;
+                }
             }
-            Err(_) => {
-                toasty::create!(SessionTodoRecord {
-                    session_id: session_id.to_string(),
-                    items: json,
-                    updated_at: now,
-                })
-                .exec(&mut conn)
-                .await?;
-            }
-        }
-        Ok(())
+            Ok(())
+        })
+        .await
     }
 
     async fn clear(&self, session_id: &str) -> anyhow::Result<()> {
-        let mut conn = self.inner.connection().await?;
-        if let Ok(record) = SessionTodoRecord::get_by_session_id(&mut conn, session_id).await {
-            record.delete().exec(&mut conn).await?;
-        }
-        Ok(())
+        with_write_retry(|| async {
+            let mut conn = self.inner.connection().await?;
+            if let Ok(record) = SessionTodoRecord::get_by_session_id(&mut conn, session_id).await {
+                record.delete().exec(&mut conn).await?;
+            }
+            Ok(())
+        })
+        .await
     }
 }
 
@@ -511,23 +576,29 @@ impl SessionTodoRepository for Db {
 #[async_trait]
 impl PairingRepository for Db {
     async fn upsert(&self, request: &PairingRequest) -> anyhow::Result<()> {
-        let mut conn = self.inner.connection().await?;
-        if let Ok(record) = PairingRecord::get_by_id(&mut conn, &request.id).await {
-            record.delete().exec(&mut conn).await?;
-        }
-        toasty::create!(PairingRecord {
-            id: request.id.clone(),
-            platform: request.platform.clone(),
-            sender_id: request.sender_id.clone(),
-            chat_id: request.chat_id.clone(),
-            code_hash: request.code_hash.clone(),
-            salt: request.salt.clone(),
-            status: request.status.as_str().to_string(),
-            created_at: request.created_at,
+        // delete-if-exists + create: the delete is conditional on the row being
+        // present, so a conflict-retry of the whole closure re-reads cleanly
+        // (an already-deleted row is simply skipped on the next attempt).
+        with_write_retry(|| async {
+            let mut conn = self.inner.connection().await?;
+            if let Ok(record) = PairingRecord::get_by_id(&mut conn, &request.id).await {
+                record.delete().exec(&mut conn).await?;
+            }
+            toasty::create!(PairingRecord {
+                id: request.id.clone(),
+                platform: request.platform.clone(),
+                sender_id: request.sender_id.clone(),
+                chat_id: request.chat_id.clone(),
+                code_hash: request.code_hash.clone(),
+                salt: request.salt.clone(),
+                status: request.status.as_str().to_string(),
+                created_at: request.created_at,
+            })
+            .exec(&mut conn)
+            .await?;
+            Ok(())
         })
-        .exec(&mut conn)
-        .await?;
-        Ok(())
+        .await
     }
 
     async fn find(
@@ -640,14 +711,17 @@ impl PairingRepository for Db {
     }
 
     async fn revoke(&self, id: &str) -> anyhow::Result<bool> {
-        let mut conn = self.inner.connection().await?;
-        match PairingRecord::get_by_id(&mut conn, id).await {
-            Ok(record) => {
-                record.delete().exec(&mut conn).await?;
-                Ok(true)
+        with_write_retry(|| async {
+            let mut conn = self.inner.connection().await?;
+            match PairingRecord::get_by_id(&mut conn, id).await {
+                Ok(record) => {
+                    record.delete().exec(&mut conn).await?;
+                    Ok(true)
+                }
+                Err(_) => Ok(false),
             }
-            Err(_) => Ok(false),
-        }
+        })
+        .await
     }
 }
 
@@ -664,25 +738,28 @@ impl HomeRepository for Db {
     }
 
     async fn set(&self, session_id: &str) -> anyhow::Result<()> {
-        let mut conn = self.inner.connection().await?;
-        match SettingRecord::get_by_id(&mut conn, HOME_SETTING_KEY).await {
-            Ok(mut record) => {
-                record
-                    .update()
-                    .value(session_id.to_string())
+        with_write_retry(|| async {
+            let mut conn = self.inner.connection().await?;
+            match SettingRecord::get_by_id(&mut conn, HOME_SETTING_KEY).await {
+                Ok(mut record) => {
+                    record
+                        .update()
+                        .value(session_id.to_string())
+                        .exec(&mut conn)
+                        .await?;
+                }
+                Err(_) => {
+                    toasty::create!(SettingRecord {
+                        id: HOME_SETTING_KEY.to_string(),
+                        value: session_id.to_string(),
+                    })
                     .exec(&mut conn)
                     .await?;
+                }
             }
-            Err(_) => {
-                toasty::create!(SettingRecord {
-                    id: HOME_SETTING_KEY.to_string(),
-                    value: session_id.to_string(),
-                })
-                .exec(&mut conn)
-                .await?;
-            }
-        }
-        Ok(())
+            Ok(())
+        })
+        .await
     }
 }
 
@@ -755,14 +832,12 @@ impl RunRepository for Db {
 
     async fn list(&self, limit: usize) -> anyhow::Result<Vec<Run>> {
         let mut conn = self.inner.connection().await?;
-        let rows = toasty::query!(RunRecord).exec(&mut conn).await?;
-        let mut runs: Vec<Run> = rows
-            .into_iter()
-            .map(run_from_record)
-            .collect::<anyhow::Result<Vec<_>>>()?;
-        runs.sort_by(|a, b| b.started_at.cmp(&a.started_at)); // most recent first
-        runs.truncate(limit);
-        Ok(runs)
+        // Most-recent-first ordering and the cap are pushed down to SQL, so a
+        // large ledger doesn't get fully materialized just to take the head.
+        let rows = toasty::query!(RunRecord ORDER BY .started_at DESC LIMIT #limit)
+            .exec(&mut conn)
+            .await?;
+        rows.into_iter().map(run_from_record).collect()
     }
 
     async fn get(&self, id: &str) -> anyhow::Result<Option<Run>> {
@@ -775,60 +850,53 @@ impl RunRepository for Db {
 
     async fn steps(&self, run_id: &str) -> anyhow::Result<Vec<RunStep>> {
         let mut conn = self.inner.connection().await?;
-        let rows = toasty::query!(RunStepRecord).exec(&mut conn).await?;
-        let mut steps: Vec<RunStep> = rows
-            .into_iter()
-            .filter(|r| r.run_id == run_id)
-            .map(step_from_record)
-            .collect();
+        // Use the `run_id` index instead of scanning the whole step table.
+        let rows = toasty::query!(RunStepRecord FILTER .run_id == #run_id)
+            .exec(&mut conn)
+            .await?;
+        let mut steps: Vec<RunStep> = rows.into_iter().map(step_from_record).collect();
         steps.sort_by_key(|s| s.seq);
         Ok(steps)
     }
 
     async fn prune(&self, cutoff: i64) -> anyhow::Result<usize> {
         let mut conn = self.inner.connection().await?;
-        // Collect the ids to drop first, then delete those runs and any step
-        // whose `run_id` points at one of them.
-        let runs = toasty::query!(RunRecord).exec(&mut conn).await?;
-        let stale: std::collections::HashSet<String> = runs
-            .into_iter()
-            .filter(|r| r.started_at < cutoff)
-            .map(|r| r.id)
-            .collect();
-        if stale.is_empty() {
-            return Ok(0);
-        }
-        let steps = toasty::query!(RunStepRecord).exec(&mut conn).await?;
-        for step in steps {
-            if stale.contains(&step.run_id) {
+        // Select the stale runs with the cutoff pushed down to SQL, then drop
+        // each run's steps via the `run_id` index — no full step-table scan.
+        let stale = toasty::query!(RunRecord FILTER .started_at < #cutoff)
+            .exec(&mut conn)
+            .await?;
+        let count = stale.len();
+        for run in stale {
+            let run_id = run.id.clone();
+            let steps = toasty::query!(RunStepRecord FILTER .run_id == #run_id)
+                .exec(&mut conn)
+                .await?;
+            for step in steps {
                 step.delete().exec(&mut conn).await?;
             }
+            run.delete().exec(&mut conn).await?;
         }
-        let runs = toasty::query!(RunRecord).exec(&mut conn).await?;
-        for run in runs {
-            if stale.contains(&run.id) {
-                run.delete().exec(&mut conn).await?;
-            }
-        }
-        Ok(stale.len())
+        Ok(count)
     }
 
     async fn reconcile_interrupted(&self, now: i64) -> anyhow::Result<usize> {
         let mut conn = self.inner.connection().await?;
         let running = RunStatus::Running.as_str();
-        let rows = toasty::query!(RunRecord).exec(&mut conn).await?;
+        // Only the still-"running" rows are touched — filter pushed to SQL.
+        let rows = toasty::query!(RunRecord FILTER .status == #running)
+            .exec(&mut conn)
+            .await?;
         let mut reconciled = 0;
         for mut record in rows {
-            if record.status == running {
-                record
-                    .update()
-                    .status(RunStatus::Failed.as_str().to_string())
-                    .error(INTERRUPTED_ERROR.to_string())
-                    .ended_at(now)
-                    .exec(&mut conn)
-                    .await?;
-                reconciled += 1;
-            }
+            record
+                .update()
+                .status(RunStatus::Failed.as_str().to_string())
+                .error(INTERRUPTED_ERROR.to_string())
+                .ended_at(now)
+                .exec(&mut conn)
+                .await?;
+            reconciled += 1;
         }
         Ok(reconciled)
     }
@@ -1460,5 +1528,90 @@ mod tests {
 
         let rows = SkillRepository::list(&db).await.unwrap();
         assert_eq!(rows.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn find_windowed_returns_recent_messages_in_order() {
+        let db = Db::connect(&sqlite_url("shion_find_windowed_test.db"))
+            .await
+            .unwrap();
+        let sid = "telegram:win";
+        SessionRepository::save(&db, &Session::new(sid))
+            .await
+            .unwrap();
+        // Six messages with explicit, increasing timestamps (the constructor's
+        // second-precision clock would otherwise collide on a fast loop).
+        for i in 0..6i64 {
+            let msg = Message {
+                role: if i % 2 == 0 {
+                    Role::User
+                } else {
+                    Role::Assistant
+                },
+                content: format!("m{i}"),
+                timestamp: 1_000 + i,
+            };
+            MessageRepository::save(&db, sid, &msg).await.unwrap();
+        }
+
+        // Window of 3 keeps the three most recent, still chronological.
+        let windowed = SessionRepository::find_windowed(&db, sid, 3)
+            .await
+            .unwrap()
+            .unwrap();
+        let contents: Vec<_> = windowed.messages.iter().map(|m| &m.content).collect();
+        assert_eq!(contents, ["m3", "m4", "m5"]);
+
+        // limit == 0 loads the whole transcript (same as `find`).
+        let full = SessionRepository::find_windowed(&db, sid, 0)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(full.messages.len(), 6);
+
+        // A window larger than the transcript returns everything.
+        let all = SessionRepository::find_windowed(&db, sid, 100)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(all.messages.len(), 6);
+
+        assert!(
+            SessionRepository::find_windowed(&db, "nope", 3)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn count_user_turns_counts_only_user_messages() {
+        let db = Db::connect(&sqlite_url("shion_count_user_turns_test.db"))
+            .await
+            .unwrap();
+        let sid = "cli:count";
+        SessionRepository::save(&db, &Session::new(sid))
+            .await
+            .unwrap();
+        assert_eq!(
+            MessageRepository::count_user_turns(&db, sid).await.unwrap(),
+            0
+        );
+
+        MessageRepository::save(&db, sid, &Message::user("q1"))
+            .await
+            .unwrap();
+        MessageRepository::save(&db, sid, &Message::assistant("a1"))
+            .await
+            .unwrap();
+        MessageRepository::save(&db, sid, &Message::user("q2"))
+            .await
+            .unwrap();
+
+        // Two user turns, regardless of the assistant reply in between.
+        assert_eq!(
+            MessageRepository::count_user_turns(&db, sid).await.unwrap(),
+            2
+        );
     }
 }

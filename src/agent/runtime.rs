@@ -38,6 +38,11 @@ pub struct AgentRuntime {
     /// (config `max_turns`). The hard, loop-level budget — distinct from the
     /// per-call fan-out cap in `execute_isolated`.
     pub max_turns: usize,
+    /// How many recent messages to load for the turn's agent loop (mirrors the
+    /// LLM's `max_history_messages`; `0` = load the whole transcript). Keeps the
+    /// per-turn hot path off a full-transcript read for long-lived chat
+    /// sessions — the LLM windows again to the same bound, so this is loss-free.
+    pub history_window: usize,
     pub reviewer: Option<Arc<dyn Reviewer>>,
     pub review_interval: usize,
 }
@@ -112,8 +117,15 @@ impl AgentRuntime {
     /// (shion owns it — model round-trip, execute requested tools, feed results
     /// back, repeat), persist the reply, and kick off the periodic reviewer.
     async fn turn_body(&self, session_id: &str, user_input: String) -> anyhow::Result<String> {
-        // Load or create session.
-        let mut session = match self.sessions.find(session_id).await? {
+        // Load only the recent window for the agent loop — the LLM windows the
+        // history to the same bound anyway, so a long-lived chat session no
+        // longer deserializes its whole transcript every turn. The reviewer
+        // (below) still gets the full transcript, on the turns it actually runs.
+        let mut session = match self
+            .sessions
+            .find_windowed(session_id, self.history_window)
+            .await?
+        {
             Some(s) => s,
             None => {
                 let s = Session::new(session_id);
@@ -134,18 +146,26 @@ impl AgentRuntime {
 
         if let Some(reviewer) = &self.reviewer {
             let interval = self.review_interval.max(1);
-            if session.user_turns() % interval == 0 {
-                let reviewer = reviewer.clone();
-                let snapshot = session.clone();
-                tokio::spawn(async move {
-                    match reviewer.review(&snapshot).await {
-                        Ok(outcome) if !outcome.is_empty() => {
-                            info!(?outcome, "self-improvement review")
+            // Cadence is driven by the true user-turn total (a cheap COUNT), not
+            // the windowed in-memory session, whose count would plateau at the
+            // window size and mis-fire the modulo.
+            let turns = self.messages.count_user_turns(session_id).await?;
+            if turns % interval == 0 {
+                // The reflective reviewer needs the whole transcript, so reload
+                // the full session (this turn's messages are already persisted)
+                // rather than handing it the truncated working window.
+                if let Some(snapshot) = self.sessions.find(session_id).await? {
+                    let reviewer = reviewer.clone();
+                    tokio::spawn(async move {
+                        match reviewer.review(&snapshot).await {
+                            Ok(outcome) if !outcome.is_empty() => {
+                                info!(?outcome, "self-improvement review")
+                            }
+                            Ok(_) => {}
+                            Err(error) => warn!(%error, "review failed (non-fatal)"),
                         }
-                        Ok(_) => {}
-                        Err(error) => warn!(%error, "review failed (non-fatal)"),
-                    }
-                });
+                    });
+                }
             }
         }
 
@@ -357,6 +377,7 @@ mod tests {
             runs: db.clone(),
             tools: Arc::new(reg),
             max_turns,
+            history_window: 0,
             reviewer: None,
             review_interval: 10,
         };

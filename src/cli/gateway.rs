@@ -303,9 +303,32 @@ pub async fn run(db_url: &str, kanban_url: &str, schedule_expr: &str) -> anyhow:
         }
     );
 
-    gateway
-        .run(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await
+    gateway.run(shutdown_signal()).await
+}
+
+/// Resolve when the process is asked to stop. Catches both Ctrl-C (SIGINT, the
+/// foreground case) and SIGTERM — the signal `launchctl bootout` sends when
+/// `shion gateway stop`/`restart` tears the job down. Without the SIGTERM arm
+/// launchd would kill the process before the shutdown notice could be sent.
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut term = match signal(SignalKind::terminate()) {
+            Ok(term) => term,
+            Err(error) => {
+                tracing::warn!(%error, "failed to install SIGTERM handler; relying on Ctrl-C only");
+                let _ = tokio::signal::ctrl_c().await;
+                return;
+            }
+        };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }

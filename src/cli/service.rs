@@ -199,6 +199,18 @@ pub fn restart() -> anyhow::Result<()> {
     start()
 }
 
+/// Whether launchd currently has the gateway job loaded. `shion upgrade` uses
+/// this to decide whether to restart — so an upgrade never *installs* the
+/// launchd service for someone who only runs the gateway in the foreground.
+/// Returns `Ok(false)` off macOS or when nothing is loaded.
+pub fn gateway_loaded() -> anyhow::Result<bool> {
+    if cfg!(not(target_os = "macos")) {
+        return Ok(false);
+    }
+    let domain = gui_domain()?;
+    Ok(is_loaded(&domain))
+}
+
 /// Report whether launchd has the service and whether the process is running.
 pub fn status() -> anyhow::Result<()> {
     ensure_macos()?;

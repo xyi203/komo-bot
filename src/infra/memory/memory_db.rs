@@ -48,6 +48,7 @@ struct MemoryRecord {
     updated_at: i64,
     expires_at: i64,
     last_used_at: i64,
+    recall_count: i64,
 }
 
 /// Connection to the memory database. Holds only `MemoryRecord`.
@@ -85,6 +86,18 @@ impl MemoryDb {
         }
 
         let is_new = path.as_deref().map(|p| !p.exists()).unwrap_or(true);
+
+        // Additive in-place migration for an EXISTING db: toasty's `push_schema`
+        // is not idempotent and only runs for new files, so a column added to
+        // `MemoryRecord` after the file was created would otherwise be missing
+        // (every query referencing it would fail). Rather than force a destructive
+        // "delete memory.db" reset — these are durable personal memories — we run
+        // the one DDL toasty's typed API can't: `ALTER TABLE ADD COLUMN` with a
+        // default, directly against the Turso file, before toasty opens it. The
+        // turso handle is dropped here so it never contends with toasty's pool.
+        if !is_new && let Some(p) = &path {
+            ensure_columns(p).await?;
+        }
 
         // MVCC concurrent-writes on: writers run in parallel and conflicting
         // commits are retried (see `with_write_retry`). shion's keys are all
@@ -167,6 +180,7 @@ fn record_from_memory(memory: &Memory) -> MemoryRecord {
         updated_at: memory.updated_at,
         expires_at: memory.expires_at.unwrap_or(0),
         last_used_at: memory.last_used_at.unwrap_or(0),
+        recall_count: memory.recall_count,
     }
 }
 
@@ -187,6 +201,7 @@ fn memory_from_record(record: MemoryRecord) -> Memory {
         updated_at: record.updated_at,
         expires_at: nonzero(record.expires_at),
         last_used_at: nonzero(record.last_used_at),
+        recall_count: record.recall_count,
     }
 }
 
@@ -216,6 +231,7 @@ impl MemoryRepository for MemoryDb {
                     .updated_at(r.updated_at)
                     .expires_at(r.expires_at)
                     .last_used_at(r.last_used_at)
+                    .recall_count(r.recall_count)
                     .exec(&mut conn)
                     .await?;
                 return Ok(());
@@ -236,6 +252,7 @@ impl MemoryRepository for MemoryDb {
                 updated_at: r.updated_at,
                 expires_at: r.expires_at,
                 last_used_at: r.last_used_at,
+                recall_count: r.recall_count,
             })
             .exec(&mut conn)
             .await?;
@@ -267,6 +284,68 @@ impl MemoryRepository for MemoryDb {
             .ok()
             .map(memory_from_record))
     }
+}
+
+/// Bring an existing `memory_records` table up to the current `MemoryRecord`
+/// shape by adding any columns it lacks, in place — an additive `ALTER TABLE ADD
+/// COLUMN` so existing rows take the default and **no data is lost**. Idempotent:
+/// a column already present is skipped (so this is safe to run on every connect).
+///
+/// This is the in-place alternative to the "delete the db after a schema change"
+/// reset that toasty's non-idempotent `push_schema` would otherwise force.
+/// Toasty's typed API has no raw-DDL path, so the migration is run with a direct
+/// `turso` handle, opened and dropped here — before toasty's pool connects — so
+/// the two never contend for the file.
+///
+/// Every column listed here MUST be `NOT NULL` with a `DEFAULT` (or be nullable),
+/// or `ALTER TABLE ADD COLUMN` fails on a non-empty table.
+async fn ensure_columns(path: &Path) -> anyhow::Result<()> {
+    const EXPECTED: &[(&str, &str)] = &[(
+        "recall_count",
+        "\"recall_count\" integer NOT NULL DEFAULT 0",
+    )];
+
+    let db = turso::Builder::new_local(path.to_string_lossy().as_ref())
+        .build()
+        .await
+        .with_context(|| format!("opening {} for column migration", path.display()))?;
+    let conn = db.connect()?;
+    // Match the engine mode the file was written in (the driver enables MVCC
+    // under concurrent_writes); harmless if it was not.
+    conn.pragma_update("journal_mode", "'mvcc'").await.ok();
+
+    // Existing column names: PRAGMA table_info returns (cid, name, type, …) — the
+    // name is column index 1.
+    let mut existing = std::collections::HashSet::new();
+    let mut rows = conn
+        .query("PRAGMA table_info(\"memory_records\")", ())
+        .await
+        .context("reading memory_records columns")?;
+    while let Some(row) = rows.next().await? {
+        if let turso::Value::Text(name) = row.get_value(1)? {
+            existing.insert(name);
+        }
+    }
+    // No columns → the table doesn't exist yet; leave it to toasty's push_schema.
+    if existing.is_empty() {
+        return Ok(());
+    }
+
+    for (name, ddl) in EXPECTED {
+        if !existing.contains(*name) {
+            conn.execute(
+                &format!("ALTER TABLE \"memory_records\" ADD COLUMN {ddl}"),
+                (),
+            )
+            .await
+            .with_context(|| format!("adding column `{name}` to memory_records"))?;
+            info!(
+                column = name,
+                "migrated memory.db: added missing column in place"
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Read every memory row from a legacy SQLite db file (opened with toasty's
@@ -333,6 +412,7 @@ mod tests {
                     updated_at: r.updated_at,
                     expires_at: r.expires_at,
                     last_used_at: r.last_used_at,
+                    recall_count: r.recall_count,
                 })
                 .exec(&mut conn)
                 .await
@@ -365,6 +445,61 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(db2.list().await.unwrap().len(), 3, "must not re-migrate");
+    }
+
+    /// An existing memory.db created before `recall_count` existed must gain the
+    /// column **in place** on connect — additive ALTER, no data loss — rather
+    /// than force a destructive reset.
+    #[tokio::test]
+    async fn adds_missing_recall_count_column_in_place() {
+        let path = std::env::temp_dir().join("shion_memory_db_addcol.db");
+        crate::infra::persistence::reset_test_db(&path);
+
+        // 1. Seed a turso file with the OLD 15-column schema (no recall_count)
+        //    and one row, then drop the handle.
+        {
+            let db = turso::Builder::new_local(path.to_string_lossy().as_ref())
+                .build()
+                .await
+                .unwrap();
+            let conn = db.connect().unwrap();
+            conn.pragma_update("journal_mode", "'mvcc'").await.ok();
+            conn.execute(
+                "CREATE TABLE \"memory_records\" (\
+                 \"id\" TEXT NOT NULL, \"kind\" TEXT NOT NULL, \"content\" TEXT NOT NULL, \
+                 \"status\" TEXT NOT NULL, \"confidence\" TEXT NOT NULL, \"importance\" BIGINT NOT NULL, \
+                 \"pinned\" BOOLEAN NOT NULL, \"scope_type\" TEXT NOT NULL, \"scope_key\" TEXT NOT NULL, \
+                 \"source\" TEXT NOT NULL, \"source_message_id\" TEXT NOT NULL, \"created_at\" BIGINT NOT NULL, \
+                 \"updated_at\" BIGINT NOT NULL, \"expires_at\" BIGINT NOT NULL, \"last_used_at\" BIGINT NOT NULL, \
+                 PRIMARY KEY (\"id\"))",
+                (),
+            )
+            .await
+            .unwrap();
+            conn.execute(
+                "INSERT INTO \"memory_records\" VALUES \
+                 ('mem-old', 'fact', 'a pre-migration memory', 'active', 'confirmed', 50, 0, \
+                 'global', '', '', '', 100, 100, 0, 0)",
+                (),
+            )
+            .await
+            .unwrap();
+        }
+        // Mark it turso-native so connect() does not stage it as a sqlite backup.
+        std::fs::write(turso_marker_path(&path), b"turso-native\n").unwrap();
+
+        // 2. Connect via MemoryDb: ensure_columns adds recall_count in place.
+        let db = MemoryDb::connect(&format!("turso:{}", path.display()))
+            .await
+            .unwrap();
+        let rows = db.list().await.unwrap();
+        assert_eq!(rows.len(), 1, "the pre-migration row survives");
+        assert_eq!(rows[0].content, "a pre-migration memory");
+        assert_eq!(rows[0].recall_count, 0, "new column defaults to 0");
+
+        // 3. The added column is fully usable: a recall bump persists.
+        db.mark_used(&[rows[0].id.clone()], 9_000).await.unwrap();
+        assert_eq!(db.get("mem-old").await.unwrap().unwrap().recall_count, 1);
     }
 
     #[tokio::test]
@@ -444,7 +579,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn recall_returns_in_scope_active_matches_only() {
+    async fn recall_returns_in_scope_active_and_candidate_matches() {
         let db = MemoryDb::connect(&turso_url("shion_memory_db_recall.db"))
             .await
             .unwrap();
@@ -460,10 +595,15 @@ mod tests {
         db.save(&Memory::new(MemoryKind::Fact, "the user likes coffee"))
             .await
             .unwrap();
-        // Relevant but a candidate → excluded by status.
-        let mut cand = Memory::new(MemoryKind::Fact, "rust toolchain pinned to nightly");
+        // Relevant candidate → INCLUDED (so it can earn its recall signal for
+        // the dreaming loop), though it ranks below the active hit.
+        let mut cand = Memory::new(MemoryKind::Fact, "the rust toolchain is pinned to nightly");
         cand.status = MemoryStatus::Candidate;
         db.save(&cand).await.unwrap();
+        // Relevant but rejected → excluded by status.
+        let mut rejected = Memory::new(MemoryKind::Fact, "rust borrow checker notes");
+        rejected.status = MemoryStatus::Rejected;
+        db.save(&rejected).await.unwrap();
         // Relevant but scoped to another channel → excluded by scope.
         let mut other = Memory::new(MemoryKind::Fact, "rust edition is 2021");
         other.scope = MemoryScope::Channel {
@@ -477,8 +617,21 @@ mod tests {
             .recall(&ctx, "what language is the rust project in", 5)
             .await
             .unwrap();
-        assert_eq!(hits.len(), 1);
-        assert!(hits[0].memory.content.contains("written in Rust"));
+        // Active + candidate both recalled; rejected and out-of-scope excluded.
+        assert_eq!(hits.len(), 2);
+        assert!(
+            hits.iter()
+                .any(|h| h.memory.content.contains("written in Rust"))
+        );
+        assert!(
+            hits.iter()
+                .any(|h| h.memory.status == MemoryStatus::Candidate)
+        );
+        assert!(
+            !hits
+                .iter()
+                .any(|h| h.memory.status == MemoryStatus::Rejected)
+        );
     }
 
     #[tokio::test]
@@ -491,9 +644,11 @@ mod tests {
         db.save(&m).await.unwrap();
 
         db.mark_used(&[m.id.clone()], 9_000).await.unwrap();
+        db.mark_used(&[m.id.clone()], 9_100).await.unwrap();
 
         let after = db.get(&m.id).await.unwrap().unwrap();
-        assert_eq!(after.last_used_at, Some(9_000));
+        assert_eq!(after.last_used_at, Some(9_100));
+        assert_eq!(after.recall_count, 2, "each recall bumps the count");
         assert_eq!(after.updated_at, 500, "recall must not bump updated_at");
     }
 

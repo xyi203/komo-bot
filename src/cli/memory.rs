@@ -96,8 +96,8 @@ pub async fn pin(url: &str, id: &str) -> anyhow::Result<()> {
 /// triage, the pinned L1 set, low-confidence actives, long-unused actives, and
 /// expired memories. Read-only; suggests `promote`/`reject`/`archive`/`pin`.
 ///
-/// Note: there is no recall-count signal yet (only `last_used_at`), so "high
-/// frequency hits" can't be reported — "long unused" is the recency proxy.
+/// Recall counts (the dreaming usage signal) are shown per line; `shion dream`
+/// previews which candidates that signal would promote or archive.
 pub async fn report(url: &str) -> anyhow::Result<()> {
     let db = store(url).await?;
     let memories = db.list().await?;
@@ -211,6 +211,9 @@ fn line(m: &Memory) -> String {
         pin,
         m.content
     );
+    if m.recall_count > 0 {
+        s.push_str(&format!("  (recalls={})", m.recall_count));
+    }
     if !m.source.is_empty() {
         s.push_str(&format!("  (from {})", m.source));
     }

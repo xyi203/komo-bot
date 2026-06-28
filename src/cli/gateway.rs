@@ -4,8 +4,8 @@ use std::sync::Arc;
 use crate::{
     agent::{
         daemon::{
-            BriefingSweep, Maintenance, ReminderSweep, ReviewSweep, Schedule, TaskSweep,
-            WorkdayGated,
+            BriefingSweep, DreamSweep, Maintenance, ReminderSweep, ReviewSweep, Schedule,
+            TaskSweep, WorkdayGated,
         },
         gateway::{Gateway, MaintenanceService},
         interaction::{ApprovalState, ChatApprover, GatewayDispatcher},
@@ -49,6 +49,10 @@ pub async fn run(db_url: &str, kanban_url: &str, schedule_expr: &str) -> anyhow:
     // Opt-in daily briefing: parse its schedule now so a typo fails at startup.
     let briefing_expr = crate::config::briefing_schedule();
     let briefing_schedule = briefing_expr.as_deref().map(Schedule::parse).transpose()?;
+    // Opt-in usage-driven memory consolidation ("dreaming"); parse now so a typo
+    // fails at startup.
+    let dream_expr = crate::config::dream_schedule();
+    let dream_schedule = dream_expr.as_deref().map(Schedule::parse).transpose()?;
 
     let db = Arc::new(Db::connect(db_url).await?);
     // Reconcile runs left `Running` by a crashed earlier process (launchd
@@ -212,6 +216,19 @@ pub async fn run(db_url: &str, kanban_url: &str, schedule_expr: &str) -> anyhow:
         });
     }
 
+    // Dreaming — only when the user opted in with `dream_schedule`. Reads the
+    // whole memory library, promotes well-recalled candidates to active, and
+    // archives ones that never earned a recall. Never auto-pins.
+    if let Some(schedule) = dream_schedule {
+        let dream_sweep: Arc<dyn Maintenance> = Arc::new(DreamSweep {
+            memories: wired.memories.clone(),
+        });
+        gateway = gateway.with_maintenance(MaintenanceService {
+            schedule,
+            maintenance: dream_sweep,
+        });
+    }
+
     // Senders outside `allow_from` go through the pairing handshake; the
     // pairing store is shared with the `shion pair` CLI via the same db.
     let pairings: Arc<dyn PairingRepository> = db.clone();
@@ -289,13 +306,16 @@ pub async fn run(db_url: &str, kanban_url: &str, schedule_expr: &str) -> anyhow:
         gateway = gateway.with_shutdown_notice(notifier);
     }
 
-    println!(
-        "Shion gateway — maintenance `{}`, reminders every minute, briefing {}, channels: {}. Ctrl-C to stop.\n",
-        schedule_expr,
-        briefing_expr
-            .as_deref()
+    let fmt_opt = |e: &Option<String>| {
+        e.as_deref()
             .map(|e| format!("`{e}`"))
-            .unwrap_or_else(|| "off".to_string()),
+            .unwrap_or_else(|| "off".to_string())
+    };
+    println!(
+        "Shion gateway — maintenance `{}`, reminders every minute, briefing {}, dreaming {}, channels: {}. Ctrl-C to stop.\n",
+        schedule_expr,
+        fmt_opt(&briefing_expr),
+        fmt_opt(&dream_expr),
         if channels.is_empty() {
             "none".to_string()
         } else {
@@ -313,7 +333,7 @@ pub async fn run(db_url: &str, kanban_url: &str, schedule_expr: &str) -> anyhow:
 async fn shutdown_signal() {
     #[cfg(unix)]
     {
-        use tokio::signal::unix::{signal, SignalKind};
+        use tokio::signal::unix::{SignalKind, signal};
         let mut term = match signal(SignalKind::terminate()) {
             Ok(term) => term,
             Err(error) => {

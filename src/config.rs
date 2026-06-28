@@ -114,6 +114,7 @@ pub struct ShionEnv {
     pub schedule: Option<String>,
     pub briefing_schedule: Option<String>,
     pub briefing_workdays_only: Option<bool>,
+    pub dream_schedule: Option<String>,
     pub max_turns: Option<usize>,
     pub max_tool_result_bytes: Option<usize>,
     pub max_history_messages: Option<usize>,
@@ -150,6 +151,7 @@ impl ShionEnv {
             &mut self.aux_model,
             &mut self.schedule,
             &mut self.briefing_schedule,
+            &mut self.dream_schedule,
             &mut self.skills_path,
         ] {
             if slot.as_deref().is_some_and(|s| s.is_empty()) {
@@ -270,6 +272,43 @@ pub fn briefing_schedule() -> Option<String> {
         .or_else(|| FileConfig::load(&shion_home()).briefing_schedule)
 }
 
+/// Default dreaming-sweep schedule: nightly at 3am, mirroring OpenClaw's
+/// dreaming. Unlike the briefing (proactive notifications → opt-in), dreaming is
+/// internal memory housekeeping with no user-facing output, so it is **on by
+/// default**.
+pub const DEFAULT_DREAM_SCHEDULE: &str = "0 3 * * *";
+
+/// Dreaming-sweep cron schedule: `SHION_DREAM_SCHEDULE` env > config.toml
+/// `dream_schedule` > [`DEFAULT_DREAM_SCHEDULE`]. The usage-driven memory
+/// consolidation runs by default; to disable it set `dream_schedule = "off"`
+/// (or empty). `None` means disabled — wiring then skips the sweep entirely.
+pub fn dream_schedule() -> Option<String> {
+    let configured = ShionEnv::load_lenient()
+        .dream_schedule
+        .or_else(|| FileConfig::load(&shion_home()).dream_schedule);
+    resolve_dream_schedule(configured)
+}
+
+/// Pure resolution of the dreaming schedule from its configured value: unset →
+/// the default; empty or `off`/`none`/`disabled` → `None` (off); anything else
+/// is taken as the cron expression. Split out so the default-on / opt-out logic
+/// is testable without touching the real env or config file.
+fn resolve_dream_schedule(configured: Option<String>) -> Option<String> {
+    match configured {
+        Some(s)
+            if s.trim().is_empty()
+                || matches!(
+                    s.trim().to_ascii_lowercase().as_str(),
+                    "off" | "none" | "disabled"
+                ) =>
+        {
+            None
+        }
+        Some(s) => Some(s),
+        None => Some(DEFAULT_DREAM_SCHEDULE.to_string()),
+    }
+}
+
 /// Whether the daily briefing should only fire on Chinese working days
 /// (statutory holidays and 调休-adjusted weekends respected): `SHION_BRIEFING_WORKDAYS_ONLY`
 /// env > config.toml `briefing_workdays_only` > `false`. When true, the briefing
@@ -306,6 +345,10 @@ pub struct FileConfig {
     /// Gate the daily briefing to Chinese working days only (statutory holidays
     /// and 调休-adjusted weekends respected). Default false.
     pub briefing_workdays_only: Option<bool>,
+    /// 5-field Unix cron expression for the usage-driven memory "dreaming" sweep.
+    /// Unset = on by default (nightly `0 3 * * *`); set to `"off"` (or empty) to
+    /// disable.
+    pub dream_schedule: Option<String>,
     /// Maximum tool-calling round-trips per user turn (default: 30).
     pub max_turns: Option<usize>,
     /// Byte cap on a tool result handed back to the LLM, a global backstop
@@ -925,6 +968,28 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn dream_schedule_defaults_on_and_can_be_disabled() {
+        // Unset → on by default at the nightly slot.
+        assert_eq!(
+            resolve_dream_schedule(None).as_deref(),
+            Some(DEFAULT_DREAM_SCHEDULE)
+        );
+        // A custom cron is taken verbatim.
+        assert_eq!(
+            resolve_dream_schedule(Some("0 4 * * *".into())).as_deref(),
+            Some("0 4 * * *")
+        );
+        // Empty or off-like values disable it.
+        for off in ["", "  ", "off", "OFF", "none", "disabled"] {
+            assert_eq!(
+                resolve_dream_schedule(Some(off.into())),
+                None,
+                "`{off}` should disable dreaming"
+            );
+        }
     }
 
     #[test]

@@ -178,6 +178,7 @@ pub async fn run(db_url: &str, kanban_url: &str, schedule_expr: &str) -> anyhow:
         home_repo,
         todos,
         wechat_login,
+        db.clone(),
     ));
     let mut gateway = Gateway::new(dispatcher)
         .with_maintenance(MaintenanceService {

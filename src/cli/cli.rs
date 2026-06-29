@@ -228,15 +228,13 @@ enum SessionAction {
 
 #[derive(Subcommand)]
 enum GatewayAction {
-    /// Install and start the gateway under launchd (auto-restart on crash,
-    /// start at login)
+    /// macOS only: install and start the gateway under launchd
     Start,
-    /// Stop the gateway and remove it from launchd
+    /// macOS only: stop the gateway and remove it from launchd
     Stop,
-    /// Restart the gateway under launchd (regenerates the plist, so a
-    /// reinstalled binary is picked up)
+    /// macOS only: restart the launchd gateway
     Restart,
-    /// Show launchd state for the gateway
+    /// macOS only: show launchd state for the gateway
     Status,
 }
 

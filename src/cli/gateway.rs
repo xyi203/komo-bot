@@ -108,10 +108,13 @@ pub async fn run(db_url: &str, kanban_url: &str, schedule_expr: &str) -> anyhow:
     // a successful login pulses this so the channel starts polling without a
     // restart.
     let wechat_ready = Arc::new(tokio::sync::Notify::new());
-    let wechat_login: Option<Arc<dyn WeChatLogin>> = wechat_bot.as_ref().map(|_| {
+    let wechat_provisioning = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let wechat_login: Option<Arc<dyn WeChatLogin>> = wechat_bot.as_ref().map(|bot| {
         Arc::new(WeChatQrLogin::new(
             wechat_cred_path.clone(),
             wechat_ready.clone(),
+            bot.clone(),
+            wechat_provisioning.clone(),
         )) as Arc<dyn WeChatLogin>
     });
 
@@ -255,6 +258,7 @@ pub async fn run(db_url: &str, kanban_url: &str, schedule_expr: &str) -> anyhow:
             cfg,
             wechat_cred_path.clone(),
             wechat_ready.clone(),
+            wechat_provisioning.clone(),
             pairings.clone(),
         )));
         channels.push("wechat");

@@ -1,5 +1,5 @@
 //! `shion upgrade` — pull the latest source, rebuild + reinstall the binary, and
-//! restart the gateway so the new build goes live.
+//! restart the macOS launchd gateway so the new build goes live.
 //!
 //! shion's analog of hermes' `hermes update` (git pull → reinstall → restart),
 //! minus hermes' fork-sync / Windows-ZIP / hangup machinery — shion is a
@@ -8,10 +8,11 @@
 //!   1. `git pull --ff-only` in the repo this binary was built from
 //!      (`CARGO_MANIFEST_DIR`, baked in at compile time).
 //!   2. `cargo install --path <repo> --force`, reinstalled to the **currently
-//!      running** binary's location, so the launchd plist (which points at
-//!      `current_exe`) runs the new bytes after a restart.
-//!   3. `shion gateway restart` — but only if the gateway is actually loaded
-//!      under launchd, so an upgrade never installs the service uninvited.
+//!      running** binary's location.
+//!   3. `shion gateway restart` on macOS — but only if the gateway is actually
+//!      loaded under launchd, so an upgrade never installs the service uninvited.
+//!      Docker/Linux deployments should restart the container/process outside
+//!      shion after upgrading.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -79,15 +80,16 @@ pub fn run(no_restart: bool) -> anyhow::Result<()> {
         );
     }
 
-    // 3. Restart the gateway so the new binary goes live — only if it is loaded
-    //    under launchd (don't install the service for a foreground-only user).
+    // 3. Restart the gateway so the new binary goes live — only if it is being
+    //    supervised by shion itself. Docker/Linux deployments run the gateway in
+    //    the foreground and should be restarted by the outer supervisor.
     if no_restart {
         println!("\n--no-restart: skipped. Run `shion gateway restart` to go live.");
     } else if service::gateway_loaded().unwrap_or(false) {
         println!("\n→ restarting gateway");
         service::restart()?;
     } else {
-        println!("\ngateway not loaded under launchd — nothing to restart.");
+        println!("\ngateway not running under a supervisor — nothing to restart.");
     }
 
     println!("\n✓ upgrade complete.");

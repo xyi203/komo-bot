@@ -28,6 +28,13 @@ pub struct SessionContext {
     /// `Risk::Dangerous` request is denied immediately instead of waiting out
     /// the approval timeout against a sink no one is reading.
     pub interactive: bool,
+    /// Whether approval-needing tool calls should be auto-approved without a
+    /// prompt. Set only for a **trusted** turn — a `shion chat` routed over the
+    /// gateway's loopback api channel, where the CLI user *is* the host
+    /// operator (see `SessionContext::trusted`). The api channel gates this to
+    /// loopback callers, so a publicly-bound api can never reach it. Leave
+    /// `false` everywhere else.
+    pub auto_approve: bool,
 }
 
 impl SessionContext {
@@ -41,6 +48,22 @@ impl SessionContext {
             session_id: session_id.to_string(),
             sink: Arc::new(NoopSink),
             interactive: false,
+            auto_approve: false,
+        }
+    }
+
+    /// A trusted context: like `detached` (no mid-turn prompting), but
+    /// approval-needing tool calls are auto-approved. Used for a `shion chat`
+    /// turn routed over the gateway's **loopback** api channel — the CLI user
+    /// is the host operator, so there is no separate human to prompt. The api
+    /// channel only builds this for loopback callers carrying the trusted
+    /// header; a publicly-bound api keeps using `detached` (auto-deny).
+    pub fn trusted(session_id: &str) -> Self {
+        Self {
+            session_id: session_id.to_string(),
+            sink: Arc::new(NoopSink),
+            interactive: false,
+            auto_approve: true,
         }
     }
 }

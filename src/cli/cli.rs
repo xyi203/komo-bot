@@ -321,6 +321,7 @@ pub async fn run() -> anyhow::Result<()> {
 /// then prune. Exactly one of the two must be given (clap enforces mutual
 /// exclusion, but not presence).
 async fn run_prune(db: &str, before: Option<String>, keep: Option<usize>) -> anyhow::Result<()> {
+    crate::cli::gateway_client::refuse_if_gateway_running("run prune").await?;
     let cutoff = match (before, keep) {
         (Some(date), None) => parse_local_date(&date)?,
         (None, Some(keep)) => match inspect::run_keep_cutoff(db, keep).await? {

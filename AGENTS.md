@@ -66,6 +66,31 @@ means deleting `kanban.db`, a `MemoryRecord` change means `memory.db`, any other
 model means `shion.db` (e.g. a `RunRecord`/`RunStepRecord` change — the run
 ledger lives in `shion.db`).
 
+**Running the CLI while the gateway is up.** Turso takes an *exclusive
+cross-process lock* on each db file (no multi-process open), so while the gateway
+runs it is the sole owner of all three dbs — a CLI that opened one directly would
+fail with `File is locked by another process`. So the gateway runs an **always-on
+loopback api channel** (`infra/messaging/api.rs`) and advertises it in
+`~/.shion/gateway.json` (`infra/rendezvous.rs`: bind/port/auto-key/pid, written on
+start, removed on graceful shutdown). Every CLI command first calls
+`cli::gateway_client::GatewayClient::try_connect` (read the rendezvous file →
+probe `/health`): reachable ⇒ route the request to the gateway over HTTP;
+otherwise open the db directly (unchanged). `shion chat` routes to
+`POST /v1/chat/completions` with a stable `X-Shion-Session-Id` (server-side
+history) and `X-Shion-Trusted` (the gateway runs the turn with
+`SessionContext::trusted` → side-effecting tools **auto-approve**, since the CLI
+user is the host operator; gated to **loopback** callers, so a publicly-bound api
+never gets it). Read commands (`memory`/`task`/`run`/`session`/`cron`/`skill`/
+`pair` list, `dream` preview) route to `GET /api/*`, which serialize the domain
+types verbatim so the CLI reuses its renderers. Write commands not yet routed
+(`memory promote/reject/pin`, `run prune`, `session clean`, `pair approve/revoke`,
+`dream --apply`) print a "gateway holds the lock — stop it, or do it from chat"
+message (`refuse_if_gateway_running`) instead of the raw Turso error; pairing
+admission while the gateway runs is the `/pair` chat command. The api channel is
+loopback-only on an ephemeral port by default; `[channels.api] enabled = true`
+widens it to an external bind/port (requires `API_SERVER_KEY`) for Open WebUI /
+the dashboard.
+
 Building requires `protoc` (`brew install protobuf`): the feishu channel's websocket
 frames are protobuf, and `lark-websocket-protobuf` compiles its `.proto` at build time.
 

@@ -177,6 +177,13 @@ impl Approver for ChatApprover {
             return false;
         };
 
+        // Trusted turn (a `shion chat` routed over the gateway's loopback api
+        // channel): the CLI user is the host operator, so run without prompting.
+        // The api channel only builds a trusted context for loopback callers.
+        if ctx.auto_approve {
+            return true;
+        }
+
         // No human to answer (HTTP API, detached REPL context): deny rather than
         // prompt a sink no one reads and wait out the timeout.
         if !ctx.interactive {
@@ -528,6 +535,8 @@ impl GatewayDispatcher {
             sink: sink.clone(),
             // A chat channel has a human who can answer an approval prompt.
             interactive: true,
+            // Real human prompting — not the trusted loopback-CLI shortcut.
+            auto_approve: false,
         };
         tokio::spawn(async move {
             let reply = match with_session(ctx, this.handler.handle(&session, input)).await {

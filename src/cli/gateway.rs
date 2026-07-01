@@ -19,7 +19,7 @@ use crate::{
         notify::Notifier,
         pairing::PairingRepository,
         reminder::ReminderRepository,
-        repository::{MessageRepository, SessionRepository},
+        repository::{MessageRepository, SessionRepository, SkillRepository},
         run::RunRepository,
         task::TaskRepository,
         todo::SessionTodoRepository,
@@ -281,7 +281,12 @@ pub async fn run(db_url: &str, kanban_url: &str, schedule_expr: &str) -> anyhow:
     // client. It calls the handler directly (synchronous request/response), so
     // it needs the repositories rather than just the dispatcher. Added last so
     // `/api/status` can report every other channel that came up.
-    if let Some(cfg) = &api {
+    // The api channel is **always on** (see `config::api_config`): it is how the
+    // local `shion` CLI reaches this gateway while we hold the exclusive Turso db
+    // lock. By default it is loopback-only on an ephemeral port (published in the
+    // rendezvous file); `[channels.api] enabled = true` widens it to an external
+    // bind/port for Open WebUI / the dashboard.
+    {
         let enabled = {
             let mut names: Vec<String> = channels.iter().map(|s| s.to_string()).collect();
             names.push("api".to_string());
@@ -290,14 +295,19 @@ pub async fn run(db_url: &str, kanban_url: &str, schedule_expr: &str) -> anyhow:
         let messages: Arc<dyn MessageRepository> = db.clone();
         let runs: Arc<dyn RunRepository> = db.clone();
         let memories: Arc<dyn MemoryRepository> = wired.memories.clone();
+        let reminders: Arc<dyn ReminderRepository> = db.clone();
+        let skills: Arc<dyn SkillRepository> = db.clone();
         gateway = gateway.add_channel(Box::new(ApiChannel::new(
-            cfg,
+            &api,
             handler.clone(),
             db.clone(),
             messages,
             kanban.clone(),
             memories,
             runs,
+            reminders,
+            skills,
+            pairings.clone(),
             enabled,
             config_home.clone(),
         )));

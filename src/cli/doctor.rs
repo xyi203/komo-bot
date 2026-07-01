@@ -116,7 +116,18 @@ fn channel_health() {
     line!("feishu", feishu_config());
     line!("telegram", telegram_config());
     line!("homeassistant", homeassistant_channel_config());
-    line!("api", api_config());
+    // The api channel is always on (it's how the CLI reaches a running gateway);
+    // `enabled` only widens it from loopback-only to externally reachable.
+    match api_config() {
+        Ok(cfg) if cfg.port != 0 => {
+            println!(
+                "  {OK} {:<14} enabled (external {}:{})",
+                "api", cfg.bind, cfg.port
+            )
+        }
+        Ok(_) => println!("  {OK} {:<14} on (loopback-only, CLI)", "api"),
+        Err(e) => println!("  {BAD} {:<14} {e}", "api"),
+    }
 
     // WeChat resolves with no credential check (login is QR-based, creds in a
     // separate file), so verify the file ourselves.

@@ -645,44 +645,69 @@ const DEFAULT_API_PORT: u16 = 8765;
 /// `[channels.api]` table: the OpenAI-compatible + dashboard HTTP API. The
 /// bearer key never lives here — it is read from `API_SERVER_KEY` (in
 /// `~/.shion/.env`), like the other channels' credentials.
+///
+/// The api channel is **always on**: the `shion` CLI (and `shion chat`) reach a
+/// running gateway through it, because Turso's exclusive db lock means the CLI
+/// can't open the db itself while the gateway holds it. `enabled = true` widens
+/// it from the default loopback-only, ephemeral-port, CLI-only listener to an
+/// **externally reachable** one on a stable `bind`/`port` (for Open WebUI / the
+/// dashboard), and then `API_SERVER_KEY` is required.
 #[derive(Debug, Deserialize, Default)]
 #[serde(default)]
 pub struct ApiFileConfig {
+    /// Expose the api externally on a stable address (requires `API_SERVER_KEY`).
+    /// When false/absent the channel still runs, but loopback-only on an
+    /// ephemeral port with an auto-generated key — enough for the local CLI.
     pub enabled: bool,
     /// Bind address (default `127.0.0.1`). Set `0.0.0.0` only behind a trusted
     /// proxy — the key is the only auth.
     pub bind: Option<String>,
-    /// Listen port (default 8765).
+    /// Listen port (default 8765 when `enabled`; an ephemeral port otherwise).
     pub port: Option<u16>,
 }
 
 /// Resolved HTTP API channel settings.
 pub struct ApiConfig {
     pub bind: String,
+    /// `0` means "let the OS assign an ephemeral port" — the actual port is read
+    /// back after bind and published in the rendezvous file for the CLI.
     pub port: u16,
     pub server_key: String,
 }
 
-/// Resolve the HTTP API channel config. `None` means the channel is not
-/// enabled; an error means it is enabled but `API_SERVER_KEY` is missing
-/// (fail fast at startup — a keyless API is never started).
-pub fn api_config() -> anyhow::Result<Option<ApiConfig>> {
+/// Resolve the (always-on) HTTP API channel config. An error means the channel
+/// is explicitly `enabled` for external use but `API_SERVER_KEY` is missing
+/// (fail fast — a keyless externally-bound API is never started). When not
+/// enabled, the channel still runs loopback-only with a generated key so the
+/// local CLI can always reach a running gateway.
+pub fn api_config() -> anyhow::Result<ApiConfig> {
     let file = FileConfig::load(&shion_home());
-    let Some(api) = file.channels.and_then(|c| c.api) else {
-        return Ok(None);
-    };
-    if !api.enabled {
-        return Ok(None);
-    }
-    let server_key = require_secret(Secrets::load().api_server_key, "api", "API_SERVER_KEY")?;
-    Ok(Some(ApiConfig {
-        bind: api
-            .bind
+    let api = file.channels.and_then(|c| c.api).unwrap_or_default();
+    if api.enabled {
+        // Externally reachable: honor the configured bind/port and require a key.
+        let server_key = require_secret(Secrets::load().api_server_key, "api", "API_SERVER_KEY")?;
+        Ok(ApiConfig {
+            bind: api
+                .bind
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| DEFAULT_API_BIND.to_string()),
+            port: api.port.unwrap_or(DEFAULT_API_PORT),
+            server_key,
+        })
+    } else {
+        // Always-on, loopback-only, CLI-facing: ephemeral port (discovered via
+        // the rendezvous file), and the configured key if any, else a generated
+        // one. Loopback-only, so a v4 token is ample.
+        let server_key = Secrets::load()
+            .api_server_key
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| DEFAULT_API_BIND.to_string()),
-        port: api.port.unwrap_or(DEFAULT_API_PORT),
-        server_key,
-    }))
+            .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
+        Ok(ApiConfig {
+            bind: DEFAULT_API_BIND.to_string(),
+            port: 0,
+            server_key,
+        })
+    }
 }
 
 /// `[channels.wechat]` table: WeChat (微信) over the iLink personal-bot

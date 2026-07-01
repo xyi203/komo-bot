@@ -4,6 +4,7 @@ mod cli;
 mod doctor;
 mod dream;
 mod gateway;
+mod gateway_client;
 mod inspect;
 mod logs;
 mod memory;

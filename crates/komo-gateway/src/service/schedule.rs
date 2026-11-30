@@ -3,7 +3,7 @@
 //! 原先独立的 `/v1/cron*` 并进了目标的接口：`POST /v1/matters`（创建时带 `schedule`）与
 //! `POST /v1/matters/{id}/{schedule|unschedule|run}`（[`super::matters`] 分派到这里）。「模型需要
 //! 管理定时时调 `komo` 工具的 `goal.schedule` 等动作，CLI 连接 Gateway，不直接访问数据库」——
-//! 这里是它们共用的唯一写入口。
+//! 调度器和目标操作在这里接线。
 //!
 //! 两条 §10 的语句在这个文件里各只有一处实现：
 //!
@@ -17,6 +17,8 @@
 //! 时区与 effort **在请求前拒绝并指出支持值**：两者都是打字打出来的，而它们出错的
 //! 时刻本来会推迟到凌晨三点——那时发现它的人已经走了。
 
+use std::sync::Arc;
+
 use komo_kernel::cron::{CronJob, JobStatus, TimeZone, Trigger, parse_schedule};
 use komo_kernel::protocol::http::{ManualCronRunResponse, MatterSchedule, ScheduleSpec};
 use komo_kernel::types::ids::{CronJobId, MatterId, RequestKey};
@@ -24,21 +26,23 @@ use komo_kernel::types::matter::Matter;
 use komo_kernel::types::model::{Effort, ModelConfig};
 use komo_llm::EffortCapabilities;
 
-use super::Api;
-use super::error::{ApiFailure, ApiResult};
+use super::error::{OperationError, OperationResult};
+use super::state::GatewayState;
 
 /// 没给时区时用的：与 CLI 一直以来的默认一致。
 const DEFAULT_TIMEZONE: &str = "UTC";
 
 /// 目标上的定时（没有就是 `None`），带最近一次触发。读不出最近一次触发不让整次读取失败：这是
 /// 个运行面，不是权威。
-pub(super) async fn schedule_of(api: &Api, id: &MatterId) -> ApiResult<Option<MatterSchedule>> {
+pub(super) async fn schedule_of(
+    state: &GatewayState,
+    id: &MatterId,
+) -> OperationResult<Option<MatterSchedule>> {
     let id = CronJobId::from_raw(id.as_str());
-    let Some(job) = api.state.cron.get(&id).await? else {
+    let Some(job) = state.cron.get(&id).await? else {
         return Ok(None);
     };
-    let last = api
-        .state
+    let last = state
         .cron
         .firings(&id, 1)
         .await
@@ -49,15 +53,17 @@ pub(super) async fn schedule_of(api: &Api, id: &MatterId) -> ApiResult<Option<Ma
 }
 
 /// 清单里带定时的目标的定时。
-pub(super) async fn schedules_of(api: &Api, matters: &[Matter]) -> ApiResult<Vec<MatterSchedule>> {
+pub(super) async fn schedules_of(
+    state: &GatewayState,
+    matters: &[Matter],
+) -> OperationResult<Vec<MatterSchedule>> {
     let ids: std::collections::BTreeSet<&str> = matters.iter().map(|m| m.id.as_str()).collect();
     let mut out = Vec::new();
-    for job in api.state.cron.list().await? {
+    for job in state.cron.list().await? {
         if !ids.contains(job.id.as_str()) {
             continue;
         }
-        let last = api
-            .state
+        let last = state
             .cron
             .firings(&job.id, 1)
             .await
@@ -72,20 +78,20 @@ pub(super) async fn schedules_of(api: &Api, matters: &[Matter]) -> ApiResult<Vec
 /// 照 `spec` 造出（`existing` 为 `None`）或改出（给出的字段才改）这个目标的定时，并算好下一次。
 /// **只校验、不落库**：创建目标时先过这一关，再建目标。
 pub(super) fn build_job(
-    api: &Api,
+    state: &GatewayState,
     matter_id: &MatterId,
     title: &str,
     description: Option<&str>,
     existing: Option<CronJob>,
     spec: &ScheduleSpec,
-) -> ApiResult<CronJob> {
-    let now = api.state.clock.now();
+) -> OperationResult<CronJob> {
+    let now = state.clock.now();
     let creating = existing.is_none();
     let mut job = match existing {
         Some(job) => job,
         None => {
             if spec.schedule.as_deref().is_none_or(|s| s.trim().is_empty()) {
-                return Err(ApiFailure::invalid(
+                return Err(OperationError::invalid(
                     "还没有定时：要给 schedule（五字段 cron 表达式或 `@at YYYY-MM-DD HH:MM`）",
                 ));
             }
@@ -124,7 +130,7 @@ pub(super) fn build_job(
         .map(str::trim)
         .filter(|prompt| !prompt.is_empty());
     if command.is_some() && prompt.is_some() {
-        return Err(ApiFailure::invalid(
+        return Err(OperationError::invalid(
             "prompt 与 command 二选一，不能同时给（§10）",
         ));
     }
@@ -140,7 +146,7 @@ pub(super) fn build_job(
         && job.prompt.is_empty()
         && description.is_none_or(|text| text.trim().is_empty())
     {
-        return Err(ApiFailure::invalid(
+        return Err(OperationError::invalid(
             "到点做什么没有说：给 prompt 或 command，或者先给目标写说明（description）",
         ));
     }
@@ -164,7 +170,7 @@ pub(super) fn build_job(
     }
     if spec.model_config.is_some() || spec.model.is_some() {
         job.model = resolve_model(
-            api,
+            state,
             spec.model_config.clone(),
             spec.model.as_deref(),
             job.effort.as_ref(),
@@ -173,12 +179,12 @@ pub(super) fn build_job(
         // effort 改了而模型没改：那份完整配置上的 effort 也要跟着改，否则它会带着旧的那一档跑。
         model.effort = job.effort.clone();
         let model = model.clone();
-        check_effort(api, &model)?;
+        check_effort(state, &model)?;
     } else if let Some(effort) = &job.effort {
         // 没有模型覆盖，但单给了 effort：那一档也得立得住，否则它会在凌晨三点变成一个 400。
-        let mut probe = api.state.snapshot().model.clone();
+        let mut probe = state.snapshot().model.clone();
         probe.effort = Some(effort.clone());
-        check_effort(api, &probe)?;
+        check_effort(state, &probe)?;
     }
 
     let rescheduled = spec.schedule.is_some() || spec.timezone.is_some();
@@ -204,7 +210,7 @@ pub(super) fn build_job(
             job.status = JobStatus::Active;
         }
         Some(true) => {
-            return Err(ApiFailure::invalid(
+            return Err(OperationError::invalid(
                 "这是一次性定时，已经跑完了：要再来一次请重新给 schedule",
             ));
         }
@@ -215,21 +221,21 @@ pub(super) fn build_job(
     if job.status == JobStatus::Active
         && let Err(error) = job.advance(now, &zones)
     {
-        return Err(ApiFailure::invalid(error.to_string()));
+        return Err(OperationError::invalid(error.to_string()));
     }
     Ok(job)
 }
 
 /// 落库一个造好 / 改好的定时。只改了启停（`enabled`）不算改定义：走 `advance`，版本不动。
 pub(super) async fn store_job(
-    api: &Api,
+    state: &GatewayState,
     job: CronJob,
     definition_changed: bool,
-) -> ApiResult<CronJob> {
+) -> OperationResult<CronJob> {
     if definition_changed {
-        return Ok(api.state.cron.put(job).await?);
+        return Ok(state.cron.put(job).await?);
     }
-    api.state
+    state
         .cron
         .advance(&job.id, job.next_run_at, job.status, job.last_error.clone())
         .await?;
@@ -246,29 +252,30 @@ pub(super) fn changes_definition(spec: &ScheduleSpec) -> bool {
 
 /// 手动触发：**使用独立请求幂等键，不冒充定时触发**（§10）——键由 `CronScheduler::run_now`
 /// 自己铸，它既不写 `cron_firings` 也不推进槽位。
-pub(super) async fn run_now(api: &Api, id: &MatterId) -> ApiResult<ManualCronRunResponse> {
+pub(super) async fn run_now(
+    state: &Arc<GatewayState>,
+    id: &MatterId,
+) -> OperationResult<ManualCronRunResponse> {
     let job_id = CronJobId::from_raw(id.as_str());
     // 一次性定时跑完就是 `done`，`run` 不再受理它（§10：行留着当可查询的记录，不是一个还能按的按钮）。
-    let job = api
-        .state
+    let job = state
         .cron
         .get(&job_id)
         .await?
-        .ok_or_else(|| ApiFailure::invalid(format!("目标 {id} 没有定时")))?;
+        .ok_or_else(|| OperationError::invalid(format!("目标 {id} 没有定时")))?;
     if job.status == JobStatus::Done {
-        return Err(ApiFailure::invalid(format!(
+        return Err(OperationError::invalid(format!(
             "{} 的定时是一次性的，已经跑完了；要再跑一次请重新给 schedule",
             job.name
         )));
     }
-    let fired = api
-        .state
+    let fired = state
         .cron_scheduler()
         .run_now(&job_id)
         .await
-        .map_err(|error| ApiFailure::invalid(error.to_string()))?
-        .ok_or_else(|| ApiFailure::invalid(format!("目标 {id} 没有定时")))?;
-    api.state.watch_cron_run(&fired, &job, false);
+        .map_err(|error| OperationError::invalid(error.to_string()))?
+        .ok_or_else(|| OperationError::invalid(format!("目标 {id} 没有定时")))?;
+    state.watch_cron_run(&fired, &job, false);
     Ok(ManualCronRunResponse {
         job: fired.job,
         session: fired.session,
@@ -288,37 +295,34 @@ pub(super) async fn run_now(api: &Api, id: &MatterId) -> ApiResult<ManualCronRun
 /// 无论哪条，**记忆整理与向量模型一个字都不动**——它们是另外两个角色，在快照里各自
 /// 解析（§13.3），这个函数从头到尾没读过它们。
 fn resolve_model(
-    api: &Api,
+    state: &GatewayState,
     full: Option<ModelConfig>,
     name: Option<&str>,
     effort: Option<&Effort>,
-) -> Result<Option<ModelConfig>, ApiFailure> {
+) -> Result<Option<ModelConfig>, OperationError> {
     let mut model = match (full, name) {
         (Some(full), _) => full,
-        (None, Some(name)) if !name.trim().is_empty() => {
-            super::config::completion_model(api, name)?
-        }
+        (None, Some(name)) if !name.trim().is_empty() => state.completion_model(name)?,
         _ => {
             // 没有模型覆盖，但可能单给了 effort：那一档也得立得住，否则它会在凌晨三点
             // 变成一个 400。
             if let Some(effort) = effort {
-                let mut probe = api.state.snapshot().model.clone();
+                let mut probe = state.snapshot().model.clone();
                 probe.effort = Some(effort.clone());
-                check_effort(api, &probe)?;
+                check_effort(state, &probe)?;
             }
             return Ok(None);
         }
     };
     if model.model.trim().is_empty() {
-        return Err(ApiFailure::invalid("模型覆盖里没有写 model"));
+        return Err(OperationError::invalid("模型覆盖里没有写 model"));
     }
     model.effort = effort.cloned().or(model.effort);
-    check_effort(api, &model)?;
+    check_effort(state, &model)?;
     // `komo.agent.model` 只认目录里的 alias，整份配置对不上任何 alias 就当场拒绝，
     // 不留到凌晨触发时才失败。
-    if crate::service::durable::background::cron::alias_of(&api.state.snapshot(), &model).is_none()
-    {
-        return Err(ApiFailure::invalid(format!(
+    if crate::service::durable::background::cron::alias_of(&state.snapshot(), &model).is_none() {
+        return Err(OperationError::invalid(format!(
             "模型覆盖（{}）不在 model_catalog 里：只能用目录里的模型 alias",
             model.model
         )));
@@ -328,24 +332,24 @@ fn resolve_model(
 
 /// effort **在请求前**校验，并指出支持值（§13.3：「不支持：返回具体错误，指出模型、
 /// 配置位置及支持值；不静默忽略或强行映射为另一档」）。
-fn check_effort(api: &Api, model: &ModelConfig) -> Result<(), ApiFailure> {
-    let _ = api;
+fn check_effort(state: &GatewayState, model: &ModelConfig) -> Result<(), OperationError> {
+    let _ = state;
     EffortCapabilities::builtin()
         .check(model)
-        .map_err(|problem| ApiFailure::invalid(format!("effort 立不住：{problem}")))
+        .map_err(|problem| OperationError::invalid(format!("effort 立不住：{problem}")))
 }
 
 /// 工作目录**在创建时就核实**（§10 的 `workdir`）。
 ///
 /// 解析晚了会在凌晨三点变成一串权限拒绝，读起来像策略问题而不是打错字。
-fn resolve_workdir(dir: Option<&str>) -> Result<Option<std::path::PathBuf>, ApiFailure> {
+fn resolve_workdir(dir: Option<&str>) -> Result<Option<std::path::PathBuf>, OperationError> {
     let Some(dir) = dir else { return Ok(None) };
     if dir.trim().is_empty() {
         return Ok(None);
     }
     let path = std::path::PathBuf::from(dir.trim());
     let resolved = path.canonicalize().map_err(|error| {
-        ApiFailure::invalid(format!("工作目录 {} 用不了：{error}", path.display()))
+        OperationError::invalid(format!("工作目录 {} 用不了：{error}", path.display()))
     })?;
     Ok(Some(resolved))
 }
@@ -354,7 +358,7 @@ fn trigger_of(
     schedule: &str,
     zone: &TimeZone,
     now: jiff::Timestamp,
-) -> Result<Trigger, ApiFailure> {
+) -> Result<Trigger, OperationError> {
     let zones = komo_runtime::scheduler::JiffZoneResolver::new();
     parse_schedule(schedule, zone, now, &zones).map_err(|error| {
         // 时区不认识时把"该写什么"一起说出来：IANA 名字不是一个人能猜的形状。
@@ -362,11 +366,11 @@ fn trigger_of(
             error,
             komo_kernel::cron::ScheduleError::Zone(komo_kernel::cron::ZoneError::UnknownZone(_))
         ) {
-            return ApiFailure::invalid(format!(
+            return OperationError::invalid(format!(
                 "{error}；要写 IANA 时区名，例如 Asia/Shanghai、Europe/Berlin、UTC"
             ));
         }
-        ApiFailure::invalid(error.to_string())
+        OperationError::invalid(error.to_string())
     })
 }
 

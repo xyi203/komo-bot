@@ -1,17 +1,8 @@
-//! `komo` 工具的 Gateway 一侧（`docs/tasks.md` §4.4）：[`KomoService`] 的实现。
-//!
-//! 每个动作调 HTTP 路由背后的**同一个处理函数**（`http::memories` / `matters` / `cron` /
-//! `v2::sessions` / `v2::tasks`），不另写业务逻辑，也不经 HTTP 回环：规则（改承诺要这个 Run 里
-//! 用户的原话、任务会话与 Cron 被拒、`memory = off` 的会话被拒、幂等键、版本冲突 …）只有这一份，
-//! 工具与路由自然一致。处理函数要一个 [`Api`]，所以这里持有它的几块（幂等表、web 策略），
-//! `GatewayState` 只握弱引用——`GatewayState` → 工具目录 → 这个服务不能再绕回去成环。
+//! 内置 `komo` 工具通过共享服务操作 Gateway 的状态。
 
-use std::net::SocketAddr;
 use std::sync::{Arc, Weak};
 
 use async_trait::async_trait;
-use axum::Json;
-use axum::extract::{Path, Query, State};
 use komo_kernel::protocol::http::ErrorCode;
 use komo_kernel::types::ids::{MatterId, SessionId};
 use komo_kernel::types::matter::MatterKind;
@@ -21,46 +12,23 @@ use komo_tools::tools::komo::{KomoCall, KomoService};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::auth::AuthService;
-use crate::http::error::{ApiFailure, ApiResult};
-use crate::http::idempotency::Idempotency;
-use crate::http::v2::{sessions, tasks};
-use crate::http::{Api, matters, memories};
 use crate::service::durable::sessions::SessionError;
+use crate::service::error::{OperationError, OperationResult};
+use crate::service::idempotency::Idempotency;
 use crate::service::state::GatewayState;
-use crate::web::WebAuth;
+use crate::service::{matters, memories, sessions};
 
 pub struct GatewayKomo {
+    // GatewayState → 工具目录 → 本适配器，状态只能用弱引用。
     state: Weak<GatewayState>,
-    idempotency: Arc<Idempotency>,
-    web: Arc<WebAuth>,
-    auth: Arc<AuthService>,
-    mcp_logins: Arc<crate::http::mcp::McpLogins>,
+    idempotency: Idempotency,
 }
 
 impl GatewayKomo {
     pub fn new(state: &Arc<GatewayState>) -> Arc<Self> {
-        // 处理函数用不到 web 策略，只是 `Api` 要有它；监听地址在这里无意义。
-        let api = Api::new(Arc::clone(state), SocketAddr::from(([127, 0, 0, 1], 0)));
-        Arc::new(GatewayKomo {
+        Arc::new(Self {
             state: Arc::downgrade(state),
-            idempotency: api.idempotency,
-            web: api.web,
-            auth: api.auth,
-            mcp_logins: api.mcp_logins,
-        })
-    }
-
-    fn api(&self) -> Result<Api, ToolError> {
-        let state = self.state.upgrade().ok_or_else(|| ToolError::Failed {
-            message: "Gateway 正在停机，komo 的状态服务已经不在了".into(),
-        })?;
-        Ok(Api {
-            state,
-            idempotency: Arc::clone(&self.idempotency),
-            web: Arc::clone(&self.web),
-            auth: Arc::clone(&self.auth),
-            mcp_logins: Arc::clone(&self.mcp_logins),
+            idempotency: Idempotency::new(),
         })
     }
 }
@@ -68,66 +36,44 @@ impl GatewayKomo {
 #[async_trait]
 impl KomoService for GatewayKomo {
     async fn call(&self, caller: &SessionId, call: KomoCall) -> Result<Value, ToolError> {
-        let api = self.api()?;
+        let state = self.state.upgrade().ok_or_else(|| ToolError::Failed {
+            message: "Gateway 正在停机，komo 的状态服务已经不在了".into(),
+        })?;
         match call {
-            KomoCall::MemoryAdd(request) => reply(memories::add(State(api), Json(request)).await),
-            KomoCall::MemorySearch(query) => reply(memories::list(State(api), Query(query)).await),
+            KomoCall::MemoryAdd(request) => {
+                reply(memories::add(&state, &self.idempotency, request).await)
+            }
+            KomoCall::MemorySearch(query) => reply(memories::list(&state, query).await),
             KomoCall::MemoryForget { id, request } => {
-                reply(memories::forget(State(api), Path(id.to_string()), Json(request)).await)
+                reply(memories::forget(&state, &self.idempotency, id, request).await)
             }
-            KomoCall::GoalAdd(request) => reply(matters::add(State(api), Json(request)).await),
-            KomoCall::GoalList(query) => goal_list(api, query).await,
-            KomoCall::GoalAttach { id } => set_task_goal(&api, caller, id, true).await,
-            KomoCall::GoalDetach { id } => set_task_goal(&api, caller, id, false).await,
-            KomoCall::GoalAct { id, verb, request } => reply(
-                matters::act(
-                    State(api),
-                    Path((id.to_string(), verb.as_str().to_string())),
-                    Json(request),
-                )
-                .await,
-            ),
-            KomoCall::SessionSearch(query) => {
-                reply(sessions::search(State(api), Query(query)).await)
+            KomoCall::GoalAdd(request) => {
+                reply(matters::add(&state, &self.idempotency, request).await)
             }
-            KomoCall::SessionList(query) => reply(
-                sessions::list(
-                    State(api),
-                    list_uri(query.all),
-                    Query(sessions::ListPaging {
-                        limit: query.limit,
-                        cursor: query.cursor,
-                    }),
-                )
-                .await,
-            ),
-            KomoCall::InterventionList => intervention_list(&api, caller).await,
+            KomoCall::GoalList(query) => goal_list(&state, query).await,
+            KomoCall::GoalAttach { id } => set_task_goal(&state, caller, id, true).await,
+            KomoCall::GoalDetach { id } => set_task_goal(&state, caller, id, false).await,
+            KomoCall::GoalAct { id, verb, request } => {
+                reply(matters::act(&state, &self.idempotency, id, verb, request).await)
+            }
+            KomoCall::SessionSearch(query) => reply(sessions::search(&state, query).await),
+            KomoCall::SessionList(query) => reply(sessions::list(&state, query).await),
+            KomoCall::InterventionList => intervention_list(&state, caller).await,
             KomoCall::InterventionAnswer {
                 session,
                 run,
                 handle,
                 verdict,
-            } => intervention_answer(&api, &session, &run, &handle, verdict).await,
-            KomoCall::TaskList(query) => reply(
-                tasks::list(
-                    State(api),
-                    list_uri(query.all),
-                    Query(tasks::TaskPaging {
-                        limit: query.limit,
-                        cursor: query.cursor,
-                        goal: query.goal,
-                    }),
-                )
-                .await,
-            ),
+            } => intervention_answer(&state, &session, &run, &handle, verdict).await,
+            KomoCall::TaskList(query) => reply(sessions::list_tasks(&state, query).await),
         }
     }
 }
 
 /// `intervention.list`：指向调用它的那段对话、还没答复的介入（只读）。任务会话与定时会话不是对话，
 /// 没有指向它们的介入，清单是空的。
-async fn intervention_list(api: &Api, caller: &SessionId) -> Result<Value, ToolError> {
-    let core = api.state.core().map_err(|error| refusal(error.into()))?;
+async fn intervention_list(state: &GatewayState, caller: &SessionId) -> Result<Value, ToolError> {
+    let core = state.core().map_err(|error| refusal(error.into()))?;
     let interventions = core
         .interventions_for_chat(caller.as_str())
         .await
@@ -138,14 +84,14 @@ async fn intervention_list(api: &Api, caller: &SessionId) -> Result<Value, ToolE
 /// `intervention.answer`：替操作者答复一个介入。只有操作者亲自发消息开始的 Run 能答，规则与理由见
 /// [`crate::service::durable::chats::attention`]。
 async fn intervention_answer(
-    api: &Api,
+    state: &GatewayState,
     session: &SessionId,
     run: &komo_kernel::types::ids::RunId,
     handle: &str,
     verdict: komo_kernel::protocol::http::InterventionVerdict,
 ) -> Result<Value, ToolError> {
     use crate::service::durable::chats::attention::ChatAnswerError;
-    let core = api.state.core().map_err(|error| refusal(error.into()))?;
+    let core = state.core().map_err(|error| refusal(error.into()))?;
     let response = core
         .answer_from_chat(session.as_str(), run, handle.trim(), verdict)
         .await
@@ -162,12 +108,12 @@ async fn intervention_answer(
 /// `goal.list`：路由的清单，每个目标再带上 `tasks`——有几个（活着的）任务带着它的键。计数不是目标自己的
 /// 字段（目标落在 aux.db、任务的键落在 durable.db），所以在这里补到响应里，路由与线上的 `Matter` 类型不变。
 async fn goal_list(
-    api: Api,
+    state: &GatewayState,
     query: komo_kernel::protocol::http::MatterListQuery,
 ) -> Result<Value, ToolError> {
-    let core = api.state.core().map_err(|error| refusal(error.into()))?;
+    let core = state.core().map_err(|error| refusal(error.into()))?;
     let counts = core.goal_task_counts().await.map_err(session_failure)?;
-    let mut value = reply(matters::list(State(api), Query(query)).await)?;
+    let mut value = reply(matters::list(state, query).await)?;
     if let Some(items) = value.get_mut("matters").and_then(Value::as_array_mut) {
         for item in items {
             let count = item
@@ -189,13 +135,13 @@ async fn goal_list(
 /// `komo.task`）。目标完成或放弃不会清掉任务上的键——
 /// 那是有意的：历史关联仍有意义（`TaskDoc::goals`）。
 async fn set_task_goal(
-    api: &Api,
+    state: &GatewayState,
     caller: &SessionId,
     goal: MatterId,
     attach: bool,
 ) -> Result<Value, ToolError> {
-    matters::gate(api, caller).await.map_err(refusal)?;
-    let core = api.state.core().map_err(|error| refusal(error.into()))?;
+    matters::gate(state, caller).await.map_err(refusal)?;
+    let core = state.core().map_err(|error| refusal(error.into()))?;
     let record = core
         .session(caller.as_str())
         .await
@@ -207,22 +153,24 @@ async fn set_task_goal(
         return Err(not_a_task());
     }
     // 挂的时候目标必须存在且是目标；摘的时候不查，目标没了也要能摘掉。
-    let title =
-        if attach {
-            let matter = api.state.matters.get(&goal).await.map_err(|error| {
-                ToolError::InvalidArguments {
+    let title = if attach {
+        let matter =
+            state
+                .matters
+                .get(&goal)
+                .await
+                .map_err(|error| ToolError::InvalidArguments {
                     message: error.to_string(),
-                }
-            })?;
-            if matter.kind != MatterKind::Goal {
-                return Err(ToolError::InvalidArguments {
-                    message: format!("{goal} 是领域，不是目标；任务只能挂到目标上"),
-                });
-            }
-            Some(matter.title)
-        } else {
-            None
-        };
+                })?;
+        if matter.kind != MatterKind::Goal {
+            return Err(ToolError::InvalidArguments {
+                message: format!("{goal} 是领域，不是目标；任务只能挂到目标上"),
+            });
+        }
+        Some(matter.title)
+    } else {
+        None
+    };
     let root = record.root_conversation;
     let id = goal.as_str().to_owned();
     let changed = core
@@ -265,28 +213,16 @@ fn session_failure(error: SessionError) -> ToolError {
     }
 }
 
-/// 会话与任务清单的处理函数从 URI 的 query 里读 `all`（它认 `?all`、`?all=1` 等几种写法）。
-fn list_uri(all: bool) -> axum::http::Uri {
-    match all {
-        true => "/?all=true",
-        false => "/",
-    }
-    .parse()
-    .expect("固定的 URI")
-}
-
-fn reply<T: Serialize>(result: ApiResult<Json<T>>) -> Result<Value, ToolError> {
-    let Json(body) = result.map_err(refusal)?;
+fn reply<T: Serialize>(result: OperationResult<T>) -> Result<Value, ToolError> {
+    let body = result.map_err(refusal)?;
     serde_json::to_value(body).map_err(|error| ToolError::Failed {
         message: format!("响应无法序列化：{error}"),
     })
 }
 
-/// 处理函数的拒绝变成工具错误：消息原样交给模型。403 是"被拒绝"（`memory = off`、给别人用的
-/// Agent），请求本身不成立（含"任务会话不能替用户记 / 改承诺要用户原话"）是参数问题，其余是失败。
-fn refusal(failure: ApiFailure) -> ToolError {
-    let message = failure.error.message;
-    match failure.error.code {
+fn refusal(failure: OperationError) -> ToolError {
+    let message = failure.0.message;
+    match failure.0.code {
         ErrorCode::Denied => ToolError::Denied { reason: message },
         ErrorCode::InvalidRequest => ToolError::InvalidArguments { message },
         _ => ToolError::Failed { message },
@@ -956,6 +892,7 @@ mode = "keyword"
             },
         );
         let listed = ok(&tool, &mut ctx, "task.list", json!({ "goal": other })).await;
+        assert_eq!(listed, task_rows(&gateway, &format!("?goal={other}")).await);
         let rows = listed["tasks"].as_array().unwrap();
         assert_eq!(rows.len(), 1, "{listed}");
         assert_eq!(rows[0]["session"], filter.id.as_str(), "{listed}");

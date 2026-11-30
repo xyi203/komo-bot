@@ -18,29 +18,6 @@ use komo_kernel::types::model::{CatalogModel, ModelConfig};
 use super::Api;
 use super::error::{ApiFailure, ApiResult};
 
-/// 把外部提交的 completion alias 解析成一份完整配置。Session 与 Cron 共用这一条路，
-/// 避免一个按 alias、另一个又退回“只换上游 model id”。
-pub(super) fn completion_model(api: &Api, alias: &str) -> Result<ModelConfig, ApiFailure> {
-    let snapshot = api.state.snapshot();
-    snapshot
-        .model_catalog
-        .completion(alias.trim())
-        .cloned()
-        .ok_or_else(|| {
-            let configured = snapshot
-                .model_catalog
-                .completions()
-                .map(|(alias, _)| alias)
-                .collect::<Vec<_>>()
-                .join(", ");
-            ApiFailure::invalid(format!(
-                "未知 completion 模型 alias `{}`；可选值：{}",
-                alias.trim(),
-                configured
-            ))
-        })
-}
-
 /// `GET /v1/models`：可选模型清单。
 ///
 /// 清单来自 `model.<alias>` 目录中的 completion 项。调用者提交的是 alias，不是上游模型

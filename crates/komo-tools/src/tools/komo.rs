@@ -15,8 +15,8 @@
 //!
 //! `komo-tools` 不能依赖 gateway，也看不到存储。每个动作在 `prepare` 里把 `params` 反序列化成
 //! kernel 里现成的请求类型（`MemoryAddRequest`、`MatterActionRequest` …），连同这次调用的身份
-//! 装成 [`KomoCall`]；`execute` 把它交给 [`KomoService`]——Gateway 的实现调 HTTP 路由背后的
-//! 同一个处理函数，业务规则（例如"改承诺要有这个 Run 里的用户原话、任务会话与 Cron 被拒"）
+//! 装成 [`KomoCall`]；`execute` 把它交给 [`KomoService`]——Gateway 的实现调用与 HTTP 共用的
+//! 服务函数，业务规则（例如"改承诺要有这个 Run 里的用户原话、任务会话与 Cron 被拒"）
 //! 因此只有一份。接缝的空槽同 [`super::detach::DetachSlot`]：服务要等整份 `GatewayState`
 //! 才造得出来，工具先拿着空槽。
 //!
@@ -568,7 +568,7 @@ pub enum KomoCall {
     },
 }
 
-/// Gateway 一侧：调 HTTP 路由背后的同一个处理函数，返回响应体的 JSON。
+/// Gateway 一侧调用共享服务，返回 JSON。
 ///
 /// 处理函数的拒绝（"任务会话不能替用户记"、`memory = off` 的会话被拒、版本冲突 …）原样变成
 /// [`ToolError`]，模型照着改。

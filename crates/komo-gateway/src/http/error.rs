@@ -1,7 +1,6 @@
 //! 统一错误体与状态码（§13.1）。
 //!
-//! 每一种失败只在这里映射一次：`ErrorCode` 是给客户端看的那个判别式（`komo-client`
-//! 按它认回来），HTTP 状态码是给代理与 curl 看的。
+//! 这里把共享的 `ErrorCode` 映射成 HTTP 状态码。
 
 use axum::Json;
 use axum::http::StatusCode;
@@ -9,6 +8,9 @@ use axum::response::{IntoResponse, Response};
 use komo_kernel::protocol::config::KeyPath;
 use komo_kernel::protocol::http::{ApiError, ErrorBody, ErrorCode};
 use komo_kernel::traits::{GatewayError, RepoError, StoreError};
+
+use crate::service::durable::SessionError;
+use crate::service::error::OperationError;
 
 /// 一次失败的响应。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,11 +25,7 @@ pub struct ApiFailure {
 
 impl ApiFailure {
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
-        ApiFailure {
-            status: status_of(code),
-            error: ApiError::new(code, message),
-            body: None,
-        }
+        OperationError::new(code, message).into()
     }
 
     pub fn not_found(what: impl std::fmt::Display) -> Self {
@@ -38,28 +36,8 @@ impl ApiFailure {
         ApiFailure::new(ErrorCode::InvalidRequest, message)
     }
 
-    /// 这个会话不接受新输入（§8.10）：409，而且**说清楚是哪种状态**——`closing`（还在
-    /// 服务、只是不收新活）、`deleted`（逻辑删除完成）、`purged`（内容已回收）三句话
-    /// 对操作者意味着三件不同的事。
     pub fn session_not_open(state: komo_kernel::types::status::SessionState) -> Self {
-        let what = match state {
-            komo_kernel::types::status::SessionState::Active => "接受输入",
-            komo_kernel::types::status::SessionState::Closing => {
-                "正在关闭（`closing`）：未完成的 Run 照常跑完，但不再接受新输入"
-            }
-            komo_kernel::types::status::SessionState::Deleted => {
-                "已逻辑删除（`deleted`）：要接着用它得先明确恢复，不是「重新开始」"
-            }
-            komo_kernel::types::status::SessionState::Purged => {
-                "内容已回收（`purged`）：只剩墓碑行，不接受任何新内容"
-            }
-        };
-        let mut failure = ApiFailure::new(
-            ErrorCode::Conflict,
-            format!("这个会话当前状态是 {}（{what}）", state.as_str()),
-        );
-        failure.status = StatusCode::CONFLICT;
-        failure
+        OperationError::session_not_open(state).into()
     }
 
     /// 结论与种类不符（§7.5：结论按种类分派，不混用）：`422` + `ErrorCode::InvalidRequest`。
@@ -93,9 +71,7 @@ impl ApiFailure {
 
     /// 配置校验不过：带上键名定位，**不带值**（§3 第 3 步）。
     pub fn config_invalid(message: impl Into<String>, keys: Vec<KeyPath>) -> Self {
-        let mut failure = ApiFailure::new(ErrorCode::ConfigInvalid, message);
-        failure.error.keys = keys;
-        failure
+        OperationError::config_invalid(message, keys).into()
     }
 
     pub fn code(&self) -> ErrorCode {
@@ -129,63 +105,37 @@ impl IntoResponse for ApiFailure {
     }
 }
 
+impl From<OperationError> for ApiFailure {
+    fn from(error: OperationError) -> Self {
+        Self {
+            status: status_of(error.0.code),
+            error: error.0,
+            body: None,
+        }
+    }
+}
+
 impl From<StoreError> for ApiFailure {
     fn from(error: StoreError) -> Self {
-        let code = match &error {
-            StoreError::NotFound { .. } => ErrorCode::NotFound,
-            StoreError::VersionConflict { .. } => ErrorCode::VersionConflict,
-            StoreError::Corrupt(_) => ErrorCode::Corrupt,
-            StoreError::Io(_) | StoreError::Contended | StoreError::Other(_) => ErrorCode::Internal,
-        };
-        ApiFailure::new(code, error.to_string())
+        OperationError::from(error).into()
     }
 }
 
 impl From<RepoError> for ApiFailure {
     fn from(error: RepoError) -> Self {
-        let code = match &error {
-            RepoError::NotFound { .. } => ErrorCode::NotFound,
-            RepoError::VersionConflict { .. } => ErrorCode::VersionConflict,
-            RepoError::Contended | RepoError::Other(_) => ErrorCode::Internal,
-        };
-        ApiFailure::new(code, error.to_string())
+        OperationError::from(error).into()
     }
 }
 
 impl From<GatewayError> for ApiFailure {
     fn from(error: GatewayError) -> Self {
-        match error {
-            GatewayError::Unauthorized => {
-                ApiFailure::new(ErrorCode::Unauthorized, "未认证".to_string())
-            }
-            GatewayError::NotFound { what } => ApiFailure::not_found(what),
-            GatewayError::InvalidRequest(message) => ApiFailure::invalid(message),
-            GatewayError::Store(error) => error.into(),
-            GatewayError::Repo(error) => error.into(),
-            GatewayError::Internal(message) => ApiFailure::new(ErrorCode::Internal, message),
-        }
+        OperationError::from(error).into()
     }
 }
 
-/// Durable 模式会话服务层的错误（`service::durable::SessionError`）：每个变体只在这里映射一次——
-/// `NotFound` 404、`Invalid` 400、`NotOpen` 409（带那一种状态）、`Busy` / `Conflict` 409、
-/// 请求键冲突 409（`request_key_conflict`）、`Internal` 500。
-impl From<crate::service::durable::SessionError> for ApiFailure {
-    fn from(error: crate::service::durable::SessionError) -> Self {
-        use crate::service::durable::SessionError;
-        match error {
-            SessionError::NotFound(what) => ApiFailure::not_found(what),
-            SessionError::Invalid(message) => ApiFailure::invalid(message),
-            SessionError::NotOpen(state) => ApiFailure::session_not_open(state),
-            SessionError::Busy(message) | SessionError::Conflict(message) => {
-                ApiFailure::new(ErrorCode::Conflict, message)
-            }
-            SessionError::RequestKeyConflict(key) => ApiFailure::new(
-                ErrorCode::RequestKeyConflict,
-                format!("请求键 {key} 已经用于另一条内容不同的输入"),
-            ),
-            SessionError::Internal(message) => ApiFailure::new(ErrorCode::Internal, message),
-        }
+impl From<SessionError> for ApiFailure {
+    fn from(error: SessionError) -> Self {
+        OperationError::from(error).into()
     }
 }
 

@@ -249,7 +249,7 @@ task(prompt, title, task_id?, model?, effort?, contract?, context?)
 
 **`komo` 工具也不是第七个基础工具，是"自己的状态"这一层（2026-11-11 定，理由见 `docs/tasks.md` §4.4）。** 它不做事——读写文件、搜索、跑命令仍是上面那六个——只让模型操作 komo 自己的状态：记忆、目标（含它们的定时）、找会话、任务清单。此前这些由系统提示教模型在 `bash` 里跑 `komo <子命令>`，而命令执行的地方不一定有 `komo` 二进制、也不一定连得到 Gateway。参数只有 `action`（"领域.动作"，enum：`memory.add` / `memory.search` / `memory.forget`、`goal.add` / `goal.next` / `goal.wait` / `goal.resume` / `goal.done` / `goal.link` / `goal.list` / `goal.attach` / `goal.detach`、`goal.retire` / `goal.schedule` / `goal.unschedule` / `goal.run`、`session.search` / `session.list`、`task.list`，共 17 个）与 `params`（对象）；`goal.attach` / `goal.detach` 是任务把自己挂到目标上 / 摘下（见 `docs/goals.md` §10），只有任务会话里能用、不要用户原话；`task.list` 认 `goal` 过滤，`goal.list` 每项带 `tasks` 计数；各动作的字段不进 schema，写在 `tool://komo/doc`，`params` 填错时 `prepare` 的报错列出该动作认的字段。
 
-- **在 Gateway 进程里执行，不经 shell，不走 HTTP 回环。** 工具本体在 `komo-tools`（它不能依赖 gateway）：`prepare` 把 `params` 反序列化成 kernel 里现成的请求类型（`MemoryAddRequest`、`MatterAddRequest`、`MatterActionRequest`、`ScheduleSpec` …），`execute` 经 `KomoService` 这个接缝交给 Gateway——接缝是个空槽（同 `bash` 的 `DetachSlot`：服务要等整份 `GatewayState` 才造得出来，装配完再接上），Gateway 的实现调 HTTP 路由背后的**同一个处理函数**，不另写业务逻辑，规则只有一份：`docs/goals.md` §4 的"改承诺类操作要有这个 Run 里的用户原话、任务会话与 Cron 被拒"、`memory = off` / `private` 的会话被拒、版本冲突，工具与路由自然一致。
+- **在 Gateway 进程里执行，不经 shell，不走 HTTP 回环。** 工具本体在 `komo-tools`（它不能依赖 gateway）：`prepare` 把 `params` 反序列化成 kernel 里现成的请求类型（`MemoryAddRequest`、`MatterAddRequest`、`MatterActionRequest`、`ScheduleSpec` …），`execute` 经 `KomoService` 这个接缝交给 Gateway——接缝是个空槽（同 `bash` 的 `DetachSlot`：服务要等整份 `GatewayState` 才造得出来，装配完再接上），Gateway 的实现与 HTTP handler 直接调用 `komo-gateway::service` 下的共享服务，规则只有一份：`docs/goals.md` §4 的"改承诺类操作要有这个 Run 里的用户原话、任务会话与 Cron 被拒"、`memory = off` / `private` 的会话被拒、版本冲突，工具与路由自然一致。
 - **身份取自 `ToolContext`**，不读 `KOMO_SESSION` / `KOMO_RUN`：会话是这个会话，Run 是输入 Run（与 `bash` 子进程的 `KOMO_RUN` 同一个口径）；`params` 里给 `session` / `run` 会被当成未知字段拒绝。请求键取这次工具调用的 id。
 - **只读动作**（`*.search`、`*.list`）：计划是 `Operation::Komo` + `SafeReread`，可与相邻的只读调用并发、中断后可直接重跑；写动作是 `NoSafeRecovery`，顺序执行、中断后不重跑，交给模型判断。同一个工具里读写混着，所以 `Tool::replay` 声明 `Safe`（只否决不放行：两边都 `Safe` 才重跑），并发分组按动作判断（`Tool::parallel_for`，分组在 `prepare` 之前，只看工具名与原始参数）。`memory.search` 的输出首行带 `MEMORY_QUERY_MARKER`，记忆提取据此不把查到的已有记忆当新证据（§9.4）。
 - **不含** `memory.confirm`（那是用户的动作）、`area.*`（领域并进约定）、Gateway 的重启与停止。所有会话都挂（主会话、任务会话、定时任务会话）；codemode 脚本里只放行它的只读动作（memory.search、goal.list、session.search / list、task.list、intervention.list；2026-11-20 起，此前跟随"只放行读写文件、bash、MCP"一律被拒），写动作到顶层调。现有的 `komo memory|goal|area|session|cron …` 子命令并存一个版本，之后 Agent 用的那几组再删。
@@ -845,7 +845,7 @@ komo area run AREA_ID                                   # 立刻触发一次
 komo area unschedule AREA_ID                            # 去掉定时，目标与历史保留
 ```
 
-模型用 `komo` 工具的 `goal.add`（`ongoing` 建没有终点的目标，可带 schedule 等字段）、`goal.schedule` / `goal.unschedule` / `goal.run` / `goal.retire`（§4，在 Gateway 里调同一个处理函数）；HTTP 是 `POST /v1/matters`（带 `schedule`）与 `POST /v1/matters/{id}/{schedule|unschedule|run}`。设置与去掉是承诺类操作（Run 里要有用户原话，任务会话与定时会话被拒），`run` 是推进。CLI 连接 Gateway，不直接访问数据库。修改调度属于持久副作用，执行计划展示完整调度与指令。
+模型用 `komo` 工具的 `goal.add`（`ongoing` 建没有终点的目标，可带 schedule 等字段）、`goal.schedule` / `goal.unschedule` / `goal.run` / `goal.retire`（§4，与 HTTP 共用目标服务）；HTTP 是 `POST /v1/matters`（带 `schedule`）与 `POST /v1/matters/{id}/{schedule|unschedule|run}`。设置与去掉是承诺类操作（Run 里要有用户原话，任务会话与定时会话被拒），`run` 是推进。CLI 连接 Gateway，不直接访问数据库。修改调度属于持久副作用，执行计划展示完整调度与指令。
 
 默认行为：
 
@@ -1456,6 +1456,8 @@ load average 11–40，绝对数只能看相对。拆分前用 `git archive 1f36
 - `Cargo.lock` 包数 **567 → 473（−94 个包）**：移除 `monty`、`monty-types`、`monty-fs`、`num-bigint` 及 ruff / `cap-std` / `fancy-regex` / `unicode_names2` 等整条依赖链，新增 `djs-core` / `djs-prelude` / `djs-libm` / `djs-lzrc` 共 4 个纯 Rust 包（0 第三方依赖）。
 - `cargo tree -d` 重复根 **82 → 64（−18）**：彻底消除了 `jiff 0.2` / `jiff-core 0.1`、`io-lifetimes 2.0/3.0`、`phf* 0.11/0.12`、`itertools 0.15`、`hashbrown 0.16`、`unicode-width 0.1`、`bit-set` / `bit-vec 0.8` 等重复版本；`djs-core` 仅因 `djs-prelude` 的 build script 在 `[build-dependencies]` 里多出现一条。
 - 增量 dev `cargo build --timings` **29.92s**（`komo-tools` 3.03s，报告 `cargo-timing-20261124T104535881Z-ce4345f6994bcbbc.html`）。全量 `cargo test --workspace --no-fail-fast` **2205 通过 / 0 失败 / 11 忽略**（`komo-kernel --features ts` 398 通过）。
+
+**2026-11-30 Gateway 共享服务提取**：本机 macOS 执行 `cargo build --locked --offline --timings` 成功，Cargo 报 **2m 16s**（复用依赖缓存，同一 target 的 workspace 测试也在执行）。报告位于 `target/cargo-timings/cargo-timing-20261130T122610706Z-14e82b29dd00db58.html`。
 
 ### 13.5 trait 边界
 

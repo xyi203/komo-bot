@@ -14,8 +14,14 @@
 pub mod changes;
 pub mod cron_watch;
 pub mod durable;
+pub(crate) mod error;
+pub(crate) mod idempotency;
 pub mod interventions;
+pub(crate) mod matters;
+pub(crate) mod memories;
 pub(crate) mod project_files;
+pub(crate) mod schedule;
+pub(crate) mod sessions;
 pub mod state;
 pub mod units;
 pub(crate) mod windows;
@@ -169,7 +175,7 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
     // 4. 装配。
     // 转后台的接手方要等整份状态才造得出来：`bash` 先拿着空槽，`wire` 再接上。
     let detach_slot = Arc::new(komo_tools::tools::detach::DetachSlot::default());
-    // `komo` 工具的服务同理（调 HTTP 处理函数，要整份状态）。
+    // `komo` 工具也等共享服务所需的状态装配完。
     let komo_slot = Arc::new(komo_tools::tools::komo::KomoSlot::default());
     let (tools, codemode, mcp) = build_tools(&config, &instance_id, &detach_slot, &komo_slot).await;
 
@@ -386,8 +392,8 @@ async fn build_tools(
     // （`service/durable/monitor_runner.rs`，`docs/monitor.md`）。
     tools.push(Arc::new(MonitorTool::new()));
     tools.push(Arc::new(MonitorStopTool::new()));
-    // komo：操作 komo 自己的状态（记忆、目标、定时、找会话、任务清单），在本进程里调 HTTP 处理函数，
-    // 不经 shell；也不是第七个基础工具（`docs/tasks.md` §4.4）。
+    // komo：操作 komo 自己的状态（记忆、目标、定时、找会话、任务清单），在进程内调用共享服务
+    // （`docs/tasks.md` §4.4）。
     tools.push(Arc::new(KomoTool::new(Arc::clone(komo_slot))));
     // MCP（`docs/mcp.md` §2.2）：启动时每台服务器后台连，**不等握手**，这里一个 MCP 工具也不挂。
     // 连上的工具在受理 Run 时挂进同一份目录（`GatewayState::refresh_mcp`），之后与内置工具走

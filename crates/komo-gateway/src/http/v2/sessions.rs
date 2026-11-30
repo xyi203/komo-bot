@@ -10,13 +10,12 @@
 use axum::extract::{Path, Query, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use futures_util::{StreamExt, TryStreamExt};
 use komo_kernel::durable::legacy_ids;
 use komo_kernel::protocol::http::{
     ChatListResponse, CreateSessionRequest, DeleteSessionRequest, PurgeBlocked,
     PurgeSessionRequest, PurgeSessionResponse, SessionDetail, SessionLifecycleResponse,
-    SessionListResponse, SessionSearchQuery, SessionSearchResponse, SessionSummary,
-    SubmitRunRequest, SubmitRunResponse,
+    SessionListQuery, SessionListResponse, SessionSearchQuery, SessionSearchResponse,
+    SessionSummary, SubmitRunRequest, SubmitRunResponse,
 };
 use komo_kernel::types::ids::{RunId, Seq, SessionId};
 use komo_kernel::types::model::Effort;
@@ -28,10 +27,11 @@ use crate::http::error::{ApiFailure, ApiResult};
 use crate::http::idempotency::body_hash;
 use crate::service::durable::DurableCore;
 use crate::service::durable::hooks;
+use crate::service::durable::sessions::NewSession;
 use crate::service::durable::sessions::lifecycle;
-use crate::service::durable::sessions::{NewSession, SessionError, SessionPageCursor};
 use crate::service::durable::submit::shell;
 use crate::service::durable::submit::{Accepted, InputRequest, ModelOverride};
+use crate::service::sessions;
 
 pub fn routes() -> Router<Api> {
     Router::new()
@@ -59,77 +59,37 @@ pub(super) fn flag(query: &str, name: &str) -> bool {
     })
 }
 
-/// 会话列表并发读概览的上限。
-const SUMMARY_READS: usize = 2;
-
-/// 会话列表一页的上限：再大就按它给。
-pub(super) const MAX_PAGE: u32 = 500;
-
-/// `GET /v1/sessions` 的分页参数（`all` 走 [`flag`]，这里只认这两个，其余 serde 忽略）。
+/// `all` 接受旧的布尔查询写法，分页字段单独解码。
 #[derive(serde::Deserialize)]
-pub(crate) struct ListPaging {
-    pub(crate) limit: Option<u32>,
-    pub(crate) cursor: Option<String>,
+struct ListPaging {
+    limit: Option<u32>,
+    cursor: Option<String>,
 }
 
 /// `GET /v1/sessions`：默认只列 `active` 与 `closing`；`?all=1` 带上 `deleted`；`purged` 不列。
 ///
 /// 分页只做加法：**不带 `limit` 就是全部**（与分页之前逐字节相同，老客户端不被截断，`cursor` 被忽略）；
 /// 带 `limit` 按页给，还有下一页时回 `next_cursor`。概览（live / inbox / 末条 entry）只读当页的。
-pub(crate) async fn list(
+async fn list(
     State(api): State<Api>,
     uri: axum::http::Uri,
     Query(paging): Query<ListPaging>,
 ) -> ApiResult<Json<SessionListResponse>> {
-    let core = api.state.core()?;
-    let all = flag(uri.query().unwrap_or_default(), "all");
-    let (records, next_cursor) = match paging.limit {
-        None => (core.list_sessions(all).await?, None),
-        Some(0) => return Err(SessionError::Invalid("limit 至少是 1".into()).into()),
-        Some(limit) => {
-            let after = paging
-                .cursor
-                .as_deref()
-                .map(SessionPageCursor::decode)
-                .transpose()?;
-            let page = core
-                .list_sessions_page(all, limit.min(MAX_PAGE) as usize, after.as_ref())
-                .await?;
-            (page.records, page.next.map(|next| next.encode()))
-        }
+    let query = SessionListQuery {
+        all: flag(uri.query().unwrap_or_default(), "all"),
+        limit: paging.limit,
+        cursor: paging.cursor,
     };
-    // 每条概览是几次点查（live / inbox / 末条 entry）：有界并发、保持次序。上限取读连接池
-    // （`TursoStorage` 4 条）的一半，与 feed 补读同一个口径，给提交线留出空连接。
-    let sessions = futures_util::stream::iter(records)
-        .map(|record| {
-            let core = core.clone();
-            async move { core.session_summary(&record).await }
-        })
-        .buffered(SUMMARY_READS)
-        .try_collect()
-        .await?;
-    Ok(Json(SessionListResponse {
-        sessions,
-        next_cursor,
-    }))
+    Ok(Json(sessions::list(&api.state, query).await?))
 }
 
 /// `GET /v1/session-search?q=…&limit=…`：跨会话找回（`komo session search`，roadmap-muse S3）。
 /// 只读；可见性与次序见 `service::durable::search`。空关键词 400。
-pub(crate) async fn search(
+async fn search(
     State(api): State<Api>,
     Query(query): Query<SessionSearchQuery>,
 ) -> ApiResult<Json<SessionSearchResponse>> {
-    let core = api.state.core()?;
-    let config = api.state.snapshot();
-    let hits = core
-        .search_sessions(
-            &query.q,
-            query.limit.map(|limit| limit as usize),
-            &config.agent,
-        )
-        .await?;
-    Ok(Json(SessionSearchResponse { hits }))
+    Ok(Json(sessions::search(&api.state, query).await?))
 }
 
 /// `POST /v1/sessions`：建会话（sessions 行 + 根 conversation + `komo.agent`，一次提交），落在默认
@@ -218,7 +178,7 @@ async fn model_override(
         return Ok(None);
     }
     let mut config = match model {
-        Some(alias) => crate::http::config::completion_model(api, alias)?,
+        Some(alias) => api.state.completion_model(alias)?,
         None => {
             let record = core.session(session).await?;
             let snapshot = api.state.snapshot();

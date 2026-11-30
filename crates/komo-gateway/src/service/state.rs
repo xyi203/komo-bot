@@ -12,6 +12,7 @@ use komo_config::ConfigHolder;
 use komo_kernel::protocol::config::ConfigSnapshot;
 use komo_kernel::traits::{Clock, CronRepo, EmbeddingClient, GatewayError, LlmClient, MemoryRepo};
 use komo_kernel::types::ids::{ExecutorId, RunId};
+use komo_kernel::types::model::ModelConfig;
 use komo_kernel::types::turn::{LlmError, TurnRequest};
 use komo_llm::EffortCapabilities;
 use komo_memory::matter::MatterManager;
@@ -21,6 +22,8 @@ use komo_store::{Db, TursoCronRepo, TursoMatterRepo, TursoMemoryRepo};
 use komo_tools::executor::ToolExecutor;
 
 use crate::sse::{EventHub, SharedHub};
+
+use super::error::{OperationError, OperationResult};
 
 /// 系统时钟。**进程里唯一读墙上时间的地方**（其余一切经 `Clock`）。
 #[derive(Debug, Clone, Copy, Default)]
@@ -381,6 +384,29 @@ impl GatewayState {
     /// 现在恒为 `Ok`；保留 `Result` 是为了不改全部调用点的 `?`。
     pub fn core(&self) -> Result<&Arc<super::durable::DurableCore>, GatewayError> {
         Ok(&self.durable)
+    }
+
+    /// 把外部提交的 completion alias 解析成一份完整配置。Session 与 Cron 共用这一条路，
+    /// 避免一个按 alias、另一个又退回“只换上游 model id”。
+    pub(crate) fn completion_model(&self, alias: &str) -> OperationResult<ModelConfig> {
+        let snapshot = self.snapshot();
+        snapshot
+            .model_catalog
+            .completion(alias.trim())
+            .cloned()
+            .ok_or_else(|| {
+                let configured = snapshot
+                    .model_catalog
+                    .completions()
+                    .map(|(alias, _)| alias)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                OperationError::invalid(format!(
+                    "未知 completion 模型 alias `{}`；可选值：{}",
+                    alias.trim(),
+                    configured
+                ))
+            })
     }
 
     pub fn snapshot(&self) -> Arc<ConfigSnapshot> {

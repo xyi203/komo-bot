@@ -20,95 +20,22 @@ use komo_kernel::protocol::http::{
     MemorySweepRequest, MemorySweepResponse, ProviderMemory, ProviderMemoryList,
     ProviderMemoryQuery, RebuildIndexRequest, RebuildIndexResponse,
 };
-use komo_kernel::types::ids::{MemoryId, SessionId};
-use komo_kernel::types::memory::{MemoryScope, MemoryState, scope_allowed};
+use komo_kernel::types::ids::MemoryId;
+use komo_memory::BelongsChange;
 use komo_memory::provider::ProviderMode;
-use komo_memory::{BelongsChange, MemoryError};
 
 use super::Api;
 use super::error::{ApiFailure, ApiResult};
 use super::idempotency::body_hash;
-use crate::service::durable::hooks;
-
-/// 不带查询词时一次最多列多少条。
-const LIST_LIMIT: usize = 200;
+use crate::service::matters;
+use crate::service::memories::{self, memory_failure};
 
 /// `GET /v1/memories`：按作用域、状态和查询条件列出。
 pub async fn list(
     State(api): State<Api>,
     Query(query): Query<MemoryListQuery>,
 ) -> ApiResult<Json<MemoryListResponse>> {
-    let memories = &api.state.memories;
-    let text = query.query.clone().unwrap_or_default();
-    // 带会话 = Agent 在 Run 里自己查：只给这个会话放行的作用域（§9.4「Agent 主动查」）。
-    let allowed = match &query.session {
-        Some(session) => Some(session_scopes(&api, session).await?),
-        None => None,
-    };
-    if let (Some(allowed), Some(scope)) = (&allowed, &query.scope)
-        && !scope_allowed(allowed, scope)
-    {
-        return Err(ApiFailure::invalid(format!(
-            "这个会话的 Agent 没有 {scope} 作用域的记忆权限"
-        )));
-    }
-
-    if text.trim().is_empty() {
-        // 库存清单。这条路不碰 embedding，所以没配向量模型也列得出来。
-        let limit = query.limit.map(|n| n as usize).unwrap_or(LIST_LIMIT);
-        // 已归档的默认不列（`docs/goals.md` §6）；明确问 `state = archived` 或带
-        // `include_archived` 才有。要先筛再截，否则归档的占着名额、列出来的比 limit 少。
-        let hide_archived = !query.include_archived && query.state.is_none();
-        let mut items = memories
-            .catalog()
-            .list(
-                query.scope.clone(),
-                query.state,
-                if hide_archived { usize::MAX } else { limit },
-            )
-            .await
-            .map_err(ApiFailure::from)?;
-        if hide_archived {
-            items.retain(|item| item.state != MemoryState::Archived);
-            items.truncate(limit);
-        }
-        if let Some(allowed) = &allowed {
-            items.retain(|item| scope_allowed(allowed, &item.scope));
-        }
-        return Ok(Json(MemoryListResponse {
-            memories: items,
-            ..MemoryListResponse::default()
-        }));
-    }
-
-    let mode = query.mode.unwrap_or(memories.retrieval().mode);
-    let mut recall = memories.query(text, Some(mode));
-    // 明确写了作用域就只查它；否则会话放行的那些（空 = 不限，但不含任何 `agent:*`，
-    // `scope_allowed` 的口径）。
-    recall.scopes = match (&query.scope, allowed) {
-        (Some(scope), _) => vec![scope.clone()],
-        (None, Some(allowed)) => allowed,
-        (None, None) => Vec::new(),
-    };
-    if let Some(top_k) = query.limit {
-        recall.top_k = top_k;
-    }
-    // 明确指定状态 = 明确 search：`contested` 暂停自动召回，但用户要查得到（§9.6）。
-    if let Some(state) = query.state {
-        recall.include_states = vec![state];
-    } else if query.include_archived {
-        // 默认的检索只给 active；归档的是另一个状态，要明说才带上。
-        recall.include_states = vec![MemoryState::Active, MemoryState::Archived];
-    }
-
-    let result = memories.search(recall).await.map_err(memory_failure)?;
-    Ok(Json(MemoryListResponse {
-        memories: result.items,
-        degraded: result.degraded,
-        degraded_reason: result.degraded_reason,
-        mode: Some(result.mode),
-        arm_scores: result.arm_scores,
-    }))
+    Ok(Json(memories::list(&api.state, query).await?))
 }
 
 /// 外部提供方清单一页默认几条、最多几条。
@@ -159,23 +86,6 @@ pub async fn provider(
     Ok(Json(out))
 }
 
-/// 这个会话的 Profile 放行哪些记忆作用域：与自动召回同一处判断（`recall_scopes`）。
-/// `memory = off` 的会话不能查。
-async fn session_scopes(api: &Api, session: &SessionId) -> ApiResult<Vec<MemoryScope>> {
-    let core = api.state.core()?;
-    let record = core.session(session.as_str()).await?;
-    let snapshot = api.state.snapshot();
-    let resolved = hooks::resolve(&api.state, &*core.storage, record.current_branch, &snapshot)
-        .await
-        .map_err(|error| ApiFailure::invalid(error.to_string()))?;
-    hooks::recall_scopes(&resolved).ok_or_else(|| {
-        ApiFailure::invalid(format!(
-            "这个会话的 Agent（{}）的记忆是关着的（memory = off），不能查记忆",
-            resolved.agent_id
-        ))
-    })
-}
-
 /// `GET /v1/memories/{id}`
 pub async fn show(State(api): State<Api>, Path(id): Path<String>) -> ApiResult<Json<MemoryDetail>> {
     let memory = MemoryId::from_raw(id);
@@ -217,53 +127,14 @@ pub async fn confirm(
     Ok(Json(detail))
 }
 
-/// `POST /v1/memories`：手动记一条（§9.3「手动记一条」）。
-///
-/// 带 `session` + `run` 的是 Agent 在 Run 里替用户记的，记成未确认；都不带的是操作者
-/// 自己记的，记成已确认（[`komo_memory::MemoryManager::add`]）。**后台任务会话不能替用户记**：那里
-/// 的「用户输入」是主 Agent 写的任务正文，不是用户原话。记下之后像 restore 一样提交一次
-/// 索引补齐。
+/// `POST /v1/memories`：新增记忆。
 pub async fn add(
     State(api): State<Api>,
     Json(request): Json<MemoryAddRequest>,
 ) -> ApiResult<Json<MemoryAddResponse>> {
-    let hash = body_hash(&request);
-    if let Some(previous) = api
-        .idempotency
-        .lookup::<MemoryAddResponse>(request.request_key.as_ref(), &hash)?
-    {
-        return Ok(Json(previous));
-    }
-    if let Some(session) = &request.session
-        && let Ok(record) = api.state.durable.session(session.as_str()).await
-        && record.kind == komo_kernel::durable::SessionKind::Task
-    {
-        return Err(ApiFailure::invalid(format!(
-            "会话 {session} 是后台任务：任务正文不是用户原话，不能替用户记；把要记的交回主会话"
-        )));
-    }
-    // 归属指向的是操作者本人的事项：给别人用的 Agent（memory = private / off）的会话不能挂
-    // （`docs/goals.md` §2，同事项接口的闸）。
-    if request.belongs_to.is_some()
-        && let Some(session) = &request.session
-    {
-        super::matters::gate(&api, session).await?;
-    }
-    let (memory, created) = api
-        .state
-        .memories
-        .add(&request)
-        .await
-        .map_err(memory_failure)?;
-    if api.state.memories.space().is_some()
-        && let Err(error) = api.state.memories.schedule_index()
-    {
-        tracing::warn!(%error, memory = %memory.id, "手动记下之后补向量没提交上，先只靠关键词命中");
-    }
-    let response = MemoryAddResponse { memory, created };
-    api.idempotency
-        .remember(request.request_key.as_ref(), &hash, &response);
-    Ok(Json(response))
+    Ok(Json(
+        memories::add(&api.state, &api.idempotency, request).await?,
+    ))
 }
 
 /// `POST /v1/memories/{id}/classify`：操作者给指定 revision 定使用方式与条件（§9.3「存量
@@ -295,7 +166,7 @@ pub async fn classify(
     if belongs != BelongsChange::Keep
         && let Some(session) = &request.session
     {
-        super::matters::gate(&api, session).await?;
+        matters::gate(&api.state, session).await?;
     }
     let item = api
         .state
@@ -326,24 +197,15 @@ pub async fn forget(
     Path(id): Path<String>,
     Json(request): Json<MemoryRevisionRequest>,
 ) -> ApiResult<Json<MemoryDetail>> {
-    let memory = MemoryId::from_raw(id);
-    let hash = body_hash(&request);
-    if let Some(previous) = api
-        .idempotency
-        .lookup::<MemoryDetail>(request.request_key.as_ref(), &hash)?
-    {
-        return Ok(Json(previous));
-    }
-    let item = api
-        .state
-        .memories
-        .forget(&memory, request.expected_revision)
-        .await
-        .map_err(memory_failure)?;
-    let detail = MemoryDetail { memory: item };
-    api.idempotency
-        .remember(request.request_key.as_ref(), &hash, &detail);
-    Ok(Json(detail))
+    Ok(Json(
+        memories::forget(
+            &api.state,
+            &api.idempotency,
+            MemoryId::from_raw(id),
+            request,
+        )
+        .await?,
+    ))
 }
 
 /// `POST /v1/memories/{id}/restore`：撤回一次遗忘或争议，回到 active。
@@ -468,37 +330,4 @@ pub async fn rebuild(
     api.idempotency
         .remember(request.request_key.as_ref(), &hash, &response);
     Ok(Json(response))
-}
-
-/// 记忆这一层的失败怎么变成 HTTP。
-///
-/// **`VectorUnconfigured` 是配置错误，`VectorUnavailable` 是后端错误**——两者分开报，
-/// 因为处理方式不同：前者去改 config.toml，后者去看端点。两者都不是"没有相关记忆"
-/// （§9.4）。
-fn memory_failure(error: MemoryError) -> ApiFailure {
-    match error {
-        MemoryError::Disabled => ApiFailure::config_invalid(
-            "`[memory] enabled = false`：这台 Gateway 没有开启自动记忆",
-            vec![komo_kernel::protocol::config::KeyPath::new(
-                "memory.enabled",
-            )],
-        ),
-        MemoryError::VectorUnconfigured => ApiFailure::config_invalid(
-            "检索模式要向量，但没有配置 `memory.embedding` alias：要么补上，要么把 \
-             memory.retrieval.mode 明确设成 \"keyword\"",
-            vec![komo_kernel::protocol::config::KeyPath::new(
-                "memory.embedding",
-            )],
-        ),
-        MemoryError::VectorUnavailable(reason) => ApiFailure::new(
-            komo_kernel::protocol::http::ErrorCode::VectorUnavailable,
-            reason,
-        ),
-        MemoryError::Invalid(message) => ApiFailure::invalid(message),
-        MemoryError::Repo(error) => ApiFailure::from(error),
-        MemoryError::Store(error) => ApiFailure::from(error),
-        other => ApiFailure::from(komo_kernel::traits::GatewayError::Internal(
-            other.to_string(),
-        )),
-    }
 }

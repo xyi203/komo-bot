@@ -16,7 +16,6 @@ pub mod matters;
 pub mod mcp;
 pub mod memories;
 pub mod push;
-pub mod schedule;
 pub mod skills;
 pub mod v2;
 

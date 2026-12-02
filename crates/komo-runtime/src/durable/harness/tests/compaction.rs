@@ -53,6 +53,7 @@ fn settings(keep_recent: u64, reserve: u64, memo: u64) -> CompactionSettings {
             ..CompactionEconomics::default()
         },
         cache_write_read_ratio: Some(12.5),
+        cache_ttl: komo_kernel::compaction::PROMPT_CACHE_TTL,
         keep_recent_tokens: keep_recent,
         memo_tokens: memo,
         max_context_tokens: 10_000_000,
@@ -733,6 +734,31 @@ async fn a_cold_cache_decays_every_eligible_result_without_window_pressure() {
         data["debt"]["debt_tokens"], 0.0,
         "a cold cache owes nothing"
     );
+    engine.close().await.unwrap();
+}
+
+/// 代理写 1 小时缓存（`cache_ttl_secs = 3600`）：同样隔 6 分钟，缓存还热，前缀只追加。
+#[tokio::test(start_paused = true)]
+async fn a_longer_cache_ttl_keeps_a_six_minute_gap_warm() {
+    let world = decay_world();
+    let mut warm = settings(1, 100, 50);
+    warm.cache_ttl = Duration::from_secs(3600);
+    world.hooks.set_compaction(false, warm);
+    world.script.push(call(&world, "c1", "read"));
+    let gate = Arc::new(Notify::new());
+    world
+        .script
+        .push(Step::Gate(gate.clone(), Box::new(call(&world, "c2", "rg"))));
+    world.script.push(say(&world, "done"));
+    let engine = world.open().await;
+    let id = world.submit(&engine, "go").await;
+    world
+        .until(|| async { world.script.request_count() == 2 })
+        .await;
+    tokio::time::advance(Duration::from_secs(360)).await;
+    gate.notify_one();
+    world.harness.wait(&engine, id).await.unwrap();
+    assert!(world.entries_of(DECAY_ENTRY_KIND).await.is_empty());
     engine.close().await.unwrap();
 }
 

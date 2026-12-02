@@ -52,7 +52,6 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use komo_kernel::compaction::PROMPT_CACHE_TTL;
 use komo_kernel::durable::compaction::{DECAY_ENTRY_KIND, cache_cold, decay_edits};
 use komo_kernel::durable::task::RunningTask;
 use komo_kernel::durable::{
@@ -363,7 +362,8 @@ impl GenerationTask {
                 Err(HookError::Failed(message)) => return Err(TaskError::new(message)),
             };
             let online = context.online_state(compaction::refused_after(&live));
-            let cold = cache_cold(&entries, rt.now()?, PROMPT_CACHE_TTL.as_millis() as i64);
+            let ttl_ms = csetup.settings.cache_ttl.as_millis() as i64;
+            let cold = cache_cold(&entries, rt.now()?, ttl_ms);
             let planned: Vec<Message> = drafts
                 .iter()
                 .flat_map(|draft| draft.model.iter().flatten().cloned())
@@ -543,7 +543,8 @@ impl GenerationTask {
         let entries = &context.entries;
         let view = &context.view;
         let online = context.online_state(None);
-        let cold = cache_cold(&entries, rt.now()?, PROMPT_CACHE_TTL.as_millis() as i64);
+        let ttl_ms = csetup.settings.cache_ttl.as_millis() as i64;
+        let cold = cache_cold(&entries, rt.now()?, ttl_ms);
         let Some((decision, _)) =
             compaction::plan_overflow(&view, &online, &csetup.settings, &request.model, cold)
         else {

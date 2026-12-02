@@ -662,6 +662,10 @@ pub struct CompactionConfig {
     /// 缓存写与缓存读的价格比（Anthropic：1.25 / 0.1 = 12.5）。
     #[serde(default = "default_cache_write_read_ratio")]
     pub cache_write_read_ratio: f64,
+    /// provider 写下的提示缓存能活多久（秒）。上一次回复距今超过它就算缓存已冷，有资格的
+    /// 工具结果一次换成短视图。要和 provider 实际的 TTL 一致：估短了会在缓存还热时改写整段前缀。
+    #[serde(default = "default_cache_ttl_secs")]
+    pub cache_ttl_secs: u64,
     /// 切点之后至少原样保留这么多 token 的近期轮次。
     #[serde(default = "default_keep_recent_tokens")]
     pub keep_recent_tokens: u64,
@@ -716,6 +720,10 @@ fn default_cache_write_read_ratio() -> f64 {
     12.5
 }
 
+fn default_cache_ttl_secs() -> u64 {
+    crate::compaction::PROMPT_CACHE_TTL.as_secs()
+}
+
 fn default_keep_recent_tokens() -> u64 {
     20_000
 }
@@ -750,6 +758,7 @@ impl Default for CompactionConfig {
         Self {
             enabled: false,
             cache_write_read_ratio: default_cache_write_read_ratio(),
+            cache_ttl_secs: default_cache_ttl_secs(),
             keep_recent_tokens: default_keep_recent_tokens(),
             window_reserve_tokens: default_window_reserve_tokens(),
             max_context_tokens: default_max_context_tokens(),

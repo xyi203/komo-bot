@@ -21,6 +21,6 @@ pub use economics::{
 };
 pub use state::{OnlineFold, OnlineState, online_state};
 
-/// 提示缓存的存活时间。Anthropic `ephemeral` 默认 5 分钟、OpenAI 自动前缀缓存同量级；
-/// 按最短的算——估短了只会少一次免费改写，估长了会在缓存还热时改写。
+/// `[compaction] cache_ttl_secs` 的默认值。Anthropic `ephemeral` 默认 5 分钟、OpenAI 自动前缀
+/// 缓存同量级；代理写 1 小时缓存时（如 magpie）要在配置里改成 3600，否则会在缓存还热时改写。
 pub const PROMPT_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(300);

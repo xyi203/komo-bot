@@ -417,7 +417,7 @@ komo.generation（一轮）
 
 **溢出恢复：provider 以上下文超长拒了请求，强制压一次再接着跑。** 估计是字节 / 4，可能比 provider 的分词低，窗口保护会来不及。识别只看错误文本（`is_context_overflow`，`komo-llm/src`：先排除限流类，再匹配各家措辞，两张表移植自 pi 的 `utils/overflow.ts`），**识别先于重试判断**——有的代理把超长包成 500，照 5xx 退避只会把同一份超长的上下文再发几遍。`request` 收到超长、这个生成还没压过（checkpoint 里的 `compacted`）、"压成摘要之后至少有一次成功请求"也满足时，追加错误 entry、建阻塞压缩（`reason: overflow`，决策记 `context_overflow: true`）并 `waiting`，回到 `prepare`；不看缓存账、不看冷却、不判压完贴不贴窗口；这次恢复请求不算重试预算。**只救一次**：压过之后又超长、压不出摘要（只剩最后一轮、摘要不比被收的那段小）、摘要请求失败，都照原错误 `model_error` 失败。**不受 `[compaction] enabled` 管**（不压的话 Run 反正失败）。只因输出到了 `max_tokens` 而截断的回复不在此列：那是输出上限，压缩救不回来，**续写**救得回来（2026-11-19）。有字、没有调用的截断：这一段照常落账（进之后的上下文），后面补一条 `komo.continue`（user 消息"从断开处接着写，不重复、不加开场白"），同一次提交交给下一个生成；连续 3 次（`MAX_CONTINUATIONS`，与带调用的截断共用 `RunControl::truncations`）之后再截断才以 `model_error` 收场。截断的几段记在 `RunControl::continued`，最终回答落账时把它们与最后一段接成整段正文写进回答 entry 的 `data.text`（`data.continued` = 那几段的 entry）——渠道投递（`watch::completed_text`）与任务交回（`report::answer_text`）只读回答那一条 entry，读到 `data.text` 就用它；中间有一轮工具调用就清空。只有思考、一个字没写的截断照旧失败（记成失败的 assistant entry，不进上下文）。带调用的截断见下文。
 
-**衰减共用这个决策点。** 工具结果换短视图（§8.3）是对前缀的改写，与压缩同一本缓存账，由 `compaction::decide` 一并判断，时机的优先级：**缓存已冷**（距上一次 provider 请求超过 5 分钟，改写不欠债，有资格的全换）> **贴着窗口**（先换短视图，没有可换的才压缩）。其余时候前缀只追加。**资格**（`projection::decay_eligible`）：成功、full 超过 `[execution] decay_threshold_bytes`、短视图至少省 1 KiB、且已完整给过 `decay_full_sends` 次（= 它之后的 assistant 消息数）；失败与结果不明的结果**从不衰减**——那是模型要对着改的正文。换的时候一次换一批，提交**一条 `komo.decay` write entry**：只带 `edits`（每个目标 = `replace` 成"原结果 + 正文换成 `data.decayed`、图片块留着"的消息）与 `data { decayed: [entry id], debt, decision }`，和 `komo.system` 同一次提交追加，所以 `cutoff` 之后的请求就带短视图；这一轮的 `revised_from`（第一条被换的结果在请求里的下标，Anthropic 要在被改消息前补一个缓存断点）写进 `request` 的 checkpoint，重启后重发带同一个值。回放按 edits 选视图，决定是记下来的、不是重算的：刚跑完与回放逐字节相同。**改写代价按后端算**：Anthropic Messages 有显式断点，代价 = 从最早被改那条消息到末尾；Responses / Chat Completions / 代理是自动前缀缓存，按全部消息算。估高只会少换，符合缓存优先。
+**衰减共用这个决策点。** 工具结果换短视图（§8.3）是对前缀的改写，与压缩同一本缓存账，由 `compaction::decide` 一并判断，时机的优先级：**缓存已冷**（距上一次 provider 请求超过 `[compaction] cache_ttl_secs`，默认 300 秒，改写不欠债，有资格的全换）> **贴着窗口**（先换短视图，没有可换的才压缩）。其余时候前缀只追加。**资格**（`projection::decay_eligible`）：成功、full 超过 `[execution] decay_threshold_bytes`、短视图至少省 1 KiB、且已完整给过 `decay_full_sends` 次（= 它之后的 assistant 消息数）；失败与结果不明的结果**从不衰减**——那是模型要对着改的正文。换的时候一次换一批，提交**一条 `komo.decay` write entry**：只带 `edits`（每个目标 = `replace` 成"原结果 + 正文换成 `data.decayed`、图片块留着"的消息）与 `data { decayed: [entry id], debt, decision }`，和 `komo.system` 同一次提交追加，所以 `cutoff` 之后的请求就带短视图；这一轮的 `revised_from`（第一条被换的结果在请求里的下标，Anthropic 要在被改消息前补一个缓存断点）写进 `request` 的 checkpoint，重启后重发带同一个值。回放按 edits 选视图，决定是记下来的、不是重算的：刚跑完与回放逐字节相同。**改写代价按后端算**：Anthropic Messages 有显式断点，代价 = 从最早被改那条消息到末尾；Responses / Chat Completions / 代理是自动前缀缓存，按全部消息算。估高只会少换，符合缓存优先。
 
 **每个 conversation 同一时刻只有一条 run**：`komo.live.run` 在不在就是 conversation 忙不忙（pi-durable §6），没有租约也不需要防双跑；不同 Session 并发。后到的输入在 `komo.inbox` 排队，次序就是 submission ID 序（全局单调数字 ID，不再有"UUIDv7 同毫秒乱序、要另加 seq"的坑）；同请求键在同一 conversation 内去重，内容哈希不同则拒绝。
 
@@ -1174,6 +1174,10 @@ decay_tail_bytes = 1536
 enabled = false
 # 缓存写与读的价格比（Anthropic 1.25 / 0.1）。省略 = 12.5。
 cache_write_read_ratio = 12.5
+# provider 写下的提示缓存能活多久（秒）：上一次回复距今超过它算"缓存已冷"，衰减不欠债。
+# 要和 provider 实际的 TTL 一致——直连 Anthropic 是 300；magpie 这类写 1 小时缓存的代理填 3600
+# （同时 cache_write_read_ratio 按 1h 写价 2.0 / 0.1 = 20）。省略 = 300。
+cache_ttl_secs = 300
 # 切点之后至少原样留这么多 token 的近期轮次。省略 = 20000。
 keep_recent_tokens = 20000
 # 离 model.<alias>.context_window 还剩这么多 token 时不看账，直接压。省略 = 16384。

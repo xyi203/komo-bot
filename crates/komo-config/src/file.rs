@@ -356,6 +356,7 @@ impl ExecutionSection {
 pub(super) struct CompactionSection {
     pub enabled: Option<bool>,
     pub cache_write_read_ratio: Option<f64>,
+    pub cache_ttl_secs: Option<u64>,
     pub keep_recent_tokens: Option<u64>,
     pub window_reserve_tokens: Option<u64>,
     pub max_context_tokens: Option<u64>,
@@ -374,6 +375,7 @@ impl CompactionSection {
             cache_write_read_ratio: self
                 .cache_write_read_ratio
                 .unwrap_or(base.cache_write_read_ratio),
+            cache_ttl_secs: self.cache_ttl_secs.unwrap_or(base.cache_ttl_secs),
             keep_recent_tokens: self.keep_recent_tokens.unwrap_or(base.keep_recent_tokens),
             window_reserve_tokens: self
                 .window_reserve_tokens

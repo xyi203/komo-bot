@@ -247,6 +247,7 @@ mod tests {
                 ..CompactionEconomics::default()
             },
             cache_write_read_ratio: Some(12.5),
+            cache_ttl: komo_kernel::compaction::PROMPT_CACHE_TTL,
             keep_recent_tokens: 1,
             memo_tokens: 50,
             max_context_tokens: 10_000_000,

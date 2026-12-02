@@ -654,6 +654,12 @@ fn check_compaction(snapshot: &ConfigSnapshot, issues: &mut Vec<ConfigIssue>) {
             issues.push(error(key, "要是有限的正数"));
         }
     }
+    if compaction.cache_ttl_secs == 0 {
+        issues.push(error(
+            "compaction.cache_ttl_secs",
+            "cache_ttl_secs 至少是 1（0 会让每一轮都当缓存已冷、改写整段前缀）",
+        ));
+    }
     if compaction.keep_recent_tokens == 0 {
         issues.push(error(
             "compaction.keep_recent_tokens",

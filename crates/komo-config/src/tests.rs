@@ -554,6 +554,7 @@ fn compaction_is_off_by_default_and_its_keys_map_onto_the_economics() {
     let compaction = &loaded.snapshot.compaction;
     assert!(!compaction.enabled, "默认关");
     assert_eq!(compaction.cache_write_read_ratio, 12.5);
+    assert_eq!(compaction.cache_ttl_secs, 300, "默认按 5 分钟缓存算");
     assert_eq!(compaction.keep_recent_tokens, 20_000);
     assert_eq!(compaction.memo_token_estimate, 1_000);
     assert_eq!(compaction.max_context_tokens, 150_000);
@@ -567,7 +568,7 @@ fn compaction_is_off_by_default_and_its_keys_map_onto_the_economics() {
     text.push_str(
         "\n[compaction]\nenabled = true\nwindow_reserve_tokens = 8000\n\
          first_compaction_scale = 3.0\nsubsequent_margin = 2.0\ncooldown_requests = 4\n\
-         max_context_tokens = 200000\nbackground_tokens = 30000\n",
+         max_context_tokens = 200000\nbackground_tokens = 30000\ncache_ttl_secs = 3600\n",
     );
     write(&fixture.sources().config, &text);
     let loaded = load_config(&fixture.options()).unwrap();
@@ -579,6 +580,7 @@ fn compaction_is_off_by_default_and_its_keys_map_onto_the_economics() {
     assert_eq!(economics.minimum_requests_since_compaction, 4);
     assert_eq!(loaded.snapshot.compaction.max_context_tokens, 200_000);
     assert_eq!(loaded.snapshot.compaction.background_tokens, 30_000);
+    assert_eq!(loaded.snapshot.compaction.cache_ttl_secs, 3_600);
     assert_eq!(loaded.snapshot.compaction.window(Some(1_000_000)), 208_000);
 }
 
@@ -600,7 +602,7 @@ fn nonsensical_compaction_numbers_refuse_the_load() {
     let mut text = Fixture::config_text("chat-a", "medium");
     text.push_str(
         "\n[compaction]\ncache_write_read_ratio = -1.0\nsubsequent_margin = 0.0\n\
-         keep_recent_tokens = 0\nmax_context_tokens = 0\n",
+         keep_recent_tokens = 0\nmax_context_tokens = 0\ncache_ttl_secs = 0\n",
     );
     write(&fixture.sources().config, &text);
 
@@ -609,6 +611,7 @@ fn nonsensical_compaction_numbers_refuse_the_load() {
     assert_eq!(
         keys,
         vec![
+            "compaction.cache_ttl_secs",
             "compaction.cache_write_read_ratio",
             "compaction.keep_recent_tokens",
             "compaction.max_context_tokens",

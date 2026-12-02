@@ -2,7 +2,7 @@
 //! （旧实现是 `komo-agent` 的 `plan` / `plan_overflow`，作用在 `AgentContext` 上）。
 //!
 //! 决策的时机与旧实现一样只有两种：**缓存已冷**（改写不欠债，有资格的结果全换）、**贴着窗口**
-//! （不看账：先换短视图——比压缩便宜，没有可换的再压成摘要）。其余时候什么都不动，短任务从不
+//! （不看账：先换短视图——比压缩便宜；没有可换的，或换完仍贴着窗口，就压成摘要）。其余时候什么都不动，短任务从不
 //! 改写前缀。pi-durable §8.7 多出一个**后台阈值**：上下文离阻塞阈值还差 `background_tokens`
 //! 时，起一个不挡当前轮的后台压缩（默认关）。
 //!
@@ -160,6 +160,15 @@ pub fn plan(input: PlanInput<'_>) -> Plan {
             tokens
         };
         let decision = decide(&input_for(write, saving, 0, cold), &settings.economics);
+        // 缓存还热、换完仍贴着窗口：下一次请求又会触发，每次只省一点却整段重写前缀。
+        // 能压就直接压（摘要把这些结果一起收掉）；压不了才退回衰减。
+        if pressure
+            && !cold
+            && tokens.saturating_sub(saving) >= threshold
+            && let Some(compact) = compact_under_pressure(&input, tokens, threshold, &input_for)
+        {
+            return compact;
+        }
         return Plan::Decay {
             candidates,
             decision,
@@ -167,6 +176,10 @@ pub fn plan(input: PlanInput<'_>) -> Plan {
     }
 
     // 走到这里：贴着窗口而没有可换的短视图，或只是到了后台阈值。
+    if pressure {
+        return compact_under_pressure(&input, tokens, threshold, &input_for)
+            .unwrap_or(Plan::Nothing);
+    }
     if !input.setup.enabled || input.online.compaction_refused {
         return Plan::Nothing;
     }
@@ -182,19 +195,40 @@ pub fn plan(input: PlanInput<'_>) -> Plan {
         ),
         &settings.economics,
     );
-    if pressure {
-        // 压完还贴着窗口：下一次请求又会触发，一轮一次摘要，什么都换不回来。
-        if !decision.compact || decision.post_compaction_tokens >= threshold {
-            return Plan::Nothing;
-        }
-        return Plan::Compact { decision };
-    }
     // 后台：是个明确打开的阈值，不再过缓存账的闸门；只要摘要真的比被收掉的那段小。
     if cut.archive_tokens <= settings.memo_tokens || decision.post_compaction_tokens >= threshold {
         return Plan::Nothing;
     }
     decision.compact = true;
     Plan::Background { decision }
+}
+
+/// 贴着窗口时的阻塞压缩；压缩关着、刚被拒、切不出来，或压完还贴着窗口（一轮一次摘要，什么
+/// 都换不回来）就是 `None`。
+fn compact_under_pressure(
+    input: &PlanInput<'_>,
+    tokens: u64,
+    threshold: u64,
+    input_for: &dyn Fn(u64, u64, u64, bool) -> CompactionInput,
+) -> Option<Plan> {
+    let settings = &input.setup.settings;
+    if !input.setup.enabled || input.online.compaction_refused {
+        return None;
+    }
+    let cut = select_cut(input.view, settings.keep_recent_tokens)?;
+    let decision = decide(
+        &input_for(
+            tokens,
+            cut.archive_tokens,
+            settings.memo_tokens,
+            input.cache_cold,
+        ),
+        &settings.economics,
+    );
+    if !decision.compact || decision.post_compaction_tokens >= threshold {
+        return None;
+    }
+    Some(Plan::Compact { decision })
 }
 
 /// provider 已经以上下文超长拒了请求（旧实现的 `plan_overflow`）：不看缓存账、不看 `enabled`
@@ -395,6 +429,43 @@ mod tests {
         assert!(matches!(
             run(&entries, &online, &setup(true, 0), None, true, false),
             Plan::Nothing
+        ));
+    }
+
+    #[test]
+    fn a_decay_that_leaves_the_window_pressed_compacts_instead() {
+        // 两条结果换完只省两三百 token，前面那条长输入还压着窗口。
+        let mut entries = vec![entry(0, "komo.user", Message::user("y".repeat(4000), 1))];
+        entries.extend(history(400));
+        let online = OnlineState::default();
+        let decay = |enabled| {
+            run(
+                &entries,
+                &online,
+                &setup(enabled, 0),
+                Some(POLICY),
+                false,
+                false,
+            )
+        };
+        assert!(
+            matches!(decay(true), Plan::Compact { .. }),
+            "{:?}",
+            decay(true)
+        );
+        // 压缩关着：衰减是唯一能减的，照旧换。
+        assert!(matches!(decay(false), Plan::Decay { .. }));
+        // 缓存冷了：换不欠债，照旧先换。
+        assert!(matches!(
+            run(
+                &entries,
+                &online,
+                &setup(true, 0),
+                Some(POLICY),
+                true,
+                false
+            ),
+            Plan::Decay { .. }
         ));
     }
 

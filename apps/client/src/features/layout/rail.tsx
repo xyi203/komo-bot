@@ -61,6 +61,7 @@ export function Rail() {
           <Label>{m.nav_search()}</Label>
         </button>
         <RailLink to="/goals" icon="target" short={m.nav_goals()} label={m.nav_goals()} active={pathname.startsWith("/goals")} />
+        <RailLink to="/automations" icon="clock" short={m.nav_automations()} label={m.nav_automations()} active={pathname.startsWith("/automations")} />
         <RailLink to="/memory" icon="leaf" short={m.nav_memory()} label={m.nav_memory()} active={pathname.startsWith("/memory")} />
       </div>
       <Settings open={settingsOpen} />

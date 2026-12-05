@@ -1,4 +1,6 @@
 import { Icon, type IconName } from "@/components/icon";
+import { categoryOf } from "@/features/conversation/process";
+import { CATEGORY_ICON } from "@/features/conversation/steps";
 import { formatElapsed, formatMs, formatStamp, formatTokens, formatUsd } from "@/lib/format";
 import { formatDuration } from "@/features/conversation/duration";
 import { cn } from "@/lib/utils";
@@ -24,7 +26,7 @@ export function KindIcon({ row, className }: { row: TraceRow; className?: string
         className,
       )}
     >
-      <Icon name={KIND_ICON[row.kind]} className="size-[13px]" />
+      <Icon name={row.kind === "tool" ? CATEGORY_ICON[categoryOf({ name: row.name, args: row.args })] : KIND_ICON[row.kind]} className="size-[13px]" />
     </span>
   );
 }

@@ -7,6 +7,7 @@ import { Spinner } from "@/components/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ChangesPage, type ChangesUi } from "@/features/changes/changes-page";
 import { splitAttachments } from "@/features/conversation/attachments";
+import { wakeHeaderOf } from "@/features/conversation/events";
 import type { ProcessTab } from "@/features/conversation/context";
 import { formatDuration } from "@/features/conversation/duration";
 import type { Turn, View } from "@/features/conversation/model";
@@ -63,7 +64,8 @@ export function ProcessPanel({
   const numbers = new Map(turns.map((t, i) => [t.run, i + 1]));
   const mine = changes.get(run);
 
-  const ask = turn?.users[0] ? splitAttachments(turn.users[0].text).text.trim() : "";
+  const firstUser = turn?.users[0]?.text ?? "";
+  const ask = firstUser ? (wakeHeaderOf(firstUser) ?? splitAttachments(firstUser).text.trim()) : "";
   const parts = turn ? segments(turn.process) : [];
   const steps = parts.reduce((sum, p) => sum + (p.kind === "steps" ? p.steps.filter((x) => x.kind === "call").length : 0), 0);
   const spent = turn ? formatDuration((turn.end ? new Date(turn.end).getTime() : now) - new Date(turn.start).getTime()) : "";
@@ -135,6 +137,14 @@ function StepsTab({ turn, parts, streaming, kids }: { turn: Turn; parts: ReturnT
         if (part.kind === "steps") return <StepsFold key={part.id} seg={part} live={live && i === lastIndex && !turn.answer && !streaming} defaultOpen />;
         if (part.kind === "recall") return <RecallLine key={part.id} uses={part.uses} />;
         if (part.kind === "steer") {
+          const wake = wakeHeaderOf(part.text);
+          if (wake) {
+            return (
+              <p key={part.id} title={part.text} className="mb-2 truncate text-small text-faint">
+                {wake}
+              </p>
+            );
+          }
           return (
             <div key={part.id} className="mb-2 text-body leading-[22px] text-text">
               <span className="mr-2 inline-block rounded-xs bg-raised px-1.5 text-small text-muted">{m.steer_tag()}</span>

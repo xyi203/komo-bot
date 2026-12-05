@@ -1,4 +1,4 @@
-import { useChats, usePendingMemories } from "@komo/api";
+import { useChats } from "@komo/api";
 import { Link, useRouterState } from "@tanstack/react-router";
 import type { ComponentProps, ReactNode } from "react";
 import { Icon, type IconName } from "@/components/icon";
@@ -21,7 +21,6 @@ const on = "text-text [&_svg]:stroke-[1.9]";
 export function TabBar() {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const waiting = useChats().data?.waitingCount ?? 0;
-  const pending = usePendingMemories().data?.length ?? 0;
   const paletteOpen = usePaletteOpen();
   const settingsOpen = useSettingsState().open;
   const { problem, label: settingsLabel } = useSettingsProblem();
@@ -43,9 +42,7 @@ export function TabBar() {
         {m.nav_search()}
       </button>
       <Tab to="/goals" icon="target" text={m.nav_goals()} label={m.nav_goals()} active={pathname.startsWith("/goals")} />
-      <Tab to="/memory" icon="leaf" text={m.nav_memory()} label={pending > 0 ? m.nav_memory_pending({ count: pending }) : m.nav_memory()} active={pathname.startsWith("/memory")}>
-        {pending > 0 && <span aria-hidden="true" className={cn(dot, "bg-wait-dot")} />}
-      </Tab>
+      <Tab to="/memory" icon="leaf" text={m.nav_memory()} label={m.nav_memory()} active={pathname.startsWith("/memory")} />
       <button type="button" aria-label={settingsLabel} aria-pressed={settingsOpen} onClick={() => openSettings()} className={cn(item, settingsOpen && on)}>
         <Icon name="gear" />
         {m.nav_settings()}

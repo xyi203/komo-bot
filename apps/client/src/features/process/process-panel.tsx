@@ -1,4 +1,4 @@
-import type { MemoryBrief, SessionTree } from "@komo/api";
+import type { SessionTree } from "@komo/api";
 import type { RunChanges, SessionSummary, WireEvent } from "@komo/protocol";
 import { Link } from "@tanstack/react-router";
 import { Icon } from "@/components/icon";
@@ -11,7 +11,7 @@ import type { ProcessTab } from "@/features/conversation/context";
 import { formatDuration } from "@/features/conversation/duration";
 import type { Turn, View } from "@/features/conversation/model";
 import { segments } from "@/features/conversation/process";
-import { RecallFold } from "@/features/conversation/recall";
+import { RecallLine } from "@/features/conversation/recall";
 import { StepsFold } from "@/features/conversation/steps";
 import { sessionTitle } from "@/features/sessions/title";
 import type { TraceUi } from "@/features/trace/state";
@@ -30,7 +30,6 @@ export function ProcessPanel({
   view,
   events,
   tree,
-  memories,
   run,
   tab,
   changes,
@@ -45,7 +44,6 @@ export function ProcessPanel({
   view: View;
   events: readonly WireEvent[];
   tree: SessionTree | undefined;
-  memories: ReadonlyMap<string, MemoryBrief>;
   run: string;
   tab: ProcessTab;
   changes: ReadonlyMap<string, RunChanges>;
@@ -117,7 +115,7 @@ export function ProcessPanel({
             <ChangesPage runs={mine ? [mine] : []} turnNumbers={numbers} ui={changesUi} />
           </TabsContent>
           <TabsContent value="trace" className="outline-none">
-            <TraceView events={events} liveRuns={view.runs} tree={tree} memories={memories} ui={trace} focusRun={run} compact />
+            <TraceView events={events} liveRuns={view.runs} tree={tree} ui={trace} focusRun={run} compact />
           </TabsContent>
         </div>
       </Tabs>
@@ -135,7 +133,7 @@ function StepsTab({ turn, parts, streaming, kids }: { turn: Turn; parts: ReturnT
       {parts.length === 0 && <p className="text-label text-muted">{m.proc_empty_steps()}</p>}
       {parts.map((part, i) => {
         if (part.kind === "steps") return <StepsFold key={part.id} seg={part} live={live && i === lastIndex && !turn.answer && !streaming} defaultOpen />;
-        if (part.kind === "recall") return <RecallFold key={part.id} uses={part.uses} />;
+        if (part.kind === "recall") return <RecallLine key={part.id} uses={part.uses} />;
         if (part.kind === "steer") {
           return (
             <div key={part.id} className="mb-2 text-body leading-[22px] text-text">

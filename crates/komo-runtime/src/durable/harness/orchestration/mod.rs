@@ -67,11 +67,15 @@ use serde_json::{Value, json};
 pub use komo_kernel::traits::MonitorError;
 pub use monitor::{LaunchMode, MonitorLaunch, MonitorRecord, MonitorState};
 
-use super::hooks::ToolSet;
+use komo_kernel::durable::{DocumentRecord, EntryRecord};
+
+use super::generation::GenerationTask;
+use super::hooks::{HarnessDeps, ToolSet};
+use super::inbox::QueueModes;
 use super::tool::{Call, Ending, ToolTask, attempt_ref};
 use crate::durable::error::{DurableError, TaskError};
 use crate::durable::kind::TaskKind;
-use crate::durable::line::TxFuture;
+use crate::durable::line::{Line, TxFuture};
 use crate::durable::runtime::TaskRuntime;
 use crate::durable::tx::Tx;
 
@@ -378,6 +382,163 @@ pub(super) fn handles(operation: &Operation) -> bool {
     )
 }
 
+/// 编排入口手里的东西，不挂在某个工具任务上：钩子、受理输入用的 generation、读已提交状态的线。
+/// 工具路径（[`Cx`]）与 HTTP 路径（`Harness::worker_*`、`Harness::monitor_start`）各自装配一份。
+#[derive(Clone)]
+pub struct Env {
+    deps: Arc<HarnessDeps>,
+    generation: GenerationTask,
+    line: Line,
+    /// 工具路径里调用被取消就放弃等钩子；HTTP 路径没有这个信号。
+    cancelled: Option<tokio_util::sync::CancellationToken>,
+}
+
+/// 谁在调。`conversation` 是调用方的 conversation（派出去的任务、挂的监听都算它的）。
+#[derive(Debug, Clone)]
+pub struct Caller {
+    pub conversation: ConversationId,
+    /// 发起这次调用的 assistant entry；只有 `fork` 要它。工具路径知道，CLI 不知道（从最新的、
+    /// 还有调用没出结果的 assistant 消息里找）。
+    pub assistant: Option<EntryId>,
+    /// 这次调用在 assistant 消息里的调用 id；不知道时按第一个还没出结果的调用算。
+    pub call: Option<String>,
+}
+
+impl Env {
+    pub(crate) fn new(deps: Arc<HarnessDeps>, generation: GenerationTask, line: Line) -> Self {
+        Self {
+            deps,
+            generation,
+            line,
+            cancelled: None,
+        }
+    }
+
+    pub(crate) fn cancellable(mut self, token: tokio_util::sync::CancellationToken) -> Self {
+        self.cancelled = Some(token);
+        self
+    }
+
+    pub fn hooks(&self) -> &dyn OrchestrationHooks {
+        &*self.deps.orchestration
+    }
+
+    pub fn modes(&self) -> QueueModes {
+        let settings = self.deps.settings();
+        QueueModes {
+            steering: settings.steering_mode,
+            follow_up: settings.follow_up_mode,
+        }
+    }
+
+    pub fn now(&self) -> i64 {
+        self.line.now_ms()
+    }
+
+    /// 钩子可能阻塞（起进程、等 gateway）：有取消信号且它赢了就放弃等待，重启后从 checkpoint 接着做。
+    pub async fn guarded<T>(
+        &self,
+        work: impl std::future::Future<Output = T>,
+    ) -> Result<T, TaskError> {
+        match &self.cancelled {
+            None => Ok(work.await),
+            Some(token) => tokio::select! {
+                biased;
+                _ = token.cancelled() => Err(TaskError::new("the orchestration call was cancelled")),
+                value = work => Ok(value),
+            },
+        }
+    }
+
+    pub async fn find_document(
+        &self,
+        address: &DocumentAddress,
+    ) -> Result<Option<DocumentRecord>, DurableError> {
+        let storage = self.line.storage().clone();
+        let address = address.clone();
+        self.line
+            .read_on_line(move || {
+                Box::pin(async move { Ok(storage.find_document(&address).await?) })
+            })
+            .await
+    }
+
+    /// 最新可见 entry，只读一条。
+    pub async fn latest_entry(
+        &self,
+        conversation: ConversationId,
+    ) -> Result<Option<EntryRecord>, DurableError> {
+        Ok(self.recent_entries(conversation, 1).await?.pop())
+    }
+
+    /// 最新的至多 `n` 条可见 entry，按 ID 升序。
+    pub async fn recent_entries(
+        &self,
+        conversation: ConversationId,
+        n: usize,
+    ) -> Result<Vec<EntryRecord>, DurableError> {
+        use komo_kernel::durable::storage::EntryQuery;
+        let storage = self.line.storage().clone();
+        let mut items = self
+            .line
+            .read_on_line(move || {
+                Box::pin(async move {
+                    Ok(storage
+                        .scan_entries(&EntryQuery::new(conversation), n, None)
+                        .await?
+                        .items)
+                })
+            })
+            .await?;
+        items.sort_by_key(|entry| entry.id);
+        Ok(items)
+    }
+
+    /// 固定上界的不可变范围，线外读。
+    pub async fn entries_between(
+        &self,
+        conversation: ConversationId,
+        min: Option<EntryId>,
+        tail: EntryId,
+    ) -> Result<Vec<EntryRecord>, DurableError> {
+        use komo_kernel::durable::storage::EntryQuery;
+        use komo_kernel::durable::{Cursor, ScanOrder};
+        let query = EntryQuery {
+            order: Some(ScanOrder::Ascending),
+            min,
+            max: Some(tail),
+            ..EntryQuery::new(conversation)
+        };
+        let mut entries = Vec::new();
+        let mut cursor: Option<Cursor> = None;
+        loop {
+            let page = self
+                .line
+                .storage()
+                .scan_entries(&query, 256, cursor.as_ref())
+                .await
+                .map_err(|error| self.line.settle_error(error.into()))?;
+            entries.extend(page.items);
+            match page.next {
+                Some(next) => cursor = Some(next),
+                None => break,
+            }
+        }
+        Ok(entries)
+    }
+
+    /// conversation 沿 fork 祖先拼出来的全部已提交 entry，按 ID 升序。
+    pub async fn entries(
+        &self,
+        conversation: ConversationId,
+    ) -> Result<Vec<EntryRecord>, DurableError> {
+        match self.latest_entry(conversation).await? {
+            None => Ok(Vec::new()),
+            Some(tail) => self.entries_between(conversation, None, tail.id).await,
+        }
+    }
+}
+
 /// 一次分派手里的东西。
 pub(super) struct Cx<'a> {
     pub tool: &'a ToolTask,
@@ -391,6 +552,25 @@ pub(super) struct Cx<'a> {
 impl Cx<'_> {
     pub fn conversation(&self) -> ConversationId {
         self.rt.conversation()
+    }
+
+    /// 同一份工具任务装配出的 [`Env`]：纯函数入口（`task::*`、`monitor::*`）用。
+    pub fn env(&self) -> Env {
+        let deps = self.tool.deps().clone();
+        Env::new(
+            deps.clone(),
+            GenerationTask::new(deps, self.tool.clone()),
+            self.rt.line(),
+        )
+        .cancellable(self.rt.cancelled())
+    }
+
+    pub fn caller(&self) -> Caller {
+        Caller {
+            conversation: self.conversation(),
+            assistant: Some(self.assistant),
+            call: Some(self.call.id.clone()),
+        }
     }
 
     pub fn hooks(&self) -> &dyn OrchestrationHooks {
@@ -501,7 +681,7 @@ pub(super) async fn call(
             };
             task::run(&cx, request).await
         }
-        Operation::TaskStatus { task_id } => task::status(&cx, &task_id).await,
+        Operation::TaskStatus { task_id } => task::status_tool(&cx, &task_id).await,
         Operation::Monitor {
             command,
             title,

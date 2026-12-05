@@ -16,18 +16,17 @@ use komo_kernel::types::task::{RunProgress, RunningCall, TaskProgress};
 use serde_json::json;
 
 use super::{
-    BackgroundTask, Cx, FORK_CALL_RESULT, FORK_LATER_CALL_RESULT, FORK_NOTICE, Reply, TaskDoc,
-    load_task_doc, store_task_doc, task_doc_address,
+    BackgroundTask, Caller, Cx, Env, FORK_CALL_RESULT, FORK_LATER_CALL_RESULT, FORK_NOTICE, Reply,
+    TaskDoc, load_task_doc, store_task_doc, task_doc_address,
 };
 use crate::durable::error::{DurableError, TaskError};
 use crate::durable::harness::entries::TOOL_RESULT;
-use crate::durable::harness::generation::GenerationTask;
-use crate::durable::harness::inbox::{self, Admitted, QueueModes, SubmissionDraft, WhenBusy};
+use crate::durable::harness::inbox::{self, Admitted, SubmissionDraft, WhenBusy};
 use crate::durable::harness::live::{self, LiveState, SlotStatus, live_address};
-use crate::durable::tx::{ConversationOwnership, EntryDraft, Ownership, TaskOptions};
+use crate::durable::tx::{ConversationOwnership, EntryDraft, Ownership, TaskOptions, Tx};
 
 /// 模型给的、`prepare` 验过的参数。
-pub(super) struct Request {
+pub struct Request {
     pub prompt: String,
     pub title: Option<String>,
     pub task_id: Option<String>,
@@ -37,31 +36,48 @@ pub(super) struct Request {
     pub fork: bool,
 }
 
+/// 工具路径：`task` 工具的 `call` 阶段。派出 / 接着做都是"一次提交 + checkpoint 推进到
+/// `orchestrate { reply }`"（`Cx::commit_effect`），请求键 `task:{工具任务}`。
 pub(super) async fn run(cx: &Cx<'_>, request: Request) -> Result<(), TaskError> {
+    let env = cx.env();
+    let caller = cx.caller();
     match request.task_id.clone() {
-        None => spawn(cx, request).await,
-        Some(id) => follow(cx, &id, request).await,
+        None => match env.guarded(plan_spawn(&env, &caller, request)).await?? {
+            Err(reply) => cx.reply(&reply).await,
+            Ok(planned) => {
+                cx.commit_effect(move |tx, task| {
+                    Box::pin(async move {
+                        let key = format!("task:{}", task.id());
+                        spawn_in_tx(&env, tx, caller.conversation, planned, &key).await
+                    })
+                })
+                .await
+            }
+        },
+        Some(id) => match env
+            .guarded(plan_follow(&env, &caller, &id, request))
+            .await??
+        {
+            Err(reply) => cx.reply(&reply).await,
+            Ok(planned) => {
+                cx.commit_effect(move |tx, task| {
+                    Box::pin(async move {
+                        let key = format!("task:{}", task.id());
+                        follow_in_tx(&env, tx, planned, &key).await
+                    })
+                })
+                .await
+            }
+        },
     }
-}
-
-fn queue_modes(cx: &Cx<'_>) -> QueueModes {
-    let settings = cx.tool.deps().settings();
-    QueueModes {
-        steering: settings.steering_mode,
-        follow_up: settings.follow_up_mode,
-    }
-}
-
-fn generation(cx: &Cx<'_>) -> GenerationTask {
-    GenerationTask::new(cx.tool.deps().clone(), cx.tool.clone())
 }
 
 /// 任务那条输入的正文：任务，带契约时后面补契约段。
-fn input_text(cx: &Cx<'_>, prompt: &str, contract: Option<&DelegateContract>) -> String {
+fn input_text(env: &Env, prompt: &str, contract: Option<&DelegateContract>) -> String {
     let mut text = prompt.to_owned();
     if let Some(contract) = contract {
         text.push_str("\n\n");
-        text.push_str(&cx.hooks().contract_block(contract));
+        text.push_str(&env.hooks().contract_block(contract));
     }
     text
 }
@@ -79,23 +95,45 @@ struct ForkSeed {
 /// 是顺序组，它们先于这次调用落账），而不是 assistant entry 本身：那样同一轮前面的结果会
 /// 落在切口之外，在 fork 里变成"结果缺失"。发起调用的那条消息里还没有结果的调用在 fork 里
 /// 补一条结果，只进 C，不进父。
-async fn fork_seed(cx: &Cx<'_>) -> Result<Result<ForkSeed, String>, TaskError> {
-    let Some(at) = cx
-        .rt
-        .latest_entry(cx.conversation())
-        .await?
-        .map(|entry| entry.id)
-    else {
+async fn fork_seed(env: &Env, caller: &Caller) -> Result<Result<ForkSeed, String>, DurableError> {
+    let conversation = caller.conversation;
+    let Some(at) = env.latest_entry(conversation).await?.map(|entry| entry.id) else {
         return Ok(Err("派任务的会话里还没有任何内容".into()));
     };
-    let entries = cx
-        .rt
-        .entries_between(cx.conversation(), Some(cx.assistant), at)
+    let assistant = match caller.assistant {
+        Some(assistant) => assistant,
+        None => {
+            // 命令行的调用不知道自己是哪条消息发起的：取最近一条还有调用没出结果的 assistant 消息。
+            let recent = env.recent_entries(conversation, 64).await?;
+            let answered: Vec<&str> = recent
+                .iter()
+                .flat_map(|entry| entry.model.iter().flatten())
+                .filter_map(|message| match message {
+                    Message::ToolResult(result) => Some(result.tool_call_id.as_str()),
+                    _ => None,
+                })
+                .collect();
+            let found = recent.iter().rev().find(|entry| {
+                entry.model.iter().flatten().any(|message| match message {
+                    Message::Assistant(message) => {
+                        message.tool_calls().any(|(id, _)| !answered.contains(&id))
+                    }
+                    _ => false,
+                })
+            });
+            match found {
+                Some(entry) => entry.id,
+                None => return Ok(Err("找不到发起这次调用的 assistant 消息".into())),
+            }
+        }
+    };
+    let entries = env
+        .entries_between(conversation, Some(assistant), at)
         .await?;
-    let Some(assistant) = entries.iter().find(|entry| entry.id == cx.assistant) else {
+    let Some(assistant_entry) = entries.iter().find(|entry| entry.id == assistant) else {
         return Ok(Err("发起这次调用的 assistant 消息不在派任务的会话里".into()));
     };
-    let calls: Vec<(String, String)> = assistant
+    let calls: Vec<(String, String)> = assistant_entry
         .model
         .iter()
         .flatten()
@@ -110,25 +148,34 @@ async fn fork_seed(cx: &Cx<'_>) -> Result<Result<ForkSeed, String>, TaskError> {
         })
         .flatten()
         .collect();
-    if !calls.iter().any(|(id, _)| *id == cx.call.id) {
-        return Ok(Err(
-            "派出这个 fork 的调用不在发起它的 assistant 消息里".into()
-        ));
-    }
     let answered: Vec<&str> = entries
         .iter()
-        .filter(|entry| entry.id > cx.assistant)
+        .filter(|entry| entry.id > assistant)
         .flat_map(|entry| entry.model.iter().flatten())
         .filter_map(|message| match message {
             Message::ToolResult(result) => Some(result.tool_call_id.as_str()),
             _ => None,
         })
         .collect();
-    let synth = calls
+    let pending: Vec<&(String, String)> = calls
         .iter()
         .filter(|(id, _)| !answered.contains(&id.as_str()))
+        .collect();
+    let own = match &caller.call {
+        Some(call) => {
+            if !calls.iter().any(|(id, _)| id == call) {
+                return Ok(Err(
+                    "派出这个 fork 的调用不在发起它的 assistant 消息里".into()
+                ));
+            }
+            Some(call.as_str())
+        }
+        None => pending.first().map(|(id, _)| id.as_str()),
+    };
+    let synth = pending
+        .into_iter()
         .map(|(id, name)| {
-            let text = if *id == cx.call.id {
+            let text = if Some(id.as_str()) == own {
                 FORK_CALL_RESULT
             } else {
                 FORK_LATER_CALL_RESULT
@@ -139,54 +186,68 @@ async fn fork_seed(cx: &Cx<'_>) -> Result<Result<ForkSeed, String>, TaskError> {
     Ok(Ok(ForkSeed { at, synth }))
 }
 
-async fn spawn(cx: &Cx<'_>, request: Request) -> Result<(), TaskError> {
-    let parent = cx.conversation();
+/// 派出前在提交外做完的校验与读：任务会话不能再派、effort、fork 的切口。`Err(reply)` 是给模型 / 命令行的拒绝。
+pub(super) struct SpawnPlan {
+    request: Request,
+    seed: Option<ForkSeed>,
+}
+
+pub(super) async fn plan_spawn(
+    env: &Env,
+    caller: &Caller,
+    request: Request,
+) -> Result<Result<SpawnPlan, Reply>, DurableError> {
+    let parent = caller.conversation;
     // 任务会话里不能再派任务：结果只交回一层，再往下派就成了一棵没人看得见的树。
-    if cx
-        .rt
+    if env
         .find_document(&task_doc_address(parent))
         .await?
         .is_some()
     {
-        return cx
-            .reply(&Reply::error(
-                "派任务失败：这里已经是一个后台任务了，不能再派任务：自己把这件事做完",
-            ))
-            .await;
+        return Ok(Err(Reply::error(
+            "派任务失败：这里已经是一个后台任务了，不能再派任务：自己把这件事做完",
+        )));
     }
     if let Some(effort) = &request.effort
-        && let Err(problem) = cx
-            .guarded(
-                cx.hooks()
-                    .check_effort(parent, request.model.as_deref(), effort),
-            )
-            .await?
+        && let Err(problem) = env
+            .hooks()
+            .check_effort(parent, request.model.as_deref(), effort)
+            .await
     {
-        return cx
-            .reply(&Reply::error(format!(
-                "派任务失败：effort 立不住：{problem}"
-            )))
-            .await;
+        return Ok(Err(Reply::error(format!(
+            "派任务失败：effort 立不住：{problem}"
+        ))));
     }
     let seed = if request.fork {
-        match fork_seed(cx).await? {
+        match fork_seed(env, caller).await? {
             Ok(seed) => Some(seed),
             Err(reason) => {
-                return cx
-                    .reply(&Reply::error(format!("派任务失败：fork 不出来：{reason}")))
-                    .await;
+                return Ok(Err(Reply::error(format!(
+                    "派任务失败：fork 不出来：{reason}"
+                ))));
             }
         }
     } else {
         None
     };
+    Ok(Ok(SpawnPlan { request, seed }))
+}
 
+/// 派出的那一次提交：建锚任务、子 conversation、任务会话行与第一条输入。`key` 同时是子会话行的
+/// 请求键与那条输入的请求键。
+pub(super) async fn spawn_in_tx(
+    env: &Env,
+    tx: &mut Tx,
+    parent: ConversationId,
+    plan: SpawnPlan,
+    key: &str,
+) -> Result<Reply, DurableError> {
+    let SpawnPlan { request, seed } = plan;
     let title = request.title.clone().unwrap_or_default();
-    let mut text = input_text(cx, &request.prompt, request.contract.as_ref());
+    let mut text = input_text(env, &request.prompt, request.contract.as_ref());
     if request.fork {
         text = format!("{FORK_NOTICE}\n\n{text}");
     }
-    let generation = generation(cx);
     let Request {
         model,
         effort,
@@ -194,122 +255,116 @@ async fn spawn(cx: &Cx<'_>, request: Request) -> Result<(), TaskError> {
         fork,
         ..
     } = request;
-    cx.commit_effect(move |tx, task| {
-        Box::pin(async move {
-            let now = tx.now();
-            // 表读先于第一次表写：父 conversation 属于哪个 komo Session（任务会话的 `parent_session`）。
-            let parent_session = tx
-                .conversation(parent)
+    let now = tx.now();
+    // 表读先于第一次表写：父 conversation 属于哪个 komo Session（任务会话的 `parent_session`）。
+    let parent_session = tx
+        .conversation(parent)
+        .await?
+        .and_then(|record| record.session);
+    let anchor = tx
+        .create_task(
+            &BackgroundTask,
+            json!({ "parent": parent, "title": title }),
+            Ownership::Conversation,
+            TaskOptions {
+                conversation: Some(parent),
+                background: true,
+                abandon_on_restart: false,
+            },
+        )
+        .await?;
+    let ownership = ConversationOwnership::Task(anchor);
+    // 任务有自己的 komo Session 行（`kind=task`）：子 conversation（fork 的也是）属于它，
+    // 不继承父的。同一次提交写下，所以不会有"有任务会话、没有 Session 行"的状态。
+    let session = SessionId::new_at(
+        Timestamp::from_nanosecond(i128::from(now) * 1_000_000).unwrap_or(Timestamp::UNIX_EPOCH),
+    )
+    .to_string();
+    let child = match &seed {
+        Some(seed) => {
+            tx.fork_conversation_in(parent, seed.at, &session, ownership)
                 .await?
-                .and_then(|record| record.session);
-            let anchor = tx
-                .create_task(
-                    &BackgroundTask,
-                    json!({ "parent": parent, "title": title }),
-                    Ownership::Conversation,
-                    TaskOptions {
-                        conversation: Some(parent),
-                        background: true,
-                        abandon_on_restart: false,
-                    },
-                )
-                .await?;
-            let ownership = ConversationOwnership::Task(anchor);
-            // 任务有自己的 komo Session 行（`kind=task`）：子 conversation（fork 的也是）属于它，
-            // 不继承父的。同一次提交写下，所以不会有"有任务会话、没有 Session 行"的状态。
-            let session = SessionId::new_at(
-                Timestamp::from_nanosecond(i128::from(now) * 1_000_000)
-                    .unwrap_or(Timestamp::UNIX_EPOCH),
-            )
-            .to_string();
-            let child = match &seed {
-                Some(seed) => {
-                    tx.fork_conversation_in(parent, seed.at, &session, ownership)
-                        .await?
-                }
-                None => tx.create_conversation_in(&session, ownership).await?,
-            }
-            .id;
-            let mut record = SessionRecord::new(session, child);
-            record.kind = SessionKind::Task;
-            record.parent_session = parent_session;
-            record.title = Some(title.clone()).filter(|title| !title.is_empty());
-            record.created_at = now;
-            record.changed_at = now;
-            record.request_key = Some(format!("task:{}", task.id()));
-            tx.put_session(record);
-            if let Some(seed) = &seed {
-                for (call_id, tool, text) in &seed.synth {
-                    let message = ToolResultMessage {
-                        tool_call_id: call_id.clone(),
-                        tool_name: tool.clone(),
-                        content: vec![ContentBlock::text(*text)],
-                        is_error: false,
-                        details: Some(json!({ "reason": "fork" })),
-                        timestamp: now,
-                        extra: Default::default(),
-                    };
-                    tx.append_entry(
-                        child,
-                        EntryDraft::new(TOOL_RESULT)
-                            .with_model(vec![Message::ToolResult(message)])
-                            .with_data(json!({ "harness": "fork" })),
-                    )
-                    .await?;
-                }
-            }
-            let mut live = LiveState::default();
-            let first = inbox::place_idle_input(
-                tx,
-                &generation,
+        }
+        None => tx.create_conversation_in(&session, ownership).await?,
+    }
+    .id;
+    let mut record = SessionRecord::new(session, child);
+    record.kind = SessionKind::Task;
+    record.parent_session = parent_session;
+    record.title = Some(title.clone()).filter(|title| !title.is_empty());
+    record.created_at = now;
+    record.changed_at = now;
+    record.request_key = Some(key.to_owned());
+    tx.put_session(record);
+    if let Some(seed) = &seed {
+        for (call_id, tool, text) in &seed.synth {
+            let message = ToolResultMessage {
+                tool_call_id: call_id.clone(),
+                tool_name: tool.clone(),
+                content: vec![ContentBlock::text(*text)],
+                is_error: false,
+                details: Some(json!({ "reason": "fork" })),
+                timestamp: now,
+                extra: Default::default(),
+            };
+            tx.append_entry(
                 child,
-                &mut live,
-                &Content::Text(text),
-                None,
-                Some(&format!("task:{}", task.id())),
-                now,
+                EntryDraft::new(TOOL_RESULT)
+                    .with_model(vec![Message::ToolResult(message)])
+                    .with_data(json!({ "harness": "fork" })),
             )
             .await?;
-            live::store(tx, child, &live).await?;
-            let mut doc = TaskDoc {
-                parent,
-                anchor,
-                title: title.clone(),
-                fork,
-                model,
-                effort,
-                contracts: BTreeMap::new(),
-                last_run: None,
-                continued: None,
-                stopped: false,
-                goals: Vec::new(),
-            };
-            if let Some(contract) = contract {
-                doc.contracts.insert(first.to_string(), contract);
-            }
-            store_task_doc(tx, child, &doc).await?;
-            let reply = Reply::ok(
-                format!("已派出 #{}：{title}", short_handle(child.get())),
-                json!({
-                    "conversation": child,
-                    "handle": short_handle(child.get()),
-                    "title": title,
-                }),
-            );
-            Ok(reply)
-        })
-    })
-    .await
+        }
+    }
+    let mut live = LiveState::default();
+    let first = inbox::place_idle_input(
+        tx,
+        &env.generation,
+        child,
+        &mut live,
+        &Content::Text(text),
+        None,
+        Some(key),
+        now,
+    )
+    .await?;
+    live::store(tx, child, &live).await?;
+    let mut doc = TaskDoc {
+        parent,
+        anchor,
+        title: title.clone(),
+        fork,
+        model,
+        effort,
+        contracts: BTreeMap::new(),
+        last_run: None,
+        continued: None,
+        stopped: false,
+        goals: Vec::new(),
+    };
+    if let Some(contract) = contract {
+        doc.contracts.insert(first.to_string(), contract);
+    }
+    store_task_doc(tx, child, &doc).await?;
+    Ok(Reply::ok(
+        format!("已派出 #{}：{title}", short_handle(child.get())),
+        json!({
+            "conversation": child,
+            "handle": short_handle(child.get()),
+            "title": title,
+        }),
+    ))
 }
 
 // ---------------------------------------------------------------- 找到任务
 
-/// `task_id`（短号 `k3x9qa` / `#k3x9qa`，过渡期老的 `#12` 也收）解析成调用方派出去的那个子
-/// conversation：短号算回候选 ID，只认父是调用方的那个；认不出或不止一个都按"不是这个会话派出去的"答。
+/// `task_id`（短号 `k3x9qa` / `#k3x9qa`，过渡期老的 `#12` 也收）解析成子 conversation：短号算回候选
+/// ID，`parent` 给了就只认父是它的那个（调用方派出去的）；认不出或不止一个都按"不是这个会话派出去的"答。
 async fn resolve(
-    cx: &Cx<'_>,
+    env: &Env,
+    parent: Option<ConversationId>,
     raw: &str,
-) -> Result<Result<(ConversationId, TaskDoc), Reply>, TaskError> {
+) -> Result<Result<(ConversationId, TaskDoc), Reply>, DurableError> {
     let unknown = || {
         Reply::error(format!(
             "#{} 不是这个会话派出去的任务",
@@ -319,12 +374,12 @@ async fn resolve(
     let mut found = Vec::new();
     for id in parse_handle(raw) {
         let child = ConversationId::new(id);
-        let Some(record) = cx.rt.find_document(&task_doc_address(child)).await? else {
+        let Some(record) = env.find_document(&task_doc_address(child)).await? else {
             continue;
         };
         let doc: TaskDoc = serde_json::from_value(record.value)
-            .map_err(|e| TaskError::new(format!("komo.task is malformed: {e}")))?;
-        if doc.parent == cx.conversation() {
+            .map_err(|e| DurableError::rejected(format!("komo.task is malformed: {e}")))?;
+        if parent.is_none_or(|parent| doc.parent == parent) {
             found.push((child, doc));
         }
     }
@@ -336,27 +391,43 @@ async fn resolve(
 
 // ---------------------------------------------------------------- 接着做
 
-async fn follow(cx: &Cx<'_>, raw: &str, request: Request) -> Result<(), TaskError> {
-    let (child, doc) = match resolve(cx, raw).await? {
+pub(super) struct FollowPlan {
+    child: ConversationId,
+    request: Request,
+}
+
+pub(super) async fn plan_follow(
+    env: &Env,
+    caller: &Caller,
+    raw: &str,
+    request: Request,
+) -> Result<Result<FollowPlan, Reply>, DurableError> {
+    let (child, doc) = match resolve(env, Some(caller.conversation), raw).await? {
         Ok(found) => found,
         Err(reply) => {
-            return cx
-                .reply(&Reply::error(format!("转不过去：{}", reply.text)))
-                .await;
+            return Ok(Err(Reply::error(format!("转不过去：{}", reply.text))));
         }
     };
     if let Some(effort) = &request.effort {
         let model = request.model.as_deref().or(doc.model.as_deref());
-        if let Err(problem) = cx
-            .guarded(cx.hooks().check_effort(child, model, effort))
-            .await?
-        {
-            return cx
-                .reply(&Reply::error(format!("转不过去：effort 立不住：{problem}")))
-                .await;
+        if let Err(problem) = env.hooks().check_effort(child, model, effort).await {
+            return Ok(Err(Reply::error(format!(
+                "转不过去：effort 立不住：{problem}"
+            ))));
         }
     }
-    let text = input_text(cx, &request.prompt, request.contract.as_ref());
+    Ok(Ok(FollowPlan { child, request }))
+}
+
+/// 往子任务里放一条追问的那一次提交。
+pub(super) async fn follow_in_tx(
+    env: &Env,
+    tx: &mut Tx,
+    plan: FollowPlan,
+    key: &str,
+) -> Result<Reply, DurableError> {
+    let FollowPlan { child, request } = plan;
+    let text = input_text(env, &request.prompt, request.contract.as_ref());
     // 追问以插话受理：任务正忙时在它下一步之前并进当前 run；带契约的照旧排队——并入沿用宿主的
     // 契约，新契约会丢。
     let when_busy = if request.contract.is_none() {
@@ -364,61 +435,53 @@ async fn follow(cx: &Cx<'_>, raw: &str, request: Request) -> Result<(), TaskErro
     } else {
         WhenBusy::FollowUp
     };
-    let generation = generation(cx);
-    let modes = queue_modes(cx);
     let Request {
         model,
         effort,
         contract,
         ..
     } = request;
-    cx.commit_effect(move |tx, task| {
-            Box::pin(async move {
-                // 表读（请求键、head）都在 `admit` 里，先于这次提交的第一次表写。
-                let busy = live::load(tx, child).await?.is_busy();
-                let draft = SubmissionDraft::Input {
-                    content: Content::Text(text),
-                    entry: None,
-                    when_busy,
-                    request_id: Some(format!("task:{}", task.id())),
-                    // 父的模型递给子任务的追问，不是系统往父递的结果。
-                    internal: false,
-                };
-                let Admitted::Id(id) = inbox::admit(tx, &generation, child, &draft, modes).await?
-                else {
-                    return Err(DurableError::rejected("the follow-up was not admitted"));
-                };
-                let mut doc = load_task_doc(tx, child)
-                    .await?
-                    .ok_or_else(|| DurableError::rejected("komo.task disappeared"))?;
-                // 给了 model：连同它的 effort 换掉；只给 effort：模型沿用，档位换掉；都没给：沿用。
-                if let Some(model) = model {
-                    doc.model = Some(model);
-                    doc.effort = effort;
-                } else if effort.is_some() {
-                    doc.effort = effort;
-                }
-                if let Some(contract) = contract {
-                    doc.contracts.insert(id.to_string(), contract);
-                }
-                store_task_doc(tx, child, &doc).await?;
-                let text = if busy {
-                    // 受理那一刻分不出是并进去还是排在后面，两句都说。
-                    format!(
-                        "#{} 正在跑，这句会在它下一步之前并进去；并不进去的（带结果契约等）排在它后面",
-                        short_handle(child.get())
-                    )
-                } else {
-                    format!("已转给 #{}", short_handle(child.get()))
-                };
-                let reply = Reply::ok(
-                    text,
-                    json!({ "conversation": child, "handle": short_handle(child.get()), "queued_behind": busy }),
-                );
-                Ok(reply)
-            })
-        })
-        .await
+    // 表读（请求键、head）都在 `admit` 里，先于这次提交的第一次表写。
+    let busy = live::load(tx, child).await?.is_busy();
+    let draft = SubmissionDraft::Input {
+        content: Content::Text(text),
+        entry: None,
+        when_busy,
+        request_id: Some(key.to_owned()),
+        // 父的模型递给子任务的追问，不是系统往父递的结果。
+        internal: false,
+    };
+    let Admitted::Id(id) = inbox::admit(tx, &env.generation, child, &draft, env.modes()).await?
+    else {
+        return Err(DurableError::rejected("the follow-up was not admitted"));
+    };
+    let mut doc = load_task_doc(tx, child)
+        .await?
+        .ok_or_else(|| DurableError::rejected("komo.task disappeared"))?;
+    // 给了 model：连同它的 effort 换掉；只给 effort：模型沿用，档位换掉；都没给：沿用。
+    if let Some(model) = model {
+        doc.model = Some(model);
+        doc.effort = effort;
+    } else if effort.is_some() {
+        doc.effort = effort;
+    }
+    if let Some(contract) = contract {
+        doc.contracts.insert(id.to_string(), contract);
+    }
+    store_task_doc(tx, child, &doc).await?;
+    let text = if busy {
+        // 受理那一刻分不出是并进去还是排在后面，两句都说。
+        format!(
+            "#{} 正在跑，这句会在它下一步之前并进去；并不进去的（带结果契约等）排在它后面",
+            short_handle(child.get())
+        )
+    } else {
+        format!("已转给 #{}", short_handle(child.get()))
+    };
+    Ok(Reply::ok(
+        text,
+        json!({ "conversation": child, "handle": short_handle(child.get()), "queued_behind": busy }),
+    ))
 }
 
 // ---------------------------------------------------------------- 查进度
@@ -489,19 +552,19 @@ fn clip(text: &str, max: usize) -> String {
 /// 子 conversation 现在的样子：`komo.live`、entry 与 `komo.task` 折出来的快照。一条 run 的范围是
 /// 上一条最终回答（`stop`）之后，已收尾的 run 取它自己那一段。
 async fn progress(
-    cx: &Cx<'_>,
+    env: &Env,
     child: ConversationId,
     doc: &TaskDoc,
-) -> Result<TaskProgress, TaskError> {
-    let live: LiveState = match cx.rt.find_document(&live_address(child)).await? {
+) -> Result<TaskProgress, DurableError> {
+    let live: LiveState = match env.find_document(&live_address(child)).await? {
         Some(record) => serde_json::from_value(record.value)
-            .map_err(|e| TaskError::new(format!("komo.live is malformed: {e}")))?,
+            .map_err(|e| DurableError::rejected(format!("komo.live is malformed: {e}")))?,
         None => LiveState::default(),
     };
-    let entries = cx.rt.entries(child, None).await?;
-    let now = cx.rt.now()?;
+    let entries = env.entries(child).await?;
+    let now = env.now();
     let handle = short_handle(child.get());
-    let monitors: Vec<String> = super::monitor::live_in(cx.rt, child)
+    let monitors: Vec<String> = super::monitor::live_in(env, child)
         .await?
         .iter()
         .map(|record| format!("#{}「{}」", record.handle(), record.title))
@@ -634,17 +697,27 @@ fn call_summary(entries: &[EntryRecord], call_id: &str) -> String {
         .unwrap_or_default()
 }
 
-pub(super) async fn status(cx: &Cx<'_>, raw: &str) -> Result<(), TaskError> {
-    let (child, doc) = match resolve(cx, raw).await? {
+/// 查进度：只读 `child` 的 `komo.live`、entry 与 `komo.task`，不提交任何东西。`parent` 给了就只认它
+/// 派出去的（模型 / Run 里的命令行），`None` 是操作者：认所有任务。
+pub async fn status(
+    env: &Env,
+    parent: Option<ConversationId>,
+    raw: &str,
+) -> Result<Reply, DurableError> {
+    let (child, doc) = match resolve(env, parent, raw).await? {
         Ok(found) => found,
         Err(reply) => {
-            return cx
-                .reply(&Reply::error(format!("查不到进度：{}", reply.text)))
-                .await;
+            return Ok(Reply::error(format!("查不到进度：{}", reply.text)));
         }
     };
-    let progress = progress(cx, child, &doc).await?;
-    let text = progress.render(at(cx.rt.now()?));
+    let progress = progress(env, child, &doc).await?;
+    let text = progress.render(at(env.now()));
     let result = serde_json::to_value(&progress).unwrap_or_else(|_| json!({}));
-    cx.reply(&Reply::ok(text, result)).await
+    Ok(Reply::ok(text, result))
+}
+
+/// 工具路径：`task` 的查进度（`Operation::TaskStatus`）。
+pub(super) async fn status_tool(cx: &Cx<'_>, raw: &str) -> Result<(), TaskError> {
+    let reply = status(&cx.env(), Some(cx.conversation()), raw).await?;
+    cx.reply(&reply).await
 }

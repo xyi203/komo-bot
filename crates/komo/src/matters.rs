@@ -1,7 +1,7 @@
 //! `komo goal …` / `komo area …`（`docs/goals.md` §4）：clap 定义与分发。
 //!
 //! 谁在调由环境说：bash 工具的子进程带着 `KOMO_SESSION` 与 `KOMO_RUN`，CLI 原样带上，
-//! Gateway 据此要求改承诺的操作有这个 Run 里用户的原话（同 `memory add`）；`list` / `show`
+//! Gateway 据此要求改承诺的操作有这个 Run 里用户的原话（Agent 在 Run 里替用户改用户的东西，凭的只能是用户原话）；`list` / `show`
 //! 带上会话，给别人用的 Agent 的会话被拒。
 
 use clap::{Args, Subcommand};

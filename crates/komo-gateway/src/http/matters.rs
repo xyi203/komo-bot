@@ -11,14 +11,13 @@
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use komo_kernel::protocol::http::{
-    ActivityWaiting, ErrorCode, MATTER_ACTIVITY_LIMIT, MATTER_MEMORY_LIMIT, MatterActionRequest,
-    MatterActivity, MatterAddRequest, MatterChat, MatterChatResponse, MatterDetail,
-    MatterListQuery, MatterListResponse, MatterOverview, MatterRun, MatterRunsQuery,
-    MatterRunsResponse, MatterShowQuery,
+    ActivityWaiting, ErrorCode, MATTER_ACTIVITY_LIMIT, MatterActionRequest, MatterActivity,
+    MatterAddRequest, MatterChat, MatterChatResponse, MatterDetail, MatterListQuery,
+    MatterListResponse, MatterOverview, MatterRun, MatterRunsQuery, MatterRunsResponse,
+    MatterShowQuery,
 };
 use komo_kernel::types::ids::{CronJobId, MatterId, SessionId};
 use komo_kernel::types::matter::{Matter, MatterTrigger, MatterVerb};
-use komo_kernel::types::memory::MemoryState;
 
 use super::Api;
 use super::error::{ApiFailure, ApiResult};
@@ -113,27 +112,10 @@ async fn overview_of(api: &Api, matter: &Matter) -> ApiResult<MatterOverview> {
         })
         .collect();
 
-    // 为它记的记忆：归属它、还没归档 / 遗忘 / 被取代的，新的在前。
-    let mut memories = api
-        .state
-        .memories
-        .catalog()
-        .belonging_to(&matter.id)
-        .await?;
-    memories.retain(|item| {
-        matches!(
-            item.state,
-            MemoryState::Candidate | MemoryState::Active | MemoryState::Contested
-        )
-    });
-    memories.reverse();
-    memories.truncate(MATTER_MEMORY_LIMIT);
-
     Ok(MatterOverview {
         chat,
         monitors,
         activity,
-        memories,
     })
 }
 

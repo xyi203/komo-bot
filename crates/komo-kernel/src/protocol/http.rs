@@ -15,12 +15,6 @@
 //! | `GET /v1/auth/sessions` | — | [`AuthSessionsResponse`] |
 //! | `DELETE /v1/auth/sessions/{id}` | — | [`AuthRevokeResponse`] |
 //! | `POST /v1/sessions` | [`CreateSessionRequest`] | [`SessionSummary`] |
-//! | `POST /v1/memories/{id}/confirm` | [`MemoryRevisionRequest`] | [`MemoryDetail`] |
-//! | `POST /v1/memories/{id}/classify` | [`MemoryClassifyRequest`] | [`MemoryDetail`] |
-//! | `POST /v1/memories/{id}/forget` | [`MemoryRevisionRequest`] | [`MemoryDetail`] |
-//! | `POST /v1/memories/{id}/restore` | [`MemoryRevisionRequest`] | [`MemoryDetail`] |
-//! | `POST /v1/memory-sweep` | [`MemorySweepRequest`] | [`MemorySweepResponse`] |
-//! | `POST /v1/memory-consolidate` | [`MemoryConsolidateRequest`] | [`MemoryConsolidateResponse`] |
 //! | `POST /v1/matters` | [`MatterAddRequest`] | [`MatterDetail`] |
 //! | `POST /v1/matters/{id}/{action}` | [`MatterActionRequest`] | [`MatterDetail`] |
 //! | `GET /v1/models` | — | [`ModelsResponse`] |
@@ -43,8 +37,6 @@
 //! | `POST /v1/config/provider-models` | [`ProviderModelsRequest`] | [`ProviderModelsResponse`] |
 //! | `POST /v1/mcp/disconnect` | [`McpReconnectRequest`] | [`McpReconnectResponse`] |
 //!
-//! `confirm` 与 `forget` 都返回**整条**记忆而不是一个 `{ok:true}`：它们带着预期
-//! revision 来，回去的那条才说得清现在是第几版（§9.6 的幂等就是靠这个比出来的）。
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -58,11 +50,9 @@ pub mod matter;
 pub use matter::*;
 
 use super::config::{ConfigIssue, KeyPath, McpExposure, SourceFile};
-use crate::types::ids::{CronJobId, MatterId, MemoryId, RequestKey, RunId, Seq, SessionId};
-use crate::types::memory::{
-    ArmScore, MemoryApplication, MemoryItem, MemoryKind, MemoryScope, MemoryState, RetrievalMode,
-};
-use crate::types::model::{Effort, EmbeddingSpace};
+use crate::types::ids::{CronJobId, MatterId, RequestKey, RunId, Seq, SessionId};
+use crate::types::memory::MemoryScope;
+use crate::types::model::Effort;
 use crate::types::plan::{PlanHash, PlanSource};
 use crate::types::status::{RunState, SessionState, WaitReason};
 
@@ -1097,91 +1087,13 @@ pub struct ManualCronRunResponse {
     pub request_key: RequestKey,
 }
 
-// ---- /v1/memories ----
+// ---- /v1/memory：Hindsight（docs/lean.md §5）----
 
 fn is_false(value: &bool) -> bool {
     !*value
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MemoryListQuery {
-    /// **query string 里是一行文本**（`personal` / `project:<id>` / `environment:<id>` / `agent:<id>`），
-    /// JSON 里是一个带 `kind` 的对象——[`MemoryScope`] 的文档说的就是这两种写法。
-    ///
-    /// 这里必须有一个自定义反序列化：`?scope=` 送来的是字符串，而 `MemoryScope` 是内部
-    /// 标记的枚举，`serde_urlencoded` 对着它只会报 "expected internally tagged enum"。
-    /// 两种写法都收，于是文档里那句往返关系才真的成立。
-    #[serde(
-        default,
-        deserialize_with = "scope_from_text_or_object",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub scope: Option<MemoryScope>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub state: Option<MemoryState>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub query: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mode: Option<RetrievalMode>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub limit: Option<u32>,
-    /// 带上已归档的（`docs/goals.md` §6）。默认不带；`state = archived` 明确问时不受它限制。
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub include_archived: bool,
-    /// 在 Run 里跑的 CLI 带上自己的会话（`KOMO_SESSION`）：Gateway 按这个会话的 Profile 放行
-    /// 作用域，与自动召回同一处判断（§9.4「Agent 主动查」）；`memory = off` 的会话被拒。
-    /// 不带 = 操作者终端，不按会话限制。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session: Option<SessionId>,
-}
-
-/// `?scope=project:komo` 与 `{"kind":"project","project_id":"komo"}` 都收。
-fn scope_from_text_or_object<'de, D>(deserializer: D) -> Result<Option<MemoryScope>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    use serde::de::Error;
-
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Either {
-        Text(String),
-        Object(MemoryScope),
-    }
-
-    match Option::<Either>::deserialize(deserializer)? {
-        None => Ok(None),
-        Some(Either::Object(scope)) => Ok(Some(scope)),
-        Some(Either::Text(text)) if text.trim().is_empty() => Ok(None),
-        Some(Either::Text(text)) => text
-            .parse::<MemoryScope>()
-            .map(Some)
-            .map_err(D::Error::custom),
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(optional_fields))]
-pub struct MemoryListResponse {
-    pub memories: Vec<MemoryItem>,
-    /// 检索降级要明说（§9.4）。
-    #[serde(default)]
-    pub degraded: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub degraded_reason: Option<String>,
-    /// 带查询词的检索用的模式；不带查询词的清单没有。hybrid 降级时仍是 hybrid，看 `degraded`。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mode: Option<RetrievalMode>,
-    /// 检索结果逐条的两臂原始分数（§9.4 相关度门槛）：关键词臂是归一化分，对应
-    /// `min_keyword_score`；向量臂是余弦，对应 `min_similarity`。不在某臂候选名单里（或那臂没跑）
-    /// 就是 `None`。按 `id` 对应 `memories`；清单没有。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<ArmScore>>"))]
-    pub arm_scores: Vec<ArmScore>,
-}
-
-/// `GET /v1/memory-provider`：外部记忆提供方存着的条目，一页（`docs/memory.md` 附录 G.9）。只读。
+/// `GET /v1/memory-provider`：Hindsight 存着的条目，一页（`docs/lean.md` §9.3）。只读。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
@@ -1199,12 +1111,15 @@ pub struct ProviderMemoryQuery {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct ProviderMemoryList {
-    /// 装的是哪家（`hindsight`）；没装外部提供方是 `None`，其余字段都空。
+    /// 装的是哪家（`hindsight`）；没配记忆服务是 `None`，其余字段都空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
-    /// 主用模式：线索召回用的就是它；否则是影子模式，只记录不注入。
-    #[serde(default)]
-    pub primary: bool,
+    /// 记忆服务的地址（`[memory.hindsight] url`，只读，改要去 config.toml）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// 它自带控制台的地址（同一台机器的 9999 端口）：删除与编辑去那里，komo 不重做。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub console_url: Option<String>,
     #[serde(default)]
     pub items: Vec<ProviderMemory>,
     /// 符合条件的总数（不只这一页）。
@@ -1318,291 +1233,6 @@ pub struct MemoryMigrateResponse {
     /// 第一条失败的原因。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_error: Option<String>,
-}
-
-/// confirm / forget 都携带预期 revision；重复请求幂等（§9.6）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(optional_fields))]
-pub struct MemoryRevisionRequest {
-    pub expected_revision: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub request_key: Option<RequestKey>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(optional_fields))]
-pub struct MemoryDetail {
-    pub memory: MemoryItem,
-}
-
-/// `POST /v1/memories`：手动记一条（§9.3「手动记一条」）。
-///
-/// `session` 与 `run` 要么都给、要么都不给：都给 = Agent 在这个 Run 里替用户记，证据是
-/// 这个 Run 里用户说的话，记成未确认；都不给 = 操作者在终端亲口说的，直接记成已确认。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(optional_fields))]
-pub struct MemoryAddRequest {
-    pub content: String,
-    pub kind: MemoryKind,
-    pub scope: MemoryScope,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session: Option<SessionId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub run: Option<RunId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub request_key: Option<RequestKey>,
-    /// 使用方式（§9.2）。省略 = reference：默认 kind 是 preference，但"是偏好"不等于
-    /// "是长期约定"。`convention` 要求 kind 为 preference 且带 `applies_when`。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub application: Option<MemoryApplication>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub applies_when: Option<String>,
-    /// 为哪件事记的（`komo memory add --for`）：事项必须存在且未结案。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub belongs_to: Option<MatterId>,
-}
-
-/// `POST /v1/memories/{id}/classify`：操作者给指定 revision 定使用方式与条件（§9.3
-/// 「存量分类」）。写成新 revision，证据与确认原样保留；规则同 add。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(optional_fields))]
-pub struct MemoryClassifyRequest {
-    pub expected_revision: u32,
-    /// 省略 = 沿用现有使用方式（只改归属时不给）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub application: Option<MemoryApplication>,
-    /// 省略 = 沿用现有条件。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub applies_when: Option<String>,
-    /// 改挂到这件事项（`classify --for <id>`）：必须存在且未结案。与 `clear_belongs_to` 互斥；
-    /// 两者都不给 = 不动归属。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub belongs_to: Option<MatterId>,
-    /// 清空归属（`classify --for none`）。
-    #[serde(default, skip_serializing_if = "is_false")]
-    #[cfg_attr(feature = "ts", ts(as = "Option<bool>"))]
-    pub clear_belongs_to: bool,
-    /// 在 Run 里跑的 CLI 带上自己的会话：改归属要过 `memory = private / off` 的闸
-    /// （`docs/goals.md` §2）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session: Option<SessionId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub request_key: Option<RequestKey>,
-}
-
-/// 记下的那一条；`created = false` 是库里已有逐字相同的一条，这次只补了证据或确认。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(optional_fields))]
-pub struct MemoryAddResponse {
-    pub memory: MemoryItem,
-    pub created: bool,
-}
-
-/// `POST /v1/memories/sweep`：按规则遗忘。`apply = false` 只预演，什么都不改。
-///
-/// 已确认的记忆不在任何规则的射程里：操作者亲口认过的东西，不该被"很久没用"拿掉。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MemorySweepRequest {
-    #[serde(default)]
-    pub apply: bool,
-    /// 入库超过这么多天、一次都没被用过的，遗忘。
-    pub never_used_days: u32,
-    /// 最近这么多天没被用过的，遗忘。
-    pub idle_days: u32,
-}
-
-/// sweep 按哪条规则处理了一条记忆。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SweepRule {
-    /// `valid_until` 已过。
-    Expired,
-    /// 入库很久、从没被用过。
-    NeverUsed,
-    /// 用过，但很久没再用。
-    Idle,
-    /// 正文提到的路径已经不在了：标 contested，不直接忘。
-    MissingPath,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SweepAction {
-    pub memory: MemoryId,
-    pub revision: u32,
-    pub rule: SweepRule,
-    /// 处理后的状态：forgotten 或 contested。
-    pub to: MemoryState,
-    pub content: String,
-    /// 给人看的一句理由（多少天没用、哪个路径不在了）。
-    pub detail: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MemorySweepResponse {
-    pub applied: bool,
-    /// 看过多少条（active + candidate）。
-    pub scanned: u64,
-    pub actions: Vec<SweepAction>,
-    /// 应用时失败的那些（版本冲突之类），不让一条失败拦住其余的。
-    #[serde(default)]
-    pub errors: Vec<String>,
-}
-
-/// `POST /v1/memory-consolidate`：离线整理（§9.8）。`apply = false` 只预演，什么都不写。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MemoryConsolidateRequest {
-    /// 只整理这个作用域；不给就逐个作用域跑。
-    #[serde(
-        default,
-        deserialize_with = "scope_from_text_or_object",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub scope: Option<MemoryScope>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<MemoryKind>,
-    /// 交给模型的软提示；不改变任何授权规则。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub instruction: Option<String>,
-    #[serde(default)]
-    pub apply: bool,
-}
-
-/// 一组里的一条：真实的 `id@revision`（编号表只活在一次模型调用里，§9.9）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ConsolidateMember {
-    pub memory: MemoryId,
-    pub revision: u32,
-}
-
-/// 模型给出的动作（§9.8）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "action", rename_all = "snake_case")]
-pub enum ConsolidateAction {
-    Merge {
-        keep: MemoryId,
-        absorb: Vec<MemoryId>,
-    },
-    Supersede {
-        old: MemoryId,
-        by: MemoryId,
-    },
-    Contest {
-        a: MemoryId,
-        b: MemoryId,
-    },
-    Rereadable {
-        item: MemoryId,
-    },
-}
-
-/// 授权结果。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ConsolidateOutcome {
-    Executed,
-    /// 越权，降级成 `executed_as` 里的动作。
-    Downgraded,
-    Skipped,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ConsolidateActionReport {
-    pub action: ConsolidateAction,
-    /// 模型给的一句理由；只进报告，不进库。
-    pub reason: String,
-    pub outcome: ConsolidateOutcome,
-    /// 降级后实际执行的动作。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub executed_as: Option<ConsolidateAction>,
-    /// 降级或跳过的原因；"需要人看"的写在这里。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ConsolidateGroupStatus {
-    /// 判完了（预演或执行；没有动作 = 保持原样）。
-    Judged,
-    /// 判定之后、写库之前组里有条目变了：整组跳过，没盖游标。
-    Conflict,
-    /// 模型调用或落库失败：没盖游标。
-    Failed,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ConsolidateGroupReport {
-    pub scope: MemoryScope,
-    pub members: Vec<ConsolidateMember>,
-    pub actions: Vec<ConsolidateActionReport>,
-    pub status: ConsolidateGroupStatus,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub detail: Option<String>,
-}
-
-/// 预演与执行同一种清单；不落盘。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MemoryConsolidateResponse {
-    pub applied: bool,
-    pub groups: Vec<ConsolidateGroupReport>,
-    /// 成员自上次整理以来都没变、没调模型的组数。
-    pub unchanged_groups: u32,
-    /// 超过一次运行上限、留给下一次的组数。
-    pub deferred_groups: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(optional_fields))]
-pub struct MemoryIndexStatus {
-    /// 当前向量空间的指纹来源。没有配置 embedding 时为 None。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub space: Option<EmbeddingSpace>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub generation: Option<String>,
-    pub state: IndexState,
-    /// 已经有当前代次向量的条目占比。
-    #[serde(default)]
-    pub coverage: f32,
-    #[serde(default)]
-    pub indexed: u64,
-    #[serde(default)]
-    pub total: u64,
-    #[serde(default)]
-    pub errors: Vec<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
-pub enum IndexState {
-    /// 没有配置向量模型。
-    Unconfigured,
-    Building,
-    Ready,
-    Failed,
-}
-
-/// `POST /v1/memory-index/rebuild`：幂等提交（§13.1）。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RebuildIndexRequest {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub request_key: Option<RequestKey>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(optional_fields))]
-pub struct RebuildIndexResponse {
-    pub generation: String,
-    /// 这次是不是新提交的（false = 命中了正在跑的同一个代次）。
-    #[serde(default)]
-    pub accepted: bool,
 }
 
 // ---- GET /v1/models ----
@@ -1736,9 +1366,6 @@ pub struct ConfigModelsResponse {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts", ts(as = "Option<Vec<EmbeddingModelEntry>>"))]
     pub embeddings: Vec<EmbeddingModelEntry>,
-    /// `[memory] embedding` 指的 alias。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub memory_embedding: Option<String>,
 }
 
 /// 一个 embedding 模型项，文件里写着的样子。凭证只报在不在。
@@ -2423,46 +2050,6 @@ mod tests {
         );
         assert_eq!(InterventionVerdict::parse("maybe"), None);
         assert_eq!(InterventionKind::Verify.as_str(), "verify");
-    }
-
-    /// `?scope=` 的两种写法都收得下——文档里那句"两种写法必须能互相还原"落到接口上。
-    ///
-    /// 这里用 JSON 的字符串值走**同一个**反序列化分支；真正的 query string 那一路在
-    /// `komo-gateway` 的 `tests/memory` 里端到端测（kernel 不依赖 `serde_urlencoded`）。
-    #[test]
-    fn a_scope_arrives_either_as_text_or_as_an_object() {
-        let from_text: MemoryListQuery =
-            serde_json::from_str(r#"{"scope":"project:komo","state":"candidate"}"#)
-                .expect("一行文本收得下");
-        assert_eq!(
-            from_text.scope,
-            Some(MemoryScope::Project {
-                project_id: "komo".into()
-            })
-        );
-        assert_eq!(from_text.state, Some(MemoryState::Candidate));
-
-        let from_object: MemoryListQuery =
-            serde_json::from_str(r#"{"scope":{"kind":"environment","instance_id":"nas"}}"#)
-                .expect("一个对象也收得下");
-        assert_eq!(
-            from_object.scope,
-            Some(MemoryScope::Environment {
-                instance_id: "nas".into()
-            })
-        );
-
-        assert_eq!(
-            serde_json::from_str::<MemoryListQuery>(r#"{"query":"x"}"#)
-                .unwrap()
-                .scope,
-            None,
-            "不写就是不筛"
-        );
-        assert!(
-            serde_json::from_str::<MemoryListQuery>(r#"{"scope":"team:x"}"#).is_err(),
-            "写错了要报错，不是静默不筛"
-        );
     }
 
     #[test]

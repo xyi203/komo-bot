@@ -81,15 +81,7 @@ dimensions = 1024
 default = "chat"
 
 [memory]
-enabled = true
-model = "memory"
-embedding = "embedding"
-
-[memory.retrieval]
-mode = "hybrid"
-candidate_limit = 40
-top_k = 8
-max_tokens = 1500
+extract_idle = "10m"
 
 "#
         )

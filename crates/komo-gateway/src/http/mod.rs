@@ -14,7 +14,6 @@ pub mod error;
 pub mod idempotency;
 pub mod matters;
 pub mod mcp;
-pub mod memories;
 pub mod memory;
 pub mod push;
 pub mod skills;
@@ -137,20 +136,10 @@ pub fn router(api: Api) -> Router {
 /// memories、matters、config、models、mcp 这几组路由（handler 在本目录，不碰存储模型）。
 fn shared_routes() -> Router<Api> {
     Router::new()
-        .route("/v1/memories", get(memories::list).post(memories::add))
-        .route("/v1/memories/{id}", get(memories::show))
-        .route("/v1/memories/{id}/confirm", post(memories::confirm))
-        .route("/v1/memories/{id}/classify", post(memories::classify))
-        .route("/v1/memories/{id}/forget", post(memories::forget))
-        .route("/v1/memories/{id}/restore", post(memories::restore))
-        .route("/v1/memory-sweep", post(memories::sweep))
-        .route("/v1/memory-consolidate", post(memories::consolidate))
         .route("/v1/memory-provider", get(memory::provider))
         .route("/v1/memory/recall", post(memory::recall))
         .route("/v1/memory/retain", post(memory::retain))
         .route("/v1/memory/migrate", post(memory::migrate))
-        .route("/v1/memory-index", get(memories::index))
-        .route("/v1/memory-index/rebuild", post(memories::rebuild))
         .route("/v1/matters", get(matters::list).post(matters::add))
         .route("/v1/matters/{id}", get(matters::show))
         .route("/v1/matters/{id}/runs", get(matters::runs))

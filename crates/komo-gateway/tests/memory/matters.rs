@@ -12,7 +12,7 @@ use crate::harness::*;
 
 /// 默认的 `assistant`（共享记忆）、`helper`（私有）、`quiet`（关了记忆）。
 fn config() -> String {
-    memory_config("keyword", false).replace(
+    memory_config().replace(
         "[agents.assistant]",
         "[agents.assistant]\n\n[agents.helper]\nmemory = \"private\"\n\n\
          [agents.quiet]\nmemory = \"off\"",

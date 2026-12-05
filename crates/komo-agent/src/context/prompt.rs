@@ -89,10 +89,12 @@ const EDIT_TOOL: &str = "edit";
 pub const SECTION_INSTRUCTIONS: &str = "instructions";
 pub const SECTION_BASE: &str = "base";
 pub const SECTION_PROJECT: &str = "project";
+pub const SECTION_MEMORY_FILE: &str = "memory_file";
 pub const SECTION_SKILLS: &str = "skills";
 
 /// 按段交回 `(key, 正文)`：`instructions`（最前，已 trim）→ `base`（主 Agent 是 [`lean_base`]，
-/// 与会话内的任何事实变化无关；子代理是它那份提示）→ `project`（项目规范）。空的段不出现。
+/// 与会话内的任何事实变化无关；子代理是它那份提示）→ `project`（项目规范）→ `memory_file`
+/// （`MEMORY.md` 的正文，`docs/lean.md` §7.9）。空的段不出现。
 /// **用 `\n\n` 连起来就是完整的系统提示**。
 ///
 /// 没有 `skills` 段：skills 只在 `base` 里留一句目录位置（`skills_dirs`），模型自己 `ls`、`cat`。
@@ -107,6 +109,8 @@ pub(crate) fn sections(
     background_task: bool,
     project_files: &[ProjectFile],
     skills_dirs: &[String],
+    bot_dir: &Path,
+    memory_file: Option<&str>,
 ) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     let mut push = |key: &str, text: String| {
@@ -121,10 +125,13 @@ pub(crate) fn sections(
         InvocationContext::Main => {
             push(
                 SECTION_BASE,
-                lean_base(workspace, skills_dirs, background_task),
+                lean_base(workspace, bot_dir, skills_dirs, background_task),
             );
             if let Some(block) = project_block(project_files) {
                 push(SECTION_PROJECT, block);
+            }
+            if let Some(block) = memory_block(bot_dir, memory_file) {
+                push(SECTION_MEMORY_FILE, block);
             }
         }
         InvocationContext::Delegated(spec) => {
@@ -213,25 +220,35 @@ fn truncate(text: &str, max: usize) -> String {
 /// 主 Agent 的 `base`：一段短的环境描述（`docs/lean.md` §4.2）。**不含任何会变的事实**——不列
 /// MCP 服务器、不列 skills、不列工具名——所以一个 head 内逐字节不变，提示缓存不会因为它被打掉；
 /// `{cwd}` 与 skills 目录在这个 head 开始时定下。规则不写在这里，写在命令的校验和报错里。
-fn lean_base(workspace: &Path, skills_dirs: &[String], background_task: bool) -> String {
+fn lean_base(
+    workspace: &Path,
+    bot_dir: &Path,
+    skills_dirs: &[String],
+    background_task: bool,
+) -> String {
     let mut prompt = format!(
         "你是 komo，跑在用户自己机器上的常驻助手。工作目录 {}。\n\
-         工具只有一个：codemode，写 TS 脚本，description 用一句人话说明要做什么。\
+         工具只有一个：codemode，写 TS 脚本，description 写一句人话。\
          $`命令` 跑 shell，read/edit 读写文件（read 能看图），tools.* 调外部服务（用 searchTools 找）。\n\
-         脚本默认 120 秒超时（timeout_s 可调，有上限）；要跑更久用 komo monitor start --on-exit，\
-         跑完叫醒你，这一轮就可以结束。\n\
+         脚本默认 120 秒超时（timeout_s 可调，有上限）；更久的用 komo monitor start --on-exit，\
+         跑完叫醒你。\n\
          komo 自己的状态和能力都是命令，`komo --help` 列出全部。常用：\n  \
-         komo item …      你答应要做的事：状态、完成标准、评论、向主人提问\n  \
-         komo worker start  派一个看不到这段对话的后台 worker；派完这一轮就可以结束\n  \
+         komo item …      你答应要做的事：状态、完成标准、向主人提问\n  \
+         komo worker start  派一个看不到这段对话的后台 worker，派完这一轮可以结束\n  \
          komo automation create   到点或定时叫醒你（--after|--at 一次，--every|--cron 重复）\n  \
          komo monitor start       盯一个命令的输出，有输出或退出时叫醒你\n  \
-         komo memory recall / retain   长期记忆（觉得以前聊过、或用户提到过往时先查）\n  \
+         komo memory recall / retain   长期记忆（觉得以前聊过时先查）\n  \
          komo context show / drop / replace   看和精简自己的上下文（meter 显示占用）\n\
-         被叫醒时开头会写明原因；不值得转告的唤醒只回 NO_REPLY。命令被拒时，报错会说下一步怎么做。\n\
+         被叫醒时开头会写明原因；不值得转告就只回 NO_REPLY。命令被拒时，报错会说下一步。\n\
          工具输出太长时中间会被截掉，完整内容在给出的路径里，需要就用 sed/rg 读。\n\
-         每轮之后 komo 追加一行用量：轮次、上下文、token、成本、耗时。\n",
+         每轮之后 komo 追加一行用量。\n",
         workspace.display(),
     );
+    let bot_dir = bot_dir.display();
+    prompt.push_str(&format!(
+        "{bot_dir}：SOUL.md 是你的身份，MEMORY.md 是主人的长期规则（见 MEMORY 段）；\
+         新增直接写进去，删改用 komo memory forget。\n"
+    ));
     if !skills_dirs.is_empty() {
         prompt.push_str(&format!(
             "skills 在 {}，用到时自己 ls、cat。\n",
@@ -244,6 +261,15 @@ fn lean_base(workspace: &Path, skills_dirs: &[String], background_task: bool) ->
         prompt.push_str(TASK_MODE_BLOCK);
     }
     prompt
+}
+
+/// `MEMORY.md` 那一段：文件正文原样，开头一句说明它是这个 head 开始时的样子。空白正文不出现。
+fn memory_block(bot_dir: &Path, content: Option<&str>) -> Option<String> {
+    let content = content.map(str::trim).filter(|text| !text.is_empty())?;
+    Some(format!(
+        "MEMORY（{}/MEMORY.md，本会话开始时的内容，之后改过的以文件为准）：\n{content}",
+        bot_dir.display()
+    ))
 }
 
 /// 任务会话（`worker` / `task` 派出的 fresh 任务）追加的一句：中途没人能回答。

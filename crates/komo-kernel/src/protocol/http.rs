@@ -1270,6 +1270,29 @@ pub struct MemoryRetainResponse {
     pub key: String,
 }
 
+/// `POST /v1/memory/forget`：把 `{bot_dir}/MEMORY.md` 里逐字匹配的一行移到 `memory/archive.md`（`docs/lean.md` §7.9）。
+/// 在 Run 里调的（带 `session` 与 `run`）按这个会话的 Agent；终端里的用 `agent`，不给就是默认 Agent。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryForgetRequest {
+    pub fact: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<RunId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+}
+
+/// `POST /v1/agents/tidy-up`：开 / 关一个 Agent 的 Tidy-up（`komo tidy-up set`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TidyUpSetRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    pub enabled: bool,
+}
+
 /// `POST /v1/memory/migrate`：把 aux.db 里的内置记忆交给 Hindsight（一次性，`docs/lean.md` §5.7）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

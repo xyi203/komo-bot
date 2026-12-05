@@ -41,6 +41,7 @@ komo monitor start --title T [--on-exit] -- CMD | monitor list [--all] | monitor
 komo worker start|send|status|list|stop   # 后台 worker：start / send 在 Run 里跑（KOMO_SESSION/KOMO_RUN/KOMO_CALL，请求键 cli:{run}:{hash}，--again 强制新建）；stop 收短号或会话 id
 komo automation create|list|show|remove|run|runs   # 一次性 --after|--at（定时唤醒 wake.fire）与重复 --every|--cron（Cron，独立的 automations 表，--item 可选）；migrate-areas 只读核对领域
 komo intervention list|show|answer
+komo tidy-up set --on|--off  # MEMORY.md 的每日整理（默认开，也列在 automation list 里）；`komo memory forget --fact "<原文>"` 把 MEMORY.md 的一行移进 archive
 komo memory … | komo item …（原 goal，旧名仍可用）| komo area … | komo skills … | komo doctor
 komo update                    # swap the on-disk binary from the GitHub release (§13.6)
 ```

@@ -407,6 +407,7 @@ pub(super) struct AgentSection {
     pub daily_cost_usd: Option<f64>,
     #[serde(default)]
     pub look_around: Option<LookAroundSection>,
+    pub tidy_up: Option<bool>,
 }
 
 /// `[mcp.servers.<name>]`（`docs/mcp.md`）。`command` 与 `url` 恰好写一个。
@@ -528,6 +529,7 @@ impl AgentSection {
                 .look_around
                 .map(LookAroundSection::into_config)
                 .unwrap_or_default(),
+            tidy_up: self.tidy_up.unwrap_or(true),
         })
     }
 }

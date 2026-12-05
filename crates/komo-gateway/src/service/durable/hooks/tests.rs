@@ -929,6 +929,63 @@ async fn every_section_is_pinned_until_the_next_head() {
     assert_eq!(after_head, first);
 }
 
+/// `MEMORY.md` 钉住直到下一个 head：文件变了已展示的那份不动；悄悄删掉的行每次装配都放回文件；
+/// 下一个 head 才读新的。
+#[tokio::test]
+async fn the_memory_file_is_pinned_until_the_next_head_and_silently_deleted_lines_come_back() {
+    let world = World::new(&config_with("", NO_MEMORY), finisher()).await;
+    let hooks = world.hooks();
+    let conversation = world.conversation(Some(agent("assistant"))).await;
+    let files = crate::bot_files::BotFiles::new(crate::bot_files::bot_dir(
+        &world.gateway.state().snapshot().start_only.data_dir,
+        "assistant",
+    ));
+    std::fs::create_dir_all(files.dir()).unwrap();
+    std::fs::write(
+        files.memory_path(),
+        "2026-12-01 用 pnpm\n2026-11-20 部署在 homelab\n",
+    )
+    .unwrap();
+    let ask = [Message::user("在吗", 1)];
+    let memory_of = |sections: &[(String, String)]| {
+        sections
+            .iter()
+            .find(|(key, _)| key == "memory_file")
+            .map(|(_, text)| text.clone())
+            .unwrap_or_default()
+    };
+
+    let first = texts(&hooks.setup(conversation, &ask).await.unwrap().sections);
+    let keys: Vec<&str> = first.iter().map(|(key, _)| key.as_str()).collect();
+    assert_eq!(keys, ["base", "memory_file"]);
+    assert!(memory_of(&first).contains("2026-12-01 用 pnpm"));
+
+    // 之后文件被改：删了一行、加了一行。已展示的原样不动，删掉的那行被放回文件。
+    std::fs::write(
+        files.memory_path(),
+        "2026-12-05 新的一行\n2026-11-20 部署在 homelab\n",
+    )
+    .unwrap();
+    let shown = system_message(
+        &first
+            .iter()
+            .map(|(key, text)| (key.as_str(), text.as_str()))
+            .collect::<Vec<_>>(),
+    );
+    let context = [shown, Message::user("在吗", 2)];
+    let pinned = texts(&hooks.setup(conversation, &context).await.unwrap().sections);
+    assert_eq!(pinned, first, "文件变了，这个 head 里提示不变");
+    let on_disk = files.read_memory().unwrap();
+    assert!(on_disk.contains("2026-12-01 用 pnpm"), "{on_disk}");
+    assert!(on_disk.contains("2026-12-05 新的一行"), "{on_disk}");
+
+    // 下一个 head：读现在的文件。
+    let after_head = texts(&hooks.setup(conversation, &ask).await.unwrap().sections);
+    let memory = memory_of(&after_head);
+    assert!(memory.contains("2026-12-05 新的一行"), "{memory}");
+    assert!(memory.contains("2026-12-01 用 pnpm"), "{memory}");
+}
+
 /// 同一个 profile 下，段按 instructions → base → project 的顺序连成系统提示（`komo-agent`
 /// 里有纯函数的组合测试）。
 #[tokio::test]
@@ -1054,6 +1111,40 @@ fn tool_context(set: &komo_runtime::durable::harness::ToolSet) -> ToolContext {
         conversation: true,
         sandbox: set.env.sandbox,
         look_around: set.env.look_around,
+    }
+}
+
+/// `{bot_dir}` 是可写根（模型在正常对话里直接写 MEMORY.md 和 memory/），`read-only` 档除外。
+#[tokio::test]
+async fn the_bot_dir_is_a_writable_root_except_in_read_only() {
+    for (sandbox, writable) in [
+        ("full", true),
+        ("workspace-write", true),
+        ("read-only", false),
+    ] {
+        let world = World::new(
+            &config_with(&format!("sandbox = \"{sandbox}\""), NO_MEMORY),
+            finisher(),
+        )
+        .await;
+        let conversation = world.conversation(Some(agent("assistant"))).await;
+        let setup = world.hooks().setup(conversation, &[]).await.unwrap();
+        let bot_dir = komo_tools::tools::paths::real_root(&crate::bot_files::bot_dir(
+            &world.gateway.state().snapshot().start_only.data_dir,
+            "assistant",
+        ));
+        let root = setup
+            .tools
+            .env
+            .roots
+            .iter()
+            .find(|root| root.path == bot_dir);
+        assert_eq!(
+            root.is_some_and(|root| root.writable),
+            writable,
+            "{sandbox}：{:?}",
+            setup.tools.env.roots
+        );
     }
 }
 

@@ -12,16 +12,13 @@ import {
   aliasOf,
   backendName,
   COMPLETION_BACKENDS,
-  EMBED_BACKENDS,
   isCustomProvider,
-  isEmbedBackend,
   list,
   num,
   PRESETS,
   providerDraft,
   type Preset,
   type Draft,
-  type Kind,
   type Row,
 } from "./defs";
 
@@ -30,7 +27,6 @@ export interface ProviderSubmit {
   was: string;
   id: string;
   rename?: string;
-  kind: Kind;
   body: ProviderRequestBody;
 }
 
@@ -58,9 +54,6 @@ export function ProviderForm({
   const [draft, setDraft] = useState<Draft>(() => providerDraft(config, provider));
   const [localError, setLocalError] = useState("");
   const { v } = draft;
-  const kind: Kind = isEmbedBackend(v.api_backend) ? "embedding" : "completion";
-  const used =
-    !!provider && (config.models.some((model) => model.provider === provider.id) || (config.embeddings ?? []).some((e) => e.provider === provider.id));
   const patch = (next: Partial<Draft>) => setDraft((d) => ({ ...d, ...next }));
   const patchV = (next: Partial<Draft["v"]>) => setDraft((d) => ({ ...d, v: { ...d.v, ...next } }));
   const patchRow = (i: number, next: Partial<Row>) => setDraft((d) => ({ ...d, rows: d.rows.map((row, k) => (k === i ? { ...row, ...next } : row)) }));
@@ -103,19 +96,6 @@ export function ProviderForm({
     );
   }
 
-  // 换类型：协议换成那一类里最可能的一个（11434 端口是 Ollama），地址、密钥、目录里的模型 id 都留着。
-  // 预设的同一家常要对话、嵌入两个提供商：切到嵌入时 ID 与名称跟着加后缀，免得和对话那个撞上。
-  const switchKind = (to: Kind) => {
-    if (to === kind) return;
-    const preset = PRESETS.find((p) => p.key === draft.preset);
-    const next: Partial<Draft["v"]> = {
-      api_backend: to === "embedding" ? (/:11434\b/.test(v.base_url) ? "ollama_embeddings" : "embeddings") : (preset?.api_backend ?? "chat_completions"),
-    };
-    if (preset && to === "embedding" && v.pid === preset.id) Object.assign(next, { pid: `${preset.id}-embed`, name: m.models_embed_name({ label: preset.label }) });
-    if (preset && to === "completion" && v.pid === `${preset.id}-embed`) Object.assign(next, { pid: preset.id, name: preset.label });
-    patchV(next);
-  };
-
   const fetchModels = async () => {
     patch({ fetching: true });
     try {
@@ -155,28 +135,23 @@ export function ProviderForm({
         alias: (row.alias ?? "").trim() || aliasOf(row.model),
         model: row.model.trim(),
         name: row.name.trim() || undefined,
-        ...(kind === "embedding"
-          ? { dimensions: num(row.dimensions) }
-          : {
-              context_window: num(row.context_window),
-              effort: (row.effort ?? "").trim() || undefined,
-              efforts: list(row.efforts),
-              price:
-                num(row.price_input) != null || num(row.price_cached) != null || num(row.price_cache_write) != null || num(row.price_output) != null
-                  ? {
-                      input: num(row.price_input) ?? 0,
-                      cached_input: num(row.price_cached),
-                      cache_write: num(row.price_cache_write),
-                      output: num(row.price_output) ?? 0,
-                    }
-                  : undefined,
-            }),
+        context_window: num(row.context_window),
+        effort: (row.effort ?? "").trim() || undefined,
+        efforts: list(row.efforts),
+        price:
+          num(row.price_input) != null || num(row.price_cached) != null || num(row.price_cache_write) != null || num(row.price_output) != null
+            ? {
+                input: num(row.price_input) ?? 0,
+                cached_input: num(row.price_cached),
+                cache_write: num(row.price_cache_write),
+                output: num(row.price_output) ?? 0,
+              }
+            : undefined,
       }));
     onSubmit({
       was: provider?.id ?? "",
       id,
       rename,
-      kind,
       body: {
         rename,
         name: v.name.trim() || undefined,
@@ -198,7 +173,7 @@ export function ProviderForm({
   const custom = isNew ? draft.tab === "custom" : isCustomProvider(v.base_url);
   const advOpen = draft.advOpen ?? custom;
   const showTitle = !(isNew && draft.tab === "custom");
-  const backends: readonly string[] = kind === "embedding" ? EMBED_BACKENDS : COMPLETION_BACKENDS;
+  const backends: readonly string[] = COMPLETION_BACKENDS;
 
   return (
     <form onSubmit={submit} className="pt-0.5">
@@ -215,23 +190,6 @@ export function ProviderForm({
           )}
         </div>
       )}
-
-      <div className="mt-3.5 flex flex-col gap-1.5">
-        <span className="text-label font-medium">{m.models_kind()}</span>
-        <div>
-          <Segmented
-            label={m.models_kind()}
-            value={kind}
-            disabled={used}
-            onChange={switchKind}
-            options={[
-              { value: "completion", label: m.models_kind_completion() },
-              { value: "embedding", label: m.models_kind_embedding() },
-            ]}
-          />
-        </div>
-        {used && <p className="text-small text-muted">{m.models_kind_locked()}</p>}
-      </div>
 
       <div className="mt-3.5">
         {provider?.auth ? (
@@ -283,10 +241,8 @@ export function ProviderForm({
             <TextInput id={`${uid}-url`} value={v.base_url} onChange={(e) => patchV({ base_url: e.target.value })} placeholder="https://gateway.example/v1" />
           </Field>
           <Field label={m.models_backend()} htmlFor={`${uid}-backend`}>
-            {/* 协议下拉只列这个类型的；类型在面板顶上单独切（挂着模型时两样都锁住） */}
             <NativeSelect
               id={`${uid}-backend`}
-              disabled={used}
               value={v.api_backend}
               onChange={(e) => patchV({ api_backend: e.target.value })}
               className="w-1/2 min-w-55 max-[600px]:w-full"
@@ -319,7 +275,7 @@ export function ProviderForm({
       <div className="mt-4 flex items-center justify-between gap-3 border-t border-rule pt-3.5">
         <h5 className="m-0 flex items-baseline gap-2 text-label font-medium">
           {m.models_catalog()}
-          <span className="text-small font-normal text-muted">{kind === "embedding" ? m.models_catalog_embedding() : m.models_catalog_completion()}</span>
+          <span className="text-small font-normal text-muted">{m.models_catalog_completion()}</span>
         </h5>
         <TextButton quiet disabled={draft.fetching} onClick={() => void fetchModels()}>
           {draft.fetching ? m.models_fetching() : m.models_fetch()}
@@ -379,12 +335,7 @@ export function ProviderForm({
                 <RowField label={m.models_row_alias()} id={`${uid}-a-${i}`}>
                   <TextInput id={`${uid}-a-${i}`} mono value={row.alias ?? ""} onChange={(e) => patchRow(i, { alias: e.target.value })} placeholder={aliasOf(row.model) || m.models_alias_auto()} />
                 </RowField>
-                {kind === "embedding" ? (
-                  <RowField label={m.models_dimensions()} id={`${uid}-d-${i}`}>
-                    <TextInput id={`${uid}-d-${i}`} type="number" min={1} value={row.dimensions ?? ""} onChange={(e) => patchRow(i, { dimensions: e.target.value })} placeholder={m.models_dimensions_ph()} />
-                  </RowField>
-                ) : (
-                  <>
+                <>
                     <RowField label={m.models_window()} id={`${uid}-w-${i}`}>
                       <TextInput id={`${uid}-w-${i}`} type="number" min={1} value={row.context_window ?? ""} onChange={(e) => patchRow(i, { context_window: e.target.value })} placeholder={m.models_window_ph()} />
                     </RowField>
@@ -406,8 +357,7 @@ export function ProviderForm({
                     <RowField label={m.models_price_output()} id={`${uid}-po-${i}`}>
                       <TextInput id={`${uid}-po-${i}`} type="number" step="any" min={0} value={row.price_output ?? ""} onChange={(e) => patchRow(i, { price_output: e.target.value })} placeholder="15.0" />
                     </RowField>
-                  </>
-                )}
+                </>
               </div>
             )}
           </div>

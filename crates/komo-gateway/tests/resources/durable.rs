@@ -1,5 +1,5 @@
-//! 资源命名空间在 Durable 存储上（`docs/storage-durable-d5.md` W4b）：与 `../main.rs` 同名的 5 个，
-//! Gateway 跑在新存储上。
+//! `artifact://` 与本地路径在 Durable 存储上（`docs/storage-durable-d5.md` W4b）。`skill://` 与 `tool://`
+//! 随 lean 阶段 6 删除，对应的两条测试一并删了。
 //!
 //! 与 Legacy 不同的断言（各测试里另有说明）：
 //!
@@ -17,7 +17,7 @@
 use std::sync::Arc;
 
 use komo_gateway::service::test_support::harness::{
-    DEFAULT_ENV, FakeLlm, Home, text_round, write_home,
+    FakeLlm, text_round,
 };
 use komo_kernel::types::status::RunState;
 
@@ -26,7 +26,7 @@ use super::{config, fed_back, home_with, read_call, tools};
 /// `read` 一个 workspace 里的真文件：正文回来。
 #[tokio::test]
 async fn a_local_path_reads_as_plain_content_without_resource_semantics() {
-    let home = home_with(&config(&tools("\"read\", \"rg\"")));
+    let home = home_with(&config(&tools("\"read\"")));
     let file = home.workspace().join("笔记.txt");
     std::fs::create_dir_all(home.workspace()).expect("工作目录");
     std::fs::write(&file, "本地文件的内容\n").expect("写文件");
@@ -53,104 +53,11 @@ async fn a_local_path_reads_as_plain_content_without_resource_semantics() {
     gw.stop().await;
 }
 
-/// 数据目录里一份真 skill：`read("skill://review/SKILL.md")` 读到正文（计划里的逻辑 URI 见文件头说明）。
-#[tokio::test]
-async fn a_skill_uri_reads_and_the_plan_names_the_logical_uri() {
-    let home = Home::new();
-    let skill_dir = home.path().join("skills");
-    let skill = skill_dir.join("review").join("SKILL.md");
-    std::fs::create_dir_all(skill.parent().expect("skill 目录")).expect("建 skill 目录");
-    std::fs::write(
-        &skill,
-        "---\nname: review\ndescription: 怎么审一个 PR\n---\n# 审查步骤\n先看 diff。\n",
-    )
-    .expect("写 SKILL.md");
-    write_home(
-        home.path(),
-        &config(&format!(
-            "[paths]\nskill_dirs = [\"{}\"]\n\n{}",
-            skill_dir.display(),
-            tools("\"read\", \"rg\"")
-        )),
-        DEFAULT_ENV,
-    );
-
-    let llm = FakeLlm::new(vec![vec![
-        read_call(1, "pc-skill", "skill://review/SKILL.md"),
-        text_round(2, "看过了。"),
-    ]]);
-    let gw = home.start(Arc::clone(&llm)).await;
-    let session = gw.open_session().await;
-    let run = gw
-        .submit(&session, "res-skill", "按审查 skill 看一遍")
-        .await
-        .run;
-    let detail = gw.wait_terminal(&run).await;
-    assert_eq!(detail.summary.state, RunState::Completed, "{detail:?}");
-
-    let results = fed_back(&llm);
-    assert_eq!(results.len(), 1, "{results:?}");
-    assert!(
-        !results[0].1,
-        "skill 是只读根，直接读得到：{}",
-        results[0].0
-    );
-    assert!(
-        results[0].0.contains("先看 diff"),
-        "拿到的是那份 SKILL.md 的正文：{}",
-        results[0].0
-    );
-
-    gw.stop().await;
-}
-
-/// `tool://` 是**虚拟入口**：面内的读到 JSON Schema；面外的在 `prepare` 就拒绝。
-#[tokio::test]
-async fn tool_uris_read_schema_inside_the_surface_and_are_refused_outside_it() {
-    let home = home_with(&config(&tools("\"read\", \"rg\"")));
-    let llm = FakeLlm::new(vec![vec![
-        read_call(1, "pc-in", "tool://read/schema"),
-        read_call(2, "pc-out", "tool://write/schema"),
-        text_round(3, "看完了。"),
-    ]]);
-    let gw = home.start(Arc::clone(&llm)).await;
-    let session = gw.open_session().await;
-    let run = gw.submit(&session, "res-tool", "看看工具说明").await.run;
-    let detail = gw.wait_terminal(&run).await;
-    assert_eq!(detail.summary.state, RunState::Completed, "{detail:?}");
-
-    let results = fed_back(&llm);
-    assert_eq!(results.len(), 2, "两次读，两条结果：{results:?}");
-
-    // 面内：真的给了 read 的 JSON Schema。
-    assert!(!results[0].1, "面内的工具读得到：{}", results[0].0);
-    assert!(
-        results[0].0.contains("\"properties\"") && results[0].0.contains("\"path\""),
-        "面内读到的是 JSON Schema：{}",
-        results[0].0
-    );
-
-    // 面外：拒绝，而且是一句说清原因的话。
-    assert!(results[1].1, "面外的工具是错误结果：{}", results[1].0);
-    assert!(
-        !results[1].0.contains("\"properties\""),
-        "被拒绝的调用什么都没给回来：{}",
-        results[1].0
-    );
-    assert!(
-        results[1].0.contains("不在这次能力面里") && results[1].0.contains("write"),
-        "那句话要说清是哪个工具、这次能用哪些：{}",
-        results[1].0
-    );
-
-    gw.stop().await;
-}
-
 /// 会话目录 `artifacts/<run>/` 里的历史产物仍可用 `artifact://files/<run>/<名字>` 读回；**重启 Gateway**
 /// （同一个数据目录）之后读到的正文与之前一致。
 #[tokio::test]
 async fn historical_artifacts_stay_readable_after_a_restart() {
-    let home = home_with(&config(&tools("\"read\", \"rg\"")));
+    let home = home_with(&config(&tools("\"read\"")));
     let llm = FakeLlm::new(vec![vec![
         read_call(1, "pc-read", "artifact://files/run-old/报告.md"),
         text_round(2, "读到了。"),
@@ -199,7 +106,7 @@ async fn historical_artifacts_stay_readable_after_a_restart() {
 /// 实输出路径去乙会话读：入口指的是乙会话自己的 `tool-output/`，那儿没有这份文件。
 #[tokio::test]
 async fn another_sessions_run_is_out_of_reach() {
-    let home = home_with(&config(&tools("\"read\", \"rg\"")));
+    let home = home_with(&config(&tools("\"read\"")));
     // 会话 A：读一个本地文件，于是有了它自己的 `tool-output/…`。
     let file = home.workspace().join("甲会话的文件.txt");
     std::fs::create_dir_all(home.workspace()).expect("工作目录");

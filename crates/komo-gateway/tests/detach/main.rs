@@ -1,6 +1,6 @@
 //! 长 `bash` 命令自动转后台（`docs/monitor.md` §8）：对话会话里跑过 `detach_after_secs`
 //! 还没完的命令，这次调用立刻带着「已转后台 #id」收尾，进程留在 Gateway 手里，结束时交回一条
-//! `bash-done:` 消息；`monitor_stop` 停得掉它；超时在后台照样生效；Gateway 重启时没交回的
+//! `bash-done:` 消息；操作者的 `komo monitor stop`（`POST /v1/monitors/{handle}/stop`）停得掉它；超时在后台照样生效；Gateway 重启时没交回的
 //! 那条补一句"结果不明"。
 //!
 //! 真数据目录、真 `service::start`、真子进程；模型是按输入分流的脚本。
@@ -21,7 +21,7 @@ default_agent = "assistant"
 
 [agents.assistant]
 instructions = "你是助手。"
-tools = ["monitor_stop", "bash"]
+tools = ["bash"]
 
 [model.main]
 type = "completion"
@@ -45,7 +45,6 @@ detach_after_secs = {detach_after_secs}
 /// 按这一段最后一条用户输入分流：
 ///
 /// - `跑：<命令>` / `限时跑：<命令>` → 调 `bash`（后者 `timeout_secs = 3`），再念出工具结果；
-/// - `停：<短号>` → 调 `monitor_stop`；
 /// - `[后台命令 …` → 记下，回一句"收到"；
 /// - 其他 → 原样回一句。
 struct DetachLlm {
@@ -87,8 +86,6 @@ impl LlmClient for DetachLlm {
             )
         } else if let Some(command) = input.strip_prefix("跑：") {
             Script::Call("bash", serde_json::json!({ "command": command }))
-        } else if let Some(id) = input.strip_prefix("停：") {
-            Script::Call("monitor_stop", serde_json::json!({ "monitor_id": id }))
         } else {
             Script::Reply(input)
         };

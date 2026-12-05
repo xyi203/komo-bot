@@ -15,7 +15,6 @@ use std::sync::Arc;
 
 use komo_kernel::traits::Tool;
 use komo_kernel::types::surface::AgentSurface;
-use komo_kernel::types::tool::{ToolExposure, ToolNamespace};
 
 pub struct ToolExecutor {
     /// 全局工具目录。启动后会追加（[`Self::install`]：登录后才连上、热重载新加的 MCP 服务器，
@@ -182,7 +181,6 @@ impl ToolExecutor {
 
     /// 交给模型的工具 Schema：只有 `codemode` 一项（`docs/lean.md` §2.1）——能力面里的其余工具
     /// （bash、read、edit、MCP……）都在脚本里调，调得到但不进模型的 schema；隐藏 schema 不等于撤权。
-    /// 没有接 codemode 的执行器（测试装配）就是空的。
     ///
     /// 名字在能力面里却没有实现，是装配错误（目录与能力面不同源），这里跳过并在日志里
     /// 说一声——把没有 schema 的工具交给模型没有意义，而静默地补一条假 schema 更坏。
@@ -190,63 +188,11 @@ impl ToolExecutor {
         &self,
         surface: &AgentSurface,
     ) -> Vec<komo_kernel::types::tool::ToolDefinition> {
-        self.surface_definitions(surface, false)
-    }
-
-    /// 能力面里全部工具的说明，包括只在 codemode 里调的那些：`tool://` 的挂载与脚本里的
-    /// 发现函数用它。
-    pub fn callable_definitions_for(
-        &self,
-        surface: &AgentSurface,
-    ) -> Vec<komo_kernel::types::tool::ToolDefinition> {
-        self.surface_definitions(surface, true)
-    }
-
-    /// 系统提示服务器段要列的那些工具组：能力面里有 `exposure = codemode` 的工具、而且这次
-    /// 真的调得到 codemode。codemode 不在时一组都不列——说了"在脚本里调"也调不到。
-    pub fn namespaces_for(&self, surface: &AgentSurface) -> Vec<ToolNamespace> {
-        if !self.can_run_codemode(surface) {
-            return Vec::new();
-        }
-        let tools = self.tools();
-        let mut namespaces: Vec<ToolNamespace> = Vec::new();
-        for name in surface.names() {
-            let Some(tool) = tools.get(name) else {
-                continue;
-            };
-            if tool.exposure() != ToolExposure::Codemode {
-                continue;
-            }
-            if let Some(namespace) = tool.namespace()
-                && !namespaces.iter().any(|known| known.name == namespace.name)
-            {
-                namespaces.push(namespace);
-            }
-        }
-        namespaces
-    }
-
-    /// 这次运行调得到 codemode：能力面里有它，这台 Gateway 也接了 worker。
-    fn can_run_codemode(&self, surface: &AgentSurface) -> bool {
-        self.codemode.is_some()
-            && surface.allows(crate::tools::codemode::CODEMODE_TOOL)
-            && self
-                .tools()
-                .contains_key(crate::tools::codemode::CODEMODE_TOOL)
-    }
-
-    fn surface_definitions(
-        &self,
-        surface: &AgentSurface,
-        include_codemode_only: bool,
-    ) -> Vec<komo_kernel::types::tool::ToolDefinition> {
         let tools = self.tools();
         surface
             .names()
             .iter()
-            .filter(|name| {
-                include_codemode_only || name.as_str() == crate::tools::codemode::CODEMODE_TOOL
-            })
+            .filter(|name| name.as_str() == crate::tools::codemode::CODEMODE_TOOL)
             .filter_map(|name| match tools.get(name) {
                 Some(tool) => Some(tool.definition()),
                 // 热重载撤掉的 MCP 工具：在跑的 Run 的能力面里还有名字，不再给模型看（照 pi 的

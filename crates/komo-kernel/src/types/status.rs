@@ -174,6 +174,7 @@ impl SessionState {
 /// ToolCall 的状态（§8.4）。`uncertain` 是这里的状态，不是 Run 的——副作用可能已经
 /// 发生而完整输出没有落盘，这段窗口必须保留，不能用"重试成功"盖掉（§8.6）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ToolCallState {
     /// 计划已持久保存，确定尚未执行。

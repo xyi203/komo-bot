@@ -514,7 +514,7 @@ fn a_reset_in_a_run_closes_it_so_the_following_input_starts_a_new_run() {
 #[test]
 fn a_memory_recall_block_is_an_injection_on_its_run_not_a_user_message() {
     use crate::durable::message::HOST_ORIGIN_KEY;
-    use crate::durable::recall::{MEMORY_RECALL_ENTRY_KIND, MEMORY_REVOKE_ENTRY_KIND};
+    use crate::durable::recall::MEMORY_RECALL_ENTRY_KIND;
 
     let mut block = Message::user("[已知记忆]\n- 发布工单默认 saas 〔· m-1@2〕", 3000);
     if let Message::User(user) = &mut block {
@@ -527,7 +527,7 @@ fn a_memory_recall_block_is_an_injection_on_its_run_not_a_user_message() {
             .with_data(
                 json!({"submission": 1, "uses": [{"memory": "m-1", "revision": 2}], "at": 3}),
             ),
-        entry(4, MEMORY_REVOKE_ENTRY_KIND).with_edits(vec![ContextEdit::omit(eid(3))]),
+        entry(4, "komo.memory.revoke").with_edits(vec![ContextEdit::omit(eid(3))]),
         assistant(5, "好", &[]),
         settled(6, 1, Some(5)),
     ];
@@ -559,7 +559,7 @@ fn a_memory_recall_block_is_an_injection_on_its_run_not_a_user_message() {
 /// 一起出去，界面靠它显示；提供方之后删了它、旧块被改写，显示的仍是当时注入的那句。
 #[test]
 fn a_recall_block_carries_external_texts_onto_its_injection() {
-    use crate::durable::recall::{MEMORY_RECALL_ENTRY_KIND, MEMORY_REVOKE_ENTRY_KIND};
+    use crate::durable::recall::MEMORY_RECALL_ENTRY_KIND;
 
     let entries = vec![
         user(2, "空调怎么设"),
@@ -574,7 +574,7 @@ fn a_recall_block_carries_external_texts_onto_its_injection() {
                 "at": 3,
                 "external": [{"memory": "hindsight:x-1", "text": "卧室空调设 27 度"}],
             })),
-        entry(4, MEMORY_REVOKE_ENTRY_KIND).with_edits(vec![ContextEdit::omit(eid(3))]),
+        entry(4, "komo.memory.revoke").with_edits(vec![ContextEdit::omit(eid(3))]),
         assistant(5, "好", &[]),
         settled(6, 1, Some(5)),
     ];

@@ -478,17 +478,13 @@ text({
 }
 
 #[tokio::test]
-async fn the_clock_and_entropy_come_from_the_host_and_are_deterministic() {
-    let make_nondet = || -> NondetHandler {
-        Arc::new(|request| match request {
-            Nondet::Clock => Ok(json!(86_400.5)),
-            Nondet::Urandom { size } => Ok(json!("ab".repeat(*size))),
-            Nondet::Deliver { .. } => Err("unexpected".into()),
-        })
-    };
-    let code = "text([Date.now(), new Date().toISOString(), Math.random(), Math.random()]);";
-    let a = Worker::in_process()
-        .with_nondet(make_nondet())
+async fn the_clock_and_entropy_come_from_the_host() {
+    let code = "text([Date.now(), Math.random(), Math.random()]);";
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let outcome = Worker::in_process()
         .run(
             code,
             &[],
@@ -497,21 +493,13 @@ async fn the_clock_and_entropy_come_from_the_host_and_are_deterministic() {
             |_, _| async { Err(String::new()) },
         )
         .await;
-    let b = Worker::in_process()
-        .with_nondet(make_nondet())
-        .run(
-            code,
-            &[],
-            &ScriptCatalog::default(),
-            TIMEOUT,
-            |_, _| async { Err(String::new()) },
-        )
-        .await;
-    assert_eq!(a.error, None);
-    assert_eq!(a.outputs, b.outputs);
-    let parsed: Value = serde_json::from_str(&a.outputs[0]).unwrap();
-    assert_eq!(parsed[0], 86_400_500i64);
-    assert_eq!(parsed[1], "1970-01-02T00:00:00.500Z");
+    assert_eq!(outcome.error, None);
+    let parsed: Value = serde_json::from_str(&outcome.outputs[0]).unwrap();
+    let now = parsed[0].as_i64().unwrap();
+    assert!((before - 1000..before + 60_000).contains(&now), "{now}");
+    let (one, two) = (parsed[1].as_f64().unwrap(), parsed[2].as_f64().unwrap());
+    assert!((0.0..1.0).contains(&one) && (0.0..1.0).contains(&two));
+    assert_ne!(one, two);
 }
 
 #[tokio::test]
@@ -755,7 +743,6 @@ fn infinite_loop_stops_cleanly_in_process_by_fuel_and_deadline() {
             match ask {
                 Nondet::Clock => Ok(json!(0.0)),
                 Nondet::Urandom { size } => Ok(json!("01".repeat(*size))),
-                Nondet::Deliver { .. } => Err("unused".into()),
             }
         }
         fn text(&mut self, _: String) -> Result<(), String> {

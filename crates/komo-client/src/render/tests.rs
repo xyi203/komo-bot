@@ -59,7 +59,6 @@ mod fixture {
                 env: None,
             },
             recovery: RecoveryMode::NoSafeRecovery,
-            then_run: None,
         }
     }
 

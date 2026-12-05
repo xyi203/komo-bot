@@ -92,17 +92,17 @@ text(e.status);
     assert_eq!(read("b.txt"), "beta\n");
 }
 
-/// 编排工具在脚本里仍调不了：字面写着 `tools.task(` 的脚本在运行前就被拒，前面那句 `text` 也没机会跑；
-/// 绕过字面写法（`tools["task"]`）也调不到，`task` 不在脚本的工具表里。
+/// 脚本里不能再调 `codemode`：字面写着 `tools.codemode(` 的脚本在运行前就被拒，前面那句 `text` 也没机会跑；
+/// 旧的 `task` / `write` / `rg` 工具已经删了，脚本的工具表里没有它们，`tools["task"]` 也调不到。
 #[tokio::test]
-async fn orchestration_inside_a_script_is_refused_literally_and_through_bracket_lookup() {
+async fn a_recursive_script_is_refused_literally_and_removed_tools_are_not_there() {
     let home = Home::new();
     let (_, _, result) = run_script(
         &home,
-        "text('started');\nawait tools.task({ prompt: 'x' });\n",
+        "text('started');\nawait tools.codemode({ description: 'x', code: 'text(1)' });\n",
     )
     .await;
-    assert!(result.contains("脚本里调不了 task"), "{result}");
+    assert!(result.contains("脚本里调不了 codemode"), "{result}");
     assert!(!result.contains("started"), "脚本不该跑过：{result}");
 
     let code = r#"

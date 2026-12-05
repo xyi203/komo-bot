@@ -12,12 +12,9 @@ fn input(instructions: Option<&str>) -> ContextInput {
         instructions: instructions.map(str::to_string),
         project_files: Vec::new(),
         workspace: PathBuf::from("/tmp/w"),
-        tools: vec!["read".into()],
-        mcp_servers: Vec::new(),
         skills_dirs: Vec::new(),
         bot_dir: PathBuf::from("/tmp/bot"),
         memory_file: None,
-        invocation: InvocationContext::Main,
         background_task: false,
     }
 }
@@ -82,7 +79,6 @@ fn system_sections_are_keyed_in_prompt_order_and_skip_the_empty_ones() {
             content: "规范".into(),
         }],
         skills_dirs: vec!["/s".into()],
-        tools: vec!["bash".into()],
         ..input(Some("你是 coder。"))
     });
     let keys: Vec<&str> = sections.iter().map(|(key, _)| key.as_str()).collect();
@@ -96,21 +92,12 @@ fn system_sections_are_keyed_in_prompt_order_and_skip_the_empty_ones() {
     assert_eq!(keys, ["base"]);
 }
 
-/// 一个 head 内系统提示逐字节不变：同一份事实连续装配 20 次完全相同；工具表、MCP 服务器怎么变
-/// 都不影响（lean `base` 不含会变的事实）。
+/// 一个 head 内系统提示逐字节不变：同一份事实连续装配 20 次完全相同（lean `base` 不含会变的事实）。
 #[test]
 fn the_lean_prompt_is_byte_stable_across_twenty_assemblies() {
     let first = prompt_of(&input(Some("你是 coder。")));
     for round in 0..20 {
-        let varied = ContextInput {
-            tools: if round % 2 == 0 {
-                vec!["codemode".into()]
-            } else {
-                vec!["read".into(), "bash".into(), "komo".into()]
-            },
-            ..input(Some("你是 coder。"))
-        };
-        assert_eq!(first, prompt_of(&varied), "第 {round} 次");
+        assert_eq!(first, prompt_of(&input(Some("你是 coder。"))), "第 {round} 次");
     }
 }
 
@@ -124,7 +111,7 @@ fn the_worker_line_keeps_the_status_endings_and_says_nobody_can_answer() {
     );
 }
 
-/// `MEMORY.md` 是 `project` 之后的一段，正文原样；空白或没有就不出现。子代理的提示里没有它。
+/// `MEMORY.md` 是 `project` 之后的一段，正文原样；空白或没有就不出现。
 #[test]
 fn the_memory_file_is_a_section_after_project_and_empty_ones_are_skipped() {
     let sections = system_sections(&ContextInput {

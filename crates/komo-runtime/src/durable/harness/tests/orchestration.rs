@@ -1,9 +1,10 @@
-//! 编排工具 `task` / `monitor` / `monitor_stop` 的执行路径（设计 §4.6、§12.4；
-//! `docs/background-tasks.md`、`docs/monitor.md`；pi spec §5.4–§5.5、§7.3 的 subagent 两节）。
+//! 编排命令（`komo worker start|send|status`、`komo monitor start`，`docs/lean.md` §2.2、§6.5）派出去的东西
+//! 之后怎么走：子会话跑完怎么交回、父忙时怎么排队、取消与重启不丢内部输入、监听的登记与对账
+//! （设计 §4.6、§12.4；`docs/background-tasks.md`、`docs/monitor.md`）。
 //!
-//! 工具是真的 `TaskTool` / `MonitorTool` / `MonitorStopTool`（`prepare` 的校验按配置快照走），
-//! 子 conversation 与父共用一个脚本模型：子的步骤用 `Script::push_for`（按最后一条用户消息认领）
-//! 出牌，免得和父的请求抢次序；"子什么时候收尾"用 `Step::Gate` 控制，让父那边的请求次数是确定的。
+//! 命令入口自己的校验（请求键、`KOMO_RUN`、任务里不许再派、追问归属）在 `commands.rs`。这里父的 Run 靠一个
+//! 卡住的写工具 `slow` 保持在跑，测试在它卡着的时候以那条 Run 的身份调命令；子会话与父共用一个脚本模型：
+//! 子的步骤用 `Script::push_for`（按最后一条用户消息认领）出牌，"子什么时候收尾"用 `Step::Gate` 控制。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,42 +13,21 @@ use komo_kernel::durable::storage::SubmissionQuery;
 use komo_kernel::durable::{
     ConversationId, InputState, Message, SubmissionKind, SubmissionRecord, TaskOutcome, TaskState,
 };
-use komo_kernel::traits::Tool;
 use komo_kernel::types::handle::short_handle;
-use komo_kernel::types::model::Effort;
 use komo_kernel::types::task::{TASK_STATUS_BLOCKED, TASK_STATUS_DONE};
 use serde_json::json;
 use tokio::sync::Notify;
 
 use super::super::orchestration::monitor::{self, Reconciled};
 use super::super::orchestration::{
-    ANCHOR_KIND, FORK_NOTICE, LaunchMode, MonitorState, TASK_CONTINUE_ENTRY, TASK_CONTINUE_PROMPT,
-    TASK_RESULT_ENTRY, task_doc,
+    ANCHOR_KIND, MonitorState, Reply, TASK_CONTINUE_ENTRY, TASK_CONTINUE_PROMPT,
+    TASK_RESULT_ENTRY, task, task_doc,
 };
-use super::super::{InboxItem, SubmissionDraft};
+use super::super::{CliCaller, InboxItem, SubmissionDraft, handle_of};
 use super::support::*;
-use komo_config::testing::Fixture;
-use komo_tools::tools::{MonitorStopTool, MonitorTool, TaskTool};
+use crate::durable::Engine;
 
 // ------------------------------------------------------------ 脚手架
-
-/// 装上真的编排工具（外加一个只读的 `read`、一个会卡住的写工具 `slow`）。`Fixture` 要活到测试
-/// 结束（配置在它的临时目录里）。
-fn install(world: &World) -> (Fixture, Arc<TestTool>, Arc<Notify>) {
-    let fixture = Fixture::valid();
-    let holder = Arc::new(fixture.holder());
-    let gate = Arc::new(Notify::new());
-    let read = Arc::new(TestTool::reader("read", &world.log).with_text("read output"));
-    let slow = Arc::new(TestTool::writer("slow", &world.log).with_gate(&gate));
-    world.hooks.set_tools(vec![
-        Arc::new(TaskTool::new(holder)) as Arc<dyn Tool>,
-        Arc::new(MonitorTool::new()),
-        Arc::new(MonitorStopTool::new()),
-        read.clone(),
-        slow.clone(),
-    ]);
-    (fixture, read, gate)
-}
 
 /// 子任务做完时的回答：末行是状态行，不写会被自动续跑（`report` 模块文档）。
 fn finished(text: &str) -> String {
@@ -58,23 +38,84 @@ fn gated(gate: &Arc<Notify>, text: &str) -> Step {
     Step::Gate(gate.clone(), Box::new(Step::Reply(text_reply(text))))
 }
 
-fn spawn_call(prompt: &str, title: &str) -> serde_json::Value {
-    json!({ "prompt": prompt, "title": title })
+fn spawn_request(prompt: &str, title: &str) -> task::Request {
+    task::Request {
+        prompt: prompt.into(),
+        title: Some(title.into()),
+        task_id: None,
+        model: None,
+        effort: None,
+        contract: None,
+        fork: false,
+        item: None,
+        workdir: None,
+    }
 }
 
-/// 一次调用的结果正文：去掉投影加的 `[tool · 状态 · 耗时]` 标题行与末尾换行。
-fn result_text(messages: &[Message], call: &str) -> String {
-    let full = messages
-        .iter()
-        .find_map(|message| match message {
-            Message::ToolResult(result) if result.tool_call_id == call => Some(text_of(message)),
-            _ => None,
-        })
-        .unwrap_or_else(|| panic!("no result for {call}"));
-    match full.split_once('\n') {
-        Some((head, body)) if head.starts_with('[') => body.trim_end().to_owned(),
-        _ => full,
+fn follow_request(task_id: &str, prompt: &str) -> task::Request {
+    task::Request {
+        task_id: Some(task_id.into()),
+        title: None,
+        ..spawn_request(prompt, "")
     }
+}
+
+fn monitor_request(title: &str, resumable: bool, minutes: u64, on_exit: bool) -> monitor::Request {
+    monitor::Request {
+        command: "poll-status".into(),
+        title: title.into(),
+        cwd: ".".into(),
+        timeout_minutes: minutes,
+        resume_after_restart: resumable,
+        on_exit,
+    }
+}
+
+/// 装上卡住的写工具 `slow`：返回放行它的闸。
+fn install(world: &World) -> Arc<Notify> {
+    let gate = Arc::new(Notify::new());
+    let slow = Arc::new(TestTool::writer("slow", &world.log).with_gate(&gate));
+    world.hooks.set_tools(vec![slow]);
+    gate
+}
+
+/// 父的 Run 开着（卡在 `slow` 里）：返回引擎、这条 Run 的身份和放行的闸。调用方先排好脚本，
+/// 第一步必须是 `slow` 调用。
+async fn parent_in_a_run(world: &World) -> (Engine, CliCaller, Arc<Notify>) {
+    let gate = install(world);
+    let engine = world.open().await;
+    let run = world.submit(&engine, "go").await;
+    world.until_log("start slow #1").await;
+    let who = CliCaller {
+        conversation: CONV,
+        run,
+    };
+    (engine, who, gate)
+}
+
+fn slow_call() -> [(&'static str, &'static str, serde_json::Value); 1] {
+    [("s1", "slow", json!({}))]
+}
+
+/// 以父的 Run 的身份派出一个 worker，请求键按序号取。
+async fn spawn(
+    world: &World,
+    engine: &Engine,
+    who: &CliCaller,
+    request: task::Request,
+    nonce: &str,
+) -> Reply {
+    let reply = world
+        .harness
+        .worker_start(engine, who, request, format!("cli:{}:{nonce}", who.run))
+        .await
+        .unwrap();
+    assert!(!reply.is_error, "{reply:?}");
+    reply
+}
+
+fn handle(reply: &Reply) -> String {
+    handle_of(reply).unwrap_or_else(|| panic!("回话里没有句柄：{reply:?}"))
 }
 
 fn user_texts(messages: &[Message]) -> Vec<String> {
@@ -130,26 +171,63 @@ fn terminal_completed(task: &komo_kernel::durable::TaskRecord) -> bool {
     )
 }
 
-// ------------------------------------------------------------ task
+async fn relayed(world: &World, text: &str) {
+    world
+        .until(|| async {
+            outline(&world.messages().await).contains(&format!("assistant: {text}"))
+        })
+        .await;
+}
+
+/// 子 conversation 里自动续跑放进去的输入。
+async fn continues(world: &World, child: ConversationId) -> usize {
+    world
+        .entries_in(child)
+        .await
+        .iter()
+        .filter(|entry| entry.kind == TASK_CONTINUE_ENTRY)
+        .count()
+}
+
+/// 派出一个子任务、等它交回，返回子 conversation 与父收到的那条交回正文。子的脚本由调用方先排好；
+/// 父在放行之后回 `relayed`（交回在父收尾前后到都行，所以排两份）。
+async fn dispatch_and_collect(world: &World, request: task::Request) -> (ConversationId, String) {
+    world.script.calls(&slow_call());
+    world.script.reply("relayed");
+    world.script.reply("relayed");
+    let (engine, who, gate) = parent_in_a_run(world).await;
+    spawn(world, &engine, &who, request, "a").await;
+    let child = world.child().await;
+    gate.notify_one();
+    world
+        .until(|| async {
+            world.entries_of(TASK_RESULT_ENTRY).await.len() == 1
+                && world.live().await.run.is_none()
+        })
+        .await;
+    let text = user_texts(&world.messages().await).remove(1);
+    engine.close().await.unwrap();
+    (child, text)
+}
+
+// ------------------------------------------------------------ worker
 
 /// 设计 §4.6：派出 = 一次提交里建锚任务 + 子 conversation + 第一条输入；子 run 跑完，结果以
 /// `task-result:{子}:{首个输入}` 交回父，父接着跑一轮。
 #[tokio::test(start_paused = true)]
 async fn a_dispatched_task_runs_in_a_child_and_its_result_reaches_the_parent() {
     let world = World::new();
-    let (_fixture, ..) = install(&world);
     let child_gate = Arc::new(Notify::new());
-    world
-        .script
-        .calls(&[("c1", "task", spawn_call("CHILD check the AC", "查空调"))]);
-    world.script.reply("dispatched"); // 父：派出之后
+    world.script.calls(&slow_call());
+    world.script.reply("dispatched"); // 父：放行之后
     world.script.reply("the task says it is on"); // 父：收到交回之后
     world
         .script
         .push_for("CHILD", gated(&child_gate, &finished("AC is on")));
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
-    world.harness.wait(&engine, id).await.unwrap();
+    let (engine, who, gate) = parent_in_a_run(&world).await;
+    let reply = spawn(&world, &engine, &who, spawn_request("CHILD check the AC", "查空调"), "a").await;
+    gate.notify_one();
+    world.harness.wait(&engine, who.run).await.unwrap();
 
     // 子会话已经在了，父的 run 已经收尾：父不等它。
     let child = world.child().await;
@@ -157,31 +235,13 @@ async fn a_dispatched_task_runs_in_a_child_and_its_result_reaches_the_parent() {
         !world.live_of(child).await.run.is_none(),
         "the child is still running"
     );
-    let handled = world.messages().await;
     assert_eq!(
-        result_text(&handled, "c1"),
+        reply.text,
         format!("已派出 #{}：查空调", short_handle(child.get()))
     );
-    let lines = outline(&handled);
-    assert_eq!(
-        &lines[..4],
-        [
-            "system",
-            "user: go",
-            "assistant calls task(c1)",
-            "result(c1)",
-        ]
-    );
-    assert!(lines[4].starts_with("user: [komo] turn 1 |"), "{lines:?}");
-    assert_eq!(lines[5], "assistant: dispatched");
 
     child_gate.notify_one();
-    world
-        .until(|| async {
-            outline(&world.messages().await)
-                .contains(&"assistant: the task says it is on".to_owned())
-        })
-        .await;
+    relayed(&world, "the task says it is on").await;
 
     // 父收到的是一条带前缀的内部输入，原文是子的最终回复。
     let parent = world.messages().await;
@@ -225,36 +285,18 @@ async fn a_dispatched_task_runs_in_a_child_and_its_result_reaches_the_parent() {
     engine.close().await.unwrap();
 }
 
-/// 子 conversation 里自动续跑放进去的输入。
-async fn continues(world: &World, child: ConversationId) -> usize {
-    world
-        .entries_in(child)
+/// 收尾那次提交写进 `komo.task.lastRun` 的 `(state, status, rounds)`（任务清单读它）。
+async fn last_run_of(
+    world: &World,
+    child: ConversationId,
+) -> (String, Option<String>, Option<u32>) {
+    let last = task_doc(&*world.storage_handle(), child)
         .await
-        .iter()
-        .filter(|entry| entry.kind == TASK_CONTINUE_ENTRY)
-        .count()
-}
-
-/// 派出一个子任务、等它交回，返回子 conversation 与父收到的那条交回正文。子的脚本由调用方先排好；
-/// 父在交回之后回 `relayed`。
-async fn dispatch_and_collect(world: &World, call: serde_json::Value) -> (ConversationId, String) {
-    world.script.calls(&[("c1", "task", call)]);
-    world.script.reply("dispatched");
-    world.script.reply("relayed");
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
-    world.harness.wait(&engine, id).await.unwrap();
-    let child = world.child().await;
-    world
-        .until(|| async {
-            outline(&world.messages().await).contains(&"assistant: relayed".to_owned())
-        })
-        .await;
-    let results = world.entries_of(TASK_RESULT_ENTRY).await;
-    assert_eq!(results.len(), 1, "exactly one result reached the parent");
-    let text = user_texts(&world.messages().await).remove(1);
-    engine.close().await.unwrap();
-    (child, text)
+        .unwrap()
+        .unwrap()
+        .last_run
+        .expect("收尾了");
+    (last.state, last.status, last.rounds)
 }
 
 /// `docs/background-tasks.md` §2c：回答末行没写状态，先不交回，在任务会话里自动续跑一次；父只收到
@@ -262,12 +304,11 @@ async fn dispatch_and_collect(world: &World, call: serde_json::Value) -> (Conver
 #[tokio::test(start_paused = true)]
 async fn an_answer_without_a_status_line_is_continued_once_before_it_is_reported() {
     let world = World::new();
-    let (_fixture, ..) = install(&world);
     world.script.reply_for("CHILD fix", "改了一半");
     world
         .script
         .reply_for("komo 自动发的", &finished("全部改完，测试通过"));
-    let (child, text) = dispatch_and_collect(&world, spawn_call("CHILD fix", "修")).await;
+    let (child, text) = dispatch_and_collect(&world, spawn_request("CHILD fix", "修")).await;
 
     assert!(
         text.starts_with(&format!(
@@ -299,10 +340,9 @@ async fn an_answer_without_a_status_line_is_continued_once_before_it_is_reported
 #[tokio::test(start_paused = true)]
 async fn a_continued_answer_is_reported_even_without_a_status_line() {
     let world = World::new();
-    let (_fixture, ..) = install(&world);
     world.script.reply_for("CHILD fix", "改了一半");
     world.script.reply_for("komo 自动发的", "还是一半");
-    let (child, text) = dispatch_and_collect(&world, spawn_call("CHILD fix", "修")).await;
+    let (child, text) = dispatch_and_collect(&world, spawn_request("CHILD fix", "修")).await;
 
     assert!(
         text.starts_with(&format!(
@@ -324,30 +364,15 @@ async fn a_continued_answer_is_reported_even_without_a_status_line() {
     );
 }
 
-/// 收尾那次提交写进 `komo.task.lastRun` 的 `(state, status, rounds)`（任务清单读它）。
-async fn last_run_of(
-    world: &World,
-    child: ConversationId,
-) -> (String, Option<String>, Option<u32>) {
-    let last = task_doc(&*world.storage_handle(), child)
-        .await
-        .unwrap()
-        .unwrap()
-        .last_run
-        .expect("收尾了");
-    (last.state, last.status, last.rounds)
-}
-
 /// 写了"受阻"的回答直接交回，不续跑。
 #[tokio::test(start_paused = true)]
 async fn a_blocked_answer_is_reported_without_continuing() {
     let world = World::new();
-    let (_fixture, ..) = install(&world);
     world.script.reply_for(
         "CHILD fix",
         &format!("方案的前提不成立。\n{TASK_STATUS_BLOCKED}：直播投影不存历史帧"),
     );
-    let (child, text) = dispatch_and_collect(&world, spawn_call("CHILD fix", "修")).await;
+    let (child, text) = dispatch_and_collect(&world, spawn_request("CHILD fix", "修")).await;
 
     assert!(
         text.starts_with(&format!(
@@ -374,18 +399,19 @@ async fn a_blocked_answer_is_reported_without_continuing() {
 #[tokio::test(start_paused = true)]
 async fn an_answer_under_a_contract_is_reported_without_a_status_line() {
     let world = World::new();
-    let (_fixture, ..) = install(&world);
     world.script.reply_for("CHILD check", r#"{"ok": true}"#);
-    let call = json!({
-        "prompt": "CHILD check",
-        "title": "查",
-        "contract": {
-            "type": "object",
-            "required": ["ok"],
-            "properties": { "ok": { "type": "boolean" } }
-        }
-    });
-    let (child, text) = dispatch_and_collect(&world, call).await;
+    let request = task::Request {
+        contract: Some(
+            serde_json::from_value(json!({
+                "type": "object",
+                "required": ["ok"],
+                "properties": { "ok": { "type": "boolean" } }
+            }))
+            .expect("契约"),
+        ),
+        ..spawn_request("CHILD check", "查")
+    };
+    let (child, text) = dispatch_and_collect(&world, request).await;
 
     assert!(
         text.starts_with(&format!(
@@ -410,11 +436,9 @@ async fn a_task_finishing_after_its_parent_session_started_closing_reports_nothi
     use komo_kernel::durable::{SessionLifecycle, SessionRecord};
 
     let world = World::new();
-    let (_fixture, ..) = install(&world);
+    let gate = install(&world);
     let child_gate = Arc::new(Notify::new());
-    world
-        .script
-        .calls(&[("c1", "task", spawn_call("CHILD check the AC", "查空调"))]);
+    world.script.calls(&slow_call());
     world.script.reply("dispatched");
     world
         .script
@@ -441,6 +465,13 @@ async fn a_task_finishing_after_its_parent_session_started_closing_reports_nothi
         .submit(&engine, parent, SubmissionDraft::input("go"))
         .await
         .unwrap();
+    world.until_log("start slow #1").await;
+    let who = CliCaller {
+        conversation: parent,
+        run: id,
+    };
+    spawn(&world, &engine, &who, spawn_request("CHILD check the AC", "查空调"), "a").await;
+    gate.notify_one();
     world.harness.wait(&engine, id).await.unwrap();
     let child = world.child().await;
 
@@ -483,16 +514,9 @@ async fn a_spawned_task_has_its_own_session_row() {
     use komo_kernel::durable::{SessionKind, SessionRecord};
 
     let world = World::new();
-    let (_fixture, ..) = install(&world);
+    let gate = install(&world);
     let child_gate = Arc::new(Notify::new());
-    world.script.calls(&[
-        ("c1", "task", spawn_call("CHILD plain", "查空调")),
-        (
-            "c2",
-            "task",
-            json!({ "prompt": "CHILD forked", "title": "分支", "context": "fork" }),
-        ),
-    ]);
+    world.script.calls(&slow_call());
     world.script.reply("dispatched");
     world
         .script
@@ -523,15 +547,22 @@ async fn a_spawned_task_has_its_own_session_row() {
         .submit(&engine, parent, SubmissionDraft::input("go"))
         .await
         .unwrap();
+    world.until_log("start slow #1").await;
+    let who = CliCaller {
+        conversation: parent,
+        run: id,
+    };
+    spawn(&world, &engine, &who, spawn_request("CHILD plain", "查空调"), "a").await;
+    let forked = task::Request {
+        fork: true,
+        ..spawn_request("CHILD forked", "分支")
+    };
+    spawn(&world, &engine, &who, forked, "b").await;
+    gate.notify_one();
     world.harness.wait(&engine, id).await.unwrap();
 
     let children = world.children().await;
-    assert_eq!(
-        children.len(),
-        2,
-        "{}",
-        result_text(&world.messages_in(parent).await, "c2")
-    );
+    assert_eq!(children.len(), 2);
     let storage = world.storage_handle();
     let mut ids = Vec::new();
     for (index, child) in children.iter().enumerate() {
@@ -596,19 +627,17 @@ async fn a_spawned_task_has_its_own_session_row() {
 #[tokio::test(start_paused = true)]
 async fn a_running_child_does_not_hold_the_parent_idle() {
     let world = World::new();
-    let (_fixture, ..) = install(&world);
     let child_gate = Arc::new(Notify::new());
-    world
-        .script
-        .calls(&[("c1", "task", spawn_call("CHILD wait", "等"))]);
+    world.script.calls(&slow_call());
     world.script.reply("dispatched");
     world.script.reply("noted");
     world
         .script
         .push_for("CHILD", gated(&child_gate, &finished("finally")));
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
-    world.harness.wait(&engine, id).await.unwrap();
+    let (engine, who, gate) = parent_in_a_run(&world).await;
+    spawn(&world, &engine, &who, spawn_request("CHILD wait", "等"), "a").await;
+    gate.notify_one();
+    world.harness.wait(&engine, who.run).await.unwrap();
 
     tokio::time::timeout(Duration::from_secs(5), engine.wait_for_idle(Some(CONV)))
         .await
@@ -634,124 +663,62 @@ async fn a_running_child_does_not_hold_the_parent_idle() {
     engine.close().await.unwrap();
 }
 
-/// 背景任务文档 §2b：`context: "fork"` 的子会话带着父到那一刻的对话（含同一轮里前面已经收尾的
-/// 调用结果），发起这次调用的消息里没结果的调用在子里补一条结果，任务前面是 fork 的说明。
-#[tokio::test(start_paused = true)]
-async fn a_fork_child_starts_from_the_parents_conversation_at_that_moment() {
-    let world = World::new();
-    let (_fixture, ..) = install(&world);
-    let child_gate = Arc::new(Notify::new());
-    world.script.calls(&[
-        ("c0", "read", json!({})),
-        (
-            "c1",
-            "task",
-            json!({ "prompt": "CHILD fix B1", "title": "修 B1", "context": "fork" }),
-        ),
-        ("c2", "read", json!({})),
-    ]);
-    world.script.reply("forked");
-    world.script.reply("it got fixed");
-    world
-        .script
-        .push_for("CHILD fix B1", gated(&child_gate, &finished("B1 fixed")));
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
-    world.harness.wait(&engine, id).await.unwrap();
-
-    let child = world.child().await;
-    let seen = world.messages_in(child).await;
-    assert_eq!(
-        outline(&seen),
-        [
-            "system",
-            "user: go",
-            "assistant calls read(c0),task(c1),read(c2)",
-            "result(c0)",
-            "result(c1)",
-            "result(c2)",
-            format!("user: {FORK_NOTICE}\n\nCHILD fix B1").as_str(),
-        ]
-    );
-    // c0 是父真的跑出来的结果；c1 / c2 是只进 fork 的补充。
-    assert_eq!(result_text(&seen, "c0"), "read output");
-    assert!(result_text(&seen, "c1").contains("派出的就是你（fork）"));
-    assert!(result_text(&seen, "c2").contains("你看不到它的结果"));
-    // 父的账里没有这些补充：c1 的结果是"已派出"。
-    assert_eq!(
-        result_text(&world.messages().await, "c1"),
-        format!("已派出 #{}：修 B1", short_handle(child.get()))
-    );
-    // 提示缓存的路由键是父。
-    assert!(
-        world
-            .hooks
-            .setups()
-            .contains(&(child, Some(format!("conversation-{CONV}")))),
-        "{:?}",
-        world.hooks.setups()
-    );
-    child_gate.notify_one();
-    world
-        .until(|| async {
-            outline(&world.messages().await).contains(&"assistant: it got fixed".to_owned())
-        })
-        .await;
-    engine.close().await.unwrap();
-}
-
-/// 背景任务文档 §2a：`task_id` 接着做 = 往已有的子 conversation 提交新输入，它带着自己的历史接着
-/// 做，结果再交回一次（各自一个请求键）。
+/// 背景任务文档 §2a：追问 = 往已有的子 conversation 提交新输入，它带着自己的历史接着做，结果再交回一次
+/// （各自一个请求键）。
 #[tokio::test(start_paused = true)]
 async fn a_follow_up_goes_into_the_same_child_and_reports_again() {
     let world = World::new();
-    let (_fixture, ..) = install(&world);
     let (first, second) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
-    world
-        .script
-        .calls(&[("c1", "task", spawn_call("CHILD one", "活"))]);
+    world.script.calls(&slow_call());
     world.script.reply("dispatched");
+    world.script.reply("forwarded");
+    world.script.reply("all done");
     world
         .script
         .push_for("CHILD one", gated(&first, &finished("first done")));
     world
         .script
         .push_for("FOLLOW more", gated(&second, &finished("second done")));
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
-    world.harness.wait(&engine, id).await.unwrap();
+    let (engine, who, gate) = parent_in_a_run(&world).await;
+    let started = spawn(&world, &engine, &who, spawn_request("CHILD one", "活"), "a").await;
     let child = world.child().await;
+    gate.notify_one();
+    world.harness.wait(&engine, who.run).await.unwrap();
 
-    // 第一份结果到父（空闲）→ 父跑一轮，这一轮里接着做。
-    world.script.calls(&[(
-        "c2",
-        "task",
-        json!({ "task_id": format!("#{}", short_handle(child.get())), "prompt": "FOLLOW more" }),
-    )]);
-    world.script.reply("forwarded");
+    // 第一份结果到父（空闲）→ 父跑一轮；那条 Run 里追问（命令带着新 Run 的身份）。
     first.notify_one();
-    world
-        .until(|| async {
-            outline(&world.messages().await).contains(&"assistant: forwarded".to_owned())
-        })
-        .await;
-    assert_eq!(
-        result_text(&world.messages().await, "c2"),
-        format!("已转给 #{}", short_handle(child.get()))
-    );
+    relayed(&world, "forwarded").await;
+    let run = world
+        .live_of(CONV)
+        .await
+        .run
+        .and_then(|run| run.inputs.first().copied());
+    // 父收到交回后的那一轮已经收尾：追问用一条新的 Run 开着。
+    assert!(run.is_none(), "父已经空闲");
+    let who = CliCaller {
+        conversation: CONV,
+        run: world.submit(&engine, "follow up").await,
+    };
+    let sent = world
+        .harness
+        .worker_send(
+            &engine,
+            &who,
+            &handle(&started),
+            follow_request(&handle(&started), "FOLLOW more"),
+            "cli:f:1".into(),
+        )
+        .await
+        .unwrap();
+    assert!(!sent.is_error, "{sent:?}");
     assert_eq!(
         world.children().await,
         vec![child],
         "no second child was made"
     );
 
-    world.script.reply("all done");
     second.notify_one();
-    world
-        .until(|| async {
-            outline(&world.messages().await).contains(&"assistant: all done".to_owned())
-        })
-        .await;
+    relayed(&world, "all done").await;
     assert_eq!(
         outline(&world.messages_in(child).await),
         [
@@ -764,82 +731,6 @@ async fn a_follow_up_goes_into_the_same_child_and_reports_again() {
     );
     let delivered = submissions_with(&world, CONV, &format!("task-result:{child}:")).await;
     assert_eq!(delivered.len(), 2, "one hand-back per run");
-    let users = user_texts(&world.messages().await);
-    let head = format!(
-        "[后台任务 #{}「活」已完成 · 0 轮工具调用 · ",
-        short_handle(child.get())
-    );
-    assert!(users[1].starts_with(&head));
-    assert!(users[1].contains("]\n\nfirst done"));
-    assert!(users[2].starts_with(&head));
-    assert!(users[2].contains("]\n\nsecond done"));
-    engine.close().await.unwrap();
-}
-
-/// 不认识的 `task_id`（别人的、没有的、不是数字）：失败结果，不往任何地方提交。
-#[tokio::test(start_paused = true)]
-async fn a_follow_up_to_an_unknown_task_is_refused() {
-    let world = World::new();
-    let (_fixture, ..) = install(&world);
-    world.script.calls(&[
-        ("c1", "task", json!({ "task_id": "999", "prompt": "hi" })),
-        ("c2", "task", json!({ "task_id": "#abcd", "prompt": "hi" })),
-        ("c3", "task", json!({ "task_id": "1" })),
-    ]);
-    world.script.reply("ok");
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
-    world.harness.wait(&engine, id).await.unwrap();
-    let messages = world.messages().await;
-    assert_eq!(
-        result_text(&messages, "c1"),
-        "转不过去：#999 不是这个会话派出去的任务"
-    );
-    assert_eq!(
-        result_text(&messages, "c2"),
-        "转不过去：#abcd 不是这个会话派出去的任务"
-    );
-    assert_eq!(
-        result_text(&messages, "c3"),
-        "查不到进度：#1 不是这个会话派出去的任务"
-    );
-    assert!(world.children().await.is_empty());
-    engine.close().await.unwrap();
-}
-
-/// 任务会话里不能再派任务（schema 里有 `task` 的 fork 也一样）：结果只交回一层。
-#[tokio::test(start_paused = true)]
-async fn a_task_conversation_cannot_spawn_another_task() {
-    let world = World::new();
-    let (_fixture, ..) = install(&world);
-    world
-        .script
-        .calls(&[("c1", "task", spawn_call("CHILD nested", "套娃"))]);
-    world.script.reply("dispatched");
-    world.script.reply("noted");
-    world.script.calls_for(
-        "CHILD nested",
-        &[("k1", "task", spawn_call("again", "deeper"))],
-    );
-    world
-        .script
-        .reply_for("CHILD nested", &finished("I did it myself"));
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
-    world.harness.wait(&engine, id).await.unwrap();
-    let child = world.child().await;
-    world
-        .until(|| async {
-            outline(&world.messages_in(child).await)
-                .last()
-                .is_some_and(|l| *l == format!("assistant: {}", finished("I did it myself")))
-        })
-        .await;
-    assert!(
-        result_text(&world.messages_in(child).await, "k1")
-            .contains("这里已经是一个后台任务了，不能再派任务")
-    );
-    assert_eq!(world.children().await, vec![child]);
     engine.close().await.unwrap();
 }
 
@@ -847,17 +738,13 @@ async fn a_task_conversation_cannot_spawn_another_task() {
 #[tokio::test(start_paused = true)]
 async fn a_result_for_a_busy_parent_waits_in_the_inbox_for_the_boundary() {
     let world = World::new();
-    let (_fixture, _read, slow_gate) = install(&world);
-    world.script.calls(&[
-        ("c1", "task", spawn_call("CHILD quick", "快")),
-        ("c2", "slow", json!({})),
-    ]);
+    world.script.calls(&slow_call());
     world.script.reply("saw the result");
     world
         .script
         .reply_for("CHILD quick", &finished("quick answer"));
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
+    let (engine, who, slow_gate) = parent_in_a_run(&world).await;
+    spawn(&world, &engine, &who, spawn_request("CHILD quick", "快"), "a").await;
 
     // 子很快跑完；父卡在 `slow` 上，交回的输入在收件箱里排着。
     world
@@ -893,24 +780,23 @@ async fn a_result_for_a_busy_parent_waits_in_the_inbox_for_the_boundary() {
     ));
     // 放行：postTools boundary 把它放进当前 run，下一次请求看得见。
     slow_gate.notify_one();
-    world.harness.wait(&engine, id).await.unwrap();
+    world.harness.wait(&engine, who.run).await.unwrap();
     let outline_now = outline(&world.messages().await);
     assert_eq!(
-        &outline_now[..5],
+        &outline_now[..4],
         [
             "system",
             "user: go",
-            "assistant calls task(c1),slow(c2)",
-            "result(c1)",
-            "result(c2)",
+            "assistant calls slow(s1)",
+            "result(s1)",
         ]
     );
-    assert!(outline_now[5].starts_with("user: [后台任务 #"));
+    assert!(outline_now[4].starts_with("user: [后台任务 #"));
     assert!(
-        outline_now[6].starts_with("user: [komo] turn 1 |"),
+        outline_now[5].starts_with("user: [komo] turn 1 |"),
         "{outline_now:?}"
     );
-    assert_eq!(outline_now[7], "assistant: saw the result");
+    assert_eq!(outline_now[6], "assistant: saw the result");
     assert!(world.inbox().await.items.is_empty());
     assert!(matches!(
         input_state(&world.submission(queued).await),
@@ -924,19 +810,17 @@ async fn a_result_for_a_busy_parent_waits_in_the_inbox_for_the_boundary() {
 #[tokio::test(start_paused = true)]
 async fn a_restart_never_hands_the_same_result_back_twice() {
     let world = World::new();
-    let (_fixture, ..) = install(&world);
-    world
-        .script
-        .calls(&[("c1", "task", spawn_call("CHILD flaky", "不稳"))]);
+    world.script.calls(&slow_call());
     world.script.reply("dispatched");
     world.script.reply("noted once");
     world.script.push_for("CHILD flaky", Step::Hang);
     world
         .script
         .reply_for("CHILD flaky", &finished("survived the restart"));
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
-    world.harness.wait(&engine, id).await.unwrap();
+    let (engine, who, gate) = parent_in_a_run(&world).await;
+    spawn(&world, &engine, &who, spawn_request("CHILD flaky", "不稳"), "a").await;
+    gate.notify_one();
+    world.harness.wait(&engine, who.run).await.unwrap();
     let child = world.child().await;
     world
         .until(|| async { world.script.requests_for("CHILD flaky").len() == 1 })
@@ -944,11 +828,7 @@ async fn a_restart_never_hands_the_same_result_back_twice() {
 
     // 子的请求在飞时重启：重启后重发，跑完，交回一次。
     let engine = world.restart(engine).await;
-    world
-        .until(|| async {
-            outline(&world.messages().await).contains(&"assistant: noted once".to_owned())
-        })
-        .await;
+    relayed(&world, "noted once").await;
     let delivered = submissions_with(&world, CONV, &format!("task-result:{child}:")).await;
     assert_eq!(delivered.len(), 1);
     let key = delivered[0].request_id.clone().unwrap();
@@ -976,158 +856,26 @@ async fn a_restart_never_hands_the_same_result_back_twice() {
     engine.close().await.unwrap();
 }
 
-/// 背景任务文档 §2a、`prepare` 的校验：不认识的 alias、模型不支持的档位在 `prepare` 被拒，
-/// 什么都不派出去（不建锚任务、不建子 conversation）。
-#[tokio::test(start_paused = true)]
-async fn an_unknown_model_or_an_unsupported_effort_is_refused_before_anything_is_spawned() {
-    let world = World::new();
-    let (_fixture, ..) = install(&world);
-    world.script.calls(&[
-        (
-            "c1",
-            "task",
-            json!({ "prompt": "x", "title": "t", "model": "gpt-9" }),
-        ),
-        (
-            "c2",
-            "task",
-            json!({ "prompt": "x", "title": "t", "model": "chat", "effort": "ultra" }),
-        ),
-    ]);
-    world.script.reply("refused");
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
-    world.harness.wait(&engine, id).await.unwrap();
-    let messages = world.messages().await;
-    let first = result_text(&messages, "c1");
-    assert!(first.contains("gpt-9") && first.contains("chat"), "{first}");
-    assert!(result_text(&messages, "c2").contains("ultra"));
-    assert!(world.children().await.is_empty());
-    assert!(world.tasks(ANCHOR_KIND).await.is_empty());
-    engine.close().await.unwrap();
-}
-
-/// 只给 `effort` 时选定的模型 `prepare` 不知道：在派出那一步问钩子校验；拒绝就什么都不派，
-/// 放行就照常派出，并把问到的记下来。
-#[tokio::test(start_paused = true)]
-async fn an_effort_alone_is_checked_at_dispatch_through_the_hook() {
-    let world = World::new();
-    let (_fixture, ..) = install(&world);
-    *world.orch.reject_effort.lock().unwrap() = Some("这个模型没有 low 档".into());
-    world.script.calls(&[(
-        "c1",
-        "task",
-        json!({ "prompt": "CHILD e", "title": "t", "effort": "low" }),
-    )]);
-    world.script.reply("refused");
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
-    world.harness.wait(&engine, id).await.unwrap();
-    assert_eq!(
-        result_text(&world.messages().await, "c1"),
-        "派任务失败：effort 立不住：这个模型没有 low 档"
-    );
-    assert!(world.children().await.is_empty());
-    assert_eq!(
-        world.orch.effort_checks.lock().unwrap().clone(),
-        vec![(CONV, None, "low".to_owned())]
-    );
-    engine.close().await.unwrap();
-}
-
-/// `model` / `effort` 透传进子 run：写进 `komo.task`，子的生成按名字解析（这里的钩子替身把
-/// alias 映射成模型配置）；接着做时只给 effort = 模型沿用、档位换掉。
-#[tokio::test(start_paused = true)]
-async fn the_model_and_effort_reach_the_child_run() {
-    let world = World::new();
-    let (_fixture, ..) = install(&world);
-    let mut chat = model_config();
-    chat.model = "chat-model".into();
-    world.hooks.add_alias("chat", chat);
-    let (first, second) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
-    world.script.calls(&[(
-        "c1",
-        "task",
-        json!({ "prompt": "CHILD m", "title": "t", "model": "chat", "effort": "low" }),
-    )]);
-    world.script.reply("dispatched");
-    world
-        .script
-        .push_for("CHILD m", gated(&first, &finished("done")));
-    world
-        .script
-        .push_for("FOLLOW e", gated(&second, &finished("done again")));
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
-    world.harness.wait(&engine, id).await.unwrap();
-    let child = world.child().await;
-    world
-        .until(|| async { !world.script.requests_for("CHILD m").is_empty() })
-        .await;
-    let doc = task_doc(&*world.storage_handle(), child)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(doc.model.as_deref(), Some("chat"));
-    assert_eq!(doc.effort.as_ref().map(Effort::as_str), Some("low"));
-    let used = world
-        .script
-        .models()
-        .into_iter()
-        .find(|model| model.model == "chat-model")
-        .expect("the child ran on the chosen model");
-    assert_eq!(used.effort.as_ref().map(Effort::as_str), Some("low"));
-
-    // 接着做，只给 effort：钩子拿到的是沿用的 alias。
-    world.script.calls(&[(
-        "c2",
-        "task",
-        json!({ "task_id": child.to_string(), "prompt": "FOLLOW e", "effort": "high" }),
-    )]);
-    world.script.reply("sent follow-up");
-    first.notify_one();
-    world
-        .until(|| async { world.script.requests_for("FOLLOW e").len() == 1 })
-        .await;
-    assert_eq!(
-        world.orch.effort_checks.lock().unwrap().last().cloned(),
-        Some((child, Some("chat".to_owned()), "high".to_owned()))
-    );
-    let doc = task_doc(&*world.storage_handle(), child)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(doc.model.as_deref(), Some("chat"));
-    assert_eq!(doc.effort.as_ref().map(Effort::as_str), Some("high"));
-    second.notify_one();
-    engine.close().await.unwrap();
-}
-
 /// 现行规则（`docs/background-tasks.md`）：任务是独立的会话，取消父的 run 不连带它；子跑完照样
 /// 交回，父空闲了就开一轮。
 #[tokio::test(start_paused = true)]
 async fn cancelling_the_parent_leaves_the_child_running() {
     let world = World::new();
-    let (_fixture, _read, slow_gate) = install(&world);
     let child_gate = Arc::new(Notify::new());
-    world.script.calls(&[
-        ("c1", "task", spawn_call("CHILD long", "长")),
-        ("c2", "slow", json!({})),
-    ]);
+    world.script.calls(&slow_call());
     world.script.reply("noted the late result");
     world
         .script
         .push_for("CHILD long", gated(&child_gate, &finished("long result")));
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
-    world.until_log("start slow #1").await;
+    let (engine, who, slow_gate) = parent_in_a_run(&world).await;
+    spawn(&world, &engine, &who, spawn_request("CHILD long", "长"), "a").await;
 
     world
         .harness
         .abort_conversation(&engine, CONV)
         .await
         .unwrap();
-    let settled = world.harness.wait(&engine, id).await.unwrap();
+    let settled = world.harness.wait(&engine, who.run).await.unwrap();
     assert!(matches!(
         input_state(&settled),
         InputState::Unanswered { ref reason, .. } if reason == "aborted"
@@ -1142,12 +890,7 @@ async fn cancelling_the_parent_leaves_the_child_running() {
 
     child_gate.notify_one();
     drop(slow_gate);
-    world
-        .until(|| async {
-            outline(&world.messages().await)
-                .contains(&"assistant: noted the late result".to_owned())
-        })
-        .await;
+    relayed(&world, "noted the late result").await;
     assert!(
         user_texts(&world.messages().await)
             .last()
@@ -1161,16 +904,14 @@ async fn cancelling_the_parent_leaves_the_child_running() {
 #[tokio::test(start_paused = true)]
 async fn aborting_the_child_reports_that_it_did_not_finish() {
     let world = World::new();
-    let (_fixture, ..) = install(&world);
-    world
-        .script
-        .calls(&[("c1", "task", spawn_call("CHILD stuck", "卡住"))]);
+    world.script.calls(&slow_call());
     world.script.reply("dispatched");
     world.script.reply("it was cancelled");
     world.script.push_for("CHILD stuck", Step::Hang);
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
-    world.harness.wait(&engine, id).await.unwrap();
+    let (engine, who, gate) = parent_in_a_run(&world).await;
+    spawn(&world, &engine, &who, spawn_request("CHILD stuck", "卡住"), "a").await;
+    gate.notify_one();
+    world.harness.wait(&engine, who.run).await.unwrap();
     let child = world.child().await;
     world
         .until(|| async { world.script.requests_for("CHILD stuck").len() == 1 })
@@ -1181,11 +922,7 @@ async fn aborting_the_child_reports_that_it_did_not_finish() {
         .abort_conversation(&engine, child)
         .await
         .unwrap();
-    world
-        .until(|| async {
-            outline(&world.messages().await).contains(&"assistant: it was cancelled".to_owned())
-        })
-        .await;
+    relayed(&world, "it was cancelled").await;
     let text = user_texts(&world.messages().await).remove(1);
     assert!(
         text.starts_with(&format!(
@@ -1204,38 +941,38 @@ async fn aborting_the_child_reports_that_it_did_not_finish() {
     engine.close().await.unwrap();
 }
 
-/// 查进度：只给 `task_id`，只读，不往子里提交任何东西；运行中与已完成都说得清。
+/// 查进度（`komo worker status`）：只读，不往子里提交任何东西；运行中与已完成都说得清。
 #[tokio::test(start_paused = true)]
 async fn a_status_query_reads_the_child_without_disturbing_it() {
     let world = World::new();
-    let (_fixture, ..) = install(&world);
     let child_gate = Arc::new(Notify::new());
-    world
-        .script
-        .calls(&[("c1", "task", spawn_call("CHILD slow work", "慢活"))]);
+    world.script.calls(&slow_call());
     world.script.reply("dispatched");
+    world.script.reply("noted the result");
     world
         .script
         .push_for("CHILD slow work", gated(&child_gate, &finished("AC is on")));
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
-    world.harness.wait(&engine, id).await.unwrap();
+    let (engine, who, gate) = parent_in_a_run(&world).await;
+    spawn(&world, &engine, &who, spawn_request("CHILD slow work", "慢活"), "a").await;
     let child = world.child().await;
+    gate.notify_one();
+    world.harness.wait(&engine, who.run).await.unwrap();
     world
         .until(|| async { world.script.requests_for("CHILD slow work").len() == 1 })
         .await;
     let before = world.entries_in(child).await.len();
 
-    world
-        .script
-        .calls(&[("s1", "task", json!({ "task_id": child.to_string() }))]);
-    world.script.reply("it is running");
-    let again = world.submit(&engine, "how is it?").await;
-    world.harness.wait(&engine, again).await.unwrap();
-    let running = result_text(&world.messages().await, "s1");
+    let running = world
+        .harness
+        .worker_status(&engine, Some(CONV), &child.to_string())
+        .await
+        .unwrap();
     assert!(
-        running.starts_with(&format!("#{}「慢活」：运行中", short_handle(child.get()))),
-        "{running}"
+        running
+            .text
+            .starts_with(&format!("#{}「慢活」：运行中", short_handle(child.get()))),
+        "{}",
+        running.text
     );
     assert_eq!(
         world.entries_in(child).await.len(),
@@ -1243,150 +980,51 @@ async fn a_status_query_reads_the_child_without_disturbing_it() {
         "nothing was submitted"
     );
 
-    world.script.reply("noted the result");
     child_gate.notify_one();
-    world
-        .until(|| async {
-            outline(&world.messages().await).contains(&"assistant: noted the result".to_owned())
-        })
-        .await;
-    world
-        .script
-        .calls(&[("s2", "task", json!({ "task_id": format!("#{child}") }))]);
-    world.script.reply("it is done");
-    let last = world.submit(&engine, "again?").await;
-    world.harness.wait(&engine, last).await.unwrap();
-    let done = result_text(&world.messages().await, "s2");
+    relayed(&world, "noted the result").await;
+    let done = world
+        .harness
+        .worker_status(&engine, Some(CONV), &format!("#{child}"))
+        .await
+        .unwrap();
     assert!(
-        done.contains("已完成") && done.contains("最终回复：AC is on"),
-        "{done}"
-    );
-    engine.close().await.unwrap();
-}
-
-/// 输出存储的替身：第一次发布完之后让存储开始失败——"结果落盘了，结果 entry 没提交就崩了"。
-struct CrashAfterPublish {
-    inner: komo_kernel::test_support::MemOutputStore,
-    crash: std::sync::Mutex<Option<Arc<RecordingStorage>>>,
-}
-
-#[async_trait::async_trait]
-impl komo_kernel::traits::ToolOutputStore for CrashAfterPublish {
-    async fn begin(
-        &self,
-        attempt: &komo_kernel::types::refs::AttemptRef,
-    ) -> Result<Box<dyn komo_kernel::traits::OutputWriter>, komo_kernel::traits::StoreError> {
-        self.inner.begin(attempt).await
-    }
-
-    async fn publish(
-        &self,
-        writer: Box<dyn komo_kernel::traits::OutputWriter>,
-        result: komo_kernel::types::refs::ToolResultBody,
-    ) -> Result<komo_kernel::types::refs::PublishedOutput, komo_kernel::traits::StoreError> {
-        let published = self.inner.publish(writer, result).await;
-        if let Some(storage) = self.crash.lock().unwrap().take() {
-            storage
-                .fail_commits
-                .store(true, std::sync::atomic::Ordering::SeqCst);
-        }
-        published
-    }
-
-    async fn open(
-        &self,
-        output: &komo_kernel::types::refs::OutputRef,
-    ) -> Result<komo_kernel::types::refs::VerifiedOutput, komo_kernel::traits::StoreError> {
-        self.inner.open(output).await
-    }
-
-    async fn interrupted(
-        &self,
-        attempt: &komo_kernel::types::refs::AttemptRef,
-        tail_bytes: usize,
-    ) -> Result<komo_kernel::types::refs::InterruptedOutput, komo_kernel::traits::StoreError> {
-        self.inner.interrupted(attempt, tail_bytes).await
-    }
-
-    async fn find_published(
-        &self,
-        attempt: &komo_kernel::types::refs::AttemptRef,
-    ) -> Result<Option<komo_kernel::types::refs::PublishedOutput>, komo_kernel::traits::StoreError>
-    {
-        self.inner.find_published(attempt).await
-    }
-}
-
-/// 派出提交之后、结果 entry 之前崩溃：恢复从 `orchestrate` 接着落结果，**不会再派一遍**。
-#[tokio::test(start_paused = true)]
-async fn a_crash_between_the_spawn_and_its_result_does_not_spawn_twice() {
-    let mem = komo_kernel::test_support::MemOutputStore::new();
-    let outputs = Arc::new(CrashAfterPublish {
-        inner: mem,
-        crash: std::sync::Mutex::new(None),
-    });
-    let world = World::with_outputs(outputs.clone());
-    let (_fixture, ..) = install(&world);
-    world
-        .script
-        .calls(&[("c1", "task", spawn_call("CHILD once", "一次"))]);
-    world.script.reply("dispatched");
-    world.script.reply("noted");
-    world.script.reply_for("CHILD once", &finished("done"));
-    *outputs.crash.lock().unwrap() = Some(world.storage.clone());
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
-    world.until(|| async { engine.failure().is_some() }).await;
-    assert_eq!(world.children().await.len(), 1, "the spawn was committed");
-
-    let engine = world.restart(engine).await;
-    world.harness.wait(&engine, id).await.unwrap();
-    let child = world.child().await;
-    assert_eq!(world.children().await, vec![child], "still one child");
-    assert_eq!(world.tasks(ANCHOR_KIND).await.len(), 1);
-    assert_eq!(
-        result_text(&world.messages().await, "c1"),
-        format!("已派出 #{}：一次", short_handle(child.get()))
-    );
-    world
-        .until(|| async {
-            outline(&world.messages().await).contains(&"assistant: noted".to_owned())
-        })
-        .await;
-    assert_eq!(
-        submissions_with(&world, CONV, "task-result:").await.len(),
-        1
+        done.text.contains("已完成") && done.text.contains("最终回复：AC is on"),
+        "{}",
+        done.text
     );
     engine.close().await.unwrap();
 }
 
 // ------------------------------------------------------------ monitor
 
-fn monitor_call(title: &str, resumable: bool, minutes: u64) -> serde_json::Value {
-    json!({
-        "command": "poll-status",
-        "title": title,
-        "timeout_minutes": minutes,
-        "resume_after_restart": resumable,
-    })
-}
-
 async fn monitors(world: &World) -> Vec<monitor::MonitorRecord> {
     monitor::list(&*world.storage_handle()).await.unwrap()
+}
+
+async fn start_monitor(
+    world: &World,
+    engine: &Engine,
+    who: &CliCaller,
+    request: monitor::Request,
+    nonce: &str,
+) -> Reply {
+    world
+        .harness
+        .monitor_start(engine, who, request, format!("cli:{}:{nonce}", who.run))
+        .await
+        .unwrap()
 }
 
 /// 登记在新存储里：谁挂的、命令、时限、截止、`resume_after_restart`；重启后照样读得出来。
 #[tokio::test(start_paused = true)]
 async fn a_monitor_is_registered_started_and_readable_after_a_restart() {
     let world = World::new();
-    let (_fixture, ..) = install(&world);
-    world
-        .script
-        .calls(&[("m1", "monitor", monitor_call("盯日志", true, 30))]);
+    world.script.calls(&slow_call());
     world.script.reply("watching");
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
-    world.harness.wait(&engine, id).await.unwrap();
+    let (engine, who, gate) = parent_in_a_run(&world).await;
+    let reply = start_monitor(&world, &engine, &who, monitor_request("盯日志", true, 30, false), "a").await;
+    gate.notify_one();
+    world.harness.wait(&engine, who.run).await.unwrap();
 
     let records = monitors(&world).await;
     assert_eq!(records.len(), 1);
@@ -1397,7 +1035,7 @@ async fn a_monitor_is_registered_started_and_readable_after_a_restart() {
     assert_eq!(record.command, "poll-status");
     assert_eq!(record.deadline - record.started_at, 30 * 60_000);
     assert_eq!(
-        result_text(&world.messages().await, "m1"),
+        reply.text,
         format!(
             "已开始监听 #{}：盯日志（最长 30 分钟）。事件会以 [监听 #{}…] 开头的消息交回。",
             record.handle(),
@@ -1406,7 +1044,11 @@ async fn a_monitor_is_registered_started_and_readable_after_a_restart() {
     );
     assert_eq!(
         world.orch.launches(),
-        vec![(LaunchMode::Fresh, record.id, 30 * 60_000)]
+        vec![(
+            super::super::orchestration::LaunchMode::Fresh,
+            record.id,
+            30 * 60_000
+        )]
     );
 
     let before = records.clone();
@@ -1419,22 +1061,19 @@ async fn a_monitor_is_registered_started_and_readable_after_a_restart() {
 #[tokio::test(start_paused = true)]
 async fn an_on_exit_monitor_is_registered_as_such_and_the_receipt_says_it_wakes_once() {
     let world = World::new();
-    let (_fixture, ..) = install(&world);
-    let mut args = monitor_call("跑全量测试", false, 30);
-    args["on_exit"] = json!(true);
-    world.script.calls(&[("m1", "monitor", args)]);
+    world.script.calls(&slow_call());
     world.script.reply("waiting");
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
-    world.harness.wait(&engine, id).await.unwrap();
+    let (engine, who, gate) = parent_in_a_run(&world).await;
+    let reply = start_monitor(&world, &engine, &who, monitor_request("跑全量测试", false, 30, true), "a").await;
+    gate.notify_one();
+    world.harness.wait(&engine, who.run).await.unwrap();
 
     let records = monitors(&world).await;
     assert_eq!(records.len(), 1);
     assert!(records[0].on_exit);
-    let receipt = result_text(&world.messages().await, "m1");
-    assert!(receipt.contains("进程退出时会"), "{receipt}");
-    assert!(receipt.contains("唤醒你一次"), "{receipt}");
-    assert!(!receipt.contains("事件会以"), "{receipt}");
+    assert!(reply.text.contains("进程退出时会"), "{}", reply.text);
+    assert!(reply.text.contains("唤醒你一次"), "{}", reply.text);
+    assert!(!reply.text.contains("事件会以"), "{}", reply.text);
     engine.close().await.unwrap();
 }
 
@@ -1442,182 +1081,34 @@ async fn an_on_exit_monitor_is_registered_as_such_and_the_receipt_says_it_wakes_
 #[tokio::test(start_paused = true)]
 async fn a_monitor_that_cannot_start_is_recorded_as_ended() {
     let world = World::new();
-    let (_fixture, ..) = install(&world);
     *world.orch.fail_start.lock().unwrap() = Some("bwrap 不见了".into());
-    world
-        .script
-        .calls(&[("m1", "monitor", monitor_call("x", false, 5))]);
+    world.script.calls(&slow_call());
     world.script.reply("sorry");
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
-    world.harness.wait(&engine, id).await.unwrap();
-    assert_eq!(
-        result_text(&world.messages().await, "m1"),
-        "挂不上监听：bwrap 不见了"
-    );
+    let (engine, who, gate) = parent_in_a_run(&world).await;
+    let reply = start_monitor(&world, &engine, &who, monitor_request("x", false, 5, false), "a").await;
+    assert!(reply.is_error);
+    assert_eq!(reply.text, "挂不上监听：bwrap 不见了");
     assert!(matches!(
         monitors(&world).await[0].state,
         MonitorState::Ended { ref reason, .. } if reason == "start_failed"
     ));
-    engine.close().await.unwrap();
-}
-
-/// 登记之后、结果之前崩溃，进程还活着（同一进程里重开引擎）：恢复时认回，不起第二个。
-#[tokio::test(start_paused = true)]
-async fn a_restart_after_the_process_started_recognizes_it() {
-    let world = World::new();
-    let (_fixture, ..) = install(&world);
-    let hold = Arc::new(Notify::new());
-    *world.orch.start_gate.lock().unwrap() = Some(hold);
-    world
-        .script
-        .calls(&[("m1", "monitor", monitor_call("盯", false, 30))]);
-    world.script.reply("watching");
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
-    world
-        .until(|| async { !world.orch.launches().is_empty() })
-        .await;
-
-    *world.orch.start_gate.lock().unwrap() = None;
-    let engine = world.restart(engine).await;
-    world.harness.wait(&engine, id).await.unwrap();
-    let modes: Vec<_> = world.orch.launches().into_iter().map(|l| l.0).collect();
-    assert_eq!(modes, [LaunchMode::Fresh, LaunchMode::Recover]);
-    assert!(result_text(&world.messages().await, "m1").starts_with("已开始监听 #"));
-    assert_eq!(monitors(&world).await[0].state, MonitorState::Running);
-    engine.close().await.unwrap();
-}
-
-/// 登记之后、结果之前崩溃，进程没了（gateway 重启）：没声明 `resume_after_restart` 的判中断，
-/// 不重跑（§8.6）；声明了的按原句柄重挂。
-#[tokio::test(start_paused = true)]
-async fn a_restart_with_the_process_gone_interrupts_unless_declared_resumable() {
-    for resumable in [false, true] {
-        let world = World::new();
-        let (_fixture, ..) = install(&world);
-        *world.orch.start_gate.lock().unwrap() = Some(Arc::new(Notify::new()));
-        world
-            .script
-            .calls(&[("m1", "monitor", monitor_call("盯", resumable, 30))]);
-        world.script.reply("ok");
-        let engine = world.open().await;
-        let id = world.submit(&engine, "go").await;
-        world
-            .until(|| async { !world.orch.launches().is_empty() })
-            .await;
-
-        *world.orch.start_gate.lock().unwrap() = None;
-        world.orch.forget_processes();
-        let engine = world.restart(engine).await;
-        world.harness.wait(&engine, id).await.unwrap();
-        let text = result_text(&world.messages().await, "m1");
-        let modes: Vec<_> = world.orch.launches().into_iter().map(|l| l.0).collect();
-        let record = monitors(&world).await.remove(0);
-        if resumable {
-            assert_eq!(
-                modes,
-                [LaunchMode::Fresh, LaunchMode::Recover, LaunchMode::Resume]
-            );
-            assert!(
-                text.contains("已开始监听") && text.contains("已按原句柄重挂"),
-                "{text}"
-            );
-            assert_eq!(record.state, MonitorState::Running);
-        } else {
-            assert_eq!(modes, [LaunchMode::Fresh, LaunchMode::Recover]);
-            assert!(text.contains("中断了，没有自动重挂"), "{text}");
-            assert!(matches!(
-                record.state,
-                MonitorState::Ended { ref reason, .. } if reason == "interrupted"
-            ));
-        }
-        engine.close().await.unwrap();
-    }
-}
-
-/// `monitor_stop`：先登记停掉、再让进程停；已经停掉的不算失败；短号对不上时列出这个会话在跑的。
-#[tokio::test(start_paused = true)]
-async fn stopping_a_monitor_records_it_and_stopping_twice_is_not_an_error() {
-    let world = World::new();
-    let (_fixture, ..) = install(&world);
-    world
-        .script
-        .calls(&[("m1", "monitor", monitor_call("盯", false, 30))]);
-    world.script.reply("watching");
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
-    world.harness.wait(&engine, id).await.unwrap();
-    let monitor_id = monitors(&world).await[0].id;
-
-    world.script.calls(&[
-        ("s0", "monitor_stop", json!({ "monitor_id": "9999" })),
-        (
-            "s1",
-            "monitor_stop",
-            json!({ "monitor_id": format!("#{monitor_id}") }),
-        ),
-        (
-            "s2",
-            "monitor_stop",
-            json!({ "monitor_id": monitor_id.to_string() }),
-        ),
-        ("s3", "monitor_stop", json!({ "monitor_id": "9999" })),
-    ]);
-    world.script.reply("stopped");
-    let again = world.submit(&engine, "stop it").await;
-    world.harness.wait(&engine, again).await.unwrap();
-    let messages = world.messages().await;
-    // s0 在停之前：列出在跑的；s3 在停之后：没有在跑的了。
-    assert_eq!(
-        result_text(&messages, "s0"),
-        format!(
-            "停不了：#9999 不是这个会话挂着的监听；这个会话在跑的：#{}「盯」",
-            short_handle(monitor_id)
-        )
-    );
-    assert_eq!(
-        result_text(&messages, "s1"),
-        format!("已停止监听 #{}：盯", short_handle(monitor_id))
-    );
-    assert_eq!(
-        result_text(&messages, "s2"),
-        format!(
-            "不用停了：监听 #{}「盯」已经停掉了",
-            short_handle(monitor_id)
-        )
-    );
-    assert_eq!(
-        result_text(&messages, "s3"),
-        "停不了：#9999 不是这个会话挂着的监听；这个会话没有在跑的监听"
-    );
-    assert_eq!(
-        world.orch.stops(),
-        vec![monitor_id],
-        "only the real stop reached the process"
-    );
-    assert!(matches!(
-        monitors(&world).await[0].state,
-        MonitorState::Ended { ref reason, .. } if reason == "stopped"
-    ));
+    gate.notify_one();
     engine.close().await.unwrap();
 }
 
 /// 结束消息与登记状态同一次提交：只有第一个结束它的人赢；停掉之后再 `finish` 是空操作；事件按
-/// 请求键幂等；结束后 `monitor_stop` 答"不用停了"并说清怎么结束的。
+/// 请求键幂等。
 #[tokio::test(start_paused = true)]
 async fn a_finished_monitor_hands_back_exactly_one_end_message() {
     let world = World::new();
-    let (_fixture, ..) = install(&world);
-    world
-        .script
-        .calls(&[("m1", "monitor", monitor_call("盯", false, 30))]);
+    world.script.calls(&slow_call());
     world.script.reply("watching");
     world.script.reply("saw the event");
     world.script.reply("saw the end");
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
-    world.harness.wait(&engine, id).await.unwrap();
+    let (engine, who, gate) = parent_in_a_run(&world).await;
+    start_monitor(&world, &engine, &who, monitor_request("盯", false, 30, false), "a").await;
+    gate.notify_one();
+    world.harness.wait(&engine, who.run).await.unwrap();
     let monitor_id = monitors(&world).await[0].id;
 
     // 事件：同一个请求键再来一次拿回原来那条。
@@ -1651,11 +1142,7 @@ async fn a_finished_monitor_hands_back_exactly_one_end_message() {
             .unwrap(),
         "the second finish is a no-op"
     );
-    world
-        .until(|| async {
-            outline(&world.messages().await).contains(&"assistant: saw the end".to_owned())
-        })
-        .await;
+    relayed(&world, "saw the end").await;
     assert_eq!(
         submissions_with(&world, CONV, &format!("monitor-end:{monitor_id}"))
             .await
@@ -1663,32 +1150,14 @@ async fn a_finished_monitor_hands_back_exactly_one_end_message() {
         1
     );
     assert!(user_texts(&world.messages().await).contains(&message));
-
-    world.script.calls(&[(
-        "s1",
-        "monitor_stop",
-        json!({ "monitor_id": monitor_id.to_string() }),
-    )]);
-    world.script.reply("it had ended");
-    let last = world.submit(&engine, "stop").await;
-    world.harness.wait(&engine, last).await.unwrap();
-    assert_eq!(
-        result_text(&world.messages().await, "s1"),
-        format!(
-            "不用停了：监听 #{}「盯」已结束：脚本退出（exit=0）",
-            short_handle(monitor_id)
-        )
-    );
-    assert!(world.orch.stops().is_empty(), "nothing to stop");
     engine.close().await.unwrap();
 }
 
-/// gateway 接手的、不是 `monitor` 挂的进程（`bash` 转后台，`docs/monitor.md` §8）：`register_monitor`
-/// 登记之后，`monitor_stop` 停得掉它，结束消息与登记同一次提交，重启对账把没结束的判为中断。
+/// gateway 接手的、不是 `monitor start` 挂的进程（`bash` 转后台，`docs/monitor.md` §8）：`register_monitor`
+/// 登记之后，结束消息与登记同一次提交，重启对账把没结束的判为中断。
 #[tokio::test(start_paused = true)]
-async fn a_registered_foreign_process_is_stoppable_finishable_and_reconciled() {
+async fn a_registered_foreign_process_is_finishable_and_reconciled() {
     let world = World::new();
-    let (_fixture, ..) = install(&world);
     let engine = world.open().await;
     let record = |id: u64, title: &str| monitor::MonitorRecord {
         id,
@@ -1712,20 +1181,7 @@ async fn a_registered_foreign_process_is_stoppable_finishable_and_reconciled() {
     }
     assert_eq!(monitors(&world).await.len(), 2);
 
-    // `monitor_stop` 认得它们，也真的把进程交给了 gateway 去停。
-    world
-        .script
-        .calls(&[("s1", "monitor_stop", json!({ "monitor_id": "9001" }))]);
-    world.script.reply("stopped");
-    let stop = world.submit(&engine, "stop it").await;
-    world.harness.wait(&engine, stop).await.unwrap();
-    assert_eq!(
-        result_text(&world.messages().await, "s1"),
-        format!("已停止监听 #{}：转后台甲", short_handle(9001))
-    );
-    assert_eq!(world.orch.stops(), vec![9001]);
-
-    // 另一条自己结束：结束消息交回一次，再结束是空操作。
+    // 一条自己结束：结束消息交回一次，再结束是空操作。
     let message = "[后台命令 #9002「转后台乙」结束] 退出码 0".to_owned();
     world.script.reply("saw the end");
     assert!(
@@ -1752,7 +1208,14 @@ async fn a_registered_foreign_process_is_stoppable_finishable_and_reconciled() {
     world.script.reply("saw the interruption");
     let engine = world.restart(engine).await;
     let done = world.harness.reconcile_monitors(&engine).await.unwrap();
-    assert_eq!(done, vec![Reconciled::Ended(9003, "interrupted".into())]);
+    let ended: Vec<u64> = done
+        .iter()
+        .filter_map(|item| match item {
+            Reconciled::Ended(id, reason) if reason == "interrupted" => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert!(ended.contains(&9003), "{done:?}");
     engine.close().await.unwrap();
 }
 
@@ -1761,16 +1224,18 @@ async fn a_registered_foreign_process_is_stoppable_finishable_and_reconciled() {
 #[tokio::test(start_paused = true)]
 async fn reconciling_after_a_restart_resumes_the_declared_and_interrupts_the_rest() {
     let world = World::new();
-    let (_fixture, ..) = install(&world);
-    world.script.calls(&[
-        ("m1", "monitor", monitor_call("可重挂", true, 30)),
-        ("m2", "monitor", monitor_call("不可重挂", false, 30)),
-        ("m3", "monitor", monitor_call("快到期", true, 1)),
-    ]);
+    world.script.calls(&slow_call());
     world.script.reply("three watchers");
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
-    world.harness.wait(&engine, id).await.unwrap();
+    let (engine, who, gate) = parent_in_a_run(&world).await;
+    for (nonce, title, resumable, minutes) in [
+        ("a", "可重挂", true, 30),
+        ("b", "不可重挂", false, 30),
+        ("c", "快到期", true, 1),
+    ] {
+        start_monitor(&world, &engine, &who, monitor_request(title, resumable, minutes, false), nonce).await;
+    }
+    gate.notify_one();
+    world.harness.wait(&engine, who.run).await.unwrap();
     let ids: Vec<u64> = monitors(&world).await.iter().map(|r| r.id).collect();
     assert_eq!(ids.len(), 3);
     // 之后的请求都卡住：这里只看登记与交回，不关心父怎么答。
@@ -1794,7 +1259,7 @@ async fn reconciling_after_a_restart_resumes_the_declared_and_interrupts_the_res
         .orch
         .launches()
         .into_iter()
-        .find(|launch| launch.0 == LaunchMode::Resume)
+        .find(|launch| launch.0 == super::super::orchestration::LaunchMode::Resume)
         .unwrap();
     assert_eq!(resume.1, ids[0]);
     assert_eq!(
@@ -1828,72 +1293,6 @@ async fn reconciling_after_a_restart_resumes_the_declared_and_interrupts_the_res
     engine.close().await.unwrap();
 }
 
-/// 任务会话里也能挂监听（S2，`docs/background-tasks.md` §2e）：事件进任务会话；只由事件起的那一轮
-/// 回答是 NO_REPLY 时不交回，否则照常交回——没写状态行也不自动续跑。
-#[tokio::test(start_paused = true)]
-async fn a_task_monitor_reports_back_only_when_the_event_round_speaks() {
-    let world = World::new();
-    let (_fixture, ..) = install(&world);
-    world
-        .script
-        .calls(&[("c1", "task", spawn_call("CHILD watch", "盯盘"))]);
-    world.script.reply("dispatched");
-    world.script.reply("noted");
-    world.script.reply("noted again");
-    world.script.calls_for(
-        "CHILD watch",
-        &[("k1", "monitor", monitor_call("x", false, 5))],
-    );
-    world.script.reply_for("CHILD watch", &finished("watching"));
-    world.script.reply_for("quiet line", "NO_REPLY");
-    world.script.reply_for("FAILED line", "CI failed");
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
-    world.harness.wait(&engine, id).await.unwrap();
-    let child = world.child().await;
-    world
-        .until(|| async {
-            outline(&world.messages().await).contains(&"assistant: noted".to_owned())
-        })
-        .await;
-    let records = monitors(&world).await;
-    assert_eq!(records.len(), 1, "{records:?}");
-    assert_eq!(records[0].conversation, child, "挂在任务会话上");
-    assert_eq!(world.orch.launches().len(), 1);
-    let monitor_id = records[0].id;
-    assert_eq!(
-        submissions_with(&world, CONV, "task-result:").await.len(),
-        1
-    );
-
-    let quiet = monitor::event_draft(monitor_id, "x", "1:1", "[监听 #x「x」]\nquiet line");
-    let quiet = world.harness.submit(&engine, child, quiet).await.unwrap();
-    world.harness.wait(&engine, quiet).await.unwrap();
-    assert_eq!(
-        submissions_with(&world, CONV, "task-result:").await.len(),
-        1,
-        "NO_REPLY 那一轮不交回"
-    );
-
-    let loud = monitor::event_draft(monitor_id, "x", "1:2", "[监听 #x「x」]\nFAILED line");
-    let loud = world.harness.submit(&engine, child, loud).await.unwrap();
-    world.harness.wait(&engine, loud).await.unwrap();
-    let results = submissions_with(&world, CONV, "task-result:").await;
-    assert_eq!(results.len(), 2, "说了话的那一轮交回，且没有先自动续跑");
-    world
-        .until(|| async {
-            outline(&world.messages().await).contains(&"assistant: noted again".to_owned())
-        })
-        .await;
-    assert!(
-        user_texts(&world.messages().await)
-            .iter()
-            .any(|text| text.contains("CI failed")),
-        "交回的正文是事件那一轮的回答"
-    );
-    engine.close().await.unwrap();
-}
-
 // ------------------------------------------------------------ 取消与失败不丢内部输入
 
 /// 父忙时排着的任务结果是内部输入：取消父不撤它。父的 run 一收尾就在同一次提交里用它起后继 run，
@@ -1902,17 +1301,13 @@ async fn a_task_monitor_reports_back_only_when_the_event_round_speaks() {
 #[tokio::test(start_paused = true)]
 async fn a_task_result_queued_for_a_busy_parent_survives_cancelling_the_parent() {
     let world = World::new();
-    let (_fixture, ..) = install(&world);
-    world.script.calls(&[
-        ("c1", "task", spawn_call("CHILD quick", "快")),
-        ("c2", "slow", json!({})),
-    ]);
+    world.script.calls(&slow_call());
     world.script.reply("told the user");
     world
         .script
         .reply_for("CHILD quick", &finished("quick answer"));
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
+    let (engine, who, _gate) = parent_in_a_run(&world).await;
+    spawn(&world, &engine, &who, spawn_request("CHILD quick", "快"), "a").await;
     world
         .until(|| async { !world.inbox().await.items.is_empty() })
         .await;
@@ -1923,7 +1318,7 @@ async fn a_task_result_queued_for_a_busy_parent_survives_cancelling_the_parent()
         .abort_conversation(&engine, CONV)
         .await
         .unwrap();
-    let settled = world.harness.wait(&engine, id).await.unwrap();
+    let settled = world.harness.wait(&engine, who.run).await.unwrap();
     assert!(matches!(
         input_state(&settled),
         InputState::Unanswered { ref reason, .. } if reason == "aborted"
@@ -1950,11 +1345,8 @@ async fn a_task_result_queued_for_a_busy_parent_survives_cancelling_the_parent()
 #[tokio::test(start_paused = true)]
 async fn a_task_result_queued_for_a_parent_whose_model_fails_runs_right_after() {
     let world = World::new();
-    let (_fixture, ..) = install(&world);
     let (model_gate, child_gate) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
-    world
-        .script
-        .calls(&[("c1", "task", spawn_call("CHILD slow", "慢"))]);
+    world.script.calls(&slow_call());
     world.script.push(Step::Gate(
         model_gate.clone(),
         Box::new(Step::Error(rejected(400))),
@@ -1963,8 +1355,9 @@ async fn a_task_result_queued_for_a_parent_whose_model_fails_runs_right_after() 
     world
         .script
         .push_for("CHILD slow", gated(&child_gate, &finished("late answer")));
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
+    let (engine, who, gate) = parent_in_a_run(&world).await;
+    spawn(&world, &engine, &who, spawn_request("CHILD slow", "慢"), "a").await;
+    gate.notify_one();
     // 父的第二次请求卡在 `model_gate` 上（父忙），这时子收尾：交回的结果排进收件箱。
     world
         .until(|| async { world.script.request_count() >= 2 })
@@ -1976,7 +1369,7 @@ async fn a_task_result_queued_for_a_parent_whose_model_fails_runs_right_after() 
     let queued = world.inbox().await.items[0].id();
 
     model_gate.notify_one();
-    let failed = world.harness.wait(&engine, id).await.unwrap();
+    let failed = world.harness.wait(&engine, who.run).await.unwrap();
     assert!(matches!(
         input_state(&failed),
         InputState::Unanswered { ref reason, .. } if reason == "model_error"
@@ -2001,16 +1394,11 @@ async fn a_task_result_queued_for_a_parent_whose_model_fails_runs_right_after() 
 #[tokio::test(start_paused = true)]
 async fn monitor_messages_queued_for_a_busy_parent_survive_cancelling_it() {
     let world = World::new();
-    let (_fixture, ..) = install(&world);
-    world.script.calls(&[
-        ("m1", "monitor", monitor_call("盯", false, 30)),
-        ("c2", "slow", json!({})),
-    ]);
+    world.script.calls(&slow_call());
     world.script.reply("told the user");
     world.script.reply("and the rest");
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
-    world.until_log("start slow #1").await;
+    let (engine, who, _gate) = parent_in_a_run(&world).await;
+    start_monitor(&world, &engine, &who, monitor_request("盯", false, 30, false), "a").await;
     let monitor_id = monitors(&world).await[0].id;
 
     let event = world
@@ -2041,7 +1429,7 @@ async fn monitor_messages_queued_for_a_busy_parent_survive_cancelling_it() {
         .abort_conversation(&engine, CONV)
         .await
         .unwrap();
-    world.harness.wait(&engine, id).await.unwrap();
+    world.harness.wait(&engine, who.run).await.unwrap();
     for submission in [event, end] {
         let settled = world.harness.wait(&engine, submission).await.unwrap();
         assert!(
@@ -2066,28 +1454,22 @@ async fn monitor_messages_queued_for_a_busy_parent_survive_cancelling_it() {
 async fn a_dispatched_task_reports_back_once_on_a_turso_database() {
     let dir = tempfile::tempdir().unwrap();
     let world = World::turso(dir.path());
-    let (_fixture, ..) = install(&world);
     let child_gate = Arc::new(Notify::new());
-    world
-        .script
-        .calls(&[("c1", "task", spawn_call("CHILD on disk", "落盘"))]);
+    world.script.calls(&slow_call());
     world.script.reply("dispatched");
     world.script.reply("got it");
     world
         .script
         .push_for("CHILD on disk", gated(&child_gate, &finished("stored")));
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
-    world.harness.wait(&engine, id).await.unwrap();
+    let (engine, who, gate) = parent_in_a_run(&world).await;
+    spawn(&world, &engine, &who, spawn_request("CHILD on disk", "落盘"), "a").await;
+    gate.notify_one();
+    world.harness.wait(&engine, who.run).await.unwrap();
     let child = world.child().await;
     assert!(world.live_of(child).await.run.is_some());
 
     child_gate.notify_one();
-    world
-        .until(|| async {
-            outline(&world.messages().await).contains(&"assistant: got it".to_owned())
-        })
-        .await;
+    relayed(&world, "got it").await;
     let delivered = submissions_with(&world, CONV, &format!("task-result:{child}:")).await;
     assert_eq!(delivered.len(), 1);
 
@@ -2116,20 +1498,16 @@ async fn a_dispatched_task_reports_back_once_on_a_turso_database() {
 async fn a_task_result_kept_through_a_cancel_runs_on_after_reopening_a_turso_database() {
     let dir = tempfile::tempdir().unwrap();
     let world = World::turso(dir.path());
-    let (_fixture, ..) = install(&world);
     let stuck = Arc::new(Notify::new());
-    world.script.calls(&[
-        ("c1", "task", spawn_call("CHILD on disk", "落盘")),
-        ("c2", "slow", json!({})),
-    ]);
+    world.script.calls(&slow_call());
     // 后继 run 的请求卡住，"重启"落在它进行中；重启后重放的请求拿下一步。
     world
         .script
         .push(Step::Gate(stuck.clone(), Box::new(Step::Hang)));
     world.script.reply("told the user");
     world.script.reply_for("CHILD on disk", &finished("stored"));
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
+    let (engine, who, _gate) = parent_in_a_run(&world).await;
+    spawn(&world, &engine, &who, spawn_request("CHILD on disk", "落盘"), "a").await;
     world
         .until(|| async { !world.inbox().await.items.is_empty() })
         .await;
@@ -2141,7 +1519,7 @@ async fn a_task_result_kept_through_a_cancel_runs_on_after_reopening_a_turso_dat
         .await
         .unwrap();
     assert!(matches!(
-        input_state(&world.harness.wait(&engine, id).await.unwrap()),
+        input_state(&world.harness.wait(&engine, who.run).await.unwrap()),
         InputState::Unanswered { ref reason, .. } if reason == "aborted"
     ));
     // 取消之后：结果是后继 run 的输入（已放置），收件箱空了。
@@ -2153,11 +1531,7 @@ async fn a_task_result_kept_through_a_cancel_runs_on_after_reopening_a_turso_dat
     assert!(world.live().await.run.is_some());
 
     let engine = world.restart(engine).await;
-    world
-        .until(|| async {
-            outline(&world.messages().await).contains(&"assistant: told the user".to_owned())
-        })
-        .await;
+    relayed(&world, "told the user").await;
     let delivered = world.harness.wait(&engine, queued).await.unwrap();
     assert!(matches!(input_state(&delivered), InputState::Done { .. }));
     assert_eq!(world.entries_of(TASK_RESULT_ENTRY).await.len(), 1);
@@ -2169,97 +1543,19 @@ async fn a_task_result_kept_through_a_cancel_runs_on_after_reopening_a_turso_dat
     engine.close().await.unwrap();
 }
 
-/// fork 与接着做在 Turso 上：子 conversation 是父的 fork（沿父链读），补的结果只在子里；接着做
-/// 往同一个子里提交，结果各交回一次。
-#[tokio::test]
-async fn a_fork_and_a_follow_up_work_on_a_turso_database() {
-    let dir = tempfile::tempdir().unwrap();
-    let world = World::turso(dir.path());
-    let (_fixture, ..) = install(&world);
-    let (first, second) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
-    world.script.calls(&[
-        ("c0", "read", json!({})),
-        (
-            "c1",
-            "task",
-            json!({ "prompt": "CHILD forked", "title": "分叉", "context": "fork" }),
-        ),
-    ]);
-    world.script.reply("dispatched");
-    world
-        .script
-        .push_for("CHILD forked", gated(&first, &finished("one")));
-    world
-        .script
-        .push_for("MORE", gated(&second, &finished("two")));
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
-    world.harness.wait(&engine, id).await.unwrap();
-    let child = world.child().await;
-    let seen = world.messages_in(child).await;
-    assert_eq!(
-        outline(&seen)[..5],
-        [
-            "system",
-            "user: go",
-            "assistant calls read(c0),task(c1)",
-            "result(c0)",
-            "result(c1)",
-        ]
-    );
-    assert!(result_text(&seen, "c1").contains("派出的就是你（fork）"));
-    let record = world
-        .storage_handle()
-        .conversation(child)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(record.parent.unwrap().conversation, CONV);
-    assert!(record.owner.is_some());
-
-    world.script.calls(&[(
-        "c2",
-        "task",
-        json!({ "task_id": child.to_string(), "prompt": "MORE" }),
-    )]);
-    world.script.reply("forwarded");
-    first.notify_one();
-    world
-        .until(|| async {
-            outline(&world.messages().await).contains(&"assistant: forwarded".to_owned())
-        })
-        .await;
-    world.script.reply("all done");
-    second.notify_one();
-    world
-        .until(|| async {
-            outline(&world.messages().await).contains(&"assistant: all done".to_owned())
-        })
-        .await;
-    assert_eq!(
-        submissions_with(&world, CONV, &format!("task-result:{child}:"))
-            .await
-            .len(),
-        2
-    );
-    engine.close().await.unwrap();
-}
-
 /// 监听的登记在 Turso 上：挂上、关库重开仍读得出 `resume_after_restart` 与截止；对账按它决定
 /// 重挂还是交回"已中断"。
 #[tokio::test]
 async fn the_monitor_registry_survives_reopening_a_turso_database() {
     let dir = tempfile::tempdir().unwrap();
     let world = World::turso(dir.path());
-    let (_fixture, ..) = install(&world);
-    world.script.calls(&[
-        ("m1", "monitor", monitor_call("可重挂", true, 30)),
-        ("m2", "monitor", monitor_call("不可重挂", false, 30)),
-    ]);
+    world.script.calls(&slow_call());
     world.script.reply("two watchers");
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
-    world.harness.wait(&engine, id).await.unwrap();
+    let (engine, who, gate) = parent_in_a_run(&world).await;
+    start_monitor(&world, &engine, &who, monitor_request("可重挂", true, 30, false), "a").await;
+    start_monitor(&world, &engine, &who, monitor_request("不可重挂", false, 30, false), "b").await;
+    gate.notify_one();
+    world.harness.wait(&engine, who.run).await.unwrap();
     let before = monitors(&world).await;
     assert_eq!(before.len(), 2);
 

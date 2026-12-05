@@ -130,7 +130,7 @@ async fn build_request(
             }
             Ok(request)
         }
-        CHAT_COMPLETIONS | crate::embedding::OPENAI_COMPATIBLE => {
+        CHAT_COMPLETIONS => {
             reject_auth(config)?;
             let key = factory.secrets.get(&config.api_key_env).map(str::to_string);
             Ok(HttpRequest::get(format!("{base}/models"))
@@ -146,12 +146,6 @@ async fn build_request(
                 request = request.with_header("x-api-key", key);
             }
             Ok(request)
-        }
-        crate::embedding::OLLAMA => {
-            let key = factory.secrets.get(&config.api_key_env).map(str::to_string);
-            Ok(HttpRequest::get(format!("{base}/api/tags"))
-                .with_key(key)
-                .with_timeout(timeout))
         }
         other => Err(ProbeError(format!("不认识 api_backend `{other}`"))),
     }

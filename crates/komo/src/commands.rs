@@ -251,8 +251,6 @@ fn answer_word(verdict: InterventionVerdict) -> &'static str {
         InterventionVerdict::NotPerformed => "已记下：确定没有执行",
         InterventionVerdict::Resolve => "已记下：前提已处理，重新核对",
         InterventionVerdict::Abandon => "已放弃这条 Run",
-        InterventionVerdict::Approve => "已批准：这次对外调用马上执行",
-        InterventionVerdict::Reject => "已拒绝：这次对外调用不会执行",
     }
 }
 

@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 #[cfg(test)]
 use komo_kernel::protocol::config::{
-    ConfigSnapshot, MemoryConfig, PathsConfig, StartOnly, TypesafeConfig,
+    ConfigSnapshot, MemoryConfig, PathsConfig, StartOnly,
 };
 #[cfg(test)]
 use komo_kernel::traits::LlmClient;
@@ -112,7 +112,6 @@ pub fn sample_snapshot() -> ConfigSnapshot {
                 AgentProfile::new("assistant"),
             )]),
         },
-        typesafe: TypesafeConfig::default(),
         mcp: Default::default(),
         paths: PathsConfig {
             sessions_dir: "/tmp/komo/sessions".into(),
@@ -359,7 +358,6 @@ fn test_plan(
         targets: vec![],
         versions: PlanVersions::default(),
         recovery: RecoveryMode::NoSafeRecovery,
-        then_run: None,
     }
 }
 
@@ -368,7 +366,6 @@ fn test_definition(name: &str, description: &str) -> komo_kernel::types::tool::T
         name: name.into(),
         description: description.into(),
         parameters: serde_json::json!({ "type": "object" }),
-        doc: None,
     }
 }
 

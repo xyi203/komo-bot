@@ -74,6 +74,7 @@ fn is_false(value: &bool) -> bool {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub enum LookAroundFrequency {
     #[serde(rename = "4h")]

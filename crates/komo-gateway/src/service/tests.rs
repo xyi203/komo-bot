@@ -302,10 +302,10 @@ async fn even_a_dangerous_command_runs_without_asking() {
     assert!(!doom.exists(), "命令要真的执行过");
 }
 
-/// §7 唯一的硬限制（D7）：`write` 不能改 komo 自己的状态——数据目录下的 `.env` 被拒，
+/// §7 唯一的硬限制（D7）：`edit` 不能改 komo 自己的状态——数据目录下的 `.env` 被拒，
 /// 理由点名路径；Run 照常收尾，拒绝是交回模型的一个结果。
 #[tokio::test]
-async fn write_refuses_komo_s_own_state() {
+async fn edit_refuses_komo_s_own_state() {
     use crate::service::test_support::harness::{FakeLlm, Home, call_round, text_round};
 
     let home = Home::new();
@@ -315,8 +315,11 @@ async fn write_refuses_komo_s_own_state() {
         call_round(
             1,
             "pc-1",
-            "write",
-            serde_json::json!({ "path": env.display().to_string(), "content": "X=1\n" }),
+            "edit",
+            serde_json::json!({
+                "path": env.display().to_string(),
+                "edits": [{ "match_text": "KOMO", "replace_text": "X=1" }],
+            }),
         ),
         text_round(2, "写不了。"),
     ]]);
@@ -779,8 +782,7 @@ async fn a_failed_run_reports_why() {
 
 /// 被删掉的东西（`delegate` / `dispatch` / `follow` 工具、审批式的 `y`）没有踪影。
 ///
-/// - `the_catalog_has_task_and_none_of_the_retired_names`：读的是 `tool_names()`（`ToolExecutor` 目录）；
-///   任务会话里再去掉 `task` / `monitor` 是钩子的事（`hooks/tests.rs`）；
+/// - `the_catalog_has_none_of_the_retired_names`：读的是 `tool_names()`（`ToolExecutor` 目录）；
 /// - `a_bare_yes_with_nothing_pending_is_just_a_message`：`y` / `n` 走普通消息那条路；"有介入挂着时 `y`
 ///   也只是一句话"由 intervention 只认 `abandon` 保证（`durable::interventions` 的测试）。
 mod retired {
@@ -788,14 +790,12 @@ mod retired {
     use crate::service::test_support::harness::FakeLlm;
 
     #[tokio::test]
-    async fn the_catalog_has_task_and_none_of_the_retired_names() {
+    async fn the_catalog_has_none_of_the_retired_names() {
         let gateway = TestGateway::with(&config_toml(""), FakeLlm::finisher("好。")).await;
         let names = gateway.state().tool_names();
-        assert!(
-            names.iter().any(|name| name == komo_agent::TASK_TOOL),
-            "{names:?}"
-        );
-        for retired in ["delegate", "dispatch", "follow"] {
+        for retired in [
+            "delegate", "dispatch", "follow", "task", "monitor", "monitor_stop", "komo", "rg", "write",
+        ] {
             assert!(!names.iter().any(|name| name == retired), "{names:?}");
         }
     }
@@ -1307,46 +1307,4 @@ async fn settings_and_env_vars_are_edited_through_the_gateway_without_values_lea
         .await;
     assert_eq!(status, 200, "{body}");
     assert!(!env_file().contains("WEB_TOKEN"));
-
-    // 向量模型（§3「从 Web 加改向量模型」）：带 key 新建，key 只进 .env；视图里列出；删得掉
-    let version = edit(&body).models.version;
-    let (status, body) = gateway
-        .request(
-            reqwest::Method::PUT,
-            "/v1/config/embedding-models/web-embed",
-            Some(serde_json::json!({
-                "version": version,
-                "model": "qwen3-embedding:4b",
-                "api_backend": "ollama_embeddings",
-                "base_url": "http://127.0.0.1:11434",
-                "api_key": "tok-embed-secret"
-            })),
-        )
-        .await;
-    assert_eq!(status, 200, "{body}");
-    assert!(!body.contains("tok-embed-secret"), "响应里没有值：{body}");
-    assert!(env_file().contains("WEB_EMBED_API_KEY='tok-embed-secret'"));
-    let after = edit(&body);
-    let added = after
-        .models
-        .embeddings
-        .iter()
-        .find(|e| e.alias == "web-embed")
-        .expect("视图里有它");
-    assert!(added.key_set);
-    let (status, body) = gateway
-        .request(
-            reqwest::Method::DELETE,
-            "/v1/config/embedding-models/web-embed",
-            Some(serde_json::json!({ "version": after.models.version })),
-        )
-        .await;
-    assert_eq!(status, 200, "{body}");
-    assert!(
-        edit(&body)
-            .models
-            .embeddings
-            .iter()
-            .all(|e| e.alias != "web-embed")
-    );
 }

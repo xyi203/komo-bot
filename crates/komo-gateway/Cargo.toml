@@ -19,7 +19,6 @@ komo-agent = { workspace = true }
 # 只用 store 的构造函数与 repo 类型（Db / Coordinator / Turso*Repo / RecoveryStore），不碰 toasty 类型。
 komo-store = { workspace = true }
 axum = { workspace = true }
-tower-http = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "signal", "fs"] }
 reqwest = { workspace = true }
 serde = { workspace = true }

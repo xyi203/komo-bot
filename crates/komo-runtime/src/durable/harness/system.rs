@@ -258,7 +258,6 @@ mod tests {
             name: name.into(),
             description: format!("{name} tool"),
             parameters: json!({"type": "object"}),
-            doc: None,
         }
     }
 

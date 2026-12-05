@@ -84,7 +84,6 @@ impl World {
             &slot,
             gateway.state(),
             &Default::default(),
-            &Default::default(),
         );
         World { gateway, slot }
     }
@@ -474,10 +473,10 @@ async fn a_fresh_task_session_gets_the_task_mode_in_its_base() {
     );
 }
 
-/// fresh 任务会话的能力面里没有 `task`，有 `monitor` / `monitor_stop`（S2）与 `komo`；对话会话都有。
+/// 任务会话与对话会话的能力面一样（没有编排工具了，worker 里不许再派 worker 由命令的校验管）。
 /// 交给模型的工具表两边都只有 `codemode`。
 #[tokio::test]
-async fn task_sessions_lack_task_but_keep_monitor_in_schema() {
+async fn task_sessions_share_the_conversation_surface() {
     let world = World::new(&config_with("", NO_MEMORY), finisher()).await;
     let hooks = world.hooks();
     let parent = world.conversation(Some(agent("assistant"))).await;
@@ -485,7 +484,7 @@ async fn task_sessions_lack_task_but_keep_monitor_in_schema() {
 
     let main = hooks.tools(parent).await.unwrap();
     assert_eq!(names(main.definitions()), ["codemode"]);
-    for name in ["task", "monitor", "monitor_stop", "komo", "read", "bash"] {
+    for name in ["read", "bash"] {
         assert!(main.get(name).is_some(), "{name} 在能力面里");
     }
     assert!(main.env.conversation, "对话会话");
@@ -494,8 +493,7 @@ async fn task_sessions_lack_task_but_keep_monitor_in_schema() {
     let child = hooks.tools(task).await.unwrap();
     let declared = names(child.definitions());
     assert_eq!(declared, ["codemode"]);
-    assert!(child.get("task").is_none(), "task 不在任务会话的能力面里");
-    for name in ["monitor", "monitor_stop", "komo", "read"] {
+    for name in ["read", "bash"] {
         assert!(child.get(name).is_some(), "{name} 在能力面里");
     }
     assert!(!child.env.conversation);
@@ -1047,7 +1045,6 @@ async fn a_withdrawn_mcp_tool_fails_with_its_reason() {
                 name: "mcp__demo__echo".into(),
                 description: "回显".into(),
                 parameters: serde_json::json!({ "type": "object" }),
-                doc: None,
             }
         }
         async fn prepare(
@@ -1357,7 +1354,7 @@ async fn a_durable_turn_runs_on_the_hooks_prompt_tools_and_model() {
     ]]);
     let world = World::new(
         &config_with(
-            "instructions = \"你是端到端测试助手。\"\ntools = [\"read\", \"rg\"]",
+            "instructions = \"你是端到端测试助手。\"\ntools = [\"read\"]",
             NO_MEMORY,
         ),
         Arc::clone(&llm),
@@ -1415,7 +1412,10 @@ async fn a_durable_turn_runs_on_the_hooks_prompt_tools_and_model() {
             .iter()
             .map(|tool| tool.name.as_str())
             .collect();
-        assert_eq!(declared, ["read", "rg"], "工具表就是 Agent 的能力面");
+        assert!(
+            declared.is_empty(),
+            "交给模型的只有 codemode；这个能力面里没有它：{declared:?}"
+        );
         let inputs = llm.inputs.lock().unwrap();
         let komo_kernel::types::turn::RoundInput::ToolResults { results, .. } = &inputs[1] else {
             panic!("{:?}", inputs[1]);

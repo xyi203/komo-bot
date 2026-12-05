@@ -1,4 +1,4 @@
-//! 脚本化的 [`LlmClient`] / [`TurnDriver`] 与固定向量的 [`EmbeddingClient`]。
+//! 脚本化的 [`LlmClient`] / [`TurnDriver`]。
 
 use std::sync::{Arc, Mutex};
 
@@ -6,7 +6,7 @@ use async_trait::async_trait;
 
 use crate::traits::*;
 
-use crate::types::model::{EmbeddingSpace, InputKind, TokenUsage, Vector};
+use crate::types::model::TokenUsage;
 use crate::types::turn::{LlmError, Round, RoundInput, TurnRequest};
 
 /// 按回合给定回复的 [`TurnDriver`]（§13.5「脚本化 driver」）。
@@ -100,71 +100,5 @@ impl LlmClient for ScriptedLlm {
         let mut driver = ScriptedTurnDriver::new(rounds);
         driver.seen = Arc::clone(&self.inputs);
         Ok(Box::new(driver))
-    }
-}
-
-/// 固定向量的 [`EmbeddingClient`]：向量由文本的哈希确定性地生成，**同一段文本永远是
-/// 同一个向量**，所以召回排序可以在无网络下断言。
-#[derive(Debug, Clone)]
-pub struct FixedEmbeddingClient {
-    space: EmbeddingSpace,
-    /// 置位后每次 `embed` 都失败——测 hybrid 的降级路径。
-    down: Arc<Mutex<bool>>,
-}
-
-impl FixedEmbeddingClient {
-    pub fn new(dimensions: u32) -> Self {
-        Self {
-            space: EmbeddingSpace {
-                provider: "test".into(),
-                endpoint: "memory://test".into(),
-                model: "fixed".into(),
-                revision: Some("1".into()),
-                dimensions,
-                preprocessing: "v1".into(),
-                document_prefix: String::new(),
-                query_prefix: String::new(),
-                normalized: true,
-                distance: crate::types::model::DistanceRule::Cosine,
-                effort: None,
-            },
-            down: Arc::new(Mutex::new(false)),
-        }
-    }
-
-    pub fn set_down(&self, down: bool) {
-        *self.down.lock().expect("向量替身") = down;
-    }
-}
-
-#[async_trait]
-impl EmbeddingClient for FixedEmbeddingClient {
-    fn space(&self) -> &EmbeddingSpace {
-        &self.space
-    }
-
-    async fn embed(&self, _kind: InputKind, texts: &[String]) -> Result<Vec<Vector>, EmbedError> {
-        if *self.down.lock().expect("向量替身") {
-            return Err(EmbedError::Unavailable("测试里把端点关掉了".into()));
-        }
-        let dimensions = self.space.dimensions as usize;
-        Ok(texts
-            .iter()
-            .map(|text| {
-                let digest = crate::types::digest::sha256(text.as_bytes());
-                let mut values = Vec::with_capacity(dimensions);
-                for i in 0..dimensions {
-                    values.push((digest[i % 32] as f32 - 127.5) / 127.5);
-                }
-                // 归一化，和 space 的声明一致。
-                let norm: f32 = values.iter().map(|v| v * v).sum::<f32>().sqrt();
-                if norm > 0.0 {
-                    for value in &mut values {
-                        *value /= norm;
-                    }
-                }
-                Vector(values)
-            })
-            .collect())
     }
 }

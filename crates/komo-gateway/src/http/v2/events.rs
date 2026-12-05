@@ -33,6 +33,7 @@ use komo_kernel::events::{Event, EventPayload};
 use komo_kernel::protocol::http::{ErrorCode, EventPage, EventQuery};
 use komo_kernel::protocol::sse::{SseEvent, SseFrame};
 use komo_kernel::types::ids::{Seq, SessionId};
+use komo_kernel::types::refs::ToolResultBody;
 use serde_json::Value;
 
 use crate::http::Api;
@@ -82,11 +83,25 @@ fn frame_of(event: Event) -> SseFrame {
 }
 
 /// `?lean=true` 的一条事件：`tool.result` 去掉 `body`（完整的模型视图，一条最多 30 KiB；1 KiB 的
-/// `preview` 留着），`message.assistant` 的 `provider_blocks` 只留推理块（其余与 `text` /
+/// `preview` 留着），只留 `body.result.calls`（codemode 子调用的展示视图，刷新后画子调用要它），
+/// `message.assistant` 的 `provider_blocks` 只留推理块（其余与 `text` /
 /// `tool_calls` 重复）。
 fn lean(event: &mut Event) {
     match &mut event.payload {
-        EventPayload::ToolResult(result) => result.body = None,
+        EventPayload::ToolResult(result) => {
+            result.body = result.body.take().and_then(|body| {
+                let calls = body.result.get("calls")?.clone();
+                Some(Box::new(ToolResultBody {
+                    status: body.status,
+                    result: serde_json::json!({ "calls": calls }),
+                    error: None,
+                    exit_code: None,
+                    artifacts: Vec::new(),
+                    images: Vec::new(),
+                    preview: None,
+                }))
+            });
+        }
         EventPayload::MessageAssistant(message) => {
             if let Some(Value::Array(blocks)) = &mut message.provider_blocks {
                 blocks.retain(|block| {
@@ -265,6 +280,23 @@ mod tests {
             panic!()
         };
         assert!(result.body.is_none());
+        assert_eq!(result.preview.as_deref(), Some("预览"));
+    }
+
+    #[test]
+    fn lean_keeps_the_nested_calls_of_a_codemode_result_and_nothing_else_of_the_body() {
+        let mut event = event(
+            "tool.result",
+            r#"{"body":{"status":"completed","result":{"calls":[{"id":"c1","tool":"bash","args":{"command":"ls"},"state":"completed"}],"text":"很长的输出"},"preview":"全文"},"call_id":"call-7","attempt_id":"attempt-1","status":"completed","output_ref":{"path":"tool-output/run-1/call-7/attempt-1/output.json","size":12,"hash":"deadbeef"},"preview":"预览"}"#,
+        );
+        lean(&mut event);
+        let EventPayload::ToolResult(result) = &event.payload else {
+            panic!()
+        };
+        let body = result.body.as_ref().expect("子调用留着");
+        assert_eq!(body.result["calls"][0]["tool"], "bash");
+        assert!(body.result.get("text").is_none(), "{:?}", body.result);
+        assert!(body.preview.is_none());
         assert_eq!(result.preview.as_deref(), Some("预览"));
     }
 

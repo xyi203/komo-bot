@@ -28,8 +28,6 @@ export function ReplyView({ text, always, intervention }: { text: string; always
 }
 
 const LABEL: Record<InterventionVerdict, () => string> = {
-  approve: () => m.verdict_approve(),
-  reject: () => m.verdict_reject(),
   abandon: () => m.verdict_abandon(),
   resolve: () => m.verdict_resolve(),
   satisfied: () => m.verdict_satisfied(),

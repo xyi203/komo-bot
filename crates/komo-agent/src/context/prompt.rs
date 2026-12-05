@@ -1,6 +1,4 @@
-//! 系统提示正文的一处装配（`docs/agent.md` §10、§11）：主 Agent 与子代理共用一套 section，
-//! 不再各写一份——重复的那几句（工作目录、工具名、`RULES`）漂了，模型真正照着做的那一条
-//! 就是漂掉的那一条。
+//! 系统提示正文的一处装配（`docs/agent.md` §10、§11、`docs/lean.md` §4.2）。
 //!
 //! 这里只管**正文本身**；`instructions`（最前）由 [`sections`] 一并按段交回，
 //! [`super::system_sections`] 是对外入口。记忆不在系统提示里，也不自动注入（模型自己 `memory.recall`，
@@ -9,81 +7,7 @@
 use std::path::Path;
 
 use komo_kernel::types::agent::ProjectFile;
-use komo_kernel::types::delegate::{DelegateContract, DelegateSpec};
-use komo_kernel::types::tool::ToolNamespace;
-
-use super::InvocationContext;
-
-/// 提示里每条 Run 都说的那几句行为约束。
-///
-/// **一处定义**：主对话与子代理两份提示各抄一份就会漂，而漂掉的那一条恰恰是模型真正照
-/// 着做的那一条。
-///
-/// 学 pi（`system-prompt.ts`）：**规则跟着工具走**——没挂 `rg` 就不说"用 rg"，说了也
-/// 用不上。工具名本身不再列：API 的 tool schema 里已经有一份。
-fn rules(tools: &[String]) -> String {
-    let has = |name: &str| tools.iter().any(|tool| tool == name);
-    let mut lines = Vec::new();
-    if has(RG_TOOL) {
-        lines.push("- 找代码、文字和列文件用 rg（列文件设 list_files=true），别用 bash 拼 rg / grep / find / ls。");
-    }
-    // 2026-10 的统计：364 次 shell 里 126 次是 cat / head / ls 这类纯只读命令。
-    // 2026-10-28：只说"别做"时三天里仍有 16 次 `sed -n 'a,bp'` 读行范围——补上换成什么、为什么。
-    if has(READ_TOOL) && has(BASH_TOOL) {
-        lines.push(
-            "- 看文件用 read，别用 bash 跑 cat / head / tail / sed：要几行就给 start_line/line_count，\
-             read 会写明未读范围，还能和别的读同一轮并行。",
-        );
-    }
-    // 2026-10-28 的统计：101 次重复 read 里 55 次读的范围前面已经读过、文件也没改；
-    // 不带 line_count 的整文件 read 单条 30–45 KB。
-    if has(READ_TOOL) && has(RG_TOOL) {
-        lines.push(
-            "- 几百行以上的文件先用 rg 找到位置，再按行号读那一段；前面读过、后来只剩首尾摘录的内容，\
-             也只按行号读回要的那段，别整份重读。",
-        );
-    }
-    // 2026-10-28：查日志时 4 次 bash 把 38–51 KB 的原始日志整份打印出来。
-    if has(BASH_TOOL) {
-        lines.push(
-            "- bash 的输出先在命令或脚本里聚合、过滤（计数、去重、只留命中行），\
-             原始数据写进文件再按需查，别整份打印。",
-        );
-    }
-    // 2026-10-15 的统计：Opus 88% 的回合只发一个调用，执行器早就能让同一轮的读同时跑。
-    // 照 Claude Code：互不依赖的调用同一轮一起发。
-    if has(READ_TOOL) || has(RG_TOOL) {
-        lines.push(
-            "- 互不依赖的调用（读几个文件、搜几个词）放在同一轮一起发，读和搜会同时执行；\
-             只有后一个要用前一个的结果时才分轮。",
-        );
-    }
-    // 2026-10-09 的统计：codemode 挂上了也几乎没人用，模型一轮一轮地 read → rg → read。
-    // 多处读改由并行调用承担，codemode 留给要在脚本里筛、拼输出的情形。
-    if has(CODEMODE_TOOL) {
-        lines.push(
-            "- 只想从大段输出里挑几行、或要把好几处的结果合起来处理时，\
-             用 codemode 写一段脚本一次做完。",
-        );
-    }
-    // 2026-10-15 的统计：edit 一次只改一处，约四分之一的改动被模型改用 bash 跑 python
-    // 批量替换，绕过了版本核对。2026-10-21 起 edit 一次能改多处（`edits[]`，照 pi），
-    // 每处都对原文件匹配，一次绑一个版本，不再连发。
-    if has(EDIT_TOOL) {
-        lines.push(
-            "- 同一个文件要改好几处，用一次 edit 带多个 edits[]：每一处都对原文件匹配、\
-             互不重叠，挨得近的改动合成一处；别连发几个 edit，也别用 bash 跑脚本替换。",
-        );
-    }
-    lines.push("- 调用被拒绝就当作结果，不要换个工具绕过。");
-    lines.push("- 如实报告做了什么、证据是什么；没有证据就说没有。");
-    lines.join("\n")
-}
-
-const RG_TOOL: &str = "rg";
-const READ_TOOL: &str = "read";
-const CODEMODE_TOOL: &str = "codemode";
-const EDIT_TOOL: &str = "edit";
+use komo_kernel::types::delegate::DelegateContract;
 
 /// 系统段的 key（新存储的 `komo.system` entry 按名字补丁，`docs/storage-durable-d5.md` §6）。
 pub const SECTION_INSTRUCTIONS: &str = "instructions";
@@ -92,10 +16,9 @@ pub const SECTION_PROJECT: &str = "project";
 pub const SECTION_MEMORY_FILE: &str = "memory_file";
 pub const SECTION_SKILLS: &str = "skills";
 
-/// 按段交回 `(key, 正文)`：`instructions`（最前，已 trim）→ `base`（主 Agent 是 [`lean_base`]，
-/// 与会话内的任何事实变化无关；子代理是它那份提示）→ `project`（项目规范）→ `memory_file`
-/// （`MEMORY.md` 的正文，`docs/lean.md` §7.9）。空的段不出现。
-/// **用 `\n\n` 连起来就是完整的系统提示**。
+/// 按段交回 `(key, 正文)`：`instructions`（最前，已 trim）→ `base`（[`lean_base`]，与会话内的任何事实
+/// 变化无关）→ `project`（项目规范）→ `memory_file`（`MEMORY.md` 的正文，`docs/lean.md` §7.9）。
+/// 空的段不出现。**用 `\n\n` 连起来就是完整的系统提示**。
 ///
 /// 没有 `skills` 段：skills 只在 `base` 里留一句目录位置（`skills_dirs`），模型自己 `ls`、`cat`。
 /// [`SECTION_SKILLS`] 只留给升级前钉着它的会话（网关按已展示的原样沿用，下一个 head 才消失）。
@@ -103,9 +26,6 @@ pub const SECTION_SKILLS: &str = "skills";
 pub(crate) fn sections(
     instructions: Option<&str>,
     workspace: &Path,
-    tools: &[String],
-    mcp_servers: &[ToolNamespace],
-    invocation: &InvocationContext,
     background_task: bool,
     project_files: &[ProjectFile],
     skills_dirs: &[String],
@@ -121,103 +41,20 @@ pub(crate) fn sections(
     if let Some(text) = instructions.map(str::trim) {
         push(SECTION_INSTRUCTIONS, text.to_owned());
     }
-    match invocation {
-        InvocationContext::Main => {
-            push(
-                SECTION_BASE,
-                lean_base(workspace, bot_dir, skills_dirs, background_task),
-            );
-            if let Some(block) = project_block(project_files) {
-                push(SECTION_PROJECT, block);
-            }
-            if let Some(block) = memory_block(bot_dir, memory_file) {
-                push(SECTION_MEMORY_FILE, block);
-            }
-        }
-        InvocationContext::Delegated(spec) => {
-            let mut rules = rules(tools);
-            if let Some(block) = servers_block(mcp_servers) {
-                rules.push_str("\n\n");
-                rules.push_str(&block);
-            }
-            push(SECTION_BASE, subagent_prompt(workspace, &rules, spec));
-        }
+    push(
+        SECTION_BASE,
+        lean_base(workspace, bot_dir, skills_dirs, background_task),
+    );
+    if let Some(block) = project_block(project_files) {
+        push(SECTION_PROJECT, block);
+    }
+    if let Some(block) = memory_block(bot_dir, memory_file) {
+        push(SECTION_MEMORY_FILE, block);
     }
     out
 }
 
-/// 服务器段里一台服务器的说明最多这么多字（pi 的 `MAX_SERVER_DESCRIPTION_CHARS`）。
-const MAX_SERVER_DESCRIPTION_CHARS: usize = 250;
-
-/// 整段的字数上限（pi 的 `MAX_SERVERS_SECTION_CHARS`）：说明先缩短；只列名字都放不下时，
-/// 后面的服务器不列，最后一行说还有几台。
-const MAX_SERVERS_SECTION_CHARS: usize = 4096;
-
-const SERVERS_INTRO: &str = "MCP 服务器（工具没有声明给你，在 codemode 脚本里调用；用 searchTools / \
-                             describeTool / describeNamespace 找工具、看参数与服务器的说明）：";
-
-/// 只在 codemode 里调的工具所属的服务器，每台一行（照 pi 的 `renderServersSection`）。
-/// 一台都没有就不出这一段。
-fn servers_block(servers: &[ToolNamespace]) -> Option<String> {
-    if servers.is_empty() {
-        return None;
-    }
-    let mut listed: Vec<&ToolNamespace> = servers.iter().collect();
-    listed.sort_by(|a, b| a.name.cmp(&b.name));
-    let heads: Vec<String> = listed
-        .iter()
-        .map(|server| format!("- {}", server.name))
-        .collect();
-    let omitted = |count: usize| -> Vec<String> {
-        match count {
-            0 => Vec::new(),
-            n => vec![format!("- …还有 {n} 台，用 searchTools() 找它们的工具")],
-        }
-    };
-    let size = |kept: usize| -> usize {
-        std::iter::once(SERVERS_INTRO.to_string())
-            .chain(heads[..kept].iter().cloned())
-            .chain(omitted(listed.len() - kept))
-            .collect::<Vec<_>>()
-            .join("\n")
-            .chars()
-            .count()
-    };
-    let mut kept = listed.len();
-    while kept > 0 && size(kept) > MAX_SERVERS_SECTION_CHARS {
-        kept -= 1;
-    }
-    // 每条说明前还有一个「：」。
-    let per_server = match kept {
-        0 => 0,
-        _ => MAX_SERVER_DESCRIPTION_CHARS
-            .min((MAX_SERVERS_SECTION_CHARS.saturating_sub(size(kept)) / kept).saturating_sub(1)),
-    };
-    let mut lines = vec![SERVERS_INTRO.to_string()];
-    for (server, head) in listed.iter().zip(&heads).take(kept) {
-        let summary = truncate(&server.summary(), per_server);
-        lines.push(match summary.is_empty() {
-            true => head.clone(),
-            false => format!("{head}：{summary}"),
-        });
-    }
-    lines.extend(omitted(listed.len() - kept));
-    Some(lines.join("\n"))
-}
-
-/// 截到 `max` 个字，截了就以「…」结尾。
-fn truncate(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        return text.to_string();
-    }
-    if max <= 1 {
-        return String::new();
-    }
-    let head: String = text.chars().take(max - 1).collect();
-    format!("{}…", head.trim_end())
-}
-
-/// 主 Agent 的 `base`：一段短的环境描述（`docs/lean.md` §4.2）。**不含任何会变的事实**——不列
+/// `base`：一段短的环境描述（`docs/lean.md` §4.2）。**不含任何会变的事实**——不列
 /// MCP 服务器、不列 skills、不列工具名——所以一个 head 内逐字节不变，提示缓存不会因为它被打掉；
 /// `{cwd}` 与 skills 目录在这个 head 开始时定下。规则不写在这里，写在命令的校验和报错里。
 fn lean_base(
@@ -283,9 +120,6 @@ pub const TASK_MODE_BLOCK: &str = "你是后台 worker，没人能回答你；�
                                    最后一行写「状态：完成」或「状态：受阻：原因」（带结果契约时只给 JSON，\
                                    不写这一行）。";
 
-/// 能跑命令的那个工具：子代理提示的规则按它挑。
-const BASH_TOOL: &str = "bash";
-
 /// 项目规范（`AGENTS.md` / `CLAUDE.md`）那一块：开头一句说清顺序与冲突怎么办，每份文件
 /// 原样包在 `<project_instructions path="…">` 里（标签照 pi，`system-prompt.ts`）。
 /// 正文全是空白的那份不出现；一份都不剩就整块不出现（不留空标题）。
@@ -328,44 +162,14 @@ pub(crate) fn project_update_block(files: &[ProjectFile]) -> String {
     }
 }
 
-/// 子代理的系统提示（§4）。
-///
-/// **它不共享父那份正文**：子代理拿不到父的对话历史、记忆与 Skills，只拿得到这一条任务。
-/// 所以提示必须自己把三件事说清：这是被派出来的、干完要交什么、以及"任务里没写的东西
-/// 就是没给你"——最后这句不是客套，它把"自包含"从一句设计口号变成对子代理可执行的要求。
-fn subagent_prompt(workspace: &Path, rules: &str, spec: &DelegateSpec) -> String {
-    let mut prompt = format!(
-        "你是 komo 派出的子代理，只做下面这件事。你看不到主对话、记忆和 Skills：\
-         任务里没写的就是没给，缺什么用工具查，查不到如实说。\n\
-         任务：{}\n\
-         工作目录：{}\n\
-         {rules}",
-        spec.task,
-        workspace.display(),
-    );
-    prompt.push_str("\n\n");
-    prompt.push_str(FINAL_REPLY);
-    match &spec.contract {
-        Some(contract) => {
-            prompt.push_str(
-                "\n一个满足下面 schema 的 JSON 对象（父侧用同一份校验，不合规会退回）：\n",
-            );
-            prompt.push_str(&contract_schema(contract));
-        }
-        None => prompt.push_str("\n一段能独立读懂的结论（父侧只拿走这段文本）。"),
-    }
-    prompt
-}
-
-/// 结果契约的开头一句：子代理的系统提示与 `task` 的契约段共用。
+/// 结果契约的开头一句。
 const FINAL_REPLY: &str = "最后一条回复只放结果，不调工具、不寒暄：";
 
 fn contract_schema(contract: &DelegateContract) -> String {
     serde_json::to_string_pretty(&contract.schema).unwrap_or_else(|_| "{}".into())
 }
 
-/// `task` 带契约时补在任务后面的那一段（`docs/komo_bot.md` §4）：与子代理的 Result Contract
-/// 同一套说法，但交回不退回——复验结论随结果一起交回派它的会话。
+/// `worker` 带契约时补在任务后面的那一段（`docs/komo_bot.md` §4）：复验结论随结果一起交回派它的会话。
 pub(crate) fn task_contract_block(contract: &DelegateContract) -> String {
     format!(
         "（结果契约）{FINAL_REPLY}\n一个满足下面 schema 的 JSON 对象（交回之前用同一份校验复验，\

@@ -1,13 +1,8 @@
-//! 对外动作确认（`docs/confirm.md`）：无人值守的 Run 调对外工具，`prepare` 之后、提交意图之前停在
-//! `confirm` 阶段，等操作者的答复。
-//!
-//! 答复只写一份 conversation 级 document（`komo.confirm`，key = 工具任务 ID），不碰任务；工具任务
-//! 等它被提交（[`TaskRuntime::wait_document`]，写入即醒）。任务结束后 document 留着，事后能查谁、什么时候、答了什么。
+//! 无人值守的对外动作（`docs/confirm.md`、`docs/lean.md` 第二次修订 §2）：被点名的对外工具在无人
+//! 值守的 Run 里不执行，报错让模型先 `komo item ask`；主人答复（`item.answer`）唤醒的那一轮按有人
+//! 值守处理。没有确认卡、也不挂起等批准。
 
-use komo_kernel::durable::{
-    ConversationId, DocumentAddress, DocumentScope, InputState, SubmissionKind, TaskId,
-};
-use serde::{Deserialize, Serialize};
+use komo_kernel::durable::{InputState, SubmissionKind};
 
 use super::hooks::ToolEnv;
 use super::live;
@@ -17,8 +12,7 @@ use super::orchestration::monitor::{MONITOR_END_ENTRY, MONITOR_EVENT_ENTRY};
 use crate::durable::error::TaskError;
 use crate::durable::runtime::TaskRuntime;
 
-pub const CONFIRM_KIND: &str = "komo.confirm";
-/// 不是人打的字起的 Run（`docs/confirm.md` §3）。`cron.input` 是 gateway 的 kind，这里只认名字。
+/// 不是人打的字起的 Run。`cron.input` 是 gateway 的 kind，这里只认名字。
 const UNATTENDED_INPUTS: [&str; 5] = [
     "cron.input",
     super::orchestration::wake::WAKE_FIRE_ENTRY,
@@ -27,36 +21,9 @@ const UNATTENDED_INPUTS: [&str; 5] = [
     TASK_RESULT_ENTRY,
 ];
 
-/// 这种输入 entry 起的 Run 是不是触发器起的（不是人打的字）。`intervention.answer` 用它挡掉触发器 Run：
-/// 与 [`attended`] 同一张表。
+/// 这种输入 entry 起的 Run 是不是触发器起的（不是人打的字）。与 [`attended`] 同一张表。
 pub fn is_trigger_input(kind: &str) -> bool {
     UNATTENDED_INPUTS.contains(&kind)
-}
-
-pub fn confirm_address(conversation: ConversationId, task: TaskId) -> DocumentAddress {
-    DocumentAddress {
-        kind: CONFIRM_KIND.to_owned(),
-        scope: DocumentScope::Conversation { conversation },
-        key: Some(task.to_string()),
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ConfirmVerdict {
-    Approve,
-    Reject,
-}
-
-/// `komo.confirm` 的值。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ConfirmAnswer {
-    pub verdict: ConfirmVerdict,
-    /// 谁答的：渠道删除前是渠道 peer（`feishu:ou_…`），现在是 `cli`。
-    pub by: String,
-    /// 答复时刻（Unix 毫秒）。
-    pub at: i64,
 }
 
 /// 这次 Run 有没有人在看：对话会话里、第一条输入是人打的字。出身看第一条，后来的插话不改它。
@@ -86,28 +53,6 @@ pub(super) async fn attended(env: &ToolEnv, rt: &TaskRuntime) -> Result<bool, Ta
         return Ok(true);
     }
     Ok(env.conversation && !is_trigger_input(&entry.kind))
-}
-
-/// 等操作者的答复，至多到 `deadline`（到点没答是 `None`）。答复一提交就醒。
-pub(super) async fn wait_answer(
-    rt: &TaskRuntime,
-    deadline: i64,
-) -> Result<Option<ConfirmAnswer>, TaskError> {
-    let address = confirm_address(rt.conversation(), rt.task_id());
-    let Some(document) = rt.wait_document(&address, deadline).await? else {
-        return Ok(None);
-    };
-    serde_json::from_value(document.value)
-        .map(Some)
-        .map_err(|error| TaskError::new(format!("invalid {CONFIRM_KIND}: {error}")))
-}
-
-pub(super) fn rejected(tool: &str) -> String {
-    format!("操作者拒绝了这次 {tool} 调用，没有执行。")
-}
-
-pub(super) fn timed_out(tool: &str, minutes: i64) -> String {
-    format!("{tool} 是对外动作，等了 {minutes} 分钟没有确认，没有执行。")
 }
 
 /// 被点名的对外工具在无人值守的 Run 里不执行（`docs/lean.md` 第二次修订 §2）。

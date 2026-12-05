@@ -137,7 +137,7 @@ async fn token_kinds_the_provider_did_not_report_are_absent_not_zero() {
     turn(
         &mut *driver,
         RoundInput::First,
-        role::MEMORY_EXTRACT,
+        role::TITLE,
         &sample_model(),
         1,
     )
@@ -145,7 +145,7 @@ async fn token_kinds_the_provider_did_not_report_are_absent_not_zero() {
     .unwrap();
 
     let chat = &capture.spans("chat")[0];
-    assert_eq!(chat.fields["komo.llm.role"], "memory.extract");
+    assert_eq!(chat.fields["komo.llm.role"], "title");
     assert_eq!(chat.fields["gen_ai.usage.input_tokens"], "12");
     for absent in [
         "gen_ai.usage.output_tokens",
@@ -158,52 +158,5 @@ async fn token_kinds_the_provider_did_not_report_are_absent_not_zero() {
     let tokens = capture.metrics("histogram.gen_ai.client.token.usage");
     assert_eq!(tokens.len(), 1);
     assert_eq!(tokens[0].fields["gen_ai.token.type"], "input");
-    assert_eq!(tokens[0].fields["komo.llm.role"], "memory.extract");
-}
-
-/// 重排：用量取响应里真报了的，没报的不记。
-#[tokio::test]
-async fn a_rerank_request_records_only_the_usage_the_backend_reported() {
-    struct Backend;
-
-    #[async_trait::async_trait]
-    impl SystemOne for Backend {
-        async fn ask(
-            &self,
-            request: SystemOneRequest,
-        ) -> Result<SystemOneResponse, SystemOneError> {
-            Ok(SystemOneResponse {
-                model: format!("{}-1.0", request.model),
-                answers: Default::default(),
-                usage: komo_kernel::types::systemone::SystemOneUsage {
-                    input_tokens: Some(296),
-                    output_tokens: None,
-                },
-            })
-        }
-    }
-
-    let capture = Capture::default();
-    let _guard = capture.install();
-    ask(
-        &Backend,
-        SystemOneRequest {
-            state: serde_json::json!("不进 span"),
-            model: "jev".into(),
-            questions: Default::default(),
-        },
-        role::RERANK,
-    )
-    .await
-    .unwrap();
-
-    let chat = &capture.spans("chat")[0];
-    assert_eq!(chat.fields["komo.llm.role"], "rerank");
-    assert_eq!(chat.fields["gen_ai.response.model"], "jev-1.0");
-    assert_eq!(chat.fields["gen_ai.usage.input_tokens"], "296");
-    assert!(!chat.fields.contains_key("gen_ai.usage.output_tokens"));
-    assert!(
-        !chat.fields.values().any(|value| value.contains("不进")),
-        "请求内容不进 span"
-    );
+    assert_eq!(tokens[0].fields["komo.llm.role"], "title");
 }

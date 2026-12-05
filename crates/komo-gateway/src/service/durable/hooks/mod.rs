@@ -110,7 +110,7 @@ impl AgentHooks for GatewayHooks {
         // 刚登录的 MCP 服务器这时连上，它的工具进这一轮的能力面（旧 `freeze_run` 同一步）。
         state.refresh_mcp().await;
         let tools = self.resolve_tools(&state, &resolved).await?;
-        let sections = sections::build(&state, &resolved, &tools, context)?;
+        let sections = sections::build(&state, &resolved, context)?;
         Ok(AgentSetup {
             agent_id: resolved.agent_id.clone(),
             sections,

@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use komo_kernel::protocol::http::{
-    ConfigEnvResponse, ConfigModelEntry, ConfigModelsResponse, EmbeddingModelEntry, EnvVarEntry,
+    ConfigEnvResponse, ConfigModelEntry, ConfigModelsResponse, EnvVarEntry,
     ProviderEntry,
 };
 use komo_kernel::types::agent::LookAroundFrequency;
@@ -96,14 +96,9 @@ pub fn models_view(
         }
     }
     let mut models = Vec::new();
-    let mut embeddings = Vec::new();
     if let Some(table) = doc.get("model").and_then(Item::as_table) {
         for (alias, item) in table.iter() {
             let Some(t) = item.as_table() else { continue };
-            if str_of(t, "type").as_deref() == Some("embedding") {
-                embeddings.push(embedding_entry(alias, t, &providers, secrets));
-                continue;
-            }
             if str_of(t, "type").as_deref() != Some("completion") {
                 continue;
             }
@@ -133,39 +128,7 @@ pub fn models_view(
         default,
         config_path,
         env_path,
-        embeddings,
     })
-}
-
-/// 一个 embedding 模型项。凭证变量名没写就继承它挂的 provider；两边都没有的（本机端点）算就绪。
-fn embedding_entry(
-    alias: &str,
-    t: &Table,
-    providers: &[ProviderEntry],
-    secrets: &Secrets,
-) -> EmbeddingModelEntry {
-    let provider = str_of(t, "model_provider");
-    let parent = provider
-        .as_deref()
-        .and_then(|id| providers.iter().find(|p| p.id == id));
-    let env_key = env_key_of(t).or_else(|| parent.and_then(|p| p.env_key.clone()));
-    let key_set = match (&env_key, parent) {
-        (Some(key), _) => secrets.has(key),
-        (None, Some(p)) => p.key_set,
-        (None, None) => true,
-    };
-    EmbeddingModelEntry {
-        alias: alias.to_string(),
-        model: str_of(t, "model").unwrap_or_default(),
-        name: str_of(t, "name"),
-        api_backend: str_of(t, "api_backend")
-            .or_else(|| parent.and_then(|p| p.api_backend.clone())),
-        base_url: str_of(t, "base_url").or_else(|| parent.and_then(|p| p.base_url.clone())),
-        provider,
-        env_key,
-        key_set,
-        dimensions: int_of(t, "dimensions"),
-    }
 }
 
 fn price_of(t: &Table) -> Option<ModelPrice> {
@@ -425,9 +388,7 @@ pub fn upsert_model(
     if let Some(existing) = sub_table(&doc, "model", alias)
         && str_of(existing, "type").as_deref() != Some("completion")
     {
-        return Err(EditError::InUse(format!(
-            "`{alias}` 不是 completion 模型（向量模型走 embedding 那一组）"
-        )));
+        return Err(EditError::InUse(format!("`{alias}` 不是 completion 模型")));
     }
     let table = table_mut(&mut doc, "model", alias);
     table["type"] = value("completion");
@@ -484,100 +445,6 @@ fn set_or_remove_price(table: &mut Table, price: Option<ModelPrice>) -> Result<(
     Ok(())
 }
 
-/// 一个 embedding 模型项要写的东西（`EmbeddingUpsertRequest` 去掉版本）。
-#[derive(Debug, Clone, Default)]
-pub struct EmbeddingFields<'a> {
-    pub model: &'a str,
-    pub name: Option<&'a str>,
-    pub provider: Option<&'a str>,
-    pub api_backend: Option<&'a str>,
-    pub base_url: Option<&'a str>,
-    pub env_key: Option<&'a str>,
-    pub dimensions: Option<u64>,
-    pub api_key: Option<&'a str>,
-}
-
-/// 新建或整份改 `type = "embedding"` 的 `[model.<alias>]` 这几个键；给了 `api_key` 就同时改
-/// `.env`。`revision`、前缀这些键不在表单上，原样留着。
-pub fn upsert_embedding_model(
-    config_text: &str,
-    env_text: &str,
-    alias: &str,
-    fields: &EmbeddingFields<'_>,
-) -> Result<(String, Option<String>), EditError> {
-    check_name("模型", alias)?;
-    let model = line("model", Some(fields.model))?
-        .ok_or_else(|| EditError::Invalid("要写上游的模型 id（`model`）".into()))?;
-    let provider = line("model_provider", fields.provider)?;
-    let api_backend = line("api_backend", fields.api_backend)?;
-    if let Some(backend) = &api_backend
-        && ![
-            komo_llm::embedding::OLLAMA,
-            komo_llm::embedding::OPENAI_COMPATIBLE,
-        ]
-        .contains(&backend.as_str())
-    {
-        return Err(EditError::Invalid(format!(
-            "向量协议只认 `{}` 与 `{}`，不认 `{backend}`",
-            komo_llm::embedding::OLLAMA,
-            komo_llm::embedding::OPENAI_COMPATIBLE
-        )));
-    }
-    let name = line("name", fields.name)?;
-    let base_url = line("base_url", fields.base_url)?;
-    let mut env_key = line("env_key", fields.env_key)?;
-    if let Some(key) = &env_key {
-        check_env_name(key)?;
-    }
-    let api_key = fields
-        .api_key
-        .map(str::trim)
-        .filter(|k| !k.is_empty())
-        .map(str::to_string);
-    if api_key.is_some() && env_key.is_none() {
-        env_key = Some(default_env_key(alias));
-    }
-
-    let mut doc = parse(config_text)?;
-    if let Some(id) = &provider
-        && sub_table(&doc, "model_providers", id).is_none()
-    {
-        return Err(EditError::NotFound(format!("provider `{id}`")));
-    }
-    if let Some(existing) = sub_table(&doc, "model", alias)
-        && str_of(existing, "type").as_deref() != Some("embedding")
-    {
-        return Err(EditError::InUse(format!(
-            "`{alias}` 已经是一个 completion 模型，换个名字"
-        )));
-    }
-    let table = table_mut(&mut doc, "model", alias);
-    table["type"] = value("embedding");
-    set_or_remove(table, "model_provider", provider);
-    table["model"] = value(model);
-    set_or_remove(table, "name", name);
-    set_or_remove(table, "api_backend", api_backend);
-    set_or_remove(table, "base_url", base_url);
-    let spelling = if table.contains_key("api_key_env") && !table.contains_key("env_key") {
-        "api_key_env"
-    } else {
-        "env_key"
-    };
-    table.remove(if spelling == "env_key" {
-        "api_key_env"
-    } else {
-        "env_key"
-    });
-    set_or_remove(table, spelling, env_key.clone());
-    set_or_remove_int(table, "dimensions", fields.dimensions)?;
-
-    let env = match (api_key, env_key) {
-        (Some(key), Some(name)) => Some(set_env_value(env_text, &name, &key)?),
-        _ => None,
-    };
-    Ok((doc.to_string(), env))
-}
-
 /// 把 `[section.from]` 搬到 `[section.to]`：整张表连同它的位置与上方注释一起走。
 fn move_sub_table(
     doc: &mut DocumentMut,
@@ -620,31 +487,21 @@ pub struct CatalogRow<'a> {
     pub context_window: Option<u64>,
     pub effort: Option<&'a str>,
     pub efforts: Option<&'a [String]>,
-    pub dimensions: Option<u64>,
     pub price: Option<ModelPrice>,
 }
 
-/// 把 provider 的模型目录写成整份：每一行按 alias 增改（对话 provider 写 completion，嵌入
-/// provider——协议是向量那两种——写 embedding），原来挂在它上面、同一类、不在目录里的删掉，
-/// 删的时候照常过引用守卫（默认模型、记忆、Agent 用着的删不掉）。别的 provider 的 alias
-/// 不让抢；挂在它上面的另一类模型（旧配置里对话 provider 下的向量模型）不动。
+/// 把 provider 的模型目录写成整份：每一行按 alias 增改，原来挂在它上面、不在目录里的 completion
+/// 删掉，删的时候照常过引用守卫（默认模型、Agent 用着的删不掉）。别的 provider 的 alias
+/// 不让抢；挂在它上面的别类模型（旧配置里残留的向量模型）不动。
 pub fn set_provider_models(
     config_text: &str,
     provider: &str,
     rows: &[CatalogRow<'_>],
 ) -> Result<String, EditError> {
     let doc = parse(config_text)?;
-    let Some(table) = sub_table(&doc, "model_providers", provider) else {
+    if sub_table(&doc, "model_providers", provider).is_none() {
         return Err(EditError::NotFound(format!("provider `{provider}`")));
-    };
-    let embedding = str_of(table, "api_backend").is_some_and(|backend| {
-        [
-            komo_llm::embedding::OLLAMA,
-            komo_llm::embedding::OPENAI_COMPATIBLE,
-        ]
-        .contains(&backend.as_str())
-    });
-    let kind = if embedding { "embedding" } else { "completion" };
+    }
     let mut seen = std::collections::BTreeSet::new();
     for row in rows {
         if !seen.insert(row.alias) {
@@ -672,7 +529,7 @@ pub fn set_provider_models(
                 .filter_map(|(alias, item)| {
                     let t = item.as_table()?;
                     (str_of(t, "model_provider").as_deref() == Some(provider)
-                        && str_of(t, "type").as_deref() == Some(kind)
+                        && str_of(t, "type").as_deref() == Some("completion")
                         && !seen.contains(alias))
                     .then(|| alias.to_string())
                 })
@@ -681,42 +538,22 @@ pub fn set_provider_models(
         .unwrap_or_default();
     let mut text = config_text.to_string();
     for row in rows {
-        text = if embedding {
-            upsert_embedding_model(
-                &text,
-                "",
-                row.alias,
-                &EmbeddingFields {
-                    model: row.model,
-                    name: row.name,
-                    provider: Some(provider),
-                    dimensions: row.dimensions,
-                    ..EmbeddingFields::default()
-                },
-            )?
-            .0
-        } else {
-            upsert_model(
-                &text,
-                row.alias,
-                &ModelFields {
-                    provider,
-                    model: row.model,
-                    name: row.name,
-                    effort: row.effort,
-                    efforts: row.efforts,
-                    context_window: row.context_window,
-                    price: row.price,
-                },
-            )?
-        };
+        text = upsert_model(
+            &text,
+            row.alias,
+            &ModelFields {
+                provider,
+                model: row.model,
+                name: row.name,
+                effort: row.effort,
+                efforts: row.efforts,
+                context_window: row.context_window,
+                price: row.price,
+            },
+        )?;
     }
     for alias in stale {
-        text = if embedding {
-            remove_embedding_model(&text, &alias)?
-        } else {
-            remove_model(&text, &alias)?
-        };
+        text = remove_model(&text, &alias)?;
     }
     Ok(text)
 }
@@ -742,65 +579,14 @@ pub fn rename_provider(config_text: &str, from: &str, to: &str) -> Result<String
     Ok(doc.to_string())
 }
 
-/// 给向量模型改名；`[memory] embedding` 指着它就一并改。只认 embedding 项：completion 的
-/// alias 被默认模型、记忆、Agent 到处引用，不在这里改。
-pub fn rename_embedding_model(
-    config_text: &str,
-    from: &str,
-    to: &str,
-) -> Result<String, EditError> {
-    check_name("模型", to)?;
-    let mut doc = parse(config_text)?;
-    if from == to {
-        return Ok(doc.to_string());
-    }
-    match sub_table(&doc, "model", from) {
-        None => return Err(EditError::NotFound(format!("向量模型 `{from}`"))),
-        Some(t) if str_of(t, "type").as_deref() != Some("embedding") => {
-            return Err(EditError::InUse(format!("`{from}` 不是向量模型")));
-        }
-        Some(_) => {}
-    }
-    move_sub_table(&mut doc, "model", "模型", from, to)?;
-    if sub_table_value(&doc, "memory", "embedding").as_deref() == Some(from)
-        && let Some(memory) = doc.get_mut("memory").and_then(Item::as_table_mut)
-    {
-        replace_str(memory, "embedding", to);
-    }
-    Ok(doc.to_string())
-}
-
-/// 删 embedding 模型项；记忆正用着它就不删。
-pub fn remove_embedding_model(config_text: &str, alias: &str) -> Result<String, EditError> {
-    let mut doc = parse(config_text)?;
-    let Some(existing) = sub_table(&doc, "model", alias) else {
-        return Err(EditError::NotFound(format!("向量模型 `{alias}`")));
-    };
-    if str_of(existing, "type").as_deref() != Some("embedding") {
-        return Err(EditError::InUse(format!("`{alias}` 不是向量模型")));
-    }
-    if sub_table_value(&doc, "memory", "embedding").as_deref() == Some(alias) {
-        return Err(EditError::InUse(format!(
-            "记忆正用着 `{alias}`（[memory] embedding）；先让记忆换一个向量模型"
-        )));
-    }
-    doc["model"]
-        .as_table_mut()
-        .expect("刚确认过有这一项")
-        .remove(alias);
-    Ok(doc.to_string())
-}
-
-/// 删 completion 模型；是默认模型、或被记忆、某个 Agent 指着就不删。
+/// 删 completion 模型；是默认模型、或被某个 Agent 指着就不删。
 pub fn remove_model(config_text: &str, alias: &str) -> Result<String, EditError> {
     let mut doc = parse(config_text)?;
     let Some(existing) = sub_table(&doc, "model", alias) else {
         return Err(EditError::NotFound(format!("模型 `{alias}`")));
     };
     if str_of(existing, "type").as_deref() != Some("completion") {
-        return Err(EditError::InUse(format!(
-            "`{alias}` 不是 completion 模型（向量模型走 embedding 那一组）"
-        )));
+        return Err(EditError::InUse(format!("`{alias}` 不是 completion 模型")));
     }
     let mut users = Vec::new();
     if sub_table_value(&doc, "models", "default").as_deref() == Some(alias) {
@@ -808,11 +594,6 @@ pub fn remove_model(config_text: &str, alias: &str) -> Result<String, EditError>
     }
     if sub_table_value(&doc, "models", "main").as_deref() == Some(alias) {
         users.push("主对话的模型（[models] main）".to_string());
-    }
-    for key in ["model", "embedding"] {
-        if sub_table_value(&doc, "memory", key).as_deref() == Some(alias) {
-            users.push(format!("[memory] {key}"));
-        }
     }
     if let Some(agents) = doc.get("agents").and_then(Item::as_table) {
         for (id, item) in agents.iter() {
@@ -1249,21 +1030,9 @@ default = "magpie-sol"
         assert_eq!(p.env_key.as_deref(), Some("MAGPIE_API_KEY"));
         assert!(p.key_set);
         assert_eq!(p.timeout_secs, Some(600));
-        assert_eq!(view.models.len(), 1, "embedding 不混进 completion");
+        assert_eq!(view.models.len(), 1, "旧配置里残留的 embedding 项不混进来");
         assert_eq!(view.models[0].alias, "magpie-sol");
         assert_eq!(view.default.as_deref(), Some("magpie-sol"));
-        assert_eq!(
-            view.embeddings,
-            vec![EmbeddingModelEntry {
-                alias: "embedding".into(),
-                model: "qwen3-embedding:0.6b".into(),
-                api_backend: Some("ollama_embeddings".into()),
-                base_url: Some("http://127.0.0.1:11434".into()),
-                key_set: true,
-                ..EmbeddingModelEntry::default()
-            }],
-            "没写凭证变量的本机端点算就绪"
-        );
         assert!(!serde_json::to_string(&view).unwrap().contains("sk-secret"));
 
         let unset = models_view(CONFIG, &secrets(&[]), "v".into(), "c".into(), "e".into()).unwrap();
@@ -1271,7 +1040,7 @@ default = "magpie-sol"
     }
 
     /// 显示名称只是 provider 上的 `name`；模型目录整份写：增改每一行，删掉目录外原来挂着的
-    /// 同类模型（引用守卫照常），别的 provider 的 alias 抢不到，嵌入 provider 写 embedding。
+    /// 模型（引用守卫照常），别的 provider 的 alias 抢不到。
     #[test]
     fn a_provider_carries_a_display_name_and_its_whole_catalog() {
         let (config, _) = upsert_provider(
@@ -1332,26 +1101,18 @@ default = "magpie-sol"
         let (config, _) = upsert_provider(
             &config,
             "",
-            "ollama",
+            "other",
             &ProviderFields {
                 base_url: Some("http://127.0.0.1:11434"),
-                api_backend: Some("ollama_embeddings"),
+                api_backend: Some("responses"),
                 ..ProviderFields::default()
             },
         )
         .unwrap();
         assert!(matches!(
-            set_provider_models(&config, "ollama", &[row("magpie-sol", "x")]),
+            set_provider_models(&config, "other", &[row("magpie-sol", "x")]),
             Err(EditError::InUse(_))
         ));
-        let config = set_provider_models(&config, "ollama", &[row("bge", "bge-m3")]).unwrap();
-        let view = models_view(&config, &secrets(&[]), "v".into(), "c".into(), "e".into()).unwrap();
-        assert!(
-            view.embeddings
-                .iter()
-                .any(|e| e.alias == "bge" && e.provider.as_deref() == Some("ollama")),
-            "嵌入 provider 写的是 embedding"
-        );
     }
 
     /// 改名搬的是整张表：位置、上方注释跟着走，引用它的地方一并改，撞名与改错类型被拒。
@@ -1383,127 +1144,6 @@ default = "magpie-sol"
             Err(EditError::Invalid(_))
         ));
 
-        let used = format!("{CONFIG}\n[memory]\nembedding = \"embedding\" # 检索用\n");
-        let config = rename_embedding_model(&used, "embedding", "local").unwrap();
-        assert!(config.contains("[model.local]"), "{config}");
-        assert!(
-            config.contains("embedding = \"local\" # 检索用"),
-            "记忆的引用跟着改、行尾注释留着：{config}"
-        );
-        assert!(matches!(
-            rename_embedding_model(CONFIG, "magpie-sol", "x"),
-            Err(EditError::InUse(_))
-        ));
-    }
-
-    /// 向量模型自成一组：整份写表单上的键、别的键原样留着，key 只进 `.env`；
-    /// 记忆在用的删不掉，与 completion 那一组互不越界。
-    #[test]
-    fn an_embedding_model_is_written_whole_and_guarded() {
-        let text = CONFIG.replace(
-            "model = \"qwen3-embedding:0.6b\"\n",
-            "model = \"qwen3-embedding:0.6b\"\nrevision = \"r1\" # 权重版本\n",
-        ) + "\n[memory]\nembedding = \"embedding\"\n";
-        let (config, env) = upsert_embedding_model(
-            &text,
-            "OTHER=1\n",
-            "embedding",
-            &EmbeddingFields {
-                model: "qwen3-embedding:4b",
-                api_backend: Some("ollama_embeddings"),
-                base_url: Some("http://127.0.0.1:11434"),
-                dimensions: Some(1024),
-                api_key: Some("sk-embed"),
-                ..EmbeddingFields::default()
-            },
-        )
-        .unwrap();
-        assert!(
-            config.contains("model = \"qwen3-embedding:4b\""),
-            "{config}"
-        );
-        assert!(config.contains("dimensions = 1024"), "{config}");
-        assert!(
-            config.contains("revision = \"r1\" # 权重版本"),
-            "表单外的键与注释留着"
-        );
-        assert!(
-            config.contains("env_key = \"EMBEDDING_API_KEY\""),
-            "{config}"
-        );
-        assert!(!config.contains("sk-embed"));
-        assert_eq!(
-            env.as_deref(),
-            Some("OTHER=1\nEMBEDDING_API_KEY='sk-embed'\n")
-        );
-
-        let (config, env) = upsert_embedding_model(
-            &config,
-            "",
-            "remote",
-            &EmbeddingFields {
-                model: "text-embedding-3-small",
-                provider: Some("magpie"),
-                api_backend: Some("embeddings"),
-                ..EmbeddingFields::default()
-            },
-        )
-        .unwrap();
-        assert!(env.is_none(), "没给 key 就不动 .env");
-        assert!(
-            config.contains("[model.remote]\ntype = \"embedding\"\nmodel_provider = \"magpie\""),
-            "{config}"
-        );
-
-        let refused = |fields: EmbeddingFields<'_>, alias: &str| {
-            upsert_embedding_model(&config, "", alias, &fields).unwrap_err()
-        };
-        assert!(matches!(
-            refused(
-                EmbeddingFields {
-                    model: "m",
-                    api_backend: Some("responses"),
-                    ..EmbeddingFields::default()
-                },
-                "x"
-            ),
-            EditError::Invalid(_)
-        ));
-        assert!(matches!(
-            refused(
-                EmbeddingFields {
-                    model: "m",
-                    provider: Some("nope"),
-                    ..EmbeddingFields::default()
-                },
-                "x"
-            ),
-            EditError::NotFound(_)
-        ));
-        assert!(matches!(
-            refused(
-                EmbeddingFields {
-                    model: "m",
-                    ..EmbeddingFields::default()
-                },
-                "magpie-sol"
-            ),
-            EditError::InUse(_)
-        ));
-        assert!(matches!(
-            remove_embedding_model(&config, "embedding"),
-            Err(EditError::InUse(_))
-        ));
-        assert!(matches!(
-            remove_embedding_model(&config, "magpie-sol"),
-            Err(EditError::InUse(_))
-        ));
-        let config = remove_embedding_model(&config, "remote").unwrap();
-        assert!(!config.contains("[model.remote]"), "{config}");
-        assert!(matches!(
-            remove_embedding_model(&config, "remote"),
-            Err(EditError::NotFound(_))
-        ));
     }
 
     #[test]

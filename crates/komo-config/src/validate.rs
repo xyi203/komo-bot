@@ -12,13 +12,12 @@ use komo_kernel::protocol::config::{
 };
 use komo_kernel::types::agent::MemoryMode;
 use komo_kernel::types::memory::MemoryScope;
-use komo_kernel::types::model::{CatalogModel, EmbeddingConfig, ModelConfig};
+use komo_kernel::types::model::{CatalogModel, ModelConfig};
 
 use komo_llm::EffortCapabilities;
 
 /// 向量维度的可信范围。小于 1 是结构错误，大得离谱的是打字错误——两者都会在第一次
 /// 建索引时才炸，而那时人已经走了。
-const MAX_DIMENSIONS: u32 = 16_384;
 
 /// 校验一份快照。**`komo config check` 与重载共用它**（§3 第 1 步）。
 pub fn validate(snapshot: &ConfigSnapshot) -> Vec<ConfigIssue> {
@@ -40,7 +39,7 @@ pub fn validate_with(snapshot: &ConfigSnapshot, caps: &EffortCapabilities) -> Ve
         }
         match model {
             CatalogModel::Completion { config, .. } => {
-                check_model(config, &key, Role::Chat, snapshot, caps, &mut issues);
+                check_model(config, &key, snapshot, caps, &mut issues);
                 if config.context_window == Some(0) {
                     issues.push(error(
                         &format!("{key}.context_window"),
@@ -65,17 +64,6 @@ pub fn validate_with(snapshot: &ConfigSnapshot, caps: &EffortCapabilities) -> Ve
                     }
                 }
             }
-            CatalogModel::Embedding { config, .. } => {
-                check_model(
-                    &config.model,
-                    &key,
-                    Role::Embedding,
-                    snapshot,
-                    caps,
-                    &mut issues,
-                );
-                check_embedding_options(config, &key, &mut issues);
-            }
         }
     }
 
@@ -85,7 +73,6 @@ pub fn validate_with(snapshot: &ConfigSnapshot, caps: &EffortCapabilities) -> Ve
 
     check_execution(snapshot, &mut issues);
     check_compaction(snapshot, &mut issues);
-    check_typesafe(snapshot, &mut issues);
     check_agents(snapshot, &mut issues);
     check_mcp(snapshot, &mut issues);
 
@@ -304,42 +291,24 @@ fn check_oidc(snapshot: &ConfigSnapshot, issues: &mut Vec<ConfigIssue>) {
     }
 }
 
-/// 校验时按哪张 effort 声明表判（§13.3：聊天和向量是两组控制）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Role {
-    Chat,
-    Embedding,
-}
-
 fn check_model(
     model: &ModelConfig,
     key: &str,
-    role: Role,
     snapshot: &ConfigSnapshot,
     caps: &EffortCapabilities,
     issues: &mut Vec<ConfigIssue>,
 ) {
     let provider = model.provider.trim();
-    let known = match role {
-        Role::Chat => caps.knows_provider(provider),
-        Role::Embedding => caps.knows_embedding_provider(provider),
-    };
+    let known = caps.knows_provider(provider);
     if provider.is_empty() {
         issues.push(error(&format!("{key}.api_backend"), "api_backend 不能为空"));
     } else if !known {
-        let expected = match role {
-            Role::Chat => format!(
-                "生成协议只有 `{}`、`{}` 与 `{}`",
-                komo_llm::CHAT_COMPLETIONS,
-                komo_llm::RESPONSES,
-                komo_llm::ANTHROPIC_MESSAGES,
-            ),
-            Role::Embedding => format!(
-                "向量后端只有 `{}` 与 `{}`",
-                komo_llm::embedding::OPENAI_COMPATIBLE,
-                komo_llm::embedding::OLLAMA
-            ),
-        };
+        let expected = format!(
+            "生成协议只有 `{}`、`{}` 与 `{}`",
+            komo_llm::CHAT_COMPLETIONS,
+            komo_llm::RESPONSES,
+            komo_llm::ANTHROPIC_MESSAGES,
+        );
         issues.push(error(
             &format!("{key}.api_backend"),
             format!("不认识 api_backend `{provider}`：{expected}"),
@@ -418,11 +387,7 @@ fn check_model(
         return;
     }
     // §13.3：不支持的档位要指出**模型、配置位置及支持值**，不静默映射为另一档。
-    let checked = match role {
-        Role::Chat => caps.check(model),
-        Role::Embedding => caps.check_embedding(model),
-    };
-    if let Err(problem) = checked {
+    if let Err(problem) = caps.check(model) {
         issues.push(error(&format!("{key}.effort"), problem.to_string()));
     }
 }
@@ -435,54 +400,6 @@ fn check_base_url(base_url: &str, key: &str, issues: &mut Vec<ConfigIssue>) {
         issues.push(error(
             key,
             format!("`{url}` 不是一个 http(s) 端点；相同协议可以连接不同端点，但要写全"),
-        ));
-    }
-}
-
-fn check_embedding_options(embedding: &EmbeddingConfig, key: &str, issues: &mut Vec<ConfigIssue>) {
-    match embedding.dimensions {
-        Some(0) => issues.push(error(&format!("{key}.dimensions"), "维度不能是 0")),
-        Some(dimensions) if dimensions > MAX_DIMENSIONS => issues.push(error(
-            &format!("{key}.dimensions"),
-            format!("维度 {dimensions} 超出可信范围（1..={MAX_DIMENSIONS}）"),
-        )),
-        // 省略时用模型返回的维度，校验后固定到索引代次（§9.5）——这是允许的。
-        _ => {}
-    }
-
-    if embedding
-        .revision
-        .as_ref()
-        .is_some_and(|r| r.trim().is_empty())
-    {
-        issues.push(error(
-            &format!("{key}.revision"),
-            "写了 revision 就要写一个非空的版本标识；不写就整行去掉",
-        ));
-    }
-}
-
-fn check_typesafe(snapshot: &ConfigSnapshot, issues: &mut Vec<ConfigIssue>) {
-    let typesafe = &snapshot.typesafe;
-    if !typesafe.enabled {
-        return;
-    }
-    if typesafe.endpoint.trim().is_empty() {
-        issues.push(error("typesafe.endpoint", "endpoint 不能是空的"));
-    }
-    if typesafe.model.trim().is_empty() {
-        issues.push(error("typesafe.model", "model 不能是空的"));
-    }
-    if typesafe.timeout_secs == 0 {
-        issues.push(error("typesafe.timeout_secs", "超时不能是 0 秒"));
-    }
-    if typesafe.api_key.trim().is_empty() {
-        issues.push(error("typesafe.api_key", "api_key 要写凭证的变量名"));
-    } else if !snapshot.credentials.contains_key(&typesafe.api_key) {
-        // 和模型后端同一个口径：快照里只记"这个变量有没有值"，值只在 `.env` 里。
-        issues.push(error(
-            &format!("typesafe.api_key ({})", typesafe.api_key),
-            "`.env` 里没有这个名字的凭证",
         ));
     }
 }
@@ -1024,39 +941,6 @@ mod tests {
         assert_eq!(
             keys(&validate(&snapshot)),
             vec!["agents.scribe.memory_scope"]
-        );
-    }
-
-    /// §13.3：普通向量接口没有 effort 参数时必须省略——**哪怕聊天侧同名 provider
-    /// 支持这一档**。
-    #[test]
-    fn a_vector_interface_without_an_effort_parameter_refuses_one() {
-        for provider in ["ollama_embeddings", "embeddings"] {
-            let mut snapshot = snapshot_fixture();
-            let embedding = snapshot.model_catalog.embedding_mut("embedding").unwrap();
-            embedding.model.provider = provider.into();
-            embedding.model.effort = Some(Effort::new("low"));
-            let issues = validate(&snapshot);
-            assert_eq!(keys(&issues), vec!["model.embedding.effort"], "{provider}");
-            assert!(
-                issues[0].message.contains("没有 effort 参数"),
-                "{:?}",
-                issues[0]
-            );
-        }
-    }
-
-    #[test]
-    fn a_nonsense_dimension_is_refused_before_the_index_is_built() {
-        let mut snapshot = snapshot_fixture();
-        snapshot
-            .model_catalog
-            .embedding_mut("embedding")
-            .unwrap()
-            .dimensions = Some(0);
-        assert_eq!(
-            keys(&validate(&snapshot)),
-            vec!["model.embedding.dimensions"]
         );
     }
 

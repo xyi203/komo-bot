@@ -7,7 +7,7 @@
 //! - **回**：等这条输入结算，把那一轮的文字回复原样发回来（太长按 Telegram 的上限切几段）。
 //! - **主动找你**：与浏览器推送同一组时机（[`GatewayState::notify_operator`]）——停住的运行在问你、定时结果、
 //!   不是你发起的那一轮说了话。
-//! - **命令**：`/status`、`/pending`、`/approve` `/reject` `/resolve` `/abandon`（可带句柄，只有一条能答时省略）。
+//! - **命令**：`/status`、`/pending`、`/resolve` `/abandon`（可带句柄，只有一条能答时省略）。
 //!
 //! 不做群聊、话题、图片——2026-11-13 删掉的那套渠道里这些都有，备用入口用不上（`docs/redesign.md` P17）。
 //! 唯一的按钮是问题卡（`komo item ask`）的选项：点一个等同于 `komo item answer`。
@@ -22,7 +22,6 @@ use komo_kernel::protocol::http::{
     InterventionListQuery, InterventionSummary, InterventionVerdict,
 };
 use komo_kernel::traits::Shutdown;
-use komo_kernel::types::chat::PeerId;
 use komo_runtime::durable::harness::InputEntry;
 use serde_json::json;
 
@@ -238,7 +237,7 @@ async fn handle(state: &Arc<GatewayState>, operator: i64, update: Update) {
         return;
     };
     let reply = match Command::parse(text) {
-        Some(command) => command.run(state, operator).await,
+        Some(command) => command.run(state).await,
         None => {
             submit(state, update.update_id, text).await;
             return;
@@ -403,7 +402,7 @@ impl Command {
         })
     }
 
-    async fn run(self, state: &Arc<GatewayState>, operator: i64) -> String {
+    async fn run(self, state: &Arc<GatewayState>) -> String {
         match self {
             Command::Help => HELP.to_owned(),
             Command::Status => status(state).await,
@@ -413,7 +412,7 @@ impl Command {
                 Err(error) => format!("读不出待处理清单：{error}"),
             },
             Command::Answer { verdict, handle } => {
-                answer(state, operator, verdict, handle.as_deref()).await
+                answer(state, verdict, handle.as_deref()).await
             }
         }
     }
@@ -422,8 +421,7 @@ impl Command {
 const HELP: &str = "直接发文字就是在主对话里说话。\n\n\
 /status 看 Gateway 在不在、有几条在等你\n\
 /pending 列出在等你答复的\n\
-/approve /reject 答复确认卡（在等的只有一条时可以不带句柄）\n\
-/resolve /abandon 答复卡住的运行";
+/resolve /abandon 答复卡住的运行（在等的只有一条时可以不带句柄）";
 
 async fn status(state: &Arc<GatewayState>) -> String {
     let started = state.started_at.to_string();
@@ -462,7 +460,6 @@ fn describe(item: &InterventionSummary) -> String {
 /// 答复。没给句柄时：在等的里面能答这个结论的恰好一条就答它，否则列出来让人挑。
 async fn answer(
     state: &Arc<GatewayState>,
-    operator: i64,
     verdict: InterventionVerdict,
     handle: Option<&str>,
 ) -> String {
@@ -491,8 +488,7 @@ async fn answer(
             }
         }
     };
-    let by = PeerId::new(format!("telegram:{operator}"));
-    match state.answer_intervention(&handle, verdict, Some(by)).await {
+    match state.answer_intervention(&handle, verdict).await {
         Ok(answered) => answered.note,
         Err(error) => format!("没答上：{error}"),
     }
@@ -545,16 +541,16 @@ mod tests {
     #[test]
     fn a_verdict_command_takes_an_optional_handle() {
         assert_eq!(
-            Command::parse("/approve 42"),
+            Command::parse("/resolve 42"),
             Some(Command::Answer {
-                verdict: InterventionVerdict::Approve,
+                verdict: InterventionVerdict::Resolve,
                 handle: Some("42".into()),
             })
         );
         assert_eq!(
-            Command::parse("/reject"),
+            Command::parse("/abandon"),
             Some(Command::Answer {
-                verdict: InterventionVerdict::Reject,
+                verdict: InterventionVerdict::Abandon,
                 handle: None,
             })
         );

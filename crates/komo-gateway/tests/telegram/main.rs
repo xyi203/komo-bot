@@ -201,8 +201,8 @@ async fn commands_answer_without_touching_the_conversation() {
     bot.push(1, OPERATOR, "/pending");
     bot.wait_sent(|(_, text)| text.contains("没有在等你答复的"))
         .await;
-    bot.push(2, OPERATOR, "/approve");
-    bot.wait_sent(|(_, text)| text.contains("没有能 /approve 的"))
+    bot.push(2, OPERATOR, "/resolve");
+    bot.wait_sent(|(_, text)| text.contains("没有能 /resolve 的"))
         .await;
     bot.push(3, OPERATOR, "/start");
     bot.wait_sent(|(_, text)| text.contains("直接发文字就是在主对话里说话"))

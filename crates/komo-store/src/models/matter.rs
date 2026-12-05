@@ -32,8 +32,9 @@ pub struct MatterRow {
     pub triggers: String,
     /// 说明（`docs/redesign.md` §2.2，附加列）。
     pub description: Option<String>,
-    /// 定时配置（定时并进目标，附加列）：`NULL` = 没有定时；否则是定时定义的 JSON（版本、触发器、
-    /// 提示词 / 命令、模型覆盖、通知规则……，见 `repos::cron::ScheduleDef`）。一个目标至多一个。
+    /// **已退役**：定时在 `automations` 表里。这几列（`schedule`、`schedule_status`、`next_run_at`、
+    /// `last_error`）只剩启动时的迁移读它们（`repos::automation::migrate_schedules_into_automations`），
+    /// 之后一律写空。曾经是定时定义的 JSON（`repos::automation::ScheduleDef`）。
     pub schedule: Option<String>,
     /// 定时的启停：`JobStatus` 的 active / paused / done。只在有定时时有意义。
     pub schedule_status: String,
@@ -41,8 +42,7 @@ pub struct MatterRow {
     pub next_run_at: i64,
     /// 触发 / 配置层面的问题（算不出下一槽等）；执行失败记在 `cron_firings` 上。
     pub last_error: Option<String>,
-    /// 这个目标是回填自哪个旧定时任务（`cron_jobs.id`）；回填据此判断「这个旧任务已经处理过」，
-    /// 即使之后定时被清掉也不会再造出一个目标。
+    /// **已退役**：旧 `cron_jobs` 回填已经删除，一律写空。
     pub migrated_from: Option<String>,
     /// 绑定的支线对话（会话 id，`docs/redesign.md` P22，附加列）；`NULL` = 没绑定。一个目标至多一段，
     /// 一段支线至多被一个目标绑（只能从目标这边新开一段来绑，所以天然一对一）。改它不升 `revision`。

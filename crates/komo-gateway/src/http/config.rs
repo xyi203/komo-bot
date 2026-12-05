@@ -4,12 +4,12 @@
 
 use axum::Json;
 use axum::extract::{Path, State};
-use komo_config::{CatalogRow, EditError, EmbeddingFields, ModelFields, ProviderFields};
+use komo_config::{CatalogRow, EditError, ModelFields, ProviderFields};
 use komo_kernel::protocol::config::{ConfigIssue, IssueSeverity, KeyPath};
 use komo_kernel::protocol::http::{
     ConfigCheckResponse, ConfigEditResponse, ConfigEnvResponse, ConfigModelsResponse,
     ConfigReloadResponse, ConfigSettingsResponse, ConfigVersionRequest, DefaultModelRequest,
-    EmbeddingUpsertRequest, EnvSetRequest, ErrorCode, ModelMenuEntry, ModelUpsertRequest,
+    EnvSetRequest, ErrorCode, ModelMenuEntry, ModelUpsertRequest,
     ModelsResponse, ProviderModelsRequest, ProviderModelsResponse, ProviderUpsertRequest,
     SettingRequest,
 };
@@ -142,7 +142,6 @@ pub async fn put_provider(
                     context_window: m.context_window,
                     effort: m.effort.as_deref(),
                     efforts: m.efforts.as_deref(),
-                    dimensions: m.dimensions,
                     price: m.price,
                 })
                 .collect();
@@ -264,48 +263,6 @@ pub async fn put_model(
         };
         Ok((
             Some(komo_config::upsert_model(config, &alias, &fields)?),
-            None,
-        ))
-    })
-    .await
-}
-
-/// `PUT /v1/config/embedding-models/{alias}`
-pub async fn put_embedding_model(
-    State(api): State<Api>,
-    Path(alias): Path<String>,
-    Json(request): Json<EmbeddingUpsertRequest>,
-) -> ApiResult<Json<ConfigEditResponse>> {
-    edit(&api, &request.version, |config, env| {
-        let fields = EmbeddingFields {
-            model: &request.model,
-            name: request.name.as_deref(),
-            provider: request.provider.as_deref(),
-            api_backend: request.api_backend.as_deref(),
-            base_url: request.base_url.as_deref(),
-            env_key: request.env_key.as_deref(),
-            dimensions: request.dimensions,
-            api_key: request.api_key.as_deref(),
-        };
-        let (config, alias) = match request.rename.as_deref().filter(|to| *to != alias) {
-            Some(to) => (komo_config::rename_embedding_model(config, &alias, to)?, to),
-            None => (config.to_string(), alias.as_str()),
-        };
-        let (config, env) = komo_config::upsert_embedding_model(&config, env, alias, &fields)?;
-        Ok((Some(config), env))
-    })
-    .await
-}
-
-/// `DELETE /v1/config/embedding-models/{alias}`
-pub async fn delete_embedding_model(
-    State(api): State<Api>,
-    Path(alias): Path<String>,
-    Json(request): Json<ConfigVersionRequest>,
-) -> ApiResult<Json<ConfigEditResponse>> {
-    edit(&api, &request.version, |config, _| {
-        Ok((
-            Some(komo_config::remove_embedding_model(config, &alias)?),
             None,
         ))
     })

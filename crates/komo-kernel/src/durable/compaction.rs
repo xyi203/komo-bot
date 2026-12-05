@@ -530,22 +530,6 @@ impl OnlineFold {
     }
 }
 
-/// 上一次请求写下的提示缓存是不是已经冷了：最后一条正常结束的 assistant 消息离 `now_ms`
-/// 超过 `ttl_ms`。没请求过不算冷——还没有缓存可以失效。
-pub fn cache_cold(entries: &[EntryRecord], now_ms: i64, ttl_ms: i64) -> bool {
-    entries
-        .iter()
-        .rev()
-        .flat_map(|entry| entry.model.iter().flatten().rev())
-        .find_map(|message| match message {
-            Message::Assistant(assistant) if !assistant.stop_reason.excluded_from_context() => {
-                Some(assistant.timestamp)
-            }
-            _ => None,
-        })
-        .is_some_and(|at| now_ms - at > ttl_ms)
-}
-
 /// 摘要 entry 的 `data`：理由、决策与欠下的债（[`online_state`] 靠 `debt` 折账）。
 pub fn compaction_data(reason: &str, decision: Option<&Value>, debt: &CompactionDebt) -> Value {
     let mut data = json!({ "reason": reason, "debt": debt });

@@ -2,8 +2,8 @@
 //!
 //! 每个 Run 在当前段里召回一次，落成一条 [`MEMORY_RECALL_ENTRY_KIND`] entry，追加在它的输入之后：
 //! `model` 是一条带 [`HOST_ORIGIN_KEY`](super::message::HOST_ORIGIN_KEY) 的 user 消息（筛空时没有
-//! `model`，不进上下文），`data` 是 [`RecallData`]。被遗忘 / 失效的条目由一条只带 `edits` 的
-//! [`MEMORY_REVOKE_ENTRY_KIND`] entry 从旧块的视图里去掉（同 `komo.decay`）。
+//! `model`，不进上下文），`data` 是 [`RecallData`]。旧会话里还有
+//! 只带 `edits` 的 `komo.memory.revoke` entry（把被遗忘的条目从旧块的视图里去掉）；不再产生，照常回放。
 
 use serde::{Deserialize, Serialize};
 
@@ -15,8 +15,6 @@ use crate::types::turn::MemoryUse;
 
 /// 召回块 entry 的 `kind`。
 pub const MEMORY_RECALL_ENTRY_KIND: &str = "komo.memory.recall";
-/// 改写旧召回块的 write entry 的 `kind`：只带 `edits`。
-pub const MEMORY_REVOKE_ENTRY_KIND: &str = "komo.memory.revoke";
 /// 召回块那条 user 消息的 [`HOST_ORIGIN_KEY`](super::message::HOST_ORIGIN_KEY) 值。
 pub const MEMORY_ORIGIN: &str = "memory";
 

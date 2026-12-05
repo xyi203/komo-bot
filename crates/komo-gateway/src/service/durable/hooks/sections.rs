@@ -25,14 +25,14 @@
 use std::sync::Arc;
 
 use komo_agent::context::{
-    ContextInput, InvocationContext, SECTION_BASE, SECTION_INSTRUCTIONS, SECTION_MEMORY_FILE,
+    ContextInput, SECTION_BASE, SECTION_INSTRUCTIONS, SECTION_MEMORY_FILE,
     SECTION_PROJECT, SECTION_SKILLS, system_sections,
 };
 use komo_kernel::durable::Message;
 use komo_kernel::types::agent::MemoryMode;
 use komo_kernel::types::memory::MemoryScope;
 use komo_runtime::durable::harness::system::replay_sections;
-use komo_runtime::durable::harness::{HookError, PromptSection, ToolSet};
+use komo_runtime::durable::harness::{HookError, PromptSection};
 
 use super::setup::Resolved;
 use crate::bot_files::{BotFiles, bot_dir};
@@ -41,7 +41,6 @@ use crate::service::state::GatewayState;
 pub(super) fn build(
     state: &Arc<GatewayState>,
     resolved: &Resolved,
-    tools: &ToolSet,
     context: &[Message],
 ) -> Result<Vec<PromptSection>, HookError> {
     let shown = replay_sections(context);
@@ -92,13 +91,6 @@ pub(super) fn build(
     } else {
         Vec::new()
     };
-    let surface = tools.surface();
-    let executor = &state.tool_executor;
-    let tool_names: Vec<String> = tools
-        .definitions()
-        .into_iter()
-        .map(|definition| definition.name)
-        .collect();
     let skills_dirs = state
         .skills
         .read()
@@ -112,8 +104,6 @@ pub(super) fn build(
         instructions: resolved.profile.instructions.clone(),
         project_files,
         workspace: resolved.workspace.clone(),
-        tools: tool_names,
-        mcp_servers: executor.namespaces_for(surface),
         skills_dirs,
         bot_dir: files.dir().to_path_buf(),
         memory_file: files
@@ -122,7 +112,6 @@ pub(super) fn build(
                 tracing::warn!(agent = %resolved.agent_id, %error, "读不了 MEMORY.md，这个 head 不带它")
             })
             .ok(),
-        invocation: InvocationContext::Main,
         background_task: resolved.is_task(),
     };
     Ok(system_sections(&input)

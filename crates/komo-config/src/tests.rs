@@ -10,16 +10,6 @@ fn a_valid_directory_loads_into_a_snapshot() {
 
     assert_eq!(loaded.snapshot.model.model, "chat-a");
     assert_eq!(loaded.snapshot.memory.extract_idle_secs, 600);
-    assert_eq!(
-        loaded
-            .snapshot
-            .model_catalog
-            .embedding("embedding")
-            .unwrap()
-            .dimensions,
-        Some(1024),
-        "embedding 模型条目还在配置里，只是不再有谁选它"
-    );
     assert!(loaded.issues.is_empty(), "{:?}", loaded.issues);
     let chat = loaded.snapshot.model_catalog.get("chat").unwrap();
     assert_eq!(chat.model_provider(), Some("openrouter"));
@@ -135,10 +125,10 @@ fn auth_chatgpt_with_its_credential_file_present_needs_no_env_variable() {
 }
 
 #[test]
-fn role_aliases_must_point_at_the_right_model_type() {
+fn the_default_model_must_name_a_declared_model() {
     let fixture = Fixture::valid();
     let text = Fixture::config_text("chat-a", "medium")
-        .replace("default = \"chat\"", "default = \"embedding\"");
+        .replace("default = \"chat\"", "default = \"nope\"");
     write(&fixture.sources().config, &text);
     let error = load_config(&fixture.options()).unwrap_err();
     let ConfigError::Missing { key, .. } = error else {
@@ -280,7 +270,6 @@ fn a_missing_credential_variable_refuses_the_load() {
         keys,
         vec![
             "model.chat.api_key_env",
-            "model.embedding.api_key_env",
             "model.memory.api_key_env"
         ]
     );

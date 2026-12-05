@@ -57,10 +57,6 @@ impl EffortSupport {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EffortCapabilities {
     providers: BTreeMap<String, EffortSupport>,
-    /// **向量后端的表是另一张**：同一个 provider 名下，聊天接口有 `reasoning_effort`
-    /// 而普通向量接口没有这个参数（§13.3：「dimensions、批大小和输入长度是另一组控制，
-    /// 不用 effort 冒充」）。共用一张表就会让"聊天支持 high"替向量端点作保。
-    embedding_providers: BTreeMap<String, EffortSupport>,
     /// 模型名**前缀** → 档位。同一 provider 下不同模型家族的档位确实不同（§13.3）。
     model_prefixes: Vec<(String, EffortSupport)>,
 }
@@ -76,7 +72,6 @@ impl EffortCapabilities {
     pub fn empty() -> Self {
         EffortCapabilities {
             providers: BTreeMap::new(),
-            embedding_providers: BTreeMap::new(),
             model_prefixes: Vec::new(),
         }
     }
@@ -88,7 +83,6 @@ impl EffortCapabilities {
     /// - `anthropic_messages`：`none / low / medium / high / max`，换算成 thinking 的
     ///   `budget_tokens`（`llm::anthropic::thinking_budget`，§13.3）。
     /// - `deepseek-*` 模型：`none / low / high / max`，没有 `medium`。
-    /// - 向量后端（下面那张表）：`/embeddings` 与 `/api/embed` 都没有 effort 参数。
     pub fn builtin() -> Self {
         EffortCapabilities {
             providers: BTreeMap::from([
@@ -109,16 +103,6 @@ impl EffortCapabilities {
                     EffortSupport::new(["none", "low", "medium", "high", "max"]),
                 ),
             ]),
-            // 两个实现了的向量后端（`/embeddings` 与 `/api/embed`）都没有 effort 参数。
-            embedding_providers: BTreeMap::from([
-                (
-                    crate::embedding::OPENAI_COMPATIBLE.to_string(),
-                    EffortSupport::none(),
-                ),
-                ("openai_compatible".to_string(), EffortSupport::none()),
-                (crate::embedding::OLLAMA.to_string(), EffortSupport::none()),
-                ("ollama".to_string(), EffortSupport::none()),
-            ]),
             model_prefixes: vec![(
                 "deepseek".to_string(),
                 EffortSupport::new(["none", "low", "high", "max"]),
@@ -129,11 +113,6 @@ impl EffortCapabilities {
     /// 这个生成协议有人声明过吗。
     pub fn knows_provider(&self, provider: &str) -> bool {
         self.providers.contains_key(provider)
-    }
-
-    /// 这个向量后端有人声明过吗。
-    pub fn knows_embedding_provider(&self, provider: &str) -> bool {
-        self.embedding_providers.contains_key(provider)
     }
 
     /// 补一个模型前缀的声明。它比 provider 的声明更具体，先匹配。
@@ -151,19 +130,9 @@ impl EffortCapabilities {
             .or_else(|| self.providers.get(config.provider.as_str()))
     }
 
-    /// 向量角色支持哪几档；`None` = 能力未知。
-    pub fn embedding_support(&self, config: &ModelConfig) -> Option<&EffortSupport> {
-        self.embedding_providers.get(config.provider.as_str())
-    }
-
     /// 校验一份配置里的 effort。`Ok(())` = 没配 effort，或者配了而且支持。
     pub fn check(&self, config: &ModelConfig) -> Result<(), EffortProblem> {
         self.check_against(config, self.support(config))
-    }
-
-    /// 同上，但按**向量**角色的声明判（§13.3）。
-    pub fn check_embedding(&self, config: &ModelConfig) -> Result<(), EffortProblem> {
-        self.check_against(config, self.embedding_support(config))
     }
 
     fn check_against(
@@ -290,15 +259,6 @@ mod tests {
             .check(&model("brand_new", "m", Some("low")))
             .unwrap_err();
         assert!(matches!(error, EffortProblem::UnknownCapability { .. }));
-    }
-
-    #[test]
-    fn an_interface_without_the_parameter_says_so() {
-        let caps = EffortCapabilities::builtin();
-        let error = caps
-            .check_embedding(&model("ollama", "embeddinggemma", Some("low")))
-            .unwrap_err();
-        assert!(error.to_string().contains("没有 effort 参数"), "{error}");
     }
 
     /// 配置里写了 `efforts` 就以它为准——§13.3 的"显式能力声明"。

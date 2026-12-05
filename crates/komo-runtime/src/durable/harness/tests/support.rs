@@ -319,10 +319,6 @@ impl Script {
         self.push_for(needle, Step::Reply(text_reply(text)));
     }
 
-    pub fn calls_for(&self, needle: &str, calls: &[(&str, &str, Value)]) {
-        self.push_for(needle, Step::Reply(call_reply(calls)));
-    }
-
     /// 最后一条用户消息含 `needle` 的那些请求（按到达次序）。
     pub fn requests_for(&self, needle: &str) -> Vec<Vec<Message>> {
         self.requests()
@@ -668,7 +664,6 @@ impl Tool for TestTool {
             name: self.name.to_owned(),
             description: format!("the {} tool", self.name),
             parameters: self.parameters.clone(),
-            doc: None,
         }
     }
 
@@ -698,7 +693,6 @@ impl Tool for TestTool {
             targets: vec![],
             versions: PlanVersions::default(),
             recovery: self.recovery.clone(),
-            then_run: None,
         })
     }
 
@@ -846,10 +840,6 @@ impl TestOrchestration {
         self.launches.lock().unwrap().clone()
     }
 
-    pub fn stops(&self) -> Vec<u64> {
-        self.stops.lock().unwrap().clone()
-    }
-
     /// gateway 重启了：进程都没了。
     pub fn forget_processes(&self) {
         self.running.lock().unwrap().clear();
@@ -885,26 +875,15 @@ impl OrchestrationHooks for TestOrchestration {
             .lock()
             .unwrap()
             .push((launch.mode, id, launch.remaining_ms));
-        match launch.mode {
-            LaunchMode::Recover => {
-                if self.running.lock().unwrap().contains(&id) {
-                    Ok(())
-                } else {
-                    Err(MonitorError::Interrupted("没有这个监听在跑".into()))
-                }
-            }
-            LaunchMode::Fresh | LaunchMode::Resume => {
-                if let Some(reason) = self.fail_start.lock().unwrap().clone() {
-                    return Err(MonitorError::Failed(reason));
-                }
-                self.running.lock().unwrap().insert(id);
-                let gate = self.start_gate.lock().unwrap().clone();
-                if let Some(gate) = gate {
-                    gate.notified().await;
-                }
-                Ok(())
-            }
+        if let Some(reason) = self.fail_start.lock().unwrap().clone() {
+            return Err(MonitorError::Failed(reason));
         }
+        self.running.lock().unwrap().insert(id);
+        let gate = self.start_gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            gate.notified().await;
+        }
+        Ok(())
     }
 
     async fn stop_monitor(&self, id: u64) -> Result<(), MonitorError> {
@@ -975,7 +954,6 @@ impl TestHooks {
             detach_after: None,
             interjected: None,
             conversation: true,
-            confirm_timeout: std::time::Duration::from_secs(60),
             outputs,
             images: None,
             sandbox: Default::default(),
@@ -1006,18 +984,6 @@ impl TestHooks {
     /// 钩子读 `komo.task` 要的存储（引擎每次打开时换成当前的）。
     pub fn attach(&self, storage: Arc<dyn Storage>) {
         self.state.lock().unwrap().storage = Some(storage);
-    }
-
-    pub fn add_alias(&self, alias: &str, model: ModelConfig) {
-        self.state
-            .lock()
-            .unwrap()
-            .aliases
-            .insert(alias.to_owned(), model);
-    }
-
-    pub fn setups(&self) -> Vec<(ConversationId, Option<String>)> {
-        self.state.lock().unwrap().setups.clone()
     }
 
     pub fn set_tools(&self, tools: Vec<Arc<dyn Tool>>) {

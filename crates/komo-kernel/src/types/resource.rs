@@ -1,62 +1,23 @@
-//! 资源命名空间（§六）：`skill://` / `tool://` / `artifact://` 三种只读入口。
+//! `artifact://` 只读入口：工具输出与会话产物的读回地址。
 //!
-//! 模型仍然只用现有的 `read` / `rg`，把资源 URI 当路径交给它们。**URI 不是"特殊文件
-//! 路径"**：它在执行计划里是一个明确的目标类型（[`TargetRef`]），计划同时带着**逻辑**
-//! URI 与解析出来的真实目标——所以界面与审计回答的是"读的是哪个逻辑资源"，而执行碰的
-//! 仍然是真实路径。
+//! 投影、嵌套调用的结果与压缩摘要把它印给模型，`read` 把它当路径读回；落在这个会话自己的
+//! `tool-output/` 与 `artifacts/` 里。`skill://` 与 `tool://`（以及 `rg` 的搜索根）随 lean 阶段 6
+//! 删除：skills 目录是普通路径，工具说明在 codemode 的 `describeTool` 里。
 //!
 //! ```text
-//! skill://<skill>/<path…>                    → <skill 根>/<skill>/<path…>   （只读）
-//! skill://                                   → 所有 skill 根（`rg` 的搜索根）
-//! tool://<tool>/schema|doc                   → 虚拟：内容由运行时从能力面现算
-//! tool://                                    → 这次能力面里的工具名
 //! artifact://files/<path…>                   → <会话>/artifacts/<path…>     （只读）
 //! artifact://<run>/<call>/<attempt>/<file>   → <会话>/tool-output/…         （只读）
 //! ```
 //!
-//! **首阶段不做**（§六）：memory / session 的任意写入、shell 里的 URI 展开、
-//! 通用 VFS。本地路径的用法一个字都不变。
-//!
-//! 解析（把 URI 变成真实目标、`tool://` 现算内容）需要 I/O，落在运行时
-//! （`komo_runtime::tools::resources`）；这里只放**语法与类型**，以及"哪些资源配得上
-//! 哪个根"的那份纯数据（[`ResourceMounts`]）。
+//! 解析（把 URI 变成真实目标）需要 I/O，落在 `komo-tools` 的 `read`；这里只放**语法与类型**，
+//! 以及会话根那份纯数据（[`ResourceMounts`]）。
 
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use crate::types::ids::{AttemptId, RunId, ToolCallId};
-use crate::types::tool::ToolDefinition;
-
-/// `tool://<tool>/…` 的两种入口。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ToolPart {
-    /// 交给模型的那份 JSON Schema。
-    Schema,
-    /// 这个工具做什么、参数怎么给：给模型看的那段说明，加上按需读的长文档（有的话，
-    /// `ToolDefinition::doc`）。
-    Doc,
-}
-
-impl ToolPart {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Schema => "schema",
-            Self::Doc => "doc",
-        }
-    }
-
-    fn parse(raw: &str) -> Option<Self> {
-        match raw {
-            "schema" => Some(Self::Schema),
-            "doc" => Some(Self::Doc),
-            _ => None,
-        }
-    }
-}
 
 /// 工具输出的三个文件（`tool-output/<run>/<call>/<attempt>/`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -103,24 +64,11 @@ impl OutputFile {
 }
 
 /// 一个资源 URI。
-///
-/// 三种 scheme 里只有 `skill` 与 `artifact` 有磁盘目标；`tool` 是虚拟入口（工具说明或
-/// schema 从能力面现算），所以它解析不出路径——**不要**给它编一个假路径出来。
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ResourceUri {
-    /// `skill://<skill>/<path…>`。
-    Skill { name: String, path: String },
-    /// `skill://`：所有 skill 根。
-    SkillRoot,
-    /// `tool://<tool>/<part>`。
-    Tool { name: String, part: ToolPart },
-    /// `tool://`：这次能力面里的工具名。
-    ToolRoot,
     /// `artifact://files/<path…>`：产物。
     ArtifactFile { path: String },
-    /// `artifact://files`：产物根。
-    ArtifactRoot,
     /// `artifact://<run>/<call>/<attempt>/<stdout|stderr|background|result>`：工具输出。
     Output {
         run: RunId,
@@ -153,7 +101,7 @@ const ARTIFACT_FILES: &str = "files";
 impl ResourceUri {
     /// 解析模型给的那个字符串。
     ///
-    /// 只认 `skill://` / `tool://` / `artifact://`；`scheme:` 与 `//` 之间不许有空白，
+    /// 只认 `artifact://`；`scheme:` 与 `//` 之间不许有空白，
     /// 分段不许空、不许 `..`，路径段里的 `%` 不解释（本机路径本来就是字面量）。
     pub fn parse(raw: &str) -> Result<Self, UriError> {
         let raw = raw.trim();
@@ -165,8 +113,6 @@ impl ResourceUri {
         }
         let segments = split_segments(rest).map_err(|()| UriError::Traversal(raw.to_string()))?;
         match scheme {
-            "skill" => parse_skill(segments, raw),
-            "tool" => parse_tool(segments, raw),
             "artifact" => parse_artifact(segments, raw),
             other => Err(UriError::NotAResource(format!("{other}://"))),
         }
@@ -174,27 +120,18 @@ impl ResourceUri {
 
     /// 这个 scheme 是什么（日志与界面用）。
     pub fn scheme(&self) -> &'static str {
-        match self {
-            Self::Skill { .. } | Self::SkillRoot => "skill",
-            Self::Tool { .. } | Self::ToolRoot => "tool",
-            Self::ArtifactFile { .. } | Self::ArtifactRoot | Self::Output { .. } => "artifact",
-        }
+        "artifact"
     }
 
-    /// 资源内部的那段相对路径（`skill://a/b/c` 的 `b/c`、`artifact://files/b/c` 的 `b/c`）。
+    /// 资源内部的那段相对路径（`artifact://files/b/c` 的 `b/c`）。
     ///
     /// **拼进真实路径之前必须再过一次 `..` 检查**：URI 可以是从旧日志或模型那边来的，
     /// 解析器只保证它自己解析过的那些段是干净的。
     pub fn relative_path(&self) -> Option<&str> {
         match self {
-            Self::Skill { path, .. } | Self::ArtifactFile { path } => Some(path),
-            _ => None,
+            Self::ArtifactFile { path } => Some(path),
+            Self::Output { .. } => None,
         }
-    }
-
-    /// 这是个虚拟入口吗（`tool://`，没有磁盘目标）。
-    pub fn is_virtual(&self) -> bool {
-        matches!(self, Self::Tool { .. } | Self::ToolRoot)
     }
 }
 
@@ -216,42 +153,14 @@ fn join_path(segments: &[&str]) -> String {
     segments.join("/")
 }
 
-fn parse_skill(segments: Vec<&str>, raw: &str) -> Result<ResourceUri, UriError> {
-    match segments.as_slice() {
-        [] => Ok(ResourceUri::SkillRoot),
-        [name] => Err(UriError::Missing(format!(
-            "{raw}：要给到文件，例如 `skill://{name}/SKILL.md`"
-        ))),
-        [name, path @ ..] => Ok(ResourceUri::Skill {
-            name: (*name).to_string(),
-            path: join_path(path),
-        }),
-    }
-}
-
-fn parse_tool(segments: Vec<&str>, raw: &str) -> Result<ResourceUri, UriError> {
-    match segments.as_slice() {
-        [] => Ok(ResourceUri::ToolRoot),
-        [name, part] => {
-            let part =
-                ToolPart::parse(part).ok_or_else(|| UriError::UnknownPart(raw.to_string()))?;
-            Ok(ResourceUri::Tool {
-                name: (*name).to_string(),
-                part,
-            })
-        }
-        [name, ..] => Err(UriError::UnknownPart(format!(
-            "{raw}：`tool://{name}/…` 只有 `schema` 与 `doc` 两种"
-        ))),
-    }
-}
-
 fn parse_artifact(segments: Vec<&str>, raw: &str) -> Result<ResourceUri, UriError> {
     match segments.as_slice() {
         [] => Err(UriError::Missing(format!(
             "{raw}：要指明是哪一份产物或工具输出"
         ))),
-        [ARTIFACT_FILES] => Ok(ResourceUri::ArtifactRoot),
+        [ARTIFACT_FILES] => Err(UriError::Missing(format!(
+            "{raw}：`files/` 后面要给到具体的产物文件"
+        ))),
         [ARTIFACT_FILES, path @ ..] => Ok(ResourceUri::ArtifactFile {
             path: join_path(path),
         }),
@@ -311,12 +220,7 @@ impl fmt::Display for ResourceUri {
     /// **规范化**的拼法：界面、投影正文、日志用的是同一份，改一处就全改。
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Skill { name, path } => write!(f, "skill://{name}/{path}"),
-            Self::SkillRoot => f.write_str("skill://"),
-            Self::Tool { name, part } => write!(f, "tool://{name}/{}", part.as_str()),
-            Self::ToolRoot => f.write_str("tool://"),
             Self::ArtifactFile { path } => write!(f, "artifact://{ARTIFACT_FILES}/{path}"),
-            Self::ArtifactRoot => write!(f, "artifact://{ARTIFACT_FILES}"),
             Self::Output {
                 run,
                 call,
@@ -332,7 +236,7 @@ impl fmt::Display for ResourceUri {
 /// 序列化上**与改造前逐字兼容**：本地路径那条写成 `{"path": "…"}`，与旧的
 /// `PlanTarget` 一模一样——所以旧计划的哈希不会因为多了资源这一维而变
 /// （§八）。资源那条多出 `uri`（逻辑入口，界面与审计看它）与 `resolved`（计划那一刻
-/// 解析出来的真实目标；`tool://` 这类虚拟入口没有）。
+/// 解析出来的真实目标）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum TargetRef {
@@ -357,7 +261,7 @@ impl TargetRef {
         Self::Resource { uri, resolved }
     }
 
-    /// 解析出来的真实目标（规则匹配看它）。虚拟入口没有。
+    /// 解析出来的真实目标（规则匹配看它）。
     pub fn path(&self) -> Option<&Path> {
         match self {
             Self::LocalPath { path } => Some(path),
@@ -373,7 +277,7 @@ impl TargetRef {
         }
     }
 
-    /// 没有磁盘目标的那一类（`tool://`）——规则表为它单留一条。
+    /// 没有磁盘目标的那一类。
     pub fn is_virtual(&self) -> bool {
         matches!(self, Self::Resource { resolved: None, .. })
     }
@@ -396,72 +300,14 @@ impl From<PathBuf> for TargetRef {
     }
 }
 
-/// 一次装配里的一份 skill：名字 + 它的目录。
+/// 读回 `artifact://` 要看的挂载点：这个会话自己的内容目录。
 ///
-/// 装配那一刻从**活的** skill 注册表抄下来（影子规则、`disable`、门控都已经算过），所以
-/// 工具那边只做一次查表。两份事实——提示目录按注册表一份、读的时候另找一份——正是 §5.6
-/// 要避免的那件事：提示里看见的名字读不到，或者读到的是被盖住的那一份。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SkillMount {
-    /// 注册表里的名字（frontmatter 的 `name`，没写就是目录名）。
-    pub name: String,
-    /// 那份 skill 的目录（`SKILL.md` 所在处）。
-    pub dir: PathBuf,
-}
-
-/// 解析资源 URI 时要看的挂载点（§4.7）。
-///
-/// **纯数据**：由 Gateway 装配（skill 那一份来自这一次的活注册表、会话根来自这一次的
-/// Session、能力面来自这一次的 `AgentSurface`），随 [`crate::types::tool::ToolContext`]
-/// 交给工具。解析本身在运行时——它要做 I/O（链接解析、现算 schema），而 kernel 不做 I/O。
+/// **纯数据**：由 Gateway 装配（来自这一次的 Session），随 [`crate::types::tool::ToolContext`]
+/// 交给工具。解析本身在 `read`——它要做 I/O（链接解析），而 kernel 不做 I/O。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ResourceMounts {
-    /// skill 根，按顺序找：`skill://` 这条搜索根用它，顺序就是注册表的优先级。
-    pub skill_dirs: Vec<PathBuf>,
-    /// 按名字查的那一份（`skill://<name>/…`）。装配那一刻的快照。
-    pub skills: Vec<SkillMount>,
     /// 这个会话自己的内容目录（`<sessions>/<session>`）。
     pub session_root: Option<PathBuf>,
-    /// 这次运行能力面里的工具**定义**——`tool://` 只能读它里面的。
-    ///
-    /// 与 [`Self::skills`] 同一个道理：装配那一刻从这一次的 `AgentSurface` 渲染出来的
-    /// 那一份抄下来，名字与 schema 因此是**同一份事实**（分成"名字一份、schema 另一份"
-    /// 就会出现"名字里有、schema 拿不到"）。`Arc` 是因为 `ToolContext` 每个调用克隆一次，
-    /// 而一份 schema 有一 KB 量级。
-    pub tools: Arc<[ToolDefinition]>,
-}
-
-impl ResourceMounts {
-    /// 这只是不是这次能力面里的工具。
-    pub fn allows_tool(&self, name: &str) -> bool {
-        self.tool(name).is_some()
-    }
-
-    /// 这个名字的工具定义（装配那一刻能力面渲染出来的那一份）。
-    pub fn tool(&self, name: &str) -> Option<&ToolDefinition> {
-        self.tools.iter().find(|tool| tool.name == name)
-    }
-
-    /// 这个名字的 skill 在哪（装配那一刻注册表认的那一份）。
-    pub fn skill(&self, name: &str) -> Option<&Path> {
-        self.skills
-            .iter()
-            .find(|skill| skill.name == name)
-            .map(|skill| skill.dir.as_path())
-    }
-
-    /// 这次允许当搜索根的那些真实根（`rg` 的 `skill://`、`artifact://files`）。
-    pub fn roots_for(&self, uri: &ResourceUri) -> Vec<PathBuf> {
-        match uri {
-            ResourceUri::SkillRoot => self.skill_dirs.clone(),
-            ResourceUri::ArtifactRoot => self
-                .session_root
-                .as_ref()
-                .map(|root| vec![root.join("artifacts")])
-                .unwrap_or_default(),
-            _ => Vec::new(),
-        }
-    }
 }
 
 /// 会话相对路径（`artifacts/<run>/<path…>`）→ 它的资源入口（`artifact://files/…`）。
@@ -508,30 +354,13 @@ mod tests {
     }
 
     #[test]
-    fn the_three_schemes_parse_and_print_back_unchanged() {
-        assert_eq!(
-            round_trip("skill://review/SKILL.md"),
-            ResourceUri::Skill {
-                name: "review".into(),
-                path: "SKILL.md".into()
-            }
-        );
-        assert_eq!(round_trip("skill://"), ResourceUri::SkillRoot);
-        assert_eq!(
-            round_trip("tool://bash/schema"),
-            ResourceUri::Tool {
-                name: "bash".into(),
-                part: ToolPart::Schema
-            }
-        );
-        assert_eq!(round_trip("tool://"), ResourceUri::ToolRoot);
+    fn artifact_entries_parse_and_print_back_unchanged() {
         assert_eq!(
             round_trip("artifact://files/out/report.md"),
             ResourceUri::ArtifactFile {
                 path: "out/report.md".into()
             }
         );
-        assert_eq!(round_trip("artifact://files"), ResourceUri::ArtifactRoot);
 
         // 工具输出那条：run / call / attempt 都是 UUID，id 要能解析。
         let run = RunId::from_raw("01a0c495-d37a-7036-83bc-cb9981ba308a");
@@ -554,11 +383,10 @@ mod tests {
     #[test]
     fn traversal_and_unknown_parts_are_refused() {
         for raw in [
-            "skill://a/../../etc/passwd",
-            "skill://a//b",
-            "skill://a/./b",
             "artifact://files/../other-session/state.db",
-            "skill://a/b/../../..",
+            "artifact://files//b",
+            "artifact://files/./b",
+            "artifact://files/b/../../..",
         ] {
             assert!(
                 matches!(ResourceUri::parse(raw), Err(UriError::Traversal(_))),
@@ -569,7 +397,9 @@ mod tests {
         for raw in [
             "/etc/passwd",
             "http://example.com",
-            "skill:/a/b",
+            "skill://review/SKILL.md",
+            "tool://bash/schema",
+            "artifact:/a/b",
             "file:///x",
         ] {
             assert!(
@@ -577,18 +407,6 @@ mod tests {
                 "{raw} 不是资源 URI，不该解析成功"
             );
         }
-        // 段数不对 / 不认识的段。
-        assert!(matches!(
-            ResourceUri::parse("tool://bash/whatever"),
-            Err(UriError::UnknownPart(_))
-        ));
-        assert!(
-            matches!(
-                ResourceUri::parse("tool://bash/a/b"),
-                Err(UriError::UnknownPart(_))
-            ),
-            "`tool://` 只认 schema 与 doc"
-        );
         assert_eq!(
             round_trip("artifact://files/a/b/c/d/e"),
             ResourceUri::ArtifactFile {
@@ -597,11 +415,11 @@ mod tests {
             "产物那条就是一段路径，多深都行"
         );
         assert!(matches!(
-            ResourceUri::parse("skill://review"),
+            ResourceUri::parse("artifact://"),
             Err(UriError::Missing(_))
         ));
         assert!(matches!(
-            ResourceUri::parse("artifact://"),
+            ResourceUri::parse("artifact://files"),
             Err(UriError::Missing(_))
         ));
         assert!(matches!(
@@ -655,66 +473,17 @@ mod tests {
     /// 资源目标带着逻辑 URI 与解析出来的真实目标，两样都要留在计划里。
     #[test]
     fn a_resource_target_keeps_both_the_uri_and_the_real_path() {
-        let uri = ResourceUri::parse("skill://review/SKILL.md").unwrap();
+        let uri = ResourceUri::parse("artifact://files/r/report.md").unwrap();
         let target = TargetRef::resource(
             uri.clone(),
-            Some(PathBuf::from("/home/u/.komo/skills/review/SKILL.md")),
+            Some(PathBuf::from("/home/u/.komo/sessions/s1/artifacts/r/report.md")),
         );
         assert_eq!(target.uri(), Some(&uri));
         assert_eq!(
             target.path(),
-            Some(Path::new("/home/u/.komo/skills/review/SKILL.md"))
+            Some(Path::new("/home/u/.komo/sessions/s1/artifacts/r/report.md"))
         );
-        assert_eq!(target.to_string(), "skill://review/SKILL.md");
-
-        let virtual_target = TargetRef::resource(ResourceUri::ToolRoot, None);
-        assert!(virtual_target.is_virtual());
-        assert_eq!(virtual_target.path(), None);
-    }
-
-    #[test]
-    fn mounts_know_which_roots_a_search_gets() {
-        let mounts = ResourceMounts {
-            skill_dirs: vec![
-                PathBuf::from("/shared/skills"),
-                PathBuf::from("/home/u/.komo/skills"),
-            ],
-            skills: vec![SkillMount {
-                name: "review".into(),
-                dir: PathBuf::from("/shared/skills/review"),
-            }],
-            session_root: Some(PathBuf::from("/home/u/.komo/sessions/s1")),
-            tools: vec![ToolDefinition {
-                name: "read".into(),
-                description: "读文件".into(),
-                parameters: serde_json::json!({ "type": "object" }),
-                doc: None,
-            }]
-            .into(),
-        };
-        assert_eq!(
-            mounts.roots_for(&ResourceUri::SkillRoot),
-            mounts.skill_dirs,
-            "`skill://` 的搜索根就是那几份 skill 根"
-        );
-        assert_eq!(
-            mounts.roots_for(&ResourceUri::ArtifactRoot),
-            vec![PathBuf::from("/home/u/.komo/sessions/s1/artifacts")]
-        );
-        assert!(mounts.allows_tool("read"));
-        assert!(!mounts.allows_tool("write"), "能力面外的工具读不到说明");
-        assert_eq!(
-            mounts.tool("read").map(|tool| tool.name.as_str()),
-            Some("read"),
-            "`tool://` 的正文与名字来自同一份定义"
-        );
-        assert_eq!(mounts.tool("write"), None);
-        assert_eq!(
-            mounts.skill("review"),
-            Some(Path::new("/shared/skills/review")),
-            "按名字查的是装配那一刻注册表认的那一份"
-        );
-        assert_eq!(mounts.skill("nope"), None);
+        assert_eq!(target.to_string(), "artifact://files/r/report.md");
     }
 
     /// 产物那条：落盘存的会话相对路径与模型看到的资源入口，是同一个映射。

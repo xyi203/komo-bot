@@ -12,14 +12,14 @@ use komo_kernel::protocol::config::{
     CompactionConfig, ConfigSnapshot, DEFAULT_HINDSIGHT_MIN_RERANKER, DEFAULT_OIDC_SECRET_ENV,
     DEFAULT_TELEGRAM_TOKEN_ENV, ExecutionConfig, HINDSIGHT_MIN_RERANKER_ENV, HindsightConfig,
     KeyPath, McpExposure, McpServerConfig, McpTransport, MemoryConfig, OidcConfig, PathsConfig,
-    PushConfig, SourceFile, StartOnly, TelegramConfig, TypesafeConfig,
+    PushConfig, SourceFile, StartOnly, TelegramConfig,
 };
 use komo_kernel::types::agent::{
     AgentConfig, AgentProfile, LookAroundConfig, LookAroundFrequency, MemoryMode, SandboxMode,
 };
 use komo_kernel::types::memory::MemoryScopeParseError;
 use komo_kernel::types::model::{
-    CatalogModel, Effort, EmbeddingConfig, ModelCatalog, ModelConfig, ModelPrice, ModelType,
+    CatalogModel, Effort, ModelCatalog, ModelConfig, ModelPrice,
 };
 use serde::Deserialize;
 
@@ -57,8 +57,6 @@ pub(super) struct FileConfig {
     pub execution: ExecutionSection,
     #[serde(default)]
     pub compaction: CompactionSection,
-    #[serde(default)]
-    pub typesafe: TypesafeSection,
     /// 没有明确归属的入口（TUI / CLI / Cron）走哪个 Agent。**必须指向一个声明过的
     /// `[agents.<id>]`**；一个 Agent 都不声明就是配置不完整（校验会拒绝）。
     pub default_agent: Option<String>,
@@ -211,8 +209,10 @@ pub(super) struct ModelProviderSection {
 
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct ModelSection {
-    #[serde(rename = "type")]
-    pub model_type: ModelType,
+    /// 只有 `completion`。旧配置里 `type = "embedding"` 的项（内置记忆的向量模型）跳过并警告，
+    /// 不让整份配置起不来。
+    #[serde(rename = "type", default)]
+    pub model_type: Option<String>,
     pub model: String,
     pub name: Option<String>,
     pub model_provider: Option<String>,
@@ -230,10 +230,6 @@ pub(super) struct ModelSection {
     pub timeout_secs: Option<u64>,
     pub context_window: Option<u64>,
     pub price: Option<ModelPriceSection>,
-    pub revision: Option<String>,
-    pub dimensions: Option<u32>,
-    pub document_prefix: Option<String>,
-    pub query_prefix: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -309,7 +305,6 @@ pub(super) struct ExecutionSection {
     pub decay_full_sends: Option<u32>,
     pub decay_head_bytes: Option<usize>,
     pub decay_tail_bytes: Option<usize>,
-    pub confirm_timeout_mins: Option<u64>,
     pub max_cost_usd: Option<f64>,
     pub daily_cost_usd: Option<f64>,
     pub script_timeout_max_secs: Option<u64>,
@@ -329,9 +324,6 @@ impl ExecutionSection {
             decay_full_sends: self.decay_full_sends.unwrap_or(base.decay_full_sends),
             decay_head_bytes: self.decay_head_bytes.unwrap_or(base.decay_head_bytes),
             decay_tail_bytes: self.decay_tail_bytes.unwrap_or(base.decay_tail_bytes),
-            confirm_timeout_mins: self
-                .confirm_timeout_mins
-                .unwrap_or(base.confirm_timeout_mins),
             max_cost_usd: self.max_cost_usd,
             daily_cost_usd: self.daily_cost_usd.unwrap_or(base.daily_cost_usd),
             script_timeout_max_secs: self
@@ -531,29 +523,6 @@ impl AgentSection {
                 .unwrap_or_default(),
             tidy_up: self.tidy_up.unwrap_or(true),
         })
-    }
-}
-
-/// `[typesafe]`：可选的判断后端（§9.4）。键省着写——默认值都在 kernel 那边。
-#[derive(Debug, Default, Deserialize)]
-pub(super) struct TypesafeSection {
-    pub enabled: Option<bool>,
-    pub endpoint: Option<String>,
-    pub model: Option<String>,
-    pub api_key: Option<String>,
-    pub timeout_secs: Option<u64>,
-}
-
-impl TypesafeSection {
-    fn into_typesafe(self) -> TypesafeConfig {
-        let base = TypesafeConfig::default();
-        TypesafeConfig {
-            enabled: self.enabled.unwrap_or(base.enabled),
-            endpoint: self.endpoint.unwrap_or(base.endpoint),
-            model: self.model.unwrap_or(base.model),
-            api_key: self.api_key.unwrap_or(base.api_key),
-            timeout_secs: self.timeout_secs.unwrap_or(base.timeout_secs),
-        }
     }
 }
 
@@ -819,7 +788,6 @@ pub(super) fn assemble(
         model,
         memory,
         agent: build_agents(file.default_agent, file.agents, &base)?,
-        typesafe: file.typesafe.into_typesafe(),
         execution: file.execution.into_execution(),
         compaction: file.compaction.into_compaction(),
         paths,
@@ -846,6 +814,10 @@ fn assemble_catalog(
 
     let mut entries = BTreeMap::new();
     for (alias, section) in models {
+        // 向量模型随内置记忆下线：旧配置里留着的项直接不进目录（`[memory] embedding` 同理是未知键）。
+        if section.model_type.as_deref() == Some("embedding") {
+            continue;
+        }
         let provider = match section.model_provider.as_deref() {
             Some(name) => Some(providers.get(name).ok_or_else(|| ConfigError::Missing {
                 key: KeyPath::new(format!("model.{alias}.model_provider")),
@@ -910,31 +882,18 @@ fn assemble_catalog(
         };
         let name = section.name.unwrap_or_else(|| alias.clone());
         let model_provider = section.model_provider;
-        let entry = match section.model_type {
-            ModelType::Completion => CatalogModel::Completion {
-                name,
-                model_provider,
-                config: ModelConfig {
-                    context_window: section.context_window,
-                    price: section.price.map(|p| ModelPrice {
-                        input: p.input,
-                        cached_input: p.cached_input,
-                        cache_write: p.cache_write,
-                        output: p.output,
-                    }),
-                    ..common
-                },
-            },
-            ModelType::Embedding => CatalogModel::Embedding {
-                name,
-                model_provider,
-                config: EmbeddingConfig {
-                    model: common,
-                    revision: section.revision,
-                    dimensions: section.dimensions,
-                    document_prefix: section.document_prefix,
-                    query_prefix: section.query_prefix,
-                },
+        let entry = CatalogModel::Completion {
+            name,
+            model_provider,
+            config: ModelConfig {
+                context_window: section.context_window,
+                price: section.price.map(|p| ModelPrice {
+                    input: p.input,
+                    cached_input: p.cached_input,
+                    cache_write: p.cache_write,
+                    output: p.output,
+                }),
+                ..common
             },
         };
         entries.insert(alias, entry);

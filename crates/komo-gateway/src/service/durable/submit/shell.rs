@@ -303,6 +303,7 @@ pub async fn run_command(
         stderr: published.stderr.as_ref(),
         artifacts: &body.artifacts,
         images: &body.images,
+        session_root: tool_env.mounts.session_root.as_deref(),
     };
     // 刚跑完的结果从不处于已衰减状态（同 harness 的 `render`）。
     let view = select(project_views(&facts, &config.execution.projection()), false);

@@ -533,6 +533,32 @@ pub struct TaskListResponse {
     pub next_cursor: Option<String>,
 }
 
+/// `POST /v1/sessions/{id}/context/edits` 的请求体（`komo context drop` / `replace`，`docs/lean.md` §4.7）：
+/// 一条 [`crate::durable::context_edit::EditRequest`] 加上命令行在 Run 里带的调用方身份与请求键
+/// （同键重发——模型重跑脚本——返回第一次的回话，不登记第二遍）。两个附加字段都可省，只发编辑也行。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextEditRequest {
+    #[serde(flatten)]
+    pub edit: crate::durable::context_edit::EditRequest,
+    /// `KOMO_SESSION` / `KOMO_RUN` / `KOMO_CALL`；给了就要和路径里的会话一致。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<CallerIdentity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_key: Option<RequestKey>,
+}
+
+/// `POST /v1/sessions/{id}/context/edits` 的回答；`GET /v1/sessions/{id}/context` 回
+/// [`crate::durable::context_edit::ContextListing`]。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextEditResponse {
+    /// 登记号（会话内单调）。
+    pub id: u64,
+    /// 估计省下多少 token（替换时已扣掉摘要自己）。
+    pub saved_tokens: u64,
+    /// 一行人读回执。
+    pub message: String,
+}
+
 /// `GET /v1/session-search` 的 query（`komo session search`，roadmap-muse S3）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionSearchQuery {

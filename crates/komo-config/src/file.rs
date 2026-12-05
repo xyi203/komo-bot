@@ -345,16 +345,10 @@ impl ExecutionSection {
 #[derive(Debug, Default, Deserialize)]
 pub(super) struct CompactionSection {
     pub enabled: Option<bool>,
-    pub cache_write_read_ratio: Option<f64>,
-    pub cache_ttl_secs: Option<u64>,
     pub keep_recent_tokens: Option<u64>,
-    pub window_reserve_tokens: Option<u64>,
+    pub window_ratio: Option<f64>,
     pub max_context_tokens: Option<u64>,
-    pub first_compaction_scale: Option<f64>,
-    pub subsequent_margin: Option<f64>,
-    pub cooldown_requests: Option<u64>,
     pub memo_token_estimate: Option<u64>,
-    pub background_tokens: Option<u64>,
 }
 
 impl CompactionSection {
@@ -362,22 +356,10 @@ impl CompactionSection {
         let base = CompactionConfig::default();
         CompactionConfig {
             enabled: self.enabled.unwrap_or(base.enabled),
-            cache_write_read_ratio: self
-                .cache_write_read_ratio
-                .unwrap_or(base.cache_write_read_ratio),
-            cache_ttl_secs: self.cache_ttl_secs.unwrap_or(base.cache_ttl_secs),
             keep_recent_tokens: self.keep_recent_tokens.unwrap_or(base.keep_recent_tokens),
-            window_reserve_tokens: self
-                .window_reserve_tokens
-                .unwrap_or(base.window_reserve_tokens),
+            window_ratio: self.window_ratio.unwrap_or(base.window_ratio),
             max_context_tokens: self.max_context_tokens.unwrap_or(base.max_context_tokens),
-            first_compaction_scale: self
-                .first_compaction_scale
-                .unwrap_or(base.first_compaction_scale),
-            subsequent_margin: self.subsequent_margin.unwrap_or(base.subsequent_margin),
-            cooldown_requests: self.cooldown_requests.unwrap_or(base.cooldown_requests),
             memo_token_estimate: self.memo_token_estimate.unwrap_or(base.memo_token_estimate),
-            background_tokens: self.background_tokens.unwrap_or(base.background_tokens),
         }
     }
 }

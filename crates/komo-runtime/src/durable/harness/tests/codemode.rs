@@ -857,12 +857,12 @@ async fn a_bash_view_is_bounded_in_the_nested_receipt_while_the_complete_stdout_
     let text = receipt["text"].as_str().unwrap();
     assert!(
         text.contains("FIRST_OUT")
-            && !text.contains("LAST_OUT")
+            && text.contains("LAST_OUT")
             && text.contains("超过单条结果上限"),
         "{text}"
     );
     assert!(text.contains(&format!("artifact://1/{}/1/result", child.id)));
-    assert!(text.len() < 4 * 1024, "放不下只给开头预览");
+    assert!(text.len() < 30 * 1024, "放不下只给头尾各一段");
     assert!(
         encoded.len() < 60 * 1024,
         "the full stdout is not in komo.nested"
@@ -1059,6 +1059,7 @@ async fn a_nested_host_timeout_stays_uncertain_on_disk_and_stops_following_calls
             &published,
             &attempt,
             &set.env.projection,
+            None,
             false
         )
         .unwrap()

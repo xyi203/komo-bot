@@ -31,26 +31,8 @@ pub fn compacted(
     first_kept: crate::types::ids::Seq,
     summary: impl Into<String>,
 ) -> crate::events::ContextCompacted {
-    use crate::compaction::{CompactionEconomics, CompactionInput, decide};
-    let decision = decide(
-        &CompactionInput {
-            write_tokens: 10_000,
-            archive_tokens: 8_000,
-            memo_tokens: 500,
-            context_tokens: 10_000,
-            completed_boundary_request_counts: Some(vec![3]),
-            remaining_boundaries: 2,
-            average_context_token_increment: Some(500.0),
-            context_window_tokens: Some(200_000),
-            prior_compaction_count: 0,
-            requests_since_last_compaction: None,
-            carried_debt_tokens: 0.0,
-            cache_debt_repayment_tokens: 0,
-            cache_write_read_ratio: Some(12.5),
-            cache_cold: false,
-        },
-        &CompactionEconomics::default(),
-    );
+    use crate::compaction::{CompactionDecision, Trigger};
+    let decision = CompactionDecision::new(Trigger::WindowProtection, 10_000, 8_000, 500);
     crate::events::ContextCompacted::Compacted {
         first_kept,
         summary: Some(summary.into()),

@@ -949,7 +949,7 @@ url = "http://127.0.0.1:9"
         gateway.running.stop().await;
     }
 
-    /// 端到端：模型在一个真 Run 里调 `komo`——系统提示指向这个工具（没有旧的 shell 说法）、工具
+    /// 端到端：模型在一个真 Run 里调 `komo`——系统提示不再指向这个工具（教的是命令）、工具
     /// 声明里有 action enum 而 `params` 的字段不进 schema；调用经执行器与真处理函数落账，模型收到
     /// 的结果里后端连不上只让这一个动作报错，`params` 填错得到列出字段的报错。
     #[tokio::test]
@@ -983,8 +983,10 @@ url = "http://127.0.0.1:9"
 
         let requests = llm.requests.lock().unwrap().clone();
         let first = &requests[0];
+        // lean 提示教的是命令（`komo memory recall / retain`），不再指向 `komo` 工具。
         assert!(
-            !first.system_prompt.contains("komo memory"),
+            first.system_prompt.contains("komo memory recall")
+                && !first.system_prompt.contains("tool://komo/doc"),
             "{}",
             first.system_prompt
         );

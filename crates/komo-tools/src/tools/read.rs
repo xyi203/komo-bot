@@ -683,6 +683,7 @@ mod tests {
                     stderr: None,
                     artifacts: &[],
                     images: &[],
+                    session_root: None,
                 },
                 &ProjectionContext {
                     model_result_bytes: DEFAULT_MODEL_RESULT_BYTES,
@@ -756,6 +757,7 @@ mod tests {
             stderr: None,
             artifacts: &[],
             images: &[],
+            session_root: None,
         };
         let printed = project(
             &facts,

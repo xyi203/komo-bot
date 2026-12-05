@@ -387,6 +387,7 @@ async fn the_full_view_is_byte_identical_before_and_after_a_restart_and_matches_
             stderr: published.stderr.as_ref(),
             artifacts: &body.artifacts,
             images: &body.images,
+            session_root: None,
         };
         let ctx = ProjectionContext {
             model_result_bytes: komo_kernel::projection::DEFAULT_MODEL_RESULT_BYTES,

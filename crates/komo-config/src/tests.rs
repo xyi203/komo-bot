@@ -543,52 +543,30 @@ fn zero_full_sends_refuses_the_load() {
 }
 
 #[test]
-fn compaction_is_off_by_default_and_its_keys_map_onto_the_economics() {
+fn compaction_is_off_by_default_and_its_keys_map_onto_the_threshold() {
     let fixture = Fixture::valid();
     let loaded = load_config(&fixture.options()).unwrap();
     let compaction = &loaded.snapshot.compaction;
     assert!(!compaction.enabled, "默认关");
-    assert_eq!(compaction.cache_write_read_ratio, 12.5);
-    assert_eq!(compaction.cache_ttl_secs, 300, "默认按 5 分钟缓存算");
     assert_eq!(compaction.keep_recent_tokens, 20_000);
     assert_eq!(compaction.memo_token_estimate, 1_000);
     assert_eq!(compaction.max_context_tokens, 150_000);
-    assert_eq!(compaction.background_tokens, 0, "后台压缩默认不启用");
-    assert_eq!(
-        compaction.economics(),
-        komo_kernel::compaction::CompactionEconomics::default()
-    );
+    assert_eq!(compaction.window_ratio, 0.85, "窗口保护默认 85%");
 
     let mut text = Fixture::config_text("chat-a", "medium");
     text.push_str(
-        "\n[compaction]\nenabled = true\nwindow_reserve_tokens = 8000\n\
-         first_compaction_scale = 3.0\nsubsequent_margin = 2.0\ncooldown_requests = 4\n\
-         max_context_tokens = 200000\nbackground_tokens = 30000\ncache_ttl_secs = 3600\n",
+        "\n[compaction]\nenabled = true\nwindow_ratio = 0.9\nmax_context_tokens = 200000\n",
     );
     write(&fixture.sources().config, &text);
     let loaded = load_config(&fixture.options()).unwrap();
-    let economics = loaded.snapshot.compaction.economics();
     assert!(loaded.snapshot.compaction.enabled);
-    assert_eq!(economics.window_reserve_tokens, 8_000);
-    assert_eq!(economics.first_compaction_request_scale, 3.0);
-    assert_eq!(economics.subsequent_compaction_margin, 2.0);
-    assert_eq!(economics.minimum_requests_since_compaction, 4);
     assert_eq!(loaded.snapshot.compaction.max_context_tokens, 200_000);
-    assert_eq!(loaded.snapshot.compaction.background_tokens, 30_000);
-    assert_eq!(loaded.snapshot.compaction.cache_ttl_secs, 3_600);
-    assert_eq!(loaded.snapshot.compaction.window(Some(1_000_000)), 208_000);
-}
-
-#[test]
-fn a_background_threshold_at_or_above_the_blocking_one_refuses_the_load() {
-    let fixture = Fixture::valid();
-    let mut text = Fixture::config_text("chat-a", "medium");
-    text.push_str("\n[compaction]\nmax_context_tokens = 100000\nbackground_tokens = 100000\n");
-    write(&fixture.sources().config, &text);
-
-    let error = load_config(&fixture.options()).unwrap_err();
-    let keys: Vec<&str> = error.issues().iter().map(|i| i.key.as_str()).collect();
-    assert_eq!(keys, vec!["compaction.background_tokens"]);
+    assert_eq!(
+        loaded.snapshot.compaction.threshold(Some(1_000_000)),
+        200_000
+    );
+    assert_eq!(loaded.snapshot.compaction.threshold(Some(100_000)), 90_000);
+    assert_eq!(loaded.snapshot.compaction.threshold(None), 200_000);
 }
 
 #[test]
@@ -596,8 +574,7 @@ fn nonsensical_compaction_numbers_refuse_the_load() {
     let fixture = Fixture::valid();
     let mut text = Fixture::config_text("chat-a", "medium");
     text.push_str(
-        "\n[compaction]\ncache_write_read_ratio = -1.0\nsubsequent_margin = 0.0\n\
-         keep_recent_tokens = 0\nmax_context_tokens = 0\ncache_ttl_secs = 0\n",
+        "\n[compaction]\nwindow_ratio = 1.5\nkeep_recent_tokens = 0\nmax_context_tokens = 0\n",
     );
     write(&fixture.sources().config, &text);
 
@@ -606,11 +583,9 @@ fn nonsensical_compaction_numbers_refuse_the_load() {
     assert_eq!(
         keys,
         vec![
-            "compaction.cache_ttl_secs",
-            "compaction.cache_write_read_ratio",
             "compaction.keep_recent_tokens",
             "compaction.max_context_tokens",
-            "compaction.subsequent_margin",
+            "compaction.window_ratio",
         ]
     );
 }

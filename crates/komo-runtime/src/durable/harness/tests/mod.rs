@@ -8,6 +8,7 @@ mod codemode;
 mod commands;
 mod compaction;
 mod confirm;
+mod context_edit;
 mod generation;
 mod inbox;
 mod memory;

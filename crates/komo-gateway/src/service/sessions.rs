@@ -40,10 +40,12 @@ pub(crate) async fn list(
     };
     // 每条概览是几次点查（live / inbox / 末条 entry）：有界并发、保持次序。上限取读连接池
     // （`TursoStorage` 4 条）的一半，与 feed 补读同一个口径，给提交线留出空连接。
+    let snapshot = state.snapshot();
     let sessions = futures_util::stream::iter(records)
         .map(|record| {
             let core = core.clone();
-            async move { core.session_summary(&record).await }
+            let snapshot = snapshot.clone();
+            async move { core.session_summary_with(&record, Some(&snapshot)).await }
         })
         .buffered(SUMMARY_READS)
         .try_collect()

@@ -126,6 +126,9 @@ function apply(view: View, event: WireEvent): void {
       if (text.trim()) view.items.push({ kind: "reply", id: event.event_id, text, at: event.at, intervention });
       break;
     }
+    case "host.note":
+      // 宿主附注（meter 等）只给模型与轨迹看，对话正文不渲染。
+      break;
     case "memory.injected": {
       const uses = injectedUses(event);
       view.recall = uses;

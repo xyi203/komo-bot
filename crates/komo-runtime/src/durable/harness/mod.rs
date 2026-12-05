@@ -33,6 +33,7 @@ pub mod codemode;
 pub mod codemode_text;
 pub mod compaction;
 pub mod confirm;
+pub mod cost;
 pub mod entries;
 pub mod generation;
 pub mod hooks;

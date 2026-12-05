@@ -52,20 +52,23 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use komo_kernel::durable::compaction::{DECAY_ENTRY_KIND, cache_cold, decay_edits};
+use komo_kernel::durable::compaction::{
+    DECAY_ENTRY_KIND, cache_cold, decay_edits, estimate_messages_tokens,
+};
 use komo_kernel::durable::task::RunningTask;
 use komo_kernel::durable::{
-    AssistantMessage, ContentBlock, ConversationId, EntryId, EntryRecord, Message, StopReason,
-    SubmissionSettlement, TaskId, derive_context,
+    AssistantMessage, Content, ContentBlock, ConversationId, EntryId, EntryRecord, Message,
+    StopReason, SubmissionSettlement, TaskId, derive_context,
 };
-use komo_kernel::types::model::ModelConfig;
+use komo_kernel::types::model::{ModelConfig, TokenUsage};
 use komo_kernel::types::turn::LlmError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::compaction::{self, CompactionTask, Plan, PlanInput, Reason, Settled};
-use super::entries::append_assistant;
+use super::cost;
+use super::entries::{append_assistant, append_assistant_with_data};
 use super::hooks::{ContextRequest, HarnessDeps, HookError, RetryPolicy, ToolSet};
 use super::inbox::{self, At, QueueModes};
 use super::live::{self, GenerationLive, RetryLive, ToolSlot};
@@ -87,7 +90,7 @@ const TRUNCATED: &str = "模型回复被截断，调用参数未收齐——不�
 const MAX_TRUNCATIONS: u32 = 2;
 
 /// 截断的回复里每个调用的错误结果：模型看到的文字。
-const TRUNCATED_CALL: &str = "这次回复超出了输出上限被截断，调用参数未收齐，没有执行。请重新发出这个调用；内容很长时拆成几次。";
+const TRUNCATED_CALL: &str = "[komo] 这次回复超出了输出上限被截断，调用参数未收齐，没有执行。请重新发出这个调用；内容很长时拆成几次。";
 
 /// 服务端 `Retry-After` 最多照着等多久（10 分钟）。
 const MAX_RETRY_AFTER_MS: u64 = 600_000;
@@ -96,8 +99,8 @@ const MAX_RETRY_AFTER_MS: u64 = 600_000;
 /// 写不完是输出上限的事，压缩救不回来，续写救得回来。
 const MAX_CONTINUATIONS: u32 = 3;
 
-/// 续写时补给模型的那句话（`komo.continue` entry 的 user 消息）。
-const CONTINUE_PROMPT: &str = "（这条是 komo 自动发的，不是用户说的。）你上一条回复超出了单次输出上限，在中途被截断了。\
+/// 续写时补给模型的那句话（合并进下一圈 `komo.note` entry）。
+const CONTINUE_PROMPT: &str = "[komo] 你上一条回复超出了单次输出上限，在中途被截断了。\
 从断开的地方直接接着写：不要重复已经写过的内容，不要加开场白；剩下的内容还很长就写得紧凑些。";
 
 /// 同一个调用（名字与参数都一样）连续出现这么多次，补一句提醒；之后每多这么多次再提醒一次。
@@ -110,6 +113,10 @@ pub struct Limits {
     pub retry: RetryPolicy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cost_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_cost_usd: Option<f64>,
 }
 
 // 每次只造一个、立刻编码进任务记录，装箱省不了什么。
@@ -154,6 +161,8 @@ pub enum Checkpoint {
         cache_key: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_output_tokens: Option<u32>,
+        #[serde(default)]
+        agent_id: String,
     },
     Retry {
         attempt: u32,
@@ -275,6 +284,7 @@ impl GenerationTask {
         } = resumed;
         // 阻塞压缩回来了：读一次它的结局（spec §8.3）。有摘要，或阈值压缩"没有可收的"，接着
         // 这一轮；超长救不回来、压缩失败 / 被 abort 都以 `model_error` 收场，不发请求。
+        let mut overflow_note = false;
         if let Some(task) = compacted
             && (overflow.is_some() || threshold)
         {
@@ -296,11 +306,20 @@ impl GenerationTask {
                 });
                 return self.fail_run(rt, "model_error", text, None).await;
             }
+            if overflow.is_some() {
+                overflow_note = true;
+            }
         }
 
         let context = rt.context_snapshot(conversation).await?;
         let entries = &context.entries;
         let view = &context.view;
+        let overflow_line = overflow_note.then(|| {
+            format!(
+                "[komo] 上下文超出窗口，已压缩到 {} token。",
+                cost::format_u64(estimate_messages_tokens(&view.messages))
+            )
+        });
         let setup = match self.deps.hooks.setup(conversation, &view.messages).await {
             Ok(setup) => setup,
             Err(HookError::NoModel(message)) => {
@@ -309,12 +328,13 @@ impl GenerationTask {
             Err(HookError::Failed(message)) => return Err(TaskError::new(message)),
         };
         let attended = super::confirm::attended(&setup.tools.env, rt).await?;
+        let now = rt.now()?;
         let mut drafts = plan_system_entries(
             &entries,
             &view,
             &setup.sections,
             &setup.tools.definitions_for(attended),
-            rt.now()?,
+            now,
         );
         // 系统段之外追加的上下文（记忆召回块与它的遗忘改写，`docs/memory.md` §9.4）。
         let live = compaction::read_live(rt, conversation).await?;
@@ -329,23 +349,71 @@ impl GenerationTask {
                     .and_then(|run| run.inputs.first().copied()),
                 entries,
                 view,
-                now: rt.now()?,
+                now,
             })
             .await
             .map_err(|error| TaskError::new(error.to_string()))?;
         let revises = added.iter().any(|draft| !draft.edits.is_empty());
         drafts.extend(added);
-        // 同一个调用原样连发了一串：补一句提醒（只追加，不改前缀）。提醒本身是 user 消息，会
-        // 截断这一串，所以重试再进 `prepare` 不会重复补。
+
+        // 本圈所有 `[komo]` 附注合并进同一条 `komo.note`（meter 放首行）。
+        let mut note_lines: Vec<String> = Vec::new();
+        let mut note_data = Map::new();
+        let has_price = setup.model.price.is_some();
+        let daily_cost = if has_price && !setup.agent_id.is_empty() {
+            match rt
+                .find_document(&cost::agent_cost_address(&setup.agent_id))
+                .await?
+            {
+                Some(record) => serde_json::from_value::<cost::AgentCostDoc>(record.value)
+                    .ok()
+                    .filter(|doc| doc.day == cost::local_day(now))
+                    .map_or(0.0, |doc| doc.cost_usd.max(0.0)),
+                None => 0.0,
+            }
+        } else {
+            0.0
+        };
+        if let Some(run) = live.run.as_ref() {
+            if run.rounds > run.metered_round {
+                let ctx_tokens = context
+                    .online_state(None)
+                    .last_context_tokens
+                    .unwrap_or_else(|| estimate_messages_tokens(&view.messages));
+                note_lines.push(cost::format_meter_line(cost::MeterInput {
+                    turn: run.rounds,
+                    context: ctx_tokens,
+                    window: setup.model.context_window,
+                    usage: run.usage,
+                    has_price,
+                    daily_cost,
+                    daily_cap: setup.budget.daily_cost_usd,
+                    run_cost: run.cost_usd.unwrap_or(0.0),
+                    run_cap: setup.budget.max_cost_usd,
+                    elapsed_ms: now - run.started_at,
+                }));
+                note_data.insert("meter".into(), json!(true));
+            }
+            note_lines.extend(run.notes.iter().cloned());
+        }
+        if let Some(line) = overflow_line {
+            note_lines.push(line);
+        }
+        // 同一个调用原样连发了一串：补一句提醒（只追加，不改前缀）。提醒本身含提示文字，
+        // 下一轮会截断这一串；普通 meter 附注不会截断。
         if let Some((count, tool)) = identical_streak(&view.messages)
             && count >= NUDGE_AFTER_IDENTICAL_CALLS
         {
-            let now = rt.now()?;
-            drafts.push(
-                EntryDraft::new(entries::NUDGE)
-                    .with_model(vec![Message::user(nudge_text(count, &tool), now)])
-                    .with_data(json!({ "count": count, "tool": tool })),
-            );
+            note_lines.push(nudge_text(count, &tool));
+            note_data.insert("count".into(), json!(count));
+            note_data.insert("tool".into(), json!(tool));
+        }
+        if !note_lines.is_empty() {
+            drafts.push(entries::note_draft(
+                &note_lines,
+                Value::Object(note_data),
+                now,
+            ));
         }
 
         // 压缩判断（spec §8.3 / §8.7）：这个生成还没等过压缩才判。
@@ -416,23 +484,41 @@ impl GenerationTask {
             limits: Limits {
                 retry: setup.budget.retry,
                 max_tokens: setup.budget.max_tokens,
+                max_cost_usd: setup.budget.max_cost_usd,
+                daily_cost_usd: setup.budget.daily_cost_usd,
             },
             cache_key: setup.cache_key.clone(),
             max_output_tokens: setup.max_output_tokens,
+            agent_id: setup.agent_id.clone(),
         };
-        let max_rounds = setup.budget.max_rounds;
+        let budget = setup.budget;
+        let agent_id = setup.agent_id.clone();
         let compaction_task = self.compaction.clone();
         let this = self.clone();
         let modes = self.modes();
         rt.commit(move |tx, task| {
             Box::pin(async move {
                 let mut live = live::load(tx, conversation).await?;
-                // 预算：重启不重置，计数在 `komo.live.run`。
-                if let (Some(max), Some(run)) = (max_rounds, live.run.as_ref())
+                let daily_cost = if has_price && !agent_id.is_empty() {
+                    cost::load_daily_cost_tx(tx, &agent_id, tx.now()).await?
+                } else {
+                    0.0
+                };
+                if let Some(run) = live.run.as_ref()
                     && run.task == task.id()
-                    && run.rounds >= max
+                    && let Some(message) = over_budget(
+                        run,
+                        &BudgetCheck {
+                            check_rounds: true,
+                            max_rounds: budget.max_rounds,
+                            max_tokens: budget.max_tokens,
+                            max_cost_usd: budget.max_cost_usd,
+                            daily_cost_usd: budget.daily_cost_usd,
+                            has_price,
+                            daily_cost,
+                        },
+                    )
                 {
-                    let message = format!("超过总轮数预算（{max}）");
                     // 非正常收尾要放排队的输入：表读（head）先于第一次表写，这里还没写过。
                     let successor = inbox::prepare_boundary(tx, conversation, modes).await?;
                     report::end_run_abnormal(
@@ -457,6 +543,15 @@ impl GenerationTask {
                         "Conversation {conversation} has no entries to send"
                     )));
                 };
+                let mut live_dirty = false;
+                if let Some(run) = live.run.as_mut()
+                    && run.task == task.id()
+                    && (run.rounds > run.metered_round || !run.notes.is_empty())
+                {
+                    run.metered_round = run.rounds;
+                    run.notes.clear();
+                    live_dirty = true;
+                }
                 // 后台压缩：不等它，只在这次提交里把它建出来（它自己落点，见 `compaction::task`）。
                 if let Some(decision) = background
                     && live.compactions.as_ref().is_none_or(Vec::is_empty)
@@ -470,6 +565,9 @@ impl GenerationTask {
                         None,
                     )
                     .await?;
+                    live_dirty = true;
+                }
+                if live_dirty {
                     live::store(tx, conversation, &live).await?;
                 }
                 let mut request = request;
@@ -683,7 +781,7 @@ impl GenerationTask {
                     self.start_tool_round(rt, request, message, calls, tools)
                         .await
                 } else {
-                    self.answer(rt, message).await
+                    self.answer(rt, request, message).await
                 }
             }
             StopReason::Length => {
@@ -737,8 +835,15 @@ impl GenerationTask {
         calls: Vec<(String, String)>,
     ) -> Result<(), TaskError> {
         let conversation = rt.conversation();
-        let spent = spent(&usage_of(&message));
-        let max_tokens = request.limits.max_tokens;
+        let usage = usage_of(&message);
+        let turn_cost = request
+            .model
+            .price
+            .as_ref()
+            .and_then(|p| p.cost_usd(&usage));
+        let has_price = request.model.price.is_some();
+        let limits = request.limits.clone();
+        let agent_id = request.agent_id.clone();
         let this = self.clone();
         let modes = self.modes();
         rt.commit(move |tx, task| {
@@ -770,7 +875,8 @@ impl GenerationTask {
                     live::store(tx, conversation, &live).await?;
                     return Ok(Some(failed(TRUNCATED.to_owned(), "model_error", None)));
                 }
-                let entry = append_assistant(tx, conversation, message).await?;
+                let entry =
+                    append_assistant_with_cost(tx, conversation, message, turn_cost).await?;
                 for (call_id, name) in &calls {
                     entries::append_harness_error(
                         tx,
@@ -785,15 +891,31 @@ impl GenerationTask {
                 if let Some(run) = live.run.as_mut()
                     && run.task == task.id()
                 {
-                    run.rounds += 1;
-                    run.tokens += spent;
                     run.truncations += 1;
                     run.continued.clear();
-                    // 同正常工具轮：回复已落账、调用不执行，token 超了就以 `budget` 收场。
-                    if let Some(limit) = max_tokens
-                        && run.tokens > limit
-                    {
-                        let text = format!("超过 token 预算（{limit}）");
+                    let daily_cost = record_turn_usage(
+                        tx,
+                        run,
+                        &TurnCharge {
+                            bump_round: true,
+                            usage: &usage,
+                            turn_cost,
+                            agent_id: &agent_id,
+                        },
+                    )
+                    .await?;
+                    if let Some(text) = over_budget(
+                        run,
+                        &BudgetCheck {
+                            check_rounds: false,
+                            max_rounds: None,
+                            max_tokens: limits.max_tokens,
+                            max_cost_usd: limits.max_cost_usd,
+                            daily_cost_usd: limits.daily_cost_usd,
+                            has_price,
+                            daily_cost,
+                        },
+                    ) {
                         report::end_run_abnormal(
                             tx,
                             &this,
@@ -826,10 +948,9 @@ impl GenerationTask {
         Ok(())
     }
 
-    /// 有字的回复被输出上限截断：这条 assistant entry 照常落账（进之后的上下文），后面补一条
-    /// `komo.continue`（"接着写"），同一次提交里交给下一个生成。连续 [`MAX_CONTINUATIONS`] 次之后
-    /// 再截断就失败。截断的几段记在 `RunControl::continued`，最终回答收尾时接成整段正文
-    /// （[`GenerationTask::answer`]）。
+    /// 有字的回复被输出上限截断：这条 assistant entry 照常落账（进之后的上下文），把续写附注
+    /// 记进 `run.notes`（在下一圈 `prepare` 与 meter 合并进同一条 `komo.note`），同一次提交里
+    /// 交给下一个生成。连续 [`MAX_CONTINUATIONS`] 次之后再截断就失败。
     async fn continue_truncated_answer(
         &self,
         rt: &TaskRuntime,
@@ -837,8 +958,15 @@ impl GenerationTask {
         message: AssistantMessage,
     ) -> Result<(), TaskError> {
         let conversation = rt.conversation();
-        let spent = spent(&usage_of(&message));
-        let max_tokens = request.limits.max_tokens;
+        let usage = usage_of(&message);
+        let turn_cost = request
+            .model
+            .price
+            .as_ref()
+            .and_then(|p| p.cost_usd(&usage));
+        let has_price = request.model.price.is_some();
+        let limits = request.limits.clone();
+        let agent_id = request.agent_id.clone();
         let this = self.clone();
         let modes = self.modes();
         rt.commit(move |tx, task| {
@@ -869,26 +997,37 @@ impl GenerationTask {
                     live::store(tx, conversation, &live).await?;
                     return Ok(Some(failed(TRUNCATED.to_owned(), "model_error", None)));
                 }
-                let entry = append_assistant(tx, conversation, message).await?;
-                let now = tx.now();
-                tx.append_entry(
-                    conversation,
-                    EntryDraft::new(entries::CONTINUE)
-                        .with_model(vec![Message::user(CONTINUE_PROMPT, now)])
-                        .with_data(json!({ "after": entry.id })),
-                )
-                .await?;
+                let entry =
+                    append_assistant_with_cost(tx, conversation, message, turn_cost).await?;
                 if let Some(run) = live.run.as_mut()
                     && run.task == task.id()
                 {
-                    run.rounds += 1;
-                    run.tokens += spent;
                     run.truncations += 1;
                     run.continued.push(entry.id);
-                    if let Some(limit) = max_tokens
-                        && run.tokens > limit
-                    {
-                        let text = format!("超过 token 预算（{limit}）");
+                    run.notes.push(CONTINUE_PROMPT.to_owned());
+                    let daily_cost = record_turn_usage(
+                        tx,
+                        run,
+                        &TurnCharge {
+                            bump_round: true,
+                            usage: &usage,
+                            turn_cost,
+                            agent_id: &agent_id,
+                        },
+                    )
+                    .await?;
+                    if let Some(text) = over_budget(
+                        run,
+                        &BudgetCheck {
+                            check_rounds: false,
+                            max_rounds: None,
+                            max_tokens: limits.max_tokens,
+                            max_cost_usd: limits.max_cost_usd,
+                            daily_cost_usd: limits.daily_cost_usd,
+                            has_price,
+                            daily_cost,
+                        },
+                    ) {
                         report::end_run_abnormal(
                             tx,
                             &this,
@@ -1072,8 +1211,20 @@ impl GenerationTask {
     }
 
     /// 最终回答：final boundary 放收件箱里排着的项；输入 `done`，选中的用户项开后继 run。
-    async fn answer(&self, rt: &TaskRuntime, message: AssistantMessage) -> Result<(), TaskError> {
+    async fn answer(
+        &self,
+        rt: &TaskRuntime,
+        request: &RequestCheckpoint,
+        message: AssistantMessage,
+    ) -> Result<(), TaskError> {
         let conversation = rt.conversation();
+        let usage = usage_of(&message);
+        let turn_cost = request
+            .model
+            .price
+            .as_ref()
+            .and_then(|p| p.cost_usd(&usage));
+        let agent_id = request.agent_id.clone();
         let modes = self.modes();
         let this = self.clone();
         rt.commit(move |tx, task| {
@@ -1104,12 +1255,30 @@ impl GenerationTask {
                     }
                 }
                 let entry = if continued.is_empty() {
-                    append_assistant(tx, conversation, message).await?
+                    append_assistant_with_cost(tx, conversation, message, turn_cost).await?
                 } else {
                     whole.push_str(&message_text(&message));
-                    let data = json!({ "continued": continued, "text": whole });
+                    let mut data = json!({ "continued": continued, "text": whole });
+                    if let Some(cost_usd) = turn_cost {
+                        data["costUsd"] = json!(cost_usd);
+                    }
                     entries::append_assistant_with_data(tx, conversation, message, data).await?
                 };
+                if let Some(run) = live.run.as_mut()
+                    && run.task == task.id()
+                {
+                    record_turn_usage(
+                        tx,
+                        run,
+                        &TurnCharge {
+                            bump_round: false,
+                            usage: &usage,
+                            turn_cost,
+                            agent_id: &agent_id,
+                        },
+                    )
+                    .await?;
+                }
                 if let Some(mut record) = session {
                     record.last_message_at = now;
                     tx.put_session(record);
@@ -1148,32 +1317,59 @@ impl GenerationTask {
     ) -> Result<(), TaskError> {
         let conversation = rt.conversation();
         let size = group_len(tools, &calls, Some(&message));
-        let spent = spent(&usage_of(&message));
-        let max_tokens = request.limits.max_tokens;
+        let usage = usage_of(&message);
+        let turn_cost = request
+            .model
+            .price
+            .as_ref()
+            .and_then(|p| p.cost_usd(&usage));
+        let has_price = request.model.price.is_some();
+        let limits = request.limits.clone();
+        let agent_id = request.agent_id.clone();
+        let has_budget = limits.max_tokens.is_some()
+            || (has_price && (limits.max_cost_usd.is_some() || limits.daily_cost_usd.is_some()));
         let this = self.clone();
         let modes = self.modes();
         rt.commit(move |tx, task| {
             Box::pin(async move {
-                // token 预算超了要以非正常收尾放排队的输入：表读先于第一次表写，所以有预算才先备好。
-                let successor = if max_tokens.is_some() {
+                // 预算超了要以非正常收尾放排队的输入：表读先于第一次表写，所以有预算才先备好。
+                let successor = if has_budget {
                     Some(inbox::prepare_boundary(tx, conversation, modes).await?)
                 } else {
                     None
                 };
                 let mut live = live::load(tx, conversation).await?;
-                let entry = append_assistant(tx, conversation, message).await?;
-                // 预算：先记这一轮，再看 token 有没有超（回复已落账，调用不执行）。
+                let entry =
+                    append_assistant_with_cost(tx, conversation, message, turn_cost).await?;
+                // 预算：先记这一轮，再看 token / 成本有没有超（回复已落账，调用不执行）。
                 if let Some(run) = live.run.as_mut()
                     && run.task == task.id()
                 {
-                    run.rounds += 1;
-                    run.tokens += spent;
                     run.truncations = 0;
                     run.continued.clear();
-                    if let Some(limit) = max_tokens
-                        && run.tokens > limit
-                    {
-                        let text = format!("超过 token 预算（{limit}）");
+                    let daily_cost = record_turn_usage(
+                        tx,
+                        run,
+                        &TurnCharge {
+                            bump_round: true,
+                            usage: &usage,
+                            turn_cost,
+                            agent_id: &agent_id,
+                        },
+                    )
+                    .await?;
+                    if let Some(text) = over_budget(
+                        run,
+                        &BudgetCheck {
+                            check_rounds: false,
+                            max_rounds: None,
+                            max_tokens: limits.max_tokens,
+                            max_cost_usd: limits.max_cost_usd,
+                            daily_cost_usd: limits.daily_cost_usd,
+                            has_price,
+                            daily_cost,
+                        },
+                    ) {
                         report::end_run_abnormal(
                             tx,
                             &this,
@@ -1417,6 +1613,11 @@ fn identical_streak(messages: &[Message]) -> Option<(usize, String)> {
     for message in messages.iter().rev() {
         let assistant = match message {
             Message::ToolResult(_) | Message::System(_) => continue,
+            Message::User(user)
+                if user.host_origin() == Some("host") && !is_nudge_note(&user.content) =>
+            {
+                continue;
+            }
             Message::Assistant(assistant) => assistant,
             _ => break,
         };
@@ -1449,10 +1650,19 @@ fn identical_streak(messages: &[Message]) -> Option<(usize, String)> {
 /// 连发提醒的正文。
 fn nudge_text(count: usize, tool: &str) -> String {
     format!(
-        "（这条是 komo 自动发的，不是用户说的。）你已经连续 {count} 次用完全相同的参数调用 `{tool}`，\
+        "[komo] 你已经连续 {count} 次用完全相同的参数调用 `{tool}`，\
          再发一次结果也不会变。如果是在等某件事发生，改用 `monitor` 挂监听；否则换个办法，\
          或者停下来说明卡在哪里、需要什么。"
     )
+}
+
+fn is_nudge_note(content: &Content) -> bool {
+    match content {
+        Content::Text(text) => text.contains("用完全相同的参数调用"),
+        Content::Blocks(blocks) => blocks.iter().any(|block| {
+            matches!(block, ContentBlock::Text { text, .. } if text.contains("用完全相同的参数调用"))
+        }),
+    }
 }
 
 /// 一条 assistant 消息的正文（文字块直接相连：续写是从断开处接着写的）。
@@ -1654,6 +1864,7 @@ pub(super) struct RequestCheckpoint {
     limits: Limits,
     cache_key: Option<String>,
     max_output_tokens: Option<u32>,
+    agent_id: String,
 }
 
 #[async_trait]
@@ -1693,6 +1904,7 @@ impl TaskKind for GenerationTask {
                 limits,
                 cache_key,
                 max_output_tokens,
+                agent_id,
             } => {
                 self.request(
                     rt,
@@ -1706,6 +1918,7 @@ impl TaskKind for GenerationTask {
                         limits,
                         cache_key,
                         max_output_tokens,
+                        agent_id,
                     },
                 )
                 .await
@@ -1830,4 +2043,96 @@ pub(super) async fn settle_scheduler_outcome(
 /// `reasoning` 已经算在 `output` 里，不再另加。
 fn spent(usage: &komo_kernel::types::model::TokenUsage) -> u64 {
     usage.input.unwrap_or(0) + usage.output.unwrap_or(0)
+}
+
+struct BudgetCheck {
+    check_rounds: bool,
+    max_rounds: Option<u32>,
+    max_tokens: Option<u64>,
+    max_cost_usd: Option<f64>,
+    daily_cost_usd: Option<f64>,
+    has_price: bool,
+    daily_cost: f64,
+}
+
+fn over_budget(run: &live::RunControl, check: &BudgetCheck) -> Option<String> {
+    if check.check_rounds
+        && let Some(max) = check.max_rounds
+        && run.rounds >= max
+    {
+        return Some(format!("超过总轮数预算（{max}）"));
+    }
+    if let Some(limit) = check.max_tokens
+        && run.tokens > limit
+    {
+        return Some(format!("超过 token 预算（{limit}）"));
+    }
+    if check.has_price {
+        if let Some(limit) = check.max_cost_usd.filter(|&c| c > 0.0)
+            && run.cost_usd.unwrap_or(0.0) >= limit
+        {
+            return Some(format!(
+                "超过单次成本上限（{} / {}）",
+                cost::format_usd(run.cost_usd.unwrap_or(0.0)),
+                cost::format_usd(limit)
+            ));
+        }
+        if let Some(limit) = check.daily_cost_usd.filter(|&c| c > 0.0)
+            && check.daily_cost >= limit
+        {
+            return Some(format!(
+                "超过今日成本上限（{} / {}）",
+                cost::format_usd(check.daily_cost),
+                cost::format_usd(limit)
+            ));
+        }
+    }
+    None
+}
+
+struct TurnCharge<'a> {
+    bump_round: bool,
+    usage: &'a TokenUsage,
+    turn_cost: Option<f64>,
+    agent_id: &'a str,
+}
+
+async fn record_turn_usage(
+    tx: &mut crate::durable::tx::Tx,
+    run: &mut live::RunControl,
+    charge: &TurnCharge<'_>,
+) -> Result<f64, DurableError> {
+    if charge.bump_round {
+        run.rounds += 1;
+    }
+    run.tokens += spent(charge.usage);
+    run.usage.add(charge.usage);
+    if let Some(cost_usd) = charge.turn_cost {
+        run.cost_usd = Some(run.cost_usd.unwrap_or(0.0) + cost_usd);
+    }
+    if charge.agent_id.is_empty() {
+        return Ok(0.0);
+    }
+    cost::add_daily_cost(
+        tx,
+        charge.agent_id,
+        charge.turn_cost.unwrap_or(0.0),
+        tx.now(),
+    )
+    .await
+}
+
+async fn append_assistant_with_cost(
+    tx: &mut crate::durable::tx::Tx,
+    conversation: ConversationId,
+    message: AssistantMessage,
+    cost_usd: Option<f64>,
+) -> Result<EntryRecord, DurableError> {
+    match cost_usd {
+        Some(cost_usd) => {
+            append_assistant_with_data(tx, conversation, message, json!({ "costUsd": cost_usd }))
+                .await
+        }
+        None => append_assistant(tx, conversation, message).await,
+    }
 }

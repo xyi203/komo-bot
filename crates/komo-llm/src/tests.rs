@@ -27,6 +27,7 @@ fn model(effort: Option<&str>) -> ModelConfig {
         efforts: None,
         timeout_secs: 10,
         context_window: None,
+        price: None,
     }
 }
 

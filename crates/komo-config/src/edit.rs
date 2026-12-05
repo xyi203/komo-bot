@@ -13,7 +13,8 @@ use komo_kernel::protocol::http::{
     ProviderEntry,
 };
 use komo_kernel::types::digest::ContentHash;
-use toml_edit::{Array, DocumentMut, Item, Table, value};
+use komo_kernel::types::model::ModelPrice;
+use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, value};
 
 use komo_llm::Secrets;
 
@@ -119,6 +120,7 @@ pub fn models_view(
                         .collect()
                 }),
                 context_window: int_of(t, "context_window"),
+                price: price_of(t),
             });
         }
     }
@@ -164,6 +166,21 @@ fn embedding_entry(
         key_set,
         dimensions: int_of(t, "dimensions"),
     }
+}
+
+fn price_of(t: &Table) -> Option<ModelPrice> {
+    let p = t.get("price")?.as_table_like()?;
+    let num = |k: &str| {
+        p.get(k)?
+            .as_value()
+            .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|n| n as f64)))
+    };
+    Some(ModelPrice {
+        input: num("input")?,
+        cached_input: num("cached_input"),
+        cache_write: num("cache_write"),
+        output: num("output")?,
+    })
 }
 
 fn sub_table_value(doc: &DocumentMut, section: &str, key: &str) -> Option<String> {
@@ -384,6 +401,7 @@ pub struct ModelFields<'a> {
     pub effort: Option<&'a str>,
     pub efforts: Option<&'a [String]>,
     pub context_window: Option<u64>,
+    pub price: Option<ModelPrice>,
 }
 
 /// 新建或整份改 completion 类的 `[model.<alias>]` 这几个键。
@@ -432,7 +450,38 @@ pub fn upsert_model(
         }
     }
     set_or_remove_int(table, "context_window", fields.context_window)?;
+    set_or_remove_price(table, fields.price)?;
     Ok(doc.to_string())
+}
+
+fn set_or_remove_price(table: &mut Table, price: Option<ModelPrice>) -> Result<(), EditError> {
+    let Some(price) = price else {
+        table.remove("price");
+        return Ok(());
+    };
+    for (name, val) in [
+        ("input", Some(price.input)),
+        ("cached_input", price.cached_input),
+        ("cache_write", price.cache_write),
+        ("output", Some(price.output)),
+    ] {
+        if let Some(v) = val
+            && (!v.is_finite() || v < 0.0)
+        {
+            return Err(EditError::Invalid(format!("price.{name} 要是有限的非负数")));
+        }
+    }
+    let mut inline = InlineTable::new();
+    inline.insert("input", price.input.into());
+    if let Some(cached) = price.cached_input {
+        inline.insert("cached_input", cached.into());
+    }
+    if let Some(write) = price.cache_write {
+        inline.insert("cache_write", write.into());
+    }
+    inline.insert("output", price.output.into());
+    table["price"] = value(inline);
+    Ok(())
 }
 
 /// 一个 embedding 模型项要写的东西（`EmbeddingUpsertRequest` 去掉版本）。
@@ -572,6 +621,7 @@ pub struct CatalogRow<'a> {
     pub effort: Option<&'a str>,
     pub efforts: Option<&'a [String]>,
     pub dimensions: Option<u64>,
+    pub price: Option<ModelPrice>,
 }
 
 /// 把 provider 的模型目录写成整份：每一行按 alias 增改（对话 provider 写 completion，嵌入
@@ -656,6 +706,7 @@ pub fn set_provider_models(
                     effort: row.effort,
                     efforts: row.efforts,
                     context_window: row.context_window,
+                    price: row.price,
                 },
             )?
         };

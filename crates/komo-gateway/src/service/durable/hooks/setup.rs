@@ -195,9 +195,19 @@ fn resolve_at<'a>(
                 .and_then(|doc| doc.max_rounds)
                 .or(state.max_rounds),
         };
+        let max_cost_usd = profile
+            .max_cost_usd
+            .or(config.execution.max_cost_usd)
+            .filter(|&v| v > 0.0);
+        let daily_cost = profile
+            .daily_cost_usd
+            .unwrap_or(config.execution.daily_cost_usd);
+        let daily_cost_usd = (daily_cost > 0.0).then_some(daily_cost);
         let budget = RunBudget {
             max_rounds,
             max_tokens: None,
+            max_cost_usd,
+            daily_cost_usd,
             retry: RetryPolicy {
                 max_attempts: state.max_retries,
                 ..RetryPolicy::default()

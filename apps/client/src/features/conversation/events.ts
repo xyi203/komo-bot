@@ -16,7 +16,9 @@ export interface AssistantPayload {
   input_tokens?: number;
   output_tokens?: number;
   cache_read_tokens?: number;
+  cache_write_tokens?: number;
   reasoning_tokens?: number;
+  cost_usd?: number;
 }
 
 export interface ToolResultPayload {

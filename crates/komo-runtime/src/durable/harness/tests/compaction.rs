@@ -208,8 +208,9 @@ async fn a_blocking_compaction_holds_the_generation_and_the_turn_goes_on_with_th
     // 摘要之后的那次请求：基线 system、摘要、从切点起原样。
     let requests = world.script.requests();
     assert_eq!(requests.len(), 3);
+    let after = outline(&requests[2]);
     assert_eq!(
-        outline(&requests[2]),
+        &after[..4],
         [
             "system".to_owned(),
             format!("user: {}", wrap_summary("SUMMARY OF THE EARLY WORK")),
@@ -217,6 +218,8 @@ async fn a_blocking_compaction_holds_the_generation_and_the_turn_goes_on_with_th
             "result(c2)".to_owned(),
         ]
     );
+    assert_eq!(after.len(), 5);
+    assert!(after[4].starts_with("user: [komo] turn 2 |"), "{after:?}");
     // 压缩任务以 entryId 完成；状态清掉了，没有失败记录。
     let compaction = world.tasks(COMPACTION_KIND).await.pop().unwrap();
     let TaskOutcome::Completed { result } = outcome(&compaction) else {
@@ -447,16 +450,20 @@ async fn a_background_compaction_does_not_block_the_turn_and_lands_when_idle() {
     let id = world.submit(&engine, "next").await;
     world.harness.wait(&engine, id).await.unwrap();
     let requests = world.script.requests();
+    let last = outline(requests.last().unwrap());
     assert_eq!(
-        outline(requests.last().unwrap()),
+        &last[..4],
         [
             "system".to_owned(),
             format!("user: {}", wrap_summary("BACKGROUND SUMMARY")),
             "assistant calls read(c1)".to_owned(),
             "result(c1)".to_owned(),
-            "assistant: ok".to_owned(),
-            "user: next".to_owned(),
         ]
+    );
+    assert!(last[4].starts_with("user: [komo] turn 1 |"), "{last:?}");
+    assert_eq!(
+        &last[5..],
+        ["assistant: ok".to_owned(), "user: next".to_owned()]
     );
     engine.close().await.unwrap();
 }
@@ -794,8 +801,9 @@ async fn an_overflow_is_compacted_once_and_the_request_is_resent() {
         "the overflowing request, then the resend"
     );
     assert!(json_of(&requests[3][..2]).contains("OVERFLOW SUMMARY"));
+    let resend = outline(&requests[3]);
     assert_eq!(
-        outline(&requests[3]),
+        &resend[..4],
         [
             "system".to_owned(),
             format!("user: {}", wrap_summary("OVERFLOW SUMMARY")),
@@ -803,6 +811,12 @@ async fn an_overflow_is_compacted_once_and_the_request_is_resent() {
             "result(c2)".to_owned(),
         ]
     );
+    assert!(resend[4].starts_with("user: [komo] turn 2 |"), "{resend:?}");
+    assert!(
+        resend[5].starts_with("user: [komo] 上下文超出窗口"),
+        "{resend:?}"
+    );
+    assert_eq!(resend.len(), 6);
     // 摘要只收了更早的部分。
     let transcript = text_of(&world.script.summary_requests()[0][1]);
     assert!(transcript.contains("AAAA") && !transcript.contains("BBBB"));

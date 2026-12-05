@@ -378,7 +378,9 @@ async fn user_entries(
         entries.sort_by_key(|stored| stored.id);
         for stored in entries {
             for message in stored.model.iter().flatten() {
-                if let Message::User(user) = message {
+                if let Message::User(user) = message
+                    && user.host_origin() != Some("host")
+                {
                     let at = stored
                         .data
                         .as_ref()

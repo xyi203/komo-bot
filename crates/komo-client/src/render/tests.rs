@@ -184,6 +184,7 @@ fn a_session_list_shows_status_and_title() {
                 kind: "normal".into(),
                 home: None,
                 task: None,
+                cost: None,
             },
             SessionSummary {
                 session: SessionId::from_raw("sess-2"),
@@ -199,6 +200,7 @@ fn a_session_list_shows_status_and_title() {
                 kind: "normal".into(),
                 home: None,
                 task: None,
+                cost: None,
             },
         ],
         next_cursor: None,
@@ -242,6 +244,7 @@ fn a_task_session_is_marked_with_its_short_id() {
                     kind: "task".into(),
                     home: Some(SessionId::from_raw("sess-home")),
                     task: None,
+                    cost: None,
                 },
                 SessionSummary {
                     session: SessionId::from_raw("sess-main"),
@@ -257,6 +260,7 @@ fn a_task_session_is_marked_with_its_short_id() {
                     kind: "main".into(),
                     home: None,
                     task: None,
+                    cost: None,
                 },
             ],
             next_cursor: None,
@@ -295,6 +299,7 @@ fn a_session_list_says_when_a_run_is_waiting_on_an_earlier_one() {
                 kind: "normal".into(),
                 home: None,
                 task: None,
+                cost: None,
             }],
             next_cursor: None,
         },
@@ -321,6 +326,7 @@ fn a_session_list_marks_every_state_that_is_not_active() {
         kind: "normal".into(),
         home: None,
         task: None,
+        cost: None,
     };
     let printed = session_list(
         &SessionListResponse {
@@ -389,6 +395,7 @@ fn run_detail(state: ToolCallState) -> RunDetail {
         duration_ms: None,
         failure: None,
         tokens: None,
+        cost_usd: None,
         compactions: Vec::new(),
     }
 }
@@ -417,6 +424,7 @@ fn inspected_detail() -> RunDetail {
         cache_read: Some(900),
         cache_write: None,
     });
+    detail.cost_usd = Some(0.129);
     detail.compactions = vec![
         CompactionSummary {
             outcome: "compacted".into(),
@@ -456,6 +464,7 @@ fn run_inspect_prints_model_duration_failure_usage_compaction_and_recall() {
         "耗时 9s",
         "失败   额度用完了",
         "用量   输入 1200 · 输出 80 · 缓存读 900",
+        "成本   $0.13",
         "压缩   摘要 · 原 40000 tok · 压后上下文 6000 tok · cache_cold",
         "压缩   衰减 4 个结果",
         "召回   hybrid · 降级（向量端点不通） · 候选 12→8 · 预算挤掉 2",

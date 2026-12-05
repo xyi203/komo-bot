@@ -268,6 +268,7 @@ fn model(name: &str, effort: Option<&str>) -> ModelConfig {
         efforts: None,
         timeout_secs: 10,
         context_window: None,
+        price: None,
     }
 }
 
@@ -520,6 +521,7 @@ fn assistant_event(seq: u64, run: &RunId, text: &str) -> Event {
             cache_read_tokens: None,
             cache_write_tokens: None,
             reasoning_tokens: None,
+            cost_usd: None,
         }),
     )
 }

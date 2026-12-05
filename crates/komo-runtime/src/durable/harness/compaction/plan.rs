@@ -311,6 +311,7 @@ mod tests {
             efforts: None,
             timeout_secs: 5,
             context_window: Some(window),
+            price: None,
         }
     }
 

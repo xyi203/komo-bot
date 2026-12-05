@@ -41,7 +41,7 @@ pub enum ModelType {
 
 /// 模型目录里的一项。配置文件里的 provider 继承已经在进入快照前解析完；运行时拿到
 /// 的永远是完整配置，不需要再知道继承规则。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CatalogModel {
     Completion {
@@ -102,7 +102,7 @@ impl CatalogModel {
 }
 
 /// `model.<alias>` 的完整目录，以及 `[models].default` 指向的默认生成模型（`main` 只管主对话）。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ModelCatalog {
     pub default: String,
     /// `[models] main`：主对话这一段会话用的 completion alias；没写 = 跟 `default`。
@@ -220,8 +220,47 @@ impl EffortSetting {
     }
 }
 
+/// 模型按百万 token 计的美元单价（USD / 1M tokens）。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
+pub struct ModelPrice {
+    pub input: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_input: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write: Option<f64>,
+    pub output: f64,
+}
+
+impl ModelPrice {
+    /// 按单次或累计用量计算美元成本；用量未知返回 `None`。
+    pub fn cost_usd(&self, usage: &TokenUsage) -> Option<f64> {
+        if usage.is_unknown() {
+            return None;
+        }
+        let cached = usage.cache_read.unwrap_or(0);
+        let written = usage.cache_write.unwrap_or(0);
+        let uncached = usage
+            .input
+            .unwrap_or(0)
+            .saturating_sub(cached)
+            .saturating_sub(written);
+        let output = usage.output.unwrap_or(0);
+        let cached_rate = self.cached_input.unwrap_or(self.input);
+        let write_rate = self.cache_write.unwrap_or(self.input);
+        Some(
+            (uncached as f64 * self.input
+                + cached as f64 * cached_rate
+                + written as f64 * write_rate
+                + output as f64 * self.output)
+                / 1_000_000.0,
+        )
+    }
+}
+
 /// 所有模型角色复用的公共字段（§13.3）。凭证只以**变量名**出现。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelConfig {
     pub provider: String,
     pub base_url: String,
@@ -249,6 +288,9 @@ pub struct ModelConfig {
     /// 的快照冻结，Run 用它开始时的那个窗口。Embedding 永远是 `None`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
+    /// 百万 token 美元单价；未配时不显示成本、不做成本上限。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price: Option<ModelPrice>,
 }
 
 impl ModelConfig {
@@ -266,7 +308,7 @@ fn default_timeout_secs() -> u64 {
 }
 
 /// Embedding 在公共字段之外多出的三项（§13.3、§9.5）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EmbeddingConfig {
     #[serde(flatten)]
     pub model: ModelConfig,
@@ -380,6 +422,20 @@ impl TokenUsage {
             && self.cache_read.is_none()
             && self.cache_write.is_none()
     }
+
+    /// 累加另一份用量；两边都没报的项保持 `None`。
+    pub fn add(&mut self, other: &TokenUsage) {
+        fn merge(acc: &mut Option<u64>, more: Option<u64>) {
+            if let Some(more) = more {
+                *acc = Some(acc.unwrap_or(0).saturating_add(more));
+            }
+        }
+        merge(&mut self.input, other.input);
+        merge(&mut self.output, other.output);
+        merge(&mut self.reasoning, other.reasoning);
+        merge(&mut self.cache_read, other.cache_read);
+        merge(&mut self.cache_write, other.cache_write);
+    }
 }
 
 #[cfg(test)]
@@ -401,6 +457,7 @@ mod tests {
             efforts: None,
             timeout_secs: 30,
             context_window: None,
+            price: None,
         };
         assert_eq!(serde_json::to_string(&config).unwrap(), BEFORE);
         assert_eq!(serde_json::from_str::<ModelConfig>(BEFORE).unwrap(), config);
@@ -492,6 +549,7 @@ mod tests {
             efforts: None,
             timeout_secs: 120,
             context_window: None,
+            price: None,
         };
         assert_eq!(
             config.declares_effort(&Effort::new("high")),

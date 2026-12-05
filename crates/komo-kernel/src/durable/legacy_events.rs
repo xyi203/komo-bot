@@ -94,9 +94,9 @@ use super::records::{EditAction, EntryRecord, InputState, SubmissionKind, Submis
 use crate::compaction::{CompactionDebt, CompactionDecision, CompactionReason};
 use crate::events::{
     ConfigChanged, ContextCompacted, ConversationBoundary, EVENT_FORMAT_VERSION, Event,
-    EventPayload, LineReply, LineReplyTask, MemoryInjected, MessageAssistant, MessageUser,
-    RunAbsorbed, RunAccepted, RunCancelled, RunCompleted, RunFailed, RunQueued, RunStarted,
-    ShellCommand, ToolPlanned, ToolResult, ToolStarted,
+    EventPayload, HostNote, LineReply, LineReplyTask, MemoryInjected, MessageAssistant,
+    MessageUser, RunAbsorbed, RunAccepted, RunCancelled, RunCompleted, RunFailed, RunQueued,
+    RunStarted, ShellCommand, ToolPlanned, ToolResult, ToolStarted,
 };
 use crate::protocol::nested::display_result;
 use crate::types::{
@@ -128,6 +128,7 @@ fn line_millis(entry: &EntryRecord) -> Option<i64> {
 pub const SHELL_ENTRY_KIND: &str = "shell.command";
 const ASSISTANT_ENTRY_KIND: &str = "komo.assistant";
 const TOOL_RESULT_ENTRY_KIND: &str = "komo.tool-result";
+const NOTE_ENTRY_KIND: &str = "komo.note";
 /// 结果里带子调用清单的工具（与 runtime `tools::codemode::CODEMODE_TOOL` 一致）。
 const CODEMODE_TOOL: &str = "codemode";
 
@@ -365,6 +366,7 @@ impl Projection {
                 );
             }
             MAIN_USER_ENTRY | MAIN_REPLY_ENTRY => self.line_message(entry, &frame, out),
+            NOTE_ENTRY_KIND => self.host_note(entry, &frame, out),
             ASSISTANT_ENTRY_KIND => self.assistant(entry, &frame, out),
             TOOL_RESULT_ENTRY_KIND => self.tool_result(entry, &frame, out),
             kind => {
@@ -390,6 +392,14 @@ impl Projection {
                 }
             }
         }
+    }
+
+    fn host_note(&mut self, entry: &EntryRecord, frame: &Frame, out: &mut Vec<Event>) {
+        let Some(text) = entry.model.iter().flatten().find_map(user_text) else {
+            return;
+        };
+        let run = self.current.get(&entry.conversation).copied().map(run_id);
+        frame.emit(out, 0, run, EventPayload::HostNote(HostNote { text }));
     }
 
     /// 主线 / 群的线上的展示 entry（没有 `model`，正文在 `data.text`）：`main.user` 出 `MessageUser`，
@@ -627,6 +637,11 @@ impl Projection {
                 continue;
             }
             let usage = usage_of(assistant);
+            let cost_usd = entry
+                .data
+                .as_ref()
+                .and_then(|data| data.get("costUsd"))
+                .and_then(Value::as_f64);
             frame.emit(
                 out,
                 0,
@@ -642,6 +657,7 @@ impl Projection {
                     cache_read_tokens: usage.cache_read,
                     cache_write_tokens: usage.cache_write,
                     reasoning_tokens: usage.reasoning,
+                    cost_usd,
                 }),
             );
             if assistant.stop_reason.excluded_from_context() {

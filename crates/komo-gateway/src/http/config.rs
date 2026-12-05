@@ -51,6 +51,7 @@ fn entry(api: &Api, alias: &str, model: &CatalogModel, default: bool) -> ModelMe
                     .map(|support| support.levels().to_vec())
             })
             .unwrap_or_default(),
+        price: config.price,
         default,
     }
 }
@@ -142,6 +143,7 @@ pub async fn put_provider(
                     effort: m.effort.as_deref(),
                     efforts: m.efforts.as_deref(),
                     dimensions: m.dimensions,
+                    price: m.price,
                 })
                 .collect();
             config = komo_config::set_provider_models(&config, id, &rows)?;
@@ -224,6 +226,7 @@ pub async fn provider_models(
         efforts: None,
         timeout_secs: 10,
         context_window: None,
+        price: None,
     };
     let models = komo_llm::list_models(&factory, &config)
         .await
@@ -257,6 +260,7 @@ pub async fn put_model(
             effort: request.effort.as_deref(),
             efforts: request.efforts.as_deref(),
             context_window: request.context_window,
+            price: request.price,
         };
         Ok((
             Some(komo_config::upsert_model(config, &alias, &fields)?),

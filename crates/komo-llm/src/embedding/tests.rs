@@ -22,6 +22,7 @@ fn config(provider: &str, dimensions: Option<u32>) -> EmbeddingConfig {
             efforts: None,
             timeout_secs: 10,
             context_window: None,
+            price: None,
         },
         revision: Some("2026-09".into()),
         dimensions,

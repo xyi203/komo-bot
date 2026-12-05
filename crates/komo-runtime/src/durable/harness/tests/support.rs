@@ -421,7 +421,7 @@ impl ModelStream for Script {
                 .lock()
                 .unwrap()
                 .push(request.options.revised_from);
-            let last_user = last_user_text(request.messages);
+            let last_user = last_real_user_text(request.messages);
             let routed = {
                 let mut routed = self.routed.lock().unwrap();
                 routed
@@ -449,6 +449,15 @@ pub fn last_user_text(messages: &[Message]) -> String {
         .iter()
         .rev()
         .find(|message| matches!(message, Message::User(_)))
+        .map(text_of)
+        .unwrap_or_default()
+}
+
+fn last_real_user_text(messages: &[Message]) -> String {
+    messages
+        .iter()
+        .rev()
+        .find(|message| matches!(message, Message::User(user) if user.host_origin().is_none()))
         .map(text_of)
         .unwrap_or_default()
 }
@@ -912,6 +921,7 @@ pub fn model_config() -> ModelConfig {
         efforts: None,
         timeout_secs: 5,
         context_window: None,
+        price: None,
     }
 }
 
@@ -1114,6 +1124,7 @@ impl AgentHooks for TestHooks {
         }
         state.setups.push((conversation, cache_key.clone()));
         Ok(AgentSetup {
+            agent_id: "test".to_owned(),
             sections: state.sections.clone(),
             tools: Self::tool_set(&state),
             model,

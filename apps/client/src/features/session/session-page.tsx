@@ -19,6 +19,7 @@ import { ProcessPanel } from "@/features/process/process-panel";
 import { isArchived, isLive } from "@/features/sessions/model";
 import { sessionTitle } from "@/features/sessions/title";
 import { useTraceUi } from "@/features/trace/state";
+import { formatTokens, formatUsd } from "@/lib/format";
 import { errorText } from "@/lib/errors";
 import { setStreamStatus } from "@/lib/stream-status";
 import { cn } from "@/lib/utils";
@@ -195,6 +196,7 @@ function SessionBody({ sessionId, main }: { sessionId: string; main: boolean }) 
         }}
         corner={
           <>
+            <SessionUsageTag total={context.total} win={context.win} cost={summary?.cost} />
             {goal && (
               <Link
                 to="/goals/$id"
@@ -279,5 +281,48 @@ function SessionBody({ sessionId, main }: { sessionId: string; main: boolean }) 
         )}
       </ChatLayout>
     </ConversationProvider>
+  );
+}
+
+function SessionUsageTag({
+  total,
+  win,
+  cost,
+}: {
+  total: number;
+  win: number;
+  cost?: { daily_usd: number; daily_cap_usd?: number; run_usd?: number; run_cap_usd?: number; priced: boolean };
+}) {
+  const hasCtx = total > 0 || win > 0;
+  const hasCost = !!cost?.priced;
+  if (!hasCtx && !hasCost) return null;
+
+  const ctxPart = hasCtx ? (win > 0 ? `${formatTokens(total)}/${formatTokens(win)}` : formatTokens(total)) : "";
+  let costPart = "";
+  if (hasCost && cost) {
+    costPart = cost.daily_cap_usd ? `${formatUsd(cost.daily_usd)} / ${formatUsd(cost.daily_cap_usd)}` : formatUsd(cost.daily_usd);
+    if (cost.run_usd != null && cost.run_cap_usd) {
+      costPart += `, run ${formatUsd(cost.run_usd)}/${formatUsd(cost.run_cap_usd)}`;
+    }
+  }
+  const text = [ctxPart, costPart].filter(Boolean).join(" · ");
+  const dailyRatio = cost?.priced && cost.daily_cap_usd ? cost.daily_usd / cost.daily_cap_usd : 0;
+  const runRatio = cost?.priced && cost.run_usd != null && cost.run_cap_usd ? cost.run_usd / cost.run_cap_usd : 0;
+  const ctxRatio = win > 0 ? total / win : 0;
+  const ratio = Math.max(dailyRatio, runRatio, ctxRatio);
+
+  return (
+    <span
+      className={cn(
+        "inline-flex h-8 max-w-72 items-center rounded-full px-3 text-small whitespace-nowrap tabular-nums max-[600px]:hidden",
+        ratio >= 1
+          ? "bg-pill-bad-bg text-pill-bad-ink"
+          : ratio >= 0.8
+            ? "bg-pill-wait-bg text-pill-wait-ink"
+            : "bg-surface text-muted shadow-[0_0_0_1px_rgb(0_0_0/0.1)]",
+      )}
+    >
+      <span className="truncate">{text}</span>
+    </span>
   );
 }

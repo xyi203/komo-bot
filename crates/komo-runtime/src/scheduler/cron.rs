@@ -972,6 +972,7 @@ mod tests {
             efforts: None,
             timeout_secs: 60,
             context_window: None,
+            price: None,
         });
         with_override.effort = Some(komo_kernel::types::model::Effort::new("high"));
         h.jobs.put(with_override).await.unwrap();

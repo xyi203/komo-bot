@@ -190,9 +190,9 @@ async fn ask(
             &core.engine,
             &caller.who,
             id.as_str(),
-            author,
-            identity.session.clone(),
             Ask {
+                author,
+                session: identity.session.clone(),
                 question,
                 options,
                 recommend,

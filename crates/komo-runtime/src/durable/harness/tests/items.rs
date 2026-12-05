@@ -31,6 +31,8 @@ fn spawn_request(prompt: &str, title: &str, item: Option<&str>) -> task::Request
 
 fn ask(question: &str, replace: Option<&str>) -> Ask {
     Ask {
+        author: "agent:sess-1".into(),
+        session: SessionId::from_raw("sess-1"),
         question: question.into(),
         options: vec!["A. 立即回滚".into(), "B. 先观察 30 分钟".into()],
         recommend: Some("B. 先观察 30 分钟".into()),
@@ -77,16 +79,12 @@ fn handle(reply: &Reply) -> String {
 async fn a_question_is_logged_listed_deduplicated_and_only_one_may_be_open() {
     let world = World::new();
     let (engine, who, gate, _send) = parent_in_a_run(&world).await;
-    let sess = SessionId::from_raw("sess-1");
-
     let first = world
         .harness
         .item_ask(
             &engine,
             &who,
             "i-3",
-            "agent:sess-1".into(),
-            sess.clone(),
             ask("要不要现在回滚？", None),
             "cli:run:1".into(),
         )
@@ -102,8 +100,6 @@ async fn a_question_is_logged_listed_deduplicated_and_only_one_may_be_open() {
             &engine,
             &who,
             "i-3",
-            "agent:sess-1".into(),
-            sess.clone(),
             ask("要不要现在回滚？", None),
             "cli:run:1".into(),
         )
@@ -118,8 +114,6 @@ async fn a_question_is_logged_listed_deduplicated_and_only_one_may_be_open() {
             &engine,
             &who,
             "i-3",
-            "agent:sess-1".into(),
-            sess.clone(),
             ask("换个问法", None),
             "cli:run:2".into(),
         )
@@ -139,8 +133,6 @@ async fn a_question_is_logged_listed_deduplicated_and_only_one_may_be_open() {
             &engine,
             &who,
             "i-3",
-            "agent:sess-1".into(),
-            sess,
             ask("换个问法", Some("q1")),
             "cli:run:3".into(),
         )
@@ -177,8 +169,6 @@ async fn asking_from_a_run_that_is_not_current_is_refused() {
             &engine,
             &stale,
             "i-3",
-            "agent:sess-1".into(),
-            SessionId::from_raw("sess-1"),
             ask("回滚吗？", None),
             "cli:stale:1".into(),
         )
@@ -202,8 +192,6 @@ async fn an_answer_wakes_the_asking_session_and_that_run_may_call_the_outward_to
             &engine,
             &who,
             "i-3",
-            "agent:sess-1".into(),
-            SessionId::from_raw("sess-1"),
             ask("要不要现在回滚？", None),
             "cli:run:1".into(),
         )

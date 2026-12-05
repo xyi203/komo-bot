@@ -29,7 +29,9 @@ pub struct RecallData {
     pub uses: Vec<MemoryUse>,
     /// 块里的事项组展示着哪些事项的哪一版（`docs/goals.md` §5）。旧 entry 没有这一项，读作空。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub matters: Vec<ItemUse>,
+    // 线上与存盘的键不动：代码里叫 `items`，序列化仍是 `matters`。
+    #[serde(rename = "matters")]
+    pub items: Vec<ItemUse>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recall: Option<RecallDiagnostics>,
     /// 召回时刻（毫秒）。
@@ -57,14 +59,14 @@ mod tests {
 
     /// 加事项组、外部正文之前落下的召回记录没有 `matters` / `external`：读作空，写回时也不多出这两项。
     #[test]
-    fn an_old_recall_entry_without_matters_still_parses() {
+    fn an_old_recall_entry_without_items_still_parses() {
         let data: RecallData = serde_json::from_value(serde_json::json!({
             "submission": 7,
             "uses": [{"memory": "m-1", "revision": 2}],
             "at": 5,
         }))
         .unwrap();
-        assert!(data.matters.is_empty());
+        assert!(data.items.is_empty());
         assert!(data.external.is_empty());
         assert_eq!(data.uses.len(), 1);
         assert!(

@@ -1089,6 +1089,12 @@ pub struct InterventionAnswerRequest {
     pub verdict: InterventionVerdict,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_key: Option<RequestKey>,
+    /// 在 komo 起的 Run 里调用时 CLI 带上的身份（`KOMO_SESSION` / `KOMO_RUN`）。介入的答复只能由人给出
+    /// （网页、终端），带着其中任何一个都被拒——与 `item answer` 一样（`docs/lean.md` §7.6），防误用，不是安全边界。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<RunId>,
 }
 
 /// 答复的结果。**已答复的返回原结论，不报错**（§11.3）——同一人连点两次，第二次得到

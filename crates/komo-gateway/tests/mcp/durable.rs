@@ -107,8 +107,8 @@ command = "/nonexistent/mcp-server"
     );
 }
 
-/// 默认 `exposure = "codemode"`（`docs/mcp.md` §3）：MCP 工具不进交给模型的 Schema，系统提示列出
-/// 服务器与 instructions 的第一行；脚本里 `describe_namespace` 拿得到全文，`search_tools` 用中文
+/// 默认 `exposure = "codemode"`（`docs/mcp.md` §3）：MCP 工具不进交给模型的 Schema，系统提示也不列
+/// 服务器（lean，`docs/lean.md` §4.1）；脚本里 `describe_namespace` 拿得到全文，`search_tools` 用中文
 /// 也搜得到，找到的工具照常调用、只执行一次。
 #[tokio::test]
 async fn codemode_exposure_keeps_mcp_out_of_the_schema_and_reachable_from_scripts() {
@@ -154,16 +154,17 @@ await tools.mcp__demo__bump();
         !declared.iter().any(|name| name.starts_with("mcp__")),
         "{declared:?}"
     );
+    // lean 提示不列 MCP 服务器（`docs/lean.md` §4.1：会变的事实不进系统提示，重连不改前缀）；
+    // 服务器靠脚本里的 searchTools / describeNamespace 找到。
     assert!(
-        request
-            .system_prompt
-            .contains("- mcp__demo：演示服务器：先 echo 再 bump。"),
-        "{}",
+        !request.system_prompt.contains("mcp__demo")
+            && !request.system_prompt.contains("演示服务器"),
+        "系统提示里没有 MCP 服务器清单：{}",
         request.system_prompt
     );
     assert!(
-        !request.system_prompt.contains("往计数文件里追加一行"),
-        "instructions 只进第一行：{}",
+        request.system_prompt.contains("searchTools"),
+        "提示告诉模型用 searchTools 找外部服务：{}",
         request.system_prompt
     );
 

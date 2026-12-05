@@ -138,21 +138,21 @@ async fn model_note(
 /// `--item` 要是一个未结案的 Item（`docs/lean.md` §7.6）。
 async fn open_item(state: &GatewayState, raw: &str) -> ApiResult<Item> {
     let id = ItemId::from_raw(raw.trim());
-    let matter = state
-        .matters
+    let item = state
+        .items
         .get(&id)
         .await
         .map_err(crate::service::item_ops::failure)?;
-    if matter.kind != ItemKind::Goal || matter.state.is_closed() {
+    if item.kind != ItemKind::Goal || item.state.is_closed() {
         return Err(ApiFailure::new(
             ErrorCode::Conflict,
             format!(
                 "--item {id} 现在是 {}，不再追踪：先 komo item reopen {id}，或者去掉 --item",
-                matter.state
+                item.state
             ),
         ));
     }
-    Ok(matter)
+    Ok(item)
 }
 
 /// `--worktree`：在 worker 的工作目录（得是 git 仓库）旁建一个独立工作区，分支 `komo/<名>`。
@@ -463,7 +463,7 @@ pub(super) async fn monitor_start(
         };
         let who = ItemCaller::Operator;
         if let Err(error) = state
-            .matters
+            .items
             .apply(&item.id, ItemVerb::Link, &link, &who)
             .await
         {

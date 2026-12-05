@@ -153,6 +153,23 @@ struct LookAroundDriver {
 #[async_trait::async_trait]
 impl TurnDriver for LookAroundDriver {
     async fn next(&mut self, input: RoundInput) -> Result<Round, LlmError> {
+        // 用量跟在 `Round` 上（`TurnDriver::usage` 已经没有人读）：成本才算得出来。
+        let mut round = self.step_round(input)?;
+        round.usage = self.usage();
+        Ok(round)
+    }
+
+    fn usage(&self) -> TokenUsage {
+        TokenUsage {
+            input: Some(1_000),
+            output: Some(200),
+            ..Default::default()
+        }
+    }
+}
+
+impl LookAroundDriver {
+    fn step_round(&mut self, input: RoundInput) -> Result<Round, LlmError> {
         if let RoundInput::ToolResults { results, .. } = input {
             for r in results {
                 self.tool_outputs.push(r.content);
@@ -194,14 +211,6 @@ impl TurnDriver for LookAroundDriver {
             "bash",
             serde_json::json!({ "command": cmd }),
         )
-    }
-
-    fn usage(&self) -> TokenUsage {
-        TokenUsage {
-            input: Some(1_000),
-            output: Some(200),
-            ..Default::default()
-        }
     }
 }
 

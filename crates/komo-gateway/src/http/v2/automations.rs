@@ -351,7 +351,7 @@ async fn require_evidence(
     };
     let caller = item_ops::caller(state, &session, &run).await?;
     state
-        .matters
+        .items
         .commitment_evidence(&caller, verb)
         .await
         .map_err(|error| ApiFailure::from(item_ops::failure(error)))?;
@@ -385,7 +385,7 @@ async fn create_recurring(api: &Api, request: AutomationCreateRequest) -> ApiRes
     let item = request.item.as_deref().map(ItemId::from_raw);
     if let Some(item) = &item {
         state
-            .matters
+            .items
             .get(item)
             .await
             .map_err(|error| ApiFailure::from(item_ops::failure(error)))?;
@@ -610,7 +610,7 @@ async fn runs(
 async fn migrate_areas(State(api): State<Api>) -> ApiResult<Json<AreaMigrationResponse>> {
     let state = &api.state;
     let areas = state
-        .matters
+        .items
         .list(Some(ItemKind::Area), false)
         .await
         .map_err(|error| internal(error.to_string()))?;

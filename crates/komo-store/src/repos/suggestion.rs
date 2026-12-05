@@ -38,7 +38,7 @@ fn from_row(row: &SuggestionRow, item_title: Option<String>) -> Suggestion {
     }
 }
 
-async fn matter_titles(
+async fn item_titles(
     ex: &mut dyn toasty::Executor,
     rows: &[SuggestionRow],
 ) -> Result<BTreeMap<String, String>, StoreError> {
@@ -50,7 +50,7 @@ async fn matter_titles(
         .await
         .map_err(map_toasty)?
         .into_iter()
-        .map(|matter| (matter.id, matter.title))
+        .map(|item| (item.id, item.title))
         .collect())
 }
 
@@ -111,7 +111,7 @@ impl SuggestionRepo for TursoSuggestionRepo {
                                 "请求键 {request_key} 已经用于另一条内容不同的建议"
                             )));
                         }
-                        let titles = matter_titles(ex, std::slice::from_ref(existing)).await?;
+                        let titles = item_titles(ex, std::slice::from_ref(existing)).await?;
                         let item_title = existing
                             .item_id
                             .as_ref()
@@ -126,7 +126,7 @@ impl SuggestionRepo for TursoSuggestionRepo {
                     }
                     let item_title = match &item {
                         Some(item_id) => {
-                            let Some(matter) = ItemRow::filter_by_id(item_id.as_str())
+                            let Some(row) = ItemRow::filter_by_id(item_id.as_str())
                                 .first()
                                 .exec(&mut *ex)
                                 .await
@@ -136,7 +136,7 @@ impl SuggestionRepo for TursoSuggestionRepo {
                                     what: format!("Item {item_id}"),
                                 });
                             };
-                            Some(matter.title)
+                            Some(row.title)
                         }
                         None => None,
                     };
@@ -181,7 +181,7 @@ impl SuggestionRepo for TursoSuggestionRepo {
                         .await
                         .map_err(map_toasty)?;
                     rows.sort_by(|a, b| b.seq.cmp(&a.seq));
-                    let titles = matter_titles(ex, &rows).await?;
+                    let titles = item_titles(ex, &rows).await?;
                     let out = rows
                         .into_iter()
                         .filter(|row| agent.as_deref().is_none_or(|wanted| row.agent == wanted))
@@ -212,7 +212,7 @@ impl SuggestionRepo for TursoSuggestionRepo {
                     let Some(row) = rows.into_iter().find(|row| matches_key(row, &wanted)) else {
                         return Ok(None);
                     };
-                    let titles = matter_titles(ex, std::slice::from_ref(&row)).await?;
+                    let titles = item_titles(ex, std::slice::from_ref(&row)).await?;
                     let item_title = row.item_id.as_ref().and_then(|id| titles.get(id).cloned());
                     Ok(Some(from_row(&row, item_title)))
                 }) as BoxFuture<'_, Result<Option<Suggestion>, StoreError>>
@@ -242,7 +242,7 @@ impl SuggestionRepo for TursoSuggestionRepo {
                             what: format!("建议 {wanted}"),
                         });
                     };
-                    let titles = matter_titles(ex, std::slice::from_ref(&row)).await?;
+                    let titles = item_titles(ex, std::slice::from_ref(&row)).await?;
                     let item_title = row.item_id.as_ref().and_then(|id| titles.get(id).cloned());
                     let current =
                         SuggestionStatus::parse(&row.status).unwrap_or(SuggestionStatus::Pending);

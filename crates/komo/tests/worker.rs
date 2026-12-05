@@ -44,6 +44,7 @@ enabled = false
 /// - `派：<任务>` → 调 `bash` 跑 `komo worker start`（任务从 stdin 给，以 `SUB` 开头好认），再念出工具结果；
 /// - `SUB2…` → 子任务里又想派 worker：同样跑 `komo worker start`，工具结果记进 `seen`；
 /// - `SUB…` → 子任务做完：回答末行写状态；
+/// - `答：<句柄>` → 调 `bash` 跑 `komo intervention answer <句柄> resolve`，工具结果记进 `seen`；
 /// - `[后台任务…` → 记下交回的结果，回"收到"；
 /// - 其他 → 原样回一句。
 struct WorkerLlm {
@@ -87,6 +88,12 @@ impl LlmClient for WorkerLlm {
             Script::Call("bash", start_command("SUB3 孙任务"))
         } else if input.starts_with("SUB") {
             Script::Reply("做完了\n状态：完成".into())
+        } else if let Some(handle) = input.strip_prefix("答：") {
+            let exe = env!("CARGO_BIN_EXE_komo");
+            Script::Call(
+                "bash",
+                serde_json::json!({ "command": format!("{exe} intervention answer {handle} resolve") }),
+            )
         } else if let Some(task) = input.strip_prefix("派：") {
             Script::Call("bash", start_command(task))
         } else {
@@ -148,9 +155,22 @@ async fn a_worker_started_from_the_command_line_reports_back_to_the_session() {
     let mut gateway = start(&llm).await;
     let session = open_session(&gateway).await;
 
-    let reply = say(&gateway, &session, "dispatch", "派：SUB 查空调").await;
-    assert!(reply.contains("已派出 #"), "{reply}");
-    assert!(reply.contains("handle="), "第二行是机读的句柄：{reply}");
+    // worker 很快就交回，可能赶在派它的这一轮收尾之前（交回是插话，并进这一轮），所以 `say` 回的未必是
+    // 回执；回执看这一轮里 bash 调用的结果。
+    say(&gateway, &session, "dispatch", "派：SUB 查空调").await;
+    let events = gateway.events(&session).await;
+    let previews: Vec<String> = events
+        .iter()
+        .filter_map(|event| match &event.payload {
+            komo_kernel::events::EventPayload::ToolResult(result) => result.preview.clone(),
+            _ => None,
+        })
+        .collect();
+    let receipt = previews
+        .iter()
+        .find(|text| text.contains("已派出 #"))
+        .unwrap_or_else(|| panic!("没有派出回执：{previews:#?}"));
+    assert!(receipt.contains("handle="), "第二行是机读的句柄：{receipt}");
 
     wait_keyed(&gateway, "task-result:", Duration::from_secs(20)).await;
     let events = llm.events.lock().unwrap().clone();
@@ -199,8 +219,32 @@ async fn a_command_from_a_run_that_is_not_current_is_refused_over_http() {
         .await;
     assert_eq!(status, 403, "{body}");
     assert!(body.to_string().contains("Run 已结束"), "{body}");
+    // `/v1/tasks` 列出所有会话（`docs/tasks.md` §3.1）：这里只有派它的那个普通会话，没有派出的任务。
     let (_, tasks) = gateway.get_json("/v1/tasks").await;
-    assert!(tasks["tasks"].as_array().unwrap().is_empty(), "{tasks}");
+    let listed = tasks["tasks"].as_array().unwrap();
+    assert!(
+        listed.iter().all(|task| task["source"] == "conversation"),
+        "没有任何派出的任务：{tasks}"
+    );
+    assert_eq!(listed.len(), 1, "{tasks}");
+
+    gateway.stop().await;
+}
+
+/// 介入的答复只能由人给出：模型在 Run 的 shell 里跑 `komo intervention answer`，CLI 带上
+/// `KOMO_SESSION` / `KOMO_RUN`，Gateway 拒绝并写明该怎么办（与 `item answer` 一样，`docs/lean.md` §7.6）。
+#[tokio::test]
+async fn an_intervention_answer_from_the_command_line_inside_a_run_is_refused() {
+    let llm = WorkerLlm::new();
+    let mut gateway = start(&llm).await;
+    let session = open_session(&gateway).await;
+
+    say(&gateway, &session, "answer", "答：424242").await;
+    let seen = llm.seen.lock().unwrap().clone();
+    assert!(
+        seen.iter().any(|text| text.contains("只能由主人给出")),
+        "Run 里答介入该被拒并说明：{seen:#?}"
+    );
 
     gateway.stop().await;
 }

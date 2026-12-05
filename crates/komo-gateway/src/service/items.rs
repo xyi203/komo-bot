@@ -99,8 +99,8 @@ async fn trigger_alive(
     })
 }
 
-fn display_of(matter: &Item, asking: bool, working: bool) -> ItemDisplay {
-    match matter.state {
+fn display_of(item: &Item, asking: bool, working: bool) -> ItemDisplay {
+    match item.state {
         ItemState::Done => ItemDisplay::Done,
         ItemState::Dropped => ItemDisplay::Canceled,
         ItemState::Retired => ItemDisplay::Retired,
@@ -115,7 +115,7 @@ fn display_of(matter: &Item, asking: bool, working: bool) -> ItemDisplay {
 /// 一批事项读出来的状态，和这批事项里在等你的问题（最早的在前）。
 pub(crate) async fn statuses(
     state: &GatewayState,
-    matters: &[Item],
+    items: &[Item],
 ) -> OperationResult<(BTreeMap<String, ItemStatus>, Vec<ItemAsk>)> {
     let core = state.core()?;
     let mut open: HashMap<String, ItemNote> = HashMap::new();
@@ -125,33 +125,26 @@ pub(crate) async fn statuses(
         open.insert(item, note);
     }
     let working = core.running_goals().await?;
-    let registries = if matters
-        .iter()
-        .any(|matter| matter.state == ItemState::Waiting)
-    {
+    let registries = if items.iter().any(|item| item.state == ItemState::Waiting) {
         Some(Registries::load(state, core).await?)
     } else {
         None
     };
 
     let mut out = BTreeMap::new();
-    for matter in matters {
+    for item in items {
         let question = open
-            .get(matter.id.as_str())
+            .get(item.id.as_str())
             .cloned()
-            .filter(|_| !matter.state.is_closed());
+            .filter(|_| !item.state.is_closed());
         let mut status = ItemStatus {
-            display: display_of(
-                matter,
-                question.is_some(),
-                working.contains(matter.id.as_str()),
-            ),
+            display: display_of(item, question.is_some(), working.contains(item.id.as_str())),
             no_wake: false,
             question,
         };
-        if let (ItemState::Waiting, Some(registries)) = (matter.state, &registries) {
+        if let (ItemState::Waiting, Some(registries)) = (item.state, &registries) {
             let mut alive = false;
-            for trigger in &matter.triggers {
+            for trigger in &item.triggers {
                 if trigger_alive(core, registries, trigger).await? {
                     alive = true;
                     break;
@@ -159,21 +152,21 @@ pub(crate) async fn statuses(
             }
             status.no_wake = !alive;
         }
-        out.insert(matter.id.as_str().to_owned(), status);
+        out.insert(item.id.as_str().to_owned(), status);
     }
 
-    let tracked: HashMap<&str, &Item> = matters
+    let tracked: HashMap<&str, &Item> = items
         .iter()
-        .filter(|matter| !matter.state.is_closed())
-        .map(|matter| (matter.id.as_str(), matter))
+        .filter(|item| !item.state.is_closed())
+        .map(|item| (item.id.as_str(), item))
         .collect();
     let asks = ordered
         .into_iter()
         .filter_map(|(item, question)| {
-            let matter = tracked.get(item.as_str())?;
+            let item = tracked.get(item.as_str())?;
             Some(ItemAsk {
-                matter: matter.id.clone(),
-                title: matter.title.clone(),
+                item: item.id.clone(),
+                title: item.title.clone(),
                 question,
             })
         })
@@ -296,19 +289,18 @@ pub(crate) async fn running_workers(
 
 /// 一次性唤醒抬头里的 Item 摘要（`docs/lean.md` §6.3）：标题、状态、等什么、完成标准、最近一条评论。
 /// 被唤醒时可能已隔多轮甚至压缩过，模型要靠它想起当初为什么登记。
-pub(crate) fn item_brief(matter: &Item, last: Option<&ItemNote>) -> String {
+pub(crate) fn item_brief(item: &Item, last: Option<&ItemNote>) -> String {
     let flat = |text: &str| text.replace(['\r', '\n'], " ");
-    let mut parts = vec![
-        format!("Item {}「{}」", matter.id, flat(&matter.title)),
-        matter.state.to_string(),
-    ];
-    if let Some(waiting) = &matter.waiting_for {
+    // §6.3 的样式：「标题」后面直接跟 `·`，不留空格。
+    let head = format!("Item {}「{}」", item.id, flat(&item.title));
+    let mut parts = vec![item.state.to_string()];
+    if let Some(waiting) = &item.waiting_for {
         parts.push(format!("等：{}", flat(waiting)));
     }
-    if let Some(done) = &matter.done_means {
+    if let Some(done) = &item.done_means {
         parts.push(format!("完成标准：{}", flat(done)));
     }
-    let mut text = parts.join(" · ");
+    let mut text = format!("{head}· {}", parts.join(" · "));
     if let Some(note) = last {
         let body: String = flat(&note.body).chars().take(120).collect();
         text.push_str(&format!("\n最近评论 #{}：{body}", note.id));
@@ -346,8 +338,8 @@ pub(crate) async fn answer_question(
     answer: &str,
     key: Option<String>,
 ) -> OperationResult<Answered> {
-    let matter = state
-        .matters
+    let item = state
+        .items
         .get(id)
         .await
         .map_err(super::item_ops::failure)?;
@@ -358,7 +350,7 @@ pub(crate) async fn answer_question(
             .item_answer(
                 &core.engine,
                 id.as_str(),
-                format!("{id}「{}」", matter.title),
+                format!("{id}「{}」", item.title),
                 question,
                 answer,
                 key,
@@ -369,14 +361,14 @@ pub(crate) async fn answer_question(
 }
 
 /// 问了主人一个问题：推到浏览器（带选项按钮）和 Telegram（带内联按钮）。点一个按钮等同于 `item answer`。
-pub(crate) fn notify_question(state: &GatewayState, matter: &Item, question: &ItemNote) {
+pub(crate) fn notify_question(state: &GatewayState, item: &Item, question: &ItemNote) {
     state.notify_operator(PushMessage {
         title: "Komo 在等你".to_owned(),
-        body: format!("{}：{}", matter.title, question.body),
-        url: format!("/goals/{}", matter.id),
-        tag: Some(format!("item-ask:{}:{}", matter.id, question.id)),
+        body: format!("{}：{}", item.title, question.body),
+        url: format!("/goals/{}", item.id),
+        tag: Some(format!("item-ask:{}:{}", item.id, question.id)),
         question: Some(PushQuestion {
-            matter: matter.id.to_string(),
+            item: item.id.to_string(),
             id: question.id.clone(),
             options: question.options.clone(),
         }),
@@ -391,7 +383,7 @@ mod tests {
     use komo_kernel::types::item::{ItemKind, NewItem};
 
     fn goal() -> Item {
-        let mut matter = NewItem {
+        let mut item = NewItem {
             kind: ItemKind::Goal,
             title: "owl 发布观察".into(),
             next: None,
@@ -401,9 +393,9 @@ mod tests {
         }
         .build(ItemId::from_raw("i-3"), Timestamp::UNIX_EPOCH)
         .unwrap();
-        matter.state = ItemState::Waiting;
-        matter.waiting_for = Some("CI 跑完".into());
-        matter
+        item.state = ItemState::Waiting;
+        item.waiting_for = Some("CI 跑完".into());
+        item
     }
 
     /// 唤醒抬头里的 Item 摘要：标题、状态、等什么、完成标准、最近一条评论；没有评论就只有第一行。

@@ -161,10 +161,10 @@ impl ItemManager {
             done_means,
         };
         let now = self.clock.now();
-        let mut matter = draft.build(ItemId::new_at(now), now)?;
-        matter.description = optional_text("说明", request.description.as_deref())?.flatten();
-        matter.evidence = self.commitment_evidence(caller, "add").await?;
-        Ok(self.repo.put(matter, None).await?)
+        let mut item = draft.build(ItemId::new_at(now), now)?;
+        item.description = optional_text("说明", request.description.as_deref())?.flatten();
+        item.evidence = self.commitment_evidence(caller, "add").await?;
+        Ok(self.repo.put(item, None).await?)
     }
 
     /// 一次 `POST /v1/matters/{id}/{action}`，不带唤醒（`wait` 要等的唤醒见 [`Self::apply_with_wake`]）。
@@ -542,9 +542,8 @@ mod tests {
         }
     }
 
-    fn cited(matter: &Item) -> Vec<&str> {
-        matter
-            .evidence
+    fn cited(item: &Item) -> Vec<&str> {
+        item.evidence
             .iter()
             .map(|evidence| match &evidence.reference {
                 EvidenceRef::Event { event, .. } => event.as_str(),
@@ -557,12 +556,12 @@ mod tests {
     #[tokio::test]
     async fn an_add_inside_a_run_cites_the_users_words() {
         let (manager, _dir) = manager().await;
-        let matter = manager
+        let item = manager
             .add(&add_goal("这周把 owl 的发布观察做完"), &in_run("run-user"))
             .await
             .unwrap();
-        assert_eq!(matter.state, ItemState::Active);
-        assert_eq!(cited(&matter), ["evt-1"]);
+        assert_eq!(item.state, ItemState::Active);
+        assert_eq!(cited(&item), ["evt-1"]);
         let operator = manager
             .add(&add_goal("把周报模板改好"), &Caller::Operator)
             .await
@@ -777,7 +776,7 @@ mod tests {
 
     /// 对 parked 再 park：原样返回、不升版，Run 里也不追加证据。
     #[tokio::test]
-    async fn an_unchanged_state_returns_the_matter_as_is() {
+    async fn an_unchanged_state_returns_the_item_as_is() {
         let (manager, _dir) = manager().await;
         let goal = manager
             .add(&add_goal("发布观察"), &Caller::Operator)

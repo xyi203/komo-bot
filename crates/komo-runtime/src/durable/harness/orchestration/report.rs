@@ -409,10 +409,10 @@ async fn report(
     store_task_doc(tx, conversation, &doc).await?;
     // 为某个 Item 工作的 worker：report 评论与下面的 `task.result` 同一次提交（`docs/lean.md` §7.5）。
     if let Some(item) = doc.goals.first() {
-        let session = tx
-            .conversation(conversation)
-            .await?
-            .and_then(|record| record.session)
+        // 不能在这里读 conversation 的记录：这笔提交已经写过它（`ReadAfterWrite`）。
+        let session = doc
+            .session
+            .as_deref()
             .map(komo_kernel::types::ids::SessionId::from_raw);
         let body = report_text(&doc.title, outcome, &text, run, tx.now(), continued);
         super::item::append_report(

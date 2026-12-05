@@ -114,7 +114,9 @@ pub struct ItemStatus {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(rename = "MatterAsk"))]
 pub struct ItemAsk {
-    pub matter: ItemId,
+    // 线上与存盘的键不动：代码里叫 `item`，序列化仍是 `matter`。
+    #[serde(rename = "matter")]
+    pub item: ItemId,
     pub title: String,
     pub question: ItemNote,
 }
@@ -267,7 +269,9 @@ pub struct ItemShowQuery {
 #[cfg_attr(feature = "ts", ts(rename = "MatterListResponse"))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct ItemListResponse {
-    pub matters: Vec<Item>,
+    // 线上与存盘的键不动：代码里叫 `items`，序列化仍是 `matters`。
+    #[serde(rename = "matters")]
+    pub items: Vec<Item>,
     /// 带定时的目标的定时（`job.id` 对得上 `matters[].id`）；没有定时的目标不在里面。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts", ts(as = "Option<Vec<ItemSchedule>>"))]
@@ -302,7 +306,9 @@ pub struct ItemListResponse {
 #[cfg_attr(feature = "ts", ts(rename = "MatterDetail"))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct ItemDetail {
-    pub matter: Item,
+    // 线上与存盘的键不动：代码里叫 `item`，序列化仍是 `matter`。
+    #[serde(rename = "matter")]
+    pub item: Item,
     /// 这个目标的定时（没有就不带）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<ItemSchedule>,
@@ -385,10 +391,10 @@ pub struct ItemOverview {
 }
 
 /// 详情里带的评论条数上限。
-pub const MATTER_NOTES_LIMIT: usize = 50;
+pub const ITEM_NOTES_LIMIT: usize = 50;
 
 /// 详情里带的活动条数上限。
-pub const MATTER_ACTIVITY_LIMIT: usize = 20;
+pub const ITEM_ACTIVITY_LIMIT: usize = 20;
 
 /// `POST /v1/matters/{id}/chat`（新开一段支线并绑定）与 `DELETE /v1/matters/{id}/chat`（解除）的回应。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

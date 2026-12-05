@@ -35,7 +35,7 @@ use crate::service::durable::background::watch;
 use crate::service::state::GatewayState;
 
 /// 目标块的 token 预算（按字符估，`render_items`）。
-const MATTER_TOKENS: u32 = 600;
+const ITEM_TOKENS: u32 = 600;
 
 pub(super) async fn entries(
     state: &Arc<GatewayState>,
@@ -57,9 +57,9 @@ pub(super) async fn entries(
         return Vec::new();
     }
 
-    let shown = shown_matter_uses(&records, &request);
+    let shown = shown_item_uses(&records, &request);
     let open: Vec<_> = state
-        .matters
+        .items
         .list(None, false)
         .await
         .unwrap_or_else(|error| {
@@ -68,14 +68,14 @@ pub(super) async fn entries(
             Vec::new()
         })
         .into_iter()
-        .filter(|matter| matter.is_injectable() && !shown.contains(&matter.as_use()))
+        .filter(|item| item.is_injectable() && !shown.contains(&item.as_use()))
         .collect();
-    let injection = render_items(&open, matters_today(state), MATTER_TOKENS);
+    let injection = render_items(&open, items_today(state), ITEM_TOKENS);
 
     let data = RecallData {
         submission: run,
         uses: Vec::new(),
-        matters: injection.matter_uses,
+        items: injection.item_uses,
         recall: injection.diagnostics,
         at: request.now,
         external: Vec::new(),
@@ -95,7 +95,7 @@ pub(super) async fn entries(
 }
 
 /// 视图里的目标块此刻还展示着的事项版本（改写过的块少几行，`omit` 过的不在）。
-fn shown_matter_uses(
+fn shown_item_uses(
     records: &HashMap<EntryId, &EntryRecord>,
     request: &ContextRequest<'_>,
 ) -> Vec<ItemUse> {
@@ -108,7 +108,7 @@ fn shown_matter_uses(
             let Some(Message::User(message)) = contribution.first() else {
                 return None;
             };
-            Some(shown_items(&content_text(&message.content), &data.matters))
+            Some(shown_items(&content_text(&message.content), &data.items))
         })
         .flatten()
         .collect()
@@ -149,7 +149,7 @@ async fn cron_run(
     }
 }
 
-fn matters_today(state: &GatewayState) -> komo_kernel::types::item::Date {
+fn items_today(state: &GatewayState) -> komo_kernel::types::item::Date {
     state
         .clock
         .now()

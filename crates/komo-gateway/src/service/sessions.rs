@@ -116,12 +116,12 @@ pub(crate) async fn fill_goal_titles(
         return Ok(());
     }
     let titles: std::collections::HashMap<String, String> = state
-        .matters
+        .items
         .list(Some(ItemKind::Goal), true)
         .await
         .map_err(|error| SessionError::Internal(format!("读不了目标清单：{error}")))?
         .into_iter()
-        .map(|matter| (matter.id.as_str().to_owned(), matter.title))
+        .map(|item| (item.id.as_str().to_owned(), item.title))
         .collect();
     for goal in tasks.iter_mut().flat_map(|task| task.goals.iter_mut()) {
         goal.title = titles.get(goal.id.as_str()).cloned();

@@ -11,9 +11,9 @@
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use komo_kernel::protocol::http::{
-    ActivityWaiting, ErrorCode, ItemActionRequest, ItemActivity, ItemAddRequest, ItemChat,
-    ItemChatResponse, ItemDetail, ItemListQuery, ItemListResponse, ItemOverview, ItemRun,
-    ItemRunsQuery, ItemRunsResponse, ItemShowQuery, MATTER_ACTIVITY_LIMIT, MATTER_NOTES_LIMIT,
+    ActivityWaiting, ErrorCode, ITEM_ACTIVITY_LIMIT, ITEM_NOTES_LIMIT, ItemActionRequest,
+    ItemActivity, ItemAddRequest, ItemChat, ItemChatResponse, ItemDetail, ItemListQuery,
+    ItemListResponse, ItemOverview, ItemRun, ItemRunsQuery, ItemRunsResponse, ItemShowQuery,
 };
 use komo_kernel::types::ids::{CronJobId, ItemId, SessionId};
 use komo_kernel::types::item::{Item, ItemTrigger, ItemVerb};
@@ -42,35 +42,35 @@ pub async fn show(
     if let Some(session) = &query.session {
         gate(&api.state, session).await?;
     }
-    let matter = api
+    let item = api
         .state
-        .matters
+        .items
         .get(&ItemId::from_raw(id))
         .await
         .map_err(failure)?;
-    let overview = overview_of(&api, &matter).await?;
-    let (mut status, _) = items::statuses(&api.state, std::slice::from_ref(&matter)).await?;
+    let overview = overview_of(&api, &item).await?;
+    let (mut status, _) = items::statuses(&api.state, std::slice::from_ref(&item)).await?;
     let detail = ItemDetail {
         overview: Some(overview),
-        status: status.remove(matter.id.as_str()),
-        ..detail_of(&api.state, matter, None).await?
+        status: status.remove(item.id.as_str()),
+        ..detail_of(&api.state, item, None).await?
     };
     Ok(Json(detail))
 }
 
 /// 目标页要的其余东西，一次取齐（`docs/redesign.md` §1.4）：绑定的支线、监听、活动、为它记的记忆。
 /// 定时本身在 [`ItemDetail::schedule`]（含下一次时间、最近错误与最近一次触发）。
-async fn overview_of(api: &Api, matter: &Item) -> ApiResult<ItemOverview> {
+async fn overview_of(api: &Api, item: &Item) -> ApiResult<ItemOverview> {
     let core = api.state.core()?;
 
     // 绑定的支线：归档 / 删除了的读成没绑定（`DurableCore::bound_chat`）。
     let chat = core
-        .bound_chat(matter.id.as_str())
+        .bound_chat(item.id.as_str())
         .await?
-        .map(|record| chat_of(matter, &record));
+        .map(|record| chat_of(item, &record));
 
     // 监听：触发器里的 monitor 对上登记（含已结束的）；登记里找不到的不列。
-    let wanted: Vec<(&SessionId, &str)> = matter
+    let wanted: Vec<(&SessionId, &str)> = item
         .triggers
         .iter()
         .filter_map(|trigger| match trigger {
@@ -98,15 +98,15 @@ async fn overview_of(api: &Api, matter: &Item) -> ApiResult<ItemOverview> {
     // 活动：带着这个目标的键的会话（定时触发的运行、挂了键的任务），最新的在前；在等你的标出来（P16）。
     let asks = core.pending_asks().await?;
     let page = core
-        .task_page_for_goal(false, Some(&matter.id), Some(MATTER_ACTIVITY_LIMIT), None)
+        .task_page_for_goal(false, Some(&item.id), Some(ITEM_ACTIVITY_LIMIT), None)
         .await?;
     let activity = page
         .tasks
         .into_iter()
         .map(|mut task| {
             for goal in &mut task.goals {
-                if goal.id == matter.id {
-                    goal.title = Some(matter.title.clone());
+                if goal.id == item.id {
+                    goal.title = Some(item.title.clone());
                 }
             }
             let waiting = asks.get(task.session.as_str()).cloned();
@@ -114,8 +114,8 @@ async fn overview_of(api: &Api, matter: &Item) -> ApiResult<ItemOverview> {
         })
         .collect();
 
-    let mut notes = items::notes_of(core, &matter.id).await?;
-    let skip = notes.len().saturating_sub(MATTER_NOTES_LIMIT);
+    let mut notes = items::notes_of(core, &item.id).await?;
+    let skip = notes.len().saturating_sub(ITEM_NOTES_LIMIT);
     notes.drain(..skip);
 
     Ok(ItemOverview {
@@ -126,14 +126,14 @@ async fn overview_of(api: &Api, matter: &Item) -> ApiResult<ItemOverview> {
     })
 }
 
-fn chat_of(matter: &Item, record: &komo_kernel::durable::SessionRecord) -> ItemChat {
+fn chat_of(item: &Item, record: &komo_kernel::durable::SessionRecord) -> ItemChat {
     ItemChat {
         session: SessionId::from_raw(record.id.clone()),
         title: record
             .title
             .clone()
             .filter(|title| !title.trim().is_empty())
-            .unwrap_or_else(|| matter.title.clone()),
+            .unwrap_or_else(|| item.title.clone()),
     }
 }
 
@@ -145,7 +145,7 @@ pub async fn runs(
     Query(query): Query<ItemRunsQuery>,
 ) -> ApiResult<Json<ItemRunsResponse>> {
     let id = ItemId::from_raw(id);
-    api.state.matters.get(&id).await.map_err(failure)?;
+    api.state.items.get(&id).await.map_err(failure)?;
     let limit = query.limit.unwrap_or(RUNS_PAGE).clamp(1, RUNS_PAGE_MAX);
     let mut firings = api
         .state
@@ -206,35 +206,35 @@ pub async fn bind_chat(
     Path(id): Path<String>,
 ) -> ApiResult<Json<ItemChatResponse>> {
     let id = ItemId::from_raw(id);
-    let matter = api.state.matters.get(&id).await.map_err(failure)?;
+    let item = api.state.items.get(&id).await.map_err(failure)?;
     let core = api.state.core()?;
     if let Some(record) = core.bound_chat(id.as_str()).await? {
         return Ok(Json(ItemChatResponse {
-            chat: Some(chat_of(&matter, &record)),
+            chat: Some(chat_of(&item, &record)),
             created: false,
         }));
     }
-    if matter.state.is_closed() {
+    if item.state.is_closed() {
         return Err(ApiFailure::new(
             ErrorCode::Conflict,
             format!(
                 "{} {id} 已经是 {}，不再追踪：先 reopen 再绑定对话",
-                matter.kind.label(),
-                matter.state
+                item.kind.label(),
+                item.state
             ),
         ));
     }
     let spec = NewSession::new(api.state.snapshot().agent.default_agent.clone())
         .source(WEB_SOURCE)
-        .title(matter.title.clone());
+        .title(item.title.clone());
     let record = core.create_session(spec).await?;
     api.state
-        .matters
+        .items
         .set_chat(&id, Some(record.id.clone()))
         .await
         .map_err(failure)?;
     Ok(Json(ItemChatResponse {
-        chat: Some(chat_of(&matter, &record)),
+        chat: Some(chat_of(&item, &record)),
         created: true,
     }))
 }
@@ -246,12 +246,8 @@ pub async fn unbind_chat(
     Path(id): Path<String>,
 ) -> ApiResult<Json<ItemChatResponse>> {
     let id = ItemId::from_raw(id);
-    api.state.matters.get(&id).await.map_err(failure)?;
-    api.state
-        .matters
-        .set_chat(&id, None)
-        .await
-        .map_err(failure)?;
+    api.state.items.get(&id).await.map_err(failure)?;
+    api.state.items.set_chat(&id, None).await.map_err(failure)?;
     Ok(Json(ItemChatResponse {
         chat: None,
         created: false,

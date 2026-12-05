@@ -192,6 +192,7 @@ text({
   exit: r.result.exit_code,
   head: r.text.includes("FIRST_OUT"),
   tail_in_head: r.text.includes("LAST_OUT"),
+  omitted: r.text.includes("中间省略"),
   notice: r.text.includes("超过单条结果上限"),
   full_head: full.includes("FIRST_OUT"),
   full_tail: full.includes("LAST_OUT"),
@@ -203,7 +204,9 @@ text({
         "\"status\": \"failed\"",
         "\"exit\": 7",
         "\"head\": true",
-        "\"tail_in_head\": false",
+        // 中段截断（`docs/lean.md` §4.4）：头尾都在正文里，结论与退出状态不会被裁掉，中间写明省了多少。
+        "\"tail_in_head\": true",
+        "\"omitted\": true",
         "\"notice\": true",
         "\"full_head\": true",
         "\"full_tail\": true",

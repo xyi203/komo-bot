@@ -986,7 +986,7 @@ mod tests {
     }
 
     /// 去掉 `from` 起（含）的所有列的 matters DDL：老库的 matters 表就是这样建出来的。
-    fn old_matters_ddl(from: &str) -> String {
+    fn old_items_ddl(from: &str) -> String {
         let ddl = crate::models::item::DDL;
         let start = ddl.find(from).expect("DDL 里有这一列");
         let end = ddl.find(r#"PRIMARY KEY"#).expect("有主键");
@@ -996,11 +996,11 @@ mod tests {
     /// 定时并进目标（`docs/redesign.md` P8）：说明与定时那几列在**旧形状**的 matters 表上补得回来，
     /// 旧行读出来没有定时、没有说明；`matters_next_run` 索引也建出来；之后能设定时、调度器能读到。
     #[tokio::test]
-    async fn the_schedule_columns_are_added_to_an_existing_matters_table() {
+    async fn the_schedule_columns_are_added_to_an_existing_items_table() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("aux.db");
 
-        let legacy = old_matters_ddl(r#""description" TEXT"#);
+        let legacy = old_items_ddl(r#""description" TEXT"#);
         assert!(!legacy.contains("schedule"), "旧形状里不该有定时列");
         plain_build_old(&path, Some(("matters", legacy))).await;
         plain_exec(
@@ -1035,8 +1035,8 @@ mod tests {
 
         use komo_kernel::traits::ItemRepo;
         use komo_kernel::types::ids::ItemId;
-        let matters = crate::repos::item::TursoItemRepo::new(db.clone());
-        let old = matters
+        let items = crate::repos::item::TursoItemRepo::new(db.clone());
+        let old = items
             .get(&ItemId::from_raw("g-old"))
             .await
             .unwrap()
@@ -1046,12 +1046,12 @@ mod tests {
 
     /// `triggers`（P1e）在旧形状的 matters 表上补得回来，旧行读出来是没有触发器。
     #[tokio::test]
-    async fn the_triggers_column_is_added_to_an_existing_matters_table() {
+    async fn the_triggers_column_is_added_to_an_existing_items_table() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("aux.db");
 
         // 旧形状 = 没有 `triggers`，也没有它之后加的列（说明与定时那几列）。
-        let legacy = old_matters_ddl(r#""triggers" TEXT NOT NULL, "#);
+        let legacy = old_items_ddl(r#""triggers" TEXT NOT NULL, "#);
         assert!(!legacy.contains("triggers"), "旧形状里不该有这一列");
         plain_build_old(&path, Some(("matters", legacy))).await;
         plain_exec(

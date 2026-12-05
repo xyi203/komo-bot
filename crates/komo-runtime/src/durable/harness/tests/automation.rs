@@ -452,6 +452,8 @@ async fn a_wake_on_an_item_carries_the_items_brief_in_its_header() {
         "i-3".into(),
         "Item i-3「owl 发布观察」· waiting · 等：CI 跑完 · 完成标准：线上 5xx 低于 0.1%\n最近评论 #n2：已经提了工单".into(),
     );
+    world.script.calls(&[("s1", "slow", json!({}))]);
+    world.script.reply("parent done");
     world.script.reply("woke up");
     let (engine, who, gate) = parent_in_a_run(&world).await;
     let mut known = request(60, "看发布是否完成");

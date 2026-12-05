@@ -54,7 +54,9 @@ pub enum PushError {
 /// `POST /v1/matters/{matter}/answer`，等同于 `komo item answer`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PushQuestion {
-    pub matter: String,
+    // 线上与存盘的键不动：代码里叫 `item`，序列化仍是 `matter`。
+    #[serde(rename = "matter")]
+    pub item: String,
     /// 问题的句柄（`q2`）。
     pub id: String,
     pub options: Vec<String>,

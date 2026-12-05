@@ -340,7 +340,7 @@ async fn removing_a_schedule_keeps_the_goal_and_its_firings() {
     assert_eq!(status, 200, "{body}");
     let detail: komo_kernel::protocol::ItemDetail = serde_json::from_str(&body).unwrap();
     assert!(detail.schedule.is_none(), "定时没了");
-    assert_eq!(detail.matter.id.as_str(), job.id.as_str(), "目标还在");
+    assert_eq!(detail.item.id.as_str(), job.id.as_str(), "目标还在");
 
     assert!(gw.cron_list().await.jobs.is_empty());
     assert_eq!(gw.firings(&job.id).await.len(), 1, "历史保留");

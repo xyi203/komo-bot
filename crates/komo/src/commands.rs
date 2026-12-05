@@ -210,6 +210,10 @@ pub async fn intervention_show(client: &KomoClient, handle: &str) -> Outcome {
     Ok(render::intervention_detail(&detail))
 }
 
+fn env_value(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
 /// `komo intervention answer <handle> <结论>`（§7.5）。一次答一条。
 ///
 /// **结论在发请求之前按口语校验**：写错一个词就让服务端去猜种类，只会得到一句
@@ -224,6 +228,9 @@ pub async fn intervention_answer(client: &KomoClient, handle: &str, verdict: &st
             &InterventionAnswerRequest {
                 verdict,
                 request_key: Some(RequestKeys::named("cli-answer", handle)),
+                // 在 Run 里带上身份，Gateway 据此拒绝：答复只能由主人给出。
+                session: env_value("KOMO_SESSION").map(SessionId::from_raw),
+                run: env_value("KOMO_RUN").map(RunId::from_raw),
             },
         )
         .await

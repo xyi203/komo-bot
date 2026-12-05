@@ -155,6 +155,43 @@ async fn a_task_stopped_by_the_crash_loop_guard_is_listed_and_can_be_resolved() 
     assert!(listed(&gateway).await.is_empty());
 }
 
+/// 介入的答复只能由人给出：带着 Run 里的身份（`session` / `run`，CLI 从 `KOMO_SESSION` / `KOMO_RUN` 读来）
+/// 的请求一律 403，什么都不改——这条介入仍在清单里、任务没被放行；不带身份的（网页、终端）照常答。
+#[tokio::test]
+async fn an_intervention_cannot_be_answered_from_inside_a_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().to_path_buf();
+    std::fs::create_dir_all(home.join("workspaces")).unwrap();
+    let (gateway, run, task, session) = restart_after_crashes(&home).await;
+    let path = format!("/v1/interventions/{task}/answer");
+
+    for caller in [
+        serde_json::json!({ "session": session, "run": run.to_string() }),
+        serde_json::json!({ "run": run.to_string() }),
+        serde_json::json!({ "session": session }),
+    ] {
+        let mut body = serde_json::json!({ "verdict": "resolve" });
+        body.as_object_mut()
+            .unwrap()
+            .extend(caller.as_object().unwrap().clone());
+        let (code, refused) = gateway.post_json(&path, body).await;
+        assert_eq!(code, 403, "{refused}");
+        assert!(
+            refused.to_string().contains("只能由主人给出"),
+            "报错要写明为什么、该怎么办：{refused}"
+        );
+    }
+    // 一次都没生效：仍在清单里，任务没被放行。
+    assert_eq!(listed(&gateway).await.len(), 1);
+    let stored = core(&gateway).storage.task(task).await.unwrap().unwrap();
+    assert_eq!(stored.state.status(), TaskStatus::Pending, "没被放行");
+
+    // 主人这一侧（不带身份）照常答。
+    let answered: InterventionAnswerResponse =
+        serde_json::from_str(&gateway.answer(&task.to_string(), "resolve").await).unwrap();
+    assert_eq!(answered.verdict, InterventionVerdict::Resolve);
+}
+
 #[tokio::test]
 async fn abandoning_a_stopped_task_faults_it_without_listing_it_again() {
     let dir = tempfile::tempdir().unwrap();

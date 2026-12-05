@@ -27,7 +27,6 @@ use komo_gateway::service::test_support::harness::{
     FakeLlm, GatewayBuilder, Home, TestGateway, call_round, config_toml, text_round,
 };
 use komo_kernel::events::{ContextCompacted, Event, EventPayload, ToolResult};
-use komo_kernel::types::resource::{ResourceUri, output_file_path};
 use komo_kernel::types::status::RunState;
 use komo_llm::ModelStream;
 
@@ -92,8 +91,8 @@ async fn a_big_tool_output_is_previewed_visibly_and_the_uri_it_points_at_really_
         "被省略的部分不该声称给了：\n{live}"
     );
 
-    // 完整输出的引用是一条**资源入口**，它指的正是这次落盘的那一份 `output.json`——拼法只有一处
-    // （`output_file_path`），两边共用。
+    // 完整输出的引用是一条**绝对路径**（`docs/lean.md` §4.4：脚本里的 shell 可以直接 `sed -n` / `rg`），
+    // 它指的正是这次落盘的那一份 `output.json`。
     let events = gateway.events(&session).await;
     let result = tool_results(&events).pop().expect("有结果");
     let output = home.session_dir(&session).join(result.output_ref.path());
@@ -106,16 +105,14 @@ async fn a_big_tool_output_is_previewed_visibly_and_the_uri_it_points_at_really_
         .next()
         .expect("入口")
         .to_string();
-    let uri = ResourceUri::parse(&entry).expect("印出来的入口是合法的资源 URI");
     assert!(
-        matches!(uri, ResourceUri::Output { .. }),
-        "印出来的该是工具输出那条入口：{entry}"
+        std::path::Path::new(&entry).is_absolute(),
+        "印出来的该是绝对路径：{entry}"
     );
-    let pointed = output_file_path(&home.session_dir(&session), &uri).expect("那条入口有路径");
     assert_eq!(
-        std::fs::canonicalize(&pointed).expect("入口指向的文件真的在"),
+        std::fs::canonicalize(&entry).expect("入口指向的文件真的在"),
         readable,
-        "印出来的入口要正好指向落盘的那一份"
+        "印出来的路径要正好指向落盘的那一份"
     );
 
     // ── 再用**同一条入口**发起一次 `read`：模型原样交回来就真读得进去（Session 自己的输出是只读根）。
@@ -284,12 +281,12 @@ async fn a_hot_reload_changes_the_budget_for_results_finished_after_it_and_leave
     let first = content("pc-read-1");
     let second = content("pc-read-2");
     assert!(
-        first.len() > 1500,
+        first.len() > 1200,
         "热重载之前收尾的按 2 KiB：{}",
         first.len()
     );
     assert!(
-        second.len() < first.len() && second.len() < 1500,
+        second.len() < first.len() && second.len() < 1200,
         "热重载之后收尾的按新预算：{} 对 {}",
         second.len(),
         first.len()

@@ -145,6 +145,7 @@ impl World {
                         stopped: false,
                         goals: Vec::new(),
                         workdir: None,
+                        session: None,
                     });
                     store_task_doc(tx, record.id, &doc).await?;
                     Ok(record.id)
@@ -622,7 +623,7 @@ fn joined(view: &ContextView) -> String {
 
 async fn add_goal(state: &crate::service::state::GatewayState, title: &str, next: &str) -> Item {
     state
-        .matters
+        .items
         .add(
             &ItemAddRequest {
                 kind: ItemKind::Goal,
@@ -645,13 +646,13 @@ async fn add_goal(state: &crate::service::state::GatewayState, title: &str, next
 
 async fn act(
     state: &crate::service::state::GatewayState,
-    matter: &Item,
+    item: &Item,
     verb: ItemVerb,
     request: ItemActionRequest,
 ) -> Item {
     state
-        .matters
-        .apply(&matter.id, verb, &request, &Caller::Operator)
+        .items
+        .apply(&item.id, verb, &request, &Caller::Operator)
         .await
         .unwrap()
 }
@@ -666,7 +667,7 @@ async fn fresh_transcript(world: &World) -> Transcript {
 /// 进行中的目标第一个 Run 就带上（不过门槛，用户这句话与它一个字都不沾），同一段里第二个 Run
 /// 不重复：只落一条没有 `model` 的记录。
 #[tokio::test]
-async fn a_matter_shows_on_the_first_run_and_is_not_repeated_in_the_segment() {
+async fn an_item_shows_on_the_first_run_and_is_not_repeated_in_the_segment() {
     let world = World::new(&config_with("", NO_MEMORY_SECTION), finisher()).await;
     let state = world.gateway.state();
     let goal = add_goal(state, "把 owl 发布观察做完", "看 AB 组的 5xx").await;
@@ -678,7 +679,10 @@ async fn a_matter_shows_on_the_first_run_and_is_not_repeated_in_the_segment() {
     let text = model_text(&drafts[0]);
     assert!(text.contains("你在做和在管的事"), "{text}");
     assert!(
-        text.contains(&format!("下一步：看 AB 组的 5xx · {}@1〕", goal.id)),
+        text.contains(&format!(
+            "下一步：看 AB 组的 5xx · 完成标准：线上 5xx 低于 0.1% · {}@1〕",
+            goal.id
+        )),
         "{text}"
     );
     assert_eq!(
@@ -696,7 +700,7 @@ async fn a_matter_shows_on_the_first_run_and_is_not_repeated_in_the_segment() {
 /// 事项变了不改旧块（原来的 `komo.memory.revoke` 删了）：旧块原样留在上下文里，下一个 Run 的块只带
 /// 变过版本的事项；搁置、结案的不带。
 #[tokio::test]
-async fn a_changed_matter_arrives_on_the_next_run_and_the_old_block_is_left_alone() {
+async fn a_changed_item_arrives_on_the_next_run_and_the_old_block_is_left_alone() {
     let world = World::new(&config_with("", NO_MEMORY_SECTION), finisher()).await;
     let state = world.gateway.state();
     let first = add_goal(state, "把 owl 发布观察做完", "看 AB 组的 5xx").await;
@@ -751,7 +755,7 @@ async fn a_changed_matter_arrives_on_the_next_run_and_the_old_block_is_left_alon
 
 /// 每个 Run 的块里只有事项，没有记忆：没有事项时只落一条没有 `model` 的记录。
 #[tokio::test]
-async fn a_run_with_no_matters_gets_no_block_text_and_nothing_about_memory() {
+async fn a_run_with_no_items_gets_no_block_text_and_nothing_about_memory() {
     let world = World::new(&config_with("", NO_MEMORY_SECTION), finisher()).await;
     let hooks = world.hooks();
     let mut transcript = fresh_transcript(&world).await;
@@ -778,7 +782,7 @@ async fn waiting_goals_and_areas_are_injected_with_their_own_fields() {
     let state = world.gateway.state();
     let goal = add_goal(state, "owl 发布工单", "催审批").await;
     state
-        .matters
+        .items
         .apply_with_wake(
             &goal.id,
             ItemVerb::Wait,
@@ -794,7 +798,7 @@ async fn waiting_goals_and_areas_are_injected_with_their_own_fields() {
         .await
         .unwrap();
     state
-        .matters
+        .items
         .add(
             &ItemAddRequest {
                 kind: ItemKind::Area,
@@ -829,7 +833,7 @@ async fn waiting_goals_and_areas_are_injected_with_their_own_fields() {
 
 /// `memory = private` 与 `off` 的会话不带事项；共享的会话带。
 #[tokio::test]
-async fn private_and_off_sessions_get_no_matters() {
+async fn private_and_off_sessions_get_no_items() {
     for mode in ["private", "off"] {
         let world = World::new(
             &config_with(&format!("memory = \"{mode}\""), NO_MEMORY_SECTION),
@@ -850,7 +854,7 @@ async fn private_and_off_sessions_get_no_matters() {
 
 /// 超出预算的按更新时间从旧到新截掉，数量记在召回记录里。
 #[tokio::test]
-async fn matters_over_budget_are_cut_and_counted() {
+async fn items_over_budget_are_cut_and_counted() {
     let world = World::new(&config_with("", NO_MEMORY_SECTION), finisher()).await;
     let state = world.gateway.state();
     for index in 0..16 {

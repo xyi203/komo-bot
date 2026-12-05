@@ -86,7 +86,12 @@ async fn a_registered_drop_is_adopted_by_the_next_prepare_in_one_commit() {
     let written = world.entries_of(CONTEXT_EDIT_ENTRY_KIND).await;
     assert_eq!(written.len(), 1);
     assert!(written[0].model.is_none() && written[0].head.is_none());
-    assert_eq!(written[0].edits.len(), 4, "c1、c2 的调用与结果");
+    // c1、c2 的调用与结果，加上夹在它们中间的那条 meter 附注（`komo.note`，范围内的 entry 一并省掉）。
+    assert_eq!(
+        written[0].edits.len(),
+        5,
+        "c1、c2 的调用与结果与中间的 meter 附注"
+    );
     assert_eq!(written[0].data.as_ref().unwrap()["applied"][0]["id"], id);
     assert_eq!(pending(&world).await, 0, "同一次提交里清掉登记");
 

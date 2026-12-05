@@ -76,7 +76,7 @@ async fn note(
     Json(request): Json<ItemNoteRequest>,
 ) -> ApiResult<Json<ItemNoteReply>> {
     let id = ItemId::from_raw(id);
-    api.state.matters.get(&id).await.map_err(failure)?;
+    api.state.items.get(&id).await.map_err(failure)?;
     let body = text("备注", &request.body, MAX_NOTE_CHARS)?;
     let author = match run_identity(&request.session, &request.run)? {
         Some(who) => {
@@ -118,13 +118,13 @@ async fn ask(
         ));
     };
     gate(&api.state, &identity.session).await?;
-    let matter = api.state.matters.get(&id).await.map_err(failure)?;
-    if matter.kind != ItemKind::Goal || matter.state.is_closed() {
+    let item = api.state.items.get(&id).await.map_err(failure)?;
+    if item.kind != ItemKind::Goal || item.state.is_closed() {
         return Err(ApiFailure::new(
             ErrorCode::Conflict,
             format!(
                 "{id} 现在是 {}，不再追踪：问不了。需要的话先 komo item reopen {id}",
-                matter.state
+                item.state
             ),
         ));
     }
@@ -187,7 +187,7 @@ async fn ask(
         .map_err(SessionError::from)?;
     match asked {
         Ok(note) => {
-            items::notify_question(&api.state, &matter, &note);
+            items::notify_question(&api.state, &item, &note);
             Ok(Json(ItemNoteReply {
                 text: format!(
                     "已问主人 #{}（{id}）。答复会唤醒你，这一轮可以结束。",

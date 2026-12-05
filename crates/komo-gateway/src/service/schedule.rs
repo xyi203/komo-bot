@@ -64,9 +64,9 @@ pub(super) async fn schedule_of(
 /// 清单里带定时的目标的定时：每个目标取它关联的那一个（同 [`job_of`]）。
 pub(super) async fn schedules_of(
     state: &GatewayState,
-    matters: &[Item],
+    items: &[Item],
 ) -> OperationResult<Vec<ItemSchedule>> {
-    let ids: std::collections::BTreeSet<&str> = matters.iter().map(|m| m.id.as_str()).collect();
+    let ids: std::collections::BTreeSet<&str> = items.iter().map(|m| m.id.as_str()).collect();
     let mut chosen: std::collections::BTreeMap<String, CronJob> = std::collections::BTreeMap::new();
     for job in state.cron.list().await? {
         let Some(item) = job.item.as_ref().filter(|item| ids.contains(item.as_str())) else {

@@ -240,7 +240,7 @@ async fn a_question_card_reaches_telegram_with_one_button_per_option() {
         url: "/goals/m-1".into(),
         tag: None,
         question: Some(komo_gateway::push::PushQuestion {
-            matter: "m-1".into(),
+            item: "m-1".into(),
             id: "q2".into(),
             options: vec!["A. 立即回滚".into(), "B. 先观察 30 分钟".into()],
         }),

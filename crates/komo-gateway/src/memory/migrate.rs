@@ -59,8 +59,8 @@ pub(super) async fn run(
             ("builtin_id".to_owned(), memory.id.clone()),
             ("builtin_revision".to_owned(), memory.revision.to_string()),
         ];
-        if let Some(matter) = &memory.belongs_to {
-            metadata.push(("belongs_to".to_owned(), matter.clone()));
+        if let Some(item) = &memory.belongs_to {
+            metadata.push(("belongs_to".to_owned(), item.clone()));
         }
         let item = Retain {
             key: key_of(memory),

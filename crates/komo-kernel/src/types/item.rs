@@ -358,7 +358,9 @@ impl Item {
 /// [`MemoryUse`](super::turn::MemoryUse) 分开存：两种 id 不会撞，但去重与失效各查各的仓储。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemUse {
-    pub matter: ItemId,
+    // 线上与存盘的键不动：代码里叫 `item`，序列化仍是 `matter`。
+    #[serde(rename = "matter")]
+    pub item: ItemId,
     pub revision: u32,
 }
 
@@ -373,7 +375,7 @@ impl Item {
 
     pub fn as_use(&self) -> ItemUse {
         ItemUse {
-            matter: self.id.clone(),
+            item: self.id.clone(),
             revision: self.revision,
         }
     }
@@ -639,29 +641,29 @@ fn rule(kind: ItemKind, verb: ItemVerb) -> Option<(&'static [ItemState], Option<
 /// - link / unlink 改的是 `triggers`：已挂着的再 link 是空操作，没挂着的 unlink 报错；只许未结案的。
 /// - 变了就升一版。离开 `waiting` 清空 `waiting_for`；进结案写 `closed_at`，重开清空。
 pub fn transition(
-    matter: &Item,
+    item: &Item,
     change: &ItemChange,
     now: Timestamp,
 ) -> Result<Option<Item>, ItemError> {
     let verb = change.verb();
-    let Some((allowed, target)) = rule(matter.kind, verb) else {
-        let other = match matter.kind {
+    let Some((allowed, target)) = rule(item.kind, verb) else {
+        let other = match item.kind {
             ItemKind::Goal => ItemKind::Area.label(),
             ItemKind::Area => ItemKind::Goal.label(),
         };
         return Err(ItemError::WrongKind {
-            id: matter.id.clone(),
-            kind_label: matter.kind.label(),
+            id: item.id.clone(),
+            kind_label: item.kind.label(),
             verb,
             other,
         });
     };
-    let already_there = target == Some(matter.state);
-    if !already_there && !allowed.contains(&matter.state) {
+    let already_there = target == Some(item.state);
+    if !already_there && !allowed.contains(&item.state) {
         return Err(ItemError::NotAllowed {
-            id: matter.id.clone(),
-            kind_label: matter.kind.label(),
-            state: matter.state,
+            id: item.id.clone(),
+            kind_label: item.kind.label(),
+            state: item.state,
             verb,
             allowed: allowed
                 .iter()
@@ -671,7 +673,7 @@ pub fn transition(
         });
     }
 
-    let mut next = matter.clone();
+    let mut next = item.clone();
     if let Some(target) = target {
         next.state = target;
     }
@@ -704,7 +706,7 @@ pub fn transition(
                     "edit 至少要改一样：标题、截止日期、标准、完成标准或说明".into(),
                 ));
             }
-            match matter.kind {
+            match item.kind {
                 ItemKind::Goal if standard.is_some() => {
                     return Err(ItemError::Invalid("标准只给领域；目标用下一步".into()));
                 }
@@ -744,8 +746,8 @@ pub fn transition(
             if next.triggers.len() == before {
                 return Err(ItemError::Invalid(format!(
                     "{} {} 没挂着 {trigger}",
-                    matter.kind.label(),
-                    matter.id
+                    item.kind.label(),
+                    item.id
                 )));
             }
         }
@@ -762,14 +764,14 @@ pub fn transition(
     }
     if !next.state.is_closed() {
         next.closed_at = None;
-    } else if !matter.state.is_closed() {
+    } else if !item.state.is_closed() {
         next.closed_at = Some(now);
     }
 
-    if next == *matter {
+    if next == *item {
         return Ok(None);
     }
-    next.revision = matter.revision + 1;
+    next.revision = item.revision + 1;
     next.updated_at = now;
     Ok(Some(next))
 }
@@ -782,7 +784,7 @@ mod tests {
     const T1: Timestamp = jiff::Timestamp::constant(1793264400, 0) /* 2026-10-29T09:00:00Z */;
 
     fn goal(state: ItemState) -> Item {
-        let mut matter = NewItem {
+        let mut item = NewItem {
             kind: ItemKind::Goal,
             title: "这周把 owl 的发布观察做完".into(),
             next: Some("看 AB 组的 5xx".into()),
@@ -792,18 +794,18 @@ mod tests {
         }
         .build(ItemId::from_raw("g-1"), T0)
         .unwrap();
-        matter.state = state;
+        item.state = state;
         if state == ItemState::Waiting {
-            matter.waiting_for = Some("SRE 审批".into());
+            item.waiting_for = Some("SRE 审批".into());
         }
         if state.is_closed() {
-            matter.closed_at = Some(T0);
+            item.closed_at = Some(T0);
         }
-        matter
+        item
     }
 
     fn area(state: ItemState) -> Item {
-        let mut matter = NewItem {
+        let mut item = NewItem {
             kind: ItemKind::Area,
             title: "告警值班轮换".into(),
             next: None,
@@ -813,11 +815,11 @@ mod tests {
         }
         .build(ItemId::from_raw("a-1"), T0)
         .unwrap();
-        matter.state = state;
+        item.state = state;
         if state.is_closed() {
-            matter.closed_at = Some(T0);
+            item.closed_at = Some(T0);
         }
-        matter
+        item
     }
 
     fn cron(job: &str) -> ItemTrigger {
@@ -1131,15 +1133,35 @@ mod tests {
     }
 
     /// 截止日期在线上是 `YYYY-MM-DD`；整条往返不丢字段。
+    /// 代码里的字段叫 `item`，线上与存盘的键仍是旧名 `matter`（`ItemUse`、召回块的 `Injection`）。
     #[test]
-    fn a_matter_round_trips_through_json_with_an_iso_due_date() {
-        let matter = goal(ItemState::Waiting);
-        let json = serde_json::to_value(&matter).unwrap();
+    fn the_wire_keys_keep_their_old_matter_names() {
+        let used = ItemUse {
+            item: ItemId::from_raw("i-1"),
+            revision: 2,
+        };
+        assert_eq!(
+            serde_json::to_value(&used).unwrap(),
+            serde_json::json!({ "matter": "i-1", "revision": 2 })
+        );
+        let injection = crate::types::memory::Injection {
+            item_uses: vec![used],
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&injection).unwrap();
+        assert!(json.get("matter_uses").is_some(), "{json}");
+        assert!(json.get("item_uses").is_none(), "{json}");
+    }
+
+    #[test]
+    fn an_item_round_trips_through_json_with_an_iso_due_date() {
+        let item = goal(ItemState::Waiting);
+        let json = serde_json::to_value(&item).unwrap();
         assert_eq!(json["due"], "2026-11-01");
         assert_eq!(json["kind"], "goal");
         assert_eq!(json["state"], "waiting");
         let back: Item = serde_json::from_value(json).unwrap();
-        assert_eq!(back, matter);
+        assert_eq!(back, item);
         assert_eq!(
             parse_due(" 2026-11-01 "),
             Ok(jiff::civil::date(2026, 11, 1))
@@ -1212,7 +1234,7 @@ mod tests {
 
     /// 结案的事项不再挂、不再摘（已挂着的留着提醒，不自动删）；重开后可以。
     #[test]
-    fn a_closed_matter_refuses_link_and_unlink_but_keeps_what_was_linked() {
+    fn a_closed_item_refuses_link_and_unlink_but_keeps_what_was_linked() {
         let mut done = goal(ItemState::Done);
         done.triggers.push(cron("job-1"));
         for change in [
@@ -1265,18 +1287,18 @@ mod tests {
 
     #[test]
     fn triggers_round_trip_through_json_and_an_old_row_without_them_reads_empty() {
-        let mut matter = goal(ItemState::Active);
+        let mut item = goal(ItemState::Active);
         assert!(
-            serde_json::to_value(&matter)
+            serde_json::to_value(&item)
                 .unwrap()
                 .get("triggers")
                 .is_none()
         );
-        matter.triggers = vec![cron("job-1"), ItemTrigger::parse_monitor("s:1a").unwrap()];
-        let json = serde_json::to_value(&matter).unwrap();
+        item.triggers = vec![cron("job-1"), ItemTrigger::parse_monitor("s:1a").unwrap()];
+        let json = serde_json::to_value(&item).unwrap();
         assert_eq!(json["triggers"][0]["kind"], "cron");
         assert_eq!(json["triggers"][1]["monitor"], "1a");
         let back: Item = serde_json::from_value(json).unwrap();
-        assert_eq!(back, matter);
+        assert_eq!(back, item);
     }
 }

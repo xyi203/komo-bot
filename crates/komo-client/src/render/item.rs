@@ -14,18 +14,18 @@ use komo_kernel::types::item::{Item, ItemKind, ItemState};
 use super::{evidence_ref, provenance, schedule_brief, schedule_lines, stamp};
 
 /// `komo goal list` / `komo area list`。
-pub fn matter_list(response: &ItemListResponse) -> String {
-    if response.matters.is_empty() {
+pub fn item_list(response: &ItemListResponse) -> String {
+    if response.items.is_empty() {
         return "没有事项".into();
     }
     response
-        .matters
+        .items
         .iter()
-        .map(|matter| {
-            let status = response.status.get(matter.id.as_str());
-            let mut line = matter_line(matter, response.today);
+        .map(|item| {
+            let status = response.status.get(item.id.as_str());
+            let mut line = item_line(item, response.today);
             if let Some(status) = status {
-                line = with_display(&line, matter, status);
+                line = with_display(&line, item, status);
                 if let Some(question) = &status.question {
                     line.push_str(&format!(
                         " · 等你：#{} {}",
@@ -40,7 +40,7 @@ pub fn matter_list(response: &ItemListResponse) -> String {
             if let Some(schedule) = response
                 .schedules
                 .iter()
-                .find(|schedule| schedule.job.id.as_str() == matter.id.as_str())
+                .find(|schedule| schedule.job.id.as_str() == item.id.as_str())
             {
                 line.push_str(" · ");
                 line.push_str(&schedule_brief(&schedule.job));
@@ -66,13 +66,13 @@ fn display_word(display: ItemDisplay) -> &'static str {
 }
 
 /// 把行里的存储状态换成展示状态（`id@版本 状态 标题` 的第二段）。
-fn with_display(line: &str, matter: &Item, status: &ItemStatus) -> String {
-    let stored = format!("{}@{} {} ", matter.id, matter.revision, matter.state);
+fn with_display(line: &str, item: &Item, status: &ItemStatus) -> String {
+    let stored = format!("{}@{} {} ", item.id, item.revision, item.state);
     match line.strip_prefix(&stored) {
         Some(rest) => format!(
             "{}@{} {} {rest}",
-            matter.id,
-            matter.revision,
+            item.id,
+            item.revision,
             display_word(status.display)
         ),
         None => line.to_owned(),
@@ -119,46 +119,46 @@ pub fn note_reply(reply: &ItemNoteReply) -> String {
 }
 
 /// 一条一行。写命令（add / next / done …）的回执也是这一行。
-pub fn matter_line(matter: &Item, today: Date) -> String {
+pub fn item_line(item: &Item, today: Date) -> String {
     let mut parts = vec![format!(
         "{}@{} {} {}",
-        matter.id,
-        matter.revision,
-        matter.state,
-        flat(&matter.title)
+        item.id,
+        item.revision,
+        item.state,
+        flat(&item.title)
     )];
-    match matter.kind {
+    match item.kind {
         ItemKind::Goal => {
-            match (&matter.waiting_for, &matter.next) {
-                (Some(waiting), _) if matter.state == ItemState::Waiting => {
+            match (&item.waiting_for, &item.next) {
+                (Some(waiting), _) if item.state == ItemState::Waiting => {
                     parts.push(format!("在等：{}", flat(waiting)))
                 }
                 (_, Some(next)) => parts.push(format!("下一步：{}", flat(next))),
                 _ => {}
             }
-            if let Some(due) = matter.due {
+            if let Some(due) = item.due {
                 parts.push(format!("截止 {due}"));
             }
-            if matter.is_overdue(today) {
+            if item.is_overdue(today) {
                 parts.push("已超期".into());
             }
         }
         ItemKind::Area => {
-            if let Some(standard) = &matter.standard {
+            if let Some(standard) = &item.standard {
                 parts.push(format!("标准：{}", flat(standard)));
             }
         }
     }
-    if !matter.triggers.is_empty() {
-        parts.push(format!("触发器 {}", matter.triggers.len()));
+    if !item.triggers.is_empty() {
+        parts.push(format!("触发器 {}", item.triggers.len()));
     }
     parts.join(" · ")
 }
 
 /// 写命令的回执。结案时多几行：归档了几条线索，以及名下仍在生效的约定——约定不因结案失效，
 /// 由 Agent 转给用户问去向（`docs/goals.md` §6）；还挂着的触发器没有自动删，交给操作者定去留（§8）。
-pub fn matter_changed(detail: &ItemDetail) -> String {
-    let mut out = vec![matter_line(&detail.matter, detail.today)];
+pub fn item_changed(detail: &ItemDetail) -> String {
+    let mut out = vec![item_line(&detail.item, detail.today)];
     if let Some(schedule) = &detail.schedule {
         out.push(schedule_brief(&schedule.job));
     }
@@ -172,7 +172,7 @@ pub fn matter_changed(detail: &ItemDetail) -> String {
         out.push(format!(
             "仍挂着 {} 个触发器（没有自动删除；不再需要就 `komo {} unlink`）：",
             detail.still_linked.len(),
-            detail.matter.kind
+            detail.item.kind
         ));
         out.extend(detail.still_linked.iter().map(|t| format!("  {t}")));
     }
@@ -180,15 +180,15 @@ pub fn matter_changed(detail: &ItemDetail) -> String {
 }
 
 /// `komo goal show` / `komo area show`。
-pub fn matter_show(detail: &ItemDetail) -> String {
-    let matter = &detail.matter;
-    let state = if matter.is_overdue(detail.today) {
-        format!("{}（已超期）", matter.state)
+pub fn item_show(detail: &ItemDetail) -> String {
+    let item = &detail.item;
+    let state = if item.is_overdue(detail.today) {
+        format!("{}（已超期）", item.state)
     } else {
-        matter.state.to_string()
+        item.state.to_string()
     };
     let state = match &detail.status {
-        Some(status) if display_differs(status, matter) => {
+        Some(status) if display_differs(status, item) => {
             format!("{state}（{}）", display_word(status.display))
         }
         _ => state,
@@ -196,11 +196,11 @@ pub fn matter_show(detail: &ItemDetail) -> String {
     let mut out = vec![
         format!(
             "{}  {}  (revision {})",
-            matter.kind.label(),
-            matter.id,
-            matter.revision
+            item.kind.label(),
+            item.id,
+            item.revision
         ),
-        format!("标题    {}", matter.title),
+        format!("标题    {}", item.title),
         format!("状态    {state}"),
     ];
     if let Some(status) = &detail.status {
@@ -211,33 +211,32 @@ pub fn matter_show(detail: &ItemDetail) -> String {
             out.push(format!("等你    #{} {}", question.id, flat(&question.body)));
         }
     }
-    match matter.kind {
+    match item.kind {
         ItemKind::Goal => {
             out.push(format!(
                 "完成标准 {}",
-                matter.done_means.as_deref().unwrap_or("（没写）")
+                item.done_means.as_deref().unwrap_or("（没写）")
             ));
             out.push(format!(
                 "下一步  {}",
-                matter.next.as_deref().unwrap_or("（无）")
+                item.next.as_deref().unwrap_or("（无）")
             ));
-            if let Some(waiting) = &matter.waiting_for {
+            if let Some(waiting) = &item.waiting_for {
                 out.push(format!("在等    {waiting}"));
             }
             out.push(format!(
                 "截止    {}",
-                matter
-                    .due
+                item.due
                     .map(|due| due.to_string())
                     .unwrap_or_else(|| "（无）".into())
             ));
         }
         ItemKind::Area => out.push(format!(
             "标准    {}",
-            matter.standard.as_deref().unwrap_or("（无）")
+            item.standard.as_deref().unwrap_or("（无）")
         )),
     }
-    if let Some(description) = &matter.description {
+    if let Some(description) = &item.description {
         out.push(format!("说明    {description}"));
     }
     match &detail.schedule {
@@ -251,11 +250,11 @@ pub fn matter_show(detail: &ItemDetail) -> String {
         }
         None => out.push("定时    （无）".into()),
     }
-    if matter.triggers.is_empty() {
+    if item.triggers.is_empty() {
         out.push("触发器  （无）".into());
     } else {
         out.push("触发器".into());
-        out.extend(matter.triggers.iter().map(|t| format!("  {t}")));
+        out.extend(item.triggers.iter().map(|t| format!("  {t}")));
     }
     if let Some(overview) = &detail.overview {
         match &overview.chat {
@@ -286,15 +285,15 @@ pub fn matter_show(detail: &ItemDetail) -> String {
             out.push("活动    （还没有为它做过事）".into());
         } else {
             out.push("活动".into());
-            for item in &overview.activity {
-                let task = &item.task;
+            for entry in &overview.activity {
+                let task = &entry.task;
                 let mut line = format!(
                     "  {} · {} · 会话 {}",
                     stamp(task.started_at),
                     state_word(task.state),
                     task.session
                 );
-                if item.waiting.is_some() {
+                if entry.waiting.is_some() {
                     line.push_str(" · 在等你");
                 }
                 out.push(line);
@@ -303,18 +302,18 @@ pub fn matter_show(detail: &ItemDetail) -> String {
     }
     let mut times = format!(
         "创建    {}   更新 {}",
-        stamp(matter.created_at),
-        stamp(matter.updated_at)
+        stamp(item.created_at),
+        stamp(item.updated_at)
     );
-    if let Some(closed) = matter.closed_at {
+    if let Some(closed) = item.closed_at {
         times.push_str(&format!("   结案 {}", stamp(closed)));
     }
     out.push(times);
-    if matter.evidence.is_empty() {
+    if item.evidence.is_empty() {
         out.push("证据    （无）".into());
     } else {
         out.push("证据".into());
-        for evidence in &matter.evidence {
+        for evidence in &item.evidence {
             out.push(format!(
                 "  {} · {} · {}",
                 evidence_ref(&evidence.reference),
@@ -327,8 +326,8 @@ pub fn matter_show(detail: &ItemDetail) -> String {
 }
 
 /// 展示状态与存储状态不是同一个词（waiting / done / parked 同名，不重复写）。
-fn display_differs(status: &ItemStatus, matter: &Item) -> bool {
-    display_word(status.display) != matter.state.as_str()
+fn display_differs(status: &ItemStatus, item: &Item) -> bool {
+    display_word(status.display) != item.state.as_str()
 }
 
 /// `komo task stop` 的回执。
@@ -393,7 +392,7 @@ mod tests {
     const T0: Timestamp = jiff::Timestamp::constant(1793260800, 0) /* 2026-10-29T08:00:00Z */;
 
     fn goal(id: &str, state: ItemState) -> Item {
-        let mut matter = NewItem {
+        let mut item = NewItem {
             kind: ItemKind::Goal,
             title: "这周把 owl 的发布观察做完".into(),
             next: Some("看 AB 组的 5xx".into()),
@@ -403,12 +402,12 @@ mod tests {
         }
         .build(ItemId::from_raw(id), T0)
         .unwrap();
-        matter.state = state;
+        item.state = state;
         if state == ItemState::Waiting {
-            matter.waiting_for = Some("SRE 审批".into());
-            matter.revision = 2;
+            item.waiting_for = Some("SRE 审批".into());
+            item.revision = 2;
         }
-        matter
+        item
     }
 
     fn area() -> Item {
@@ -426,13 +425,13 @@ mod tests {
 
     /// 一条一行：目标带下一步 / 在等什么、截止与已超期，领域带标准。
     #[test]
-    fn a_matter_list_is_one_line_per_matter() {
+    fn an_item_list_is_one_line_per_item() {
         let response = ItemListResponse {
             schedules: vec![],
             waiting: Default::default(),
             status: Default::default(),
             asks: Vec::new(),
-            matters: vec![
+            items: vec![
                 goal("g-1", ItemState::Active),
                 goal("g-2", ItemState::Waiting),
                 area(),
@@ -440,7 +439,7 @@ mod tests {
             today: jiff::civil::date(2026, 11, 2),
         };
         assert_eq!(
-            matter_list(&response),
+            item_list(&response),
             "g-1@1 active 这周把 owl 的发布观察做完 · 下一步：看 AB 组的 5xx · 截止 2026-11-01 · 已超期\n\
              g-2@2 waiting 这周把 owl 的发布观察做完 · 在等：SRE 审批 · 截止 2026-11-01 · 已超期\n\
              a-1@1 active 告警值班轮换 · 标准：每周一前完成"
@@ -451,17 +450,17 @@ mod tests {
             waiting: Default::default(),
             status: Default::default(),
             asks: Vec::new(),
-            matters: vec![goal("g-1", ItemState::Active), goal("g-3", ItemState::Done)],
+            items: vec![goal("g-1", ItemState::Active), goal("g-3", ItemState::Done)],
             today: jiff::civil::date(2026, 11, 1),
         };
-        assert!(!matter_list(&on_time).contains("已超期"));
+        assert!(!item_list(&on_time).contains("已超期"));
         assert_eq!(
-            matter_list(&ItemListResponse {
+            item_list(&ItemListResponse {
                 schedules: vec![],
                 waiting: Default::default(),
                 status: Default::default(),
                 asks: Vec::new(),
-                matters: vec![],
+                items: vec![],
                 today: jiff::civil::date(2026, 11, 1)
             }),
             "没有事项"
@@ -469,29 +468,29 @@ mod tests {
     }
 
     #[test]
-    fn a_matter_detail_shows_every_field_and_the_overdue_mark() {
+    fn an_item_detail_shows_every_field_and_the_overdue_mark() {
         let detail = ItemDetail {
             schedule: None,
             fired: None,
             overview: None,
             status: None,
-            matter: goal("g-2", ItemState::Waiting),
+            item: goal("g-2", ItemState::Waiting),
             today: jiff::civil::date(2026, 11, 2),
             still_linked: Vec::new(),
         };
-        let shown = matter_show(&detail);
+        let shown = item_show(&detail);
         assert!(shown.starts_with("目标  g-2  (revision 2)"), "{shown}");
         assert!(shown.contains("状态    waiting（已超期）"), "{shown}");
         assert!(shown.contains("在等    SRE 审批"), "{shown}");
         assert!(shown.contains("截止    2026-11-01"), "{shown}");
         assert!(shown.contains("证据    （无）"), "{shown}");
         assert!(shown.contains("触发器  （无）"), "{shown}");
-        let area = matter_show(&ItemDetail {
+        let area = item_show(&ItemDetail {
             schedule: None,
             fired: None,
             overview: None,
             status: None,
-            matter: area(),
+            item: area(),
             today: jiff::civil::date(2026, 11, 2),
             still_linked: Vec::new(),
         });
@@ -502,8 +501,8 @@ mod tests {
     /// 挂着触发器的事项：show 逐条列，list 行只带个数；结案的回执提醒仍挂着的。
     #[test]
     fn linked_triggers_are_listed_counted_and_reminded_on_close() {
-        let mut matter = goal("g-3", ItemState::Done);
-        matter.triggers = vec![
+        let mut item = goal("g-3", ItemState::Done);
+        item.triggers = vec![
             ItemTrigger::cron(CronJobId::from_raw("job-1")),
             ItemTrigger::parse_monitor("sess-1:#3f2a").unwrap(),
         ];
@@ -513,17 +512,17 @@ mod tests {
             fired: None,
             overview: None,
             status: None,
-            matter: matter.clone(),
+            item: item.clone(),
             today,
-            still_linked: matter.triggers.clone(),
+            still_linked: item.triggers.clone(),
         };
-        let shown = matter_show(&detail);
+        let shown = item_show(&detail);
         assert!(
             shown.contains("触发器\n  cron job-1\n  monitor sess-1:#3f2a"),
             "{shown}"
         );
-        assert!(matter_line(&matter, today).ends_with(" · 触发器 2"));
-        let receipt = matter_changed(&detail);
+        assert!(item_line(&item, today).ends_with(" · 触发器 2"));
+        let receipt = item_changed(&detail);
         let lines: Vec<&str> = receipt.lines().collect();
         assert_eq!(lines.len(), 4, "{receipt}");
         assert!(lines[1].contains("仍挂着 2 个触发器"), "{receipt}");
@@ -537,6 +536,6 @@ mod tests {
             still_linked: Vec::new(),
             ..detail
         };
-        assert_eq!(matter_changed(&plain).lines().count(), 1);
+        assert_eq!(item_changed(&plain).lines().count(), 1);
     }
 }

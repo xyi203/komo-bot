@@ -445,14 +445,14 @@ fn the_script_timeout_caps_default_to_ten_minutes_and_two_hours_and_are_read_fro
     let mut text = Fixture::config_text("chat-a", "medium");
     text.push_str("\n[execution]\nscript_timeout_max_secs = 0\n");
     write(&fixture.sources().config, &text);
-    let loaded = load_config(&fixture.options()).unwrap();
+    // 0 是 error 级问题：整份配置被拒，不会装进快照。
+    let error = load_config(&fixture.options()).unwrap_err();
     assert!(
-        loaded
-            .issues
+        error
+            .issues()
             .iter()
             .any(|issue| issue.key.as_str() == "execution.script_timeout_max_secs"),
-        "{:?}",
-        loaded.issues
+        "{error:?}"
     );
 }
 

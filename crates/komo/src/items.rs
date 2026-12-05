@@ -595,7 +595,7 @@ async fn note(client: &KomoClient, id: &str) -> Outcome {
         run: run(),
     };
     let reply = client
-        .matter_note(&ItemId::from_raw(id), &request)
+        .item_note(&ItemId::from_raw(id), &request)
         .await
         .map_err(|e| e.to_string())?;
     Ok(render::note_reply(&reply))
@@ -619,7 +619,7 @@ async fn ask(
         run: run(),
     };
     let reply = client
-        .matter_ask(&ItemId::from_raw(id), &request)
+        .item_ask(&ItemId::from_raw(id), &request)
         .await
         .map_err(|e| e.to_string())?;
     Ok(render::note_reply(&reply))
@@ -640,7 +640,7 @@ async fn answer_question(
         run: run(),
     };
     let reply = client
-        .matter_answer(&ItemId::from_raw(id), &request)
+        .item_answer(&ItemId::from_raw(id), &request)
         .await
         .map_err(|e| e.to_string())?;
     Ok(render::note_reply(&reply))
@@ -650,11 +650,8 @@ async fn add(client: &KomoClient, mut request: ItemAddRequest) -> Outcome {
     request.session = session();
     request.run = run();
     request.request_key = fresh_key();
-    let detail = client
-        .matter_add(&request)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(render::matter_changed(&detail))
+    let detail = client.item_add(&request).await.map_err(|e| e.to_string())?;
+    Ok(render::item_changed(&detail))
 }
 
 async fn act(
@@ -670,30 +667,30 @@ async fn act(
     request.run = run();
     request.request_key = fresh_key();
     let detail = client
-        .matter_act(&ItemId::from_raw(target.id), verb, &request)
+        .item_act(&ItemId::from_raw(target.id), verb, &request)
         .await
         .map_err(|e| e.to_string())?;
-    Ok(render::matter_changed(&detail))
+    Ok(render::item_changed(&detail))
 }
 
 async fn list(client: &KomoClient, kind: ItemKind, all: bool) -> Outcome {
     let response = client
-        .matters(&ItemListQuery {
+        .items(&ItemListQuery {
             kind: Some(kind),
             all,
             session: session(),
         })
         .await
         .map_err(|e| e.to_string())?;
-    Ok(render::matter_list(&response))
+    Ok(render::item_list(&response))
 }
 
 async fn show(client: &KomoClient, id: &str) -> Outcome {
     let detail = client
-        .matter(&ItemId::from_raw(id), session().as_ref())
+        .item(&ItemId::from_raw(id), session().as_ref())
         .await
         .map_err(|e| e.to_string())?;
-    Ok(render::matter_show(&detail))
+    Ok(render::item_show(&detail))
 }
 
 #[cfg(test)]

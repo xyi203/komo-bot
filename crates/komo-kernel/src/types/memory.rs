@@ -185,7 +185,9 @@ pub struct RecallDiagnostics {
     /// 事项组因 `matter_tokens` 预算放不下、被截掉的条数（`docs/goals.md` §5）。截掉的不回落
     /// 到任何检索路。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub matters_over_budget: Option<u32>,
+    // 线上与存盘的键不动：代码里叫 `items_over_budget`，序列化仍是 `matters_over_budget`。
+    #[serde(rename = "matters_over_budget")]
+    pub items_over_budget: Option<u32>,
     /// 留下的候选的两臂分数（§9.4）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub arm_scores: Vec<ArmScore>,
@@ -244,7 +246,9 @@ pub struct Injection {
     pub uses: Vec<super::turn::MemoryUse>,
     /// 事项组展示了哪些事项的哪一版（`docs/goals.md` §5）；与 `uses` 分开记。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub matter_uses: Vec<super::item::ItemUse>,
+    // 存盘的键不动：序列化仍是 `matter_uses`。
+    #[serde(rename = "matter_uses")]
+    pub item_uses: Vec<super::item::ItemUse>,
     /// 召回诊断。**不参与相等**：同一块沿用时它变（`reused_pin`），不该被当成换了一块。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diagnostics: Option<RecallDiagnostics>,
@@ -263,7 +267,7 @@ pub struct ExternalText {
 
 impl PartialEq for Injection {
     fn eq(&self, other: &Self) -> bool {
-        self.text == other.text && self.uses == other.uses && self.matter_uses == other.matter_uses
+        self.text == other.text && self.uses == other.uses && self.item_uses == other.item_uses
     }
 }
 

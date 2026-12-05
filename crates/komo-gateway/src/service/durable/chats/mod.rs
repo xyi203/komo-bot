@@ -117,7 +117,7 @@ impl DurableCore {
         let Some(state) = self.gateway() else {
             return Ok(None);
         };
-        let session = match state.matters.chat_of(&ItemId::from_raw(goal)).await {
+        let session = match state.items.chat_of(&ItemId::from_raw(goal)).await {
             Ok(Some(session)) => session,
             Ok(None) | Err(ItemFailure::Repo(RepoError::NotFound { .. })) => return Ok(None),
             Err(error) => return Err(SessionError::Internal(error.to_string())),
@@ -137,18 +137,18 @@ impl DurableCore {
             return Ok(HashMap::new());
         };
         let pairs = state
-            .matters
+            .items
             .chats()
             .await
             .map_err(|error| SessionError::Internal(error.to_string()))?;
         let mut out = HashMap::new();
         for (id, session) in pairs {
-            if let Ok(matter) = state.matters.get(&id).await {
+            if let Ok(item) = state.items.get(&id).await {
                 out.insert(
                     session,
                     ChatGoal {
                         id,
-                        title: matter.title,
+                        title: item.title,
                     },
                 );
             }

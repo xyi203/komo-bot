@@ -152,12 +152,10 @@ async fn two_agents_keep_their_sessions_prompts_and_tools_apart() {
     gateway.stop().await;
 }
 
-/// 受理之后改 Profile（改 `instructions` 与模型）：在飞的 Run **下一次请求**就是新的那一版（每个阶段按
-/// 名字解析），已经发出去的那次请求仍是发出时的；之后新受理的 Run 同样用新的。
-///
-/// 与 Legacy 的 `editing_a_profile_leaves_a_run_in_flight_on_its_own_version` 相反：Legacy 整份身份受理时
-/// 冻结，续跑那一段仍是第一版；新存储里"冻结"只管已经开始的请求（模型 / effort / 预算在 checkpoint 里），
-/// 指令与能力面每次请求前重算——操作者改了 Profile 就是希望之后的请求生效。
+/// 受理之后改 Profile（改 `instructions` 与模型）：**模型**每次请求前按名字重新解析，在飞的 Run 下一次
+/// 请求就是新模型；**系统段**（含身份指令）在一个 head 内逐字节不变（`docs/lean.md` §4.1，否则每次改动都
+/// 打掉整段前缀缓存），同一会话里不论是续跑还是之后新受理的 Run 都沿用已展示的第一版，要等下一个 head
+/// （新会话、压缩）才换成第二版。
 #[tokio::test]
 async fn editing_a_profile_applies_from_the_next_request_of_a_run_in_flight() {
     let gate = Gate::new();
@@ -168,6 +166,8 @@ async fn editing_a_profile_applies_from_the_next_request_of_a_run_in_flight() {
             text_round(2, "跑完了。"),
         ],
         // 改完 Profile 之后新受理的那一条：只要一句话。
+        vec![text_round(1, "好。")],
+        // 新会话（新 head）里的一条。
         vec![text_round(1, "好。")],
     ]);
     let recording = RecordingStream::new(Arc::clone(&llm) as Arc<dyn komo_llm::ModelStream>);
@@ -191,20 +191,36 @@ async fn editing_a_profile_applies_from_the_next_request_of_a_run_in_flight() {
     let next = submit(&gateway, &session, "inflight-2", "再说一句").await;
     gateway.wait_run(&next.run).await;
 
+    let fresh = open_session(&gateway).await;
+    let fresh_run = submit(&gateway, &fresh, "inflight-3", "新会话").await;
+    gateway.wait_run(&fresh_run.run).await;
+
     let seen = recording.seen();
-    assert_eq!(seen.len(), 3, "{seen:#?}");
+    assert_eq!(seen.len(), 4, "{seen:#?}");
     // 已经发出去的那次请求：第一版指令、发出时的模型。
     assert!(seen[0].system_prompt.contains(FIRST), "{:?}", seen[0]);
     assert!(!seen[0].system_prompt.contains(SECOND), "{:?}", seen[0]);
     assert_eq!(seen[0].model, "gpt-test");
-    // 同一个 Run 的下一次请求（gate 之后）：按名字重新解析，是第二版。
+    // 同一个 Run 的下一次请求（gate 之后）：模型按名字重新解析，是新的；系统段钉在这个 head，仍是第一版。
     assert!(seen[1].continuing, "{:?}", seen[1]);
-    assert!(seen[1].system_prompt.contains(SECOND), "{:?}", seen[1]);
-    assert!(!seen[1].system_prompt.contains(FIRST), "{:?}", seen[1]);
+    assert!(seen[1].system_prompt.contains(FIRST), "{:?}", seen[1]);
+    assert!(!seen[1].system_prompt.contains(SECOND), "{:?}", seen[1]);
     assert_eq!(seen[1].model, "gpt-test-2");
-    // 之后新受理的 Run 同样。
-    assert!(seen[2].system_prompt.contains(SECOND), "{:?}", seen[2]);
+    assert_eq!(
+        seen[1].system_prompt, seen[0].system_prompt,
+        "一个 head 内系统提示逐字节不变"
+    );
+    // 同一会话之后新受理的 Run：同一个 head，系统段不变，模型是新的。
+    assert_eq!(
+        seen[2].system_prompt, seen[0].system_prompt,
+        "{:?}",
+        seen[2]
+    );
     assert_eq!(seen[2].model, "gpt-test-2");
+    // 新会话是新的 head：第二版指令。
+    assert!(seen[3].system_prompt.contains(SECOND), "{:?}", seen[3]);
+    assert!(!seen[3].system_prompt.contains(FIRST), "{:?}", seen[3]);
+    assert_eq!(seen[3].model, "gpt-test-2");
 
     gateway.stop().await;
 }
@@ -407,8 +423,8 @@ async fn user_entries(
 }
 
 /// 重启时正有一次请求在飞：恢复后**重发同一份请求**——用发出时冻结的模型与消息（checkpoint 里的
-/// `cutoff` 之前的 entry，系统段也在其中），而不是磁盘上现在这一版；同一个 Run 的下一次请求再按名字
-/// 重新解析，是新的一版。
+/// `cutoff` 之前的 entry，系统段也在其中），而不是磁盘上现在这一版；同一个 Run 的下一次请求模型按名字
+/// 重新解析，是新的一版，系统段仍钉在这个 head 里（`docs/lean.md` §4.1），第二版要等下一个 head。
 ///
 /// 对应 Legacy 的 `a_restart_resumes_a_run_on_its_own_frozen_identity`：那里停在"结果不明"的介入上、重启后
 /// 用 `run.accepted` 里的整份身份。新存储停在介入上的状态不存在，能在重启后"接着跑"的是在飞的请求；
@@ -463,8 +479,8 @@ async fn a_restart_resumes_an_in_flight_request_on_its_frozen_model_and_prompt()
     assert!(seen[1].continuing, "{:?}", seen[1]);
     assert_eq!(seen[1].model, "gpt-test-2", "下一次请求按当前配置解析");
     assert!(
-        seen[1].system_prompt.contains(SECOND) && !seen[1].system_prompt.contains(FIRST),
-        "{}",
+        seen[1].system_prompt.contains(FIRST) && !seen[1].system_prompt.contains(SECOND),
+        "系统段钉在这个 head，下一次请求也不换：{}",
         seen[1].system_prompt
     );
 

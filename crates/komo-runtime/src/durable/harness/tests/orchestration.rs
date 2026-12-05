@@ -408,11 +408,12 @@ async fn an_answer_under_a_contract_is_reported_without_a_status_line() {
     world.script.reply_for("CHILD check", r#"{"ok": true}"#);
     let request = task::Request {
         contract: Some(
-            serde_json::from_value(json!({
+            // HTTP 层把 `--contract` 的裸 schema 包成 `{schema}`（`http/v2/orchestrate.rs::contract_of`），这里直接给包好的。
+            serde_json::from_value(json!({ "schema": {
                 "type": "object",
                 "required": ["ok"],
                 "properties": { "ok": { "type": "boolean" } }
-            }))
+            }}))
             .expect("契约"),
         ),
         ..spawn_request("CHILD check", "查")

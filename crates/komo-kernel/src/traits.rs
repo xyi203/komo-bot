@@ -327,7 +327,7 @@ pub trait ItemRepo: Send + Sync {
     /// `expected_revision = None`：新建（id 已在就报错）。`Some(n)`：库里那一行的
     /// revision 必须是 `n`，否则 [`RepoError::VersionConflict`]，什么都不写；对上了就
     /// 整行换成 `matter`（revision 由调用方算好）。
-    async fn put(&self, matter: Item, expected_revision: Option<u32>) -> Result<Item, RepoError>;
+    async fn put(&self, item: Item, expected_revision: Option<u32>) -> Result<Item, RepoError>;
 
     /// 目标绑定的支线对话（会话 id，`docs/redesign.md` P22）；没绑定是 `None`，事项不存在
     /// [`RepoError::NotFound`]。只是记下的 id：那段会话还活不活着由调用方看。

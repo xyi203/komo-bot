@@ -142,7 +142,7 @@ impl Telegram {
                 .map(|(at, option)| {
                     (
                         option.clone(),
-                        callback_data(&question.matter, &question.id, at),
+                        callback_data(&question.item, &question.id, at),
                     )
                 })
                 .collect()
@@ -159,15 +159,15 @@ impl Telegram {
 
 /// 问题卡按钮的 `callback_data`：`ia:<Item id>:<问题句柄>:<第几个选项>`。选项原文不放进去（64 字节放不下），
 /// 点的时候按序号回问题里取。
-fn callback_data(matter: &str, question: &str, option: usize) -> String {
-    format!("ia:{matter}:{question}:{option}")
+fn callback_data(item: &str, question: &str, option: usize) -> String {
+    format!("ia:{item}:{question}:{option}")
 }
 
 fn parse_callback_data(data: &str) -> Option<(&str, &str, usize)> {
     let rest = data.strip_prefix("ia:")?;
     let (rest, option) = rest.rsplit_once(':')?;
-    let (matter, question) = rest.rsplit_once(':')?;
-    Some((matter, question, option.parse().ok()?))
+    let (item, question) = rest.rsplit_once(':')?;
+    Some((item, question, option.parse().ok()?))
 }
 
 /// 起长轮询（`background::spawn` 里调）。没开就什么都不做。
@@ -259,12 +259,12 @@ async fn handle_callback(state: &Arc<GatewayState>, operator: i64, callback: Cal
         return;
     }
     let toast = async {
-        let (matter, question, option) = callback
+        let (item, question, option) = callback
             .data
             .as_deref()
             .and_then(parse_callback_data)
             .ok_or_else(|| "看不懂这个按钮".to_owned())?;
-        let id = komo_kernel::types::ids::ItemId::from_raw(matter);
+        let id = komo_kernel::types::ids::ItemId::from_raw(item);
         let core = state.core().map_err(|error| error.to_string())?;
         let notes = crate::service::items::notes_of(core, &id)
             .await
@@ -519,10 +519,10 @@ mod tests {
 
     #[test]
     fn a_question_button_round_trips_through_callback_data() {
-        let matter = "0192f3a4-7b1c-7d2e-8a3f-4b5c6d7e8f90";
-        let data = callback_data(matter, "q12", 3);
+        let item = "0192f3a4-7b1c-7d2e-8a3f-4b5c6d7e8f90";
+        let data = callback_data(item, "q12", 3);
         assert!(data.len() <= 64, "Bot API 只收 64 字节：{data}");
-        assert_eq!(parse_callback_data(&data), Some((matter, "q12", 3)));
+        assert_eq!(parse_callback_data(&data), Some((item, "q12", 3)));
         assert_eq!(parse_callback_data("别的按钮"), None);
         assert_eq!(parse_callback_data("ia:x:q1:不是数字"), None);
     }

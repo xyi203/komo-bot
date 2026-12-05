@@ -759,7 +759,7 @@ impl KomoClient {
     // ---- /v1/matters ----
 
     /// 目标与领域的清单（`docs/goals.md` §4）。默认只列未结案的。
-    pub async fn matters(&self, query: &ItemListQuery) -> ClientResult<ItemListResponse> {
+    pub async fn items(&self, query: &ItemListQuery) -> ClientResult<ItemListResponse> {
         let mut params: Vec<(&str, String)> = Vec::new();
         if let Some(kind) = &query.kind {
             params.push(("kind", kind.as_str().to_string()));
@@ -773,58 +773,56 @@ impl KomoClient {
         self.get_with("/v1/matters", &params).await
     }
 
-    pub async fn matter(
+    pub async fn item(
         &self,
-        matter: &ItemId,
+        item: &ItemId,
         session: Option<&SessionId>,
     ) -> ClientResult<ItemDetail> {
         let params: Vec<(&str, String)> = session
             .map(|session| ("session", session.to_string()))
             .into_iter()
             .collect();
-        self.get_with(&format!("/v1/matters/{matter}"), &params)
-            .await
+        self.get_with(&format!("/v1/matters/{item}"), &params).await
     }
 
-    pub async fn matter_add(&self, request: &ItemAddRequest) -> ClientResult<ItemDetail> {
+    pub async fn item_add(&self, request: &ItemAddRequest) -> ClientResult<ItemDetail> {
         self.post("/v1/matters", request).await
     }
 
-    pub async fn matter_act(
+    pub async fn item_act(
         &self,
-        matter: &ItemId,
+        item: &ItemId,
         verb: ItemVerb,
         request: &ItemActionRequest,
     ) -> ClientResult<ItemDetail> {
-        self.post(&format!("/v1/matters/{matter}/{verb}"), request)
+        self.post(&format!("/v1/matters/{item}/{verb}"), request)
             .await
     }
 
     /// `komo item note|ask|answer`：评论、向主人提问、答复。
-    pub async fn matter_note(
+    pub async fn item_note(
         &self,
-        matter: &ItemId,
+        item: &ItemId,
         request: &ItemNoteRequest,
     ) -> ClientResult<ItemNoteReply> {
-        self.post(&format!("/v1/matters/{matter}/note"), request)
+        self.post(&format!("/v1/matters/{item}/note"), request)
             .await
     }
 
-    pub async fn matter_ask(
+    pub async fn item_ask(
         &self,
-        matter: &ItemId,
+        item: &ItemId,
         request: &ItemAskRequest,
     ) -> ClientResult<ItemNoteReply> {
-        self.post(&format!("/v1/matters/{matter}/ask"), request)
-            .await
+        self.post(&format!("/v1/matters/{item}/ask"), request).await
     }
 
-    pub async fn matter_answer(
+    pub async fn item_answer(
         &self,
-        matter: &ItemId,
+        item: &ItemId,
         request: &ItemAnswerRequest,
     ) -> ClientResult<ItemNoteReply> {
-        self.post(&format!("/v1/matters/{matter}/answer"), request)
+        self.post(&format!("/v1/matters/{item}/answer"), request)
             .await
     }
 
@@ -1524,6 +1522,8 @@ mod wire_tests {
                 &InterventionAnswerRequest {
                     verdict: InterventionVerdict::Satisfied,
                     request_key: None,
+                    session: None,
+                    run: None,
                 },
             )
             .await
@@ -1603,6 +1603,8 @@ mod wire_tests {
                 &InterventionAnswerRequest {
                     verdict: InterventionVerdict::Abandon,
                     request_key: None,
+                    session: None,
+                    run: None,
                 },
             )
             .await

@@ -28,23 +28,23 @@ pub(crate) async fn list(
     if let Some(session) = &query.session {
         gate(state, session).await?;
     }
-    let matters = state
-        .matters
+    let items = state
+        .items
         .list(query.kind, query.all)
         .await
         .map_err(failure)?;
-    let schedules = schedule::schedules_of(state, &matters).await?;
+    let schedules = schedule::schedules_of(state, &items).await?;
     // 在等你的目标（P16）：读不出来不拖垮列表，只是这一回不标。
-    let waiting = match state.core()?.waiting_by_goal(&matters).await {
+    let waiting = match state.core()?.waiting_by_goal(&items).await {
         Ok(waiting) => waiting.into_iter().collect(),
         Err(error) => {
             tracing::warn!(%error, "目标列表的「在等你」没算出来");
             Default::default()
         }
     };
-    let (status, asks) = items::statuses(state, &matters).await?;
+    let (status, asks) = items::statuses(state, &items).await?;
     Ok(ItemListResponse {
-        matters,
+        items,
         schedules,
         waiting,
         status,
@@ -56,12 +56,12 @@ pub(crate) async fn list(
 /// 一条事项的详情：目标本身加它的定时（`fired` 只有 `run` 动词带）。
 pub(crate) async fn detail_of(
     state: &GatewayState,
-    matter: Item,
+    item: Item,
     fired: Option<ManualCronRunResponse>,
 ) -> OperationResult<ItemDetail> {
-    let schedule = schedule::schedule_of(state, &matter.id).await?;
+    let schedule = schedule::schedule_of(state, &item.id).await?;
     Ok(ItemDetail {
-        matter,
+        item,
         schedule,
         fired,
         overview: None,
@@ -99,18 +99,14 @@ pub(crate) async fn add(
         }
         None => None,
     };
-    let matter = state
-        .matters
-        .add(&request, &caller)
-        .await
-        .map_err(failure)?;
+    let item = state.items.add(&request, &caller).await.map_err(failure)?;
     if let Some(mut job) = job {
-        job.id = CronJobId::from_raw(matter.id.as_str());
-        job.item = Some(matter.id.clone());
-        job.name = matter.title.clone();
+        job.id = CronJobId::from_raw(item.id.as_str());
+        job.item = Some(item.id.clone());
+        job.name = item.title.clone();
         state.cron.put(job).await?;
     }
-    let detail = detail_of(state, matter, None).await?;
+    let detail = detail_of(state, item, None).await?;
     idempotency.remember(request.request_key.as_ref(), &hash, &detail);
     Ok(detail)
 }
@@ -163,23 +159,23 @@ pub(crate) async fn act(
             ));
         }
     }
-    let matter = state
-        .matters
+    let item = state
+        .items
         .apply_with_wake(&id, verb, &request, &caller, wake)
         .await
         .map_err(failure)?;
     if matches!(verb, ItemVerb::Done | ItemVerb::Drop) {
-        journal_close(state, &caller, &matter, verb).await;
+        journal_close(state, &caller, &item, verb).await;
     }
     // 结案时提醒还挂着的触发器：不自动删，触发器可能另有用途（§8）。
     let still_linked = if matches!(verb, ItemVerb::Done | ItemVerb::Drop | ItemVerb::Retire) {
-        matter.triggers.clone()
+        item.triggers.clone()
     } else {
         Vec::new()
     };
     let detail = ItemDetail {
         still_linked,
-        ..detail_of(state, matter, None).await?
+        ..detail_of(state, item, None).await?
     };
     idempotency.remember(request.request_key.as_ref(), &hash, &detail);
     Ok(detail)
@@ -187,7 +183,7 @@ pub(crate) async fn act(
 
 /// Item 结案（done / canceled）时在当月 journal 记一行（`docs/lean.md` §7.9）。记在动手的那个会话的
 /// Agent 名下，终端里动手的记在默认 Agent 名下。写不进去只记日志：不挡结案。
-async fn journal_close(state: &GatewayState, caller: &Caller, matter: &Item, verb: ItemVerb) {
+async fn journal_close(state: &GatewayState, caller: &Caller, item: &Item, verb: ItemVerb) {
     let config = state.snapshot();
     let mut agent = config.agent.default_agent.clone();
     if let Caller::Run { session, .. } = caller
@@ -207,8 +203,8 @@ async fn journal_close(state: &GatewayState, caller: &Caller, matter: &Item, ver
         &agent,
     ));
     let date = super::durable::background::tidy_up::today(state);
-    if let Err(error) = files.journal(date, &format!("{} {outcome} {}", matter.id, matter.title)) {
-        tracing::warn!(%error, agent, item = %matter.id, "Item 结案的 journal 没记下来");
+    if let Err(error) = files.journal(date, &format!("{} {outcome} {}", item.id, item.title)) {
+        tracing::warn!(%error, agent, item = %item.id, "Item 结案的 journal 没记下来");
     }
 }
 
@@ -223,23 +219,23 @@ async fn act_on_schedule(
     request: &ItemActionRequest,
     caller: &Caller,
 ) -> OperationResult<ItemDetail> {
-    let matter = state.matters.get(id).await.map_err(failure)?;
+    let item = state.items.get(id).await.map_err(failure)?;
     if let Some(kind) = request.kind
-        && kind != matter.kind
+        && kind != item.kind
     {
         return Err(OperationError::invalid(format!(
             "{id} 是{}，不是{}：用 `komo {}`",
-            matter.kind.label(),
+            item.kind.label(),
             kind.label(),
-            matter.kind
+            item.kind
         )));
     }
     if let Some(expected) = request.expected_revision
-        && expected != matter.revision
+        && expected != item.revision
     {
         return Err(komo_kernel::traits::RepoError::VersionConflict {
             expected,
-            actual: matter.revision,
+            actual: item.revision,
         }
         .into());
     }
@@ -264,19 +260,19 @@ async fn act_on_schedule(
     }
     if verb.is_commitment() {
         state
-            .matters
+            .items
             .commitment_evidence(caller, verb.as_str())
             .await
             .map_err(failure)?;
     }
-    if verb != ItemVerb::Unschedule && matter.state.is_closed() {
+    if verb != ItemVerb::Unschedule && item.state.is_closed() {
         return Err(OperationError::new(
             ErrorCode::Conflict,
             format!(
                 "{} {id} 已经是 {}，不再追踪：定时不给结案的{}设置或触发（先 reopen）",
-                matter.kind.label(),
-                matter.state,
-                matter.kind.label()
+                item.kind.label(),
+                item.state,
+                item.kind.label()
             ),
         ));
     }
@@ -296,26 +292,26 @@ async fn act_on_schedule(
                 state,
                 job_id.clone(),
                 Some(id.clone()),
-                &matter.title,
-                matter.description.as_deref(),
+                &item.title,
+                item.description.as_deref(),
                 existing,
                 spec,
             )?;
             schedule::store_job(state, job, definition_changed).await?;
-            detail_of(state, matter, None).await
+            detail_of(state, item, None).await
         }
         ItemVerb::Unschedule => {
             if !state.cron.remove(&job_id).await? {
                 return Err(OperationError::invalid(format!(
                     "{} {id} 没有定时",
-                    matter.kind.label()
+                    item.kind.label()
                 )));
             }
-            detail_of(state, matter, None).await
+            detail_of(state, item, None).await
         }
         ItemVerb::Run => {
             let fired = schedule::run_now(state, &job_id).await?;
-            detail_of(state, matter, Some(fired)).await
+            detail_of(state, item, Some(fired)).await
         }
         _ => unreachable!("is_schedule 只有这三个"),
     }
@@ -429,12 +425,12 @@ mod tests {
             done_means: Some("做完".into()),
         };
         let shipped = state
-            .matters
+            .items
             .add(&add("盯 owl 发布"), &Caller::Operator)
             .await
             .unwrap();
         let dropped = state
-            .matters
+            .items
             .add(&add("换域名"), &Caller::Operator)
             .await
             .unwrap();

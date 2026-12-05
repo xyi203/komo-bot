@@ -21,7 +21,7 @@ use komo_kernel::types::status::{RetryCause, RunState, SessionState, ToolCallSta
 
 mod item;
 pub use item::{
-    matter_changed, matter_line, matter_list, matter_show, note_reply, task_stopped, worker_list,
+    item_changed, item_line, item_list, item_show, note_reply, task_stopped, worker_list,
 };
 
 /// 状态那一格：`Waiting` 时把**理由**接上（§8.4）。
@@ -345,7 +345,7 @@ fn recall_line(recall: &RecallDiagnostics) -> String {
     if let Some(over) = recall.conventions_over_budget.filter(|over| *over > 0) {
         cells.push(format!("约定超出预算 {over} 条"));
     }
-    if let Some(over) = recall.matters_over_budget.filter(|over| *over > 0) {
+    if let Some(over) = recall.items_over_budget.filter(|over| *over > 0) {
         cells.push(format!("事项超出预算 {over} 条"));
     }
     cells.join(" · ")

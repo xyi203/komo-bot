@@ -274,7 +274,7 @@ async fn a_run_without_user_words_can_progress_but_not_commit() {
 
 /// 给别人用的 Agent（`memory = private / off`）的会话：读写一律拒（§2）。
 #[tokio::test]
-async fn a_private_or_off_session_cannot_see_or_change_matters() {
+async fn a_private_or_off_session_cannot_see_or_change_items() {
     let gateway = start(0).await;
     post(
         &gateway,

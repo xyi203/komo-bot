@@ -41,7 +41,7 @@ impl ItemRepo for TursoItemRepo {
                         .await
                         .map_err(map_toasty)?
                     {
-                        Some(row) => Ok(Some(matter_from_row(&row)?)),
+                        Some(row) => Ok(Some(item_from_row(&row)?)),
                         None => Ok(None),
                     }
                 }) as BoxFuture<'_, Result<Option<Item>, StoreError>>
@@ -63,14 +63,14 @@ impl ItemRepo for TursoItemRepo {
                     rows.sort_by(|a, b| a.id.cmp(&b.id));
                     let mut out = Vec::with_capacity(rows.len());
                     for row in &rows {
-                        let matter = matter_from_row(row)?;
-                        if kind.is_some_and(|kind| kind != matter.kind) {
+                        let item = item_from_row(row)?;
+                        if kind.is_some_and(|kind| kind != item.kind) {
                             continue;
                         }
-                        if !include_closed && matter.state.is_closed() {
+                        if !include_closed && item.state.is_closed() {
                             continue;
                         }
-                        out.push(matter);
+                        out.push(item);
                     }
                     Ok(out)
                 }) as BoxFuture<'_, Result<Vec<Item>, StoreError>>
@@ -79,37 +79,37 @@ impl ItemRepo for TursoItemRepo {
             .map_err(RepoError::from)
     }
 
-    async fn put(&self, matter: Item, expected_revision: Option<u32>) -> Result<Item, RepoError> {
+    async fn put(&self, item: Item, expected_revision: Option<u32>) -> Result<Item, RepoError> {
         self.db
             .with_write_retry(move |ex| {
-                let matter = matter.clone();
+                let item = item.clone();
                 Box::pin(async move {
-                    let existing = ItemRow::filter_by_id(matter.id.as_str())
+                    let existing = ItemRow::filter_by_id(item.id.as_str())
                         .first()
                         .exec(ex)
                         .await
                         .map_err(map_toasty)?;
-                    let evidence = encode(&matter.evidence)?;
-                    let triggers = encode(&matter.triggers)?;
-                    let due = matter.due.map(|due| due.to_string());
+                    let evidence = encode(&item.evidence)?;
+                    let triggers = encode(&item.triggers)?;
+                    let due = item.due.map(|due| due.to_string());
                     match (existing, expected_revision) {
                         (None, None) => {
                             toasty::create!(ItemRow {
-                                id: matter.id.as_str(),
-                                revision: i64::from(matter.revision),
-                                kind: matter.kind.as_str(),
-                                title: matter.title.clone(),
-                                state: matter.state.as_str(),
-                                next: matter.next.clone(),
-                                waiting_for: matter.waiting_for.clone(),
+                                id: item.id.as_str(),
+                                revision: i64::from(item.revision),
+                                kind: item.kind.as_str(),
+                                title: item.title.clone(),
+                                state: item.state.as_str(),
+                                next: item.next.clone(),
+                                waiting_for: item.waiting_for.clone(),
                                 due: due,
-                                standard: matter.standard.clone(),
+                                standard: item.standard.clone(),
                                 evidence: evidence,
-                                created_at: to_ts(matter.created_at),
-                                updated_at: to_ts(matter.updated_at),
-                                closed_at: to_ts_opt(matter.closed_at),
+                                created_at: to_ts(item.created_at),
+                                updated_at: to_ts(item.updated_at),
+                                closed_at: to_ts_opt(item.closed_at),
                                 triggers: triggers,
-                                description: matter.description.clone(),
+                                description: item.description.clone(),
                                 // 新建的目标没有定时；定时只由 `CronRepo` 写。
                                 schedule: None::<String>,
                                 schedule_status: "active",
@@ -117,18 +117,18 @@ impl ItemRepo for TursoItemRepo {
                                 last_error: None::<String>,
                                 migrated_from: None::<String>,
                                 chat_session: None::<String>,
-                                done_means: matter.done_means.clone(),
+                                done_means: item.done_means.clone(),
                             })
                             .exec(ex)
                             .await
                             .map_err(map_toasty)?;
                         }
                         (Some(_), None) => {
-                            return Err(StoreError::Other(format!("事项 {} 已经存在", matter.id)));
+                            return Err(StoreError::Other(format!("事项 {} 已经存在", item.id)));
                         }
                         (None, Some(_)) => {
                             return Err(StoreError::NotFound {
-                                what: format!("事项 {}", matter.id),
+                                what: format!("事项 {}", item.id),
                             });
                         }
                         (Some(mut row), Some(expected)) => {
@@ -137,19 +137,19 @@ impl ItemRepo for TursoItemRepo {
                                 return Err(StoreError::VersionConflict { expected, actual });
                             }
                             row.update()
-                                .revision(i64::from(matter.revision))
-                                .title(matter.title.clone())
-                                .state(matter.state.as_str())
-                                .next(matter.next.clone())
-                                .waiting_for(matter.waiting_for.clone())
+                                .revision(i64::from(item.revision))
+                                .title(item.title.clone())
+                                .state(item.state.as_str())
+                                .next(item.next.clone())
+                                .waiting_for(item.waiting_for.clone())
                                 .due(due)
-                                .standard(matter.standard.clone())
-                                .done_means(matter.done_means.clone())
+                                .standard(item.standard.clone())
+                                .done_means(item.done_means.clone())
                                 .evidence(evidence)
-                                .updated_at(to_ts(matter.updated_at))
-                                .closed_at(to_ts_opt(matter.closed_at))
+                                .updated_at(to_ts(item.updated_at))
+                                .closed_at(to_ts_opt(item.closed_at))
                                 .triggers(triggers)
-                                .description(matter.description.clone())
+                                .description(item.description.clone())
                                 // 定时的列（schedule / schedule_status / next_run_at / last_error）
                                 // 一个字都不写：它们归 `CronRepo`，这里带着旧值写回会把调度器刚推进的
                                 // 槽位盖回去。绑定的支线（chat_session）同理，只由 `set_chat` 写。
@@ -158,7 +158,7 @@ impl ItemRepo for TursoItemRepo {
                                 .map_err(map_toasty)?;
                         }
                     }
-                    Ok(matter)
+                    Ok(item)
                 }) as BoxFuture<'_, Result<Item, StoreError>>
             })
             .await
@@ -236,7 +236,7 @@ impl ItemRepo for TursoItemRepo {
     }
 }
 
-fn matter_from_row(row: &ItemRow) -> Result<Item, StoreError> {
+fn item_from_row(row: &ItemRow) -> Result<Item, StoreError> {
     let corrupt = |what: String| StoreError::Corrupt(format!("事项 {}：{what}", row.id));
     Ok(Item {
         id: ItemId::from_raw(row.id.clone()),
@@ -282,7 +282,7 @@ mod tests {
     }
 
     fn goal(id: &str) -> Item {
-        let mut matter = NewItem {
+        let mut item = NewItem {
             kind: ItemKind::Goal,
             title: "这周把 owl 的发布观察做完".into(),
             next: Some("看 AB 组的 5xx".into()),
@@ -292,7 +292,7 @@ mod tests {
         }
         .build(ItemId::from_raw(id), T0)
         .unwrap();
-        matter.evidence.push(Evidence {
+        item.evidence.push(Evidence {
             reference: EvidenceRef::Event {
                 session: SessionId::from_raw("sess-1"),
                 event: EventId::from_raw("evt-1"),
@@ -302,7 +302,7 @@ mod tests {
             observed_at: T0,
             extracted_from_run: Some(RunId::from_raw("run-1")),
         });
-        matter
+        item
     }
 
     fn area(id: &str) -> Item {
@@ -320,7 +320,7 @@ mod tests {
 
     /// 存进去什么读出来就是什么：截止日期、证据、纳秒时间、结案时间都不丢。
     #[tokio::test]
-    async fn a_matter_round_trips_through_the_row() {
+    async fn an_item_round_trips_through_the_row() {
         let (repo, _dir) = temp().await;
         let stored = repo.put(goal("g-1"), None).await.unwrap();
         assert_eq!(repo.get(&stored.id).await.unwrap(), Some(stored.clone()));
@@ -391,7 +391,7 @@ mod tests {
 
     /// 清单默认只给未结案的，按创建先后；可按种类筛。
     #[tokio::test]
-    async fn the_list_hides_closed_matters_unless_asked() {
+    async fn the_list_hides_closed_items_unless_asked() {
         let (repo, _dir) = temp().await;
         let g1 = repo.put(goal("g-1"), None).await.unwrap();
         repo.put(area("g-2"), None).await.unwrap();

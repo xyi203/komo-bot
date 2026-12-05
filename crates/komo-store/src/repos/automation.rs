@@ -116,7 +116,7 @@ pub(crate) fn not_a_goal(id: &str) -> StoreError {
     }
 }
 
-fn job_from_row(row: &AutomationRow, matter: Option<&ItemRow>) -> Result<CronJob, StoreError> {
+fn job_from_row(row: &AutomationRow, item: Option<&ItemRow>) -> Result<CronJob, StoreError> {
     let def: ScheduleDef = decode(&row.def, "automations.def")?;
     Ok(CronJob {
         id: CronJobId::from_raw(row.id.clone()),
@@ -125,8 +125,7 @@ fn job_from_row(row: &AutomationRow, matter: Option<&ItemRow>) -> Result<CronJob
         trigger: def.trigger,
         // 没写提示词也没写命令：关联着事项就取事项的说明（活的）。
         prompt: if def.prompt.is_empty() && def.command.is_none() {
-            matter
-                .and_then(|matter| matter.description.clone())
+            item.and_then(|item| item.description.clone())
                 .unwrap_or_default()
         } else {
             def.prompt
@@ -148,7 +147,7 @@ fn job_from_row(row: &AutomationRow, matter: Option<&ItemRow>) -> Result<CronJob
 }
 
 /// 这些 automation 关联的事项（一次读出来）。
-async fn matters_of(
+async fn items_of(
     ex: &mut dyn toasty::Executor,
     rows: &[AutomationRow],
 ) -> Result<BTreeMap<String, ItemRow>, StoreError> {
@@ -160,7 +159,7 @@ async fn matters_of(
         .await
         .map_err(map_toasty)?
         .into_iter()
-        .map(|matter| (matter.id.clone(), matter))
+        .map(|item| (item.id.clone(), item))
         .collect())
 }
 
@@ -172,12 +171,12 @@ impl CronRepo for TursoAutomationRepo {
                 Box::pin(async move {
                     let mut rows = AutomationRow::all().exec(&mut *ex).await.map_err(map_toasty)?;
                     rows.sort_by(|a, b| a.id.cmp(&b.id));
-                    let matters = matters_of(ex, &rows).await?;
+                    let items = items_of(ex, &rows).await?;
                     let mut out = Vec::with_capacity(rows.len());
                     for row in &rows {
-                        let matter = row.item_id.as_ref().and_then(|id| matters.get(id));
+                        let item = row.item_id.as_ref().and_then(|id| items.get(id));
                         // 一个**存储**的定义若读不出来，跳过并 warn，不要让一行数据把整张清单带走（§10）。
-                        match job_from_row(row, matter) {
+                        match job_from_row(row, item) {
                             Ok(job) => out.push(job),
                             Err(error) => {
                                 tracing::warn!(automation = %row.id, %error, "跳过一个读不出来的 automation")
@@ -205,7 +204,7 @@ impl CronRepo for TursoAutomationRepo {
                     else {
                         return Ok(None);
                     };
-                    let matter = match &row.item_id {
+                    let item = match &row.item_id {
                         Some(item) => ItemRow::filter_by_id(item.as_str())
                             .first()
                             .exec(ex)
@@ -213,7 +212,7 @@ impl CronRepo for TursoAutomationRepo {
                             .map_err(map_toasty)?,
                         None => None,
                     };
-                    job_from_row(&row, matter.as_ref()).map(Some)
+                    job_from_row(&row, item.as_ref()).map(Some)
                 }) as BoxFuture<'_, Result<Option<CronJob>, StoreError>>
             })
             .await
@@ -230,9 +229,9 @@ impl CronRepo for TursoAutomationRepo {
                         .exec(&mut *ex)
                         .await
                         .map_err(map_toasty)?;
-                    let matter = match &job.item {
+                    let item = match &job.item {
                         Some(item) => {
-                            let Some(matter) = ItemRow::filter_by_id(item.as_str())
+                            let Some(row) = ItemRow::filter_by_id(item.as_str())
                                 .first()
                                 .exec(&mut *ex)
                                 .await
@@ -240,7 +239,7 @@ impl CronRepo for TursoAutomationRepo {
                             else {
                                 return Err(not_a_goal(item.as_str()));
                             };
-                            Some(matter)
+                            Some(row)
                         }
                         None => None,
                     };
@@ -257,7 +256,7 @@ impl CronRepo for TursoAutomationRepo {
                     // 读出来的 `prompt` 可能是现取的事项说明：原样写回去会把它冻成快照，说明之后再改就
                     // 不跟了。没有命令、提示词又正好等于当前说明的，仍存成「没写」。
                     if job.command.is_none()
-                        && matter
+                        && item
                             .as_ref()
                             .is_some_and(|m| m.description.as_deref() == Some(job.prompt.as_str()))
                     {
@@ -428,17 +427,17 @@ impl CronRepo for TursoAutomationRepo {
                     .await
                     .map_err(map_toasty)?;
                     rows.sort_by(|a, b| a.id.cmp(&b.id));
-                    let matters = matters_of(ex, &rows).await?;
+                    let items = items_of(ex, &rows).await?;
                     let mut out = Vec::new();
                     for row in &rows {
-                        let matter = row.item_id.as_ref().map(|id| matters.get(id));
+                        let item = row.item_id.as_ref().map(|id| items.get(id));
                         // 关联着事项：事项要还在追踪；事项不在了也不响。
-                        if let Some(matter) = matter
-                            && !matter.is_some_and(|matter| tracked(&matter.state))
+                        if let Some(item) = item
+                            && !item.is_some_and(|item| tracked(&item.state))
                         {
                             continue;
                         }
-                        match job_from_row(row, matter.flatten()) {
+                        match job_from_row(row, item.flatten()) {
                             Ok(job) if job.is_due(now) => out.push(job),
                             Ok(_) => {}
                             Err(error) => {
@@ -572,15 +571,15 @@ fn firing_status(raw: &str) -> FiringStatus {
 pub async fn migrate_schedules_into_automations(db: &Db) -> Result<usize, StoreError> {
     db.with_write_retry(|ex| {
         Box::pin(async move {
-            let mut matters = ItemRow::all().exec(&mut *ex).await.map_err(map_toasty)?;
-            matters.sort_by(|a, b| a.id.cmp(&b.id));
+            let mut items = ItemRow::all().exec(&mut *ex).await.map_err(map_toasty)?;
+            items.sort_by(|a, b| a.id.cmp(&b.id));
             let now = to_ts(Timestamp::now());
             let mut moved = 0usize;
-            for mut matter in matters {
-                let Some(raw) = matter.schedule.clone() else {
+            for mut item in items {
+                let Some(raw) = item.schedule.clone() else {
                     continue;
                 };
-                let already = AutomationRow::filter_by_id(matter.id.as_str())
+                let already = AutomationRow::filter_by_id(item.id.as_str())
                     .first()
                     .exec(&mut *ex)
                     .await
@@ -590,8 +589,8 @@ pub async fn migrate_schedules_into_automations(db: &Db) -> Result<usize, StoreE
                     let mut def: ScheduleDef = decode(&raw, "matters.schedule")?;
                     // 领域并进 automation：标准写进提示词（没写提示词也没写命令时，说明与标准就是到点
                     // 要做的事）。
-                    if matter.kind == "area" && def.prompt.is_empty() && def.command.is_none() {
-                        def.prompt = [matter.description.as_deref(), matter.standard.as_deref()]
+                    if item.kind == "area" && def.prompt.is_empty() && def.command.is_none() {
+                        def.prompt = [item.description.as_deref(), item.standard.as_deref()]
                             .into_iter()
                             .flatten()
                             .filter(|text| !text.trim().is_empty())
@@ -599,13 +598,13 @@ pub async fn migrate_schedules_into_automations(db: &Db) -> Result<usize, StoreE
                             .join("\n\n");
                     }
                     toasty::create!(AutomationRow {
-                        id: matter.id.as_str(),
-                        name: matter.title.clone(),
-                        item_id: Some(matter.id.clone()),
+                        id: item.id.as_str(),
+                        name: item.title.clone(),
+                        item_id: Some(item.id.clone()),
                         def: encode(&def)?,
-                        status: matter.schedule_status.clone(),
-                        next_run_at: matter.next_run_at,
-                        last_error: matter.last_error.clone(),
+                        status: item.schedule_status.clone(),
+                        next_run_at: item.next_run_at,
+                        last_error: item.last_error.clone(),
                         created_at: now,
                         updated_at: now,
                     })
@@ -615,8 +614,7 @@ pub async fn migrate_schedules_into_automations(db: &Db) -> Result<usize, StoreE
                     moved += 1;
                 }
                 // 只清定时那几列，事项本身（`revision` / `updated_at`）一个字都不动。
-                matter
-                    .update()
+                item.update()
                     .schedule(None::<String>)
                     .schedule_status(JobStatus::Active.as_str())
                     .next_run_at(0)
@@ -649,8 +647,8 @@ mod tests {
         (db, dir)
     }
 
-    async fn matter(db: &Db, id: &str, kind: ItemKind) {
-        let matter = NewItem {
+    async fn item(db: &Db, id: &str, kind: ItemKind) {
+        let item = NewItem {
             kind,
             title: "晨间摘要".into(),
             next: None,
@@ -661,7 +659,7 @@ mod tests {
         .build(ItemId::from_raw(id), NOW)
         .unwrap();
         TursoItemRepo::new(db.clone())
-            .put(matter, None)
+            .put(item, None)
             .await
             .unwrap();
     }
@@ -717,7 +715,7 @@ mod tests {
     #[tokio::test]
     async fn an_item_link_must_exist_and_one_item_can_have_several_automations() {
         let (db, _dir) = temp().await;
-        matter(&db, "g-1", ItemKind::Goal).await;
+        item(&db, "g-1", ItemKind::Goal).await;
         let repo = TursoAutomationRepo::new(db);
         assert!(matches!(
             repo.put(job("auto-x", Some("nope"))).await,
@@ -772,7 +770,7 @@ mod tests {
     async fn due_skips_paused_future_and_untracked_item_automations() {
         let (db, _dir) = temp().await;
         for id in ["g-1", "g-4"] {
-            matter(&db, id, ItemKind::Area).await;
+            item(&db, id, ItemKind::Area).await;
         }
         let repo = TursoAutomationRepo::new(db.clone());
         repo.put(job("a-1", Some("g-1"))).await.unwrap();
@@ -786,16 +784,12 @@ mod tests {
         repo.put(job("a-5", None)).await.unwrap();
 
         // g-4 不再管了：它名下的 automation 不响。
-        let matters = TursoItemRepo::new(db);
-        let read = matters
-            .get(&ItemId::from_raw("g-4"))
-            .await
-            .unwrap()
-            .unwrap();
+        let items = TursoItemRepo::new(db);
+        let read = items.get(&ItemId::from_raw("g-4")).await.unwrap().unwrap();
         let retired = transition(&read, &ItemChange::Retire, NOW)
             .unwrap()
             .unwrap();
-        matters.put(retired, Some(1)).await.unwrap();
+        items.put(retired, Some(1)).await.unwrap();
 
         let due: Vec<String> = repo
             .due(NOW)
@@ -811,7 +805,7 @@ mod tests {
     #[tokio::test]
     async fn removing_keeps_the_item_and_the_firings() {
         let (db, _dir) = temp().await;
-        matter(&db, "g-1", ItemKind::Goal).await;
+        item(&db, "g-1", ItemKind::Goal).await;
         let repo = TursoAutomationRepo::new(db.clone());
         repo.put(job("a-1", Some("g-1"))).await.unwrap();
         let id = CronJobId::from_raw("a-1");
@@ -871,14 +865,14 @@ mod tests {
     /// 迁移：目标行上的定时搬成 automations 的行（id、item 都沿用目标 id，触发历史不用改键），
     /// 目标那几列清掉；第二遍什么都不做；领域的标准写进提示词；没有定时的领域不动。
     #[tokio::test]
-    async fn the_migration_moves_matter_schedules_into_the_table_once() {
+    async fn the_migration_moves_item_schedules_into_the_table_once() {
         let (db, _dir) = temp().await;
         for (id, kind) in [
             ("g-1", ItemKind::Goal),
             ("a-1", ItemKind::Area),
             ("a-2", ItemKind::Area),
         ] {
-            matter(&db, id, kind).await;
+            item(&db, id, kind).await;
         }
         // 老办法：定时写在目标行上。
         legacy_schedule(&db, job("g-1", None)).await;

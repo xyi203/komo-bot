@@ -743,6 +743,9 @@ pub fn set_look_around(
     else {
         return Err(EditError::NotFound(format!("Agent `{agent_id}`")));
     };
+    if agent_item.is_none() {
+        return Err(EditError::NotFound(format!("Agent `{agent_id}`")));
+    }
     let Some(agent_table) = agent_item.as_table_like_mut() else {
         return Err(EditError::Invalid(format!(
             "[agents.{agent_id}] 不是表，先在文件里改"

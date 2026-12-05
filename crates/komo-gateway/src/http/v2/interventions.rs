@@ -7,6 +7,7 @@
 use axum::extract::{Path, Query, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use komo_kernel::protocol::http::ErrorCode;
 use komo_kernel::protocol::http::{
     InterventionAnswerRequest, InterventionAnswerResponse, InterventionDetail,
     InterventionListQuery, InterventionListResponse, ReconcileResponse,
@@ -52,6 +53,14 @@ async fn answer(
     Path(handle): Path<String>,
     Json(request): Json<InterventionAnswerRequest>,
 ) -> ApiResult<Json<InterventionAnswerResponse>> {
+    // 答复只能由人给出：在 Run 里（带着 `KOMO_SESSION` / `KOMO_RUN`）调用一律拒绝，与 `item answer` 一样。
+    // 先于幂等检查：被拒的请求不能靠先前记下的结果绕过去。
+    if request.session.is_some() || request.run.is_some() {
+        return Err(ApiFailure::new(
+            ErrorCode::Denied,
+            "介入的答复只能由主人给出：在网页上点选，或在终端里 komo intervention answer（不是在 komo 起的那一轮里）",
+        ));
+    }
     let hash = body_hash(&request);
     if let Some(previous) = api
         .idempotency

@@ -258,6 +258,7 @@ pub(super) async fn spawn_in_tx(
         None => tx.create_conversation_in(&session, ownership).await?,
     }
     .id;
+    let task_session = session.clone();
     let mut record = SessionRecord::new(session, child);
     record.kind = SessionKind::Task;
     record.parent_session = parent_session;
@@ -312,6 +313,7 @@ pub(super) async fn spawn_in_tx(
         stopped: false,
         goals: item.into_iter().collect(),
         workdir,
+        session: Some(task_session),
     };
     if let Some(contract) = contract {
         doc.contracts.insert(first.to_string(), contract);

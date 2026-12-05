@@ -256,6 +256,11 @@ pub struct TaskDoc {
     /// （`docs/lean.md` §7.5）。附加字段：旧 document 没有，读成 `None`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workdir: Option<String>,
+    /// 这个任务自己的 komo Session（派出时就定了）。收尾的那笔提交已经写过它的 conversation，
+    /// 表读不许排在表写之后（`ReadAfterWrite`），所以交回时 Item 的 report 评论要链到它，只能从这里取。
+    /// 附加字段：旧 document 没有，读成 `None`（评论就不带会话链接）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 /// 提交里读 `komo.task`（document 读，不是表读：排在表写之后也行）。

@@ -14,7 +14,7 @@ fn input(instructions: Option<&str>) -> ContextInput {
         workspace: PathBuf::from("/tmp/w"),
         tools: vec!["read".into()],
         mcp_servers: Vec::new(),
-        skills: None,
+        skills_dirs: Vec::new(),
         invocation: InvocationContext::Main,
         background_task: false,
     }
@@ -79,104 +79,45 @@ fn system_sections_are_keyed_in_prompt_order_and_skip_the_empty_ones() {
             path: "/w/AGENTS.md".into(),
             content: "规范".into(),
         }],
-        skills: Some("技能".into()),
+        skills_dirs: vec!["/s".into()],
         tools: vec!["bash".into()],
         ..input(Some("你是 coder。"))
     });
     let keys: Vec<&str> = sections.iter().map(|(key, _)| key.as_str()).collect();
-    assert_eq!(keys, ["instructions", "base", "project", "skills"]);
+    assert_eq!(keys, ["instructions", "base", "project"], "没有 skills 段");
     assert_eq!(sections[0].1, "你是 coder。");
     assert!(sections[1].1.starts_with("你是 komo"));
+    assert!(sections[1].1.contains("skills 在 /s"), "{}", sections[1].1);
 
     let bare = system_sections(&input(None));
     let keys: Vec<&str> = bare.iter().map(|(key, _)| key.as_str()).collect();
     assert_eq!(keys, ["base"]);
 }
 
-/// 挂了 `komo` 工具时系统提示教 Agent 用它自己查记忆（`docs/memory.md` §9.4「Agent 主动查」）；这句是
-/// 静态文字，跨轮、跨输入逐字不变，不影响前缀缓存。没挂 `komo` 就没有这一段。
+/// 一个 head 内系统提示逐字节不变：同一份事实连续装配 20 次完全相同；工具表、MCP 服务器怎么变
+/// 都不影响（lean `base` 不含会变的事实）。
 #[test]
-fn the_self_block_points_at_the_komo_tool_for_memory_and_stays_byte_stable() {
-    let with_komo = ContextInput {
-        tools: vec!["komo".into()],
-        ..input(None)
-    };
-    let first = prompt_of(&with_komo);
-    assert!(first.contains("memory.search"), "{first}");
-    assert!(first.contains("tool://komo/doc"), "{first}");
-    assert!(first.contains("约定照做，线索先核实"), "{first}");
-    // 同一份输入再装配一次逐字相同；换了工作目录之外的输入（比如召回）不会进系统段。
-    assert_eq!(first, prompt_of(&with_komo));
-    assert!(!prompt_of(&input(None)).contains("memory.search"));
+fn the_lean_prompt_is_byte_stable_across_twenty_assemblies() {
+    let first = prompt_of(&input(Some("你是 coder。")));
+    for round in 0..20 {
+        let varied = ContextInput {
+            tools: if round % 2 == 0 {
+                vec!["codemode".into()]
+            } else {
+                vec!["read".into(), "bash".into(), "komo".into()]
+            },
+            ..input(Some("你是 coder。"))
+        };
+        assert_eq!(first, prompt_of(&varied), "第 {round} 次");
+    }
 }
 
-/// 系统提示教 Agent 当场记目标（`docs/goals.md` §4）：动作写成 `komo` 工具的动作；静态文字，逐字不变。
+/// 任务会话的 worker 一句：状态行的两种写法 `report.rs` 认得出，并且告诉它没人能回答。
 #[test]
-fn the_self_block_teaches_recording_goals_with_the_komo_actions() {
-    let with_komo = ContextInput {
-        tools: vec!["komo".into()],
-        ..input(None)
-    };
-    let first = prompt_of(&with_komo);
-    for action in [
-        "goal.add",
-        "goal.wait",
-        "goal.done",
-        "goal.next",
-        "goal.link",
-        "goal.resume",
-        "goal.schedule",
-        "goal.run",
-        "session.search",
-        "task.list",
-        "memory.add",
-    ] {
-        assert!(first.contains(action), "{action}：{first}");
-    }
-    assert_eq!(first, prompt_of(&with_komo));
-    assert!(!prompt_of(&input(None)).contains("goal.add"));
-}
-
-/// 不再教模型去 shell 里跑 `komo memory/goal/area/session/cron …`：挂着 `bash` 也一样；这一段只跟着
-/// `komo` 工具走，`bash` 只带来重启 Gateway 的那句提醒（`komo gateway` 是给人用的命令，不在工具里）。
-#[test]
-fn the_self_block_follows_the_komo_tool_not_the_shell() {
-    let only_bash = prompt_of(&ContextInput {
-        tools: vec!["bash".into()],
-        ..input(None)
-    });
-    assert!(!only_bash.contains("tool://komo/doc"), "{only_bash}");
-    assert!(!only_bash.contains("memory.search"), "{only_bash}");
+fn the_worker_line_keeps_the_status_endings_and_says_nobody_can_answer() {
+    assert!(TASK_MODE_BLOCK.contains("没人能回答"), "{TASK_MODE_BLOCK}");
     assert!(
-        only_bash.contains("komo gateway restart|stop"),
-        "{only_bash}"
-    );
-
-    let both = prompt_of(&ContextInput {
-        tools: vec!["bash".into(), "komo".into()],
-        ..input(None)
-    });
-    assert!(both.contains("tool://komo/doc"), "{both}");
-    assert!(both.contains("komo gateway restart|stop"), "{both}");
-    for old in [
-        "komo memory",
-        "komo goal",
-        "komo area",
-        "komo session",
-        "komo cron",
-        "用 bash 跑 `komo",
-        "--help",
-    ] {
-        assert!(!both.contains(old), "{old}：{both}");
-    }
-
-    let only_komo = prompt_of(&ContextInput {
-        tools: vec!["komo".into()],
-        ..input(None)
-    });
-    assert!(only_komo.contains("tool://komo/doc"));
-    assert!(
-        !only_komo.contains("komo gateway"),
-        "没有 bash 就没有重启的提醒：{only_komo}"
+        TASK_MODE_BLOCK.contains("komo item ask"),
+        "{TASK_MODE_BLOCK}"
     );
 }

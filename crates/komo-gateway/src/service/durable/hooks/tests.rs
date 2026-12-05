@@ -1312,26 +1312,17 @@ async fn matters_over_budget_are_cut_and_counted() {
     );
 }
 
-/// skills 目录行同样钉住（W4b）：展示过之后注册表变了（多了 skill、重载），已展示的那份原样不动，
-/// 直到下一次 head；"没有"也钉住。
+/// 整套系统段一个 head 内钉住：展示过之后，身份指令、`base`（含 skills 目录那一句）、规范都用已展示的
+/// 那份，Profile 与注册表怎么变都不动；下一次 head（上下文里没有已展示的段）才按新事实装配。
+/// 升级前钉着的 `skills` 段原样沿用。
 #[tokio::test]
-async fn skills_section_is_pinned_until_the_next_head() {
+async fn every_section_is_pinned_until_the_next_head() {
     let dir = tempfile::tempdir().unwrap();
     let skills = dir.path().join("skills");
-    let write_skill = |name: &str, description: &str| {
-        let one = skills.join(name);
-        std::fs::create_dir_all(&one).unwrap();
-        std::fs::write(
-            one.join("SKILL.md"),
-            format!("---\nname: {name}\ndescription: {description}\n---\n正文\n"),
-        )
-        .unwrap();
-    };
-    write_skill("pr-review", "审 PR");
-    let config = config_with("", NO_MEMORY)
+    std::fs::create_dir_all(&skills).unwrap();
+    let config = config_with("instructions = \"你是甲。\"", NO_MEMORY)
         + &format!("\n[paths]\nskill_dirs = [\"{}\"]\n", skills.display());
     let world = World::new(&config, finisher()).await;
-    let state = world.gateway.state();
     let hooks = world.hooks();
     let conversation = world.conversation(Some(agent("assistant"))).await;
     let ask = [Message::user("在吗", 1)];
@@ -1341,43 +1332,41 @@ async fn skills_section_is_pinned_until_the_next_head() {
             .find(|(have, _)| have == key)
             .map(|(_, text)| text.clone())
     };
-    let shown_of = |sections: &[(String, String)]| {
-        system_message(
-            &sections
-                .iter()
-                .map(|(key, text)| (key.as_str(), text.as_str()))
-                .collect::<Vec<_>>(),
-        )
-    };
 
     let first = texts(&hooks.setup(conversation, &ask).await.unwrap().sections);
-    assert!(find(&first, "skills").is_some_and(|text| text.contains("pr-review")));
-
-    // 注册表里多了一个 skill、重载之后：已展示的原样不动；下一次 head 才带上它。
-    write_skill("log-diagnosis", "查日志");
-    crate::reload::reload(state).await.expect("新配置装得上");
-    let context = [shown_of(&first), Message::user("在吗", 2)];
-    let pinned = texts(&hooks.setup(conversation, &context).await.unwrap().sections);
-    assert_eq!(find(&pinned, "skills"), find(&first, "skills"));
-    assert!(!find(&pinned, "skills").unwrap().contains("log-diagnosis"));
-    let after_head = texts(&hooks.setup(conversation, &ask).await.unwrap().sections);
+    let keys: Vec<&str> = first.iter().map(|(key, _)| key.as_str()).collect();
+    assert_eq!(keys, ["instructions", "base"], "没有 skills 段：{first:?}");
     assert!(
-        find(&after_head, "skills").is_some_and(|text| text.contains("log-diagnosis")),
-        "{after_head:?}"
+        find(&first, "base")
+            .is_some_and(|text| text.contains(&format!("skills 在 {}", skills.display()))),
+        "{first:?}"
     );
 
-    // "没有"也钉住：展示过的基线里没有 skills 段，之后再多出 skill 也不补。
-    let bare: Vec<(String, String)> = first
-        .iter()
-        .filter(|(key, _)| key != "skills")
-        .cloned()
-        .collect();
-    let context = [shown_of(&bare), Message::user("在吗", 3)];
-    let still_bare = texts(&hooks.setup(conversation, &context).await.unwrap().sections);
-    assert_eq!(find(&still_bare, "skills"), None, "{still_bare:?}");
+    // 已展示的段（哪怕和现在算出来的不一样）一个字不换，包括身份指令与 base。
+    let stale = [
+        ("instructions", "你是乙。"),
+        ("base", "旧的 base"),
+        ("skills", "旧的目录行"),
+        ("memory", "旧的记忆"),
+    ];
+    let context = [system_message(&stale), Message::user("在吗", 2)];
+    let pinned = texts(&hooks.setup(conversation, &context).await.unwrap().sections);
+    assert_eq!(
+        pinned,
+        vec![
+            ("instructions".to_owned(), "你是乙。".to_owned()),
+            ("base".to_owned(), "旧的 base".to_owned()),
+            ("skills".to_owned(), "旧的目录行".to_owned()),
+        ],
+        "认得的段原样沿用，升级前的 memory 段由补丁去掉"
+    );
+
+    // 下一次 head：上下文里没有已展示的段，按当前事实装配。
+    let after_head = texts(&hooks.setup(conversation, &ask).await.unwrap().sections);
+    assert_eq!(after_head, first);
 }
 
-/// 同一个 profile 下，段按 instructions → base → project → skills 的顺序连成系统提示（`komo-agent`
+/// 同一个 profile 下，段按 instructions → base → project 的顺序连成系统提示（`komo-agent`
 /// 里有纯函数的组合测试）。
 #[tokio::test]
 async fn the_system_sections_follow_the_prompt_order() {
@@ -1413,10 +1402,15 @@ async fn the_system_sections_follow_the_prompt_order() {
         .join("\n\n");
     assert!(joined.starts_with("你是 coder。\n\n你是 komo"), "{joined}");
     assert!(joined.contains("项目规范"), "{joined}");
-    assert!(joined.contains("演示技能"), "{joined}");
     let keys: Vec<&str> = setup.sections.iter().map(|s| s.key.as_str()).collect();
-    assert_eq!(keys, ["instructions", "base", "project", "skills"]);
-    assert!(joined.contains("演示技能"), "skills 目录行在里面");
+    assert_eq!(keys, ["instructions", "base", "project"]);
+    assert!(
+        joined.contains(&format!(
+            "skills 在 {}",
+            dir.path().join("skills").display()
+        )),
+        "skills 目录的位置在 base 里：{joined}"
+    );
 }
 
 // ---------------------------------------------------------------- MCP

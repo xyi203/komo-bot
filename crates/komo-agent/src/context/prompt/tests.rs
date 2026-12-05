@@ -25,6 +25,8 @@ fn build(
         false,
         project_files,
         skills_dirs,
+        Path::new("/home/yi/.komo/agents/assistant"),
+        None,
     )
     .into_iter()
     .map(|(_, text)| text)
@@ -118,6 +120,8 @@ fn the_lean_base_stays_under_400_tokens() {
         "komo monitor start",
         "komo memory recall",
         "komo context show / drop / replace",
+        "/home/yi/.komo/agents/assistant：SOUL.md 是你的身份",
+        "komo memory forget",
         "NO_REPLY",
         "完整内容在给出的路径里",
         "每轮之后 komo 追加一行用量",

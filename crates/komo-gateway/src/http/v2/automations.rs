@@ -7,6 +7,9 @@
 //!   一个事项可以有不止一个 automation。原来挂在事项行上的定时启动时搬进了这张表（`id` 沿用事项 id）。
 //!   设置 / 去掉要有"用户原话"（同 `goal.schedule`：Run 里找不到用户说的话、后台任务会话被拒）。
 //!
+//! 内置项（每个开着的 Agent 一份 Tidy-up，`docs/lean.md` §7.9）也列在清单里，id 是 `tidy-up:<agent>`：`show` 看、
+//! `run` 立即整理一次，开关用 `komo tidy-up set`。
+//!
 //! 清单把两种放在一起；`show` / `remove` / `run` / `runs` 先按一次性的短号找，找不到再按 Cron 的 id（或唯一前缀）。
 
 use axum::extract::{Path, Query, State};
@@ -16,7 +19,7 @@ use komo_kernel::cron::{CronJob, Trigger};
 use komo_kernel::protocol::http::{
     AreaMigrationResponse, AutomationCreateRequest, AutomationDetail, AutomationListQuery,
     AutomationListResponse, AutomationRun, AutomationRunsResponse, AutomationSummary, CommandReply,
-    ScheduleSpec,
+    ScheduleSpec, TidyUpSetRequest,
 };
 use komo_kernel::types::handle::parse_handle;
 use komo_kernel::types::ids::{CronJobId, MatterId, SessionId};
@@ -29,12 +32,14 @@ use super::orchestrate::resolve_caller;
 use crate::http::Api;
 use crate::http::error::{ApiFailure, ApiResult};
 use crate::service::durable::SessionError;
+use crate::service::durable::background::tidy_up;
 use crate::service::durable::sessions::time_of;
 use crate::service::{matters, schedule};
 
 pub fn routes() -> Router<Api> {
     Router::new()
         .route("/v1/automations", get(list).post(create))
+        .route("/v1/tidy-up", post(tidy_up_set))
         .route("/v1/automations/area-migration", get(migrate_areas))
         .route("/v1/automations/{id}", get(show).delete(remove))
         .route("/v1/automations/{id}/run", post(run))
@@ -160,7 +165,45 @@ async fn list(
             automations.push(cron_summary(&job));
         }
     }
+    automations.extend(tidy_up::listed(state).into_iter().map(tidy_summary));
     Ok(Json(AutomationListResponse { automations }))
+}
+
+fn tidy_summary(listed: tidy_up::Listed) -> AutomationSummary {
+    AutomationSummary {
+        id: format!("tidy-up:{}", listed.agent),
+        kind: "built-in".into(),
+        title: format!("整理 MEMORY.md（{}）", listed.agent),
+        schedule: "每天一次，Agent 空闲时".into(),
+        next: jiff::Timestamp::from_millisecond(listed.next_ms).ok(),
+        state: "active".into(),
+        item: None,
+        session: None,
+        builtin: true,
+    }
+}
+
+/// `komo tidy-up set --on|--off`：改 `[agents.<id>] tidy_up`，热重载生效。
+async fn tidy_up_set(
+    State(api): State<Api>,
+    Json(request): Json<TidyUpSetRequest>,
+) -> ApiResult<Json<CommandReply>> {
+    let state = &api.state;
+    let agent = request
+        .agent
+        .clone()
+        .unwrap_or_else(|| state.snapshot().agent.default_agent.clone());
+    tidy_up::set_enabled(state, &agent, request.enabled)
+        .await
+        .map_err(ApiFailure::invalid)?;
+    Ok(Json(CommandReply {
+        handle: None,
+        text: if request.enabled {
+            format!("已开启 {agent} 的 Tidy-up")
+        } else {
+            format!("已关闭 {agent} 的 Tidy-up")
+        },
+    }))
 }
 
 fn internal(error: impl std::fmt::Display) -> ApiFailure {
@@ -173,12 +216,20 @@ fn internal(error: impl std::fmt::Display) -> ApiFailure {
 enum Found {
     Wake(WakeRecord),
     Cron(CronJob),
+    /// 内置的 Tidy-up，值是 Agent 名。
+    TidyUp(String),
 }
 
 async fn find(api: &Api, raw: &str) -> ApiResult<Found> {
     let state = &api.state;
     let core = state.core()?;
     let wanted = raw.trim().trim_start_matches('#');
+    if let Some(agent) = wanted.strip_prefix("tidy-up:") {
+        if state.snapshot().agent.get(agent).is_none() {
+            return Err(ApiFailure::not_found(format!("Agent `{agent}`")));
+        }
+        return Ok(Found::TidyUp(agent.to_owned()));
+    }
     let candidates = parse_handle(wanted);
     let wakes = wake::list(&*core.storage)
         .await
@@ -401,6 +452,22 @@ async fn show(State(api): State<Api>, Path(id): Path<String>) -> ApiResult<Json<
             prompt: job.command.clone().unwrap_or_else(|| job.prompt.clone()),
             origin: None,
         },
+        Found::TidyUp(agent) => {
+            let listed = tidy_up::listed(&api.state)
+                .into_iter()
+                .find(|listed| listed.agent == agent)
+                .unwrap_or(tidy_up::Listed {
+                    agent: agent.clone(),
+                    next_ms: 0,
+                });
+            AutomationDetail {
+                summary: tidy_summary(listed),
+                prompt: "内置：每天一次，Agent 空闲时整理 MEMORY.md（合并重复、退休过期、细节挪到主题文件），\
+                         被移走的进 memory/archive.md；komo tidy-up set --off 关掉。"
+                    .into(),
+                origin: None,
+            }
+        }
     }))
 }
 
@@ -435,6 +502,9 @@ async fn remove(
                 text: reply.text,
             }))
         }
+        Found::TidyUp(agent) => Err(ApiFailure::invalid(format!(
+            "这是内置项，不能删：komo tidy-up set --agent {agent} --off 关掉它"
+        ))),
         Found::Cron(job) => {
             if crate::service::look_around::is_builtin_job(job.id.as_str()) {
                 return Err(ApiFailure::new(
@@ -471,10 +541,22 @@ fn identity_of(act: &ActQuery) -> (Option<SessionId>, Option<komo_kernel::types:
 }
 
 async fn run(State(api): State<Api>, Path(id): Path<String>) -> ApiResult<Json<CommandReply>> {
-    let Found::Cron(job) = find(&api, &id).await? else {
-        return Err(ApiFailure::invalid(
-            "一次性的 automation 不能 run：等它到点，或 komo automation remove 之后重建",
-        ));
+    let job = match find(&api, &id).await? {
+        Found::Cron(job) => job,
+        Found::TidyUp(agent) => {
+            let text = tidy_up::run_once(&api.state, &agent, true)
+                .await
+                .map_err(ApiFailure::invalid)?;
+            return Ok(Json(CommandReply {
+                handle: Some(format!("tidy-up:{agent}")),
+                text,
+            }));
+        }
+        Found::Wake(_) => {
+            return Err(ApiFailure::invalid(
+                "一次性的 automation 不能 run：等它到点，或 komo automation remove 之后重建",
+            ));
+        }
     };
     let fired = schedule::run_now(&api.state, &job.id).await?;
     Ok(Json(CommandReply {
@@ -501,6 +583,7 @@ async fn runs(
             }],
             _ => Vec::new(),
         },
+        Found::TidyUp(_) => Vec::new(),
         Found::Cron(job) => api
             .state
             .cron

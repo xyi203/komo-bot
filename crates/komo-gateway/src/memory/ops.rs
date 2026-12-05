@@ -190,6 +190,51 @@ pub(crate) async fn retain(
     Ok(MemoryRetainResponse { key })
 }
 
+/// `komo memory forget --fact`：`MEMORY.md` 里逐字匹配的行移到 `memory/archive.md`。文件在 `{bot_dir}`
+/// （`docs/lean.md` §7.9），不经 Hindsight，所以没配记忆服务、`memory = off` 的 Agent 也能用。
+pub(crate) async fn forget(
+    state: &GatewayState,
+    request: komo_kernel::protocol::http::MemoryForgetRequest,
+) -> OperationResult<String> {
+    let snapshot = state.snapshot();
+    let agent = match caller(request.session.clone(), request.run.as_ref())? {
+        Caller::Run { session } => {
+            if request.agent.is_some() {
+                return Err(OperationError::invalid(
+                    "在 Run 里调用时 Agent 由会话决定，不要再给 --agent",
+                ));
+            }
+            let core = state.core()?;
+            let record = core.session(session.as_str()).await?;
+            hooks::resolve(state, &*core.storage, record.current_branch, &snapshot)
+                .await
+                .map_err(|error| OperationError::invalid(error.to_string()))?
+                .agent_id
+        }
+        Caller::Operator => {
+            let agent = request
+                .agent
+                .clone()
+                .unwrap_or_else(|| snapshot.agent.default_agent.clone());
+            if snapshot.agent.get(&agent).is_none() {
+                return Err(OperationError::invalid(format!(
+                    "没有 Agent `{agent}`（[agents.{agent}]）"
+                )));
+            }
+            agent
+        }
+    };
+    let files = crate::bot_files::BotFiles::new(crate::bot_files::bot_dir(
+        &snapshot.start_only.data_dir,
+        &agent,
+    ));
+    let date = crate::service::durable::background::tidy_up::today(state);
+    match files.forget(&request.fact, date) {
+        Ok(_) => Ok("已移到 memory/archive.md".to_owned()),
+        Err(error) => Err(OperationError::invalid(error.to_string())),
+    }
+}
+
 /// 记忆页的清单：没配记忆服务回一个空的，问不通也是 200、原因写在 `error`。
 pub(crate) async fn list(state: &GatewayState, query: ProviderMemoryQuery) -> ProviderMemoryList {
     let Some(backend) = state.memory_service.backend() else {

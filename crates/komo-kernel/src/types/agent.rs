@@ -200,6 +200,9 @@ pub struct AgentProfile {
     pub daily_cost_usd: Option<f64>,
     #[serde(default, skip_serializing_if = "LookAroundConfig::is_default")]
     pub look_around: LookAroundConfig,
+    /// 每天一次整理 `MEMORY.md`（Tidy-up，`docs/lean.md` §7.9）。默认开；连续失败 10 次自动关。
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub tidy_up: bool,
 }
 
 impl AgentProfile {
@@ -219,6 +222,7 @@ impl AgentProfile {
             max_cost_usd: None,
             daily_cost_usd: None,
             look_around: LookAroundConfig::default(),
+            tidy_up: true,
         }
     }
 

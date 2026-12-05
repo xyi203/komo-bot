@@ -168,6 +168,9 @@ pub(crate) async fn act(
         .apply_with_wake(&id, verb, &request, &caller, wake)
         .await
         .map_err(failure)?;
+    if matches!(verb, MatterVerb::Done | MatterVerb::Drop) {
+        journal_close(state, &caller, &matter, verb).await;
+    }
     // 结案时提醒还挂着的触发器：不自动删，触发器可能另有用途（§8）。
     let still_linked = if matches!(
         verb,
@@ -183,6 +186,33 @@ pub(crate) async fn act(
     };
     idempotency.remember(request.request_key.as_ref(), &hash, &detail);
     Ok(detail)
+}
+
+/// Item 结案（done / canceled）时在当月 journal 记一行（`docs/lean.md` §7.9）。记在动手的那个会话的
+/// Agent 名下，终端里动手的记在默认 Agent 名下。写不进去只记日志：不挡结案。
+async fn journal_close(state: &GatewayState, caller: &Caller, matter: &Matter, verb: MatterVerb) {
+    let config = state.snapshot();
+    let mut agent = config.agent.default_agent.clone();
+    if let Caller::Run { session, .. } = caller
+        && let Ok(core) = state.core()
+        && let Ok(record) = core.session(session.as_str()).await
+        && let Some(named) = record.agent
+    {
+        agent = named;
+    }
+    let outcome = if verb == MatterVerb::Done {
+        "done"
+    } else {
+        "canceled"
+    };
+    let files = crate::bot_files::BotFiles::new(crate::bot_files::bot_dir(
+        &config.start_only.data_dir,
+        &agent,
+    ));
+    let date = super::durable::background::tidy_up::today(state);
+    if let Err(error) = files.journal(date, &format!("{} {outcome} {}", matter.id, matter.title)) {
+        tracing::warn!(%error, agent, item = %matter.id, "Item 结案的 journal 没记下来");
+    }
 }
 
 /// `schedule` / `unschedule` / `run`：定时是目标上的另一块，不经状态机、不升目标的版本。
@@ -372,5 +402,78 @@ mod tests {
             ),
             jiff::civil::date(2026, 10, 31)
         );
+    }
+
+    /// Item 关闭（done / canceled）自动在当月 journal 记一行；记在默认 Agent 名下（终端里动手）。
+    #[tokio::test]
+    async fn closing_an_item_appends_a_line_to_the_journal() {
+        use crate::service::test_support::harness::FakeLlm;
+        use crate::service::test_support::{TestGateway, config_toml};
+        use komo_kernel::protocol::matter::{MatterActionRequest, MatterAddRequest};
+        use komo_kernel::types::matter::MatterKind;
+
+        let gateway = TestGateway::with(&config_toml(""), FakeLlm::new(vec![])).await;
+        let state = gateway.state();
+        let idempotency = Idempotency::new();
+        let add = |title: &str| MatterAddRequest {
+            kind: MatterKind::Goal,
+            title: title.into(),
+            next: Some("开始".into()),
+            due: None,
+            standard: None,
+            description: None,
+            schedule: None,
+            session: None,
+            run: None,
+            request_key: None,
+            done_means: Some("做完".into()),
+        };
+        let shipped = state
+            .matters
+            .add(&add("盯 owl 发布"), &Caller::Operator)
+            .await
+            .unwrap();
+        let dropped = state
+            .matters
+            .add(&add("换域名"), &Caller::Operator)
+            .await
+            .unwrap();
+
+        act(
+            state,
+            &idempotency,
+            shipped.id.clone(),
+            MatterVerb::Done,
+            MatterActionRequest::default(),
+        )
+        .await
+        .unwrap();
+        act(
+            state,
+            &idempotency,
+            dropped.id.clone(),
+            MatterVerb::Drop,
+            MatterActionRequest::default(),
+        )
+        .await
+        .unwrap();
+
+        let files = crate::bot_files::BotFiles::new(crate::bot_files::bot_dir(
+            &state.snapshot().start_only.data_dir,
+            "assistant",
+        ));
+        let journal = std::fs::read_to_string(
+            files.journal_path(super::super::durable::background::tidy_up::today(state)),
+        )
+        .unwrap();
+        assert!(
+            journal.contains(&format!("{} done 盯 owl 发布", shipped.id)),
+            "{journal}"
+        );
+        assert!(
+            journal.contains(&format!("{} canceled 换域名", dropped.id)),
+            "{journal}"
+        );
+        assert_eq!(journal.lines().count(), 2);
     }
 }

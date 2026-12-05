@@ -16,8 +16,8 @@ use komo_kernel::types::delegate::{DelegateContract, DelegateSpec};
 use komo_kernel::types::tool::ToolNamespace;
 
 pub use prompt::{
-    PROJECT_UPDATE_HEAD, SECTION_BASE, SECTION_INSTRUCTIONS, SECTION_PROJECT, SECTION_SKILLS,
-    TASK_MODE_BLOCK,
+    PROJECT_UPDATE_HEAD, SECTION_BASE, SECTION_INSTRUCTIONS, SECTION_MEMORY_FILE, SECTION_PROJECT,
+    SECTION_SKILLS, TASK_MODE_BLOCK,
 };
 
 /// 一次装配所需的**全部事实**（`docs/agent.md` §5）。
@@ -42,6 +42,10 @@ pub struct ContextInput {
     /// skills 的搜索目录（按优先级）；主 Agent 的 `base` 里只说一句"skills 在哪几个目录"，不再列
     /// 目录行。空 = 没有这一句。
     pub skills_dirs: Vec<String>,
+    /// 这个 Agent 的 `{bot_dir}`（`SOUL.md`、`MEMORY.md` 所在，`docs/lean.md` §7.9）。
+    pub bot_dir: PathBuf,
+    /// `MEMORY.md` 的正文（已读回）；没有或空白 = 没有 `memory_file` 段。只进主 Agent 的提示。
+    pub memory_file: Option<String>,
     pub invocation: InvocationContext,
     /// 这是 `task` / `worker` 派出的 fresh 任务会话：`base` 段末尾补 [`TASK_MODE_BLOCK`]（中途没人能回答）。
     /// fork 任务不走这里，它沿用父的段。
@@ -73,6 +77,8 @@ pub fn system_sections(input: &ContextInput) -> Vec<(String, String)> {
         input.background_task,
         &input.project_files,
         &input.skills_dirs,
+        &input.bot_dir,
+        input.memory_file.as_deref(),
     )
 }
 

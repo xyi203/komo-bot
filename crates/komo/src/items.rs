@@ -140,24 +140,23 @@ impl ScheduleArgs {
 
 #[derive(Subcommand)]
 pub enum GoalCommand {
-    /// 新建一个目标（active）。
+    /// 新建一个 Item（active）。到点、定时叫醒用 `komo automation create --item ID`，不在这里。
     Add {
         /// 一句能独立看懂的话，≤ 80 字。
-        title: String,
-        /// 完成标准：怎样算做完。必填（不给，Gateway 拒绝并提示）。
         #[arg(long)]
-        done_means: Option<String>,
+        title: String,
+        /// 完成标准：怎样算做完。必填。
+        #[arg(long)]
+        done_means: String,
         /// 下一步。
         #[arg(long)]
         next: Option<String>,
         /// 截止日期，YYYY-MM-DD。
         #[arg(long)]
         due: Option<String>,
-        /// 说明：这件事是什么、到点要做什么。
+        /// 说明：这件事是什么。
         #[arg(long)]
         description: Option<String>,
-        #[command(flatten)]
-        schedule: ScheduleArgs,
     },
     /// 改下一步（active / waiting）；给空串清空。
     Next {
@@ -363,7 +362,6 @@ pub async fn goal(client: &KomoClient, action: GoalCommand) -> Outcome {
             next,
             due,
             description,
-            schedule,
         } => {
             add(
                 client,
@@ -373,9 +371,9 @@ pub async fn goal(client: &KomoClient, action: GoalCommand) -> Outcome {
                     next,
                     due: due.as_deref().map(parse_due).transpose()?,
                     standard: None,
-                    done_means,
+                    done_means: Some(done_means),
                     description,
-                    schedule: schedule.into_spec()?,
+                    schedule: None,
                     session: None,
                     run: None,
                     request_key: None,

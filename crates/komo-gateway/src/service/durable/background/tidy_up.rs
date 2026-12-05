@@ -91,7 +91,10 @@ fn files_of(state: &GatewayState, agent: &str) -> BotFiles {
 /// 内置项在 `automation list` 里的样子：每个开着 Tidy-up 的 Agent 一行。
 pub(crate) struct Listed {
     pub agent: String,
-    pub next_ms: i64,
+    /// 最早的下一次：上次整理后满一天的那个时刻。**只有这个时刻还在将来时才有**——没整理过、或已经
+    /// 过了这个时刻时，什么时候跑要看 Agent 什么时候空闲（每 10 分钟看一次），算不出准确时刻，就是
+    /// `None`（列表里只写"每天一次，Agent 空闲时"，不编一个时间）。
+    pub next_ms: Option<i64>,
 }
 
 pub(crate) fn listed(state: &GatewayState) -> Vec<Listed> {
@@ -105,10 +108,16 @@ pub(crate) fn listed(state: &GatewayState) -> Vec<Listed> {
             let last = load_state(&files_of(state, &profile.id)).last_run_ms;
             Listed {
                 agent: profile.id.clone(),
-                next_ms: last + INTERVAL_MS,
+                next_ms: earliest_next(last, now_ms(state)),
             }
         })
         .collect()
+}
+
+/// 上次整理在 `last_ms`（0 = 没整理过），现在是 `now_ms`：最早的下一次，没法提前算准就是 `None`。
+fn earliest_next(last_ms: i64, now_ms: i64) -> Option<i64> {
+    let due = last_ms.checked_add(INTERVAL_MS)?;
+    (last_ms > 0 && due > now_ms).then_some(due)
 }
 
 pub fn spawn(state: &Arc<GatewayState>, shutdown: &Shutdown) {
@@ -660,6 +669,10 @@ mod tests {
         let listed = listed(state);
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].agent, "assistant");
+        assert_eq!(
+            listed[0].next_ms, None,
+            "没整理过：什么时候跑看 Agent 何时空闲，不编时刻"
+        );
 
         set_enabled(state, "assistant", false).await.unwrap();
         assert!(self::listed(state).is_empty());
@@ -671,6 +684,44 @@ mod tests {
                 .unwrap_err()
                 .contains("ghost")
         );
+    }
+
+    /// 「下一次」只在算得准时才给：没整理过（0）、或已经过了满一天的时刻，都是"空闲就跑"，不是 epoch。
+    #[test]
+    fn the_next_run_is_only_known_while_the_day_since_the_last_run_is_still_ahead() {
+        let now = 1_800_000_000_000;
+        assert_eq!(earliest_next(0, now), None, "没整理过");
+        assert_eq!(
+            earliest_next(now - INTERVAL_MS - 1, now),
+            None,
+            "已过期，等空闲"
+        );
+        assert_eq!(
+            earliest_next(now - INTERVAL_MS, now),
+            None,
+            "正好满一天，等空闲"
+        );
+        assert_eq!(
+            earliest_next(now - 3_600_000, now),
+            Some(now - 3_600_000 + INTERVAL_MS)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_listed_built_in_after_a_run_shows_the_time_a_day_later() {
+        let gateway = gateway(FakeLlm::new(vec![])).await;
+        let state = gateway.state();
+        let files = files_of(state, "assistant");
+        let last = now_ms(state) - 3_600_000;
+        save_state(
+            &files,
+            &TidyState {
+                last_run_ms: last,
+                ..TidyState::default()
+            },
+        );
+        let listed = listed(state);
+        assert_eq!(listed[0].next_ms, Some(last + INTERVAL_MS));
     }
 
     fn priced(extra_agent: &str) -> String {

@@ -22,6 +22,7 @@ export const keys = {
   matterRuns: (id: string) => ["matters", "runs", id] as const,
   monitors: ["monitors"] as const,
   monitorsAll: ["monitors", "all"] as const,
+  suggestions: ["suggestions"] as const,
   sessionSearch: (query: string, limit: number) => ["session-search", query, limit] as const,
   memoryProvider: (query: string) => ["memories", "provider", query] as const,
   memoryRecall: (query: string) => ["memories", "recall", query] as const,

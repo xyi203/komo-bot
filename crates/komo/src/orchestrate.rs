@@ -16,8 +16,10 @@ use komo_client::KomoClient;
 use komo_kernel::durable::context_edit::{EditOp, EditRequest};
 use komo_kernel::protocol::http::{
     AutomationCreateRequest, AutomationSummary, CallerIdentity, CommandReply, ContextEditRequest,
-    MonitorStartRequest, WorkerSendRequest, WorkerStartRequest,
+    LookAroundSetRequest, MonitorStartRequest, SuggestionAddRequest, WorkerSendRequest,
+    WorkerStartRequest,
 };
+use komo_kernel::types::agent::LookAroundFrequency;
 use komo_kernel::types::digest::ContentHash;
 use komo_kernel::types::ids::{RequestKey, RunId, SessionId};
 use komo_kernel::types::model::Effort;
@@ -527,10 +529,12 @@ fn command_line() -> String {
 }
 
 fn automation_line(automation: &AutomationSummary) -> String {
+    let tag = if automation.builtin { " [内置]" } else { "" };
     let mut line = format!(
-        "#{} {} {} · 「{}」 · {}",
+        "#{} {}{} {} · 「{}」 · {}",
         automation.id,
         automation.kind,
+        tag,
         automation.state,
         automation.title.replace(['\n', '\r', '\t'], " "),
         automation.schedule
@@ -668,6 +672,209 @@ pub async fn automation(client: &KomoClient, command: AutomationCommand) -> Outc
                 out.push("没有领域".into());
             }
             Ok(out.join("\n"))
+        }
+    }
+}
+
+#[derive(Subcommand)]
+pub enum LookAroundCommand {
+    /// 设置某个 Agent 的「主动看看」：开关、频率（4h|2h|twice-daily|mornings）、仅工作日、关注点。
+    Set {
+        /// Agent id；省略用默认 Agent。
+        #[arg(long)]
+        agent: Option<String>,
+        /// 开启主动看看。
+        #[arg(long, conflicts_with = "off")]
+        on: bool,
+        /// 关闭主动看看。
+        #[arg(long, conflicts_with = "on")]
+        off: bool,
+        /// 频率：4h / 2h / twice-daily / mornings。
+        #[arg(long, value_name = "4h|2h|twice-daily|mornings")]
+        every: Option<String>,
+        /// 只在工作日（周一到周五）跑。
+        #[arg(long, conflicts_with = "every_day")]
+        weekdays_only: bool,
+        /// 每天都跑（取消仅工作日）。
+        #[arg(long, conflicts_with = "weekdays_only")]
+        every_day: bool,
+        /// 重点关注方向；传空串 `""` 清空。
+        #[arg(long)]
+        focus: Option<String>,
+    },
+}
+
+pub async fn look_around(client: &KomoClient, command: LookAroundCommand) -> Outcome {
+    match command {
+        LookAroundCommand::Set {
+            agent,
+            on,
+            off,
+            every,
+            weekdays_only,
+            every_day,
+            focus,
+        } => {
+            let enabled = if on {
+                Some(true)
+            } else if off {
+                Some(false)
+            } else {
+                None
+            };
+            let every = match every {
+                Some(raw) => Some(LookAroundFrequency::parse(&raw).ok_or_else(|| {
+                    format!("--every `{raw}` 看不懂：只支持 4h、2h、twice-daily、mornings")
+                })?),
+                None => None,
+            };
+            let weekdays_only = if weekdays_only {
+                Some(true)
+            } else if every_day {
+                Some(false)
+            } else {
+                None
+            };
+            if enabled.is_none() && every.is_none() && weekdays_only.is_none() && focus.is_none() {
+                return Err(
+                    "至少给一项设置：--on / --off / --every / --weekdays-only / --every-day / --focus"
+                        .into(),
+                );
+            }
+            let reply = client
+                .set_look_around(&LookAroundSetRequest {
+                    agent,
+                    enabled,
+                    every,
+                    weekdays_only,
+                    focus,
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(render(&reply))
+        }
+    }
+}
+
+#[derive(Subcommand)]
+pub enum SuggestCommand {
+    /// 提一条建议（只在主动看看的 Run 里可用，每次最多 3 条）。
+    Add {
+        /// 做什么（短标题）。
+        #[arg(long)]
+        title: String,
+        /// 为什么是现在（一句话）。
+        #[arg(long)]
+        why: String,
+        /// 主人采纳时要发给 bot 的那句话（用主人自己的口吻）。
+        #[arg(long)]
+        ask: String,
+        /// 关联链接（PR / issue / 帖子）。
+        #[arg(long)]
+        link: Option<String>,
+        /// 关联的 Item id。
+        #[arg(long)]
+        item: Option<String>,
+        /// 同一条命令强制再建一条（默认按请求键去重）。
+        #[arg(long)]
+        again: bool,
+    },
+    /// 列出建议。
+    List {
+        /// 按 Agent 筛。
+        #[arg(long)]
+        agent: Option<String>,
+        /// 带上已采纳与已忽略的。
+        #[arg(long)]
+        all: bool,
+    },
+    /// 采纳一条建议，把 ask 当主人消息送进主会话。
+    Accept {
+        /// 建议的短号（`#s1` / `s1`）或 id。
+        id: String,
+    },
+    /// 忽略一条建议（记为否掉，以后不再提）。
+    Dismiss {
+        /// 建议的短号（`#s1` / `s1`）或 id。
+        id: String,
+    },
+}
+
+pub async fn suggest(client: &KomoClient, command: SuggestCommand) -> Outcome {
+    match command {
+        SuggestCommand::Add {
+            title,
+            why,
+            ask,
+            link,
+            item,
+            again,
+        } => {
+            let who = Identity::require("komo suggest add")?;
+            let key = who.key(
+                &serde_json::json!({
+                    "title": title, "why": why, "ask": ask, "link": link, "item": item,
+                }),
+                again,
+            )?;
+            let reply = client
+                .add_suggestion(&SuggestionAddRequest {
+                    caller: who.caller(),
+                    request_key: key,
+                    title,
+                    why,
+                    ask,
+                    link,
+                    item,
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(render(&reply))
+        }
+        SuggestCommand::List { agent, all } => {
+            let response = client
+                .list_suggestions(agent.as_deref(), all)
+                .await
+                .map_err(|e| e.to_string())?;
+            if response.suggestions.is_empty() {
+                return Ok("没有建议".into());
+            }
+            Ok(response
+                .suggestions
+                .iter()
+                .map(|s| {
+                    let mut line = format!(
+                        "#{} {} [{}] {} — {}",
+                        s.handle,
+                        s.status.as_str(),
+                        s.agent,
+                        s.title,
+                        s.why
+                    );
+                    if let Some(item) = &s.item {
+                        line.push_str(&format!(" · Item {item}"));
+                    }
+                    if let Some(link) = &s.link {
+                        line.push_str(&format!(" · {link}"));
+                    }
+                    line
+                })
+                .collect::<Vec<_>>()
+                .join("\n"))
+        }
+        SuggestCommand::Accept { id } => {
+            let reply = client
+                .accept_suggestion(&id)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(reply.text)
+        }
+        SuggestCommand::Dismiss { id } => {
+            let reply = client
+                .dismiss_suggestion(&id)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(reply.text)
         }
     }
 }

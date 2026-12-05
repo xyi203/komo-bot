@@ -12,6 +12,7 @@ use komo_kernel::protocol::http::{
     ConfigEnvResponse, ConfigModelEntry, ConfigModelsResponse, EmbeddingModelEntry, EnvVarEntry,
     ProviderEntry,
 };
+use komo_kernel::types::agent::LookAroundFrequency;
 use komo_kernel::types::digest::ContentHash;
 use komo_kernel::types::model::ModelPrice;
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, value};
@@ -921,6 +922,80 @@ pub fn set_mcp_tool_enabled(
     Ok(doc.to_string())
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LookAroundPatch {
+    pub enabled: Option<bool>,
+    pub every: Option<LookAroundFrequency>,
+    pub weekdays_only: Option<bool>,
+    /// `Some("")` clears focus; `None` leaves unchanged.
+    pub focus: Option<String>,
+}
+
+pub fn set_look_around(
+    config_text: &str,
+    agent_id: &str,
+    patch: &LookAroundPatch,
+) -> Result<String, EditError> {
+    let mut doc = parse(config_text)?;
+    let Some(agent_item) = doc
+        .get_mut("agents")
+        .and_then(|agents| agents.get_mut(agent_id))
+    else {
+        return Err(EditError::NotFound(format!("Agent `{agent_id}`")));
+    };
+    let Some(agent_table) = agent_item.as_table_like_mut() else {
+        return Err(EditError::Invalid(format!(
+            "[agents.{agent_id}] 不是表，先在文件里改"
+        )));
+    };
+    if !agent_table.contains_key("look_around") {
+        let mut t = Table::new();
+        t.set_implicit(false);
+        agent_table.insert("look_around", Item::Table(t));
+    }
+    let Some(look) = agent_table
+        .get_mut("look_around")
+        .and_then(Item::as_table_like_mut)
+    else {
+        return Err(EditError::Invalid(format!(
+            "[agents.{agent_id}.look_around] 不是表，先在文件里改"
+        )));
+    };
+    if let Some(enabled) = patch.enabled {
+        if enabled {
+            look.remove("enabled");
+        } else {
+            look.insert("enabled", value(false));
+        }
+    }
+    if let Some(every) = patch.every {
+        if every == LookAroundFrequency::TwiceDaily {
+            look.remove("every");
+        } else {
+            look.insert("every", value(every.as_str()));
+        }
+    }
+    if let Some(weekdays_only) = patch.weekdays_only {
+        if weekdays_only {
+            look.insert("weekdays_only", value(true));
+        } else {
+            look.remove("weekdays_only");
+        }
+    }
+    if let Some(focus) = &patch.focus {
+        let trimmed = focus.trim();
+        if trimmed.is_empty() {
+            look.remove("focus");
+        } else {
+            look.insert("focus", value(trimmed));
+        }
+    }
+    if look.is_empty() {
+        agent_table.remove("look_around");
+    }
+    Ok(doc.to_string())
+}
+
 /// 在 `.env` 原文里把 `name` 改成 `secret`：已有的那一行就地换掉（重复的只留第一行），
 /// 没有就追加。值用单引号原样保存，所以不许含单引号与换行。别的行一个字节不动。
 pub fn set_env_value(env_text: &str, name: &str, secret: &str) -> Result<String, EditError> {
@@ -1761,6 +1836,49 @@ enabled = false
         assert!(matches!(
             set_mcp_tool_enabled(&broken, "search", "x", false),
             Err(EditError::Invalid(message)) if message.contains("不是数组")
+        ));
+    }
+
+    #[test]
+    fn set_look_around_updates_and_cleans_default_keys() {
+        let cfg = r#"
+default_agent = "assistant"
+
+[agents.assistant]
+instructions = "hi"
+"#;
+        let updated = set_look_around(
+            cfg,
+            "assistant",
+            &LookAroundPatch {
+                enabled: Some(false),
+                every: Some(LookAroundFrequency::Mornings),
+                weekdays_only: Some(true),
+                focus: Some("PR reviews".into()),
+            },
+        )
+        .unwrap();
+        assert!(updated.contains("enabled = false"), "{updated}");
+        assert!(updated.contains(r#"every = "mornings""#), "{updated}");
+        assert!(updated.contains("weekdays_only = true"), "{updated}");
+        assert!(updated.contains(r#"focus = "PR reviews""#), "{updated}");
+
+        let reset = set_look_around(
+            &updated,
+            "assistant",
+            &LookAroundPatch {
+                enabled: Some(true),
+                every: Some(LookAroundFrequency::TwiceDaily),
+                weekdays_only: Some(false),
+                focus: Some(String::new()),
+            },
+        )
+        .unwrap();
+        assert!(!reset.contains("look_around"), "{reset}");
+
+        assert!(matches!(
+            set_look_around(cfg, "missing", &LookAroundPatch::default()),
+            Err(EditError::NotFound(_))
         ));
     }
 }

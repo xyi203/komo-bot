@@ -17,6 +17,7 @@ import type {
   SessionSummary,
   SubmitRunRequest,
   SubmitRunResponse,
+  SuggestionActReply,
   UploadAttachmentResponse,
 } from "@komo/protocol";
 import { get, post, request } from "./http";
@@ -57,5 +58,7 @@ export const uploadAttachment = (file: Blob, name?: string, signal?: AbortSignal
 export const answerIntervention = (handle: string, body: InterventionAnswerRequest) =>
   post<InterventionAnswerResponse>(`/v1/interventions/${enc(handle)}/answer`, body);
 export const cancelRun = (run: string) => post<CancelRunResponse>(`/v1/runs/${enc(run)}/cancel`);
+export const acceptSuggestion = (id: string) => post<SuggestionActReply>(`/v1/suggestions/${enc(id)}/accept`);
+export const dismissSuggestion = (id: string) => post<SuggestionActReply>(`/v1/suggestions/${enc(id)}/dismiss`);
 
 const enc = encodeURIComponent;

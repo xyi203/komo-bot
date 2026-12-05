@@ -19,13 +19,13 @@ use komo_kernel::protocol::http::{
 use komo_kernel::types::handle::short_handle;
 use komo_kernel::types::ids::MatterId;
 use komo_kernel::types::matter::MatterKind;
-use komo_matters::looks_like_secret;
 use komo_runtime::durable::harness::Ask;
 
 use super::orchestrate::resolve_caller;
 use crate::http::Api;
 use crate::http::error::{ApiFailure, ApiResult};
 use crate::service::durable::sessions::SessionError;
+use crate::service::items;
 use crate::service::matters::{failure, gate};
 
 pub fn routes() -> Router<Api> {
@@ -38,25 +38,9 @@ pub fn routes() -> Router<Api> {
 const MAX_NOTE_CHARS: usize = 2000;
 const MAX_QUESTION_CHARS: usize = 200;
 const MAX_OPTION_CHARS: usize = 120;
-const MAX_ANSWER_CHARS: usize = 500;
 
 fn text(what: &str, raw: &str, max: usize) -> ApiResult<String> {
-    let text = raw.trim();
-    if text.is_empty() {
-        return Err(ApiFailure::invalid(format!("{what}是空的")));
-    }
-    let chars = text.chars().count();
-    if chars > max {
-        return Err(ApiFailure::invalid(format!(
-            "{what} {chars} 字，超过 {max}：写短一点"
-        )));
-    }
-    if looks_like_secret(text) {
-        return Err(ApiFailure::invalid(format!(
-            "{what}里像是有密钥、令牌或密码，不记：去掉后再写"
-        )));
-    }
-    Ok(text.to_owned())
+    Ok(items::clean_text(what, raw, max)?)
 }
 
 async fn author_of(api: &Api, session: &komo_kernel::types::ids::SessionId) -> ApiResult<String> {
@@ -203,13 +187,16 @@ async fn ask(
         .await
         .map_err(SessionError::from)?;
     match asked {
-        Ok(note) => Ok(Json(MatterNoteReply {
-            text: format!(
-                "已问主人 #{}（{id}）。答复会唤醒你，这一轮可以结束。",
-                note.id
-            ),
-            note,
-        })),
+        Ok(note) => {
+            items::notify_question(&api.state, &matter, &note);
+            Ok(Json(MatterNoteReply {
+                text: format!(
+                    "已问主人 #{}（{id}）。答复会唤醒你，这一轮可以结束。",
+                    note.id
+                ),
+                note,
+            }))
+        }
         Err(reason) => Err(ApiFailure::new(ErrorCode::Conflict, reason)),
     }
 }
@@ -226,36 +213,23 @@ async fn answer(
             "答复只能由主人给出：在网页上点选，或在终端里 komo item answer（不是在 komo 起的那一轮里）",
         ));
     }
-    let id = MatterId::from_raw(id);
-    let matter = api.state.matters.get(&id).await.map_err(failure)?;
-    let answer = text("答复", &request.answer, MAX_ANSWER_CHARS)?;
-    let core = api.state.core()?;
-    let answered = core
-        .harness
-        .item_answer(
-            &core.engine,
-            id.as_str(),
-            format!("{id}「{}」", matter.title),
-            &request.question,
-            answer,
-            request.request_key.map(|key| key.as_str().to_owned()),
-        )
-        .await
-        .map_err(SessionError::from)?;
-    match answered {
-        Ok(done) => {
-            let tail = if done.repeated {
-                "（之前已经答过，没有再唤醒）"
-            } else if done.woke {
-                "已唤醒提问的会话。"
-            } else {
-                "提问的会话已经不在了，答复只记在 Item 上。"
-            };
-            Ok(Json(MatterNoteReply {
-                text: format!("已答复 #{}。{tail}", done.question.id),
-                note: done.note,
-            }))
-        }
-        Err(reason) => Err(ApiFailure::new(ErrorCode::Conflict, reason)),
-    }
+    let done = items::answer_question(
+        &api.state,
+        &MatterId::from_raw(id),
+        &request.question,
+        &request.answer,
+        request.request_key.map(|key| key.as_str().to_owned()),
+    )
+    .await?;
+    let tail = if done.repeated {
+        "（之前已经答过，没有再唤醒）"
+    } else if done.woke {
+        "已唤醒提问的会话。"
+    } else {
+        "提问的会话已经不在了，答复只记在 Item 上。"
+    };
+    Ok(Json(MatterNoteReply {
+        text: format!("已答复 #{}。{tail}", done.question.id),
+        note: done.note,
+    }))
 }

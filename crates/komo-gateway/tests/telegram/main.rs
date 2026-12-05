@@ -23,6 +23,10 @@ const OPERATOR: i64 = 4242;
 struct FakeBot {
     queued: Arc<Mutex<Vec<Value>>>,
     sent: Arc<Mutex<Vec<(i64, String)>>>,
+    /// `sendMessage` 带的内联按钮：`(显示的字, callback_data)`，没有按钮的消息不记。
+    keyboards: Arc<Mutex<Vec<Vec<(String, String)>>>>,
+    /// `answerCallbackQuery` 的浮层文字。
+    toasts: Arc<Mutex<Vec<String>>>,
 }
 
 impl FakeBot {
@@ -31,6 +35,14 @@ impl FakeBot {
         let app = Router::new()
             .route(&format!("/bot{TOKEN}/getUpdates"), post(get_updates))
             .route(&format!("/bot{TOKEN}/sendMessage"), post(send_message))
+            .route(
+                &format!("/bot{TOKEN}/answerCallbackQuery"),
+                post(answer_callback_query),
+            )
+            .route(
+                &format!("/bot{TOKEN}/editMessageReplyMarkup"),
+                post(edit_markup),
+            )
             .with_state(bot.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -47,6 +59,23 @@ impl FakeBot {
                 "chat": { "id": from, "type": "private" },
                 "from": { "id": from, "is_bot": false, "first_name": "x" },
                 "text": text,
+            },
+        }));
+    }
+
+    /// 操作者点了一个内联按钮。
+    fn click(&self, update_id: i64, from: i64, data: &str) {
+        self.queued.lock().unwrap().push(json!({
+            "update_id": update_id,
+            "callback_query": {
+                "id": format!("cb{update_id}"),
+                "from": { "id": from, "is_bot": false, "first_name": "x" },
+                "data": data,
+                "message": {
+                    "message_id": 9,
+                    "date": 0,
+                    "chat": { "id": from, "type": "private" },
+                },
             },
         }));
     }
@@ -80,10 +109,34 @@ async fn send_message(State(bot): State<FakeBot>, Json(body): Json<Value>) -> Js
     let chat = body["chat_id"].as_i64().unwrap();
     let text = body["text"].as_str().unwrap().to_owned();
     bot.sent.lock().unwrap().push((chat, text));
+    if let Some(rows) = body["reply_markup"]["inline_keyboard"].as_array() {
+        let keyboard = rows
+            .iter()
+            .map(|row| {
+                (
+                    row[0]["text"].as_str().unwrap().to_owned(),
+                    row[0]["callback_data"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        bot.keyboards.lock().unwrap().push(keyboard);
+    }
     Json(json!({
         "ok": true,
         "result": { "message_id": 1, "chat": { "id": chat, "type": "private" } },
     }))
+}
+
+async fn answer_callback_query(State(bot): State<FakeBot>, Json(body): Json<Value>) -> Json<Value> {
+    bot.toasts
+        .lock()
+        .unwrap()
+        .push(body["text"].as_str().unwrap_or_default().to_owned());
+    Json(json!({ "ok": true, "result": true }))
+}
+
+async fn edit_markup() -> Json<Value> {
+    Json(json!({ "ok": true, "result": true }))
 }
 
 async fn start(llm: Arc<FakeLlm>) -> (Home, Gw, FakeBot) {
@@ -166,6 +219,7 @@ async fn what_the_browser_is_told_also_reaches_telegram_in_full() {
         body: body.clone(),
         url: "/".into(),
         tag: None,
+        question: None,
     });
     let (chat, text) = bot
         .wait_sent(|(_, text)| text.contains("Komo 的定时任务"))
@@ -173,5 +227,55 @@ async fn what_the_browser_is_told_also_reaches_telegram_in_full() {
     assert_eq!(chat, OPERATOR);
     // 浏览器推送截到 140 字；Telegram 这份是全文。
     assert!(text.contains(&body), "{text}");
+    gw.stop().await;
+}
+
+/// 问题卡：Telegram 那份带着选项按钮，一个选项一行，`callback_data` 指回 Item 与问题。
+#[tokio::test]
+async fn a_question_card_reaches_telegram_with_one_button_per_option() {
+    let (_home, gw, bot) = start(FakeLlm::finisher("好")).await;
+    gw.state().notify_operator(PushMessage {
+        title: "Komo 在等你".into(),
+        body: "发布观察：要不要现在回滚？".into(),
+        url: "/goals/m-1".into(),
+        tag: None,
+        question: Some(komo_gateway::push::PushQuestion {
+            matter: "m-1".into(),
+            id: "q2".into(),
+            options: vec!["A. 立即回滚".into(), "B. 先观察 30 分钟".into()],
+        }),
+    });
+    bot.wait_sent(|(_, text)| text.contains("要不要现在回滚"))
+        .await;
+    let keyboards = bot.keyboards.lock().unwrap().clone();
+    assert_eq!(
+        keyboards,
+        vec![vec![
+            ("A. 立即回滚".to_owned(), "ia:m-1:q2:0".to_owned()),
+            ("B. 先观察 30 分钟".to_owned(), "ia:m-1:q2:1".to_owned()),
+        ]]
+    );
+    gw.stop().await;
+}
+
+/// 点按钮：只认操作者；问题已经不在了就在浮层里说明，不会误答；别人点了不理也不回应。
+#[tokio::test]
+async fn a_button_press_is_answered_only_for_the_operator() {
+    let (_home, gw, bot) = start(FakeLlm::finisher("好")).await;
+    bot.click(1, 777, "ia:m-1:q2:0");
+    bot.click(2, OPERATOR, "ia:m-1:q2:0");
+    for _ in 0..200 {
+        if !bot.toasts.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let toasts = bot.toasts.lock().unwrap().clone();
+    assert_eq!(toasts.len(), 1, "别人点的不回应：{toasts:?}");
+    assert!(
+        toasts[0].contains("找不到") || toasts[0].contains("不在了"),
+        "{toasts:?}"
+    );
     gw.stop().await;
 }

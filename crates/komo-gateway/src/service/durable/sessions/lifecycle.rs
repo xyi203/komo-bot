@@ -41,7 +41,7 @@ use komo_kernel::traits::Shutdown;
 use komo_kernel::types::handle::short_handle;
 use komo_kernel::types::ids::{RunId, SessionId};
 use komo_runtime::durable::harness::orchestration::monitor;
-use komo_runtime::durable::harness::{Harness, InboxItem, TOOL_KIND, WithdrawResult};
+use komo_runtime::durable::harness::{Harness, InboxItem, TOOL_KIND, WithdrawResult, task_doc};
 use komo_store::SessionPaths;
 use serde_json::Value;
 
@@ -307,6 +307,27 @@ impl DurableCore {
                 ),
             })
             .collect())
+    }
+
+    /// 这个会话是 worker 并开了独立工作区（`worker start --worktree`）：目录和分支都不自动删，删会话时把
+    /// 它们列给操作者，附上清理命令（`docs/lean.md` §7.5）。没有就空。
+    pub async fn worktree_notices(&self, id: &str) -> Result<Vec<String>, SessionError> {
+        let mut notices = Vec::new();
+        for conversation in session_conversations(&*self.storage, id).await? {
+            let Some(doc) = task_doc(&*self.storage, conversation.id).await? else {
+                continue;
+            };
+            let Some(path) = doc.workdir else { continue };
+            let name = std::path::Path::new(&path)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            notices.push(format!(
+                "这个 worker 的独立工作区没有自动清理：{path}（分支 komo/{name}）。不要了就手动清理：\
+                 git worktree remove {path} && git branch -D komo/{name}"
+            ));
+        }
+        Ok(notices)
     }
 
     /// 逻辑删除（§8.10）。已经 `deleted` / `purged` 的再删一次是幂等的：返回它现在的状态、`cancelled` 为空。

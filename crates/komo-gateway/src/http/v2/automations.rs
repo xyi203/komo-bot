@@ -175,7 +175,9 @@ fn tidy_summary(listed: tidy_up::Listed) -> AutomationSummary {
         kind: "built-in".into(),
         title: format!("整理 MEMORY.md（{}）", listed.agent),
         schedule: "每天一次，Agent 空闲时".into(),
-        next: jiff::Timestamp::from_millisecond(listed.next_ms).ok(),
+        next: listed
+            .next_ms
+            .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok()),
         state: "active".into(),
         item: None,
         session: None,
@@ -460,7 +462,7 @@ async fn show(State(api): State<Api>, Path(id): Path<String>) -> ApiResult<Json<
                 .find(|listed| listed.agent == agent)
                 .unwrap_or(tidy_up::Listed {
                     agent: agent.clone(),
-                    next_ms: 0,
+                    next_ms: None,
                 });
             AutomationDetail {
                 summary: tidy_summary(listed),

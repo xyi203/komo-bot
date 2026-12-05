@@ -60,7 +60,7 @@ area:  active → retired →（reopen）active
 
 | 命令 | 作用 | 允许的起点 |
 |---|---|---|
-| `komo goal add "标题" [--next …] [--due YYYY-MM-DD]` | 新建，`active` | — |
+| `komo item add --title "标题" --done-means "…" [--next …] [--due YYYY-MM-DD]` | 新建，`active`（lean 起标题是 `--title`、完成标准必填，没有定时选项，定时用 `komo automation create --item`；原写法 `komo goal add "标题"`） | — |
 | `komo goal next ID "下一步"` | 改下一步 | active / waiting |
 | `komo goal wait ID "在等什么"` | 转 `waiting`，写 `waiting_for` | active / waiting（改等的东西） |
 | `komo goal resume ID [--next …]` | 回 `active` | waiting / parked |

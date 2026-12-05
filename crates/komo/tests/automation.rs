@@ -126,6 +126,25 @@ async fn automations(gateway: &TestGateway, query: &str) -> Vec<serde_json::Valu
         .collect()
 }
 
+/// Tidy-up 在列表里：没整理过时没有算得准的「下一次」，所以不带 `next`（不是 epoch），
+/// `schedule` 写"每天一次，Agent 空闲时"；命令行那一行同样没有「下一次」。
+#[tokio::test]
+async fn the_tidy_up_built_in_shows_a_daily_when_idle_schedule_and_no_made_up_next_time() {
+    let mut gateway = start().await;
+    let rows = all_automations(&gateway, "").await;
+    let tidy = rows
+        .iter()
+        .find(|row| row["id"] == "tidy-up:assistant")
+        .expect("Tidy-up 默认开，就在列表里");
+    assert_eq!(tidy["builtin"], true, "{tidy}");
+    assert_eq!(tidy["schedule"], "每天一次，Agent 空闲时", "{tidy}");
+    assert!(
+        tidy.get("next").is_none(),
+        "没法提前算准就不给 next：{tidy}"
+    );
+    gateway.stop().await;
+}
+
 /// 登记一个一次性的：回执带短号，清单里 pending，取消之后默认清单空了、`--all` 里是 cancelled；
 /// 同一条命令在同一个 Run 里重发不会多登记。
 #[tokio::test]

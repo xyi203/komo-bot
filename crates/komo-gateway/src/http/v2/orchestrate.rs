@@ -40,7 +40,8 @@ pub(super) async fn resolve_caller(
     })?;
     Ok(Resolved {
         who: CliCaller {
-            conversation: session.root_conversation,
+            // 会话此刻跑在哪个分支上，Run 的 `komo.live` 就在那个 conversation 里。
+            conversation: session.current_branch,
             run,
         },
         kind: session.kind,
@@ -253,7 +254,7 @@ pub(super) async fn worker_status(
 ) -> ApiResult<CommandReply> {
     let core = state.core()?;
     let parent = match session {
-        Some(session) => Some(core.session(session.as_str()).await?.root_conversation),
+        Some(session) => Some(core.session(session.as_str()).await?.current_branch),
         None => None,
     };
     let reply = core

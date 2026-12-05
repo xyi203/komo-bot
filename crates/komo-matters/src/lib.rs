@@ -1,0 +1,191 @@
+//! 目标与领域（`docs/goals.md`）的操作层，从 komo-memory 拆出（`docs/lean.md` §5.7）。
+//!
+//! [`manager::MatterManager`] 把请求规整成一次 `MatterChange`、按调用方决定要不要用户原话作证据，
+//! 再带着预期版本读改写。仓储在 kernel 的 `MatterRepo`（实现在 komo-store），状态机在 kernel 的
+//! `types::matter`。这里还放着两样与记忆共用的小东西：凭证粗筛（[`looks_like_secret`]、
+//! [`redact_secrets`]）与"这个 Run 里用户说的话"（[`run_user_evidence`]）。
+
+mod manager;
+
+use std::collections::BTreeSet;
+
+use jiff::Timestamp;
+use komo_kernel::events::{Event, EventPayload};
+use komo_kernel::traits::{SessionEvents, StoreError};
+use komo_kernel::types::ids::{RunId, SessionId};
+use komo_kernel::types::memory::{Evidence, EvidenceRef, Provenance};
+use komo_kernel::types::plan::PlanSource;
+
+pub use manager::{Caller, MatterFailure, MatterManager};
+
+/// 事项文字的长度上限（字符）。
+pub const MAX_CONTENT_CHARS: usize = 300;
+
+/// 系统交回会话的内容在 `run.accepted` 里的请求键前缀（`service/tasks.rs`、`service/monitors.rs`）：
+/// 任务结果、监听事件与结束、转后台命令的结束。这些**不是用户说的话**。
+pub const HANDBACK_KEY_PREFIXES: [&str; 4] =
+    ["task-result:", "monitor:", "monitor-end:", "bash-done:"];
+
+const SECRET_MARKERS: [&str; 6] = [
+    "sk-",
+    "bearer ",
+    "-----begin",
+    "api_key=",
+    "apikey=",
+    "password=",
+];
+
+/// 一串 32 个以上的字母数字：十六进制 / base64 样的东西。
+fn is_opaque_token(word: &str) -> bool {
+    word.len() >= 32 && word.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+/// 粗筛"看起来像凭证"的正文。宁可丢掉一句话，也不把一把密钥存成长期事实。
+pub fn looks_like_secret(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    if SECRET_MARKERS.iter().any(|marker| lower.contains(marker)) {
+        return true;
+    }
+    text.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(is_opaque_token)
+}
+
+/// 交给外部服务之前把凭证样的片段遮掉，其余照旧。判定口径同 [`looks_like_secret`]：
+/// 带标记的那个词连同它的值（`sk-…`、`Bearer <令牌>`、`password=…`）、长串字母数字、
+/// `-----BEGIN` 起的整块都换成 [`REDACTED`]。
+pub fn redact_secrets(text: &str) -> String {
+    if !looks_like_secret(text) {
+        return text.to_string();
+    }
+    let lower = text.to_lowercase();
+    if let Some(at) = lower.find("-----begin") {
+        // 私钥块：从起头到文本尾（块可能跨很多行，没必要找 END）。
+        let head = redact_secrets(&text[..at]);
+        return format!("{head}{REDACTED}");
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut after_bearer = false;
+    while !rest.is_empty() {
+        let end = rest
+            .find(char::is_whitespace)
+            .map(|i| {
+                i + rest[i..]
+                    .chars()
+                    .take_while(|c| c.is_whitespace())
+                    .map(char::len_utf8)
+                    .sum::<usize>()
+            })
+            .unwrap_or(rest.len());
+        let (chunk, tail) = rest.split_at(end);
+        let word = chunk.trim_end();
+        let spaces = &chunk[word.len()..];
+        let word_lower = word.to_lowercase();
+        let marked = SECRET_MARKERS
+            .iter()
+            .any(|marker| marker.trim_end() != "bearer" && word_lower.contains(marker));
+        let opaque = word
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(is_opaque_token);
+        if after_bearer || marked || opaque {
+            out.push_str(REDACTED);
+        } else {
+            out.push_str(word);
+        }
+        out.push_str(spaces);
+        after_bearer = word_lower == "bearer";
+        rest = tail;
+    }
+    out
+}
+
+/// 被遮掉的片段的占位。
+pub const REDACTED: &str = "［已遮掉］";
+
+/// 这个 Run 里用户说的话，一条一份证据（[`user_inputs`] 的口径）；一句都没有是空表，由调用方决定怎么拒。
+/// 事项的承诺类操作（`docs/goals.md` §4）用它：Agent 在 Run 里替用户改用户的东西，凭的只能是用户原话。
+pub async fn run_user_evidence(
+    events: &dyn SessionEvents,
+    session: &SessionId,
+    run: &RunId,
+    now: Timestamp,
+) -> Result<Vec<Evidence>, StoreError> {
+    let events = events.events_of(session).await?;
+    Ok(user_inputs(&events, run)
+        .into_iter()
+        .map(|event| Evidence {
+            reference: EvidenceRef::Event {
+                session: session.clone(),
+                event: event.event_id.clone(),
+                seq: event.seq,
+            },
+            provenance: Provenance::UserStatement,
+            observed_at: now,
+            extracted_from_run: Some(run.clone()),
+        })
+        .collect())
+}
+
+/// 这个 Run 里用户说的话：它自己受理的那句、并进它的插话（插话带着自己的 Run id，由 `run.absorbed`
+/// 指向宿主），以及 `message.user`。任务 / 监听 / 后台命令交回的内容、Cron 的提示词、子 Run 的委派正文
+/// 都不是用户说的。
+pub fn user_inputs<'a>(events: &'a [Event], run: &RunId) -> Vec<&'a Event> {
+    let absorbed: BTreeSet<&RunId> = events
+        .iter()
+        .filter_map(|event| match &event.payload {
+            EventPayload::RunAbsorbed(body) if &body.into == run => event.run.as_ref(),
+            _ => None,
+        })
+        .collect();
+    events
+        .iter()
+        .filter(|event| {
+            let Some(owner) = event.run.as_ref() else {
+                return false;
+            };
+            if owner != run && !absorbed.contains(owner) {
+                return false;
+            }
+            match &event.payload {
+                EventPayload::RunAccepted(body) => {
+                    !HANDBACK_KEY_PREFIXES
+                        .iter()
+                        .any(|prefix| body.request_key.as_str().starts_with(prefix))
+                        && !matches!(body.source, PlanSource::Cron { .. })
+                        && body.delegate.is_none()
+                }
+                EventPayload::MessageUser(_) => true,
+                _ => false,
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secrets_are_masked_in_place_and_the_rest_of_the_line_survives() {
+        let text = "[evt-1 seq=3 工具结果] curl -H 'Authorization: Bearer abc.def' https://x password=hunter2 ok";
+        let masked = redact_secrets(text);
+        assert!(!masked.contains("abc.def"), "{masked}");
+        assert!(!masked.contains("hunter2"), "{masked}");
+        assert!(
+            masked.contains("https://x") && masked.ends_with("ok"),
+            "{masked}"
+        );
+        let long = format!("token {} end", "a1B2".repeat(10));
+        let masked = redact_secrets(&long);
+        assert_eq!(masked, format!("token {REDACTED} end"));
+        assert_eq!(redact_secrets("空调设 26 度"), "空调设 26 度");
+    }
+
+    #[test]
+    fn a_private_key_block_is_cut_from_its_header_on() {
+        let masked =
+            redact_secrets("key: -----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----");
+        assert!(!masked.contains("abc"));
+        assert!(masked.starts_with("key: "));
+    }
+}

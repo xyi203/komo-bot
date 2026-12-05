@@ -1,4 +1,4 @@
-import type { MemoryBrief, SessionTree } from "@komo/api";
+import type { SessionTree } from "@komo/api";
 import type { WireEvent } from "@komo/protocol";
 import { useEffect, useMemo } from "react";
 import { Icon, type IconName } from "@/components/icon";
@@ -19,7 +19,6 @@ export function TraceView({
   events,
   liveRuns,
   tree,
-  memories,
   ui,
   focusRun,
   compact = false,
@@ -27,7 +26,6 @@ export function TraceView({
   events: readonly WireEvent[];
   liveRuns: ReadonlyMap<string, unknown>;
   tree: SessionTree | undefined;
-  memories: ReadonlyMap<string, MemoryBrief>;
   ui: TraceUi;
   /** 过程面板里开着时：滚到这一轮的轮头。 */
   focusRun?: string;
@@ -35,7 +33,7 @@ export function TraceView({
   compact?: boolean;
 }) {
   const now = useNow(liveRuns.size > 0);
-  const trace = useMemo(() => traceOf(events, liveRuns, tree, memories), [events, liveRuns, tree, memories]);
+  const trace = useMemo(() => traceOf(events, liveRuns, tree), [events, liveRuns, tree]);
   const overview = useMemo(() => traceSpans(trace, ui.byDuration, now), [trace, ui.byDuration, now]);
   const hits = useMemo(() => searchHits(trace, ui.query), [trace, ui.query]);
   const picked = trace.rows.find((r) => r.id === ui.selected);

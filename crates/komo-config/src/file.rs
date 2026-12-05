@@ -9,14 +9,13 @@ use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 use komo_kernel::protocol::config::{
-    CompactionConfig, ConfigSnapshot, ConsolidateConfig, DEFAULT_HINDSIGHT_MIN_RERANKER,
-    DEFAULT_OIDC_SECRET_ENV, DEFAULT_TELEGRAM_TOKEN_ENV, ExecutionConfig,
-    HINDSIGHT_MIN_RERANKER_ENV, HindsightConfig, KeyPath, McpExposure, McpServerConfig,
-    McpTransport, MemoryConfig, OidcConfig, PathsConfig, ProviderMode, PushConfig, RetrievalConfig,
-    SourceFile, StartOnly, TelegramConfig, TypesafeConfig,
+    CompactionConfig, ConfigSnapshot, DEFAULT_HINDSIGHT_MIN_RERANKER, DEFAULT_OIDC_SECRET_ENV,
+    DEFAULT_TELEGRAM_TOKEN_ENV, ExecutionConfig, HINDSIGHT_MIN_RERANKER_ENV, HindsightConfig,
+    KeyPath, McpExposure, McpServerConfig, McpTransport, MemoryConfig, OidcConfig, PathsConfig,
+    PushConfig, SourceFile, StartOnly, TelegramConfig, TypesafeConfig,
 };
 use komo_kernel::types::agent::{AgentConfig, AgentProfile, MemoryMode, SandboxMode};
-use komo_kernel::types::memory::{MemoryScopeParseError, RetrievalMode};
+use komo_kernel::types::memory::MemoryScopeParseError;
 use komo_kernel::types::model::{
     CatalogModel, Effort, EmbeddingConfig, ModelCatalog, ModelConfig, ModelPrice, ModelType,
 };
@@ -253,17 +252,9 @@ pub(super) struct ModelsSection {
 
 #[derive(Debug, Default, Deserialize)]
 pub(super) struct MemorySection {
-    pub enabled: Option<bool>,
-    pub model: Option<String>,
-    pub embedding: Option<String>,
-    #[serde(default)]
-    pub retrieval: RetrievalSection,
-    #[serde(default)]
-    pub consolidate: ConsolidateSection,
-    /// 会话空闲多久后提取：`"10m"`、`"90s"`、`"2h"`（§9.10）。
+    /// 会话空闲多久后把窗口交给 Hindsight：`"10m"`、`"90s"`、`"2h"`。
     pub extract_idle: Option<String>,
-    pub max_observations: Option<usize>,
-    /// 外部提供方（附录 G）。改了要重启。
+    /// 记忆服务（`docs/lean.md` §5）。改了要重启。没写就是没配，记忆功能关闭。
     pub hindsight: Option<HindsightSection>,
 }
 
@@ -273,9 +264,6 @@ pub(super) struct HindsightSection {
     pub url: String,
     /// 省略 = `komo`。
     pub bank: Option<String>,
-    /// `shadow`（默认）或 `primary`。
-    #[serde(default)]
-    pub mode: ProviderMode,
 }
 
 impl HindsightSection {
@@ -292,26 +280,7 @@ impl HindsightSection {
                 .map(|bank| bank.trim().to_string())
                 .filter(|bank| !bank.is_empty())
                 .unwrap_or_else(|| "komo".to_string()),
-            mode: self.mode,
             min_reranker,
-        }
-    }
-}
-
-#[derive(Debug, Default, Deserialize)]
-pub(super) struct ConsolidateSection {
-    pub max_groups: Option<u32>,
-    pub group_size: Option<u32>,
-    pub min_similarity_pct: Option<u32>,
-}
-
-impl ConsolidateSection {
-    fn into_consolidate(self) -> ConsolidateConfig {
-        let base = ConsolidateConfig::default();
-        ConsolidateConfig {
-            max_groups: self.max_groups.unwrap_or(base.max_groups),
-            group_size: self.group_size.unwrap_or(base.group_size),
-            min_similarity_pct: self.min_similarity_pct.unwrap_or(base.min_similarity_pct),
         }
     }
 }
@@ -401,42 +370,6 @@ impl CompactionSection {
             cooldown_requests: self.cooldown_requests.unwrap_or(base.cooldown_requests),
             memo_token_estimate: self.memo_token_estimate.unwrap_or(base.memo_token_estimate),
             background_tokens: self.background_tokens.unwrap_or(base.background_tokens),
-        }
-    }
-}
-
-#[derive(Debug, Default, Deserialize)]
-pub(super) struct RetrievalSection {
-    pub mode: Option<RetrievalMode>,
-    pub candidate_limit: Option<u32>,
-    pub top_k: Option<u32>,
-    pub max_tokens: Option<u32>,
-    pub convention_tokens: Option<u32>,
-    pub matter_tokens: Option<u32>,
-    pub rerank: Option<bool>,
-    pub rerank_shortlist: Option<u32>,
-    pub min_similarity: Option<f32>,
-    pub min_keyword_score: Option<f32>,
-    pub min_keyword_cosine: Option<f32>,
-    pub push_unattached: Option<bool>,
-}
-
-impl RetrievalSection {
-    fn into_retrieval(self) -> RetrievalConfig {
-        let base = RetrievalConfig::default();
-        RetrievalConfig {
-            mode: self.mode.unwrap_or(base.mode),
-            candidate_limit: self.candidate_limit.unwrap_or(base.candidate_limit),
-            top_k: self.top_k.unwrap_or(base.top_k),
-            max_tokens: self.max_tokens.unwrap_or(base.max_tokens),
-            convention_tokens: self.convention_tokens.unwrap_or(base.convention_tokens),
-            matter_tokens: self.matter_tokens.unwrap_or(base.matter_tokens),
-            rerank: self.rerank.unwrap_or(base.rerank),
-            rerank_shortlist: self.rerank_shortlist.unwrap_or(base.rerank_shortlist),
-            min_similarity: self.min_similarity.unwrap_or(base.min_similarity),
-            min_keyword_score: self.min_keyword_score.unwrap_or(base.min_keyword_score),
-            min_keyword_cosine: self.min_keyword_cosine.unwrap_or(base.min_keyword_cosine),
-            push_unattached: self.push_unattached.unwrap_or(base.push_unattached),
         }
     }
 }
@@ -842,49 +775,14 @@ pub(super) fn assemble(
             ),
         })?;
 
-    // memory.model 省略时继承 default alias；显式写时必须引用 completion。
-    let memory_alias = file
-        .memory
-        .model
-        .as_deref()
-        .unwrap_or(&model_catalog.default);
-    let memory_model = model_catalog
-        .completion(memory_alias)
-        .cloned()
-        .ok_or_else(|| ConfigError::Missing {
-            key: KeyPath::new("memory.model"),
-            file: sources.config.clone(),
-            message: format!("`{memory_alias}` 不是一个已配置的 completion 模型"),
-        })?;
-    let memory_embedding =
-        match file.memory.embedding.as_deref() {
-            Some(alias) => Some(model_catalog.embedding(alias).cloned().ok_or_else(|| {
-                ConfigError::Missing {
-                    key: KeyPath::new("memory.embedding"),
-                    file: sources.config.clone(),
-                    message: format!("`{alias}` 不是一个已配置的 embedding 模型"),
-                }
-            })?),
-            None => None,
-        };
-
-    let defaults = MemoryConfig::default_extraction();
     let extract_idle_secs = match file.memory.extract_idle.as_deref() {
         Some(raw) => parse_idle_secs(raw).ok_or_else(|| ConfigError::Parse {
             file: sources.config.clone(),
             message: format!("memory.extract_idle `{raw}` 要写成 \"10m\" / \"90s\" / \"2h\""),
         })?,
-        None => defaults.0,
+        None => MemoryConfig::default_idle_secs(),
     };
-    let memory = MemoryConfig {
-        enabled: file.memory.enabled.unwrap_or(true),
-        model: memory_model,
-        embedding: memory_embedding,
-        retrieval: file.memory.retrieval.into_retrieval(),
-        consolidate: file.memory.consolidate.into_consolidate(),
-        extract_idle_secs,
-        max_observations: file.memory.max_observations.unwrap_or(defaults.1),
-    };
+    let memory = MemoryConfig { extract_idle_secs };
 
     let mut credentials = credential_fingerprints(&model_catalog, secrets, &data_dir);
     // OIDC 客户端密钥在不在，由 `validate` 靠这一行回答（值不进快照）。

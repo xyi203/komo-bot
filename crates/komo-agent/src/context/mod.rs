@@ -6,7 +6,7 @@
 //! 回放消息不在这里：新存储的上下文由 kernel 的 `durable` 从 entry 推出来。
 
 pub mod compaction;
-pub mod memory;
+pub mod matters;
 mod prompt;
 
 use std::path::PathBuf;
@@ -64,7 +64,7 @@ pub enum InvocationContext {
 /// `docs/storage-durable-d5.md` §6）：`instructions` / `base` / `project` / `skills`，空的段
 /// 不出现，key 常量见 [`SECTION_INSTRUCTIONS`] 等；用 `"\n\n"` 连起来就是完整的系统提示（身份
 /// 指令在最前）。只看 `input` 里拼系统提示的那几样事实（身份、项目规范、工作目录、工具名、服务器、
-/// skills、调用方式）。召回的记忆不在这里，见 [`memory`]。
+/// skills、调用方式）。记忆不在这里，目标块见 [`matters`]。
 pub fn system_sections(input: &ContextInput) -> Vec<(String, String)> {
     prompt::sections(
         input.instructions.as_deref(),

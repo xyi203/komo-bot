@@ -27,8 +27,10 @@ pub use db::{Db, DbOptions, RetryConfig};
 pub use repos::auth::{AuthKind, AuthSessionRecord, NewAuthSession, TursoAuthRepo};
 pub use repos::cron::TursoCronRepo;
 pub use repos::cron_backfill::{BackfillReport, Placement, backfill_cron_into_goals};
+#[cfg(any(test, feature = "test-support"))]
+pub use repos::legacy_memory::seed_legacy_memory;
+pub use repos::legacy_memory::{LegacyMemory, list_legacy_memories};
 pub use repos::matter::TursoMatterRepo;
-pub use repos::memory::{TursoMemoryRepo, lexical_terms};
 pub use repos::push::{NewPushSubscription, PushSubscription, TursoPushRepo};
 pub use session_dir::SessionPaths;
 pub use tool_output::FileToolOutputStore;

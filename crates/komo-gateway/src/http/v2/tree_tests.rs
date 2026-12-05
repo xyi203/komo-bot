@@ -206,7 +206,7 @@ impl Home {
             listen: Some("127.0.0.1:0".into()),
             llm: Some(llm.clone() as std::sync::Arc<dyn LlmClient>),
             stream: Some(llm as std::sync::Arc<dyn ModelStream>),
-            embeddings: None,
+            memory_backend: None,
             shared_home: Some(self.dir.path().to_path_buf()),
             telemetry: None,
         })

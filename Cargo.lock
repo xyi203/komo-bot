@@ -2069,7 +2069,7 @@ dependencies = [
  "komo-gateway",
  "komo-kernel",
  "komo-llm",
- "komo-memory",
+ "komo-matters",
  "komo-runtime",
  "komo-store",
  "komo-tools",
@@ -2124,21 +2124,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "komo-memory"
+name = "komo-matters"
 version = "0.8.1"
 dependencies = [
  "async-trait",
  "jiff",
  "komo-kernel",
- "komo-llm",
  "komo-store",
- "rustls",
- "serde",
- "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -2152,7 +2147,6 @@ dependencies = [
  "komo-config",
  "komo-kernel",
  "komo-llm",
- "komo-memory",
  "komo-store",
  "komo-tools",
  "serde",

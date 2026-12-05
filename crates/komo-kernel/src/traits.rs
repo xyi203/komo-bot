@@ -4,7 +4,7 @@
 //! 后端），或**要做编译防火墙**（上层依赖 trait 就够，不需要看到 toasty / reqwest /
 //! axum 类型）。其余组件是具体类型，直接构造、直接测；不为"以后可能换"预留 trait。
 //!
-//! 不是 trait 的东西，记在这里免得有人再造一个：`ToolExecutor`、`MemoryManager`、
+//! 不是 trait 的东西，记在这里免得有人再造一个：`ToolExecutor`、
 //! `SkillRegistry`、`Dispatcher`、`CronScheduler` —— 各只有一个实现，依赖下面这些 trait 就可测。**也没有 `Policy`**：
 //! 2026-10-11 起 komo 不再在执行前做判决（§7）——模型要的就执行，唯一的硬限制是
 //! `write` / `edit` 在 `prepare` 里拒绝写 komo 自己的状态，那是工具的事，不是一个接缝。
@@ -18,9 +18,9 @@ use jiff::Timestamp;
 use crate::cron::{
     CronFiring, CronJob, FiringStatus, JobStatus, ScheduleSeen, ZoneError, ZoneResolution,
 };
-use crate::types::ids::{CronJobId, MatterId, MemoryId};
+use crate::events::Event;
+use crate::types::ids::{CronJobId, MatterId, SessionId};
 use crate::types::matter::{Matter, MatterKind};
-use crate::types::memory::{MemoryItem, RecallQuery, RecallResult};
 use crate::types::model::{EmbeddingSpace, InputKind, TokenUsage, Vector};
 use crate::types::plan::{ExecutionPlan, Replay};
 use crate::types::refs::{
@@ -300,78 +300,16 @@ pub trait CronRepo: Send + Sync {
     }
 }
 
-// ---------------------------------------------------------------- Memory
+// ---------------------------------------------------------------- Session 事件
 
-/// 离线整理一组的落库请求（§9.8）：一个事务里先核对、再写、最后盖游标。
-#[derive(Debug, Clone)]
-pub struct ConsolidationWrite {
-    /// 判定时看到的每个成员：id、revision、updated_at。任何一个对不上（被后台提取、
-    /// 操作者的 confirm / forget 动过）整组一个字都不写、也不盖游标。
-    pub expected: Vec<(MemoryId, u32, Timestamp)>,
-    /// 要写的新形态。revision 与 `expected` 里的相同——整理不升 revision。
-    pub puts: Vec<MemoryItem>,
-    /// 走 forget 同一条路停用的条目（状态、关键词与向量一起失效）。
-    pub forgets: Vec<MemoryId>,
-    /// 写完后给 `expected` 里每条盖上的 `consolidated_at`。
-    pub stamp_at: Timestamp,
-}
-
-/// `MemoryManager` 的全部状态读写。**召回排序逻辑要在无数据库下可测**，所以它是
-/// trait。
+/// 一个 Session 的事件从哪里来。
+///
+/// 目标的承诺类操作要这个会话里的用户原话作证据（`komo-matters`），记忆的 retain 泵要它渲染窗口：
+/// 都只**读**。生产实现是 runtime 的 `DurableSessionEvents`（按 conversation 读 entry 再投影成旧事件
+/// 词汇），测试给一个装好事件的表。
 #[async_trait]
-pub trait MemoryRepo: Send + Sync {
-    async fn get(&self, id: &MemoryId) -> Result<Option<MemoryItem>, RepoError>;
-
-    /// 写入一条记忆的新版本。`expected_revision` 不符就 [`RepoError::VersionConflict`]。
-    async fn put(
-        &self,
-        item: MemoryItem,
-        expected_revision: Option<u32>,
-    ) -> Result<MemoryItem, RepoError>;
-
-    /// 混合检索（§9.4）。向量臂不可用时实现要在
-    /// [`RecallResult::degraded`] 上明说，**不能把故障解释为"没有相关记忆"**。
-    async fn recall(&self, query: &RecallQuery) -> Result<RecallResult, RepoError>;
-
-    /// 操作者确认某个 revision。必须来自受信任的操作者交互；模型返回的
-    /// `user_confirmed` 字段没有写入权限（§9.2、§9.6）。
-    async fn confirm(
-        &self,
-        id: &MemoryId,
-        expected_revision: u32,
-        at: Timestamp,
-    ) -> Result<MemoryItem, RepoError>;
-
-    /// 停用某个 revision，并使关键词、向量与检查点里的引用失效（§9.6）。
-    async fn forget(
-        &self,
-        id: &MemoryId,
-        expected_revision: u32,
-        at: Timestamp,
-    ) -> Result<MemoryItem, RepoError>;
-
-    /// 写入一条记忆在当前代次的向量。入库前实现要再确认正文、版本、状态与指纹未变；
-    /// 不满足则**丢弃过期结果**（§9.5）。
-    async fn put_vector(
-        &self,
-        id: &MemoryId,
-        revision: u32,
-        generation: &str,
-        vector: Vector,
-    ) -> Result<(), RepoError>;
-
-    /// 离线整理的游标（§9.8）：每条最近一次被整理看过的时刻，没看过是 `None`。
-    async fn consolidation_marks(
-        &self,
-        ids: &[MemoryId],
-    ) -> Result<Vec<(MemoryId, Option<Timestamp>)>, RepoError>;
-
-    /// 离线整理一组的落库（§9.8）：见 [`ConsolidationWrite`]。对不上预期就
-    /// [`RepoError::VersionConflict`]，什么都不写。
-    async fn apply_consolidation(&self, write: ConsolidationWrite) -> Result<(), RepoError>;
-
-    /// 当前索引代次的覆盖情况。
-    async fn index_status(&self) -> Result<crate::protocol::http::MemoryIndexStatus, RepoError>;
+pub trait SessionEvents: Send + Sync {
+    async fn events_of(&self, session: &SessionId) -> Result<Vec<Event>, StoreError>;
 }
 
 // ---------------------------------------------------------------- 目标与领域
@@ -577,7 +515,6 @@ mod tests {
         assert_object_safe::<dyn ToolOutputStore>();
         assert_object_safe::<dyn OutputWriter>();
         assert_object_safe::<dyn CronRepo>();
-        assert_object_safe::<dyn MemoryRepo>();
         assert_object_safe::<dyn MatterRepo>();
         assert_object_safe::<dyn LlmClient>();
         assert_object_safe::<dyn TurnDriver>();

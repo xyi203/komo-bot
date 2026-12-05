@@ -16,7 +16,7 @@ use crate::service::durable::sessions::SessionError;
 use crate::service::error::{OperationError, OperationResult};
 use crate::service::idempotency::Idempotency;
 use crate::service::state::GatewayState;
-use crate::service::{matters, memories, sessions};
+use crate::service::{matters, sessions};
 
 pub struct GatewayKomo {
     // GatewayState → 工具目录 → 本适配器，状态只能用弱引用。
@@ -40,12 +40,11 @@ impl KomoService for GatewayKomo {
             message: "Gateway 正在停机，komo 的状态服务已经不在了".into(),
         })?;
         match call {
-            KomoCall::MemoryAdd(request) => {
-                reply(memories::add(&state, &self.idempotency, request).await)
+            KomoCall::MemoryRecall(request) => {
+                reply(crate::memory::ops::recall(&state, request).await)
             }
-            KomoCall::MemorySearch(query) => reply(memories::list(&state, query).await),
-            KomoCall::MemoryForget { id, request } => {
-                reply(memories::forget(&state, &self.idempotency, id, request).await)
+            KomoCall::MemoryRetain(request) => {
+                reply(crate::memory::ops::retain(&state, request).await)
             }
             KomoCall::GoalAdd(request) => {
                 reply(matters::add(&state, &self.idempotency, request).await)
@@ -270,6 +269,10 @@ extract_idle = "1h"
 
 [memory.retrieval]
 mode = "keyword"
+
+# 一台连不上的 Hindsight：工具这一路到后端的接线是真的，后端回「连不上」。
+[memory.hindsight]
+url = "http://127.0.0.1:9"
 "#;
 
     async fn start() -> (Home, Gw) {
@@ -372,33 +375,14 @@ mode = "keyword"
             },
         );
 
-        // ── memory
-        let added = ok(
-            &tool,
-            &mut ctx,
-            "memory.add",
-            json!({ "content": "客厅空调设 26 度", "kind": "preference" }),
-        )
-        .await;
-        assert_eq!(added["created"], true, "{added}");
-        let memory = added["memory"]["id"].as_str().unwrap().to_string();
-        let revision = added["memory"]["revision"].as_u64().unwrap();
-        let found = ok(
-            &tool,
-            &mut ctx,
-            "memory.search",
-            json!({ "query": "空调", "mode": "keyword" }),
-        )
-        .await;
-        assert_eq!(found["memories"][0]["id"], memory.as_str(), "{found}");
-        let forgotten = ok(
-            &tool,
-            &mut ctx,
-            "memory.forget",
-            json!({ "id": memory, "revision": revision }),
-        )
-        .await;
-        assert_eq!(forgotten["memory"]["state"], "forgotten", "{forgotten}");
+        // ── memory：到后端的接线是真的；后端连不上只让这个动作报错，Run 不受影响。
+        for (action, params) in [
+            ("memory.recall", json!({ "query": "空调" })),
+            ("memory.retain", json!({ "text": "客厅空调设 26 度" })),
+        ] {
+            let error = call(&tool, &mut ctx, action, params).await.unwrap_err();
+            assert!(error.to_string().contains("连不上"), "{action}：{error}");
+        }
 
         // ── goal：新建 → 改下一步 → 等待 → 回到进行中 → 完成
         let added = ok(
@@ -602,7 +586,6 @@ mode = "keyword"
         let scheduled = new_matter(&gateway, "goal", "给定时用").await;
         for (action, params) in [
             ("goal.add", json!({ "title": "替别人记的事" })),
-            ("memory.add", json!({ "content": "任务正文不是用户原话" })),
             (
                 "goal.schedule",
                 json!({ "id": scheduled, "schedule": "0 9 * * *", "command": "true" }),
@@ -935,9 +918,9 @@ mode = "keyword"
         gateway.running.stop().await;
     }
 
-    /// 查记忆也过会话的闸：`memory = off` 的 Agent 查不了（与 `GET /v1/memories?session=` 同一处判断）。
+    /// 查记忆与记东西也过会话的闸：`memory = off` 的 Agent 用不了（与 `POST /v1/memory/recall` 同一处判断）。
     #[tokio::test]
-    async fn a_memory_search_is_gated_by_the_session_like_the_route() {
+    async fn a_memory_call_is_gated_by_the_session_like_the_route() {
         let config = format!("{CONFIG}\n[agents.quiet]\nmemory = \"off\"\n")
             .replace("[agents.assistant]\n", "[agents.assistant]\n\n");
         let home = Home::with_config(&config);
@@ -953,16 +936,22 @@ mode = "keyword"
                 session: session.clone(),
             },
         );
-        let error = call(&tool, &mut ctx, "memory.search", json!({ "query": "空调" }))
-            .await
-            .unwrap_err();
-        assert!(error.to_string().contains("memory = off"), "{error}");
+        for (action, params) in [
+            ("memory.recall", json!({ "query": "空调" })),
+            ("memory.retain", json!({ "text": "空调设 26 度" })),
+        ] {
+            let error = call(&tool, &mut ctx, action, params).await.unwrap_err();
+            assert!(
+                error.to_string().contains("memory = off"),
+                "{action}：{error}"
+            );
+        }
         gateway.running.stop().await;
     }
 
     /// 端到端：模型在一个真 Run 里调 `komo`——系统提示指向这个工具（没有旧的 shell 说法）、工具
     /// 声明里有 action enum 而 `params` 的字段不进 schema；调用经执行器与真处理函数落账，模型收到
-    /// 的结果里 `memory.search` 带宿主标记，`params` 填错得到列出字段的报错。
+    /// 的结果里后端连不上只让这一个动作报错，`params` 填错得到列出字段的报错。
     #[tokio::test]
     async fn a_run_calls_the_tool_and_sees_the_prompt_the_schema_and_the_results() {
         use crate::service::test_support::harness::{call_round, text_round};
@@ -974,13 +963,13 @@ mode = "keyword"
                 1,
                 "c1",
                 "komo",
-                json!({ "action": "memory.search", "params": { "query": "空调", "mode": "keyword" } }),
+                json!({ "action": "memory.recall", "params": { "query": "空调" } }),
             ),
             call_round(
                 2,
                 "c2",
                 "komo",
-                json!({ "action": "memory.add", "params": { "text": "x" } }),
+                json!({ "action": "memory.retain", "params": { "content": "x" } }),
             ),
             text_round(3, "好的。"),
         ]]);
@@ -1029,18 +1018,15 @@ mode = "keyword"
             .flatten()
             .collect();
         assert_eq!(results.len(), 2, "{results:?}");
-        assert!(!results[0].is_error, "{}", results[0].content);
         assert!(
-            results[0]
-                .content
-                .contains(komo_kernel::types::memory::MEMORY_QUERY_MARKER),
-            "{}",
+            results[0].is_error && results[0].content.contains("连不上"),
+            "后端连不上只让这个动作报错：{}",
             results[0].content
         );
         assert!(results[1].is_error, "{}", results[1].content);
         assert!(
-            results[1].content.contains("不认识的字段 `text`")
-                && results[1].content.contains("content（必填）"),
+            results[1].content.contains("不认识的字段 `content`")
+                && results[1].content.contains("text（必填）"),
             "{}",
             results[1].content
         );

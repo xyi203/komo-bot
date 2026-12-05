@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crate::protocol::config::{
-    ConfigSnapshot, MemoryConfig, PathsConfig, RetrievalConfig, StartOnly, TypesafeConfig,
+    ConfigSnapshot, MemoryConfig, PathsConfig, StartOnly, TypesafeConfig,
 };
 use crate::types::agent::{AgentConfig, AgentProfile};
 use crate::types::digest::ContentHash;
@@ -91,13 +91,7 @@ pub fn snapshot_fixture() -> ConfigSnapshot {
         model_catalog,
         model: main,
         memory: MemoryConfig {
-            enabled: true,
-            model: memory_model,
-            embedding: Some(embedding),
-            retrieval: RetrievalConfig::default(),
-            consolidate: Default::default(),
             extract_idle_secs: 600,
-            max_observations: 8,
         },
         agent: AgentConfig {
             default_agent: "assistant".into(),

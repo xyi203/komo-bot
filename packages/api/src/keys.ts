@@ -13,10 +13,7 @@ export const keys = {
   // 在 `chats` 前缀下：归档、恢复、删除后失效 `keys.chats` 一次，两个列表一起重取
   archivedChats: ["chats", "archived"] as const,
   models: ["models"] as const,
-  memories: ["memories", "list"] as const,
-  memoriesAll: ["memories", "list", "all"] as const,
-  memoriesPending: ["memories", "pending"] as const,
-  memoryIndexStatus: ["memories", "index-status"] as const,
+  memoryStatus: ["memories", "status"] as const,
   interventions: ["interventions"] as const,
   matters: ["matters"] as const,
   mattersAll: ["matters", "all"] as const,
@@ -26,9 +23,8 @@ export const keys = {
   monitors: ["monitors"] as const,
   monitorsAll: ["monitors", "all"] as const,
   sessionSearch: (query: string, limit: number) => ["session-search", query, limit] as const,
-  memoryFind: (query: string) => ["memories", "find", query] as const,
   memoryProvider: (query: string) => ["memories", "provider", query] as const,
-  memorySearch: (query: string, limit: number) => ["memories", "search", query, limit] as const,
+  memoryRecall: (query: string) => ["memories", "recall", query] as const,
   sessions: {
     all: ["sessions"] as const,
     list: (all = false) => ["sessions", "list", { all }] as const,

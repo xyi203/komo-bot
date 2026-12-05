@@ -7,7 +7,6 @@ import { Icon } from "@/components/icon";
 import { BlockError, EmptyFrame, Page, SkeletonRows } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { presetDraft } from "@/features/composer/draft";
-import { MemoryMote } from "@/features/memory/mote";
 import { errorText } from "@/lib/errors";
 import { formatRelative } from "@/lib/format";
 import { m } from "@/paraglide/messages.js";
@@ -57,7 +56,6 @@ function actionsOf(matter: Matter): Action[] {
 }
 
 interface Receipt {
-  closure: MatterDetail["closure"];
   stillLinked: number;
 }
 
@@ -110,11 +108,10 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
   const chat = overview?.chat;
   const monitors = overview?.monitors ?? [];
   const activity = overview?.activity ?? [];
-  const memories = overview?.memories ?? [];
 
   const refresh = () => Promise.all([queryClient.invalidateQueries({ queryKey: keys.matters }), queryClient.invalidateQueries({ queryKey: keys.chats })]);
 
-  /** 发一个动作；成功回 true。结案 / 重开会改记忆（归档、恢复），一起重取。 */
+  /** 发一个动作；成功回 true。 */
   const run = async (verb: Verb, fields: MatterActionRequest = {}): Promise<boolean> => {
     setBusy(verb);
     setFail("");
@@ -126,9 +123,9 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
         ...fields,
       });
       const stillLinked = response.still_linked?.length ?? 0;
-      setReceipt(response.closure || stillLinked ? { closure: response.closure, stillLinked } : null);
+      setReceipt(stillLinked ? { stillLinked } : null);
       setForm(null);
-      await Promise.all([refresh(), queryClient.invalidateQueries({ queryKey: keys.memories })]);
+      await refresh();
       setBusy(null);
       return true;
     } catch (error) {
@@ -337,23 +334,6 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
         )}
       </Section>
 
-      <Section title={m.matter_memories()} count={memories.length || undefined}>
-        {memories.length ? (
-          <ul>
-            {memories.map((memory) => (
-              <li key={memory.id} className="flex items-start gap-2.5 border-b border-rule py-2 text-label last:border-b-0">
-                <MemoryMote kind={memory} className="mt-1.5" />
-                <Link to="/memory/$id" params={{ id: memory.id }} className={`${linkClass} leading-5`}>
-                  {memory.content}
-                </Link>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <Hint>{m.goal_memories_empty()}</Hint>
-        )}
-      </Section>
-
       <Kv
         className="mt-9"
         rows={[
@@ -389,35 +369,12 @@ function DescriptionForm({ initial, busy, onSave, onCancel }: { initial: string;
   );
 }
 
-/** 结案 / 重开的回执：归档了几条线索、恢复了几条、还挂着几个触发器、哪些约定还归属它。 */
+/** 结案的回执：还挂着几个触发器（不自动删，去留由你定）。 */
 function ReceiptView({ receipt }: { receipt: Receipt }) {
-  const lines: string[] = [];
-  if (receipt.closure?.archived) lines.push(m.matter_closure_archived({ count: receipt.closure.archived }));
-  if (receipt.closure?.restored) lines.push(m.matter_closure_restored({ count: receipt.closure.restored }));
-  if (receipt.stillLinked) lines.push(m.matter_closure_linked({ count: receipt.stillLinked }));
-  const conventions = receipt.closure?.conventions ?? [];
-  if (!lines.length && !conventions.length) return null;
+  if (!receipt.stillLinked) return null;
   return (
     <Notice>
-      {lines.map((line) => (
-        <p key={line} className="[&+*]:mt-1.5">
-          {line}
-        </p>
-      ))}
-      {conventions.length > 0 && (
-        <>
-          <p className={lines.length ? "mt-1.5" : undefined}>{m.matter_closure_conventions()}</p>
-          <ul className="mt-1.5 list-disc pl-4.5">
-            {conventions.map((c) => (
-              <li key={c.id}>
-                <Link to="/memory/$id" params={{ id: c.id }} className={linkClass}>
-                  {c.content}
-                </Link>
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
+      <p>{m.matter_closure_linked({ count: receipt.stillLinked })}</p>
     </Notice>
   );
 }

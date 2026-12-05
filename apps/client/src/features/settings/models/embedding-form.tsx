@@ -17,8 +17,6 @@ export interface EmbeddingSubmit {
     dimensions?: number;
     api_key?: string;
   };
-  /** 换了向量空间（模型、协议、维数、端点）。 */
-  changed: boolean;
 }
 
 /**
@@ -59,13 +57,7 @@ export function EmbeddingForm({
       dimensions: num(dimensions),
       api_key: apiKey.trim() || undefined,
     };
-    // 只改名不换空间（指纹不含 alias），不用提示重启重建
-    const changed =
-      body.model !== entry.model ||
-      (!!body.api_backend && body.api_backend !== entry.api_backend) ||
-      (body.dimensions ?? null) !== (entry.dimensions ?? null) ||
-      baseUrl.trim() !== (entry.base_url ?? "");
-    onSubmit({ was: entry.alias, alias: entry.alias, rename, body, changed });
+    onSubmit({ was: entry.alias, alias: entry.alias, rename, body });
   };
 
   return (

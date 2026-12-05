@@ -75,12 +75,11 @@ export function ModelsSection() {
       (version) => putProvider(id, version, body),
       rename ? m.models_done_provider_renamed({ from: was, to: rename }) : was ? m.models_done_provider_saved({ id }) : m.models_done_provider_added({ id }),
     );
-  const submitEmbed = ({ was, alias, rename, body, changed }: EmbeddingSubmit) =>
+  const submitEmbed = ({ was, alias, rename, body }: EmbeddingSubmit) =>
     send(
       "form",
       (version) => putEmbeddingModel(alias, version, { rename, ...body }),
       rename ? m.models_done_embed_renamed({ from: was, to: rename }) : m.models_done_embed_saved({ alias }),
-      alias === config.memory_embedding && changed ? m.models_embed_restart() : undefined,
     );
 
   const formFailure = edit.failure?.key === "form" ? edit.failure.text : undefined;
@@ -148,7 +147,6 @@ export function ModelsSection() {
     if (editing.kind === "embed") {
       const entry = embeds.find((e) => e.alias === editing.id);
       if (entry) {
-        const inUse = entry.alias === config.memory_embedding;
         return (
           <>
             {back}
@@ -158,7 +156,7 @@ export function ModelsSection() {
             <DeleteArea
               open={confirm}
               onOpen={() => { edit.setFailure(null); setConfirm(true); }}
-              text={inUse ? m.models_del_embed_in_use() : m.models_del_embed({ id: entry.alias })}
+              text={m.models_del_embed({ id: entry.alias })}
               id={entry.alias}
               busy={busy}
               failure={confirmFailure}
@@ -175,10 +173,6 @@ export function ModelsSection() {
   // ---- 列表视图 ----
   const settingOf = (key: string) => settings.data?.settings.find((x) => x.key === key);
   const modelName = (alias: string) => completions.find((x) => x.alias === alias)?.name || alias;
-  const embedName = (alias: string) => {
-    const found = embeds.find((x) => x.alias === alias);
-    return found ? `${found.name || found.model} (${alias})` : alias;
-  };
   const defaultName = config.default ? modelName(config.default) : "";
 
   const choiceRow = (key: string, title: string, desc: string, unsetText: string | undefined, label: (alias: string) => string) => {
@@ -196,7 +190,7 @@ export function ModelsSection() {
                 value={String(setting.value ?? "")}
                 onChange={(event) => {
                   const value = event.target.value === "" ? null : event.target.value;
-                  void send(key, (version) => putSetting(key, version, value), value === null ? m.config_done_default({ label: title }) : m.config_done_set({ label: title }), key === "memory.embedding" && value !== null ? m.config_embed_restart() : undefined);
+                  void send(key, (version) => putSetting(key, version, value), value === null ? m.config_done_default({ label: title }) : m.config_done_set({ label: title }));
                 }}
               >
                 {unsetText && <option value="">{unsetText}</option>}
@@ -255,7 +249,6 @@ export function ModelsSection() {
           <span className="text-read">{entry.name || entry.alias}</span>
           <Tag className="ml-0">{m.models_tag_embedding()}</Tag>
           <Tag className="ml-0">{m.models_tag_custom()}</Tag>
-          {entry.alias === config.memory_embedding && <Tag className="ml-0">{m.models_in_use()}</Tag>}
         </>
       }
       desc={
@@ -303,8 +296,6 @@ export function ModelsSection() {
         {edit.failure?.key === "default" && <FormError>{edit.failure.text}</FormError>}
       </SettingsCard>
       {choiceRow("models.main", m.models_main(), m.models_main_desc(), m.models_follow_default({ model: defaultName }), modelName)}
-      {choiceRow("memory.model", m.config_memory_model(), m.config_memory_model_desc(), m.config_memory_model_follow({ model: modelName(String(settingOf("memory.model")?.effective ?? config.default ?? "")) }), modelName)}
-      {choiceRow("memory.embedding", m.config_memory_embedding(), m.config_memory_embedding_desc(), m.config_memory_embedding_none(), embedName)}
 
       <h4 className="mt-7 mb-1 text-label font-semibold">{m.models_providers()}</h4>
       {embeds.length === 0 && <Hint className="mt-1 mb-3">{m.models_no_embedding()}</Hint>}

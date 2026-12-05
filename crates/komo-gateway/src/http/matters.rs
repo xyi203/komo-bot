@@ -3,7 +3,7 @@
 //! 事项属于操作者本人，不按渠道或会话归属（§2）；带会话来的调用先过一道闸：这个会话的
 //! Agent 若是 `memory = private` 或 `off`（给别人用的 Agent），读写一律拒——别人的话不进
 //! 操作者的清单，操作者的清单也不成为别人的注入通道。后台任务会话能推进、不能改承诺，
-//! 那一条在 [`komo_memory::matter`]。
+//! 那一条在 [`komo_matters`]。
 //!
 //! 每个响应都带 Gateway 本地时区的今天：超期是读出来的（`Matter::is_overdue`），读的人不拿
 //! 自己的时区再算一遍。
@@ -11,14 +11,13 @@
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use komo_kernel::protocol::http::{
-    ActivityWaiting, ErrorCode, MATTER_ACTIVITY_LIMIT, MATTER_MEMORY_LIMIT, MatterActionRequest,
-    MatterActivity, MatterAddRequest, MatterChat, MatterChatResponse, MatterDetail,
-    MatterListQuery, MatterListResponse, MatterOverview, MatterRun, MatterRunsQuery,
-    MatterRunsResponse, MatterShowQuery,
+    ActivityWaiting, ErrorCode, MATTER_ACTIVITY_LIMIT, MatterActionRequest, MatterActivity,
+    MatterAddRequest, MatterChat, MatterChatResponse, MatterDetail, MatterListQuery,
+    MatterListResponse, MatterOverview, MatterRun, MatterRunsQuery, MatterRunsResponse,
+    MatterShowQuery,
 };
 use komo_kernel::types::ids::{CronJobId, MatterId, SessionId};
 use komo_kernel::types::matter::{Matter, MatterTrigger, MatterVerb};
-use komo_kernel::types::memory::MemoryState;
 
 use super::Api;
 use super::error::{ApiFailure, ApiResult};
@@ -113,27 +112,10 @@ async fn overview_of(api: &Api, matter: &Matter) -> ApiResult<MatterOverview> {
         })
         .collect();
 
-    // 为它记的记忆：归属它、还没归档 / 遗忘 / 被取代的，新的在前。
-    let mut memories = api
-        .state
-        .memories
-        .catalog()
-        .belonging_to(&matter.id)
-        .await?;
-    memories.retain(|item| {
-        matches!(
-            item.state,
-            MemoryState::Candidate | MemoryState::Active | MemoryState::Contested
-        )
-    });
-    memories.reverse();
-    memories.truncate(MATTER_MEMORY_LIMIT);
-
     Ok(MatterOverview {
         chat,
         monitors,
         activity,
-        memories,
     })
 }
 

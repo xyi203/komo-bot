@@ -501,22 +501,9 @@ impl DurableCore {
                 .try_into()
                 .unwrap_or(u64::MAX)
         });
-        // 注入的记忆：每个 Run 的召回块（`komo.memory.recall`）投影成挂在它上面的 `MemoryInjected`
-        // （`docs/memory.md` §9.4）。升级前的会话只在 conversation 级 `komo.memory` document 里记了
-        // 最后一块：合成一条挂到触发召回的 run 上，之后的 run 沿用并标出来。
-        let (memories, recall) = match komo_runtime::durable::memory::read_memory_doc(
-            &*self.storage,
-            submission.conversation,
-        )
-        .await
-        {
-            Some(doc) => {
-                let mut events = folded.events.clone();
-                komo_runtime::durable::memory::inject_memory_events(&mut events, &doc);
-                injection_of(&events, run)
-            }
-            None => injection_of(&folded.events, run),
-        };
+        // 每个 Run 的召回块（`komo.memory.recall`）投影成挂在它上面的 `MemoryInjected`：现在的块只有目标，
+        // 升级前的会话里还有当时注入的记忆，照旧读得出来。
+        let (memories, recall) = injection_of(&folded.events, run);
         Ok(RunDetail {
             calls,
             final_message: view.final_message.clone(),

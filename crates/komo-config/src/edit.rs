@@ -133,7 +133,6 @@ pub fn models_view(
         config_path,
         env_path,
         embeddings,
-        memory_embedding: sub_table_value(&doc, "memory", "embedding"),
     })
 }
 

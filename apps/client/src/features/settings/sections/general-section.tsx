@@ -1,6 +1,4 @@
-import { putSetting, rebuildMemoryIndex, useConfigSettings, useMemoryIndexStatus } from "@komo/api";
-import type { RebuildIndexResponse } from "@komo/protocol";
-import { useQueryClient } from "@tanstack/react-query";
+import { putSetting, useConfigSettings, useMemoryStatus } from "@komo/api";
 import { useState } from "react";
 import { BlockError, SkeletonRows } from "@/components/page";
 import { Button } from "@/components/ui/button";
@@ -8,7 +6,7 @@ import { errorText } from "@/lib/errors";
 import { formatNumber } from "@/lib/format";
 import { useLocale } from "@/lib/i18n";
 import { m } from "@/paraglide/messages.js";
-import { CardRow, FormError, Notice, NumberInput, Segmented, SettingsCard, Switch, TextButton } from "../controls";
+import { CardRow, FormError, NumberInput, Segmented, SettingsCard, Switch, TextButton } from "../controls";
 import { EditNoticeView } from "../rich";
 import { SectionHead } from "../section-head";
 import { useConfigEdit } from "../use-config-edit";
@@ -18,7 +16,6 @@ const NAMES = { "zh-CN": () => m.language_zh_cn(), en: () => m.language_en() } a
 
 // 通用里的开关：键由 Gateway 给（GET /v1/config/settings），名字与说明是界面自己的文字
 const TOGGLES = [
-  { key: "memory.enabled", label: () => m.config_memory_enabled(), desc: () => m.config_memory_enabled_desc() },
   { key: "compaction.enabled", label: () => m.config_compaction(), desc: () => m.config_compaction_desc() },
 ] as const;
 
@@ -27,12 +24,9 @@ const COST_CAPS = [
   { key: "execution.max_cost_usd", label: () => m.config_max_cost(), desc: () => m.config_max_cost_desc(), placeholder: () => m.config_cost_unset_ph() },
 ] as const;
 
-const stateText = (state: string) =>
-  state === "ready" ? m.memindex_state_ready() : state === "building" ? m.memindex_state_building() : state === "failed" ? m.memindex_state_failed() : state === "unconfigured" ? m.memindex_state_unconfigured() : state;
-
 /**
- * 通用：语言（只存在这台设备）、记忆与自动压缩两个开关（一改就写）、记忆索引（状态与重建）。
- * 工具结果上限、各种时限、检索方式不在界面里（原型已精简，仍可在配置文件里改）。
+ * 通用：语言（只存在这台设备）、自动压缩开关（一改就写）、记忆服务的连接状态（只读）。
+ * 工具结果上限、各种时限不在界面里（原型已精简，仍可在配置文件里改）。
  */
 export function GeneralSection() {
   const { locale, locales, select } = useLocale();
@@ -103,7 +97,7 @@ export function GeneralSection() {
             />
           );
         })}
-      <IndexRow />
+      <MemoryServiceRow />
     </>
   );
 }
@@ -172,63 +166,30 @@ function CostCapRow({
   );
 }
 
-/** 记忆索引：向量模型、状态与覆盖，一个重建入口；索引不可用时检索按关键词降级。 */
-function IndexRow() {
-  const status = useMemoryIndexStatus();
-  const queryClient = useQueryClient();
-  const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<RebuildIndexResponse | { error: string } | null>(null);
-
-  const rebuild = async () => {
-    setBusy(true);
-    try {
-      setResult(await rebuildMemoryIndex());
-      await queryClient.invalidateQueries({ queryKey: ["config", "memory-index"] });
-    } catch (error) {
-      setResult({ error: errorText(error) });
-    }
-    setBusy(false);
-  };
-
-  const ix = status.data;
-  const errors = ix?.errors ?? [];
+/** 记忆服务（Hindsight）的连接状态：地址只读（来自 config.toml），连得上与否、存了多少条。 */
+function MemoryServiceRow() {
+  const status = useMemoryStatus();
+  const first = status.data;
   const desc = status.isError ? (
-    <span className="text-negative">{m.memindex_load_error({ message: errorText(status.error) })}</span>
-  ) : !ix ? (
+    <span className="text-negative">{m.memory_service_error({ message: errorText(status.error) })}</span>
+  ) : !first ? (
     " "
+  ) : !first.provider ? (
+    m.memory_service_none()
+  ) : first.error ? (
+    <span className="text-negative">{m.memory_service_down({ url: first.url ?? "", message: first.error })}</span>
   ) : (
-    <>
-      {ix.space ? `${ix.space.model} · ` : ""}
-      {stateText(ix.state)}
-      {ix.state !== "unconfigured" && <> · {m.memindex_covered({ indexed: formatNumber(Number(ix.indexed)), total: formatNumber(Number(ix.total)) })}</>}
-      {errors.length > 0 && <span className="text-negative"> · {errors.join("; ")}</span>}
-    </>
+    m.memory_service_ok({ url: first.url ?? "", total: formatNumber(Number(first.total)) })
   );
   return (
     <SettingsCard>
       <CardRow
-        title={m.settings_index_title()}
+        title={m.memory_service_title()}
         desc={desc}
         control={
-          <>
-            {status.isError && (
-              <TextButton onClick={() => void status.refetch()}>{m.retry()}</TextButton>
-            )}
-            <Button size="sm" disabled={busy} onClick={() => void rebuild()}>
-              {busy ? m.memindex_rebuilding() : m.memindex_rebuild()}
-            </Button>
-          </>
+          (status.isError || first?.error) && <TextButton onClick={() => void status.refetch()}>{m.retry()}</TextButton>
         }
       />
-      {result && (
-        <Notice>
-          {"error" in result ? (
-            <p className="text-negative">{m.memindex_rebuild_failed({ message: result.error })}</p>
-          ) : (
-            <p>{result.accepted ? m.memindex_rebuild_accepted({ generation: result.generation }) : m.memindex_rebuild_running()}</p>
-          )}
-        </Notice>
-      )}
     </SettingsCard>
   );
 }

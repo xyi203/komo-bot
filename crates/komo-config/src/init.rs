@@ -124,9 +124,9 @@ model = "gpt-5"
 [models]
 default = "chat"
 
-# 记忆检索：没有配 embedding 模型时只能用关键词检索（默认的 hybrid 要求有 embedding）。
-[memory.retrieval]
-mode = "keyword"
+# 记忆交给 Hindsight（自建服务）：写上地址就开，不写记忆功能关闭。
+# [memory.hindsight]
+# url = "http://localhost:8888"
 
 # 登录（部署成服务时用）：接标准 OIDC（Pocket ID、Cloudflare Access、公司 SSO 都行）。不配时网页登不了，
 # 机器上的命令行仍用本机令牌。客户端密钥写在 .env 的 KOMO_OIDC_CLIENT_SECRET，不写在这里。

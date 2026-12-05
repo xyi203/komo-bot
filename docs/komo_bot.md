@@ -955,7 +955,7 @@ CLI 通过 HTTP 发命令，通过 SSE 观察运行。Gateway 内部采用函数
 | GET /v1/sessions/{id}/changes    | 这个会话里还记得的、改了文件的各条 Run |
 | GET /v1/interventions            | 待处理清单：faulted 的任务与崩溃循环保护停住的任务（§7.5）。每条带句柄、问题与可答的结论 |
 | GET /v1/interventions/{handle}   | 单项详情：问题（fault 原因）与可答的结论 |
-| POST /v1/interventions/{handle}/answer | 答复：faulted 只有 `abandon`，停住的任务 `resolve` / `abandon`（其余 422）；已答复的返回原结论，不报错 |
+| POST /v1/interventions/{handle}/answer | 答复：faulted 只有 `abandon`，停住的任务 `resolve` / `abandon`（其余 422）；已答复的返回原结论，不报错。**只有人这一侧能答**：请求带着 `session` / `run`（`komo` CLI 在 Run 的 shell 里从 `KOMO_SESSION` / `KOMO_RUN` 读来）一律 403，与 `komo item answer` 一样（`docs/lean.md` §7.6；防误用，不是安全边界） |
 | POST /v1/matters/{id}/schedule   | 设置 / 修改目标的定时（给出的字段才改，`enabled` 暂停恢复）；创建目标时在 `POST /v1/matters` 里带 `schedule`。清单与详情里带着定时（`schedules` / `schedule`）；原 `/v1/cron*` 已删（2026-11-14） |
 | POST /v1/matters/{id}/unschedule | 去掉定时，目标与已有执行历史保留                 |
 | POST /v1/matters/{id}/run        | 立刻触发一次（不冒充计划触发）；回应的 `fired` 带会话与 Run |

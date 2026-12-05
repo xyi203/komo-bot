@@ -86,6 +86,10 @@ impl Harness {
         &self.deps
     }
 
+    pub(super) fn generation_task(&self) -> &GenerationTask {
+        &self.generation
+    }
+
     /// 把内置任务种类装进注册表。
     pub fn install(&self, registry: &Registry) {
         registry.install(Arc::new(self.generation.clone()));
@@ -262,8 +266,13 @@ impl Harness {
         let now = line.now_ms();
         let mut done = Vec::new();
         for record in records {
-            if record.state != MonitorState::Running {
-                continue;
+            match record.state {
+                MonitorState::Running => {}
+                // `starting`：挂它的工具任务还在就归它接着判；命令行登记的（编号不是任何任务）没有
+                // 人接，进程不知道起没起来，按 `running` 一样对账。
+                MonitorState::Starting
+                    if line.storage().task(TaskId::new(record.id)).await?.is_none() => {}
+                _ => continue,
             }
             let remaining = record.deadline - now;
             let mut why = if record.resume_after_restart {

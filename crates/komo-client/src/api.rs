@@ -347,7 +347,53 @@ impl KomoClient {
         .await
     }
 
-    /// 停下一个任务（`komo task stop`）：会话 id 或短号。答停下之后的任务行。
+    /// 派一个 worker（`komo worker start`）。请求键由命令行定，重发同键返回第一次的回话。
+    pub async fn worker_start(&self, request: &WorkerStartRequest) -> ClientResult<CommandReply> {
+        self.post("/v1/tasks", request).await
+    }
+
+    /// 给自己派出去的 worker 再说一句（`komo worker send`）。
+    pub async fn worker_send(
+        &self,
+        handle: &str,
+        request: &WorkerSendRequest,
+    ) -> ClientResult<CommandReply> {
+        self.post(
+            &format!("/v1/tasks/{}/inputs", path_segment(handle)),
+            request,
+        )
+        .await
+    }
+
+    /// 一个 worker 此刻在做什么（`komo worker status`）；带 `session` 只认自己派出去的。
+    pub async fn worker_status(
+        &self,
+        handle: &str,
+        session: Option<&SessionId>,
+    ) -> ClientResult<CommandReply> {
+        let mut params: Vec<(&str, String)> = Vec::new();
+        if let Some(session) = session {
+            params.push(("session", session.to_string()));
+        }
+        self.get_with(&format!("/v1/tasks/{}", path_segment(handle)), &params)
+            .await
+    }
+
+    /// worker 清单（`komo worker list`）。
+    pub async fn list_workers(&self, all: bool) -> ClientResult<TaskListResponse> {
+        let mut params: Vec<(&str, String)> = Vec::new();
+        if all {
+            params.push(("all", "true".into()));
+        }
+        self.get_with("/v1/tasks", &params).await
+    }
+
+    /// 挂一个监听（`komo monitor start`）。
+    pub async fn monitor_start(&self, request: &MonitorStartRequest) -> ClientResult<CommandReply> {
+        self.post("/v1/monitors", request).await
+    }
+
+    /// 停下一个任务（`komo worker stop`）：会话 id 或短号。答停下之后的任务行。
     pub async fn stop_task(&self, id: &str) -> ClientResult<TaskSummary> {
         self.post(
             &format!("/v1/tasks/{}/stop", path_segment(id)),

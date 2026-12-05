@@ -5,6 +5,7 @@
 mod support;
 
 mod codemode;
+mod commands;
 mod compaction;
 mod confirm;
 mod generation;

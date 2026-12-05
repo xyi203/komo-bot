@@ -44,9 +44,10 @@
 //! [`monitor`] 里的登记 document、工具任务的"登记 → 起进程 → 落结果"三明治、结束 / 中断消息的
 //! 原子幂等交回，以及重启后的对账（`resume_after_restart`）。边界写在 `monitor.rs` 的模块文档里。
 
+pub mod api;
 pub mod monitor;
 pub mod report;
-mod task;
+pub mod task;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

@@ -532,15 +532,36 @@ async fn end_record(
         .await
 }
 
-/// 命令行路径：登记与请求键记账同一次提交（`remember` 在闭包里调），再起进程。重发同一个键由
-/// 调用方先查记账。
+/// 命令行路径：登记已经提交，起进程并落结果。
 pub async fn start_via_engine(
     env: &Env,
     engine: &Engine,
-    id: u64,
     record: MonitorRecord,
 ) -> Result<Reply, TaskError> {
     launch(env, &Committer::Engine(engine), record, LaunchMode::Fresh).await
+}
+
+/// 登记那一次提交里记进请求键账的回话。
+pub(super) fn started_reply_for(record: &MonitorRecord) -> Reply {
+    started_reply(record, "")
+}
+
+/// 命令行重发同一个键：返回第一次的回话，但那次要是没挂上（登记已经结束且没起来），照实说。
+pub(super) async fn replayed(engine: &Engine, known: Reply) -> Result<Reply, DurableError> {
+    let Some(id) = known.result.get("id").and_then(Value::as_u64) else {
+        return Ok(known);
+    };
+    let records = list(&**engine.line().storage()).await?;
+    Ok(match records.iter().find(|record| record.id == id) {
+        Some(MonitorRecord {
+            state: MonitorState::Ended { reason, detail, .. },
+            ..
+        }) if matches!(reason.as_str(), "start_failed" | "interrupted") => Reply::error(format!(
+            "挂不上监听：{}",
+            detail.clone().unwrap_or_else(|| reason.clone())
+        )),
+        _ => known,
+    })
 }
 
 /// `orchestrate { monitorStart }` 的恢复：认回、重挂或判中断（见模块文档）。

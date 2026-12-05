@@ -973,6 +973,7 @@ impl TestHooks {
             outputs,
             images: None,
             sandbox: Default::default(),
+            script: super::super::hooks::ScriptLimits::home(),
         };
         Arc::new(Self {
             state: Mutex::new(HookState {
@@ -1014,6 +1015,11 @@ impl TestHooks {
 
     pub fn set_tools(&self, tools: Vec<Arc<dyn Tool>>) {
         self.state.lock().unwrap().tools = tools;
+    }
+
+    /// `ToolEnv::script`：codemode 的 `timeout_s` 上限（home / worker）。
+    pub fn set_script_limits(&self, limits: super::super::hooks::ScriptLimits) {
+        self.state.lock().unwrap().env.script = limits;
     }
 
     /// `ToolEnv::conversation`：`false` = 任务会话或 cron 会话。

@@ -109,6 +109,55 @@ pub(crate) fn failure_prefix(error: &str, calls: &[NestedCall], _names: &[String
     text
 }
 
+/// 被中断的脚本里一个已建任务的子调用：清单的一行（`docs/lean.md` §3.3）。
+pub(crate) struct Executed {
+    pub(crate) key: String,
+    pub(crate) tool: String,
+    pub(crate) args: Value,
+    /// 结果：`None` = 被中断，没有交付结果。
+    pub(crate) outcome: Option<ToolResultStatus>,
+    /// 会对外做事（点名的对外工具、没有声明只读的 MCP 工具）。
+    pub(crate) outward: bool,
+}
+
+/// 清单里每行的参数最多留这么长。
+const LIST_ARGS_PREVIEW: usize = 80;
+
+/// "已执行的子调用"清单：每个子调用一行，对外的标 `← 对外`，结尾说明没列出的都没执行。
+pub(crate) fn executed_list(calls: &[Executed]) -> String {
+    if calls.is_empty() {
+        return "中断前没有执行任何子调用。".into();
+    }
+    let mut text = format!("已执行的子调用（共 {} 个）：\n", calls.len());
+    for call in calls {
+        let args = match (
+            call.tool.as_str(),
+            call.args.get("command").and_then(Value::as_str),
+        ) {
+            ("bash", Some(command)) => command.to_owned(),
+            _ => call.args.to_string(),
+        };
+        let outward = if call.outward { " ← 对外" } else { "" };
+        let outcome = match call.outcome {
+            Some(ToolResultStatus::Completed) => "完成",
+            Some(ToolResultStatus::Failed) => "失败",
+            Some(ToolResultStatus::Uncertain) => "结果不明",
+            None => "被中断，没有结果",
+        };
+        text.push_str(&format!(
+            "- {} {}({}){outward} → {outcome}\n",
+            call.key,
+            call.tool,
+            truncate(&args, LIST_ARGS_PREVIEW)
+        ));
+    }
+    text.push_str(
+        "没列出的调用都没有执行；已做的不会回滚，也不会自动重跑。先核对目标的实际状态（对外的尤其要查），\
+         再决定从哪一步接着做，别整段重来。",
+    );
+    text
+}
+
 /// 多段 `text()` 拼起来：两段以上时每段前加 `==> text N/M <==`（学 pi 1.1.0）——直接用换行
 /// 拼，模型分不清一段多行输出和两段输出的边界。只有一段时原样给，不多一个字。
 pub(crate) fn join_outputs(outputs: &[String]) -> String {
@@ -137,7 +186,51 @@ pub(crate) fn truncate(text: &str, limit: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{failure_prefix, join_outputs};
+    use komo_kernel::types::refs::ToolResultStatus;
+    use serde_json::json;
+
+    use super::{Executed, executed_list, failure_prefix, join_outputs};
+
+    #[test]
+    fn the_executed_list_marks_outward_calls_and_what_is_unknown() {
+        let list = executed_list(&[
+            Executed {
+                key: "c1".into(),
+                tool: "bash".into(),
+                args: json!({ "command": "git pull" }),
+                outcome: Some(ToolResultStatus::Completed),
+                outward: false,
+            },
+            Executed {
+                key: "c2".into(),
+                tool: "mcp__devops__issue_transit".into(),
+                args: json!({ "id": 123, "to": "done" }),
+                outcome: Some(ToolResultStatus::Uncertain),
+                outward: true,
+            },
+            Executed {
+                key: "c3".into(),
+                tool: "read".into(),
+                args: json!({ "path": "a" }),
+                outcome: None,
+                outward: false,
+            },
+        ]);
+        assert!(list.contains("共 3 个"), "{list}");
+        assert!(list.contains("- c1 bash(git pull) → 完成\n"), "{list}");
+        assert!(
+            list.contains(
+                r#"- c2 mcp__devops__issue_transit({"id":123,"to":"done"}) ← 对外 → 结果不明"#
+            ),
+            "{list}"
+        );
+        assert!(
+            list.contains("- c3 read({\"path\":\"a\"}) → 被中断，没有结果"),
+            "{list}"
+        );
+        assert_eq!(list.matches("← 对外").count(), 1, "{list}");
+        assert_eq!(executed_list(&[]), "中断前没有执行任何子调用。");
+    }
 
     #[test]
     fn failure_prefix_extracts_the_first_line_of_a_js_stack_trace() {

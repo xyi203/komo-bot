@@ -26,7 +26,8 @@ pub mod worker;
 /// worker 协议版本：请求 / 消息 / 前置脚本（`prelude.js`）/ worker 行为任一变了就加一——握手只比它与
 /// 引擎构建标识（[`engine_version`]），`komo` 版本号不同照常跑（[`Hello::compatible_with`]）。
 /// 5：切换为 djs（JS/TS）引擎与流式 `wait`（先完先交付 + 交付序记账）。
-pub const WORKER_PROTOCOL: u32 = 5;
+/// 6：脚本入口 `$` / `read` / `edit`；`text()` 的每一段随即发给宿主（`{"text": ..}`），超时被杀时还拿得到。
+pub const WORKER_PROTOCOL: u32 = 6;
 /// 一次熵请求最多向宿主要这么多字节。
 const MAX_URANDOM: usize = 1 << 16;
 
@@ -175,6 +176,8 @@ pub struct ScriptOutcome {
     pub error: Option<String>,
     /// worker 与宿主不是同一版（[`Hello`] 对不上）：脚本一行都没跑，宿主不该把它记成脚本的结果。
     pub incompatible: Option<String>,
+    /// 墙钟到了被杀（`error` 里是说明）；`outputs` 是被杀之前 `text()` 已经交出来的。
+    pub timed_out: bool,
 }
 
 /// 与 worker 对话中途停下的两种理由。
@@ -281,6 +284,8 @@ impl Worker {
         };
         let pid = link.child.as_ref().and_then(|child| child.id());
         let mut stderr = link.child.as_mut().and_then(|child| child.stderr.take());
+        // worker 随即发来的 `text()` 输出：被杀时 `done` 来不了，已有的输出靠它还给模型。
+        let streamed = std::sync::Mutex::new(Vec::<String>::new());
 
         let conversation = async {
             let first = serde_json::json!({
@@ -431,6 +436,13 @@ impl Worker {
                         .map_err(|error| format!("答复交不进 worker：{error}"))?;
                     continue;
                 }
+                if let Some(text) = message.get("text").and_then(|text| text.as_str()) {
+                    streamed
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(text.to_owned());
+                    continue;
+                }
                 if let Some(request) = message.get("os") {
                     let reply = match serde_json::from_value::<Nondet>(request.clone()) {
                         Ok(request) => match (self.nondet)(&request) {
@@ -478,12 +490,19 @@ impl Worker {
             }
         };
 
+        let so_far = || std::mem::take(&mut *streamed.lock().unwrap_or_else(|e| e.into_inner()));
         let outcome = tokio::select! {
             result = tokio::time::timeout(timeout, conversation) => match result {
-                Err(_elapsed) => failed(format!("脚本超时（{}s），已终止", timeout.as_secs())),
-                Ok(Err(Stop::Failed(error))) => {
-                    failed(with_stderr_tail(error, stderr.as_mut()).await)
-                }
+                Err(_elapsed) => ScriptOutcome {
+                    outputs: so_far(),
+                    error: Some(format!("脚本超时（{}s），已终止", timeout.as_secs())),
+                    timed_out: true,
+                    ..ScriptOutcome::default()
+                },
+                Ok(Err(Stop::Failed(error))) => ScriptOutcome {
+                    outputs: so_far(),
+                    ..failed(with_stderr_tail(error, stderr.as_mut()).await)
+                },
                 Ok(Err(Stop::Incompatible(message))) => ScriptOutcome {
                     incompatible: Some(message),
                     ..ScriptOutcome::default()
@@ -492,14 +511,17 @@ impl Worker {
                     outputs: done.outputs,
                     console: done.console,
                     error: done.error,
-                    incompatible: None,
+                    ..ScriptOutcome::default()
                 },
             },
-            resident = over_memory(pid, self.memory_limit) => failed(format!(
-                "脚本内存超限（{} MiB > {} MiB），已终止",
-                resident >> 20,
-                self.memory_limit >> 20
-            )),
+            resident = over_memory(pid, self.memory_limit) => ScriptOutcome {
+                outputs: so_far(),
+                ..failed(format!(
+                    "脚本内存超限（{} MiB > {} MiB），已终止",
+                    resident >> 20,
+                    self.memory_limit >> 20
+                ))
+            },
         };
         if let Some(child) = link.child.as_mut() {
             let _ = child.start_kill();

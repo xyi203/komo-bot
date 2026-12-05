@@ -130,6 +130,8 @@ impl Ending {
 /// 正在跑的一个监听（或转后台的命令）。
 pub(crate) struct Live {
     pub title: String,
+    /// 只在进程退出时唤醒（中途的行攒着，不交回、不算 flood）。
+    pub on_exit: bool,
     pub conversation: ConversationId,
     pub timeout_minutes: u64,
     pub cancel: CancelToken,
@@ -273,6 +275,7 @@ impl GatewayMonitorRunner {
 
         let live = Live {
             title: record.title.clone(),
+            on_exit: record.on_exit,
             conversation: record.conversation,
             timeout_minutes: record.timeout_minutes,
             cancel: CancelToken::new(),
@@ -326,7 +329,7 @@ impl GatewayMonitorRunner {
         attempt: AttemptRef,
         restarted: bool,
     ) {
-        let (title, conversation, cancel, ending, timeout_minutes) = {
+        let (title, conversation, cancel, ending, timeout_minutes, on_exit) = {
             let running = self.running.lock().expect("监听表");
             let live = running.get(&id).expect("泵起来之前已经登记");
             (
@@ -335,6 +338,7 @@ impl GatewayMonitorRunner {
                 live.cancel.clone(),
                 Arc::clone(&live.ending),
                 live.timeout_minutes,
+                live.on_exit,
             )
         };
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
@@ -361,7 +365,7 @@ impl GatewayMonitorRunner {
                 line = rx.recv() => {
                     let Some(line) = line else { break };
                     batch.push(line, Instant::now());
-                    if batch.total >= FLOOD_LINES {
+                    if batch.total >= FLOOD_LINES && !on_exit {
                         end_with(&ending, &cancel, Ending::Flood);
                     }
                 }
@@ -372,7 +376,11 @@ impl GatewayMonitorRunner {
                     {
                         in_flight = None;
                     }
-                    if cancel.is_cancelled() || in_flight.is_some() || !batch.ready(Instant::now()) {
+                    if on_exit
+                        || cancel.is_cancelled()
+                        || in_flight.is_some()
+                        || !batch.ready(Instant::now())
+                    {
                         continue;
                     }
                     if events >= MAX_EVENTS {

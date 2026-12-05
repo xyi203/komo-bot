@@ -15,7 +15,7 @@ use komo_kernel::types::resource::{ResourceMounts, SkillMount};
 use komo_kernel::types::surface::AgentSurface;
 use komo_kernel::types::tool::WorkspaceRoot;
 use komo_llm::{ImageLoadError, ImageRef, ImageResolver};
-use komo_runtime::durable::harness::ToolEnv;
+use komo_runtime::durable::harness::{ScriptLimits, ToolEnv};
 use komo_store::SessionPaths;
 use komo_tools::tools::paths;
 
@@ -152,5 +152,13 @@ pub(crate) fn build(
             paths: session_paths,
         })),
         sandbox: resolved.profile.sandbox,
+        script: ScriptLimits {
+            max: Duration::from_secs(if resolved.is_task() {
+                config.execution.worker_script_timeout_max_secs
+            } else {
+                config.execution.script_timeout_max_secs
+            }),
+            worker: resolved.is_task(),
+        },
     }
 }

@@ -41,6 +41,7 @@ enabled = false
 /// 按这一段最后一条用户输入分流：
 ///
 /// - `挂：<命令>` → 调 `monitor`，再把工具结果原样念出来；
+/// - `等退出：<命令>` → 调 `monitor`（`on_exit`），再把工具结果原样念出来；
 /// - `停：<短号>` → 调 `monitor_stop`；
 /// - `[监听 …` → 记下这条输入，回一句"收到"（`event_delay` 模拟模型处理得慢）；
 /// - 其他 → 原样回一句。
@@ -87,6 +88,16 @@ impl LlmClient for MonitorLlm {
                     "title": "测试监听",
                     "timeout_minutes": 2,
                     "resume_after_restart": true
+                }),
+            )
+        } else if let Some(command) = input.strip_prefix("等退出：") {
+            Script::Call(
+                "monitor",
+                serde_json::json!({
+                    "command": command,
+                    "title": "测试监听",
+                    "timeout_minutes": 2,
+                    "on_exit": true
                 }),
             )
         } else if let Some(command) = input.strip_prefix("挂：") {

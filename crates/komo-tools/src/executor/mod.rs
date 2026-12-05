@@ -14,9 +14,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use komo_kernel::traits::Tool;
-use komo_kernel::types::digest::ContentHash;
 use komo_kernel::types::surface::AgentSurface;
-use komo_kernel::types::tool::{ToolContext, ToolExposure, ToolNamespace};
+use komo_kernel::types::tool::{ToolExposure, ToolNamespace};
 
 pub struct ToolExecutor {
     /// 全局工具目录。启动后会追加（[`Self::install`]：登录后才连上、热重载新加的 MCP 服务器，
@@ -65,25 +64,6 @@ impl ToolExecutor {
     pub fn with_mcp(mut self, hub: Arc<crate::mcp::McpHub>) -> Self {
         self.mcp = Some(hub);
         self
-    }
-
-    /// `start` 记下的指纹：脚本、引擎与 worker 协议版本、能力表、cwd 任一变了，恢复就是分歧。
-    /// 升级前（CPython driver 时代）在途的调用指纹里是 `driver` / `env`，对不上，按分歧返回
-    /// uncertain。
-    pub fn codemode_fingerprint(
-        code: &str,
-        names: &[String],
-        ctx: &ToolContext,
-    ) -> serde_json::Value {
-        serde_json::json!({
-            "version": 4,
-            "code": ContentHash::of_str(code),
-            "engine": crate::codemode::engine_version(),
-            "worker": crate::codemode::WORKER_PROTOCOL,
-            "prelude": crate::codemode::prelude_hash(),
-            "tools": names,
-            "cwd": ctx.cwd,
-        })
     }
 
     /// 能力面里有、目录里还没有的 MCP 工具（`docs/mcp.md` §2.2）：Gateway 启动不等 MCP 握手，
@@ -200,16 +180,12 @@ impl ToolExecutor {
         self.withdrawn.read().expect("撤掉的工具").clone()
     }
 
-    /// 交给模型的工具 Schema：**按能力面的顺序**、只列能力面里真的装着的那些。
+    /// 交给模型的工具 Schema：只有 `codemode` 一项（`docs/lean.md` §2.1）——能力面里的其余工具
+    /// （bash、read、edit、MCP……）都在脚本里调，调得到但不进模型的 schema；隐藏 schema 不等于撤权。
+    /// 没有接 codemode 的执行器（测试装配）就是空的。
     ///
     /// 名字在能力面里却没有实现，是装配错误（目录与能力面不同源），这里跳过并在日志里
     /// 说一声——把没有 schema 的工具交给模型没有意义，而静默地补一条假 schema 更坏。
-    ///
-    /// 能力面里没有 `bash` 时，`edit` / `write` 的 `then_run` 参数一并摘掉：模型看不见
-    /// 一个注定被拒的参数（执行侧 `begin` 照样拒，不靠这里）。
-    ///
-    /// 只列直接声明的那些：`exposure = codemode` 的 MCP 工具仍在能力面里（脚本调得到），
-    /// 但不进模型的 schema（`docs/mcp.md` §3）。隐藏 schema 不等于撤权。
     pub fn definitions_for(
         &self,
         surface: &AgentSurface,
@@ -264,30 +240,15 @@ impl ToolExecutor {
         surface: &AgentSurface,
         include_codemode_only: bool,
     ) -> Vec<komo_kernel::types::tool::ToolDefinition> {
-        let commands = self.can_run_commands(surface);
         let tools = self.tools();
         surface
             .names()
             .iter()
             .filter(|name| {
-                include_codemode_only
-                    || tools
-                        .get(name.as_str())
-                        .is_none_or(|tool| tool.exposure() == ToolExposure::Direct)
+                include_codemode_only || name.as_str() == crate::tools::codemode::CODEMODE_TOOL
             })
             .filter_map(|name| match tools.get(name) {
-                Some(tool) => {
-                    let mut definition = tool.definition();
-                    if !commands
-                        && let Some(properties) = definition
-                            .parameters
-                            .get_mut("properties")
-                            .and_then(serde_json::Value::as_object_mut)
-                    {
-                        properties.remove("then_run");
-                    }
-                    Some(definition)
-                }
+                Some(tool) => Some(tool.definition()),
                 // 热重载撤掉的 MCP 工具：在跑的 Run 的能力面里还有名字，不再给模型看（照 pi 的
                 // `hideTools`）。不是装配错误，不告警。
                 None if self.withdrawn_reason(name).is_some() => None,
@@ -297,12 +258,6 @@ impl ToolExecutor {
                 }
             })
             .collect()
-    }
-
-    /// 这次运行能不能跑命令：能力面里有 `bash`，执行器也装着它。`then_run` 的放行与
-    /// schema 都问它。
-    fn can_run_commands(&self, surface: &AgentSurface) -> bool {
-        surface.allows("bash") && self.tools().contains_key("bash")
     }
 }
 

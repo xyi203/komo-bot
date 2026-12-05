@@ -815,6 +815,7 @@ async fn the_system_entry_is_appended_only_when_the_prompt_or_tools_change() {
     world.script.reply("two");
     world.script.reply("three");
     world.script.reply("four");
+    world.script.reply("five");
     let engine = world.open().await;
 
     for text in ["a", "b"] {
@@ -844,8 +845,17 @@ async fn the_system_entry_is_appended_only_when_the_prompt_or_tools_change() {
         "only the new section is in the patch"
     );
 
+    // 模型的工具表只有 codemode：能力面里多了 bash 也不改它，不会再写一条 system 补丁、断缓存。
     world.tools(vec![read, bash]);
     let id = world.submit(&engine, "d").await;
+    world.harness.wait(&engine, id).await.unwrap();
+    assert_eq!(world.entries_of("komo.system").await.len(), 2);
+
+    // 工具表真的变了（codemode 的声明换了）才补丁。
+    world.hooks.set_tools(vec![Arc::new(
+        komo_tools::tools::codemode::CodemodeTool::new(),
+    )]);
+    let id = world.submit(&engine, "e").await;
     world.harness.wait(&engine, id).await.unwrap();
     let systems = world.entries_of("komo.system").await;
     assert_eq!(systems.len(), 3);
@@ -853,7 +863,7 @@ async fn the_system_entry_is_appended_only_when_the_prompt_or_tools_change() {
         panic!("system expected");
     };
     assert!(patch.sections.is_none());
-    assert_eq!(patch.tools_added.as_ref().unwrap()[0]["name"], "bash");
+    assert_eq!(patch.tools_added.as_ref().unwrap()[0]["name"], "codemode");
     engine.close().await.unwrap();
 }
 

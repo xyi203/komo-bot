@@ -8,7 +8,6 @@ use komo_kernel::events::EventPayload;
 use komo_kernel::types::ids::{CronJobId, SessionId};
 use serde_json::{Value, json};
 
-use crate::confirm::{bump_then, outward_home};
 use crate::harness::*;
 
 fn command_schedule() -> Value {
@@ -447,58 +446,5 @@ async fn a_scheduled_result_lands_in_the_bound_chat_or_else_the_main_chat() {
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
     fire(&gw, &id).await;
     crate::notify::wait_line(&gw, "回到主对话", |line| line.contains("整理好了")).await;
-    gw.stop().await;
-}
-
-/// 停住的提问投到绑定的支线：`GET /v1/chats` 里那段支线在等你、主对话不在；`GET /v1/matters` 的 `waiting`
-/// 指向那段支线与介入句柄；详情的活动与运行历史也标出来；答复之后都消失。
-#[tokio::test]
-async fn a_stopped_ask_waits_in_the_bound_chat_and_the_goal_shows_it() {
-    let (home, _counter) = outward_home("");
-    let gw = home.start(bump_then("加好了")).await;
-    let id = goal(
-        &gw,
-        "每日加一",
-        Some(json!({ "schedule": "0 9 * * *", "timezone": "UTC", "prompt": "加一" })),
-    )
-    .await;
-    let side = ok(&gw, &format!("/v1/matters/{id}/chat"), json!({})).await["chat"]["session"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let other = goal(&gw, "不相干", None).await;
-
-    gw.make_due(&CronJobId::from_raw(&id)).await;
-    let run = gw.tick().await.fired[0].run.clone();
-    let pending = gw.wait_intervention(&run).await;
-    wait_line_in(&gw, &side, |line| line.contains("mcp__demo__bump")).await;
-
-    let list = chats(&gw).await;
-    assert_eq!(row(&list, &side).unwrap()["waiting"], true, "{list}");
-    assert_eq!(list["chats"][0]["waiting"], false, "主对话没有在等：{list}");
-    assert_eq!(list["waitingCount"], 1);
-
-    let (_, matters) = gw.get_json("/v1/matters").await;
-    let waiting = &matters["waiting"];
-    assert_eq!(waiting[&id]["chat"], side.as_str(), "{matters}");
-    assert_eq!(waiting[&id]["handle"], pending.handle.as_str());
-    assert!(
-        waiting.get(&other).is_none(),
-        "没在等的目标不出现：{matters}"
-    );
-    let shown = detail(&gw, &id).await;
-    assert_eq!(
-        shown["overview"]["activity"][0]["waiting"]["handle"],
-        pending.handle.as_str(),
-        "{shown}"
-    );
-    let (_, runs) = gw.get_json(&format!("/v1/matters/{id}/runs")).await;
-    assert_eq!(runs["runs"][0]["waiting"]["chat"], side.as_str(), "{runs}");
-
-    gw.answer(&pending.handle, "approve").await;
-    gw.wait_state(&run, |s| s.is_terminal(), "终态").await;
-    let (_, matters) = gw.get_json("/v1/matters").await;
-    assert!(matters.get("waiting").is_none(), "答完不再等：{matters}");
-    assert_eq!(chats(&gw).await["waitingCount"], 0);
     gw.stop().await;
 }

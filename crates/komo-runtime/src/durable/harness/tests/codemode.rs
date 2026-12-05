@@ -7,15 +7,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use async_trait::async_trait;
-use komo_kernel::durable::{ConversationId, Message, Storage, TaskOutcome, TaskRecord, TaskState};
+use komo_kernel::durable::{Storage, TaskOutcome, TaskRecord, TaskState};
 use komo_kernel::traits::Tool;
 use komo_kernel::types::plan::Operation;
 use serde_json::json;
 use tokio::sync::Notify;
 
-use super::super::hooks::{AgentHooks, AgentSetup, HookError, ToolSet};
-use super::super::{Harness, HarnessDeps, SubmissionDraft};
+use super::super::SubmissionDraft;
+use super::super::hooks::{AgentHooks, HookError};
 use super::support::*;
 use crate::durable::tests::support::Log;
 use komo_tools::codemode::Worker;
@@ -46,9 +45,11 @@ fn setup(world: &World, tools: Vec<Arc<dyn Tool>>) {
 
 /// 模型这一轮要的就是这段脚本，之后一句话收尾。
 fn script_round(world: &World, code: &str) {
-    world
-        .script
-        .calls(&[("m1", "codemode", json!({ "code": code }))]);
+    world.script.calls(&[(
+        "m1",
+        "codemode",
+        json!({ "description": "测试脚本", "code": code }),
+    )]);
     world.script.reply("ok");
 }
 
@@ -104,11 +105,11 @@ async fn only_result(world: &World) -> (String, String) {
 async fn a_script_with_two_sub_calls_returns_only_its_text_and_leaves_one_nested_task_per_call() {
     let world = World::new();
     let read = Arc::new(TestTool::reader("read", &world.log));
-    let rg = Arc::new(TestTool::reader("rg", &world.log).with_stdout("stdout of rg"));
-    setup(&world, vec![read.clone(), rg.clone()]);
+    let grep = Arc::new(TestTool::reader("grep", &world.log).with_stdout("stdout of grep"));
+    setup(&world, vec![read.clone(), grep.clone()]);
     script_round(
         &world,
-        "const a = await tools.read({ path: 'a.txt' });\nconst b = await tools.rg({ pattern: 'x' });\ntext(a.text + ' | ' + b.text);",
+        "const a = await tools.read({ path: 'a.txt' });\nconst b = await tools.grep({ pattern: 'x' });\ntext(a.text + ' | ' + b.text);",
     );
     let engine = world.open().await;
     let id = world.submit(&engine, "go").await;
@@ -116,16 +117,16 @@ async fn a_script_with_two_sub_calls_returns_only_its_text_and_leaves_one_nested
 
     let (status, view) = only_result(&world).await;
     assert_eq!(status, "completed");
-    // `rg` 写了 stdout：脚本拿到的是完整 stdout，不是预览。
-    assert!(view.contains("read output | stdout of rg"), "{view}");
-    assert!(view.contains("调用了 2 次工具：read×1、rg×1"), "{view}");
-    assert_eq!((read.runs(), rg.runs()), (1, 1));
+    // `grep` 写了 stdout：脚本拿到的是完整 stdout，不是预览。
+    assert!(view.contains("read output | stdout of grep"), "{view}");
+    assert!(view.contains("调用了 2 次工具：read×1、grep×1"), "{view}");
+    assert_eq!((read.runs(), grep.runs()), (1, 1));
 
     let tasks = world.tasks("komo.tool").await;
     let outer = outer(&tasks);
     let children = nested(&tasks);
     assert_eq!(children.len(), 2);
-    for (child, key, name) in [(children[0], "c1", "read"), (children[1], "c2", "rg")] {
+    for (child, key, name) in [(children[0], "c1", "read"), (children[1], "c2", "grep")] {
         assert_eq!(child.owner, Some(outer.id), "owned by the codemode task");
         assert_eq!(child.input["key"], key);
         assert_eq!(child.input["name"], name);
@@ -149,48 +150,21 @@ async fn a_script_with_two_sub_calls_returns_only_its_text_and_leaves_one_nested
     engine.close().await.unwrap();
 }
 
-/// 设计 §5 的表 + `docs/codemode.md` §7：外层在第二个子调用执行中重启——第一个从槽位回放、不重做，
-/// 第二个（Safe）新尝试重跑，整段脚本得出同样的结果。
+/// `docs/lean.md` §2.1：脚本不重放。在第二个（unsafe、对外）子调用执行中重启——它不重做，脚本也不接着
+/// 跑；结果是"已中断"，带已执行的子调用清单，对外的标 `← 对外`。
 #[tokio::test]
-async fn a_restart_during_the_second_sub_call_replays_the_first_and_reruns_the_second_when_safe() {
+async fn a_restart_during_an_unsafe_sub_call_interrupts_the_script_and_lists_what_ran() {
     let world = World::new();
     let read = Arc::new(TestTool::reader("read", &world.log));
-    let rg = Arc::new(TestTool::reader("rg", &world.log).hanging_first(1));
-    setup(&world, vec![read.clone(), rg.clone()]);
-    script_round(
-        &world,
-        "const a = await tools.read({ path: 'a.txt' });\nconst b = await tools.rg({ pattern: 'x' });\ntext(a.text + ' / ' + b.text);",
-    );
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
-    world.until_log("start rg #1").await;
-
-    let engine = world.restart(engine).await;
-    world.harness.wait(&engine, id).await.unwrap();
-
-    assert_eq!(read.runs(), 1, "the delivered first call is not redone");
-    assert_eq!(rg.runs(), 2, "the safe second call runs again");
-    let (status, view) = only_result(&world).await;
-    assert_eq!(status, "completed");
-    assert!(view.contains("read output / rg output"), "{view}");
-    let tasks = world.tasks("komo.tool").await;
-    assert_eq!(nested(&tasks).len(), 2, "no third task was created");
-    assert!(tasks.iter().all(completed));
-    engine.close().await.unwrap();
-}
-
-/// 设计 §5 的表（unsafe → uncertain）+ `docs/codemode.md` §7：执行中被打断的 unsafe 子调用不重做，
-/// 结果不明——外层锁住后面的调用，整段结果是 uncertain 交给模型。
-#[tokio::test]
-async fn a_restart_during_an_unsafe_sub_call_ends_the_script_uncertain_and_never_redoes_it() {
-    let world = World::new();
-    let read = Arc::new(TestTool::reader("read", &world.log));
-    let bump = Arc::new(mcp_writer("mcp__demo__bump", &world.log).hanging_first(1));
-    let after = Arc::new(TestTool::reader("rg", &world.log));
+    let bump = Arc::new(TestTool {
+        outward: true,
+        ..mcp_writer("mcp__demo__bump", &world.log).hanging_first(1)
+    });
+    let after = Arc::new(TestTool::reader("grep", &world.log));
     setup(&world, vec![read.clone(), bump.clone(), after.clone()]);
     script_round(
         &world,
-        "const a = await tools.read({ path: 'a.txt' });\nconst b = await tools.mcp__demo__bump({ n: 1 });\nawait tools.rg({ pattern: 'x' });\ntext('unreachable');",
+        "const a = await tools.read({ path: 'a.txt' });\nconst b = await tools.mcp__demo__bump({ n: 1 });\nawait tools.grep({ pattern: 'x' });\ntext('unreachable');",
     );
     let engine = world.open().await;
     let id = world.submit(&engine, "go").await;
@@ -201,10 +175,24 @@ async fn a_restart_during_an_unsafe_sub_call_ends_the_script_uncertain_and_never
 
     assert_eq!(read.runs(), 1);
     assert_eq!(bump.runs(), 1, "the unsafe call is not run a second time");
-    assert_eq!(after.runs(), 0, "nothing after the uncertain call runs");
+    assert_eq!(
+        after.runs(),
+        0,
+        "the script is not replayed past the interruption"
+    );
     let (status, view) = only_result(&world).await;
     assert_eq!(status, "uncertain");
-    assert!(view.contains("不会自动重跑"), "{view}");
+    assert!(view.contains("脚本已中断"), "{view}");
+    assert!(
+        view.contains(r#"- c1 read({"path":"a.txt"}) → 完成"#),
+        "{view}"
+    );
+    assert!(
+        view.contains(r#"- c2 mcp__demo__bump({"n":1}) ← 对外 → 结果不明"#),
+        "{view}"
+    );
+    assert!(!view.contains("grep"), "{view}");
+    assert!(!view.contains("unreachable"), "{view}");
     let tasks = world.tasks("komo.tool").await;
     let children = nested(&tasks);
     assert_eq!(children.len(), 2, "the call after it was never admitted");
@@ -223,170 +211,32 @@ async fn atools_calls_run_as_concurrent_nested_tasks_keyed_in_script_order() {
     let world = World::new();
     let gate = Arc::new(Notify::new());
     let read = Arc::new(TestTool::reader("read", &world.log).with_gate(&gate));
-    let rg = Arc::new(TestTool::reader("rg", &world.log));
-    setup(&world, vec![read.clone(), rg.clone()]);
+    let grep = Arc::new(TestTool::reader("grep", &world.log));
+    setup(&world, vec![read.clone(), grep.clone()]);
     script_round(
         &world,
-        "const [a, b] = await Promise.all([tools.read({ path: 'a' }), tools.rg({ pattern: 'x' })]);\n\
+        "const [a, b] = await Promise.all([tools.read({ path: 'a' }), tools.grep({ pattern: 'x' })]);\n\
          text(a.text + ' | ' + b.text);",
     );
     let engine = world.open().await;
     let id = world.submit(&engine, "go").await;
     world.until_log("start read #1").await;
-    world.until_log("finish rg #1").await;
+    world.until_log("finish grep #1").await;
     gate.notify_one();
     world.harness.wait(&engine, id).await.unwrap();
 
     let (status, view) = only_result(&world).await;
     assert_eq!(status, "completed");
-    assert!(view.contains("read output | rg output"), "{view}");
-    assert!(view.contains("调用了 2 次工具：read×1、rg×1"), "{view}");
+    assert!(view.contains("read output | grep output"), "{view}");
+    assert!(view.contains("调用了 2 次工具：read×1、grep×1"), "{view}");
     let tasks = world.tasks("komo.tool").await;
     let children = nested(&tasks);
     assert_eq!(children.len(), 2);
-    for (child, key, name) in [(children[0], "c1", "read"), (children[1], "c2", "rg")] {
+    for (child, key, name) in [(children[0], "c1", "read"), (children[1], "c2", "grep")] {
         assert_eq!(child.input["key"], key);
         assert_eq!(child.input["name"], name);
         assert!(completed(child), "{:?}", child.state);
     }
-    engine.close().await.unwrap();
-}
-
-/// 并行调用中途重启：已交付的那个从槽位回放、不重做，没跑完的（Safe）重跑；结果成批交回，
-/// 所以重放的脚本发出同样顺序的调用，之后的新调用照常执行。
-#[tokio::test]
-async fn a_restart_during_parallel_calls_replays_the_delivered_one_and_continues() {
-    let world = World::new();
-    let read = Arc::new(TestTool::reader("read", &world.log).hanging_first(1));
-    let rg = Arc::new(TestTool::reader("rg", &world.log));
-    let ls = Arc::new(TestTool::reader("ls", &world.log));
-    setup(&world, vec![read.clone(), rg.clone(), ls.clone()]);
-    script_round(
-        &world,
-        "const rs = await Promise.allSettled([tools.read({ path: 'a' }), tools.rg({ pattern: 'x' })]);\n\
-         const c = await tools.ls();\n\
-         text([...rs.map((r: any) => r.value.text), c.text].join(' / '));",
-    );
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
-    world.until_log("start read #1").await;
-    world.until_log("finish rg #1").await;
-
-    let engine = world.restart(engine).await;
-    world.harness.wait(&engine, id).await.unwrap();
-
-    let (status, view) = only_result(&world).await;
-    assert_eq!(status, "completed", "{view}");
-    assert!(
-        view.contains("read output / rg output / ls output"),
-        "{view}"
-    );
-    assert_eq!(rg.runs(), 1, "the delivered call is replayed, not redone");
-    assert_eq!(read.runs(), 2, "the safe interrupted call runs again");
-    assert_eq!(ls.runs(), 1);
-    let tasks = world.tasks("komo.tool").await;
-    let keys: Vec<_> = nested(&tasks)
-        .iter()
-        .map(|task| (task.input["key"].clone(), task.input["name"].clone()))
-        .collect();
-    assert_eq!(
-        keys,
-        [
-            (json!("c1"), json!("read")),
-            (json!("c2"), json!("rg")),
-            (json!("c3"), json!("ls"))
-        ]
-    );
-    engine.close().await.unwrap();
-}
-
-/// `docs/codemode.md` §7「时钟与熵」：宿主应答作为 memo 记在外层任务上；重启后脚本整段重跑，同样的
-/// 值回放出来——否则第一个子调用的参数（用了时钟与随机数）会和记录对不上、整段分歧。
-#[tokio::test]
-async fn clock_and_random_readings_are_memoized_on_the_outer_task_and_replayed_unchanged() {
-    let world = World::new();
-    let read = Arc::new(TestTool::reader("read", &world.log));
-    let rg = Arc::new(TestTool::reader("rg", &world.log).hanging_first(1));
-    setup(&world, vec![read.clone(), rg.clone()]);
-    script_round(
-        &world,
-        "const stamp = String(Date.now());\nconst roll = String(Math.random());\n\
-         await tools.read({ path: stamp + roll });\nawait tools.rg({ pattern: 'x' });\ntext('stamp ' + stamp);",
-    );
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
-    world.until_log("start rg #1").await;
-
-    let tasks = world.tasks("komo.tool").await;
-    let memos = outer(&tasks)
-        .memos
-        .clone()
-        .expect("memos on the outer task");
-    assert!(memos.contains_key("codemode.start"), "{memos:?}");
-    let batch = memos["codemode.nondet.1"].as_array().expect("a batch");
-    assert!(
-        batch.iter().any(|entry| entry["request"]["op"] == "clock"),
-        "{batch:?}"
-    );
-    assert!(
-        batch
-            .iter()
-            .any(|entry| entry["request"]["op"] == "urandom"),
-        "{batch:?}"
-    );
-    let clock_ms = (batch
-        .iter()
-        .find(|entry| entry["request"]["op"] == "clock")
-        .unwrap()["value"]
-        .as_f64()
-        .unwrap()
-        * 1000.0)
-        .floor();
-
-    let engine = world.restart(engine).await;
-    world.harness.wait(&engine, id).await.unwrap();
-
-    let (status, view) = only_result(&world).await;
-    assert_eq!(status, "completed", "no divergence on replay: {view}");
-    let replayed: f64 = view
-        .lines()
-        .find_map(|line| line.strip_prefix("stamp "))
-        .expect("the script's own text")
-        .trim()
-        .parse()
-        .unwrap();
-    assert_eq!(replayed, clock_ms, "the replayed clock is the memoized one");
-    assert_eq!(read.runs(), 1, "replayed, not redone");
-    engine.close().await.unwrap();
-}
-
-/// 记录的读数与重放的脚本对不上（脚本换了读法）是分歧：整段 uncertain，不执行任何新调用。
-#[tokio::test]
-async fn a_script_that_reads_differently_on_replay_diverges_and_runs_nothing_new() {
-    let world = World::new();
-    let read = Arc::new(TestTool::reader("read", &world.log));
-    let rg = Arc::new(TestTool::reader("rg", &world.log).hanging_first(1));
-    setup(&world, vec![read.clone(), rg.clone()]);
-    script_round(
-        &world,
-        "const t = Date.now();\nawait tools.read({ path: 'a' });\nawait tools.rg({ pattern: 'x' });\ntext('done');",
-    );
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
-    world.until_log("start rg #1").await;
-    engine.close().await.unwrap();
-
-    // 外层的脚本在两次开库之间"被改了"：指纹对不上。
-    let tasks = world.tasks("komo.tool").await;
-    assert!(outer(&tasks).memos.is_some());
-    world.hooks.set_surface(Some(vec!["codemode", "read"]));
-    let engine = world.open().await;
-    world.harness.wait(&engine, id).await.unwrap();
-
-    let (status, view) = only_result(&world).await;
-    assert_eq!(status, "uncertain");
-    assert!(view.contains("回放分歧"), "{view}");
-    assert_eq!(rg.runs(), 1, "no new call after a divergence");
     engine.close().await.unwrap();
 }
 
@@ -439,25 +289,25 @@ async fn a_sub_call_to_a_tool_the_surface_no_longer_allows_is_refused_and_the_sc
     let world = World::new();
     let gate = Arc::new(Notify::new());
     let read = Arc::new(TestTool::reader("read", &world.log).with_gate(&gate));
-    let rg = Arc::new(TestTool::reader("rg", &world.log));
-    setup(&world, vec![read.clone(), rg.clone()]);
+    let grep = Arc::new(TestTool::reader("grep", &world.log));
+    setup(&world, vec![read.clone(), grep.clone()]);
     script_round(
         &world,
-        "await tools.read({ path: 'a' });\ntry {\n  await tools.rg({ pattern: 'x' });\n} catch (e) {\n  if (e instanceof ToolError) text('refused: ' + e.message);\n}",
+        "await tools.read({ path: 'a' });\ntry {\n  await tools.grep({ pattern: 'x' });\n} catch (e) {\n  if (e instanceof ToolError) text('refused: ' + e.message);\n}",
     );
     let engine = world.open().await;
     let id = world.submit(&engine, "go").await;
     world.until_log("start read #1").await;
-    // 第一个调用还没返回：能力面收窄，rg 不在了。
+    // 第一个调用还没返回：能力面收窄，grep 不在了。
     world.hooks.set_surface(Some(vec!["codemode", "read"]));
     gate.notify_one();
     world.harness.wait(&engine, id).await.unwrap();
 
     let (status, view) = only_result(&world).await;
     assert_eq!(status, "completed");
-    assert!(view.contains("refused: 脚本里不能调 rg"), "{view}");
-    assert_eq!(rg.prepares.load(std::sync::atomic::Ordering::SeqCst), 0);
-    assert_eq!(rg.runs(), 0);
+    assert!(view.contains("refused: 脚本里不能调 grep"), "{view}");
+    assert_eq!(grep.prepares.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(grep.runs(), 0);
     let tasks = world.tasks("komo.tool").await;
     assert!(
         nested(&tasks).iter().all(|task| completed(task)),
@@ -476,11 +326,11 @@ async fn the_outer_result_lists_each_sub_call_with_bounded_args_and_its_failure(
     use komo_kernel::types::status::ToolCallState;
     let world = World::new();
     let read = Arc::new(TestTool::reader("read", &world.log));
-    let rg = Arc::new(TestTool::reader("rg", &world.log).failing_prepare("bad pattern"));
-    setup(&world, vec![read, rg]);
+    let grep = Arc::new(TestTool::reader("grep", &world.log).failing_prepare("bad pattern"));
+    setup(&world, vec![read, grep]);
     script_round(
         &world,
-        "await tools.read({ path: 'a'.repeat(300) });\ntry {\n  await tools.rg({ pattern: 'x' });\n} catch (e) {\n  if (!(e instanceof ToolError)) throw e;\n}\ntext('done');",
+        "await tools.read({ path: 'a'.repeat(300) });\ntry {\n  await tools.grep({ pattern: 'x' });\n} catch (e) {\n  if (!(e instanceof ToolError)) throw e;\n}\ntext('done');",
     );
     let engine = world.open().await;
     let id = world.submit(&engine, "go").await;
@@ -502,7 +352,7 @@ async fn the_outer_result_lists_each_sub_call_with_bounded_args_and_its_failure(
     assert_eq!(calls[0].state, ToolCallState::Completed);
     let path = calls[0].args["path"].as_str().unwrap();
     assert!(path.chars().count() < 300, "arguments are bounded: {path}");
-    assert_eq!(calls[1].tool, "rg");
+    assert_eq!(calls[1].tool, "grep");
     assert_eq!(calls[1].args, json!({ "pattern": "x" }));
     assert_eq!(calls[1].state, ToolCallState::Failed);
     assert!(
@@ -624,64 +474,39 @@ async fn a_worker_that_cannot_start_is_a_failed_result() {
     engine.close().await.unwrap();
 }
 
-/// 把工具的 `call_timeout` 压短的钩子（其余照 `TestHooks`）。
-struct ShortTimeout {
-    inner: Arc<TestHooks>,
-    timeout: Duration,
+/// 模型这一轮要的是这段脚本（带 `timeout_s`），之后一句话收尾。
+fn script_round_with(world: &World, code: &str, timeout_s: u64) {
+    world.script.calls(&[(
+        "m1",
+        "codemode",
+        json!({ "description": "测试脚本", "code": code, "timeout_s": timeout_s }),
+    )]);
+    world.script.reply("ok");
 }
 
-#[async_trait]
-impl AgentHooks for ShortTimeout {
-    async fn setup(
-        &self,
-        conversation: ConversationId,
-        context: &[Message],
-    ) -> Result<AgentSetup, HookError> {
-        let mut setup = self.inner.setup(conversation, context).await?;
-        setup.tools.env.call_timeout = self.timeout;
-        Ok(setup)
-    }
-
-    async fn tools(&self, conversation: ConversationId) -> Result<ToolSet, HookError> {
-        let mut tools = self.inner.tools(conversation).await?;
-        tools.env.call_timeout = self.timeout;
-        Ok(tools)
-    }
-}
-
-/// `docs/codemode.md` §4、§7：墙钟到了，宿主杀 worker；正在执行的子调用被收掉，它结果不明，所以
-/// 整段结果是 uncertain（不是普通超时失败）。
+/// `docs/lean.md` §2.1：到点杀脚本，在跑的子调用被收掉；结果是失败而不是结果不明，带被杀之前
+/// `text()` 出来的、`[killed after Ns]` 与"用 monitor --on-exit 重跑或交给 worker"的提示；不转后台。
 #[tokio::test]
-async fn a_script_timeout_aborts_the_in_flight_sub_call_and_ends_uncertain() {
+async fn a_script_timeout_kills_the_in_flight_call_and_hands_back_the_output_so_far() {
     let world = World::new();
     let read = Arc::new(TestTool::reader("read", &world.log).hanging_first(1));
     setup(&world, vec![read.clone()]);
-    let harness = Harness::new(
-        HarnessDeps::new(
-            Arc::new(ShortTimeout {
-                inner: world.hooks.clone(),
-                timeout: Duration::from_millis(400),
-            }),
-            world.script.clone(),
-        )
-        .with_probe(world.probe.clone())
-        .with_codemode(Some(Worker::in_process())),
-    );
-    harness.install(&world.registry);
-    script_round(
+    script_round_with(
         &world,
-        "await tools.read({ path: 'a' });\ntext('unreachable');",
+        "text('第一步完成');\nawait tools.read({ path: 'a' });\ntext('unreachable');",
+        1,
     );
     let engine = world.open().await;
-    let id = harness
-        .submit(&engine, CONV, SubmissionDraft::input("go"))
-        .await
-        .unwrap();
-    harness.wait(&engine, id).await.unwrap();
+    let id = world.submit(&engine, "go").await;
+    world.harness.wait(&engine, id).await.unwrap();
 
     let (status, view) = only_result(&world).await;
-    assert_eq!(status, "uncertain");
-    assert!(view.contains("结果不明"), "{view}");
+    assert_eq!(status, "failed");
+    assert!(view.contains("第一步完成"), "{view}");
+    assert!(!view.contains("unreachable"), "{view}");
+    assert!(view.contains("[killed after 1s]"), "{view}");
+    assert!(view.contains("到了你设的 timeout_s=1"), "{view}");
+    assert!(view.contains("komo monitor start --on-exit"), "{view}");
     let tasks = world.tasks("komo.tool").await;
     let children = nested(&tasks);
     assert_eq!(children.len(), 1);
@@ -692,6 +517,136 @@ async fn a_script_timeout_aborts_the_in_flight_sub_call_and_ends_uncertain() {
     engine.close().await.unwrap();
 }
 
+/// 脚本里没写 `timeout_secs` 的 shell 命令不再各有一个 120 秒的默认值：时限是脚本的 `timeout_s`
+/// 加几秒（脚本的墙钟总是先到，统一用 `[killed after Ns]` 收场）；写了的照用。
+#[tokio::test]
+async fn a_shell_call_without_timeout_secs_gets_the_scripts_limit_plus_slack() {
+    let world = World::new();
+    let bash = Arc::new(TestTool::writer("bash", &world.log));
+    setup(&world, vec![bash.clone()]);
+    script_round_with(
+        &world,
+        "await tools.bash({ command: 'x' });\nawait tools.bash({ command: 'y', timeout_secs: 5 });",
+        300,
+    );
+    let engine = world.open().await;
+    let id = world.submit(&engine, "go").await;
+    world.harness.wait(&engine, id).await.unwrap();
+
+    let tasks = world.tasks("komo.tool").await;
+    let children = nested(&tasks);
+    assert_eq!(children[0].input["arguments"]["timeout_secs"], 310);
+    assert_eq!(children[1].input["arguments"]["timeout_secs"], 5);
+    engine.close().await.unwrap();
+}
+
+/// 超时上限按会话类型：home 600 秒（这里压到 1 秒方便测）、worker 另一个。撞上上限的提示各说各的。
+#[tokio::test]
+async fn the_cap_a_script_hits_names_the_session_type_and_the_next_step() {
+    let world = World::new();
+    setup(
+        &world,
+        vec![Arc::new(
+            TestTool::reader("read", &world.log).hanging_first(2),
+        )],
+    );
+    let limits = |worker| super::super::hooks::ScriptLimits {
+        max: Duration::from_secs(1),
+        worker,
+    };
+
+    world.hooks.set_script_limits(limits(false));
+    script_round_with(&world, "await tools.read({ path: 'a' });", 1);
+    let engine = world.open().await;
+    let id = world.submit(&engine, "go").await;
+    world.harness.wait(&engine, id).await.unwrap();
+    let (_, view) = only_result(&world).await;
+    assert!(view.contains("[killed after 1s]"), "{view}");
+    assert!(view.contains("超过 home 会话的上限（1 秒）"), "{view}");
+    assert!(view.contains("komo monitor start --on-exit"), "{view}");
+    assert!(view.contains("komo worker start"), "{view}");
+
+    world.hooks.set_script_limits(limits(true));
+    script_round_with(&world, "await tools.read({ path: 'b' });", 1);
+    let id = world.submit(&engine, "again").await;
+    world.harness.wait(&engine, id).await.unwrap();
+    let results = world.entries_of("komo.tool-result").await;
+    let view = text_of(&results[1].model.as_ref().unwrap()[0]);
+    assert!(view.contains("超过 worker 会话的上限（1 秒）"), "{view}");
+    assert!(view.contains("受阻"), "{view}");
+    assert!(!view.contains("komo worker start"), "{view}");
+    engine.close().await.unwrap();
+}
+
+/// `timeout_s` 超过这个会话类型的上限：脚本不运行（不建 worker、不建嵌套任务），报错写明上限与下一步；
+/// worker 会话的上限更高，同一个值在那里放行。缺 `description` 或 `timeout_s` 为 0 同样在运行前被拒。
+#[tokio::test]
+async fn a_timeout_beyond_the_session_cap_description_and_zero_are_refused_before_the_script_runs()
+{
+    let world = World::new();
+    let read = Arc::new(TestTool::reader("read", &world.log));
+    setup(&world, vec![read.clone()]);
+    let engine = world.open().await;
+
+    // home：601 > 600。
+    script_round_with(&world, "await tools.read({ path: 'a' });", 601);
+    let id = world.submit(&engine, "go").await;
+    world.harness.wait(&engine, id).await.unwrap();
+    // 缺 description。
+    world.script.calls(&[(
+        "m2",
+        "codemode",
+        json!({ "code": "await tools.read({ path: 'a' });" }),
+    )]);
+    world.script.reply("ok");
+    let id = world.submit(&engine, "no description").await;
+    world.harness.wait(&engine, id).await.unwrap();
+    // timeout_s = 0。
+    world.script.calls(&[(
+        "m3",
+        "codemode",
+        json!({ "description": "x", "code": "text('x')", "timeout_s": 0 }),
+    )]);
+    world.script.reply("ok");
+    let id = world.submit(&engine, "zero").await;
+    world.harness.wait(&engine, id).await.unwrap();
+
+    let results = world.entries_of("komo.tool-result").await;
+    let views: Vec<String> = results
+        .iter()
+        .map(|entry| text_of(&entry.model.as_ref().unwrap()[0]))
+        .collect();
+    assert!(
+        views[0].contains("超过 home 会话的上限 600 秒"),
+        "{}",
+        views[0]
+    );
+    assert!(
+        views[0].contains("komo monitor start --on-exit"),
+        "{}",
+        views[0]
+    );
+    assert!(views[1].contains("description"), "{}", views[1]);
+    assert!(views[2].contains("timeout_s 至少是 1 秒"), "{}", views[2]);
+    assert_eq!(read.runs(), 0, "被拒的脚本一个子调用都没有");
+    assert!(nested(&world.tasks("komo.tool").await).is_empty());
+
+    // worker：同一个 601 放行（上限 7200）。
+    world
+        .hooks
+        .set_script_limits(super::super::hooks::ScriptLimits::worker());
+    script_round_with(
+        &world,
+        "text((await tools.read({ path: 'a' })).status);",
+        601,
+    );
+    let id = world.submit(&engine, "worker").await;
+    world.harness.wait(&engine, id).await.unwrap();
+    let results = world.entries_of("komo.tool-result").await;
+    assert!(text_of(&results[3].model.as_ref().unwrap()[0]).contains("completed"));
+    engine.close().await.unwrap();
+}
+
 /// 嵌套任务被调度器写了 `faulted`（没来得及写结果）：做没做过不知道，脚本拿到的是结果不明，
 /// 外层锁住后面的调用、整段 uncertain。
 #[tokio::test]
@@ -699,11 +654,11 @@ async fn a_nested_task_the_scheduler_faulted_is_an_unknown_result_for_the_script
     let world = World::new();
     let gate = Arc::new(Notify::new());
     let read = Arc::new(TestTool::reader("read", &world.log).with_gate(&gate));
-    let rg = Arc::new(TestTool::reader("rg", &world.log));
-    setup(&world, vec![read.clone(), rg.clone()]);
+    let grep = Arc::new(TestTool::reader("grep", &world.log));
+    setup(&world, vec![read.clone(), grep.clone()]);
     script_round(
         &world,
-        "await tools.read({ path: 'a' });\nawait tools.rg({ pattern: 'x' });\ntext('unreachable');",
+        "await tools.read({ path: 'a' });\nawait tools.grep({ pattern: 'x' });\ntext('unreachable');",
     );
     let engine = world.open().await;
     let id = world.submit(&engine, "go").await;
@@ -718,7 +673,7 @@ async fn a_nested_task_the_scheduler_faulted_is_an_unknown_result_for_the_script
     let (status, view) = only_result(&world).await;
     assert_eq!(status, "uncertain");
     assert!(view.contains("没有正常收场"), "{view}");
-    assert_eq!(rg.runs(), 0);
+    assert_eq!(grep.runs(), 0);
     let tasks = world.tasks("komo.tool").await;
     let children = nested(&tasks);
     assert_eq!(children.len(), 2);
@@ -753,44 +708,6 @@ async fn nested_documents_retire_with_the_outer_task() {
             "the member {key} is gone once its owner is terminal"
         );
     }
-    engine.close().await.unwrap();
-}
-
-/// 同 §5 表跑在 Turso 文件库上（真文件存储）：第二个子调用执行中"重启"（关库、重开、重建引擎），
-/// 第一个从 `komo.nested` 回放不重做，第二个（Safe）重跑；脚本的时钟读数从外层的 memo 回放。
-#[tokio::test]
-async fn on_a_turso_database_a_restart_in_the_second_sub_call_replays_the_first() {
-    let dir = tempfile::tempdir().unwrap();
-    let world = World::turso(dir.path());
-    let read = Arc::new(TestTool::reader("read", &world.log));
-    let rg = Arc::new(TestTool::reader("rg", &world.log).hanging_first(1));
-    setup(&world, vec![read.clone(), rg.clone()]);
-    script_round(
-        &world,
-        "const stamp = String(Date.now());\nawait tools.read({ path: stamp });\n\
-         await tools.rg({ pattern: 'x' });\ntext('stamp ' + stamp);",
-    );
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
-    world.until_log("start rg #1").await;
-
-    let engine = world.restart(engine).await;
-    world.harness.wait(&engine, id).await.unwrap();
-
-    assert_eq!(read.runs(), 1);
-    assert_eq!(rg.runs(), 2);
-    let (status, view) = only_result(&world).await;
-    assert_eq!(status, "completed", "{view}");
-    let tasks = world.tasks("komo.tool").await;
-    assert_eq!(nested(&tasks).len(), 2);
-    assert!(tasks.iter().all(completed));
-    // 嵌套调用的输出落在各自任务的目录里。
-    let child = nested(&tasks)[0].id;
-    assert!(
-        dir.path()
-            .join(format!("tool-output/1/{child}/1/output.json"))
-            .exists()
-    );
     engine.close().await.unwrap();
 }
 
@@ -972,12 +889,12 @@ async fn an_unsafe_nested_bash_probes_a_surviving_child_before_becoming_uncertai
             .with_child(fake_child())
             .hanging_first(1),
     );
-    let after = Arc::new(TestTool::reader("rg", &world.log));
+    let after = Arc::new(TestTool::reader("grep", &world.log));
     setup(&world, vec![bash.clone(), after.clone()]);
     quick_probe(&world);
     script_round(
         &world,
-        "await tools.bash({ command: 'test' });\nawait tools.rg({ pattern: 'never' });",
+        "await tools.bash({ command: 'test' });\nawait tools.grep({ pattern: 'never' });",
     );
     world.probe.set(Liveness::Alive);
     let engine = world.open().await;
@@ -997,6 +914,9 @@ async fn an_unsafe_nested_bash_probes_a_surviving_child_before_becoming_uncertai
     world.harness.wait(&engine, id).await.unwrap();
     let (status, view) = only_result(&world).await;
     assert_eq!(status, "uncertain", "{view}");
+    // 外层等到子进程结束才报：清单里是那条命令，结果不明；后面的调用没有执行。
+    assert!(view.contains("脚本已中断"), "{view}");
+    assert!(view.contains("- c1 bash(test) → 结果不明"), "{view}");
     assert_eq!((bash.runs(), after.runs()), (1, 0));
     assert!(world.live().await.nested_tools.is_none());
     engine.close().await.unwrap();
@@ -1042,12 +962,10 @@ async fn cancelling_a_nested_bash_in_probe_records_its_surviving_pid_and_clears_
 
 #[tokio::test]
 async fn a_complete_truncated_bash_output_is_reused_from_disk_before_probing_the_child() {
-    use super::super::nested::{NestedDoc, NestedResult, nested_address};
     use komo_kernel::types::refs::{ToolResultBody, ToolResultStatus};
     use komo_tools::recovery::Liveness;
     let dir = tempfile::tempdir().unwrap();
     let world = World::turso(dir.path());
-    let gate = Arc::new(Notify::new());
     let stdout = "a full stdout line\n".repeat(10_000);
     let bash = Arc::new(
         TestTool::writer("bash", &world.log)
@@ -1055,8 +973,8 @@ async fn a_complete_truncated_bash_output_is_reused_from_disk_before_probing_the
             .with_stdout(&stdout)
             .hanging_first(1),
     );
-    let after = Arc::new(TestTool::reader("read", &world.log).with_gate(&gate));
-    setup(&world, vec![bash.clone(), after]);
+    let after = Arc::new(TestTool::reader("read", &world.log));
+    setup(&world, vec![bash.clone(), after.clone()]);
     quick_probe(&world);
     script_round(
         &world,
@@ -1069,7 +987,7 @@ async fn a_complete_truncated_bash_output_is_reused_from_disk_before_probing_the
     let set = world.hooks.tools(CONV).await.unwrap();
     let attempt = super::super::tool::attempt_ref(&set.env, CONV, child.id, 1);
     engine.close().await.unwrap();
-    // 结果已经发布、交付还没提交时崩溃：stdout 比 preview 长，bash 仍可准确重建脚本视图。
+    // 结果已经发布、交付还没提交时崩溃：完整输出在盘上，重启后直接收下，不先探子进程。
     let writer = set.env.outputs.begin(&attempt).await.unwrap();
     let published = set
         .env
@@ -1088,31 +1006,22 @@ async fn a_complete_truncated_bash_output_is_reused_from_disk_before_probing_the
         )
         .await
         .unwrap();
-    assert!(!super::super::nested::reusable(&published, "rg"));
-    let expected =
-        NestedResult::from_bash(&published, &attempt, &set.env.projection, false).unwrap();
+    assert!(!super::super::nested::reusable(&published, "grep"));
     let engine = world.open().await;
-    world.until_log("start read #1").await;
-    let parent = outer(&world.tasks("komo.tool").await).id;
-    let doc = world
-        .storage_handle()
-        .find_document(&nested_address(parent, "c1"))
-        .await
-        .unwrap()
-        .unwrap();
-    let doc: NestedDoc = serde_json::from_value(doc.value).unwrap();
-    assert_eq!(
-        doc.result.unwrap(),
-        expected,
-        "same persisted facts produce the same receipt"
+    world.harness.wait(&engine, id).await.unwrap();
+
+    let (status, view) = only_result(&world).await;
+    assert_eq!(status, "uncertain", "{view}");
+    assert!(
+        view.contains("- c1 bash(test) → 完成"),
+        "已发布的完整输出照收：{view}"
     );
     assert!(
         world.probe.asked().is_empty(),
         "complete output wins before probe"
     );
     assert_eq!(bash.runs(), 1, "unsafe bash is never executed again");
-    gate.notify_one();
-    world.harness.wait(&engine, id).await.unwrap();
+    assert_eq!(after.runs(), 0, "the script is not replayed");
     assert!(world.live().await.nested_tools.is_none());
     engine.close().await.unwrap();
 }
@@ -1127,11 +1036,11 @@ async fn a_nested_host_timeout_stays_uncertain_on_disk_and_stops_following_calls
         execute_error: Some(ToolError::Timeout { after_secs: 1 }),
         ..TestTool::writer("bash", &world.log)
     });
-    let after = Arc::new(TestTool::reader("rg", &world.log));
+    let after = Arc::new(TestTool::reader("grep", &world.log));
     setup(&world, vec![bash, after.clone()]);
     script_round(
         &world,
-        "try {\n  await tools.bash({ command: 'test' });\n} catch {}\nawait tools.rg({ pattern: 'never' });",
+        "try {\n  await tools.bash({ command: 'test' });\n} catch {}\nawait tools.grep({ pattern: 'never' });",
     );
     let engine = world.open().await;
     let id = world.submit(&engine, "go").await;
@@ -1158,22 +1067,23 @@ async fn a_nested_host_timeout_stays_uncertain_on_disk_and_stops_following_calls
     engine.close().await.unwrap();
 }
 
+/// 子进程结束之后，Safe 的嵌套调用自己重跑完（新一次尝试，旧尝试的进度清掉）；脚本不重放，
+/// 后面的调用不会执行，外层把清单交给模型。
 #[tokio::test]
-async fn a_safe_nested_call_reruns_after_probe_and_clears_the_old_attempts_progress() {
+async fn a_safe_nested_call_reruns_after_probe_but_the_script_is_not_replayed() {
     use komo_tools::recovery::Liveness;
     let world = World::new();
-    let gate = Arc::new(Notify::new());
     let read = Arc::new(
         TestTool::reader("read", &world.log)
             .with_child(fake_child())
             .hanging_first(1),
     );
-    let after = Arc::new(TestTool::reader("rg", &world.log).with_gate(&gate));
-    setup(&world, vec![read.clone(), after]);
+    let after = Arc::new(TestTool::reader("grep", &world.log));
+    setup(&world, vec![read.clone(), after.clone()]);
     quick_probe(&world);
     script_round(
         &world,
-        "await tools.read({ path: 'test' });\nawait tools.rg({ pattern: 'hold' });",
+        "await tools.read({ path: 'test' });\nawait tools.grep({ pattern: 'hold' });",
     );
     world.probe.set(Liveness::Alive);
     let engine = world.open().await;
@@ -1184,20 +1094,27 @@ async fn a_safe_nested_call_reruns_after_probe_and_clears_the_old_attempts_progr
         .until(|| async { child_phase(&world, child.id).await["phase"] == "probe" })
         .await;
     world.probe.set(Liveness::Gone);
-    world.until_log("start rg #1").await;
-    let live = world.live().await;
-    let slot = live.slot(child.id).unwrap();
-    assert_eq!(read.runs(), 2);
-    assert_eq!(slot.attempt, Some(2));
-    assert!(slot.pid.is_none() && slot.output.is_none());
-    gate.notify_one();
     world.harness.wait(&engine, id).await.unwrap();
+
+    assert_eq!(read.runs(), 2, "the safe call reran by itself");
+    assert_eq!(
+        after.runs(),
+        0,
+        "the script is not replayed past the interruption"
+    );
+    let (status, view) = only_result(&world).await;
+    assert_eq!(status, "uncertain", "{view}");
+    assert!(
+        view.contains(r#"- c1 read({"path":"test"}) → 完成"#),
+        "{view}"
+    );
+    assert!(!view.contains("grep"), "{view}");
     assert!(world.live().await.nested_tools.is_none());
     engine.close().await.unwrap();
 }
 
-/// `docs/confirm.md` §7：无人值守的 Run 里，脚本调对外工具直接被拒（脚本等不了确认），提示到顶层调；
-/// 那个工具一次也没执行。
+/// `docs/lean.md` 第二次修订 §2：无人值守的 Run 里，被点名的对外工具不执行，报错让模型先问主人；
+/// 工具一次也没执行。（顶层与脚本里一样，见 `tests/confirm.rs`。）
 #[tokio::test]
 async fn an_outward_sub_call_in_an_unattended_run_is_refused_without_running() {
     let world = World::new();
@@ -1225,44 +1142,8 @@ async fn an_outward_sub_call_in_an_unattended_run_is_refused_without_running() {
 
     let (status, view) = only_result(&world).await;
     assert_eq!(status, "completed");
-    assert!(view.contains("请在顶层直接调用 send"), "{view}");
+    assert!(view.contains("send 需要主人同意"), "{view}");
+    assert!(view.contains("komo item ask"), "{view}");
     assert_eq!(send.runs(), 0);
-    engine.close().await.unwrap();
-}
-
-/// 流式多跳并发 + 崩溃重放确定性：`slow` 卡住时 `fast` 先交付并立刻发出第二跳 `hop2`（`c3`）；
-/// 重启后 `c1`（Safe）重跑、`c2`/`c3` 从槽位回放，宿主按录下的 `Nondet::Deliver` 交付序精准重放，
-/// 零分歧完成整段脚本。
-#[tokio::test]
-async fn streaming_pipeline_replays_exact_delivery_order_after_restart() {
-    let world = World::new();
-    let slow = Arc::new(TestTool::reader("slow", &world.log).hanging_first(1));
-    let fast = Arc::new(TestTool::reader("fast", &world.log));
-    let hop2 = Arc::new(TestTool::reader("hop2", &world.log));
-    setup(&world, vec![slow.clone(), fast.clone(), hop2.clone()]);
-    script_round(
-        &world,
-        "const [s, f] = await Promise.all([\n\
-           tools.slow({}),\n\
-           tools.fast({}).then((r) => tools.hop2({ prev: r.text })),\n\
-         ]);\n\
-         text(s.text + ' | ' + f.text);",
-    );
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
-    // `slow` 第一次挂住，`fast` 先流式交付并驱动 `hop2` 跑完！
-    world.until_log("start slow #1").await;
-    world.until_log("finish hop2 #1").await;
-
-    // 此时崩溃重启：c2 (fast) 与 c3 (hop2) 都已交付，c1 (slow, Safe) 重跑。
-    let engine = world.restart(engine).await;
-    world.harness.wait(&engine, id).await.unwrap();
-
-    let (status, view) = only_result(&world).await;
-    assert_eq!(status, "completed", "流式交付序回放必须零分歧：{view}");
-    assert!(view.contains("slow output | hop2 output"), "{view}");
-    assert_eq!(slow.runs(), 2, "未交付的 Safe slow 重跑一次");
-    assert_eq!(fast.runs(), 1, "已交付的 fast 从槽位回放不重做");
-    assert_eq!(hop2.runs(), 1, "已交付的 hop2 从槽位回放不重做");
     engine.close().await.unwrap();
 }

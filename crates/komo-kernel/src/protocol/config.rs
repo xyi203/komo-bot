@@ -423,6 +423,12 @@ pub struct ExecutionConfig {
     /// Agent 每日成本上限（美元）；默认 5.0，显式设 0 表示不设上限。AgentProfile 可覆盖。
     #[serde(default = "default_daily_cost_usd")]
     pub daily_cost_usd: f64,
+    /// `codemode` 的 `timeout_s` 上限（秒），home 会话（含 Cron）用这个。到点杀进程组，不转后台。
+    #[serde(default = "default_script_timeout_max_secs")]
+    pub script_timeout_max_secs: u64,
+    /// 同上，worker（任务）会话用这个：worker 没人在等，阻塞跑久一点。
+    #[serde(default = "default_worker_script_timeout_max_secs")]
+    pub worker_script_timeout_max_secs: u64,
 }
 
 impl ExecutionConfig {
@@ -478,6 +484,19 @@ fn default_call_timeout_secs() -> u64 {
 
 pub const DEFAULT_DETACH_AFTER_SECS: u64 = 120;
 
+/// home 会话的脚本上限：10 分钟（`docs/lean.md` §2.1）。
+pub const DEFAULT_SCRIPT_TIMEOUT_MAX_SECS: u64 = 600;
+/// worker 会话的脚本上限：2 小时。
+pub const DEFAULT_WORKER_SCRIPT_TIMEOUT_MAX_SECS: u64 = 7200;
+
+fn default_script_timeout_max_secs() -> u64 {
+    DEFAULT_SCRIPT_TIMEOUT_MAX_SECS
+}
+
+fn default_worker_script_timeout_max_secs() -> u64 {
+    DEFAULT_WORKER_SCRIPT_TIMEOUT_MAX_SECS
+}
+
 /// 24 小时，同 monitor 的上限。
 pub const DEFAULT_CONFIRM_TIMEOUT_MINS: u64 = 1440;
 
@@ -517,6 +536,8 @@ impl Default for ExecutionConfig {
             confirm_timeout_mins: DEFAULT_CONFIRM_TIMEOUT_MINS,
             max_cost_usd: None,
             daily_cost_usd: DEFAULT_DAILY_COST_USD,
+            script_timeout_max_secs: DEFAULT_SCRIPT_TIMEOUT_MAX_SECS,
+            worker_script_timeout_max_secs: DEFAULT_WORKER_SCRIPT_TIMEOUT_MAX_SECS,
         }
     }
 }

@@ -464,7 +464,10 @@ async fn the_decayed_view_is_the_same_live_and_replayed() {
         live.contains("行 1\n") && live.contains("…（中间省略 "),
         "{live}"
     );
-    assert!(live.contains("完整输出：artifact://"), "{live}");
+    assert!(
+        live.contains("完整输出：/") && live.contains("/tool-output/"),
+        "完整输出给绝对路径：{live}"
+    );
     assert!(live.len() + 1024 <= full.len());
 
     let events = gateway.events(&session).await;

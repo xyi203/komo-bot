@@ -239,6 +239,7 @@ struct Rendered {
 pub(super) fn result_facts<'a>(
     tool: &'a str,
     published: &'a PublishedOutput,
+    session_root: Option<&'a std::path::Path>,
 ) -> Result<ToolResultFacts<'a>, TaskError> {
     let body = published
         .body
@@ -254,6 +255,7 @@ pub(super) fn result_facts<'a>(
         stderr: published.stderr.as_ref(),
         artifacts: &body.artifacts,
         images: &body.images,
+        session_root,
     })
 }
 
@@ -262,12 +264,13 @@ fn render(
     published: &PublishedOutput,
     attempt: u32,
     projection: &ProjectionContext,
+    session_root: Option<&std::path::Path>,
 ) -> Result<Rendered, TaskError> {
     let body = published
         .body
         .as_deref()
         .ok_or_else(|| TaskError::new("the published output carries no body"))?;
-    let projected = project_views(&result_facts(tool, published)?, projection);
+    let projected = project_views(&result_facts(tool, published, session_root)?, projection);
     let decayed = projected.decayed.clone();
     // 刚跑完的结果从不处于已衰减状态；之后要不要换短视图是 D4c 的缓存账。
     let view = select(projected, false);
@@ -820,7 +823,13 @@ impl ToolTask {
         if let Some(nested) = &call.nested {
             let result = if call.name == "bash" {
                 // 用 publish 返回的持久化耗时，不能用执行结束后的另一次本地计时覆盖。
-                NestedResult::from_bash(&published, &attempt_ref, &env.projection, false)?
+                NestedResult::from_bash(
+                    &published,
+                    &attempt_ref,
+                    &env.projection,
+                    env.mounts.session_root.as_deref(),
+                    false,
+                )?
             } else {
                 let bytes = captured
                     .map(|bytes| {
@@ -853,13 +862,25 @@ impl ToolTask {
             let this = attempt_ref(&set.env, rt.conversation(), rt.task_id(), attempt);
             let aborted = matches!(ending, Ending::Aborted);
             let result = if call.name == "bash" {
-                NestedResult::from_bash(published, &this, &set.env.projection, aborted)?
+                NestedResult::from_bash(
+                    published,
+                    &this,
+                    &set.env.projection,
+                    set.env.mounts.session_root.as_deref(),
+                    aborted,
+                )?
             } else {
                 NestedResult::from_published(published, &this, aborted)
             };
             return self.commit_nested(rt, nested, result, ending).await;
         }
-        let rendered = render(&call.name, published, attempt, &set.env.projection)?;
+        let rendered = render(
+            &call.name,
+            published,
+            attempt,
+            &set.env.projection,
+            set.env.mounts.session_root.as_deref(),
+        )?;
         let (call_id, name) = (call.id.clone(), call.name.clone());
         let conversation = rt.conversation();
         rt.commit(move |tx, task| {

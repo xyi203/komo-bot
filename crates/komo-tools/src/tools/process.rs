@@ -22,7 +22,7 @@ use crate::cancel::cancelled;
 
 /// 取消或超时后，等进程组真正消失的上限。
 const REAP_TIMEOUT: Duration = Duration::from_secs(5);
-/// 预览保留的头、尾字节数。kernel 放得下（30 KiB 内）给全文，放不下只给开头预览；这里
+/// 预览保留的头、尾字节数。kernel 放得下（30 KiB 内）给全文，放不下给头尾各一段；这里
 /// 两端都多留一些原始字节，投影前不先替它丢东西。
 const HEAD_LIMIT: usize = 50 * 1024;
 const TAIL_LIMIT: usize = 50 * 1024;

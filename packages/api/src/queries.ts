@@ -272,8 +272,8 @@ export function useSessionEvents(session: string) {
             void queryClient.invalidateQueries({ queryKey: keys.session(session).tree });
             if (event.run_id && event.type !== "run.abandoned") void mergeRunChanges(queryClient, session, event.run_id);
           }
-          // 对话列的最后一句话与状态：Run 的进展、用户发的话、投进对话的话（`line.reply`）都会改它
-          if (/^(run\.|memory\.|message\.user$|line\.reply$)/.test(event.type)) side.schedule();
+          // 对话列的最后一句话与状态：Run 的进展、用户发的话、投进对话的话（`line.reply`）、助手消息/成本更新都会改它
+          if (/^(run\.|memory\.|message\.user$|message\.assistant$|host\.note$|line\.reply$)/.test(event.type)) side.schedule();
         } else if (frame.event === "assistant_delta") {
           const piece = frame.data;
           const thinking = piece.thinking ?? "";

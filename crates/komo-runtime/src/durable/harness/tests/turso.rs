@@ -53,20 +53,24 @@ async fn one_input_runs_a_tool_round_to_the_final_boundary() {
     let InputState::Done { .. } = input_state(&settled) else {
         panic!("done expected, got {:?}", input_state(&settled));
     };
+    let lines = outline(&world.messages().await);
     assert_eq!(
-        outline(&world.messages().await),
+        &lines[..5],
         [
             "system",
             "user: do the thing",
             "assistant calls read(c1),bash(c2)",
             "result(c1)",
             "result(c2)",
-            "assistant: all done",
         ]
     );
+    assert!(lines[5].starts_with("user: [komo] turn 1 |"), "{lines:?}");
+    assert_eq!(lines[6], "assistant: all done");
+    assert_eq!(lines.len(), 7);
     // 第二次请求看到的上下文：调用与结果逐个配对。
+    let second = outline(&world.script.requests()[1]);
     assert_eq!(
-        outline(&world.script.requests()[1]),
+        &second[..5],
         [
             "system",
             "user: do the thing",
@@ -75,6 +79,8 @@ async fn one_input_runs_a_tool_round_to_the_final_boundary() {
             "result(c2)",
         ]
     );
+    assert!(second[5].starts_with("user: [komo] turn 1 |"), "{second:?}");
+    assert_eq!(second.len(), 6);
     let results = world.entries_of("komo.tool-result").await;
     assert_eq!(results.len(), 2);
     for result in &results {

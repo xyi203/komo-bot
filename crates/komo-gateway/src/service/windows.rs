@@ -107,6 +107,7 @@ mod tests {
             efforts: None,
             timeout_secs: 30,
             context_window: window,
+            price: None,
         }
     }
 

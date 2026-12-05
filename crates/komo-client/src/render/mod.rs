@@ -242,6 +242,14 @@ pub fn run_inspect(detail: &RunDetail, now: Timestamp) -> String {
         .collect();
         out.push(format!("用量   {}", cells.join(" · ")));
     }
+    if let Some(cost) = detail.cost_usd {
+        let formatted = if cost > 0.0 && cost < 0.01 {
+            format!("${cost:.4}")
+        } else {
+            format!("${cost:.2}")
+        };
+        out.push(format!("成本   {formatted}"));
+    }
     for compaction in &detail.compactions {
         out.push(format!("压缩   {}", compaction_line(compaction)));
     }

@@ -30,7 +30,8 @@ use komo_kernel::durable::{
     ConversationId, EntryId, ScanOrder, SessionCursor, SessionKind, SessionLifecycle,
     SessionRecord, Storage, StorageError, SubmissionId, legacy_ids,
 };
-use komo_kernel::protocol::http::SessionSummary;
+use komo_kernel::protocol::config::ConfigSnapshot;
+use komo_kernel::protocol::http::{SessionCost, SessionSummary};
 use komo_kernel::types::ids::{RunId, SessionId};
 use komo_kernel::types::status::{RunState, SessionState};
 use komo_runtime::durable::harness::{InboxItem, SubmitError};
@@ -458,11 +459,18 @@ impl DurableCore {
             .await?)
     }
 
-    /// 一个会话的概览（[`SessionSummary`]）：`current_run` 是当前分支上在跑 / 排着队的那条 run
-    /// （`RunId` = 首个输入 submission 的十进制 ID）；`current_wait` 只会是 `Retry`（§1）。
+    /// 一个会话的行；不在是 [`SessionError::NotFound`]。
     pub async fn session_summary(
         &self,
         record: &SessionRecord,
+    ) -> Result<SessionSummary, SessionError> {
+        self.session_summary_with(record, None).await
+    }
+
+    pub async fn session_summary_with(
+        &self,
+        record: &SessionRecord,
+        config: Option<&ConfigSnapshot>,
     ) -> Result<SessionSummary, SessionError> {
         use komo_runtime::durable::harness::Harness;
         if record.lifecycle == SessionLifecycle::Purged {
@@ -473,6 +481,7 @@ impl DurableCore {
                 None,
                 None,
                 komo_kernel::types::ids::Seq::ZERO,
+                None,
             ));
         }
         let live = Harness::live(&*self.storage, record.current_branch).await?;
@@ -498,13 +507,81 @@ impl DurableCore {
             Some(entry) => legacy_ids::seq(entry, 0),
             None => komo_kernel::types::ids::Seq::ZERO,
         };
+        let cost = match config {
+            Some(config) => Some(self.session_cost(record, &live, config).await?),
+            None => None,
+        };
         Ok(self.build_summary(
             record,
             current_run,
             current_state,
             current_wait,
             applied_seq,
+            cost,
         ))
+    }
+
+    async fn session_cost(
+        &self,
+        record: &SessionRecord,
+        live: &komo_runtime::durable::harness::LiveState,
+        config: &ConfigSnapshot,
+    ) -> Result<SessionCost, SessionError> {
+        use komo_runtime::durable::harness::cost;
+        let doc = agent_doc::read(&*self.storage, record.current_branch).await?;
+        let agent_id = doc
+            .as_ref()
+            .map(|d| d.agent.as_str())
+            .filter(|a| !a.is_empty())
+            .or(record.agent.as_deref())
+            .unwrap_or(&config.agent.default_agent);
+        let profile = config
+            .agent
+            .get(agent_id)
+            .or_else(|| config.agent.get(&config.agent.default_agent));
+        let model_alias = doc
+            .as_ref()
+            .and_then(|d| d.model.as_deref())
+            .or_else(|| {
+                (record.kind == SessionKind::Main)
+                    .then_some(config.model_catalog.main.as_deref())
+                    .flatten()
+            })
+            .or_else(|| profile.and_then(|p| p.model.as_deref()))
+            .unwrap_or(&config.model_catalog.default);
+        let priced = config
+            .model_catalog
+            .completion(model_alias)
+            .and_then(|m| m.price)
+            .is_some();
+        let daily_usd = if priced {
+            cost::load_daily_cost(&*self.storage, agent_id, self.clock.now().as_millisecond())
+                .await?
+        } else {
+            0.0
+        };
+        let daily_cap_usd = Some(
+            profile
+                .and_then(|p| p.daily_cost_usd)
+                .unwrap_or(config.execution.daily_cost_usd),
+        )
+        .filter(|&v| v > 0.0);
+        let run_cap_usd = profile
+            .and_then(|p| p.max_cost_usd)
+            .or(config.execution.max_cost_usd)
+            .filter(|&v| v > 0.0);
+        let run_usd = if priced {
+            live.run.as_ref().map(|r| r.cost_usd.unwrap_or(0.0))
+        } else {
+            None
+        };
+        Ok(SessionCost {
+            daily_usd,
+            daily_cap_usd,
+            run_usd,
+            run_cap_usd,
+            priced,
+        })
     }
 
     fn build_summary(
@@ -514,6 +591,7 @@ impl DurableCore {
         current_state: Option<RunState>,
         current_wait: Option<komo_kernel::types::status::WaitReason>,
         applied_seq: komo_kernel::types::ids::Seq,
+        cost: Option<SessionCost>,
     ) -> SessionSummary {
         let created = time_of(record.created_at);
         SessionSummary {
@@ -537,6 +615,7 @@ impl DurableCore {
                 .flatten(),
             task: (record.kind == SessionKind::Task)
                 .then(|| komo_kernel::types::handle::short_handle(record.root_conversation.get())),
+            cost,
         }
     }
 

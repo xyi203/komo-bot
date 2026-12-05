@@ -366,3 +366,54 @@ async fn stopping_the_gateway_ends_a_detached_bang_command_and_notes_it_in_histo
     );
     assert!(text.contains("\"interrupted\":true"), "{text}");
 }
+
+#[tokio::test]
+async fn run_detail_and_session_summary_report_cost_over_http() {
+    use komo_kernel::types::model::TokenUsage;
+    use komo_kernel::types::turn::Round;
+
+    let config = config_toml(
+        "[model.main.price]\ninput = 1.0\ncached_input = 0.25\ncache_write = 1.25\noutput = 4.0\n",
+    );
+    let llm = FakeLlm::new(vec![vec![Ok(Round {
+        round: 1,
+        text: Some("算好了".into()),
+        tool_calls: Vec::new(),
+        provider_blocks: None,
+        usage: TokenUsage {
+            input: Some(1_000_000),
+            output: Some(500_000),
+            reasoning: None,
+            cache_read: Some(400_000),
+            cache_write: Some(200_000),
+        },
+        truncated: false,
+    })]]);
+    let gateway = GatewayBuilder::new(&config).fake_llm(llm).start().await;
+    let session = open_session(&gateway).await;
+    let submitted = submit(&gateway, &session, "cost-1").await;
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let run_detail = loop {
+        let current = detail(&gateway, &submitted.run).await;
+        if current.summary.state == RunState::Completed {
+            break current;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "等不到 run 收尾：{current:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    };
+
+    let run_cost = run_detail.cost_usd.expect("RunDetail.cost_usd");
+    assert!((run_cost - 2.75).abs() < 1e-6, "cost={run_cost}");
+
+    let (status, body) = gateway.get(&format!("/v1/sessions/{session}")).await;
+    assert_eq!(status, 200, "{body}");
+    let session_detail: SessionDetail = serde_json::from_str(&body).unwrap();
+    let cost = session_detail.summary.cost.expect("SessionSummary.cost");
+    assert!(cost.priced, "{cost:?}");
+    assert!((cost.daily_usd - 2.75).abs() < 1e-6, "{cost:?}");
+    assert_eq!(cost.daily_cap_usd, Some(5.0), "{cost:?}");
+}

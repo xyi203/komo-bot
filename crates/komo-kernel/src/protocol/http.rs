@@ -62,7 +62,7 @@ use crate::types::ids::{CronJobId, MatterId, MemoryId, RequestKey, RunId, Seq, S
 use crate::types::memory::{
     ArmScore, MemoryApplication, MemoryItem, MemoryKind, MemoryScope, MemoryState, RetrievalMode,
 };
-use crate::types::model::{Effort, EmbeddingSpace};
+use crate::types::model::{Effort, EmbeddingSpace, ModelPrice};
 use crate::types::plan::{PlanHash, PlanSource};
 use crate::types::status::{RunState, SessionState, WaitReason};
 
@@ -281,7 +281,26 @@ pub struct CreateSessionRequest {
     pub request_key: Option<RequestKey>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
+pub struct SessionCost {
+    /// 当天这个 Agent 累计花费（美元）。
+    pub daily_usd: f64,
+    /// 这个 Agent 生效的每日上限（美元）；`None` = 不设上限（`daily_cost_usd = 0`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_cap_usd: Option<f64>,
+    /// 当前正在跑的 Run 已花（美元）；没有 Run 或未配价格时 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_usd: Option<f64>,
+    /// 这个 Agent 生效的单次 Run 上限（美元）；`None` = 不设上限。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_cap_usd: Option<f64>,
+    /// 当前生效模型是否配了价格（未配价格不显示 `$`）。
+    pub priced: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct SessionSummary {
@@ -319,6 +338,9 @@ pub struct SessionSummary {
     /// 同一个。老 Gateway 不带这一格，客户端退回会话 ID 后四位。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
+    /// 当前 Agent 与 Run 的用量和成本上限（阶段 1 会话头标签用）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<SessionCost>,
 }
 
 fn session_still_active() -> SessionState {
@@ -346,7 +368,7 @@ pub struct SessionListQuery {
     pub cursor: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct SessionListResponse {
@@ -596,7 +618,7 @@ pub struct MonitorListResponse {
     pub monitors: Vec<MonitorSummary>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionDetail {
     #[serde(flatten)]
     pub summary: SessionSummary,
@@ -832,6 +854,9 @@ pub struct RunDetail {
     /// 这条 Run 里的上下文压缩 / 衰减 / 跳过事件，按发生顺序。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub compactions: Vec<CompactionSummary>,
+    /// 各轮累计美元成本；一轮都没配价格 / 用量未知时为 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
 }
 
 /// 一条 Run 的 token 合计。未知不是零：没有任何一轮报过的项保持 `None`。
@@ -1520,7 +1545,7 @@ pub struct RebuildIndexResponse {
 // ---- GET /v1/models ----
 
 /// 可选模型清单里的一项。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct ModelMenuEntry {
@@ -1546,9 +1571,12 @@ pub struct ModelMenuEntry {
     /// 当前配置里的主模型。
     #[serde(default)]
     pub default: bool,
+    /// 百万 token 美元单价；未配时不显示成本。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price: Option<ModelPrice>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ModelsResponse {
     pub models: Vec<ModelMenuEntry>,
@@ -1629,7 +1657,7 @@ pub struct ConfigReloadResponse {
 /// `GET /v1/config/models`：文件里**写着的**模型配置（§3「从 Web 改模型配置」）。
 ///
 /// 不是展开后的快照：看到的就是要改的。凭证只给"在不在"，**不给值**。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct ConfigModelsResponse {
@@ -1703,7 +1731,7 @@ pub struct ProviderEntry {
 }
 
 /// 一个 completion 类的 `[model.<alias>]`。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct ConfigModelEntry {
@@ -1723,11 +1751,13 @@ pub struct ConfigModelEntry {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(feature = "ts", ts(as = "Option<bool>"))]
     pub standalone: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price: Option<ModelPrice>,
 }
 
 /// `PUT /v1/config/model-providers/{id}`：整份写这个 provider 的几个键（没给的键删掉），
 /// 表里别的键与注释不动。`Debug` 不印 `api_key` 的值。
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct ProviderUpsertRequest {
@@ -1819,7 +1849,7 @@ impl std::fmt::Debug for EmbeddingUpsertRequest {
 }
 
 /// `PUT /v1/config/models/{alias}`：整份写这个模型的几个键，表里别的键与注释不动。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct ModelUpsertRequest {
@@ -1834,6 +1864,8 @@ pub struct ModelUpsertRequest {
     pub efforts: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price: Option<ModelPrice>,
 }
 
 /// `PUT /v1/config/default-model`。
@@ -1846,7 +1878,7 @@ pub struct DefaultModelRequest {
 }
 
 /// provider 表单模型目录里的一行。`alias` 是 `[model.<alias>]` 的名字，`model` 是上游 id。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct ProviderModelRequest {
@@ -1862,6 +1894,8 @@ pub struct ProviderModelRequest {
     pub efforts: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dimensions: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price: Option<ModelPrice>,
 }
 
 /// `POST /v1/config/provider-models`：问一个（还没存的、或已有的）provider 有哪些模型。
@@ -1914,7 +1948,7 @@ pub struct ConfigVersionRequest {
 
 /// 写完之后：模型、常用设置、环境变量三份新视图（共用一个新 `version`），以及这次重载的
 /// 报告（变了哪些键，不带值）。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct ConfigEditResponse {
@@ -1966,6 +2000,7 @@ pub struct ConfigSetting {
 pub enum SettingKind {
     Bool,
     Integer,
+    Number,
     Choice,
 }
 

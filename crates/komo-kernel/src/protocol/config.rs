@@ -540,7 +540,7 @@ fn default_max_observations() -> usize {
 /// `[execution]`：Gateway 设置的执行预算（§6）。
 ///
 /// **它是热生效的**：读者每用一次就读一次当前快照（§3），改完配置新起的 Run 就用新值。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExecutionConfig {
     /// 交给模型的工具结果正文字节上限。**完整输出永远在 `output.json` 里**，这里限的是
     /// 投影给模型看多少（§8.3）。只能往小调：超过 30 KiB 按 30 KiB 算（`config check` 报警告）。
@@ -568,6 +568,12 @@ pub struct ExecutionConfig {
     /// 无人值守的 Run 调对外工具时，确认卡等多久（分钟，`docs/confirm.md` §5）。到点不执行。
     #[serde(default = "default_confirm_timeout_mins")]
     pub confirm_timeout_mins: u64,
+    /// 单条 Run 成本上限（美元）；`None` = 不设。AgentProfile 可覆盖。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cost_usd: Option<f64>,
+    /// Agent 每日成本上限（美元）；默认 5.0，显式设 0 表示不设上限。AgentProfile 可覆盖。
+    #[serde(default = "default_daily_cost_usd")]
+    pub daily_cost_usd: f64,
 }
 
 impl ExecutionConfig {
@@ -582,6 +588,14 @@ impl ExecutionConfig {
                 tail_bytes: self.decay_tail_bytes,
             }),
         }
+    }
+
+    pub fn effective_max_cost_usd(&self) -> Option<f64> {
+        self.max_cost_usd.filter(|&v| v > 0.0)
+    }
+
+    pub fn effective_daily_cost_usd(&self) -> Option<f64> {
+        (self.daily_cost_usd > 0.0).then_some(self.daily_cost_usd)
     }
 }
 
@@ -618,6 +632,12 @@ pub const DEFAULT_DETACH_AFTER_SECS: u64 = 120;
 /// 24 小时，同 monitor 的上限。
 pub const DEFAULT_CONFIRM_TIMEOUT_MINS: u64 = 1440;
 
+pub const DEFAULT_DAILY_COST_USD: f64 = 5.0;
+
+fn default_daily_cost_usd() -> f64 {
+    DEFAULT_DAILY_COST_USD
+}
+
 fn default_confirm_timeout_mins() -> u64 {
     DEFAULT_CONFIRM_TIMEOUT_MINS
 }
@@ -646,6 +666,8 @@ impl Default for ExecutionConfig {
             decay_head_bytes: DEFAULT_DECAY_HEAD_BYTES,
             decay_tail_bytes: DEFAULT_DECAY_TAIL_BYTES,
             confirm_timeout_mins: DEFAULT_CONFIRM_TIMEOUT_MINS,
+            max_cost_usd: None,
+            daily_cost_usd: DEFAULT_DAILY_COST_USD,
         }
     }
 }
@@ -915,6 +937,7 @@ mod tests {
             efforts: None,
             timeout_secs: 120,
             context_window: None,
+            price: None,
         }
     }
 

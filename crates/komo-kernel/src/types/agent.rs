@@ -73,7 +73,7 @@ fn is_true(value: &bool) -> bool {
 ///
 /// **不含运行现场**：没有"当前会话"、没有正在跑的调用、没有取消令牌。并发跑两个助手时，
 /// 任何"进程里存一份 current_agent 让大家去读"的做法都会串用。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentProfile {
     /// 配置里的名字，例如 `assistant`。会话与 Run 都按它归属。
     pub id: String,
@@ -105,6 +105,12 @@ pub struct AgentProfile {
     /// 沙箱档位：`full`（默认）/ `workspace-write` / `read-only`。
     #[serde(default, skip_serializing_if = "SandboxMode::is_full")]
     pub sandbox: SandboxMode,
+    /// Run 级成本上限覆盖（美元）；`None` = 用 `[execution] max_cost_usd`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cost_usd: Option<f64>,
+    /// Agent 每日成本上限覆盖（美元）；`None` = 用 `[execution] daily_cost_usd`，`Some(0.0)` = 不限。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_cost_usd: Option<f64>,
 }
 
 impl AgentProfile {
@@ -121,6 +127,8 @@ impl AgentProfile {
             memory: MemoryMode::Shared,
             project_files: true,
             sandbox: SandboxMode::Full,
+            max_cost_usd: None,
+            daily_cost_usd: None,
         }
     }
 
@@ -162,7 +170,7 @@ impl AgentProfile {
 ///   ——停着的这段时间里那个文件可能已经被改过，恢复出来的 Run 不能换一副面孔；
 /// - **固定配置不等于冻结一切**：这里冻结的是身份与能力，停用状态等仍然在执行时读
 ///   当前配置。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunSnapshot {
     pub agent_id: String,
     /// 受理时那份 [`AgentProfile`] 的内容指纹。
@@ -246,7 +254,7 @@ pub struct ProjectFile {
 /// **没有隐含的默认 Agent**：`[agents.<id>]` 是唯一写法，一个都不写就是配置不完整
 /// （校验会拒绝，并说清楚要在 `[agents.<id>]` 里写谁）。`default_agent` 指名"没有归属的
 /// 入口（TUI、CLI、Cron）走谁"——它必须指向一个真的声明过的 id。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentConfig {
     /// 没有明确归属的入口用哪个 Agent。必须是 `agents` 里的一个 key。
     pub default_agent: String,

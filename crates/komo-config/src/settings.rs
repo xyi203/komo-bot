@@ -55,6 +55,17 @@ const fn int(key: &'static str, min: i64, max: Option<i64>) -> Spec {
     }
 }
 
+const fn num(key: &'static str, min: i64) -> Spec {
+    Spec {
+        key,
+        kind: SettingKind::Number,
+        options: Options::None,
+        min: Some(min),
+        max: None,
+        clearable: true,
+    }
+}
+
 const SETTINGS: &[Spec] = &[
     Spec {
         clearable: false,
@@ -88,6 +99,8 @@ const SETTINGS: &[Spec] = &[
     int("execution.model_result_bytes", 1, Some(30 * 1024)),
     int("execution.call_timeout_secs", 1, None),
     int("execution.confirm_timeout_mins", 1, None),
+    num("execution.max_cost_usd", 0),
+    num("execution.daily_cost_usd", 0),
 ];
 
 fn find(key: &str) -> Result<&'static Spec, EditError> {
@@ -119,6 +132,9 @@ fn to_json(item: &Item) -> Option<Value> {
     }
     if let Some(n) = v.as_integer() {
         return Some(Value::from(n));
+    }
+    if let Some(f) = v.as_float() {
+        return serde_json::Number::from_f64(f).map(Value::Number);
     }
     v.as_str().map(|s| Value::String(s.to_string()))
 }
@@ -170,6 +186,14 @@ fn effective(key: &str, snapshot: &ConfigSnapshot, doc: &DocumentMut) -> Option<
         "execution.model_result_bytes" => Value::from(snapshot.execution.model_result_bytes),
         "execution.call_timeout_secs" => Value::from(snapshot.execution.call_timeout_secs),
         "execution.confirm_timeout_mins" => Value::from(snapshot.execution.confirm_timeout_mins),
+        "execution.max_cost_usd" => snapshot
+            .execution
+            .effective_max_cost_usd()
+            .and_then(serde_json::Number::from_f64)
+            .map(Value::Number)?,
+        "execution.daily_cost_usd" => {
+            serde_json::Number::from_f64(snapshot.execution.daily_cost_usd).map(Value::Number)?
+        }
         _ => return None,
     })
 }
@@ -245,6 +269,19 @@ fn checked(doc: &DocumentMut, s: &Spec, v: &Value) -> Result<Item, EditError> {
                     Some(max) => wrong(&format!("在 {low} 到 {max} 之间")),
                     None => wrong(&format!("不小于 {low}")),
                 });
+            }
+            Ok(value(n))
+        }
+        SettingKind::Number => {
+            let n = v.as_f64().ok_or_else(|| wrong("一个数字"))?;
+            let low = s.min.unwrap_or(0) as f64;
+            if !n.is_finite() || n < low {
+                return Err(wrong(&format!("是不少于 {low} 的有限数字")));
+            }
+            if let Some(max) = s.max
+                && n > max as f64
+            {
+                return Err(wrong(&format!("在 {low} 到 {max} 之间")));
             }
             Ok(value(n))
         }
@@ -363,11 +400,30 @@ enabled = true # 开着
         assert!(bad("memory.enabled", Value::from("yes")));
         assert!(bad("execution.model_result_bytes", Value::from(40_000)));
         assert!(bad("execution.call_timeout_secs", Value::from(0)));
+        assert!(bad("execution.max_cost_usd", Value::from(-1.0)));
+        assert!(bad("execution.daily_cost_usd", Value::from(-0.5)));
         assert!(bad("memory.model", Value::from("embedding")));
         assert!(bad("default_agent", Value::from("nobody")));
         assert!(matches!(
             set_setting(CONFIG, "gateway.listen", Some(&Value::from("0.0.0.0:1"))),
             Err(EditError::NotFound(_))
         ));
+    }
+
+    #[test]
+    fn cost_caps_support_decimals_zero_and_clearing() {
+        let v = view();
+        let daily = get(&v, "execution.daily_cost_usd");
+        assert_eq!(daily.value, None);
+        assert_eq!(daily.effective, Some(Value::from(5.0)));
+        assert_eq!(get(&v, "execution.max_cost_usd").effective, None);
+
+        let out =
+            set_setting(CONFIG, "execution.daily_cost_usd", Some(&Value::from(12.5))).unwrap();
+        assert!(out.contains("daily_cost_usd = 12.5"), "{out}");
+        let out = set_setting(&out, "execution.max_cost_usd", Some(&Value::from(0))).unwrap();
+        assert!(out.contains("max_cost_usd = 0"), "{out}");
+        let cleared = set_setting(&out, "execution.daily_cost_usd", None).unwrap();
+        assert!(!cleared.contains("daily_cost_usd"), "{cleared}");
     }
 }

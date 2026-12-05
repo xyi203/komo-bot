@@ -337,14 +337,13 @@ async fn a_truncated_answer_is_continued_and_the_answer_is_stitched_whole() {
     assert_eq!(requests.len(), 2);
     let second = outline(&requests[1]);
     assert_eq!(second[second.len() - 2], "assistant: 第一段，写到一半");
+    let note_line = second.last().unwrap();
+    assert!(note_line.starts_with("user: [komo] turn 1 |"), "{second:?}");
     assert!(
-        second
-            .last()
-            .unwrap()
-            .starts_with("user: （这条是 komo 自动发的"),
+        note_line.contains("[komo] 你上一条回复超出了单次输出上限"),
         "{second:?}"
     );
-    assert_eq!(world.entries_of("komo.continue").await.len(), 1);
+    assert_eq!(world.entries_of("komo.note").await.len(), 1);
     let assistants = world.entries_of("komo.assistant").await;
     assert_eq!(assistants.len(), 2);
     assert_eq!(assistant_stop(&assistants[0]), StopReason::Length);
@@ -401,7 +400,7 @@ async fn a_truncated_reply_without_text_fails_the_run() {
     let assistants = world.entries_of("komo.assistant").await;
     assert_eq!(assistants.len(), 1);
     assert_eq!(assistant_stop(&assistants[0]), StopReason::Error);
-    assert!(world.entries_of("komo.continue").await.is_empty());
+    assert!(world.entries_of("komo.note").await.is_empty());
     engine.close().await.unwrap();
 }
 
@@ -435,7 +434,11 @@ async fn identical_calls_in_a_row_get_one_nudge_and_the_run_goes_on() {
             .contains("连续 6 次用完全相同的参数调用 `read`"),
         "{last:?}"
     );
-    let nudges = world.entries_of("komo.nudge").await;
+    let notes = world.entries_of("komo.note").await;
+    let nudges: Vec<_> = notes
+        .iter()
+        .filter(|entry| entry.data.as_ref().and_then(|d| d.get("count")).is_some())
+        .collect();
     assert_eq!(nudges.len(), 1);
     assert_eq!(nudges[0].data.as_ref().unwrap()["count"], 6);
     engine.close().await.unwrap();
@@ -457,7 +460,13 @@ async fn different_arguments_are_not_a_streak() {
     let id = world.submit(&engine, "都读一遍").await;
     world.harness.wait(&engine, id).await.unwrap();
 
-    assert!(world.entries_of("komo.nudge").await.is_empty());
+    assert!(
+        world.entries_of("komo.note").await.iter().all(|entry| entry
+            .data
+            .as_ref()
+            .and_then(|d| d.get("count"))
+            .is_none())
+    );
     engine.close().await.unwrap();
 }
 
@@ -550,8 +559,9 @@ async fn a_truncated_reply_with_calls_gets_error_results_and_the_model_resends()
     assert_eq!(write.runs(), 1, "only the resent call runs");
     let requests = world.script.requests();
     assert_eq!(requests.len(), 3);
+    let second = outline(&requests[1]);
     assert_eq!(
-        outline(&requests[1]),
+        &second[..4],
         [
             "system",
             "user: write it",
@@ -559,6 +569,8 @@ async fn a_truncated_reply_with_calls_gets_error_results_and_the_model_resends()
             "result(c1)"
         ]
     );
+    assert_eq!(second.len(), 5);
+    assert!(second[4].starts_with("user: [komo] turn 1 |"), "{second:?}");
     let Message::ToolResult(result) = &requests[1][3] else {
         panic!("tool result expected");
     };
@@ -941,5 +953,297 @@ async fn only_a_declared_progress_commit_skips_the_durable_path() {
         declared.progress,
         "a declared progress commit uses commit_progress"
     );
+    engine.close().await.unwrap();
+}
+
+fn priced_model() -> komo_kernel::types::model::ModelConfig {
+    let mut model = model_config();
+    model.context_window = Some(200_000);
+    model.price = Some(komo_kernel::types::model::ModelPrice {
+        input: 3.0,
+        cached_input: Some(0.3),
+        cache_write: Some(6.0),
+        output: 15.0,
+    });
+    model
+}
+
+fn reply_with_usage(
+    mut message: komo_kernel::durable::AssistantMessage,
+    input: u64,
+    cached: u64,
+    written: u64,
+    output: u64,
+) -> Step {
+    message.extra.insert(
+        "usage".into(),
+        json!({
+            "input": input,
+            "cacheRead": cached,
+            "cacheWrite": written,
+            "output": output,
+        }),
+    );
+    Step::Reply(message)
+}
+
+#[tokio::test(start_paused = true)]
+async fn meter_accumulates_usage_and_cost_across_rounds_and_lands_after_tool_results() {
+    let world = World::new();
+    let read = Arc::new(TestTool::reader("read", &world.log));
+    world.tools(vec![read]);
+    world.hooks.set_model(Some(priced_model()));
+    world.hooks.set_budget(RunBudget {
+        max_cost_usd: Some(2.0),
+        daily_cost_usd: Some(5.0),
+        ..RunBudget::default()
+    });
+    // round 1 cost: (10000*3 + 80000*0.3 + 10000*6 + 1000*15)/1e6 = (30k+24k+60k+15k)/1e6 = $0.129 -> $0.13
+    world.script.push(reply_with_usage(
+        call_reply(&[("c1", "read", json!({"path": "a"}))]),
+        100_000,
+        80_000,
+        10_000,
+        1_000,
+    ));
+    // round 2 cost: (10000*3 + 100000*0.3 + 10000*6 + 2000*15)/1e6 = (30k+30k+60k+30k)/1e6 = $0.150; cum=$0.279 -> $0.28
+    world.script.push(reply_with_usage(
+        call_reply(&[("c2", "read", json!({"path": "b"}))]),
+        120_000,
+        100_000,
+        10_000,
+        2_000,
+    ));
+    // round 3 final answer cost: (20000*3 + 100000*0.3 + 0 + 1000*15)/1e6 = $0.105; cum=$0.384
+    world.script.push(reply_with_usage(
+        text_reply("all done"),
+        120_000,
+        100_000,
+        0,
+        1_000,
+    ));
+
+    let engine = world.open().await;
+    let id = world.submit(&engine, "inspect").await;
+    let settled = world.harness.wait(&engine, id).await.unwrap();
+    assert!(matches!(input_state(&settled), InputState::Done { .. }));
+
+    let requests = world.script.requests();
+    assert_eq!(requests.len(), 3);
+    // round 2 request: meter sits directly after result(c1)
+    let r2 = outline(&requests[1]);
+    assert_eq!(r2[r2.len() - 2], "result(c1)");
+    assert!(
+        r2.last().unwrap().contains(
+            "user: [komo] turn 1 | context 100,000 / 200,000 | in 100,000 (cached 80,000, written 10,000) out 1,000 | $0.13 / $5.00, run $0.13/$2.00 |"
+        ),
+        "{r2:?}"
+    );
+    // round 3 request: cumulative sums + updated daily/run cost, after result(c2)
+    let r3 = outline(&requests[2]);
+    assert_eq!(r3[r3.len() - 2], "result(c2)");
+    assert!(
+        r3.last().unwrap().contains(
+            "user: [komo] turn 2 | context 120,000 / 200,000 | in 220,000 (cached 180,000, written 20,000) out 3,000 | $0.28 / $5.00, run $0.28/$2.00 |"
+        ),
+        "{r3:?}"
+    );
+
+    // No extra komo.note appended after final reply.
+    let notes = world.entries_of("komo.note").await;
+    assert_eq!(notes.len(), 2);
+    for note in &notes {
+        let Message::User(user) = &note.model.as_ref().unwrap()[0] else {
+            panic!("user message expected");
+        };
+        assert_eq!(user.host_origin(), Some("host"));
+    }
+
+    // Assistant entries record per-turn costUsd.
+    let assistants = world.entries_of("komo.assistant").await;
+    assert_eq!(assistants.len(), 3);
+    assert!(
+        (assistants[0].data.as_ref().unwrap()["costUsd"]
+            .as_f64()
+            .unwrap()
+            - 0.129)
+            .abs()
+            < 1e-9
+    );
+    assert!(
+        (assistants[1].data.as_ref().unwrap()["costUsd"]
+            .as_f64()
+            .unwrap()
+            - 0.150)
+            .abs()
+            < 1e-9
+    );
+    assert!(
+        (assistants[2].data.as_ref().unwrap()["costUsd"]
+            .as_f64()
+            .unwrap()
+            - 0.105)
+            .abs()
+            < 1e-9
+    );
+
+    // Durable agent daily cost matches sum across all three rounds.
+    let now = world.clock.now_ms();
+    let stored_daily = super::super::cost::load_daily_cost(&*world.storage, "test", now)
+        .await
+        .unwrap();
+    assert!((stored_daily - 0.384).abs() < 1e-9, "daily={stored_daily}");
+
+    engine.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn cost_caps_stop_the_run_and_daily_cost_shares_across_sessions() {
+    let world = World::new();
+    let write = Arc::new(TestTool::writer("write", &world.log));
+    world.tools(vec![write.clone()]);
+    world.hooks.set_model(Some(priced_model()));
+    world.hooks.set_budget(RunBudget {
+        max_cost_usd: Some(0.10),
+        daily_cost_usd: Some(0.20),
+        ..RunBudget::default()
+    });
+    // Round 1 costs $0.129 >= max_cost_usd(0.10) -> stop with budget, write does NOT execute.
+    world.script.push(reply_with_usage(
+        call_reply(&[("c1", "write", json!({}))]),
+        100_000,
+        80_000,
+        10_000,
+        1_000,
+    ));
+    world.script.push(reply_with_usage(
+        call_reply(&[("c2", "write", json!({}))]),
+        100_000,
+        80_000,
+        10_000,
+        1_000,
+    ));
+
+    let engine = world.open().await;
+    let first = world.submit(&engine, "run 1").await;
+    let settled = world.harness.wait(&engine, first).await.unwrap();
+    let (reason, detail) = unanswered(&settled);
+    assert_eq!(reason, "budget");
+    assert!(detail.unwrap().contains("超过单次成本上限"), "{settled:?}");
+    assert_eq!(write.runs(), 0);
+    assert_eq!(world.script.request_count(), 1);
+
+    // Now clear max_cost_usd, keep daily_cost_usd = 0.20.
+    // Daily already has $0.129. Second conversation spends $0.129 -> total $0.258 >= 0.20 -> stops.
+    world.hooks.set_budget(RunBudget {
+        max_cost_usd: None,
+        daily_cost_usd: Some(0.20),
+        ..RunBudget::default()
+    });
+    let conv2 = Arc::new(std::sync::Mutex::new(None));
+    let conv2_slot = conv2.clone();
+    engine
+        .commit(move |tx| {
+            Box::pin(async move {
+                let record = tx
+                    .create_conversation(crate::durable::ConversationOwnership::Ownerless)
+                    .await?;
+                *conv2_slot.lock().unwrap() = Some(record.id);
+                Ok(())
+            })
+        })
+        .await
+        .unwrap();
+    let conv2 = conv2.lock().unwrap().unwrap();
+    let second = world
+        .harness
+        .submit(
+            &engine,
+            conv2,
+            super::super::inbox::SubmissionDraft::input("run 2"),
+        )
+        .await
+        .unwrap();
+    let settled2 = world.harness.wait(&engine, second).await.unwrap();
+    let (reason2, detail2) = unanswered(&settled2);
+    assert_eq!(reason2, "budget");
+    assert!(
+        detail2.unwrap().contains("超过今日成本上限"),
+        "{settled2:?}"
+    );
+    assert_eq!(write.runs(), 0);
+
+    // Third run in same agent must stop in prepare BEFORE calling model at all (request count stays 2).
+    let before = world.script.request_count();
+    let third = world.submit(&engine, "run 3").await;
+    let settled3 = world.harness.wait(&engine, third).await.unwrap();
+    let (reason3, detail3) = unanswered(&settled3);
+    assert_eq!(reason3, "budget");
+    assert!(detail3.unwrap().contains("超过今日成本上限"));
+    assert_eq!(world.script.request_count(), before);
+
+    engine.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn unpriced_model_omits_cost_segment_and_skips_cost_caps() {
+    let world = World::new();
+    let read = Arc::new(TestTool::reader("read", &world.log));
+    world.tools(vec![read]);
+    // default model_config has price = None; tight caps are skipped when price is None.
+    world.hooks.set_budget(RunBudget {
+        max_cost_usd: Some(0.001),
+        daily_cost_usd: Some(0.001),
+        ..RunBudget::default()
+    });
+    world.script.calls(&[("c1", "read", json!({}))]);
+    world.script.reply("done");
+
+    let engine = world.open().await;
+    let id = world.submit(&engine, "hi").await;
+    let settled = world.harness.wait(&engine, id).await.unwrap();
+    assert!(matches!(input_state(&settled), InputState::Done { .. }));
+    let r2 = outline(&world.script.requests()[1]);
+    let meter = r2.last().unwrap();
+    assert!(meter.starts_with("user: [komo] turn 1 |"), "{meter}");
+    assert!(
+        !meter.contains('$'),
+        "no cost segment without price: {meter}"
+    );
+    engine.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn multiple_notes_in_one_turn_merge_into_a_single_komo_note() {
+    let world = World::new();
+    let read = Arc::new(TestTool::reader("read", &world.log));
+    world.tools(vec![read]);
+    // 6 identical calls triggers nudge alongside meter in round 7's prepare.
+    for n in 0..6 {
+        world
+            .script
+            .calls(&[(&format!("c{n}"), "read", json!({"path": "x"}))]);
+    }
+    world.script.reply("switching approach");
+
+    let engine = world.open().await;
+    let id = world.submit(&engine, "loop").await;
+    let settled = world.harness.wait(&engine, id).await.unwrap();
+    assert!(matches!(input_state(&settled), InputState::Done { .. }));
+
+    let requests = world.script.requests();
+    let last_req = &requests[6];
+    let tail_msg = last_req.last().unwrap();
+    let tail = text_of(tail_msg);
+    assert!(tail.starts_with("[komo] turn 6 |"), "{tail}");
+    assert!(
+        tail.contains("[komo] 你已经连续 6 次用完全相同的参数调用 `read`"),
+        "{tail}"
+    );
+    // Only one user message sits after the last tool result.
+    assert!(matches!(
+        last_req[last_req.len() - 2],
+        Message::ToolResult(_)
+    ));
     engine.close().await.unwrap();
 }

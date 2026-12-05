@@ -356,8 +356,10 @@ impl Surface {
             EventPayload::ContextCompacted(ContextCompacted::Skipped { .. })
             | EventPayload::Checkpoint(_)
             | EventPayload::ConfigChanged(_) => {}
-            // 线上的回复只给界面看，不进 Run 的消息面。
-            EventPayload::CodemodeJournal(_) | EventPayload::LineReply(_) => {}
+            // 线上的回复与宿主附注不进 Run 的对话消息面。
+            EventPayload::CodemodeJournal(_)
+            | EventPayload::LineReply(_)
+            | EventPayload::HostNote(_) => {}
             EventPayload::Unknown { event_type, raw } => self.unknown.push(UnknownEvent {
                 seq: event.seq,
                 event_id: event.event_id.clone(),
@@ -567,6 +569,7 @@ mod tests {
                 cache_read_tokens: None,
                 cache_write_tokens: None,
                 reasoning_tokens: None,
+                cost_usd: None,
             }),
         )
     }
@@ -1062,6 +1065,7 @@ mod tests {
                         cache_read_tokens: None,
                         cache_write_tokens: None,
                         reasoning_tokens: None,
+                        cost_usd: None,
                     }),
                     4 => EventPayload::ConversationBoundary(ConversationBoundary { by: None }),
                     5 => EventPayload::ToolStarted(ToolStarted {

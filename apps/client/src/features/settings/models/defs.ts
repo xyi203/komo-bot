@@ -65,6 +65,10 @@ export interface Row {
   context_window?: string;
   effort?: string;
   efforts?: string;
+  price_input?: string;
+  price_cached?: string;
+  price_cache_write?: string;
+  price_output?: string;
   open?: boolean;
 }
 
@@ -97,6 +101,10 @@ export function providerDraft(config: ConfigModelsResponse, provider: ProviderEn
             context_window: model.context_window != null ? String(model.context_window) : "",
             effort: model.effort ?? "",
             efforts: (model.efforts ?? []).join(", "),
+            price_input: model.price ? String(model.price.input) : "",
+            price_cached: model.price?.cached_input != null ? String(model.price.cached_input) : "",
+            price_cache_write: model.price?.cache_write != null ? String(model.price.cache_write) : "",
+            price_output: model.price ? String(model.price.output) : "",
           }));
   return {
     tab: "preset",

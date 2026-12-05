@@ -293,6 +293,18 @@ fn token_totals(events: &[Event], run: &RunId) -> Option<TokenTotals> {
     (totals != TokenTotals::default()).then_some(totals)
 }
 
+fn run_cost_usd(events: &[Event], run: &RunId) -> Option<f64> {
+    let mut total: Option<f64> = None;
+    for event in of_run(events, run) {
+        if let EventPayload::MessageAssistant(body) = &event.payload
+            && let Some(cost) = body.cost_usd
+        {
+            total = Some(total.unwrap_or(0.0) + cost);
+        }
+    }
+    total
+}
+
 /// 这条 run 期间发生的压缩 / 衰减。投影给 `context.compacted` 的 `run` 是空的（压缩不属于哪一条
 /// run），所以按 seq 区间认：从这条 run 的第一帧到它的终态帧（还没结束就到最后）。
 fn compactions_of(events: &[Event], run: &RunId) -> Vec<CompactionSummary> {
@@ -514,6 +526,7 @@ impl DurableCore {
             duration_ms,
             failure: view.reason.clone(),
             tokens: token_totals(&folded.events, run),
+            cost_usd: run_cost_usd(&folded.events, run),
             compactions: compactions_of(&folded.events, run),
             summary,
         })
@@ -599,6 +612,7 @@ impl DurableCore {
                 .and_then(Value::as_u64),
             failure,
             tokens: None,
+            cost_usd: None,
             compactions: Vec::new(),
         })
     }

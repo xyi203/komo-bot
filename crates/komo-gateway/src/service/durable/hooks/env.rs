@@ -151,5 +151,6 @@ pub(crate) fn build(
         images: Some(Arc::new(SessionImages {
             paths: session_paths,
         })),
+        sandbox: resolved.profile.sandbox,
     }
 }

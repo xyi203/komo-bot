@@ -77,6 +77,7 @@ impl TestHooks {
             confirm_timeout: std::time::Duration::from_secs(60),
             outputs: Arc::new(MemOutputStore::default()),
             images: None,
+            sandbox: Default::default(),
         }
     }
 }

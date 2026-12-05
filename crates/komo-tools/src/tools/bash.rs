@@ -10,12 +10,13 @@
 //! 再跑一遍。
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use komo_kernel::traits::{OutputWriter, Tool};
+use komo_kernel::types::agent::SandboxMode;
 use komo_kernel::types::digest::ContentHash;
 use komo_kernel::types::ids::OperationId;
 #[cfg(test)]
@@ -138,56 +139,170 @@ pub struct BashTool {
     detach: Option<Arc<DetachSlot>>,
 }
 
-/// 用 bwrap 把 komo 自己的状态只读挂上再跑命令（§7 的硬限制延伸到 `bash`）。
+/// 用 bwrap 按 Agent 的沙箱档位包一层再跑命令（`docs/lean.md` §2.3）。
 ///
-/// 只防手滑，不防恶意：整棵树照旧可写（`--dev-bind / /`），只是名单里的路径换成只读挂载；
-/// 名单里还不存在的文件（比如重启前的 `state.db-wal`）挂不上，把数据目录整个改名也拦不住。
-/// bwrap 会设 no_new_privs，命令里的 `sudo` / setuid 程序因此跑不了。
+/// 只在 Linux 上生效，macOS 无写保护（`bwrap` 不存在时直接跑）；bwrap 会设 no_new_privs，
+/// 命令里的 `sudo` / setuid 程序因此跑不了。
 #[derive(Debug, Clone)]
 struct Sandbox {
     bwrap: PathBuf,
     protected: Protected,
 }
 
+fn probe_bwrap() -> Option<PathBuf> {
+    static BWRAP: OnceLock<Option<PathBuf>> = OnceLock::new();
+    BWRAP
+        .get_or_init(|| {
+            let bwrap = ["/usr/bin/bwrap", "/bin/bwrap", "/usr/local/bin/bwrap"]
+                .into_iter()
+                .map(PathBuf::from)
+                .find(|path| path.is_file())?;
+            let works = std::process::Command::new(&bwrap)
+                .args(["--dev-bind", "/", "/", "--", "/bin/sh", "-c", "true"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success());
+            if !works {
+                tracing::warn!(bwrap = %bwrap.display(), "bwrap 起不来，shell 不挂沙箱保护");
+                return None;
+            }
+            Some(bwrap)
+        })
+        .clone()
+}
+
+fn ssh_dir() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").filter(|value| !value.is_empty())?;
+    let ssh = PathBuf::from(home).join(".ssh");
+    std::fs::canonicalize(&ssh)
+        .ok()
+        .filter(|path| path.is_dir())
+}
+
+fn writable_roots(ctx: &ToolContext) -> Vec<PathBuf> {
+    let roots: Vec<PathBuf> = ctx
+        .roots
+        .iter()
+        .filter(|root| root.writable)
+        .map(|root| root.path.clone())
+        .collect();
+    if roots.is_empty() {
+        vec![ctx.cwd.clone()]
+    } else {
+        roots
+    }
+}
+
+/// 按沙箱档位拼出 `bwrap` 参数；返回 `None` 表示直接跑 shell（`full` 且无受保护路径）。
+fn bwrap_args(
+    mode: SandboxMode,
+    protected: &[PathBuf],
+    writable_roots: &[PathBuf],
+    ssh_dir: Option<&Path>,
+    shell: &str,
+    command: &str,
+) -> Option<Vec<String>> {
+    let mut args = match mode {
+        SandboxMode::Full => {
+            if protected.is_empty() {
+                return None;
+            }
+            let mut args = vec!["--dev-bind".into(), "/".into(), "/".into()];
+            for path in protected {
+                let path = path.display().to_string();
+                args.extend(["--ro-bind".into(), path.clone(), path]);
+            }
+            args
+        }
+        SandboxMode::WorkspaceWrite => {
+            let mut args = vec![
+                "--ro-bind".into(),
+                "/".into(),
+                "/".into(),
+                "--dev".into(),
+                "/dev".into(),
+                "--tmpfs".into(),
+                "/tmp".into(),
+            ];
+            for root in writable_roots {
+                if root == Path::new("/") || root == Path::new("/tmp") || !root.exists() {
+                    continue;
+                }
+                let path = root.display().to_string();
+                args.extend(["--bind".into(), path.clone(), path]);
+            }
+            for path in protected {
+                let path = path.display().to_string();
+                args.extend(["--ro-bind".into(), path.clone(), path]);
+            }
+            if let Some(ssh) = ssh_dir {
+                args.extend(["--tmpfs".into(), ssh.display().to_string()]);
+            }
+            args
+        }
+        SandboxMode::ReadOnly => {
+            let mut args = vec![
+                "--ro-bind".into(),
+                "/".into(),
+                "/".into(),
+                "--dev".into(),
+                "/dev".into(),
+                "--tmpfs".into(),
+                "/tmp".into(),
+            ];
+            // 避免测试或临时工作目录位于 /tmp 下时被 `--tmpfs /tmp` 盖掉，仍保留只读可见。
+            for root in writable_roots {
+                if root.starts_with("/tmp") && root != Path::new("/tmp") && root.exists() {
+                    let path = root.display().to_string();
+                    args.extend(["--ro-bind".into(), path.clone(), path]);
+                }
+            }
+            for path in protected {
+                let path = path.display().to_string();
+                args.extend(["--ro-bind".into(), path.clone(), path]);
+            }
+            args
+        }
+    };
+    args.extend([
+        "--die-with-parent".into(),
+        "--".into(),
+        shell.into(),
+        "-c".into(),
+        command.into(),
+    ]);
+    Some(args)
+}
+
 impl Sandbox {
     /// 找得到 bwrap、而且在这台机器上真起得来（内核可能关了非特权 user namespace）才用。
     fn probe(protected: Protected) -> Option<Self> {
-        if protected.is_empty() {
-            return None;
-        }
-        let bwrap = ["/usr/bin/bwrap", "/bin/bwrap", "/usr/local/bin/bwrap"]
-            .into_iter()
-            .map(PathBuf::from)
-            .find(|path| path.is_file())?;
-        let works = std::process::Command::new(&bwrap)
-            .args(["--dev-bind", "/", "/", "--", "/bin/sh", "-c", "true"])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success());
-        if !works {
-            tracing::warn!(bwrap = %bwrap.display(), "bwrap 起不来，shell 不挂数据目录保护");
-            return None;
-        }
+        let bwrap = probe_bwrap()?;
         Some(Self { bwrap, protected })
     }
 
-    /// `bwrap … -- <shell> -c <command>` 的程序与参数。
-    fn wrap(&self, shell: &str, command: &str) -> (String, Vec<String>) {
-        let mut args: Vec<String> = vec!["--dev-bind".into(), "/".into(), "/".into()];
-        for path in self.protected.existing() {
-            let path = path.display().to_string();
-            args.extend(["--ro-bind".into(), path.clone(), path]);
-        }
-        args.extend([
-            "--die-with-parent".into(),
-            "--".into(),
-            shell.into(),
-            "-c".into(),
-            command.into(),
-        ]);
-        (self.bwrap.display().to_string(), args)
+    fn wrap(
+        &self,
+        mode: SandboxMode,
+        writable_roots: &[PathBuf],
+        shell: &str,
+        command: &str,
+    ) -> Option<(String, Vec<String>)> {
+        let protected = self.protected.existing();
+        let ssh = matches!(mode, SandboxMode::WorkspaceWrite)
+            .then(ssh_dir)
+            .flatten();
+        let args = bwrap_args(
+            mode,
+            &protected,
+            writable_roots,
+            ssh.as_deref(),
+            shell,
+            command,
+        )?;
+        Some((self.bwrap.display().to_string(), args))
     }
 }
 
@@ -224,7 +339,7 @@ impl BashTool {
             output_limit: DEFAULT_OUTPUT_LIMIT,
             shell: default_shell(),
             register: None,
-            sandbox: None,
+            sandbox: Sandbox::probe(Protected::default()),
             komo_home: None,
             detach: None,
         }
@@ -257,7 +372,7 @@ impl BashTool {
         self
     }
 
-    /// 按 `bash` 自己的规矩（bash、数据目录只读挂载）起一条命令要的 [`ChildSpec`]。
+    /// 按 `bash` 自己的规矩（bash、Agent 沙箱档位与数据目录只读挂载）起一条命令要的 [`ChildSpec`]。
     ///
     /// 不登记在册、不限输出：给 `monitor` 用（`docs/monitor.md`），它的进程不属于任何
     /// 一次调用，在册与收尾由它自己管。
@@ -268,11 +383,14 @@ impl BashTool {
         env: BTreeMap<String, String>,
         timeout: Duration,
         label: String,
+        sandbox_mode: SandboxMode,
+        writable_roots: &[PathBuf],
     ) -> ChildSpec {
-        let (program, args) = match &self.sandbox {
-            Some(sandbox) => sandbox.wrap(&self.shell, command),
-            None => (self.shell.clone(), vec!["-c".into(), command.to_string()]),
-        };
+        let (program, args) = self
+            .sandbox
+            .as_ref()
+            .and_then(|sandbox| sandbox.wrap(sandbox_mode, writable_roots, &self.shell, command))
+            .unwrap_or_else(|| (self.shell.clone(), vec!["-c".into(), command.to_string()]));
         ChildSpec {
             program,
             args,
@@ -352,10 +470,12 @@ impl Tool for BashTool {
             .map_or(self.default_timeout, Duration::from_secs)
             .min(ctx.call_timeout);
 
-        let (program, child_args) = match &self.sandbox {
-            Some(sandbox) => sandbox.wrap(&self.shell, &args.command),
-            None => (self.shell.clone(), vec!["-c".into(), args.command.clone()]),
-        };
+        let roots = writable_roots(ctx);
+        let (program, child_args) = self
+            .sandbox
+            .as_ref()
+            .and_then(|sandbox| sandbox.wrap(ctx.sandbox, &roots, &self.shell, &args.command))
+            .unwrap_or_else(|| (self.shell.clone(), vec!["-c".into(), args.command.clone()]));
         let spec = ChildSpec {
             program,
             args: child_args,
@@ -1110,5 +1230,283 @@ mod tests {
             .unwrap();
         assert_eq!(plan.recovery.replay(), Replay::Unsafe);
         assert_eq!(tool.replay(), Replay::Unsafe);
+    }
+
+    #[test]
+    fn bwrap_args_match_each_sandbox_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("ws");
+        let missing = dir.path().join("missing");
+        let protected = dir.path().join("sessions");
+        let ssh = dir.path().join("ssh");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&protected).unwrap();
+        std::fs::create_dir_all(&ssh).unwrap();
+
+        let ws_s = ws.display().to_string();
+        let prot_s = protected.display().to_string();
+        let ssh_s = ssh.display().to_string();
+
+        assert_eq!(
+            bwrap_args(
+                SandboxMode::Full,
+                &[],
+                &[ws.clone()],
+                None,
+                "/bin/bash",
+                "ls"
+            ),
+            None
+        );
+
+        let full = bwrap_args(
+            SandboxMode::Full,
+            std::slice::from_ref(&protected),
+            std::slice::from_ref(&ws),
+            Some(&ssh),
+            "/bin/bash",
+            "ls",
+        )
+        .unwrap();
+        assert_eq!(
+            full,
+            vec![
+                "--dev-bind",
+                "/",
+                "/",
+                "--ro-bind",
+                &prot_s,
+                &prot_s,
+                "--die-with-parent",
+                "--",
+                "/bin/bash",
+                "-c",
+                "ls",
+            ]
+        );
+
+        let workspace_write = bwrap_args(
+            SandboxMode::WorkspaceWrite,
+            std::slice::from_ref(&protected),
+            &[
+                ws.clone(),
+                missing,
+                PathBuf::from("/"),
+                PathBuf::from("/tmp"),
+            ],
+            Some(&ssh),
+            "/bin/bash",
+            "ls",
+        )
+        .unwrap();
+        assert_eq!(
+            workspace_write,
+            vec![
+                "--ro-bind",
+                "/",
+                "/",
+                "--dev",
+                "/dev",
+                "--tmpfs",
+                "/tmp",
+                "--bind",
+                &ws_s,
+                &ws_s,
+                "--ro-bind",
+                &prot_s,
+                &prot_s,
+                "--tmpfs",
+                &ssh_s,
+                "--die-with-parent",
+                "--",
+                "/bin/bash",
+                "-c",
+                "ls",
+            ]
+        );
+
+        let workspace_write_no_ssh = bwrap_args(
+            SandboxMode::WorkspaceWrite,
+            std::slice::from_ref(&protected),
+            std::slice::from_ref(&ws),
+            None,
+            "/bin/bash",
+            "ls",
+        )
+        .unwrap();
+        assert_eq!(
+            workspace_write_no_ssh,
+            vec![
+                "--ro-bind",
+                "/",
+                "/",
+                "--dev",
+                "/dev",
+                "--tmpfs",
+                "/tmp",
+                "--bind",
+                &ws_s,
+                &ws_s,
+                "--ro-bind",
+                &prot_s,
+                &prot_s,
+                "--die-with-parent",
+                "--",
+                "/bin/bash",
+                "-c",
+                "ls",
+            ]
+        );
+
+        let read_only = bwrap_args(
+            SandboxMode::ReadOnly,
+            std::slice::from_ref(&protected),
+            std::slice::from_ref(&ws),
+            Some(&ssh),
+            "/bin/bash",
+            "ls",
+        )
+        .unwrap();
+        let mut expected_ro = vec![
+            "--ro-bind".to_string(),
+            "/".into(),
+            "/".into(),
+            "--dev".into(),
+            "/dev".into(),
+            "--tmpfs".into(),
+            "/tmp".into(),
+        ];
+        if ws.starts_with("/tmp") {
+            expected_ro.extend(["--ro-bind".into(), ws_s.clone(), ws_s.clone()]);
+        }
+        expected_ro.extend([
+            "--ro-bind".into(),
+            prot_s.clone(),
+            prot_s.clone(),
+            "--die-with-parent".into(),
+            "--".into(),
+            "/bin/bash".into(),
+            "-c".into(),
+            "ls".into(),
+        ]);
+        assert_eq!(read_only, expected_ro);
+        assert!(!read_only.iter().any(|arg| arg == "--bind"));
+    }
+
+    #[tokio::test]
+    async fn base_environment_and_shell_child_never_receive_gateway_tokens() {
+        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let secrets = [
+            ("OPENAI_API_KEY", "sk-openai-secret"),
+            ("ANTHROPIC_API_KEY", "sk-ant-secret"),
+            ("KOMO_LLM_API_KEY", "sk-komo-secret"),
+            ("KOMO_OIDC_CLIENT_SECRET", "oidc-secret"),
+            ("KOMO_TELEGRAM_BOT_TOKEN", "tg-bot-secret"),
+            ("GITHUB_TOKEN", "ghp-secret"),
+        ];
+
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = context(dir.path());
+        let tool = BashTool::new().with_komo_home(dir.path().to_path_buf());
+
+        let (base, child_env) = {
+            let _guard = ENV_LOCK.lock().unwrap();
+            let saved: Vec<(&str, Option<String>)> = secrets
+                .iter()
+                .map(|(k, _)| (*k, std::env::var(k).ok()))
+                .collect();
+            for (k, v) in secrets {
+                unsafe { std::env::set_var(k, v) };
+            }
+            let base = base_environment();
+            let child_env = tool.environment(&ctx);
+            for (k, prev) in saved {
+                match prev {
+                    Some(val) => unsafe { std::env::set_var(k, val) },
+                    None => unsafe { std::env::remove_var(k) },
+                }
+            }
+            (base, child_env)
+        };
+
+        for (key, _) in secrets {
+            assert!(!base.contains_key(key), "base_environment leaked {key}");
+            assert!(!child_env.contains_key(key), "child env leaked {key}");
+        }
+        assert_eq!(base.get("TERM").map(String::as_str), Some("dumb"));
+        assert!(base.contains_key("PATH"));
+        for key in base.keys() {
+            assert!(
+                key == "TERM" || INHERITED.contains(&key.as_str()),
+                "unexpected key in base_environment: {key}"
+            );
+        }
+
+        let mut sink = writer(&ctx);
+        let plan = tool
+            .prepare(
+                serde_json::json!({
+                    "command": "printf '%s|%s|%s' \"${OPENAI_API_KEY-}\" \"${KOMO_LLM_API_KEY-}\" \"${GITHUB_TOKEN-}\""
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        let output = tool.execute(plan, &ctx, &mut sink).await.unwrap();
+        assert_eq!(shell_result(&output).stdout_excerpt, "||");
+    }
+
+    #[tokio::test]
+    async fn workspace_write_and_read_only_modes_enforce_bwrap_rules_when_available() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let ws = home.join("ws");
+        let sessions = home.join("sessions");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::write(sessions.join("events.jsonl"), "keep").unwrap();
+        std::fs::write(ws.join("existing.txt"), "hello").unwrap();
+
+        let tool = BashTool::new().protecting(vec![sessions.clone()]);
+        if tool.sandbox.is_none() {
+            eprintln!("这台机器上 bwrap 用不了，跳过");
+            return;
+        }
+
+        // workspace-write: 工作目录与 /tmp 可写，受保护路径与系统根不可写
+        let mut ctx = context(&ws);
+        ctx.sandbox = SandboxMode::WorkspaceWrite;
+        let mut sink = writer(&ctx);
+        let cmd = "echo ok > out.txt && echo tmp > /tmp/komo-ws-test && \
+                   ! (echo x > ../sessions/events.jsonl 2>/dev/null) && \
+                   ! (echo x > /komo-ro-probe 2>/dev/null)";
+        let plan = tool
+            .prepare(serde_json::json!({ "command": cmd }), &ctx)
+            .await
+            .unwrap();
+        let out = tool.execute(plan, &ctx, &mut sink).await.unwrap();
+        assert_eq!(out.exit_code, Some(0), "{:?}", shell_result(&out));
+        assert_eq!(
+            std::fs::read_to_string(ws.join("out.txt")).unwrap().trim(),
+            "ok"
+        );
+        assert_eq!(
+            std::fs::read_to_string(sessions.join("events.jsonl")).unwrap(),
+            "keep"
+        );
+
+        // read-only: 只有 /tmp 可写，工作目录不可写
+        ctx.sandbox = SandboxMode::ReadOnly;
+        let mut sink = writer(&ctx);
+        let cmd = "echo tmp > /tmp/komo-ro-test && \
+                   [ \"$(cat existing.txt)\" = hello ] && \
+                   ! (echo fail > denied.txt 2>/dev/null)";
+        let plan = tool
+            .prepare(serde_json::json!({ "command": cmd }), &ctx)
+            .await
+            .unwrap();
+        let out = tool.execute(plan, &ctx, &mut sink).await.unwrap();
+        assert_eq!(out.exit_code, Some(0), "{:?}", shell_result(&out));
+        assert!(!ws.join("denied.txt").exists());
     }
 }

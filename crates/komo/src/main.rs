@@ -125,11 +125,6 @@ enum Command {
         #[command(subcommand)]
         action: items::GoalCommand,
     },
-    /// 领域：没有终点、要维持标准的职责（docs/goals.md §4）。
-    Area {
-        #[command(subcommand)]
-        action: items::AreaCommand,
-    },
     /// 在数据目录生成一份带注释的最小 config.toml 与 .env 模板；已有 config.toml 不覆盖（§3）。
     ///
     /// 不经 Gateway。生成后填 `.env` 里的 API key，再 `komo config check`。
@@ -670,7 +665,6 @@ async fn operator(command: Command, client: &komo_client::KomoClient) -> Result<
             TidyUpCommand::Set { agent, on, .. } => commands::tidy_up_set(client, agent, on).await,
         },
         Command::Item { action } => items::goal(client, action).await,
-        Command::Area { action } => items::area(client, action).await,
         Command::Config { action } => match action {
             ConfigCommand::Check => commands::config_check(client).await,
             ConfigCommand::Reload => commands::config_reload(client).await,
@@ -1096,10 +1090,10 @@ mod tests {
         }
     }
 
-    /// `komo goal` / `komo area`（docs/goals.md §4）：每个动词都解析得出，`--due` 与
+    /// `komo goal` / `komo item`（docs/goals.md §4）：每个动词都解析得出，`--due` 与
     /// `--no-due` 只能给一个，`--revision` 跟在任何改动后面。
     #[test]
-    fn goal_and_area_commands_parse() {
+    fn goal_commands_parse() {
         for args in [
             &[
                 "goal",
@@ -1131,12 +1125,6 @@ mod tests {
             &["goal", "edit", "g-1", "--title", "新标题", "--no-due"],
             &["goal", "list", "--all"],
             &["goal", "show", "g-1"],
-            &["area", "add", "值班轮换", "--standard", "每周一前"],
-            &["area", "edit", "a-1", "--standard", "每周一 10 点前"],
-            &["area", "retire", "a-1"],
-            &["area", "reopen", "a-1"],
-            &["area", "list"],
-            &["area", "show", "a-1"],
         ] {
             let argv = std::iter::once("komo").chain(args.iter().copied());
             assert!(Cli::try_parse_from(argv).is_ok(), "{args:?}");
@@ -1161,7 +1149,7 @@ mod tests {
         };
     }
 
-    /// `komo goal|area link|unlink`（docs/goals.md §8）：只挂 monitor；定时不再是挂上去的引用。
+    /// `komo goal link|unlink`（docs/goals.md §8）：只挂 monitor；定时不再是挂上去的引用。
     #[test]
     fn link_commands_take_a_monitor_and_no_longer_a_cron_job() {
         for args in [
@@ -1175,8 +1163,6 @@ mod tests {
                 "2",
             ][..],
             &["goal", "unlink", "g-1", "--monitor", "sess-1:#3f2a"],
-            &["area", "link", "a-1", "--monitor", "sess-1:3f2a"],
-            &["area", "unlink", "a-1", "--monitor", "sess-1:3f2a"],
         ] {
             let argv = std::iter::once("komo").chain(args.iter().copied());
             assert!(Cli::try_parse_from(argv).is_ok(), "{args:?}");
@@ -1197,7 +1183,7 @@ mod tests {
 
     /// `komo item add` 照 docs/lean.md §2.2：`--title T` 与必填的 `--done-means`，不接受位置参数的标题，
     /// 也没有定时的选项（定时归 `komo automation create --item`）；改定时、去掉、立即触发的旧动词同样不在
-    /// item 与 area 上。area 的 `add` 还带着定时 flag（area 并进 automation 之前的遗留，不在这次范围）。
+    /// item 上；`komo area` 这一组命令整体删了（area 并进 automation，docs/lean.md §2.2）。
     #[test]
     fn item_add_takes_a_title_flag_and_done_means_and_no_schedule_options() {
         for kind in ["goal", "item"] {
@@ -1292,37 +1278,37 @@ mod tests {
             assert!(Cli::try_parse_from(argv).is_err(), "{args:?} 不该能解析");
         }
         for cmd in [
-            ["goal", "schedule", "g-1"],
-            ["item", "unschedule", "g-1"],
-            ["area", "run", "a-1"],
-            ["area", "schedule", "a-1"],
+            &["goal", "schedule", "g-1"][..],
+            &["item", "unschedule", "g-1"],
         ] {
-            let argv = std::iter::once("komo").chain(cmd);
+            let argv = std::iter::once("komo").chain(cmd.iter().copied());
             assert!(
                 Cli::try_parse_from(argv).is_err(),
                 "{cmd:?} 已并进 automation"
             );
         }
-        // area add 的定时 flag 照旧：打错的 `--notify` 在发请求之前被拒，不当默认。
-        let parsed = Cli::parse_from([
-            "komo",
-            "area",
-            "add",
-            "备份",
-            "--schedule",
-            "0 3 * * *",
-            "--command",
-            "tar czf /tmp/backup.tgz /data",
-            "--notify",
-            "nerver",
-        ]);
-        let Some(Command::Area {
-            action: items::AreaCommand::Add { schedule, .. },
-        }) = parsed.command
-        else {
-            panic!("解析不出 area add");
-        };
-        assert!(schedule.into_spec().is_err(), "写错的 notify 不能当默认");
+    }
+
+    /// `komo area` 这一组命令已经没有了（lean §2.2：area 并进 automation）；留下的只有迁移用的
+    /// `komo automation migrate-areas`。
+    #[test]
+    fn the_area_command_group_is_gone_but_the_migration_command_stays() {
+        for args in [
+            &["area", "list"][..],
+            &["area", "add", "值班轮换"],
+            &["area", "add", "值班轮换", "--schedule", "0 9 * * *"],
+            &["area", "show", "a-1"],
+            &["area", "retire", "a-1"],
+            &["area", "link", "a-1", "--monitor", "sess-1:3f2a"],
+        ] {
+            let argv = std::iter::once("komo").chain(args.iter().copied());
+            assert!(Cli::try_parse_from(argv).is_err(), "{args:?} 不该能解析");
+        }
+        assert!(Cli::try_parse_from(["komo", "automation", "migrate-areas"]).is_ok());
+        let help = <Cli as clap::CommandFactory>::command()
+            .render_help()
+            .to_string();
+        assert!(!help.contains("领域"), "顶层帮助里不再有领域：{help}");
     }
 
     /// `komo tidy-up set` 恰好给 --on 或 --off；`komo memory forget` 要 --fact（docs/lean.md §2.2）。

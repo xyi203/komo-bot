@@ -1,4 +1,4 @@
-//! `komo goal …` / `komo area …`（`docs/goals.md` §4）：clap 定义与分发。
+//! `komo item …`（旧名 `goal`，`docs/goals.md` §4）：clap 定义与分发。`komo area` 已删（`docs/lean.md` §2.2）。
 //!
 //! 谁在调由环境说：bash 工具的子进程带着 `KOMO_SESSION` 与 `KOMO_RUN`，CLI 原样带上，
 //! Gateway 据此要求改承诺的操作有这个 Run 里用户的原话（Agent 在 Run 里替用户改用户的东西，凭的只能是用户原话）；`list` / `show`
@@ -8,14 +8,12 @@ use clap::{Args, Subcommand};
 use komo_client::KomoClient;
 use komo_client::api::RequestKeys;
 use komo_client::render;
-use komo_kernel::cron::{NotifyPolicy, OverlapPolicy};
 use komo_kernel::protocol::http::{
     ItemActionRequest, ItemAddRequest, ItemAnswerRequest, ItemAskRequest, ItemListQuery,
-    ItemNoteRequest, ScheduleSpec,
+    ItemNoteRequest,
 };
 use komo_kernel::types::ids::{ItemId, RunId, SessionId};
 use komo_kernel::types::item::{ItemKind, ItemTrigger, ItemVerb, parse_due};
-use komo_kernel::types::model::Effort;
 
 use crate::commands::Outcome;
 
@@ -45,96 +43,6 @@ impl TriggerArg {
             trigger: Some(trigger),
             ..ItemActionRequest::default()
         })
-    }
-}
-
-/// 目标上的定时（§10 的 Job 字段全在这里）：创建时随 `add` 一起给，之后用 `schedule`，
-/// 给出的字段才改。
-#[derive(Args, Default)]
-pub struct ScheduleArgs {
-    /// 五字段 cron 表达式，或 `@at YYYY-MM-DD HH:MM`。
-    #[arg(long)]
-    schedule: Option<String>,
-    /// IANA 时区名；新设置时不给就是 UTC。
-    #[arg(long)]
-    timezone: Option<String>,
-    /// 到点交给模型做的事（与 `--command` 二选一；都不给取目标的说明）。
-    #[arg(long, conflicts_with = "command")]
-    prompt: Option<String>,
-    /// 命令直跑模式：不经模型，到点固定跑这一条 shell 命令（§10）。
-    #[arg(long, conflicts_with = "prompt")]
-    command: Option<String>,
-    /// 工作目录；**设置时就核实**（§10）。
-    #[arg(long)]
-    workdir: Option<String>,
-    /// 这个定时的主模型：模型目录里的 alias。**按完整模型配置解析**，记忆整理与向量模型不动。
-    #[arg(long)]
-    model: Option<String>,
-    /// 这个定时的 effort。不支持的档位**在请求前**被拒绝并指出支持值（§13.3）。
-    #[arg(long)]
-    effort: Option<String>,
-    /// 触发时预载进首轮上下文的 SKILL.md（§5.6）。可重复。
-    #[arg(long = "skill")]
-    skills: Vec<String>,
-    /// 执行预算：一次触发最多跑几轮模型。
-    #[arg(long)]
-    max_rounds: Option<u32>,
-    /// 上一次还没结束时：skip（默认）/ allow。
-    #[arg(long)]
-    overlap: Option<String>,
-    /// 结果投递：always（默认）/ on_error / never。停着等人**不受它约束**。
-    #[arg(long)]
-    notify: Option<String>,
-    /// 暂停定时（不改定义）。
-    #[arg(long, conflicts_with = "resume")]
-    pause: bool,
-    /// 恢复定时。
-    #[arg(long)]
-    resume: bool,
-}
-
-impl ScheduleArgs {
-    /// 一个字段都没给 = `None`。重叠策略与 notify **在发请求之前**校验：它们是打字打出来的，
-    /// 而"不认识就当默认"会让一个写错的 `--notify nerver` 变成"每次都投"。
-    pub fn into_spec(self) -> Result<Option<ScheduleSpec>, String> {
-        let overlap = self
-            .overlap
-            .as_deref()
-            .map(|raw| match raw.trim().to_ascii_lowercase().as_str() {
-                "skip" => Ok(OverlapPolicy::Skip),
-                "allow" => Ok(OverlapPolicy::Allow),
-                other => Err(format!("--overlap 只接受 skip / allow，收到：{other}")),
-            })
-            .transpose()?;
-        let notify = self
-            .notify
-            .as_deref()
-            .map(|raw| {
-                NotifyPolicy::parse(raw).ok_or_else(|| {
-                    format!("--notify 只接受 always / on_error / never，收到：{raw}")
-                })
-            })
-            .transpose()?;
-        let spec = ScheduleSpec {
-            schedule: self.schedule,
-            timezone: self.timezone,
-            prompt: self.prompt,
-            command: self.command,
-            workdir: self.workdir,
-            model: self.model,
-            model_config: None,
-            effort: self.effort.as_deref().map(Effort::new),
-            skills: (!self.skills.is_empty()).then_some(self.skills),
-            overlap,
-            max_rounds: self.max_rounds,
-            notify,
-            enabled: match (self.pause, self.resume) {
-                (true, _) => Some(false),
-                (_, true) => Some(true),
-                _ => None,
-            },
-        };
-        Ok((spec != ScheduleSpec::default()).then_some(spec))
     }
 }
 
@@ -288,70 +196,6 @@ pub enum GoalCommand {
     },
 }
 
-#[derive(Subcommand)]
-pub enum AreaCommand {
-    /// 新建一个领域（active）。
-    Add {
-        /// 名称，一句话，≤ 80 字。
-        title: String,
-        /// 要维持的标准。
-        #[arg(long)]
-        standard: Option<String>,
-        /// 说明：这件事是什么、到点要做什么。
-        #[arg(long)]
-        description: Option<String>,
-        #[command(flatten)]
-        schedule: ScheduleArgs,
-    },
-    /// 改名称、标准、说明（active）；标准、说明给空串清空。
-    Edit {
-        #[command(flatten)]
-        target: Target,
-        #[arg(long)]
-        title: Option<String>,
-        #[arg(long)]
-        standard: Option<String>,
-        /// 说明；给空串清空。
-        #[arg(long)]
-        description: Option<String>,
-    },
-    /// 不再管（active）。
-    Retire {
-        #[command(flatten)]
-        target: Target,
-    },
-    /// 重开（retired）。
-    Reopen {
-        #[command(flatten)]
-        target: Target,
-    },
-    /// 挂一个触发器：monitor（在管）；已挂着的无变化。
-    Link {
-        #[command(flatten)]
-        target: Target,
-        #[command(flatten)]
-        trigger: TriggerArg,
-    },
-    /// 摘掉一个触发器（在管）；没挂着的报错。
-    Unlink {
-        #[command(flatten)]
-        target: Target,
-        #[command(flatten)]
-        trigger: TriggerArg,
-    },
-    /// 清单：一条一行；默认只列在管的。
-    List {
-        /// 带上不再管的。
-        #[arg(long)]
-        all: bool,
-    },
-    /// 详情。
-    Show {
-        /// 事项 ID。
-        id: String,
-    },
-}
-
 pub async fn goal(client: &KomoClient, action: GoalCommand) -> Outcome {
     let kind = ItemKind::Goal;
     let blank = ItemActionRequest::default;
@@ -466,79 +310,6 @@ pub async fn goal(client: &KomoClient, action: GoalCommand) -> Outcome {
         } => answer_question(client, &id, question, answer).await,
         GoalCommand::List { all } => list(client, kind, all).await,
         GoalCommand::Show { id } => show(client, &id).await,
-    }
-}
-
-pub async fn area(client: &KomoClient, action: AreaCommand) -> Outcome {
-    let kind = ItemKind::Area;
-    let blank = ItemActionRequest::default;
-    match action {
-        AreaCommand::Add {
-            title,
-            standard,
-            description,
-            schedule,
-        } => {
-            add(
-                client,
-                ItemAddRequest {
-                    kind,
-                    title,
-                    next: None,
-                    due: None,
-                    standard,
-                    done_means: None,
-                    description,
-                    schedule: schedule.into_spec()?,
-                    session: None,
-                    run: None,
-                    request_key: None,
-                },
-            )
-            .await
-        }
-        AreaCommand::Edit {
-            target,
-            title,
-            standard,
-            description,
-        } => {
-            let request = ItemActionRequest {
-                title,
-                standard,
-                description,
-                ..blank()
-            };
-            act(client, kind, target, ItemVerb::Edit, request).await
-        }
-        AreaCommand::Retire { target } => {
-            act(client, kind, target, ItemVerb::Retire, blank()).await
-        }
-        AreaCommand::Reopen { target } => {
-            act(client, kind, target, ItemVerb::Reopen, blank()).await
-        }
-        AreaCommand::Link { target, trigger } => {
-            act(
-                client,
-                kind,
-                target,
-                ItemVerb::Link,
-                trigger.into_request()?,
-            )
-            .await
-        }
-        AreaCommand::Unlink { target, trigger } => {
-            act(
-                client,
-                kind,
-                target,
-                ItemVerb::Unlink,
-                trigger.into_request()?,
-            )
-            .await
-        }
-        AreaCommand::List { all } => list(client, kind, all).await,
-        AreaCommand::Show { id } => show(client, &id).await,
     }
 }
 

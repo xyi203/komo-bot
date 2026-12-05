@@ -11,7 +11,7 @@ import { serverText } from "./model";
 import { FormError, Hint, Input, Label, Textarea } from "./parts";
 
 /**
- * 新建目标的弹窗：标题、说明、是否没有终点（Gateway 里是「领域」一类）；有终点的可以再给截止日期。
+ * 新建目标的弹窗：标题、说明、完成标准、可选的截止日期。没有终点的「领域」已并进 automation，不能再从这里建。
  * 建好直接进它的详情页，定时、绑定支线都在那里加。
  */
 export function GoalNewDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
@@ -27,7 +27,6 @@ export function GoalNewDialog({ open, onOpenChange }: { open: boolean; onOpenCha
 function NewForm({ onClose }: { onClose: () => void }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const [ongoing, setOngoing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [fail, setFail] = useState("");
 
@@ -35,10 +34,9 @@ function NewForm({ onClose }: { onClose: () => void }) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     const v = (key: string) => String(data.get(key) ?? "").trim();
-    const body: MatterAddRequest = { kind: ongoing ? "area" : "goal", title: v("title"), request_key: `web:matter-add:${uuid()}` };
+    const body: MatterAddRequest = { kind: "goal", title: v("title"), done_means: v("done_means"), request_key: `web:matter-add:${uuid()}` };
     if (v("description")) body.description = v("description");
-    if (!ongoing) body.done_means = v("done_means");
-    if (!ongoing && v("due")) body.due = v("due");
+    if (v("due")) body.due = v("due");
     setBusy(true);
     setFail("");
     try {
@@ -64,20 +62,11 @@ function NewForm({ onClose }: { onClose: () => void }) {
       <Input id="gn-title" name="title" required maxLength={80} autoFocus placeholder={m.goal_new_placeholder()} />
       <Label htmlFor="gn-desc">{m.goal_new_description()}</Label>
       <Textarea id="gn-desc" name="description" maxLength={8000} placeholder={m.goal_new_description_hint()} />
-      <label className="mt-3.5 flex cursor-pointer items-center gap-2 text-label">
-        <input type="checkbox" className="m-0 accent-primary" checked={ongoing} onChange={(event) => setOngoing(event.target.checked)} />
-        {m.goal_new_ongoing()}
-      </label>
-      <Hint className="mt-1 ml-5.5">{m.goal_new_ongoing_hint()}</Hint>
-      {!ongoing && (
-        <>
-          <Label htmlFor="gn-done">{m.matter_form_done_means()}</Label>
-          <Input id="gn-done" name="done_means" required maxLength={300} placeholder={m.matter_form_done_means_placeholder()} />
-          <Hint>{m.matter_form_done_means_hint()}</Hint>
-          <Label htmlFor="gn-due">{m.matter_new_due()}</Label>
-          <Input id="gn-due" name="due" type="date" />
-        </>
-      )}
+      <Label htmlFor="gn-done">{m.matter_form_done_means()}</Label>
+      <Input id="gn-done" name="done_means" required maxLength={300} placeholder={m.matter_form_done_means_placeholder()} />
+      <Hint>{m.matter_form_done_means_hint()}</Hint>
+      <Label htmlFor="gn-due">{m.matter_new_due()}</Label>
+      <Input id="gn-due" name="due" type="date" />
       {fail && <FormError>{fail}</FormError>}
       <div className="mt-5 flex flex-wrap gap-2">
         <Button type="submit" variant="primary" disabled={busy}>

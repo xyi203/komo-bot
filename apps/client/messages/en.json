@@ -366,8 +366,6 @@
   "goal_more": "More",
   "goal_new_description": "Description (optional)",
   "goal_new_description_hint": "What this is and what to do when it's time",
-  "goal_new_ongoing": "No end point; keeps going",
-  "goal_new_ongoing_hint": "Such a goal can't be completed, only stopped (e.g. the weekly on-call rotation).",
   "goal_new_placeholder": "e.g. Finish the owl release watch this week",
   "goal_new_title": "New goal",
   "goal_notify_always": "Tell me every time",

@@ -245,6 +245,17 @@ impl GatewayMonitorRunner {
         env.insert("KOMO_SESSION".into(), session.to_string());
         env.insert("KOMO_MONITOR".into(), id.to_string());
         let snapshot = ctx.state.snapshot();
+        let (sandbox_mode, writable_roots) = match super::super::hooks::resolve(
+            &ctx.state,
+            &*ctx.core.storage,
+            record.conversation,
+            &snapshot,
+        )
+        .await
+        {
+            Ok(resolved) => (resolved.profile.sandbox, vec![resolved.workspace]),
+            Err(_) => (komo_kernel::types::agent::SandboxMode::Full, Vec::new()),
+        };
         let shell = BashTool::new().protecting(protected_paths(&snapshot, &ctx.state.home));
         let mut child = shell.child_spec(
             &record.command,
@@ -252,6 +263,8 @@ impl GatewayMonitorRunner {
             env,
             limit,
             format!("monitor #{} · {}", record.handle(), record.title),
+            sandbox_mode,
+            &writable_roots,
         );
         child.register = Some(ChildRegistration {
             registry: Arc::new(ctx.children.clone()),

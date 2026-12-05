@@ -311,6 +311,7 @@ mode = "keyword"
             detach_after: None,
             interjected: Default::default(),
             conversation: true,
+            sandbox: Default::default(),
         }
     }
 

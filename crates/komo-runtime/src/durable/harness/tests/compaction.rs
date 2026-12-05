@@ -1,4 +1,4 @@
-//! 压缩（D4c）：阻塞与后台两种 `komo.compaction` 任务、衰减写成 `edits`、上下文超长时压缩重试。
+//! 压缩（D4c）：阻塞的 `komo.compaction` 任务与手动压缩、衰减写成 `edits`、上下文超长时压缩重试。
 //! 对应 pi 的 `harness-compaction` / `harness-generation` 里的 threshold 与 overflow 用例，
 //! 旧 `tests/compaction`（gateway）的场景改写到新 harness 上：窗口保护压缩、不贴窗口不压、
 //! 溢出救一次、救完又超长就失败。
@@ -6,12 +6,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use komo_kernel::compaction::CompactionEconomics;
-use komo_kernel::durable::Storage;
 use komo_kernel::durable::compaction::{COMPACTION_ENTRY_KIND, DECAY_ENTRY_KIND, wrap_summary};
 use komo_kernel::durable::{
     AssistantMessage, InputState, Message, StopReason, SubmissionKind, TaskOutcome, TaskState,
-    WriteState,
 };
 use komo_kernel::projection::{DEFAULT_MODEL_RESULT_BYTES, DecayPolicy, ProjectionContext};
 use komo_kernel::types::model::ModelConfig;
@@ -46,22 +43,17 @@ fn too_long() -> Step {
     })
 }
 
-fn settings(keep_recent: u64, reserve: u64, memo: u64) -> CompactionSettings {
+/// 窗口保护的比例取 1.0：阈值就是 `windowed` 给的窗口。
+fn settings(keep_recent: u64, memo: u64) -> CompactionSettings {
     CompactionSettings {
-        economics: CompactionEconomics {
-            window_reserve_tokens: reserve,
-            ..CompactionEconomics::default()
-        },
-        cache_write_read_ratio: Some(12.5),
-        cache_ttl: komo_kernel::compaction::PROMPT_CACHE_TTL,
         keep_recent_tokens: keep_recent,
         memo_tokens: memo,
         max_context_tokens: 10_000_000,
-        background_tokens: 0,
+        window_ratio: 1.0,
     }
 }
 
-/// 模型窗口 `window`：阻塞阈值 = `window - reserve`。
+/// 模型窗口 `window`：窗口保护的阈值 = `window`（比例 1.0）。
 fn windowed(world: &World, window: u64) {
     world.hooks.set_model(Some(ModelConfig {
         context_window: Some(window),
@@ -134,9 +126,9 @@ fn data_of(entry: &komo_kernel::durable::EntryRecord) -> &Value {
 async fn a_blocking_compaction_holds_the_generation_and_the_turn_goes_on_with_the_summary() {
     let world = World::new();
     readers(&world, 2000);
-    // 一次 2000 字节的结果约 520 token：两次之后约 1130，越过 1100 - 100。
-    windowed(&world, 1100);
-    world.hooks.set_compaction(true, settings(1, 100, 50));
+    // 一次 2000 字节的结果约 520 token：两次之后约 1130，越过阈值 1000。
+    windowed(&world, 1000);
+    world.hooks.set_compaction(true, settings(1, 50));
     world.script.push(call(&world, "c1", "read"));
     world.script.push(call(&world, "c2", "rg"));
     let gate = Arc::new(Notify::new());
@@ -236,8 +228,8 @@ async fn a_blocking_compaction_holds_the_generation_and_the_turn_goes_on_with_th
 async fn a_short_task_is_never_compacted_even_with_compaction_on() {
     let world = World::new();
     readers(&world, 400);
-    windowed(&world, 100_000);
-    world.hooks.set_compaction(true, settings(1, 1_000, 50));
+    windowed(&world, 99_000);
+    world.hooks.set_compaction(true, settings(1, 50));
     world.script.push(call(&world, "c1", "read"));
     world.script.push(say(&world, "done"));
     let engine = world.open().await;
@@ -258,8 +250,8 @@ async fn a_short_task_is_never_compacted_even_with_compaction_on() {
 async fn a_failed_blocking_compaction_fails_the_run_without_a_request() {
     let world = World::new();
     readers(&world, 2000);
-    windowed(&world, 1100);
-    world.hooks.set_compaction(true, settings(1, 100, 50));
+    windowed(&world, 1000);
+    world.hooks.set_compaction(true, settings(1, 50));
     world.script.push(call(&world, "c1", "read"));
     world.script.push(call(&world, "c2", "rg"));
     world.script.push_summary(Step::Error(rejected(400)));
@@ -292,8 +284,8 @@ async fn a_failed_blocking_compaction_fails_the_run_without_a_request() {
 async fn a_retryable_summary_error_backs_off_and_resends_the_same_request() {
     let world = World::new();
     readers(&world, 2000);
-    windowed(&world, 1100);
-    world.hooks.set_compaction(true, settings(1, 100, 50));
+    windowed(&world, 1000);
+    world.hooks.set_compaction(true, settings(1, 50));
     world.script.push(call(&world, "c1", "read"));
     world.script.push(call(&world, "c2", "rg"));
     world.script.push_summary(Step::Error(rejected(503)));
@@ -327,8 +319,8 @@ async fn a_retryable_summary_error_backs_off_and_resends_the_same_request() {
 async fn a_degenerate_summary_is_asked_again_and_the_footer_follows_the_summary() {
     let world = World::new();
     readers(&world, 2000);
-    windowed(&world, 1100);
-    world.hooks.set_compaction(true, settings(1, 100, 50));
+    windowed(&world, 1000);
+    world.hooks.set_compaction(true, settings(1, 50));
     world.hooks.set_summary_prompt(SummaryPrompt {
         footer: Some("（原文在会话记录里）".into()),
         min_chars: 10,
@@ -361,8 +353,8 @@ async fn a_degenerate_summary_is_asked_again_and_the_footer_follows_the_summary(
 async fn a_summary_that_stays_degenerate_fails_after_three_attempts() {
     let world = World::new();
     readers(&world, 2000);
-    windowed(&world, 1100);
-    world.hooks.set_compaction(true, settings(1, 100, 50));
+    windowed(&world, 1000);
+    world.hooks.set_compaction(true, settings(1, 50));
     world.hooks.set_summary_prompt(SummaryPrompt {
         min_chars: 10,
         ..SummaryPrompt::default()
@@ -384,189 +376,13 @@ async fn a_summary_that_stays_degenerate_fails_after_three_attempts() {
     engine.close().await.unwrap();
 }
 
-// ------------------------------------------------------------------ 后台压缩
-
-/// pi §8.3：到了后台阈值，同一次提交里建一个 conversation 所有的后台压缩，不等它——这一轮
-/// 与整个 run 照常跑完；摘要之后在空闲的 conversation 里直接落（写 submission `compaction:<id>`），
-/// 下一条输入从摘要起算。
-#[tokio::test(start_paused = true)]
-async fn a_background_compaction_does_not_block_the_turn_and_lands_when_idle() {
-    let world = World::new();
-    readers(&world, 2200);
-    // 阻塞阈值 1000；后台阈值 1000 - 400 = 600。一次 2200 字节的结果后约 700：只到后台线。
-    windowed(&world, 1100);
-    let mut with_background = settings(1, 100, 50);
-    with_background.background_tokens = 400;
-    world.hooks.set_compaction(true, with_background);
-    world.script.push(call(&world, "c1", "read"));
-    world.script.push(say(&world, "ok"));
-    let gate = Arc::new(Notify::new());
-    world.script.push_summary(Step::Gate(
-        gate.clone(),
-        Box::new(Step::Reply(text_reply("BACKGROUND SUMMARY"))),
-    ));
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
-
-    // run 在摘要还没回来的时候就答完了。
-    let settled = world.harness.wait(&engine, id).await.unwrap();
-    assert!(matches!(input_state(&settled), InputState::Done { .. }));
-    let live = world.live().await;
-    assert!(live.run.is_none());
-    let status = &live.compactions.as_ref().expect("still summarizing")[0];
-    assert!(!status.blocking, "{status:?}");
-    let compaction = world.tasks(COMPACTION_KIND).await.pop().unwrap();
-    assert!(compaction.background && compaction.owner.is_none());
-    assert_eq!(world.script.request_count(), 2, "the turn never waited");
-    assert!(world.entries_of(COMPACTION_ENTRY_KIND).await.is_empty());
-
-    gate.notify_one();
-    world
-        .until(|| async { !world.entries_of(COMPACTION_ENTRY_KIND).await.is_empty() })
-        .await;
-    let summaries = world.entries_of(COMPACTION_ENTRY_KIND).await;
-    assert_eq!(data_of(&summaries[0])["reason"], "threshold");
-    let placed = world
-        .storage
-        .submission_by_request(CONV, &format!("compaction:{}", compaction.id))
-        .await
-        .unwrap()
-        .expect("the summary was admitted as a write submission");
-    assert_eq!(
-        placed.kind,
-        SubmissionKind::Write {
-            state: WriteState::Done {
-                entry: summaries[0].id
-            }
-        }
-    );
-    world
-        .until(|| async { world.live().await.compactions.is_none() })
-        .await;
-
-    // 下一条输入：从摘要起算。后台压缩在 `prepare` 那一刻选的切点：当时的上下文只到 c1 的
-    // 结果，所以留下的是最后一轮（c1 的调用起），摘要收的只是它之前的输入与系统段。
-    world.script.push(say(&world, "again"));
-    let id = world.submit(&engine, "next").await;
-    world.harness.wait(&engine, id).await.unwrap();
-    let requests = world.script.requests();
-    let last = outline(requests.last().unwrap());
-    assert_eq!(
-        &last[..4],
-        [
-            "system".to_owned(),
-            format!("user: {}", wrap_summary("BACKGROUND SUMMARY")),
-            "assistant calls read(c1)".to_owned(),
-            "result(c1)".to_owned(),
-        ]
-    );
-    assert!(last[4].starts_with("user: [komo] turn 1 |"), "{last:?}");
-    assert_eq!(
-        &last[5..],
-        ["assistant: ok".to_owned(), "user: next".to_owned()]
-    );
-    engine.close().await.unwrap();
-}
-
-/// pi §8.7 / §6：后台摘要和任何被动的 write 一样放置——conversation 忙时排进收件箱，在下一个
-/// boundary（这里是工具轮之后的 postTools）落下，所以摘要 entry 排在那一轮的结果之后，
-/// 紧接着的下一个生成从它起算。
-#[tokio::test(start_paused = true)]
-async fn a_background_summary_that_arrives_while_busy_waits_for_the_next_boundary() {
-    let world = World::new();
-    let gate = Arc::new(Notify::new());
-    let read = Arc::new(TestTool::reader("read", &world.log).with_text(&"A".repeat(2200)));
-    let rg = Arc::new(
-        TestTool::reader("rg", &world.log)
-            .with_text(&"B".repeat(2200))
-            .with_gate(&gate),
-    );
-    world.tools(vec![read, rg]);
-    windowed(&world, 1100);
-    let mut with_background = settings(1, 100, 50);
-    with_background.background_tokens = 400;
-    world.hooks.set_compaction(true, with_background);
-    world.script.push(call(&world, "c1", "read"));
-    world.script.push(call(&world, "c2", "rg"));
-    world.script.push(say(&world, "ok"));
-    let summary_gate = Arc::new(Notify::new());
-    world.script.push_summary(Step::Gate(
-        summary_gate.clone(),
-        Box::new(Step::Reply(text_reply("LATE SUMMARY"))),
-    ));
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
-    world.until_log("start rg #1").await;
-    world
-        .until(|| async { world.script.summary_requests().len() == 1 })
-        .await;
-
-    // 摘要回来的时候 run 还忙着（rg 还没跑完）：排进收件箱，还没有摘要 entry。
-    summary_gate.notify_one();
-    world
-        .until(|| async { world.live().await.compactions.is_none() })
-        .await;
-    let inbox = super::super::Harness::inbox(&*world.storage, CONV)
-        .await
-        .unwrap();
-    assert_eq!(inbox.items.len(), 1, "{inbox:?}");
-    assert!(world.entries_of(COMPACTION_ENTRY_KIND).await.is_empty());
-    let compaction = world.tasks(COMPACTION_KIND).await.pop().unwrap();
-    let queued = world
-        .storage
-        .submission_by_request(CONV, &format!("compaction:{}", compaction.id))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        queued.kind,
-        SubmissionKind::Write {
-            state: WriteState::Queued
-        }
-    );
-
-    // 工具轮结束：postTools boundary 放置它，排在 rg 的结果之后。
-    gate.notify_one();
-    world.harness.wait(&engine, id).await.unwrap();
-    let entries = world.entries().await;
-    let result = entries
-        .iter()
-        .filter(|entry| entry.kind == "komo.tool-result")
-        .nth(1)
-        .unwrap();
-    let summaries = world.entries_of(COMPACTION_ENTRY_KIND).await;
-    assert_eq!(summaries.len(), 1);
-    assert!(
-        summaries[0].id > result.id,
-        "placed at the boundary after the round"
-    );
-    let placed = world.submission(queued.id).await;
-    assert_eq!(
-        placed.kind,
-        SubmissionKind::Write {
-            state: WriteState::Done {
-                entry: summaries[0].id
-            }
-        }
-    );
-    let last = world.script.requests().pop().unwrap();
-    assert_eq!(
-        outline(&last)[..2],
-        [
-            "system".to_owned(),
-            format!("user: {}", wrap_summary("LATE SUMMARY")),
-        ]
-    );
-    engine.close().await.unwrap();
-}
-
 /// `Harness::compact`（pi `Conversation.compact()`）：手动压缩不是 background；摘要在空闲的
 /// conversation 里直接落，data 记着 `manual`。
 #[tokio::test(start_paused = true)]
 async fn a_manual_compaction_summarizes_the_history_and_lands_as_a_write() {
     let world = World::new();
     readers(&world, 400);
-    world.hooks.set_compaction(false, settings(1, 100, 10));
+    world.hooks.set_compaction(false, settings(1, 10));
     world.script.push(call(&world, "c1", "read"));
     world.script.push(say(&world, "first answer"));
     world
@@ -644,9 +460,9 @@ fn result_text(message: &Message) -> Option<String> {
 #[tokio::test(start_paused = true)]
 async fn decay_is_one_edits_entry_and_the_short_view_is_identical_after_a_restart() {
     let world = decay_world();
-    // 一次约 900 token：两次之后约 1900，越过 1500 - 100。
-    windowed(&world, 1500);
-    world.hooks.set_compaction(false, settings(1, 100, 50));
+    // 一次约 900 token：两次之后约 1900，越过阈值 1400。
+    windowed(&world, 1400);
+    world.hooks.set_compaction(false, settings(1, 50));
     world.script.push(call(&world, "c1", "read"));
     world.script.push(call(&world, "c2", "rg"));
     world.script.push(say(&world, "done"));
@@ -713,45 +529,13 @@ async fn decay_is_one_edits_entry_and_the_short_view_is_identical_after_a_restar
     engine.close().await.unwrap();
 }
 
-/// 缓存已冷：改写不欠债，有资格的全换，不需要贴着窗口。
+/// 缓存冷了不再是衰减的理由（`docs/lean.md` §4.6）：没贴着窗口就什么都不改写，哪怕隔了很久。
 #[tokio::test(start_paused = true)]
-async fn a_cold_cache_decays_every_eligible_result_without_window_pressure() {
+async fn a_cold_cache_alone_does_not_decay_anything() {
     let world = decay_world();
-    world.hooks.set_compaction(false, settings(1, 100, 50));
+    world.hooks.set_compaction(false, settings(1, 50));
     world.script.push(call(&world, "c1", "read"));
-    // 第二次请求悬着的时候过了 6 分钟：回复时上一条回复写下的缓存早就过期（TTL 5 分钟）。
-    let gate = Arc::new(Notify::new());
-    world
-        .script
-        .push(Step::Gate(gate.clone(), Box::new(call(&world, "c2", "rg"))));
-    world.script.push(say(&world, "done"));
-    let engine = world.open().await;
-    let id = world.submit(&engine, "go").await;
-    world
-        .until(|| async { world.script.request_count() == 2 })
-        .await;
-    tokio::time::advance(Duration::from_secs(360)).await;
-    gate.notify_one();
-    world.harness.wait(&engine, id).await.unwrap();
-    let decays = world.entries_of(DECAY_ENTRY_KIND).await;
-    assert_eq!(decays.len(), 1);
-    let data = data_of(&decays[0]);
-    assert_eq!(data["decision"]["reason"], "cache_cold");
-    assert_eq!(
-        data["debt"]["debt_tokens"], 0.0,
-        "a cold cache owes nothing"
-    );
-    engine.close().await.unwrap();
-}
-
-/// 代理写 1 小时缓存（`cache_ttl_secs = 3600`）：同样隔 6 分钟，缓存还热，前缀只追加。
-#[tokio::test(start_paused = true)]
-async fn a_longer_cache_ttl_keeps_a_six_minute_gap_warm() {
-    let world = decay_world();
-    let mut warm = settings(1, 100, 50);
-    warm.cache_ttl = Duration::from_secs(3600);
-    world.hooks.set_compaction(false, warm);
-    world.script.push(call(&world, "c1", "read"));
+    // 第二次请求悬着的时候过了 6 分钟：回复时上一条回复写下的缓存早就过期。
     let gate = Arc::new(Notify::new());
     world
         .script
@@ -778,7 +562,7 @@ async fn a_longer_cache_ttl_keeps_a_six_minute_gap_warm() {
 async fn an_overflow_is_compacted_once_and_the_request_is_resent() {
     let world = World::new();
     readers(&world, 2000);
-    world.hooks.set_compaction(false, settings(1, 100, 50));
+    world.hooks.set_compaction(false, settings(1, 50));
     world.script.push(call(&world, "c1", "read"));
     world.script.push(call(&world, "c2", "rg"));
     world.script.push(too_long());
@@ -848,7 +632,7 @@ async fn an_overflow_is_compacted_once_and_the_request_is_resent() {
 async fn an_overflow_right_after_the_overflow_compaction_fails_the_run() {
     let world = World::new();
     readers(&world, 2000);
-    world.hooks.set_compaction(false, settings(1, 100, 50));
+    world.hooks.set_compaction(false, settings(1, 50));
     world.script.push(call(&world, "c1", "read"));
     world.script.push(call(&world, "c2", "rg"));
     world.script.push(too_long());
@@ -875,7 +659,7 @@ async fn an_overflow_right_after_the_overflow_compaction_fails_the_run() {
 #[tokio::test(start_paused = true)]
 async fn an_overflow_with_nothing_to_compact_fails_like_before() {
     let world = World::new();
-    world.hooks.set_compaction(false, settings(1, 100, 50));
+    world.hooks.set_compaction(false, settings(1, 50));
     world.script.push(too_long());
     let engine = world.open().await;
     let id = world.submit(&engine, "go").await;
@@ -891,7 +675,7 @@ async fn an_overflow_with_nothing_to_compact_fails_like_before() {
 async fn an_overflow_whose_compaction_fails_fails_with_the_overflow_text() {
     let world = World::new();
     readers(&world, 2000);
-    world.hooks.set_compaction(false, settings(1, 100, 50));
+    world.hooks.set_compaction(false, settings(1, 50));
     world.script.push(call(&world, "c1", "read"));
     world.script.push(call(&world, "c2", "rg"));
     world.script.push(too_long());
@@ -917,8 +701,8 @@ async fn an_overflow_whose_compaction_fails_fails_with_the_overflow_text() {
 async fn a_restart_during_summarization_resumes_from_the_checkpoint() {
     let world = World::new();
     readers(&world, 2000);
-    windowed(&world, 1100);
-    world.hooks.set_compaction(true, settings(1, 100, 50));
+    windowed(&world, 1000);
+    world.hooks.set_compaction(true, settings(1, 50));
     world.script.push(call(&world, "c1", "read"));
     world.script.push(call(&world, "c2", "rg"));
     world.script.push_summary(Step::Hang);
@@ -965,8 +749,8 @@ async fn a_restart_during_summarization_resumes_from_the_checkpoint() {
 async fn aborting_during_a_blocking_compaction_aborts_both_without_a_summary() {
     let world = World::new();
     readers(&world, 2000);
-    windowed(&world, 1100);
-    world.hooks.set_compaction(true, settings(1, 100, 50));
+    windowed(&world, 1000);
+    world.hooks.set_compaction(true, settings(1, 50));
     world.script.push(call(&world, "c1", "read"));
     world.script.push(call(&world, "c2", "rg"));
     world.script.push_summary(Step::Hang);
@@ -1000,8 +784,8 @@ async fn aborting_during_a_blocking_compaction_aborts_both_without_a_summary() {
 async fn a_faulted_compaction_is_cleaned_up_and_fails_the_waiting_run() {
     let world = World::new();
     readers(&world, 2000);
-    windowed(&world, 1100);
-    world.hooks.set_compaction(true, settings(1, 100, 50));
+    windowed(&world, 1000);
+    world.hooks.set_compaction(true, settings(1, 50));
     world.script.push(call(&world, "c1", "read"));
     world.script.push(call(&world, "c2", "rg"));
     // 生成的三次 `prepare` 各问一次（放过），第四次问的是压缩任务的 `select`：让它失败。
@@ -1036,7 +820,7 @@ async fn overflow_recovery_runs_on_the_turso_storage_and_replays_after_a_reopen(
     let dir = tempfile::tempdir().unwrap();
     let world = World::new();
     readers(&world, 2000);
-    world.hooks.set_compaction(false, settings(1, 100, 50));
+    world.hooks.set_compaction(false, settings(1, 50));
     world.script.push(call(&world, "c1", "read"));
     world.script.push(call(&world, "c2", "rg"));
     world.script.push(too_long());

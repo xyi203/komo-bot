@@ -32,12 +32,12 @@
 //!   codemode 自成一组、一个一个来；`pending` 是还没建的调用。一轮结束在 postTools
 //!   boundary 把 run 交给下一个 generation，或在 final boundary 收尾。
 //!
-//! - **压缩**（`docs/storage-durable.md` §4.5；pi spec §8.3 / §8.7）：`prepare` 在装配之后调
-//!   `compaction::plan`。贴着窗口——先换短视图（一条只带 `edits` 的 `komo.decay` write entry，
+//! - **压缩**（`docs/storage-durable.md` §4.5；`docs/lean.md` §4.6）：`prepare` 在装配之后调
+//!   `compaction::plan`，只有窗口保护一个触发——上下文到窗口的 `window_ratio`（与
+//!   `max_context_tokens` 先到的）才判：先换短视图（一条只带 `edits` 的 `komo.decay` write entry，
 //!   和 `komo.system` 一起在同一次提交里追加）；没有可换的就建一个**阻塞压缩**（生成拥有的
 //!   子任务）并 `waiting`，checkpoint `{ phase: "prepare", compacted, threshold: true }`，压缩
-//!   完回到 `prepare` 读一次它的结局再接着这一轮。到了后台阈值只在移到 `request` 的那次提交里
-//!   多建一个 conversation 所有的后台压缩，不等它。
+//!   完回到 `prepare` 读一次它的结局再接着这一轮。
 //! - **超长**：`request` 收到 provider 的上下文超长错误（`is_context_overflow`）、这个生成还没
 //!   压过（`compacted` 空）、旧实现的"压成之后至少有一次成功请求"也满足时，追加错误 entry、建
 //!   阻塞压缩（`reason: overflow`，决策记 `context_overflow: true`）并 `waiting`，checkpoint
@@ -52,9 +52,7 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use komo_kernel::durable::compaction::{
-    DECAY_ENTRY_KIND, cache_cold, decay_edits, estimate_messages_tokens,
-};
+use komo_kernel::durable::compaction::{DECAY_ENTRY_KIND, decay_edits, estimate_messages_tokens};
 use komo_kernel::durable::task::RunningTask;
 use komo_kernel::durable::{
     AssistantMessage, Content, ContentBlock, ConversationId, EntryId, EntryRecord, Message,
@@ -420,7 +418,6 @@ impl GenerationTask {
         let mut revised_from = revises
             .then(|| first_revised(conversation, entries, view, &drafts))
             .flatten();
-        let mut background = None;
         if compacted.is_none() {
             let csetup = match self.deps.hooks.compaction(conversation).await {
                 Ok(csetup) => csetup,
@@ -430,8 +427,6 @@ impl GenerationTask {
                 Err(HookError::Failed(message)) => return Err(TaskError::new(message)),
             };
             let online = context.online_state(compaction::refused_after(&live));
-            let ttl_ms = csetup.settings.cache_ttl.as_millis() as i64;
-            let cold = cache_cold(&entries, rt.now()?, ttl_ms);
             let planned: Vec<Message> = drafts
                 .iter()
                 .flat_map(|draft| draft.model.iter().flatten().cloned())
@@ -444,8 +439,6 @@ impl GenerationTask {
                 setup: &csetup,
                 model: &setup.model,
                 decay: setup.tools.env.projection.decay,
-                cache_cold: cold,
-                compaction_running: live.compactions.as_ref().is_some_and(|c| !c.is_empty()),
             });
             match plan {
                 Plan::Nothing => {}
@@ -454,7 +447,6 @@ impl GenerationTask {
                         .wait_for_compaction(rt, attempt, empty_timeouts, decision)
                         .await;
                 }
-                Plan::Background { decision } => background = Some(decision),
                 Plan::Decay {
                     candidates,
                     decision,
@@ -493,7 +485,6 @@ impl GenerationTask {
         };
         let budget = setup.budget;
         let agent_id = setup.agent_id.clone();
-        let compaction_task = self.compaction.clone();
         let this = self.clone();
         let modes = self.modes();
         rt.commit(move |tx, task| {
@@ -550,21 +541,6 @@ impl GenerationTask {
                 {
                     run.metered_round = run.rounds;
                     run.notes.clear();
-                    live_dirty = true;
-                }
-                // 后台压缩：不等它，只在这次提交里把它建出来（它自己落点，见 `compaction::task`）。
-                if let Some(decision) = background
-                    && live.compactions.as_ref().is_none_or(Vec::is_empty)
-                {
-                    compaction::task::create(
-                        tx,
-                        &compaction_task,
-                        conversation,
-                        &mut live,
-                        &compaction::Input::new(Reason::Threshold, Some(decision)),
-                        None,
-                    )
-                    .await?;
                     live_dirty = true;
                 }
                 if live_dirty {
@@ -638,13 +614,9 @@ impl GenerationTask {
             Err(_) => return Ok(false),
         };
         let context = rt.context_snapshot(conversation).await?;
-        let entries = &context.entries;
         let view = &context.view;
         let online = context.online_state(None);
-        let ttl_ms = csetup.settings.cache_ttl.as_millis() as i64;
-        let cold = cache_cold(&entries, rt.now()?, ttl_ms);
-        let Some((decision, _)) =
-            compaction::plan_overflow(&view, &online, &csetup.settings, &request.model, cold)
+        let Some((decision, _)) = compaction::plan_overflow(&view, &online, &csetup.settings)
         else {
             return Ok(false);
         };

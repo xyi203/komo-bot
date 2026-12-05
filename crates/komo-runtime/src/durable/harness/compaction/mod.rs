@@ -3,8 +3,8 @@
 //! | 模块 | 内容 |
 //! |---|---|
 //! | [`setup`] | 钩子交回来的值：设置、摘要提示、摘要模型（[`AgentHooks::compaction`](super::AgentHooks::compaction)） |
-//! | [`plan`] | 压不压、换不换：kernel 的缓存账接到 entry 推导出的上下文上（旧实现的 `komo-agent::plan`） |
-//! | [`task`] | `komo.compaction` 任务：阻塞与后台两种，摘要请求走无状态 `ModelStream` |
+//! | [`plan`] | 压不压、换不换：窗口保护与超长两个触发，接到 entry 推导出的上下文上 |
+//! | [`task`] | `komo.compaction` 任务：阻塞与手动两种，摘要请求走无状态 `ModelStream` |
 //!
 //! 纯逻辑（切点、摘要输入序列化、衰减候选与 `edits`、在线状态折账）在
 //! `komo_kernel::durable::compaction`。

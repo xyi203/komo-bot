@@ -9,7 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::economics::CompactionDebt;
+use super::trigger::CompactionDebt;
 use crate::events::{ContextCompacted, Event, EventPayload};
 use crate::types::ids::RunId;
 use crate::types::refs::ToolResultStatus;

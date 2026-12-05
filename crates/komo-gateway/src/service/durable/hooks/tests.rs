@@ -1527,7 +1527,7 @@ async fn mcp_tools_in_surface_are_awaited() {
 #[tokio::test]
 async fn compaction_setup_maps_config_and_komo_agent_prompt() {
     let config = config_with("", NO_MEMORY)
-        + "\n[compaction]\nenabled = true\nkeep_recent_tokens = 5000\nmax_context_tokens = 90000\nbackground_tokens = 20000\nmemo_token_estimate = 700\n";
+        + "\n[compaction]\nenabled = true\nkeep_recent_tokens = 5000\nmax_context_tokens = 90000\nwindow_ratio = 0.9\nmemo_token_estimate = 700\n";
     let world = World::new(&config, finisher()).await;
     let hooks = world.hooks();
     let conversation = world
@@ -1542,7 +1542,7 @@ async fn compaction_setup_maps_config_and_komo_agent_prompt() {
     assert_eq!(setup.settings.keep_recent_tokens, 5000);
     assert_eq!(setup.settings.max_context_tokens, 90_000);
     assert_eq!(setup.settings.memo_tokens, 700);
-    assert_eq!(setup.settings.background_tokens, 20_000, "后台阈值来自新键");
+    assert_eq!(setup.settings.window_ratio, 0.9, "窗口保护比例来自新键");
     assert_eq!(setup.model.model, "fast-test", "摘要用这一轮的模型");
     assert_eq!(
         setup.prompt.system,
@@ -1557,7 +1557,7 @@ async fn compaction_setup_maps_config_and_komo_agent_prompt() {
     world.write_config_and_reload(&config_with("", NO_MEMORY));
     let off = hooks.compaction(conversation).await.unwrap();
     assert!(!off.enabled);
-    assert_eq!(off.settings.background_tokens, 0);
+    assert_eq!(off.settings.window_ratio, 0.85);
 }
 
 /// 只给 effort 时按 Agent 的默认模型校验档位；给了 model 就按它；接着做的任务按它上一次的模型。

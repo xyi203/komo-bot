@@ -48,6 +48,7 @@ pub mod api;
 pub mod monitor;
 pub mod report;
 pub mod task;
+pub mod wake;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

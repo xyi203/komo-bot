@@ -22,12 +22,15 @@ use crate::service::durable::DurableCore;
 use crate::service::state::GatewayState;
 
 /// 调用方 Run 的身份，加上它所在的会话是什么种类。
-struct Resolved {
-    who: CliCaller,
-    kind: SessionKind,
+pub(super) struct Resolved {
+    pub(super) who: CliCaller,
+    pub(super) kind: SessionKind,
 }
 
-async fn resolve_caller(core: &DurableCore, identity: &CallerIdentity) -> ApiResult<Resolved> {
+pub(super) async fn resolve_caller(
+    core: &DurableCore,
+    identity: &CallerIdentity,
+) -> ApiResult<Resolved> {
     let session = core.session(identity.session.as_str()).await?;
     let run = submission_of(&identity.run).ok_or_else(|| {
         ApiFailure::invalid(format!(
@@ -93,6 +96,39 @@ fn check_model(state: &GatewayState, model: &str, effort: Option<&Effort>) -> Ap
     Ok(())
 }
 
+/// 回执里写明实际用的模型与 effort：`--model` / `--effort` 按次指定；不给就是发起派工的这个 Agent 自己的
+/// 模型与 effort（配置里的，不另设 worker 默认）；`--fork` 沿用派它的会话此刻的。解析的规则与 worker 真正
+/// 起跑时 `hooks::setup` 用的是同一套（`resolve` / `profile_model` / `catalog_model`）。
+async fn model_note(
+    state: &GatewayState,
+    core: &DurableCore,
+    conversation: komo_kernel::durable::ConversationId,
+    model: Option<&str>,
+    effort: Option<&Effort>,
+    fork: bool,
+) -> Option<String> {
+    use crate::service::durable::hooks::{catalog_model, profile_model, resolve};
+    let config = state.snapshot();
+    let parent = resolve(state, &*core.storage, conversation, &config)
+        .await
+        .ok()?;
+    let mut chosen = match (fork, model) {
+        (true, _) => parent.model.clone(),
+        (false, Some(alias)) => catalog_model(&config, alias).ok()?,
+        (false, None) => profile_model(state, &config, &parent.profile),
+    };
+    if let Some(effort) = effort {
+        chosen.effort = Some(effort.clone());
+    }
+    let name = crate::service::durable::background::cron::alias_of(&config, &chosen)
+        .unwrap_or_else(|| chosen.model.clone());
+    let effort = chosen
+        .effort
+        .as_ref()
+        .map_or_else(|| "默认".to_owned(), ToString::to_string);
+    Some(format!("（模型 {name}，effort {effort}）"))
+}
+
 pub(super) async fn worker_start(
     state: &GatewayState,
     request: WorkerStartRequest,
@@ -132,6 +168,15 @@ pub(super) async fn worker_start(
         check_model(state, model, request.effort.as_ref())?;
     }
     let contract = contract_of(request.contract)?;
+    let note = model_note(
+        state,
+        core,
+        caller.who.conversation,
+        model.as_deref(),
+        request.effort.as_ref(),
+        request.fork,
+    )
+    .await;
     let reply = core
         .harness
         .worker_start(
@@ -150,7 +195,11 @@ pub(super) async fn worker_start(
         )
         .await
         .map_err(crate::service::durable::SessionError::from)?;
-    command_reply(reply)
+    let mut reply = command_reply(reply)?;
+    if let Some(note) = note {
+        reply.text.push_str(&note);
+    }
+    Ok(reply)
 }
 
 pub(super) async fn worker_send(

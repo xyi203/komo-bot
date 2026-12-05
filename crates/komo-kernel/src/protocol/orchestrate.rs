@@ -5,6 +5,7 @@
 //! Gateway 核对 `run` 是那个会话此刻的 Run。身份只防误用，不是安全边界——脚本里的 shell 可以改
 //! 环境变量。写请求都带命令行定的请求键，同键重发返回第一次的回话，不产生第二遍效果。
 
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::types::ids::{RequestKey, RunId, SessionId};
@@ -86,4 +87,109 @@ pub struct CommandReply {
 pub struct WorkerStatusQuery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionId>,
+}
+
+// ---------------------------------------------------------------- automation
+
+/// `POST /v1/automations`：登记一个 automation。一次性（`after_secs` / `at`）是定时唤醒，只能在 Run 里登记
+/// （要叫醒哪个会话）；重复（`every` / `cron`）接 Cron 调度器，挂在 `item` 上（目前定时存在目标那一行）。
+/// 四个时间字段恰好给一个。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomationCreateRequest {
+    /// 在 Run 里跑的命令带；终端里是 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<CallerIdentity>,
+    pub request_key: RequestKey,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_secs: Option<u64>,
+    /// RFC 3339 时刻。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    /// `10m` / `1h` / `1d`：转成五字段表达式。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub every: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cron: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// 一次性：到点时给自己的备注；重复：每次触发的提示词。
+    #[serde(default)]
+    pub prompt: String,
+    /// 登记它的命令行（原样写进到点的抬头）。
+    #[serde(default)]
+    pub command: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomationSummary {
+    /// 一次性的是短号，重复的是目标 id。
+    pub id: String,
+    /// `once` / `every`（重复，含 `--every` 与 `--cron`）。
+    pub kind: String,
+    pub title: String,
+    /// 一次性是到点时刻；重复是表达式与时区。
+    pub schedule: String,
+    /// 下一次触发；已经触发 / 取消 / 暂停的没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Timestamp>,
+    /// 一次性：`pending` / `fired` / `cancelled`；重复：`active` / `paused` / `done`。
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
+    /// 一次性：登记它的会话。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionId>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomationListResponse {
+    pub automations: Vec<AutomationSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomationRun {
+    pub at: Timestamp,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<RunId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomationDetail {
+    #[serde(flatten)]
+    pub summary: AutomationSummary,
+    /// 备注 / 提示词 / 命令。
+    pub prompt: String,
+    /// 一次性的：登记于哪个 Run、哪条命令。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomationRunsResponse {
+    pub runs: Vec<AutomationRun>,
+}
+
+/// `GET /v1/automations` 的 query。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomationListQuery {
+    /// 带上已经触发 / 取消 / 跑完的。
+    #[serde(default)]
+    pub all: bool,
+}
+
+/// `komo automation migrate-areas`：每个领域一行——有定时的已经是 automation，没有的列给主人决定。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AreaMigrationResponse {
+    pub scheduled: Vec<AutomationSummary>,
+    /// 没有定时的领域：`id@版本 标题`。
+    pub unscheduled: Vec<String>,
 }

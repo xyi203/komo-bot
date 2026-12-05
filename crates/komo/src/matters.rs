@@ -213,23 +213,6 @@ pub enum GoalCommand {
         #[arg(long)]
         description: Option<String>,
     },
-    /// 设置或修改定时（未结案）：给出的字段才改；还没有定时时要给 `--schedule`。
-    Schedule {
-        #[command(flatten)]
-        target: Target,
-        #[command(flatten)]
-        args: ScheduleArgs,
-    },
-    /// 去掉定时；目标与触发历史保留。
-    Unschedule {
-        #[command(flatten)]
-        target: Target,
-    },
-    /// 立刻触发一次定时（不冒充计划触发，不推进槽位）。
-    Run {
-        #[command(flatten)]
-        target: Target,
-    },
     /// 挂一个触发器：monitor（未结案）；已挂着的无变化。
     Link {
         #[command(flatten)]
@@ -283,23 +266,6 @@ pub enum AreaCommand {
         /// 说明；给空串清空。
         #[arg(long)]
         description: Option<String>,
-    },
-    /// 设置或修改定时（在管）：给出的字段才改；还没有定时时要给 `--schedule`。
-    Schedule {
-        #[command(flatten)]
-        target: Target,
-        #[command(flatten)]
-        args: ScheduleArgs,
-    },
-    /// 去掉定时；领域与触发历史保留。
-    Unschedule {
-        #[command(flatten)]
-        target: Target,
-    },
-    /// 立刻触发一次定时（不冒充计划触发，不推进槽位）。
-    Run {
-        #[command(flatten)]
-        target: Target,
     },
     /// 不再管（active）。
     Retire {
@@ -409,11 +375,6 @@ pub async fn goal(client: &KomoClient, action: GoalCommand) -> Outcome {
             };
             act(client, kind, target, MatterVerb::Edit, request).await
         }
-        GoalCommand::Schedule { target, args } => schedule(client, kind, target, args).await,
-        GoalCommand::Unschedule { target } => {
-            act(client, kind, target, MatterVerb::Unschedule, blank()).await
-        }
-        GoalCommand::Run { target } => act(client, kind, target, MatterVerb::Run, blank()).await,
         GoalCommand::Link { target, trigger } => {
             act(
                 client,
@@ -480,11 +441,6 @@ pub async fn area(client: &KomoClient, action: AreaCommand) -> Outcome {
             };
             act(client, kind, target, MatterVerb::Edit, request).await
         }
-        AreaCommand::Schedule { target, args } => schedule(client, kind, target, args).await,
-        AreaCommand::Unschedule { target } => {
-            act(client, kind, target, MatterVerb::Unschedule, blank()).await
-        }
-        AreaCommand::Run { target } => act(client, kind, target, MatterVerb::Run, blank()).await,
         AreaCommand::Retire { target } => {
             act(client, kind, target, MatterVerb::Retire, blank()).await
         }
@@ -560,22 +516,6 @@ async fn act(
         .await
         .map_err(|e| e.to_string())?;
     Ok(render::matter_changed(&detail))
-}
-
-async fn schedule(
-    client: &KomoClient,
-    kind: MatterKind,
-    target: Target,
-    args: ScheduleArgs,
-) -> Outcome {
-    let spec = args
-        .into_spec()?
-        .ok_or("至少要给一个定时的字段（--schedule、--pause …）")?;
-    let request = MatterActionRequest {
-        schedule: Some(spec),
-        ..MatterActionRequest::default()
-    };
-    act(client, kind, target, MatterVerb::Schedule, request).await
 }
 
 async fn list(client: &KomoClient, kind: MatterKind, all: bool) -> Outcome {

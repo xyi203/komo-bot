@@ -77,6 +77,11 @@ enum Command {
         #[command(subcommand)]
         action: InterventionCommand,
     },
+    /// automation：什么时候自动醒来——一次性（--after / --at）与重复（--every / --cron）（docs/lean.md §2.2）。
+    Automation {
+        #[command(subcommand)]
+        action: orchestrate::AutomationCommand,
+    },
     /// 监听（`monitor` 工具挂的、转后台的 bash，docs/monitor.md）：清单与停下。
     Monitor {
         #[command(subcommand)]
@@ -93,8 +98,10 @@ enum Command {
         #[command(subcommand)]
         action: MemoryCommand,
     },
-    /// 目标：有结果、会结束的事；下一步、等待、搁置、完成 / 放弃（docs/goals.md §4）。
-    Goal {
+    /// Item（原目标）：有结果、会结束的事；下一步、等待、搁置、完成 / 放弃（docs/goals.md §4）。
+    /// 什么时候自动醒来归 `komo automation`。
+    #[command(alias = "goal")]
+    Item {
         #[command(subcommand)]
         action: matters::GoalCommand,
     },
@@ -618,6 +625,14 @@ async fn dispatch(cli: Cli, home: &Path) -> Result<Option<String>, String> {
             let client = connect::connect(home).await?;
             operator(other, &client).await.map(Some)
         }
+        // 在 Run 里管 automation：同样只连本机。
+        other
+            if matches!(other, Command::Automation { .. })
+                && orchestrate::Identity::from_env().is_some() =>
+        {
+            let client = connect::connect(home).await?;
+            operator(other, &client).await.map(Some)
+        }
         // 其余都要一个在跑的 Gateway。
         other => {
             let client = connect::connect_or_start(home).await?;
@@ -806,7 +821,8 @@ async fn operator(command: Command, client: &komo_client::KomoClient) -> Result<
             }
         },
         Command::Worker { action } => orchestrate::worker(client, action).await,
-        Command::Goal { action } => matters::goal(client, action).await,
+        Command::Automation { action } => orchestrate::automation(client, action).await,
+        Command::Item { action } => matters::goal(client, action).await,
         Command::Area { action } => matters::area(client, action).await,
         Command::Config { action } => match action {
             ConfigCommand::Check => commands::config_check(client).await,
@@ -1296,7 +1312,7 @@ mod tests {
             ])
             .is_err()
         );
-        let Some(Command::Goal {
+        let Some(Command::Item {
             action: matters::GoalCommand::Done { .. },
         }) = Cli::parse_from(["komo", "goal", "done", "g-1", "--revision", "2"]).command
         else {
@@ -1338,93 +1354,57 @@ mod tests {
         );
     }
 
-    /// 定时的全部字段（§10）在 `komo goal|area schedule` 上都有 flag——和 `add` 随目标一起给是同一组。
+    /// 定时的全部字段（§10）在 `komo item|area add` 上都有 flag；之后改定时、去掉、立即触发都归
+    /// `komo automation`（`schedule` / `unschedule` / `run` 已经不在 item 与 area 上）。
     #[test]
-    fn schedule_covers_every_job_field_for_goals_and_areas() {
-        for kind in ["goal", "area"] {
+    fn schedule_flags_ride_on_add_and_the_old_schedule_verbs_are_gone() {
+        for kind in ["goal", "item"] {
             let parsed = Cli::parse_from([
                 "komo",
                 kind,
-                "schedule",
-                "g-1",
+                "add",
+                "发布观察",
                 "--schedule",
                 "0 9 * * *",
                 "--timezone",
                 "Asia/Shanghai",
                 "--prompt",
                 "整理",
-                "--workdir",
-                "/tmp",
                 "--model",
                 "job-model",
                 "--effort",
                 "high",
-                "--skill",
-                "memos",
-                "--skill",
-                "search",
-                "--max-rounds",
-                "12",
-                "--overlap",
-                "allow",
-                "--notify",
-                "on_error",
                 "--pause",
             ]);
-            let spec = match parsed.command {
-                Some(Command::Goal {
-                    action: matters::GoalCommand::Schedule { args, .. },
-                }) => args.into_spec().unwrap().unwrap(),
-                Some(Command::Area {
-                    action: matters::AreaCommand::Schedule { args, .. },
-                }) => args.into_spec().unwrap().unwrap(),
-                _ => panic!("解析不出 {kind} schedule"),
+            let Some(Command::Item {
+                action: matters::GoalCommand::Add { schedule, .. },
+            }) = parsed.command
+            else {
+                panic!("解析不出 {kind} add");
             };
+            let spec = schedule.into_spec().unwrap().unwrap();
             assert_eq!(spec.schedule.as_deref(), Some("0 9 * * *"));
             assert_eq!(spec.timezone.as_deref(), Some("Asia/Shanghai"));
-            assert_eq!(spec.prompt.as_deref(), Some("整理"));
-            assert_eq!(spec.workdir.as_deref(), Some("/tmp"));
-            assert_eq!(spec.model.as_deref(), Some("job-model"));
-            assert_eq!(
-                spec.effort.as_ref().map(|e| e.to_string()),
-                Some("high".into())
-            );
-            assert_eq!(
-                spec.skills,
-                Some(vec!["memos".to_string(), "search".to_string()])
-            );
-            assert_eq!(spec.max_rounds, Some(12));
-            assert_eq!(spec.overlap, Some(komo_kernel::cron::OverlapPolicy::Allow));
-            assert_eq!(spec.notify, Some(komo_kernel::cron::NotifyPolicy::OnError));
             assert_eq!(spec.enabled, Some(false));
         }
-    }
-
-    /// 命令直跑模式（§10）：`--command` 与 `--prompt` 二选一，clap 在解析这一步就挡住
-    /// "两个都给"；打错的 `--notify` / `--overlap` 在发请求之前被拒，不当默认。
-    #[test]
-    fn schedule_flags_are_checked_before_any_request_goes_out() {
-        assert!(
-            Cli::try_parse_from([
-                "komo",
-                "goal",
-                "schedule",
-                "g-1",
-                "--schedule",
-                "0 9 * * *",
-                "--prompt",
-                "整理",
-                "--command",
-                "echo hi",
-            ])
-            .is_err(),
-            "两个都给，clap 该在解析这一步就拒绝"
-        );
+        for cmd in [
+            ["goal", "schedule", "g-1"],
+            ["item", "unschedule", "g-1"],
+            ["area", "run", "a-1"],
+            ["area", "schedule", "a-1"],
+        ] {
+            let argv = std::iter::once("komo").chain(cmd);
+            assert!(
+                Cli::try_parse_from(argv).is_err(),
+                "{cmd:?} 已并进 automation"
+            );
+        }
+        // 命令直跑与提示词二选一：打错的 `--notify` 在发请求之前被拒，不当默认。
         let parsed = Cli::parse_from([
             "komo",
-            "goal",
-            "schedule",
-            "g-1",
+            "item",
+            "add",
+            "备份",
             "--schedule",
             "0 3 * * *",
             "--command",
@@ -1432,25 +1412,83 @@ mod tests {
             "--notify",
             "nerver",
         ]);
-        let Some(Command::Goal {
-            action: matters::GoalCommand::Schedule { args, .. },
+        let Some(Command::Item {
+            action: matters::GoalCommand::Add { schedule, .. },
         }) = parsed.command
         else {
-            panic!("解析不出 goal schedule");
+            panic!("解析不出 item add");
         };
-        assert!(args.into_spec().is_err(), "写错的 notify 不能当默认");
-        // 一个定时字段都没给：`schedule` 没东西可改。
-        let parsed = Cli::parse_from(["komo", "goal", "schedule", "g-1"]);
-        let Some(Command::Goal {
-            action: matters::GoalCommand::Schedule { args, .. },
-        }) = parsed.command
-        else {
-            panic!("解析不出 goal schedule");
-        };
-        assert_eq!(args.into_spec().unwrap(), None);
-        for cmd in [["goal", "unschedule", "g-1"], ["area", "run", "a-1"]] {
-            let argv = std::iter::once("komo").chain(cmd);
-            assert!(Cli::try_parse_from(argv).is_ok(), "{cmd:?}");
+        assert!(schedule.into_spec().is_err(), "写错的 notify 不能当默认");
+    }
+
+    /// `komo automation`（docs/lean.md §2.2）：创建恰好给一个时间；一次性与重复的写法都能解析；
+    /// `worker` / `monitor start` 的参数也在这里过一遍。
+    #[test]
+    fn automation_worker_and_monitor_start_parse_as_documented() {
+        for args in [
+            &["automation", "create", "--after", "20m", "--note", "看 CI"][..],
+            &["automation", "create", "--at", "2026-12-06T09:00:00+08:00"],
+            &["automation", "create", "--every", "1h", "--item", "g-1"],
+            &[
+                "automation",
+                "create",
+                "--cron",
+                "0 9 * * *",
+                "--timezone",
+                "UTC",
+                "--item",
+                "g-1",
+            ],
+            &["automation", "list", "--all"],
+            &["automation", "show", "a7"],
+            &["automation", "remove", "a7"],
+            &["automation", "run", "g-1"],
+            &["automation", "runs", "g-1"],
+            &["automation", "migrate-areas"],
+            &["worker", "start", "--title", "排查", "--fork"],
+            &[
+                "worker", "start", "--title", "排查", "--model", "fast", "--effort", "low",
+                "--again",
+            ],
+            &["worker", "send", "#k3x9qa"],
+            &["worker", "status", "k3x9qa"],
+            &["worker", "list", "--all"],
+            &["worker", "stop", "k3x9qa"],
+            &["task", "stop", "k3x9qa"],
+            &[
+                "monitor",
+                "start",
+                "--title",
+                "CI",
+                "--timeout",
+                "30m",
+                "--on-exit",
+                "--",
+                "gh",
+                "pr",
+                "checks",
+            ],
+            &[
+                "monitor",
+                "start",
+                "--title",
+                "CI",
+                "--resume-after-restart",
+                "--",
+                "poll.sh",
+            ],
+        ] {
+            let argv = std::iter::once("komo").chain(args.iter().copied());
+            assert!(Cli::try_parse_from(argv).is_ok(), "{args:?}");
+        }
+        for args in [
+            &["automation", "create"][..],
+            &["automation", "create", "--after", "20m", "--every", "1h"],
+            &["automation", "create", "--at", "x", "--cron", "* * * * *"],
+            &["monitor", "start", "--title", "CI"],
+        ] {
+            let argv = std::iter::once("komo").chain(args.iter().copied());
+            assert!(Cli::try_parse_from(argv).is_err(), "{args:?} 该被拒");
         }
     }
 

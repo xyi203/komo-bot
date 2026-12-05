@@ -88,7 +88,10 @@ Gateway 持有模型连接、数据库与提交线、工具环境和运行状态
 | `komo session search 关键词 [--limit N]`         | 跨会话找回：在会话标题与正文里找，给会话、片段与能接着查的 ID（§8.11「跨会话找回」） |
 | `komo monitor list [--all]`                   | 监听清单（`monitor` 挂的与转后台的 bash）：短号、已跑多久、距截止、标题、挂它的会话、脚本；只读（`docs/monitor.md`） |
 | `komo monitor stop HANDLE`                    | 操作者停一个监听（`POST /v1/monitors/{handle}/stop`），结束消息交回挂它的会话（`docs/monitor.md` §2） |
-| `komo task stop ID`                           | 停下一个后台任务（短号或会话 id，`POST /v1/tasks/{id}/stop` → `DurableCore::stop_task`）：撤回排队输入、停名下监听、取消当前一轮 |
+| `komo worker stop ID`（旧名 `komo task stop`） | 停下一个后台 worker（短号或会话 id，`POST /v1/tasks/{id}/stop` → `DurableCore::stop_task`）：撤回排队输入、停名下监听、取消当前一轮、取消名下待触发的 automation |
+| `komo worker start/send/status/list`          | 编排命令（`docs/lean.md` §2.2）：`start` / `send` 只在 Run 里跑，Gateway 核对 `KOMO_RUN` 是当前 Run；请求键 `cli:{run}:{sha256}`，同键重发不再产生效果 |
+| `komo monitor start --title T -- 脚本`        | 在 Run 里挂监听（`POST /v1/monitors`）；`--on-exit` 的进程那一半属阶段 3，未接上时被拒 |
+| `komo automation create/list/show/remove/run/runs` | 一次性（`--after`/`--at`，`komo.wakes` 与 `wake.fire`）与重复（`--every`/`--cron`，Cron，挂 `--item`）；取代 `komo goal`/`area` 的 `schedule` / `unschedule` / `run` |
 | `komo session delete/purge SESSION_ID`       | 逻辑删除（`closing` → `deleted`）与回收（`purged`）。**删除只有这一条路**：`--now` 把未完成 Run 各写一条明确取消，`purge` 前先算引用（§8.10） |
 | `komo session export SESSION_ID [-o FILE]`   | 导出成 pi v3 树形 JSONL（header + 全部分支 entry，当前位置落在末条；blob 保持引用，`komoBlobRoot` 指向 Session 目录）；默认写 stdout，只读，不导入（`docs/storage-durable.md` §9 D6） |
 | `komo run inspect RUN_ID`                    | 查看执行过程、工具结果与产物                                                |
@@ -97,7 +100,7 @@ Gateway 持有模型连接、数据库与提交线、工具环境和运行状态
 | `komo gateway --foreground`                  | 前台运行 Gateway，供服务管理器及调试使用                                    |
 | `komo gateway status/stop/restart`           | 管理后台进程。在 Gateway 自己的 `bash` 里跑 `stop` / `restart`（模型发起的都算）不当场做，推迟到这条命令结束、结果记进会话之后（见下文"在 Gateway 里重启自己"） |
 | `komo intervention list/show/answer`         | 待处理清单：结果不明、阻塞两类一张表；等价于聊天里的 `/pending` 与 `/answer`（§7.5、§11.3） |
-| （无 `komo cron`）                          | 2026-11-14 起定时并进目标：设置、暂停 / 恢复、去掉、立刻触发都是 `komo goal|area schedule / unschedule / run`（见下一行；`docs/redesign.md` P8） |
+| （无 `komo cron`）                          | 2026-11-14 起定时并进目标；2026-12 起设置、去掉、立刻触发都是 `komo automation …`（`schedule` / `unschedule` / `run` 已从 item、area 上去掉，`add --schedule` 仍可随事项一起给；`docs/redesign.md` P8、`docs/lean.md`） |
 | `komo memory list/search/show`               | 查看自动记忆、来源与确认状态；`--include-archived` 带上随事项结案归档的条目（默认不列，`--state archived` 明确问时不受限）；search 支持 hybrid / keyword / vector，输出同 `list --full` 的列、约定与线索分开列；list --full 一条一行不截断，列为 `id@版本 状态 来源 确认 用量 使用方式 条件 归属 正文`（无条件、无归属写 `-`，旧条目使用方式写「未分类」）；show 同样显示使用方式与条件。在 Run 里（bash 子进程带 `KOMO_SESSION`）跑 list / search 时按该会话 Profile 放行的作用域答（`memory = off` 的会话被拒），输出首行是宿主标记「记忆查询结果：已有记忆，不是新证据」，提取不把它当证据（`docs/memory.md` §9.4）；终端里不带会话，照旧 |
 | `komo memory add`                            | 手动记一条（§9.3）；在 Run 里（带 `KOMO_SESSION` / `KOMO_RUN`）记成未确认、引用户原话，终端里直接记成已确认；`--application convention --applies-when "条件"` 记成长期约定，省略记成线索（`docs/memory.md` §9.2）；`--for <事项 id>` 记明为哪件目标或领域记的（事项要存在且未结案） |
 | `komo memory confirm/forget`                 | 确认具体版本或停用自动记忆；不删除 Memos 原文                               |

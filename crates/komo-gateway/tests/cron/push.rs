@@ -20,7 +20,6 @@ use ring::hkdf::{HKDF_SHA256, KeyType, Salt};
 use ring::rand::{SecureRandom, SystemRandom};
 use ring::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey as SigKey};
 
-use crate::confirm::{bump_then, outward_home};
 use crate::harness::*;
 
 const SUBJECT: &str = "mailto:ops@example.com";
@@ -230,59 +229,6 @@ async fn fire_and_finish(gw: &Gw) {
 
 // ---------------------------------------------------------------- 测试
 
-/// 停住的提问（定时 Run 要调对外工具）推一次：负载能解开、VAPID 对得上；重启后补投判重，不再推第二次。
-#[tokio::test]
-async fn a_stopped_ask_pushes_once_and_a_replay_after_restart_does_not_push_again() {
-    let (home, _counter) = outward_home(&push_section());
-    let (origin, sink) = spawn_push_service().await;
-    let gw = home.start(bump_then("加好了")).await;
-    let mut browser = Browser::new();
-    subscribe_direct(&gw, &format!("{origin}/ok"), &browser).await;
-
-    let job = gw
-        .add_job(serde_json::json!({
-            "name": "bump-daily", "schedule": "0 9 * * *", "timezone": "Asia/Shanghai",
-            "prompt": "加一",
-        }))
-        .await;
-    gw.make_due(&job.id).await;
-    let run = gw.tick().await.fired[0].run.clone();
-    gw.wait_intervention(&run).await;
-    eventually("推送到了", || sink.count() == 1).await;
-
-    {
-        let hits = sink.0.lock().unwrap();
-        let hit = &hits[0];
-        assert_eq!(hit.path, "/ok");
-        assert_vapid(&gw, hit, &origin).await;
-        let payload: serde_json::Value =
-            serde_json::from_slice(&browser.decrypt(&hit.body)).expect("负载是 JSON");
-        assert_eq!(payload["title"], "Komo 在等你");
-        assert_eq!(payload["url"], "/", "没绑支线：回主对话");
-        assert!(
-            payload["body"]
-                .as_str()
-                .unwrap()
-                .contains("mcp__demo__bump"),
-            "{payload}"
-        );
-        assert!(
-            payload["tag"]
-                .as_str()
-                .unwrap()
-                .starts_with("intervention:")
-        );
-    }
-
-    // 重启：启动时把没答复的介入回放一遍，那句话已经在了（判重），不再推。
-    gw.stop().await;
-    let gw = home.start(bump_then("不会用到")).await;
-    assert_eq!(subscriptions(&gw).await.len(), 1, "订阅落盘，重启后还在");
-    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
-    assert_eq!(sink.count(), 1, "重复投递不再推：{:?}", sink.paths());
-    gw.stop().await;
-}
-
 /// 定时结果推一次；推送服务回 410 的订阅被删掉，回 200 的留着；订阅整体失败不影响把话投进对话。
 /// 操作者自己发起的那一轮不推。
 #[tokio::test]
@@ -309,6 +255,7 @@ async fn a_cron_result_pushes_a_dead_subscription_is_dropped_and_the_operators_o
         let mut alive = alive;
         let hits = sink.0.lock().unwrap();
         let hit = hits.iter().find(|h| h.path == "/ok").unwrap();
+        assert_vapid(&gw, hit, &origin).await;
         let payload: serde_json::Value = serde_json::from_slice(&alive.decrypt(&hit.body)).unwrap();
         assert_eq!(payload["title"], "Komo 的定时任务");
         assert!(payload["body"].as_str().unwrap().contains("整理好了"));

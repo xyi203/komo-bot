@@ -103,6 +103,44 @@ async fn lines_come_back_as_inputs_and_the_exit_is_reported() {
     gateway.stop().await;
 }
 
+/// `--on-exit`：中途的输出不交回，进程退出时只唤醒一次，那条消息带退出码和输出末尾。
+#[tokio::test]
+async fn an_on_exit_monitor_wakes_once_with_the_exit_code_and_the_output_tail() {
+    let llm = MonitorLlm::new(Duration::ZERO);
+    let mut gateway = start(&llm, None).await;
+
+    let (_session, id) = arm_with(
+        &gateway,
+        "等退出",
+        "for i in 1 2 3; do echo tick $i; sleep 0.3; done; echo boom >&2; exit 3",
+    )
+    .await;
+    wait_keyed(&gateway, "monitor-end:", Duration::from_secs(20)).await;
+
+    assert!(
+        submissions_keyed(&gateway, "monitor:").await.is_empty(),
+        "中途的输出不该唤醒"
+    );
+    assert_eq!(submissions_keyed(&gateway, "monitor-end:").await.len(), 1);
+    let events = llm.events();
+    assert_eq!(events.len(), 1, "只唤醒一次：{events:#?}");
+    let end = &events[0];
+    assert!(
+        end.starts_with(&format!("[监听 #{id}「测试监听」")),
+        "{end}"
+    );
+    assert!(end.contains("exit=3"), "{end}");
+    for tick in ["tick 1", "tick 2", "tick 3"] {
+        assert!(end.contains(tick), "输出末尾要带上 {tick}：{end}");
+    }
+    assert!(end.contains("stderr 末尾：\nboom"), "{end}");
+    let records = registry(&gateway).await;
+    assert!(records[0].on_exit, "{records:?}");
+    assert_eq!(ended_reason(&records[0]), Some("exit"), "{records:?}");
+
+    gateway.stop().await;
+}
+
 /// 模型处理得慢时，脚本这段时间出的行合进下一条，而不是按批排一串 Run。
 #[tokio::test]
 async fn lines_printed_while_an_event_is_being_handled_are_merged_into_the_next() {

@@ -476,6 +476,46 @@ fn a_known_key_with_the_wrong_type_still_refuses_the_load() {
 }
 
 #[test]
+fn the_script_timeout_caps_default_to_ten_minutes_and_two_hours_and_are_read_from_execution() {
+    let fixture = Fixture::valid();
+    write(
+        &fixture.sources().config,
+        &Fixture::config_text("chat-a", "medium"),
+    );
+    let loaded = load_config(&fixture.options()).unwrap();
+    assert_eq!(loaded.snapshot.execution.script_timeout_max_secs, 600);
+    assert_eq!(
+        loaded.snapshot.execution.worker_script_timeout_max_secs,
+        7200
+    );
+
+    let mut text = Fixture::config_text("chat-a", "medium");
+    text.push_str(
+        "\n[execution]\nscript_timeout_max_secs = 300\nworker_script_timeout_max_secs = 3600\n",
+    );
+    write(&fixture.sources().config, &text);
+    let loaded = load_config(&fixture.options()).unwrap();
+    assert_eq!(loaded.snapshot.execution.script_timeout_max_secs, 300);
+    assert_eq!(
+        loaded.snapshot.execution.worker_script_timeout_max_secs,
+        3600
+    );
+
+    let mut text = Fixture::config_text("chat-a", "medium");
+    text.push_str("\n[execution]\nscript_timeout_max_secs = 0\n");
+    write(&fixture.sources().config, &text);
+    let loaded = load_config(&fixture.options()).unwrap();
+    assert!(
+        loaded
+            .issues
+            .iter()
+            .any(|issue| issue.key.as_str() == "execution.script_timeout_max_secs"),
+        "{:?}",
+        loaded.issues
+    );
+}
+
+#[test]
 fn the_call_timeout_is_read_from_the_execution_section() {
     let fixture = Fixture::valid();
     let mut text = Fixture::config_text("chat-a", "medium");

@@ -330,6 +330,8 @@ pub(super) struct ExecutionSection {
     pub decay_head_bytes: Option<usize>,
     pub decay_tail_bytes: Option<usize>,
     pub confirm_timeout_mins: Option<u64>,
+    pub script_timeout_max_secs: Option<u64>,
+    pub worker_script_timeout_max_secs: Option<u64>,
 }
 
 impl ExecutionSection {
@@ -348,6 +350,12 @@ impl ExecutionSection {
             confirm_timeout_mins: self
                 .confirm_timeout_mins
                 .unwrap_or(base.confirm_timeout_mins),
+            script_timeout_max_secs: self
+                .script_timeout_max_secs
+                .unwrap_or(base.script_timeout_max_secs),
+            worker_script_timeout_max_secs: self
+                .worker_script_timeout_max_secs
+                .unwrap_or(base.worker_script_timeout_max_secs),
         }
     }
 }

@@ -24,7 +24,7 @@ use komo_kernel::types::model::ModelConfig;
 use komo_kernel::types::plan::PlanSource;
 use komo_kernel::types::resource::ResourceMounts;
 use komo_kernel::types::surface::AgentSurface;
-use komo_kernel::types::tool::{InterjectSignal, ToolDefinition, ToolExposure, WorkspaceRoot};
+use komo_kernel::types::tool::{InterjectSignal, ToolDefinition, WorkspaceRoot};
 use serde::{Deserialize, Serialize};
 
 use super::compaction::{CompactionSetup, SummaryPrompt};
@@ -133,6 +133,37 @@ pub struct ToolEnv {
     pub images: Option<Arc<dyn ImageResolver>>,
     /// 当前执行 Agent 的沙箱档位（`docs/lean.md` §2.3）。
     pub sandbox: SandboxMode,
+    /// `codemode` 脚本的墙钟上限（按会话类型，`docs/lean.md` §2.1）。
+    pub script: ScriptLimits,
+}
+
+/// `codemode` 的 `timeout_s` 上限：home 会话与 worker 会话各一个（`[execution]
+/// script_timeout_max_secs` / `worker_script_timeout_max_secs`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScriptLimits {
+    pub max: Duration,
+    /// 这个会话是 worker（没人在等，拆小或交回「受阻」），不是 home。
+    pub worker: bool,
+}
+
+impl ScriptLimits {
+    pub fn home() -> Self {
+        Self {
+            max: Duration::from_secs(
+                komo_kernel::protocol::config::DEFAULT_SCRIPT_TIMEOUT_MAX_SECS,
+            ),
+            worker: false,
+        }
+    }
+
+    pub fn worker() -> Self {
+        Self {
+            max: Duration::from_secs(
+                komo_kernel::protocol::config::DEFAULT_WORKER_SCRIPT_TIMEOUT_MAX_SECS,
+            ),
+            worker: true,
+        }
+    }
 }
 
 impl std::fmt::Debug for ToolEnv {
@@ -182,34 +213,16 @@ impl ToolSet {
         self.get("bash").is_some()
     }
 
-    /// 交给模型的工具声明：按能力面的顺序、只列直接声明（`exposure = direct`）且真有实现的。
-    /// 没有 `bash` 时 `edit` / `write` 的 `then_run` 参数一并摘掉（同 `ToolExecutor`）。
+    /// 交给模型的工具声明：只有 `codemode`（`docs/lean.md` §2.1）。能力面里的其余工具都在脚本里调，
+    /// 无人值守的 Run 也不再把对外工具提升进工具表（D5）：工具表在一个 head 内始终不变。
     pub fn definitions(&self) -> Vec<ToolDefinition> {
-        self.definitions_for(true)
-    }
-
-    /// 同 [`Self::definitions`]，无人值守的 Run（`attended = false`）再加上只在脚本里调的对外工具：
-    /// 脚本里调它们会被拒（等不了确认，`docs/confirm.md` §7），模型得在顶层调，而工具表里没有的
-    /// 名字模型不会去调。
-    pub fn definitions_for(&self, attended: bool) -> Vec<ToolDefinition> {
-        let commands = self.can_run_commands();
+        let codemode = komo_tools::tools::codemode::CODEMODE_TOOL;
         self.surface
             .names()
             .iter()
+            .filter(|name| name.as_str() == codemode)
             .filter_map(|name| self.tools.get(name))
-            .filter(|tool| tool.exposure() == ToolExposure::Direct || (!attended && tool.outward()))
-            .map(|tool| {
-                let mut definition = tool.definition();
-                if !commands
-                    && let Some(properties) = definition
-                        .parameters
-                        .get_mut("properties")
-                        .and_then(serde_json::Value::as_object_mut)
-                {
-                    properties.remove("then_run");
-                }
-                definition
-            })
+            .map(|tool| tool.definition())
             .collect()
     }
 

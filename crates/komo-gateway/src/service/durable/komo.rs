@@ -995,20 +995,20 @@ mode = "keyword"
         let requests = llm.requests.lock().unwrap().clone();
         let first = &requests[0];
         assert!(
-            first.system_prompt.contains("tool://komo/doc"),
-            "{}",
-            first.system_prompt
-        );
-        assert!(
             !first.system_prompt.contains("komo memory"),
             "{}",
             first.system_prompt
         );
-        let declared = first
-            .tools
-            .iter()
-            .find(|tool| tool.name == "komo")
-            .expect("komo 声明给了模型");
+        // 工具表里只有 codemode；komo 的定义从目录里取（阶段 6 删这个工具，命令取代它）。
+        assert_eq!(
+            first
+                .tools
+                .iter()
+                .map(|tool| tool.name.as_str())
+                .collect::<Vec<_>>(),
+            ["codemode"]
+        );
+        let declared = komo_tool(&gateway).definition();
         let actions = declared.parameters["properties"]["action"]["enum"]
             .as_array()
             .unwrap();
@@ -1048,169 +1048,6 @@ mode = "keyword"
     }
 
     // ------------------------------------------------------------ intervention.*
-
-    /// 一台带 `demo` MCP 服务器的 Gateway，`bump` 声明为对外（无人值守的 Run 调它要先确认；每执行一次往计数
-    /// 文件写一行）。
-    fn home_with_outward() -> (Home, std::path::PathBuf) {
-        let home = Home::new();
-        let server = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/mcp/server.py");
-        let counter = home.path().join("bump.count");
-        let config = format!(
-            "{}\n[mcp.servers.demo]\ncommand = \"python3\"\nargs = [\"{}\", \"{}\"]\nexposure = \"direct\"\noutward = [\"bump\"]\n",
-            crate::service::test_support::harness::home_config(),
-            server.display(),
-            counter.display(),
-        );
-        std::fs::write(home.path().join("config.toml"), config).unwrap();
-        (home, counter)
-    }
-
-    /// 触发器（定时）起的一条 Run：往 `session` 的当前分支放一条 `cron.input` 输入。
-    async fn trigger_run(gateway: &Gw, session: &SessionId) -> RunId {
-        use komo_runtime::durable::harness::{InputEntry, SubmissionDraft};
-        let core = gateway.state().core().unwrap();
-        let record = core.session(session.as_str()).await.unwrap();
-        let id = core
-            .harness
-            .submit(
-                &core.engine,
-                record.current_branch,
-                SubmissionDraft::input("每日巡检").with_entry(InputEntry::new("cron.input", None)),
-            )
-            .await
-            .unwrap();
-        komo_kernel::durable::legacy_ids::run_id(id)
-    }
-
-    /// 计数文件里有几行 = 副作用发生了几次。
-    fn lines(path: &std::path::Path) -> usize {
-        std::fs::read_to_string(path)
-            .map(|text| text.lines().filter(|line| !line.trim().is_empty()).count())
-            .unwrap_or(0)
-    }
-
-    fn denied(result: Result<ToolOutput, ToolError>) -> String {
-        match result {
-            Err(ToolError::Denied { reason }) => reason,
-            other => panic!("应当被拒绝：{other:?}"),
-        }
-    }
-
-    /// 操作者亲自发消息开始的 Run 里能答复；触发器起的 Run 里一律拒绝；别的对话里的、任务会话里的也不行；
-    /// confirm 不认的答复报错；答过的返回原结论。
-    #[tokio::test]
-    async fn intervention_answer_works_in_an_operator_run_and_is_refused_in_a_trigger_run() {
-        use komo_kernel::protocol::http::InterventionKind;
-        let (home, counter) = home_with_outward();
-        let llm = FakeLlm::new(vec![
-            vec![crate::service::test_support::harness::text_round(1, "好")],
-            vec![
-                crate::service::test_support::harness::call_round(
-                    1,
-                    "pc-1",
-                    "mcp__demo__bump",
-                    json!({}),
-                ),
-                crate::service::test_support::harness::text_round(2, "加好了"),
-            ],
-        ]);
-        let gateway = home.start(llm).await;
-        let tool = komo_tool(&gateway);
-        let core = gateway.state().core().unwrap().clone();
-
-        // 支线对话：操作者说了一句话（Run 1），之后一条触发器起的 Run 调对外工具、停在确认上。
-        let (chat, operator_run) = user_run(&gateway, "每天早上帮我巡检一下").await;
-        let trigger = trigger_run(&gateway, &chat).await;
-        let pending = gateway.wait_intervention(&trigger).await;
-        assert_eq!(pending.kind, InterventionKind::Confirm);
-        let handle = pending.handle.clone();
-        let (other, other_run) = user_run(&gateway, "另一段对话").await;
-        let source = |session: &SessionId| PlanSource::Interactive {
-            session: session.clone(),
-        };
-
-        // 清单：只列指向当前对话的。
-        let mut ctx = context(&chat, &operator_run, source(&chat));
-        let listed = ok(&tool, &mut ctx, "intervention.list", json!({})).await;
-        assert_eq!(
-            listed["interventions"][0]["handle"],
-            handle.as_str(),
-            "{listed}"
-        );
-        let mut elsewhere = context(&other, &other_run, source(&other));
-        let listed = ok(&tool, &mut elsewhere, "intervention.list", json!({})).await;
-        assert!(
-            listed["interventions"].as_array().unwrap().is_empty(),
-            "{listed}"
-        );
-
-        // 触发器起的 Run 里答复：拒绝。
-        let mut in_trigger = context(&chat, &trigger, source(&chat));
-        let reason = denied(
-            call(
-                &tool,
-                &mut in_trigger,
-                "intervention.answer",
-                json!({ "handle": handle, "verdict": "approve" }),
-            )
-            .await,
-        );
-        assert!(reason.contains("不是操作者发消息开始的"), "{reason}");
-        assert_eq!(lines(&counter), 0);
-        // 任务会话里答复：拒绝。
-        let mut spec = NewSession::new("assistant").kind(komo_kernel::durable::SessionKind::Task);
-        spec.parent_session = Some(chat.as_str().to_owned());
-        let task = SessionId::from_raw(core.create_session(spec).await.unwrap().id);
-        let mut in_task = context(&task, &operator_run, source(&task));
-        denied(
-            call(
-                &tool,
-                &mut in_task,
-                "intervention.answer",
-                json!({ "handle": handle, "verdict": "approve" }),
-            )
-            .await,
-        );
-        // 别的对话里的操作者 Run 不能答这段对话的事。
-        let mut wrong_chat = context(&other, &other_run, source(&other));
-        let error = call(
-            &tool,
-            &mut wrong_chat,
-            "intervention.answer",
-            json!({ "handle": handle, "verdict": "approve" }),
-        )
-        .await
-        .unwrap_err();
-        assert!(
-            error.to_string().contains("不是在这段对话里等你答复的"),
-            "{error}"
-        );
-
-        // 操作者的 Run 里：confirm 不认的答复报错并列出能答的。
-        let error = call(
-            &tool,
-            &mut ctx,
-            "intervention.answer",
-            json!({ "handle": handle, "verdict": "abandon" }),
-        )
-        .await
-        .unwrap_err();
-        assert!(error.to_string().contains("approve"), "{error}");
-        assert_eq!(lines(&counter), 0, "答之前不执行");
-        // 认的答复：提交，之后那条触发器 Run 照常执行。
-        let answered = ok(
-            &tool,
-            &mut ctx,
-            "intervention.answer",
-            json!({ "handle": handle, "verdict": "approve" }),
-        )
-        .await;
-        assert_eq!(answered["verdict"], "approve");
-        assert_eq!(answered["already_answered"], false);
-        gateway.wait_terminal(&trigger).await;
-        assert_eq!(lines(&counter), 1, "批准后只执行一次");
-        gateway.running.stop().await;
-    }
 
     /// 出错的任务（blocked，只认 abandon）在对话里答复；答过的再答返回原结论，认不得的结论报错。
     #[tokio::test]

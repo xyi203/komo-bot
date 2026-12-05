@@ -130,6 +130,10 @@ pub enum Operation {
         /// JSON，旧计划的哈希不变。
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         resume_after_restart: bool,
+        /// 只在进程退出时唤醒一次（带退出码和输出末尾），中途的输出不交回（`docs/lean.md` §2.2
+        /// `--on-exit`）。`false` 不进 JSON，旧计划的哈希不变。
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        on_exit: bool,
     },
     /// 停掉这个会话挂着的一个监听。`monitor_id` 是模型给的短号原文。
     MonitorStop { monitor_id: String },
@@ -155,9 +159,21 @@ pub enum Operation {
     Komo { action: String },
     /// 一段在 djs 里跑的 TypeScript / JavaScript 脚本（`docs/codemode.md`）。
     ///
-    /// 脚本自己碰不到文件、网络与进程；工具调用经 executor 的 durable journal。
-    /// 允许只读操作及 MCP（包括写操作），所以整段是调度屏障；恢复接回已记录子结果。
-    Codemode { code: String },
+    /// 脚本自己碰不到文件、网络与进程；每个工具调用是名下的一个嵌套任务。允许读写文件、shell
+    /// 与 MCP，所以整段是调度屏障；被重启打断时不重放，只报已执行的子调用（`docs/lean.md` §2.1）。
+    Codemode {
+        code: String,
+        /// 墙钟上限（秒）：到点杀掉脚本与它在跑的子进程组，不转后台。
+        #[serde(default = "default_script_timeout_secs")]
+        timeout_secs: u64,
+    },
+}
+
+/// `codemode` 的 `timeout_s` 省略时的默认值。
+pub const DEFAULT_SCRIPT_TIMEOUT_SECS: u64 = 120;
+
+fn default_script_timeout_secs() -> u64 {
+    DEFAULT_SCRIPT_TIMEOUT_SECS
 }
 
 impl Operation {}

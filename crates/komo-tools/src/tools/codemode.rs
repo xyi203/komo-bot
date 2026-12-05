@@ -17,12 +17,13 @@ use super::{normalized, parse_args, plan_time};
 
 pub const CODEMODE_TOOL: &str = "codemode";
 
-/// 脚本里调不了的：脚本自己，以及不挂进脚本的 `rg` / `write`（搜索用 `$`rg …``，
+/// 脚本里调不了的：编排操作（派 worker、挂监听只走 shell 里的 `komo worker` / `komo monitor`）、脚本自己，
+/// 以及不挂进脚本的 `rg` / `write`（搜索用 `$`rg …``，
 /// 写文件用 `edit` 或 shell；`docs/lean.md` §2.1）。
 ///
 /// 执行器用它把这些名字挡在 `TOOLS` 与子调用之外；`prepare` 在脚本跑起来之前拒绝
 /// 字面调用，避免执行到一半才发现不支持、前面的副作用却已经发生。
-pub const NOT_IN_SCRIPTS: &[&str] = &["codemode", "rg", "write"];
+pub const NOT_IN_SCRIPTS: &[&str] = &["codemode", "task", "monitor", "monitor_stop", "rg", "write"];
 
 /// `tool://codemode/doc` 的长说明：不进工具定义（`ToolDefinition::doc`）。
 const CODEMODE_DOC: &str = "\
@@ -190,8 +191,8 @@ impl Tool for CodemodeTool {
 
 /// 脚本正文里出现的 `tools.<名字>(`，名字在 [`NOT_IN_SCRIPTS`] 里的那些（去重、按出现顺序）。
 ///
-/// 只认字面点访问，不解析 JS：`tools["write"]` 这种绕法认不出，执行器照样会在那一次子调用上拒
-/// （同时 `tools` Proxy 里本来也没有这个键）。前面紧挨着标识符字符的不算（`mytools.write(` 不是我们的 `tools`）。
+/// 只认字面点访问，不解析 JS：`tools["task"]` 这种绕法认不出，执行器照样会在那一次子调用上拒
+/// （同时 `tools` Proxy 里本来也没有这个键）。前面紧挨着标识符字符的不算（`mytools.task(` 不是我们的 `tools`）。
 fn refused_calls(code: &str) -> Vec<&'static str> {
     let is_ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
     let mut out: Vec<&'static str> = Vec::new();
@@ -219,13 +220,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn recursive_and_unmounted_tools_are_found_before_the_script_runs() {
+    fn orchestration_and_recursive_scripts_are_found_before_the_script_runs() {
         let code = "await tools.edit({ path: 'a', edits: [] });\n\
                     await tools.write({ path: 'b', content: 'x' });\n\
+                    await tools.task({ prompt: 'x' });\n\
                     await tools.rg({ pattern: 'x' });\n\
                     await tools.codemode({ code: 'x' });\n\
-                    await tools.rg({ pattern: 'y' });";
-        assert_eq!(refused_calls(code), vec!["write", "rg", "codemode"]);
+                    await tools.monitor({ command: 'x', title: 't' });\n\
+                    await tools.monitor_stop({ monitor_id: '1' });\n\
+                    await tools.task({ prompt: 'y' });";
+        assert_eq!(
+            refused_calls(code),
+            vec!["write", "task", "rg", "codemode", "monitor", "monitor_stop"]
+        );
     }
 
     #[test]
@@ -234,8 +241,8 @@ mod tests {
                     await tools.bash({ command: 'echo hi' });\n\
                     await tools.read({ path: 'a' });\n\
                     await tools.mcp__devops_mcp_prod__issue_get_info({ key: 'GD-1' });\n\
-                    mytools.write({ path: 'x' });\n\
-                    console.log(tools.write_history);";
+                    mytools.task({ prompt: 'x' });\n\
+                    console.log(tools.task_history);";
         assert!(refused_calls(code).is_empty());
     }
 }

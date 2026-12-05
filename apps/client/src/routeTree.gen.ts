@@ -19,7 +19,6 @@ import { Route as AppGoalsIdRouteImport } from './routes/_app/goals/$id'
 import { Route as AppMattersIndexRouteImport } from './routes/_app/matters/index'
 import { Route as AppMattersIdRouteImport } from './routes/_app/matters/$id'
 import { Route as AppMemoryIndexRouteImport } from './routes/_app/memory/index'
-import { Route as AppMemoryIdRouteImport } from './routes/_app/memory/$id'
 import { Route as AppSessionsSessionIdRouteImport } from './routes/_app/sessions.$sessionId'
 import { Route as AppSettingsIndexRouteImport } from './routes/_app/settings/index'
 import { Route as AppSettingsSectionRouteImport } from './routes/_app/settings/$section'
@@ -73,11 +72,6 @@ const AppMemoryIndexRoute = AppMemoryIndexRouteImport.update({
   path: '/memory/',
   getParentRoute: () => AppRoute,
 } as any)
-const AppMemoryIdRoute = AppMemoryIdRouteImport.update({
-  id: '/memory/$id',
-  path: '/memory/$id',
-  getParentRoute: () => AppRoute,
-} as any)
 const AppSessionsSessionIdRoute = AppSessionsSessionIdRouteImport.update({
   id: '/sessions/$sessionId',
   path: '/sessions/$sessionId',
@@ -100,7 +94,6 @@ export interface FileRoutesByFullPath {
   '/chats/new': typeof AppChatsNewRoute
   '/goals/$id': typeof AppGoalsIdRoute
   '/matters/$id': typeof AppMattersIdRoute
-  '/memory/$id': typeof AppMemoryIdRoute
   '/sessions/$sessionId': typeof AppSessionsSessionIdRoute
   '/settings/$section': typeof AppSettingsSectionRoute
   '/chats/': typeof AppChatsIndexRoute
@@ -115,7 +108,6 @@ export interface FileRoutesByTo {
   '/chats/new': typeof AppChatsNewRoute
   '/goals/$id': typeof AppGoalsIdRoute
   '/matters/$id': typeof AppMattersIdRoute
-  '/memory/$id': typeof AppMemoryIdRoute
   '/sessions/$sessionId': typeof AppSessionsSessionIdRoute
   '/settings/$section': typeof AppSettingsSectionRoute
   '/chats': typeof AppChatsIndexRoute
@@ -132,7 +124,6 @@ export interface FileRoutesById {
   '/_app/chats/new': typeof AppChatsNewRoute
   '/_app/goals/$id': typeof AppGoalsIdRoute
   '/_app/matters/$id': typeof AppMattersIdRoute
-  '/_app/memory/$id': typeof AppMemoryIdRoute
   '/_app/sessions/$sessionId': typeof AppSessionsSessionIdRoute
   '/_app/settings/$section': typeof AppSettingsSectionRoute
   '/_app/chats/': typeof AppChatsIndexRoute
@@ -149,7 +140,6 @@ export interface FileRouteTypes {
     | '/chats/new'
     | '/goals/$id'
     | '/matters/$id'
-    | '/memory/$id'
     | '/sessions/$sessionId'
     | '/settings/$section'
     | '/chats/'
@@ -164,7 +154,6 @@ export interface FileRouteTypes {
     | '/chats/new'
     | '/goals/$id'
     | '/matters/$id'
-    | '/memory/$id'
     | '/sessions/$sessionId'
     | '/settings/$section'
     | '/chats'
@@ -180,7 +169,6 @@ export interface FileRouteTypes {
     | '/_app/chats/new'
     | '/_app/goals/$id'
     | '/_app/matters/$id'
-    | '/_app/memory/$id'
     | '/_app/sessions/$sessionId'
     | '/_app/settings/$section'
     | '/_app/chats/'
@@ -266,13 +254,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppMemoryIndexRouteImport
       parentRoute: typeof AppRoute
     }
-    '/_app/memory/$id': {
-      id: '/_app/memory/$id'
-      path: '/memory/$id'
-      fullPath: '/memory/$id'
-      preLoaderRoute: typeof AppMemoryIdRouteImport
-      parentRoute: typeof AppRoute
-    }
     '/_app/sessions/$sessionId': {
       id: '/_app/sessions/$sessionId'
       path: '/sessions/$sessionId'
@@ -303,7 +284,6 @@ interface AppRouteChildren {
   AppChatsNewRoute: typeof AppChatsNewRoute
   AppGoalsIdRoute: typeof AppGoalsIdRoute
   AppMattersIdRoute: typeof AppMattersIdRoute
-  AppMemoryIdRoute: typeof AppMemoryIdRoute
   AppSessionsSessionIdRoute: typeof AppSessionsSessionIdRoute
   AppSettingsSectionRoute: typeof AppSettingsSectionRoute
   AppChatsIndexRoute: typeof AppChatsIndexRoute
@@ -319,7 +299,6 @@ const AppRouteChildren: AppRouteChildren = {
   AppChatsNewRoute: AppChatsNewRoute,
   AppGoalsIdRoute: AppGoalsIdRoute,
   AppMattersIdRoute: AppMattersIdRoute,
-  AppMemoryIdRoute: AppMemoryIdRoute,
   AppSessionsSessionIdRoute: AppSessionsSessionIdRoute,
   AppSettingsSectionRoute: AppSettingsSectionRoute,
   AppChatsIndexRoute: AppChatsIndexRoute,

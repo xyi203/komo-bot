@@ -3,13 +3,17 @@ import type { ProviderMemory } from "./ProviderMemory";
 
 export type ProviderMemoryList = { 
 /**
- * 装的是哪家（`hindsight`）；没装外部提供方是 `None`，其余字段都空。
+ * 装的是哪家（`hindsight`）；没配记忆服务是 `None`，其余字段都空。
  */
 provider?: string, 
 /**
- * 主用模式：线索召回用的就是它；否则是影子模式，只记录不注入。
+ * 记忆服务的地址（`[memory.hindsight] url`，只读，改要去 config.toml）。
  */
-primary: boolean, items: Array<ProviderMemory>, 
+url?: string, 
+/**
+ * 它自带控制台的地址（同一台机器的 9999 端口）：删除与编辑去那里，komo 不重做。
+ */
+console_url?: string, items: Array<ProviderMemory>, 
 /**
  * 符合条件的总数（不只这一页）。
  */

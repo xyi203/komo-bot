@@ -1,5 +1,5 @@
 import type { WireEvent } from "@komo/protocol";
-import type { MemoryBrief, SessionTree } from "@komo/api";
+import type { SessionTree } from "@komo/api";
 import { formatList } from "@/lib/format";
 import { m } from "@/paraglide/messages.js";
 import { injectedUses, payload, thinkingOf, type AssistantPayload, type RunPayload, type ToolResultPayload } from "../conversation/events";
@@ -186,7 +186,6 @@ export function traceOf(
   events: readonly WireEvent[],
   liveRuns: ReadonlyMap<string, unknown>,
   tree: SessionTree | undefined,
-  memories: ReadonlyMap<string, MemoryBrief>,
 ): Trace {
   const rows: Draft<TraceRow>[] = [];
   const calls = new Map<string, CallRecord>();
@@ -235,7 +234,7 @@ export function traceOf(
             id: e.event_id,
             n,
             at: e.at,
-            text: m.trace_recall({ count: uses.length, list: uses.map((u) => memories.get(u.memory)?.content ?? u.text ?? u.memory).join("；") }),
+            text: m.trace_recall({ count: uses.length, list: uses.map((u) => u.text ?? u.memory).join("；") }),
           });
         }
         break;

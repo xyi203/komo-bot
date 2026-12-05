@@ -165,19 +165,10 @@
   "config_compaction_desc": "上下文快满时，把早先的对话压成一段摘要。",
   "config_done_default": "{label}回到了默认",
   "config_done_set": "{label}改好了",
-  "config_embed_restart": "记忆用的向量模型要重启 Gateway 才换上：在终端跑 komo gateway restart。重启后自动按新模型补建索引，建好之前检索只用关键词；相关度门槛是按旧模型校准的，换了模型可能要重调。",
   "config_issue_error": "错误",
   "config_issue_warning": "提醒",
   "config_load_error": "配置没取到：{message}。",
   "config_loaded_at": "生效的配置装于 {time}。",
-  "config_memory_embedding": "记忆用的向量模型",
-  "config_memory_embedding_desc": "检索时把文字变成向量。换了要重启 Gateway 才生效。",
-  "config_memory_embedding_none": "不设（只按关键词检索）",
-  "config_memory_enabled": "记忆",
-  "config_memory_enabled_desc": "从对话里提取偏好、约定与结论，用得上时带进对话。",
-  "config_memory_model": "记忆用的模型",
-  "config_memory_model_desc": "提取和整理记忆时用哪个模型；不设就跟默认模型。",
-  "config_memory_model_follow": "跟默认模型（{model}）",
   "config_receipt_reloaded": "{done}。重载装上了。",
   "config_receipt_reloaded_changed": "{done}。重载装上了，变了 {count} 个键。",
   "config_receipt_start_only": "其中 {keys} 要重启 Gateway 才生效。",
@@ -346,7 +337,6 @@
   "goal_hide_rest": "收起不再追踪的",
   "goal_list_error": "目标没取到：{message}。",
   "goal_load_error": "这个目标没取到：{message}。",
-  "goal_memories_empty": "还没有。Komo 记下相关的新观察时，会挂到进行中的目标下。",
   "goal_monitor_ended": "已结束",
   "goal_monitor_running": "在盯着",
   "goal_monitors": "监听",
@@ -414,21 +404,6 @@
   "matter_act_wait_edit": "改在等什么",
   "matter_busy_edit": "正在改",
   "matter_closed_on": "结案 {date}",
-  "matter_closure_archived": [
-    {
-      "declarations": [
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
-      "match": {
-        "countPlural=other": "归档了 {count} 条为它记的线索。"
-      }
-    }
-  ],
-  "matter_closure_conventions": "这些约定还归属它，照常带进对话；去记忆页改归属或遗忘：",
   "matter_closure_linked": [
     {
       "declarations": [
@@ -440,20 +415,6 @@
       ],
       "match": {
         "countPlural=other": "还挂着 {count} 个触发器，没删；不用了就在下面摘下。"
-      }
-    }
-  ],
-  "matter_closure_restored": [
-    {
-      "declarations": [
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
-      "match": {
-        "countPlural=other": "恢复了 {count} 条归档的线索。"
       }
     }
   ],
@@ -521,7 +482,6 @@
   "matter_kv_closed": "结案",
   "matter_kv_created": "新建",
   "matter_kv_updated": "更新",
-  "matter_memories": "为它记的记忆",
   "matter_new_busy": "正在建",
   "matter_new_button": "新建",
   "matter_new_due": "截止日期（可不填）",
@@ -569,131 +529,14 @@
   "mcp_tools_after_connect": "连上之后这里列出它的工具。",
   "mcp_way_local": "本机进程",
   "mcp_way_remote": "远程",
-  "memindex_covered": "已索引 {indexed} / {total} 条生效的",
-  "memindex_load_error": "记忆索引没取到：{message}。",
-  "memindex_rebuild": "重建索引",
-  "memindex_rebuild_accepted": "已提交重建（代次 {generation}），后台跑完前检索按关键词降级。",
-  "memindex_rebuild_failed": "没提交：{message}",
-  "memindex_rebuild_running": "已经有一次重建在跑，没有再起一个。",
-  "memindex_rebuilding": "正在提交",
-  "memindex_state_building": "正在建",
-  "memindex_state_failed": "不可用",
-  "memindex_state_ready": "就绪",
-  "memindex_state_unconfigured": "没配向量模型",
-  "memory_act_confirm": "确认第 {revision} 版",
-  "memory_act_forget": "遗忘第 {revision} 版",
-  "memory_act_forget_ask": "遗忘这条",
-  "memory_act_to_convention": "改成约定",
-  "memory_act_to_reference": "改成线索",
-  "memory_add": "记一条",
-  "memory_add_application": "怎么用",
-  "memory_add_busy": "正在记",
-  "memory_add_content": "内容",
-  "memory_add_content_ph": "一句话，单一的一件事",
-  "memory_add_convention": "约定：条件成立就照做",
-  "memory_add_hint": "你在这里记的算你亲口说的，直接记成已确认。",
-  "memory_add_kind": "种类",
-  "memory_add_reference": "线索：查找与判断时参考",
-  "memory_add_scope": "作用域",
-  "memory_add_submit": "记下",
-  "memory_add_title": "记一条",
-  "memory_applies_when": "适用于",
-  "memory_back": "回到列表",
-  "memory_chain_other": "另一条",
-  "memory_chain_superseded_by": "被这条取代：",
-  "memory_chain_supersedes": "取代了",
-  "memory_chart_aria": [
-    {
-      "declarations": [
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
-      "match": {
-        "countPlural=one": "{count} 条记忆按记下的日子排开",
-        "countPlural=other": "{count} 条记忆按记下的日子排开"
-      }
-    }
-  ],
-  "memory_chart_dot": "{content}（{state}，带上 {count} 次）",
-  "memory_chart_empty": "还没有记忆：对话空闲一会儿后，komo 会从里面整理出偏好、事实和经验。",
-  "memory_chart_note": "一个点一条记忆，按记下的日子排；点越大，带进对话的次数越多。",
-  "memory_chart_title": "攒下的记忆",
-  "memory_chart_today": "今天",
-  "memory_chart_week": "{date}那周",
-  "memory_confirm_title": "确认第 {revision} 版的文字",
-  "memory_confirmed": "已确认",
-  "memory_detail_label": "这条记忆",
-  "memory_evidence": "证据",
-  "memory_evidence_memos": "Memos 记录",
-  "memory_evidence_none": "没有事件证据：这条是你在终端或这里亲手记的。",
-  "memory_evidence_session_gone": "会话已不在列表里",
-  "memory_fail_add": "没记下：{message}",
-  "memory_fail_classify": "没改成：{message}",
-  "memory_fail_confirm": "没确认成：{message}",
-  "memory_fail_forget": "没遗忘成：{message}",
-  "memory_fail_restore": "没恢复成：{message}",
   "memory_finding_error": "记忆没取到。",
-  "memory_finding_none": "现在没有生效的记忆：对话空闲后，komo 会从里面整理。",
-  "memory_forget_note": "遗忘后这条不再带进对话，同一来源也不会再被整理出来。原对话不删。",
-  "memory_hint_archived": "所属的事结案后归档；重开那件事时恢复。",
-  "memory_hint_superseded": "被新的一条取代，不再带上。",
-  "memory_index_building": " · 索引正在建",
-  "memory_index_degraded": "检索降级了：{reason}",
-  "memory_index_failed": " · 索引不可用",
-  "memory_index_line": "检索用关键词 + 向量 · {model} · 已索引 {indexed} / {total} 条生效的",
-  "memory_index_unknown": "原因没有给出",
-  "memory_kind_experience": "经验",
-  "memory_kind_fact": "事实",
-  "memory_kind_preference": "偏好",
-  "memory_kv_adopted": "用上",
-  "memory_kv_belongs": "归属",
-  "memory_kv_brought": "带上",
-  "memory_kv_kind": "种类",
-  "memory_kv_noted": "记下",
-  "memory_kv_revision": "第 {revision} 版 · {status}",
-  "memory_kv_scope": "作用域",
-  "memory_kv_source": "来源",
-  "memory_kv_source_auto": "{source}，自动整理",
-  "memory_kv_times": "{count} 次",
-  "memory_kv_times_last": "{count} 次 · 最近 {when}",
-  "memory_kv_until": "有效到",
-  "memory_kv_version": "版本",
   "memory_list_search": "检索「{query}」",
   "memory_load_error": "记忆没取到：{message}。",
-  "memory_matter_closed": "（已结案）",
-  "memory_matter_gone": "事项已不在",
-  "memory_none_always": "还没有约定：你说「以后都…」「默认…」这类话时，komo 会记成约定。",
-  "memory_none_relevant": "没有生效的线索。",
   "memory_none_search": "没有检索到相关的记忆。",
-  "memory_pick": "选一条，看它从哪来、带上过几次。",
-  "memory_prov_model_inference": "模型推断",
-  "memory_prov_tool_observation": "工具观察",
-  "memory_prov_user_statement": "用户原话",
-  "memory_restore": "恢复",
-  "memory_rung_always": "每次都带",
-  "memory_rung_out": "不再带",
-  "memory_rung_relevant": "相关才带",
   "memory_scope_agent": "Agent {id}",
-  "memory_scope_all": "全部作用域",
   "memory_scope_environment": "环境 {id}",
-  "memory_scope_label": "作用域",
   "memory_scope_personal": "个人",
   "memory_search_label": "检索记忆",
-  "memory_state_active": "生效",
-  "memory_state_archived": "已归档",
-  "memory_state_candidate": "候选",
-  "memory_state_contested": "有争议",
-  "memory_state_forgotten": "已遗忘",
-  "memory_state_superseded": "被取代",
-  "memory_unconfirmed": "未确认",
-  "memory_use_convention": "约定",
-  "memory_use_reference": "线索",
-  "memory_use_unclassified": "线索（未分类）",
-  "memory_when_label": "什么时候适用",
-  "memory_when_placeholder": "例：创建发布工单、需要选 Platform 时",
   "models_add": "添加",
   "models_add_model": "添加模型",
   "models_add_provider": "添加模型提供商",
@@ -714,7 +557,6 @@
   "models_catalog_empty": "还没有模型。",
   "models_default": "默认模型",
   "models_del_embed": "删掉向量模型 {id}；它的 key 留在环境变量里。",
-  "models_del_embed_in_use": "记忆正用着它，Gateway 会拒绝；先让记忆换一个向量模型。",
   "models_del_provider": "删掉 provider {id}；它的 API 密钥留在环境变量里。",
   "models_del_provider_used": "还有 {count} 个模型挂在它上面，Gateway 会拒绝；先在编辑里把模型目录清空，或改挂别的 provider。",
   "models_del_sure": "删掉 {id}",
@@ -745,14 +587,12 @@
   "models_embed_key_unset": "还没设置",
   "models_embed_model": "上游模型 id",
   "models_embed_name": "{label} 嵌入",
-  "models_embed_restart": "记忆用的向量模型要重启 Gateway 才换上：在终端跑 komo gateway restart。重启后自动按新模型补建索引，建好之前检索只用关键词；相关度门槛是按旧模型校准的，换了模型可能要重调。",
   "models_env_key": "凭证变量名",
   "models_env_key_ph": "留空：ID 大写_API_KEY",
   "models_fetch": "获取可用模型",
   "models_fetching": "正在获取…",
   "models_filter_label": "筛选模型",
   "models_filter_placeholder": "在 {count} 个模型里筛选",
-  "models_in_use": "记忆在用",
   "models_key_generic": "凭证",
   "models_key_login": "凭证来自 {auth} 登录",
   "models_key_missing": "缺 {name}",
@@ -819,24 +659,6 @@
   "proc_title": "过程",
   "proc_turn_of": "第 {n} 轮 / 共 {total} 轮",
   "recall_brought": "带上 {parts}",
-  "recall_conventions": [
-    {
-      "declarations": [
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
-      "match": {
-        "countPlural=one": "{count} 条约定",
-        "countPlural=other": "{count} 条约定"
-      }
-    }
-  ],
-  "recall_external_untracked": "{id}（来自 {provider}，当时没记下正文）",
-  "recall_from": "来自 {provider}",
-  "recall_missing": "{id}（库里已经没有这条）",
   "recall_references": [
     {
       "declarations": [
@@ -852,7 +674,6 @@
       }
     }
   ],
-  "recall_separator": "、",
   "reply_memories": [
     {
       "declarations": [
@@ -1108,7 +929,6 @@
   "settings_search": "搜索",
   "settings_search_none": "没有匹配的分节",
   "settings_needs_attention": "有一项要你处理",
-  "settings_index_title": "记忆索引",
   "general_language_desc": "只影响这台设备上的界面。",
   "models_default_desc": "做事和回答用它；每段支线对话里可以单独换。",
   "models_main": "主对话的模型",
@@ -1140,29 +960,8 @@
   "about_env_count": "{count} 个",
   "about_env_count_missing": "{count} 个，{missing} 个缺值",
   "about_env_manage": "管理",
-  "nav_memory_pending": "记忆，{count} 条等你过目",
   "nav_settings_issues": "设置，配置有 {count} 条提醒",
-  "memory_lead_pending": "Komo 记着 {live} 件关于你的事，新记下的 {pending} 条等你过目。",
-  "memory_lead_clear": "Komo 记着 {live} 件关于你的事，都过目了。",
-  "memory_draft": "记一下：",
-  "memory_more": "更多",
-  "memory_add_manual": "手动记一条…",
-  "memory_none_scope": "这个作用域下没有记忆。",
-  "memory_group_pending": "等你过目",
-  "memory_group_pending_sub": "新记下的，记住才会带进对话",
-  "memory_group_paused": "暂停中",
-  "memory_group_paused_sub": "候选或有争议，暂时不带",
-  "memory_group_always_sub": "约定，每次都带进对话",
-  "memory_group_relevant_sub": "线索，用得上才带",
-  "memory_show_fewer": "收起",
   "memory_show_rest": "显示其余 {count} 条",
-  "memory_tell_title": "告诉 Komo 一件事",
-  "memory_from_when": "{when}记下",
-  "memory_from_chat": "{when}，来自{chat}",
-  "memory_from_main": "主对话",
-  "memory_keep": "记住",
-  "memory_drop": "不用记",
-  "memory_row_used": "用上 {count} 次",
   "push_title": "通知",
   "push_desc": "Komo 问你一句或定时有结果时，在这台设备上发系统通知。",
   "push_unsupported": "这个浏览器或打开方式不支持通知（需要 https，桌面 App 里也没有）。",
@@ -1207,8 +1006,6 @@
   "memory_provider_kind_observation": "观察",
   "memory_provider_kind_world": "事实",
   "memory_provider_none": "这里还没有条目",
-  "memory_provider_primary": "只读 · 主用：相关线索从这里召回",
-  "memory_provider_shadow": "只读 · 影子模式：只记录对比，不带进对话",
   "new_chat_title": "想聊点什么？",
   "panel_open": "打开面板",
   "panel_close": "关闭面板",
@@ -1218,5 +1015,13 @@
   "panel_trace_hint": "整段对话的轨迹",
   "panel_browser_hint": "在 komo 里看网页",
   "panel_none_yet": "发出第一句话后可用",
-  "panel_no_changes": "还没有改过文件"
+  "panel_no_changes": "还没有改过文件",
+  "memory_finding_total": "{provider} 里存着 {total} 条记忆。",
+  "memory_open_hindsight": "在 Hindsight 中打开",
+  "memory_score": "相关度 {score}",
+  "memory_service_none": "没配记忆服务：在 config.toml 里写 [memory.hindsight] url = \"http://…:8888\"，重启后记忆才会开始积累。",
+  "memory_service_title": "记忆服务（Hindsight）",
+  "memory_service_ok": "{url} · 连得上 · 存着 {total} 条",
+  "memory_service_down": "{url} · 连不上：{message}",
+  "memory_service_error": "状态没取到：{message}"
 }

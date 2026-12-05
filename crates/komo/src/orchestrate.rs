@@ -322,7 +322,8 @@ pub enum AutomationCommand {
     /// 登记一个 automation：一次性（--after / --at，到点叫醒你）或重复（--every / --cron，接 Cron）。
     ///
     /// 一次性的只能在 komo 起的那一轮的 shell 里登记；备注从 --note 或 stdin 读，到点写进叫醒你的抬头。
-    /// 重复的要挂 --item，每次触发做什么（提示词）从 --note 或 stdin 读。
+    /// 重复的存在独立的表里，--item 只是可选的关联（关联了的跟着那个 Item 的状态走）；每次触发做什么
+    /// （提示词）从 --note 或 stdin 读。
     #[command(group(
         clap::ArgGroup::new("when")
             .required(true)
@@ -345,7 +346,7 @@ pub enum AutomationCommand {
         /// 重复的时区（IANA 名，例如 Asia/Shanghai）；省略是 UTC。
         #[arg(long)]
         timezone: Option<String>,
-        /// 挂在哪个 Item 上（重复的必给）。
+        /// 关联的 Item（可选）：关联了的，Item 搁置 / 结案后不再响。
         #[arg(long)]
         item: Option<String>,
         /// 给人看的标题。

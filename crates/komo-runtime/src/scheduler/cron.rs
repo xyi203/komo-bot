@@ -487,6 +487,7 @@ mod tests {
             notify: Default::default(),
             next_run_at,
             last_error: None,
+            item: None,
         }
     }
 

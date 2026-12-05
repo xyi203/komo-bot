@@ -17,6 +17,7 @@
 //!   自己建一半会分叉。
 
 pub mod auth_session;
+pub mod automation;
 pub mod cron_firing;
 pub mod cron_job;
 pub mod delivery;
@@ -30,6 +31,7 @@ pub mod push_subscription;
 pub mod session_kind;
 
 pub use auth_session::AuthSessionRow;
+pub use automation::AutomationRow;
 pub use cron_firing::CronFiringRow;
 pub use cron_job::CronJobRow;
 pub use delivery::DeliveryRow;
@@ -109,6 +111,7 @@ pub const TABLES: &[TableSpec] = &[
     memory_vector::SPEC,
     memory_index_generation::SPEC,
     matter::SPEC,
+    automation::SPEC,
     auth_session::SPEC,
     push_subscription::SPEC,
 ];
@@ -120,6 +123,8 @@ pub const INDEXES: &[&str] = &[
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "auth_sessions_token" ON "auth_sessions" ("token_hash")"#,
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "push_subscriptions_endpoint" ON "push_subscriptions" ("endpoint")"#,
     r#"CREATE INDEX IF NOT EXISTS "matters_next_run" ON "matters" ("next_run_at")"#,
+    r#"CREATE INDEX IF NOT EXISTS "automations_next_run" ON "automations" ("next_run_at")"#,
+    r#"CREATE INDEX IF NOT EXISTS "automations_item" ON "automations" ("item_id")"#,
     r#"CREATE INDEX IF NOT EXISTS "memory_evidence_memory" ON "memory_evidence" ("memory_id")"#,
     r#"CREATE INDEX IF NOT EXISTS "memory_vectors_memory" ON "memory_vectors" ("memory_id", "generation")"#,
 ];
@@ -136,6 +141,7 @@ pub fn model_set() -> toasty::ModelSet {
         MemoryVectorRow,
         MemoryIndexGenerationRow,
         MatterRow,
+        AutomationRow,
         AuthSessionRow,
         PushSubscriptionRow,
     )

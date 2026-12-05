@@ -77,9 +77,10 @@ pub(super) async fn schedules_of(
 
 /// 照 `spec` 造出（`existing` 为 `None`）或改出（给出的字段才改）这个目标的定时，并算好下一次。
 /// **只校验、不落库**：创建目标时先过这一关，再建目标。
-pub(super) fn build_job(
+pub(crate) fn build_job(
     state: &GatewayState,
-    matter_id: &MatterId,
+    id: CronJobId,
+    item: Option<MatterId>,
     title: &str,
     description: Option<&str>,
     existing: Option<CronJob>,
@@ -96,7 +97,7 @@ pub(super) fn build_job(
                 ));
             }
             CronJob {
-                id: CronJobId::from_raw(matter_id.as_str()),
+                id,
                 name: title.to_string(),
                 version: 1,
                 // 下面一定会被 `schedule` 换掉；占位而已。
@@ -113,6 +114,7 @@ pub(super) fn build_job(
                 notify: Default::default(),
                 next_run_at: None,
                 last_error: None,
+                item,
             }
         }
     };
@@ -227,7 +229,7 @@ pub(super) fn build_job(
 }
 
 /// 落库一个造好 / 改好的定时。只改了启停（`enabled`）不算改定义：走 `advance`，版本不动。
-pub(super) async fn store_job(
+pub(crate) async fn store_job(
     state: &GatewayState,
     job: CronJob,
     definition_changed: bool,
@@ -252,11 +254,12 @@ pub(super) fn changes_definition(spec: &ScheduleSpec) -> bool {
 
 /// 手动触发：**使用独立请求幂等键，不冒充定时触发**（§10）——键由 `CronScheduler::run_now`
 /// 自己铸，它既不写 `cron_firings` 也不推进槽位。
-pub(super) async fn run_now(
+pub(crate) async fn run_now(
     state: &Arc<GatewayState>,
-    id: &MatterId,
+    job_id: &CronJobId,
 ) -> OperationResult<ManualCronRunResponse> {
-    let job_id = CronJobId::from_raw(id.as_str());
+    let id = job_id;
+    let job_id = job_id.clone();
     // 一次性定时跑完就是 `done`，`run` 不再受理它（§10：行留着当可查询的记录，不是一个还能按的按钮）。
     let job = state
         .cron

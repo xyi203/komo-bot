@@ -246,8 +246,18 @@ pub trait CronRepo: Send + Sync {
         last_error: Option<String>,
     ) -> Result<bool, RepoError>;
 
-    /// 去掉目标的定时（目标本身与触发历史保留）；本来就没有定时答 `false`。
+    /// 去掉一个定时（它关联的事项与触发历史保留）；本来就没有答 `false`。
     async fn remove(&self, id: &CronJobId) -> Result<bool, RepoError>;
+
+    /// 关联到这个事项的定时（可能不止一个）。
+    async fn for_item(&self, item: &MatterId) -> Result<Vec<CronJob>, RepoError> {
+        Ok(self
+            .list()
+            .await?
+            .into_iter()
+            .filter(|job| job.item.as_ref() == Some(item))
+            .collect())
+    }
 
     /// 到期的 Job：只含目标还在追踪（进行中 / 等待中）、定时启用的。
     async fn due(&self, now: Timestamp) -> Result<Vec<CronJob>, RepoError>;

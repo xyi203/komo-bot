@@ -672,6 +672,7 @@ fn a_cron_list_shows_the_next_slot_and_how_far_off_it_is() {
             notify: Default::default(),
             next_run_at: Some(NOW + jiff::SignedDuration::from_hours(2)),
             last_error: None,
+            item: None,
         },
         CronJob {
             id: CronJobId::from_raw("job-2"),
@@ -690,6 +691,7 @@ fn a_cron_list_shows_the_next_slot_and_how_far_off_it_is() {
             notify: Default::default(),
             next_run_at: None,
             last_error: Some("时区 Mars/Olympus 解析不了".into()),
+            item: None,
         },
     ];
     let response = CronListResponse {
@@ -775,6 +777,7 @@ fn a_waiting_firing_says_it_is_waiting_for_a_person() {
         notify: komo_kernel::cron::NotifyPolicy::OnError,
         next_run_at: Some(NOW + jiff::SignedDuration::from_hours(5)),
         last_error: None,
+        item: None,
     }];
     let response = CronListResponse {
         status: vec![CronJobStatus {
@@ -823,6 +826,7 @@ fn a_command_job_shows_its_command_truncated() {
         notify: Default::default(),
         next_run_at: Some(NOW + jiff::SignedDuration::from_hours(1)),
         last_error: None,
+        item: None,
     }];
     let response = CronListResponse {
         status: vec![CronJobStatus {

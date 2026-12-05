@@ -186,14 +186,6 @@ async fn a_bad_automation_request_is_refused_with_the_next_step() {
     let reply = say(
         &gateway,
         &session,
-        "recurring",
-        "跑：automation create --every 1h --note 巡检",
-    )
-    .await;
-    assert!(reply.contains("--item"), "重复的要挂 Item：{reply}");
-    let reply = say(
-        &gateway,
-        &session,
         "short",
         "跑：automation create --every 5m --item g-1 --note x",
     )
@@ -226,9 +218,9 @@ async fn deleting_the_session_cancels_its_pending_automations() {
     gateway.stop().await;
 }
 
-/// 重复的 automation 挂在 Item 上：建、清单里带出来、一个 Item 只能有一个。
+/// 重复的 automation 存在独立的表里：不挂 Item 也行；挂了就带着关联，一个 Item 可以有好几个。
 #[tokio::test]
-async fn a_recurring_automation_attaches_to_an_item_and_there_is_one_per_item() {
+async fn a_recurring_automation_needs_no_item_and_one_item_can_have_several() {
     let mut gateway = start().await;
     let (status, body) = gateway
         .post_json(
@@ -239,32 +231,64 @@ async fn a_recurring_automation_attaches_to_an_item_and_there_is_one_per_item() 
     assert_eq!(status, 200, "{body}");
     let item = body["matter"]["id"].as_str().unwrap().to_owned();
 
-    let create = serde_json::json!({
+    let standalone_body = serde_json::json!({
         "request_key": "automation-test-1",
         "every": "1h",
-        "item": item,
+        "title": "线上巡检",
         "prompt": "看一眼线上 5xx",
     });
-    let (status, body) = gateway.post_json("/v1/automations", create.clone()).await;
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(body["handle"], item.as_str());
+    let (status, body) = gateway
+        .post_json("/v1/automations", standalone_body.clone())
+        .await;
+    assert_eq!(status, 200, "不挂 Item 也能建：{body}");
+    let standalone = body["handle"].as_str().unwrap().to_owned();
+
+    for (n, prompt) in ["看 CI", "看监控"].into_iter().enumerate() {
+        let (status, body) = gateway
+            .post_json(
+                "/v1/automations",
+                serde_json::json!({
+                    "request_key": format!("automation-test-item-{n}"),
+                    "cron": "0 9 * * *",
+                    "item": item,
+                    "prompt": prompt,
+                }),
+            )
+            .await;
+        assert_eq!(status, 200, "{body}");
+    }
+    // 同一个键重发：同一个回话，不多建。
+    let (status, again) = gateway.post_json("/v1/automations", standalone_body).await;
+    assert_eq!(status, 200, "{again}");
+    assert_eq!(again["handle"], standalone.as_str());
 
     let rows = automations(&gateway, "").await;
-    assert_eq!(rows.len(), 1, "{rows:?}");
-    assert_eq!(rows[0]["kind"], "every");
-    assert_eq!(rows[0]["item"], item.as_str());
-    assert!(
-        rows[0]["schedule"]
-            .as_str()
-            .unwrap()
-            .starts_with("0 * * * *")
-    );
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    let linked = rows
+        .iter()
+        .filter(|row| row["item"] == item.as_str())
+        .count();
+    assert_eq!(linked, 2, "{rows:?}");
+    let alone = rows
+        .iter()
+        .find(|row| row["id"] == standalone.as_str())
+        .unwrap();
+    assert!(alone["item"].is_null(), "{alone}");
+    assert_eq!(alone["title"], "线上巡检");
 
-    let mut second = create;
-    second["request_key"] = serde_json::json!("automation-test-2");
-    let (status, body) = gateway.post_json("/v1/automations", second).await;
-    assert_eq!(status, 400, "{body}");
-    assert!(body.to_string().contains("automation remove"), "{body}");
+    // 挂了不存在的 Item：被拒。
+    let (status, body) = gateway
+        .post_json(
+            "/v1/automations",
+            serde_json::json!({
+                "request_key": "automation-test-ghost",
+                "every": "1h",
+                "item": "no-such-item",
+                "prompt": "x",
+            }),
+        )
+        .await;
+    assert_ne!(status, 200, "{body}");
 
     gateway.stop().await;
 }

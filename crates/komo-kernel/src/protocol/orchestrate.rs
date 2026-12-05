@@ -92,7 +92,7 @@ pub struct WorkerStatusQuery {
 // ---------------------------------------------------------------- automation
 
 /// `POST /v1/automations`：登记一个 automation。一次性（`after_secs` / `at`）是定时唤醒，只能在 Run 里登记
-/// （要叫醒哪个会话）；重复（`every` / `cron`）接 Cron 调度器，挂在 `item` 上（目前定时存在目标那一行）。
+/// （要叫醒哪个会话）；重复（`every` / `cron`）接 Cron 调度器，存在独立的 `automations` 表里，`item` 只是可选的关联。
 /// 四个时间字段恰好给一个。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AutomationCreateRequest {

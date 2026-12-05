@@ -52,6 +52,11 @@ impl TaskRuntime {
         self.invocation.check()
     }
 
+    /// 提交线（编排的纯函数入口读已提交的状态要用它）。
+    pub fn line(&self) -> super::line::Line {
+        self.sched.line.clone()
+    }
+
     /// 在线上重读并把关当前任务，调 `change`，再把它返回的状态（若有）与回调的 entry、
     /// document、子任务写在同一笔提交里。`None` 保持状态不变；`Waiting` 即使 checkpoint
     /// 没变也结束这次 invocation 的运行。

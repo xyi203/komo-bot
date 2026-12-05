@@ -1113,6 +1113,40 @@ fn tool_context(set: &komo_runtime::durable::harness::ToolSet) -> ToolContext {
     }
 }
 
+/// `{bot_dir}` 是可写根（模型在正常对话里直接写 MEMORY.md 和 memory/），`read-only` 档除外。
+#[tokio::test]
+async fn the_bot_dir_is_a_writable_root_except_in_read_only() {
+    for (sandbox, writable) in [
+        ("full", true),
+        ("workspace-write", true),
+        ("read-only", false),
+    ] {
+        let world = World::new(
+            &config_with(&format!("sandbox = \"{sandbox}\""), NO_MEMORY),
+            finisher(),
+        )
+        .await;
+        let conversation = world.conversation(Some(agent("assistant"))).await;
+        let setup = world.hooks().setup(conversation, &[]).await.unwrap();
+        let bot_dir = komo_tools::tools::paths::real_root(&crate::bot_files::bot_dir(
+            &world.gateway.state().snapshot().start_only.data_dir,
+            "assistant",
+        ));
+        let root = setup
+            .tools
+            .env
+            .roots
+            .iter()
+            .find(|root| root.path == bot_dir);
+        assert_eq!(
+            root.is_some_and(|root| root.writable),
+            writable,
+            "{sandbox}：{:?}",
+            setup.tools.env.roots
+        );
+    }
+}
+
 /// 能力面里点名的 MCP 工具、目录里还没有：钩子有超时地等那台服务器；等到它起不来，工具以桩
 /// 的形态留在能力面里、`prepare` 报连接失败的原因（而不是被当作"未知名字"悄悄丢掉）。
 #[tokio::test]

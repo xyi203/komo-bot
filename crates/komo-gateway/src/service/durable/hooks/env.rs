@@ -38,12 +38,22 @@ pub(super) fn run_roots(
     session: &SessionId,
     cwd: PathBuf,
     skill_dirs: &[PathBuf],
+    bot_dir: Option<PathBuf>,
 ) -> Vec<WorkspaceRoot> {
     let mut roots = vec![WorkspaceRoot {
         path: cwd,
         writable: true,
         label: "workspace".into(),
     }];
+    // `{bot_dir}`（`SOUL.md`、`MEMORY.md`、`memory/`）：模型在正常对话里直接写，所以可写；`workspace-write`
+    // 档的 bwrap 只绑可写根，不列在这里就写不进去。`read-only` 档的调用方不给。
+    if let Some(dir) = bot_dir {
+        roots.push(WorkspaceRoot {
+            path: paths::real_root(&dir),
+            writable: true,
+            label: "bot".into(),
+        });
+    }
     // §5.6：skill 目录是**只读根**——模型用 `read` 读 SKILL.md，`skill://` 那条路也要它们
     // 落在根里，挂载点才解析得出来。
     for dir in skill_dirs {
@@ -103,7 +113,21 @@ pub(crate) fn build(
     let skill_dirs = skills.dirs().to_vec();
     // 停用的 skill 不挂：`skill://<名字>` 读不到，与它不在目录行里一致（设置页的开关，持久）
     let disabled_skills = skills.disabled();
-    let roots = run_roots(Some(sessions_dir), session, cwd.clone(), &skill_dirs);
+    // bwrap 只绑存在的目录：第一次用之前建出来。
+    let bot_dir = (!resolved.profile.sandbox.is_read_only()).then(|| {
+        let dir = crate::bot_files::bot_dir(&config.start_only.data_dir, &resolved.agent_id);
+        if let Err(error) = std::fs::create_dir_all(&dir) {
+            tracing::warn!(%error, dir = %dir.display(), "建不了 {{bot_dir}}");
+        }
+        dir
+    });
+    let roots = run_roots(
+        Some(sessions_dir),
+        session,
+        cwd.clone(),
+        &skill_dirs,
+        bot_dir,
+    );
 
     // 资源命名空间的挂载点（§六）：skill 那一份是**这一次**的活注册表（只决定 `skill://` 按名字
     // 读得到哪个目录），会话根来自这个 Session，`tool://` 只读得到这次能力面。

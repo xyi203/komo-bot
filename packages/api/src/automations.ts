@@ -10,7 +10,7 @@ import type {
   CommandReply,
   LookAroundSetRequest,
   TidyUpSetRequest,
-} from "./lean-types";
+} from "@komo/protocol";
 
 const enc = encodeURIComponent;
 

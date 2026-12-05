@@ -1,4 +1,4 @@
-import type { NestedCallView } from "@komo/api";
+import type { NestedCallView } from "@komo/protocol";
 import type { WireEvent } from "@komo/protocol";
 import {
   injectedUses,

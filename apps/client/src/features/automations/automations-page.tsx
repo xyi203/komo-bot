@@ -11,9 +11,8 @@ import {
   useAutomations,
   useMatters,
   uuid,
-  type AutomationSummary,
-  type LookAroundFrequency,
 } from "@komo/api";
+import type { AutomationSummary, LookAroundFrequency } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useMemo, useState, type FormEvent } from "react";

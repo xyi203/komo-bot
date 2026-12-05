@@ -69,9 +69,11 @@ komo-tools     tools/{read,write,edit,rg,bash,task,monitor,…} · tool catalog
                (`executor::ToolExecutor`) · codemode (worker + `ScriptEngine` seam, djs TS/JS engine) · MCP client + login ·
                child-process registry. Depends on kernel + llm + config; no store, no
                durable engine (the harness drives tool tasks).
-komo-memory    MemoryManager (§9) · matters (goals / areas) · `provider` seam for an external
-               memory backend (docs/memory.md appendix G). Depends on kernel + store + llm;
-               the two Durable seams live in runtime `durable::memory`.
+komo-matters   goals / areas (`MatterManager`, docs/goals.md) · the secret filter and "what the user said
+               in this Run" evidence shared with the retain pump. Depends on kernel only.
+               (Memory itself is Hindsight: the retain pump, recall / retain / migrate routes and the
+               Hindsight adapter live in gateway `memory/`; the two Durable seams — `SessionEvents`,
+               `MemoryWorkLog` — in runtime `durable::memory`. See docs/lean.md §5.)
 komo-runtime   `durable/`: Task engine + harness (generation / tool / inbox /
                compaction / orchestration / codemode / landing, the agent loop organised
                by pi's hooks) · `durable::memory` · cron scheduler.
@@ -83,7 +85,7 @@ komo-gateway   axum routes (`http/v2`) · `service/durable` (DurableCore + hooks
                sessions/ · submit/ · interventions/ · feed/ · background/) · SSE · auth · lock/discovery ·
                web (Host guard · static shell, switchable) · push (Web Push: VAPID + subscriptions) ·
                telegram (fallback entry: operator-only long poll, text in/out, notices) ·
-               hindsight (external memory provider adapter, appendix G) · launchd/systemd · web attachment inbox ·
+               memory (Hindsight backend + retain pump + recall / retain / migrate, docs/lean.md §5) · launchd/systemd · web attachment inbox ·
                intervention rendering · config reload.
 komo-client    HTTP + SSE client · discovery · command output (CLI subcommands).
                Depends on kernel only.
@@ -92,13 +94,13 @@ komo (bin)     clap dispatch only (incl. the hidden `__codemode-worker`, whose
 ```
 
 Dependencies point downward only: `kernel ← llm ← config ← tools ← runtime`,
-`kernel ← store ← memory ← runtime` (memory also uses llm), `runtime ← gateway`,
+`kernel ← store ← runtime`, `kernel ← matters`, `runtime ← gateway`,
 `kernel ← agent ← gateway`, and `kernel ← client`, meeting in the bin (which also
-takes `komo-tools` for `__codemode-worker`). Gateway uses llm / config / tools / memory
+takes `komo-tools` for `__codemode-worker`). Gateway uses llm / config / tools / matters
 types directly.
 `gateway` never sees toasty; `runtime` and the four crates under it never
-see axum and never depend on `agent`; only `memory` and `runtime` (besides gateway)
-depend on `store`; `client` knows only protocol types.
+see axum and never depend on `agent`; only `runtime` (besides gateway)
+depends on `store`; `client` knows only protocol types.
 
 ## Rules that are structural, not stylistic
 
@@ -218,8 +220,9 @@ implemented, unapproved draft, or superseded.
 - Agent layer: `docs/bot.md` and `docs/agent.md` record the implemented
   `komo-agent` refactor; code comments cite their sections, but their
   descriptions of the old Gateway code (`segment.rs`, `prepare_segment`) are stale.
-- Memory: `docs/memory.md` — §9 spec, planned memory designs, and memory
-  research/analysis appendices. Memory changes update this file, not a new one.
+- Memory: `docs/memory.md` — **superseded for the built-in store** (removed in lean stage 5; Hindsight is the
+  only backend, `docs/lean.md` §5); kept for the history and for the Hindsight appendix G.
+  Goals/areas live in `komo-matters`.
 - Observability: `docs/observability.md` — OpenTelemetry traces/metrics, logs,
   operator views. Telemetry is never a source of truth; nothing reads it back.
   The first version is live; the 2026-10-26 rewrite for the new store is not.

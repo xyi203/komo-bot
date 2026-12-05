@@ -1,4 +1,4 @@
-import { useChats, useConfigIssueCount, usePendingMemories } from "@komo/api";
+import { useChats, useConfigIssueCount } from "@komo/api";
 import { Link, useRouterState } from "@tanstack/react-router";
 import type { ComponentProps, ReactNode } from "react";
 import { Icon, type IconName } from "@/components/icon";
@@ -28,7 +28,6 @@ function Label({ children }: { children: string }) {
 export function Rail() {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const waiting = useChats().data?.waitingCount ?? 0;
-  const pending = usePendingMemories().data?.length ?? 0;
   const paletteOpen = usePaletteOpen();
   const settingsOpen = useSettingsState().open;
   return (
@@ -62,11 +61,7 @@ export function Rail() {
           <Label>{m.nav_search()}</Label>
         </button>
         <RailLink to="/goals" icon="target" short={m.nav_goals()} label={m.nav_goals()} active={pathname.startsWith("/goals")} />
-        <RailLink to="/memory" icon="leaf" short={m.nav_memory()} label={pending > 0 ? m.nav_memory_pending({ count: pending }) : m.nav_memory()} active={pathname.startsWith("/memory")}>
-          {pending > 0 && (
-            <span aria-hidden="true" className="absolute top-2 right-2 size-2 rounded-full bg-wait-dot mac:top-1.5 mac:right-5 shadow-[0_0_0_2px_var(--color-ground)]" />
-          )}
-        </RailLink>
+        <RailLink to="/memory" icon="leaf" short={m.nav_memory()} label={m.nav_memory()} active={pathname.startsWith("/memory")} />
       </div>
       <Settings open={settingsOpen} />
     </nav>

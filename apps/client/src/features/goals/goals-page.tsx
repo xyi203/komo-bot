@@ -217,7 +217,7 @@ function Mark({ matter }: { matter: Matter }) {
     setBusy(true);
     try {
       await actMatter(matter.id, "done", { kind: matter.kind, expected_revision: matter.revision, request_key: `web:matter:${matter.id}:done:${uuid()}` });
-      await Promise.all([queryClient.invalidateQueries({ queryKey: keys.matters }), queryClient.invalidateQueries({ queryKey: keys.memories })]);
+      await queryClient.invalidateQueries({ queryKey: keys.matters });
     } catch (error) {
       showToast(m.matter_error_edit({ message: serverText(error) }));
       setBusy(false);

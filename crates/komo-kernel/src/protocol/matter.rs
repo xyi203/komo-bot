@@ -4,7 +4,7 @@
 //!
 //! 带 `session` + `run` 的写 = Agent 在 Run 里推进（bash 子进程带着 `KOMO_SESSION` /
 //! `KOMO_RUN`）：改承诺的操作要这个 Run 里有用户原话；都不带 = 操作者在终端。只给一个报错，
-//! 同 `memory add`。
+//! Agent 在 Run 里替用户改用户的东西，凭的只能是用户原话。
 
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -12,9 +12,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::cron::{CronFiring, CronJob, FiringStatus, NotifyPolicy, OverlapPolicy};
 use crate::protocol::http::{ManualCronRunResponse, MonitorSummary, TaskSummary};
-use crate::types::ids::{MemoryId, RequestKey, RunId, SessionId};
+use crate::types::ids::{RequestKey, RunId, SessionId};
 use crate::types::matter::{Matter, MatterKind, MatterTrigger, iso_date};
-use crate::types::memory::MemoryItem;
 use crate::types::model::{Effort, ModelConfig};
 
 /// 一个目标上的定时：配置与运行面（`docs/redesign.md` P8）。`job.id` 就是目标 id。
@@ -128,7 +127,7 @@ pub struct MatterDetail {
     /// 只在 `run` 动词的回应里带：这次手动触发建出的会话与 Run。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fired: Option<ManualCronRunResponse>,
-    /// 目标页要的其余东西（绑定的支线、监听、活动、记忆）：只有 `GET /v1/matters/{id}` 带；
+    /// 目标页要的其余东西（绑定的支线、监听、活动）：只有 `GET /v1/matters/{id}` 带；
     /// 写接口的回应不带（要的话再读一次）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overview: Option<MatterOverview>,
@@ -140,10 +139,6 @@ pub struct MatterDetail {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts", ts(as = "Option<Vec<MatterTrigger>>"))]
     pub still_linked: Vec<MatterTrigger>,
-    /// 只在这次操作是结案（done / drop / retire）或重开时带：这件事下面的记忆怎么处理了
-    /// （`docs/goals.md` §6）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub closure: Option<MatterClosure>,
 }
 
 /// 目标绑定的支线对话（`docs/redesign.md` P22）。
@@ -195,16 +190,10 @@ pub struct MatterOverview {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts", ts(as = "Option<Vec<MatterActivity>>"))]
     pub activity: Vec<MatterActivity>,
-    /// 为它记的记忆（归属它、还没归档 / 遗忘的），最多 [`MATTER_MEMORY_LIMIT`] 条。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<MemoryItem>>"))]
-    pub memories: Vec<MemoryItem>,
 }
 
 /// 详情里带的活动条数上限。
 pub const MATTER_ACTIVITY_LIMIT: usize = 20;
-/// 详情里带的记忆条数上限。
-pub const MATTER_MEMORY_LIMIT: usize = 50;
 
 /// `POST /v1/matters/{id}/chat`（新开一段支线并绑定）与 `DELETE /v1/matters/{id}/chat`（解除）的回应。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -269,37 +258,6 @@ pub struct MatterRunsResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(type = "string"))]
     pub next_before: Option<Timestamp>,
-}
-
-/// 结案时它名下的记忆怎么处理了（`memory.md` §9.6「结案归档」）。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(optional_fields))]
-pub struct MatterClosure {
-    /// 这次转成 `archived` 的线索条数。
-    #[serde(default)]
-    pub archived: u32,
-    /// 归属它、仍在生效的约定：不因结案悄悄失效，由操作者定去向（`classify --for` 或 `forget`），
-    /// 没答之前照常注入。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<ClosureConvention>>"))]
-    pub conventions: Vec<ClosureConvention>,
-    /// 这次顺带把归档的线索恢复成 `active` 了几条（只在 reopen 时有）。
-    #[serde(default)]
-    pub restored: u32,
-}
-
-/// 结案时列出的一条约定。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(optional_fields))]
-pub struct ClosureConvention {
-    pub id: MemoryId,
-    pub revision: u32,
-    pub content: String,
-    /// `applies_when`。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub applies_when: Option<String>,
 }
 
 /// `POST /v1/matters`：新建，`active`。`next` / `due` 只给 goal，`standard` 只给 area。

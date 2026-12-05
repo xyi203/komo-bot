@@ -172,19 +172,10 @@
   "config_max_cost_desc": "Spend limit for a single run. Leave empty for no limit.",
   "config_done_default": "{label} is back to its default",
   "config_done_set": "{label} updated",
-  "config_embed_restart": "The memory embedding model only changes after a Gateway restart: run komo gateway restart in a terminal. The index is rebuilt automatically for the new model, and until it is ready retrieval uses keywords only; relevance thresholds were calibrated for the old model and may need retuning.",
   "config_issue_error": "Error",
   "config_issue_warning": "Warning",
   "config_load_error": "Couldn't load the settings: {message}.",
   "config_loaded_at": "The active config was loaded {time}.",
-  "config_memory_embedding": "Memory embedding model",
-  "config_memory_embedding_desc": "Turns text into vectors for retrieval. Changing it takes a Gateway restart.",
-  "config_memory_embedding_none": "None (keyword search only)",
-  "config_memory_enabled": "Memory",
-  "config_memory_enabled_desc": "Extracts preferences, conventions and conclusions from conversations and brings them back when relevant.",
-  "config_memory_model": "Memory model",
-  "config_memory_model_desc": "The model used to extract and tidy memories; unset follows the default model.",
-  "config_memory_model_follow": "Follow the default model ({model})",
   "config_receipt_reloaded": "{done}. Reload applied.",
   "config_receipt_reloaded_changed": "{done}. Reload applied; {count} keys changed.",
   "config_receipt_start_only": "{keys} only take effect after a Gateway restart.",
@@ -278,7 +269,7 @@
   "error_request_key_conflict": "The same request key was used with different content.",
   "error_unauthorized": "Not signed in, or the session has expired.",
   "error_unreachable": "Cannot reach the Gateway.",
-  "error_vector_unavailable": "Vector search is unavailable.",
+  "error_memory_unavailable": "The memory service is not configured or unreachable.",
   "error_version_conflict": "The content was changed elsewhere; refresh and try again.",
   "gateway_connected": "Connected",
   "gateway_connection": "Connection",
@@ -355,7 +346,6 @@
   "goal_hide_rest": "Hide goals no longer tracked",
   "goal_list_error": "Couldn't load goals: {message}.",
   "goal_load_error": "Couldn't load this goal: {message}.",
-  "goal_memories_empty": "None yet. Komo files related new observations under goals in progress.",
   "goal_monitor_ended": "Ended",
   "goal_monitor_running": "Watching",
   "goal_monitors": "Monitors",
@@ -423,22 +413,6 @@
   "matter_act_wait_edit": "Change what I’m waiting for",
   "matter_busy_edit": "Saving…",
   "matter_closed_on": "Closed {date}",
-  "matter_closure_archived": [
-    {
-      "declarations": [
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
-      "match": {
-        "countPlural=one": "Archived {count} clue kept for it.",
-        "countPlural=other": "Archived {count} clues kept for it."
-      }
-    }
-  ],
-  "matter_closure_conventions": "These conventions still belong to it and keep going into conversations; change their owner or forget them on the Memory page:",
   "matter_closure_linked": [
     {
       "declarations": [
@@ -451,21 +425,6 @@
       "match": {
         "countPlural=one": "{count} trigger is still attached and was not deleted; detach it below if you no longer need it.",
         "countPlural=other": "{count} triggers are still attached and were not deleted; detach them below if you no longer need them."
-      }
-    }
-  ],
-  "matter_closure_restored": [
-    {
-      "declarations": [
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
-      "match": {
-        "countPlural=one": "Restored {count} archived clue.",
-        "countPlural=other": "Restored {count} archived clues."
       }
     }
   ],
@@ -536,7 +495,6 @@
   "matter_kv_closed": "Closed",
   "matter_kv_created": "Created",
   "matter_kv_updated": "Updated",
-  "matter_memories": "Memories kept for it",
   "matter_new_busy": "Creating…",
   "matter_new_button": "New",
   "matter_new_due": "Due date (optional)",
@@ -584,131 +542,14 @@
   "mcp_tools_after_connect": "Its tools are listed here once connected.",
   "mcp_way_local": "Local process",
   "mcp_way_remote": "Remote",
-  "memindex_covered": "{indexed} / {total} active memories indexed",
-  "memindex_load_error": "Couldn't load the memory index: {message}.",
-  "memindex_rebuild": "Rebuild index",
-  "memindex_rebuild_accepted": "Rebuild submitted (generation {generation}); until it finishes in the background, retrieval falls back to keywords.",
-  "memindex_rebuild_failed": "Not submitted: {message}",
-  "memindex_rebuild_running": "A rebuild is already running; none was started.",
-  "memindex_rebuilding": "Submitting",
-  "memindex_state_building": "Building",
-  "memindex_state_failed": "Unavailable",
-  "memindex_state_ready": "Ready",
-  "memindex_state_unconfigured": "No embedding model",
-  "memory_act_confirm": "Confirm revision {revision}",
-  "memory_act_forget": "Forget revision {revision}",
-  "memory_act_forget_ask": "Forget this memory",
-  "memory_act_to_convention": "Make it a convention",
-  "memory_act_to_reference": "Make it a reference",
-  "memory_add": "Add a memory",
-  "memory_add_application": "How it is used",
-  "memory_add_busy": "Saving",
-  "memory_add_content": "Content",
-  "memory_add_content_ph": "One sentence, one single thing",
-  "memory_add_convention": "Convention: followed whenever its condition holds",
-  "memory_add_hint": "What you note here counts as said by you, so it is saved as confirmed.",
-  "memory_add_kind": "Kind",
-  "memory_add_reference": "Reference: consulted when looking things up and judging",
-  "memory_add_scope": "Scope",
-  "memory_add_submit": "Save",
-  "memory_add_title": "Add a memory",
-  "memory_applies_when": "Applies when",
-  "memory_back": "Back to the list",
-  "memory_chain_other": "another memory",
-  "memory_chain_superseded_by": "Superseded by",
-  "memory_chain_supersedes": "Supersedes",
-  "memory_chart_aria": [
-    {
-      "declarations": [
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
-      "match": {
-        "countPlural=one": "{count} memory laid out by the day it was noted",
-        "countPlural=other": "{count} memories laid out by the day they were noted"
-      }
-    }
-  ],
-  "memory_chart_dot": "{content} ({state}, brought in {count}×)",
-  "memory_chart_empty": "No memories yet: after a conversation has been idle for a while, komo distills preferences, facts and experiences from it.",
-  "memory_chart_note": "One dot per memory, laid out by the day it was noted; the larger the dot, the more often it was brought into a conversation.",
-  "memory_chart_title": "Memories so far",
-  "memory_chart_today": "Today",
-  "memory_chart_week": "Week of {date}",
-  "memory_confirm_title": "Confirm the wording of revision {revision}",
-  "memory_confirmed": "Confirmed",
-  "memory_detail_label": "This memory",
-  "memory_evidence": "Evidence",
-  "memory_evidence_memos": "Memos record",
-  "memory_evidence_none": "No event evidence: you noted this one yourself, in the terminal or here.",
-  "memory_evidence_session_gone": "The session is no longer in the list",
-  "memory_fail_add": "Could not save: {message}",
-  "memory_fail_classify": "Could not change it: {message}",
-  "memory_fail_confirm": "Could not confirm: {message}",
-  "memory_fail_forget": "Could not forget: {message}",
-  "memory_fail_restore": "Could not restore: {message}",
   "memory_finding_error": "Could not load memories.",
-  "memory_finding_none": "No memory is in effect yet: once conversations go idle, komo distills them.",
-  "memory_forget_note": "Once forgotten it is no longer brought into conversations, and the same source will not be distilled again. The original conversation is kept.",
-  "memory_hint_archived": "Archived when its matter was closed; restored when that matter is reopened.",
-  "memory_hint_superseded": "Replaced by a newer memory; no longer brought in.",
-  "memory_index_building": " · index is being built",
-  "memory_index_degraded": "Search degraded: {reason}",
-  "memory_index_failed": " · index unavailable",
-  "memory_index_line": "Search uses keywords + vectors · {model} · indexed {indexed} / {total} active",
-  "memory_index_unknown": "no reason given",
-  "memory_kind_experience": "Experience",
-  "memory_kind_fact": "Fact",
-  "memory_kind_preference": "Preference",
-  "memory_kv_adopted": "Used",
-  "memory_kv_belongs": "Belongs to",
-  "memory_kv_brought": "Brought",
-  "memory_kv_kind": "Kind",
-  "memory_kv_noted": "Noted",
-  "memory_kv_revision": "Revision {revision} · {status}",
-  "memory_kv_scope": "Scope",
-  "memory_kv_source": "Source",
-  "memory_kv_source_auto": "{source}, distilled automatically",
-  "memory_kv_times": "{count}×",
-  "memory_kv_times_last": "{count}× · last {when}",
-  "memory_kv_until": "Valid until",
-  "memory_kv_version": "Revision",
   "memory_list_search": "Search “{query}”",
   "memory_load_error": "Could not load memories: {message}.",
-  "memory_matter_closed": "(closed)",
-  "memory_matter_gone": "The matter no longer exists",
-  "memory_none_always": "No conventions yet: when you say things like “from now on…” or “by default…”, komo records them as conventions.",
-  "memory_none_relevant": "No reference is in effect.",
   "memory_none_search": "No related memories found.",
-  "memory_pick": "Pick one to see where it came from and how often it was brought in.",
-  "memory_prov_model_inference": "Model inference",
-  "memory_prov_tool_observation": "Tool observation",
-  "memory_prov_user_statement": "User statement",
-  "memory_restore": "Restore",
-  "memory_rung_always": "Always brought",
-  "memory_rung_out": "No longer brought",
-  "memory_rung_relevant": "When relevant",
   "memory_scope_agent": "Agent {id}",
-  "memory_scope_all": "All scopes",
   "memory_scope_environment": "Environment {id}",
-  "memory_scope_label": "Scope",
   "memory_scope_personal": "Personal",
   "memory_search_label": "Search memories",
-  "memory_state_active": "In effect",
-  "memory_state_archived": "Archived",
-  "memory_state_candidate": "Candidate",
-  "memory_state_contested": "Contested",
-  "memory_state_forgotten": "Forgotten",
-  "memory_state_superseded": "Superseded",
-  "memory_unconfirmed": "Unconfirmed",
-  "memory_use_convention": "Convention",
-  "memory_use_reference": "Reference",
-  "memory_use_unclassified": "Reference (unclassified)",
-  "memory_when_label": "When it applies",
-  "memory_when_placeholder": "e.g. when creating a release ticket and choosing a Platform",
   "models_add": "Add",
   "models_add_model": "Add model",
   "models_add_provider": "Add model provider",
@@ -729,7 +570,6 @@
   "models_catalog_empty": "No models yet.",
   "models_default": "Default model",
   "models_del_embed": "Delete embedding model {id}; its key stays in the environment variables.",
-  "models_del_embed_in_use": "Memory is using it and the Gateway will refuse; switch memory to another embedding model first.",
   "models_del_provider": "Delete provider {id}; its API key stays in the environment variables.",
   "models_del_provider_used": "{count} models are still attached to it and the Gateway will refuse; clear its model catalog in Edit first, or attach them to another provider.",
   "models_del_sure": "Delete {id}",
@@ -760,14 +600,12 @@
   "models_embed_key_unset": "Not set yet",
   "models_embed_model": "Upstream model id",
   "models_embed_name": "{label} Embedding",
-  "models_embed_restart": "The embedding model used by memory only takes effect after the Gateway restarts: run komo gateway restart in a terminal. The index is rebuilt automatically with the new model; until it is built, search uses keywords only. The relevance thresholds were tuned for the old model and may need adjusting.",
   "models_env_key": "Credential variable",
   "models_env_key_ph": "Empty: ID_IN_CAPS_API_KEY",
   "models_fetch": "Fetch available models",
   "models_fetching": "Fetching…",
   "models_filter_label": "Filter models",
   "models_filter_placeholder": "Filter among {count} models",
-  "models_in_use": "Used by memory",
   "models_key_generic": "Credential",
   "models_key_login": "Credentials come from {auth} login",
   "models_key_missing": "{name} is missing",
@@ -838,24 +676,6 @@
   "proc_title": "Process",
   "proc_turn_of": "Turn {n} of {total}",
   "recall_brought": "Brought {parts}",
-  "recall_conventions": [
-    {
-      "declarations": [
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
-      "match": {
-        "countPlural=one": "{count} convention",
-        "countPlural=other": "{count} conventions"
-      }
-    }
-  ],
-  "recall_external_untracked": "{id} (from {provider}; text not recorded)",
-  "recall_from": "from {provider}",
-  "recall_missing": "{id} (no longer in the store)",
   "recall_references": [
     {
       "declarations": [
@@ -871,7 +691,6 @@
       }
     }
   ],
-  "recall_separator": ", ",
   "reply_memories": [
     {
       "declarations": [
@@ -1131,7 +950,6 @@
   "settings_search": "Search",
   "settings_search_none": "No matching section",
   "settings_needs_attention": "Needs your attention",
-  "settings_index_title": "Memory index",
   "general_language_desc": "Only changes the interface on this device.",
   "models_default_desc": "Used for work and replies; a side chat can pick its own.",
   "models_main": "Main chat model",
@@ -1163,29 +981,8 @@
   "about_env_count": "{count}",
   "about_env_count_missing": "{count}, {missing} without a value",
   "about_env_manage": "Manage",
-  "nav_memory_pending": "Memory, {count} to review",
   "nav_settings_issues": "Settings, {count} config warnings",
-  "memory_lead_pending": "Komo remembers {live} things about you; {pending} new ones are waiting for your review.",
-  "memory_lead_clear": "Komo remembers {live} things about you, all reviewed.",
-  "memory_draft": "Remember: ",
-  "memory_more": "More",
-  "memory_add_manual": "Add one by hand…",
-  "memory_none_scope": "No memories in this scope.",
-  "memory_group_pending": "Waiting for your review",
-  "memory_group_pending_sub": "Newly noted; only kept ones go into chats",
-  "memory_group_paused": "On hold",
-  "memory_group_paused_sub": "Candidates or contested, not used for now",
-  "memory_group_always_sub": "Conventions, brought into every chat",
-  "memory_group_relevant_sub": "Clues, brought when relevant",
-  "memory_show_fewer": "Show fewer",
   "memory_show_rest": "Show the other {count}",
-  "memory_tell_title": "Tell Komo something",
-  "memory_from_when": "Noted {when}",
-  "memory_from_chat": "{when}, from {chat}",
-  "memory_from_main": "the main chat",
-  "memory_keep": "Keep",
-  "memory_drop": "Don't keep",
-  "memory_row_used": "Used {count}×",
   "push_title": "Notifications",
   "push_desc": "Get a system notification on this device when Komo asks you something or a scheduled run has a result.",
   "push_unsupported": "This browser or the way it's opened doesn't support notifications (needs https; not available in the desktop app).",
@@ -1230,8 +1027,6 @@
   "memory_provider_kind_observation": "Observation",
   "memory_provider_kind_world": "Fact",
   "memory_provider_none": "Nothing stored here yet",
-  "memory_provider_primary": "Read-only · in use: relevant clues are recalled from here",
-  "memory_provider_shadow": "Read-only · shadow mode: recorded for comparison, not brought into chats",
   "new_chat_title": "What's on your mind?",
   "panel_open": "Open panel",
   "panel_close": "Close panel",
@@ -1241,5 +1036,13 @@
   "panel_trace_hint": "Trace of the whole chat",
   "panel_browser_hint": "Browse the web inside komo",
   "panel_none_yet": "Available after your first message",
-  "panel_no_changes": "No file changes yet"
+  "panel_no_changes": "No file changes yet",
+  "memory_finding_total": "{total} memories stored in {provider}.",
+  "memory_open_hindsight": "Open in Hindsight",
+  "memory_score": "relevance {score}",
+  "memory_service_none": "No memory service configured: add [memory.hindsight] url = \"http://…:8888\" to config.toml and restart; memory only starts accumulating after that.",
+  "memory_service_title": "Memory service (Hindsight)",
+  "memory_service_ok": "{url} · reachable · {total} stored",
+  "memory_service_down": "{url} · unreachable: {message}",
+  "memory_service_error": "Could not read the status: {message}"
 }

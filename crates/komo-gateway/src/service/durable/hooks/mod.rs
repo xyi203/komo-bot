@@ -7,7 +7,7 @@
 //! | `tools` | 能力面与工具表：MCP 有超时地等连上，撤掉的工具放桩，任务会话去掉 `task` / `monitor` |
 //! | `env` | 工具执行环境：根与挂载、投影、时限、Session 目录上的输出存储 |
 //! | `sections` | 系统段（key 与"已展示的段钉住"的规则见该文件） |
-//! | `recall` | 每个 Run 的记忆召回块与遗忘改写（`docs/memory.md` §9.4） |
+//! | `recall` | 每个 Run 的目标块（记忆不再自动注入，`docs/lean.md` §5.5） |
 //! | `compaction` | `[compaction]` 的旋钮、摘要提示与摘要用的模型 |
 //!
 //! 钩子拿 `GatewayState` 的路径是 `StateSlot`（`assemble` 的断环）：槽没填之前被问到就干净地

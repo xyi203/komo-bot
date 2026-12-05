@@ -10,15 +10,14 @@ use async_trait::async_trait;
 use jiff::Timestamp;
 use komo_config::ConfigHolder;
 use komo_kernel::protocol::config::ConfigSnapshot;
-use komo_kernel::traits::{Clock, CronRepo, EmbeddingClient, GatewayError, LlmClient, MemoryRepo};
+use komo_kernel::traits::{Clock, CronRepo, GatewayError, LlmClient};
 use komo_kernel::types::ids::{ExecutorId, RunId};
 use komo_kernel::types::model::ModelConfig;
 use komo_kernel::types::turn::{LlmError, TurnRequest};
 use komo_llm::EffortCapabilities;
-use komo_memory::matter::MatterManager;
-use komo_memory::{MemoryManager, MemoryParts};
+use komo_matters::MatterManager;
 use komo_runtime::durable::harness::RetryPolicy;
-use komo_store::{Db, TursoCronRepo, TursoMatterRepo, TursoMemoryRepo};
+use komo_store::{Db, TursoCronRepo, TursoMatterRepo};
 use komo_tools::executor::ToolExecutor;
 
 use crate::sse::{EventHub, SharedHub};
@@ -125,9 +124,8 @@ pub struct GatewayState {
     pub durable: Arc<super::durable::DurableCore>,
     pub hub: SharedHub,
     pub cron: Arc<dyn CronRepo>,
-    pub memory: Arc<dyn MemoryRepo>,
-    /// §9 的那一层：召回与注入、自动积累、向量索引与代次。
-    pub memories: Arc<MemoryManager>,
+    /// Hindsight 后端与 retain 泵（`docs/lean.md` §5）。
+    pub memory_service: Arc<crate::memory::MemoryService>,
     /// 目标与领域（`docs/goals.md` §4）：`/v1/matters`。
     pub matters: Arc<MatterManager>,
     pub llm: Arc<SwappableLlm>,
@@ -208,8 +206,8 @@ pub struct Assembly {
     pub token: String,
     /// 测试注入的模型后端；`None` = 按配置造。
     pub llm: Option<Arc<dyn LlmClient>>,
-    /// 测试注入的向量后端；`None` = 按 `memory.embedding` alias 造（造不出来就只有关键词臂）。
-    pub embeddings: Option<Arc<dyn EmbeddingClient>>,
+    /// 测试注入的记忆后端；`None` = 按 `[memory.hindsight]` 造（没配就没有）。
+    pub memory_backend: Option<Arc<dyn crate::memory::Backend>>,
     /// 共享 agent 目录（`~/.agents/skills`）按哪个家目录算；
     /// `None` = 当前用户的家目录。**注入而不是现场读 `$HOME`**（§5.6）：否则提示里有哪些
     /// skill 取决于这台机器上别人装过什么。
@@ -234,7 +232,7 @@ impl GatewayState {
             instance_id,
             token,
             llm,
-            embeddings,
+            memory_backend: injected_backend,
             shared_home,
             tools,
             codemode,
@@ -261,20 +259,10 @@ impl GatewayState {
             }
         }
         let cron: Arc<dyn CronRepo> = Arc::new(TursoCronRepo::new(db.clone()));
-        let memory: Arc<dyn MemoryRepo> = Arc::new(TursoMemoryRepo::new(db.clone()));
 
-        // 记忆这一层要**先于**模型后端装好：注入是系统提示的一部分（Gateway 装配时拼进
-        // `TurnRequest.system_prompt`，§13.2），模型后端只管发送，不再自己接一段。
-        //
-        // 向量后端**注入的优先**（测试），否则这里只留空槽：探测在后台跑
-        // （`spawn_embedding_probe`），不等它。
-        let injected_embeddings = embeddings;
-        // 判断后端（§9.4 的可选一步）：**造它不碰网络**，所以直接装，不用像向量维度那样
-        // 后台探测。配置热重载会换掉它（`GatewayState::refresh_reranker`）。
-        let reranker = build_reranker(&snapshot, &config);
         // 事件与工作队列走新存储（W3c）。
         let (events, work) = super::durable::background::memory::seams(&durable, &config, &clock);
-        // 事项的承诺类操作与 `memory add` 读同一份事件找用户原话（`docs/goals.md` §4）。
+        // 事项的承诺类操作读同一份事件找用户原话（`docs/goals.md` §4）；retain 泵也读它。
         let matter_repo: Arc<dyn komo_kernel::traits::MatterRepo> =
             Arc::new(TursoMatterRepo::new(db.clone()));
         let matters = Arc::new(MatterManager::new(
@@ -282,31 +270,22 @@ impl GatewayState {
             Arc::clone(&events),
             Arc::clone(&clock),
         ));
-        let memories = Arc::new(MemoryManager::new(MemoryParts {
-            matters: Some(matter_repo),
-            config: snapshot.memory.clone(),
-            repo: Arc::clone(&memory),
-            catalog: Arc::new(TursoMemoryRepo::new(db.clone())),
-            embeddings: injected_embeddings.clone(),
-            reranker,
-            llm: Arc::clone(&llm_for_memory(&snapshot, &config, &caps, llm.as_ref())),
-            events,
-            work,
-            clock: Arc::clone(&clock),
-            render: komo_agent::context::memory::render_block,
-        }));
-        if injected_embeddings.is_none() {
-            spawn_embedding_probe(Arc::clone(&memories), Arc::clone(&config));
-        }
-        // 外部记忆提供方（`docs/memory.md` 附录 G）：启动时按 `[memory.hindsight]` 装上，改了要重启。
-        if let Some(hindsight) = &snapshot.start_only.hindsight {
-            memories.install_provider(Some(komo_memory::provider::Installed {
-                provider: Arc::new(crate::hindsight::Hindsight::new(hindsight)),
-                mode: hindsight.mode,
-            }));
-            tracing::info!(url = %hindsight.url, bank = %hindsight.bank, mode = ?hindsight.mode, "记忆接了 Hindsight");
-        }
-
+        let backend: Option<Arc<dyn crate::memory::Backend>> = injected_backend.or_else(|| {
+            snapshot.start_only.hindsight.as_ref().map(|hindsight| {
+                tracing::info!(url = %hindsight.url, bank = %hindsight.bank, "记忆接了 Hindsight");
+                Arc::new(crate::memory::hindsight::Hindsight::new(hindsight))
+                    as Arc<dyn crate::memory::Backend>
+            })
+        });
+        let memory_service = Arc::new(crate::memory::MemoryService::new(
+            backend,
+            crate::memory::Retainer::new(
+                Arc::clone(&work),
+                Arc::clone(&events),
+                Arc::clone(&clock),
+                Arc::clone(&config),
+            ),
+        ));
         // 注入了模型后端（测试）就不起标题：多出来的那次请求会吃掉脚本里下一段的答复。
         // 测的就是起标题的测试按数据目录单独打开（`test_support::enable_auto_title`）；
         // 测试支撑只在 test / `test-support` 下编译，生产里这一项恒为 false。
@@ -360,8 +339,7 @@ impl GatewayState {
             durable,
             hub,
             cron,
-            memory,
-            memories,
+            memory_service,
             matters,
             llm,
             windows: super::windows::WindowCache::default(),
@@ -417,25 +395,6 @@ impl GatewayState {
     ///
     /// 目录行是启动快照，配置重载是唯一会动它的时刻：`paths.skill_dirs` 改了、人刚
     /// `komo skills disable` 过，重载之后新的一段就该按新的来。算了但是没变就不吭声。
-    /// 按**当前**快照重装判断后端（§9.4）：`[typesafe]` 或 `memory.retrieval.rerank`
-    /// 一变，下一次召回就按新的来——与 `refresh_skills_prompt` 同一个理由（§3 的热重载
-    /// 不能有"改了没反应"的键）。
-    /// `[memory]` 或它指向的模型 / 凭证变了：按**当前**快照把开关、记忆模型与召回预算换进
-    /// `MemoryManager`（§3）。不换的话报告里写着「变了」，提取却还在问旧模型。
-    pub fn refresh_memory(&self) {
-        let snapshot = self.snapshot();
-        self.memories.install_config(
-            &snapshot.memory,
-            llm_for_memory(&snapshot, &self.config, &self.caps, None),
-        );
-        tracing::info!(model = %snapshot.memory.model.model, "记忆配置已按新快照换上");
-    }
-
-    pub fn refresh_reranker(&self) {
-        self.memories
-            .install_reranker(build_reranker(&self.snapshot(), &self.config));
-    }
-
     /// 执行器此刻挂着的工具名。提示里的 skills 目录行按它门控（§5.6 的 `requires_tools:`）。
     /// 登录后才连上的 MCP 服务器会让它变长（`docs/mcp.md` §2.2）。
     pub fn tool_names(&self) -> Vec<String> {
@@ -670,99 +629,6 @@ fn llm_factory(
     komo_llm::LlmFactory::new(config.secrets(), caps.clone()).with_chatgpt_credentials_path(
         komo_llm::codex_auth::credentials_path(&snapshot.start_only.data_dir),
     )
-}
-
-/// 记忆提取 / 冲突整理用的那个后端。
-///
-/// 测试注入了模型时就用那一个（脚本化的 driver 要同时答两种问）；否则按快照造一份自己
-/// 的 [`RoutingLlm`]。记忆段只拼进对话那一路的 `TurnRequest.system_prompt`
-/// （§13.2）——记忆模型自己的请求不经过这一步，它本就不该读到记忆注入。
-fn llm_for_memory(
-    snapshot: &ConfigSnapshot,
-    config: &ConfigHolder,
-    caps: &EffortCapabilities,
-    injected: Option<&Arc<dyn LlmClient>>,
-) -> Arc<dyn LlmClient> {
-    if let Some(client) = injected {
-        return Arc::clone(client);
-    }
-    let factory = llm_factory(snapshot, config, caps);
-    match komo_llm::RoutingLlm::from_snapshot(snapshot, factory) {
-        Ok(routing) => Arc::new(routing),
-        Err(error) => Arc::new(UnconfiguredLlm::new(error.to_string())),
-    }
-}
-
-/// §9.5 的「省略 `dimensions` 时先探一次维度」。**这一步不在就绪路径上。**
-///
-/// 那一次探测是一次网络往返（`connect_embedding` 拿模型返回的维度，再固定成空间指纹），
-/// 端点慢、或者在收连接但不回话，就要等满模型超时——本机实测 120s。它原本跑在
-/// `GatewayState::assemble` 里、也就是绑监听与写发现文件**之前**，于是 `Gateway 就绪`
-/// 与发现文件一起被推后整整一个超时：`komo gateway restart` 看上去就是卡住。
-///
-/// 顺序改成「先起服务，再探模型」：探到了走 `install_embeddings` 装上，检索立刻能用
-/// 向量臂；探不到就一直空着，检索按 §9.4 **如实报降级**（与端点本来就不通时同一个行为，
-/// 不是新的静默失败）。
-fn spawn_embedding_probe(memories: Arc<MemoryManager>, config: Arc<ConfigHolder>) {
-    tokio::spawn(async move {
-        // 探测时读**当前**快照与凭证：热重载换掉的端点、`.env` 里新填的 key 都在这一
-        // 刻生效，而不是启动那一刻的旧值。
-        let snapshot = config.current();
-        if !snapshot.memory.enabled {
-            return;
-        }
-        let Some(embedding) = snapshot.memory.embedding.clone() else {
-            return;
-        };
-        let transport = komo_llm::default_transport();
-        match komo_llm::embedding::connect_embedding(&embedding, &config.secrets(), transport).await
-        {
-            Ok(client) => {
-                tracing::info!(
-                    model = %embedding.model.model,
-                    endpoint = %embedding.model.base_url,
-                    dimensions = client.space().dimensions,
-                    "向量后端就绪"
-                );
-                memories.install_embeddings(client);
-                // 后端就绪就补齐索引（§9.5）：每次启动都走这里，所以重启天然接上未完成
-                // 的代次；欠谁由仓储现算，不靠进程内记着。
-                if let Err(error) = memories.schedule_index() {
-                    tracing::warn!(%error, "索引补齐没提交上，先只靠关键词命中");
-                }
-            }
-            Err(error) => {
-                tracing::warn!(%error, "向量后端造不出来：检索这一侧会如实报降级，不静默当成关键词模式");
-            }
-        }
-    });
-}
-
-/// 按快照造判断后端（§9.4）。
-///
-/// 没开开关、没配后端、没凭证、造不出来——**一律 `None` + 一句日志**，绝不让 Gateway
-/// 起不来：重排是加分项，没有它召回照样按关键词 + 向量的融合顺序给。
-fn build_reranker(
-    snapshot: &ConfigSnapshot,
-    config: &ConfigHolder,
-) -> Option<komo_memory::Reranker> {
-    if !snapshot.memory.retrieval.rerank {
-        return None;
-    }
-    match komo_llm::typesafe::connect(
-        &snapshot.typesafe,
-        &config.secrets(),
-        komo_llm::default_transport(),
-    ) {
-        Ok(backend) => Some(komo_memory::Reranker {
-            backend,
-            model: snapshot.typesafe.model.clone(),
-        }),
-        Err(error) => {
-            tracing::warn!(%error, "判断后端建不出来：记忆召回按融合顺序给（§9.4）");
-            None
-        }
-    }
 }
 
 /// 按当前快照造一份 skill 注册表（§5.6）。**这是唯一的那个来源**：系统提示里的目录行与

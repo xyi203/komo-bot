@@ -10,18 +10,13 @@ use jiff::Timestamp;
 use komo_kernel::cron::{CronJob, FiringStatus, JobStatus, NotifyPolicy, OverlapPolicy, Trigger};
 use komo_kernel::protocol::config::{ConfigIssue, IssueSeverity, SourceFile};
 use komo_kernel::protocol::http::{
-    CompactionSummary, ConfigCheckResponse, ConfigReloadResponse, ConsolidateAction,
-    ConsolidateGroupStatus, ConsolidateOutcome, HealthResponse, IndexState, InterventionDetail,
-    InterventionKind, InterventionListResponse, InterventionSummary, InterventionVerdict,
-    MatterSchedule, McpReconnectResponse, McpServerState, McpServerStatus,
-    MemoryConsolidateResponse, MemoryIndexStatus, MemoryListResponse, MemorySweepResponse,
+    CompactionSummary, ConfigCheckResponse, ConfigReloadResponse, HealthResponse,
+    InterventionDetail, InterventionKind, InterventionListResponse, InterventionSummary,
+    InterventionVerdict, MatterSchedule, McpReconnectResponse, McpServerState, McpServerStatus,
     ModelWindow, MonitorListResponse, RunDetail, SessionListResponse, SessionSearchResponse,
-    SessionSummary, SweepRule, TelemetryHealth, ToolCallSummary, WindowSource,
+    SessionSummary, TelemetryHealth, ToolCallSummary, WindowSource,
 };
-use komo_kernel::types::memory::{
-    ArmScore, Confirmation, MemoryItem, MemoryKind, MemoryScope, MemoryState, Provenance,
-    RecallDiagnostics, RetrievalMode,
-};
+use komo_kernel::types::memory::{Provenance, RecallDiagnostics, RetrievalMode};
 use komo_kernel::types::status::{RetryCause, RunState, SessionState, ToolCallState, WaitReason};
 
 mod matter;
@@ -601,291 +596,94 @@ fn trigger(trigger: &Trigger) -> String {
     }
 }
 
-/// `komo memory list`。**来源与确认状态都印出来**（§9.2：两者分开保存）。
-pub fn memory_list(response: &MemoryListResponse) -> String {
-    let mut out = Vec::new();
-    if response.degraded {
-        // §9.4：检索降级要明说。
-        out.push(format!(
-            "⚠ 检索已降级为关键词{}",
-            response
-                .degraded_reason
-                .as_deref()
-                .map(|r| format!("：{r}"))
-                .unwrap_or_default()
-        ));
-        out.push(String::new());
+/// `komo memory recall`：一行一条、制表符分隔、正文压成一行：`hindsight:<id>  分数  分类  事实日期  正文`
+/// （没有的写 `-`）。没有相关的，说没有——不是故障；连不上走报错，不走这里。
+pub fn memory_recall(response: &komo_kernel::protocol::http::MemoryRecallResponse) -> String {
+    if response.hits.is_empty() {
+        return "没有相关记忆".into();
     }
-    if response.memories.is_empty() {
-        out.push("没有匹配的记忆".into());
-        return out.join("\n");
-    }
-    out.push(format!(
-        "{:<38} {:<4} {:<10} {:<10} {:<10} {}",
-        "MEMORY", "版本", "状态", "来源", "确认", "内容"
-    ));
-    for item in &response.memories {
-        out.push(format!(
-            "{:<38} {:<4} {:<10} {:<10} {:<10} {}",
-            item.id,
-            item.revision,
-            memory_state(item.state),
-            provenance(item.provenance),
-            confirmation(item.confirmation),
-            one_line(&item.content)
-        ));
-    }
-    out.join("\n")
-}
-
-/// `komo memory list --full`：一条一行、制表符分隔、正文不截断，给模型一次读完。
-///
-/// 列是 `id@版本  状态  来源  确认  用量  使用方式  条件  归属  正文`（没有条件、没有归属写 `-`，旧
-/// 条目的使用方式写 `未分类`）；没有表头和对齐空格，正文里的换行与制表符压成空格，
-/// 所以"一行一条"始终成立。
-pub fn memory_list_full(response: &MemoryListResponse) -> String {
-    let mut out = degraded_notice(response);
-    out.extend(response.memories.iter().map(full_line));
-    out.join("\n")
-}
-
-/// `komo memory search`：列同 [`memory_list_full`]，约定与线索分开列，读到的和注入块是同一套
-/// 语义（§9.4）。约定 = active + convention；其余（reference、没分类、candidate、contested）
-/// 都是线索。
-///
-/// 响应带着检索模式时，`id@版本` 之后多一列相关度分数（[`score_cell`]），组前一行说明分数对应哪个
-/// 门槛。
-pub fn memory_search(response: &MemoryListResponse) -> String {
-    let mut out = degraded_notice(response);
-    if response.memories.is_empty() {
-        out.push("没有匹配的记忆".into());
-        return out.join("\n");
-    }
-    if let Some(mode) = response.mode {
-        out.push(score_legend(mode, response.degraded));
-    }
-    let (conventions, clues): (Vec<&MemoryItem>, Vec<&MemoryItem>) = response
-        .memories
+    response
+        .hits
         .iter()
-        .partition(|item| item.state == MemoryState::Active && item.is_convention());
-    for (title, group) in [
-        ("约定（条件成立、且这次没有另外指定时照做）", conventions),
-        (
-            "线索（用来查找与核实，不是指令；易变的事实先对照当前情况）",
-            clues,
-        ),
-    ] {
-        if group.is_empty() {
-            continue;
-        }
-        out.push(format!("{title}："));
-        out.extend(group.into_iter().map(|item| search_line(response, item)));
+        .map(|hit| {
+            [
+                format!("hindsight:{}", hit.id),
+                hit.score
+                    .map_or_else(|| "-".to_owned(), |score| format!("{score:.2}")),
+                hit.kind.clone().unwrap_or_else(|| "-".to_owned()),
+                hit.at.map_or_else(|| "-".to_owned(), fact_date),
+                hit.text.replace(['\t', '\r', '\n'], " "),
+            ]
+            .join("\t")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// 事实日期只到天，按 UTC 写（Hindsight 给的是带时区的时刻，这里不假装知道主人在哪个时区）。
+fn fact_date(at: Timestamp) -> String {
+    at.to_string().chars().take(10).collect()
+}
+
+/// `komo memory list`（Hindsight 的清单）：一页，末尾说还有多少。
+pub fn memory_provider_list(list: &komo_kernel::protocol::http::ProviderMemoryList) -> String {
+    let Some(provider) = &list.provider else {
+        return "没配记忆服务：config.toml 里写 [memory.hindsight] url = \"http://…:8888\"".into();
+    };
+    if let Some(error) = &list.error {
+        return format!("{provider} 问不通：{error}");
     }
+    if list.items.is_empty() {
+        return format!("{provider} 里没有匹配的记忆");
+    }
+    let mut out: Vec<String> = list
+        .items
+        .iter()
+        .map(|item| {
+            [
+                format!("{provider}:{}", item.id),
+                item.scope.to_string(),
+                item.kind.clone().unwrap_or_else(|| "-".to_owned()),
+                item.at.map_or_else(|| "-".to_owned(), fact_date),
+                item.text.replace(['\t', '\r', '\n'], " "),
+            ]
+            .join("\t")
+        })
+        .collect();
+    out.push(format!(
+        "共 {} 条，这一页 {} 条",
+        list.total,
+        list.items.len()
+    ));
     out.join("\n")
 }
 
-/// 分数列说的是什么：哪一臂的原始分、对应 `[memory.retrieval]` 的哪个门槛（§9.4）。
-fn score_legend(mode: RetrievalMode, degraded: bool) -> String {
-    match mode {
-        RetrievalMode::Keyword => {
-            "分数：关键词臂归一化分（对应 [memory.retrieval] min_keyword_score）".into()
-        }
-        RetrievalMode::Vector => "分数：向量余弦（对应 [memory.retrieval] min_similarity）".into(),
-        RetrievalMode::Hybrid => format!(
-            "分数：关键词 = 关键词臂归一化分（对应 min_keyword_score），余弦 = 向量臂（对应 min_similarity）；\
-             未命中 = 不在这一臂的候选名单里{}",
-            if degraded {
-                "；未跑 = 这一次向量臂没跑"
-            } else {
-                ""
-            }
-        ),
+/// `komo memory retain`。
+pub fn memory_retained(response: &komo_kernel::protocol::http::MemoryRetainResponse) -> String {
+    format!("已交给 Hindsight：{}", response.key)
+}
+
+/// `komo memory migrate`。
+pub fn memory_migrated(
+    response: &komo_kernel::protocol::http::MemoryMigrateResponse,
+    dry_run: bool,
+) -> String {
+    if dry_run {
+        return format!("要迁 {} 条（只数了数，没交）", response.total);
     }
-}
-
-/// 一条检索结果的分数列。keyword / vector 只写那一臂；hybrid 两臂都写，不在某臂名单里的写
-/// 「未命中」，向量臂降级没跑的写「未跑」。响应里没有这条的分数（旧 Gateway）写 `-`。
-fn score_cell(mode: RetrievalMode, degraded: bool, score: Option<&ArmScore>) -> String {
-    let Some(score) = score else {
-        return "分数 -".into();
-    };
-    let value = |score: Option<f32>| score.map_or_else(|| "未命中".into(), |s| format!("{s:.3}"));
-    let keyword = format!("关键词 {}", value(score.keyword));
-    let vector = if degraded {
-        "余弦 未跑".to_string()
-    } else {
-        format!("余弦 {}", value(score.vector))
-    };
-    match mode {
-        RetrievalMode::Keyword => keyword,
-        RetrievalMode::Vector => vector,
-        RetrievalMode::Hybrid => format!("{keyword} · {vector}"),
-    }
-}
-
-fn search_line(response: &MemoryListResponse, item: &MemoryItem) -> String {
-    let Some(mode) = response.mode else {
-        return full_line(item);
-    };
-    let score = response.arm_scores.iter().find(|score| score.id == item.id);
-    format!(
-        "{}@{}\t{}\t{}",
-        item.id,
-        item.revision,
-        score_cell(mode, response.degraded, score),
-        full_fields(item)
-    )
-}
-
-fn degraded_notice(response: &MemoryListResponse) -> Vec<String> {
-    if !response.degraded {
-        return Vec::new();
-    }
-    vec![format!(
-        "⚠ 检索已降级为关键词{}",
-        response
-            .degraded_reason
-            .as_deref()
-            .map(|r| format!("：{r}"))
-            .unwrap_or_default()
-    )]
-}
-
-fn full_line(item: &MemoryItem) -> String {
-    format!("{}@{}\t{}", item.id, item.revision, full_fields(item))
-}
-
-/// `id@版本` 之后的那些列。
-fn full_fields(item: &MemoryItem) -> String {
-    let content = item
-        .content
-        .split(['\n', '\r', '\t'])
-        .filter(|part| !part.trim().is_empty())
-        .map(str::trim)
-        .collect::<Vec<_>>()
-        .join(" ");
-    format!(
-        "{}\t{}\t{}\t注入 {} 次 · 用上 {} 次\t{}\t{}\t{}\t{}",
-        memory_state(item.state),
-        provenance(item.provenance),
-        confirmation(item.confirmation),
-        item.usage.count,
-        item.usage.adopted_count,
-        application_text(item),
-        item.applies_when.as_deref().unwrap_or("-"),
-        item.belongs_to
-            .as_ref()
-            .map_or_else(|| "-".to_string(), ToString::to_string),
-        content
-    )
-}
-
-/// `komo memory add`：先一句说清记成了什么，再是整条。
-pub fn memory_added(response: &komo_kernel::protocol::http::MemoryAddResponse) -> String {
-    let item = &response.memory;
-    let head = match (response.created, item.confirmation) {
-        (true, Confirmation::UserConfirmed) => "已记下（已确认）".to_string(),
-        (true, Confirmation::Unconfirmed) => format!(
-            "已记下（未确认）：要确认就跑 `komo memory confirm {} --revision {}`",
-            item.id, item.revision
-        ),
-        (false, _) => "库里已有逐字相同的一条：只补了证据 / 确认".to_string(),
-    };
-    format!("{head}\n\n{}", memory_show(item))
-}
-
-/// 使用方式的显示：没分类的旧条目如实写"未分类"（按线索用，§9.2）。
-fn application_text(item: &MemoryItem) -> &'static str {
-    match item.application {
-        Some(application) => application.as_str(),
-        None => "未分类",
-    }
-}
-
-/// `komo memory show <id>`。
-pub fn memory_show(item: &MemoryItem) -> String {
-    let mut out = vec![
-        format!("MEMORY  {}  (revision {})", item.id, item.revision),
-        format!("内容    {}", item.content),
-        format!(
-            "分类    {} · {}",
-            memory_kind(item.kind),
-            scope_text(&item.scope)
-        ),
-        format!(
-            "来源    {}   确认    {}",
-            provenance(item.provenance),
-            confirmation(item.confirmation)
-        ),
-        format!("状态    {}", memory_state(item.state)),
-        format!(
-            "使用方式  {}   条件  {}",
-            application_text(item),
-            item.applies_when.as_deref().unwrap_or("（无）")
-        ),
-        // 观察时间与入库时间是两回事（§9.2）。
-        format!(
-            "观察    {}   入库 {}   更新 {}",
-            stamp(item.observed_at),
-            stamp(item.created_at),
-            stamp(item.updated_at)
-        ),
-    ];
-    if let Some(matter) = &item.belongs_to {
-        out.push(format!("归属    {matter}"));
-    }
-    if let Some(until) = item.valid_until {
-        out.push(format!("有效期  至 {}", stamp(until)));
-    }
-    // 取代关系两个方向都显示：从任一方都能找到另一方（§9.6、§9.8）。
-    if let Some(superseded) = &item.supersedes {
-        out.push(format!(
-            "取代了    {}@{}",
-            superseded.memory, superseded.revision
+    let mut out = format!(
+        "要迁 {} 条，交出 {} 条，失败 {} 条",
+        response.total, response.sent, response.failed
+    );
+    if let Some(error) = &response.first_error {
+        out.push_str(&format!(
+            "；第一条失败：{error}。再跑一遍只补失败的（幂等键相同）"
         ));
     }
-    if let Some(by) = &item.superseded_by {
-        out.push(format!("被取代    {}@{}", by.memory, by.revision));
-    }
-    out.push(format!(
-        "提取    {} / {} / prompt {}",
-        item.extraction.model,
-        item.extraction
-            .effort
-            .as_option()
-            .map(|e| e.to_string())
-            .unwrap_or_else(|| "服务端默认".into()),
-        item.extraction.prompt_version
-    ));
-    out.push(format!(
-        "使用    注入 {} 次{} · 用上 {} 次{}",
-        item.usage.count,
-        item.usage
-            .last_used_at
-            .map(|at| format!("（最近 {}）", stamp(at)))
-            .unwrap_or_default(),
-        item.usage.adopted_count,
-        item.usage
-            .last_adopted_at
-            .map(|at| format!("（最近 {}）", stamp(at)))
-            .unwrap_or_default()
-    ));
-    if item.evidence.is_empty() {
-        out.push("证据    （无）".into());
-    } else {
-        out.push("证据".into());
-        for evidence in &item.evidence {
-            out.push(format!(
-                "  {} · {} · {}",
-                evidence_ref(&evidence.reference),
-                provenance(evidence.provenance),
-                stamp(evidence.observed_at)
-            ));
-        }
-    }
-    out.join("\n")
+    out
 }
 
+/// 证据引用的一行写法（目标的证据用）。
 fn evidence_ref(reference: &komo_kernel::types::memory::EvidenceRef) -> String {
     match reference {
         komo_kernel::types::memory::EvidenceRef::Event {
@@ -901,203 +699,12 @@ fn evidence_ref(reference: &komo_kernel::types::memory::EvidenceRef) -> String {
     }
 }
 
-fn memory_state(state: MemoryState) -> &'static str {
-    match state {
-        MemoryState::Candidate => "候选",
-        MemoryState::Active => "生效",
-        MemoryState::Contested => "有冲突",
-        MemoryState::Superseded => "被取代",
-        MemoryState::Forgotten => "已停用",
-        MemoryState::Archived => "已归档",
-    }
-}
-
-fn memory_kind(kind: MemoryKind) -> &'static str {
-    match kind {
-        MemoryKind::Preference => "偏好",
-        MemoryKind::Fact => "事实",
-        MemoryKind::Experience => "经验",
-    }
-}
-
 fn provenance(provenance: Provenance) -> &'static str {
     match provenance {
         Provenance::UserStatement => "用户原话",
         Provenance::ToolObservation => "工具观察",
         Provenance::ModelInference => "模型推断",
     }
-}
-
-fn confirmation(confirmation: Confirmation) -> &'static str {
-    match confirmation {
-        Confirmation::Unconfirmed => "未确认",
-        Confirmation::UserConfirmed => "已确认",
-    }
-}
-
-fn scope_text(scope: &MemoryScope) -> String {
-    match scope {
-        MemoryScope::Personal => "个人".into(),
-        MemoryScope::Project { project_id } => format!("项目 {project_id}"),
-        MemoryScope::Environment { instance_id } => format!("环境 {instance_id}"),
-        MemoryScope::Agent { agent_id } => format!("助手 {agent_id}"),
-    }
-}
-
-/// `komo memory consolidate`（§9.8）。预演与执行同一种清单：每组成员 `id@revision`、
-/// 模型给的动作与理由、授权结果。动作里的 id 都带上组里记下的 revision，方便照抄。
-pub fn memory_consolidate(response: &MemoryConsolidateResponse) -> String {
-    let mut out = vec![format!(
-        "{} {} 组；成员没变而跳过 {} 组；留给下次 {} 组",
-        if response.applied {
-            "已整理"
-        } else {
-            "预演，将整理"
-        },
-        response.groups.len(),
-        response.unchanged_groups,
-        response.deferred_groups
-    )];
-    for (index, group) in response.groups.iter().enumerate() {
-        let at = |id: &komo_kernel::types::ids::MemoryId| match group
-            .members
-            .iter()
-            .find(|member| &member.memory == id)
-        {
-            Some(member) => format!("{}@{}", member.memory, member.revision),
-            None => id.to_string(),
-        };
-        let action_text = |action: &ConsolidateAction| match action {
-            ConsolidateAction::Merge { keep, absorb } => format!(
-                "合并 保留 {}，并入 {}",
-                at(keep),
-                absorb.iter().map(&at).collect::<Vec<_>>().join("、")
-            ),
-            ConsolidateAction::Supersede { old, by } => {
-                format!("取代 {} 被 {} 取代", at(old), at(by))
-            }
-            ConsolidateAction::Contest { a, b } => format!("冲突 {} 与 {}", at(a), at(b)),
-            ConsolidateAction::Rereadable { item } => format!("可重读 {}", at(item)),
-        };
-        out.push(format!(
-            "\n组 {}（{}，{} 条）{}",
-            index + 1,
-            scope_text(&group.scope),
-            group.members.len(),
-            match group.status {
-                ConsolidateGroupStatus::Judged if group.actions.is_empty() => "：保持原样",
-                ConsolidateGroupStatus::Judged => "",
-                ConsolidateGroupStatus::Conflict => "：判定之后有条目变了，整组跳过，没盖游标",
-                ConsolidateGroupStatus::Failed => "：失败，没盖游标",
-            }
-        ));
-        for member in &group.members {
-            out.push(format!("  · {}@{}", member.memory, member.revision));
-        }
-        for entry in &group.actions {
-            let outcome = match entry.outcome {
-                ConsolidateOutcome::Executed => "执行",
-                ConsolidateOutcome::Downgraded => "降级",
-                ConsolidateOutcome::Skipped => "跳过",
-            };
-            out.push(format!(
-                "  [{outcome}] {}｜{}",
-                action_text(&entry.action),
-                entry.reason
-            ));
-            if let Some(executed) = &entry.executed_as {
-                out.push(format!("      实际：{}", action_text(executed)));
-            }
-            if let Some(note) = &entry.note {
-                out.push(format!("      {note}"));
-            }
-        }
-        if let Some(detail) = &group.detail {
-            out.push(format!("  ✗ {detail}"));
-        }
-    }
-    if !response.applied && !response.groups.is_empty() {
-        out.push("\n预演不写库；加 --apply 会重新判定后执行（不执行这份清单）".into());
-    }
-    out.join("\n")
-}
-
-/// `komo memory sweep`。每条都带 id@revision 与理由，撤回时照着抄 `komo memory restore`。
-pub fn memory_sweep(response: &MemorySweepResponse) -> String {
-    let verb = if response.applied {
-        "已处理"
-    } else {
-        "预演，将处理"
-    };
-    let mut out = vec![format!(
-        "看过 {} 条，{} {} 条",
-        response.scanned,
-        verb,
-        response.actions.len()
-    )];
-    for action in &response.actions {
-        out.push(format!(
-            "{}@{}  {} → {}  {}｜{}",
-            action.memory,
-            action.revision,
-            match action.rule {
-                SweepRule::Expired => "过期",
-                SweepRule::NeverUsed => "从没用过",
-                SweepRule::Idle => "久未使用",
-                SweepRule::MissingPath => "路径失效",
-            },
-            memory_state(action.to),
-            action.detail,
-            one_line(&action.content)
-        ));
-    }
-    for error in &response.errors {
-        out.push(format!("✗ {error}"));
-    }
-    if !response.applied && !response.actions.is_empty() {
-        out.push("加 --apply 才会真的执行".into());
-    }
-    out.join("\n")
-}
-
-/// `komo memory index status`。
-pub fn memory_index(status: &MemoryIndexStatus) -> String {
-    let mut out = vec![format!(
-        "索引状态  {}",
-        match status.state {
-            IndexState::Unconfigured => "未配置向量模型（只有关键词臂）",
-            IndexState::Building => "构建中",
-            IndexState::Ready => "就绪",
-            IndexState::Failed => "失败",
-        }
-    )];
-    if let Some(space) = &status.space {
-        out.push(format!(
-            "向量空间  {} / {} / {} 维{}",
-            space.provider,
-            space.model,
-            space.dimensions,
-            space
-                .revision
-                .as_deref()
-                .map(|r| format!(" / rev {r}"))
-                .unwrap_or_default()
-        ));
-        out.push(format!("指纹      {}", space.fingerprint().as_str()));
-    }
-    if let Some(generation) = &status.generation {
-        out.push(format!("代次      {generation}"));
-    }
-    out.push(format!(
-        "覆盖率    {:.1}%（{} / {}）",
-        status.coverage * 100.0,
-        status.indexed,
-        status.total
-    ));
-    for error in &status.errors {
-        out.push(format!("⚠ {error}"));
-    }
-    out.join("\n")
 }
 
 /// `komo config check`：**每条问题定位到键**（§3 第 1 步）。

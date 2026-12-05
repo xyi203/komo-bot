@@ -18,7 +18,6 @@ pub(crate) mod error;
 pub(crate) mod idempotency;
 pub mod interventions;
 pub(crate) mod matters;
-pub(crate) mod memories;
 pub(crate) mod project_files;
 pub(crate) mod schedule;
 pub(crate) mod sessions;
@@ -75,8 +74,8 @@ pub struct ServiceOptions {
     /// 测试注入的无状态模型后端（harness 的主模型）；`None` = 按配置造
     /// [`RoutingStream`](komo_llm::RoutingStream)。
     pub stream: Option<Arc<dyn komo_llm::ModelStream>>,
-    /// 测试注入的向量后端；`None` = 按 `memory.embedding` alias 造。
-    pub embeddings: Option<Arc<dyn komo_kernel::traits::EmbeddingClient>>,
+    /// 测试注入的记忆后端；`None` = 按 `[memory.hindsight]` 造。
+    pub memory_backend: Option<Arc<dyn crate::memory::Backend>>,
     /// 共享 agent 目录（`~/.agents/skills`）按**哪个家目录**算；
     /// `None` = 当前用户的家目录（§5.6）。
     ///
@@ -206,7 +205,7 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
         instance_id: instance_id.clone(),
         token: token.clone(),
         llm: options.llm,
-        embeddings: options.embeddings,
+        memory_backend: options.memory_backend,
         shared_home: options.shared_home.clone(),
         tools,
         codemode,

@@ -430,7 +430,7 @@ pub(crate) fn model_key(config: &ModelConfig) -> String {
 }
 
 impl RoutingLlm {
-    /// 主模型 + 记忆模型：**同一个 trait 的两个实例**（§13.3）。
+    /// 主模型；别的模型（Cron Job 的覆盖、会话里换的）按需建。
     pub fn from_snapshot(
         snapshot: &ConfigSnapshot,
         factory: LlmFactory,
@@ -441,16 +441,6 @@ impl RoutingLlm {
         let main = factory.build(&snapshot.model, ModelRole::Main)?;
         roles.insert(model_key(&snapshot.model), ModelRole::Main);
         clients.insert(model_key(&snapshot.model), main);
-
-        if snapshot.memory.enabled {
-            let key = model_key(&snapshot.memory.model);
-            // 记忆模型可能和主模型是同一份配置（整段省略时继承）——那就只有一个实例。
-            if let std::collections::btree_map::Entry::Vacant(slot) = clients.entry(key.clone()) {
-                let memory = factory.build(&snapshot.memory.model, ModelRole::Memory)?;
-                roles.insert(key, ModelRole::Memory);
-                slot.insert(memory);
-            }
-        }
 
         Ok(RoutingLlm {
             factory,

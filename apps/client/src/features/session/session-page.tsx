@@ -1,4 +1,4 @@
-import { keys, restoreSession, useArchivedChats, useChats, useInterventions, useMemoryIndex, useModels, useSessionChanges, useSessionEvents, useSessions, useSessionTree } from "@komo/api";
+import { keys, restoreSession, useArchivedChats, useChats, useInterventions, useModels, useSessionChanges, useSessionEvents, useSessions, useSessionTree } from "@komo/api";
 import type { InterventionSummary, RunChanges } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useRouterState } from "@tanstack/react-router";
@@ -39,7 +39,6 @@ export function SessionPage({ sessionId, main }: { sessionId: string; main: bool
 function SessionBody({ sessionId, main }: { sessionId: string; main: boolean }) {
   const sessions = useSessions(true);
   const chats = useChats();
-  const memories = useMemoryIndex();
   const pendingInterventions = useInterventions();
   const { events, status, error, delta, stream, reload } = useSessionEvents(sessionId);
   const models = useModels();
@@ -155,8 +154,8 @@ function SessionBody({ sessionId, main }: { sessionId: string; main: boolean }) 
   // 全部未答复的介入：投进对话的提问按句柄认领自己那条（`ReplyView`）
   const interventions = pendingInterventions.data?.interventions ?? NO_INTERVENTIONS;
   const conversation = useMemo<ConversationContext>(
-    () => ({ memories, changes, processRun: panel?.run ?? null, openProcess, inspect, review, interventions }),
-    [memories, changes, panel?.run, openProcess, inspect, review, interventions],
+    () => ({ changes, processRun: panel?.run ?? null, openProcess, inspect, review, interventions }),
+    [changes, panel?.run, openProcess, inspect, review, interventions],
   );
 
   // 滚动：对话在底部时跟着长；第一次出内容落到底
@@ -230,7 +229,6 @@ function SessionBody({ sessionId, main }: { sessionId: string; main: boolean }) 
               view={view}
               events={events}
               tree={tree.data}
-              memories={memories}
               run={panel.run}
               tab={panel.tab}
               changes={changes}

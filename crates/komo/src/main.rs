@@ -86,7 +86,7 @@ enum Command {
         #[command(subcommand)]
         action: TaskCommand,
     },
-    /// 查看自动记忆、来源与确认状态（§9）。
+    /// 长期记忆（Hindsight）：召回、记下、翻看、迁移内置记忆。
     Memory {
         #[command(subcommand)]
         action: MemoryCommand,
@@ -266,152 +266,37 @@ enum InterventionCommand {
 
 #[derive(Subcommand)]
 enum MemoryCommand {
-    /// 按作用域、状态和查询条件列出记忆。
-    List {
-        /// 只看这个作用域：personal / project:<id> / environment:<id> / agent:<id>。
-        #[arg(long)]
-        scope: Option<String>,
-        /// 只看这个状态：candidate / active / contested / superseded / forgotten / archived。
-        #[arg(long)]
-        state: Option<String>,
-        /// 带上随事项结案归档的条目（默认不列；`--state archived` 明确问时不受限）。
-        #[arg(long)]
-        include_archived: bool,
-        /// 最多列多少条。
-        #[arg(long)]
-        limit: Option<u32>,
-        /// 一条一行、制表符分隔、正文不截断：`id@版本 状态 来源 确认 用量 使用方式 条件 正文`。
-        #[arg(long)]
-        full: bool,
-    },
-    /// 检索；支持 hybrid / keyword / vector（§9.4）。`id@版本` 后一列是相关度分数：关键词臂对照
-    /// `min_keyword_score`，余弦对照 `min_similarity`。
-    Search {
-        /// 查询词。
+    /// 按一句话召回长期记忆（Hindsight）。觉得以前聊过、或用户提到过往时先查。作用域由会话决定，没有 scope
+    /// 参数；输出每行 `hindsight:<id>  分数  分类  事实日期  正文`。
+    Recall {
+        /// 查询（一句话）。
         query: String,
-        /// 检索模式：hybrid（默认，按配置）/ keyword / vector。
-        #[arg(long)]
-        mode: Option<String>,
-        /// 只看这个作用域：personal / project:<id> / environment:<id> / agent:<id>。
-        #[arg(long)]
-        scope: Option<String>,
-        /// 只看这个状态。**明确写出来才查得到 contested**（§9.6）。
-        #[arg(long)]
-        state: Option<String>,
-        /// 把随事项结案归档的条目也查出来（默认不带）。
-        #[arg(long)]
-        include_archived: bool,
+        /// 最多几条（默认 8）。
         #[arg(long)]
         limit: Option<u32>,
     },
-    /// 内容、版本、证据与确认记录。
-    Show {
-        /// 记忆 ID。
-        memory_id: String,
+    /// 记下一句话或一段话，交给 Hindsight 提取。正文从参数或 stdin 来；不超过 2000 字，含密钥的拒绝。
+    Retain {
+        /// 正文；省略就读 stdin。
+        text: Option<String>,
     },
-    /// 手动记一条。在终端里跑记成已确认；Agent 在 Run 里跑（带 KOMO_SESSION / KOMO_RUN）
-    /// 记成未确认，证据是这个 Run 里用户说的话，等你 confirm。
-    Add {
-        /// 一句简短、只说一件事的陈述。
-        content: String,
-        /// 种类：preference（默认）/ fact / experience。
-        #[arg(long, default_value = "preference")]
-        kind: String,
-        /// 作用域：personal（默认）/ project:<id> / environment:<id>。
-        #[arg(long, default_value = "personal")]
-        scope: String,
-        /// 使用方式：convention（长期约定）/ reference（线索）。省略 = reference；
-        /// convention 只给 preference，且必须带 --applies-when。
+    /// 列出 Hindsight 存着的条目（只读）；删除与编辑去 Hindsight 的控制台。
+    List {
+        /// 按正文筛。
         #[arg(long)]
-        application: Option<String>,
-        /// 约定适用的条件，一句能独立理解的话，如「创建发布工单、需要选 Platform 时」。
+        query: Option<String>,
         #[arg(long)]
-        applies_when: Option<String>,
-        /// 为哪件事记的：目标或领域的 ID（`komo goal list` / `komo area list`）；必须存在且未结案。
-        #[arg(long = "for")]
-        belongs_to: Option<String>,
+        limit: Option<u32>,
+        #[arg(long)]
+        offset: Option<u32>,
     },
-    /// 操作者给指定 revision 定使用方式（约定 / 线索）、条件与归属，写成新 revision；证据与确认不变。
-    Classify {
-        /// 记忆 ID。
-        memory_id: String,
-        /// 预期 revision。
+    /// 把 aux.db 里的内置记忆（生效的与候选的）交给 Hindsight。一次性、可重跑：幂等键
+    /// `builtin:<id>@<revision>`，重跑只覆盖。
+    Migrate {
+        /// 只数一数，不交。
         #[arg(long)]
-        revision: u32,
-        /// 使用方式：convention / reference。convention 只给 preference，且要有条件；
-        /// 省略 = 沿用现有分类（只改归属时）。
-        #[arg(long)]
-        application: Option<String>,
-        /// 条件；省略 = 沿用现有条件。
-        #[arg(long)]
-        applies_when: Option<String>,
-        /// 改挂到这件事项（ID，必须存在且未结案），或 `none` 清空归属。归档的条目改挂到进行中
-        /// 的事或清空归属后回到生效。
-        #[arg(long = "for")]
-        belongs_to: Option<String>,
+        dry_run: bool,
     },
-    /// 操作者确认指定 revision。
-    Confirm {
-        /// 记忆 ID。
-        memory_id: String,
-        /// 预期 revision（§9.6：confirm / forget 都带着它来）。
-        #[arg(long)]
-        revision: u32,
-    },
-    /// 停用指定 revision 并失效索引；不删除 Memos 原文。
-    Forget {
-        /// 记忆 ID。
-        memory_id: String,
-        #[arg(long)]
-        revision: u32,
-    },
-    /// 撤回一次遗忘或争议，回到生效；版本号不变。
-    Restore {
-        /// 记忆 ID。
-        memory_id: String,
-        #[arg(long)]
-        revision: u32,
-    },
-    /// 按规则遗忘：过期、久未使用、从没用过；路径失效的标为有冲突。已确认的不动。默认只预演。
-    Sweep {
-        /// 真的执行；不加只列出会做什么。
-        #[arg(long)]
-        apply: bool,
-        /// 入库超过这么多天、一次都没被用过的，遗忘。
-        #[arg(long, default_value_t = 60)]
-        never_used_days: u32,
-        /// 最近这么多天没被用过的，遗忘。
-        #[arg(long, default_value_t = 90)]
-        idle_days: u32,
-    },
-    /// 离线整理（§9.8）：对一个作用域里已有的记忆去重、取代、标冲突，不新增正文。默认只预演。
-    Consolidate {
-        /// 只整理这个作用域：personal / project:<id> / environment:<id> / agent:<id>；不给就逐个作用域跑。
-        #[arg(long)]
-        scope: Option<String>,
-        /// 只整理这个种类：preference / fact / experience。
-        #[arg(long)]
-        kind: Option<String>,
-        /// 给模型的软提示（比如"这两个名字是同一个项目"）；不改变任何授权规则。
-        #[arg(long)]
-        instruction: Option<String>,
-        /// 真的执行；不加只列出现在跑会怎样。
-        #[arg(long)]
-        apply: bool,
-    },
-    /// 向量索引（§9.5）。
-    Index {
-        #[command(subcommand)]
-        action: MemoryIndexCommand,
-    },
-}
-
-#[derive(Subcommand)]
-enum MemoryIndexCommand {
-    /// 当前空间、进度、覆盖率和错误。
-    Status,
-    /// 幂等提交重建任务。
-    Rebuild,
 }
 
 #[derive(Subcommand)]
@@ -640,115 +525,16 @@ async fn operator(command: Command, client: &komo_client::KomoClient) -> Result<
             }
         },
         Command::Memory { action } => match action {
+            MemoryCommand::Recall { query, limit } => {
+                commands::memory_recall(client, query, limit).await
+            }
+            MemoryCommand::Retain { text } => commands::memory_retain(client, text).await,
             MemoryCommand::List {
-                scope,
-                state,
-                include_archived,
-                limit,
-                full,
-            } => {
-                commands::memory_list(
-                    client,
-                    commands::MemoryFilter {
-                        query: None,
-                        mode: None,
-                        scope,
-                        state,
-                        include_archived,
-                        limit,
-                        full,
-                        search: false,
-                    },
-                )
-                .await
-            }
-            MemoryCommand::Search {
                 query,
-                mode,
-                scope,
-                state,
-                include_archived,
                 limit,
-            } => {
-                commands::memory_list(
-                    client,
-                    commands::MemoryFilter {
-                        query: Some(query),
-                        mode,
-                        scope,
-                        state,
-                        include_archived,
-                        limit,
-                        full: false,
-                        search: true,
-                    },
-                )
-                .await
-            }
-            MemoryCommand::Show { memory_id } => commands::memory_show(client, &memory_id).await,
-            MemoryCommand::Add {
-                content,
-                kind,
-                scope,
-                application,
-                applies_when,
-                belongs_to,
-            } => {
-                commands::memory_add(
-                    client,
-                    &content,
-                    &kind,
-                    &scope,
-                    application.as_deref(),
-                    applies_when.as_deref(),
-                    belongs_to.as_deref(),
-                )
-                .await
-            }
-            MemoryCommand::Classify {
-                memory_id,
-                revision,
-                application,
-                applies_when,
-                belongs_to,
-            } => {
-                commands::memory_classify(
-                    client,
-                    &memory_id,
-                    revision,
-                    application.as_deref(),
-                    applies_when.as_deref(),
-                    belongs_to.as_deref(),
-                )
-                .await
-            }
-            MemoryCommand::Confirm {
-                memory_id,
-                revision,
-            } => commands::memory_confirm(client, &memory_id, revision).await,
-            MemoryCommand::Forget {
-                memory_id,
-                revision,
-            } => commands::memory_forget(client, &memory_id, revision).await,
-            MemoryCommand::Restore {
-                memory_id,
-                revision,
-            } => commands::memory_restore(client, &memory_id, revision).await,
-            MemoryCommand::Sweep {
-                apply,
-                never_used_days,
-                idle_days,
-            } => commands::memory_sweep(client, apply, never_used_days, idle_days).await,
-            MemoryCommand::Consolidate {
-                scope,
-                kind,
-                instruction,
-                apply,
-            } => commands::memory_consolidate(client, scope, kind, instruction, apply).await,
-            MemoryCommand::Index { action } => match action {
-                MemoryIndexCommand::Status => commands::memory_index(client).await,
-                MemoryIndexCommand::Rebuild => commands::memory_rebuild(client).await,
-            },
+                offset,
+            } => commands::memory_list(client, query, limit, offset).await,
+            MemoryCommand::Migrate { dry_run } => commands::memory_migrate(client, dry_run).await,
         },
         Command::Monitor { action } => match action {
             MonitorCommand::List { all } => commands::monitor_list(client, all).await,
@@ -805,7 +591,7 @@ async fn gateway(
                 listen: None,
                 llm: None,
                 stream: None,
-                embeddings: None,
+                memory_backend: None,
                 // 生产上用当前用户的家目录：`~/.agents/skills` 是与其他本地 agent 共享的
                 // 那一份（§5.6）。
                 shared_home: None,
@@ -1157,47 +943,30 @@ mod tests {
         ));
     }
 
-    /// `komo memory add --for` / `classify --for`（`--application` 可省）、`list` / `search` 的
-    /// `--include-archived`（docs/goals.md §6）。
+    /// `komo memory` 只有四个子命令，而且 recall 没有 scope 参数：作用域只由会话决定（`docs/lean.md` §5.5）。
     #[test]
-    fn memory_commands_parse_the_matter_flags() {
+    fn memory_commands_parse_and_refuse_a_scope() {
         for args in [
-            &["memory", "add", "一条线索", "--for", "g-1"][..],
+            &["memory", "recall", "我的 homelab 跑了哪些服务"][..],
+            &["memory", "recall", "发布", "--limit", "3"],
+            &["memory", "retain", "空调设 26 度"],
+            &["memory", "retain"],
             &[
-                "memory",
-                "classify",
-                "m-1",
-                "--revision",
-                "1",
-                "--for",
-                "g-1",
+                "memory", "list", "--query", "空调", "--limit", "10", "--offset", "20",
             ],
-            &[
-                "memory",
-                "classify",
-                "m-1",
-                "--revision",
-                "1",
-                "--for",
-                "none",
-            ],
-            &[
-                "memory",
-                "classify",
-                "m-1",
-                "--revision",
-                "1",
-                "--application",
-                "reference",
-                "--for",
-                "a-1",
-            ],
-            &["memory", "list", "--include-archived", "--full"],
-            &["memory", "search", "发布", "--include-archived"],
-            &["memory", "list", "--state", "archived"],
+            &["memory", "migrate", "--dry-run"],
         ] {
             let argv = std::iter::once("komo").chain(args.iter().copied());
             assert!(Cli::try_parse_from(argv).is_ok(), "{args:?}");
+        }
+        for args in [
+            &["memory", "recall", "x", "--scope", "agent:helper"][..],
+            &["memory", "search", "x"],
+            &["memory", "add", "x"],
+            &["memory", "forget", "m-1", "--revision", "1"],
+        ] {
+            let argv = std::iter::once("komo").chain(args.iter().copied());
+            assert!(Cli::try_parse_from(argv).is_err(), "{args:?}");
         }
     }
 

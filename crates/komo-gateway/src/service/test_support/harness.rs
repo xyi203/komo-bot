@@ -26,7 +26,7 @@ use komo_kernel::durable::{
     AssistantMessage, Content, ContentBlock, Message, StopReason, ToolResultMessage,
 };
 use komo_kernel::protocol::http::{InterventionSummary, RunDetail, SubmitRunResponse};
-use komo_kernel::traits::{EmbeddingClient, LlmClient, Tool, TurnDriver};
+use komo_kernel::traits::{LlmClient, Tool, TurnDriver};
 use komo_kernel::types::ids::{RunId, Seq, SessionId, ToolCallId};
 use komo_kernel::types::model::TokenUsage;
 use komo_kernel::types::status::RunState;
@@ -540,7 +540,7 @@ pub struct GatewayBuilder {
     config: String,
     env: String,
     llm: Option<Arc<dyn LlmClient>>,
-    embeddings: Option<Arc<dyn EmbeddingClient>>,
+    memory_backend: Option<Arc<dyn crate::memory::Backend>>,
     home: Option<PathBuf>,
     tools: Vec<Arc<dyn Tool>>,
     stream: Option<Arc<dyn ModelStream>>,
@@ -553,7 +553,7 @@ impl GatewayBuilder {
             config: config.to_string(),
             env: DEFAULT_ENV.to_string(),
             llm: None,
-            embeddings: None,
+            memory_backend: None,
             home: None,
             tools: Vec::new(),
             stream: None,
@@ -597,9 +597,9 @@ impl GatewayBuilder {
         self
     }
 
-    /// 注入向量后端（`tests/memory` 用）。
-    pub fn embeddings(mut self, client: Arc<dyn EmbeddingClient>) -> Self {
-        self.embeddings = Some(client);
+    /// 注入记忆后端（替身）；不注入就按配置里的 `[memory.hindsight]` 造。
+    pub fn memory_backend(mut self, backend: Arc<dyn crate::memory::Backend>) -> Self {
+        self.memory_backend = Some(backend);
         self
     }
 
@@ -629,7 +629,7 @@ impl GatewayBuilder {
             listen: Some("127.0.0.1:0".into()),
             llm: self.llm,
             stream: self.stream,
-            embeddings: self.embeddings,
+            memory_backend: self.memory_backend,
             // 共享 skill 目录也钉在这份临时数据目录上（§5.6）：否则跑测试那台机器上
             // `~/.agents/skills` 里有什么，别的测试的断言就跟着变。
             shared_home: Some(home.clone()),
@@ -945,7 +945,7 @@ impl Home {
             listen: Some("127.0.0.1:0".into()),
             llm: Some(Arc::clone(&llm) as Arc<dyn LlmClient>),
             stream: Some(llm as Arc<dyn ModelStream>),
-            embeddings: None,
+            memory_backend: None,
             shared_home: Some(self.dir.path().to_path_buf()),
             telemetry: None,
         })

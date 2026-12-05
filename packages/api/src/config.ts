@@ -1,4 +1,4 @@
-// 设置（docs/web.md §15）用到的读写：配置检查、配置 / 环境变量 / 模型三份视图、记忆索引、MCP。
+// 设置（docs/web.md §15）用到的读写：配置检查、配置 / 环境变量 / 模型三份视图、MCP。
 //
 // 三份视图（`models` / `settings` / `env`）共用一个 `version`：任何一次写都带读到的 version，文件在别处被改过 Gateway 回 409。
 // 写的回应（`ConfigEditResponse`）带回新的三份视图，`applyConfigEdit` 把它们写回各自的缓存。
@@ -13,8 +13,6 @@ import type {
   HealthResponse,
   McpReconnectResponse,
   McpServersResponse,
-  MemoryIndexStatus,
-  RebuildIndexResponse,
   SkillsResponse,
 } from "@komo/protocol";
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
@@ -28,7 +26,6 @@ export const configKeys = {
   models: ["config", "models"] as const,
   settings: ["config", "settings"] as const,
   env: ["config", "env"] as const,
-  memoryIndex: ["config", "memory-index"] as const,
   mcp: ["config", "mcp"] as const,
   skills: ["config", "skills"] as const,
 };
@@ -38,7 +35,6 @@ export const fetchConfigCheck = () => get<ConfigCheckResponse>("/v1/config/check
 export const fetchConfigModels = () => get<ConfigModelsResponse>("/v1/config/models");
 export const fetchConfigSettings = () => get<ConfigSettingsResponse>("/v1/config/settings");
 export const fetchConfigEnv = () => get<ConfigEnvResponse>("/v1/config/env");
-export const fetchMemoryIndexStatus = () => get<MemoryIndexStatus>("/v1/memory-index");
 export const fetchMcp = () => get<McpServersResponse>("/v1/mcp");
 export const fetchSkills = () => get<SkillsResponse>("/v1/skills");
 
@@ -51,7 +47,6 @@ export const putEnv = (version: string, vars: EnvAssignment[]) =>
   request<ConfigEditResponse>("PUT", "/v1/config/env", { body: { version, vars } });
 export const deleteEnv = (version: string, name: string) =>
   request<ConfigEditResponse>("DELETE", `/v1/config/env/${enc(name)}`, { body: { version } });
-export const rebuildMemoryIndex = () => post<RebuildIndexResponse>("/v1/memory-index/rebuild");
 export const reconnectMcp = (servers: string[] = []) => post<McpReconnectResponse>("/v1/mcp/reconnect", { servers });
 /** 网页里的 MCP 登录（OAuth）：回授权地址，浏览器去那里授权，Gateway 收回调后后台重连。没配 public_url 时 400。 */
 export const startMcpOauth = (name: string) => post<{ authorization_url: string }>(`/v1/mcp/${enc(name)}/oauth/start`);
@@ -73,7 +68,6 @@ export function applyConfigEdit(queryClient: QueryClient, response: ConfigEditRe
   queryClient.setQueryData(configKeys.settings, response.settings);
   queryClient.setQueryData(configKeys.env, response.env);
   void queryClient.invalidateQueries({ queryKey: configKeys.check });
-  void queryClient.invalidateQueries({ queryKey: configKeys.memoryIndex });
   void queryClient.invalidateQueries({ queryKey: keys.models });
 }
 
@@ -100,9 +94,6 @@ export function useConfigSettings() {
 }
 export function useConfigEnv() {
   return useQuery({ queryKey: configKeys.env, queryFn: fetchConfigEnv, ...fresh });
-}
-export function useMemoryIndexStatus() {
-  return useQuery({ queryKey: configKeys.memoryIndex, queryFn: fetchMemoryIndexStatus, ...fresh });
 }
 export function useMcp(options: { poll?: boolean } = {}) {
   // 有服务器正在连接（刚打开整台开关、重连）时 2 秒重取一次，连上或失败后自己停；

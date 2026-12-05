@@ -7,7 +7,7 @@ members = [
     "crates/komo-llm",
     "crates/komo-config",
     "crates/komo-tools",
-    "crates/komo-memory",
+    "crates/komo-matters",
     "crates/komo-runtime",
     "crates/komo-gateway",
     "crates/komo-client",
@@ -24,15 +24,15 @@ license = "MIT"
 # `workspace = true`（必要时按 §13.4 的 crate 行补自己需要的可加特性）。
 # 不引入 strum / derive_more / bon。
 [workspace.dependencies]
-# 内部 crate，依赖只向下：kernel ← store ← memory ← runtime ← gateway；
-# kernel ← llm ← config ← tools ← runtime；llm ← memory；kernel ← agent ← gateway；kernel ← client。
+# 内部 crate，依赖只向下：kernel ← store ← runtime ← gateway；
+# kernel ← llm ← config ← tools ← runtime；kernel ← matters ← gateway；kernel ← agent ← gateway；kernel ← client。
 komo-kernel = { path = "crates/komo-kernel" }
 komo-agent = { path = "crates/komo-agent" }
 komo-store = { path = "crates/komo-store" }
 komo-llm = { path = "crates/komo-llm" }
 komo-config = { path = "crates/komo-config" }
 komo-tools = { path = "crates/komo-tools" }
-komo-memory = { path = "crates/komo-memory" }
+komo-matters = { path = "crates/komo-matters" }
 komo-runtime = { path = "crates/komo-runtime" }
 komo-gateway = { path = "crates/komo-gateway", default-features = false }
 komo-client = { path = "crates/komo-client" }

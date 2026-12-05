@@ -28,8 +28,4 @@ config_path: string, env_path: string,
 /**
  * `type = "embedding"` 的模型项，只读（换它要重建索引，§3「Web 看 MCP 服务器与向量模型」）。
  */
-embeddings?: Array<EmbeddingModelEntry>, 
-/**
- * `[memory] embedding` 指的 alias。
- */
-memory_embedding?: string, };
+embeddings?: Array<EmbeddingModelEntry>, };

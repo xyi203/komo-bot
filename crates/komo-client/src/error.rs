@@ -98,7 +98,7 @@ pub fn code_str(code: ErrorCode) -> &'static str {
         ErrorCode::Denied => "denied",
         ErrorCode::Conflict => "conflict",
         ErrorCode::ConfigInvalid => "config_invalid",
-        ErrorCode::VectorUnavailable => "vector_unavailable",
+        ErrorCode::MemoryUnavailable => "memory_unavailable",
         ErrorCode::Corrupt => "corrupt",
         ErrorCode::Internal => "internal",
     }
@@ -146,7 +146,7 @@ mod tests {
             ErrorCode::Denied,
             ErrorCode::Conflict,
             ErrorCode::ConfigInvalid,
-            ErrorCode::VectorUnavailable,
+            ErrorCode::MemoryUnavailable,
             ErrorCode::Corrupt,
             ErrorCode::Internal,
         ] {

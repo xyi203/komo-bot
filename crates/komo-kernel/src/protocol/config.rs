@@ -26,8 +26,7 @@ use crate::compaction::CompactionEconomics;
 use crate::projection::{DecayPolicy, ProjectionContext};
 use crate::types::agent::AgentConfig;
 use crate::types::digest::ContentHash;
-use crate::types::memory::RetrievalMode;
-use crate::types::model::{EmbeddingConfig, ModelCatalog, ModelConfig};
+use crate::types::model::{ModelCatalog, ModelConfig};
 
 /// 一个配置键的路径，例如 `model.model`。**只有键名，没有值。**
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -93,7 +92,7 @@ pub struct StartOnly {
     /// `[telegram]`：网页进不去时的备用入口（`docs/telegram.md`）。`None` = 没配。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub telegram: Option<TelegramConfig>,
-    /// `[memory.hindsight]`：外部记忆提供方（`docs/memory.md` 附录 G）。`None` = 只用内置记忆。
+    /// `[memory.hindsight]`：记忆服务（`docs/lean.md` §5）。`None` = 没配，记忆功能关闭。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hindsight: Option<HindsightConfig>,
 }
@@ -111,7 +110,6 @@ pub struct HindsightConfig {
     pub url: String,
     /// 记忆库（bank）名；不存在时第一次写入前建。
     pub bank: String,
-    pub mode: ProviderMode,
     /// 召回结果的重排分数（归一化 0–1）下限，低于它的不返回；来自 `.env` 的
     /// [`HINDSIGHT_MIN_RERANKER_ENV`]。
     #[serde(default = "default_hindsight_min_reranker")]
@@ -120,17 +118,6 @@ pub struct HindsightConfig {
 
 fn default_hindsight_min_reranker() -> f64 {
     DEFAULT_HINDSIGHT_MIN_RERANKER
-}
-
-/// 外部提供方怎么用（`docs/memory.md` 附录 G）。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProviderMode {
-    /// 两边都召回、都写入，只注入内置的；外部那份记进召回记录供对比。默认。
-    #[default]
-    Shadow,
-    /// 线索召回改用外部的；约定、事项、手动记的仍走内置。
-    Primary,
 }
 
 /// `.env` 里放 Telegram bot token 的默认变量名。
@@ -332,95 +319,6 @@ pub enum McpTransport {
     },
 }
 
-/// `[memory.retrieval]`（§9.4）。这些是可调整的初始预算，不强行填满。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct RetrievalConfig {
-    #[serde(default)]
-    pub mode: RetrievalMode,
-    #[serde(default = "default_candidate_limit")]
-    pub candidate_limit: u32,
-    #[serde(default = "default_top_k")]
-    pub top_k: u32,
-    #[serde(default = "default_max_tokens")]
-    pub max_tokens: u32,
-    /// 约定组的 token 预算（§9.4「约定不过门槛」）：约定不过相关度门槛、不占 `top_k`，也不与
-    /// `max_tokens` 互相挤占；超出的按创建先后截断，截掉的回到门槛那条路。
-    #[serde(default = "default_convention_tokens")]
-    pub convention_tokens: u32,
-    /// 事项组的 token 预算（`docs/goals.md` §5）：进行中的目标与领域每段全量带，超出的按更新
-    /// 时间从旧到新截掉。
-    #[serde(default = "default_matter_tokens")]
-    pub matter_tokens: u32,
-    /// 把融合后的短名单交给判断后端重排（§9.4）。默认关：开着就要发一次外部请求。
-    #[serde(default)]
-    pub rerank: bool,
-    /// 重排看多宽的短名单。**必须大于 `top_k`**——一样宽就只是换个顺序，重排换不出
-    /// 任何本来进不了 `top_k` 的条目（校验会拒绝这种组合）。
-    #[serde(default = "default_rerank_shortlist")]
-    pub rerank_shortlist: u32,
-    /// 向量臂相关度门槛：查询向量与条目向量的余弦下限，0–1。0 = 不启用。分数随 embedding
-    /// 模型与前缀变，没有放之四海的值（§9.4）。
-    #[serde(default)]
-    pub min_similarity: f32,
-    /// 关键词臂相关度门槛：命中 token 的 IDF 之和（每个 IDF 除以 `ln(N+2)`），≥ 0。
-    /// 0 = 不启用。
-    #[serde(default)]
-    pub min_keyword_score: f32,
-    /// 只过关键词门槛的条目还要过的余弦下限，0–1；0 = 不启用。向量臂跑了、条目也有向量时，
-    /// 余弦低于它就不算过关键词门槛——小库里常用词（「当前」「使用」）的 IDF 接近满分，两个
-    /// 常用词凑出的关键词分就能过 `min_keyword_score`，而向量这时明确说不相关。条目没有向量、
-    /// 或向量臂降级没跑时不参与判断（§9.4）。
-    #[serde(default)]
-    pub min_keyword_cosine: f32,
-    /// 没有归属的线索要不要推（§9.4「按"现在要不要用"分层」）。默认 `true`；`false` 时它们
-    /// 降到"只能查"那一层。存量记忆归属都是空的，默认关掉会让它们一起不推。
-    #[serde(default = "default_push_unattached")]
-    pub push_unattached: bool,
-}
-
-fn default_push_unattached() -> bool {
-    true
-}
-
-fn default_rerank_shortlist() -> u32 {
-    20
-}
-
-fn default_candidate_limit() -> u32 {
-    40
-}
-fn default_top_k() -> u32 {
-    8
-}
-fn default_max_tokens() -> u32 {
-    1500
-}
-fn default_convention_tokens() -> u32 {
-    800
-}
-fn default_matter_tokens() -> u32 {
-    600
-}
-
-impl Default for RetrievalConfig {
-    fn default() -> Self {
-        RetrievalConfig {
-            mode: RetrievalMode::default(),
-            candidate_limit: default_candidate_limit(),
-            top_k: default_top_k(),
-            max_tokens: default_max_tokens(),
-            convention_tokens: default_convention_tokens(),
-            matter_tokens: default_matter_tokens(),
-            rerank: false,
-            rerank_shortlist: default_rerank_shortlist(),
-            min_similarity: 0.0,
-            min_keyword_score: 0.0,
-            min_keyword_cosine: 0.0,
-            push_unattached: default_push_unattached(),
-        }
-    }
-}
-
 /// `[typesafe]`：可选的判断后端（TypeSafe「System One」，§9.4 的记忆重排用它）。
 ///
 /// **默认关**。它有两个代价，都要说清楚：要一份凭证；把送进 `state` 的正文（比如记忆
@@ -468,73 +366,24 @@ impl Default for TypesafeConfig {
     }
 }
 
-/// `[memory]`（§13.3）。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// `[memory]`（§13.3）：记忆整个交给 Hindsight（`[memory.hindsight]`，在 [`StartOnly`] 里），这里只剩 retain 泵的节奏。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemoryConfig {
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    /// 整段省略时继承主模型的**完整**配置，包括 effort；解析时就填好，不在使用处
-    /// 拼接（§13.3）。
-    pub model: ModelConfig,
-    /// embedding 必须独立指定；明确选择 keyword 模式时可以没有。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub embedding: Option<EmbeddingConfig>,
-    #[serde(default)]
-    pub retrieval: RetrievalConfig,
-    #[serde(default)]
-    pub consolidate: ConsolidateConfig,
-    /// 会话空闲多久之后才提取（§9.10）。文件里写 `extract_idle = "10m"`，快照里是秒。
+    /// 会话空闲多久之后才把窗口交给 Hindsight（`docs/lean.md` §5.4）。文件里写 `extract_idle = "10m"`，
+    /// 快照里是秒。
     #[serde(default = "default_extract_idle_secs")]
     pub extract_idle_secs: u64,
-    /// 一批（一个会话空闲后的全部 Run）最多收几条观察（§9.10）。
-    #[serde(default = "default_max_observations")]
-    pub max_observations: usize,
-}
-
-/// `[memory.consolidate]`：离线整理的分组预算（§9.8）。初值待实测调。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ConsolidateConfig {
-    /// 一次运行最多处理几组（所有作用域合计）。
-    #[serde(default = "default_consolidate_max_groups")]
-    pub max_groups: u32,
-    /// 一组最多几条；超了按相似度切开。
-    #[serde(default = "default_consolidate_group_size")]
-    pub group_size: u32,
-    /// 近邻关系成立的最低相似度（正文词元的 Jaccard，百分数）。0 = 检索给的近邻都算。
-    #[serde(default)]
-    pub min_similarity_pct: u32,
-}
-
-fn default_consolidate_max_groups() -> u32 {
-    50
-}
-fn default_consolidate_group_size() -> u32 {
-    8
-}
-
-impl Default for ConsolidateConfig {
-    fn default() -> Self {
-        ConsolidateConfig {
-            max_groups: default_consolidate_max_groups(),
-            group_size: default_consolidate_group_size(),
-            min_similarity_pct: 0,
-        }
-    }
 }
 
 impl MemoryConfig {
-    /// 提取节奏的两个默认值：（`extract_idle_secs`，`max_observations`）。
-    pub fn default_extraction() -> (u64, usize) {
-        (default_extract_idle_secs(), default_max_observations())
+    /// `extract_idle` 省略时的默认秒数。
+    pub fn default_idle_secs() -> u64 {
+        default_extract_idle_secs()
     }
 }
 
 fn default_extract_idle_secs() -> u64 {
     600
-}
-
-fn default_max_observations() -> usize {
-    8
 }
 
 /// `[execution]`：Gateway 设置的执行预算（§6）。
@@ -961,13 +810,7 @@ mod tests {
             model_catalog: ModelCatalog::default(),
             model: model("chat-a"),
             memory: MemoryConfig {
-                enabled: true,
-                model: model("memory-a"),
-                embedding: None,
-                retrieval: RetrievalConfig::default(),
-                consolidate: ConsolidateConfig::default(),
                 extract_idle_secs: 600,
-                max_observations: 8,
             },
             agent: AgentConfig {
                 default_agent: "assistant".into(),
@@ -1003,12 +846,15 @@ mod tests {
         let before = snapshot();
         let mut after = snapshot();
         after.model.model = "chat-b".into();
-        after.memory.enabled = false;
+        after.memory.extract_idle_secs = 60;
 
         let keys = before.diff(&after);
         assert_eq!(
             keys,
-            vec![KeyPath::new("memory.enabled"), KeyPath::new("model.model"),]
+            vec![
+                KeyPath::new("memory.extract_idle_secs"),
+                KeyPath::new("model.model"),
+            ]
         );
         for key in &keys {
             assert!(!key.as_str().contains("chat-b"), "{key}");

@@ -34,6 +34,10 @@ pub struct Request {
     pub effort: Option<Effort>,
     pub contract: Option<DelegateContract>,
     pub fork: bool,
+    /// `--item`：这个 worker 为哪个 Item 工作（`komo.task.goals` 里的那一个；Gateway 已核对它是未结案的 Item）。
+    pub item: Option<String>,
+    /// `--worktree` 建好的工作目录。
+    pub workdir: Option<String>,
 }
 
 /// 工具路径：`task` 工具的 `call` 阶段。派出 / 接着做都是"一次提交 + checkpoint 推进到
@@ -253,6 +257,8 @@ pub(super) async fn spawn_in_tx(
         effort,
         contract,
         fork,
+        item,
+        workdir,
         ..
     } = request;
     let now = tx.now();
@@ -340,7 +346,8 @@ pub(super) async fn spawn_in_tx(
         last_run: None,
         continued: None,
         stopped: false,
-        goals: Vec::new(),
+        goals: item.into_iter().collect(),
+        workdir,
     };
     if let Some(contract) = contract {
         doc.contracts.insert(first.to_string(), contract);
@@ -408,6 +415,17 @@ pub(super) async fn plan_follow(
             return Ok(Err(Reply::error(format!("转不过去：{}", reply.text))));
         }
     };
+    // 一个 worker 只为一个 Item 工作（`docs/lean.md` §7.5）。
+    if let (Some(want), Some(bound)) = (&request.item, doc.goals.first())
+        && want != bound
+    {
+        return Ok(Err(Reply::error(format!(
+            "#{} 已经在为 {bound} 工作，不能再派 {want} 的活。新开一个：\
+             komo worker start --item {want} --title …（要沿用 #{} 的上下文加 --fork）。",
+            raw.trim_start_matches('#'),
+            raw.trim_start_matches('#'),
+        ))));
+    }
     if let Some(effort) = &request.effort {
         let model = request.model.as_deref().or(doc.model.as_deref());
         if let Err(problem) = env.hooks().check_effort(child, model, effort).await {
@@ -439,6 +457,7 @@ pub(super) async fn follow_in_tx(
         model,
         effort,
         contract,
+        item,
         ..
     } = request;
     // 表读（请求键、head）都在 `admit` 里，先于这次提交的第一次表写。
@@ -467,6 +486,11 @@ pub(super) async fn follow_in_tx(
     }
     if let Some(contract) = contract {
         doc.contracts.insert(id.to_string(), contract);
+    }
+    if let Some(item) = item
+        && doc.goals.is_empty()
+    {
+        doc.goals.push(item);
     }
     store_task_doc(tx, child, &doc).await?;
     let text = if busy {

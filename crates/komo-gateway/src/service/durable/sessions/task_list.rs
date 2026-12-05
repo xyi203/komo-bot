@@ -222,6 +222,18 @@ impl DurableCore {
         }
     }
 
+    /// 此刻有活着的 Run 在做的目标（目标 id）：带着它的键的任务会话、定时触发的会话里，有 Run 在跑或排着队的。
+    /// 展示状态的 in-progress 用它（`docs/lean.md` §7.1）；停在等你上的不算在做。
+    pub async fn running_goals(&self) -> Result<std::collections::HashSet<String>, SessionError> {
+        let page = self.task_page(false, None, None).await?;
+        Ok(page
+            .tasks
+            .into_iter()
+            .filter(|task| task.state == TaskState::Running)
+            .flat_map(|task| task.goals.into_iter().map(|goal| goal.id.to_string()))
+            .collect())
+    }
+
     async fn task_summary(
         &self,
         record: &SessionRecord,

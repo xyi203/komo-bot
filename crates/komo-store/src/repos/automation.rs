@@ -486,6 +486,7 @@ mod tests {
             next: None,
             due: None,
             standard: (kind == MatterKind::Area).then(|| "每天都要有摘要".to_owned()),
+            done_means: None,
         }
         .build(MatterId::from_raw(id), NOW)
         .unwrap();

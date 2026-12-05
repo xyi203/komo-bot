@@ -17,6 +17,7 @@ use komo_matters::{Caller, MatterFailure};
 use super::durable::hooks;
 use super::error::{OperationError, OperationResult};
 use super::idempotency::{Idempotency, body_hash};
+use super::items;
 use super::schedule;
 use super::state::GatewayState;
 
@@ -41,10 +42,13 @@ pub(crate) async fn list(
             Default::default()
         }
     };
+    let (status, asks) = items::statuses(state, &matters).await?;
     Ok(MatterListResponse {
         matters,
         schedules,
         waiting,
+        status,
+        asks,
         today: today(state),
     })
 }
@@ -61,6 +65,7 @@ pub(crate) async fn detail_of(
         schedule,
         fired,
         overview: None,
+        status: None,
         today: today(state),
         still_linked: Vec::new(),
     })
@@ -130,9 +135,37 @@ pub(crate) async fn act(
         idempotency.remember(request.request_key.as_ref(), &hash, &detail);
         return Ok(detail);
     }
+    let core = state.core()?;
+    // `wait` 要等的唤醒先对着登记核对一遍：本会话待触发的 automation、活着的 monitor 或未交回的 worker。
+    let wake = match (verb, request.wake.as_deref()) {
+        (MatterVerb::Wait, Some(raw)) => {
+            let scope = match &caller {
+                Caller::Run { session, .. } => {
+                    Some(core.session(session.as_str()).await?.current_branch)
+                }
+                Caller::Operator => None,
+            };
+            Some(items::resolve_wake(state, scope, raw, &id).await?)
+        }
+        _ => None,
+    };
+    // 还有 worker 在为它跑：完成要确认（`item done --force`）。
+    if verb == MatterVerb::Done && !request.force {
+        let running = items::running_workers(core, &id).await?;
+        if !running.is_empty() {
+            let handles: Vec<String> = running.iter().map(|handle| format!("#{handle}")).collect();
+            return Err(OperationError::new(
+                ErrorCode::Conflict,
+                format!(
+                    "{id} 还有 worker {} 在跑，确定完成？加 --force",
+                    handles.join("、")
+                ),
+            ));
+        }
+    }
     let matter = state
         .matters
-        .apply(&id, verb, &request, &caller)
+        .apply_with_wake(&id, verb, &request, &caller, wake)
         .await
         .map_err(failure)?;
     // 结案时提醒还挂着的触发器：不自动删，触发器可能另有用途（§8）。

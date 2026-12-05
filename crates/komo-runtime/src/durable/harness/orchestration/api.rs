@@ -91,7 +91,7 @@ async fn remember(
 }
 
 /// `KOMO_RUN` 必须是调用方 conversation 此刻的 Run。
-async fn check_run(tx: &mut Tx, who: &CliCaller) -> Result<Option<Reply>, DurableError> {
+pub(super) async fn check_run(tx: &mut Tx, who: &CliCaller) -> Result<Option<Reply>, DurableError> {
     let live = live::load(tx, who.conversation).await?;
     let current = live.run.and_then(|run| run.inputs.first().copied());
     Ok(if current == Some(who.run) {

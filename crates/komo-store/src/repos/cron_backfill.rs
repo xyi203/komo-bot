@@ -245,6 +245,7 @@ async fn create_goal(ex: &mut dyn toasty::Executor, job: &CronJobRow) -> Result<
         last_error: job.last_error.clone(),
         migrated_from: Some(job.id.clone()),
         chat_session: None::<String>,
+        done_means: None::<String>,
     })
     .exec(ex)
     .await
@@ -395,6 +396,7 @@ mod tests {
             next: None,
             due: None,
             standard: None,
+            done_means: None,
         }
         .build(MatterId::from_raw(id), T0)
         .unwrap();

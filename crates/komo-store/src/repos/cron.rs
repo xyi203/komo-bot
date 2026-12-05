@@ -538,6 +538,7 @@ mod tests {
             next: None,
             due: None,
             standard: None,
+            done_means: None,
         }
         .build(MatterId::from_raw(id), NOW)
         .unwrap();
@@ -720,6 +721,7 @@ mod tests {
                 due: None,
                 standard: None,
                 description: Some(Some("新的说明".into())),
+                done_means: None,
             },
             NOW,
         )
@@ -762,6 +764,7 @@ mod tests {
                         due: None,
                         standard: None,
                         description: Some(Some(text.into())),
+                        done_means: None,
                     },
                     NOW,
                 )

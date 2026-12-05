@@ -223,6 +223,9 @@ enum MonitorCommand {
         /// 只在进程退出时唤醒一次，带退出码和输出末尾。
         #[arg(long)]
         on_exit: bool,
+        /// 把这个监听挂到哪个 Item 上（记进它的触发器，之后 `komo item wait --wake monitor:#…` 用它）。
+        #[arg(long)]
+        item: Option<String>,
         /// 同一条命令再挂一个新的（默认重发同一条命令得到的是同一个监听）。
         #[arg(long)]
         again: bool,
@@ -589,6 +592,7 @@ async fn operator(command: Command, client: &komo_client::KomoClient) -> Result<
                 timeout,
                 resume_after_restart,
                 on_exit,
+                item,
                 again,
                 script,
             } => {
@@ -599,6 +603,7 @@ async fn operator(command: Command, client: &komo_client::KomoClient) -> Result<
                         timeout,
                         resume_after_restart,
                         on_exit,
+                        item,
                         again,
                         script,
                     },

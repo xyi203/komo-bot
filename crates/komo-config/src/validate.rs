@@ -47,6 +47,23 @@ pub fn validate_with(snapshot: &ConfigSnapshot, caps: &EffortCapabilities) -> Ve
                         "context_window 不能是 0",
                     ));
                 }
+                if let Some(price) = config.price {
+                    for (field, val) in [
+                        ("input", Some(price.input)),
+                        ("cached_input", price.cached_input),
+                        ("cache_write", price.cache_write),
+                        ("output", Some(price.output)),
+                    ] {
+                        if let Some(v) = val
+                            && (!v.is_finite() || v < 0.0)
+                        {
+                            issues.push(error(
+                                &format!("{key}.price.{field}"),
+                                "价格要是有限的非负数（USD / 百万 token）",
+                            ));
+                        }
+                    }
+                }
             }
             CatalogModel::Embedding { config, .. } => {
                 check_model(
@@ -631,6 +648,20 @@ fn check_execution(snapshot: &ConfigSnapshot, issues: &mut Vec<ConfigIssue>) {
             "decay_head_bytes + decay_tail_bytes 要小于 decay_threshold_bytes（否则摘录不比原文短）",
         ));
     }
+    if let Some(max) = execution.max_cost_usd
+        && (!max.is_finite() || max < 0.0)
+    {
+        issues.push(error(
+            "execution.max_cost_usd",
+            "max_cost_usd 要是有限的非负数（美元）",
+        ));
+    }
+    if !execution.daily_cost_usd.is_finite() || execution.daily_cost_usd < 0.0 {
+        issues.push(error(
+            "execution.daily_cost_usd",
+            "daily_cost_usd 要是有限的非负数（美元；0 = 不设上限）",
+        ));
+    }
 }
 
 /// `[compaction]`（§6）：比率与倍数要是有限的正数，否则决策里的算式没有意义；近期
@@ -764,6 +795,22 @@ fn check_agents(snapshot: &ConfigSnapshot, issues: &mut Vec<ConfigIssue>) {
             issues.push(error(
                 &format!("agents.{id}.memory"),
                 "memory = \"private\" 已经固定为 agent:<id> 作用域，不能再写 memory_scope",
+            ));
+        }
+        if let Some(max) = profile.max_cost_usd
+            && (!max.is_finite() || max < 0.0)
+        {
+            issues.push(error(
+                &format!("agents.{id}.max_cost_usd"),
+                "max_cost_usd 要是有限的非负数（美元）",
+            ));
+        }
+        if let Some(daily) = profile.daily_cost_usd
+            && (!daily.is_finite() || daily < 0.0)
+        {
+            issues.push(error(
+                &format!("agents.{id}.daily_cost_usd"),
+                "daily_cost_usd 要是有限的非负数（美元；0 = 不设上限）",
             ));
         }
     }

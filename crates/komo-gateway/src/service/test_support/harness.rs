@@ -258,7 +258,7 @@ impl ModelStream for FakeLlm {
                 .messages
                 .iter()
                 .rev()
-                .find(|message| !message.is_system()),
+                .find(|message| !message.is_system() && !is_host_note(message)),
             Some(Message::ToolResult(_))
         ) && self.running.lock().expect("脚本模型").contains_key(&key);
 
@@ -304,7 +304,7 @@ impl ModelStream for FakeLlm {
     }
 }
 
-/// 一个回合的身份：缓存键 + 最后一条用户消息的位置与正文。续轮请求与开头那一条请求同键。
+/// 一个回合的身份：缓存键 + 最后一条非宿主用户消息的位置与正文。续轮请求与开头那一条请求同键。
 pub(super) fn stream_key(request: &ModelRequest<'_>) -> String {
     let (index, text) = request
         .messages
@@ -312,11 +312,17 @@ pub(super) fn stream_key(request: &ModelRequest<'_>) -> String {
         .enumerate()
         .rev()
         .find_map(|(index, message)| match message {
-            Message::User(user) => Some((index, content_text(&user.content))),
+            Message::User(user) if user.host_origin() != Some("host") => {
+                Some((index, content_text(&user.content)))
+            }
             _ => None,
         })
         .unwrap_or((0, String::new()));
     format!("{}|{index}|{text}", request.options.cache_key.unwrap_or(""))
+}
+
+pub(super) fn is_host_note(message: &Message) -> bool {
+    matches!(message, Message::User(user) if user.host_origin() == Some("host"))
 }
 
 fn content_text(content: &Content) -> String {
@@ -356,6 +362,7 @@ pub(super) fn trailing_tool_results(messages: &[Message]) -> Vec<ToolResultForMo
     let mut results: Vec<_> = messages
         .iter()
         .rev()
+        .skip_while(|message| is_host_note(message))
         .take_while(|message| matches!(message, Message::ToolResult(_)))
         .filter_map(|message| match message {
             Message::ToolResult(result) => Some(tool_result_of(result)),
@@ -375,7 +382,7 @@ pub(super) fn turn_request(request: &ModelRequest<'_>) -> TurnRequest {
     let body: Vec<&Message> = request
         .messages
         .iter()
-        .filter(|message| !message.is_system())
+        .filter(|message| !message.is_system() && !is_host_note(message))
         .collect();
     while let Some(message) = body.get(index) {
         let seq = Seq(index as u64);

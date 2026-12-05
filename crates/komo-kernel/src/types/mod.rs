@@ -42,7 +42,7 @@ pub use memory::{
 };
 pub use model::{
     CatalogModel, DistanceRule, Effort, EffortSetting, EmbeddingConfig, EmbeddingSpace, InputKind,
-    ModelCatalog, ModelConfig, ModelRole, ModelType, TokenUsage, Vector,
+    ModelCatalog, ModelConfig, ModelPrice, ModelRole, ModelType, TokenUsage, Vector,
 };
 pub use plan::{
     EnvVersion, ExecutionPlan, Operation, PlanHash, PlanSource, PlanTarget, PlanVersions,

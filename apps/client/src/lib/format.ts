@@ -91,6 +91,13 @@ export function formatTokens(n: number): string {
   return `${(n / 1000).toFixed(1)}k`;
 }
 
+/** 美元花费：大于 0 且小于 $0.01 时保留 3 位小数，其余保留 2 位。 */
+export function formatUsd(usd: number | undefined): string {
+  if (usd == null || !Number.isFinite(usd)) return "";
+  if (usd > 0 && usd < 0.01) return `$${usd.toFixed(3)}`;
+  return `$${usd.toFixed(2)}`;
+}
+
 /** 把几项连成一句（"a、b、c" / "a, b, c"），按当前语言。 */
 export function formatList(items: string[]): string {
   return new Intl.ListFormat(getLocale(), { type: "conjunction", style: "narrow" }).format(items);

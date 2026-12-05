@@ -544,6 +544,7 @@ mod tests {
             efforts: None,
             timeout_secs: 10,
             context_window: None,
+            price: None,
         }
     }
 

@@ -861,6 +861,7 @@ mod tests {
             efforts: None,
             timeout_secs: 10,
             context_window: None,
+            price: None,
         }
     }
 
@@ -1916,6 +1917,7 @@ mod live {
             efforts: None,
             timeout_secs: 60,
             context_window: None,
+            price: None,
         };
         let llm = AnthropicMessagesLlm::new(
             config.clone(),

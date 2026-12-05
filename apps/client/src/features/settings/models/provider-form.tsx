@@ -157,7 +157,20 @@ export function ProviderForm({
         name: row.name.trim() || undefined,
         ...(kind === "embedding"
           ? { dimensions: num(row.dimensions) }
-          : { context_window: num(row.context_window), effort: (row.effort ?? "").trim() || undefined, efforts: list(row.efforts) }),
+          : {
+              context_window: num(row.context_window),
+              effort: (row.effort ?? "").trim() || undefined,
+              efforts: list(row.efforts),
+              price:
+                num(row.price_input) != null || num(row.price_cached) != null || num(row.price_cache_write) != null || num(row.price_output) != null
+                  ? {
+                      input: num(row.price_input) ?? 0,
+                      cached_input: num(row.price_cached),
+                      cache_write: num(row.price_cache_write),
+                      output: num(row.price_output) ?? 0,
+                    }
+                  : undefined,
+            }),
       }));
     onSubmit({
       was: provider?.id ?? "",
@@ -380,6 +393,18 @@ export function ProviderForm({
                     </RowField>
                     <RowField label={m.models_efforts()} id={`${uid}-es-${i}`}>
                       <TextInput id={`${uid}-es-${i}`} value={row.efforts ?? ""} onChange={(e) => patchRow(i, { efforts: e.target.value })} placeholder="low, medium, high" />
+                    </RowField>
+                    <RowField label={m.models_price_input()} id={`${uid}-pi-${i}`}>
+                      <TextInput id={`${uid}-pi-${i}`} type="number" step="any" min={0} value={row.price_input ?? ""} onChange={(e) => patchRow(i, { price_input: e.target.value })} placeholder="3.0" />
+                    </RowField>
+                    <RowField label={m.models_price_cached()} id={`${uid}-pc-${i}`}>
+                      <TextInput id={`${uid}-pc-${i}`} type="number" step="any" min={0} value={row.price_cached ?? ""} onChange={(e) => patchRow(i, { price_cached: e.target.value })} placeholder="0.3" />
+                    </RowField>
+                    <RowField label={m.models_price_cache_write()} id={`${uid}-pw-${i}`}>
+                      <TextInput id={`${uid}-pw-${i}`} type="number" step="any" min={0} value={row.price_cache_write ?? ""} onChange={(e) => patchRow(i, { price_cache_write: e.target.value })} placeholder="6.0" />
+                    </RowField>
+                    <RowField label={m.models_price_output()} id={`${uid}-po-${i}`}>
+                      <TextInput id={`${uid}-po-${i}`} type="number" step="any" min={0} value={row.price_output ?? ""} onChange={(e) => patchRow(i, { price_output: e.target.value })} placeholder="15.0" />
                     </RowField>
                   </>
                 )}

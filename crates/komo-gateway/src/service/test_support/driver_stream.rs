@@ -28,7 +28,9 @@ use komo_kernel::types::ids::RunId;
 use komo_kernel::types::turn::{LlmError, RoundInput};
 use komo_llm::{ModelRequest, ModelStream};
 
-use super::harness::{TestGateway, assistant_of, stream_key, trailing_tool_results, turn_request};
+use super::harness::{
+    TestGateway, assistant_of, is_host_note, stream_key, trailing_tool_results, turn_request,
+};
 use crate::service::durable::DurableCore;
 use crate::service::durable::sessions::NewSession;
 use crate::service::durable::submit::{Accepted, InputRequest};
@@ -68,7 +70,7 @@ impl ModelStream for DriverStream {
                 .messages
                 .iter()
                 .rev()
-                .find(|message| !message.is_system()),
+                .find(|message| !message.is_system() && !is_host_note(message)),
             Some(Message::ToolResult(_))
         );
         let mut driver = if continuing {
@@ -180,7 +182,7 @@ impl ModelStream for RecordingStream {
                 .messages
                 .iter()
                 .rev()
-                .find(|message| !message.is_system()),
+                .find(|message| !message.is_system() && !is_host_note(message)),
             Some(Message::ToolResult(_))
         );
         self.seen.lock().expect("请求记录").push(SeenRequest {

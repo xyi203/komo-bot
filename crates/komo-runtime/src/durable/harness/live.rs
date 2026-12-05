@@ -32,6 +32,7 @@ use komo_kernel::durable::{
     AssistantMessage, ConversationId, DocumentAddress, DocumentScope, EntryId, StopReason,
     SubmissionId, SubmissionSettlement, TaskId,
 };
+use komo_kernel::types::model::TokenUsage;
 use komo_kernel::types::plan::Replay;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -52,7 +53,7 @@ pub fn live_address(conversation: ConversationId) -> DocumentAddress {
 }
 
 /// 对这条 run 负责的任务与它的输入。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunControl {
     pub task: TaskId,
@@ -63,6 +64,14 @@ pub struct RunControl {
     /// 已花的 token（输入 + 输出）。
     #[serde(default)]
     pub tokens: u64,
+    #[serde(default)]
+    pub usage: TokenUsage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
+    #[serde(default)]
+    pub metered_round: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
     /// run 开始的时刻（毫秒）。任务交回时报用时；旧文档没有它，读成 0 就不报。
     #[serde(default)]
     pub started_at: i64,
@@ -182,7 +191,7 @@ pub struct NestedToolSlot {
     pub slot: ToolSlot,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveState {
     #[serde(default, skip_serializing_if = "Option::is_none")]

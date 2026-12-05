@@ -2,6 +2,7 @@
 import type { RunId } from "./RunId";
 import type { RunState } from "./RunState";
 import type { Seq } from "./Seq";
+import type { SessionCost } from "./SessionCost";
 import type { SessionId } from "./SessionId";
 import type { SessionState } from "./SessionState";
 import type { WaitReason } from "./WaitReason";
@@ -32,4 +33,8 @@ home?: SessionId,
  * 任务会话的短号（不带 `#`，`komo_kernel::types::handle`，2026-10-31）：与派出回执、`task_id`
  * 同一个。老 Gateway 不带这一格，客户端退回会话 ID 后四位。
  */
-task?: string, };
+task?: string, 
+/**
+ * 当前 Agent 与 Run 的用量和成本上限（阶段 1 会话头标签用）。
+ */
+cost?: SessionCost, };

@@ -21,10 +21,10 @@
 //! 没有单独的用量或通知 entry。
 
 use komo_kernel::durable::{
-    AssistantMessage, Content, ContentBlock, ConversationId, EntryRecord, InputState, Message,
-    SubmissionId, ToolResultMessage,
+    AssistantMessage, Content, ContentBlock, ConversationId, EntryRecord, HOST_ORIGIN_KEY,
+    InputState, Message, SubmissionId, ToolResultMessage, UserMessage,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::inbox::InputEntry;
 use crate::durable::error::DurableError;
@@ -35,12 +35,25 @@ pub const ASSISTANT: &str = "komo.assistant";
 pub const TOOL_RESULT: &str = "komo.tool-result";
 pub const RESET: &str = "komo.reset";
 pub const SETTLED: &str = "komo.settled";
-/// 纯文字回复被输出上限截断之后，生成自己补的"接着写"（user 消息）。占 `komo.` 前缀：消息列表与
-/// 会话树都不把它当成用户说的话。
-pub const CONTINUE: &str = "komo.continue";
-/// 同一组调用连续原样重发时，生成补的一句提醒（user 消息），`data.count` = 提醒时连续了几次。
-pub const NUDGE: &str = "komo.nudge";
+/// 统一宿主附注（user 消息，带 `komoOrigin = "host"`，正文以 `[komo]` 开头）。
+pub const NOTE: &str = "komo.note";
 pub use komo_kernel::durable::context::SYSTEM_ENTRY_KIND as SYSTEM;
+
+pub fn note_draft(lines: &[String], data: Value, now: i64) -> EntryDraft {
+    let mut message = UserMessage {
+        content: Content::Text(lines.join("\n")),
+        timestamp: now,
+        extra: Default::default(),
+    };
+    message
+        .extra
+        .insert(HOST_ORIGIN_KEY.to_owned(), Value::from("host"));
+    let mut draft = EntryDraft::new(NOTE).with_model(vec![Message::User(message)]);
+    if !data.is_null() {
+        draft = draft.with_data(data);
+    }
+    draft
+}
 
 /// 输入放置成的 entry：`entry` 给了的 kind 与 data，或 `komo.user`；`model` 是 `content`
 /// 的 user 消息。

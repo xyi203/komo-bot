@@ -24,6 +24,7 @@ fn model(provider: &str, name: &str, key_env: &str, effort: Option<&str>) -> Mod
         efforts: None,
         timeout_secs: 120,
         context_window: None,
+        price: None,
     }
 }
 

@@ -11,8 +11,10 @@ import { injectedUses, payload, thinkingOf, type AssistantPayload, type RunPaylo
 export interface Tokens {
   input?: number;
   cache?: number;
+  cacheWrite?: number;
   output?: number;
   reasoning?: number;
+  costUsd?: number;
 }
 
 interface RowBase {
@@ -198,7 +200,7 @@ export function traceOf(
     const r = run ? byRun.get(run) : undefined;
     return r ? ++r.step : 0;
   };
-  const cum: Tokens = { input: 0, cache: 0, output: 0, reasoning: 0 };
+  const cum: Tokens = { input: 0, cache: 0, cacheWrite: 0, output: 0, reasoning: 0 };
 
   for (const e of events) {
     const run = e.run_id ?? null;
@@ -227,6 +229,9 @@ export function traceOf(
         rows.push({ kind: "user", id: e.event_id, n, at: e.at, text: payload<{ text: string }>(e).text ?? "" });
         last.set(run, e.at);
         break;
+      case "host.note":
+        rows.push({ kind: "ctx", id: e.event_id, n, at: e.at, text: payload<{ text?: string }>(e).text ?? "" });
+        break;
       case "memory.injected": {
         const uses = injectedUses(e);
         if (uses.length) {
@@ -247,8 +252,18 @@ export function traceOf(
         const d = payload<AssistantPayload>(e);
         const from = last.get(run) ?? e.at;
         const thought = thinkingOf(d.provider_blocks);
-        const tokens: Tokens = { input: d.input_tokens, cache: d.cache_read_tokens, output: d.output_tokens, reasoning: d.reasoning_tokens };
-        for (const k of Object.keys(cum) as (keyof Tokens)[]) cum[k] = (cum[k] ?? 0) + (tokens[k] ?? 0);
+        const tokens: Tokens = {
+          input: d.input_tokens,
+          cache: d.cache_read_tokens,
+          cacheWrite: d.cache_write_tokens,
+          output: d.output_tokens,
+          reasoning: d.reasoning_tokens,
+          costUsd: d.cost_usd,
+        };
+        for (const k of ["input", "cache", "cacheWrite", "output", "reasoning"] as const) {
+          cum[k] = (cum[k] ?? 0) + (tokens[k] ?? 0);
+        }
+        if (tokens.costUsd != null) cum.costUsd = (cum.costUsd ?? 0) + tokens.costUsd;
         const s = step(run);
         if (thought) rows.push({ kind: "think", id: `${e.event_id}:think`, n, step: s, at: from, end: e.at, parent: e.event_id, text: thought });
         const callIds: string[] = [];

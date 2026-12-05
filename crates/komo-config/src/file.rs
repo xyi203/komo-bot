@@ -18,7 +18,7 @@ use komo_kernel::protocol::config::{
 use komo_kernel::types::agent::{AgentConfig, AgentProfile, MemoryMode, SandboxMode};
 use komo_kernel::types::memory::{MemoryScopeParseError, RetrievalMode};
 use komo_kernel::types::model::{
-    CatalogModel, Effort, EmbeddingConfig, ModelCatalog, ModelConfig, ModelType,
+    CatalogModel, Effort, EmbeddingConfig, ModelCatalog, ModelConfig, ModelPrice, ModelType,
 };
 use serde::Deserialize;
 
@@ -228,10 +228,19 @@ pub(super) struct ModelSection {
     pub efforts: Option<Vec<String>>,
     pub timeout_secs: Option<u64>,
     pub context_window: Option<u64>,
+    pub price: Option<ModelPriceSection>,
     pub revision: Option<String>,
     pub dimensions: Option<u32>,
     pub document_prefix: Option<String>,
     pub query_prefix: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(super) struct ModelPriceSection {
+    pub input: f64,
+    pub cached_input: Option<f64>,
+    pub cache_write: Option<f64>,
+    pub output: f64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -330,6 +339,8 @@ pub(super) struct ExecutionSection {
     pub decay_head_bytes: Option<usize>,
     pub decay_tail_bytes: Option<usize>,
     pub confirm_timeout_mins: Option<u64>,
+    pub max_cost_usd: Option<f64>,
+    pub daily_cost_usd: Option<f64>,
 }
 
 impl ExecutionSection {
@@ -348,6 +359,8 @@ impl ExecutionSection {
             confirm_timeout_mins: self
                 .confirm_timeout_mins
                 .unwrap_or(base.confirm_timeout_mins),
+            max_cost_usd: self.max_cost_usd,
+            daily_cost_usd: self.daily_cost_usd.unwrap_or(base.daily_cost_usd),
         }
     }
 }
@@ -442,6 +455,8 @@ pub(super) struct AgentSection {
     pub project_files: Option<bool>,
     #[serde(default)]
     pub sandbox: SandboxMode,
+    pub max_cost_usd: Option<f64>,
+    pub daily_cost_usd: Option<f64>,
 }
 
 /// `[mcp.servers.<name>]`（`docs/mcp.md`）。`command` 与 `url` 恰好写一个。
@@ -557,6 +572,8 @@ impl AgentSection {
             memory: self.memory,
             project_files: self.project_files.unwrap_or(true),
             sandbox: self.sandbox,
+            max_cost_usd: self.max_cost_usd,
+            daily_cost_usd: self.daily_cost_usd,
         })
     }
 }
@@ -968,6 +985,7 @@ fn assemble_catalog(
                 .map(|levels| levels.into_iter().map(Effort::new).collect()),
             timeout_secs,
             context_window: None,
+            price: None,
         };
         let name = section.name.unwrap_or_else(|| alias.clone());
         let model_provider = section.model_provider;
@@ -977,6 +995,12 @@ fn assemble_catalog(
                 model_provider,
                 config: ModelConfig {
                     context_window: section.context_window,
+                    price: section.price.map(|p| ModelPrice {
+                        input: p.input,
+                        cached_input: p.cached_input,
+                        cache_write: p.cache_write,
+                        output: p.output,
+                    }),
                     ..common
                 },
             },

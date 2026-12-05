@@ -116,7 +116,10 @@ async fn create(
     let (record, _) = core
         .create_session_idempotent(spec, key, hash.to_string())
         .await?;
-    Ok(Json(core.session_summary(&record).await?))
+    let snapshot = api.state.snapshot();
+    Ok(Json(
+        core.session_summary_with(&record, Some(&snapshot)).await?,
+    ))
 }
 
 /// `GET /v1/chats`：新主页的对话列（`docs/redesign.md` §2.1）。主对话没有就建，同 `/v1/home-session`。
@@ -144,7 +147,10 @@ async fn home(State(api): State<Api>) -> ApiResult<Json<SessionSummary>> {
     let core = api.state.core()?;
     let agent = api.state.snapshot().agent.default_agent.clone();
     let (record, _) = core.main_session(&agent).await?;
-    Ok(Json(core.session_summary(&record).await?))
+    let snapshot = api.state.snapshot();
+    Ok(Json(
+        core.session_summary_with(&record, Some(&snapshot)).await?,
+    ))
 }
 
 /// `GET /v1/sessions/{id}`
@@ -154,7 +160,8 @@ async fn home(State(api): State<Api>) -> ApiResult<Json<SessionSummary>> {
 async fn detail(State(api): State<Api>, Path(id): Path<String>) -> ApiResult<Json<SessionDetail>> {
     let core = api.state.core()?;
     let record = core.session(&id).await?;
-    let summary = core.session_summary(&record).await?;
+    let snapshot = api.state.snapshot();
+    let summary = core.session_summary_with(&record, Some(&snapshot)).await?;
     let unfinished = core.unfinished_runs(&id).await?;
     Ok(Json(SessionDetail {
         summary,

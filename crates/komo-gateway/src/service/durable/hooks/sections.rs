@@ -5,7 +5,7 @@
 //! 命中）。段的文字全部来自 `komo_agent::context::system_sections`；key 与次序：
 //!
 //! `instructions`（Profile 的身份指令）→ `base`（lean 环境描述，`docs/lean.md` §4.2）→
-//! `project`（`AGENTS.md` 等）。
+//! `project`（`AGENTS.md` 等）→ `memory_file`（`{bot_dir}/MEMORY.md` 的正文，`docs/lean.md` §7.9）。
 //!
 //! 召回的记忆不在系统提示里：每个 Run 一条召回块追加在输入之后（`recall.rs`，`docs/memory.md`
 //! §9.4）。升级前的会话里钉着的 `memory` 段，下一次请求时由补丁去掉。
@@ -16,7 +16,8 @@
 //! 不再重渲：Profile 的身份指令、工作目录、规范文件、skills 目录变了，都要等下一次 head（`/new`、
 //! 压缩）才换，否则每次变化都打掉整段前缀缓存（退避重发的请求也不会带上期间的变化）。规范文件变了
 //! 的事由 `submit.rs` 把 `project_update_block` 补进下一条输入（W1c）。升级前钉着的 `skills` 段按
-//! 已展示的原样沿用，下一个 head 之后不再出现。
+//! 已展示的原样沿用，下一个 head 之后不再出现。`MEMORY.md` 同样：文件变了，下一个 head 才进提示
+//! （但每次装配都先把被悄悄删掉的行放回文件，见 `bot_files`）。
 //!
 //! **fork 任务**返回 `replay_sections(context)` 的全部：fork 的 conversation 一开头就带着父的
 //! `komo.system` entry，段原样沿用——首请求与父的上一次请求逐字节同前缀。
@@ -24,8 +25,8 @@
 use std::sync::Arc;
 
 use komo_agent::context::{
-    ContextInput, InvocationContext, SECTION_BASE, SECTION_INSTRUCTIONS, SECTION_PROJECT,
-    SECTION_SKILLS, system_sections,
+    ContextInput, InvocationContext, SECTION_BASE, SECTION_INSTRUCTIONS, SECTION_MEMORY_FILE,
+    SECTION_PROJECT, SECTION_SKILLS, system_sections,
 };
 use komo_kernel::durable::Message;
 use komo_kernel::types::agent::MemoryMode;
@@ -34,6 +35,7 @@ use komo_runtime::durable::harness::system::replay_sections;
 use komo_runtime::durable::harness::{HookError, PromptSection, ToolSet};
 
 use super::setup::Resolved;
+use crate::bot_files::{BotFiles, bot_dir};
 use crate::service::state::GatewayState;
 
 pub(super) fn build(
@@ -43,6 +45,22 @@ pub(super) fn build(
     context: &[Message],
 ) -> Result<Vec<PromptSection>, HookError> {
     let shown = replay_sections(context);
+    let files = BotFiles::new(bot_dir(
+        &state.snapshot().start_only.data_dir,
+        &resolved.agent_id,
+    ));
+    if !resolved.is_fork() {
+        match files.restore_missing() {
+            Ok(restored) => {
+                for line in restored {
+                    tracing::info!(agent = %resolved.agent_id, %line, "MEMORY.md 里被悄悄删掉的一行已放回");
+                }
+            }
+            Err(error) => {
+                tracing::warn!(agent = %resolved.agent_id, %error, "MEMORY.md 没能核对被删的行")
+            }
+        }
+    }
     // fork 任务：父的段原样沿用。
     if resolved.is_fork() && !shown.is_empty() {
         return Ok(shown
@@ -60,6 +78,7 @@ pub(super) fn build(
                         SECTION_INSTRUCTIONS,
                         SECTION_BASE,
                         SECTION_PROJECT,
+                        SECTION_MEMORY_FILE,
                         SECTION_SKILLS,
                     ]
                     .contains(&key.as_str())
@@ -96,6 +115,13 @@ pub(super) fn build(
         tools: tool_names,
         mcp_servers: executor.namespaces_for(surface),
         skills_dirs,
+        bot_dir: files.dir().to_path_buf(),
+        memory_file: files
+            .read_memory()
+            .map_err(|error| {
+                tracing::warn!(agent = %resolved.agent_id, %error, "读不了 MEMORY.md，这个 head 不带它")
+            })
+            .ok(),
         invocation: InvocationContext::Main,
         background_task: resolved.is_task(),
     };

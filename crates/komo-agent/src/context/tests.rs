@@ -15,6 +15,8 @@ fn input(instructions: Option<&str>) -> ContextInput {
         tools: vec!["read".into()],
         mcp_servers: Vec::new(),
         skills_dirs: Vec::new(),
+        bot_dir: PathBuf::from("/tmp/bot"),
+        memory_file: None,
         invocation: InvocationContext::Main,
         background_task: false,
     }
@@ -120,4 +122,37 @@ fn the_worker_line_keeps_the_status_endings_and_says_nobody_can_answer() {
         TASK_MODE_BLOCK.contains("komo item ask"),
         "{TASK_MODE_BLOCK}"
     );
+}
+
+/// `MEMORY.md` 是 `project` 之后的一段，正文原样；空白或没有就不出现。子代理的提示里没有它。
+#[test]
+fn the_memory_file_is_a_section_after_project_and_empty_ones_are_skipped() {
+    let sections = system_sections(&ContextInput {
+        project_files: vec![ProjectFile {
+            path: "/w/AGENTS.md".into(),
+            content: "规范".into(),
+        }],
+        memory_file: Some("2026-12-01 总是用中文回复\n2026-11-20 部署在 homelab\n".into()),
+        ..input(Some("你是 coder。"))
+    });
+    let keys: Vec<&str> = sections.iter().map(|(key, _)| key.as_str()).collect();
+    assert_eq!(keys, ["instructions", "base", "project", "memory_file"]);
+    let memory = &sections[3].1;
+    assert!(memory.starts_with("MEMORY（/tmp/bot/MEMORY.md"), "{memory}");
+    assert!(
+        memory.ends_with("2026-12-01 总是用中文回复\n2026-11-20 部署在 homelab"),
+        "{memory}"
+    );
+    assert!(sections[1].1.contains("/tmp/bot：SOUL.md 是你的身份"));
+
+    for blank in [None, Some(String::new()), Some("  \n".into())] {
+        let keys: Vec<String> = system_sections(&ContextInput {
+            memory_file: blank,
+            ..input(None)
+        })
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect();
+        assert_eq!(keys, ["base"]);
+    }
 }

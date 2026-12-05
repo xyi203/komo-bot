@@ -13,6 +13,7 @@ pub mod cron;
 pub mod cron_watch;
 pub mod memory;
 pub mod monitor_runner;
+pub mod tidy_up;
 pub mod watch;
 
 use std::sync::Arc;
@@ -48,6 +49,8 @@ pub fn spawn(state: &Arc<GatewayState>, shutdown: &Shutdown) {
     cron::spawn(state, shutdown);
     // W3c：记忆的后台领取（`MEMORY_TICK`）。
     memory::spawn_tick(state, shutdown);
+    // MEMORY.md 的每日整理（`docs/lean.md` §7.9）。
+    tidy_up::spawn(state, shutdown);
     // Telegram 备用入口的长轮询（没配就不起，`docs/telegram.md`）。
     crate::telegram::spawn(state, shutdown);
 }

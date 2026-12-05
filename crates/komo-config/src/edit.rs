@@ -881,6 +881,26 @@ pub fn set_mcp_server_enabled(
     Ok(doc.to_string())
 }
 
+/// 开 / 关一个 Agent 的 Tidy-up：`[agents.<id>] tidy_up`。开 = 删掉这个键（默认就是开）。
+pub fn set_agent_tidy_up(
+    config_text: &str,
+    agent: &str,
+    enabled: bool,
+) -> Result<String, EditError> {
+    let mut doc = parse(config_text)?;
+    let section = doc
+        .get_mut("agents")
+        .and_then(|agents| agents.get_mut(agent))
+        .and_then(Item::as_table_like_mut)
+        .ok_or_else(|| EditError::NotFound(format!("Agent `{agent}`（[agents.{agent}]）")))?;
+    if enabled {
+        section.remove("tidy_up");
+    } else {
+        section.insert("tidy_up", value(false));
+    }
+    Ok(doc.to_string())
+}
+
 /// 开 / 关一台 MCP 服务器上的一个工具：增删 `[mcp.servers.<name>] disabled_tools` 里那个原名。
 /// 全开时把空数组也删掉。`tool` 是不是服务器真有的名字这里不管（config 层看不到握手），调用方核对。
 pub fn set_mcp_tool_enabled(
@@ -1761,6 +1781,21 @@ enabled = false
         assert!(matches!(
             set_mcp_tool_enabled(&broken, "search", "x", false),
             Err(EditError::Invalid(message)) if message.contains("不是数组")
+        ));
+    }
+
+    #[test]
+    fn tidy_up_is_a_key_that_exists_only_while_it_is_off() {
+        let off = set_agent_tidy_up(CONFIG, "assistant", false).unwrap();
+        assert!(off.contains("tidy_up = false"), "{off}");
+        assert!(off.contains("# 本机代理"), "注释原样留着");
+
+        let on = set_agent_tidy_up(&off, "assistant", true).unwrap();
+        assert!(!on.contains("tidy_up"), "开 = 删掉这个键：{on}");
+
+        assert!(matches!(
+            set_agent_tidy_up(CONFIG, "ghost", false),
+            Err(EditError::NotFound(message)) if message.contains("ghost")
         ));
     }
 }

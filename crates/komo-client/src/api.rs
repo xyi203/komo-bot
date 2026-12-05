@@ -678,6 +678,14 @@ impl KomoClient {
         self.post("/v1/memory/retain", request).await
     }
 
+    pub async fn memory_forget(&self, request: &MemoryForgetRequest) -> ClientResult<CommandReply> {
+        self.post("/v1/memory/forget", request).await
+    }
+
+    pub async fn tidy_up_set(&self, request: &TidyUpSetRequest) -> ClientResult<CommandReply> {
+        self.post("/v1/tidy-up", request).await
+    }
+
     pub async fn memory_provider(
         &self,
         query: &ProviderMemoryQuery,

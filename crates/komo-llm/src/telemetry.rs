@@ -26,6 +26,7 @@ pub mod role {
     pub const MEMORY_CONSOLIDATE: &str = "memory.consolidate";
     pub const RERANK: &str = "rerank";
     pub const TITLE: &str = "title";
+    pub const TIDY_UP: &str = "tidy_up";
     pub const EMBEDDING: &str = "embedding";
 }
 

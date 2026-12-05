@@ -1,5 +1,5 @@
 import { actMatter, scheduleMatter, keys, useMatterRuns, uuid } from "@komo/api";
-import type { Matter, MatterRun, MatterSchedule, NotifyPolicy, ScheduleSpec } from "@komo/protocol";
+import type { FiringStatus, Matter, MatterRun, MatterSchedule, NotifyPolicy, ScheduleSpec } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState, type FormEvent } from "react";
@@ -24,7 +24,7 @@ function useRefreshGoals() {
 }
 
 /** 开关：暂停 / 恢复定时。 */
-function Switch({ on, busy, label, onToggle }: { on: boolean; busy: boolean; label: string; onToggle: () => void }) {
+export function Switch({ on, busy, label, onToggle }: { on: boolean; busy: boolean; label: string; onToggle: () => void }) {
   return (
     <button
       type="button"
@@ -110,20 +110,20 @@ export function ScheduleRow({ matter, schedule }: { matter: Matter; schedule: Ma
 
 // ---- 配置表单 ----
 
-type Mode = "minutes" | "hours" | "daily" | "custom";
-interface Freq {
-  mode: Mode;
+export type ScheduleMode = "minutes" | "hours" | "daily" | "custom";
+export interface ScheduleFreq {
+  mode: ScheduleMode;
   n: string;
   time: string;
   expr: string;
 }
 
 const pad = (n: number) => String(n).padStart(2, "0");
-const browserZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+export const browserZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 
 /** 现有定时怎么回填到表单：认得出的三种写法回填成间隔 / 每天，其余原样放进表达式框；一次性的写成 `@at 本机时间`。 */
-function freqOf(schedule: MatterSchedule | undefined): Freq {
-  const blank: Freq = { mode: "daily", n: "30", time: "09:00", expr: "" };
+export function freqOf(schedule: MatterSchedule | undefined): ScheduleFreq {
+  const blank: ScheduleFreq = { mode: "daily", n: "30", time: "09:00", expr: "" };
   const trigger = schedule?.job.trigger;
   if (!trigger) return blank;
   if (trigger.kind === "at") {
@@ -142,7 +142,7 @@ function freqOf(schedule: MatterSchedule | undefined): Freq {
 }
 
 /** 表单现在写的是哪条表达式；写得不成样（空、越界）是 null。 */
-function exprOf(f: Freq): string | null {
+export function exprOf(f: ScheduleFreq): string | null {
   const n = Number(f.n);
   switch (f.mode) {
     case "minutes":
@@ -166,13 +166,70 @@ function timeZones(): string[] {
   }
 }
 
+export function ScheduleFields({
+  freq,
+  onFreqChange,
+  zone,
+  onZoneChange,
+}: {
+  freq: ScheduleFreq;
+  onFreqChange: (patch: Partial<ScheduleFreq>) => void;
+  zone: string;
+  onZoneChange: (zone: string) => void;
+}) {
+  return (
+    <>
+      <Label htmlFor="sc-mode">{m.goal_schedule_when()}</Label>
+      <Select id="sc-mode" value={freq.mode} onChange={(event) => onFreqChange({ mode: event.target.value as ScheduleMode })}>
+        <option value="daily">{m.goal_freq_daily()}</option>
+        <option value="hours">{m.goal_freq_hours()}</option>
+        <option value="minutes">{m.goal_freq_minutes()}</option>
+        <option value="custom">{m.goal_freq_custom()}</option>
+      </Select>
+      {freq.mode === "daily" && (
+        <Input aria-label={m.goal_freq_time()} type="time" required value={freq.time} onChange={(event) => onFreqChange({ time: event.target.value })} className="mt-2" />
+      )}
+      {(freq.mode === "minutes" || freq.mode === "hours") && (
+        <div className="mt-2 flex items-center gap-2 text-label">
+          {m.goal_freq_every()}
+          <Input
+            aria-label={m.goal_freq_every()}
+            type="number"
+            min={1}
+            max={freq.mode === "minutes" ? 59 : 23}
+            required
+            value={freq.n}
+            onChange={(event) => onFreqChange({ n: event.target.value })}
+            className="w-20"
+          />
+          {freq.mode === "minutes" ? m.goal_freq_unit_minutes() : m.goal_freq_unit_hours()}
+        </div>
+      )}
+      {freq.mode === "custom" && (
+        <>
+          <Input aria-label={m.goal_freq_custom()} required value={freq.expr} onChange={(event) => onFreqChange({ expr: event.target.value })} className="mt-2 font-mono text-label" placeholder="30 9 * * 1-5" />
+          <Hint className="mt-1.5">{m.goal_freq_custom_hint()}</Hint>
+        </>
+      )}
+
+      <Label htmlFor="sc-zone">{m.goal_schedule_zone()}</Label>
+      <Input id="sc-zone" list="sc-zones" required value={zone} onChange={(event) => onZoneChange(event.target.value)} placeholder="Asia/Shanghai" />
+      <datalist id="sc-zones">
+        {timeZones().map((tz) => (
+          <option key={tz} value={tz} />
+        ))}
+      </datalist>
+    </>
+  );
+}
+
 function ScheduleForm({ matter, schedule, onDone }: { matter: Matter; schedule: MatterSchedule | undefined; onDone: () => void }) {
   const refresh = useRefreshGoals();
   const job = schedule?.job;
   const initial = freqOf(schedule);
   const initialExpr = exprOf(initial) ?? "";
   const initialZone = job?.trigger.kind === "cron" ? job.trigger.tz : browserZone();
-  const [freq, setFreq] = useState<Freq>(initial);
+  const [freq, setFreq] = useState<ScheduleFreq>(initial);
   const [zone, setZone] = useState(initialZone);
   const [prompt, setPrompt] = useState(job?.prompt ?? "");
   const [notify, setNotify] = useState<NotifyPolicy>(job?.notify ?? "always");
@@ -180,7 +237,7 @@ function ScheduleForm({ matter, schedule, onDone }: { matter: Matter; schedule: 
   const [fail, setFail] = useState("");
 
   const expr = exprOf(freq);
-  const set = (patch: Partial<Freq>) => setFreq((prev) => ({ ...prev, ...patch }));
+  const set = (patch: Partial<ScheduleFreq>) => setFreq((prev) => ({ ...prev, ...patch }));
 
   // 改的时候只发改过的字段（后端「给出的字段才改」）；新建要给全
   const spec: ScheduleSpec = {};
@@ -209,44 +266,7 @@ function ScheduleForm({ matter, schedule, onDone }: { matter: Matter; schedule: 
 
   return (
     <form onSubmit={(event) => void submit(event)} className="mt-1">
-      <Label htmlFor="sc-mode">{m.goal_schedule_when()}</Label>
-      <Select id="sc-mode" value={freq.mode} onChange={(event) => set({ mode: event.target.value as Mode })}>
-        <option value="daily">{m.goal_freq_daily()}</option>
-        <option value="hours">{m.goal_freq_hours()}</option>
-        <option value="minutes">{m.goal_freq_minutes()}</option>
-        <option value="custom">{m.goal_freq_custom()}</option>
-      </Select>
-      {freq.mode === "daily" && <Input aria-label={m.goal_freq_time()} type="time" required value={freq.time} onChange={(event) => set({ time: event.target.value })} className="mt-2" />}
-      {(freq.mode === "minutes" || freq.mode === "hours") && (
-        <div className="mt-2 flex items-center gap-2 text-label">
-          {m.goal_freq_every()}
-          <Input
-            aria-label={m.goal_freq_every()}
-            type="number"
-            min={1}
-            max={freq.mode === "minutes" ? 59 : 23}
-            required
-            value={freq.n}
-            onChange={(event) => set({ n: event.target.value })}
-            className="w-20"
-          />
-          {freq.mode === "minutes" ? m.goal_freq_unit_minutes() : m.goal_freq_unit_hours()}
-        </div>
-      )}
-      {freq.mode === "custom" && (
-        <>
-          <Input aria-label={m.goal_freq_custom()} required value={freq.expr} onChange={(event) => set({ expr: event.target.value })} className="mt-2 font-mono text-label" placeholder="30 9 * * 1-5" />
-          <Hint className="mt-1.5">{m.goal_freq_custom_hint()}</Hint>
-        </>
-      )}
-
-      <Label htmlFor="sc-zone">{m.goal_schedule_zone()}</Label>
-      <Input id="sc-zone" list="sc-zones" required value={zone} onChange={(event) => setZone(event.target.value)} placeholder="Asia/Shanghai" />
-      <datalist id="sc-zones">
-        {timeZones().map((tz) => (
-          <option key={tz} value={tz} />
-        ))}
-      </datalist>
+      <ScheduleFields freq={freq} onFreqChange={set} zone={zone} onZoneChange={setZone} />
 
       {job?.command ? (
         <>
@@ -279,8 +299,7 @@ function ScheduleForm({ matter, schedule, onDone }: { matter: Matter; schedule: 
 
 // ---- 运行历史 ----
 
-function RunDot({ run }: { run: MatterRun }) {
-  const waiting = run.waiting !== undefined || run.status === "waiting";
+function RunDot({ status, waiting }: { status: string; waiting?: boolean }) {
   return (
     <span
       aria-hidden="true"
@@ -288,11 +307,11 @@ function RunDot({ run }: { run: MatterRun }) {
         "mt-2 size-2 shrink-0 rounded-full",
         waiting
           ? "border-[1.5px] border-wait-dot"
-          : run.status === "error"
+          : status === "error"
             ? "bg-negative"
-            : run.status === "queued"
+            : status === "queued"
               ? "animate-breathe bg-accent"
-              : run.status === "skipped"
+              : status === "skipped"
                 ? "border-[1.5px] border-dashed border-faint"
                 : "bg-faint",
       )}
@@ -300,32 +319,59 @@ function RunDot({ run }: { run: MatterRun }) {
   );
 }
 
-function RunRow({ run }: { run: MatterRun }) {
-  const label = run.waiting ? m.goal_task_waiting() : firingLabel(run.status);
+const FIRING_STATUSES = new Set<string>(["queued", "ok", "error", "waiting", "skipped"]);
+
+export function CronRunRow({
+  at,
+  status,
+  session,
+  error,
+  waiting,
+  onNavigate,
+}: {
+  at: string;
+  status: string;
+  session?: string;
+  error?: string;
+  waiting?: boolean;
+  onNavigate?: () => void;
+}) {
+  const isWaiting = waiting || status === "waiting";
+  const label = isWaiting
+    ? m.goal_task_waiting()
+    : FIRING_STATUSES.has(status)
+      ? firingLabel(status as FiringStatus)
+      : status === "fired"
+        ? m.automation_status_fired()
+        : status;
   const body = (
     <>
-      <RunDot run={run} />
+      <RunDot status={status} waiting={isWaiting} />
       <span className="min-w-0">
         <span className="flex flex-wrap items-center gap-x-2 leading-6">
           {label}
-          {run.waiting && <Pill tone="wait">{m.goal_task_waiting()}</Pill>}
+          {isWaiting && <Pill tone="wait">{m.goal_task_waiting()}</Pill>}
         </span>
-        {run.error && <span className={cn("block text-small leading-4.5 [overflow-wrap:anywhere]", run.status === "error" ? "text-negative" : "text-muted")}>{run.error}</span>}
+        {error && <span className={cn("block text-small leading-4.5 [overflow-wrap:anywhere]", status === "error" ? "text-negative" : "text-muted")}>{error}</span>}
       </span>
       <span className="flex items-center gap-1 text-small leading-6 text-faint tabular-nums">
-        {formatWhen(run.fired_at ?? run.scheduled_at)}
-        {run.session && <Icon name="right" className="size-3" />}
+        {formatWhen(at)}
+        {session && <Icon name="right" className="size-3" />}
       </span>
     </>
   );
   const cls = cn(rowClass, "grid grid-cols-[8px_minmax(0,1fr)_auto] items-start gap-x-3 py-2 text-label text-text no-underline");
-  return run.session ? (
-    <Link to="/sessions/$sessionId" params={{ sessionId: run.session }} className={cls}>
+  return session ? (
+    <Link to="/sessions/$sessionId" params={{ sessionId: session }} onClick={onNavigate} className={cls}>
       {body}
     </Link>
   ) : (
     <div className={cls}>{body}</div>
   );
+}
+
+function RunRow({ run }: { run: MatterRun }) {
+  return <CronRunRow at={run.fired_at ?? run.scheduled_at} status={run.status} session={run.session} error={run.error} waiting={run.waiting !== undefined} />;
 }
 
 /** 运行历史：新的在前，一页 20 条，底下「显示更多」。每条点进对应的会话看过程。 */

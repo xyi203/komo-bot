@@ -3,7 +3,19 @@ import type { Call, ProcessItem } from "./model";
 // 过程分组照 DeepSeek Harness 的 Chat（ui-chat/conversation-nodes）：同一轮里相邻的思考与工具调用并成一组，
 // 回复、插话把组截断；回复始终可见，收起一轮只收过程。组标题按工具类别次数排序取前三。
 
-export type Category = "thinking" | "read" | "search" | "write" | "edit" | "commands" | "code" | "subagents" | "tools";
+export type Category =
+  | "thinking"
+  | "read"
+  | "search"
+  | "write"
+  | "edit"
+  | "commands"
+  | "code"
+  | "subagents"
+  | "waiting"
+  | "items"
+  | "memory"
+  | "tools";
 
 const TOOL_CATEGORY: Record<string, Category> = {
   bash: "commands",
@@ -13,9 +25,30 @@ const TOOL_CATEGORY: Record<string, Category> = {
   edit: "edit",
   codemode: "code",
   task: "subagents",
+  monitor: "waiting",
+  monitor_stop: "waiting",
 };
 
-export const categoryOf = (name: string): Category => TOOL_CATEGORY[name] ?? "tools";
+function bashCommandCategory(command: string): Category {
+  const stripped = command
+    .trimStart()
+    .replace(/^(?:cd\s+(?:'[^']*'|"[^"]*"|\S+)\s*&&\s*)+/, "")
+    .trimStart();
+  if (/^komo\s+worker\s+(?:start|send)(?:\s|$)/.test(stripped)) return "subagents";
+  if (/^komo\s+(?:automation|monitor\s+start)(?:\s|$)/.test(stripped)) return "waiting";
+  if (/^komo\s+item(?:\s|$)/.test(stripped)) return "items";
+  if (/^komo\s+memory\s+(?:recall|retain)(?:\s|$)/.test(stripped)) return "memory";
+  return "commands";
+}
+
+export function categoryOf(call: { name: string; args?: unknown }): Category {
+  if (call.name === "bash" && call.args && typeof call.args === "object") {
+    const args = call.args as Record<string, unknown>;
+    const command = typeof args.command === "string" ? args.command : typeof args.cmd === "string" ? args.cmd : "";
+    if (command) return bashCommandCategory(command);
+  }
+  return TOOL_CATEGORY[call.name] ?? "tools";
+}
 
 export const callBusy = (call: Call) => call.status === "running" || call.status === "planned";
 export const callBad = (call: Call) => call.status === "failed" || call.status === "uncertain";
@@ -26,7 +59,7 @@ const DETAIL_FIELDS = [
   "command", "cmd", "queries", "query", "pattern", "url", "uri", "file_path", "path", "target", "action", "status",
 ];
 
-export function callDetail(call: Call): string {
+export function callDetail(call: { name: string; args: Record<string, unknown> }): string {
   for (const key of DETAIL_FIELDS) {
     const raw = call.args[key];
     const value = Array.isArray(raw) && raw.every((x) => typeof x === "string") ? raw.join(", ") : raw;
@@ -88,7 +121,7 @@ export function groupSummary(seg: Extract<Segment, { kind: "steps" }>, live: boo
   if (live) {
     const busy = calls.filter(callBusy).sort((a, b) => (a.startedAt ?? "").localeCompare(b.startedAt ?? "")).at(-1);
     if (busy) {
-      const cat = categoryOf(busy.name);
+      const cat = categoryOf(busy);
       return { icon: cat, categories: [cat], more: false, detail: callDetail(busy) };
     }
     const think = [...seg.steps].reverse().find((s) => s.kind === "think");
@@ -99,7 +132,7 @@ export function groupSummary(seg: Extract<Segment, { kind: "steps" }>, live: boo
   }
   const counts = new Map<Category, number>();
   for (const call of calls) {
-    const cat = categoryOf(call.name);
+    const cat = categoryOf(call);
     counts.set(cat, (counts.get(cat) ?? 0) + 1);
   }
   // sort 是稳定的：同数保留首次出现的顺序

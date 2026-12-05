@@ -1,7 +1,8 @@
 import { Markdown } from "@/components/markdown";
 import { ChangesCard } from "@/features/changes/changes-card";
 import { m } from "@/paraglide/messages.js";
-import { UserBubble } from "./user-bubble";
+import { wakeHeaderOf } from "./events";
+import { UserBubble, WakeNotice } from "./user-bubble";
 import { InlineProcess, LiveMark } from "./inline-process";
 import { useConversation } from "./context";
 import type { Turn } from "./model";
@@ -27,9 +28,10 @@ export function TurnView({ turn, delta, always }: { turn: Turn; delta: Delta | n
 
   return (
     <section className="group/msg mb-5">
-      {turn.users.map((u, i) => (
-        <UserBubble key={i} text={u.text} at={u.at} />
-      ))}
+      {turn.users.map((u, i) => {
+        const wake = wakeHeaderOf(u.text);
+        return wake ? <WakeNotice key={i} header={wake} text={u.text} className="mt-4 mb-2" /> : <UserBubble key={i} text={u.text} at={u.at} />;
+      })}
       <InlineProcess turn={turn} streaming={streaming} thinking={mine?.thinking} />
       {turn.answer ? (
         <Markdown text={turn.answer.text} className="mt-4" />

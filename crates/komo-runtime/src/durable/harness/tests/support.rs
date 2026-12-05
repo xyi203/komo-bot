@@ -973,6 +973,7 @@ impl TestHooks {
             outputs,
             images: None,
             sandbox: Default::default(),
+            look_around: false,
             script: super::super::hooks::ScriptLimits::home(),
         };
         Arc::new(Self {

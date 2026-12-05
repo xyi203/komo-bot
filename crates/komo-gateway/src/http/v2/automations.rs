@@ -94,6 +94,7 @@ fn cron_summary(job: &CronJob) -> AutomationSummary {
         state: job.status.as_str().to_owned(),
         item: job.item.as_ref().map(ToString::to_string),
         session: None,
+        builtin: crate::service::look_around::is_builtin_job(job.id.as_str()),
     }
 }
 
@@ -135,6 +136,7 @@ async fn wake_summary(
         state: state_name.into(),
         item: record.item.clone(),
         session,
+        builtin: false,
     })
 }
 
@@ -434,6 +436,12 @@ async fn remove(
             }))
         }
         Found::Cron(job) => {
+            if crate::service::look_around::is_builtin_job(job.id.as_str()) {
+                return Err(ApiFailure::new(
+                    komo_kernel::protocol::http::ErrorCode::Denied,
+                    "内置 automation 不能删：停用主动看看用 `komo look-around set --off`",
+                ));
+            }
             let caller = session.clone().zip(run.clone()).map(|(session, run)| {
                 komo_kernel::protocol::http::CallerIdentity {
                     session,

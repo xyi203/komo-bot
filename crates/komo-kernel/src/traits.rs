@@ -27,6 +27,7 @@ use crate::types::refs::{
     AttemptRef, ImageRef, InterruptedOutput, OutputRef, PublishedOutput, ToolResultBody,
     VerifiedOutput,
 };
+use crate::types::suggestion::{Suggestion, SuggestionStatus};
 use crate::types::systemone::{SystemOneError, SystemOneRequest, SystemOneResponse};
 use crate::types::tool::{
     CancelToken, ToolContext, ToolDefinition, ToolError, ToolExposure, ToolNamespace, ToolOutput,
@@ -481,6 +482,41 @@ pub enum MonitorError {
     Ambiguous(String),
 }
 
+#[async_trait]
+pub trait SuggestionRepo: Send + Sync {
+    async fn add(
+        &self,
+        request_key: &str,
+        agent: &str,
+        run_id: &str,
+        title: &str,
+        why: &str,
+        ask: &str,
+        link: Option<&str>,
+        item: Option<&str>,
+        max_per_run: usize,
+        now: Timestamp,
+    ) -> Result<SuggestionAddOutcome, RepoError>;
+
+    async fn list(&self, agent: Option<&str>, all: bool) -> Result<Vec<Suggestion>, RepoError>;
+
+    async fn get(&self, id_or_handle: &str) -> Result<Option<Suggestion>, RepoError>;
+
+    async fn decide(
+        &self,
+        id_or_handle: &str,
+        status: SuggestionStatus,
+        now: Timestamp,
+    ) -> Result<Suggestion, RepoError>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SuggestionAddOutcome {
+    Created(Suggestion),
+    Deduplicated(Suggestion),
+    RunLimitReached { count: usize },
+}
+
 // ---------------------------------------------------------------- 时钟与时区
 
 /// Cron 到期、`valid_until`、重试退避全部依赖时间，所以它必须可拨。
@@ -526,6 +562,7 @@ mod tests {
         assert_object_safe::<dyn OutputWriter>();
         assert_object_safe::<dyn CronRepo>();
         assert_object_safe::<dyn MatterRepo>();
+        assert_object_safe::<dyn SuggestionRepo>();
         assert_object_safe::<dyn LlmClient>();
         assert_object_safe::<dyn TurnDriver>();
         assert_object_safe::<dyn EmbeddingClient>();

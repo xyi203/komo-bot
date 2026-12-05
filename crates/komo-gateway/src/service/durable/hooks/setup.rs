@@ -63,6 +63,13 @@ impl Resolved {
         self.task.as_ref().is_some_and(|task| task.fork)
     }
 
+    pub fn is_look_around(&self) -> bool {
+        self.doc
+            .as_ref()
+            .and_then(|doc| doc.source.as_deref())
+            .is_some_and(crate::service::look_around::is_look_around_source)
+    }
+
     /// 对话会话里直接受理的输入（不是任务会话、也不是 cron）：`bash` 才转后台、禁长 sleep。
     pub fn is_conversation(&self) -> bool {
         if let Some(kind) = self.kind {

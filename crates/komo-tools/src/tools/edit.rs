@@ -154,6 +154,11 @@ impl Tool for EditTool {
         args: serde_json::Value,
         ctx: &ToolContext,
     ) -> Result<ExecutionPlan, ToolError> {
+        if ctx.look_around {
+            return Err(ToolError::Failed {
+                message: super::bash::LOOK_AROUND_REFUSAL.into(),
+            });
+        }
         let mut args: EditArgs = parse_args(lenient(args), "edit")?;
         args.result_version = None;
         args.expected_version = None;

@@ -25,6 +25,7 @@ pub mod events;
 pub mod export;
 pub mod interventions;
 pub mod items;
+pub mod look_around;
 pub mod monitors;
 mod orchestrate;
 pub mod runs;
@@ -53,4 +54,5 @@ pub fn routes() -> Router<Api> {
         .merge(tasks::routes())
         .merge(automations::routes())
         .merge(items::routes())
+        .merge(look_around::routes())
 }

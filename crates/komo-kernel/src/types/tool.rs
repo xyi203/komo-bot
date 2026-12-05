@@ -246,6 +246,8 @@ pub struct ToolContext {
     pub conversation: bool,
     /// 当前执行 Agent 的沙箱档位（`docs/lean.md` §2.3）。
     pub sandbox: SandboxMode,
+    /// 是否是「主动看看」的只读 Run（`docs/lean.md` §7.8）。
+    pub look_around: bool,
 }
 
 /// 这次执行是在接一次没有收尾的调用（§8.4、§8.6）。

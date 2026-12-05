@@ -29,6 +29,7 @@ pub mod memory_terms;
 pub mod memory_vector;
 pub mod push_subscription;
 pub mod session_kind;
+pub mod suggestion;
 
 pub use auth_session::AuthSessionRow;
 pub use automation::AutomationRow;
@@ -43,6 +44,7 @@ pub use memory_terms::MemoryTermsRow;
 pub use memory_vector::MemoryVectorRow;
 pub use push_subscription::PushSubscriptionRow;
 pub use session_kind::SessionKind;
+pub use suggestion::SuggestionRow;
 
 /// 一列在 `ALTER TABLE ADD COLUMN` 里的写法，以及补完之后要跑的回填。
 ///
@@ -114,6 +116,7 @@ pub const TABLES: &[TableSpec] = &[
     automation::SPEC,
     auth_session::SPEC,
     push_subscription::SPEC,
+    suggestion::SPEC,
 ];
 
 /// 索引由 store 自己建（见模块头），新文件与旧文件走同一条路。
@@ -127,6 +130,9 @@ pub const INDEXES: &[&str] = &[
     r#"CREATE INDEX IF NOT EXISTS "automations_item" ON "automations" ("item_id")"#,
     r#"CREATE INDEX IF NOT EXISTS "memory_evidence_memory" ON "memory_evidence" ("memory_id")"#,
     r#"CREATE INDEX IF NOT EXISTS "memory_vectors_memory" ON "memory_vectors" ("memory_id", "generation")"#,
+    r#"CREATE UNIQUE INDEX IF NOT EXISTS "suggestions_request_key" ON "suggestions" ("request_key")"#,
+    r#"CREATE INDEX IF NOT EXISTS "suggestions_agent_status" ON "suggestions" ("agent", "status")"#,
+    r#"CREATE INDEX IF NOT EXISTS "suggestions_run" ON "suggestions" ("run_id")"#,
 ];
 
 /// 交给 `Db::builder().models(..)` 的模型集合。
@@ -144,6 +150,7 @@ pub fn model_set() -> toasty::ModelSet {
         AutomationRow,
         AuthSessionRow,
         PushSubscriptionRow,
+        SuggestionRow,
     )
 }
 

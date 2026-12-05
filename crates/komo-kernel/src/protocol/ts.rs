@@ -37,7 +37,8 @@ use super::{
     ProviderMemoryQuery, ProviderModelsRequest, ProviderModelsResponse, ProviderUpsertRequest,
     PurgeBlocked, PurgeSessionResponse, SessionChanges, SessionLifecycleResponse,
     SessionListResponse, SettingRequest, SkillsResponse, SseFrame, SubmitRunRequest,
-    SubmitRunResponse, TaskListResponse, UploadAttachmentResponse,
+    SubmitRunResponse, SuggestionActReply, SuggestionListResponse, TaskListResponse,
+    UploadAttachmentResponse,
 };
 
 /// `GET /v1/sessions/{id}/events` 与 SSE `event` 帧里一条事件的线上信封（[`crate::events::Event`] 的 JSON）。
@@ -141,6 +142,8 @@ pub fn export_all(dir: &Path) -> Result<(), String> {
     each(McpReconnectResponse::export_all(&cfg))?;
     each(EnabledRequest::export_all(&cfg))?;
     each(SkillsResponse::export_all(&cfg))?;
+    each(SuggestionListResponse::export_all(&cfg))?;
+    each(SuggestionActReply::export_all(&cfg))?;
 
     let names: BTreeSet<String> = std::fs::read_dir(dir)
         .map_err(|error| error.to_string())?

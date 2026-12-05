@@ -315,6 +315,7 @@ url = "http://127.0.0.1:9"
             interjected: Default::default(),
             conversation: true,
             sandbox: Default::default(),
+            look_around: false,
         }
     }
 

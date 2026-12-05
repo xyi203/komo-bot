@@ -69,6 +69,93 @@ fn is_true(value: &bool) -> bool {
     *value
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LookAroundFrequency {
+    #[serde(rename = "4h")]
+    FourHours,
+    #[serde(rename = "2h")]
+    TwoHours,
+    #[default]
+    TwiceDaily,
+    Mornings,
+}
+
+impl LookAroundFrequency {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LookAroundFrequency::FourHours => "4h",
+            LookAroundFrequency::TwoHours => "2h",
+            LookAroundFrequency::TwiceDaily => "twice-daily",
+            LookAroundFrequency::Mornings => "mornings",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "4h" | "every-4h" => Some(LookAroundFrequency::FourHours),
+            "2h" | "every-2h" => Some(LookAroundFrequency::TwoHours),
+            "twice-daily" => Some(LookAroundFrequency::TwiceDaily),
+            "mornings" => Some(LookAroundFrequency::Mornings),
+            _ => None,
+        }
+    }
+
+    pub fn is_twice_daily(&self) -> bool {
+        matches!(self, LookAroundFrequency::TwiceDaily)
+    }
+
+    pub fn cron_expr(self, weekdays_only: bool) -> &'static str {
+        match (self, weekdays_only) {
+            (LookAroundFrequency::FourHours, false) => "0 */4 * * *",
+            (LookAroundFrequency::FourHours, true) => "0 */4 * * 1-5",
+            (LookAroundFrequency::TwoHours, false) => "0 */2 * * *",
+            (LookAroundFrequency::TwoHours, true) => "0 */2 * * 1-5",
+            (LookAroundFrequency::TwiceDaily, false) => "0 9,18 * * *",
+            (LookAroundFrequency::TwiceDaily, true) => "0 9,18 * * 1-5",
+            (LookAroundFrequency::Mornings, false) => "0 9 * * *",
+            (LookAroundFrequency::Mornings, true) => "0 9 * * 1-5",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LookAroundConfig {
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "LookAroundFrequency::is_twice_daily")]
+    pub every: LookAroundFrequency,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub weekdays_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<String>,
+}
+
+impl Default for LookAroundConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            every: LookAroundFrequency::TwiceDaily,
+            weekdays_only: false,
+            focus: None,
+        }
+    }
+}
+
+impl LookAroundConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn cron_expr(&self) -> &'static str {
+        self.every.cron_expr(self.weekdays_only)
+    }
+}
+
 /// 一个助手的长期定义。
 ///
 /// **不含运行现场**：没有"当前会话"、没有正在跑的调用、没有取消令牌。并发跑两个助手时，
@@ -111,6 +198,8 @@ pub struct AgentProfile {
     /// Agent 每日成本上限覆盖（美元）；`None` = 用 `[execution] daily_cost_usd`，`Some(0.0)` = 不限。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daily_cost_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "LookAroundConfig::is_default")]
+    pub look_around: LookAroundConfig,
 }
 
 impl AgentProfile {
@@ -129,6 +218,7 @@ impl AgentProfile {
             sandbox: SandboxMode::Full,
             max_cost_usd: None,
             daily_cost_usd: None,
+            look_around: LookAroundConfig::default(),
         }
     }
 
@@ -431,5 +521,30 @@ mod tests {
         assert_eq!(reader.sandbox, SandboxMode::ReadOnly);
         assert!(reader.sandbox.is_read_only());
         assert_ne!(reader.revision(), writer.revision());
+    }
+
+    #[test]
+    fn look_around_defaults_to_enabled_twice_daily_and_roundtrips() {
+        let profile: AgentProfile = serde_json::from_str(r#"{"id":"assistant"}"#).unwrap();
+        assert!(profile.look_around.enabled);
+        assert_eq!(profile.look_around.every, LookAroundFrequency::TwiceDaily);
+        assert!(!profile.look_around.weekdays_only);
+        assert!(profile.look_around.focus.is_none());
+        assert_eq!(profile.look_around.cron_expr(), "0 9,18 * * *");
+        assert_eq!(
+            profile.revision(),
+            AgentProfile::new("assistant").revision()
+        );
+
+        let custom: AgentProfile = serde_json::from_str(
+            r#"{"id":"assistant","look_around":{"enabled":false,"every":"mornings","weekdays_only":true,"focus":"CI failures"}}"#,
+        )
+        .unwrap();
+        assert!(!custom.look_around.enabled);
+        assert_eq!(custom.look_around.every, LookAroundFrequency::Mornings);
+        assert!(custom.look_around.weekdays_only);
+        assert_eq!(custom.look_around.focus.as_deref(), Some("CI failures"));
+        assert_eq!(custom.look_around.cron_expr(), "0 9 * * 1-5");
+        assert_ne!(custom.revision(), profile.revision());
     }
 }

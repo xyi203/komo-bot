@@ -11,9 +11,10 @@ import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import type { Turn, View } from "./model";
 import { AttachmentList, splitAttachments } from "./attachments";
+import { wakeHeaderOf } from "./events";
 import { ReplyView } from "./reply";
 import { TurnView } from "./turn";
-import { UserBubble } from "./user-bubble";
+import { UserBubble, WakeNotice } from "./user-bubble";
 
 export interface PendingSend {
   id: string;
@@ -60,7 +61,14 @@ export function Thread({
       )}
       {view.items.map((item) => {
         if (item.kind === "turn") return <TurnView key={item.id} turn={item} delta={delta} always={item === lastSpoken && !busy} />;
-        if (item.kind === "user") return <UserBubble key={item.id} text={item.text} at={item.at} standalone />;
+        if (item.kind === "user") {
+          const wake = wakeHeaderOf(item.text);
+          return wake ? (
+            <WakeNotice key={item.id} header={wake} text={item.text} className="mt-4" />
+          ) : (
+            <UserBubble key={item.id} text={item.text} at={item.at} standalone />
+          );
+        }
         if (item.kind === "reply") return <ReplyView key={item.id} text={item.text} always={item === lastSpoken && !busy} intervention={item.intervention} />;
         return (
           <p key={item.id} className="mb-3.5 text-label text-muted">

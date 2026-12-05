@@ -1,3 +1,4 @@
+import type { NestedCallView } from "@komo/api";
 import type { WireEvent } from "@komo/protocol";
 
 // `WireEvent.data` 是 unknown（负载随 `type` 变）：这里给对话与轨迹用到的几种事件写下它们的形状，
@@ -26,6 +27,12 @@ export interface ToolResultPayload {
   status?: string;
   preview?: string;
   elapsed_ms?: number;
+  body?: {
+    result?: {
+      calls?: NestedCallView[];
+      error?: string;
+    };
+  };
 }
 
 export interface MemoryUse {
@@ -74,3 +81,12 @@ export function thinkingOf(blocks: unknown[] | undefined): string {
 }
 
 export const isTerminalRun = (type: string) => /^run\.(completed|failed|cancelled|abandoned)$/.test(type);
+
+const WAKE_PREFIX = /^\[(?:唤醒\s*·|后台任务\s*#|监听\s*#)/;
+
+/** 唤醒抬头（`[唤醒 · …]` / `[后台任务 #…]` / `[监听 #…]`）：取首行在对话里显示成一行淡字系统提示；普通用户消息返回 null。 */
+export function wakeHeaderOf(text: string): string | null {
+  const trimmed = text.trimStart();
+  if (!WAKE_PREFIX.test(trimmed)) return null;
+  return trimmed.split("\n", 1)[0]?.trim() || null;
+}

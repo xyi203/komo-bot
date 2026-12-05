@@ -25,7 +25,7 @@ import {
 } from "./actions";
 import { get } from "./http";
 import { keys } from "./keys";
-import type { NestedCallView } from "./lean-types";
+import type { NestedCallView } from "@komo/protocol";
 import { subscribeSession, type StreamState } from "./sse";
 import type { SessionTree } from "./types";
 

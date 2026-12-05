@@ -1,4 +1,4 @@
-import type { NestedCallView } from "@komo/api";
+import type { NestedCallView } from "@komo/protocol";
 import type { WireEvent } from "@komo/protocol";
 
 // `WireEvent.data` 是 unknown（负载随 `type` 变）：这里给对话与轨迹用到的几种事件写下它们的形状，

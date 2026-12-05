@@ -4,7 +4,6 @@ export { notifyUnauthorized, setUnauthorizedHandler } from "./unauthorized";
 export { ApiError, isApiError } from "./errors";
 export { del, get, post, put, request } from "./http";
 export * from "./automations";
-export type * from "./lean-types";
 export { keys } from "./keys";
 export { uuid } from "./uuid";
 export { subscribeSession, type StreamState, type SubscribeOptions } from "./sse";

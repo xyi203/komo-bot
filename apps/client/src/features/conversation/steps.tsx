@@ -1,4 +1,4 @@
-import type { NestedCallView } from "@komo/api";
+import type { NestedCallView } from "@komo/protocol";
 import { useState, type ReactNode } from "react";
 import { CopyButton } from "@/components/copy-button";
 import { Icon, type IconName } from "@/components/icon";

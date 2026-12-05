@@ -2,8 +2,8 @@
 //!
 //! 一分钟的节拍太密，十分钟扫一次：Agent 开着 `tidy_up`、距上次整理满一天、没有会话在忙（没有在跑的 Run、
 //! 收件箱空、不在压缩）才跑。**这个 Run 没有工具**：一次不带工具的模型请求（同起标题那一条路），输入由
-//! Gateway 装配，模型只回一个 JSON 数组，校验与应用在 [`crate::bot_files::tidy`]。成本没有进 Agent 的
-//! `daily_cost_usd` 记账，但有 `tidy_up` 角色的模型调用埋点。
+//! Gateway 装配，模型只回一个 JSON 数组，校验与应用在 [`crate::bot_files::tidy`]。花费记进这个 Agent 当天
+//! 的累计（`komo.agent_cost`，同 Run 的记账）；当天已到 `daily_cost_usd` 上限就跳过这一次，不算失败。
 //!
 //! 状态（上次几点、连续失败几次、整理后 `MEMORY.md` 的哈希）放在 `{bot_dir}/memory/.tidy-up.json`。
 //! 连续失败 10 次（回的不是合法 JSON，或操作全被跳过）自动写 `[agents.<id>] tidy_up = false`，并在主会话里
@@ -20,6 +20,7 @@ use komo_kernel::types::digest::ContentHash;
 use komo_kernel::types::ids::{RunId, SessionId};
 use komo_kernel::types::turn::{ReplayMessage, Role, RoundInput, TurnRequest};
 use komo_matters::{HANDBACK_KEY_PREFIXES, redact_secrets};
+use komo_runtime::durable::harness::cost;
 use komo_runtime::durable::memory::DurableSessionEvents;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -209,6 +210,21 @@ pub(crate) async fn run_once(
         return Ok("上次整理以后没有新对话，MEMORY.md 也没变".into());
     }
 
+    let core = state.core().map_err(|e| e.to_string())?;
+    let daily_cap = profile
+        .daily_cost_usd
+        .unwrap_or(config.execution.daily_cost_usd);
+    if daily_cap > 0.0
+        && cost::load_daily_cost(&*core.storage, agent, now)
+            .await
+            .map_err(|e| e.to_string())?
+            >= daily_cap
+    {
+        saved.last_run_ms = now;
+        save_state(&files, &saved);
+        return Ok("今天的 daily_cost_usd 已到上限，跳过这一次".into());
+    }
+
     let topics = files.topics().map_err(|e| e.to_string())?;
     let archive = std::fs::read_to_string(files.archive_path()).unwrap_or_default();
     let input = tidy::input(&Material {
@@ -312,6 +328,23 @@ async fn ask_model(
     )
     .await
     .map_err(|error| error.to_string())?;
+    if let Some(spent) = model
+        .price
+        .as_ref()
+        .and_then(|price| price.cost_usd(&round.usage))
+        && let Ok(core) = state.core()
+    {
+        let (agent, now) = (agent.to_owned(), now_ms(state));
+        let charged = core
+            .engine
+            .commit(move |tx| {
+                Box::pin(async move { cost::add_daily_cost(tx, &agent, spent, now).await })
+            })
+            .await;
+        if let Err(error) = charged {
+            tracing::warn!(%error, "Tidy-up 的花费没记进当天累计");
+        }
+    }
     Ok(round.text.unwrap_or_default())
 }
 
@@ -638,5 +671,57 @@ mod tests {
                 .unwrap_err()
                 .contains("ghost")
         );
+    }
+
+    fn priced(extra_agent: &str) -> String {
+        config_toml("")
+            .replace(
+                "api_key_env = \"KOMO_LLM_API_KEY\"",
+                "api_key_env = \"KOMO_LLM_API_KEY\"\nprice = { input = 3.0, output = 15.0 }",
+            )
+            .replace(
+                "[agents.assistant]",
+                &format!("[agents.assistant]\n{extra_agent}"),
+            )
+    }
+
+    #[tokio::test]
+    async fn the_spend_lands_in_the_agents_daily_cost_and_a_capped_day_skips_without_failing() {
+        let text = memory(&["2026-12-05 a", "2026-12-04 b"]);
+        let mut round = text_round(1, "[]").unwrap();
+        round.usage = komo_kernel::types::model::TokenUsage {
+            input: Some(1_000_000),
+            output: Some(100_000),
+            ..Default::default()
+        };
+        let price = komo_kernel::types::model::ModelPrice {
+            input: 3.0,
+            cached_input: None,
+            cache_write: None,
+            output: 15.0,
+        };
+        let expected = price.cost_usd(&round.usage).unwrap();
+        let llm = FakeLlm::new(vec![vec![Ok(round)]]);
+        let gateway = TestGateway::with(&priced("daily_cost_usd = 1.0"), Arc::clone(&llm)).await;
+        let state = gateway.state();
+        let files = files(&gateway);
+        crate::bot_files::atomic_write(&files.memory_path(), &text).unwrap();
+        let storage = &state.core().unwrap().storage;
+        let now = now_ms(state);
+
+        run_once(state, "assistant", true).await.unwrap();
+        let spent = cost::load_daily_cost(&**storage, "assistant", now)
+            .await
+            .unwrap();
+        assert!((spent - expected).abs() < 1e-9, "{spent} vs {expected}");
+        assert!(spent > 1.0, "这一次就超了上限：{spent}");
+
+        // 当天已到上限：不问模型、不算失败，这一天就过去了。
+        let outcome = run_once(state, "assistant", true).await.unwrap();
+        assert!(outcome.contains("daily_cost_usd"), "{outcome}");
+        assert_eq!(llm.requests.lock().unwrap().len(), 1);
+        let saved = load_state(&files);
+        assert_eq!(saved.failures, 0);
+        assert!(now_ms(state) - saved.last_run_ms < INTERVAL_MS);
     }
 }

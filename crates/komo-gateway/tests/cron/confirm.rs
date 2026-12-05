@@ -1,13 +1,11 @@
-//! 对外动作确认（`docs/confirm.md`）在真 Gateway 上：Cron 触发的 Run 调一个声明为对外的 MCP 工具
-//! （`tests/mcp/server.py` 的 `bump`，每执行一次往计数文件写一行），先列进 intervention、投一张卡到
-//! home chat，答了才执行。
+//! 被点名的对外工具在无人值守的 Run 里直接拒绝（`docs/lean.md` 第二次修订 §2、D5）：Cron 触发的 Run
+//! 调一个声明为对外的 MCP 工具（`tests/mcp/server.py` 的 `bump`，每执行一次往计数文件写一行），
+//! 不执行、不挂确认卡，报错告诉模型先 `komo item ask`；有人值守的 Run 照常执行。
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use komo_kernel::protocol::http::{InterventionKind, InterventionVerdict};
 use komo_kernel::types::turn::RoundInput;
-use komo_runtime::durable::harness::{ConfirmAnswer, ConfirmVerdict, confirm_address};
 
 use crate::harness::*;
 
@@ -73,126 +71,34 @@ fn tool_results(llm: &FakeLlm) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn a_cron_run_asks_before_an_outward_mcp_call_and_runs_it_once_approved() {
+async fn a_cron_run_is_refused_an_outward_mcp_call_and_told_to_ask_the_owner_first() {
     let (home, counter) = home_with_outward();
-    let gw = home.start(bump_then("加好了")).await;
-    let job = gw.add_job(daily()).await;
-    gw.make_due(&job.id).await;
-    let run = gw.tick().await.fired[0].run.clone();
-
-    let pending = gw.wait_intervention(&run).await;
-    assert_eq!(pending.kind, InterventionKind::Confirm);
-    assert_eq!(
-        pending.verdicts,
-        vec![InterventionVerdict::Approve, InterventionVerdict::Reject]
-    );
-    assert_eq!(lines(&counter), 0, "答之前不执行");
-
-    // 定时触发的运行停在确认上：往主对话里说一句（说清调什么、能怎么答），主对话在等你。
-    let line =
-        crate::notify::wait_line(&gw, "确认的话", |line| line.contains("mcp__demo__bump")).await;
-    assert!(line.contains("你可以回复：「执行」、「不执行」"), "{line}");
-    assert!(
-        line.starts_with("定时任务「bump-daily」里有一个对外动作等你确认"),
-        "{line}"
-    );
-    let (_, chats) = gw.get_json("/v1/chats").await;
-    assert_eq!(chats["chats"][0]["main"], true);
-    assert_eq!(chats["chats"][0]["waiting"], true, "{chats}");
-    assert_eq!(chats["waitingCount"], 1);
-
-    let (code, body) = gw
-        .post_json(
-            &format!("/v1/interventions/{}/answer", pending.handle),
-            serde_json::json!({ "verdict": "abandon" }),
-        )
-        .await;
-    assert_eq!(code, 422, "{body}");
-    gw.answer(&pending.handle, "approve").await;
-    gw.wait_state(&run, |s| s.is_terminal(), "终态").await;
-    assert_eq!(lines(&counter), 1, "批准后只执行一次");
-    assert!(gw.interventions().await.is_empty());
-    let (_, chats) = gw.get_json("/v1/chats").await;
-    assert_eq!(chats["waitingCount"], 0, "答复之后不再等你：{chats}");
-
-    // 谁、什么时候答的留在 `komo.confirm` 里。
-    let core = gw.state().core().unwrap().clone();
-    let task: u64 = pending.handle.parse().unwrap();
-    let record = core
-        .storage
-        .task(komo_kernel::durable::TaskId::new(task))
-        .await
-        .unwrap()
-        .unwrap();
-    let answer: ConfirmAnswer = serde_json::from_value(
-        core.storage
-            .find_document(&confirm_address(record.conversation, record.id))
-            .await
-            .unwrap()
-            .unwrap()
-            .value,
-    )
-    .unwrap();
-    assert_eq!(
-        (answer.verdict, answer.by.as_str()),
-        (ConfirmVerdict::Approve, "cli")
-    );
-    gw.stop().await;
-}
-
-/// 任务清单（T1，`GET /v1/tasks`）：定时任务的 Run 停在确认卡上时，Run 虽然还在跑，行仍是"等你"
-/// （未答的介入压过"进行中"）；答复之后 Run 收尾，不再是"等你"。
-#[tokio::test]
-async fn a_cron_session_waiting_on_a_confirm_card_is_listed_as_waiting_for_you() {
-    let (home, _counter) = home_with_outward();
-    let gw = home.start(bump_then("加好了")).await;
-    let job = gw.add_job(daily()).await;
-    gw.make_due(&job.id).await;
-    let run = gw.tick().await.fired[0].run.clone();
-    let pending = gw.wait_intervention(&run).await;
-
-    let row_of = |body: &serde_json::Value| {
-        body["tasks"]
-            .as_array()
-            .expect("数组")
-            .iter()
-            .find(|task| task["session"] == pending.session.as_str())
-            .cloned()
-            .unwrap_or_else(|| panic!("清单里没有这个定时会话：{body}"))
-    };
-    let (code, body) = gw.get_json("/v1/tasks").await;
-    assert_eq!(code, 200, "{body}");
-    let row = row_of(&body);
-    assert_eq!(row["state"], "waiting", "{row}");
-    assert_eq!(row["source"], "cron", "{row}");
-
-    gw.answer(&pending.handle, "approve").await;
-    gw.wait_state(&run, |s| s.is_terminal(), "终态").await;
-    let (_, body) = gw.get_json("/v1/tasks").await;
-    assert_eq!(row_of(&body)["state"], "idle", "{body}");
-    gw.stop().await;
-}
-
-#[tokio::test]
-async fn a_rejected_card_never_runs_the_call_and_the_model_hears_why() {
-    let (home, counter) = home_with_outward();
-    let llm = bump_then("那就不加了");
+    let llm = bump_then("那我先问主人");
     let gw = home.start(Arc::clone(&llm)).await;
     let job = gw.add_job(daily()).await;
     gw.make_due(&job.id).await;
     let run = gw.tick().await.fired[0].run.clone();
 
-    let pending = gw.wait_intervention(&run).await;
-    gw.answer(&pending.handle, "reject").await;
     gw.wait_state(&run, |s| s.is_terminal(), "终态").await;
-    assert_eq!(lines(&counter), 0);
+    assert_eq!(lines(&counter), 0, "无人值守时不执行");
     let results = tool_results(&llm);
     assert!(
         results
             .iter()
-            .any(|text| text.contains("操作者拒绝了这次 mcp__demo__bump 调用")),
+            .any(|text| text.contains("mcp__demo__bump 需要主人同意")),
         "{results:?}"
     );
+    assert!(
+        results.iter().any(|text| text.contains("komo item ask")),
+        "{results:?}"
+    );
+    assert!(
+        gw.interventions().await.is_empty(),
+        "不再挂确认卡：{:?}",
+        gw.interventions().await
+    );
+    let (_, chats) = gw.get_json("/v1/chats").await;
+    assert_eq!(chats["waitingCount"], 0, "没有停在确认上的 Run：{chats}");
     gw.stop().await;
 }
 

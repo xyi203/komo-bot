@@ -615,6 +615,26 @@ fn check_execution(snapshot: &ConfigSnapshot, issues: &mut Vec<ConfigIssue>) {
             "call_timeout_secs 不能是 0（每个工具调用一开始就超时）",
         ));
     }
+    for (key, secs) in [
+        (
+            "execution.script_timeout_max_secs",
+            snapshot.execution.script_timeout_max_secs,
+        ),
+        (
+            "execution.worker_script_timeout_max_secs",
+            snapshot.execution.worker_script_timeout_max_secs,
+        ),
+    ] {
+        if secs == 0 {
+            issues.push(error(
+                key,
+                format!(
+                    "{} 不能是 0（脚本一开始就超时）",
+                    key.trim_start_matches("execution.")
+                ),
+            ));
+        }
+    }
     let execution = &snapshot.execution;
     if execution.decay_full_sends == 0 {
         issues.push(error(

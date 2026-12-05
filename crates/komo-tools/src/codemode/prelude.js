@@ -443,6 +443,46 @@
       _catalogNamespaces.set(ns.name, ns);
     }
 
+    // 入口：`$` 是 tools.bash，`read` / `edit` 是同名工具的短写。缺哪个工具，调用时才抛。
+    const entry = (name) => {
+      if (!Object.hasOwn(target, name)) {
+        return async function missing() {
+          throw new ToolError("这次运行没有 " + name + " 工具");
+        };
+      }
+      return target[name];
+    };
+    const bash = entry("bash");
+    const readTool = entry("read");
+    const editTool = entry("edit");
+
+    // 插值的值按 shell 单词转义（数组逐项转义后用空格连起来）；模板里的反斜杠原样交给 shell。
+    function _quote(value) {
+      if (Array.isArray(value)) return value.map(_quote).join(" ");
+      const text = String(value);
+      return text === "" ? "''" : "'" + text.replace(/'/g, "'\\''") + "'";
+    }
+
+    function $(strings, ...values) {
+      if (!Array.isArray(strings) || !Array.isArray(strings.raw)) {
+        throw new ToolError("$ 要写成模板字符串：$`命令`");
+      }
+      let command = strings.raw[0];
+      for (let i = 0; i < values.length; i++) {
+        command += _quote(values[i]) + strings.raw[i + 1];
+      }
+      return bash({ command });
+    }
+
+    function read(path, options) {
+      if (typeof path === "string") return readTool({ ...(options || {}), path });
+      return readTool(path);
+    }
+
+    function edit(args) {
+      return editTool(args);
+    }
+
     const frozenNames = Object.freeze(names.slice());
     const allTools = Object.freeze(_catalogTools.map(_toolEntry));
 
@@ -450,6 +490,9 @@
       TOOLS: { value: frozenNames, enumerable: true, writable: false, configurable: false },
       tools: { value: toolsProxy, enumerable: true, writable: false, configurable: false },
       ALL_TOOLS: { value: allTools, enumerable: true, writable: false, configurable: false },
+      $: { value: $, enumerable: false, writable: false, configurable: false },
+      read: { value: read, enumerable: false, writable: false, configurable: false },
+      edit: { value: edit, enumerable: false, writable: false, configurable: false },
     });
     delete globalThis.__initRuntime;
   }

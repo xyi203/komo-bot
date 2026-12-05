@@ -91,10 +91,12 @@ async fn two_agents_keep_their_sessions_prompts_and_tools_apart() {
     assert_eq!(detail.summary.state, RunState::Completed, "{detail:?}");
 
     let assistant_request = request_of(&llm, "assistant 那一版身份");
-    assert_eq!(
-        tool_names(&assistant_request),
-        vec!["read", "rg"],
-        "交给模型的 Schema 就是 Profile 挑出来的那一份"
+    // 工具表里只有 codemode（`docs/lean.md` §2.1）；这个 Profile 的能力面里没有它，所以一个都没有。
+    // 能力面本身由下面那次被拦住的调用证明。
+    assert!(
+        tool_names(&assistant_request).is_empty(),
+        "{:?}",
+        tool_names(&assistant_request)
     );
     assert!(
         !assistant_request.system_prompt.contains("coder 那一版身份"),
@@ -125,9 +127,8 @@ async fn two_agents_keep_their_sessions_prompts_and_tools_apart() {
 
     let coder_request = request_of(&llm, "coder 那一版身份");
     assert!(
-        tool_names(&coder_request).contains(&"write".to_string()),
-        "coder 的工具表里该有 write：{:?}",
-        tool_names(&coder_request)
+        coder_ws.join("notes.md").exists(),
+        "coder 的能力面里有 write，调用真的落了盘"
     );
     assert!(
         coder_request

@@ -78,6 +78,7 @@ impl TestHooks {
             outputs: Arc::new(MemOutputStore::default()),
             images: None,
             sandbox: Default::default(),
+            script: komo_runtime::durable::harness::ScriptLimits::home(),
         }
     }
 }

@@ -88,6 +88,22 @@ pub(crate) fn interrupted_message(tool: &str, left: &InterruptedOutput) -> Strin
     out
 }
 
+/// `codemode` 的 `timeout_s` 超过这个会话类型的上限：不执行，告诉模型上限与更久的做法。
+pub(crate) fn script_timeout_too_long(asked: u64, limits: &super::hooks::ScriptLimits) -> String {
+    let max = limits.max.as_secs();
+    if limits.worker {
+        format!(
+            "timeout_s={asked} 超过 worker 会话的上限 {max} 秒，脚本没有运行。拆小后分几次跑，\
+             或在最后一行写「受阻：原因」交回。"
+        )
+    } else {
+        format!(
+            "timeout_s={asked} 超过 home 会话的上限 {max} 秒，脚本没有运行。要跑更久：\
+             komo monitor start --on-exit -- '<命令>'，退出时会叫醒你；或交给 worker（komo worker start）。"
+        )
+    }
+}
+
 /// 工具守着 `call_timeout` 自己超时之后，还要终止进程组、回收（TERM 与 KILL 各等 5s）、
 /// 写完输出。兜底计时器多给这么一段，否则两边同时到点，赢的总是执行器——一个本来
 /// 说得清"超时被杀"的结果就成了"结果不明"。

@@ -390,10 +390,11 @@ async fn a_summary_that_stays_degenerate_fails_after_three_attempts() {
 async fn a_background_compaction_does_not_block_the_turn_and_lands_when_idle() {
     let world = World::new();
     readers(&world, 2200);
-    // 阻塞阈值 1000；后台阈值 1000 - 400 = 600。一次 2200 字节的结果后约 700：只到后台线。
+    // 阻塞阈值 1000；后台阈值 1000 - 550 = 450。一次 2200 字节的结果后约 600（工具表只剩 codemode，
+    // 工具定义占的比以前少）：只到后台线。
     windowed(&world, 1100);
     let mut with_background = settings(1, 100, 50);
-    with_background.background_tokens = 400;
+    with_background.background_tokens = 550;
     world.hooks.set_compaction(true, with_background);
     world.script.push(call(&world, "c1", "read"));
     world.script.push(say(&world, "ok"));
@@ -477,7 +478,7 @@ async fn a_background_summary_that_arrives_while_busy_waits_for_the_next_boundar
     world.tools(vec![read, rg]);
     windowed(&world, 1100);
     let mut with_background = settings(1, 100, 50);
-    with_background.background_tokens = 400;
+    with_background.background_tokens = 550;
     world.hooks.set_compaction(true, with_background);
     world.script.push(call(&world, "c1", "read"));
     world.script.push(call(&world, "c2", "rg"));

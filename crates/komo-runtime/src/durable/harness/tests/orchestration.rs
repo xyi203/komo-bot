@@ -1409,6 +1409,29 @@ async fn a_monitor_is_registered_started_and_readable_after_a_restart() {
     engine.close().await.unwrap();
 }
 
+/// `--on-exit`：登记里记着 `on_exit`（gateway 的运行器据此不交回中途的输出），回执说明只在退出时唤醒一次。
+#[tokio::test(start_paused = true)]
+async fn an_on_exit_monitor_is_registered_as_such_and_the_receipt_says_it_wakes_once() {
+    let world = World::new();
+    let (_fixture, ..) = install(&world);
+    let mut args = monitor_call("跑全量测试", false, 30);
+    args["on_exit"] = json!(true);
+    world.script.calls(&[("m1", "monitor", args)]);
+    world.script.reply("waiting");
+    let engine = world.open().await;
+    let id = world.submit(&engine, "go").await;
+    world.harness.wait(&engine, id).await.unwrap();
+
+    let records = monitors(&world).await;
+    assert_eq!(records.len(), 1);
+    assert!(records[0].on_exit);
+    let receipt = result_text(&world.messages().await, "m1");
+    assert!(receipt.contains("进程退出时会"), "{receipt}");
+    assert!(receipt.contains("唤醒你一次"), "{receipt}");
+    assert!(!receipt.contains("事件会以"), "{receipt}");
+    engine.close().await.unwrap();
+}
+
 /// 起不来：登记收成 `ended{start_failed}`，结果是失败。
 #[tokio::test(start_paused = true)]
 async fn a_monitor_that_cannot_start_is_recorded_as_ended() {
@@ -1669,6 +1692,7 @@ async fn a_registered_foreign_process_is_stoppable_finishable_and_reconciled() {
         cwd: ".".into(),
         timeout_minutes: 0,
         resume_after_restart: false,
+        on_exit: false,
         started_at: 0,
         deadline: 0,
         state: MonitorState::Running,

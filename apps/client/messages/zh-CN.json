@@ -547,7 +547,7 @@
   "mcp_desc": "外部工具服务器。增删改在配置文件里；这里看连没连上、有哪些工具。",
   "mcp_disconnected_hint": "手动断开了：不会自动再连，模型调它的工具会被告知已断开。点“连接”恢复；Gateway 重启后也会重新连上。",
   "mcp_exposure_codemode": "脚本里调",
-  "mcp_exposure_direct": "直接给模型",
+  "mcp_exposure_direct": "直接声明（工具表只剩 codemode，实际同脚本里调用）",
   "mcp_exposure_hidden": "不挂",
   "mcp_load_error": "MCP 没取到：{message}。",
   "mcp_needs_auth_hint": "点“登录”在浏览器里授权，完成后自动连上；也可以在终端跑 {command}。",

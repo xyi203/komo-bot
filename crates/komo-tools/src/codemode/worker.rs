@@ -5,7 +5,7 @@
 //!   宿主 → worker  第一行 [`Request`]；之后每行是一次调用答复 `{"ok": ..}` / `{"error": ".."}`
 //!                  或 `{"results": [{"id", "ok"} | {"id", "error"}..]}`（答 `wait`）
 //!   worker → 宿主  `{"call": name, "args": {..}[, "id", "defer": true]}` / `{"wait": [id..]}`
-//!                  / `{"os": {..}}` / 最后一行 `{"done": {..}}`
+//!                  / `{"os": {..}}` / `{"text": ".."}`（`text()` 的一段，不等答复）/ 最后一行 `{"done": {..}}`
 //!
 //! `wait` 支持流式返回：宿主只需交付已完成的一批（至少 1 个）id，未完成的继续在宿主侧并发执行，
 //! 这样多跳链式并发不被慢调用拖住；宿主侧同时记录交付批次，重启回放时按同序交付。
@@ -248,6 +248,7 @@ impl<I: BufRead, O: Write> EngineHost for WorkerHost<'_, I, O> {
         if self.text_bytes > OUTPUT_CAP {
             return Err("text() 的输出合计超过 1 MiB".to_owned());
         }
+        send(self.output, &json!({ "text": text }));
         self.outputs.push(text);
         Ok(())
     }
@@ -338,6 +339,7 @@ mod tests {
                 json!({ "call": "fast", "args": {}, "id": 9, "defer": true }),
                 json!({ "wait": [7, 9] }),
                 json!({ "wait": [7] }),
+                json!({ "text": r#"[(8, Err("参数不对"))] | [(9, Ok(String("F")))] | [(7, Ok(String("S")))]"# }),
             ],
             "本地被拒的 8 直接先回不上线；第一次 wait 只回了 9，7 留在 outstanding 供下次 wait"
         );

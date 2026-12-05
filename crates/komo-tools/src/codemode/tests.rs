@@ -785,3 +785,104 @@ fn compile_check_rejects_python_syntax_with_migration_hint() {
     assert!(err.contains("TypeScript / JavaScript"), "{err}");
     assert!(worker::compile_check("const r = await tools.read({ path: 'a' }); text(r);").is_ok());
 }
+
+#[tokio::test]
+async fn the_shell_entry_runs_bash_and_quotes_what_the_template_interpolates() {
+    let outcome = Worker::in_process()
+        .run(
+            r#"
+const name = "it's a file; rm -rf /";
+const r = await $`cat ${name} ${["a b", "c"]} 'x\ny'`;
+text(r.text);
+"#,
+            &["bash".to_string()],
+            &ScriptCatalog::default(),
+            TIMEOUT,
+            |name, args| async move {
+                assert_eq!(name, "bash");
+                Ok(json!({ "status": "completed", "text": args["command"] }))
+            },
+        )
+        .await;
+    assert_eq!(outcome.error, None);
+    assert_eq!(
+        outcome.outputs,
+        vec![r#"cat 'it'\''s a file; rm -rf /' 'a b' 'c' 'x\ny'"#.to_string()]
+    );
+}
+
+#[tokio::test]
+async fn read_and_edit_are_short_for_the_tools_of_the_same_name() {
+    let outcome = Worker::in_process()
+        .run(
+            r#"
+const a = await read("a.png");
+const b = await read({ path: "b.txt", start_line: 3 });
+const c = await read("c.txt", { start_line: 5 });
+const d = await edit({ path: "d.txt", edits: [{ match_text: "x", replace_text: "y" }] });
+text([a, b, c, d]);
+"#,
+            &["read".to_string(), "edit".to_string()],
+            &ScriptCatalog::default(),
+            TIMEOUT,
+            |name, args| async move { Ok(json!({ "tool": name, "args": args })) },
+        )
+        .await;
+    assert_eq!(outcome.error, None);
+    let seen: Value = serde_json::from_str(&outcome.outputs[0]).unwrap();
+    assert_eq!(
+        seen,
+        json!([
+            { "tool": "read", "args": { "path": "a.png" } },
+            { "tool": "read", "args": { "path": "b.txt", "start_line": 3 } },
+            { "tool": "read", "args": { "path": "c.txt", "start_line": 5 } },
+            { "tool": "edit", "args": { "path": "d.txt", "edits": [{ "match_text": "x", "replace_text": "y" }] } },
+        ])
+    );
+}
+
+#[tokio::test]
+async fn an_entry_whose_tool_the_run_lacks_throws_a_tool_error_when_called() {
+    let outcome = run(
+        r#"
+let msg = "";
+try {
+  await $`echo hi`;
+} catch (e) {
+  msg = e instanceof ToolError ? (e as Error).message : "不是 ToolError";
+}
+text(msg);
+"#,
+        &[],
+    )
+    .await;
+    assert_eq!(outcome.error, None);
+    assert_eq!(outcome.outputs, vec!["这次运行没有 bash 工具".to_string()]);
+}
+
+#[tokio::test]
+async fn a_script_killed_at_its_deadline_hands_back_the_text_it_had_already_produced() {
+    let outcome = Worker::in_process()
+        .run(
+            "text('第一步完成');\ntext('第二步完成');\nawait tools.slow({});\ntext('到不了');",
+            &["slow".to_string()],
+            &ScriptCatalog::default(),
+            Duration::from_millis(500),
+            |_, _| async {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                Ok(json!({}))
+            },
+        )
+        .await;
+    assert!(outcome.timed_out, "{outcome:?}");
+    assert!(
+        outcome
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("脚本超时"))
+    );
+    assert_eq!(
+        outcome.outputs,
+        vec!["第一步完成".to_string(), "第二步完成".to_string()]
+    );
+}

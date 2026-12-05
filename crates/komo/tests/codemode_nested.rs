@@ -63,7 +63,7 @@ impl Model {
             content: vec![ContentBlock::tool_call(
                 "m1",
                 "codemode",
-                json!({ "code": code }),
+                json!({ "description": "测试脚本", "code": code }),
             )],
             stop_reason: StopReason::ToolUse,
             timestamp: 1,
@@ -227,6 +227,7 @@ impl World {
             outputs: Arc::new(MemOutputStore::new()),
             images: None,
             sandbox: Default::default(),
+            script: komo_runtime::durable::harness::ScriptLimits::home(),
         };
         let hooks = Arc::new(Hooks {
             tools: vec![
@@ -384,10 +385,10 @@ async fn a_real_worker_script_reads_two_files_through_nested_tasks() {
     engine.close().await.unwrap();
 }
 
-/// 第二个子调用执行中"重启"（引擎关闭，真 worker 随之被杀）：第一个从槽位回放，第二个（Safe）
-/// 重跑，新起的真 worker 把整段脚本重放到同样的结果。
+/// 第二个子调用执行中"重启"（引擎关闭，真 worker 随之被杀）：脚本不重放——不起新 worker、不接着跑；
+/// 名下的第二个调用（Safe）自己重跑完，结果是"已中断"，带已执行的清单。
 #[tokio::test]
-async fn a_killed_real_worker_is_replayed_from_the_nested_slots_after_a_restart() {
+async fn a_killed_real_worker_is_not_replayed_after_a_restart_only_reported() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.log"), "alpha\n").unwrap();
     let code = format!(
@@ -424,9 +425,16 @@ async fn a_killed_real_worker_is_replayed_from_the_nested_slots_after_a_restart(
     world.harness.wait(&engine, id).await.unwrap();
 
     let (status, view) = world.only_result().await;
-    assert_eq!(status, "completed", "{view}");
-    assert!(view.contains("alpha tick #2"), "{view}");
-    assert_eq!(tick.runs.load(Ordering::SeqCst), 2);
+    assert_eq!(status, "uncertain", "{view}");
+    assert!(view.contains("脚本已中断"), "{view}");
+    assert!(view.contains("- c1 read("), "{view}");
+    assert!(view.contains("- c2 tick({}) → 完成"), "{view}");
+    assert!(!view.contains("alpha tick"), "脚本没有接着跑：{view}");
+    assert_eq!(
+        tick.runs.load(Ordering::SeqCst),
+        2,
+        "the safe call reran by itself"
+    );
     let tasks = world.tool_tasks().await;
     assert_eq!(nested(&tasks).len(), 2, "no third nested task");
     engine.close().await.unwrap();

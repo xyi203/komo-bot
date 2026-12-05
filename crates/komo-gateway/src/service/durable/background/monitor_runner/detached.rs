@@ -171,6 +171,7 @@ impl GatewayMonitorRunner {
             cwd,
             timeout_minutes: 0,
             resume_after_restart: false,
+            on_exit: false,
             started_at: now,
             deadline: now,
             state: MonitorState::Running,
@@ -197,6 +198,7 @@ impl GatewayMonitorRunner {
             id,
             Live {
                 title: title.clone(),
+                on_exit: false,
                 conversation,
                 timeout_minutes: 0,
                 cancel: cancel.clone(),
@@ -512,6 +514,7 @@ mod tests {
             cwd: ".".into(),
             timeout_minutes: 0,
             resume_after_restart: false,
+            on_exit: false,
             started_at: 0,
             deadline: 0,
             state: MonitorState::Running,

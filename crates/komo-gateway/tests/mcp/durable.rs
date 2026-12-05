@@ -123,7 +123,12 @@ text(describeTool(hits[0].name).parameters);
 await tools.mcp__demo__bump();
 "#;
     let llm = FakeLlm::new(vec![vec![
-        call_round(1, "pc-1", "codemode", serde_json::json!({ "code": code })),
+        call_round(
+            1,
+            "pc-1",
+            "codemode",
+            serde_json::json!({ "description": "测试脚本", "code": code }),
+        ),
         text_round(2, "好了"),
     ]]);
     let gw = home.start(Arc::clone(&llm)).await;
@@ -193,13 +198,14 @@ tool_exposure = { "b*" = "hidden" }"#,
     let run = gw.submit(&session, "mcp-direct", "看看").await.run;
     gw.wait_terminal(&run).await;
     let request = llm.requests.lock().unwrap()[0].clone();
-    assert!(
+    // direct 的 MCP 工具也不进工具表（`docs/lean.md` §2.1）：模型只有 codemode。
+    assert_eq!(
         request
             .tools
             .iter()
-            .any(|tool| tool.name == "mcp__demo__echo"),
-        "{:?}",
-        request.tools
+            .map(|tool| tool.name.as_str())
+            .collect::<Vec<_>>(),
+        ["codemode"]
     );
     assert!(
         !request.system_prompt.contains("mcp__demo"),
@@ -223,6 +229,7 @@ async fn codemode_side_effecting_mcp_is_journaled_and_only_parent_enters_model_m
             "pc-cm",
             "codemode",
             serde_json::json!({
+                "description": "调 bump",
                 "code": "text((await tools.mcp__demo__bump()).text)"
             }),
         ),
@@ -354,13 +361,14 @@ args = ["-c", "import sys; sys.stdin.read()"]
         "第一条 Run 被卡住的服务器拖住了：{done:?}"
     );
     let request = llm.requests.lock().unwrap()[0].clone();
-    assert!(
+    // direct 的 MCP 工具也不进工具表（`docs/lean.md` §2.1）：模型只有 codemode。
+    assert_eq!(
         request
             .tools
             .iter()
-            .any(|tool| tool.name == "mcp__demo__echo"),
-        "{:?}",
-        request.tools
+            .map(|tool| tool.name.as_str())
+            .collect::<Vec<_>>(),
+        ["codemode"]
     );
     let results = tool_results(&llm);
     assert!(
@@ -447,6 +455,7 @@ fn echo_twice() -> Arc<FakeLlm> {
             "pc-2",
             "codemode",
             serde_json::json!({
+                "description": "调 echo",
                 "code": "text((await tools.mcp__demo__echo({ text: 'nested' })).text)"
             }),
         ),
@@ -598,13 +607,14 @@ async fn a_server_added_by_reload_is_seen_by_the_next_run() {
     let detail = gw.wait_terminal(&run).await;
     assert_eq!(detail.summary.state, RunState::Completed, "{detail:?}");
     let request = llm.requests.lock().unwrap()[0].clone();
-    assert!(
+    // direct 的 MCP 工具也不进工具表（`docs/lean.md` §2.1）：模型只有 codemode。
+    assert_eq!(
         request
             .tools
             .iter()
-            .any(|tool| tool.name == "mcp__demo__echo"),
-        "{:?}",
-        request.tools
+            .map(|tool| tool.name.as_str())
+            .collect::<Vec<_>>(),
+        ["codemode"]
     );
     let results = tool_results(&llm);
     assert!(

@@ -106,8 +106,10 @@ pub(super) fn timed_out(tool: &str, minutes: i64) -> String {
     format!("{tool} 是对外动作，等了 {minutes} 分钟没有确认，没有执行。")
 }
 
-pub(super) fn not_in_scripts(tool: &str) -> String {
+/// 被点名的对外工具在无人值守的 Run 里不执行（`docs/lean.md` 第二次修订 §2）。
+pub(super) fn needs_owner(tool: &str) -> String {
     format!(
-        "{tool} 是对外动作，这次 Run 没有人在看，需要确认；脚本里等不了确认。请在顶层直接调用 {tool}。"
+        "{tool} 需要主人同意。先 komo item ask <item> --question \"…\" --option 同意 --option 不同意；\
+         答复会唤醒你，那一轮可以直接调用。"
     )
 }

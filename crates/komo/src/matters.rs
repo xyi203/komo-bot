@@ -10,7 +10,8 @@ use komo_client::api::RequestKeys;
 use komo_client::render;
 use komo_kernel::cron::{NotifyPolicy, OverlapPolicy};
 use komo_kernel::protocol::http::{
-    MatterActionRequest, MatterAddRequest, MatterListQuery, ScheduleSpec,
+    MatterActionRequest, MatterAddRequest, MatterAnswerRequest, MatterAskRequest, MatterListQuery,
+    MatterNoteRequest, ScheduleSpec,
 };
 use komo_kernel::types::ids::{MatterId, RunId, SessionId};
 use komo_kernel::types::matter::{MatterKind, MatterTrigger, MatterVerb, parse_due};
@@ -143,6 +144,9 @@ pub enum GoalCommand {
     Add {
         /// 一句能独立看懂的话，≤ 80 字。
         title: String,
+        /// 完成标准：怎样算做完。必填（不给，Gateway 拒绝并提示）。
+        #[arg(long)]
+        done_means: Option<String>,
         /// 下一步。
         #[arg(long)]
         next: Option<String>,
@@ -162,12 +166,18 @@ pub enum GoalCommand {
         /// 下一步，一句话。
         next: String,
     },
-    /// 转等待，写明在等谁、等什么（active / waiting）。
+    /// 转等待，写明在等谁、等什么，并挂一个会叫醒你的唤醒（active / waiting）。
+    ///
+    /// `--wake` 写本会话待触发的 automation 句柄、`monitor:#句柄` 或 `worker:#句柄`；没有有效的唤醒就拒绝。
     Wait {
         #[command(flatten)]
         target: Target,
         /// 在等谁、等什么。
+        #[arg(long = "for", value_name = "WHAT")]
         waiting_for: String,
+        /// 会叫醒你的那个唤醒：automation 句柄、monitor:#句柄 或 worker:#句柄。
+        #[arg(long)]
+        wake: Option<String>,
     },
     /// 回到进行中（waiting / parked）。
     Resume {
@@ -186,6 +196,9 @@ pub enum GoalCommand {
     Done {
         #[command(flatten)]
         target: Target,
+        /// 还有 worker 在为它跑时，确认仍要完成。
+        #[arg(long)]
+        force: bool,
     },
     /// 放弃（active / waiting / parked）。
     Drop {
@@ -209,9 +222,45 @@ pub enum GoalCommand {
         /// 去掉截止日期。
         #[arg(long)]
         no_due: bool,
+        /// 完成标准（不能清空）。
+        #[arg(long)]
+        done_means: Option<String>,
         /// 说明；给空串清空。
         #[arg(long)]
         description: Option<String>,
+    },
+    /// 记一条评论；正文从 stdin 读。
+    Note {
+        /// 事项 ID。
+        id: String,
+    },
+    /// 向主人提问：一行问题加 2–5 个选项（可标推荐项）。答复会唤醒你，问完这一轮就可以结束。
+    ///
+    /// 只能在 komo 起的那一轮的 shell 里问；同一个 Item 同时只有一个未答的问题。
+    Ask {
+        /// 事项 ID。
+        id: String,
+        /// 问题，一行。
+        #[arg(long)]
+        question: String,
+        /// 选项，可重复，2–5 个。
+        #[arg(long = "option", required = true)]
+        options: Vec<String>,
+        /// 推荐项：写某个选项的原文。
+        #[arg(long)]
+        recommend: Option<String>,
+        /// 撤掉这条还没答的问题（如 q1），换成这一条。
+        #[arg(long, value_name = "QUESTION")]
+        replace: Option<String>,
+    },
+    /// 答复一个问题（只有主人这一侧能调，komo 起的那一轮里被拒）；唤醒提问的会话。
+    Answer {
+        /// 事项 ID。
+        id: String,
+        /// 问题的句柄（`komo item show` 里的 `#q2`）。
+        question: String,
+        /// 选项原文，或者另写的一段话。
+        answer: String,
     },
     /// 挂一个触发器：monitor（未结案）；已挂着的无变化。
     Link {
@@ -310,6 +359,7 @@ pub async fn goal(client: &KomoClient, action: GoalCommand) -> Outcome {
     match action {
         GoalCommand::Add {
             title,
+            done_means,
             next,
             due,
             description,
@@ -323,6 +373,7 @@ pub async fn goal(client: &KomoClient, action: GoalCommand) -> Outcome {
                     next,
                     due: due.as_deref().map(parse_due).transpose()?,
                     standard: None,
+                    done_means,
                     description,
                     schedule: schedule.into_spec()?,
                     session: None,
@@ -342,9 +393,11 @@ pub async fn goal(client: &KomoClient, action: GoalCommand) -> Outcome {
         GoalCommand::Wait {
             target,
             waiting_for,
+            wake,
         } => {
             let request = MatterActionRequest {
                 waiting_for: Some(waiting_for),
+                wake,
                 ..blank()
             };
             act(client, kind, target, MatterVerb::Wait, request).await
@@ -354,7 +407,10 @@ pub async fn goal(client: &KomoClient, action: GoalCommand) -> Outcome {
             act(client, kind, target, MatterVerb::Resume, request).await
         }
         GoalCommand::Park { target } => act(client, kind, target, MatterVerb::Park, blank()).await,
-        GoalCommand::Done { target } => act(client, kind, target, MatterVerb::Done, blank()).await,
+        GoalCommand::Done { target, force } => {
+            let request = MatterActionRequest { force, ..blank() };
+            act(client, kind, target, MatterVerb::Done, request).await
+        }
         GoalCommand::Drop { target } => act(client, kind, target, MatterVerb::Drop, blank()).await,
         GoalCommand::Reopen { target } => {
             act(client, kind, target, MatterVerb::Reopen, blank()).await
@@ -364,12 +420,14 @@ pub async fn goal(client: &KomoClient, action: GoalCommand) -> Outcome {
             title,
             due,
             no_due,
+            done_means,
             description,
         } => {
             let request = MatterActionRequest {
                 title,
                 due: due.as_deref().map(parse_due).transpose()?,
                 clear_due: no_due,
+                done_means,
                 description,
                 ..blank()
             };
@@ -395,6 +453,19 @@ pub async fn goal(client: &KomoClient, action: GoalCommand) -> Outcome {
             )
             .await
         }
+        GoalCommand::Note { id } => note(client, &id).await,
+        GoalCommand::Ask {
+            id,
+            question,
+            options,
+            recommend,
+            replace,
+        } => ask(client, &id, question, options, recommend, replace).await,
+        GoalCommand::Answer {
+            id,
+            question,
+            answer,
+        } => answer_question(client, &id, question, answer).await,
         GoalCommand::List { all } => list(client, kind, all).await,
         GoalCommand::Show { id } => show(client, &id).await,
     }
@@ -418,6 +489,7 @@ pub async fn area(client: &KomoClient, action: AreaCommand) -> Outcome {
                     next: None,
                     due: None,
                     standard,
+                    done_means: None,
                     description,
                     schedule: schedule.into_spec()?,
                     session: None,
@@ -486,6 +558,92 @@ fn run() -> Option<RunId> {
 
 fn fresh_key() -> Option<komo_kernel::types::ids::RequestKey> {
     Some(RequestKeys::fresh(jiff::Timestamp::now()))
+}
+
+/// 在 Run 里的写命令请求键：`cli:{run}:{sha256(请求体)}`（同一条命令重发得到同一个结果）；不在 Run 里是新键。
+fn command_key(
+    body: &impl serde::Serialize,
+) -> Result<Option<komo_kernel::types::ids::RequestKey>, String> {
+    match crate::orchestrate::Identity::from_env() {
+        Some(who) => who.key(body, false).map(Some),
+        None => Ok(fresh_key()),
+    }
+}
+
+/// 评论正文从 stdin 读。
+fn read_body(what: &str) -> Result<String, String> {
+    use std::io::{IsTerminal, Read};
+    let mut stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        return Err(format!(
+            "{what} 的内容从 stdin 读：例如 `komo item note ID <<'EOF'` 后面接文字再写 EOF"
+        ));
+    }
+    let mut text = String::new();
+    stdin
+        .read_to_string(&mut text)
+        .map_err(|e| format!("读 stdin 失败：{e}"))?;
+    Ok(text.trim_end().to_owned())
+}
+
+async fn note(client: &KomoClient, id: &str) -> Outcome {
+    let body = read_body("item note")?;
+    let request = MatterNoteRequest {
+        request_key: command_key(&(id, &body))?,
+        body,
+        session: session(),
+        run: run(),
+    };
+    let reply = client
+        .matter_note(&MatterId::from_raw(id), &request)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(render::note_reply(&reply))
+}
+
+async fn ask(
+    client: &KomoClient,
+    id: &str,
+    question: String,
+    options: Vec<String>,
+    recommend: Option<String>,
+    replace: Option<String>,
+) -> Outcome {
+    let request = MatterAskRequest {
+        request_key: command_key(&(id, &question, &options, &recommend, &replace))?,
+        question,
+        options,
+        recommend,
+        replace,
+        session: session(),
+        run: run(),
+    };
+    let reply = client
+        .matter_ask(&MatterId::from_raw(id), &request)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(render::note_reply(&reply))
+}
+
+async fn answer_question(
+    client: &KomoClient,
+    id: &str,
+    question: String,
+    answer: String,
+) -> Outcome {
+    // 带上 Run 里的身份，Gateway 据此拒绝：答复只能由主人给出。
+    let request = MatterAnswerRequest {
+        request_key: fresh_key(),
+        question,
+        answer,
+        session: session(),
+        run: run(),
+    };
+    let reply = client
+        .matter_answer(&MatterId::from_raw(id), &request)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(render::note_reply(&reply))
 }
 
 async fn add(client: &KomoClient, mut request: MatterAddRequest) -> Outcome {

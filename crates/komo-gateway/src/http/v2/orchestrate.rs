@@ -20,6 +20,11 @@ use komo_runtime::durable::harness::orchestration::{Reply, monitor, task};
 use crate::http::error::{ApiFailure, ApiResult};
 use crate::service::durable::DurableCore;
 use crate::service::state::GatewayState;
+use komo_kernel::protocol::http::MatterActionRequest;
+use komo_kernel::types::ids::MatterId;
+use komo_kernel::types::matter::MatterTrigger;
+use komo_kernel::types::matter::{Matter, MatterKind, MatterVerb};
+use komo_matters::Caller as MatterCaller;
 
 /// 调用方 Run 的身份，加上它所在的会话是什么种类。
 pub(super) struct Resolved {
@@ -130,6 +135,100 @@ async fn model_note(
     Some(format!("（模型 {name}，effort {effort}）"))
 }
 
+/// `--item` 要是一个未结案的 Item（`docs/lean.md` §7.6）。
+async fn open_item(state: &GatewayState, raw: &str) -> ApiResult<Matter> {
+    let id = MatterId::from_raw(raw.trim());
+    let matter = state
+        .matters
+        .get(&id)
+        .await
+        .map_err(crate::service::matters::failure)?;
+    if matter.kind != MatterKind::Goal || matter.state.is_closed() {
+        return Err(ApiFailure::new(
+            ErrorCode::Conflict,
+            format!(
+                "--item {id} 现在是 {}，不再追踪：先 komo item reopen {id}，或者去掉 --item",
+                matter.state
+            ),
+        ));
+    }
+    Ok(matter)
+}
+
+/// `--worktree`：在 worker 的工作目录（得是 git 仓库）旁建一个独立工作区，分支 `komo/<名>`。
+/// 名字取请求键的摘要，重发同一条命令得到同一个目录（已经建好就沿用，不再 `git worktree add`）。
+/// worker 会话删除时不自动清理：目录与分支留给主人处理（`docs/lean.md` §7.5）。
+async fn create_worktree(
+    state: &GatewayState,
+    core: &DurableCore,
+    conversation: komo_kernel::durable::ConversationId,
+    key: &str,
+) -> ApiResult<(std::path::PathBuf, String)> {
+    use crate::service::durable::hooks::resolve;
+    let config = state.snapshot();
+    let workspace = resolve(state, &*core.storage, conversation, &config)
+        .await
+        .map_err(|error| ApiFailure::invalid(error.to_string()))?
+        .workspace;
+    let git = |args: Vec<String>| {
+        let workspace = workspace.clone();
+        async move {
+            tokio::process::Command::new("git")
+                .arg("-C")
+                .arg(&workspace)
+                .args(args)
+                .output()
+                .await
+        }
+    };
+    let not_git = || {
+        ApiFailure::invalid(format!(
+            "--worktree 要求 worker 的工作目录是 git 仓库：{} 不是。去掉 --worktree，或者先在那里 git init",
+            workspace.display()
+        ))
+    };
+    let top = git(vec!["rev-parse".into(), "--show-toplevel".into()])
+        .await
+        .map_err(|error| ApiFailure::invalid(format!("跑不了 git：{error}")))?;
+    if !top.status.success() {
+        return Err(not_git());
+    }
+    let digest = komo_kernel::types::digest::ContentHash::of_str(key).to_string();
+    let hex: String = digest
+        .rsplit(':')
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take(8)
+        .collect();
+    let name = format!("w-{hex}");
+    let path = config.start_only.data_dir.join("worktrees").join(&name);
+    let branch = format!("komo/{name}");
+    if !path.exists() {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| {
+                ApiFailure::invalid(format!("建不了 {}：{error}", parent.display()))
+            })?;
+        }
+        let added = git(vec![
+            "worktree".into(),
+            "add".into(),
+            "-b".into(),
+            branch.clone(),
+            path.to_string_lossy().into_owned(),
+        ])
+        .await
+        .map_err(|error| ApiFailure::invalid(format!("跑不了 git：{error}")))?;
+        if !added.status.success() {
+            return Err(ApiFailure::invalid(format!(
+                "git worktree add 失败：{}",
+                String::from_utf8_lossy(&added.stderr).trim()
+            )));
+        }
+    }
+    Ok((path, branch))
+}
+
 pub(super) async fn worker_start(
     state: &GatewayState,
     request: WorkerStartRequest,
@@ -169,6 +268,27 @@ pub(super) async fn worker_start(
         check_model(state, model, request.effort.as_ref())?;
     }
     let contract = contract_of(request.contract)?;
+    let item = match request
+        .item
+        .as_deref()
+        .filter(|item| !item.trim().is_empty())
+    {
+        Some(raw) => Some(open_item(state, raw).await?.id.to_string()),
+        None => None,
+    };
+    let worktree = if request.worktree {
+        Some(
+            create_worktree(
+                state,
+                core,
+                caller.who.conversation,
+                request.request_key.as_str(),
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
     let note = model_note(
         state,
         core,
@@ -191,6 +311,10 @@ pub(super) async fn worker_start(
                 effort: request.effort,
                 contract,
                 fork: request.fork,
+                item,
+                workdir: worktree
+                    .as_ref()
+                    .map(|(path, _)| path.to_string_lossy().into_owned()),
             },
             request.request_key.as_str().to_owned(),
         )
@@ -199,6 +323,11 @@ pub(super) async fn worker_start(
     let mut reply = command_reply(reply)?;
     if let Some(note) = note {
         reply.text.push_str(&note);
+    }
+    if let Some((path, branch)) = worktree {
+        reply
+            .text
+            .push_str(&format!("（独立工作区 {}，分支 {branch}）", path.display()));
     }
     Ok(reply)
 }
@@ -225,6 +354,14 @@ pub(super) async fn worker_send(
         check_model(state, model, request.effort.as_ref())?;
     }
     let contract = contract_of(request.contract)?;
+    let item = match request
+        .item
+        .as_deref()
+        .filter(|item| !item.trim().is_empty())
+    {
+        Some(raw) => Some(open_item(state, raw).await?.id.to_string()),
+        None => None,
+    };
     let reply = core
         .harness
         .worker_send(
@@ -239,6 +376,8 @@ pub(super) async fn worker_send(
                 effort: request.effort,
                 contract,
                 fork: false,
+                item,
+                workdir: None,
             },
             request.request_key.as_str().to_owned(),
         )
@@ -287,6 +426,14 @@ pub(super) async fn monitor_start(
         .as_deref()
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let item = match request
+        .item
+        .as_deref()
+        .filter(|item| !item.trim().is_empty())
+    {
+        Some(raw) => Some(open_item(state, raw).await?),
+        None => None,
+    };
     let reply = core
         .harness
         .monitor_start(
@@ -304,5 +451,27 @@ pub(super) async fn monitor_start(
         )
         .await
         .map_err(crate::service::durable::SessionError::from)?;
-    command_reply(reply)
+    let mut reply = command_reply(reply)?;
+    // `--item`：监听挂进 Item 的触发器，Item 页上看得到它在不在跑。
+    if let (Some(item), Some(handle)) = (item, reply.handle.clone()) {
+        let link = MatterActionRequest {
+            trigger: Some(MatterTrigger::Monitor {
+                session: request.caller.session.clone(),
+                monitor: handle,
+            }),
+            ..MatterActionRequest::default()
+        };
+        let who = MatterCaller::Operator;
+        if let Err(error) = state
+            .matters
+            .apply(&item.id, MatterVerb::Link, &link, &who)
+            .await
+        {
+            reply.text.push_str(&format!(
+                "（没能挂到 {}：{error}；之后 komo item wait {} --wake monitor:#… 时会再挂）",
+                item.id, item.id
+            ));
+        }
+    }
+    Ok(reply)
 }

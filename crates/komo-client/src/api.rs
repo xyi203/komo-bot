@@ -746,6 +746,34 @@ impl KomoClient {
             .await
     }
 
+    /// `komo item note|ask|answer`：评论、向主人提问、答复。
+    pub async fn matter_note(
+        &self,
+        matter: &MatterId,
+        request: &MatterNoteRequest,
+    ) -> ClientResult<MatterNoteReply> {
+        self.post(&format!("/v1/matters/{matter}/note"), request)
+            .await
+    }
+
+    pub async fn matter_ask(
+        &self,
+        matter: &MatterId,
+        request: &MatterAskRequest,
+    ) -> ClientResult<MatterNoteReply> {
+        self.post(&format!("/v1/matters/{matter}/ask"), request)
+            .await
+    }
+
+    pub async fn matter_answer(
+        &self,
+        matter: &MatterId,
+        request: &MatterAnswerRequest,
+    ) -> ClientResult<MatterNoteReply> {
+        self.post(&format!("/v1/matters/{matter}/answer"), request)
+            .await
+    }
+
     // ---- /v1/models、/v1/config ----
 
     /// 这个 Gateway 能切到哪些模型，每个支持哪几档 effort（§13.3）。

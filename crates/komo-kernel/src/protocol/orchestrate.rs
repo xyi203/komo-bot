@@ -38,6 +38,12 @@ pub struct WorkerStartRequest {
     /// 结果契约：一份 JSON Schema 对象。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contract: Option<serde_json::Value>,
+    /// `--item`：这个 worker 为哪个 Item 工作（必须是未结案的）；交回时往那个 Item 写 report 评论。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
+    /// `--worktree`：在 worker 自己的 git worktree 里干活（`docs/lean.md` §7.5）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub worktree: bool,
 }
 
 /// `POST /v1/tasks/{handle}/inputs`：给自己派出去的 worker 再说一句。
@@ -52,6 +58,9 @@ pub struct WorkerSendRequest {
     pub effort: Option<Effort>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contract: Option<serde_json::Value>,
+    /// `--item`：只用来核对 worker 绑定的 Item 没变（一个 worker 只为一个 Item 工作）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
 }
 
 /// `POST /v1/monitors`：挂一个监听。
@@ -72,6 +81,9 @@ pub struct MonitorStartRequest {
     /// 只在进程退出时唤醒一次。
     #[serde(default)]
     pub on_exit: bool,
+    /// `--item`：把这个监听挂到哪个 Item 上（记进 Item 的触发器）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
 }
 
 /// 一次编排命令的回话：第一行给人读，`handle` 是机读的第二行（`handle=…`）。

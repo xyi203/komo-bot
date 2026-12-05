@@ -12,10 +12,11 @@ import type { SessionId } from "./SessionId";
  * | action | 字段 |
  * |---|---|
  * | `next` | `next`（必填；空 = 清空下一步） |
- * | `wait` | `waiting_for`（必填） |
+ * | `wait` | `waiting_for`（必填）、`wake`（必填：本会话待触发的 automation、活着的 monitor 或未交回的 worker） |
+ * | `done` | `force`（还有 worker 带着它时确认） |
  * | `resume` | `next`（可选） |
  * | `link` / `unlink` | `trigger`（必填：Cron Job 或 monitor） |
- * | `edit` | `title` / `due` / `clear_due`（goal）/ `standard`（area；空 = 清空）/ `description`（空 = 清空），至少一样 |
+ * | `edit` | `title` / `due` / `clear_due`（goal）/ `done_means`（goal）/ `standard`（area；空 = 清空）/ `description`（空 = 清空），至少一样 |
  * | `schedule` | `schedule`（[`ScheduleSpec`]，给出的字段才改；还没有定时时要给全） |
  * | `unschedule` / `run` | 无 |
  * | 其余 | 无 |
@@ -31,9 +32,21 @@ kind?: MatterKind, title?: string, next?: string, waiting_for?: string, due?: st
  */
 clear_due?: boolean, standard?: string, 
 /**
+ * `edit` 改完成标准（目标；不能清空）。
+ */
+done_means?: string, 
+/**
  * 说明；空串清空。
  */
 description?: string, 
+/**
+ * `wait` 要等的唤醒：本会话待触发的 automation 短号（`a7`）、`monitor:#3f2a`、`worker:#12`。
+ */
+wake?: string, 
+/**
+ * `done` 时还有 worker 带着这个 Item：确认仍要完成。
+ */
+force?: boolean, 
 /**
  * `schedule` 动词的内容。
  */

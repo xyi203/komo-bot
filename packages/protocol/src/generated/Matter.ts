@@ -30,6 +30,11 @@ due?: string,
  */
 standard?: string, 
 /**
+ * 只给 goal：完成标准——怎样算做完（`docs/lean.md` §7.2）。`item add` 必填；加这一列之前建的目标没有。
+ * 进注入行，变了升版。
+ */
+done_means?: string, 
+/**
  * 说明：这件事是什么、到点（定时）要做什么的底稿。目标与领域都能写；不进注入行。
  * 定时配置不在这里：它是目标上的另一块（`CronJob`，id 同目标 id），改它不升版（见 `CronRepo`）。
  */

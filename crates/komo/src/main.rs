@@ -228,6 +228,9 @@ enum MonitorCommand {
         /// 只在进程退出时唤醒一次，带退出码和输出末尾。
         #[arg(long)]
         on_exit: bool,
+        /// 把这个监听挂到哪个 Item 上（记进它的触发器，之后 `komo item wait --wake monitor:#…` 用它）。
+        #[arg(long)]
+        item: Option<String>,
         /// 同一条命令再挂一个新的（默认重发同一条命令得到的是同一个监听）。
         #[arg(long)]
         again: bool,
@@ -595,6 +598,7 @@ async fn operator(command: Command, client: &komo_client::KomoClient) -> Result<
                 timeout,
                 resume_after_restart,
                 on_exit,
+                item,
                 again,
                 script,
             } => {
@@ -605,6 +609,7 @@ async fn operator(command: Command, client: &komo_client::KomoClient) -> Result<
                         timeout,
                         resume_after_restart,
                         on_exit,
+                        item,
                         again,
                         script,
                     },
@@ -1057,7 +1062,15 @@ mod tests {
                 "2026-11-01",
             ][..],
             &["goal", "next", "g-1", "提工单", "--revision", "3"],
-            &["goal", "wait", "g-1", "SRE 审批"],
+            &[
+                "goal",
+                "wait",
+                "g-1",
+                "--for",
+                "SRE 审批",
+                "--wake",
+                "k3x9qa",
+            ],
             &["goal", "resume", "g-1", "--next", "看意见"],
             &["goal", "park", "g-1"],
             &["goal", "done", "g-1"],
@@ -1226,7 +1239,17 @@ mod tests {
                 "worker", "start", "--title", "排查", "--model", "fast", "--effort", "low",
                 "--again",
             ],
+            &[
+                "worker",
+                "start",
+                "--title",
+                "排查",
+                "--item",
+                "i-3",
+                "--worktree",
+            ],
             &["worker", "send", "#k3x9qa"],
+            &["worker", "send", "#k3x9qa", "--item", "i-3"],
             &["worker", "status", "k3x9qa"],
             &["worker", "list", "--all"],
             &["worker", "stop", "k3x9qa"],
@@ -1256,6 +1279,9 @@ mod tests {
                 "--resume-after-restart",
                 "--",
                 "poll.sh",
+            ],
+            &[
+                "monitor", "start", "--title", "CI", "--item", "i-3", "--", "poll.sh",
             ],
         ] {
             let argv = std::iter::once("komo").chain(args.iter().copied());
@@ -1288,5 +1314,81 @@ mod tests {
             servers(&["komo", "mcp", "reconnect", "devops-mcp-prod", "cloudflare"]),
             vec!["devops-mcp-prod", "cloudflare"]
         );
+    }
+
+    /// `komo item` 的工作模型命令（docs/lean.md §2.2、§7）：add 带完成标准，wait 带 `--for` 与 `--wake`，
+    /// ask 带选项与推荐项，answer 是位置参数；note 的正文从 stdin 读，不是参数。
+    #[test]
+    fn item_work_model_commands_parse_as_documented() {
+        for args in [
+            &[
+                "item",
+                "add",
+                "发布观察",
+                "--done-means",
+                "线上 5xx 低于 0.1%",
+            ][..],
+            &["item", "add", "发布观察"],
+            &[
+                "item",
+                "wait",
+                "i-3",
+                "--for",
+                "CI 跑完",
+                "--wake",
+                "k3x9qa",
+            ],
+            &[
+                "item",
+                "wait",
+                "i-3",
+                "--for",
+                "CI 跑完",
+                "--wake",
+                "monitor:#3f2a",
+            ],
+            &["item", "done", "i-3", "--force"],
+            &["item", "edit", "i-3", "--done-means", "新的标准"],
+            &["item", "note", "i-3"],
+            &[
+                "item",
+                "ask",
+                "i-3",
+                "--question",
+                "要不要现在回滚？",
+                "--option",
+                "A. 立即回滚",
+                "--option",
+                "B. 先观察 30 分钟",
+                "--recommend",
+                "B. 先观察 30 分钟",
+            ],
+            &[
+                "item",
+                "ask",
+                "i-3",
+                "--question",
+                "换个问法",
+                "--option",
+                "A",
+                "--option",
+                "B",
+                "--replace",
+                "q1",
+            ],
+            &["item", "answer", "i-3", "q2", "B. 先观察 30 分钟"],
+        ] {
+            let argv = std::iter::once("komo").chain(args.iter().copied());
+            assert!(Cli::try_parse_from(argv).is_ok(), "{args:?}");
+        }
+        // 问题没有选项、wait 少了 --for、answer 少了答复：clap 就拒。
+        for args in [
+            &["item", "ask", "i-3", "--question", "回滚吗？"][..],
+            &["item", "wait", "i-3"],
+            &["item", "answer", "i-3", "q2"],
+        ] {
+            let argv = std::iter::once("komo").chain(args.iter().copied());
+            assert!(Cli::try_parse_from(argv).is_err(), "{args:?}");
+        }
     }
 }

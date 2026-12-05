@@ -47,6 +47,8 @@ pub struct MatterRow {
     /// 绑定的支线对话（会话 id，`docs/redesign.md` P22，附加列）；`NULL` = 没绑定。一个目标至多一段，
     /// 一段支线至多被一个目标绑（只能从目标这边新开一段来绑，所以天然一对一）。改它不升 `revision`。
     pub chat_session: Option<String>,
+    /// 只给 goal：完成标准（`docs/lean.md` §7.2，附加列）；旧行为空。
+    pub done_means: Option<String>,
 }
 
 pub const SPEC: TableSpec = TableSpec {
@@ -55,7 +57,7 @@ pub const SPEC: TableSpec = TableSpec {
     columns: COLUMNS,
 };
 
-pub const DDL: &str = r#"CREATE TABLE "matters" ("id" TEXT NOT NULL, "revision" INTEGER NOT NULL, "kind" TEXT NOT NULL, "title" TEXT NOT NULL, "state" TEXT NOT NULL, "next" TEXT, "waiting_for" TEXT, "due" TEXT, "standard" TEXT, "evidence" TEXT NOT NULL, "created_at" INTEGER NOT NULL, "updated_at" INTEGER NOT NULL, "closed_at" INTEGER NOT NULL, "triggers" TEXT NOT NULL, "description" TEXT, "schedule" TEXT, "schedule_status" TEXT NOT NULL, "next_run_at" INTEGER NOT NULL, "last_error" TEXT, "migrated_from" TEXT, "chat_session" TEXT, PRIMARY KEY ("id"))"#;
+pub const DDL: &str = r#"CREATE TABLE "matters" ("id" TEXT NOT NULL, "revision" INTEGER NOT NULL, "kind" TEXT NOT NULL, "title" TEXT NOT NULL, "state" TEXT NOT NULL, "next" TEXT, "waiting_for" TEXT, "due" TEXT, "standard" TEXT, "evidence" TEXT NOT NULL, "created_at" INTEGER NOT NULL, "updated_at" INTEGER NOT NULL, "closed_at" INTEGER NOT NULL, "triggers" TEXT NOT NULL, "description" TEXT, "schedule" TEXT, "schedule_status" TEXT NOT NULL, "next_run_at" INTEGER NOT NULL, "last_error" TEXT, "migrated_from" TEXT, "chat_session" TEXT, "done_means" TEXT, PRIMARY KEY ("id"))"#;
 
 pub const COLUMNS: &[ColumnSpec] = &[
     ColumnSpec::new("id", "TEXT NOT NULL DEFAULT ''"),
@@ -79,4 +81,5 @@ pub const COLUMNS: &[ColumnSpec] = &[
     ColumnSpec::new("last_error", "TEXT"),
     ColumnSpec::new("migrated_from", "TEXT"),
     ColumnSpec::new("chat_session", "TEXT"),
+    ColumnSpec::new("done_means", "TEXT"),
 ];

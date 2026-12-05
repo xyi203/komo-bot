@@ -27,7 +27,7 @@ async fn ok(gw: &Gw, path: &str, body: Value) -> Value {
 
 /// 新建一个目标；`schedule` 给了就同时设定时。返回 id。
 async fn goal(gw: &Gw, title: &str, schedule: Option<Value>) -> String {
-    let mut body = json!({ "kind": "goal", "title": title });
+    let mut body = json!({ "kind": "goal", "title": title, "done_means": "做完了就算" });
     if let Some(schedule) = schedule {
         body["schedule"] = schedule;
     }
@@ -208,7 +208,7 @@ async fn the_scheduler_fires_tracked_goals_only_and_leaves_the_goals_revision_al
     ok(
         &gw,
         &format!("/v1/matters/{id}/wait"),
-        json!({ "waiting_for": "SRE 回复" }),
+        json!({ "waiting_for": "SRE 回复", "wake": id }),
     )
     .await;
     gw.make_due(&job_id).await;

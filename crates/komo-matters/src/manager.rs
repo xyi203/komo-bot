@@ -142,12 +142,23 @@ impl MatterManager {
         request: &MatterAddRequest,
         caller: &Caller,
     ) -> Result<Matter, MatterFailure> {
+        // 目标要写完成标准：没有它，"做完"没有判据，模型也没法对着它收尾（`docs/lean.md` §7.6）。
+        let done_means = match (request.kind, request.done_means.as_deref()) {
+            (MatterKind::Goal, None) => return Err(missing_done_means()),
+            (MatterKind::Goal, Some(raw)) => match optional_line("完成标准", Some(raw))?.flatten()
+            {
+                Some(text) => Some(text),
+                None => return Err(missing_done_means()),
+            },
+            (MatterKind::Area, _) => None,
+        };
         let draft = NewMatter {
             kind: request.kind,
             title: line("标题", &request.title, MAX_TITLE_CHARS)?,
             next: optional_line("下一步", request.next.as_deref())?.flatten(),
             due: request.due,
             standard: optional_line("标准", request.standard.as_deref())?.flatten(),
+            done_means,
         };
         let now = self.clock.now();
         let mut matter = draft.build(MatterId::new_at(now), now)?;
@@ -156,7 +167,7 @@ impl MatterManager {
         Ok(self.repo.put(matter, None).await?)
     }
 
-    /// 一次 `POST /v1/matters/{id}/{action}`。状态没变返回原样，不升版、不追加证据。
+    /// 一次 `POST /v1/matters/{id}/{action}`，不带唤醒（`wait` 要等的唤醒见 [`Self::apply_with_wake`]）。
     pub async fn apply(
         &self,
         id: &MatterId,
@@ -164,7 +175,21 @@ impl MatterManager {
         request: &MatterActionRequest,
         caller: &Caller,
     ) -> Result<Matter, MatterFailure> {
-        let change = change_of(verb, request)?;
+        self.apply_with_wake(id, verb, request, caller, None).await
+    }
+
+    /// 一次 `POST /v1/matters/{id}/{action}`。状态没变返回原样，不升版、不追加证据。
+    ///
+    /// `wake` 是 `wait` 要等的那个唤醒：调用方（Gateway）已经对着登记核对过它还有效；`wait` 不带它被拒。
+    pub async fn apply_with_wake(
+        &self,
+        id: &MatterId,
+        verb: MatterVerb,
+        request: &MatterActionRequest,
+        caller: &Caller,
+        wake: Option<MatterTrigger>,
+    ) -> Result<Matter, MatterFailure> {
+        let change = change_of(id, verb, request, wake)?;
         let existing = self.get(id).await?;
         if let Some(kind) = request.kind
             && kind != existing.kind
@@ -242,8 +267,10 @@ impl MatterManager {
 
 /// 一个动词认哪些字段（[`MatterActionRequest`] 的表），带了别的报错。
 fn change_of(
+    id: &MatterId,
     verb: MatterVerb,
     request: &MatterActionRequest,
+    wake: Option<MatterTrigger>,
 ) -> Result<MatterChange, MatterFailure> {
     let given: Vec<&str> = [
         ("title", request.title.is_some()),
@@ -252,17 +279,28 @@ fn change_of(
         ("due", request.due.is_some()),
         ("clear_due", request.clear_due),
         ("standard", request.standard.is_some()),
+        ("done_means", request.done_means.is_some()),
         ("description", request.description.is_some()),
         ("schedule", request.schedule.is_some()),
         ("trigger", request.trigger.is_some()),
+        ("wake", request.wake.is_some()),
+        ("force", request.force),
     ]
     .into_iter()
     .filter_map(|(name, present)| present.then_some(name))
     .collect();
     let accepted: &[&str] = match verb {
         MatterVerb::Next | MatterVerb::Resume => &["next"],
-        MatterVerb::Wait => &["waiting_for"],
-        MatterVerb::Edit => &["title", "due", "clear_due", "standard", "description"],
+        MatterVerb::Wait => &["waiting_for", "wake"],
+        MatterVerb::Done => &["force"],
+        MatterVerb::Edit => &[
+            "title",
+            "due",
+            "clear_due",
+            "standard",
+            "done_means",
+            "description",
+        ],
         MatterVerb::Link | MatterVerb::Unlink => &["trigger"],
         _ => &[],
     };
@@ -277,11 +315,21 @@ fn change_of(
                 .ok_or_else(|| MatterFailure::Invalid("next 要给下一步（空 = 清空）".into()))?;
             MatterChange::Next(next)
         }
-        MatterVerb::Wait => MatterChange::Wait(line(
-            "在等什么",
-            request.waiting_for.as_deref().unwrap_or_default(),
-            MAX_CONTENT_CHARS,
-        )?),
+        MatterVerb::Wait => {
+            let waiting_for = line(
+                "在等什么",
+                request.waiting_for.as_deref().unwrap_or_default(),
+                MAX_CONTENT_CHARS,
+            )?;
+            // waiting 必须挂一个会叫醒你的东西（`docs/lean.md` §7.4）。
+            let Some(wake) = wake else {
+                return Err(MatterFailure::Invalid(no_wake_text(id)));
+            };
+            MatterChange::Wait {
+                waiting_for,
+                wake: Some(wake),
+            }
+        }
         MatterVerb::Resume => MatterChange::Resume {
             next: optional_line("下一步", request.next.as_deref())?.flatten(),
         },
@@ -331,10 +379,30 @@ fn change_of(
                     request.due.map(Some)
                 },
                 standard: optional_line("标准", request.standard.as_deref())?,
+                done_means: match request.done_means.as_deref() {
+                    None => None,
+                    Some(raw) => Some(
+                        optional_line("完成标准", Some(raw))?
+                            .flatten()
+                            .ok_or_else(missing_done_means)?,
+                    ),
+                },
                 description: optional_text("说明", request.description.as_deref())?,
             }
         }
     })
+}
+
+fn missing_done_means() -> MatterFailure {
+    MatterFailure::Invalid("Item 要写完成标准：--done-means \"怎样算做完\"".into())
+}
+
+/// `item wait` 没带有效唤醒时的拒绝（`docs/lean.md` §7.4）。
+pub fn no_wake_text(id: &MatterId) -> String {
+    format!(
+        "不能只标 waiting 而不挂唤醒：没有东西会叫醒你。先 komo automation create --after 30m --item {id}\
+         （或 komo monitor start --item {id} …），再用返回的句柄重试：komo item wait {id} --for \"…\" --wake <句柄>。"
+    )
 }
 
 /// 一行必填文字：去首尾空白、不空、不换行、不超长、不像凭证（同记忆的闸，§9.3）。
@@ -467,6 +535,7 @@ mod tests {
             next: Some("看 AB 组的 5xx".into()),
             due: None,
             standard: None,
+            done_means: Some("线上 5xx 低于 0.1%".into()),
             description: None,
             schedule: None,
             session: None,
@@ -534,11 +603,14 @@ mod tests {
             .unwrap();
         assert_eq!(next.revision, 2);
         let waiting = manager
-            .apply(
+            .apply_with_wake(
                 &goal.id,
                 MatterVerb::Wait,
                 &request(None, Some("SRE 审批")),
                 &silent,
+                Some(MatterTrigger::Task {
+                    handle: "k3x9qa".into(),
+                }),
             )
             .await
             .unwrap();
@@ -607,7 +679,7 @@ mod tests {
                 .is_err()
         );
         let waiting = manager
-            .apply(
+            .apply_with_wake(
                 &goal.id,
                 MatterVerb::Wait,
                 &MatterActionRequest {
@@ -615,6 +687,9 @@ mod tests {
                     ..MatterActionRequest::default()
                 },
                 &task,
+                Some(MatterTrigger::Task {
+                    handle: "k3x9qa".into(),
+                }),
             )
             .await
             .unwrap();
@@ -842,5 +917,79 @@ mod tests {
             );
         }
         assert_eq!(manager.get(&goal.id).await.unwrap().revision, 1);
+    }
+
+    /// `item add` 必须有完成标准；空串也不行；报错写明怎么补。
+    #[tokio::test]
+    async fn adding_a_goal_without_done_means_is_refused_with_the_flag_to_add() {
+        let (manager, _dir) = manager().await;
+        for done_means in [None, Some("   ".to_string())] {
+            let request = MatterAddRequest {
+                done_means,
+                ..add_goal("发布观察")
+            };
+            let error = manager.add(&request, &Caller::Operator).await.unwrap_err();
+            assert!(
+                matches!(&error, MatterFailure::Invalid(message)
+                    if message.contains("--done-means")),
+                "{error}"
+            );
+        }
+        let goal = manager
+            .add(&add_goal("发布观察"), &Caller::Operator)
+            .await
+            .unwrap();
+        assert_eq!(goal.done_means.as_deref(), Some("线上 5xx 低于 0.1%"));
+    }
+
+    /// `item wait` 没有有效唤醒被拒，报错里带着下一步的命令；挂上之后进 waiting，唤醒进触发器。
+    #[tokio::test]
+    async fn waiting_without_a_wake_is_refused_and_with_one_it_is_linked() {
+        let (manager, _dir) = manager().await;
+        let goal = manager
+            .add(&add_goal("发布观察"), &Caller::Operator)
+            .await
+            .unwrap();
+        let wait = MatterActionRequest {
+            waiting_for: Some("CI 跑完".into()),
+            ..MatterActionRequest::default()
+        };
+        let error = manager
+            .apply(&goal.id, MatterVerb::Wait, &wait, &Caller::Operator)
+            .await
+            .unwrap_err();
+        let MatterFailure::Invalid(message) = &error else {
+            panic!("{error}");
+        };
+        assert!(message.contains("不能只标 waiting 而不挂唤醒"), "{message}");
+        assert!(
+            message.contains(&format!(
+                "komo automation create --after 30m --item {}",
+                goal.id
+            )),
+            "{message}"
+        );
+        assert!(message.contains("komo monitor start --item"), "{message}");
+        assert_eq!(
+            manager.get(&goal.id).await.unwrap().state,
+            MatterState::Active
+        );
+
+        let wake = MatterTrigger::Wake {
+            session: SessionId::from_raw("sess-1"),
+            wake: "a7".into(),
+        };
+        let waiting = manager
+            .apply_with_wake(
+                &goal.id,
+                MatterVerb::Wait,
+                &wait,
+                &Caller::Operator,
+                Some(wake.clone()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(waiting.state, MatterState::Waiting);
+        assert_eq!(waiting.triggers, [wake]);
     }
 }

@@ -33,6 +33,8 @@ fn spawn_request(prompt: &str, title: &str) -> task::Request {
         effort: None,
         contract: None,
         fork: false,
+        item: None,
+        workdir: None,
     }
 }
 
@@ -277,6 +279,8 @@ async fn a_command_line_follow_up_reaches_only_a_worker_this_session_started() {
         effort: None,
         contract: None,
         fork: false,
+        item: None,
+        workdir: None,
     };
 
     let sent = world

@@ -136,9 +136,10 @@ fn resolve_at<'a>(
 
         // 工作目录：`komo.agent.workdir`（操作者对这一段对话的显式选择）优先，其次 Profile 的
         // `workspace`，最后 `[paths] workspaces_dir`。解析成真实路径（符号链接这一刻解掉）。
-        let workspace = doc
+        let workspace = task
             .as_ref()
-            .and_then(|doc| doc.workdir.clone())
+            .and_then(|task| task.workdir.clone())
+            .or_else(|| doc.as_ref().and_then(|doc| doc.workdir.clone()))
             .map(PathBuf::from)
             .or_else(|| profile.workspace.clone())
             .unwrap_or_else(|| config.paths.workspaces_dir.clone());

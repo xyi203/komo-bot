@@ -6,7 +6,8 @@
 
 use jiff::civil::Date;
 use komo_kernel::protocol::http::{
-    MatterDetail, MatterListResponse, TaskListResponse, TaskState, TaskSummary,
+    MatterDetail, MatterDisplay, MatterListResponse, MatterNote, MatterNoteReply, MatterStatus,
+    NoteKind, TaskListResponse, TaskState, TaskSummary,
 };
 use komo_kernel::types::matter::{Matter, MatterKind, MatterState};
 
@@ -21,7 +22,21 @@ pub fn matter_list(response: &MatterListResponse) -> String {
         .matters
         .iter()
         .map(|matter| {
+            let status = response.status.get(matter.id.as_str());
             let mut line = matter_line(matter, response.today);
+            if let Some(status) = status {
+                line = with_display(&line, matter, status);
+                if let Some(question) = &status.question {
+                    line.push_str(&format!(
+                        " · 等你：#{} {}",
+                        question.id,
+                        flat(&question.body)
+                    ));
+                }
+                if status.no_wake {
+                    line.push_str(" · ⚠ 无唤醒");
+                }
+            }
             if let Some(schedule) = response
                 .schedules
                 .iter()
@@ -34,6 +49,73 @@ pub fn matter_list(response: &MatterListResponse) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// 读出来的展示状态。
+fn display_word(display: MatterDisplay) -> &'static str {
+    match display {
+        MatterDisplay::Planned => "planned",
+        MatterDisplay::InProgress => "in-progress",
+        MatterDisplay::Waiting => "waiting",
+        MatterDisplay::NeedsYou => "needs-you",
+        MatterDisplay::Parked => "parked",
+        MatterDisplay::Done => "done",
+        MatterDisplay::Canceled => "canceled",
+        MatterDisplay::Retired => "retired",
+    }
+}
+
+/// 把行里的存储状态换成展示状态（`id@版本 状态 标题` 的第二段）。
+fn with_display(line: &str, matter: &Matter, status: &MatterStatus) -> String {
+    let stored = format!("{}@{} {} ", matter.id, matter.revision, matter.state);
+    match line.strip_prefix(&stored) {
+        Some(rest) => format!(
+            "{}@{} {} {rest}",
+            matter.id,
+            matter.revision,
+            display_word(status.display)
+        ),
+        None => line.to_owned(),
+    }
+}
+
+/// 一条评论一行：`  q2 12-03 14:22 主人 … `。
+fn note_line(note: &MatterNote) -> String {
+    let who = match note.kind {
+        NoteKind::Answer => "主人答复",
+        NoteKind::Question => "提问",
+        NoteKind::Report => "worker 交回",
+        NoteKind::Note => "备注",
+    };
+    let mut line = format!(
+        "  #{} {} · {who} · {}",
+        note.id,
+        stamp(note.created_at),
+        flat(&note.body)
+    );
+    if !note.options.is_empty() {
+        let options: Vec<String> = note
+            .options
+            .iter()
+            .map(|option| {
+                if note.recommend.as_deref() == Some(option.as_str()) {
+                    format!("{option}（推荐）")
+                } else {
+                    option.clone()
+                }
+            })
+            .collect();
+        line.push_str(&format!(" · 选项：{}", options.join(" / ")));
+    }
+    if let Some(of) = &note.answer_of {
+        line.push_str(&format!(" · 答 #{of}"));
+    }
+    line
+}
+
+/// `komo item note|ask|answer` 的回执：一句话，第二行 `handle=…`。
+pub fn note_reply(reply: &MatterNoteReply) -> String {
+    format!("{}\nhandle={}", reply.text, reply.note.id)
 }
 
 /// 一条一行。写命令（add / next / done …）的回执也是这一行。
@@ -105,6 +187,12 @@ pub fn matter_show(detail: &MatterDetail) -> String {
     } else {
         matter.state.to_string()
     };
+    let state = match &detail.status {
+        Some(status) if display_differs(status, matter) => {
+            format!("{state}（{}）", display_word(status.display))
+        }
+        _ => state,
+    };
     let mut out = vec![
         format!(
             "{}  {}  (revision {})",
@@ -115,8 +203,20 @@ pub fn matter_show(detail: &MatterDetail) -> String {
         format!("标题    {}", matter.title),
         format!("状态    {state}"),
     ];
+    if let Some(status) = &detail.status {
+        if status.no_wake {
+            out.push("⚠       没有有效的唤醒：没有东西会叫醒它，komo automation create --after … 再 komo item wait --wake".into());
+        }
+        if let Some(question) = &status.question {
+            out.push(format!("等你    #{} {}", question.id, flat(&question.body)));
+        }
+    }
     match matter.kind {
         MatterKind::Goal => {
+            out.push(format!(
+                "完成标准 {}",
+                matter.done_means.as_deref().unwrap_or("（没写）")
+            ));
             out.push(format!(
                 "下一步  {}",
                 matter.next.as_deref().unwrap_or("（无）")
@@ -177,6 +277,11 @@ pub fn matter_show(detail: &MatterDetail) -> String {
                 )
             }));
         }
+        if !overview.notes.is_empty() {
+            out.push("评论（最近 10 条）".into());
+            let skip = overview.notes.len().saturating_sub(10);
+            out.extend(overview.notes.iter().skip(skip).map(note_line));
+        }
         if overview.activity.is_empty() {
             out.push("活动    （还没有为它做过事）".into());
         } else {
@@ -219,6 +324,11 @@ pub fn matter_show(detail: &MatterDetail) -> String {
         }
     }
     out.join("\n")
+}
+
+/// 展示状态与存储状态不是同一个词（waiting / done / parked 同名，不重复写）。
+fn display_differs(status: &MatterStatus, matter: &Matter) -> bool {
+    display_word(status.display) != matter.state.as_str()
 }
 
 /// `komo task stop` 的回执。
@@ -289,6 +399,7 @@ mod tests {
             next: Some("看 AB 组的 5xx".into()),
             due: Some(jiff::civil::date(2026, 11, 1)),
             standard: None,
+            done_means: Some("线上 5xx 低于 0.1%".into()),
         }
         .build(MatterId::from_raw(id), T0)
         .unwrap();
@@ -307,6 +418,7 @@ mod tests {
             next: None,
             due: None,
             standard: Some("每周一前完成".into()),
+            done_means: None,
         }
         .build(MatterId::from_raw("a-1"), T0)
         .unwrap()
@@ -318,6 +430,8 @@ mod tests {
         let response = MatterListResponse {
             schedules: vec![],
             waiting: Default::default(),
+            status: Default::default(),
+            asks: Vec::new(),
             matters: vec![
                 goal("g-1", MatterState::Active),
                 goal("g-2", MatterState::Waiting),
@@ -335,6 +449,8 @@ mod tests {
         let on_time = MatterListResponse {
             schedules: vec![],
             waiting: Default::default(),
+            status: Default::default(),
+            asks: Vec::new(),
             matters: vec![
                 goal("g-1", MatterState::Active),
                 goal("g-3", MatterState::Done),
@@ -346,6 +462,8 @@ mod tests {
             matter_list(&MatterListResponse {
                 schedules: vec![],
                 waiting: Default::default(),
+                status: Default::default(),
+                asks: Vec::new(),
                 matters: vec![],
                 today: jiff::civil::date(2026, 11, 1)
             }),
@@ -359,6 +477,7 @@ mod tests {
             schedule: None,
             fired: None,
             overview: None,
+            status: None,
             matter: goal("g-2", MatterState::Waiting),
             today: jiff::civil::date(2026, 11, 2),
             still_linked: Vec::new(),
@@ -374,6 +493,7 @@ mod tests {
             schedule: None,
             fired: None,
             overview: None,
+            status: None,
             matter: area(),
             today: jiff::civil::date(2026, 11, 2),
             still_linked: Vec::new(),
@@ -395,6 +515,7 @@ mod tests {
             schedule: None,
             fired: None,
             overview: None,
+            status: None,
             matter: matter.clone(),
             today,
             still_linked: matter.triggers.clone(),
@@ -415,6 +536,7 @@ mod tests {
             schedule: None,
             fired: None,
             overview: None,
+            status: None,
             still_linked: Vec::new(),
             ..detail
         };

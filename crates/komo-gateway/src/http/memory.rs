@@ -28,6 +28,18 @@ pub async fn retain(
     Ok(Json(ops::retain(&api.state, request).await?))
 }
 
+/// `POST /v1/memory/forget`
+pub async fn forget(
+    State(api): State<Api>,
+    Json(request): Json<komo_kernel::protocol::http::MemoryForgetRequest>,
+) -> ApiResult<Json<komo_kernel::protocol::http::CommandReply>> {
+    let text = ops::forget(&api.state, request).await?;
+    Ok(Json(komo_kernel::protocol::http::CommandReply {
+        handle: None,
+        text,
+    }))
+}
+
 /// `GET /v1/memory-provider`：Hindsight 存着的条目，一页，记忆页只读展示。没配记忆服务回一个空的；问不通也
 /// 是 200，原因写在 `error`。
 pub async fn provider(

@@ -12,8 +12,9 @@ use komo_gateway::config::{LoadOptions, load_config};
 use komo_gateway::skills::{OfferContext, SkillRegistry, one_line};
 use komo_kernel::protocol::http::{
     CancelRunRequest, InterventionAnswerRequest, InterventionListQuery, InterventionVerdict,
-    MemoryMigrateRequest, MemoryRecallRequest, MemoryRetainRequest, MonitorListQuery,
-    MonitorListResponse, ProviderMemoryQuery, SessionListQuery, SessionSearchQuery,
+    MemoryForgetRequest, MemoryMigrateRequest, MemoryRecallRequest, MemoryRetainRequest,
+    MonitorListQuery, MonitorListResponse, ProviderMemoryQuery, SessionListQuery,
+    SessionSearchQuery, TidyUpSetRequest,
 };
 use komo_kernel::types::ids::{RunId, SessionId};
 use komo_kernel::types::memory::MEMORY_QUERY_MARKER;
@@ -309,6 +310,30 @@ pub async fn memory_retain(client: &KomoClient, text: Option<String>) -> Outcome
         .await
         .map_err(failed)?;
     Ok(render::memory_retained(&response))
+}
+
+/// `komo memory forget`：MEMORY.md 里逐字匹配的一行移到 archive。
+pub async fn memory_forget(client: &KomoClient, fact: String, agent: Option<String>) -> Outcome {
+    let (session, run) = caller();
+    let reply = client
+        .memory_forget(&MemoryForgetRequest {
+            fact,
+            session,
+            run,
+            agent,
+        })
+        .await
+        .map_err(failed)?;
+    Ok(reply.text)
+}
+
+/// `komo tidy-up set --on|--off`。
+pub async fn tidy_up_set(client: &KomoClient, agent: Option<String>, enabled: bool) -> Outcome {
+    let reply = client
+        .tidy_up_set(&TidyUpSetRequest { agent, enabled })
+        .await
+        .map_err(failed)?;
+    Ok(reply.text)
 }
 
 /// `komo memory list`：Hindsight 存着的条目，一页。

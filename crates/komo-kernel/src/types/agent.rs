@@ -111,6 +111,9 @@ pub struct AgentProfile {
     /// Agent 每日成本上限覆盖（美元）；`None` = 用 `[execution] daily_cost_usd`，`Some(0.0)` = 不限。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daily_cost_usd: Option<f64>,
+    /// 每天一次整理 `MEMORY.md`（Tidy-up，`docs/lean.md` §7.9）。默认开；连续失败 10 次自动关。
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub tidy_up: bool,
 }
 
 impl AgentProfile {
@@ -129,6 +132,7 @@ impl AgentProfile {
             sandbox: SandboxMode::Full,
             max_cost_usd: None,
             daily_cost_usd: None,
+            tidy_up: true,
         }
     }
 

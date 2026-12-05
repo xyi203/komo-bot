@@ -103,6 +103,11 @@ enum Command {
         #[command(subcommand)]
         action: MemoryCommand,
     },
+    /// MEMORY.md 的每日整理（Tidy-up，docs/lean.md §7.9）：默认开，列在 `komo automation list` 里。
+    TidyUp {
+        #[command(subcommand)]
+        action: TidyUpCommand,
+    },
     /// Item（原目标）：有结果、会结束的事；下一步、等待、搁置、完成 / 放弃（docs/goals.md §4）。
     /// 什么时候自动醒来归 `komo automation`。
     #[command(alias = "goal")]
@@ -296,6 +301,21 @@ enum InterventionCommand {
 }
 
 #[derive(Subcommand)]
+enum TidyUpCommand {
+    /// 开或关一个 Agent 的 Tidy-up（默认开；连续失败 10 次会自动关）。
+    #[command(group(clap::ArgGroup::new("switch").required(true).multiple(false).args(["on", "off"])))]
+    Set {
+        /// 哪个 Agent；省略是默认 Agent。
+        #[arg(long)]
+        agent: Option<String>,
+        #[arg(long)]
+        on: bool,
+        #[arg(long)]
+        off: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum MemoryCommand {
     /// 按一句话召回长期记忆（Hindsight）。觉得以前聊过、或用户提到过往时先查。作用域由会话决定，没有 scope
     /// 参数；输出每行 `hindsight:<id>  分数  分类  事实日期  正文`。
@@ -310,6 +330,14 @@ enum MemoryCommand {
     Retain {
         /// 正文；省略就读 stdin。
         text: Option<String>,
+    },
+    /// 忘掉 MEMORY.md 里的一行：--fact 逐字写那一行的原文，它会移到 memory/archive.md 并记日期。
+    /// 在 Run 里按这个会话的 Agent；终端里用 --agent（省略是默认 Agent）。
+    Forget {
+        #[arg(long)]
+        fact: String,
+        #[arg(long)]
+        agent: Option<String>,
     },
     /// 列出 Hindsight 存着的条目（只读）；删除与编辑去 Hindsight 的控制台。
     List {
@@ -583,6 +611,9 @@ async fn operator(command: Command, client: &komo_client::KomoClient) -> Result<
                 commands::memory_recall(client, query, limit).await
             }
             MemoryCommand::Retain { text } => commands::memory_retain(client, text).await,
+            MemoryCommand::Forget { fact, agent } => {
+                commands::memory_forget(client, fact, agent).await
+            }
             MemoryCommand::List {
                 query,
                 limit,
@@ -620,6 +651,9 @@ async fn operator(command: Command, client: &komo_client::KomoClient) -> Result<
         Command::Worker { action } => orchestrate::worker(client, action).await,
         Command::Context { action } => orchestrate::context(client, action).await,
         Command::Automation { action } => orchestrate::automation(client, action).await,
+        Command::TidyUp { action } => match action {
+            TidyUpCommand::Set { agent, on, .. } => commands::tidy_up_set(client, agent, on).await,
+        },
         Command::Item { action } => matters::goal(client, action).await,
         Command::Area { action } => matters::area(client, action).await,
         Command::Config { action } => match action {
@@ -1208,6 +1242,34 @@ mod tests {
             panic!("解析不出 item add");
         };
         assert!(schedule.into_spec().is_err(), "写错的 notify 不能当默认");
+    }
+
+    /// `komo tidy-up set` 恰好给 --on 或 --off；`komo memory forget` 要 --fact（docs/lean.md §2.2）。
+    #[test]
+    fn tidy_up_set_and_memory_forget_parse_as_documented() {
+        let parsed = Cli::parse_from(["komo", "tidy-up", "set", "--agent", "research", "--off"]);
+        let Some(Command::TidyUp {
+            action: TidyUpCommand::Set { agent, on, off },
+        }) = parsed.command
+        else {
+            panic!("解析不出 tidy-up set");
+        };
+        assert_eq!((agent.as_deref(), on, off), (Some("research"), false, true));
+        for argv in [
+            &["komo", "tidy-up", "set"][..],
+            &["komo", "tidy-up", "set", "--on", "--off"],
+            &["komo", "memory", "forget"],
+        ] {
+            assert!(Cli::try_parse_from(argv).is_err(), "{argv:?}");
+        }
+        let parsed = Cli::parse_from(["komo", "memory", "forget", "--fact", "2026-12-01 用 pnpm"]);
+        let Some(Command::Memory {
+            action: MemoryCommand::Forget { fact, agent },
+        }) = parsed.command
+        else {
+            panic!("解析不出 memory forget");
+        };
+        assert_eq!((fact.as_str(), agent), ("2026-12-01 用 pnpm", None));
     }
 
     /// `komo automation`（docs/lean.md §2.2）：创建恰好给一个时间；一次性与重复的写法都能解析；

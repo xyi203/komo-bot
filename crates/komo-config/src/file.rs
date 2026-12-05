@@ -380,6 +380,7 @@ pub(super) struct AgentSection {
     pub sandbox: SandboxMode,
     pub max_cost_usd: Option<f64>,
     pub daily_cost_usd: Option<f64>,
+    pub tidy_up: Option<bool>,
 }
 
 /// `[mcp.servers.<name>]`（`docs/mcp.md`）。`command` 与 `url` 恰好写一个。
@@ -497,6 +498,7 @@ impl AgentSection {
             sandbox: self.sandbox,
             max_cost_usd: self.max_cost_usd,
             daily_cost_usd: self.daily_cost_usd,
+            tidy_up: self.tidy_up.unwrap_or(true),
         })
     }
 }

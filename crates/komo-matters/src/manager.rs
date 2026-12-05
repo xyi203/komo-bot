@@ -13,7 +13,7 @@
 use std::sync::Arc;
 
 use komo_kernel::protocol::http::{MatterActionRequest, MatterAddRequest};
-use komo_kernel::traits::{Clock, MatterRepo, RepoError};
+use komo_kernel::traits::{Clock, MatterRepo, RepoError, SessionEvents, StoreError};
 use komo_kernel::types::ids::{MatterId, RunId, SessionId};
 use komo_kernel::types::matter::{
     MAX_TITLE_CHARS, Matter, MatterChange, MatterError, MatterKind, MatterTrigger, MatterVerb,
@@ -21,7 +21,7 @@ use komo_kernel::types::matter::{
 };
 use komo_kernel::types::memory::Evidence;
 
-use crate::{MAX_CONTENT_CHARS, MemoryError, SessionEvents, looks_like_secret, run_user_evidence};
+use crate::{MAX_CONTENT_CHARS, looks_like_secret, run_user_evidence};
 
 /// 事项操作的失败。
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -38,13 +38,9 @@ pub enum MatterFailure {
     Ledger(String),
 }
 
-impl From<MemoryError> for MatterFailure {
-    fn from(error: MemoryError) -> Self {
-        match error {
-            MemoryError::Repo(error) => MatterFailure::Repo(error),
-            MemoryError::Invalid(message) => MatterFailure::Invalid(message),
-            other => MatterFailure::Ledger(other.to_string()),
-        }
+impl From<StoreError> for MatterFailure {
+    fn from(error: StoreError) -> Self {
+        MatterFailure::Ledger(error.to_string())
     }
 }
 
@@ -421,7 +417,7 @@ mod tests {
 
     #[async_trait]
     impl SessionEvents for Events {
-        async fn events_of(&self, session: &SessionId) -> Result<Vec<Event>, MemoryError> {
+        async fn events_of(&self, session: &SessionId) -> Result<Vec<Event>, StoreError> {
             if session.as_str() != "sess-1" {
                 return Ok(Vec::new());
             }

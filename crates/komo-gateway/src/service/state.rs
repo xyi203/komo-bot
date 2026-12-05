@@ -15,7 +15,7 @@ use komo_kernel::types::ids::{ExecutorId, RunId};
 use komo_kernel::types::model::ModelConfig;
 use komo_kernel::types::turn::{LlmError, TurnRequest};
 use komo_llm::EffortCapabilities;
-use komo_memory::matter::MatterManager;
+use komo_matters::MatterManager;
 use komo_memory::{MemoryManager, MemoryParts};
 use komo_runtime::durable::harness::RetryPolicy;
 use komo_store::{Db, TursoCronRepo, TursoMatterRepo, TursoMemoryRepo};

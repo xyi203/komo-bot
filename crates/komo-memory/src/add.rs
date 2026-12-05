@@ -10,21 +10,18 @@
 //! 这不是安全边界：bash 里去掉两个变量就走得到第二条路，和 bash 本来就能跑
 //! `komo memory confirm` 一样（§7 没有 Policy）。它分的是**常态下谁在说话**。
 
-use std::collections::BTreeSet;
-
 use jiff::Timestamp;
-use komo_kernel::events::{Event, EventPayload};
 use komo_kernel::protocol::http::MemoryAddRequest;
 use komo_kernel::traits::RepoError;
 use komo_kernel::types::ids::{MatterId, MemoryId, RunId, SessionId};
 use komo_kernel::types::memory::{
-    Confirmation, Evidence, EvidenceRef, ExtractionMetadata, MemoryApplication, MemoryItem,
-    MemoryKind, MemoryState, MemoryUsage, Provenance,
+    Confirmation, Evidence, ExtractionMetadata, MemoryApplication, MemoryItem, MemoryKind,
+    MemoryState, MemoryUsage, Provenance,
 };
-use komo_kernel::types::plan::PlanSource;
 
-use super::extract::{HANDBACK_KEY_PREFIXES, MAX_CONTENT_CHARS, Transcript, looks_like_secret};
-use super::{MemoryError, MemoryManager, SessionEvents};
+use super::extract::Transcript;
+use super::{MemoryError, MemoryManager};
+use komo_matters::{MAX_CONTENT_CHARS, looks_like_secret, run_user_evidence};
 
 /// 手动记下的条目在 `extraction.prompt_version` 里的标记。提取时靠它认出"这段对话里
 /// 已经手动记过的"，不再提一遍（[`is_manual`]）。v2 起带上使用方式与条件（§9.3）；v1 的
@@ -405,64 +402,4 @@ impl MemoryManager {
         }
         Ok(evidence)
     }
-}
-
-/// 这个 Run 里用户说的话，一条一份证据（[`user_inputs`] 的口径）；一句都没有是空表，由
-/// 调用方决定怎么拒。`memory add`（§9.3）与事项的承诺类操作（`docs/goals.md` §4）共用：
-/// 两边说的都是"Agent 在 Run 里替用户改用户的东西，凭的只能是用户原话"。
-pub async fn run_user_evidence(
-    events: &dyn SessionEvents,
-    session: &SessionId,
-    run: &RunId,
-    now: Timestamp,
-) -> Result<Vec<Evidence>, MemoryError> {
-    let events = events.events_of(session).await?;
-    Ok(user_inputs(&events, run)
-        .into_iter()
-        .map(|event| Evidence {
-            reference: EvidenceRef::Event {
-                session: session.clone(),
-                event: event.event_id.clone(),
-                seq: event.seq,
-            },
-            provenance: Provenance::UserStatement,
-            observed_at: now,
-            extracted_from_run: Some(run.clone()),
-        })
-        .collect())
-}
-
-/// 这个 Run 里用户说的话：它自己受理的那句、并进它的插话（插话带着自己的 Run id，
-/// 由 `run.absorbed` 指向宿主），以及 `message.user`。任务 / 监听 / 后台命令交回的内容、
-/// Cron 的提示词、子 Run 的委派正文都不是用户说的。
-fn user_inputs<'a>(events: &'a [Event], run: &RunId) -> Vec<&'a Event> {
-    let absorbed: BTreeSet<&RunId> = events
-        .iter()
-        .filter_map(|event| match &event.payload {
-            EventPayload::RunAbsorbed(body) if &body.into == run => event.run.as_ref(),
-            _ => None,
-        })
-        .collect();
-    events
-        .iter()
-        .filter(|event| {
-            let Some(owner) = event.run.as_ref() else {
-                return false;
-            };
-            if owner != run && !absorbed.contains(owner) {
-                return false;
-            }
-            match &event.payload {
-                EventPayload::RunAccepted(body) => {
-                    !HANDBACK_KEY_PREFIXES
-                        .iter()
-                        .any(|prefix| body.request_key.as_str().starts_with(prefix))
-                        && !matches!(body.source, PlanSource::Cron { .. })
-                        && body.delegate.is_none()
-                }
-                EventPayload::MessageUser(_) => true,
-                _ => false,
-            }
-        })
-        .collect()
 }

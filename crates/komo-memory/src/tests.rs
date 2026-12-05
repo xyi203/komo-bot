@@ -176,9 +176,9 @@ impl SeedEvents {
 
 #[async_trait]
 impl SessionEvents for SeedEvents {
-    async fn events_of(&self, session: &SessionId) -> Result<Vec<Event>, MemoryError> {
+    async fn events_of(&self, session: &SessionId) -> Result<Vec<Event>, StoreError> {
         if self.poisoned.lock().expect("损坏表").contains(session) {
-            return Err(MemoryError::Ledger("记录损坏：已提交范围缺失".to_string()));
+            return Err(StoreError::Corrupt("记录损坏：已提交范围缺失".to_string()));
         }
         Ok(self
             .events

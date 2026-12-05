@@ -28,7 +28,6 @@ mod belongs;
 mod consolidate;
 mod extract;
 mod index;
-pub mod matter;
 mod offline;
 pub mod provider;
 mod rerank;
@@ -63,14 +62,13 @@ use komo_kernel::types::model::{EmbeddingSpace, InputKind, ModelConfig, Vector};
 use komo_kernel::types::turn::{LlmError, MemoryUse};
 use komo_store::repos::memory::{GenerationRecord, IndexCandidate};
 
-pub use add::{BelongsChange, run_user_evidence};
+pub use add::BelongsChange;
 pub use belongs::BelongsOutcome;
 pub use consolidate::{Relation, Verdict};
 pub use extract::Transcript;
 pub use extract::{Observation, PROMPT_VERSION, RawObservation, SaidBy};
-// 事项（`crate::matter`）的文字走与记忆同一道闸：长度与凭证（`docs/goals.md` §3）。
-pub(crate) use extract::{MAX_CONTENT_CHARS, looks_like_secret};
 pub use index::{IndexBuilder, IndexOutcome, MIN_ACTIVATION_COVERAGE};
+pub use komo_matters::run_user_evidence;
 pub use work::{MemoryBatch, MemoryWorkItem, MemoryWorkLog};
 
 /// 记忆这一层的失败。
@@ -310,17 +308,7 @@ impl MemoryCatalog for komo_store::TursoMemoryRepo {
     }
 }
 
-/// 一个 Session 的事件从哪里来。
-///
-/// 提取只**读**事件：生产实现是 `DurableSessionEvents`（`durable.rs`，按 conversation 读 entry
-/// 再投影成旧事件词汇），测试给一个装好事件的表。
-#[async_trait]
-pub trait SessionEvents: Send + Sync {
-    async fn events_of(
-        &self,
-        session: &SessionId,
-    ) -> Result<Vec<komo_kernel::events::Event>, MemoryError>;
-}
+pub use komo_kernel::traits::SessionEvents;
 
 /// 一批后台处理的结果。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1446,7 +1434,14 @@ impl MemoryManager {
             return Ok(());
         }
 
-        let events = self.events.events_of(&batch.session).await?;
+        let events = self
+            .events
+            .events_of(&batch.session)
+            .await
+            .map_err(|error| match error {
+                StoreError::Corrupt(message) => MemoryError::Ledger(message),
+                other => MemoryError::Store(other),
+            })?;
         let end_of = |item: &MemoryWorkItem| {
             events
                 .iter()

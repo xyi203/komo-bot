@@ -11,6 +11,7 @@ license.workspace = true
 [dependencies]
 komo-kernel = { workspace = true }
 komo-store = { workspace = true }
+komo-matters = { workspace = true }
 # 模型调用的埋点（`telemetry`）与取 JSON 的帮手（`parse_json_object`）。
 komo-llm = { workspace = true }
 tokio = { workspace = true }

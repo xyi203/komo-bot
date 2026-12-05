@@ -1,0 +1,20 @@
+[package]
+name = "komo-matters"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# lean 5a（`docs/lean.md` §5.7）：目标与领域（`docs/goals.md`）从 komo-memory 拆出来。操作落在 kernel 的
+# `MatterRepo` 上，不认识 store；承诺类操作要的用户原话从 `SessionEvents` 读。
+[dependencies]
+komo-kernel = { workspace = true }
+async-trait = { workspace = true }
+jiff = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+komo-kernel = { workspace = true, features = ["test-support"] }
+komo-store = { workspace = true, features = ["test-support"] }
+tempfile = { workspace = true }
+tokio = { workspace = true }

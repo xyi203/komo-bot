@@ -11,10 +11,10 @@
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use komo_kernel::protocol::http::{
-    ActivityWaiting, ErrorCode, MATTER_ACTIVITY_LIMIT, MatterActionRequest, MatterActivity,
-    MatterAddRequest, MatterChat, MatterChatResponse, MatterDetail, MatterListQuery,
-    MatterListResponse, MatterOverview, MatterRun, MatterRunsQuery, MatterRunsResponse,
-    MatterShowQuery,
+    ActivityWaiting, ErrorCode, MATTER_ACTIVITY_LIMIT, MATTER_NOTES_LIMIT, MatterActionRequest,
+    MatterActivity, MatterAddRequest, MatterChat, MatterChatResponse, MatterDetail,
+    MatterListQuery, MatterListResponse, MatterOverview, MatterRun, MatterRunsQuery,
+    MatterRunsResponse, MatterShowQuery,
 };
 use komo_kernel::types::ids::{CronJobId, MatterId, SessionId};
 use komo_kernel::types::matter::{Matter, MatterTrigger, MatterVerb};
@@ -23,6 +23,7 @@ use super::Api;
 use super::error::{ApiFailure, ApiResult};
 use crate::service::durable::chats::WEB_SOURCE;
 use crate::service::durable::sessions::{NewSession, time_of};
+use crate::service::items;
 use crate::service::matters::{self, detail_of, failure, gate};
 
 /// `GET /v1/matters`：默认只列未结案的，`all=true` 带上结案的。
@@ -49,8 +50,10 @@ pub async fn show(
         .await
         .map_err(failure)?;
     let overview = overview_of(&api, &matter).await?;
+    let (mut status, _) = items::statuses(&api.state, std::slice::from_ref(&matter)).await?;
     let detail = MatterDetail {
         overview: Some(overview),
+        status: status.remove(matter.id.as_str()),
         ..detail_of(&api.state, matter, None).await?
     };
     Ok(Json(detail))
@@ -73,7 +76,9 @@ async fn overview_of(api: &Api, matter: &Matter) -> ApiResult<MatterOverview> {
         .iter()
         .filter_map(|trigger| match trigger {
             MatterTrigger::Monitor { session, monitor } => Some((session, monitor.as_str())),
-            MatterTrigger::Cron { .. } => None,
+            MatterTrigger::Cron { .. }
+            | MatterTrigger::Wake { .. }
+            | MatterTrigger::Task { .. } => None,
         })
         .collect();
     let monitors = if wanted.is_empty() {
@@ -112,10 +117,15 @@ async fn overview_of(api: &Api, matter: &Matter) -> ApiResult<MatterOverview> {
         })
         .collect();
 
+    let mut notes = items::notes_of(core, &matter.id).await?;
+    let skip = notes.len().saturating_sub(MATTER_NOTES_LIMIT);
+    notes.drain(..skip);
+
     Ok(MatterOverview {
         chat,
         monitors,
         activity,
+        notes,
     })
 }
 

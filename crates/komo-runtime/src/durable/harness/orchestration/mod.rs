@@ -45,6 +45,7 @@
 //! 原子幂等交回，以及重启后的对账（`resume_after_restart`）。边界写在 `monitor.rs` 的模块文档里。
 
 pub mod api;
+pub mod item;
 pub mod monitor;
 pub mod report;
 pub mod task;
@@ -249,6 +250,10 @@ pub struct TaskDoc {
     /// 附加字段：旧 document 没有，读成空。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub goals: Vec<String>,
+    /// `--worktree`：这个任务的工作目录（它自己的 git worktree）；解析 workspace 时优先于 Agent 的
+    /// （`docs/lean.md` §7.5）。附加字段：旧 document 没有，读成 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workdir: Option<String>,
 }
 
 /// 提交里读 `komo.task`（document 读，不是表读：排在表写之后也行）。
@@ -680,6 +685,8 @@ pub(super) async fn call(
                 effort,
                 contract,
                 fork,
+                item: None,
+                workdir: None,
             };
             task::run(&cx, request).await
         }

@@ -21,7 +21,7 @@ use komo_kernel::types::status::{RetryCause, RunState, SessionState, ToolCallSta
 
 mod matter;
 pub use matter::{
-    matter_changed, matter_line, matter_list, matter_show, task_stopped, worker_list,
+    matter_changed, matter_line, matter_list, matter_show, note_reply, task_stopped, worker_list,
 };
 
 /// 状态那一格：`Waiting` 时把**理由**接上（§8.4）。

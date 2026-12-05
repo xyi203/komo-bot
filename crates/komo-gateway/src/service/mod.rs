@@ -17,6 +17,7 @@ pub mod durable;
 pub(crate) mod error;
 pub(crate) mod idempotency;
 pub mod interventions;
+pub(crate) mod items;
 pub(crate) mod matters;
 pub(crate) mod project_files;
 pub(crate) mod schedule;

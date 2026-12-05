@@ -121,6 +121,7 @@ impl MatterRepo for TursoMatterRepo {
                                 last_error: None::<String>,
                                 migrated_from: None::<String>,
                                 chat_session: None::<String>,
+                                done_means: matter.done_means.clone(),
                             })
                             .exec(ex)
                             .await
@@ -147,6 +148,7 @@ impl MatterRepo for TursoMatterRepo {
                                 .waiting_for(matter.waiting_for.clone())
                                 .due(due)
                                 .standard(matter.standard.clone())
+                                .done_means(matter.done_means.clone())
                                 .evidence(evidence)
                                 .updated_at(to_ts(matter.updated_at))
                                 .closed_at(to_ts_opt(matter.closed_at))
@@ -255,6 +257,7 @@ fn matter_from_row(row: &MatterRow) -> Result<Matter, StoreError> {
             .transpose()
             .map_err(corrupt)?,
         standard: row.standard.clone(),
+        done_means: row.done_means.clone().filter(|text| !text.is_empty()),
         description: row.description.clone(),
         evidence: decode::<Vec<Evidence>>(&row.evidence, "事项证据")?,
         triggers: decode::<Vec<MatterTrigger>>(&row.triggers, "事项触发器")?,
@@ -289,6 +292,7 @@ mod tests {
             next: Some("看 AB 组的 5xx".into()),
             due: Some(jiff::civil::date(2026, 11, 1)),
             standard: None,
+            done_means: None,
         }
         .build(MatterId::from_raw(id), T0)
         .unwrap();
@@ -312,6 +316,7 @@ mod tests {
             next: None,
             due: None,
             standard: Some("每周一前完成".into()),
+            done_means: None,
         }
         .build(MatterId::from_raw(id), T0)
         .unwrap()
@@ -324,9 +329,16 @@ mod tests {
         let stored = repo.put(goal("g-1"), None).await.unwrap();
         assert_eq!(repo.get(&stored.id).await.unwrap(), Some(stored.clone()));
 
-        let waiting = transition(&stored, &MatterChange::Wait("SRE 审批".into()), T0)
-            .unwrap()
-            .unwrap();
+        let waiting = transition(
+            &stored,
+            &MatterChange::Wait {
+                waiting_for: "SRE 审批".into(),
+                wake: None,
+            },
+            T0,
+        )
+        .unwrap()
+        .unwrap();
         repo.put(waiting.clone(), Some(1)).await.unwrap();
         assert_eq!(repo.get(&stored.id).await.unwrap(), Some(waiting.clone()));
 
@@ -438,9 +450,16 @@ mod tests {
         );
 
         // 用绑定之前读到的旧状态改目标：revision 对得上就写进去，绑定还在。
-        let edited = transition(&stored, &MatterChange::Wait("SRE 审批".into()), T0)
-            .unwrap()
-            .unwrap();
+        let edited = transition(
+            &stored,
+            &MatterChange::Wait {
+                waiting_for: "SRE 审批".into(),
+                wake: None,
+            },
+            T0,
+        )
+        .unwrap()
+        .unwrap();
         repo.put(edited, Some(stored.revision)).await.unwrap();
         assert_eq!(repo.chat(&id).await.unwrap().as_deref(), Some("sess-chat"));
 

@@ -568,6 +568,7 @@ url = "http://127.0.0.1:9"
             continued: None,
             stopped: false,
             goals: Vec::new(),
+            workdir: None,
         };
         let root = task.root_conversation;
         core.engine
@@ -660,6 +661,7 @@ url = "http://127.0.0.1:9"
             continued: None,
             stopped: false,
             goals: Vec::new(),
+            workdir: None,
         };
         let root = task.root_conversation;
         core.engine

@@ -149,6 +149,7 @@ impl World {
                         continued: None,
                         stopped: false,
                         goals: Vec::new(),
+                        workdir: None,
                     });
                     store_task_doc(tx, record.id, &doc).await?;
                     Ok(record.id)
@@ -640,6 +641,7 @@ async fn add_goal(state: &crate::service::state::GatewayState, title: &str, next
                 session: None,
                 run: None,
                 request_key: None,
+                done_means: Some("线上 5xx 低于 0.1%".into()),
             },
             &Caller::Operator,
         )
@@ -805,6 +807,7 @@ async fn waiting_goals_and_areas_are_injected_with_their_own_fields() {
                 session: None,
                 run: None,
                 request_key: None,
+                done_means: Some("线上 5xx 低于 0.1%".into()),
             },
             &Caller::Operator,
         )

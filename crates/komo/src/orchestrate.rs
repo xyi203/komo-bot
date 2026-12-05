@@ -43,6 +43,12 @@ pub enum WorkerCommand {
         /// 结果契约：一份 JSON Schema 对象的文件；worker 的最后一条回复要给符合它的 JSON。
         #[arg(long, value_name = "FILE")]
         contract: Option<PathBuf>,
+        /// 这个 worker 为哪个 Item 工作（必须是未结案的）；交回时往那个 Item 写一条 report 评论。
+        #[arg(long)]
+        item: Option<String>,
+        /// 在它自己的 git worktree 里干活（工作目录得是 git 仓库；分支 komo/…，不自动清理）。
+        #[arg(long)]
+        worktree: bool,
         /// 同一条命令再派一个新的（默认重发同一条命令得到的是同一个 worker）。
         #[arg(long)]
         again: bool,
@@ -57,6 +63,9 @@ pub enum WorkerCommand {
         effort: Option<String>,
         #[arg(long, value_name = "FILE")]
         contract: Option<PathBuf>,
+        /// 核对这个 worker 绑定的 Item 没变：一个 worker 只为一个 Item 工作，换 Item 要新开一个。
+        #[arg(long)]
+        item: Option<String>,
         /// 同一句话再说一遍（默认重发同一条命令只算一次）。
         #[arg(long)]
         again: bool,
@@ -117,7 +126,7 @@ impl Identity {
     }
 
     /// `cli:{run}:{sha256(请求体)}`；`--again` 拼上 `KOMO_CALL`。
-    fn key(&self, body: &impl Serialize, again: bool) -> Result<RequestKey, String> {
+    pub(crate) fn key(&self, body: &impl Serialize, again: bool) -> Result<RequestKey, String> {
         let digest = ContentHash::of_json(body).map_err(|e| e.to_string())?;
         let key = match (again, &self.call) {
             (true, Some(call)) => format!("cli:{}:{call}:{digest}", self.run),
@@ -178,6 +187,8 @@ pub async fn worker(client: &KomoClient, command: WorkerCommand) -> Outcome {
             effort: effort_arg,
             fork,
             contract,
+            item,
+            worktree,
             again,
         } => {
             let who = Identity::require("komo worker start")?;
@@ -188,6 +199,7 @@ pub async fn worker(client: &KomoClient, command: WorkerCommand) -> Outcome {
                 &serde_json::json!({
                     "title": title, "prompt": prompt, "model": model,
                     "effort": effort, "fork": fork, "contract": contract,
+                    "item": item, "worktree": worktree,
                 }),
                 again,
             )?;
@@ -201,6 +213,8 @@ pub async fn worker(client: &KomoClient, command: WorkerCommand) -> Outcome {
                     effort,
                     fork,
                     contract,
+                    item,
+                    worktree,
                 })
                 .await
                 .map_err(|e| e.to_string())?;
@@ -211,6 +225,7 @@ pub async fn worker(client: &KomoClient, command: WorkerCommand) -> Outcome {
             model,
             effort: effort_arg,
             contract,
+            item,
             again,
         } => {
             let who = Identity::require("komo worker send")?;
@@ -220,7 +235,7 @@ pub async fn worker(client: &KomoClient, command: WorkerCommand) -> Outcome {
             let key = who.key(
                 &serde_json::json!({
                     "handle": handle.trim_start_matches('#'), "prompt": prompt,
-                    "model": model, "effort": effort, "contract": contract,
+                    "model": model, "effort": effort, "contract": contract, "item": item,
                 }),
                 again,
             )?;
@@ -234,6 +249,7 @@ pub async fn worker(client: &KomoClient, command: WorkerCommand) -> Outcome {
                         model,
                         effort,
                         contract,
+                        item,
                     },
                 )
                 .await
@@ -262,6 +278,7 @@ pub struct MonitorStart {
     pub timeout: Option<String>,
     pub resume_after_restart: bool,
     pub on_exit: bool,
+    pub item: Option<String>,
     pub again: bool,
     pub script: Vec<String>,
 }
@@ -296,6 +313,7 @@ pub async fn monitor_start(client: &KomoClient, args: MonitorStart) -> Outcome {
             "title": args.title, "command": command, "cwd": cwd,
             "timeout_minutes": timeout_minutes,
             "resume_after_restart": args.resume_after_restart, "on_exit": args.on_exit,
+            "item": args.item,
         }),
         args.again,
     )?;
@@ -309,6 +327,7 @@ pub async fn monitor_start(client: &KomoClient, args: MonitorStart) -> Outcome {
             timeout_minutes,
             resume_after_restart: args.resume_after_restart,
             on_exit: args.on_exit,
+            item: args.item,
         })
         .await
         .map_err(|e| e.to_string())?;

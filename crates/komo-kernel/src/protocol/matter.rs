@@ -12,9 +12,169 @@ use serde::{Deserialize, Serialize};
 
 use crate::cron::{CronFiring, CronJob, FiringStatus, NotifyPolicy, OverlapPolicy};
 use crate::protocol::http::{ManualCronRunResponse, MonitorSummary, TaskSummary};
-use crate::types::ids::{RequestKey, RunId, SessionId};
+use crate::types::ids::{MatterId, RequestKey, RunId, SessionId};
 use crate::types::matter::{Matter, MatterKind, MatterTrigger, iso_date};
 use crate::types::model::{Effort, ModelConfig};
+
+/// Item 评论日志里一条的种类（`docs/lean.md` §7.2）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum NoteKind {
+    /// 备注：模型（`komo item note`）或操作者（网页）写的。
+    Note,
+    /// 向主人提问（`komo item ask`）：一行问题、2–5 个选项、可带推荐项。
+    Question,
+    /// 主人的答复：`answer_of` 指向那条问题。
+    Answer,
+    /// worker 交回时写的：标题、状态、最后回复的前 500 字、轮数。
+    Report,
+}
+
+impl NoteKind {
+    /// 句柄的首字母：`n3` / `q2` / `a4` / `r5`。
+    pub fn letter(self) -> char {
+        match self {
+            NoteKind::Note => 'n',
+            NoteKind::Question => 'q',
+            NoteKind::Answer => 'a',
+            NoteKind::Report => 'r',
+        }
+    }
+}
+
+/// Item 评论日志的一条，只追加。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
+pub struct MatterNote {
+    /// 句柄：种类首字母 + 这个 Item 里的序号（`q2`）；`komo item answer <item> q2 …` 用它。
+    pub id: String,
+    pub kind: NoteKind,
+    /// `operator` / `agent:<会话 id>` / `task:<worker 短号>`。
+    pub author: String,
+    pub body: String,
+    /// 问题的选项（2–5 个）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<String>>"))]
+    pub options: Vec<String>,
+    /// 问题的推荐项（是 `options` 之一）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommend: Option<String>,
+    /// 答复所对的问题的句柄。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_of: Option<String>,
+    /// 点进去看过程的会话：问题是提问的会话，report 是 worker 的会话。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionId>,
+    #[cfg_attr(feature = "ts", ts(type = "string"))]
+    pub created_at: Timestamp,
+}
+
+/// 展示状态（`docs/lean.md` §7.1）：存储状态不加新值，这里是读出来的。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum MatterDisplay {
+    /// 进行中的目标，但此刻没有活着的 worker 或 Run 带着它。
+    Planned,
+    InProgress,
+    Waiting,
+    /// 有未答的问题。
+    NeedsYou,
+    Parked,
+    Done,
+    /// 放弃（`dropped`）。
+    Canceled,
+    /// 领域不再管。
+    Retired,
+}
+
+/// 一个事项读出来的状态。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
+pub struct MatterStatus {
+    pub display: MatterDisplay,
+    /// waiting，但挂着的唤醒一个都没有效了（automation 触发或取消了、monitor 结束了、worker 交回了）：
+    /// 没有东西会叫醒它（`⚠ 无唤醒`）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>"))]
+    pub no_wake: bool,
+    /// 未答的问题。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<MatterNote>,
+}
+
+/// 「等你」清单里的一条：哪个 Item、问了什么。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct MatterAsk {
+    pub matter: MatterId,
+    pub title: String,
+    pub question: MatterNote,
+}
+
+/// `POST /v1/matters/{id}/note`：加一条备注。操作者（网页、终端）与 Run 里的模型都能写。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
+pub struct MatterNoteRequest {
+    pub body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<RunId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_key: Option<RequestKey>,
+}
+
+/// `POST /v1/matters/{id}/ask`：向主人提问，只能在 Run 里（答复唤醒这个会话）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
+pub struct MatterAskRequest {
+    pub question: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<String>>"))]
+    pub options: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommend: Option<String>,
+    /// `--replace q1`：撤掉还没答的 q1，换成这一条。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<RunId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_key: Option<RequestKey>,
+}
+
+/// `POST /v1/matters/{id}/answer`：答复一个问题。只有人这一侧（网页、终端）能调；带着 `session` / `run`（Run 里）被拒。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
+pub struct MatterAnswerRequest {
+    /// 问题的句柄（`q2`）。
+    pub question: String,
+    /// 选项原文，或者另写的一段话。
+    pub answer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<RunId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_key: Option<RequestKey>,
+}
+
+/// note / ask / answer 的回话：一句人读的回执，加落下的那一条。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct MatterNoteReply {
+    pub text: String,
+    pub note: MatterNote,
+}
 
 /// 一个目标上的定时：配置与运行面（`docs/redesign.md` P8）。`job.id` 就是目标 id。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -110,6 +270,17 @@ pub struct MatterListResponse {
         ts(as = "Option<std::collections::BTreeMap<String, ActivityWaiting>>")
     )]
     pub waiting: std::collections::BTreeMap<String, ActivityWaiting>,
+    /// 每个目标读出来的状态（展示状态、`⚠ 无唤醒`、未答的问题），键是目标 id。
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[cfg_attr(
+        feature = "ts",
+        ts(as = "Option<std::collections::BTreeMap<String, MatterStatus>>")
+    )]
+    pub status: std::collections::BTreeMap<String, MatterStatus>,
+    /// 「等你」清单：全部未答的问题，最早的在前（`docs/lean.md` §7.3）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<MatterAsk>>"))]
+    pub asks: Vec<MatterAsk>,
     #[serde(with = "iso_date")]
     #[cfg_attr(feature = "ts", ts(type = "string"))]
     pub today: Date,
@@ -131,6 +302,9 @@ pub struct MatterDetail {
     /// 写接口的回应不带（要的话再读一次）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overview: Option<MatterOverview>,
+    /// 读出来的状态；写接口的回应不带。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<MatterStatus>,
     #[serde(with = "iso_date")]
     #[cfg_attr(feature = "ts", ts(type = "string"))]
     pub today: Date,
@@ -190,7 +364,14 @@ pub struct MatterOverview {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts", ts(as = "Option<Vec<MatterActivity>>"))]
     pub activity: Vec<MatterActivity>,
+    /// 评论日志，最新的在后，最多 [`MATTER_NOTES_LIMIT`] 条。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<MatterNote>>"))]
+    pub notes: Vec<MatterNote>,
 }
+
+/// 详情里带的评论条数上限。
+pub const MATTER_NOTES_LIMIT: usize = 50;
 
 /// 详情里带的活动条数上限。
 pub const MATTER_ACTIVITY_LIMIT: usize = 20;
@@ -278,6 +459,9 @@ pub struct MatterAddRequest {
     pub due: Option<Date>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub standard: Option<String>,
+    /// 完成标准：怎样算做完。目标必填（`komo item add --done-means`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done_means: Option<String>,
     /// 说明。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
@@ -297,10 +481,11 @@ pub struct MatterAddRequest {
 /// | action | 字段 |
 /// |---|---|
 /// | `next` | `next`（必填；空 = 清空下一步） |
-/// | `wait` | `waiting_for`（必填） |
+/// | `wait` | `waiting_for`（必填）、`wake`（必填：本会话待触发的 automation、活着的 monitor 或未交回的 worker） |
+/// | `done` | `force`（还有 worker 带着它时确认） |
 /// | `resume` | `next`（可选） |
 /// | `link` / `unlink` | `trigger`（必填：Cron Job 或 monitor） |
-/// | `edit` | `title` / `due` / `clear_due`（goal）/ `standard`（area；空 = 清空）/ `description`（空 = 清空），至少一样 |
+/// | `edit` | `title` / `due` / `clear_due`（goal）/ `done_means`（goal）/ `standard`（area；空 = 清空）/ `description`（空 = 清空），至少一样 |
 /// | `schedule` | `schedule`（[`ScheduleSpec`]，给出的字段才改；还没有定时时要给全） |
 /// | `unschedule` / `run` | 无 |
 /// | 其余 | 无 |
@@ -331,9 +516,19 @@ pub struct MatterActionRequest {
     pub clear_due: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub standard: Option<String>,
+    /// `edit` 改完成标准（目标；不能清空）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done_means: Option<String>,
     /// 说明；空串清空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// `wait` 要等的唤醒：本会话待触发的 automation 短号（`a7`）、`monitor:#3f2a`、`worker:#12`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake: Option<String>,
+    /// `done` 时还有 worker 带着这个 Item：确认仍要完成。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>"))]
+    pub force: bool,
     /// `schedule` 动词的内容。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<ScheduleSpec>,
@@ -363,6 +558,7 @@ mod tests {
             next: None,
             due: Some(jiff::civil::date(2026, 11, 1)),
             standard: None,
+            done_means: Some("线上 5xx 低于 0.1%".into()),
             description: None,
             schedule: None,
             session: None,

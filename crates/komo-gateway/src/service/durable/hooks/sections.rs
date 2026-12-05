@@ -4,22 +4,22 @@
 //! 把"期望的段"交回去，runtime 与已展示的比，没变就什么都不写（前缀字节不动、提示缓存照样
 //! 命中）。段的文字全部来自 `komo_agent::context::system_sections`；key 与次序：
 //!
-//! `instructions`（Profile 的身份指令）→ `base`（身份 / 工作目录 / RULES / komo 自查 / MCP 服务器）
-//! → `project`（`AGENTS.md` 等）→ `skills`（目录行）。
+//! `instructions`（Profile 的身份指令）→ `base`（lean 环境描述，`docs/lean.md` §4.2）→
+//! `project`（`AGENTS.md` 等）。
 //!
 //! 召回的记忆不在系统提示里：每个 Run 一条召回块追加在输入之后（`recall.rs`，`docs/memory.md`
 //! §9.4）。升级前的会话里钉着的 `memory` 段，下一次请求时由补丁去掉。
 //!
-//! # 已展示的段钉住
+//! # 一个 head 内逐字节不变
 //!
-//! 已经展示过一份基线（`replay_sections(context)` 不空）时，`project` 与 `skills` **用已展示的
-//! 那份**，不再现读磁盘、不再重算目录——"没有"也钉住：规范文件变了、注册表里多了 / 少了 skill，
-//! 都要等下一次 head（`/new`、压缩）才换，否则每次变化都打掉整段前缀缓存（退避重发的请求也不会
-//! 带上期间新增的 skill，W4b）。规范文件变了的事由 `submit.rs` 把 `project_update_block` 补进下一条
-//! 输入（W1c）。其余的段（`base` / `instructions`）每次按当前事实重渲，文字没变就不写。
+//! 已经展示过一份基线（`replay_sections(context)` 不空）时，**所有段都用已展示的那份**，不再现读磁盘、
+//! 不再重渲：Profile 的身份指令、工作目录、规范文件、skills 目录变了，都要等下一次 head（`/new`、
+//! 压缩）才换，否则每次变化都打掉整段前缀缓存（退避重发的请求也不会带上期间的变化）。规范文件变了
+//! 的事由 `submit.rs` 把 `project_update_block` 补进下一条输入（W1c）。升级前钉着的 `skills` 段按
+//! 已展示的原样沿用，下一个 head 之后不再出现。
 //!
-//! **fork 任务**返回 `replay_sections(context)`：fork 的 conversation 一开头就带着父的 `komo.system`
-//! entry，段原样沿用——首请求与父的上一次请求逐字节同前缀。
+//! **fork 任务**返回 `replay_sections(context)` 的全部：fork 的 conversation 一开头就带着父的
+//! `komo.system` entry，段原样沿用——首请求与父的上一次请求逐字节同前缀。
 
 use std::sync::Arc;
 
@@ -50,20 +50,29 @@ pub(super) fn build(
             .map(|(key, text)| PromptSection::new(key, text))
             .collect());
     }
-    let pinned = !shown.is_empty();
-    let shown_text = |key: &str| {
-        shown
-            .iter()
-            .find(|(have, _)| have == key)
-            .map(|(_, text)| text.clone())
-    };
+    // 已展示过：这个 head 内的系统提示一个字节都不换。认得的段才留（升级前的 `memory` 段由补丁去掉）。
+    if !shown.is_empty() {
+        return Ok(shown
+            .into_iter()
+            .filter(|(key, text)| {
+                !text.is_empty()
+                    && [
+                        SECTION_INSTRUCTIONS,
+                        SECTION_BASE,
+                        SECTION_PROJECT,
+                        SECTION_SKILLS,
+                    ]
+                    .contains(&key.as_str())
+            })
+            .map(|(key, text)| PromptSection::new(key, text))
+            .collect());
+    }
 
-    let project_files = if pinned || !resolved.profile.project_files {
-        Vec::new()
-    } else {
+    let project_files = if resolved.profile.project_files {
         crate::service::project_files::discover(&resolved.workspace)
+    } else {
+        Vec::new()
     };
-
     let surface = tools.surface();
     let executor = &state.tool_executor;
     let tool_names: Vec<String> = tools
@@ -71,46 +80,29 @@ pub(super) fn build(
         .into_iter()
         .map(|definition| definition.name)
         .collect();
-    let skills = crate::service::state::skills_block(
-        &state.skills.read().expect("skills 注册表"),
-        surface.names(),
-    );
+    let skills_dirs = state
+        .skills
+        .read()
+        .expect("skills 注册表")
+        .dirs()
+        .iter()
+        .filter(|dir| dir.is_dir())
+        .map(|dir| dir.display().to_string())
+        .collect();
     let input = ContextInput {
         instructions: resolved.profile.instructions.clone(),
         project_files,
         workspace: resolved.workspace.clone(),
         tools: tool_names,
         mcp_servers: executor.namespaces_for(surface),
-        skills,
+        skills_dirs,
         invocation: InvocationContext::Main,
         background_task: resolved.is_task(),
     };
-    let fresh = system_sections(&input);
-    let fresh_text = |key: &str| {
-        fresh
-            .iter()
-            .find(|(have, _)| have == key)
-            .map(|(_, text)| text.clone())
-    };
-
-    let mut out = Vec::new();
-    for key in [
-        SECTION_INSTRUCTIONS,
-        SECTION_BASE,
-        SECTION_PROJECT,
-        SECTION_SKILLS,
-    ] {
-        let keep_shown = pinned && (key == SECTION_PROJECT || key == SECTION_SKILLS);
-        let text = if keep_shown {
-            shown_text(key)
-        } else {
-            fresh_text(key)
-        };
-        if let Some(text) = text.filter(|text| !text.is_empty()) {
-            out.push(PromptSection::new(key, text));
-        }
-    }
-    Ok(out)
+    Ok(system_sections(&input)
+        .into_iter()
+        .map(|(key, text)| PromptSection::new(key, text))
+        .collect())
 }
 
 pub(crate) fn recall_scopes(resolved: &Resolved) -> Option<Vec<MemoryScope>> {

@@ -22,7 +22,6 @@ use std::path::PathBuf;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::compaction::CompactionEconomics;
 use crate::projection::{DecayPolicy, ProjectionContext};
 use crate::types::agent::AgentConfig;
 use crate::types::digest::ContentHash;
@@ -545,100 +544,46 @@ impl Default for ExecutionConfig {
 /// `[compaction]`：在线上下文压缩（§6）。**默认关**——要先在真实会话上核对触发频率与
 /// 省下的量（§14），再打开。
 ///
-/// 每到一次决策就读当前快照，不随 Run 冻结：决定本身连同全部中间量记进
-/// `context.compacted`，回放只认那条事件，不重算。
+/// 只有两个触发（`docs/lean.md` §4.6）：窗口保护（上下文到窗口的 `window_ratio` 与
+/// `max_context_tokens` 先到的那个）与超长（不看这里的开关）。每到一次决策就读当前快照，不随 Run
+/// 冻结：决定本身连同全部中间量记进 `context.compacted`，回放只认那条事件，不重算。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CompactionConfig {
     #[serde(default)]
     pub enabled: bool,
-    /// 缓存写与缓存读的价格比（Anthropic：1.25 / 0.1 = 12.5）。
-    #[serde(default = "default_cache_write_read_ratio")]
-    pub cache_write_read_ratio: f64,
-    /// provider 写下的提示缓存能活多久（秒）。上一次回复距今超过它就算缓存已冷，有资格的
-    /// 工具结果一次换成短视图。要和 provider 实际的 TTL 一致：估短了会在缓存还热时改写整段前缀。
-    #[serde(default = "default_cache_ttl_secs")]
-    pub cache_ttl_secs: u64,
     /// 切点之后至少原样保留这么多 token 的近期轮次。
     #[serde(default = "default_keep_recent_tokens")]
     pub keep_recent_tokens: u64,
-    /// 离窗口还剩这么多 token 时不看账，直接压。
-    #[serde(default = "default_window_reserve_tokens")]
-    pub window_reserve_tokens: u64,
-    /// 上下文到这么多 token 就按"贴着窗口"处理（与模型的 `context_window` 取先到的
-    /// 那个）。1M 窗口的模型要到 98 万才贴窗口，压缩又只在贴着窗口时发生。
+    /// 窗口保护的比例：上下文到模型窗口的这一成就按"贴着窗口"处理。
+    #[serde(default = "default_window_ratio")]
+    pub window_ratio: f64,
+    /// 上下文到这么多 token 就按"贴着窗口"处理（与模型窗口乘 `window_ratio` 取先到的
+    /// 那个）。1M 窗口的模型要到 85 万才贴窗口，压缩又只在贴着窗口时发生。
     #[serde(default = "default_max_context_tokens")]
     pub max_context_tokens: u64,
-    /// 第一次压缩时把剩余请求估计放大的倍数。
-    #[serde(default = "default_first_compaction_scale")]
-    pub first_compaction_scale: f64,
-    /// 之后的压缩要求 `回本请求数 × margin ≤ 剩余请求`。
-    #[serde(default = "default_subsequent_margin")]
-    pub subsequent_margin: f64,
-    /// 上次压缩之后至少过了这么多次请求，才按经济账再压。
-    #[serde(default = "default_cooldown_requests")]
-    pub cooldown_requests: u64,
     /// 摘要本身的 token 估计。
     #[serde(default = "default_memo_token_estimate")]
     pub memo_token_estimate: u64,
-    /// 后台压缩阈值（新存储 harness，pi-durable §8.7 的 `backgroundTokens`）：上下文到
-    /// `阻塞阈值 - background_tokens` 就在后台起一个压缩，不挡当前轮。0 = 不启用。
-    #[serde(default)]
-    pub background_tokens: u64,
 }
 
 impl CompactionConfig {
-    /// 决策的旋钮；没有配置项的两个（剩余请求的缩放与标准差系数）取默认。
-    pub fn economics(&self) -> CompactionEconomics {
-        CompactionEconomics {
-            window_reserve_tokens: self.window_reserve_tokens,
-            first_compaction_request_scale: self.first_compaction_scale,
-            subsequent_compaction_margin: self.subsequent_margin,
-            minimum_requests_since_compaction: self.cooldown_requests,
-            ..CompactionEconomics::default()
-        }
+    /// 判"贴着窗口"用的阈值（[`crate::compaction::threshold`]）。
+    pub fn threshold(&self, model_window: Option<u64>) -> u64 {
+        crate::compaction::threshold(model_window, self.max_context_tokens, self.window_ratio)
     }
-
-    /// 判"贴着窗口"用的窗口（[`crate::compaction::effective_window`]）。
-    pub fn window(&self, model_window: Option<u64>) -> u64 {
-        crate::compaction::effective_window(
-            model_window,
-            self.max_context_tokens,
-            self.window_reserve_tokens,
-        )
-    }
-}
-
-fn default_cache_write_read_ratio() -> f64 {
-    12.5
-}
-
-fn default_cache_ttl_secs() -> u64 {
-    crate::compaction::PROMPT_CACHE_TTL.as_secs()
 }
 
 fn default_keep_recent_tokens() -> u64 {
     20_000
 }
 
-fn default_window_reserve_tokens() -> u64 {
-    CompactionEconomics::default().window_reserve_tokens
+fn default_window_ratio() -> f64 {
+    crate::compaction::DEFAULT_WINDOW_RATIO
 }
 
 /// 与 Anthropic API 服务端压缩的默认触发点相同。
 fn default_max_context_tokens() -> u64 {
     150_000
-}
-
-fn default_first_compaction_scale() -> f64 {
-    CompactionEconomics::default().first_compaction_request_scale
-}
-
-fn default_subsequent_margin() -> f64 {
-    CompactionEconomics::default().subsequent_compaction_margin
-}
-
-fn default_cooldown_requests() -> u64 {
-    CompactionEconomics::default().minimum_requests_since_compaction
 }
 
 fn default_memo_token_estimate() -> u64 {
@@ -649,16 +594,10 @@ impl Default for CompactionConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            cache_write_read_ratio: default_cache_write_read_ratio(),
-            cache_ttl_secs: default_cache_ttl_secs(),
             keep_recent_tokens: default_keep_recent_tokens(),
-            window_reserve_tokens: default_window_reserve_tokens(),
+            window_ratio: default_window_ratio(),
             max_context_tokens: default_max_context_tokens(),
-            first_compaction_scale: default_first_compaction_scale(),
-            subsequent_margin: default_subsequent_margin(),
-            cooldown_requests: default_cooldown_requests(),
             memo_token_estimate: default_memo_token_estimate(),
-            background_tokens: 0,
         }
     }
 }

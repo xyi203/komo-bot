@@ -93,6 +93,11 @@ enum Command {
         #[command(subcommand)]
         action: orchestrate::WorkerCommand,
     },
+    /// 看和精简你自己的上下文：show 列条目，drop 删，replace 换成摘要（docs/lean.md §2.2、§4.7）。
+    Context {
+        #[command(subcommand)]
+        action: orchestrate::ContextCommand,
+    },
     /// 长期记忆（Hindsight）：召回、记下、翻看、迁移内置记忆。
     Memory {
         #[command(subcommand)]
@@ -526,11 +531,12 @@ async fn dispatch(cli: Cli, home: &Path) -> Result<Option<String>, String> {
     }
 }
 
-/// 只能在 Run 里跑的写命令（`worker start|send`、`monitor start`）。
+/// 只能在 Run 里跑的命令（`worker start|send`、`monitor start`、`context …`）。
 fn runs_in_a_run(command: &Command) -> bool {
     match command {
         Command::Worker { action } => orchestrate::needs_run(action),
         Command::Monitor { action } => matches!(action, MonitorCommand::Start { .. }),
+        Command::Context { .. } => true,
         _ => false,
     }
 }
@@ -607,6 +613,7 @@ async fn operator(command: Command, client: &komo_client::KomoClient) -> Result<
             }
         },
         Command::Worker { action } => orchestrate::worker(client, action).await,
+        Command::Context { action } => orchestrate::context(client, action).await,
         Command::Automation { action } => orchestrate::automation(client, action).await,
         Command::Item { action } => matters::goal(client, action).await,
         Command::Area { action } => matters::area(client, action).await,
@@ -1224,6 +1231,10 @@ mod tests {
             &["worker", "list", "--all"],
             &["worker", "stop", "k3x9qa"],
             &["task", "stop", "k3x9qa"],
+            &["context", "show"],
+            &["context", "show", "--from", "12"],
+            &["context", "drop", "12-30"],
+            &["context", "replace", "12"],
             &[
                 "monitor",
                 "start",
@@ -1255,6 +1266,8 @@ mod tests {
             &["automation", "create", "--after", "20m", "--every", "1h"],
             &["automation", "create", "--at", "x", "--cron", "* * * * *"],
             &["monitor", "start", "--title", "CI"],
+            &["context", "drop"],
+            &["context", "replace"],
         ] {
             let argv = std::iter::once("komo").chain(args.iter().copied());
             assert!(Cli::try_parse_from(argv).is_err(), "{args:?} 该被拒");

@@ -13,9 +13,10 @@ use std::path::PathBuf;
 
 use clap::Subcommand;
 use komo_client::KomoClient;
+use komo_kernel::durable::context_edit::{EditOp, EditRequest};
 use komo_kernel::protocol::http::{
-    AutomationCreateRequest, AutomationSummary, CallerIdentity, CommandReply, MonitorStartRequest,
-    WorkerSendRequest, WorkerStartRequest,
+    AutomationCreateRequest, AutomationSummary, CallerIdentity, CommandReply, ContextEditRequest,
+    MonitorStartRequest, WorkerSendRequest, WorkerStartRequest,
 };
 use komo_kernel::types::digest::ContentHash;
 use komo_kernel::types::ids::{RequestKey, RunId, SessionId};
@@ -313,6 +314,89 @@ pub async fn monitor_start(client: &KomoClient, args: MonitorStart) -> Outcome {
         .await
         .map_err(|e| e.to_string())?;
     Ok(render(&reply))
+}
+
+// ------------------------------------------------------------------- context
+
+/// `komo context …`（`docs/lean.md` §2.2、§4.7）：看和精简自己的上下文。
+#[derive(Subcommand)]
+pub enum ContextCommand {
+    /// 列出你现在的上下文里能动的条目：`#编号 类型 token 一行摘要`，受保护的（首条输入、最近 2 轮）有标记。
+    Show {
+        /// 只列这个编号及以后的。
+        #[arg(long, value_name = "N")]
+        from: Option<u64>,
+    },
+    /// 删掉 #12 到 #30（写成 12-30，单条写 12）；下一轮生效。工具调用和它的结果必须一起删。
+    Drop {
+        /// 范围，`show` 里的编号。
+        range: String,
+    },
+    /// 用一段摘要替换 #12 到 #30（写成 12-30，单条写 12）；摘要从 stdin 读，写清之后还要用的事实。
+    Replace {
+        /// 范围，`show` 里的编号。
+        range: String,
+    },
+}
+
+/// `12-30` / `12`（含两端）。
+fn range_of(raw: &str) -> Result<(u64, u64), String> {
+    let bad = || {
+        format!("范围 `{raw}` 看不懂：写成 12-30（含两端），或单条 12；编号来自 komo context show")
+    };
+    let number = |part: &str| {
+        part.trim()
+            .trim_start_matches('#')
+            .parse::<u64>()
+            .map_err(|_| bad())
+    };
+    match raw.split_once('-') {
+        Some((from, to)) => Ok((number(from)?, number(to)?)),
+        None => number(raw).map(|id| (id, id)),
+    }
+}
+
+pub async fn context(client: &KomoClient, command: ContextCommand) -> Outcome {
+    let who = Identity::require("komo context")?;
+    let session = who.session.clone();
+    match command {
+        ContextCommand::Show { from } => {
+            let listing = client
+                .context_listing(&session)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(komo_kernel::durable::context_edit::render_listing(
+                &listing, from,
+            ))
+        }
+        ContextCommand::Drop { range } => {
+            let (from, to) = range_of(&range)?;
+            edit(client, &who, EditOp::Drop, from, to).await
+        }
+        ContextCommand::Replace { range } => {
+            let (from, to) = range_of(&range)?;
+            let summary = read_prompt("context replace")?;
+            edit(client, &who, EditOp::Replace { summary }, from, to).await
+        }
+    }
+}
+
+async fn edit(client: &KomoClient, who: &Identity, op: EditOp, from: u64, to: u64) -> Outcome {
+    let edit = EditRequest { op, from, to };
+    // 同一条命令重发（重试、重启后模型重跑脚本）是同一个键：不登记第二遍。
+    let key = who.key(&edit, false)?;
+    let reply = client
+        .context_edit(
+            &who.session,
+            &ContextEditRequest {
+                edit,
+                caller: Some(who.caller()),
+                request_key: Some(key),
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(format!("{}\nhandle={}", reply.message, reply.id))
 }
 
 // ---------------------------------------------------------------- automation

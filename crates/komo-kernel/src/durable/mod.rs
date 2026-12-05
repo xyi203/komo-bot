@@ -8,6 +8,7 @@ pub mod compaction;
 #[cfg(any(test, feature = "test-support"))]
 pub mod conformance;
 pub mod context;
+pub mod context_edit;
 pub mod fork;
 pub mod ids;
 pub mod legacy_events;

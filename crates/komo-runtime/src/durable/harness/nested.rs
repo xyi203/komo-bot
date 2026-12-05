@@ -192,12 +192,13 @@ impl NestedResult {
         published: &PublishedOutput,
         attempt: &AttemptRef,
         projection: &ProjectionContext,
+        session_root: Option<&std::path::Path>,
         aborted: bool,
     ) -> Result<Self, TaskError> {
         let mut result = Self::from_published(published, attempt, aborted);
         if let Some(value) = result.value.as_mut() {
             value["text"] = Value::String(project(
-                &super::tool::result_facts("bash", published)?,
+                &super::tool::result_facts("bash", published, session_root)?,
                 projection,
             ));
         }
@@ -411,19 +412,21 @@ mod tests {
             model_result_bytes: 1024,
             decay: None,
         };
-        let result = NestedResult::from_bash(&output, &attempt(), &projection, false).unwrap();
+        let root = std::path::Path::new("/data/sessions/s1");
+        let result =
+            NestedResult::from_bash(&output, &attempt(), &projection, Some(root), false).unwrap();
         let value = result.script_result().unwrap();
         let text = value["text"].as_str().unwrap();
-        assert!(text.contains("FIRST") && !text.contains("LAST"), "{text}");
+        assert!(text.contains("FIRST") && text.contains("LAST"), "{text}");
         assert!(text.contains("超过单条结果上限"), "{text}");
-        assert!(text.contains("artifact://1/9/1/result"));
+        assert!(text.contains("/data/sessions/s1/tool-output/1/9/1/output.json"));
         assert!(text.len() < 2048);
         assert_eq!(value["status"], "failed");
         assert_eq!(value["result"]["exit_code"], 7);
         assert!(!result.uncertain);
         assert_eq!(
             result,
-            NestedResult::from_bash(&output, &attempt(), &projection, false).unwrap()
+            NestedResult::from_bash(&output, &attempt(), &projection, Some(root), false).unwrap()
         );
         // stdout 与 preview 不相等也能复用：bash 给脚本的是可重建的有限视图。
         let truncated = published(body("LAST", Value::Null), Some(content(&full)));

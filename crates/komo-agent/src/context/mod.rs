@@ -32,20 +32,18 @@ pub struct ContextInput {
     pub project_files: Vec<ProjectFile>,
     /// 解析过的真实工作目录。
     pub workspace: PathBuf,
-    /// 这一段真正挂上的工具名，按 Schema 的顺序。RULES 按它挑规则（挂了 `rg` 才说"用
-    /// rg"），skills 门控也按它。
-    /// 名字本身不进提示：API 的 tool schema 里已经有一份。
+    /// 这一段真正挂上的工具名，按 Schema 的顺序。只有子代理的提示按它挑规则（挂了 `rg` 才说
+    /// "用 rg"）；主 Agent 的 lean 提示不列工具，也不随它变。名字本身不进提示：API 的 tool schema
+    /// 里已经有一份。
     pub tools: Vec<String>,
-    /// 只在 codemode 里调的那些工具所属的组（MCP 服务器，`docs/mcp.md` §3）：工具没进 schema，
-    /// 模型从系统提示的这一段知道它们在。空 = 不出这一段。
+    /// 只在 codemode 里调的那些工具所属的组（MCP 服务器，`docs/mcp.md` §3）。只有子代理的提示列
+    /// 它们；主 Agent 的 lean 提示不列（会变的事实不进 `base`），模型用 `searchTools` 找。
     pub mcp_servers: Vec<ToolNamespace>,
-    /// 渲染好的 skills 目录块（[`SkillCatalog::prompt_block`]）；只有主 Agent 有。是文本
-    /// 而不是目录值：这条 Run 受理时冻结下来的就是这段正文，续跑按它逐字装配。
-    ///
-    /// [`SkillCatalog::prompt_block`]: crate::skills::SkillCatalog::prompt_block
-    pub skills: Option<String>,
+    /// skills 的搜索目录（按优先级）；主 Agent 的 `base` 里只说一句"skills 在哪几个目录"，不再列
+    /// 目录行。空 = 没有这一句。
+    pub skills_dirs: Vec<String>,
     pub invocation: InvocationContext,
-    /// 这是 `task` 派出的 fresh 任务会话：`base` 段末尾补 [`TASK_MODE_BLOCK`]（中途没人能回答）。
+    /// 这是 `task` / `worker` 派出的 fresh 任务会话：`base` 段末尾补 [`TASK_MODE_BLOCK`]（中途没人能回答）。
     /// fork 任务不走这里，它沿用父的段。
     pub background_task: bool,
 }
@@ -61,10 +59,10 @@ pub enum InvocationContext {
 }
 
 /// 系统提示按段交回 `(key, 正文)`（新存储的 `komo.system` entry 按段名补丁，
-/// `docs/storage-durable-d5.md` §6）：`instructions` / `base` / `project` / `skills`，空的段
-/// 不出现，key 常量见 [`SECTION_INSTRUCTIONS`] 等；用 `"\n\n"` 连起来就是完整的系统提示（身份
-/// 指令在最前）。只看 `input` 里拼系统提示的那几样事实（身份、项目规范、工作目录、工具名、服务器、
-/// skills、调用方式）。记忆不在这里，目标块见 [`matters`]。
+/// `docs/storage-durable-d5.md` §6）：`instructions` / `base` / `project`，空的段不出现，key
+/// 常量见 [`SECTION_INSTRUCTIONS`] 等；用 `"\n\n"` 连起来就是完整的系统提示（身份指令在最前）。
+/// 只看 `input` 里拼系统提示的那几样事实（身份、项目规范、工作目录、skills 目录、调用方式）。
+/// 召回的记忆不在这里，见 [`memory`]。
 pub fn system_sections(input: &ContextInput) -> Vec<(String, String)> {
     prompt::sections(
         input.instructions.as_deref(),
@@ -74,7 +72,7 @@ pub fn system_sections(input: &ContextInput) -> Vec<(String, String)> {
         &input.invocation,
         input.background_task,
         &input.project_files,
-        input.skills.as_deref(),
+        &input.skills_dirs,
     )
 }
 

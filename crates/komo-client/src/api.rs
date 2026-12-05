@@ -7,6 +7,7 @@
 //! `request_key` 字段（§13.1），这里不代生成：客户端重发同一次操作要带同一个键，而
 //! "同一次操作"是调用方才知道的事。[`RequestKeys`] 是给调用方用的构造器，不是默认值。
 
+use komo_kernel::durable::context_edit::ContextListing;
 use komo_kernel::protocol::http::*;
 use komo_kernel::types::ids::{MatterId, RequestKey, RunId, SessionId, uuid_v7_at};
 use komo_kernel::types::matter::MatterVerb;
@@ -391,6 +392,31 @@ impl KomoClient {
     /// 挂一个监听（`komo monitor start`）。
     pub async fn monitor_start(&self, request: &MonitorStartRequest) -> ClientResult<CommandReply> {
         self.post("/v1/monitors", request).await
+    }
+
+    /// 一个会话当前上下文里的可见条目（`komo context show`）。
+    pub async fn context_listing(&self, session: &SessionId) -> ClientResult<ContextListing> {
+        self.get(&format!(
+            "/v1/sessions/{}/context",
+            path_segment(session.as_str())
+        ))
+        .await
+    }
+
+    /// 登记一条上下文编辑（`komo context drop` / `replace`）；带请求键，同键重发不登记第二遍。
+    pub async fn context_edit(
+        &self,
+        session: &SessionId,
+        request: &ContextEditRequest,
+    ) -> ClientResult<ContextEditResponse> {
+        self.post(
+            &format!(
+                "/v1/sessions/{}/context/edits",
+                path_segment(session.as_str())
+            ),
+            request,
+        )
+        .await
     }
 
     /// 登记一个 automation（`komo automation create`）。

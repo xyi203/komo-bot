@@ -9,6 +9,7 @@
 //! `NotOpen` / `Busy` / `Conflict` / `RequestKeyConflict` 409、`Internal` 500。
 
 pub mod agent_doc;
+pub mod context;
 pub mod copy;
 pub mod lifecycle;
 #[cfg(test)]

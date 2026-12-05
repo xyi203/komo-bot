@@ -82,16 +82,15 @@ const READ_TOKENS: u64 = 6_050;
 /// `read` 就不影响哪一轮过线。
 const BASE_TOKENS: u64 = 2_740;
 const READS: u32 = 5;
-const RESERVE: u64 = 1_000;
 
 /// 窗口很小：第五次大 `read` 之后估计过线，压；摘要请求没有工具；同一个 Run 接着跑，下一次主请求是
 /// 摘要 → 切点起原样；重启之后再起的一轮，前缀逐字节不变。
 #[tokio::test]
 async fn window_protection_compacts_and_the_run_goes_on_with_task_summary_tail() {
-    let window = BASE_TOKENS + READ_TOKENS * (2 * READS as u64 - 1) / 2 + RESERVE;
+    let window = BASE_TOKENS + READ_TOKENS * (2 * READS as u64 - 1) / 2;
     let config = config_toml(&format!(
         "[execution]\nmodel_result_bytes = 65536\ndecay_threshold_bytes = 0\n\
-         [compaction]\nenabled = true\nwindow_reserve_tokens = {RESERVE}\n\
+         [compaction]\nenabled = true\nwindow_ratio = 1.0\n\
          keep_recent_tokens = 1\nmemo_token_estimate = 50\n"
     ))
     .replace(
@@ -216,7 +215,7 @@ async fn window_protection_compacts_and_the_run_goes_on_with_task_summary_tail()
         after.system_prompt, requests[0].system_prompt,
         "系统提示不变"
     );
-    assert!(priced(after) < window - RESERVE, "压完离开了窗口");
+    assert!(priced(after) < window, "压完离开了窗口");
 
     // 重启 → 同一个会话再说一句：新一轮请求的前缀逐字节等于压缩后那次请求的消息。
     gateway.stop().await;

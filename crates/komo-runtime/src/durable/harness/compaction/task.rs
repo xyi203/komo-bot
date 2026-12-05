@@ -38,7 +38,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use komo_kernel::compaction::{CompactionDecision, CompactionInput, decide};
+use komo_kernel::compaction::{CompactionDecision, Trigger};
 use komo_kernel::durable::compaction::{
     COMPACTION_ENTRY_KIND, compaction_data, estimate_messages_tokens, select_cut,
     serialize_conversation, summarized_messages, wrap_summary,
@@ -58,8 +58,6 @@ use super::super::hooks::{HarnessDeps, HookError, RetryPolicy};
 use super::super::inbox::{self, Admitted, QueueModes, SubmissionDraft, WriteDraft, WriteHead};
 use super::super::live::{self, CompactionFailure, CompactionStatus, LiveState, RetryLive};
 use super::super::outcome::{aborted, completed, failed, running};
-use super::plan::base_input;
-use super::setup::CompactionSetup;
 use crate::durable::error::{DurableError, TaskError};
 use crate::durable::kind::TaskKind;
 use crate::durable::runtime::TaskRuntime;
@@ -167,14 +165,12 @@ fn input_of(task: &RunningTask) -> Result<Input, TaskError> {
         .map_err(|e| TaskError::new(format!("compaction input is malformed: {e}")))
 }
 
-/// 摘要请求允许的输出上限：`reserve` 的八成（pi 的 `0.8 * reserveTokens`）。
 fn is_zero(value: &usize) -> bool {
     *value == 0
 }
 
-fn max_summary_tokens(setup: &CompactionSetup) -> u32 {
-    (setup.settings.economics.window_reserve_tokens as f64 * 0.8) as u32
-}
+/// 摘要请求允许的输出上限（pi 的 `0.8 * reserveTokens`，默认 reserve 16384）。
+const MAX_SUMMARY_TOKENS: u32 = 13_107;
 
 /// 压缩任务。克隆便宜。
 #[derive(Clone)]
@@ -219,14 +215,11 @@ impl CompactionTask {
                 let online = context.online_state(None);
                 let tokens = estimate_messages_tokens(&view.messages)
                     .max(online.last_context_tokens.unwrap_or(0));
-                decide(
-                    &CompactionInput {
-                        write_tokens: tokens,
-                        archive_tokens: cut.archive_tokens,
-                        memo_tokens: setup.settings.memo_tokens,
-                        ..base_input(&online, &setup.settings, &setup.model, tokens)
-                    },
-                    &setup.settings.economics,
+                CompactionDecision::new(
+                    Trigger::WindowProtection,
+                    tokens,
+                    cut.archive_tokens,
+                    setup.settings.memo_tokens,
                 )
             }
         };
@@ -239,7 +232,7 @@ impl CompactionTask {
             min_chars: setup.prompt.min_chars,
             retry: setup.retry,
             cache_key: setup.cache_key.clone(),
-            max_tokens: Some(max_summary_tokens(&setup)),
+            max_tokens: Some(MAX_SUMMARY_TOKENS),
             created_at: rt.now()?,
             tail: cut.tail,
             first_kept: cut.first_kept,

@@ -7,15 +7,17 @@
 //!
 //! 同一份事实渲染出**两个视图**（[`project_views`]）：
 //!
-//! - **full**：放得下（30 KiB / 2000 行以内）就给全文；放不下只给开头 2 KiB 的预览，加一行
-//!   写明原文多大、为什么只给这些。还有更多时给出**可直接 `read` 的完整输出引用**
-//!   （`artifact://<run>/<call>/<attempt>/…`，§4.7）。
+//! - **full**：放得下（30 KiB / 2000 行以内）就给全文；放不下给头 12 KiB 与尾 12 KiB，中间一行
+//!   写明省了多少、为什么。还有更多时给出完整输出的**绝对路径**（模型用 `sed -n` / `rg` 直接读；
+//!   事实里没有 Session 目录时退回 `artifact://<run>/<call>/<attempt>/…` 入口，§4.7）。
 //! - **decayed**：大结果换下来的稳定短视图——抬头 + 首尾整行 + 那条引用。
 //!   省略不等于丢失：完整事实始终在 `output.json` / `stdout.txt` 里。
 //!
 //! 某一次请求用哪个视图**不在这里判**：换不换是改写提示前缀，按缓存账决定、记成
 //! `context.compacted` 的 `decayed`（§8.3）；这里只回答"有没有资格换"（[`decay_eligible`]）
 //! 与"按那个决定给哪份正文"（[`select`]）。
+
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
@@ -43,6 +45,9 @@ pub struct ToolResultFacts<'a> {
     pub artifacts: &'a [ContentRef],
     /// 随结果附给模型的图片（`output.json` 里那一格）。正文里只印一行说明，字节另走。
     pub images: &'a [ImageRef],
+    /// 这个 Session 的目录（绝对路径）：有它，完整输出与产物都印成能直接读的绝对路径；
+    /// 没有就印 `artifact://` 入口（只有读回入口的 `read` 能用）。
+    pub session_root: Option<&'a Path>,
 }
 
 /// 这一次投影的设置：正文预算与衰减策略。
@@ -82,8 +87,11 @@ pub struct DecayPolicy {
 pub const DEFAULT_MODEL_RESULT_BYTES: usize = 30 * 1024;
 /// 交给模型的工具结果正文最多多少行；行数与字节数谁先超都按放不下处理。
 pub const MODEL_RESULT_LINES: usize = 2000;
-/// 放不下时开头预览给多少字节的整行。预览只用来让模型认出这是什么、决定去读哪一段。
-pub const PREVIEW_BYTES: usize = 2 * 1024;
+/// 放不下时头、尾各给多少字节的整行（预算不够时按比例缩小）。头让模型认出这是什么，尾通常是
+/// 结论、报错与退出状态；中间在完整输出里。
+pub const EXCERPT_BYTES: usize = 12 * 1024;
+/// 头尾之外给"省略了什么"那一行和完整输出路径留的字节数。
+const NOTE_RESERVE_BYTES: usize = 1024;
 
 /// decayed 视图至少要比 full 短这么多才值得换：省几十字节却让模型面对一份变了样的
 /// 结果，不划算。
@@ -105,7 +113,7 @@ pub fn select(projected: Projected, decayed: bool) -> String {
     }
 }
 
-/// 交给模型的正文（§8.3）：full 视图。放得下给全文，放不下给开头预览（[`push_preview`]）。
+/// 交给模型的正文（§8.3）：full 视图。放得下给全文，放不下给头尾各一段（[`push_middle_cut`]）。
 ///
 /// 每个工具都一样：bash 的退出码与流大小在正文第一行，预览里就有。
 pub fn project(facts: &ToolResultFacts<'_>, ctx: &ProjectionContext) -> String {
@@ -118,7 +126,7 @@ pub fn project(facts: &ToolResultFacts<'_>, ctx: &ProjectionContext) -> String {
     if fits {
         push_excerpt(&mut out, &whole(text));
     } else {
-        push_preview(&mut out, text, limit, room);
+        push_middle_cut(&mut out, text, limit, room);
     }
     if !fits || has_more(facts, text) {
         out.push_str(&recall(facts));
@@ -162,24 +170,67 @@ fn decay(facts: &ToolResultFacts<'_>, policy: &DecayPolicy) -> String {
     out
 }
 
-/// 放不下的正文：开头一段整行预览，再用一行写明原文多大、为什么只给这些、剩下的怎么看。
+/// 放不下的正文：头尾各一段整行，中间用一行写明省了多少、为什么、剩下的怎么看。
 ///
-/// 裁剪**必须写在正文里**：模型据此知道自己看到的不是全部，不会把预览当成结论的依据。
-fn push_preview(out: &mut String, text: &str, limit: usize, room: usize) {
-    let head = &text[..head_end(text, PREVIEW_BYTES.min(room))];
+/// 裁剪**必须写在正文里**：模型据此知道自己看到的不是全部，不会把摘录当成结论的依据。
+/// 头尾各自再受 [`MODEL_RESULT_LINES`] 的一半约束，所以短行很多的正文也不会超过行数上限。
+fn push_middle_cut(out: &mut String, text: &str, limit: usize, room: usize) {
+    let reserve = NOTE_RESERVE_BYTES.min(room / 2);
+    let half = (room.saturating_sub(reserve) / 2).min(EXCERPT_BYTES);
+    let head_to = clip_head_lines(text, head_end(text, half), MODEL_RESULT_LINES / 2);
+    let tail_from =
+        clip_tail_lines(text, tail_start(text, half), MODEL_RESULT_LINES / 2).max(head_to);
+    let (head, tail) = (&text[..head_to], &text[tail_from..]);
     out.push_str(head);
     if !out.ends_with('\n') {
         out.push('\n');
     }
+    let omitted = &text[head_to..tail_from];
     out.push_str(&format!(
-        "…（正文 {} 字节 / {} 行，超过单条结果上限（{} / {} 行），只给了开头 {} 字节；\
-         其余在下面的完整输出里，用 read 的 start_line/line_count 分段读，或用 rg 搜要的那几行）…\n",
+        "…（中间省略 {} 行 / {}：正文共 {} 字节 / {} 行，超过单条结果上限（{} / {} 行），只给了头 {} 与尾 {}；\
+         全文在下面的完整输出里，用 sed -n 按行读，或用 rg 搜要的那几行）…\n",
+        omitted.lines().count(),
+        bytes(omitted.len() as u64),
         text.len(),
         text.lines().count(),
         bytes(limit as u64),
         MODEL_RESULT_LINES,
-        head.len()
+        bytes(head.len() as u64),
+        bytes(tail.len() as u64),
     ));
+    out.push_str(tail);
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+}
+
+/// 头的终点再按行数收一次：不超过 `max_lines` 行。
+fn clip_head_lines(text: &str, end: usize, max_lines: usize) -> usize {
+    match text[..end]
+        .match_indices('\n')
+        .nth(max_lines.saturating_sub(1))
+    {
+        Some((at, _)) => end.min(at + 1),
+        None => end,
+    }
+}
+
+/// 尾的起点再按行数收一次：不超过 `max_lines` 行。
+fn clip_tail_lines(text: &str, start: usize, max_lines: usize) -> usize {
+    let last = text.len().saturating_sub(1);
+    let mut seen = 0;
+    for (at, byte) in text.bytes().enumerate().rev() {
+        if at < start {
+            break;
+        }
+        if byte == b'\n' && at < last {
+            seen += 1;
+            if seen == max_lines {
+                return start.max(at + 1);
+            }
+        }
+    }
+    start
 }
 
 /// 头 → 省略那条 → 尾，结尾补齐换行。
@@ -220,14 +271,13 @@ fn header(facts: &ToolResultFacts<'_>) -> String {
 
 /// 「完整输出在哪」——只有在**确实还有更多**的时候才印，否则那行就是对正文的噪音。
 ///
-/// 印的是 `artifact://` **入口**（§4.7）：模型把它原样交给 `read` 就拿到了完整正文，而
-/// 绝对路径既是这台机器的事、又把"这是**这个会话自己的**哪一次落盘"说漏了——一句话在两处
-/// 说同一件事，改一处就会漏一处。run / call / attempt 从**落盘事实**（引用里那个 Session
+/// 有 Session 目录就印**绝对路径**（脚本里的 shell 直接 `sed -n` / `rg`）；没有就印
+/// `artifact://` 入口（§4.7，原样交给 `read`）。两种写法都只从**落盘事实**（引用里那个 Session
 /// 相对路径）里取，所以刚跑完与重启之后回放拿到的是同一串字节。
 fn recall(facts: &ToolResultFacts<'_>) -> String {
     let mut out = format!(
         "完整输出：{}",
-        where_to_read(facts.output.path(), OutputFile::Result)
+        where_to_read(facts.session_root, facts.output.path(), OutputFile::Result)
     );
     let mut streams: Vec<String> = Vec::new();
     for (file, stream) in [
@@ -235,7 +285,7 @@ fn recall(facts: &ToolResultFacts<'_>) -> String {
         (OutputFile::Stderr, facts.stderr),
     ] {
         if let Some(stream) = stream {
-            streams.push(where_to_read(&stream.path, file));
+            streams.push(where_to_read(facts.session_root, &stream.path, file));
         }
     }
     if !streams.is_empty() {
@@ -245,12 +295,17 @@ fn recall(facts: &ToolResultFacts<'_>) -> String {
     out
 }
 
-/// 引用里那个 Session 相对路径 → 模型能直接 `read` 的入口；认不出来时如实给相对路径。
+/// 引用里那个 Session 相对路径 → 模型能直接读的位置：有 Session 目录是绝对路径，否则是
+/// `read` 的入口；认不出来时如实给相对路径。
 ///
 /// **不编**：`output_uri` 认不出来（形状不是 `tool-output/<run>/<call>/<attempt>/<文件>`、
 /// 或者最后那一段不是这个文件）就说明这份引用不是我们落盘的那一次，这时给一个"看起来像
-/// 资源"的 URI 才是撒谎——那会让模型拿着一个读不回来的东西去试。
-fn where_to_read(path: &str, file: OutputFile) -> String {
+/// 资源"的 URI 才是撒谎——那会让模型拿着一个读不回来的东西去试。绝对路径不挑形状：路径是
+/// 引用自己带的事实。
+fn where_to_read(session_root: Option<&Path>, path: &str, file: OutputFile) -> String {
+    if let Some(root) = session_root {
+        return root.join(path).display().to_string();
+    }
     match output_uri(path, file) {
         Some(uri) => uri.to_string(),
         None => format!("{path}（相对 Session 目录）"),
@@ -274,7 +329,7 @@ fn output_uri(path: &str, file: OutputFile) -> Option<ResourceUri> {
     })
 }
 
-/// 这一轮**产出**的文件：一行一个，印 `artifact://files/…` 入口与大小。
+/// 这一轮**产出**的文件：一行一个，印绝对路径（没有 Session 目录时是 `artifact://files/…` 入口）与大小。
 ///
 /// **不印正文**：产物多半是二进制或很大的东西，抄进上下文就是把预算花在"再说一遍"上
 /// （§8.3 的老规矩：省略不等于丢失，正文按引用去 `read`）。没有这一句，模型根本不知道
@@ -288,7 +343,11 @@ fn artifacts(facts: &ToolResultFacts<'_>) -> String {
         let Some(uri) = crate::types::artifact_uri(&artifact.path) else {
             continue;
         };
-        out.push_str(&format!("产物：{uri}（{}）\n", bytes(artifact.size)));
+        let place = match facts.session_root {
+            Some(root) => root.join(&artifact.path).display().to_string(),
+            None => uri.to_string(),
+        };
+        out.push_str(&format!("产物：{place}（{}）\n", bytes(artifact.size)));
     }
     out
 }
@@ -451,6 +510,7 @@ mod tests {
             stderr: None,
             artifacts: &[],
             images: &[],
+            session_root: None,
         }
     }
 
@@ -623,9 +683,9 @@ mod tests {
         assert!(!printed.contains("artifact://"), "{printed}");
     }
 
-    /// 放不下的结果每个工具都一样：开头预览 + 一行写明裁了多少、为什么 + 完整输出的入口。
+    /// 放不下的结果每个工具都一样：头尾各一段 + 中间一行写明省了多少、为什么 + 完整输出的入口。
     #[test]
-    fn an_oversized_result_gets_a_visible_head_preview_for_every_tool() {
+    fn an_oversized_result_keeps_head_and_tail_for_every_tool() {
         let text = format!("HEAD\n{}TAIL\n", "middle\n".repeat(200));
         for tool in ["bash", "shell", "read", "rg"] {
             let oversized = ToolResultFacts {
@@ -634,17 +694,79 @@ mod tests {
             };
             let printed = project(&oversized, &budget(400));
             assert!(printed.contains("HEAD\nmiddle\n"), "要留开头：{printed}");
-            assert!(!printed.contains("TAIL"), "预览只有开头：{printed}");
+            assert!(printed.contains("middle\nTAIL\n"), "要留结尾：{printed}");
             assert!(
-                printed.contains(&format!(
-                    "…（正文 {} 字节 / 202 行，超过单条结果上限",
-                    text.len()
-                )),
+                printed.contains("…（中间省略 ") && printed.contains("超过单条结果上限"),
                 "裁剪要写在正文里：{printed}"
             );
+            assert!(
+                printed.contains(&format!("正文共 {} 字节 / 202 行", text.len())),
+                "{printed}"
+            );
             assert!(printed.contains("完整输出：artifact://"), "{printed}");
-            assert!(printed.len() <= 400 + 400, "{printed}");
         }
+    }
+
+    /// 大结果：头尾各 12 KiB 的整行，中间那一行数得出省了多少行，路径是绝对路径。
+    #[test]
+    fn a_large_result_keeps_whole_line_head_and_tail_and_names_an_absolute_path() {
+        let root = PathBuf::from("/home/yi/.komo/sessions/sess-1");
+        let text = lines(2000);
+        let printed = project(
+            &ToolResultFacts {
+                session_root: Some(&root),
+                ..facts(Some(&text), Some(&STDOUT))
+            },
+            &budget(DEFAULT_MODEL_RESULT_BYTES),
+        );
+        assert!(printed.contains("line 0000: "), "{printed}");
+        assert!(printed.contains("line 1999: "), "{printed}");
+        assert!(!printed.contains("line 1000: "), "{printed}");
+        assert!(printed.contains("…（中间省略 "), "{printed}");
+        let head = printed.split("…（中间省略").next().unwrap();
+        assert!(
+            head.len() <= EXCERPT_BYTES + 64,
+            "头不超过 12 KiB：{}",
+            head.len()
+        );
+        assert!(head.ends_with("x\n"), "头停在整行上：{head:?}");
+        assert!(
+            printed.contains(
+                "完整输出：/home/yi/.komo/sessions/sess-1/tool-output/run-1/call-7/attempt-1/output.json"
+            ),
+            "{printed}"
+        );
+        assert!(
+            printed.contains(
+                "流：/home/yi/.komo/sessions/sess-1/tool-output/run-1/call-7/attempt-1/stdout.txt"
+            ),
+            "{printed}"
+        );
+        assert!(!printed.contains("artifact://"), "{printed}");
+        assert!(
+            printed.len() <= DEFAULT_MODEL_RESULT_BYTES,
+            "{}",
+            printed.len()
+        );
+    }
+
+    /// 产物也印绝对路径；没有 Session 目录才退回 `artifact://` 入口。
+    #[test]
+    fn artifacts_are_named_by_absolute_path_when_the_session_root_is_known() {
+        let root = PathBuf::from("/data/sessions/sess-1");
+        let artifacts = [reference("artifacts/run-1/报告.md", 13)];
+        let printed = project(
+            &ToolResultFacts {
+                artifacts: &artifacts,
+                session_root: Some(&root),
+                ..facts(Some("写完了\n"), None)
+            },
+            &budget(1024),
+        );
+        assert!(
+            printed.contains("产物：/data/sessions/sess-1/artifacts/run-1/报告.md（13 B）"),
+            "{printed}"
+        );
     }
 
     /// 配置写得比上限大也不放大：超过后端那条线的结果会被整条换掉，那时谁都看不见裁剪。
@@ -657,7 +779,9 @@ mod tests {
             printed.contains("超过单条结果上限（30.0 KB / 2000 行）"),
             "{printed}"
         );
-        assert!(!printed.contains("line 0999: "), "{printed}");
+        assert!(printed.contains("line 0000: "), "{printed}");
+        assert!(printed.contains("line 0999: "), "尾巴留着：{printed}");
+        assert!(!printed.contains("line 0500: "), "中间被省略：{printed}");
     }
 
     /// 不管正文多大、长什么样，交给模型的那一份都在上限之内——裁剪只发生在 komo 这里。
@@ -706,7 +830,7 @@ mod tests {
             printed.starts_with("[python · 完成 · 1.2s · stdout 400 B]\nHEAD\n"),
             "{printed}"
         );
-        assert!(!printed.contains("TAIL"), "{printed}");
+        assert!(printed.contains("TAIL"), "{printed}");
         assert!(
             printed.ends_with(
                 "完整输出：artifact://run-1/call-7/attempt-1/result（流：artifact://run-1/call-7/attempt-1/stdout）\n"
@@ -719,20 +843,23 @@ mod tests {
     fn default_model_limits_stay_under_the_backend_cap() {
         assert_eq!(DEFAULT_MODEL_RESULT_BYTES, 30 * 1024);
         assert_eq!(MODEL_RESULT_LINES, 2000);
-        assert_eq!(PREVIEW_BYTES, 2 * 1024);
+        assert_eq!(EXCERPT_BYTES, 12 * 1024);
     }
 
     #[test]
-    fn a_single_long_line_previews_on_a_char_boundary() {
+    fn a_single_long_line_is_cut_on_char_boundaries() {
         let text = "汉".repeat(30_000);
         let printed = project(
             &facts(Some(&text), None),
             &budget(DEFAULT_MODEL_RESULT_BYTES),
         );
-        let head = printed.lines().nth(1).expect("抬头之后是预览");
-        assert!(!head.is_empty(), "有正文就不给空预览");
-        assert!(head.len() <= PREVIEW_BYTES && head.len() > PREVIEW_BYTES - 3);
+        let head = printed.lines().nth(1).expect("抬头之后是头");
+        assert!(!head.is_empty(), "有正文就不给空摘录");
+        assert!(head.len() <= EXCERPT_BYTES && head.len() > EXCERPT_BYTES - 3);
         assert!(head.chars().all(|ch| ch == '汉'), "{head}");
+        let tail = printed.lines().rev().nth(1).expect("尾在完整输出那行之前");
+        assert!(tail.len() <= EXCERPT_BYTES && tail.len() > EXCERPT_BYTES - 3);
+        assert!(tail.chars().all(|ch| ch == '汉'), "{tail}");
     }
 
     #[test]
@@ -744,9 +871,11 @@ mod tests {
             &budget(DEFAULT_MODEL_RESULT_BYTES),
         );
         assert!(printed.contains("\n0\n1\n"), "{printed}");
-        assert!(!printed.contains("\n2000\n"), "{printed}");
+        assert!(printed.contains("\n1999\n2000\n"), "尾巴留着：{printed}");
+        assert!(!printed.contains("\n1000\n"), "中间那一行被省略：{printed}");
+        assert!(printed.contains("中间省略 1 行"), "{printed}");
         assert!(
-            printed.contains(&format!("…（正文 {} 字节 / 2001 行，", text.len())),
+            printed.contains(&format!("正文共 {} 字节 / 2001 行", text.len())),
             "{printed}"
         );
     }
@@ -825,7 +954,7 @@ mod tests {
 
         // 预览停在整行上，裁剪说明单独占一行，不和预览挤在一起。
         let printed = project(&facts(Some(&text), None), &budget(1000));
-        assert!(printed.contains("x\n…（正文 "), "{printed}");
+        assert!(printed.contains("x\n…（中间省略 "), "{printed}");
     }
 
     #[test]

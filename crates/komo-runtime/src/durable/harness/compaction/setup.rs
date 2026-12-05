@@ -6,40 +6,41 @@
 //! 设置取 `[compaction]` 的默认值、摘要用这一轮的模型与 pi 的结构化摘要提示——所以没有接
 //! 配置的测试替身与 D4b 的钩子都照旧能用，溢出恢复也照样救（它不看 `enabled`，同旧实现）。
 
-use std::time::Duration;
-
-use komo_kernel::compaction::CompactionEconomics;
 use komo_kernel::protocol::config::CompactionConfig;
 use komo_kernel::types::model::ModelConfig;
 
 use crate::durable::harness::hooks::RetryPolicy;
 
-/// 决策的设置：当前配置里的 `[compaction]`，加后台阈值。
+/// 决策的设置：当前配置里的 `[compaction]`。只有窗口保护与摘要的尺寸，没有缓存账的旋钮
+/// （`docs/lean.md` §4.6）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompactionSettings {
-    pub economics: CompactionEconomics,
-    pub cache_write_read_ratio: Option<f64>,
-    /// `[compaction] cache_ttl_secs`：上一次回复距今超过它就算缓存已冷。
-    pub cache_ttl: Duration,
     pub keep_recent_tokens: u64,
     pub memo_tokens: u64,
-    /// `[compaction] max_context_tokens`：到了就按贴着窗口处理（`effective_window`）。
+    /// `[compaction] max_context_tokens`：到了就按贴着窗口处理（与窗口乘 `window_ratio` 取先到的）。
     pub max_context_tokens: u64,
-    /// 后台阈值（pi-durable §8.7 的 `backgroundTokens`）：上下文到
-    /// `阻塞阈值 - background_tokens` 就在后台起一个压缩，不挡当前轮。0 = 不启用。
-    pub background_tokens: u64,
+    /// `[compaction] window_ratio`：上下文到模型窗口的这一成就按贴着窗口处理。
+    pub window_ratio: f64,
+}
+
+impl CompactionSettings {
+    /// 窗口保护的阈值：上下文到这么多 token 就先衰减、不够再压。
+    pub fn threshold(&self, model: &ModelConfig) -> u64 {
+        komo_kernel::compaction::threshold(
+            model.context_window,
+            self.max_context_tokens,
+            self.window_ratio,
+        )
+    }
 }
 
 impl From<&CompactionConfig> for CompactionSettings {
     fn from(config: &CompactionConfig) -> Self {
         Self {
-            economics: config.economics(),
-            cache_write_read_ratio: Some(config.cache_write_read_ratio),
-            cache_ttl: Duration::from_secs(config.cache_ttl_secs),
             keep_recent_tokens: config.keep_recent_tokens,
             memo_tokens: config.memo_token_estimate,
             max_context_tokens: config.max_context_tokens,
-            background_tokens: 0,
+            window_ratio: config.window_ratio,
         }
     }
 }
@@ -82,7 +83,7 @@ impl Default for SummaryPrompt {
 /// 压缩钩子交回的全部。
 #[derive(Clone)]
 pub struct CompactionSetup {
-    /// 在线压缩（阻塞与后台）开着没有。衰减不看它；溢出恢复也不看它。
+    /// 在线压缩开着没有。衰减不看它；溢出恢复也不看它。
     pub enabled: bool,
     pub settings: CompactionSettings,
     /// 摘要请求用的模型（含 effort）。

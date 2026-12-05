@@ -474,6 +474,7 @@ impl ToolTask {
             },
             conversation: env.conversation,
             sandbox: env.sandbox,
+            look_around: env.look_around,
         })
     }
 

@@ -1079,5 +1079,13 @@
   "goal_wake_automation": "automation #{id}",
   "goal_wake_cron": "重复的 automation {id}",
   "goal_wake_worker": "worker #{id}",
-  "goal_wake_monitor": "监听 #{id}"
+  "goal_wake_monitor": "监听 #{id}",
+  "suggestions_title": "建议",
+  "suggestions_accept": "采纳",
+  "suggestions_dismiss": "忽略",
+  "suggestions_busy": "处理中……",
+  "suggestions_error": "操作失败：{message}",
+  "suggestions_accepted": "已发进主对话",
+  "suggestions_link": "查看链接",
+  "suggestions_item": "Item：{title}"
 }

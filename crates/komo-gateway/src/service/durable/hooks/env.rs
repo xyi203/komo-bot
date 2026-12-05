@@ -128,6 +128,12 @@ pub(crate) fn build(
     };
     drop(skills);
 
+    let look_around = resolved.is_look_around();
+    let sandbox = if look_around {
+        komo_kernel::types::agent::SandboxMode::ReadOnly
+    } else {
+        resolved.profile.sandbox
+    };
     let conversation = resolved.is_conversation();
     let detach_after = (config.execution.detach_after_secs > 0 && conversation)
         .then(|| Duration::from_secs(config.execution.detach_after_secs));
@@ -151,7 +157,8 @@ pub(crate) fn build(
         images: Some(Arc::new(SessionImages {
             paths: session_paths,
         })),
-        sandbox: resolved.profile.sandbox,
+        sandbox,
+        look_around,
         script: ScriptLimits {
             max: Duration::from_secs(if resolved.is_task() {
                 config.execution.worker_script_timeout_max_secs

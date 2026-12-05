@@ -33,6 +33,7 @@ pub use repos::legacy_memory::seed_legacy_memory;
 pub use repos::legacy_memory::{LegacyMemory, list_legacy_memories};
 pub use repos::matter::TursoMatterRepo;
 pub use repos::push::{NewPushSubscription, PushSubscription, TursoPushRepo};
+pub use repos::suggestion::TursoSuggestionRepo;
 pub use session_dir::SessionPaths;
 pub use tool_output::FileToolOutputStore;
 

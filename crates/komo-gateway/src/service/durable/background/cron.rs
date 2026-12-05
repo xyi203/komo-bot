@@ -89,7 +89,11 @@ pub(crate) fn alias_of(config: &ConfigSnapshot, model: &ModelConfig) -> Option<S
 /// 触发建出来的会话：`kind = cron`，`komo.agent` 带这个 Job 的覆盖。
 fn new_session(config: &ConfigSnapshot, spec: &FireSpec) -> Result<NewSession, CronError> {
     let job = &spec.job;
-    let mut new = NewSession::new(config.agent.default_agent.clone())
+    let agent = crate::service::look_around::agent_of_look_around_job(job.id.as_str())
+        .filter(|id| config.agent.get(id).is_some())
+        .map(str::to_owned)
+        .unwrap_or_else(|| config.agent.default_agent.clone());
+    let mut new = NewSession::new(agent)
         .kind(SessionKind::Cron)
         .title(job.name.clone())
         .source(format!("cron:{}", job.id));
@@ -194,9 +198,19 @@ impl DurableCronTarget {
         new: NewSession,
         spec: &FireSpec,
     ) -> Result<FiredRef, CronError> {
-        let text = with_skills(&self.state, &spec.job)?;
+        let is_look_around =
+            crate::service::look_around::agent_of_look_around_job(spec.job.id.as_str());
+        let text = match is_look_around {
+            Some(agent_id) => {
+                crate::service::look_around::build_prompt(&self.state, agent_id).await
+            }
+            None => with_skills(&self.state, &spec.job)?,
+        };
         let hash = ContentHash::of_str(&text).to_string();
         let mut data = input_data(spec, &hash);
+        if is_look_around.is_some() {
+            data["lookAround"] = json!(true);
+        }
         if !spec.job.skills.is_empty() {
             data["skills"] = json!(spec.job.skills);
         }

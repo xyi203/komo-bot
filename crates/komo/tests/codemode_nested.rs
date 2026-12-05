@@ -229,6 +229,7 @@ impl World {
             outputs: Arc::new(MemOutputStore::new()),
             images: None,
             sandbox: Default::default(),
+            look_around: false,
             script: komo_runtime::durable::harness::ScriptLimits::home(),
         };
         let hooks = Arc::new(Hooks {

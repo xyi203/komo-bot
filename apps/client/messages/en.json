@@ -1085,5 +1085,13 @@
   "goal_wake_automation": "Automation #{id}",
   "goal_wake_cron": "Recurring automation {id}",
   "goal_wake_worker": "Worker #{id}",
-  "goal_wake_monitor": "Monitor #{id}"
+  "goal_wake_monitor": "Monitor #{id}",
+  "suggestions_title": "Suggestions",
+  "suggestions_accept": "Accept",
+  "suggestions_dismiss": "Dismiss",
+  "suggestions_busy": "Working…",
+  "suggestions_error": "Failed: {message}",
+  "suggestions_accepted": "Sent to main chat",
+  "suggestions_link": "Open link",
+  "suggestions_item": "Item: {title}"
 }

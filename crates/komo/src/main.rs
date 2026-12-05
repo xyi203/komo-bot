@@ -82,6 +82,16 @@ enum Command {
         #[command(subcommand)]
         action: orchestrate::AutomationCommand,
     },
+    /// 主动看看（Look around）配置：开关、频率、仅工作日、关注点（docs/lean.md §7.8）。
+    LookAround {
+        #[command(subcommand)]
+        action: orchestrate::LookAroundCommand,
+    },
+    /// 主动看看的建议：提出、查看、采纳、忽略（docs/lean.md §7.8）。
+    Suggest {
+        #[command(subcommand)]
+        action: orchestrate::SuggestCommand,
+    },
     /// 监听（`monitor` 工具挂的、转后台的 bash，docs/monitor.md）：清单与停下。
     Monitor {
         #[command(subcommand)]
@@ -518,10 +528,12 @@ async fn dispatch(cli: Cli, home: &Path) -> Result<Option<String>, String> {
             let client = connect::connect(home).await?;
             operator(other, &client).await.map(Some)
         }
-        // 在 Run 里管 automation：同样只连本机。
+        // 在 Run 里管 automation / look-around：同样只连本机。
         other
-            if matches!(other, Command::Automation { .. })
-                && orchestrate::Identity::from_env().is_some() =>
+            if matches!(
+                other,
+                Command::Automation { .. } | Command::LookAround { .. } | Command::Suggest { .. }
+            ) && orchestrate::Identity::from_env().is_some() =>
         {
             let client = connect::connect(home).await?;
             operator(other, &client).await.map(Some)
@@ -540,6 +552,7 @@ fn runs_in_a_run(command: &Command) -> bool {
         Command::Worker { action } => orchestrate::needs_run(action),
         Command::Monitor { action } => matches!(action, MonitorCommand::Start { .. }),
         Command::Context { .. } => true,
+        Command::Suggest { action } => matches!(action, orchestrate::SuggestCommand::Add { .. }),
         _ => false,
     }
 }
@@ -620,6 +633,8 @@ async fn operator(command: Command, client: &komo_client::KomoClient) -> Result<
         Command::Worker { action } => orchestrate::worker(client, action).await,
         Command::Context { action } => orchestrate::context(client, action).await,
         Command::Automation { action } => orchestrate::automation(client, action).await,
+        Command::LookAround { action } => orchestrate::look_around(client, action).await,
+        Command::Suggest { action } => orchestrate::suggest(client, action).await,
         Command::Item { action } => matters::goal(client, action).await,
         Command::Area { action } => matters::area(client, action).await,
         Command::Config { action } => match action {

@@ -485,6 +485,52 @@ impl KomoClient {
         self.get("/v1/automations/area-migration").await
     }
 
+    pub async fn set_look_around(
+        &self,
+        request: &LookAroundSetRequest,
+    ) -> ClientResult<CommandReply> {
+        self.send(|client| client.http.put(client.url("/v1/look-around")).json(request))
+            .await
+    }
+
+    pub async fn add_suggestion(
+        &self,
+        request: &SuggestionAddRequest,
+    ) -> ClientResult<CommandReply> {
+        self.post("/v1/suggestions", request).await
+    }
+
+    pub async fn list_suggestions(
+        &self,
+        agent: Option<&str>,
+        all: bool,
+    ) -> ClientResult<SuggestionListResponse> {
+        let mut params: Vec<(&str, String)> = Vec::new();
+        if let Some(agent) = agent {
+            params.push(("agent", agent.to_owned()));
+        }
+        if all {
+            params.push(("all", "true".into()));
+        }
+        self.get_with("/v1/suggestions", &params).await
+    }
+
+    pub async fn accept_suggestion(&self, id: &str) -> ClientResult<SuggestionActReply> {
+        self.post(
+            &format!("/v1/suggestions/{}/accept", path_segment(id)),
+            &serde_json::json!({}),
+        )
+        .await
+    }
+
+    pub async fn dismiss_suggestion(&self, id: &str) -> ClientResult<SuggestionActReply> {
+        self.post(
+            &format!("/v1/suggestions/{}/dismiss", path_segment(id)),
+            &serde_json::json!({}),
+        )
+        .await
+    }
+
     /// 停下一个任务（`komo worker stop`）：会话 id 或短号。答停下之后的任务行。
     pub async fn stop_task(&self, id: &str) -> ClientResult<TaskSummary> {
         self.post(

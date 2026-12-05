@@ -14,7 +14,9 @@ use komo_kernel::protocol::config::{
     KeyPath, McpExposure, McpServerConfig, McpTransport, MemoryConfig, OidcConfig, PathsConfig,
     PushConfig, SourceFile, StartOnly, TelegramConfig, TypesafeConfig,
 };
-use komo_kernel::types::agent::{AgentConfig, AgentProfile, MemoryMode, SandboxMode};
+use komo_kernel::types::agent::{
+    AgentConfig, AgentProfile, LookAroundConfig, LookAroundFrequency, MemoryMode, SandboxMode,
+};
 use komo_kernel::types::memory::MemoryScopeParseError;
 use komo_kernel::types::model::{
     CatalogModel, Effort, EmbeddingConfig, ModelCatalog, ModelConfig, ModelPrice, ModelType,
@@ -364,6 +366,29 @@ impl CompactionSection {
     }
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct LookAroundSection {
+    pub enabled: Option<bool>,
+    pub every: Option<LookAroundFrequency>,
+    pub weekdays_only: Option<bool>,
+    pub focus: Option<String>,
+}
+
+impl LookAroundSection {
+    fn into_config(self) -> LookAroundConfig {
+        let base = LookAroundConfig::default();
+        LookAroundConfig {
+            enabled: self.enabled.unwrap_or(base.enabled),
+            every: self.every.unwrap_or(base.every),
+            weekdays_only: self.weekdays_only.unwrap_or(base.weekdays_only),
+            focus: self
+                .focus
+                .map(|text| text.trim().to_string())
+                .filter(|text| !text.is_empty()),
+        }
+    }
+}
+
 /// `[agents.<id>]`：一个助手的长期定义（§四）。键省着写——缺的就是"用默认"。
 #[derive(Debug, Default, Deserialize)]
 pub(super) struct AgentSection {
@@ -380,6 +405,8 @@ pub(super) struct AgentSection {
     pub sandbox: SandboxMode,
     pub max_cost_usd: Option<f64>,
     pub daily_cost_usd: Option<f64>,
+    #[serde(default)]
+    pub look_around: Option<LookAroundSection>,
 }
 
 /// `[mcp.servers.<name>]`（`docs/mcp.md`）。`command` 与 `url` 恰好写一个。
@@ -497,6 +524,10 @@ impl AgentSection {
             sandbox: self.sandbox,
             max_cost_usd: self.max_cost_usd,
             daily_cost_usd: self.daily_cost_usd,
+            look_around: self
+                .look_around
+                .map(LookAroundSection::into_config)
+                .unwrap_or_default(),
         })
     }
 }

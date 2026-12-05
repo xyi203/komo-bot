@@ -7,6 +7,7 @@ import type {
   SessionChanges,
   SessionListResponse,
   SessionSummary,
+  SuggestionListResponse,
   WireEvent,
 } from "@komo/protocol";
 import { useInfiniteQuery, useQuery, useQueryClient, type InfiniteData, type QueryClient } from "@tanstack/react-query";
@@ -30,6 +31,7 @@ import type { SessionTree } from "./types";
 /** 对话列：主对话 + 支线，每行带最后一句话与是否在等你 / 在跑，另给等你的总数。 */
 export const fetchChats = () => get<ChatListResponse>("/v1/chats");
 export const fetchArchivedChats = () => get<ChatListResponse>("/v1/chats?archived=true");
+export const fetchSuggestions = () => get<SuggestionListResponse>("/v1/suggestions");
 export const fetchHealth = () => get<HealthResponse>("/healthz");
 /** 全部会话，一次取完（不带 `limit`）。 */
 export const fetchSessions = (all = false) =>
@@ -309,4 +311,12 @@ export function useSessionEvents(session: string) {
     stream,
     reload: () => void query.refetch(),
   };
+}
+
+export function useSuggestions() {
+  return useQuery({
+    queryKey: keys.suggestions,
+    queryFn: fetchSuggestions,
+    refetchInterval: 30_000,
+  });
 }

@@ -657,6 +657,8 @@ impl BashTool {
             "KOMO_RUN".into(),
             ctx.input_run.as_ref().unwrap_or(&ctx.run).to_string(),
         );
+        // 这一次 shell 调用的身份：命令行的"同一条命令再来一遍"（`--again`）靠它与重试区分。
+        env.insert("KOMO_CALL".into(), ctx.call.to_string());
         env
     }
 }

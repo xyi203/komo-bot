@@ -8,6 +8,7 @@
 //! 命中 0 行与 1 行不可区分，§8.2 那张表）。
 
 pub mod auth;
+pub mod automation;
 pub mod cron;
 pub mod cron_backfill;
 pub mod legacy_memory;

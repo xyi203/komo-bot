@@ -7,7 +7,9 @@
 use axum::extract::{Path, Query, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use komo_kernel::protocol::http::{MonitorListQuery, MonitorListResponse, MonitorSummary};
+use komo_kernel::protocol::http::{
+    CommandReply, MonitorListQuery, MonitorListResponse, MonitorStartRequest, MonitorSummary,
+};
 use komo_kernel::types::handle::{parse_handle, short_handle};
 use komo_kernel::types::ids::SessionId;
 use komo_runtime::durable::harness::orchestration::monitor::{self, MonitorState};
@@ -22,8 +24,18 @@ const COMMAND_CHARS: usize = 120;
 
 pub fn routes() -> Router<Api> {
     Router::new()
-        .route("/v1/monitors", get(list))
+        .route("/v1/monitors", get(list).post(start))
         .route("/v1/monitors/{handle}/stop", post(stop))
+}
+
+/// `POST /v1/monitors`：Run 里的命令行挂一个监听（`komo monitor start`）。
+async fn start(
+    State(api): State<Api>,
+    Json(request): Json<MonitorStartRequest>,
+) -> ApiResult<Json<CommandReply>> {
+    Ok(Json(
+        super::orchestrate::monitor_start(&api.state, request).await?,
+    ))
 }
 
 /// 停一个监听（短号，带不带 `#` 都行）。已结束的再停是空操作，照样答它现在的样子。

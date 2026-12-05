@@ -398,6 +398,7 @@ fn spawn_after_exit(komo_home: &Path, what: Deferred) -> Result<String, UnitErro
         .arg(std::process::id().to_string())
         .env_remove("KOMO_RUN")
         .env_remove("KOMO_SESSION")
+        .env_remove("KOMO_CALL")
         .stdin(Stdio::null())
         .stdout(output())
         .stderr(output())

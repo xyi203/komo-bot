@@ -272,6 +272,12 @@ impl Tx {
         self.has_table_write = true;
     }
 
+    /// 取一个新的全局递增编号（监听的句柄这类不挂在任何记录上的身份用）。
+    pub async fn mint_id(&mut self) -> Result<u64, DurableError> {
+        let id: TaskId = self.storage.mint().await?;
+        Ok(id.get())
+    }
+
     async fn require_conversation(&self, id: ConversationId) -> Result<(), DurableError> {
         if self.conversations.iter().any(|record| record.id == id) {
             return Ok(());

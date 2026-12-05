@@ -1985,6 +1985,7 @@ dependencies = [
  "komo-kernel",
  "komo-llm",
  "komo-runtime",
+ "komo-store",
  "komo-tools",
  "opentelemetry",
  "opentelemetry-otlp",

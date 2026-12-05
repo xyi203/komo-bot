@@ -1,5 +1,9 @@
 //! `CronRepo`：调度器 + Gateway API 共用（§10），**读写目标（`matters`）上的定时列**。
 //!
+//! **遗留（2026-12）**：运行时已经改读独立的 `automations` 表（[`super::automation::TursoAutomationRepo`]），
+//! 这个实现只剩触发记录（`cron_firings`，新实现直接委托过来）、回填的测试与迁移前的老形状可读；
+//! 阶段 6 清理时删掉定时列相关的部分。
+//!
 //! 定时并进了目标（`docs/redesign.md` P8）：一个 [`CronJob`] 就是一个带定时的目标，`id` 是目标
 //! id、`name` 是目标标题。定时的内容在 `matters.schedule`（JSON，[`ScheduleDef`]），启停、下一次
 //! 时间、上次错误是三个独立的列；`next_run_at` 带索引（`matters_next_run`），[`CronRepo::due`]
@@ -73,7 +77,7 @@ pub struct ScheduleDef {
 }
 
 impl ScheduleDef {
-    fn of(job: &CronJob) -> ScheduleDef {
+    pub(crate) fn of(job: &CronJob) -> ScheduleDef {
         ScheduleDef {
             version: job.version.max(1),
             trigger: job.trigger.clone(),
@@ -99,14 +103,14 @@ pub fn firing_id(job: &CronJobId, scheduled_at: Timestamp) -> String {
 
 /// 目标此刻还在追踪：进行中 / 等待中。搁置与结案的目标，定时不触发（`docs/redesign.md`
 /// §2.2「状态映射」：搁置 / 完成 / 放弃 → 不再追踪）。
-fn tracked(state: &str) -> bool {
+pub(crate) fn tracked(state: &str) -> bool {
     matches!(
         state.parse::<MatterState>(),
         Ok(MatterState::Active | MatterState::Waiting)
     )
 }
 
-fn not_a_goal(id: &str) -> StoreError {
+pub(crate) fn not_a_goal(id: &str) -> StoreError {
     StoreError::NotFound {
         what: format!("目标 {id}"),
     }
@@ -503,6 +507,7 @@ fn job_from_row(row: &MatterRow) -> Result<Option<CronJob>, StoreError> {
         max_rounds: def.max_rounds,
         next_run_at: from_ts_opt(row.next_run_at),
         last_error: row.last_error.clone(),
+        item: None,
     }))
 }
 
@@ -563,6 +568,7 @@ mod tests {
             notify: Default::default(),
             next_run_at: Some(NOW - jiff::SignedDuration::from_mins(1)),
             last_error: None,
+            item: None,
         }
     }
 

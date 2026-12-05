@@ -49,6 +49,10 @@ pub use session::*;
 pub mod matter;
 pub use matter::*;
 
+#[path = "orchestrate.rs"]
+pub mod orchestrate;
+pub use orchestrate::*;
+
 use super::config::{ConfigIssue, KeyPath, McpExposure, SourceFile};
 use crate::types::ids::{CronJobId, MatterId, RequestKey, RunId, Seq, SessionId};
 use crate::types::memory::MemoryScope;

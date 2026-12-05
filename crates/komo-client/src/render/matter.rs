@@ -5,7 +5,9 @@
 //! 超期按响应里 Gateway 的今天读（`Matter::is_overdue`），不按本机时区再算。
 
 use jiff::civil::Date;
-use komo_kernel::protocol::http::{MatterDetail, MatterListResponse, TaskState, TaskSummary};
+use komo_kernel::protocol::http::{
+    MatterDetail, MatterListResponse, TaskListResponse, TaskState, TaskSummary,
+};
 use komo_kernel::types::matter::{Matter, MatterKind, MatterState};
 
 use super::{evidence_ref, provenance, schedule_brief, schedule_lines, stamp};
@@ -227,6 +229,33 @@ pub fn task_stopped(task: &TaskSummary) -> String {
         flat(&task.title),
         state_word(task.state)
     )
+}
+
+/// `komo worker list`：一个 worker 一行，`#短号 状态 · 「标题」 · N 轮 · M 个监听`。
+pub fn worker_list(response: &TaskListResponse) -> String {
+    if response.tasks.is_empty() {
+        return "没有 worker".into();
+    }
+    response
+        .tasks
+        .iter()
+        .map(|task| {
+            let mut line = format!(
+                "#{} {} · 「{}」",
+                task.handle,
+                state_word(task.state),
+                flat(&task.title)
+            );
+            if let Some(rounds) = task.rounds {
+                line.push_str(&format!(" · {rounds} 轮"));
+            }
+            if task.monitors > 0 {
+                line.push_str(&format!(" · {} 个监听", task.monitors));
+            }
+            line
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn state_word(state: TaskState) -> &'static str {

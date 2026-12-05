@@ -1,7 +1,9 @@
-//! 监听（`docs/monitor.md`）：`monitor` 挂上的脚本每出一行，就作为一条内部输入交回挂它的
-//! 会话；脚本收尾时交回一条结束消息；`monitor_stop` 停掉它；Gateway 重启时监听中断并
-//! 告诉会话，不自动重挂——除非挂的时候声明了 `resume_after_restart`。
+//! 监听（`docs/monitor.md`）：脚本每出一行，就作为一条内部输入交回挂它的会话；脚本收尾时交回
+//! 一条结束消息；`monitor_stop` 停掉它；Gateway 重启时监听中断并告诉会话，不自动重挂——除非挂的
+//! 时候声明了 `--resume-after-restart`。
 //!
+//! 挂监听走**真的 `komo monitor start` 命令行**（模型的脚本里的 shell 调它，`KOMO_SESSION` /
+//! `KOMO_RUN` / `KOMO_CALL` 由 bash 工具注入，Gateway 靠 `KOMO_HOME` 里的发现文件找到）。
 //! 真数据目录、真 `service::start`、真子进程；模型是按输入分流的脚本。
 
 use std::sync::{Arc, Mutex};
@@ -20,7 +22,7 @@ default_agent = "assistant"
 
 [agents.assistant]
 instructions = "你是助手。"
-tools = ["monitor", "monitor_stop", "bash"]
+tools = ["monitor_stop", "bash"]
 
 [model.main]
 type = "completion"
@@ -40,8 +42,9 @@ enabled = false
 
 /// 按这一段最后一条用户输入分流：
 ///
-/// - `挂：<命令>` → 调 `monitor`，再把工具结果原样念出来；
-/// - `等退出：<命令>` → 调 `monitor`（`on_exit`），再把工具结果原样念出来；
+/// - `挂：<命令>` → 调 `bash` 跑 `komo monitor start`，再把工具结果原样念出来；
+/// - `续挂：<命令>` → 同上，带 `--resume-after-restart`；
+/// - `等退出：<命令>` → 同上，带 `--on-exit`；
 /// - `停：<短号>` → 调 `monitor_stop`；
 /// - `[监听 …` → 记下这条输入，回一句"收到"（`event_delay` 模拟模型处理得慢）；
 /// - 其他 → 原样回一句。
@@ -81,30 +84,11 @@ impl LlmClient for MonitorLlm {
             tokio::time::sleep(self.event_delay).await;
             Script::Reply("收到".into())
         } else if let Some(command) = input.strip_prefix("续挂：") {
-            Script::Call(
-                "monitor",
-                serde_json::json!({
-                    "command": command,
-                    "title": "测试监听",
-                    "timeout_minutes": 2,
-                    "resume_after_restart": true
-                }),
-            )
+            Script::Call("bash", start_command(command, Flag::Resume))
         } else if let Some(command) = input.strip_prefix("等退出：") {
-            Script::Call(
-                "monitor",
-                serde_json::json!({
-                    "command": command,
-                    "title": "测试监听",
-                    "timeout_minutes": 2,
-                    "on_exit": true
-                }),
-            )
+            Script::Call("bash", start_command(command, Flag::OnExit))
         } else if let Some(command) = input.strip_prefix("挂：") {
-            Script::Call(
-                "monitor",
-                serde_json::json!({ "command": command, "title": "测试监听", "timeout_minutes": 2 }),
-            )
+            Script::Call("bash", start_command(command, Flag::None))
         } else if let Some(id) = input.strip_prefix("停：") {
             Script::Call("monitor_stop", serde_json::json!({ "monitor_id": id }))
         } else {
@@ -112,6 +96,27 @@ impl LlmClient for MonitorLlm {
         };
         Ok(Box::new(ScriptDriver { script }))
     }
+}
+
+/// `komo monitor start` 的额外开关。
+enum Flag {
+    None,
+    Resume,
+    OnExit,
+}
+
+/// `komo monitor start` 的 bash 调用：脚本单引号包起来原样交给命令行。
+fn start_command(script: &str, flag: Flag) -> serde_json::Value {
+    let exe = env!("CARGO_BIN_EXE_komo");
+    let quoted = format!("'{}'", script.replace('\'', "'\\''"));
+    let flag = match flag {
+        Flag::None => "",
+        Flag::Resume => " --resume-after-restart",
+        Flag::OnExit => " --on-exit",
+    };
+    serde_json::json!({
+        "command": format!("{exe} monitor start --title 测试监听 --timeout 2m{flag} -- {quoted}")
+    })
 }
 
 enum Script {

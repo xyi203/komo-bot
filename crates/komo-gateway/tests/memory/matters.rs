@@ -492,3 +492,184 @@ async fn an_area_can_link_a_monitor_from_a_run_without_user_words() {
     let retired = post(&gateway, &format!("/v1/matters/{id}/retire"), json!({})).await;
     assert_eq!(retired["still_linked"].as_array().map(Vec::len), Some(1));
 }
+
+fn message_of(body: &Value) -> &str {
+    body["error"]["message"].as_str().unwrap_or_default()
+}
+
+/// 7.6 的校验：每条拒绝都带着下一步的命令（`docs/lean.md` §7.6），不退化成"参数错误"。
+#[tokio::test]
+async fn item_commands_refuse_with_the_next_step() {
+    let gateway = start(1).await;
+    let (session, run) = user_run(&gateway, "盯一下 owl 发布").await;
+
+    // add：没有完成标准。
+    let (status, body) = gateway
+        .post_json("/v1/matters", json!({"kind": "goal", "title": "发布观察"}))
+        .await;
+    assert_eq!(status, 400, "{body}");
+    assert!(
+        message_of(&body).contains("Item 要写完成标准：--done-means"),
+        "{body}"
+    );
+    let id = post(
+        &gateway,
+        "/v1/matters",
+        json!({"kind": "goal", "title": "发布观察", "done_means": "线上 5xx 低于 0.1%"}),
+    )
+    .await["matter"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // wait：没有唤醒，或者唤醒叫不醒它。
+    let wait = format!("/v1/matters/{id}/wait");
+    let (status, body) = gateway
+        .post_json(&wait, json!({"waiting_for": "CI 跑完"}))
+        .await;
+    assert_eq!(status, 400, "{body}");
+    let text = message_of(&body);
+    assert!(text.contains("不能只标 waiting 而不挂唤醒"), "{body}");
+    assert!(
+        text.contains(&format!("komo automation create --after 30m --item {id}")),
+        "{body}"
+    );
+    for wake in ["monitor:#nope00", "worker:#nope00", "nope00"] {
+        let (status, body) = gateway
+            .post_json(&wait, json!({"waiting_for": "CI 跑完", "wake": wake}))
+            .await;
+        assert_eq!(status, 409, "{wake}：{body}");
+        assert!(message_of(&body).contains("现在叫不醒"), "{body}");
+        assert!(
+            message_of(&body).contains("komo automation create --after 30m"),
+            "{body}"
+        );
+    }
+    let (status, body) = gateway
+        .post_json(&wait, json!({"waiting_for": "CI 跑完", "wake": "a:b:c"}))
+        .await;
+    assert_eq!(status, 400, "{body}");
+    assert!(message_of(&body).contains("--wake"), "{body}");
+
+    // ask：只能在 Run 里问；选项 2–5 个；推荐项是其中之一。
+    let ask = format!("/v1/matters/{id}/ask");
+    let (status, body) = gateway
+        .post_json(&ask, json!({"question": "回滚吗？", "options": ["A", "B"]}))
+        .await;
+    assert_eq!(status, 403, "{body}");
+    assert!(message_of(&body).contains("KOMO_SESSION"), "{body}");
+    let one = in_run(
+        json!({"question": "回滚吗？", "options": ["A"]}),
+        &session,
+        &run,
+    );
+    let (status, body) = gateway.post_json(&ask, one).await;
+    assert_eq!(status, 400, "{body}");
+    assert!(
+        message_of(&body).contains("选项要 2–5 个，收到 1 个"),
+        "{body}"
+    );
+    let six = in_run(
+        json!({"question": "回滚吗？", "options": ["A", "B", "C", "D", "E", "F"]}),
+        &session,
+        &run,
+    );
+    let (status, body) = gateway.post_json(&ask, six).await;
+    assert_eq!(status, 400, "{body}");
+    assert!(message_of(&body).contains("收到 6 个"), "{body}");
+    let stray = in_run(
+        json!({"question": "回滚吗？", "options": ["A", "B"], "recommend": "C"}),
+        &session,
+        &run,
+    );
+    let (status, body) = gateway.post_json(&ask, stray).await;
+    assert_eq!(status, 400, "{body}");
+    assert!(
+        message_of(&body).contains("--recommend 要写某个选项的原文"),
+        "{body}"
+    );
+
+    // answer：Run 里调用被拒（只有主人这一侧能答）。
+    let answer = in_run(json!({"question": "q1", "answer": "A"}), &session, &run);
+    let (status, body) = gateway
+        .post_json(&format!("/v1/matters/{id}/answer"), answer)
+        .await;
+    assert_eq!(status, 403, "{body}");
+    assert!(message_of(&body).contains("答复只能由主人给出"), "{body}");
+    // 主人这一侧：没有这个问题。
+    let (status, body) = gateway
+        .post_json(
+            &format!("/v1/matters/{id}/answer"),
+            json!({"question": "q1", "answer": "A"}),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
+    assert!(message_of(&body).contains("没有问题 #q1"), "{body}");
+}
+
+/// 评论：操作者的备注进日志，重发同一个键不重复；详情里带着，状态读出来是 planned；
+/// waiting 挂着定时当唤醒是有效的，唤醒没了就标 `no_wake`。
+#[tokio::test]
+async fn notes_are_logged_and_a_waiting_item_loses_its_wake_flag() {
+    let gateway = start(1).await;
+    let (session, run) = user_run(&gateway, "盯一下 owl 发布").await;
+    let id = post(
+        &gateway,
+        "/v1/matters",
+        json!({"kind": "goal", "title": "发布观察", "done_means": "线上 5xx 低于 0.1%"}),
+    )
+    .await["matter"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let note = |key: &str| json!({"body": "CI 还在排队", "request_key": key});
+    let first = post(&gateway, &format!("/v1/matters/{id}/note"), note("web:1")).await;
+    assert_eq!(first["text"], "已记 #n1");
+    let again = post(&gateway, &format!("/v1/matters/{id}/note"), note("web:1")).await;
+    assert_eq!(again["note"]["id"], "n1", "同一个键不再写第二条");
+    let agent = post(
+        &gateway,
+        &format!("/v1/matters/{id}/note"),
+        in_run(
+            json!({"body": "已经提了工单", "request_key": "cli:2"}),
+            &session,
+            &run,
+        ),
+    )
+    .await;
+    assert_eq!(agent["note"]["id"], "n2");
+    assert!(
+        agent["note"]["author"]
+            .as_str()
+            .unwrap()
+            .starts_with("agent:"),
+        "{agent}"
+    );
+
+    let shown = gateway.get_json(&format!("/v1/matters/{id}")).await.1;
+    let notes = shown["overview"]["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 2, "{shown}");
+    assert_eq!(notes[0]["author"], "operator");
+    assert_eq!(shown["status"]["display"], "planned");
+
+    // waiting 挂一个定时当唤醒；定时一去掉，没有东西会叫醒它。
+    post(
+        &gateway,
+        &format!("/v1/matters/{id}/schedule"),
+        json!({"schedule": {"schedule": "0 9 * * *", "timezone": "UTC", "command": "true"}}),
+    )
+    .await;
+    post(
+        &gateway,
+        &format!("/v1/matters/{id}/wait"),
+        json!({"waiting_for": "CI 跑完", "wake": id}),
+    )
+    .await;
+    let listed = gateway.get_json("/v1/matters").await.1;
+    assert_eq!(listed["status"][&id]["display"], "waiting", "{listed}");
+    assert!(listed["status"][&id].get("no_wake").is_none(), "{listed}");
+    post(&gateway, &format!("/v1/matters/{id}/unschedule"), json!({})).await;
+    let listed = gateway.get_json("/v1/matters").await.1;
+    assert_eq!(listed["status"][&id]["no_wake"], true, "{listed}");
+}

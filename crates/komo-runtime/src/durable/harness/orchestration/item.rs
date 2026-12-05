@@ -273,6 +273,7 @@ pub struct Ask {
 }
 
 /// 答复的结果。
+#[derive(Debug, Clone, PartialEq)]
 pub struct Answered {
     pub note: MatterNote,
     pub question: MatterNote,

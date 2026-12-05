@@ -100,6 +100,31 @@ async fn a_run_woken_by_the_owners_answer_may_call_the_outward_tool_directly() {
     engine.close().await.unwrap();
 }
 
+/// worker（任务）会话里 `item ask`，答复唤醒的那一轮同样有人值守：任务会话本来无人值守，`item.answer` 例外。
+#[tokio::test(start_paused = true)]
+async fn a_task_session_woken_by_an_answer_may_call_the_outward_tool_directly() {
+    let world = World::new();
+    world.hooks.set_conversation(false);
+    let send = outward_tool(&world);
+    world.tools(vec![send.clone()]);
+    world.script.calls(&[("c1", "send", json!({}))]);
+    world.script.reply("ok");
+    let engine = world.open().await;
+    let id = world
+        .harness
+        .submit(
+            &engine,
+            CONV,
+            SubmissionDraft::input("答复：同意").with_entry(InputEntry::new("item.answer", None)),
+        )
+        .await
+        .expect("submit");
+
+    world.harness.wait(&engine, id).await.unwrap();
+    assert_eq!(send.runs(), 1);
+    engine.close().await.unwrap();
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_attended_run_calls_an_outward_tool_directly() {
     let world = World::new();

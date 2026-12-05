@@ -16,3 +16,4 @@ mod probe;
 mod recovery;
 mod tools;
 mod turso;
+mod wake;

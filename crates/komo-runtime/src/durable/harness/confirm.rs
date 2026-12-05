@@ -18,8 +18,9 @@ use crate::durable::runtime::TaskRuntime;
 
 pub const CONFIRM_KIND: &str = "komo.confirm";
 /// 不是人打的字起的 Run（`docs/confirm.md` §3）。`cron.input` 是 gateway 的 kind，这里只认名字。
-const UNATTENDED_INPUTS: [&str; 4] = [
+const UNATTENDED_INPUTS: [&str; 5] = [
     "cron.input",
+    super::orchestration::wake::WAKE_FIRE_ENTRY,
     MONITOR_EVENT_ENTRY,
     MONITOR_END_ENTRY,
     TASK_RESULT_ENTRY,

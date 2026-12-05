@@ -271,7 +271,7 @@
   "error_request_key_conflict": "The same request key was used with different content.",
   "error_unauthorized": "Not signed in, or the session has expired.",
   "error_unreachable": "Cannot reach the Gateway.",
-  "error_vector_unavailable": "Vector search is unavailable.",
+  "error_memory_unavailable": "The memory service is not configured or unreachable.",
   "error_version_conflict": "The content was changed elsewhere; refresh and try again.",
   "gateway_connected": "Connected",
   "gateway_connection": "Connection",

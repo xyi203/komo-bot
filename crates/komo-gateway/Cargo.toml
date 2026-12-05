@@ -60,6 +60,8 @@ test-support = [
 # 不必带 `--features`，而 `cargo build` 仍然看不到注入口。
 komo-gateway = { path = ".", features = ["test-support"] }
 komo-kernel = { workspace = true, features = ["test-support"] }
+# 记忆泵的单测用 `testing::Fixture` 造一份真的 ConfigHolder。
+komo-config = { workspace = true, features = ["test-support"] }
 # 测试里自己发 HTTP：reqwest 是 `rustls-no-provider`，provider 平时由 bin 的 `main` 装
 # （§13.4），测试进程里没有那个 `main`，所以自己装一次。
 rustls = { workspace = true }

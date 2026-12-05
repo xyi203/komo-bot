@@ -1,0 +1,46 @@
+//! `/v1/memory/*` 与 `/v1/memory-provider`（`docs/lean.md` §5）：Hindsight 的召回、手动记、清单与一次性迁移。
+//! 作用域只由会话决定，规则在 [`crate::memory::ops`]。
+
+use axum::Json;
+use axum::extract::{Query, State};
+use komo_kernel::protocol::http::{
+    MemoryMigrateRequest, MemoryMigrateResponse, MemoryRecallRequest, MemoryRecallResponse,
+    MemoryRetainRequest, MemoryRetainResponse, ProviderMemoryList, ProviderMemoryQuery,
+};
+
+use super::Api;
+use super::error::ApiResult;
+use crate::memory::ops;
+
+/// `POST /v1/memory/recall`
+pub async fn recall(
+    State(api): State<Api>,
+    Json(request): Json<MemoryRecallRequest>,
+) -> ApiResult<Json<MemoryRecallResponse>> {
+    Ok(Json(ops::recall(&api.state, request).await?))
+}
+
+/// `POST /v1/memory/retain`
+pub async fn retain(
+    State(api): State<Api>,
+    Json(request): Json<MemoryRetainRequest>,
+) -> ApiResult<Json<MemoryRetainResponse>> {
+    Ok(Json(ops::retain(&api.state, request).await?))
+}
+
+/// `GET /v1/memory-provider`：Hindsight 存着的条目，一页，记忆页只读展示。没配记忆服务回一个空的；问不通也
+/// 是 200，原因写在 `error`。
+pub async fn provider(
+    State(api): State<Api>,
+    Query(query): Query<ProviderMemoryQuery>,
+) -> ApiResult<Json<ProviderMemoryList>> {
+    Ok(Json(ops::list(&api.state, query).await))
+}
+
+/// `POST /v1/memory/migrate`：内置记忆 → Hindsight，一次性、可重跑。
+pub async fn migrate(
+    State(api): State<Api>,
+    Json(request): Json<MemoryMigrateRequest>,
+) -> ApiResult<Json<MemoryMigrateResponse>> {
+    Ok(Json(ops::migrate(&api.state, request).await?))
+}

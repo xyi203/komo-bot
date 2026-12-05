@@ -71,6 +71,7 @@ async fn only_one_gateway_holds_a_data_directory() {
         llm: None,
         stream: None,
         embeddings: None,
+        memory_backend: None,
         shared_home: None,
         telemetry: None,
     })

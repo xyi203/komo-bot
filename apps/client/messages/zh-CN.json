@@ -271,7 +271,7 @@
   "error_request_key_conflict": "同一请求键对应了不同的内容。",
   "error_unauthorized": "没有登录，或者登录已经失效。",
   "error_unreachable": "连不上 Gateway。",
-  "error_vector_unavailable": "向量检索不可用。",
+  "error_memory_unavailable": "记忆服务没配或连不上。",
   "error_version_conflict": "内容已经被别处改过，刷新后再试。",
   "gateway_connected": "已连上",
   "gateway_connection": "连接",

@@ -1,0 +1,238 @@
+//! 记忆的三个入口与一次迁移（`docs/lean.md` §5.4、§5.5、§5.7）：HTTP 与 CLI 共用。
+//!
+//! 作用域**只由会话决定**：请求里没有 scope 字段（多给一个字段是 400），带 `session` + `run` 的调用方按这个
+//! 会话的 Agent 定放行哪些作用域，不带的是操作者、查全部。这只防误用，不是安全边界——身份来自环境变量，
+//! 脚本里的 shell 可以去掉它（`docs/lean.md` 相对原方案的更正 3）。
+
+use komo_kernel::protocol::http::{
+    ErrorCode, MemoryMigrateRequest, MemoryMigrateResponse, MemoryRecallHit, MemoryRecallRequest,
+    MemoryRecallResponse, MemoryRetainRequest, MemoryRetainResponse, ProviderMemory,
+    ProviderMemoryList, ProviderMemoryQuery,
+};
+use komo_kernel::types::agent::MemoryMode;
+use komo_kernel::types::digest::ContentHash;
+use komo_kernel::types::ids::SessionId;
+use komo_kernel::types::memory::MemoryScope;
+use komo_matters::looks_like_secret;
+
+use super::MemoryService;
+use super::backend::{Backend, BackendError, Fact, Retain, Scopes};
+use super::retain::retain_scope;
+use crate::service::durable::hooks;
+use crate::service::error::{OperationError, OperationResult};
+use crate::service::state::GatewayState;
+
+/// 召回默认几条、最多几条。
+const RECALL_DEFAULT: u32 = 8;
+const RECALL_MAX: u32 = 50;
+/// 清单一页默认几条、最多几条。
+const LIST_DEFAULT: u32 = 50;
+const LIST_MAX: u32 = 200;
+/// 手动记一段话的长度上限（字符）。
+pub const RETAIN_MAX_CHARS: usize = 2000;
+
+fn unavailable(error: BackendError) -> OperationError {
+    OperationError::new(ErrorCode::MemoryUnavailable, error.to_string())
+}
+
+impl MemoryService {
+    fn require(&self) -> OperationResult<&dyn Backend> {
+        self.backend().ok_or_else(|| {
+            OperationError::new(
+                ErrorCode::MemoryUnavailable,
+                "没配记忆服务：config.toml 里写 [memory.hindsight] url = \"http://…:8888\"，改完重启 Gateway",
+            )
+        })
+    }
+}
+
+/// 调用方是谁：操作者，或某个会话里的 Run。
+enum Caller {
+    Operator,
+    Run { session: SessionId },
+}
+
+fn caller(
+    session: Option<SessionId>,
+    run: Option<&komo_kernel::types::ids::RunId>,
+) -> OperationResult<Caller> {
+    match (session, run) {
+        (None, None) => Ok(Caller::Operator),
+        (Some(session), Some(_)) => Ok(Caller::Run { session }),
+        _ => Err(OperationError::invalid(
+            "session 与 run 要么都给（Agent 在 Run 里调），要么都不给（操作者自己调）",
+        )),
+    }
+}
+
+/// 一个会话的 Agent：记忆模式、id。`memory = off` 的会话不能用记忆。
+async fn session_agent(
+    state: &GatewayState,
+    session: &SessionId,
+) -> OperationResult<(MemoryMode, String)> {
+    let core = state.core()?;
+    let record = core.session(session.as_str()).await?;
+    let snapshot = state.snapshot();
+    let resolved = hooks::resolve(state, &*core.storage, record.current_branch, &snapshot)
+        .await
+        .map_err(|error| OperationError::invalid(error.to_string()))?;
+    if resolved.profile.memory == MemoryMode::Off {
+        return Err(OperationError::invalid(format!(
+            "这个会话的 Agent（{}）的记忆是关着的（memory = off），不能用记忆",
+            resolved.agent_id
+        )));
+    }
+    Ok((resolved.profile.memory, resolved.agent_id))
+}
+
+pub(crate) async fn recall(
+    state: &GatewayState,
+    request: MemoryRecallRequest,
+) -> OperationResult<MemoryRecallResponse> {
+    let backend = state.memory_service.require()?;
+    let query = request.query.trim();
+    if query.is_empty() {
+        return Err(OperationError::invalid("要查什么：写一句话"));
+    }
+    let scopes = match caller(request.session.clone(), request.run.as_ref())? {
+        Caller::Operator => Scopes::All,
+        Caller::Run { session } => {
+            let core = state.core()?;
+            let record = core.session(session.as_str()).await?;
+            let snapshot = state.snapshot();
+            let resolved = hooks::resolve(state, &*core.storage, record.current_branch, &snapshot)
+                .await
+                .map_err(|error| OperationError::invalid(error.to_string()))?;
+            Scopes::Only(hooks::recall_scopes(&resolved).ok_or_else(|| {
+                OperationError::invalid(format!(
+                    "这个会话的 Agent（{}）的记忆是关着的（memory = off），不能用记忆",
+                    resolved.agent_id
+                ))
+            })?)
+        }
+    };
+    let limit = request.limit.unwrap_or(RECALL_DEFAULT).clamp(1, RECALL_MAX);
+    let hits = backend
+        .recall(query, &scopes, limit)
+        .await
+        .map_err(unavailable)?;
+    Ok(MemoryRecallResponse {
+        hits: hits.into_iter().map(hit).collect(),
+    })
+}
+
+fn hit(fact: Fact) -> MemoryRecallHit {
+    MemoryRecallHit {
+        id: fact.id,
+        text: fact.text,
+        score: fact.score,
+        kind: fact.kind,
+        scope: fact.scope,
+        at: fact.at,
+    }
+}
+
+pub(crate) async fn retain(
+    state: &GatewayState,
+    request: MemoryRetainRequest,
+) -> OperationResult<MemoryRetainResponse> {
+    let backend = state.memory_service.require()?;
+    let text = request.text.trim();
+    if text.is_empty() {
+        return Err(OperationError::invalid("要记什么：写一句话或一段话"));
+    }
+    let chars = text.chars().count();
+    if chars > RETAIN_MAX_CHARS {
+        return Err(OperationError::invalid(format!(
+            "{chars} 字，超过 {RETAIN_MAX_CHARS}：拆成几段，每段说一件事"
+        )));
+    }
+    if looks_like_secret(text) {
+        return Err(OperationError::invalid("看起来含密钥，去掉后再记"));
+    }
+    let hash = ContentHash::of_str(text);
+    let (scope, run_label, context, metadata) =
+        match caller(request.session.clone(), request.run.as_ref())? {
+            Caller::Operator => (
+                MemoryScope::Personal,
+                "cli".to_owned(),
+                "操作者用 komo memory retain 记下".to_owned(),
+                Vec::new(),
+            ),
+            Caller::Run { session } => {
+                let (mode, agent_id) = session_agent(state, &session).await?;
+                let run = request
+                    .run
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or_default();
+                (
+                    retain_scope(&state.config, mode, &agent_id).unwrap_or(MemoryScope::Personal),
+                    run.clone(),
+                    format!("由 Agent 在 Run {run} 主动记下"),
+                    vec![("session".to_owned(), session.to_string())],
+                )
+            }
+        };
+    let key = format!("manual:{run_label}:{}", hash.as_str());
+    backend
+        .retain(&Retain {
+            key: key.clone(),
+            text,
+            scope,
+            tags: Vec::new(),
+            context,
+            at: state.clock.now(),
+            metadata,
+        })
+        .await
+        .map_err(unavailable)?;
+    Ok(MemoryRetainResponse { key })
+}
+
+/// 记忆页的清单：没配记忆服务回一个空的，问不通也是 200、原因写在 `error`。
+pub(crate) async fn list(state: &GatewayState, query: ProviderMemoryQuery) -> ProviderMemoryList {
+    let Some(backend) = state.memory_service.backend() else {
+        return ProviderMemoryList::default();
+    };
+    let limit = query.limit.unwrap_or(LIST_DEFAULT).clamp(1, LIST_MAX);
+    let mut out = ProviderMemoryList {
+        provider: Some(backend.name().to_owned()),
+        ..ProviderMemoryList::default()
+    };
+    match backend
+        .list(
+            query.query.as_deref().unwrap_or_default(),
+            limit,
+            query.offset.unwrap_or(0),
+        )
+        .await
+    {
+        Ok(page) => {
+            out.total = page.total;
+            out.items = page
+                .items
+                .into_iter()
+                .map(|fact| ProviderMemory {
+                    id: fact.id,
+                    text: fact.text,
+                    kind: fact.kind,
+                    scope: fact.scope,
+                    at: fact.at,
+                })
+                .collect();
+        }
+        Err(error) => out.error = Some(error.to_string()),
+    }
+    out
+}
+
+pub(crate) async fn migrate(
+    state: &GatewayState,
+    request: MemoryMigrateRequest,
+) -> OperationResult<MemoryMigrateResponse> {
+    let backend = state.memory_service.require()?;
+    super::migrate::run(&state.db, backend, request.dry_run)
+        .await
+        .map_err(OperationError::from)
+}

@@ -90,7 +90,7 @@ pub fn status_of(code: ErrorCode) -> StatusCode {
         ErrorCode::InvalidRequest => StatusCode::BAD_REQUEST,
         ErrorCode::Denied => StatusCode::FORBIDDEN,
         ErrorCode::ConfigInvalid => StatusCode::UNPROCESSABLE_ENTITY,
-        ErrorCode::VectorUnavailable => StatusCode::SERVICE_UNAVAILABLE,
+        ErrorCode::MemoryUnavailable => StatusCode::SERVICE_UNAVAILABLE,
         ErrorCode::Corrupt | ErrorCode::Internal => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }

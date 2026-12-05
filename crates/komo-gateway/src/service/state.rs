@@ -128,6 +128,8 @@ pub struct GatewayState {
     pub memory: Arc<dyn MemoryRepo>,
     /// §9 的那一层：召回与注入、自动积累、向量索引与代次。
     pub memories: Arc<MemoryManager>,
+    /// Hindsight 后端与 retain 泵（`docs/lean.md` §5）。
+    pub memory_service: Arc<crate::memory::MemoryService>,
     /// 目标与领域（`docs/goals.md` §4）：`/v1/matters`。
     pub matters: Arc<MatterManager>,
     pub llm: Arc<SwappableLlm>,
@@ -210,6 +212,8 @@ pub struct Assembly {
     pub llm: Option<Arc<dyn LlmClient>>,
     /// 测试注入的向量后端；`None` = 按 `memory.embedding` alias 造（造不出来就只有关键词臂）。
     pub embeddings: Option<Arc<dyn EmbeddingClient>>,
+    /// 测试注入的记忆后端；`None` = 按 `[memory.hindsight]` 造（没配就没有）。
+    pub memory_backend: Option<Arc<dyn crate::memory::Backend>>,
     /// 共享 agent 目录（`~/.agents/skills`）按哪个家目录算；
     /// `None` = 当前用户的家目录。**注入而不是现场读 `$HOME`**（§5.6）：否则提示里有哪些
     /// skill 取决于这台机器上别人装过什么。
@@ -235,6 +239,7 @@ impl GatewayState {
             token,
             llm,
             embeddings,
+            memory_backend: injected_backend,
             shared_home,
             tools,
             codemode,
@@ -282,6 +287,22 @@ impl GatewayState {
             Arc::clone(&events),
             Arc::clone(&clock),
         ));
+        let backend: Option<Arc<dyn crate::memory::Backend>> = injected_backend.or_else(|| {
+            snapshot.start_only.hindsight.as_ref().map(|hindsight| {
+                tracing::info!(url = %hindsight.url, bank = %hindsight.bank, "记忆接了 Hindsight");
+                Arc::new(crate::memory::hindsight::Hindsight::new(hindsight))
+                    as Arc<dyn crate::memory::Backend>
+            })
+        });
+        let memory_service = Arc::new(crate::memory::MemoryService::new(
+            backend,
+            crate::memory::Retainer::new(
+                Arc::clone(&work),
+                Arc::clone(&events),
+                Arc::clone(&clock),
+                Arc::clone(&config),
+            ),
+        ));
         let memories = Arc::new(MemoryManager::new(MemoryParts {
             matters: Some(matter_repo),
             config: snapshot.memory.clone(),
@@ -297,14 +318,6 @@ impl GatewayState {
         }));
         if injected_embeddings.is_none() {
             spawn_embedding_probe(Arc::clone(&memories), Arc::clone(&config));
-        }
-        // 外部记忆提供方（`docs/memory.md` 附录 G）：启动时按 `[memory.hindsight]` 装上，改了要重启。
-        if let Some(hindsight) = &snapshot.start_only.hindsight {
-            memories.install_provider(Some(komo_memory::provider::Installed {
-                provider: Arc::new(crate::hindsight::Hindsight::new(hindsight)),
-                mode: hindsight.mode,
-            }));
-            tracing::info!(url = %hindsight.url, bank = %hindsight.bank, mode = ?hindsight.mode, "记忆接了 Hindsight");
         }
 
         // 注入了模型后端（测试）就不起标题：多出来的那次请求会吃掉脚本里下一段的答复。
@@ -362,6 +375,7 @@ impl GatewayState {
             cron,
             memory,
             memories,
+            memory_service,
             matters,
             llm,
             windows: super::windows::WindowCache::default(),

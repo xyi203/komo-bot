@@ -32,10 +32,9 @@ mod harness;
 mod belongs;
 mod extraction;
 mod governance;
+mod hindsight;
 mod index;
-mod inspect;
 mod matters;
-mod recall;
 mod session_search;
 mod startup;
 

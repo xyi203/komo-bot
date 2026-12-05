@@ -5,6 +5,7 @@
 > 2026-10-16 定并落地：`dispatch` + `follow` 合成 `task`，同步 `delegate` 删掉，加 `model` / `effort` / `contract`，交回的结果在宿主还在跑时并入（§2a）。
 > 2026-10-23 定并落地：`context: "fork"`，任务带着父会话的上下文起步、复用父的提示缓存（§2b）。
 > 新存储上：任务是父 conversation 派生的**子 conversation**，交回是子 run 收尾的**同一次提交**里往父 conversation 提交一条输入（runtime 的 `report`，`crates/komo-runtime/src/durable/harness/orchestration/`）；旧的 `run_watch` / `report_to_parent` / 请求键 `task-result:{run}` 的看客路径已在 v0.8 存储重写中移除，见 `docs/storage-durable.md` §4.6、§13.2。
+> **lean 阶段 6（2026-12）**：`task` 工具已删，派 worker / 追问 / 查进度是 `komo worker start|send|status` 命令（`docs/lean.md` §2.2）；下文凡写"`task` 工具"处读作这些命令，工具三明治与 `orchestrate` checkpoint 随之删除，结果交回、续跑与状态行的规则不变。
 
 ## 1. 问题
 

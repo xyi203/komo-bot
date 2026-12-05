@@ -16,6 +16,7 @@
 > **2026-11-24 已实施：djs 引擎 + 预编译快照 + 流式并行**。所有 `tools.<name>(args)` 均返回原生 `Promise`，
 > 支持顶层 `await` / `return`、TypeScript 类型标注、`Promise.all` / `Promise.allSettled` / `Promise.race`
 > 与多跳流式并发流水线；`prelude.js` 预编译成进程级字节快照复原；worker 协议升到 5。
+> **lean 阶段 6（2026-12）**：嵌套重放（`Nondet::Deliver`、`DeliverOracle`、`with_nondet`）与 `rg` / `write` / `then_run` / `skill://` / `tool://` 已删；脚本不重放，被打断只报已执行的子调用（`docs/lean.md` §2.1）。
 
 ## 1. 要解决什么
 

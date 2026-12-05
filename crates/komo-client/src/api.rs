@@ -524,6 +524,46 @@ impl KomoClient {
         .await
     }
 
+    // ---- /v1/memory（Hindsight）----
+
+    pub async fn memory_recall(
+        &self,
+        request: &MemoryRecallRequest,
+    ) -> ClientResult<MemoryRecallResponse> {
+        self.post("/v1/memory/recall", request).await
+    }
+
+    pub async fn memory_retain(
+        &self,
+        request: &MemoryRetainRequest,
+    ) -> ClientResult<MemoryRetainResponse> {
+        self.post("/v1/memory/retain", request).await
+    }
+
+    pub async fn memory_provider(
+        &self,
+        query: &ProviderMemoryQuery,
+    ) -> ClientResult<ProviderMemoryList> {
+        let mut params: Vec<(&str, String)> = Vec::new();
+        if let Some(text) = &query.query {
+            params.push(("query", text.clone()));
+        }
+        if let Some(limit) = query.limit {
+            params.push(("limit", limit.to_string()));
+        }
+        if let Some(offset) = query.offset {
+            params.push(("offset", offset.to_string()));
+        }
+        self.get_with("/v1/memory-provider", &params).await
+    }
+
+    pub async fn memory_migrate(
+        &self,
+        request: &MemoryMigrateRequest,
+    ) -> ClientResult<MemoryMigrateResponse> {
+        self.post("/v1/memory/migrate", request).await
+    }
+
     // ---- /v1/memories ----
 
     pub async fn memories(&self, query: &MemoryListQuery) -> ClientResult<MemoryListResponse> {
@@ -1092,7 +1132,7 @@ mod wire_tests {
             (403, "denied", Denied),
             (409, "conflict", Conflict),
             (400, "config_invalid", ConfigInvalid),
-            (503, "vector_unavailable", VectorUnavailable),
+            (503, "memory_unavailable", MemoryUnavailable),
             (500, "corrupt", Corrupt),
             (500, "internal", Internal),
         ] {

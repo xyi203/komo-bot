@@ -14,7 +14,7 @@
 //! # 接缝
 //!
 //! `komo-tools` 不能依赖 gateway，也看不到存储。每个动作在 `prepare` 里把 `params` 反序列化成
-//! kernel 里现成的请求类型（`MemoryAddRequest`、`MatterActionRequest` …），连同这次调用的身份
+//! kernel 里现成的请求类型（`MemoryRecallRequest`、`MatterActionRequest` …），连同这次调用的身份
 //! 装成 [`KomoCall`]；`execute` 把它交给 [`KomoService`]——Gateway 的实现调用与 HTTP 共用的
 //! 服务函数，业务规则（例如"改承诺要有这个 Run 里的用户原话、任务会话与 Cron 被拒"）
 //! 因此只有一份。接缝的空槽同 [`super::detach::DetachSlot`]：服务要等整份 `GatewayState`
@@ -38,13 +38,13 @@ use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 use komo_kernel::protocol::http::{
-    InterventionVerdict, MatterActionRequest, MatterAddRequest, MatterListQuery, MemoryAddRequest,
-    MemoryListQuery, MemoryRevisionRequest, SessionListQuery, SessionSearchQuery, TaskListQuery,
+    InterventionVerdict, MatterActionRequest, MatterAddRequest, MatterListQuery,
+    MemoryRecallRequest, MemoryRetainRequest, SessionListQuery, SessionSearchQuery, TaskListQuery,
 };
 use komo_kernel::traits::{OutputWriter, Tool};
-use komo_kernel::types::ids::{MatterId, MemoryId, OperationId, RequestKey, RunId, SessionId};
+use komo_kernel::types::ids::{MatterId, OperationId, RequestKey, RunId, SessionId};
 use komo_kernel::types::matter::{MatterKind, MatterTrigger, MatterVerb};
-use komo_kernel::types::memory::{MEMORY_QUERY_MARKER, MemoryScope};
+use komo_kernel::types::memory::MEMORY_QUERY_MARKER;
 use komo_kernel::types::plan::{ExecutionPlan, Operation, PlanVersions, RecoveryMode, Replay};
 use komo_kernel::types::refs::ToolResultStatus;
 use komo_kernel::types::tool::{ToolContext, ToolDefinition, ToolError, ToolOutput};
@@ -59,9 +59,8 @@ pub const KOMO_TOOL: &str = "komo";
 /// 一个动作。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
-    MemoryAdd,
-    MemorySearch,
-    MemoryForget,
+    MemoryRecall,
+    MemoryRetain,
     GoalAdd,
     GoalNext,
     GoalWait,
@@ -236,72 +235,23 @@ const GOAL_SCHEDULE_FIELDS: [Field; 14] = [
     SCHEDULE_FIELDS[11],
 ];
 
-const SPECS: [Spec; 21] = [
+const SPECS: [Spec; 20] = [
     Spec {
-        action: Action::MemoryAdd,
-        name: "memory.add",
-        read_only: false,
-        summary: "记一条用户要你记住的话。记成用户原话、未确认；用户说了才记，别替用户 confirm",
-        fields: &[
-            field("content", true, "一句简短、只说一件事的陈述"),
-            field("kind", false, "preference（默认）/ fact / experience"),
-            field(
-                "scope",
-                false,
-                "personal（默认）/ project:<id> / environment:<id>",
-            ),
-            field(
-                "application",
-                false,
-                "convention（长期约定）/ reference（线索，默认）；convention 只给 preference，且必须带 applies_when",
-            ),
-            field(
-                "applies_when",
-                false,
-                "约定适用的条件，一句能独立理解的话，例如「创建发布工单、需要选 Platform 时」",
-            ),
-            field(
-                "belongs_to",
-                false,
-                "为哪件事记的：目标的 id；必须存在且未结案",
-            ),
-        ],
-    },
-    Spec {
-        action: Action::MemorySearch,
-        name: "memory.search",
+        action: Action::MemoryRecall,
+        name: "memory.recall",
         read_only: true,
-        summary: "按关键词查记忆（只读）。注入的记忆不够用、或报错后想看以前的排查经验时用",
+        summary: "按一句话查长期记忆（Hindsight，只读）。觉得以前聊过、或用户提到过往时先查；作用域由会话决定",
         fields: &[
-            field("query", true, "关键词"),
-            field(
-                "scope",
-                false,
-                "只查这个作用域：personal / project:<id> / environment:<id>",
-            ),
-            field(
-                "state",
-                false,
-                "只看这个状态：candidate / active / contested / superseded / forgotten / archived；明确写出 contested 才查得到",
-            ),
-            field("mode", false, "keyword / vector / hybrid"),
-            field("limit", false, "最多几条"),
-            field("include_archived", false, "true = 带上随目标结案归档的条目"),
+            field("query", true, "一句话，说清要找什么"),
+            field("limit", false, "最多几条（默认 8）"),
         ],
     },
     Spec {
-        action: Action::MemoryForget,
-        name: "memory.forget",
+        action: Action::MemoryRetain,
+        name: "memory.retain",
         read_only: false,
-        summary: "停用一条记忆的指定版本并失效索引（不删原文）",
-        fields: &[
-            field("id", true, "记忆 id"),
-            field(
-                "revision",
-                true,
-                "预期版本（memory.search 返回的 revision）",
-            ),
-        ],
+        summary: "把一句话或一段话记进长期记忆（交给 Hindsight 提取）。用户要你记住什么时用；不超过 2000 字，含密钥的拒绝",
+        fields: &[field("text", true, "要记的话")],
     },
     Spec {
         action: Action::GoalAdd,
@@ -533,12 +483,8 @@ fn fields_line(spec: &Spec) -> String {
 /// 一次调用要 Gateway 做的事：已经带着身份、反序列化成了现成的请求类型。
 #[derive(Debug, Clone, PartialEq)]
 pub enum KomoCall {
-    MemoryAdd(MemoryAddRequest),
-    MemorySearch(MemoryListQuery),
-    MemoryForget {
-        id: MemoryId,
-        request: MemoryRevisionRequest,
-    },
+    MemoryRecall(MemoryRecallRequest),
+    MemoryRetain(MemoryRetainRequest),
     GoalAdd(MatterAddRequest),
     GoalList(MatterListQuery),
     /// 当前任务（调用的会话）挂到 / 摘下这个目标。
@@ -626,13 +572,13 @@ fn doc() -> String {
     let mut text = String::from(
         "`params` 是一个对象，字段按动作不同（下面逐个列出，必填的标明）；给了不认识的字段会被拒绝并列出该动作认的字段。\
          身份（哪个会话、哪个 Run）由宿主填，不要在 params 里给 session / run。\n\
-         写动作按顺序一个个执行；只读动作（memory.search、goal.list、session.*、task.list、intervention.list）可以和别的只读调用放同一轮并行。\n\
+         写动作按顺序一个个执行；只读动作（memory.recall、goal.list、session.*、task.list、intervention.list）可以和别的只读调用放同一轮并行。\n\
          改承诺的写动作（goal.add、goal.done、goal.retire、goal.schedule、goal.unschedule）要这个 Run 里有用户说的话作依据；后台任务会话与定时任务会话被拒绝——\
          把要记的在交回的结果里写明，由主会话来做。\n\
          goal.attach / goal.detach 改的是任务自己的关联、不是目标的承诺，不要用户原话；但只有任务会话里能用。\
          intervention.answer 替操作者答复一个待处理事项（停住的运行在对话里问过他的问题）：只有他在这一轮里明确回答了\
          才能调用，不要替他做决定；触发器起的 Run（定时、监听、任务交回）里被拒绝。\n\
-         不在这里的：确认记忆（用户自己的动作）、Gateway 的重启与停止。\n",
+         不在这里的：翻看与删除长期记忆（去 Hindsight 的控制台）、Gateway 的重启与停止。\n",
     );
     for spec in &SPECS {
         text.push_str(&format!(
@@ -667,7 +613,7 @@ fn normalize(action: Action, params: &Value) -> Result<Map<String, Value>, ToolE
             return Err(wrong(spec, format!("params 要是一个对象，收到 {other}")));
         }
     };
-    // session.search 的字段原先叫 `q`（与 HTTP 接口同名），模型照 memory.search 写成 `query` 就报错；
+    // session.search 的字段原先叫 `q`（与 HTTP 接口同名），模型照 memory.recall 写成 `query` 就报错；
     // 2026-11-20 起统一成 `query`，照旧写 `q` 的调用与旧计划照收（重启后重读旧计划也要解得出来）。
     if action == Action::SessionSearch
         && !map.contains_key("query")
@@ -761,34 +707,23 @@ fn build(
         (!spec_map.is_empty()).then_some(Value::Object(spec_map))
     };
     match action {
-        Action::MemoryAdd => {
-            map.entry("kind").or_insert_with(|| json!("preference"));
-            // 作用域在 JSON 里是带 `kind` 的对象；模型写文本（`project:komo`）更自然，两种都收。
-            let scope = match map.remove("scope") {
-                None => MemoryScope::Personal,
-                Some(Value::String(text)) => text
-                    .parse::<MemoryScope>()
-                    .map_err(|error| wrong(spec, error))?,
-                Some(other) => serde_json::from_value(other).map_err(|error| wrong(spec, error))?,
-            };
-            map.insert("scope".into(), json!(scope));
-            identity(&mut map);
-            Ok(KomoCall::MemoryAdd(decode(spec, map)?))
-        }
-        Action::MemorySearch => {
-            let query = text_of(spec, &mut map, "query")?;
-            map.insert("query".into(), json!(query));
-            // 带会话 = Agent 在 Run 里自己查：Gateway 按这个会话的 Profile 放行作用域。
+        Action::MemoryRecall | Action::MemoryRetain => {
+            // 带会话与输入 Run：Gateway 按这个会话的 Agent 定放行哪些作用域。没有 scope 字段，
+            // 多给一个字段由请求类型拒掉。
             map.insert("session".into(), json!(ctx.session));
-            Ok(KomoCall::MemorySearch(decode(spec, map)?))
-        }
-        Action::MemoryForget => {
-            let id = MemoryId::from_raw(text_of(spec, &mut map, "id")?);
-            map.insert("request_key".into(), json!(key));
-            Ok(KomoCall::MemoryForget {
-                id,
-                request: decode(spec, map)?,
-            })
+            map.insert(
+                "run".into(),
+                json!(ctx.input_run.as_ref().unwrap_or(&ctx.run)),
+            );
+            if action == Action::MemoryRecall {
+                let query = text_of(spec, &mut map, "query")?;
+                map.insert("query".into(), json!(query));
+                Ok(KomoCall::MemoryRecall(decode(spec, map)?))
+            } else {
+                let text = text_of(spec, &mut map, "text")?;
+                map.insert("text".into(), json!(text));
+                Ok(KomoCall::MemoryRetain(decode(spec, map)?))
+            }
         }
         Action::GoalAdd => {
             let ongoing = match map.remove("ongoing") {
@@ -890,7 +825,7 @@ impl Tool for KomoTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: KOMO_TOOL.into(),
-            description: "操作 komo 自己的状态，不经 shell：记忆（memory.add / search / forget）、\
+            description: "操作 komo 自己的状态，不经 shell：长期记忆（memory.recall / retain）、\
                           目标（goal.add / list / next / wait / resume / done / retire / link / attach / detach；定时是目标的配置：goal.schedule / unschedule / run）、\
                           找会话（session.search / list）、任务清单（task.list）、\
                           待处理事项（intervention.list / answer：操作者在对话里答复了你问过的问题，才替他提交）。\
@@ -967,9 +902,9 @@ impl Tool for KomoTool {
         let mut preview = serde_json::to_string(&result).map_err(|error| ToolError::Failed {
             message: format!("结果无法序列化：{error}"),
         })?;
-        if action == Action::MemorySearch {
-            // 宿主标记：查到的是已有记忆，不是新证据；记忆提取认输出里的这一行
-            // （`MEMORY_QUERY_MARKER`），不让它被引为证据。
+        if action == Action::MemoryRecall {
+            // 宿主标记：查到的是已有记忆，不是新证据；retain 窗口认输出里的这一行
+            // （`MEMORY_QUERY_MARKER`），不把它当新证据。
             preview = format!("{MEMORY_QUERY_MARKER}\n{preview}");
         }
         Ok(ToolOutput {
@@ -1034,9 +969,8 @@ mod tests {
     async fn every_action_prepares_into_the_typed_call_with_the_identity_of_the_context() {
         let (tool, recorder) = tool();
         let cases = [
-            ("memory.add", json!({ "content": "空调 26 度" })),
-            ("memory.search", json!({ "query": "空调" })),
-            ("memory.forget", json!({ "id": "m-1", "revision": 2 })),
+            ("memory.recall", json!({ "query": "空调", "limit": 3 })),
+            ("memory.retain", json!({ "text": "空调 26 度" })),
             ("goal.add", json!({ "title": "发布观察" })),
             ("goal.next", json!({ "id": "g-1", "next": "看 5xx" })),
             ("goal.wait", json!({ "id": "g-1", "waiting_for": "审批" })),
@@ -1072,23 +1006,19 @@ mod tests {
         let calls = recorder.calls.lock().unwrap();
         assert_eq!(calls.len(), SPECS.len());
 
-        let KomoCall::MemoryAdd(add) = &calls[0] else {
+        let KomoCall::MemoryRecall(recall) = &calls[0] else {
             panic!("{:?}", calls[0])
         };
-        assert_eq!(add.scope, MemoryScope::Personal, "没给 scope 记成 personal");
-        assert_eq!(add.session.as_ref().unwrap().as_str(), "sess-1");
-        assert_eq!(add.run.as_ref().unwrap().as_str(), "run-1");
-        assert_eq!(add.request_key.as_ref().unwrap().as_str(), "komo:call-1");
-        let KomoCall::MemorySearch(search) = &calls[1] else {
+        assert_eq!((recall.query.as_str(), recall.limit), ("空调", Some(3)));
+        assert_eq!(recall.session.as_ref().unwrap().as_str(), "sess-1");
+        assert_eq!(recall.run.as_ref().unwrap().as_str(), "run-1");
+        let KomoCall::MemoryRetain(retain) = &calls[1] else {
             panic!("{:?}", calls[1])
         };
-        assert_eq!(search.session.as_ref().unwrap().as_str(), "sess-1");
-        let KomoCall::MemoryForget { id, request } = &calls[2] else {
-            panic!("{:?}", calls[2])
-        };
-        assert_eq!((id.as_str(), request.expected_revision), ("m-1", 2));
-        let KomoCall::GoalAct { verb, request, .. } = &calls[8] else {
-            panic!("{:?}", calls[8])
+        assert_eq!(retain.text, "空调 26 度");
+        assert_eq!(retain.session.as_ref().unwrap().as_str(), "sess-1");
+        let KomoCall::GoalAct { verb, request, .. } = &calls[7] else {
+            panic!("{:?}", calls[7])
         };
         assert_eq!(*verb, MatterVerb::Link);
         assert_eq!(request.kind, Some(MatterKind::Goal));
@@ -1097,27 +1027,27 @@ mod tests {
             Some(MatterTrigger::parse_monitor("s-1:m1").unwrap())
         );
         // goal.list：目标与没有终点的目标都列，带会话（同路由的闸）。
-        let KomoCall::GoalList(list) = &calls[9] else {
-            panic!("{:?}", calls[9])
+        let KomoCall::GoalList(list) = &calls[8] else {
+            panic!("{:?}", calls[8])
         };
         assert_eq!(list.kind, None);
         assert!(list.all);
         assert_eq!(list.session.as_ref().unwrap().as_str(), "sess-1");
         assert_eq!(
-            calls[10],
+            calls[9],
             KomoCall::GoalAttach {
                 id: MatterId::from_raw("g-1")
             }
         );
         assert_eq!(
-            calls[11],
+            calls[10],
             KomoCall::GoalDetach {
                 id: MatterId::from_raw("g-1")
             }
         );
         // 平铺的定时字段收进 `schedule`；定时动词不核对种类（没有终点的目标也能定时）。
-        let KomoCall::GoalAct { verb, request, .. } = &calls[12] else {
-            panic!("{:?}", calls[12])
+        let KomoCall::GoalAct { verb, request, .. } = &calls[11] else {
+            panic!("{:?}", calls[11])
         };
         assert_eq!(*verb, MatterVerb::Schedule);
         assert_eq!(request.kind, None);
@@ -1127,16 +1057,16 @@ mod tests {
         assert_eq!(spec.prompt.as_deref(), Some("巡检"));
         assert_eq!(spec.enabled, Some(true));
         assert_eq!(spec.notify, Some(komo_kernel::cron::NotifyPolicy::OnError));
+        let KomoCall::GoalAct { verb, .. } = &calls[12] else {
+            panic!("{:?}", calls[12])
+        };
+        assert_eq!(*verb, MatterVerb::Unschedule);
         let KomoCall::GoalAct { verb, .. } = &calls[13] else {
             panic!("{:?}", calls[13])
         };
-        assert_eq!(*verb, MatterVerb::Unschedule);
-        let KomoCall::GoalAct { verb, .. } = &calls[14] else {
-            panic!("{:?}", calls[14])
-        };
         assert_eq!(*verb, MatterVerb::Run);
-        let KomoCall::GoalAct { verb, request, .. } = &calls[15] else {
-            panic!("{:?}", calls[15])
+        let KomoCall::GoalAct { verb, request, .. } = &calls[14] else {
+            panic!("{:?}", calls[14])
         };
         assert_eq!((*verb, request.kind), (MatterVerb::Retire, None));
     }
@@ -1193,7 +1123,7 @@ mod tests {
         assert_eq!(query.limit, Some(3));
     }
 
-    /// session.search 的字段是 `query`（与 memory.search 一致）；原先的 `q` 照收，计划里规整成 `query`。
+    /// session.search 的字段是 `query`（与 memory.recall 一致）；原先的 `q` 照收，计划里规整成 `query`。
     #[tokio::test]
     async fn session_search_takes_query_and_still_accepts_the_old_q() {
         let (tool, recorder) = tool();
@@ -1226,15 +1156,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_memory_scope_is_accepted_as_text_and_the_run_is_the_input_run() {
+    async fn a_memory_call_names_the_input_run_and_has_no_scope_to_choose() {
         let (tool, recorder) = tool();
         let dir = tempfile::tempdir().unwrap();
         let mut ctx = context(dir.path());
         ctx.input_run = Some(komo_kernel::types::ids::RunId::from_raw("input-9"));
         let plan = tool
             .prepare(
-                json!({ "action": "memory.add", "params": {
-                    "content": "komo 用 Rust 写", "kind": "fact", "scope": "project:komo" } }),
+                json!({ "action": "memory.retain", "params": { "text": "komo 用 Rust 写" } }),
                 &ctx,
             )
             .await
@@ -1243,16 +1172,32 @@ mod tests {
             .await
             .unwrap();
         let calls = recorder.calls.lock().unwrap();
-        let KomoCall::MemoryAdd(add) = &calls[0] else {
+        let KomoCall::MemoryRetain(retain) = &calls[0] else {
             panic!("{:?}", calls[0])
         };
-        assert_eq!(
-            add.scope,
-            MemoryScope::Project {
-                project_id: "komo".into()
-            }
-        );
-        assert_eq!(add.run.as_ref().unwrap().as_str(), "input-9");
+        assert_eq!(retain.run.as_ref().unwrap().as_str(), "input-9");
+        drop(calls);
+
+        // 作用域不是模型能选的：多给一个 `scope` 就是不认识的字段。
+        for (action, params) in [
+            (
+                "memory.retain",
+                json!({ "text": "x", "scope": "agent:helper" }),
+            ),
+            (
+                "memory.recall",
+                json!({ "query": "x", "scope": "agent:helper" }),
+            ),
+        ] {
+            let error = tool
+                .prepare(json!({ "action": action, "params": params }), &ctx)
+                .await
+                .unwrap_err();
+            let ToolError::InvalidArguments { message } = &error else {
+                panic!("{action}：{error:?}")
+            };
+            assert!(message.contains("scope"), "{message}");
+        }
     }
 
     #[tokio::test]
@@ -1262,16 +1207,12 @@ mod tests {
         let ctx = context(dir.path());
         for (args, expect) in [
             (
-                json!({ "action": "memory.add", "params": { "text": "x" } }),
-                "不认识的字段 `text`",
+                json!({ "action": "memory.retain", "params": { "content": "x" } }),
+                "不认识的字段 `content`",
             ),
             (
-                json!({ "action": "memory.add", "params": {} }),
-                "缺少必填字段 `content`",
-            ),
-            (
-                json!({ "action": "memory.add", "params": { "content": "x", "kind": "idea" } }),
-                "idea",
+                json!({ "action": "memory.recall", "params": {} }),
+                "缺少必填字段 `query`",
             ),
             (
                 json!({ "action": "goal.add", "params": { "title": "x", "due": "明天" } }),
@@ -1320,6 +1261,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         for action in [
             "memory.confirm",
+            "memory.add",
+            "memory.search",
+            "memory.forget",
             "cron.list",
             "area.add",
             "gateway.restart",
@@ -1334,7 +1278,7 @@ mod tests {
                 panic!("{action}：{error:?}")
             };
             assert!(
-                message.contains("memory.add") && message.contains("task.list"),
+                message.contains("memory.recall") && message.contains("task.list"),
                 "{message}"
             );
         }
@@ -1347,9 +1291,8 @@ mod tests {
         let ctx = context(dir.path());
         assert_eq!(tool.replay(), Replay::Safe);
         let params = |action: &str| match action {
-            "memory.add" => json!({ "content": "x" }),
-            "memory.search" => json!({ "query": "x" }),
-            "memory.forget" => json!({ "id": "m", "revision": 1 }),
+            "memory.recall" => json!({ "query": "x" }),
+            "memory.retain" => json!({ "text": "x" }),
             "goal.add" => json!({ "title": "x" }),
             "goal.next" => json!({ "id": "g", "next": "x" }),
             "goal.wait" => json!({ "id": "g", "waiting_for": "x" }),
@@ -1386,7 +1329,7 @@ mod tests {
         assert_eq!(
             reads,
             [
-                "memory.search",
+                "memory.recall",
                 "goal.list",
                 "session.search",
                 "session.list",
@@ -1400,11 +1343,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_memory_search_result_carries_the_host_marker_so_it_is_not_new_evidence() {
+    async fn a_memory_recall_result_carries_the_host_marker_so_it_is_not_new_evidence() {
         let (tool, _) = tool();
         let output = run_action(
             &tool,
-            json!({ "action": "memory.search", "params": { "query": "空调" } }),
+            json!({ "action": "memory.recall", "params": { "query": "空调" } }),
         )
         .await
         .unwrap();

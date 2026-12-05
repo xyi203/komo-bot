@@ -1,13 +1,8 @@
 //! confirm / forget 与它们对 resume 的影响（§9.6、§9.7、§14 ⑦）。
 
-use std::sync::Arc;
-
-use komo_kernel::test_support::ScriptedLlm;
 use komo_kernel::types::memory::{MemoryState, Provenance};
 
-use super::{Scripted, a_run, run_in, wait_for_terminal};
-use crate::harness::*;
-use crate::{seeded, text_round};
+use crate::seeded;
 
 /// §14 ⑦：confirm / forget **带着预期 revision**，重复请求幂等。
 #[tokio::test]
@@ -149,91 +144,6 @@ async fn confirming_a_candidate_makes_it_active_and_recallable() {
     assert_eq!(status, 200, "{again}");
     assert_eq!(again["memory"]["state"], "active");
     assert_eq!(again["memory"]["revision"], 1);
-}
-
-/// §14 ⑦ 的后半：**已遗忘的内容不会回到后面的轮次**（§9.7）。
-///
-/// 第一轮注入了它；`forget` 之后第二轮的 `TurnRequest::memories` 里就没有它了——
-/// 沿用上一轮的选择那条快路必须先过一次"重新核对当前状态"。
-#[tokio::test]
-async fn a_forgotten_memory_never_comes_back_into_a_turn() {
-    let embeddings = ConceptEmbeddings::new();
-    let llm = ScriptedLlm::new(vec![
-        vec![text_round(1, "26 度。")],
-        vec![text_round(1, "我这边看不到了。")],
-    ]);
-    let gateway = super::gateway(&memory_config("hybrid", true))
-        .embeddings(Arc::clone(&embeddings) as Arc<dyn komo_kernel::traits::EmbeddingClient>)
-        .scripted(llm.clone())
-        .start()
-        .await;
-    gateway
-        .state()
-        .memory
-        .put(
-            seeded(
-                "m-1",
-                "客厅空调设 26 度",
-                Provenance::UserStatement,
-                MemoryState::Active,
-            ),
-            None,
-        )
-        .await
-        .unwrap();
-    gateway.state().memories.build_index().await.unwrap();
-
-    // 第一轮：注入了它。
-    let (session, run) = a_run(&gateway, "rk-1", "空调几度来着").await;
-    wait_for_terminal(&gateway, &run).await;
-    {
-        // 新 harness 的请求没有 `memories` 字段：看请求里的召回块与 run 详情记的 uses。
-        let seen = llm.requests.lock().expect("请求表").clone();
-        assert!(
-            crate::said(&seen[0]).contains("客厅空调设 26 度"),
-            "第一轮注入了：{:?}",
-            seen[0].messages
-        );
-        let detail = detail_of(&gateway, &run).await;
-        assert_eq!(
-            detail["memories"].as_array().map(Vec::len),
-            Some(1),
-            "{detail}"
-        );
-        assert_eq!(detail["memories"][0]["memory"], serde_json::json!("m-1"));
-    }
-
-    // 操作者遗忘它。
-    let (status, body) = gateway
-        .post_json(
-            "/v1/memories/m-1/forget",
-            serde_json::json!({"expected_revision": 1}),
-        )
-        .await;
-    assert_eq!(status, 200, "{body}");
-
-    // 第二轮：同一个会话，同一个问题。
-    let second = run_in(&gateway, &session, "rk-2", "空调几度来着").await;
-    wait_for_terminal(&gateway, &second).await;
-
-    let seen = llm.requests.lock().expect("请求表").clone();
-    assert_eq!(seen.len(), 2, "跑了两轮");
-    // 第一个 Run 的召回块里有条目被遗忘：第二轮请求前追加一条只带 edits 的 write entry 把那块
-    // 改掉（§9.4），整个请求里不再有它——历史里的旧块也不行。
-    assert!(
-        !crate::said(&seen[1]).contains("客厅空调设 26 度"),
-        "遗忘的内容不能回到上下文（§9.7）：{:?}",
-        seen[1].messages
-    );
-}
-
-async fn detail_of(
-    gateway: &TestGateway,
-    run: &komo_kernel::types::ids::RunId,
-) -> serde_json::Value {
-    let (status, body) = gateway.get_json(&format!("/v1/runs/{run}")).await;
-    assert_eq!(status, 200, "{body}");
-    body
 }
 
 /// 一条**不存在**的记忆：404，而不是一个空对象。

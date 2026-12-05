@@ -8,24 +8,18 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use komo_kernel::durable::recall::{MEMORY_RECALL_ENTRY_KIND, MEMORY_REVOKE_ENTRY_KIND};
+use komo_kernel::durable::recall::MEMORY_RECALL_ENTRY_KIND;
 use komo_kernel::durable::{
-    Content, ContextEdit, ContextView, ConversationId, EditAction, EntryId, EntryRecord, Message,
-    Sections, SubmissionId, SystemMessage, TaskId, derive_context,
+    Content, ContextView, ConversationId, EntryId, EntryRecord, Message, Sections, SubmissionId,
+    SystemMessage, TaskId, derive_context,
 };
 use komo_kernel::protocol::matter::{MatterActionRequest, MatterAddRequest};
 use komo_kernel::traits::{OutputWriter, Tool};
 use komo_kernel::types::delegate::DelegateContract;
-use komo_kernel::types::ids::MemoryId;
 use komo_kernel::types::matter::{Matter, MatterKind, MatterVerb};
-use komo_kernel::types::memory::{
-    Confirmation, ExtractionMetadata, MemoryItem, MemoryKind, MemoryScope, MemoryState,
-    MemoryUsage, Provenance,
-};
 use komo_kernel::types::model::Effort;
 use komo_kernel::types::plan::ExecutionPlan;
 use komo_kernel::types::tool::{ToolContext, ToolDefinition, ToolError, ToolOutput};
-use komo_kernel::types::turn::MemoryUse;
 use komo_matters::Caller;
 use komo_runtime::durable::harness::orchestration::store_task_doc;
 use komo_runtime::durable::harness::{
@@ -72,6 +66,9 @@ default = "main"
 }
 
 const NO_MEMORY: &str = "[memory]\nenabled = false\n";
+/// 内置 `[memory]` 还在时要选 keyword，否则 hybrid 缺 embedding 起不来（5b 随内置记忆一起删）。
+const NO_MEMORY_SECTION: &str =
+    "[memory]\nenabled = true\n\n[memory.retrieval]\nmode = \"keyword\"\n";
 
 struct World {
     gateway: TestGateway,
@@ -524,48 +521,13 @@ async fn task_sessions_lack_task_but_keep_monitor_in_schema() {
 
 // ---------------------------------------------------------------- 系统段
 
-fn seeded_memory(id: &str, content: &str) -> MemoryItem {
-    let now = jiff::Timestamp::now();
-    MemoryItem {
-        id: MemoryId::from_raw(id),
-        revision: 1,
-        content: content.into(),
-        kind: MemoryKind::Preference,
-        scope: MemoryScope::Personal,
-        provenance: Provenance::UserStatement,
-        confirmation: Confirmation::Unconfirmed,
-        state: MemoryState::Active,
-        evidence: vec![],
-        observed_at: now,
-        valid_until: None,
-        created_at: now,
-        updated_at: now,
-        extraction: ExtractionMetadata::new("hooks-test", None, "v1"),
-        usage: MemoryUsage::default(),
-        supersedes: None,
-        superseded_by: None,
-        application: None,
-        applies_when: None,
-        belongs_to: None,
-    }
-}
-
-const KEYWORD_MEMORY: &str = "[memory]\nenabled = true\n\n[memory.retrieval]\nmode = \"keyword\"\n";
-
-/// 项目规范一旦展示就钉住，直到下一次 head（上下文里没有已展示的段）才换；召回的记忆不进系统段。
+/// 项目规范一旦展示就钉住，直到下一次 head（上下文里没有已展示的段）才换；记忆不进系统段。
 #[tokio::test]
 async fn project_section_is_pinned_until_the_next_head() {
     let dir = tempfile::tempdir().unwrap();
     let workdir = komo_tools::tools::paths::real_root(dir.path());
     std::fs::write(workdir.join("AGENTS.md"), "规范一").unwrap();
-    let world = World::new(&config_with("", KEYWORD_MEMORY), finisher()).await;
-    world
-        .gateway
-        .state()
-        .memory
-        .put(seeded_memory("m-1", "用户喜欢深色主题"), None)
-        .await
-        .unwrap();
+    let world = World::new(&config_with("", NO_MEMORY_SECTION), finisher()).await;
     let hooks = world.hooks();
     let conversation = world
         .conversation(Some(AgentDoc {
@@ -670,415 +632,6 @@ fn joined(view: &ContextView) -> String {
     format!("{:?}", view.messages)
 }
 
-/// 记忆按 Run 召回、作为一条宿主附上的 user 消息追加在输入之后（§9.4）：同一 Run 只召回一次；
-/// 下一个 Run 只追加本段没展示过的条目，之前的消息逐字不动；遗忘用 `edits` 改写旧块；
-/// 筛空的 Run 只落一条不进上下文的记录。
-#[tokio::test]
-async fn memory_recall_is_appended_once_per_run_and_forgetting_rewrites_it() {
-    let world = World::new(&config_with("", KEYWORD_MEMORY), finisher()).await;
-    let state = world.gateway.state();
-    state
-        .memory
-        .put(seeded_memory("m-1", "用户喜欢深色主题"), None)
-        .await
-        .unwrap();
-    let hooks = world.hooks();
-    let conversation = world.conversation(Some(agent("assistant"))).await;
-    let mut transcript = Transcript {
-        conversation,
-        entries: Vec::new(),
-    };
-
-    // Run 1：召回一块，带宿主标记，挂在 Run 上。
-    transcript.input("深色主题");
-    let drafts = transcript.ask(&hooks, 1).await;
-    assert_eq!(drafts.len(), 1, "{drafts:?}");
-    let block = &drafts[0];
-    assert_eq!(block.kind, MEMORY_RECALL_ENTRY_KIND);
-    assert!(model_text(block).contains("用户喜欢深色主题"));
-    assert!(block.model.as_ref().unwrap()[0].is_host_injected());
-    assert_eq!(block.data.as_ref().unwrap()["submission"], 1);
-    transcript.push(drafts.into_iter().next().unwrap());
-    // 同一 Run 的后续轮次（重启后也一样：看的是已提交的 entry）不再召回。
-    assert!(transcript.ask(&hooks, 1).await.is_empty());
-
-    // Run 2：多了一条更相关的记忆。只追加没展示过的那条，之前的消息是新上下文的前缀。
-    state
-        .memory
-        .put(seeded_memory("m-2", "用户的深色主题偏好是黑色"), None)
-        .await
-        .unwrap();
-    let before = transcript.view().messages;
-    transcript.input("深色主题偏好");
-    let drafts = transcript.ask(&hooks, 2).await;
-    assert_eq!(drafts.len(), 1, "{drafts:?}");
-    let text = model_text(&drafts[0]);
-    assert!(text.contains("偏好是黑色"), "{text}");
-    assert!(!text.contains("用户喜欢深色主题"), "本段已展示过：{text}");
-    transcript.push(drafts.into_iter().next().unwrap());
-    let after = transcript.view().messages;
-    assert_eq!(after[..before.len()], before[..], "追加不动前缀");
-    let first_block = transcript.entries[1].id;
-
-    // 遗忘 m-1：同一 Run 的下一轮追加一条只带 edits 的 write entry，把第一块整块去掉。
-    state
-        .memories
-        .forget(&MemoryId::from_raw("m-1"), 1)
-        .await
-        .unwrap();
-    let drafts = transcript.ask(&hooks, 2).await;
-    assert_eq!(drafts.len(), 1, "{drafts:?}");
-    let revoke = &drafts[0];
-    assert_eq!(revoke.kind, MEMORY_REVOKE_ENTRY_KIND);
-    assert!(revoke.model.is_none());
-    assert_eq!(revoke.edits, vec![ContextEdit::omit(first_block)]);
-    transcript.push(drafts.into_iter().next().unwrap());
-    let view = transcript.view();
-    assert!(!joined(&view).contains("用户喜欢深色主题"), "{view:?}");
-    assert!(joined(&view).contains("偏好是黑色"), "别的块不动");
-    // 改写过之后不再重复改写。
-    assert!(transcript.ask(&hooks, 2).await.is_empty());
-
-    // Run 3：门槛 / 关键词筛空：只落一条没有 model 的记录，上下文一个字不多。
-    let before = transcript.view().messages;
-    transcript.input("今天天气怎么样");
-    let drafts = transcript.ask(&hooks, 3).await;
-    assert_eq!(drafts.len(), 1, "{drafts:?}");
-    assert_eq!(drafts[0].kind, MEMORY_RECALL_ENTRY_KIND);
-    assert!(drafts[0].model.is_none(), "{drafts:?}");
-    transcript.push(drafts.into_iter().next().unwrap());
-    assert_eq!(
-        transcript.view().messages.len(),
-        before.len() + 1,
-        "只多了输入"
-    );
-    assert!(
-        transcript.ask(&hooks, 3).await.is_empty(),
-        "记录过就不再召回"
-    );
-}
-
-/// 块里只有一部分条目失效时 `replace` 成去掉那几行的视图，别的行一个字不改。
-#[tokio::test]
-async fn forgetting_one_of_several_rewrites_the_block_without_that_line() {
-    let world = World::new(&config_with("", KEYWORD_MEMORY), finisher()).await;
-    let state = world.gateway.state();
-    for (id, content) in [("m-1", "深色主题用黑色"), ("m-2", "深色主题字号 14")] {
-        state
-            .memory
-            .put(seeded_memory(id, content), None)
-            .await
-            .unwrap();
-    }
-    let hooks = world.hooks();
-    let conversation = world.conversation(Some(agent("assistant"))).await;
-    let mut transcript = Transcript {
-        conversation,
-        entries: Vec::new(),
-    };
-    transcript.input("深色主题");
-    let drafts = transcript.ask(&hooks, 1).await;
-    let text = model_text(&drafts[0]);
-    assert!(
-        text.contains("用黑色") && text.contains("字号 14"),
-        "{text}"
-    );
-    transcript.push(drafts.into_iter().next().unwrap());
-
-    state
-        .memories
-        .forget(&MemoryId::from_raw("m-2"), 1)
-        .await
-        .unwrap();
-    let drafts = transcript.ask(&hooks, 1).await;
-    assert_eq!(drafts.len(), 1, "{drafts:?}");
-    let [edit] = drafts[0].edits.as_slice() else {
-        panic!("{drafts:?}")
-    };
-    let EditAction::Replace { messages } = &edit.action else {
-        panic!("{edit:?}")
-    };
-    let Message::User(user) = &messages[0] else {
-        panic!("{messages:?}")
-    };
-    let Content::Text(left) = &user.content else {
-        panic!()
-    };
-    assert!(
-        left.contains("用黑色") && !left.contains("字号 14"),
-        "{left}"
-    );
-    assert_eq!(user.host_origin(), Some("memory"), "改写后仍是宿主附上的");
-    assert_eq!(
-        left.as_str(),
-        komo_agent::context::memory::without(
-            &text,
-            &[MemoryUse {
-                memory: MemoryId::from_raw("m-2"),
-                revision: 1,
-            }]
-        )
-        .unwrap()
-    );
-}
-
-const GATED_MEMORY: &str =
-    "[memory]\nenabled = true\n\n[memory.retrieval]\nmode = \"keyword\"\ntop_k = 1\n";
-
-fn seeded_convention(id: &str, content: &str, when: &str) -> MemoryItem {
-    let mut item = seeded_memory(id, content);
-    item.application = Some(komo_kernel::types::memory::MemoryApplication::Convention);
-    item.applies_when = Some(when.into());
-    item
-}
-
-/// 约定不过门槛、不占 `top_k`（§9.4「约定不过门槛」）：用一句和约定一个字都不重合的话要求提单，
-/// 召回块里照样有约定；同时匹配这句话的线索仍然受 `top_k = 1` 约束，约定没有挤掉它。
-#[tokio::test]
-async fn a_convention_is_injected_for_a_paraphrase_and_takes_no_top_k_slot() {
-    let world = World::new(&config_with("", GATED_MEMORY), finisher()).await;
-    let state = world.gateway.state();
-    for item in [
-        seeded_convention("m-1", "发布工单 Platform 默认选 saas", "创建发布工单时"),
-        seeded_memory("m-2", "深色主题字号 14"),
-        seeded_memory("m-3", "深色主题用黑色"),
-    ] {
-        state.memory.put(item, None).await.unwrap();
-    }
-    let hooks = world.hooks();
-    let conversation = world.conversation(Some(agent("assistant"))).await;
-    let mut transcript = Transcript {
-        conversation,
-        entries: Vec::new(),
-    };
-
-    transcript.input("帮我上线一下 xx");
-    let drafts = transcript.ask(&hooks, 1).await;
-    assert_eq!(drafts.len(), 1, "{drafts:?}");
-    let text = model_text(&drafts[0]);
-    assert!(text.contains("适用的长期约定"), "{text}");
-    assert!(text.contains("Platform 默认选 saas"), "{text}");
-    assert!(!text.contains("历史线索"), "没有线索命中：{text}");
-    transcript.push(drafts.into_iter().next().unwrap());
-
-    // 同一段里的第二个 Run 不重复带；门槛路上的线索仍只给 top_k 条。
-    transcript.input("深色主题");
-    let drafts = transcript.ask(&hooks, 2).await;
-    assert_eq!(drafts.len(), 1, "{drafts:?}");
-    let text = model_text(&drafts[0]);
-    assert!(!text.contains("saas"), "本段已展示过：{text}");
-    assert_eq!(
-        text.matches("深色主题").count(),
-        1,
-        "线索按 top_k = 1：{text}"
-    );
-}
-
-/// 约定与它同时命中的线索各走各的路：约定组不占 `top_k` 名额，查询刚好命中约定时线索也还在。
-#[tokio::test]
-async fn a_matching_convention_does_not_displace_a_clue_from_top_k() {
-    let world = World::new(&config_with("", GATED_MEMORY), finisher()).await;
-    let state = world.gateway.state();
-    for item in [
-        seeded_convention("m-1", "深色主题优先用黑色", "改界面配色时"),
-        seeded_memory("m-2", "深色主题字号 14"),
-    ] {
-        state.memory.put(item, None).await.unwrap();
-    }
-    let hooks = world.hooks();
-    let conversation = world.conversation(Some(agent("assistant"))).await;
-    let mut transcript = Transcript {
-        conversation,
-        entries: Vec::new(),
-    };
-    transcript.input("深色主题");
-    let drafts = transcript.ask(&hooks, 1).await;
-    let text = model_text(&drafts[0]);
-    assert!(text.contains("优先用黑色"), "{text}");
-    assert!(text.contains("字号 14"), "约定没有占掉线索的名额：{text}");
-}
-
-/// 新增的约定只在下一个 Run 补上；遗忘它之后旧块被改写；压缩开新段之后在新段第一个 Run 重新带上。
-#[tokio::test]
-async fn a_new_convention_is_added_a_forgotten_one_is_rewritten_and_a_new_segment_brings_it_again()
-{
-    let world = World::new(&config_with("", KEYWORD_MEMORY), finisher()).await;
-    let state = world.gateway.state();
-    state
-        .memory
-        .put(
-            seeded_convention("m-1", "发布工单 Platform 默认选 saas", "创建发布工单时"),
-            None,
-        )
-        .await
-        .unwrap();
-    let hooks = world.hooks();
-    let conversation = world.conversation(Some(agent("assistant"))).await;
-    let mut transcript = Transcript {
-        conversation,
-        entries: Vec::new(),
-    };
-    transcript.input("你好");
-    let drafts = transcript.ask(&hooks, 1).await;
-    assert!(model_text(&drafts[0]).contains("Platform 默认选 saas"));
-    transcript.push(drafts.into_iter().next().unwrap());
-    let first_block = transcript.entries[1].id;
-
-    // 之后 `memory add` 的约定在下一个 Run 补上，旧的那条不重复。
-    state
-        .memory
-        .put(
-            seeded_convention("m-2", "查日志默认用 sls", "查日志时"),
-            None,
-        )
-        .await
-        .unwrap();
-    transcript.input("你好");
-    let drafts = transcript.ask(&hooks, 2).await;
-    let text = model_text(&drafts[0]);
-    assert!(
-        text.contains("查日志默认用 sls") && !text.contains("saas"),
-        "{text}"
-    );
-    transcript.push(drafts.into_iter().next().unwrap());
-
-    // 遗忘 m-1：第一块整块去掉（只剩它一条），第二块不动。
-    state
-        .memories
-        .forget(&MemoryId::from_raw("m-1"), 1)
-        .await
-        .unwrap();
-    let drafts = transcript.ask(&hooks, 2).await;
-    assert_eq!(drafts.len(), 1, "{drafts:?}");
-    assert_eq!(drafts[0].kind, MEMORY_REVOKE_ENTRY_KIND);
-    assert_eq!(drafts[0].edits, vec![ContextEdit::omit(first_block)]);
-    transcript.push(drafts.into_iter().next().unwrap());
-    assert!(!joined(&transcript.view()).contains("saas"));
-
-    // 新段：这一条 entry 把上下文的起点挪到自己，旧块不在视图里，约定重新带一次（只剩没被遗忘的）。
-    transcript.input("接着聊");
-    let mut head = transcript.entries.pop().unwrap();
-    head.head = Some(head.id);
-    transcript.entries.push(head);
-    let drafts = transcript.ask(&hooks, 3).await;
-    assert_eq!(drafts.len(), 1, "{drafts:?}");
-    let text = model_text(&drafts[0]);
-    assert!(text.contains("查日志默认用 sls"), "新段重新带上：{text}");
-    assert!(!text.contains("saas"), "被遗忘的不回来：{text}");
-}
-
-/// 预算放不下的约定从后（创建较晚的）往前截；截掉的回到门槛那条路，命中了仍渲染在约定组里，
-/// 没命中就不带，并在召回记录里留下"约定超出预算"。
-#[tokio::test]
-async fn conventions_over_budget_fall_back_to_the_gated_path() {
-    let config = "[memory]\nenabled = true\n\n[memory.retrieval]\nmode = \"keyword\"\nconvention_tokens = 170\n";
-    let world = World::new(&config_with("", config), finisher()).await;
-    let state = world.gateway.state();
-    for item in [
-        seeded_convention("m-1", "发布工单 Platform 默认选 saas", "创建发布工单时"),
-        seeded_convention("m-2", "查日志默认用 sls", "查日志时"),
-    ] {
-        state.memory.put(item, None).await.unwrap();
-    }
-    let hooks = world.hooks();
-    let conversation = world.conversation(Some(agent("assistant"))).await;
-
-    // 没命中：m-2 被截掉，也不带。
-    let mut transcript = Transcript {
-        conversation,
-        entries: Vec::new(),
-    };
-    transcript.input("你好");
-    let drafts = transcript.ask(&hooks, 1).await;
-    let text = model_text(&drafts[0]);
-    assert!(
-        text.contains("Platform 默认选 saas") && !text.contains("sls"),
-        "{text}"
-    );
-    assert_eq!(
-        drafts[0].data.as_ref().unwrap()["recall"]["conventions_over_budget"],
-        1
-    );
-
-    // 命中：m-2 走门槛那条路，仍在约定组里。
-    let mut transcript = Transcript {
-        conversation,
-        entries: Vec::new(),
-    };
-    transcript.input("查日志");
-    let drafts = transcript.ask(&hooks, 1).await;
-    let text = model_text(&drafts[0]);
-    assert!(
-        text.contains("Platform 默认选 saas") && text.contains("查日志默认用 sls"),
-        "{text}"
-    );
-    let conventions = text.find("适用的长期约定").unwrap();
-    assert!(
-        !text.contains("历史线索") && conventions < text.find("sls").unwrap(),
-        "{text}"
-    );
-}
-
-/// `private` 只带本 Agent 自己作用域的约定；个人作用域的约定它看不见。
-#[tokio::test]
-async fn a_private_agent_gets_only_its_own_scopes_conventions() {
-    let world = World::new(
-        &config_with("memory = \"private\"", KEYWORD_MEMORY),
-        finisher(),
-    )
-    .await;
-    let state = world.gateway.state();
-    let mut own = seeded_convention("m-own", "这个助手的口令是蓝色", "任何时候");
-    own.scope = MemoryScope::Agent {
-        agent_id: "assistant".into(),
-    };
-    let mut other = seeded_convention("m-other", "别的助手的口令是红色", "任何时候");
-    other.scope = MemoryScope::Agent {
-        agent_id: "helper".into(),
-    };
-    for item in [
-        own,
-        other,
-        seeded_convention("m-personal", "个人的口令是绿色", "任何时候"),
-    ] {
-        state.memory.put(item, None).await.unwrap();
-    }
-    let hooks = world.hooks();
-    let conversation = world.conversation(Some(agent("assistant"))).await;
-    let mut transcript = Transcript {
-        conversation,
-        entries: Vec::new(),
-    };
-    transcript.input("你好");
-    let drafts = transcript.ask(&hooks, 1).await;
-    let text = model_text(&drafts[0]);
-    assert!(text.contains("蓝色"), "{text}");
-    assert!(!text.contains("红色") && !text.contains("绿色"), "{text}");
-}
-
-/// `memory = off`：一条约定也不带。
-#[tokio::test]
-async fn memory_off_brings_no_conventions() {
-    let world = World::new(&config_with("memory = \"off\"", KEYWORD_MEMORY), finisher()).await;
-    let state = world.gateway.state();
-    state
-        .memory
-        .put(
-            seeded_convention("m-1", "发布工单 Platform 默认选 saas", "创建发布工单时"),
-            None,
-        )
-        .await
-        .unwrap();
-    let hooks = world.hooks();
-    let conversation = world.conversation(Some(agent("assistant"))).await;
-    let mut transcript = Transcript {
-        conversation,
-        entries: Vec::new(),
-    };
-    transcript.input("你好");
-    assert!(transcript.ask(&hooks, 1).await.is_empty());
-}
-
 // ---------------------------------------------------------------- 事项组（`docs/goals.md` §5）
 
 async fn add_goal(state: &crate::service::state::GatewayState, title: &str, next: &str) -> Matter {
@@ -1127,7 +680,7 @@ async fn fresh_transcript(world: &World) -> Transcript {
 /// 不重复：只落一条没有 `model` 的记录。
 #[tokio::test]
 async fn a_matter_shows_on_the_first_run_and_is_not_repeated_in_the_segment() {
-    let world = World::new(&config_with("", KEYWORD_MEMORY), finisher()).await;
+    let world = World::new(&config_with("", NO_MEMORY_SECTION), finisher()).await;
     let state = world.gateway.state();
     let goal = add_goal(state, "把 owl 发布观察做完", "看 AB 组的 5xx").await;
     let hooks = world.hooks();
@@ -1153,22 +706,24 @@ async fn a_matter_shows_on_the_first_run_and_is_not_repeated_in_the_segment() {
     assert!(drafts[0].model.is_none(), "{drafts:?}");
 }
 
-/// 搁置后旧块被改写（只剩它一条就整块 `omit`）；改了下一步则旧版本失效、新版本在下一个 Run 补上。
+/// 事项变了不改旧块（原来的 `komo.memory.revoke` 删了）：旧块原样留在上下文里，下一个 Run 的块只带
+/// 变过版本的事项；搁置、结案的不带。
 #[tokio::test]
-async fn parking_rewrites_the_old_block_and_a_new_revision_arrives_on_the_next_run() {
-    let world = World::new(&config_with("", KEYWORD_MEMORY), finisher()).await;
+async fn a_changed_matter_arrives_on_the_next_run_and_the_old_block_is_left_alone() {
+    let world = World::new(&config_with("", NO_MEMORY_SECTION), finisher()).await;
     let state = world.gateway.state();
     let first = add_goal(state, "把 owl 发布观察做完", "看 AB 组的 5xx").await;
     let second = add_goal(state, "整理周报模板", "先列大纲").await;
+    let third = add_goal(state, "补 homelab 备份", "查 restic 日志").await;
     let hooks = world.hooks();
     let mut transcript = fresh_transcript(&world).await;
     transcript.input("你好");
     let drafts = transcript.ask(&hooks, 1).await;
     transcript.push(drafts.into_iter().next().unwrap());
-    let block = transcript.entries[1].id;
 
-    // 搁置第二个、改第一个的下一步：旧块里两行都失效，整块去掉。
+    // 搁置第二个、结案第三个、改第一个的下一步。
     act(state, &second, MatterVerb::Park, Default::default()).await;
+    act(state, &third, MatterVerb::Done, Default::default()).await;
     let moved = act(
         state,
         &first,
@@ -1181,49 +736,58 @@ async fn parking_rewrites_the_old_block_and_a_new_revision_arrives_on_the_next_r
     .await;
     transcript.input("接着说");
     let drafts = transcript.ask(&hooks, 2).await;
-    assert_eq!(drafts.len(), 2, "{drafts:?}");
-    assert_eq!(drafts[0].kind, MEMORY_REVOKE_ENTRY_KIND);
-    assert_eq!(drafts[0].edits, vec![ContextEdit::omit(block)]);
-    let text = model_text(&drafts[1]);
+    assert_eq!(
+        drafts.len(),
+        1,
+        "只有一块新记录，没有改写旧块的 entry：{drafts:?}"
+    );
+    assert_eq!(drafts[0].kind, MEMORY_RECALL_ENTRY_KIND);
+    assert!(drafts[0].edits.is_empty());
+    let text = model_text(&drafts[0]);
     assert!(
         text.contains("对一下 CI 的耗时")
             && text.contains(&format!("{}@{}〕", moved.id, moved.revision)),
         "{text}"
     );
-    assert!(!text.contains("整理周报模板"), "搁置的不带：{text}");
+    assert!(
+        !text.contains("整理周报模板") && !text.contains("补 homelab 备份"),
+        "搁置与结案的不带：{text}"
+    );
     transcript.push(drafts.into_iter().next().unwrap());
-    assert!(!joined(&transcript.view()).contains("看 AB 组的 5xx"));
-}
-
-/// 只失效一条时旧块改写成少一行的视图，其余事项行不动；结案的事项同样掉出去。
-#[tokio::test]
-async fn closing_one_of_several_matters_rewrites_the_block_without_that_line() {
-    let world = World::new(&config_with("", KEYWORD_MEMORY), finisher()).await;
-    let state = world.gateway.state();
-    let first = add_goal(state, "把 owl 发布观察做完", "看 AB 组的 5xx").await;
-    add_goal(state, "整理周报模板", "先列大纲").await;
-    let hooks = world.hooks();
-    let mut transcript = fresh_transcript(&world).await;
-    transcript.input("你好");
-    let drafts = transcript.ask(&hooks, 1).await;
-    transcript.push(drafts.into_iter().next().unwrap());
-
-    act(state, &first, MatterVerb::Done, Default::default()).await;
-    let drafts = transcript.ask(&hooks, 1).await;
-    assert_eq!(drafts.len(), 1, "{drafts:?}");
-    assert_eq!(drafts[0].kind, MEMORY_REVOKE_ENTRY_KIND);
-    transcript.push(drafts.into_iter().next().unwrap());
+    // 旧块还在，逐字没动。
     let view = joined(&transcript.view());
     assert!(
-        !view.contains("owl 发布观察") && view.contains("整理周报模板"),
+        view.contains("看 AB 组的 5xx") && view.contains("整理周报模板"),
         "{view}"
+    );
+}
+
+/// 每个 Run 的块里只有事项，没有记忆：没有事项时只落一条没有 `model` 的记录。
+#[tokio::test]
+async fn a_run_with_no_matters_gets_no_block_text_and_nothing_about_memory() {
+    let world = World::new(&config_with("", NO_MEMORY_SECTION), finisher()).await;
+    let hooks = world.hooks();
+    let mut transcript = fresh_transcript(&world).await;
+    transcript.input("深色主题");
+    let drafts = transcript.ask(&hooks, 1).await;
+    assert_eq!(drafts.len(), 1, "{drafts:?}");
+    assert_eq!(drafts[0].kind, MEMORY_RECALL_ENTRY_KIND);
+    assert!(drafts[0].model.is_none(), "{drafts:?}");
+    assert_eq!(drafts[0].data.as_ref().unwrap()["submission"], 1);
+    assert!(
+        drafts[0]
+            .data
+            .as_ref()
+            .unwrap()
+            .get("uses")
+            .is_none_or(|uses| uses.as_array().is_some_and(Vec::is_empty))
     );
 }
 
 /// 等待中的目标带"在等"；领域带"标准"；进行中的领域也带。
 #[tokio::test]
 async fn waiting_goals_and_areas_are_injected_with_their_own_fields() {
-    let world = World::new(&config_with("", KEYWORD_MEMORY), finisher()).await;
+    let world = World::new(&config_with("", NO_MEMORY_SECTION), finisher()).await;
     let state = world.gateway.state();
     let goal = add_goal(state, "owl 发布工单", "催审批").await;
     act(
@@ -1274,7 +838,7 @@ async fn waiting_goals_and_areas_are_injected_with_their_own_fields() {
 async fn private_and_off_sessions_get_no_matters() {
     for mode in ["private", "off"] {
         let world = World::new(
-            &config_with(&format!("memory = \"{mode}\""), KEYWORD_MEMORY),
+            &config_with(&format!("memory = \"{mode}\""), NO_MEMORY_SECTION),
             finisher(),
         )
         .await;
@@ -1290,25 +854,24 @@ async fn private_and_off_sessions_get_no_matters() {
     }
 }
 
-/// 超出 `matter_tokens` 的按更新时间从旧到新截掉，数量记在召回记录里；截掉的不回落到检索。
+/// 超出预算的按更新时间从旧到新截掉，数量记在召回记录里。
 #[tokio::test]
 async fn matters_over_budget_are_cut_and_counted() {
-    // 抬头约 47 个字符，一行（带 36 位的 id）约 50：120 只放得下一条。
-    let config =
-        "[memory]\nenabled = true\n\n[memory.retrieval]\nmode = \"keyword\"\nmatter_tokens = 120\n";
-    let world = World::new(&config_with("", config), finisher()).await;
+    let world = World::new(&config_with("", NO_MEMORY_SECTION), finisher()).await;
     let state = world.gateway.state();
-    add_goal(state, "目标甲", "一").await;
-    add_goal(state, "目标乙", "二").await;
+    for index in 0..16 {
+        add_goal(state, &format!("目标{index}"), "往下做").await;
+    }
     let hooks = world.hooks();
     let mut transcript = fresh_transcript(&world).await;
     transcript.input("你好");
     let drafts = transcript.ask(&hooks, 1).await;
     let text = model_text(&drafts[0]);
-    assert_eq!(text.matches("- 目标：").count(), 1, "{text}");
+    let shown = text.matches("- 目标：").count();
+    assert!((1..16).contains(&shown), "{shown}：{text}");
     assert_eq!(
         drafts[0].data.as_ref().unwrap()["recall"]["matters_over_budget"],
-        1
+        16 - shown
     );
 }
 

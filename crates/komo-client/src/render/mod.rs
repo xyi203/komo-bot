@@ -593,6 +593,93 @@ fn trigger(trigger: &Trigger) -> String {
     }
 }
 
+/// `komo memory recall`：一行一条、制表符分隔、正文压成一行：`hindsight:<id>  分数  分类  事实日期  正文`
+/// （没有的写 `-`）。没有相关的，说没有——不是故障；连不上走报错，不走这里。
+pub fn memory_recall(response: &komo_kernel::protocol::http::MemoryRecallResponse) -> String {
+    if response.hits.is_empty() {
+        return "没有相关记忆".into();
+    }
+    response
+        .hits
+        .iter()
+        .map(|hit| {
+            [
+                format!("hindsight:{}", hit.id),
+                hit.score
+                    .map_or_else(|| "-".to_owned(), |score| format!("{score:.2}")),
+                hit.kind.clone().unwrap_or_else(|| "-".to_owned()),
+                hit.at.map_or_else(|| "-".to_owned(), fact_date),
+                hit.text.replace(['\t', '\r', '\n'], " "),
+            ]
+            .join("\t")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// 事实日期只到天，按 UTC 写（Hindsight 给的是带时区的时刻，这里不假装知道主人在哪个时区）。
+fn fact_date(at: Timestamp) -> String {
+    at.to_string().chars().take(10).collect()
+}
+
+/// `komo memory list`（Hindsight 的清单）：一页，末尾说还有多少。
+pub fn memory_provider_list(list: &komo_kernel::protocol::http::ProviderMemoryList) -> String {
+    let Some(provider) = &list.provider else {
+        return "没配记忆服务：config.toml 里写 [memory.hindsight] url = \"http://…:8888\"".into();
+    };
+    if let Some(error) = &list.error {
+        return format!("{provider} 问不通：{error}");
+    }
+    if list.items.is_empty() {
+        return format!("{provider} 里没有匹配的记忆");
+    }
+    let mut out: Vec<String> = list
+        .items
+        .iter()
+        .map(|item| {
+            [
+                format!("{provider}:{}", item.id),
+                item.scope.to_string(),
+                item.kind.clone().unwrap_or_else(|| "-".to_owned()),
+                item.at.map_or_else(|| "-".to_owned(), fact_date),
+                item.text.replace(['\t', '\r', '\n'], " "),
+            ]
+            .join("\t")
+        })
+        .collect();
+    out.push(format!(
+        "共 {} 条，这一页 {} 条",
+        list.total,
+        list.items.len()
+    ));
+    out.join("\n")
+}
+
+/// `komo memory retain`。
+pub fn memory_retained(response: &komo_kernel::protocol::http::MemoryRetainResponse) -> String {
+    format!("已交给 Hindsight：{}", response.key)
+}
+
+/// `komo memory migrate`。
+pub fn memory_migrated(
+    response: &komo_kernel::protocol::http::MemoryMigrateResponse,
+    dry_run: bool,
+) -> String {
+    if dry_run {
+        return format!("要迁 {} 条（只数了数，没交）", response.total);
+    }
+    let mut out = format!(
+        "要迁 {} 条，交出 {} 条，失败 {} 条",
+        response.total, response.sent, response.failed
+    );
+    if let Some(error) = &response.first_error {
+        out.push_str(&format!(
+            "；第一条失败：{error}。再跑一遍只补失败的（幂等键相同）"
+        ));
+    }
+    out
+}
+
 /// `komo memory list`。**来源与确认状态都印出来**（§9.2：两者分开保存）。
 pub fn memory_list(response: &MemoryListResponse) -> String {
     let mut out = Vec::new();

@@ -534,6 +534,7 @@ pub struct GatewayBuilder {
     env: String,
     llm: Option<Arc<dyn LlmClient>>,
     embeddings: Option<Arc<dyn EmbeddingClient>>,
+    memory_backend: Option<Arc<dyn crate::memory::Backend>>,
     home: Option<PathBuf>,
     tools: Vec<Arc<dyn Tool>>,
     stream: Option<Arc<dyn ModelStream>>,
@@ -547,6 +548,7 @@ impl GatewayBuilder {
             env: DEFAULT_ENV.to_string(),
             llm: None,
             embeddings: None,
+            memory_backend: None,
             home: None,
             tools: Vec::new(),
             stream: None,
@@ -596,6 +598,12 @@ impl GatewayBuilder {
         self
     }
 
+    /// 注入记忆后端（替身）；不注入就按配置里的 `[memory.hindsight]` 造。
+    pub fn memory_backend(mut self, backend: Arc<dyn crate::memory::Backend>) -> Self {
+        self.memory_backend = Some(backend);
+        self
+    }
+
     /// 复用一个已有的数据目录（"停机再起来"的测试用）。
     pub fn at(mut self, home: &Path) -> Self {
         self.home = Some(home.to_path_buf());
@@ -623,6 +631,7 @@ impl GatewayBuilder {
             llm: self.llm,
             stream: self.stream,
             embeddings: self.embeddings,
+            memory_backend: self.memory_backend,
             // 共享 skill 目录也钉在这份临时数据目录上（§5.6）：否则跑测试那台机器上
             // `~/.agents/skills` 里有什么，别的测试的断言就跟着变。
             shared_home: Some(home.clone()),
@@ -939,6 +948,7 @@ impl Home {
             llm: Some(Arc::clone(&llm) as Arc<dyn LlmClient>),
             stream: Some(llm as Arc<dyn ModelStream>),
             embeddings: None,
+            memory_backend: None,
             shared_home: Some(self.dir.path().to_path_buf()),
             telemetry: None,
         })

@@ -93,7 +93,7 @@ fn system_sections_are_keyed_in_prompt_order_and_skip_the_empty_ones() {
     assert_eq!(keys, ["base"]);
 }
 
-/// 挂了 `komo` 工具时系统提示教 Agent 用它自己查记忆（`docs/memory.md` §9.4「Agent 主动查」）；这句是
+/// 挂了 `komo` 工具时系统提示教 Agent 用它自己查记忆、记东西（`docs/lean.md` §5.5）；这句是
 /// 静态文字，跨轮、跨输入逐字不变，不影响前缀缓存。没挂 `komo` 就没有这一段。
 #[test]
 fn the_self_block_points_at_the_komo_tool_for_memory_and_stays_byte_stable() {
@@ -102,12 +102,18 @@ fn the_self_block_points_at_the_komo_tool_for_memory_and_stays_byte_stable() {
         ..input(None)
     };
     let first = prompt_of(&with_komo);
-    assert!(first.contains("memory.search"), "{first}");
+    assert!(
+        first.contains("memory.recall") && first.contains("memory.retain"),
+        "{first}"
+    );
     assert!(first.contains("tool://komo/doc"), "{first}");
-    assert!(first.contains("约定照做，线索先核实"), "{first}");
+    assert!(first.contains("长期记忆不会自动出现在对话里"), "{first}");
+    for gone in ["memory.search", "memory.add", "memory.forget"] {
+        assert!(!first.contains(gone), "{gone}：{first}");
+    }
     // 同一份输入再装配一次逐字相同；换了工作目录之外的输入（比如召回）不会进系统段。
     assert_eq!(first, prompt_of(&with_komo));
-    assert!(!prompt_of(&input(None)).contains("memory.search"));
+    assert!(!prompt_of(&input(None)).contains("memory.recall"));
 }
 
 /// 系统提示教 Agent 当场记目标（`docs/goals.md` §4）：动作写成 `komo` 工具的动作；静态文字，逐字不变。
@@ -129,7 +135,7 @@ fn the_self_block_teaches_recording_goals_with_the_komo_actions() {
         "goal.run",
         "session.search",
         "task.list",
-        "memory.add",
+        "memory.retain",
     ] {
         assert!(first.contains(action), "{action}：{first}");
     }
@@ -146,7 +152,7 @@ fn the_self_block_follows_the_komo_tool_not_the_shell() {
         ..input(None)
     });
     assert!(!only_bash.contains("tool://komo/doc"), "{only_bash}");
-    assert!(!only_bash.contains("memory.search"), "{only_bash}");
+    assert!(!only_bash.contains("memory.recall"), "{only_bash}");
     assert!(
         only_bash.contains("komo gateway restart|stop"),
         "{only_bash}"

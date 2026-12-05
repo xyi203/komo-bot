@@ -191,7 +191,7 @@ pub(crate) fn memory_failure(error: MemoryError) -> OperationError {
             )],
         ),
         MemoryError::VectorUnavailable(reason) => OperationError::new(
-            komo_kernel::protocol::http::ErrorCode::VectorUnavailable,
+            komo_kernel::protocol::http::ErrorCode::MemoryUnavailable,
             reason,
         ),
         MemoryError::Invalid(message) => OperationError::invalid(message),

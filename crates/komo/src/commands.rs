@@ -12,14 +12,11 @@ use komo_gateway::config::{LoadOptions, load_config};
 use komo_gateway::skills::{OfferContext, SkillRegistry, one_line};
 use komo_kernel::protocol::http::{
     CancelRunRequest, InterventionAnswerRequest, InterventionListQuery, InterventionVerdict,
-    MemoryAddRequest, MemoryClassifyRequest, MemoryConsolidateRequest, MemoryListQuery,
-    MemoryRevisionRequest, MemorySweepRequest, MonitorListQuery, MonitorListResponse,
-    RebuildIndexRequest, SessionListQuery, SessionSearchQuery,
+    MemoryMigrateRequest, MemoryRecallRequest, MemoryRetainRequest, MonitorListQuery,
+    MonitorListResponse, ProviderMemoryQuery, SessionListQuery, SessionSearchQuery,
 };
-use komo_kernel::types::ids::{MatterId, MemoryId, RunId, SessionId};
-use komo_kernel::types::memory::{
-    MEMORY_QUERY_MARKER, MemoryApplication, MemoryKind, MemoryScope, MemoryState, RetrievalMode,
-};
+use komo_kernel::types::ids::{RunId, SessionId};
+use komo_kernel::types::memory::MEMORY_QUERY_MARKER;
 
 pub type Outcome = Result<String, String>;
 
@@ -257,300 +254,88 @@ fn answer_word(verdict: InterventionVerdict) -> &'static str {
 
 // ---------------------------------------------------------------- Memory
 
-/// `komo memory list` / `search` 的筛选条件。
-///
-/// **模式、作用域、状态都是显式的**：§9.4 说 hybrid / keyword / vector「供明确选择与
-/// 诊断」，而 §9.6 说 contested 暂停自动召回但用户要查得到——两句话都要求这几个开关在
-/// 命令行上存在，不能只有一个默认。
-#[derive(Debug, Clone, Default)]
-pub struct MemoryFilter {
-    pub query: Option<String>,
-    pub mode: Option<String>,
-    pub scope: Option<String>,
-    pub state: Option<String>,
-    /// 带上已归档的（`docs/goals.md` §6）。
-    pub include_archived: bool,
-    pub limit: Option<u32>,
-    /// 正文不截断、一条一行（[`render::memory_list_full`]）。
-    pub full: bool,
-    /// `komo memory search`：约定与线索分开列（[`render::memory_search`]）。
-    pub search: bool,
+/// 在 Run 里跑（bash 子进程带着 `KOMO_SESSION` 与 `KOMO_RUN`）：Gateway 据此按这个会话的 Agent 定放行哪些
+/// 作用域。终端里没有，就是操作者。**命令行上没有 scope 参数**：作用域只由会话决定（`docs/lean.md` §5.5）。
+fn caller() -> (Option<SessionId>, Option<RunId>) {
+    let var = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+    match (var("KOMO_SESSION"), var("KOMO_RUN")) {
+        (Some(session), Some(run)) => (
+            Some(SessionId::from_raw(session)),
+            Some(RunId::from_raw(run)),
+        ),
+        _ => (None, None),
+    }
 }
 
-pub async fn memory_list(client: &KomoClient, filter: MemoryFilter) -> Outcome {
-    // 参数在**发出去之前**就要判——打错一个模式名，答案该是"支持这三种"而不是一次
-    // 沉默的默认值。
-    let mode = match filter.mode.as_deref() {
-        None => None,
-        Some("hybrid") => Some(RetrievalMode::Hybrid),
-        Some("keyword") => Some(RetrievalMode::Keyword),
-        Some("vector") => Some(RetrievalMode::Vector),
-        Some(other) => {
-            return Err(format!(
-                "不认识的检索模式 `{other}`：支持 hybrid / keyword / vector"
-            ));
-        }
-    };
-    let scope = match filter.scope.as_deref() {
-        None => None,
-        Some(raw) => Some(
-            raw.parse::<MemoryScope>()
-                .map_err(|error| error.to_string())?,
-        ),
-    };
-    let state = match filter.state.as_deref() {
-        None => None,
-        Some("candidate") => Some(MemoryState::Candidate),
-        Some("active") => Some(MemoryState::Active),
-        Some("contested") => Some(MemoryState::Contested),
-        Some("superseded") => Some(MemoryState::Superseded),
-        Some("forgotten") => Some(MemoryState::Forgotten),
-        Some("archived") => Some(MemoryState::Archived),
-        Some(other) => {
-            return Err(format!(
-                "不认识的状态 `{other}`：支持 candidate / active / contested / superseded / forgotten / archived"
-            ));
-        }
-    };
-
-    // 在 Run 里跑（bash 子进程带着 `KOMO_SESSION`）= Agent 自己查：Gateway 按这个会话放行的
-    // 作用域答，输出首行写宿主标记，提取据此不把查到的已有记忆当新证据（§9.4）。终端里没有
-    // 会话，照旧。
-    let session = std::env::var("KOMO_SESSION")
-        .ok()
-        .filter(|value| !value.is_empty())
-        .map(SessionId::from_raw);
+/// `komo memory recall`：在 Run 里输出首行写宿主标记，retain 据此不把查到的已有记忆当新证据。
+pub async fn memory_recall(client: &KomoClient, query: String, limit: Option<u32>) -> Outcome {
+    let (session, run) = caller();
     let in_run = session.is_some();
     let response = client
-        .memories(&MemoryListQuery {
-            query: filter.query,
-            mode,
-            scope,
-            state,
-            include_archived: filter.include_archived,
-            limit: filter.limit,
+        .memory_recall(&MemoryRecallRequest {
+            query,
+            limit,
             session,
+            run,
         })
         .await
         .map_err(failed)?;
-    let body = if filter.search {
-        render::memory_search(&response)
-    } else if filter.full {
-        render::memory_list_full(&response)
-    } else {
-        render::memory_list(&response)
-    };
+    let body = render::memory_recall(&response);
     if in_run {
         return Ok(format!("{MEMORY_QUERY_MARKER}\n{body}"));
     }
     Ok(body)
 }
 
-pub async fn memory_show(client: &KomoClient, id: &str) -> Outcome {
-    let detail = client
-        .memory(&MemoryId::from_raw(id))
-        .await
-        .map_err(failed)?;
-    Ok(render::memory_show(&detail.memory))
-}
-
-/// `komo memory add`：谁在调由环境说——bash 工具的子进程带着 `KOMO_SESSION` 与
-/// `KOMO_RUN`，Gateway 据此把它记成"Agent 替用户记、未确认"（§9.3「手动记一条」）。
-pub async fn memory_add(
-    client: &KomoClient,
-    content: &str,
-    kind: &str,
-    scope: &str,
-    application: Option<&str>,
-    applies_when: Option<&str>,
-    belongs_to: Option<&str>,
-) -> Outcome {
-    let kind = parse_kind(kind)?;
-    let application = application
-        .map(str::parse::<MemoryApplication>)
-        .transpose()?;
-    let scope = scope
-        .parse::<MemoryScope>()
-        .map_err(|error| error.to_string())?;
-    let from_env = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
-    let response = client
-        .memory_add(&MemoryAddRequest {
-            content: content.to_string(),
-            kind,
-            scope,
-            session: from_env("KOMO_SESSION").map(SessionId::from_raw),
-            run: from_env("KOMO_RUN").map(RunId::from_raw),
-            request_key: Some(RequestKeys::fresh(jiff::Timestamp::now())),
-            application,
-            applies_when: applies_when.map(str::to_string),
-            belongs_to: belongs_to.map(MatterId::from_raw),
-        })
-        .await
-        .map_err(failed)?;
-    Ok(render::memory_added(&response))
-}
-
-fn parse_kind(raw: &str) -> Result<MemoryKind, String> {
-    match raw {
-        "preference" => Ok(MemoryKind::Preference),
-        "fact" => Ok(MemoryKind::Fact),
-        "experience" => Ok(MemoryKind::Experience),
-        other => Err(format!(
-            "不认识的种类 `{other}`：支持 preference / fact / experience"
-        )),
-    }
-}
-
-/// `komo memory classify`：操作者给指定 revision 定使用方式、条件与归属（§9.3「存量分类」、
-/// `docs/goals.md` §6）。`belongs_to` 是 `none` = 清空归属。
-pub async fn memory_classify(
-    client: &KomoClient,
-    id: &str,
-    revision: u32,
-    application: Option<&str>,
-    applies_when: Option<&str>,
-    belongs_to: Option<&str>,
-) -> Outcome {
-    let application = application
-        .map(str::parse::<MemoryApplication>)
-        .transpose()?;
-    if application.is_none() && applies_when.is_none() && belongs_to.is_none() {
-        return Err("classify 要给 --application / --applies-when / --for 里的至少一个".into());
-    }
-    let clear_belongs_to = belongs_to.is_some_and(|raw| raw.eq_ignore_ascii_case("none"));
-    let belongs_to = belongs_to
-        .filter(|_| !clear_belongs_to)
-        .map(MatterId::from_raw);
-    let session = std::env::var("KOMO_SESSION")
-        .ok()
-        .filter(|value| !value.is_empty())
-        .map(SessionId::from_raw);
-    let detail = client
-        .memory_classify(
-            &MemoryId::from_raw(id),
-            &MemoryClassifyRequest {
-                expected_revision: revision,
-                application,
-                applies_when: applies_when.map(str::to_string),
-                belongs_to,
-                clear_belongs_to,
-                session,
-                request_key: Some(RequestKeys::fresh(jiff::Timestamp::now())),
-            },
-        )
-        .await
-        .map_err(failed)?;
-    Ok(render::memory_show(&detail.memory))
-}
-
-pub async fn memory_confirm(client: &KomoClient, id: &str, revision: u32) -> Outcome {
-    let detail = client
-        .memory_confirm(
-            &MemoryId::from_raw(id),
-            &MemoryRevisionRequest {
-                expected_revision: revision,
-                request_key: Some(RequestKeys::named("cli-confirm", id)),
-            },
-        )
-        .await
-        .map_err(failed)?;
-    Ok(render::memory_show(&detail.memory))
-}
-
-/// forget / restore 用一次一新的键：两者能来回切，`忘 → 恢复 → 再忘` 的第三步若带着与
-/// 第一步相同的命名键和相同的 revision，会命中幂等缓存、拿回旧响应而什么都不做。
-pub async fn memory_forget(client: &KomoClient, id: &str, revision: u32) -> Outcome {
-    let detail = client
-        .memory_forget(
-            &MemoryId::from_raw(id),
-            &MemoryRevisionRequest {
-                expected_revision: revision,
-                request_key: Some(RequestKeys::fresh(jiff::Timestamp::now())),
-            },
-        )
-        .await
-        .map_err(failed)?;
-    Ok(render::memory_show(&detail.memory))
-}
-
-pub async fn memory_restore(client: &KomoClient, id: &str, revision: u32) -> Outcome {
-    let detail = client
-        .memory_restore(
-            &MemoryId::from_raw(id),
-            &MemoryRevisionRequest {
-                expected_revision: revision,
-                request_key: Some(RequestKeys::fresh(jiff::Timestamp::now())),
-            },
-        )
-        .await
-        .map_err(failed)?;
-    Ok(render::memory_show(&detail.memory))
-}
-
-pub async fn memory_sweep(
-    client: &KomoClient,
-    apply: bool,
-    never_used_days: u32,
-    idle_days: u32,
-) -> Outcome {
-    let response = client
-        .memory_sweep(&MemorySweepRequest {
-            apply,
-            never_used_days,
-            idle_days,
-        })
-        .await
-        .map_err(failed)?;
-    Ok(render::memory_sweep(&response))
-}
-
-pub async fn memory_consolidate(
-    client: &KomoClient,
-    scope: Option<String>,
-    kind: Option<String>,
-    instruction: Option<String>,
-    apply: bool,
-) -> Outcome {
-    let scope = scope
-        .map(|raw| {
-            raw.parse::<MemoryScope>()
-                .map_err(|error| error.to_string())
-        })
-        .transpose()?;
-    let kind = kind.as_deref().map(parse_kind).transpose()?;
-    let response = client
-        .memory_consolidate(&MemoryConsolidateRequest {
-            scope,
-            kind,
-            instruction,
-            apply,
-        })
-        .await
-        .map_err(failed)?;
-    Ok(render::memory_consolidate(&response))
-}
-
-pub async fn memory_index(client: &KomoClient) -> Outcome {
-    let status = client.memory_index().await.map_err(failed)?;
-    Ok(render::memory_index(&status))
-}
-
-pub async fn memory_rebuild(client: &KomoClient) -> Outcome {
-    let response = client
-        .rebuild_memory_index(&RebuildIndexRequest {
-            request_key: Some(RequestKeys::fresh(jiff::Timestamp::now())),
-        })
-        .await
-        .map_err(failed)?;
-    Ok(format!(
-        "代次 {}：{}",
-        response.generation,
-        if response.accepted {
-            "已提交重建"
-        } else {
-            "没有新提交（命中了正在跑的同一个代次，或者重建还没接上）"
+/// `komo memory retain`：正文来自参数，没有就读 stdin。
+pub async fn memory_retain(client: &KomoClient, text: Option<String>) -> Outcome {
+    let text = match text {
+        Some(text) => text,
+        None => {
+            use std::io::{IsTerminal, Read};
+            if std::io::stdin().is_terminal() {
+                return Err("要记什么：写在参数里，或从 stdin 传入".into());
+            }
+            let mut buffer = String::new();
+            std::io::stdin()
+                .read_to_string(&mut buffer)
+                .map_err(|error| format!("读不了 stdin：{error}"))?;
+            buffer
         }
-    ))
+    };
+    let (session, run) = caller();
+    let response = client
+        .memory_retain(&MemoryRetainRequest { text, session, run })
+        .await
+        .map_err(failed)?;
+    Ok(render::memory_retained(&response))
+}
+
+/// `komo memory list`：Hindsight 存着的条目，一页。
+pub async fn memory_list(
+    client: &KomoClient,
+    query: Option<String>,
+    limit: Option<u32>,
+    offset: Option<u32>,
+) -> Outcome {
+    let list = client
+        .memory_provider(&ProviderMemoryQuery {
+            query,
+            limit,
+            offset,
+        })
+        .await
+        .map_err(failed)?;
+    Ok(render::memory_provider_list(&list))
+}
+
+/// `komo memory migrate`：把内置记忆交给 Hindsight（一次性，可重跑）。
+pub async fn memory_migrate(client: &KomoClient, dry_run: bool) -> Outcome {
+    let response = client
+        .memory_migrate(&MemoryMigrateRequest { dry_run })
+        .await
+        .map_err(failed)?;
+    Ok(render::memory_migrated(&response, dry_run))
 }
 
 // ---------------------------------------------------------------- 配置与诊断

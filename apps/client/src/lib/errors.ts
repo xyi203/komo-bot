@@ -26,8 +26,8 @@ export function errorText(error: unknown): string {
       return error.message || m.error_conflict();
     case "config_invalid":
       return m.error_config_invalid();
-    case "vector_unavailable":
-      return m.error_vector_unavailable();
+    case "memory_unavailable":
+      return m.error_memory_unavailable();
     case "corrupt":
       return m.error_corrupt();
     case "internal":

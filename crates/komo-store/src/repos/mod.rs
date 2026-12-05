@@ -11,6 +11,7 @@
 pub mod auth;
 pub mod cron;
 pub mod cron_backfill;
+pub mod legacy_memory;
 pub mod matter;
 pub mod memory;
 pub mod push;

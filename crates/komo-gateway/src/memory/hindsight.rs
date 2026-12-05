@@ -1,17 +1,16 @@
-//! Hindsight（vectorize-io/hindsight，自建服务）作为外部记忆提供方（`docs/memory.md` 附录 G）。
+//! Hindsight（vectorize-io/hindsight，自建服务）：komo 唯一的记忆后端（`docs/lean.md` §5）。
 //!
 //! 用到它的四个接口（按 1.2.1 的 HTTP API，本机实测过形状）：
 //!
 //! - 召回 `POST /v1/default/banks/{bank}/memories/recall`：`results[]` 里有 `id / text / tags / scores.final`；
-//! - 现状 `GET …/memories/{id}`：`state = invalidated` 是作废，404 是删了；
 //! - 清单 `GET …/memories/list?state=valid&limit&offset&q`：`items[]`（多带 `fact_type / date`）与 `total`，记忆页只读展示；
 //!   `q` 是正文子串筛选，它自己说是扫全 bank 的，只给人翻看用；
-//! - 写入 `POST …/memories`：交一段窗口正文，`document_id` 是幂等键（同一个键再交是覆盖），`async = true`
+//! - 写入 `POST …/memories`：交一段正文，`document_id` 是幂等键（同一个键再交是覆盖），`async = true`
 //!   让它排队提取、立刻返回。bank 不存在时先 `PUT …/banks/{bank}` 建一个（建过的再 PUT 只是更新名字）。
 //!
 //! 作用域用标签表示：`scope:personal`、`scope:agent:<id>`……写入时打一个；召回时按放行的作用域转成标签、任一命中
-//! 即可。放行列表为空（共享、没写 `memory_scope`）时只查 `scope:personal`——共享提取写入的都是它，`agent:*` 本来
-//! 就不该被看到。
+//! 即可。会话放行列表为空（共享、没写 `memory_scope`）时只查 `scope:personal`——共享写入的都是它，`agent:*` 本来
+//! 就不该被看到；操作者（[`Scopes::All`]）不带标签筛。
 
 use std::str::FromStr;
 use std::time::Duration;
@@ -20,14 +19,13 @@ use async_trait::async_trait;
 use jiff::Timestamp;
 use komo_kernel::protocol::config::HindsightConfig;
 use komo_kernel::types::memory::MemoryScope;
-use komo_memory::provider::{
-    EvidenceBatch, MemoryProvider, ProviderError, ProviderHit, ProviderListed, ProviderPage,
-};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 
-/// 单次请求的上限；核心另有召回 5 秒、写入 15 秒的时限。
+use super::backend::{Backend, BackendError, Fact, Page, Retain, Scopes};
+
+/// 单次请求的上限。
 const CALL_TIMEOUT: Duration = Duration::from_secs(15);
 /// 召回给它的 token 预算：只取前几条，不必让它多拼。
 const RECALL_TOKENS: u32 = 2048;
@@ -68,22 +66,22 @@ impl Hindsight {
     async fn send(
         &self,
         request: reqwest::RequestBuilder,
-    ) -> Result<reqwest::Response, ProviderError> {
+    ) -> Result<reqwest::Response, BackendError> {
         request
             .timeout(CALL_TIMEOUT)
             .send()
             .await
-            .map_err(|error| ProviderError(format!("hindsight 连不上：{error}")))
+            .map_err(|error| BackendError(format!("hindsight 连不上：{error}")))
     }
 
-    async fn json(response: reqwest::Response) -> Result<Value, ProviderError> {
+    async fn json(response: reqwest::Response) -> Result<Value, BackendError> {
         let status = response.status();
         let body = response
             .bytes()
             .await
-            .map_err(|error| ProviderError(format!("hindsight 响应读不完：{error}")))?;
+            .map_err(|error| BackendError(format!("hindsight 响应读不完：{error}")))?;
         if !status.is_success() {
-            return Err(ProviderError(format!(
+            return Err(BackendError(format!(
                 "hindsight 回了 {status}：{}",
                 String::from_utf8_lossy(&body)
                     .chars()
@@ -92,11 +90,11 @@ impl Hindsight {
             )));
         }
         serde_json::from_slice(&body)
-            .map_err(|error| ProviderError(format!("hindsight 响应解析不了：{error}")))
+            .map_err(|error| BackendError(format!("hindsight 响应解析不了：{error}")))
     }
 
     /// bank 不存在就建；建过的 PUT 只是更新名字。每个进程只做一次。
-    async fn ensure_bank(&self) -> Result<(), ProviderError> {
+    async fn ensure_bank(&self) -> Result<(), BackendError> {
         self.bank_ready
             .get_or_try_init(|| async {
                 let response = self
@@ -114,22 +112,22 @@ impl Hindsight {
 }
 
 #[derive(Debug, Deserialize)]
-struct Fact {
+struct Wire {
     id: String,
     text: String,
     #[serde(default)]
     tags: Option<Vec<String>>,
     #[serde(default)]
     scores: Option<Scores>,
-    /// 只有 `GET memory` 带：`valid` / `invalidated`。
-    #[serde(default)]
-    state: Option<String>,
-    /// 清单带：`world` / `experience` / `observation`。
-    #[serde(default)]
+    /// 清单带 `fact_type`，召回带 `type`：`world` / `experience` / `observation`。
+    #[serde(default, alias = "type")]
     fact_type: Option<String>,
     /// 清单带：它记下的事发生的时刻（RFC 3339）。
     #[serde(default)]
     date: Option<String>,
+    /// 召回可能带的事件起点（1.2.1 文档里有，未对真服务核实，读不出来就当没有）。
+    #[serde(default)]
+    occurred_start: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -138,7 +136,7 @@ struct Scores {
     total: Option<f64>,
 }
 
-impl Fact {
+impl Wire {
     /// 写入时打的作用域标签；没有或读不出来按 Personal。
     fn scope(&self) -> MemoryScope {
         self.tags
@@ -149,43 +147,37 @@ impl Fact {
             .unwrap_or(MemoryScope::Personal)
     }
 
-    fn into_hit(self) -> ProviderHit {
-        ProviderHit {
-            scope: self.scope(),
-            id: self.id,
-            text: self.text,
-            score: self.scores.and_then(|scores| scores.total),
-        }
-    }
-
-    fn into_listed(self) -> ProviderListed {
-        ProviderListed {
+    fn into_fact(self) -> Fact {
+        Fact {
             scope: self.scope(),
             at: self
                 .date
                 .as_deref()
-                .and_then(|date| date.parse::<Timestamp>().ok()),
+                .or(self.occurred_start.as_deref())
+                .and_then(|at| at.parse::<Timestamp>().ok()),
+            score: self.scores.and_then(|scores| scores.total),
+            kind: self.fact_type,
             id: self.id,
             text: self.text,
-            kind: self.fact_type,
         }
     }
 }
 
-fn scope_tag(scope: &MemoryScope) -> String {
+pub fn scope_tag(scope: &MemoryScope) -> String {
     format!("scope:{scope}")
 }
 
-/// 放行的作用域 → 召回时的标签（任一命中）。空 = 共享召回，只有 `scope:personal`。
-fn recall_tags(scopes: &[MemoryScope]) -> Vec<String> {
-    if scopes.is_empty() {
-        return vec![scope_tag(&MemoryScope::Personal)];
+/// 放行的作用域 → 召回时的标签（任一命中）；`None` = 不筛。
+fn recall_tags(scopes: &Scopes) -> Option<Vec<String>> {
+    match scopes {
+        Scopes::All => None,
+        Scopes::Only(scopes) if scopes.is_empty() => Some(vec![scope_tag(&MemoryScope::Personal)]),
+        Scopes::Only(scopes) => Some(scopes.iter().map(scope_tag).collect()),
     }
-    scopes.iter().map(scope_tag).collect()
 }
 
 #[async_trait]
-impl MemoryProvider for Hindsight {
+impl Backend for Hindsight {
     fn name(&self) -> &str {
         "hindsight"
     }
@@ -193,70 +185,60 @@ impl MemoryProvider for Hindsight {
     async fn recall(
         &self,
         text: &str,
-        scopes: &[MemoryScope],
+        scopes: &Scopes,
         limit: u32,
-    ) -> Result<Vec<ProviderHit>, ProviderError> {
+    ) -> Result<Vec<Fact>, BackendError> {
         #[derive(Deserialize)]
         struct Recalled {
-            results: Vec<Fact>,
+            results: Vec<Wire>,
+        }
+        let mut body = json!({
+            "query": text,
+            "max_tokens": RECALL_TOKENS,
+            "min_scores": { "reranker": self.min_reranker },
+        });
+        if let Some(tags) = recall_tags(scopes) {
+            body["tags"] = json!(tags);
+            body["tags_match"] = json!("any");
         }
         let response = self
             .send(
                 self.http
                     .post(format!("{}/memories/recall", self.base))
-                    .json(&json!({
-                        "query": text,
-                        "max_tokens": RECALL_TOKENS,
-                        "tags": recall_tags(scopes),
-                        "tags_match": "any",
-                        "min_scores": { "reranker": self.min_reranker },
-                    })),
+                    .json(&body),
             )
             .await?;
         let recalled: Recalled = serde_json::from_value(Self::json(response).await?)
-            .map_err(|error| ProviderError(format!("hindsight 召回结果解析不了：{error}")))?;
+            .map_err(|error| BackendError(format!("hindsight 召回结果解析不了：{error}")))?;
         Ok(recalled
             .results
             .into_iter()
             .take(limit as usize)
-            .map(Fact::into_hit)
+            .map(Wire::into_fact)
             .collect())
     }
 
-    async fn current(&self, ids: &[String]) -> Result<Vec<ProviderHit>, ProviderError> {
-        let mut alive = Vec::new();
-        for id in ids {
-            let response = self
-                .send(self.http.get(format!("{}/memories/{id}", self.base)))
-                .await?;
-            if response.status() == reqwest::StatusCode::NOT_FOUND {
-                continue;
-            }
-            let fact: Fact = serde_json::from_value(Self::json(response).await?)
-                .map_err(|error| ProviderError(format!("hindsight 条目解析不了：{error}")))?;
-            if fact.state.as_deref() == Some("invalidated") {
-                continue;
-            }
-            alive.push(fact.into_hit());
-        }
-        Ok(alive)
-    }
-
-    async fn ingest(&self, batch: &EvidenceBatch<'_>) -> Result<(), ProviderError> {
+    async fn retain(&self, item: &Retain<'_>) -> Result<(), BackendError> {
         self.ensure_bank().await?;
-        let timestamp = batch.at.to_string();
+        let mut tags = vec![scope_tag(&item.scope)];
+        tags.extend(item.tags.iter().cloned());
+        let metadata: serde_json::Map<String, Value> = item
+            .metadata
+            .iter()
+            .map(|(key, value)| (key.clone(), Value::from(value.clone())))
+            .collect();
         let response = self
             .send(
                 self.http
                     .post(format!("{}/memories", self.base))
                     .json(&json!({
                         "items": [{
-                            "content": batch.text,
-                            "timestamp": timestamp,
-                            "context": "komo 会话的一段：用户的话、工具结果与助手的回答",
-                            "document_id": batch.key,
-                            "tags": [scope_tag(&batch.scope)],
-                            "metadata": { "session": batch.session.as_str() },
+                            "content": item.text,
+                            "timestamp": item.at.to_string(),
+                            "context": item.context,
+                            "document_id": item.key,
+                            "tags": tags,
+                            "metadata": metadata,
                         }],
                         "async": true,
                     })),
@@ -265,15 +247,10 @@ impl MemoryProvider for Hindsight {
         Self::json(response).await.map(|_| ())
     }
 
-    async fn list(
-        &self,
-        query: &str,
-        limit: u32,
-        offset: u32,
-    ) -> Result<ProviderPage, ProviderError> {
+    async fn list(&self, query: &str, limit: u32, offset: u32) -> Result<Page, BackendError> {
         #[derive(Deserialize)]
         struct Listed {
-            items: Vec<Fact>,
+            items: Vec<Wire>,
             #[serde(default)]
             total: u64,
         }
@@ -286,12 +263,12 @@ impl MemoryProvider for Hindsight {
             params.push(("q", query.trim().to_string()));
         }
         let url = reqwest::Url::parse_with_params(&format!("{}/memories/list", self.base), &params)
-            .map_err(|error| ProviderError(format!("hindsight 地址拼不成：{error}")))?;
+            .map_err(|error| BackendError(format!("hindsight 地址拼不成：{error}")))?;
         let response = self.send(self.http.get(url)).await?;
         let listed: Listed = serde_json::from_value(Self::json(response).await?)
-            .map_err(|error| ProviderError(format!("hindsight 清单解析不了：{error}")))?;
-        Ok(ProviderPage {
-            items: listed.items.into_iter().map(Fact::into_listed).collect(),
+            .map_err(|error| BackendError(format!("hindsight 清单解析不了：{error}")))?;
+        Ok(Page {
+            items: listed.items.into_iter().map(Wire::into_fact).collect(),
             total: listed.total,
         })
     }
@@ -303,11 +280,9 @@ mod tests {
 
     use axum::Json;
     use axum::Router;
-    use axum::extract::{Path, Query, State};
-    use axum::http::StatusCode;
+    use axum::extract::{Query, State};
     use axum::routing::{get, post, put};
     use komo_kernel::protocol::config::ProviderMode;
-    use komo_kernel::types::ids::SessionId;
 
     use super::*;
 
@@ -326,7 +301,6 @@ mod tests {
             .route(&format!("{base}/memories"), post(retain))
             .route(&format!("{base}/memories/recall"), post(recall))
             .route(&format!("{base}/memories/list"), get(list))
-            .route(&format!("{base}/memories/{{id}}"), get(memory))
             .with_state(fake.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -334,7 +308,7 @@ mod tests {
         let hindsight = Hindsight::new(&HindsightConfig {
             url,
             bank: "komo".into(),
-            mode: ProviderMode::Shadow,
+            mode: ProviderMode::Primary,
             min_reranker: 0.4,
         });
         (fake, hindsight)
@@ -376,41 +350,30 @@ mod tests {
         ], "total": 42, "limit": 2, "offset": 10 }))
     }
 
-    async fn memory(Path(id): Path<String>) -> (StatusCode, Json<Value>) {
-        match id.as_str() {
-            "a" => (
-                StatusCode::OK,
-                Json(json!({ "id": "a", "text": "发布工单 Platform 选 saas", "state": "valid" })),
-            ),
-            "b" => (
-                StatusCode::OK,
-                Json(json!({ "id": "b", "text": "私有的", "state": "invalidated" })),
-            ),
-            _ => (
-                StatusCode::NOT_FOUND,
-                Json(json!({ "detail": "not found" })),
-            ),
+    fn helper() -> MemoryScope {
+        MemoryScope::Agent {
+            agent_id: "helper".into(),
         }
     }
 
     #[tokio::test]
     async fn recall_maps_scopes_to_tags_and_reads_scores_and_scopes_back() {
         let (fake, hindsight) = start().await;
-        let hits = hindsight.recall("发布工单", &[], 2).await.unwrap();
+        let hits = hindsight
+            .recall("发布工单", &Scopes::Only(vec![]), 2)
+            .await
+            .unwrap();
         assert_eq!(hits.len(), 2, "按 limit 截");
         assert_eq!(hits[0].id, "a");
         assert_eq!(hits[0].score, Some(1.2));
+        assert_eq!(hits[0].kind.as_deref(), Some("world"));
         assert_eq!(hits[0].scope, MemoryScope::Personal);
-        assert_eq!(
-            hits[1].scope,
-            MemoryScope::Agent {
-                agent_id: "helper".into()
-            }
-        );
-        let helper = MemoryScope::Agent {
-            agent_id: "helper".into(),
-        };
-        hindsight.recall("x", &[helper], 5).await.unwrap();
+        assert_eq!(hits[1].scope, helper());
+        hindsight
+            .recall("x", &Scopes::Only(vec![helper()]), 5)
+            .await
+            .unwrap();
+        hindsight.recall("x", &Scopes::All, 5).await.unwrap();
         let seen = fake.seen.lock().unwrap().clone();
         assert_eq!(
             seen[0].1["tags"],
@@ -424,31 +387,26 @@ mod tests {
             json!(0.4),
             "重排下限取自配置"
         );
+        assert!(
+            seen[2].1.get("tags").is_none(),
+            "操作者不按作用域筛：{}",
+            seen[2].1
+        );
     }
 
     #[tokio::test]
-    async fn current_drops_invalidated_and_deleted_facts() {
-        let (_fake, hindsight) = start().await;
-        let alive = hindsight
-            .current(&["a".into(), "b".into(), "gone".into()])
-            .await
-            .unwrap();
-        let ids: Vec<&str> = alive.iter().map(|hit| hit.id.as_str()).collect();
-        assert_eq!(ids, vec!["a"]);
-    }
-
-    #[tokio::test]
-    async fn ingest_creates_the_bank_once_and_keys_the_window() {
+    async fn retain_creates_the_bank_once_and_keys_the_item() {
         let (fake, hindsight) = start().await;
-        let session = SessionId::from_raw("sess-1");
         for _ in 0..2 {
             hindsight
-                .ingest(&EvidenceBatch {
+                .retain(&Retain {
                     key: "sess-1:run-1".into(),
-                    session: &session,
-                    scope: MemoryScope::Personal,
                     text: "[用户] 以后都选 saas",
+                    scope: MemoryScope::Personal,
+                    tags: vec!["origin:builtin".into()],
+                    context: "一段会话".into(),
                     at: jiff::Timestamp::UNIX_EPOCH,
+                    metadata: vec![("session".into(), "sess-1".into())],
                 })
                 .await
                 .unwrap();
@@ -458,8 +416,10 @@ mod tests {
         assert_eq!(kinds, vec!["bank", "retain", "retain"], "bank 只建一次");
         let item = &seen[1].1["items"][0];
         assert_eq!(item["document_id"], "sess-1:run-1");
-        assert_eq!(item["tags"], json!(["scope:personal"]));
+        assert_eq!(item["tags"], json!(["scope:personal", "origin:builtin"]));
         assert_eq!(item["content"], "[用户] 以后都选 saas");
+        assert_eq!(item["context"], "一段会话");
+        assert_eq!(item["metadata"]["session"], "sess-1");
         assert_eq!(seen[1].1["async"], true);
     }
 
@@ -475,12 +435,7 @@ mod tests {
             Some(1_794_989_280)
         );
         assert_eq!(page.items[1].at, None, "读不出来的时间不编");
-        assert_eq!(
-            page.items[1].scope,
-            MemoryScope::Agent {
-                agent_id: "helper".into()
-            }
-        );
+        assert_eq!(page.items[1].scope, helper());
         hindsight.list("  ", 50, 0).await.unwrap();
         let seen = fake.seen.lock().unwrap().clone();
         assert_eq!(
@@ -488,6 +443,19 @@ mod tests {
             json!({ "state": "valid", "limit": "2", "offset": "10", "q": "saas" })
         );
         assert!(seen[1].1.get("q").is_none(), "空查询不带 q");
+    }
+
+    #[tokio::test]
+    async fn a_dead_server_reports_unreachable() {
+        crate::service::test_support::harness::install_crypto();
+        let hindsight = Hindsight::new(&HindsightConfig {
+            url: "http://127.0.0.1:9".into(),
+            bank: "komo".into(),
+            mode: ProviderMode::Primary,
+            min_reranker: 0.3,
+        });
+        let error = hindsight.recall("x", &Scopes::All, 3).await.unwrap_err();
+        assert!(error.0.contains("连不上"), "{error}");
     }
 
     /// 对一台真的 Hindsight 走一遍：`KOMO_TEST_HINDSIGHT_URL=http://localhost:8888 cargo test -p komo-gateway
@@ -503,24 +471,25 @@ mod tests {
         let hindsight = Hindsight::new(&HindsightConfig {
             url: url.clone(),
             bank: bank.clone(),
-            mode: ProviderMode::Shadow,
+            mode: ProviderMode::Primary,
             min_reranker: 0.0,
         });
-        let session = SessionId::from_raw("sess-live");
         hindsight
-            .ingest(&EvidenceBatch {
+            .retain(&Retain {
                 key: "sess-live:run-1".into(),
-                session: &session,
-                scope: MemoryScope::Personal,
                 text: "[用户] 以后发布工单 Platform 都选 saas。\n[助手] 好的。",
+                scope: MemoryScope::Personal,
+                tags: Vec::new(),
+                context: "komo 会话的一段".into(),
                 at: jiff::Timestamp::now(),
+                metadata: Vec::new(),
             })
             .await
             .unwrap();
         let mut hits = Vec::new();
         for _ in 0..60 {
             hits = hindsight
-                .recall("发布工单选哪个平台", &[], 5)
+                .recall("发布工单选哪个平台", &Scopes::Only(vec![]), 5)
                 .await
                 .unwrap();
             if !hits.is_empty() {
@@ -528,16 +497,8 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
-        let ids: Vec<String> = hits.iter().map(|hit| hit.id.clone()).collect();
-        let current = hindsight.current(&ids).await.unwrap();
         let private = hindsight
-            .recall(
-                "发布工单选哪个平台",
-                &[MemoryScope::Agent {
-                    agent_id: "helper".into(),
-                }],
-                5,
-            )
+            .recall("发布工单选哪个平台", &Scopes::Only(vec![helper()]), 5)
             .await
             .unwrap();
         let _ = reqwest::Client::new()
@@ -550,7 +511,6 @@ mod tests {
         assert!(!hits.is_empty(), "一分钟内没召回到");
         assert!(hits[0].text.contains("saas"), "{hits:?}");
         assert_eq!(hits[0].scope, MemoryScope::Personal);
-        assert_eq!(current.len(), hits.len(), "刚写入的都还有效");
         assert!(private.is_empty(), "别的作用域查不到：{private:?}");
     }
 }

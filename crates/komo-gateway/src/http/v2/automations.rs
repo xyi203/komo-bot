@@ -1,0 +1,559 @@
+//! `komo automation …`（`docs/lean.md` §2.2）：一次性（`--after|--at`）与重复（`--every|--cron`）合成一个命令。
+//!
+//! - **一次性**是定时唤醒（runtime 的 `komo.wakes` / `komo.wake` 任务、到点放 `wake.fire`）：只能在 Run 里登记，
+//!   要叫醒的就是那个会话。
+//! - **重复**接 Cron 调度器，存在独立的 `automations` 表里（`komo-store` 的 `TursoAutomationRepo`），`--item` 只是
+//!   可选的关联：关联着事项就跟着它的状态走（搁置、结案、不再管的事项，定时不响），不关联的永远追踪。
+//!   一个事项可以有不止一个 automation。原来挂在事项行上的定时启动时搬进了这张表（`id` 沿用事项 id）。
+//!   设置 / 去掉要有"用户原话"（同 `goal.schedule`：Run 里找不到用户说的话、后台任务会话被拒）。
+//!
+//! 清单把两种放在一起；`show` / `remove` / `run` / `runs` 先按一次性的短号找，找不到再按 Cron 的 id（或唯一前缀）。
+
+use axum::extract::{Path, Query, State};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use komo_kernel::cron::{CronJob, Trigger};
+use komo_kernel::protocol::http::{
+    AreaMigrationResponse, AutomationCreateRequest, AutomationDetail, AutomationListQuery,
+    AutomationListResponse, AutomationRun, AutomationRunsResponse, AutomationSummary, CommandReply,
+    ScheduleSpec,
+};
+use komo_kernel::types::handle::parse_handle;
+use komo_kernel::types::ids::{CronJobId, MatterId, SessionId};
+use komo_kernel::types::matter::MatterKind;
+use komo_runtime::durable::harness::orchestration::wake::{
+    self, WakeRecord, WakeRequest, WakeState, WakeWhen,
+};
+
+use super::orchestrate::resolve_caller;
+use crate::http::Api;
+use crate::http::error::{ApiFailure, ApiResult};
+use crate::service::durable::SessionError;
+use crate::service::durable::sessions::time_of;
+use crate::service::{matters, schedule};
+
+pub fn routes() -> Router<Api> {
+    Router::new()
+        .route("/v1/automations", get(list).post(create))
+        .route("/v1/automations/area-migration", get(migrate_areas))
+        .route("/v1/automations/{id}", get(show).delete(remove))
+        .route("/v1/automations/{id}/run", post(run))
+        .route("/v1/automations/{id}/runs", get(runs))
+}
+
+/// `--every 10m|1h|1d` 转成五字段表达式。五字段表达式表达不了的间隔（不能整除的分钟、跨天的小时）拒绝，
+/// 报错说明改用 `--cron`。不短于 10 分钟（`docs/lean.md` §7.6）。
+fn every_to_cron(raw: &str) -> Result<String, String> {
+    let raw = raw.trim();
+    let split = raw
+        .char_indices()
+        .find(|(_, c)| !c.is_ascii_digit())
+        .map_or(raw.len(), |(at, _)| at);
+    let (digits, unit) = raw.split_at(split);
+    let n: u32 = digits.parse().map_err(|_| {
+        format!("--every `{raw}` 看不懂：写 10m、2h、1d 这样的；复杂的节奏用 --cron")
+    })?;
+    match unit {
+        "m" | "min" if n < 10 => {
+            Err("--every 不短于 10 分钟：更勤的盯法用 komo monitor start".into())
+        }
+        "m" | "min" if n < 60 && 60 % n == 0 => Ok(format!("*/{n} * * * *")),
+        "m" | "min" => Err(format!(
+            "--every {raw} 在五字段表达式里不均匀（{n} 分钟不能整除一小时）：用 10m、15m、20m、30m，或者写 --cron"
+        )),
+        "h" if n >= 1 && n < 24 && 24 % n == 0 => Ok(if n == 1 {
+            "0 * * * *".into()
+        } else {
+            format!("0 */{n} * * *")
+        }),
+        "h" => Err(format!(
+            "--every {raw} 不均匀：小时数要能整除 24（1、2、3、4、6、8、12），或者写 --cron"
+        )),
+        "d" if n == 1 => Ok("0 0 * * *".into()),
+        "d" => Err("--every 的天数只认 1d（每天 0 点）；别的节奏写 --cron".into()),
+        _ => Err(format!(
+            "--every `{raw}` 看不懂：写 10m、2h、1d 这样的；复杂的节奏用 --cron"
+        )),
+    }
+}
+
+fn schedule_text(trigger: &Trigger) -> String {
+    match trigger {
+        Trigger::Cron { expr, tz } => format!("{expr} {tz}"),
+        Trigger::At { at } => format!("@at {at}"),
+    }
+}
+
+fn cron_summary(job: &CronJob) -> AutomationSummary {
+    AutomationSummary {
+        id: job.id.to_string(),
+        kind: "every".into(),
+        title: job.name.clone(),
+        schedule: schedule_text(&job.trigger),
+        next: job.next_run_at,
+        state: job.status.as_str().to_owned(),
+        item: job.item.as_ref().map(ToString::to_string),
+        session: None,
+    }
+}
+
+async fn wake_summary(
+    state: &crate::service::state::GatewayState,
+    record: &WakeRecord,
+) -> ApiResult<AutomationSummary> {
+    let core = state.core()?;
+    let session = core
+        .storage
+        .conversation(record.conversation)
+        .await
+        .map_err(SessionError::from)?
+        .and_then(|conversation| conversation.session)
+        .map(SessionId::from_raw);
+    let (state_name, next) = match record.state {
+        WakeState::Pending => ("pending", Some(time_of(record.due))),
+        WakeState::Fired { .. } => ("fired", None),
+        WakeState::Cancelled { .. } => ("cancelled", None),
+    };
+    let title = record
+        .title
+        .clone()
+        .or_else(|| {
+            record
+                .note
+                .lines()
+                .next()
+                .filter(|line| !line.trim().is_empty())
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| "一次性唤醒".into());
+    Ok(AutomationSummary {
+        id: record.handle(),
+        kind: "once".into(),
+        title,
+        schedule: time_of(record.due).to_string(),
+        next,
+        state: state_name.into(),
+        item: record.item.clone(),
+        session,
+    })
+}
+
+async fn list(
+    State(api): State<Api>,
+    Query(query): Query<AutomationListQuery>,
+) -> ApiResult<Json<AutomationListResponse>> {
+    let state = &api.state;
+    let core = state.core()?;
+    let mut automations = Vec::new();
+    for record in wake::list(&*core.storage)
+        .await
+        .map_err(SessionError::from)?
+    {
+        if query.all || record.is_pending() {
+            automations.push(wake_summary(state, &record).await?);
+        }
+    }
+    for job in state.cron.list().await.map_err(internal)? {
+        if query.all || job.status != komo_kernel::cron::JobStatus::Done {
+            automations.push(cron_summary(&job));
+        }
+    }
+    Ok(Json(AutomationListResponse { automations }))
+}
+
+fn internal(error: impl std::fmt::Display) -> ApiFailure {
+    ApiFailure::new(
+        komo_kernel::protocol::http::ErrorCode::Internal,
+        error.to_string(),
+    )
+}
+
+enum Found {
+    Wake(WakeRecord),
+    Cron(CronJob),
+}
+
+async fn find(api: &Api, raw: &str) -> ApiResult<Found> {
+    let state = &api.state;
+    let core = state.core()?;
+    let wanted = raw.trim().trim_start_matches('#');
+    let candidates = parse_handle(wanted);
+    let wakes = wake::list(&*core.storage)
+        .await
+        .map_err(SessionError::from)?;
+    let mut hit: Vec<&WakeRecord> = wakes
+        .iter()
+        .filter(|record| candidates.contains(&record.id))
+        .collect();
+    if hit.len() == 1 {
+        return Ok(Found::Wake(hit.remove(0).clone()));
+    }
+    let jobs = state.cron.list().await.map_err(internal)?;
+    let mut matched: Vec<&CronJob> = jobs
+        .iter()
+        .filter(|job| job.id.as_str() == wanted)
+        .collect();
+    if matched.is_empty() && wanted.len() >= 4 {
+        matched = jobs
+            .iter()
+            .filter(|job| job.id.as_str().starts_with(wanted))
+            .collect();
+    }
+    if matched.len() == 1 {
+        return Ok(Found::Cron(matched.remove(0).clone()));
+    }
+    Err(ApiFailure::not_found(format!(
+        "automation #{wanted}（`komo automation list` 看现有的）"
+    )))
+}
+
+async fn create(
+    State(api): State<Api>,
+    Json(request): Json<AutomationCreateRequest>,
+) -> ApiResult<Json<CommandReply>> {
+    let given = [
+        request.after_secs.is_some(),
+        request.at.is_some(),
+        request.every.is_some(),
+        request.cron.is_some(),
+    ]
+    .into_iter()
+    .filter(|given| *given)
+    .count();
+    if given != 1 {
+        return Err(ApiFailure::invalid(
+            "时间要给一个：一次性用 --after 20m 或 --at <RFC3339 时刻>，重复用 --every 1h 或 --cron \"<表达式>\"",
+        ));
+    }
+    if request.after_secs.is_some() || request.at.is_some() {
+        return create_once(&api, request).await.map(Json);
+    }
+    create_recurring(&api, request).await.map(Json)
+}
+
+async fn create_once(api: &Api, request: AutomationCreateRequest) -> ApiResult<CommandReply> {
+    let state = &api.state;
+    let core = state.core()?;
+    let Some(identity) = &request.caller else {
+        return Err(ApiFailure::invalid(
+            "一次性 automation 要在 komo 起的那一轮的 shell 里登记（到点叫醒的就是那个会话）；\
+             终端里要定时做事用 --every / --cron",
+        ));
+    };
+    let caller = resolve_caller(core, identity).await?;
+    let when = match (request.after_secs, &request.at) {
+        (Some(secs), _) => WakeWhen::After(i64::try_from(secs).unwrap_or(i64::MAX / 2_000) * 1000),
+        (None, Some(at)) => {
+            let at: jiff::Timestamp = at.parse().map_err(|error| {
+                ApiFailure::invalid(format!(
+                    "--at `{at}` 看不懂（{error}）：写带时区的时刻，例如 2026-12-06T09:00:00+08:00"
+                ))
+            })?;
+            WakeWhen::At(at.as_millisecond())
+        }
+        (None, None) => unreachable!("调用方已经核对过恰好给了一个"),
+    };
+    let reply = core
+        .harness
+        .wake_create(
+            &core.engine,
+            &caller.who,
+            WakeRequest {
+                when,
+                note: request.prompt.trim().to_owned(),
+                title: request
+                    .title
+                    .clone()
+                    .filter(|title| !title.trim().is_empty()),
+                item: request.item.clone(),
+                command: request.command.clone(),
+            },
+            request.request_key.as_str().to_owned(),
+        )
+        .await
+        .map_err(SessionError::from)?;
+    if reply.is_error {
+        return Err(ApiFailure::new(
+            komo_kernel::protocol::http::ErrorCode::Denied,
+            reply.text,
+        ));
+    }
+    Ok(CommandReply {
+        handle: komo_runtime::durable::harness::handle_of(&reply),
+        text: reply.text,
+    })
+}
+
+/// 改 automation 要有用户原话作证据（同事项的承诺类动词）：终端里（没有调用方）不要。
+async fn require_evidence(
+    state: &std::sync::Arc<crate::service::state::GatewayState>,
+    caller: Option<&komo_kernel::protocol::http::CallerIdentity>,
+    verb: &str,
+) -> ApiResult<()> {
+    let (session, run) = match caller {
+        Some(identity) => (Some(identity.session.clone()), Some(identity.run.clone())),
+        None => (None, None),
+    };
+    let caller = matters::caller(state, &session, &run).await?;
+    state
+        .matters
+        .commitment_evidence(&caller, verb)
+        .await
+        .map_err(|error| ApiFailure::from(matters::failure(error)))?;
+    Ok(())
+}
+
+async fn create_recurring(api: &Api, request: AutomationCreateRequest) -> ApiResult<CommandReply> {
+    let state = &api.state;
+    let hash = komo_kernel::types::digest::ContentHash::of_json(&request).map_err(internal)?;
+    if let Some(previous) = api
+        .idempotency
+        .lookup_operation::<CommandReply>(Some(&request.request_key), &hash)?
+    {
+        return Ok(previous);
+    }
+    let schedule = match (&request.every, &request.cron) {
+        (Some(every), _) => every_to_cron(every).map_err(ApiFailure::invalid)?,
+        (None, Some(cron)) if cron.trim_start().starts_with("@at") => {
+            return Err(ApiFailure::invalid(
+                "--cron 写五字段表达式；只响一次的用 --at <时刻>",
+            ));
+        }
+        (None, Some(cron)) => cron.trim().to_owned(),
+        (None, None) => unreachable!("调用方已经核对过恰好给了一个"),
+    };
+    if request.prompt.trim().is_empty() {
+        return Err(ApiFailure::invalid(
+            "重复的 automation 要写每次触发做什么：提示词从 --note 或 stdin 给",
+        ));
+    }
+    let item = request.item.as_deref().map(MatterId::from_raw);
+    if let Some(item) = &item {
+        state
+            .matters
+            .get(item)
+            .await
+            .map_err(|error| ApiFailure::from(matters::failure(error)))?;
+    }
+    require_evidence(state, request.caller.as_ref(), "automation.create").await?;
+    let title = request
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            let line = request.prompt.trim().lines().next().unwrap_or_default();
+            let clipped: String = line.chars().take(30).collect();
+            if clipped.is_empty() {
+                "automation".into()
+            } else {
+                clipped
+            }
+        });
+    let id =
+        CronJobId::from_raw(komo_kernel::types::ids::uuid_v7_at(state.clock.now()).to_string());
+    let job = schedule::build_job(
+        state,
+        id,
+        item,
+        &title,
+        None,
+        None,
+        &ScheduleSpec {
+            schedule: Some(schedule),
+            timezone: request.timezone.clone(),
+            prompt: Some(request.prompt.trim().to_owned()),
+            ..ScheduleSpec::default()
+        },
+    )?;
+    let job = schedule::store_job(state, job, true).await?;
+    let summary = cron_summary(&job);
+    let reply = CommandReply {
+        text: format!(
+            "已登记 #{}「{}」（{}）",
+            summary.id, job.name, summary.schedule
+        ),
+        handle: Some(summary.id),
+    };
+    api.idempotency
+        .remember(Some(&request.request_key), &hash, &reply);
+    Ok(reply)
+}
+
+async fn show(State(api): State<Api>, Path(id): Path<String>) -> ApiResult<Json<AutomationDetail>> {
+    Ok(Json(match find(&api, &id).await? {
+        Found::Wake(record) => {
+            let origin = format!(
+                "登记于 Run {}：{}",
+                record.origin.run, record.origin.command
+            );
+            AutomationDetail {
+                summary: wake_summary(&api.state, &record).await?,
+                prompt: record.note.clone(),
+                origin: Some(origin),
+            }
+        }
+        Found::Cron(job) => AutomationDetail {
+            summary: cron_summary(&job),
+            prompt: job.command.clone().unwrap_or_else(|| job.prompt.clone()),
+            origin: None,
+        },
+    }))
+}
+
+async fn remove(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    Query(act): Query<ActQuery>,
+) -> ApiResult<Json<CommandReply>> {
+    let state = &api.state;
+    let core = state.core()?;
+    let found = find(&api, &id).await?;
+    let (session, run) = identity_of(&act);
+    match found {
+        Found::Wake(record) => {
+            let scope = match &act.session {
+                Some(session) => Some(core.session(session.as_str()).await?.current_branch),
+                None => None,
+            };
+            let reply = core
+                .harness
+                .wake_cancel(&core.engine, scope, &record.handle())
+                .await
+                .map_err(SessionError::from)?;
+            if reply.is_error {
+                return Err(ApiFailure::new(
+                    komo_kernel::protocol::http::ErrorCode::Denied,
+                    reply.text,
+                ));
+            }
+            Ok(Json(CommandReply {
+                handle: Some(record.handle()),
+                text: reply.text,
+            }))
+        }
+        Found::Cron(job) => {
+            let caller = session.clone().zip(run.clone()).map(|(session, run)| {
+                komo_kernel::protocol::http::CallerIdentity {
+                    session,
+                    run,
+                    call: None,
+                }
+            });
+            require_evidence(state, caller.as_ref(), "automation.remove").await?;
+            state.cron.remove(&job.id).await.map_err(internal)?;
+            Ok(Json(CommandReply {
+                handle: Some(job.id.to_string()),
+                text: format!("已去掉 #{}「{}」", job.id, job.name),
+            }))
+        }
+    }
+}
+
+/// `DELETE` / `POST …/run` 的调用方：在 Run 里的命令带自己的会话与 Run（query 里）。
+#[derive(serde::Deserialize, Default)]
+struct ActQuery {
+    session: Option<SessionId>,
+    run: Option<komo_kernel::types::ids::RunId>,
+}
+
+fn identity_of(act: &ActQuery) -> (Option<SessionId>, Option<komo_kernel::types::ids::RunId>) {
+    (act.session.clone(), act.run.clone())
+}
+
+async fn run(State(api): State<Api>, Path(id): Path<String>) -> ApiResult<Json<CommandReply>> {
+    let Found::Cron(job) = find(&api, &id).await? else {
+        return Err(ApiFailure::invalid(
+            "一次性的 automation 不能 run：等它到点，或 komo automation remove 之后重建",
+        ));
+    };
+    let fired = schedule::run_now(&api.state, &job.id).await?;
+    Ok(Json(CommandReply {
+        handle: Some(job.id.to_string()),
+        text: format!(
+            "已触发 #{}：会话 {}（Run {}）",
+            job.id, fired.session, fired.run
+        ),
+    }))
+}
+
+async fn runs(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<AutomationRunsResponse>> {
+    let runs = match find(&api, &id).await? {
+        Found::Wake(record) => match record.state {
+            WakeState::Fired { at } => vec![AutomationRun {
+                at: time_of(at),
+                status: "fired".into(),
+                session: wake_summary(&api.state, &record).await?.session,
+                run: None,
+                error: None,
+            }],
+            _ => Vec::new(),
+        },
+        Found::Cron(job) => api
+            .state
+            .cron
+            .firings(&job.id, 20)
+            .await
+            .map_err(internal)?
+            .into_iter()
+            .map(|firing| AutomationRun {
+                at: firing.scheduled_at,
+                status: format!("{:?}", firing.status).to_lowercase(),
+                session: firing.session,
+                run: firing.run,
+                error: firing.error,
+            })
+            .collect(),
+    };
+    Ok(Json(AutomationRunsResponse { runs }))
+}
+
+/// 领域并进 automation 的一次性核对（只读）：有定时的领域已经是重复的 automation（定时存在它那一行），
+/// 没有定时的列出来，转 Item 还是丢弃由主人定。
+async fn migrate_areas(State(api): State<Api>) -> ApiResult<Json<AreaMigrationResponse>> {
+    let state = &api.state;
+    let areas = state
+        .matters
+        .list(Some(MatterKind::Area), false)
+        .await
+        .map_err(|error| internal(error.to_string()))?;
+    let mut response = AreaMigrationResponse::default();
+    for area in areas {
+        let jobs = state
+            .cron
+            .for_item(&MatterId::from_raw(area.id.as_str()))
+            .await
+            .map_err(internal)?;
+        if jobs.is_empty() {
+            response
+                .unscheduled
+                .push(format!("{}@{} {}", area.id, area.revision, area.title));
+        } else {
+            response.scheduled.extend(jobs.iter().map(cron_summary));
+        }
+    }
+    Ok(Json(response))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_becomes_a_five_field_expression_or_says_to_use_cron() {
+        assert_eq!(every_to_cron("10m").unwrap(), "*/10 * * * *");
+        assert_eq!(every_to_cron("30m").unwrap(), "*/30 * * * *");
+        assert_eq!(every_to_cron("1h").unwrap(), "0 * * * *");
+        assert_eq!(every_to_cron("6h").unwrap(), "0 */6 * * *");
+        assert_eq!(every_to_cron("1d").unwrap(), "0 0 * * *");
+        assert!(every_to_cron("5m").unwrap_err().contains("10 分钟"));
+        assert!(every_to_cron("45m").unwrap_err().contains("--cron"));
+        assert!(every_to_cron("5h").unwrap_err().contains("--cron"));
+        assert!(every_to_cron("2d").unwrap_err().contains("--cron"));
+        assert!(every_to_cron("soon").unwrap_err().contains("--cron"));
+    }
+}

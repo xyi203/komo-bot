@@ -17,7 +17,7 @@ use komo_kernel::types::turn::{LlmError, TurnRequest};
 use komo_llm::EffortCapabilities;
 use komo_matters::MatterManager;
 use komo_runtime::durable::harness::RetryPolicy;
-use komo_store::{Db, TursoCronRepo, TursoMatterRepo};
+use komo_store::{Db, TursoAutomationRepo, TursoMatterRepo};
 use komo_tools::executor::ToolExecutor;
 
 use crate::sse::{EventHub, SharedHub};
@@ -258,7 +258,16 @@ impl GatewayState {
                 return Err(GatewayError::from(error));
             }
         }
-        let cron: Arc<dyn CronRepo> = Arc::new(TursoCronRepo::new(db.clone()));
+        // 目标行上留着的定时搬进 `automations` 表（可重入）。必须先于调度器起：之后调度器只读那张表。
+        match komo_store::migrate_schedules_into_automations(&db).await {
+            Ok(0) => {}
+            Ok(moved) => tracing::info!(moved, "目标上的定时已搬进 automations 表"),
+            Err(error) => {
+                tracing::error!(%error, "定时搬进 automations 表失败，Gateway 不起");
+                return Err(GatewayError::from(error));
+            }
+        }
+        let cron: Arc<dyn CronRepo> = Arc::new(TursoAutomationRepo::new(db.clone()));
 
         // 事件与工作队列走新存储（W3c）。
         let (events, work) = super::durable::background::memory::seams(&durable, &config, &clock);

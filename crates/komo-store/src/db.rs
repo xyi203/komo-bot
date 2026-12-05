@@ -1073,6 +1073,7 @@ mod tests {
             notify: Default::default(),
             next_run_at: Some(at - jiff::SignedDuration::from_mins(1)),
             last_error: None,
+            item: None,
         })
         .await
         .unwrap();

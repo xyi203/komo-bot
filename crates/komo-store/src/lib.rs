@@ -25,6 +25,7 @@ pub mod tool_output;
 
 pub use db::{Db, DbOptions, RetryConfig};
 pub use repos::auth::{AuthKind, AuthSessionRecord, NewAuthSession, TursoAuthRepo};
+pub use repos::automation::{TursoAutomationRepo, migrate_schedules_into_automations};
 pub use repos::cron::TursoCronRepo;
 pub use repos::cron_backfill::{BackfillReport, Placement, backfill_cron_into_goals};
 #[cfg(any(test, feature = "test-support"))]

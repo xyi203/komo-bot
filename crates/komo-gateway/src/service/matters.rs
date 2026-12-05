@@ -84,7 +84,8 @@ pub(crate) async fn add(
             let title = request.title.trim();
             Some(schedule::build_job(
                 state,
-                &MatterId::from_raw("pending"),
+                CronJobId::from_raw("pending"),
+                None,
                 title,
                 request.description.as_deref(),
                 None,
@@ -100,6 +101,7 @@ pub(crate) async fn add(
         .map_err(failure)?;
     if let Some(mut job) = job {
         job.id = CronJobId::from_raw(matter.id.as_str());
+        job.item = Some(matter.id.clone());
         job.name = matter.title.clone();
         state.cron.put(job).await?;
     }
@@ -229,7 +231,8 @@ async fn act_on_schedule(
             let definition_changed = existing.is_none() || schedule::changes_definition(spec);
             let job = schedule::build_job(
                 state,
-                id,
+                job_id.clone(),
+                Some(id.clone()),
                 &matter.title,
                 matter.description.as_deref(),
                 existing,
@@ -248,7 +251,7 @@ async fn act_on_schedule(
             detail_of(state, matter, None).await
         }
         MatterVerb::Run => {
-            let fired = schedule::run_now(state, id).await?;
+            let fired = schedule::run_now(state, &job_id).await?;
             detail_of(state, matter, Some(fired)).await
         }
         _ => unreachable!("is_schedule 只有这三个"),
@@ -256,7 +259,7 @@ async fn act_on_schedule(
 }
 
 /// 带会话的写：先过闸，再看它是不是后台任务会话。
-async fn caller(
+pub(crate) async fn caller(
     state: &GatewayState,
     session: &Option<SessionId>,
     run: &Option<komo_kernel::types::ids::RunId>,

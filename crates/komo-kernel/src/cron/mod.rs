@@ -28,7 +28,7 @@ pub use zone::{FixedOffsetZone, TimeZone, ZoneError, ZoneResolution};
 use zone::{LaterFold, Zoned, assume_offset, later_fold};
 
 use crate::traits::ZoneResolver;
-use crate::types::ids::{CronJobId, RunId, SessionId};
+use crate::types::ids::{CronJobId, MatterId, RunId, SessionId};
 use crate::types::model::{Effort, ModelConfig};
 
 /// 什么让一个 Job 触发。
@@ -486,6 +486,11 @@ pub struct CronJob {
     /// 触发 / 配置层面的问题。执行失败记在 firing 上，不记这里。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// 关联的事项（可选）：有就跟着那个事项走——搁置、结案、不再管的事项，定时不响。没有就是独立的
+    /// automation。不进 TS 绑定（网页暂时用不到）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub item: Option<MatterId>,
 }
 
 /// 调度器读到 Job 那一刻的调度状态，[`CronRepo::advance_from`](crate::traits::CronRepo::advance_from)
@@ -796,6 +801,7 @@ mod tests {
             notify: Default::default(),
             next_run_at: None,
             last_error: None,
+            item: None,
         };
         job.advance(NOW, &zone).unwrap();
         let slot = job.next_run_at.unwrap();
@@ -843,6 +849,7 @@ mod tests {
             notify: Default::default(),
             next_run_at: Some(NOW),
             last_error: None,
+            item: None,
         };
         assert!(job.advance(NOW, &NoZones).is_err());
         assert!(job.next_run_at.is_none());
@@ -923,6 +930,7 @@ mod tests {
             notify: NotifyPolicy::Always,
             next_run_at: None,
             last_error: None,
+            item: None,
         };
         let slot = "2026-09-15T09:00:00Z".parse::<jiff::Timestamp>().unwrap();
 
@@ -978,6 +986,7 @@ mod tests {
             notify: NotifyPolicy::Always,
             next_run_at: None,
             last_error: None,
+            item: None,
         };
         let slot = "2026-09-15T09:00:00Z".parse::<jiff::Timestamp>().unwrap();
 

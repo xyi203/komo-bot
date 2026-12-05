@@ -347,7 +347,119 @@ impl KomoClient {
         .await
     }
 
-    /// 停下一个任务（`komo task stop`）：会话 id 或短号。答停下之后的任务行。
+    /// 派一个 worker（`komo worker start`）。请求键由命令行定，重发同键返回第一次的回话。
+    pub async fn worker_start(&self, request: &WorkerStartRequest) -> ClientResult<CommandReply> {
+        self.post("/v1/tasks", request).await
+    }
+
+    /// 给自己派出去的 worker 再说一句（`komo worker send`）。
+    pub async fn worker_send(
+        &self,
+        handle: &str,
+        request: &WorkerSendRequest,
+    ) -> ClientResult<CommandReply> {
+        self.post(
+            &format!("/v1/tasks/{}/inputs", path_segment(handle)),
+            request,
+        )
+        .await
+    }
+
+    /// 一个 worker 此刻在做什么（`komo worker status`）；带 `session` 只认自己派出去的。
+    pub async fn worker_status(
+        &self,
+        handle: &str,
+        session: Option<&SessionId>,
+    ) -> ClientResult<CommandReply> {
+        let mut params: Vec<(&str, String)> = Vec::new();
+        if let Some(session) = session {
+            params.push(("session", session.to_string()));
+        }
+        self.get_with(&format!("/v1/tasks/{}", path_segment(handle)), &params)
+            .await
+    }
+
+    /// worker 清单（`komo worker list`）。
+    pub async fn list_workers(&self, all: bool) -> ClientResult<TaskListResponse> {
+        let mut params: Vec<(&str, String)> = Vec::new();
+        if all {
+            params.push(("all", "true".into()));
+        }
+        self.get_with("/v1/tasks", &params).await
+    }
+
+    /// 挂一个监听（`komo monitor start`）。
+    pub async fn monitor_start(&self, request: &MonitorStartRequest) -> ClientResult<CommandReply> {
+        self.post("/v1/monitors", request).await
+    }
+
+    /// 登记一个 automation（`komo automation create`）。
+    pub async fn automation_create(
+        &self,
+        request: &AutomationCreateRequest,
+    ) -> ClientResult<CommandReply> {
+        self.post("/v1/automations", request).await
+    }
+
+    /// automation 清单（一次性与重复的一起）。
+    pub async fn list_automations(&self, all: bool) -> ClientResult<AutomationListResponse> {
+        let mut params: Vec<(&str, String)> = Vec::new();
+        if all {
+            params.push(("all", "true".into()));
+        }
+        self.get_with("/v1/automations", &params).await
+    }
+
+    pub async fn automation_show(&self, id: &str) -> ClientResult<AutomationDetail> {
+        self.get(&format!("/v1/automations/{}", path_segment(id)))
+            .await
+    }
+
+    /// 去掉一个 automation；在 Run 里带自己的会话与 Run。
+    pub async fn automation_remove(
+        &self,
+        id: &str,
+        caller: Option<&CallerIdentity>,
+    ) -> ClientResult<CommandReply> {
+        let params = caller_params(caller);
+        self.send(|client| {
+            client.http.delete(format!(
+                "{}{}",
+                client.url(&format!("/v1/automations/{}", path_segment(id))),
+                query_string(&params)
+            ))
+        })
+        .await
+    }
+
+    /// 立即触发一次重复的 automation。
+    pub async fn automation_run(
+        &self,
+        id: &str,
+        caller: Option<&CallerIdentity>,
+    ) -> ClientResult<CommandReply> {
+        let params = caller_params(caller);
+        self.send(|client| {
+            client.http.post(format!(
+                "{}{}",
+                client.url(&format!("/v1/automations/{}/run", path_segment(id))),
+                query_string(&params)
+            ))
+        })
+        .await
+    }
+
+    pub async fn automation_runs(&self, id: &str) -> ClientResult<AutomationRunsResponse> {
+        self.get(&format!("/v1/automations/{}/runs", path_segment(id)))
+            .await
+    }
+
+    /// 领域并进 automation 的核对（只读）。
+    pub async fn area_migration(&self) -> ClientResult<AreaMigrationResponse> {
+        self.get("/v1/automations/area-migration").await
+    }
+
+    /// 停下一个任务（`komo worker stop`）：会话 id 或短号。答停下之后的任务行。
     pub async fn stop_task(&self, id: &str) -> ClientResult<TaskSummary> {
         self.post(
             &format!("/v1/tasks/{}/stop", path_segment(id)),
@@ -664,6 +776,16 @@ pub(crate) fn query_string(params: &[(&str, String)]) -> String {
 
 /// 一个放进路径里的片段（`/v1/interventions/{handle}`）。句柄可能是 Run ID，客户端的
 /// 调用方也可能转手把用户输入递进来——编码一次，不让它拼出另一条路径。
+fn caller_params(caller: Option<&CallerIdentity>) -> Vec<(&'static str, String)> {
+    match caller {
+        Some(caller) => vec![
+            ("session", caller.session.to_string()),
+            ("run", caller.run.to_string()),
+        ],
+        None => Vec::new(),
+    }
+}
+
 fn path_segment(raw: &str) -> String {
     let mut out = String::new();
     percent_encode(raw, &mut out);

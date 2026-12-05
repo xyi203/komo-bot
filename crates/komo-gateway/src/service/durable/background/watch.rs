@@ -127,6 +127,7 @@ async fn push_unprompted(
         body: text.to_owned(),
         url: super::super::chats::say::chat_url(&record),
         tag: Some(format!("reply:{}", run.as_str())),
+        question: None,
     });
 }
 

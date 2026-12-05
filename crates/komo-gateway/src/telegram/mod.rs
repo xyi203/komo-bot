@@ -9,7 +9,8 @@
 //!   不是你发起的那一轮说了话。
 //! - **命令**：`/status`、`/pending`、`/approve` `/reject` `/resolve` `/abandon`（可带句柄，只有一条能答时省略）。
 //!
-//! 不做群聊、话题、图片、卡片按钮——2026-11-13 删掉的那套渠道里这些都有，备用入口用不上（`docs/redesign.md` P17）。
+//! 不做群聊、话题、图片——2026-11-13 删掉的那套渠道里这些都有，备用入口用不上（`docs/redesign.md` P17）。
+//! 唯一的按钮是问题卡（`komo item ask`）的选项：点一个等同于 `komo item answer`。
 
 pub mod api;
 
@@ -28,7 +29,7 @@ use serde_json::json;
 use crate::push::PushMessage;
 use crate::service::durable::submit::{DEFAULT_INPUT_KIND, InputRequest};
 use crate::service::state::GatewayState;
-use api::{BotApi, DEFAULT_ENDPOINT, Message, Update};
+use api::{BotApi, CallbackQuery, DEFAULT_ENDPOINT, Keyboard, Message, Update};
 
 /// 一次长轮询挂多久（秒）。
 const POLL_SECS: u64 = 25;
@@ -100,7 +101,28 @@ impl Telegram {
         }
     }
 
-    /// 与浏览器推送同一条消息：标题、正文，配了公开地址再带一个回网页的链接。**立即返回**，后台发。
+    /// 给操作者发一段话，最后一段带内联按钮。同 [`Self::send`]：失败只记日志。
+    async fn send_with_keyboard(&self, text: &str, keyboard: &Keyboard) {
+        let Some(bot) = &self.bot else { return };
+        let parts = chunks(text, MESSAGE_CHARS);
+        let last = parts.len().saturating_sub(1);
+        for (at, part) in parts.iter().enumerate() {
+            let sent = if at == last {
+                bot.api
+                    .send_message_with_keyboard(bot.operator, part, keyboard)
+                    .await
+            } else {
+                bot.api.send_message(bot.operator, part).await
+            };
+            if let Err(error) = sent {
+                tracing::warn!(%error, "Telegram 消息没发出去");
+                return;
+            }
+        }
+    }
+
+    /// 与浏览器推送同一条消息：标题、正文，配了公开地址再带一个回网页的链接。问题卡再带选项按钮。
+    /// **立即返回**，后台发。
     pub fn notify(self: &Arc<Self>, message: &PushMessage, public_url: Option<&str>) {
         if self.bot.is_none() {
             return;
@@ -113,9 +135,40 @@ impl Telegram {
                 message.url
             ));
         }
+        let keyboard: Option<Keyboard> = message.question.as_ref().map(|question| {
+            question
+                .options
+                .iter()
+                .enumerate()
+                .map(|(at, option)| {
+                    (
+                        option.clone(),
+                        callback_data(&question.matter, &question.id, at),
+                    )
+                })
+                .collect()
+        });
         let this = Arc::clone(self);
-        tokio::spawn(async move { this.send(&text).await });
+        tokio::spawn(async move {
+            match keyboard {
+                Some(keyboard) => this.send_with_keyboard(&text, &keyboard).await,
+                None => this.send(&text).await,
+            }
+        });
     }
+}
+
+/// 问题卡按钮的 `callback_data`：`ia:<Item id>:<问题句柄>:<第几个选项>`。选项原文不放进去（64 字节放不下），
+/// 点的时候按序号回问题里取。
+fn callback_data(matter: &str, question: &str, option: usize) -> String {
+    format!("ia:{matter}:{question}:{option}")
+}
+
+fn parse_callback_data(data: &str) -> Option<(&str, &str, usize)> {
+    let rest = data.strip_prefix("ia:")?;
+    let (rest, option) = rest.rsplit_once(':')?;
+    let (matter, question) = rest.rsplit_once(':')?;
+    Some((matter, question, option.parse().ok()?))
 }
 
 /// 起长轮询（`background::spawn` 里调）。没开就什么都不做。
@@ -160,6 +213,10 @@ async fn poll(state: Arc<GatewayState>, shutdown: Shutdown) {
 
 /// 一个 update：只收操作者私聊里的文字。
 async fn handle(state: &Arc<GatewayState>, operator: i64, update: Update) {
+    if let Some(callback) = update.callback_query {
+        handle_callback(state, operator, callback).await;
+        return;
+    }
     let Some(message) = update.message else {
         return;
     };
@@ -188,6 +245,64 @@ async fn handle(state: &Arc<GatewayState>, operator: i64, update: Update) {
         }
     };
     state.telegram.send(&reply).await;
+}
+
+/// 点了问题卡上的一个选项：等同于 `komo item answer`。只认操作者本人，别人点了不理也不回。
+async fn handle_callback(state: &Arc<GatewayState>, operator: i64, callback: CallbackQuery) {
+    let Some(bot) = &state.telegram.bot else {
+        return;
+    };
+    if callback.from.id != operator {
+        tracing::debug!(
+            from = callback.from.id,
+            "Telegram：不是操作者点的按钮，不理"
+        );
+        return;
+    }
+    let toast = async {
+        let (matter, question, option) = callback
+            .data
+            .as_deref()
+            .and_then(parse_callback_data)
+            .ok_or_else(|| "看不懂这个按钮".to_owned())?;
+        let id = komo_kernel::types::ids::MatterId::from_raw(matter);
+        let core = state.core().map_err(|error| error.to_string())?;
+        let notes = crate::service::items::notes_of(core, &id)
+            .await
+            .map_err(|error| error.0.message)?;
+        let picked = notes
+            .iter()
+            .find(|note| note.id == question)
+            .and_then(|note| note.options.get(option))
+            .cloned()
+            .ok_or_else(|| "这个问题或选项已经不在了".to_owned())?;
+        crate::service::items::answer_question(
+            state,
+            &id,
+            question,
+            &picked,
+            Some(format!("telegram:callback:{}", callback.id)),
+        )
+        .await
+        .map_err(|error| error.0.message)?;
+        Ok::<_, String>(format!("已答复：{picked}"))
+    }
+    .await;
+    let answered = toast.is_ok();
+    let text = toast.unwrap_or_else(|error| error);
+    let text: String = text.chars().take(190).collect();
+    if let Err(error) = bot.api.answer_callback_query(&callback.id, &text).await {
+        tracing::warn!(%error, "Telegram：回应按钮失败");
+    }
+    if answered
+        && let Some(message) = &callback.message
+        && let Err(error) = bot
+            .api
+            .clear_keyboard(message.chat.id, message.message_id)
+            .await
+    {
+        tracing::warn!(%error, "Telegram：去掉按钮失败");
+    }
 }
 
 fn from_operator(message: &Message, operator: i64) -> bool {
@@ -407,6 +522,16 @@ fn chunks(text: &str, limit: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_question_button_round_trips_through_callback_data() {
+        let matter = "0192f3a4-7b1c-7d2e-8a3f-4b5c6d7e8f90";
+        let data = callback_data(matter, "q12", 3);
+        assert!(data.len() <= 64, "Bot API 只收 64 字节：{data}");
+        assert_eq!(parse_callback_data(&data), Some((matter, "q12", 3)));
+        assert_eq!(parse_callback_data("别的按钮"), None);
+        assert_eq!(parse_callback_data("ia:x:q1:不是数字"), None);
+    }
 
     #[test]
     fn plain_text_is_not_a_command() {

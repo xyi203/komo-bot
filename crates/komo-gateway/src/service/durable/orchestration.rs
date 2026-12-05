@@ -98,6 +98,18 @@ impl OrchestrationHooks for GatewayOrchestration {
         komo_agent::context::task_contract_block(contract)
     }
 
+    async fn item_brief(&self, item: &str) -> Option<String> {
+        let state = state_of(&self.slot).ok()?;
+        let id = komo_kernel::types::ids::MatterId::from_raw(item);
+        let matter = state.matters.get(&id).await.ok()?;
+        let core = state.core().ok()?;
+        let last = crate::service::items::notes_of(core, &id)
+            .await
+            .ok()
+            .and_then(|notes| notes.into_iter().next_back());
+        Some(crate::service::items::item_brief(&matter, last.as_ref()))
+    }
+
     async fn start_monitor(&self, launch: &MonitorLaunch) -> Result<(), MonitorError> {
         match &self.monitors {
             Some(runner) => runner.start(launch).await,

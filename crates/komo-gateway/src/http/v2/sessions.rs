@@ -296,11 +296,13 @@ async fn delete(
     }
     let core = api.state.core()?;
     let outcome = core.delete_session(&id, request.now).await?;
+    let notices = core.worktree_notices(&id).await?;
     let response = SessionLifecycleResponse {
         session: SessionId::from_raw(id),
         state: crate::service::durable::sessions::state_of(outcome.lifecycle),
         changed_at: crate::service::durable::sessions::time_of(outcome.changed_at),
         cancelled: outcome.cancelled,
+        notices,
     };
     api.idempotency
         .remember(request.request_key.as_ref(), &hash, &response);
@@ -319,6 +321,7 @@ async fn restore(
         state: crate::service::durable::sessions::state_of(record.lifecycle),
         changed_at: crate::service::durable::sessions::time_of(record.changed_at),
         cancelled: Vec::new(),
+        notices: Vec::new(),
     }))
 }
 

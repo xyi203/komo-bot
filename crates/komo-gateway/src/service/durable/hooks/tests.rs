@@ -783,16 +783,22 @@ async fn waiting_goals_and_areas_are_injected_with_their_own_fields() {
     let world = World::new(&config_with("", NO_MEMORY_SECTION), finisher()).await;
     let state = world.gateway.state();
     let goal = add_goal(state, "owl 发布工单", "催审批").await;
-    act(
-        state,
-        &goal,
-        MatterVerb::Wait,
-        MatterActionRequest {
-            waiting_for: Some("SRE 审批".into()),
-            ..Default::default()
-        },
-    )
-    .await;
+    state
+        .matters
+        .apply_with_wake(
+            &goal.id,
+            MatterVerb::Wait,
+            &MatterActionRequest {
+                waiting_for: Some("SRE 审批".into()),
+                ..Default::default()
+            },
+            &Caller::Operator,
+            Some(komo_kernel::types::matter::MatterTrigger::Task {
+                handle: "k3x9qa".into(),
+            }),
+        )
+        .await
+        .unwrap();
     state
         .matters
         .add(
@@ -807,7 +813,7 @@ async fn waiting_goals_and_areas_are_injected_with_their_own_fields() {
                 session: None,
                 run: None,
                 request_key: None,
-                done_means: Some("线上 5xx 低于 0.1%".into()),
+                done_means: None,
             },
             &Caller::Operator,
         )

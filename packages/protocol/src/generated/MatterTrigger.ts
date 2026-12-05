@@ -7,4 +7,4 @@ import type { SessionId } from "./SessionId";
  *
  * 只是引用：触发器自己的生命周期不归事项管（结案不删它）。
  */
-export type MatterTrigger = { "kind": "cron", job: CronJobId, } | { "kind": "monitor", session: SessionId, monitor: string, };
+export type MatterTrigger = { "kind": "cron", job: CronJobId, } | { "kind": "monitor", session: SessionId, monitor: string, } | { "kind": "wake", session: SessionId, wake: string, } | { "kind": "task", handle: string, };

@@ -1,5 +1,5 @@
 import { isApiError } from "@komo/api";
-import type { FiringStatus, Matter, MatterSchedule, MatterState, TaskSummary } from "@komo/protocol";
+import type { FiringStatus, Matter, MatterDisplay, MatterNote, MatterSchedule, MatterState, MatterStatus, TaskSummary } from "@komo/protocol";
 import { errorText } from "@/lib/errors";
 import { formatClock } from "@/lib/format";
 import { scheduleText } from "@/lib/cron-text";
@@ -117,4 +117,42 @@ export function taskLabel(task: TaskSummary, waiting: boolean): string {
 /** 错误文字：校验失败（时区不对、表达式写错……）时 Gateway 的原话指出了支持值，比通用译文有用。 */
 export function serverText(error: unknown): string {
   return isApiError(error) && error.code === "invalid_request" && error.message ? error.message : errorText(error);
+}
+
+// 展示状态（docs/lean.md §7.1）：存储状态不加新值，Gateway 读出来给 `status`。
+
+const DISPLAY_LABEL: Record<MatterDisplay, () => string> = {
+  planned: m.goal_display_planned,
+  in_progress: m.goal_display_in_progress,
+  waiting: m.goal_display_waiting,
+  needs_you: m.goal_display_needs_you,
+  parked: m.goal_display_parked,
+  done: m.goal_display_done,
+  canceled: m.goal_display_canceled,
+  retired: m.goal_display_retired,
+};
+export const displayLabel = (display: MatterDisplay) => DISPLAY_LABEL[display]();
+
+/** 药丸的色调：在等你琥珀，没有唤醒的 waiting 红，不再追踪的灰。 */
+export function displayTone(status: MatterStatus | undefined): "wait" | "bad" | "off" | undefined {
+  if (!status) return undefined;
+  if (status.no_wake) return "bad";
+  if (status.display === "needs_you") return "wait";
+  if (status.display === "parked" || status.display === "done" || status.display === "canceled" || status.display === "retired") return "off";
+  return undefined;
+}
+
+const NOTE_KIND_LABEL = {
+  note: m.goal_note_kind_note,
+  question: m.goal_note_kind_question,
+  answer: m.goal_note_kind_answer,
+  report: m.goal_note_kind_report,
+} as const;
+export const noteKindLabel = (note: MatterNote) => NOTE_KIND_LABEL[note.kind]();
+
+/** 评论的作者：`operator`、`agent:<会话>`、`task:<短号>`。 */
+export function noteAuthor(note: MatterNote): string {
+  if (note.author === "operator") return m.goal_note_author_operator();
+  if (note.author.startsWith("task:")) return m.goal_note_author_task({ handle: note.author.slice("task:".length) });
+  return m.goal_note_author_agent();
 }

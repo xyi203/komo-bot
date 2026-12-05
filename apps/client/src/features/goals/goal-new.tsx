@@ -37,6 +37,7 @@ function NewForm({ onClose }: { onClose: () => void }) {
     const v = (key: string) => String(data.get(key) ?? "").trim();
     const body: MatterAddRequest = { kind: ongoing ? "area" : "goal", title: v("title"), request_key: `web:matter-add:${uuid()}` };
     if (v("description")) body.description = v("description");
+    if (!ongoing) body.done_means = v("done_means");
     if (!ongoing && v("due")) body.due = v("due");
     setBusy(true);
     setFail("");
@@ -70,6 +71,9 @@ function NewForm({ onClose }: { onClose: () => void }) {
       <Hint className="mt-1 ml-5.5">{m.goal_new_ongoing_hint()}</Hint>
       {!ongoing && (
         <>
+          <Label htmlFor="gn-done">{m.matter_form_done_means()}</Label>
+          <Input id="gn-done" name="done_means" required maxLength={300} placeholder={m.matter_form_done_means_placeholder()} />
+          <Hint>{m.matter_form_done_means_hint()}</Hint>
           <Label htmlFor="gn-due">{m.matter_new_due()}</Label>
           <Input id="gn-due" name="due" type="date" />
         </>

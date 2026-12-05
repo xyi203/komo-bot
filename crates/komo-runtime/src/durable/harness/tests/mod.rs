@@ -7,6 +7,7 @@ mod support;
 mod codemode;
 mod compaction;
 mod confirm;
+mod context_edit;
 mod generation;
 mod inbox;
 mod memory;

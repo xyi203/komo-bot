@@ -539,6 +539,19 @@ pub struct TaskListResponse {
     pub next_cursor: Option<String>,
 }
 
+/// `POST /v1/sessions/{id}/context/edits` 的回答（`komo context drop` / `replace`，`docs/lean.md` §4.7）：
+/// 请求体是 [`crate::durable::context_edit::EditRequest`]，`GET /v1/sessions/{id}/context` 回
+/// [`crate::durable::context_edit::ContextListing`]。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextEditResponse {
+    /// 登记号（会话内单调）。
+    pub id: u64,
+    /// 估计省下多少 token（替换时已扣掉摘要自己）。
+    pub saved_tokens: u64,
+    /// 一行人读回执。
+    pub message: String,
+}
+
 /// `GET /v1/session-search` 的 query（`komo session search`，roadmap-muse S3）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionSearchQuery {

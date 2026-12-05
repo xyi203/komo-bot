@@ -9,6 +9,7 @@
 
 mod harness;
 
+mod context;
 mod cross;
 mod skills;
 mod smoke;

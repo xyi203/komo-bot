@@ -53,6 +53,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use komo_kernel::durable::compaction::{DECAY_ENTRY_KIND, decay_edits, estimate_messages_tokens};
+use komo_kernel::durable::context_edit::{CONTEXT_EDIT_ENTRY_KIND, revert_edits, unaccepted_edit};
 use komo_kernel::durable::task::RunningTask;
 use komo_kernel::durable::{
     AssistantMessage, Content, ContentBlock, ConversationId, EntryId, EntryRecord, Message,
@@ -65,7 +66,6 @@ use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::compaction::{self, CompactionTask, Plan, PlanInput, Reason, Settled};
-use super::cost;
 use super::entries::{append_assistant, append_assistant_with_data};
 use super::hooks::{ContextRequest, HarnessDeps, HookError, RetryPolicy, ToolSet};
 use super::inbox::{self, At, QueueModes};
@@ -75,6 +75,7 @@ use super::outcome::{aborted, completed, failed, running, unanswered, waiting};
 use super::system::plan_system_entries;
 use super::tool::ToolTask;
 use super::{GENERATION_KIND, entries};
+use super::{context_edit, cost};
 use crate::durable::error::{DurableError, TaskError};
 use crate::durable::kind::TaskKind;
 use crate::durable::runtime::TaskRuntime;
@@ -351,7 +352,20 @@ impl GenerationTask {
             })
             .await
             .map_err(|error| TaskError::new(error.to_string()))?;
-        let revises = added.iter().any(|draft| !draft.edits.is_empty());
+        // 模型自己登记的上下文编辑（`komo context`）：转成一条 write entry，与这一圈的 checkpoint
+        // 同一次提交追加；登记在同一次提交里清掉。
+        let pending_edits = context_edit::read_pending(rt, conversation).await?;
+        let mut edit_lines: Vec<String> = Vec::new();
+        let mut processed_edits: Vec<u64> = Vec::new();
+        let mut edited = false;
+        if !pending_edits.is_empty() {
+            let adoption = context_edit::adopt(view, &pending_edits, now);
+            edited = adoption.draft.is_some();
+            drafts.extend(adoption.draft);
+            edit_lines = adoption.lines;
+            processed_edits = adoption.processed;
+        }
+        let revises = edited || added.iter().any(|draft| !draft.edits.is_empty());
         drafts.extend(added);
 
         // 本圈所有 `[komo]` 附注合并进同一条 `komo.note`（meter 放首行）。
@@ -397,6 +411,10 @@ impl GenerationTask {
         if let Some(line) = overflow_line {
             note_lines.push(line);
         }
+        if !edit_lines.is_empty() {
+            note_lines.extend(edit_lines);
+            note_data.insert("contextEdit".into(), json!(true));
+        }
         // 同一个调用原样连发了一串：补一句提醒（只追加，不改前缀）。提醒本身含提示文字，
         // 下一轮会截断这一串；普通 meter 附注不会截断。
         if let Some((count, tool)) = identical_streak(&view.messages)
@@ -418,7 +436,9 @@ impl GenerationTask {
         let mut revised_from = revises
             .then(|| first_revised(conversation, entries, view, &drafts))
             .flatten();
-        if compacted.is_none() {
+        // 刚采用了模型自己的编辑：上下文刚被它减过，估价还是编辑之前的，这一圈不判压缩——
+        // 下一圈按真实用量再判。
+        if compacted.is_none() && !edited {
             let csetup = match self.deps.hooks.compaction(conversation).await {
                 Ok(csetup) => csetup,
                 Err(HookError::NoModel(message)) => {
@@ -534,6 +554,9 @@ impl GenerationTask {
                         "Conversation {conversation} has no entries to send"
                     )));
                 };
+                if !processed_edits.is_empty() {
+                    context_edit::retire_in(tx, conversation, &processed_edits).await?;
+                }
                 let mut live_dirty = false;
                 if let Some(run) = live.run.as_mut()
                     && run.task == task.id()
@@ -648,6 +671,58 @@ impl GenerationTask {
                     threshold: false,
                 };
                 Ok(Some(waiting(encode(&checkpoint), vec![id])))
+            })
+        })
+        .await?;
+        Ok(true)
+    }
+
+    /// 模型 API 拒收了请求，而上下文里有一条还没被接受过的自管编辑（`komo context`，
+    /// `docs/lean.md` §4.7）：追加失败的 assistant entry 与一条退回编辑的 write entry（每个目标
+    /// 恢复到编辑之前的视图），附注说明，回到 `prepare` 重发——这次不占重试预算。退回过的不再退
+    /// （拒收一直拒收就照常失败，不转圈）。返回 `true` = 已退回。
+    async fn revert_context_edit(
+        &self,
+        rt: &TaskRuntime,
+        request: &RequestCheckpoint,
+        message: &AssistantMessage,
+        text: &str,
+    ) -> Result<bool, TaskError> {
+        let conversation = rt.conversation();
+        let context = rt.context_snapshot(conversation).await?;
+        let Some(bad) = unaccepted_edit(&context.entries) else {
+            return Ok(false);
+        };
+        let edits = revert_edits(&context.entries, bad);
+        let bad_id = bad.id;
+        tracing::warn!(attempt = request.attempt, edit = %bad_id, "上下文编辑被模型 API 拒收，退回");
+        let line = format!("[komo] 上下文编辑被模型 API 拒绝，已退回：{text}");
+        let data = json!({ "revert": bad_id.get(), "error": text });
+        let attempt = request.attempt;
+        let compacted = request.compacted;
+        let message = message.clone();
+        rt.commit(move |tx, task| {
+            Box::pin(async move {
+                let mut live = live::load(tx, conversation).await?;
+                append_assistant(tx, conversation, message).await?;
+                let mut draft = EntryDraft::new(CONTEXT_EDIT_ENTRY_KIND).with_data(data);
+                draft.edits = edits;
+                tx.append_entry(conversation, draft).await?;
+                live.generation = None;
+                if let Some(run) = live.run.as_mut()
+                    && run.task == task.id()
+                {
+                    run.notes.push(line);
+                }
+                live::store(tx, conversation, &live).await?;
+                let checkpoint = Checkpoint::Prepare {
+                    attempt,
+                    empty_timeouts: 0,
+                    compacted,
+                    overflow: None,
+                    threshold: false,
+                };
+                Ok(Some(running(encode(&checkpoint))))
             })
         })
         .await?;
@@ -1044,6 +1119,17 @@ impl GenerationTask {
         if is_context_overflow(&error)
             && self
                 .start_overflow_compaction(rt, request, &message, &text)
+                .await?
+        {
+            return Ok(());
+        }
+        // 请求被模型 API 拒收（不是超长、不是限流这类"再发一次会好"的）：若上下文里有一条还没被接受
+        // 过的自管编辑，先退回它。
+        if matches!(error, LlmError::Rejected { .. })
+            && retry_cause(&error).is_none()
+            && !is_context_overflow(&error)
+            && self
+                .revert_context_edit(rt, request, &message, &text)
                 .await?
         {
             return Ok(());

@@ -103,6 +103,9 @@ fn matter_line(matter: &Matter, today: Date) -> String {
             if let Some(next) = &matter.next {
                 cells.push(format!("下一步：{}", flat(next)));
             }
+            if let Some(done_means) = &matter.done_means {
+                cells.push(format!("完成标准：{}", flat(done_means)));
+            }
             if let Some(due) = matter.due {
                 // 同年省掉年份，跨年才写全，免得 11-01 读成今年。
                 let day = if due.year() == today.year() {

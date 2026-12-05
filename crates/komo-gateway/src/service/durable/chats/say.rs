@@ -170,6 +170,7 @@ impl DurableCore {
             body: text,
             url: chat_url(&record),
             tag: Some(key),
+            question: None,
         });
     }
 }

@@ -145,6 +145,12 @@ pub trait OrchestrationHooks: Send + Sync {
         )
     }
 
+    /// 一次性唤醒到点时，挂着的 Item 的摘要（一段文字：标题、状态、等什么、完成标准、最近一条评论），写进
+    /// 唤醒的抬头（`docs/lean.md` §6.3）。读不到（Item 没有了、没装配）返回 `None`，抬头只写 Item id。
+    async fn item_brief(&self, _item: &str) -> Option<String> {
+        None
+    }
+
     /// 起（或认回、重挂）一个监听的进程。语义见 [`LaunchMode`]。成功后事件由 gateway 经
     /// `Harness::submit` 交回，结束时调 `Harness::finish_monitor`。
     async fn start_monitor(&self, _launch: &MonitorLaunch) -> Result<(), MonitorError> {

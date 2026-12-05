@@ -56,6 +56,20 @@ pub struct Update {
     pub update_id: i64,
     #[serde(default)]
     pub message: Option<Message>,
+    /// 点内联按钮（问题卡的选项）。
+    #[serde(default)]
+    pub callback_query: Option<CallbackQuery>,
+}
+
+/// 一次点按钮：`data` 是发按钮时带的 `callback_data`，`message` 是按钮所在的那条消息。
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct CallbackQuery {
+    pub id: String,
+    pub from: User,
+    #[serde(default)]
+    pub data: Option<String>,
+    #[serde(default)]
+    pub message: Option<Message>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -146,7 +160,8 @@ impl BotApi {
         offset: Option<i64>,
         timeout_secs: u64,
     ) -> Result<Vec<Update>, TelegramError> {
-        let mut body = json!({ "timeout": timeout_secs, "allowed_updates": ["message"] });
+        let mut body =
+            json!({ "timeout": timeout_secs, "allowed_updates": ["message", "callback_query"] });
         if let Some(offset) = offset {
             body["offset"] = json!(offset);
         }
@@ -168,6 +183,7 @@ impl BotApi {
                         Some(Update {
                             update_id,
                             message: None,
+                            callback_query: None,
                         })
                     }
                 },
@@ -181,6 +197,64 @@ impl BotApi {
             .call(
                 "sendMessage",
                 json!({ "chat_id": chat_id, "text": text }),
+                CALL_TIMEOUT,
+            )
+            .await?;
+        Ok(())
+    }
+}
+
+/// 内联键盘：一行一个按钮，`(显示的字, callback_data)`。`callback_data` 不超过 64 字节（Bot API 的限制）。
+pub type Keyboard = Vec<(String, String)>;
+
+impl BotApi {
+    /// 带内联按钮的 `sendMessage`：一个选项一行。
+    pub async fn send_message_with_keyboard(
+        &self,
+        chat_id: i64,
+        text: &str,
+        keyboard: &Keyboard,
+    ) -> Result<(), TelegramError> {
+        let rows: Vec<Value> = keyboard
+            .iter()
+            .map(|(label, data)| json!([{ "text": label, "callback_data": data }]))
+            .collect();
+        let _: Value = self
+            .call(
+                "sendMessage",
+                json!({
+                    "chat_id": chat_id,
+                    "text": text,
+                    "reply_markup": { "inline_keyboard": rows },
+                }),
+                CALL_TIMEOUT,
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// 回应一次点按钮（让按钮上的转圈停下，`text` 以浮层显示，最多 200 字）。
+    pub async fn answer_callback_query(&self, id: &str, text: &str) -> Result<(), TelegramError> {
+        let _: Value = self
+            .call(
+                "answerCallbackQuery",
+                json!({ "callback_query_id": id, "text": text }),
+                CALL_TIMEOUT,
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// 去掉一条消息上的按钮（已经答过了，别再点）。
+    pub async fn clear_keyboard(&self, chat_id: i64, message_id: i64) -> Result<(), TelegramError> {
+        let _: Value = self
+            .call(
+                "editMessageReplyMarkup",
+                json!({
+                    "chat_id": chat_id,
+                    "message_id": message_id,
+                    "reply_markup": { "inline_keyboard": [] },
+                }),
                 CALL_TIMEOUT,
             )
             .await?;

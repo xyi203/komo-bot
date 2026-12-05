@@ -833,6 +833,8 @@ pub struct TestOrchestration {
     pub fail_start: Mutex<Option<String>>,
     /// 起进程时（进程已经算起来了）停在这里，直到放行：模拟"进程起了、结果还没提交"。
     pub start_gate: Mutex<Option<Arc<Notify>>>,
+    /// 有值就是 `item_brief` 的答案（Item 摘要），按 Item id；没有的 Item 读不到。
+    pub item_briefs: Mutex<std::collections::HashMap<String, String>>,
 }
 
 impl TestOrchestration {
@@ -871,6 +873,10 @@ impl OrchestrationHooks for TestOrchestration {
             Some(problem) => Err(problem),
             None => Ok(()),
         }
+    }
+
+    async fn item_brief(&self, item: &str) -> Option<String> {
+        self.item_briefs.lock().unwrap().get(item).cloned()
     }
 
     async fn start_monitor(&self, launch: &MonitorLaunch) -> Result<(), MonitorError> {

@@ -120,6 +120,9 @@ pub async fn session_delete(client: &KomoClient, session: &str, now: bool) -> Ou
         ));
     }
     line.push_str("。内容一个字节都没动——回收要显式 `komo session purge`。");
+    for notice in &response.notices {
+        line.push_str(&format!("\n{notice}"));
+    }
     Ok(line)
 }
 

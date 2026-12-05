@@ -190,8 +190,9 @@ fn clock_text(ms: i64) -> String {
         .unwrap_or_else(|_| ms.to_string())
 }
 
-/// 到点放进会话的那段正文（`docs/lean.md` §6.3）。
-pub fn fire_text(record: &WakeRecord) -> String {
+/// 到点放进会话的那段正文（`docs/lean.md` §6.3）。`brief` 是挂着的 Item 的摘要（标题、状态、等什么、完成标准、
+/// 最近一条评论），由 Gateway 在提交之外读好；没有就只写 Item id。
+pub fn fire_text(record: &WakeRecord, brief: Option<&str>) -> String {
     let mut text = format!(
         "[唤醒 · automation #{} 到点] 登记于 {}（Run {}：{}）",
         record.handle(),
@@ -206,7 +207,10 @@ pub fn fire_text(record: &WakeRecord) -> String {
         text.push_str(&format!("\n备注：{}", record.note.trim()));
     }
     if let Some(item) = &record.item {
-        text.push_str(&format!("\nItem {item}"));
+        match brief {
+            Some(brief) => text.push_str(&format!("\n{brief}")),
+            None => text.push_str(&format!("\nItem {item}")),
+        }
     }
     text.push_str("\n（不值得转告就整段只回 NO_REPLY）");
     text
@@ -377,6 +381,7 @@ async fn fire_in_tx(
     generation: &GenerationTask,
     modes: QueueModes,
     id: u64,
+    brief: Option<&str>,
 ) -> Result<(), DurableError> {
     let mut registry = load(tx).await?;
     let Some(record) = registry.find_mut(id) else {
@@ -398,7 +403,7 @@ async fn fire_in_tx(
     };
     let present = present && !is_stopped(tx, conversation).await?;
     record.state = WakeState::Fired { at: tx.now() };
-    let text = fire_text(record);
+    let text = fire_text(record, brief);
     let handle = record.handle();
     let item = record.item.clone();
     store(tx, &registry).await?;
@@ -449,6 +454,20 @@ impl TaskKind for WakeTask {
             .and_then(Value::as_i64)
             .ok_or_else(|| TaskError::new("komo.wake input has no due"))?;
         rt.sleep_until(due).await?;
+        // 挂着 Item 的，到点时读一次 Item 摘要（读 aux.db 与评论，不能在提交闭包里 await）；
+        // 重启后重放同一次也只是再读一遍，`wake:{id}` 的请求键保证只交回一次。
+        let brief = match rt.find_document(&wakes_address()).await? {
+            Some(record) => match parse(record.value)?
+                .items
+                .into_iter()
+                .find(|record| record.id == id)
+                .and_then(|record| record.item)
+            {
+                Some(item) => self.deps.orchestration.item_brief(&item).await,
+                None => None,
+            },
+            None => None,
+        };
         let generation = self.generation.clone();
         let settings = self.deps.settings();
         let modes = QueueModes {
@@ -457,7 +476,7 @@ impl TaskKind for WakeTask {
         };
         rt.commit(move |tx, _| {
             Box::pin(async move {
-                fire_in_tx(tx, &generation, modes, id).await?;
+                fire_in_tx(tx, &generation, modes, id, brief.as_deref()).await?;
                 Ok(Some(outcome::completed(json!({}))))
             })
         })

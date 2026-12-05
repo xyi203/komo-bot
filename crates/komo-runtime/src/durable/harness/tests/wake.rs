@@ -435,3 +435,53 @@ async fn a_run_started_by_a_wake_is_unattended_and_its_own_wakes_are_capped() {
     gate.notify_one();
     engine.close().await.unwrap();
 }
+
+/// 挂着 Item 的唤醒：到点时抬头带 Item 摘要（钩子给的那段）；读不到摘要的只写 Item id。
+#[tokio::test(start_paused = true)]
+async fn a_wake_on_an_item_carries_the_items_brief_in_its_header() {
+    let world = World::new();
+    world.orch.item_briefs.lock().unwrap().insert(
+        "i-3".into(),
+        "Item i-3「owl 发布观察」· waiting · 等：CI 跑完 · 完成标准：线上 5xx 低于 0.1%\n最近评论 #n2：已经提了工单".into(),
+    );
+    world.script.reply("woke up");
+    let (engine, who, gate) = parent_in_a_run(&world).await;
+    let mut known = request(60, "看发布是否完成");
+    known.item = Some("i-3".into());
+    let mut unknown = request(60, "另一件");
+    unknown.item = Some("i-9".into());
+    for (at, wake) in [known, unknown].into_iter().enumerate() {
+        let reply = world
+            .harness
+            .wake_create(&engine, &who, wake, format!("cli:run:{at}"))
+            .await
+            .unwrap();
+        assert!(!reply.is_error, "{reply:?}");
+    }
+    gate.notify_one();
+    tokio::time::sleep(Duration::from_secs(70)).await;
+    world.until(|| async { fires(&world).await == 2 }).await;
+    let texts = user_texts(&world.messages().await);
+    let with_brief = texts
+        .iter()
+        .find(|text| text.contains("看发布是否完成"))
+        .expect("有摘要的那条");
+    assert!(
+        with_brief.contains("Item i-3「owl 发布观察」· waiting · 等：CI 跑完"),
+        "{with_brief}"
+    );
+    assert!(
+        with_brief.contains("最近评论 #n2：已经提了工单"),
+        "{with_brief}"
+    );
+    assert!(
+        !with_brief.contains("\nItem i-3\n"),
+        "有摘要就不再单写一行 id：{with_brief}"
+    );
+    let bare = texts
+        .iter()
+        .find(|text| text.contains("另一件"))
+        .expect("没有摘要的那条");
+    assert!(bare.contains("\nItem i-9\n"), "{bare}");
+    engine.close().await.unwrap();
+}

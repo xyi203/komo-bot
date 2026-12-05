@@ -1502,6 +1502,55 @@ mod task_list {
             .unwrap_or_else(|| panic!("清单里没有 {}", record.id))
     }
 
+    /// 开了独立工作区的 worker：删会话时列出目录、分支和清理命令；没开的、普通会话什么都不说。
+    #[tokio::test]
+    async fn deleting_a_worker_with_a_worktree_lists_what_to_clean_up() {
+        let permits = Arc::new(Semaphore::new(0));
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _) = open_at(
+            dir.path(),
+            Arc::new(Gate {
+                inner: FakeLlm::finisher("好"),
+                permits,
+            }),
+        )
+        .await;
+        let (home, _) = core.main_session("assistant").await.unwrap();
+        let plain_worker = dispatched(&core, &home, "没开工作区", None, false).await;
+        let worker = dispatched(&core, &home, "改代码", None, false).await;
+        let root = worker.root_conversation;
+        let mut doc = komo_runtime::durable::harness::task_doc(&*core.storage, root)
+            .await
+            .unwrap()
+            .unwrap();
+        doc.workdir = Some("/data/worktrees/w-1a2b3c4d".into());
+        core.engine
+            .commit(move |tx| Box::pin(async move { store_task_doc(tx, root, &doc).await }))
+            .await
+            .unwrap();
+
+        let notices = core.worktree_notices(&worker.id).await.unwrap();
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(
+            notices[0].contains("/data/worktrees/w-1a2b3c4d"),
+            "{notices:?}"
+        );
+        assert!(notices[0].contains("分支 komo/w-1a2b3c4d"), "{notices:?}");
+        assert!(
+            notices[0].contains(
+                "git worktree remove /data/worktrees/w-1a2b3c4d && git branch -D komo/w-1a2b3c4d"
+            ),
+            "{notices:?}"
+        );
+        assert!(
+            core.worktree_notices(&plain_worker.id)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(core.worktree_notices(&home.id).await.unwrap().is_empty());
+    }
+
     #[tokio::test]
     async fn each_kind_of_task_session_shows_its_own_state_and_source() {
         let permits = Arc::new(Semaphore::new(0));

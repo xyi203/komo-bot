@@ -64,6 +64,7 @@ pub use live::{
 };
 pub use orchestration::Reply;
 pub use orchestration::api::{CliCaller, handle_of};
+pub use orchestration::item::{Answered, Ask, ITEM_ANSWER_ENTRY};
 pub use orchestration::{
     ANCHOR_KIND, FORK_NOTICE, LaunchMode, MonitorError, MonitorLaunch, MonitorRecord, MonitorState,
     NoOrchestration, OrchestrationHooks, TASK_RESULT_ENTRY, TaskDoc, task_doc,

@@ -215,6 +215,15 @@ pub enum MatterTrigger {
         session: SessionId,
         monitor: String,
     },
+    /// 一次性 automation（定时唤醒）：由「登记它的会话 + 句柄」识别，同 monitor。`wake` 存去掉 `#` 的短号。
+    Wake {
+        session: SessionId,
+        wake: String,
+    },
+    /// 一个 worker：`handle` 是 `komo worker start` 回执里的短号（去掉 `#`）。
+    Task {
+        handle: String,
+    },
 }
 
 /// monitor 句柄的长度上限：实际是个短号，宽一点只为不误伤。
@@ -256,6 +265,11 @@ impl MatterTrigger {
                 id_like("会话 ID", session.as_str(), 64)?;
                 id_like("monitor ID", monitor, MAX_MONITOR_ID_CHARS)
             }
+            MatterTrigger::Wake { session, wake } => {
+                id_like("会话 ID", session.as_str(), 64)?;
+                id_like("automation 句柄", wake, MAX_MONITOR_ID_CHARS)
+            }
+            MatterTrigger::Task { handle } => id_like("worker 句柄", handle, MAX_MONITOR_ID_CHARS),
         }
     }
 }
@@ -267,6 +281,8 @@ impl fmt::Display for MatterTrigger {
             MatterTrigger::Monitor { session, monitor } => {
                 write!(f, "monitor {session}:#{monitor}")
             }
+            MatterTrigger::Wake { wake, .. } => write!(f, "automation #{wake}"),
+            MatterTrigger::Task { handle } => write!(f, "worker #{handle}"),
         }
     }
 }
@@ -299,6 +315,10 @@ pub struct Matter {
     /// 只给 area：要维持的标准。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub standard: Option<String>,
+    /// 只给 goal：完成标准——怎样算做完（`docs/lean.md` §7.2）。`item add` 必填；加这一列之前建的目标没有。
+    /// 进注入行，变了升版。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done_means: Option<String>,
     /// 说明：这件事是什么、到点（定时）要做什么的底稿。目标与领域都能写；不进注入行。
     /// 定时配置不在这里：它是目标上的另一块（`CronJob`，id 同目标 id），改它不升版（见 `CronRepo`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -363,6 +383,8 @@ pub struct NewMatter {
     pub next: Option<String>,
     pub due: Option<Date>,
     pub standard: Option<String>,
+    /// 只给 goal。
+    pub done_means: Option<String>,
 }
 
 impl NewMatter {
@@ -380,6 +402,9 @@ impl NewMatter {
                     "截止日期只给目标：领域没有终点".into(),
                 ));
             }
+            MatterKind::Area if self.done_means.is_some() => {
+                return Err(MatterError::Invalid("完成标准只给目标：领域用标准".into()));
+            }
             _ => {}
         }
         Ok(Matter {
@@ -392,6 +417,7 @@ impl NewMatter {
             waiting_for: None,
             due: self.due,
             standard: self.standard,
+            done_means: self.done_means,
             description: None,
             evidence: Vec::new(),
             triggers: Vec::new(),
@@ -514,8 +540,11 @@ impl FromStr for MatterVerb {
 pub enum MatterChange {
     /// 改下一步；`None` = 清空。
     Next(Option<String>),
-    /// 转 `waiting`（或改等的东西）。
-    Wait(String),
+    /// 转 `waiting`（或改等的东西）；`wake` 是要等的那个唤醒，挂进触发器（有没有效由调用方先核对）。
+    Wait {
+        waiting_for: String,
+        wake: Option<MatterTrigger>,
+    },
     /// 回 `active`，顺带可改下一步。
     Resume {
         next: Option<String>,
@@ -529,6 +558,7 @@ pub enum MatterChange {
         title: Option<String>,
         due: Option<Option<Date>>,
         standard: Option<Option<String>>,
+        done_means: Option<String>,
         description: Option<Option<String>>,
     },
     /// 挂一个触发器；已挂着的是空操作。
@@ -541,7 +571,7 @@ impl MatterChange {
     pub fn verb(&self) -> MatterVerb {
         match self {
             MatterChange::Next(_) => MatterVerb::Next,
-            MatterChange::Wait(_) => MatterVerb::Wait,
+            MatterChange::Wait { .. } => MatterVerb::Wait,
             MatterChange::Resume { .. } => MatterVerb::Resume,
             MatterChange::Park => MatterVerb::Park,
             MatterChange::Done => MatterVerb::Done,
@@ -650,22 +680,39 @@ pub fn transition(
     }
     match change {
         MatterChange::Next(text) => next.next = text.clone(),
-        MatterChange::Wait(text) => next.waiting_for = Some(text.clone()),
+        MatterChange::Wait { waiting_for, wake } => {
+            next.waiting_for = Some(waiting_for.clone());
+            if let Some(wake) = wake {
+                wake.check_shape().map_err(MatterError::Invalid)?;
+                if !next.triggers.contains(wake) {
+                    next.triggers.push(wake.clone());
+                }
+            }
+        }
         MatterChange::Resume { next: Some(text) } => next.next = Some(text.clone()),
         MatterChange::Edit {
             title,
             due,
             standard,
+            done_means,
             description,
         } => {
-            if title.is_none() && due.is_none() && standard.is_none() && description.is_none() {
+            if title.is_none()
+                && due.is_none()
+                && standard.is_none()
+                && done_means.is_none()
+                && description.is_none()
+            {
                 return Err(MatterError::Invalid(
-                    "edit 至少要改一样：标题、截止日期、标准或说明".into(),
+                    "edit 至少要改一样：标题、截止日期、标准、完成标准或说明".into(),
                 ));
             }
             match matter.kind {
                 MatterKind::Goal if standard.is_some() => {
                     return Err(MatterError::Invalid("标准只给领域；目标用下一步".into()));
+                }
+                MatterKind::Area if done_means.is_some() => {
+                    return Err(MatterError::Invalid("完成标准只给目标：领域用标准".into()));
                 }
                 MatterKind::Area if due.is_some() => {
                     return Err(MatterError::Invalid(
@@ -682,6 +729,9 @@ pub fn transition(
             }
             if let Some(standard) = standard {
                 next.standard = standard.clone();
+            }
+            if let Some(done_means) = done_means {
+                next.done_means = Some(done_means.clone());
             }
             if let Some(description) = description {
                 next.description = description.clone();
@@ -743,6 +793,7 @@ mod tests {
             next: Some("看 AB 组的 5xx".into()),
             due: Some(jiff::civil::date(2026, 11, 1)),
             standard: None,
+            done_means: Some("线上 5xx < 0.1% 持续 1h".into()),
         }
         .build(MatterId::from_raw("g-1"), T0)
         .unwrap();
@@ -763,6 +814,7 @@ mod tests {
             next: None,
             due: None,
             standard: Some("每周一前完成".into()),
+            done_means: None,
         }
         .build(MatterId::from_raw("a-1"), T0)
         .unwrap();
@@ -780,7 +832,10 @@ mod tests {
     fn change_for(verb: MatterVerb) -> MatterChange {
         match verb {
             MatterVerb::Next => MatterChange::Next(Some("新的下一步".into())),
-            MatterVerb::Wait => MatterChange::Wait("等回复".into()),
+            MatterVerb::Wait => MatterChange::Wait {
+                waiting_for: "等回复".into(),
+                wake: None,
+            },
             MatterVerb::Resume => MatterChange::Resume { next: None },
             MatterVerb::Park => MatterChange::Park,
             MatterVerb::Done => MatterChange::Done,
@@ -791,6 +846,7 @@ mod tests {
                 title: Some("改过的标题".into()),
                 due: None,
                 standard: None,
+                done_means: None,
                 description: None,
             },
             MatterVerb::Link => MatterChange::Link(cron("job-1")),
@@ -994,6 +1050,7 @@ mod tests {
             next: None,
             due: Some(jiff::civil::date(2026, 11, 1)),
             standard: None,
+            done_means: None,
         };
         assert!(matches!(
             bad_area.build(MatterId::from_raw("a"), T0),
@@ -1005,6 +1062,7 @@ mod tests {
             next: None,
             due: None,
             standard: Some("每周".into()),
+            done_means: None,
         };
         assert!(bad_goal.build(MatterId::from_raw("g"), T0).is_err());
         assert!(matches!(
@@ -1014,6 +1072,7 @@ mod tests {
                     title: None,
                     due: Some(None),
                     standard: None,
+                    done_means: None,
                     description: None
                 },
                 T1
@@ -1027,6 +1086,7 @@ mod tests {
                     title: None,
                     due: None,
                     standard: Some(Some("x".into())),
+                    done_means: None,
                     description: None
                 },
                 T1
@@ -1040,6 +1100,7 @@ mod tests {
                     title: None,
                     due: None,
                     standard: None,
+                    done_means: None,
                     description: None
                 },
                 T1
@@ -1053,6 +1114,7 @@ mod tests {
                 title: None,
                 due: Some(None),
                 standard: None,
+                done_means: None,
                 description: None,
             },
             T1,

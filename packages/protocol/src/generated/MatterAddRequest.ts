@@ -10,6 +10,10 @@ import type { SessionId } from "./SessionId";
  */
 export type MatterAddRequest = { kind: MatterKind, title: string, next?: string, due?: string, standard?: string, 
 /**
+ * 完成标准：怎样算做完。目标必填（`komo item add --done-means`）。
+ */
+done_means?: string, 
+/**
  * 说明。
  */
 description?: string, 

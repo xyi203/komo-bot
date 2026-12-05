@@ -225,7 +225,7 @@ async fn a_recurring_automation_needs_no_item_and_one_item_can_have_several() {
     let (status, body) = gateway
         .post_json(
             "/v1/matters",
-            serde_json::json!({ "kind": "goal", "title": "发布观察" }),
+            serde_json::json!({ "kind": "goal", "title": "发布观察", "done_means": "做完了就算" }),
         )
         .await;
     assert_eq!(status, 200, "{body}");

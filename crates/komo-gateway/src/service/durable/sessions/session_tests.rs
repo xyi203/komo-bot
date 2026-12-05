@@ -1460,6 +1460,7 @@ mod task_list {
             continued: None,
             stopped: false,
             goals: Vec::new(),
+            workdir: None,
         };
         let root = record.root_conversation;
         core.engine

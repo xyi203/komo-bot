@@ -1,5 +1,5 @@
-import { actMatter, bindMatterChat, isApiError, keys, unbindMatterChat, useHomeSession, useMatter, uuid } from "@komo/api";
-import type { Matter, MatterActionRequest, MatterActivity, MatterDetail, MonitorSummary } from "@komo/protocol";
+import { actMatter, addMatterNote, bindMatterChat, isApiError, keys, unbindMatterChat, useHomeSession, useMatter, uuid } from "@komo/api";
+import type { Matter, MatterActionRequest, MatterActivity, MatterDetail, MatterNote, MatterTrigger, MonitorSummary } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useState, type FormEvent, type ReactNode } from "react";
@@ -10,7 +10,8 @@ import { presetDraft } from "@/features/composer/draft";
 import { errorText } from "@/lib/errors";
 import { formatRelative } from "@/lib/format";
 import { m } from "@/paraglide/messages.js";
-import { dueOf, formatInstantDay, formatWhen, isClosed, isOngoing, isTracked, serverText, statusLabel, taskLabel } from "./model";
+import { AskCard } from "./ask-card";
+import { displayLabel, displayTone, dueOf, formatInstantDay, formatWhen, isClosed, isOngoing, isTracked, noteAuthor, noteKindLabel, serverText, statusLabel, taskLabel } from "./model";
 import { ArrowLink, FormError, Hint, Input, ItemBody, itemClass, Kv, Label, linkClass, listClass, Notice, Pill, Section, Textarea, TextButton } from "./parts";
 import { ScheduleRow } from "./schedule";
 
@@ -37,7 +38,6 @@ function actionsOf(matter: Matter): Action[] {
     return [
       { verb: "done", label: m.matter_act_done(), primary: true },
       { verb: "next", label: matter.next ? m.matter_act_next_edit() : m.matter_act_next_write(), form: true },
-      { verb: "wait", label: m.matter_act_wait(), form: true },
       edit,
       untrack,
       drop,
@@ -45,7 +45,6 @@ function actionsOf(matter: Matter): Action[] {
   if (matter.state === "waiting")
     return [
       { verb: "resume", label: m.matter_act_resume_wait(), form: true, primary: true },
-      { verb: "wait", label: m.matter_act_wait_edit(), form: true },
       { verb: "done", label: m.matter_act_done() },
       edit,
       untrack,
@@ -91,7 +90,7 @@ export function GoalDetailPage({ id }: { id: string }) {
 }
 
 function GoalDetail({ detail }: { detail: MatterDetail }) {
-  const { matter, schedule, overview, today } = detail;
+  const { matter, schedule, overview, today, status } = detail;
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const home = useHomeSession();
@@ -108,6 +107,7 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
   const chat = overview?.chat;
   const monitors = overview?.monitors ?? [];
   const activity = overview?.activity ?? [];
+  const notes = overview?.notes ?? [];
 
   const refresh = () => Promise.all([queryClient.invalidateQueries({ queryKey: keys.matters }), queryClient.invalidateQueries({ queryKey: keys.chats })]);
 
@@ -193,6 +193,7 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
   const kv: ([string, ReactNode] | false)[] = ongoing
     ? [matter.standard ? [m.matter_field_standard(), matter.standard] : false]
     : [
+        [m.matter_field_done_means(), matter.done_means ?? <span className="text-muted">{m.matter_not_set()}</span>],
         matter.state === "waiting" && !!matter.waiting_for && [m.matter_field_waiting(), matter.waiting_for],
         [m.matter_field_next(), matter.next ?? <span className="text-muted">—</span>],
         [
@@ -217,7 +218,10 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
     <>
       <h1 className="mt-3 text-page-title font-semibold tracking-tight [overflow-wrap:anywhere]">{matter.title}</h1>
       <p className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-label text-muted">
-        <Pill tone={matter.state === "waiting" ? "wait" : tracked ? undefined : "off"}>{tracked ? m.goal_tracking() : statusLabel(matter.state)}</Pill>
+        <Pill tone={status ? displayTone(status) : matter.state === "waiting" ? "wait" : tracked ? undefined : "off"}>
+          {status ? displayLabel(status.display) : tracked ? m.goal_tracking() : statusLabel(matter.state)}
+        </Pill>
+        {status?.no_wake && <Pill tone="bad">{m.goal_no_wake()}</Pill>}
         {ongoing && m.goal_ongoing()}
       </p>
 
@@ -240,6 +244,11 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
       )}
 
       <Kv rows={kv} />
+      {status?.no_wake && (
+        <Notice>
+          <p>{m.goal_no_wake_hint()}</p>
+        </Notice>
+      )}
       {fail && <FormError>{fail}</FormError>}
       {receipt && <ReceiptView receipt={receipt} />}
 
@@ -279,6 +288,12 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
         </div>
       )}
       {form && <ActionForm key={form} verb={form} matter={matter} busy={busy !== null} onSubmit={submit} onCancel={() => (setForm(null), setFail(""))} />}
+
+      {status?.question && (
+        <Section title={m.goal_ask_section()}>
+          <AskCard matter={matter.id} question={status.question} />
+        </Section>
+      )}
 
       <Section
         title={m.goal_chat()}
@@ -321,6 +336,31 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
           </div>
         </Section>
       )}
+
+      {(matter.triggers ?? []).some((trigger) => trigger.kind !== "monitor") && (
+        <Section title={m.goal_wakes()}>
+          <ul className="m-0 list-none p-0 text-label leading-6 text-muted">
+            {(matter.triggers ?? [])
+              .filter((trigger) => trigger.kind !== "monitor")
+              .map((trigger, index) => (
+                <li key={index}>{wakeText(trigger)}</li>
+              ))}
+          </ul>
+        </Section>
+      )}
+
+      <Section title={m.goal_notes()} count={notes.length || undefined}>
+        {notes.length ? (
+          <ol className="m-0 list-none p-0">
+            {notes.map((note) => (
+              <NoteRow key={note.id} note={note} />
+            ))}
+          </ol>
+        ) : (
+          <Hint>{m.goal_notes_empty()}</Hint>
+        )}
+        <NoteForm matter={matter.id} />
+      </Section>
 
       <Section title={m.goal_activity()} count={activity.length || undefined}>
         {activity.length ? (
@@ -525,5 +565,79 @@ function ActivityRow({ item }: { item: MatterActivity }) {
         desc={taskLabel(task, waiting !== undefined)}
       />
     </Link>
+  );
+}
+
+/** 挂着的唤醒（automation、重复的 automation、worker）。monitor 在「监听」一节里列。 */
+function wakeText(trigger: MatterTrigger): string {
+  switch (trigger.kind) {
+    case "wake":
+      return m.goal_wake_automation({ id: trigger.wake });
+    case "cron":
+      return m.goal_wake_cron({ id: trigger.job });
+    case "task":
+      return m.goal_wake_worker({ id: trigger.handle });
+    case "monitor":
+      return m.goal_wake_monitor({ id: trigger.monitor });
+  }
+}
+
+/** 评论日志的一条：备注、提问、答复、worker 交回四种样式；提问已答的变淡，交回的链到 worker 会话。 */
+function NoteRow({ note }: { note: MatterNote }) {
+  const tone =
+    note.kind === "question" ? "border-wait-dot bg-raised" : note.kind === "report" ? "border-control bg-raised" : note.kind === "answer" ? "border-accent" : "border-rule";
+  return (
+    <li className={`mt-2 border-l-2 py-1 pl-3 ${tone}`}>
+      <p className="m-0 flex flex-wrap items-baseline gap-x-2 text-small text-muted">
+        <span className="font-medium text-text">{noteKindLabel(note)}</span>
+        <span>{noteAuthor(note)}</span>
+        <span className="tabular-nums">{formatWhen(note.created_at)}</span>
+        {note.answer_of && <span>{m.goal_note_answer_of({ id: note.answer_of })}</span>}
+        {note.kind === "report" && note.session && (
+          <Link to="/sessions/$sessionId" params={{ sessionId: note.session }} className={linkClass}>
+            <ArrowLink>{m.goal_note_open_session()}</ArrowLink>
+          </Link>
+        )}
+      </p>
+      <p className="m-0 mt-0.5 text-read leading-6 whitespace-pre-wrap [overflow-wrap:anywhere]">{note.body}</p>
+      {note.kind === "question" && (note.options?.length ?? 0) > 0 && (
+        <p className="m-0 mt-0.5 text-small text-muted">
+          {note.options?.map((option) => (note.recommend === option ? `${option} · ${m.goal_ask_recommended()}` : option)).join(" / ")}
+        </p>
+      )}
+    </li>
+  );
+}
+
+/** 操作者加评论的输入框。 */
+function NoteForm({ matter }: { matter: string }) {
+  const queryClient = useQueryClient();
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [fail, setFail] = useState("");
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!text.trim()) return;
+    setBusy(true);
+    setFail("");
+    try {
+      await addMatterNote(matter, { body: text.trim(), request_key: `web:matter-note:${matter}:${uuid()}` });
+      setText("");
+      await queryClient.invalidateQueries({ queryKey: keys.matters });
+    } catch (error) {
+      setFail(m.goal_note_error({ message: serverText(error) }));
+    }
+    setBusy(false);
+  };
+  return (
+    <form onSubmit={(event) => void submit(event)} className="mt-3">
+      <Textarea value={text} maxLength={2000} placeholder={m.goal_note_placeholder()} onChange={(event) => setText(event.target.value)} className="min-h-16" />
+      {fail && <FormError>{fail}</FormError>}
+      <div className="mt-2">
+        <Button type="submit" disabled={busy || !text.trim()}>
+          {busy ? m.goal_note_busy() : m.goal_note_submit()}
+        </Button>
+      </div>
+    </form>
   );
 }

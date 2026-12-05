@@ -11,6 +11,7 @@ mod confirm;
 mod context_edit;
 mod generation;
 mod inbox;
+mod items;
 mod memory;
 mod orchestration;
 mod probe;

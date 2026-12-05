@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::hooks::ToolEnv;
 use super::live;
 use super::orchestration::TASK_RESULT_ENTRY;
+use super::orchestration::item::ITEM_ANSWER_ENTRY;
 use super::orchestration::monitor::{MONITOR_END_ENTRY, MONITOR_EVENT_ENTRY};
 use crate::durable::error::TaskError;
 use crate::durable::runtime::TaskRuntime;
@@ -61,9 +62,6 @@ pub struct ConfirmAnswer {
 /// 这次 Run 有没有人在看：对话会话里、第一条输入是人打的字。出身看第一条，后来的插话不改它。
 /// 只读已提交的事实，重启后算出来一样。
 pub(super) async fn attended(env: &ToolEnv, rt: &TaskRuntime) -> Result<bool, TaskError> {
-    if !env.conversation {
-        return Ok(false);
-    }
     let conversation = rt.conversation();
     let Some(document) = rt.find_document(&live::live_address(conversation)).await? else {
         return Ok(false);
@@ -82,7 +80,12 @@ pub(super) async fn attended(env: &ToolEnv, rt: &TaskRuntime) -> Result<bool, Ta
     let Some(entry) = rt.entry(entry).await? else {
         return Ok(false);
     };
-    Ok(!is_trigger_input(&entry.kind))
+    // 主人答复（`item.answer`）唤醒的 Run 有人值守，任务会话里提问、被答复唤醒的那一轮也算
+    // （`docs/lean.md` 第二次修订 §2）；其余只有对话会话里人打的字才算。
+    if entry.kind == ITEM_ANSWER_ENTRY {
+        return Ok(true);
+    }
+    Ok(env.conversation && !is_trigger_input(&entry.kind))
 }
 
 /// 等操作者的答复，至多到 `deadline`（到点没答是 `None`）。答复一提交就醒。

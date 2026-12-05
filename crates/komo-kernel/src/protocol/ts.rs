@@ -28,7 +28,8 @@ use super::{
     EmbeddingUpsertRequest, EnabledRequest, EnvSetRequest, ErrorBody, EventPage, EventQuery,
     FileDiff, ForkSessionResponse, HealthResponse, InterventionAnswerRequest,
     InterventionAnswerResponse, InterventionListResponse, LocalLinkResponse, ManualCronRunResponse,
-    MatterActionRequest, MatterAddRequest, MatterChatResponse, MatterDetail, MatterListResponse,
+    MatterActionRequest, MatterAddRequest, MatterAnswerRequest, MatterAskRequest,
+    MatterChatResponse, MatterDetail, MatterListResponse, MatterNoteReply, MatterNoteRequest,
     MatterRunsResponse, McpReconnectRequest, McpReconnectResponse, McpServersResponse,
     MemoryMigrateRequest, MemoryMigrateResponse, MemoryRecallHit, MemoryRecallRequest,
     MemoryRecallResponse, MemoryRetainRequest, MemoryRetainResponse, ModelUpsertRequest,
@@ -113,6 +114,10 @@ pub fn export_all(dir: &Path) -> Result<(), String> {
     each(MatterDetail::export_all(&cfg))?;
     each(MatterAddRequest::export_all(&cfg))?;
     each(MatterActionRequest::export_all(&cfg))?;
+    each(MatterNoteRequest::export_all(&cfg))?;
+    each(MatterAskRequest::export_all(&cfg))?;
+    each(MatterAnswerRequest::export_all(&cfg))?;
+    each(MatterNoteReply::export_all(&cfg))?;
     each(MatterChatResponse::export_all(&cfg))?;
     each(MatterRunsResponse::export_all(&cfg))?;
     each(ManualCronRunResponse::export_all(&cfg))?;

@@ -106,6 +106,35 @@ fn facts(run: &live::RunControl, now: i64, continued: bool) -> String {
     out
 }
 
+/// report 评论的正文：标题、结局、轮数与成本、最后回复的前 500 字。
+fn report_text(
+    title: &str,
+    outcome: Outcome,
+    text: &str,
+    run: &live::RunControl,
+    now: i64,
+    continued: bool,
+) -> String {
+    let status = match outcome {
+        Outcome::Completed => match status_of(text) {
+            Status::Done => "已完成",
+            Status::Blocked => "受阻",
+            Status::Unstated => "交回了，没说做完没有",
+        },
+        Outcome::NotCompleted => "没有完成",
+    };
+    let mut head = format!("「{title}」{status}{}", facts(run, now, continued));
+    if let Some(cost) = run.cost_usd {
+        head.push_str(&format!(" · ${cost:.2}"));
+    }
+    let tail: String = text.trim().chars().take(500).collect();
+    if tail.is_empty() {
+        head
+    } else {
+        format!("{head}\n{tail}")
+    }
+}
+
 fn answer_text(entry: &EntryRecord) -> String {
     // 续写收尾的回答：整段正文在 `data.text`（前面被截断的几段 + 这一段，`generation::answer`）。
     if let Some(text) = entry
@@ -378,6 +407,24 @@ async fn report(
     let contract = doc.contracts.remove(&first.to_string());
     doc.last_run = Some(last);
     store_task_doc(tx, conversation, &doc).await?;
+    // 为某个 Item 工作的 worker：report 评论与下面的 `task.result` 同一次提交（`docs/lean.md` §7.5）。
+    if let Some(item) = doc.goals.first() {
+        let session = tx
+            .conversation(conversation)
+            .await?
+            .and_then(|record| record.session)
+            .map(komo_kernel::types::ids::SessionId::from_raw);
+        let body = report_text(&doc.title, outcome, &text, run, tx.now(), continued);
+        super::item::append_report(
+            tx,
+            item,
+            &short_handle(conversation.get()),
+            session,
+            body,
+            format!("task-result:{conversation}:{first}"),
+        )
+        .await?;
+    }
 
     // 父不在了就没有可交回的对象；不能因此让这次收尾失败（失败路径会再走一遍这里）。
     let parent = doc.parent;

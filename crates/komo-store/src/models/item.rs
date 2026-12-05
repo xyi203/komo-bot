@@ -5,14 +5,14 @@ use super::{ColumnSpec, TableSpec};
 /// 一个目标或领域。两种一张表，`kind` 区分；种类专属的列在另一种上恒为 NULL。
 #[derive(Debug, toasty::Model)]
 #[table = "matters"]
-pub struct MatterRow {
+pub struct ItemRow {
     #[key]
     pub id: String,
     pub revision: i64,
-    /// `MatterKind`：goal / area。
+    /// `ItemKind`：goal / area。
     pub kind: String,
     pub title: String,
-    /// `MatterState`：active / waiting / parked / done / dropped / retired。
+    /// `ItemState`：active / waiting / parked / done / dropped / retired。
     pub state: String,
     /// 只给 goal：下一步。
     pub next: Option<String>,
@@ -28,7 +28,7 @@ pub struct MatterRow {
     pub updated_at: i64,
     /// `0` = 未结案。
     pub closed_at: i64,
-    /// `Vec<MatterTrigger>` 的 JSON（P1e，附加列）。
+    /// `Vec<ItemTrigger>` 的 JSON（P1e，附加列）。
     pub triggers: String,
     /// 说明（`docs/redesign.md` §2.2，附加列）。
     pub description: Option<String>,

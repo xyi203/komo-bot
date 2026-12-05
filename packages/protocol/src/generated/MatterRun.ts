@@ -33,6 +33,6 @@ job_version: number,
  */
 session?: SessionId, run?: RunId, 
 /**
- * 此刻停在等你上（同 [`MatterActivity::waiting`]）；`status` 不会变成 `waiting`，这一格是现读的。
+ * 此刻停在等你上（同 [`ItemActivity::waiting`]）；`status` 不会变成 `waiting`，这一格是现读的。
  */
 waiting?: ActivityWaiting, };

@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use komo_kernel::protocol::matter::NoteKind;
+use komo_kernel::protocol::item::NoteKind;
 use komo_kernel::types::ids::SessionId;
 use komo_kernel::types::task::TASK_STATUS_DONE;
 use serde_json::json;

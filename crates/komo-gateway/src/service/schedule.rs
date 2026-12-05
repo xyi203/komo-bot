@@ -20,9 +20,9 @@
 use std::sync::Arc;
 
 use komo_kernel::cron::{CronJob, JobStatus, TimeZone, Trigger, parse_schedule};
-use komo_kernel::protocol::http::{ManualCronRunResponse, MatterSchedule, ScheduleSpec};
-use komo_kernel::types::ids::{CronJobId, MatterId, RequestKey};
-use komo_kernel::types::matter::Matter;
+use komo_kernel::protocol::http::{ItemSchedule, ManualCronRunResponse, ScheduleSpec};
+use komo_kernel::types::ids::{CronJobId, ItemId, RequestKey};
+use komo_kernel::types::item::Item;
 use komo_kernel::types::model::{Effort, ModelConfig};
 use komo_llm::EffortCapabilities;
 
@@ -34,10 +34,7 @@ const DEFAULT_TIMEZONE: &str = "UTC";
 
 /// 这个目标的定时：`automations` 表里关联到它（`item`）的那一个——关联不止一个时，先取 id 就是目标
 /// id 的（目标上直接设的那个），否则取 id 最小的。没有就是 `None`。
-pub(super) async fn job_of(
-    state: &GatewayState,
-    id: &MatterId,
-) -> OperationResult<Option<CronJob>> {
+pub(super) async fn job_of(state: &GatewayState, id: &ItemId) -> OperationResult<Option<CronJob>> {
     let mut jobs = state.cron.for_item(id).await?;
     jobs.sort_by(|a, b| {
         (a.id.as_str() != id.as_str(), &a.id).cmp(&(b.id.as_str() != id.as_str(), &b.id))
@@ -49,8 +46,8 @@ pub(super) async fn job_of(
 /// 个运行面，不是权威。
 pub(super) async fn schedule_of(
     state: &GatewayState,
-    id: &MatterId,
-) -> OperationResult<Option<MatterSchedule>> {
+    id: &ItemId,
+) -> OperationResult<Option<ItemSchedule>> {
     let Some(job) = job_of(state, id).await? else {
         return Ok(None);
     };
@@ -61,14 +58,14 @@ pub(super) async fn schedule_of(
         .unwrap_or_default()
         .into_iter()
         .next();
-    Ok(Some(MatterSchedule { job, last }))
+    Ok(Some(ItemSchedule { job, last }))
 }
 
 /// 清单里带定时的目标的定时：每个目标取它关联的那一个（同 [`job_of`]）。
 pub(super) async fn schedules_of(
     state: &GatewayState,
-    matters: &[Matter],
-) -> OperationResult<Vec<MatterSchedule>> {
+    matters: &[Item],
+) -> OperationResult<Vec<ItemSchedule>> {
     let ids: std::collections::BTreeSet<&str> = matters.iter().map(|m| m.id.as_str()).collect();
     let mut chosen: std::collections::BTreeMap<String, CronJob> = std::collections::BTreeMap::new();
     for job in state.cron.list().await? {
@@ -92,7 +89,7 @@ pub(super) async fn schedules_of(
             .unwrap_or_default()
             .into_iter()
             .next();
-        out.push(MatterSchedule { job, last });
+        out.push(ItemSchedule { job, last });
     }
     Ok(out)
 }
@@ -102,7 +99,7 @@ pub(super) async fn schedules_of(
 pub(crate) fn build_job(
     state: &GatewayState,
     id: CronJobId,
-    item: Option<MatterId>,
+    item: Option<ItemId>,
     title: &str,
     description: Option<&str>,
     existing: Option<CronJob>,

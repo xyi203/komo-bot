@@ -41,20 +41,20 @@ use crate::durable::tx::{Ownership, TaskOptions, Tx};
 pub const WAKES_KIND: &str = "komo.wakes";
 const WAKES_VERSION: u32 = 1;
 /// 睡到点的任务种类。
-pub const WAKE_KIND: &str = "komo.wake";
+pub const AUTOMATION_KIND: &str = "komo.wake";
 /// 到点放进会话的输入的 entry kind。
-pub const WAKE_FIRE_ENTRY: &str = "wake.fire";
+pub const AUTOMATION_FIRE_ENTRY: &str = "wake.fire";
 
 pub const MAX_PENDING: usize = 20;
 pub const MIN_DELAY_MS: i64 = 60_000;
 pub const MAX_AHEAD_MS: i64 = 30 * 24 * 3_600_000;
 /// 唤醒起的 Run 里再登记，一个会话 24 小时内最多几次。
-pub const MAX_FROM_WAKE_PER_DAY: usize = 48;
+pub const MAX_FROM_AUTOMATION_PER_DAY: usize = 48;
 const DAY_MS: i64 = 24 * 3_600_000;
 /// 登记里最多留多少条已结束的。
 const KEEP_ENDED: usize = 64;
 
-pub fn wakes_address() -> DocumentAddress {
+pub fn automations_address() -> DocumentAddress {
     DocumentAddress {
         kind: WAKES_KIND.to_owned(),
         scope: DocumentScope::Session,
@@ -65,7 +65,7 @@ pub fn wakes_address() -> DocumentAddress {
 /// 谁在哪个 Run 里用哪条命令登记的（唤醒抬头要写它：被唤醒时可能已隔多轮甚至压缩过）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct WakeOrigin {
+pub struct AutomationOrigin {
     pub run: String,
     pub command: String,
     /// 登记它的那条 Run 本身就是 `wake.fire` 起的：每日限额数这一类。
@@ -75,7 +75,7 @@ pub struct WakeOrigin {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "camelCase")]
-pub enum WakeState {
+pub enum AutomationState {
     Pending,
     Fired { at: i64 },
     Cancelled { at: i64 },
@@ -83,7 +83,7 @@ pub enum WakeState {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct WakeRecord {
+pub struct AutomationRecord {
     /// 睡到点的任务的 ID；句柄是 `short_handle(id)`。
     pub id: u64,
     pub conversation: ConversationId,
@@ -96,31 +96,31 @@ pub struct WakeRecord {
     /// 挂着哪个 Item（只记 id；Item 摘要等阶段 5 的工作模型接上再进抬头）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<String>,
-    pub origin: WakeOrigin,
-    pub state: WakeState,
+    pub origin: AutomationOrigin,
+    pub state: AutomationState,
 }
 
-impl WakeRecord {
+impl AutomationRecord {
     pub fn handle(&self) -> String {
         short_handle(self.id)
     }
 
     pub fn is_pending(&self) -> bool {
-        self.state == WakeState::Pending
+        self.state == AutomationState::Pending
     }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct Registry {
-    items: Vec<WakeRecord>,
+    items: Vec<AutomationRecord>,
 }
 
 impl Registry {
-    fn find_mut(&mut self, id: u64) -> Option<&mut WakeRecord> {
+    fn find_mut(&mut self, id: u64) -> Option<&mut AutomationRecord> {
         self.items.iter_mut().find(|record| record.id == id)
     }
 
-    fn insert(&mut self, record: WakeRecord) {
+    fn insert(&mut self, record: AutomationRecord) {
         self.items.push(record);
         let mut drop = self
             .items
@@ -145,7 +145,7 @@ fn parse(value: Value) -> Result<Registry, DurableError> {
 }
 
 async fn load(tx: &mut Tx) -> Result<Registry, DurableError> {
-    match tx.document(&wakes_address()).await? {
+    match tx.document(&automations_address()).await? {
         None => Ok(Registry::default()),
         Some((_, value)) => parse(value),
     }
@@ -153,12 +153,13 @@ async fn load(tx: &mut Tx) -> Result<Registry, DurableError> {
 
 async fn store(tx: &mut Tx, registry: &Registry) -> Result<(), DurableError> {
     let value = serde_json::to_value(registry).expect("Registry 可序列化");
-    tx.put_document(wakes_address(), WAKES_VERSION, value).await
+    tx.put_document(automations_address(), WAKES_VERSION, value)
+        .await
 }
 
 /// 已提交的全部登记（含已结束的最近 64 条），按到点时刻。
-pub async fn list(storage: &dyn Storage) -> Result<Vec<WakeRecord>, DurableError> {
-    let mut items = match storage.find_document(&wakes_address()).await? {
+pub async fn list(storage: &dyn Storage) -> Result<Vec<AutomationRecord>, DurableError> {
+    let mut items = match storage.find_document(&automations_address()).await? {
         None => Vec::new(),
         Some(record) => parse(record.value)?.items,
     };
@@ -168,15 +169,15 @@ pub async fn list(storage: &dyn Storage) -> Result<Vec<WakeRecord>, DurableError
 
 /// 什么时候到。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WakeWhen {
+pub enum AutomationWhen {
     /// 现在起多久之后（毫秒）。
     After(i64),
     /// 绝对时刻（毫秒）。
     At(i64),
 }
 
-pub struct WakeRequest {
-    pub when: WakeWhen,
+pub struct AutomationRequest {
+    pub when: AutomationWhen,
     pub note: String,
     pub title: Option<String>,
     pub item: Option<String>,
@@ -192,7 +193,7 @@ fn clock_text(ms: i64) -> String {
 
 /// 到点放进会话的那段正文（`docs/lean.md` §6.3）。`brief` 是挂着的 Item 的摘要（标题、状态、等什么、完成标准、
 /// 最近一条评论），由 Gateway 在提交之外读好；没有就只写 Item id。
-pub fn fire_text(record: &WakeRecord, brief: Option<&str>) -> String {
+pub fn fire_text(record: &AutomationRecord, brief: Option<&str>) -> String {
     let mut text = format!(
         "[唤醒 · automation #{} 到点] 登记于 {}（Run {}：{}）",
         record.handle(),
@@ -219,19 +220,19 @@ pub fn fire_text(record: &WakeRecord, brief: Option<&str>) -> String {
 /// 登记：校验限额、写登记、建睡到点的任务，同一次提交。调用方已经核对过 Run 与请求键。
 pub(super) async fn create(
     tx: &mut Tx,
-    task: &WakeTask,
+    task: &AutomationTask,
     conversation: ConversationId,
     run: SubmissionId,
-    request: WakeRequest,
+    request: AutomationRequest,
 ) -> Result<Reply, DurableError> {
     let now = tx.now();
     let due = match request.when {
-        WakeWhen::After(ms) => now + ms,
-        WakeWhen::At(ms) => ms,
+        AutomationWhen::After(ms) => now + ms,
+        AutomationWhen::At(ms) => ms,
     };
     if due < now + MIN_DELAY_MS {
         return Ok(Reply::error(match request.when {
-            WakeWhen::At(_) if due <= now => format!(
+            AutomationWhen::At(_) if due <= now => format!(
                 "--at 不能在过去：现在是 {}，要写一个之后的时刻",
                 clock_text(now)
             ),
@@ -245,7 +246,7 @@ pub(super) async fn create(
         ));
     }
     let mut registry = load(tx).await?;
-    let pending: Vec<&WakeRecord> = registry
+    let pending: Vec<&AutomationRecord> = registry
         .items
         .iter()
         .filter(|record| record.is_pending() && record.conversation == conversation)
@@ -268,11 +269,11 @@ pub(super) async fn create(
         }) => tx
             .entry(entry)
             .await?
-            .is_some_and(|entry| entry.kind == WAKE_FIRE_ENTRY),
+            .is_some_and(|entry| entry.kind == AUTOMATION_FIRE_ENTRY),
         _ => false,
     };
     if by_wake {
-        let recent: Vec<&WakeRecord> = registry
+        let recent: Vec<&AutomationRecord> = registry
             .items
             .iter()
             .filter(|record| {
@@ -281,7 +282,7 @@ pub(super) async fn create(
                     && record.created_at > now - DAY_MS
             })
             .collect();
-        if recent.len() >= MAX_FROM_WAKE_PER_DAY {
+        if recent.len() >= MAX_FROM_AUTOMATION_PER_DAY {
             let earliest = recent
                 .iter()
                 .filter(|record| record.is_pending())
@@ -289,7 +290,7 @@ pub(super) async fn create(
                 .map(|record| format!("（最早一个待触发的是 {}）", record.handle()))
                 .unwrap_or_default();
             return Ok(Reply::error(format!(
-                "唤醒起的 Run 里 24 小时内最多再登记 {MAX_FROM_WAKE_PER_DAY} 次，已经 {} 次{earliest}：\
+                "唤醒起的 Run 里 24 小时内最多再登记 {MAX_FROM_AUTOMATION_PER_DAY} 次，已经 {} 次{earliest}：\
                  这一轮先结束，等主人说话或已有的 automation 触发",
                 recent.len()
             )));
@@ -309,7 +310,7 @@ pub(super) async fn create(
         )
         .await?
         .get();
-    let record = WakeRecord {
+    let record = AutomationRecord {
         id,
         conversation,
         due,
@@ -317,12 +318,12 @@ pub(super) async fn create(
         note: request.note,
         title: request.title,
         item: request.item,
-        origin: WakeOrigin {
+        origin: AutomationOrigin {
             run: run.to_string(),
             command: request.command,
             by_wake,
         },
-        state: WakeState::Pending,
+        state: AutomationState::Pending,
     };
     let handle = record.handle();
     registry.insert(record);
@@ -347,7 +348,7 @@ pub(super) async fn cancel_in_tx(
             && only.is_none_or(|id| record.id == id)
             && conversations.is_none_or(|list| list.contains(&record.conversation));
         if wanted {
-            record.state = WakeState::Cancelled { at: now };
+            record.state = AutomationState::Cancelled { at: now };
             tasks.push(TaskId::new(record.id));
         }
     }
@@ -362,9 +363,9 @@ pub(super) async fn find_in_tx(
     tx: &mut Tx,
     candidates: &[u64],
     conversation: Option<ConversationId>,
-) -> Result<Option<WakeRecord>, DurableError> {
+) -> Result<Option<AutomationRecord>, DurableError> {
     let registry = load(tx).await?;
-    let mut found: Vec<&WakeRecord> = registry
+    let mut found: Vec<&AutomationRecord> = registry
         .items
         .iter()
         .filter(|record| {
@@ -402,7 +403,7 @@ async fn fire_in_tx(
         },
     };
     let present = present && !is_stopped(tx, conversation).await?;
-    record.state = WakeState::Fired { at: tx.now() };
+    record.state = AutomationState::Fired { at: tx.now() };
     let text = fire_text(record, brief);
     let handle = record.handle();
     let item = record.item.clone();
@@ -411,7 +412,7 @@ async fn fire_in_tx(
         let draft = SubmissionDraft::Input {
             content: Content::Text(text),
             entry: Some(InputEntry::new(
-                WAKE_FIRE_ENTRY,
+                AUTOMATION_FIRE_ENTRY,
                 Some(json!({ "wake": { "id": id, "handle": handle, "item": item } })),
             )),
             when_busy: WhenBusy::Steer,
@@ -425,21 +426,21 @@ async fn fire_in_tx(
 }
 
 /// 睡到点的任务：`phase = sleep`，只做 `sleep_until` 与那一次提交。
-pub struct WakeTask {
+pub struct AutomationTask {
     deps: Arc<HarnessDeps>,
     generation: GenerationTask,
 }
 
-impl WakeTask {
+impl AutomationTask {
     pub(crate) fn new(deps: Arc<HarnessDeps>, generation: GenerationTask) -> Self {
         Self { deps, generation }
     }
 }
 
 #[async_trait]
-impl TaskKind for WakeTask {
+impl TaskKind for AutomationTask {
     fn name(&self) -> &str {
-        WAKE_KIND
+        AUTOMATION_KIND
     }
 
     fn initial(&self, _input: &Value) -> Value {
@@ -456,7 +457,7 @@ impl TaskKind for WakeTask {
         rt.sleep_until(due).await?;
         // 挂着 Item 的，到点时读一次 Item 摘要（读 aux.db 与评论，不能在提交闭包里 await）；
         // 重启后重放同一次也只是再读一遍，`wake:{id}` 的请求键保证只交回一次。
-        let brief = match rt.find_document(&wakes_address()).await? {
+        let brief = match rt.find_document(&automations_address()).await? {
             Some(record) => match parse(record.value)?
                 .items
                 .into_iter()

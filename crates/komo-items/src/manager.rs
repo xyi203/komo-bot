@@ -1,10 +1,10 @@
 //! 目标与领域的操作（`docs/goals.md` §4）：`komo goal` / `komo area` 经 Gateway 落到这里。
 //!
 //! 状态机在 kernel（[`transition`]），这一层只做三件事：把请求的文字规整成一次
-//! [`MatterChange`]（长度、凭证、哪个动词认哪些字段），按调用方决定要不要用户原话作证据，
+//! [`ItemChange`]（长度、凭证、哪个动词认哪些字段），按调用方决定要不要用户原话作证据，
 //! 再带着预期版本读改写。
 //!
-//! **谁能改什么**按改的是不是"承诺"分（[`MatterVerb::is_commitment`]）：add / done / drop /
+//! **谁能改什么**按改的是不是"承诺"分（[`ItemVerb::is_commitment`]）：add / done / drop /
 //! park / retire / reopen / edit 改的是用户要做、要管什么，Agent 在 Run 里改要有这个 Run 里
 //! 用户说的话（`docs/goals.md` §4），后台任务会话一律不行；next / wait / resume 是推进，
 //! Agent 自己的工作。这不是安全边界（bash 去掉两个变量就走终端那条路，
@@ -12,12 +12,12 @@
 
 use std::sync::Arc;
 
-use komo_kernel::protocol::http::{MatterActionRequest, MatterAddRequest};
-use komo_kernel::traits::{Clock, MatterRepo, RepoError, SessionEvents, StoreError};
-use komo_kernel::types::ids::{MatterId, RunId, SessionId};
-use komo_kernel::types::matter::{
-    MAX_TITLE_CHARS, Matter, MatterChange, MatterError, MatterKind, MatterTrigger, MatterVerb,
-    NewMatter, transition,
+use komo_kernel::protocol::http::{ItemActionRequest, ItemAddRequest};
+use komo_kernel::traits::{Clock, ItemRepo, RepoError, SessionEvents, StoreError};
+use komo_kernel::types::ids::{ItemId, RunId, SessionId};
+use komo_kernel::types::item::{
+    Item, ItemChange, ItemError, ItemKind, ItemTrigger, ItemVerb, MAX_TITLE_CHARS, NewItem,
+    transition,
 };
 use komo_kernel::types::memory::Evidence;
 
@@ -25,10 +25,10 @@ use crate::{MAX_CONTENT_CHARS, looks_like_secret, run_user_evidence};
 
 /// 事项操作的失败。
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum MatterFailure {
+pub enum ItemFailure {
     /// 状态机不允许（起点不对、种类不对、字段不对）。
     #[error(transparent)]
-    Rule(#[from] MatterError),
+    Rule(#[from] ItemError),
     /// 请求本身不成立：文字不合格、session/run 只给一个、Run 里没有用户原话。
     #[error("{0}")]
     Invalid(String),
@@ -38,9 +38,9 @@ pub enum MatterFailure {
     Ledger(String),
 }
 
-impl From<StoreError> for MatterFailure {
+impl From<StoreError> for ItemFailure {
     fn from(error: StoreError) -> Self {
-        MatterFailure::Ledger(error.to_string())
+        ItemFailure::Ledger(error.to_string())
     }
 }
 
@@ -64,7 +64,7 @@ impl Caller {
         session: Option<SessionId>,
         run: Option<RunId>,
         background_task: bool,
-    ) -> Result<Caller, MatterFailure> {
+    ) -> Result<Caller, ItemFailure> {
         match (session, run) {
             (None, None) => Ok(Caller::Operator),
             (Some(session), Some(run)) => Ok(Caller::Run {
@@ -72,7 +72,7 @@ impl Caller {
                 run,
                 background_task,
             }),
-            _ => Err(MatterFailure::Invalid(
+            _ => Err(ItemFailure::Invalid(
                 "session 与 run 要么都给（Agent 在 Run 里改），要么都不给（操作者自己改）".into(),
             )),
         }
@@ -80,25 +80,25 @@ impl Caller {
 }
 
 /// 事项的读写入口。
-pub struct MatterManager {
-    repo: Arc<dyn MatterRepo>,
+pub struct ItemManager {
+    repo: Arc<dyn ItemRepo>,
     events: Arc<dyn SessionEvents>,
     clock: Arc<dyn Clock>,
 }
 
-impl std::fmt::Debug for MatterManager {
+impl std::fmt::Debug for ItemManager {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("MatterManager").finish_non_exhaustive()
+        f.debug_struct("ItemManager").finish_non_exhaustive()
     }
 }
 
-impl MatterManager {
+impl ItemManager {
     pub fn new(
-        repo: Arc<dyn MatterRepo>,
+        repo: Arc<dyn ItemRepo>,
         events: Arc<dyn SessionEvents>,
         clock: Arc<dyn Clock>,
     ) -> Self {
-        MatterManager {
+        ItemManager {
             repo,
             events,
             clock,
@@ -107,30 +107,30 @@ impl MatterManager {
 
     pub async fn list(
         &self,
-        kind: Option<MatterKind>,
+        kind: Option<ItemKind>,
         include_closed: bool,
-    ) -> Result<Vec<Matter>, MatterFailure> {
+    ) -> Result<Vec<Item>, ItemFailure> {
         Ok(self.repo.list(kind, include_closed).await?)
     }
 
     /// 目标绑定的支线对话（会话 id，P22）；没绑定是 `None`，事项不存在报 NotFound。
-    pub async fn chat_of(&self, id: &MatterId) -> Result<Option<String>, MatterFailure> {
+    pub async fn chat_of(&self, id: &ItemId) -> Result<Option<String>, ItemFailure> {
         Ok(self.repo.chat(id).await?)
     }
 
     /// 全部绑定：`(事项 id, 会话 id)`。
-    pub async fn chats(&self) -> Result<Vec<(MatterId, String)>, MatterFailure> {
+    pub async fn chats(&self) -> Result<Vec<(ItemId, String)>, ItemFailure> {
         Ok(self.repo.chats().await?)
     }
 
     /// 记下 / 清掉（`None`）绑定。不升事项的版本、不看事项状态：能不能绑由调用方定。
-    pub async fn set_chat(&self, id: &MatterId, chat: Option<String>) -> Result<(), MatterFailure> {
+    pub async fn set_chat(&self, id: &ItemId, chat: Option<String>) -> Result<(), ItemFailure> {
         Ok(self.repo.set_chat(id, chat).await?)
     }
 
-    pub async fn get(&self, id: &MatterId) -> Result<Matter, MatterFailure> {
+    pub async fn get(&self, id: &ItemId) -> Result<Item, ItemFailure> {
         self.repo.get(id).await?.ok_or_else(|| {
-            MatterFailure::Repo(RepoError::NotFound {
+            ItemFailure::Repo(RepoError::NotFound {
                 what: format!("事项 {id}"),
             })
         })
@@ -139,20 +139,20 @@ impl MatterManager {
     /// 新建一条，`active`、revision 1。新建是承诺类操作。
     pub async fn add(
         &self,
-        request: &MatterAddRequest,
+        request: &ItemAddRequest,
         caller: &Caller,
-    ) -> Result<Matter, MatterFailure> {
+    ) -> Result<Item, ItemFailure> {
         // 目标要写完成标准：没有它，"做完"没有判据，模型也没法对着它收尾（`docs/lean.md` §7.6）。
         let done_means = match (request.kind, request.done_means.as_deref()) {
-            (MatterKind::Goal, None) => return Err(missing_done_means()),
-            (MatterKind::Goal, Some(raw)) => match optional_line("完成标准", Some(raw))?.flatten()
+            (ItemKind::Goal, None) => return Err(missing_done_means()),
+            (ItemKind::Goal, Some(raw)) => match optional_line("完成标准", Some(raw))?.flatten()
             {
                 Some(text) => Some(text),
                 None => return Err(missing_done_means()),
             },
-            (MatterKind::Area, _) => None,
+            (ItemKind::Area, _) => None,
         };
-        let draft = NewMatter {
+        let draft = NewItem {
             kind: request.kind,
             title: line("标题", &request.title, MAX_TITLE_CHARS)?,
             next: optional_line("下一步", request.next.as_deref())?.flatten(),
@@ -161,7 +161,7 @@ impl MatterManager {
             done_means,
         };
         let now = self.clock.now();
-        let mut matter = draft.build(MatterId::new_at(now), now)?;
+        let mut matter = draft.build(ItemId::new_at(now), now)?;
         matter.description = optional_text("说明", request.description.as_deref())?.flatten();
         matter.evidence = self.commitment_evidence(caller, "add").await?;
         Ok(self.repo.put(matter, None).await?)
@@ -170,11 +170,11 @@ impl MatterManager {
     /// 一次 `POST /v1/matters/{id}/{action}`，不带唤醒（`wait` 要等的唤醒见 [`Self::apply_with_wake`]）。
     pub async fn apply(
         &self,
-        id: &MatterId,
-        verb: MatterVerb,
-        request: &MatterActionRequest,
+        id: &ItemId,
+        verb: ItemVerb,
+        request: &ItemActionRequest,
         caller: &Caller,
-    ) -> Result<Matter, MatterFailure> {
+    ) -> Result<Item, ItemFailure> {
         self.apply_with_wake(id, verb, request, caller, None).await
     }
 
@@ -183,18 +183,18 @@ impl MatterManager {
     /// `wake` 是 `wait` 要等的那个唤醒：调用方（Gateway）已经对着登记核对过它还有效；`wait` 不带它被拒。
     pub async fn apply_with_wake(
         &self,
-        id: &MatterId,
-        verb: MatterVerb,
-        request: &MatterActionRequest,
+        id: &ItemId,
+        verb: ItemVerb,
+        request: &ItemActionRequest,
         caller: &Caller,
-        wake: Option<MatterTrigger>,
-    ) -> Result<Matter, MatterFailure> {
+        wake: Option<ItemTrigger>,
+    ) -> Result<Item, ItemFailure> {
         let change = change_of(id, verb, request, wake)?;
         let existing = self.get(id).await?;
         if let Some(kind) = request.kind
             && kind != existing.kind
         {
-            return Err(MatterFailure::Invalid(format!(
+            return Err(ItemFailure::Invalid(format!(
                 "{id} 是{}，不是{}：用 `komo {}`",
                 existing.kind.label(),
                 kind.label(),
@@ -240,7 +240,7 @@ impl MatterManager {
         &self,
         caller: &Caller,
         verb: &str,
-    ) -> Result<Vec<Evidence>, MatterFailure> {
+    ) -> Result<Vec<Evidence>, ItemFailure> {
         let Caller::Run {
             session,
             run,
@@ -250,13 +250,13 @@ impl MatterManager {
             return Ok(Vec::new());
         };
         if *background_task {
-            return Err(MatterFailure::Invalid(format!(
+            return Err(ItemFailure::Invalid(format!(
                 "会话 {session} 是后台任务：任务正文不是用户原话，不能 {verb}；把要改的交回主会话"
             )));
         }
         let evidence = run_user_evidence(&*self.events, session, run, self.clock.now()).await?;
         if evidence.is_empty() {
-            return Err(MatterFailure::Invalid(format!(
+            return Err(ItemFailure::Invalid(format!(
                 "会话 {session} 的 Run {run} 里找不到用户说的话：{verb} 改的是用户要做、要管什么，\
                  要有用户原话作证据（推进用的 next / wait / resume 不需要）"
             )));
@@ -265,13 +265,13 @@ impl MatterManager {
     }
 }
 
-/// 一个动词认哪些字段（[`MatterActionRequest`] 的表），带了别的报错。
+/// 一个动词认哪些字段（[`ItemActionRequest`] 的表），带了别的报错。
 fn change_of(
-    id: &MatterId,
-    verb: MatterVerb,
-    request: &MatterActionRequest,
-    wake: Option<MatterTrigger>,
-) -> Result<MatterChange, MatterFailure> {
+    id: &ItemId,
+    verb: ItemVerb,
+    request: &ItemActionRequest,
+    wake: Option<ItemTrigger>,
+) -> Result<ItemChange, ItemFailure> {
     let given: Vec<&str> = [
         ("title", request.title.is_some()),
         ("next", request.next.is_some()),
@@ -290,10 +290,10 @@ fn change_of(
     .filter_map(|(name, present)| present.then_some(name))
     .collect();
     let accepted: &[&str] = match verb {
-        MatterVerb::Next | MatterVerb::Resume => &["next"],
-        MatterVerb::Wait => &["waiting_for", "wake"],
-        MatterVerb::Done => &["force"],
-        MatterVerb::Edit => &[
+        ItemVerb::Next | ItemVerb::Resume => &["next"],
+        ItemVerb::Wait => &["waiting_for", "wake"],
+        ItemVerb::Done => &["force"],
+        ItemVerb::Edit => &[
             "title",
             "due",
             "clear_due",
@@ -301,21 +301,21 @@ fn change_of(
             "done_means",
             "description",
         ],
-        MatterVerb::Link | MatterVerb::Unlink => &["trigger"],
+        ItemVerb::Link | ItemVerb::Unlink => &["trigger"],
         _ => &[],
     };
     if let Some(extra) = given.iter().find(|name| !accepted.contains(name)) {
-        return Err(MatterFailure::Invalid(format!(
+        return Err(ItemFailure::Invalid(format!(
             "{verb} 不认 `{extra}` 这个字段"
         )));
     }
     Ok(match verb {
-        MatterVerb::Next => {
+        ItemVerb::Next => {
             let next = optional_line("下一步", request.next.as_deref())?
-                .ok_or_else(|| MatterFailure::Invalid("next 要给下一步（空 = 清空）".into()))?;
-            MatterChange::Next(next)
+                .ok_or_else(|| ItemFailure::Invalid("next 要给下一步（空 = 清空）".into()))?;
+            ItemChange::Next(next)
         }
-        MatterVerb::Wait => {
+        ItemVerb::Wait => {
             let waiting_for = line(
                 "在等什么",
                 request.waiting_for.as_deref().unwrap_or_default(),
@@ -323,51 +323,49 @@ fn change_of(
             )?;
             // waiting 必须挂一个会叫醒你的东西（`docs/lean.md` §7.4）。
             let Some(wake) = wake else {
-                return Err(MatterFailure::Invalid(no_wake_text(id)));
+                return Err(ItemFailure::Invalid(no_wake_text(id)));
             };
-            MatterChange::Wait {
+            ItemChange::Wait {
                 waiting_for,
                 wake: Some(wake),
             }
         }
-        MatterVerb::Resume => MatterChange::Resume {
+        ItemVerb::Resume => ItemChange::Resume {
             next: optional_line("下一步", request.next.as_deref())?.flatten(),
         },
         // 定时三个动词不走状态机：Gateway 对着定时仓储做（`http::matters`），到不了这里。
-        MatterVerb::Schedule | MatterVerb::Unschedule | MatterVerb::Run => {
-            return Err(MatterFailure::Invalid(format!(
+        ItemVerb::Schedule | ItemVerb::Unschedule | ItemVerb::Run => {
+            return Err(ItemFailure::Invalid(format!(
                 "{verb} 是定时的操作，不改目标的内容"
             )));
         }
-        MatterVerb::Park => MatterChange::Park,
-        MatterVerb::Done => MatterChange::Done,
-        MatterVerb::Drop => MatterChange::Drop,
-        MatterVerb::Retire => MatterChange::Retire,
-        MatterVerb::Reopen => MatterChange::Reopen,
-        MatterVerb::Link | MatterVerb::Unlink => {
+        ItemVerb::Park => ItemChange::Park,
+        ItemVerb::Done => ItemChange::Done,
+        ItemVerb::Drop => ItemChange::Drop,
+        ItemVerb::Retire => ItemChange::Retire,
+        ItemVerb::Reopen => ItemChange::Reopen,
+        ItemVerb::Link | ItemVerb::Unlink => {
             let trigger = request.trigger.clone().ok_or_else(|| {
-                MatterFailure::Invalid(format!("{verb} 要给 trigger（Cron Job 或 monitor）"))
+                ItemFailure::Invalid(format!("{verb} 要给 trigger（Cron Job 或 monitor）"))
             })?;
-            trigger.check_shape().map_err(MatterFailure::Invalid)?;
+            trigger.check_shape().map_err(ItemFailure::Invalid)?;
             // 定时不再是挂在目标上的引用，而是目标自己的配置；老数据里残留的 cron 触发器仍可摘掉。
-            if verb == MatterVerb::Link && matches!(trigger, MatterTrigger::Cron { .. }) {
-                return Err(MatterFailure::Invalid(
+            if verb == ItemVerb::Link && matches!(trigger, ItemTrigger::Cron { .. }) {
+                return Err(ItemFailure::Invalid(
                     "定时现在是目标自己的配置，不再挂 Cron Job：用 schedule 给目标设定时".into(),
                 ));
             }
-            if verb == MatterVerb::Link {
-                MatterChange::Link(trigger)
+            if verb == ItemVerb::Link {
+                ItemChange::Link(trigger)
             } else {
-                MatterChange::Unlink(trigger)
+                ItemChange::Unlink(trigger)
             }
         }
-        MatterVerb::Edit => {
+        ItemVerb::Edit => {
             if request.due.is_some() && request.clear_due {
-                return Err(MatterFailure::Invalid(
-                    "--due 与 --no-due 只能给一个".into(),
-                ));
+                return Err(ItemFailure::Invalid("--due 与 --no-due 只能给一个".into()));
             }
-            MatterChange::Edit {
+            ItemChange::Edit {
                 title: request
                     .title
                     .as_deref()
@@ -393,12 +391,12 @@ fn change_of(
     })
 }
 
-fn missing_done_means() -> MatterFailure {
-    MatterFailure::Invalid("Item 要写完成标准：--done-means \"怎样算做完\"".into())
+fn missing_done_means() -> ItemFailure {
+    ItemFailure::Invalid("Item 要写完成标准：--done-means \"怎样算做完\"".into())
 }
 
 /// `item wait` 没带有效唤醒时的拒绝（`docs/lean.md` §7.4）。
-pub fn no_wake_text(id: &MatterId) -> String {
+pub fn no_wake_text(id: &ItemId) -> String {
     format!(
         "不能只标 waiting 而不挂唤醒：没有东西会叫醒你。先 komo automation create --after 30m --item {id}\
          （或 komo monitor start --item {id} …），再用返回的句柄重试：komo item wait {id} --for \"…\" --wake <句柄>。"
@@ -406,23 +404,23 @@ pub fn no_wake_text(id: &MatterId) -> String {
 }
 
 /// 一行必填文字：去首尾空白、不空、不换行、不超长、不像凭证（同记忆的闸，§9.3）。
-fn line(what: &str, raw: &str, max: usize) -> Result<String, MatterFailure> {
+fn line(what: &str, raw: &str, max: usize) -> Result<String, ItemFailure> {
     let text = raw.trim();
     if text.is_empty() {
-        return Err(MatterFailure::Invalid(format!("{what}是空的")));
+        return Err(ItemFailure::Invalid(format!("{what}是空的")));
     }
     // 清单一条一行（§4），注入也是一条一行（P1b）：换行会把一条拆成两条。
     if text.contains(['\n', '\r']) {
-        return Err(MatterFailure::Invalid(format!("{what}写成一行")));
+        return Err(ItemFailure::Invalid(format!("{what}写成一行")));
     }
     let chars = text.chars().count();
     if chars > max {
-        return Err(MatterFailure::Invalid(format!(
+        return Err(ItemFailure::Invalid(format!(
             "{what} {chars} 字，超过 {max}：写成一句能独立看懂的话"
         )));
     }
     if looks_like_secret(text) {
-        return Err(MatterFailure::Invalid(format!(
+        return Err(ItemFailure::Invalid(format!(
             "{what}里像是有密钥、令牌或密码，不记"
         )));
     }
@@ -430,7 +428,7 @@ fn line(what: &str, raw: &str, max: usize) -> Result<String, MatterFailure> {
 }
 
 /// 可空的一行：`None` = 没给；`Some(None)` = 给了空串（清空）；`Some(Some(..))` = 新值。
-fn optional_line(what: &str, raw: Option<&str>) -> Result<Option<Option<String>>, MatterFailure> {
+fn optional_line(what: &str, raw: Option<&str>) -> Result<Option<Option<String>>, ItemFailure> {
     match raw {
         None => Ok(None),
         Some(raw) if raw.trim().is_empty() => Ok(Some(None)),
@@ -442,7 +440,7 @@ fn optional_line(what: &str, raw: Option<&str>) -> Result<Option<Option<String>>
 pub const MAX_DESCRIPTION_CHARS: usize = 8000;
 
 /// 可空的多行文字（说明）：`None` = 没给；`Some(None)` = 给了空串（清空）。
-fn optional_text(what: &str, raw: Option<&str>) -> Result<Option<Option<String>>, MatterFailure> {
+fn optional_text(what: &str, raw: Option<&str>) -> Result<Option<Option<String>>, ItemFailure> {
     match raw {
         None => Ok(None),
         Some(raw) if raw.trim().is_empty() => Ok(Some(None)),
@@ -450,7 +448,7 @@ fn optional_text(what: &str, raw: Option<&str>) -> Result<Option<Option<String>>
             let text = raw.trim();
             let chars = text.chars().count();
             if chars > MAX_DESCRIPTION_CHARS {
-                return Err(MatterFailure::Invalid(format!(
+                return Err(ItemFailure::Invalid(format!(
                     "{what} {chars} 字，超过 {MAX_DESCRIPTION_CHARS}"
                 )));
             }
@@ -466,9 +464,9 @@ mod tests {
     use jiff::Timestamp;
     use komo_kernel::events::{Event, EventPayload, MessageUser};
     use komo_kernel::types::ids::{EventId, Seq};
-    use komo_kernel::types::matter::MatterState;
+    use komo_kernel::types::item::ItemState;
     use komo_kernel::types::memory::EvidenceRef;
-    use komo_store::{Db, TursoMatterRepo};
+    use komo_store::{Db, TursoItemRepo};
 
     const NOW: Timestamp = jiff::Timestamp::constant(1793260800, 0) /* 2026-10-29T08:00:00Z */;
 
@@ -506,13 +504,13 @@ mod tests {
         }
     }
 
-    async fn manager() -> (MatterManager, tempfile::TempDir) {
+    async fn manager() -> (ItemManager, tempfile::TempDir) {
         let dir = tempfile::tempdir().expect("临时目录");
         let db = Db::connect(dir.path().join("aux.db"))
             .await
             .expect("打开库");
-        let manager = MatterManager::new(
-            Arc::new(TursoMatterRepo::new(db)),
+        let manager = ItemManager::new(
+            Arc::new(TursoItemRepo::new(db)),
             Arc::new(Events),
             Arc::new(FixedClock),
         );
@@ -528,9 +526,9 @@ mod tests {
         .unwrap()
     }
 
-    fn add_goal(title: &str) -> MatterAddRequest {
-        MatterAddRequest {
-            kind: MatterKind::Goal,
+    fn add_goal(title: &str) -> ItemAddRequest {
+        ItemAddRequest {
+            kind: ItemKind::Goal,
             title: title.into(),
             next: Some("看 AB 组的 5xx".into()),
             due: None,
@@ -544,7 +542,7 @@ mod tests {
         }
     }
 
-    fn cited(matter: &Matter) -> Vec<&str> {
+    fn cited(matter: &Item) -> Vec<&str> {
         matter
             .evidence
             .iter()
@@ -563,7 +561,7 @@ mod tests {
             .add(&add_goal("这周把 owl 的发布观察做完"), &in_run("run-user"))
             .await
             .unwrap();
-        assert_eq!(matter.state, MatterState::Active);
+        assert_eq!(matter.state, ItemState::Active);
         assert_eq!(cited(&matter), ["evt-1"]);
         let operator = manager
             .add(&add_goal("把周报模板改好"), &Caller::Operator)
@@ -579,7 +577,7 @@ mod tests {
         let silent = in_run("run-silent");
         assert!(matches!(
             manager.add(&add_goal("发布观察"), &silent).await,
-            Err(MatterFailure::Invalid(message)) if message.contains("找不到用户说的话")
+            Err(ItemFailure::Invalid(message)) if message.contains("找不到用户说的话")
         ));
         let goal = manager
             .add(&add_goal("发布观察"), &Caller::Operator)
@@ -587,15 +585,15 @@ mod tests {
             .unwrap();
 
         // 推进：next / wait / resume 不要原话。
-        let request = |next: Option<&str>, waiting_for: Option<&str>| MatterActionRequest {
+        let request = |next: Option<&str>, waiting_for: Option<&str>| ItemActionRequest {
             next: next.map(str::to_string),
             waiting_for: waiting_for.map(str::to_string),
-            ..MatterActionRequest::default()
+            ..ItemActionRequest::default()
         };
         let next = manager
             .apply(
                 &goal.id,
-                MatterVerb::Next,
+                ItemVerb::Next,
                 &request(Some("提工单"), None),
                 &silent,
             )
@@ -605,31 +603,31 @@ mod tests {
         let waiting = manager
             .apply_with_wake(
                 &goal.id,
-                MatterVerb::Wait,
+                ItemVerb::Wait,
                 &request(None, Some("SRE 审批")),
                 &silent,
-                Some(MatterTrigger::Task {
+                Some(ItemTrigger::Task {
                     handle: "k3x9qa".into(),
                 }),
             )
             .await
             .unwrap();
-        assert_eq!(waiting.state, MatterState::Waiting);
+        assert_eq!(waiting.state, ItemState::Waiting);
         let resumed = manager
-            .apply(&goal.id, MatterVerb::Resume, &request(None, None), &silent)
+            .apply(&goal.id, ItemVerb::Resume, &request(None, None), &silent)
             .await
             .unwrap();
-        assert_eq!(resumed.state, MatterState::Active);
+        assert_eq!(resumed.state, ItemState::Active);
         assert!(resumed.evidence.is_empty(), "推进不追加证据");
 
         // 承诺：park / done / drop / edit 都要原话。
-        for verb in [MatterVerb::Park, MatterVerb::Done, MatterVerb::Drop] {
+        for verb in [ItemVerb::Park, ItemVerb::Done, ItemVerb::Drop] {
             assert!(
                 matches!(
                     manager
-                        .apply(&goal.id, verb, &MatterActionRequest::default(), &silent)
+                        .apply(&goal.id, verb, &ItemActionRequest::default(), &silent)
                         .await,
-                    Err(MatterFailure::Invalid(_))
+                    Err(ItemFailure::Invalid(_))
                 ),
                 "{verb}"
             );
@@ -638,13 +636,13 @@ mod tests {
         let done = manager
             .apply(
                 &goal.id,
-                MatterVerb::Done,
-                &MatterActionRequest::default(),
+                ItemVerb::Done,
+                &ItemActionRequest::default(),
                 &in_run("run-user"),
             )
             .await
             .unwrap();
-        assert_eq!(done.state, MatterState::Done);
+        assert_eq!(done.state, ItemState::Done);
         assert_eq!(cited(&done), ["evt-1"]);
         assert_eq!(manager.get(&goal.id).await.unwrap(), done);
     }
@@ -661,7 +659,7 @@ mod tests {
         .unwrap();
         assert!(matches!(
             manager.add(&add_goal("发布观察"), &task).await,
-            Err(MatterFailure::Invalid(message)) if message.contains("后台任务")
+            Err(ItemFailure::Invalid(message)) if message.contains("后台任务")
         ));
         let goal = manager
             .add(&add_goal("发布观察"), &Caller::Operator)
@@ -671,8 +669,8 @@ mod tests {
             manager
                 .apply(
                     &goal.id,
-                    MatterVerb::Park,
-                    &MatterActionRequest::default(),
+                    ItemVerb::Park,
+                    &ItemActionRequest::default(),
                     &task
                 )
                 .await
@@ -681,19 +679,19 @@ mod tests {
         let waiting = manager
             .apply_with_wake(
                 &goal.id,
-                MatterVerb::Wait,
-                &MatterActionRequest {
+                ItemVerb::Wait,
+                &ItemActionRequest {
                     waiting_for: Some("审批".into()),
-                    ..MatterActionRequest::default()
+                    ..ItemActionRequest::default()
                 },
                 &task,
-                Some(MatterTrigger::Task {
+                Some(ItemTrigger::Task {
                     handle: "k3x9qa".into(),
                 }),
             )
             .await
             .unwrap();
-        assert_eq!(waiting.state, MatterState::Waiting);
+        assert_eq!(waiting.state, ItemState::Waiting);
     }
 
     /// session / run 只给一个、文字不合格、动词带了别人的字段、预期版本不符、种类对不上：都拒。
@@ -723,51 +721,51 @@ mod tests {
             .add(&add_goal("发布观察"), &Caller::Operator)
             .await
             .unwrap();
-        let park_with_title = MatterActionRequest {
+        let park_with_title = ItemActionRequest {
             title: Some("x".into()),
-            ..MatterActionRequest::default()
+            ..ItemActionRequest::default()
         };
         assert!(
             manager
                 .apply(
                     &goal.id,
-                    MatterVerb::Park,
+                    ItemVerb::Park,
                     &park_with_title,
                     &Caller::Operator
                 )
                 .await
                 .is_err()
         );
-        let stale = MatterActionRequest {
+        let stale = ItemActionRequest {
             expected_revision: Some(9),
-            ..MatterActionRequest::default()
+            ..ItemActionRequest::default()
         };
         assert!(matches!(
             manager
-                .apply(&goal.id, MatterVerb::Park, &stale, &Caller::Operator)
+                .apply(&goal.id, ItemVerb::Park, &stale, &Caller::Operator)
                 .await,
-            Err(MatterFailure::Repo(RepoError::VersionConflict {
+            Err(ItemFailure::Repo(RepoError::VersionConflict {
                 expected: 9,
                 actual: 1
             }))
         ));
-        let as_area = MatterActionRequest {
-            kind: Some(MatterKind::Area),
+        let as_area = ItemActionRequest {
+            kind: Some(ItemKind::Area),
             title: Some("新标题".into()),
-            ..MatterActionRequest::default()
+            ..ItemActionRequest::default()
         };
         assert!(
             manager
-                .apply(&goal.id, MatterVerb::Edit, &as_area, &Caller::Operator)
+                .apply(&goal.id, ItemVerb::Edit, &as_area, &Caller::Operator)
                 .await
                 .is_err()
         );
-        let wait_without_what = MatterActionRequest::default();
+        let wait_without_what = ItemActionRequest::default();
         assert!(
             manager
                 .apply(
                     &goal.id,
-                    MatterVerb::Wait,
+                    ItemVerb::Wait,
                     &wait_without_what,
                     &Caller::Operator
                 )
@@ -785,24 +783,24 @@ mod tests {
             .add(&add_goal("发布观察"), &Caller::Operator)
             .await
             .unwrap();
-        let park = MatterActionRequest::default();
+        let park = ItemActionRequest::default();
         let parked = manager
-            .apply(&goal.id, MatterVerb::Park, &park, &Caller::Operator)
+            .apply(&goal.id, ItemVerb::Park, &park, &Caller::Operator)
             .await
             .unwrap();
         assert_eq!(parked.revision, 2);
         let again = manager
-            .apply(&goal.id, MatterVerb::Park, &park, &in_run("run-user"))
+            .apply(&goal.id, ItemVerb::Park, &park, &in_run("run-user"))
             .await
             .unwrap();
         assert_eq!(again, parked);
         assert!(again.evidence.is_empty());
     }
 
-    fn link_request(trigger: Option<MatterTrigger>) -> MatterActionRequest {
-        MatterActionRequest {
+    fn link_request(trigger: Option<ItemTrigger>) -> ItemActionRequest {
+        ItemActionRequest {
             trigger,
-            ..MatterActionRequest::default()
+            ..ItemActionRequest::default()
         }
     }
 
@@ -815,12 +813,12 @@ mod tests {
             .add(&add_goal("发布观察"), &Caller::Operator)
             .await
             .unwrap();
-        let monitor = MatterTrigger::parse_monitor("sess-1:#3f2a").unwrap();
+        let monitor = ItemTrigger::parse_monitor("sess-1:#3f2a").unwrap();
         // 找不到用户原话的 Run（Events 只有 run-user 那一轮有话）。
         let linked = manager
             .apply(
                 &goal.id,
-                MatterVerb::Link,
+                ItemVerb::Link,
                 &link_request(Some(monitor.clone())),
                 &in_run("run-silent"),
             )
@@ -832,7 +830,7 @@ mod tests {
         let again = manager
             .apply(
                 &goal.id,
-                MatterVerb::Link,
+                ItemVerb::Link,
                 &link_request(Some(monitor.clone())),
                 &Caller::Operator,
             )
@@ -842,7 +840,7 @@ mod tests {
         let gone = manager
             .apply(
                 &goal.id,
-                MatterVerb::Unlink,
+                ItemVerb::Unlink,
                 &link_request(Some(monitor.clone())),
                 &Caller::Operator,
             )
@@ -853,7 +851,7 @@ mod tests {
             manager
                 .apply(
                     &goal.id,
-                    MatterVerb::Unlink,
+                    ItemVerb::Unlink,
                     &link_request(Some(monitor.clone())),
                     &Caller::Operator,
                 )
@@ -863,8 +861,8 @@ mod tests {
         manager
             .apply(
                 &goal.id,
-                MatterVerb::Done,
-                &MatterActionRequest::default(),
+                ItemVerb::Done,
+                &ItemActionRequest::default(),
                 &Caller::Operator,
             )
             .await
@@ -873,12 +871,12 @@ mod tests {
             manager
                 .apply(
                     &goal.id,
-                    MatterVerb::Link,
+                    ItemVerb::Link,
                     &link_request(Some(monitor)),
                     &Caller::Operator,
                 )
                 .await,
-            Err(MatterFailure::Rule(MatterError::NotAllowed { .. }))
+            Err(ItemFailure::Rule(ItemError::NotAllowed { .. }))
         ));
     }
 
@@ -890,16 +888,16 @@ mod tests {
             .add(&add_goal("发布观察"), &Caller::Operator)
             .await
             .unwrap();
-        let bad_monitor = MatterTrigger::Monitor {
+        let bad_monitor = ItemTrigger::Monitor {
             session: SessionId::from_raw("sess-1"),
             monitor: "3f 2a".into(),
         };
-        let with_next = MatterActionRequest {
+        let with_next = ItemActionRequest {
             next: Some("x".into()),
-            trigger: Some(MatterTrigger::cron(
+            trigger: Some(ItemTrigger::cron(
                 komo_kernel::types::ids::CronJobId::from_raw("job-1"),
             )),
-            ..MatterActionRequest::default()
+            ..ItemActionRequest::default()
         };
         for request in [
             link_request(None),
@@ -909,9 +907,9 @@ mod tests {
             assert!(
                 matches!(
                     manager
-                        .apply(&goal.id, MatterVerb::Link, &request, &Caller::Operator)
+                        .apply(&goal.id, ItemVerb::Link, &request, &Caller::Operator)
                         .await,
-                    Err(MatterFailure::Invalid(_))
+                    Err(ItemFailure::Invalid(_))
                 ),
                 "{request:?}"
             );
@@ -924,13 +922,13 @@ mod tests {
     async fn adding_a_goal_without_done_means_is_refused_with_the_flag_to_add() {
         let (manager, _dir) = manager().await;
         for done_means in [None, Some("   ".to_string())] {
-            let request = MatterAddRequest {
+            let request = ItemAddRequest {
                 done_means,
                 ..add_goal("发布观察")
             };
             let error = manager.add(&request, &Caller::Operator).await.unwrap_err();
             assert!(
-                matches!(&error, MatterFailure::Invalid(message)
+                matches!(&error, ItemFailure::Invalid(message)
                     if message.contains("--done-means")),
                 "{error}"
             );
@@ -950,15 +948,15 @@ mod tests {
             .add(&add_goal("发布观察"), &Caller::Operator)
             .await
             .unwrap();
-        let wait = MatterActionRequest {
+        let wait = ItemActionRequest {
             waiting_for: Some("CI 跑完".into()),
-            ..MatterActionRequest::default()
+            ..ItemActionRequest::default()
         };
         let error = manager
-            .apply(&goal.id, MatterVerb::Wait, &wait, &Caller::Operator)
+            .apply(&goal.id, ItemVerb::Wait, &wait, &Caller::Operator)
             .await
             .unwrap_err();
-        let MatterFailure::Invalid(message) = &error else {
+        let ItemFailure::Invalid(message) = &error else {
             panic!("{error}");
         };
         assert!(message.contains("不能只标 waiting 而不挂唤醒"), "{message}");
@@ -972,24 +970,24 @@ mod tests {
         assert!(message.contains("komo monitor start --item"), "{message}");
         assert_eq!(
             manager.get(&goal.id).await.unwrap().state,
-            MatterState::Active
+            ItemState::Active
         );
 
-        let wake = MatterTrigger::Wake {
+        let wake = ItemTrigger::Wake {
             session: SessionId::from_raw("sess-1"),
             wake: "a7".into(),
         };
         let waiting = manager
             .apply_with_wake(
                 &goal.id,
-                MatterVerb::Wait,
+                ItemVerb::Wait,
                 &wait,
                 &Caller::Operator,
                 Some(wake.clone()),
             )
             .await
             .unwrap();
-        assert_eq!(waiting.state, MatterState::Waiting);
+        assert_eq!(waiting.state, ItemState::Waiting);
         assert_eq!(waiting.triggers, [wake]);
     }
 }

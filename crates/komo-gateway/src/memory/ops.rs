@@ -4,6 +4,7 @@
 //! 会话的 Agent 定放行哪些作用域，不带的是操作者、查全部。这只防误用，不是安全边界——身份来自环境变量，
 //! 脚本里的 shell 可以去掉它（`docs/lean.md` 相对原方案的更正 3）。
 
+use komo_items::looks_like_secret;
 use komo_kernel::protocol::http::{
     ErrorCode, MemoryMigrateRequest, MemoryMigrateResponse, MemoryRecallHit, MemoryRecallRequest,
     MemoryRecallResponse, MemoryRetainRequest, MemoryRetainResponse, ProviderMemory,
@@ -13,7 +14,6 @@ use komo_kernel::types::agent::MemoryMode;
 use komo_kernel::types::digest::ContentHash;
 use komo_kernel::types::ids::SessionId;
 use komo_kernel::types::memory::MemoryScope;
-use komo_matters::looks_like_secret;
 
 use super::MemoryService;
 use super::backend::{Backend, BackendError, Fact, Retain, Scopes};

@@ -244,7 +244,7 @@ pub struct Injection {
     pub uses: Vec<super::turn::MemoryUse>,
     /// 事项组展示了哪些事项的哪一版（`docs/goals.md` §5）；与 `uses` 分开记。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub matter_uses: Vec<super::matter::MatterUse>,
+    pub matter_uses: Vec<super::item::ItemUse>,
     /// 召回诊断。**不参与相等**：同一块沿用时它变（`reused_pin`），不该被当成换了一块。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diagnostics: Option<RecallDiagnostics>,

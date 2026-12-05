@@ -21,7 +21,7 @@ pub mod automation;
 pub mod cron_firing;
 pub mod cron_job;
 pub mod delivery;
-pub mod matter;
+pub mod item;
 pub mod memory_evidence;
 pub mod memory_index_generation;
 pub mod memory_item;
@@ -36,7 +36,7 @@ pub use automation::AutomationRow;
 pub use cron_firing::CronFiringRow;
 pub use cron_job::CronJobRow;
 pub use delivery::DeliveryRow;
-pub use matter::MatterRow;
+pub use item::ItemRow;
 pub use memory_evidence::MemoryEvidenceRow;
 pub use memory_index_generation::MemoryIndexGenerationRow;
 pub use memory_item::MemoryItemRow;
@@ -112,7 +112,7 @@ pub const TABLES: &[TableSpec] = &[
     memory_terms::SPEC,
     memory_vector::SPEC,
     memory_index_generation::SPEC,
-    matter::SPEC,
+    item::SPEC,
     automation::SPEC,
     auth_session::SPEC,
     push_subscription::SPEC,
@@ -146,7 +146,7 @@ pub fn model_set() -> toasty::ModelSet {
         MemoryTermsRow,
         MemoryVectorRow,
         MemoryIndexGenerationRow,
-        MatterRow,
+        ItemRow,
         AutomationRow,
         AuthSessionRow,
         PushSubscriptionRow,

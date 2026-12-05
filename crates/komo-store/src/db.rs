@@ -987,7 +987,7 @@ mod tests {
 
     /// 去掉 `from` 起（含）的所有列的 matters DDL：老库的 matters 表就是这样建出来的。
     fn old_matters_ddl(from: &str) -> String {
-        let ddl = crate::models::matter::DDL;
+        let ddl = crate::models::item::DDL;
         let start = ddl.find(from).expect("DDL 里有这一列");
         let end = ddl.find(r#"PRIMARY KEY"#).expect("有主键");
         format!("{}{}", &ddl[..start], &ddl[end..])
@@ -1033,11 +1033,11 @@ mod tests {
             );
         }
 
-        use komo_kernel::traits::MatterRepo;
-        use komo_kernel::types::ids::MatterId;
-        let matters = crate::repos::matter::TursoMatterRepo::new(db.clone());
+        use komo_kernel::traits::ItemRepo;
+        use komo_kernel::types::ids::ItemId;
+        let matters = crate::repos::item::TursoItemRepo::new(db.clone());
         let old = matters
-            .get(&MatterId::from_raw("g-old"))
+            .get(&ItemId::from_raw("g-old"))
             .await
             .unwrap()
             .expect("旧行还在");
@@ -1072,9 +1072,9 @@ mod tests {
             after.iter().any(|name| name == "triggers"),
             "补回来了，而且落盘：{after:?}"
         );
-        use komo_kernel::traits::MatterRepo;
-        let old = crate::repos::matter::TursoMatterRepo::new(db)
-            .get(&komo_kernel::types::ids::MatterId::from_raw("g-old"))
+        use komo_kernel::traits::ItemRepo;
+        let old = crate::repos::item::TursoItemRepo::new(db)
+            .get(&komo_kernel::types::ids::ItemId::from_raw("g-old"))
             .await
             .unwrap()
             .expect("旧行还在");
@@ -1211,7 +1211,6 @@ mod tests {
             after.iter().any(|name| name == "command"),
             "补回来了，而且落盘：{after:?}"
         );
-
     }
 
     /// 时间列是 unix 纳秒，`0` 是"未设置"。

@@ -22,10 +22,10 @@ use komo_kernel::protocol::http::{
     ScheduleSpec, TidyUpSetRequest,
 };
 use komo_kernel::types::handle::parse_handle;
-use komo_kernel::types::ids::{CronJobId, MatterId, SessionId};
-use komo_kernel::types::matter::MatterKind;
-use komo_runtime::durable::harness::orchestration::wake::{
-    self, WakeRecord, WakeRequest, WakeState, WakeWhen,
+use komo_kernel::types::ids::{CronJobId, ItemId, SessionId};
+use komo_kernel::types::item::ItemKind;
+use komo_runtime::durable::harness::orchestration::automation::{
+    self, AutomationRecord, AutomationRequest, AutomationState, AutomationWhen,
 };
 
 use super::orchestrate::resolve_caller;
@@ -34,7 +34,7 @@ use crate::http::error::{ApiFailure, ApiResult};
 use crate::service::durable::SessionError;
 use crate::service::durable::background::tidy_up;
 use crate::service::durable::sessions::time_of;
-use crate::service::{matters, schedule};
+use crate::service::{item_ops, schedule};
 
 pub fn routes() -> Router<Api> {
     Router::new()
@@ -105,7 +105,7 @@ fn cron_summary(job: &CronJob) -> AutomationSummary {
 
 async fn wake_summary(
     state: &crate::service::state::GatewayState,
-    record: &WakeRecord,
+    record: &AutomationRecord,
 ) -> ApiResult<AutomationSummary> {
     let core = state.core()?;
     let session = core
@@ -116,9 +116,9 @@ async fn wake_summary(
         .and_then(|conversation| conversation.session)
         .map(SessionId::from_raw);
     let (state_name, next) = match record.state {
-        WakeState::Pending => ("pending", Some(time_of(record.due))),
-        WakeState::Fired { .. } => ("fired", None),
-        WakeState::Cancelled { .. } => ("cancelled", None),
+        AutomationState::Pending => ("pending", Some(time_of(record.due))),
+        AutomationState::Fired { .. } => ("fired", None),
+        AutomationState::Cancelled { .. } => ("cancelled", None),
     };
     let title = record
         .title
@@ -152,7 +152,7 @@ async fn list(
     let state = &api.state;
     let core = state.core()?;
     let mut automations = Vec::new();
-    for record in wake::list(&*core.storage)
+    for record in automation::list(&*core.storage)
         .await
         .map_err(SessionError::from)?
     {
@@ -214,7 +214,7 @@ fn internal(error: impl std::fmt::Display) -> ApiFailure {
 }
 
 enum Found {
-    Wake(WakeRecord),
+    Wake(AutomationRecord),
     Cron(CronJob),
     /// 内置的 Tidy-up，值是 Agent 名。
     TidyUp(String),
@@ -231,10 +231,10 @@ async fn find(api: &Api, raw: &str) -> ApiResult<Found> {
         return Ok(Found::TidyUp(agent.to_owned()));
     }
     let candidates = parse_handle(wanted);
-    let wakes = wake::list(&*core.storage)
+    let wakes = automation::list(&*core.storage)
         .await
         .map_err(SessionError::from)?;
-    let mut hit: Vec<&WakeRecord> = wakes
+    let mut hit: Vec<&AutomationRecord> = wakes
         .iter()
         .filter(|record| candidates.contains(&record.id))
         .collect();
@@ -295,23 +295,25 @@ async fn create_once(api: &Api, request: AutomationCreateRequest) -> ApiResult<C
     };
     let caller = resolve_caller(core, identity).await?;
     let when = match (request.after_secs, &request.at) {
-        (Some(secs), _) => WakeWhen::After(i64::try_from(secs).unwrap_or(i64::MAX / 2_000) * 1000),
+        (Some(secs), _) => {
+            AutomationWhen::After(i64::try_from(secs).unwrap_or(i64::MAX / 2_000) * 1000)
+        }
         (None, Some(at)) => {
             let at: jiff::Timestamp = at.parse().map_err(|error| {
                 ApiFailure::invalid(format!(
                     "--at `{at}` 看不懂（{error}）：写带时区的时刻，例如 2026-12-06T09:00:00+08:00"
                 ))
             })?;
-            WakeWhen::At(at.as_millisecond())
+            AutomationWhen::At(at.as_millisecond())
         }
         (None, None) => unreachable!("调用方已经核对过恰好给了一个"),
     };
     let reply = core
         .harness
-        .wake_create(
+        .automation_create(
             &core.engine,
             &caller.who,
-            WakeRequest {
+            AutomationRequest {
                 when,
                 note: request.prompt.trim().to_owned(),
                 title: request
@@ -347,12 +349,12 @@ async fn require_evidence(
         Some(identity) => (Some(identity.session.clone()), Some(identity.run.clone())),
         None => (None, None),
     };
-    let caller = matters::caller(state, &session, &run).await?;
+    let caller = item_ops::caller(state, &session, &run).await?;
     state
         .matters
         .commitment_evidence(&caller, verb)
         .await
-        .map_err(|error| ApiFailure::from(matters::failure(error)))?;
+        .map_err(|error| ApiFailure::from(item_ops::failure(error)))?;
     Ok(())
 }
 
@@ -380,13 +382,13 @@ async fn create_recurring(api: &Api, request: AutomationCreateRequest) -> ApiRes
             "重复的 automation 要写每次触发做什么：提示词从 --note 或 stdin 给",
         ));
     }
-    let item = request.item.as_deref().map(MatterId::from_raw);
+    let item = request.item.as_deref().map(ItemId::from_raw);
     if let Some(item) = &item {
         state
             .matters
             .get(item)
             .await
-            .map_err(|error| ApiFailure::from(matters::failure(error)))?;
+            .map_err(|error| ApiFailure::from(item_ops::failure(error)))?;
     }
     require_evidence(state, request.caller.as_ref(), "automation.create").await?;
     let title = request
@@ -488,7 +490,7 @@ async fn remove(
             };
             let reply = core
                 .harness
-                .wake_cancel(&core.engine, scope, &record.handle())
+                .automation_cancel(&core.engine, scope, &record.handle())
                 .await
                 .map_err(SessionError::from)?;
             if reply.is_error {
@@ -574,7 +576,7 @@ async fn runs(
 ) -> ApiResult<Json<AutomationRunsResponse>> {
     let runs = match find(&api, &id).await? {
         Found::Wake(record) => match record.state {
-            WakeState::Fired { at } => vec![AutomationRun {
+            AutomationState::Fired { at } => vec![AutomationRun {
                 at: time_of(at),
                 status: "fired".into(),
                 session: wake_summary(&api.state, &record).await?.session,
@@ -609,14 +611,14 @@ async fn migrate_areas(State(api): State<Api>) -> ApiResult<Json<AreaMigrationRe
     let state = &api.state;
     let areas = state
         .matters
-        .list(Some(MatterKind::Area), false)
+        .list(Some(ItemKind::Area), false)
         .await
         .map_err(|error| internal(error.to_string()))?;
     let mut response = AreaMigrationResponse::default();
     for area in areas {
         let jobs = state
             .cron
-            .for_item(&MatterId::from_raw(area.id.as_str()))
+            .for_item(&ItemId::from_raw(area.id.as_str()))
             .await
             .map_err(internal)?;
         if jobs.is_empty() {

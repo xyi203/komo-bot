@@ -301,7 +301,11 @@ fn target_of(raw: &str, ctx: &ToolContext) -> Result<PlanTarget, ToolError> {
             ),
         });
     }
-    Ok(PlanTarget::resource(uri, Some(resolved), TargetAccess::Read))
+    Ok(PlanTarget::resource(
+        uri,
+        Some(resolved),
+        TargetAccess::Read,
+    ))
 }
 
 /// 读到的东西不在盘上。资源那条要把"这个入口在本会话里没有对应的落盘"说清楚——它和

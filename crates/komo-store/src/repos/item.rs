@@ -1,41 +1,41 @@
-//! `MatterRepo`：目标与领域（`docs/goals.md` §3）。
+//! `ItemRepo`：目标与领域（`docs/goals.md` §3）。
 //!
 //! 版本由调用方算（状态机在 kernel 的 `matter::transition`），这里只守一件事：
 //! **带预期版本的写，读到的那一行版本对不上就什么都不写**——读和比在同一个事务里，
 //! 并发的两次推进只有一次落库，另一次拿到版本冲突。
 
 use async_trait::async_trait;
-use komo_kernel::traits::{MatterRepo, RepoError, StoreError};
-use komo_kernel::types::ids::MatterId;
-use komo_kernel::types::matter::{Matter, MatterKind, MatterState, MatterTrigger, parse_due};
+use komo_kernel::traits::{ItemRepo, RepoError, StoreError};
+use komo_kernel::types::ids::ItemId;
+use komo_kernel::types::item::{Item, ItemKind, ItemState, ItemTrigger, parse_due};
 use komo_kernel::types::memory::Evidence;
 
 use crate::db::{
     BoxFuture, Db, decode, encode, from_ts, from_ts_opt, map_toasty, to_ts, to_ts_opt,
 };
-use crate::models::MatterRow;
+use crate::models::ItemRow;
 
-/// Turso 上的 [`MatterRepo`]。
+/// Turso 上的 [`ItemRepo`]。
 #[derive(Debug, Clone)]
-pub struct TursoMatterRepo {
+pub struct TursoItemRepo {
     db: Db,
 }
 
-impl TursoMatterRepo {
+impl TursoItemRepo {
     pub fn new(db: Db) -> Self {
         Self { db }
     }
 }
 
 #[async_trait]
-impl MatterRepo for TursoMatterRepo {
-    async fn get(&self, id: &MatterId) -> Result<Option<Matter>, RepoError> {
+impl ItemRepo for TursoItemRepo {
+    async fn get(&self, id: &ItemId) -> Result<Option<Item>, RepoError> {
         let id = id.to_string();
         self.db
             .read(move |ex| {
                 let id = id.clone();
                 Box::pin(async move {
-                    match MatterRow::filter_by_id(&id)
+                    match ItemRow::filter_by_id(&id)
                         .first()
                         .exec(ex)
                         .await
@@ -44,7 +44,7 @@ impl MatterRepo for TursoMatterRepo {
                         Some(row) => Ok(Some(matter_from_row(&row)?)),
                         None => Ok(None),
                     }
-                }) as BoxFuture<'_, Result<Option<Matter>, StoreError>>
+                }) as BoxFuture<'_, Result<Option<Item>, StoreError>>
             })
             .await
             .map_err(RepoError::from)
@@ -52,14 +52,14 @@ impl MatterRepo for TursoMatterRepo {
 
     async fn list(
         &self,
-        kind: Option<MatterKind>,
+        kind: Option<ItemKind>,
         include_closed: bool,
-    ) -> Result<Vec<Matter>, RepoError> {
+    ) -> Result<Vec<Item>, RepoError> {
         self.db
             .read(move |ex| {
                 Box::pin(async move {
                     // 清单本来就该短（§5「预算」）：整表读出来在内存里筛，不为它开索引。
-                    let mut rows = MatterRow::all().exec(ex).await.map_err(map_toasty)?;
+                    let mut rows = ItemRow::all().exec(ex).await.map_err(map_toasty)?;
                     rows.sort_by(|a, b| a.id.cmp(&b.id));
                     let mut out = Vec::with_capacity(rows.len());
                     for row in &rows {
@@ -73,22 +73,18 @@ impl MatterRepo for TursoMatterRepo {
                         out.push(matter);
                     }
                     Ok(out)
-                }) as BoxFuture<'_, Result<Vec<Matter>, StoreError>>
+                }) as BoxFuture<'_, Result<Vec<Item>, StoreError>>
             })
             .await
             .map_err(RepoError::from)
     }
 
-    async fn put(
-        &self,
-        matter: Matter,
-        expected_revision: Option<u32>,
-    ) -> Result<Matter, RepoError> {
+    async fn put(&self, matter: Item, expected_revision: Option<u32>) -> Result<Item, RepoError> {
         self.db
             .with_write_retry(move |ex| {
                 let matter = matter.clone();
                 Box::pin(async move {
-                    let existing = MatterRow::filter_by_id(matter.id.as_str())
+                    let existing = ItemRow::filter_by_id(matter.id.as_str())
                         .first()
                         .exec(ex)
                         .await
@@ -98,7 +94,7 @@ impl MatterRepo for TursoMatterRepo {
                     let due = matter.due.map(|due| due.to_string());
                     match (existing, expected_revision) {
                         (None, None) => {
-                            toasty::create!(MatterRow {
+                            toasty::create!(ItemRow {
                                 id: matter.id.as_str(),
                                 revision: i64::from(matter.revision),
                                 kind: matter.kind.as_str(),
@@ -163,19 +159,19 @@ impl MatterRepo for TursoMatterRepo {
                         }
                     }
                     Ok(matter)
-                }) as BoxFuture<'_, Result<Matter, StoreError>>
+                }) as BoxFuture<'_, Result<Item, StoreError>>
             })
             .await
             .map_err(RepoError::from)
     }
 
-    async fn chat(&self, id: &MatterId) -> Result<Option<String>, RepoError> {
+    async fn chat(&self, id: &ItemId) -> Result<Option<String>, RepoError> {
         let id = id.to_string();
         self.db
             .read(move |ex| {
                 let id = id.clone();
                 Box::pin(async move {
-                    match MatterRow::filter_by_id(&id)
+                    match ItemRow::filter_by_id(&id)
                         .first()
                         .exec(ex)
                         .await
@@ -192,32 +188,32 @@ impl MatterRepo for TursoMatterRepo {
             .map_err(RepoError::from)
     }
 
-    async fn chats(&self) -> Result<Vec<(MatterId, String)>, RepoError> {
+    async fn chats(&self) -> Result<Vec<(ItemId, String)>, RepoError> {
         self.db
             .read(move |ex| {
                 Box::pin(async move {
-                    let mut rows = MatterRow::all().exec(ex).await.map_err(map_toasty)?;
+                    let mut rows = ItemRow::all().exec(ex).await.map_err(map_toasty)?;
                     rows.sort_by(|a, b| a.id.cmp(&b.id));
                     Ok(rows
                         .into_iter()
                         .filter_map(|row| {
                             let chat = row.chat_session.filter(|chat| !chat.is_empty())?;
-                            Some((MatterId::from_raw(row.id), chat))
+                            Some((ItemId::from_raw(row.id), chat))
                         })
                         .collect())
-                }) as BoxFuture<'_, Result<Vec<(MatterId, String)>, StoreError>>
+                }) as BoxFuture<'_, Result<Vec<(ItemId, String)>, StoreError>>
             })
             .await
             .map_err(RepoError::from)
     }
 
-    async fn set_chat(&self, id: &MatterId, chat: Option<String>) -> Result<(), RepoError> {
+    async fn set_chat(&self, id: &ItemId, chat: Option<String>) -> Result<(), RepoError> {
         let id = id.to_string();
         self.db
             .with_write_retry(move |ex| {
                 let (id, chat) = (id.clone(), chat.clone());
                 Box::pin(async move {
-                    let Some(mut row) = MatterRow::filter_by_id(&id)
+                    let Some(mut row) = ItemRow::filter_by_id(&id)
                         .first()
                         .exec(ex)
                         .await
@@ -240,14 +236,14 @@ impl MatterRepo for TursoMatterRepo {
     }
 }
 
-fn matter_from_row(row: &MatterRow) -> Result<Matter, StoreError> {
+fn matter_from_row(row: &ItemRow) -> Result<Item, StoreError> {
     let corrupt = |what: String| StoreError::Corrupt(format!("事项 {}：{what}", row.id));
-    Ok(Matter {
-        id: MatterId::from_raw(row.id.clone()),
+    Ok(Item {
+        id: ItemId::from_raw(row.id.clone()),
         revision: u32::try_from(row.revision).map_err(|_| corrupt("revision 越界".into()))?,
-        kind: row.kind.parse::<MatterKind>().map_err(corrupt)?,
+        kind: row.kind.parse::<ItemKind>().map_err(corrupt)?,
         title: row.title.clone(),
-        state: row.state.parse::<MatterState>().map_err(corrupt)?,
+        state: row.state.parse::<ItemState>().map_err(corrupt)?,
         next: row.next.clone(),
         waiting_for: row.waiting_for.clone(),
         due: row
@@ -260,7 +256,7 @@ fn matter_from_row(row: &MatterRow) -> Result<Matter, StoreError> {
         done_means: row.done_means.clone().filter(|text| !text.is_empty()),
         description: row.description.clone(),
         evidence: decode::<Vec<Evidence>>(&row.evidence, "事项证据")?,
-        triggers: decode::<Vec<MatterTrigger>>(&row.triggers, "事项触发器")?,
+        triggers: decode::<Vec<ItemTrigger>>(&row.triggers, "事项触发器")?,
         created_at: from_ts(row.created_at),
         updated_at: from_ts(row.updated_at),
         closed_at: from_ts_opt(row.closed_at),
@@ -272,29 +268,29 @@ mod tests {
     use super::*;
     use jiff::Timestamp;
     use komo_kernel::types::ids::{CronJobId, EventId, RunId, Seq, SessionId};
-    use komo_kernel::types::matter::{MatterChange, NewMatter, transition};
+    use komo_kernel::types::item::{ItemChange, NewItem, transition};
     use komo_kernel::types::memory::{EvidenceRef, Provenance};
 
     const T0: Timestamp = jiff::Timestamp::constant(1793260800, 123456789) /* 2026-10-29T08:00:00.123456789Z */;
 
-    async fn temp() -> (TursoMatterRepo, tempfile::TempDir) {
+    async fn temp() -> (TursoItemRepo, tempfile::TempDir) {
         let dir = tempfile::tempdir().expect("临时目录");
         let db = Db::connect(dir.path().join("aux.db"))
             .await
             .expect("打开库");
-        (TursoMatterRepo::new(db), dir)
+        (TursoItemRepo::new(db), dir)
     }
 
-    fn goal(id: &str) -> Matter {
-        let mut matter = NewMatter {
-            kind: MatterKind::Goal,
+    fn goal(id: &str) -> Item {
+        let mut matter = NewItem {
+            kind: ItemKind::Goal,
             title: "这周把 owl 的发布观察做完".into(),
             next: Some("看 AB 组的 5xx".into()),
             due: Some(jiff::civil::date(2026, 11, 1)),
             standard: None,
             done_means: None,
         }
-        .build(MatterId::from_raw(id), T0)
+        .build(ItemId::from_raw(id), T0)
         .unwrap();
         matter.evidence.push(Evidence {
             reference: EvidenceRef::Event {
@@ -309,16 +305,16 @@ mod tests {
         matter
     }
 
-    fn area(id: &str) -> Matter {
-        NewMatter {
-            kind: MatterKind::Area,
+    fn area(id: &str) -> Item {
+        NewItem {
+            kind: ItemKind::Area,
             title: "告警值班轮换".into(),
             next: None,
             due: None,
             standard: Some("每周一前完成".into()),
             done_means: None,
         }
-        .build(MatterId::from_raw(id), T0)
+        .build(ItemId::from_raw(id), T0)
         .unwrap()
     }
 
@@ -331,7 +327,7 @@ mod tests {
 
         let waiting = transition(
             &stored,
-            &MatterChange::Wait {
+            &ItemChange::Wait {
                 waiting_for: "SRE 审批".into(),
                 wake: None,
             },
@@ -345,14 +341,14 @@ mod tests {
         // 挂着的触发器按挂上的先后存、原样读回。
         let linked = transition(
             &waiting,
-            &MatterChange::Link(MatterTrigger::cron(CronJobId::from_raw("job-1"))),
+            &ItemChange::Link(ItemTrigger::cron(CronJobId::from_raw("job-1"))),
             T0,
         )
         .unwrap()
         .unwrap();
         let linked = transition(
             &linked,
-            &MatterChange::Link(MatterTrigger::parse_monitor("sess-1:#3f2a").unwrap()),
+            &ItemChange::Link(ItemTrigger::parse_monitor("sess-1:#3f2a").unwrap()),
             T0,
         )
         .unwrap()
@@ -362,14 +358,12 @@ mod tests {
         assert_eq!(read, linked);
         assert_eq!(read.triggers.len(), 2);
 
-        let done = transition(&linked, &MatterChange::Done, T0)
-            .unwrap()
-            .unwrap();
+        let done = transition(&linked, &ItemChange::Done, T0).unwrap().unwrap();
         repo.put(done.clone(), Some(4)).await.unwrap();
         let read = repo.get(&stored.id).await.unwrap().unwrap();
         assert_eq!(read, done);
         assert_eq!(read.closed_at, Some(T0));
-        assert_eq!(repo.get(&MatterId::from_raw("nope")).await.unwrap(), None);
+        assert_eq!(repo.get(&ItemId::from_raw("nope")).await.unwrap(), None);
     }
 
     /// 预期版本对不上：报冲突，什么都不写。新建撞上已有的 id、改一条不存在的也报错。
@@ -402,10 +396,10 @@ mod tests {
         let g1 = repo.put(goal("g-1"), None).await.unwrap();
         repo.put(area("g-2"), None).await.unwrap();
         repo.put(goal("g-3"), None).await.unwrap();
-        let dropped = transition(&g1, &MatterChange::Drop, T0).unwrap().unwrap();
+        let dropped = transition(&g1, &ItemChange::Drop, T0).unwrap().unwrap();
         repo.put(dropped, Some(1)).await.unwrap();
 
-        let ids = |items: Vec<Matter>| {
+        let ids = |items: Vec<Item>| {
             items
                 .into_iter()
                 .map(|m| m.id.to_string())
@@ -417,11 +411,11 @@ mod tests {
             ["g-1", "g-2", "g-3"]
         );
         assert_eq!(
-            ids(repo.list(Some(MatterKind::Goal), true).await.unwrap()),
+            ids(repo.list(Some(ItemKind::Goal), true).await.unwrap()),
             ["g-1", "g-3"]
         );
         assert_eq!(
-            ids(repo.list(Some(MatterKind::Area), false).await.unwrap()),
+            ids(repo.list(Some(ItemKind::Area), false).await.unwrap()),
             ["g-2"]
         );
     }
@@ -452,7 +446,7 @@ mod tests {
         // 用绑定之前读到的旧状态改目标：revision 对得上就写进去，绑定还在。
         let edited = transition(
             &stored,
-            &MatterChange::Wait {
+            &ItemChange::Wait {
                 waiting_for: "SRE 审批".into(),
                 wake: None,
             },
@@ -470,7 +464,7 @@ mod tests {
         assert_eq!(repo.chat(&id).await.unwrap(), None);
         assert!(repo.chats().await.unwrap().is_empty());
 
-        let missing = MatterId::from_raw("nope");
+        let missing = ItemId::from_raw("nope");
         assert!(matches!(
             repo.set_chat(&missing, Some("x".into())).await,
             Err(RepoError::NotFound { .. })

@@ -264,7 +264,7 @@ async fn handle_callback(state: &Arc<GatewayState>, operator: i64, callback: Cal
             .as_deref()
             .and_then(parse_callback_data)
             .ok_or_else(|| "看不懂这个按钮".to_owned())?;
-        let id = komo_kernel::types::ids::MatterId::from_raw(matter);
+        let id = komo_kernel::types::ids::ItemId::from_raw(matter);
         let core = state.core().map_err(|error| error.to_string())?;
         let notes = crate::service::items::notes_of(core, &id)
             .await
@@ -411,9 +411,7 @@ impl Command {
                 Ok(list) => list.iter().map(describe).collect::<Vec<_>>().join("\n\n"),
                 Err(error) => format!("读不出待处理清单：{error}"),
             },
-            Command::Answer { verdict, handle } => {
-                answer(state, verdict, handle.as_deref()).await
-            }
+            Command::Answer { verdict, handle } => answer(state, verdict, handle.as_deref()).await,
         }
     }
 }

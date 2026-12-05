@@ -45,11 +45,11 @@
 //! 原子幂等交回，以及重启后的对账（`resume_after_restart`）。边界写在 `monitor.rs` 的模块文档里。
 
 pub mod api;
+pub mod automation;
 pub mod item;
 pub mod monitor;
 pub mod report;
 pub mod task;
-pub mod wake;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

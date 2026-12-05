@@ -24,8 +24,7 @@ use komo_kernel::durable::{
     SessionKind, SessionLifecycle, SessionRecord, StorageWrite, legacy_ids,
 };
 use komo_kernel::protocol::http::{
-    ActivityWaiting, InterventionDetail, InterventionSummary,
-    InterventionVerdict,
+    ActivityWaiting, InterventionDetail, InterventionSummary, InterventionVerdict,
 };
 use komo_kernel::traits::Shutdown;
 use komo_kernel::types::ids::{RunId, SessionId};
@@ -110,9 +109,8 @@ fn model_note(summary: &InterventionSummary) -> String {
 
 fn summary_of(detail: &InterventionDetail) -> &InterventionSummary {
     match detail {
-        InterventionDetail::Verify { summary, .. } | InterventionDetail::Blocked { summary, .. } => {
-            summary
-        }
+        InterventionDetail::Verify { summary, .. }
+        | InterventionDetail::Blocked { summary, .. } => summary,
     }
 }
 
@@ -240,7 +238,7 @@ impl DurableCore {
     /// 没有在等的目标不在表里，同一目标有几条留第一条。
     pub async fn waiting_by_goal(
         &self,
-        goals: &[komo_kernel::types::matter::Matter],
+        goals: &[komo_kernel::types::item::Item],
     ) -> Result<std::collections::HashMap<String, ActivityWaiting>, SessionError> {
         let asks = self.pending_asks().await?;
         let mut out = std::collections::HashMap::new();

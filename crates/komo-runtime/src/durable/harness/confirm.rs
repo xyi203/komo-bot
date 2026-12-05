@@ -15,7 +15,7 @@ use crate::durable::runtime::TaskRuntime;
 /// 不是人打的字起的 Run。`cron.input` 是 gateway 的 kind，这里只认名字。
 const UNATTENDED_INPUTS: [&str; 5] = [
     "cron.input",
-    super::orchestration::wake::WAKE_FIRE_ENTRY,
+    super::orchestration::automation::AUTOMATION_FIRE_ENTRY,
     MONITOR_EVENT_ENTRY,
     MONITOR_END_ENTRY,
     TASK_RESULT_ENTRY,

@@ -9,8 +9,7 @@
 use std::collections::BTreeMap;
 
 use komo_kernel::protocol::http::{
-    ConfigEnvResponse, ConfigModelEntry, ConfigModelsResponse, EnvVarEntry,
-    ProviderEntry,
+    ConfigEnvResponse, ConfigModelEntry, ConfigModelsResponse, EnvVarEntry, ProviderEntry,
 };
 use komo_kernel::types::agent::LookAroundFrequency;
 use komo_kernel::types::digest::ContentHash;
@@ -1143,7 +1142,6 @@ default = "magpie-sol"
             rename_provider(CONFIG, "magpie", "bad name"),
             Err(EditError::Invalid(_))
         ));
-
     }
 
     #[test]

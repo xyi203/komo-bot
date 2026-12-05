@@ -5,7 +5,7 @@ use komo_kernel::protocol::http::{
     SessionListQuery, SessionListResponse, SessionSearchQuery, SessionSearchResponse,
     TaskListQuery, TaskListResponse, TaskSummary,
 };
-use komo_kernel::types::matter::MatterKind;
+use komo_kernel::types::item::ItemKind;
 
 use super::durable::sessions::{SessionError, SessionPageCursor};
 use super::error::OperationResult;
@@ -117,7 +117,7 @@ pub(crate) async fn fill_goal_titles(
     }
     let titles: std::collections::HashMap<String, String> = state
         .matters
-        .list(Some(MatterKind::Goal), true)
+        .list(Some(ItemKind::Goal), true)
         .await
         .map_err(|error| SessionError::Internal(format!("读不了目标清单：{error}")))?
         .into_iter()

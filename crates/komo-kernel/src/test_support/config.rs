@@ -6,9 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use crate::protocol::config::{
-    ConfigSnapshot, MemoryConfig, PathsConfig, StartOnly,
-};
+use crate::protocol::config::{ConfigSnapshot, MemoryConfig, PathsConfig, StartOnly};
 use crate::types::agent::{AgentConfig, AgentProfile};
 use crate::types::digest::ContentHash;
 use crate::types::model::{CatalogModel, Effort, ModelCatalog, ModelConfig};

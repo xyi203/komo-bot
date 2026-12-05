@@ -28,7 +28,7 @@ pub use zone::{FixedOffsetZone, TimeZone, ZoneError, ZoneResolution};
 use zone::{LaterFold, Zoned, assume_offset, later_fold};
 
 use crate::traits::ZoneResolver;
-use crate::types::ids::{CronJobId, MatterId, RunId, SessionId};
+use crate::types::ids::{CronJobId, ItemId, RunId, SessionId};
 use crate::types::model::{Effort, ModelConfig};
 
 /// 什么让一个 Job 触发。
@@ -490,7 +490,7 @@ pub struct CronJob {
     /// automation。不进 TS 绑定（网页暂时用不到）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(skip))]
-    pub item: Option<MatterId>,
+    pub item: Option<ItemId>,
 }
 
 /// 调度器读到 Job 那一刻的调度状态，[`CronRepo::advance_from`](crate::traits::CronRepo::advance_from)

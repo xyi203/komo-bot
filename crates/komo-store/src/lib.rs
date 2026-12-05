@@ -26,10 +26,10 @@ pub mod tool_output;
 pub use db::{Db, DbOptions, RetryConfig};
 pub use repos::auth::{AuthKind, AuthSessionRecord, NewAuthSession, TursoAuthRepo};
 pub use repos::automation::{TursoAutomationRepo, migrate_schedules_into_automations};
+pub use repos::item::TursoItemRepo;
 #[cfg(any(test, feature = "test-support"))]
 pub use repos::legacy_memory::seed_legacy_memory;
 pub use repos::legacy_memory::{LegacyMemory, list_legacy_memories};
-pub use repos::matter::TursoMatterRepo;
 pub use repos::push::{NewPushSubscription, PushSubscription, TursoPushRepo};
 pub use repos::suggestion::TursoSuggestionRepo;
 pub use session_dir::SessionPaths;

@@ -268,10 +268,7 @@ fn a_missing_credential_variable_refuses_the_load() {
     let keys: Vec<&str> = error.issues().iter().map(|i| i.key.as_str()).collect();
     assert_eq!(
         keys,
-        vec![
-            "model.chat.api_key_env",
-            "model.memory.api_key_env"
-        ]
+        vec!["model.chat.api_key_env", "model.memory.api_key_env"]
     );
 }
 

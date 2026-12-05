@@ -8,19 +8,19 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use komo_items::Caller;
 use komo_kernel::durable::recall::MEMORY_RECALL_ENTRY_KIND;
 use komo_kernel::durable::{
     Content, ContextView, ConversationId, EntryId, EntryRecord, Message, Sections, SubmissionId,
     SystemMessage, TaskId, derive_context,
 };
-use komo_kernel::protocol::matter::{MatterActionRequest, MatterAddRequest};
+use komo_kernel::protocol::item::{ItemActionRequest, ItemAddRequest};
 use komo_kernel::traits::{OutputWriter, Tool};
 use komo_kernel::types::delegate::DelegateContract;
-use komo_kernel::types::matter::{Matter, MatterKind, MatterVerb};
+use komo_kernel::types::item::{Item, ItemKind, ItemVerb};
 use komo_kernel::types::model::Effort;
 use komo_kernel::types::plan::ExecutionPlan;
 use komo_kernel::types::tool::{ToolContext, ToolDefinition, ToolError, ToolOutput};
-use komo_matters::Caller;
 use komo_runtime::durable::harness::orchestration::store_task_doc;
 use komo_runtime::durable::harness::{
     AgentHooks, ContextRequest, HookError, OrchestrationHooks, SubmissionDraft, TaskDoc,
@@ -80,11 +80,7 @@ impl World {
         let gateway = TestGateway::with(config, llm).await;
         let slot = assemble_slot::new_slot();
         // 这个世界只测钩子，不装转后台：给一个用不上的空槽。
-        assemble_slot::wire(
-            &slot,
-            gateway.state(),
-            &Default::default(),
-        );
+        assemble_slot::wire(&slot, gateway.state(), &Default::default());
         World { gateway, slot }
     }
 
@@ -624,12 +620,12 @@ fn joined(view: &ContextView) -> String {
 
 // ---------------------------------------------------------------- 事项组（`docs/goals.md` §5）
 
-async fn add_goal(state: &crate::service::state::GatewayState, title: &str, next: &str) -> Matter {
+async fn add_goal(state: &crate::service::state::GatewayState, title: &str, next: &str) -> Item {
     state
         .matters
         .add(
-            &MatterAddRequest {
-                kind: MatterKind::Goal,
+            &ItemAddRequest {
+                kind: ItemKind::Goal,
                 title: title.into(),
                 next: Some(next.into()),
                 due: None,
@@ -649,10 +645,10 @@ async fn add_goal(state: &crate::service::state::GatewayState, title: &str, next
 
 async fn act(
     state: &crate::service::state::GatewayState,
-    matter: &Matter,
-    verb: MatterVerb,
-    request: MatterActionRequest,
-) -> Matter {
+    matter: &Item,
+    verb: ItemVerb,
+    request: ItemActionRequest,
+) -> Item {
     state
         .matters
         .apply(&matter.id, verb, &request, &Caller::Operator)
@@ -713,13 +709,13 @@ async fn a_changed_matter_arrives_on_the_next_run_and_the_old_block_is_left_alon
     transcript.push(drafts.into_iter().next().unwrap());
 
     // 搁置第二个、结案第三个、改第一个的下一步。
-    act(state, &second, MatterVerb::Park, Default::default()).await;
-    act(state, &third, MatterVerb::Done, Default::default()).await;
+    act(state, &second, ItemVerb::Park, Default::default()).await;
+    act(state, &third, ItemVerb::Done, Default::default()).await;
     let moved = act(
         state,
         &first,
-        MatterVerb::Next,
-        MatterActionRequest {
+        ItemVerb::Next,
+        ItemActionRequest {
             next: Some("对一下 CI 的耗时".into()),
             ..Default::default()
         },
@@ -785,13 +781,13 @@ async fn waiting_goals_and_areas_are_injected_with_their_own_fields() {
         .matters
         .apply_with_wake(
             &goal.id,
-            MatterVerb::Wait,
-            &MatterActionRequest {
+            ItemVerb::Wait,
+            &ItemActionRequest {
                 waiting_for: Some("SRE 审批".into()),
                 ..Default::default()
             },
             &Caller::Operator,
-            Some(komo_kernel::types::matter::MatterTrigger::Task {
+            Some(komo_kernel::types::item::ItemTrigger::Task {
                 handle: "k3x9qa".into(),
             }),
         )
@@ -800,8 +796,8 @@ async fn waiting_goals_and_areas_are_injected_with_their_own_fields() {
     state
         .matters
         .add(
-            &MatterAddRequest {
-                kind: MatterKind::Area,
+            &ItemAddRequest {
+                kind: ItemKind::Area,
                 title: "告警值班轮换".into(),
                 next: None,
                 due: None,

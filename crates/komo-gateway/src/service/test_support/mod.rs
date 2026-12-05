@@ -17,9 +17,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 #[cfg(test)]
-use komo_kernel::protocol::config::{
-    ConfigSnapshot, MemoryConfig, PathsConfig, StartOnly,
-};
+use komo_kernel::protocol::config::{ConfigSnapshot, MemoryConfig, PathsConfig, StartOnly};
 #[cfg(test)]
 use komo_kernel::traits::LlmClient;
 #[cfg(test)]

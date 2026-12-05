@@ -365,4 +365,3 @@ fn incremental_online_fold_matches_full_history_with_changing_refusal_markers() 
         }
     }
 }
-

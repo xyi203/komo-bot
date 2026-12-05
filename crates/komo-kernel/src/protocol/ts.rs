@@ -20,30 +20,29 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use ts_rs::{Config, TS};
 
+use super::nested::NestedCallView;
+use super::orchestrate::{
+    AreaMigrationResponse, AutomationCreateRequest, AutomationDetail, AutomationListResponse,
+    AutomationRun, AutomationRunsResponse, AutomationSummary, CommandReply,
+};
 use super::{
     AuthMeResponse, AuthRevokeResponse, AuthSessionsResponse, CancelRunResponse, ChatListResponse,
     ConfigCheckResponse, ConfigEditResponse, ConfigEnvResponse, ConfigModelsResponse,
     ConfigReloadResponse, ConfigSettingsResponse, ConfigVersionRequest, CreateSessionRequest,
     DefaultModelRequest, DeleteSessionRequest, DeviceTokenRequest, DeviceTokenResponse,
-    EnabledRequest, EnvSetRequest, ErrorBody, EventPage, EventQuery,
-    FileDiff, ForkSessionResponse, HealthResponse, InterventionAnswerRequest,
-    InterventionAnswerResponse, InterventionListResponse, LocalLinkResponse, ManualCronRunResponse,
-    MatterActionRequest, MatterAddRequest, MatterAnswerRequest, MatterAskRequest,
-    MatterChatResponse, MatterDetail, MatterListResponse, MatterNoteReply, MatterNoteRequest,
-    MatterRunsResponse, McpReconnectRequest, McpReconnectResponse, McpServersResponse,
-    MemoryMigrateRequest, MemoryMigrateResponse, MemoryRecallHit, MemoryRecallRequest,
-    MemoryRecallResponse, MemoryRetainRequest, MemoryRetainResponse, ModelUpsertRequest,
-    ModelsResponse, MonitorListResponse, NameSessionRequest, ProviderMemoryList,
-    ProviderMemoryQuery, ProviderModelsRequest, ProviderModelsResponse, ProviderUpsertRequest,
-    PurgeBlocked, PurgeSessionResponse, SessionChanges, SessionLifecycleResponse,
-    SessionListResponse, SettingRequest, SkillsResponse, SseFrame, SubmitRunRequest,
-    SubmitRunResponse, SuggestionActReply, SuggestionListResponse, TaskListResponse,
-    UploadAttachmentResponse,
-};
-use super::nested::NestedCallView;
-use super::orchestrate::{
-    AreaMigrationResponse, AutomationCreateRequest, AutomationDetail, AutomationListResponse,
-    AutomationRun, AutomationRunsResponse, AutomationSummary, CommandReply,
+    EnabledRequest, EnvSetRequest, ErrorBody, EventPage, EventQuery, FileDiff, ForkSessionResponse,
+    HealthResponse, InterventionAnswerRequest, InterventionAnswerResponse,
+    InterventionListResponse, ItemActionRequest, ItemAddRequest, ItemAnswerRequest, ItemAskRequest,
+    ItemChatResponse, ItemDetail, ItemListResponse, ItemNoteReply, ItemNoteRequest,
+    ItemRunsResponse, LocalLinkResponse, ManualCronRunResponse, McpReconnectRequest,
+    McpReconnectResponse, McpServersResponse, MemoryMigrateRequest, MemoryMigrateResponse,
+    MemoryRecallHit, MemoryRecallRequest, MemoryRecallResponse, MemoryRetainRequest,
+    MemoryRetainResponse, ModelUpsertRequest, ModelsResponse, MonitorListResponse,
+    NameSessionRequest, ProviderMemoryList, ProviderMemoryQuery, ProviderModelsRequest,
+    ProviderModelsResponse, ProviderUpsertRequest, PurgeBlocked, PurgeSessionResponse,
+    SessionChanges, SessionLifecycleResponse, SessionListResponse, SettingRequest, SkillsResponse,
+    SseFrame, SubmitRunRequest, SubmitRunResponse, SuggestionActReply, SuggestionListResponse,
+    TaskListResponse, UploadAttachmentResponse,
 };
 use super::{LookAroundSetRequest, TidyUpSetRequest};
 
@@ -116,17 +115,17 @@ pub fn export_all(dir: &Path) -> Result<(), String> {
     each(MemoryMigrateRequest::export_all(&cfg))?;
     each(MemoryMigrateResponse::export_all(&cfg))?;
     each(ProviderMemoryQuery::export_all(&cfg))?;
-    each(MatterListResponse::export_all(&cfg))?;
+    each(ItemListResponse::export_all(&cfg))?;
     each(MonitorListResponse::export_all(&cfg))?;
-    each(MatterDetail::export_all(&cfg))?;
-    each(MatterAddRequest::export_all(&cfg))?;
-    each(MatterActionRequest::export_all(&cfg))?;
-    each(MatterNoteRequest::export_all(&cfg))?;
-    each(MatterAskRequest::export_all(&cfg))?;
-    each(MatterAnswerRequest::export_all(&cfg))?;
-    each(MatterNoteReply::export_all(&cfg))?;
-    each(MatterChatResponse::export_all(&cfg))?;
-    each(MatterRunsResponse::export_all(&cfg))?;
+    each(ItemDetail::export_all(&cfg))?;
+    each(ItemAddRequest::export_all(&cfg))?;
+    each(ItemActionRequest::export_all(&cfg))?;
+    each(ItemNoteRequest::export_all(&cfg))?;
+    each(ItemAskRequest::export_all(&cfg))?;
+    each(ItemAnswerRequest::export_all(&cfg))?;
+    each(ItemNoteReply::export_all(&cfg))?;
+    each(ItemChatResponse::export_all(&cfg))?;
+    each(ItemRunsResponse::export_all(&cfg))?;
     each(ManualCronRunResponse::export_all(&cfg))?;
     each(ConfigCheckResponse::export_all(&cfg))?;
     each(ConfigReloadResponse::export_all(&cfg))?;

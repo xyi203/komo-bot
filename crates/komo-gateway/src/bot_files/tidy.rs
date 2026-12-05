@@ -7,8 +7,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::civil::Date;
+use komo_items::looks_like_secret;
 use komo_kernel::types::digest::ContentHash;
-use komo_matters::looks_like_secret;
 use serde_json::Value;
 
 use super::{archive_entry, has_date, is_item, join_lines};

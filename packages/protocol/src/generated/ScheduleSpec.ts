@@ -4,7 +4,7 @@ import type { NotifyPolicy } from "./NotifyPolicy";
 import type { OverlapPolicy } from "./OverlapPolicy";
 
 /**
- * 设置或修改一个目标的定时：创建目标时随 [`MatterAddRequest::schedule`] 给全，之后用
+ * 设置或修改一个目标的定时：创建目标时随 [`ItemAddRequest::schedule`] 给全，之后用
  * `schedule` 动词，**给出的字段才改**。
  *
  * `prompt` 与 `command` 二选一（命令直跑，不经模型）；都不给时到点做的事取目标的说明。

@@ -7,7 +7,7 @@ import type { MatterStatus } from "./MatterStatus";
 import type { MatterTrigger } from "./MatterTrigger";
 
 /**
- * 一条事项，以及读它时的今天（同 [`MatterListResponse::today`]）。所有写接口也回它。
+ * 一条事项，以及读它时的今天（同 [`ItemListResponse::today`]）。所有写接口也回它。
  */
 export type MatterDetail = { matter: Matter, 
 /**

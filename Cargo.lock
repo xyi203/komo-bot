@@ -2042,9 +2042,9 @@ dependencies = [
  "komo-client",
  "komo-config",
  "komo-gateway",
+ "komo-items",
  "komo-kernel",
  "komo-llm",
- "komo-matters",
  "komo-runtime",
  "komo-store",
  "komo-tools",
@@ -2059,6 +2059,19 @@ dependencies = [
  "tokio-util",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "komo-items"
+version = "0.8.1"
+dependencies = [
+ "async-trait",
+ "jiff",
+ "komo-kernel",
+ "komo-store",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
@@ -2095,19 +2108,6 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
-]
-
-[[package]]
-name = "komo-matters"
-version = "0.8.1"
-dependencies = [
- "async-trait",
- "jiff",
- "komo-kernel",
- "komo-store",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
 ]
 
 [[package]]

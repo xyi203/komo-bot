@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use komo_kernel::types::handle::parse_handle;
 
-use super::wake::{self, WakeRequest, WakeState, WakeTask};
+use super::automation::{self, AutomationRequest, AutomationState, AutomationTask};
 use super::{Caller, Env, Reply, monitor, task};
 use crate::durable::engine::Engine;
 use crate::durable::error::DurableError;
@@ -243,15 +243,15 @@ impl Harness {
 
 impl Harness {
     /// `komo automation create --after|--at`：登记一次性定时唤醒（登记与睡到点的任务同一次提交）。
-    pub async fn wake_create(
+    pub async fn automation_create(
         &self,
         engine: &Engine,
         who: &CliCaller,
-        request: WakeRequest,
+        request: AutomationRequest,
         key: String,
     ) -> Result<Reply, DurableError> {
         engine.resume();
-        let task = WakeTask::new(self.deps().clone(), self.generation_task().clone());
+        let task = AutomationTask::new(self.deps().clone(), self.generation_task().clone());
         let who = who.clone();
         engine
             .commit(move |tx| {
@@ -262,7 +262,8 @@ impl Harness {
                     if let Some(refused) = check_run(tx, &who).await? {
                         return Ok(refused);
                     }
-                    let reply = wake::create(tx, &task, who.conversation, who.run, request).await?;
+                    let reply =
+                        automation::create(tx, &task, who.conversation, who.run, request).await?;
                     // 被限额拒绝的不记：条件变了（先删一个）之后同一条命令该能成。
                     if !reply.is_error {
                         remember(tx, who.conversation, &key, &reply).await?;
@@ -275,7 +276,7 @@ impl Harness {
 
     /// `komo automation remove` 一个一次性的：`scope` 给了（Run 里）只认自己会话登记的。已经触发或取消的
     /// 不算失败，答它怎么结束的。
-    pub async fn wake_cancel(
+    pub async fn automation_cancel(
         &self,
         engine: &Engine,
         scope: Option<ConversationId>,
@@ -286,7 +287,7 @@ impl Harness {
         let (reply, aborts) = engine
             .commit(move |tx| {
                 Box::pin(async move {
-                    let Some(record) = wake::find_in_tx(tx, &candidates, scope).await? else {
+                    let Some(record) = automation::find_in_tx(tx, &candidates, scope).await? else {
                         return Ok((
                             Reply::error(format!("#{wanted} 不是这里登记的一次性 automation")),
                             Vec::new(),
@@ -294,20 +295,20 @@ impl Harness {
                     };
                     let title = record.title.clone().unwrap_or_else(|| record.note.clone());
                     let reply = match record.state {
-                        WakeState::Pending => Reply::ok(
+                        AutomationState::Pending => Reply::ok(
                             format!("已取消 #{}", record.handle()),
                             serde_json::json!({ "handle": record.handle() }),
                         ),
-                        WakeState::Fired { .. } => Reply::ok(
+                        AutomationState::Fired { .. } => Reply::ok(
                             format!("不用取消了：#{}「{title}」已经触发过了", record.handle()),
                             serde_json::json!({ "handle": record.handle(), "already": "fired" }),
                         ),
-                        WakeState::Cancelled { .. } => Reply::ok(
+                        AutomationState::Cancelled { .. } => Reply::ok(
                             format!("不用取消了：#{}「{title}」已经取消了", record.handle()),
                             serde_json::json!({ "handle": record.handle(), "already": "cancelled" }),
                         ),
                     };
-                    let aborts = wake::cancel_in_tx(tx, Some(record.id), None).await?;
+                    let aborts = automation::cancel_in_tx(tx, Some(record.id), None).await?;
                     Ok((reply, aborts))
                 })
             })
@@ -319,7 +320,7 @@ impl Harness {
     }
 
     /// 删会话、任务停下时：这些 conversation 名下 pending 的一次性唤醒标成取消、任务停掉。幂等。
-    pub async fn cancel_wakes(
+    pub async fn cancel_automations(
         &self,
         engine: &Engine,
         conversations: &[ConversationId],
@@ -327,7 +328,9 @@ impl Harness {
         let conversations = conversations.to_vec();
         let aborts = engine
             .commit(move |tx| {
-                Box::pin(async move { wake::cancel_in_tx(tx, None, Some(&conversations)).await })
+                Box::pin(
+                    async move { automation::cancel_in_tx(tx, None, Some(&conversations)).await },
+                )
             })
             .await?;
         for task in &aborts {

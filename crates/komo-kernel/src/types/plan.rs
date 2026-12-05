@@ -317,7 +317,6 @@ impl ExecutionPlan {
     pub fn paths(&self) -> impl Iterator<Item = &std::path::Path> {
         self.targets.iter().filter_map(|target| target.path())
     }
-
 }
 
 #[cfg(test)]

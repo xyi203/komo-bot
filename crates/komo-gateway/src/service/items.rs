@@ -9,15 +9,15 @@ use std::collections::{BTreeMap, HashMap};
 use komo_kernel::cron::JobStatus;
 use komo_kernel::durable::ConversationId;
 use komo_kernel::protocol::http::{
-    ErrorCode, MatterAsk, MatterDisplay, MatterNote, MatterStatus, TaskSource, TaskState,
+    ErrorCode, ItemAsk, ItemDisplay, ItemNote, ItemStatus, TaskSource, TaskState,
 };
 use komo_kernel::types::handle::{parse_handle, short_handle};
-use komo_kernel::types::ids::{CronJobId, MatterId, SessionId};
-use komo_kernel::types::matter::{Matter, MatterState, MatterTrigger};
+use komo_kernel::types::ids::{CronJobId, ItemId, SessionId};
+use komo_kernel::types::item::{Item, ItemState, ItemTrigger};
 use komo_runtime::durable::harness::Answered;
+use komo_runtime::durable::harness::orchestration::automation;
 use komo_runtime::durable::harness::orchestration::item;
 use komo_runtime::durable::harness::orchestration::monitor;
-use komo_runtime::durable::harness::orchestration::wake;
 use komo_runtime::durable::harness::task_doc;
 
 use super::durable::DurableCore;
@@ -31,16 +31,13 @@ fn store<T>(result: Result<T, komo_runtime::durable::error::DurableError>) -> Op
 }
 
 /// 评论日志，最早的在前。
-pub(crate) async fn notes_of(
-    core: &DurableCore,
-    id: &MatterId,
-) -> OperationResult<Vec<MatterNote>> {
+pub(crate) async fn notes_of(core: &DurableCore, id: &ItemId) -> OperationResult<Vec<ItemNote>> {
     store(item::notes_of(&*core.storage, id.as_str()).await)
 }
 
 /// 登记里的唤醒，一次读完：`waiting` 的事项很少，不为每条各读一遍。
 struct Registries {
-    wakes: Vec<wake::WakeRecord>,
+    wakes: Vec<automation::AutomationRecord>,
     monitors: Vec<monitor::MonitorRecord>,
     jobs: Vec<komo_kernel::cron::CronJob>,
 }
@@ -48,13 +45,13 @@ struct Registries {
 impl Registries {
     async fn load(state: &GatewayState, core: &DurableCore) -> OperationResult<Self> {
         Ok(Registries {
-            wakes: store(wake::list(&*core.storage).await)?,
+            wakes: store(automation::list(&*core.storage).await)?,
             monitors: store(monitor::list(&*core.storage).await)?,
             jobs: state.cron.list().await?,
         })
     }
 
-    fn wake(&self, handle: &str) -> Option<&wake::WakeRecord> {
+    fn wake(&self, handle: &str) -> Option<&automation::AutomationRecord> {
         let ids = parse_handle(handle);
         self.wakes.iter().find(|record| ids.contains(&record.id))
     }
@@ -85,43 +82,43 @@ async fn worker_alive(core: &DurableCore, handle: &str) -> OperationResult<bool>
 async fn trigger_alive(
     core: &DurableCore,
     registries: &Registries,
-    trigger: &MatterTrigger,
+    trigger: &ItemTrigger,
 ) -> OperationResult<bool> {
     Ok(match trigger {
-        MatterTrigger::Wake { wake, .. } => registries
+        ItemTrigger::Wake { wake, .. } => registries
             .wake(wake)
-            .is_some_and(wake::WakeRecord::is_pending),
-        MatterTrigger::Monitor { monitor, .. } => registries
+            .is_some_and(automation::AutomationRecord::is_pending),
+        ItemTrigger::Monitor { monitor, .. } => registries
             .monitor(monitor)
             .is_some_and(monitor::MonitorRecord::is_live),
-        MatterTrigger::Cron { job } => registries
+        ItemTrigger::Cron { job } => registries
             .jobs
             .iter()
             .any(|have| have.id == *job && have.status == JobStatus::Active),
-        MatterTrigger::Task { handle } => worker_alive(core, handle).await?,
+        ItemTrigger::Task { handle } => worker_alive(core, handle).await?,
     })
 }
 
-fn display_of(matter: &Matter, asking: bool, working: bool) -> MatterDisplay {
+fn display_of(matter: &Item, asking: bool, working: bool) -> ItemDisplay {
     match matter.state {
-        MatterState::Done => MatterDisplay::Done,
-        MatterState::Dropped => MatterDisplay::Canceled,
-        MatterState::Retired => MatterDisplay::Retired,
-        _ if asking => MatterDisplay::NeedsYou,
-        MatterState::Waiting => MatterDisplay::Waiting,
-        MatterState::Parked => MatterDisplay::Parked,
-        MatterState::Active if working => MatterDisplay::InProgress,
-        MatterState::Active => MatterDisplay::Planned,
+        ItemState::Done => ItemDisplay::Done,
+        ItemState::Dropped => ItemDisplay::Canceled,
+        ItemState::Retired => ItemDisplay::Retired,
+        _ if asking => ItemDisplay::NeedsYou,
+        ItemState::Waiting => ItemDisplay::Waiting,
+        ItemState::Parked => ItemDisplay::Parked,
+        ItemState::Active if working => ItemDisplay::InProgress,
+        ItemState::Active => ItemDisplay::Planned,
     }
 }
 
 /// 一批事项读出来的状态，和这批事项里在等你的问题（最早的在前）。
 pub(crate) async fn statuses(
     state: &GatewayState,
-    matters: &[Matter],
-) -> OperationResult<(BTreeMap<String, MatterStatus>, Vec<MatterAsk>)> {
+    matters: &[Item],
+) -> OperationResult<(BTreeMap<String, ItemStatus>, Vec<ItemAsk>)> {
     let core = state.core()?;
-    let mut open: HashMap<String, MatterNote> = HashMap::new();
+    let mut open: HashMap<String, ItemNote> = HashMap::new();
     let mut ordered = Vec::new();
     for (item, note) in store(item::open_asks(&*core.storage).await)? {
         ordered.push((item.clone(), note.clone()));
@@ -130,7 +127,7 @@ pub(crate) async fn statuses(
     let working = core.running_goals().await?;
     let registries = if matters
         .iter()
-        .any(|matter| matter.state == MatterState::Waiting)
+        .any(|matter| matter.state == ItemState::Waiting)
     {
         Some(Registries::load(state, core).await?)
     } else {
@@ -143,7 +140,7 @@ pub(crate) async fn statuses(
             .get(matter.id.as_str())
             .cloned()
             .filter(|_| !matter.state.is_closed());
-        let mut status = MatterStatus {
+        let mut status = ItemStatus {
             display: display_of(
                 matter,
                 question.is_some(),
@@ -152,7 +149,7 @@ pub(crate) async fn statuses(
             no_wake: false,
             question,
         };
-        if let (MatterState::Waiting, Some(registries)) = (matter.state, &registries) {
+        if let (ItemState::Waiting, Some(registries)) = (matter.state, &registries) {
             let mut alive = false;
             for trigger in &matter.triggers {
                 if trigger_alive(core, registries, trigger).await? {
@@ -165,7 +162,7 @@ pub(crate) async fn statuses(
         out.insert(matter.id.as_str().to_owned(), status);
     }
 
-    let tracked: HashMap<&str, &Matter> = matters
+    let tracked: HashMap<&str, &Item> = matters
         .iter()
         .filter(|matter| !matter.state.is_closed())
         .map(|matter| (matter.id.as_str(), matter))
@@ -174,7 +171,7 @@ pub(crate) async fn statuses(
         .into_iter()
         .filter_map(|(item, question)| {
             let matter = tracked.get(item.as_str())?;
-            Some(MatterAsk {
+            Some(ItemAsk {
                 matter: matter.id.clone(),
                 title: matter.title.clone(),
                 question,
@@ -191,8 +188,8 @@ pub(crate) async fn resolve_wake(
     state: &GatewayState,
     scope: Option<ConversationId>,
     raw: &str,
-    id: &MatterId,
-) -> OperationResult<MatterTrigger> {
+    id: &ItemId,
+) -> OperationResult<ItemTrigger> {
     let core = state.core()?;
     let raw = raw.trim();
     let session_of = |conversation: ConversationId| async move {
@@ -227,7 +224,7 @@ pub(crate) async fn resolve_wake(
         let session = session_of(record.conversation)
             .await?
             .ok_or_else(|| not_here("monitor", handle))?;
-        return Ok(MatterTrigger::Monitor {
+        return Ok(ItemTrigger::Monitor {
             session,
             monitor: record.handle(),
         });
@@ -242,7 +239,7 @@ pub(crate) async fn resolve_wake(
             if scope.is_some_and(|c| doc.parent != c) || !worker_alive(core, handle).await? {
                 break;
             }
-            return Ok(MatterTrigger::Task {
+            return Ok(ItemTrigger::Task {
                 handle: short_handle(child.get()),
             });
         }
@@ -263,7 +260,7 @@ pub(crate) async fn resolve_wake(
         let session = session_of(record.conversation)
             .await?
             .ok_or_else(|| not_here("automation", handle))?;
-        return Ok(MatterTrigger::Wake {
+        return Ok(ItemTrigger::Wake {
             session,
             wake: record.handle(),
         });
@@ -273,7 +270,7 @@ pub(crate) async fn resolve_wake(
         .iter()
         .find(|job| job.id.as_str() == handle && job.status == JobStatus::Active)
     {
-        return Ok(MatterTrigger::Cron {
+        return Ok(ItemTrigger::Cron {
             job: CronJobId::from_raw(job.id.as_str()),
         });
     }
@@ -283,7 +280,7 @@ pub(crate) async fn resolve_wake(
 /// 还有 worker 在跑且带着这个 Item：`item done` 要 `--force`。返回它们的短号。
 pub(crate) async fn running_workers(
     core: &DurableCore,
-    id: &MatterId,
+    id: &ItemId,
 ) -> OperationResult<Vec<String>> {
     let page = core
         .task_page_for_goal(false, Some(id), None, None)
@@ -299,7 +296,7 @@ pub(crate) async fn running_workers(
 
 /// 一次性唤醒抬头里的 Item 摘要（`docs/lean.md` §6.3）：标题、状态、等什么、完成标准、最近一条评论。
 /// 被唤醒时可能已隔多轮甚至压缩过，模型要靠它想起当初为什么登记。
-pub(crate) fn item_brief(matter: &Matter, last: Option<&MatterNote>) -> String {
+pub(crate) fn item_brief(matter: &Item, last: Option<&ItemNote>) -> String {
     let flat = |text: &str| text.replace(['\r', '\n'], " ");
     let mut parts = vec![
         format!("Item {}「{}」", matter.id, flat(&matter.title)),
@@ -331,7 +328,7 @@ pub(crate) fn clean_text(what: &str, raw: &str, max: usize) -> OperationResult<S
             "{what} {chars} 字，超过 {max}：写短一点"
         )));
     }
-    if komo_matters::looks_like_secret(text) {
+    if komo_items::looks_like_secret(text) {
         return Err(OperationError::invalid(format!(
             "{what}里像是有密钥、令牌或密码，不记：去掉后再写"
         )));
@@ -344,7 +341,7 @@ pub(crate) const MAX_ANSWER_CHARS: usize = 500;
 /// 主人答复一个问题（网页、终端、推送通知与 Telegram 按钮都走这里）：写答复评论并唤醒提问的会话。
 pub(crate) async fn answer_question(
     state: &GatewayState,
-    id: &MatterId,
+    id: &ItemId,
     question: &str,
     answer: &str,
     key: Option<String>,
@@ -353,7 +350,7 @@ pub(crate) async fn answer_question(
         .matters
         .get(id)
         .await
-        .map_err(super::matters::failure)?;
+        .map_err(super::item_ops::failure)?;
     let answer = clean_text("答复", answer, MAX_ANSWER_CHARS)?;
     let core = state.core()?;
     let answered = store(
@@ -372,7 +369,7 @@ pub(crate) async fn answer_question(
 }
 
 /// 问了主人一个问题：推到浏览器（带选项按钮）和 Telegram（带内联按钮）。点一个按钮等同于 `item answer`。
-pub(crate) fn notify_question(state: &GatewayState, matter: &Matter, question: &MatterNote) {
+pub(crate) fn notify_question(state: &GatewayState, matter: &Item, question: &ItemNote) {
     state.notify_operator(PushMessage {
         title: "Komo 在等你".to_owned(),
         body: format!("{}：{}", matter.title, question.body),
@@ -391,20 +388,20 @@ mod tests {
     use super::*;
     use jiff::Timestamp;
     use komo_kernel::protocol::http::NoteKind;
-    use komo_kernel::types::matter::{MatterKind, NewMatter};
+    use komo_kernel::types::item::{ItemKind, NewItem};
 
-    fn goal() -> Matter {
-        let mut matter = NewMatter {
-            kind: MatterKind::Goal,
+    fn goal() -> Item {
+        let mut matter = NewItem {
+            kind: ItemKind::Goal,
             title: "owl 发布观察".into(),
             next: None,
             due: None,
             standard: None,
             done_means: Some("线上 5xx 低于 0.1% 持续 1h".into()),
         }
-        .build(MatterId::from_raw("i-3"), Timestamp::UNIX_EPOCH)
+        .build(ItemId::from_raw("i-3"), Timestamp::UNIX_EPOCH)
         .unwrap();
-        matter.state = MatterState::Waiting;
+        matter.state = ItemState::Waiting;
         matter.waiting_for = Some("CI 跑完".into());
         matter
     }
@@ -412,7 +409,7 @@ mod tests {
     /// 唤醒抬头里的 Item 摘要：标题、状态、等什么、完成标准、最近一条评论；没有评论就只有第一行。
     #[test]
     fn the_wake_brief_has_title_state_waiting_done_means_and_the_last_note() {
-        let note = MatterNote {
+        let note = ItemNote {
             id: "n2".into(),
             kind: NoteKind::Note,
             author: "operator".into(),

@@ -7,7 +7,7 @@ members = [
     "crates/komo-llm",
     "crates/komo-config",
     "crates/komo-tools",
-    "crates/komo-matters",
+    "crates/komo-items",
     "crates/komo-runtime",
     "crates/komo-gateway",
     "crates/komo-client",
@@ -32,7 +32,7 @@ komo-store = { path = "crates/komo-store" }
 komo-llm = { path = "crates/komo-llm" }
 komo-config = { path = "crates/komo-config" }
 komo-tools = { path = "crates/komo-tools" }
-komo-matters = { path = "crates/komo-matters" }
+komo-items = { path = "crates/komo-items" }
 komo-runtime = { path = "crates/komo-runtime" }
 komo-gateway = { path = "crates/komo-gateway", default-features = false }
 komo-client = { path = "crates/komo-client" }

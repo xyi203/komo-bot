@@ -9,8 +9,8 @@
 
 use komo_kernel::durable::context_edit::ContextListing;
 use komo_kernel::protocol::http::*;
-use komo_kernel::types::ids::{MatterId, RequestKey, RunId, SessionId, uuid_v7_at};
-use komo_kernel::types::matter::MatterVerb;
+use komo_kernel::types::ids::{ItemId, RequestKey, RunId, SessionId, uuid_v7_at};
+use komo_kernel::types::item::ItemVerb;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -759,7 +759,7 @@ impl KomoClient {
     // ---- /v1/matters ----
 
     /// 目标与领域的清单（`docs/goals.md` §4）。默认只列未结案的。
-    pub async fn matters(&self, query: &MatterListQuery) -> ClientResult<MatterListResponse> {
+    pub async fn matters(&self, query: &ItemListQuery) -> ClientResult<ItemListResponse> {
         let mut params: Vec<(&str, String)> = Vec::new();
         if let Some(kind) = &query.kind {
             params.push(("kind", kind.as_str().to_string()));
@@ -775,9 +775,9 @@ impl KomoClient {
 
     pub async fn matter(
         &self,
-        matter: &MatterId,
+        matter: &ItemId,
         session: Option<&SessionId>,
-    ) -> ClientResult<MatterDetail> {
+    ) -> ClientResult<ItemDetail> {
         let params: Vec<(&str, String)> = session
             .map(|session| ("session", session.to_string()))
             .into_iter()
@@ -786,16 +786,16 @@ impl KomoClient {
             .await
     }
 
-    pub async fn matter_add(&self, request: &MatterAddRequest) -> ClientResult<MatterDetail> {
+    pub async fn matter_add(&self, request: &ItemAddRequest) -> ClientResult<ItemDetail> {
         self.post("/v1/matters", request).await
     }
 
     pub async fn matter_act(
         &self,
-        matter: &MatterId,
-        verb: MatterVerb,
-        request: &MatterActionRequest,
-    ) -> ClientResult<MatterDetail> {
+        matter: &ItemId,
+        verb: ItemVerb,
+        request: &ItemActionRequest,
+    ) -> ClientResult<ItemDetail> {
         self.post(&format!("/v1/matters/{matter}/{verb}"), request)
             .await
     }
@@ -803,27 +803,27 @@ impl KomoClient {
     /// `komo item note|ask|answer`：评论、向主人提问、答复。
     pub async fn matter_note(
         &self,
-        matter: &MatterId,
-        request: &MatterNoteRequest,
-    ) -> ClientResult<MatterNoteReply> {
+        matter: &ItemId,
+        request: &ItemNoteRequest,
+    ) -> ClientResult<ItemNoteReply> {
         self.post(&format!("/v1/matters/{matter}/note"), request)
             .await
     }
 
     pub async fn matter_ask(
         &self,
-        matter: &MatterId,
-        request: &MatterAskRequest,
-    ) -> ClientResult<MatterNoteReply> {
+        matter: &ItemId,
+        request: &ItemAskRequest,
+    ) -> ClientResult<ItemNoteReply> {
         self.post(&format!("/v1/matters/{matter}/ask"), request)
             .await
     }
 
     pub async fn matter_answer(
         &self,
-        matter: &MatterId,
-        request: &MatterAnswerRequest,
-    ) -> ClientResult<MatterNoteReply> {
+        matter: &ItemId,
+        request: &ItemAnswerRequest,
+    ) -> ClientResult<ItemNoteReply> {
         self.post(&format!("/v1/matters/{matter}/answer"), request)
             .await
     }

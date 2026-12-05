@@ -10,7 +10,7 @@ pub mod delegate;
 pub mod digest;
 pub mod handle;
 pub mod ids;
-pub mod matter;
+pub mod item;
 pub mod memory;
 pub mod model;
 pub mod monitor;
@@ -32,7 +32,7 @@ pub use delegate::{
 };
 pub use digest::{ContentHash, sha256};
 pub use ids::{
-    AttemptId, CronJobId, EventId, ExecutorId, IdParseError, MatterId, MemoryId, OperationId,
+    AttemptId, CronJobId, EventId, ExecutorId, IdParseError, ItemId, MemoryId, OperationId,
     RequestKey, RunId, Seq, SessionId, ToolCallId, uuid_v7_at,
 };
 pub use memory::{
@@ -51,8 +51,7 @@ pub use refs::{
     PayloadRef, PublishedOutput, ToolResultBody, ToolResultStatus, VerifiedOutput,
 };
 pub use resource::{
-    OutputFile, ResourceMounts, ResourceUri, TargetRef, UriError,
-    artifact_uri, output_file_path,
+    OutputFile, ResourceMounts, ResourceUri, TargetRef, UriError, artifact_uri, output_file_path,
 };
 pub use status::{
     AttemptState, FinalEventRef, RetryCause, RunState, SessionState, ToolCallState, WaitReason,

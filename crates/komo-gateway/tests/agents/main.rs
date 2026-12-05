@@ -13,9 +13,7 @@
 //! 共用件在 `komo_gateway::service::test_support::harness`（真数据目录、真 `service::start`、
 //! 脚本化模型）。
 
-use komo_gateway::service::test_support::harness::{
-    FakeLlm, call_round,
-};
+use komo_gateway::service::test_support::harness::{FakeLlm, call_round};
 use komo_kernel::types::turn::{LlmError, Round, RoundInput, TurnRequest};
 
 mod durable_profile;

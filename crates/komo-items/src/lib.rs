@@ -1,8 +1,8 @@
 //! 目标与领域（`docs/goals.md`）的操作层，从 komo-memory 拆出（`docs/lean.md` §5.7）。
 //!
-//! [`manager::MatterManager`] 把请求规整成一次 `MatterChange`、按调用方决定要不要用户原话作证据，
-//! 再带着预期版本读改写。仓储在 kernel 的 `MatterRepo`（实现在 komo-store），状态机在 kernel 的
-//! `types::matter`。这里还放着两样与记忆共用的小东西：凭证粗筛（[`looks_like_secret`]、
+//! [`manager::ItemManager`] 把请求规整成一次 `ItemChange`、按调用方决定要不要用户原话作证据，
+//! 再带着预期版本读改写。仓储在 kernel 的 `ItemRepo`（实现在 komo-store），状态机在 kernel 的
+//! `types::item`。这里还放着两样与记忆共用的小东西：凭证粗筛（[`looks_like_secret`]、
 //! [`redact_secrets`]）与"这个 Run 里用户说的话"（[`run_user_evidence`]）。
 
 mod manager;
@@ -16,7 +16,7 @@ use komo_kernel::types::ids::{RunId, SessionId};
 use komo_kernel::types::memory::{Evidence, EvidenceRef, Provenance};
 use komo_kernel::types::plan::PlanSource;
 
-pub use manager::{Caller, MatterFailure, MatterManager};
+pub use manager::{Caller, ItemFailure, ItemManager};
 
 /// 事项文字的长度上限（字符）。
 pub const MAX_CONTENT_CHARS: usize = 300;

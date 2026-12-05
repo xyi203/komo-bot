@@ -20,11 +20,11 @@ use komo_runtime::durable::harness::orchestration::{Reply, monitor, task};
 use crate::http::error::{ApiFailure, ApiResult};
 use crate::service::durable::DurableCore;
 use crate::service::state::GatewayState;
-use komo_kernel::protocol::http::MatterActionRequest;
-use komo_kernel::types::ids::MatterId;
-use komo_kernel::types::matter::MatterTrigger;
-use komo_kernel::types::matter::{Matter, MatterKind, MatterVerb};
-use komo_matters::Caller as MatterCaller;
+use komo_items::Caller as ItemCaller;
+use komo_kernel::protocol::http::ItemActionRequest;
+use komo_kernel::types::ids::ItemId;
+use komo_kernel::types::item::ItemTrigger;
+use komo_kernel::types::item::{Item, ItemKind, ItemVerb};
 
 /// 调用方 Run 的身份，加上它所在的会话是什么种类。
 pub(super) struct Resolved {
@@ -136,14 +136,14 @@ async fn model_note(
 }
 
 /// `--item` 要是一个未结案的 Item（`docs/lean.md` §7.6）。
-async fn open_item(state: &GatewayState, raw: &str) -> ApiResult<Matter> {
-    let id = MatterId::from_raw(raw.trim());
+async fn open_item(state: &GatewayState, raw: &str) -> ApiResult<Item> {
+    let id = ItemId::from_raw(raw.trim());
     let matter = state
         .matters
         .get(&id)
         .await
-        .map_err(crate::service::matters::failure)?;
-    if matter.kind != MatterKind::Goal || matter.state.is_closed() {
+        .map_err(crate::service::item_ops::failure)?;
+    if matter.kind != ItemKind::Goal || matter.state.is_closed() {
         return Err(ApiFailure::new(
             ErrorCode::Conflict,
             format!(
@@ -454,17 +454,17 @@ pub(super) async fn monitor_start(
     let mut reply = command_reply(reply)?;
     // `--item`：监听挂进 Item 的触发器，Item 页上看得到它在不在跑。
     if let (Some(item), Some(handle)) = (item, reply.handle.clone()) {
-        let link = MatterActionRequest {
-            trigger: Some(MatterTrigger::Monitor {
+        let link = ItemActionRequest {
+            trigger: Some(ItemTrigger::Monitor {
                 session: request.caller.session.clone(),
                 monitor: handle,
             }),
-            ..MatterActionRequest::default()
+            ..ItemActionRequest::default()
         };
-        let who = MatterCaller::Operator;
+        let who = ItemCaller::Operator;
         if let Err(error) = state
             .matters
-            .apply(&item.id, MatterVerb::Link, &link, &who)
+            .apply(&item.id, ItemVerb::Link, &link, &who)
             .await
         {
             reply.text.push_str(&format!(

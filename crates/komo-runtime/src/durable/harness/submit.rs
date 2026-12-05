@@ -96,10 +96,12 @@ impl Harness {
         registry.install(Arc::new(self.tool.clone()));
         registry.install(Arc::new(self.generation.compaction().clone()));
         registry.install(Arc::new(super::orchestration::BackgroundTask));
-        registry.install(Arc::new(super::orchestration::wake::WakeTask::new(
-            self.deps.clone(),
-            self.generation.clone(),
-        )));
+        registry.install(Arc::new(
+            super::orchestration::automation::AutomationTask::new(
+                self.deps.clone(),
+                self.generation.clone(),
+            ),
+        ));
     }
 
     /// 给 `EngineOptions::hooks`：调度器自己写的结局（faulted / orphaned）的清理。

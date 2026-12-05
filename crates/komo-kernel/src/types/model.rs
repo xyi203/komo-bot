@@ -1,46 +1,29 @@
-//! 模型角色、effort 与向量空间（§13.3、§9.5）。
+//! 模型角色、effort 与价格（§13.3）。
 
 use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use super::digest::ContentHash;
 
-/// 三个角色各自独立解析配置，不互相继承运行时覆盖（§13.3）。
+/// 模型角色。只剩主对话：记忆提取与向量生成随内置记忆下线（`docs/lean.md` §5）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModelRole {
     /// 对话、计划、tool call 与任务输出。Session / Cron 可覆盖本角色。
     Main,
-    /// 记忆提取、去重和冲突整理。
-    Memory,
-    /// 记忆文本与检索查询的向量生成。不继承聊天模型。
-    Embedding,
 }
 
 impl ModelRole {
     pub fn as_str(self) -> &'static str {
         match self {
             ModelRole::Main => "models.default",
-            ModelRole::Memory => "memory.model",
-            ModelRole::Embedding => "memory.embedding",
         }
     }
 }
 
-/// 配置目录里一项模型的用途。用途与线上的具体协议是两件事：生成模型可以走
-/// Chat Completions 或 Responses，向量模型可以走 OpenAI `/embeddings` 或 Ollama
-/// `/api/embed`。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ModelType {
-    Completion,
-    Embedding,
-}
-
 /// 模型目录里的一项。配置文件里的 provider 继承已经在进入快照前解析完；运行时拿到
-/// 的永远是完整配置，不需要再知道继承规则。
+/// 的永远是完整配置，不需要再知道继承规则。目前只有 completion 一种（`type` 标签留着，旧快照照读）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CatalogModel {
@@ -50,54 +33,27 @@ pub enum CatalogModel {
         model_provider: Option<String>,
         config: ModelConfig,
     },
-    Embedding {
-        name: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        model_provider: Option<String>,
-        config: EmbeddingConfig,
-    },
 }
 
 impl CatalogModel {
-    pub fn model_type(&self) -> ModelType {
-        match self {
-            CatalogModel::Completion { .. } => ModelType::Completion,
-            CatalogModel::Embedding { .. } => ModelType::Embedding,
-        }
-    }
-
     pub fn name(&self) -> &str {
-        match self {
-            CatalogModel::Completion { name, .. } | CatalogModel::Embedding { name, .. } => name,
-        }
+        let CatalogModel::Completion { name, .. } = self;
+        name
     }
 
     pub fn model_provider(&self) -> Option<&str> {
-        match self {
-            CatalogModel::Completion { model_provider, .. }
-            | CatalogModel::Embedding { model_provider, .. } => model_provider.as_deref(),
-        }
+        let CatalogModel::Completion { model_provider, .. } = self;
+        model_provider.as_deref()
     }
 
     pub fn common(&self) -> &ModelConfig {
-        match self {
-            CatalogModel::Completion { config, .. } => config,
-            CatalogModel::Embedding { config, .. } => &config.model,
-        }
+        let CatalogModel::Completion { config, .. } = self;
+        config
     }
 
     pub fn completion(&self) -> Option<&ModelConfig> {
-        match self {
-            CatalogModel::Completion { config, .. } => Some(config),
-            CatalogModel::Embedding { .. } => None,
-        }
-    }
-
-    pub fn embedding(&self) -> Option<&EmbeddingConfig> {
-        match self {
-            CatalogModel::Completion { .. } => None,
-            CatalogModel::Embedding { config, .. } => Some(config),
-        }
+        let CatalogModel::Completion { config, .. } = self;
+        Some(config)
     }
 }
 
@@ -124,25 +80,13 @@ impl ModelCatalog {
     pub fn completion_mut(&mut self, alias: &str) -> Option<&mut ModelConfig> {
         match self.entries.get_mut(alias) {
             Some(CatalogModel::Completion { config, .. }) => Some(config),
-            _ => None,
-        }
-    }
-
-    pub fn embedding(&self, alias: &str) -> Option<&EmbeddingConfig> {
-        self.get(alias).and_then(CatalogModel::embedding)
-    }
-
-    pub fn embedding_mut(&mut self, alias: &str) -> Option<&mut EmbeddingConfig> {
-        match self.entries.get_mut(alias) {
-            Some(CatalogModel::Embedding { config, .. }) => Some(config),
-            _ => None,
+            None => None,
         }
     }
 
     pub fn completions(&self) -> impl Iterator<Item = (&str, &CatalogModel)> {
         self.entries
             .iter()
-            .filter(|(_, model)| model.model_type() == ModelType::Completion)
             .map(|(alias, model)| (alias.as_str(), model))
     }
 }
@@ -285,7 +229,7 @@ pub struct ModelConfig {
     #[serde(default = "default_timeout_secs")]
     pub timeout_secs: u64,
     /// 目录里 `model.<alias>.context_window`，解析 alias 时一并带上；随 `run.accepted`
-    /// 的快照冻结，Run 用它开始时的那个窗口。Embedding 永远是 `None`。
+    /// 的快照冻结，Run 用它开始时的那个窗口。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
     /// 百万 token 美元单价；未配时不显示成本、不做成本上限。
@@ -305,92 +249,6 @@ impl ModelConfig {
 
 fn default_timeout_secs() -> u64 {
     120
-}
-
-/// Embedding 在公共字段之外多出的三项（§13.3、§9.5）。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct EmbeddingConfig {
-    #[serde(flatten)]
-    pub model: ModelConfig,
-    /// 服务端同名模型的权重版本，由操作者指定。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub revision: Option<String>,
-    /// 省略时使用模型返回的维度，校验后固定到索引代次。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dimensions: Option<u32>,
-    /// 文档侧的输入前缀，例如 e5 的 `passage: `、bge 的 `Represent this sentence…`。
-    ///
-    /// §9.5：「查询与文档必须使用同一空间规定的模型与**各自**输入规则」，而这两条规则
-    /// 进空间指纹——同一个模型换了前缀就是另一个空间，旧向量不能拿来比。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub document_prefix: Option<String>,
-    /// 查询侧的输入前缀，例如 e5 的 `query: `。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub query_prefix: Option<String>,
-}
-
-/// 向量空间指纹（§9.5）。同维度不代表同一空间；凭证值不进入指纹。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(optional_fields))]
-pub struct EmbeddingSpace {
-    pub provider: String,
-    pub endpoint: String,
-    pub model: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub revision: Option<String>,
-    pub dimensions: u32,
-    /// 文本预处理版本。
-    pub preprocessing: String,
-    /// 文档 / 查询各自的前缀规则。
-    #[serde(default)]
-    pub document_prefix: String,
-    #[serde(default)]
-    pub query_prefix: String,
-    pub normalized: bool,
-    pub distance: DistanceRule,
-    /// 影响向量生成的 effort（接口支持时）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<Effort>,
-}
-
-impl EmbeddingSpace {
-    /// 指纹：整份结构的规范化哈希。两个空间只要有一个字段不同就不是同一个空间。
-    pub fn fingerprint(&self) -> ContentHash {
-        ContentHash::of_json(self).expect("EmbeddingSpace 的每个字段都可序列化")
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
-pub enum DistanceRule {
-    Cosine,
-}
-
-/// 文档侧还是查询侧——两者的输入规则不同，必须用同一空间规定的那一套（§9.5）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum InputKind {
-    Document,
-    Query,
-}
-
-/// 一条向量。存储时是 f32 + 维度 + 代次。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Vector(pub Vec<f32>);
-
-impl Vector {
-    pub fn dimensions(&self) -> usize {
-        self.0.len()
-    }
-
-    /// 校验：维度对得上、数值有限、范数非零（§9.5）。截断或结构错误的向量不接受。
-    pub fn is_usable(&self, expected_dimensions: u32) -> bool {
-        self.0.len() == expected_dimensions as usize
-            && self.0.iter().all(|v| v.is_finite())
-            && self.0.iter().any(|v| *v != 0.0)
-    }
 }
 
 /// 一次模型往返的用量。结果与用量都未知时保留未知标记，不能当成零（§8.5）。
@@ -514,30 +372,6 @@ mod tests {
     }
 
     #[test]
-    fn spaces_with_the_same_dimensions_but_different_models_are_different() {
-        let base = EmbeddingSpace {
-            provider: "openai_compatible".into(),
-            endpoint: "https://e/v1".into(),
-            model: "a".into(),
-            revision: None,
-            dimensions: 1024,
-            preprocessing: "v1".into(),
-            document_prefix: String::new(),
-            query_prefix: String::new(),
-            normalized: true,
-            distance: DistanceRule::Cosine,
-            effort: None,
-        };
-        let mut other = base.clone();
-        other.model = "b".into();
-        assert_ne!(base.fingerprint(), other.fingerprint());
-
-        let mut same_model_new_weights = base.clone();
-        same_model_new_weights.revision = Some("2026-09".into());
-        assert_ne!(base.fingerprint(), same_model_new_weights.fingerprint());
-    }
-
-    #[test]
     fn an_undeclared_effort_list_is_not_an_empty_one() {
         let mut config = ModelConfig {
             provider: "openai_compatible".into(),
@@ -576,38 +410,6 @@ mod tests {
         assert!(config.efforts.is_none());
         assert!(config.auth.is_none());
         assert_eq!(config.timeout_secs, 120);
-    }
-
-    #[test]
-    fn changing_an_input_prefix_changes_the_space() {
-        let base = EmbeddingSpace {
-            provider: "p".into(),
-            endpoint: "https://e/v1".into(),
-            model: "e5".into(),
-            revision: None,
-            dimensions: 1024,
-            preprocessing: "v1".into(),
-            document_prefix: "passage: ".into(),
-            query_prefix: "query: ".into(),
-            normalized: true,
-            distance: DistanceRule::Cosine,
-            effort: None,
-        };
-        let mut swapped = base.clone();
-        swapped.query_prefix = String::new();
-        assert_ne!(
-            base.fingerprint(),
-            swapped.fingerprint(),
-            "前缀是空间的一部分，不是调用处的装饰"
-        );
-    }
-
-    #[test]
-    fn a_truncated_or_zero_vector_is_not_usable() {
-        assert!(Vector(vec![0.1, 0.2]).is_usable(2));
-        assert!(!Vector(vec![0.1]).is_usable(2), "维度不符");
-        assert!(!Vector(vec![0.0, 0.0]).is_usable(2), "零范数");
-        assert!(!Vector(vec![f32::NAN, 0.2]).is_usable(2), "非有限数值");
     }
 
     #[test]

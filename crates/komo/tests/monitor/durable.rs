@@ -173,24 +173,27 @@ async fn lines_printed_while_an_event_is_being_handled_are_merged_into_the_next(
     gateway.stop().await;
 }
 
-/// `monitor_stop` 终止进程组，之后不再交回结束消息；给错句柄时列出还在跑的那些。
+/// 操作者停监听（`komo monitor stop`）终止进程组、登记 `ended{stopped}`；再停一次是幂等的；句柄不对是 404。
 #[tokio::test]
-async fn stopping_kills_the_script_and_reports_nothing_more() {
+async fn stopping_kills_the_script_and_is_idempotent() {
     let llm = MonitorLlm::new(Duration::ZERO);
     let mut gateway = start(&llm, None).await;
 
     let marker = gateway.home.join("still-running");
-    let (session, id) = arm(
+    let (_session, id) = arm(
         &gateway,
         &format!("while true; do touch {}; sleep 0.2; done", marker.display()),
     )
     .await;
 
-    let reply = say(&gateway, &session, "stop-wrong", "停：beef").await;
-    assert!(reply.contains(&format!("#{id}「测试监听」")), "{reply}");
-
-    let reply = say(&gateway, &session, "stop", &format!("停：{id}")).await;
-    assert!(reply.contains(&format!("已停止监听 #{id}")), "{reply}");
+    let (code, _) = gateway
+        .post("/v1/monitors/beef/stop", serde_json::json!({}))
+        .await;
+    assert_eq!(code, 404, "句柄对不上");
+    let (code, body) = gateway
+        .post(&format!("/v1/monitors/{id}/stop"), serde_json::json!({}))
+        .await;
+    assert_eq!(code, 200, "{body}");
 
     // 进程组没了：标记文件不再被刷新。
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -198,13 +201,10 @@ async fn stopping_kills_the_script_and_reports_nothing_more() {
     tokio::time::sleep(Duration::from_millis(800)).await;
     assert!(!marker.exists(), "停掉之后脚本还在跑");
 
-    let reply = say(&gateway, &session, "stop-again", &format!("停：{id}")).await;
-    assert!(reply.contains("已经停掉了"), "再停一次是幂等的：{reply}");
-
-    assert!(
-        submissions_keyed(&gateway, "monitor-end:").await.is_empty(),
-        "模型自己停的，不该再交回结束消息"
-    );
+    let (code, body) = gateway
+        .post(&format!("/v1/monitors/{id}/stop"), serde_json::json!({}))
+        .await;
+    assert_eq!(code, 200, "再停一次是幂等的：{body}");
     let records = registry(&gateway).await;
     assert_eq!(ended_reason(&records[0]), Some("stopped"), "{records:?}");
 
@@ -305,8 +305,10 @@ async fn the_task_list_counts_live_monitors_and_drops_to_zero_after_stop() {
 
     assert_eq!(monitors_of(&gateway, &session).await, 1);
 
-    let reply = say(&gateway, &session, "stop", &format!("停：{id}")).await;
-    assert!(reply.contains(&format!("已停止监听 #{id}")), "{reply}");
+    let (code, body) = gateway
+        .post(&format!("/v1/monitors/{id}/stop"), serde_json::json!({}))
+        .await;
+    assert_eq!(code, 200, "{body}");
     assert_eq!(monitors_of(&gateway, &session).await, 0);
 
     gateway.stop().await;
@@ -341,29 +343,21 @@ async fn deleting_the_session_stops_its_monitors_without_an_end_message() {
     gateway.stop().await;
 }
 
-/// 脚本自己退出之后才调 `monitor_stop`（处理上一条事件的 Run 与脚本收尾竞态）：答“已经结束了”
-/// 和怎么结束的，不算失败，也不说它“不在跑”。起因是 session `01a153c3` seq 3578。
+/// 脚本自己退出之后才停（处理上一条事件的 Run 与脚本收尾竞态）：停一个已经结束的监听答它现在的样子
+/// （已结束，原因是脚本退出），不算失败。起因是 session `01a153c3` seq 3578。
 #[tokio::test]
 async fn stopping_a_monitor_that_already_exited_says_how_it_ended() {
     let llm = MonitorLlm::new(Duration::ZERO);
     let mut gateway = start(&llm, None).await;
 
-    let (session, id) = arm(&gateway, "sleep 0.5; exit 0").await;
+    let (_session, id) = arm(&gateway, "sleep 0.5; exit 0").await;
     wait_keyed(&gateway, "monitor-end:", Duration::from_secs(20)).await;
 
-    let reply = say(&gateway, &session, "stop-late", &format!("停：{id}")).await;
-    assert!(
-        reply.contains(&format!(
-            "不用停了：监听 #{id}「测试监听」已结束：脚本退出（exit=0）"
-        )),
-        "{reply}"
-    );
-    assert!(!reply.contains("停不了"), "{reply}");
-
-    // 别的会话用同一个句柄停不到它。
-    let other = open_session(&gateway).await;
-    let reply = say(&gateway, &other, "stop-other", &format!("停：{id}")).await;
-    assert!(reply.contains("停不了"), "{reply}");
+    let (code, body) = gateway
+        .post(&format!("/v1/monitors/{id}/stop"), serde_json::json!({}))
+        .await;
+    assert_eq!(code, 200, "{body}");
+    assert!(body.contains("exit"), "原因是脚本退出：{body}");
 
     gateway.stop().await;
 }
@@ -588,12 +582,8 @@ async fn a_monitor_event_interjects_into_the_still_running_host() {
                 0 => call_round(
                     1,
                     "pc-monitor",
-                    "monitor",
-                    serde_json::json!({
-                        "command": "echo tick; while true; do sleep 1; done",
-                        "title": "测试监听",
-                        "timeout_minutes": 2
-                    }),
+                    "bash",
+                    super::start_command("echo tick; while true; do sleep 1; done", super::Flag::None),
                 ),
                 1 => {
                     self.waiting.notify_one();

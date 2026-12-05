@@ -82,9 +82,6 @@ tokio = { version = "1.53.2", default-features = false, features = [
 
 # §13.4：仅 gateway。
 axum = "0.8.9"
-tower-http = { version = "0.7.1", default-features = false, features = [
-    "cors",
-] }
 
 # §13.4：仅 bin。
 clap = { version = "4.6.7", features = ["derive"] }
@@ -101,11 +98,9 @@ flate2 = { version = "1", default-features = false, features = [
 ] }
 tar = "0.4"
 
-# §13.4：`rg` 工具用的搜索库——就是 ripgrep 那个仓库拆出来的书，**不起子进程、没有外部
-# 二进制依赖**。默认特性集是空的（pcre2 / simd-accel 都不开），写出来是为了钉住这一点：
-# 换引擎（PCRE2）会改掉"正则语法 = Rust regex"这个对模型可见的契约。
+# §13.4：komo-llm 里按模式匹配报错文本用的 ripgrep 拆出来的库。默认特性集是空的
+# （pcre2 / simd-accel 都不开）。
 grep = { version = "0.4", default-features = false }
-ignore = { version = "0.4", default-features = false }
 
 # §13.4：仅 komo-kernel 的 `ts` feature（默认关）：协议类型 → TypeScript，生成物提交在
 # `packages/protocol`（docs/clients.md D3）。只开 serde 属性兼容，不开 chrono / uuid 等类型适配。

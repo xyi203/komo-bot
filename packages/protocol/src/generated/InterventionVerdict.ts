@@ -5,4 +5,4 @@
  * 就再也纠不回来（§7.5）。`Satisfied` 说的是"核对之后目标已经是那个样子"，不是"我相信
  * 它跑过了"。
  */
-export type InterventionVerdict = "satisfied" | "not_performed" | "resolve" | "abandon" | "approve" | "reject";
+export type InterventionVerdict = "satisfied" | "not_performed" | "resolve" | "abandon";

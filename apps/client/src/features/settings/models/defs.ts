@@ -2,17 +2,11 @@ import type { ConfigModelsResponse, ProviderEntry } from "@komo/protocol";
 import { m } from "@/paraglide/messages.js";
 
 // 「模型」一节的静态知识：预设提供商、协议、类型判断（docs/web.md §15）。
-// provider 就是一组。类型（对话 / 嵌入）由协议看出来：嵌入组的协议是向量那两种，组里挂的都是向量模型。
+// provider 就是一组，里面挂的都是对话模型（向量模型随内置记忆下线）。
 
-export type Kind = "completion" | "embedding";
-
-export const EMBED_BACKENDS = ["ollama_embeddings", "embeddings"] as const;
 export const COMPLETION_BACKENDS = ["responses", "chat_completions", "anthropic_messages"] as const;
 
-export const isEmbedBackend = (backend: string | undefined): boolean => !!backend && (EMBED_BACKENDS as readonly string[]).includes(backend);
-export const kindOf = (provider: { api_backend?: string } | undefined): Kind => (isEmbedBackend(provider?.api_backend) ? "embedding" : "completion");
-
-/** 协议的显示名。前三个是协议本身的名字，不翻；两个向量协议带了"嵌入"二字，要翻。 */
+/** 协议的显示名：协议本身的名字，不翻。 */
 export function backendName(backend: string | undefined): string {
   switch (backend) {
     case "responses":
@@ -21,10 +15,6 @@ export function backendName(backend: string | undefined): string {
       return "OpenAI Chat Completions";
     case "anthropic_messages":
       return "Anthropic Messages";
-    case "embeddings":
-      return m.models_backend_embeddings();
-    case "ollama_embeddings":
-      return m.models_backend_ollama_embeddings();
     default:
       return backend ?? m.models_backend_unset();
   }
@@ -61,7 +51,6 @@ export interface Row {
   alias?: string;
   model: string;
   name: string;
-  dimensions?: string;
   context_window?: string;
   effort?: string;
   efforts?: string;
@@ -83,16 +72,11 @@ export interface Draft {
   fetching: boolean;
 }
 
-/** 打开表单时把 provider 与它挂着的同类模型抄进草稿。 */
+/** 打开表单时把 provider 与它挂着的模型抄进草稿。 */
 export function providerDraft(config: ConfigModelsResponse, provider: ProviderEntry | null): Draft {
-  const kind = kindOf(provider ?? undefined);
   const rows: Row[] = !provider
     ? [{ model: "", name: "" }]
-    : kind === "embedding"
-      ? (config.embeddings ?? [])
-          .filter((e) => e.provider === provider.id)
-          .map((e) => ({ alias: e.alias, model: e.model, name: e.name ?? "", dimensions: e.dimensions != null ? String(e.dimensions) : "" }))
-      : config.models
+    : config.models
           .filter((model) => model.provider === provider.id)
           .map((model) => ({
             alias: model.alias,

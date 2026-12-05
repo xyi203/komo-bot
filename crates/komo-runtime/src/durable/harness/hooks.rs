@@ -129,10 +129,8 @@ pub struct ToolEnv {
     /// 的长 `bash` 提前转后台。`None` = 没人会举（任务会话、cron、测试替身）；嵌套调用不用它。
     pub interjected: Option<InterjectSignal>,
     /// 对话会话里直接受理的 Run（`bash` 拒绝 10 秒以上的 `sleep`）。不是的（任务会话、cron）
-    /// 一律无人值守：调对外工具要先确认（`docs/confirm.md` §3）。
+    /// 一律无人值守：被点名的对外工具直接拒绝（`docs/confirm.md`）。
     pub conversation: bool,
-    /// 无人值守的 Run 调对外工具时，确认卡等多久（`[execution] confirm_timeout_mins`）。
-    pub confirm_timeout: Duration,
     /// 这个 Session 的工具输出目录（`tool-output/{conversation}/{tool_task}/{attempt}/`）。
     pub outputs: Arc<dyn ToolOutputStore>,
     /// 图片引用 → 字节（组请求时读回，§3.5）。
@@ -214,11 +212,6 @@ impl ToolSet {
         } else {
             None
         }
-    }
-
-    /// 能力面里有 `bash`、这个工具表也装着它：`then_run` 的放行问它。
-    pub fn can_run_commands(&self) -> bool {
-        self.get("bash").is_some()
     }
 
     /// 交给模型的工具声明：只有 `codemode`（`docs/lean.md` §2.1）。能力面里的其余工具都在脚本里调，

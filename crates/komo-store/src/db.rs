@@ -1033,9 +1033,8 @@ mod tests {
             );
         }
 
-        use komo_kernel::cron::{CronJob, JobStatus, OverlapPolicy, TimeZone, Trigger};
-        use komo_kernel::traits::{CronRepo, MatterRepo};
-        use komo_kernel::types::ids::{CronJobId, MatterId};
+        use komo_kernel::traits::MatterRepo;
+        use komo_kernel::types::ids::MatterId;
         let matters = crate::repos::matter::TursoMatterRepo::new(db.clone());
         let old = matters
             .get(&MatterId::from_raw("g-old"))
@@ -1043,47 +1042,6 @@ mod tests {
             .unwrap()
             .expect("旧行还在");
         assert_eq!(old.description, None);
-        let cron = crate::repos::cron::TursoCronRepo::new(db);
-        assert!(
-            cron.get(&CronJobId::from_raw("g-old"))
-                .await
-                .unwrap()
-                .is_none(),
-            "旧行没有定时"
-        );
-        // 旧行上设定时、被调度器读到：新列真的读写得通。
-        let at = jiff::Timestamp::now();
-        cron.put(CronJob {
-            id: CronJobId::from_raw("g-old"),
-            name: String::new(),
-            version: 1,
-            trigger: Trigger::Cron {
-                expr: "0 3 * * *".into(),
-                tz: TimeZone::utc(),
-            },
-            prompt: String::new(),
-            command: Some("tar czf /tmp/backup.tgz /data".into()),
-            workdir: None,
-            status: JobStatus::Active,
-            overlap: OverlapPolicy::Skip,
-            model: None,
-            effort: None,
-            skills: vec![],
-            max_rounds: None,
-            notify: Default::default(),
-            next_run_at: Some(at - jiff::SignedDuration::from_mins(1)),
-            last_error: None,
-            item: None,
-        })
-        .await
-        .unwrap();
-        let due = cron.due(at).await.unwrap();
-        assert_eq!(due.len(), 1);
-        assert_eq!(due[0].name, "旧事项", "名字是目标的标题");
-        assert_eq!(
-            due[0].command.as_deref(),
-            Some("tar czf /tmp/backup.tgz /data")
-        );
     }
 
     /// `triggers`（P1e）在旧形状的 matters 表上补得回来，旧行读出来是没有触发器。
@@ -1231,7 +1189,7 @@ mod tests {
     }
 
     /// `cron_jobs.command`（命令直跑模式，Cron 加法字段）在**旧形状**的表上补得回来，
-    /// 旧行读成 `None`（这一列本来就没有），命令 Job 经回填逐字进到目标的定时里。
+    /// 旧行读成 `None`（这一列本来就没有）。表已退役，只验证补列机制。
     #[tokio::test]
     async fn the_command_column_is_added_to_an_existing_cron_jobs_table_and_round_trips() {
         let dir = tempfile::tempdir().unwrap();
@@ -1247,61 +1205,13 @@ mod tests {
             "旧形状没落盘：{before:?}"
         );
 
-        let db = Db::connect(&path).await.unwrap();
+        Db::connect(&path).await.unwrap();
         let after = plain_columns(&path, "cron_jobs").await;
         assert!(
             after.iter().any(|name| name == "command"),
             "补回来了，而且落盘：{after:?}"
         );
 
-        // 命令 Job 逐字往返：新列既补得回来，也真的读写得通——回填（读 `cron_jobs`）要用它。
-        use crate::models::CronJobRow;
-        use komo_kernel::traits::CronRepo;
-        use komo_kernel::types::ids::CronJobId;
-        db.with_write_retry(|ex| {
-            Box::pin(async move {
-                toasty::create!(CronJobRow {
-                    id: "job-cmd",
-                    name: "backup",
-                    version: 1,
-                    trigger: r#"{"kind":"cron","expr":"0 3 * * *","tz":"UTC"}"#,
-                    prompt: "",
-                    command: Some("tar czf /tmp/backup.tgz /data".to_string()),
-                    workdir: None::<String>,
-                    status: "active",
-                    overlap: "skip",
-                    model: None::<String>,
-                    effort: None::<String>,
-                    skills: "[]",
-                    max_rounds: 0,
-                    notify: "always",
-                    next_run_at: 0,
-                    last_error: None::<String>,
-                    created_at: 0,
-                    updated_at: 0,
-                })
-                .exec(ex)
-                .await
-                .map_err(map_toasty)?;
-                Ok(())
-            }) as BoxFuture<'_, Result<(), StoreError>>
-        })
-        .await
-        .unwrap();
-        crate::repos::cron_backfill::backfill_cron_into_goals(&db)
-            .await
-            .unwrap();
-        let repo = crate::repos::cron::TursoCronRepo::new(db);
-        let read = repo
-            .get(&CronJobId::from_raw("job-cmd"))
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            read.command.as_deref(),
-            Some("tar czf /tmp/backup.tgz /data")
-        );
-        assert_eq!(read.prompt, "", "命令 Job 的 prompt 写空串");
     }
 
     /// 时间列是 unix 纳秒，`0` 是"未设置"。

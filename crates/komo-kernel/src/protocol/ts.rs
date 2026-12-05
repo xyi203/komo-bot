@@ -25,7 +25,7 @@ use super::{
     ConfigCheckResponse, ConfigEditResponse, ConfigEnvResponse, ConfigModelsResponse,
     ConfigReloadResponse, ConfigSettingsResponse, ConfigVersionRequest, CreateSessionRequest,
     DefaultModelRequest, DeleteSessionRequest, DeviceTokenRequest, DeviceTokenResponse,
-    EmbeddingUpsertRequest, EnabledRequest, EnvSetRequest, ErrorBody, EventPage, EventQuery,
+    EnabledRequest, EnvSetRequest, ErrorBody, EventPage, EventQuery,
     FileDiff, ForkSessionResponse, HealthResponse, InterventionAnswerRequest,
     InterventionAnswerResponse, InterventionListResponse, LocalLinkResponse, ManualCronRunResponse,
     MatterActionRequest, MatterAddRequest, MatterAnswerRequest, MatterAskRequest,
@@ -40,6 +40,12 @@ use super::{
     SubmitRunResponse, SuggestionActReply, SuggestionListResponse, TaskListResponse,
     UploadAttachmentResponse,
 };
+use super::nested::NestedCallView;
+use super::orchestrate::{
+    AreaMigrationResponse, AutomationCreateRequest, AutomationDetail, AutomationListResponse,
+    AutomationRun, AutomationRunsResponse, AutomationSummary, CommandReply,
+};
+use super::{LookAroundSetRequest, TidyUpSetRequest};
 
 /// `GET /v1/sessions/{id}/events` 与 SSE `event` 帧里一条事件的线上信封（[`crate::events::Event`] 的 JSON）。
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -131,7 +137,6 @@ pub fn export_all(dir: &Path) -> Result<(), String> {
     each(ConfigVersionRequest::export_all(&cfg))?;
     each(DefaultModelRequest::export_all(&cfg))?;
     each(ProviderUpsertRequest::export_all(&cfg))?;
-    each(EmbeddingUpsertRequest::export_all(&cfg))?;
     each(ModelUpsertRequest::export_all(&cfg))?;
     each(ProviderModelsRequest::export_all(&cfg))?;
     each(ProviderModelsResponse::export_all(&cfg))?;
@@ -144,6 +149,18 @@ pub fn export_all(dir: &Path) -> Result<(), String> {
     each(SkillsResponse::export_all(&cfg))?;
     each(SuggestionListResponse::export_all(&cfg))?;
     each(SuggestionActReply::export_all(&cfg))?;
+    // lean 阶段 6：网页的 automation 页、等待弹层、对话里 codemode 的子调用、主动看看与 Tidy-up 设置。
+    each(NestedCallView::export_all(&cfg))?;
+    each(CommandReply::export_all(&cfg))?;
+    each(AutomationSummary::export_all(&cfg))?;
+    each(AutomationListResponse::export_all(&cfg))?;
+    each(AutomationDetail::export_all(&cfg))?;
+    each(AutomationRun::export_all(&cfg))?;
+    each(AutomationRunsResponse::export_all(&cfg))?;
+    each(AutomationCreateRequest::export_all(&cfg))?;
+    each(AreaMigrationResponse::export_all(&cfg))?;
+    each(TidyUpSetRequest::export_all(&cfg))?;
+    each(LookAroundSetRequest::export_all(&cfg))?;
 
     let names: BTreeSet<String> = std::fs::read_dir(dir)
         .map_err(|error| error.to_string())?

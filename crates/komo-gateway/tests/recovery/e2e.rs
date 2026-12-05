@@ -10,10 +10,10 @@ use komo_kernel::types::status::RunState;
 
 use crate::{entries_json, start, until};
 
-/// 启动 komo 自动拉起 Gateway，模型调用 `write` 生成工作文件，在任务的后续步骤前重启 Gateway；
+/// 启动 komo 自动拉起 Gateway，模型调用 `edit` 改工作文件，在任务的后续步骤前重启 Gateway；
 /// **不打开 CLI 也自动接续原 run**，随后 resume 原会话查看结果，再读出原文件。
 ///
-/// "后续步骤前"：一轮里同时调 `write` 与 `gate`，`write` 做完、`gate` 停着时重启。没有结果的那次 `gate`
+/// "后续步骤前"：一轮里同时调 `edit` 与 `gate`，`edit` 做完、`gate` 停着时重启。没有结果的那次 `gate`
 /// 调用重启后落成 `uncertain`（不重跑），模型接着答完。"要人核对的调用"在新存储里没有停等（`WaitReason`
 /// 不再产生）——那一半由 `a_missing_blob_faults_the_tool_task_and_lists_it` 钉住；"结果丢失 → 不自动重跑"
 /// 由 `a_killed_bash_is_handed_to_the_model_as_interrupted` 钉住。
@@ -24,17 +24,20 @@ async fn the_first_end_to_end_acceptance() {
     let home = dir.path().to_path_buf();
     let made = home.join("workspaces").join("report.md");
 
-    // ── 1. 模型调用 write 生成工作文件，gate 把这一轮停在"后续步骤"之前，然后重启。
+    // ── 1. 模型调用 edit 改工作文件，gate 把这一轮停在"后续步骤"之前，然后重启。
     let llm = FakeLlm::new(vec![vec![
         multi_call_round(
             1,
             &[
                 (
                     "pc-write",
-                    "write",
+                    "edit",
                     serde_json::json!({
                         "path": made.display().to_string(),
-                        "content": "# 报告\n第一步做完了。\n"
+                        "edits": [{
+                            "match_text": "# 报告\n",
+                            "replace_text": "# 报告\n第一步做完了。\n"
+                        }]
                     }),
                 ),
                 ("pc-gate", "gate", serde_json::json!({})),
@@ -43,14 +46,17 @@ async fn the_first_end_to_end_acceptance() {
         text_round(2, "报告写好了。"),
     ]]);
     std::fs::create_dir_all(home.join("workspaces")).unwrap();
+    std::fs::write(&made, "# 报告\n").unwrap();
     let mut gateway = start(Some(&home), llm, vec![gate.tool()]).await;
     let session = open_session(&gateway).await;
     let run = submit(&gateway, &session, "e2e-1", "写一份报告").await.run;
     gate.wait_entered(1).await;
     let wrote = made.clone();
-    until("write 落下了文件", move || {
+    until("edit 改完了文件", move || {
         let wrote = wrote.clone();
-        async move { wrote.exists() }
+        async move {
+            std::fs::read_to_string(&wrote).is_ok_and(|text| text.contains("第一步做完了"))
+        }
     })
     .await;
     gateway.stop().await;
@@ -80,9 +86,9 @@ async fn the_first_end_to_end_acceptance() {
     );
     let entries = entries_json(&gateway, &session).await;
     assert_eq!(
-        entries.matches("\"tool\":\"write\"").count(),
+        entries.matches("\"tool\":\"edit\"").count(),
         1,
-        "接续不重放已经完成的 write"
+        "接续不重放已经完成的 edit"
     );
     assert_eq!(
         std::fs::read_to_string(&made).unwrap(),

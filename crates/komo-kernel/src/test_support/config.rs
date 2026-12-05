@@ -7,11 +7,11 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crate::protocol::config::{
-    ConfigSnapshot, MemoryConfig, PathsConfig, StartOnly, TypesafeConfig,
+    ConfigSnapshot, MemoryConfig, PathsConfig, StartOnly,
 };
 use crate::types::agent::{AgentConfig, AgentProfile};
 use crate::types::digest::ContentHash;
-use crate::types::model::{CatalogModel, Effort, EmbeddingConfig, ModelCatalog, ModelConfig};
+use crate::types::model::{CatalogModel, Effort, ModelCatalog, ModelConfig};
 
 fn model(provider: &str, name: &str, key_env: &str, effort: Option<&str>) -> ModelConfig {
     ModelConfig {
@@ -33,13 +33,6 @@ pub fn snapshot_fixture() -> ConfigSnapshot {
     let home = PathBuf::from("/home/u/.komo");
     let main = model("responses", "chat-a", "KOMO_LLM_API_KEY", Some("medium"));
     let memory_model = model("responses", "memory-a", "KOMO_MEMORY_API_KEY", Some("low"));
-    let embedding = EmbeddingConfig {
-        model: model("embeddings", "embed-a", "KOMO_EMBEDDING_API_KEY", None),
-        revision: None,
-        dimensions: Some(1024),
-        document_prefix: None,
-        query_prefix: None,
-    };
     let model_catalog = ModelCatalog {
         default: "chat".into(),
         main: None,
@@ -58,14 +51,6 @@ pub fn snapshot_fixture() -> ConfigSnapshot {
                     name: "memory".into(),
                     model_provider: None,
                     config: memory_model.clone(),
-                },
-            ),
-            (
-                "embedding".into(),
-                CatalogModel::Embedding {
-                    name: "embedding".into(),
-                    model_provider: None,
-                    config: embedding.clone(),
                 },
             ),
         ]),
@@ -100,7 +85,6 @@ pub fn snapshot_fixture() -> ConfigSnapshot {
                 AgentProfile::new("assistant"),
             )]),
         },
-        typesafe: TypesafeConfig::default(),
         mcp: Default::default(),
         paths: PathsConfig {
             sessions_dir: home.join("sessions"),
@@ -112,7 +96,6 @@ pub fn snapshot_fixture() -> ConfigSnapshot {
         credentials: BTreeMap::from([
             ("KOMO_LLM_API_KEY".into(), ContentHash::of_str("a")),
             ("KOMO_MEMORY_API_KEY".into(), ContentHash::of_str("b")),
-            ("KOMO_EMBEDDING_API_KEY".into(), ContentHash::of_str("c")),
         ]),
         loaded_at: "2026-09-15T08:00:00Z".parse::<jiff::Timestamp>().unwrap(),
         sources: vec![],

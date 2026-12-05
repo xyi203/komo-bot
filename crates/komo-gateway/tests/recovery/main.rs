@@ -3,13 +3,12 @@
 //! 旧 `tests/recovery` 是 §14「恢复故障注入验收」，逐行钉死旧账本（`state.db` + JSONL）在 §8.5 各步骤之间被
 //! 打断的行为，靠故障账本装饰器注入。新存储的恢复由引擎开库时的 reconciliation 做，逐步的故障注入在
 //! runtime 的测试里覆盖（`harness/tests/{recovery,tools}.rs`、`durable/tests/recovery.rs`）；gateway 这一层只
-//! 保留 4 个**端到端重启**测试，每个起一台真 Gateway（`service::start`）、停机、同一个数据目录再起：
+//! 保留 3 个**端到端重启**测试，每个起一台真 Gateway（`service::start`）、停机、同一个数据目录再起：
 //!
 //! | 测试 | 钉住什么 |
 //! |---|---|
 //! | `the_first_end_to_end_acceptance` | §14「首个端到端验收」：重启后不开任何客户端自动接续原 run，再 resume / 读文件 |
-//! //! | `a_background_task_in_flight_across_a_restart_still_reports_back` | 后台任务跨重启，结果仍交回 home |
-//! | `a_killed_bash_is_handed_to_the_model_as_interrupted` | 在飞的 `bash` 重启后不重跑，`uncertain` 交给模型 |
+//! //! | `a_killed_bash_is_handed_to_the_model_as_interrupted` | 在飞的 `bash` 重启后不重跑，`uncertain` 交给模型 |
 //! | `a_missing_blob_faults_the_tool_task_and_lists_it` | blob 引用读不到 → 工具任务 `faulted`，列进 intervention、可 `abandon` |
 //!
 //! 旧 `tests/recovery/{rows,verdicts,reconcile}.rs` 保持只跑 Legacy（D7 删）。"停在 `waiting + intervention`"
@@ -20,7 +19,6 @@ mod bash;
 mod blob;
 mod crash_loop;
 mod e2e;
-mod task;
 
 use std::path::Path;
 use std::sync::Arc;

@@ -46,7 +46,7 @@ fn gated(instructions: &str, model: &str) -> String {
 }
 
 /// 一个配置里两个 Agent：各自的主会话不同，系统提示里的指令不同，能用的工具不同；
-/// `assistant` 调 `write` **被能力面拦住**，`coder` 调同一个调用能跑。
+/// `assistant` 调 `bash` **被能力面拦住**，`coder` 调同一个调用能跑。
 #[tokio::test]
 async fn two_agents_keep_their_sessions_prompts_and_tools_apart() {
     let home = Home::with_config(&two_agents());
@@ -55,7 +55,7 @@ async fn two_agents_keep_their_sessions_prompts_and_tools_apart() {
     std::fs::create_dir_all(&coder_ws).expect("工作目录");
 
     let llm = FakeLlm::new(vec![
-        // assistant 那一段：调 `write`，能力面里没有它。
+        // assistant 那一段：调 `bash`，能力面里没有它。
         vec![write_call(1, "notes.md"), text_round(2, "我写不了文件。")],
         // coder 那一段：同一个调用，这次能写。
         vec![write_call(1, "notes.md"), text_round(2, "写好了。")],
@@ -78,7 +78,7 @@ async fn two_agents_keep_their_sessions_prompts_and_tools_apart() {
         "默认 Agent 的主会话就是没有归属的入口落的那一个：{body}"
     );
 
-    // ── 2. assistant：提示是它那一版，工具表里没有 write，于是调用被拦住。
+    // ── 2. assistant：提示是它那一版，工具表里没有 bash，于是调用被拦住。
     let run = gateway
         .submit(
             &SessionId::from_raw(&assistant.id),
@@ -103,7 +103,7 @@ async fn two_agents_keep_their_sessions_prompts_and_tools_apart() {
         "另一个 Agent 的指令不该出现在这里：{}",
         assistant_request.system_prompt
     );
-    let (refusal, is_error) = fed_back(&llm, "这次运行的工具集里没有 write");
+    let (refusal, is_error) = fed_back(&llm, "这次运行的工具集里没有 bash");
     assert!(
         is_error,
         "被能力面拦住的调用对模型是一次错误结果：{refusal}"
@@ -114,7 +114,7 @@ async fn two_agents_keep_their_sessions_prompts_and_tools_apart() {
     );
     assert!(
         !home.workspace().join("notes.md").exists() && !coder_ws.join("notes.md").exists(),
-        "被拦住的 write 一个字都不许落盘"
+        "被拦住的 bash 一个字都不许落盘"
     );
 
     // ── 3. coder：同一个调用，这次真的写了，而且写在**它自己的**工作目录里。
@@ -128,7 +128,7 @@ async fn two_agents_keep_their_sessions_prompts_and_tools_apart() {
     let coder_request = request_of(&llm, "coder 那一版身份");
     assert!(
         coder_ws.join("notes.md").exists(),
-        "coder 的能力面里有 write，调用真的落了盘"
+        "coder 的能力面里有 bash，调用真的落了盘"
     );
     assert!(
         coder_request
@@ -146,7 +146,7 @@ async fn two_agents_keep_their_sessions_prompts_and_tools_apart() {
     );
     assert!(
         coder_ws.join("notes.md").exists(),
-        "coder 的 write 落在它自己的工作目录里"
+        "coder 的 bash 落在它自己的工作目录里"
     );
 
     gateway.stop().await;

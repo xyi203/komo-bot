@@ -366,24 +366,3 @@ fn incremental_online_fold_matches_full_history_with_changing_refusal_markers() 
     }
 }
 
-#[test]
-fn the_cache_is_cold_after_the_ttl_and_only_counting_finished_replies() {
-    let entries = vec![user(1, "hi"), assistant_text(2, "yo", 10)];
-    // assistant_text 的时间戳是 1。
-    assert!(
-        !cache_cold(&[user(1, "hi")], 10_000_000, 300_000),
-        "没请求过不算冷"
-    );
-    assert!(!cache_cold(&entries, 200_000, 300_000));
-    assert!(cache_cold(&entries, 301_002, 300_000));
-    let mut with_error = entries.clone();
-    with_error.push(entry(
-        3,
-        "komo.assistant",
-        vec![Message::assistant(vec![], StopReason::Error, 400_000)],
-    ));
-    assert!(
-        cache_cold(&with_error, 401_000, 300_000),
-        "失败的回复不算缓存写入"
-    );
-}

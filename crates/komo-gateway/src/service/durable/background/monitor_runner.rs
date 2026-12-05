@@ -493,13 +493,11 @@ impl MonitorRunner for GatewayMonitorRunner {
         let ctx = self.ctx()?;
         self.ensure_reaped(&ctx).await;
         let record = &launch.record;
-        // 同一个 id 已经在跑：认回（工具任务重放、对账再问一遍都落在这里）。
+        // 同一个 id 已经在跑：认回（对账再问一遍落在这里）。
         if self.is_running(record.id) {
             return Ok(());
         }
         match launch.mode {
-            // 认不到就是中断了，**绝不起新进程**（§8.6）；runtime 据此判重挂还是登记中断。
-            LaunchMode::Recover => Err(MonitorError::Interrupted(String::new())),
             LaunchMode::Fresh => {
                 let limit = Duration::from_secs(record.timeout_minutes * 60);
                 self.launch(&ctx, record, limit, false).await

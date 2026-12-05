@@ -31,8 +31,6 @@
 //! | `GET /v1/config/env` | — | [`ConfigEnvResponse`] |
 //! | `PUT /v1/config/env` | [`EnvSetRequest`] | [`ConfigEditResponse`] |
 //! | `DELETE /v1/config/env/{name}` | [`ConfigVersionRequest`] | [`ConfigEditResponse`] |
-//! | `PUT /v1/config/embedding-models/{alias}` | [`EmbeddingUpsertRequest`] | [`ConfigEditResponse`] |
-//! | `DELETE /v1/config/embedding-models/{alias}` | [`ConfigVersionRequest`] | [`ConfigEditResponse`] |
 //! | `GET /v1/mcp` | — | [`McpServersResponse`] |
 //! | `POST /v1/config/provider-models` | [`ProviderModelsRequest`] | [`ProviderModelsResponse`] |
 //! | `POST /v1/mcp/disconnect` | [`McpReconnectRequest`] | [`McpReconnectResponse`] |
@@ -454,7 +452,7 @@ pub struct TaskGoal {
 pub enum TaskState {
     /// 有一条 Run 在跑或排着队。
     Running,
-    /// 等你：有未答的介入 / `confirm`，或最近一次交回是受阻。
+    /// 等你：有未答的介入，或最近一次交回是受阻。
     Waiting,
     /// 已交回：`outcome` 说明是完成、没说做完还是没有完成。
     Returned,
@@ -980,9 +978,6 @@ pub enum InterventionKind {
     Verify,
     /// 前提没了：引用损坏、旧执行者未确认、会话不可服务（§8.9）。
     Blocked,
-    /// 无人值守的 Run 要调对外工具，等操作者确认（`docs/confirm.md`）。这个枚举标着冻结，这次是
-    /// 有意的扩展。
-    Confirm,
 }
 
 impl InterventionKind {
@@ -997,9 +992,6 @@ impl InterventionKind {
             InterventionKind::Blocked => {
                 vec![InterventionVerdict::Resolve, InterventionVerdict::Abandon]
             }
-            InterventionKind::Confirm => {
-                vec![InterventionVerdict::Approve, InterventionVerdict::Reject]
-            }
         }
     }
 
@@ -1007,7 +999,6 @@ impl InterventionKind {
         match self {
             InterventionKind::Verify => "verify",
             InterventionKind::Blocked => "blocked",
-            InterventionKind::Confirm => "confirm",
         }
     }
 }
@@ -1027,10 +1018,6 @@ pub enum InterventionVerdict {
     Resolve,
     /// 两类共有：这条 Run 到此为止。
     Abandon,
-    /// `confirm`：执行这一次对外调用。
-    Approve,
-    /// `confirm`：不执行，告诉模型操作者拒绝了。
-    Reject,
 }
 
 impl InterventionVerdict {
@@ -1040,8 +1027,6 @@ impl InterventionVerdict {
             InterventionVerdict::NotPerformed => "not_performed",
             InterventionVerdict::Resolve => "resolve",
             InterventionVerdict::Abandon => "abandon",
-            InterventionVerdict::Approve => "approve",
-            InterventionVerdict::Reject => "reject",
         }
     }
 
@@ -1054,8 +1039,6 @@ impl InterventionVerdict {
             }
             "resolve" | "retry" => Some(InterventionVerdict::Resolve),
             "abandon" | "cancel" => Some(InterventionVerdict::Abandon),
-            "approve" => Some(InterventionVerdict::Approve),
-            "reject" => Some(InterventionVerdict::Reject),
             _ => None,
         }
     }
@@ -1096,13 +1079,6 @@ pub enum InterventionDetail {
     Blocked {
         summary: InterventionSummary,
         reason: String,
-    },
-    Confirm {
-        summary: InterventionSummary,
-        tool: String,
-        arguments: serde_json::Value,
-        /// 到这一刻还没答就不执行。
-        deadline: Timestamp,
     },
 }
 
@@ -1287,6 +1263,8 @@ pub struct MemoryForgetRequest {
 /// `POST /v1/agents/tidy-up`：开 / 关一个 Agent 的 Tidy-up（`komo tidy-up set`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct TidyUpSetRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
@@ -1440,7 +1418,7 @@ pub struct ConfigModelsResponse {
     /// `config.toml` 与 `.env` 内容的哈希；写的时候原样带回来，对不上就 409。
     pub version: String,
     pub providers: Vec<ProviderEntry>,
-    /// 只有 completion 类；embedding 等其余模型项不在这里改。
+    /// 只有 completion 类。
     pub models: Vec<ConfigModelEntry>,
     /// `[models] default`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1448,34 +1426,6 @@ pub struct ConfigModelsResponse {
     /// 两个文件的路径，给"去文件里改"的提示用。
     pub config_path: String,
     pub env_path: String,
-    /// `type = "embedding"` 的模型项，只读（换它要重建索引，§3「Web 看 MCP 服务器与向量模型」）。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<EmbeddingModelEntry>>"))]
-    pub embeddings: Vec<EmbeddingModelEntry>,
-}
-
-/// 一个 embedding 模型项，文件里写着的样子。凭证只报在不在。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(optional_fields))]
-pub struct EmbeddingModelEntry {
-    pub alias: String,
-    pub model: String,
-    /// 显示名（`name`）；没写就显示 alias。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub api_backend: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub base_url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub env_key: Option<String>,
-    /// `env_key` 有非空值（没写 `env_key` 的本机端点也算就绪）。
-    pub key_set: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dimensions: Option<u64>,
 }
 
 /// 一个 `[model_providers.<id>]`。
@@ -1551,8 +1501,7 @@ pub struct ProviderUpsertRequest {
     pub auth: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<u64>,
-    /// 这个 provider 的整份模型目录：给了就按它增改、删掉目录外原来挂在它上面的同类模型
-    /// （对话 provider 管 completion，嵌入 provider 管 embedding）；省略 = 不动模型。
+    /// 这个 provider 的整份模型目录：给了就按它增改、删掉目录外原来挂在它上面的模型；省略 = 不动模型。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub models: Option<Vec<ProviderModelRequest>>,
     /// 要写进 `.env` 的 key。省略 = 不动现有的值。
@@ -1572,50 +1521,6 @@ impl std::fmt::Debug for ProviderUpsertRequest {
             .field("env_key", &self.env_key)
             .field("auth", &self.auth)
             .field("timeout_secs", &self.timeout_secs)
-            .field("api_key", &self.api_key.as_ref().map(|_| "<set>"))
-            .finish()
-    }
-}
-
-/// `PUT /v1/config/embedding-models/{alias}`：整份写这个 embedding 模型项的几个键，表里别的键
-/// （`revision`、前缀等）与注释不动（§3「从 Web 加改向量模型」）。`Debug` 不印 `api_key` 的值。
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(optional_fields))]
-pub struct EmbeddingUpsertRequest {
-    pub version: String,
-    /// 改名：先把这一项搬到这个新名字下，再按其余字段写。省略或同名 = 不改名。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rename: Option<String>,
-    pub model: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub api_backend: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub base_url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub env_key: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dimensions: Option<u64>,
-    /// 要写进 `.env` 的 key。省略 = 不动现有的值。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub api_key: Option<String>,
-}
-
-impl std::fmt::Debug for EmbeddingUpsertRequest {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("EmbeddingUpsertRequest")
-            .field("version", &self.version)
-            .field("rename", &self.rename)
-            .field("model", &self.model)
-            .field("provider", &self.provider)
-            .field("api_backend", &self.api_backend)
-            .field("base_url", &self.base_url)
-            .field("env_key", &self.env_key)
-            .field("dimensions", &self.dimensions)
             .field("api_key", &self.api_key.as_ref().map(|_| "<set>"))
             .finish()
     }
@@ -1665,8 +1570,6 @@ pub struct ProviderModelRequest {
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub efforts: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dimensions: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price: Option<ModelPrice>,
 }
@@ -2088,6 +1991,8 @@ pub enum DiffStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct LookAroundSetRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
@@ -2167,12 +2072,9 @@ mod tests {
         assert!(InterventionVerdict::Resolve.allowed_for(InterventionKind::Blocked));
         assert!(!InterventionVerdict::Resolve.allowed_for(InterventionKind::Verify));
 
-        // 审批那一类已经删掉（`approval` 不是种类）；`approve` / `reject` 只答对外动作确认
-        // （`docs/confirm.md`）。
+        // 审批与确认卡都删掉了：`approval` / `confirm` 不是种类，`approve` / `reject` 不是答复。
         assert!(serde_json::from_str::<InterventionKind>(r#""approval""#).is_err());
-        assert!(InterventionVerdict::Approve.allowed_for(InterventionKind::Confirm));
-        assert!(!InterventionVerdict::Approve.allowed_for(InterventionKind::Blocked));
-        assert!(!InterventionVerdict::Abandon.allowed_for(InterventionKind::Confirm));
+        assert!(serde_json::from_str::<InterventionKind>(r#""confirm""#).is_err());
     }
 
     #[test]
@@ -2188,12 +2090,9 @@ mod tests {
         assert_eq!(
             InterventionVerdict::parse("yes"),
             None,
-            "y / yes 是审批的写法，已经删了；确认卡要写全 approve"
+            "y / yes 是审批的写法，已经删了"
         );
-        assert_eq!(
-            InterventionVerdict::parse("Approve"),
-            Some(InterventionVerdict::Approve)
-        );
+        assert_eq!(InterventionVerdict::parse("Approve"), None, "确认卡已删");
         assert_eq!(InterventionVerdict::parse("maybe"), None);
         assert_eq!(InterventionKind::Verify.as_str(), "verify");
     }

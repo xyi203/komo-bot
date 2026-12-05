@@ -20,7 +20,6 @@ pub mod resource;
 pub mod status;
 pub mod suggestion;
 pub mod surface;
-pub mod systemone;
 pub mod task;
 pub mod tool;
 pub mod turn;
@@ -40,8 +39,8 @@ pub use memory::{
     Evidence, EvidenceRef, Injection, MemoryScope, MemoryWork, Provenance, RetrievalMode,
 };
 pub use model::{
-    CatalogModel, DistanceRule, Effort, EffortSetting, EmbeddingConfig, EmbeddingSpace, InputKind,
-    ModelCatalog, ModelConfig, ModelPrice, ModelRole, ModelType, TokenUsage, Vector,
+    CatalogModel, Effort, EffortSetting, ModelCatalog, ModelConfig, ModelPrice, ModelRole,
+    TokenUsage,
 };
 pub use plan::{
     EnvVersion, ExecutionPlan, Operation, PlanHash, PlanSource, PlanTarget, PlanVersions,
@@ -52,7 +51,7 @@ pub use refs::{
     PayloadRef, PublishedOutput, ToolResultBody, ToolResultStatus, VerifiedOutput,
 };
 pub use resource::{
-    OutputFile, ResourceMounts, ResourceUri, SkillMount, TargetRef, ToolPart, UriError,
+    OutputFile, ResourceMounts, ResourceUri, TargetRef, UriError,
     artifact_uri, output_file_path,
 };
 pub use status::{
@@ -60,10 +59,6 @@ pub use status::{
 };
 pub use suggestion::{Suggestion, SuggestionStatus};
 pub use surface::AgentSurface;
-pub use systemone::{
-    Answer, NoulCriteria, Question, SystemOneError, SystemOneRequest, SystemOneResponse,
-    SystemOneUsage,
-};
 pub use tool::{
     CancelToken, IMAGE_LIMIT_BYTES, ResumedCall, ToolContext, ToolDefinition, ToolError, ToolImage,
     ToolOutput, WorkspaceRoot, image_extension, image_mime,

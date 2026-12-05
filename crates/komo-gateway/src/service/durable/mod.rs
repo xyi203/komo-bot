@@ -11,7 +11,6 @@
 //! | `assemble` | 钩子与编排的装配、与 `GatewayState` 的断环 | W0b（W1b 填） |
 //! | `hooks` | `AgentHooks`：setup / 工具表 / 系统段 / 压缩（按当前配置现解析） | W1b |
 //! | `orchestration` | `OrchestrationHooks`：`check_effort`、契约段、监听委托 `MonitorRunner` | W1b |
-//! | `komo` | `komo` 工具的适配器：调用与 HTTP 共用的服务 | — |
 //! | **`sessions`** | 会话与树：建会话、列表、`SessionSummary` 映射、主会话与按来源找会话、`SessionError` | W1c |
 //! | `sessions::agent_doc` | `komo.agent` document 的读写与 fork 复制 | W0b |
 //! | `sessions::tree` | 读树（`read_tree`）、导航、label / name、context-edit、分支摘要、compact、忙时守卫 | W1c |
@@ -24,8 +23,7 @@
 //! | **`submit`** | 提交受理：路由到当前分支、惰性 fork、model / effort 覆盖、`/new`、`/cancel` | W1c |
 //! | `submit::shell` | `!` 命令直跑（不建 run），落 `shell.command` write | W2a |
 //! | **`interventions`** | faulted 任务清单、`abandon` 确认 | W4a |
-//! | `interventions::confirms` | 待确认的对外调用（`docs/confirm.md` §6） | — |
-//! | **`chats`** | 对话列表（`/v1/chats`）、往对话里投一句话、停住的运行在对话里开口与 `intervention.answer`（`docs/redesign.md` §2.1） | — |
+//! | **`chats`** | 对话列表（`/v1/chats`）、往对话里投一句话、停住的运行在对话里开口（`docs/redesign.md` §2.1） | — |
 //! | **`feed`** | 提交订阅 → SSE 帧（投影、`AssistantDelta`）与事件补读 | W2b |
 //! | `feed::nested_view` | codemode 子调用给界面的视图 | — |
 //! | **`background`** | Durable 模式的后台循环 | W0b（W2b/W3 往里加） |
@@ -42,7 +40,6 @@ pub mod core;
 pub mod feed;
 pub mod hooks;
 pub mod interventions;
-pub mod komo;
 pub mod orchestration;
 pub mod sessions;
 pub mod submit;

@@ -253,7 +253,6 @@ fn tool_definition(tool: &Value) -> ToolDefinition {
             .get("parameters")
             .cloned()
             .unwrap_or_else(|| json!({ "type": "object" })),
-        doc: None,
     }
 }
 

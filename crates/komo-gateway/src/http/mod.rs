@@ -161,10 +161,6 @@ fn shared_routes() -> Router<Api> {
             "/v1/config/models/{alias}",
             put(config::put_model).delete(config::delete_model),
         )
-        .route(
-            "/v1/config/embedding-models/{alias}",
-            put(config::put_embedding_model).delete(config::delete_embedding_model),
-        )
         .route("/v1/config/provider-models", post(config::provider_models))
         .route("/v1/config/default-model", put(config::put_default_model))
         .route("/v1/config/settings", get(config::settings))

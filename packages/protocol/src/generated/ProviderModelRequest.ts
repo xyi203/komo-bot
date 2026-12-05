@@ -4,4 +4,4 @@ import type { ModelPrice } from "./ModelPrice";
 /**
  * provider 表单模型目录里的一行。`alias` 是 `[model.<alias>]` 的名字，`model` 是上游 id。
  */
-export type ProviderModelRequest = { alias: string, model: string, name?: string, context_window?: number, effort?: string, efforts?: Array<string>, dimensions?: number, price?: ModelPrice, };
+export type ProviderModelRequest = { alias: string, model: string, name?: string, context_window?: number, effort?: string, efforts?: Array<string>, price?: ModelPrice, };

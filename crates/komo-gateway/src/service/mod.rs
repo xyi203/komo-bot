@@ -176,9 +176,7 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
     // 4. 装配。
     // 转后台的接手方要等整份状态才造得出来：`bash` 先拿着空槽，`wire` 再接上。
     let detach_slot = Arc::new(komo_tools::tools::detach::DetachSlot::default());
-    // `komo` 工具也等共享服务所需的状态装配完。
-    let komo_slot = Arc::new(komo_tools::tools::komo::KomoSlot::default());
-    let (tools, codemode, mcp) = build_tools(&config, &instance_id, &detach_slot, &komo_slot).await;
+    let (tools, codemode, mcp) = build_tools(&config, &instance_id, &detach_slot).await;
 
     // 钩子要等 `GatewayState` 造好才找得到它，环用槽断开（`durable::assemble`）。
     let state_slot = durable::assemble::new_slot();
@@ -228,7 +226,7 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
 
     let shutdown = Shutdown::new();
     // 把 `GatewayState` 交给钩子，然后才开始调度（编排走 harness，监听由 `MonitorRunner` 接）。
-    durable::assemble::wire(&state_slot, &state, &detach_slot, &komo_slot);
+    durable::assemble::wire(&state_slot, &state, &detach_slot);
     // 重启时的订阅顺序（W4a）：**订阅与看客都在引擎恢复之前就位**，恢复里结算的 run（崩溃时在飞的）
     // 产生的终态帧才不会落在没人听的空档里。顺序有讲究：
     //   1. feed——提交 → SSE 帧（看客读的就是它推进 hub 的帧）；
@@ -342,22 +340,18 @@ fn codemode_worker() -> Option<komo_tools::codemode::Worker> {
     Some(komo_tools::codemode::Worker::in_process())
 }
 
-/// 六个基础工具（§4）与那条编排操作。`codemode` 随 worker 一起装配（`docs/codemode.md` §3），worker 交给执行器。
+/// 脚本里调的内置工具（read / edit / bash）。`codemode` 随 worker 一起装配（`docs/codemode.md` §3），worker 交给执行器。
 /// MCP 的连接留在 [`komo_tools::mcp::McpHub`] 里，后台连：连上的服务器受理 Run 时再把工具挂进来。
 async fn build_tools(
     config: &Arc<ConfigHolder>,
     instance_id: &str,
     detach_slot: &Arc<komo_tools::tools::detach::DetachSlot>,
-    komo_slot: &Arc<komo_tools::tools::komo::KomoSlot>,
 ) -> (
     Vec<Arc<dyn Tool>>,
     Option<komo_tools::codemode::Worker>,
     Arc<komo_tools::mcp::McpHub>,
 ) {
-    use komo_tools::tools::{
-        BashTool, EditTool, KomoTool, MonitorStopTool, MonitorTool, ReadTool, RgTool, TaskTool,
-        WriteTool,
-    };
+    use komo_tools::tools::{BashTool, EditTool, ReadTool};
 
     let snapshot = config.current();
     let registry = Arc::new(komo_tools::recovery::ChildRegistry::new(
@@ -368,12 +362,11 @@ async fn build_tools(
         executor: komo_kernel::types::ids::ExecutorId::from_raw(instance_id.to_string()),
     };
 
-    // §7 唯一的硬限制：komo 自己的状态不许被 write / edit 改，shell 里只读挂载（§8.10）。名单只依赖数据
+    // §7 唯一的硬限制：komo 自己的状态不许被 edit 改，shell 里只读挂载（§8.10）。名单只依赖数据
     // 目录与 start-only 的路径，启动时算一次就够——热重载换不动它们。
     let protected = state::protected_paths(&snapshot, config.home());
     let mut tools: Vec<Arc<dyn Tool>> = vec![
         Arc::new(ReadTool::new()),
-        Arc::new(WriteTool::new().protecting(protected.clone())),
         Arc::new(EditTool::new().protecting(protected.clone())),
         Arc::new(
             BashTool::new()
@@ -382,21 +375,7 @@ async fn build_tools(
                 .with_komo_home(config.home().to_path_buf())
                 .detaching(Arc::clone(detach_slot)),
         ),
-        // 搜索是**进程内**的（`grep` + `ignore` 书库）：没有外部二进制，也就没有"这台机器
-        // 上没装"这一种情况，不需要探测。
-        Arc::new(RgTool::new()),
     ];
-    // task：**编排**，不是第七个基础能力（§4），把耗时的事派给独立的任务会话
-    // （`docs/background-tasks.md`）。放行之后由 harness 的编排阶段建任务会话。
-    // model / effort 在 `prepare` 里按当前配置快照校验，所以它拿着配置。
-    tools.push(Arc::new(TaskTool::new(Arc::clone(config))));
-    // monitor / monitor_stop：同一类编排操作，脚本的进程归 Gateway 的监听运行器
-    // （`service/durable/monitor_runner.rs`，`docs/monitor.md`）。
-    tools.push(Arc::new(MonitorTool::new()));
-    tools.push(Arc::new(MonitorStopTool::new()));
-    // komo：操作 komo 自己的状态（记忆、目标、定时、找会话、任务清单），在进程内调用共享服务
-    // （`docs/tasks.md` §4.4）。
-    tools.push(Arc::new(KomoTool::new(Arc::clone(komo_slot))));
     // MCP（`docs/mcp.md` §2.2）：启动时每台服务器后台连，**不等握手**，这里一个 MCP 工具也不挂。
     // 连上的工具在受理 Run 时挂进同一份目录（`GatewayState::refresh_mcp`），之后与内置工具走
     // 同一条落账的路；被接续的 Run 调到时执行器自己等（`ToolExecutor::await_mcp`）。
@@ -410,7 +389,7 @@ async fn build_tools(
     #[cfg(any(test, feature = "test-support"))]
     tools.extend(test_support::test_tools(config.home()));
 
-    // djs 引擎纯内存零 I/O，没有直接文件访问；文件读写一律走工具（由 write / edit / read 各自把关）。
+    // djs 引擎纯内存零 I/O，没有直接文件访问；文件读写一律走工具（由 edit / read 各自把关）。
     let codemode = codemode_worker();
     if codemode.is_some() {
         tools.push(Arc::new(komo_tools::tools::CodemodeTool::new()));

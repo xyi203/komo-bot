@@ -284,13 +284,16 @@ async fn act_on_schedule(
         ));
     }
 
-    let job_id = CronJobId::from_raw(id.as_str());
+    // 事项的定时是 automations 里关联到它的那一个：`automation create --item` 建的也算。
+    let existing = schedule::job_of(state, id).await?;
+    let job_id = existing
+        .as_ref()
+        .map_or_else(|| CronJobId::from_raw(id.as_str()), |job| job.id.clone());
     match verb {
         MatterVerb::Schedule => {
             let spec = request.schedule.as_ref().ok_or_else(|| {
                 OperationError::invalid("schedule 要给定时的字段（schedule、timezone、prompt …）")
             })?;
-            let existing = state.cron.get(&job_id).await?;
             let definition_changed = existing.is_none() || schedule::changes_definition(spec);
             let job = schedule::build_job(
                 state,

@@ -11,8 +11,7 @@ use komo_kernel::protocol::config::ConfigSnapshot;
 use komo_kernel::traits::ToolOutputStore;
 use komo_kernel::types::ids::SessionId;
 use komo_kernel::types::plan::PlanSource;
-use komo_kernel::types::resource::{ResourceMounts, SkillMount};
-use komo_kernel::types::surface::AgentSurface;
+use komo_kernel::types::resource::ResourceMounts;
 use komo_kernel::types::tool::WorkspaceRoot;
 use komo_llm::{ImageLoadError, ImageRef, ImageResolver};
 use komo_runtime::durable::harness::{ScriptLimits, ToolEnv};
@@ -54,8 +53,7 @@ pub(super) fn run_roots(
             label: "bot".into(),
         });
     }
-    // §5.6：skill 目录是**只读根**——模型用 `read` 读 SKILL.md，`skill://` 那条路也要它们
-    // 落在根里，挂载点才解析得出来。
+    // §5.6：skill 目录是**只读根**——模型用 `read` / shell 读 SKILL.md。
     for dir in skill_dirs {
         roots.push(WorkspaceRoot {
             path: paths::real_root(dir),
@@ -103,7 +101,6 @@ pub(crate) fn build(
     state: &GatewayState,
     config: &ConfigSnapshot,
     resolved: &Resolved,
-    surface: &AgentSurface,
     outputs: Arc<dyn ToolOutputStore>,
 ) -> ToolEnv {
     let session: &SessionId = &resolved.session;
@@ -111,8 +108,6 @@ pub(crate) fn build(
     let cwd = resolved.workspace.clone();
     let skills = state.skills.read().expect("skills 注册表");
     let skill_dirs = skills.dirs().to_vec();
-    // 停用的 skill 不挂：`skill://<名字>` 读不到，与它不在目录行里一致（设置页的开关，持久）
-    let disabled_skills = skills.disabled();
     // bwrap 只绑存在的目录：第一次用之前建出来。
     let bot_dir = (!resolved.profile.sandbox.is_read_only()).then(|| {
         let dir = crate::bot_files::bot_dir(&config.start_only.data_dir, &resolved.agent_id);
@@ -129,26 +124,10 @@ pub(crate) fn build(
         bot_dir,
     );
 
-    // 资源命名空间的挂载点（§六）：skill 那一份是**这一次**的活注册表（只决定 `skill://` 按名字
-    // 读得到哪个目录），会话根来自这个 Session，`tool://` 只读得到这次能力面。
+    // `artifact://` 的挂载点：会话根来自这个 Session。
     let session_paths = SessionPaths::new(sessions_dir, session);
     let mounts = ResourceMounts {
-        skill_dirs,
-        skills: skills
-            .list()
-            .into_iter()
-            .filter(|skill| !disabled_skills.contains(&skill.name))
-            .filter_map(|skill| {
-                // `Skill.path` 是 SKILL.md 的字面路径；拿不到父目录就跳过这一份。
-                let dir = skill.path.parent()?.to_path_buf();
-                Some(SkillMount {
-                    name: skill.name,
-                    dir,
-                })
-            })
-            .collect(),
         session_root: Some(paths::real_root(session_paths.root())),
-        tools: state.tool_executor.callable_definitions_for(surface).into(),
     };
     drop(skills);
 
@@ -176,7 +155,6 @@ pub(crate) fn build(
         // 用户插话的旗子：只有对话会话会转后台，也只有它们会被插话顶到。
         interjected: conversation.then(|| state.durable.interjection(resolved.conversation)),
         conversation,
-        confirm_timeout: Duration::from_secs(config.execution.confirm_timeout_mins * 60),
         outputs,
         images: Some(Arc::new(SessionImages {
             paths: session_paths,

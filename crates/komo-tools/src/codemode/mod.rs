@@ -12,7 +12,6 @@ use std::future::Future;
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::FutureExt;
@@ -68,8 +67,7 @@ impl Hello {
     }
 }
 
-/// 脚本或流式调度需要宿主记账、恢复时原样回放的不确定事件：时钟、熵与流式 `wait` 的交付批次
-/// （`docs/codemode.md` §7）。
+/// 脚本向宿主要的不确定值：时钟与熵（`docs/codemode.md` §7）。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Nondet {
@@ -77,19 +75,6 @@ pub enum Nondet {
     Clock,
     /// `size` 个随机字节，答小写十六进制串。
     Urandom { size: usize },
-    /// 流式 `wait` 在 `waiting` 上挂起时，宿主实际交付的那一批 id（用于多跳并发重放确定性）。
-    Deliver { waiting: Vec<u32> },
-}
-
-/// 回答一次 [`Nondet`]。默认是真值（[`live`]）；harness 换成“先还录下来的、录完了再读真的并记账”。
-pub type NondetHandler = Arc<dyn Fn(&Nondet) -> Result<serde_json::Value, String> + Send + Sync>;
-
-/// 流式 `wait` 交付序的回放与记账接口：
-/// - 回放中：`next_recorded(waiting)` 返回首次运行记下的那批交付 id，宿主等这批全齐再按同序交付；
-/// - 越过记录之后：`next_recorded` 返回 `Ok(None)`，宿主等任一完成先交付并调 `record(waiting, delivered)`。
-pub trait DeliverOracle: Send + Sync {
-    fn next_recorded(&self, waiting: &[u32]) -> Result<Option<Vec<u32>>, String>;
-    fn record(&self, waiting: &[u32], delivered: &[u32]) -> Result<(), String>;
 }
 
 /// 真实的时钟与熵。
@@ -111,7 +96,6 @@ pub fn live(request: &Nondet) -> Result<serde_json::Value, String> {
                 bytes.iter().map(|byte| format!("{byte:02x}")).collect(),
             ))
         }
-        Nondet::Deliver { .. } => Err("Deliver 不走 live()".to_owned()),
     }
 }
 
@@ -128,8 +112,6 @@ pub struct Worker {
     memory_limit: u64,
     /// 脚本的工作目录。
     cwd: Option<PathBuf>,
-    nondet: NondetHandler,
-    deliver: Option<Arc<dyn DeliverOracle>>,
 }
 
 impl std::fmt::Debug for Worker {
@@ -217,8 +199,6 @@ impl Worker {
             launch: Launch::Process(PathBuf::new()),
             memory_limit: DEFAULT_MEMORY_LIMIT,
             cwd: None,
-            nondet: Arc::new(live),
-            deliver: None,
         }
     }
 
@@ -239,18 +219,6 @@ impl Worker {
     /// 这一次运行的工作目录。
     pub fn in_dir(mut self, cwd: impl Into<PathBuf>) -> Self {
         self.cwd = Some(cwd.into());
-        self
-    }
-
-    /// 这一次运行怎么回答时钟与熵。
-    pub fn with_nondet(mut self, handler: NondetHandler) -> Self {
-        self.nondet = handler;
-        self
-    }
-
-    /// 流式 `wait` 的交付序记账/回放口（harness 注入）。
-    pub fn with_deliver(mut self, oracle: Arc<dyn DeliverOracle>) -> Self {
-        self.deliver = Some(oracle);
         self
     }
 
@@ -354,75 +322,25 @@ impl Worker {
                 if let Some(ids) = message.get("wait") {
                     let ids: Vec<u32> = serde_json::from_value(ids.clone())
                         .map_err(|error| format!("wait 读不懂：{error}"))?;
-                    let deliver_ids = match self
-                        .deliver
-                        .as_ref()
-                        .map(|oracle| oracle.next_recorded(&ids))
-                        .transpose()
-                    {
-                        Ok(Some(Some(recorded))) => {
-                            // 回放模式：等录下的这一批全部就绪，再按原顺序交付。
-                            while !recorded.iter().all(|id| finished.contains_key(id)) {
-                                match inflight.next().await {
-                                    Some((id, result)) => {
-                                        finished.insert(id, result);
-                                    }
-                                    None => break,
-                                }
-                            }
-                            recorded
-                        }
-                        Ok(Some(None)) | Ok(None) => {
-                            // 流式模式：只要 ids 里有至少 1 个已完成就立刻交付，不卡在慢调用上。
-                            while !ids.iter().any(|id| finished.contains_key(id)) {
-                                match inflight.next().await {
-                                    Some((id, result)) => {
-                                        finished.insert(id, result);
-                                    }
-                                    None => break,
-                                }
-                            }
-                            // 同一拍已经一起跑完的顺手捎上，减少往返次数。
-                            while let Some(Some((id, result))) = inflight.next().now_or_never() {
+                    // 先完先交付：只要 ids 里有至少 1 个已完成就立刻交付，不卡在慢调用上。
+                    while !ids.iter().any(|id| finished.contains_key(id)) {
+                        match inflight.next().await {
+                            Some((id, result)) => {
                                 finished.insert(id, result);
                             }
-                            let ready: Vec<u32> = ids
-                                .iter()
-                                .copied()
-                                .filter(|id| finished.contains_key(id))
-                                .collect();
-                            let ready = if ready.is_empty() { ids.clone() } else { ready };
-                            if let Some(oracle) = &self.deliver
-                                && let Err(error) = oracle.record(&ids, &ready)
-                            {
-                                let results: Vec<serde_json::Value> = ids
-                                    .iter()
-                                    .map(|id| serde_json::json!({ "id": id, "error": error }))
-                                    .collect();
-                                write_line(
-                                    &mut link.writer,
-                                    &serde_json::json!({ "results": results }),
-                                )
-                                .await
-                                .map_err(|e| format!("答复交不进 worker：{e}"))?;
-                                continue;
-                            }
-                            ready
+                            None => break,
                         }
-                        Err(error) => {
-                            let results: Vec<serde_json::Value> = ids
-                                .iter()
-                                .map(|id| serde_json::json!({ "id": id, "error": error }))
-                                .collect();
-                            write_line(
-                                &mut link.writer,
-                                &serde_json::json!({ "results": results }),
-                            )
-                            .await
-                            .map_err(|e| format!("答复交不进 worker：{e}"))?;
-                            continue;
-                        }
-                    };
+                    }
+                    // 同一拍已经一起跑完的顺手捎上，减少往返次数。
+                    while let Some(Some((id, result))) = inflight.next().now_or_never() {
+                        finished.insert(id, result);
+                    }
+                    let ready: Vec<u32> = ids
+                        .iter()
+                        .copied()
+                        .filter(|id| finished.contains_key(id))
+                        .collect();
+                    let deliver_ids = if ready.is_empty() { ids.clone() } else { ready };
                     let results: Vec<serde_json::Value> = deliver_ids
                         .iter()
                         .map(|id| match finished.remove(id) {
@@ -445,7 +363,7 @@ impl Worker {
                 }
                 if let Some(request) = message.get("os") {
                     let reply = match serde_json::from_value::<Nondet>(request.clone()) {
-                        Ok(request) => match (self.nondet)(&request) {
+                        Ok(request) => match live(&request) {
                             Ok(value) => serde_json::json!({ "ok": value }),
                             Err(error) => serde_json::json!({ "error": error }),
                         },

@@ -35,7 +35,6 @@
 //! 启动时回放（上一代崩在投递前）与帧路径对同一个任务各投一次也只有一条。cron 会话没有来源对端，
 //! 照投 home，**不看 `notify: never`**——旧语义"faulted 不能静默"（W3b 的 `cron_watch` 只管 run 的终态）。
 
-pub mod confirms;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -392,18 +391,11 @@ impl DurableCore {
         let only = query.session.as_ref().map(SessionId::as_str);
         let mut runs = RunLookup::default();
         let mut all = Vec::new();
-        if query.kind != Some(InterventionKind::Confirm) {
-            for faulted in self.faulted(only).await? {
-                all.push(self.summary_of(&faulted, &mut runs).await);
-            }
-            for stopped in self.stopped(only).await? {
-                all.push(self.summary_of(&stopped, &mut runs).await);
-            }
+        for faulted in self.faulted(only).await? {
+            all.push(self.summary_of(&faulted, &mut runs).await);
         }
-        if query.kind != Some(InterventionKind::Blocked) {
-            for found in self.confirming(only).await? {
-                all.push(self.confirm_summary(&found, &mut runs).await);
-            }
+        for stopped in self.stopped(only).await? {
+            all.push(self.summary_of(&stopped, &mut runs).await);
         }
         Ok(all
             .into_iter()
@@ -433,9 +425,6 @@ impl DurableCore {
         &self,
         handle: &str,
     ) -> Result<Option<InterventionDetail>, SessionError> {
-        if let Some(found) = self.find_confirming(handle).await? {
-            return Ok(Some(self.confirm_detail(&found).await));
-        }
         if let Some(stopped) = self.find_stopped(handle).await? {
             let summary = self.summary_of(&stopped, &mut RunLookup::default()).await;
             return Ok(Some(InterventionDetail::Blocked {
@@ -586,20 +575,15 @@ impl DurableCore {
         })
     }
 
-    /// 答复。待确认的调用答 `approve` / `reject`（`confirms`，`by` 记谁答的：渠道 peer 或 `cli`）；
-    /// faulted 任务**只有 `abandon`**（决定 13）：记进 `komo.interventions.ack`，之后不再列出、不再
+    /// 答复。faulted 任务**只有 `abandon`**（决定 13）：记进 `komo.interventions.ack`，之后不再列出、不再
     /// 投递。同一条再答一次返回原结论（`already_answered`）；别的结论是 `InvalidRequest`（HTTP 映射成
     /// 422）。
     pub async fn answer_intervention(
         &self,
         handle: &str,
         verdict: InterventionVerdict,
-        by: String,
     ) -> Result<InterventionAnswerResponse, GatewayError> {
         let gateway = |error: SessionError| GatewayError::Internal(error.to_string());
-        if let Some(found) = self.find_confirming(handle).await.map_err(gateway)? {
-            return self.answer_confirm(&found, verdict, by).await;
-        }
         if let Some(stopped) = self.find_stopped(handle).await.map_err(gateway)? {
             return self.answer_stopped(handle, &stopped, verdict).await;
         }

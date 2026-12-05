@@ -284,14 +284,13 @@ async fn the_original_timeout_still_applies_in_the_background() {
     gateway.stop().await;
 }
 
-/// `monitor_stop #id` 停得掉转后台的命令。
+/// 操作者的 `komo monitor stop`（`POST /v1/monitors/{handle}/stop`）停得掉转后台的命令。
 ///
-/// 改了断言：Legacy 的结束消息会说"已被 monitor_stop 停止"。新版 `monitor_stop` 先把登记写成
-/// `ended{stopped}`（模型自己停的，它知道）、再停进程，之后泵的 `finish_monitor` 不是第一个结束它的人，
-/// 就不再交回结束消息——与 `monitor` 工具挂的监听同一个规矩。所以这里断言：停止的回执、登记
-/// `stopped`、进程组没了、没有多余的结束消息。
+/// 先把登记写成 `ended{stopped}`、再停进程；同一笔提交排上一条"已停"的结束消息交回挂它的会话
+/// （`DurableCore::stop_monitor`，让模型知道它被停了）。所以这里断言：登记 `stopped`、进程组没了、
+/// 结束消息交回恰好一条。
 #[tokio::test]
-async fn monitor_stop_stops_a_detached_command_and_the_end_says_so() {
+async fn the_operators_monitor_stop_stops_a_detached_command_and_tells_the_session() {
     let llm = DetachLlm::new();
     let mut gateway = start(&llm, 1, None).await;
     let session = open_session(&gateway).await;
@@ -306,17 +305,20 @@ async fn monitor_stop_stops_a_detached_command_and_the_end_says_so() {
     .await;
     let id = handle_of(&reply);
 
-    let (stopped, _) = timed_say(&gateway, &session, "stop", &format!("停：{id}")).await;
-    assert!(stopped.contains(&format!("已停止监听 #{id}")), "{stopped}");
+    let (code, body) = gateway
+        .post(&format!("/v1/monitors/{id}/stop"), serde_json::json!({}))
+        .await;
+    assert_eq!(code, 200, "{body}");
 
     assert_stopped(&marker).await;
     let records = registry(&gateway).await;
     assert_eq!(ended_reason(&records[0]), Some("stopped"), "{records:?}");
-    assert!(
-        submissions_keyed(&gateway, "monitor-end:").await.is_empty(),
-        "停掉的不再交回结束消息"
+    wait_keyed(&gateway, "monitor-end:", Duration::from_secs(20)).await;
+    assert_eq!(
+        submissions_keyed(&gateway, "monitor-end:").await.len(),
+        1,
+        "结束消息交回一条"
     );
-    assert!(llm.handbacks().is_empty());
 
     gateway.stop().await;
 }

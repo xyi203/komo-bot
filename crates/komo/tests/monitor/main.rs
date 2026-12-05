@@ -1,5 +1,5 @@
 //! 监听（`docs/monitor.md`）：脚本每出一行，就作为一条内部输入交回挂它的会话；脚本收尾时交回
-//! 一条结束消息；`monitor_stop` 停掉它；Gateway 重启时监听中断并告诉会话，不自动重挂——除非挂的
+//! 一条结束消息；操作者的 `komo monitor stop` 停掉它；Gateway 重启时监听中断并告诉会话，不自动重挂——除非挂的
 //! 时候声明了 `--resume-after-restart`。
 //!
 //! 挂监听走**真的 `komo monitor start` 命令行**（模型的脚本里的 shell 调它，`KOMO_SESSION` /
@@ -22,7 +22,7 @@ default_agent = "assistant"
 
 [agents.assistant]
 instructions = "你是助手。"
-tools = ["monitor_stop", "bash"]
+tools = ["bash"]
 
 [model.main]
 type = "completion"
@@ -45,7 +45,6 @@ enabled = false
 /// - `挂：<命令>` → 调 `bash` 跑 `komo monitor start`，再把工具结果原样念出来；
 /// - `续挂：<命令>` → 同上，带 `--resume-after-restart`；
 /// - `等退出：<命令>` → 同上，带 `--on-exit`；
-/// - `停：<短号>` → 调 `monitor_stop`；
 /// - `[监听 …` → 记下这条输入，回一句"收到"（`event_delay` 模拟模型处理得慢）；
 /// - 其他 → 原样回一句。
 struct MonitorLlm {
@@ -89,8 +88,6 @@ impl LlmClient for MonitorLlm {
             Script::Call("bash", start_command(command, Flag::OnExit))
         } else if let Some(command) = input.strip_prefix("挂：") {
             Script::Call("bash", start_command(command, Flag::None))
-        } else if let Some(id) = input.strip_prefix("停：") {
-            Script::Call("monitor_stop", serde_json::json!({ "monitor_id": id }))
         } else {
             Script::Reply(input)
         };

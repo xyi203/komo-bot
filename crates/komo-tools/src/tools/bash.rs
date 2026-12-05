@@ -102,7 +102,6 @@ pub fn plan_for(source: PlanSource, cwd: PathBuf, command: &str) -> ExecutionPla
             ..Default::default()
         },
         recovery: RecoveryMode::NoSafeRecovery,
-        then_run: None,
     }
 }
 
@@ -435,7 +434,6 @@ impl Tool for BashTool {
                 "required": ["command"],
                 "additionalProperties": false
             }),
-            doc: None,
         }
     }
 

@@ -434,18 +434,6 @@ pub fn intervention_detail(detail: &InterventionDetail) -> String {
             out.push(format!("问题   {reason}"));
             out.join("\n")
         }
-        InterventionDetail::Confirm {
-            summary,
-            tool,
-            arguments,
-            deadline,
-        } => {
-            let mut out = intervention_head(summary);
-            out.push(format!("调用   {tool}"));
-            out.push(format!("参数   {arguments}"));
-            out.push(format!("截止   {}（到点没答就不执行）", deadline));
-            out.join("\n")
-        }
     }
 }
 
@@ -1002,7 +990,6 @@ pub fn intervention_kind_text(kind: InterventionKind) -> &'static str {
     match kind {
         InterventionKind::Verify => "结果不明",
         InterventionKind::Blocked => "阻塞",
-        InterventionKind::Confirm => "待确认",
     }
 }
 

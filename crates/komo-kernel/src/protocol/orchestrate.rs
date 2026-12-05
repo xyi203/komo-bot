@@ -88,6 +88,8 @@ pub struct MonitorStartRequest {
 
 /// 一次编排命令的回话：第一行给人读，`handle` 是机读的第二行（`handle=…`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct CommandReply {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -107,8 +109,11 @@ pub struct WorkerStatusQuery {
 /// （要叫醒哪个会话）；重复（`every` / `cron`）接 Cron 调度器，存在独立的 `automations` 表里，`item` 只是可选的关联。
 /// 四个时间字段恰好给一个。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct AutomationCreateRequest {
-    /// 在 Run 里跑的命令带；终端里是 `None`。
+    /// 在 Run 里跑的命令带；终端里是 `None`。网页（操作者）不带，不进 TS。
+    #[cfg_attr(feature = "ts", ts(skip))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller: Option<CallerIdentity>,
     pub request_key: RequestKey,
@@ -129,9 +134,11 @@ pub struct AutomationCreateRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// 一次性：到点时给自己的备注；重复：每次触发的提示词。
+    #[cfg_attr(feature = "ts", ts(as = "Option<String>"))]
     #[serde(default)]
     pub prompt: String,
     /// 登记它的命令行（原样写进到点的抬头）。
+    #[cfg_attr(feature = "ts", ts(as = "Option<String>"))]
     #[serde(default)]
     pub command: String,
 }
@@ -141,6 +148,8 @@ fn is_false(value: &bool) -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct AutomationSummary {
     /// 一次性的是短号，重复的是目标 id。
     pub id: String,
@@ -150,6 +159,7 @@ pub struct AutomationSummary {
     /// 一次性是到点时刻；重复是表达式与时区。
     pub schedule: String,
     /// 下一次触发；已经触发 / 取消 / 暂停的没有。
+    #[cfg_attr(feature = "ts", ts(type = "string"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<Timestamp>,
     /// 一次性：`pending` / `fired` / `cancelled`；重复：`active` / `paused` / `done`。
@@ -159,17 +169,23 @@ pub struct AutomationSummary {
     /// 一次性：登记它的会话。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionId>,
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>"))]
     #[serde(default, skip_serializing_if = "is_false")]
     pub builtin: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct AutomationListResponse {
     pub automations: Vec<AutomationSummary>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct AutomationRun {
+    #[cfg_attr(feature = "ts", ts(type = "string"))]
     pub at: Timestamp,
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -181,6 +197,8 @@ pub struct AutomationRun {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct AutomationDetail {
     #[serde(flatten)]
     pub summary: AutomationSummary,
@@ -192,6 +210,8 @@ pub struct AutomationDetail {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct AutomationRunsResponse {
     pub runs: Vec<AutomationRun>,
 }
@@ -206,6 +226,8 @@ pub struct AutomationListQuery {
 
 /// `komo automation migrate-areas`：每个领域一行——有定时的已经是 automation，没有的列给主人决定。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct AreaMigrationResponse {
     pub scheduled: Vec<AutomationSummary>,
     /// 没有定时的领域：`id@版本 标题`。

@@ -20,11 +20,6 @@ pub struct ToolDefinition {
     pub description: String,
     /// JSON Schema。
     pub parameters: serde_json::Value,
-    /// 按需读的长说明：**不发给模型**（任何一家 provider 的请求体里都没有它），只由
-    /// `tool://<名>/doc` 返回（简短的 `description` + 这份长文档）。低频工具把细则放这里，
-    /// 工具定义排在提示最前面、每次请求都带，写进 `description` 的每个字都要付缓存读的钱。
-    #[serde(skip)]
-    pub doc: Option<String>,
 }
 
 /// 模型怎么够到一个工具（`docs/mcp.md` §3，照 pi 的 exposure）。
@@ -226,9 +221,7 @@ pub struct ToolContext {
     pub cwd: PathBuf,
     /// 已知的根目录：workspace、artifacts、skills（只读）等。
     pub roots: Vec<WorkspaceRoot>,
-    /// 资源命名空间的挂载点（§六）：`skill://` 的根、这个会话的内容目录、这次的能力面。
-    ///
-    /// 它是**纯数据**，解析（含 I/O）在运行时；工具拿它决定一个资源 URI 指向哪里。
+    /// `artifact://` 的挂载点：这个会话的内容目录。纯数据，解析（含 I/O）在 `read`。
     pub mounts: ResourceMounts,
     /// 这次 `execute` 是不是一次**恢复执行**（§8.4 第 6 / 7 行）。`None` = 首次。
     pub resumed: Option<ResumedCall>,

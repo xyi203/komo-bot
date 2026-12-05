@@ -9,8 +9,6 @@
 
 pub mod auth;
 pub mod automation;
-pub mod cron;
-pub mod cron_backfill;
 pub mod legacy_memory;
 pub mod matter;
 pub mod push;

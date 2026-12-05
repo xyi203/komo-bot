@@ -1,31 +1,15 @@
-//! 六个基础工具（§4）与它们共用的那点东西。
-//!
-//! 搜索走 `rg`，HTTP 走命令；Git、构建、测试、HA 和记录查询都是这六个的
-//! 组合，**不新增第七个**。
-//!
-//! `task` / `monitor` 是这条规则的例外，而且它们**不是第七个基础工具**：
-//! 模型看不见任何新能力——任务会话用的还是这几个工具。它们是编排操作，不由工具执行
-//! （见 [`task`]）。
-//!
-//! `komo` 也不是第七个：它不做事，是"komo 自己的状态"这一层（记忆、目标、定时任务、找会话、
-//! 任务清单），在 Gateway 里执行、不经 shell（见 [`komo`]）。
+//! 脚本里调的内置工具（`docs/lean.md` §2.1）：`bash`、`read`、`edit` 与 MCP；模型只看得到
+//! `codemode`。komo 自己的能力是 `komo <子命令>`，在 shell 里调，不是工具。
 
 pub mod bash;
 pub mod codemode;
 pub mod detach;
 pub mod edit;
-pub mod fusion;
-pub mod komo;
 pub mod mcp;
-pub mod monitor;
 pub mod paths;
 pub mod process;
 pub mod protect;
 pub mod read;
-pub mod resources;
-pub mod rg;
-pub mod task;
-pub mod write;
 
 use std::path::Path;
 use std::time::SystemTime;
@@ -37,13 +21,8 @@ use serde::{Deserialize, Serialize};
 pub use bash::BashTool;
 pub use codemode::CodemodeTool;
 pub use edit::EditTool;
-pub use komo::KomoTool;
 pub use mcp::McpTool;
-pub use monitor::{MonitorStopTool, MonitorTool};
 pub use read::ReadTool;
-pub use rg::RgTool;
-pub use task::TaskTool;
-pub use write::WriteTool;
 
 /// 一个文件的版本（§4：`read` 返回它，`write` / `edit` 覆盖时核对它）。
 ///

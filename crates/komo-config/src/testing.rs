@@ -69,14 +69,6 @@ api_key_env = "KOMO_MEMORY_API_KEY"
 api_backend = "responses"
 effort = "low"
 
-[model.embedding]
-type = "embedding"
-base_url = "https://embedding.example.com/v1"
-model = "embed-a"
-api_key_env = "KOMO_EMBEDDING_API_KEY"
-api_backend = "embeddings"
-dimensions = 1024
-
 [models]
 default = "chat"
 
@@ -90,8 +82,7 @@ extract_idle = "10m"
     pub fn env_text() -> String {
         format!(
             "KOMO_LLM_API_KEY={SECRET_VALUE}\n\
-             KOMO_MEMORY_API_KEY={SECRET_VALUE}-memory\n\
-             KOMO_EMBEDDING_API_KEY={SECRET_VALUE}-embed\n"
+             KOMO_MEMORY_API_KEY={SECRET_VALUE}-memory\n"
         )
     }
 }

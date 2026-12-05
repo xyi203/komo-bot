@@ -244,7 +244,6 @@ pub async fn run_command(
         state,
         &config,
         &resolved,
-        &surface,
         Arc::clone(&store) as Arc<dyn ToolOutputStore>,
     );
     let attempt = AttemptRef {

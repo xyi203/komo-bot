@@ -38,9 +38,7 @@ use komo_kernel::types::resource::TargetRef;
 use komo_kernel::types::tool::{ToolContext, ToolDefinition, ToolError, ToolOutput};
 use serde::{Deserialize, Serialize};
 
-use super::fusion::{ThenRun, attach};
 use super::protect::Protected;
-use super::write::{atomic_replace, target_path};
 use super::{ExpectedVersion, FileVersion, as_text, current, normalized, parse_args, plan_time};
 
 /// 模型给的参数。
@@ -68,10 +66,6 @@ pub struct EditArgs {
     /// 旧计划保留，新计划里永远是空的。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result_version: Option<ContentHash>,
-    /// 改完紧接着跑的命令（[`super::fusion`]）。`prepare` 把它挪进计划的 `then_run`，
-    /// 计划里的参数不再带它。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub then_run: Option<ThenRun>,
 }
 
 /// `edits[]` 里的一处替换。
@@ -139,13 +133,11 @@ impl Tool for EditTool {
                             "required": ["match_text", "replace_text"],
                             "additionalProperties": false
                         }
-                    },
-                    "then_run": super::fusion::schema("编辑")
+                    }
                 },
                 "required": ["path", "edits"],
                 "additionalProperties": false
             }),
-            doc: None,
         }
     }
 
@@ -162,15 +154,13 @@ impl Tool for EditTool {
         let mut args: EditArgs = parse_args(lenient(args), "edit")?;
         args.result_version = None;
         args.expected_version = None;
-        let then_run = args.then_run.take();
         // 写法不对、有一处是空串，不用读文件就能拒。
         replacements(&args)?;
         if args.edits.is_none() {
             args.replace_all = Some(args.replace_all.unwrap_or(false));
         }
         let path = super::paths::resolve(&args.path, &ctx.cwd)?;
-        // 唯一的硬限制（§7）：komo 自己的状态不许改。带 `then_run` 也一样——计划不成立，
-        // 命令就不会跑。
+        // 唯一的硬限制（§7）：komo 自己的状态不许改。
         self.protected.check(&path)?;
 
         // 读元信息与正文是允许的（prepare 不得执行未审核代码，读文件不是执行）。
@@ -183,7 +173,7 @@ impl Tool for EditTool {
             None => None,
         };
 
-        let mut plan = ExecutionPlan {
+        Ok(ExecutionPlan {
             operation_id: OperationId::new_at(plan_time()),
             source: ctx.source.clone(),
             tool: "edit".into(),
@@ -201,10 +191,7 @@ impl Tool for EditTool {
             versions: PlanVersions::default(),
             // 重启后不重跑，中断结果交给模型（§8.6）。
             recovery: RecoveryMode::NoSafeRecovery,
-            then_run: None,
-        };
-        attach(&mut plan, then_run, ctx)?;
-        Ok(plan)
+        })
     }
 
     async fn execute(
@@ -405,6 +392,84 @@ fn apply(text: &str, args: &EditArgs, path: &Path) -> Result<(String, u64), Tool
         out.replace_range(start..end, &list[index].replace_text);
     }
     Ok((out, spans.len() as u64))
+}
+
+fn target_path(plan: &ExecutionPlan) -> Result<PathBuf, ToolError> {
+    plan.targets
+        .first()
+        .and_then(|target| target.path())
+        .map(Path::to_path_buf)
+        .ok_or_else(|| ToolError::Failed {
+            message: "计划里没有目标路径".into(),
+        })
+}
+
+/// 原子替换：同目录临时文件 → fsync → rename → fsync 目录。
+///
+/// 同目录是必需的：跨文件系统的 rename 不是原子的，会退化成复制。目录也要同步，否则
+/// 崩溃后可能看到一个名字还没落盘的新文件（§8.3 对新建文件的要求）。
+fn atomic_replace(path: &Path, bytes: &[u8]) -> Result<(), ToolError> {
+    use std::io::Write;
+
+    let parent = path.parent().ok_or_else(|| ToolError::InvalidArguments {
+        message: format!("{} 没有父目录", path.display()),
+    })?;
+    std::fs::create_dir_all(parent).map_err(|error| ToolError::Failed {
+        message: format!("创建 {} 失败：{error}", parent.display()),
+    })?;
+
+    let temp = parent.join(format!("{TEMP_PREFIX}{}", super::unique_suffix()));
+    // 失败路径上不留垃圾：守卫在任何一次 `?` 上都会把它删掉。
+    let guard = TempGuard(temp.clone());
+
+    let mut file = std::fs::File::create(&temp).map_err(|error| ToolError::Failed {
+        message: format!("在 {} 创建临时文件失败：{error}", parent.display()),
+    })?;
+    file.write_all(bytes).map_err(|error| ToolError::Failed {
+        message: format!("写入临时文件失败：{error}"),
+    })?;
+    file.flush().map_err(|error| ToolError::Failed {
+        message: format!("刷新临时文件失败：{error}"),
+    })?;
+    // 关闭文件不等于已验证同步成功（§8.3）。
+    file.sync_all().map_err(|error| ToolError::Failed {
+        message: format!("同步临时文件失败：{error}"),
+    })?;
+    drop(file);
+
+    std::fs::rename(&temp, path).map_err(|error| ToolError::Failed {
+        message: format!("替换 {} 失败：{error}", path.display()),
+    })?;
+    guard.keep();
+
+    // 目录项本身也要落盘；同步失败不掩盖。
+    if let Ok(dir) = std::fs::File::open(parent) {
+        dir.sync_all().map_err(|error| ToolError::Failed {
+            message: format!("同步目录 {} 失败：{error}", parent.display()),
+        })?;
+    }
+    Ok(())
+}
+
+/// 临时文件的前缀，测试按它断言"没留下垃圾"。
+const TEMP_PREFIX: &str = ".komo-write-";
+
+/// 半途失败时把临时文件删掉。`keep` 之后它什么都不做。
+struct TempGuard(PathBuf);
+
+impl TempGuard {
+    fn keep(mut self) {
+        self.0 = PathBuf::new();
+    }
+}
+
+impl Drop for TempGuard {
+    fn drop(&mut self) {
+        if self.0.as_os_str().is_empty() {
+            return;
+        }
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 #[cfg(test)]

@@ -1,15 +1,13 @@
 import {
   configKeys,
-  deleteEmbeddingModel,
   deleteProvider,
   putDefaultModel,
-  putEmbeddingModel,
   putProvider,
   putSetting,
   useConfigModels,
   useConfigSettings,
 } from "@komo/api";
-import type { ConfigSetting, EmbeddingModelEntry, ProviderEntry } from "@komo/protocol";
+import type { ConfigSetting, ProviderEntry } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { Icon } from "@/components/icon";
@@ -18,16 +16,15 @@ import { Button } from "@/components/ui/button";
 import { errorText } from "@/lib/errors";
 import { m } from "@/paraglide/messages.js";
 import { AddCard, CardRow, FormError, Hint, KState, NativeSelect, Notice, SettingsCard, TextButton, Tag } from "../controls";
-import { EmbeddingForm, type EmbeddingSubmit } from "../models/embedding-form";
-import { isCustomProvider, kindOf } from "../models/defs";
+import { isCustomProvider } from "../models/defs";
 import { ProviderForm, type ProviderSubmit } from "../models/provider-form";
 import { SectionHead } from "../section-head";
 import { useConfigEdit } from "../use-config-edit";
 
-type Editing = { kind: "provider"; id: string } | { kind: "new-provider" } | { kind: "embed"; id: string };
+type Editing = { kind: "provider"; id: string } | { kind: "new-provider" };
 
 /**
- * 设置·模型（docs/web.md §15）：上面四个选择（默认、主对话、记忆、向量模型），下面是提供商列表；
+ * 设置·模型（docs/web.md §15）：上面两个选择（默认、主对话），下面是提供商列表；
  * 点"编辑 / 添加"右侧整块换成提供商编辑视图（类型、密钥、自定义设置与整份模型目录，底部删除）。
  * 每次写都带读到的 `version`，成功写一句回执并刷新输入框下的模型菜单；出错显示服务端的原话。
  */
@@ -58,7 +55,6 @@ export function ModelsSection() {
   }
 
   const completions = config.models;
-  const embeds = config.embeddings ?? [];
   const busy = edit.busy !== "";
   const idle = () => {
     setEditing(null);
@@ -75,13 +71,6 @@ export function ModelsSection() {
       (version) => putProvider(id, version, body),
       rename ? m.models_done_provider_renamed({ from: was, to: rename }) : was ? m.models_done_provider_saved({ id }) : m.models_done_provider_added({ id }),
     );
-  const submitEmbed = ({ was, alias, rename, body }: EmbeddingSubmit) =>
-    send(
-      "form",
-      (version) => putEmbeddingModel(alias, version, { rename, ...body }),
-      rename ? m.models_done_embed_renamed({ from: was, to: rename }) : m.models_done_embed_saved({ alias }),
-    );
-
   const formFailure = edit.failure?.key === "form" ? edit.failure.text : undefined;
   const confirmFailure = edit.failure?.key === "delete" ? edit.failure.text : undefined;
   const reread = () => {
@@ -123,7 +112,7 @@ export function ModelsSection() {
     if (editing.kind === "provider") {
       const provider = config.providers.find((p) => p.id === editing.id);
       if (provider) {
-        const count = completions.filter((model) => model.provider === provider.id).length + embeds.filter((e) => e.provider === provider.id).length;
+        const count = completions.filter((model) => model.provider === provider.id).length;
         return (
           <>
             {back}
@@ -138,29 +127,6 @@ export function ModelsSection() {
               busy={busy}
               failure={confirmFailure}
               onSure={() => void send("delete", (version) => deleteProvider(provider.id, version), m.models_done_provider_deleted({ id: provider.id }))}
-              onCancel={() => setConfirm(false)}
-            />
-          </>
-        );
-      }
-    }
-    if (editing.kind === "embed") {
-      const entry = embeds.find((e) => e.alias === editing.id);
-      if (entry) {
-        return (
-          <>
-            {back}
-            <SectionHead title={entry.name || entry.alias} />
-            {notice}
-            <EmbeddingForm key={entry.alias} entry={entry} busy={busy} failure={formFailure} onSubmit={(s) => void submitEmbed(s)} onCancel={idle} />
-            <DeleteArea
-              open={confirm}
-              onOpen={() => { edit.setFailure(null); setConfirm(true); }}
-              text={m.models_del_embed({ id: entry.alias })}
-              id={entry.alias}
-              busy={busy}
-              failure={confirmFailure}
-              onSure={() => void send("delete", (version) => deleteEmbeddingModel(entry.alias, version), m.models_done_embed_deleted({ id: entry.alias }))}
               onCancel={() => setConfirm(false)}
             />
           </>
@@ -212,7 +178,7 @@ export function ModelsSection() {
   };
 
   const providerRow = (provider: ProviderEntry) => {
-    const count = completions.filter((model) => model.provider === provider.id).length + embeds.filter((e) => e.provider === provider.id).length;
+    const count = completions.filter((model) => model.provider === provider.id).length;
     const ready = provider.key_set || !!provider.auth;
     return (
       <Card
@@ -220,7 +186,6 @@ export function ModelsSection() {
         title={
           <>
             <span className="text-read">{provider.name || provider.id}</span>
-            {kindOf(provider) === "embedding" && <Tag className="ml-0">{m.models_tag_embedding()}</Tag>}
             {isCustomProvider(provider.base_url) && <Tag className="ml-0">{m.models_tag_custom()}</Tag>}
           </>
         }
@@ -239,30 +204,6 @@ export function ModelsSection() {
       />
     );
   };
-
-  // 没挂 provider 的向量模型：各占一行（端点写在模型项里）
-  const looseEmbedRow = (entry: EmbeddingModelEntry) => (
-    <Card
-      key={`embed:${entry.alias}`}
-      title={
-        <>
-          <span className="text-read">{entry.name || entry.alias}</span>
-          <Tag className="ml-0">{m.models_tag_embedding()}</Tag>
-          <Tag className="ml-0">{m.models_tag_custom()}</Tag>
-        </>
-      }
-      desc={
-        <KState tone={entry.key_set ? "ok" : "warn"}>
-          {entry.key_set ? m.models_key_set({ name: entry.env_key ?? m.models_key_generic() }) : m.models_key_missing({ name: entry.env_key ?? "" })}
-        </KState>
-      }
-      actions={
-        <Button size="sm" onClick={() => { edit.setFailure(null); setConfirm(false); setEditing({ kind: "embed", id: entry.alias }); }}>
-          {m.models_edit()}
-        </Button>
-      }
-    />
-  );
 
   return (
     <>
@@ -298,9 +239,7 @@ export function ModelsSection() {
       {choiceRow("models.main", m.models_main(), m.models_main_desc(), m.models_follow_default({ model: defaultName }), modelName)}
 
       <h4 className="mt-7 mb-1 text-label font-semibold">{m.models_providers()}</h4>
-      {embeds.length === 0 && <Hint className="mt-1 mb-3">{m.models_no_embedding()}</Hint>}
       {config.providers.map(providerRow)}
-      {embeds.filter((e) => !e.provider).map(looseEmbedRow)}
       {completions
         .filter((model) => model.standalone)
         .map((model) => (

@@ -379,13 +379,11 @@ fn tool_defs(on: bool) -> Vec<ToolDefinition> {
             name: "read".into(),
             description: "读文件".into(),
             parameters: json!({ "type": "object", "properties": { "path": { "type": "string" } } }),
-            doc: None,
         },
         ToolDefinition {
             name: "bash".into(),
             description: "跑命令".into(),
             parameters: json!({ "type": "object" }),
-            doc: None,
         },
     ]
 }

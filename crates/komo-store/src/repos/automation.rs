@@ -1,7 +1,7 @@
 //! `CronRepo` 的 `automations` 表实现：调度器与 Gateway 现在从这里取重复的 automation
 //! （`docs/lean.md` §2.2、§6.1；表见 [`crate::models::automation`]）。
 //!
-//! 与原来挂在 `matters` 行上的 [`TursoCronRepo`] 的区别：
+//! 与原来挂在 `matters` 行上的旧实现（已删）的区别：
 //!
 //! - **一行一个 automation，`item_id` 可选**。有关联的事项就跟着它走：只有事项还在追踪（进行中 /
 //!   等待中）才触发，事项不存在也不触发；没有关联的永远追踪。一个事项可以有不止一个 automation。
@@ -9,7 +9,7 @@
 //! - **名字自己存**（`name`），不再取事项标题。
 //! - 提示词 / 命令都没写、又关联着事项时，到点做的事仍取事项的说明（活的：说明改了下一次就跟着改）。
 //!
-//! 触发记录（`cron_firings`）与旧实现共用同一张表，方法直接交给 [`TursoCronRepo`]。
+//! 触发记录在 `cron_firings`（唯一键 `job_id + scheduled_at`，同一计划时间不重复创建运行）。
 //!
 //! # 迁移
 //!
@@ -21,31 +21,101 @@
 
 use async_trait::async_trait;
 use jiff::Timestamp;
-use komo_kernel::cron::{CronFiring, CronJob, JobStatus, ScheduleSeen};
+use komo_kernel::cron::{
+    CronFiring, CronJob, FiringStatus, JobStatus, NotifyPolicy, OverlapPolicy, ScheduleSeen,
+    Trigger,
+};
 use komo_kernel::traits::{CronRepo, RepoError, StoreError};
-use komo_kernel::types::ids::{CronJobId, MatterId};
+use komo_kernel::types::digest::ContentHash;
+use komo_kernel::types::ids::{CronJobId, MatterId, RunId, SessionId};
+use komo_kernel::types::matter::MatterState;
+use komo_kernel::types::model::{Effort, ModelConfig};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-use crate::db::{BoxFuture, Db, decode, encode, from_ts_opt, map_toasty, to_ts, to_ts_opt};
-use crate::models::{AutomationRow, MatterRow};
-use crate::repos::cron::{ScheduleDef, TursoCronRepo, not_a_goal, tracked};
+use crate::db::{
+    BoxFuture, Db, decode, encode, from_ts, from_ts_opt, map_toasty, to_ts, to_ts_opt,
+};
+use crate::models::{AutomationRow, CronFiringRow, MatterRow};
 
 /// Turso 上的 [`CronRepo`]，读写 `automations` 表。
 #[derive(Debug, Clone)]
 pub struct TursoAutomationRepo {
     db: Db,
-    /// 触发记录（`cron_firings`）的方法。
-    firings: TursoCronRepo,
 }
 
 impl TursoAutomationRepo {
     pub fn new(db: Db) -> Self {
-        Self {
-            firings: TursoCronRepo::new(db.clone()),
-            db,
+        Self { db }
+    }
+}
+
+/// `matters.schedule` 里存的定时定义（只有启动时的迁移读它）：[`CronJob`] 去掉 id / 名字与运行状态。
+/// `automations.def` 存的也是这个形状。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScheduleDef {
+    /// 定义版本：每次 `put` +1（§10）。
+    pub version: u64,
+    pub trigger: Trigger,
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workdir: Option<String>,
+    #[serde(default)]
+    pub overlap: OverlapPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Effort>,
+    #[serde(default)]
+    pub skills: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rounds: Option<u32>,
+    #[serde(default)]
+    pub notify: NotifyPolicy,
+}
+
+impl ScheduleDef {
+    pub(crate) fn of(job: &CronJob) -> ScheduleDef {
+        ScheduleDef {
+            version: job.version.max(1),
+            trigger: job.trigger.clone(),
+            prompt: job.prompt.clone(),
+            command: job.command.clone(),
+            workdir: job.workdir.as_ref().map(|p| p.display().to_string()),
+            overlap: job.overlap,
+            model: job.model.clone(),
+            effort: job.effort.clone(),
+            skills: job.skills.clone(),
+            max_rounds: job.max_rounds,
+            notify: job.notify,
         }
     }
 }
+
+/// 唯一键 `job_id + scheduled_at` 的确定性行 ID。
+pub fn firing_id(job: &CronJobId, scheduled_at: Timestamp) -> String {
+    ContentHash::of_str(&format!("{job}@{}", to_ts(scheduled_at)))
+        .as_str()
+        .to_string()
+}
+
+/// 目标此刻还在追踪：进行中 / 等待中。搁置与结案的目标，定时不触发（`docs/redesign.md`
+/// §2.2「状态映射」：搁置 / 完成 / 放弃 → 不再追踪）。
+pub(crate) fn tracked(state: &str) -> bool {
+    matches!(
+        state.parse::<MatterState>(),
+        Ok(MatterState::Active | MatterState::Waiting)
+    )
+}
+
+pub(crate) fn not_a_goal(id: &str) -> StoreError {
+    StoreError::NotFound {
+        what: format!("目标 {id}"),
+    }
+}
+
 
 fn job_from_row(row: &AutomationRow, matter: Option<&MatterRow>) -> Result<CronJob, StoreError> {
     let def: ScheduleDef = decode(&row.def, "automations.def")?;
@@ -385,15 +455,116 @@ impl CronRepo for TursoAutomationRepo {
     }
 
     async fn claim_firing(&self, firing: CronFiring) -> Result<bool, RepoError> {
-        self.firings.claim_firing(firing).await
+        let now = Timestamp::now();
+        self.db
+            .with_write_retry(move |ex| {
+                let firing = firing.clone();
+                Box::pin(async move {
+                    let id = firing_id(&firing.job, firing.scheduled_at);
+                    if CronFiringRow::filter_by_id(&id)
+                        .first()
+                        .exec(ex)
+                        .await
+                        .map_err(map_toasty)?
+                        .is_some()
+                    {
+                        return Ok(false);
+                    }
+                    toasty::create!(CronFiringRow {
+                        id,
+                        job_id: firing.job.as_str(),
+                        job_version: i64::try_from(firing.job_version).unwrap_or(i64::MAX),
+                        scheduled_at: to_ts(firing.scheduled_at),
+                        prompt: firing.prompt.clone(),
+                        session_id: firing.session.as_ref().map(|s| s.to_string()),
+                        run_id: firing.run.as_ref().map(|r| r.to_string()),
+                        status: firing.status.as_str(),
+                        error: firing.error.clone(),
+                        created_at: to_ts(now),
+                    })
+                    .exec(ex)
+                    .await
+                    .map_err(map_toasty)?;
+                    Ok(true)
+                }) as BoxFuture<'_, Result<bool, StoreError>>
+            })
+            .await
+            .map_err(RepoError::from)
     }
 
     async fn update_firing(&self, firing: CronFiring) -> Result<bool, RepoError> {
-        self.firings.update_firing(firing).await
+        self.db
+            .with_write_retry(move |ex| {
+                let firing = firing.clone();
+                Box::pin(async move {
+                    let id = firing_id(&firing.job, firing.scheduled_at);
+                    let Some(mut row) = CronFiringRow::filter_by_id(&id)
+                        .first()
+                        .exec(ex)
+                        .await
+                        .map_err(map_toasty)?
+                    else {
+                        // 手动 run 没有触发记录：说"没有这一行"，不是报错。
+                        return Ok(false);
+                    };
+                    row.update()
+                        .session_id(firing.session.as_ref().map(|s| s.to_string()))
+                        .run_id(firing.run.as_ref().map(|r| r.to_string()))
+                        .status(firing.status.as_str())
+                        .error(firing.error.clone())
+                        .exec(ex)
+                        .await
+                        .map_err(map_toasty)?;
+                    Ok(true)
+                }) as BoxFuture<'_, Result<bool, StoreError>>
+            })
+            .await
+            .map_err(RepoError::from)
     }
 
     async fn firings(&self, id: &CronJobId, limit: u32) -> Result<Vec<CronFiring>, RepoError> {
-        self.firings.firings(id, limit).await
+        let id = id.to_string();
+        self.db
+            .read(move |ex| {
+                let id = id.clone();
+                Box::pin(async move {
+                    let mut rows =
+                        CronFiringRow::filter(CronFiringRow::fields().job_id().eq(id.as_str()))
+                            .exec(ex)
+                            .await
+                            .map_err(map_toasty)?;
+                    // 新的在前：问"上一次怎么样"的人要的是最近那次。
+                    rows.sort_by_key(|row| std::cmp::Reverse(row.scheduled_at));
+                    rows.truncate(limit as usize);
+                    Ok(rows
+                        .into_iter()
+                        .map(|row| CronFiring {
+                            job: CronJobId::from_raw(row.job_id),
+                            job_version: row.job_version.max(0) as u64,
+                            scheduled_at: from_ts(row.scheduled_at),
+                            prompt: row.prompt,
+                            session: row.session_id.map(SessionId::from_raw),
+                            run: row.run_id.map(RunId::from_raw),
+                            status: firing_status(&row.status),
+                            error: row.error,
+                        })
+                        .collect::<Vec<_>>())
+                }) as BoxFuture<'_, Result<Vec<CronFiring>, StoreError>>
+            })
+            .await
+            .map_err(RepoError::from)
+    }
+}
+
+/// 一个读不出来的触发状态读成 `queued`——**不要让一行数据把整张历史带走**（§10 那条
+/// 「跳过一个读不出来的 cron job」是同一条理由）。
+fn firing_status(raw: &str) -> FiringStatus {
+    match raw {
+        "ok" => FiringStatus::Ok,
+        "error" => FiringStatus::Error,
+        "waiting" => FiringStatus::Waiting,
+        "skipped" => FiringStatus::Skipped,
+        _ => FiringStatus::Queued,
     }
 }
 
@@ -670,6 +841,34 @@ mod tests {
         );
     }
 
+    /// 老办法：把定时写在目标行的定时列上（迁移要读它）。
+    async fn legacy_schedule(db: &Db, job: CronJob) {
+        let def = encode(&ScheduleDef::of(&job)).unwrap();
+        db.with_write_retry(move |ex| {
+            let def = def.clone();
+            let id = job.id.to_string();
+            let next = to_ts_opt(job.next_run_at);
+            Box::pin(async move {
+                let mut row = MatterRow::filter_by_id(id.as_str())
+                    .first()
+                    .exec(&mut *ex)
+                    .await
+                    .map_err(map_toasty)?
+                    .expect("目标在");
+                row.update()
+                    .schedule(Some(def))
+                    .schedule_status(JobStatus::Active.as_str())
+                    .next_run_at(next)
+                    .exec(&mut *ex)
+                    .await
+                    .map_err(map_toasty)?;
+                Ok(())
+            }) as BoxFuture<'_, Result<(), StoreError>>
+        })
+        .await
+        .unwrap();
+    }
+
     /// 迁移：目标行上的定时搬成 automations 的行（id、item 都沿用目标 id，触发历史不用改键），
     /// 目标那几列清掉；第二遍什么都不做；领域的标准写进提示词；没有定时的领域不动。
     #[tokio::test]
@@ -683,11 +882,10 @@ mod tests {
             matter(&db, id, kind).await;
         }
         // 老办法：定时写在目标行上。
-        let legacy = TursoCronRepo::new(db.clone());
-        legacy.put(job("g-1", None)).await.unwrap();
+        legacy_schedule(&db, job("g-1", None)).await;
         let mut bare = job("a-1", None);
         bare.prompt = String::new();
-        legacy.put(bare).await.unwrap();
+        legacy_schedule(&db, bare).await;
 
         assert_eq!(migrate_schedules_into_automations(&db).await.unwrap(), 2);
         assert_eq!(
@@ -695,10 +893,15 @@ mod tests {
             0,
             "可重入"
         );
-        assert!(
-            legacy.list().await.unwrap().is_empty(),
-            "目标行上的定时清掉了"
-        );
+        db.read(|ex| {
+            Box::pin(async move {
+                let rows = MatterRow::all().exec(ex).await.map_err(map_toasty)?;
+                assert!(rows.iter().all(|row| row.schedule.is_none()), "目标行上的定时清掉了");
+                Ok(())
+            }) as BoxFuture<'_, Result<(), StoreError>>
+        })
+        .await
+        .unwrap();
 
         let repo = TursoAutomationRepo::new(db);
         let jobs = repo.list().await.unwrap();

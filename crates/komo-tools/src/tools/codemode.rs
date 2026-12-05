@@ -17,34 +17,11 @@ use super::{normalized, parse_args, plan_time};
 
 pub const CODEMODE_TOOL: &str = "codemode";
 
-/// 脚本里调不了的：编排操作（派 worker、挂监听只走 shell 里的 `komo worker` / `komo monitor`）、脚本自己，
-/// 以及不挂进脚本的 `rg` / `write`（搜索用 `$`rg …``，
-/// 写文件用 `edit` 或 shell；`docs/lean.md` §2.1）。
+/// 脚本里调不了的：脚本自己。派 worker、挂监听只走 shell 里的 `komo worker` / `komo monitor`。
 ///
 /// 执行器用它把这些名字挡在 `TOOLS` 与子调用之外；`prepare` 在脚本跑起来之前拒绝
 /// 字面调用，避免执行到一半才发现不支持、前面的副作用却已经发生。
-pub const NOT_IN_SCRIPTS: &[&str] = &["codemode", "task", "monitor", "monitor_stop", "rg", "write"];
-
-/// `tool://codemode/doc` 的长说明：不进工具定义（`ToolDefinition::doc`）。
-const CODEMODE_DOC: &str = "\
-- 入口：`$`命令``（shell，即 tools.bash，含 komo …）、read(path)（能看图）、edit({ path, edits })，\
-以及 tools.<服务>.*（已接入的外部服务）。rg 与 write 不在脚本里：搜索用 $`rg …`，新建或整体覆盖文件用 shell。\n\
-- 工具发现：ALL_TOOLS（数组，[{name, description}]）、\
-searchTools(query, limit=8, namespace=null)、describeTool(name)（说明与参数 schema）、\
-describeNamespace(name)（一台 MCP 服务器的说明、instructions 与工具名）；也兼容 snake_case 别名 \
-search_tools / describe_tool / describe_namespace。\n\
-- 所有 tools.<name>(args) 与 $、read、edit 均为 async 函数（返回 Promise），顶层可直接 await。\n\
-- 并发：用原生 Promise.all([...]) 或 Promise.allSettled([...]) 并发调用彼此独立的工具；\
-支持多跳链式并发（先完成的链立刻继续下一跳，不被慢调用阻塞）。不要并发改同一个文件：后一个会得到版本冲突。\n\
-- 同一文件改多处用一次 edit({ path, edits: [{ match_text, replace_text }] })。\n\
-- 每个子调用独立提交，已完成的修改不会因后续失败回滚；需要继续处理其他项时用 Promise.allSettled 或 \
-try { ... } catch (e) { if (e instanceof ToolError) ... }。\n\
-- 脚本是短命的：不转后台、不挂起，也不会在 Gateway 重启后重放。被重启打断时结果写「已中断」，\
-附已执行的子调用清单（对外的标 ← 对外）；是否重做由你核对后决定。\n\
-- 到点（timeout_s，默认 120 秒，上限 home 会话 600 秒、worker 会话 7200 秒）先对在跑的命令发 SIGTERM，\
-5 秒后 SIGKILL 整个进程组，返回已有输出与 [killed after Ns]。要跑更久：komo monitor start --on-exit，或交给 worker。\n\
-- $ 的非零退出正常返回 status='failed' 与 result.exit_code；输出放不下时给头尾并写明完整输出的绝对路径，需要就用 sed / rg 去读。\n\
-- 一段脚本最多调 256 次工具；完整输出会落盘，给模型的视图统一受结果预算限制。";
+pub const NOT_IN_SCRIPTS: &[&str] = &["codemode"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CodemodeArgs {
@@ -82,7 +59,7 @@ impl Tool for CodemodeTool {
                           - $`命令`：跑 shell（bash），含 komo …；`${}` 插进去的值自动按 shell 单词转义。返回 \
                           { status, text, result }，非零退出正常返回 status='failed' 与 result.exit_code，不抛错。\n\
                           - read(path)：读文件，能看图；edit({ path, edits: [{ match_text, replace_text }] })：改文件。\
-                          没有 rg 与 write：搜索用 $`rg …`，新建文件用 shell。\n\
+                          没有单独的搜索与写文件入口：搜索用 $`rg …`，新建或整体覆盖文件用 shell；同一文件改多处用一次 edit。\n\
                           - tools.<服务>.*：已接入的外部服务；先 searchTools(query) 找，再 describeTool(name) 看参数。\
                           参数传单个对象，返回 { status, text, result }；先检查 status。\
                           MCP 的 result 是原生 CallToolResult，业务数据可能在 structuredContent，\
@@ -95,7 +72,8 @@ impl Tool for CodemodeTool {
                           - timeout_s：默认 120 秒，上限 home 会话 600 秒、worker 会话 7200 秒。到点杀掉在跑的命令并返回已有输出，\
                           不会自动转后台；要跑更久用 komo monitor start --on-exit 或交给 worker。\n\
                           脚本不会在 Gateway 重启后重放：被打断时只告诉你已执行了哪些子调用。\n\
-                          工具发现与更多细节见 tool://codemode/doc。"
+                          工具发现：ALL_TOOLS（[{name, description}]）、searchTools(query, limit=8, namespace=null)、\
+                          describeTool(name)、describeNamespace(name)。"
                 .into(),
             parameters: serde_json::json!({
                 "type": "object",
@@ -117,7 +95,6 @@ impl Tool for CodemodeTool {
                 "required": ["description", "code"],
                 "additionalProperties": false
             }),
-            doc: Some(CODEMODE_DOC.into()),
         }
     }
 
@@ -147,7 +124,7 @@ impl Tool for CodemodeTool {
             return Err(ToolError::InvalidArguments {
                 message: format!(
                     "脚本里调不了 {}：脚本没有运行。脚本里能调 $`…`（shell）、read、edit 与 MCP 工具；\
-                     搜索用 $`rg …`，写文件用 edit 或 shell；编排操作请用 komo 命令",
+                     派 worker、挂监听等请在 shell 里用 komo 命令",
                     refused.join("、")
                 ),
             });
@@ -173,7 +150,6 @@ impl Tool for CodemodeTool {
             versions: PlanVersions::default(),
             // 脚本不重放：被打断就报已执行的子调用，由模型核对（`docs/lean.md` §2.1）。
             recovery: RecoveryMode::NoSafeRecovery,
-            then_run: None,
         })
     }
 
@@ -191,7 +167,7 @@ impl Tool for CodemodeTool {
 
 /// 脚本正文里出现的 `tools.<名字>(`，名字在 [`NOT_IN_SCRIPTS`] 里的那些（去重、按出现顺序）。
 ///
-/// 只认字面点访问，不解析 JS：`tools["task"]` 这种绕法认不出，执行器照样会在那一次子调用上拒
+/// 只认字面点访问，不解析 JS：`tools["codemode"]` 这种绕法认不出，执行器照样会在那一次子调用上拒
 /// （同时 `tools` Proxy 里本来也没有这个键）。前面紧挨着标识符字符的不算（`mytools.task(` 不是我们的 `tools`）。
 fn refused_calls(code: &str) -> Vec<&'static str> {
     let is_ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
@@ -220,19 +196,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn orchestration_and_recursive_scripts_are_found_before_the_script_runs() {
+    fn a_recursive_script_is_found_before_the_script_runs() {
         let code = "await tools.edit({ path: 'a', edits: [] });\n\
-                    await tools.write({ path: 'b', content: 'x' });\n\
-                    await tools.task({ prompt: 'x' });\n\
-                    await tools.rg({ pattern: 'x' });\n\
                     await tools.codemode({ code: 'x' });\n\
-                    await tools.monitor({ command: 'x', title: 't' });\n\
-                    await tools.monitor_stop({ monitor_id: '1' });\n\
-                    await tools.task({ prompt: 'y' });";
-        assert_eq!(
-            refused_calls(code),
-            vec!["write", "task", "rg", "codemode", "monitor", "monitor_stop"]
-        );
+                    await tools.codemode({ code: 'y' });";
+        assert_eq!(refused_calls(code), vec!["codemode"]);
     }
 
     #[test]
@@ -241,8 +209,8 @@ mod tests {
                     await tools.bash({ command: 'echo hi' });\n\
                     await tools.read({ path: 'a' });\n\
                     await tools.mcp__devops_mcp_prod__issue_get_info({ key: 'GD-1' });\n\
-                    mytools.task({ prompt: 'x' });\n\
-                    console.log(tools.task_history);";
+                    mytools.codemode({ code: 'x' });\n\
+                    console.log(tools.codemode_history);";
         assert!(refused_calls(code).is_empty());
     }
 }
@@ -303,18 +271,6 @@ mod prepare_tests {
                 .await
                 .unwrap_err();
         assert!(error.to_string().contains("timeout_s"), "{error}");
-    }
-
-    #[tokio::test]
-    async fn rg_and_write_are_refused_before_the_script_runs_with_the_replacement() {
-        let error = prepare(serde_json::json!({
-            "description": "x",
-            "code": "await tools.write({ path: 'a', content: 'b' });",
-        }))
-        .await
-        .unwrap_err();
-        let text = error.to_string();
-        assert!(text.contains("write") && text.contains("$`rg"), "{text}");
     }
 
     #[test]

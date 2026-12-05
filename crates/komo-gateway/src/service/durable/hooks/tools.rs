@@ -26,11 +26,6 @@ use super::env;
 use super::setup::Resolved;
 use crate::service::state::GatewayState;
 
-/// fresh 任务会话里不给的编排工具：`task`（深度只有一层）。`monitor` / `monitor_stop` 给
-/// （2026-10-31，roadmap-muse S2）：事件直接进任务会话，任务处理完照常交回，回答是 NO_REPLY 时不交回
-/// （`docs/background-tasks.md` §2e）。
-const ORCHESTRATION_TOOLS: [&str; 1] = [komo_agent::TASK_TOOL];
-
 /// 撤掉 / 没连上的工具的桩：名字还在能力面里，模型调它就拿到原因。不进模型的 schema（声明里
 /// 本来就没有它：撤掉之后的下一次系统段规划把它从已展示的工具里删掉）。
 struct WithdrawnTool {
@@ -45,7 +40,6 @@ impl Tool for WithdrawnTool {
             name: self.name.clone(),
             description: self.reason.clone(),
             parameters: serde_json::json!({ "type": "object" }),
-            doc: None,
         }
     }
 
@@ -81,19 +75,11 @@ pub(crate) fn surface_for(
     resolved: &Resolved,
     catalog: &[String],
 ) -> AgentSurface {
-    let surface = komo_agent::surface_of(
+    komo_agent::surface_of(
         &resolved.profile,
         catalog,
         &crate::service::agent_config_file(&state.config),
-    );
-    // fork 任务保留父的能力面（见模块文档）；只有 fresh 任务去掉编排工具。
-    if !resolved.is_task() || resolved.is_fork() {
-        return surface;
-    }
-    AgentSurface::new(surface.names().iter().filter_map(|name| {
-        let dropped = ORCHESTRATION_TOOLS.contains(&name.as_str());
-        (!dropped).then(|| name.clone())
-    }))
+    )
 }
 
 /// 组 `ToolSet`：能力面、工具实现（含桩）与执行环境。
@@ -144,7 +130,7 @@ pub(super) async fn build(
         }
     }
 
-    let env = env::build(state, config, resolved, &surface, outputs);
+    let env = env::build(state, config, resolved, outputs);
     let tools = tools
         .into_iter()
         .map(|tool| crate::service::changes::Recording::wrap(tool, state))

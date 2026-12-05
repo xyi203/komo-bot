@@ -4,10 +4,9 @@
 //! 截断不是"少给一点"，是"给一部分并说清楚少了哪一段"：一个把第 200 行当成文件末尾
 //! 的模型，会自信地报告一个不存在的结论。
 //!
-//! `path` 除了本地路径，还认得 §六 的三种**只读资源入口**（`skill://` / `tool://` /
-//! `artifact://`）：它们进计划时是资源目标（逻辑 URI + 解析出来的真实目标），磁盘上的那
-//! 几条走的是和本地路径**同一套**读法；`tool://` 没有磁盘目标，正文从这次能力面现算。
-//! 拒绝（越权、面外、不存在的 skill…）发生在 `prepare`——**不进计划就没有执行**。
+//! `path` 除了本地路径，还认 `artifact://`（本会话自己的工具输出与产物，只读）：它进计划时是
+//! 资源目标（逻辑 URI + 解析出来的真实目标），读法与本地路径相同。拒绝（越权、没有会话目录）
+//! 发生在 `prepare`——**不进计划就没有执行**。
 
 use async_trait::async_trait;
 use komo_kernel::projection::{DEFAULT_MODEL_RESULT_BYTES, MODEL_RESULT_LINES};
@@ -17,12 +16,12 @@ use komo_kernel::types::plan::{
     ExecutionPlan, Operation, PlanTarget, PlanVersions, RecoveryMode, Replay, TargetAccess,
 };
 use komo_kernel::types::refs::ToolResultStatus;
+use komo_kernel::types::resource::{ResourceUri, output_file_path};
 use komo_kernel::types::tool::{
     IMAGE_LIMIT_BYTES, ToolContext, ToolDefinition, ToolError, ToolImage, ToolOutput, image_mime,
 };
 use serde::{Deserialize, Serialize};
 
-use super::resources::{self, ResolvedResource, ResourceError};
 use super::{FileVersion, as_text, current, normalized, parse_args, plan_time};
 
 /// 一次 `read` 最多交出多少字节的正文。超出就截断并报告未读范围。
@@ -74,15 +73,6 @@ pub struct UnreadRange {
     pub reason: String,
 }
 
-/// `tool://read/doc` 的长说明：`path` 认的资源入口。不进工具定义（`ToolDefinition::doc`）。
-const READ_DOC: &str = "\
-path 除本地路径（相对路径按工作目录解析）外，还认三种只读资源入口：\n\
-- `skill://<skill>/<文件>`：那份 skill 里的文件，例如 skill://review/SKILL.md\n\
-- `tool://<工具>/schema|doc`：这次能力面里的工具参数 schema 或说明；`tool://` 列出这次能用的工具名\n\
-- `artifact://files/<名字>`：本次会话自己的产物\n\
-- `artifact://<run>/<call>/<attempt>/stdout|stderr|result`：某次工具输出的完整正文——\
-正文被截断时里面会给这条引用";
-
 #[derive(Debug)]
 pub struct ReadTool {
     byte_limit: u64,
@@ -113,21 +103,19 @@ impl Tool for ReadTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "read".into(),
-            description: "读取一份文本：本地文件，或者 skill:// / tool:// / artifact:// \
-                 三种只读资源入口。大文件会截断，并列出未读的行范围。\
+            description: "读取一份文本：本地文件，或本会话的 artifact:// 入口。大文件会截断，并列出未读的行范围。\
                  PNG / JPEG / GIF / WebP 图片整张附在结果里给你看。"
                 .into(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "本地路径（相对路径按工作目录解析），或 skill:// / tool:// / artifact:// 资源入口，见 tool://read/doc" },
+                    "path": { "type": "string", "description": "本地路径（相对路径按工作目录解析），或输出被截断时给出的 artifact:// 引用" },
                     "start_line": { "type": "integer", "minimum": 1, "description": "从第几行开始读，1 起" },
                     "line_count": { "type": "integer", "minimum": 1, "description": "最多读几行" }
                 },
                 "required": ["path"],
                 "additionalProperties": false
             }),
-            doc: Some(READ_DOC.into()),
         }
     }
 
@@ -162,14 +150,13 @@ impl Tool for ReadTool {
             // 普通文件读取可以安全重做；重做时记的是**这次**读到的内容和时间，
             // 不冒充重启前的观察（§8.6）。
             recovery: RecoveryMode::SafeReread,
-            then_run: None,
         })
     }
 
     async fn execute(
         &self,
         plan: komo_kernel::types::plan::ExecutionPlan,
-        ctx: &ToolContext,
+        _ctx: &ToolContext,
         // 文件工具不产生流式输出：结构化结果由 executor 发布。
         _sink: &mut dyn OutputWriter,
     ) -> Result<ToolOutput, ToolError> {
@@ -179,36 +166,25 @@ impl Tool for ReadTool {
             message: "计划里没有目标".into(),
         })?;
 
-        let result = match target.uri().and_then(resources::virtual_of) {
-            // 虚拟入口：正文从**这次能力面**的说明书现算，不碰磁盘。版本就是这份正文的
-            // 哈希——它是这次真的交给模型的那份内容，不是某个文件在某一刻的样子。
-            Some(virtual_resource) => {
-                let text = resources::virtual_content(&virtual_resource, &ctx.mounts.tools);
-                let version = FileVersion::of(text.as_bytes(), None);
-                slice(&text, &version, &args, self.byte_limit, &target.to_string())
-            }
-            None => {
-                let path = target.path().ok_or_else(|| ToolError::Failed {
-                    message: format!("{target} 没有磁盘目标"),
-                })?;
-                let Some((bytes, version)) = current(path)? else {
-                    return Err(ToolError::Failed {
-                        message: missing_message(target),
-                    });
-                };
-                // 抬头与截断提示：资源印**逻辑入口**（模型给的就是它），本地路径印的还是
-                // 模型给的那个字符串——解析出来的绝对路径不是它要的那份观察（§8.3）。
-                let display = match target.uri() {
-                    Some(uri) => uri.to_string(),
-                    None => args.path.clone(),
-                };
-                if let Some(mime) = image_mime(&bytes) {
-                    return image_output(display, mime, bytes, &version).await;
-                }
-                let text = as_text(bytes, path)?;
-                slice(&text, &version, &args, self.byte_limit, &display)
-            }
+        let path = target.path().ok_or_else(|| ToolError::Failed {
+            message: format!("{target} 没有磁盘目标"),
+        })?;
+        let Some((bytes, version)) = current(path)? else {
+            return Err(ToolError::Failed {
+                message: missing_message(target),
+            });
         };
+        // 抬头与截断提示：资源印**逻辑入口**（模型给的就是它），本地路径印的还是
+        // 模型给的那个字符串——解析出来的绝对路径不是它要的那份观察（§8.3）。
+        let display = match target.uri() {
+            Some(uri) => uri.to_string(),
+            None => args.path.clone(),
+        };
+        if let Some(mime) = image_mime(&bytes) {
+            return image_output(display, mime, bytes, &version).await;
+        }
+        let text = as_text(bytes, path)?;
+        let result = slice(&text, &version, &args, self.byte_limit, &display);
         let preview = preview_of(&result);
         Ok(ToolOutput {
             status: ToolResultStatus::Completed,
@@ -273,25 +249,59 @@ async fn image_output(
 
 /// 这次读取触及的目标。
 ///
-/// 本地路径照旧（符号链接解析掉，规则只看这个）；资源入口按 §六 解析：磁盘上的那条把
-/// **逻辑 URI 与真实目标**都放进计划（给人看前者、核对与回放看后者），`tool://` 那条没有
-/// 真实目标。`read` 要的是一份文件——给了一组根（`skill://`）是错的，那是 `rg` 的 path。
+/// 本地路径照旧（符号链接解析掉，规则只看这个）；`artifact://` 把**逻辑 URI 与真实目标**都放进
+/// 计划（给人看前者、核对与回放看后者）。含 `://` 却解析不出来的字符串**不退回本地路径**——
+/// 那是把一次想跳出会话目录的尝试读成一次普通读取。
 fn target_of(raw: &str, ctx: &ToolContext) -> Result<PlanTarget, ToolError> {
-    let Some(uri) = resources::entry(raw).map_err(ResourceError::into_tool_error)? else {
-        // 不是资源：本地路径的行为一个字都不变。
+    let raw = raw.trim();
+    if !raw.contains("://") {
         let path = super::paths::resolve(raw, &ctx.cwd)?;
         return Ok(PlanTarget::local(path, TargetAccess::Read));
-    };
-    match resources::resolve(&uri, &ctx.mounts).map_err(ResourceError::into_tool_error)? {
-        ResolvedResource::File(path) => {
-            Ok(PlanTarget::resource(uri, Some(path), TargetAccess::Read))
-        }
-        ResolvedResource::Virtual(_) => Ok(PlanTarget::resource(uri, None, TargetAccess::Read)),
-        ResolvedResource::Roots(_) => Err(ResourceError::Directory {
-            uri: uri.to_string(),
-        }
-        .into_tool_error()),
     }
+    let uri = ResourceUri::parse(raw).map_err(|why| ToolError::Failed {
+        message: format!(
+            "{raw} 看着像资源 URI（里面有 `://`），但它不成立：{why}。本地路径里不该出现 `://`；\
+             资源入口只有 `artifact://`"
+        ),
+    })?;
+    let session = ctx
+        .mounts
+        .session_root
+        .as_deref()
+        .ok_or_else(|| ToolError::Failed {
+            message: format!("{uri} 要这个会话的内容目录，而这次运行没有"),
+        })?;
+    let (root, path) = match &uri {
+        ResourceUri::ArtifactFile { path } if !path.contains('\\') => {
+            let root = session.join("artifacts");
+            let path = root.join(path);
+            (root, path)
+        }
+        ResourceUri::ArtifactFile { .. } => {
+            return Err(ToolError::Failed {
+                message: format!("{uri} 的路径段不许有反斜杠"),
+            });
+        }
+        ResourceUri::Output { .. } => {
+            let path = output_file_path(session, &uri).ok_or_else(|| ToolError::Failed {
+                message: format!("{uri} 算不出落盘位置"),
+            })?;
+            (session.join("tool-output"), path)
+        }
+    };
+    let root = super::paths::real_root(&root);
+    let resolved = super::paths::real_root(&path);
+    if !resolved.starts_with(&root) {
+        return Err(ToolError::Failed {
+            message: format!(
+                "{uri} 解析之后落在 {}，已经跳出 {} 了；指向会话目录之外的链接一律拒绝，\
+                 要读那份内容请给它绝对路径",
+                resolved.display(),
+                root.display()
+            ),
+        });
+    }
+    Ok(PlanTarget::resource(uri, Some(resolved), TargetAccess::Read))
 }
 
 /// 读到的东西不在盘上。资源那条要把"这个入口在本会话里没有对应的落盘"说清楚——它和
@@ -419,14 +429,14 @@ fn clip(text: &str, limit: usize) -> &str {
 mod tests {
     use super::*;
     use crate::tools::test_support::{context, writer};
-    use komo_kernel::types::resource::{ResourceMounts, SkillMount};
+    use komo_kernel::types::resource::ResourceMounts;
     use std::path::PathBuf;
 
     fn read_result(output: &ToolOutput) -> ReadResult {
         serde_json::from_value(output.result.clone()).expect("read 的结果")
     }
 
-    /// 资源那几条共用的现场：一份 skill + 一个会话内容目录。
+    /// 资源那几条共用的现场：一个会话内容目录。
     struct Scene {
         dir: tempfile::TempDir,
         session: PathBuf,
@@ -437,34 +447,12 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let session = dir.path().join("s1");
             std::fs::create_dir_all(session.join("artifacts")).unwrap();
-            let skill = dir.path().join("skills").join("review");
-            std::fs::create_dir_all(&skill).unwrap();
-            std::fs::write(skill.join("SKILL.md"), "---\nname: review\n---\n照着做\n").unwrap();
             Self { dir, session }
-        }
-
-        fn skill_file(&self) -> PathBuf {
-            std::fs::canonicalize(self.dir.path().join("skills/review/SKILL.md")).unwrap()
         }
 
         fn mounts(&self) -> ResourceMounts {
             ResourceMounts {
-                skill_dirs: vec![std::fs::canonicalize(self.dir.path().join("skills")).unwrap()],
-                skills: vec![SkillMount {
-                    name: "review".into(),
-                    dir: std::fs::canonicalize(self.dir.path().join("skills/review")).unwrap(),
-                }],
                 session_root: Some(std::fs::canonicalize(&self.session).unwrap()),
-                tools: std::sync::Arc::from([ToolDefinition {
-                    name: "read".into(),
-                    description: "读取一份文本".into(),
-                    parameters: serde_json::json!({
-                        "type": "object",
-                        "properties": { "path": { "type": "string" } },
-                        "required": ["path"]
-                    }),
-                    doc: None,
-                }]),
             }
         }
 
@@ -516,16 +504,16 @@ mod tests {
         assert!(error.to_string().contains("自动缩小也没成"), "{error}");
     }
 
-    /// 磁盘上的资源走的是和本地路径**同一套**读法：计划里逻辑 URI 与真实目标都在，正文的
-    /// 抬头印的是 URI。
+    /// 会话产物走的是和本地路径**同一套**读法：计划里逻辑 URI 与真实目标都在，正文的抬头印的是 URI。
     #[tokio::test]
-    async fn a_skill_uri_reads_the_file_under_that_skill() {
+    async fn an_artifact_uri_reads_the_file_under_the_session() {
         let scene = Scene::new();
+        std::fs::write(scene.session.join("artifacts/report.md"), "照着做\n").unwrap();
         let ctx = scene.ctx();
         let tool = ReadTool::new();
         let plan = tool
             .prepare(
-                serde_json::json!({ "path": "skill://review/SKILL.md" }),
+                serde_json::json!({ "path": "artifact://files/report.md" }),
                 &ctx,
             )
             .await
@@ -536,75 +524,31 @@ mod tests {
         assert_eq!(
             plan.targets[0].describe(),
             format!(
-                "skill://review/SKILL.md（{}）",
-                scene.skill_file().display()
+                "artifact://files/report.md（{}）",
+                std::fs::canonicalize(scene.session.join("artifacts/report.md"))
+                    .unwrap()
+                    .display()
             ),
             "计划那一行：逻辑入口 + 真实目标"
         );
         assert_eq!(plan.targets[0].access, TargetAccess::Read);
 
         let result = read_result(&tool.execute(plan, &ctx, &mut writer(&ctx)).await.unwrap());
-        assert_eq!(result.path, "skill://review/SKILL.md", "抬头印逻辑入口");
+        assert_eq!(result.path, "artifact://files/report.md", "抬头印逻辑入口");
         assert!(result.text.contains("照着做"), "{}", result.text);
-        assert_eq!(result.total_lines, 4);
     }
 
-    /// 虚拟入口：正文从**这次能力面**现算，不碰磁盘（会话目录里连 `tool-output/` 都没有）。
-    #[tokio::test]
-    async fn a_tool_uri_is_computed_without_touching_the_disk() {
-        let scene = Scene::new();
-        let ctx = scene.ctx();
-        let tool = ReadTool::new();
-
-        let plan = tool
-            .prepare(serde_json::json!({ "path": "tool://read/schema" }), &ctx)
-            .await
-            .unwrap();
-        assert!(plan.targets[0].target.is_virtual());
-        assert_eq!(plan.targets[0].path(), None, "虚拟入口不给它编路径");
-        assert_eq!(plan.targets[0].describe(), "tool://read/schema");
-        let result = read_result(&tool.execute(plan, &ctx, &mut writer(&ctx)).await.unwrap());
-        assert_eq!(result.path, "tool://read/schema");
-        assert!(result.text.contains("\"required\""), "{}", result.text);
-        assert_eq!(
-            result.version.size,
-            result.text.len() as u64,
-            "版本是这份正文自己的哈希与大小"
-        );
-
-        // 说明与工具名也读得到。
-        for (raw, needle) in [("tool://read/doc", "读取一份文本"), ("tool://", "read")] {
-            let plan = tool
-                .prepare(serde_json::json!({ "path": raw }), &ctx)
-                .await
-                .unwrap();
-            let result = read_result(&tool.execute(plan, &ctx, &mut writer(&ctx)).await.unwrap());
-            assert!(result.text.contains(needle), "{raw}: {}", result.text);
-        }
-
-        // 虚拟正文也受字节上限管：截断要说出来。
-        let small = ReadTool::with_byte_limit(16);
-        let plan = small
-            .prepare(serde_json::json!({ "path": "tool://read/schema" }), &ctx)
-            .await
-            .unwrap();
-        let result = read_result(&small.execute(plan, &ctx, &mut writer(&ctx)).await.unwrap());
-        assert!(result.truncated);
-        assert!(!result.unread.is_empty());
-    }
-
-    /// 越权、面外、名字不存在、给了一组根、没有会话目录——**都在 `prepare` 拒绝**，
-    /// 而且说的话要能照着改。
+    /// 越权、不认识的 scheme、没有会话目录——**都在 `prepare` 拒绝**，而且说的话要能照着改。
     #[tokio::test]
     async fn a_resource_that_does_not_hold_up_is_refused_before_any_plan() {
         let scene = Scene::new();
         let ctx = scene.ctx();
         let tool = ReadTool::new();
         for (raw, needle) in [
-            ("skill://review/../../etc/passwd", "://"),
-            ("skill://nope/SKILL.md", "komo skills list"),
-            ("tool://write/schema", "不在这次能力面里"),
-            ("skill://", "一组根"),
+            ("artifact://files/../../etc/passwd", "://"),
+            ("skill://review/SKILL.md", "artifact://"),
+            ("tool://read/schema", "artifact://"),
+            ("artifact://files", "://"),
         ] {
             let error = tool
                 .prepare(serde_json::json!({ "path": raw }), &ctx)

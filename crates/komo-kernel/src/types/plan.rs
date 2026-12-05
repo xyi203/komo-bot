@@ -91,52 +91,6 @@ pub enum Operation {
     /// `task_id` 是模型给的任务短号原文，解析成具体会话在执行侧做（只有 Gateway 查得到
     /// "这个会话派出去过哪些任务"）。
     Follow { task_id: String, text: String },
-    /// 后台任务（`task`，`docs/background-tasks.md`；2026-10-16 起取代 `Delegate` /
-    /// `Dispatch` / `Follow`，那三个只为旧计划解码与收尾保留）。
-    ///
-    /// 没有 `task_id` 是新派：建任务会话、提交第一条输入；有 `task_id` 是接着做：提交进那个
-    /// 已有的任务会话。两种都**不等**任务跑完。`model` 是 alias 原文，执行侧按当时的配置
-    /// 解析；整份参数都进计划，幂等重放时唯一能对上的就是它。
-    Task {
-        prompt: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        title: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        task_id: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        model: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        effort: Option<super::model::Effort>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        contract: Option<super::delegate::DelegateContract>,
-        /// `context: "fork"`：任务带着派它的会话此刻的上下文起步（`docs/background-tasks.md`
-        /// §2b）。只在新派时可能为真；为假时不写，旧计划的哈希不变。
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        fork: bool,
-    },
-    /// 查一个后台任务现在跑到哪了（`task` 只带 `task_id`、没有 `prompt`）：只读，不往任务会话里
-    /// 提交任何东西，也不碰文件。`task_id` 是模型给的任务短号原文，解析在执行侧做，同
-    /// [`Operation::Task`] 的接着做。
-    TaskStatus { task_id: String },
-    /// 挂一个长时间跑的监听脚本，stdout 的行交回这个会话（`docs/monitor.md`）。
-    ///
-    /// 与 `Dispatch` 同一类编排操作：执行器放行之后交给 Gateway 起进程、立刻收尾，不等
-    /// 脚本跑完。命令与时限都进计划——重放时唯一能对上的就是这份计划。
-    Monitor {
-        command: String,
-        title: String,
-        timeout_minutes: u64,
-        /// 模型声明脚本只读、重跑无副作用：Gateway 重启后按原短号自动重挂。`false` 不进
-        /// JSON，旧计划的哈希不变。
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        resume_after_restart: bool,
-        /// 只在进程退出时唤醒一次（带退出码和输出末尾），中途的输出不交回（`docs/lean.md` §2.2
-        /// `--on-exit`）。`false` 不进 JSON，旧计划的哈希不变。
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        on_exit: bool,
-    },
-    /// 停掉这个会话挂着的一个监听。`monitor_id` 是模型给的短号原文。
-    MonitorStop { monitor_id: String },
     /// 已退役的 `update_plan`（模型报一次工作计划，2026-10-16 删掉）。只为旧日志里的
     /// 计划还能解码而留着：没有工具再产生它，折叠与执行都不认它。
     UpdatePlan,
@@ -151,12 +105,6 @@ pub enum Operation {
         #[serde(default)]
         read_only: bool,
     },
-    /// `komo` 工具（`docs/tasks.md` §4.4）：操作 komo 自己的状态（记忆、目标、定时、找会话、
-    /// 任务清单）。`action` 是"领域.动作"，各动作的参数随 `ExecutionPlan::args` 进计划。
-    ///
-    /// 只读动作的计划是 [`RecoveryMode::SafeReread`]，写动作是 `NoSafeRecovery`：同一个工具两种
-    /// 恢复方式，重启后只有前者会被重跑。
-    Komo { action: String },
     /// 一段在 djs 里跑的 TypeScript / JavaScript 脚本（`docs/codemode.md`）。
     ///
     /// 脚本自己碰不到文件、网络与进程；每个工具调用是名下的一个嵌套任务。允许读写文件、shell
@@ -352,25 +300,6 @@ pub struct ExecutionPlan {
     #[serde(default)]
     pub versions: PlanVersions,
     pub recovery: RecoveryMode,
-    /// 文件改动之后紧接着跑的那条命令（`edit` / `write` 的 `then_run`）。
-    ///
-    /// 两步是**一份**计划：计划哈希盖住两步（§7.2）。只许一层、只能是 shell 命令——见
-    /// [`ExecutionPlan::validate_steps`]。没有它时不序列化，旧计划的哈希逐字不变。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub then_run: Option<Box<ExecutionPlan>>,
-}
-
-/// 组合计划的形状不对（[`ExecutionPlan::validate_steps`]）。
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum StepsError {
-    #[error("then_run 只许一层：它自己不能再带 then_run")]
-    Nested,
-    #[error("then_run 只能是一条 shell 命令")]
-    NotAShellCommand,
-    /// 第二步的来源、Run 或 ToolCall 与第一步不同：账本按这几样记这次调用，两步记在
-    /// 不同的 Run 下就对不上同一个 ToolCall。
-    #[error("then_run 必须与改动同一来源、同一 Run、同一 ToolCall")]
-    ForeignContext,
 }
 
 impl ExecutionPlan {
@@ -389,29 +318,6 @@ impl ExecutionPlan {
         self.targets.iter().filter_map(|target| target.path())
     }
 
-    /// 这份计划的各步：自己，然后是 `then_run`（只有一层）。
-    pub fn steps(&self) -> impl Iterator<Item = &ExecutionPlan> {
-        std::iter::once(self).chain(self.then_run.as_deref())
-    }
-
-    /// 组合计划的形状：`then_run` 只许一层、只能是 shell 命令、与改动同一来源 / Run /
-    /// ToolCall。工具在 `prepare` 里调它，executor 执行前再核
-    /// 一遍——形状不对的组合计划不执行，不指望每个工具都记得。
-    pub fn validate_steps(&self) -> Result<(), StepsError> {
-        let Some(next) = self.then_run.as_deref() else {
-            return Ok(());
-        };
-        if next.then_run.is_some() {
-            return Err(StepsError::Nested);
-        }
-        if !matches!(next.operation, Operation::ShellCommand { .. }) {
-            return Err(StepsError::NotAShellCommand);
-        }
-        if next.source != self.source || next.run != self.run || next.tool_call != self.tool_call {
-            return Err(StepsError::ForeignContext);
-        }
-        Ok(())
-    }
 }
 
 #[cfg(test)]
@@ -434,26 +340,10 @@ mod tests {
             targets: vec![PlanTarget::local("/tmp/ws/a.txt", TargetAccess::Write)],
             versions: PlanVersions::default(),
             recovery: RecoveryMode::VerifyTarget,
-            then_run: None,
         }
     }
 
-    fn fused(command: &str) -> ExecutionPlan {
-        let mut step = plan();
-        step.tool = "bash".into();
-        step.operation = Operation::ShellCommand {
-            command: command.into(),
-        };
-        step.args = serde_json::json!({ "command": command });
-        step.targets = vec![];
-        ExecutionPlan {
-            then_run: Some(Box::new(step)),
-            ..plan()
-        }
-    }
-
-    /// 这份计划在 `then_run` 出现之前序列化成的样子——旧 JSONL 与
-    /// 旧库里存的就是这种行。
+    /// 旧 JSONL 与旧库里存的计划就是这种行。
     const OLD_ROW: &str = r#"{"args":{"content":"hi","path":"a.txt"},"cwd":"/tmp/ws","operation":{"kind":"write_file"},"operation_id":"op-1","recovery":{"kind":"verify_target"},"run":"run-1","source":{"kind":"interactive","session":"sess-1"},"targets":[{"access":"write","path":"/tmp/ws/a.txt"}],"tool":"write","tool_call":"call-7","versions":{}}"#;
 
     #[test]
@@ -482,19 +372,14 @@ mod tests {
     }
 
     #[test]
-    fn a_plan_without_then_run_hashes_exactly_as_before() {
+    fn an_old_stored_plan_hashes_and_reads_back_unchanged() {
         assert_eq!(
             plan().plan_hash().as_str(),
             "b70f7d86d16c050098cc34320cb5493959931536b31366d746996e521f63aa96"
         );
         let canonical = serde_json::to_value(plan()).unwrap();
         assert_eq!(serde_json::to_string(&canonical).unwrap(), OLD_ROW);
-    }
-
-    #[test]
-    fn an_old_stored_plan_reads_back_without_then_run() {
         let read: ExecutionPlan = serde_json::from_str(OLD_ROW).unwrap();
-        assert_eq!(read.then_run, None);
         assert_eq!(read, plan());
     }
 
@@ -504,52 +389,6 @@ mod tests {
         row["resources"] = serde_json::json!([{"name": "memos", "endpoint": "http://m", "credential_env": "MEMOS_TOKEN"}]);
         let read: ExecutionPlan = serde_json::from_value(row).unwrap();
         assert_eq!(read, plan());
-    }
-
-    #[test]
-    fn the_composite_hash_covers_the_command() {
-        let a = fused("cargo test");
-        assert_ne!(a.plan_hash(), plan().plan_hash());
-        assert_ne!(a.plan_hash(), fused("cargo test --release").plan_hash());
-        assert_eq!(a.plan_hash(), fused("cargo test").plan_hash());
-    }
-
-    #[test]
-    fn steps_are_the_plan_then_its_then_run() {
-        let single = plan();
-        assert_eq!(single.steps().count(), 1);
-
-        let composite = fused("cargo test");
-        let tools: Vec<&str> = composite.steps().map(|step| step.tool.as_str()).collect();
-        assert_eq!(tools, ["write", "bash"]);
-        assert_eq!(composite.validate_steps(), Ok(()));
-    }
-
-    #[test]
-    fn then_run_is_one_shell_command_in_the_same_call() {
-        let mut nested = fused("cargo test");
-        nested.then_run.as_mut().unwrap().then_run = Some(Box::new(plan()));
-        assert_eq!(nested.validate_steps(), Err(StepsError::Nested));
-
-        let not_shell = ExecutionPlan {
-            then_run: Some(Box::new(plan())),
-            ..plan()
-        };
-        assert_eq!(
-            not_shell.validate_steps(),
-            Err(StepsError::NotAShellCommand)
-        );
-
-        let changes: [fn(&mut ExecutionPlan); 3] = [
-            |step| step.run = Some(RunId::from_raw("run-2")),
-            |step| step.tool_call = None,
-            |step| step.source = PlanSource::Memory { session: None },
-        ];
-        for change in changes {
-            let mut foreign = fused("cargo test");
-            change(foreign.then_run.as_mut().unwrap());
-            assert_eq!(foreign.validate_steps(), Err(StepsError::ForeignContext));
-        }
     }
 
     #[test]

@@ -52,18 +52,15 @@ pub mod task;
 pub mod wake;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use async_trait::async_trait;
-use komo_kernel::durable::task::{NextTaskState, RunningTask};
+use komo_kernel::durable::task::RunningTask;
 use komo_kernel::durable::{
     ConversationId, DocumentAddress, DocumentScope, EntryId, Storage, SubmissionId,
 };
 use komo_kernel::types::delegate::DelegateContract;
 use komo_kernel::types::model::Effort;
-use komo_kernel::types::plan::{ExecutionPlan, Operation};
-use komo_kernel::types::refs::{ToolResultBody, ToolResultStatus};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -73,12 +70,11 @@ pub use monitor::{LaunchMode, MonitorLaunch, MonitorRecord, MonitorState};
 use komo_kernel::durable::{DocumentRecord, EntryRecord};
 
 use super::generation::GenerationTask;
-use super::hooks::{HarnessDeps, ToolSet};
+use super::hooks::HarnessDeps;
 use super::inbox::QueueModes;
-use super::tool::{Call, Ending, ToolTask, attempt_ref};
 use crate::durable::error::{DurableError, TaskError};
 use crate::durable::kind::TaskKind;
-use crate::durable::line::{Line, TxFuture};
+use crate::durable::line::Line;
 use crate::durable::runtime::TaskRuntime;
 use crate::durable::tx::Tx;
 
@@ -334,9 +330,9 @@ impl TaskKind for BackgroundTask {
     }
 }
 
-// ---------------------------------------------------------------- 工具任务里的分派
+// ---------------------------------------------------------------- 回话
 
-/// 一次编排调用的结论：给模型的一句话。
+/// 一次编排命令的结论：给模型的一句话。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Reply {
@@ -366,44 +362,13 @@ impl Reply {
     }
 }
 
-/// 副作用已经提交之后工具任务的 checkpoint（`orchestrate` 阶段）里记的步骤。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "step", rename_all = "camelCase")]
-pub enum Step {
-    /// 副作用都提交了，只差把结果落盘、提交结果 entry。
-    Reply { reply: Reply },
-    /// 监听的登记已提交（`starting`），要起 / 认回进程（见 [`monitor`]）。
-    MonitorStart,
-    /// 监听已登记为停掉，要让进程停下来再回话。
-    MonitorStop,
-}
-
-impl Step {
-    pub(super) fn state(&self) -> NextTaskState {
-        super::tool::orchestrating(serde_json::to_value(self).expect("Step 可序列化"))
-    }
-}
-
-/// 这份计划是不是编排调用。
-pub(super) fn handles(operation: &Operation) -> bool {
-    matches!(
-        operation,
-        Operation::Task { .. }
-            | Operation::TaskStatus { .. }
-            | Operation::Monitor { .. }
-            | Operation::MonitorStop { .. }
-    )
-}
-
-/// 编排入口手里的东西，不挂在某个工具任务上：钩子、受理输入用的 generation、读已提交状态的线。
-/// 工具路径（[`Cx`]）与 HTTP 路径（`Harness::worker_*`、`Harness::monitor_start`）各自装配一份。
+/// 编排入口手里的东西：钩子、受理输入用的 generation、读已提交状态的线。HTTP 路径
+/// （`Harness::worker_*`、`Harness::monitor_start`）装配一份。
 #[derive(Clone)]
 pub struct Env {
     deps: Arc<HarnessDeps>,
     generation: GenerationTask,
     line: Line,
-    /// 工具路径里调用被取消就放弃等钩子；HTTP 路径没有这个信号。
-    cancelled: Option<tokio_util::sync::CancellationToken>,
 }
 
 /// 谁在调。`conversation` 是调用方的 conversation（派出去的任务、挂的监听都算它的）。
@@ -423,13 +388,7 @@ impl Env {
             deps,
             generation,
             line,
-            cancelled: None,
         }
-    }
-
-    pub(crate) fn cancellable(mut self, token: tokio_util::sync::CancellationToken) -> Self {
-        self.cancelled = Some(token);
-        self
     }
 
     pub fn hooks(&self) -> &dyn OrchestrationHooks {
@@ -446,21 +405,6 @@ impl Env {
 
     pub fn now(&self) -> i64 {
         self.line.now_ms()
-    }
-
-    /// 钩子可能阻塞（起进程、等 gateway）：有取消信号且它赢了就放弃等待，重启后从 checkpoint 接着做。
-    pub async fn guarded<T>(
-        &self,
-        work: impl std::future::Future<Output = T>,
-    ) -> Result<T, TaskError> {
-        match &self.cancelled {
-            None => Ok(work.await),
-            Some(token) => tokio::select! {
-                biased;
-                _ = token.cancelled() => Err(TaskError::new("the orchestration call was cancelled")),
-                value = work => Ok(value),
-            },
-        }
     }
 
     pub async fn find_document(
@@ -550,233 +494,6 @@ impl Env {
             Some(tail) => self.entries_between(conversation, None, tail.id).await,
         }
     }
-}
-
-/// 一次分派手里的东西。
-pub(super) struct Cx<'a> {
-    pub tool: &'a ToolTask,
-    pub rt: &'a TaskRuntime,
-    pub set: &'a ToolSet,
-    pub call: &'a Call,
-    /// 发起这次调用的 assistant entry。
-    pub assistant: EntryId,
-}
-
-impl Cx<'_> {
-    pub fn conversation(&self) -> ConversationId {
-        self.rt.conversation()
-    }
-
-    /// 同一份工具任务装配出的 [`Env`]：纯函数入口（`task::*`、`monitor::*`）用。
-    pub fn env(&self) -> Env {
-        let deps = self.tool.deps().clone();
-        Env::new(
-            deps.clone(),
-            GenerationTask::new(deps, self.tool.clone()),
-            self.rt.line(),
-        )
-        .cancellable(self.rt.cancelled())
-    }
-
-    pub fn caller(&self) -> Caller {
-        Caller {
-            conversation: self.conversation(),
-            assistant: Some(self.assistant),
-            call: Some(self.call.id.clone()),
-        }
-    }
-
-    pub fn hooks(&self) -> &dyn OrchestrationHooks {
-        &*self.tool.deps().orchestration
-    }
-
-    /// 落盘结果、提交结果 entry、让任务终结。
-    pub async fn finish(&self, reply: &Reply, ending: Ending) -> Result<(), TaskError> {
-        let attempt = attempt_ref(&self.set.env, self.conversation(), self.rt.task_id(), 1);
-        let body = ToolResultBody {
-            status: if reply.is_error {
-                ToolResultStatus::Failed
-            } else {
-                ToolResultStatus::Completed
-            },
-            result: reply.result.clone(),
-            error: reply.is_error.then(|| reply.text.clone()),
-            exit_code: None,
-            artifacts: vec![],
-            images: vec![],
-            preview: Some(reply.text.clone()),
-        };
-        let published = self.tool.publish(&self.set.env, &attempt, body).await?;
-        self.tool
-            .commit_result(self.rt, self.set, self.call, &published, 1, ending)
-            .await
-    }
-
-    /// 钩子可能阻塞（起进程、等 gateway）：取消（abort 标记、引擎关闭）赢了就放弃等待，重启后
-    /// 从 checkpoint 接着做。
-    pub async fn guarded<T>(
-        &self,
-        work: impl std::future::Future<Output = T>,
-    ) -> Result<T, TaskError> {
-        let cancelled = self.rt.cancelled();
-        tokio::select! {
-            biased;
-            _ = cancelled.cancelled() => Err(TaskError::new("the orchestration call was cancelled")),
-            value = work => Ok(value),
-        }
-    }
-
-    pub async fn reply(&self, reply: &Reply) -> Result<(), TaskError> {
-        self.finish(reply, Ending::Completed).await
-    }
-
-    /// 效果三明治里"效果"那一半：提交 `change`（建会话、放输入、登记……全在这一次提交里，
-    /// 返回给模型的结论），同一次提交把 checkpoint 推进到 `orchestrate { reply }`，然后当场
-    /// 落结果。两次提交之间崩溃，恢复从 `orchestrate` 接着落结果，**不会再产生一遍效果**。
-    pub async fn commit_effect<F>(&self, change: F) -> Result<(), TaskError>
-    where
-        F: for<'a> FnOnce(&'a mut Tx, &'a RunningTask) -> TxFuture<'a, Reply> + Send + 'static,
-    {
-        let slot = Arc::new(Mutex::new(None));
-        let out = slot.clone();
-        self.rt
-            .commit(move |tx, task| {
-                Box::pin(async move {
-                    let reply = change(tx, task).await?;
-                    *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(reply.clone());
-                    Ok(Some(Step::Reply { reply }.state()))
-                })
-            })
-            .await?;
-        let reply = slot
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-            .ok_or_else(|| TaskError::new("the orchestration commit produced no reply"))?;
-        self.reply(&reply).await
-    }
-}
-
-/// `tool.rs` 的 `call` 阶段在 `Tool::prepare` 之后转进来。
-pub(super) async fn call(
-    tool: &ToolTask,
-    rt: &TaskRuntime,
-    set: &ToolSet,
-    call: &Call,
-    assistant: EntryId,
-    plan: ExecutionPlan,
-) -> Result<(), TaskError> {
-    let cx = Cx {
-        tool,
-        rt,
-        set,
-        call,
-        assistant,
-    };
-    match plan.operation {
-        Operation::Task {
-            prompt,
-            title,
-            task_id,
-            model,
-            effort,
-            contract,
-            fork,
-        } => {
-            let request = task::Request {
-                prompt,
-                title,
-                task_id,
-                model,
-                effort,
-                contract,
-                fork,
-                item: None,
-                workdir: None,
-            };
-            task::run(&cx, request).await
-        }
-        Operation::TaskStatus { task_id } => task::status_tool(&cx, &task_id).await,
-        Operation::Monitor {
-            command,
-            title,
-            timeout_minutes,
-            resume_after_restart,
-            on_exit,
-        } => {
-            let cwd = plan.cwd.unwrap_or_else(|| PathBuf::from("."));
-            monitor::start(
-                &cx,
-                monitor::Request {
-                    command,
-                    title,
-                    cwd,
-                    timeout_minutes,
-                    resume_after_restart,
-                    on_exit,
-                },
-            )
-            .await
-        }
-        Operation::MonitorStop { monitor_id } => monitor::stop(&cx, &monitor_id).await,
-        other => Err(TaskError::new(format!(
-            "operation {other:?} is not an orchestration call"
-        ))),
-    }
-}
-
-/// `orchestrate` 阶段（只由恢复进入）：副作用已经提交，接着做完。
-pub(super) async fn resume(
-    tool: &ToolTask,
-    rt: &TaskRuntime,
-    set: &ToolSet,
-    call: &Call,
-    assistant: EntryId,
-    step: Value,
-) -> Result<(), TaskError> {
-    let step: Step = serde_json::from_value(step)
-        .map_err(|e| TaskError::new(format!("orchestrate step is malformed: {e}")))?;
-    let cx = Cx {
-        tool,
-        rt,
-        set,
-        call,
-        assistant,
-    };
-    match step {
-        Step::Reply { reply } => cx.reply(&reply).await,
-        Step::MonitorStart => monitor::resume_start(&cx).await,
-        Step::MonitorStop => monitor::resume_stop(&cx).await,
-    }
-}
-
-/// 在 `orchestrate` 阶段被取消：副作用已经生效，结果照实写（带上"已取消"）。
-pub(super) async fn aborted(
-    tool: &ToolTask,
-    rt: &TaskRuntime,
-    set: &ToolSet,
-    call: &Call,
-    assistant: EntryId,
-    step: Value,
-) -> Result<(), TaskError> {
-    let step: Step = serde_json::from_value(step)
-        .map_err(|e| TaskError::new(format!("orchestrate step is malformed: {e}")))?;
-    let cx = Cx {
-        tool,
-        rt,
-        set,
-        call,
-        assistant,
-    };
-    let reply = match step {
-        Step::Reply { mut reply } => {
-            reply.text = format!("{}\n（这次调用被取消时它已经生效。）", reply.text);
-            reply
-        }
-        Step::MonitorStart => monitor::abort_start(&cx).await?,
-        Step::MonitorStop => monitor::abort_stop(&cx).await?,
-    };
-    cx.finish(&reply, Ending::Aborted).await
 }
 
 #[cfg(test)]

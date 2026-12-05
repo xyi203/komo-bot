@@ -16,10 +16,10 @@ use komo_kernel::types::task::{RunProgress, RunningCall, TaskProgress};
 use serde_json::json;
 
 use super::{
-    BackgroundTask, Caller, Cx, Env, FORK_CALL_RESULT, FORK_LATER_CALL_RESULT, FORK_NOTICE, Reply,
+    BackgroundTask, Caller, Env, FORK_CALL_RESULT, FORK_LATER_CALL_RESULT, FORK_NOTICE, Reply,
     TaskDoc, load_task_doc, store_task_doc, task_doc_address,
 };
-use crate::durable::error::{DurableError, TaskError};
+use crate::durable::error::DurableError;
 use crate::durable::harness::entries::TOOL_RESULT;
 use crate::durable::harness::inbox::{self, Admitted, SubmissionDraft, WhenBusy};
 use crate::durable::harness::live::{self, LiveState, SlotStatus, live_address};
@@ -38,42 +38,6 @@ pub struct Request {
     pub item: Option<String>,
     /// `--worktree` 建好的工作目录。
     pub workdir: Option<String>,
-}
-
-/// 工具路径：`task` 工具的 `call` 阶段。派出 / 接着做都是"一次提交 + checkpoint 推进到
-/// `orchestrate { reply }`"（`Cx::commit_effect`），请求键 `task:{工具任务}`。
-pub(super) async fn run(cx: &Cx<'_>, request: Request) -> Result<(), TaskError> {
-    let env = cx.env();
-    let caller = cx.caller();
-    match request.task_id.clone() {
-        None => match env.guarded(plan_spawn(&env, &caller, request)).await?? {
-            Err(reply) => cx.reply(&reply).await,
-            Ok(planned) => {
-                cx.commit_effect(move |tx, task| {
-                    Box::pin(async move {
-                        let key = format!("task:{}", task.id());
-                        spawn_in_tx(&env, tx, caller.conversation, planned, &key).await
-                    })
-                })
-                .await
-            }
-        },
-        Some(id) => match env
-            .guarded(plan_follow(&env, &caller, &id, request))
-            .await??
-        {
-            Err(reply) => cx.reply(&reply).await,
-            Ok(planned) => {
-                cx.commit_effect(move |tx, task| {
-                    Box::pin(async move {
-                        let key = format!("task:{}", task.id());
-                        follow_in_tx(&env, tx, planned, &key).await
-                    })
-                })
-                .await
-            }
-        },
-    }
 }
 
 /// 任务那条输入的正文：任务，带契约时后面补契约段。
@@ -738,10 +702,4 @@ pub async fn status(
     let text = progress.render(at(env.now()));
     let result = serde_json::to_value(&progress).unwrap_or_else(|_| json!({}));
     Ok(Reply::ok(text, result))
-}
-
-/// 工具路径：`task` 的查进度（`Operation::TaskStatus`）。
-pub(super) async fn status_tool(cx: &Cx<'_>, raw: &str) -> Result<(), TaskError> {
-    let reply = status(&cx.env(), Some(cx.conversation()), raw).await?;
-    cx.reply(&reply).await
 }

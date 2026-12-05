@@ -3,7 +3,7 @@
 use super::*;
 use crate::traits::*;
 use crate::types::ids::*;
-use crate::types::model::{InputKind, TokenUsage};
+use crate::types::model::TokenUsage;
 use crate::types::turn::{ProviderToolCall, Round, RoundInput, TurnRequest};
 
 #[test]
@@ -69,31 +69,6 @@ fn the_scripted_driver_hands_back_the_rounds_in_order() {
         assert!(second.tool_calls.is_empty());
         assert_eq!(driver.usage().input, Some(30));
         assert!(driver.next(RoundInput::First).await.is_err(), "脚本演完了");
-    });
-}
-
-#[test]
-fn the_fixed_embedding_client_is_deterministic_and_normalized() {
-    block_on(async {
-        let client = FixedEmbeddingClient::new(8);
-        let a = client
-            .embed(InputKind::Document, &["空调滤芯换过了".to_string()])
-            .await
-            .unwrap();
-        let b = client
-            .embed(InputKind::Query, &["空调滤芯换过了".to_string()])
-            .await
-            .unwrap();
-        assert_eq!(a, b);
-        assert!(a[0].is_usable(8));
-
-        client.set_down(true);
-        assert!(
-            client
-                .embed(InputKind::Query, &["x".to_string()])
-                .await
-                .is_err()
-        );
     });
 }
 

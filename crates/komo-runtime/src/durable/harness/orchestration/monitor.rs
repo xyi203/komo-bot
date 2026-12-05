@@ -1,4 +1,4 @@
-//! `monitor` / `monitor_stop` 在新存储上的**契约**（`docs/monitor.md`）。
+//! `komo monitor start|stop` 在新存储上的**契约**（`docs/monitor.md`）。
 //!
 //! # 边界：谁做什么
 //!
@@ -7,7 +7,7 @@
 //! | 起脚本（bash、只读挂载、环境）、进程组、stdout 逐行泵、合批与背压、时限计时、刷屏 / 事件数上限、崩溃遗留进程的核对与终止 | **gateway**（D5）：`OrchestrationHooks::start_monitor` / `stop_monitor` 背后 |
 //! | 事件与结束消息变成输入交回会话 | gateway 经 `Harness::submit`（事件，[`event_draft`]）与 [`Harness::finish_monitor`](crate::durable::harness::Harness::finish_monitor)（结束消息，与登记状态同一次提交） |
 //! | **登记**：谁挂的、命令、时限、截止时刻、`resume_after_restart`、是否已结束 | **runtime**：Session 级 document `komo.monitors`，和一切别的状态在同一个库、同一条提交线 |
-//! | 工具任务的"登记 → 起进程 → 落结果"三明治，崩溃后的恢复 | **runtime**：`monitor` / `monitor_stop` 的工具任务（本文件） |
+//! | "登记 → 起进程 → 落结果"，命令行重发同一个键只交回第一次的回话 | **runtime**：`Harness::monitor_start`（`api.rs`）与本文件 |
 //! | 重启后对账：声明了 `resume_after_restart` 的重挂，其余交回"已中断" | **runtime** 决定、gateway 动手：[`Harness::reconcile_monitors`](crate::durable::harness::Harness::reconcile_monitors) |
 //!
 //! 这样 gateway 在 D5 要做的只剩"进程这一半"：实现两个钩子、把泵的行变成 `event_draft`、进程结束
@@ -23,43 +23,37 @@
 //! 结束的登记留着最近 64 条（"停一个已经结束的"要答得出怎么结束的，旧实现只在内存里记 64 个且
 //! 重启就忘，现在跨重启）。
 //!
-//! # `monitor` 工具任务
+//! # `komo monitor start`
 //!
 //! ```text
-//! prepare → [登记 starting + checkpoint orchestrate{monitorStart}]
-//!        → hook.start_monitor(Fresh)
-//!        → [登记 running] → 落结果 entry（"已开始监听 #id：标题"）
+//! 命令 → [登记 starting + 请求键账] → hook.start_monitor(Fresh) → [登记 running] → 回话
+//!        （"已开始监听 #id：标题"）
 //! ```
 //!
-//! 起进程是真副作用，崩溃发生在登记之后、结果之前时，恢复从 `orchestrate{monitorStart}`：先让
-//! gateway **认回**同一个 id 下还在跑的进程（[`LaunchMode::Recover`]，进程活得比引擎的重启久
-//! 的情况，例如同一进程里重开引擎）；认不到，且登记声明了 `resume_after_restart`、剩余时限
-//! 至少 1 分钟，就**重挂**（[`LaunchMode::Resume`]，同一个 id，时限只给剩下的）；否则登记为
-//! `ended{interrupted}`，结果是"上一次挂的监听随重启中断了，没有自动重挂"——任意命令不自动
-//! 重跑（§8.6）。
+//! 起进程是真副作用：登记提交之后、进程起来之前崩溃，重启对账（`reconcile_monitors`）把还是
+//! `starting` / `running` 的登记按声明处理：声明了 `resume_after_restart`、剩余时限至少 1 分钟的
+//! **重挂**（[`LaunchMode::Resume`]，同一个 id，时限只给剩下的）；其余登记为 `ended{interrupted}`
+//! 并交回"已中断"——任意命令不自动重跑（§8.6）。
 //!
-//! # `monitor_stop`
+//! # 停
 //!
-//! 只在挂它的那个会话里找。`starting` / `running` 的：先登记 `ended{stopped}`（意图），再
-//! `stop_monitor`（幂等），最后落结果；停掉的监听**不交回**结束消息（模型自己停的，它知道）。
-//! 已经结束的不算失败：答"不用停了：…已结束…"。找不到时列出这个会话还在跑的。
+//! `komo monitor stop`（`DurableCore::stop_monitor`）：先登记 `ended{stopped}`（意图），再
+//! `stop_monitor`（幂等）；停掉的监听**不交回**结束消息（是操作者停的）。已经结束的不算失败。
 
 use std::time::Duration;
 
-use komo_kernel::durable::task::NextTaskState;
 use komo_kernel::durable::{
     Content, ConversationId, DocumentAddress, DocumentScope, SessionLifecycle, Storage,
 };
-use komo_kernel::types::handle::{parse_handle, short_handle};
+use komo_kernel::types::handle::short_handle;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Cx, Env, MonitorError, Reply, Step};
+use super::{Env, Reply};
 use crate::durable::engine::Engine;
 use crate::durable::error::{DurableError, TaskError};
 use crate::durable::harness::generation::GenerationTask;
 use crate::durable::harness::inbox::{self, InputEntry, QueueModes, SubmissionDraft, WhenBusy};
-use crate::durable::runtime::TaskRuntime;
 use crate::durable::tx::Tx;
 
 pub const MONITORS_KIND: &str = "komo.monitors";
@@ -144,8 +138,6 @@ impl MonitorRecord {
 pub enum LaunchMode {
     /// 第一次：起进程。
     Fresh,
-    /// 恢复里的"认回"：只认这个 id 下还在跑的进程，认不到答 `Interrupted`，**绝不起新进程**。
-    Recover,
     /// 重挂：同一个 id、同一份命令，时限只给 `remaining`；第一条事件末尾注明中间断过。
     Resume,
 }
@@ -167,10 +159,6 @@ struct Registry {
 }
 
 impl Registry {
-    fn find(&self, id: u64) -> Option<&MonitorRecord> {
-        self.items.iter().find(|record| record.id == id)
-    }
-
     fn find_mut(&mut self, id: u64) -> Option<&mut MonitorRecord> {
         self.items.iter_mut().find(|record| record.id == id)
     }
@@ -233,50 +221,21 @@ pub(super) async fn live_in(
         .collect())
 }
 
-async fn read(rt: &TaskRuntime) -> Result<Registry, TaskError> {
-    match rt.find_document(&monitors_address()).await? {
-        None => Ok(Registry::default()),
-        Some(record) => Ok(parse(record.value)?),
-    }
-}
-
-/// 只改登记的提交落在哪：工具任务里（顺带不动任务状态），或不绑任务的引擎提交（命令行路径）。
-pub(super) enum Committer<'a> {
-    Task(&'a TaskRuntime),
-    Engine(&'a Engine),
-}
-
-impl Committer<'_> {
-    async fn mutate<F>(&self, change: F) -> Result<(), TaskError>
-    where
-        F: FnOnce(&mut Registry, i64) + Send + 'static,
-    {
-        match self {
-            Committer::Task(rt) => {
-                rt.commit(move |tx, _| {
-                    Box::pin(async move {
-                        let mut registry = load(tx).await?;
-                        change(&mut registry, tx.now());
-                        store(tx, &registry).await?;
-                        Ok(None::<NextTaskState>)
-                    })
-                })
-                .await?;
-            }
-            Committer::Engine(engine) => {
-                engine
-                    .commit(move |tx| {
-                        Box::pin(async move {
-                            let mut registry = load(tx).await?;
-                            change(&mut registry, tx.now());
-                            store(tx, &registry).await
-                        })
-                    })
-                    .await?;
-            }
-        }
-        Ok(())
-    }
+/// 只改登记：不绑任务的引擎提交。
+async fn mutate<F>(engine: &Engine, change: F) -> Result<(), TaskError>
+where
+    F: FnOnce(&mut Registry, i64) + Send + 'static,
+{
+    engine
+        .commit(move |tx| {
+            Box::pin(async move {
+                let mut registry = load(tx).await?;
+                change(&mut registry, tx.now());
+                store(tx, &registry).await
+            })
+        })
+        .await?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------- 给 gateway 的交回
@@ -421,40 +380,6 @@ pub(super) async fn register(
     Ok(record)
 }
 
-/// 工具路径：`monitor` 工具的 `call` 阶段。
-pub(super) async fn start(cx: &Cx<'_>, request: Request) -> Result<(), TaskError> {
-    // 任务会话里也能挂（2026-10-31，S2）：事件进任务会话，处理完照常交回（`report`）。
-    let id = cx.rt.task_id().get();
-    let conversation = cx.conversation();
-    // 效果一：登记（starting），checkpoint 推进到 `orchestrate { monitorStart }`。
-    cx.rt
-        .commit(move |tx, _| {
-            Box::pin(async move {
-                register(tx, id, conversation, request).await?;
-                Ok(Some(Step::MonitorStart.state()))
-            })
-        })
-        .await?;
-    let record = own_record(cx).await?;
-    let reply = launch(
-        &cx.env(),
-        &Committer::Task(cx.rt),
-        record,
-        LaunchMode::Fresh,
-    )
-    .await?;
-    cx.reply(&reply).await
-}
-
-/// 这次调用自己挂的那条登记（id 就是工具任务的 ID）。
-async fn own_record(cx: &Cx<'_>) -> Result<MonitorRecord, TaskError> {
-    let registry = read(cx.rt).await?;
-    registry
-        .find(cx.rt.task_id().get())
-        .cloned()
-        .ok_or_else(|| TaskError::new("the monitor registration disappeared"))
-}
-
 fn started_reply(record: &MonitorRecord, note: &str) -> Reply {
     let delivery = if record.on_exit {
         format!(
@@ -484,7 +409,7 @@ fn started_reply(record: &MonitorRecord, note: &str) -> Reply {
 /// 起进程（效果）并把结果落进登记。登记已经提交（`starting`）之后调。
 pub(super) async fn launch(
     env: &Env,
-    committer: &Committer<'_>,
+    engine: &Engine,
     record: MonitorRecord,
     mode: LaunchMode,
 ) -> Result<Reply, TaskError> {
@@ -495,9 +420,9 @@ pub(super) async fn launch(
         mode,
     };
     let id = record.id;
-    match env.guarded(env.hooks().start_monitor(&launch)).await? {
+    match env.hooks().start_monitor(&launch).await {
         Ok(()) => {
-            mark_running(committer, id).await?;
+            mark_running(engine, id).await?;
             let note = if mode == LaunchMode::Resume {
                 "（Gateway 重启过，已按原句柄重挂，时限接着算。）"
             } else {
@@ -506,15 +431,14 @@ pub(super) async fn launch(
             Ok(started_reply(&record, note))
         }
         Err(error) => {
-            end_record(committer, id, "start_failed", format!("没有挂上：{error}")).await?;
+            end_record(engine, id, "start_failed", format!("没有挂上：{error}")).await?;
             Ok(Reply::error(format!("挂不上监听：{error}")))
         }
     }
 }
 
-async fn mark_running(committer: &Committer<'_>, id: u64) -> Result<(), TaskError> {
-    committer
-        .mutate(move |registry, _| {
+async fn mark_running(engine: &Engine, id: u64) -> Result<(), TaskError> {
+    mutate(engine, move |registry, _| {
             if let Some(record) = registry.find_mut(id)
                 && record.state == MonitorState::Starting
             {
@@ -525,13 +449,12 @@ async fn mark_running(committer: &Committer<'_>, id: u64) -> Result<(), TaskErro
 }
 
 async fn end_record(
-    committer: &Committer<'_>,
+    engine: &Engine,
     id: u64,
     reason: &'static str,
     detail: String,
 ) -> Result<(), TaskError> {
-    committer
-        .mutate(move |registry, now| {
+    mutate(engine, move |registry, now| {
             if let Some(record) = registry.find_mut(id)
                 && record.is_live()
             {
@@ -551,7 +474,7 @@ pub async fn start_via_engine(
     engine: &Engine,
     record: MonitorRecord,
 ) -> Result<Reply, TaskError> {
-    launch(env, &Committer::Engine(engine), record, LaunchMode::Fresh).await
+    launch(env, engine, record, LaunchMode::Fresh).await
 }
 
 /// 登记那一次提交里记进请求键账的回话。
@@ -575,177 +498,4 @@ pub(super) async fn replayed(engine: &Engine, known: Reply) -> Result<Reply, Dur
         )),
         _ => known,
     })
-}
-
-/// `orchestrate { monitorStart }` 的恢复：认回、重挂或判中断（见模块文档）。
-pub(super) async fn resume_start(cx: &Cx<'_>) -> Result<(), TaskError> {
-    let record = own_record(cx).await?;
-    let id = record.id;
-    if !record.is_live() {
-        return cx
-            .reply(&Reply::error("挂不上监听：它在这次调用收尾之前已经结束了"))
-            .await;
-    }
-    let now = cx.rt.now()?;
-    let remaining = Duration::from_millis((record.deadline - now).max(0) as u64);
-    let recover = MonitorLaunch {
-        record: record.clone(),
-        mode: LaunchMode::Recover,
-        remaining_ms: remaining.as_millis() as i64,
-    };
-    let committer = Committer::Task(cx.rt);
-    let last = match cx.guarded(cx.hooks().start_monitor(&recover)).await? {
-        Ok(()) => {
-            mark_running(&committer, id).await?;
-            return cx.reply(&started_reply(&record, "")).await;
-        }
-        Err(error) => error,
-    };
-    if record.resume_after_restart && remaining >= MIN_RESUME {
-        let reply = launch(&cx.env(), &committer, record, LaunchMode::Resume).await?;
-        return cx.reply(&reply).await;
-    }
-    let why = match &last {
-        MonitorError::Interrupted(text) if text.is_empty() => {
-            "上一次挂的监听随 Gateway 重启中断了，没有自动重挂".to_owned()
-        }
-        other => format!("上一次挂的监听随重启中断了，没有自动重挂（{other}）"),
-    };
-    end_record(&committer, id, "interrupted", why.clone()).await?;
-    cx.reply(&Reply::error(format!("挂不上监听：{why}"))).await
-}
-
-pub(super) async fn abort_start(cx: &Cx<'_>) -> Result<Reply, TaskError> {
-    let id = cx.rt.task_id().get();
-    end_record(
-        &Committer::Task(cx.rt),
-        id,
-        "cancelled",
-        "挂监听的调用被取消".into(),
-    )
-    .await?;
-    // 进程可能已经起来了：尽力停掉，停不掉也只是多一个有时限的脚本。
-    let _ = cx.hooks().stop_monitor(id).await;
-    Ok(Reply::error("挂监听的调用被取消，没有在监听"))
-}
-
-pub(super) async fn stop(cx: &Cx<'_>, raw: &str) -> Result<(), TaskError> {
-    let conversation = cx.conversation();
-    let registry = read(cx.rt).await?;
-    let wanted = raw.trim().trim_start_matches('#');
-    // 短号算回 ID（老的纯数字写法也收），只在这个会话挂的里面认；认出不止一个按认不出处理。
-    let mut found: Vec<MonitorRecord> = parse_handle(raw)
-        .into_iter()
-        .filter_map(|id| registry.find(id))
-        .filter(|record| record.conversation == conversation)
-        .cloned()
-        .collect();
-    let found = (found.len() == 1).then(|| found.remove(0));
-    let Some(record) = found else {
-        let running: Vec<String> = registry
-            .items
-            .iter()
-            .filter(|record| record.conversation == conversation && record.is_live())
-            .map(|record| format!("#{}「{}」", record.handle(), record.title))
-            .collect();
-        let tail = if running.is_empty() {
-            "这个会话没有在跑的监听".to_owned()
-        } else {
-            format!("这个会话在跑的：{}", running.join("、"))
-        };
-        return cx
-            .reply(&Reply::error(format!(
-                "停不了：#{wanted} 不是这个会话挂着的监听；{tail}"
-            )))
-            .await;
-    };
-    if let MonitorState::Ended { reason, detail, .. } = &record.state {
-        let how = match (reason.as_str(), detail) {
-            ("stopped", _) => "已经停掉了".to_owned(),
-            (_, Some(detail)) => detail.clone(),
-            (reason, None) => format!("已结束（{reason}）"),
-        };
-        return cx
-            .reply(&Reply::ok(
-                format!(
-                    "不用停了：监听 #{}「{}」{how}",
-                    record.handle(),
-                    record.title
-                ),
-                json!({
-                    "id": record.id,
-                    "handle": record.handle(),
-                    "title": record.title,
-                    "already_ended": how,
-                }),
-            ))
-            .await;
-    }
-    // 意图：先登记为停掉（之后泵的 `finish_monitor` 就是空操作，不会再交回结束消息）。
-    let id = record.id;
-    cx.rt
-        .commit(move |tx, _| {
-            Box::pin(async move {
-                let mut registry = load(tx).await?;
-                if let Some(record) = registry.find_mut(id)
-                    && record.is_live()
-                {
-                    record.state = MonitorState::Ended {
-                        reason: "stopped".into(),
-                        detail: Some("已经停掉了".into()),
-                        at: tx.now(),
-                    };
-                    store(tx, &registry).await?;
-                }
-                Ok(Some(Step::MonitorStop.state()))
-            })
-        })
-        .await?;
-    finish_stop(cx, &record).await
-}
-
-async fn finish_stop(cx: &Cx<'_>, record: &MonitorRecord) -> Result<(), TaskError> {
-    match cx.guarded(cx.hooks().stop_monitor(record.id)).await? {
-        Ok(()) | Err(MonitorError::Unknown(_)) => {
-            cx.reply(&Reply::ok(
-                format!("已停止监听 #{}：{}", record.handle(), record.title),
-                json!({ "id": record.id, "handle": record.handle(), "title": record.title, "already_ended": null }),
-            ))
-            .await
-        }
-        Err(error) => cx.reply(&Reply::error(format!("停不了：{error}"))).await,
-    }
-}
-
-/// `orchestrate { monitorStop }` 的恢复：登记已经是停掉了，再让进程停一次（幂等）。
-pub(super) async fn resume_stop(cx: &Cx<'_>) -> Result<(), TaskError> {
-    let record = stopping_record(cx).await?;
-    finish_stop(cx, &record).await
-}
-
-pub(super) async fn abort_stop(cx: &Cx<'_>) -> Result<Reply, TaskError> {
-    let record = stopping_record(cx).await?;
-    let _ = cx.hooks().stop_monitor(record.id).await;
-    Ok(Reply::ok(
-        format!("已停止监听 #{}：{}", record.handle(), record.title),
-        json!({ "id": record.id, "handle": record.handle(), "title": record.title }),
-    ))
-}
-
-/// 这次 `monitor_stop` 要停的那条登记：从任务输入里的 `monitor_id` 再解析一遍。
-async fn stopping_record(cx: &Cx<'_>) -> Result<MonitorRecord, TaskError> {
-    let call = &cx.call.arguments;
-    let wanted = call
-        .get("monitor_id")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    let registry = read(cx.rt).await?;
-    let conversation = cx.conversation();
-    parse_handle(&wanted)
-        .into_iter()
-        .filter_map(|id| registry.find(id))
-        .find(|record| record.conversation == conversation)
-        .cloned()
-        .ok_or_else(|| TaskError::new(format!("monitor {wanted} is not registered")))
 }

@@ -21,14 +21,13 @@ use crate::cron::{
 use crate::events::Event;
 use crate::types::ids::{CronJobId, MatterId, SessionId};
 use crate::types::matter::{Matter, MatterKind};
-use crate::types::model::{EmbeddingSpace, InputKind, TokenUsage, Vector};
+use crate::types::model::TokenUsage;
 use crate::types::plan::{ExecutionPlan, Replay};
 use crate::types::refs::{
     AttemptRef, ImageRef, InterruptedOutput, OutputRef, PublishedOutput, ToolResultBody,
     VerifiedOutput,
 };
 use crate::types::suggestion::{Suggestion, SuggestionStatus};
-use crate::types::systemone::{SystemOneError, SystemOneRequest, SystemOneResponse};
 use crate::types::tool::{
     CancelToken, ToolContext, ToolDefinition, ToolError, ToolExposure, ToolNamespace, ToolOutput,
 };
@@ -90,19 +89,6 @@ impl From<StoreError> for RepoError {
             StoreError::Other(message) => RepoError::Other(message),
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum EmbedError {
-    /// 维度、数值或范数校验不过——截断或结构错误的向量不接受（§9.5）。
-    #[error("向量不合法：{0}")]
-    InvalidVector(String),
-    #[error("端点不可用：{0}")]
-    Unavailable(String),
-    #[error("超时")]
-    Timeout,
-    #[error("{0}")]
-    Other(String),
 }
 
 /// Gateway 动作的失败。
@@ -361,7 +347,7 @@ pub trait MatterRepo: Send + Sync {
 
 // ---------------------------------------------------------------- 模型
 
-/// 主模型、记忆模型是**同一个 trait 的两个实例**；loop 测试用脚本化回合。
+/// 主模型；loop 测试用脚本化回合。
 #[async_trait]
 pub trait LlmClient: Send + Sync {
     /// 一次 Run 的一个执行段。工具 Schema、系统提示、记忆注入在这里装配一次。
@@ -375,26 +361,6 @@ pub trait TurnDriver: Send {
     async fn next(&mut self, input: RoundInput) -> Result<Round, LlmError>;
 
     fn usage(&self) -> TokenUsage;
-}
-
-/// 空间指纹与维度校验要在无网络下测。
-#[async_trait]
-pub trait EmbeddingClient: Send + Sync {
-    /// §9.5 的空间指纹；**凭证不进入**。
-    fn space(&self) -> &EmbeddingSpace;
-
-    async fn embed(&self, kind: InputKind, texts: &[String]) -> Result<Vec<Vector>, EmbedError>;
-}
-
-/// 一个**判断后端**（TypeSafe「System One」）：给一份 `state` 与几问，回几个能直接进
-/// 代码的数（概率、分数、选择）。
-///
-/// 它不是一个模型角色：输出不是文本、不进对话历史、也不产生工具调用。首版的用处只有一处
-/// ——把融合后的记忆短名单重排一遍（§9.4）。有自己的 trait 是为了能**在没有网络、没有凭证**
-/// 的情况下把"重排怎么用这些数"测完。
-#[async_trait]
-pub trait SystemOne: Send + Sync {
-    async fn ask(&self, request: SystemOneRequest) -> Result<SystemOneResponse, SystemOneError>;
 }
 
 // ---------------------------------------------------------------- 工具
@@ -416,7 +382,7 @@ pub trait Tool: Send + Sync {
     ) -> Result<ExecutionPlan, ToolError>;
 
     /// 真正执行。`plan` 按值交进来：executor 在 [`Ledger::start_call`] 返回之后才调它
-    /// （§8.5），组合计划的第二步从 `plan.then_run` 取。
+    /// （§8.5）。
     ///
     /// `sink` 是本次尝试的流式写入器，**借用**：工具把子进程的 stdout / stderr 流进去，
     /// 但关不掉也发布不了——executor 在返回后收回所有权去 `ToolOutputStore::publish`，
@@ -565,7 +531,6 @@ mod tests {
         assert_object_safe::<dyn SuggestionRepo>();
         assert_object_safe::<dyn LlmClient>();
         assert_object_safe::<dyn TurnDriver>();
-        assert_object_safe::<dyn EmbeddingClient>();
         assert_object_safe::<dyn Tool>();
         assert_object_safe::<dyn Clock>();
         assert_object_safe::<dyn ZoneResolver>();

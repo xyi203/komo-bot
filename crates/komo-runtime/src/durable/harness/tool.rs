@@ -12,11 +12,10 @@
 //! { "phase": "execute", "arguments": {…}, "plan": {…ExecutionPlan…}, "replay": "safe", "attempt": 1 }
 //! { "phase": "probe", …同 execute…, "child": { "pid": 4242, "pgid": 4242, "startedAt": 1761206400000 },
 //!   "until": 1761206405000 }
-//! { "phase": "confirm", "arguments": {…}, "plan": {…}, "replay": "unsafe", "askedAt": …, "deadline": … }
 //! ```
 //!
-//! `confirm`（`docs/confirm.md`）：旧的确认卡。无人值守的 Run 调被点名的对外工具现在直接拒绝
-//! （`call` 里的 `needs_owner`），不再产生这个 checkpoint；这里只剩恢复升级前遗留的（阶段 6 删）。
+//! 被点名的对外工具在无人值守的 Run 里不执行（`call` 里的 `needs_owner`，`docs/confirm.md`）：不挂起、
+//! 不等确认，报错让模型先 `komo item ask`。
 //!
 //! # effect sandwich
 //!
@@ -75,12 +74,11 @@ use tokio_util::sync::CancellationToken;
 
 use super::TOOL_KIND;
 use super::codemode as script;
-use super::confirm::{self, ConfirmVerdict};
+use super::confirm;
 use super::entries::{self, TOOL_RESULT};
 use super::hooks::{HarnessDeps, HookError, ToolEnv, ToolSet};
 use super::live::{self, SlotStatus};
 use super::nested::{self, NestedMeta, NestedResult};
-use super::orchestration;
 use super::outcome::{aborted, completed, failed, running};
 use crate::durable::error::TaskError;
 use crate::durable::harness::landing::{
@@ -119,19 +117,6 @@ enum Input {
     },
 }
 
-impl Input {
-    /// 模型发的调用所在的 assistant entry。编排（`task` / `monitor`）只认这一种：脚本里不放行
-    /// 编排（见 `call` 里的嵌套检查），所以嵌套调用走到这里就是输入坏了。
-    fn assistant(&self) -> Result<EntryId, TaskError> {
-        match self {
-            Input::Model { assistant, .. } => Ok(*assistant),
-            Input::Nested { .. } => Err(TaskError::new(
-                "orchestration needs a model tool call, not a nested one",
-            )),
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "phase",
@@ -158,26 +143,6 @@ pub enum Checkpoint {
         /// 下一次探测的时刻（`Line` 时钟，毫秒）。
         until: i64,
     },
-    /// 无人值守的 Run 调对外工具：计划已定、没执行，等操作者答复（`docs/confirm.md` §5）。重启后
-    /// 接着等，不执行也不重发卡。
-    Confirm {
-        arguments: Value,
-        plan: Box<ExecutionPlan>,
-        replay: Replay,
-        /// 进入等待的时刻与截止时刻（`Line` 时钟，毫秒）；到点还没答就不执行。
-        asked_at: i64,
-        deadline: i64,
-    },
-    /// 编排调用（`task` / `monitor` / `monitor_stop`，见 [`orchestration`]）的效果已经提交，
-    /// 只差落结果（或接着起 / 停进程）。`step` 的形状归 `orchestration::Step`。
-    Orchestrate {
-        step: Value,
-    },
-}
-
-/// 编排调用提交效果时把 checkpoint 推进到 `orchestrate`。
-pub(super) fn orchestrating(step: Value) -> NextTaskState {
-    running(encode(&Checkpoint::Orchestrate { step }))
 }
 
 /// 槽位里记下的子进程身份（`ToolSlot::{pid, pgid, started_at}`）。
@@ -354,10 +319,6 @@ impl ToolTask {
         Self { deps }
     }
 
-    pub(super) fn deps(&self) -> &Arc<HarnessDeps> {
-        &self.deps
-    }
-
     async fn tools(&self, conversation: ConversationId) -> Result<ToolSet, TaskError> {
         self.deps
             .hooks
@@ -525,35 +486,7 @@ impl ToolTask {
             Ok(plan) => plan,
             Err(error) => return self.settle_unrun(rt, &set, &call, error.to_string()).await,
         };
-        // 组合调用的第二步是一条 shell 命令：这次运行没有 bash 就不放行（§4 末）。
-        if plan.then_run.is_some() && !set.can_run_commands() {
-            let message = format!(
-                "{} 的 then_run 要跑一条命令，但这次运行的工具集里没有 bash；\
-                 去掉 then_run 再调一次",
-                call.name
-            );
-            return self.settle_unrun(rt, &set, &call, message).await;
-        }
-        // 嵌套调用逐个提交：文件改动与之后的命令分别记账。
-        if call.nested.is_some() && plan.then_run.is_some() {
-            let message = format!(
-                "{} 的 then_run 不能在脚本里用；去掉 then_run，检查编辑结果后单独调用 tools.bash",
-                call.name
-            );
-            return self.settle_unrun(rt, &set, &call, message).await;
-        }
-        // komo 工具的只读动作（查记忆、查会话、列目标 / 任务 / 介入）在脚本里照常执行：和 read
-        // 一样重做只是重新观察，恢复走同一条 SafeReread。写动作改的是 komo 自己的状态，留在顶层。
-        if call.nested.is_some()
-            && let Operation::Komo { action } = &plan.operation
-            && plan.recovery.replay() != Replay::Safe
-        {
-            let message = format!(
-                "komo 的 {action} 会改 komo 的状态，不能在脚本里用；脚本里只能调它的只读动作，这个到顶层直接调 komo"
-            );
-            return self.settle_unrun(rt, &set, &call, message).await;
-        }
-        // 文件工具仍执行自己的 prepare / 版本检查 / 保护路径；编排由模型直接调用。
+        // 脚本里只放行读写文件、bash 与 MCP：其余操作不支持（脚本里的命令各自提交，别的形态没有账可记）。
         if call.nested.is_some()
             && !matches!(
                 plan.operation,
@@ -561,7 +494,6 @@ impl ToolTask {
                     | Operation::WriteFile
                     | Operation::ShellCommand { .. }
                     | Operation::McpCall { .. }
-                    | Operation::Komo { .. }
             )
         {
             let message = format!(
@@ -569,11 +501,6 @@ impl ToolTask {
                 call.name
             );
             return self.settle_unrun(rt, &set, &call, message).await;
-        }
-        // 编排调用没有"意图 → 执行"：效果在 `orchestration` 里一次提交完，崩溃后从 `orchestrate`
-        // 接着做（同一次提交把 checkpoint 推进过去），不经过下面的重放判断。
-        if orchestration::handles(&plan.operation) {
-            return orchestration::call(self, rt, &set, &call, input.assistant()?, plan).await;
         }
         // 被点名的对外工具在无人值守的 Run 里不执行：不挂起、不等确认，让模型先问主人，答复唤醒的
         // 那一轮按有人值守处理（`docs/lean.md` 第二次修订 §2）。
@@ -624,46 +551,6 @@ impl ToolTask {
         })
         .await?;
         self.run(rt, set, call, tool, plan, 1, None).await
-    }
-
-    // ------------------------------------------------------------------ confirm
-
-    /// `confirm` 阶段：等 `komo.confirm` 被写下（答复一提交就醒，不轮询），直到有答复或到点。批准了按当前工具集执行（等的
-    /// 时候工具可能被移走）；拒绝、到点都按没执行收尾，结果交给模型。取消时 `sleep_until` 拒绝，
-    /// 由 abort handler 收尾。
-    async fn confirm(
-        &self,
-        task: &RunningTask,
-        rt: &TaskRuntime,
-        plan: ExecutionPlan,
-        asked_at: i64,
-        deadline: i64,
-    ) -> Result<(), TaskError> {
-        let input = parse_input(task)?;
-        let call = self.read_call(rt, &input).await?;
-        let answer = confirm::wait_answer(rt, deadline).await?;
-        let set = self.tools(rt.conversation()).await?;
-        match answer.map(|answer| answer.verdict) {
-            Some(ConfirmVerdict::Approve) => {
-                let Some(tool) = set.get(&call.name).cloned() else {
-                    let message = format!(
-                        "操作者批准了，但这次运行的工具集里已经没有 {}，没有执行。",
-                        call.name
-                    );
-                    return self.settle_unrun(rt, &set, &call, message).await;
-                };
-                self.begin(rt, &set, &call, tool, plan).await
-            }
-            Some(ConfirmVerdict::Reject) => {
-                let message = confirm::rejected(&call.name);
-                self.settle_unrun(rt, &set, &call, message).await
-            }
-            None => {
-                let minutes = (deadline - asked_at) / 60_000;
-                let message = confirm::timed_out(&call.name, minutes);
-                self.settle_unrun(rt, &set, &call, message).await
-            }
-        }
     }
 
     /// 没有执行的调用的结论（工具不认识、参数准备不出来、被拒）：落盘的是失败结果，不是
@@ -768,25 +655,7 @@ impl ToolTask {
                 if let Operation::Codemode { code, .. } = &plan.operation {
                     return script::execute(self, rt, set, call, code, &ctx, &mut sink).await;
                 }
-                match plan.then_run {
-                    // 组合调用：改动 → 核对 → 命令，一条结果（`tools::fusion`）。
-                    Some(_) => match set.get("bash") {
-                        Some(shell) => {
-                            komo_tools::tools::fusion::execute_fused(
-                                &*tool,
-                                plan.clone(),
-                                &**shell,
-                                &ctx,
-                                &mut sink,
-                            )
-                            .await
-                        }
-                        None => Err(ToolError::Failed {
-                            message: "then_run 要跑命令，但这次运行的工具集里没有 bash".into(),
-                        }),
-                    },
-                    None => tool.execute(plan.clone(), &ctx, &mut sink).await,
-                }
+                tool.execute(plan.clone(), &ctx, &mut sink).await
             };
             race(&cancel, tokio::time::timeout(limit + REAP_GRACE, execution)).await
         };
@@ -1194,18 +1063,6 @@ impl TaskKind for ToolTask {
                 self.probe(task, rt, arguments, *plan, replay, attempt, child, until)
                     .await
             }
-            Checkpoint::Confirm {
-                plan,
-                asked_at,
-                deadline,
-                ..
-            } => self.confirm(task, rt, *plan, asked_at, deadline).await,
-            Checkpoint::Orchestrate { step } => {
-                let input = parse_input(task)?;
-                let call = self.read_call(rt, &input).await?;
-                let set = self.tools(rt.conversation()).await?;
-                orchestration::resume(self, rt, &set, &call, input.assistant()?, step).await
-            }
         }
     }
 
@@ -1266,12 +1123,6 @@ impl TaskKind for ToolTask {
                 return Ok(());
             }
         };
-        // 编排调用的效果已经提交：结果照实写，不当成"没跑过"。
-        if let Ok(Checkpoint::Orchestrate { step }) =
-            serde_json::from_value::<Checkpoint>(task.checkpoint.clone())
-        {
-            return orchestration::aborted(self, rt, &set, &call, input.assistant()?, step).await;
-        }
         let this = attempt_ref(&set.env, conversation, rt.task_id(), attempt.unwrap_or(1));
         let left = if attempt.is_some() {
             set.env

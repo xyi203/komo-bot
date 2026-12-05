@@ -12,9 +12,9 @@ use super::support::*;
 use crate::durable::memory::DurableSessionEvents;
 use crate::durable::tx::ConversationOwnership;
 use komo_tools::codemode::Worker;
-use komo_tools::tools::{bash::BashTool, codemode::CodemodeTool, write::WriteTool};
+use komo_tools::tools::{bash::BashTool, codemode::CodemodeTool};
 
-/// 同一个 conversation 连跑三个 Run，覆盖普通 bash、脚本子 bash 和 then_run。
+/// 同一个 conversation 连跑两个 Run，覆盖普通 bash 与脚本子 bash。
 /// 用实际子进程的环境里的会话与 Run，去事件里找这个 Run 里用户说的话。
 #[tokio::test]
 async fn bash_input_run_finds_user_evidence_without_changing_output_paths() {
@@ -24,7 +24,6 @@ async fn bash_input_run_finds_user_evidence_without_changing_output_paths() {
     world.hooks.set_tools(vec![
         Arc::new(BashTool::new()),
         Arc::new(CodemodeTool::new()),
-        Arc::new(WriteTool::new()),
     ]);
     world
         .harness
@@ -44,17 +43,14 @@ async fn bash_input_run_finds_user_evidence_without_changing_output_paths() {
         .unwrap();
     let events = DurableSessionEvents::new(world.storage_handle());
     let command = "printf '%s\\n%s\\n' \"$KOMO_SESSION\" \"$KOMO_RUN\" > identity";
-    for kind in ["bash", "codemode", "then_run"] {
+    for kind in ["bash", "codemode"] {
         let (tool, arguments) = match kind {
             "bash" => ("bash", json!({"command": command})),
             "codemode" => (
                 "codemode",
                 json!({"description": "测试脚本", "code": format!("const r = await tools.bash({{ command: {} }}); text(r);", serde_json::to_string(command).unwrap())}),
             ),
-            _ => (
-                "write",
-                json!({"path": "note", "content": "saved", "then_run": {"command": command}}),
-            ),
+            _ => unreachable!(),
         };
         world.script.calls(&[(kind, tool, arguments)]);
         world.script.reply("ok");

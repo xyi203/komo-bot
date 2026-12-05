@@ -318,53 +318,6 @@ pub enum McpTransport {
     },
 }
 
-/// `[typesafe]`：可选的判断后端（TypeSafe「System One」，§9.4 的记忆重排用它）。
-///
-/// **默认关**。它有两个代价，都要说清楚：要一份凭证；把送进 `state` 的正文（比如记忆
-/// 正文）发给第三方。关着的时候一个请求都不发，召回顺序就是关键词 + 向量的融合结果。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TypesafeConfig {
-    #[serde(default)]
-    pub enabled: bool,
-    #[serde(default = "default_typesafe_endpoint")]
-    pub endpoint: String,
-    #[serde(default = "default_typesafe_model")]
-    pub model: String,
-    /// 凭证的**变量名**：值只住在 `.env` 里（`Secrets`），快照里只有变量名。
-    #[serde(default = "default_typesafe_key")]
-    pub api_key: String,
-    #[serde(default = "default_typesafe_timeout")]
-    pub timeout_secs: u64,
-}
-
-fn default_typesafe_endpoint() -> String {
-    "https://api.typesafe.ai/v1/systemone".into()
-}
-
-fn default_typesafe_model() -> String {
-    "jev-latest".into()
-}
-
-fn default_typesafe_key() -> String {
-    "TYPESAFE_API_KEY".into()
-}
-
-fn default_typesafe_timeout() -> u64 {
-    30
-}
-
-impl Default for TypesafeConfig {
-    fn default() -> Self {
-        TypesafeConfig {
-            enabled: false,
-            endpoint: default_typesafe_endpoint(),
-            model: default_typesafe_model(),
-            api_key: default_typesafe_key(),
-            timeout_secs: default_typesafe_timeout(),
-        }
-    }
-}
-
 /// `[memory]`（§13.3）：记忆整个交给 Hindsight（`[memory.hindsight]`，在 [`StartOnly`] 里），这里只剩 retain 泵的节奏。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemoryConfig {
@@ -413,9 +366,6 @@ pub struct ExecutionConfig {
     pub decay_head_bytes: usize,
     #[serde(default = "default_decay_tail_bytes")]
     pub decay_tail_bytes: usize,
-    /// 无人值守的 Run 调对外工具时，确认卡等多久（分钟，`docs/confirm.md` §5）。到点不执行。
-    #[serde(default = "default_confirm_timeout_mins")]
-    pub confirm_timeout_mins: u64,
     /// 单条 Run 成本上限（美元）；`None` = 不设。AgentProfile 可覆盖。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_cost_usd: Option<f64>,
@@ -496,17 +446,10 @@ fn default_worker_script_timeout_max_secs() -> u64 {
     DEFAULT_WORKER_SCRIPT_TIMEOUT_MAX_SECS
 }
 
-/// 24 小时，同 monitor 的上限。
-pub const DEFAULT_CONFIRM_TIMEOUT_MINS: u64 = 1440;
-
 pub const DEFAULT_DAILY_COST_USD: f64 = 5.0;
 
 fn default_daily_cost_usd() -> f64 {
     DEFAULT_DAILY_COST_USD
-}
-
-fn default_confirm_timeout_mins() -> u64 {
-    DEFAULT_CONFIRM_TIMEOUT_MINS
 }
 
 fn default_detach_after_secs() -> u64 {
@@ -532,7 +475,6 @@ impl Default for ExecutionConfig {
             decay_full_sends: DEFAULT_DECAY_FULL_SENDS,
             decay_head_bytes: DEFAULT_DECAY_HEAD_BYTES,
             decay_tail_bytes: DEFAULT_DECAY_TAIL_BYTES,
-            confirm_timeout_mins: DEFAULT_CONFIRM_TIMEOUT_MINS,
             max_cost_usd: None,
             daily_cost_usd: DEFAULT_DAILY_COST_USD,
             script_timeout_max_secs: DEFAULT_SCRIPT_TIMEOUT_MAX_SECS,
@@ -638,9 +580,6 @@ pub struct ConfigSnapshot {
     /// 助手定义（§四）。**没有隐含默认**：`[agents.<id>]` 是唯一写法，
     /// `default_agent` 指向其中一个。
     pub agent: AgentConfig,
-    /// 可选判断后端。默认关（见 [`TypesafeConfig`]）。
-    #[serde(default)]
-    pub typesafe: TypesafeConfig,
     #[serde(default)]
     pub execution: ExecutionConfig,
     #[serde(default)]
@@ -776,7 +715,6 @@ mod tests {
                 default_agent: "assistant".into(),
                 agents: BTreeMap::from([("assistant".into(), AgentProfile::new("assistant"))]),
             },
-            typesafe: TypesafeConfig::default(),
             paths: PathsConfig {
                 sessions_dir: PathBuf::from("/home/u/.komo/sessions"),
                 skill_dirs: vec![PathBuf::from("/home/u/.komo/skills")],

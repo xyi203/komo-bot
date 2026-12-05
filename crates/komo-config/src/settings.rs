@@ -78,7 +78,6 @@ const SETTINGS: &[Spec] = &[
     // 上限是工具结果投影的硬顶（§8.6）：配置只能往小调。
     int("execution.model_result_bytes", 1, Some(30 * 1024)),
     int("execution.call_timeout_secs", 1, None),
-    int("execution.confirm_timeout_mins", 1, None),
     num("execution.max_cost_usd", 0),
     num("execution.daily_cost_usd", 0),
 ];
@@ -155,7 +154,6 @@ fn effective(key: &str, snapshot: &ConfigSnapshot) -> Option<Value> {
         "compaction.enabled" => Value::Bool(snapshot.compaction.enabled),
         "execution.model_result_bytes" => Value::from(snapshot.execution.model_result_bytes),
         "execution.call_timeout_secs" => Value::from(snapshot.execution.call_timeout_secs),
-        "execution.confirm_timeout_mins" => Value::from(snapshot.execution.confirm_timeout_mins),
         "execution.max_cost_usd" => snapshot
             .execution
             .effective_max_cost_usd()

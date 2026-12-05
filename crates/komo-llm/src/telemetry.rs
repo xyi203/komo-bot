@@ -11,9 +11,8 @@
 
 use std::time::{Duration, Instant};
 
-use komo_kernel::traits::{EmbedError, EmbeddingClient, SystemOne, TurnDriver};
-use komo_kernel::types::model::{InputKind, ModelConfig, TokenUsage, Vector};
-use komo_kernel::types::systemone::{SystemOneError, SystemOneRequest, SystemOneResponse};
+use komo_kernel::traits::TurnDriver;
+use komo_kernel::types::model::{ModelConfig, TokenUsage};
 use komo_kernel::types::turn::{LlmError, Round, RoundInput};
 use tracing::field::Empty;
 use tracing::{Instrument, Span};
@@ -22,12 +21,8 @@ use tracing::{Instrument, Span};
 pub mod role {
     pub const MAIN: &str = "main";
     pub const COMPACTION: &str = "compaction";
-    pub const MEMORY_EXTRACT: &str = "memory.extract";
-    pub const MEMORY_CONSOLIDATE: &str = "memory.consolidate";
-    pub const RERANK: &str = "rerank";
     pub const TITLE: &str = "title";
     pub const TIDY_UP: &str = "tidy_up";
-    pub const EMBEDDING: &str = "embedding";
 }
 
 /// 指标事件的 target。init 侧按它放行 DEBUG。
@@ -226,71 +221,6 @@ pub async fn turn(
             Err(&error_type(error)),
         ),
     }
-    result
-}
-
-/// 判断后端请求（重排）：同样是一个 `chat` span，用量取响应里**真报了**的数。
-pub async fn ask(
-    backend: &dyn SystemOne,
-    request: SystemOneRequest,
-    role: &'static str,
-) -> Result<SystemOneResponse, SystemOneError> {
-    let model = request.model.clone();
-    let span = chat_span(role, &model, None, 1);
-    let started = Instant::now();
-    let result = backend.ask(request).instrument(span.clone()).await;
-    match &result {
-        Ok(response) => {
-            span.record("gen_ai.response.model", response.model.as_str());
-            let usage = TokenUsage {
-                input: response.usage.input_tokens,
-                output: response.usage.output_tokens,
-                ..TokenUsage::default()
-            };
-            finish_chat(&span, role, &model, started.elapsed(), Ok(&usage));
-        }
-        Err(error) => {
-            let kind = match error {
-                SystemOneError::Transport(_) => "transport".to_string(),
-                SystemOneError::Status { status, .. } => status.to_string(),
-                SystemOneError::Decode(_) => "decode".to_string(),
-                SystemOneError::Unconfigured(_) => "unconfigured".to_string(),
-            };
-            finish_chat(&span, role, &model, started.elapsed(), Err(&kind));
-        }
-    }
-    result
-}
-
-/// 向量请求：一个 `embeddings` span 加耗时指标。服务商不报 token，所以只有耗时。
-pub async fn embed(
-    client: &dyn EmbeddingClient,
-    kind: InputKind,
-    texts: &[String],
-) -> Result<Vec<Vector>, EmbedError> {
-    let model = client.space().model.clone();
-    let span = tracing::info_span!(
-        "embeddings",
-        gen_ai.operation.name = "embeddings",
-        gen_ai.request.model = %model,
-        komo.llm.role = role::EMBEDDING,
-        error.type = Empty,
-    );
-    let started = Instant::now();
-    let result = client.embed(kind, texts).instrument(span.clone()).await;
-    let failure = result.as_ref().err().map(|error| match error {
-        EmbedError::InvalidVector(_) => "invalid_vector",
-        EmbedError::Unavailable(_) => "unavailable",
-        EmbedError::Timeout => "timeout",
-        EmbedError::Other(_) => "other",
-    });
-    finish_chat(
-        &span,
-        role::EMBEDDING,
-        &model,
-        started.elapsed(),
-        failure.map_or(Ok(&TokenUsage::default()), Err),
-    );
     result
 }
 

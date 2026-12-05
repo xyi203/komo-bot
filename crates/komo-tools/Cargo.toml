@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
-# §13.4：tools/{read,write,edit,rg,bash,…}、工具目录（`ToolExecutor`）、codemode（djs worker，
+# §13.4：tools/{read,edit,bash,codemode,mcp,…}、工具目录（`ToolExecutor`）、codemode（djs worker，
 # `komo __codemode-worker` 的函数体也在这里）、MCP 客户端与登录、子进程登记。不碰 store，
 # 冷编时与 turso 并行；工具任务由 runtime 的 harness 驱动。
 [features]
@@ -16,15 +16,10 @@ test-support = ["komo-kernel/test-support"]
 komo-kernel = { workspace = true }
 # `Secrets`（MCP 的凭证）。
 komo-llm = { workspace = true }
-# `task` 工具按当前配置解析模型（`ConfigHolder`）。
-komo-config = { workspace = true }
 # MCP 的 HTTP 传输与 OAuth 登录（mcp_auth）。
 reqwest = { workspace = true }
 # "net"：`komo auth mcp login` 的本机回调（mcp_auth）。
 tokio = { workspace = true, features = ["rt-multi-thread", "fs", "process", "io-util", "net", "sync"] }
-# §13.4：`rg` 工具（内嵌 ripgrep 的搜索库，不起子进程）。
-grep = { workspace = true }
-ignore = { workspace = true }
 # MCP 客户端（docs/mcp.md）。
 rmcp = { workspace = true }
 serde = { workspace = true }
@@ -51,6 +46,4 @@ libc = { workspace = true }
 komo-kernel = { workspace = true, features = ["test-support"] }
 # MCP 的测试要 `telemetry::capture` 抓 span。
 komo-llm = { workspace = true, features = ["test-support"] }
-# 配置夹具（`komo_config::testing`）。
-komo-config = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }

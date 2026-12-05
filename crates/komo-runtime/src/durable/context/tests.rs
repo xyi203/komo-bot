@@ -1,7 +1,7 @@
 use super::*;
 use crate::durable::tests::support::{Env, ScanPause};
 use crate::durable::{ConversationOwnership, DraftHead, Engine, EntryDraft};
-use komo_kernel::durable::compaction::{cache_cold, online_state};
+use komo_kernel::durable::compaction::online_state;
 use komo_kernel::durable::{
     ContentBlock, ContextEdit, Message, ROOT_CONVERSATION_ID, Sections, StopReason, derive_context,
 };
@@ -117,11 +117,6 @@ async fn compaction_keeps_prefix_debt_but_reset_starts_with_a_warm_empty_cache()
     reset.head = Some(DraftHead::SelfHead);
     all.push(append(&engine, ROOT, reset).await);
     let reset = cache.snapshot(engine.line(), ROOT).await.unwrap();
-    assert!(!cache_cold(&reset.entries, 1_000_000, 100));
-    assert!(
-        cache_cold(&all, 1_000_000, 100),
-        "old whole-history behavior"
-    );
     assert_eq!(reset.online_state(None), OnlineState::default());
     assert_eq!(*reset.view, derive_context(&all, None));
     engine.close().await.unwrap();

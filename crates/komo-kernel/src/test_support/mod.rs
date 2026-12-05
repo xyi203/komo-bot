@@ -22,7 +22,7 @@ mod zones;
 
 pub use config::snapshot_fixture;
 pub use cron::MemCronRepo;
-pub use model::{FixedEmbeddingClient, ScriptedLlm, ScriptedTurnDriver};
+pub use model::{ScriptedLlm, ScriptedTurnDriver};
 pub use output::{MemOutputStore, MemOutputWriter};
 pub use zones::ScriptedZoneResolver;
 
@@ -115,7 +115,6 @@ pub fn sample_plan(tool: &str, session: &SessionId) -> ExecutionPlan {
         targets: vec![],
         versions: Default::default(),
         recovery: RecoveryMode::SafeReread,
-        then_run: None,
     }
 }
 

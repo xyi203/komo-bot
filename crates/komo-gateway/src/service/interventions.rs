@@ -9,7 +9,6 @@ use komo_kernel::protocol::http::{
     InterventionAnswerResponse, InterventionListQuery, InterventionSummary, InterventionVerdict,
 };
 use komo_kernel::traits::GatewayError;
-use komo_kernel::types::chat::PeerId;
 
 use super::state::GatewayState;
 
@@ -27,14 +26,12 @@ impl GatewayState {
 
     /// 答复一条 Intervention（§7.5）。**结论与种类不符**是一句明确的失败
     /// （[`GatewayError::InvalidRequest`]，HTTP 那一层映射成 422），**已经答过**则回原结论、
-    /// 不报错（§11.3）。`by` 是答复者（渠道删除前是渠道 peer），没有 = CLI / 网页（经 HTTP）；确认卡的答复记下它。
+    /// 不报错（§11.3）。
     pub async fn answer_intervention(
         self: &Arc<Self>,
         handle: &str,
         verdict: InterventionVerdict,
-        by: Option<PeerId>,
     ) -> Result<InterventionAnswerResponse, GatewayError> {
-        let by = by.map_or_else(|| "cli".to_owned(), |peer| peer.to_string());
-        self.durable.answer_intervention(handle, verdict, by).await
+        self.durable.answer_intervention(handle, verdict).await
     }
 }

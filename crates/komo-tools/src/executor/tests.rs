@@ -31,7 +31,6 @@ impl Tool for Named {
             name: self.name.into(),
             description: "测试用".into(),
             parameters: json!({ "type": "object" }),
-            doc: None,
         }
     }
 
@@ -99,7 +98,7 @@ fn installing_an_existing_name_changes_nothing() {
 }
 
 /// 模型的工具表只有 `codemode`（`docs/lean.md` §2.1）：能力面里的其余工具——内置的、MCP 的，
-/// 不论声明为 direct 还是 codemode——都留在能力面里（脚本调得到、`tool://` 读得到），但不进 schema。
+/// 不论声明为 direct 还是 codemode——都留在能力面里（脚本调得到），但不进 schema。
 #[test]
 fn the_models_tool_table_is_codemode_alone_whatever_the_surface_holds() {
     let executor = ToolExecutor::new(vec![
@@ -129,13 +128,7 @@ fn the_models_tool_table_is_codemode_alone_whatever_the_surface_holds() {
     ];
     let surface = AgentSurface::new(all);
     assert_eq!(names(executor.definitions_for(&surface)), vec!["codemode"]);
-    assert_eq!(
-        names(executor.callable_definitions_for(&surface)),
-        all.to_vec()
-    );
     // 能力面里没有 codemode：模型就没有工具。
     let without = AgentSurface::new(["read", "bash"]);
     assert!(executor.definitions_for(&without).is_empty());
-    // 没接 codemode 的 worker 时服务器段也不列 MCP 组。
-    assert!(executor.namespaces_for(&surface).is_empty());
 }

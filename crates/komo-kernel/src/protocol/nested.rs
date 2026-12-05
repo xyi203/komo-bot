@@ -31,11 +31,14 @@ const ARG_DEPTH: usize = 3;
 
 /// 一个子调用在界面上的样子。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct NestedCallView {
     /// 脚本里的序号 key（`c1`、`c2`……）。
     pub id: String,
     pub tool: String,
     /// 收窄过的参数（[`bounded_args`]）：认得出主参数的工具照常画头一行。
+    #[cfg_attr(feature = "ts", ts(type = "unknown"))]
     #[serde(default)]
     pub args: Value,
     pub state: ToolCallState,

@@ -15,8 +15,7 @@ rename?: string,
  */
 name?: string, base_url?: string, api_backend?: string, env_key?: string, auth?: string, timeout_secs?: number, 
 /**
- * 这个 provider 的整份模型目录：给了就按它增改、删掉目录外原来挂在它上面的同类模型
- * （对话 provider 管 completion，嵌入 provider 管 embedding）；省略 = 不动模型。
+ * 这个 provider 的整份模型目录：给了就按它增改、删掉目录外原来挂在它上面的模型；省略 = 不动模型。
  */
 models?: Array<ProviderModelRequest>, 
 /**

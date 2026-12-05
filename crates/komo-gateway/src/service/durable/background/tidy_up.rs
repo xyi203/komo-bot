@@ -12,6 +12,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use komo_items::{HANDBACK_KEY_PREFIXES, redact_secrets};
 use komo_kernel::durable::storage::SessionQuery;
 use komo_kernel::durable::{ScanOrder, SessionKind, SessionLifecycle};
 use komo_kernel::events::{Event, EventPayload};
@@ -19,7 +20,6 @@ use komo_kernel::traits::{LlmClient as _, SessionEvents as _, Shutdown};
 use komo_kernel::types::digest::ContentHash;
 use komo_kernel::types::ids::{RunId, SessionId};
 use komo_kernel::types::turn::{ReplayMessage, Role, RoundInput, TurnRequest};
-use komo_matters::{HANDBACK_KEY_PREFIXES, redact_secrets};
 use komo_runtime::durable::harness::cost;
 use komo_runtime::durable::memory::DurableSessionEvents;
 use serde::{Deserialize, Serialize};

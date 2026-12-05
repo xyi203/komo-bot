@@ -16,9 +16,7 @@
 
 use std::sync::Arc;
 
-use komo_gateway::service::test_support::harness::{
-    FakeLlm, text_round,
-};
+use komo_gateway::service::test_support::harness::{FakeLlm, text_round};
 use komo_kernel::types::status::RunState;
 
 use super::{config, fed_back, home_with, read_call, tools};

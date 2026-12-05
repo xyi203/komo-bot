@@ -13,20 +13,19 @@ use axum::routing::post;
 use axum::{Json, Router};
 use komo_kernel::durable::SessionKind;
 use komo_kernel::protocol::http::{
-    CallerIdentity, ErrorCode, MatterAnswerRequest, MatterAskRequest, MatterNoteReply,
-    MatterNoteRequest,
+    CallerIdentity, ErrorCode, ItemAnswerRequest, ItemAskRequest, ItemNoteReply, ItemNoteRequest,
 };
 use komo_kernel::types::handle::short_handle;
-use komo_kernel::types::ids::MatterId;
-use komo_kernel::types::matter::MatterKind;
+use komo_kernel::types::ids::ItemId;
+use komo_kernel::types::item::ItemKind;
 use komo_runtime::durable::harness::Ask;
 
 use super::orchestrate::resolve_caller;
 use crate::http::Api;
 use crate::http::error::{ApiFailure, ApiResult};
 use crate::service::durable::sessions::SessionError;
+use crate::service::item_ops::{failure, gate};
 use crate::service::items;
-use crate::service::matters::{failure, gate};
 
 pub fn routes() -> Router<Api> {
     Router::new()
@@ -74,9 +73,9 @@ fn run_identity(
 async fn note(
     State(api): State<Api>,
     Path(id): Path<String>,
-    Json(request): Json<MatterNoteRequest>,
-) -> ApiResult<Json<MatterNoteReply>> {
-    let id = MatterId::from_raw(id);
+    Json(request): Json<ItemNoteRequest>,
+) -> ApiResult<Json<ItemNoteReply>> {
+    let id = ItemId::from_raw(id);
     api.state.matters.get(&id).await.map_err(failure)?;
     let body = text("备注", &request.body, MAX_NOTE_CHARS)?;
     let author = match run_identity(&request.session, &request.run)? {
@@ -98,7 +97,7 @@ async fn note(
         )
         .await
         .map_err(SessionError::from)?;
-    Ok(Json(MatterNoteReply {
+    Ok(Json(ItemNoteReply {
         text: format!("已记 #{}", note.id),
         note,
     }))
@@ -108,9 +107,9 @@ async fn note(
 async fn ask(
     State(api): State<Api>,
     Path(id): Path<String>,
-    Json(request): Json<MatterAskRequest>,
-) -> ApiResult<Json<MatterNoteReply>> {
-    let id = MatterId::from_raw(id);
+    Json(request): Json<ItemAskRequest>,
+) -> ApiResult<Json<ItemNoteReply>> {
+    let id = ItemId::from_raw(id);
     let Some(identity) = run_identity(&request.session, &request.run)? else {
         return Err(ApiFailure::new(
             ErrorCode::Denied,
@@ -120,7 +119,7 @@ async fn ask(
     };
     gate(&api.state, &identity.session).await?;
     let matter = api.state.matters.get(&id).await.map_err(failure)?;
-    if matter.kind != MatterKind::Goal || matter.state.is_closed() {
+    if matter.kind != ItemKind::Goal || matter.state.is_closed() {
         return Err(ApiFailure::new(
             ErrorCode::Conflict,
             format!(
@@ -189,7 +188,7 @@ async fn ask(
     match asked {
         Ok(note) => {
             items::notify_question(&api.state, &matter, &note);
-            Ok(Json(MatterNoteReply {
+            Ok(Json(ItemNoteReply {
                 text: format!(
                     "已问主人 #{}（{id}）。答复会唤醒你，这一轮可以结束。",
                     note.id
@@ -205,8 +204,8 @@ async fn ask(
 async fn answer(
     State(api): State<Api>,
     Path(id): Path<String>,
-    Json(request): Json<MatterAnswerRequest>,
-) -> ApiResult<Json<MatterNoteReply>> {
+    Json(request): Json<ItemAnswerRequest>,
+) -> ApiResult<Json<ItemNoteReply>> {
     if request.session.is_some() || request.run.is_some() {
         return Err(ApiFailure::new(
             ErrorCode::Denied,
@@ -215,7 +214,7 @@ async fn answer(
     }
     let done = items::answer_question(
         &api.state,
-        &MatterId::from_raw(id),
+        &ItemId::from_raw(id),
         &request.question,
         &request.answer,
         request.request_key.map(|key| key.as_str().to_owned()),
@@ -228,7 +227,7 @@ async fn answer(
     } else {
         "提问的会话已经不在了，答复只记在 Item 上。"
     };
-    Ok(Json(MatterNoteReply {
+    Ok(Json(ItemNoteReply {
         text: format!("已答复 #{}。{tail}", done.question.id),
         note: done.note,
     }))

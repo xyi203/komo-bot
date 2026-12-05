@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::ids::SubmissionId;
 use super::records::EntryRecord;
-use crate::types::matter::MatterUse;
+use crate::types::item::ItemUse;
 use crate::types::memory::{ExternalText, RecallDiagnostics};
 use crate::types::turn::MemoryUse;
 
@@ -29,7 +29,7 @@ pub struct RecallData {
     pub uses: Vec<MemoryUse>,
     /// 块里的事项组展示着哪些事项的哪一版（`docs/goals.md` §5）。旧 entry 没有这一项，读作空。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub matters: Vec<MatterUse>,
+    pub matters: Vec<ItemUse>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recall: Option<RecallDiagnostics>,
     /// 召回时刻（毫秒）。

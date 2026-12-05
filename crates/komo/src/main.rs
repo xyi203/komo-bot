@@ -6,8 +6,8 @@
 
 mod commands;
 mod connect;
+mod items;
 mod login;
-mod matters;
 mod orchestrate;
 mod telemetry;
 mod update;
@@ -123,12 +123,12 @@ enum Command {
     #[command(alias = "goal")]
     Item {
         #[command(subcommand)]
-        action: matters::GoalCommand,
+        action: items::GoalCommand,
     },
     /// 领域：没有终点、要维持标准的职责（docs/goals.md §4）。
     Area {
         #[command(subcommand)]
-        action: matters::AreaCommand,
+        action: items::AreaCommand,
     },
     /// 在数据目录生成一份带注释的最小 config.toml 与 .env 模板；已有 config.toml 不覆盖（§3）。
     ///
@@ -669,8 +669,8 @@ async fn operator(command: Command, client: &komo_client::KomoClient) -> Result<
         Command::TidyUp { action } => match action {
             TidyUpCommand::Set { agent, on, .. } => commands::tidy_up_set(client, agent, on).await,
         },
-        Command::Item { action } => matters::goal(client, action).await,
-        Command::Area { action } => matters::area(client, action).await,
+        Command::Item { action } => items::goal(client, action).await,
+        Command::Area { action } => items::area(client, action).await,
         Command::Config { action } => match action {
             ConfigCommand::Check => commands::config_check(client).await,
             ConfigCommand::Reload => commands::config_reload(client).await,
@@ -1151,7 +1151,7 @@ mod tests {
             .is_err()
         );
         let Some(Command::Item {
-            action: matters::GoalCommand::Done { .. },
+            action: items::GoalCommand::Done { .. },
         }) = Cli::parse_from(["komo", "goal", "done", "g-1", "--revision", "2"]).command
         else {
             panic!("解析不出 goal done");
@@ -1215,7 +1215,7 @@ mod tests {
                 "--pause",
             ]);
             let Some(Command::Item {
-                action: matters::GoalCommand::Add { schedule, .. },
+                action: items::GoalCommand::Add { schedule, .. },
             }) = parsed.command
             else {
                 panic!("解析不出 {kind} add");
@@ -1251,7 +1251,7 @@ mod tests {
             "nerver",
         ]);
         let Some(Command::Item {
-            action: matters::GoalCommand::Add { schedule, .. },
+            action: items::GoalCommand::Add { schedule, .. },
         }) = parsed.command
         else {
             panic!("解析不出 item add");

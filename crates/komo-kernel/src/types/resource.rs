@@ -476,7 +476,9 @@ mod tests {
         let uri = ResourceUri::parse("artifact://files/r/report.md").unwrap();
         let target = TargetRef::resource(
             uri.clone(),
-            Some(PathBuf::from("/home/u/.komo/sessions/s1/artifacts/r/report.md")),
+            Some(PathBuf::from(
+                "/home/u/.komo/sessions/s1/artifacts/r/report.md",
+            )),
         );
         assert_eq!(target.uri(), Some(&uri));
         assert_eq!(

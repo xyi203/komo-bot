@@ -583,7 +583,10 @@ async fn a_monitor_event_interjects_into_the_still_running_host() {
                     1,
                     "pc-monitor",
                     "bash",
-                    super::start_command("echo tick; while true; do sleep 1; done", super::Flag::None),
+                    super::start_command(
+                        "echo tick; while true; do sleep 1; done",
+                        super::Flag::None,
+                    ),
                 ),
                 1 => {
                     self.waiting.notify_one();

@@ -120,7 +120,7 @@ impl CronOps for Gw {
         if status != 200 {
             return (status, text);
         }
-        let detail: komo_kernel::protocol::MatterDetail =
+        let detail: komo_kernel::protocol::ItemDetail =
             serde_json::from_str(&text).expect("matter detail");
         let job = detail.schedule.expect("带定时").job;
         (200, serde_json::to_string(&job).unwrap())
@@ -133,7 +133,7 @@ impl CronOps for Gw {
         if status != 200 {
             return (status, text);
         }
-        let detail: komo_kernel::protocol::MatterDetail =
+        let detail: komo_kernel::protocol::ItemDetail =
             serde_json::from_str(&text).expect("matter detail");
         (
             200,
@@ -148,7 +148,7 @@ impl CronOps for Gw {
         if status != 200 {
             return (status, text);
         }
-        let detail: komo_kernel::protocol::MatterDetail =
+        let detail: komo_kernel::protocol::ItemDetail =
             serde_json::from_str(&text).expect("matter detail");
         (
             200,
@@ -159,7 +159,7 @@ impl CronOps for Gw {
     async fn cron_list(&self) -> CronList {
         let (status, text) = self.get("/v1/matters?all=true").await;
         assert_eq!(status, 200, "{text}");
-        let list: komo_kernel::protocol::MatterListResponse =
+        let list: komo_kernel::protocol::ItemListResponse =
             serde_json::from_str(&text).expect("matter list");
         CronList {
             status: list

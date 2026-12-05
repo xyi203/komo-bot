@@ -626,7 +626,7 @@ fn an_intervention_detail_says_what_to_check_and_what_it_takes() {
 
 // ---- 定时（目标上的定时，原独立的 cron 清单）----
 
-/// 这几条测试只关心「一个定时怎么渲染」；按 Job 摆样本比按 `MatterSchedule` 摆省事，这里转一道。
+/// 这几条测试只关心「一个定时怎么渲染」；按 Job 摆样本比按 `ItemSchedule` 摆省事，这里转一道。
 #[allow(dead_code)]
 struct CronJobStatus {
     job: CronJobId,
@@ -640,10 +640,10 @@ struct CronListResponse {
 }
 
 fn cron_list(response: &CronListResponse, now: Timestamp) -> String {
-    let schedules: Vec<MatterSchedule> = response
+    let schedules: Vec<ItemSchedule> = response
         .jobs
         .iter()
-        .map(|job| MatterSchedule {
+        .map(|job| ItemSchedule {
             job: job.clone(),
             last: response
                 .status

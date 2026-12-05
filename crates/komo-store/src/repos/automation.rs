@@ -27,8 +27,8 @@ use komo_kernel::cron::{
 };
 use komo_kernel::traits::{CronRepo, RepoError, StoreError};
 use komo_kernel::types::digest::ContentHash;
-use komo_kernel::types::ids::{CronJobId, MatterId, RunId, SessionId};
-use komo_kernel::types::matter::MatterState;
+use komo_kernel::types::ids::{CronJobId, ItemId, RunId, SessionId};
+use komo_kernel::types::item::ItemState;
 use komo_kernel::types::model::{Effort, ModelConfig};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -36,7 +36,7 @@ use std::collections::BTreeMap;
 use crate::db::{
     BoxFuture, Db, decode, encode, from_ts, from_ts_opt, map_toasty, to_ts, to_ts_opt,
 };
-use crate::models::{AutomationRow, CronFiringRow, MatterRow};
+use crate::models::{AutomationRow, CronFiringRow, ItemRow};
 
 /// Turso 上的 [`CronRepo`]，读写 `automations` 表。
 #[derive(Debug, Clone)]
@@ -105,8 +105,8 @@ pub fn firing_id(job: &CronJobId, scheduled_at: Timestamp) -> String {
 /// §2.2「状态映射」：搁置 / 完成 / 放弃 → 不再追踪）。
 pub(crate) fn tracked(state: &str) -> bool {
     matches!(
-        state.parse::<MatterState>(),
-        Ok(MatterState::Active | MatterState::Waiting)
+        state.parse::<ItemState>(),
+        Ok(ItemState::Active | ItemState::Waiting)
     )
 }
 
@@ -116,8 +116,7 @@ pub(crate) fn not_a_goal(id: &str) -> StoreError {
     }
 }
 
-
-fn job_from_row(row: &AutomationRow, matter: Option<&MatterRow>) -> Result<CronJob, StoreError> {
+fn job_from_row(row: &AutomationRow, matter: Option<&ItemRow>) -> Result<CronJob, StoreError> {
     let def: ScheduleDef = decode(&row.def, "automations.def")?;
     Ok(CronJob {
         id: CronJobId::from_raw(row.id.clone()),
@@ -144,7 +143,7 @@ fn job_from_row(row: &AutomationRow, matter: Option<&MatterRow>) -> Result<CronJ
         max_rounds: def.max_rounds,
         next_run_at: from_ts_opt(row.next_run_at),
         last_error: row.last_error.clone(),
-        item: row.item_id.clone().map(MatterId::from_raw),
+        item: row.item_id.clone().map(ItemId::from_raw),
     })
 }
 
@@ -152,11 +151,11 @@ fn job_from_row(row: &AutomationRow, matter: Option<&MatterRow>) -> Result<CronJ
 async fn matters_of(
     ex: &mut dyn toasty::Executor,
     rows: &[AutomationRow],
-) -> Result<BTreeMap<String, MatterRow>, StoreError> {
+) -> Result<BTreeMap<String, ItemRow>, StoreError> {
     if rows.iter().all(|row| row.item_id.is_none()) {
         return Ok(BTreeMap::new());
     }
-    Ok(MatterRow::all()
+    Ok(ItemRow::all()
         .exec(ex)
         .await
         .map_err(map_toasty)?
@@ -207,7 +206,7 @@ impl CronRepo for TursoAutomationRepo {
                         return Ok(None);
                     };
                     let matter = match &row.item_id {
-                        Some(item) => MatterRow::filter_by_id(item.as_str())
+                        Some(item) => ItemRow::filter_by_id(item.as_str())
                             .first()
                             .exec(ex)
                             .await
@@ -233,7 +232,7 @@ impl CronRepo for TursoAutomationRepo {
                         .map_err(map_toasty)?;
                     let matter = match &job.item {
                         Some(item) => {
-                            let Some(matter) = MatterRow::filter_by_id(item.as_str())
+                            let Some(matter) = ItemRow::filter_by_id(item.as_str())
                                 .first()
                                 .exec(&mut *ex)
                                 .await
@@ -405,7 +404,7 @@ impl CronRepo for TursoAutomationRepo {
             .map_err(RepoError::from)
     }
 
-    async fn for_item(&self, item: &MatterId) -> Result<Vec<CronJob>, RepoError> {
+    async fn for_item(&self, item: &ItemId) -> Result<Vec<CronJob>, RepoError> {
         Ok(self
             .list()
             .await?
@@ -573,7 +572,7 @@ fn firing_status(raw: &str) -> FiringStatus {
 pub async fn migrate_schedules_into_automations(db: &Db) -> Result<usize, StoreError> {
     db.with_write_retry(|ex| {
         Box::pin(async move {
-            let mut matters = MatterRow::all().exec(&mut *ex).await.map_err(map_toasty)?;
+            let mut matters = ItemRow::all().exec(&mut *ex).await.map_err(map_toasty)?;
             matters.sort_by(|a, b| a.id.cmp(&b.id));
             let now = to_ts(Timestamp::now());
             let mut moved = 0usize;
@@ -635,10 +634,10 @@ pub async fn migrate_schedules_into_automations(db: &Db) -> Result<usize, StoreE
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::repos::matter::TursoMatterRepo;
+    use crate::repos::item::TursoItemRepo;
     use komo_kernel::cron::{OverlapPolicy, TimeZone, Trigger};
-    use komo_kernel::traits::MatterRepo;
-    use komo_kernel::types::matter::{MatterChange, MatterKind, NewMatter, transition};
+    use komo_kernel::traits::ItemRepo;
+    use komo_kernel::types::item::{ItemChange, ItemKind, NewItem, transition};
 
     const NOW: Timestamp = jiff::Timestamp::constant(1789459200, 0) /* 2026-09-15T08:00:00Z */;
 
@@ -650,18 +649,18 @@ mod tests {
         (db, dir)
     }
 
-    async fn matter(db: &Db, id: &str, kind: MatterKind) {
-        let matter = NewMatter {
+    async fn matter(db: &Db, id: &str, kind: ItemKind) {
+        let matter = NewItem {
             kind,
             title: "晨间摘要".into(),
             next: None,
             due: None,
-            standard: (kind == MatterKind::Area).then(|| "每天都要有摘要".to_owned()),
+            standard: (kind == ItemKind::Area).then(|| "每天都要有摘要".to_owned()),
             done_means: None,
         }
-        .build(MatterId::from_raw(id), NOW)
+        .build(ItemId::from_raw(id), NOW)
         .unwrap();
-        TursoMatterRepo::new(db.clone())
+        TursoItemRepo::new(db.clone())
             .put(matter, None)
             .await
             .unwrap();
@@ -688,7 +687,7 @@ mod tests {
             notify: Default::default(),
             next_run_at: Some(NOW - jiff::SignedDuration::from_mins(1)),
             last_error: None,
-            item: item.map(MatterId::from_raw),
+            item: item.map(ItemId::from_raw),
         }
     }
 
@@ -718,7 +717,7 @@ mod tests {
     #[tokio::test]
     async fn an_item_link_must_exist_and_one_item_can_have_several_automations() {
         let (db, _dir) = temp().await;
-        matter(&db, "g-1", MatterKind::Goal).await;
+        matter(&db, "g-1", ItemKind::Goal).await;
         let repo = TursoAutomationRepo::new(db);
         assert!(matches!(
             repo.put(job("auto-x", Some("nope"))).await,
@@ -727,7 +726,7 @@ mod tests {
         repo.put(job("auto-1", Some("g-1"))).await.unwrap();
         repo.put(job("auto-2", Some("g-1"))).await.unwrap();
         repo.put(job("auto-3", None)).await.unwrap();
-        let found = repo.for_item(&MatterId::from_raw("g-1")).await.unwrap();
+        let found = repo.for_item(&ItemId::from_raw("g-1")).await.unwrap();
         let ids: Vec<&str> = found.iter().map(|job| job.id.as_str()).collect();
         assert_eq!(ids, ["auto-1", "auto-2"]);
     }
@@ -773,7 +772,7 @@ mod tests {
     async fn due_skips_paused_future_and_untracked_item_automations() {
         let (db, _dir) = temp().await;
         for id in ["g-1", "g-4"] {
-            matter(&db, id, MatterKind::Area).await;
+            matter(&db, id, ItemKind::Area).await;
         }
         let repo = TursoAutomationRepo::new(db.clone());
         repo.put(job("a-1", Some("g-1"))).await.unwrap();
@@ -787,13 +786,13 @@ mod tests {
         repo.put(job("a-5", None)).await.unwrap();
 
         // g-4 不再管了：它名下的 automation 不响。
-        let matters = TursoMatterRepo::new(db);
+        let matters = TursoItemRepo::new(db);
         let read = matters
-            .get(&MatterId::from_raw("g-4"))
+            .get(&ItemId::from_raw("g-4"))
             .await
             .unwrap()
             .unwrap();
-        let retired = transition(&read, &MatterChange::Retire, NOW)
+        let retired = transition(&read, &ItemChange::Retire, NOW)
             .unwrap()
             .unwrap();
         matters.put(retired, Some(1)).await.unwrap();
@@ -812,7 +811,7 @@ mod tests {
     #[tokio::test]
     async fn removing_keeps_the_item_and_the_firings() {
         let (db, _dir) = temp().await;
-        matter(&db, "g-1", MatterKind::Goal).await;
+        matter(&db, "g-1", ItemKind::Goal).await;
         let repo = TursoAutomationRepo::new(db.clone());
         repo.put(job("a-1", Some("g-1"))).await.unwrap();
         let id = CronJobId::from_raw("a-1");
@@ -833,8 +832,8 @@ mod tests {
         assert!(repo.get(&id).await.unwrap().is_none());
         assert_eq!(repo.firings(&id, 10).await.unwrap().len(), 1);
         assert!(
-            TursoMatterRepo::new(db)
-                .get(&MatterId::from_raw("g-1"))
+            TursoItemRepo::new(db)
+                .get(&ItemId::from_raw("g-1"))
                 .await
                 .unwrap()
                 .is_some()
@@ -849,7 +848,7 @@ mod tests {
             let id = job.id.to_string();
             let next = to_ts_opt(job.next_run_at);
             Box::pin(async move {
-                let mut row = MatterRow::filter_by_id(id.as_str())
+                let mut row = ItemRow::filter_by_id(id.as_str())
                     .first()
                     .exec(&mut *ex)
                     .await
@@ -875,9 +874,9 @@ mod tests {
     async fn the_migration_moves_matter_schedules_into_the_table_once() {
         let (db, _dir) = temp().await;
         for (id, kind) in [
-            ("g-1", MatterKind::Goal),
-            ("a-1", MatterKind::Area),
-            ("a-2", MatterKind::Area),
+            ("g-1", ItemKind::Goal),
+            ("a-1", ItemKind::Area),
+            ("a-2", ItemKind::Area),
         ] {
             matter(&db, id, kind).await;
         }
@@ -895,8 +894,11 @@ mod tests {
         );
         db.read(|ex| {
             Box::pin(async move {
-                let rows = MatterRow::all().exec(ex).await.map_err(map_toasty)?;
-                assert!(rows.iter().all(|row| row.schedule.is_none()), "目标行上的定时清掉了");
+                let rows = ItemRow::all().exec(ex).await.map_err(map_toasty)?;
+                assert!(
+                    rows.iter().all(|row| row.schedule.is_none()),
+                    "目标行上的定时清掉了"
+                );
                 Ok(())
             }) as BoxFuture<'_, Result<(), StoreError>>
         })
@@ -912,7 +914,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(goal.item, Some(MatterId::from_raw("g-1")));
+        assert_eq!(goal.item, Some(ItemId::from_raw("g-1")));
         assert_eq!(goal.name, "晨间摘要");
         assert_eq!(goal.prompt, "整理今天的动态");
         let area = repo
@@ -922,7 +924,7 @@ mod tests {
             .unwrap();
         assert!(area.prompt.contains("每天都要有摘要"), "{}", area.prompt);
         assert!(
-            repo.for_item(&MatterId::from_raw("a-2"))
+            repo.for_item(&ItemId::from_raw("a-2"))
                 .await
                 .unwrap()
                 .is_empty(),

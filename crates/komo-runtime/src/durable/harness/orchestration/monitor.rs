@@ -439,13 +439,13 @@ pub(super) async fn launch(
 
 async fn mark_running(engine: &Engine, id: u64) -> Result<(), TaskError> {
     mutate(engine, move |registry, _| {
-            if let Some(record) = registry.find_mut(id)
-                && record.state == MonitorState::Starting
-            {
-                record.state = MonitorState::Running;
-            }
-        })
-        .await
+        if let Some(record) = registry.find_mut(id)
+            && record.state == MonitorState::Starting
+        {
+            record.state = MonitorState::Running;
+        }
+    })
+    .await
 }
 
 async fn end_record(
@@ -455,17 +455,17 @@ async fn end_record(
     detail: String,
 ) -> Result<(), TaskError> {
     mutate(engine, move |registry, now| {
-            if let Some(record) = registry.find_mut(id)
-                && record.is_live()
-            {
-                record.state = MonitorState::Ended {
-                    reason: reason.to_owned(),
-                    detail: Some(detail),
-                    at: now,
-                };
-            }
-        })
-        .await
+        if let Some(record) = registry.find_mut(id)
+            && record.is_live()
+        {
+            record.state = MonitorState::Ended {
+                reason: reason.to_owned(),
+                detail: Some(detail),
+                at: now,
+            };
+        }
+    })
+    .await
 }
 
 /// 命令行路径：登记已经提交，起进程并落结果。

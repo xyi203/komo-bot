@@ -20,8 +20,8 @@ use tokio::sync::Notify;
 
 use super::super::orchestration::monitor::{self, Reconciled};
 use super::super::orchestration::{
-    ANCHOR_KIND, MonitorState, Reply, TASK_CONTINUE_ENTRY, TASK_CONTINUE_PROMPT,
-    TASK_RESULT_ENTRY, task, task_doc,
+    ANCHOR_KIND, MonitorState, Reply, TASK_CONTINUE_ENTRY, TASK_CONTINUE_PROMPT, TASK_RESULT_ENTRY,
+    task, task_doc,
 };
 use super::super::{CliCaller, InboxItem, SubmissionDraft, handle_of};
 use super::support::*;
@@ -201,8 +201,7 @@ async fn dispatch_and_collect(world: &World, request: task::Request) -> (Convers
     gate.notify_one();
     world
         .until(|| async {
-            world.entries_of(TASK_RESULT_ENTRY).await.len() == 1
-                && world.live().await.run.is_none()
+            world.entries_of(TASK_RESULT_ENTRY).await.len() == 1 && world.live().await.run.is_none()
         })
         .await;
     let text = user_texts(&world.messages().await).remove(1);
@@ -225,7 +224,14 @@ async fn a_dispatched_task_runs_in_a_child_and_its_result_reaches_the_parent() {
         .script
         .push_for("CHILD", gated(&child_gate, &finished("AC is on")));
     let (engine, who, gate) = parent_in_a_run(&world).await;
-    let reply = spawn(&world, &engine, &who, spawn_request("CHILD check the AC", "查空调"), "a").await;
+    let reply = spawn(
+        &world,
+        &engine,
+        &who,
+        spawn_request("CHILD check the AC", "查空调"),
+        "a",
+    )
+    .await;
     gate.notify_one();
     world.harness.wait(&engine, who.run).await.unwrap();
 
@@ -470,7 +476,14 @@ async fn a_task_finishing_after_its_parent_session_started_closing_reports_nothi
         conversation: parent,
         run: id,
     };
-    spawn(&world, &engine, &who, spawn_request("CHILD check the AC", "查空调"), "a").await;
+    spawn(
+        &world,
+        &engine,
+        &who,
+        spawn_request("CHILD check the AC", "查空调"),
+        "a",
+    )
+    .await;
     gate.notify_one();
     world.harness.wait(&engine, id).await.unwrap();
     let child = world.child().await;
@@ -552,7 +565,14 @@ async fn a_spawned_task_has_its_own_session_row() {
         conversation: parent,
         run: id,
     };
-    spawn(&world, &engine, &who, spawn_request("CHILD plain", "查空调"), "a").await;
+    spawn(
+        &world,
+        &engine,
+        &who,
+        spawn_request("CHILD plain", "查空调"),
+        "a",
+    )
+    .await;
     let forked = task::Request {
         fork: true,
         ..spawn_request("CHILD forked", "分支")
@@ -635,7 +655,14 @@ async fn a_running_child_does_not_hold_the_parent_idle() {
         .script
         .push_for("CHILD", gated(&child_gate, &finished("finally")));
     let (engine, who, gate) = parent_in_a_run(&world).await;
-    spawn(&world, &engine, &who, spawn_request("CHILD wait", "等"), "a").await;
+    spawn(
+        &world,
+        &engine,
+        &who,
+        spawn_request("CHILD wait", "等"),
+        "a",
+    )
+    .await;
     gate.notify_one();
     world.harness.wait(&engine, who.run).await.unwrap();
 
@@ -744,7 +771,14 @@ async fn a_result_for_a_busy_parent_waits_in_the_inbox_for_the_boundary() {
         .script
         .reply_for("CHILD quick", &finished("quick answer"));
     let (engine, who, slow_gate) = parent_in_a_run(&world).await;
-    spawn(&world, &engine, &who, spawn_request("CHILD quick", "快"), "a").await;
+    spawn(
+        &world,
+        &engine,
+        &who,
+        spawn_request("CHILD quick", "快"),
+        "a",
+    )
+    .await;
 
     // 子很快跑完；父卡在 `slow` 上，交回的输入在收件箱里排着。
     world
@@ -818,7 +852,14 @@ async fn a_restart_never_hands_the_same_result_back_twice() {
         .script
         .reply_for("CHILD flaky", &finished("survived the restart"));
     let (engine, who, gate) = parent_in_a_run(&world).await;
-    spawn(&world, &engine, &who, spawn_request("CHILD flaky", "不稳"), "a").await;
+    spawn(
+        &world,
+        &engine,
+        &who,
+        spawn_request("CHILD flaky", "不稳"),
+        "a",
+    )
+    .await;
     gate.notify_one();
     world.harness.wait(&engine, who.run).await.unwrap();
     let child = world.child().await;
@@ -868,7 +909,14 @@ async fn cancelling_the_parent_leaves_the_child_running() {
         .script
         .push_for("CHILD long", gated(&child_gate, &finished("long result")));
     let (engine, who, slow_gate) = parent_in_a_run(&world).await;
-    spawn(&world, &engine, &who, spawn_request("CHILD long", "长"), "a").await;
+    spawn(
+        &world,
+        &engine,
+        &who,
+        spawn_request("CHILD long", "长"),
+        "a",
+    )
+    .await;
 
     world
         .harness
@@ -909,7 +957,14 @@ async fn aborting_the_child_reports_that_it_did_not_finish() {
     world.script.reply("it was cancelled");
     world.script.push_for("CHILD stuck", Step::Hang);
     let (engine, who, gate) = parent_in_a_run(&world).await;
-    spawn(&world, &engine, &who, spawn_request("CHILD stuck", "卡住"), "a").await;
+    spawn(
+        &world,
+        &engine,
+        &who,
+        spawn_request("CHILD stuck", "卡住"),
+        "a",
+    )
+    .await;
     gate.notify_one();
     world.harness.wait(&engine, who.run).await.unwrap();
     let child = world.child().await;
@@ -953,7 +1008,14 @@ async fn a_status_query_reads_the_child_without_disturbing_it() {
         .script
         .push_for("CHILD slow work", gated(&child_gate, &finished("AC is on")));
     let (engine, who, gate) = parent_in_a_run(&world).await;
-    spawn(&world, &engine, &who, spawn_request("CHILD slow work", "慢活"), "a").await;
+    spawn(
+        &world,
+        &engine,
+        &who,
+        spawn_request("CHILD slow work", "慢活"),
+        "a",
+    )
+    .await;
     let child = world.child().await;
     gate.notify_one();
     world.harness.wait(&engine, who.run).await.unwrap();
@@ -1022,7 +1084,14 @@ async fn a_monitor_is_registered_started_and_readable_after_a_restart() {
     world.script.calls(&slow_call());
     world.script.reply("watching");
     let (engine, who, gate) = parent_in_a_run(&world).await;
-    let reply = start_monitor(&world, &engine, &who, monitor_request("盯日志", true, 30, false), "a").await;
+    let reply = start_monitor(
+        &world,
+        &engine,
+        &who,
+        monitor_request("盯日志", true, 30, false),
+        "a",
+    )
+    .await;
     gate.notify_one();
     world.harness.wait(&engine, who.run).await.unwrap();
 
@@ -1064,7 +1133,14 @@ async fn an_on_exit_monitor_is_registered_as_such_and_the_receipt_says_it_wakes_
     world.script.calls(&slow_call());
     world.script.reply("waiting");
     let (engine, who, gate) = parent_in_a_run(&world).await;
-    let reply = start_monitor(&world, &engine, &who, monitor_request("跑全量测试", false, 30, true), "a").await;
+    let reply = start_monitor(
+        &world,
+        &engine,
+        &who,
+        monitor_request("跑全量测试", false, 30, true),
+        "a",
+    )
+    .await;
     gate.notify_one();
     world.harness.wait(&engine, who.run).await.unwrap();
 
@@ -1085,7 +1161,14 @@ async fn a_monitor_that_cannot_start_is_recorded_as_ended() {
     world.script.calls(&slow_call());
     world.script.reply("sorry");
     let (engine, who, gate) = parent_in_a_run(&world).await;
-    let reply = start_monitor(&world, &engine, &who, monitor_request("x", false, 5, false), "a").await;
+    let reply = start_monitor(
+        &world,
+        &engine,
+        &who,
+        monitor_request("x", false, 5, false),
+        "a",
+    )
+    .await;
     assert!(reply.is_error);
     assert_eq!(reply.text, "挂不上监听：bwrap 不见了");
     assert!(matches!(
@@ -1106,7 +1189,14 @@ async fn a_finished_monitor_hands_back_exactly_one_end_message() {
     world.script.reply("saw the event");
     world.script.reply("saw the end");
     let (engine, who, gate) = parent_in_a_run(&world).await;
-    start_monitor(&world, &engine, &who, monitor_request("盯", false, 30, false), "a").await;
+    start_monitor(
+        &world,
+        &engine,
+        &who,
+        monitor_request("盯", false, 30, false),
+        "a",
+    )
+    .await;
     gate.notify_one();
     world.harness.wait(&engine, who.run).await.unwrap();
     let monitor_id = monitors(&world).await[0].id;
@@ -1232,7 +1322,14 @@ async fn reconciling_after_a_restart_resumes_the_declared_and_interrupts_the_res
         ("b", "不可重挂", false, 30),
         ("c", "快到期", true, 1),
     ] {
-        start_monitor(&world, &engine, &who, monitor_request(title, resumable, minutes, false), nonce).await;
+        start_monitor(
+            &world,
+            &engine,
+            &who,
+            monitor_request(title, resumable, minutes, false),
+            nonce,
+        )
+        .await;
     }
     gate.notify_one();
     world.harness.wait(&engine, who.run).await.unwrap();
@@ -1307,7 +1404,14 @@ async fn a_task_result_queued_for_a_busy_parent_survives_cancelling_the_parent()
         .script
         .reply_for("CHILD quick", &finished("quick answer"));
     let (engine, who, _gate) = parent_in_a_run(&world).await;
-    spawn(&world, &engine, &who, spawn_request("CHILD quick", "快"), "a").await;
+    spawn(
+        &world,
+        &engine,
+        &who,
+        spawn_request("CHILD quick", "快"),
+        "a",
+    )
+    .await;
     world
         .until(|| async { !world.inbox().await.items.is_empty() })
         .await;
@@ -1356,7 +1460,14 @@ async fn a_task_result_queued_for_a_parent_whose_model_fails_runs_right_after() 
         .script
         .push_for("CHILD slow", gated(&child_gate, &finished("late answer")));
     let (engine, who, gate) = parent_in_a_run(&world).await;
-    spawn(&world, &engine, &who, spawn_request("CHILD slow", "慢"), "a").await;
+    spawn(
+        &world,
+        &engine,
+        &who,
+        spawn_request("CHILD slow", "慢"),
+        "a",
+    )
+    .await;
     gate.notify_one();
     // 父的第二次请求卡在 `model_gate` 上（父忙），这时子收尾：交回的结果排进收件箱。
     world
@@ -1398,7 +1509,14 @@ async fn monitor_messages_queued_for_a_busy_parent_survive_cancelling_it() {
     world.script.reply("told the user");
     world.script.reply("and the rest");
     let (engine, who, _gate) = parent_in_a_run(&world).await;
-    start_monitor(&world, &engine, &who, monitor_request("盯", false, 30, false), "a").await;
+    start_monitor(
+        &world,
+        &engine,
+        &who,
+        monitor_request("盯", false, 30, false),
+        "a",
+    )
+    .await;
     let monitor_id = monitors(&world).await[0].id;
 
     let event = world
@@ -1462,7 +1580,14 @@ async fn a_dispatched_task_reports_back_once_on_a_turso_database() {
         .script
         .push_for("CHILD on disk", gated(&child_gate, &finished("stored")));
     let (engine, who, gate) = parent_in_a_run(&world).await;
-    spawn(&world, &engine, &who, spawn_request("CHILD on disk", "落盘"), "a").await;
+    spawn(
+        &world,
+        &engine,
+        &who,
+        spawn_request("CHILD on disk", "落盘"),
+        "a",
+    )
+    .await;
     gate.notify_one();
     world.harness.wait(&engine, who.run).await.unwrap();
     let child = world.child().await;
@@ -1507,7 +1632,14 @@ async fn a_task_result_kept_through_a_cancel_runs_on_after_reopening_a_turso_dat
     world.script.reply("told the user");
     world.script.reply_for("CHILD on disk", &finished("stored"));
     let (engine, who, _gate) = parent_in_a_run(&world).await;
-    spawn(&world, &engine, &who, spawn_request("CHILD on disk", "落盘"), "a").await;
+    spawn(
+        &world,
+        &engine,
+        &who,
+        spawn_request("CHILD on disk", "落盘"),
+        "a",
+    )
+    .await;
     world
         .until(|| async { !world.inbox().await.items.is_empty() })
         .await;
@@ -1552,8 +1684,22 @@ async fn the_monitor_registry_survives_reopening_a_turso_database() {
     world.script.calls(&slow_call());
     world.script.reply("two watchers");
     let (engine, who, gate) = parent_in_a_run(&world).await;
-    start_monitor(&world, &engine, &who, monitor_request("可重挂", true, 30, false), "a").await;
-    start_monitor(&world, &engine, &who, monitor_request("不可重挂", false, 30, false), "b").await;
+    start_monitor(
+        &world,
+        &engine,
+        &who,
+        monitor_request("可重挂", true, 30, false),
+        "a",
+    )
+    .await;
+    start_monitor(
+        &world,
+        &engine,
+        &who,
+        monitor_request("不可重挂", false, 30, false),
+        "b",
+    )
+    .await;
     gate.notify_one();
     world.harness.wait(&engine, who.run).await.unwrap();
     let before = monitors(&world).await;

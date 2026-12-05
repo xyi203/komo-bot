@@ -7,7 +7,7 @@ use komo_kernel::types::ids::uuid_v7_at;
 use komo_kernel::types::suggestion::{Suggestion, SuggestionStatus};
 
 use crate::db::{BoxFuture, Db, from_ts, from_ts_opt, map_toasty, to_ts};
-use crate::models::{MatterRow, SuggestionRow};
+use crate::models::{ItemRow, SuggestionRow};
 
 #[derive(Debug, Clone)]
 pub struct TursoSuggestionRepo {
@@ -45,7 +45,7 @@ async fn matter_titles(
     if rows.iter().all(|row| row.item_id.is_none()) {
         return Ok(BTreeMap::new());
     }
-    Ok(MatterRow::all()
+    Ok(ItemRow::all()
         .exec(ex)
         .await
         .map_err(map_toasty)?
@@ -126,7 +126,7 @@ impl SuggestionRepo for TursoSuggestionRepo {
                     }
                     let item_title = match &item {
                         Some(item_id) => {
-                            let Some(matter) = MatterRow::filter_by_id(item_id.as_str())
+                            let Some(matter) = ItemRow::filter_by_id(item_id.as_str())
                                 .first()
                                 .exec(&mut *ex)
                                 .await

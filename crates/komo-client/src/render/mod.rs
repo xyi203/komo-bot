@@ -12,15 +12,15 @@ use komo_kernel::protocol::config::{ConfigIssue, IssueSeverity, SourceFile};
 use komo_kernel::protocol::http::{
     CompactionSummary, ConfigCheckResponse, ConfigReloadResponse, HealthResponse,
     InterventionDetail, InterventionKind, InterventionListResponse, InterventionSummary,
-    InterventionVerdict, MatterSchedule, McpReconnectResponse, McpServerState, McpServerStatus,
+    InterventionVerdict, ItemSchedule, McpReconnectResponse, McpServerState, McpServerStatus,
     ModelWindow, MonitorListResponse, RunDetail, SessionListResponse, SessionSearchResponse,
     SessionSummary, TelemetryHealth, ToolCallSummary, WindowSource,
 };
 use komo_kernel::types::memory::{Provenance, RecallDiagnostics, RetrievalMode};
 use komo_kernel::types::status::{RetryCause, RunState, SessionState, ToolCallState, WaitReason};
 
-mod matter;
-pub use matter::{
+mod item;
+pub use item::{
     matter_changed, matter_line, matter_list, matter_show, note_reply, task_stopped, worker_list,
 };
 
@@ -464,7 +464,7 @@ fn intervention_head(summary: &InterventionSummary) -> Vec<String> {
 ///
 /// 每一行是"这个定时是什么"，下一行是"它上一次怎么样了"——§10 的
 /// 「Cron 的结果去原 Session 查看」需要先知道有没有结果、是哪一个 Session。
-pub fn schedule_list(schedules: &[MatterSchedule], now: Timestamp) -> String {
+pub fn schedule_list(schedules: &[ItemSchedule], now: Timestamp) -> String {
     if schedules.is_empty() {
         return "没有定时".into();
     }
@@ -479,7 +479,7 @@ pub fn schedule_list(schedules: &[MatterSchedule], now: Timestamp) -> String {
 }
 
 /// 一个目标的定时：第一行是配置与下一次，往下是命令、上一次触发、触发层面的问题。
-pub fn schedule_lines(schedule: &MatterSchedule, now: Timestamp) -> Vec<String> {
+pub fn schedule_lines(schedule: &ItemSchedule, now: Timestamp) -> Vec<String> {
     let job = &schedule.job;
     let mut out = vec![format!(
         "{:<38} {:<10} {:<8} {:<8} {:<36} {} · {}",

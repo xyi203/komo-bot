@@ -6,7 +6,7 @@
 //! 回放消息不在这里：新存储的上下文由 kernel 的 `durable` 从 entry 推出来。
 
 pub mod compaction;
-pub mod matters;
+pub mod items;
 mod prompt;
 
 use std::path::PathBuf;

@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use jiff::SignedDuration;
 use komo_config::ConfigHolder;
+use komo_items::{HANDBACK_KEY_PREFIXES, redact_secrets};
 use komo_kernel::events::{Event, EventPayload};
 use komo_kernel::traits::{Clock, SessionEvents, StoreError};
 use komo_kernel::types::agent::MemoryMode;
@@ -25,7 +26,6 @@ use komo_kernel::types::memory::{MEMORY_QUERY_MARKER, MemoryScope, MemoryWork};
 use komo_kernel::types::plan::PlanSource;
 use komo_kernel::types::status::RunState;
 use komo_kernel::types::turn::ToolCallRequest;
-use komo_matters::{HANDBACK_KEY_PREFIXES, redact_secrets};
 use komo_runtime::durable::memory::{MemoryBatch, MemoryWorkItem, MemoryWorkLog};
 use komo_store::models::SessionKind;
 

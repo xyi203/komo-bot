@@ -18,9 +18,7 @@ use komo_kernel::types::agent::{
     AgentConfig, AgentProfile, LookAroundConfig, LookAroundFrequency, MemoryMode, SandboxMode,
 };
 use komo_kernel::types::memory::MemoryScopeParseError;
-use komo_kernel::types::model::{
-    CatalogModel, Effort, ModelCatalog, ModelConfig, ModelPrice,
-};
+use komo_kernel::types::model::{CatalogModel, Effort, ModelCatalog, ModelConfig, ModelPrice};
 use serde::Deserialize;
 
 use super::error::ConfigError;

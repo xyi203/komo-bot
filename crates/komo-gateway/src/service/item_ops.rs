@@ -4,15 +4,15 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use jiff::civil::Date;
+use komo_items::{Caller, ItemFailure};
 use komo_kernel::durable::SessionKind;
 use komo_kernel::protocol::http::{
-    ErrorCode, ManualCronRunResponse, MatterActionRequest, MatterAddRequest, MatterDetail,
-    MatterListQuery, MatterListResponse,
+    ErrorCode, ItemActionRequest, ItemAddRequest, ItemDetail, ItemListQuery, ItemListResponse,
+    ManualCronRunResponse,
 };
 use komo_kernel::types::agent::MemoryMode;
-use komo_kernel::types::ids::{CronJobId, MatterId, SessionId};
-use komo_kernel::types::matter::{Matter, MatterError, MatterVerb};
-use komo_matters::{Caller, MatterFailure};
+use komo_kernel::types::ids::{CronJobId, ItemId, SessionId};
+use komo_kernel::types::item::{Item, ItemError, ItemVerb};
 
 use super::durable::hooks;
 use super::error::{OperationError, OperationResult};
@@ -23,8 +23,8 @@ use super::state::GatewayState;
 
 pub(crate) async fn list(
     state: &GatewayState,
-    query: MatterListQuery,
-) -> OperationResult<MatterListResponse> {
+    query: ItemListQuery,
+) -> OperationResult<ItemListResponse> {
     if let Some(session) = &query.session {
         gate(state, session).await?;
     }
@@ -43,7 +43,7 @@ pub(crate) async fn list(
         }
     };
     let (status, asks) = items::statuses(state, &matters).await?;
-    Ok(MatterListResponse {
+    Ok(ItemListResponse {
         matters,
         schedules,
         waiting,
@@ -56,11 +56,11 @@ pub(crate) async fn list(
 /// 一条事项的详情：目标本身加它的定时（`fired` 只有 `run` 动词带）。
 pub(crate) async fn detail_of(
     state: &GatewayState,
-    matter: Matter,
+    matter: Item,
     fired: Option<ManualCronRunResponse>,
-) -> OperationResult<MatterDetail> {
+) -> OperationResult<ItemDetail> {
     let schedule = schedule::schedule_of(state, &matter.id).await?;
-    Ok(MatterDetail {
+    Ok(ItemDetail {
         matter,
         schedule,
         fired,
@@ -74,11 +74,11 @@ pub(crate) async fn detail_of(
 pub(crate) async fn add(
     state: &GatewayState,
     idempotency: &Idempotency,
-    request: MatterAddRequest,
-) -> OperationResult<MatterDetail> {
+    request: ItemAddRequest,
+) -> OperationResult<ItemDetail> {
     let hash = body_hash(&request);
     if let Some(previous) =
-        idempotency.lookup_operation::<MatterDetail>(request.request_key.as_ref(), &hash)?
+        idempotency.lookup_operation::<ItemDetail>(request.request_key.as_ref(), &hash)?
     {
         return Ok(previous);
     }
@@ -118,14 +118,14 @@ pub(crate) async fn add(
 pub(crate) async fn act(
     state: &Arc<GatewayState>,
     idempotency: &Idempotency,
-    id: MatterId,
-    verb: MatterVerb,
-    request: MatterActionRequest,
-) -> OperationResult<MatterDetail> {
+    id: ItemId,
+    verb: ItemVerb,
+    request: ItemActionRequest,
+) -> OperationResult<ItemDetail> {
     // 键管的是"同一次操作重试"：同一个键换了事项或动词，就不是同一次。
     let hash = body_hash(&(&id, verb, &request));
     if let Some(previous) =
-        idempotency.lookup_operation::<MatterDetail>(request.request_key.as_ref(), &hash)?
+        idempotency.lookup_operation::<ItemDetail>(request.request_key.as_ref(), &hash)?
     {
         return Ok(previous);
     }
@@ -138,7 +138,7 @@ pub(crate) async fn act(
     let core = state.core()?;
     // `wait` 要等的唤醒先对着登记核对一遍：本会话待触发的 automation、活着的 monitor 或未交回的 worker。
     let wake = match (verb, request.wake.as_deref()) {
-        (MatterVerb::Wait, Some(raw)) => {
+        (ItemVerb::Wait, Some(raw)) => {
             let scope = match &caller {
                 Caller::Run { session, .. } => {
                     Some(core.session(session.as_str()).await?.current_branch)
@@ -150,7 +150,7 @@ pub(crate) async fn act(
         _ => None,
     };
     // 还有 worker 在为它跑：完成要确认（`item done --force`）。
-    if verb == MatterVerb::Done && !request.force {
+    if verb == ItemVerb::Done && !request.force {
         let running = items::running_workers(core, &id).await?;
         if !running.is_empty() {
             let handles: Vec<String> = running.iter().map(|handle| format!("#{handle}")).collect();
@@ -168,19 +168,16 @@ pub(crate) async fn act(
         .apply_with_wake(&id, verb, &request, &caller, wake)
         .await
         .map_err(failure)?;
-    if matches!(verb, MatterVerb::Done | MatterVerb::Drop) {
+    if matches!(verb, ItemVerb::Done | ItemVerb::Drop) {
         journal_close(state, &caller, &matter, verb).await;
     }
     // 结案时提醒还挂着的触发器：不自动删，触发器可能另有用途（§8）。
-    let still_linked = if matches!(
-        verb,
-        MatterVerb::Done | MatterVerb::Drop | MatterVerb::Retire
-    ) {
+    let still_linked = if matches!(verb, ItemVerb::Done | ItemVerb::Drop | ItemVerb::Retire) {
         matter.triggers.clone()
     } else {
         Vec::new()
     };
-    let detail = MatterDetail {
+    let detail = ItemDetail {
         still_linked,
         ..detail_of(state, matter, None).await?
     };
@@ -190,7 +187,7 @@ pub(crate) async fn act(
 
 /// Item 结案（done / canceled）时在当月 journal 记一行（`docs/lean.md` §7.9）。记在动手的那个会话的
 /// Agent 名下，终端里动手的记在默认 Agent 名下。写不进去只记日志：不挡结案。
-async fn journal_close(state: &GatewayState, caller: &Caller, matter: &Matter, verb: MatterVerb) {
+async fn journal_close(state: &GatewayState, caller: &Caller, matter: &Item, verb: ItemVerb) {
     let config = state.snapshot();
     let mut agent = config.agent.default_agent.clone();
     if let Caller::Run { session, .. } = caller
@@ -200,7 +197,7 @@ async fn journal_close(state: &GatewayState, caller: &Caller, matter: &Matter, v
     {
         agent = named;
     }
-    let outcome = if verb == MatterVerb::Done {
+    let outcome = if verb == ItemVerb::Done {
         "done"
     } else {
         "canceled"
@@ -221,11 +218,11 @@ async fn journal_close(state: &GatewayState, caller: &Caller, matter: &Matter, v
 /// 同 `goal.add`）；`run` 是推进，不要原话。定时只给还在追踪（未结案）的目标设、触发；去掉随时可以。
 async fn act_on_schedule(
     state: &Arc<GatewayState>,
-    id: &MatterId,
-    verb: MatterVerb,
-    request: &MatterActionRequest,
+    id: &ItemId,
+    verb: ItemVerb,
+    request: &ItemActionRequest,
     caller: &Caller,
-) -> OperationResult<MatterDetail> {
+) -> OperationResult<ItemDetail> {
     let matter = state.matters.get(id).await.map_err(failure)?;
     if let Some(kind) = request.kind
         && kind != matter.kind
@@ -247,7 +244,7 @@ async fn act_on_schedule(
         .into());
     }
     // 只有 schedule 认 `schedule` 字段；别的动词带了别的字段报错，同其余动词。
-    if verb != MatterVerb::Schedule && request.schedule.is_some() {
+    if verb != ItemVerb::Schedule && request.schedule.is_some() {
         return Err(OperationError::invalid(format!(
             "{verb} 不认 `schedule` 这个字段"
         )));
@@ -272,7 +269,7 @@ async fn act_on_schedule(
             .await
             .map_err(failure)?;
     }
-    if verb != MatterVerb::Unschedule && matter.state.is_closed() {
+    if verb != ItemVerb::Unschedule && matter.state.is_closed() {
         return Err(OperationError::new(
             ErrorCode::Conflict,
             format!(
@@ -290,7 +287,7 @@ async fn act_on_schedule(
         .as_ref()
         .map_or_else(|| CronJobId::from_raw(id.as_str()), |job| job.id.clone());
     match verb {
-        MatterVerb::Schedule => {
+        ItemVerb::Schedule => {
             let spec = request.schedule.as_ref().ok_or_else(|| {
                 OperationError::invalid("schedule 要给定时的字段（schedule、timezone、prompt …）")
             })?;
@@ -307,7 +304,7 @@ async fn act_on_schedule(
             schedule::store_job(state, job, definition_changed).await?;
             detail_of(state, matter, None).await
         }
-        MatterVerb::Unschedule => {
+        ItemVerb::Unschedule => {
             if !state.cron.remove(&job_id).await? {
                 return Err(OperationError::invalid(format!(
                     "{} {id} 没有定时",
@@ -316,7 +313,7 @@ async fn act_on_schedule(
             }
             detail_of(state, matter, None).await
         }
-        MatterVerb::Run => {
+        ItemVerb::Run => {
             let fired = schedule::run_now(state, &job_id).await?;
             detail_of(state, matter, Some(fired)).await
         }
@@ -361,16 +358,16 @@ pub(crate) async fn gate(state: &GatewayState, session: &SessionId) -> Operation
     ))
 }
 
-pub(crate) fn failure(error: MatterFailure) -> OperationError {
+pub(crate) fn failure(error: ItemFailure) -> OperationError {
     match error {
         // 起点不对：请求读得懂，是它与此刻的状态对不上。
-        MatterFailure::Rule(error @ MatterError::NotAllowed { .. }) => {
+        ItemFailure::Rule(error @ ItemError::NotAllowed { .. }) => {
             OperationError::new(ErrorCode::Conflict, error.to_string())
         }
-        MatterFailure::Rule(error) => OperationError::invalid(error.to_string()),
-        MatterFailure::Invalid(message) => OperationError::invalid(message),
-        MatterFailure::Repo(error) => error.into(),
-        MatterFailure::Ledger(message) => OperationError::new(ErrorCode::Internal, message),
+        ItemFailure::Rule(error) => OperationError::invalid(error.to_string()),
+        ItemFailure::Invalid(message) => OperationError::invalid(message),
+        ItemFailure::Repo(error) => error.into(),
+        ItemFailure::Ledger(message) => OperationError::new(ErrorCode::Internal, message),
     }
 }
 
@@ -412,14 +409,14 @@ mod tests {
     async fn closing_an_item_appends_a_line_to_the_journal() {
         use crate::service::test_support::harness::FakeLlm;
         use crate::service::test_support::{TestGateway, config_toml};
-        use komo_kernel::protocol::matter::{MatterActionRequest, MatterAddRequest};
-        use komo_kernel::types::matter::MatterKind;
+        use komo_kernel::protocol::item::{ItemActionRequest, ItemAddRequest};
+        use komo_kernel::types::item::ItemKind;
 
         let gateway = TestGateway::with(&config_toml(""), FakeLlm::new(vec![])).await;
         let state = gateway.state();
         let idempotency = Idempotency::new();
-        let add = |title: &str| MatterAddRequest {
-            kind: MatterKind::Goal,
+        let add = |title: &str| ItemAddRequest {
+            kind: ItemKind::Goal,
             title: title.into(),
             next: Some("开始".into()),
             due: None,
@@ -446,8 +443,8 @@ mod tests {
             state,
             &idempotency,
             shipped.id.clone(),
-            MatterVerb::Done,
-            MatterActionRequest::default(),
+            ItemVerb::Done,
+            ItemActionRequest::default(),
         )
         .await
         .unwrap();
@@ -455,8 +452,8 @@ mod tests {
             state,
             &idempotency,
             dropped.id.clone(),
-            MatterVerb::Drop,
-            MatterActionRequest::default(),
+            ItemVerb::Drop,
+            ItemActionRequest::default(),
         )
         .await
         .unwrap();

@@ -794,7 +794,15 @@ mod retired {
         let gateway = TestGateway::with(&config_toml(""), FakeLlm::finisher("好。")).await;
         let names = gateway.state().tool_names();
         for retired in [
-            "delegate", "dispatch", "follow", "task", "monitor", "monitor_stop", "komo", "rg", "write",
+            "delegate",
+            "dispatch",
+            "follow",
+            "task",
+            "monitor",
+            "monitor_stop",
+            "komo",
+            "rg",
+            "write",
         ] {
             assert!(!names.iter().any(|name| name == retired), "{names:?}");
         }

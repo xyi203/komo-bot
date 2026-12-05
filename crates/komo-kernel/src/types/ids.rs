@@ -27,10 +27,10 @@ pub fn uuid_v7_at(now: Timestamp) -> Uuid {
 
 macro_rules! id_type {
     ($(#[$meta:meta])* $name:ident) => {
-        $(#[$meta])*
         #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
         #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(type = "string"))]
         #[serde(transparent)]
+        $(#[$meta])*
         pub struct $name(String);
 
         impl $name {
@@ -108,8 +108,9 @@ id_type!(
     MemoryId
 );
 id_type!(
-    /// 一个目标或领域（`docs/goals.md` §3）；内容版本另见 `revision`。
-    MatterId
+    /// 一个 Item（原目标与领域，`docs/goals.md` §3）；内容版本另见 `revision`。TS 名字保持 `MatterId`。
+    #[cfg_attr(feature = "ts", ts(rename = "MatterId"))]
+    ItemId
 );
 id_type!(
     /// 一次操作（计划的 `operation_id`，§7.2）。

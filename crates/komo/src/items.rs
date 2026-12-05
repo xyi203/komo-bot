@@ -10,11 +10,11 @@ use komo_client::api::RequestKeys;
 use komo_client::render;
 use komo_kernel::cron::{NotifyPolicy, OverlapPolicy};
 use komo_kernel::protocol::http::{
-    MatterActionRequest, MatterAddRequest, MatterAnswerRequest, MatterAskRequest, MatterListQuery,
-    MatterNoteRequest, ScheduleSpec,
+    ItemActionRequest, ItemAddRequest, ItemAnswerRequest, ItemAskRequest, ItemListQuery,
+    ItemNoteRequest, ScheduleSpec,
 };
-use komo_kernel::types::ids::{MatterId, RunId, SessionId};
-use komo_kernel::types::matter::{MatterKind, MatterTrigger, MatterVerb, parse_due};
+use komo_kernel::types::ids::{ItemId, RunId, SessionId};
+use komo_kernel::types::item::{ItemKind, ItemTrigger, ItemVerb, parse_due};
 use komo_kernel::types::model::Effort;
 
 use crate::commands::Outcome;
@@ -38,12 +38,12 @@ pub struct TriggerArg {
 }
 
 impl TriggerArg {
-    fn into_request(self) -> Result<MatterActionRequest, String> {
-        let trigger = MatterTrigger::parse_monitor(&self.monitor)?;
+    fn into_request(self) -> Result<ItemActionRequest, String> {
+        let trigger = ItemTrigger::parse_monitor(&self.monitor)?;
         trigger.check_shape()?;
-        Ok(MatterActionRequest {
+        Ok(ItemActionRequest {
             trigger: Some(trigger),
-            ..MatterActionRequest::default()
+            ..ItemActionRequest::default()
         })
     }
 }
@@ -354,8 +354,8 @@ pub enum AreaCommand {
 }
 
 pub async fn goal(client: &KomoClient, action: GoalCommand) -> Outcome {
-    let kind = MatterKind::Goal;
-    let blank = MatterActionRequest::default;
+    let kind = ItemKind::Goal;
+    let blank = ItemActionRequest::default;
     match action {
         GoalCommand::Add {
             title,
@@ -367,7 +367,7 @@ pub async fn goal(client: &KomoClient, action: GoalCommand) -> Outcome {
         } => {
             add(
                 client,
-                MatterAddRequest {
+                ItemAddRequest {
                     kind,
                     title,
                     next,
@@ -384,36 +384,36 @@ pub async fn goal(client: &KomoClient, action: GoalCommand) -> Outcome {
             .await
         }
         GoalCommand::Next { target, next } => {
-            let request = MatterActionRequest {
+            let request = ItemActionRequest {
                 next: Some(next),
                 ..blank()
             };
-            act(client, kind, target, MatterVerb::Next, request).await
+            act(client, kind, target, ItemVerb::Next, request).await
         }
         GoalCommand::Wait {
             target,
             waiting_for,
             wake,
         } => {
-            let request = MatterActionRequest {
+            let request = ItemActionRequest {
                 waiting_for: Some(waiting_for),
                 wake,
                 ..blank()
             };
-            act(client, kind, target, MatterVerb::Wait, request).await
+            act(client, kind, target, ItemVerb::Wait, request).await
         }
         GoalCommand::Resume { target, next } => {
-            let request = MatterActionRequest { next, ..blank() };
-            act(client, kind, target, MatterVerb::Resume, request).await
+            let request = ItemActionRequest { next, ..blank() };
+            act(client, kind, target, ItemVerb::Resume, request).await
         }
-        GoalCommand::Park { target } => act(client, kind, target, MatterVerb::Park, blank()).await,
+        GoalCommand::Park { target } => act(client, kind, target, ItemVerb::Park, blank()).await,
         GoalCommand::Done { target, force } => {
-            let request = MatterActionRequest { force, ..blank() };
-            act(client, kind, target, MatterVerb::Done, request).await
+            let request = ItemActionRequest { force, ..blank() };
+            act(client, kind, target, ItemVerb::Done, request).await
         }
-        GoalCommand::Drop { target } => act(client, kind, target, MatterVerb::Drop, blank()).await,
+        GoalCommand::Drop { target } => act(client, kind, target, ItemVerb::Drop, blank()).await,
         GoalCommand::Reopen { target } => {
-            act(client, kind, target, MatterVerb::Reopen, blank()).await
+            act(client, kind, target, ItemVerb::Reopen, blank()).await
         }
         GoalCommand::Edit {
             target,
@@ -423,7 +423,7 @@ pub async fn goal(client: &KomoClient, action: GoalCommand) -> Outcome {
             done_means,
             description,
         } => {
-            let request = MatterActionRequest {
+            let request = ItemActionRequest {
                 title,
                 due: due.as_deref().map(parse_due).transpose()?,
                 clear_due: no_due,
@@ -431,14 +431,14 @@ pub async fn goal(client: &KomoClient, action: GoalCommand) -> Outcome {
                 description,
                 ..blank()
             };
-            act(client, kind, target, MatterVerb::Edit, request).await
+            act(client, kind, target, ItemVerb::Edit, request).await
         }
         GoalCommand::Link { target, trigger } => {
             act(
                 client,
                 kind,
                 target,
-                MatterVerb::Link,
+                ItemVerb::Link,
                 trigger.into_request()?,
             )
             .await
@@ -448,7 +448,7 @@ pub async fn goal(client: &KomoClient, action: GoalCommand) -> Outcome {
                 client,
                 kind,
                 target,
-                MatterVerb::Unlink,
+                ItemVerb::Unlink,
                 trigger.into_request()?,
             )
             .await
@@ -472,8 +472,8 @@ pub async fn goal(client: &KomoClient, action: GoalCommand) -> Outcome {
 }
 
 pub async fn area(client: &KomoClient, action: AreaCommand) -> Outcome {
-    let kind = MatterKind::Area;
-    let blank = MatterActionRequest::default;
+    let kind = ItemKind::Area;
+    let blank = ItemActionRequest::default;
     match action {
         AreaCommand::Add {
             title,
@@ -483,7 +483,7 @@ pub async fn area(client: &KomoClient, action: AreaCommand) -> Outcome {
         } => {
             add(
                 client,
-                MatterAddRequest {
+                ItemAddRequest {
                     kind,
                     title,
                     next: None,
@@ -505,26 +505,26 @@ pub async fn area(client: &KomoClient, action: AreaCommand) -> Outcome {
             standard,
             description,
         } => {
-            let request = MatterActionRequest {
+            let request = ItemActionRequest {
                 title,
                 standard,
                 description,
                 ..blank()
             };
-            act(client, kind, target, MatterVerb::Edit, request).await
+            act(client, kind, target, ItemVerb::Edit, request).await
         }
         AreaCommand::Retire { target } => {
-            act(client, kind, target, MatterVerb::Retire, blank()).await
+            act(client, kind, target, ItemVerb::Retire, blank()).await
         }
         AreaCommand::Reopen { target } => {
-            act(client, kind, target, MatterVerb::Reopen, blank()).await
+            act(client, kind, target, ItemVerb::Reopen, blank()).await
         }
         AreaCommand::Link { target, trigger } => {
             act(
                 client,
                 kind,
                 target,
-                MatterVerb::Link,
+                ItemVerb::Link,
                 trigger.into_request()?,
             )
             .await
@@ -534,7 +534,7 @@ pub async fn area(client: &KomoClient, action: AreaCommand) -> Outcome {
                 client,
                 kind,
                 target,
-                MatterVerb::Unlink,
+                ItemVerb::Unlink,
                 trigger.into_request()?,
             )
             .await
@@ -588,14 +588,14 @@ fn read_body(what: &str) -> Result<String, String> {
 
 async fn note(client: &KomoClient, id: &str) -> Outcome {
     let body = read_body("item note")?;
-    let request = MatterNoteRequest {
+    let request = ItemNoteRequest {
         request_key: command_key(&(id, &body))?,
         body,
         session: session(),
         run: run(),
     };
     let reply = client
-        .matter_note(&MatterId::from_raw(id), &request)
+        .matter_note(&ItemId::from_raw(id), &request)
         .await
         .map_err(|e| e.to_string())?;
     Ok(render::note_reply(&reply))
@@ -609,7 +609,7 @@ async fn ask(
     recommend: Option<String>,
     replace: Option<String>,
 ) -> Outcome {
-    let request = MatterAskRequest {
+    let request = ItemAskRequest {
         request_key: command_key(&(id, &question, &options, &recommend, &replace))?,
         question,
         options,
@@ -619,7 +619,7 @@ async fn ask(
         run: run(),
     };
     let reply = client
-        .matter_ask(&MatterId::from_raw(id), &request)
+        .matter_ask(&ItemId::from_raw(id), &request)
         .await
         .map_err(|e| e.to_string())?;
     Ok(render::note_reply(&reply))
@@ -632,7 +632,7 @@ async fn answer_question(
     answer: String,
 ) -> Outcome {
     // 带上 Run 里的身份，Gateway 据此拒绝：答复只能由主人给出。
-    let request = MatterAnswerRequest {
+    let request = ItemAnswerRequest {
         request_key: fresh_key(),
         question,
         answer,
@@ -640,13 +640,13 @@ async fn answer_question(
         run: run(),
     };
     let reply = client
-        .matter_answer(&MatterId::from_raw(id), &request)
+        .matter_answer(&ItemId::from_raw(id), &request)
         .await
         .map_err(|e| e.to_string())?;
     Ok(render::note_reply(&reply))
 }
 
-async fn add(client: &KomoClient, mut request: MatterAddRequest) -> Outcome {
+async fn add(client: &KomoClient, mut request: ItemAddRequest) -> Outcome {
     request.session = session();
     request.run = run();
     request.request_key = fresh_key();
@@ -659,10 +659,10 @@ async fn add(client: &KomoClient, mut request: MatterAddRequest) -> Outcome {
 
 async fn act(
     client: &KomoClient,
-    kind: MatterKind,
+    kind: ItemKind,
     target: Target,
-    verb: MatterVerb,
-    mut request: MatterActionRequest,
+    verb: ItemVerb,
+    mut request: ItemActionRequest,
 ) -> Outcome {
     request.kind = Some(kind);
     request.expected_revision = target.revision;
@@ -670,15 +670,15 @@ async fn act(
     request.run = run();
     request.request_key = fresh_key();
     let detail = client
-        .matter_act(&MatterId::from_raw(target.id), verb, &request)
+        .matter_act(&ItemId::from_raw(target.id), verb, &request)
         .await
         .map_err(|e| e.to_string())?;
     Ok(render::matter_changed(&detail))
 }
 
-async fn list(client: &KomoClient, kind: MatterKind, all: bool) -> Outcome {
+async fn list(client: &KomoClient, kind: ItemKind, all: bool) -> Outcome {
     let response = client
-        .matters(&MatterListQuery {
+        .matters(&ItemListQuery {
             kind: Some(kind),
             all,
             session: session(),
@@ -690,7 +690,7 @@ async fn list(client: &KomoClient, kind: MatterKind, all: bool) -> Outcome {
 
 async fn show(client: &KomoClient, id: &str) -> Outcome {
     let detail = client
-        .matter(&MatterId::from_raw(id), session().as_ref())
+        .matter(&ItemId::from_raw(id), session().as_ref())
         .await
         .map_err(|e| e.to_string())?;
     Ok(render::matter_show(&detail))
@@ -709,7 +709,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             monitor.trigger,
-            Some(MatterTrigger::parse_monitor("sess-1:3f2a").unwrap())
+            Some(ItemTrigger::parse_monitor("sess-1:3f2a").unwrap())
         );
         for bad in ["没有冒号", "", "sess-1:"] {
             let arg = TriggerArg {

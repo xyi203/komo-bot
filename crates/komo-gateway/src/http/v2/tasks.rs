@@ -13,7 +13,7 @@ use komo_kernel::protocol::http::{
     CommandReply, TaskListQuery, TaskListResponse, TaskSummary, WorkerSendRequest,
     WorkerStartRequest, WorkerStatusQuery,
 };
-use komo_kernel::types::ids::MatterId;
+use komo_kernel::types::ids::ItemId;
 
 use super::sessions::flag;
 use crate::http::Api;
@@ -34,7 +34,7 @@ pub fn routes() -> Router<Api> {
 struct TaskPaging {
     limit: Option<u32>,
     cursor: Option<String>,
-    goal: Option<MatterId>,
+    goal: Option<ItemId>,
 }
 
 async fn list(

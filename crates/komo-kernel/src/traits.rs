@@ -19,8 +19,8 @@ use crate::cron::{
     CronFiring, CronJob, FiringStatus, JobStatus, ScheduleSeen, ZoneError, ZoneResolution,
 };
 use crate::events::Event;
-use crate::types::ids::{CronJobId, MatterId, SessionId};
-use crate::types::matter::{Matter, MatterKind};
+use crate::types::ids::{CronJobId, ItemId, SessionId};
+use crate::types::item::{Item, ItemKind};
 use crate::types::model::TokenUsage;
 use crate::types::plan::{ExecutionPlan, Replay};
 use crate::types::refs::{
@@ -237,7 +237,7 @@ pub trait CronRepo: Send + Sync {
     async fn remove(&self, id: &CronJobId) -> Result<bool, RepoError>;
 
     /// 关联到这个事项的定时（可能不止一个）。
-    async fn for_item(&self, item: &MatterId) -> Result<Vec<CronJob>, RepoError> {
+    async fn for_item(&self, item: &ItemId) -> Result<Vec<CronJob>, RepoError> {
         Ok(self
             .list()
             .await?
@@ -301,7 +301,7 @@ pub trait CronRepo: Send + Sync {
 
 /// 一个 Session 的事件从哪里来。
 ///
-/// 目标的承诺类操作要这个会话里的用户原话作证据（`komo-matters`），记忆的 retain 泵要它渲染窗口：
+/// 目标的承诺类操作要这个会话里的用户原话作证据（`komo-items`），记忆的 retain 泵要它渲染窗口：
 /// 都只**读**。生产实现是 runtime 的 `DurableSessionEvents`（按 conversation 读 entry 再投影成旧事件
 /// 词汇），测试给一个装好事件的表。
 #[async_trait]
@@ -312,37 +312,33 @@ pub trait SessionEvents: Send + Sync {
 // ---------------------------------------------------------------- 目标与领域
 
 /// 事项（目标与领域，`docs/goals.md` §3）的读写。状态怎么走在
-/// [`crate::types::matter::transition`]，这里只管存取与版本。
+/// [`crate::types::item::transition`]，这里只管存取与版本。
 #[async_trait]
-pub trait MatterRepo: Send + Sync {
-    async fn get(&self, id: &MatterId) -> Result<Option<Matter>, RepoError>;
+pub trait ItemRepo: Send + Sync {
+    async fn get(&self, id: &ItemId) -> Result<Option<Item>, RepoError>;
 
     /// 按创建先后（id）列出。`include_closed = false` 只给未结案的。
     async fn list(
         &self,
-        kind: Option<MatterKind>,
+        kind: Option<ItemKind>,
         include_closed: bool,
-    ) -> Result<Vec<Matter>, RepoError>;
+    ) -> Result<Vec<Item>, RepoError>;
 
     /// `expected_revision = None`：新建（id 已在就报错）。`Some(n)`：库里那一行的
     /// revision 必须是 `n`，否则 [`RepoError::VersionConflict`]，什么都不写；对上了就
     /// 整行换成 `matter`（revision 由调用方算好）。
-    async fn put(
-        &self,
-        matter: Matter,
-        expected_revision: Option<u32>,
-    ) -> Result<Matter, RepoError>;
+    async fn put(&self, matter: Item, expected_revision: Option<u32>) -> Result<Item, RepoError>;
 
     /// 目标绑定的支线对话（会话 id，`docs/redesign.md` P22）；没绑定是 `None`，事项不存在
     /// [`RepoError::NotFound`]。只是记下的 id：那段会话还活不活着由调用方看。
-    async fn chat(&self, id: &MatterId) -> Result<Option<String>, RepoError>;
+    async fn chat(&self, id: &ItemId) -> Result<Option<String>, RepoError>;
 
     /// 全部绑定：`(事项 id, 会话 id)`，按事项 id 排。
-    async fn chats(&self) -> Result<Vec<(MatterId, String)>, RepoError>;
+    async fn chats(&self) -> Result<Vec<(ItemId, String)>, RepoError>;
 
     /// 记下 / 清掉（`None`）绑定。**不升事项的版本**：绑定不进注入行，网页上绑一段支线不该让正在编辑
     /// 的人撞上版本冲突（同定时那几列）。事项不存在 [`RepoError::NotFound`]。
-    async fn set_chat(&self, id: &MatterId, chat: Option<String>) -> Result<(), RepoError>;
+    async fn set_chat(&self, id: &ItemId, chat: Option<String>) -> Result<(), RepoError>;
 }
 
 // ---------------------------------------------------------------- 模型
@@ -527,7 +523,7 @@ mod tests {
         assert_object_safe::<dyn ToolOutputStore>();
         assert_object_safe::<dyn OutputWriter>();
         assert_object_safe::<dyn CronRepo>();
-        assert_object_safe::<dyn MatterRepo>();
+        assert_object_safe::<dyn ItemRepo>();
         assert_object_safe::<dyn SuggestionRepo>();
         assert_object_safe::<dyn LlmClient>();
         assert_object_safe::<dyn TurnDriver>();

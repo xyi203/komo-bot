@@ -3,55 +3,54 @@
 //! 事项属于操作者本人，不按渠道或会话归属（§2）；带会话来的调用先过一道闸：这个会话的
 //! Agent 若是 `memory = private` 或 `off`（给别人用的 Agent），读写一律拒——别人的话不进
 //! 操作者的清单，操作者的清单也不成为别人的注入通道。后台任务会话能推进、不能改承诺，
-//! 那一条在 [`komo_matters`]。
+//! 那一条在 [`komo_items`]。
 //!
-//! 每个响应都带 Gateway 本地时区的今天：超期是读出来的（`Matter::is_overdue`），读的人不拿
+//! 每个响应都带 Gateway 本地时区的今天：超期是读出来的（`Item::is_overdue`），读的人不拿
 //! 自己的时区再算一遍。
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use komo_kernel::protocol::http::{
-    ActivityWaiting, ErrorCode, MATTER_ACTIVITY_LIMIT, MATTER_NOTES_LIMIT, MatterActionRequest,
-    MatterActivity, MatterAddRequest, MatterChat, MatterChatResponse, MatterDetail,
-    MatterListQuery, MatterListResponse, MatterOverview, MatterRun, MatterRunsQuery,
-    MatterRunsResponse, MatterShowQuery,
+    ActivityWaiting, ErrorCode, ItemActionRequest, ItemActivity, ItemAddRequest, ItemChat,
+    ItemChatResponse, ItemDetail, ItemListQuery, ItemListResponse, ItemOverview, ItemRun,
+    ItemRunsQuery, ItemRunsResponse, ItemShowQuery, MATTER_ACTIVITY_LIMIT, MATTER_NOTES_LIMIT,
 };
-use komo_kernel::types::ids::{CronJobId, MatterId, SessionId};
-use komo_kernel::types::matter::{Matter, MatterTrigger, MatterVerb};
+use komo_kernel::types::ids::{CronJobId, ItemId, SessionId};
+use komo_kernel::types::item::{Item, ItemTrigger, ItemVerb};
 
 use super::Api;
 use super::error::{ApiFailure, ApiResult};
 use crate::service::durable::chats::WEB_SOURCE;
 use crate::service::durable::sessions::{NewSession, time_of};
+use crate::service::item_ops::{self, detail_of, failure, gate};
 use crate::service::items;
-use crate::service::matters::{self, detail_of, failure, gate};
 
 /// `GET /v1/matters`：默认只列未结案的，`all=true` 带上结案的。
 pub async fn list(
     State(api): State<Api>,
-    Query(query): Query<MatterListQuery>,
-) -> ApiResult<Json<MatterListResponse>> {
-    Ok(Json(matters::list(&api.state, query).await?))
+    Query(query): Query<ItemListQuery>,
+) -> ApiResult<Json<ItemListResponse>> {
+    Ok(Json(item_ops::list(&api.state, query).await?))
 }
 
 /// `GET /v1/matters/{id}`
 pub async fn show(
     State(api): State<Api>,
     Path(id): Path<String>,
-    Query(query): Query<MatterShowQuery>,
-) -> ApiResult<Json<MatterDetail>> {
+    Query(query): Query<ItemShowQuery>,
+) -> ApiResult<Json<ItemDetail>> {
     if let Some(session) = &query.session {
         gate(&api.state, session).await?;
     }
     let matter = api
         .state
         .matters
-        .get(&MatterId::from_raw(id))
+        .get(&ItemId::from_raw(id))
         .await
         .map_err(failure)?;
     let overview = overview_of(&api, &matter).await?;
     let (mut status, _) = items::statuses(&api.state, std::slice::from_ref(&matter)).await?;
-    let detail = MatterDetail {
+    let detail = ItemDetail {
         overview: Some(overview),
         status: status.remove(matter.id.as_str()),
         ..detail_of(&api.state, matter, None).await?
@@ -60,8 +59,8 @@ pub async fn show(
 }
 
 /// 目标页要的其余东西，一次取齐（`docs/redesign.md` §1.4）：绑定的支线、监听、活动、为它记的记忆。
-/// 定时本身在 [`MatterDetail::schedule`]（含下一次时间、最近错误与最近一次触发）。
-async fn overview_of(api: &Api, matter: &Matter) -> ApiResult<MatterOverview> {
+/// 定时本身在 [`ItemDetail::schedule`]（含下一次时间、最近错误与最近一次触发）。
+async fn overview_of(api: &Api, matter: &Item) -> ApiResult<ItemOverview> {
     let core = api.state.core()?;
 
     // 绑定的支线：归档 / 删除了的读成没绑定（`DurableCore::bound_chat`）。
@@ -75,10 +74,8 @@ async fn overview_of(api: &Api, matter: &Matter) -> ApiResult<MatterOverview> {
         .triggers
         .iter()
         .filter_map(|trigger| match trigger {
-            MatterTrigger::Monitor { session, monitor } => Some((session, monitor.as_str())),
-            MatterTrigger::Cron { .. }
-            | MatterTrigger::Wake { .. }
-            | MatterTrigger::Task { .. } => None,
+            ItemTrigger::Monitor { session, monitor } => Some((session, monitor.as_str())),
+            ItemTrigger::Cron { .. } | ItemTrigger::Wake { .. } | ItemTrigger::Task { .. } => None,
         })
         .collect();
     let monitors = if wanted.is_empty() {
@@ -113,7 +110,7 @@ async fn overview_of(api: &Api, matter: &Matter) -> ApiResult<MatterOverview> {
                 }
             }
             let waiting = asks.get(task.session.as_str()).cloned();
-            MatterActivity { task, waiting }
+            ItemActivity { task, waiting }
         })
         .collect();
 
@@ -121,7 +118,7 @@ async fn overview_of(api: &Api, matter: &Matter) -> ApiResult<MatterOverview> {
     let skip = notes.len().saturating_sub(MATTER_NOTES_LIMIT);
     notes.drain(..skip);
 
-    Ok(MatterOverview {
+    Ok(ItemOverview {
         chat,
         monitors,
         activity,
@@ -129,8 +126,8 @@ async fn overview_of(api: &Api, matter: &Matter) -> ApiResult<MatterOverview> {
     })
 }
 
-fn chat_of(matter: &Matter, record: &komo_kernel::durable::SessionRecord) -> MatterChat {
-    MatterChat {
+fn chat_of(matter: &Item, record: &komo_kernel::durable::SessionRecord) -> ItemChat {
+    ItemChat {
         session: SessionId::from_raw(record.id.clone()),
         title: record
             .title
@@ -145,9 +142,9 @@ fn chat_of(matter: &Matter, record: &komo_kernel::durable::SessionRecord) -> Mat
 pub async fn runs(
     State(api): State<Api>,
     Path(id): Path<String>,
-    Query(query): Query<MatterRunsQuery>,
-) -> ApiResult<Json<MatterRunsResponse>> {
-    let id = MatterId::from_raw(id);
+    Query(query): Query<ItemRunsQuery>,
+) -> ApiResult<Json<ItemRunsResponse>> {
+    let id = ItemId::from_raw(id);
     api.state.matters.get(&id).await.map_err(failure)?;
     let limit = query.limit.unwrap_or(RUNS_PAGE).clamp(1, RUNS_PAGE_MAX);
     let mut firings = api
@@ -180,7 +177,7 @@ pub async fn runs(
             .session
             .as_ref()
             .and_then(|session| asks.get(session.as_str()).cloned());
-        runs.push(MatterRun {
+        runs.push(ItemRun {
             scheduled_at: firing.scheduled_at,
             fired_at,
             status: firing.status,
@@ -191,7 +188,7 @@ pub async fn runs(
             waiting,
         });
     }
-    Ok(Json(MatterRunsResponse { runs, next_before }))
+    Ok(Json(ItemRunsResponse { runs, next_before }))
 }
 
 /// 运行历史一页默认 / 最多几条。
@@ -207,12 +204,12 @@ const RUNS_PAGE_MAX: u32 = 100;
 pub async fn bind_chat(
     State(api): State<Api>,
     Path(id): Path<String>,
-) -> ApiResult<Json<MatterChatResponse>> {
-    let id = MatterId::from_raw(id);
+) -> ApiResult<Json<ItemChatResponse>> {
+    let id = ItemId::from_raw(id);
     let matter = api.state.matters.get(&id).await.map_err(failure)?;
     let core = api.state.core()?;
     if let Some(record) = core.bound_chat(id.as_str()).await? {
-        return Ok(Json(MatterChatResponse {
+        return Ok(Json(ItemChatResponse {
             chat: Some(chat_of(&matter, &record)),
             created: false,
         }));
@@ -236,7 +233,7 @@ pub async fn bind_chat(
         .set_chat(&id, Some(record.id.clone()))
         .await
         .map_err(failure)?;
-    Ok(Json(MatterChatResponse {
+    Ok(Json(ItemChatResponse {
         chat: Some(chat_of(&matter, &record)),
         created: true,
     }))
@@ -247,15 +244,15 @@ pub async fn bind_chat(
 pub async fn unbind_chat(
     State(api): State<Api>,
     Path(id): Path<String>,
-) -> ApiResult<Json<MatterChatResponse>> {
-    let id = MatterId::from_raw(id);
+) -> ApiResult<Json<ItemChatResponse>> {
+    let id = ItemId::from_raw(id);
     api.state.matters.get(&id).await.map_err(failure)?;
     api.state
         .matters
         .set_chat(&id, None)
         .await
         .map_err(failure)?;
-    Ok(Json(MatterChatResponse {
+    Ok(Json(ItemChatResponse {
         chat: None,
         created: false,
     }))
@@ -264,10 +261,10 @@ pub async fn unbind_chat(
 /// `POST /v1/matters`：新建，`active`；带 `schedule` 就同时给它一个定时。
 pub async fn add(
     State(api): State<Api>,
-    Json(request): Json<MatterAddRequest>,
-) -> ApiResult<Json<MatterDetail>> {
+    Json(request): Json<ItemAddRequest>,
+) -> ApiResult<Json<ItemDetail>> {
     Ok(Json(
-        matters::add(&api.state, &api.idempotency, request).await?,
+        item_ops::add(&api.state, &api.idempotency, request).await?,
     ))
 }
 
@@ -275,11 +272,11 @@ pub async fn add(
 pub async fn act(
     State(api): State<Api>,
     Path((id, action)): Path<(String, String)>,
-    Json(request): Json<MatterActionRequest>,
-) -> ApiResult<Json<MatterDetail>> {
-    let verb = action.parse::<MatterVerb>().map_err(ApiFailure::invalid)?;
-    let id = MatterId::from_raw(id);
+    Json(request): Json<ItemActionRequest>,
+) -> ApiResult<Json<ItemDetail>> {
+    let verb = action.parse::<ItemVerb>().map_err(ApiFailure::invalid)?;
+    let id = ItemId::from_raw(id);
     Ok(Json(
-        matters::act(&api.state, &api.idempotency, id, verb, request).await?,
+        item_ops::act(&api.state, &api.idempotency, id, verb, request).await?,
     ))
 }

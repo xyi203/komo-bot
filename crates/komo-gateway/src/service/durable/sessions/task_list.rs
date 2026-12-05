@@ -43,7 +43,7 @@ use komo_kernel::protocol::http::{
     InterventionListQuery, TaskGoal, TaskOutcome, TaskSource, TaskState, TaskSummary,
 };
 use komo_kernel::types::handle::short_handle;
-use komo_kernel::types::ids::{MatterId, SessionId};
+use komo_kernel::types::ids::{ItemId, SessionId};
 use komo_runtime::durable::harness::orchestration::monitor;
 use komo_runtime::durable::harness::{Harness, task_doc};
 
@@ -94,7 +94,7 @@ impl DurableCore {
     pub async fn task_page_for_goal(
         &self,
         all: bool,
-        goal: Option<&MatterId>,
+        goal: Option<&ItemId>,
         limit: Option<usize>,
         after: Option<&SessionPageCursor>,
     ) -> Result<TaskPage, SessionError> {
@@ -170,7 +170,7 @@ impl DurableCore {
     pub(in crate::service::durable) async fn carries_goal(
         &self,
         record: &SessionRecord,
-        goal: &MatterId,
+        goal: &ItemId,
     ) -> Result<bool, SessionError> {
         match record.kind {
             SessionKind::Cron => Ok(cron_goal(record) == Some(goal.as_str())),
@@ -261,7 +261,7 @@ impl DurableCore {
                 doc.goals
                     .iter()
                     .map(|id| TaskGoal {
-                        id: MatterId::from_raw(id.clone()),
+                        id: ItemId::from_raw(id.clone()),
                         title: None,
                     })
                     .collect()
@@ -270,7 +270,7 @@ impl DurableCore {
         // 定时触发的运行带着它的目标的键（来源 `cron:{目标 id}`，没有 `komo.task`）。
         if let Some(goal) = cron_goal(record) {
             goals.push(TaskGoal {
-                id: MatterId::from_raw(goal),
+                id: ItemId::from_raw(goal),
                 title: None,
             });
         }

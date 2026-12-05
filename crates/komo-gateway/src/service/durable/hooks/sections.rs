@@ -25,8 +25,8 @@
 use std::sync::Arc;
 
 use komo_agent::context::{
-    ContextInput, SECTION_BASE, SECTION_INSTRUCTIONS, SECTION_MEMORY_FILE,
-    SECTION_PROJECT, SECTION_SKILLS, system_sections,
+    ContextInput, SECTION_BASE, SECTION_INSTRUCTIONS, SECTION_MEMORY_FILE, SECTION_PROJECT,
+    SECTION_SKILLS, system_sections,
 };
 use komo_kernel::durable::Message;
 use komo_kernel::types::agent::MemoryMode;

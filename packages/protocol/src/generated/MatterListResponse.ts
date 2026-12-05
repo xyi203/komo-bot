@@ -6,7 +6,7 @@ import type { MatterSchedule } from "./MatterSchedule";
 import type { MatterStatus } from "./MatterStatus";
 
 /**
- * 清单。`today` 是 Gateway 本地时区的今天：超期按它读（[`Matter::is_overdue`]），客户端
+ * 清单。`today` 是 Gateway 本地时区的今天：超期按它读（[`Item::is_overdue`]），客户端
  * 不拿自己的时区再算一遍。
  */
 export type MatterListResponse = { matters: Array<Matter>, 

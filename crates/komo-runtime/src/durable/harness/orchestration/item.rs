@@ -18,7 +18,7 @@ use komo_kernel::durable::{
     Content, ConversationId, DocumentAddress, DocumentScope, SessionLifecycle, Storage,
     SubmissionId,
 };
-use komo_kernel::protocol::matter::{MatterNote, NoteKind};
+use komo_kernel::protocol::item::{ItemNote, NoteKind};
 use komo_kernel::types::ids::SessionId;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -58,7 +58,7 @@ fn asks_address() -> DocumentAddress {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Stored {
-    note: MatterNote,
+    note: ItemNote,
     /// 问题：提问的会话在哪个 conversation 里（答复唤醒它）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     asker: Option<ConversationId>,
@@ -147,9 +147,9 @@ fn push(
     session: Option<SessionId>,
     at: i64,
     extra: Stored,
-) -> MatterNote {
+) -> ItemNote {
     notes.next_seq += 1;
-    let note = MatterNote {
+    let note = ItemNote {
         id: format!("{}{}", kind.letter(), notes.next_seq),
         kind,
         author,
@@ -180,7 +180,7 @@ fn push(
 
 fn blank(key: Option<String>) -> Stored {
     Stored {
-        note: MatterNote {
+        note: ItemNote {
             id: String::new(),
             kind: NoteKind::Note,
             author: String::new(),
@@ -198,7 +198,7 @@ fn blank(key: Option<String>) -> Stored {
 }
 
 /// 已提交的评论日志，最早的在前。
-pub async fn notes_of(storage: &dyn Storage, item: &str) -> Result<Vec<MatterNote>, DurableError> {
+pub async fn notes_of(storage: &dyn Storage, item: &str) -> Result<Vec<ItemNote>, DurableError> {
     match storage.find_document(&notes_address(item)).await? {
         None => Ok(Vec::new()),
         Some(record) => Ok(parse::<ItemNotes>(NOTES_KIND, record.value)?
@@ -210,7 +210,7 @@ pub async fn notes_of(storage: &dyn Storage, item: &str) -> Result<Vec<MatterNot
 }
 
 /// 全部未答的问题：`(Item id, 问题)`，最早的在前。
-pub async fn open_asks(storage: &dyn Storage) -> Result<Vec<(String, MatterNote)>, DurableError> {
+pub async fn open_asks(storage: &dyn Storage) -> Result<Vec<(String, ItemNote)>, DurableError> {
     let asks: Asks = match storage.find_document(&asks_address()).await? {
         None => return Ok(Vec::new()),
         Some(record) => parse(ASKS_KIND, record.value)?,
@@ -279,8 +279,8 @@ pub struct Ask {
 /// 答复的结果。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Answered {
-    pub note: MatterNote,
-    pub question: MatterNote,
+    pub note: ItemNote,
+    pub question: ItemNote,
     /// 有没有往提问的会话放唤醒输入（会话已经不在了就只记答复）。
     pub woke: bool,
     /// 这个键之前已经答过同样的话：什么都没再写。
@@ -296,7 +296,7 @@ impl Harness {
         author: String,
         body: String,
         key: Option<String>,
-    ) -> Result<MatterNote, DurableError> {
+    ) -> Result<ItemNote, DurableError> {
         let item = item.to_owned();
         engine
             .commit(move |tx| {
@@ -335,7 +335,7 @@ impl Harness {
         item: &str,
         ask: Ask,
         key: String,
-    ) -> Result<Result<MatterNote, String>, DurableError> {
+    ) -> Result<Result<ItemNote, String>, DurableError> {
         engine.resume();
         let who = who.clone();
         let item = item.to_owned();
@@ -370,7 +370,7 @@ impl Harness {
                             None,
                             now,
                             Stored {
-                                note: MatterNote {
+                                note: ItemNote {
                                     answer_of: Some(open.clone()),
                                     ..blank(None).note
                                 },
@@ -464,7 +464,7 @@ impl Harness {
                         None,
                         now,
                         Stored {
-                            note: MatterNote {
+                            note: ItemNote {
                                 answer_of: Some(question.clone()),
                                 ..blank(None).note
                             },

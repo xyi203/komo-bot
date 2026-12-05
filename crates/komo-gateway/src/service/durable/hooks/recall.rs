@@ -18,13 +18,13 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use komo_agent::context::matters::{render_matters, shown_matters};
+use komo_agent::context::items::{render_items, shown_items};
 use komo_kernel::durable::recall::{MEMORY_ORIGIN, MEMORY_RECALL_ENTRY_KIND, RecallData};
 use komo_kernel::durable::{
     Content, ContentBlock, EntryId, EntryRecord, HOST_ORIGIN_KEY, Message, UserMessage,
 };
 use komo_kernel::types::agent::MemoryMode;
-use komo_kernel::types::matter::MatterUse;
+use komo_kernel::types::item::ItemUse;
 use komo_runtime::durable::EntryDraft;
 use komo_runtime::durable::harness::ContextRequest;
 use serde_json::Value;
@@ -34,7 +34,7 @@ use crate::service::durable::background::cron::CRON_INPUT;
 use crate::service::durable::background::watch;
 use crate::service::state::GatewayState;
 
-/// 目标块的 token 预算（按字符估，`render_matters`）。
+/// 目标块的 token 预算（按字符估，`render_items`）。
 const MATTER_TOKENS: u32 = 600;
 
 pub(super) async fn entries(
@@ -70,7 +70,7 @@ pub(super) async fn entries(
         .into_iter()
         .filter(|matter| matter.is_injectable() && !shown.contains(&matter.as_use()))
         .collect();
-    let injection = render_matters(&open, matters_today(state), MATTER_TOKENS);
+    let injection = render_items(&open, matters_today(state), MATTER_TOKENS);
 
     let data = RecallData {
         submission: run,
@@ -98,7 +98,7 @@ pub(super) async fn entries(
 fn shown_matter_uses(
     records: &HashMap<EntryId, &EntryRecord>,
     request: &ContextRequest<'_>,
-) -> Vec<MatterUse> {
+) -> Vec<ItemUse> {
     let view = request.view;
     view.entries
         .iter()
@@ -108,10 +108,7 @@ fn shown_matter_uses(
             let Some(Message::User(message)) = contribution.first() else {
                 return None;
             };
-            Some(shown_matters(
-                &content_text(&message.content),
-                &data.matters,
-            ))
+            Some(shown_items(&content_text(&message.content), &data.matters))
         })
         .flatten()
         .collect()
@@ -152,7 +149,7 @@ async fn cron_run(
     }
 }
 
-fn matters_today(state: &GatewayState) -> komo_kernel::types::matter::Date {
+fn matters_today(state: &GatewayState) -> komo_kernel::types::item::Date {
     state
         .clock
         .now()

@@ -100,7 +100,7 @@ impl OrchestrationHooks for GatewayOrchestration {
 
     async fn item_brief(&self, item: &str) -> Option<String> {
         let state = state_of(&self.slot).ok()?;
-        let id = komo_kernel::types::ids::MatterId::from_raw(item);
+        let id = komo_kernel::types::ids::ItemId::from_raw(item);
         let matter = state.matters.get(&id).await.ok()?;
         let core = state.core().ok()?;
         let last = crate::service::items::notes_of(core, &id)

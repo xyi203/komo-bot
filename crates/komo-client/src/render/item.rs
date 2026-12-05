@@ -2,19 +2,19 @@
 //!
 //! 清单一条一行：`id@版本 状态 标题`，目标另带下一步（等待中带在等什么）、截止日期与
 //! 「已超期」，领域另带标准。Agent 经 bash 读它，所以一行就是一条，没有表头和对齐空格。
-//! 超期按响应里 Gateway 的今天读（`Matter::is_overdue`），不按本机时区再算。
+//! 超期按响应里 Gateway 的今天读（`Item::is_overdue`），不按本机时区再算。
 
 use jiff::civil::Date;
 use komo_kernel::protocol::http::{
-    MatterDetail, MatterDisplay, MatterListResponse, MatterNote, MatterNoteReply, MatterStatus,
-    NoteKind, TaskListResponse, TaskState, TaskSummary,
+    ItemDetail, ItemDisplay, ItemListResponse, ItemNote, ItemNoteReply, ItemStatus, NoteKind,
+    TaskListResponse, TaskState, TaskSummary,
 };
-use komo_kernel::types::matter::{Matter, MatterKind, MatterState};
+use komo_kernel::types::item::{Item, ItemKind, ItemState};
 
 use super::{evidence_ref, provenance, schedule_brief, schedule_lines, stamp};
 
 /// `komo goal list` / `komo area list`。
-pub fn matter_list(response: &MatterListResponse) -> String {
+pub fn matter_list(response: &ItemListResponse) -> String {
     if response.matters.is_empty() {
         return "没有事项".into();
     }
@@ -52,21 +52,21 @@ pub fn matter_list(response: &MatterListResponse) -> String {
 }
 
 /// 读出来的展示状态。
-fn display_word(display: MatterDisplay) -> &'static str {
+fn display_word(display: ItemDisplay) -> &'static str {
     match display {
-        MatterDisplay::Planned => "planned",
-        MatterDisplay::InProgress => "in-progress",
-        MatterDisplay::Waiting => "waiting",
-        MatterDisplay::NeedsYou => "needs-you",
-        MatterDisplay::Parked => "parked",
-        MatterDisplay::Done => "done",
-        MatterDisplay::Canceled => "canceled",
-        MatterDisplay::Retired => "retired",
+        ItemDisplay::Planned => "planned",
+        ItemDisplay::InProgress => "in-progress",
+        ItemDisplay::Waiting => "waiting",
+        ItemDisplay::NeedsYou => "needs-you",
+        ItemDisplay::Parked => "parked",
+        ItemDisplay::Done => "done",
+        ItemDisplay::Canceled => "canceled",
+        ItemDisplay::Retired => "retired",
     }
 }
 
 /// 把行里的存储状态换成展示状态（`id@版本 状态 标题` 的第二段）。
-fn with_display(line: &str, matter: &Matter, status: &MatterStatus) -> String {
+fn with_display(line: &str, matter: &Item, status: &ItemStatus) -> String {
     let stored = format!("{}@{} {} ", matter.id, matter.revision, matter.state);
     match line.strip_prefix(&stored) {
         Some(rest) => format!(
@@ -80,7 +80,7 @@ fn with_display(line: &str, matter: &Matter, status: &MatterStatus) -> String {
 }
 
 /// 一条评论一行：`  q2 12-03 14:22 主人 … `。
-fn note_line(note: &MatterNote) -> String {
+fn note_line(note: &ItemNote) -> String {
     let who = match note.kind {
         NoteKind::Answer => "主人答复",
         NoteKind::Question => "提问",
@@ -114,12 +114,12 @@ fn note_line(note: &MatterNote) -> String {
 }
 
 /// `komo item note|ask|answer` 的回执：一句话，第二行 `handle=…`。
-pub fn note_reply(reply: &MatterNoteReply) -> String {
+pub fn note_reply(reply: &ItemNoteReply) -> String {
     format!("{}\nhandle={}", reply.text, reply.note.id)
 }
 
 /// 一条一行。写命令（add / next / done …）的回执也是这一行。
-pub fn matter_line(matter: &Matter, today: Date) -> String {
+pub fn matter_line(matter: &Item, today: Date) -> String {
     let mut parts = vec![format!(
         "{}@{} {} {}",
         matter.id,
@@ -128,9 +128,9 @@ pub fn matter_line(matter: &Matter, today: Date) -> String {
         flat(&matter.title)
     )];
     match matter.kind {
-        MatterKind::Goal => {
+        ItemKind::Goal => {
             match (&matter.waiting_for, &matter.next) {
-                (Some(waiting), _) if matter.state == MatterState::Waiting => {
+                (Some(waiting), _) if matter.state == ItemState::Waiting => {
                     parts.push(format!("在等：{}", flat(waiting)))
                 }
                 (_, Some(next)) => parts.push(format!("下一步：{}", flat(next))),
@@ -143,7 +143,7 @@ pub fn matter_line(matter: &Matter, today: Date) -> String {
                 parts.push("已超期".into());
             }
         }
-        MatterKind::Area => {
+        ItemKind::Area => {
             if let Some(standard) = &matter.standard {
                 parts.push(format!("标准：{}", flat(standard)));
             }
@@ -157,7 +157,7 @@ pub fn matter_line(matter: &Matter, today: Date) -> String {
 
 /// 写命令的回执。结案时多几行：归档了几条线索，以及名下仍在生效的约定——约定不因结案失效，
 /// 由 Agent 转给用户问去向（`docs/goals.md` §6）；还挂着的触发器没有自动删，交给操作者定去留（§8）。
-pub fn matter_changed(detail: &MatterDetail) -> String {
+pub fn matter_changed(detail: &ItemDetail) -> String {
     let mut out = vec![matter_line(&detail.matter, detail.today)];
     if let Some(schedule) = &detail.schedule {
         out.push(schedule_brief(&schedule.job));
@@ -180,7 +180,7 @@ pub fn matter_changed(detail: &MatterDetail) -> String {
 }
 
 /// `komo goal show` / `komo area show`。
-pub fn matter_show(detail: &MatterDetail) -> String {
+pub fn matter_show(detail: &ItemDetail) -> String {
     let matter = &detail.matter;
     let state = if matter.is_overdue(detail.today) {
         format!("{}（已超期）", matter.state)
@@ -212,7 +212,7 @@ pub fn matter_show(detail: &MatterDetail) -> String {
         }
     }
     match matter.kind {
-        MatterKind::Goal => {
+        ItemKind::Goal => {
             out.push(format!(
                 "完成标准 {}",
                 matter.done_means.as_deref().unwrap_or("（没写）")
@@ -232,7 +232,7 @@ pub fn matter_show(detail: &MatterDetail) -> String {
                     .unwrap_or_else(|| "（无）".into())
             ));
         }
-        MatterKind::Area => out.push(format!(
+        ItemKind::Area => out.push(format!(
             "标准    {}",
             matter.standard.as_deref().unwrap_or("（无）")
         )),
@@ -327,7 +327,7 @@ pub fn matter_show(detail: &MatterDetail) -> String {
 }
 
 /// 展示状态与存储状态不是同一个词（waiting / done / parked 同名，不重复写）。
-fn display_differs(status: &MatterStatus, matter: &Matter) -> bool {
+fn display_differs(status: &ItemStatus, matter: &Item) -> bool {
     display_word(status.display) != matter.state.as_str()
 }
 
@@ -387,54 +387,54 @@ fn flat(text: &str) -> String {
 mod tests {
     use super::*;
     use jiff::Timestamp;
-    use komo_kernel::types::ids::{CronJobId, MatterId};
-    use komo_kernel::types::matter::{MatterTrigger, NewMatter};
+    use komo_kernel::types::ids::{CronJobId, ItemId};
+    use komo_kernel::types::item::{ItemTrigger, NewItem};
 
     const T0: Timestamp = jiff::Timestamp::constant(1793260800, 0) /* 2026-10-29T08:00:00Z */;
 
-    fn goal(id: &str, state: MatterState) -> Matter {
-        let mut matter = NewMatter {
-            kind: MatterKind::Goal,
+    fn goal(id: &str, state: ItemState) -> Item {
+        let mut matter = NewItem {
+            kind: ItemKind::Goal,
             title: "这周把 owl 的发布观察做完".into(),
             next: Some("看 AB 组的 5xx".into()),
             due: Some(jiff::civil::date(2026, 11, 1)),
             standard: None,
             done_means: Some("线上 5xx 低于 0.1%".into()),
         }
-        .build(MatterId::from_raw(id), T0)
+        .build(ItemId::from_raw(id), T0)
         .unwrap();
         matter.state = state;
-        if state == MatterState::Waiting {
+        if state == ItemState::Waiting {
             matter.waiting_for = Some("SRE 审批".into());
             matter.revision = 2;
         }
         matter
     }
 
-    fn area() -> Matter {
-        NewMatter {
-            kind: MatterKind::Area,
+    fn area() -> Item {
+        NewItem {
+            kind: ItemKind::Area,
             title: "告警值班轮换".into(),
             next: None,
             due: None,
             standard: Some("每周一前完成".into()),
             done_means: None,
         }
-        .build(MatterId::from_raw("a-1"), T0)
+        .build(ItemId::from_raw("a-1"), T0)
         .unwrap()
     }
 
     /// 一条一行：目标带下一步 / 在等什么、截止与已超期，领域带标准。
     #[test]
     fn a_matter_list_is_one_line_per_matter() {
-        let response = MatterListResponse {
+        let response = ItemListResponse {
             schedules: vec![],
             waiting: Default::default(),
             status: Default::default(),
             asks: Vec::new(),
             matters: vec![
-                goal("g-1", MatterState::Active),
-                goal("g-2", MatterState::Waiting),
+                goal("g-1", ItemState::Active),
+                goal("g-2", ItemState::Waiting),
                 area(),
             ],
             today: jiff::civil::date(2026, 11, 2),
@@ -446,20 +446,17 @@ mod tests {
              a-1@1 active 告警值班轮换 · 标准：每周一前完成"
         );
         // 截止当天不算超期；结案的不算。
-        let on_time = MatterListResponse {
+        let on_time = ItemListResponse {
             schedules: vec![],
             waiting: Default::default(),
             status: Default::default(),
             asks: Vec::new(),
-            matters: vec![
-                goal("g-1", MatterState::Active),
-                goal("g-3", MatterState::Done),
-            ],
+            matters: vec![goal("g-1", ItemState::Active), goal("g-3", ItemState::Done)],
             today: jiff::civil::date(2026, 11, 1),
         };
         assert!(!matter_list(&on_time).contains("已超期"));
         assert_eq!(
-            matter_list(&MatterListResponse {
+            matter_list(&ItemListResponse {
                 schedules: vec![],
                 waiting: Default::default(),
                 status: Default::default(),
@@ -473,12 +470,12 @@ mod tests {
 
     #[test]
     fn a_matter_detail_shows_every_field_and_the_overdue_mark() {
-        let detail = MatterDetail {
+        let detail = ItemDetail {
             schedule: None,
             fired: None,
             overview: None,
             status: None,
-            matter: goal("g-2", MatterState::Waiting),
+            matter: goal("g-2", ItemState::Waiting),
             today: jiff::civil::date(2026, 11, 2),
             still_linked: Vec::new(),
         };
@@ -489,7 +486,7 @@ mod tests {
         assert!(shown.contains("截止    2026-11-01"), "{shown}");
         assert!(shown.contains("证据    （无）"), "{shown}");
         assert!(shown.contains("触发器  （无）"), "{shown}");
-        let area = matter_show(&MatterDetail {
+        let area = matter_show(&ItemDetail {
             schedule: None,
             fired: None,
             overview: None,
@@ -505,13 +502,13 @@ mod tests {
     /// 挂着触发器的事项：show 逐条列，list 行只带个数；结案的回执提醒仍挂着的。
     #[test]
     fn linked_triggers_are_listed_counted_and_reminded_on_close() {
-        let mut matter = goal("g-3", MatterState::Done);
+        let mut matter = goal("g-3", ItemState::Done);
         matter.triggers = vec![
-            MatterTrigger::cron(CronJobId::from_raw("job-1")),
-            MatterTrigger::parse_monitor("sess-1:#3f2a").unwrap(),
+            ItemTrigger::cron(CronJobId::from_raw("job-1")),
+            ItemTrigger::parse_monitor("sess-1:#3f2a").unwrap(),
         ];
         let today = jiff::civil::date(2026, 11, 2);
-        let detail = MatterDetail {
+        let detail = ItemDetail {
             schedule: None,
             fired: None,
             overview: None,
@@ -532,7 +529,7 @@ mod tests {
         assert!(lines[1].contains("仍挂着 2 个触发器"), "{receipt}");
         assert_eq!(lines[2], "  cron job-1");
         // 没有挂着的：回执还是一行。
-        let plain = MatterDetail {
+        let plain = ItemDetail {
             schedule: None,
             fired: None,
             overview: None,

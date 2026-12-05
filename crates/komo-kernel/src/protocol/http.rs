@@ -15,8 +15,8 @@
 //! | `GET /v1/auth/sessions` | — | [`AuthSessionsResponse`] |
 //! | `DELETE /v1/auth/sessions/{id}` | — | [`AuthRevokeResponse`] |
 //! | `POST /v1/sessions` | [`CreateSessionRequest`] | [`SessionSummary`] |
-//! | `POST /v1/matters` | [`MatterAddRequest`] | [`MatterDetail`] |
-//! | `POST /v1/matters/{id}/{action}` | [`MatterActionRequest`] | [`MatterDetail`] |
+//! | `POST /v1/matters` | [`ItemAddRequest`] | [`ItemDetail`] |
+//! | `POST /v1/matters/{id}/{action}` | [`ItemActionRequest`] | [`ItemDetail`] |
 //! | `GET /v1/models` | — | [`ModelsResponse`] |
 //! | `GET /v1/config/check` | — | [`ConfigCheckResponse`] |
 //! | `POST /v1/config/reload` | — | [`ConfigReloadResponse`]，失败走 [`ErrorBody`] |
@@ -43,16 +43,16 @@ use serde::{Deserialize, Serialize};
 pub mod session;
 pub use session::*;
 
-#[path = "matter.rs"]
-pub mod matter;
-pub use matter::*;
+#[path = "item.rs"]
+pub mod item;
+pub use item::*;
 
 #[path = "orchestrate.rs"]
 pub mod orchestrate;
 pub use orchestrate::*;
 
 use super::config::{ConfigIssue, KeyPath, McpExposure, SourceFile};
-use crate::types::ids::{CronJobId, MatterId, RequestKey, RunId, Seq, SessionId};
+use crate::types::ids::{CronJobId, ItemId, RequestKey, RunId, Seq, SessionId};
 use crate::types::memory::MemoryScope;
 use crate::types::model::{Effort, ModelPrice};
 use crate::types::plan::{PlanHash, PlanSource};
@@ -402,7 +402,7 @@ pub struct ChatRow {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ChatGoal {
-    pub id: MatterId,
+    pub id: ItemId,
     pub title: String,
 }
 
@@ -432,7 +432,7 @@ pub struct TaskListQuery {
     /// 只要带着这个目标的键的任务（`docs/goals.md` 的"任务与目标的关联"）。目标不必还存在：
     /// 键是任务上记下的，目标被删了照样找得回来。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub goal: Option<MatterId>,
+    pub goal: Option<ItemId>,
 }
 
 /// 任务带着的一个目标：id 加标题；目标已经不存在时只有 id。
@@ -440,7 +440,7 @@ pub struct TaskListQuery {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct TaskGoal {
-    pub id: MatterId,
+    pub id: ItemId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
 }
@@ -1110,7 +1110,7 @@ pub struct InterventionAnswerResponse {
     pub already_answered: bool,
 }
 
-// ---- 目标的手动触发（原 /v1/cron/{id}/run；定时并进目标，见 `protocol::matter`）----
+// ---- 目标的手动触发（原 /v1/cron/{id}/run；定时并进目标，见 `protocol::item`）----
 
 /// **使用独立请求幂等键，不冒充定时触发**（§10）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

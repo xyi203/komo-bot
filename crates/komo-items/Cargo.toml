@@ -1,5 +1,5 @@
 [package]
-name = "komo-matters"
+name = "komo-items"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -278,7 +278,7 @@ impl DurableCore {
         }
         self.stop_monitors(&conversations, "任务被停下").await?;
         self.harness
-            .cancel_wakes(&self.engine, &conversations)
+            .cancel_automations(&self.engine, &conversations)
             .await?;
         for conversation in &conversations {
             self.harness
@@ -359,7 +359,7 @@ impl DurableCore {
         let conversations = session_conversations(&*self.storage, id).await?;
         let ids: Vec<ConversationId> = conversations.iter().map(|c| c.id).collect();
         self.stop_monitors(&ids, "挂它的会话被删除").await?;
-        self.harness.cancel_wakes(&self.engine, &ids).await?;
+        self.harness.cancel_automations(&self.engine, &ids).await?;
         if now {
             for _ in 0..DRAIN_ROUNDS {
                 self.withdraw_queued(&conversations).await?;

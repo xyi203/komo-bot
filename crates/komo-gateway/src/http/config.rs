@@ -9,9 +9,8 @@ use komo_kernel::protocol::config::{ConfigIssue, IssueSeverity, KeyPath};
 use komo_kernel::protocol::http::{
     ConfigCheckResponse, ConfigEditResponse, ConfigEnvResponse, ConfigModelsResponse,
     ConfigReloadResponse, ConfigSettingsResponse, ConfigVersionRequest, DefaultModelRequest,
-    EnvSetRequest, ErrorCode, ModelMenuEntry, ModelUpsertRequest,
-    ModelsResponse, ProviderModelsRequest, ProviderModelsResponse, ProviderUpsertRequest,
-    SettingRequest,
+    EnvSetRequest, ErrorCode, ModelMenuEntry, ModelUpsertRequest, ModelsResponse,
+    ProviderModelsRequest, ProviderModelsResponse, ProviderUpsertRequest, SettingRequest,
 };
 use komo_kernel::types::model::{CatalogModel, ModelConfig};
 

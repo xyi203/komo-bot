@@ -97,7 +97,11 @@ fn system_sections_are_keyed_in_prompt_order_and_skip_the_empty_ones() {
 fn the_lean_prompt_is_byte_stable_across_twenty_assemblies() {
     let first = prompt_of(&input(Some("你是 coder。")));
     for round in 0..20 {
-        assert_eq!(first, prompt_of(&input(Some("你是 coder。"))), "第 {round} 次");
+        assert_eq!(
+            first,
+            prompt_of(&input(Some("你是 coder。"))),
+            "第 {round} 次"
+        );
     }
 }
 

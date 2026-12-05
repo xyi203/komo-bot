@@ -10,9 +10,9 @@ use komo_kernel::durable::{TaskOutcome, TaskState};
 use serde_json::json;
 use tokio::sync::Notify;
 
-use super::super::orchestration::wake::{
-    self, MAX_FROM_WAKE_PER_DAY, MAX_PENDING, WAKE_FIRE_ENTRY, WAKE_KIND, WakeRequest, WakeState,
-    WakeWhen,
+use super::super::orchestration::automation::{
+    self, AUTOMATION_FIRE_ENTRY, AUTOMATION_KIND, AutomationRequest, AutomationState,
+    AutomationWhen, MAX_FROM_AUTOMATION_PER_DAY, MAX_PENDING,
 };
 use super::super::{CliCaller, Reply, handle_of, is_trigger_input};
 use super::support::*;
@@ -24,9 +24,9 @@ fn install(world: &World) -> Arc<Notify> {
     gate
 }
 
-fn request(after_secs: i64, note: &str) -> WakeRequest {
-    WakeRequest {
-        when: WakeWhen::After(after_secs * 1000),
+fn request(after_secs: i64, note: &str) -> AutomationRequest {
+    AutomationRequest {
+        when: AutomationWhen::After(after_secs * 1000),
         note: note.into(),
         title: None,
         item: None,
@@ -51,11 +51,11 @@ async fn parent_in_a_run(world: &World) -> (crate::durable::Engine, CliCaller, A
 }
 
 async fn fires(world: &World) -> usize {
-    world.entries_of(WAKE_FIRE_ENTRY).await.len()
+    world.entries_of(AUTOMATION_FIRE_ENTRY).await.len()
 }
 
-async fn records(world: &World) -> Vec<wake::WakeRecord> {
-    wake::list(&*world.storage_handle()).await.unwrap()
+async fn records(world: &World) -> Vec<automation::AutomationRecord> {
+    automation::list(&*world.storage_handle()).await.unwrap()
 }
 
 fn handle(reply: &Reply) -> String {
@@ -73,7 +73,7 @@ async fn a_wake_fires_at_its_time_and_the_session_runs_a_round() {
 
     let reply = world
         .harness
-        .wake_create(
+        .automation_create(
             &engine,
             &who,
             request(120, "看发布是否完成"),
@@ -112,7 +112,7 @@ async fn a_wake_fires_at_its_time_and_the_session_runs_a_round() {
     assert!(text.contains("NO_REPLY"), "{text}");
     assert!(matches!(
         records(&world).await[0].state,
-        WakeState::Fired { .. }
+        AutomationState::Fired { .. }
     ));
     engine.close().await.unwrap();
 }
@@ -134,13 +134,13 @@ async fn a_cancelled_wake_does_not_fire() {
     let (engine, who, gate) = parent_in_a_run(&world).await;
     let reply = world
         .harness
-        .wake_create(&engine, &who, request(120, "x"), "cli:c:1".into())
+        .automation_create(&engine, &who, request(120, "x"), "cli:c:1".into())
         .await
         .unwrap();
     let handle = handle(&reply);
     let cancelled = world
         .harness
-        .wake_cancel(&engine, Some(CONV), &handle)
+        .automation_cancel(&engine, Some(CONV), &handle)
         .await
         .unwrap();
     assert!(
@@ -149,13 +149,13 @@ async fn a_cancelled_wake_does_not_fire() {
     );
     let again = world
         .harness
-        .wake_cancel(&engine, Some(CONV), &handle)
+        .automation_cancel(&engine, Some(CONV), &handle)
         .await
         .unwrap();
     assert!(again.text.contains("已经取消了"), "{}", again.text);
     let foreign = world
         .harness
-        .wake_cancel(
+        .automation_cancel(
             &engine,
             Some(komo_kernel::durable::ConversationId::new(999_999)),
             &handle,
@@ -167,7 +167,7 @@ async fn a_cancelled_wake_does_not_fire() {
     gate.notify_one();
     tokio::time::sleep(Duration::from_secs(300)).await;
     assert_eq!(fires(&world).await, 0);
-    let tasks = world.tasks(WAKE_KIND).await;
+    let tasks = world.tasks(AUTOMATION_KIND).await;
     assert!(
         matches!(
             tasks[0].state,
@@ -191,7 +191,7 @@ async fn a_wake_overdue_at_restart_fires_right_away_and_only_once() {
     let (engine, who, gate) = parent_in_a_run(&world).await;
     world
         .harness
-        .wake_create(&engine, &who, request(600, "晚点看"), "cli:r:1".into())
+        .automation_create(&engine, &who, request(600, "晚点看"), "cli:r:1".into())
         .await
         .unwrap();
     gate.notify_one();
@@ -249,7 +249,7 @@ async fn wakes_over_the_limits_are_refused_with_the_next_step() {
 
     let too_soon = world
         .harness
-        .wake_create(&engine, &who, request(30, "x"), "cli:l:soon".into())
+        .automation_create(&engine, &who, request(30, "x"), "cli:l:soon".into())
         .await
         .unwrap();
     assert!(
@@ -258,7 +258,7 @@ async fn wakes_over_the_limits_are_refused_with_the_next_step() {
     );
     let too_far = world
         .harness
-        .wake_create(
+        .automation_create(
             &engine,
             &who,
             request(31 * 24 * 3600, "x"),
@@ -272,11 +272,11 @@ async fn wakes_over_the_limits_are_refused_with_the_next_step() {
     );
     let past = world
         .harness
-        .wake_create(
+        .automation_create(
             &engine,
             &who,
-            WakeRequest {
-                when: WakeWhen::At(1),
+            AutomationRequest {
+                when: AutomationWhen::At(1),
                 ..request(0, "x")
             },
             "cli:l:past".into(),
@@ -289,7 +289,7 @@ async fn wakes_over_the_limits_are_refused_with_the_next_step() {
     for n in 0..MAX_PENDING {
         let reply = world
             .harness
-            .wake_create(
+            .automation_create(
                 &engine,
                 &who,
                 request(120 + n as i64, "x"),
@@ -304,7 +304,7 @@ async fn wakes_over_the_limits_are_refused_with_the_next_step() {
     }
     let over = world
         .harness
-        .wake_create(&engine, &who, request(500, "x"), "cli:l:over".into())
+        .automation_create(&engine, &who, request(500, "x"), "cli:l:over".into())
         .await
         .unwrap();
     assert!(over.is_error, "{over:?}");
@@ -317,19 +317,19 @@ async fn wakes_over_the_limits_are_refused_with_the_next_step() {
     // 删一个就又能登记（被限额拒绝的不占键）。
     world
         .harness
-        .wake_cancel(&engine, Some(CONV), &first)
+        .automation_cancel(&engine, Some(CONV), &first)
         .await
         .unwrap();
     let again = world
         .harness
-        .wake_create(&engine, &who, request(500, "x"), "cli:l:over".into())
+        .automation_create(&engine, &who, request(500, "x"), "cli:l:over".into())
         .await
         .unwrap();
     assert!(!again.is_error, "{again:?}");
     // 同键重发得到同一个回话，不多登记。
     let same = world
         .harness
-        .wake_create(&engine, &who, request(500, "x"), "cli:l:over".into())
+        .automation_create(&engine, &who, request(500, "x"), "cli:l:over".into())
         .await
         .unwrap();
     assert_eq!(same, again);
@@ -348,16 +348,24 @@ async fn cancelling_a_conversations_wakes_stops_them_all() {
     for n in 0..3 {
         world
             .harness
-            .wake_create(&engine, &who, request(120, "x"), format!("cli:d:{n}"))
+            .automation_create(&engine, &who, request(120, "x"), format!("cli:d:{n}"))
             .await
             .unwrap();
     }
     assert_eq!(
-        world.harness.cancel_wakes(&engine, &[CONV]).await.unwrap(),
+        world
+            .harness
+            .cancel_automations(&engine, &[CONV])
+            .await
+            .unwrap(),
         3
     );
     assert_eq!(
-        world.harness.cancel_wakes(&engine, &[CONV]).await.unwrap(),
+        world
+            .harness
+            .cancel_automations(&engine, &[CONV])
+            .await
+            .unwrap(),
         0,
         "幂等"
     );
@@ -365,12 +373,12 @@ async fn cancelling_a_conversations_wakes_stops_them_all() {
         records(&world)
             .await
             .iter()
-            .all(|record| matches!(record.state, WakeState::Cancelled { .. }))
+            .all(|record| matches!(record.state, AutomationState::Cancelled { .. }))
     );
     gate.notify_one();
     tokio::time::sleep(Duration::from_secs(300)).await;
     assert_eq!(fires(&world).await, 0);
-    for task in world.tasks(WAKE_KIND).await {
+    for task in world.tasks(AUTOMATION_KIND).await {
         assert!(matches!(task.state, TaskState::Terminal { .. }));
     }
     engine.close().await.unwrap();
@@ -380,7 +388,7 @@ async fn cancelling_a_conversations_wakes_stops_them_all() {
 /// 里再登记，24 小时内最多 48 次，超了就拒。
 #[tokio::test(start_paused = true)]
 async fn a_run_started_by_a_wake_is_unattended_and_its_own_wakes_are_capped() {
-    assert!(is_trigger_input(WAKE_FIRE_ENTRY));
+    assert!(is_trigger_input(AUTOMATION_FIRE_ENTRY));
 
     let world = World::new();
     world.script.calls(&[("s1", "slow", json!({}))]);
@@ -390,7 +398,7 @@ async fn a_run_started_by_a_wake_is_unattended_and_its_own_wakes_are_capped() {
     let (engine, who, gate) = parent_in_a_run(&world).await;
     world
         .harness
-        .wake_create(&engine, &who, request(120, "起一轮"), "cli:u:0".into())
+        .automation_create(&engine, &who, request(120, "起一轮"), "cli:u:0".into())
         .await
         .unwrap();
     gate.notify_one();
@@ -410,23 +418,23 @@ async fn a_run_started_by_a_wake_is_unattended_and_its_own_wakes_are_capped() {
         conversation: CONV,
         run,
     };
-    for n in 0..MAX_FROM_WAKE_PER_DAY {
+    for n in 0..MAX_FROM_AUTOMATION_PER_DAY {
         let reply = world
             .harness
-            .wake_create(&engine, &woken, request(3000, "x"), format!("cli:u:w{n}"))
+            .automation_create(&engine, &woken, request(3000, "x"), format!("cli:u:w{n}"))
             .await
             .unwrap();
         assert!(!reply.is_error, "{n}: {reply:?}");
         // 先取消，免得撞上"每会话 pending ≤ 20"：已取消的仍算这一天的次数。
         world
             .harness
-            .wake_cancel(&engine, Some(CONV), &handle(&reply))
+            .automation_cancel(&engine, Some(CONV), &handle(&reply))
             .await
             .unwrap();
     }
     let over = world
         .harness
-        .wake_create(&engine, &woken, request(3000, "x"), "cli:u:over".into())
+        .automation_create(&engine, &woken, request(3000, "x"), "cli:u:over".into())
         .await
         .unwrap();
     assert!(over.is_error, "{over:?}");
@@ -453,7 +461,7 @@ async fn a_wake_on_an_item_carries_the_items_brief_in_its_header() {
     for (at, wake) in [known, unknown].into_iter().enumerate() {
         let reply = world
             .harness
-            .wake_create(&engine, &who, wake, format!("cli:run:{at}"))
+            .automation_create(&engine, &who, wake, format!("cli:run:{at}"))
             .await
             .unwrap();
         assert!(!reply.is_error, "{reply:?}");

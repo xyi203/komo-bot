@@ -2,6 +2,7 @@ use axum::extract::{Path, Query, State};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use komo_config::LookAroundPatch;
+use komo_items::looks_like_secret;
 use komo_kernel::protocol::http::{
     CommandReply, ErrorCode, LookAroundSetRequest, SuggestionActReply, SuggestionAddRequest,
     SuggestionListQuery, SuggestionListResponse,
@@ -9,7 +10,6 @@ use komo_kernel::protocol::http::{
 use komo_kernel::traits::SuggestionAddOutcome;
 use komo_kernel::types::ids::{RunId, SessionId};
 use komo_kernel::types::suggestion::SuggestionStatus;
-use komo_matters::looks_like_secret;
 use komo_runtime::durable::harness::Harness;
 
 use super::orchestrate::resolve_caller;

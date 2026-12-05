@@ -19,11 +19,11 @@ mod tests;
 
 use std::collections::HashMap;
 
+use komo_items::ItemFailure;
 use komo_kernel::durable::{SessionKind, SessionLifecycle, SessionRecord};
 use komo_kernel::protocol::http::ChatGoal;
 use komo_kernel::traits::RepoError;
-use komo_kernel::types::ids::MatterId;
-use komo_matters::MatterFailure;
+use komo_kernel::types::ids::ItemId;
 
 use super::DurableCore;
 use super::sessions::SessionError;
@@ -117,9 +117,9 @@ impl DurableCore {
         let Some(state) = self.gateway() else {
             return Ok(None);
         };
-        let session = match state.matters.chat_of(&MatterId::from_raw(goal)).await {
+        let session = match state.matters.chat_of(&ItemId::from_raw(goal)).await {
             Ok(Some(session)) => session,
-            Ok(None) | Err(MatterFailure::Repo(RepoError::NotFound { .. })) => return Ok(None),
+            Ok(None) | Err(ItemFailure::Repo(RepoError::NotFound { .. })) => return Ok(None),
             Err(error) => return Err(SessionError::Internal(error.to_string())),
         };
         let Some(record) = self.storage.session(&session).await? else {

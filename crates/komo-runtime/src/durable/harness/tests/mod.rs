@@ -4,6 +4,7 @@
 
 mod support;
 
+mod automation;
 mod codemode;
 mod commands;
 mod compaction;
@@ -18,4 +19,3 @@ mod probe;
 mod recovery;
 mod tools;
 mod turso;
-mod wake;

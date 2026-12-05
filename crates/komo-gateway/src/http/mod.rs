@@ -12,7 +12,7 @@ pub mod auth;
 pub mod config;
 pub mod error;
 pub mod idempotency;
-pub mod matters;
+pub mod items;
 pub mod mcp;
 pub mod memory;
 pub mod push;
@@ -141,14 +141,14 @@ fn shared_routes() -> Router<Api> {
         .route("/v1/memory/retain", post(memory::retain))
         .route("/v1/memory/forget", post(memory::forget))
         .route("/v1/memory/migrate", post(memory::migrate))
-        .route("/v1/matters", get(matters::list).post(matters::add))
-        .route("/v1/matters/{id}", get(matters::show))
-        .route("/v1/matters/{id}/runs", get(matters::runs))
+        .route("/v1/matters", get(items::list).post(items::add))
+        .route("/v1/matters/{id}", get(items::show))
+        .route("/v1/matters/{id}/runs", get(items::runs))
         .route(
             "/v1/matters/{id}/chat",
-            post(matters::bind_chat).delete(matters::unbind_chat),
+            post(items::bind_chat).delete(items::unbind_chat),
         )
-        .route("/v1/matters/{id}/{action}", post(matters::act))
+        .route("/v1/matters/{id}/{action}", post(items::act))
         .route("/v1/models", get(config::models))
         .route("/v1/config/check", get(config::check))
         .route("/v1/config/reload", post(config::reload))

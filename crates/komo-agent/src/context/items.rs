@@ -2,12 +2,12 @@
 //!
 //! 记忆不再每轮自动注入（模型觉得以前聊过时自己 `memory.recall`），所以这里只剩「事项」（`docs/goals.md`
 //! §5）：进行中 / 等待中的目标与进行中的领域，标题 · 状态 · 下一步。行以 `· id@revision〕` 收尾（没有别的字段
-//! 时是 `〔id@revision〕`），[`shown_matters`] 靠这个认行，改格式要连它一起改。
+//! 时是 `〔id@revision〕`），[`shown_items`] 靠这个认行，改格式要连它一起改。
 //!
 //! 抬头不是客套：块以 user 角色发给模型，所以第一句先说清它是宿主附上的、不是用户说的话，是数据、不授权任何
 //! 操作。渲染在这里、追加在 gateway（`hooks/recall.rs`，`docs/agent.md` §13.2）。
 
-use komo_kernel::types::matter::{Date, Matter, MatterKind, MatterState, MatterUse};
+use komo_kernel::types::item::{Date, Item, ItemKind, ItemState, ItemUse};
 use komo_kernel::types::memory::{Injection, RecallDiagnostics};
 
 /// 块的抬头：宿主附上的、不是用户的话，不授权任何操作。
@@ -30,7 +30,7 @@ fn approx_tokens(text: &str) -> u32 {
 /// 目标块（`docs/lean.md` §5.5）：每个 Run 首条输入后附上的、只有事项组的 user 消息。不是记忆——记忆由模型
 /// 用 `komo memory recall` 主动查，不再自动注入。`matters` 是此刻该带的事项（调用方已筛过状态、减去了本段已
 /// 展示的）；花 `matter_tokens`，放不下的按更新时间从旧到新截掉。一条都没有返回空注入。
-pub fn render_matters(matters: &[Matter], today: Date, matter_tokens: u32) -> Injection {
+pub fn render_items(matters: &[Item], today: Date, matter_tokens: u32) -> Injection {
     let (matter_lines, over) = fit_matters(matters, today, matter_tokens);
     if matter_lines.is_empty() {
         return Injection::default();
@@ -56,14 +56,14 @@ pub fn render_matters(matters: &[Matter], today: Date, matter_tokens: u32) -> In
 /// 事项组放得下的那些行（目标在前、领域在后，各自按创建先后）与被截掉的条数。
 /// 预算不够时先丢更新时间最旧的；第一条放不下，后面更旧的也不再放（同约定组：从放不下那条起整段截）。
 fn fit_matters(
-    matters: &[Matter],
+    matters: &[Item],
     today: Date,
     matter_tokens: u32,
-) -> (Vec<(String, MatterUse)>, usize) {
-    let mut by_freshness: Vec<&Matter> = matters.iter().collect();
+) -> (Vec<(String, ItemUse)>, usize) {
+    let mut by_freshness: Vec<&Item> = matters.iter().collect();
     by_freshness.sort_by_key(|matter| std::cmp::Reverse(matter.updated_at));
     let mut spent = approx_tokens(MATTER_HEADER) + 1;
-    let mut kept: Vec<&Matter> = Vec::new();
+    let mut kept: Vec<&Item> = Vec::new();
     for matter in by_freshness {
         let cost = approx_tokens(&matter_line(matter, today)) + 1;
         if spent + cost > matter_tokens {
@@ -74,7 +74,7 @@ fn fit_matters(
     }
     let over = matters.len() - kept.len();
     // 稳定排序：回到调用方给的创建先后，再把目标排到领域前面。
-    let mut ordered: Vec<&Matter> = matters
+    let mut ordered: Vec<&Item> = matters
         .iter()
         .filter(|matter| kept.iter().any(|k| k.id == matter.id))
         .collect();
@@ -87,16 +87,16 @@ fn fit_matters(
 }
 
 /// 一个事项一行（`docs/goals.md` §5）；字段里的换行压成空格，收尾认 `id@revision`。
-fn matter_line(matter: &Matter, today: Date) -> String {
+fn matter_line(matter: &Item, today: Date) -> String {
     let flat = |text: &str| text.replace(['\r', '\n'], " ");
     let mut cells: Vec<String> = Vec::new();
     let label = match (matter.kind, matter.state) {
-        (MatterKind::Area, _) => "领域",
-        (MatterKind::Goal, MatterState::Waiting) => "目标（等待中）",
-        (MatterKind::Goal, _) => "目标",
+        (ItemKind::Area, _) => "领域",
+        (ItemKind::Goal, ItemState::Waiting) => "目标（等待中）",
+        (ItemKind::Goal, _) => "目标",
     };
     match matter.kind {
-        MatterKind::Goal => {
+        ItemKind::Goal => {
             if let Some(waiting_for) = &matter.waiting_for {
                 cells.push(format!("在等：{}", flat(waiting_for)));
             }
@@ -119,7 +119,7 @@ fn matter_line(matter: &Matter, today: Date) -> String {
                 }
             }
         }
-        MatterKind::Area => {
+        ItemKind::Area => {
             if let Some(standard) = &matter.standard {
                 cells.push(format!("标准：{}", flat(standard)));
             }
@@ -134,7 +134,7 @@ fn matter_line(matter: &Matter, today: Date) -> String {
 }
 
 /// 事项行的收尾。没有别的字段时整行是 `〔id@revision〕`，所以认两种。
-fn matter_marks(use_: &MatterUse) -> [String; 2] {
+fn matter_marks(use_: &ItemUse) -> [String; 2] {
     [
         format!(" · {}@{}〕", use_.matter, use_.revision),
         format!("〔{}@{}〕", use_.matter, use_.revision),
@@ -142,7 +142,7 @@ fn matter_marks(use_: &MatterUse) -> [String; 2] {
 }
 
 /// `matters` 里哪些还在这块正文里。
-pub fn shown_matters(text: &str, matters: &[MatterUse]) -> Vec<MatterUse> {
+pub fn shown_items(text: &str, matters: &[ItemUse]) -> Vec<ItemUse> {
     matters
         .iter()
         .filter(|use_| {
@@ -160,11 +160,11 @@ mod tests {
     use super::*;
 
     fn day(text: &str) -> Date {
-        komo_kernel::types::matter::parse_due(text).expect("日期")
+        komo_kernel::types::item::parse_due(text).expect("日期")
     }
 
     /// 事项靠 JSON 造出来，不让本 crate 依赖 jiff。`updated` 决定超预算时先丢谁。
-    fn matter(id: &str, kind: &str, state: &str, title: &str, updated: &str) -> Matter {
+    fn matter(id: &str, kind: &str, state: &str, title: &str, updated: &str) -> Item {
         serde_json::from_value(serde_json::json!({
             "id": id,
             "revision": 3,
@@ -177,12 +177,12 @@ mod tests {
         .expect("合法的事项")
     }
 
-    fn goal(id: &str, title: &str) -> Matter {
+    fn goal(id: &str, title: &str) -> Item {
         matter(id, "goal", "active", title, "2026-10-20T08:00:00Z")
     }
 
-    fn block(matters: &[Matter], matter_tokens: u32) -> Injection {
-        render_matters(matters, day("2026-10-29"), matter_tokens)
+    fn block(matters: &[Item], matter_tokens: u32) -> Injection {
+        render_items(matters, day("2026-10-29"), matter_tokens)
     }
 
     /// 目标（带下一步、截止、超期）、等待中的目标（在等）与领域（标准）各自一行；目标在前、领域在后；抬头说清
@@ -256,15 +256,15 @@ mod tests {
         assert!(text.contains("- 目标：只有标题〔mt-1@3〕"), "{text}");
         assert!(text.contains("截止 2027-01-05"), "{text}");
         assert_eq!(
-            shown_matters(&text, &injection.matter_uses),
+            shown_items(&text, &injection.matter_uses),
             injection.matter_uses
         );
         // 别的版本不算同一行。
-        let other = MatterUse {
+        let other = ItemUse {
             matter: injection.matter_uses[0].matter.clone(),
             revision: 9,
         };
-        assert!(shown_matters(&text, &[other]).is_empty());
+        assert!(shown_items(&text, &[other]).is_empty());
     }
 
     /// 超出预算先丢更新时间最旧的，数量记进诊断；显示顺序仍是创建先后。

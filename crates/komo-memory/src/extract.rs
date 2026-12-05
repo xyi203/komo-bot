@@ -29,13 +29,13 @@ use serde::Deserialize;
 
 use super::MemoryError;
 use super::consolidate::{RawVerdict, Verdict, map_verdicts};
+use komo_matters::{HANDBACK_KEY_PREFIXES, MAX_CONTENT_CHARS, looks_like_secret};
 
 /// 提示词版本。**改了提示词就改它**——它进 [`ExtractionMetadata`]，是"这条记忆是怎么来
 /// 的"里唯一能回答"按哪一版规则提的"的那一格（§9.2）。
 pub const PROMPT_VERSION: &str = "memory-extract/v10";
 
 /// 一条记忆正文的上限。再长就不是"简短、尽量单一的陈述"了（§9.2）。
-pub(crate) const MAX_CONTENT_CHARS: usize = 300;
 /// 会话窗口里每次工具调用的参数最多留几个字符——够看出读的是哪个文件、跑的是哪条命令。
 const MAX_CALL_ARGUMENT_CHARS: usize = 200;
 /// 交给记忆模型的会话窗口上限（字符）。
@@ -218,8 +218,6 @@ impl Line {
 }
 
 /// 系统交回内容时 `run.accepted` 的请求键前缀（`service/tasks.rs`、`service/monitors.rs`）。
-pub(super) const HANDBACK_KEY_PREFIXES: [&str; 4] =
-    ["task-result:", "monitor:", "monitor-end:", "bash-done:"];
 
 impl Transcript {
     /// 把一批 Run 的事件按 seq 顺序渲染成一个窗口。每个 Run 的 `cursor` 之前的不再算新
@@ -836,25 +834,6 @@ fn one_line(text: &str) -> String {
 
 fn parse_time(raw: &str) -> Option<Timestamp> {
     raw.parse::<Timestamp>().ok()
-}
-
-/// 粗筛"看起来像凭证"的正文。宁可丢掉一条记忆，也不把一把密钥存成长期事实（§9.3）。
-pub(crate) fn looks_like_secret(text: &str) -> bool {
-    let lower = text.to_lowercase();
-    const MARKERS: [&str; 6] = [
-        "sk-",
-        "bearer ",
-        "-----begin",
-        "api_key=",
-        "apikey=",
-        "password=",
-    ];
-    if MARKERS.iter().any(|marker| lower.contains(marker)) {
-        return true;
-    }
-    // 一长串十六进制 / base64 样的东西。
-    text.split(|c: char| !c.is_ascii_alphanumeric())
-        .any(|word| word.len() >= 32 && word.chars().all(|c| c.is_ascii_alphanumeric()))
 }
 
 /// 提取这一步本身：一次记忆模型往返，**不给工具**。

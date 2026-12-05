@@ -12,7 +12,7 @@ use komo_kernel::protocol::http::{
 use komo_kernel::types::agent::MemoryMode;
 use komo_kernel::types::ids::{CronJobId, MatterId, SessionId};
 use komo_kernel::types::matter::{Matter, MatterError, MatterVerb};
-use komo_memory::matter::{Caller, MatterFailure};
+use komo_matters::{Caller, MatterFailure};
 
 use super::durable::hooks;
 use super::error::{OperationError, OperationResult};

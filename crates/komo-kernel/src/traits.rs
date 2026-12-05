@@ -18,7 +18,8 @@ use jiff::Timestamp;
 use crate::cron::{
     CronFiring, CronJob, FiringStatus, JobStatus, ScheduleSeen, ZoneError, ZoneResolution,
 };
-use crate::types::ids::{CronJobId, MatterId, MemoryId};
+use crate::events::Event;
+use crate::types::ids::{CronJobId, MatterId, MemoryId, SessionId};
 use crate::types::matter::{Matter, MatterKind};
 use crate::types::memory::{MemoryItem, RecallQuery, RecallResult};
 use crate::types::model::{EmbeddingSpace, InputKind, TokenUsage, Vector};
@@ -298,6 +299,18 @@ pub trait CronRepo: Send + Sync {
             .take(limit as usize)
             .collect())
     }
+}
+
+// ---------------------------------------------------------------- Session 事件
+
+/// 一个 Session 的事件从哪里来。
+///
+/// 目标的承诺类操作要这个会话里的用户原话作证据（`komo-matters`），记忆的 retain 泵要它渲染窗口：
+/// 都只**读**。生产实现是 runtime 的 `DurableSessionEvents`（按 conversation 读 entry 再投影成旧事件
+/// 词汇），测试给一个装好事件的表。
+#[async_trait]
+pub trait SessionEvents: Send + Sync {
+    async fn events_of(&self, session: &SessionId) -> Result<Vec<Event>, StoreError>;
 }
 
 // ---------------------------------------------------------------- Memory

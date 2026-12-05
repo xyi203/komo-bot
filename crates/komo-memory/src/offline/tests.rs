@@ -24,7 +24,7 @@ use komo_store::{Db, TursoMemoryRepo};
 
 use super::super::consolidate::Consolidator;
 use super::super::{
-    MemoryBatch, MemoryCatalog, MemoryError, MemoryManager, MemoryParts, Observation, SessionEvents,
+    MemoryBatch, MemoryCatalog, MemoryManager, MemoryParts, Observation, SessionEvents,
 };
 use super::*;
 
@@ -57,7 +57,7 @@ impl SessionEvents for NoEvents {
     async fn events_of(
         &self,
         _session: &SessionId,
-    ) -> Result<Vec<komo_kernel::events::Event>, MemoryError> {
+    ) -> Result<Vec<komo_kernel::events::Event>, komo_kernel::traits::StoreError> {
         Ok(vec![])
     }
 }

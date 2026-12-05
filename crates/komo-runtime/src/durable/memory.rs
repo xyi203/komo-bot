@@ -38,7 +38,8 @@ use komo_store::models::SessionKind;
 use serde::{Deserialize, Serialize};
 
 use crate::durable::Engine;
-use komo_memory::{MemoryBatch, MemoryError, MemoryWorkItem, MemoryWorkLog, SessionEvents};
+use komo_kernel::traits::SessionEvents;
+use komo_memory::{MemoryBatch, MemoryWorkItem, MemoryWorkLog};
 
 const SCAN_PAGE: usize = 512;
 
@@ -303,7 +304,7 @@ impl std::fmt::Debug for DurableSessionEvents {
 
 #[async_trait]
 impl SessionEvents for DurableSessionEvents {
-    async fn events_of(&self, session: &SessionId) -> Result<Vec<Event>, MemoryError> {
+    async fn events_of(&self, session: &SessionId) -> Result<Vec<Event>, StoreError> {
         let (events, _) = load_session(&*self.storage, session.as_str()).await?;
         Ok(events)
     }

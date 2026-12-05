@@ -23,7 +23,7 @@ use komo_kernel::durable::{SessionKind, SessionLifecycle, SessionRecord};
 use komo_kernel::protocol::http::ChatGoal;
 use komo_kernel::traits::RepoError;
 use komo_kernel::types::ids::MatterId;
-use komo_memory::matter::MatterFailure;
+use komo_matters::MatterFailure;
 
 use super::DurableCore;
 use super::sessions::SessionError;

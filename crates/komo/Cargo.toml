@@ -43,6 +43,9 @@ flate2 = { workspace = true }
 tar = { workspace = true }
 
 [dev-dependencies]
+# `tests/monitor/`：真 Gateway（`service::test_support`）+ 真 `komo` 二进制（CARGO_BIN_EXE_komo）跑监听命令。
+komo-gateway = { workspace = true, features = ["test-support"] }
+komo-store = { workspace = true, features = ["test-support"] }
 # `tests/codemode_nested.rs`：新存储的 harness 跑真 worker，要 kernel 的内存替身与 `async_trait`
 # 来写测试用的工具 / 模型 / 钩子（都已在工作区里，不是新 crate）。
 async-trait = { workspace = true }

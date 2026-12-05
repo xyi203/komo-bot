@@ -8,6 +8,7 @@ mod commands;
 mod connect;
 mod login;
 mod matters;
+mod orchestrate;
 mod telemetry;
 mod update;
 
@@ -81,10 +82,11 @@ enum Command {
         #[command(subcommand)]
         action: MonitorCommand,
     },
-    /// 后台任务：停下一个（撤回排队输入、停掉名下监听、取消当前一轮）。
-    Task {
+    /// worker：模型派出去做事的后台会话——派、追问、看进度、停（docs/lean.md §2.2）。
+    #[command(alias = "task")]
+    Worker {
         #[command(subcommand)]
-        action: TaskCommand,
+        action: orchestrate::WorkerCommand,
     },
     /// 查看自动记忆、来源与确认状态（§9）。
     Memory {
@@ -198,14 +200,28 @@ enum MonitorCommand {
         /// 短号（`komo monitor list` 里的 `#xxxxxx`，`#` 可省）。
         handle: String,
     },
-}
-
-#[derive(Subcommand)]
-enum TaskCommand {
-    /// 停下一个任务；之后晚到的监听事件不再起轮次。
-    Stop {
-        /// 任务的短号（派出回执里的 `#xxxxxx`，`#` 可省）或会话 id。
-        id: String,
+    /// 挂一个脚本盯着某件事：它往 stdout 每打一行就唤醒你一次（`--on-exit`：只在进程退出时唤醒一次）。
+    ///
+    /// 脚本写在 `--` 后面。只打印要处理的行，先过滤；管道每段逐行刷新（grep --line-buffered）。
+    Start {
+        /// 给人看的标题，建议不超过 30 字。
+        #[arg(long)]
+        title: String,
+        /// 最长跑多久：30m、2h（省略 = 30 分钟）。
+        #[arg(long)]
+        timeout: Option<String>,
+        /// 脚本只读、重跑无副作用：Gateway 重启后按原句柄自动重挂。
+        #[arg(long)]
+        resume_after_restart: bool,
+        /// 只在进程退出时唤醒一次，带退出码和输出末尾。
+        #[arg(long)]
+        on_exit: bool,
+        /// 同一条命令再挂一个新的（默认重发同一条命令得到的是同一个监听）。
+        #[arg(long)]
+        again: bool,
+        /// 脚本。
+        #[arg(last = true, required = true)]
+        script: Vec<String>,
     },
 }
 
@@ -597,11 +613,25 @@ async fn dispatch(cli: Cli, home: &Path) -> Result<Option<String>, String> {
             };
             commands::skills(home, action).map(Some)
         }
+        // 在 Run 里派活 / 挂监听：只连本机已经在跑的 Gateway，不去启动它（调用方就是它起的）。
+        other if runs_in_a_run(&other) => {
+            let client = connect::connect(home).await?;
+            operator(other, &client).await.map(Some)
+        }
         // 其余都要一个在跑的 Gateway。
         other => {
             let client = connect::connect_or_start(home).await?;
             operator(other, &client).await.map(Some)
         }
+    }
+}
+
+/// 只能在 Run 里跑的写命令（`worker start|send`、`monitor start`）。
+fn runs_in_a_run(command: &Command) -> bool {
+    match command {
+        Command::Worker { action } => orchestrate::needs_run(action),
+        Command::Monitor { action } => matches!(action, MonitorCommand::Start { .. }),
+        _ => false,
     }
 }
 
@@ -753,10 +783,29 @@ async fn operator(command: Command, client: &komo_client::KomoClient) -> Result<
         Command::Monitor { action } => match action {
             MonitorCommand::List { all } => commands::monitor_list(client, all).await,
             MonitorCommand::Stop { handle } => commands::monitor_stop(client, &handle).await,
+            MonitorCommand::Start {
+                title,
+                timeout,
+                resume_after_restart,
+                on_exit,
+                again,
+                script,
+            } => {
+                orchestrate::monitor_start(
+                    client,
+                    orchestrate::MonitorStart {
+                        title,
+                        timeout,
+                        resume_after_restart,
+                        on_exit,
+                        again,
+                        script,
+                    },
+                )
+                .await
+            }
         },
-        Command::Task { action } => match action {
-            TaskCommand::Stop { id } => commands::task_stop(client, &id).await,
-        },
+        Command::Worker { action } => orchestrate::worker(client, action).await,
         Command::Goal { action } => matters::goal(client, action).await,
         Command::Area { action } => matters::area(client, action).await,
         Command::Config { action } => match action {

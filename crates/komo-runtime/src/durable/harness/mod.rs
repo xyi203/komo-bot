@@ -60,6 +60,7 @@ pub use inbox::{InboxItem, InboxState, InputEntry, SubmissionDraft, WhenBusy, Wr
 pub use live::{
     GenerationLive, LiveState, RetryLive, RunControl, SlotStatus, ToolSlot, live_address,
 };
+pub use orchestration::api::{CliCaller, handle_of};
 pub use orchestration::{
     ANCHOR_KIND, FORK_NOTICE, LaunchMode, MonitorError, MonitorLaunch, MonitorRecord, MonitorState,
     NoOrchestration, OrchestrationHooks, TASK_RESULT_ENTRY, TaskDoc, task_doc,

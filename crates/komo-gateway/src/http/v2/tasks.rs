@@ -9,7 +9,10 @@
 use axum::extract::{Path, Query, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use komo_kernel::protocol::http::{TaskListQuery, TaskListResponse, TaskSummary};
+use komo_kernel::protocol::http::{
+    CommandReply, TaskListQuery, TaskListResponse, TaskSummary, WorkerSendRequest,
+    WorkerStartRequest, WorkerStatusQuery,
+};
 use komo_kernel::types::ids::MatterId;
 
 use super::sessions::flag;
@@ -20,7 +23,9 @@ use crate::service::sessions;
 
 pub fn routes() -> Router<Api> {
     Router::new()
-        .route("/v1/tasks", get(list))
+        .route("/v1/tasks", get(list).post(start))
+        .route("/v1/tasks/{id}", get(status))
+        .route("/v1/tasks/{id}/inputs", post(send))
         .route("/v1/tasks/{id}/stop", post(stop))
 }
 
@@ -73,4 +78,36 @@ async fn stop(State(api): State<Api>, Path(id): Path<String>) -> ApiResult<Json<
         .pop()
         .map(Json)
         .ok_or_else(|| SessionError::NotFound(format!("任务 {id}")).into())
+}
+
+/// `POST /v1/tasks`：Run 里的命令行派一个 worker（`komo worker start`）。
+async fn start(
+    State(api): State<Api>,
+    Json(request): Json<WorkerStartRequest>,
+) -> ApiResult<Json<CommandReply>> {
+    Ok(Json(
+        super::orchestrate::worker_start(&api.state, request).await?,
+    ))
+}
+
+/// `POST /v1/tasks/{id}/inputs`：给自己派出去的 worker 再说一句（`komo worker send`）。
+async fn send(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    Json(request): Json<WorkerSendRequest>,
+) -> ApiResult<Json<CommandReply>> {
+    Ok(Json(
+        super::orchestrate::worker_send(&api.state, &id, request).await?,
+    ))
+}
+
+/// `GET /v1/tasks/{id}`：一个 worker 此刻在做什么（`komo worker status`）；带 `session` 只认自己派出去的。
+async fn status(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    Query(query): Query<WorkerStatusQuery>,
+) -> ApiResult<Json<CommandReply>> {
+    Ok(Json(
+        super::orchestrate::worker_status(&api.state, &id, query.session.as_ref()).await?,
+    ))
 }

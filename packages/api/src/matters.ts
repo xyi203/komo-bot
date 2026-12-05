@@ -3,7 +3,10 @@ import type {
   MatterAddRequest,
   MatterChatResponse,
   MatterDetail,
+  MatterAnswerRequest,
   MatterListResponse,
+  MatterNoteReply,
+  MatterNoteRequest,
   MatterRunsResponse,
   ScheduleSpec,
 } from "@komo/protocol";
@@ -31,6 +34,12 @@ export const addMatter = (body: MatterAddRequest) => post<MatterDetail>("/v1/mat
 /** 目标的动作：`done` / `drop` / `retire` / `reopen` / `park` / `next` / `wait` / `resume` / `edit` / `link` / `unlink` / `schedule` / `unschedule` / `run`。 */
 export const actMatter = (id: string, action: string, body: MatterActionRequest) =>
   post<MatterDetail>(`/v1/matters/${enc(id)}/${action}`, body);
+
+/** 给目标记一条评论（操作者写的备注）。 */
+export const addMatterNote = (id: string, body: MatterNoteRequest) => post<MatterNoteReply>(`/v1/matters/${enc(id)}/note`, body);
+
+/** 答复一个问题（只有人这一侧能调）：选项原文，或另写的一段话；答复会唤醒提问的会话。 */
+export const answerMatter = (id: string, body: MatterAnswerRequest) => post<MatterNoteReply>(`/v1/matters/${enc(id)}/answer`, body);
 
 /** 设置或修改定时：给出的字段才改；还没有定时时要给全（表达式、时区）。 */
 export const scheduleMatter = (id: string, schedule: ScheduleSpec) => actMatter(id, "schedule", { schedule });

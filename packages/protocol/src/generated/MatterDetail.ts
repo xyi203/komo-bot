@@ -3,6 +3,7 @@ import type { ManualCronRunResponse } from "./ManualCronRunResponse";
 import type { Matter } from "./Matter";
 import type { MatterOverview } from "./MatterOverview";
 import type { MatterSchedule } from "./MatterSchedule";
+import type { MatterStatus } from "./MatterStatus";
 import type { MatterTrigger } from "./MatterTrigger";
 
 /**
@@ -21,7 +22,11 @@ fired?: ManualCronRunResponse,
  * 目标页要的其余东西（绑定的支线、监听、活动）：只有 `GET /v1/matters/{id}` 带；
  * 写接口的回应不带（要的话再读一次）。
  */
-overview?: MatterOverview, today: string, 
+overview?: MatterOverview, 
+/**
+ * 读出来的状态；写接口的回应不带。
+ */
+status?: MatterStatus, today: string, 
 /**
  * done / drop / retire 的回应带：这条结案的事项还挂着的触发器，提醒操作者去留（不自动删，
  * §8）。其余操作与没有挂着的时候为空。

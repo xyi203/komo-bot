@@ -60,7 +60,8 @@ async fn a_goal_walks_its_whole_life_over_http() {
         "/v1/matters",
         in_run(
             json!({"kind": "goal", "title": "这周把 owl 的发布观察做完",
-                   "next": "看 AB 组的 5xx", "due": "2020-01-01"}),
+                   "next": "看 AB 组的 5xx", "due": "2020-01-01",
+                   "done_means": "线上 5xx 低于 0.1% 持续 1 小时"}),
             &session,
             &run,
         ),
@@ -91,9 +92,23 @@ async fn a_goal_walks_its_whole_life_over_http() {
     .await;
     assert_eq!(next["revision"], 2);
     assert_eq!(next["next"], "提发布工单");
+    // waiting 必须挂着会叫醒你的东西：先给它一个定时（定时的 id 就是目标 id），再拿它当唤醒。
+    act(
+        "schedule",
+        in_run(
+            json!({"schedule": {"schedule": "0 9 * * *", "timezone": "UTC", "command": "true"}}),
+            &session,
+            &run,
+        ),
+    )
+    .await;
     let waiting = act(
         "wait",
-        in_run(json!({"waiting_for": "SRE 审批"}), &session, &run),
+        in_run(
+            json!({"waiting_for": "SRE 审批", "wake": id}),
+            &session,
+            &run,
+        ),
     )
     .await;
     assert_eq!(waiting["state"], "waiting");
@@ -210,7 +225,7 @@ async fn a_run_without_user_words_can_progress_but_not_commit() {
         .post_json(
             "/v1/matters",
             in_run(
-                json!({"kind": "goal", "title": "发布观察"}),
+                json!({"kind": "goal", "title": "发布观察", "done_means": "做完了就算"}),
                 &session,
                 &silent,
             ),
@@ -227,7 +242,7 @@ async fn a_run_without_user_words_can_progress_but_not_commit() {
     let (status, body) = gateway
         .post_json(
             "/v1/matters",
-            json!({"kind": "goal", "title": "发布观察", "session": session}),
+            json!({"kind": "goal", "title": "发布观察", "done_means": "做完了就算", "session": session}),
         )
         .await;
     assert_eq!(status, 400, "{body}");
@@ -235,7 +250,7 @@ async fn a_run_without_user_words_can_progress_but_not_commit() {
     let id = post(
         &gateway,
         "/v1/matters",
-        json!({"kind": "goal", "title": "发布观察"}),
+        json!({"kind": "goal", "title": "发布观察", "done_means": "做完了就算"}),
     )
     .await["matter"]["id"]
         .as_str()
@@ -264,7 +279,7 @@ async fn a_private_or_off_session_cannot_see_or_change_matters() {
     post(
         &gateway,
         "/v1/matters",
-        json!({"kind": "goal", "title": "发布观察"}),
+        json!({"kind": "goal", "title": "发布观察", "done_means": "做完了就算"}),
     )
     .await;
     let core = komo_gateway::service::test_support::driver_stream::core(&gateway);
@@ -285,7 +300,7 @@ async fn a_private_or_off_session_cannot_see_or_change_matters() {
             .post_json(
                 "/v1/matters",
                 in_run(
-                    json!({"kind": "goal", "title": "替别人记的事"}),
+                    json!({"kind": "goal", "title": "替别人记的事", "done_means": "做完了就算"}),
                     &session,
                     &RunId::from_raw("any"),
                 ),
@@ -311,7 +326,7 @@ async fn a_goal_links_a_monitor_and_reminds_on_close() {
     let goal = post(
         &gateway,
         "/v1/matters",
-        json!({"kind": "goal", "title": "owl 发布工单"}),
+        json!({"kind": "goal", "title": "owl 发布工单", "done_means": "做完了就算"}),
     )
     .await;
     let id = goal["matter"]["id"].as_str().unwrap().to_string();

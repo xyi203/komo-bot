@@ -1,5 +1,5 @@
 import { actMatter, keys, useChats, useHomeSession, useMatterList, uuid } from "@komo/api";
-import type { ChatRow, Matter, MatterSchedule } from "@komo/protocol";
+import type { ChatRow, Matter, MatterSchedule, MatterStatus } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
@@ -12,9 +12,12 @@ import { errorText } from "@/lib/errors";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
+import { AskCard } from "./ask-card";
 import { GoalNewDialog } from "./goal-new";
 import {
   dayDiff,
+  displayLabel,
+  displayTone,
   dueOf,
   formatInstantDay,
   goalSub,
@@ -76,7 +79,9 @@ export function GoalsPage() {
   // 「在等你」：优先用服务端在目标列表里给的 `waiting`（形状待与服务端核对，见 packages/protocol/src/matters-waiting.ts），
   // 没有这个字段（旧 Gateway）才回落到从对话列的行上反查——那一份只对绑了支线的目标成立。
   const serverWaiting = query.data?.waiting;
-  const isAsking = (id: string) => (serverWaiting ? id in serverWaiting : !!bound.get(id)?.waiting);
+  const statuses = query.data?.status;
+  const asks = query.data?.asks ?? [];
+  const isAsking = (id: string) => (serverWaiting ? id in serverWaiting : !!bound.get(id)?.waiting) || statuses?.[id]?.display === "needs_you";
   const asking = tracked.filter((x) => isAsking(x.id)).length;
   const ready = query.isSuccess;
 
@@ -120,12 +125,27 @@ export function GoalsPage() {
           <SkeletonRows />
         ) : (
           <>
+            {asks.length > 0 && (
+              <section aria-label={m.goal_ask_section()} className="mb-9">
+                <SectionTitle count={asks.length}>{m.goal_ask_section()}</SectionTitle>
+                <ul className="mt-2 flex flex-col gap-3">
+                  {asks.map((ask) => (
+                    <li key={`${ask.matter}:${ask.question.id}`}>
+                      <Link to="/goals/$id" params={{ id: ask.matter }} className="mb-1.5 block text-label text-muted no-underline hover:text-text">
+                        {ask.title}
+                      </Link>
+                      <AskCard matter={ask.matter} question={ask.question} />
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
             <section aria-label={m.goal_tracking()}>
               <SectionTitle count={tracked.length}>{m.goal_tracking()}</SectionTitle>
               {tracked.length ? (
                 <ul className={listClass}>
                   {tracked.map((matter) => (
-                    <Row key={matter.id} matter={matter} today={today} schedule={schedules.get(matter.id)} chat={bound.get(matter.id)} asking={isAsking(matter.id)} />
+                    <Row key={matter.id} matter={matter} today={today} schedule={schedules.get(matter.id)} chat={bound.get(matter.id)} asking={isAsking(matter.id)} status={statuses?.[matter.id]} />
                   ))}
                 </ul>
               ) : (
@@ -138,7 +158,7 @@ export function GoalsPage() {
                 {rest.length ? (
                   <ul className={listClass}>
                     {rest.map((matter) => (
-                      <Row key={matter.id} matter={matter} today={today} schedule={schedules.get(matter.id)} chat={bound.get(matter.id)} asking={isAsking(matter.id)} />
+                      <Row key={matter.id} matter={matter} today={today} schedule={schedules.get(matter.id)} chat={bound.get(matter.id)} asking={isAsking(matter.id)} status={statuses?.[matter.id]} />
                     ))}
                   </ul>
                 ) : (
@@ -160,7 +180,21 @@ export function GoalsPage() {
   );
 }
 
-function Row({ matter, today, schedule, chat, asking }: { matter: Matter; today: string | undefined; schedule: MatterSchedule | undefined; chat: ChatRow | undefined; asking: boolean }) {
+function Row({
+  matter,
+  today,
+  schedule,
+  chat,
+  asking,
+  status,
+}: {
+  matter: Matter;
+  today: string | undefined;
+  schedule: MatterSchedule | undefined;
+  chat: ChatRow | undefined;
+  asking: boolean;
+  status: MatterStatus | undefined;
+}) {
   const tracked = isTracked(matter);
   const sub = goalSub(matter);
   // 右边一小段：有定时是节奏与下一次，否则是截止；不再追踪的只写状态
@@ -186,6 +220,8 @@ function Row({ matter, today, schedule, chat, asking }: { matter: Matter; today:
             </span>
           )}
           {asking && <Pill tone="wait">{m.goal_asking()}</Pill>}
+          {status && tracked && !asking && <Pill tone={displayTone(status)}>{displayLabel(status.display)}</Pill>}
+          {status?.no_wake && <Pill tone="bad">{m.goal_no_wake()}</Pill>}
           {!tracked && <Pill tone="off">{statusLabel(matter.state)}</Pill>}
         </span>
         {sub && <span className="line-clamp-2 text-small text-muted [overflow-wrap:anywhere]">{sub}</span>}

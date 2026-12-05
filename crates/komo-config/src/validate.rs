@@ -668,27 +668,10 @@ fn check_execution(snapshot: &ConfigSnapshot, issues: &mut Vec<ConfigIssue>) {
 /// 至少要留一点，切点才落得下。
 fn check_compaction(snapshot: &ConfigSnapshot, issues: &mut Vec<ConfigIssue>) {
     let compaction = &snapshot.compaction;
-    if !compaction.cache_write_read_ratio.is_finite() || compaction.cache_write_read_ratio < 0.0 {
+    if !(compaction.window_ratio > 0.0 && compaction.window_ratio <= 1.0) {
         issues.push(error(
-            "compaction.cache_write_read_ratio",
-            "cache_write_read_ratio 要是有限的非负数",
-        ));
-    }
-    for (key, value) in [
-        (
-            "compaction.first_compaction_scale",
-            compaction.first_compaction_scale,
-        ),
-        ("compaction.subsequent_margin", compaction.subsequent_margin),
-    ] {
-        if !value.is_finite() || value <= 0.0 {
-            issues.push(error(key, "要是有限的正数"));
-        }
-    }
-    if compaction.cache_ttl_secs == 0 {
-        issues.push(error(
-            "compaction.cache_ttl_secs",
-            "cache_ttl_secs 至少是 1（0 会让每一轮都当缓存已冷、改写整段前缀）",
+            "compaction.window_ratio",
+            "window_ratio 要在 (0, 1] 之内（上下文到窗口的这一成就按贴着窗口处理）",
         ));
     }
     if compaction.keep_recent_tokens == 0 {
@@ -701,14 +684,6 @@ fn check_compaction(snapshot: &ConfigSnapshot, issues: &mut Vec<ConfigIssue>) {
         issues.push(error(
             "compaction.max_context_tokens",
             "max_context_tokens 要大于 keep_recent_tokens（否则压完还在上限上，一轮一次摘要）",
-        ));
-    }
-    if compaction.background_tokens > 0
-        && compaction.background_tokens >= compaction.max_context_tokens
-    {
-        issues.push(error(
-            "compaction.background_tokens",
-            "background_tokens 要小于 max_context_tokens（后台阈值 = 阻塞阈值 − 它，否则一开始就在后台压）",
         ));
     }
 }

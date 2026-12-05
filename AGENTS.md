@@ -63,15 +63,16 @@ komo-store     `durable/`: `Line` (the single commit line), Turso `Storage`, DDL
                paths, pre-purge reference check). The only crate that sees
                toasty/turso.
 komo-llm       Model layer: protocol adapters (stateless `ModelStream`, `RoutingStream`,
-               `codex_auth`) · embedding · typesafe judge · telemetry (model-call spans) ·
-               effort table · `Secrets` (credential values). Depends on kernel only.
+               `codex_auth`) · telemetry (model-call spans) · effort table · `Secrets`
+               (credential values). Depends on kernel only.
 komo-config    config.toml / .env parse + validate · `ConfigHolder` (hot reload) · `edit`.
                Depends on kernel + llm.
-komo-tools     tools/{read,write,edit,rg,bash,task,monitor,…} · tool catalog
-               (`executor::ToolExecutor`) · codemode (worker + `ScriptEngine` seam, djs TS/JS engine) · MCP client + login ·
-               child-process registry. Depends on kernel + llm + config; no store, no
-               durable engine (the harness drives tool tasks).
-komo-matters   goals / areas (`MatterManager`, docs/goals.md) · the secret filter and "what the user said
+komo-tools     tools/{read,edit,bash,codemode,mcp} (called inside codemode scripts; the model sees
+               only `codemode`) · tool catalog (`executor::ToolExecutor`) · codemode (worker +
+               `ScriptEngine` seam, djs TS/JS engine) · MCP client + login · child-process
+               registry. Depends on kernel + llm; no store, no durable engine (the harness
+               drives tool tasks). Orchestration is `komo` commands, not tools.
+komo-items     Items (`ItemManager`, formerly goals / areas, docs/goals.md) · the secret filter and "what the user said
                in this Run" evidence shared with the retain pump. Depends on kernel only.
                (Memory itself is Hindsight: the retain pump, recall / retain / migrate routes and the
                Hindsight adapter live in gateway `memory/`; the two Durable seams — `SessionEvents`,
@@ -98,7 +99,7 @@ komo (bin)     clap dispatch only (incl. the hidden `__codemode-worker`, whose
 Dependencies point downward only: `kernel ← llm ← config ← tools ← runtime`,
 `kernel ← store ← runtime`, `kernel ← matters`, `runtime ← gateway`,
 `kernel ← agent ← gateway`, and `kernel ← client`, meeting in the bin (which also
-takes `komo-tools` for `__codemode-worker`). Gateway uses llm / config / tools / matters
+takes `komo-tools` for `__codemode-worker`). Gateway uses llm / config / tools / items
 types directly.
 `gateway` never sees toasty; `runtime` and the four crates under it never
 see axum and never depend on `agent`; only `runtime` (besides gateway)
@@ -122,13 +123,13 @@ depends on `store`; `client` knows only protocol types.
 - **There is no Policy and no approval** (§7, removed 2026-10-11). What the
   model asks, komo executes once the tool's own `prepare` and the capability
   surface accept it; `Tool::execute` takes the `ExecutionPlan`. One exception
-  (`docs/confirm.md`): a Run started by a trigger (cron, monitor, task result,
-  task session) calling a tool declared `outward` waits in the `confirm`
-  checkpoint for the operator's `approve` / `reject` — no rule table, no
-  "always allow". Nothing
+  (`docs/confirm.md`): a Run started by a trigger (cron, wake, monitor, task
+  result, task session) calling a tool declared `outward` is refused with the next
+  step (`komo item ask`); the owner's answer wakes a Run that counts as attended
+  — nothing waits, no confirm card, no rule table. Nothing
   migrates from the old store (§8): old `sessions/*/events.jsonl` and
   `state.db*` stay on disk, unread.
-- **The only hard limit lives in the tools:** `write`/`edit` refuse komo's own
+- **The only hard limit lives in the tools:** `edit` refuses komo's own
   state (`sessions/`, `durable.db*`, `aux.db*`, `runtime/`, `.env` under the data dir; the
   list also keeps the old `state.db*`).
   bash cannot be stopped; real boundaries come only from an execution
@@ -218,13 +219,13 @@ implemented, unapproved draft, or superseded.
   `docs/codemode.md` and `docs/codemode-bash.md` describe the pieces on top of it
   (including implemented nested bash calls and live slots).
 - Tools: `docs/mcp.md` (MCP servers, codemode exposure) and `docs/confirm.md`
-  (trigger-started Runs confirm `outward` tools) are current specs.
+  (trigger-started Runs are refused `outward` tools until the owner answers) are current specs.
 - Agent layer: `docs/bot.md` and `docs/agent.md` record the implemented
   `komo-agent` refactor; code comments cite their sections, but their
   descriptions of the old Gateway code (`segment.rs`, `prepare_segment`) are stale.
 - Memory: `docs/memory.md` — **superseded for the built-in store** (removed in lean stage 5; Hindsight is the
   only backend, `docs/lean.md` §5); kept for the history and for the Hindsight appendix G.
-  Goals/areas live in `komo-matters`.
+  Items (formerly goals/areas) live in `komo-items`.
 - Observability: `docs/observability.md` — OpenTelemetry traces/metrics, logs,
   operator views. Telemetry is never a source of truth; nothing reads it back.
   The first version is live; the 2026-10-26 rewrite for the new store is not.

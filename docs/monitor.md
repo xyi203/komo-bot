@@ -2,6 +2,7 @@
 
 > 状态：现行规格，已落地（2026-10-14）；长 `bash` 自动转后台与对话会话禁 `sleep` 等待见 §8（2026-10-19）。与 `docs/komo_bot.md` 冲突处以本文为准。
 > 新存储上：监听的登记、工具任务的起停与恢复、结束 / 中断消息的原子交回、重启对账在 runtime（`docs/storage-durable.md` §13.2，`harness/orchestration/monitor.rs`），进程与泵留在 gateway（D5）；§5 的登记是 `komo.monitors` document，重启对账是 `Harness::reconcile_monitors`；旧的 `runtime/monitors/<id>.json` 登记已移除。
+> **lean 阶段 6（2026-12）**：`monitor` / `monitor_stop` 工具已删，挂监听是 `komo monitor start`（`--on-exit` 只在退出时唤醒一次），停是 `komo monitor stop`（`POST /v1/monitors/{handle}/stop`）；登记、泵、对账与结束消息的规则不变。下文凡写"`monitor` 工具"处读作这些命令。
 
 ## 1. 问题
 

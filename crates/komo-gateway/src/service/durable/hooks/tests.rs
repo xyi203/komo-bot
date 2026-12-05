@@ -473,7 +473,8 @@ async fn a_fresh_task_session_gets_the_task_mode_in_its_base() {
     );
 }
 
-/// fresh 任务会话交给模型的工具表里没有 `task`，有 `monitor` / `monitor_stop`（S2）与 `komo`；对话会话都有。
+/// fresh 任务会话的能力面里没有 `task`，有 `monitor` / `monitor_stop`（S2）与 `komo`；对话会话都有。
+/// 交给模型的工具表两边都只有 `codemode`。
 #[tokio::test]
 async fn task_sessions_lack_task_but_keep_monitor_in_schema() {
     let world = World::new(&config_with("", NO_MEMORY), finisher()).await;
@@ -482,30 +483,20 @@ async fn task_sessions_lack_task_but_keep_monitor_in_schema() {
     let task = world.task_conversation(parent, None, |doc| doc).await;
 
     let main = hooks.tools(parent).await.unwrap();
-    let declared = names(main.definitions());
+    assert_eq!(names(main.definitions()), ["codemode"]);
     for name in ["task", "monitor", "monitor_stop", "komo", "read", "bash"] {
-        assert!(
-            declared.iter().any(|have| have == name),
-            "{name} in {declared:?}"
-        );
+        assert!(main.get(name).is_some(), "{name} 在能力面里");
     }
     assert!(main.env.conversation, "对话会话");
     assert!(main.env.detach_after.is_some(), "对话会话里长命令转后台");
 
     let child = hooks.tools(task).await.unwrap();
     let declared = names(child.definitions());
-    assert!(
-        !declared.iter().any(|have| have == "task"),
-        "task 不该在任务会话里：{declared:?}"
-    );
-    assert!(child.get("task").is_none(), "task 也不在能力面里");
-    for name in ["monitor", "monitor_stop", "komo"] {
-        assert!(
-            declared.iter().any(|have| have == name),
-            "{name} in {declared:?}"
-        );
+    assert_eq!(declared, ["codemode"]);
+    assert!(child.get("task").is_none(), "task 不在任务会话的能力面里");
+    for name in ["monitor", "monitor_stop", "komo", "read"] {
+        assert!(child.get(name).is_some(), "{name} 在能力面里");
     }
-    assert!(declared.iter().any(|have| have == "read"));
     assert!(!child.env.conversation);
     assert!(child.env.detach_after.is_none(), "任务会话不转后台");
     // fork 任务保留父的能力面：声明与父逐字相同，提示缓存才共用。
@@ -1022,17 +1013,14 @@ async fn a_withdrawn_mcp_tool_fails_with_its_reason() {
     let conversation = world.conversation(None).await;
 
     let before = hooks.tools(conversation).await.unwrap();
-    assert!(names(before.definitions()).contains(&"mcp__demo__echo".to_owned()));
+    assert!(before.get("mcp__demo__echo").is_some());
 
     executor.withdraw(vec![(
         "mcp__demo__echo".into(),
         "MCP 服务器 demo 已从配置移除".into(),
     )]);
     let after = hooks.tools(conversation).await.unwrap();
-    assert!(
-        !names(after.definitions()).contains(&"mcp__demo__echo".to_owned()),
-        "撤掉的不再声明给模型"
-    );
+    assert_eq!(names(after.definitions()), ["codemode"], "撤掉的不进声明");
     let stub = after.get("mcp__demo__echo").expect("名字还在能力面里");
     let ctx = tool_context(&after);
     let error = stub
@@ -1080,7 +1068,10 @@ async fn mcp_tools_in_surface_are_awaited() {
         set.surface().allows("mcp__broken__lookup"),
         "点名的名字没被丢掉"
     );
-    assert_eq!(names(set.definitions()), ["read"], "桩不进声明");
+    assert!(
+        set.definitions().is_empty(),
+        "这个能力面里没有 codemode，桩更不进声明"
+    );
     let stub = set.get("mcp__broken__lookup").expect("桩在");
     let error = stub
         .prepare(serde_json::json!({}), &tool_context(&set))
@@ -1208,6 +1199,7 @@ async fn the_contract_block_is_komo_agents_and_monitor_fails_cleanly_when_unasse
             cwd: "/".into(),
             timeout_minutes: 1,
             resume_after_restart: false,
+            on_exit: false,
             started_at: 0,
             deadline: 60_000,
             state: komo_runtime::durable::harness::MonitorState::Starting,

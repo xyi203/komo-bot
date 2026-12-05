@@ -520,7 +520,7 @@
   "mcp_desc": "External tool servers. Add, change or remove them in the config file; here you see whether they are connected and which tools they offer.",
   "mcp_disconnected_hint": "Disconnected by hand: it won't reconnect on its own, and the model is told it is disconnected if it calls its tools. Click Connect to restore it; it also reconnects when the Gateway restarts.",
   "mcp_exposure_codemode": "Via scripts",
-  "mcp_exposure_direct": "Direct to model",
+  "mcp_exposure_direct": "Direct (the tool table is codemode alone, so same as in-script)",
   "mcp_exposure_hidden": "Hidden",
   "mcp_load_error": "Couldn't load MCP servers: {message}.",
   "mcp_needs_auth_hint": "Click “Sign in” to authorize in your browser, and it connects automatically afterwards; or run {command} in a terminal.",

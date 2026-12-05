@@ -310,6 +310,8 @@ pub(super) struct ExecutionSection {
     pub confirm_timeout_mins: Option<u64>,
     pub max_cost_usd: Option<f64>,
     pub daily_cost_usd: Option<f64>,
+    pub script_timeout_max_secs: Option<u64>,
+    pub worker_script_timeout_max_secs: Option<u64>,
 }
 
 impl ExecutionSection {
@@ -330,6 +332,12 @@ impl ExecutionSection {
                 .unwrap_or(base.confirm_timeout_mins),
             max_cost_usd: self.max_cost_usd,
             daily_cost_usd: self.daily_cost_usd.unwrap_or(base.daily_cost_usd),
+            script_timeout_max_secs: self
+                .script_timeout_max_secs
+                .unwrap_or(base.script_timeout_max_secs),
+            worker_script_timeout_max_secs: self
+                .worker_script_timeout_max_secs
+                .unwrap_or(base.worker_script_timeout_max_secs),
         }
     }
 }

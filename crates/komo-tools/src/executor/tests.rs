@@ -68,23 +68,26 @@ fn names(definitions: Vec<ToolDefinition>) -> Vec<String> {
 /// 撤的原因留着给钩子放桩；同名的挂回来就又在了，原因随之清掉。
 #[test]
 fn a_withdrawn_tool_leaves_the_catalog_with_its_reason_and_comes_back_when_reinstalled() {
-    let executor = ToolExecutor::new(vec![direct("bash")]);
-    let surface = AgentSurface::new(["bash"]);
+    let executor = ToolExecutor::new(vec![direct("codemode")]);
+    let surface = AgentSurface::new(["codemode"]);
 
-    let removed = executor.withdraw(vec![("bash".into(), "MCP 服务器 demo 已从配置移除".into())]);
-    assert_eq!(removed, vec!["bash".to_string()]);
-    assert!(!executor.tool_names().contains(&"bash".to_string()));
+    let removed = executor.withdraw(vec![(
+        "codemode".into(),
+        "MCP 服务器 demo 已从配置移除".into(),
+    )]);
+    assert_eq!(removed, vec!["codemode".to_string()]);
+    assert!(!executor.tool_names().contains(&"codemode".to_string()));
     assert!(executor.definitions_for(&surface).is_empty());
     assert_eq!(
-        executor.withdrawn_reason("bash").as_deref(),
+        executor.withdrawn_reason("codemode").as_deref(),
         Some("MCP 服务器 demo 已从配置移除")
     );
 
     assert_eq!(
-        executor.install(vec![direct("bash")]),
-        vec!["bash".to_string()]
+        executor.install(vec![direct("codemode")]),
+        vec!["codemode".to_string()]
     );
-    assert_eq!(names(executor.definitions_for(&surface)), vec!["bash"]);
+    assert_eq!(names(executor.definitions_for(&surface)), vec!["codemode"]);
     assert!(executor.withdrawn().is_empty());
 }
 
@@ -95,80 +98,44 @@ fn installing_an_existing_name_changes_nothing() {
     assert!(executor.install(vec![direct("read")]).is_empty());
 }
 
+/// 模型的工具表只有 `codemode`（`docs/lean.md` §2.1）：能力面里的其余工具——内置的、MCP 的，
+/// 不论声明为 direct 还是 codemode——都留在能力面里（脚本调得到、`tool://` 读得到），但不进 schema。
 #[test]
-fn the_catalog_renders_a_surface_in_the_surfaces_order() {
-    let executor = ToolExecutor::new(vec![direct("read"), direct("write")]);
-    assert_eq!(names(executor.catalog()), vec!["read", "write"]);
-
-    // 交给模型的 schema 按**能力面**来：面外的工具一个都不出现，顺序听能力面的。
-    let surface = AgentSurface::new(["write", "read"]);
-    assert_eq!(
-        names(executor.definitions_for(&surface)),
-        vec!["write", "read"]
-    );
-    let surface = AgentSurface::new(["write"]);
-    assert_eq!(names(executor.definitions_for(&surface)), vec!["write"]);
-}
-
-/// 只在 codemode 里调的工具（`docs/mcp.md` §3）留在能力面里（`tool://` 读得到），但不进交给
-/// 模型的 schema；没有接 codemode 时服务器段也不列它。
-#[test]
-fn codemode_only_tools_stay_callable_but_out_of_the_schema() {
+fn the_models_tool_table_is_codemode_alone_whatever_the_surface_holds() {
     let executor = ToolExecutor::new(vec![
         direct("read"),
+        direct("bash"),
+        direct("edit"),
+        direct("rg"),
+        direct("write"),
+        direct("task"),
+        direct("codemode"),
+        direct("mcp__demo__echo"),
         Arc::new(Named {
             name: "mcp__demo__bump",
             exposure: ToolExposure::Codemode,
         }),
     ]);
-    let surface = AgentSurface::new(["read", "mcp__demo__bump"]);
-    assert_eq!(names(executor.definitions_for(&surface)), vec!["read"]);
+    let all = [
+        "read",
+        "bash",
+        "edit",
+        "rg",
+        "write",
+        "task",
+        "codemode",
+        "mcp__demo__echo",
+        "mcp__demo__bump",
+    ];
+    let surface = AgentSurface::new(all);
+    assert_eq!(names(executor.definitions_for(&surface)), vec!["codemode"]);
     assert_eq!(
         names(executor.callable_definitions_for(&surface)),
-        vec!["read", "mcp__demo__bump"]
+        all.to_vec()
     );
+    // 能力面里没有 codemode：模型就没有工具。
+    let without = AgentSurface::new(["read", "bash"]);
+    assert!(executor.definitions_for(&without).is_empty());
+    // 没接 codemode 的 worker 时服务器段也不列 MCP 组。
     assert!(executor.namespaces_for(&surface).is_empty());
-}
-
-/// 没有 `bash` 时 `edit` / `write` 的 `then_run` 参数一并摘掉：模型看不见一个注定被拒的参数。
-#[test]
-fn then_run_is_dropped_from_the_schema_without_bash() {
-    #[derive(Debug)]
-    struct WithThenRun;
-
-    #[async_trait::async_trait]
-    impl Tool for WithThenRun {
-        fn definition(&self) -> ToolDefinition {
-            ToolDefinition {
-                name: "write".into(),
-                description: "测试用".into(),
-                parameters: json!({ "type": "object", "properties": { "then_run": {}, "path": {} } }),
-                doc: None,
-            }
-        }
-        async fn prepare(
-            &self,
-            _args: serde_json::Value,
-            _ctx: &ToolContext,
-        ) -> Result<ExecutionPlan, ToolError> {
-            unreachable!()
-        }
-        async fn execute(
-            &self,
-            _plan: ExecutionPlan,
-            _ctx: &ToolContext,
-            _sink: &mut dyn OutputWriter,
-        ) -> Result<ToolOutput, ToolError> {
-            unreachable!()
-        }
-    }
-
-    let executor = ToolExecutor::new(vec![Arc::new(WithThenRun), direct("bash")]);
-    let has_then_run = |surface: &AgentSurface| {
-        executor.definitions_for(surface)[0].parameters["properties"]
-            .get("then_run")
-            .is_some()
-    };
-    assert!(has_then_run(&AgentSurface::new(["write", "bash"])));
-    assert!(!has_then_run(&AgentSurface::new(["write"])));
 }

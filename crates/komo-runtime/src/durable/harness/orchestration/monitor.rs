@@ -117,6 +117,10 @@ pub struct MonitorRecord {
     /// 模型声明脚本只读、重跑无副作用：重启后按原句柄重挂。
     #[serde(default)]
     pub resume_after_restart: bool,
+    /// 只在进程退出时唤醒一次（`monitor start --on-exit`）：中途的输出不交回，结束消息带退出码和
+    /// 输出末尾。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_exit: bool,
     /// 登记时刻与截止时刻（`Line` 时钟，毫秒）。
     pub started_at: i64,
     pub deadline: i64,
@@ -361,6 +365,7 @@ pub(super) struct Request {
     pub cwd: std::path::PathBuf,
     pub timeout_minutes: u64,
     pub resume_after_restart: bool,
+    pub on_exit: bool,
 }
 
 pub(super) async fn start(cx: &Cx<'_>, request: Request) -> Result<(), TaskError> {
@@ -381,6 +386,7 @@ pub(super) async fn start(cx: &Cx<'_>, request: Request) -> Result<(), TaskError
                     cwd: request.cwd,
                     timeout_minutes: request.timeout_minutes,
                     resume_after_restart: request.resume_after_restart,
+                    on_exit: request.on_exit,
                     started_at: now,
                     deadline: now + request.timeout_minutes as i64 * 60_000,
                     state: MonitorState::Starting,
@@ -404,13 +410,20 @@ async fn own_record(cx: &Cx<'_>) -> Result<MonitorRecord, TaskError> {
 }
 
 fn started_reply(record: &MonitorRecord, note: &str) -> Reply {
+    let delivery = if record.on_exit {
+        format!(
+            "进程退出时会以 [监听 #{}「…」已结束] 开头的消息唤醒你一次（中途的输出不交回）。",
+            record.handle()
+        )
+    } else {
+        format!("事件会以 [监听 #{}…] 开头的消息交回。", record.handle())
+    };
     Reply::ok(
         format!(
-            "已开始监听 #{}：{}（最长 {} 分钟）。事件会以 [监听 #{}…] 开头的消息交回。{note}",
+            "已开始监听 #{}：{}（最长 {} 分钟）。{delivery}{note}",
             record.handle(),
             record.title,
             record.timeout_minutes,
-            record.handle()
         ),
         json!({
             "id": record.id,

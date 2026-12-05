@@ -1509,4 +1509,134 @@ mod tests {
         assert_eq!(out.exit_code, Some(0), "{:?}", shell_result(&out));
         assert!(!ws.join("denied.txt").exists());
     }
+
+    /// 三档的可写路径逐档核对（`docs/lean.md` §2.3）：full 整棵树可写、只有受保护路径只读；
+    /// workspace-write 工作目录可写、同级的别的目录与受保护路径不可写、`~/.ssh` 被盖成空；
+    /// read-only 受保护路径与工作目录不可写、`/tmp` 可写。
+    #[tokio::test]
+    async fn each_sandbox_mode_has_exactly_its_own_writable_paths_when_bwrap_is_available() {
+        static HOME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let (ws, sibling, sessions, ssh_home) = (
+            root.join("ws"),
+            root.join("sibling"),
+            root.join("sessions"),
+            root.join("home"),
+        );
+        for path in [&ws, &sibling, &sessions, &ssh_home.join(".ssh")] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        std::fs::write(sessions.join("durable.db"), "keep").unwrap();
+        std::fs::write(ssh_home.join(".ssh/id_ed25519"), "SECRET").unwrap();
+
+        let tool = BashTool::new().protecting(vec![sessions.clone()]);
+        if tool.sandbox.is_none() {
+            eprintln!("这台机器上 bwrap 用不了，跳过");
+            return;
+        }
+        let run = |mode: SandboxMode, command: String| {
+            let (tool, ws) = (&tool, ws.clone());
+            async move {
+                let mut ctx = context(&ws);
+                ctx.sandbox = mode;
+                let mut sink = writer(&ctx);
+                let plan = tool
+                    .prepare(serde_json::json!({ "command": command }), &ctx)
+                    .await
+                    .unwrap();
+                tool.execute(plan, &ctx, &mut sink).await.unwrap()
+            }
+        };
+        let can_write = |path: &Path| format!("(echo x > {} 2>/dev/null)", path.display());
+        let cannot_write = |path: &Path| format!("! {}", can_write(path));
+
+        // full：别的目录可写；受保护的只读。
+        let out = run(
+            SandboxMode::Full,
+            format!(
+                "{} && {} && {}",
+                can_write(&sibling.join("f")),
+                can_write(&ws.join("f")),
+                cannot_write(&sessions.join("durable.db"))
+            ),
+        )
+        .await;
+        assert_eq!(out.exit_code, Some(0), "{:?}", shell_result(&out));
+
+        // workspace-write：工作目录与 /tmp 可写；同级目录、受保护路径不可写；~/.ssh 是空的。
+        let ssh_probe = ssh_home.join(".ssh/id_ed25519");
+        let out = {
+            let _guard = HOME_LOCK.lock().unwrap();
+            let saved = std::env::var_os("HOME");
+            unsafe { std::env::set_var("HOME", &ssh_home) };
+            let out = run(
+                SandboxMode::WorkspaceWrite,
+                format!(
+                    "{} && {} && {} && {} && [ ! -e {} ]",
+                    can_write(&ws.join("f")),
+                    can_write(Path::new("/tmp/komo-bwrap-ws")),
+                    cannot_write(&sibling.join("g")),
+                    cannot_write(&sessions.join("durable.db")),
+                    ssh_probe.display()
+                ),
+            )
+            .await;
+            match saved {
+                Some(value) => unsafe { std::env::set_var("HOME", value) },
+                None => unsafe { std::env::remove_var("HOME") },
+            }
+            out
+        };
+        assert_eq!(out.exit_code, Some(0), "{:?}", shell_result(&out));
+        assert!(ws.join("f").exists() && !sibling.join("g").exists());
+        assert_eq!(
+            std::fs::read_to_string(&ssh_probe).unwrap(),
+            "SECRET",
+            "盖掉 ~/.ssh 不动真文件"
+        );
+
+        // read-only：只有 /tmp 可写。
+        let out = run(
+            SandboxMode::ReadOnly,
+            format!(
+                "{} && {} && {} && {}",
+                can_write(Path::new("/tmp/komo-bwrap-ro")),
+                cannot_write(&ws.join("h")),
+                cannot_write(&sibling.join("h")),
+                cannot_write(&sessions.join("durable.db"))
+            ),
+        )
+        .await;
+        assert_eq!(out.exit_code, Some(0), "{:?}", shell_result(&out));
+        assert!(!ws.join("h").exists());
+        assert_eq!(
+            std::fs::read_to_string(sessions.join("durable.db")).unwrap(),
+            "keep"
+        );
+    }
+
+    /// 可写根来自上下文里标了 `writable` 的根；只读的根（skill、会话输出）不进 bwrap 的可写绑定；
+    /// 一个可写根都没有就退回工作目录。
+    #[test]
+    fn writable_roots_come_from_the_contexts_writable_roots_and_fall_back_to_the_cwd() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = context(dir.path());
+        let ws = ctx.cwd.clone();
+        ctx.roots = vec![
+            komo_kernel::types::tool::WorkspaceRoot {
+                path: ws.clone(),
+                writable: true,
+                label: "workspace".into(),
+            },
+            komo_kernel::types::tool::WorkspaceRoot {
+                path: PathBuf::from("/skills"),
+                writable: false,
+                label: "skill".into(),
+            },
+        ];
+        assert_eq!(writable_roots(&ctx), vec![ws.clone()]);
+        ctx.roots.clear();
+        assert_eq!(writable_roots(&ctx), vec![ws]);
+    }
 }

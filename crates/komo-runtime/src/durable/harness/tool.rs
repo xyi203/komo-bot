@@ -15,8 +15,8 @@
 //! { "phase": "confirm", "arguments": {…}, "plan": {…}, "replay": "unsafe", "askedAt": …, "deadline": … }
 //! ```
 //!
-//! `confirm`（`docs/confirm.md`）：无人值守的 Run 调对外工具，`prepare` 之后先停在这里等操作者答复
-//! （`confirm.rs`），批准了才提交意图；拒绝或到点按没执行收尾。
+//! `confirm`（`docs/confirm.md`）：旧的确认卡。无人值守的 Run 调被点名的对外工具现在直接拒绝
+//! （`call` 里的 `needs_owner`），不再产生这个 checkpoint；这里只剩恢复升级前遗留的（阶段 6 删）。
 //!
 //! # effect sandwich
 //!
@@ -84,8 +84,8 @@ use super::orchestration;
 use super::outcome::{aborted, completed, failed, running};
 use crate::durable::error::TaskError;
 use crate::durable::harness::landing::{
-    INTERRUPTED_TAIL_BYTES, REAP_GRACE, interrupted_message, result_body, store_images,
-    timeout_error,
+    INTERRUPTED_TAIL_BYTES, REAP_GRACE, interrupted_message, result_body, script_timeout_too_long,
+    store_images, timeout_error,
 };
 use crate::durable::kind::TaskKind;
 use crate::durable::runtime::TaskRuntime;
@@ -93,6 +93,9 @@ use crate::durable::tx::EntryDraft;
 use komo_tools::cancel::race;
 use komo_tools::recovery::{ChildProcess, Liveness};
 use komo_tools::tools::codemode::NOT_IN_SCRIPTS;
+
+/// 脚本里的调用比脚本的墙钟上限多给的时间（见 `context`）。
+const NESTED_CALL_SLACK: Duration = Duration::from_secs(30);
 
 /// 输入：模型发起的调用，或 codemode 脚本里的嵌套调用。
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -450,7 +453,14 @@ impl ToolTask {
             mounts: env.mounts.clone(),
             resumed,
             cancel,
-            call_timeout: env.call_timeout,
+            // 脚本里的命令受脚本自己的 `timeout_s` 管，上限随会话类型（worker 的命令最长 2 小时），
+            // 不再另受单次调用时限收紧；多给的 30 秒让脚本的墙钟总是先到，统一用
+            // `[killed after Ns]` 收场，而不是某条命令自己先超时。
+            call_timeout: if nested {
+                env.call_timeout.max(env.script.max) + NESTED_CALL_SLACK
+            } else {
+                env.call_timeout
+            },
             // 脚本等着嵌套调用的结果往下走：转后台只对模型直接发的调用有意义。
             detach_after: if nested { None } else { env.detach_after },
             // 嵌套调用等着脚本往下走，不看插话；顶层调用用 gateway 给的那面旗。
@@ -561,23 +571,18 @@ impl ToolTask {
         if orchestration::handles(&plan.operation) {
             return orchestration::call(self, rt, &set, &call, input.assistant()?, plan).await;
         }
-        // 无人值守的 Run 调对外工具：先等操作者确认（`docs/confirm.md`）。脚本跑在 worker 的墙钟里，
-        // 等不了一张卡，直接拒，让模型到顶层调。
+        // 被点名的对外工具在无人值守的 Run 里不执行：不挂起、不等确认，让模型先问主人，答复唤醒的
+        // 那一轮按有人值守处理（`docs/lean.md` 第二次修订 §2）。
         if tool.outward() && !confirm::attended(&set.env, rt).await? {
-            if call.nested.is_some() {
-                let message = confirm::not_in_scripts(&call.name);
-                return self.settle_unrun(rt, &set, &call, message).await;
-            }
-            let asked_at = rt.now()?;
-            let checkpoint = Checkpoint::Confirm {
-                arguments: call.arguments.clone(),
-                replay: plan.recovery.replay(),
-                plan: Box::new(plan),
-                asked_at,
-                deadline: asked_at + set.env.confirm_timeout.as_millis() as i64,
-            };
-            rt.commit_next(running(encode(&checkpoint))).await?;
-            return Ok(());
+            let message = confirm::needs_owner(&call.name);
+            return self.settle_unrun(rt, &set, &call, message).await;
+        }
+        // 脚本的墙钟上限随会话类型；超过就拒，不悄悄截短（`docs/lean.md` §2.1）。
+        if let Operation::Codemode { timeout_secs, .. } = &plan.operation
+            && *timeout_secs > set.env.script.max.as_secs()
+        {
+            let message = script_timeout_too_long(*timeout_secs, &set.env.script);
+            return self.settle_unrun(rt, &set, &call, message).await;
         }
         self.begin(rt, &set, &call, tool, plan).await
     }
@@ -710,9 +715,14 @@ impl ToolTask {
         let env = &set.env;
         let nested = call.nested.is_some();
         let cancel = CancelToken::new();
-        let ctx = self
+        let mut ctx = self
             .context(env, rt, attempt, resumed, cancel.clone(), nested)
             .await?;
+        // 脚本的墙钟是它自己的 `timeout_s`；脚本里的命令与别的调用用 `context` 算好的那份。
+        if let Operation::Codemode { timeout_secs, .. } = &plan.operation {
+            ctx.call_timeout = Duration::from_secs(*timeout_secs);
+        }
+        let limit = ctx.call_timeout;
         let attempt_ref = attempt_ref(env, conversation, rt.task_id(), attempt);
         let mut writer = env.outputs.begin(&attempt_ref).await.map_err(store_error)?;
         let settings = self.deps.settings();
@@ -751,7 +761,7 @@ impl ToolTask {
             };
             let execution = async {
                 // codemode：脚本在 worker 里跑，里面的每个调用是名下的嵌套任务（`codemode.rs`）。
-                if let Operation::Codemode { code } = &plan.operation {
+                if let Operation::Codemode { code, .. } = &plan.operation {
                     return script::execute(self, rt, set, call, code, &ctx, &mut sink).await;
                 }
                 match plan.then_run {
@@ -774,11 +784,7 @@ impl ToolTask {
                     None => tool.execute(plan.clone(), &ctx, &mut sink).await,
                 }
             };
-            race(
-                &cancel,
-                tokio::time::timeout(env.call_timeout + REAP_GRACE, execution),
-            )
-            .await
+            race(&cancel, tokio::time::timeout(limit + REAP_GRACE, execution)).await
         };
         let elapsed_ms = started.elapsed().as_millis() as u64;
         stop.cancel();
@@ -796,7 +802,7 @@ impl ToolTask {
             return Err(TaskError::new("the tool call was cancelled"));
         };
         let outcome = match executed {
-            Err(_elapsed) => Err(timeout_error(&plan, env.call_timeout)),
+            Err(_elapsed) => Err(timeout_error(&plan, limit)),
             Ok(result) => result,
         };
         let mut body = result_body(&outcome);
@@ -1006,7 +1012,12 @@ impl ToolTask {
                 tracing::warn!(task = %rt.task_id(), %error, "读不出中断前的部分输出");
                 InterruptedOutput::default()
             });
-        let message = interrupted_message(&call.name, &left);
+        let message = if matches!(plan.operation, Operation::Codemode { .. }) {
+            // 脚本不重放：等名下的嵌套任务落下结果，把已执行的子调用清单交给模型。
+            script::interrupted(rt, &set).await?
+        } else {
+            interrupted_message(&call.name, &left)
+        };
         let body = ToolResultBody {
             status: ToolResultStatus::Uncertain,
             result: json!({

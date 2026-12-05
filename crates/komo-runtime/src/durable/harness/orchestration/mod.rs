@@ -507,6 +507,7 @@ pub(super) async fn call(
             title,
             timeout_minutes,
             resume_after_restart,
+            on_exit,
         } => {
             let cwd = plan.cwd.unwrap_or_else(|| PathBuf::from("."));
             monitor::start(
@@ -517,6 +518,7 @@ pub(super) async fn call(
                     cwd,
                     timeout_minutes,
                     resume_after_restart,
+                    on_exit,
                 },
             )
             .await

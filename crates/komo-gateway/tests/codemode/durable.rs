@@ -11,8 +11,17 @@ use super::tool_results;
 
 /// 跑一段脚本，交回模型看到的那条工具结果。
 async fn run_script(home: &Home, code: &str) -> (Gw, Arc<FakeLlm>, String) {
+    run_script_with(
+        home,
+        serde_json::json!({ "description": "测试脚本", "code": code }),
+    )
+    .await
+}
+
+/// 同上，模型给的参数原样（可带 `timeout_s`）。
+async fn run_script_with(home: &Home, arguments: serde_json::Value) -> (Gw, Arc<FakeLlm>, String) {
     let llm = FakeLlm::new(vec![vec![
-        call_round(1, "pc-1", "codemode", serde_json::json!({ "code": code })),
+        call_round(1, "pc-1", "codemode", arguments),
         text_round(2, "好了"),
     ]]);
     let gw = home.start(Arc::clone(&llm)).await;
@@ -57,25 +66,25 @@ text(hits.join("\n"));
     assert_eq!(tool_results(&llm).len(), 1, "脚本里的两次读不进模型的消息");
 }
 
-/// 照 pi：`write` / `edit` 在脚本里能调，两个 `write` 也能并发发出；改动不因脚本后面的步骤回滚。
+/// `$` 与 `edit` 在脚本里能调，两条 shell 写文件也能并发发出；改动不因脚本后面的步骤回滚。
 #[tokio::test]
-async fn writes_and_edits_inside_a_script_land_including_two_in_parallel() {
+async fn shell_writes_and_edits_inside_a_script_land_including_two_in_parallel() {
     let home = Home::new();
     std::fs::create_dir_all(home.workspace()).unwrap();
     let code = r#"
 const rs = await Promise.allSettled([
-  tools.write({ path: "a.txt", content: "alpha\n" }),
-  tools.write({ path: "b.txt", content: "beta\n" }),
+  $`printf 'alpha\n' > a.txt`,
+  $`printf 'beta\n' > b.txt`,
 ]);
 text(rs.map((r) => r.status === "fulfilled"));
-const e = await tools.edit({ path: "a.txt", edits: [{ match_text: "alpha", replace_text: "ALPHA" }] });
+const e = await edit({ path: "a.txt", edits: [{ match_text: "alpha", replace_text: "ALPHA" }] });
 text(e.status);
 "#;
     let (_, _, result) = run_script(&home, code).await;
     assert!(result.contains("true,\n  true"), "{result}");
     assert!(result.contains("completed"), "{result}");
     assert!(
-        result.contains("调用了 3 次工具：write×2、edit×1"),
+        result.contains("调用了 3 次工具：bash×2、edit×1"),
         "{result}"
     );
     let read = |name: &str| std::fs::read_to_string(home.workspace().join(name)).unwrap();
@@ -102,14 +111,17 @@ try {
 } catch (error) {
   text("refused: " + (error as Error).message);
 }
-text([TOOLS.includes("task"), TOOLS.includes("write")]);
+text([TOOLS.includes("task"), TOOLS.includes("write"), TOOLS.includes("rg"), TOOLS.includes("bash")]);
 "#;
     let (_, _, result) = run_script(&home, code).await;
     assert!(
         result.contains("refused: ") && result.contains("没有叫 task 的工具"),
         "{result}"
     );
-    assert!(result.contains("false,\n  true"), "{result}");
+    assert!(
+        result.contains("false,\n  false,\n  false,\n  true"),
+        "{result}"
+    );
 }
 
 /// 工作区外的读取在脚本里照样放行（D8：内层只看计划是不是只读，与 auto 一致），不会停下来等人。
@@ -126,12 +138,44 @@ async fn a_read_outside_the_workspace_is_allowed_inside_a_script() {
     assert!(result.contains("read: 外面那一行"), "{result}");
 }
 
-/// 死循环到 `call_timeout_secs` 被杀，Run 照常收尾。
+/// 死循环跑到 `timeout_s` 被杀：Run 照常收尾，结果带 `[killed after Ns]` 与下一步。
 #[tokio::test]
-async fn a_runaway_script_is_killed_at_the_call_timeout() {
-    let home = Home::with_config(&config_toml("[execution]\ncall_timeout_secs = 2\n"));
-    let (_, _, result) = run_script(&home, "while (true) {}").await;
-    assert!(result.contains("脚本超时"), "{result}");
+async fn a_runaway_script_is_killed_at_its_timeout_s() {
+    let home = Home::new();
+    let (_, _, result) = run_script_with(
+        &home,
+        serde_json::json!({ "description": "死循环", "code": "text('开始');\nwhile (true) {}", "timeout_s": 2 }),
+    )
+    .await;
+    assert!(result.contains("[killed after 2s]"), "{result}");
+    assert!(
+        result.contains("开始"),
+        "被杀之前的输出要还给模型：{result}"
+    );
+}
+
+/// `timeout_s` 超过 home 会话的上限：脚本不运行，报错写明上限和更久的做法。
+#[tokio::test]
+async fn a_timeout_beyond_the_home_cap_is_refused_with_the_next_step() {
+    let home = Home::with_config(&config_toml("[execution]\nscript_timeout_max_secs = 30\n"));
+    let (_, _, result) = run_script_with(
+        &home,
+        serde_json::json!({ "description": "太久", "code": "text('不该跑')", "timeout_s": 31 }),
+    )
+    .await;
+    assert!(result.contains("超过 home 会话的上限 30 秒"), "{result}");
+    assert!(result.contains("komo monitor start --on-exit"), "{result}");
+    assert!(!result.contains("不该跑"), "{result}");
+}
+
+/// 缺 `description`：参数被拒，脚本没有运行。
+#[tokio::test]
+async fn a_script_without_a_description_is_refused() {
+    let home = Home::new();
+    let (_, _, result) =
+        run_script_with(&home, serde_json::json!({ "code": "text('不该跑')" })).await;
+    assert!(result.contains("description"), "{result}");
+    assert!(!result.contains("不该跑"), "{result}");
 }
 
 #[tokio::test]

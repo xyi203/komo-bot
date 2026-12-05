@@ -55,7 +55,7 @@ pub use confirm::{CONFIRM_KIND, ConfirmAnswer, ConfirmVerdict, confirm_address, 
 pub use generation::GenerationTask;
 pub use hooks::{
     AgentHooks, AgentSetup, ContextRequest, HarnessDeps, HarnessSettings, HookError, PromptSection,
-    QueueMode, RetryPolicy, RunBudget, ToolEnv, ToolSet,
+    QueueMode, RetryPolicy, RunBudget, ScriptLimits, ToolEnv, ToolSet,
 };
 pub use inbox::{InboxItem, InboxState, InputEntry, SubmissionDraft, WhenBusy, WriteDraft};
 pub use live::{

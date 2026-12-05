@@ -31,6 +31,9 @@ pub struct MonitorArgs {
     /// 脚本只读、重跑无副作用：Gateway 重启后自动重挂。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub resume_after_restart: bool,
+    /// 只在进程退出时唤醒一次，中途的输出不交回。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_exit: bool,
 }
 
 #[derive(Debug, Default)]
@@ -80,6 +83,10 @@ impl Tool for MonitorTool {
                     "resume_after_restart": {
                         "type": "boolean",
                         "description": "脚本只读、重跑无副作用时设 true：Gateway 重启后自动重挂；默认 false"
+                    },
+                    "on_exit": {
+                        "type": "boolean",
+                        "description": "true = 只在进程退出时唤醒你一次（带退出码和输出末尾），中途的输出不交回；用来等一条跑得久的命令跑完。默认 false"
                     }
                 },
                 "required": ["command", "title"],
@@ -132,6 +139,7 @@ impl Tool for MonitorTool {
                 title: args.title.trim().to_string(),
                 timeout_minutes: clamp_minutes(args.timeout_minutes),
                 resume_after_restart: args.resume_after_restart,
+                on_exit: args.on_exit,
             },
             run: Some(ctx.run.clone()),
             tool_call: Some(ctx.call.clone()),
@@ -268,6 +276,7 @@ mod tests {
             title,
             timeout_minutes,
             resume_after_restart,
+            on_exit,
         } = &plan.operation
         else {
             panic!("{:?}", plan.operation)
@@ -276,6 +285,7 @@ mod tests {
         assert_eq!(title, "MR !12 流水线");
         assert_eq!(*timeout_minutes, MAX_MONITOR_MINUTES);
         assert!(!resume_after_restart, "默认不自动重挂");
+        assert!(!on_exit, "默认每批输出都唤醒");
         assert_eq!(plan.cwd.as_deref(), Some(ctx.cwd.as_path()));
         assert_eq!(plan.recovery, RecoveryMode::VerifyTarget);
     }
@@ -306,6 +316,41 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[tokio::test]
+    async fn on_exit_is_opt_in_and_only_declared_ones_enter_the_plan_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = context(dir.path());
+        let plan = MonitorTool::new()
+            .prepare(
+                serde_json::json!({ "command": "make test", "title": "t", "on_exit": true }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            plan.operation,
+            Operation::Monitor { on_exit: true, .. }
+        ));
+        assert_eq!(
+            serde_json::to_value(&plan.operation).unwrap()["on_exit"],
+            true
+        );
+
+        let plain = MonitorTool::new()
+            .prepare(
+                serde_json::json!({ "command": "make test", "title": "t" }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert!(
+            serde_json::to_value(&plain.operation)
+                .unwrap()
+                .get("on_exit")
+                .is_none()
+        );
     }
 
     #[tokio::test]

@@ -76,6 +76,8 @@ area:  active → retired →（reopen）active
 | `komo area retire ID` / `reopen ID` | 不再管 / 重开 | active / retired |
 | `komo area list [--all]` / `show ID` | 清单 / 详情 | — |
 
+> **以上 `komo area` 五行：lean 起这一组命令已删**（`docs/lean.md` §2.2：area 并进 automation；有定时的转成 automation，没有的用 `komo automation migrate-areas` 列出来交主人决定），保留作历史。
+
 - `list` 默认只列未结案的，`--all` 带上结案的。一条一行：`id@版本 状态 标题`，goal 另带下一步或在等什么、截止日期与"已超期"，area 另带标准。
 - 状态不允许的操作报错并说明当前状态，不静默忽略。状态没变（对 `parked` 再 park）返回原样、不升版。
 - 所有改动都可带 `--revision N`（预期版本，不符报冲突）；不带就按当前版本改。事项由 Agent 频繁推进，每次都要先查版本只会多一轮，冲突的代价也小（改的是一行清单）。

@@ -364,8 +364,6 @@
   "goal_more": "更多",
   "goal_new_description": "说明（可不填）",
   "goal_new_description_hint": "这件事是什么、到点要做什么",
-  "goal_new_ongoing": "没有终点，一直做下去",
-  "goal_new_ongoing_hint": "这样的目标不能完成，只能不再追踪（比如每周的告警值班轮换）。",
   "goal_new_placeholder": "例：这周把 owl 的发布观察做完",
   "goal_new_title": "新建目标",
   "goal_notify_always": "每次都告诉我",

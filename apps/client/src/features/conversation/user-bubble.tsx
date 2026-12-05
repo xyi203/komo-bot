@@ -3,6 +3,14 @@ import { formatStamp } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { AttachmentList, splitAttachments } from "./attachments";
 
+export function WakeNotice({ header, text, className }: { header: string; text: string; className?: string }) {
+  return (
+    <p title={text} className={cn("mb-3.5 truncate text-label text-faint", className)}>
+      {header}
+    </p>
+  );
+}
+
 export function UserBubble({ text, at, standalone = false }: { text: string; at?: string; standalone?: boolean }) {
   const { attachments, text: words } = splitAttachments(text);
   return (

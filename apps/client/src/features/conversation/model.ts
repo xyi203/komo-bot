@@ -1,3 +1,4 @@
+import type { NestedCallView } from "@komo/api";
 import type { WireEvent } from "@komo/protocol";
 import {
   injectedUses,
@@ -25,6 +26,8 @@ export interface Call {
   preview?: string;
   /** 结果事件的 id：对话里"查看"用它跳到轨迹里这一条。 */
   resultEvent?: string;
+  /** codemode 嵌套子调用（直播来自 SSE `nested_calls`，已完成的来自 `tool.result.body.result.calls`）。 */
+  nested?: NestedCallView[];
 }
 
 export type ProcessItem =
@@ -72,7 +75,7 @@ export interface View {
   model: string | null;
 }
 
-export function foldEvents(events: readonly WireEvent[]): View {
+export function foldEvents(events: readonly WireEvent[], liveNested?: Readonly<Record<string, NestedCallView[]>>): View {
   const view: View = {
     items: [],
     turns: new Map(),
@@ -84,6 +87,12 @@ export function foldEvents(events: readonly WireEvent[]): View {
     model: null,
   };
   for (const event of events) apply(view, event);
+  if (liveNested) {
+    for (const [id, nested] of Object.entries(liveNested)) {
+      const call = view.calls.get(id);
+      if (call && !call.nested?.length) call.nested = nested;
+    }
+  }
   return view;
 }
 
@@ -186,6 +195,7 @@ function apply(view: View, event: WireEvent): void {
         call.ms = d.elapsed_ms;
         call.preview = d.preview;
         call.resultEvent = event.event_id;
+        if (Array.isArray(d.body?.result?.calls)) call.nested = d.body.result.calls;
       }
       break;
     }

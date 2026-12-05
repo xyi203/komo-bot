@@ -25,6 +25,7 @@ import { setStreamStatus } from "@/lib/stream-status";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { ChatLayout, SkeletonThread } from "./chat-layout";
+import { WaitingPopover } from "./waiting-popover";
 
 const NO_INTERVENTIONS: readonly InterventionSummary[] = [];
 
@@ -40,7 +41,7 @@ function SessionBody({ sessionId, main }: { sessionId: string; main: boolean }) 
   const sessions = useSessions(true);
   const chats = useChats();
   const pendingInterventions = useInterventions();
-  const { events, status, error, delta, stream, reload } = useSessionEvents(sessionId);
+  const { events, status, error, delta, nestedCalls, stream, reload } = useSessionEvents(sessionId);
   const models = useModels();
   const changesQuery = useSessionChanges(sessionId);
   const trace = useTraceUi();
@@ -70,7 +71,7 @@ function SessionBody({ sessionId, main }: { sessionId: string; main: boolean }) 
       setRestoring(false);
     }
   };
-  const view = useMemo(() => (events ? foldEvents(events) : undefined), [events]);
+  const view = useMemo(() => (events ? foldEvents(events, nestedCalls) : undefined), [events, nestedCalls]);
   const { pending, send, retry, stop } = useSend(sessionId, events, view?.runs ?? new Map());
   const kids = useMemo(() => (sessions.data ?? []).filter((s) => s.kind === "task" && s.home === sessionId && isLive(s)), [sessions.data, sessionId]);
 
@@ -196,6 +197,7 @@ function SessionBody({ sessionId, main }: { sessionId: string; main: boolean }) 
         corner={
           <>
             <SessionUsageTag total={context.total} win={context.win} cost={summary?.cost} />
+            <WaitingPopover sessionId={sessionId} kids={kids} />
             {goal && (
               <Link
                 to="/goals/$id"

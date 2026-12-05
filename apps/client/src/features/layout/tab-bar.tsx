@@ -26,7 +26,7 @@ export function TabBar() {
   const { problem, label: settingsLabel } = useSettingsProblem();
   const dot = "absolute top-2 left-1/2 ml-2.5 size-2 rounded-full shadow-[0_0_0_2px_var(--color-ground)]";
   return (
-    <nav aria-label={m.nav_label()} className="grid shrink-0 grid-cols-5 border-t border-border bg-ground pb-[env(safe-area-inset-bottom)]">
+    <nav aria-label={m.nav_label()} className="grid shrink-0 grid-cols-6 border-t border-border bg-ground pb-[env(safe-area-inset-bottom)]">
       <Tab to="/chats" icon="chat" text={m.nav_chats()} label={waiting > 0 ? m.nav_chats_waiting({ count: waiting }) : m.nav_chats()} active={isChatPath(pathname)}>
         {waiting > 0 && (
           <span
@@ -42,6 +42,7 @@ export function TabBar() {
         {m.nav_search()}
       </button>
       <Tab to="/goals" icon="target" text={m.nav_goals()} label={m.nav_goals()} active={pathname.startsWith("/goals")} />
+      <Tab to="/automations" icon="clock" text={m.nav_automations()} label={m.nav_automations()} active={pathname.startsWith("/automations")} />
       <Tab to="/memory" icon="leaf" text={m.nav_memory()} label={m.nav_memory()} active={pathname.startsWith("/memory")} />
       <button type="button" aria-label={settingsLabel} aria-pressed={settingsOpen} onClick={() => openSettings()} className={cn(item, settingsOpen && on)}>
         <Icon name="gear" />

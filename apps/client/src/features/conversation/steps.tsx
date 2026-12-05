@@ -1,15 +1,17 @@
+import type { NestedCallView } from "@komo/api";
 import { useState, type ReactNode } from "react";
 import { CopyButton } from "@/components/copy-button";
 import { Icon, type IconName } from "@/components/icon";
 import { Markdown } from "@/components/markdown";
 import { Spinner } from "@/components/spinner";
+import { formatMs } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import type { Call } from "./model";
 import { callBad, callBusy, callDetail, categoryOf, groupSummary, thinkPreview, type Category, type Segment, type Step } from "./process";
 import { useConversation } from "./context";
 
-const CATEGORY_ICON: Record<Category, IconName> = {
+export const CATEGORY_ICON: Record<Category, IconName> = {
   thinking: "think",
   read: "eye",
   search: "search",
@@ -18,6 +20,9 @@ const CATEGORY_ICON: Record<Category, IconName> = {
   commands: "term",
   code: "code",
   subagents: "branch",
+  waiting: "clock",
+  items: "target",
+  memory: "leaf",
   tools: "plug",
 };
 
@@ -31,6 +36,9 @@ const LIVE: Record<Category, () => string> = {
   commands: () => m.cat_commands_live(),
   code: () => m.cat_code_live(),
   subagents: () => m.cat_subagents_live(),
+  waiting: () => m.cat_waiting_live(),
+  items: () => m.cat_items_live(),
+  memory: () => m.cat_memory_live(),
   tools: () => m.cat_tools_live(),
 };
 const DONE: Record<Category, [lead: () => string, then: () => string, and: () => string]> = {
@@ -42,6 +50,9 @@ const DONE: Record<Category, [lead: () => string, then: () => string, and: () =>
   commands: [() => m.cat_commands_done(), () => m.cat_commands_done_then(), () => m.cat_commands_done_and()],
   code: [() => m.cat_code_done(), () => m.cat_code_done_then(), () => m.cat_code_done_and()],
   subagents: [() => m.cat_subagents_done(), () => m.cat_subagents_done_then(), () => m.cat_subagents_done_and()],
+  waiting: [() => m.cat_waiting_done(), () => m.cat_waiting_done_then(), () => m.cat_waiting_done_and()],
+  items: [() => m.cat_items_done(), () => m.cat_items_done_then(), () => m.cat_items_done_and()],
+  memory: [() => m.cat_memory_done(), () => m.cat_memory_done_then(), () => m.cat_memory_done_and()],
   tools: [() => m.cat_tools_done(), () => m.cat_tools_done_then(), () => m.cat_tools_done_and()],
 };
 
@@ -53,6 +64,8 @@ const TOOL_TITLE: Record<string, () => string> = {
   edit: () => m.tool_edit(),
   codemode: () => m.tool_codemode(),
   task: () => m.tool_task(),
+  monitor: () => m.tool_monitor(),
+  monitor_stop: () => m.tool_monitor_stop(),
 };
 
 /** 组标题的文字：结束的按类别次数降序取前三（两类用"并"连、三类用逗号、多于三类末尾加"等"），在跑的写当前在跑的那一类。 */
@@ -122,12 +135,20 @@ function StepRow({ step }: { step: Step }) {
   }
   const call = step.call;
   const busy = callBusy(call);
+  const codemodeDescription =
+    call.name === "codemode" && typeof call.args.description === "string" ? call.args.description.trim() : "";
   return (
     <div>
       <button type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)} className={stepHead}>
-        <Icon name={CATEGORY_ICON[categoryOf(call.name)]} />
-        <Verb>{(TOOL_TITLE[call.name] ?? (() => m.tool_generic()))()}</Verb>
-        <span className="min-w-0 flex-1 truncate text-faint">{callDetail(call)}</span>
+        <Icon name={CATEGORY_ICON[categoryOf(call)]} />
+        {codemodeDescription ? (
+          <span className="min-w-0 flex-1 truncate text-text">{codemodeDescription}</span>
+        ) : (
+          <>
+            <Verb>{(TOOL_TITLE[call.name] ?? (() => m.tool_generic()))()}</Verb>
+            <span className="min-w-0 flex-1 truncate text-faint">{callDetail(call)}</span>
+          </>
+        )}
         <span className="shrink-0 text-small">
           {busy ? <Spinner small /> : callBad(call) ? <span className="text-negative">{call.status === "failed" ? m.call_failed() : m.call_uncertain()}</span> : null}
         </span>
@@ -141,38 +162,107 @@ function Verb({ children }: { children: ReactNode }) {
   return <span className="shrink-0 after:ml-2 after:text-faint after:content-['·']">{children}</span>;
 }
 
-/** 展开的一次调用：命令（可复制）在上，输出在下；"查看"跳到轨迹里这一条的详情。 */
+function nestedDetail(nc: NestedCallView): string {
+  if (nc.args && typeof nc.args === "object" && !Array.isArray(nc.args)) {
+    return callDetail({ name: nc.tool, args: nc.args as Record<string, unknown> });
+  }
+  if (typeof nc.args === "string" && nc.args.trim()) return nc.args.replace(/\s+/g, " ").trim();
+  return nc.tool;
+}
+
+function NestedCallsList({ calls }: { calls: readonly NestedCallView[] }) {
+  return (
+    <ul className="m-0 list-none bg-surface p-0 shadow-[inset_0_1px_0_var(--color-rule)]">
+      {calls.map((nc) => {
+        const cat = categoryOf({ name: nc.tool, args: nc.args });
+        const running = nc.state === "planned" || nc.state === "started";
+        const bad = nc.state === "failed" || nc.state === "uncertain";
+        const detail = nestedDetail(nc);
+        const label = (TOOL_TITLE[nc.tool] ?? (() => nc.tool))();
+        return (
+          <li key={nc.id} className="border-t border-rule px-3.5 py-1.5 pl-7 first:border-t-0">
+            <div className="flex items-center gap-2 text-small">
+              <Icon name={CATEGORY_ICON[cat]} className="size-3.5 text-faint" />
+              <span className="shrink-0 font-mono text-muted">{label}</span>
+              {detail !== nc.tool && <span className="min-w-0 flex-1 truncate font-mono text-faint">{detail}</span>}
+              <span className="ml-auto shrink-0 text-faint tabular-nums">
+                {running ? (
+                  <Spinner small />
+                ) : bad ? (
+                  <span className="text-negative">{nc.state === "failed" ? m.call_failed() : m.call_uncertain()}</span>
+                ) : nc.elapsed_ms != null ? (
+                  formatMs(nc.elapsed_ms)
+                ) : null}
+              </span>
+            </div>
+            {nc.error && <p className="mt-0.5 mb-0 pl-5.5 text-small leading-4.5 break-words text-negative">{nc.error}</p>}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/** 展开的一次调用：命令（可复制）在上，codemode 脚本默认折叠、下面列子调用与输出；"查看"跳到轨迹里这一条。 */
 function CallCard({ call }: { call: Call }) {
   const { inspect } = useConversation();
+  const [scriptOpen, setScriptOpen] = useState(false);
   const args = call.args;
+  const isCodemode = call.name === "codemode";
   const command =
     call.name === "bash" ? String(args.command ?? "")
-    : call.name === "codemode" ? String(args.code ?? args.script ?? "")
+    : isCodemode ? String(args.code ?? args.script ?? "")
     : JSON.stringify(args, null, 2);
   const lines = (call.preview ?? "").split("\n");
   const meta = [lines.shift()?.replace(/^\[|\]$/g, "")];
   if (/^exit=/.test(lines[0] ?? "")) meta.push(lines.shift());
   const output = lines.join("\n").replace(/^\n+/, "").trimEnd();
   const busy = callBusy(call);
+  const nested = call.nested ?? [];
   const pad = "px-3.5 pl-7";
   return (
     <>
       <div className="mt-0.5 mb-1.5 ml-6 overflow-hidden rounded-control bg-raised max-[600px]:ml-0">
-        <div className="grid grid-cols-[6px_auto_minmax(0,1fr)_26px] items-start gap-2.5 py-2 pr-1.5 pl-3">
-          <span
-            aria-hidden="true"
-            className={cn("mt-[7px] size-1.5 rounded-full bg-control", busy && "animate-breathe bg-accent", callBad(call) && "bg-negative")}
-          />
-          <span className="font-mono text-small leading-5 text-faint">{call.name}</span>
-          <pre className="m-0 max-h-40 overflow-auto font-mono text-small leading-5 break-words whitespace-pre-wrap text-text">{command}</pre>
-          <CopyButton text={command} label={m.call_copy_command()} />
-        </div>
+        {isCodemode ? (
+          <div className="flex items-center gap-2.5 py-1.5 pr-1.5 pl-3">
+            <span
+              aria-hidden="true"
+              className={cn("size-1.5 shrink-0 rounded-full bg-control", busy && "animate-breathe bg-accent", callBad(call) && "bg-negative")}
+            />
+            <button
+              type="button"
+              aria-expanded={scriptOpen}
+              onClick={() => setScriptOpen((v) => !v)}
+              className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left text-small text-faint hover:text-text"
+            >
+              <Icon name={scriptOpen ? "chev-up" : "down"} className="size-3.5 shrink-0" />
+              <span>{scriptOpen ? m.call_hide_script() : m.call_show_script()}</span>
+            </button>
+            <CopyButton text={command} label={m.call_copy_command()} />
+          </div>
+        ) : (
+          <div className="grid grid-cols-[6px_auto_minmax(0,1fr)_26px] items-start gap-2.5 py-2 pr-1.5 pl-3">
+            <span
+              aria-hidden="true"
+              className={cn("mt-[7px] size-1.5 rounded-full bg-control", busy && "animate-breathe bg-accent", callBad(call) && "bg-negative")}
+            />
+            <span className="font-mono text-small leading-5 text-faint">{call.name}</span>
+            <pre className="m-0 max-h-40 overflow-auto font-mono text-small leading-5 break-words whitespace-pre-wrap text-text">{command}</pre>
+            <CopyButton text={command} label={m.call_copy_command()} />
+          </div>
+        )}
+        {isCodemode && scriptOpen && (
+          <pre className={cn("m-0 max-h-60 overflow-auto py-2 pr-3 font-mono text-small leading-5 break-words whitespace-pre-wrap text-text shadow-[inset_0_1px_0_var(--color-rule)]", pad)}>
+            {command}
+          </pre>
+        )}
+        {nested.length > 0 && <NestedCallsList calls={nested} />}
         {output ? (
           <pre className={cn("m-0 max-h-70 overflow-auto bg-surface py-2.5 font-mono text-small leading-5 whitespace-pre text-muted shadow-[inset_0_1px_0_var(--color-rule)]", pad)}>
             {output}
           </pre>
         ) : (
-          busy && <p className={cn("m-0 py-1.5 pb-2 text-small leading-[18px] text-faint", pad)}>{m.call_no_output()}</p>
+          busy && nested.length === 0 && <p className={cn("m-0 py-1.5 pb-2 text-small leading-[18px] text-faint", pad)}>{m.call_no_output()}</p>
         )}
         {call.preview && (
           <p className={cn("m-0 py-1.5 pb-2 text-small leading-[18px] text-faint shadow-[inset_0_1px_0_var(--color-rule)]", pad)}>

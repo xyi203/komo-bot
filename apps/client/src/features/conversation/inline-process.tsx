@@ -5,8 +5,9 @@ import { segments } from "./process";
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/icon";
 import { cn } from "@/lib/utils";
+import { wakeHeaderOf } from "./events";
 import { StepsFold } from "./steps";
-import { UserBubble } from "./user-bubble";
+import { UserBubble, WakeNotice } from "./user-bubble";
 
 /**
  * 一轮的过程放进回复里，照 Claude Desktop 的做法：思考与工具调用按时间顺序排在回复上方，
@@ -35,9 +36,16 @@ export function InlineProcess({ turn, streaming, thinking = "" }: { turn: Turn; 
         ) : part.kind === "text" ? (
           <Markdown key={part.id} text={part.text} className="process-in my-3" />
         ) : part.kind === "steer" ? (
-          <div key={part.id} className="process-in my-4">
-            <UserBubble text={part.text} at={part.at} />
-          </div>
+          (() => {
+            const wake = wakeHeaderOf(part.text);
+            return wake ? (
+              <WakeNotice key={part.id} header={wake} text={part.text} className="process-in my-2" />
+            ) : (
+              <div key={part.id} className="process-in my-4">
+                <UserBubble text={part.text} at={part.at} />
+              </div>
+            );
+          })()
         ) : null,
       )}
       {thinkingLive && <LiveThinking text={thinking} answering={streaming} />}

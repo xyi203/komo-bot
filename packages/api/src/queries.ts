@@ -25,6 +25,7 @@ import {
 } from "./actions";
 import { get } from "./http";
 import { keys } from "./keys";
+import type { NestedCallView } from "./lean-types";
 import { subscribeSession, type StreamState } from "./sse";
 import type { SessionTree } from "./types";
 
@@ -187,7 +188,7 @@ function sideRefresher(queryClient: QueryClient) {
   const schedule = () => {
     clearTimeout(timer);
     timer = setTimeout(() => {
-      for (const key of [keys.sessions.all, keys.chats, keys.matters, keys.interventions]) {
+      for (const key of [keys.sessions.all, keys.chats, keys.matters, keys.interventions, keys.automations]) {
         void queryClient.invalidateQueries({ queryKey: key });
       }
     }, 400);
@@ -237,6 +238,7 @@ export function useSessionEvents(session: string) {
   });
 
   const [delta, setDelta] = useState<Delta | null>(null);
+  const [nestedCalls, setNestedCalls] = useState<Record<string, NestedCallView[]>>({});
   const [stream, setStream] = useState<StreamState>("connecting");
   const ready = query.isSuccess;
 
@@ -270,7 +272,20 @@ export function useSessionEvents(session: string) {
             return { events: [...previous.events, event], next: event.seq };
           });
           if (event.type === "message.assistant" || TERMINAL.test(event.type)) setDelta(null);
+          if (event.type === "tool.result") {
+            const data = event.data as { call_id?: string; body?: { result?: { calls?: unknown[] } } } | undefined;
+            if (data?.call_id && Array.isArray(data.body?.result?.calls)) {
+              const callId = data.call_id;
+              setNestedCalls((current) => {
+                if (!(callId in current)) return current;
+                const next = { ...current };
+                delete next[callId];
+                return next;
+              });
+            }
+          }
           if (TERMINAL.test(event.type)) {
+            setNestedCalls({});
             void queryClient.invalidateQueries({ queryKey: keys.session(session).tree });
             if (event.run_id && event.type !== "run.abandoned") void mergeRunChanges(queryClient, session, event.run_id);
           }
@@ -284,6 +299,9 @@ export function useSessionEvents(session: string) {
               ? { ...current, text: current.text + piece.text, thinking: current.thinking + thinking }
               : { run: piece.run, round: piece.round, text: piece.text, thinking },
           );
+        } else if (frame.event === "nested_calls") {
+          const { call, calls } = frame.data;
+          setNestedCalls((current) => ({ ...current, [call]: calls as NestedCallView[] }));
         }
       },
     });
@@ -299,6 +317,7 @@ export function useSessionEvents(session: string) {
     if (current.current !== session) {
       current.current = session;
       setDelta(null);
+      setNestedCalls({});
     }
   }, [session]);
 
@@ -308,6 +327,7 @@ export function useSessionEvents(session: string) {
     status,
     error: query.error,
     delta,
+    nestedCalls,
     stream,
     reload: () => void query.refetch(),
   };

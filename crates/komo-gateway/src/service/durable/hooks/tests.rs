@@ -1498,6 +1498,7 @@ fn tool_context(set: &komo_runtime::durable::harness::ToolSet) -> ToolContext {
         detach_after: None,
         interjected: InterjectSignal::new(),
         conversation: true,
+        sandbox: set.env.sandbox,
     }
 }
 
@@ -1788,4 +1789,86 @@ async fn a_durable_turn_runs_on_the_hooks_prompt_tools_and_model() {
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[1].system_prompt, requests[0].system_prompt);
     assert_eq!(requests[1].tools, requests[0].tools);
+}
+
+#[tokio::test]
+async fn tool_env_sandbox_follows_the_executing_agents_profile() {
+    use komo_kernel::types::agent::SandboxMode;
+
+    let config = r#"
+default_agent = "assistant"
+
+[agents.assistant]
+sandbox = "full"
+
+[agents.coder]
+sandbox = "workspace-write"
+
+[agents.scout]
+sandbox = "read-only"
+
+[model.main]
+type = "completion"
+api_backend = "responses"
+base_url = "https://llm.example.com/v1"
+model = "gpt-test"
+api_key_env = "KOMO_LLM_API_KEY"
+
+[models]
+default = "main"
+
+[memory]
+enabled = false
+"#;
+    let world = World::new(config, FakeLlm::new(vec![])).await;
+    let hooks = world.hooks();
+
+    let conv_default = world.conversation(None).await;
+    assert_eq!(
+        hooks.tools(conv_default).await.unwrap().env.sandbox,
+        SandboxMode::Full
+    );
+
+    let conv_coder = world.conversation(Some(agent("coder"))).await;
+    assert_eq!(
+        hooks.tools(conv_coder).await.unwrap().env.sandbox,
+        SandboxMode::WorkspaceWrite
+    );
+
+    let conv_scout = world.conversation(Some(agent("scout"))).await;
+    assert_eq!(
+        hooks.tools(conv_scout).await.unwrap().env.sandbox,
+        SandboxMode::ReadOnly
+    );
+
+    // 未覆盖 komo.agent 的任务沿用父的档位；自带 komo.agent 的任务按接手方的档位跑。
+    let inherited = world.task_conversation(conv_coder, None, |doc| doc).await;
+    assert_eq!(
+        hooks.tools(inherited).await.unwrap().env.sandbox,
+        SandboxMode::WorkspaceWrite
+    );
+
+    let handed_over = world.task_conversation(conv_default, None, |doc| doc).await;
+    world
+        .core()
+        .engine
+        .commit(move |tx| {
+            Box::pin(async move { agent_doc::write_in(tx, handed_over, &agent("scout")).await })
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        hooks.tools(handed_over).await.unwrap().env.sandbox,
+        SandboxMode::ReadOnly
+    );
+
+    // 热重载改档位立即对下次 tools 解析生效。
+    world.write_config_and_reload(&config.replace(
+        "[agents.coder]\nsandbox = \"workspace-write\"",
+        "[agents.coder]\nsandbox = \"read-only\"",
+    ));
+    assert_eq!(
+        hooks.tools(conv_coder).await.unwrap().env.sandbox,
+        SandboxMode::ReadOnly
+    );
 }

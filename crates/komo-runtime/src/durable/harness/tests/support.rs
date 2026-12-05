@@ -962,6 +962,7 @@ impl TestHooks {
             confirm_timeout: std::time::Duration::from_secs(60),
             outputs,
             images: None,
+            sandbox: Default::default(),
         };
         Arc::new(Self {
             state: Mutex::new(HookState {

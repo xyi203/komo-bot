@@ -231,6 +231,7 @@ pub(crate) mod test_support {
             detach_after: None,
             interjected: Default::default(),
             conversation: false,
+            sandbox: Default::default(),
         }
     }
 

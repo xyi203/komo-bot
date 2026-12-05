@@ -15,7 +15,7 @@ use komo_kernel::protocol::config::{
     McpTransport, MemoryConfig, OidcConfig, PathsConfig, ProviderMode, PushConfig, RetrievalConfig,
     SourceFile, StartOnly, TelegramConfig, TypesafeConfig,
 };
-use komo_kernel::types::agent::{AgentConfig, AgentProfile, MemoryMode};
+use komo_kernel::types::agent::{AgentConfig, AgentProfile, MemoryMode, SandboxMode};
 use komo_kernel::types::memory::{MemoryScopeParseError, RetrievalMode};
 use komo_kernel::types::model::{
     CatalogModel, Effort, EmbeddingConfig, ModelCatalog, ModelConfig, ModelType,
@@ -440,6 +440,8 @@ pub(super) struct AgentSection {
     #[serde(default)]
     pub memory: MemoryMode,
     pub project_files: Option<bool>,
+    #[serde(default)]
+    pub sandbox: SandboxMode,
 }
 
 /// `[mcp.servers.<name>]`（`docs/mcp.md`）。`command` 与 `url` 恰好写一个。
@@ -554,6 +556,7 @@ impl AgentSection {
             memory_scope,
             memory: self.memory,
             project_files: self.project_files.unwrap_or(true),
+            sandbox: self.sandbox,
         })
     }
 }

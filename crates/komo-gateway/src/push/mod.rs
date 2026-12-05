@@ -50,6 +50,16 @@ pub enum PushError {
     Io(String),
 }
 
+/// 通知里带的问题（`komo item ask`）：service worker 把选项做成通知按钮，点一个就调
+/// `POST /v1/matters/{matter}/answer`，等同于 `komo item answer`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PushQuestion {
+    pub matter: String,
+    /// 问题的句柄（`q2`）。
+    pub id: String,
+    pub options: Vec<String>,
+}
+
 /// 发给 service worker 的负载（`packages/protocol/src/push.ts` 的 `PushPayload`）。
 #[derive(Debug, Clone, Serialize)]
 pub struct PushMessage {
@@ -59,6 +69,8 @@ pub struct PushMessage {
     pub url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tag: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question: Option<PushQuestion>,
 }
 
 pub struct PushService {

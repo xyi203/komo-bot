@@ -650,6 +650,11 @@ pub struct SessionLifecycleResponse {
     /// `now` 时被明确取消的未完成 Run。空数组 = 没有要处置的。
     #[serde(default)]
     pub cancelled: Vec<RunId>,
+    /// 删除时要告诉操作者的话：worker 开的独立工作区（`--worktree`）不会自动清理，这里写明目录、分支和清理命令
+    /// （`docs/lean.md` §7.5）。没有就空。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<String>>"))]
+    pub notices: Vec<String>,
 }
 
 /// `POST /v1/sessions/{id}/purge`：内容回收入 `purged`。引用没处置完就 409。

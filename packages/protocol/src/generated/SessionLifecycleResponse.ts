@@ -7,4 +7,9 @@ export type SessionLifecycleResponse = { session: SessionId, state: SessionState
 /**
  * `now` 时被明确取消的未完成 Run。空数组 = 没有要处置的。
  */
-cancelled: Array<RunId>, };
+cancelled: Array<RunId>, 
+/**
+ * 删除时要告诉操作者的话：worker 开的独立工作区（`--worktree`）不会自动清理，这里写明目录、分支和清理命令
+ * （`docs/lean.md` §7.5）。没有就空。
+ */
+notices?: Array<string>, };

@@ -34,7 +34,7 @@ impl std::fmt::Debug for RoutingStream {
 }
 
 impl RoutingStream {
-    /// 主模型 + 记忆模型：同一个 trait 的两个实例（§13.3）。
+    /// 主模型；别的模型（Cron Job 的覆盖、会话里换的）按需建。
     pub fn from_snapshot(
         snapshot: &ConfigSnapshot,
         factory: LlmFactory,
@@ -44,14 +44,6 @@ impl RoutingStream {
         let main = factory.build_stream(&snapshot.model, ModelRole::Main)?;
         roles.insert(model_key(&snapshot.model), ModelRole::Main);
         backends.insert(model_key(&snapshot.model), main);
-        if snapshot.memory.enabled {
-            let key = model_key(&snapshot.memory.model);
-            if let std::collections::btree_map::Entry::Vacant(slot) = backends.entry(key.clone()) {
-                let memory = factory.build_stream(&snapshot.memory.model, ModelRole::Memory)?;
-                roles.insert(key, ModelRole::Memory);
-                slot.insert(memory);
-            }
-        }
         Ok(Self {
             factory,
             backends: Mutex::new(backends),

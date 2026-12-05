@@ -9,16 +9,16 @@ fn a_valid_directory_loads_into_a_snapshot() {
     let loaded = load_config(&fixture.options()).unwrap();
 
     assert_eq!(loaded.snapshot.model.model, "chat-a");
-    assert_eq!(loaded.snapshot.memory.model.model, "memory-a");
+    assert_eq!(loaded.snapshot.memory.extract_idle_secs, 600);
     assert_eq!(
         loaded
             .snapshot
-            .memory
-            .embedding
-            .as_ref()
+            .model_catalog
+            .embedding("embedding")
             .unwrap()
             .dimensions,
-        Some(1024)
+        Some(1024),
+        "embedding 模型条目还在配置里，只是不再有谁选它"
     );
     assert!(loaded.issues.is_empty(), "{:?}", loaded.issues);
     let chat = loaded.snapshot.model_catalog.get("chat").unwrap();
@@ -73,7 +73,6 @@ fn a_completion_alias_resolves_with_its_context_window() {
         Some(200_000),
         "主模型就是解析出来的那份配置，窗口跟着走"
     );
-    assert_eq!(loaded.snapshot.memory.model.context_window, None);
 }
 
 /// `[model_providers.codex]` 的例子（docs/komo_bot.md §13.3）：`auth = "chatgpt"`，
@@ -96,9 +95,6 @@ model_provider = "codex"
 
 [models]
 default = "chat"
-
-[memory]
-enabled = false
 "#
 }
 
@@ -149,17 +145,6 @@ fn role_aliases_must_point_at_the_right_model_type() {
         panic!("{error:?}")
     };
     assert_eq!(key.as_str(), "models.default");
-
-    let text = Fixture::config_text("chat-a", "medium").replace(
-        "model = \"memory\"\nembedding",
-        "model = \"embedding\"\nembedding",
-    );
-    write(&fixture.sources().config, &text);
-    let error = load_config(&fixture.options()).unwrap_err();
-    let ConfigError::Missing { key, .. } = error else {
-        panic!("{error:?}")
-    };
-    assert_eq!(key.as_str(), "memory.model");
 }
 
 #[test]
@@ -185,64 +170,34 @@ fn paths_default_under_the_data_directory_and_resolve_relative_to_the_config_fil
     );
 }
 
+/// `[memory]` 只剩 retain 泵的节奏：`extract_idle` 有默认值，读得出；看不懂的单位加载失败。老配置里已经没有
+/// 意义的键（`model`、`embedding`、`[memory.retrieval]` …）不拦加载。
 #[test]
-fn an_omitted_memory_model_inherits_the_whole_main_model_including_effort() {
+fn the_retain_pacing_has_a_default_and_old_memory_keys_are_ignored() {
     let fixture = Fixture::valid();
     let text = Fixture::config_text("chat-a", "medium");
-    // 去掉 memory.model alias，便继承 [models].default。
-    let trimmed = text.replace("model = \"memory\"\n", "");
-    write(&fixture.sources().config, &trimmed);
-
-    let loaded = load_config(&fixture.options()).unwrap();
-    assert_eq!(loaded.snapshot.memory.model, loaded.snapshot.model);
-}
-
-/// §9.4「按"现在要不要用"分层」：`[memory.retrieval] push_unattached` 默认 `true`，写 `false`
-/// 读得出来。
-#[test]
-fn push_unattached_defaults_to_true_and_is_read_from_config() {
-    let fixture = Fixture::valid();
-    let loaded = load_config(&fixture.options()).unwrap();
-    assert!(loaded.snapshot.memory.retrieval.push_unattached);
-
-    // 夹具里已经有 `[memory.retrieval]`，再写一个同名表是重复键：把键插进原表。
-    let text = Fixture::config_text("chat-a", "medium").replacen(
-        "[memory.retrieval]\n",
-        "[memory.retrieval]\npush_unattached = false\n",
-        1,
-    );
-    write(&fixture.sources().config, &text);
-    let loaded = load_config(&fixture.options()).unwrap();
-    assert!(!loaded.snapshot.memory.retrieval.push_unattached);
-}
-
-/// §9.10：`[memory]` 的提取节奏有默认值，也读得出 `extract_idle` / `max_observations`；
-/// 写成 0 或看不懂的单位，要么校验报键名，要么加载失败。
-#[test]
-fn the_memory_extraction_pacing_has_defaults_and_is_read_from_config() {
-    let fixture = Fixture::valid();
+    let without = text.replace("extract_idle = \"10m\"\n", "");
+    write(&fixture.sources().config, &without);
     let loaded = load_config(&fixture.options()).unwrap();
     assert_eq!(loaded.snapshot.memory.extract_idle_secs, 600);
-    assert_eq!(loaded.snapshot.memory.max_observations, 8);
 
-    let text = Fixture::config_text("chat-a", "medium");
     write(
         &fixture.sources().config,
-        &text.replace(
-            "model = \"memory\"\n",
-            "model = \"memory\"\nextract_idle = \"30m\"\nmax_observations = 3\n",
-        ),
+        &text.replace("extract_idle = \"10m\"\n", "extract_idle = \"30m\"\n"),
     );
     let loaded = load_config(&fixture.options()).unwrap();
     assert_eq!(loaded.snapshot.memory.extract_idle_secs, 1800);
-    assert_eq!(loaded.snapshot.memory.max_observations, 3);
+
+    let old = text.replace(
+        "extract_idle = \"10m\"\n",
+        "enabled = true\nmodel = \"memory\"\nembedding = \"embedding\"\nmax_observations = 3\n\n[memory.retrieval]\nmode = \"hybrid\"\n",
+    );
+    write(&fixture.sources().config, &old);
+    assert!(load_config(&fixture.options()).is_ok(), "老配置照样加载");
 
     write(
         &fixture.sources().config,
-        &text.replace(
-            "model = \"memory\"\n",
-            "model = \"memory\"\nextract_idle = \"soon\"\n",
-        ),
+        &text.replace("extract_idle = \"10m\"\n", "extract_idle = \"soon\"\n"),
     );
     assert!(matches!(
         load_config(&fixture.options()),
@@ -1011,12 +966,10 @@ fn the_telegram_fallback_is_read_and_its_operator_and_endpoint_are_checked() {
     }
 }
 
-/// `[memory.hindsight]`（`docs/memory.md` 附录 G）：bank 默认 `komo`、模式默认影子，地址去掉尾部斜杠；
+/// `[memory.hindsight]`（`docs/lean.md` §5）：bank 默认 `komo`，地址去掉尾部斜杠；老配置里的 `mode` 不拦加载；
 /// 地址不是 http(s)、bank 带进不了 URL 路径的字符都拒绝加载并点名键。
 #[test]
 fn the_hindsight_provider_is_read_with_defaults_and_checked() {
-    use komo_kernel::protocol::config::ProviderMode;
-
     let fixture = Fixture::valid();
     let with = |section: &str| {
         // 夹具里已经有 `[memory]`：子表单独追加即可。
@@ -1035,13 +988,12 @@ fn the_hindsight_provider_is_read_with_defaults_and_checked() {
         .expect("配了就有");
     assert_eq!(hindsight.url, "http://localhost:8888");
     assert_eq!(hindsight.bank, "komo");
-    assert_eq!(hindsight.mode, ProviderMode::Shadow);
 
+    // 生产配置里留着 `mode = "primary"`：不再有这个选项，写着也不拦加载。
     let loaded = with("url = \"http://h:8888\"\nbank = \"me\"\nmode = \"primary\"\n").unwrap();
-    let hindsight = loaded.snapshot.start_only.hindsight.clone().unwrap();
     assert_eq!(
-        (hindsight.bank.as_str(), hindsight.mode),
-        ("me", ProviderMode::Primary)
+        loaded.snapshot.start_only.hindsight.clone().unwrap().bank,
+        "me"
     );
 
     for (section, key) in [

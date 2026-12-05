@@ -18,7 +18,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use komo_agent::context::memory::{render_matters, shown_matters};
+use komo_agent::context::matters::{render_matters, shown_matters};
 use komo_kernel::durable::recall::{MEMORY_ORIGIN, MEMORY_RECALL_ENTRY_KIND, RecallData};
 use komo_kernel::durable::{
     Content, ContentBlock, EntryId, EntryRecord, HOST_ORIGIN_KEY, Message, UserMessage,

@@ -14,7 +14,6 @@ use crate::types::plan::{ExecutionPlan, RecoveryMode};
 
 mod config;
 mod cron;
-mod memory;
 mod model;
 mod output;
 #[cfg(test)]
@@ -23,7 +22,6 @@ mod zones;
 
 pub use config::snapshot_fixture;
 pub use cron::MemCronRepo;
-pub use memory::MemMemoryRepo;
 pub use model::{FixedEmbeddingClient, ScriptedLlm, ScriptedTurnDriver};
 pub use output::{MemOutputStore, MemOutputWriter};
 pub use zones::ScriptedZoneResolver;

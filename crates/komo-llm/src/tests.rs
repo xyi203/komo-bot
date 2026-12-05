@@ -661,14 +661,14 @@ fn an_overflow_wrapped_as_a_server_error_is_not_retried() {
     assert!(!is_retryable(&wrapped));
 }
 
-/// §13.3：切换聊天模型或 effort 不影响独立配置的记忆模型。
+/// §13.3：每个 Run 拿到它自己配置点名的那个实例——切换聊天模型或 effort 不影响另一份配置（Cron Job 的覆盖）。
 #[tokio::test]
-async fn the_router_hands_each_run_the_instance_its_own_snapshot_names() {
+async fn the_router_hands_each_run_the_instance_its_own_config_names() {
     let transport = ScriptedTransport::new(vec![one_word(), one_word()]);
     let mut snapshot = komo_kernel::test_support::snapshot_fixture();
     snapshot.model = model(None);
-    snapshot.memory.model = ModelConfig {
-        model: "memory-a".into(),
+    let other = ModelConfig {
+        model: "other-a".into(),
         effort: Some(Effort::new("low")),
         ..model(None)
     };
@@ -678,23 +678,20 @@ async fn the_router_hands_each_run_the_instance_its_own_snapshot_names() {
     let mut main = router.begin_turn(request(&snapshot.model)).await.unwrap();
     main.next(RoundInput::First).await.unwrap();
 
-    let mut memory = router
-        .begin_turn(request(&snapshot.memory.model))
-        .await
-        .unwrap();
-    memory.next(RoundInput::First).await.unwrap();
+    let mut second = router.begin_turn(request(&other)).await.unwrap();
+    second.next(RoundInput::First).await.unwrap();
 
     let sent: Vec<Value> = transport.bodies();
     assert_eq!(sent[0]["model"], json!("chat-a"));
     assert!(sent[0].get("reasoning").is_none());
     assert_eq!(
         sent[1]["model"],
-        json!("memory-a"),
-        "换聊天模型不影响记忆模型"
+        json!("other-a"),
+        "换聊天模型不影响另一份配置"
     );
     assert_eq!(
         sent[1]["reasoning"],
         json!({ "effort": "low" }),
-        "记忆模型用自己的 effort"
+        "另一份配置用自己的 effort"
     );
 }

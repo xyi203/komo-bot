@@ -8,7 +8,7 @@
 //! "同一次操作"是调用方才知道的事。[`RequestKeys`] 是给调用方用的构造器，不是默认值。
 
 use komo_kernel::protocol::http::*;
-use komo_kernel::types::ids::{MatterId, MemoryId, RequestKey, RunId, SessionId, uuid_v7_at};
+use komo_kernel::types::ids::{MatterId, RequestKey, RunId, SessionId, uuid_v7_at};
 use komo_kernel::types::matter::MatterVerb;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -564,105 +564,6 @@ impl KomoClient {
         self.post("/v1/memory/migrate", request).await
     }
 
-    // ---- /v1/memories ----
-
-    pub async fn memories(&self, query: &MemoryListQuery) -> ClientResult<MemoryListResponse> {
-        let mut params: Vec<(&str, String)> = Vec::new();
-        if let Some(scope) = &query.scope {
-            // `MemoryScope` 自己的 query string 写法（kernel 的 `Display` / `FromStr`），
-            // 两边共用一份，不在这里再编一种。
-            params.push(("scope", scope.to_string()));
-        }
-        if let Some(state) = &query.state {
-            params.push(("state", enum_param(state)?));
-        }
-        if let Some(text) = &query.query {
-            params.push(("query", text.clone()));
-        }
-        if let Some(mode) = &query.mode {
-            params.push(("mode", enum_param(mode)?));
-        }
-        if let Some(limit) = query.limit {
-            params.push(("limit", limit.to_string()));
-        }
-        if query.include_archived {
-            params.push(("include_archived", "true".into()));
-        }
-        if let Some(session) = &query.session {
-            params.push(("session", session.to_string()));
-        }
-        self.get_with("/v1/memories", &params).await
-    }
-
-    pub async fn memory(&self, memory: &MemoryId) -> ClientResult<MemoryDetail> {
-        self.get(&format!("/v1/memories/{memory}")).await
-    }
-
-    pub async fn memory_add(&self, request: &MemoryAddRequest) -> ClientResult<MemoryAddResponse> {
-        self.post("/v1/memories", request).await
-    }
-
-    pub async fn memory_confirm(
-        &self,
-        memory: &MemoryId,
-        request: &MemoryRevisionRequest,
-    ) -> ClientResult<MemoryDetail> {
-        self.post(&format!("/v1/memories/{memory}/confirm"), request)
-            .await
-    }
-
-    pub async fn memory_classify(
-        &self,
-        memory: &MemoryId,
-        request: &MemoryClassifyRequest,
-    ) -> ClientResult<MemoryDetail> {
-        self.post(&format!("/v1/memories/{memory}/classify"), request)
-            .await
-    }
-
-    pub async fn memory_forget(
-        &self,
-        memory: &MemoryId,
-        request: &MemoryRevisionRequest,
-    ) -> ClientResult<MemoryDetail> {
-        self.post(&format!("/v1/memories/{memory}/forget"), request)
-            .await
-    }
-
-    pub async fn memory_restore(
-        &self,
-        memory: &MemoryId,
-        request: &MemoryRevisionRequest,
-    ) -> ClientResult<MemoryDetail> {
-        self.post(&format!("/v1/memories/{memory}/restore"), request)
-            .await
-    }
-
-    pub async fn memory_sweep(
-        &self,
-        request: &MemorySweepRequest,
-    ) -> ClientResult<MemorySweepResponse> {
-        self.post("/v1/memory-sweep", request).await
-    }
-
-    pub async fn memory_consolidate(
-        &self,
-        request: &MemoryConsolidateRequest,
-    ) -> ClientResult<MemoryConsolidateResponse> {
-        self.post("/v1/memory-consolidate", request).await
-    }
-
-    pub async fn memory_index(&self) -> ClientResult<MemoryIndexStatus> {
-        self.get("/v1/memory-index").await
-    }
-
-    pub async fn rebuild_memory_index(
-        &self,
-        request: &RebuildIndexRequest,
-    ) -> ClientResult<RebuildIndexResponse> {
-        self.post("/v1/memory-index/rebuild", request).await
-    }
-
     // ---- /v1/matters ----
 
     /// 目标与领域的清单（`docs/goals.md` §4）。默认只列未结案的。
@@ -808,7 +709,7 @@ impl RequestKeys {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use komo_kernel::types::memory::{MemoryState, RetrievalMode};
+    use komo_kernel::types::memory::RetrievalMode;
 
     #[test]
     fn a_base_url_must_name_a_scheme() {
@@ -851,7 +752,6 @@ mod tests {
 
     #[test]
     fn a_unit_enum_query_value_is_its_wire_name() {
-        assert_eq!(enum_param(&MemoryState::Candidate).unwrap(), "candidate");
         assert_eq!(enum_param(&RetrievalMode::Hybrid).unwrap(), "hybrid");
     }
 
@@ -1571,7 +1471,7 @@ mod wire_tests {
         // §8.10：引用检查不过就 409 并列出要先处置什么，**不假装成功**。
         let server = FakeGateway::spawn(|_, _| Reply::Json {
             status: 409,
-            body: r#"{"session":"sess-1","blockers":[{"what":"memory_evidence","detail":"3 条记忆还引用这里的事件"}]}"#.into(),
+            body: r#"{"session":"sess-1","blockers":[{"what":"cron_firing","detail":"还有 3 条 cron 触发记录引用这个会话"}]}"#.into(),
         })
         .await;
         let error = server
@@ -1584,7 +1484,7 @@ mod wire_tests {
             panic!("{error:?}");
         };
         assert_eq!(status, 409);
-        assert!(body.contains("memory_evidence"), "{body}");
+        assert!(body.contains("cron_firing"), "{body}");
     }
 
     #[tokio::test]

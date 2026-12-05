@@ -1,7 +1,7 @@
 //! 回收 Session 内容（§8.10 第 3 条）：`purge` 之前**先算引用**，再删目录。
 //!
-//! - [`purge_blockers`]：`aux.db` 里还有哪些东西引用这个会话（记忆证据、cron 触发
-//!   记录），一条一类、说人话；空数组 = 可以删内容。非空 = 网关回 409 并列出这些，不假装成功
+//! - [`purge_blockers`]：`aux.db` 里还有哪些东西引用这个会话（cron 触发记录；内置记忆的证据表
+//!   留在库里但没人读了，不再拦），一条一类、说人话；空数组 = 可以删内容。非空 = 网关回 409 并列出这些，不假装成功
 //!   （§8.8）。会话自己的未完成工作在 `durable.db` 里，由 gateway 另算。
 //! - [`remove_session_content`]：删 Session 目录，**目录不在 = `Ok(0)`**——墓碑先落、内容后删，
 //!   所以"上一次删了一半就被杀掉"用同一个调用收尾，重跑与跑一遍结果相同。
@@ -11,10 +11,9 @@ use std::path::Path;
 use komo_kernel::protocol::http::PurgeBlocker;
 use komo_kernel::traits::StoreError;
 use komo_kernel::types::ids::SessionId;
-use komo_kernel::types::memory::EvidenceRef;
 
 use crate::db::{BoxFuture, Db, map_toasty};
-use crate::models::{CronFiringRow, MemoryEvidenceRow};
+use crate::models::CronFiringRow;
 use crate::session_dir::SessionPaths;
 
 /// `purge` 之前的引用检查：**还有多少条要处置**。
@@ -25,29 +24,11 @@ pub async fn purge_blockers(db: &Db, session: &SessionId) -> Result<Vec<PurgeBlo
         Box::pin(async move {
             let mut blockers = Vec::new();
 
-            let evidence = MemoryEvidenceRow::all().exec(ex).await.map_err(map_toasty)?;
-            let evidence: usize = evidence
-                .iter()
-                .filter(|row| {
-                    matches!(
-                        serde_json::from_str::<EvidenceRef>(&row.reference),
-                        Ok(EvidenceRef::Event { session, .. }) if session.as_str() == id
-                    )
-                })
-                .count();
-            if evidence > 0 {
-                blockers.push(PurgeBlocker {
-                    what: "memory_evidence".into(),
-                    detail: format!(
-                        "还有 {evidence} 条记忆证据指向这个会话的事件；先停用或删除这些记忆条目（§8.10）"
-                    ),
-                });
-            }
-
-            let firings = CronFiringRow::filter(CronFiringRow::fields().session_id().eq(id.as_str()))
-                .exec(ex)
-                .await
-                .map_err(map_toasty)?;
+            let firings =
+                CronFiringRow::filter(CronFiringRow::fields().session_id().eq(id.as_str()))
+                    .exec(ex)
+                    .await
+                    .map_err(map_toasty)?;
             if !firings.is_empty() {
                 blockers.push(PurgeBlocker {
                     what: "cron_firing".into(),
@@ -115,8 +96,7 @@ async fn dir_bytes(root: &Path) -> Result<u64, StoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{CronFiringRow, MemoryEvidenceRow};
-    use komo_kernel::types::ids::Seq;
+    use crate::models::CronFiringRow;
 
     struct Fixture {
         /// 目录守卫：把它放走，`aux.db` 一起没了。
@@ -133,39 +113,6 @@ mod tests {
     }
 
     impl Fixture {
-        async fn evidence(&self, id: &str, session: &SessionId) {
-            let reference = serde_json::to_string(&EvidenceRef::Event {
-                session: session.clone(),
-                event: komo_kernel::types::ids::EventId::from_raw("evt-1"),
-                seq: Seq(3),
-            })
-            .unwrap();
-            let id = id.to_string();
-            self.db
-                .with_write_retry(move |ex| {
-                    let id = id.clone();
-                    let reference = reference.clone();
-                    Box::pin(async move {
-                        toasty::create!(MemoryEvidenceRow {
-                            id,
-                            memory_id: "mem-1",
-                            revision: 1_i64,
-                            ordinal: 0_i64,
-                            reference,
-                            provenance: "tool_observation",
-                            observed_at: 0_i64,
-                            extracted_from_run: None as Option<String>,
-                        })
-                        .exec(ex)
-                        .await
-                        .map_err(map_toasty)?;
-                        Ok(())
-                    }) as BoxFuture<'_, Result<(), StoreError>>
-                })
-                .await
-                .unwrap();
-        }
-
         async fn cron_firing(&self, id: &str, session: &SessionId) {
             let (id, session) = (id.to_string(), session.to_string());
             self.db
@@ -195,50 +142,28 @@ mod tests {
         }
     }
 
-    /// §8.10 第 3 条：`purge` 之前**先算引用**，一类一条，说人话。
+    /// §8.10 第 3 条：`purge` 之前**先算引用**，一类一条，说人话；别的会话的引用不算；旧的记忆证据行不再拦。
     #[tokio::test]
     async fn purging_waits_until_every_reference_is_settled() {
         let f = fixture().await;
         let session = SessionId::from_raw("sess-1");
-        f.evidence("ev-1", &session).await;
         f.cron_firing("cf-1", &session).await;
         // 别的会话的东西不该被算进来。
         let other = SessionId::from_raw("sess-2");
-        f.evidence("ev-2", &other).await;
         f.cron_firing("cf-2", &other).await;
 
         let blockers = purge_blockers(&f.db, &session).await.unwrap();
         let kinds: Vec<&str> = blockers.iter().map(|b| b.what.as_str()).collect();
-        assert_eq!(
-            kinds,
-            vec!["memory_evidence", "cron_firing"],
-            "两类各一条：{blockers:#?}"
-        );
-        for blocker in &blockers {
-            assert!(
-                blocker.detail.contains('1'),
-                "{} 的正文要说清还有多少条：{}",
-                blocker.what,
-                blocker.detail
-            );
-        }
-        let evidence = blockers
-            .iter()
-            .find(|b| b.what == "memory_evidence")
-            .unwrap();
+        assert_eq!(kinds, vec!["cron_firing"], "{blockers:#?}");
         assert!(
-            evidence.detail.contains("记忆") && evidence.detail.contains("停用"),
-            "记忆那一条要说人话、说清先处置什么：{}",
-            evidence.detail
+            blockers[0].detail.contains('1'),
+            "正文要说清还有多少条：{}",
+            blockers[0].detail
         );
 
-        // 引用都处置掉之后才轮得到删内容。
+        // 引用处置掉之后才轮得到删内容。
         f.db.with_write_retry(|ex| {
             Box::pin(async move {
-                toasty::sql::statement("DELETE FROM memory_evidence WHERE id = 'ev-1'")
-                    .exec(ex)
-                    .await
-                    .map_err(map_toasty)?;
                 toasty::sql::statement("DELETE FROM cron_firings WHERE id = 'cf-1'")
                     .exec(ex)
                     .await
@@ -253,7 +178,7 @@ mod tests {
             "引用都处置完了，可以删内容"
         );
         // 别的会话的东西一条没动。
-        assert_eq!(purge_blockers(&f.db, &other).await.unwrap().len(), 2);
+        assert_eq!(purge_blockers(&f.db, &other).await.unwrap().len(), 1);
     }
 
     /// 删内容：返回字节数，再删一次是 0——删一半被杀之后重跑收尾靠的就是这一条。

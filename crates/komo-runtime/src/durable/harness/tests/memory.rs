@@ -1,35 +1,21 @@
-//! 输入 Run 身份与产物命名空间分开；真实 bash → CLI 请求身份 → 记忆证据接缝。
+//! 输入 Run 身份与产物命名空间分开；真实 bash → CLI 请求身份 → 用户原话接缝（目标的承诺类操作与 retain 泵都读它）。
 
 use std::sync::Arc;
 
-use jiff::Timestamp;
-use komo_kernel::protocol::config::MemoryConfig;
-use komo_kernel::protocol::http::MemoryAddRequest;
-use komo_kernel::test_support::ScriptedLlm;
-use komo_kernel::traits::Clock;
-use komo_kernel::types::agent::MemoryMode;
+use komo_kernel::events::EventPayload;
+use komo_kernel::traits::SessionEvents;
 use komo_kernel::types::ids::{RunId, SessionId};
-use komo_kernel::types::memory::{Confirmation, MemoryKind, MemoryScope};
-use komo_store::{Db, TursoMemoryRepo};
 use serde_json::json;
 
 use super::super::SubmissionDraft;
 use super::support::*;
-use crate::durable::memory::{DurableMemoryWork, DurableSessionEvents};
+use crate::durable::memory::DurableSessionEvents;
 use crate::durable::tx::ConversationOwnership;
-use komo_memory::{MemoryManager, MemoryParts};
 use komo_tools::codemode::Worker;
 use komo_tools::tools::{bash::BashTool, codemode::CodemodeTool, write::WriteTool};
 
-struct WallClock;
-impl Clock for WallClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::now()
-    }
-}
-
 /// 同一个 conversation 连跑三个 Run，覆盖普通 bash、脚本子 bash 和 then_run。
-/// 用实际子进程的环境组成 MemoryAddRequest，完整走用户原话证据查询与写库。
+/// 用实际子进程的环境里的会话与 Run，去事件里找这个 Run 里用户说的话。
 #[tokio::test]
 async fn bash_input_run_finds_user_evidence_without_changing_output_paths() {
     let dir = tempfile::tempdir().unwrap();
@@ -56,36 +42,7 @@ async fn bash_input_run_finds_user_evidence_without_changing_output_paths() {
         })
         .await
         .unwrap();
-    let repo = Arc::new(TursoMemoryRepo::new(
-        Db::connect(dir.path().join("aux.db")).await.unwrap(),
-    ));
-    let clock: Arc<dyn Clock> = Arc::new(WallClock);
-    let memory = MemoryManager::new(MemoryParts {
-        matters: None,
-        config: MemoryConfig {
-            enabled: true,
-            model: model_config(),
-            embedding: None,
-            retrieval: Default::default(),
-            consolidate: Default::default(),
-            extract_idle_secs: 600,
-            max_observations: 8,
-        },
-        repo: repo.clone(),
-        catalog: repo,
-        embeddings: None,
-        reranker: None,
-        llm: Arc::new(ScriptedLlm::new(vec![])),
-        events: Arc::new(DurableSessionEvents::new(world.storage_handle())),
-        work: Arc::new(DurableMemoryWork::new(
-            world.storage_handle(),
-            engine.clone(),
-            clock.clone(),
-            Arc::new(|_| (MemoryMode::Shared, "test".into())),
-        )),
-        clock,
-        render: |_, _, _, _, _, _, _| Default::default(),
-    });
+    let events = DurableSessionEvents::new(world.storage_handle());
     let command = "printf '%s\\n%s\\n' \"$KOMO_SESSION\" \"$KOMO_RUN\" > identity";
     for kind in ["bash", "codemode", "then_run"] {
         let (tool, arguments) = match kind {
@@ -115,30 +72,17 @@ async fn bash_input_run_finds_user_evidence_without_changing_output_paths() {
         assert_eq!(session.as_str(), "s1");
         assert_eq!(run.as_str(), submission.to_string());
         assert_ne!(run.as_str(), conversation.to_string());
-        let request = MemoryAddRequest {
-            content,
-            kind: MemoryKind::Preference,
-            scope: MemoryScope::Personal,
-            session: Some(session),
-            run: Some(run.clone()),
-            request_key: None,
-            application: None,
-            applies_when: None,
-            belongs_to: None,
+        let log = events.events_of(&session).await.unwrap();
+        let said = |run: &RunId| {
+            log.iter().any(|event| {
+                event.run.as_ref() == Some(run)
+                    && matches!(&event.payload, EventPayload::RunAccepted(body)
+                        if body.text.as_deref() == Some(content.as_str()))
+            })
         };
-        let (item, created) = memory.add(&request).await.unwrap();
-        assert!(created);
-        assert_eq!(item.confirmation, Confirmation::Unconfirmed);
-        assert!(!item.evidence.is_empty());
+        assert!(said(&run), "子进程环境里的 Run 就是输入这句话的 Run");
         assert!(
-            item.evidence
-                .iter()
-                .all(|evidence| evidence.extracted_from_run.as_ref() == Some(&run))
-        );
-        let mut wrong = request;
-        wrong.run = Some(RunId::from_raw(conversation.to_string()));
-        assert!(
-            memory.add(&wrong).await.is_err(),
+            !said(&RunId::from_raw(conversation.to_string())),
             "conversation id cannot masquerade as a Run"
         );
     }
@@ -146,7 +90,6 @@ async fn bash_input_run_finds_user_evidence_without_changing_output_paths() {
         let path = format!("tool-output/{conversation}/{}/1/output.json", task.id);
         assert!(world.mem.published_body(&path).is_some(), "{path}");
     }
-    drop(memory);
     Arc::try_unwrap(engine).ok().unwrap().close().await.unwrap();
 }
 

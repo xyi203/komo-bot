@@ -11,7 +11,7 @@ use komo_kernel::protocol::config::{
     ConfigIssue, ConfigSnapshot, HINDSIGHT_MIN_RERANKER_ENV, IssueSeverity, KeyPath, glob_matches,
 };
 use komo_kernel::types::agent::MemoryMode;
-use komo_kernel::types::memory::{MemoryScope, RetrievalMode};
+use komo_kernel::types::memory::MemoryScope;
 use komo_kernel::types::model::{CatalogModel, EmbeddingConfig, ModelConfig};
 
 use komo_llm::EffortCapabilities;
@@ -62,19 +62,8 @@ pub fn validate_with(snapshot: &ConfigSnapshot, caps: &EffortCapabilities) -> Ve
         }
     }
 
-    if snapshot.memory.enabled {
-        check_memory_embedding(snapshot, &mut issues);
-        check_retrieval(snapshot, &mut issues);
-        check_consolidate(snapshot, &mut issues);
-        if snapshot.memory.extract_idle_secs == 0 {
-            issues.push(error("memory.extract_idle", "extract_idle 要大于 0"));
-        }
-        if snapshot.memory.max_observations == 0 {
-            issues.push(error(
-                "memory.max_observations",
-                "max_observations 不能是 0",
-            ));
-        }
+    if snapshot.memory.extract_idle_secs == 0 {
+        issues.push(error("memory.extract_idle", "extract_idle 要大于 0"));
     }
 
     check_execution(snapshot, &mut issues);
@@ -433,23 +422,6 @@ fn check_base_url(base_url: &str, key: &str, issues: &mut Vec<ConfigIssue>) {
     }
 }
 
-fn check_memory_embedding(snapshot: &ConfigSnapshot, issues: &mut Vec<ConfigIssue>) {
-    let Some(_embedding) = &snapshot.memory.embedding else {
-        // §13.3：「embedding 必须独立指定；若明确选择 keyword 模式，可以不配置」。
-        if snapshot.memory.retrieval.mode != RetrievalMode::Keyword {
-            issues.push(error(
-                "memory.embedding",
-                format!(
-                    "检索模式是 {:?} 却没有 memory.embedding alias；要么补上，要么把 \
-                     memory.retrieval.mode 明确设成 \"keyword\"",
-                    snapshot.memory.retrieval.mode
-                ),
-            ));
-        }
-        return;
-    };
-}
-
 fn check_embedding_options(embedding: &EmbeddingConfig, key: &str, issues: &mut Vec<ConfigIssue>) {
     match embedding.dimensions {
         Some(0) => issues.push(error(&format!("{key}.dimensions"), "维度不能是 0")),
@@ -473,101 +445,6 @@ fn check_embedding_options(embedding: &EmbeddingConfig, key: &str, issues: &mut 
     }
 }
 
-fn check_consolidate(snapshot: &ConfigSnapshot, issues: &mut Vec<ConfigIssue>) {
-    let consolidate = &snapshot.memory.consolidate;
-    if consolidate.max_groups == 0 {
-        issues.push(error(
-            "memory.consolidate.max_groups",
-            "max_groups 不能是 0",
-        ));
-    }
-    if consolidate.group_size < 2 {
-        issues.push(error(
-            "memory.consolidate.group_size",
-            "group_size 至少是 2：只有一条的组不整理",
-        ));
-    }
-    if consolidate.min_similarity_pct > 100 {
-        issues.push(error(
-            "memory.consolidate.min_similarity_pct",
-            "min_similarity_pct 是 0 到 100 的百分数",
-        ));
-    }
-}
-
-fn check_retrieval(snapshot: &ConfigSnapshot, issues: &mut Vec<ConfigIssue>) {
-    let retrieval = &snapshot.memory.retrieval;
-    if retrieval.top_k == 0 {
-        issues.push(error("memory.retrieval.top_k", "top_k 不能是 0"));
-    }
-    if retrieval.candidate_limit == 0 {
-        issues.push(error(
-            "memory.retrieval.candidate_limit",
-            "candidate_limit 不能是 0",
-        ));
-    }
-    if retrieval.top_k > retrieval.candidate_limit {
-        issues.push(error(
-            "memory.retrieval.top_k",
-            format!(
-                "top_k（{}）比 candidate_limit（{}）还大：注入不可能多于候选",
-                retrieval.top_k, retrieval.candidate_limit
-            ),
-        ));
-    }
-    if retrieval.max_tokens == 0 {
-        issues.push(error("memory.retrieval.max_tokens", "max_tokens 不能是 0"));
-    }
-    if !(0.0..=1.0).contains(&retrieval.min_similarity) {
-        issues.push(error(
-            "memory.retrieval.min_similarity",
-            "min_similarity 是余弦下限，写 0 到 1（0 = 不启用）",
-        ));
-    }
-    if !retrieval.min_keyword_score.is_finite() || retrieval.min_keyword_score < 0.0 {
-        issues.push(error(
-            "memory.retrieval.min_keyword_score",
-            "min_keyword_score 不能是负数或非有限值（0 = 不启用）",
-        ));
-    }
-    if !(0.0..=1.0).contains(&retrieval.min_keyword_cosine) {
-        issues.push(error(
-            "memory.retrieval.min_keyword_cosine",
-            "min_keyword_cosine 是只过关键词门槛时的余弦下限，写 0 到 1（0 = 不启用）",
-        ));
-    }
-    if retrieval.rerank {
-        // 重排换的是"谁进得了 top_k"。短名单和 top_k 一样宽时它只是换个顺序——写了这个
-        // 组合的人想要的是重排，拿到的却是一个空转的开关。
-        if retrieval.rerank_shortlist <= retrieval.top_k {
-            issues.push(error(
-                "memory.retrieval.rerank_shortlist",
-                format!(
-                    "重排开着，但短名单（{}）不比 top_k（{}）宽：这样重排换不出任何本来进不了 \
-                     top_k 的条目。把它调大，或者把 rerank 关掉",
-                    retrieval.rerank_shortlist, retrieval.top_k
-                ),
-            ));
-        }
-        if retrieval.rerank_shortlist > retrieval.candidate_limit {
-            issues.push(error(
-                "memory.retrieval.rerank_shortlist",
-                format!(
-                    "重排短名单（{}）比 candidate_limit（{}）还大：每条臂最多也只会给这么多候选",
-                    retrieval.rerank_shortlist, retrieval.candidate_limit
-                ),
-            ));
-        }
-        if !snapshot.typesafe.enabled {
-            issues.push(error(
-                "memory.retrieval.rerank",
-                "重排开着，但判断后端（[typesafe]）没有 enabled：那一步没有后端可用",
-            ));
-        }
-    }
-}
-
-/// `[typesafe]`（§9.4 的可选判断后端）。开着就要有端点、模型与那一条凭证。
 fn check_typesafe(snapshot: &ConfigSnapshot, issues: &mut Vec<ConfigIssue>) {
     let typesafe = &snapshot.typesafe;
     if !typesafe.enabled {
@@ -1108,16 +985,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn hybrid_retrieval_without_an_embedding_backend_is_refused() {
-        let mut snapshot = snapshot_fixture();
-        snapshot.memory.embedding = None;
-        assert_eq!(keys(&validate(&snapshot)), vec!["memory.embedding"]);
-
-        snapshot.memory.retrieval.mode = RetrievalMode::Keyword;
-        assert_eq!(validate(&snapshot), vec![]);
-    }
-
     /// §13.3：普通向量接口没有 effort 参数时必须省略——**哪怕聊天侧同名 provider
     /// 支持这一档**。
     #[test]
@@ -1149,13 +1016,6 @@ mod tests {
             keys(&validate(&snapshot)),
             vec!["model.embedding.dimensions"]
         );
-    }
-
-    #[test]
-    fn top_k_larger_than_the_candidate_pool_is_refused() {
-        let mut snapshot = snapshot_fixture();
-        snapshot.memory.retrieval.top_k = 99;
-        assert_eq!(keys(&validate(&snapshot)), vec!["memory.retrieval.top_k"]);
     }
 
     /// `auth = "chatgpt"` 立得住：不读 `.env` 变量，只要凭证文件的指纹在快照里。
@@ -1233,22 +1093,9 @@ mod tests {
     }
 
     #[test]
-    fn a_zero_extract_idle_or_observation_cap_is_rejected() {
+    fn a_zero_extract_idle_is_rejected() {
         let mut snapshot = snapshot_fixture();
         snapshot.memory.extract_idle_secs = 0;
-        snapshot.memory.max_observations = 0;
-        assert_eq!(
-            keys(&validate(&snapshot)),
-            vec!["memory.extract_idle", "memory.max_observations"]
-        );
-    }
-
-    #[test]
-    fn a_disabled_memory_section_skips_its_own_checks() {
-        let mut snapshot = snapshot_fixture();
-        snapshot.memory.enabled = false;
-        snapshot.memory.embedding = None;
-        snapshot.memory.model.api_key_env = "GONE".into();
-        assert_eq!(validate(&snapshot), vec![]);
+        assert_eq!(keys(&validate(&snapshot)), vec!["memory.extract_idle"]);
     }
 }

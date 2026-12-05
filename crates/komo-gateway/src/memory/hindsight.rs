@@ -282,7 +282,6 @@ mod tests {
     use axum::Router;
     use axum::extract::{Query, State};
     use axum::routing::{get, post, put};
-    use komo_kernel::protocol::config::ProviderMode;
 
     use super::*;
 
@@ -308,7 +307,6 @@ mod tests {
         let hindsight = Hindsight::new(&HindsightConfig {
             url,
             bank: "komo".into(),
-            mode: ProviderMode::Primary,
             min_reranker: 0.4,
         });
         (fake, hindsight)
@@ -451,7 +449,6 @@ mod tests {
         let hindsight = Hindsight::new(&HindsightConfig {
             url: "http://127.0.0.1:9".into(),
             bank: "komo".into(),
-            mode: ProviderMode::Primary,
             min_reranker: 0.3,
         });
         let error = hindsight.recall("x", &Scopes::All, 3).await.unwrap_err();
@@ -471,7 +468,6 @@ mod tests {
         let hindsight = Hindsight::new(&HindsightConfig {
             url: url.clone(),
             bank: bank.clone(),
-            mode: ProviderMode::Primary,
             min_reranker: 0.0,
         });
         hindsight

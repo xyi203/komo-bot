@@ -75,7 +75,7 @@ async fn retitle(
         return Ok(());
     }
 
-    let model = state.snapshot().memory.model.clone();
+    let model = state.snapshot().model.clone();
     let request = TurnRequest {
         session: SessionId::from_raw(session),
         run: run.clone(),

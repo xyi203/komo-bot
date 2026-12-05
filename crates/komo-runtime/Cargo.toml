@@ -13,7 +13,6 @@ komo-store = { workspace = true }
 komo-llm = { workspace = true }
 komo-tools = { workspace = true }
 # 记忆的 durable 接缝（`durable::memory`）实现它的 `SessionEvents` / `MemoryWorkLog`。
-komo-memory = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "fs", "sync"] }
 arc-swap = { workspace = true }
 

@@ -30,15 +30,13 @@ use super::{
     InterventionAnswerResponse, InterventionListResponse, LocalLinkResponse, ManualCronRunResponse,
     MatterActionRequest, MatterAddRequest, MatterChatResponse, MatterDetail, MatterListResponse,
     MatterRunsResponse, McpReconnectRequest, McpReconnectResponse, McpServersResponse,
-    MemoryAddRequest, MemoryAddResponse, MemoryClassifyRequest, MemoryDetail, MemoryIndexStatus,
-    MemoryListResponse, MemoryMigrateRequest, MemoryMigrateResponse, MemoryRecallHit,
-    MemoryRecallRequest, MemoryRecallResponse, MemoryRetainRequest, MemoryRetainResponse,
-    MemoryRevisionRequest, ModelUpsertRequest, ModelsResponse, MonitorListResponse,
-    NameSessionRequest, ProviderMemoryList, ProviderMemoryQuery, ProviderModelsRequest,
-    ProviderModelsResponse, ProviderUpsertRequest, PurgeBlocked, PurgeSessionResponse,
-    RebuildIndexResponse, SessionChanges, SessionLifecycleResponse, SessionListResponse,
-    SettingRequest, SkillsResponse, SseFrame, SubmitRunRequest, SubmitRunResponse,
-    TaskListResponse, UploadAttachmentResponse,
+    MemoryMigrateRequest, MemoryMigrateResponse, MemoryRecallHit, MemoryRecallRequest,
+    MemoryRecallResponse, MemoryRetainRequest, MemoryRetainResponse, ModelUpsertRequest,
+    ModelsResponse, MonitorListResponse, NameSessionRequest, ProviderMemoryList,
+    ProviderMemoryQuery, ProviderModelsRequest, ProviderModelsResponse, ProviderUpsertRequest,
+    PurgeBlocked, PurgeSessionResponse, SessionChanges, SessionLifecycleResponse,
+    SessionListResponse, SettingRequest, SkillsResponse, SseFrame, SubmitRunRequest,
+    SubmitRunResponse, TaskListResponse, UploadAttachmentResponse,
 };
 
 /// `GET /v1/sessions/{id}/events` 与 SSE `event` 帧里一条事件的线上信封（[`crate::events::Event`] 的 JSON）。
@@ -101,7 +99,6 @@ pub fn export_all(dir: &Path) -> Result<(), String> {
     each(InterventionAnswerRequest::export_all(&cfg))?;
     each(InterventionAnswerResponse::export_all(&cfg))?;
     // C1 C 段：记忆、事项、定时、设置。
-    each(MemoryListResponse::export_all(&cfg))?;
     each(ProviderMemoryList::export_all(&cfg))?;
     each(MemoryRecallRequest::export_all(&cfg))?;
     each(MemoryRecallResponse::export_all(&cfg))?;
@@ -111,13 +108,6 @@ pub fn export_all(dir: &Path) -> Result<(), String> {
     each(MemoryMigrateRequest::export_all(&cfg))?;
     each(MemoryMigrateResponse::export_all(&cfg))?;
     each(ProviderMemoryQuery::export_all(&cfg))?;
-    each(MemoryDetail::export_all(&cfg))?;
-    each(MemoryAddRequest::export_all(&cfg))?;
-    each(MemoryAddResponse::export_all(&cfg))?;
-    each(MemoryClassifyRequest::export_all(&cfg))?;
-    each(MemoryRevisionRequest::export_all(&cfg))?;
-    each(MemoryIndexStatus::export_all(&cfg))?;
-    each(RebuildIndexResponse::export_all(&cfg))?;
     each(MatterListResponse::export_all(&cfg))?;
     each(MonitorListResponse::export_all(&cfg))?;
     each(MatterDetail::export_all(&cfg))?;

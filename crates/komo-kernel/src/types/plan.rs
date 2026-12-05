@@ -47,7 +47,7 @@ pub enum PlanSource {
         /// Job 定义的版本（§10）。
         job_version: u64,
     },
-    /// MemoryManager 的内部变更：走同一执行入口，但不是第六个 LLM 工具（§7.1）。
+    /// 宿主的内部变更：走同一执行入口，但不是第六个 LLM 工具（§7.1）。
     Memory { session: Option<SessionId> },
     /// 恢复流程发起的核对调用。核对梯子 2026-10-13 删掉（§8.6），只为解码旧计划保留。
     Verification { of: ToolCallId },

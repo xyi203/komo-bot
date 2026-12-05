@@ -96,7 +96,7 @@ impl Backend for Fake {
 
 /// `memory_config` 加几个 Agent；`default` 是没有归属的入口（HTTP 建的会话）用的那一个。
 fn config_for(default: &str) -> String {
-    memory_config("keyword", false)
+    memory_config()
         .replace("default_agent = \"assistant\"", &format!("default_agent = \"{default}\""))
         .replace(
             "[agents.assistant]",

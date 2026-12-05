@@ -8,8 +8,9 @@ use std::sync::Arc;
 use komo_kernel::traits::Clock;
 use komo_kernel::traits::SessionEvents;
 use komo_kernel::types::agent::MemoryMode;
-use komo_memory::MemoryWorkLog;
-use komo_runtime::durable::memory::{DurableMemoryWork, DurableSessionEvents, MemoryModes};
+use komo_runtime::durable::memory::{
+    DurableMemoryWork, DurableSessionEvents, MemoryModes, MemoryWorkLog,
+};
 
 use super::super::DurableCore;
 use crate::service::state::GatewayState;

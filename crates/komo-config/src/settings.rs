@@ -14,13 +14,10 @@ use super::edit::EditError;
 #[derive(Clone, Copy)]
 enum Options {
     None,
-    Fixed(&'static [&'static str]),
     /// 文件里的 `[agents.*]`。
     Agents,
     /// 文件里 completion 类的 `[model.*]`。
     CompletionModels,
-    /// 文件里 embedding 类的 `[model.*]`。
-    EmbeddingModels,
 }
 
 struct Spec {
@@ -65,23 +62,6 @@ const SETTINGS: &[Spec] = &[
         "models.main",
         SettingKind::Choice,
         Options::CompletionModels,
-    ),
-    spec("memory.enabled", SettingKind::Bool, Options::None),
-    spec(
-        "memory.model",
-        SettingKind::Choice,
-        Options::CompletionModels,
-    ),
-    // 换它要重启 Gateway 才生效（向量后端只在启动后探测装上，§9.5）；Web 写完会说。
-    spec(
-        "memory.embedding",
-        SettingKind::Choice,
-        Options::EmbeddingModels,
-    ),
-    spec(
-        "memory.retrieval.mode",
-        SettingKind::Choice,
-        Options::Fixed(&["hybrid", "keyword", "vector"]),
     ),
     spec("compaction.enabled", SettingKind::Bool, Options::None),
     // 上限是工具结果投影的硬顶（§8.6）：配置只能往小调。
@@ -137,12 +117,10 @@ fn table_keys<'a>(
 fn options_of(doc: &DocumentMut, options: Options) -> Vec<String> {
     match options {
         Options::None => Vec::new(),
-        Options::Fixed(list) => list.iter().map(|s| s.to_string()).collect(),
         Options::Agents => table_keys(doc, "agents")
             .map(|(k, _)| k.to_string())
             .collect(),
         Options::CompletionModels => models_of_type(doc, "completion"),
-        Options::EmbeddingModels => models_of_type(doc, "embedding"),
     }
 }
 
@@ -154,18 +132,10 @@ fn models_of_type(doc: &DocumentMut, kind: &str) -> Vec<String> {
 }
 
 /// 生效值从**当前快照**读：文件改了还没装上时，两者会不一样，这正是要让人看见的。
-fn effective(key: &str, snapshot: &ConfigSnapshot, doc: &DocumentMut) -> Option<Value> {
+fn effective(key: &str, snapshot: &ConfigSnapshot) -> Option<Value> {
     Some(match key {
         "default_agent" => Value::String(snapshot.agent.default_agent.clone()),
         "models.main" => Value::String(snapshot.model_catalog.main.clone()?),
-        "memory.enabled" => Value::Bool(snapshot.memory.enabled),
-        // 快照里放的是展开后的模型，不是 alias；没写时继承默认模型（file.rs 同一条规则）。
-        "memory.model" => lookup(doc, "memory.model")
-            .or_else(|| lookup(doc, "models.default"))
-            .and_then(to_json)?,
-        // 快照里也是展开后的模型；后端换没换上要看重启，这里只报文件里指的是谁。
-        "memory.embedding" => lookup(doc, "memory.embedding").and_then(to_json)?,
-        "memory.retrieval.mode" => serde_json::to_value(snapshot.memory.retrieval.mode).ok()?,
         "compaction.enabled" => Value::Bool(snapshot.compaction.enabled),
         "execution.model_result_bytes" => Value::from(snapshot.execution.model_result_bytes),
         "execution.call_timeout_secs" => Value::from(snapshot.execution.call_timeout_secs),
@@ -187,7 +157,7 @@ pub fn settings_view(
             key: s.key.to_string(),
             kind: s.kind,
             value: lookup(&doc, s.key).and_then(to_json),
-            effective: effective(s.key, snapshot, &doc),
+            effective: effective(s.key, snapshot),
             options: options_of(&doc, s.options),
             min: s.min,
             max: s.max,
@@ -284,8 +254,8 @@ model = "e"
 [models]
 default = "sol"
 
-# 记忆
-[memory]
+# 压缩
+[compaction]
 enabled = true # 开着
 "#;
 
@@ -305,25 +275,22 @@ enabled = true # 开着
         let agent = get(&v, "default_agent");
         assert_eq!(agent.value, Some(Value::from("assistant")));
         assert_eq!(agent.options, ["assistant", "coder"]);
-        let model = get(&v, "memory.model");
+        let model = get(&v, "models.main");
         assert_eq!(model.value, None, "没写");
-        assert_eq!(model.effective, Some(Value::from("sol")), "跟默认模型");
         assert_eq!(model.options, ["sol"], "embedding 不是选项");
-        let embedding = get(&v, "memory.embedding");
-        assert_eq!(embedding.options, ["embedding"], "只列向量模型");
-        assert_eq!(embedding.value, None);
-        assert_eq!(get(&v, "memory.enabled").value, Some(Value::Bool(true)));
+        assert_eq!(get(&v, "compaction.enabled").value, Some(Value::Bool(true)));
+        assert!(
+            v.settings.iter().all(|s| !s.key.starts_with("memory.")),
+            "记忆交给 Hindsight，没有设置项"
+        );
         assert_eq!(get(&v, "execution.model_result_bytes").max, Some(30 * 1024));
     }
 
     #[test]
     fn a_setting_is_written_in_place_and_comments_survive() {
-        let out = set_setting(CONFIG, "memory.enabled", Some(&Value::Bool(false))).unwrap();
-        assert!(out.contains("# 记忆\n[memory]\nenabled = false"), "{out}");
-        let out =
-            set_setting(&out, "memory.retrieval.mode", Some(&Value::from("keyword"))).unwrap();
+        let out = set_setting(CONFIG, "compaction.enabled", Some(&Value::Bool(false))).unwrap();
         assert!(
-            out.contains("[memory.retrieval]\nmode = \"keyword\""),
+            out.contains("# 压缩\n[compaction]\nenabled = false"),
             "{out}"
         );
         let out =
@@ -338,11 +305,11 @@ enabled = true # 开着
 
     #[test]
     fn clearing_a_setting_removes_its_line() {
-        let out = set_setting(CONFIG, "memory.enabled", None).unwrap();
+        let out = set_setting(CONFIG, "compaction.enabled", None).unwrap();
         assert!(!out.contains("enabled"), "{out}");
-        assert!(out.contains("[memory]"));
+        assert!(out.contains("[compaction]"));
         assert_eq!(
-            set_setting(CONFIG, "compaction.enabled", None).unwrap(),
+            set_setting(CONFIG, "execution.call_timeout_secs", None).unwrap(),
             CONFIG,
             "没写的清了也不建节"
         );
@@ -360,10 +327,10 @@ enabled = true # 开着
                 Err(EditError::Invalid(_))
             )
         };
-        assert!(bad("memory.enabled", Value::from("yes")));
+        assert!(bad("compaction.enabled", Value::from("yes")));
         assert!(bad("execution.model_result_bytes", Value::from(40_000)));
         assert!(bad("execution.call_timeout_secs", Value::from(0)));
-        assert!(bad("memory.model", Value::from("embedding")));
+        assert!(bad("models.main", Value::from("embedding")));
         assert!(bad("default_agent", Value::from("nobody")));
         assert!(matches!(
             set_setting(CONFIG, "gateway.listen", Some(&Value::from("0.0.0.0:1"))),

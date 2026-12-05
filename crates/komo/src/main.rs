@@ -591,7 +591,6 @@ async fn gateway(
                 listen: None,
                 llm: None,
                 stream: None,
-                embeddings: None,
                 memory_backend: None,
                 // 生产上用当前用户的家目录：`~/.agents/skills` 是与其他本地 agent 共享的
                 // 那一份（§5.6）。

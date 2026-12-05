@@ -1,15 +1,9 @@
-//! 记忆在新存储（Durable）上的两个接缝（D5 W3c，`docs/storage-durable-d5.md` §4 / §8）。
+//! 记忆在新存储（Durable）上的两个接缝（`docs/storage-durable-d5.md` §4 / §8；lean 5：只服务 retain 泵与目标）。
 //!
 //! - [`DurableSessionEvents`]：[`SessionEvents`] 的新存储实现。一个 Session 的 entry 与 submission 经
-//!   kernel 的 `legacy_events` 投影成旧事件词汇，提取（`extract::Transcript`）一个字不改地读它。
-//!   投影之后做两处适配，让旧提取读得懂：
-//!   1. `RunAccepted` 在投影里没有正文（正文在放置输入的 entry 上，成了 run 的第一条 `MessageUser`）；
-//!      旧提取把 `RunAccepted.text` 当用户陈述，所以把那条 `MessageUser` 的正文并回 `RunAccepted`
-//!      （并且去掉那条 `MessageUser`，否则同一句话进两次）；
-//!   2. 注入的记忆（`memory.injected`）：每个 Run 的召回块 entry（`komo.memory.recall`，`docs/memory.md`
-//!      §9.4）由投影直接出成挂在它 run 上的 `MemoryInjected`，正文不进提取窗口。升级前的会话只在
-//!      conversation 级 document `komo.memory`（[`MemoryDoc`]）里记了最后一块，合成一条 `MemoryInjected`
-//!      挂在触发那次召回的 run 上（见 [`inject_memory_events`]）。
+//!   kernel 的 `legacy_events` 投影成旧事件词汇，retain 泵与目标的承诺类操作读它。投影之后做一处适配：
+//!   `RunAccepted` 在投影里没有正文（正文在放置输入的 entry 上，成了 run 的第一条 `MessageUser`），把那条
+//!   `MessageUser` 的正文并回 `RunAccepted`（并且去掉那条 `MessageUser`，否则同一句话进两次）。
 //! - [`DurableMemoryWork`]：[`MemoryWorkLog`] 的新存储实现。工作来源是**已结算的输入 submission**
 //!   （经投影得到终态的 run）；处理游标记在 conversation 级 document `komo.memory_cursor`
 //!   （[`CursorDoc`]），`finish` 走 engine 提交；领取只在进程内（[`HashSet`] 记着手里的 run），
@@ -26,113 +20,65 @@ use komo_kernel::durable::{
     InputState, ScanOrder, SessionKind as DurableSessionKind, SessionLifecycle, Storage,
     StorageError, SubmissionKind, SubmissionRecord, legacy_ids,
 };
-use komo_kernel::events::{EVENT_FORMAT_VERSION, Event, EventPayload, MemoryInjected};
+use komo_kernel::events::{Event, EventPayload};
 use komo_kernel::traits::{Clock, StoreError};
 use komo_kernel::types::agent::MemoryMode;
-use komo_kernel::types::ids::{CronJobId, EventId, RunId, Seq, SessionId};
-use komo_kernel::types::memory::{MemoryWork, RecallDiagnostics};
+use komo_kernel::types::ids::{CronJobId, RunId, Seq, SessionId};
+use komo_kernel::types::memory::MemoryWork;
 use komo_kernel::types::plan::PlanSource;
 use komo_kernel::types::status::RunState;
-use komo_kernel::types::turn::MemoryUse;
 use komo_store::models::SessionKind;
 use serde::{Deserialize, Serialize};
 
 use crate::durable::Engine;
 use komo_kernel::traits::SessionEvents;
-use komo_memory::{MemoryBatch, MemoryWorkItem, MemoryWorkLog};
 
 const SCAN_PAGE: usize = 512;
 
-// ------------------------------------------------------------------ komo.memory
-
-/// 升级前的会话钉住的那一块记忆注入的 uses（conversation 级 document）。按 Run 召回之后不再写，
-/// 旧会话里的那份只给提取与 run 详情补旧 Run 的注入（`docs/memory.md` §9.4）。
-pub const MEMORY_DOC_KIND: &str = "komo.memory";
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MemoryDoc {
-    pub uses: Vec<MemoryUse>,
-    /// 召回诊断（W3c 加，旧文档没有）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub recall: Option<RecallDiagnostics>,
-    /// 召回发生的时刻（毫秒；W3c 加，旧文档 = 0）。run 详情与提取靠它认出"是哪条 run 触发了这次召回"：
-    /// 开始时刻不晚于它的最后一条 run。
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub at: i64,
+/// 领到的一个待处理 Run。
+#[derive(Debug, Clone, PartialEq)]
+pub struct MemoryWorkItem {
+    pub run: RunId,
+    pub session: SessionId,
+    /// 终态。取消的不交给记忆。
+    pub status: RunState,
+    /// 来源。Cron 的 Run 不交。
+    pub source: PlanSource,
+    /// 已经处理到哪条 seq。
+    pub cursor: Seq,
+    /// 记忆模式与 Agent：按领取那一刻的配置给；`None` 由调用方当作共享、无 Agent。
+    pub frozen: Option<(MemoryMode, String)>,
 }
 
-fn is_zero(value: &i64) -> bool {
-    *value == 0
+/// 一个会话这一批全部待处理的 Run（按受理顺序）：交一段窗口的单位。
+#[derive(Debug, Clone, PartialEq)]
+pub struct MemoryBatch {
+    pub session: SessionId,
+    pub kind: SessionKind,
+    pub items: Vec<MemoryWorkItem>,
 }
 
-pub fn memory_address(conversation: ConversationId) -> DocumentAddress {
-    DocumentAddress {
-        kind: MEMORY_DOC_KIND.to_owned(),
-        scope: DocumentScope::Conversation { conversation },
-        key: None,
-    }
-}
-
-/// 已提交的 `komo.memory`；读不出或形状不对都当没有（它只是审计与核对用的）。
-pub async fn read_memory_doc(
-    storage: &dyn Storage,
-    conversation: ConversationId,
-) -> Option<MemoryDoc> {
-    let record = storage
-        .find_document(&memory_address(conversation))
-        .await
-        .ok()??;
-    serde_json::from_value(record.value).ok()
-}
-
-/// 把 `komo.memory` 合成的 `MemoryInjected` 挂进这个 conversation 的事件里。
+/// `runs.memory_work` 这条队列：领一批、处理完记状态与游标、启动时把卡在 `processing` 的放回去。
 ///
-/// 触发召回的 run = 开始时刻（`RunStarted.ts`）不晚于 `doc.at` 的最后一条（`at == 0` 的旧文档取第一条）。
-/// 事件紧跟在它的 `RunAccepted` 后面、同 `seq`：之后的 run 沿用它（[`komo_kernel::events::injection_at`]
-/// 取"结束前最近的一条"），之前的 run 没有。同一个 conversation 的 document 只有最后一份——换段重召回之后，
-/// 更早的 run 看不到当时注入的那一块（新存储不留历史，最佳努力）。
-pub fn inject_memory_events(events: &mut Vec<Event>, doc: &MemoryDoc) {
-    let at = doc.at;
-    let mut chosen: Option<RunId> = None;
-    for event in events.iter() {
-        if let (EventPayload::RunStarted(_), Some(run)) = (&event.payload, &event.run) {
-            let millis = (event.ts.as_nanosecond() / 1_000_000) as i64;
-            if at == 0 {
-                chosen = Some(run.clone());
-                break;
-            }
-            if millis > at {
-                break;
-            }
-            chosen = Some(run.clone());
-        }
-    }
-    let Some(run) = chosen else { return };
-    let Some(position) = events.iter().position(|event| {
-        matches!(event.payload, EventPayload::RunAccepted(_)) && event.run.as_ref() == Some(&run)
-    }) else {
-        return;
-    };
-    let anchor = &events[position];
-    let injected = Event {
-        v: EVENT_FORMAT_VERSION,
-        seq: anchor.seq,
-        event_id: EventId::from_raw(format!("memory-injected-{run}")),
-        session: anchor.session.clone(),
-        run: Some(run),
-        ts: anchor.ts,
-        payload: EventPayload::MemoryInjected(MemoryInjected {
-            text: None,
-            text_ref: None,
-            uses: doc.uses.clone(),
-            recall: doc.recall.clone(),
-            external: Vec::new(),
-        }),
-    };
-    events.insert(position + 1, injected);
+/// 领取按会话：会话空闲够久之后，一次领走它全部 pending 的 Run。它是一个 trait 而不是直接调 store，
+/// 只为了一件事：泵的测试要能在没有数据库的情况下断言「失败不推进游标」。
+#[async_trait]
+pub trait MemoryWorkLog: Send + Sync {
+    /// 领最多 `limit` 个空闲满 `idle` 的会话。领到就算占着——两个消费者不会领到同一个。
+    async fn claim(
+        &self,
+        idle: jiff::SignedDuration,
+        limit: usize,
+    ) -> Result<Vec<MemoryBatch>, StoreError>;
+
+    /// 处理完：记状态与游标。**游标只进不退**，`Pending` + 原游标 = 下次重试。
+    async fn finish(&self, run: &RunId, work: MemoryWork, cursor: Seq) -> Result<(), StoreError>;
+
+    /// 启动时把卡在 `processing` 的放回 `pending`。返回放回几行。
+    async fn requeue_stuck(&self) -> Result<u64, StoreError>;
 }
 
-/// 投影之后的适配（见模块文档第 1 条）：run 第一条 `MessageUser` 的正文并回 `RunAccepted`。
+/// 投影之后的适配（见模块文档）：run 第一条 `MessageUser` 的正文并回 `RunAccepted`。
 pub fn adapt_for_extraction(events: &mut Vec<Event>) {
     let mut starters: HashMap<RunId, String> = HashMap::new();
     let mut started: HashSet<RunId> = HashSet::new();
@@ -271,9 +217,6 @@ async fn load_session(
         let log = load_conversation(storage, conversation).await?;
         let mut mine = legacy_events(session, &log.entries, &log.submissions);
         adapt_for_extraction(&mut mine);
-        if let Some(doc) = read_memory_doc(storage, log.conversation.id).await {
-            inject_memory_events(&mut mine, &doc);
-        }
         events.extend(mine);
         logs.push(log);
     }

@@ -14,9 +14,7 @@
 //!    `panic!` 而不是返回 `Err`**（`turso_core` 的 `storage/pager.rs:4330`）。
 //!
 //! raw SQL 只走 `toasty::sql::{statement, query}`，**没有第二个 `turso::Database`
-//! 句柄**；raw SQL 只出现在三个模块：这里（schema / 连接）、
-//! [`crate::repos::queue`]（§8.7 的四条领取语句）和 [`crate::repos::memory`]
-//! （关键词臂的 `instr`）。
+//! 句柄**；raw SQL 只出现在这里（schema / 连接）和 [`crate::repos::queue`]（§8.7 的四条领取语句）。
 //!
 //! 唯一的例外是[建池之前的 schema 迁移](migrate_file)：它**必须**用一条普通（非 MVCC）
 //! turso 连接，因为 MVCC 下 DDL 不落盘（实测 2026-09-20）。那条连接在池铺开之前就已经关了，

@@ -9,7 +9,7 @@ pub mod ts;
 
 pub use config::{
     ConfigIssue, ConfigSnapshot, IssueSeverity, KeyPath, MemoryConfig, OidcConfig, PathsConfig,
-    PushConfig, RetrievalConfig, SourceFile, StartOnly,
+    PushConfig, SourceFile, StartOnly,
 };
 pub use http::*;
 pub use sse::{Cursor, SseEvent, SseFrame};

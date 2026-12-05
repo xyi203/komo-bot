@@ -196,8 +196,13 @@ pub(crate) async fn list(state: &GatewayState, query: ProviderMemoryQuery) -> Pr
         return ProviderMemoryList::default();
     };
     let limit = query.limit.unwrap_or(LIST_DEFAULT).clamp(1, LIST_MAX);
+    let configured = state.snapshot().start_only.hindsight.clone();
     let mut out = ProviderMemoryList {
         provider: Some(backend.name().to_owned()),
+        url: configured.as_ref().map(|config| config.url.clone()),
+        console_url: configured
+            .as_ref()
+            .and_then(|config| console_url(&config.url)),
         ..ProviderMemoryList::default()
     };
     match backend
@@ -227,6 +232,16 @@ pub(crate) async fn list(state: &GatewayState, query: ProviderMemoryQuery) -> Pr
     out
 }
 
+/// Hindsight 自带控制台的地址：同一台机器，端口 9999（部署里 8888 是 API、9999 是控制台）。
+fn console_url(api_url: &str) -> Option<String> {
+    let mut url = reqwest::Url::parse(api_url).ok()?;
+    url.set_port(Some(CONSOLE_PORT)).ok()?;
+    Some(url.as_str().trim_end_matches('/').to_owned())
+}
+
+/// Hindsight 容器暴露的控制台端口。
+const CONSOLE_PORT: u16 = 9999;
+
 pub(crate) async fn migrate(
     state: &GatewayState,
     request: MemoryMigrateRequest,
@@ -235,4 +250,22 @@ pub(crate) async fn migrate(
     super::migrate::run(&state.db, backend, request.dry_run)
         .await
         .map_err(OperationError::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::console_url;
+
+    #[test]
+    fn the_console_is_the_same_host_on_port_9999() {
+        assert_eq!(
+            console_url("http://192.168.50.3:8888").as_deref(),
+            Some("http://192.168.50.3:9999")
+        );
+        assert_eq!(
+            console_url("https://hindsight.example.com").as_deref(),
+            Some("https://hindsight.example.com:9999")
+        );
+        assert_eq!(console_url("不是地址"), None);
+    }
 }

@@ -26,7 +26,7 @@ use komo_kernel::types::plan::PlanSource;
 use komo_kernel::types::status::RunState;
 use komo_kernel::types::turn::ToolCallRequest;
 use komo_matters::{HANDBACK_KEY_PREFIXES, redact_secrets};
-use komo_memory::{MemoryBatch, MemoryWorkItem, MemoryWorkLog, WORK_BATCH};
+use komo_runtime::durable::memory::{MemoryBatch, MemoryWorkItem, MemoryWorkLog};
 use komo_store::models::SessionKind;
 
 use super::backend::{Backend, Retain};
@@ -500,7 +500,7 @@ impl Retainer {
 /// 后台那一拍的间隔。
 pub const TICK: Duration = Duration::from_secs(30);
 /// 每拍最多领几个会话。
-pub const BATCH: usize = WORK_BATCH;
+pub const BATCH: usize = 8;
 
 #[cfg(test)]
 mod tests {

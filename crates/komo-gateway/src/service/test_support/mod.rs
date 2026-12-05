@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 #[cfg(test)]
 use komo_kernel::protocol::config::{
-    ConfigSnapshot, MemoryConfig, PathsConfig, RetrievalConfig, StartOnly, TypesafeConfig,
+    ConfigSnapshot, MemoryConfig, PathsConfig, StartOnly, TypesafeConfig,
 };
 #[cfg(test)]
 use komo_kernel::traits::LlmClient;
@@ -52,7 +52,7 @@ api_key_env = "KOMO_LLM_API_KEY"
 default = "main"
 
 [memory]
-enabled = false
+extract_idle = "10m"
 {extra}
 "#
     )
@@ -102,13 +102,7 @@ pub fn sample_snapshot() -> ConfigSnapshot {
         },
         model: model.clone(),
         memory: MemoryConfig {
-            enabled: false,
-            model,
-            embedding: None,
-            retrieval: RetrievalConfig::default(),
-            consolidate: Default::default(),
             extract_idle_secs: 600,
-            max_observations: 8,
         },
         agent: AgentConfig {
             default_agent: "assistant".into(),
@@ -177,7 +171,6 @@ impl TestGateway {
             listen: Some("127.0.0.1:0".into()),
             llm,
             stream,
-            embeddings: None,
             memory_backend: None,
             // 共享 skill 目录钉在临时数据目录上（§5.6）：测试不受这台机器上装过什么影响。
             shared_home: Some(home.path().to_path_buf()),

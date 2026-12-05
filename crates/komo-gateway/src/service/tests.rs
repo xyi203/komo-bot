@@ -10,28 +10,19 @@ use komo_kernel::types::status::RunState;
 
 use crate::service::test_support::{TestGateway, config_toml};
 
-/// 改 `[memory].model` 后重载：记忆那一层下一次用的就是新模型（不重启）。
+/// 改 `[memory].extract_idle` 后重载：retain 泵下一拍读到的就是新节奏（不重启）。
 #[tokio::test]
-async fn a_reloaded_memory_model_reaches_the_memory_manager() {
+async fn a_reloaded_extract_idle_reaches_the_retain_pump() {
     let gateway = TestGateway::start().await;
-    assert_eq!(gateway.state().memories.model().model, "gpt-test");
+    assert_eq!(gateway.state().snapshot().memory.extract_idle_secs, 600);
 
-    gateway.write_config(&config_toml(
-        r#"model = "mem"
-
-[model.mem]
-type = "completion"
-api_backend = "responses"
-base_url = "https://llm.example.com/v1"
-model = "memory-next"
-api_key_env = "KOMO_LLM_API_KEY"
-"#,
-    ));
+    gateway
+        .write_config(&config_toml("").replace("extract_idle = \"10m\"", "extract_idle = \"30m\""));
     crate::reload::reload(gateway.state())
         .await
         .expect("装得上");
 
-    assert_eq!(gateway.state().memories.model().model, "memory-next");
+    assert_eq!(gateway.state().snapshot().memory.extract_idle_secs, 1800);
 }
 
 /// ④ 非法配置重载失败：旧配置继续生效。
@@ -70,7 +61,6 @@ async fn only_one_gateway_holds_a_data_directory() {
         listen: Some("127.0.0.1:0".into()),
         llm: None,
         stream: None,
-        embeddings: None,
         memory_backend: None,
         shared_home: None,
         telemetry: None,
@@ -1318,8 +1308,7 @@ async fn settings_and_env_vars_are_edited_through_the_gateway_without_values_lea
     assert_eq!(status, 200, "{body}");
     assert!(!env_file().contains("WEB_TOKEN"));
 
-    // 向量模型（§3「从 Web 加改向量模型」）：带 key 新建，key 只进 .env；视图里列出、
-    // 成了 memory.embedding 的选项；删得掉
+    // 向量模型（§3「从 Web 加改向量模型」）：带 key 新建，key 只进 .env；视图里列出；删得掉
     let version = edit(&body).models.version;
     let (status, body) = gateway
         .request(
@@ -1345,13 +1334,6 @@ async fn settings_and_env_vars_are_edited_through_the_gateway_without_values_lea
         .find(|e| e.alias == "web-embed")
         .expect("视图里有它");
     assert!(added.key_set);
-    let choice = after
-        .settings
-        .settings
-        .iter()
-        .find(|s| s.key == "memory.embedding")
-        .unwrap();
-    assert!(choice.options.contains(&"web-embed".to_string()));
     let (status, body) = gateway
         .request(
             reqwest::Method::DELETE,

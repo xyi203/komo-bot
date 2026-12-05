@@ -89,9 +89,9 @@ async fn every_field_in_the_job_definition_round_trips() {
     gw.stop().await;
 }
 
-/// **覆盖按完整模型配置解析，不能影响记忆整理或向量模型**（§10）。
+/// **覆盖按完整模型配置解析，不改主模型**（§10）。
 #[tokio::test]
-async fn a_model_override_is_a_whole_config_and_leaves_memory_alone() {
+async fn a_model_override_is_a_whole_config_and_leaves_the_main_model_alone() {
     let home = Home::new();
     let gw = home.start(FakeLlm::new(vec![])).await;
 
@@ -111,12 +111,7 @@ async fn a_model_override_is_a_whole_config_and_leaves_memory_alone() {
     assert_eq!(model.provider, main.provider);
     assert_eq!(model.api_key_env, main.api_key_env);
 
-    // 记忆与向量模型是另外两个角色，一个字都没动（§13.3）。
     let after = gw.state().snapshot();
-    assert_eq!(
-        after.memory.model.model,
-        gw.state().snapshot().memory.model.model
-    );
     assert_eq!(after.model.model, main.model, "主模型也没被改");
 
     gw.stop().await;

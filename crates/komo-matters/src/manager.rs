@@ -6,8 +6,8 @@
 //!
 //! **谁能改什么**按改的是不是"承诺"分（[`MatterVerb::is_commitment`]）：add / done / drop /
 //! park / retire / reopen / edit 改的是用户要做、要管什么，Agent 在 Run 里改要有这个 Run 里
-//! 用户说的话（规则同 `memory add`，§9.3），后台任务会话一律不行；next / wait / resume 是推进，
-//! Agent 自己的工作。和 `memory add` 一样这不是安全边界（bash 去掉两个变量就走终端那条路，
+//! 用户说的话（`docs/goals.md` §4），后台任务会话一律不行；next / wait / resume 是推进，
+//! Agent 自己的工作。这不是安全边界（bash 去掉两个变量就走终端那条路，
 //! §7 没有 Policy），分的是常态下谁在说话。
 
 use std::sync::Arc;
@@ -59,7 +59,7 @@ pub enum Caller {
 }
 
 impl Caller {
-    /// session 与 run 要么都给、要么都不给（同 `memory add`）。
+    /// session 与 run 要么都给、要么都不给。
     pub fn new(
         session: Option<SessionId>,
         run: Option<RunId>,

@@ -265,6 +265,10 @@ pub(super) async fn append_report(
 
 /// 向主人提问要的东西（文字、选项已由 Gateway 校验过）。
 pub struct Ask {
+    /// `agent:<会话>` / `task:<短号>`。
+    pub author: String,
+    /// 提问的会话：评论里链到它，答复唤醒它所在的 conversation。
+    pub session: SessionId,
     pub question: String,
     pub options: Vec<String>,
     pub recommend: Option<String>,
@@ -329,8 +333,6 @@ impl Harness {
         engine: &Engine,
         who: &CliCaller,
         item: &str,
-        author: String,
-        asker_session: SessionId,
         ask: Ask,
         key: String,
     ) -> Result<Result<MatterNote, String>, DurableError> {
@@ -363,7 +365,7 @@ impl Harness {
                         push(
                             &mut notes,
                             NoteKind::Answer,
-                            author.clone(),
+                            ask.author.clone(),
                             "（提问已撤回，换了一条）".to_owned(),
                             None,
                             now,
@@ -390,9 +392,9 @@ impl Harness {
                     let note = push(
                         &mut notes,
                         NoteKind::Question,
-                        author,
+                        ask.author,
                         ask.question,
-                        Some(asker_session),
+                        Some(ask.session),
                         now,
                         stored,
                     );

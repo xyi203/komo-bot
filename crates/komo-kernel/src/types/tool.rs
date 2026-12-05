@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 
+use super::agent::SandboxMode;
 use super::ids::{AttemptId, RunId, SessionId, ToolCallId};
 use super::plan::PlanSource;
 use super::refs::{ContentRef, ToolResultStatus};
@@ -243,6 +244,8 @@ pub struct ToolContext {
     /// 这是对话会话里直接受理的 Run（不是任务会话、Cron、子 Run）。`bash` 在这里拒绝
     /// 10 秒以上的 `sleep`——等状态是 `monitor` 的事。
     pub conversation: bool,
+    /// 当前执行 Agent 的沙箱档位（`docs/lean.md` §2.3）。
+    pub sandbox: SandboxMode,
 }
 
 /// 这次执行是在接一次没有收尾的调用（§8.4、§8.6）。

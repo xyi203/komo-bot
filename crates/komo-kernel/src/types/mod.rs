@@ -24,7 +24,7 @@ pub mod task;
 pub mod tool;
 pub mod turn;
 
-pub use agent::{AgentConfig, AgentProfile, MemoryMode, RunSnapshot};
+pub use agent::{AgentConfig, AgentProfile, MemoryMode, RunSnapshot, SandboxMode};
 pub use chat::PeerId;
 pub use delegate::{
     DELEGATE_REPAIR_ROUNDS, DelegateContract, DelegateSpec, SchemaMode, Validation, Violation,

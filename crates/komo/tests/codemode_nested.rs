@@ -226,6 +226,7 @@ impl World {
             confirm_timeout: std::time::Duration::from_secs(60),
             outputs: Arc::new(MemOutputStore::new()),
             images: None,
+            sandbox: Default::default(),
         };
         let hooks = Arc::new(Hooks {
             tools: vec![

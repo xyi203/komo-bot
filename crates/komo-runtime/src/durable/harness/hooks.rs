@@ -18,6 +18,7 @@ use async_trait::async_trait;
 use komo_kernel::durable::{ContextView, ConversationId, EntryRecord, Message, SubmissionId};
 use komo_kernel::projection::ProjectionContext;
 use komo_kernel::traits::{Tool, ToolOutputStore};
+use komo_kernel::types::agent::SandboxMode;
 use komo_kernel::types::ids::SessionId;
 use komo_kernel::types::model::ModelConfig;
 use komo_kernel::types::plan::PlanSource;
@@ -130,6 +131,8 @@ pub struct ToolEnv {
     pub outputs: Arc<dyn ToolOutputStore>,
     /// 图片引用 → 字节（组请求时读回，§3.5）。
     pub images: Option<Arc<dyn ImageResolver>>,
+    /// 当前执行 Agent 的沙箱档位（`docs/lean.md` §2.3）。
+    pub sandbox: SandboxMode,
 }
 
 impl std::fmt::Debug for ToolEnv {

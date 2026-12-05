@@ -17,6 +17,31 @@ use crate::types::model::ModelConfig;
 use crate::types::refs::PayloadRef;
 use crate::types::surface::AgentSurface;
 
+/// 一个助手跑 shell 命令时的文件系统沙箱档位（`docs/lean.md` §2.3）。
+///
+/// Linux 上用 `bwrap` 实施；macOS 不做写保护。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SandboxMode {
+    /// 整棵树可写，仅数据目录只读挂载（默认）。
+    #[default]
+    Full,
+    /// 根目录只读；工作目录与 `/tmp` 可写；`~/.ssh` 挂空目录。
+    WorkspaceWrite,
+    /// 根目录只读；只有 `/tmp` 可写。
+    ReadOnly,
+}
+
+impl SandboxMode {
+    pub fn is_full(&self) -> bool {
+        matches!(self, SandboxMode::Full)
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        matches!(self, SandboxMode::ReadOnly)
+    }
+}
+
 /// 一个助手怎么用记忆。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -77,6 +102,9 @@ pub struct AgentProfile {
     /// false = 不发现、不加载 AGENTS.md / CLAUDE.md 这类项目文件。
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub project_files: bool,
+    /// 沙箱档位：`full`（默认）/ `workspace-write` / `read-only`。
+    #[serde(default, skip_serializing_if = "SandboxMode::is_full")]
+    pub sandbox: SandboxMode,
 }
 
 impl AgentProfile {
@@ -92,6 +120,7 @@ impl AgentProfile {
             memory_scope: None,
             memory: MemoryMode::Shared,
             project_files: true,
+            sandbox: SandboxMode::Full,
         }
     }
 
@@ -371,5 +400,28 @@ mod tests {
         };
         assert_eq!(config.default_profile().id, "assistant");
         assert!(config.get("coder").is_none());
+    }
+
+    #[test]
+    fn a_profile_defaults_to_full_sandbox_and_roundtrips_other_modes() {
+        let profile: AgentProfile = serde_json::from_str(r#"{"id":"assistant"}"#).unwrap();
+        assert_eq!(profile.sandbox, SandboxMode::Full);
+        let json = serde_json::to_value(&profile).unwrap();
+        assert!(json.get("sandbox").is_none());
+        assert_eq!(
+            profile.revision(),
+            AgentProfile::new("assistant").revision()
+        );
+
+        let writer: AgentProfile =
+            serde_json::from_str(r#"{"id":"w","sandbox":"workspace-write"}"#).unwrap();
+        assert_eq!(writer.sandbox, SandboxMode::WorkspaceWrite);
+        assert_ne!(writer.revision(), AgentProfile::new("w").revision());
+
+        let reader: AgentProfile =
+            serde_json::from_str(r#"{"id":"r","sandbox":"read-only"}"#).unwrap();
+        assert_eq!(reader.sandbox, SandboxMode::ReadOnly);
+        assert!(reader.sandbox.is_read_only());
+        assert_ne!(reader.revision(), writer.revision());
     }
 }

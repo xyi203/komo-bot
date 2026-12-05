@@ -460,6 +460,7 @@ impl ToolTask {
                 env.interjected.clone().unwrap_or_default()
             },
             conversation: env.conversation,
+            sandbox: env.sandbox,
         })
     }
 

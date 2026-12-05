@@ -10,6 +10,7 @@ mod compaction;
 mod confirm;
 mod generation;
 mod inbox;
+mod items;
 mod memory;
 mod orchestration;
 mod probe;

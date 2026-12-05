@@ -18,6 +18,7 @@ pub mod plan;
 pub mod refs;
 pub mod resource;
 pub mod status;
+pub mod suggestion;
 pub mod surface;
 pub mod systemone;
 pub mod task;
@@ -57,6 +58,7 @@ pub use resource::{
 pub use status::{
     AttemptState, FinalEventRef, RetryCause, RunState, SessionState, ToolCallState, WaitReason,
 };
+pub use suggestion::{Suggestion, SuggestionStatus};
 pub use surface::AgentSurface;
 pub use systemone::{
     Answer, NoulCriteria, Question, SystemOneError, SystemOneRequest, SystemOneResponse,

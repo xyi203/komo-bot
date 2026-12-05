@@ -16,8 +16,9 @@ pub mod cron_watch;
 pub mod durable;
 pub(crate) mod error;
 pub(crate) mod idempotency;
-pub mod interventions;
+pub(crate) mod interventions;
 pub(crate) mod items;
+pub(crate) mod look_around;
 pub(crate) mod matters;
 pub(crate) mod project_files;
 pub(crate) mod schedule;
@@ -282,6 +283,7 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
     if let Err(error) = state.warm_aux_db().await {
         tracing::warn!(%error, "aux.db 的首次写没做成");
     }
+    look_around::sync_jobs(&state).await;
 
     // 8. 后台循环：feed 与看客已在 `core.resume()` 之前起好（上面），这里只起 resume 之后的。
     durable::background::spawn(&state, &shutdown);

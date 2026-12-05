@@ -136,6 +136,10 @@ pub struct AutomationCreateRequest {
     pub command: String,
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AutomationSummary {
     /// 一次性的是短号，重复的是目标 id。
@@ -155,6 +159,8 @@ pub struct AutomationSummary {
     /// 一次性：登记它的会话。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionId>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub builtin: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

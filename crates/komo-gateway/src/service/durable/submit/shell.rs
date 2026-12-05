@@ -272,6 +272,7 @@ pub async fn run_command(
         interjected: InterjectSignal::new(),
         conversation: false,
         sandbox: tool_env.sandbox,
+        look_around: tool_env.look_around,
     };
 
     let mut writer = store

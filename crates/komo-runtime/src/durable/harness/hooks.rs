@@ -139,6 +139,8 @@ pub struct ToolEnv {
     pub images: Option<Arc<dyn ImageResolver>>,
     /// 当前执行 Agent 的沙箱档位（`docs/lean.md` §2.3）。
     pub sandbox: SandboxMode,
+    /// 是否是「主动看看」的只读 Run（`docs/lean.md` §7.8）。
+    pub look_around: bool,
     /// `codemode` 脚本的墙钟上限（按会话类型，`docs/lean.md` §2.1）。
     pub script: ScriptLimits,
 }

@@ -112,10 +112,18 @@ fn handle_of(reply: &str) -> String {
         .to_owned()
 }
 
-async fn automations(gateway: &TestGateway, query: &str) -> Vec<serde_json::Value> {
+async fn all_automations(gateway: &TestGateway, query: &str) -> Vec<serde_json::Value> {
     let (status, body) = gateway.get_json(&format!("/v1/automations{query}")).await;
     assert_eq!(status, 200, "{body}");
     body["automations"].as_array().expect("数组").clone()
+}
+
+async fn automations(gateway: &TestGateway, query: &str) -> Vec<serde_json::Value> {
+    all_automations(gateway, query)
+        .await
+        .into_iter()
+        .filter(|row| !row["builtin"].as_bool().unwrap_or(false))
+        .collect()
 }
 
 /// 登记一个一次性的：回执带短号，清单里 pending，取消之后默认清单空了、`--all` 里是 cancelled；
@@ -123,6 +131,14 @@ async fn automations(gateway: &TestGateway, query: &str) -> Vec<serde_json::Valu
 #[tokio::test]
 async fn a_one_shot_automation_is_registered_listed_and_removed_through_the_command_line() {
     let mut gateway = start().await;
+    let initial = all_automations(&gateway, "").await;
+    let look_around = initial
+        .iter()
+        .find(|row| row["id"] == "look-around:assistant")
+        .expect("主动看看默认就在 automation 列表里");
+    assert_eq!(look_around["builtin"], true, "{look_around}");
+    assert_eq!(look_around["state"], "active", "{look_around}");
+
     let session = open_session(&gateway).await;
 
     let reply = say(
@@ -162,6 +178,14 @@ async fn a_one_shot_automation_is_registered_listed_and_removed_through_the_comm
 #[tokio::test]
 async fn a_bad_automation_request_is_refused_with_the_next_step() {
     let mut gateway = start().await;
+    let initial = all_automations(&gateway, "").await;
+    let look_around = initial
+        .iter()
+        .find(|row| row["id"] == "look-around:assistant")
+        .expect("主动看看默认就在 automation 列表里");
+    assert_eq!(look_around["builtin"], true, "{look_around}");
+    assert_eq!(look_around["state"], "active", "{look_around}");
+
     let session = open_session(&gateway).await;
 
     let reply = say(
@@ -200,6 +224,14 @@ async fn a_bad_automation_request_is_refused_with_the_next_step() {
 #[tokio::test]
 async fn deleting_the_session_cancels_its_pending_automations() {
     let mut gateway = start().await;
+    let initial = all_automations(&gateway, "").await;
+    let look_around = initial
+        .iter()
+        .find(|row| row["id"] == "look-around:assistant")
+        .expect("主动看看默认就在 automation 列表里");
+    assert_eq!(look_around["builtin"], true, "{look_around}");
+    assert_eq!(look_around["state"], "active", "{look_around}");
+
     let session = open_session(&gateway).await;
     say(
         &gateway,

@@ -1053,6 +1053,7 @@ fn tool_context(set: &komo_runtime::durable::harness::ToolSet) -> ToolContext {
         interjected: InterjectSignal::new(),
         conversation: true,
         sandbox: set.env.sandbox,
+        look_around: set.env.look_around,
     }
 }
 

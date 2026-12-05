@@ -232,6 +232,7 @@ pub(crate) mod test_support {
             interjected: Default::default(),
             conversation: false,
             sandbox: Default::default(),
+            look_around: false,
         }
     }
 

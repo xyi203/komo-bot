@@ -7,6 +7,7 @@ import { errorText } from "@/lib/errors";
 import { formatChatTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { ChatMenu } from "./chat-menu";
+import { SuggestionsPanel } from "./suggestions-panel";
 import { chatKeyOf } from "@/features/layout/paths";
 import { m } from "@/paraglide/messages.js";
 
@@ -55,6 +56,7 @@ export function ChatColumn({ full }: { full?: boolean }) {
         ) : (
           <>
             {main && <ChatItem chat={main} current={current === "main"} />}
+            <SuggestionsPanel />
             <p className="mx-2.5 mt-2.5 mb-1 text-small text-faint">{m.chats_branches()}</p>
             {current === "new" && (
               <Link to="/chats/new" aria-current="page" className={cn(row, "bg-active")}>

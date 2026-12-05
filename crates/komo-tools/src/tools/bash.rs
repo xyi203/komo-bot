@@ -33,6 +33,9 @@ use super::{normalized, parse_args, plan_time};
 
 /// 一条命令默认跑多久。
 pub const DEFAULT_TIMEOUT_SECS: u64 = 120;
+/// 主动看看里拒绝不在白名单或含管道/`$(...)`/重定向的命令时的提示（`docs/lean.md` §7.6）。
+pub const LOOK_AROUND_REFUSAL: &str =
+    "这是只读的主动看看，这条命令不能跑，不要重试；需要就写成建议（komo suggest add）";
 /// 默认把输出完整写进已有的 `tool-output`；模型视图的 30 KiB / 2000 行限制在 kernel
 /// 投影里执行。
 pub const DEFAULT_OUTPUT_LIMIT: u64 = u64::MAX;
@@ -442,6 +445,11 @@ impl Tool for BashTool {
         ctx: &ToolContext,
     ) -> Result<ExecutionPlan, ToolError> {
         let args: BashArgs = parse_args(args, "bash")?;
+        if ctx.look_around && check_look_around_command(&args.command).is_err() {
+            return Err(ToolError::Failed {
+                message: LOOK_AROUND_REFUSAL.into(),
+            });
+        }
         if ctx.conversation
             && let Some(sleep) = long_sleep(&args.command)
         {
@@ -660,6 +668,218 @@ impl BashTool {
         // 这一次 shell 调用的身份：命令行的"同一条命令再来一遍"（`--again`）靠它与重试区分。
         env.insert("KOMO_CALL".into(), ctx.call.to_string());
         env
+    }
+}
+
+/// 主动看看白名单校验（`docs/lean.md` §7.6、§7.8）：按 `;` `&&` `||` 切段逐段比对命令词，
+/// 管道、`$(...)`、反引号、重定向、子 shell 一律拒绝。
+pub fn check_look_around_command(command: &str) -> Result<(), &'static str> {
+    let segments = split_look_around_segments(command)?;
+    if segments.is_empty() {
+        return Err("empty command");
+    }
+    for segment in segments {
+        let words = tokenize_segment(&segment)?;
+        if words.is_empty() || !is_look_around_whitelisted(&words) {
+            return Err("command not in look-around whitelist");
+        }
+    }
+    Ok(())
+}
+
+fn split_look_around_segments(command: &str) -> Result<Vec<String>, &'static str> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Quote {
+        None,
+        Single,
+        Double,
+    }
+
+    let mut segments = Vec::new();
+    let mut current = String::new();
+    let mut quote = Quote::None;
+    let mut chars = command.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        match quote {
+            Quote::Single => {
+                current.push(ch);
+                if ch == '\'' {
+                    quote = Quote::None;
+                }
+            }
+            Quote::Double => {
+                if ch == '\\' {
+                    current.push(ch);
+                    let Some(next) = chars.next() else {
+                        return Err("unclosed escape");
+                    };
+                    current.push(next);
+                } else if ch == '"' {
+                    current.push(ch);
+                    quote = Quote::None;
+                } else if ch == '`' {
+                    return Err("command substitution is disallowed");
+                } else if ch == '$' && chars.peek() == Some(&'(') {
+                    return Err("command substitution is disallowed");
+                } else {
+                    current.push(ch);
+                }
+            }
+            Quote::None => match ch {
+                '\\' => {
+                    current.push(ch);
+                    let Some(next) = chars.next() else {
+                        return Err("unclosed escape");
+                    };
+                    current.push(next);
+                }
+                '\'' => {
+                    current.push(ch);
+                    quote = Quote::Single;
+                }
+                '"' => {
+                    current.push(ch);
+                    quote = Quote::Double;
+                }
+                '`' => return Err("command substitution is disallowed"),
+                '$' if chars.peek() == Some(&'(') => {
+                    return Err("command substitution is disallowed");
+                }
+                '<' | '>' => return Err("redirection is disallowed"),
+                '(' | ')' | '{' | '}' => return Err("subshell or grouping is disallowed"),
+                ';' | '\n' => {
+                    if !current.trim().is_empty() {
+                        segments.push(std::mem::take(&mut current));
+                    } else {
+                        current.clear();
+                    }
+                }
+                '&' => {
+                    if chars.peek() == Some(&'&') {
+                        chars.next();
+                        if !current.trim().is_empty() {
+                            segments.push(std::mem::take(&mut current));
+                        } else {
+                            current.clear();
+                        }
+                    } else {
+                        return Err("background operator is disallowed");
+                    }
+                }
+                '|' => {
+                    if chars.peek() == Some(&'|') {
+                        chars.next();
+                        if !current.trim().is_empty() {
+                            segments.push(std::mem::take(&mut current));
+                        } else {
+                            current.clear();
+                        }
+                    } else {
+                        return Err("pipe is disallowed");
+                    }
+                }
+                _ => current.push(ch),
+            },
+        }
+    }
+
+    if quote != Quote::None {
+        return Err("unclosed quote");
+    }
+    if !current.trim().is_empty() {
+        segments.push(current);
+    }
+    Ok(segments)
+}
+
+fn tokenize_segment(segment: &str) -> Result<Vec<String>, &'static str> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Quote {
+        None,
+        Single,
+        Double,
+    }
+
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut in_word = false;
+    let mut quote = Quote::None;
+    let mut chars = segment.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        match quote {
+            Quote::Single => {
+                if ch == '\'' {
+                    quote = Quote::None;
+                } else {
+                    word.push(ch);
+                }
+                in_word = true;
+            }
+            Quote::Double => {
+                if ch == '\\' {
+                    let Some(next) = chars.next() else {
+                        return Err("unclosed escape");
+                    };
+                    word.push(next);
+                } else if ch == '"' {
+                    quote = Quote::None;
+                } else {
+                    word.push(ch);
+                }
+                in_word = true;
+            }
+            Quote::None => match ch {
+                c if c.is_ascii_whitespace() => {
+                    if in_word {
+                        words.push(std::mem::take(&mut word));
+                        in_word = false;
+                    }
+                }
+                '\\' => {
+                    let Some(next) = chars.next() else {
+                        return Err("unclosed escape");
+                    };
+                    word.push(next);
+                    in_word = true;
+                }
+                '\'' => {
+                    quote = Quote::Single;
+                    in_word = true;
+                }
+                '"' => {
+                    quote = Quote::Double;
+                    in_word = true;
+                }
+                _ => {
+                    word.push(ch);
+                    in_word = true;
+                }
+            },
+        }
+    }
+    if quote != Quote::None {
+        return Err("unclosed quote");
+    }
+    if in_word {
+        words.push(word);
+    }
+    Ok(words)
+}
+
+fn is_look_around_whitelisted(words: &[String]) -> bool {
+    let w: Vec<&str> = words.iter().map(String::as_str).collect();
+    match w.as_slice() {
+        ["komo", "item", "list" | "show", ..]
+        | ["komo", "worker", "list" | "status", ..]
+        | ["komo", "automation", "list" | "show", ..]
+        | ["komo", "monitor", "list", ..]
+        | ["komo", "suggest", "add", ..]
+        | ["git", "log" | "show" | "diff" | "status", ..]
+        | ["gh", "pr", "view" | "list" | "checks" | "diff", ..]
+        | ["gh", "issue" | "run", "view" | "list", ..] => true,
+        _ => false,
     }
 }
 
@@ -1640,5 +1860,54 @@ mod tests {
         assert_eq!(writable_roots(&ctx), vec![ws.clone()]);
         ctx.roots.clear();
         assert_eq!(writable_roots(&ctx), vec![ws]);
+    }
+
+    #[tokio::test]
+    async fn look_around_whitelist_allows_read_only_chains_and_refuses_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = context(dir.path());
+        ctx.look_around = true;
+        let tool = BashTool::new();
+
+        for allowed in [
+            "komo item list",
+            "komo item show i-1 && komo worker list; komo worker status #12 || komo monitor list",
+            "komo automation list && komo automation show a1",
+            "git status && git log -n 5 && git show HEAD && git diff HEAD~1",
+            "gh pr view 1 && gh pr list && gh pr checks 1 && gh pr diff 1",
+            "gh issue list && gh issue view 2 && gh run list && gh run view 3",
+            r#"komo suggest add --title "CI | failed" --why "check > 0" --ask "look at it""#,
+        ] {
+            let plan = tool
+                .prepare(serde_json::json!({ "command": allowed }), &ctx)
+                .await;
+            assert!(plan.is_ok(), "should allow `{allowed}`: {plan:?}");
+        }
+
+        for rejected in [
+            "ls -la",
+            "cat .env",
+            "rm -rf /tmp/x",
+            "komo item add --title x --done-means y",
+            "komo worker start --title x",
+            "komo item list | grep foo",
+            "git log $(pwd)",
+            r#"echo "$(whoami)""#,
+            "git status `pwd`",
+            "git status > /tmp/out",
+            "komo item list < /tmp/in",
+            "git status &",
+            "(git status)",
+        ] {
+            let err = tool
+                .prepare(serde_json::json!({ "command": rejected }), &ctx)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                LOOK_AROUND_REFUSAL,
+                "should reject `{rejected}`"
+            );
+        }
     }
 }

@@ -10,14 +10,14 @@ use async_trait::async_trait;
 use jiff::Timestamp;
 use komo_config::ConfigHolder;
 use komo_kernel::protocol::config::ConfigSnapshot;
-use komo_kernel::traits::{Clock, CronRepo, GatewayError, LlmClient};
+use komo_kernel::traits::{Clock, CronRepo, GatewayError, LlmClient, SuggestionRepo};
 use komo_kernel::types::ids::{ExecutorId, RunId};
 use komo_kernel::types::model::ModelConfig;
 use komo_kernel::types::turn::{LlmError, TurnRequest};
 use komo_llm::EffortCapabilities;
 use komo_matters::MatterManager;
 use komo_runtime::durable::harness::RetryPolicy;
-use komo_store::{Db, TursoAutomationRepo, TursoMatterRepo};
+use komo_store::{Db, TursoAutomationRepo, TursoMatterRepo, TursoSuggestionRepo};
 use komo_tools::executor::ToolExecutor;
 
 use crate::sse::{EventHub, SharedHub};
@@ -124,6 +124,7 @@ pub struct GatewayState {
     pub durable: Arc<super::durable::DurableCore>,
     pub hub: SharedHub,
     pub cron: Arc<dyn CronRepo>,
+    pub suggestions: Arc<dyn SuggestionRepo>,
     /// Hindsight 后端与 retain 泵（`docs/lean.md` §5）。
     pub memory_service: Arc<crate::memory::MemoryService>,
     /// 目标与领域（`docs/goals.md` §4）：`/v1/matters`。
@@ -268,6 +269,7 @@ impl GatewayState {
             }
         }
         let cron: Arc<dyn CronRepo> = Arc::new(TursoAutomationRepo::new(db.clone()));
+        let suggestions: Arc<dyn SuggestionRepo> = Arc::new(TursoSuggestionRepo::new(db.clone()));
 
         // 事件与工作队列走新存储（W3c）。
         let (events, work) = super::durable::background::memory::seams(&durable, &config, &clock);
@@ -348,6 +350,7 @@ impl GatewayState {
             durable,
             hub,
             cron,
+            suggestions,
             memory_service,
             matters,
             llm,

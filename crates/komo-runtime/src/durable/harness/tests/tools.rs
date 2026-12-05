@@ -53,8 +53,9 @@ async fn consecutive_reads_overlap_and_a_write_is_a_barrier() {
         "the read after the write waits for it: {lines:?}"
     );
     // 结果按原始调用顺序交给模型。
+    let second = outline(&world.script.requests()[1]);
     assert_eq!(
-        outline(&world.script.requests()[1]),
+        &second[..7],
         [
             "system",
             "user: go",
@@ -65,6 +66,8 @@ async fn consecutive_reads_overlap_and_a_write_is_a_barrier() {
             "result(c4)",
         ]
     );
+    assert_eq!(second.len(), 8);
+    assert!(second[7].starts_with("user: [komo] turn 1 |"), "{second:?}");
     engine.close().await.unwrap();
 }
 

@@ -134,8 +134,9 @@ async fn a_script_with_two_sub_calls_returns_only_its_text_and_leaves_one_nested
     }
     assert!(completed(outer));
     // 模型只看见外层那一个调用，请求里没有嵌套调用的痕迹。
+    let second = outline(&world.script.requests()[1]);
     assert_eq!(
-        outline(&world.script.requests()[1]),
+        &second[..4],
         [
             "system",
             "user: go",
@@ -143,6 +144,8 @@ async fn a_script_with_two_sub_calls_returns_only_its_text_and_leaves_one_nested
             "result(m1)"
         ]
     );
+    assert_eq!(second.len(), 5);
+    assert!(second[4].starts_with("user: [komo] turn 1 |"), "{second:?}");
     engine.close().await.unwrap();
 }
 

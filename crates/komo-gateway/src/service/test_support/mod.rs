@@ -71,6 +71,7 @@ pub fn sample_snapshot() -> ConfigSnapshot {
         efforts: None,
         timeout_secs: 120,
         context_window: None,
+        price: None,
     };
     ConfigSnapshot {
         execution: Default::default(),

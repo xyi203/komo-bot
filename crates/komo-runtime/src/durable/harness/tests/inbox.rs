@@ -68,18 +68,21 @@ async fn an_idle_input_runs_several_tool_rounds_and_answers() {
     let assistants = world.entries_of("komo.assistant").await;
     assert_eq!(answer, assistants.last().unwrap().id);
     assert_eq!(entry, world.entries_of("komo.user").await[0].id);
+    let third = outline(&world.script.requests()[2]);
     assert_eq!(
-        outline(&world.script.requests()[2]),
+        &third[..5],
         [
             "system",
             "user: build it",
             "assistant calls read(c1),bash(c2)",
             "result(c1)",
             "result(c2)",
-            "assistant calls read(c3)",
-            "result(c3)",
         ]
     );
+    assert!(third[5].starts_with("user: [komo] turn 1 |"), "{third:?}");
+    assert_eq!(&third[6..8], ["assistant calls read(c3)", "result(c3)"]);
+    assert!(third[8].starts_with("user: [komo] turn 2 |"), "{third:?}");
+    assert_eq!(third.len(), 9);
     // 只读的 read 先收尾，bash 是屏障，之后才轮到它。
     assert_eq!(
         world.log.lines(),
@@ -162,8 +165,9 @@ async fn a_steer_joins_at_post_tools_and_a_follow_up_runs_after_the_final_answer
     gate.notify_one();
     world.harness.wait(&engine, follow).await.unwrap();
 
+    let second = outline(&world.script.requests()[1]);
     assert_eq!(
-        outline(&world.script.requests()[1]),
+        &second[..5],
         [
             "system",
             "user: first",
@@ -173,17 +177,23 @@ async fn a_steer_joins_at_post_tools_and_a_follow_up_runs_after_the_final_answer
         ],
         "the steer lands after the tool results, before the next reply; the label adds nothing"
     );
+    assert!(second[5].starts_with("user: [komo] turn 1 |"), "{second:?}");
+    assert_eq!(second.len(), 6);
+    let third = outline(&world.script.requests()[2]);
     assert_eq!(
-        outline(&world.script.requests()[2]),
+        &third[..5],
         [
             "system",
             "user: first",
             "assistant calls slow(c1)",
             "result(c1)",
             "user: change course",
-            "assistant: after the steer",
-            "user: and then this",
         ]
+    );
+    assert!(third[5].starts_with("user: [komo] turn 1 |"), "{third:?}");
+    assert_eq!(
+        &third[6..],
+        ["assistant: after the steer", "user: and then this"]
     );
     // steer 并进了当前 run：两条输入用同一个回答 settle；follow-up 是下一条输入，自己的回答。
     let mut seen = Vec::new();
@@ -576,7 +586,7 @@ async fn follow_up_mode_all_places_every_follow_up_in_one_successor_run() {
         input_state(&b).clone_answer()
     );
     assert_eq!(
-        outline(&world.script.requests()[2]).split_at(5).1,
+        outline(&world.script.requests()[2]).split_at(6).1,
         ["user: two", "user: three"]
     );
     engine.close().await.unwrap();

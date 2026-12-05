@@ -1106,3 +1106,53 @@ fn the_hindsight_rerank_floor_comes_from_the_env_file() {
         );
     }
 }
+
+#[test]
+fn model_price_and_cost_caps_load_default_and_validate() {
+    let fixture = Fixture::valid();
+    let base = Fixture::config_text("chat-a", "medium").replace(
+        "[agents.assistant]",
+        "[agents.assistant]\nmax_cost_usd = 1.25\ndaily_cost_usd = 0",
+    );
+    let config = format!(
+        "{base}\n\
+         [execution]\n\
+         max_cost_usd = 2.5\n\
+         \n\
+         [model.priced]\n\
+         type = \"completion\"\n\
+         model_provider = \"openrouter\"\n\
+         model = \"claude-sonnet\"\n\
+         price = {{ input = 3.0, cached_input = 0.3, cache_write = 6.0, output = 15.0 }}\n"
+    );
+    crate::testing::write(&fixture.sources().config, &config);
+    let loaded = load_config(&fixture.options()).unwrap();
+    assert_eq!(loaded.snapshot.execution.daily_cost_usd, 5.0);
+    assert_eq!(loaded.snapshot.execution.max_cost_usd, Some(2.5));
+    let assistant = loaded.snapshot.agent.get("assistant").unwrap();
+    assert_eq!(assistant.max_cost_usd, Some(1.25));
+    assert_eq!(assistant.daily_cost_usd, Some(0.0));
+    let priced = loaded.snapshot.model_catalog.completion("priced").unwrap();
+    let price = priced.price.expect("price loaded");
+    assert_eq!(price.input, 3.0);
+    assert_eq!(price.cached_input, Some(0.3));
+    assert_eq!(price.cache_write, Some(6.0));
+    assert_eq!(price.output, 15.0);
+
+    let bad = format!(
+        "{}\n\
+         [execution]\n\
+         daily_cost_usd = -1.0\n\
+         [model.priced]\n\
+         type = \"completion\"\n\
+         model_provider = \"openrouter\"\n\
+         model = \"claude-sonnet\"\n\
+         price = {{ input = -1.0, output = 15.0 }}\n",
+        Fixture::config_text("chat-a", "medium")
+    );
+    crate::testing::write(&fixture.sources().config, &bad);
+    let err = load_config(&fixture.options()).unwrap_err();
+    let keys: Vec<_> = err.issues().iter().map(|i| i.key.as_str()).collect();
+    assert!(keys.contains(&"execution.daily_cost_usd"), "{keys:?}");
+    assert!(keys.contains(&"model.priced.price.input"), "{keys:?}");
+}

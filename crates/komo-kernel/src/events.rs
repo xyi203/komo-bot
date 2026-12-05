@@ -259,6 +259,8 @@ event_payload! {
     /// 已不再产生，旧库里已落盘的 entry 仍投影成它。**不挂 Run**——客户端会丢弃没有 Run 的
     /// `message.assistant`，所以单独一种。
     LineReply(LineReply) => "line.reply",
+    /// 宿主附注（`komo.note`：meter、nudge、截断、续写）：模型看得见，对话隐藏，轨迹显示。
+    HostNote(HostNote) => "host.note",
 }
 
 impl EventPayload {
@@ -476,6 +478,15 @@ pub struct MessageAssistant {
     /// [`TokenUsage::reasoning`]: crate::types::model::TokenUsage::reasoning
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_tokens: Option<u64>,
+    /// 本轮模型调用估算美元成本（按提交时冻结的模型单价算；未配价格或用量未知为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
+}
+
+/// 宿主注入给模型的附注（`komo.note` entry，正文以 `[komo]` 开头）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostNote {
+    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

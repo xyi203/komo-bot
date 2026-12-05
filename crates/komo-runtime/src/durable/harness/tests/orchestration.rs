@@ -80,7 +80,7 @@ fn result_text(messages: &[Message], call: &str) -> String {
 fn user_texts(messages: &[Message]) -> Vec<String> {
     messages
         .iter()
-        .filter(|message| message.is_user())
+        .filter(|message| matches!(message, Message::User(user) if user.host_origin().is_none()))
         .map(text_of)
         .collect()
 }
@@ -162,16 +162,18 @@ async fn a_dispatched_task_runs_in_a_child_and_its_result_reaches_the_parent() {
         result_text(&handled, "c1"),
         format!("已派出 #{}：查空调", short_handle(child.get()))
     );
+    let lines = outline(&handled);
     assert_eq!(
-        outline(&handled),
+        &lines[..4],
         [
             "system",
             "user: go",
             "assistant calls task(c1)",
             "result(c1)",
-            "assistant: dispatched",
         ]
     );
+    assert!(lines[4].starts_with("user: [komo] turn 1 |"), "{lines:?}");
+    assert_eq!(lines[5], "assistant: dispatched");
 
     child_gate.notify_one();
     world
@@ -894,17 +896,21 @@ async fn a_result_for_a_busy_parent_waits_in_the_inbox_for_the_boundary() {
     world.harness.wait(&engine, id).await.unwrap();
     let outline_now = outline(&world.messages().await);
     assert_eq!(
-        [&outline_now[..5], &outline_now[6..]].concat(),
+        &outline_now[..5],
         [
             "system",
             "user: go",
             "assistant calls task(c1),slow(c2)",
             "result(c1)",
             "result(c2)",
-            "assistant: saw the result",
         ]
     );
     assert!(outline_now[5].starts_with("user: [后台任务 #"));
+    assert!(
+        outline_now[6].starts_with("user: [komo] turn 1 |"),
+        "{outline_now:?}"
+    );
+    assert_eq!(outline_now[7], "assistant: saw the result");
     assert!(world.inbox().await.items.is_empty());
     assert!(matches!(
         input_state(&world.submission(queued).await),

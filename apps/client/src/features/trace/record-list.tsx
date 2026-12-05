@@ -1,5 +1,5 @@
 import { Icon, type IconName } from "@/components/icon";
-import { formatElapsed, formatMs, formatStamp, formatTokens } from "@/lib/format";
+import { formatElapsed, formatMs, formatStamp, formatTokens, formatUsd } from "@/lib/format";
 import { formatDuration } from "@/features/conversation/duration";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
@@ -29,11 +29,11 @@ export function KindIcon({ row, className }: { row: TraceRow; className?: string
   );
 }
 
-/** 记录表的列：图标与内容占一列，后面是输入 / 输出 / 思考 token 与时间。详情开着时 token 三列收起，只留时间。 */
-const COLS = "grid grid-cols-[minmax(0,1fr)_52px_52px_52px_64px] items-center gap-2";
-const COLS_NARROW = "grid-cols-[minmax(0,1fr)_0_0_0_56px] gap-x-1.5 gap-y-0";
+/** 记录表的列：图标与内容占一列，后面是输入 / 缓存写 / 输出 / 思考 token / 成本与时间。 */
+const COLS = "grid grid-cols-[minmax(0,1fr)_52px_52px_52px_52px_56px_64px] items-center gap-2";
+const COLS_NARROW = "grid-cols-[minmax(0,1fr)_0_0_0_0_0_56px] gap-x-1.5 gap-y-0";
 /** 窄屏（≤900）同样只留时间一列。 */
-const COLS_SMALL = "max-[900px]:grid-cols-[minmax(0,1fr)_0_0_0_56px] max-[900px]:gap-x-1.5";
+const COLS_SMALL = "max-[900px]:grid-cols-[minmax(0,1fr)_0_0_0_0_0_56px] max-[900px]:gap-x-1.5";
 
 /**
  * 记录表：按轮分段，轮头吸顶（时间、用时，收起时写几个步骤几个工具调用）。
@@ -119,8 +119,10 @@ function TurnHeader({ n, trace, ui, narrow }: { n: number; trace: Trace; ui: Tra
         </span>
       </button>
       <Col token narrow={narrow}>{m.trace_col_input()}</Col>
+      <Col token narrow={narrow}>{m.trace_col_cache_write()}</Col>
       <Col token narrow={narrow}>{m.trace_col_output()}</Col>
       <Col token narrow={narrow}>{m.trace_col_think()}</Col>
+      <Col token narrow={narrow}>{m.trace_col_cost()}</Col>
       <Col>{m.trace_col_time()}</Col>
     </div>
   );
@@ -164,10 +166,17 @@ function RecordRow({ row, ui, narrow }: { row: TraceRow; ui: TraceUi; narrow: bo
 
   const cols =
     row.kind === "model"
-      ? [tok((row.tokens.input ?? 0) + (row.tokens.cache ?? 0)), tok(row.tokens.output), tok(row.tokens.reasoning), formatMs(row.ms)]
+      ? [
+          tok((row.tokens.input ?? 0) + (row.tokens.cache ?? 0)),
+          tok(row.tokens.cacheWrite),
+          tok(row.tokens.output),
+          tok(row.tokens.reasoning),
+          formatUsd(row.tokens.costUsd),
+          formatMs(row.ms),
+        ]
       : row.kind === "tool"
-        ? ["", "", "", row.live && row.at ? formatElapsed(row.at) : row.bad ? (row.status === "failed" ? m.trace_failed() : m.trace_uncertain_short()) : formatMs(row.ms)]
-        : ["", "", "", ""];
+        ? ["", "", "", "", "", row.live && row.at ? formatElapsed(row.at) : row.bad ? (row.status === "failed" ? m.trace_failed() : m.trace_uncertain_short()) : formatMs(row.ms)]
+        : ["", "", "", "", "", ""];
 
   return (
     <div
@@ -190,8 +199,8 @@ function RecordRow({ row, ui, narrow }: { row: TraceRow; ui: TraceUi; narrow: bo
             key={i}
             className={cn(
               "text-right text-small whitespace-nowrap text-faint tabular-nums",
-              i === 3 && bad && "text-negative",
-              i < 3 && (narrow ? "invisible" : "max-[900px]:invisible"),
+              i === 5 && bad && "text-negative",
+              i < 5 && (narrow ? "invisible" : "max-[900px]:invisible"),
             )}
           >
             {c}

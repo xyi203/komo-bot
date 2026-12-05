@@ -140,6 +140,7 @@ mod tests {
             efforts: None,
             timeout_secs: 5,
             context_window: None,
+            price: None,
         }
     }
 

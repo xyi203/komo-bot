@@ -3,7 +3,7 @@ import { Icon } from "@/components/icon";
 import { IconButton } from "@/components/ui/icon-button";
 import { Markdown } from "@/components/markdown";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { formatElapsed, formatFullTime, formatMs, formatNumber } from "@/lib/format";
+import { formatElapsed, formatFullTime, formatMs, formatNumber, formatUsd } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import type { ModelRow, SysRow, ThinkRow, ToolRow, Tokens, Trace, TraceRow, UserRow, CtxRow } from "./model";
@@ -130,8 +130,10 @@ function buildTabs(row: TraceRow, trace: Trace, goTab: (tab: string) => void, ju
         rows={[
           [m.trace_usage_input(), <Tok key="i" n={(u.input ?? 0) + (u.cache ?? 0)} />],
           u.cache != null && [m.trace_usage_cache(), <Tok key="c" n={u.cache} />],
+          u.cacheWrite != null && [m.trace_usage_cache_write(), <Tok key="cw" n={u.cacheWrite} />],
           [m.trace_usage_output(), <Tok key="o" n={u.output ?? 0} />],
           u.reasoning != null && [m.trace_usage_reasoning(), <Tok key="r" n={u.reasoning} />],
+          u.costUsd != null && [m.trace_usage_cost(), <span key="usd" className="tabular-nums">{formatUsd(u.costUsd)}</span>],
         ]}
       />
     </>
@@ -210,7 +212,13 @@ function buildTabs(row: TraceRow, trace: Trace, goTab: (tab: string) => void, ju
               {r.thought && <Section tab="think" title={m.trace_tab_think()}><Markdown text={r.thought} className="compact text-muted" /></Section>}
               <Section tab="preview" title={m.trace_tab_preview()}>{body}</Section>
               <Section tab="usage" title={m.trace_tab_usage()}>
-                <Kv rows={[[m.trace_usage_input(), <Tok key="i" n={(r.tokens.input ?? 0) + (r.tokens.cache ?? 0)} />], [m.trace_usage_output(), <Tok key="o" n={r.tokens.output ?? 0} />]]} />
+                <Kv
+                  rows={[
+                    [m.trace_usage_input(), <Tok key="i" n={(r.tokens.input ?? 0) + (r.tokens.cache ?? 0)} />],
+                    [m.trace_usage_output(), <Tok key="o" n={r.tokens.output ?? 0} />],
+                    r.tokens.costUsd != null && [m.trace_usage_cost(), <span key="usd" className="tabular-nums">{formatUsd(r.tokens.costUsd)}</span>],
+                  ]}
+                />
               </Section>
               <Section tab="timing" title={m.trace_tab_timing()}>{timing(r.at, r.end)}</Section>
             </>

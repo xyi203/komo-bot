@@ -176,6 +176,7 @@ impl AgentHooks for Hooks {
         _context: &[Message],
     ) -> Result<AgentSetup, HookError> {
         Ok(AgentSetup {
+            agent_id: "test".to_owned(),
             sections: vec![PromptSection::new("preamble", "You are a test agent.")],
             tools: self.tool_set(),
             model: ModelConfig {
@@ -188,6 +189,7 @@ impl AgentHooks for Hooks {
                 efforts: None,
                 timeout_secs: 5,
                 context_window: None,
+                price: None,
             },
             budget: RunBudget::default(),
             cache_key: None,

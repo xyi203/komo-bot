@@ -588,8 +588,9 @@ async fn a_faulted_tool_is_answered_by_derivation_rule_8_and_the_run_continues()
         "the faulted task wrote no result"
     );
     let request = &world.script.requests()[1];
+    let lines = outline(request);
     assert_eq!(
-        outline(request),
+        &lines[..4],
         [
             "system",
             "user: go",
@@ -597,6 +598,8 @@ async fn a_faulted_tool_is_answered_by_derivation_rule_8_and_the_run_continues()
             "result(c1)"
         ]
     );
+    assert_eq!(lines.len(), 5);
+    assert!(lines[4].starts_with("user: [komo] turn 1 |"), "{lines:?}");
     assert_eq!(
         text_of(&request[3]),
         komo_kernel::durable::context::MISSING_RESULT_TEXT
@@ -627,5 +630,61 @@ async fn the_run_counters_live_in_komo_live_and_survive_a_restart() {
     assert_eq!(after, run, "reopening changes nothing");
     world.harness.wait(&engine, id).await.unwrap();
     assert!(world.live().await.run.is_none());
+    engine.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn meter_and_agent_cost_survive_restart_and_retry_does_not_duplicate_note() {
+    let world = World::new();
+    let bash = Arc::new(TestTool::writer("bash", &world.log).hanging_first(1));
+    world.tools(vec![bash]);
+    let mut model = model_config();
+    model.context_window = Some(200_000);
+    model.price = Some(komo_kernel::types::model::ModelPrice {
+        input: 3.0,
+        cached_input: Some(0.3),
+        cache_write: Some(6.0),
+        output: 15.0,
+    });
+    world.hooks.set_model(Some(model));
+    world.hooks.set_budget(super::super::hooks::RunBudget {
+        daily_cost_usd: Some(5.0),
+        retry: super::super::hooks::RetryPolicy {
+            max_attempts: 3,
+            base_ms: 10,
+            max_wait_ms: 20,
+        },
+        ..Default::default()
+    });
+    let mut first = call_reply(&[("c1", "bash", json!({}))]);
+    first.extra.insert(
+        "usage".into(),
+        json!({ "input": 100_000, "cacheRead": 80_000, "cacheWrite": 10_000, "output": 1_000 }),
+    );
+    world.script.push(Step::Reply(first));
+    // First attempt of round 2 fails transiently -> Retry -> Prepare -> succeeds.
+    world.script.push(Step::Error(rejected(503)));
+    world.script.reply("recovered");
+
+    let engine = world.open().await;
+    let id = world.submit(&engine, "go").await;
+    world.until_log("start bash #1").await;
+
+    let run = world.live().await.run.unwrap();
+    assert_eq!(run.usage.input, Some(100_000));
+    assert_eq!(run.usage.cache_read, Some(80_000));
+    assert_eq!(run.usage.cache_write, Some(10_000));
+    assert_eq!(run.usage.output, Some(1_000));
+    assert!((run.cost_usd.unwrap() - 0.129).abs() < 1e-9);
+
+    let engine = world.restart(engine).await;
+    let after = world.live().await.run.unwrap();
+    assert_eq!(after.usage, run.usage);
+    assert!((after.cost_usd.unwrap() - 0.129).abs() < 1e-9);
+
+    world.harness.wait(&engine, id).await.unwrap();
+    // Turn 1 emitted exactly ONE komo.note even though round 2 retried through prepare again.
+    let notes = world.entries_of("komo.note").await;
+    assert_eq!(notes.len(), 1, "retry must not duplicate meter note");
     engine.close().await.unwrap();
 }

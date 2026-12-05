@@ -151,5 +151,6 @@ pub fn sample_model() -> crate::types::model::ModelConfig {
         efforts: None,
         timeout_secs: 30,
         context_window: None,
+        price: None,
     }
 }

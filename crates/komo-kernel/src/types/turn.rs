@@ -104,7 +104,7 @@ pub struct ToolResultForModel {
 
 /// `LlmClient::begin_turn` 的输入：一次 Run 的一个执行段。工具 Schema、系统提示、
 /// 记忆注入在这里装配一次（§13.5）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TurnRequest {
     pub session: SessionId,
     pub run: RunId,

@@ -14,6 +14,7 @@ export type { AutomationListResponse } from "./AutomationListResponse";
 export type { AutomationRun } from "./AutomationRun";
 export type { AutomationRunsResponse } from "./AutomationRunsResponse";
 export type { AutomationSummary } from "./AutomationSummary";
+export type { BotActivity } from "./BotActivity";
 export type { BotCreateRequest } from "./BotCreateRequest";
 export type { BotDetail } from "./BotDetail";
 export type { BotFilesResponse } from "./BotFilesResponse";

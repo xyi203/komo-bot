@@ -145,28 +145,38 @@ async fn wake_summary(
     })
 }
 
-async fn list(
-    State(api): State<Api>,
-    Query(query): Query<AutomationListQuery>,
-) -> ApiResult<Json<AutomationListResponse>> {
-    let state = &api.state;
+/// 全部 automation 的清单行：一次性的、重复的、内置的（Tidy-up）。`all` 带上已触发、已取消、已结束的。
+/// 网页的 bot 活动面板按 Agent 筛它（`service::bots`）。
+pub(crate) async fn summaries(
+    state: &crate::service::state::GatewayState,
+    all: bool,
+) -> ApiResult<Vec<AutomationSummary>> {
     let core = state.core()?;
     let mut automations = Vec::new();
     for record in automation::list(&*core.storage)
         .await
         .map_err(SessionError::from)?
     {
-        if query.all || record.is_pending() {
+        if all || record.is_pending() {
             automations.push(wake_summary(state, &record).await?);
         }
     }
     for job in state.cron.list().await.map_err(internal)? {
-        if query.all || job.status != komo_kernel::cron::JobStatus::Done {
+        if all || job.status != komo_kernel::cron::JobStatus::Done {
             automations.push(cron_summary(&job));
         }
     }
     automations.extend(tidy_up::listed(state).into_iter().map(tidy_summary));
-    Ok(Json(AutomationListResponse { automations }))
+    Ok(automations)
+}
+
+async fn list(
+    State(api): State<Api>,
+    Query(query): Query<AutomationListQuery>,
+) -> ApiResult<Json<AutomationListResponse>> {
+    Ok(Json(AutomationListResponse {
+        automations: summaries(&api.state, query.all).await?,
+    }))
 }
 
 fn tidy_summary(listed: tidy_up::Listed) -> AutomationSummary {

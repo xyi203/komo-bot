@@ -8,15 +8,16 @@
 use std::collections::HashMap;
 
 use jiff::Timestamp;
-use komo_kernel::cron::JobStatus;
-use komo_kernel::protocol::http::{BotDetail, BotListResponse, BotRow, BotStatus};
+use komo_kernel::protocol::http::{
+    BotActivity, BotDetail, BotListResponse, BotRow, BotStatus, InterventionListQuery, TaskSource,
+};
+use komo_kernel::protocol::orchestrate::AutomationSummary;
 use komo_kernel::types::agent::{AgentProfile, MemoryMode, SandboxMode};
 use komo_kernel::types::ids::SessionId;
 use komo_runtime::durable::harness::Harness;
-use komo_runtime::durable::harness::orchestration::automation;
 
+use super::durable::DurableCore;
 use super::durable::sessions::{SessionError, time_of};
-use super::durable::{DurableCore, background::tidy_up};
 use super::error::{OperationError, OperationResult};
 use super::look_around::agent_of_look_around_job;
 use super::state::GatewayState;
@@ -67,59 +68,60 @@ fn status_of(needs_you: u32, asks: u32, running: bool) -> BotStatus {
     }
 }
 
-/// 各 bot 下一次 automation 的时刻：一次性的（按登记它的会话归属）、主动看看（按 Agent）、Tidy-up（按 Agent）、
-/// 其余重复的（记在默认 bot 名下）。已暂停、已结束的不算。
-async fn next_automations(
+/// 一条 automation 归哪个 bot：一次性的看登记它的会话，主动看看与 Tidy-up 按 Agent，其余重复的（挂在事项上的）记在默认 bot 名下。
+async fn automation_owner(
+    core: &DurableCore,
+    summary: &AutomationSummary,
+    default: &str,
+) -> String {
+    if let Some(agent) = summary.id.strip_prefix("tidy-up:") {
+        return agent.to_owned();
+    }
+    if let Some(agent) = agent_of_look_around_job(&summary.id) {
+        return agent.to_owned();
+    }
+    if let Some(session) = &summary.session
+        && let Ok(Some(record)) = core.storage.session(session.as_str()).await
+    {
+        return core
+            .bot_of(&record, default)
+            .await
+            .unwrap_or_else(|_| default.to_owned());
+    }
+    default.to_owned()
+}
+
+/// 还排着的 automation，按 bot 分好（已触发、已取消、暂停、结束的不在里面）。
+async fn automations_by_bot(
     state: &GatewayState,
     core: &DurableCore,
     default: &str,
-) -> Result<HashMap<String, Timestamp>, SessionError> {
-    let mut next: HashMap<String, Timestamp> = HashMap::new();
-    let mut note = |bot: &str, at: Timestamp| {
-        let slot = next.entry(bot.to_owned()).or_insert(at);
-        if at < *slot {
-            *slot = at;
-        }
-    };
-    for record in automation::list(&*core.storage).await? {
-        if !record.is_pending() {
-            continue;
-        }
-        let session = core
-            .storage
-            .conversation(record.conversation)
-            .await?
-            .and_then(|conversation| conversation.session);
-        let bot = match session {
-            Some(id) => match core.storage.session(&id).await? {
-                Some(record) => core.bot_of(&record, default).await?,
-                None => default.to_owned(),
-            },
-            None => default.to_owned(),
-        };
-        note(&bot, time_of(record.due));
-    }
-    let jobs = state
-        .cron
-        .list()
+) -> OperationResult<HashMap<String, Vec<AutomationSummary>>> {
+    let mut out: HashMap<String, Vec<AutomationSummary>> = HashMap::new();
+    for summary in crate::http::v2::automations::summaries(state, false)
         .await
-        .map_err(|error| SessionError::Internal(error.to_string()))?;
-    for job in jobs {
-        if job.status != JobStatus::Active {
+        .map_err(|failure| OperationError(failure.error))?
+    {
+        if !matches!(summary.state.as_str(), "pending" | "active") {
             continue;
         }
-        let Some(at) = job.next_run_at else { continue };
-        let bot = agent_of_look_around_job(job.id.as_str()).unwrap_or(default);
-        note(bot, at);
+        let bot = automation_owner(core, &summary, default).await;
+        out.entry(bot).or_default().push(summary);
     }
-    for listed in tidy_up::listed(state) {
-        if let Some(ms) = listed.next_ms
-            && let Ok(at) = Timestamp::from_millisecond(ms)
-        {
-            note(&listed.agent, at);
-        }
-    }
-    Ok(next)
+    Ok(out)
+}
+
+/// 各 bot 下一次 automation 的时刻。
+fn next_of(by_bot: &HashMap<String, Vec<AutomationSummary>>) -> HashMap<String, Timestamp> {
+    by_bot
+        .iter()
+        .filter_map(|(bot, list)| {
+            list.iter()
+                .filter_map(|summary| summary.next)
+                .min()
+                .map(|at| (bot.clone(), at))
+        })
+        .collect()
 }
 
 /// 各 bot 名下未答的 `item ask` 条数：提问的会话归哪个 bot（读不出会话的算默认 bot）。
@@ -136,16 +138,12 @@ async fn asks_by_bot(
     let (_, asks) = super::items::statuses(state, &items).await?;
     let mut out: HashMap<String, u32> = HashMap::new();
     for ask in asks {
-        let bot = match &ask.question.session {
-            Some(session) => match core.storage.session(session.as_str()).await {
-                Ok(Some(record)) => core
-                    .bot_of(&record, default)
-                    .await
-                    .unwrap_or_else(|_| default.to_owned()),
-                _ => default.to_owned(),
-            },
-            None => default.to_owned(),
-        };
+        let bot = bot_of_session(
+            core,
+            ask.question.session.as_ref().map(SessionId::as_str),
+            default,
+        )
+        .await;
         *out.entry(bot).or_default() += 1;
     }
     Ok(out)
@@ -202,7 +200,7 @@ pub(crate) async fn list(state: &GatewayState) -> OperationResult<BotListRespons
     let signals = Signals {
         needs_you: core.interventions_by_bot(&default).await?,
         asks: asks_by_bot(state, core, &default).await?,
-        next: next_automations(state, core, &default).await?,
+        next: next_of(&automations_by_bot(state, core, &default).await?),
     };
     let mut bots = Vec::new();
     for profile in snapshot.agent.agents.values() {
@@ -225,7 +223,7 @@ pub(crate) async fn one(state: &GatewayState, id: &str) -> OperationResult<BotRo
     let signals = Signals {
         needs_you: core.interventions_by_bot(&default).await?,
         asks: asks_by_bot(state, core, &default).await?,
-        next: next_automations(state, core, &default).await?,
+        next: next_of(&automations_by_bot(state, core, &default).await?),
     };
     Ok(row(core, &profile, &default, &signals).await?)
 }
@@ -258,6 +256,91 @@ pub(crate) async fn detail(state: &GatewayState, id: &str) -> OperationResult<Bo
         look_around_weekdays_only: profile.look_around.weekdays_only,
         look_around_focus: profile.look_around.focus.clone(),
     })
+}
+
+/// 一个 bot 的活动：它提的问题、停住的运行、派出的 worker、还排着的 automation。
+pub(crate) async fn activity(state: &GatewayState, id: &str) -> OperationResult<BotActivity> {
+    let core = state.core()?;
+    profile_of(state, id)?;
+    let default = state.snapshot().agent.default_agent.clone();
+
+    // Needs you：提问的会话归这个 bot（读不出会话的算默认 bot）。
+    let items = state
+        .items
+        .list(None, false)
+        .await
+        .map_err(crate::service::item_ops::failure)?;
+    let (_, all_asks) = super::items::statuses(state, &items).await?;
+    let mut asks = Vec::new();
+    for ask in all_asks {
+        if bot_of_session(
+            core,
+            ask.question.session.as_ref().map(SessionId::as_str),
+            &default,
+        )
+        .await
+            == id
+        {
+            asks.push(ask);
+        }
+    }
+
+    let mut interventions = Vec::new();
+    for summary in core
+        .interventions(&InterventionListQuery::default())
+        .await?
+    {
+        if bot_of_session(core, Some(summary.session.as_str()), &default).await == id {
+            interventions.push(summary);
+        }
+    }
+
+    let mut workers = Vec::new();
+    for task in core
+        .task_page_for_goal(false, None, Some(WORKER_SCAN), None)
+        .await?
+        .tasks
+    {
+        if task.source != TaskSource::Dispatched {
+            continue;
+        }
+        if bot_of_session(core, Some(task.session.as_str()), &default).await == id {
+            workers.push(task);
+        }
+    }
+    // 在跑的在前，其余保持最近的在前；面板里不放太长。
+    workers.sort_by_key(|task| task.state != komo_kernel::protocol::http::TaskState::Running);
+    workers.truncate(WORKERS_SHOWN);
+
+    let mut automations = automations_by_bot(state, core, &default)
+        .await?
+        .remove(id)
+        .unwrap_or_default();
+    automations.sort_by_key(|summary| summary.next);
+    Ok(BotActivity {
+        asks,
+        interventions,
+        workers,
+        automations,
+    })
+}
+
+/// 往回看多少个任务会话找这个 bot 的 worker、面板里最多放几个。
+const WORKER_SCAN: usize = 60;
+const WORKERS_SHOWN: usize = 12;
+
+/// 一个会话归哪个 bot；没有会话或读不出来的算默认 bot。
+async fn bot_of_session(core: &DurableCore, session: Option<&str>, default: &str) -> String {
+    let Some(session) = session else {
+        return default.to_owned();
+    };
+    match core.storage.session(session).await {
+        Ok(Some(record)) => core
+            .bot_of(&record, default)
+            .await
+            .unwrap_or_else(|_| default.to_owned()),
+        _ => default.to_owned(),
+    }
 }
 
 #[cfg(test)]

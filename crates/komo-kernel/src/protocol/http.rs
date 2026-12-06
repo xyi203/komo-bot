@@ -2260,3 +2260,18 @@ pub enum BotMemoryEdit {
     /// 换一行：旧行（原文 `line`）进 archive，原位写上 `text`。
     Replace { line: String, text: String },
 }
+
+/// `GET /v1/bots/{id}/activity`：活动面板里归这个 bot 的几块（事项与建议另走 `/v1/matters`、`/v1/suggestions?agent=`）。
+/// 归属沿用对话的落话规则：发起它们的会话在这个 bot 名下。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct BotActivity {
+    /// Needs you：这个 bot 提的、还没答复的 `item ask`，最早的在前。
+    pub asks: Vec<ItemAsk>,
+    /// 停住等你的运行（介入）。
+    pub interventions: Vec<InterventionSummary>,
+    /// Workers：它派出去的会话，在跑的在前、再按最近。
+    pub workers: Vec<TaskSummary>,
+    /// Automations：一次性、重复（含主动看看）、Tidy-up；已结束的不列。
+    pub automations: Vec<crate::protocol::orchestrate::AutomationSummary>,
+}

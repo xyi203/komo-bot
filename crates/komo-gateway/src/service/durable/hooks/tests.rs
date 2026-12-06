@@ -984,6 +984,99 @@ async fn the_memory_file_is_pinned_until_the_next_head_and_silently_deleted_line
     assert!(memory.contains("2026-12-01 用 pnpm"), "{memory}");
 }
 
+/// 主会话的提示带 `SOUL.md` 正文（钉到下一个 head），worker 没有 SOUL 段、MEMORY 段照常；
+/// 文件空或不存在就不出 SOUL 段。
+#[tokio::test]
+async fn the_main_session_carries_the_soul_and_a_worker_does_not() {
+    let world = World::new(&config_with("", NO_MEMORY), finisher()).await;
+    let hooks = world.hooks();
+    let parent = world.conversation(Some(agent("assistant"))).await;
+    let files = crate::bot_files::BotFiles::new(crate::bot_files::bot_dir(
+        &world.gateway.state().snapshot().start_only.data_dir,
+        "assistant",
+    ));
+    std::fs::create_dir_all(files.dir()).unwrap();
+    let ask = [Message::user("在吗", 1)];
+    let section = |sections: &[(String, String)], key: &str| {
+        sections
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, text)| text.clone())
+    };
+
+    // 没有 SOUL.md：没有这一段。
+    let none = texts(&hooks.setup(parent, &ask).await.unwrap().sections);
+    assert_eq!(section(&none, "soul"), None, "{none:?}");
+
+    std::fs::write(files.soul_path(), "# 灵魂\n说话简短，不寒暄。\n").unwrap();
+    std::fs::write(files.memory_path(), "2026-12-01 用 pnpm\n").unwrap();
+    let main = texts(&hooks.setup(parent, &ask).await.unwrap().sections);
+    let keys: Vec<&str> = main.iter().map(|(key, _)| key.as_str()).collect();
+    assert_eq!(keys, ["base", "soul", "memory_file"]);
+    let soul = section(&main, "soul").unwrap();
+    assert!(soul.ends_with("# 灵魂\n说话简短，不寒暄。"), "{soul}");
+
+    // 同一个 head 内文件改了，段不变；下一个 head 才换。
+    std::fs::write(files.soul_path(), "换了一个性格\n").unwrap();
+    let shown = system_message(
+        &main
+            .iter()
+            .map(|(key, text)| (key.as_str(), text.as_str()))
+            .collect::<Vec<_>>(),
+    );
+    let pinned = texts(
+        &hooks
+            .setup(parent, &[shown, Message::user("在吗", 2)])
+            .await
+            .unwrap()
+            .sections,
+    );
+    assert_eq!(pinned, main);
+    let after_head = texts(&hooks.setup(parent, &ask).await.unwrap().sections);
+    assert!(
+        section(&after_head, "soul")
+            .unwrap()
+            .contains("换了一个性格")
+    );
+
+    // worker：没有 SOUL 段，MEMORY 段照常，base 里没有"新增直接写进去 / forget"。
+    let worker = world.task_conversation(parent, None, |doc| doc).await;
+    let sections = texts(&hooks.setup(worker, &[]).await.unwrap().sections);
+    let keys: Vec<&str> = sections.iter().map(|(key, _)| key.as_str()).collect();
+    assert_eq!(keys, ["base", "memory_file"], "{sections:?}");
+    assert!(
+        section(&sections, "memory_file")
+            .unwrap()
+            .contains("用 pnpm")
+    );
+    let base = section(&sections, "base").unwrap();
+    assert!(base.contains("你只能读"), "{base}");
+    assert!(!base.contains("komo memory forget"), "{base}");
+}
+
+/// worker 里 `komo memory forget` 被拒，主会话的会话照常解析出 Agent。
+#[tokio::test]
+async fn forget_is_refused_in_a_worker_session() {
+    let world = World::new(&config_with("", NO_MEMORY), finisher()).await;
+    let state = world.gateway.state();
+    let snapshot = state.snapshot();
+    let core = world.core();
+    let parent = world.conversation(Some(agent("assistant"))).await;
+    let worker = world.task_conversation(parent, None, |doc| doc).await;
+
+    let agent_id = crate::memory::ops::forgetting_agent(state, &*core.storage, parent, &snapshot)
+        .await
+        .expect("主会话可以");
+    assert_eq!(agent_id, "assistant");
+    let error = crate::memory::ops::forgetting_agent(state, &*core.storage, worker, &snapshot)
+        .await
+        .expect_err("worker 不行");
+    assert_eq!(
+        error.0.message,
+        "记忆归 bot，worker 不能改；要记的写进交回结果。"
+    );
+}
+
 /// 同一个 profile 下，段按 instructions → base → project 的顺序连成系统提示（`komo-agent`
 /// 里有纯函数的组合测试）。
 #[tokio::test]
@@ -1141,6 +1234,45 @@ async fn the_bot_dir_is_a_writable_root_except_in_read_only() {
             writable,
             "{sandbox}：{:?}",
             setup.tools.env.roots
+        );
+    }
+}
+
+/// worker 的可写根不含 `{bot_dir}`（记忆归 bot，worker 只读），哪个沙箱档都一样。
+#[tokio::test]
+async fn a_worker_has_no_writable_bot_dir_root() {
+    for sandbox in ["full", "workspace-write", "read-only"] {
+        let world = World::new(
+            &config_with(&format!("sandbox = \"{sandbox}\""), NO_MEMORY),
+            finisher(),
+        )
+        .await;
+        let parent = world.conversation(Some(agent("assistant"))).await;
+        let worker = world.task_conversation(parent, None, |doc| doc).await;
+        let setup = world.hooks().setup(worker, &[]).await.unwrap();
+        let bot_dir = komo_tools::tools::paths::real_root(&crate::bot_files::bot_dir(
+            &world.gateway.state().snapshot().start_only.data_dir,
+            "assistant",
+        ));
+        assert!(
+            setup
+                .tools
+                .env
+                .roots
+                .iter()
+                .all(|root| root.path != bot_dir && root.label != "bot"),
+            "{sandbox}：{:?}",
+            setup.tools.env.roots
+        );
+        // 工作目录照常可写（read-only 档由沙箱自己拦）。
+        assert!(
+            setup
+                .tools
+                .env
+                .roots
+                .iter()
+                .any(|root| root.label == "workspace" && root.writable),
+            "{sandbox}"
         );
     }
 }

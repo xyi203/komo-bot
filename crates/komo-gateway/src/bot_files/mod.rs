@@ -98,6 +98,15 @@ impl BotFiles {
             .join(format!("{:04}-{:02}.md", date.year(), date.month()))
     }
 
+    pub fn soul_path(&self) -> PathBuf {
+        self.dir.join("SOUL.md")
+    }
+
+    /// `SOUL.md` 的正文；没有这个文件就是空的。
+    pub fn read_soul(&self) -> std::io::Result<String> {
+        read_or_empty(&self.soul_path())
+    }
+
     /// `MEMORY.md` 的正文；没有这个文件就是空的。
     pub fn read_memory(&self) -> std::io::Result<String> {
         read_or_empty(&self.memory_path())
@@ -190,15 +199,6 @@ impl BotFiles {
         append_lines(&self.archive_path(), &entries).map_err(io)?;
         atomic_write(&self.memory_path(), &join_lines(&kept)).map_err(io)?;
         Ok(gone.len())
-    }
-
-    pub fn soul_path(&self) -> PathBuf {
-        self.dir.join("SOUL.md")
-    }
-
-    /// `SOUL.md` 的正文；没有这个文件就是空的。
-    pub fn read_soul(&self) -> std::io::Result<String> {
-        read_or_empty(&self.soul_path())
     }
 
     /// 网页上整份换掉 `SOUL.md`（一个文件、一次原子替换）。它是 bot 的身份说明，不像 `MEMORY.md` 有"被悄悄删掉

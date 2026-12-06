@@ -14,6 +14,7 @@ fn input(instructions: Option<&str>) -> ContextInput {
         workspace: PathBuf::from("/tmp/w"),
         skills_dirs: Vec::new(),
         bot_dir: PathBuf::from("/tmp/bot"),
+        soul_file: None,
         memory_file: None,
         background_task: false,
     }
@@ -62,6 +63,59 @@ fn a_task_session_ends_its_base_with_the_task_mode() {
 
     let prompt = prompt_of(&input(None));
     assert!(!prompt.contains(TASK_MODE_BLOCK), "{prompt}");
+}
+
+/// `SOUL.md` 是 `base` 之后的一段，正文原样；空白或没有就不出现。
+/// worker 的 `base` 不再说"新增直接写进去 / komo memory forget"，也不提 SOUL。
+#[test]
+fn the_soul_is_a_section_after_base_and_empty_ones_are_skipped() {
+    let sections = system_sections(&ContextInput {
+        project_files: vec![ProjectFile {
+            path: "/w/AGENTS.md".into(),
+            content: "规范".into(),
+        }],
+        soul_file: Some("# 灵魂\n说话简短，不寒暄。\n".into()),
+        memory_file: Some("2026-12-01 用 pnpm\n".into()),
+        ..input(Some("你是 coder。"))
+    });
+    let keys: Vec<&str> = sections.iter().map(|(key, _)| key.as_str()).collect();
+    assert_eq!(
+        keys,
+        ["instructions", "base", "soul", "project", "memory_file"]
+    );
+    let soul = &sections[2].1;
+    assert!(soul.starts_with("SOUL（/tmp/bot/SOUL.md"), "{soul}");
+    assert!(soul.ends_with("# 灵魂\n说话简短，不寒暄。"), "{soul}");
+    assert!(sections[1].1.contains("komo memory forget"));
+
+    for blank in [None, Some(String::new()), Some("  \n".into())] {
+        let keys: Vec<String> = system_sections(&ContextInput {
+            soul_file: blank,
+            ..input(None)
+        })
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect();
+        assert_eq!(keys, ["base"]);
+    }
+}
+
+/// worker 的提示里 MEMORY 照常、MEMORY.md 写明只读，没有"新增直接写进去 / forget"那句。
+#[test]
+fn a_worker_prompt_says_memory_is_read_only_and_never_offers_forget() {
+    let sections = system_sections(&ContextInput {
+        background_task: true,
+        memory_file: Some("2026-12-01 用 pnpm\n".into()),
+        ..input(None)
+    });
+    let keys: Vec<&str> = sections.iter().map(|(key, _)| key.as_str()).collect();
+    assert_eq!(keys, ["base", "memory_file"]);
+    let base = &sections[0].1;
+    assert!(base.contains("你只能读"), "{base}");
+    assert!(base.contains("写进交回结果"), "{base}");
+    for said in ["komo memory forget", "新增直接写进", "SOUL"] {
+        assert!(!base.contains(said), "{said}：{base}");
+    }
 }
 
 /// 召回的记忆不进系统提示：它按 Run 追加在输入之后（`docs/memory.md` §9.4）。

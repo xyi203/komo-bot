@@ -44,7 +44,10 @@ use super::{
     SseFrame, SubmitRunRequest, SubmitRunResponse, SuggestionActReply, SuggestionListResponse,
     TaskListResponse, UploadAttachmentResponse,
 };
-use super::{LookAroundSetRequest, TidyUpSetRequest};
+use super::{
+    BotCreateRequest, BotDetail, BotFilesResponse, BotListResponse, BotMemoryEdit, BotSoulRequest,
+    BotUpdateRequest, LookAroundSetRequest, TidyUpSetRequest,
+};
 
 /// `GET /v1/sessions/{id}/events` 与 SSE `event` 帧里一条事件的线上信封（[`crate::events::Event`] 的 JSON）。
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -107,6 +110,13 @@ pub fn export_all(dir: &Path) -> Result<(), String> {
     each(InterventionAnswerResponse::export_all(&cfg))?;
     // C1 C 段：记忆、事项、定时、设置。
     each(ProviderMemoryList::export_all(&cfg))?;
+    each(BotListResponse::export_all(&cfg))?;
+    each(BotCreateRequest::export_all(&cfg))?;
+    each(BotUpdateRequest::export_all(&cfg))?;
+    each(BotDetail::export_all(&cfg))?;
+    each(BotFilesResponse::export_all(&cfg))?;
+    each(BotSoulRequest::export_all(&cfg))?;
+    each(BotMemoryEdit::export_all(&cfg))?;
     each(MemoryRecallRequest::export_all(&cfg))?;
     each(MemoryRecallResponse::export_all(&cfg))?;
     each(MemoryRecallHit::export_all(&cfg))?;

@@ -64,6 +64,77 @@ fn forget_moves_the_exact_line_to_the_archive_and_it_is_not_put_back() {
 }
 
 #[test]
+fn replacing_a_line_archives_the_old_one_and_the_new_one_stays_in_place_and_nothing_is_put_back() {
+    let (_dir, files) = files();
+    write_memory(
+        &files,
+        "# 记忆\n2026-12-01 喜欢简短的回复\n2026-11-20 部署在 homelab\n",
+    );
+    files.restore_missing().unwrap();
+
+    files
+        .replace_memory_line(
+            "2026-12-01 喜欢简短的回复",
+            "2026-12-06 喜欢详细的回复",
+            DAY,
+        )
+        .unwrap();
+
+    assert_eq!(
+        files.read_memory().unwrap(),
+        "# 记忆\n2026-12-06 喜欢详细的回复\n2026-11-20 部署在 homelab\n"
+    );
+    assert_eq!(
+        read(files.archive_path()),
+        "[2026-12-05 replace] 2026-12-01 喜欢简短的回复\n"
+    );
+    assert!(
+        files.restore_missing().unwrap().is_empty(),
+        "旧行在 archive 里，不放回"
+    );
+}
+
+#[test]
+fn replacing_or_adding_refuses_empty_multi_line_and_missing_lines() {
+    let (_dir, files) = files();
+    write_memory(&files, "# 记忆\n2026-11-20 部署在 homelab\n");
+    assert_eq!(files.add_memory_line("  "), Err(ForgetError::Empty));
+    assert!(matches!(
+        files.add_memory_line("a\nb"),
+        Err(ForgetError::Io(_))
+    ));
+    assert!(matches!(
+        files.replace_memory_line("没有这一行", "新的", DAY),
+        Err(ForgetError::NotFound(_))
+    ));
+    assert_eq!(
+        files.read_memory().unwrap(),
+        "# 记忆\n2026-11-20 部署在 homelab\n"
+    );
+    assert!(!files.archive_path().exists());
+}
+
+#[test]
+fn adding_a_line_appends_it_once() {
+    let (_dir, files) = files();
+    write_memory(&files, "# 记忆\n2026-11-20 部署在 homelab");
+    files.add_memory_line("2026-12-06 喜欢茶").unwrap();
+    files.add_memory_line("2026-12-06 喜欢茶").unwrap();
+    assert_eq!(
+        files.read_memory().unwrap(),
+        "# 记忆\n2026-11-20 部署在 homelab\n2026-12-06 喜欢茶\n"
+    );
+}
+
+#[test]
+fn soul_is_written_whole_and_read_back_empty_when_missing() {
+    let (_dir, files) = files();
+    assert_eq!(files.read_soul().unwrap(), "");
+    files.write_soul("我是管账的。\n\n").unwrap();
+    assert_eq!(files.read_soul().unwrap(), "我是管账的。\n");
+}
+
+#[test]
 fn forgetting_a_line_that_is_not_there_says_to_cat_the_file_first() {
     let (_dir, files) = files();
     write_memory(&files, "2026-12-01 用 pnpm\n");

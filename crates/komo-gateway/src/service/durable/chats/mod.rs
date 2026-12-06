@@ -12,6 +12,7 @@
 //! `last_message_at`。
 
 pub mod attention;
+pub mod bots;
 pub mod list;
 pub mod say;
 #[cfg(test)]

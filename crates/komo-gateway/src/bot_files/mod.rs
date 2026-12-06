@@ -192,6 +192,73 @@ impl BotFiles {
         Ok(gone.len())
     }
 
+    pub fn soul_path(&self) -> PathBuf {
+        self.dir.join("SOUL.md")
+    }
+
+    /// `SOUL.md` 的正文；没有这个文件就是空的。
+    pub fn read_soul(&self) -> std::io::Result<String> {
+        read_or_empty(&self.soul_path())
+    }
+
+    /// 网页上整份换掉 `SOUL.md`（一个文件、一次原子替换）。它是 bot 的身份说明，不像 `MEMORY.md` 有"被悄悄删掉
+    /// 放回"的机制，所以直接写。
+    pub fn write_soul(&self, text: &str) -> std::io::Result<()> {
+        let _guard = locked();
+        let mut text = text.trim_end().to_owned();
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        atomic_write(&self.soul_path(), &text)
+    }
+
+    /// 网页上给 `MEMORY.md` 末尾加一行；这一行已经在就什么都不做。
+    pub fn add_memory_line(&self, line: &str) -> Result<(), ForgetError> {
+        let line = single_line(line)?;
+        let _guard = locked();
+        let io = |error: std::io::Error| ForgetError::Io(error.to_string());
+        let mut current = read_or_empty(&self.memory_path()).map_err(io)?;
+        if current.lines().any(|existing| existing.trim() == line) {
+            return Ok(());
+        }
+        if !current.is_empty() && !current.ends_with('\n') {
+            current.push('\n');
+        }
+        current.push_str(&line);
+        current.push('\n');
+        atomic_write(&self.memory_path(), &current).map_err(io)
+    }
+
+    /// 网页上换一行：旧行（逐字匹配）按 `forget` 的方式进 `archive.md`（原因 `replace`），新行写在原位。
+    /// 先写 archive、再改 `MEMORY.md`：中途崩了只会多一份，旧行不会既不在文件里又不在 archive 里而被放回。
+    pub fn replace_memory_line(&self, old: &str, new: &str, date: Date) -> Result<(), ForgetError> {
+        let old = single_line(old)?;
+        let new = single_line(new)?;
+        let _guard = locked();
+        let io = |error: std::io::Error| ForgetError::Io(error.to_string());
+        let current = read_or_empty(&self.memory_path()).map_err(io)?;
+        let first = current
+            .lines()
+            .position(|line| line.trim() == old)
+            .ok_or_else(|| ForgetError::NotFound(self.dir.display().to_string()))?;
+        let already = current.lines().any(|line| line.trim() == new);
+        let mut gone = Vec::new();
+        let mut kept: Vec<&str> = Vec::new();
+        for (at, line) in current.lines().enumerate() {
+            if line.trim() != old {
+                kept.push(line);
+            } else {
+                gone.push(archive_entry(date, "replace", line.trim()));
+                if at == first && !already {
+                    kept.push(&new);
+                }
+            }
+        }
+        append_lines(&self.archive_path(), &gone).map_err(io)?;
+        atomic_write(&self.memory_path(), &join_lines(&kept)).map_err(io)?;
+        Ok(())
+    }
+
     /// 往当月的 journal 记一行（日期放行首）。
     pub fn journal(&self, date: Date, text: &str) -> std::io::Result<()> {
         let _guard = locked();
@@ -219,6 +286,18 @@ impl BotFiles {
         append_lines(&self.journal_path(date), &[format!("{date} {summary}")])?;
         Ok(true)
     }
+}
+
+/// 网页上写进 `MEMORY.md` 的一行：去掉首尾空白，不能是空的、不能是标题、不能跨行。
+fn single_line(text: &str) -> Result<String, ForgetError> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(ForgetError::Empty);
+    }
+    if text.contains('\n') || text.contains('\r') {
+        return Err(ForgetError::Io("一次只写一行".into()));
+    }
+    Ok(text.to_owned())
 }
 
 /// archive 里一行：`[日期 原因] 原文`。判断"是不是 forget 过"就看行尾是不是 `] 原文`。

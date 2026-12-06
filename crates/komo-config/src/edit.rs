@@ -682,6 +682,117 @@ pub fn set_agent_tidy_up(
     Ok(doc.to_string())
 }
 
+/// 一个 bot（`[agents.<id>]`）能在网页上改的几项；`None` = 不动，`Some("")` = 去掉这个键（回到默认）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgentPatch {
+    /// 用途：`instructions`。
+    pub instructions: Option<String>,
+    /// 模型 alias：`model`。
+    pub model: Option<String>,
+    /// 沙箱档位：`full` / `workspace-write` / `read-only`；`full` 是默认，写成去掉键。
+    pub sandbox: Option<String>,
+}
+
+/// bot 的名字就是 `[agents.<id>]` 的键，也是 `<数据目录>/agents/<id>` 的目录名：只认字母、数字、`-`、`_`，
+/// 不以符号开头，最长 40。
+pub fn check_agent_id(id: &str) -> Result<(), EditError> {
+    let ok = !id.is_empty()
+        && id.chars().count() <= 40
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        && id.chars().next().is_some_and(|c| c.is_ascii_alphanumeric());
+    if ok {
+        Ok(())
+    } else {
+        Err(EditError::Invalid(format!(
+            "bot 名字 `{id}` 不合规：只写字母、数字、- 和 _（不以符号开头，不超过 40 个字符）"
+        )))
+    }
+}
+
+fn sandbox_word(raw: &str) -> Result<&'static str, EditError> {
+    match raw.trim() {
+        "full" => Ok("full"),
+        "workspace-write" => Ok("workspace-write"),
+        "read-only" => Ok("read-only"),
+        other => Err(EditError::Invalid(format!(
+            "沙箱档位 `{other}` 不认识：full、workspace-write 或 read-only"
+        ))),
+    }
+}
+
+fn apply_agent_patch(
+    section: &mut dyn toml_edit::TableLike,
+    patch: &AgentPatch,
+) -> Result<(), EditError> {
+    if let Some(text) = &patch.instructions {
+        let text = text.trim();
+        if text.is_empty() {
+            section.remove("instructions");
+        } else {
+            section.insert("instructions", value(text));
+        }
+    }
+    if let Some(model) = &patch.model {
+        let model = model.trim();
+        if model.is_empty() {
+            section.remove("model");
+        } else {
+            section.insert("model", value(model));
+        }
+    }
+    if let Some(sandbox) = &patch.sandbox {
+        match sandbox_word(sandbox)? {
+            "full" => {
+                section.remove("sandbox");
+            }
+            word => {
+                section.insert("sandbox", value(word));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 新建一个 bot：加一段 `[agents.<id>]`。名字已被占用是 `InUse`。
+pub fn add_agent(config_text: &str, id: &str, patch: &AgentPatch) -> Result<String, EditError> {
+    check_agent_id(id)?;
+    let mut doc = parse(config_text)?;
+    if !doc.contains_key("agents") {
+        let mut agents = Table::new();
+        agents.set_implicit(true);
+        doc.insert("agents", Item::Table(agents));
+    }
+    let agents = doc
+        .get_mut("agents")
+        .and_then(Item::as_table_like_mut)
+        .ok_or_else(|| EditError::Invalid("`agents` 不是表，先在文件里改".into()))?;
+    if agents.contains_key(id) {
+        return Err(EditError::InUse(format!("已经有一个叫 `{id}` 的 bot")));
+    }
+    let mut section = Table::new();
+    apply_agent_patch(&mut section, patch)?;
+    agents.insert(id, Item::Table(section));
+    Ok(doc.to_string())
+}
+
+/// 改一个 bot 的用途、模型、沙箱档位。`[agents.<id>]` 不在是 `NotFound`。
+pub fn set_agent_fields(
+    config_text: &str,
+    id: &str,
+    patch: &AgentPatch,
+) -> Result<String, EditError> {
+    let mut doc = parse(config_text)?;
+    let section = doc
+        .get_mut("agents")
+        .and_then(|agents| agents.get_mut(id))
+        .and_then(Item::as_table_like_mut)
+        .ok_or_else(|| EditError::NotFound(format!("Agent `{id}`（[agents.{id}]）")))?;
+    apply_agent_patch(section, patch)?;
+    Ok(doc.to_string())
+}
+
 /// 开 / 关一台 MCP 服务器上的一个工具：增删 `[mcp.servers.<name>] disabled_tools` 里那个原名。
 /// 全开时把空数组也删掉。`tool` 是不是服务器真有的名字这里不管（config 层看不到握手），调用方核对。
 pub fn set_mcp_tool_enabled(
@@ -1555,6 +1666,75 @@ instructions = "hi"
         assert!(matches!(
             set_agent_tidy_up(CONFIG, "ghost", false),
             Err(EditError::NotFound(message)) if message.contains("ghost")
+        ));
+    }
+
+    #[test]
+    fn add_agent_writes_a_section_and_refuses_a_taken_or_unsafe_name() {
+        let patch = AgentPatch {
+            instructions: Some("  管账  ".into()),
+            model: Some("magpie-sol".into()),
+            sandbox: Some("read-only".into()),
+        };
+        let next = add_agent(CONFIG, "ledger", &patch).unwrap();
+        assert!(next.contains("[agents.ledger]"));
+        assert!(next.contains("instructions = \"管账\""));
+        assert!(next.contains("model = \"magpie-sol\""));
+        assert!(next.contains("sandbox = \"read-only\""));
+        // 别处原样不动
+        assert!(next.contains("# 本机代理"));
+        assert!(matches!(
+            add_agent(&next, "ledger", &patch),
+            Err(EditError::InUse(_))
+        ));
+        for bad in ["", "a b", "../x", "-x", "名字"] {
+            assert!(
+                matches!(add_agent(CONFIG, bad, &patch), Err(EditError::Invalid(_))),
+                "{bad}"
+            );
+        }
+        assert!(matches!(
+            add_agent(
+                CONFIG,
+                "x",
+                &AgentPatch {
+                    sandbox: Some("wide-open".into()),
+                    ..AgentPatch::default()
+                }
+            ),
+            Err(EditError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn set_agent_fields_changes_only_the_named_keys_and_empty_clears() {
+        let next = set_agent_fields(
+            CONFIG,
+            "assistant",
+            &AgentPatch {
+                model: Some("magpie-sol".into()),
+                sandbox: Some("workspace-write".into()),
+                ..AgentPatch::default()
+            },
+        )
+        .unwrap();
+        assert!(next.contains("instructions = \"hi\""));
+        assert!(next.contains("sandbox = \"workspace-write\""));
+        let cleared = set_agent_fields(
+            &next,
+            "assistant",
+            &AgentPatch {
+                model: Some(String::new()),
+                sandbox: Some("full".into()),
+                ..AgentPatch::default()
+            },
+        )
+        .unwrap();
+        assert!(!cleared.contains("sandbox"));
+        assert!(!cleared.contains("model = \"magpie-sol\""));
+        assert!(matches!(
+            set_agent_fields(CONFIG, "ghost", &AgentPatch::default()),
+            Err(EditError::NotFound(_))
         ));
     }
 }

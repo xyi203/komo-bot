@@ -14,7 +14,7 @@ impl OperationError {
         Self(ApiError::new(code, message))
     }
 
-    fn not_found(what: impl std::fmt::Display) -> Self {
+    pub(crate) fn not_found(what: impl std::fmt::Display) -> Self {
         Self::new(ErrorCode::NotFound, format!("找不到 {what}"))
     }
 

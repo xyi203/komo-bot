@@ -2,9 +2,11 @@
 //! 真数据目录、真 `service::start`、真 TCP。
 
 use komo_gateway::bot_files::{BotFiles, bot_dir};
+use komo_gateway::service::test_support::Gate;
 use komo_gateway::service::test_support::harness::{
-    FakeLlm, GatewayBuilder, TestGateway, config_toml,
+    FakeLlm, GatewayBuilder, Home, TestGateway, call_round, config_toml, text_round,
 };
+use komo_kernel::types::ids::SessionId;
 use serde_json::{Value, json};
 
 async fn start() -> TestGateway {
@@ -263,15 +265,112 @@ async fn the_activity_of_a_bot_holds_only_what_belongs_to_it() {
             .collect()
     };
     let (_, theirs) = gateway.get_json("/v1/bots/ledger/activity").await;
-    assert!(ids(&mine).contains(&"tidy-up:assistant".to_owned()), "{mine}");
-    assert!(!ids(&mine).contains(&"tidy-up:ledger".to_owned()), "{mine}");
-    assert!(ids(&theirs).contains(&"tidy-up:ledger".to_owned()), "{theirs}");
-    assert!(!ids(&theirs).contains(&"tidy-up:assistant".to_owned()), "{theirs}");
     assert!(
-        !ids(&theirs).iter().any(|id| id.starts_with("look-around:assistant")),
+        ids(&mine).contains(&"tidy-up:assistant".to_owned()),
+        "{mine}"
+    );
+    assert!(!ids(&mine).contains(&"tidy-up:ledger".to_owned()), "{mine}");
+    assert!(
+        ids(&theirs).contains(&"tidy-up:ledger".to_owned()),
+        "{theirs}"
+    );
+    assert!(
+        !ids(&theirs).contains(&"tidy-up:assistant".to_owned()),
+        "{theirs}"
+    );
+    assert!(
+        !ids(&theirs)
+            .iter()
+            .any(|id| id.starts_with("look-around:assistant")),
         "{theirs}"
     );
 
     let (status, _) = gateway.get_json("/v1/bots/ghost/activity").await;
     assert_eq!(status, 404);
+}
+
+/// 一个 bot 的 Run 里 `item ask` 了：这个 bot 读成「等你回答」、排到最前，导航上的数字加一；答复之后恢复。
+/// 提问归哪个 bot 由发起它的会话定（这里是 ledger 的主会话，不是默认的 assistant）。
+#[tokio::test]
+async fn an_open_question_makes_the_asking_bot_wait_for_you_and_sorts_it_first() {
+    let config = komo_gateway::service::test_support::harness::config_toml(
+        "[agents.ledger]\ntools = [\"gate\"]\n",
+    );
+    // `config_toml` 的 `[agents.assistant]` 在 extra 之前；两个 Agent 都在
+    let home = Home::with_config(&config);
+    let gate = Gate::new();
+    home.install_tools(vec![gate.tool()]);
+    let llm = FakeLlm::new(vec![vec![
+        call_round(1, "c1", "gate", json!({})),
+        text_round(2, "问完了"),
+    ]]);
+    let gateway = home.start(llm).await;
+
+    let (_, list) = gateway.get_json("/v1/bots").await;
+    let ledger = list["bots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|bot| bot["id"] == "ledger")
+        .expect("ledger 在列表里")["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let (status, added) = gateway
+        .post_json(
+            "/v1/matters",
+            json!({"kind": "goal", "title": "回滚发布", "done_means": "5xx 回到正常"}),
+        )
+        .await;
+    assert_eq!(status, 200, "{added}");
+    let item = added["matter"]["id"].as_str().unwrap().to_owned();
+
+    // ledger 的 Run 停在 gate 里（还在跑），在这条 Run 里提问。
+    let run = gateway
+        .submit(&SessionId::from_raw(&ledger), "ask-1", "盯一下发布")
+        .await
+        .run;
+    gate.wait_entered(1).await;
+    let (status, asked) = gateway
+        .post_json(
+            &format!("/v1/matters/{item}/ask"),
+            json!({
+                "session": ledger, "run": run, "request_key": "q-1",
+                "question": "要不要现在回滚？", "options": ["A. 回滚", "B. 观察"], "recommend": "B. 观察",
+            }),
+        )
+        .await;
+    assert_eq!(status, 200, "{asked}");
+
+    let (_, list) = gateway.get_json("/v1/bots").await;
+    let order: Vec<&str> = list["bots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|bot| bot["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(order, ["ledger", "assistant"], "等你回答的排前面：{list}");
+    assert_eq!(list["bots"][0]["status"], "asking");
+    assert_eq!(list["bots"][0]["asks"], 1);
+    assert_eq!(list["bots"][1]["status"], "idle");
+    assert_eq!(list["waiting_count"], 1);
+
+    let (_, mine) = gateway.get_json("/v1/bots/ledger/activity").await;
+    assert_eq!(mine["asks"].as_array().unwrap().len(), 1, "{mine}");
+    assert_eq!(mine["asks"][0]["question"]["body"], "要不要现在回滚？");
+    let (_, other) = gateway.get_json("/v1/bots/assistant/activity").await;
+    assert_eq!(other["asks"], json!([]), "别的 bot 的面板里没有它：{other}");
+
+    // 答复（主人这一侧）之后不再等你。
+    let (status, body) = gateway
+        .post_json(
+            &format!("/v1/matters/{item}/answer"),
+            json!({"question": "q1", "answer": "B. 观察", "request_key": "a-1"}),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let (_, list) = gateway.get_json("/v1/bots").await;
+    assert_eq!(list["waiting_count"], 0, "{list}");
+    gate.release();
 }

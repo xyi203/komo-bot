@@ -26,8 +26,8 @@
 use std::sync::Arc;
 
 use komo_agent::context::{
-    ContextInput, SECTION_BASE, SECTION_INSTRUCTIONS, SECTION_MEMORY_FILE, SECTION_PROJECT,
-    SECTION_SKILLS, SECTION_SOUL, system_sections,
+    ContextInput, SECTION_BASE, SECTION_MEMORY_FILE, SECTION_PROJECT, SECTION_SKILLS, SECTION_SOUL,
+    system_sections,
 };
 use komo_kernel::durable::Message;
 use komo_kernel::types::agent::MemoryMode;
@@ -73,7 +73,6 @@ pub(super) fn build(
             .filter(|(key, text)| {
                 !text.is_empty()
                     && [
-                        SECTION_INSTRUCTIONS,
                         SECTION_BASE,
                         SECTION_SOUL,
                         SECTION_PROJECT,
@@ -101,7 +100,6 @@ pub(super) fn build(
         .map(|dir| dir.display().to_string())
         .collect();
     let input = ContextInput {
-        instructions: resolved.profile.instructions.clone(),
         project_files,
         workspace: resolved.workspace.clone(),
         skills_dirs,

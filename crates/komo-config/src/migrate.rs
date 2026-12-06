@@ -172,6 +172,7 @@ pub fn prepare_bot_migration(
 
     let existing_state = load_migration_state(&state_path)?;
     let legacy_agent_dirs = scan_legacy_agent_dirs(&data_dir.join("agents"));
+    let bots_with_instructions = scan_bots_with_instructions(&data_dir.join("bots"))?;
     let doc_has_agents = doc.contains_key("agents");
     let doc_has_default_agent = doc.contains_key("default_agent");
     let doc_has_models = doc.contains_key("models");
@@ -185,14 +186,15 @@ pub fn prepare_bot_migration(
         || doc_has_default_agent
         || doc_has_models
         || doc_has_cost_caps
-        || !legacy_agent_dirs.is_empty();
+        || !legacy_agent_dirs.is_empty()
+        || !bots_with_instructions.is_empty();
 
     if !needs_file_migration {
         return Ok(existing_state.filter(|state| !state.is_complete()));
     }
 
-    // 1. 改写前先备份 config.toml / .env / durable.db* / aux.db*。
-    let backup_dir = backup_before_migration(home, &data_dir, now)?;
+    // 1. 改写前先备份 config.toml / .env / durable.db* / aux.db*（以及待清 instructions 的 bot.toml / SOUL.md）。
+    let backup_dir = backup_before_migration(home, &data_dir, &bots_with_instructions, now)?;
 
     // 2. 收拢所有需要迁入 bots/<slug>/ 的旧 agent id。
     let bots_dir = data_dir.join("bots");
@@ -303,6 +305,17 @@ pub fn prepare_bot_migration(
             move_legacy_agent_files(&legacy_dir, &bot_dir, &mut moved_files)?;
             let _ = std::fs::remove_dir(&legacy_dir);
         }
+        if let Some(raw_instructions) = legacy
+            .agents
+            .get(old_id)
+            .and_then(|s| s.instructions.as_deref())
+        {
+            fold_instructions_into_soul(
+                &bot_dir.join("SOUL.md"),
+                raw_instructions,
+                &mut moved_files,
+            )?;
+        }
 
         entries.push(BotMigrationEntry {
             old_id: old_id.clone(),
@@ -316,6 +329,23 @@ pub fn prepare_bot_migration(
     let agents_root = data_dir.join("agents");
     if agents_root.is_dir() {
         let _ = std::fs::remove_dir(&agents_root);
+    }
+
+    // 2b. 若已有 `bots/*/bot.toml` 残留 `instructions`（比如上一版迁过但还没删这个键），并进 SOUL.md 并从 bot.toml 删除。
+    for (dir_name, bot_toml_path) in &bots_with_instructions {
+        let mut moved_files = Vec::new();
+        if let Some(bot_id) = strip_instructions_from_bot_toml(bot_toml_path, &mut moved_files)?
+            && !entries.iter().any(|e| e.uuid == bot_id)
+        {
+            entries.push(BotMigrationEntry {
+                old_id: bot_id.clone(),
+                uuid: bot_id,
+                dir_name: dir_name.clone(),
+                moved_files,
+                db_done: true,
+                hindsight_done: true,
+            });
+        }
     }
 
     // 3. 清理 config.toml，写入 default_bot。
@@ -438,7 +468,6 @@ fn build_migrated_profile(
             name: old_id.to_owned(),
             dir_name: slug.to_owned(),
             avatar: None,
-            instructions: None,
             model: fallback_model.to_owned(),
             effort: None,
             tools: None,
@@ -477,12 +506,6 @@ fn build_migrated_profile(
         dir_name: slug.to_owned(),
         avatar: section
             .avatar
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned),
-        instructions: section
-            .instructions
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -571,9 +594,114 @@ fn move_path_recursive(
     Ok(())
 }
 
+fn scan_bots_with_instructions(bots_dir: &Path) -> Result<Vec<(String, PathBuf)>, ConfigError> {
+    let Ok(entries) = std::fs::read_dir(bots_dir) else {
+        return Ok(Vec::new());
+    };
+    let mut hits = Vec::new();
+    for entry in entries.filter_map(|e| e.ok()) {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let Some(name) = entry.file_name().into_string().ok() else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        let bot_toml = dir.join("bot.toml");
+        if !bot_toml.is_file() {
+            continue;
+        }
+        let text =
+            std::fs::read_to_string(&bot_toml).map_err(|e| io_err(&bot_toml, e.to_string()))?;
+        let doc: DocumentMut =
+            text.parse()
+                .map_err(|e: toml_edit::TomlError| ConfigError::Parse {
+                    file: bot_toml.clone(),
+                    message: e.to_string(),
+                })?;
+        if doc.contains_key("instructions") {
+            hits.push((name, bot_toml));
+        }
+    }
+    hits.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(hits)
+}
+
+fn fold_instructions_into_soul(
+    soul_path: &Path,
+    raw_instructions: &str,
+    moved_files: &mut Vec<String>,
+) -> Result<(), ConfigError> {
+    let trimmed = raw_instructions.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let marker = "<!-- 来自原 instructions -->";
+    let marker_block = format!("{marker}\n{trimmed}");
+    let existing = if soul_path.is_file() {
+        std::fs::read_to_string(soul_path).map_err(|e| io_err(soul_path, e.to_string()))?
+    } else {
+        String::new()
+    };
+    let next = if existing.trim().is_empty() {
+        format!("{trimmed}\n")
+    } else if existing.trim() == trimmed || existing.contains(&marker_block) {
+        return Ok(());
+    } else {
+        let sep = if existing.ends_with("\n\n") {
+            ""
+        } else if existing.ends_with('\n') {
+            "\n"
+        } else {
+            "\n\n"
+        };
+        format!("{existing}{sep}{marker_block}\n")
+    };
+    if let Some(parent) = soul_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| io_err(parent, e.to_string()))?;
+    }
+    write_atomic(soul_path, &next, None).map_err(|e| io_err(soul_path, e.to_string()))?;
+    if !moved_files.iter().any(|f| f == "SOUL.md") {
+        moved_files.push("SOUL.md".to_owned());
+    }
+    Ok(())
+}
+
+fn strip_instructions_from_bot_toml(
+    bot_toml_path: &Path,
+    moved_files: &mut Vec<String>,
+) -> Result<Option<String>, ConfigError> {
+    let text =
+        std::fs::read_to_string(bot_toml_path).map_err(|e| io_err(bot_toml_path, e.to_string()))?;
+    let mut doc: DocumentMut =
+        text.parse()
+            .map_err(|e: toml_edit::TomlError| ConfigError::Parse {
+                file: bot_toml_path.to_path_buf(),
+                message: e.to_string(),
+            })?;
+    let bot_id = doc.get("id").and_then(Item::as_str).map(str::to_owned);
+    let instructions = doc
+        .get("instructions")
+        .and_then(Item::as_str)
+        .map(str::to_owned);
+    doc.remove("instructions");
+    if let Some(raw) = instructions.as_deref()
+        && let Some(bot_dir) = bot_toml_path.parent()
+    {
+        fold_instructions_into_soul(&bot_dir.join("SOUL.md"), raw, moved_files)?;
+    }
+    let next = doc.to_string();
+    write_atomic(bot_toml_path, &next, None).map_err(|e| io_err(bot_toml_path, e.to_string()))?;
+    Ok(bot_id)
+}
+
 fn backup_before_migration(
     home: &Path,
     data_dir: &Path,
+    bots_with_instructions: &[(String, PathBuf)],
     now: Timestamp,
 ) -> Result<PathBuf, ConfigError> {
     let backups_root = data_dir.join("backups");
@@ -596,6 +724,21 @@ fn backup_before_migration(
         if src.is_file() {
             let dst = backup_dir.join(name);
             std::fs::copy(&src, &dst).map_err(|e| io_err(&dst, e.to_string()))?;
+        }
+    }
+    for (dir_name, bot_toml) in bots_with_instructions {
+        let bot_backup_dir = backup_dir.join("bots").join(dir_name);
+        std::fs::create_dir_all(&bot_backup_dir)
+            .map_err(|e| io_err(&bot_backup_dir, e.to_string()))?;
+        if bot_toml.is_file() {
+            let dst = bot_backup_dir.join("bot.toml");
+            std::fs::copy(bot_toml, &dst).map_err(|e| io_err(&dst, e.to_string()))?;
+        }
+        if let Some(soul) = bot_toml.parent().map(|d| d.join("SOUL.md"))
+            && soul.is_file()
+        {
+            let dst = bot_backup_dir.join("SOUL.md");
+            std::fs::copy(&soul, &dst).map_err(|e| io_err(&dst, e.to_string()))?;
         }
     }
     let mut db_dirs = vec![home.to_path_buf()];
@@ -707,6 +850,7 @@ instructions = "Help me daily"
 
 [agents.research]
 model = "sonnet"
+instructions = "Read papers"
 sandbox = "read-only"
 tidy_up = false
 
@@ -757,34 +901,40 @@ focus = "arxiv"
         let research = state.bots.iter().find(|b| b.old_id == "research").unwrap();
         assert_eq!(loaded.snapshot.agent.default_bot, assistant.uuid);
 
-        // assistant 继承了 [models].main，且只写了 id / name / model / instructions（无默认字段）。
+        // assistant 继承了 [models].main，且只写了 id / name / model（无 instructions 或默认字段）。
         let assistant_toml =
             std::fs::read_to_string(home.join("bots").join(&assistant.dir_name).join("bot.toml"))
                 .unwrap();
         assert!(assistant_toml.contains(&format!("id = \"{}\"", assistant.uuid)));
         assert!(assistant_toml.contains("name = \"assistant\""));
         assert!(assistant_toml.contains("model = \"opus\""));
-        assert!(assistant_toml.contains("instructions = \"Help me daily\""));
+        assert!(!assistant_toml.contains("instructions"));
         assert!(!assistant_toml.contains("sandbox"));
         assert!(!assistant_toml.contains("tidy_up"));
         assert!(!assistant_toml.contains("look_around"));
 
-        // research 保留自定义项。
+        // research 保留自定义项，但不包含 instructions。
         let research_toml =
             std::fs::read_to_string(home.join("bots").join(&research.dir_name).join("bot.toml"))
                 .unwrap();
         assert!(research_toml.contains("model = \"sonnet\""));
+        assert!(!research_toml.contains("instructions"));
         assert!(research_toml.contains("sandbox = \"read-only\""));
         assert!(research_toml.contains("tidy_up = false"));
         assert!(research_toml.contains("[look_around]"));
         assert!(research_toml.contains("every = \"mornings\""));
 
-        // 文件搬进新目录，旧 agents/ 已清理。
+        // 文件搬进新目录，旧 agents/ 已清理，instructions 并进 SOUL.md（已有内容的追加在注释行之后，空/缺的直接写）。
         assert!(!home.join("agents").exists());
         assert_eq!(
             std::fs::read_to_string(home.join("bots").join(&assistant.dir_name).join("SOUL.md"))
                 .unwrap(),
-            "I am assistant"
+            "I am assistant\n\n<!-- 来自原 instructions -->\nHelp me daily\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(home.join("bots").join(&research.dir_name).join("SOUL.md"))
+                .unwrap(),
+            "Read papers\n"
         );
         assert_eq!(
             std::fs::read_to_string(
@@ -818,5 +968,61 @@ focus = "arxiv"
         assert!(second.is_none());
         let backup_count = std::fs::read_dir(home.join("backups")).unwrap().count();
         assert_eq!(backup_count, 1, "幂等重跑不能多建备份");
+        assert_eq!(
+            std::fs::read_to_string(home.join("bots").join(&assistant.dir_name).join("SOUL.md"))
+                .unwrap(),
+            "I am assistant\n\n<!-- 来自原 instructions -->\nHelp me daily\n",
+            "重复迁移不能把 instructions 追加第二次"
+        );
+    }
+
+    #[test]
+    fn migrates_leftover_instructions_from_existing_bot_toml_into_soul_idempotently() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let bot_id = "019a0000-0000-7000-8000-000000000001";
+        write_file(&home.join(".env"), "TEST_API_KEY=\"secret\"\n");
+        write_file(
+            &home.join("config.toml"),
+            &format!(
+                r#"default_bot = "{bot_id}"
+
+[model.opus]
+model = "claude-opus"
+api_backend = "anthropic_messages"
+base_url = "https://example.invalid/v1"
+api_key_env = "TEST_API_KEY"
+"#
+            ),
+        );
+        write_file(
+            &home.join("bots/assistant/bot.toml"),
+            &format!(
+                "id = \"{bot_id}\"\nname = \"assistant\"\nmodel = \"opus\"\ninstructions = \"你是个人助手\"\n"
+            ),
+        );
+
+        let state = prepare_bot_migration(home, Timestamp::UNIX_EPOCH)
+            .unwrap()
+            .expect("should migrate bot.toml instructions");
+        assert_eq!(state.bots.len(), 1);
+        assert_eq!(
+            std::fs::read_to_string(home.join("bots/assistant/SOUL.md")).unwrap(),
+            "你是个人助手\n"
+        );
+        let cleaned = std::fs::read_to_string(home.join("bots/assistant/bot.toml")).unwrap();
+        assert!(!cleaned.contains("instructions"), "{cleaned}");
+
+        // 幂等重跑无变化。
+        clear_migration_state(&state).unwrap();
+        assert!(
+            prepare_bot_migration(home, Timestamp::UNIX_EPOCH)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            std::fs::read_to_string(home.join("bots/assistant/SOUL.md")).unwrap(),
+            "你是个人助手\n"
+        );
     }
 }

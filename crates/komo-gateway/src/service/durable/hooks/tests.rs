@@ -323,8 +323,8 @@ async fn setup_falls_back_to_the_default_agent_and_honours_the_agent_doc() {
     let setup = hooks.setup(bare, &[]).await.unwrap();
     assert_eq!(setup.model.model, "gpt-test");
     assert!(
-        texts(&setup.sections)[0].1 == "默认人格",
-        "默认 Agent 的指令在最前：{:?}",
+        texts(&setup.sections)[1].0 == "soul" && texts(&setup.sections)[1].1.ends_with("默认人格"),
+        "默认 bot 的 SOUL 段紧跟 base 之后：{:?}",
         setup.sections
     );
 
@@ -876,17 +876,17 @@ async fn every_section_is_pinned_until_the_next_head() {
 
     let first = texts(&hooks.setup(conversation, &ask).await.unwrap().sections);
     let keys: Vec<&str> = first.iter().map(|(key, _)| key.as_str()).collect();
-    assert_eq!(keys, ["instructions", "base"], "没有 skills 段：{first:?}");
+    assert_eq!(keys, ["base", "soul"], "没有 skills 段：{first:?}");
     assert!(
         find(&first, "base")
             .is_some_and(|text| text.contains(&format!("skills 在 {}", skills.display()))),
         "{first:?}"
     );
 
-    // 已展示的段（哪怕和现在算出来的不一样）一个字不换，包括身份指令与 base。
+    // 已展示的段（哪怕和现在算出来的不一样）一个字不换，包括 soul 与 base。
     let stale = [
-        ("instructions", "你是乙。"),
         ("base", "旧的 base"),
+        ("soul", "旧的 SOUL"),
         ("skills", "旧的目录行"),
         ("memory", "旧的记忆"),
     ];
@@ -895,8 +895,8 @@ async fn every_section_is_pinned_until_the_next_head() {
     assert_eq!(
         pinned,
         vec![
-            ("instructions".to_owned(), "你是乙。".to_owned()),
             ("base".to_owned(), "旧的 base".to_owned()),
+            ("soul".to_owned(), "旧的 SOUL".to_owned()),
             ("skills".to_owned(), "旧的目录行".to_owned()),
         ],
         "认得的段原样沿用，升级前的 memory 段由补丁去掉"
@@ -1091,10 +1091,11 @@ async fn the_system_sections_follow_the_prompt_order() {
         .map(|section| section.text.as_str())
         .collect::<Vec<_>>()
         .join("\n\n");
-    assert!(joined.starts_with("你是 coder。\n\n你是 komo"), "{joined}");
+    assert!(joined.starts_with("你是 komo"), "{joined}");
+    assert!(joined.contains("你是 coder。"), "{joined}");
     assert!(joined.contains("项目规范"), "{joined}");
     let keys: Vec<&str> = setup.sections.iter().map(|s| s.key.as_str()).collect();
-    assert_eq!(keys, ["instructions", "base", "project"]);
+    assert_eq!(keys, ["base", "soul", "project"]);
     assert!(
         joined.contains(&format!(
             "skills 在 {}",
@@ -1503,9 +1504,8 @@ async fn a_durable_turn_runs_on_the_hooks_prompt_tools_and_model() {
         let requests = llm.requests.lock().unwrap();
         let request = &requests[0];
         assert!(
-            request
-                .system_prompt
-                .starts_with("你是端到端测试助手。\n\n你是 komo"),
+            request.system_prompt.starts_with("你是 komo")
+                && request.system_prompt.contains("你是端到端测试助手。"),
             "{}",
             request.system_prompt
         );

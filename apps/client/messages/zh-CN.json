@@ -1093,8 +1093,6 @@
   "bots_field_name": "名字",
   "bots_field_name_placeholder": "比如 小助手",
   "bots_field_name_hint": "支持中文和空格，之后随时可改。",
-  "bots_field_purpose": "用途",
-  "bots_field_purpose_placeholder": "这个 bot 是做什么的，几句话说清。它会成为 bot 的身份指令。",
   "bots_field_model": "模型",
   "bots_field_effort": "推理强度",
   "bots_model_default": "默认模型",

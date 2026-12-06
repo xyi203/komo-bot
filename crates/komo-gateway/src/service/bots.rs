@@ -22,9 +22,6 @@ use super::error::{OperationError, OperationResult};
 use super::look_around::agent_of_look_around_job;
 use super::state::GatewayState;
 
-/// 用途一行最多多少字（按字符，超出补 `…`）。
-const PURPOSE_CHARS: usize = 80;
-
 pub(crate) fn sandbox_word(mode: SandboxMode) -> &'static str {
     match mode {
         SandboxMode::Full => "full",
@@ -39,21 +36,6 @@ fn memory_word(mode: MemoryMode) -> &'static str {
         MemoryMode::Private => "private",
         MemoryMode::Off => "off",
     }
-}
-
-/// `instructions` 的第一行有字的那行，截断成一句。
-fn purpose_line(profile: &AgentProfile) -> String {
-    let first = profile
-        .instructions
-        .as_deref()
-        .and_then(|text| text.lines().map(str::trim).find(|line| !line.is_empty()))
-        .unwrap_or_default();
-    if first.chars().count() <= PURPOSE_CHARS {
-        return first.to_owned();
-    }
-    let mut cut: String = first.chars().take(PURPOSE_CHARS).collect();
-    cut.push('…');
-    cut
 }
 
 fn status_of(needs_you: u32, asks: u32, running: bool) -> BotStatus {
@@ -172,7 +154,6 @@ async fn row(
         name: profile.name.clone(),
         avatar: profile.avatar.clone(),
         default: profile.id == default,
-        purpose: purpose_line(profile),
         model: profile.model.clone(),
         effort: profile.effort.as_ref().map(|e| e.as_str().to_owned()),
         sandbox: sandbox_word(profile.sandbox).to_owned(),
@@ -252,7 +233,6 @@ pub(crate) async fn detail(state: &GatewayState, id: &str) -> OperationResult<Bo
         avatar: profile.avatar.clone(),
         default: profile.id == default,
         session: SessionId::from_raw(main.id),
-        purpose: profile.instructions.clone(),
         model: profile.model.clone(),
         effort: profile.effort.as_ref().map(|e| e.as_str().to_owned()),
         sandbox: sandbox_word(profile.sandbox).to_owned(),
@@ -360,7 +340,6 @@ mod tests {
             name: id.into(),
             avatar: None,
             default: false,
-            purpose: String::new(),
             model: "main".into(),
             effort: None,
             sandbox: "full".into(),
@@ -394,17 +373,5 @@ mod tests {
         bots.sort_by(order);
         let names: Vec<&str> = bots.iter().map(|bot| bot.id.as_str()).collect();
         assert_eq!(names, ["asking-old", "stuck-older", "quiet-new", "busy"]);
-    }
-
-    #[test]
-    fn the_purpose_is_the_first_line_with_words_cut_to_a_sentence() {
-        let mut profile = AgentProfile::new("ledger");
-        assert_eq!(purpose_line(&profile), "");
-        profile.instructions = Some("\n  管账  \n第二行".into());
-        assert_eq!(purpose_line(&profile), "管账");
-        profile.instructions = Some("字".repeat(200));
-        let line = purpose_line(&profile);
-        assert_eq!(line.chars().count(), PURPOSE_CHARS + 1);
-        assert!(line.ends_with('…'));
     }
 }

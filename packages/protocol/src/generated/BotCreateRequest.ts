@@ -7,11 +7,7 @@ export type BotCreateRequest = {
 /**
  * 显示名字（允许中文与空格）。
  */
-name: string, avatar?: string, 
-/**
- * 用途：写进 `instructions`。
- */
-purpose?: string, model?: string, effort?: string, 
+name: string, avatar?: string, model?: string, effort?: string, 
 /**
  * `full`（默认）/ `workspace-write` / `read-only`。
  */

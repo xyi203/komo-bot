@@ -4,15 +4,14 @@ use std::path::Path;
 
 use super::*;
 
-/// 不带 instructions 的整段系统提示：各段用 `"\n\n"` 连起来。
+/// 整段系统提示：各段用 `"\n\n"` 连起来。
 fn build(workspace: &Path, project_files: &[ProjectFile], skills_dirs: &[String]) -> String {
     sections(
-        None,
         workspace,
         false,
         project_files,
         skills_dirs,
-        Path::new("/home/yi/.komo/agents/assistant"),
+        Path::new("/home/yi/.komo/bots/assistant"),
         None,
         None,
     )
@@ -54,7 +53,7 @@ fn the_lean_base_stays_under_400_tokens() {
         "komo monitor start",
         "komo memory recall",
         "komo context show / drop / replace",
-        "/home/yi/.komo/agents/assistant：SOUL.md 是你的身份",
+        "/home/yi/.komo/bots/assistant：SOUL.md 是你的身份",
         "komo memory forget",
         "NO_REPLY",
         "完整内容在给出的路径里",

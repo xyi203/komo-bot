@@ -76,17 +76,16 @@ async fn the_list_starts_with_the_default_bot_and_a_new_bot_gets_its_own_home_ch
     assert!(!cn_toml.contains("tidy_up"), "{cn_toml}");
     assert!(!cn_toml.contains("look_around"), "{cn_toml}");
 
-    // 显式指定用途/模型/沙箱也照常支持。
+    // 显式指定模型/沙箱也照常支持。
     let (status, ledger) = gateway
         .post_json(
             "/v1/bots",
-            json!({"name": "ledger", "purpose": "管账\n每月对一次", "model": "job", "sandbox": "read-only"}),
+            json!({"name": "ledger", "model": "job", "sandbox": "read-only"}),
         )
         .await;
     assert_eq!(status, 200, "{ledger}");
     let ledger_id = ledger["id"].as_str().unwrap().to_owned();
     assert_eq!(ledger["name"], "ledger");
-    assert_eq!(ledger["purpose"], "管账");
     assert_eq!(ledger["model"], "job");
     assert_eq!(ledger["sandbox"], "read-only");
     let ledger_toml = std::fs::read_to_string(gateway.home.join("bots/ledger/bot.toml")).unwrap();
@@ -153,14 +152,13 @@ async fn renaming_keeps_uuid_and_directory_and_clearing_drops_default_keys() {
     .await;
     assert_eq!(status, 200);
 
-    // 改名 + 设 avatar / purpose / model / effort / sandbox。
+    // 改名 + 设 avatar / model / effort / sandbox。
     let (status, body) = put_json(
         &gateway,
         &format!("/v1/bots/{bot_id}"),
         json!({
             "name": "全新 名字",
             "avatar": "🦊",
-            "purpose": "家里的总管",
             "model": "job",
             "sandbox": "workspace-write"
         }),
@@ -170,7 +168,6 @@ async fn renaming_keeps_uuid_and_directory_and_clearing_drops_default_keys() {
     assert_eq!(body["id"], bot_id);
     assert_eq!(body["name"], "全新 名字");
     assert_eq!(body["avatar"], "🦊");
-    assert_eq!(body["purpose"], "家里的总管");
     assert_eq!(body["model"], "job");
     assert_eq!(body["sandbox"], "workspace-write");
     assert_eq!(body["tidy_up"], true);
@@ -196,12 +193,11 @@ async fn renaming_keeps_uuid_and_directory_and_clearing_drops_default_keys() {
     let (status, body) = put_json(
         &gateway,
         &format!("/v1/bots/{bot_id}"),
-        json!({"avatar": "", "purpose": "", "sandbox": "full"}),
+        json!({"avatar": "", "sandbox": "full"}),
     )
     .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["avatar"], Value::Null);
-    assert_eq!(body["purpose"], Value::Null);
     assert_eq!(body["sandbox"], "full");
     let raw = std::fs::read_to_string(dir_path.join("bot.toml")).unwrap();
     assert!(raw.contains(&format!("id = \"{bot_id}\"")), "{raw}");
@@ -211,7 +207,7 @@ async fn renaming_keeps_uuid_and_directory_and_clearing_drops_default_keys() {
     assert!(!raw.contains("instructions"), "{raw}");
     assert!(!raw.contains("sandbox"), "{raw}");
 
-    let (status, _) = put_json(&gateway, "/v1/bots/ghost", json!({"purpose": "x"})).await;
+    let (status, _) = put_json(&gateway, "/v1/bots/ghost", json!({"name": "x"})).await;
     assert_eq!(status, 404);
     let (status, _) = gateway.get_json("/v1/bots/ghost/files").await;
     assert_eq!(status, 404);
@@ -734,13 +730,13 @@ tidy_up = false
         std::fs::read_to_string(home_path.join("bots/assistant/bot.toml")).unwrap();
     assert!(assistant_toml.contains(&format!("id = \"{assistant_id}\"")));
     assert!(assistant_toml.contains("model = \"main\""));
-    assert!(assistant_toml.contains("instructions = \"老管家指令\""));
+    assert!(!assistant_toml.contains("instructions"));
     assert!(!assistant_toml.contains("sandbox"));
     assert!(!assistant_toml.contains("tidy_up"));
 
     assert_eq!(
         std::fs::read_to_string(home_path.join("bots/assistant/SOUL.md")).unwrap(),
-        "SOUL-A"
+        "SOUL-A\n\n<!-- 来自原 instructions -->\n老管家指令\n"
     );
     assert_eq!(
         std::fs::read_to_string(home_path.join("bots/research/memory/topic.md")).unwrap(),

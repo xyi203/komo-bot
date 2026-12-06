@@ -1,5 +1,4 @@
-//! `system_sections`：系统提示的按段装配。这里测的是 [`super::system_sections`] 自己拼的那几段
-//! （instructions 最前），不是 `prompt` 内部的规则——那块有自己的测试。
+//! `system_sections`：系统提示的按段装配。
 
 use std::path::PathBuf;
 
@@ -7,9 +6,8 @@ use komo_kernel::types::task::{TASK_STATUS_BLOCKED, TASK_STATUS_DONE};
 
 use super::*;
 
-fn input(instructions: Option<&str>) -> ContextInput {
+fn input() -> ContextInput {
     ContextInput {
-        instructions: instructions.map(str::to_string),
         project_files: Vec::new(),
         workspace: PathBuf::from("/tmp/w"),
         skills_dirs: Vec::new(),
@@ -29,20 +27,10 @@ fn prompt_of(input: &ContextInput) -> String {
         .join("\n\n")
 }
 
-/// 身份指令在系统提示**最前面**，首尾空白先修掉，与基座提示之间空一行。
+/// 基座提示始终在最前。
 #[test]
-fn instructions_lead_the_system_prompt() {
-    let prompt = prompt_of(&input(Some("  你是 coder。\n只改 Rust。\n")));
-    assert!(
-        prompt.starts_with("你是 coder。\n只改 Rust。\n\n你是 komo"),
-        "{prompt}"
-    );
-}
-
-/// 没有指令时基座提示前面不多一个字。
-#[test]
-fn no_instructions_means_no_leading_blank_section() {
-    let prompt = prompt_of(&input(None));
+fn base_leads_the_system_prompt() {
+    let prompt = prompt_of(&input());
     assert!(prompt.starts_with("你是 komo"), "{prompt}");
 }
 
@@ -51,17 +39,17 @@ fn no_instructions_means_no_leading_blank_section() {
 fn a_task_session_ends_its_base_with_the_task_mode() {
     let task = system_sections(&ContextInput {
         background_task: true,
-        ..input(Some("你是 coder。"))
+        ..input()
     });
     let keys: Vec<&str> = task.iter().map(|(key, _)| key.as_str()).collect();
-    assert_eq!(keys, ["instructions", "base"]);
-    assert!(task[1].1.ends_with(TASK_MODE_BLOCK), "{}", task[1].1);
+    assert_eq!(keys, ["base"]);
+    assert!(task[0].1.ends_with(TASK_MODE_BLOCK), "{}", task[0].1);
     // 交回按这两种末行定标题（runtime 的 report），写法以 kernel 的常量为准。
     for status in [TASK_STATUS_DONE, TASK_STATUS_BLOCKED] {
         assert!(TASK_MODE_BLOCK.contains(status), "{status}");
     }
 
-    let prompt = prompt_of(&input(None));
+    let prompt = prompt_of(&input());
     assert!(!prompt.contains(TASK_MODE_BLOCK), "{prompt}");
 }
 
@@ -76,22 +64,19 @@ fn the_soul_is_a_section_after_base_and_empty_ones_are_skipped() {
         }],
         soul_file: Some("# 灵魂\n说话简短，不寒暄。\n".into()),
         memory_file: Some("2026-12-01 用 pnpm\n".into()),
-        ..input(Some("你是 coder。"))
+        ..input()
     });
     let keys: Vec<&str> = sections.iter().map(|(key, _)| key.as_str()).collect();
-    assert_eq!(
-        keys,
-        ["instructions", "base", "soul", "project", "memory_file"]
-    );
-    let soul = &sections[2].1;
+    assert_eq!(keys, ["base", "soul", "project", "memory_file"]);
+    let soul = &sections[1].1;
     assert!(soul.starts_with("SOUL（/tmp/bot/SOUL.md"), "{soul}");
     assert!(soul.ends_with("# 灵魂\n说话简短，不寒暄。"), "{soul}");
-    assert!(sections[1].1.contains("komo memory forget"));
+    assert!(sections[0].1.contains("komo memory forget"));
 
     for blank in [None, Some(String::new()), Some("  \n".into())] {
         let keys: Vec<String> = system_sections(&ContextInput {
             soul_file: blank,
-            ..input(None)
+            ..input()
         })
         .into_iter()
         .map(|(key, _)| key)
@@ -106,7 +91,7 @@ fn a_worker_prompt_says_memory_is_read_only_and_never_offers_forget() {
     let sections = system_sections(&ContextInput {
         background_task: true,
         memory_file: Some("2026-12-01 用 pnpm\n".into()),
-        ..input(None)
+        ..input()
     });
     let keys: Vec<&str> = sections.iter().map(|(key, _)| key.as_str()).collect();
     assert_eq!(keys, ["base", "memory_file"]);
@@ -121,7 +106,7 @@ fn a_worker_prompt_says_memory_is_read_only_and_never_offers_forget() {
 /// 召回的记忆不进系统提示：它按 Run 追加在输入之后（`docs/memory.md` §9.4）。
 #[test]
 fn the_system_prompt_never_carries_recalled_memories() {
-    let prompt = prompt_of(&input(None));
+    let prompt = prompt_of(&input());
     assert!(!prompt.contains("已知记忆"), "{prompt}");
 }
 
@@ -133,15 +118,14 @@ fn system_sections_are_keyed_in_prompt_order_and_skip_the_empty_ones() {
             content: "规范".into(),
         }],
         skills_dirs: vec!["/s".into()],
-        ..input(Some("你是 coder。"))
+        ..input()
     });
     let keys: Vec<&str> = sections.iter().map(|(key, _)| key.as_str()).collect();
-    assert_eq!(keys, ["instructions", "base", "project"], "没有 skills 段");
-    assert_eq!(sections[0].1, "你是 coder。");
-    assert!(sections[1].1.starts_with("你是 komo"));
-    assert!(sections[1].1.contains("skills 在 /s"), "{}", sections[1].1);
+    assert_eq!(keys, ["base", "project"], "没有 skills 段");
+    assert!(sections[0].1.starts_with("你是 komo"));
+    assert!(sections[0].1.contains("skills 在 /s"), "{}", sections[0].1);
 
-    let bare = system_sections(&input(None));
+    let bare = system_sections(&input());
     let keys: Vec<&str> = bare.iter().map(|(key, _)| key.as_str()).collect();
     assert_eq!(keys, ["base"]);
 }
@@ -149,11 +133,17 @@ fn system_sections_are_keyed_in_prompt_order_and_skip_the_empty_ones() {
 /// 一个 head 内系统提示逐字节不变：同一份事实连续装配 20 次完全相同（lean `base` 不含会变的事实）。
 #[test]
 fn the_lean_prompt_is_byte_stable_across_twenty_assemblies() {
-    let first = prompt_of(&input(Some("你是 coder。")));
+    let first = prompt_of(&ContextInput {
+        soul_file: Some("你是 coder。".into()),
+        ..input()
+    });
     for round in 0..20 {
         assert_eq!(
             first,
-            prompt_of(&input(Some("你是 coder。"))),
+            prompt_of(&ContextInput {
+                soul_file: Some("你是 coder。".into()),
+                ..input()
+            }),
             "第 {round} 次"
         );
     }
@@ -178,22 +168,22 @@ fn the_memory_file_is_a_section_after_project_and_empty_ones_are_skipped() {
             content: "规范".into(),
         }],
         memory_file: Some("2026-12-01 总是用中文回复\n2026-11-20 部署在 homelab\n".into()),
-        ..input(Some("你是 coder。"))
+        ..input()
     });
     let keys: Vec<&str> = sections.iter().map(|(key, _)| key.as_str()).collect();
-    assert_eq!(keys, ["instructions", "base", "project", "memory_file"]);
-    let memory = &sections[3].1;
+    assert_eq!(keys, ["base", "project", "memory_file"]);
+    let memory = &sections[2].1;
     assert!(memory.starts_with("MEMORY（/tmp/bot/MEMORY.md"), "{memory}");
     assert!(
         memory.ends_with("2026-12-01 总是用中文回复\n2026-11-20 部署在 homelab"),
         "{memory}"
     );
-    assert!(sections[1].1.contains("/tmp/bot：SOUL.md 是你的身份"));
+    assert!(sections[0].1.contains("/tmp/bot：SOUL.md 是你的身份"));
 
     for blank in [None, Some(String::new()), Some("  \n".into())] {
         let keys: Vec<String> = system_sections(&ContextInput {
             memory_file: blank,
-            ..input(None)
+            ..input()
         })
         .into_iter()
         .map(|(key, _)| key)

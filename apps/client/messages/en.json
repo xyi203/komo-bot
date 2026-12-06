@@ -1099,8 +1099,6 @@
   "bots_field_name": "Name",
   "bots_field_name_placeholder": "e.g. Research Assistant",
   "bots_field_name_hint": "Spaces and any language are allowed; you can rename it later.",
-  "bots_field_purpose": "Purpose",
-  "bots_field_purpose_placeholder": "What this bot is for, in a few sentences. It becomes the bot's identity instructions.",
   "bots_field_model": "Model",
   "bots_field_effort": "Effort",
   "bots_model_default": "Default model",

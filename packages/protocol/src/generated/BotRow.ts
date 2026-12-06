@@ -19,10 +19,6 @@ name: string, avatar?: string,
  */
 default: boolean, 
 /**
- * 用途：`instructions` 的第一行，截断过；没写是空串。
- */
-purpose: string, 
-/**
  * 模型 alias（每个 bot 必配）。
  */
 model: string, 

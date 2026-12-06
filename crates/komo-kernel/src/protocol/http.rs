@@ -2124,8 +2124,6 @@ pub struct BotRow {
     pub avatar: Option<String>,
     /// 是配置里的 `default_bot`（`/` 跳到它）。
     pub default: bool,
-    /// 用途：`instructions` 的第一行，截断过；没写是空串。
-    pub purpose: String,
     /// 模型 alias（每个 bot 必配）。
     pub model: String,
     /// 推理强度覆盖；未设则沿用模型默认。
@@ -2171,9 +2169,6 @@ pub struct BotCreateRequest {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar: Option<String>,
-    /// 用途：写进 `instructions`。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub purpose: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2183,7 +2178,7 @@ pub struct BotCreateRequest {
     pub sandbox: Option<String>,
 }
 
-/// `PUT /v1/bots/{id}`：改名字、头像、用途、模型、effort、沙箱档位；给了才改，空串 = 回到默认（`name`/`model` 不可为空）。
+/// `PUT /v1/bots/{id}`：改名字、头像、模型、effort、沙箱档位；给了才改，空串 = 回到默认（`name`/`model` 不可为空）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -2194,8 +2189,6 @@ pub struct BotUpdateRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub purpose: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
@@ -2203,7 +2196,7 @@ pub struct BotUpdateRequest {
     pub sandbox: Option<String>,
 }
 
-/// bot 设置页读的：一个 bot 的定义（`instructions` 全文）与主动看看、Tidy-up 的现状。
+/// bot 设置页读的：一个 bot 的定义与主动看看、Tidy-up 的现状。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
@@ -2214,9 +2207,6 @@ pub struct BotDetail {
     pub avatar: Option<String>,
     pub default: bool,
     pub session: SessionId,
-    /// 用途（`instructions` 全文）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub purpose: Option<String>,
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,

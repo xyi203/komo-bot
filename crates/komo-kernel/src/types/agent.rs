@@ -174,9 +174,6 @@ pub struct AgentProfile {
     /// 可选头像标识 / 路径。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar: Option<String>,
-    /// 身份指令正文（系统提示里最靠前的那一段）。`None` = 用基础正文，不额外加。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub instructions: Option<String>,
     /// 模型 alias（进 `model_catalog` 解析；每个 bot 必填，没有全局默认模型）。
     #[serde(default)]
     pub model: String,
@@ -221,7 +218,6 @@ impl AgentProfile {
             name: id.clone(),
             id,
             avatar: None,
-            instructions: None,
             model: String::new(),
             effort: None,
             tools: None,
@@ -478,8 +474,8 @@ mod tests {
         let mut profile = AgentProfile::new("assistant");
         let before = profile.revision();
         assert_eq!(profile.revision(), before, "内容没变，指纹不变");
-        profile.instructions = Some("你是 komo。".into());
-        assert_ne!(profile.revision(), before, "改了指令就是另一版");
+        profile.model = "opus".into();
+        assert_ne!(profile.revision(), before, "改了模型就是另一版");
     }
 
     /// `project_files_ref` / `skills_ref` / `contract` 是后加的格：没有时不落键（这些格出现之前的快照

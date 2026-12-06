@@ -70,7 +70,7 @@ function AnswerRow({ item, named }: { item: InterventionSummary; named: boolean 
       setBusy(false);
       setSure(false);
       void queryClient.invalidateQueries({ queryKey: keys.interventions });
-      void queryClient.invalidateQueries({ queryKey: keys.chats });
+      void queryClient.invalidateQueries({ queryKey: keys.bots });
     }
   };
   return (

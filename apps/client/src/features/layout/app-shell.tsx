@@ -1,7 +1,7 @@
 import { Outlet, useRouterState } from "@tanstack/react-router";
 import { useEffect } from "react";
 import { Toaster } from "@/components/toaster";
-import { ChatColumn } from "@/features/chats/chat-column";
+import { BotColumn } from "@/features/bots/bot-column";
 import { Palette } from "@/features/palette/palette";
 import { togglePalette } from "@/features/palette/store";
 import { useNarrow } from "@/lib/hooks";
@@ -10,7 +10,7 @@ import { useViewportVars } from "@/lib/viewport";
 import { SettingsDialog } from "@/features/settings/settings-dialog";
 import { openSettings, settingsSectionOf } from "@/features/settings/store";
 import { cn } from "@/lib/utils";
-import { hidesTabBar, isChatListPath, isChatPath } from "./paths";
+import { hasBotColumn, hidesTabBar, isBotListPath } from "./paths";
 import { Rail } from "./rail";
 import { TabBar } from "./tab-bar";
 
@@ -42,14 +42,14 @@ function usePaletteShortcut() {
 }
 
 /**
- * 外壳（docs/web.md §2）：64 的图标栏 + 264 的对话列 + 主区；不在对话页（目标、记忆）时没有对话列。
+ * 外壳（docs/web.md §2，docs/lean.md §9.7）：64 的图标栏 + 264 的 bot 列 + 主区；不在 bot 页（目标、定时的完整视图）时没有 bot 列。
  * 主区放当前路由的页面（没登录时根路由的 `AuthGate` 已经换成登录页，走不到这里）。
- * 窄屏（≤900，docs/web.md「手机与 PWA」）一次只显示一栏：`/chats` 是铺满的对话列表，其余是主区；
- * 图标栏换成底部标签栏（对话页与详情页不画，让出整屏）。外壳按可见区域（visualViewport）定高，软键盘弹出时输入框不被遮。
+ * 窄屏（≤900，docs/web.md「手机与 PWA」）一次只显示一栏：`/bots` 是铺满的 bot 列表，其余是主区；
+ * 图标栏换成底部标签栏（bot 的会话与详情页不画，让出整屏）。外壳按可见区域（visualViewport）定高，软键盘弹出时输入框不被遮。
  */
 export function AppShell() {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
-  const chatPage = isChatPath(pathname);
+  const chatPage = hasBotColumn(pathname);
   usePaletteShortcut();
   useServiceWorker();
   const narrow = useNarrow();
@@ -61,8 +61,8 @@ export function AppShell() {
       <div aria-hidden="true" className="titlebar" />
       {narrow ? (
         <div className="fixed inset-x-0 top-[var(--app-top,0px)] flex h-[var(--app-height,100dvh)] flex-col overflow-hidden bg-surface pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)]">
-          {isChatListPath(pathname) ? (
-            <ChatColumn full />
+          {isBotListPath(pathname) ? (
+            <BotColumn full />
           ) : (
             <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain bg-surface">{page}</main>
           )}
@@ -71,7 +71,7 @@ export function AppShell() {
       ) : (
         <div className={cn("grid h-svh overflow-hidden", chatPage ? "grid-cols-[var(--rail-width)_264px_minmax(0,1fr)]" : "grid-cols-[var(--rail-width)_minmax(0,1fr)]")}>
           <Rail />
-          {chatPage && <ChatColumn />}
+          {chatPage && <BotColumn />}
           <main className="flex min-h-0 min-w-0 flex-col overflow-y-auto bg-surface">{page}</main>
         </div>
       )}

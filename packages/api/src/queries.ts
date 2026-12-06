@@ -1,5 +1,4 @@
 import type {
-  ChatListResponse,
   FileDiff,
   HealthResponse,
   ModelsResponse,
@@ -14,7 +13,6 @@ import { useInfiniteQuery, useQuery, useQueryClient, type InfiniteData, type Que
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   fetchEventPage,
-  fetchHome,
   fetchInterventions,
   fetchModels,
   fetchRunChanges,
@@ -29,10 +27,8 @@ import type { NestedCallView } from "@komo/protocol";
 import { subscribeSession, type StreamState } from "./sse";
 import type { SessionTree } from "./types";
 
-/** 对话列：主对话 + 支线，每行带最后一句话与是否在等你 / 在跑，另给等你的总数。 */
-export const fetchChats = () => get<ChatListResponse>("/v1/chats");
-export const fetchArchivedChats = () => get<ChatListResponse>("/v1/chats?archived=true");
-export const fetchSuggestions = () => get<SuggestionListResponse>("/v1/suggestions");
+/** 主动看看的建议；给了 `agent` 只要这个 bot 的。 */
+export const fetchSuggestions = (agent?: string) => get<SuggestionListResponse>("/v1/suggestions", { agent });
 export const fetchHealth = () => get<HealthResponse>("/healthz");
 /** 全部会话，一次取完（不带 `limit`）。 */
 export const fetchSessions = (all = false) =>
@@ -83,39 +79,6 @@ export function useSessions(all = false) {
     refetchInterval: (query) =>
       query.state.data?.pages.some((page) => page.sessions.some(sessionUnfinished)) ? LIVE_POLL_MS : false,
   });
-}
-
-/** 有对话在跑时的重取间隔：别的对话（比如定时触发、主对话派出的）的进展不走当前会话的事件流。 */
-const CHATS_LIVE_POLL_MS = 4000;
-const CHATS_IDLE_POLL_MS = 15_000;
-
-/**
- * 对话列（`GET /v1/chats`）。当前打开的会话的事件流有变化时由 `useSessionEvents` 让它失效重取；
- * 别的对话的变化（在等你、在跑）靠轮询：有在跑的 4 秒一次，否则 15 秒。
- */
-export function useChats() {
-  return useQuery({
-    queryKey: keys.chats,
-    queryFn: fetchChats,
-    refetchInterval: (query) => (query.state.data?.chats.some((chat) => chat.running) ? CHATS_LIVE_POLL_MS : CHATS_IDLE_POLL_MS),
-  });
-}
-
-/** 已归档的支线（`GET /v1/chats?archived=true`）：只在对话列展开「已归档」时取，不轮询。 */
-export function useArchivedChats(enabled: boolean) {
-  return useQuery({ queryKey: keys.archivedChats, queryFn: fetchArchivedChats, enabled });
-}
-
-const homeQuery = { queryKey: keys.home, queryFn: fetchHome, staleTime: Infinity };
-
-/** 默认 Agent 的主会话（没有就建）。 */
-export function useHomeSession() {
-  return useQuery(homeQuery);
-}
-
-/** 启动时与 `/auth/me` 同时取主会话：登录守卫一放行，主对话就能直接发它的请求，少等一个来回。 */
-export function prefetchHomeSession(queryClient: QueryClient) {
-  void queryClient.prefetchQuery(homeQuery);
 }
 
 /** 搜索弹窗的对话检索：关键词非空才查，结果按关键词缓存。 */
@@ -188,7 +151,7 @@ function sideRefresher(queryClient: QueryClient) {
   const schedule = () => {
     clearTimeout(timer);
     timer = setTimeout(() => {
-      for (const key of [keys.sessions.all, keys.chats, keys.matters, keys.interventions, keys.automations]) {
+      for (const key of [keys.sessions.all, keys.bots, keys.matters, keys.interventions, keys.automations]) {
         void queryClient.invalidateQueries({ queryKey: key });
       }
     }, 400);
@@ -333,10 +296,10 @@ export function useSessionEvents(session: string) {
   };
 }
 
-export function useSuggestions() {
+export function useSuggestions(agent?: string) {
   return useQuery({
-    queryKey: keys.suggestions,
-    queryFn: fetchSuggestions,
+    queryKey: [...keys.suggestions, agent ?? ""],
+    queryFn: () => fetchSuggestions(agent),
     refetchInterval: 30_000,
   });
 }

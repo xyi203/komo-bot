@@ -1,7 +1,6 @@
 import type {
   MatterActionRequest,
   MatterAddRequest,
-  MatterChatResponse,
   MatterDetail,
   MatterAnswerRequest,
   MatterListResponse,
@@ -11,7 +10,7 @@ import type {
   ScheduleSpec,
 } from "@komo/protocol";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { del, get, post } from "./http";
+import { get, post } from "./http";
 import { keys } from "./keys";
 
 // 目标（与没有终点的目标，即领域）：docs/web.md §12。线上形状全部来自 `@komo/protocol`。
@@ -44,11 +43,7 @@ export const answerMatter = (id: string, body: MatterAnswerRequest) => post<Matt
 /** 设置或修改定时：给出的字段才改；还没有定时时要给全（表达式、时区）。 */
 export const scheduleMatter = (id: string, schedule: ScheduleSpec) => actMatter(id, "schedule", { schedule });
 
-/** 给目标新开一段支线并绑定（已经绑着活的支线就原样返回，`created` 为假）。 */
-export const bindMatterChat = (id: string) => post<MatterChatResponse>(`/v1/matters/${enc(id)}/chat`);
 
-/** 解除绑定：那段支线留着，变回普通支线。 */
-export const unbindMatterChat = (id: string) => del<MatterChatResponse>(`/v1/matters/${enc(id)}/chat`);
 
 /** 目标清单：⌘K 与记忆页要 `all`；`enabled` 假则不取。 */
 export function useMatters(all = false, enabled = true) {

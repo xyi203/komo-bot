@@ -1,5 +1,5 @@
-import { actMatter, keys, useChats, useHomeSession, useMatterList, uuid } from "@komo/api";
-import type { ChatRow, Matter, MatterSchedule, MatterStatus } from "@komo/protocol";
+import { actMatter, keys, useMatterList, uuid } from "@komo/api";
+import type { Matter, MatterSchedule, MatterStatus } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
@@ -7,6 +7,7 @@ import { Icon } from "@/components/icon";
 import { BlockError, EmptyFrame, Page, SkeletonRows } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { useDefaultBot } from "@/features/bots/use-default-bot";
 import { presetDraft } from "@/features/composer/draft";
 import { errorText } from "@/lib/errors";
 import { showToast } from "@/lib/toast";
@@ -63,8 +64,7 @@ const ROW = "grid grid-cols-[20px_minmax(0,1fr)_auto] items-start gap-x-3 max-[6
  */
 export function GoalsPage() {
   const query = useMatterList();
-  const chats = useChats().data?.chats;
-  const home = useHomeSession();
+  const bot = useDefaultBot();
   const navigate = useNavigate();
   const [creating, setCreating] = useState(false);
   const [showRest, setShowRest] = useState(false);
@@ -72,22 +72,20 @@ export function GoalsPage() {
   const matters = useMemo(() => query.data?.matters ?? [], [query.data]);
   const today = query.data?.today;
   const schedules = useMemo(() => new Map((query.data?.schedules ?? []).map((s): [string, MatterSchedule] => [s.job.id, s])), [query.data]);
-  // 绑定了支线的目标：从对话列的行上反查（`ChatRow.goal`）
-  const bound = useMemo(() => new Map((chats ?? []).flatMap((chat): [string, ChatRow][] => (chat.goal ? [[chat.goal.id, chat]] : []))), [chats]);
   const tracked = useMemo(() => matters.filter(isTracked).sort(trackedOrder(today)), [matters, today]);
   const rest = useMemo(() => matters.filter((x) => !isTracked(x)).sort((a, b) => (b.closed_at ?? b.updated_at).localeCompare(a.closed_at ?? a.updated_at)), [matters]);
-  // 「在等你」：优先用服务端在目标列表里给的 `waiting`（形状待与服务端核对，见 packages/protocol/src/matters-waiting.ts），
-  // 没有这个字段（旧 Gateway）才回落到从对话列的行上反查——那一份只对绑了支线的目标成立。
+  // 「在等你」：服务端在目标列表里给的 `waiting`（目标的活动在等你的回话），或它有未答的问题（`status`）。
   const serverWaiting = query.data?.waiting;
   const statuses = query.data?.status;
   const asks = query.data?.asks ?? [];
-  const isAsking = (id: string) => (serverWaiting ? id in serverWaiting : !!bound.get(id)?.waiting) || statuses?.[id]?.display === "needs_you";
+  const isAsking = (id: string) => (!!serverWaiting && id in serverWaiting) || statuses?.[id]?.display === "needs_you";
   const asking = tracked.filter((x) => isAsking(x.id)).length;
   const ready = query.isSuccess;
 
   const draft = () => {
-    if (home.data) presetDraft(home.data.session, m.goal_draft());
-    void navigate({ to: "/" });
+    if (!bot) return void navigate({ to: "/" });
+    presetDraft(bot.session, m.goal_draft());
+    void navigate({ to: "/bots/$id", params: { id: bot.id } });
   };
 
   const actions = (
@@ -145,7 +143,7 @@ export function GoalsPage() {
               {tracked.length ? (
                 <ul className={listClass}>
                   {tracked.map((matter) => (
-                    <Row key={matter.id} matter={matter} today={today} schedule={schedules.get(matter.id)} chat={bound.get(matter.id)} asking={isAsking(matter.id)} status={statuses?.[matter.id]} />
+                    <Row key={matter.id} matter={matter} today={today} schedule={schedules.get(matter.id)} asking={isAsking(matter.id)} status={statuses?.[matter.id]} />
                   ))}
                 </ul>
               ) : (
@@ -158,7 +156,7 @@ export function GoalsPage() {
                 {rest.length ? (
                   <ul className={listClass}>
                     {rest.map((matter) => (
-                      <Row key={matter.id} matter={matter} today={today} schedule={schedules.get(matter.id)} chat={bound.get(matter.id)} asking={isAsking(matter.id)} status={statuses?.[matter.id]} />
+                      <Row key={matter.id} matter={matter} today={today} schedule={schedules.get(matter.id)} asking={isAsking(matter.id)} status={statuses?.[matter.id]} />
                     ))}
                   </ul>
                 ) : (
@@ -184,14 +182,12 @@ function Row({
   matter,
   today,
   schedule,
-  chat,
   asking,
   status,
 }: {
   matter: Matter;
   today: string | undefined;
   schedule: MatterSchedule | undefined;
-  chat: ChatRow | undefined;
   asking: boolean;
   status: MatterStatus | undefined;
 }) {
@@ -213,12 +209,6 @@ function Row({
       <Link to="/goals/$id" params={{ id: matter.id }} className="flex min-w-0 flex-col gap-1 text-text no-underline">
         <span className="flex flex-wrap items-center gap-x-2 gap-y-1 leading-5.5">
           <span className="[overflow-wrap:anywhere]">{matter.title}</span>
-          {chat && (
-            <span title={m.goal_bound({ title: chat.title || m.session_untitled() })} className="inline-grid text-faint">
-              <Icon name="flag" className="size-3.5" />
-              <span className="sr-only">{m.goal_bound({ title: chat.title || m.session_untitled() })}</span>
-            </span>
-          )}
           {asking && <Pill tone="wait">{m.goal_asking()}</Pill>}
           {status && tracked && !asking && <Pill tone={displayTone(status)}>{displayLabel(status.display)}</Pill>}
           {status?.no_wake && <Pill tone="bad">{m.goal_no_wake()}</Pill>}

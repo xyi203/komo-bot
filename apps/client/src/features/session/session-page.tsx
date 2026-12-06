@@ -1,12 +1,10 @@
-import { keys, restoreSession, useArchivedChats, useChats, useInterventions, useModels, useSessionChanges, useSessionEvents, useSessions, useSessionTree } from "@komo/api";
-import type { InterventionSummary, RunChanges } from "@komo/protocol";
-import { useQueryClient } from "@tanstack/react-query";
+import { useBots, useInterventions, useModels, useSessionChanges, useSessionEvents, useSessions, useSessionTree } from "@komo/api";
+import type { BotRow, InterventionSummary, RunChanges } from "@komo/protocol";
 import { Link, useRouterState } from "@tanstack/react-router";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ChatMenu } from "@/features/chats/chat-menu";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Icon } from "@/components/icon";
-import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
+import { BotHeader } from "@/features/bots/bot-header";
 import { BrowserPane, desktopBrowser, useBrowserOpen } from "@/features/browser/browser-pane";
 import { contextView } from "@/features/composer/context-usage";
 import { Composer } from "@/features/composer/composer";
@@ -29,17 +27,24 @@ import { WaitingPopover } from "./waiting-popover";
 
 const NO_INTERVENTIONS: readonly InterventionSummary[] = [];
 
+/** 活动面板默认开着的最小窗口宽度：再窄它浮在对话上面（同过程面板），默认收起，由顶栏按钮打开。 */
+const ACTIVITY_WIDE = "(min-width: 1181px)";
+
+/** 右栏的活动面板：由 bot 页给，`close` 收起它。 */
+export type ActivitySlot = (close: () => void) => ReactNode;
+
 /**
- * 一段对话的页面（docs/web.md §2–§4）：`/` 是主对话，`/chats/$id` 是支线。顶上居中的头像与名字，中间是按 Run 排下来的正文，
- * 下面是输入框。换对话就整页重挂（`key`），状态清掉。
+ * 一段会话的页面（docs/web.md §2–§4，docs/lean.md §9.7）：`bot` 给了就是这个 bot 的主会话（`/bots/$id`），顶栏是 bot 名、状态与下一次
+ * automation 的时间，右栏默认放 `activity`（活动面板）；没给就是别的会话（`/sessions/$id`，比如 worker、定时触发的），顶栏是它的标题。
+ * 中间是按 Run 排下来的正文，下面是输入框。换会话就整页重挂（`key`），状态清掉。
  */
-export function SessionPage({ sessionId, main }: { sessionId: string; main: boolean }) {
-  return <SessionBody key={sessionId} sessionId={sessionId} main={main} />;
+export function SessionPage({ sessionId, bot, activity }: { sessionId: string; bot?: BotRow; activity?: ActivitySlot }) {
+  return <SessionBody key={sessionId} sessionId={sessionId} bot={bot} activity={activity} />;
 }
 
-function SessionBody({ sessionId, main }: { sessionId: string; main: boolean }) {
+function SessionBody({ sessionId, bot, activity }: { sessionId: string; bot?: BotRow; activity?: ActivitySlot }) {
+  const main = !!bot;
   const sessions = useSessions(true);
-  const chats = useChats();
   const pendingInterventions = useInterventions();
   const { events, status, error, delta, nestedCalls, stream, reload } = useSessionEvents(sessionId);
   const models = useModels();
@@ -50,33 +55,15 @@ function SessionBody({ sessionId, main }: { sessionId: string; main: boolean }) 
   const showBrowser = !!browserApi && browserOpen;
 
   const summary = sessions.data?.find((s) => s.session === sessionId);
-  // 会话列表是分页的，归档的那段未必在已取的页里：不在对话列里的支线再对一下已归档列表
-  const chatRows = chats.data?.chats;
-  const inChats = !!chatRows?.some((chat) => chat.id === sessionId);
-  const archivedChats = useArchivedChats(!main && !!chatRows && !inChats);
-  const archivedRow = archivedChats.data?.chats.find((chat) => chat.id === sessionId);
-  const archived = (!!summary && isArchived(summary)) || !!archivedRow;
-  const queryClient = useQueryClient();
-  const [restoring, setRestoring] = useState(false);
-  const restore = async () => {
-    setRestoring(true);
-    try {
-      await restoreSession(sessionId);
-    } finally {
-      // `keys.chats` 是前缀：对话列与已归档一起重取
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: keys.chats }),
-        queryClient.invalidateQueries({ queryKey: keys.sessions.all }),
-      ]);
-      setRestoring(false);
-    }
-  };
+  const archived = !!summary && isArchived(summary);
   const view = useMemo(() => (events ? foldEvents(events, nestedCalls) : undefined), [events, nestedCalls]);
   const { pending, send, retry, stop } = useSend(sessionId, events, view?.runs ?? new Map());
   const kids = useMemo(() => (sessions.data ?? []).filter((s) => s.kind === "task" && s.home === sessionId && isLive(s)), [sessions.data, sessionId]);
 
-  const goal = main ? undefined : chatRows?.find((chat) => chat.id === sessionId)?.goal;
-  const name = main ? m.chat_name_main() : (chatRows?.find((chat) => chat.id === sessionId)?.title || archivedRow?.title || sessionTitle(summary));
+  const name = bot ? bot.id : sessionTitle(summary);
+  // 别的会话（worker 等）的窄屏返回键回到派它的那个 bot；找不到就回 bot 列表
+  const bots = useBots();
+  const parentBot = summary?.home ? bots.data?.bots.find((candidate) => candidate.session === summary.home)?.id : undefined;
   // 连接状态给图标栏看；名字给浏览器标签
   useEffect(() => {
     setStreamStatus(stream);
@@ -185,11 +172,22 @@ function SessionBody({ sessionId, main }: { sessionId: string; main: boolean }) 
       setLauncher(false);
     } else setLauncher(true);
   };
+  // 活动面板与过程面板、面板入口共用右栏：宽屏默认开着，过程面板或入口开着时让位，关掉它们又回来；窄屏默认收起
+  const [activityOpen, setActivityOpen] = useState(() => typeof window !== "undefined" && window.matchMedia(ACTIVITY_WIDE).matches);
+  const activityShown = !!activity && activityOpen && !sideOpen;
+  const toggleActivity = () => {
+    if (sideOpen) {
+      setPanel(null);
+      setLauncher(false);
+      setActivityOpen(true);
+    } else setActivityOpen(!activityOpen);
+  };
   return (
     <ConversationProvider value={conversation}>
       <ChatLayout
         name={name}
-        title={!main ? <ChatMenu id={sessionId} title={name} current archived={archived} asTitle /> : undefined}
+        title={bot ? <BotHeader bot={bot} /> : undefined}
+        backBot={bot ? undefined : parentBot}
         scroller={scroller}
         onScroll={(el) => {
           atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
@@ -198,22 +196,25 @@ function SessionBody({ sessionId, main }: { sessionId: string; main: boolean }) 
           <>
             <SessionUsageTag total={context.total} win={context.win} cost={summary?.cost} />
             <WaitingPopover sessionId={sessionId} kids={kids} />
-            {goal && (
-              <Link
-                to="/goals/$id"
-                params={{ id: goal.id }}
-                title={m.chats_goal({ title: goal.title })}
-                className="inline-flex h-8 max-w-60 items-center gap-1.5 rounded-full bg-surface pr-3 pl-2.5 text-label text-muted no-underline shadow-[0_0_0_1px_rgb(0_0_0/0.1)] transition-colors hover:bg-hover-on-white hover:text-text max-[600px]:max-w-32"
-              >
-                <Icon name="flag" className="size-3.5" />
-                <span className="truncate">{goal.title}</span>
-              </Link>
+            {activity && (
+              <IconButton
+                name="list"
+                label={activityShown ? m.activity_close() : m.activity_open()}
+                aria-pressed={activityShown}
+                onClick={toggleActivity}
+                className={cn(activityShown && "bg-active text-text")}
+              />
             )}
-            {!main && archived && (
-              <Button type="button" disabled={restoring} onClick={() => void restore()}>
-                <Icon name="reload" className="size-4" />
-                {m.chat_restore()}
-              </Button>
+            {bot && (
+              <Link
+                to="/bots/$id/settings"
+                params={{ id: bot.id }}
+                aria-label={m.bots_settings()}
+                title={m.bots_settings()}
+                className="grid size-8 cursor-pointer place-items-center rounded-control text-muted no-underline transition-colors hover:bg-hover hover:text-text narrow:size-11"
+              >
+                <Icon name="gear" />
+              </Link>
             )}
             <IconButton
               name="panel-right"
@@ -249,6 +250,8 @@ function SessionBody({ sessionId, main }: { sessionId: string; main: boolean }) 
             />
           ) : launcher ? (
             <PanelLauncher entries={entries} onClose={closeLauncher} />
+          ) : activityShown ? (
+            activity(() => setActivityOpen(false))
           ) : undefined
         }
         composer={

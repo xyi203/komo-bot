@@ -12,17 +12,16 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as AppRouteImport } from './routes/_app'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
 import { Route as AppAutomationsIndexRouteImport } from './routes/_app/automations/index'
-import { Route as AppChatsIndexRouteImport } from './routes/_app/chats.index'
-import { Route as AppChatsIdRouteImport } from './routes/_app/chats.$id'
-import { Route as AppChatsNewRouteImport } from './routes/_app/chats.new'
+import { Route as AppBotsIndexRouteImport } from './routes/_app/bots/index'
 import { Route as AppGoalsIndexRouteImport } from './routes/_app/goals/index'
 import { Route as AppGoalsIdRouteImport } from './routes/_app/goals/$id'
 import { Route as AppMattersIndexRouteImport } from './routes/_app/matters/index'
 import { Route as AppMattersIdRouteImport } from './routes/_app/matters/$id'
-import { Route as AppMemoryIndexRouteImport } from './routes/_app/memory/index'
 import { Route as AppSessionsSessionIdRouteImport } from './routes/_app/sessions.$sessionId'
 import { Route as AppSettingsIndexRouteImport } from './routes/_app/settings/index'
 import { Route as AppSettingsSectionRouteImport } from './routes/_app/settings/$section'
+import { Route as AppBotsIdIndexRouteImport } from './routes/_app/bots/$id/index'
+import { Route as AppBotsIdSettingsRouteImport } from './routes/_app/bots/$id/settings'
 
 const AppRoute = AppRouteImport.update({
   id: '/_app',
@@ -38,19 +37,9 @@ const AppAutomationsIndexRoute = AppAutomationsIndexRouteImport.update({
   path: '/automations/',
   getParentRoute: () => AppRoute,
 } as any)
-const AppChatsIndexRoute = AppChatsIndexRouteImport.update({
-  id: '/chats/',
-  path: '/chats/',
-  getParentRoute: () => AppRoute,
-} as any)
-const AppChatsIdRoute = AppChatsIdRouteImport.update({
-  id: '/chats/$id',
-  path: '/chats/$id',
-  getParentRoute: () => AppRoute,
-} as any)
-const AppChatsNewRoute = AppChatsNewRouteImport.update({
-  id: '/chats/new',
-  path: '/chats/new',
+const AppBotsIndexRoute = AppBotsIndexRouteImport.update({
+  id: '/bots/',
+  path: '/bots/',
   getParentRoute: () => AppRoute,
 } as any)
 const AppGoalsIndexRoute = AppGoalsIndexRouteImport.update({
@@ -73,11 +62,6 @@ const AppMattersIdRoute = AppMattersIdRouteImport.update({
   path: '/matters/$id',
   getParentRoute: () => AppRoute,
 } as any)
-const AppMemoryIndexRoute = AppMemoryIndexRouteImport.update({
-  id: '/memory/',
-  path: '/memory/',
-  getParentRoute: () => AppRoute,
-} as any)
 const AppSessionsSessionIdRoute = AppSessionsSessionIdRouteImport.update({
   id: '/sessions/$sessionId',
   path: '/sessions/$sessionId',
@@ -93,101 +77,105 @@ const AppSettingsSectionRoute = AppSettingsSectionRouteImport.update({
   path: '/settings/$section',
   getParentRoute: () => AppRoute,
 } as any)
+const AppBotsIdIndexRoute = AppBotsIdIndexRouteImport.update({
+  id: '/bots/$id/',
+  path: '/bots/$id/',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppBotsIdSettingsRoute = AppBotsIdSettingsRouteImport.update({
+  id: '/bots/$id/settings',
+  path: '/bots/$id/settings',
+  getParentRoute: () => AppRoute,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
-  '/chats/$id': typeof AppChatsIdRoute
-  '/chats/new': typeof AppChatsNewRoute
   '/goals/$id': typeof AppGoalsIdRoute
   '/matters/$id': typeof AppMattersIdRoute
   '/sessions/$sessionId': typeof AppSessionsSessionIdRoute
   '/settings/$section': typeof AppSettingsSectionRoute
   '/automations/': typeof AppAutomationsIndexRoute
-  '/chats/': typeof AppChatsIndexRoute
+  '/bots/': typeof AppBotsIndexRoute
   '/goals/': typeof AppGoalsIndexRoute
   '/matters/': typeof AppMattersIndexRoute
-  '/memory/': typeof AppMemoryIndexRoute
   '/settings/': typeof AppSettingsIndexRoute
+  '/bots/$id/settings': typeof AppBotsIdSettingsRoute
+  '/bots/$id/': typeof AppBotsIdIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof AppIndexRoute
-  '/chats/$id': typeof AppChatsIdRoute
-  '/chats/new': typeof AppChatsNewRoute
   '/goals/$id': typeof AppGoalsIdRoute
   '/matters/$id': typeof AppMattersIdRoute
   '/sessions/$sessionId': typeof AppSessionsSessionIdRoute
   '/settings/$section': typeof AppSettingsSectionRoute
   '/automations': typeof AppAutomationsIndexRoute
-  '/chats': typeof AppChatsIndexRoute
+  '/bots': typeof AppBotsIndexRoute
   '/goals': typeof AppGoalsIndexRoute
   '/matters': typeof AppMattersIndexRoute
-  '/memory': typeof AppMemoryIndexRoute
   '/settings': typeof AppSettingsIndexRoute
+  '/bots/$id/settings': typeof AppBotsIdSettingsRoute
+  '/bots/$id': typeof AppBotsIdIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_app': typeof AppRouteWithChildren
   '/_app/': typeof AppIndexRoute
-  '/_app/chats/$id': typeof AppChatsIdRoute
-  '/_app/chats/new': typeof AppChatsNewRoute
   '/_app/goals/$id': typeof AppGoalsIdRoute
   '/_app/matters/$id': typeof AppMattersIdRoute
   '/_app/sessions/$sessionId': typeof AppSessionsSessionIdRoute
   '/_app/settings/$section': typeof AppSettingsSectionRoute
   '/_app/automations/': typeof AppAutomationsIndexRoute
-  '/_app/chats/': typeof AppChatsIndexRoute
+  '/_app/bots/': typeof AppBotsIndexRoute
   '/_app/goals/': typeof AppGoalsIndexRoute
   '/_app/matters/': typeof AppMattersIndexRoute
-  '/_app/memory/': typeof AppMemoryIndexRoute
   '/_app/settings/': typeof AppSettingsIndexRoute
+  '/_app/bots/$id/settings': typeof AppBotsIdSettingsRoute
+  '/_app/bots/$id/': typeof AppBotsIdIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
-    | '/chats/$id'
-    | '/chats/new'
     | '/goals/$id'
     | '/matters/$id'
     | '/sessions/$sessionId'
     | '/settings/$section'
     | '/automations/'
-    | '/chats/'
+    | '/bots/'
     | '/goals/'
     | '/matters/'
-    | '/memory/'
     | '/settings/'
+    | '/bots/$id/settings'
+    | '/bots/$id/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
-    | '/chats/$id'
-    | '/chats/new'
     | '/goals/$id'
     | '/matters/$id'
     | '/sessions/$sessionId'
     | '/settings/$section'
     | '/automations'
-    | '/chats'
+    | '/bots'
     | '/goals'
     | '/matters'
-    | '/memory'
     | '/settings'
+    | '/bots/$id/settings'
+    | '/bots/$id'
   id:
     | '__root__'
     | '/_app'
     | '/_app/'
-    | '/_app/chats/$id'
-    | '/_app/chats/new'
     | '/_app/goals/$id'
     | '/_app/matters/$id'
     | '/_app/sessions/$sessionId'
     | '/_app/settings/$section'
     | '/_app/automations/'
-    | '/_app/chats/'
+    | '/_app/bots/'
     | '/_app/goals/'
     | '/_app/matters/'
-    | '/_app/memory/'
     | '/_app/settings/'
+    | '/_app/bots/$id/settings'
+    | '/_app/bots/$id/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -217,25 +205,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppAutomationsIndexRouteImport
       parentRoute: typeof AppRoute
     }
-    '/_app/chats/': {
-      id: '/_app/chats/'
-      path: '/chats'
-      fullPath: '/chats/'
-      preLoaderRoute: typeof AppChatsIndexRouteImport
-      parentRoute: typeof AppRoute
-    }
-    '/_app/chats/$id': {
-      id: '/_app/chats/$id'
-      path: '/chats/$id'
-      fullPath: '/chats/$id'
-      preLoaderRoute: typeof AppChatsIdRouteImport
-      parentRoute: typeof AppRoute
-    }
-    '/_app/chats/new': {
-      id: '/_app/chats/new'
-      path: '/chats/new'
-      fullPath: '/chats/new'
-      preLoaderRoute: typeof AppChatsNewRouteImport
+    '/_app/bots/': {
+      id: '/_app/bots/'
+      path: '/bots'
+      fullPath: '/bots/'
+      preLoaderRoute: typeof AppBotsIndexRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/goals/': {
@@ -266,13 +240,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppMattersIdRouteImport
       parentRoute: typeof AppRoute
     }
-    '/_app/memory/': {
-      id: '/_app/memory/'
-      path: '/memory'
-      fullPath: '/memory/'
-      preLoaderRoute: typeof AppMemoryIndexRouteImport
-      parentRoute: typeof AppRoute
-    }
     '/_app/sessions/$sessionId': {
       id: '/_app/sessions/$sessionId'
       path: '/sessions/$sessionId'
@@ -294,39 +261,51 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppSettingsSectionRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/bots/$id/': {
+      id: '/_app/bots/$id/'
+      path: '/bots/$id'
+      fullPath: '/bots/$id/'
+      preLoaderRoute: typeof AppBotsIdIndexRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/bots/$id/settings': {
+      id: '/_app/bots/$id/settings'
+      path: '/bots/$id/settings'
+      fullPath: '/bots/$id/settings'
+      preLoaderRoute: typeof AppBotsIdSettingsRouteImport
+      parentRoute: typeof AppRoute
+    }
   }
 }
 
 interface AppRouteChildren {
   AppIndexRoute: typeof AppIndexRoute
-  AppChatsIdRoute: typeof AppChatsIdRoute
-  AppChatsNewRoute: typeof AppChatsNewRoute
   AppGoalsIdRoute: typeof AppGoalsIdRoute
   AppMattersIdRoute: typeof AppMattersIdRoute
   AppSessionsSessionIdRoute: typeof AppSessionsSessionIdRoute
   AppSettingsSectionRoute: typeof AppSettingsSectionRoute
   AppAutomationsIndexRoute: typeof AppAutomationsIndexRoute
-  AppChatsIndexRoute: typeof AppChatsIndexRoute
+  AppBotsIndexRoute: typeof AppBotsIndexRoute
   AppGoalsIndexRoute: typeof AppGoalsIndexRoute
   AppMattersIndexRoute: typeof AppMattersIndexRoute
-  AppMemoryIndexRoute: typeof AppMemoryIndexRoute
   AppSettingsIndexRoute: typeof AppSettingsIndexRoute
+  AppBotsIdSettingsRoute: typeof AppBotsIdSettingsRoute
+  AppBotsIdIndexRoute: typeof AppBotsIdIndexRoute
 }
 
 const AppRouteChildren: AppRouteChildren = {
   AppIndexRoute: AppIndexRoute,
-  AppChatsIdRoute: AppChatsIdRoute,
-  AppChatsNewRoute: AppChatsNewRoute,
   AppGoalsIdRoute: AppGoalsIdRoute,
   AppMattersIdRoute: AppMattersIdRoute,
   AppSessionsSessionIdRoute: AppSessionsSessionIdRoute,
   AppSettingsSectionRoute: AppSettingsSectionRoute,
   AppAutomationsIndexRoute: AppAutomationsIndexRoute,
-  AppChatsIndexRoute: AppChatsIndexRoute,
+  AppBotsIndexRoute: AppBotsIndexRoute,
   AppGoalsIndexRoute: AppGoalsIndexRoute,
   AppMattersIndexRoute: AppMattersIndexRoute,
-  AppMemoryIndexRoute: AppMemoryIndexRoute,
   AppSettingsIndexRoute: AppSettingsIndexRoute,
+  AppBotsIdSettingsRoute: AppBotsIdSettingsRoute,
+  AppBotsIdIndexRoute: AppBotsIdIndexRoute,
 }
 
 const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)

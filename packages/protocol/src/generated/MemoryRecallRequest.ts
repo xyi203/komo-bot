@@ -8,4 +8,9 @@ import type { SessionId } from "./SessionId";
  * 作用域由调用方会话决定，请求里没有这个字段，多给一个字段就是 400：`session` 与 `run` 要么都给
  * （脚本里的 shell，Gateway 按这个会话的 Agent 定放行哪些作用域）、要么都不给（操作者，查全部）。
  */
-export type MemoryRecallRequest = { query: string, limit?: number, session?: SessionId, run?: RunId, };
+export type MemoryRecallRequest = { query: string, limit?: number, session?: SessionId, run?: RunId, 
+/**
+ * 操作者按某个 bot 查：只看这个 bot 自己召回得到的作用域（与它在 Run 里 `komo memory recall` 看到的
+ * 一样）。不给 = 操作者看全部作用域。与 `session` / `run` 互斥（在 Run 里 bot 由会话决定）。
+ */
+agent?: string, };

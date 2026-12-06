@@ -30,11 +30,11 @@ use komo_kernel::protocol::config::{ConfigIssue, ConfigSnapshot, IssueSeverity, 
 use komo_llm::{EffortCapabilities, Secrets};
 
 pub use edit::{
-    CatalogRow, EditError, LookAroundPatch, ModelFields, ProviderFields, config_version, env_view,
-    models_view, remove_env_value, remove_model, remove_provider, rename_provider,
-    set_agent_tidy_up, set_default_model, set_env_value, set_env_values, set_look_around,
-    set_mcp_server_enabled, set_mcp_tool_enabled, set_provider_models, upsert_model,
-    upsert_provider,
+    AgentPatch, CatalogRow, EditError, LookAroundPatch, ModelFields, ProviderFields, add_agent,
+    check_agent_id, config_version, env_view, models_view, remove_env_value, remove_model,
+    remove_provider, rename_provider, set_agent_fields, set_agent_tidy_up, set_default_model,
+    set_env_value, set_env_values, set_look_around, set_mcp_server_enabled, set_mcp_tool_enabled,
+    set_provider_models, upsert_model, upsert_provider,
 };
 pub use env::{HomeError, KOMO_HOME, KOMO_LISTEN, secrets_from_text, user_home};
 pub use error::ConfigError;

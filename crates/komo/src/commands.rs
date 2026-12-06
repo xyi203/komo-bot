@@ -286,6 +286,7 @@ pub async fn memory_recall(client: &KomoClient, query: String, limit: Option<u32
             limit,
             session,
             run,
+            agent: None,
         })
         .await
         .map_err(failed)?;

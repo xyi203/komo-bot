@@ -184,6 +184,41 @@ async fn scopes_follow_the_session() {
     }
 }
 
+/// 网页上"按这个 bot 搜"（`docs/lean.md` §9.7）：操作者给 `agent`，放行的作用域就是这个 bot 在 Run 里召回时的那些。
+#[tokio::test]
+async fn an_operator_can_search_as_one_bot_and_sees_only_its_scopes() {
+    let fake = Arc::new(Fake::default());
+    let gateway = start(&config_for("assistant"), &fake, ScriptedLlm::new(vec![])).await;
+    for (agent, expected) in [
+        ("assistant", Scopes::Only(vec![])),
+        (
+            "helper",
+            Scopes::Only(vec![MemoryScope::Agent {
+                agent_id: "helper".into(),
+            }]),
+        ),
+    ] {
+        let (status, body) = gateway
+            .post_json("/v1/memory/recall", json!({"query": agent, "agent": agent}))
+            .await;
+        assert_eq!(status, 200, "{agent}：{body}");
+        let recalled = fake.recalled.lock().unwrap().clone();
+        let last = recalled.last().expect("召回过");
+        assert_eq!((&last.0[..], &last.1), (agent, &expected), "{agent}");
+    }
+    let before = fake.recalled.lock().unwrap().len();
+    // 没有这个 bot、记忆关着的 bot、又带了 session：都拒绝，不去问后端。
+    for body in [
+        json!({"query": "q", "agent": "ghost"}),
+        json!({"query": "q", "agent": "mute"}),
+        json!({"query": "q", "agent": "helper", "session": "s", "run": "r"}),
+    ] {
+        let (status, body) = gateway.post_json("/v1/memory/recall", body).await;
+        assert_eq!(status, 400, "{body}");
+    }
+    assert_eq!(fake.recalled.lock().unwrap().len(), before);
+}
+
 #[tokio::test]
 async fn a_scope_in_the_request_is_refused_and_an_off_session_cannot_recall() {
     let fake = Arc::new(Fake::default());

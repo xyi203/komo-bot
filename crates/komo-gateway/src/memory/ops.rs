@@ -95,7 +95,26 @@ pub(crate) async fn recall(
         return Err(OperationError::invalid("要查什么：写一句话"));
     }
     let scopes = match caller(request.session.clone(), request.run.as_ref())? {
-        Caller::Operator => Scopes::All,
+        Caller::Operator => match request.agent.as_deref() {
+            None => Scopes::All,
+            // 网页上按 bot 搜：只看这个 bot 自己召回得到的作用域
+            Some(agent) => {
+                let snapshot = state.snapshot();
+                let profile = snapshot.agent.get(agent).ok_or_else(|| {
+                    OperationError::invalid(format!("没有 Agent `{agent}`（[agents.{agent}]）"))
+                })?;
+                Scopes::Only(hooks::profile_recall_scopes(profile).ok_or_else(|| {
+                    OperationError::invalid(format!(
+                        "这个 Agent（{agent}）的记忆是关着的（memory = off），不能用记忆"
+                    ))
+                })?)
+            }
+        },
+        Caller::Run { .. } if request.agent.is_some() => {
+            return Err(OperationError::invalid(
+                "在 Run 里调用时 Agent 由会话决定，不要再给 agent",
+            ));
+        }
         Caller::Run { session } => {
             let core = state.core()?;
             let record = core.session(session.as_str()).await?;

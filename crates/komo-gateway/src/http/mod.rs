@@ -9,6 +9,7 @@
 
 pub mod attachments;
 pub mod auth;
+pub mod bots;
 pub mod config;
 pub mod error;
 pub mod idempotency;
@@ -136,6 +137,11 @@ pub fn router(api: Api) -> Router {
 /// memories、matters、config、models、mcp 这几组路由（handler 在本目录，不碰存储模型）。
 fn shared_routes() -> Router<Api> {
     Router::new()
+        .route("/v1/bots", get(bots::list).post(bots::create))
+        .route("/v1/bots/{id}", get(bots::detail).put(bots::update))
+        .route("/v1/bots/{id}/files", get(bots::files))
+        .route("/v1/bots/{id}/soul", put(bots::put_soul))
+        .route("/v1/bots/{id}/memory", post(bots::edit_memory))
         .route("/v1/memory-provider", get(memory::provider))
         .route("/v1/memory/recall", post(memory::recall))
         .route("/v1/memory/retain", post(memory::retain))

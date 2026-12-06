@@ -1205,6 +1205,10 @@ pub struct MemoryRecallRequest {
     pub session: Option<SessionId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<RunId>,
+    /// 操作者按某个 bot 查：只看这个 bot 自己召回得到的作用域（与它在 Run 里 `komo memory recall` 看到的
+    /// 一样）。不给 = 操作者看全部作用域。与 `session` / `run` 互斥（在 Run 里 bot 由会话决定）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -2111,4 +2115,148 @@ mod tests {
         assert!(!response.deduplicated);
         assert_eq!(response.state, RunState::Queued);
     }
+}
+
+// ---- /v1/bots（`docs/lean.md` §9.7：主页 = bot） ----
+
+/// 列表里一个 bot 的状态：一行状态就读它。`needs_you`：有停住的运行在等你（介入）；`asking`：有 `item ask`
+/// 的问题等你回答；`running`：有 Run 在跑；其余 `idle`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum BotStatus {
+    NeedsYou,
+    Asking,
+    Running,
+    Idle,
+}
+
+/// 一个 bot = 一个 Agent（`[agents.<id>]`）。主会话（Home Chat）没有就建，点 bot 就进它。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
+pub struct BotRow {
+    /// 名字，也是 Agent 的 id；路由 `/bots/:id`。
+    pub id: String,
+    /// 是配置里的 `default_agent`（`/` 跳到它）。
+    pub default: bool,
+    /// 用途：`instructions` 的第一行，截断过；没写是空串。
+    pub purpose: String,
+    /// 模型 alias；没写 = 用主模型。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// 沙箱档位：`full` / `workspace-write` / `read-only`。
+    pub sandbox: String,
+    /// 主会话。
+    pub session: SessionId,
+    pub status: BotStatus,
+    /// 指向这个 bot 的、还没答复的介入条数。
+    pub needs_you: u32,
+    /// 这个 bot 提的、还没答复的 `item ask` 条数。
+    pub asks: u32,
+    /// 主会话此刻有一条 Run 在跑。
+    pub running: bool,
+    /// 主会话最后一句话，截断过；还没有话是空串。
+    pub last_message: String,
+    #[cfg_attr(feature = "ts", ts(type = "string"))]
+    pub last_message_at: Timestamp,
+    /// 下一次 automation 的时刻（一次性的、重复的、主动看看、Tidy-up 里最近的）；没有排上的缺省。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(type = "string"))]
+    pub next_automation_at: Option<Timestamp>,
+}
+
+/// `GET /v1/bots`：需要主人的在前（介入、提问），其余按最近活动。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct BotListResponse {
+    pub bots: Vec<BotRow>,
+    /// 等你的事的总数（导航里 Bots 上的数字）：各 bot 的介入加提问。
+    pub waiting_count: u32,
+}
+
+/// `POST /v1/bots`：新建一个 bot（写一段 `[agents.<名字>]`，热重载生效）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
+pub struct BotCreateRequest {
+    /// 名字：字母、数字、`-`、`_`，不超过 40 个字符。
+    pub name: String,
+    /// 用途：写进 `instructions`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// `full`（默认）/ `workspace-write` / `read-only`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<String>,
+}
+
+/// `PUT /v1/bots/{id}`：改用途、模型、沙箱档位；给了才改，空串 = 回到默认。名字不能改（会话、记忆文件都按它归属）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
+pub struct BotUpdateRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<String>,
+}
+
+/// bot 设置页读的：一个 bot 的定义（`instructions` 全文）与主动看看、Tidy-up 的现状。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
+pub struct BotDetail {
+    pub id: String,
+    pub default: bool,
+    pub session: SessionId,
+    /// 用途（`instructions` 全文）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub sandbox: String,
+    /// 记忆模式：`shared` / `private` / `off`（只读；`off` 的 bot 不能搜 Hindsight）。
+    pub memory: String,
+    pub tidy_up: bool,
+    pub look_around_enabled: bool,
+    pub look_around_every: crate::types::agent::LookAroundFrequency,
+    pub look_around_weekdays_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look_around_focus: Option<String>,
+}
+
+/// `GET /v1/bots/{id}/files`：`SOUL.md` 与 `MEMORY.md` 的现状（没有文件就是空串）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct BotFilesResponse {
+    pub soul: String,
+    pub memory: String,
+}
+
+/// `PUT /v1/bots/{id}/soul`：整份换掉 `SOUL.md`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct BotSoulRequest {
+    pub text: String,
+}
+
+/// `MEMORY.md` 的一次改动（`POST /v1/bots/{id}/memory`）。**不整份覆盖**：删与换走 `komo memory forget` 的语义，
+/// 原行进 `memory/archive.md`，所以下次装配提示时不会被"放回"。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum BotMemoryEdit {
+    /// 末尾加一行。
+    Add { text: String },
+    /// 忘掉一行：`line` 是 `MEMORY.md` 里那一行的原文。
+    Forget { line: String },
+    /// 换一行：旧行（原文 `line`）进 archive，原位写上 `text`。
+    Replace { line: String, text: String },
 }

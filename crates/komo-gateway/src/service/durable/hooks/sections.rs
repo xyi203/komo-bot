@@ -120,6 +120,13 @@ pub(super) fn build(
         .collect())
 }
 
+/// 一个 Agent 的 Profile 此刻放行哪些作用域（操作者在网页上"按这个 bot 搜"用，规则同 [`recall_scopes`]）。
+pub(crate) fn profile_recall_scopes(
+    profile: &komo_kernel::types::agent::AgentProfile,
+) -> Option<Vec<MemoryScope>> {
+    scopes_for(profile.memory, &profile.id, profile.memory_scope.as_ref())
+}
+
 pub(crate) fn recall_scopes(resolved: &Resolved) -> Option<Vec<MemoryScope>> {
     scopes_for(
         resolved.profile.memory,

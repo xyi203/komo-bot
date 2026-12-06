@@ -98,6 +98,15 @@ impl BotFiles {
             .join(format!("{:04}-{:02}.md", date.year(), date.month()))
     }
 
+    pub fn soul_path(&self) -> PathBuf {
+        self.dir.join("SOUL.md")
+    }
+
+    /// `SOUL.md` 的正文；没有这个文件就是空的。
+    pub fn read_soul(&self) -> std::io::Result<String> {
+        read_or_empty(&self.soul_path())
+    }
+
     /// `MEMORY.md` 的正文；没有这个文件就是空的。
     pub fn read_memory(&self) -> std::io::Result<String> {
         read_or_empty(&self.memory_path())

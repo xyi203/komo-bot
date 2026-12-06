@@ -13,11 +13,13 @@ use komo_kernel::types::delegate::DelegateContract;
 pub const SECTION_INSTRUCTIONS: &str = "instructions";
 pub const SECTION_BASE: &str = "base";
 pub const SECTION_PROJECT: &str = "project";
+pub const SECTION_SOUL: &str = "soul";
 pub const SECTION_MEMORY_FILE: &str = "memory_file";
 pub const SECTION_SKILLS: &str = "skills";
 
 /// 按段交回 `(key, 正文)`：`instructions`（最前，已 trim）→ `base`（[`lean_base`]，与会话内的任何事实
-/// 变化无关）→ `project`（项目规范）→ `memory_file`（`MEMORY.md` 的正文，`docs/lean.md` §7.9）。
+/// 变化无关）→ `soul`（`SOUL.md` 的正文，只有主会话带）→ `project`（项目规范）→ `memory_file`
+/// （`MEMORY.md` 的正文，`docs/lean.md` §7.9）。
 /// 空的段不出现。**用 `\n\n` 连起来就是完整的系统提示**。
 ///
 /// 没有 `skills` 段：skills 只在 `base` 里留一句目录位置（`skills_dirs`），模型自己 `ls`、`cat`。
@@ -30,6 +32,7 @@ pub(crate) fn sections(
     project_files: &[ProjectFile],
     skills_dirs: &[String],
     bot_dir: &Path,
+    soul_file: Option<&str>,
     memory_file: Option<&str>,
 ) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
@@ -45,6 +48,9 @@ pub(crate) fn sections(
         SECTION_BASE,
         lean_base(workspace, bot_dir, skills_dirs, background_task),
     );
+    if let Some(block) = soul_block(bot_dir, soul_file) {
+        push(SECTION_SOUL, block);
+    }
     if let Some(block) = project_block(project_files) {
         push(SECTION_PROJECT, block);
     }
@@ -82,10 +88,18 @@ fn lean_base(
         workspace.display(),
     );
     let bot_dir = bot_dir.display();
-    prompt.push_str(&format!(
-        "{bot_dir}：SOUL.md 是你的身份，MEMORY.md 是主人的长期规则（见 MEMORY 段）；\
-         新增直接写进去，删改用 komo memory forget。\n"
-    ));
+    // 主会话：身份与规则都在提示里（SOUL 段、MEMORY 段），新增直接写，删改走 forget。
+    // worker：只带 MEMORY 段且只读，没有 SOUL，要记的写进交回结果（`docs/lean.md` §7.9）。
+    if background_task {
+        prompt.push_str(&format!(
+            "{bot_dir}/MEMORY.md 是主人的长期规则（见 MEMORY 段），你只能读；要记的写进交回结果。\n"
+        ));
+    } else {
+        prompt.push_str(&format!(
+            "{bot_dir}：SOUL.md 是你的身份，MEMORY.md 是主人的长期规则（正文见 SOUL、MEMORY 段）；\
+             新增写进 MEMORY.md，删改用 komo memory forget。\n"
+        ));
+    }
     if !skills_dirs.is_empty() {
         prompt.push_str(&format!(
             "skills 在 {}，用到时自己 ls、cat。\n",
@@ -98,6 +112,15 @@ fn lean_base(
         prompt.push_str(TASK_MODE_BLOCK);
     }
     prompt
+}
+
+/// `SOUL.md` 那一段：文件正文原样，开头一句说明它是这个 head 开始时的样子。空白正文不出现。
+fn soul_block(bot_dir: &Path, content: Option<&str>) -> Option<String> {
+    let content = content.map(str::trim).filter(|text| !text.is_empty())?;
+    Some(format!(
+        "SOUL（{}/SOUL.md，你的身份，本会话开始时的内容，之后改过的以文件为准）：\n{content}",
+        bot_dir.display()
+    ))
 }
 
 /// `MEMORY.md` 那一段：文件正文原样，开头一句说明它是这个 head 开始时的样子。空白正文不出现。

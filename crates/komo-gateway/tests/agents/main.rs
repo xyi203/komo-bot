@@ -52,16 +52,26 @@ pub fn write_two_agents(home: &Path) {
         ASSISTANT_ID,
         "assistant",
         "main",
-        "instructions = \"你是助手（assistant 那一版身份）：先读，再答。\"\ntools = [\"read\"]\n",
+        "tools = [\"read\"]\n",
     );
+    std::fs::write(
+        home.join("bots/assistant/SOUL.md"),
+        "你是助手（assistant 那一版身份）：先读，再答。\n",
+    )
+    .expect("assistant SOUL.md");
     write_bot(
         home,
         "coder",
         CODER_ID,
         "coder",
         "main",
-        "instructions = \"你是编码助手（coder 那一版身份）：可以直接写文件。\"\ntools = [\"read\", \"bash\", \"edit\"]\nworkspace = \"coder-ws\"\n",
+        "tools = [\"read\", \"bash\", \"edit\"]\nworkspace = \"coder-ws\"\n",
     );
+    std::fs::write(
+        home.join("bots/coder/SOUL.md"),
+        "你是编码助手（coder 那一版身份）：可以直接写文件。\n",
+    )
+    .expect("coder SOUL.md");
 }
 
 pub fn gated_config(model: &str) -> String {
@@ -82,17 +92,16 @@ enabled = false
     )
 }
 
-pub fn write_gated_bot(home: &Path, instructions: &str, extra_tool: &str) {
+pub fn write_gated_bot(home: &Path, soul_text: &str, extra_tool: &str) {
     write_bot(
         home,
         "assistant",
         ASSISTANT_ID,
         "assistant",
         "main",
-        &format!(
-            "instructions = \"{instructions}\"\ntools = [\"read\", \"bash\", \"{extra_tool}\"]\n"
-        ),
+        &format!("tools = [\"read\", \"bash\", \"{extra_tool}\"]\n"),
     );
+    std::fs::write(home.join("bots/assistant/SOUL.md"), soul_text).expect("SOUL.md");
     // mtime 推后 2 秒让热重载稳定识别 bot.toml 的改动。
     let path = home.join("bots/assistant/bot.toml");
     let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);

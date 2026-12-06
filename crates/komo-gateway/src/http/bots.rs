@@ -70,7 +70,6 @@ pub async fn create(
     let patch = BotPatch {
         name: Some(request.name),
         avatar: request.avatar,
-        instructions: request.purpose,
         model: Some(model.clone()),
         effort: request.effort,
         sandbox: request.sandbox,
@@ -121,7 +120,6 @@ pub async fn update(
     let patch = BotPatch {
         name: request.name,
         avatar: request.avatar,
-        instructions: request.purpose,
         model: request.model,
         effort: request.effort,
         sandbox: request.sandbox,

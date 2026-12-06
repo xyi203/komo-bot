@@ -22,7 +22,6 @@ use super::file::{LookAroundSection, parse_memory_scope, resolve};
 pub struct BotPatch {
     pub name: Option<String>,
     pub avatar: Option<String>,
-    pub instructions: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
     pub sandbox: Option<String>,
@@ -34,7 +33,6 @@ pub(super) struct BotFile {
     pub id: String,
     pub name: String,
     pub avatar: Option<String>,
-    pub instructions: Option<String>,
     pub model: String,
     pub effort: Option<String>,
     pub tools: Option<Vec<String>>,
@@ -70,7 +68,6 @@ impl BotFile {
                 .avatar
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty()),
-            instructions: self.instructions,
             model: self.model.trim().to_owned(),
             effort: self
                 .effort
@@ -215,14 +212,6 @@ pub fn render_bot_toml(profile: &AgentProfile) -> String {
     {
         doc["avatar"] = value(avatar);
     }
-    if let Some(instructions) = profile
-        .instructions
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        doc["instructions"] = value(instructions);
-    }
     if let Some(effort) = profile
         .effort
         .as_ref()
@@ -359,12 +348,6 @@ pub fn create_bot_toml(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned),
-        instructions: patch
-            .instructions
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned),
         model,
         effort: patch
             .effort
@@ -403,14 +386,6 @@ pub fn patch_bot_toml_text(toml_text: &str, patch: &BotPatch) -> Result<String, 
             table.remove("avatar");
         } else {
             table.insert("avatar", value(trimmed));
-        }
-    }
-    if let Some(instructions) = &patch.instructions {
-        let trimmed = instructions.trim();
-        if trimmed.is_empty() {
-            table.remove("instructions");
-        } else {
-            table.insert("instructions", value(trimmed));
         }
     }
     if let Some(model) = &patch.model {
@@ -547,7 +522,6 @@ mod tests {
             name: "测试 Bot".into(),
             dir_name: "bot".into(),
             avatar: None,
-            instructions: None,
             model: "opus".into(),
             effort: None,
             tools: None,
@@ -571,7 +545,6 @@ mod tests {
             &BotPatch {
                 name: Some("改个新名字".into()),
                 avatar: Some("🤖".into()),
-                instructions: Some("  帮忙写代码  ".into()),
                 effort: Some("high".into()),
                 sandbox: Some("read-only".into()),
                 ..BotPatch::default()
@@ -581,7 +554,6 @@ mod tests {
         assert!(updated.contains("id = \"019a0000-0000-7000-8000-000000000001\""));
         assert!(updated.contains("name = \"改个新名字\""));
         assert!(updated.contains("avatar = \"🤖\""));
-        assert!(updated.contains("instructions = \"帮忙写代码\""));
         assert!(updated.contains("effort = \"high\""));
         assert!(updated.contains("sandbox = \"read-only\""));
 
@@ -589,7 +561,6 @@ mod tests {
             &updated,
             &BotPatch {
                 avatar: Some(String::new()),
-                instructions: Some(String::new()),
                 effort: Some(String::new()),
                 sandbox: Some("full".into()),
                 ..BotPatch::default()
@@ -597,7 +568,6 @@ mod tests {
         )
         .unwrap();
         assert!(!reset.contains("avatar"));
-        assert!(!reset.contains("instructions"));
         assert!(!reset.contains("effort"));
         assert!(!reset.contains("sandbox"));
         assert!(reset.contains("id = \"019a0000-0000-7000-8000-000000000001\""));

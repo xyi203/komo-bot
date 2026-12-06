@@ -10,14 +10,13 @@ use komo_kernel::types::agent::ProjectFile;
 use komo_kernel::types::delegate::DelegateContract;
 
 /// 系统段的 key（新存储的 `komo.system` entry 按名字补丁，`docs/storage-durable-d5.md` §6）。
-pub const SECTION_INSTRUCTIONS: &str = "instructions";
 pub const SECTION_BASE: &str = "base";
 pub const SECTION_PROJECT: &str = "project";
 pub const SECTION_SOUL: &str = "soul";
 pub const SECTION_MEMORY_FILE: &str = "memory_file";
 pub const SECTION_SKILLS: &str = "skills";
 
-/// 按段交回 `(key, 正文)`：`instructions`（最前，已 trim）→ `base`（[`lean_base`]，与会话内的任何事实
+/// 按段交回 `(key, 正文)`：`base`（[`lean_base`]，与会话内的任何事实
 /// 变化无关）→ `soul`（`SOUL.md` 的正文，只有主会话带）→ `project`（项目规范）→ `memory_file`
 /// （`MEMORY.md` 的正文，`docs/lean.md` §7.9）。
 /// 空的段不出现。**用 `\n\n` 连起来就是完整的系统提示**。
@@ -26,7 +25,6 @@ pub const SECTION_SKILLS: &str = "skills";
 /// [`SECTION_SKILLS`] 只留给升级前钉着它的会话（网关按已展示的原样沿用，下一个 head 才消失）。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sections(
-    instructions: Option<&str>,
     workspace: &Path,
     background_task: bool,
     project_files: &[ProjectFile],
@@ -41,9 +39,6 @@ pub(crate) fn sections(
             out.push((key.to_owned(), text));
         }
     };
-    if let Some(text) = instructions.map(str::trim) {
-        push(SECTION_INSTRUCTIONS, text.to_owned());
-    }
     push(
         SECTION_BASE,
         lean_base(workspace, bot_dir, skills_dirs, background_task),

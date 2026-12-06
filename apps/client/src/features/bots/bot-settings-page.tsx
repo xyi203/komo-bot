@@ -42,7 +42,7 @@ export function BotSettingsPage({ id }: { id: string }) {
     document.title = `${m.bots_settings_title({ name: titleName })} · ${m.app_name()}`;
   }, [titleName]);
   return (
-    <Page title={m.bots_settings_title({ name: titleName })} finding={bot.data?.purpose?.split("\n").find((line) => line.trim())} actions={back}>
+    <Page title={m.bots_settings_title({ name: titleName })} actions={back}>
       <div className="max-w-160">
         {bot.isError ? (
           <BlockError message={m.bots_error({ message: errorText(bot.error) })} onRetry={() => void bot.refetch()} />
@@ -50,7 +50,7 @@ export function BotSettingsPage({ id }: { id: string }) {
           <SkeletonRows count={4} />
         ) : (
           <>
-            <DefinitionForm key={JSON.stringify([bot.data.name, bot.data.purpose, bot.data.model, bot.data.effort ?? "", bot.data.sandbox])} detail={bot.data} />
+            <DefinitionForm key={JSON.stringify([bot.data.name, bot.data.model, bot.data.effort ?? "", bot.data.sandbox])} detail={bot.data} />
             <ProactiveSection detail={bot.data} />
             <SoulSection id={id} />
             <MemorySection id={id} />
@@ -68,7 +68,6 @@ function DefinitionForm({ detail }: { detail: BotDetail }) {
   const queryClient = useQueryClient();
   const models = useModels().data ?? [];
   const [name, setName] = useState(detail.name);
-  const [purpose, setPurpose] = useState(detail.purpose ?? "");
   const [model, setModel] = useState(detail.model);
   const [effort, setEffort] = useState(detail.effort ?? "");
   const [sandbox, setSandbox] = useState<Sandbox>(isSandbox(detail.sandbox) ? detail.sandbox : "full");
@@ -79,7 +78,6 @@ function DefinitionForm({ detail }: { detail: BotDetail }) {
   const effortChoices = chosenModel?.efforts ?? [];
   const dirty =
     name.trim() !== detail.name.trim() ||
-    purpose.trim() !== (detail.purpose ?? "").trim() ||
     model !== detail.model ||
     effort !== (detail.effort ?? "") ||
     sandbox !== detail.sandbox;
@@ -91,7 +89,7 @@ function DefinitionForm({ detail }: { detail: BotDetail }) {
     setFail("");
     setSaved(false);
     try {
-      await updateBot(detail.id, { name: name.trim(), purpose: purpose.trim(), model, effort, sandbox });
+      await updateBot(detail.id, { name: name.trim(), model, effort, sandbox });
       await Promise.all([queryClient.invalidateQueries({ queryKey: keys.bot(detail.id) }), queryClient.invalidateQueries({ queryKey: keys.bots })]);
       setSaved(true);
     } catch (error) {
@@ -107,8 +105,6 @@ function DefinitionForm({ detail }: { detail: BotDetail }) {
       <Hint className="mt-1.5">
         <span id="bs-name-hint">{m.bots_field_name_hint()}</span>
       </Hint>
-      <Label htmlFor="bs-purpose">{m.bots_field_purpose()}</Label>
-      <Textarea id="bs-purpose" value={purpose} maxLength={8000} onChange={(event) => setPurpose(event.target.value)} placeholder={m.bots_field_purpose_placeholder()} />
       <Label htmlFor="bs-model">{m.bots_field_model()}</Label>
       <Select
         id="bs-model"

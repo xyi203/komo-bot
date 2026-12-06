@@ -577,16 +577,6 @@ fn check_agents(
                 format!("`{}` 不在 [model.<alias>] 里", profile.model),
             ));
         }
-        if profile
-            .instructions
-            .as_ref()
-            .is_some_and(|text| text.trim().is_empty())
-        {
-            issues.push(error(
-                &format!("{prefix}.instructions"),
-                "写了 instructions 就不能是空的；不想要就整行去掉",
-            ));
-        }
         if matches!(profile.memory_scope, Some(MemoryScope::Agent { .. })) {
             issues.push(error(
                 &format!("{prefix}.memory_scope"),

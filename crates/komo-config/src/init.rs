@@ -98,10 +98,15 @@ fn write_default_bot(home: &Path, bot_id: &str) -> Result<(), InitError> {
     let body = format!(
         "id = \"{bot_id}\"\n\
          name = \"assistant\"\n\
-         model = \"chat\"\n\
-         instructions = \"你是我的个人助手，回答用中文，简洁直接。\"\n"
+         model = \"chat\"\n"
     );
-    std::fs::write(&path, body).map_err(io_error(&path))
+    std::fs::write(&path, body).map_err(io_error(&path))?;
+    let soul_path = dir.join("SOUL.md");
+    if !soul_path.exists() {
+        std::fs::write(&soul_path, "你是我的个人助手，回答用中文，简洁直接。\n")
+            .map_err(io_error(&soul_path))?;
+    }
+    Ok(())
 }
 
 /// 建权限 600 的 `.env` 模板；已存在就不碰（返回 `false`）。

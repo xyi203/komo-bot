@@ -15,8 +15,8 @@ use komo_kernel::types::agent::ProjectFile;
 use komo_kernel::types::delegate::DelegateContract;
 
 pub use prompt::{
-    PROJECT_UPDATE_HEAD, SECTION_BASE, SECTION_INSTRUCTIONS, SECTION_MEMORY_FILE, SECTION_PROJECT,
-    SECTION_SKILLS, SECTION_SOUL, TASK_MODE_BLOCK,
+    PROJECT_UPDATE_HEAD, SECTION_BASE, SECTION_MEMORY_FILE, SECTION_PROJECT, SECTION_SKILLS,
+    SECTION_SOUL, TASK_MODE_BLOCK,
 };
 
 /// 一次装配所需的**全部事实**（`docs/agent.md` §5）。
@@ -24,8 +24,6 @@ pub use prompt::{
 /// 身份里的模型、能力面、记忆作用域不进来：它们决定的是请求的 model、tool definitions 和召回
 /// 范围，都在 I/O 阶段用掉了，装配用不到。
 pub struct ContextInput {
-    /// 身份指令正文（已从冻结快照指向的 payload 读回）。
-    pub instructions: Option<String>,
     /// 项目规范文件（`AGENTS.md` 等，已从冻结快照指向的 payload 读回），外层在前。
     /// 空 = 没有。
     pub project_files: Vec<ProjectFile>,
@@ -46,13 +44,10 @@ pub struct ContextInput {
 }
 
 /// 系统提示按段交回 `(key, 正文)`（新存储的 `komo.system` entry 按段名补丁，
-/// `docs/storage-durable-d5.md` §6）：`instructions` / `base` / `project`，空的段不出现，key
-/// 常量见 [`SECTION_INSTRUCTIONS`] 等；用 `"\n\n"` 连起来就是完整的系统提示（身份指令在最前）。
-/// 只看 `input` 里拼系统提示的那几样事实（身份、项目规范、工作目录、skills 目录）。
-/// 召回的记忆不在这里，见 [`memory`]。
+/// `docs/storage-durable-d5.md` §6）：`base` / `soul` / `project` / `memory_file`，空的段不出现，
+/// 用 `"\n\n"` 连起来就是完整的系统提示。
 pub fn system_sections(input: &ContextInput) -> Vec<(String, String)> {
     prompt::sections(
-        input.instructions.as_deref(),
         &input.workspace,
         input.background_task,
         &input.project_files,

@@ -528,61 +528,32 @@ impl DurableCore {
         live: &komo_runtime::durable::harness::LiveState,
         config: &ConfigSnapshot,
     ) -> Result<SessionCost, SessionError> {
-        use komo_runtime::durable::harness::cost;
         let doc = agent_doc::read(&*self.storage, record.current_branch).await?;
         let agent_id = doc
             .as_ref()
             .map(|d| d.agent.as_str())
             .filter(|a| !a.is_empty())
             .or(record.agent.as_deref())
-            .unwrap_or(&config.agent.default_agent);
+            .unwrap_or(&config.agent.default_bot);
         let profile = config
             .agent
             .get(agent_id)
-            .or_else(|| config.agent.get(&config.agent.default_agent));
+            .unwrap_or_else(|| config.agent.default_profile());
         let model_alias = doc
             .as_ref()
             .and_then(|d| d.model.as_deref())
-            .or_else(|| {
-                (record.kind == SessionKind::Main)
-                    .then_some(config.model_catalog.main.as_deref())
-                    .flatten()
-            })
-            .or_else(|| profile.and_then(|p| p.model.as_deref()))
-            .unwrap_or(&config.model_catalog.default);
+            .unwrap_or(profile.model.as_str());
         let priced = config
             .model_catalog
             .completion(model_alias)
             .and_then(|m| m.price)
             .is_some();
-        let daily_usd = if priced {
-            cost::load_daily_cost(&*self.storage, agent_id, self.clock.now().as_millisecond())
-                .await?
-        } else {
-            0.0
-        };
-        let daily_cap_usd = Some(
-            profile
-                .and_then(|p| p.daily_cost_usd)
-                .unwrap_or(config.execution.daily_cost_usd),
-        )
-        .filter(|&v| v > 0.0);
-        let run_cap_usd = profile
-            .and_then(|p| p.max_cost_usd)
-            .or(config.execution.max_cost_usd)
-            .filter(|&v| v > 0.0);
         let run_usd = if priced {
             live.run.as_ref().map(|r| r.cost_usd.unwrap_or(0.0))
         } else {
             None
         };
-        Ok(SessionCost {
-            daily_usd,
-            daily_cap_usd,
-            run_usd,
-            run_cap_usd,
-            priced,
-        })
+        Ok(SessionCost { run_usd, priced })
     }
 
     fn build_summary(

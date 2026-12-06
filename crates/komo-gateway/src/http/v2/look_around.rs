@@ -35,16 +35,25 @@ async fn set(
     Json(request): Json<LookAroundSetRequest>,
 ) -> ApiResult<Json<CommandReply>> {
     let snapshot = api.state.snapshot();
-    let agent_id = request
+    let profile = match request
         .agent
         .as_deref()
         .map(str::trim)
         .filter(|id| !id.is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| snapshot.agent.default_agent.clone());
-    if snapshot.agent.get(&agent_id).is_none() {
-        return Err(ApiFailure::not_found(format!("Agent `{agent_id}`")));
-    }
+    {
+        Some(wanted) => snapshot
+            .agent
+            .resolve_ref(wanted)
+            .map_err(|err| match err {
+                komo_kernel::types::agent::ResolveBotError::NotFound { .. } => {
+                    ApiFailure::not_found(err.to_string())
+                }
+                _ => ApiFailure::invalid(err.to_string()),
+            })?
+            .clone(),
+        None => snapshot.agent.default_profile().clone(),
+    };
+    let agent_id = profile.id.clone();
 
     let patch = LookAroundPatch {
         enabled: request.enabled,
@@ -52,18 +61,26 @@ async fn set(
         weekdays_only: request.weekdays_only,
         focus: request.focus,
     };
-    crate::http::config::write_config(&api, None, |config, _| {
-        komo_config::set_look_around(config, &agent_id, &patch).map(|next| (Some(next), None))
+    crate::http::config::run_bot_edit(&api, |_, snap| {
+        let current = snap
+            .agent
+            .get(&agent_id)
+            .ok_or_else(|| komo_config::EditError::NotFound(format!("bot `{agent_id}`")))?;
+        let path = komo_config::bot_toml_path(&snap.start_only.data_dir, current);
+        komo_config::edit_bot_toml_file(&path, |text| {
+            komo_config::set_bot_look_around_text(text, &patch)
+        })
     })
     .await?;
 
-    let updated = api
+    let updated_profile = api
         .state
         .snapshot()
         .agent
         .get(&agent_id)
-        .map(|profile| profile.look_around.clone())
-        .unwrap_or_default();
+        .cloned()
+        .unwrap_or(profile);
+    let updated = updated_profile.look_around;
     let status = if updated.enabled {
         "已开启"
     } else {
@@ -82,7 +99,8 @@ async fn set(
     let job_id = look_around_job_id(&agent_id).to_string();
     Ok(Json(CommandReply {
         text: format!(
-            "{agent_id} 的主动看看{status}（{}，{days}{focus}）",
+            "{} 的主动看看{status}（{}，{days}{focus}）",
+            updated_profile.name,
             updated.every.as_str()
         ),
         handle: Some(job_id),
@@ -147,7 +165,7 @@ async fn add(
     let agent = session
         .agent
         .clone()
-        .unwrap_or_else(|| api.state.snapshot().agent.default_agent.clone());
+        .unwrap_or_else(|| api.state.snapshot().agent.default_bot.clone());
 
     let outcome = api
         .state
@@ -187,15 +205,27 @@ async fn list(
     Query(query): Query<SuggestionListQuery>,
 ) -> ApiResult<Json<SuggestionListResponse>> {
     let all = query.all || flag(uri.query().unwrap_or_default(), "all");
-    let agent = query
+    let snapshot = api.state.snapshot();
+    let agent = match query
         .agent
         .as_deref()
         .map(str::trim)
-        .filter(|id| !id.is_empty());
+        .filter(|id| !id.is_empty())
+    {
+        Some(wanted) => Some(
+            snapshot
+                .agent
+                .resolve_ref(wanted)
+                .map_err(|err| ApiFailure::invalid(err.to_string()))?
+                .id
+                .clone(),
+        ),
+        None => None,
+    };
     let suggestions = api
         .state
         .suggestions
-        .list(agent, all)
+        .list(agent.as_deref(), all)
         .await
         .map_err(ApiFailure::from)?;
     Ok(Json(SuggestionListResponse { suggestions }))

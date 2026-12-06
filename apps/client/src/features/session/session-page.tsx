@@ -60,10 +60,25 @@ function SessionBody({ sessionId, bot, activity }: { sessionId: string; bot?: Bo
   const { pending, send, retry, stop } = useSend(sessionId, events, view?.runs ?? new Map());
   const kids = useMemo(() => (sessions.data ?? []).filter((s) => s.kind === "task" && s.home === sessionId && isLive(s)), [sessions.data, sessionId]);
 
-  const name = bot ? bot.id : sessionTitle(summary);
+  const name = bot ? bot.name : sessionTitle(summary);
   // 别的会话（worker 等）的窄屏返回键回到派它的那个 bot；找不到就回 bot 列表
   const bots = useBots();
-  const parentBot = summary?.home ? bots.data?.bots.find((candidate) => candidate.session === summary.home)?.id : undefined;
+  const parentBotRow = summary?.home ? bots.data?.bots.find((candidate) => candidate.session === summary.home) : undefined;
+  const parentBot = parentBotRow?.id;
+  const parentBotName = parentBotRow?.name ?? parentBot;
+  const spentUsd = useMemo(() => {
+    if (!events?.length) return summary?.cost?.run_usd;
+    let total = 0;
+    let any = false;
+    for (const ev of events) {
+      const data = ev.data as { cost_usd?: unknown } | undefined;
+      if (data && typeof data.cost_usd === "number" && Number.isFinite(data.cost_usd)) {
+        total += data.cost_usd;
+        any = true;
+      }
+    }
+    return any ? total : summary?.cost?.run_usd;
+  }, [events, summary?.cost?.run_usd]);
   // 连接状态给图标栏看；名字给浏览器标签
   useEffect(() => {
     setStreamStatus(stream);
@@ -193,7 +208,7 @@ function SessionBody({ sessionId, bot, activity }: { sessionId: string; bot?: Bo
             // worker 等会话：名字前面带上派它的 bot，点一下回到那个 bot 的主会话
             <span className="flex min-w-0 items-baseline gap-1.5 px-2">
               <Link to="/bots/$id" params={{ id: parentBot }} className="shrink-0 text-muted no-underline hover:text-text">
-                {parentBot}
+                {parentBotName}
               </Link>
               <span aria-hidden="true" className="text-faint">
                 /
@@ -209,7 +224,7 @@ function SessionBody({ sessionId, bot, activity }: { sessionId: string; bot?: Bo
         }}
         corner={
           <>
-            <SessionUsageTag total={context.total} win={context.win} cost={summary?.cost} />
+            <SessionUsageTag total={context.total} win={context.win} cost={summary?.cost} spentUsd={spentUsd} />
             <WaitingPopover sessionId={sessionId} kids={kids} />
             {activity && (
               <IconButton
@@ -306,28 +321,21 @@ function SessionUsageTag({
   total,
   win,
   cost,
+  spentUsd,
 }: {
   total: number;
   win: number;
-  cost?: { daily_usd: number; daily_cap_usd?: number; run_usd?: number; run_cap_usd?: number; priced: boolean };
+  cost?: { run_usd?: number; priced: boolean };
+  spentUsd?: number;
 }) {
   const hasCtx = total > 0 || win > 0;
-  const hasCost = !!cost?.priced;
+  const hasCost = !!cost?.priced || spentUsd != null;
   if (!hasCtx && !hasCost) return null;
 
   const ctxPart = hasCtx ? (win > 0 ? `${formatTokens(total)}/${formatTokens(win)}` : formatTokens(total)) : "";
-  let costPart = "";
-  if (hasCost && cost) {
-    costPart = cost.daily_cap_usd ? `${formatUsd(cost.daily_usd)} / ${formatUsd(cost.daily_cap_usd)}` : formatUsd(cost.daily_usd);
-    if (cost.run_usd != null && cost.run_cap_usd) {
-      costPart += `, run ${formatUsd(cost.run_usd)}/${formatUsd(cost.run_cap_usd)}`;
-    }
-  }
+  const costPart = hasCost ? formatUsd(spentUsd ?? cost?.run_usd ?? 0) : "";
   const text = [ctxPart, costPart].filter(Boolean).join(" · ");
-  const dailyRatio = cost?.priced && cost.daily_cap_usd ? cost.daily_usd / cost.daily_cap_usd : 0;
-  const runRatio = cost?.priced && cost.run_usd != null && cost.run_cap_usd ? cost.run_usd / cost.run_cap_usd : 0;
-  const ctxRatio = win > 0 ? total / win : 0;
-  const ratio = Math.max(dailyRatio, runRatio, ctxRatio);
+  const ratio = win > 0 ? total / win : 0;
 
   return (
     <span

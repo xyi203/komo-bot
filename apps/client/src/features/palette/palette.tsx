@@ -84,7 +84,7 @@ function PaletteBody() {
     const botItem = (bot: BotRow): Item => ({
       key: `b:${bot.id}`,
       icon: "bot",
-      title: bot.id,
+      title: bot.name,
       detail: bot.last_message || bot.purpose || m.chats_no_message(),
       stamp: bot.last_message ? formatChatTime(bot.last_message_at) : "",
       run: openBot(bot.id),
@@ -93,7 +93,7 @@ function PaletteBody() {
       const items = (bots ?? []).slice(0, RECENT).map(botItem);
       return items.length ? [{ title: m.palette_sec_recent(), items }] : [];
     }
-    const botItems = (bots ?? []).filter((bot) => has(bot.id, q) || has(bot.purpose, q)).slice(0, CAP).map(botItem);
+    const botItems = (bots ?? []).filter((bot) => has(bot.name, q) || has(bot.id, q) || has(bot.purpose, q)).slice(0, CAP).map(botItem);
     const chatItems = (search.data ?? []).map((hit): Item => {
       const owner = bots?.find((bot) => bot.session === hit.session);
       return {

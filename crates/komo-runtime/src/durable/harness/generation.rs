@@ -112,10 +112,6 @@ pub struct Limits {
     pub retry: RetryPolicy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_cost_usd: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub daily_cost_usd: Option<f64>,
 }
 
 // 每次只造一个、立刻编码进任务记录，装箱省不了什么。
@@ -160,8 +156,6 @@ pub enum Checkpoint {
         cache_key: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_output_tokens: Option<u32>,
-        #[serde(default)]
-        agent_id: String,
     },
     Retry {
         attempt: u32,
@@ -371,20 +365,6 @@ impl GenerationTask {
         let mut note_lines: Vec<String> = Vec::new();
         let mut note_data = Map::new();
         let has_price = setup.model.price.is_some();
-        let daily_cost = if has_price && !setup.agent_id.is_empty() {
-            match rt
-                .find_document(&cost::agent_cost_address(&setup.agent_id))
-                .await?
-            {
-                Some(record) => serde_json::from_value::<cost::AgentCostDoc>(record.value)
-                    .ok()
-                    .filter(|doc| doc.day == cost::local_day(now))
-                    .map_or(0.0, |doc| doc.cost_usd.max(0.0)),
-                None => 0.0,
-            }
-        } else {
-            0.0
-        };
         if let Some(run) = live.run.as_ref() {
             if run.rounds > run.metered_round {
                 let ctx_tokens = context
@@ -397,10 +377,7 @@ impl GenerationTask {
                     window: setup.model.context_window,
                     usage: run.usage,
                     has_price,
-                    daily_cost,
-                    daily_cap: setup.budget.daily_cost_usd,
                     run_cost: run.cost_usd.unwrap_or(0.0),
-                    run_cap: setup.budget.max_cost_usd,
                     elapsed_ms: now - run.started_at,
                 }));
                 note_data.insert("meter".into(), json!(true));
@@ -495,25 +472,16 @@ impl GenerationTask {
             limits: Limits {
                 retry: setup.budget.retry,
                 max_tokens: setup.budget.max_tokens,
-                max_cost_usd: setup.budget.max_cost_usd,
-                daily_cost_usd: setup.budget.daily_cost_usd,
             },
             cache_key: setup.cache_key.clone(),
             max_output_tokens: setup.max_output_tokens,
-            agent_id: setup.agent_id.clone(),
         };
         let budget = setup.budget;
-        let agent_id = setup.agent_id.clone();
         let this = self.clone();
         let modes = self.modes();
         rt.commit(move |tx, task| {
             Box::pin(async move {
                 let mut live = live::load(tx, conversation).await?;
-                let daily_cost = if has_price && !agent_id.is_empty() {
-                    cost::load_daily_cost_tx(tx, &agent_id, tx.now()).await?
-                } else {
-                    0.0
-                };
                 if let Some(run) = live.run.as_ref()
                     && run.task == task.id()
                     && let Some(message) = over_budget(
@@ -522,10 +490,6 @@ impl GenerationTask {
                             check_rounds: true,
                             max_rounds: budget.max_rounds,
                             max_tokens: budget.max_tokens,
-                            max_cost_usd: budget.max_cost_usd,
-                            daily_cost_usd: budget.daily_cost_usd,
-                            has_price,
-                            daily_cost,
                         },
                     )
                 {
@@ -887,9 +851,7 @@ impl GenerationTask {
             .price
             .as_ref()
             .and_then(|p| p.cost_usd(&usage));
-        let has_price = request.model.price.is_some();
         let limits = request.limits.clone();
-        let agent_id = request.agent_id.clone();
         let this = self.clone();
         let modes = self.modes();
         rt.commit(move |tx, task| {
@@ -939,27 +901,13 @@ impl GenerationTask {
                 {
                     run.truncations += 1;
                     run.continued.clear();
-                    let daily_cost = record_turn_usage(
-                        tx,
-                        run,
-                        &TurnCharge {
-                            bump_round: true,
-                            usage: &usage,
-                            turn_cost,
-                            agent_id: &agent_id,
-                        },
-                    )
-                    .await?;
+                    record_turn_usage(run, true, &usage, turn_cost);
                     if let Some(text) = over_budget(
                         run,
                         &BudgetCheck {
                             check_rounds: false,
                             max_rounds: None,
                             max_tokens: limits.max_tokens,
-                            max_cost_usd: limits.max_cost_usd,
-                            daily_cost_usd: limits.daily_cost_usd,
-                            has_price,
-                            daily_cost,
                         },
                     ) {
                         report::end_run_abnormal(
@@ -1010,9 +958,7 @@ impl GenerationTask {
             .price
             .as_ref()
             .and_then(|p| p.cost_usd(&usage));
-        let has_price = request.model.price.is_some();
         let limits = request.limits.clone();
-        let agent_id = request.agent_id.clone();
         let this = self.clone();
         let modes = self.modes();
         rt.commit(move |tx, task| {
@@ -1051,27 +997,13 @@ impl GenerationTask {
                     run.truncations += 1;
                     run.continued.push(entry.id);
                     run.notes.push(CONTINUE_PROMPT.to_owned());
-                    let daily_cost = record_turn_usage(
-                        tx,
-                        run,
-                        &TurnCharge {
-                            bump_round: true,
-                            usage: &usage,
-                            turn_cost,
-                            agent_id: &agent_id,
-                        },
-                    )
-                    .await?;
+                    record_turn_usage(run, true, &usage, turn_cost);
                     if let Some(text) = over_budget(
                         run,
                         &BudgetCheck {
                             check_rounds: false,
                             max_rounds: None,
                             max_tokens: limits.max_tokens,
-                            max_cost_usd: limits.max_cost_usd,
-                            daily_cost_usd: limits.daily_cost_usd,
-                            has_price,
-                            daily_cost,
                         },
                     ) {
                         report::end_run_abnormal(
@@ -1281,7 +1213,6 @@ impl GenerationTask {
             .price
             .as_ref()
             .and_then(|p| p.cost_usd(&usage));
-        let agent_id = request.agent_id.clone();
         let modes = self.modes();
         let this = self.clone();
         rt.commit(move |tx, task| {
@@ -1324,17 +1255,7 @@ impl GenerationTask {
                 if let Some(run) = live.run.as_mut()
                     && run.task == task.id()
                 {
-                    record_turn_usage(
-                        tx,
-                        run,
-                        &TurnCharge {
-                            bump_round: false,
-                            usage: &usage,
-                            turn_cost,
-                            agent_id: &agent_id,
-                        },
-                    )
-                    .await?;
+                    record_turn_usage(run, false, &usage, turn_cost);
                 }
                 if let Some(mut record) = session {
                     record.last_message_at = now;
@@ -1380,11 +1301,8 @@ impl GenerationTask {
             .price
             .as_ref()
             .and_then(|p| p.cost_usd(&usage));
-        let has_price = request.model.price.is_some();
         let limits = request.limits.clone();
-        let agent_id = request.agent_id.clone();
-        let has_budget = limits.max_tokens.is_some()
-            || (has_price && (limits.max_cost_usd.is_some() || limits.daily_cost_usd.is_some()));
+        let has_budget = limits.max_tokens.is_some();
         let this = self.clone();
         let modes = self.modes();
         rt.commit(move |tx, task| {
@@ -1398,33 +1316,19 @@ impl GenerationTask {
                 let mut live = live::load(tx, conversation).await?;
                 let entry =
                     append_assistant_with_cost(tx, conversation, message, turn_cost).await?;
-                // 预算：先记这一轮，再看 token / 成本有没有超（回复已落账，调用不执行）。
+                // 预算：先记这一轮，再看 token 有没有超（回复已落账，调用不执行）。
                 if let Some(run) = live.run.as_mut()
                     && run.task == task.id()
                 {
                     run.truncations = 0;
                     run.continued.clear();
-                    let daily_cost = record_turn_usage(
-                        tx,
-                        run,
-                        &TurnCharge {
-                            bump_round: true,
-                            usage: &usage,
-                            turn_cost,
-                            agent_id: &agent_id,
-                        },
-                    )
-                    .await?;
+                    record_turn_usage(run, true, &usage, turn_cost);
                     if let Some(text) = over_budget(
                         run,
                         &BudgetCheck {
                             check_rounds: false,
                             max_rounds: None,
                             max_tokens: limits.max_tokens,
-                            max_cost_usd: limits.max_cost_usd,
-                            daily_cost_usd: limits.daily_cost_usd,
-                            has_price,
-                            daily_cost,
                         },
                     ) {
                         report::end_run_abnormal(
@@ -1921,7 +1825,6 @@ pub(super) struct RequestCheckpoint {
     limits: Limits,
     cache_key: Option<String>,
     max_output_tokens: Option<u32>,
-    agent_id: String,
 }
 
 #[async_trait]
@@ -1961,7 +1864,6 @@ impl TaskKind for GenerationTask {
                 limits,
                 cache_key,
                 max_output_tokens,
-                agent_id,
             } => {
                 self.request(
                     rt,
@@ -1975,7 +1877,6 @@ impl TaskKind for GenerationTask {
                         limits,
                         cache_key,
                         max_output_tokens,
-                        agent_id,
                     },
                 )
                 .await
@@ -2106,10 +2007,6 @@ struct BudgetCheck {
     check_rounds: bool,
     max_rounds: Option<u32>,
     max_tokens: Option<u64>,
-    max_cost_usd: Option<f64>,
-    daily_cost_usd: Option<f64>,
-    has_price: bool,
-    daily_cost: f64,
 }
 
 fn over_budget(run: &live::RunControl, check: &BudgetCheck) -> Option<String> {
@@ -2124,59 +2021,23 @@ fn over_budget(run: &live::RunControl, check: &BudgetCheck) -> Option<String> {
     {
         return Some(format!("超过 token 预算（{limit}）"));
     }
-    if check.has_price {
-        if let Some(limit) = check.max_cost_usd.filter(|&c| c > 0.0)
-            && run.cost_usd.unwrap_or(0.0) >= limit
-        {
-            return Some(format!(
-                "超过单次成本上限（{} / {}）",
-                cost::format_usd(run.cost_usd.unwrap_or(0.0)),
-                cost::format_usd(limit)
-            ));
-        }
-        if let Some(limit) = check.daily_cost_usd.filter(|&c| c > 0.0)
-            && check.daily_cost >= limit
-        {
-            return Some(format!(
-                "超过今日成本上限（{} / {}）",
-                cost::format_usd(check.daily_cost),
-                cost::format_usd(limit)
-            ));
-        }
-    }
     None
 }
 
-struct TurnCharge<'a> {
-    bump_round: bool,
-    usage: &'a TokenUsage,
-    turn_cost: Option<f64>,
-    agent_id: &'a str,
-}
-
-async fn record_turn_usage(
-    tx: &mut crate::durable::tx::Tx,
+fn record_turn_usage(
     run: &mut live::RunControl,
-    charge: &TurnCharge<'_>,
-) -> Result<f64, DurableError> {
-    if charge.bump_round {
+    bump_round: bool,
+    usage: &TokenUsage,
+    turn_cost: Option<f64>,
+) {
+    if bump_round {
         run.rounds += 1;
     }
-    run.tokens += spent(charge.usage);
-    run.usage.add(charge.usage);
-    if let Some(cost_usd) = charge.turn_cost {
+    run.tokens += spent(usage);
+    run.usage.add(usage);
+    if let Some(cost_usd) = turn_cost {
         run.cost_usd = Some(run.cost_usd.unwrap_or(0.0) + cost_usd);
     }
-    if charge.agent_id.is_empty() {
-        return Ok(0.0);
-    }
-    cost::add_daily_cost(
-        tx,
-        charge.agent_id,
-        charge.turn_cost.unwrap_or(0.0),
-        tx.now(),
-    )
-    .await
 }
 
 async fn append_assistant_with_cost(

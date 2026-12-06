@@ -1,5 +1,5 @@
-//! `{bot_dir}` 里的文件（`docs/lean.md` §7.9）：`SOUL.md`、`MEMORY.md`、`memory/<主题>.md`、
-//! `memory/archive.md`、`memory/journal/YYYY-MM.md`。每个 Agent 一份，目录是 `<数据目录>/agents/<id>`。
+//! `{bot_dir}` 里的文件（`docs/lean.md` §7.9、§9.8）：`SOUL.md`、`MEMORY.md`、`memory/<主题>.md`、
+//! `memory/archive.md`、`memory/journal/YYYY-MM.md`。每个 bot 一份，目录是 `<数据目录>/bots/<slug>`。
 //!
 //! 模型在对话里直接写 `MEMORY.md` 的新行；删或换用 `komo memory forget`，被删的行进 `archive.md`。
 //! 用别的方式删掉的行，装配提示时放回去：判断靠 `memory/.seen`（上一次装配时 `MEMORY.md` 的样子）——
@@ -27,9 +27,20 @@ fn locked() -> std::sync::MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// 这个 Agent 的 `{bot_dir}`。
-pub fn bot_dir(data_dir: &Path, agent: &str) -> PathBuf {
-    data_dir.join("agents").join(agent)
+/// 这个 bot 的 `{bot_dir}`（`bots/<dir_name>`）。
+pub fn bot_dir(data_dir: &Path, dir_name: &str) -> PathBuf {
+    data_dir.join("bots").join(dir_name)
+}
+
+/// 按 bot UUID 从当前快照找到它的 `{bot_dir}`（按目录 slug，改名不搬目录）。
+pub fn bot_dir_of(config: &komo_kernel::protocol::config::ConfigSnapshot, bot_id: &str) -> PathBuf {
+    let dir_name = config
+        .agent
+        .get(bot_id)
+        .filter(|profile| !profile.dir_name.is_empty())
+        .map(|profile| profile.dir_name.as_str())
+        .unwrap_or(bot_id);
+    bot_dir(&config.start_only.data_dir, dir_name)
 }
 
 /// 一行是不是"一件事"：非空、不是标题。标题和空行只是排版，Tidy-up 与放回都不管它们。

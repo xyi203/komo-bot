@@ -13,55 +13,24 @@
 //! 共用件在 `komo_gateway::service::test_support::harness`（真数据目录、真 `service::start`、
 //! 脚本化模型）。
 
-use komo_gateway::service::test_support::harness::{FakeLlm, call_round};
+use std::path::Path;
+
+use komo_gateway::service::test_support::harness::{DEFAULT_BOT_ID, FakeLlm, call_round};
+use komo_gateway::service::test_support::write_bot;
 use komo_kernel::types::turn::{LlmError, Round, RoundInput, TurnRequest};
 
 mod durable_profile;
 
 // ---------------------------------------------------------------- 配置
 
-/// 两个 Agent：`assistant` 只能读，`coder` 能写，而且各有各的工作目录。
-///
-/// `default_agent = "assistant"`：没有归属的入口走它（§四）。
-fn two_agents() -> String {
-    r#"
-default_agent = "assistant"
+pub const ASSISTANT_ID: &str = DEFAULT_BOT_ID;
+pub const CODER_ID: &str = "019a0000-0000-7000-8000-000000000002";
 
-[agents.assistant]
-instructions = "你是助手（assistant 那一版身份）：先读，再答。"
-tools = ["read"]
-
-[agents.coder]
-instructions = "你是编码助手（coder 那一版身份）：可以直接写文件。"
-tools = ["read", "bash", "edit"]
-workspace = "coder-ws"
-
-[model.main]
-type = "completion"
-api_backend = "responses"
-base_url = "https://llm.example.com/v1"
-model = "gpt-test"
-api_key_env = "KOMO_LLM_API_KEY"
-
-[models]
-default = "main"
-
-[memory]
-enabled = false
-"#
-    .to_string()
-}
-
-/// 只差 `instructions` 的两版配置：`assistant` 有测试工具 `unsure`（一调就结果不明，于是
-/// Run 会停在一条介入上——那正是"在飞"的样子）。
-fn versioned(instructions: &str) -> String {
+/// 两个 Agent 的网关配置与模型目录；bot 定义由 [`write_two_agents`] 写进 `bots/*/bot.toml`。
+pub fn two_agents_config() -> String {
     format!(
         r#"
-default_agent = "assistant"
-
-[agents.assistant]
-instructions = "{instructions}"
-tools = ["read", "bash", "unsure"]
+default_bot = "{ASSISTANT_ID}"
 
 [model.main]
 type = "completion"
@@ -69,14 +38,68 @@ api_backend = "responses"
 base_url = "https://llm.example.com/v1"
 model = "gpt-test"
 api_key_env = "KOMO_LLM_API_KEY"
-
-[models]
-default = "main"
 
 [memory]
 enabled = false
 "#
     )
+}
+
+pub fn write_two_agents(home: &Path) {
+    write_bot(
+        home,
+        "assistant",
+        ASSISTANT_ID,
+        "assistant",
+        "main",
+        "instructions = \"你是助手（assistant 那一版身份）：先读，再答。\"\ntools = [\"read\"]\n",
+    );
+    write_bot(
+        home,
+        "coder",
+        CODER_ID,
+        "coder",
+        "main",
+        "instructions = \"你是编码助手（coder 那一版身份）：可以直接写文件。\"\ntools = [\"read\", \"bash\", \"edit\"]\nworkspace = \"coder-ws\"\n",
+    );
+}
+
+pub fn gated_config(model: &str) -> String {
+    format!(
+        r#"
+default_bot = "{ASSISTANT_ID}"
+
+[model.main]
+type = "completion"
+api_backend = "responses"
+base_url = "https://llm.example.com/v1"
+model = "{model}"
+api_key_env = "KOMO_LLM_API_KEY"
+
+[memory]
+enabled = false
+"#
+    )
+}
+
+pub fn write_gated_bot(home: &Path, instructions: &str, extra_tool: &str) {
+    write_bot(
+        home,
+        "assistant",
+        ASSISTANT_ID,
+        "assistant",
+        "main",
+        &format!(
+            "instructions = \"{instructions}\"\ntools = [\"read\", \"bash\", \"{extra_tool}\"]\n"
+        ),
+    );
+    // mtime 推后 2 秒让热重载稳定识别 bot.toml 的改动。
+    let path = home.join("bots/assistant/bot.toml");
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
+    let _ = std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .and_then(|file| file.set_times(std::fs::FileTimes::new().set_modified(later)));
 }
 
 const FIRST: &str = "第一版身份：你是谁只由这一句说清。";

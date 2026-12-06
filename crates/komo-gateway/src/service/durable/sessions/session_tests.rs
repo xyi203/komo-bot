@@ -101,7 +101,6 @@ impl AgentHooks for TestHooks {
                 .push(doc.and_then(|doc| doc.model));
         }
         Ok(AgentSetup {
-            agent_id: "assistant".to_owned(),
             sections: vec![PromptSection::new("base", "You are a test agent.")],
             tools: ToolSet::new(
                 vec![],
@@ -1805,7 +1804,7 @@ mod task_list {
     }
 
     #[tokio::test]
-    async fn session_summary_reports_agent_daily_cost_and_model_pricing() {
+    async fn session_summary_reports_model_pricing() {
         let fx = Fixture::new(FakeLlm::finisher("ok")).await;
         let record = fx
             .core
@@ -1813,7 +1812,7 @@ mod task_list {
             .await
             .unwrap();
         let mut config = sample_snapshot();
-        // Unpriced default model -> priced = false, daily_cap_usd = 5.0
+        // Unpriced default model -> priced = false
         let summary = fx
             .core
             .session_summary_with(&record, Some(&config))
@@ -1821,39 +1820,20 @@ mod task_list {
             .unwrap();
         let cost = summary.cost.expect("cost summary present");
         assert!(!cost.priced);
-        assert_eq!(cost.daily_cap_usd, Some(5.0));
 
-        // Add price on default model + accumulate daily cost via komo.agent_cost document
+        // Add price on default model -> priced = true
         let price = komo_kernel::types::model::ModelPrice {
             input: 3.0,
             cached_input: Some(0.3),
             cache_write: Some(6.0),
             output: 15.0,
         };
-        let default_alias = config.model_catalog.default.clone();
+        let default_alias = "main";
         if let Some(komo_kernel::types::model::CatalogModel::Completion { config: m, .. }) =
-            config.model_catalog.entries.get_mut(&default_alias)
+            config.model_catalog.entries.get_mut(default_alias)
         {
             m.price = Some(price);
         }
-        config.execution.max_cost_usd = Some(1.5);
-        let now = fx.core.clock.now().as_millisecond();
-        fx.core
-            .engine
-            .commit(move |tx| {
-                Box::pin(async move {
-                    komo_runtime::durable::harness::cost::add_daily_cost(
-                        tx,
-                        "assistant",
-                        0.42,
-                        now,
-                    )
-                    .await?;
-                    Ok(())
-                })
-            })
-            .await
-            .unwrap();
         let priced_summary = fx
             .core
             .session_summary_with(&record, Some(&config))
@@ -1861,8 +1841,5 @@ mod task_list {
             .unwrap();
         let priced_cost = priced_summary.cost.expect("cost summary present");
         assert!(priced_cost.priced);
-        assert!((priced_cost.daily_usd - 0.42).abs() < 1e-9);
-        assert_eq!(priced_cost.daily_cap_usd, Some(5.0));
-        assert_eq!(priced_cost.run_cap_usd, Some(1.5));
     }
 }

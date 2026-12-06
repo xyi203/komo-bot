@@ -36,7 +36,7 @@ use komo_runtime::durable::harness::system::replay_sections;
 use komo_runtime::durable::harness::{HookError, PromptSection};
 
 use super::setup::Resolved;
-use crate::bot_files::{BotFiles, bot_dir};
+use crate::bot_files::BotFiles;
 use crate::service::state::GatewayState;
 
 pub(super) fn build(
@@ -45,10 +45,8 @@ pub(super) fn build(
     context: &[Message],
 ) -> Result<Vec<PromptSection>, HookError> {
     let shown = replay_sections(context);
-    let files = BotFiles::new(bot_dir(
-        &state.snapshot().start_only.data_dir,
-        &resolved.agent_id,
-    ));
+    let snapshot = state.snapshot();
+    let files = BotFiles::new(crate::bot_files::bot_dir_of(&snapshot, &resolved.agent_id));
     if !resolved.is_fork() {
         match files.restore_missing() {
             Ok(restored) => {

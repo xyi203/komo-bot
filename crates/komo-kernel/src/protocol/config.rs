@@ -366,12 +366,6 @@ pub struct ExecutionConfig {
     pub decay_head_bytes: usize,
     #[serde(default = "default_decay_tail_bytes")]
     pub decay_tail_bytes: usize,
-    /// 单条 Run 成本上限（美元）；`None` = 不设。AgentProfile 可覆盖。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_cost_usd: Option<f64>,
-    /// Agent 每日成本上限（美元）；默认 5.0，显式设 0 表示不设上限。AgentProfile 可覆盖。
-    #[serde(default = "default_daily_cost_usd")]
-    pub daily_cost_usd: f64,
     /// `codemode` 的 `timeout_s` 上限（秒），home 会话（含 Cron）用这个。到点杀进程组，不转后台。
     #[serde(default = "default_script_timeout_max_secs")]
     pub script_timeout_max_secs: u64,
@@ -392,14 +386,6 @@ impl ExecutionConfig {
                 tail_bytes: self.decay_tail_bytes,
             }),
         }
-    }
-
-    pub fn effective_max_cost_usd(&self) -> Option<f64> {
-        self.max_cost_usd.filter(|&v| v > 0.0)
-    }
-
-    pub fn effective_daily_cost_usd(&self) -> Option<f64> {
-        (self.daily_cost_usd > 0.0).then_some(self.daily_cost_usd)
     }
 }
 
@@ -446,12 +432,6 @@ fn default_worker_script_timeout_max_secs() -> u64 {
     DEFAULT_WORKER_SCRIPT_TIMEOUT_MAX_SECS
 }
 
-pub const DEFAULT_DAILY_COST_USD: f64 = 5.0;
-
-fn default_daily_cost_usd() -> f64 {
-    DEFAULT_DAILY_COST_USD
-}
-
 fn default_detach_after_secs() -> u64 {
     DEFAULT_DETACH_AFTER_SECS
 }
@@ -475,8 +455,6 @@ impl Default for ExecutionConfig {
             decay_full_sends: DEFAULT_DECAY_FULL_SENDS,
             decay_head_bytes: DEFAULT_DECAY_HEAD_BYTES,
             decay_tail_bytes: DEFAULT_DECAY_TAIL_BYTES,
-            max_cost_usd: None,
-            daily_cost_usd: DEFAULT_DAILY_COST_USD,
             script_timeout_max_secs: DEFAULT_SCRIPT_TIMEOUT_MAX_SECS,
             worker_script_timeout_max_secs: DEFAULT_WORKER_SCRIPT_TIMEOUT_MAX_SECS,
         }
@@ -577,8 +555,7 @@ pub struct ConfigSnapshot {
     pub model_catalog: ModelCatalog,
     pub model: ModelConfig,
     pub memory: MemoryConfig,
-    /// 助手定义（§四）。**没有隐含默认**：`[agents.<id>]` 是唯一写法，
-    /// `default_agent` 指向其中一个。
+    /// 助手定义（`bots/<slug>/bot.toml`）与 `default_bot` 指向的 UUID。
     pub agent: AgentConfig,
     #[serde(default)]
     pub execution: ExecutionConfig,
@@ -712,7 +689,7 @@ mod tests {
                 extract_idle_secs: 600,
             },
             agent: AgentConfig {
-                default_agent: "assistant".into(),
+                default_bot: "assistant".into(),
                 agents: BTreeMap::from([("assistant".into(), AgentProfile::new("assistant"))]),
             },
             paths: PathsConfig {

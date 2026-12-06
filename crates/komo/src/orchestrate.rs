@@ -680,8 +680,8 @@ pub async fn automation(client: &KomoClient, command: AutomationCommand) -> Outc
 pub enum LookAroundCommand {
     /// 设置某个 Agent 的「主动看看」：开关、频率（4h|2h|twice-daily|mornings）、仅工作日、关注点。
     Set {
-        /// Agent id；省略用默认 Agent。
-        #[arg(long)]
+        /// 哪个 bot（uuid、uuid 前缀或名字）；省略用默认 bot。
+        #[arg(long, alias = "bot")]
         agent: Option<String>,
         /// 开启主动看看。
         #[arg(long, conflicts_with = "off")]
@@ -781,8 +781,8 @@ pub enum SuggestCommand {
     },
     /// 列出建议。
     List {
-        /// 按 Agent 筛。
-        #[arg(long)]
+        /// 按 bot 筛（uuid、uuid 前缀或名字）。
+        #[arg(long, alias = "bot")]
         agent: Option<String>,
         /// 带上已采纳与已忽略的。
         #[arg(long)]

@@ -14,10 +14,8 @@ use super::edit::EditError;
 #[derive(Clone, Copy)]
 enum Options {
     None,
-    /// 文件里的 `[agents.*]`。
-    Agents,
-    /// 文件里 completion 类的 `[model.*]`。
-    CompletionModels,
+    /// 当前装上的 bot uuid（`bots/*/bot.toml`）。
+    Bots,
 }
 
 struct Spec {
@@ -26,7 +24,7 @@ struct Spec {
     options: Options,
     min: Option<i64>,
     max: Option<i64>,
-    /// 能不能删掉回默认。`default_agent` 没有隐含默认（§四），不能空着。
+    /// 能不能删掉回默认。`default_bot` 没有隐含默认，不能空着。
     clearable: bool,
 }
 
@@ -52,34 +50,15 @@ const fn int(key: &'static str, min: i64, max: Option<i64>) -> Spec {
     }
 }
 
-const fn num(key: &'static str, min: i64) -> Spec {
-    Spec {
-        key,
-        kind: SettingKind::Number,
-        options: Options::None,
-        min: Some(min),
-        max: None,
-        clearable: true,
-    }
-}
-
 const SETTINGS: &[Spec] = &[
     Spec {
         clearable: false,
-        ..spec("default_agent", SettingKind::Choice, Options::Agents)
+        ..spec("default_bot", SettingKind::Choice, Options::Bots)
     },
-    // 主对话这一段会话用的模型；不写跟默认模型（`[models] default` 走 `PUT /v1/config/default-model`）。
-    spec(
-        "models.main",
-        SettingKind::Choice,
-        Options::CompletionModels,
-    ),
     spec("compaction.enabled", SettingKind::Bool, Options::None),
     // 上限是工具结果投影的硬顶（§8.6）：配置只能往小调。
     int("execution.model_result_bytes", 1, Some(30 * 1024)),
     int("execution.call_timeout_secs", 1, None),
-    num("execution.max_cost_usd", 0),
-    num("execution.daily_cost_usd", 0),
 ];
 
 fn find(key: &str) -> Result<&'static Spec, EditError> {
@@ -118,50 +97,20 @@ fn to_json(item: &Item) -> Option<Value> {
     v.as_str().map(|s| Value::String(s.to_string()))
 }
 
-fn table_keys<'a>(
-    doc: &'a DocumentMut,
-    section: &str,
-) -> impl Iterator<Item = (&'a str, &'a Table)> {
-    doc.get(section)
-        .and_then(Item::as_table)
-        .into_iter()
-        .flat_map(|t| t.iter())
-        .filter_map(|(k, item)| item.as_table().map(|t| (k, t)))
-}
-
-fn options_of(doc: &DocumentMut, options: Options) -> Vec<String> {
+fn options_of(snapshot: &ConfigSnapshot, options: Options) -> Vec<String> {
     match options {
         Options::None => Vec::new(),
-        Options::Agents => table_keys(doc, "agents")
-            .map(|(k, _)| k.to_string())
-            .collect(),
-        Options::CompletionModels => models_of_type(doc, "completion"),
+        Options::Bots => snapshot.agent.agents.keys().cloned().collect(),
     }
-}
-
-fn models_of_type(doc: &DocumentMut, kind: &str) -> Vec<String> {
-    table_keys(doc, "model")
-        .filter(|(_, t)| t.get("type").and_then(Item::as_str) == Some(kind))
-        .map(|(k, _)| k.to_string())
-        .collect()
 }
 
 /// 生效值从**当前快照**读：文件改了还没装上时，两者会不一样，这正是要让人看见的。
 fn effective(key: &str, snapshot: &ConfigSnapshot) -> Option<Value> {
     Some(match key {
-        "default_agent" => Value::String(snapshot.agent.default_agent.clone()),
-        "models.main" => Value::String(snapshot.model_catalog.main.clone()?),
+        "default_bot" => Value::String(snapshot.agent.default_bot.clone()),
         "compaction.enabled" => Value::Bool(snapshot.compaction.enabled),
         "execution.model_result_bytes" => Value::from(snapshot.execution.model_result_bytes),
         "execution.call_timeout_secs" => Value::from(snapshot.execution.call_timeout_secs),
-        "execution.max_cost_usd" => snapshot
-            .execution
-            .effective_max_cost_usd()
-            .and_then(serde_json::Number::from_f64)
-            .map(Value::Number)?,
-        "execution.daily_cost_usd" => {
-            serde_json::Number::from_f64(snapshot.execution.daily_cost_usd).map(Value::Number)?
-        }
         _ => return None,
     })
 }
@@ -180,7 +129,7 @@ pub fn settings_view(
             kind: s.kind,
             value: lookup(&doc, s.key).and_then(to_json),
             effective: effective(s.key, snapshot),
-            options: options_of(&doc, s.options),
+            options: options_of(snapshot, s.options),
             min: s.min,
             max: s.max,
         })
@@ -189,7 +138,12 @@ pub fn settings_view(
 }
 
 /// 改一项。`None` 删掉这一行回到默认；节不在就建上。只动这一行。
-pub fn set_setting(config_text: &str, key: &str, new: Option<&Value>) -> Result<String, EditError> {
+pub fn set_setting(
+    config_text: &str,
+    snapshot: &ConfigSnapshot,
+    key: &str,
+    new: Option<&Value>,
+) -> Result<String, EditError> {
     let s = find(key)?;
     let mut doc = parse(config_text)?;
     let item = match new {
@@ -197,7 +151,7 @@ pub fn set_setting(config_text: &str, key: &str, new: Option<&Value>) -> Result<
             return Err(EditError::Invalid(format!("`{key}` 不能空着")));
         }
         None => None,
-        Some(v) => Some(checked(&doc, s, v)?),
+        Some(v) => Some(checked(snapshot, s, v)?),
     };
     let mut parts: Vec<&str> = key.split('.').collect();
     let leaf = parts.pop().expect("白名单里的键不为空");
@@ -224,7 +178,7 @@ pub fn set_setting(config_text: &str, key: &str, new: Option<&Value>) -> Result<
     Ok(doc.to_string())
 }
 
-fn checked(doc: &DocumentMut, s: &Spec, v: &Value) -> Result<Item, EditError> {
+fn checked(snapshot: &ConfigSnapshot, s: &Spec, v: &Value) -> Result<Item, EditError> {
     let wrong = |what: &str| EditError::Invalid(format!("`{}` 要{what}", s.key));
     match s.kind {
         SettingKind::Bool => v.as_bool().map(value).ok_or_else(|| wrong("开或关")),
@@ -255,7 +209,7 @@ fn checked(doc: &DocumentMut, s: &Spec, v: &Value) -> Result<Item, EditError> {
         }
         SettingKind::Choice => {
             let text = v.as_str().ok_or_else(|| wrong("一个选项"))?;
-            let options = options_of(doc, s.options);
+            let options = options_of(snapshot, s.options);
             if !options.iter().any(|o| o == text) {
                 return Err(wrong(&format!("是这几个之一：{}", options.join("、"))));
             }
@@ -268,36 +222,36 @@ fn checked(doc: &DocumentMut, s: &Spec, v: &Value) -> Result<Item, EditError> {
 mod tests {
     use super::*;
     use crate::testing;
+    use komo_kernel::types::agent::AgentProfile;
 
-    const CONFIG: &str = r#"default_agent = "assistant"
+    const BOT_A: &str = "019a0000-0000-7000-8000-000000000001";
+    const BOT_B: &str = "019a0000-0000-7000-8000-000000000002";
 
-[agents.assistant]
-instructions = "hi"
-
-[agents.coder]
-instructions = "code"
+    const CONFIG: &str = r#"default_bot = "019a0000-0000-7000-8000-000000000001"
 
 [model.sol]
 type = "completion"
 model_provider = "p"
 model = "sol"
 
-[model.embedding]
-type = "embedding"
-model = "e"
-
-[models]
-default = "sol"
-
 # 压缩
 [compaction]
 enabled = true # 开着
 "#;
 
-    fn view() -> ConfigSettingsResponse {
-        // 生效值来自任意一份装好的快照；这几条测的是文件那一侧
-        let snapshot = testing::Fixture::valid().holder().current();
-        settings_view(CONFIG, &snapshot, "v".into()).unwrap()
+    fn snapshot_with_two_bots() -> ConfigSnapshot {
+        let mut snapshot = (*testing::Fixture::valid().holder().current()).clone();
+        let mut b = AgentProfile::new(BOT_B);
+        b.name = "coder".into();
+        b.model = "chat".into();
+        snapshot.agent.agents.insert(BOT_B.into(), b);
+        snapshot
+    }
+
+    fn view() -> (ConfigSnapshot, ConfigSettingsResponse) {
+        let snapshot = snapshot_with_two_bots();
+        let resp = settings_view(CONFIG, &snapshot, "v".into()).unwrap();
+        (snapshot, resp)
     }
 
     fn get<'a>(v: &'a ConfigSettingsResponse, key: &str) -> &'a ConfigSetting {
@@ -306,13 +260,12 @@ enabled = true # 开着
 
     #[test]
     fn the_view_says_what_the_file_wrote_and_what_the_choices_are() {
-        let v = view();
-        let agent = get(&v, "default_agent");
-        assert_eq!(agent.value, Some(Value::from("assistant")));
-        assert_eq!(agent.options, ["assistant", "coder"]);
-        let model = get(&v, "models.main");
-        assert_eq!(model.value, None, "没写");
-        assert_eq!(model.options, ["sol"], "embedding 不是选项");
+        let (_, v) = view();
+        let bot = get(&v, "default_bot");
+        assert_eq!(bot.value, Some(Value::from(BOT_A)));
+        assert_eq!(bot.options, [BOT_A, BOT_B]);
+        assert!(v.settings.iter().all(|s| s.key != "models.main"));
+        assert!(v.settings.iter().all(|s| !s.key.contains("cost_usd")));
         assert_eq!(get(&v, "compaction.enabled").value, Some(Value::Bool(true)));
         assert!(
             v.settings.iter().all(|s| !s.key.starts_with("memory.")),
@@ -323,72 +276,74 @@ enabled = true # 开着
 
     #[test]
     fn a_setting_is_written_in_place_and_comments_survive() {
-        let out = set_setting(CONFIG, "compaction.enabled", Some(&Value::Bool(false))).unwrap();
+        let (snapshot, _) = view();
+        let out = set_setting(
+            CONFIG,
+            &snapshot,
+            "compaction.enabled",
+            Some(&Value::Bool(false)),
+        )
+        .unwrap();
         assert!(
             out.contains("# 压缩\n[compaction]\nenabled = false"),
             "{out}"
         );
-        let out =
-            set_setting(&out, "execution.call_timeout_secs", Some(&Value::from(300))).unwrap();
+        let out = set_setting(
+            &out,
+            &snapshot,
+            "execution.call_timeout_secs",
+            Some(&Value::from(300)),
+        )
+        .unwrap();
         assert!(
             out.contains("[execution]\ncall_timeout_secs = 300"),
             "{out}"
         );
-        let out = set_setting(&out, "default_agent", Some(&Value::from("coder"))).unwrap();
-        assert!(out.starts_with("default_agent = \"coder\"\n"), "{out}");
+        let out = set_setting(&out, &snapshot, "default_bot", Some(&Value::from(BOT_B))).unwrap();
+        assert!(
+            out.starts_with(&format!("default_bot = \"{BOT_B}\"\n")),
+            "{out}"
+        );
     }
 
     #[test]
     fn clearing_a_setting_removes_its_line() {
-        let out = set_setting(CONFIG, "compaction.enabled", None).unwrap();
+        let (snapshot, _) = view();
+        let out = set_setting(CONFIG, &snapshot, "compaction.enabled", None).unwrap();
         assert!(!out.contains("enabled"), "{out}");
         assert!(out.contains("[compaction]"));
         assert_eq!(
-            set_setting(CONFIG, "execution.call_timeout_secs", None).unwrap(),
+            set_setting(CONFIG, &snapshot, "execution.call_timeout_secs", None).unwrap(),
             CONFIG,
             "没写的清了也不建节"
         );
         assert!(matches!(
-            set_setting(CONFIG, "default_agent", None),
+            set_setting(CONFIG, &snapshot, "default_bot", None),
             Err(EditError::Invalid(_))
         ));
     }
 
     #[test]
     fn values_outside_the_kind_range_or_options_are_refused() {
+        let (snapshot, _) = view();
         let bad = |key: &str, v: Value| {
             matches!(
-                set_setting(CONFIG, key, Some(&v)),
+                set_setting(CONFIG, &snapshot, key, Some(&v)),
                 Err(EditError::Invalid(_))
             )
         };
         assert!(bad("compaction.enabled", Value::from("yes")));
         assert!(bad("execution.model_result_bytes", Value::from(40_000)));
         assert!(bad("execution.call_timeout_secs", Value::from(0)));
-        assert!(bad("execution.max_cost_usd", Value::from(-1.0)));
-        assert!(bad("execution.daily_cost_usd", Value::from(-0.5)));
-        assert!(bad("models.main", Value::from("embedding")));
-        assert!(bad("default_agent", Value::from("nobody")));
+        assert!(bad("default_bot", Value::from("nobody")));
         assert!(matches!(
-            set_setting(CONFIG, "gateway.listen", Some(&Value::from("0.0.0.0:1"))),
+            set_setting(
+                CONFIG,
+                &snapshot,
+                "gateway.listen",
+                Some(&Value::from("0.0.0.0:1"))
+            ),
             Err(EditError::NotFound(_))
         ));
-    }
-
-    #[test]
-    fn cost_caps_support_decimals_zero_and_clearing() {
-        let v = view();
-        let daily = get(&v, "execution.daily_cost_usd");
-        assert_eq!(daily.value, None);
-        assert_eq!(daily.effective, Some(Value::from(5.0)));
-        assert_eq!(get(&v, "execution.max_cost_usd").effective, None);
-
-        let out =
-            set_setting(CONFIG, "execution.daily_cost_usd", Some(&Value::from(12.5))).unwrap();
-        assert!(out.contains("daily_cost_usd = 12.5"), "{out}");
-        let out = set_setting(&out, "execution.max_cost_usd", Some(&Value::from(0))).unwrap();
-        assert!(out.contains("max_cost_usd = 0"), "{out}");
-        let cleared = set_setting(&out, "execution.daily_cost_usd", None).unwrap();
-        assert!(!cleared.contains("daily_cost_usd"), "{cleared}");
     }
 }

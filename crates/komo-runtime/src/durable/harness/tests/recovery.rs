@@ -635,7 +635,7 @@ async fn the_run_counters_live_in_komo_live_and_survive_a_restart() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn meter_and_agent_cost_survive_restart_and_retry_does_not_duplicate_note() {
+async fn meter_survives_restart_and_retry_does_not_duplicate_note() {
     let world = World::new();
     let bash = Arc::new(TestTool::writer("bash", &world.log).hanging_first(1));
     world.tools(vec![bash]);
@@ -649,7 +649,6 @@ async fn meter_and_agent_cost_survive_restart_and_retry_does_not_duplicate_note(
     });
     world.hooks.set_model(Some(model));
     world.hooks.set_budget(super::super::hooks::RunBudget {
-        daily_cost_usd: Some(5.0),
         retry: super::super::hooks::RetryPolicy {
             max_attempts: 3,
             base_ms: 10,

@@ -2,8 +2,7 @@
 //! - 默认开启、频率 twice-daily、出现在 `automation list` 作为内置项；`komo look-around set` 更新配置；
 //! - 到点起只读新会话，shell 子调用按 `;` `&&` `||` 切段校验白名单，白名单外 / 管道 / `$(...)` / 重定向被拒；
 //! - `komo suggest add` 只在这个 Run 里可用，每次最多 3 条；
-//! - 采纳把 `ask` 当成主人消息送进主会话；忽略记为否掉，并在下次主动看看提示里带上历史；
-//! - 成本计入这个 Agent 的 `daily_cost_usd`。
+//! - 采纳把 `ask` 当成主人消息送进主会话；忽略记为否掉，并在下次主动看看提示里带上历史。
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, Once};
@@ -31,29 +30,10 @@ fn ensure_komo_on_path() {
 }
 
 fn config() -> String {
-    r#"
-default_agent = "assistant"
-
-[agents.assistant]
-instructions = "你是助手。"
-tools = ["bash"]
-
-[model.main]
-type = "completion"
-api_backend = "responses"
-base_url = "https://llm.example.com/v1"
-model = "gpt-test"
-api_key_env = "KOMO_LLM_API_KEY"
-price = { input = 1.0, output = 2.0 }
-
-[models]
-default = "main"
-
-[memory]
-enabled = false
-"#
-    .to_string()
+    komo_gateway::service::test_support::harness::config_toml("")
 }
+
+const DEFAULT_BOT_ID: &str = komo_gateway::service::test_support::DEFAULT_BOT_ID;
 
 fn last_user_text(req: &TurnRequest) -> String {
     req.messages
@@ -247,13 +227,14 @@ async fn look_around_defaults_whitelist_suggestions_accept_dismiss_and_history()
     let llm = Arc::new(LookAroundLlm::new());
     let mut gateway = start(Arc::clone(&llm)).await;
 
+    let expected_job = format!("look-around:{DEFAULT_BOT_ID}");
     // 1. 默认开启，出现在 automation list 里作为内置项；不允许 remove
     let (status, list_body) = gateway.get_json("/v1/automations").await;
     assert_eq!(status, 200, "{list_body}");
     let rows = list_body["automations"].as_array().unwrap();
     let builtin = rows
         .iter()
-        .find(|row| row["id"] == "look-around:assistant")
+        .find(|row| row["id"] == expected_job)
         .expect("主动看看默认就在 automation list 里");
     assert_eq!(builtin["builtin"], true);
     assert_eq!(builtin["state"], "active");
@@ -267,7 +248,7 @@ async fn look_around_defaults_whitelist_suggestions_accept_dismiss_and_history()
     let (status, body) = gateway
         .request(
             reqwest::Method::DELETE,
-            "/v1/automations/look-around:assistant",
+            &format!("/v1/automations/{expected_job}"),
             None,
         )
         .await;
@@ -287,13 +268,13 @@ async fn look_around_defaults_whitelist_suggestions_accept_dismiss_and_history()
     // 3. 手动触发一次主动看看
     let (status, run_reply) = gateway
         .post_json(
-            "/v1/automations/look-around:assistant/run",
+            &format!("/v1/automations/{expected_job}/run"),
             serde_json::json!({}),
         )
         .await;
     assert_eq!(status, 200, "{run_reply}");
     let runs_resp = gateway
-        .get_json("/v1/automations/look-around:assistant/runs")
+        .get_json(&format!("/v1/automations/{expected_job}/runs"))
         .await;
     let _ = runs_resp;
 
@@ -400,7 +381,7 @@ async fn look_around_defaults_whitelist_suggestions_accept_dismiss_and_history()
         .as_array()
         .unwrap()
         .iter()
-        .find(|row| row["id"] == "look-around:assistant")
+        .find(|row| row["id"] == expected_job)
         .unwrap();
     assert!(
         updated_builtin["schedule"]
@@ -412,7 +393,7 @@ async fn look_around_defaults_whitelist_suggestions_accept_dismiss_and_history()
 
     let (status, run2) = gateway
         .post_json(
-            "/v1/automations/look-around:assistant/run",
+            &format!("/v1/automations/{expected_job}/run"),
             serde_json::json!({}),
         )
         .await;
@@ -430,21 +411,7 @@ async fn look_around_defaults_whitelist_suggestions_accept_dismiss_and_history()
     assert!(second_prompt.contains("查看 PR 评审"), "{second_prompt}");
     assert!(second_prompt.contains("检查挂掉的 CI"), "{second_prompt}");
 
-    // 6. 成本计入 assistant 的每日成本
-    let core = gateway.state().core().unwrap();
-    let daily_cost = komo_runtime::durable::harness::cost::load_daily_cost(
-        &*core.storage,
-        "assistant",
-        gateway.state().clock.now().as_millisecond(),
-    )
-    .await
-    .unwrap();
-    assert!(
-        daily_cost > 0.0,
-        "主动看看的成本应计入 Agent 的 daily_cost_usd"
-    );
-
-    // 7. 关掉后状态变 paused
+    // 6. 关掉后状态变 paused
     let (status, off_reply) = gateway
         .request(
             reqwest::Method::PUT,
@@ -459,9 +426,86 @@ async fn look_around_defaults_whitelist_suggestions_accept_dismiss_and_history()
         .as_array()
         .unwrap()
         .iter()
-        .find(|row| row["id"] == "look-around:assistant")
+        .find(|row| row["id"] == expected_job)
         .unwrap();
     assert_eq!(after_off["state"], "paused");
+
+    gateway.stop().await;
+}
+
+/// CLI 传入 bot 时，名字、uuid 前缀与完整 uuid 都接受；重名时要求写 uuid。
+#[tokio::test]
+async fn cli_resolves_bot_by_name_uuid_prefix_and_rejects_duplicate_names() {
+    let mut gateway = GatewayBuilder::new(&config())
+        .fake_llm(komo_gateway::service::test_support::harness::FakeLlm::finisher("好"))
+        .start()
+        .await;
+
+    let (status, cn) = gateway
+        .post_json("/v1/bots", serde_json::json!({"name": "小管家"}))
+        .await;
+    assert_eq!(status, 200, "{cn}");
+    let cn_id = cn["id"].as_str().unwrap().to_owned();
+
+    let run_cli = |args: &[&str]| {
+        let home = gateway.home.clone();
+        let args: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
+        async move {
+            tokio::process::Command::new(env!("CARGO_BIN_EXE_komo"))
+                .env("KOMO_HOME", home)
+                .args(&args)
+                .output()
+                .await
+                .expect("执行 komo CLI")
+        }
+    };
+
+    // 1. 按中文名匹配。
+    let by_name = run_cli(&["tidy-up", "set", "--agent", "小管家", "--off"]).await;
+    assert!(
+        by_name.status.success(),
+        "按名字解析失败：{}",
+        String::from_utf8_lossy(&by_name.stderr)
+    );
+    let (_, detail) = gateway.get_json(&format!("/v1/bots/{cn_id}")).await;
+    assert_eq!(detail["tidy_up"], false, "{detail}");
+
+    // 2. 按 uuid 前缀匹配。
+    let prefix = &cn_id[..12];
+    let by_prefix = run_cli(&["tidy-up", "set", "--bot", prefix, "--on"]).await;
+    assert!(
+        by_prefix.status.success(),
+        "按 uuid 前缀解析失败：{}",
+        String::from_utf8_lossy(&by_prefix.stderr)
+    );
+    let (_, detail) = gateway.get_json(&format!("/v1/bots/{cn_id}")).await;
+    assert_eq!(detail["tidy_up"], true, "{detail}");
+
+    // 3. 新建重名 bot "assistant" 后，按名字应报错并提示写 uuid，而用 uuid 前缀可明确指向。
+    let (status, dup) = gateway
+        .post_json("/v1/bots", serde_json::json!({"name": "assistant"}))
+        .await;
+    assert_eq!(status, 200, "{dup}");
+
+    let dup_err = run_cli(&["tidy-up", "set", "--agent", "assistant", "--off"]).await;
+    assert!(!dup_err.status.success(), "重名必须拒绝");
+    let stderr = String::from_utf8_lossy(&dup_err.stderr);
+    assert!(
+        stderr.contains("不止一个") || stderr.contains("uuid"),
+        "报错未提醒改用 uuid：{stderr}"
+    );
+
+    let disambiguated =
+        run_cli(&["tidy-up", "set", "--agent", &DEFAULT_BOT_ID[..12], "--off"]).await;
+    assert!(
+        disambiguated.status.success(),
+        "按 uuid 前缀消歧失败：{}",
+        String::from_utf8_lossy(&disambiguated.stderr)
+    );
+    let (_, def_detail) = gateway
+        .get_json(&format!("/v1/bots/{DEFAULT_BOT_ID}"))
+        .await;
+    assert_eq!(def_detail["tidy_up"], false, "{def_detail}");
 
     gateway.stop().await;
 }

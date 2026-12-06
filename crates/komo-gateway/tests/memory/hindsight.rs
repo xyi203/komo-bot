@@ -96,16 +96,39 @@ impl Backend for Fake {
 
 /// `memory_config` 加几个 Agent；`default` 是没有归属的入口（HTTP 建的会话）用的那一个。
 fn config_for(default: &str) -> String {
-    memory_config()
-        .replace("default_agent = \"assistant\"", &format!("default_agent = \"{default}\""))
-        .replace(
-            "[agents.assistant]",
-            "[agents.assistant]\n\n[agents.helper]\nmemory = \"private\"\n\n[agents.coder]\nmemory_scope = \"project:acme\"\n\n[agents.mute]\nmemory = \"off\"",
-        )
+    memory_config().replace(
+        &format!("default_bot = \"{ASSISTANT_ID}\""),
+        &format!("default_bot = \"{default}\""),
+    )
+}
+
+fn prepare_bots(home: &std::path::Path) {
+    use komo_gateway::service::test_support::write_bot;
+    write_bot(home, "assistant", ASSISTANT_ID, "assistant", "main", "");
+    write_bot(
+        home,
+        "helper",
+        HELPER_ID,
+        "helper",
+        "main",
+        "memory = \"private\"\n",
+    );
+    write_bot(
+        home,
+        "coder",
+        CODER_ID,
+        "coder",
+        "main",
+        "memory_scope = \"project:acme\"\n",
+    );
+    write_bot(home, "mute", MUTE_ID, "mute", "main", "memory = \"off\"\n");
 }
 
 async fn start(config: &str, fake: &Arc<Fake>, llm: ScriptedLlm) -> TestGateway {
+    let home = Home::with_config(config);
+    prepare_bots(home.path());
     super::gateway(config)
+        .at(home.path())
         .scripted(llm)
         .memory_backend(Arc::clone(fake) as Arc<dyn Backend>)
         .start()
@@ -132,7 +155,7 @@ async fn with_agent(
 async fn scopes_follow_the_session() {
     // 操作者：不带 session，查全部。
     let fake = Arc::new(Fake::default());
-    let gateway = start(&config_for("assistant"), &fake, ScriptedLlm::new(vec![])).await;
+    let gateway = start(&config_for(ASSISTANT_ID), &fake, ScriptedLlm::new(vec![])).await;
     let (status, body) = gateway
         .post_json(
             "/v1/memory/recall",
@@ -148,15 +171,15 @@ async fn scopes_follow_the_session() {
 
     // 各种会话：放行的作用域由它的 Agent 定。共享且没写 memory_scope 的，放行列表为空（后端只查 personal）。
     for (agent, expected) in [
-        ("assistant", Scopes::Only(vec![])),
+        (ASSISTANT_ID, Scopes::Only(vec![])),
         (
-            "helper",
+            HELPER_ID,
             Scopes::Only(vec![MemoryScope::Agent {
-                agent_id: "helper".into(),
+                agent_id: HELPER_ID.into(),
             }]),
         ),
         (
-            "coder",
+            CODER_ID,
             Scopes::Only(vec![
                 MemoryScope::Project {
                     project_id: "acme".into(),
@@ -188,13 +211,13 @@ async fn scopes_follow_the_session() {
 #[tokio::test]
 async fn an_operator_can_search_as_one_bot_and_sees_only_its_scopes() {
     let fake = Arc::new(Fake::default());
-    let gateway = start(&config_for("assistant"), &fake, ScriptedLlm::new(vec![])).await;
+    let gateway = start(&config_for(ASSISTANT_ID), &fake, ScriptedLlm::new(vec![])).await;
     for (agent, expected) in [
-        ("assistant", Scopes::Only(vec![])),
+        (ASSISTANT_ID, Scopes::Only(vec![])),
         (
-            "helper",
+            HELPER_ID,
             Scopes::Only(vec![MemoryScope::Agent {
-                agent_id: "helper".into(),
+                agent_id: HELPER_ID.into(),
             }]),
         ),
     ] {
@@ -210,8 +233,8 @@ async fn an_operator_can_search_as_one_bot_and_sees_only_its_scopes() {
     // 没有这个 bot、记忆关着的 bot、又带了 session：都拒绝，不去问后端。
     for body in [
         json!({"query": "q", "agent": "ghost"}),
-        json!({"query": "q", "agent": "mute"}),
-        json!({"query": "q", "agent": "helper", "session": "s", "run": "r"}),
+        json!({"query": "q", "agent": MUTE_ID}),
+        json!({"query": "q", "agent": HELPER_ID, "session": "s", "run": "r"}),
     ] {
         let (status, body) = gateway.post_json("/v1/memory/recall", body).await;
         assert_eq!(status, 400, "{body}");
@@ -222,7 +245,7 @@ async fn an_operator_can_search_as_one_bot_and_sees_only_its_scopes() {
 #[tokio::test]
 async fn a_scope_in_the_request_is_refused_and_an_off_session_cannot_recall() {
     let fake = Arc::new(Fake::default());
-    let (gateway, session, run) = with_agent("mute", &fake).await;
+    let (gateway, session, run) = with_agent(MUTE_ID, &fake).await;
 
     for path in ["/v1/memory/recall", "/v1/memory/retain"] {
         let body = if path.ends_with("recall") {
@@ -273,7 +296,7 @@ async fn a_scope_in_the_request_is_refused_and_an_off_session_cannot_recall() {
 async fn retain_checks_length_and_secrets_and_keys_the_text() {
     let fake = Arc::new(Fake::default());
     let gateway = start(
-        &config_for("assistant"),
+        &config_for(ASSISTANT_ID),
         &fake,
         ScriptedLlm::new(vec![vec![text_round(1, "好")]]),
     )
@@ -348,7 +371,7 @@ async fn retain_checks_length_and_secrets_and_keys_the_text() {
 #[tokio::test]
 async fn without_hindsight_or_with_it_down_the_commands_fail_and_runs_do_not() {
     // 没配记忆服务：命令报「没配记忆服务」，Run 照常跑。
-    let gateway = super::gateway(&config_for("assistant"))
+    let gateway = super::gateway(&config_for(ASSISTANT_ID))
         .scripted(ScriptedLlm::new(vec![vec![text_round(1, "好")]]))
         .start()
         .await;
@@ -374,7 +397,7 @@ async fn without_hindsight_or_with_it_down_the_commands_fail_and_runs_do_not() {
     let fake = Arc::new(Fake::default());
     *fake.down.lock().unwrap() = true;
     let gateway = start(
-        &config_for("assistant"),
+        &config_for(ASSISTANT_ID),
         &fake,
         ScriptedLlm::new(vec![vec![text_round(1, "好")]]),
     )
@@ -403,7 +426,7 @@ async fn without_hindsight_or_with_it_down_the_commands_fail_and_runs_do_not() {
 async fn an_idle_session_is_handed_over_once() {
     let fake = Arc::new(Fake::default());
     let gateway = start(
-        &config_for("assistant"),
+        &config_for(ASSISTANT_ID),
         &fake,
         ScriptedLlm::new(vec![vec![text_round(1, "记住了。")]]),
     )
@@ -447,7 +470,7 @@ async fn migration_sends_active_and_candidate_with_stable_keys_and_reruns_cleanl
     use komo_store::{LegacyMemory, seed_legacy_memory};
 
     let fake = Arc::new(Fake::default());
-    let gateway = start(&config_for("assistant"), &fake, ScriptedLlm::new(vec![])).await;
+    let gateway = start(&config_for(ASSISTANT_ID), &fake, ScriptedLlm::new(vec![])).await;
     let db = gateway.state().db.clone();
     let at = |secs| jiff::Timestamp::from_second(secs).unwrap();
     let row = |id: &str, state: &str, scope: MemoryScope, secs: i64| LegacyMemory {

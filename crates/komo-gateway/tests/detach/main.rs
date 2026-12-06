@@ -15,31 +15,9 @@ use komo_kernel::types::turn::{LlmError, Round, RoundInput, TurnRequest};
 mod durable;
 
 fn config(detach_after_secs: u64) -> String {
-    format!(
-        r#"
-default_agent = "assistant"
-
-[agents.assistant]
-instructions = "你是助手。"
-tools = ["bash"]
-
-[model.main]
-type = "completion"
-api_backend = "responses"
-base_url = "https://llm.example.com/v1"
-model = "gpt-test"
-api_key_env = "KOMO_LLM_API_KEY"
-
-[models]
-default = "main"
-
-[memory]
-enabled = false
-
-[execution]
-detach_after_secs = {detach_after_secs}
-"#
-    )
+    komo_gateway::service::test_support::harness::config_toml(&format!(
+        "\n[execution]\ndetach_after_secs = {detach_after_secs}\n"
+    ))
 }
 
 /// 按这一段最后一条用户输入分流：

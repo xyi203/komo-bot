@@ -310,8 +310,8 @@ enum TidyUpCommand {
     /// 开或关一个 Agent 的 Tidy-up（默认开；连续失败 10 次会自动关）。
     #[command(group(clap::ArgGroup::new("switch").required(true).multiple(false).args(["on", "off"])))]
     Set {
-        /// 哪个 Agent；省略是默认 Agent。
-        #[arg(long)]
+        /// 哪个 bot（uuid、uuid 前缀或名字）；省略用默认 bot。
+        #[arg(long, alias = "bot")]
         agent: Option<String>,
         #[arg(long)]
         on: bool,
@@ -337,11 +337,11 @@ enum MemoryCommand {
         text: Option<String>,
     },
     /// 忘掉 MEMORY.md 里的一行：--fact 逐字写那一行的原文，它会移到 memory/archive.md 并记日期。
-    /// 在 Run 里按这个会话的 Agent；终端里用 --agent（省略是默认 Agent）。
+    /// 在 Run 里按这个会话的 bot；终端里用 --agent / --bot（uuid、uuid 前缀或名字，省略用默认 bot）。
     Forget {
         #[arg(long)]
         fact: String,
-        #[arg(long)]
+        #[arg(long, alias = "bot")]
         agent: Option<String>,
     },
     /// 列出 Hindsight 存着的条目（只读）；删除与编辑去 Hindsight 的控制台。

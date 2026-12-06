@@ -7,6 +7,9 @@ use super::{ConfigHolder, LoadOptions, Sources};
 /// `.env` 里那个值——泄漏测试拿它当探针。
 pub const SECRET_VALUE: &str = "sk-do-not-log-this-0xdeadbeef";
 
+/// 测试夹具默认 bot 的固定 UUIDv7。
+pub const TEST_BOT_ID: &str = "019a0000-0000-7000-8000-000000000001";
+
 pub fn write(path: &Path, text: &str) {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).unwrap();
@@ -14,7 +17,7 @@ pub fn write(path: &Path, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
-/// 一个真实的数据目录：config.toml + .env。
+/// 一个真实的数据目录：config.toml + .env + bots/assistant/bot.toml。
 pub struct Fixture {
     home: tempfile::TempDir,
 }
@@ -25,6 +28,7 @@ impl Fixture {
         let sources = Sources::under(home.path());
         write(&sources.config, &Self::config_text("chat-a", "medium"));
         write(&sources.env, &Self::env_text());
+        write(&Self::bot_toml_path(home.path()), &Self::bot_toml_text());
         Fixture { home }
     }
 
@@ -44,12 +48,23 @@ impl Fixture {
         ConfigHolder::load(&self.options()).unwrap()
     }
 
+    pub fn bot_toml_path(home: &Path) -> std::path::PathBuf {
+        home.join("bots").join("assistant").join("bot.toml")
+    }
+
+    pub fn bot_toml_text() -> String {
+        format!(
+            "id = \"{TEST_BOT_ID}\"\n\
+             name = \"assistant\"\n\
+             model = \"chat\"\n"
+        )
+    }
+
     pub fn config_text(model: &str, effort: &str) -> String {
         format!(
             r#"
-default_agent = "assistant"
+default_bot = "{TEST_BOT_ID}"
 
-[agents.assistant]
 [model_providers.openrouter]
 base_url = "https://llm.example.com/v1"
 env_key = "KOMO_LLM_API_KEY"
@@ -68,9 +83,6 @@ model = "memory-a"
 api_key_env = "KOMO_MEMORY_API_KEY"
 api_backend = "responses"
 effort = "low"
-
-[models]
-default = "chat"
 
 [memory]
 extract_idle = "10m"

@@ -1,11 +1,11 @@
-//! 主页 = bot（`docs/lean.md` §9.7）：`/v1/bots` 的列表与状态、新建、设置，以及每个 bot 的 `SOUL.md` / `MEMORY.md`。
-//! 真数据目录、真 `service::start`、真 TCP。
+//! 主页 = bot（`docs/lean.md` §9.7、§9.8）：`/v1/bots` 的列表与状态、新建（只填名字、中文与空格、英文 slug）、
+//! 改名（uuid 与目录不变）、设置（稀疏 `bot.toml`），以及每个 bot 的 `SOUL.md` / `MEMORY.md`。
 
 use komo_gateway::bot_files::{BotFiles, bot_dir};
-use komo_gateway::service::test_support::Gate;
 use komo_gateway::service::test_support::harness::{
-    FakeLlm, GatewayBuilder, Home, TestGateway, call_round, config_toml, text_round,
+    DEFAULT_BOT_ID, FakeLlm, GatewayBuilder, Home, TestGateway, call_round, config_toml, text_round,
 };
+use komo_gateway::service::test_support::{Gate, write_bot};
 use komo_kernel::types::ids::SessionId;
 use serde_json::{Value, json};
 
@@ -32,8 +32,8 @@ fn ids(list: &Value) -> Vec<String> {
         .collect()
 }
 
-fn files_of(gateway: &TestGateway, agent: &str) -> BotFiles {
-    BotFiles::new(bot_dir(&gateway.home, agent))
+fn files_of(gateway: &TestGateway, dir_name: &str) -> BotFiles {
+    BotFiles::new(bot_dir(&gateway.home, dir_name))
 }
 
 #[tokio::test]
@@ -42,8 +42,9 @@ async fn the_list_starts_with_the_default_bot_and_a_new_bot_gets_its_own_home_ch
 
     let (status, list) = gateway.get_json("/v1/bots").await;
     assert_eq!(status, 200, "{list}");
-    assert_eq!(ids(&list), ["assistant"]);
+    assert_eq!(ids(&list), [DEFAULT_BOT_ID]);
     let first = &list["bots"][0];
+    assert_eq!(first["name"], "assistant");
     assert_eq!(first["default"], true);
     assert_eq!(first["status"], "idle");
     assert_eq!(first["sandbox"], "full");
@@ -54,36 +55,68 @@ async fn the_list_starts_with_the_default_bot_and_a_new_bot_gets_its_own_home_ch
         "默认 bot 的主会话就是 /v1/home-session"
     );
 
-    let (status, created) = gateway
+    // 新建 bot 时只填名字即可（允许中文与空格）；不传 model 继承 default_bot 的 model。
+    let (status, cn) = gateway
+        .post_json("/v1/bots", json!({"name": "工作 助手"}))
+        .await;
+    assert_eq!(status, 200, "{cn}");
+    let cn_id = cn["id"].as_str().unwrap().to_owned();
+    assert_ne!(cn_id, DEFAULT_BOT_ID);
+    assert_eq!(cn["name"], "工作 助手");
+    assert_eq!(cn["default"], false);
+    assert_eq!(cn["model"], "main");
+    assert_ne!(cn["session"], first["session"], "每个 bot 一个主会话");
+
+    // 中文名字生成 `bots/bot/bot.toml`，且只写 id / name / model。
+    let cn_toml = std::fs::read_to_string(gateway.home.join("bots/bot/bot.toml")).unwrap();
+    assert!(cn_toml.contains(&format!("id = \"{cn_id}\"")), "{cn_toml}");
+    assert!(cn_toml.contains("name = \"工作 助手\""), "{cn_toml}");
+    assert!(cn_toml.contains("model = \"main\""), "{cn_toml}");
+    assert!(!cn_toml.contains("sandbox"), "{cn_toml}");
+    assert!(!cn_toml.contains("tidy_up"), "{cn_toml}");
+    assert!(!cn_toml.contains("look_around"), "{cn_toml}");
+
+    // 显式指定用途/模型/沙箱也照常支持。
+    let (status, ledger) = gateway
         .post_json(
             "/v1/bots",
             json!({"name": "ledger", "purpose": "管账\n每月对一次", "model": "job", "sandbox": "read-only"}),
         )
         .await;
-    assert_eq!(status, 200, "{created}");
-    assert_eq!(created["id"], "ledger");
-    assert_eq!(created["default"], false);
-    assert_eq!(created["purpose"], "管账");
-    assert_eq!(created["model"], "job");
-    assert_eq!(created["sandbox"], "read-only");
-    assert_ne!(created["session"], first["session"], "每个 bot 一个主会话");
+    assert_eq!(status, 200, "{ledger}");
+    let ledger_id = ledger["id"].as_str().unwrap().to_owned();
+    assert_eq!(ledger["name"], "ledger");
+    assert_eq!(ledger["purpose"], "管账");
+    assert_eq!(ledger["model"], "job");
+    assert_eq!(ledger["sandbox"], "read-only");
+    let ledger_toml = std::fs::read_to_string(gateway.home.join("bots/ledger/bot.toml")).unwrap();
+    assert!(ledger_toml.contains(&format!("id = \"{ledger_id}\"")));
+
+    // `config.toml` 里不写任何 `[agents.*]`。
     let config = std::fs::read_to_string(gateway.home.join("config.toml")).unwrap();
-    assert!(config.contains("[agents.ledger]"), "{config}");
+    assert!(!config.contains("[agents"), "{config}");
 
     let (_, list) = gateway.get_json("/v1/bots").await;
-    let mut names = ids(&list);
-    names.sort();
-    assert_eq!(names, ["assistant", "ledger"]);
+    let mut got = ids(&list);
+    got.sort();
+    let mut expected = vec![DEFAULT_BOT_ID.to_owned(), cn_id, ledger_id];
+    expected.sort();
+    assert_eq!(got, expected);
 }
 
 #[tokio::test]
-async fn creating_a_bot_refuses_a_taken_name_an_unsafe_name_and_an_unknown_model() {
+async fn creating_a_bot_allows_duplicate_names_and_rejects_invalid_inputs() {
     let gateway = start().await;
-    let (status, _) = gateway
+    // 同名新建允许：生成带 `-2` 后缀的目录与新 uuid。
+    let (status, dup) = gateway
         .post_json("/v1/bots", json!({"name": "assistant"}))
         .await;
-    assert_eq!(status, 409);
-    for bad in ["", "a b", "../x", "名字"] {
+    assert_eq!(status, 200, "{dup}");
+    let dup_id = dup["id"].as_str().unwrap().to_owned();
+    assert_ne!(dup_id, DEFAULT_BOT_ID);
+    assert!(gateway.home.join("bots/assistant-2/bot.toml").is_file());
+
+    for bad in ["", "  ", "bad\nname", &"字".repeat(61)] {
         let (status, body) = gateway.post_json("/v1/bots", json!({"name": bad})).await;
         assert_eq!(status, 400, "{bad:?}：{body}");
     }
@@ -97,38 +130,86 @@ async fn creating_a_bot_refuses_a_taken_name_an_unsafe_name_and_an_unknown_model
     assert!(status >= 400, "未知模型要被配置校验拦下：{status} {body}");
     // 拦下的都没落盘。
     let (_, list) = gateway.get_json("/v1/bots").await;
-    assert_eq!(ids(&list), ["assistant"]);
-    let config = std::fs::read_to_string(gateway.home.join("config.toml")).unwrap();
-    assert!(
-        !config.contains("agents.y") && !config.contains("agents.x"),
-        "{config}"
-    );
+    assert_eq!(ids(&list).len(), 2);
 }
 
 #[tokio::test]
-async fn settings_round_trip_and_an_empty_value_goes_back_to_the_default() {
+async fn renaming_keeps_uuid_and_directory_and_clearing_drops_default_keys() {
     let gateway = start().await;
+    let (status, created) = gateway
+        .post_json("/v1/bots", json!({"name": "Code Helper"}))
+        .await;
+    assert_eq!(status, 200, "{created}");
+    let bot_id = created["id"].as_str().unwrap().to_owned();
+    let dir_path = gateway.home.join("bots/code-helper");
+    assert!(dir_path.join("bot.toml").is_file());
+
+    // 写入 SOUL 验证目录没搬家。
+    let (status, _) = put_json(
+        &gateway,
+        &format!("/v1/bots/{bot_id}/soul"),
+        json!({"text": "代码助手。\n"}),
+    )
+    .await;
+    assert_eq!(status, 200);
+
+    // 改名 + 设 avatar / purpose / model / effort / sandbox。
     let (status, body) = put_json(
         &gateway,
-        "/v1/bots/assistant",
-        json!({"purpose": "家里的总管", "model": "job", "sandbox": "workspace-write"}),
+        &format!("/v1/bots/{bot_id}"),
+        json!({
+            "name": "全新 名字",
+            "avatar": "🦊",
+            "purpose": "家里的总管",
+            "model": "job",
+            "sandbox": "workspace-write"
+        }),
     )
     .await;
     assert_eq!(status, 200, "{body}");
+    assert_eq!(body["id"], bot_id);
+    assert_eq!(body["name"], "全新 名字");
+    assert_eq!(body["avatar"], "🦊");
     assert_eq!(body["purpose"], "家里的总管");
+    assert_eq!(body["model"], "job");
     assert_eq!(body["sandbox"], "workspace-write");
     assert_eq!(body["tidy_up"], true);
     assert_eq!(body["look_around_enabled"], true);
 
-    let (_, body) = put_json(
+    // 目录与 uuid 不因改名变化，SOUL 仍在原目录。
+    assert!(dir_path.join("bot.toml").is_file());
+    assert_eq!(
+        std::fs::read_to_string(dir_path.join("SOUL.md")).unwrap(),
+        "代码助手。\n"
+    );
+
+    // model 必填，给空串报错。
+    let (status, _) = put_json(
         &gateway,
-        "/v1/bots/assistant",
-        json!({"model": "", "sandbox": "full"}),
+        &format!("/v1/bots/{bot_id}"),
+        json!({"model": ""}),
     )
     .await;
-    assert_eq!(body["model"], Value::Null);
+    assert_eq!(status, 400);
+
+    // 把可选键改回默认值后，bot.toml 里只留 id / name / model。
+    let (status, body) = put_json(
+        &gateway,
+        &format!("/v1/bots/{bot_id}"),
+        json!({"avatar": "", "purpose": "", "sandbox": "full"}),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["avatar"], Value::Null);
+    assert_eq!(body["purpose"], Value::Null);
     assert_eq!(body["sandbox"], "full");
-    assert_eq!(body["purpose"], "家里的总管", "没给的不动");
+    let raw = std::fs::read_to_string(dir_path.join("bot.toml")).unwrap();
+    assert!(raw.contains(&format!("id = \"{bot_id}\"")), "{raw}");
+    assert!(raw.contains("name = \"全新 名字\""), "{raw}");
+    assert!(raw.contains("model = \"job\""), "{raw}");
+    assert!(!raw.contains("avatar"), "{raw}");
+    assert!(!raw.contains("instructions"), "{raw}");
+    assert!(!raw.contains("sandbox"), "{raw}");
 
     let (status, _) = put_json(&gateway, "/v1/bots/ghost", json!({"purpose": "x"})).await;
     assert_eq!(status, 404);
@@ -139,16 +220,14 @@ async fn settings_round_trip_and_an_empty_value_goes_back_to_the_default() {
 #[tokio::test]
 async fn soul_is_written_whole_and_a_secret_is_refused() {
     let gateway = start().await;
-    let (status, body) = gateway.get_json("/v1/bots/assistant/files").await;
+    let files_url = format!("/v1/bots/{DEFAULT_BOT_ID}/files");
+    let soul_url = format!("/v1/bots/{DEFAULT_BOT_ID}/soul");
+
+    let (status, body) = gateway.get_json(&files_url).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body, json!({"soul": "", "memory": ""}));
 
-    let (status, body) = put_json(
-        &gateway,
-        "/v1/bots/assistant/soul",
-        json!({"text": "我是管家。\n"}),
-    )
-    .await;
+    let (status, body) = put_json(&gateway, &soul_url, json!({"text": "我是管家。\n"})).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["soul"], "我是管家。\n");
     assert_eq!(
@@ -158,7 +237,7 @@ async fn soul_is_written_whole_and_a_secret_is_refused() {
 
     let (status, _) = put_json(
         &gateway,
-        "/v1/bots/assistant/soul",
+        &soul_url,
         json!({"text": "token sk-abcdefghijklmnopqrstuvwxyz0123456789ABCD"}),
     )
     .await;
@@ -182,9 +261,11 @@ async fn memory_edits_archive_what_they_remove_so_nothing_is_put_back() {
     .unwrap();
     files.restore_missing().unwrap();
 
+    let memory_url = format!("/v1/bots/{DEFAULT_BOT_ID}/memory");
     let edit = |body: Value| {
         let gateway = &gateway;
-        async move { gateway.post_json("/v1/bots/assistant/memory", body).await }
+        let url = &memory_url;
+        async move { gateway.post_json(url, body).await }
     };
 
     let (status, body) = edit(json!({"op": "replace", "line": "2026-12-01 喜欢简短的回复", "text": "2026-12-06 喜欢详细的回复"})).await;
@@ -245,17 +326,20 @@ async fn memory_edits_archive_what_they_remove_so_nothing_is_put_back() {
 #[tokio::test]
 async fn the_activity_of_a_bot_holds_only_what_belongs_to_it() {
     let gateway = start().await;
-    let (status, _) = gateway
+    let (status, created) = gateway
         .post_json("/v1/bots", json!({"name": "ledger"}))
         .await;
-    assert_eq!(status, 200);
+    assert_eq!(status, 200, "{created}");
+    let ledger_id = created["id"].as_str().unwrap().to_owned();
 
-    let (status, mine) = gateway.get_json("/v1/bots/assistant/activity").await;
+    let (status, mine) = gateway
+        .get_json(&format!("/v1/bots/{DEFAULT_BOT_ID}/activity"))
+        .await;
     assert_eq!(status, 200, "{mine}");
     for key in ["asks", "interventions", "workers"] {
         assert_eq!(mine[key], json!([]), "{key}");
     }
-    // 内置的 Tidy-up 与主动看看按 Agent 各算各的。
+    // 内置的 Tidy-up 与主动看看按 bot uuid 各算各的。
     let ids = |activity: &Value| -> Vec<String> {
         activity["automations"]
             .as_array()
@@ -264,24 +348,29 @@ async fn the_activity_of_a_bot_holds_only_what_belongs_to_it() {
             .map(|a| a["id"].as_str().unwrap().to_owned())
             .collect()
     };
-    let (_, theirs) = gateway.get_json("/v1/bots/ledger/activity").await;
+    let (_, theirs) = gateway
+        .get_json(&format!("/v1/bots/{ledger_id}/activity"))
+        .await;
     assert!(
-        ids(&mine).contains(&"tidy-up:assistant".to_owned()),
+        ids(&mine).contains(&format!("tidy-up:{DEFAULT_BOT_ID}")),
         "{mine}"
     );
-    assert!(!ids(&mine).contains(&"tidy-up:ledger".to_owned()), "{mine}");
     assert!(
-        ids(&theirs).contains(&"tidy-up:ledger".to_owned()),
+        !ids(&mine).contains(&format!("tidy-up:{ledger_id}")),
+        "{mine}"
+    );
+    assert!(
+        ids(&theirs).contains(&format!("tidy-up:{ledger_id}")),
         "{theirs}"
     );
     assert!(
-        !ids(&theirs).contains(&"tidy-up:assistant".to_owned()),
+        !ids(&theirs).contains(&format!("tidy-up:{DEFAULT_BOT_ID}")),
         "{theirs}"
     );
     assert!(
         !ids(&theirs)
             .iter()
-            .any(|id| id.starts_with("look-around:assistant")),
+            .any(|id| id.starts_with(&format!("look-around:{DEFAULT_BOT_ID}"))),
         "{theirs}"
     );
 
@@ -293,11 +382,17 @@ async fn the_activity_of_a_bot_holds_only_what_belongs_to_it() {
 /// 提问归哪个 bot 由发起它的会话定（这里是 ledger 的主会话，不是默认的 assistant）。
 #[tokio::test]
 async fn an_open_question_makes_the_asking_bot_wait_for_you_and_sorts_it_first() {
-    let config = komo_gateway::service::test_support::harness::config_toml(
-        "[agents.ledger]\ntools = [\"gate\"]\n",
-    );
-    // `config_toml` 的 `[agents.assistant]` 在 extra 之前；两个 Agent 都在
+    const LEDGER_ID: &str = "019a0000-0000-7000-8000-000000000002";
+    let config = config_toml("");
     let home = Home::with_config(&config);
+    write_bot(
+        home.path(),
+        "ledger",
+        LEDGER_ID,
+        "ledger",
+        "main",
+        "tools = [\"gate\"]\n",
+    );
     let gate = Gate::new();
     home.install_tools(vec![gate.tool()]);
     let llm = FakeLlm::new(vec![vec![
@@ -311,7 +406,7 @@ async fn an_open_question_makes_the_asking_bot_wait_for_you_and_sorts_it_first()
         .as_array()
         .unwrap()
         .iter()
-        .find(|bot| bot["id"] == "ledger")
+        .find(|bot| bot["id"] == LEDGER_ID)
         .expect("ledger 在列表里")["session"]
         .as_str()
         .unwrap()
@@ -350,16 +445,24 @@ async fn an_open_question_makes_the_asking_bot_wait_for_you_and_sorts_it_first()
         .iter()
         .map(|bot| bot["id"].as_str().unwrap())
         .collect();
-    assert_eq!(order, ["ledger", "assistant"], "等你回答的排前面：{list}");
+    assert_eq!(
+        order,
+        [LEDGER_ID, DEFAULT_BOT_ID],
+        "等你回答的排前面：{list}"
+    );
     assert_eq!(list["bots"][0]["status"], "asking");
     assert_eq!(list["bots"][0]["asks"], 1);
     assert_eq!(list["bots"][1]["status"], "idle");
     assert_eq!(list["waiting_count"], 1);
 
-    let (_, mine) = gateway.get_json("/v1/bots/ledger/activity").await;
+    let (_, mine) = gateway
+        .get_json(&format!("/v1/bots/{LEDGER_ID}/activity"))
+        .await;
     assert_eq!(mine["asks"].as_array().unwrap().len(), 1, "{mine}");
     assert_eq!(mine["asks"][0]["question"]["body"], "要不要现在回滚？");
-    let (_, other) = gateway.get_json("/v1/bots/assistant/activity").await;
+    let (_, other) = gateway
+        .get_json(&format!("/v1/bots/{DEFAULT_BOT_ID}/activity"))
+        .await;
     assert_eq!(other["asks"], json!([]), "别的 bot 的面板里没有它：{other}");
 
     // 答复（主人这一侧）之后不再等你。
@@ -373,4 +476,382 @@ async fn an_open_question_makes_the_asking_bot_wait_for_you_and_sorts_it_first()
     let (_, list) = gateway.get_json("/v1/bots").await;
     assert_eq!(list["waiting_count"], 0, "{list}");
     gate.release();
+}
+
+#[tokio::test]
+async fn startup_migration_rewrites_config_files_dbs_and_hindsight_idempotently() {
+    use async_trait::async_trait;
+    use jiff::Timestamp;
+    use komo_gateway::memory::{Backend, BackendError, Fact, Page, Retain, Scopes};
+    use komo_kernel::cron::{
+        CronFiring, CronJob, FiringStatus, JobStatus, NotifyPolicy, OverlapPolicy, TimeZone,
+        Trigger,
+    };
+    use komo_kernel::durable::storage::{DocumentCreate, SessionQuery};
+    use komo_kernel::durable::{
+        ConversationRecord, DocumentAddress, DocumentId, DocumentScope, SessionKind, SessionRecord,
+        Storage, StorageWrite,
+    };
+    use komo_kernel::traits::{CronRepo, SuggestionRepo};
+    use komo_kernel::types::ids::{CronJobId, SessionId};
+    use komo_store::durable::TursoStorage;
+    use komo_store::{Db, TursoAutomationRepo, TursoSuggestionRepo};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct MockMemory {
+        rewrites: Mutex<Vec<(String, String)>>,
+    }
+
+    #[async_trait]
+    impl Backend for MockMemory {
+        fn name(&self) -> &str {
+            "mock"
+        }
+        async fn recall(&self, _: &str, _: &Scopes, _: u32) -> Result<Vec<Fact>, BackendError> {
+            Ok(vec![])
+        }
+        async fn retain(&self, _: &Retain<'_>) -> Result<(), BackendError> {
+            Ok(())
+        }
+        async fn list(&self, _: &str, _: u32, _: u32) -> Result<Page, BackendError> {
+            Ok(Page::default())
+        }
+        async fn rewrite_tag(&self, old: &str, new: &str) -> Result<usize, BackendError> {
+            self.rewrites
+                .lock()
+                .unwrap()
+                .push((old.to_owned(), new.to_owned()));
+            Ok(if old.ends_with(":assistant") { 3 } else { 0 })
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home_path = tmp.path().to_path_buf();
+
+    let legacy_cfg = r#"default_agent = "assistant"
+
+[models]
+default = "job"
+main = "main"
+
+[model.main]
+type = "completion"
+api_backend = "responses"
+base_url = "https://llm.example.com/v1"
+model = "gpt-test"
+api_key_env = "KOMO_LLM_API_KEY"
+
+[model.job]
+type = "completion"
+api_backend = "responses"
+base_url = "https://jobs.example.com/v1"
+model = "job-model"
+api_key_env = "KOMO_LLM_API_KEY"
+
+[execution]
+call_timeout_secs = 42
+max_cost_usd = 5.0
+daily_cost_usd = 10.0
+
+[memory]
+enabled = false
+
+[agents.assistant]
+instructions = "老管家指令"
+
+[agents.research]
+model = "job"
+sandbox = "read-only"
+tidy_up = false
+"#;
+    std::fs::write(home_path.join("config.toml"), legacy_cfg).unwrap();
+    std::fs::write(home_path.join(".env"), "KOMO_LLM_API_KEY=test-key\n").unwrap();
+    std::fs::create_dir_all(home_path.join("agents/assistant/memory")).unwrap();
+    std::fs::create_dir_all(home_path.join("agents/research/memory")).unwrap();
+    std::fs::write(home_path.join("agents/assistant/SOUL.md"), "SOUL-A").unwrap();
+    std::fs::write(home_path.join("agents/assistant/MEMORY.md"), "MEM-A").unwrap();
+    std::fs::write(
+        home_path.join("agents/assistant/memory/.tidy-up.json"),
+        "{\"failures\":1}",
+    )
+    .unwrap();
+    std::fs::write(home_path.join("agents/research/memory/topic.md"), "T").unwrap();
+
+    // Seed durable.db with session, komo.agent doc, and retired komo.agent_cost doc.
+    let conv_id = komo_kernel::durable::ConversationId::from(2);
+    let cost_addr = DocumentAddress {
+        kind: "komo.agent_cost".into(),
+        scope: DocumentScope::Session,
+        key: Some("assistant:2026-12-01".into()),
+    };
+    {
+        let storage = TursoStorage::open(&home_path).await.unwrap();
+        let mut session = SessionRecord::new("s-legacy", conv_id);
+        session.kind = SessionKind::Cron;
+        session.agent = Some("assistant".into());
+        session.source = Some("cron:look-around:assistant".into());
+        storage
+            .commit(&[
+                StorageWrite::Conversation(
+                    ConversationRecord::root(conv_id).in_session("s-legacy"),
+                ),
+                StorageWrite::Session(session),
+                StorageWrite::DocumentCreate(DocumentCreate {
+                    id: DocumentId::from(10),
+                    address: DocumentAddress {
+                        kind: "komo.agent".into(),
+                        scope: DocumentScope::Conversation {
+                            conversation: conv_id,
+                        },
+                        key: None,
+                    },
+                    version: 1,
+                    value: json!({ "agent": "assistant" }),
+                }),
+                StorageWrite::DocumentCreate(DocumentCreate {
+                    id: DocumentId::from(11),
+                    address: cost_addr.clone(),
+                    version: 1,
+                    value: json!({ "spentUsd": 1.25 }),
+                }),
+            ])
+            .await
+            .unwrap();
+        storage.close().await.unwrap();
+    }
+
+    // Seed aux.db with look-around:assistant automation, cron firing, and suggestion.
+    let now = Timestamp::now();
+    {
+        let db = Db::connect(&home_path.join("aux.db")).await.unwrap();
+        let cron_repo = TursoAutomationRepo::new(db.clone());
+        cron_repo
+            .put(CronJob {
+                id: CronJobId::from_raw("look-around:assistant"),
+                name: "主动看看".into(),
+                item: None,
+                version: 1,
+                trigger: Trigger::Cron {
+                    expr: "0 9,18 * * *".into(),
+                    tz: TimeZone::utc(),
+                },
+                prompt: "look around".into(),
+                command: None,
+                workdir: None,
+                overlap: OverlapPolicy::Skip,
+                model: None,
+                effort: None,
+                skills: vec![],
+                max_rounds: None,
+                notify: NotifyPolicy::Never,
+                status: JobStatus::Active,
+                next_run_at: Some(now),
+                last_error: None,
+            })
+            .await
+            .unwrap();
+        cron_repo
+            .claim_firing(CronFiring {
+                job: CronJobId::from_raw("look-around:assistant"),
+                job_version: 1,
+                scheduled_at: now,
+                prompt: "prompt".into(),
+                session: Some(SessionId::from_raw("s-legacy")),
+                run: None,
+                status: FiringStatus::Queued,
+                error: None,
+            })
+            .await
+            .unwrap();
+        let sug_repo = TursoSuggestionRepo::new(db.clone());
+        sug_repo
+            .add(
+                "sug-rk-1",
+                "assistant",
+                "run-1",
+                "标题",
+                "原因",
+                "问题",
+                None,
+                None,
+                3,
+                now,
+            )
+            .await
+            .unwrap();
+        drop(cron_repo);
+        drop(sug_repo);
+        drop(db);
+    }
+
+    let mock_memory = Arc::new(MockMemory::default());
+    let mut first = GatewayBuilder::new(legacy_cfg)
+        .at(&home_path)
+        .fake_llm(FakeLlm::finisher("好"))
+        .memory_backend(Arc::clone(&mock_memory) as Arc<dyn Backend>)
+        .start()
+        .await;
+
+    // 1. 备份与目录
+    let backups: Vec<_> = std::fs::read_dir(home_path.join("backups"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .collect();
+    assert_eq!(backups.len(), 1, "只应建立一次备份");
+    let backup_dir = backups[0].path();
+    assert!(backup_dir.join("config.toml").is_file());
+    assert!(backup_dir.join("durable.db").is_file());
+    assert!(backup_dir.join("aux.db").is_file());
+    assert!(!home_path.join("agents").exists());
+
+    // 2. 新 bot.toml 与 config.toml 清理
+    let (_, bots) = first.get_json("/v1/bots").await;
+    let bot_arr = bots["bots"].as_array().unwrap();
+    assert_eq!(bot_arr.len(), 2, "{bots}");
+    let assistant_id = bot_arr.iter().find(|b| b["name"] == "assistant").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let research_id = bot_arr.iter().find(|b| b["name"] == "research").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let cfg_after = std::fs::read_to_string(home_path.join("config.toml")).unwrap();
+    assert!(
+        cfg_after.contains(&format!("default_bot = \"{assistant_id}\"")),
+        "{cfg_after}"
+    );
+    assert!(!cfg_after.contains("default_agent"));
+    assert!(!cfg_after.contains("[agents"));
+    assert!(!cfg_after.contains("[models]"));
+    assert!(!cfg_after.contains("max_cost_usd"));
+    assert!(!cfg_after.contains("daily_cost_usd"));
+    assert!(cfg_after.contains("call_timeout_secs = 42"));
+
+    let assistant_toml =
+        std::fs::read_to_string(home_path.join("bots/assistant/bot.toml")).unwrap();
+    assert!(assistant_toml.contains(&format!("id = \"{assistant_id}\"")));
+    assert!(assistant_toml.contains("model = \"main\""));
+    assert!(assistant_toml.contains("instructions = \"老管家指令\""));
+    assert!(!assistant_toml.contains("sandbox"));
+    assert!(!assistant_toml.contains("tidy_up"));
+
+    assert_eq!(
+        std::fs::read_to_string(home_path.join("bots/assistant/SOUL.md")).unwrap(),
+        "SOUL-A"
+    );
+    assert_eq!(
+        std::fs::read_to_string(home_path.join("bots/research/memory/topic.md")).unwrap(),
+        "T"
+    );
+
+    // 3. durable.db 引用全部改写，agent_cost 已退役
+    let core = first.state().core().unwrap();
+    let session_row = core.storage.session("s-legacy").await.unwrap().unwrap();
+    assert_eq!(session_row.agent.as_deref(), Some(assistant_id.as_str()));
+    assert_eq!(
+        session_row.source.as_deref(),
+        Some(format!("cron:look-around:{assistant_id}").as_str())
+    );
+    let agent_doc_val = core
+        .storage
+        .find_document(&DocumentAddress {
+            kind: "komo.agent".into(),
+            scope: DocumentScope::Conversation {
+                conversation: conv_id,
+            },
+            key: None,
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(agent_doc_val.value["agent"], assistant_id);
+    assert!(
+        core.storage
+            .find_document(&cost_addr)
+            .await
+            .unwrap()
+            .is_none(),
+        "komo.agent_cost 应退役"
+    );
+
+    // 4. aux.db + Hindsight 标签改写
+    let (_, automations) = first.get_json("/v1/automations").await;
+    assert!(
+        automations["automations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["id"] == format!("look-around:{assistant_id}")),
+        "{automations}"
+    );
+    let firings = first
+        .state()
+        .cron
+        .firings(
+            &CronJobId::from_raw(format!("look-around:{assistant_id}")),
+            10,
+        )
+        .await
+        .unwrap();
+    assert_eq!(firings.len(), 1);
+    let (_, sug_resp) = first.get_json("/v1/suggestions").await;
+    let sug = &sug_resp["suggestions"].as_array().unwrap()[0];
+    assert_eq!(sug["agent"], assistant_id);
+
+    let rewrites = mock_memory.rewrites.lock().unwrap().clone();
+    assert!(rewrites.contains(&(
+        "scope:agent:assistant".into(),
+        format!("scope:agent:{assistant_id}")
+    )));
+    assert!(rewrites.contains(&(
+        "scope:agent:research".into(),
+        format!("scope:agent:{research_id}")
+    )));
+    assert!(!home_path.join("runtime/bot-migration.json").exists());
+
+    first.stop().await;
+
+    // 5. 第二次启动幂等：不重建备份、不再调 Hindsight、配置和 bot UUID 原样保留。
+    mock_memory.rewrites.lock().unwrap().clear();
+    let cfg_disk = std::fs::read_to_string(home_path.join("config.toml")).unwrap();
+    let mut second = GatewayBuilder::new(&cfg_disk)
+        .at(&home_path)
+        .fake_llm(FakeLlm::finisher("好"))
+        .memory_backend(Arc::clone(&mock_memory) as Arc<dyn Backend>)
+        .start()
+        .await;
+    let backups_after: Vec<_> = std::fs::read_dir(home_path.join("backups"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .collect();
+    assert_eq!(backups_after.len(), 1, "幂等重跑不得新建备份");
+    assert!(mock_memory.rewrites.lock().unwrap().is_empty());
+    let (_, bots_2) = second.get_json("/v1/bots").await;
+    assert_eq!(
+        bots_2["bots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["name"] == "assistant")
+            .unwrap()["id"],
+        assistant_id
+    );
+    let sessions = second
+        .state()
+        .core()
+        .unwrap()
+        .storage
+        .scan_sessions(&SessionQuery::default(), 20, None)
+        .await
+        .unwrap();
+    assert!(
+        sessions
+            .items
+            .iter()
+            .any(|s| s.id == "s-legacy" && s.agent.as_deref() == Some(assistant_id.as_str()))
+    );
+    second.stop().await;
 }

@@ -420,12 +420,16 @@ async fn a_run_is_told_why_its_mcp_server_is_missing() {
         &missing.display().to_string(),
         &[],
         r#"exposure = "direct""#,
-    )
-    .replace(
-        "[agents.assistant]\n",
-        "[agents.assistant]\ntools = [\"read\", \"codemode\", \"mcp__demo__echo\"]\n",
     );
     std::fs::write(home.path().join("config.toml"), config).unwrap();
+    komo_gateway::service::test_support::write_bot(
+        home.path(),
+        "assistant",
+        komo_gateway::service::test_support::DEFAULT_BOT_ID,
+        "assistant",
+        "main",
+        "tools = [\"read\", \"codemode\", \"mcp__demo__echo\"]\n",
+    );
     let llm = echo_twice();
     let gw = home.start(Arc::clone(&llm)).await;
     let session = gw.open_session().await;

@@ -2,8 +2,7 @@
 //!
 //! 一分钟的节拍太密，十分钟扫一次：Agent 开着 `tidy_up`、距上次整理满一天、没有会话在忙（没有在跑的 Run、
 //! 收件箱空、不在压缩）才跑。**这个 Run 没有工具**：一次不带工具的模型请求（同起标题那一条路），输入由
-//! Gateway 装配，模型只回一个 JSON 数组，校验与应用在 [`crate::bot_files::tidy`]。花费记进这个 Agent 当天
-//! 的累计（`komo.agent_cost`，同 Run 的记账）；当天已到 `daily_cost_usd` 上限就跳过这一次，不算失败。
+//! 每天的 Tidy-up 会话不限成本上限。
 //!
 //! 状态（上次几点、连续失败几次、整理后 `MEMORY.md` 的哈希）放在 `{bot_dir}/memory/.tidy-up.json`。
 //! 连续失败 10 次（回的不是合法 JSON，或操作全被跳过）自动写 `[agents.<id>] tidy_up = false`，并在主会话里
@@ -20,7 +19,6 @@ use komo_kernel::traits::{LlmClient as _, SessionEvents as _, Shutdown};
 use komo_kernel::types::digest::ContentHash;
 use komo_kernel::types::ids::{RunId, SessionId};
 use komo_kernel::types::turn::{ReplayMessage, Role, RoundInput, TurnRequest};
-use komo_runtime::durable::harness::cost;
 use komo_runtime::durable::memory::DurableSessionEvents;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -29,7 +27,7 @@ use super::super::DurableCore;
 use super::super::chats::say::{Say, SaySource};
 use super::super::sessions::tree::busy_reason;
 use crate::bot_files::tidy::{self, Material};
-use crate::bot_files::{BotFiles, bot_dir};
+use crate::bot_files::{BotFiles, bot_dir_of};
 use crate::service::state::GatewayState;
 
 const TICK: Duration = Duration::from_secs(600);
@@ -85,12 +83,13 @@ pub(crate) fn today(state: &GatewayState) -> jiff::civil::Date {
 }
 
 fn files_of(state: &GatewayState, agent: &str) -> BotFiles {
-    BotFiles::new(bot_dir(&state.snapshot().start_only.data_dir, agent))
+    BotFiles::new(bot_dir_of(&state.snapshot(), agent))
 }
 
-/// 内置项在 `automation list` 里的样子：每个开着 Tidy-up 的 Agent 一行。
+/// 内置项在 `automation list` 里的样子：每个开着 Tidy-up 的 bot 一行。
 pub(crate) struct Listed {
     pub agent: String,
+    pub name: String,
     /// 最早的下一次：上次整理后满一天的那个时刻。**只有这个时刻还在将来时才有**——没整理过、或已经
     /// 过了这个时刻时，什么时候跑要看 Agent 什么时候空闲（每 10 分钟看一次），算不出准确时刻，就是
     /// `None`（列表里只写"每天一次，Agent 空闲时"，不编一个时间）。
@@ -108,6 +107,7 @@ pub(crate) fn listed(state: &GatewayState) -> Vec<Listed> {
             let last = load_state(&files_of(state, &profile.id)).last_run_ms;
             Listed {
                 agent: profile.id.clone(),
+                name: profile.name.clone(),
                 next_ms: earliest_next(last, now_ms(state)),
             }
         })
@@ -219,21 +219,6 @@ pub(crate) async fn run_once(
         return Ok("上次整理以后没有新对话，MEMORY.md 也没变".into());
     }
 
-    let core = state.core().map_err(|e| e.to_string())?;
-    let daily_cap = profile
-        .daily_cost_usd
-        .unwrap_or(config.execution.daily_cost_usd);
-    if daily_cap > 0.0
-        && cost::load_daily_cost(&*core.storage, agent, now)
-            .await
-            .map_err(|e| e.to_string())?
-            >= daily_cap
-    {
-        saved.last_run_ms = now;
-        save_state(&files, &saved);
-        return Ok("今天的 daily_cost_usd 已到上限，跳过这一次".into());
-    }
-
     let topics = files.topics().map_err(|e| e.to_string())?;
     let archive = std::fs::read_to_string(files.archive_path()).unwrap_or_default();
     let input = tidy::input(&Material {
@@ -301,10 +286,9 @@ async fn ask_model(
     agent: &str,
     input: String,
 ) -> Result<String, String> {
-    let model = match profile.model.as_deref() {
-        Some(alias) => state.completion_model(alias).map_err(|e| e.0.message)?,
-        None => state.snapshot().model.clone(),
-    };
+    let model = state
+        .completion_model(&profile.model)
+        .unwrap_or_else(|_| state.snapshot().model.clone());
     let request = TurnRequest {
         session: SessionId::from_raw(format!("tidy-up:{agent}")),
         run: RunId::from_raw(format!("tidy-up:{agent}:{}", now_ms(state))),
@@ -337,23 +321,6 @@ async fn ask_model(
     )
     .await
     .map_err(|error| error.to_string())?;
-    if let Some(spent) = model
-        .price
-        .as_ref()
-        .and_then(|price| price.cost_usd(&round.usage))
-        && let Ok(core) = state.core()
-    {
-        let (agent, now) = (agent.to_owned(), now_ms(state));
-        let charged = core
-            .engine
-            .commit(move |tx| {
-                Box::pin(async move { cost::add_daily_cost(tx, &agent, spent, now).await })
-            })
-            .await;
-        if let Err(error) = charged {
-            tracing::warn!(%error, "Tidy-up 的花费没记进当天累计");
-        }
-    }
     Ok(round.text.unwrap_or_default())
 }
 
@@ -406,7 +373,7 @@ async fn say_off(state: &Arc<GatewayState>, agent: &str) {
     }
 }
 
-/// `komo tidy-up set --on|--off`：改 `[agents.<id>] tidy_up`，热重载生效。
+/// `komo tidy-up set --on|--off`：改 `bot.toml` 里的 `tidy_up`，热重载生效。
 pub(crate) async fn set_enabled(
     state: &Arc<GatewayState>,
     agent: &str,
@@ -414,15 +381,17 @@ pub(crate) async fn set_enabled(
 ) -> Result<(), String> {
     let holder = &state.config;
     let _writing = holder.edit_lock().lock().await;
-    let (config, env) = holder.read_texts().map_err(|e| e.to_string())?;
-    let next =
-        komo_config::set_agent_tidy_up(&config, agent, enabled).map_err(|e| e.to_string())?;
-    holder.check_texts(&next, &env).map_err(|e| e.to_string())?;
-    holder
-        .write_texts(Some(&next), None)
-        .map_err(|e| e.to_string())?;
+    let snapshot = holder.current();
+    let profile = snapshot
+        .agent
+        .get(agent)
+        .ok_or_else(|| format!("找不到 bot `{agent}`"))?;
+    let path = komo_config::bot_toml_path(&snapshot.start_only.data_dir, profile);
+    let current = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let next = komo_config::set_bot_tidy_up_text(&current, enabled).map_err(|e| e.to_string())?;
+    std::fs::write(&path, &next).map_err(|e| e.to_string())?;
     if let Err(failure) = crate::reload::reload(state).await {
-        if let Err(error) = holder.write_texts(Some(&config), None) {
+        if let Err(error) = std::fs::write(&path, &current) {
             tracing::error!(%error, "改 tidy_up 后重载失败，写回原文也失败了");
         }
         return Err(format!("{failure:?}"));
@@ -535,14 +504,14 @@ mod tests {
 
     use super::*;
     use crate::service::test_support::harness::{FakeLlm, events_of, text_round};
-    use crate::service::test_support::{TestGateway, config_toml};
+    use crate::service::test_support::{DEFAULT_BOT_ID, TestGateway, config_toml};
 
     async fn gateway(llm: Arc<FakeLlm>) -> TestGateway {
         TestGateway::with(&config_toml(""), llm).await
     }
 
     fn files(gateway: &TestGateway) -> BotFiles {
-        files_of(gateway.state(), "assistant")
+        files_of(gateway.state(), DEFAULT_BOT_ID)
     }
 
     fn memory(lines: &[&str]) -> String {
@@ -568,7 +537,9 @@ mod tests {
         let files = files(&gateway);
         crate::bot_files::atomic_write(&files.memory_path(), &text).unwrap();
 
-        let outcome = run_once(gateway.state(), "assistant", true).await.unwrap();
+        let outcome = run_once(gateway.state(), DEFAULT_BOT_ID, true)
+            .await
+            .unwrap();
 
         assert!(outcome.contains("退休 1 行"), "{outcome}");
         assert_eq!(
@@ -611,24 +582,24 @@ mod tests {
         )
         .unwrap();
         let state = gateway.state();
-        assert!(state.snapshot().agent.get("assistant").unwrap().tidy_up);
+        assert!(state.snapshot().agent.get(DEFAULT_BOT_ID).unwrap().tidy_up);
 
         for round in 1..MAX_FAILURES {
-            let error = run_once(state, "assistant", true).await.unwrap_err();
+            let error = run_once(state, DEFAULT_BOT_ID, true).await.unwrap_err();
             assert!(error.contains("用不了"), "{error}");
             assert_eq!(load_state(&files).failures, round);
             assert!(
-                state.snapshot().agent.get("assistant").unwrap().tidy_up,
+                state.snapshot().agent.get(DEFAULT_BOT_ID).unwrap().tidy_up,
                 "第 {round} 次还开着"
             );
         }
-        run_once(state, "assistant", true).await.unwrap_err();
+        run_once(state, DEFAULT_BOT_ID, true).await.unwrap_err();
 
-        assert!(!state.snapshot().agent.get("assistant").unwrap().tidy_up);
+        assert!(!state.snapshot().agent.get(DEFAULT_BOT_ID).unwrap().tidy_up);
         let (main, _) = state
             .core()
             .unwrap()
-            .main_session("assistant")
+            .main_session(DEFAULT_BOT_ID)
             .await
             .unwrap();
         let log = events_of(state, &SessionId::from_raw(main.id)).await;
@@ -650,12 +621,14 @@ mod tests {
         let files = files(&gateway);
         crate::bot_files::atomic_write(&files.memory_path(), &text).unwrap();
 
-        run_once(gateway.state(), "assistant", true)
+        run_once(gateway.state(), DEFAULT_BOT_ID, true)
             .await
             .unwrap_err();
         assert_eq!(load_state(&files).failures, 1);
 
-        let outcome = run_once(gateway.state(), "assistant", true).await.unwrap();
+        let outcome = run_once(gateway.state(), DEFAULT_BOT_ID, true)
+            .await
+            .unwrap();
         assert!(outcome.contains("没有要改的"), "{outcome}");
         assert_eq!(load_state(&files).failures, 0, "成功把连续失败清零");
         assert_eq!(files.read_memory().unwrap(), text);
@@ -668,15 +641,15 @@ mod tests {
 
         let listed = listed(state);
         assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].agent, "assistant");
+        assert_eq!(listed[0].agent, DEFAULT_BOT_ID);
         assert_eq!(
             listed[0].next_ms, None,
             "没整理过：什么时候跑看 Agent 何时空闲，不编时刻"
         );
 
-        set_enabled(state, "assistant", false).await.unwrap();
+        set_enabled(state, DEFAULT_BOT_ID, false).await.unwrap();
         assert!(self::listed(state).is_empty());
-        set_enabled(state, "assistant", true).await.unwrap();
+        set_enabled(state, DEFAULT_BOT_ID, true).await.unwrap();
         assert_eq!(self::listed(state).len(), 1);
         assert!(
             set_enabled(state, "ghost", false)
@@ -722,57 +695,5 @@ mod tests {
         );
         let listed = listed(state);
         assert_eq!(listed[0].next_ms, Some(last + INTERVAL_MS));
-    }
-
-    fn priced(extra_agent: &str) -> String {
-        config_toml("")
-            .replace(
-                "api_key_env = \"KOMO_LLM_API_KEY\"",
-                "api_key_env = \"KOMO_LLM_API_KEY\"\nprice = { input = 3.0, output = 15.0 }",
-            )
-            .replace(
-                "[agents.assistant]",
-                &format!("[agents.assistant]\n{extra_agent}"),
-            )
-    }
-
-    #[tokio::test]
-    async fn the_spend_lands_in_the_agents_daily_cost_and_a_capped_day_skips_without_failing() {
-        let text = memory(&["2026-12-05 a", "2026-12-04 b"]);
-        let mut round = text_round(1, "[]").unwrap();
-        round.usage = komo_kernel::types::model::TokenUsage {
-            input: Some(1_000_000),
-            output: Some(100_000),
-            ..Default::default()
-        };
-        let price = komo_kernel::types::model::ModelPrice {
-            input: 3.0,
-            cached_input: None,
-            cache_write: None,
-            output: 15.0,
-        };
-        let expected = price.cost_usd(&round.usage).unwrap();
-        let llm = FakeLlm::new(vec![vec![Ok(round)]]);
-        let gateway = TestGateway::with(&priced("daily_cost_usd = 1.0"), Arc::clone(&llm)).await;
-        let state = gateway.state();
-        let files = files(&gateway);
-        crate::bot_files::atomic_write(&files.memory_path(), &text).unwrap();
-        let storage = &state.core().unwrap().storage;
-        let now = now_ms(state);
-
-        run_once(state, "assistant", true).await.unwrap();
-        let spent = cost::load_daily_cost(&**storage, "assistant", now)
-            .await
-            .unwrap();
-        assert!((spent - expected).abs() < 1e-9, "{spent} vs {expected}");
-        assert!(spent > 1.0, "这一次就超了上限：{spent}");
-
-        // 当天已到上限：不问模型、不算失败，这一天就过去了。
-        let outcome = run_once(state, "assistant", true).await.unwrap();
-        assert!(outcome.contains("daily_cost_usd"), "{outcome}");
-        assert_eq!(llm.requests.lock().unwrap().len(), 1);
-        let saved = load_state(&files);
-        assert_eq!(saved.failures, 0);
-        assert!(now_ms(state) - saved.last_run_ms < INTERVAL_MS);
     }
 }

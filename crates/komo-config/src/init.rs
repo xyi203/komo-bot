@@ -66,12 +66,42 @@ pub fn init_home(home: &Path) -> Result<InitReport, InitError> {
     }
 
     let env_created = create_env(&sources.env)?;
+    let bot_id = default_bot_id(&sources.config);
+    write_default_bot(home, &bot_id)?;
     Ok(InitReport {
         home: home.to_path_buf(),
         config: sources.config,
         env: sources.env,
         env_created,
     })
+}
+
+fn default_bot_id(config_path: &Path) -> String {
+    std::fs::read_to_string(config_path)
+        .ok()
+        .and_then(|text| {
+            text.lines()
+                .find_map(|line| line.strip_prefix("default_bot = \""))
+                .and_then(|rest| rest.strip_suffix('"'))
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| komo_kernel::types::ids::uuid_v7_at(jiff::Timestamp::now()).to_string())
+}
+
+fn write_default_bot(home: &Path, bot_id: &str) -> Result<(), InitError> {
+    let dir = home.join("bots").join("assistant");
+    std::fs::create_dir_all(&dir).map_err(io_error(&dir))?;
+    let path = dir.join("bot.toml");
+    if path.exists() {
+        return Ok(());
+    }
+    let body = format!(
+        "id = \"{bot_id}\"\n\
+         name = \"assistant\"\n\
+         model = \"chat\"\n\
+         instructions = \"你是我的个人助手，回答用中文，简洁直接。\"\n"
+    );
+    std::fs::write(&path, body).map_err(io_error(&path))
 }
 
 /// 建权限 600 的 `.env` 模板；已存在就不碰（返回 `false`）。
@@ -95,18 +125,16 @@ fn create_env(path: &Path) -> Result<bool, InitError> {
     }
 }
 
-/// 最小 `config.toml`。`default_agent` 与 `[agents.assistant]` 必须在文件最前面：写在任何
+/// 最小 `config.toml`。`default_bot` 必须在文件最前面：写在任何
 /// `[表]` 之后的顶层键会落进那张表里（TOML 的规则），变成"不认识的键"。
 pub fn config_template() -> String {
+    let bot_id = komo_kernel::types::ids::uuid_v7_at(jiff::Timestamp::now()).to_string();
     format!(
         r#"# komo 配置（`komo init` 生成）。保存后 Gateway 自动热重载；改完先 `komo config check`。
-# 完整说明：docs/komo_bot.md §3（配置）、§4（助手）。凭证不写在这里，写在同目录的 .env。
+# 完整说明：docs/komo_bot.md §3（配置）、docs/lean.md §9.8（bot 目录）。凭证写在同目录的 .env。
 
-# 没有归属的入口（TUI、CLI、Cron）走哪个助手。这两项要留在文件最前面。
-default_agent = "assistant"
-
-[agents.assistant]
-instructions = "你是我的个人助手，回答用中文，简洁直接。"
+# 没有归属的入口（CLI、Automation、Telegram）走哪个 bot。这一行留在文件最前面。
+default_bot = "{bot_id}"
 
 # 模型服务：换成你实际用的。api_backend 可选 responses / chat_completions / anthropic_messages。
 [model_providers.default]
@@ -115,14 +143,11 @@ api_backend = "responses"
 env_key = "{API_KEY_VARIABLE}"          # 凭证在 .env 里的变量名
 # timeout_secs = 120  # 等待响应头或正文多久没收到数据算超时；连续 3 次零字节超时停止重试
 
-# 对话模型：model 换成服务提供的模型名；effort 不写就用模型默认。
+# 对话模型：model 换成服务提供的模型名；effort 不写就用模型默认。每个 bot 在各自的 bots/<slug>/bot.toml 指定 model。
 [model.chat]
 type = "completion"
 model_provider = "default"
 model = "gpt-5"
-
-[models]
-default = "chat"
 
 # 记忆交给 Hindsight（自建服务）：写上地址就开，不写记忆功能关闭。
 # [memory.hindsight]
@@ -180,8 +205,10 @@ mod tests {
 
         let holder = ConfigHolder::load(&LoadOptions::at(home.path())).expect("装得上");
         let snapshot = holder.current();
-        assert_eq!(snapshot.agent.default_agent, "assistant");
-        assert!(snapshot.agent.get("assistant").is_some());
+        let default_bot = snapshot.agent.default_bot.clone();
+        assert!(!default_bot.is_empty());
+        assert_eq!(snapshot.agent.default_profile().name, "assistant");
+        assert!(home.path().join("bots/assistant/bot.toml").exists());
         assert_eq!(snapshot.model.model, "gpt-5");
         assert_eq!(snapshot.model.api_key_env, API_KEY_VARIABLE);
         assert!(
@@ -270,7 +297,7 @@ mod tests {
         assert!(report.config.exists() && report.env.exists());
     }
 
-    /// 顶层键在任何表之前：`default_agent` 与 `[agents.assistant]` 是文件里最前面的两项。
+    /// 顶层键在任何表之前：`default_bot` 在任何表之前。
     #[test]
     fn the_agent_declaration_comes_before_every_other_table() {
         let text = config_template();
@@ -278,15 +305,10 @@ mod tests {
             .lines()
             .position(|line| line.starts_with('['))
             .expect("有表");
-        let default_agent = text
+        let default_bot = text
             .lines()
-            .position(|line| line.starts_with("default_agent"))
-            .expect("有 default_agent");
-        let agents = text
-            .lines()
-            .position(|line| line.starts_with("[agents.assistant]"))
-            .expect("有 agents.assistant");
-        assert!(default_agent < first_table);
-        assert_eq!(first_table, agents);
+            .position(|line| line.starts_with("default_bot"))
+            .expect("有 default_bot");
+        assert!(default_bot < first_table);
     }
 }

@@ -12,18 +12,32 @@ use crate::harness::*;
 
 /// 默认的 `assistant`（共享记忆）、`helper`（私有）、`quiet`（关了记忆）。
 fn config() -> String {
-    memory_config().replace(
-        "[agents.assistant]",
-        "[agents.assistant]\n\n[agents.helper]\nmemory = \"private\"\n\n\
-         [agents.quiet]\nmemory = \"off\"",
-    )
+    memory_config()
 }
 
 async fn start(replies: usize) -> TestGateway {
     let scripts = (0..replies)
         .map(|_| vec![text_round(1, "好的。")])
         .collect();
+    let home = Home::with_config(&config());
+    komo_gateway::service::test_support::write_bot(
+        home.path(),
+        "helper",
+        HELPER_ID,
+        "helper",
+        "main",
+        "memory = \"private\"\n",
+    );
+    komo_gateway::service::test_support::write_bot(
+        home.path(),
+        "quiet",
+        QUIET_ID,
+        "quiet",
+        "main",
+        "memory = \"off\"\n",
+    );
     super::gateway(&config())
+        .at(home.path())
         .scripted(ScriptedLlm::new(scripts))
         .start()
         .await
@@ -283,7 +297,7 @@ async fn a_private_or_off_session_cannot_see_or_change_items() {
     )
     .await;
     let core = komo_gateway::service::test_support::driver_stream::core(&gateway);
-    for agent in ["helper", "quiet"] {
+    for agent in [HELPER_ID, QUIET_ID] {
         let session = SessionId::from_raw(core.main_session(agent).await.unwrap().0.id);
         let (status, body) = gateway
             .get_json(&format!("/v1/matters?session={session}"))
@@ -309,7 +323,7 @@ async fn a_private_or_off_session_cannot_see_or_change_items() {
         assert_eq!(status, 403, "{agent}：{body}");
     }
     // 共享记忆的默认 Agent 照常看得到。
-    let assistant = SessionId::from_raw(core.main_session("assistant").await.unwrap().0.id);
+    let assistant = SessionId::from_raw(core.main_session(ASSISTANT_ID).await.unwrap().0.id);
     let (status, body) = gateway
         .get_json(&format!("/v1/matters?session={assistant}"))
         .await;

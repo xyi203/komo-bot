@@ -45,7 +45,6 @@ export type { CreateSessionRequest } from "./CreateSessionRequest";
 export type { CronFiring } from "./CronFiring";
 export type { CronJob } from "./CronJob";
 export type { CronJobId } from "./CronJobId";
-export type { DefaultModelRequest } from "./DefaultModelRequest";
 export type { DeleteSessionRequest } from "./DeleteSessionRequest";
 export type { DeviceTokenRequest } from "./DeviceTokenRequest";
 export type { DeviceTokenResponse } from "./DeviceTokenResponse";

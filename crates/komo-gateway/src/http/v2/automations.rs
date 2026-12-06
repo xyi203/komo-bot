@@ -183,7 +183,7 @@ fn tidy_summary(listed: tidy_up::Listed) -> AutomationSummary {
     AutomationSummary {
         id: format!("tidy-up:{}", listed.agent),
         kind: "built-in".into(),
-        title: format!("整理 MEMORY.md（{}）", listed.agent),
+        title: format!("整理 MEMORY.md（{}）", listed.name),
         schedule: "每天一次，Agent 空闲时".into(),
         next: listed
             .next_ms
@@ -201,19 +201,29 @@ async fn tidy_up_set(
     Json(request): Json<TidyUpSetRequest>,
 ) -> ApiResult<Json<CommandReply>> {
     let state = &api.state;
-    let agent = request
+    let snapshot = state.snapshot();
+    let profile = match request
         .agent
-        .clone()
-        .unwrap_or_else(|| state.snapshot().agent.default_agent.clone());
-    tidy_up::set_enabled(state, &agent, request.enabled)
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(wanted) => snapshot
+            .agent
+            .resolve_ref(wanted)
+            .map_err(|err| ApiFailure::invalid(err.to_string()))?
+            .clone(),
+        None => snapshot.agent.default_profile().clone(),
+    };
+    tidy_up::set_enabled(state, &profile.id, request.enabled)
         .await
         .map_err(ApiFailure::invalid)?;
     Ok(Json(CommandReply {
         handle: None,
         text: if request.enabled {
-            format!("已开启 {agent} 的 Tidy-up")
+            format!("已开启 {} 的 Tidy-up", profile.name)
         } else {
-            format!("已关闭 {agent} 的 Tidy-up")
+            format!("已关闭 {} 的 Tidy-up", profile.name)
         },
     }))
 }
@@ -236,11 +246,14 @@ async fn find(api: &Api, raw: &str) -> ApiResult<Found> {
     let state = &api.state;
     let core = state.core()?;
     let wanted = raw.trim().trim_start_matches('#');
-    if let Some(agent) = wanted.strip_prefix("tidy-up:") {
-        if state.snapshot().agent.get(agent).is_none() {
-            return Err(ApiFailure::not_found(format!("Agent `{agent}`")));
-        }
-        return Ok(Found::TidyUp(agent.to_owned()));
+    if let Some(agent_ref) = wanted.strip_prefix("tidy-up:") {
+        let profile = state
+            .snapshot()
+            .agent
+            .resolve_ref(agent_ref)
+            .map_err(|err| ApiFailure::not_found(err.to_string()))?
+            .clone();
+        return Ok(Found::TidyUp(profile.id));
     }
     let candidates = parse_handle(wanted);
     let wakes = automation::list(&*core.storage)
@@ -471,6 +484,13 @@ async fn show(State(api): State<Api>, Path(id): Path<String>) -> ApiResult<Json<
                 .into_iter()
                 .find(|listed| listed.agent == agent)
                 .unwrap_or(tidy_up::Listed {
+                    name: api
+                        .state
+                        .snapshot()
+                        .agent
+                        .get(&agent)
+                        .map(|p| p.name.clone())
+                        .unwrap_or_else(|| agent.clone()),
                     agent: agent.clone(),
                     next_ms: None,
                 });

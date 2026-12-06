@@ -75,10 +75,11 @@ pub(crate) fn surface_for(
     resolved: &Resolved,
     catalog: &[String],
 ) -> AgentSurface {
+    let config = state.snapshot();
     komo_agent::surface_of(
         &resolved.profile,
         catalog,
-        &crate::service::agent_config_file(&state.config),
+        &crate::bot_files::bot_dir_of(&config, &resolved.agent_id).join("bot.toml"),
     )
 }
 

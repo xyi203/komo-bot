@@ -169,7 +169,6 @@ fn shared_routes() -> Router<Api> {
             put(config::put_model).delete(config::delete_model),
         )
         .route("/v1/config/provider-models", post(config::provider_models))
-        .route("/v1/config/default-model", put(config::put_default_model))
         .route("/v1/config/settings", get(config::settings))
         .route("/v1/config/settings/{key}", put(config::put_setting))
         .route("/v1/config/env", get(config::env).put(config::put_env))

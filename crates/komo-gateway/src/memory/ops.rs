@@ -100,12 +100,14 @@ pub(crate) async fn recall(
             // 网页上按 bot 搜：只看这个 bot 自己召回得到的作用域
             Some(agent) => {
                 let snapshot = state.snapshot();
-                let profile = snapshot.agent.get(agent).ok_or_else(|| {
-                    OperationError::invalid(format!("没有 Agent `{agent}`（[agents.{agent}]）"))
-                })?;
+                let profile = snapshot
+                    .agent
+                    .resolve_ref(agent)
+                    .map_err(|err| OperationError::invalid(err.to_string()))?;
                 Scopes::Only(hooks::profile_recall_scopes(profile).ok_or_else(|| {
                     OperationError::invalid(format!(
-                        "这个 Agent（{agent}）的记忆是关着的（memory = off），不能用记忆"
+                        "这个 bot（{}）的记忆是关着的（memory = off），不能用记忆",
+                        profile.name
                     ))
                 })?)
             }
@@ -228,22 +230,23 @@ pub(crate) async fn forget(
             forgetting_agent(state, &*core.storage, record.current_branch, &snapshot).await?
         }
         Caller::Operator => {
-            let agent = request
+            match request
                 .agent
-                .clone()
-                .unwrap_or_else(|| snapshot.agent.default_agent.clone());
-            if snapshot.agent.get(&agent).is_none() {
-                return Err(OperationError::invalid(format!(
-                    "没有 Agent `{agent}`（[agents.{agent}]）"
-                )));
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(wanted) => snapshot
+                    .agent
+                    .resolve_ref(wanted)
+                    .map_err(|err| OperationError::invalid(err.to_string()))?
+                    .id
+                    .clone(),
+                None => snapshot.agent.default_bot.clone(),
             }
-            agent
         }
     };
-    let files = crate::bot_files::BotFiles::new(crate::bot_files::bot_dir(
-        &snapshot.start_only.data_dir,
-        &agent,
-    ));
+    let files = crate::bot_files::BotFiles::new(crate::bot_files::bot_dir_of(&snapshot, &agent));
     let date = crate::service::durable::background::tidy_up::today(state);
     match files.forget(&request.fact, date) {
         Ok(_) => Ok("已移到 memory/archive.md".to_owned()),

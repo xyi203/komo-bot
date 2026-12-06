@@ -111,7 +111,7 @@ pub(crate) fn build(
     let skill_dirs = skills.dirs().to_vec();
     // bwrap 只绑存在的目录：第一次用之前建出来。
     let bot_dir = (!resolved.profile.sandbox.is_read_only() && !resolved.is_task()).then(|| {
-        let dir = crate::bot_files::bot_dir(&config.start_only.data_dir, &resolved.agent_id);
+        let dir = crate::bot_files::bot_dir_of(&config, &resolved.agent_id);
         if let Err(error) = std::fs::create_dir_all(&dir) {
             tracing::warn!(%error, dir = %dir.display(), "建不了 {{bot_dir}}");
         }

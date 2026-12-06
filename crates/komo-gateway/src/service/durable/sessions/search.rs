@@ -261,23 +261,37 @@ mod tests {
     use super::*;
     use crate::service::durable::sessions::NewSession;
     use crate::service::durable::submit::InputRequest;
-    use crate::service::test_support::harness::{FakeLlm, GatewayBuilder, config_toml};
+    use crate::service::test_support::harness::{
+        DEFAULT_BOT_ID, FakeLlm, GatewayBuilder, Home, config_toml,
+    };
+    use crate::service::test_support::write_bot;
 
     /// 走 `GET /v1/session-search`：命中别的会话里的链接，给出会话 ID 与片段；`memory = private` 的
     /// Agent 的会话不出现；空关键词 400。
     #[tokio::test]
     async fn search_finds_a_link_in_another_session_but_not_in_a_private_agents() {
-        let gateway = GatewayBuilder::new(&config_toml("[agents.helper]\nmemory = \"private\"\n"))
+        const HELPER_ID: &str = "019a0000-0000-7000-8000-000000000002";
+        let home = Home::with_config(&config_toml(""));
+        write_bot(
+            home.path(),
+            "helper",
+            HELPER_ID,
+            "helper",
+            "main",
+            "memory = \"private\"\n",
+        );
+        let gateway = GatewayBuilder::new(&config_toml(""))
+            .at(home.path())
             .fake_llm(FakeLlm::finisher("收到"))
             .start()
             .await;
         let core = gateway.state().core().unwrap().clone();
         let shared = core
-            .create_session(NewSession::new("assistant"))
+            .create_session(NewSession::new(DEFAULT_BOT_ID))
             .await
             .unwrap();
         let private = core
-            .create_session(NewSession::new("helper"))
+            .create_session(NewSession::new(HELPER_ID))
             .await
             .unwrap();
         for (session, key) in [(&shared, "s:1"), (&private, "p:1")] {

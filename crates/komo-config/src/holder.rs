@@ -89,23 +89,14 @@ impl ConfigHolder {
     /// 解析、校验、装上。校验不过就一个快照都不装——**进程里没有"半装上"的配置**。
     pub fn load(options: &LoadOptions) -> Result<Self, ConfigError> {
         let loaded = load_config(options)?;
-        let home = loaded.home.clone();
-        let sources = loaded.sources.clone();
-        let seen = Mutex::new(loaded.snapshot.sources.clone());
-        Ok(ConfigHolder {
-            current: ArcSwap::from(Arc::new(loaded)),
-            seen,
-            sources,
-            home,
-            caps: options.caps.clone(),
-            edit: tokio::sync::Mutex::new(()),
-        })
+        Ok(Self::adopt(loaded, options.caps.clone()))
     }
 
     /// 已经有一份加载结果时（测试、或者启动时已经加载过一次）。
     pub fn adopt(loaded: Loaded, caps: EffortCapabilities) -> Self {
         let home = loaded.home.clone();
-        let sources = loaded.sources.clone();
+        let mut sources = loaded.sources.clone();
+        sources.bots_dir = loaded.snapshot.start_only.data_dir.join("bots");
         let seen = Mutex::new(loaded.snapshot.sources.clone());
         ConfigHolder {
             current: ArcSwap::from(Arc::new(loaded)),
@@ -229,7 +220,11 @@ impl ConfigHolder {
     }
 }
 
-fn write_atomic(path: &std::path::Path, text: &str, mode: Option<u32>) -> std::io::Result<()> {
+pub(crate) fn write_atomic(
+    path: &std::path::Path,
+    text: &str,
+    mode: Option<u32>,
+) -> std::io::Result<()> {
     use std::io::Write;
     let dir = path.parent().unwrap_or(std::path::Path::new("."));
     let mut file = tempfile::NamedTempFile::new_in(dir)?;

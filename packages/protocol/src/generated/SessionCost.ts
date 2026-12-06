@@ -2,21 +2,9 @@
 
 export type SessionCost = { 
 /**
- * 当天这个 Agent 累计花费（美元）。
- */
-daily_usd: number, 
-/**
- * 这个 Agent 生效的每日上限（美元）；`None` = 不设上限（`daily_cost_usd = 0`）。
- */
-daily_cap_usd?: number, 
-/**
  * 当前正在跑的 Run 已花（美元）；没有 Run 或未配价格时 `None`。
  */
 run_usd?: number, 
-/**
- * 这个 Agent 生效的单次 Run 上限（美元）；`None` = 不设上限。
- */
-run_cap_usd?: number, 
 /**
  * 当前生效模型是否配了价格（未配价格不显示 `$`）。
  */

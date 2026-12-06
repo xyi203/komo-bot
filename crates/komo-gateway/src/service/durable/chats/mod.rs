@@ -157,10 +157,10 @@ impl DurableCore {
         Ok(out)
     }
 
-    /// 默认 Agent 的名字（配置里的 `default_agent`）；Gateway 还没接上（只有测试里的裸核心）是 `None`。
+    /// 默认 bot 的 UUID（配置里的 `default_bot`）；Gateway 还没接上（只有测试里的裸核心）是 `None`。
     pub(super) fn default_agent(&self) -> Option<String> {
         self.gateway()
-            .map(|state| state.snapshot().agent.default_agent.clone())
+            .map(|state| state.snapshot().agent.default_bot.clone())
     }
 
     /// 把 [`Route`] 解成要落话的那段对话的会话行（主对话没有就建，同 `/v1/home-session`）。

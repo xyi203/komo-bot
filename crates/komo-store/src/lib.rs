@@ -25,7 +25,10 @@ pub mod tool_output;
 
 pub use db::{Db, DbOptions, RetryConfig};
 pub use repos::auth::{AuthKind, AuthSessionRecord, NewAuthSession, TursoAuthRepo};
-pub use repos::automation::{TursoAutomationRepo, migrate_schedules_into_automations};
+pub use repos::automation::{
+    AuxBotRewriteCounts, TursoAutomationRepo, migrate_schedules_into_automations,
+    rewrite_bot_ids_in_aux_db,
+};
 pub use repos::item::TursoItemRepo;
 #[cfg(any(test, feature = "test-support"))]
 pub use repos::legacy_memory::seed_legacy_memory;

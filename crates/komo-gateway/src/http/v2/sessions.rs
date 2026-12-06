@@ -104,7 +104,7 @@ async fn create(
     let hash = body_hash(&request);
     let core = api.state.core()?;
     // 支线对话：用户自己开的普通会话（`kind = normal`），来源 `web`；消息直通，不经任何分发。
-    let mut spec = NewSession::new(api.state.snapshot().agent.default_agent.clone())
+    let mut spec = NewSession::new(api.state.snapshot().agent.default_bot.clone())
         .source(crate::service::durable::chats::WEB_SOURCE);
     if let Some(title) = &request.title {
         spec = spec.title(title);
@@ -148,7 +148,7 @@ async fn chats(
 /// `GET /v1/home-session`：默认 Agent 的主会话（没有就建）。
 async fn home(State(api): State<Api>) -> ApiResult<Json<SessionSummary>> {
     let core = api.state.core()?;
-    let agent = api.state.snapshot().agent.default_agent.clone();
+    let agent = api.state.snapshot().agent.default_bot.clone();
     let (record, _) = core.main_session(&agent).await?;
     let snapshot = api.state.snapshot();
     Ok(Json(

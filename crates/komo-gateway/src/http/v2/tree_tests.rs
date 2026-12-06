@@ -196,6 +196,14 @@ impl Home {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("config.toml"), config_toml("")).unwrap();
         std::fs::write(dir.path().join(".env"), "KOMO_LLM_API_KEY=test-key\n").unwrap();
+        crate::service::test_support::write_bot(
+            dir.path(),
+            "assistant",
+            crate::service::test_support::DEFAULT_BOT_ID,
+            "assistant",
+            "main",
+            "",
+        );
         Home { dir }
     }
 

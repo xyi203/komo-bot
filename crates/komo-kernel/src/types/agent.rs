@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::projection::ProjectionContext;
 use crate::types::digest::ContentHash;
 use crate::types::memory::MemoryScope;
-use crate::types::model::ModelConfig;
+use crate::types::model::{Effort, ModelConfig};
 use crate::types::refs::PayloadRef;
 use crate::types::surface::AgentSurface;
 
@@ -163,14 +163,26 @@ impl LookAroundConfig {
 /// 任何"进程里存一份 current_agent 让大家去读"的做法都会串用。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentProfile {
-    /// 配置里的名字，例如 `assistant`。会话与 Run 都按它归属。
+    /// Bot 的固定 UUIDv7。所有持久引用（会话、automation、建议、记忆作用域）都认这个 id。
     pub id: String,
+    /// 可编辑的显示名字（允许中文与空格）；改名不改 `id` 也不改目录。
+    #[serde(default)]
+    pub name: String,
+    /// 数据目录 `bots/<dir_name>/` 下的目录名；建 bot 时由名字生成英文 slug，改名后不变。
+    #[serde(skip)]
+    pub dir_name: String,
+    /// 可选头像标识 / 路径。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
     /// 身份指令正文（系统提示里最靠前的那一段）。`None` = 用基础正文，不额外加。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
-    /// 模型 alias（进 `model_catalog` 解析）。`None` = 主模型。
+    /// 模型 alias（进 `model_catalog` 解析；每个 bot 必填，没有全局默认模型）。
+    #[serde(default)]
+    pub model: String,
+    /// 推理强度覆盖；`None` = 用所选模型的默认设置。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
+    pub effort: Option<Effort>,
     /// 这次能给模型看的工具。`None` = 目录里装着的那几个（默认面）；`Some(vec![])` =
     /// 一个都不给——**空数组是"不给"，不是"全部"**，两者写在配置文件里的意思完全不同。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -193,12 +205,6 @@ pub struct AgentProfile {
     /// 沙箱档位：`full`（默认）/ `workspace-write` / `read-only`。
     #[serde(default, skip_serializing_if = "SandboxMode::is_full")]
     pub sandbox: SandboxMode,
-    /// Run 级成本上限覆盖（美元）；`None` = 用 `[execution] max_cost_usd`。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_cost_usd: Option<f64>,
-    /// Agent 每日成本上限覆盖（美元）；`None` = 用 `[execution] daily_cost_usd`，`Some(0.0)` = 不限。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub daily_cost_usd: Option<f64>,
     #[serde(default, skip_serializing_if = "LookAroundConfig::is_default")]
     pub look_around: LookAroundConfig,
     /// 每天一次整理 `MEMORY.md`（Tidy-up，`docs/lean.md` §7.9）。默认开；连续失败 10 次自动关。
@@ -207,12 +213,17 @@ pub struct AgentProfile {
 }
 
 impl AgentProfile {
-    /// 一个只有名字的 Profile：其余字段全是"用默认"。它是配置里最常见的形状。
+    /// 一个带基础名字与默认配置的 Profile（模型在真实配置里必填，这里留空给单元测试占位）。
     pub fn new(id: impl Into<String>) -> Self {
+        let id = id.into();
         AgentProfile {
-            id: id.into(),
+            dir_name: id.clone(),
+            name: id.clone(),
+            id,
+            avatar: None,
             instructions: None,
-            model: None,
+            model: String::new(),
+            effort: None,
             tools: None,
             skills: None,
             workspace: None,
@@ -220,11 +231,18 @@ impl AgentProfile {
             memory: MemoryMode::Shared,
             project_files: true,
             sandbox: SandboxMode::Full,
-            max_cost_usd: None,
-            daily_cost_usd: None,
             look_around: LookAroundConfig::default(),
             tidy_up: true,
         }
+    }
+
+    pub fn bot_dir(&self, data_dir: &std::path::Path) -> PathBuf {
+        let dir = if self.dir_name.is_empty() {
+            &self.id
+        } else {
+            &self.dir_name
+        };
+        data_dir.join("bots").join(dir)
     }
 
     /// 这次运行的能力面。
@@ -344,16 +362,23 @@ pub struct ProjectFile {
     pub content: String,
 }
 
-/// 配置里的一整套助手定义。
-///
-/// **没有隐含的默认 Agent**：`[agents.<id>]` 是唯一写法，一个都不写就是配置不完整
-/// （校验会拒绝，并说清楚要在 `[agents.<id>]` 里写谁）。`default_agent` 指名"没有归属的
-/// 入口（TUI、CLI、Cron）走谁"——它必须指向一个真的声明过的 id。
+/// 配置里的一整套 bot 定义（来自 `{data}/bots/<slug>/bot.toml` + `config.toml` 的 `default_bot`）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentConfig {
-    /// 没有明确归属的入口用哪个 Agent。必须是 `agents` 里的一个 key。
-    pub default_agent: String,
+    /// 没有明确归属的入口用哪个 bot。必须是 `agents` 里的一个 UUID。
+    pub default_bot: String,
     pub agents: BTreeMap<String, AgentProfile>,
+}
+
+/// CLI / 外部入参解析 bot（uuid、uuid 前缀、名字）时的错误。
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ResolveBotError {
+    #[error("没有叫 {query:?} 或以此为 id 前缀的 bot")]
+    NotFound { query: String },
+    #[error("有多个叫 {query:?} 的 bot，请改写 uuid：{}", ids.join(", "))]
+    AmbiguousName { query: String, ids: Vec<String> },
+    #[error("前缀 {query:?} 匹配多个 bot，请写长一点：{}", ids.join(", "))]
+    AmbiguousPrefix { query: String, ids: Vec<String> },
 }
 
 impl AgentConfig {
@@ -361,12 +386,49 @@ impl AgentConfig {
         self.agents.get(id)
     }
 
-    /// 这一份配置里的默认 Agent。校验过了就一定在（[`AgentConfig::get`] 的 `unwrap` 只在
-    /// "装配前没校验"时才会炸，那是程序错误，不是配置错误）。
+    /// 这一份配置里的默认 bot。校验过了就一定在。
     pub fn default_profile(&self) -> &AgentProfile {
         self.agents
-            .get(&self.default_agent)
-            .expect("default_agent 指向一个声明过的 Agent；校验保证")
+            .get(&self.default_bot)
+            .expect("default_bot 指向一个声明过的 bot；校验保证")
+    }
+
+    /// 按固定顺序尝试匹配：完整 uuid -> 精确名字（重名报错要求写 uuid） -> uuid 前缀。
+    pub fn resolve_ref(&self, query: &str) -> Result<&AgentProfile, ResolveBotError> {
+        if let Some(exact) = self.agents.get(query) {
+            return Ok(exact);
+        }
+        let by_name: Vec<&AgentProfile> = self
+            .agents
+            .values()
+            .filter(|profile| profile.name == query)
+            .collect();
+        match by_name.len() {
+            1 => return Ok(by_name[0]),
+            n if n > 1 => {
+                return Err(ResolveBotError::AmbiguousName {
+                    query: query.to_owned(),
+                    ids: by_name.into_iter().map(|p| p.id.clone()).collect(),
+                });
+            }
+            _ => {}
+        }
+        let lower = query.to_ascii_lowercase();
+        let by_prefix: Vec<&AgentProfile> = self
+            .agents
+            .values()
+            .filter(|profile| profile.id.to_ascii_lowercase().starts_with(&lower))
+            .collect();
+        match by_prefix.len() {
+            1 => Ok(by_prefix[0]),
+            n if n > 1 => Err(ResolveBotError::AmbiguousPrefix {
+                query: query.to_owned(),
+                ids: by_prefix.into_iter().map(|p| p.id.clone()).collect(),
+            }),
+            _ => Err(ResolveBotError::NotFound {
+                query: query.to_owned(),
+            }),
+        }
     }
 }
 
@@ -452,7 +514,8 @@ mod tests {
 
     #[test]
     fn a_profile_without_memory_keys_shares_memory_and_loads_project_files() {
-        let profile: AgentProfile = serde_json::from_str(r#"{"id":"assistant"}"#).unwrap();
+        let profile: AgentProfile =
+            serde_json::from_str(r#"{"id":"assistant","name":"assistant"}"#).unwrap();
         assert_eq!(profile.memory, MemoryMode::Shared);
         assert!(profile.project_files);
         let json = serde_json::to_value(&profile).unwrap();
@@ -462,8 +525,10 @@ mod tests {
             AgentProfile::new("assistant").revision()
         );
 
-        let closed: AgentProfile =
-            serde_json::from_str(r#"{"id":"g","memory":"private","project_files":false}"#).unwrap();
+        let closed: AgentProfile = serde_json::from_str(
+            r#"{"id":"g","name":"g","memory":"private","project_files":false}"#,
+        )
+        .unwrap();
         assert_eq!(closed.memory, MemoryMode::Private);
         assert!(!closed.project_files);
         assert_ne!(closed.revision(), AgentProfile::new("g").revision());
@@ -498,7 +563,7 @@ mod tests {
     #[test]
     fn the_default_profile_must_be_declared() {
         let config = AgentConfig {
-            default_agent: "assistant".into(),
+            default_bot: "assistant".into(),
             agents: BTreeMap::from([("assistant".into(), AgentProfile::new("assistant"))]),
         };
         assert_eq!(config.default_profile().id, "assistant");
@@ -506,8 +571,51 @@ mod tests {
     }
 
     #[test]
+    fn resolve_ref_accepts_uuid_name_and_prefix_and_rejects_duplicate_names() {
+        let a = AgentProfile {
+            id: "019a0000-0000-7000-8000-000000000001".into(),
+            name: "小助手".into(),
+            ..AgentProfile::new("019a0000-0000-7000-8000-000000000001")
+        };
+        let b = AgentProfile {
+            id: "019a0000-0000-7000-8000-000000000002".into(),
+            name: "测试 Bot".into(),
+            ..AgentProfile::new("019a0000-0000-7000-8000-000000000002")
+        };
+        let c = AgentProfile {
+            id: "019b0000-0000-7000-8000-000000000003".into(),
+            name: "测试 Bot".into(),
+            ..AgentProfile::new("019b0000-0000-7000-8000-000000000003")
+        };
+        let cfg = AgentConfig {
+            default_bot: a.id.clone(),
+            agents: BTreeMap::from([
+                (a.id.clone(), a.clone()),
+                (b.id.clone(), b.clone()),
+                (c.id.clone(), c.clone()),
+            ]),
+        };
+        assert_eq!(cfg.resolve_ref(&a.id).unwrap().id, a.id);
+        assert_eq!(cfg.resolve_ref("小助手").unwrap().id, a.id);
+        assert_eq!(cfg.resolve_ref("019b0000").unwrap().id, c.id);
+        assert!(matches!(
+            cfg.resolve_ref("测试 Bot"),
+            Err(ResolveBotError::AmbiguousName { .. })
+        ));
+        assert!(matches!(
+            cfg.resolve_ref("019a0000"),
+            Err(ResolveBotError::AmbiguousPrefix { .. })
+        ));
+        assert!(matches!(
+            cfg.resolve_ref("missing"),
+            Err(ResolveBotError::NotFound { .. })
+        ));
+    }
+
+    #[test]
     fn a_profile_defaults_to_full_sandbox_and_roundtrips_other_modes() {
-        let profile: AgentProfile = serde_json::from_str(r#"{"id":"assistant"}"#).unwrap();
+        let profile: AgentProfile =
+            serde_json::from_str(r#"{"id":"assistant","name":"assistant"}"#).unwrap();
         assert_eq!(profile.sandbox, SandboxMode::Full);
         let json = serde_json::to_value(&profile).unwrap();
         assert!(json.get("sandbox").is_none());
@@ -517,12 +625,12 @@ mod tests {
         );
 
         let writer: AgentProfile =
-            serde_json::from_str(r#"{"id":"w","sandbox":"workspace-write"}"#).unwrap();
+            serde_json::from_str(r#"{"id":"w","name":"w","sandbox":"workspace-write"}"#).unwrap();
         assert_eq!(writer.sandbox, SandboxMode::WorkspaceWrite);
         assert_ne!(writer.revision(), AgentProfile::new("w").revision());
 
         let reader: AgentProfile =
-            serde_json::from_str(r#"{"id":"r","sandbox":"read-only"}"#).unwrap();
+            serde_json::from_str(r#"{"id":"r","name":"r","sandbox":"read-only"}"#).unwrap();
         assert_eq!(reader.sandbox, SandboxMode::ReadOnly);
         assert!(reader.sandbox.is_read_only());
         assert_ne!(reader.revision(), writer.revision());
@@ -530,7 +638,8 @@ mod tests {
 
     #[test]
     fn look_around_defaults_to_enabled_twice_daily_and_roundtrips() {
-        let profile: AgentProfile = serde_json::from_str(r#"{"id":"assistant"}"#).unwrap();
+        let profile: AgentProfile =
+            serde_json::from_str(r#"{"id":"assistant","name":"assistant"}"#).unwrap();
         assert!(profile.look_around.enabled);
         assert_eq!(profile.look_around.every, LookAroundFrequency::TwiceDaily);
         assert!(!profile.look_around.weekdays_only);
@@ -542,7 +651,7 @@ mod tests {
         );
 
         let custom: AgentProfile = serde_json::from_str(
-            r#"{"id":"assistant","look_around":{"enabled":false,"every":"mornings","weekdays_only":true,"focus":"CI failures"}}"#,
+            r#"{"id":"assistant","name":"assistant","look_around":{"enabled":false,"every":"mornings","weekdays_only":true,"focus":"CI failures"}}"#,
         )
         .unwrap();
         assert!(!custom.look_around.enabled);

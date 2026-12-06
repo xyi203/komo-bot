@@ -254,24 +254,22 @@ async fn setup_resolves_task_doc_model_names_against_current_config() {
     assert!(message.contains("fast"), "{message}");
 }
 
-/// `[models] main` 只给主对话用：支线、任务会话不受影响；sticky 的 `komo.agent.model` 比它优先；
-/// 热重载拿掉它，主对话回到 Agent 的默认模型。
+/// bot 配置里的模型按当前配置解析（主对话、支线、任务统一认 bot 的模型）；sticky 的 `komo.agent.model` 比它优先。
 #[tokio::test]
-async fn the_main_model_applies_to_the_main_chat_only_and_a_sticky_model_beats_it() {
+async fn the_bot_model_applies_and_a_sticky_model_beats_it() {
     use crate::service::durable::sessions::NewSession;
     use komo_kernel::durable::SessionKind;
 
-    let with_main = config_with("", NO_MEMORY)
-        .replace("default = \"main\"", "default = \"main\"\nmain = \"fast\"");
-    let world = World::new(&with_main, finisher()).await;
+    let world = World::new(&config_with("model = \"fast\"", NO_MEMORY), finisher()).await;
     let hooks = world.hooks();
     let core = world.core();
+    let default_bot = world.gateway.state().snapshot().agent.default_bot.clone();
     let main = core
-        .create_session(NewSession::new("assistant").kind(SessionKind::Main))
+        .create_session(NewSession::new(&default_bot).kind(SessionKind::Main))
         .await
         .unwrap();
     let side = core
-        .create_session(NewSession::new("assistant"))
+        .create_session(NewSession::new(&default_bot))
         .await
         .unwrap();
 
@@ -279,25 +277,16 @@ async fn the_main_model_applies_to_the_main_chat_only_and_a_sticky_model_beats_i
         let hooks = Arc::clone(&hooks);
         async move { hooks.setup(conversation, &[]).await.unwrap().model.model }
     };
-    assert_eq!(
-        model_of(main.root_conversation).await,
-        "fast-test",
-        "主对话用 main"
-    );
-    assert_eq!(
-        model_of(side.root_conversation).await,
-        "gpt-test",
-        "支线仍是默认模型"
-    );
+    assert_eq!(model_of(main.root_conversation).await, "fast-test");
+    assert_eq!(model_of(side.root_conversation).await, "fast-test");
 
-    // 主对话派出的任务会话（fresh）按 Agent 的默认模型，不沾 main。
     let task = world
         .task_conversation(main.root_conversation, None, |doc| doc)
         .await;
-    assert_eq!(model_of(task).await, "gpt-test");
+    assert_eq!(model_of(task).await, "fast-test");
 
     // sticky：操作者在这段对话里切过模型，就用他选的。
-    let mut sticky = agent("assistant");
+    let mut sticky = agent(&default_bot);
     sticky.model = Some("main".into());
     let root = main.root_conversation;
     core.engine
@@ -313,17 +302,8 @@ async fn the_main_model_applies_to_the_main_chat_only_and_a_sticky_model_beats_i
     assert_eq!(
         model_of(main.root_conversation).await,
         "gpt-test",
-        "sticky 优先于 main"
+        "sticky 优先于 bot.model"
     );
-
-    // 拿掉 `main`：热重载之后主对话（没有 sticky 的话）也回到默认。
-    world.write_config_and_reload(&config_with("", NO_MEMORY));
-    assert_eq!(model_of(side.root_conversation).await, "gpt-test");
-    let other_main = core
-        .create_session(NewSession::new("assistant").kind(SessionKind::Main))
-        .await
-        .unwrap();
-    assert_eq!(model_of(other_main.root_conversation).await, "gpt-test");
 }
 
 /// `komo.agent` → 默认 Agent：没有 document 的 conversation 用 `default_agent`；document 指向已经
@@ -1067,7 +1047,7 @@ async fn forget_is_refused_in_a_worker_session() {
     let agent_id = crate::memory::ops::forgetting_agent(state, &*core.storage, parent, &snapshot)
         .await
         .expect("主会话可以");
-    assert_eq!(agent_id, "assistant");
+    assert_eq!(agent_id, snapshot.agent.default_bot);
     let error = crate::memory::ops::forgetting_agent(state, &*core.storage, worker, &snapshot)
         .await
         .expect_err("worker 不行");
@@ -1604,6 +1584,9 @@ enabled = false
 "#;
     let world = World::new(config, FakeLlm::new(vec![])).await;
     let hooks = world.hooks();
+    let snap = world.gateway.state().snapshot();
+    let coder_profile = snap.agent.resolve_ref("coder").unwrap().clone();
+    let scout_profile = snap.agent.resolve_ref("scout").unwrap().clone();
 
     let conv_default = world.conversation(None).await;
     assert_eq!(
@@ -1611,13 +1594,13 @@ enabled = false
         SandboxMode::Full
     );
 
-    let conv_coder = world.conversation(Some(agent("coder"))).await;
+    let conv_coder = world.conversation(Some(agent(&coder_profile.id))).await;
     assert_eq!(
         hooks.tools(conv_coder).await.unwrap().env.sandbox,
         SandboxMode::WorkspaceWrite
     );
 
-    let conv_scout = world.conversation(Some(agent("scout"))).await;
+    let conv_scout = world.conversation(Some(agent(&scout_profile.id))).await;
     assert_eq!(
         hooks.tools(conv_scout).await.unwrap().env.sandbox,
         SandboxMode::ReadOnly
@@ -1631,11 +1614,13 @@ enabled = false
     );
 
     let handed_over = world.task_conversation(conv_default, None, |doc| doc).await;
+    let scout_id = scout_profile.id.clone();
     world
         .core()
         .engine
         .commit(move |tx| {
-            Box::pin(async move { agent_doc::write_in(tx, handed_over, &agent("scout")).await })
+            let scout_id = scout_id.clone();
+            Box::pin(async move { agent_doc::write_in(tx, handed_over, &agent(&scout_id)).await })
         })
         .await
         .unwrap();
@@ -1644,11 +1629,17 @@ enabled = false
         SandboxMode::ReadOnly
     );
 
-    // 热重载改档位立即对下次 tools 解析生效。
-    world.write_config_and_reload(&config.replace(
-        "[agents.coder]\nsandbox = \"workspace-write\"",
-        "[agents.coder]\nsandbox = \"read-only\"",
-    ));
+    // 热重载改 bot.toml 档位立即对下次 tools 解析生效。
+    let coder_toml_path = komo_config::bot_toml_path(&world.gateway.home.path(), &coder_profile);
+    let prev_toml = std::fs::read_to_string(&coder_toml_path).unwrap();
+    let next_toml = prev_toml.replace("workspace-write", "read-only");
+    std::fs::write(&coder_toml_path, next_toml).unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
+    let _ = std::fs::File::options()
+        .write(true)
+        .open(&coder_toml_path)
+        .and_then(|file| file.set_times(std::fs::FileTimes::new().set_modified(later)));
+    world.gateway.state().config.reload().unwrap();
     assert_eq!(
         hooks.tools(conv_coder).await.unwrap().env.sandbox,
         SandboxMode::ReadOnly

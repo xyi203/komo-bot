@@ -224,7 +224,7 @@ pub async fn bind_chat(
             ),
         ));
     }
-    let spec = NewSession::new(api.state.snapshot().agent.default_agent.clone())
+    let spec = NewSession::new(api.state.snapshot().agent.default_bot.clone())
         .source(WEB_SOURCE)
         .title(item.title.clone());
     let record = core.create_session(spec).await?;

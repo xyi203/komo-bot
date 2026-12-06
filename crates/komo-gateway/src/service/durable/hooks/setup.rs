@@ -124,7 +124,7 @@ fn resolve_at<'a>(
         };
         let doc = own.or_else(|| parent.as_ref().and_then(|parent| parent.doc.clone()));
 
-        let default_agent = config.agent.default_agent.as_str();
+        let default_agent = config.agent.default_bot.as_str();
         let wanted = doc.as_ref().map_or(default_agent, |doc| doc.agent.as_str());
         let profile = match config.agent.get(wanted) {
             Some(profile) => profile.clone(),
@@ -152,7 +152,7 @@ fn resolve_at<'a>(
             .unwrap_or_else(|| config.paths.workspaces_dir.clone());
         let workspace = paths::real_root(&workspace);
 
-        // 对话的类型决定要不要用 `[models] main`，所以在选模型之前就取。
+        // 对话的类型保留读取（task 与否决定会话与缓存键），但模型不再按对话类型分 `[models] main`。
         let own_session = task.is_some();
         let (session, kind) = session_of(storage, conversation, own_session).await?;
 
@@ -162,13 +162,15 @@ fn resolve_at<'a>(
             // fresh 任务：Agent 的默认模型。
             (Some(_), _) => profile_model(state, config, &profile),
             // 对话：sticky 的 `komo.agent.model`，没有就 Profile 的。
-            // 主对话再先看 `[models] main`（不写跟默认模型，也就是 Profile 的）。
             (None, _) => match doc.as_ref().and_then(|doc| doc.model.as_deref()) {
-                Some(alias) => catalog_model(config, alias)?,
-                None => match config.model_catalog.main.as_deref() {
-                    Some(alias) if kind == Some(SessionKind::Main) => catalog_model(config, alias)?,
-                    _ => profile_model(state, config, &profile),
-                },
+                Some(alias) => {
+                    let mut m = catalog_model(config, alias)?;
+                    if let Some(effort) = &profile.effort {
+                        m.effort = Some(effort.clone());
+                    }
+                    m
+                }
+                None => profile_model(state, config, &profile),
             },
         };
         match &task {
@@ -203,19 +205,9 @@ fn resolve_at<'a>(
                 .and_then(|doc| doc.max_rounds)
                 .or(state.max_rounds),
         };
-        let max_cost_usd = profile
-            .max_cost_usd
-            .or(config.execution.max_cost_usd)
-            .filter(|&v| v > 0.0);
-        let daily_cost = profile
-            .daily_cost_usd
-            .unwrap_or(config.execution.daily_cost_usd);
-        let daily_cost_usd = (daily_cost > 0.0).then_some(daily_cost);
         let budget = RunBudget {
             max_rounds,
             max_tokens: None,
-            max_cost_usd,
-            daily_cost_usd,
             retry: RetryPolicy {
                 max_attempts: state.max_retries,
                 ..RetryPolicy::default()
@@ -311,23 +303,24 @@ pub(crate) fn catalog_model(
 /// **不因为一个写错的 alias 让输入失败**：那会把一次配置笔误变成一条丢掉的输入。解析不出来时
 /// 说清楚是哪个 alias，然后按主模型跑。
 pub(crate) fn profile_model(
-    state: &GatewayState,
+    _state: &GatewayState,
     config: &ConfigSnapshot,
     profile: &AgentProfile,
 ) -> ModelConfig {
-    let Some(alias) = profile.model.as_deref() else {
-        return config.model.clone();
-    };
-    match config.model_catalog.completion(alias) {
+    let mut model = match config.model_catalog.completion(&profile.model) {
         Some(model) => model.clone(),
         None => {
             tracing::warn!(
-                file = %crate::service::agent_config_file(&state.config).display(),
+                file = %crate::bot_files::bot_dir_of(config, &profile.id).join("bot.toml").display(),
                 agent = %profile.id,
-                alias,
-                "`[agents]` 指的模型 alias 不在 model_catalog 里，这一次用主模型"
+                alias = %profile.model,
+                "`bot.toml` 指的模型 alias 不在 model_catalog 里，这一次用默认 bot 的模型"
             );
             config.model.clone()
         }
+    };
+    if let Some(effort) = &profile.effort {
+        model.effort = Some(effort.clone());
     }
+    model
 }

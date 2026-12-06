@@ -55,7 +55,7 @@ fn desired_job(
         name: if single_agent {
             "主动看看".into()
         } else {
-            format!("主动看看（{agent_id}）")
+            format!("主动看看（{}）", profile.name)
         },
         version: 1,
         trigger: Trigger::Cron {

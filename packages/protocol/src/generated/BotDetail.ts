@@ -5,11 +5,11 @@ import type { SessionId } from "./SessionId";
 /**
  * bot 设置页读的：一个 bot 的定义（`instructions` 全文）与主动看看、Tidy-up 的现状。
  */
-export type BotDetail = { id: string, default: boolean, session: SessionId, 
+export type BotDetail = { id: string, name: string, avatar?: string, default: boolean, session: SessionId, 
 /**
  * 用途（`instructions` 全文）。
  */
-purpose?: string, model?: string, sandbox: string, 
+purpose?: string, model: string, effort?: string, sandbox: string, 
 /**
  * 记忆模式：`shared` / `private` / `off`（只读；`off` 的 bot 不能搜 Hindsight）。
  */

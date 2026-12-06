@@ -629,6 +629,113 @@ pub async fn migrate_schedules_into_automations(db: &Db) -> Result<usize, StoreE
     .await
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AuxBotRewriteCounts {
+    pub automations: usize,
+    pub cron_firings: usize,
+    pub suggestions: usize,
+}
+
+/// 启动迁移：把 `automations`（`look-around:<old_id>`）、`cron_firings` 与 `suggestions`
+/// 里引用旧 agent id 的行改成新的 bot UUID（可重复跑）。
+pub async fn rewrite_bot_ids_in_aux_db(
+    db: &Db,
+    mapping: &BTreeMap<String, String>,
+) -> Result<AuxBotRewriteCounts, StoreError> {
+    if mapping.is_empty() {
+        return Ok(AuxBotRewriteCounts::default());
+    }
+    let mapping = mapping.clone();
+    db.with_write_retry(move |ex| {
+        let mapping = mapping.clone();
+        Box::pin(async move {
+            let mut counts = AuxBotRewriteCounts::default();
+
+            for (old_id, new_id) in &mapping {
+                if old_id == new_id {
+                    continue;
+                }
+                let old_job = format!("look-around:{old_id}");
+                let new_job = format!("look-around:{new_id}");
+                if let Some(old_row) = AutomationRow::filter_by_id(&old_job)
+                    .first()
+                    .exec(&mut *ex)
+                    .await
+                    .map_err(map_toasty)?
+                {
+                    let already = AutomationRow::filter_by_id(&new_job)
+                        .first()
+                        .exec(&mut *ex)
+                        .await
+                        .map_err(map_toasty)?
+                        .is_some();
+                    if !already {
+                        toasty::create!(AutomationRow {
+                            id: new_job.as_str(),
+                            name: old_row.name.clone(),
+                            item_id: old_row.item_id.clone(),
+                            def: old_row.def.clone(),
+                            status: old_row.status.clone(),
+                            next_run_at: old_row.next_run_at,
+                            last_error: old_row.last_error.clone(),
+                            created_at: old_row.created_at,
+                            updated_at: old_row.updated_at,
+                        })
+                        .exec(&mut *ex)
+                        .await
+                        .map_err(map_toasty)?;
+                    }
+                    old_row.delete().exec(&mut *ex).await.map_err(map_toasty)?;
+                    counts.automations += 1;
+                }
+            }
+
+            let firings = CronFiringRow::all()
+                .exec(&mut *ex)
+                .await
+                .map_err(map_toasty)?;
+            for mut firing in firings {
+                let Some(old_agent) = firing.job_id.strip_prefix("look-around:") else {
+                    continue;
+                };
+                if let Some(new_agent) = mapping.get(old_agent)
+                    && old_agent != new_agent
+                {
+                    let new_job = format!("look-around:{new_agent}");
+                    firing
+                        .update()
+                        .job_id(new_job.as_str())
+                        .exec(&mut *ex)
+                        .await
+                        .map_err(map_toasty)?;
+                    counts.cron_firings += 1;
+                }
+            }
+
+            let suggestions = crate::models::SuggestionRow::all()
+                .exec(&mut *ex)
+                .await
+                .map_err(map_toasty)?;
+            for mut suggestion in suggestions {
+                if let Some(new_agent) = mapping.get(&suggestion.agent)
+                    && &suggestion.agent != new_agent
+                {
+                    suggestion
+                        .update()
+                        .agent(new_agent.as_str())
+                        .exec(&mut *ex)
+                        .await
+                        .map_err(map_toasty)?;
+                    counts.suggestions += 1;
+                }
+            }
+
+            Ok(counts)
+        }) as BoxFuture<'_, Result<AuxBotRewriteCounts, StoreError>>
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

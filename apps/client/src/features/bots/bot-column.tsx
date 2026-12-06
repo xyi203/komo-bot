@@ -61,7 +61,7 @@ function BotItem({ bot, current }: { bot: BotRow; current: boolean }) {
   const waiting = needsOwner(bot.status);
   return (
     <Link to="/bots/$id" params={{ id: bot.id }} aria-current={current ? "page" : undefined} className={cn(row, current && "bg-active")}>
-      <span className="truncate font-medium">{bot.id}</span>
+      <span className="truncate font-medium">{bot.name}</span>
       <span className="text-right text-small text-faint tabular-nums">{bot.last_message ? formatChatTime(bot.last_message_at) : ""}</span>
       <span className="flex min-w-0 items-center gap-1.5 text-small leading-[18px] text-faint">
         {waiting ? (

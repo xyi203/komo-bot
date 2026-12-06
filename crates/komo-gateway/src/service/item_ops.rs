@@ -185,7 +185,7 @@ pub(crate) async fn act(
 /// Agent 名下，终端里动手的记在默认 Agent 名下。写不进去只记日志：不挡结案。
 async fn journal_close(state: &GatewayState, caller: &Caller, item: &Item, verb: ItemVerb) {
     let config = state.snapshot();
-    let mut agent = config.agent.default_agent.clone();
+    let mut agent = config.agent.default_bot.clone();
     if let Caller::Run { session, .. } = caller
         && let Ok(core) = state.core()
         && let Ok(record) = core.session(session.as_str()).await
@@ -198,10 +198,7 @@ async fn journal_close(state: &GatewayState, caller: &Caller, item: &Item, verb:
     } else {
         "canceled"
     };
-    let files = crate::bot_files::BotFiles::new(crate::bot_files::bot_dir(
-        &config.start_only.data_dir,
-        &agent,
-    ));
+    let files = crate::bot_files::BotFiles::new(crate::bot_files::bot_dir_of(&config, &agent));
     let date = super::durable::background::tidy_up::today(state);
     if let Err(error) = files.journal(date, &format!("{} {outcome} {}", item.id, item.title)) {
         tracing::warn!(%error, agent, item = %item.id, "Item 结案的 journal 没记下来");

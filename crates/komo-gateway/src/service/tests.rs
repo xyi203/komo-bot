@@ -1110,7 +1110,6 @@ async fn model_settings_are_edited_through_the_gateway_and_reloaded() {
     assert_eq!(status, 200, "{body}");
     let view: ConfigModelsResponse = serde_json::from_str(&body).unwrap();
     assert!(view.providers.is_empty());
-    assert_eq!(view.default.as_deref(), Some("main"));
     assert!(
         view.models
             .iter()
@@ -1181,18 +1180,7 @@ async fn model_settings_are_edited_through_the_gateway_and_reloaded() {
     assert_eq!(status, 422, "{body}");
     assert_eq!(config_file(), before);
 
-    let (status, body) = gateway
-        .request(
-            reqwest::Method::PUT,
-            "/v1/config/default-model",
-            Some(serde_json::json!({ "version": after.version, "alias": "fast" })),
-        )
-        .await;
-    assert_eq!(status, 200, "{body}");
-    let after = edit(&body).models;
-    assert_eq!(gateway.state().snapshot().model_catalog.default, "fast");
-
-    // 还在用的不让删。
+    // 还在被 bot 用的模型不让删；没人用的可以删。
     let (status, body) = gateway
         .request(
             reqwest::Method::DELETE,
@@ -1204,11 +1192,19 @@ async fn model_settings_are_edited_through_the_gateway_and_reloaded() {
     let (status, body) = gateway
         .request(
             reqwest::Method::DELETE,
+            "/v1/config/models/main",
+            Some(serde_json::json!({ "version": after.version })),
+        )
+        .await;
+    assert_eq!(status, 409, "bot 在用的模型不让删：{body}");
+    let (status, body) = gateway
+        .request(
+            reqwest::Method::DELETE,
             "/v1/config/models/fast",
             Some(serde_json::json!({ "version": after.version })),
         )
         .await;
-    assert_eq!(status, 409, "默认模型不让删：{body}");
+    assert_eq!(status, 200, "没人用的模型可以删：{body}");
 }
 
 /// 常用设置与环境变量：改一项热装上、白名单外 404；变量只写 `.env`，列表与响应里没有任何值，

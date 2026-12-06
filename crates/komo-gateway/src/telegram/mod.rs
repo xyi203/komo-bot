@@ -316,7 +316,7 @@ fn from_operator(message: &Message, operator: i64) -> bool {
 async fn submit(state: &Arc<GatewayState>, update_id: i64, text: &str) {
     let accepted = async {
         let core = state.core().map_err(|error| error.to_string())?;
-        let agent = state.snapshot().agent.default_agent.clone();
+        let agent = state.snapshot().agent.default_bot.clone();
         let (record, _) = core
             .main_session(&agent)
             .await

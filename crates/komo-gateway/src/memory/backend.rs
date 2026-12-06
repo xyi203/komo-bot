@@ -81,4 +81,9 @@ pub trait Backend: Send + Sync {
 
     /// 它现在存着的有效条目，一页；`query` 非空时按正文筛。不分作用域：看的是操作者。
     async fn list(&self, query: &str, limit: u32, offset: u32) -> Result<Page, BackendError>;
+
+    /// 迁移用：把已有条目里的 `old_tag` 换成 `new_tag`；返回改写了多少个文档。
+    async fn rewrite_tag(&self, _old_tag: &str, _new_tag: &str) -> Result<usize, BackendError> {
+        Ok(0)
+    }
 }

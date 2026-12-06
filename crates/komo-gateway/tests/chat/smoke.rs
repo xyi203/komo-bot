@@ -25,12 +25,13 @@ fn binary() -> PathBuf {
 /// 一个临时数据目录：config.toml + .env，监听端口交给内核挑。
 fn home() -> tempfile::TempDir {
     let home = tempfile::tempdir().expect("临时数据目录");
+    const BOT_ID: &str = "019a0000-0000-7000-8000-000000000001";
     std::fs::write(
         home.path().join("config.toml"),
-        r#"
-default_agent = "assistant"
+        format!(
+            r#"
+default_bot = "{BOT_ID}"
 
-[agents.assistant]
 [gateway]
 listen = "127.0.0.1:0"
 
@@ -41,15 +42,19 @@ base_url = "https://llm.example.com/v1"
 model = "gpt-test"
 api_key_env = "KOMO_LLM_API_KEY"
 
-[models]
-default = "main"
-
 [memory]
 enabled = false
 
-"#,
+"#
+        ),
     )
     .expect("写 config.toml");
+    std::fs::create_dir_all(home.path().join("bots/assistant")).expect("bots dir");
+    std::fs::write(
+        home.path().join("bots/assistant/bot.toml"),
+        format!("id = \"{BOT_ID}\"\nname = \"assistant\"\nmodel = \"main\"\n"),
+    )
+    .expect("写 bot.toml");
     std::fs::write(home.path().join(".env"), "KOMO_LLM_API_KEY=test-key\n").expect("写 .env");
     home
 }

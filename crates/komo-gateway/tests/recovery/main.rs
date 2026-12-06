@@ -40,11 +40,26 @@ pub async fn start(
 
 /// 同上，Agent 多挂 `bash`（默认工具表里没有它）。
 pub async fn start_bash(home: Option<&Path>, llm: Arc<FakeLlm>) -> TestGateway {
-    let config = config_toml("").replace(
-        "[agents.assistant]\n",
-        "[agents.assistant]\ntools = [\"bash\"]\n",
+    let tmp;
+    let home_dir = match home {
+        Some(h) => h.to_path_buf(),
+        None => {
+            tmp = tempfile::tempdir().expect("临时目录");
+            tmp.path().to_path_buf()
+        }
+    };
+    komo_gateway::service::test_support::write_bot(
+        &home_dir,
+        "assistant",
+        komo_gateway::service::test_support::DEFAULT_BOT_ID,
+        "assistant",
+        "main",
+        "tools = [\"bash\"]\n",
     );
-    start_with(&config, home, llm, vec![]).await
+    let builder = GatewayBuilder::new(&config_toml(""))
+        .fake_llm(llm)
+        .at(&home_dir);
+    builder.start().await
 }
 
 async fn start_with(

@@ -12,12 +12,14 @@
 //! **这是整个 crate 里唯一读环境变量的地方**（§13.4 的编码规则），而其中
 //! `KOMO_HOME` 是唯一被直接读的那一个（§12）。
 
+mod bots;
 mod edit;
 mod env;
 mod error;
 mod file;
 mod holder;
 mod init;
+mod migrate;
 mod settings;
 mod validate;
 
@@ -29,18 +31,26 @@ use komo_kernel::protocol::config::{ConfigIssue, ConfigSnapshot, IssueSeverity, 
 
 use komo_llm::{EffortCapabilities, Secrets};
 
-pub use edit::{
-    AgentPatch, CatalogRow, EditError, LookAroundPatch, ModelFields, ProviderFields, add_agent,
-    check_agent_id, config_version, env_view, models_view, remove_env_value, remove_model,
-    remove_provider, rename_provider, set_agent_fields, set_agent_tidy_up, set_default_model,
-    set_env_value, set_env_values, set_look_around, set_mcp_server_enabled, set_mcp_tool_enabled,
-    set_provider_models, upsert_model, upsert_provider,
+pub use bots::{
+    BotPatch, bot_toml_path, check_bot_name, create_bot_toml, edit_bot_toml_file,
+    patch_bot_toml_text, render_bot_toml, set_bot_look_around_text, set_bot_tidy_up_text,
+    slug_from_name,
 };
-pub use env::{HomeError, KOMO_HOME, KOMO_LISTEN, secrets_from_text, user_home};
+pub use edit::{
+    CatalogRow, EditError, LookAroundPatch, ModelFields, ProviderFields, config_version, env_view,
+    models_view, remove_env_value, remove_model, remove_provider, rename_provider, set_env_value,
+    set_env_values, set_mcp_server_enabled, set_mcp_tool_enabled, set_provider_models,
+    upsert_model, upsert_provider,
+};
+pub use env::{HomeError, KOMO_HOME, KOMO_LISTEN, resolve_home, secrets_from_text, user_home};
 pub use error::ConfigError;
 pub use file::{DEFAULT_LISTEN, Sources};
 pub use holder::{ConfigHolder, ReloadReport};
 pub use init::{API_KEY_VARIABLE, InitError, InitReport, config_template, env_template, init_home};
+pub use migrate::{
+    BotMigrationEntry, BotMigrationState, clear_migration_state, prepare_bot_migration,
+    save_migration_state,
+};
 pub use settings::{set_setting, settings_view};
 pub use validate::{has_errors, validate, validate_with};
 
@@ -112,13 +122,15 @@ pub fn check_candidate(
 
 fn assemble_checked(
     file: file::FileConfig,
-    unknown: Vec<String>,
+    mut unknown: Vec<String>,
     home: PathBuf,
     sources: Sources,
     secrets: Secrets,
     caps: &EffortCapabilities,
 ) -> Result<Loaded, ConfigError> {
-    let snapshot = file::assemble(file, &home, &sources, &secrets, Timestamp::now())?;
+    let (snapshot, bot_unknown) =
+        file::assemble(file, &home, &sources, &secrets, Timestamp::now())?;
+    unknown.extend(bot_unknown);
 
     let mut issues = validate_with(&snapshot, caps);
     if has_errors(&issues) {

@@ -104,12 +104,6 @@ pub struct RunBudget {
     pub max_rounds: Option<u32>,
     /// 这条 Run 的 token 上限（输入 + 输出）；`None` = 不设。
     pub max_tokens: Option<u64>,
-    /// 这条 Run 的成本上限（美元）；`None` = 不设。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_cost_usd: Option<f64>,
-    /// Agent 每日成本上限（美元）；`None` = 不设。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub daily_cost_usd: Option<f64>,
     pub retry: RetryPolicy,
 }
 
@@ -245,7 +239,6 @@ impl ToolSet {
 /// `prepare` 要的全部：钩子在每一轮生成之前交回来。
 #[derive(Clone)]
 pub struct AgentSetup {
-    pub agent_id: String,
     /// 系统段，按渲染次序（spec §7.4：只有这些是提示文字的来源）。
     pub sections: Vec<PromptSection>,
     pub tools: ToolSet,

@@ -32,8 +32,6 @@ pub fn snapshot_fixture() -> ConfigSnapshot {
     let main = model("responses", "chat-a", "KOMO_LLM_API_KEY", Some("medium"));
     let memory_model = model("responses", "memory-a", "KOMO_MEMORY_API_KEY", Some("low"));
     let model_catalog = ModelCatalog {
-        default: "chat".into(),
-        main: None,
         entries: BTreeMap::from([
             (
                 "chat".into(),
@@ -53,6 +51,8 @@ pub fn snapshot_fixture() -> ConfigSnapshot {
             ),
         ]),
     };
+    let mut assistant = AgentProfile::new("assistant");
+    assistant.model = "chat".into();
     ConfigSnapshot {
         execution: Default::default(),
         compaction: Default::default(),
@@ -77,11 +77,8 @@ pub fn snapshot_fixture() -> ConfigSnapshot {
             extract_idle_secs: 600,
         },
         agent: AgentConfig {
-            default_agent: "assistant".into(),
-            agents: std::collections::BTreeMap::from([(
-                "assistant".into(),
-                AgentProfile::new("assistant"),
-            )]),
+            default_bot: "assistant".into(),
+            agents: std::collections::BTreeMap::from([("assistant".into(), assistant)]),
         },
         mcp: Default::default(),
         paths: PathsConfig {

@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use komo_kernel::protocol::http::{
     ConfigEnvResponse, ConfigModelEntry, ConfigModelsResponse, EnvVarEntry, ProviderEntry,
 };
-use komo_kernel::types::agent::LookAroundFrequency;
+use komo_kernel::types::agent::{AgentConfig, LookAroundFrequency};
 use komo_kernel::types::digest::ContentHash;
 use komo_kernel::types::model::ModelPrice;
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, value};
@@ -119,12 +119,10 @@ pub fn models_view(
             });
         }
     }
-    let default = sub_table_value(&doc, "models", "default");
     Ok(ConfigModelsResponse {
         version,
         providers,
         models,
-        default,
         config_path,
         env_path,
     })
@@ -143,14 +141,6 @@ fn price_of(t: &Table) -> Option<ModelPrice> {
         cache_write: num("cache_write"),
         output: num("output")?,
     })
-}
-
-fn sub_table_value(doc: &DocumentMut, section: &str, key: &str) -> Option<String> {
-    doc.get(section)?
-        .as_table()?
-        .get(key)?
-        .as_str()
-        .map(str::to_string)
 }
 
 /// provider id 与模型 alias：表名里放得下、URL 里也放得下的那些字符。
@@ -494,6 +484,7 @@ pub struct CatalogRow<'a> {
 /// 不让抢；挂在它上面的别类模型（旧配置里残留的向量模型）不动。
 pub fn set_provider_models(
     config_text: &str,
+    agents: &AgentConfig,
     provider: &str,
     rows: &[CatalogRow<'_>],
 ) -> Result<String, EditError> {
@@ -552,7 +543,7 @@ pub fn set_provider_models(
         )?;
     }
     for alias in stale {
-        text = remove_model(&text, &alias)?;
+        text = remove_model(&text, agents, &alias)?;
     }
     Ok(text)
 }
@@ -578,8 +569,12 @@ pub fn rename_provider(config_text: &str, from: &str, to: &str) -> Result<String
     Ok(doc.to_string())
 }
 
-/// 删 completion 模型；是默认模型、或被某个 Agent 指着就不删。
-pub fn remove_model(config_text: &str, alias: &str) -> Result<String, EditError> {
+/// 删 completion 模型；被某个 bot 指着就不删。
+pub fn remove_model(
+    config_text: &str,
+    agents: &AgentConfig,
+    alias: &str,
+) -> Result<String, EditError> {
     let mut doc = parse(config_text)?;
     let Some(existing) = sub_table(&doc, "model", alias) else {
         return Err(EditError::NotFound(format!("模型 `{alias}`")));
@@ -588,17 +583,9 @@ pub fn remove_model(config_text: &str, alias: &str) -> Result<String, EditError>
         return Err(EditError::InUse(format!("`{alias}` 不是 completion 模型")));
     }
     let mut users = Vec::new();
-    if sub_table_value(&doc, "models", "default").as_deref() == Some(alias) {
-        users.push("默认模型（[models] default）".to_string());
-    }
-    if sub_table_value(&doc, "models", "main").as_deref() == Some(alias) {
-        users.push("主对话的模型（[models] main）".to_string());
-    }
-    if let Some(agents) = doc.get("agents").and_then(Item::as_table) {
-        for (id, item) in agents.iter() {
-            if item.as_table().and_then(|t| str_of(t, "model")).as_deref() == Some(alias) {
-                users.push(format!("Agent `{id}`"));
-            }
+    for profile in agents.agents.values() {
+        if profile.model == alias {
+            users.push(format!("bot `{}`（{}）", profile.name, profile.id));
         }
     }
     if !users.is_empty() {
@@ -611,25 +598,6 @@ pub fn remove_model(config_text: &str, alias: &str) -> Result<String, EditError>
         .as_table_mut()
         .expect("刚确认过有这一项")
         .remove(alias);
-    Ok(doc.to_string())
-}
-
-/// 改 `[models] default`。只能指向一个 completion 模型。
-pub fn set_default_model(config_text: &str, alias: &str) -> Result<String, EditError> {
-    let mut doc = parse(config_text)?;
-    match sub_table(&doc, "model", alias) {
-        None => return Err(EditError::NotFound(format!("模型 `{alias}`"))),
-        Some(t) if str_of(t, "type").as_deref() != Some("completion") => {
-            return Err(EditError::Invalid(format!(
-                "`{alias}` 不是 completion 模型，不能当默认"
-            )));
-        }
-        Some(_) => {}
-    }
-    if doc.get("models").and_then(Item::as_table).is_none() {
-        doc.insert("models", Item::Table(Table::new()));
-    }
-    doc["models"]["default"] = value(alias);
     Ok(doc.to_string())
 }
 
@@ -662,139 +630,6 @@ pub fn set_mcp_server_enabled(
     Ok(doc.to_string())
 }
 
-/// 开 / 关一个 Agent 的 Tidy-up：`[agents.<id>] tidy_up`。开 = 删掉这个键（默认就是开）。
-pub fn set_agent_tidy_up(
-    config_text: &str,
-    agent: &str,
-    enabled: bool,
-) -> Result<String, EditError> {
-    let mut doc = parse(config_text)?;
-    let section = doc
-        .get_mut("agents")
-        .and_then(|agents| agents.get_mut(agent))
-        .and_then(Item::as_table_like_mut)
-        .ok_or_else(|| EditError::NotFound(format!("Agent `{agent}`（[agents.{agent}]）")))?;
-    if enabled {
-        section.remove("tidy_up");
-    } else {
-        section.insert("tidy_up", value(false));
-    }
-    Ok(doc.to_string())
-}
-
-/// 一个 bot（`[agents.<id>]`）能在网页上改的几项；`None` = 不动，`Some("")` = 去掉这个键（回到默认）。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct AgentPatch {
-    /// 用途：`instructions`。
-    pub instructions: Option<String>,
-    /// 模型 alias：`model`。
-    pub model: Option<String>,
-    /// 沙箱档位：`full` / `workspace-write` / `read-only`；`full` 是默认，写成去掉键。
-    pub sandbox: Option<String>,
-}
-
-/// bot 的名字就是 `[agents.<id>]` 的键，也是 `<数据目录>/agents/<id>` 的目录名：只认字母、数字、`-`、`_`，
-/// 不以符号开头，最长 40。
-pub fn check_agent_id(id: &str) -> Result<(), EditError> {
-    let ok = !id.is_empty()
-        && id.chars().count() <= 40
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        && id.chars().next().is_some_and(|c| c.is_ascii_alphanumeric());
-    if ok {
-        Ok(())
-    } else {
-        Err(EditError::Invalid(format!(
-            "bot 名字 `{id}` 不合规：只写字母、数字、- 和 _（不以符号开头，不超过 40 个字符）"
-        )))
-    }
-}
-
-fn sandbox_word(raw: &str) -> Result<&'static str, EditError> {
-    match raw.trim() {
-        "full" => Ok("full"),
-        "workspace-write" => Ok("workspace-write"),
-        "read-only" => Ok("read-only"),
-        other => Err(EditError::Invalid(format!(
-            "沙箱档位 `{other}` 不认识：full、workspace-write 或 read-only"
-        ))),
-    }
-}
-
-fn apply_agent_patch(
-    section: &mut dyn toml_edit::TableLike,
-    patch: &AgentPatch,
-) -> Result<(), EditError> {
-    if let Some(text) = &patch.instructions {
-        let text = text.trim();
-        if text.is_empty() {
-            section.remove("instructions");
-        } else {
-            section.insert("instructions", value(text));
-        }
-    }
-    if let Some(model) = &patch.model {
-        let model = model.trim();
-        if model.is_empty() {
-            section.remove("model");
-        } else {
-            section.insert("model", value(model));
-        }
-    }
-    if let Some(sandbox) = &patch.sandbox {
-        match sandbox_word(sandbox)? {
-            "full" => {
-                section.remove("sandbox");
-            }
-            word => {
-                section.insert("sandbox", value(word));
-            }
-        }
-    }
-    Ok(())
-}
-
-/// 新建一个 bot：加一段 `[agents.<id>]`。名字已被占用是 `InUse`。
-pub fn add_agent(config_text: &str, id: &str, patch: &AgentPatch) -> Result<String, EditError> {
-    check_agent_id(id)?;
-    let mut doc = parse(config_text)?;
-    if !doc.contains_key("agents") {
-        let mut agents = Table::new();
-        agents.set_implicit(true);
-        doc.insert("agents", Item::Table(agents));
-    }
-    let agents = doc
-        .get_mut("agents")
-        .and_then(Item::as_table_like_mut)
-        .ok_or_else(|| EditError::Invalid("`agents` 不是表，先在文件里改".into()))?;
-    if agents.contains_key(id) {
-        return Err(EditError::InUse(format!("已经有一个叫 `{id}` 的 bot")));
-    }
-    let mut section = Table::new();
-    apply_agent_patch(&mut section, patch)?;
-    agents.insert(id, Item::Table(section));
-    Ok(doc.to_string())
-}
-
-/// 改一个 bot 的用途、模型、沙箱档位。`[agents.<id>]` 不在是 `NotFound`。
-pub fn set_agent_fields(
-    config_text: &str,
-    id: &str,
-    patch: &AgentPatch,
-) -> Result<String, EditError> {
-    let mut doc = parse(config_text)?;
-    let section = doc
-        .get_mut("agents")
-        .and_then(|agents| agents.get_mut(id))
-        .and_then(Item::as_table_like_mut)
-        .ok_or_else(|| EditError::NotFound(format!("Agent `{id}`（[agents.{id}]）")))?;
-    apply_agent_patch(section, patch)?;
-    Ok(doc.to_string())
-}
-
-/// 开 / 关一台 MCP 服务器上的一个工具：增删 `[mcp.servers.<name>] disabled_tools` 里那个原名。
-/// 全开时把空数组也删掉。`tool` 是不是服务器真有的名字这里不管（config 层看不到握手），调用方核对。
 pub fn set_mcp_tool_enabled(
     config_text: &str,
     name: &str,
@@ -840,74 +675,6 @@ pub struct LookAroundPatch {
     pub weekdays_only: Option<bool>,
     /// `Some("")` clears focus; `None` leaves unchanged.
     pub focus: Option<String>,
-}
-
-pub fn set_look_around(
-    config_text: &str,
-    agent_id: &str,
-    patch: &LookAroundPatch,
-) -> Result<String, EditError> {
-    let mut doc = parse(config_text)?;
-    let Some(agent_item) = doc
-        .get_mut("agents")
-        .and_then(|agents| agents.get_mut(agent_id))
-    else {
-        return Err(EditError::NotFound(format!("Agent `{agent_id}`")));
-    };
-    if agent_item.is_none() {
-        return Err(EditError::NotFound(format!("Agent `{agent_id}`")));
-    }
-    let Some(agent_table) = agent_item.as_table_like_mut() else {
-        return Err(EditError::Invalid(format!(
-            "[agents.{agent_id}] 不是表，先在文件里改"
-        )));
-    };
-    if !agent_table.contains_key("look_around") {
-        let mut t = Table::new();
-        t.set_implicit(false);
-        agent_table.insert("look_around", Item::Table(t));
-    }
-    let Some(look) = agent_table
-        .get_mut("look_around")
-        .and_then(Item::as_table_like_mut)
-    else {
-        return Err(EditError::Invalid(format!(
-            "[agents.{agent_id}.look_around] 不是表，先在文件里改"
-        )));
-    };
-    if let Some(enabled) = patch.enabled {
-        if enabled {
-            look.remove("enabled");
-        } else {
-            look.insert("enabled", value(false));
-        }
-    }
-    if let Some(every) = patch.every {
-        if every == LookAroundFrequency::TwiceDaily {
-            look.remove("every");
-        } else {
-            look.insert("every", value(every.as_str()));
-        }
-    }
-    if let Some(weekdays_only) = patch.weekdays_only {
-        if weekdays_only {
-            look.insert("weekdays_only", value(true));
-        } else {
-            look.remove("weekdays_only");
-        }
-    }
-    if let Some(focus) = &patch.focus {
-        let trimmed = focus.trim();
-        if trimmed.is_empty() {
-            look.remove("focus");
-        } else {
-            look.insert("focus", value(trimmed));
-        }
-    }
-    if look.is_empty() {
-        agent_table.remove("look_around");
-    }
-    Ok(doc.to_string())
 }
 
 /// 在 `.env` 原文里把 `name` 改成 `secret`：已有的那一行就地换掉（重复的只留第一行），
@@ -1095,10 +862,9 @@ fn env_references(doc: &DocumentMut) -> BTreeMap<String, Vec<String>> {
 mod tests {
     use super::*;
 
-    const CONFIG: &str = r#"default_agent = "assistant"
+    const BOT_ID: &str = "019a0000-0000-7000-8000-000000000001";
 
-[agents.assistant]
-instructions = "hi"
+    const CONFIG: &str = r#"default_bot = "019a0000-0000-7000-8000-000000000001"
 
 # 本机代理
 [model_providers.magpie]
@@ -1119,10 +885,17 @@ type = "embedding"
 api_backend = "ollama_embeddings"
 base_url = "http://127.0.0.1:11434"
 model = "qwen3-embedding:0.6b"
-
-[models]
-default = "magpie-sol"
 "#;
+
+    fn agents_using(model: &str) -> AgentConfig {
+        let mut profile = komo_kernel::types::agent::AgentProfile::new(BOT_ID);
+        profile.name = "assistant".into();
+        profile.model = model.into();
+        AgentConfig {
+            default_bot: BOT_ID.into(),
+            agents: BTreeMap::from([(BOT_ID.into(), profile)]),
+        }
+    }
 
     fn secrets(pairs: &[(&str, &str)]) -> Secrets {
         Secrets::from_pairs(pairs.iter().copied())
@@ -1145,7 +918,6 @@ default = "magpie-sol"
         assert_eq!(p.timeout_secs, Some(600));
         assert_eq!(view.models.len(), 1, "旧配置里残留的 embedding 项不混进来");
         assert_eq!(view.models[0].alias, "magpie-sol");
-        assert_eq!(view.default.as_deref(), Some("magpie-sol"));
         assert!(!serde_json::to_string(&view).unwrap().contains("sk-secret"));
 
         let unset = models_view(CONFIG, &secrets(&[]), "v".into(), "c".into(), "e".into()).unwrap();
@@ -1179,13 +951,15 @@ default = "magpie-sol"
             model,
             ..CatalogRow::default()
         };
-        // magpie-sol 是默认模型：目录里去掉它就删不掉
+        let agents = agents_using("magpie-sol");
+        // magpie-sol 正被 bot 用着：目录里去掉它就删不掉
         assert!(matches!(
-            set_provider_models(&config, "magpie", &[row("opus", "claude/opus")]),
+            set_provider_models(&config, &agents, "magpie", &[row("opus", "claude/opus")]),
             Err(EditError::InUse(_))
         ));
         let config = set_provider_models(
             &config,
+            &agents,
             "magpie",
             &[
                 CatalogRow {
@@ -1198,16 +972,20 @@ default = "magpie-sol"
         .unwrap();
         assert!(config.contains("[model.opus]"), "{config}");
         assert!(config.contains("name = \"Sol 新\""), "{config}");
-        let config =
-            set_provider_models(&config, "magpie", &[row("magpie-sol", "codex/gpt-6.1-sol")])
-                .unwrap();
+        let config = set_provider_models(
+            &config,
+            &agents,
+            "magpie",
+            &[row("magpie-sol", "codex/gpt-6.1-sol")],
+        )
+        .unwrap();
         assert!(!config.contains("[model.opus]"), "目录外的删掉：{config}");
         assert!(
             config.contains("[model.embedding]"),
             "没挂这个 provider 的不动"
         );
         assert!(matches!(
-            set_provider_models(&config, "magpie", &[row("a", "x"), row("a", "y")]),
+            set_provider_models(&config, &agents, "magpie", &[row("a", "x"), row("a", "y")]),
             Err(EditError::Invalid(_))
         ));
 
@@ -1223,7 +1001,7 @@ default = "magpie-sol"
         )
         .unwrap();
         assert!(matches!(
-            set_provider_models(&config, "other", &[row("magpie-sol", "x")]),
+            set_provider_models(&config, &agents, "other", &[row("magpie-sol", "x")]),
             Err(EditError::InUse(_))
         ));
     }
@@ -1374,22 +1152,17 @@ default = "magpie-sol"
         assert!(text.contains("efforts = [\"low\", \"high\"]"), "{text}");
         assert!(text.contains("context_window = 500000"), "{text}");
 
-        let text = set_default_model(&text, "magpie-terra").unwrap();
-        assert!(text.contains("default = \"magpie-terra\""));
-        let text = remove_model(&text, "magpie-sol").unwrap();
+        let agents = agents_using("magpie-terra");
+        let text = remove_model(&text, &agents, "magpie-sol").unwrap();
         assert!(!text.contains("magpie-sol"), "{text}");
 
         assert!(matches!(
-            remove_model(&text, "magpie-terra"),
+            remove_model(&text, &agents, "magpie-terra"),
             Err(EditError::InUse(_))
         ));
         assert!(matches!(
-            remove_model(&text, "embedding"),
+            remove_model(&text, &agents, "embedding"),
             Err(EditError::InUse(_))
-        ));
-        assert!(matches!(
-            set_default_model(&text, "embedding"),
-            Err(EditError::Invalid(_))
         ));
         assert!(matches!(
             upsert_model(
@@ -1406,14 +1179,9 @@ default = "magpie-sol"
     }
 
     #[test]
-    fn an_agent_or_memory_using_a_model_blocks_its_removal() {
-        let text = CONFIG
-            .replace(
-                "instructions = \"hi\"",
-                "instructions = \"hi\"\nmodel = \"magpie-sol\"",
-            )
-            .replace("default = \"magpie-sol\"", "default = \"other\"");
-        let error = remove_model(&text, "magpie-sol").unwrap_err();
+    fn a_bot_using_a_model_blocks_its_removal() {
+        let agents = agents_using("magpie-sol");
+        let error = remove_model(CONFIG, &agents, "magpie-sol").unwrap_err();
         assert!(
             matches!(error, EditError::InUse(ref m) if m.contains("assistant")),
             "{error}"
@@ -1509,9 +1277,7 @@ default = "magpie-sol"
         assert!(matches!(used, Err(EditError::InUse(m)) if m.contains("provider magpie")));
     }
 
-    const MCP_CONFIG: &str = r#"default_agent = "assistant"
-
-[agents.assistant]
+    const MCP_CONFIG: &str = r#"default_bot = "019a0000-0000-7000-8000-000000000001"
 
 # 内部搜索：别删
 [mcp.servers.search]
@@ -1608,133 +1374,6 @@ enabled = false
         assert!(matches!(
             set_mcp_tool_enabled(&broken, "search", "x", false),
             Err(EditError::Invalid(message)) if message.contains("不是数组")
-        ));
-    }
-
-    #[test]
-    fn set_look_around_updates_and_cleans_default_keys() {
-        let cfg = r#"
-default_agent = "assistant"
-
-[agents.assistant]
-instructions = "hi"
-"#;
-        let updated = set_look_around(
-            cfg,
-            "assistant",
-            &LookAroundPatch {
-                enabled: Some(false),
-                every: Some(LookAroundFrequency::Mornings),
-                weekdays_only: Some(true),
-                focus: Some("PR reviews".into()),
-            },
-        )
-        .unwrap();
-        assert!(updated.contains("enabled = false"), "{updated}");
-        assert!(updated.contains(r#"every = "mornings""#), "{updated}");
-        assert!(updated.contains("weekdays_only = true"), "{updated}");
-        assert!(updated.contains(r#"focus = "PR reviews""#), "{updated}");
-
-        let reset = set_look_around(
-            &updated,
-            "assistant",
-            &LookAroundPatch {
-                enabled: Some(true),
-                every: Some(LookAroundFrequency::TwiceDaily),
-                weekdays_only: Some(false),
-                focus: Some(String::new()),
-            },
-        )
-        .unwrap();
-        assert!(!reset.contains("look_around"), "{reset}");
-
-        assert!(matches!(
-            set_look_around(cfg, "missing", &LookAroundPatch::default()),
-            Err(EditError::NotFound(_))
-        ));
-    }
-
-    #[test]
-    fn tidy_up_is_a_key_that_exists_only_while_it_is_off() {
-        let off = set_agent_tidy_up(CONFIG, "assistant", false).unwrap();
-        assert!(off.contains("tidy_up = false"), "{off}");
-        assert!(off.contains("# 本机代理"), "注释原样留着");
-
-        let on = set_agent_tidy_up(&off, "assistant", true).unwrap();
-        assert!(!on.contains("tidy_up"), "开 = 删掉这个键：{on}");
-
-        assert!(matches!(
-            set_agent_tidy_up(CONFIG, "ghost", false),
-            Err(EditError::NotFound(message)) if message.contains("ghost")
-        ));
-    }
-
-    #[test]
-    fn add_agent_writes_a_section_and_refuses_a_taken_or_unsafe_name() {
-        let patch = AgentPatch {
-            instructions: Some("  管账  ".into()),
-            model: Some("magpie-sol".into()),
-            sandbox: Some("read-only".into()),
-        };
-        let next = add_agent(CONFIG, "ledger", &patch).unwrap();
-        assert!(next.contains("[agents.ledger]"));
-        assert!(next.contains("instructions = \"管账\""));
-        assert!(next.contains("model = \"magpie-sol\""));
-        assert!(next.contains("sandbox = \"read-only\""));
-        // 别处原样不动
-        assert!(next.contains("# 本机代理"));
-        assert!(matches!(
-            add_agent(&next, "ledger", &patch),
-            Err(EditError::InUse(_))
-        ));
-        for bad in ["", "a b", "../x", "-x", "名字"] {
-            assert!(
-                matches!(add_agent(CONFIG, bad, &patch), Err(EditError::Invalid(_))),
-                "{bad}"
-            );
-        }
-        assert!(matches!(
-            add_agent(
-                CONFIG,
-                "x",
-                &AgentPatch {
-                    sandbox: Some("wide-open".into()),
-                    ..AgentPatch::default()
-                }
-            ),
-            Err(EditError::Invalid(_))
-        ));
-    }
-
-    #[test]
-    fn set_agent_fields_changes_only_the_named_keys_and_empty_clears() {
-        let next = set_agent_fields(
-            CONFIG,
-            "assistant",
-            &AgentPatch {
-                model: Some("magpie-sol".into()),
-                sandbox: Some("workspace-write".into()),
-                ..AgentPatch::default()
-            },
-        )
-        .unwrap();
-        assert!(next.contains("instructions = \"hi\""));
-        assert!(next.contains("sandbox = \"workspace-write\""));
-        let cleared = set_agent_fields(
-            &next,
-            "assistant",
-            &AgentPatch {
-                model: Some(String::new()),
-                sandbox: Some("full".into()),
-                ..AgentPatch::default()
-            },
-        )
-        .unwrap();
-        assert!(!cleared.contains("sandbox"));
-        assert!(!cleared.contains("model = \"magpie-sol\""));
-        assert!(matches!(
-            set_agent_fields(CONFIG, "ghost", &AgentPatch::default()),
-            Err(EditError::NotFound(_))
         ));
     }
 }

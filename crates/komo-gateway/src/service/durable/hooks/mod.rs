@@ -112,7 +112,6 @@ impl AgentHooks for GatewayHooks {
         let tools = self.resolve_tools(&state, &resolved).await?;
         let sections = sections::build(&state, &resolved, context)?;
         Ok(AgentSetup {
-            agent_id: resolved.agent_id.clone(),
             sections,
             tools,
             model: resolved.model.clone(),

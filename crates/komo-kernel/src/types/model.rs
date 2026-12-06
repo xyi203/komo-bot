@@ -56,13 +56,9 @@ impl CatalogModel {
     }
 }
 
-/// `model.<alias>` 的完整目录，以及 `[models].default` 指向的默认生成模型（`main` 只管主对话）。
+/// `model.<alias>` 的完整模型目录（不含全局默认——模型归各个 bot 的 `bot.toml`）。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ModelCatalog {
-    pub default: String,
-    /// `[models] main`：主对话这一段会话用的 completion alias；没写 = 跟 `default`。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub main: Option<String>,
     #[serde(default)]
     pub entries: BTreeMap<String, CatalogModel>,
 }

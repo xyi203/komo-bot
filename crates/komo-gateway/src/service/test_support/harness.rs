@@ -41,13 +41,15 @@ use crate::service::{Running, ServiceOptions, start};
 
 // ---------------------------------------------------------------- 配置文本
 
+/// 测试夹具默认 bot 的固定 UUIDv7。
+pub const DEFAULT_BOT_ID: &str = super::DEFAULT_BOT_ID;
+
 /// 一份能通过校验的最小 config.toml，`extra` 追加在后面。
 pub fn config_toml(extra: &str) -> String {
     format!(
         r#"
-default_agent = "assistant"
+default_bot = "{DEFAULT_BOT_ID}"
 
-[agents.assistant]
 [model.main]
 type = "completion"
 api_backend = "responses"
@@ -61,9 +63,6 @@ api_backend = "responses"
 base_url = "https://jobs.example.com/v1"
 model = "job-model"
 api_key_env = "KOMO_LLM_API_KEY"
-
-[models]
-default = "main"
 
 [memory]
 enabled = false
@@ -84,6 +83,9 @@ pub fn write_home(home: &Path, config: &str, env: &str) {
     std::fs::create_dir_all(home).expect("数据目录");
     std::fs::write(home.join("config.toml"), config).expect("写 config.toml");
     std::fs::write(home.join(".env"), env).expect("写 .env");
+    if config.contains("default_bot =") && !home.join("bots/assistant/bot.toml").exists() {
+        super::write_bot(home, "assistant", DEFAULT_BOT_ID, "assistant", "main", "");
+    }
     // **故意不建 `workspaces/`**：它是数据目录骨架的一部分，该由 Gateway 自己在启动时
     // 建（§12）。这里替它建过，于是生产路径上少了那一步也一直看不出来——每一个 bash
     // 调用都在报"程序起不来"，而真正不在的是会话 cwd。

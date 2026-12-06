@@ -27,7 +27,7 @@ pub fn seams(
     let config = Arc::clone(config);
     let modes: MemoryModes = Arc::new(move |agent: Option<&str>| {
         let snapshot = config.current();
-        let id = agent.unwrap_or(snapshot.agent.default_agent.as_str());
+        let id = agent.unwrap_or(snapshot.agent.default_bot.as_str());
         match snapshot.agent.get(id) {
             Some(profile) => (profile.memory, profile.id.clone()),
             None => (MemoryMode::Shared, id.to_owned()),

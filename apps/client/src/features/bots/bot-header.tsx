@@ -12,7 +12,7 @@ export function BotHeader({ bot }: { bot: BotRow }) {
   const status = statusLabel(bot.status);
   return (
     <span className="flex min-w-0 items-baseline gap-2.5 px-2">
-      <span className="truncate">{bot.id}</span>
+      <span className="truncate">{bot.name}</span>
       <span className="flex shrink-0 items-center gap-1.5 text-small font-normal text-muted">
         {waiting ? (
           <span aria-hidden="true" className="size-2 rounded-full border-2 border-wait-dot" />

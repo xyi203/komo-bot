@@ -169,9 +169,12 @@ async fn row(
     let running = live.run.is_some();
     Ok(BotRow {
         id: profile.id.clone(),
+        name: profile.name.clone(),
+        avatar: profile.avatar.clone(),
         default: profile.id == default,
         purpose: purpose_line(profile),
         model: profile.model.clone(),
+        effort: profile.effort.as_ref().map(|e| e.as_str().to_owned()),
         sandbox: sandbox_word(profile.sandbox).to_owned(),
         session: SessionId::from_raw(main.id.clone()),
         status: status_of(needs_you, asks, running),
@@ -184,19 +187,20 @@ async fn row(
     })
 }
 
-/// 需要主人的在前（介入、提问），其余按最近活动，再按名字。
+/// 需要主人的在前（介入、提问），其余按最近活动，再按名字与 id。
 fn order(a: &BotRow, b: &BotRow) -> std::cmp::Ordering {
     let needs = |row: &BotRow| matches!(row.status, BotStatus::NeedsYou | BotStatus::Asking);
     needs(b)
         .cmp(&needs(a))
         .then(b.last_message_at.cmp(&a.last_message_at))
+        .then(a.name.cmp(&b.name))
         .then(a.id.cmp(&b.id))
 }
 
 pub(crate) async fn list(state: &GatewayState) -> OperationResult<BotListResponse> {
     let core = state.core()?;
     let snapshot = state.snapshot();
-    let default = snapshot.agent.default_agent.clone();
+    let default = snapshot.agent.default_bot.clone();
     let signals = Signals {
         needs_you: core.interventions_by_bot(&default).await?,
         asks: asks_by_bot(state, core, &default).await?,
@@ -218,7 +222,7 @@ pub(crate) async fn list(state: &GatewayState) -> OperationResult<BotListRespons
 pub(crate) async fn one(state: &GatewayState, id: &str) -> OperationResult<BotRow> {
     let core = state.core()?;
     let snapshot = state.snapshot();
-    let default = snapshot.agent.default_agent.clone();
+    let default = snapshot.agent.default_bot.clone();
     let profile = profile_of(state, id)?;
     let signals = Signals {
         needs_you: core.interventions_by_bot(&default).await?,
@@ -234,20 +238,23 @@ pub(crate) fn profile_of(state: &GatewayState, id: &str) -> OperationResult<Agen
         .agent
         .get(id)
         .cloned()
-        .ok_or_else(|| OperationError::not_found(format!("bot `{id}`（[agents.{id}]）")))
+        .ok_or_else(|| OperationError::not_found(format!("bot `{id}`")))
 }
 
 pub(crate) async fn detail(state: &GatewayState, id: &str) -> OperationResult<BotDetail> {
     let core = state.core()?;
     let profile = profile_of(state, id)?;
-    let default = state.snapshot().agent.default_agent.clone();
+    let default = state.snapshot().agent.default_bot.clone();
     let (main, _) = core.main_session(&profile.id).await?;
     Ok(BotDetail {
         id: profile.id.clone(),
+        name: profile.name.clone(),
+        avatar: profile.avatar.clone(),
         default: profile.id == default,
         session: SessionId::from_raw(main.id),
         purpose: profile.instructions.clone(),
         model: profile.model.clone(),
+        effort: profile.effort.as_ref().map(|e| e.as_str().to_owned()),
         sandbox: sandbox_word(profile.sandbox).to_owned(),
         memory: memory_word(profile.memory).to_owned(),
         tidy_up: profile.tidy_up,
@@ -262,7 +269,7 @@ pub(crate) async fn detail(state: &GatewayState, id: &str) -> OperationResult<Bo
 pub(crate) async fn activity(state: &GatewayState, id: &str) -> OperationResult<BotActivity> {
     let core = state.core()?;
     profile_of(state, id)?;
-    let default = state.snapshot().agent.default_agent.clone();
+    let default = state.snapshot().agent.default_bot.clone();
 
     // Needs you：提问的会话归这个 bot（读不出会话的算默认 bot）。
     let items = state
@@ -350,9 +357,12 @@ mod tests {
     fn bot(id: &str, status: BotStatus, at: i64) -> BotRow {
         BotRow {
             id: id.into(),
+            name: id.into(),
+            avatar: None,
             default: false,
             purpose: String::new(),
-            model: None,
+            model: "main".into(),
+            effort: None,
             sandbox: "full".into(),
             session: SessionId::from_raw(format!("s-{id}")),
             status,

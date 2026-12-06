@@ -25,12 +25,13 @@ function useDebounced<T>(value: T, ms: number): T {
 }
 
 /**
- * 一个 bot 的设置（docs/lean.md §9.7）：名字（建好后不能改）、用途、模型、沙箱档位；主动看看与 Tidy-up；
- * **记忆归 bot**——`SOUL.md`、`MEMORY.md` 的查看与编辑，和按这个 bot 搜 Hindsight 都在这里，顶层不再有"记忆"入口。
+ * 一个 bot 的设置（docs/lean.md §9.7、§9.8）：名字（可编辑，不改 uuid 与目录）、用途、模型、effort、沙箱档位；
+ * 主动看看与 Tidy-up；**记忆归 bot**——`SOUL.md`、`MEMORY.md` 的查看与编辑，和按这个 bot 搜 Hindsight 都在这里。
  * `MEMORY.md` 不整份覆盖：加一行、忘掉一行、换一行三个动作，删与换走 `komo memory forget` 的语义，原行进 `memory/archive.md`。
  */
 export function BotSettingsPage({ id }: { id: string }) {
   const bot = useBot(id);
+  const titleName = bot.data?.name || id;
   const back = (
     <Link to="/bots/$id" params={{ id }} className="inline-flex h-8 items-center gap-1 text-label text-muted no-underline hover:text-text">
       <Icon name="left" className="size-3.5" />
@@ -38,10 +39,10 @@ export function BotSettingsPage({ id }: { id: string }) {
     </Link>
   );
   useEffect(() => {
-    document.title = `${m.bots_settings_title({ name: id })} · ${m.app_name()}`;
-  }, [id]);
+    document.title = `${m.bots_settings_title({ name: titleName })} · ${m.app_name()}`;
+  }, [titleName]);
   return (
-    <Page title={m.bots_settings_title({ name: id })} finding={bot.data?.purpose?.split("\n").find((line) => line.trim())} actions={back}>
+    <Page title={m.bots_settings_title({ name: titleName })} finding={bot.data?.purpose?.split("\n").find((line) => line.trim())} actions={back}>
       <div className="max-w-160">
         {bot.isError ? (
           <BlockError message={m.bots_error({ message: errorText(bot.error) })} onRetry={() => void bot.refetch()} />
@@ -49,7 +50,7 @@ export function BotSettingsPage({ id }: { id: string }) {
           <SkeletonRows count={4} />
         ) : (
           <>
-            <DefinitionForm key={JSON.stringify([bot.data.purpose, bot.data.model, bot.data.sandbox])} detail={bot.data} />
+            <DefinitionForm key={JSON.stringify([bot.data.name, bot.data.purpose, bot.data.model, bot.data.effort ?? "", bot.data.sandbox])} detail={bot.data} />
             <ProactiveSection detail={bot.data} />
             <SoulSection id={id} />
             <MemorySection id={id} />
@@ -66,13 +67,22 @@ export function BotSettingsPage({ id }: { id: string }) {
 function DefinitionForm({ detail }: { detail: BotDetail }) {
   const queryClient = useQueryClient();
   const models = useModels().data ?? [];
+  const [name, setName] = useState(detail.name);
   const [purpose, setPurpose] = useState(detail.purpose ?? "");
-  const [model, setModel] = useState(detail.model ?? "");
+  const [model, setModel] = useState(detail.model);
+  const [effort, setEffort] = useState(detail.effort ?? "");
   const [sandbox, setSandbox] = useState<Sandbox>(isSandbox(detail.sandbox) ? detail.sandbox : "full");
   const [busy, setBusy] = useState(false);
   const [fail, setFail] = useState("");
   const [saved, setSaved] = useState(false);
-  const dirty = purpose.trim() !== (detail.purpose ?? "").trim() || model !== (detail.model ?? "") || sandbox !== detail.sandbox;
+  const chosenModel = models.find((entry) => entry.id === model);
+  const effortChoices = chosenModel?.efforts ?? [];
+  const dirty =
+    name.trim() !== detail.name.trim() ||
+    purpose.trim() !== (detail.purpose ?? "").trim() ||
+    model !== detail.model ||
+    effort !== (detail.effort ?? "") ||
+    sandbox !== detail.sandbox;
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -81,7 +91,7 @@ function DefinitionForm({ detail }: { detail: BotDetail }) {
     setFail("");
     setSaved(false);
     try {
-      await updateBot(detail.id, { purpose: purpose.trim(), model, sandbox });
+      await updateBot(detail.id, { name: name.trim(), purpose: purpose.trim(), model, effort, sandbox });
       await Promise.all([queryClient.invalidateQueries({ queryKey: keys.bot(detail.id) }), queryClient.invalidateQueries({ queryKey: keys.bots })]);
       setSaved(true);
     } catch (error) {
@@ -93,15 +103,23 @@ function DefinitionForm({ detail }: { detail: BotDetail }) {
   return (
     <form onSubmit={(event) => void submit(event)}>
       <Label htmlFor="bs-name">{m.bots_field_name()}</Label>
-      <Input id="bs-name" value={detail.id} readOnly aria-describedby="bs-name-hint" />
+      <Input id="bs-name" value={name} required maxLength={60} onChange={(event) => setName(event.target.value)} aria-describedby="bs-name-hint" />
       <Hint className="mt-1.5">
-        <span id="bs-name-hint">{m.bots_name_fixed()}</span>
+        <span id="bs-name-hint">{m.bots_field_name_hint()}</span>
       </Hint>
       <Label htmlFor="bs-purpose">{m.bots_field_purpose()}</Label>
       <Textarea id="bs-purpose" value={purpose} maxLength={8000} onChange={(event) => setPurpose(event.target.value)} placeholder={m.bots_field_purpose_placeholder()} />
       <Label htmlFor="bs-model">{m.bots_field_model()}</Label>
-      <Select id="bs-model" value={model} onChange={(event) => setModel(event.target.value)}>
-        <option value="">{m.bots_model_default()}</option>
+      <Select
+        id="bs-model"
+        value={model}
+        onChange={(event) => {
+          const next = event.target.value;
+          setModel(next);
+          const supported = models.find((entry) => entry.id === next)?.efforts ?? [];
+          if (effort && !supported.includes(effort)) setEffort("");
+        }}
+      >
         {models.map((entry) => (
           <option key={entry.id} value={entry.id}>
             {entry.name || entry.id}
@@ -109,6 +127,20 @@ function DefinitionForm({ detail }: { detail: BotDetail }) {
         ))}
         {model && !models.some((entry) => entry.id === model) && <option value={model}>{model}</option>}
       </Select>
+      {(effortChoices.length > 0 || effort !== "") && (
+        <>
+          <Label htmlFor="bs-effort">{m.bots_field_effort()}</Label>
+          <Select id="bs-effort" value={effort} onChange={(event) => setEffort(event.target.value)}>
+            <option value="">{m.effort_default()}</option>
+            {effortChoices.map((level) => (
+              <option key={level} value={level}>
+                {level}
+              </option>
+            ))}
+            {effort && !effortChoices.includes(effort) && <option value={effort}>{effort}</option>}
+          </Select>
+        </>
+      )}
       <Label htmlFor="bs-sandbox">{m.bots_field_sandbox()}</Label>
       <Select id="bs-sandbox" value={sandbox} onChange={(event) => setSandbox(event.target.value as Sandbox)}>
         {SANDBOXES.map((value) => (

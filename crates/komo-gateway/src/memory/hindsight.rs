@@ -272,6 +272,58 @@ impl Backend for Hindsight {
             total: listed.total,
         })
     }
+
+    async fn rewrite_tag(&self, old_tag: &str, new_tag: &str) -> Result<usize, BackendError> {
+        if old_tag == new_tag {
+            return Ok(0);
+        }
+        #[derive(Deserialize)]
+        struct DocItem {
+            id: String,
+        }
+        #[derive(Deserialize)]
+        struct DocPage {
+            #[serde(default)]
+            items: Vec<DocItem>,
+        }
+        let mut updated = 0usize;
+        let mut seen = std::collections::BTreeSet::new();
+        loop {
+            let url = reqwest::Url::parse_with_params(
+                &format!("{}/documents", self.base),
+                &[
+                    ("tags", old_tag),
+                    ("tags_match", "any"),
+                    ("limit", "200"),
+                    ("offset", "0"),
+                ],
+            )
+            .map_err(|error| BackendError(format!("hindsight 地址拼不成：{error}")))?;
+            let response = self.send(self.http.get(url)).await?;
+            let page: DocPage = serde_json::from_value(Self::json(response).await?)
+                .map_err(|error| BackendError(format!("hindsight 文档列表解析不了：{error}")))?;
+            let mut progressed = false;
+            for item in page.items {
+                if !seen.insert(item.id.clone()) {
+                    continue;
+                }
+                let patch_url = format!("{}/documents/{}", self.base, item.id);
+                let resp = self
+                    .send(self.http.patch(patch_url).json(&json!({
+                        "remove_tags": [old_tag],
+                        "add_tags": [new_tag],
+                    })))
+                    .await?;
+                Self::json(resp).await?;
+                updated += 1;
+                progressed = true;
+            }
+            if !progressed {
+                break;
+            }
+        }
+        Ok(updated)
+    }
 }
 
 #[cfg(test)]
@@ -281,7 +333,7 @@ mod tests {
     use axum::Json;
     use axum::Router;
     use axum::extract::{Query, State};
-    use axum::routing::{get, post, put};
+    use axum::routing::{get, patch, post, put};
 
     use super::*;
 
@@ -300,6 +352,8 @@ mod tests {
             .route(&format!("{base}/memories"), post(retain))
             .route(&format!("{base}/memories/recall"), post(recall))
             .route(&format!("{base}/memories/list"), get(list))
+            .route(&format!("{base}/documents"), get(list_docs))
+            .route(&format!("{base}/documents/{{id}}"), patch(patch_doc))
             .with_state(fake.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -453,6 +507,66 @@ mod tests {
         });
         let error = hindsight.recall("x", &Scopes::All, 3).await.unwrap_err();
         assert!(error.0.contains("连不上"), "{error}");
+    }
+
+    async fn list_docs(
+        State(fake): State<Fake>,
+        Query(params): Query<std::collections::HashMap<String, String>>,
+    ) -> Json<Value> {
+        let count = fake
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(k, _)| k == "patch_doc")
+            .count();
+        fake.seen
+            .lock()
+            .unwrap()
+            .push(("list_docs".into(), json!(params)));
+        if count == 0 {
+            Json(json!({ "items": [{ "id": "doc-1" }, { "id": "doc-2" }], "total": 2 }))
+        } else {
+            Json(json!({ "items": [], "total": 0 }))
+        }
+    }
+
+    async fn patch_doc(
+        State(fake): State<Fake>,
+        axum::extract::Path(id): axum::extract::Path<String>,
+        Json(body): Json<Value>,
+    ) -> Json<Value> {
+        fake.seen
+            .lock()
+            .unwrap()
+            .push(("patch_doc".into(), json!({ "id": id, "body": body })));
+        Json(json!({ "success": true, "document_id": id, "tags": body["add_tags"] }))
+    }
+
+    #[tokio::test]
+    async fn rewrite_tag_patches_matching_documents() {
+        let (fake, hindsight) = start().await;
+        let count = hindsight
+            .rewrite_tag("scope:agent:assistant", "scope:agent:019a-uuid")
+            .await
+            .unwrap();
+        assert_eq!(count, 2);
+        let seen = fake.seen.lock().unwrap().clone();
+        let patches: Vec<_> = seen
+            .iter()
+            .filter(|(k, _)| k == "patch_doc")
+            .map(|(_, v)| v.clone())
+            .collect();
+        assert_eq!(patches.len(), 2);
+        assert_eq!(patches[0]["id"], "doc-1");
+        assert_eq!(
+            patches[0]["body"]["remove_tags"],
+            json!(["scope:agent:assistant"])
+        );
+        assert_eq!(
+            patches[0]["body"]["add_tags"],
+            json!(["scope:agent:019a-uuid"])
+        );
     }
 
     /// 对一台真的 Hindsight 走一遍：`KOMO_TEST_HINDSIGHT_URL=http://localhost:8888 cargo test -p komo-gateway

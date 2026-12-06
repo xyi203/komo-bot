@@ -1,12 +1,10 @@
 import { putSetting, useConfigSettings, useMemoryStatus } from "@komo/api";
-import { useState } from "react";
 import { BlockError, SkeletonRows } from "@/components/page";
-import { Button } from "@/components/ui/button";
 import { errorText } from "@/lib/errors";
 import { formatNumber } from "@/lib/format";
 import { useLocale } from "@/lib/i18n";
 import { m } from "@/paraglide/messages.js";
-import { CardRow, FormError, NumberInput, Segmented, SettingsCard, Switch, TextButton } from "../controls";
+import { CardRow, FormError, Segmented, SettingsCard, Switch, TextButton } from "../controls";
 import { EditNoticeView } from "../rich";
 import { SectionHead } from "../section-head";
 import { useConfigEdit } from "../use-config-edit";
@@ -17,11 +15,6 @@ const NAMES = { "zh-CN": () => m.language_zh_cn(), en: () => m.language_en() } a
 // 通用里的开关：键由 Gateway 给（GET /v1/config/settings），名字与说明是界面自己的文字
 const TOGGLES = [
   { key: "compaction.enabled", label: () => m.config_compaction(), desc: () => m.config_compaction_desc() },
-] as const;
-
-const COST_CAPS = [
-  { key: "execution.daily_cost_usd", label: () => m.config_daily_cost(), desc: () => m.config_daily_cost_desc(), placeholder: "5" },
-  { key: "execution.max_cost_usd", label: () => m.config_max_cost(), desc: () => m.config_max_cost_desc(), placeholder: () => m.config_cost_unset_ph() },
 ] as const;
 
 /**
@@ -73,96 +66,8 @@ export function GeneralSection() {
           );
         })
       )}
-      {settings.data &&
-        COST_CAPS.map(({ key, label, desc, placeholder }) => {
-          const setting = settings.data.settings.find((x) => x.key === key);
-          if (!setting) return null;
-          return (
-            <CostCapRow
-              key={key}
-              settingKey={key}
-              label={label()}
-              desc={desc()}
-              placeholder={typeof placeholder === "function" ? placeholder() : placeholder}
-              value={setting.value}
-              busy={edit.busy !== ""}
-              failure={edit.failure?.key === key ? edit.failure.text : undefined}
-              onSave={(next) =>
-                void edit.run(
-                  key,
-                  (version) => putSetting(key, version, next),
-                  next === null ? m.config_done_default({ label: label() }) : m.config_done_set({ label: label() }),
-                )
-              }
-            />
-          );
-        })}
       <MemoryServiceRow />
     </>
-  );
-}
-
-function CostCapRow({
-  label,
-  desc,
-  placeholder,
-  value,
-  busy,
-  failure,
-  onSave,
-}: {
-  settingKey: string;
-  label: string;
-  desc: string;
-  placeholder: string;
-  value: unknown;
-  busy: boolean;
-  failure?: string;
-  onSave: (value: number | null) => void;
-}) {
-  const initial = value == null ? "" : String(value);
-  const [draft, setDraft] = useState(initial);
-  const [prevInitial, setPrevInitial] = useState(initial);
-  if (initial !== prevInitial) {
-    setPrevInitial(initial);
-    setDraft(initial);
-  }
-  const trimmed = draft.trim();
-  const parsed = trimmed === "" ? null : Number(trimmed);
-  const valid = parsed === null || (Number.isFinite(parsed) && parsed >= 0);
-  const changed = trimmed !== initial;
-
-  return (
-    <SettingsCard>
-      <CardRow
-        title={label}
-        desc={desc}
-        control={
-          <div className="flex items-center gap-2">
-            <NumberInput
-              aria-label={label}
-              step="any"
-              min={0}
-              disabled={busy}
-              value={draft}
-              placeholder={placeholder}
-              onChange={(e) => setDraft(e.target.value)}
-            />
-            {changed && valid && (
-              <Button size="sm" disabled={busy} onClick={() => onSave(parsed)}>
-                {m.config_cost_apply()}
-              </Button>
-            )}
-            {value != null && !changed && (
-              <TextButton quiet disabled={busy} onClick={() => onSave(null)}>
-                {m.config_cost_clear()}
-              </TextButton>
-            )}
-          </div>
-        }
-      />
-      {failure && <FormError>{failure}</FormError>}
-    </SettingsCard>
   );
 }
 

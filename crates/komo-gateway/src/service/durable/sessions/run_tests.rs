@@ -414,6 +414,4 @@ async fn run_detail_and_session_summary_report_cost_over_http() {
     let session_detail: SessionDetail = serde_json::from_str(&body).unwrap();
     let cost = session_detail.summary.cost.expect("SessionSummary.cost");
     assert!(cost.priced, "{cost:?}");
-    assert!((cost.daily_usd - 2.75).abs() < 1e-6, "{cost:?}");
-    assert_eq!(cost.daily_cap_usd, Some(5.0), "{cost:?}");
 }

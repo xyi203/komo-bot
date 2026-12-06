@@ -36,20 +36,17 @@ use komo_gateway::service::test_support::harness::{
 use komo_kernel::types::ids::SessionId;
 use komo_kernel::types::status::RunState;
 
-use super::{FIRST, SECOND, fed_back, request_of, tool_names, two_agents, versioned, write_call};
-
-/// `versioned` 的 Durable 变体：能力面里的 `unsure` 换成 `gate`，模型名可指定。
-fn gated(instructions: &str, model: &str) -> String {
-    versioned(instructions)
-        .replace("\"unsure\"", "\"gate\"")
-        .replace("model = \"gpt-test\"", &format!("model = \"{model}\""))
-}
+use super::{
+    ASSISTANT_ID, CODER_ID, FIRST, SECOND, fed_back, gated_config, request_of, tool_names,
+    two_agents_config, write_call, write_gated_bot, write_two_agents,
+};
 
 /// 一个配置里两个 Agent：各自的主会话不同，系统提示里的指令不同，能用的工具不同；
 /// `assistant` 调 `bash` **被能力面拦住**，`coder` 调同一个调用能跑。
 #[tokio::test]
 async fn two_agents_keep_their_sessions_prompts_and_tools_apart() {
-    let home = Home::with_config(&two_agents());
+    let home = Home::with_config(&two_agents_config());
+    write_two_agents(home.path());
     // `coder` 的工作目录（相对路径按配置文件所在目录解析）。
     let coder_ws = home.path().join("coder-ws");
     std::fs::create_dir_all(&coder_ws).expect("工作目录");
@@ -64,11 +61,11 @@ async fn two_agents_keep_their_sessions_prompts_and_tools_apart() {
     let core = Arc::clone(gateway.state().core().expect("Durable 模式"));
 
     // ── 1. 主会话按 Agent 分：各一份，归属写在会话上。
-    let (assistant, _) = core.main_session("assistant").await.unwrap();
-    let (coder, _) = core.main_session("coder").await.unwrap();
+    let (assistant, _) = core.main_session(ASSISTANT_ID).await.unwrap();
+    let (coder, _) = core.main_session(CODER_ID).await.unwrap();
     assert_ne!(assistant.id, coder.id, "两个 Agent 的主会话不能是同一个");
-    assert_eq!(coder.agent.as_deref(), Some("coder"));
-    assert_eq!(assistant.agent.as_deref(), Some("assistant"));
+    assert_eq!(coder.agent.as_deref(), Some(CODER_ID));
+    assert_eq!(assistant.agent.as_deref(), Some(ASSISTANT_ID));
     // 没有归属的入口（TUI / CLI / `/v1/home-session`）走默认 Agent 那一份。
     let (code, body) = gateway.get_json("/v1/home-session").await;
     assert_eq!(code, 200, "{body}");
@@ -171,7 +168,10 @@ async fn editing_a_profile_applies_from_the_next_request_of_a_run_in_flight() {
         vec![text_round(1, "好。")],
     ]);
     let recording = RecordingStream::new(Arc::clone(&llm) as Arc<dyn komo_llm::ModelStream>);
-    let mut gateway = GatewayBuilder::new(&gated(FIRST, "gpt-test"))
+    let home = Home::with_config(&gated_config("gpt-test"));
+    write_gated_bot(home.path(), FIRST, "gate");
+    let mut gateway = GatewayBuilder::new(&gated_config("gpt-test"))
+        .at(home.path())
         .fake_llm(Arc::clone(&llm))
         .stream(Arc::clone(&recording) as Arc<dyn komo_llm::ModelStream>)
         .tool(gate.tool())
@@ -183,7 +183,8 @@ async fn editing_a_profile_applies_from_the_next_request_of_a_run_in_flight() {
     gate.wait_entered(1).await;
 
     // 操作者在这时候改了 Profile 与模型——Run 还在飞（停在 gate 里）。
-    gateway.write_config(&gated(SECOND, "gpt-test-2"));
+    write_gated_bot(&gateway.home, SECOND, "gate");
+    gateway.write_config(&gated_config("gpt-test-2"));
     gateway.reload().await;
     gate.release();
     gateway.wait_run(&first.run).await;
@@ -245,8 +246,9 @@ async fn project_files_are_pinned_until_the_next_head_and_updates_ride_on_the_ne
         vec![text_round(1, "好。")],
     ]);
     let recording = RecordingStream::new(Arc::clone(&llm) as Arc<dyn komo_llm::ModelStream>);
-    let home = Home::with_config(&gated(FIRST, "gpt-test"));
-    let mut gateway = GatewayBuilder::new(&gated(FIRST, "gpt-test"))
+    let home = Home::with_config(&gated_config("gpt-test"));
+    write_gated_bot(home.path(), FIRST, "gate");
+    let mut gateway = GatewayBuilder::new(&gated_config("gpt-test"))
         .fake_llm(Arc::clone(&llm))
         .stream(Arc::clone(&recording) as Arc<dyn komo_llm::ModelStream>)
         .tool(gate.tool())
@@ -434,7 +436,10 @@ async fn a_restart_resumes_an_in_flight_request_on_its_frozen_model_and_prompt()
     let llm = FakeLlm::new(vec![vec![text_round(1, "不该走到这里")]]);
     let held = RecordingStream::new(Arc::clone(&llm) as Arc<dyn komo_llm::ModelStream>);
     held.hold_next();
-    let mut first = GatewayBuilder::new(&gated(FIRST, "gpt-test"))
+    let home = Home::with_config(&gated_config("gpt-test"));
+    write_gated_bot(home.path(), FIRST, "gate");
+    let mut first = GatewayBuilder::new(&gated_config("gpt-test"))
+        .at(home.path())
         .fake_llm(Arc::clone(&llm))
         .stream(Arc::clone(&held) as Arc<dyn komo_llm::ModelStream>)
         .start()
@@ -457,7 +462,8 @@ async fn a_restart_resumes_an_in_flight_request_on_its_frozen_model_and_prompt()
     ]]);
     let recording =
         RecordingStream::new(Arc::clone(&resumed_llm) as Arc<dyn komo_llm::ModelStream>);
-    let mut second = GatewayBuilder::new(&gated(SECOND, "gpt-test-2"))
+    write_gated_bot(&first.home, SECOND, "gate");
+    let mut second = GatewayBuilder::new(&gated_config("gpt-test-2"))
         .fake_llm(Arc::clone(&resumed_llm))
         .stream(Arc::clone(&recording) as Arc<dyn komo_llm::ModelStream>)
         .at(&first.home)
@@ -494,7 +500,8 @@ async fn a_restart_resumes_an_in_flight_request_on_its_frozen_model_and_prompt()
 /// 绑的 Agent 名在配置里找不到，钩子退回默认 Agent（`hooks/setup.rs`），而且**不改写那一行**。
 #[tokio::test]
 async fn a_session_without_an_owner_runs_as_the_default_agent() {
-    let home = Home::with_config(&two_agents());
+    let home = Home::with_config(&two_agents_config());
+    write_two_agents(home.path());
     let llm = FakeLlm::new(vec![
         vec![text_round(1, "好。")],
         vec![text_round(1, "好。")],
@@ -510,7 +517,7 @@ async fn a_session_without_an_owner_runs_as_the_default_agent() {
             .unwrap()
             .agent
             .as_deref(),
-        Some("assistant"),
+        Some(ASSISTANT_ID),
         "建会话时就记在默认 Agent 名下"
     );
 

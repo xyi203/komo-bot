@@ -92,7 +92,7 @@ fn new_session(config: &ConfigSnapshot, spec: &FireSpec) -> Result<NewSession, C
     let agent = crate::service::look_around::agent_of_look_around_job(job.id.as_str())
         .filter(|id| config.agent.get(id).is_some())
         .map(str::to_owned)
-        .unwrap_or_else(|| config.agent.default_agent.clone());
+        .unwrap_or_else(|| config.agent.default_bot.clone());
     let mut new = NewSession::new(agent)
         .kind(SessionKind::Cron)
         .title(job.name.clone())

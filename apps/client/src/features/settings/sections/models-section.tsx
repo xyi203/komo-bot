@@ -1,13 +1,10 @@
 import {
   configKeys,
   deleteProvider,
-  putDefaultModel,
   putProvider,
-  putSetting,
   useConfigModels,
-  useConfigSettings,
 } from "@komo/api";
-import type { ConfigSetting, ProviderEntry } from "@komo/protocol";
+import type { ProviderEntry } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { Icon } from "@/components/icon";
@@ -15,7 +12,7 @@ import { BlockError, SkeletonRows } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { errorText } from "@/lib/errors";
 import { m } from "@/paraglide/messages.js";
-import { AddCard, CardRow, FormError, Hint, KState, NativeSelect, Notice, SettingsCard, TextButton, Tag } from "../controls";
+import { AddCard, KState, Notice, TextButton, Tag } from "../controls";
 import { isCustomProvider } from "../models/defs";
 import { ProviderForm, type ProviderSubmit } from "../models/provider-form";
 import { SectionHead } from "../section-head";
@@ -30,7 +27,6 @@ type Editing = { kind: "provider"; id: string } | { kind: "new-provider" };
  */
 export function ModelsSection() {
   const query = useConfigModels();
-  const settings = useConfigSettings();
   const queryClient = useQueryClient();
   const edit = useConfigEdit();
   const [editing, setEditing] = useState<Editing | null>(null);
@@ -137,46 +133,6 @@ export function ModelsSection() {
   }
 
   // ---- 列表视图 ----
-  const settingOf = (key: string) => settings.data?.settings.find((x) => x.key === key);
-  const modelName = (alias: string) => completions.find((x) => x.alias === alias)?.name || alias;
-  const defaultName = config.default ? modelName(config.default) : "";
-
-  const choiceRow = (key: string, title: string, desc: string, unsetText: string | undefined, label: (alias: string) => string) => {
-    const setting: ConfigSetting | undefined = settingOf(key);
-    return (
-      <SettingsCard>
-        <CardRow
-          title={title}
-          desc={desc}
-          control={
-            setting ? (
-              <NativeSelect
-                aria-label={title}
-                disabled={busy}
-                value={String(setting.value ?? "")}
-                onChange={(event) => {
-                  const value = event.target.value === "" ? null : event.target.value;
-                  void send(key, (version) => putSetting(key, version, value), value === null ? m.config_done_default({ label: title }) : m.config_done_set({ label: title }));
-                }}
-              >
-                {unsetText && <option value="">{unsetText}</option>}
-                {(setting.options ?? []).map((option) => (
-                  <option key={option} value={option}>
-                    {label(option)}
-                  </option>
-                ))}
-              </NativeSelect>
-            ) : settings.isError ? undefined : (
-              <span className="block h-9 w-55 rounded-control bg-active" aria-hidden="true" />
-            )
-          }
-        />
-        {!setting && settings.isError && <FormError>{m.config_load_error({ message: errorText(settings.error) })}</FormError>}
-        {edit.failure?.key === key && <FormError>{edit.failure.text}</FormError>}
-      </SettingsCard>
-    );
-  };
-
   const providerRow = (provider: ProviderEntry) => {
     const count = completions.filter((model) => model.provider === provider.id).length;
     const ready = provider.key_set || !!provider.auth;
@@ -209,36 +165,7 @@ export function ModelsSection() {
     <>
       <SectionHead title={m.settings_sec_models()} description={m.models_desc()} />
       {notice}
-      <SettingsCard>
-        <CardRow
-          title={m.models_default()}
-          desc={m.models_default_desc()}
-          control={
-            completions.length > 0 ? (
-              <NativeSelect
-                aria-label={m.models_default()}
-                disabled={busy}
-                value={config.default ?? ""}
-                onChange={(e) => {
-                  const alias = e.target.value;
-                  void send("default", (version) => putDefaultModel(version, alias), m.models_done_default({ alias }));
-                }}
-              >
-                {completions.map((model) => (
-                  <option key={model.alias} value={model.alias}>
-                    {model.name || model.alias}
-                  </option>
-                ))}
-              </NativeSelect>
-            ) : undefined
-          }
-        />
-        {completions.length === 0 && <Hint>{m.models_no_completion()}</Hint>}
-        {edit.failure?.key === "default" && <FormError>{edit.failure.text}</FormError>}
-      </SettingsCard>
-      {choiceRow("models.main", m.models_main(), m.models_main_desc(), m.models_follow_default({ model: defaultName }), modelName)}
-
-      <h4 className="mt-7 mb-1 text-label font-semibold">{m.models_providers()}</h4>
+      <h4 className="mt-4 mb-1 text-label font-semibold">{m.models_providers()}</h4>
       {config.providers.map(providerRow)}
       {completions
         .filter((model) => model.standalone)

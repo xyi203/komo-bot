@@ -277,17 +277,9 @@ pub struct CreateSessionRequest {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct SessionCost {
-    /// 当天这个 Agent 累计花费（美元）。
-    pub daily_usd: f64,
-    /// 这个 Agent 生效的每日上限（美元）；`None` = 不设上限（`daily_cost_usd = 0`）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub daily_cap_usd: Option<f64>,
     /// 当前正在跑的 Run 已花（美元）；没有 Run 或未配价格时 `None`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_usd: Option<f64>,
-    /// 这个 Agent 生效的单次 Run 上限（美元）；`None` = 不设上限。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub run_cap_usd: Option<f64>,
     /// 当前生效模型是否配了价格（未配价格不显示 `$`）。
     pub priced: bool,
 }
@@ -1430,9 +1422,6 @@ pub struct ConfigModelsResponse {
     pub providers: Vec<ProviderEntry>,
     /// 只有 completion 类。
     pub models: Vec<ConfigModelEntry>,
-    /// `[models] default`。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default: Option<String>,
     /// 两个文件的路径，给"去文件里改"的提示用。
     pub config_path: String,
     pub env_path: String,
@@ -1554,15 +1543,6 @@ pub struct ModelUpsertRequest {
     pub context_window: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price: Option<ModelPrice>,
-}
-
-/// `PUT /v1/config/default-model`。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(optional_fields))]
-pub struct DefaultModelRequest {
-    pub version: String,
-    pub alias: String,
 }
 
 /// provider 表单模型目录里的一行。`alias` 是 `[model.<alias>]` 的名字，`model` 是上游 id。
@@ -2131,20 +2111,26 @@ pub enum BotStatus {
     Idle,
 }
 
-/// 一个 bot = 一个 Agent（`[agents.<id>]`）。主会话（Home Chat）没有就建，点 bot 就进它。
+/// 一个 bot = 一个目录（`bots/<slug>/bot.toml`）。主会话（Home Chat）没有就建，点 bot 就进它。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct BotRow {
-    /// 名字，也是 Agent 的 id；路由 `/bots/:id`。
+    /// Bot 的固定 UUID；路由 `/bots/:id`。
     pub id: String,
-    /// 是配置里的 `default_agent`（`/` 跳到它）。
+    /// 可编辑的显示名字（允许中文与空格）。
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
+    /// 是配置里的 `default_bot`（`/` 跳到它）。
     pub default: bool,
     /// 用途：`instructions` 的第一行，截断过；没写是空串。
     pub purpose: String,
-    /// 模型 alias；没写 = 用主模型。
+    /// 模型 alias（每个 bot 必配）。
+    pub model: String,
+    /// 推理强度覆盖；未设则沿用模型默认。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
+    pub effort: Option<String>,
     /// 沙箱档位：`full` / `workspace-write` / `read-only`。
     pub sandbox: String,
     /// 主会话。
@@ -2175,34 +2161,44 @@ pub struct BotListResponse {
     pub waiting_count: u32,
 }
 
-/// `POST /v1/bots`：新建一个 bot（写一段 `[agents.<名字>]`，热重载生效）。
+/// `POST /v1/bots`：新建一个 bot（只填名字即可，自动分配 uuid 与英文 slug 目录）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct BotCreateRequest {
-    /// 名字：字母、数字、`-`、`_`，不超过 40 个字符。
+    /// 显示名字（允许中文与空格）。
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
     /// 用途：写进 `instructions`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purpose: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// `full`（默认）/ `workspace-write` / `read-only`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<String>,
 }
 
-/// `PUT /v1/bots/{id}`：改用途、模型、沙箱档位；给了才改，空串 = 回到默认。名字不能改（会话、记忆文件都按它归属）。
+/// `PUT /v1/bots/{id}`：改名字、头像、用途、模型、effort、沙箱档位；给了才改，空串 = 回到默认（`name`/`model` 不可为空）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct BotUpdateRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purpose: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<String>,
 }
@@ -2213,13 +2209,17 @@ pub struct BotUpdateRequest {
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct BotDetail {
     pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
     pub default: bool,
     pub session: SessionId,
     /// 用途（`instructions` 全文）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purpose: Option<String>,
+    pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
+    pub effort: Option<String>,
     pub sandbox: String,
     /// 记忆模式：`shared` / `private` / `off`（只读；`off` 的 bot 不能搜 Hindsight）。
     pub memory: String,

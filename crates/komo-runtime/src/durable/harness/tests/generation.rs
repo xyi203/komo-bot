@@ -1003,11 +1003,6 @@ async fn meter_accumulates_usage_and_cost_across_rounds_and_lands_after_tool_res
     let read = Arc::new(TestTool::reader("read", &world.log));
     world.tools(vec![read]);
     world.hooks.set_model(Some(priced_model()));
-    world.hooks.set_budget(RunBudget {
-        max_cost_usd: Some(2.0),
-        daily_cost_usd: Some(5.0),
-        ..RunBudget::default()
-    });
     // round 1 cost: (10000*3 + 80000*0.3 + 10000*6 + 1000*15)/1e6 = (30k+24k+60k+15k)/1e6 = $0.129 -> $0.13
     world.script.push(reply_with_usage(
         call_reply(&[("c1", "read", json!({"path": "a"}))]),
@@ -1045,16 +1040,16 @@ async fn meter_accumulates_usage_and_cost_across_rounds_and_lands_after_tool_res
     assert_eq!(r2[r2.len() - 2], "result(c1)");
     assert!(
         r2.last().unwrap().contains(
-            "user: [komo] turn 1 | context 100,000 / 200,000 | in 100,000 (cached 80,000, written 10,000) out 1,000 | $0.13 / $5.00, run $0.13/$2.00 |"
+            "user: [komo] turn 1 | context 100,000 / 200,000 | in 100,000 (cached 80,000, written 10,000) out 1,000 | $0.13 |"
         ),
         "{r2:?}"
     );
-    // round 3 request: cumulative sums + updated daily/run cost, after result(c2)
+    // round 3 request: cumulative sums + updated run cost, after result(c2)
     let r3 = outline(&requests[2]);
     assert_eq!(r3[r3.len() - 2], "result(c2)");
     assert!(
         r3.last().unwrap().contains(
-            "user: [komo] turn 2 | context 120,000 / 200,000 | in 220,000 (cached 180,000, written 20,000) out 3,000 | $0.28 / $5.00, run $0.28/$2.00 |"
+            "user: [komo] turn 2 | context 120,000 / 200,000 | in 220,000 (cached 180,000, written 20,000) out 3,000 | $0.28 |"
         ),
         "{r3:?}"
     );
@@ -1097,115 +1092,15 @@ async fn meter_accumulates_usage_and_cost_across_rounds_and_lands_after_tool_res
             < 1e-9
     );
 
-    // Durable agent daily cost matches sum across all three rounds.
-    let now = world.clock.now_ms();
-    let stored_daily = super::super::cost::load_daily_cost(&*world.storage, "test", now)
-        .await
-        .unwrap();
-    assert!((stored_daily - 0.384).abs() < 1e-9, "daily={stored_daily}");
-
     engine.close().await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]
-async fn cost_caps_stop_the_run_and_daily_cost_shares_across_sessions() {
-    let world = World::new();
-    let write = Arc::new(TestTool::writer("write", &world.log));
-    world.tools(vec![write.clone()]);
-    world.hooks.set_model(Some(priced_model()));
-    world.hooks.set_budget(RunBudget {
-        max_cost_usd: Some(0.10),
-        daily_cost_usd: Some(0.20),
-        ..RunBudget::default()
-    });
-    // Round 1 costs $0.129 >= max_cost_usd(0.10) -> stop with budget, write does NOT execute.
-    world.script.push(reply_with_usage(
-        call_reply(&[("c1", "write", json!({}))]),
-        100_000,
-        80_000,
-        10_000,
-        1_000,
-    ));
-    world.script.push(reply_with_usage(
-        call_reply(&[("c2", "write", json!({}))]),
-        100_000,
-        80_000,
-        10_000,
-        1_000,
-    ));
-
-    let engine = world.open().await;
-    let first = world.submit(&engine, "run 1").await;
-    let settled = world.harness.wait(&engine, first).await.unwrap();
-    let (reason, detail) = unanswered(&settled);
-    assert_eq!(reason, "budget");
-    assert!(detail.unwrap().contains("超过单次成本上限"), "{settled:?}");
-    assert_eq!(write.runs(), 0);
-    assert_eq!(world.script.request_count(), 1);
-
-    // Now clear max_cost_usd, keep daily_cost_usd = 0.20.
-    // Daily already has $0.129. Second conversation spends $0.129 -> total $0.258 >= 0.20 -> stops.
-    world.hooks.set_budget(RunBudget {
-        max_cost_usd: None,
-        daily_cost_usd: Some(0.20),
-        ..RunBudget::default()
-    });
-    let conv2 = Arc::new(std::sync::Mutex::new(None));
-    let conv2_slot = conv2.clone();
-    engine
-        .commit(move |tx| {
-            Box::pin(async move {
-                let record = tx
-                    .create_conversation(crate::durable::ConversationOwnership::Ownerless)
-                    .await?;
-                *conv2_slot.lock().unwrap() = Some(record.id);
-                Ok(())
-            })
-        })
-        .await
-        .unwrap();
-    let conv2 = conv2.lock().unwrap().unwrap();
-    let second = world
-        .harness
-        .submit(
-            &engine,
-            conv2,
-            super::super::inbox::SubmissionDraft::input("run 2"),
-        )
-        .await
-        .unwrap();
-    let settled2 = world.harness.wait(&engine, second).await.unwrap();
-    let (reason2, detail2) = unanswered(&settled2);
-    assert_eq!(reason2, "budget");
-    assert!(
-        detail2.unwrap().contains("超过今日成本上限"),
-        "{settled2:?}"
-    );
-    assert_eq!(write.runs(), 0);
-
-    // Third run in same agent must stop in prepare BEFORE calling model at all (request count stays 2).
-    let before = world.script.request_count();
-    let third = world.submit(&engine, "run 3").await;
-    let settled3 = world.harness.wait(&engine, third).await.unwrap();
-    let (reason3, detail3) = unanswered(&settled3);
-    assert_eq!(reason3, "budget");
-    assert!(detail3.unwrap().contains("超过今日成本上限"));
-    assert_eq!(world.script.request_count(), before);
-
-    engine.close().await.unwrap();
-}
-
-#[tokio::test(start_paused = true)]
-async fn unpriced_model_omits_cost_segment_and_skips_cost_caps() {
+async fn unpriced_model_omits_cost_segment() {
     let world = World::new();
     let read = Arc::new(TestTool::reader("read", &world.log));
     world.tools(vec![read]);
-    // default model_config has price = None; tight caps are skipped when price is None.
-    world.hooks.set_budget(RunBudget {
-        max_cost_usd: Some(0.001),
-        daily_cost_usd: Some(0.001),
-        ..RunBudget::default()
-    });
+    // default model_config has price = None.
     world.script.calls(&[("c1", "read", json!({}))]);
     world.script.reply("done");
 

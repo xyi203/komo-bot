@@ -8,9 +8,9 @@ use komo_config::{CatalogRow, EditError, ModelFields, ProviderFields};
 use komo_kernel::protocol::config::{ConfigIssue, IssueSeverity, KeyPath};
 use komo_kernel::protocol::http::{
     ConfigCheckResponse, ConfigEditResponse, ConfigEnvResponse, ConfigModelsResponse,
-    ConfigReloadResponse, ConfigSettingsResponse, ConfigVersionRequest, DefaultModelRequest,
-    EnvSetRequest, ErrorCode, ModelMenuEntry, ModelUpsertRequest, ModelsResponse,
-    ProviderModelsRequest, ProviderModelsResponse, ProviderUpsertRequest, SettingRequest,
+    ConfigReloadResponse, ConfigSettingsResponse, ConfigVersionRequest, EnvSetRequest, ErrorCode,
+    ModelMenuEntry, ModelUpsertRequest, ModelsResponse, ProviderModelsRequest,
+    ProviderModelsResponse, ProviderUpsertRequest, SettingRequest,
 };
 use komo_kernel::types::model::{CatalogModel, ModelConfig};
 
@@ -23,10 +23,11 @@ use super::error::{ApiFailure, ApiResult};
 /// id；这样一次选择会带上该项完整的端点、协议与凭证引用。
 pub async fn models(State(api): State<Api>) -> Json<ModelsResponse> {
     let snapshot = api.state.snapshot();
+    let default_model = snapshot.agent.default_profile().model.as_str();
     let models = snapshot
         .model_catalog
         .completions()
-        .map(|(alias, model)| entry(&api, alias, model, alias == snapshot.model_catalog.default))
+        .map(|(alias, model)| entry(&api, alias, model, alias == default_model))
         .collect();
     Json(ModelsResponse { models })
 }
@@ -144,7 +145,8 @@ pub async fn put_provider(
                     price: m.price,
                 })
                 .collect();
-            config = komo_config::set_provider_models(&config, id, &rows)?;
+            let agents = api.state.snapshot().agent.clone();
+            config = komo_config::set_provider_models(&config, &agents, id, &rows)?;
         }
         Ok((Some(config), env))
     })
@@ -274,20 +276,10 @@ pub async fn delete_model(
     Path(alias): Path<String>,
     Json(request): Json<ConfigVersionRequest>,
 ) -> ApiResult<Json<ConfigEditResponse>> {
-    edit(&api, &request.version, |config, _| {
-        Ok((Some(komo_config::remove_model(config, &alias)?), None))
-    })
-    .await
-}
-
-/// `PUT /v1/config/default-model`
-pub async fn put_default_model(
-    State(api): State<Api>,
-    Json(request): Json<DefaultModelRequest>,
-) -> ApiResult<Json<ConfigEditResponse>> {
+    let agents = api.state.snapshot().agent.clone();
     edit(&api, &request.version, |config, _| {
         Ok((
-            Some(komo_config::set_default_model(config, &request.alias)?),
+            Some(komo_config::remove_model(config, &agents, &alias)?),
             None,
         ))
     })
@@ -306,10 +298,12 @@ pub async fn put_setting(
     Path(key): Path<String>,
     Json(request): Json<SettingRequest>,
 ) -> ApiResult<Json<ConfigEditResponse>> {
+    let snapshot = api.state.snapshot();
     edit(&api, &request.version, |config, _| {
         Ok((
             Some(komo_config::set_setting(
                 config,
+                &snapshot,
                 &key,
                 request.value.as_ref(),
             )?),
@@ -454,7 +448,20 @@ fn view(api: &Api, config: &str, env: &str) -> ApiResult<ConfigModelsResponse> {
     .map_err(edit_failure)
 }
 
-fn edit_failure(error: EditError) -> ApiFailure {
+pub(super) async fn run_bot_edit<T>(
+    api: &Api,
+    action: impl FnOnce(&str, &komo_kernel::protocol::config::ConfigSnapshot) -> Result<T, EditError>,
+) -> ApiResult<T> {
+    let holder = &api.state.config;
+    let _writing = holder.edit_lock().lock().await;
+    let snapshot = holder.current();
+    let result =
+        action(&snapshot.start_only.data_dir.to_string_lossy(), &snapshot).map_err(edit_failure)?;
+    let _ = crate::reload::reload(&api.state).await?;
+    Ok(result)
+}
+
+pub(super) fn edit_failure(error: EditError) -> ApiFailure {
     match &error {
         EditError::Invalid(message) => ApiFailure::invalid(message.clone()),
         EditError::NotFound(what) => ApiFailure::not_found(what),

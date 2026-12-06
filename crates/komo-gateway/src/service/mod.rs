@@ -136,11 +136,27 @@ impl Running {
 
 /// 起一台，返回句柄（测试与 `run` 都用它）。
 pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
-    // 1. 读配置。**校验不过一个快照都不装**（§3 第 1 步）。
-    let load = match &options.home {
-        Some(home) => LoadOptions::at(home),
-        None => LoadOptions::default(),
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let instance_id = komo_kernel::types::ids::uuid_v7_at(clock.now()).to_string();
+    let token = random_token();
+    let home = komo_config::resolve_home(options.home.as_deref()).map_err(|e| {
+        komo_config::ConfigError::Io {
+            path: options.home.clone().unwrap_or_default(),
+            message: e.to_string(),
+        }
+    })?;
+
+    // 先拿实例锁再跑 Phase 1 迁移，避免双进程同时备份/改写 `config.toml` 与 `bots/`。
+    // 若 `config.toml` 还不存在，留到下面的 `ConfigHolder::load` 按缺文件报错，不在空目录建 `runtime/`。
+    let pre_lock = if home.join("config.toml").is_file() {
+        Some(InstanceLock::acquire(&home, &instance_id, clock.now())?)
+    } else {
+        None
     };
+    let prepared_migration = komo_config::prepare_bot_migration(&home, clock.now())?;
+
+    // 1. 读配置。**校验不过一个快照都不装**（§3 第 1 步）。
+    let load = LoadOptions::at(&home);
     let config = Arc::new(ConfigHolder::load(&load)?);
     let snapshot = config.current();
     let home = config.home().to_path_buf();
@@ -148,12 +164,11 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
         tracing::warn!(key = %issue.key, message = %issue.message, "配置警告");
     }
 
-    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-    let instance_id = komo_kernel::types::ids::uuid_v7_at(clock.now()).to_string();
-    let token = random_token();
-
     // 2. 取得实例锁。**拿不到就是有别的实例在跑**，不删仍有效的锁（§3）。
-    let lock = InstanceLock::acquire(&home, &instance_id, clock.now())?;
+    let lock = match pre_lock {
+        Some(lock) => lock,
+        None => InstanceLock::acquire(&home, &instance_id, clock.now())?,
+    };
 
     // 2b. 数据目录的骨架。**`workspaces/` 必须真的存在**：它是会话默认的 cwd（§12），
     //     少了它每一次 shell 的 spawn 都以 ENOENT 失败，而报错只会说是程序
@@ -223,6 +238,12 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
 
     if let Some(telemetry) = options.telemetry {
         let _ = state.telemetry.set(telemetry);
+    }
+
+    // Phase 2：在任何恢复或同步定时前把 durable.db / aux.db / Hindsight 里的旧 agent id 迁成 UUID。
+    if let Err(error) = crate::migrate_bots::finish(&state, prepared_migration).await {
+        let _ = core.close().await;
+        return Err(error);
     }
 
     let shutdown = Shutdown::new();
@@ -318,9 +339,13 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
     })
 }
 
-/// Agent 配置在哪个文件里（`[agents.<id>]` 的出处，日志里要说清是"谁写的配置"）。
+/// Bot 配置在哪个文件里（日志用）。
 pub fn agent_config_file(config: &ConfigHolder) -> PathBuf {
-    config.home().join("config.toml")
+    let snapshot = config.current();
+    komo_config::bot_toml_path(
+        &snapshot.start_only.data_dir,
+        snapshot.agent.default_profile(),
+    )
 }
 
 /// codemode 的 worker：当前这个可执行文件的 `__codemode-worker` 子命令，启动时解析一次

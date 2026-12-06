@@ -1104,7 +1104,6 @@ impl AgentHooks for TestHooks {
         }
         state.setups.push((conversation, cache_key.clone()));
         Ok(AgentSetup {
-            agent_id: "test".to_owned(),
             sections: state.sections.clone(),
             tools: Self::tool_set(&state),
             model,

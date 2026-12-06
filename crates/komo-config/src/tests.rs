@@ -69,9 +69,7 @@ fn a_completion_alias_resolves_with_its_context_window() {
 /// 没有 `env_key`——那条路的凭证是 ChatGPT 账号 OAuth，不是 `.env` 变量。
 fn chatgpt_config_text() -> &'static str {
     r#"
-default_agent = "assistant"
-
-[agents.assistant]
+default_bot = "019a0000-0000-7000-8000-000000000001"
 
 [model_providers.codex]
 base_url = "https://chatgpt.com/backend-api/codex"
@@ -82,9 +80,6 @@ auth = "chatgpt"
 type = "completion"
 model = "gpt-5-codex"
 model_provider = "codex"
-
-[models]
-default = "chat"
 "#
 }
 
@@ -125,16 +120,18 @@ fn auth_chatgpt_with_its_credential_file_present_needs_no_env_variable() {
 }
 
 #[test]
-fn the_default_model_must_name_a_declared_model() {
+fn the_default_bot_must_name_a_declared_bot() {
     let fixture = Fixture::valid();
-    let text = Fixture::config_text("chat-a", "medium")
-        .replace("default = \"chat\"", "default = \"nope\"");
+    let text = Fixture::config_text("chat-a", "medium").replace(
+        crate::testing::TEST_BOT_ID,
+        "019a0000-0000-7000-8000-999999999999",
+    );
     write(&fixture.sources().config, &text);
     let error = load_config(&fixture.options()).unwrap_err();
-    let ConfigError::Missing { key, .. } = error else {
+    let ConfigError::Invalid { issues } = error else {
         panic!("{error:?}")
     };
-    assert_eq!(key.as_str(), "models.default");
+    assert_eq!(issues[0].key.as_str(), "default_bot");
 }
 
 #[test]
@@ -317,19 +314,12 @@ fn an_unknown_key_inside_a_table_is_reported_with_its_full_path() {
 #[test]
 fn keys_retired_with_the_router_still_load_with_a_warning() {
     let fixture = Fixture::valid();
-    let mut text = Fixture::config_text("chat-a", "medium").replace(
-        "[agents.assistant]\n",
-        "[agents.assistant]\nrouter_model = \"chat\"\n",
-    );
+    let mut text = Fixture::config_text("chat-a", "medium");
     text.push_str("\n[execution]\nstall_model_secs = 450\nstall_tool_secs = 1200\n");
     write(&fixture.sources().config, &text);
 
     let loaded = load_config(&fixture.options()).expect("退役的键不挡加载");
-    for key in [
-        "agents.assistant.router_model",
-        "execution.stall_model_secs",
-        "execution.stall_tool_secs",
-    ] {
+    for key in ["execution.stall_model_secs", "execution.stall_tool_secs"] {
         assert!(
             loaded
                 .issues
@@ -584,7 +574,7 @@ fn a_config_without_a_model_section_says_which_key_is_missing() {
     let ConfigError::Missing { key, .. } = &error else {
         panic!("{error:?}")
     };
-    assert_eq!(key.as_str(), "models");
+    assert_eq!(key.as_str(), "model");
 }
 
 /// §3：重载日志「只出键名，凭证更不带」。这条断言把它钉在**所有**对外结构上。
@@ -675,19 +665,31 @@ fn a_warning_rides_along_with_a_config_that_still_loads() {
 #[test]
 fn a_private_agent_loads_from_the_file_and_an_empty_tool_list_stays_empty() {
     let fixture = Fixture::valid();
-    let text = Fixture::config_text("chat-a", "medium").replace(
-        "[agents.assistant]",
-        "[agents.assistant]\n\n[agents.helper]\ntools = []\nmemory = \"private\"\nproject_files = false",
+    let helper_id = "019a0000-0000-7000-8000-000000000002";
+    write(
+        &fixture.path().join("bots/helper/bot.toml"),
+        &format!(
+            "id = \"{helper_id}\"\n\
+             name = \"helper\"\n\
+             model = \"chat\"\n\
+             tools = []\n\
+             memory = \"private\"\n\
+             project_files = false\n"
+        ),
     );
-    write(&fixture.sources().config, &text);
 
     let loaded = load_config(&fixture.options()).unwrap();
     assert!(loaded.issues.is_empty(), "{:?}", loaded.issues);
-    let helper = loaded.snapshot.agent.get("helper").unwrap();
+    let helper = loaded.snapshot.agent.get(helper_id).unwrap();
+    assert_eq!(helper.dir_name, "helper");
     assert_eq!(helper.tools, Some(Vec::new()));
     assert_eq!(helper.memory, komo_kernel::types::MemoryMode::Private);
     assert!(!helper.project_files);
-    let assistant = loaded.snapshot.agent.get("assistant").unwrap();
+    let assistant = loaded
+        .snapshot
+        .agent
+        .get(crate::testing::TEST_BOT_ID)
+        .unwrap();
     assert_eq!(assistant.memory, komo_kernel::types::MemoryMode::Shared);
     assert!(assistant.project_files, "不写就是照常加载项目文件");
     assert_eq!(assistant.sandbox, komo_kernel::types::SandboxMode::Full);
@@ -698,34 +700,45 @@ fn agent_sandbox_modes_parse_and_reject_unknown_values() {
     use komo_kernel::types::SandboxMode;
 
     let fixture = Fixture::valid();
-    let text = Fixture::config_text("chat-a", "medium").replace(
-        "[agents.assistant]",
-        "[agents.assistant]\nsandbox = \"full\"\n\n\
-         [agents.coder]\nsandbox = \"workspace-write\"\n\n\
-         [agents.scout]\nsandbox = \"read-only\"",
+    let coder_id = "019a0000-0000-7000-8000-000000000002";
+    let scout_id = "019a0000-0000-7000-8000-000000000003";
+    write(
+        &fixture.path().join("bots/coder/bot.toml"),
+        &format!(
+            "id = \"{coder_id}\"\nname = \"coder\"\nmodel = \"chat\"\nsandbox = \"workspace-write\"\n"
+        ),
     );
-    write(&fixture.sources().config, &text);
+    write(
+        &fixture.path().join("bots/scout/bot.toml"),
+        &format!(
+            "id = \"{scout_id}\"\nname = \"scout\"\nmodel = \"chat\"\nsandbox = \"read-only\"\n"
+        ),
+    );
 
     let loaded = load_config(&fixture.options()).unwrap();
     assert!(loaded.issues.is_empty(), "{:?}", loaded.issues);
     assert_eq!(
-        loaded.snapshot.agent.get("assistant").unwrap().sandbox,
+        loaded
+            .snapshot
+            .agent
+            .get(crate::testing::TEST_BOT_ID)
+            .unwrap()
+            .sandbox,
         SandboxMode::Full
     );
     assert_eq!(
-        loaded.snapshot.agent.get("coder").unwrap().sandbox,
+        loaded.snapshot.agent.get(coder_id).unwrap().sandbox,
         SandboxMode::WorkspaceWrite
     );
     assert_eq!(
-        loaded.snapshot.agent.get("scout").unwrap().sandbox,
+        loaded.snapshot.agent.get(scout_id).unwrap().sandbox,
         SandboxMode::ReadOnly
     );
 
-    let bad = Fixture::config_text("chat-a", "medium").replace(
-        "[agents.assistant]",
-        "[agents.assistant]\nsandbox = \"none\"",
+    write(
+        &Fixture::bot_toml_path(fixture.path()),
+        &format!("{}\nsandbox = \"none\"\n", Fixture::bot_toml_text()),
     );
-    write(&fixture.sources().config, &bad);
     assert!(load_config(&fixture.options()).is_err());
 }
 
@@ -931,35 +944,6 @@ subject = "mailto:me@example.com"
     );
 }
 
-/// `[models] main` 指向没有的 alias：整份配置拒绝加载并点名这个键；不写就是没有。
-#[test]
-fn a_main_model_alias_that_does_not_exist_refuses_the_load() {
-    let fixture = Fixture::valid();
-    let loaded = load_config(&fixture.options()).unwrap();
-    assert!(loaded.snapshot.model_catalog.main.is_none());
-
-    let text = Fixture::config_text("chat-a", "medium").replacen(
-        "[models]\n",
-        "[models]\nmain = \"chat\"\n",
-        1,
-    );
-    write(&fixture.sources().config, &text);
-    let loaded = load_config(&fixture.options()).unwrap();
-    assert_eq!(loaded.snapshot.model_catalog.main.as_deref(), Some("chat"));
-
-    let text = Fixture::config_text("chat-a", "medium").replacen(
-        "[models]\n",
-        "[models]\nmain = \"ghost\"\n",
-        1,
-    );
-    write(&fixture.sources().config, &text);
-    let error = load_config(&fixture.options()).unwrap_err().to_string();
-    assert!(
-        error.contains("models.main") && error.contains("ghost"),
-        "{error}"
-    );
-}
-
 /// `[telegram]`（`docs/telegram.md`）：有这一节就开，token 变量名有默认值、端点去掉尾部斜杠；
 /// operator 不是正整数、端点不是 http(s) 地址都拒绝加载并点名键。
 #[test]
@@ -1098,30 +1082,19 @@ fn the_hindsight_rerank_floor_comes_from_the_env_file() {
 }
 
 #[test]
-fn model_price_and_cost_caps_load_default_and_validate() {
+fn model_price_loads_and_validates() {
     let fixture = Fixture::valid();
-    let base = Fixture::config_text("chat-a", "medium").replace(
-        "[agents.assistant]",
-        "[agents.assistant]\nmax_cost_usd = 1.25\ndaily_cost_usd = 0",
-    );
     let config = format!(
-        "{base}\n\
-         [execution]\n\
-         max_cost_usd = 2.5\n\
-         \n\
+        "{}\n\
          [model.priced]\n\
          type = \"completion\"\n\
          model_provider = \"openrouter\"\n\
          model = \"claude-sonnet\"\n\
-         price = {{ input = 3.0, cached_input = 0.3, cache_write = 6.0, output = 15.0 }}\n"
+         price = {{ input = 3.0, cached_input = 0.3, cache_write = 6.0, output = 15.0 }}\n",
+        Fixture::config_text("chat-a", "medium")
     );
     crate::testing::write(&fixture.sources().config, &config);
     let loaded = load_config(&fixture.options()).unwrap();
-    assert_eq!(loaded.snapshot.execution.daily_cost_usd, 5.0);
-    assert_eq!(loaded.snapshot.execution.max_cost_usd, Some(2.5));
-    let assistant = loaded.snapshot.agent.get("assistant").unwrap();
-    assert_eq!(assistant.max_cost_usd, Some(1.25));
-    assert_eq!(assistant.daily_cost_usd, Some(0.0));
     let priced = loaded.snapshot.model_catalog.completion("priced").unwrap();
     let price = priced.price.expect("price loaded");
     assert_eq!(price.input, 3.0);
@@ -1131,8 +1104,6 @@ fn model_price_and_cost_caps_load_default_and_validate() {
 
     let bad = format!(
         "{}\n\
-         [execution]\n\
-         daily_cost_usd = -1.0\n\
          [model.priced]\n\
          type = \"completion\"\n\
          model_provider = \"openrouter\"\n\
@@ -1143,6 +1114,5 @@ fn model_price_and_cost_caps_load_default_and_validate() {
     crate::testing::write(&fixture.sources().config, &bad);
     let err = load_config(&fixture.options()).unwrap_err();
     let keys: Vec<_> = err.issues().iter().map(|i| i.key.as_str()).collect();
-    assert!(keys.contains(&"execution.daily_cost_usd"), "{keys:?}");
     assert!(keys.contains(&"model.priced.price.input"), "{keys:?}");
 }

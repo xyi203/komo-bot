@@ -15,27 +15,7 @@ use komo_kernel::types::model::TokenUsage;
 use komo_kernel::types::turn::{LlmError, Round, RoundInput, TurnRequest};
 
 fn config() -> String {
-    r#"
-default_agent = "assistant"
-
-[agents.assistant]
-instructions = "你是助手。"
-tools = ["bash"]
-
-[model.main]
-type = "completion"
-api_backend = "responses"
-base_url = "https://llm.example.com/v1"
-model = "gpt-test"
-api_key_env = "KOMO_LLM_API_KEY"
-
-[models]
-default = "main"
-
-[memory]
-enabled = false
-"#
-    .to_string()
+    komo_gateway::service::test_support::harness::config_toml("")
 }
 
 /// `跑：<参数>` → 调 `bash` 跑 `komo <参数>`，再把工具结果原样念出来；其他原样回一句。
@@ -134,7 +114,13 @@ async fn the_tidy_up_built_in_shows_a_daily_when_idle_schedule_and_no_made_up_ne
     let rows = all_automations(&gateway, "").await;
     let tidy = rows
         .iter()
-        .find(|row| row["id"] == "tidy-up:assistant")
+        .find(|row| {
+            row["id"]
+                == format!(
+                    "tidy-up:{}",
+                    komo_gateway::service::test_support::DEFAULT_BOT_ID
+                )
+        })
         .expect("Tidy-up 默认开，就在列表里");
     assert_eq!(tidy["builtin"], true, "{tidy}");
     assert_eq!(tidy["schedule"], "每天一次，Agent 空闲时", "{tidy}");
@@ -151,9 +137,13 @@ async fn the_tidy_up_built_in_shows_a_daily_when_idle_schedule_and_no_made_up_ne
 async fn a_one_shot_automation_is_registered_listed_and_removed_through_the_command_line() {
     let mut gateway = start().await;
     let initial = all_automations(&gateway, "").await;
+    let expected_la = format!(
+        "look-around:{}",
+        komo_gateway::service::test_support::DEFAULT_BOT_ID
+    );
     let look_around = initial
         .iter()
-        .find(|row| row["id"] == "look-around:assistant")
+        .find(|row| row["id"] == expected_la)
         .expect("主动看看默认就在 automation 列表里");
     assert_eq!(look_around["builtin"], true, "{look_around}");
     assert_eq!(look_around["state"], "active", "{look_around}");
@@ -198,9 +188,13 @@ async fn a_one_shot_automation_is_registered_listed_and_removed_through_the_comm
 async fn a_bad_automation_request_is_refused_with_the_next_step() {
     let mut gateway = start().await;
     let initial = all_automations(&gateway, "").await;
+    let expected_la = format!(
+        "look-around:{}",
+        komo_gateway::service::test_support::DEFAULT_BOT_ID
+    );
     let look_around = initial
         .iter()
-        .find(|row| row["id"] == "look-around:assistant")
+        .find(|row| row["id"] == expected_la)
         .expect("主动看看默认就在 automation 列表里");
     assert_eq!(look_around["builtin"], true, "{look_around}");
     assert_eq!(look_around["state"], "active", "{look_around}");
@@ -244,9 +238,13 @@ async fn a_bad_automation_request_is_refused_with_the_next_step() {
 async fn deleting_the_session_cancels_its_pending_automations() {
     let mut gateway = start().await;
     let initial = all_automations(&gateway, "").await;
+    let expected_la = format!(
+        "look-around:{}",
+        komo_gateway::service::test_support::DEFAULT_BOT_ID
+    );
     let look_around = initial
         .iter()
-        .find(|row| row["id"] == "look-around:assistant")
+        .find(|row| row["id"] == expected_la)
         .expect("主动看看默认就在 automation 列表里");
     assert_eq!(look_around["builtin"], true, "{look_around}");
     assert_eq!(look_around["state"], "active", "{look_around}");

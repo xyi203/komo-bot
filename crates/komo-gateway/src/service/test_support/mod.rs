@@ -11,7 +11,6 @@
 pub mod driver_stream;
 pub mod harness;
 
-#[cfg(test)]
 use std::path::Path;
 #[cfg(test)]
 use std::sync::Arc;
@@ -31,23 +30,21 @@ use komo_llm::ModelStream;
 #[cfg(test)]
 use super::{Running, ServiceOptions, start};
 
-/// 一份能通过校验的最小 config.toml。
+/// 测试夹具默认 bot 的固定 UUIDv7。
+pub const DEFAULT_BOT_ID: &str = "019a0000-0000-7000-8000-000000000001";
+
 #[cfg(test)]
 pub fn config_toml(extra: &str) -> String {
     format!(
         r#"
-default_agent = "assistant"
+default_bot = "{DEFAULT_BOT_ID}"
 
-[agents.assistant]
 [model.main]
 type = "completion"
 api_backend = "responses"
 base_url = "https://llm.example.com/v1"
 model = "gpt-test"
 api_key_env = "KOMO_LLM_API_KEY"
-
-[models]
-default = "main"
 
 [memory]
 extract_idle = "10m"
@@ -88,8 +85,6 @@ pub fn sample_snapshot() -> ConfigSnapshot {
             hindsight: None,
         },
         model_catalog: ModelCatalog {
-            default: "main".into(),
-            main: None,
             entries: std::collections::BTreeMap::from([(
                 "main".into(),
                 CatalogModel::Completion {
@@ -104,10 +99,13 @@ pub fn sample_snapshot() -> ConfigSnapshot {
             extract_idle_secs: 600,
         },
         agent: AgentConfig {
-            default_agent: "assistant".into(),
+            default_bot: "assistant".into(),
             agents: std::collections::BTreeMap::from([(
                 "assistant".into(),
-                AgentProfile::new("assistant"),
+                AgentProfile {
+                    model: "main".into(),
+                    ..AgentProfile::new("assistant")
+                },
             )]),
         },
         mcp: Default::default(),
@@ -248,6 +246,16 @@ fn write_home(home: &Path, config: &str) {
         "KOMO_LLM_API_KEY=test-key\nTELEGRAM_BOT_TOKEN=test-bot-token\n",
     )
     .expect("写 .env");
+    if config.contains("default_bot =") && !home.join("bots/assistant/bot.toml").exists() {
+        write_bot(home, "assistant", DEFAULT_BOT_ID, "assistant", "main", "");
+    }
+}
+
+pub fn write_bot(home: &Path, dir: &str, id: &str, name: &str, model: &str, extra: &str) {
+    let dir_path = home.join("bots").join(dir);
+    std::fs::create_dir_all(&dir_path).expect("bot 目录");
+    let text = format!("id = \"{id}\"\nname = \"{name}\"\nmodel = \"{model}\"\n{extra}");
+    std::fs::write(dir_path.join("bot.toml"), text).expect("写 bot.toml");
 }
 
 /// reqwest 用 `rustls-no-provider`：provider 由 `komo` 的 `main` 装（§13.4）。测试进程

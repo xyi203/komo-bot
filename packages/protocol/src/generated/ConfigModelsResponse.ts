@@ -17,10 +17,6 @@ version: string, providers: Array<ProviderEntry>,
  */
 models: Array<ConfigModelEntry>, 
 /**
- * `[models] default`。
- */
-default?: string, 
-/**
  * 两个文件的路径，给"去文件里改"的提示用。
  */
 config_path: string, env_path: string, };

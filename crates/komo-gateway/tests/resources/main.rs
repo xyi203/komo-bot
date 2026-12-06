@@ -12,52 +12,37 @@
 //! 脚本化模型）。这里断言的是**模型收到了什么**（`FakeLlm` 记下的轮输入）与**账本里写了
 //! 什么**（`tool.planned` 的计划、`output.json` 的产物引用）。
 
+use komo_gateway::service::test_support::DEFAULT_BOT_ID;
 use komo_gateway::service::test_support::harness::{
-    DEFAULT_ENV, FakeLlm, Home, call_round, write_home,
+    DEFAULT_ENV, FakeLlm, Home, call_round, config_toml, write_home,
 };
+use komo_gateway::service::test_support::write_bot;
 use komo_kernel::types::turn::{LlmError, Round, RoundInput};
 
 // ---------------------------------------------------------------- 配置
 
-/// 一份最小的 config.toml，`agents` 是 `[agents.assistant]` 那一节。
-///
-/// **自己写而不是拼 `config_toml`**：这几条要按 Agent 收工具面（`tools = […]`），而
-/// `config_toml` 已经写了 `[agents.assistant]`，再写一次就是 TOML 的重复表。
-fn config(agents: &str) -> String {
-    format!(
-        r#"
-default_agent = "assistant"
-
-{agents}
-
-[model.main]
-type = "completion"
-api_backend = "responses"
-base_url = "https://llm.example.com/v1"
-model = "gpt-test"
-api_key_env = "KOMO_LLM_API_KEY"
-
-[models]
-default = "main"
-
-[memory]
-enabled = false
-"#
-    )
+/// 返回透传给 `bots/assistant/bot.toml` 的额外配置片段。
+fn config(bot_extra: &str) -> String {
+    bot_extra.to_owned()
 }
 
 /// 一份给 Agent 的工具面。
 fn tools(list: &str) -> String {
-    format!("[agents.assistant]\ntools = [{list}]\n")
+    format!("tools = [{list}]\n")
 }
 
 /// 一个数据目录 + 一份给定的 config.toml。
-///
-/// 与 `tests/agents` 的 `rewrite_config` 同一个做法：几条 config 要引用数据目录**自己**的
-/// 路径（skills 根），而 `Home::with_config` 建临时目录时那个路径还不知道。
-fn home_with(config: &str) -> Home {
+fn home_with(bot_extra: &str) -> Home {
     let home = Home::new();
-    write_home(home.path(), config, DEFAULT_ENV);
+    write_home(home.path(), &config_toml(""), DEFAULT_ENV);
+    write_bot(
+        home.path(),
+        "assistant",
+        DEFAULT_BOT_ID,
+        "assistant",
+        "main",
+        bot_extra,
+    );
     home
 }
 

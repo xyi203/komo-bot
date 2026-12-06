@@ -3,15 +3,19 @@ import type { BotStatus } from "./BotStatus";
 import type { SessionId } from "./SessionId";
 
 /**
- * 一个 bot = 一个 Agent（`[agents.<id>]`）。主会话（Home Chat）没有就建，点 bot 就进它。
+ * 一个 bot = 一个目录（`bots/<slug>/bot.toml`）。主会话（Home Chat）没有就建，点 bot 就进它。
  */
 export type BotRow = { 
 /**
- * 名字，也是 Agent 的 id；路由 `/bots/:id`。
+ * Bot 的固定 UUID；路由 `/bots/:id`。
  */
 id: string, 
 /**
- * 是配置里的 `default_agent`（`/` 跳到它）。
+ * 可编辑的显示名字（允许中文与空格）。
+ */
+name: string, avatar?: string, 
+/**
+ * 是配置里的 `default_bot`（`/` 跳到它）。
  */
 default: boolean, 
 /**
@@ -19,9 +23,13 @@ default: boolean,
  */
 purpose: string, 
 /**
- * 模型 alias；没写 = 用主模型。
+ * 模型 alias（每个 bot 必配）。
  */
-model?: string, 
+model: string, 
+/**
+ * 推理强度覆盖；未设则沿用模型默认。
+ */
+effort?: string, 
 /**
  * 沙箱档位：`full` / `workspace-write` / `read-only`。
  */

@@ -14,10 +14,8 @@ use komo_kernel::protocol::config::{
     KeyPath, McpExposure, McpServerConfig, McpTransport, MemoryConfig, OidcConfig, PathsConfig,
     PushConfig, SourceFile, StartOnly, TelegramConfig,
 };
-use komo_kernel::types::agent::{
-    AgentConfig, AgentProfile, LookAroundConfig, LookAroundFrequency, MemoryMode, SandboxMode,
-};
-use komo_kernel::types::memory::MemoryScopeParseError;
+use komo_kernel::types::agent::{AgentConfig, LookAroundConfig, LookAroundFrequency};
+use komo_kernel::types::memory::{MemoryScope, MemoryScopeParseError};
 use komo_kernel::types::model::{CatalogModel, Effort, ModelCatalog, ModelConfig, ModelPrice};
 use serde::Deserialize;
 
@@ -48,18 +46,14 @@ pub(super) struct FileConfig {
     pub model_providers: BTreeMap<String, ModelProviderSection>,
     #[serde(default)]
     pub model: BTreeMap<String, ModelSection>,
-    pub models: Option<ModelsSection>,
     #[serde(default)]
     pub memory: MemorySection,
     #[serde(default)]
     pub execution: ExecutionSection,
     #[serde(default)]
     pub compaction: CompactionSection,
-    /// 没有明确归属的入口（TUI / CLI / Cron）走哪个 Agent。**必须指向一个声明过的
-    /// `[agents.<id>]`**；一个 Agent 都不声明就是配置不完整（校验会拒绝）。
-    pub default_agent: Option<String>,
-    #[serde(default)]
-    pub agents: std::collections::BTreeMap<String, AgentSection>,
+    /// 没有明确归属的入口走哪个 bot（指向 `bots/<slug>/bot.toml` 里的 `id`）。
+    pub default_bot: Option<String>,
     /// 已退役的 `[channels.*]`（聊天渠道在 2026-11-13 删除，`docs/redesign.md` P17）。只为让旧配置里
     /// 留着的键（`enabled`、`allow_from`、`home_chat`、`plugin` ……）逐个落进 `serde_ignored`，
     /// 变成各一条"不认识这个键，已忽略"的警告；里面的值一个都不读。
@@ -238,14 +232,6 @@ pub(super) struct ModelPriceSection {
     pub output: f64,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-pub(super) struct ModelsSection {
-    pub default: String,
-    /// 主对话的模型 alias；不写跟 `default`。
-    #[serde(default)]
-    pub main: Option<String>,
-}
-
 #[derive(Debug, Default, Deserialize)]
 pub(super) struct MemorySection {
     /// 会话空闲多久后把窗口交给 Hindsight：`"10m"`、`"90s"`、`"2h"`。
@@ -303,8 +289,6 @@ pub(super) struct ExecutionSection {
     pub decay_full_sends: Option<u32>,
     pub decay_head_bytes: Option<usize>,
     pub decay_tail_bytes: Option<usize>,
-    pub max_cost_usd: Option<f64>,
-    pub daily_cost_usd: Option<f64>,
     pub script_timeout_max_secs: Option<u64>,
     pub worker_script_timeout_max_secs: Option<u64>,
 }
@@ -322,8 +306,6 @@ impl ExecutionSection {
             decay_full_sends: self.decay_full_sends.unwrap_or(base.decay_full_sends),
             decay_head_bytes: self.decay_head_bytes.unwrap_or(base.decay_head_bytes),
             decay_tail_bytes: self.decay_tail_bytes.unwrap_or(base.decay_tail_bytes),
-            max_cost_usd: self.max_cost_usd,
-            daily_cost_usd: self.daily_cost_usd.unwrap_or(base.daily_cost_usd),
             script_timeout_max_secs: self
                 .script_timeout_max_secs
                 .unwrap_or(base.script_timeout_max_secs),
@@ -365,7 +347,7 @@ pub(super) struct LookAroundSection {
 }
 
 impl LookAroundSection {
-    fn into_config(self) -> LookAroundConfig {
+    pub(super) fn into_config(self) -> LookAroundConfig {
         let base = LookAroundConfig::default();
         LookAroundConfig {
             enabled: self.enabled.unwrap_or(base.enabled),
@@ -377,27 +359,6 @@ impl LookAroundSection {
                 .filter(|text| !text.is_empty()),
         }
     }
-}
-
-/// `[agents.<id>]`：一个助手的长期定义（§四）。键省着写——缺的就是"用默认"。
-#[derive(Debug, Default, Deserialize)]
-pub(super) struct AgentSection {
-    pub instructions: Option<String>,
-    pub model: Option<String>,
-    pub tools: Option<Vec<String>>,
-    pub skills: Option<Vec<String>>,
-    pub workspace: Option<PathBuf>,
-    pub memory_scope: Option<String>,
-    #[serde(default)]
-    pub memory: MemoryMode,
-    pub project_files: Option<bool>,
-    #[serde(default)]
-    pub sandbox: SandboxMode,
-    pub max_cost_usd: Option<f64>,
-    pub daily_cost_usd: Option<f64>,
-    #[serde(default)]
-    pub look_around: Option<LookAroundSection>,
-    pub tidy_up: Option<bool>,
 }
 
 /// `[mcp.servers.<name>]`（`docs/mcp.md`）。`command` 与 `url` 恰好写一个。
@@ -489,39 +450,13 @@ impl McpServerSection {
     }
 }
 
-impl AgentSection {
-    fn into_profile(self, id: &str, base: &Path) -> Result<AgentProfile, ConfigError> {
-        // 作用域写成什么样是**结构**问题，在解析这一步就报出来；"这个 id 有没有意义"
-        // 属于校验。
-        let memory_scope = match self.memory_scope.as_deref() {
-            Some(raw) => Some(raw.trim().parse().map_err(|error: MemoryScopeParseError| {
-                ConfigError::Io {
-                    path: base.join("config.toml"),
-                    message: format!("[agents.{id}] memory_scope {error}"),
-                }
-            })?),
-            None => None,
-        };
-        Ok(AgentProfile {
-            id: id.to_string(),
-            instructions: self.instructions.filter(|text| !text.trim().is_empty()),
-            model: self.model,
-            tools: self.tools,
-            skills: self.skills,
-            workspace: self.workspace.map(|path| resolve(base, path)),
-            memory_scope,
-            memory: self.memory,
-            project_files: self.project_files.unwrap_or(true),
-            sandbox: self.sandbox,
-            max_cost_usd: self.max_cost_usd,
-            daily_cost_usd: self.daily_cost_usd,
-            look_around: self
-                .look_around
-                .map(LookAroundSection::into_config)
-                .unwrap_or_default(),
-            tidy_up: self.tidy_up.unwrap_or(true),
+pub(super) fn parse_memory_scope(raw: &str, source: &Path) -> Result<MemoryScope, ConfigError> {
+    raw.trim()
+        .parse()
+        .map_err(|error: MemoryScopeParseError| ConfigError::Io {
+            path: source.to_path_buf(),
+            message: format!("memory_scope {error}"),
         })
-    }
 }
 
 /// 一个退役渠道的表：故意没有字段（见 [`FileConfig::channels`]）。
@@ -530,12 +465,12 @@ pub(super) struct RetiredChannelSection {}
 
 // ---------------------------------------------------------------- 装配
 
-/// 两个来源文件的位置。退役的 `policy.toml` 不在这里：热重载不看它（§7），它还在时
-/// 只在加载时报一句警告（`config::retired_policy`）。
+/// 来源文件的位置（`config.toml`、`.env` 与 `{data}/bots/*/bot.toml`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sources {
     pub config: PathBuf,
     pub env: PathBuf,
+    pub bots_dir: PathBuf,
 }
 
 impl Sources {
@@ -543,11 +478,14 @@ impl Sources {
         Sources {
             config: home.join("config.toml"),
             env: home.join(".env"),
+            bots_dir: home.join("bots"),
         }
     }
 
-    pub fn all(&self) -> [&Path; 2] {
-        [&self.config, &self.env]
+    pub fn all(&self) -> Vec<PathBuf> {
+        let mut paths = vec![self.config.clone(), self.env.clone()];
+        paths.extend(bot_toml_files(&self.bots_dir));
+        paths
     }
 
     /// 存在的那些文件的 mtime——`komo doctor` 与 `changed_since` 比的就是它（§3）。
@@ -555,9 +493,9 @@ impl Sources {
         self.all()
             .into_iter()
             .filter_map(|path| {
-                let mtime = std::fs::metadata(path).ok()?.modified().ok()?;
+                let mtime = std::fs::metadata(&path).ok()?.modified().ok()?;
                 Some(SourceFile {
-                    path: path.to_path_buf(),
+                    path,
                     // jiff 只表示 -9999..=9999 年；越界的 mtime 只可能是坏时钟，按纪元算，文件照样列出。
                     mtime: Timestamp::try_from(mtime).unwrap_or(Timestamp::UNIX_EPOCH),
                 })
@@ -566,51 +504,31 @@ impl Sources {
     }
 }
 
-/// `[agents.<id>]` → [`AgentConfig`]。
-///
-/// **没有隐含默认**：一个 Agent 都没声明时这里不编一个出来，而是报"配置不完整"；`default_agent`
-/// 指向不存在的 id 同样报错。两句话都要指出**该写什么**，否则操作者只知道"不行"。
-fn build_agents(
-    default_agent: Option<String>,
-    sections: BTreeMap<String, AgentSection>,
-    base: &Path,
-) -> Result<AgentConfig, ConfigError> {
-    let source = base.join("config.toml");
-    if sections.is_empty() {
-        return Err(ConfigError::Missing {
-            key: KeyPath::new("agents"),
-            file: source,
-            message: "至少要声明一个 Agent，而且要写在**文件最前面**（任何 `[section]` 之前——TOML 的表会把它后面的键吞进去）：\n\n  default_agent = \"assistant\"\n\n  [agents.assistant]\n  instructions = \"…\""
-                .into(),
-        });
-    }
-    let mut agents = BTreeMap::new();
-    for (id, section) in sections {
-        if id.trim().is_empty() {
-            return Err(ConfigError::Missing {
-                key: KeyPath::new("agents"),
-                file: source,
-                message: "Agent 的 id 不能是空的（`[agents.<id>]`）".into(),
-            });
-        }
-        agents.insert(id.clone(), section.into_profile(&id, base)?);
-    }
-    let default_agent = default_agent.unwrap_or_else(|| {
-        // 只有一个 Agent 时它就是默认——这不是"隐含默认"，是无歧义。
-        if agents.len() == 1 {
-            agents.keys().next().expect("刚判过非空").clone()
-        } else {
-            String::new()
-        }
-    });
-    Ok(AgentConfig {
-        default_agent,
-        agents,
-    })
+fn bot_toml_files(bots_dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(bots_dir) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .filter_map(|entry| entry.ok())
+        .filter_map(|entry| {
+            let dir = entry.path();
+            if !dir.is_dir() {
+                return None;
+            }
+            let name = entry.file_name();
+            if name.to_string_lossy().starts_with('.') {
+                return None;
+            }
+            let file = dir.join("bot.toml");
+            file.is_file().then_some(file)
+        })
+        .collect();
+    paths.sort();
+    paths
 }
 
 /// 相对路径按**配置文件所在目录**解析（§12）。
-fn resolve(base: &Path, path: PathBuf) -> PathBuf {
+pub(super) fn resolve(base: &Path, path: PathBuf) -> PathBuf {
     if path.is_absolute() {
         path
     } else {
@@ -626,7 +544,7 @@ pub(super) fn assemble(
     sources: &Sources,
     secrets: &Secrets,
     now: Timestamp,
-) -> Result<ConfigSnapshot, ConfigError> {
+) -> Result<(ConfigSnapshot, Vec<String>), ConfigError> {
     let base = sources
         .config
         .parent()
@@ -725,44 +643,42 @@ pub(super) fn assemble(
         ),
     };
 
-    let Some(models) = file.models else {
+    let model_catalog = assemble_catalog(file.model_providers, file.model, &sources.config)?;
+    let (agents, _bot_paths, bot_unknown) =
+        super::bots::load_bots(&data_dir.join("bots"), &data_dir)?;
+    if agents.is_empty() {
         return Err(ConfigError::Missing {
-            key: KeyPath::new("models"),
+            key: KeyPath::new("default_bot"),
             file: sources.config.clone(),
-            message: "没有 [models] 段：需要用 default 指定主模型 alias".into(),
+            message: "至少要有一个 bot（在 `bots/<slug>/bot.toml` 里定义，并用 `default_bot = \"<uuid>\"` 指定默认 bot）"
+                .into(),
         });
-    };
-    let mut model_catalog = assemble_catalog(
-        file.model_providers,
-        file.model,
-        models.default,
-        &sources.config,
-    )?;
-    if let Some(alias) = models
-        .main
-        .as_deref()
-        .map(str::trim)
-        .filter(|alias| !alias.is_empty())
-    {
-        if model_catalog.completion(alias).is_none() {
-            return Err(ConfigError::Missing {
-                key: KeyPath::new("models.main"),
-                file: sources.config.clone(),
-                message: format!("`{alias}` 不是一个已配置的 completion 模型"),
-            });
-        }
-        model_catalog.main = Some(alias.to_string());
     }
-    let model = model_catalog
-        .completion(&model_catalog.default)
+    let default_bot = file.default_bot.unwrap_or_else(|| {
+        if agents.len() == 1 {
+            agents.keys().next().expect("刚判过非空").clone()
+        } else {
+            String::new()
+        }
+    });
+    let agent = AgentConfig {
+        default_bot,
+        agents,
+    };
+    let model = agent
+        .get(&agent.default_bot)
+        .and_then(|profile| model_catalog.completion(&profile.model))
+        .or_else(|| {
+            model_catalog
+                .entries
+                .values()
+                .find_map(CatalogModel::completion)
+        })
         .cloned()
         .ok_or_else(|| ConfigError::Missing {
-            key: KeyPath::new("models.default"),
+            key: KeyPath::new("model"),
             file: sources.config.clone(),
-            message: format!(
-                "`{}` 不是一个已配置的 completion 模型",
-                model_catalog.default
-            ),
+            message: "至少需要一个 [model.<alias>]（completion）".into(),
         })?;
 
     let extract_idle_secs = match file.memory.extract_idle.as_deref() {
@@ -779,27 +695,31 @@ pub(super) fn assemble(
     if let Some(oidc) = &start_only.oidc {
         credentials.extend(secrets.fingerprints([oidc.client_secret_env.as_str()]));
     }
+    let mut all_sources = sources.clone();
+    all_sources.bots_dir = data_dir.join("bots");
 
-    Ok(ConfigSnapshot {
-        start_only,
-        model_catalog,
-        model,
-        memory,
-        agent: build_agents(file.default_agent, file.agents, &base)?,
-        execution: file.execution.into_execution(),
-        compaction: file.compaction.into_compaction(),
-        paths,
-        mcp,
-        credentials,
-        loaded_at: now,
-        sources: sources.stamps(),
-    })
+    Ok((
+        ConfigSnapshot {
+            start_only,
+            model_catalog,
+            model,
+            memory,
+            agent,
+            execution: file.execution.into_execution(),
+            compaction: file.compaction.into_compaction(),
+            paths,
+            mcp,
+            credentials,
+            loaded_at: now,
+            sources: all_sources.stamps(),
+        },
+        bot_unknown,
+    ))
 }
 
 fn assemble_catalog(
     providers: BTreeMap<String, ModelProviderSection>,
     models: BTreeMap<String, ModelSection>,
-    default: String,
     config_file: &Path,
 ) -> Result<ModelCatalog, ConfigError> {
     if models.is_empty() {
@@ -897,11 +817,7 @@ fn assemble_catalog(
         entries.insert(alias, entry);
     }
 
-    Ok(ModelCatalog {
-        default: default.trim().to_string(),
-        main: None,
-        entries,
-    })
+    Ok(ModelCatalog { entries })
 }
 
 fn inherited_string(

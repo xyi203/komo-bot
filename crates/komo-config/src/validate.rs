@@ -73,7 +73,7 @@ pub fn validate_with(snapshot: &ConfigSnapshot, caps: &EffortCapabilities) -> Ve
 
     check_execution(snapshot, &mut issues);
     check_compaction(snapshot, &mut issues);
-    check_agents(snapshot, &mut issues);
+    check_agents(snapshot, caps, &mut issues);
     check_mcp(snapshot, &mut issues);
 
     issues.sort_by(|a, b| a.key.cmp(&b.key).then(a.severity.cmp(&b.severity)));
@@ -462,20 +462,6 @@ fn check_execution(snapshot: &ConfigSnapshot, issues: &mut Vec<ConfigIssue>) {
             "decay_head_bytes + decay_tail_bytes 要小于 decay_threshold_bytes（否则摘录不比原文短）",
         ));
     }
-    if let Some(max) = execution.max_cost_usd
-        && (!max.is_finite() || max < 0.0)
-    {
-        issues.push(error(
-            "execution.max_cost_usd",
-            "max_cost_usd 要是有限的非负数（美元）",
-        ));
-    }
-    if !execution.daily_cost_usd.is_finite() || execution.daily_cost_usd < 0.0 {
-        issues.push(error(
-            "execution.daily_cost_usd",
-            "daily_cost_usd 要是有限的非负数（美元；0 = 不设上限）",
-        ));
-    }
 }
 
 /// `[compaction]`（§6）：比率与倍数要是有限的正数，否则决策里的算式没有意义；近期
@@ -540,29 +526,56 @@ fn check_mcp(snapshot: &ConfigSnapshot, issues: &mut Vec<ConfigIssue>) {
     }
 }
 
-/// 助手定义（§四）。**没有隐含默认**，所以"一个都没声明"与"default_agent 指了个不存在的
-/// id"都要在这里说出来——否则装配时才发现，操作者只看到一句"起不来"。
-fn check_agents(snapshot: &ConfigSnapshot, issues: &mut Vec<ConfigIssue>) {
+/// bot 定义（`bots/<slug>/bot.toml` + `default_bot`）。
+fn check_agents(
+    snapshot: &ConfigSnapshot,
+    caps: &EffortCapabilities,
+    issues: &mut Vec<ConfigIssue>,
+) {
     let agent = &snapshot.agent;
     if agent.agents.is_empty() {
         issues.push(error(
-            "agents",
-            "至少要声明一个 Agent：写上 default_agent 与 [agents.<id>]（没有隐含的默认助手）",
+            "default_bot",
+            "至少要有一个 bot（在 bots/<slug>/bot.toml 里定义）",
         ));
         return;
     }
     for (id, profile) in &agent.agents {
+        let prefix = if profile.dir_name.is_empty() {
+            format!("bots.{id}")
+        } else {
+            format!("bots.{}", profile.dir_name)
+        };
         if profile.id != *id {
             issues.push(error(
-                &format!("agents.{id}.id"),
-                format!(
-                    "这段的 id 是 `{}`，与它在表里的键 `{id}` 不一致",
-                    profile.id
-                ),
+                &format!("{prefix}.id"),
+                format!("bot id `{}` 与键值 `{id}` 不一致", profile.id),
             ));
         }
         if id.trim().is_empty() {
-            issues.push(error("agents.<id>", "Agent 的 id 不能是空的"));
+            issues.push(error(&format!("{prefix}.id"), "bot 的 id 不能为空"));
+        }
+        if profile.name.trim().is_empty() {
+            issues.push(error(&format!("{prefix}.name"), "bot 的 name 不能为空"));
+        }
+        if profile.model.trim().is_empty() {
+            issues.push(error(
+                &format!("{prefix}.model"),
+                "每个 bot 都必须配置 model",
+            ));
+        } else if let Some(model_cfg) = snapshot.model_catalog.completion(&profile.model) {
+            if let Some(effort) = &profile.effort {
+                let mut check = model_cfg.clone();
+                check.effort = Some(effort.clone());
+                if let Err(problem) = caps.check(&check) {
+                    issues.push(error(&format!("{prefix}.effort"), problem.to_string()));
+                }
+            }
+        } else {
+            issues.push(error(
+                &format!("{prefix}.model"),
+                format!("`{}` 不在 [model.<alias>] 里", profile.model),
+            ));
         }
         if profile
             .instructions
@@ -570,50 +583,31 @@ fn check_agents(snapshot: &ConfigSnapshot, issues: &mut Vec<ConfigIssue>) {
             .is_some_and(|text| text.trim().is_empty())
         {
             issues.push(error(
-                &format!("agents.{id}.instructions"),
+                &format!("{prefix}.instructions"),
                 "写了 instructions 就不能是空的；不想要就整行去掉",
             ));
         }
         if matches!(profile.memory_scope, Some(MemoryScope::Agent { .. })) {
             issues.push(error(
-                &format!("agents.{id}.memory_scope"),
-                "agent:<id> 是私有记忆的作用域，只能由 memory = \"private\" 的那个 Agent 自己使用",
+                &format!("{prefix}.memory_scope"),
+                "agent:<id> 是私有记忆的作用域，只能由 memory = \"private\" 的那个 bot 自己使用",
             ));
         }
         if profile.memory == MemoryMode::Private && profile.memory_scope.is_some() {
             issues.push(error(
-                &format!("agents.{id}.memory"),
+                &format!("{prefix}.memory"),
                 "memory = \"private\" 已经固定为 agent:<id> 作用域，不能再写 memory_scope",
             ));
         }
-        if let Some(max) = profile.max_cost_usd
-            && (!max.is_finite() || max < 0.0)
-        {
-            issues.push(error(
-                &format!("agents.{id}.max_cost_usd"),
-                "max_cost_usd 要是有限的非负数（美元）",
-            ));
-        }
-        if let Some(daily) = profile.daily_cost_usd
-            && (!daily.is_finite() || daily < 0.0)
-        {
-            issues.push(error(
-                &format!("agents.{id}.daily_cost_usd"),
-                "daily_cost_usd 要是有限的非负数（美元；0 = 不设上限）",
-            ));
-        }
     }
-    if agent.default_agent.trim().is_empty() {
+    if agent.default_bot.trim().is_empty() {
+        issues.push(error("default_bot", "要指名默认 bot（default_bot）"));
+    } else if agent.get(&agent.default_bot).is_none() {
         issues.push(error(
-            "default_agent",
-            "要指名没有归属的入口（TUI / CLI / Cron）走哪个 Agent",
-        ));
-    } else if agent.get(&agent.default_agent).is_none() {
-        issues.push(error(
-            "default_agent",
+            "default_bot",
             format!(
-                "`{}` 不在 [agents.<id>] 里；现有的是：{}",
-                agent.default_agent,
+                "`{}` 不在现有 bot 里；现有 id 是：{}",
+                agent.default_bot,
                 agent.agents.keys().cloned().collect::<Vec<_>>().join("、")
             ),
         ));
@@ -924,24 +918,23 @@ mod tests {
     fn a_private_memory_agent_cannot_also_name_a_memory_scope() {
         let mut snapshot = snapshot_fixture();
         let mut profile = komo_kernel::types::agent::AgentProfile::new("scribe");
+        profile.model = "chat".into();
         profile.memory = MemoryMode::Private;
         profile.memory_scope = Some(MemoryScope::Personal);
         snapshot.agent.agents.insert("scribe".into(), profile);
-        assert_eq!(keys(&validate(&snapshot)), vec!["agents.scribe.memory"]);
+        assert_eq!(keys(&validate(&snapshot)), vec!["bots.scribe.memory"]);
     }
 
     #[test]
     fn a_memory_scope_naming_an_agent_scope_is_refused() {
         let mut snapshot = snapshot_fixture();
         let mut profile = komo_kernel::types::agent::AgentProfile::new("scribe");
+        profile.model = "chat".into();
         profile.memory_scope = Some(MemoryScope::Agent {
             agent_id: "helper".into(),
         });
         snapshot.agent.agents.insert("scribe".into(), profile);
-        assert_eq!(
-            keys(&validate(&snapshot)),
-            vec!["agents.scribe.memory_scope"]
-        );
+        assert_eq!(keys(&validate(&snapshot)), vec!["bots.scribe.memory_scope"]);
     }
 
     /// `auth = "chatgpt"` 立得住：不读 `.env` 变量，只要凭证文件的指纹在快照里。

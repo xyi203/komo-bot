@@ -1,4 +1,4 @@
-import { actMatter, addMatterNote, bindMatterChat, isApiError, keys, unbindMatterChat, useHomeSession, useMatter, uuid } from "@komo/api";
+import { actMatter, addMatterNote, isApiError, keys, useMatter, uuid } from "@komo/api";
 import type { Matter, MatterActionRequest, MatterActivity, MatterDetail, MatterNote, MatterTrigger, MonitorSummary } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
@@ -6,6 +6,7 @@ import { useState, type FormEvent, type ReactNode } from "react";
 import { Icon } from "@/components/icon";
 import { BlockError, EmptyFrame, Page, SkeletonRows } from "@/components/page";
 import { Button } from "@/components/ui/button";
+import { useDefaultBot } from "@/features/bots/use-default-bot";
 import { presetDraft } from "@/features/composer/draft";
 import { errorText } from "@/lib/errors";
 import { formatRelative } from "@/lib/format";
@@ -93,10 +94,10 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
   const { matter, schedule, overview, today, status } = detail;
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const home = useHomeSession();
+  const bot = useDefaultBot();
   const [form, setForm] = useState<Verb | null>(null);
   const [editingDescription, setEditingDescription] = useState(false);
-  const [busy, setBusy] = useState<Verb | "chat" | null>(null);
+  const [busy, setBusy] = useState<Verb | null>(null);
   const [fail, setFail] = useState("");
   const [receipt, setReceipt] = useState<Receipt | null>(null);
 
@@ -109,7 +110,7 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
   const activity = overview?.activity ?? [];
   const notes = overview?.notes ?? [];
 
-  const refresh = () => Promise.all([queryClient.invalidateQueries({ queryKey: keys.matters }), queryClient.invalidateQueries({ queryKey: keys.chats })]);
+  const refresh = () => Promise.all([queryClient.invalidateQueries({ queryKey: keys.matters }), queryClient.invalidateQueries({ queryKey: keys.bots })]);
 
   /** 发一个动作；成功回 true。 */
   const run = async (verb: Verb, fields: MatterActionRequest = {}): Promise<boolean> => {
@@ -158,35 +159,11 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
   };
 
   const openChat = () => {
-    if (chat) return void navigate({ to: "/chats/$id", params: { id: chat.session } });
-    // 没绑定：去主对话，输入框里预填一句话
-    if (home.data) presetDraft(home.data.session, m.goal_chat_draft({ title: matter.title }));
-    void navigate({ to: "/" });
-  };
-
-  const bind = async () => {
-    setBusy("chat");
-    setFail("");
-    try {
-      const response = await bindMatterChat(matter.id);
-      await refresh();
-      if (response.chat) void navigate({ to: "/chats/$id", params: { id: response.chat.session } });
-    } catch (error) {
-      setFail(m.goal_chat_error({ message: serverText(error) }));
-    }
-    setBusy(null);
-  };
-
-  const unbind = async () => {
-    setBusy("chat");
-    setFail("");
-    try {
-      await unbindMatterChat(matter.id);
-      await refresh();
-    } catch (error) {
-      setFail(m.goal_chat_error({ message: serverText(error) }));
-    }
-    setBusy(null);
+    if (chat) return void navigate({ to: "/sessions/$sessionId", params: { sessionId: chat.session } });
+    // 没有绑定的对话：去默认 bot 的主会话，输入框里预填一句话
+    if (!bot) return void navigate({ to: "/" });
+    presetDraft(bot.session, m.goal_chat_draft({ title: matter.title }));
+    void navigate({ to: "/bots/$id", params: { id: bot.id } });
   };
 
   const actions = actionsOf(matter);
@@ -295,33 +272,15 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
         </Section>
       )}
 
-      <Section
-        title={m.goal_chat()}
-        action={
-          chat && (
-            <TextButton tone="quiet" disabled={busy !== null} onClick={() => void unbind()}>
-              {m.goal_chat_unbind()}
-            </TextButton>
-          )
-        }
-      >
-        {chat ? (
+      {chat && (
+        <Section title={m.goal_chat()}>
           <div className={listClass}>
-            <Link to="/chats/$id" params={{ id: chat.session }} className={itemClass}>
+            <Link to="/sessions/$sessionId" params={{ sessionId: chat.session }} className={itemClass}>
               <ItemBody icon={<Icon name="chat" />} title={chat.title || m.session_untitled()} end={<Icon name="right" className="size-3.5" />} desc={m.goal_chat_bound_hint()} />
             </Link>
           </div>
-        ) : (
-          <button type="button" disabled={closed || busy !== null} onClick={() => void bind()} className={`${itemClass} cursor-pointer disabled:cursor-default`}>
-            <ItemBody
-              icon={<Icon name="plus" />}
-              title={m.goal_chat_new()}
-              end={!closed && <Icon name="right" className="size-3.5" />}
-              desc={closed ? m.goal_chat_closed() : m.goal_chat_new_hint()}
-            />
-          </button>
-        )}
-      </Section>
+        </Section>
+      )}
 
       <Section title={m.goal_schedule()}>
         <ScheduleRow matter={matter} schedule={schedule} />

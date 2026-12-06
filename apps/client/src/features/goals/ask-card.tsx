@@ -22,7 +22,7 @@ export function AskCard({ matter, question }: { matter: string; question: Matter
     setFail("");
     try {
       await answerMatter(matter, { question: question.id, answer, request_key: `web:matter-answer:${matter}:${question.id}:${uuid()}` });
-      await Promise.all([queryClient.invalidateQueries({ queryKey: keys.matters }), queryClient.invalidateQueries({ queryKey: keys.chats })]);
+      await Promise.all([queryClient.invalidateQueries({ queryKey: keys.matters }), queryClient.invalidateQueries({ queryKey: keys.bots })]);
     } catch (error) {
       setFail(m.goal_ask_error({ message: serverText(error) }));
     }

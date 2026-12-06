@@ -1,38 +1,15 @@
-import { acceptSuggestion, dismissSuggestion, keys, useSuggestions } from "@komo/api";
+import { acceptSuggestion, dismissSuggestion, keys } from "@komo/api";
 import type { Suggestion } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
-import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
 import { errorText } from "@/lib/errors";
 import { showToast } from "@/lib/toast";
 import { m } from "@/paraglide/messages.js";
 
-export function SuggestionsPanel() {
-  const query = useSuggestions();
-  const suggestions = query.data?.suggestions ?? [];
-  if (suggestions.length === 0) return null;
-
-  return (
-    <section aria-label={m.suggestions_title()} className="mt-3 border-t border-border pt-2.5">
-      <div className="mx-2.5 mb-1.5 flex items-center justify-between text-small text-faint">
-        <span className="flex items-center gap-1.5 font-medium">
-          <Icon name="eye" className="size-3.5" />
-          {m.suggestions_title()}
-        </span>
-        <span className="tabular-nums">{suggestions.length}</span>
-      </div>
-      <ul className="flex flex-col gap-1.5 px-1">
-        {suggestions.map((suggestion) => (
-          <SuggestionCard key={suggestion.id} suggestion={suggestion} />
-        ))}
-      </ul>
-    </section>
-  );
-}
-
-function SuggestionCard({ suggestion }: { suggestion: Suggestion }) {
+/** 主动看看的一条建议（docs/lean.md §7.8）：标题、为什么、关联的 Item 或链接；采纳 = 把 ask 当主人的话发进这个 bot 的主会话，忽略 = 以后不再提类似的。 */
+export function SuggestionCard({ suggestion }: { suggestion: Suggestion }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
@@ -40,7 +17,7 @@ function SuggestionCard({ suggestion }: { suggestion: Suggestion }) {
   const refresh = async (session?: string) => {
     const tasks: Promise<unknown>[] = [
       queryClient.invalidateQueries({ queryKey: keys.suggestions }),
-      queryClient.invalidateQueries({ queryKey: keys.chats }),
+      queryClient.invalidateQueries({ queryKey: keys.bots }),
       queryClient.invalidateQueries({ queryKey: keys.sessions.all }),
     ];
     if (session) {
@@ -56,7 +33,7 @@ function SuggestionCard({ suggestion }: { suggestion: Suggestion }) {
       const reply = await acceptSuggestion(suggestion.id);
       await refresh(reply.session);
       showToast(m.suggestions_accepted());
-      void navigate({ to: "/" });
+      void navigate({ to: "/bots/$id", params: { id: suggestion.agent } });
     } catch (error) {
       showToast(m.suggestions_error({ message: errorText(error) }));
     } finally {

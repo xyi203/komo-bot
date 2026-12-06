@@ -3,6 +3,9 @@ import { cn } from "@/lib/utils";
 
 // 原型 index.html 里的图标集（24 网格、1.5 描边、圆头），逐个搬过来，外观与原型一致。
 const PATHS = {
+  "bot": (
+    <><rect x="4" y="8" width="16" height="11" rx="3"/><path d="M12 4v4M9 13h.01M15 13h.01M9.5 16.2h5" strokeLinecap="round"/></>
+  ),
   "plus": (
     <><path d="M12 5v14M5 12h14"/></>
   ),

@@ -1,4 +1,4 @@
-import { useChats, useConfigIssueCount } from "@komo/api";
+import { useBots, useConfigIssueCount } from "@komo/api";
 import { Link, useRouterState } from "@tanstack/react-router";
 import type { ComponentProps, ReactNode } from "react";
 import { Icon, type IconName } from "@/components/icon";
@@ -7,7 +7,7 @@ import { openSettings, useSettingsState } from "@/features/settings/store";
 import { useConnection } from "@/lib/connection";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
-import { isChatPath } from "./paths";
+import { hasBotColumn } from "./paths";
 
 const button =
   "relative grid size-10 shrink-0 cursor-pointer place-items-center rounded-card text-muted no-underline transition-colors hover:bg-hover hover:text-text mac:h-13 mac:w-16 mac:content-center mac:gap-0.5";
@@ -22,12 +22,12 @@ function Label({ children }: { children: string }) {
 }
 
 /**
- * 图标栏（64 宽）：Komo 标志、对话（带在等你的条数）、搜索、目标、记忆，底部设置。
+ * 图标栏（64 宽）：Komo 标志、Bots（带在等你的条数）、搜索，底部设置。目标、定时是从 bot 的活动面板进去的完整视图，不在图标栏里；记忆归 bot，在 bot 设置里。
  * 搜索打开 ⌘K 弹窗，设置打开设置弹窗；连接出了问题时设置图标上带一个点（取代旧侧栏底部的连接状态行）。
  */
 export function Rail() {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
-  const waiting = useChats().data?.waitingCount ?? 0;
+  const waiting = useBots().data?.waiting_count ?? 0;
   const paletteOpen = usePaletteOpen();
   const settingsOpen = useSettingsState().open;
   return (
@@ -39,7 +39,7 @@ export function Rail() {
       </svg>
       {/* 网页上图标组竖直居中；桌面壳里紧跟在标志下面，不然加宽后的灰栏上下各空一大截 */}
       <div className="my-auto flex flex-col gap-1.5 mac:mt-6 mac:gap-1">
-        <RailLink to="/" icon="chat" short={m.nav_chats()} label={waiting > 0 ? m.nav_chats_waiting({ count: waiting }) : m.nav_chats()} active={isChatPath(pathname)}>
+        <RailLink to="/" icon="bot" short={m.nav_bots()} label={waiting > 0 ? m.nav_bots_waiting({ count: waiting }) : m.nav_bots()} active={hasBotColumn(pathname)}>
           {waiting > 0 && (
             <span
               aria-hidden="true"
@@ -60,9 +60,6 @@ export function Rail() {
           <Icon name="search" />
           <Label>{m.nav_search()}</Label>
         </button>
-        <RailLink to="/goals" icon="target" short={m.nav_goals()} label={m.nav_goals()} active={pathname.startsWith("/goals")} />
-        <RailLink to="/automations" icon="clock" short={m.nav_automations()} label={m.nav_automations()} active={pathname.startsWith("/automations")} />
-        <RailLink to="/memory" icon="leaf" short={m.nav_memory()} label={m.nav_memory()} active={pathname.startsWith("/memory")} />
       </div>
       <Settings open={settingsOpen} />
     </nav>

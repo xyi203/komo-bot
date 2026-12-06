@@ -14,6 +14,7 @@ import { m } from "@/paraglide/messages.js";
 export function ChatLayout({
   name,
   title,
+  backBot,
   scroller,
   onScroll,
   aside,
@@ -24,8 +25,10 @@ export function ChatLayout({
   children,
 }: {
   name: string;
-  /** 代替纯文字名字的可点标题（对话菜单的触发器）。 */
+  /** 代替纯文字名字的标题（bot 页是 bot 名加状态）。 */
   title?: ReactNode;
+  /** 窄屏返回键回到哪个 bot 的会话；不给就回 bot 列表。 */
+  backBot?: string;
   scroller?: RefObject<HTMLDivElement | null>;
   onScroll?: (el: HTMLDivElement) => void;
   aside?: ReactNode;
@@ -53,15 +56,21 @@ export function ChatLayout({
     >
       <div className="relative flex min-h-0 min-w-0 flex-col">
         <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 z-10 h-14 bg-linear-to-b from-surface from-30% to-transparent" />
-        {/* 窄屏：左上角返回对话列表（单栏下对话页是全屏的，没有别处可回） */}
-        <Link
-          to="/chats"
-          aria-label={m.nav_back_chats()}
-          title={m.nav_back_chats()}
-          className="absolute top-2 left-1 z-20 hidden size-11 place-items-center rounded-full text-muted no-underline transition-colors active:bg-hover narrow:grid"
-        >
-          <Icon name="left" className="size-5" />
-        </Link>
+        {/* 窄屏：左上角返回（单栏下对话页是全屏的，没有别处可回）：bot 的主会话回 bot 列表，worker 等会话回派它的 bot */}
+        {(() => {
+          const className =
+            "absolute top-2 left-1 z-20 hidden size-11 place-items-center rounded-full text-muted no-underline transition-colors active:bg-hover narrow:grid";
+          const icon = <Icon name="left" className="size-5" />;
+          return backBot ? (
+            <Link to="/bots/$id" params={{ id: backBot }} aria-label={m.nav_back_bot()} title={m.nav_back_bot()} className={className}>
+              {icon}
+            </Link>
+          ) : (
+            <Link to="/bots" aria-label={m.nav_back_bots()} title={m.nav_back_bots()} className={className}>
+              {icon}
+            </Link>
+          );
+        })()}
         <header className="absolute top-3 left-4 z-20 flex h-8 max-w-[60%] items-center narrow:top-2.5 narrow:left-12">
           <h1 className={cn("max-w-full min-w-0 text-body font-medium", title ? "flex" : "truncate px-2")}>{title ?? name}</h1>
         </header>

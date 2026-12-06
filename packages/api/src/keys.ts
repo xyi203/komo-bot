@@ -8,10 +8,12 @@ export const keys = {
   health: ["health"] as const,
   authMe: ["auth", "me"] as const,
   authSessions: ["auth", "sessions"] as const,
-  home: ["home-session"] as const,
-  chats: ["chats"] as const,
-  // 在 `chats` 前缀下：归档、恢复、删除后失效 `keys.chats` 一次，两个列表一起重取
-  archivedChats: ["chats", "archived"] as const,
+  // 都在 `bots` 前缀下：失效 `keys.bots` 一次，列表、设置、活动一起重取
+  bots: ["bots"] as const,
+  bot: (id: string) => ["bots", "detail", id] as const,
+  botActivity: (id: string) => ["bots", "activity", id] as const,
+  botFiles: (id: string) => ["bots", "files", id] as const,
+  botRecall: (id: string, query: string) => ["bots", "recall", id, query] as const,
   models: ["models"] as const,
   memoryStatus: ["memories", "status"] as const,
   interventions: ["interventions"] as const,
@@ -29,8 +31,6 @@ export const keys = {
   areaMigration: ["automations", "area-migration"] as const,
   suggestions: ["suggestions"] as const,
   sessionSearch: (query: string, limit: number) => ["session-search", query, limit] as const,
-  memoryProvider: (query: string) => ["memories", "provider", query] as const,
-  memoryRecall: (query: string) => ["memories", "recall", query] as const,
   sessions: {
     all: ["sessions"] as const,
     list: (all = false) => ["sessions", "list", { all }] as const,

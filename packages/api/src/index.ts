@@ -4,23 +4,18 @@ export { notifyUnauthorized, setUnauthorizedHandler } from "./unauthorized";
 export { ApiError, isApiError } from "./errors";
 export { del, get, post, put, request } from "./http";
 export * from "./automations";
+export * from "./bots";
 export { keys } from "./keys";
 export { uuid } from "./uuid";
 export { subscribeSession, type StreamState, type SubscribeOptions } from "./sse";
 export {
-  fetchArchivedChats,
-  fetchChats,
   fetchHealth,
   fetchSessionPage,
   fetchSessions,
   fetchSuggestions,
-  prefetchHomeSession,
   SESSION_PAGE,
   sessionUnfinished,
-  useArchivedChats,
-  useChats,
   useHealth,
-  useHomeSession,
   useInterventions,
   useModels,
   useRunDiff,

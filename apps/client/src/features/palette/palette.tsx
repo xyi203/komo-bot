@@ -1,7 +1,8 @@
-import { useChats, useMatters, useSessionSearch } from "@komo/api";
+import { useBots, useMatters, useSessionSearch } from "@komo/api";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import type { BotRow } from "@komo/protocol";
 import { Icon, type IconName } from "@/components/icon";
 import { formatChatTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -9,7 +10,7 @@ import { m } from "@/paraglide/messages.js";
 import { firstLine } from "@/features/goals/model";
 import { closePalette, usePaletteOpen } from "./store";
 
-/** 没输入时列最近的几段对话。 */
+/** 没输入时列最近的几个 bot。 */
 const RECENT = 8;
 /** 输入后每组最多几条。 */
 const CAP = 8;
@@ -30,8 +31,8 @@ interface Section {
 }
 
 /**
- * ⌘K 搜索弹窗（docs/redesign.md P4，docs/web.md §3）：浮在当前页上（窄屏铺满全屏）。没输入时列最近的对话；输入后分「对话」「目标」两组，
- * 回车或点击进入。内容只在打开时挂着：关掉再开，输入回到初始。记忆不进搜索结果（待定）。
+ * ⌘K 搜索弹窗（docs/redesign.md P4，docs/web.md §3）：浮在当前页上（窄屏铺满全屏）。没输入时列最近的 bot；输入后分「Bots」「对话」「目标」三组，
+ * 回车或点击进入（bot 的主会话进 `/bots/$id`，其余会话进 `/sessions/$id`）。内容只在打开时挂着：关掉再开，输入回到初始。记忆不进搜索结果。
  */
 export function Palette() {
   const open = usePaletteOpen();
@@ -71,7 +72,7 @@ function PaletteBody() {
   const [sel, setSel] = useState(0);
   const q = text.trim();
 
-  const chats = useChats().data?.chats;
+  const bots = useBots().data?.bots;
   const matters = useMatters(true).data;
   const settled = useDebounced(q, 200);
   const search = useSessionSearch(settled, CAP);
@@ -79,32 +80,31 @@ function PaletteBody() {
   const waiting = q !== "" && !searchDone;
 
   const sections = useMemo<Section[]>(() => {
-    const chatTitle = (main: boolean, title: string) => (main ? m.chats_main() : title || m.session_untitled());
-    const openChat = (main: boolean, id: string) => () => void (main ? navigate({ to: "/" }) : navigate({ to: "/chats/$id", params: { id } }));
+    const openBot = (id: string) => () => void navigate({ to: "/bots/$id", params: { id } });
+    const botItem = (bot: BotRow): Item => ({
+      key: `b:${bot.id}`,
+      icon: "bot",
+      title: bot.id,
+      detail: bot.last_message || bot.purpose || m.chats_no_message(),
+      stamp: bot.last_message ? formatChatTime(bot.last_message_at) : "",
+      run: openBot(bot.id),
+    });
     if (!q) {
-      const items = (chats ?? []).slice(0, RECENT).map(
-        (c): Item => ({
-          key: `c:${c.id}`,
-          icon: "chat",
-          title: chatTitle(c.main, c.title),
-          detail: c.lastMessage || m.chats_no_message(),
-          stamp: formatChatTime(c.lastMessageAt),
-          run: openChat(c.main, c.id),
-        }),
-      );
+      const items = (bots ?? []).slice(0, RECENT).map(botItem);
       return items.length ? [{ title: m.palette_sec_recent(), items }] : [];
     }
-    const mainId = chats?.find((c) => c.main)?.id;
-    const chatItems = (search.data ?? []).map(
-      (hit): Item => ({
+    const botItems = (bots ?? []).filter((bot) => has(bot.id, q) || has(bot.purpose, q)).slice(0, CAP).map(botItem);
+    const chatItems = (search.data ?? []).map((hit): Item => {
+      const owner = bots?.find((bot) => bot.session === hit.session);
+      return {
         key: `c:${hit.session}`,
         icon: "chat",
-        title: chatTitle(hit.kind === "main" || hit.session === mainId, hit.title),
+        title: owner ? owner.id : hit.title || m.session_untitled(),
         detail: hit.snippets[0] ?? "",
         stamp: formatChatTime(hit.matched_at),
-        run: openChat(hit.kind === "main" || hit.session === mainId, hit.session),
-      }),
-    );
+        run: owner ? openBot(owner.id) : () => void navigate({ to: "/sessions/$sessionId", params: { sessionId: hit.session } }),
+      };
+    });
     const goalItems = (matters ?? [])
       .filter((x) => has(x.title, q))
       .slice(0, CAP)
@@ -119,10 +119,11 @@ function PaletteBody() {
         }),
       );
     return [
+      { title: m.nav_bots(), items: botItems },
       { title: m.palette_sec_chats(), items: chatItems },
       { title: m.palette_sec_goals(), items: goalItems },
     ].filter((section) => section.items.length);
-  }, [q, chats, matters, search.data, navigate]);
+  }, [q, bots, matters, search.data, navigate]);
   const flat = useMemo(() => sections.flatMap((s) => s.items), [sections]);
   const active = Math.min(sel, Math.max(0, flat.length - 1));
 

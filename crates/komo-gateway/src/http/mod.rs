@@ -139,6 +139,7 @@ fn shared_routes() -> Router<Api> {
     Router::new()
         .route("/v1/bots", get(bots::list).post(bots::create))
         .route("/v1/bots/{id}", get(bots::detail).put(bots::update))
+        .route("/v1/bots/{id}/activity", get(bots::activity))
         .route("/v1/bots/{id}/files", get(bots::files))
         .route("/v1/bots/{id}/soul", put(bots::put_soul))
         .route("/v1/bots/{id}/memory", post(bots::edit_memory))

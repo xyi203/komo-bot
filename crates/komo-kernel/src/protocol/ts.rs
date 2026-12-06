@@ -45,8 +45,8 @@ use super::{
     TaskListResponse, UploadAttachmentResponse,
 };
 use super::{
-    BotCreateRequest, BotDetail, BotFilesResponse, BotListResponse, BotMemoryEdit, BotSoulRequest,
-    BotUpdateRequest, LookAroundSetRequest, TidyUpSetRequest,
+    BotActivity, BotCreateRequest, BotDetail, BotFilesResponse, BotListResponse, BotMemoryEdit,
+    BotSoulRequest, BotUpdateRequest, LookAroundSetRequest, TidyUpSetRequest,
 };
 
 /// `GET /v1/sessions/{id}/events` 与 SSE `event` 帧里一条事件的线上信封（[`crate::events::Event`] 的 JSON）。
@@ -111,6 +111,7 @@ pub fn export_all(dir: &Path) -> Result<(), String> {
     // C1 C 段：记忆、事项、定时、设置。
     each(ProviderMemoryList::export_all(&cfg))?;
     each(BotListResponse::export_all(&cfg))?;
+    each(BotActivity::export_all(&cfg))?;
     each(BotCreateRequest::export_all(&cfg))?;
     each(BotUpdateRequest::export_all(&cfg))?;
     each(BotDetail::export_all(&cfg))?;

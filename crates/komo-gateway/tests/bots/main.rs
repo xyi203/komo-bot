@@ -239,3 +239,39 @@ async fn memory_edits_archive_what_they_remove_so_nothing_is_put_back() {
         "# 记忆\n2026-12-06 喜欢详细的回复\n2026-12-06 喜欢茶\n"
     );
 }
+
+#[tokio::test]
+async fn the_activity_of_a_bot_holds_only_what_belongs_to_it() {
+    let gateway = start().await;
+    let (status, _) = gateway
+        .post_json("/v1/bots", json!({"name": "ledger"}))
+        .await;
+    assert_eq!(status, 200);
+
+    let (status, mine) = gateway.get_json("/v1/bots/assistant/activity").await;
+    assert_eq!(status, 200, "{mine}");
+    for key in ["asks", "interventions", "workers"] {
+        assert_eq!(mine[key], json!([]), "{key}");
+    }
+    // 内置的 Tidy-up 与主动看看按 Agent 各算各的。
+    let ids = |activity: &Value| -> Vec<String> {
+        activity["automations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let (_, theirs) = gateway.get_json("/v1/bots/ledger/activity").await;
+    assert!(ids(&mine).contains(&"tidy-up:assistant".to_owned()), "{mine}");
+    assert!(!ids(&mine).contains(&"tidy-up:ledger".to_owned()), "{mine}");
+    assert!(ids(&theirs).contains(&"tidy-up:ledger".to_owned()), "{theirs}");
+    assert!(!ids(&theirs).contains(&"tidy-up:assistant".to_owned()), "{theirs}");
+    assert!(
+        !ids(&theirs).iter().any(|id| id.starts_with("look-around:assistant")),
+        "{theirs}"
+    );
+
+    let (status, _) = gateway.get_json("/v1/bots/ghost/activity").await;
+    assert_eq!(status, 404);
+}

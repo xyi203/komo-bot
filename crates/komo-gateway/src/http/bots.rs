@@ -10,8 +10,8 @@ use axum::extract::{Path, State};
 use komo_config::AgentPatch;
 use komo_items::looks_like_secret;
 use komo_kernel::protocol::http::{
-    BotCreateRequest, BotDetail, BotFilesResponse, BotListResponse, BotMemoryEdit, BotRow,
-    BotSoulRequest, BotUpdateRequest, ErrorCode,
+    BotActivity, BotCreateRequest, BotDetail, BotFilesResponse, BotListResponse, BotMemoryEdit,
+    BotRow, BotSoulRequest, BotUpdateRequest, ErrorCode,
 };
 
 use super::Api;
@@ -54,6 +54,14 @@ pub async fn create(
     })
     .await?;
     Ok(Json(bots::one(&api.state, &name).await?))
+}
+
+/// `GET /v1/bots/{id}/activity`：活动面板里归这个 bot 的几块。
+pub async fn activity(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<BotActivity>> {
+    Ok(Json(bots::activity(&api.state, &id).await?))
 }
 
 /// `GET /v1/bots/{id}`

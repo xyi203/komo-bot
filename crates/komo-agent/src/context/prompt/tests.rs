@@ -14,6 +14,7 @@ fn build(workspace: &Path, project_files: &[ProjectFile], skills_dirs: &[String]
         skills_dirs,
         Path::new("/home/yi/.komo/agents/assistant"),
         None,
+        None,
     )
     .into_iter()
     .map(|(_, text)| text)

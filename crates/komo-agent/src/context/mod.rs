@@ -16,7 +16,7 @@ use komo_kernel::types::delegate::DelegateContract;
 
 pub use prompt::{
     PROJECT_UPDATE_HEAD, SECTION_BASE, SECTION_INSTRUCTIONS, SECTION_MEMORY_FILE, SECTION_PROJECT,
-    SECTION_SKILLS, TASK_MODE_BLOCK,
+    SECTION_SKILLS, SECTION_SOUL, TASK_MODE_BLOCK,
 };
 
 /// 一次装配所需的**全部事实**（`docs/agent.md` §5）。
@@ -36,6 +36,8 @@ pub struct ContextInput {
     pub skills_dirs: Vec<String>,
     /// 这个 Agent 的 `{bot_dir}`（`SOUL.md`、`MEMORY.md` 所在，`docs/lean.md` §7.9）。
     pub bot_dir: PathBuf,
+    /// `SOUL.md` 的正文（已读回）；没有或空白 = 没有 `soul` 段。worker 不带（网关传 `None`）。
+    pub soul_file: Option<String>,
     /// `MEMORY.md` 的正文（已读回）；没有或空白 = 没有 `memory_file` 段。
     pub memory_file: Option<String>,
     /// 这是 `task` / `worker` 派出的 fresh 任务会话：`base` 段末尾补 [`TASK_MODE_BLOCK`]（中途没人能回答）。
@@ -56,6 +58,7 @@ pub fn system_sections(input: &ContextInput) -> Vec<(String, String)> {
         &input.project_files,
         &input.skills_dirs,
         &input.bot_dir,
+        input.soul_file.as_deref(),
         input.memory_file.as_deref(),
     )
 }

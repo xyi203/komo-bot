@@ -225,10 +225,7 @@ pub(crate) async fn forget(
             }
             let core = state.core()?;
             let record = core.session(session.as_str()).await?;
-            hooks::resolve(state, &*core.storage, record.current_branch, &snapshot)
-                .await
-                .map_err(|error| OperationError::invalid(error.to_string()))?
-                .agent_id
+            forgetting_agent(state, &*core.storage, record.current_branch, &snapshot).await?
         }
         Caller::Operator => {
             let agent = request
@@ -252,6 +249,25 @@ pub(crate) async fn forget(
         Ok(_) => Ok("已移到 memory/archive.md".to_owned()),
         Err(error) => Err(OperationError::invalid(error.to_string())),
     }
+}
+
+/// worker 调 `komo memory forget` 的拒绝文本（`docs/lean.md` §7.9：记忆只由 bot 自己写）。
+pub(crate) const WORKER_FORGET_DENIED: &str = "记忆归 bot，worker 不能改；要记的写进交回结果。";
+
+/// 在 Run 里调 forget 的会话归哪个 Agent；worker（任务会话，含 fork）一律拒绝。
+pub(crate) async fn forgetting_agent(
+    state: &GatewayState,
+    storage: &dyn komo_kernel::durable::Storage,
+    conversation: komo_kernel::durable::ConversationId,
+    snapshot: &komo_kernel::protocol::config::ConfigSnapshot,
+) -> OperationResult<String> {
+    let resolved = hooks::resolve(state, storage, conversation, snapshot)
+        .await
+        .map_err(|error| OperationError::invalid(error.to_string()))?;
+    if resolved.is_task() {
+        return Err(OperationError::invalid(WORKER_FORGET_DENIED));
+    }
+    Ok(resolved.agent_id)
 }
 
 /// 记忆页的清单：没配记忆服务回一个空的，问不通也是 200、原因写在 `error`。

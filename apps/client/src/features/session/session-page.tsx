@@ -186,7 +186,22 @@ function SessionBody({ sessionId, bot, activity }: { sessionId: string; bot?: Bo
     <ConversationProvider value={conversation}>
       <ChatLayout
         name={name}
-        title={bot ? <BotHeader bot={bot} /> : undefined}
+        title={
+          bot ? (
+            <BotHeader bot={bot} />
+          ) : parentBot ? (
+            // worker 等会话：名字前面带上派它的 bot，点一下回到那个 bot 的主会话
+            <span className="flex min-w-0 items-baseline gap-1.5 px-2">
+              <Link to="/bots/$id" params={{ id: parentBot }} className="shrink-0 text-muted no-underline hover:text-text">
+                {parentBot}
+              </Link>
+              <span aria-hidden="true" className="text-faint">
+                /
+              </span>
+              <span className="truncate">{name}</span>
+            </span>
+          ) : undefined
+        }
         backBot={bot ? undefined : parentBot}
         scroller={scroller}
         onScroll={(el) => {

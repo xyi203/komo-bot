@@ -124,7 +124,7 @@ function SessionBody({ sessionId, main }: { sessionId: string; main: boolean }) 
   const entries = useMemo<PanelEntry[]>(() => {
     const turns = (view?.items ?? []).filter((item): item is Turn => item.kind === "turn");
     const last = turns.at(-1)?.run;
-    const changed = [...turns].reverse().find((t) => (changes.get(t.run)?.total ?? 0) > 0)?.run;
+    const changed = turns.findLast((t) => (changes.get(t.run)?.total ?? 0) > 0)?.run;
     const list: PanelEntry[] = [
       { key: "p", icon: "details", label: m.proc_title(), hint: last ? m.panel_process_hint() : m.panel_none_yet(), disabled: !last, onOpen: () => last && openProcess(last, "steps") },
       {

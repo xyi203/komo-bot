@@ -141,7 +141,7 @@ function PaletteBody() {
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       if (n) setSel((active + (event.key === "ArrowDown" ? 1 : -1) + n) % n);
-    } else if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+    } else if (event.key === "Enter" && !event.nativeEvent.isComposing && event.keyCode !== 229) {
       event.preventDefault();
       openAt(active);
     }

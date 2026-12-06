@@ -47,10 +47,10 @@ export function Thread({
   onRetry: (id: string) => void;
 }) {
   // 最后一条 Komo 的话（一轮的回复或投进来的话）：它下面的工具常显
-  const lastSpoken = [...view.items].reverse().find((item) => (item.kind === "turn" && item.answer) || item.kind === "reply");
+  const lastSpoken = view.items.findLast((item) => (item.kind === "turn" && item.answer) || item.kind === "reply");
   const empty = !view.items.length && !pending.length && !view.runs.size;
   const now = useNow(kids.length > 0);
-  const liveTurn = [...view.items].reverse().find((item): item is Turn => item.kind === "turn" && (item.status === "running" || item.status === "queued"));
+  const liveTurn = view.items.findLast((item): item is Turn => item.kind === "turn" && (item.status === "running" || item.status === "queued"));
   return (
     <>
       {empty && (

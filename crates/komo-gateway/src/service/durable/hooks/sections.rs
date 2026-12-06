@@ -5,6 +5,7 @@
 //! 命中）。段的文字全部来自 `komo_agent::context::system_sections`；key 与次序：
 //!
 //! `instructions`（Profile 的身份指令）→ `base`（lean 环境描述，`docs/lean.md` §4.2）→
+//! `soul`（`{bot_dir}/SOUL.md` 的正文，只有主会话带，worker 没有）→
 //! `project`（`AGENTS.md` 等）→ `memory_file`（`{bot_dir}/MEMORY.md` 的正文，`docs/lean.md` §7.9）。
 //!
 //! 召回的记忆不在系统提示里：每个 Run 一条召回块追加在输入之后（`recall.rs`，`docs/memory.md`
@@ -17,7 +18,7 @@
 //! 压缩）才换，否则每次变化都打掉整段前缀缓存（退避重发的请求也不会带上期间的变化）。规范文件变了
 //! 的事由 `submit.rs` 把 `project_update_block` 补进下一条输入（W1c）。升级前钉着的 `skills` 段按
 //! 已展示的原样沿用，下一个 head 之后不再出现。`MEMORY.md` 同样：文件变了，下一个 head 才进提示
-//! （但每次装配都先把被悄悄删掉的行放回文件，见 `bot_files`）。
+//! （`SOUL.md` 同理；但每次装配都先把被悄悄删掉的行放回文件，见 `bot_files`）。
 //!
 //! **fork 任务**返回 `replay_sections(context)` 的全部：fork 的 conversation 一开头就带着父的
 //! `komo.system` entry，段原样沿用——首请求与父的上一次请求逐字节同前缀。
@@ -26,7 +27,7 @@ use std::sync::Arc;
 
 use komo_agent::context::{
     ContextInput, SECTION_BASE, SECTION_INSTRUCTIONS, SECTION_MEMORY_FILE, SECTION_PROJECT,
-    SECTION_SKILLS, system_sections,
+    SECTION_SKILLS, SECTION_SOUL, system_sections,
 };
 use komo_kernel::durable::Message;
 use komo_kernel::types::agent::MemoryMode;
@@ -76,6 +77,7 @@ pub(super) fn build(
                     && [
                         SECTION_INSTRUCTIONS,
                         SECTION_BASE,
+                        SECTION_SOUL,
                         SECTION_PROJECT,
                         SECTION_MEMORY_FILE,
                         SECTION_SKILLS,
@@ -106,6 +108,17 @@ pub(super) fn build(
         workspace: resolved.workspace.clone(),
         skills_dirs,
         bot_dir: files.dir().to_path_buf(),
+        // worker 不带 SOUL（`docs/lean.md` §7.9）：身份是 bot 的，worker 只做派给它的事。
+        soul_file: (!resolved.is_task())
+            .then(|| {
+                files
+                    .read_soul()
+                    .map_err(|error| {
+                        tracing::warn!(agent = %resolved.agent_id, %error, "读不了 SOUL.md，这个 head 不带它")
+                    })
+                    .ok()
+            })
+            .flatten(),
         memory_file: files
             .read_memory()
             .map_err(|error| {

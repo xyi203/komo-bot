@@ -70,7 +70,6 @@ function BotItem({ bot, current }: { bot: BotRow; current: boolean }) {
           <span role="img" aria-label={status} className="size-2 shrink-0 animate-breathe rounded-full bg-accent" />
         ) : null}
         <span className={cn("truncate", waiting && "font-medium text-pill-wait-ink")}>{status}</span>
-        {bot.default && <span className="shrink-0 text-faint">· {m.bots_default()}</span>}
       </span>
       <span />
     </Link>

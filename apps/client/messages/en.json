@@ -1084,7 +1084,6 @@
   "nav_back_bots": "Back to bots",
   "nav_back_bot": "Back to the bot",
   "bots_new": "New bot",
-  "bots_default": "default",
   "bots_error": "Couldn't load your bots: {message}",
   "bots_not_found": "There is no bot called “{name}”.",
   "bots_back_default": "Open the default bot",

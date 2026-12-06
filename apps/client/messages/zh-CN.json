@@ -1078,7 +1078,6 @@
   "nav_back_bots": "返回 Bots",
   "nav_back_bot": "返回这个 bot",
   "bots_new": "新建 bot",
-  "bots_default": "默认",
   "bots_error": "没能加载 bot 列表：{message}",
   "bots_not_found": "没有叫「{name}」的 bot。",
   "bots_back_default": "打开默认 bot",

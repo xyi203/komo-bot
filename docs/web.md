@@ -1,6 +1,6 @@
 # Web 客户端
 
-> 状态：现行规格。新版（C1 完成，2026-11-03），代码在 `apps/client/`（TanStack Start SPA 模式），接真实 Gateway、无样例数据。W0 原型（`apps/web`、`serve.mjs`）已删除。2026-11-14（5e）加了网页登录（§19）。2026-11-14 起外壳、路由、对话页顶部按 `docs/redesign.md` §1.1、§1.2 重做（2b-1：图标栏 + 对话列、`/` 是主对话、支线 `/chats/$id`），旧的会话列表、右栏、待处理页已删，下面 §2–§6、§14 已按新样子写；2b-2（2026-11-14）又换了 §4 的正文渲染（悬停工具、「正在输入」、右侧的过程面板）、§5 的输入框（加号菜单）与 ⌘K 搜索弹窗；4b、4c（2026-11-14）重做了 §11 记忆页与 §15 设置弹窗（四节），图标栏的记忆图标、设置图标带提示点。本文是界面行为的规格：每一节标出新版代码的位置；原型有、新版有意不搬或改了的，写在 §17。与 `docs/komo_bot.md` 冲突处以设计文档为准。
+> 状态：现行规格。新版（C1 完成，2026-11-03），代码在 `apps/client/`（TanStack Start SPA 模式），接真实 Gateway、无样例数据。W0 原型（`apps/web`、`serve.mjs`）已删除。2026-11-14（5e）加了网页登录（§19）。2026-11-14 起外壳、路由、对话页顶部按 `docs/redesign.md` §1.1、§1.2 重做（2b-1：图标栏 + 对话列、`/` 是主对话、支线 `/chats/$id`），旧的会话列表、右栏、待处理页已删，下面 §2–§6、§14 已按新样子写；2b-2（2026-11-14）又换了 §4 的正文渲染（悬停工具、「正在输入」、右侧的过程面板）、§5 的输入框（加号菜单）与 ⌘K 搜索弹窗；4b、4c（2026-11-14）重做了 §11 记忆页与 §15 设置弹窗（四节），图标栏的记忆图标、设置图标带提示点。**2026-12-06 起主页是 bot（§20，`docs/lean.md` §9.7）**：§2、§3 里的对话列、`/chats*`、支线与「新建对话」，§11 的顶层记忆页都被它取代，只作历史记录。本文是界面行为的规格：每一节标出新版代码的位置；原型有、新版有意不搬或改了的，写在 §17。与 `docs/komo_bot.md` 冲突处以设计文档为准。
 
 ## 1. 定位
 
@@ -371,3 +371,30 @@ C1 的原则是行为以本文为准、只搬不改、只修 bug；下面是有�
 **目标列表的「在等你」**。优先用 `GET /v1/matters` 响应里的 `waiting`（暂定形状 `{ [目标id]: { chat, handle } }`，类型 `MatterListWithWaiting`，**形状待与服务端核对**）：响应带了这个字段（哪怕是空对象）就以它为准，没带才回落到 3b 的做法，从 `GET /v1/chats` 的行上反查（只对绑了支线的目标成立）。用在目标页的「在等你」药丸与页头那句话（`features/goals/goals-page.tsx`）。
 
 **没验证**：整套登录没有对真实的 Pocket ID 走过；登录页、关于里的账号与设备、401 回登录页、SSE 重连前的核对都没在浏览器里点过；桌面壳里的行为照 `apps/desktop/src/shared/api.ts` 的接口写，没在壳里跑过。iOS 上「添加到主屏幕」的应用与 Safari 登录状态分开，是否顺畅未验证。
+
+## 20. Bots 主页（`docs/lean.md` §9.7，2026-12-06）
+
+> 代码：`apps/client/src/features/bots/`（`bot-column.tsx` 列表、`bot-page.tsx` 主会话页、`activity-panel.tsx` 活动面板、`bot-settings-page.tsx` 设置、`new-bot-dialog.tsx` 新建）；路由 `routes/_app/bots/`；会话页仍是 `features/session/session-page.tsx`。
+
+**一个 Agent 一个 bot，一个 bot 只有一个会话（它的主会话）。** 没有多 chat 列表，没有「新建 chat」；worker、定时触发的会话不算 chat，从活动面板点进 `/sessions/$id`。
+
+- **路由**：`/` 跳到默认 bot（配置里的 `default_agent`）→ `/bots/$id`（主会话 + 活动面板）；`/bots/$id/settings`（设置）；`/bots`（宽屏跳默认 bot，窄屏是铺满的 bot 列表）；`/sessions/$id`（bot 的主会话跳 `/bots/$id`，其余会话原样打开）。`/chats*`、`/memory` 已删；`/goals`、`/automations` 留作活动面板「全部」点进去的完整视图，图标栏不再有它们。
+- **导航**：图标栏与底部标签栏只剩 Bots（带在等你的条数：介入 + 未答的 `item ask`）、搜索、设置。
+- **bot 列**：需要主人的（`needs_you` 介入、`asking` 未答的提问）在前，其余按主会话最近一句话的时间；一行名字、时间，下面一行状态（需要你处理 / 等你回答 / 运行中 / 空闲）。顶上加号新建 bot：名字（字母、数字、`-`、`_`，建好后不能改，它是配置里的键和记忆目录名）、用途（写进 `instructions`）、模型、沙箱档位。
+- **顶栏**：bot 名、状态、下一次 automation 的时间（一次性的、重复的、主动看看、Tidy-up 里最近的）。暂停与 bot 之间交接是第二版，不画。
+- **活动面板**（右栏，宽屏 >1180 默认开着，窄屏由顶栏的按钮打开；和过程面板、面板入口共用右栏，那两个开着时让位）：Needs you（`AskCard` 问题卡可直接点选；停住的运行链回对话答复）→ Items（追踪中的事项，要你回答的在前）→ 建议（主动看看提的，采纳 = 发进这个 bot 的主会话）→ Automations（带「现在看」「立即跑」）→ Workers。Items 与 Automations 的「全部」进 `/goals`、`/automations`；其余块超过 4 条折叠。**事项属于操作者本人，不分 bot**，所以 Items 在每个 bot 的面板里一样；其余几块只放归这个 bot 的。
+- **记忆归 bot**：设置页里有 `SOUL.md`（整份编辑）、`MEMORY.md`（逐行加 / 忘掉 / 换）和「搜这个 bot 的 Hindsight」。**`MEMORY.md` 不整份覆盖**：忘掉与换走 `komo memory forget` 的语义（原行进 `memory/archive.md`），否则下次装配提示时会被「放回」；疑似密钥的行不写。设置页还有主动看看与 Tidy-up 的开关与参数。
+
+Gateway 侧新增（`crates/komo-gateway/src/http/bots.rs`、`service/bots.rs`）：
+
+| 路由 | 作用 |
+|---|---|
+| `GET /v1/bots` | bot 列表与状态、主会话（没有就建）、下一次 automation |
+| `POST /v1/bots` | 新建：写一段 `[agents.<名字>]`，热重载 |
+| `GET` / `PUT /v1/bots/{id}` | 设置：用途、模型、沙箱档位；主动看看、Tidy-up 的现状 |
+| `GET /v1/bots/{id}/activity` | 归这个 bot 的提问、介入、worker、automation |
+| `GET /v1/bots/{id}/files`、`PUT …/soul`、`POST …/memory` | `SOUL.md`、`MEMORY.md` |
+| `POST /v1/memory/recall` 加 `agent` | 操作者按某个 bot 搜 Hindsight（只看这个 bot 召回得到的作用域） |
+
+归属规则：介入与提问落在哪个 bot，由发起它们的会话沿 `parent_session` 往上找到的那个会话的 Agent 定（同对话的落话规则，`DurableCore::bot_of`）。`GET /v1/chats`、`GET /v1/home-session` 还在（只有集成测试在用，网页和 CLI 都不再调），之后可以删。
+

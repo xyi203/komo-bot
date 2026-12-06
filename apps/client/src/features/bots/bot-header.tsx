@@ -19,7 +19,7 @@ export function BotHeader({ bot }: { bot: BotRow }) {
         ) : bot.running ? (
           <span aria-hidden="true" className="size-2 animate-breathe rounded-full bg-accent" />
         ) : null}
-        <span className={cn(waiting && "font-medium text-pill-wait-ink")}>{status}</span>
+        <span className={cn("max-[600px]:sr-only", waiting && "font-medium text-pill-wait-ink")}>{status}</span>
       </span>
       {next && <span className="truncate text-small font-normal text-faint max-[700px]:hidden">{next}</span>}
     </span>

@@ -124,7 +124,7 @@ export function groupSummary(seg: Extract<Segment, { kind: "steps" }>, live: boo
       const cat = categoryOf(busy);
       return { icon: cat, categories: [cat], more: false, detail: callDetail(busy) };
     }
-    const think = [...seg.steps].reverse().find((s) => s.kind === "think");
+    const think = seg.steps.findLast((s) => s.kind === "think");
     const last = think?.kind === "think"
       ? think.text.split(/\n\s*\n/).filter((p) => p.trim()).at(-1)?.replace(/\*\*/g, "").replace(/\s+/g, " ").trim()
       : undefined;

@@ -15,7 +15,7 @@ import {
 import type { AutomationSummary, LookAroundFrequency } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Icon, type IconName } from "@/components/icon";
 import { BlockError, EmptyFrame, Page, SkeletonRows } from "@/components/page";
 import { Button } from "@/components/ui/button";
@@ -155,7 +155,15 @@ export function AutomationsPage() {
     [areaMigration.data],
   );
 
-  const refresh = () => queryClient.invalidateQueries({ queryKey: keys.automations });
+  useEffect(() => {
+    document.title = `${m.nav_automations()} · ${m.app_name()}`;
+  }, []);
+
+  const refresh = () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: keys.automations }),
+      queryClient.invalidateQueries({ queryKey: keys.bots }),
+    ]);
 
   const toggleBuiltin = async (item: AutomationSummary) => {
     if (toggling) return;
@@ -393,6 +401,7 @@ function CreateBody({ onClose }: { onClose: () => void }) {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: keys.automations }),
         queryClient.invalidateQueries({ queryKey: keys.matters }),
+        queryClient.invalidateQueries({ queryKey: keys.bots }),
       ]);
       onClose();
     } catch (error) {
@@ -471,6 +480,7 @@ function DetailBody({ id, onClose }: { id: string; onClose: () => void }) {
       queryClient.invalidateQueries({ queryKey: keys.automations }),
       queryClient.invalidateQueries({ queryKey: keys.automation(id) }),
       queryClient.invalidateQueries({ queryKey: keys.automationRuns(id) }),
+      queryClient.invalidateQueries({ queryKey: keys.bots }),
     ]);
 
   const runNow = async () => {
@@ -480,7 +490,7 @@ function DetailBody({ id, onClose }: { id: string; onClose: () => void }) {
     try {
       const reply = await runAutomation(id);
       setReceipt(reply.text);
-      await refresh();
+      await Promise.all([refresh(), queryClient.invalidateQueries({ queryKey: keys.sessions.all })]);
     } catch (error) {
       setFail(serverText(error));
     }
@@ -499,6 +509,7 @@ function DetailBody({ id, onClose }: { id: string; onClose: () => void }) {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: keys.automations }),
         queryClient.invalidateQueries({ queryKey: keys.matters }),
+        queryClient.invalidateQueries({ queryKey: keys.bots }),
       ]);
       onClose();
     } catch (error) {

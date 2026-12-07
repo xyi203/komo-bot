@@ -4,6 +4,9 @@ export const isBotPath = (pathname: string) => pathname === "/bots" || pathname.
 /** 窄屏上的 bot 列表那一屏：`/bots`（宽屏上这个地址会跳到默认 bot）。 */
 export const isBotListPath = (pathname: string) => pathname.replace(/\/$/, "") === "/bots";
 
+/** 定时（Automations）页的地址：`/automations`。 */
+export const isAutomationsPath = (pathname: string) => pathname === "/automations" || pathname.startsWith("/automations/");
+
 /** 左边带 bot 列的页：bot 页，和从活动面板、搜索点进来的 worker 等会话页（`/sessions/$id`）。 */
 export const hasBotColumn = (pathname: string) => isBotPath(pathname) || pathname.startsWith("/sessions/");
 

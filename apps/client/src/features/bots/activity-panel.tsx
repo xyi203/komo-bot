@@ -20,7 +20,7 @@ const SHOWN = 4;
 /**
  * 聊天旁的活动面板（docs/lean.md §9.7）：从上到下 Needs you → Items → 建议 → Automations → Workers。
  * 每块复用已有的东西——问题卡（`AskCard`）、事项清单（`/v1/matters`）、建议卡、automation 清单、任务清单；Items 与 Automations
- * 点"全部"进完整视图（`/goals`、`/automations`，不再有图标栏入口）。事项属于操作者本人，不分 bot；
+ * 点"全部"进完整视图（`/goals`、`/automations`；其中 Automations 也在图标栏 Bots 下方直达）。事项属于操作者本人，不分 bot；
  * 其余几块只放归这个 bot 的（`GET /v1/bots/{id}/activity`）。
  */
 export function ActivityPanel({ bot, onClose }: { bot: BotRow; onClose: () => void }) {

@@ -7,22 +7,22 @@ import { openSettings, useSettingsState } from "@/features/settings/store";
 import { useConnection } from "@/lib/connection";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
-import { hasBotColumn } from "./paths";
+import { hasBotColumn, isAutomationsPath } from "./paths";
 
 const button =
-  "relative grid size-10 shrink-0 cursor-pointer place-items-center rounded-card text-muted no-underline transition-colors hover:bg-hover hover:text-text mac:h-13 mac:w-16 mac:content-center mac:gap-0.5";
+  "relative grid size-10 shrink-0 cursor-pointer place-items-center rounded-card text-muted no-underline transition-colors hover:bg-hover hover:text-text mac:h-13 mac:w-19 mac:content-center mac:gap-0.5";
 const on = "bg-active text-text [&_svg]:stroke-[1.9]";
 /** 桌面壳里图标下面的短标签（网页上图标栏只有 64 宽，不显示）；读屏已有按钮的 aria-label，这里不重复读。 */
 function Label({ children }: { children: string }) {
   return (
-    <span aria-hidden="true" className="hidden text-[11px] leading-3.5 mac:block">
+    <span aria-hidden="true" className="hidden max-w-full truncate px-0.5 text-[11px] leading-3.5 mac:block">
       {children}
     </span>
   );
 }
 
 /**
- * 图标栏（64 宽）：Komo 标志、Bots（带在等你的条数）、搜索，底部设置。目标、定时是从 bot 的活动面板进去的完整视图，不在图标栏里；记忆归 bot，在 bot 设置里。
+ * 图标栏（64 宽）：Komo 标志、Bots（带在等你的条数）、Automations（定时）、搜索，底部设置。目标是从 bot 的活动面板进去的完整视图；记忆归 bot，在 bot 设置里。
  * 搜索打开 ⌘K 弹窗，设置打开设置弹窗；连接出了问题时设置图标上带一个点（取代旧侧栏底部的连接状态行）。
  */
 export function Rail() {
@@ -43,12 +43,13 @@ export function Rail() {
           {waiting > 0 && (
             <span
               aria-hidden="true"
-              className="absolute top-[3px] right-0.5 h-4 mac:top-0.5 mac:right-3.5 min-w-4 rounded-full bg-wait-dot px-1 text-center text-[10px] leading-4 font-bold text-white tabular-nums shadow-[0_0_0_2px_var(--color-ground)]"
+              className="absolute top-[3px] right-0.5 h-4 mac:top-0.5 mac:right-5 min-w-4 rounded-full bg-wait-dot px-1 text-center text-[10px] leading-4 font-bold text-white tabular-nums shadow-[0_0_0_2px_var(--color-ground)]"
             >
               {waiting}
             </span>
           )}
         </RailLink>
+        <RailLink to="/automations" icon="clock" short={m.nav_automations()} label={m.nav_automations()} active={isAutomationsPath(pathname)} />
         <button
           type="button"
           aria-label={m.nav_search()}
@@ -108,7 +109,7 @@ function Settings({ open }: { open: boolean }) {
       {problem && (
         <span
           aria-hidden="true"
-          className={cn("absolute top-2 right-2 size-2 mac:top-1.5 mac:right-5 rounded-full shadow-[0_0_0_2px_var(--color-ground)]", problem === "down" ? "bg-negative" : "bg-wait-dot")}
+          className={cn("absolute top-2 right-2 size-2 mac:top-1.5 mac:right-6.5 rounded-full shadow-[0_0_0_2px_var(--color-ground)]", problem === "down" ? "bg-negative" : "bg-wait-dot")}
         />
       )}
     </button>

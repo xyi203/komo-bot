@@ -378,8 +378,8 @@ C1 的原则是行为以本文为准、只搬不改、只修 bug；下面是有�
 
 **一个 Agent 一个 bot，一个 bot 只有一个会话（它的主会话）。** 没有多 chat 列表，没有「新建 chat」；worker、定时触发的会话不算 chat，从活动面板点进 `/sessions/$id`。
 
-- **路由**：`/` 跳到默认 bot（配置里的 `default_agent`）→ `/bots/$id`（主会话 + 活动面板）；`/bots/$id/settings`（设置）；`/bots`（宽屏跳默认 bot，窄屏是铺满的 bot 列表）；`/sessions/$id`（bot 的主会话跳 `/bots/$id`，其余会话原样打开）。`/chats*`、`/memory` 已删；`/goals`、`/automations` 留作活动面板「全部」点进去的完整视图，图标栏不再有它们。
-- **导航**：图标栏与底部标签栏只剩 Bots（带在等你的条数：介入 + 未答的 `item ask`）、搜索、设置。
+- **路由**：`/` 跳到默认 bot（配置里的 `default_agent`）→ `/bots/$id`（主会话 + 活动面板）；`/bots/$id/settings`（设置）；`/bots`（宽屏跳默认 bot，窄屏是铺满的 bot 列表）；`/sessions/$id`（bot 的主会话跳 `/bots/$id`，其余会话原样打开）。`/chats*`、`/memory` 已删；`/goals` 留作活动面板「全部」点进去的完整视图，`/automations` 在图标栏与底部标签栏的 Bots 下方 / 旁边提供直达入口（活动面板「全部」也指向这里）。
+- **导航**：图标栏与底部标签栏为 Bots（带在等你的条数：介入 + 未答的 `item ask`）、Automations（定时，放在 Bots 下方）、搜索、设置。
 - **bot 列**：需要主人的（`needs_you` 介入、`asking` 未答的提问）在前，其余按主会话最近一句话的时间；一行名字、时间，下面一行状态（需要你处理 / 等你回答 / 运行中 / 空闲）。顶上加号新建 bot：名字（字母、数字、`-`、`_`，建好后不能改，它是配置里的键和记忆目录名）、用途（写进 `instructions`）、模型、沙箱档位。
 - **顶栏**：bot 名、状态、下一次 automation 的时间（一次性的、重复的、主动看看、Tidy-up 里最近的）。暂停与 bot 之间交接是第二版，不画。
 - **活动面板**（右栏，宽屏 >1180 默认开着，窄屏由顶栏的按钮打开；和过程面板、面板入口共用右栏，那两个开着时让位）：Needs you（`AskCard` 问题卡可直接点选；停住的运行链回对话答复）→ Items（追踪中的事项，要你回答的在前）→ 建议（主动看看提的，采纳 = 发进这个 bot 的主会话）→ Automations（带「现在看」「立即跑」）→ Workers。Items 与 Automations 的「全部」进 `/goals`、`/automations`；其余块超过 4 条折叠。**事项属于操作者本人，不分 bot**，所以 Items 在每个 bot 的面板里一样；其余几块只放归这个 bot 的。

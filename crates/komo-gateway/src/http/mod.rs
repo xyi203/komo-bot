@@ -147,6 +147,8 @@ fn shared_routes() -> Router<Api> {
         .route("/v1/memory/recall", post(memory::recall))
         .route("/v1/memory/retain", post(memory::retain))
         .route("/v1/memory/forget", post(memory::forget))
+        .route("/v1/memory/edit", post(memory::edit))
+        .route("/v1/memory/read", post(memory::read))
         .route("/v1/memory/migrate", post(memory::migrate))
         .route("/v1/matters", get(items::list).post(items::add))
         .route("/v1/matters/{id}", get(items::show))

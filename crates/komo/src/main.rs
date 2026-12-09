@@ -108,10 +108,15 @@ enum Command {
         #[command(subcommand)]
         action: orchestrate::ContextCommand,
     },
-    /// 长期记忆（Hindsight）：召回、记下、翻看、迁移内置记忆。
+    /// bot 的记忆：MEMORY.md 与主题文档的增改读（add / replace / forget / read / write），以及 Hindsight 的召回、记下、翻看、迁移。
     Memory {
         #[command(subcommand)]
         action: MemoryCommand,
+    },
+    /// bot 的身份说明 SOUL.md。
+    Soul {
+        #[command(subcommand)]
+        action: SoulCommand,
     },
     /// MEMORY.md 的每日整理（Tidy-up，docs/lean.md §7.9）：默认开，列在 `komo automation list` 里。
     TidyUp {
@@ -336,10 +341,50 @@ enum MemoryCommand {
         /// 正文；省略就读 stdin。
         text: Option<String>,
     },
+    /// 加一行到 MEMORY.md 顶部（标题之后）：没写日期补今天，已有同一句不再加。正文从参数或 stdin 来；
+    /// 在 Run 里按这个会话的 bot，终端里用 --agent / --bot。
+    Add {
+        /// 那一行；省略就读 stdin。
+        #[arg(allow_hyphen_values = true)]
+        text: Option<String>,
+        #[arg(long, alias = "bot")]
+        agent: Option<String>,
+    },
+    /// 把 MEMORY.md 里逐字匹配的一行换成新的一行，旧行移到 memory/archive.md。
+    Replace {
+        /// 旧行的原文（逐字）。
+        #[arg(allow_hyphen_values = true)]
+        old: String,
+        /// 新的一行；省略就读 stdin。
+        #[arg(allow_hyphen_values = true)]
+        new: Option<String>,
+        #[arg(long, alias = "bot")]
+        agent: Option<String>,
+    },
+    /// 读 bot 的文档：不给主题 = MEMORY.md 全文与主题列表；--archive 读 memory/archive.md。
+    Read {
+        /// 主题名（memory/<主题>.md）。
+        topic: Option<String>,
+        #[arg(long, conflicts_with = "topic")]
+        archive: bool,
+        #[arg(long, alias = "bot")]
+        agent: Option<String>,
+    },
+    /// 整份写一份主题文档 memory/<主题>.md（细节放这里，MEMORY.md 只留一行指向它）。正文从参数或 stdin 来。
+    Write {
+        /// 主题名：一个词，不带 /，archive 与 journal 是保留名。
+        topic: String,
+        /// 整份正文；省略就读 stdin。
+        #[arg(allow_hyphen_values = true)]
+        text: Option<String>,
+        #[arg(long, alias = "bot")]
+        agent: Option<String>,
+    },
     /// 忘掉 MEMORY.md 里的一行：--fact 逐字写那一行的原文，它会移到 memory/archive.md 并记日期。
     /// 在 Run 里按这个会话的 bot；终端里用 --agent / --bot（uuid、uuid 前缀或名字，省略用默认 bot）。
     Forget {
-        #[arg(long)]
+        // MEMORY.md 的行多以 `- ` 开头：不当成参数。
+        #[arg(long, allow_hyphen_values = true)]
         fact: String,
         #[arg(long, alias = "bot")]
         agent: Option<String>,
@@ -360,6 +405,19 @@ enum MemoryCommand {
         /// 只数一数，不交。
         #[arg(long)]
         dry_run: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum SoulCommand {
+    /// 整份换掉 SOUL.md（bot 的身份与做事方式）。只在主人要求时改；定时、监听唤醒的轮次不能改。
+    /// 正文从参数或 stdin 来；从下一个会话起生效。
+    Edit {
+        /// 新的全文；省略就读 stdin。
+        #[arg(allow_hyphen_values = true)]
+        text: Option<String>,
+        #[arg(long, alias = "bot")]
+        agent: Option<String>,
     },
 }
 
@@ -614,6 +672,9 @@ async fn operator(command: Command, client: &komo_client::KomoClient) -> Result<
                 commands::intervention_answer(client, &handle, &verdict).await
             }
         },
+        Command::Soul { action } => match action {
+            SoulCommand::Edit { text, agent } => commands::soul_edit(client, text, agent).await,
+        },
         Command::Memory { action } => match action {
             MemoryCommand::Recall { query, limit } => {
                 commands::memory_recall(client, query, limit).await
@@ -621,6 +682,18 @@ async fn operator(command: Command, client: &komo_client::KomoClient) -> Result<
             MemoryCommand::Retain { text } => commands::memory_retain(client, text).await,
             MemoryCommand::Forget { fact, agent } => {
                 commands::memory_forget(client, fact, agent).await
+            }
+            MemoryCommand::Add { text, agent } => commands::memory_add(client, text, agent).await,
+            MemoryCommand::Replace { old, new, agent } => {
+                commands::memory_replace(client, old, new, agent).await
+            }
+            MemoryCommand::Read {
+                topic,
+                archive,
+                agent,
+            } => commands::memory_read(client, topic, archive, agent).await,
+            MemoryCommand::Write { topic, text, agent } => {
+                commands::memory_write(client, topic, text, agent).await
             }
             MemoryCommand::List {
                 query,
@@ -1075,6 +1148,18 @@ mod tests {
                 "memory", "list", "--query", "空调", "--limit", "10", "--offset", "20",
             ],
             &["memory", "migrate", "--dry-run"],
+            &["memory", "add", "以后周报用表格"],
+            &["memory", "add", "--bot", "ledger"],
+            &["memory", "replace", "- 2026-12-01 用 npm", "用 pnpm"],
+            &["memory", "replace", "- 2026-12-01 用 npm"],
+            &["memory", "add", "- 2026-12-01 用 pnpm"],
+            &["memory", "forget", "--fact", "- 2026-12-01 用 pnpm"],
+            &["memory", "read"],
+            &["memory", "read", "tooling"],
+            &["memory", "read", "--archive"],
+            &["memory", "write", "tooling", "# 工具"],
+            &["soul", "edit", "你是管家。"],
+            &["soul", "edit", "--agent", "ledger"],
         ] {
             let argv = std::iter::once("komo").chain(args.iter().copied());
             assert!(Cli::try_parse_from(argv).is_ok(), "{args:?}");
@@ -1082,7 +1167,9 @@ mod tests {
         for args in [
             &["memory", "recall", "x", "--scope", "agent:helper"][..],
             &["memory", "search", "x"],
-            &["memory", "add", "x"],
+            &["memory", "add", "x", "--shared"],
+            &["memory", "read", "tooling", "--archive"],
+            &["memory", "write"],
             &["memory", "forget", "m-1", "--revision", "1"],
         ] {
             let argv = std::iter::once("komo").chain(args.iter().copied());

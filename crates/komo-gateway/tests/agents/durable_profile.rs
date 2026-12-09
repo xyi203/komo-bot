@@ -184,6 +184,15 @@ async fn editing_a_profile_applies_from_the_next_request_of_a_run_in_flight() {
 
     // 操作者在这时候改了 Profile 与模型——Run 还在飞（停在 gate 里）。
     write_gated_bot(&gateway.home, SECOND, "gate");
+    // SOUL.md 存在库里，目录里的文件只是投影：改身份走接口（`docs/memory-redesign.md` §4）。
+    let (code, body) = gateway
+        .request(
+            reqwest::Method::PUT,
+            &format!("/v1/bots/{ASSISTANT_ID}/soul"),
+            Some(serde_json::json!({ "text": SECOND })),
+        )
+        .await;
+    assert_eq!(code, 200, "{body}");
     gateway.write_config(&gated_config("gpt-test-2"));
     gateway.reload().await;
     gate.release();

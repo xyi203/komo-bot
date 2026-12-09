@@ -17,7 +17,7 @@ use komo_kernel::types::model::ModelConfig;
 use komo_kernel::types::turn::{LlmError, TurnRequest};
 use komo_llm::EffortCapabilities;
 use komo_runtime::durable::harness::RetryPolicy;
-use komo_store::{Db, TursoAutomationRepo, TursoItemRepo, TursoSuggestionRepo};
+use komo_store::{Db, TursoAutomationRepo, TursoBotDocRepo, TursoItemRepo, TursoSuggestionRepo};
 use komo_tools::executor::ToolExecutor;
 
 use crate::sse::{EventHub, SharedHub};
@@ -125,6 +125,8 @@ pub struct GatewayState {
     pub hub: SharedHub,
     pub cron: Arc<dyn CronRepo>,
     pub suggestions: Arc<dyn SuggestionRepo>,
+    /// bot 的文档（`SOUL.md`、`MEMORY.md`…，`docs/memory-redesign.md` §4）：库为准，缓存同步读。
+    pub bot_docs: Arc<crate::bot_files::BotDocs>,
     /// Hindsight 后端与 retain 泵（`docs/lean.md` §5）。
     pub memory_service: Arc<crate::memory::MemoryService>,
     /// 目标与领域（`docs/goals.md` §4）：`/v1/matters`。
@@ -171,6 +173,15 @@ pub struct GatewayState {
 }
 
 impl GatewayState {
+    /// 一个 bot 的文档（读缓存、写库、写投影到它的 `{bot_dir}`）。
+    pub fn bot_files(&self, bot: &str) -> crate::bot_files::BotFiles {
+        crate::bot_files::BotFiles::new(
+            Arc::clone(&self.bot_docs),
+            bot,
+            crate::bot_files::bot_dir_of(&self.snapshot(), bot),
+        )
+    }
+
     /// 要操作者知道的一句话：推给订阅了的浏览器，配了 Telegram 也发一份（`docs/telegram.md`）。
     /// 网页进不去时浏览器推送点开也没用，Telegram 那份带着全文。
     pub fn notify_operator(&self, message: crate::push::PushMessage) {
@@ -255,6 +266,30 @@ impl GatewayState {
         }
         let cron: Arc<dyn CronRepo> = Arc::new(TursoAutomationRepo::new(db.clone()));
         let suggestions: Arc<dyn SuggestionRepo> = Arc::new(TursoSuggestionRepo::new(db.clone()));
+        let bot_docs = Arc::new(
+            crate::bot_files::BotDocs::load(Arc::new(TursoBotDocRepo::new(db.clone())))
+                .await
+                .map_err(GatewayError::from)?,
+        );
+        // 还没进库的 bot：旧的 `SOUL.md` / `MEMORY.md` / 主题 / archive 导成第一版（可重入，进过库的跳过）。
+        let today = clock
+            .now()
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .date();
+        for profile in snapshot.agent.agents.values() {
+            let dir = crate::bot_files::bot_dir_of(&snapshot, &profile.id);
+            match bot_docs
+                .import_legacy(&profile.id, &dir, today, clock.now())
+                .await
+            {
+                Ok(0) => {}
+                Ok(count) => tracing::info!(bot = %profile.id, count, "bot 的旧文件已导进库"),
+                Err(error) => {
+                    tracing::error!(bot = %profile.id, %error, "bot 的旧文件没能导进库，Gateway 不起");
+                    return Err(GatewayError::Internal(error.to_string()));
+                }
+            }
+        }
 
         // 事件与工作队列走新存储（W3c）。
         let (events, work) = super::durable::background::memory::seams(&durable, &config, &clock);
@@ -336,6 +371,7 @@ impl GatewayState {
             hub,
             cron,
             suggestions,
+            bot_docs,
             memory_service,
             items,
             llm,

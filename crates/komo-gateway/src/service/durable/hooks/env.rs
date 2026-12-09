@@ -110,11 +110,10 @@ pub(crate) fn build(
     let skills = state.skills.read().expect("skills 注册表");
     let skill_dirs = skills.dirs().to_vec();
     let look_around = resolved.is_look_around();
-    let writable_bot_dir =
-        !resolved.profile.sandbox.is_read_only() && !resolved.is_task() && !look_around;
-    // bwrap 只绑存在的目录：主会话第一次用之前建出来；worker / look-around / read-only 标为只读根。
+    // `{bot_dir}` 对谁都是只读根：文档存在库里，目录里是投影（`docs/memory-redesign.md` §4），
+    // 改走 `komo memory` / `komo soul`，权限由 Gateway 按会话判断。bwrap 只绑存在的目录，先建出来。
     let bot_dir_path = crate::bot_files::bot_dir_of(&config, &resolved.agent_id);
-    if writable_bot_dir && let Err(error) = std::fs::create_dir_all(&bot_dir_path) {
+    if let Err(error) = std::fs::create_dir_all(&bot_dir_path) {
         tracing::warn!(%error, dir = %bot_dir_path.display(), "建不了 {{bot_dir}}");
     }
     let roots = run_roots(
@@ -122,7 +121,7 @@ pub(crate) fn build(
         session,
         cwd.clone(),
         &skill_dirs,
-        Some((bot_dir_path, writable_bot_dir)),
+        Some((bot_dir_path, false)),
     );
 
     // `artifact://` 的挂载点：会话根来自这个 Session。

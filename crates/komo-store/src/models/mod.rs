@@ -18,6 +18,8 @@
 
 pub mod auth_session;
 pub mod automation;
+pub mod bot_document;
+pub mod bot_document_revision;
 pub mod cron_firing;
 pub mod cron_job;
 pub mod delivery;
@@ -33,6 +35,8 @@ pub mod suggestion;
 
 pub use auth_session::AuthSessionRow;
 pub use automation::AutomationRow;
+pub use bot_document::BotDocumentRow;
+pub use bot_document_revision::BotDocumentRevisionRow;
 pub use cron_firing::CronFiringRow;
 pub use cron_job::CronJobRow;
 pub use delivery::DeliveryRow;
@@ -117,6 +121,8 @@ pub const TABLES: &[TableSpec] = &[
     auth_session::SPEC,
     push_subscription::SPEC,
     suggestion::SPEC,
+    bot_document::SPEC,
+    bot_document_revision::SPEC,
 ];
 
 /// 索引由 store 自己建（见模块头），新文件与旧文件走同一条路。
@@ -133,6 +139,8 @@ pub const INDEXES: &[&str] = &[
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "suggestions_request_key" ON "suggestions" ("request_key")"#,
     r#"CREATE INDEX IF NOT EXISTS "suggestions_agent_status" ON "suggestions" ("agent", "status")"#,
     r#"CREATE INDEX IF NOT EXISTS "suggestions_run" ON "suggestions" ("run_id")"#,
+    r#"CREATE UNIQUE INDEX IF NOT EXISTS "bot_documents_key" ON "bot_documents" ("scope", "bot_id", "path")"#,
+    r#"CREATE UNIQUE INDEX IF NOT EXISTS "bot_document_revisions_doc" ON "bot_document_revisions" ("document_id", "revision")"#,
 ];
 
 /// 交给 `Db::builder().models(..)` 的模型集合。
@@ -151,6 +159,8 @@ pub fn model_set() -> toasty::ModelSet {
         AuthSessionRow,
         PushSubscriptionRow,
         SuggestionRow,
+        BotDocumentRow,
+        BotDocumentRevisionRow,
     )
 }
 

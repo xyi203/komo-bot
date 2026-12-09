@@ -36,7 +36,6 @@ use komo_runtime::durable::harness::system::replay_sections;
 use komo_runtime::durable::harness::{HookError, PromptSection};
 
 use super::setup::Resolved;
-use crate::bot_files::BotFiles;
 use crate::service::state::GatewayState;
 
 pub(super) fn build(
@@ -45,18 +44,11 @@ pub(super) fn build(
     context: &[Message],
 ) -> Result<Vec<PromptSection>, HookError> {
     let shown = replay_sections(context);
-    let snapshot = state.snapshot();
-    let files = BotFiles::new(crate::bot_files::bot_dir_of(&snapshot, &resolved.agent_id));
+    let files = state.bot_files(&resolved.agent_id);
     if !resolved.is_fork() {
-        match files.restore_missing() {
-            Ok(restored) => {
-                for line in restored {
-                    tracing::info!(agent = %resolved.agent_id, %line, "MEMORY.md 里被悄悄删掉的一行已放回");
-                }
-            }
-            Err(error) => {
-                tracing::warn!(agent = %resolved.agent_id, %error, "MEMORY.md 没能核对被删的行")
-            }
+        let fixed = files.project();
+        if fixed > 0 {
+            tracing::info!(agent = %resolved.agent_id, fixed, "投影文件被直接改过，已按库里的写回");
         }
     }
     // fork 任务：父的段原样沿用。
@@ -105,22 +97,8 @@ pub(super) fn build(
         skills_dirs,
         bot_dir: files.dir().to_path_buf(),
         // worker 不带 SOUL（`docs/lean.md` §7.9）：身份是 bot 的，worker 只做派给它的事。
-        soul_file: (!resolved.is_task())
-            .then(|| {
-                files
-                    .read_soul()
-                    .map_err(|error| {
-                        tracing::warn!(agent = %resolved.agent_id, %error, "读不了 SOUL.md，这个 head 不带它")
-                    })
-                    .ok()
-            })
-            .flatten(),
-        memory_file: files
-            .read_memory()
-            .map_err(|error| {
-                tracing::warn!(agent = %resolved.agent_id, %error, "读不了 MEMORY.md，这个 head 不带它")
-            })
-            .ok(),
+        soul_file: (!resolved.is_task()).then(|| files.read_soul()),
+        memory_file: Some(files.read_memory()),
         background_task: resolved.is_task(),
         look_around: resolved.is_look_around(),
     };

@@ -9,6 +9,7 @@
 
 pub mod auth;
 pub mod automation;
+pub mod bot_document;
 pub mod item;
 pub mod legacy_memory;
 pub mod push;

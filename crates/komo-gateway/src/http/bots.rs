@@ -15,7 +15,9 @@ use komo_kernel::types::model::Effort;
 
 use super::Api;
 use super::error::{ApiFailure, ApiResult};
-use crate::bot_files::{BotFiles, ForgetError, bot_dir_of};
+use komo_kernel::types::bot_doc::{DocAuthor, DocChange};
+
+use crate::bot_files::{BotFiles, DocError};
 use crate::service::bots;
 use crate::service::durable::background::tidy_up;
 
@@ -138,18 +140,13 @@ pub async fn update(
 
 fn files_of(api: &Api, id: &str) -> ApiResult<BotFiles> {
     bots::profile_of(&api.state, id)?;
-    let snapshot = api.state.snapshot();
-    Ok(BotFiles::new(bot_dir_of(&snapshot, id)))
-}
-
-fn io_failure(error: std::io::Error) -> ApiFailure {
-    ApiFailure::new(ErrorCode::Internal, format!("读写 bot 的文件失败：{error}"))
+    Ok(api.state.bot_files(id))
 }
 
 fn read_both(files: &BotFiles) -> ApiResult<Json<BotFilesResponse>> {
     Ok(Json(BotFilesResponse {
-        soul: files.read_soul().map_err(io_failure)?,
-        memory: files.read_memory().map_err(io_failure)?,
+        soul: files.read_soul(),
+        memory: files.read_memory(),
     }))
 }
 
@@ -173,21 +170,34 @@ pub async fn put_soul(
             "SOUL.md 里像是有密钥或令牌，不写：去掉后再存",
         ));
     }
-    files.write_soul(&request.text).map_err(io_failure)?;
+    files
+        .write_soul(
+            &request.text,
+            None,
+            DocChange::new(DocAuthor::Owner, "主人改身份说明"),
+            api.state.clock.now(),
+        )
+        .await
+        .map_err(|error| memory_failure(error, &files))?;
     read_both(&files)
 }
 
-fn memory_failure(error: ForgetError, files: &BotFiles) -> ApiFailure {
+fn memory_failure(error: DocError, files: &BotFiles) -> ApiFailure {
     match error {
-        ForgetError::Empty => ApiFailure::invalid("这一行是空的"),
-        ForgetError::NotFound(_) => ApiFailure::new(
+        DocError::Empty => ApiFailure::invalid("这一行是空的"),
+        DocError::Conflict => ApiFailure::new(ErrorCode::Conflict, error.to_string()),
+        DocError::NotFound(_) => ApiFailure::new(
             ErrorCode::Conflict,
             format!(
                 "MEMORY.md 里已经没有这一行了（可能刚被 bot 自己改过）：刷新再改。文件在 {}",
                 files.memory_path().display()
             ),
         ),
-        ForgetError::Io(message) => ApiFailure::invalid(message),
+        DocError::Invalid(message) => ApiFailure::invalid(message),
+        DocError::Io(message) => ApiFailure::new(
+            ErrorCode::Internal,
+            format!("读写 bot 的文档失败：{message}"),
+        ),
     }
 }
 
@@ -208,15 +218,26 @@ pub async fn edit_memory(
             Ok(())
         }
     };
+    let now = api.state.clock.now();
+    let owner = |reason: &str| DocChange::new(DocAuthor::Owner, reason);
     let done = match &edit {
         BotMemoryEdit::Add { text } => {
             refuse_secret(text)?;
-            files.add_memory_line(text)
+            files
+                .add_memory_line(text, date, owner("主人记一行"), now)
+                .await
+                .map(|_| ())
         }
-        BotMemoryEdit::Forget { line } => files.forget(line, date).map(|_| ()),
+        BotMemoryEdit::Forget { line } => files
+            .forget(line, date, owner("主人忘掉一行"), now)
+            .await
+            .map(|_| ()),
         BotMemoryEdit::Replace { line, text } => {
             refuse_secret(text)?;
-            files.replace_memory_line(line, text, date)
+            files
+                .replace_memory_line(line, text, date, owner("主人换一行"), now)
+                .await
+                .map(|_| ())
         }
     };
     done.map_err(|error| memory_failure(error, &files))?;

@@ -12,9 +12,9 @@ use komo_gateway::config::{LoadOptions, load_config};
 use komo_gateway::skills::{OfferContext, SkillRegistry, one_line};
 use komo_kernel::protocol::http::{
     CancelRunRequest, InterventionAnswerRequest, InterventionListQuery, InterventionVerdict,
-    MemoryForgetRequest, MemoryMigrateRequest, MemoryRecallRequest, MemoryRetainRequest,
-    MonitorListQuery, MonitorListResponse, ProviderMemoryQuery, SessionListQuery,
-    SessionSearchQuery, TidyUpSetRequest,
+    MemoryEditOp, MemoryEditRequest, MemoryForgetRequest, MemoryMigrateRequest, MemoryReadRequest,
+    MemoryRecallRequest, MemoryRetainRequest, MonitorListQuery, MonitorListResponse,
+    ProviderMemoryQuery, SessionListQuery, SessionSearchQuery, TidyUpSetRequest,
 };
 use komo_kernel::types::ids::{RunId, SessionId};
 use komo_kernel::types::memory::MEMORY_QUERY_MARKER;
@@ -327,6 +327,114 @@ pub async fn memory_forget(client: &KomoClient, fact: String, agent: Option<Stri
     let reply = client
         .memory_forget(&MemoryForgetRequest {
             fact,
+            session,
+            run,
+            agent,
+        })
+        .await
+        .map_err(failed)?;
+    Ok(reply.text)
+}
+
+/// 正文来自参数，没有就读 stdin（`what` 是缺正文时的提示）。
+fn text_or_stdin(text: Option<String>, what: &str) -> Result<String, String> {
+    if let Some(text) = text {
+        return Ok(text);
+    }
+    use std::io::{IsTerminal, Read};
+    if std::io::stdin().is_terminal() {
+        return Err(format!("{what}：写在参数里，或从 stdin 传入"));
+    }
+    let mut buffer = String::new();
+    std::io::stdin()
+        .read_to_string(&mut buffer)
+        .map_err(|error| format!("读不了 stdin：{error}"))?;
+    Ok(buffer)
+}
+
+async fn memory_edit(client: &KomoClient, op: MemoryEditOp, agent: Option<String>) -> Outcome {
+    let (session, run) = caller();
+    let reply = client
+        .memory_edit(&MemoryEditRequest {
+            op,
+            session,
+            run,
+            agent,
+        })
+        .await
+        .map_err(failed)?;
+    Ok(reply.text)
+}
+
+/// `komo memory add`：加一行到 MEMORY.md 顶部。
+pub async fn memory_add(
+    client: &KomoClient,
+    text: Option<String>,
+    agent: Option<String>,
+) -> Outcome {
+    let text = text_or_stdin(text, "要记哪一行")?;
+    memory_edit(
+        client,
+        MemoryEditOp::Add {
+            text: text.trim().to_owned(),
+        },
+        agent,
+    )
+    .await
+}
+
+/// `komo memory replace`：逐字匹配的旧行换成新行。
+pub async fn memory_replace(
+    client: &KomoClient,
+    old: String,
+    new: Option<String>,
+    agent: Option<String>,
+) -> Outcome {
+    let new = text_or_stdin(new, "换成哪一行")?;
+    memory_edit(
+        client,
+        MemoryEditOp::Replace {
+            old,
+            new: new.trim().to_owned(),
+        },
+        agent,
+    )
+    .await
+}
+
+/// `komo memory write <主题>`：整份写一份主题文档。
+pub async fn memory_write(
+    client: &KomoClient,
+    topic: String,
+    text: Option<String>,
+    agent: Option<String>,
+) -> Outcome {
+    let text = text_or_stdin(text, "主题文档的正文")?;
+    memory_edit(client, MemoryEditOp::Write { topic, text }, agent).await
+}
+
+/// `komo soul edit`：整份换掉 SOUL.md。
+pub async fn soul_edit(
+    client: &KomoClient,
+    text: Option<String>,
+    agent: Option<String>,
+) -> Outcome {
+    let text = text_or_stdin(text, "SOUL.md 的新全文")?;
+    memory_edit(client, MemoryEditOp::Soul { text }, agent).await
+}
+
+/// `komo memory read [<主题>] [--archive]`。
+pub async fn memory_read(
+    client: &KomoClient,
+    topic: Option<String>,
+    archive: bool,
+    agent: Option<String>,
+) -> Outcome {
+    let (session, run) = caller();
+    let reply = client
+        .memory_read(&MemoryReadRequest {
+            topic,
+            archive,
             session,
             run,
             agent,

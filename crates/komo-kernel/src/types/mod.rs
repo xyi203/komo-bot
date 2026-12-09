@@ -4,6 +4,7 @@
 //! 从 [`crate::traits::Clock`] 取一个 `Timestamp` 传进来。
 
 pub mod agent;
+pub mod bot_doc;
 pub mod chat;
 pub mod coerce;
 pub mod delegate;

@@ -1,7 +1,7 @@
 //! 主页 = bot（`docs/lean.md` §9.7、§9.8）：`/v1/bots` 的列表与状态、新建（只填名字、中文与空格、英文 slug）、
 //! 改名（uuid 与目录不变）、设置（稀疏 `bot.toml`），以及每个 bot 的 `SOUL.md` / `MEMORY.md`。
 
-use komo_gateway::bot_files::{BotFiles, bot_dir};
+use komo_gateway::bot_files::{BotFiles, PROJECTION_HEADER};
 use komo_gateway::service::test_support::harness::{
     DEFAULT_BOT_ID, FakeLlm, GatewayBuilder, Home, TestGateway, call_round, config_toml, text_round,
 };
@@ -32,8 +32,8 @@ fn ids(list: &Value) -> Vec<String> {
         .collect()
 }
 
-fn files_of(gateway: &TestGateway, dir_name: &str) -> BotFiles {
-    BotFiles::new(bot_dir(&gateway.home, dir_name))
+fn files_of(gateway: &TestGateway) -> BotFiles {
+    gateway.state().bot_files(DEFAULT_BOT_ID)
 }
 
 #[tokio::test]
@@ -173,11 +173,16 @@ async fn renaming_keeps_uuid_and_directory_and_clearing_drops_default_keys() {
     assert_eq!(body["tidy_up"], true);
     assert_eq!(body["look_around_enabled"], true);
 
-    // 目录与 uuid 不因改名变化，SOUL 仍在原目录。
+    // 目录与 uuid 不因改名变化，SOUL 仍是那一份，投影仍在原目录。
     assert!(dir_path.join("bot.toml").is_file());
     assert_eq!(
-        std::fs::read_to_string(dir_path.join("SOUL.md")).unwrap(),
+        gateway.state().bot_files(&bot_id).read_soul(),
         "代码助手。\n"
+    );
+    assert!(
+        std::fs::read_to_string(dir_path.join("SOUL.md"))
+            .unwrap()
+            .ends_with("\n代码助手。\n")
     );
 
     // model 必填，给空串报错。
@@ -226,10 +231,7 @@ async fn soul_is_written_whole_and_a_secret_is_refused() {
     let (status, body) = put_json(&gateway, &soul_url, json!({"text": "我是管家。\n"})).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["soul"], "我是管家。\n");
-    assert_eq!(
-        files_of(&gateway, "assistant").read_soul().unwrap(),
-        "我是管家。\n"
-    );
+    assert_eq!(files_of(&gateway).read_soul(), "我是管家。\n");
 
     let (status, _) = put_json(
         &gateway,
@@ -238,25 +240,14 @@ async fn soul_is_written_whole_and_a_secret_is_refused() {
     )
     .await;
     assert_eq!(status, 400);
-    assert_eq!(
-        files_of(&gateway, "assistant").read_soul().unwrap(),
-        "我是管家。\n"
-    );
+    assert_eq!(files_of(&gateway).read_soul(), "我是管家。\n");
 }
 
-/// 网页上改 `MEMORY.md` 走 forget 的语义：删与换的行进 archive，下次装配提示不会被放回；整份覆盖做不到这一点。
+/// 网页上逐行改 `MEMORY.md`：删与换的行进 archive，每次是一版；文件是带说明行的投影。
 #[tokio::test]
-async fn memory_edits_archive_what_they_remove_so_nothing_is_put_back() {
+async fn memory_edits_archive_what_they_remove_and_project_the_file() {
     let gateway = start().await;
-    let files = files_of(&gateway, "assistant");
-    std::fs::create_dir_all(files.dir()).unwrap();
-    std::fs::write(
-        files.memory_path(),
-        "# 记忆\n2026-12-01 喜欢简短的回复\n2026-11-20 部署在 homelab\n",
-    )
-    .unwrap();
-    files.restore_missing().unwrap();
-
+    let files = files_of(&gateway);
     let memory_url = format!("/v1/bots/{DEFAULT_BOT_ID}/memory");
     let edit = |body: Value| {
         let gateway = &gateway;
@@ -264,44 +255,45 @@ async fn memory_edits_archive_what_they_remove_so_nothing_is_put_back() {
         async move { gateway.post_json(url, body).await }
     };
 
-    let (status, body) = edit(json!({"op": "replace", "line": "2026-12-01 喜欢简短的回复", "text": "2026-12-06 喜欢详细的回复"})).await;
+    for line in ["2026-11-20 部署在 homelab", "2026-12-01 喜欢简短的回复"] {
+        let (status, body) = edit(json!({"op": "add", "text": line})).await;
+        assert_eq!(status, 200, "{body}");
+    }
+    assert_eq!(
+        files.read_memory(),
+        "- 2026-12-01 喜欢简短的回复\n- 2026-11-20 部署在 homelab\n",
+        "新的在前"
+    );
+
+    let (status, body) = edit(json!({"op": "replace", "line": "- 2026-12-01 喜欢简短的回复", "text": "2026-12-06 喜欢详细的回复"})).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(
         body["memory"],
-        "# 记忆\n2026-12-06 喜欢详细的回复\n2026-11-20 部署在 homelab\n"
+        "- 2026-12-06 喜欢详细的回复\n- 2026-11-20 部署在 homelab\n"
     );
 
-    let (status, body) = edit(json!({"op": "forget", "line": "2026-11-20 部署在 homelab"})).await;
+    let (status, body) = edit(json!({"op": "forget", "line": "- 2026-11-20 部署在 homelab"})).await;
     assert_eq!(status, 200, "{body}");
-    assert_eq!(body["memory"], "# 记忆\n2026-12-06 喜欢详细的回复\n");
+    assert_eq!(body["memory"], "- 2026-12-06 喜欢详细的回复\n");
 
-    let (status, body) = edit(json!({"op": "add", "text": "2026-12-06 喜欢茶"})).await;
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(
-        body["memory"],
-        "# 记忆\n2026-12-06 喜欢详细的回复\n2026-12-06 喜欢茶\n"
-    );
-
-    let archive = std::fs::read_to_string(files.archive_path()).unwrap();
+    let archive = files.read_archive();
     assert!(
-        archive.contains("replace] 2026-12-01 喜欢简短的回复"),
+        archive.contains("replace] - 2026-12-01 喜欢简短的回复"),
         "{archive}"
     );
     assert!(
-        archive.contains("forget] 2026-11-20 部署在 homelab"),
+        archive.contains("forget] - 2026-11-20 部署在 homelab"),
         "{archive}"
     );
-    assert!(
-        files.restore_missing().unwrap().is_empty(),
-        "删掉和换掉的行都在 archive 里，装配提示时不放回"
-    );
+    assert_eq!(files.revision("MEMORY.md"), 4);
+    let projected = std::fs::read_to_string(files.memory_path()).unwrap();
     assert_eq!(
-        files.read_memory().unwrap(),
-        "# 记忆\n2026-12-06 喜欢详细的回复\n2026-12-06 喜欢茶\n"
+        projected,
+        format!("{PROJECTION_HEADER}\n- 2026-12-06 喜欢详细的回复\n")
     );
 
-    // 行已经不在（刚被 bot 自己改过）：409，文件不动；密钥、空行、跨行：400。
-    let (status, _) = edit(json!({"op": "forget", "line": "2026-11-20 部署在 homelab"})).await;
+    // 行已经不在（刚被 bot 自己改过）：409，文档不动；密钥、空行、跨行：400。
+    let (status, _) = edit(json!({"op": "forget", "line": "- 2026-11-20 部署在 homelab"})).await;
     assert_eq!(status, 409);
     for body in [
         json!({"op": "add", "text": "key sk-abcdefghijklmnopqrstuvwxyz0123456789ABCD"}),
@@ -313,10 +305,60 @@ async fn memory_edits_archive_what_they_remove_so_nothing_is_put_back() {
     }
     let (status, _) = edit(json!({"op": "unknown"})).await;
     assert!(status >= 400, "不认的动作被拒：{status}");
-    assert_eq!(
-        files.read_memory().unwrap(),
-        "# 记忆\n2026-12-06 喜欢详细的回复\n2026-12-06 喜欢茶\n"
+    assert_eq!(files.read_memory(), "- 2026-12-06 喜欢详细的回复\n");
+    assert_eq!(files.revision("MEMORY.md"), 4);
+}
+
+/// 终端里的 `komo memory add / write / read`、`komo soul edit`（不带会话 = 主人）。
+#[tokio::test]
+async fn the_memory_commands_edit_and_read_the_documents_as_the_owner() {
+    let gateway = start().await;
+    let edit = |op: Value| {
+        let gateway = &gateway;
+        async move {
+            gateway
+                .post_json("/v1/memory/edit", json!({"op": op}))
+                .await
+        }
+    };
+
+    let (status, body) = edit(json!({"kind": "add", "text": "2026-12-01 用 pnpm"})).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        body["text"]
+            .as_str()
+            .unwrap()
+            .contains("- 2026-12-01 用 pnpm"),
+        "{body}"
     );
+    let (status, body) = edit(json!({"kind": "add", "text": "用 pnpm"})).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body["text"].as_str().unwrap().contains("已经有"), "{body}");
+
+    let (status, body) =
+        edit(json!({"kind": "write", "topic": "tooling", "text": "# 工具\n- 用 uv\n"})).await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = edit(json!({"kind": "write", "topic": "archive", "text": "x"})).await;
+    assert_eq!(status, 400, "{body}");
+
+    let (status, body) = edit(json!({"kind": "soul", "text": "我是管家。"})).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(files_of(&gateway).read_soul(), "我是管家。\n");
+
+    let (status, body) = gateway.post_json("/v1/memory/read", json!({})).await;
+    assert_eq!(status, 200, "{body}");
+    let listing = body["text"].as_str().unwrap();
+    assert!(listing.contains("- 2026-12-01 用 pnpm"), "{listing}");
+    assert!(listing.contains("tooling"), "{listing}");
+    let (status, body) = gateway
+        .post_json("/v1/memory/read", json!({"topic": "tooling"}))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["text"], "# 工具\n- 用 uv\n");
+    let (status, _) = gateway
+        .post_json("/v1/memory/read", json!({"topic": "nope"}))
+        .await;
+    assert_eq!(status, 400);
 }
 
 #[tokio::test]
@@ -734,14 +776,20 @@ tidy_up = false
     assert!(!assistant_toml.contains("sandbox"));
     assert!(!assistant_toml.contains("tidy_up"));
 
+    // 改成 bot 目录之后，文件又被导进库（`docs/memory-redesign.md` §11），目录里是投影。
     assert_eq!(
-        std::fs::read_to_string(home_path.join("bots/assistant/SOUL.md")).unwrap(),
+        first.state().bot_files(&assistant_id).read_soul(),
         "SOUL-A\n\n<!-- 来自原 instructions -->\n老管家指令\n"
     );
     assert_eq!(
-        std::fs::read_to_string(home_path.join("bots/research/memory/topic.md")).unwrap(),
-        "T"
+        first
+            .state()
+            .bot_files(&research_id)
+            .topic("topic")
+            .as_deref(),
+        Some("T")
     );
+    assert!(home_path.join("bots/assistant/SOUL.md").is_file());
 
     // 3. durable.db 引用全部改写，agent_cost 已退役
     let core = first.state().core().unwrap();

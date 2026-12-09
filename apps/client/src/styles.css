@@ -3,14 +3,15 @@
 /* DESIGN.md 的 token 原样搬进 Tailwind v4 的 @theme：颜色、圆角、字体、字号与阴影都是 CSS 变量，
    视觉以 DESIGN.md 为准，不在这里另起一套。陶土橙（accent）只表示"在场"与"运行中"。 */
 @theme {
-  --color-ground: #f4f4f5;
-  --color-surface: #ffffff;
-  --color-raised: #f4f4f5;
-  --color-active: #e8e8ea;
-  --color-hover: #ececee;
-  --color-hover-on-white: #f5f5f6;
-  --color-border: #e6e6e8;
-  --color-rule: #efeff1;
+  /* 2026-12 改版参考 Grok：灰底侧栏 + 近白主区，边线极淡，控件走胶囊形 */
+  --color-ground: #f4f4f4;
+  --color-surface: #fcfcfc;
+  --color-raised: #f0f0f0;
+  --color-active: #e9e9e9;
+  --color-hover: #ececec;
+  --color-hover-on-white: #f3f3f3;
+  --color-border: #e5e5e5;
+  --color-rule: #eeeeee;
   --color-control: #d4d4d8;
   --color-text: #1a1a1a;
   --color-muted: #5c5c61;
@@ -126,15 +127,8 @@
   -webkit-app-region: no-drag;
   app-region: no-drag;
 }
-/* 红绿灯从 x=18 排到 78 左右，比网页上 64 宽的图标栏宽：桌面壳里把图标栏加宽到 92，红绿灯整个落在图标栏里，
-   分隔线从顶画到底（截在红绿灯下面的那版看着像断了一截）。顶上 48px 仍是标题栏带，komo 标志与对话列的「对话」标题
-   都挪到红绿灯下面（一样下移 36px，两者仍对齐）。 */
-:root {
-  --rail-width: 64px;
-}
-[data-desktop="darwin"] {
-  --rail-width: 92px;
-}
+/* 红绿灯从 x=18 排到 78 左右，落在 260 宽的侧栏左上角：顶上 48px 仍是标题栏带，侧栏的 komo 标志与窄屏 bot 列表的标题
+   都挪到红绿灯下面（下移 36px）。 */
 [data-desktop="darwin"] :is(.rail-logo, .chats-header) {
   margin-top: 36px;
 }

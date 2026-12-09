@@ -7,7 +7,7 @@ import { openSettings, useSettingsState } from "@/features/settings/store";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { hasBotColumn, isAutomationsPath } from "./paths";
-import { useSettingsProblem } from "./rail";
+import { useSettingsProblem } from "./settings-problem";
 
 const item =
   "relative flex min-h-14 min-w-0 cursor-pointer flex-col items-center justify-center gap-0.5 text-[11px] leading-4 text-muted no-underline transition-colors active:bg-hover";

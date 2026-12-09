@@ -123,8 +123,8 @@ export function Composer({
         onDragOver={(event) => event.dataTransfer.types.includes("Files") && event.preventDefault()}
         onDrop={onDrop}
         className={cn(
-          "mx-auto max-w-180 rounded-[16px] p-1.5 shadow-[0_0_0_1px_rgb(0_0_0/0.2),0_2px_8px_rgb(0_0_0/0.05)] transition-shadow focus-within:shadow-[0_0_0_1px_var(--color-muted),0_2px_8px_rgb(0_0_0/0.05)]",
-          disabled ? "bg-raised" : "bg-surface",
+          "mx-auto max-w-180 rounded-[28px] p-2 shadow-[0_0_0_1px_var(--color-border),0_4px_16px_rgb(0_0_0/0.04)] transition-shadow focus-within:shadow-[0_0_0_1px_var(--color-control),0_4px_16px_rgb(0_0_0/0.06)]",
+          disabled ? "bg-raised" : "bg-white",
         )}
       >
         {drafts.length > 0 && <DraftList drafts={drafts} onRemove={remove} />}
@@ -299,7 +299,7 @@ function DraftList({ drafts, onRemove }: { drafts: readonly Draft[]; onRemove: (
 }
 
 const plusClass =
-  "relative grid size-8 shrink-0 cursor-pointer place-items-center rounded-full text-text transition-colors hover:bg-hover-on-white disabled:cursor-not-allowed disabled:opacity-35 max-[600px]:m-1.5 narrow:after:absolute narrow:after:-inset-1.5";
+  "relative grid size-8 shrink-0 cursor-pointer place-items-center rounded-full bg-raised text-text transition-colors hover:bg-active disabled:cursor-not-allowed disabled:opacity-35 max-[600px]:m-1.5 narrow:after:absolute narrow:after:-inset-1.5";
 
 /** 上下文占用的一句话：`上下文 12%（24k / 200k）`；还没请求过模型时写明。 */
 function ringLabel({ total, win, measured }: ContextView): string {

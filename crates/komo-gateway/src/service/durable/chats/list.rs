@@ -13,6 +13,9 @@
 //!   最多给 [`MAX_SIDE_CHATS`] 段（等你的在前，所以不会被截掉）。
 //! - **已归档**（`GET /v1/chats?archived=true`，[`DurableCore::archived_chats`]）：归档就是逻辑删除
 //!   （`deleted` / 还在收尾的 `closing`），内容都在、可恢复；按归档时刻倒序，不带主对话，`waitingCount` 恒为 0。
+//! - **按 bot**（`?bot=<id>`，[`DurableCore::bot_chats`]，`docs/redesign-product.md` §4.1）：第一行是这个 bot 的
+//!   主对话（它的默认对话，没有就建），其余只要会话行上的 Agent 是它的支线（没写 Agent 的算默认 bot）；归档的同理。
+//!   每行都带 `bot`。
 
 use std::collections::HashMap;
 
@@ -134,13 +137,32 @@ impl DurableCore {
     /// 对话列表（见模块文档）。主对话没有就建（同 `/v1/home-session`）。
     pub async fn chats(&self) -> Result<ChatListResponse, SessionError> {
         let main = self.resolve_route(Route::Main).await?;
+        self.chats_with(main, None).await
+    }
+
+    /// 一个 bot 的对话：它的主对话在前（没有就建），再是它名下的支线（排序同 [`Self::chats`]）。
+    pub async fn bot_chats(&self, bot: &str) -> Result<ChatListResponse, SessionError> {
+        let (main, _) = self.main_session(bot).await?;
+        self.chats_with(main, Some(bot)).await
+    }
+
+    /// `main` 打头、`bot` 给了就只要它名下支线的对话列表。
+    async fn chats_with(
+        &self,
+        main: SessionRecord,
+        bot: Option<&str>,
+    ) -> Result<ChatListResponse, SessionError> {
+        let default_main = match bot {
+            Some(_) => self.resolve_route(Route::Main).await?.id,
+            None => main.id.clone(),
+        };
 
         // 等你的事：每条介入归到它落话的那段对话。
         let mut waiting: HashMap<String, u32> = HashMap::new();
         for session in self.pending_intervention_sessions().await? {
             let chat = match self.route_of(&session).await? {
                 Route::Chat(record) => record.id,
-                Route::Main => main.id.clone(),
+                Route::Main => default_main.clone(),
             };
             *waiting.entry(chat).or_default() += 1;
         }
@@ -149,6 +171,9 @@ impl DurableCore {
         let mut goals = self.bound_goals().await?;
 
         let mut sides = self.side_chats().await?;
+        if let Some(bot) = bot {
+            sides.retain(|record| self.owned_by(record, bot));
+        }
         sides.sort_by(|a, b| {
             let wa = waiting.contains_key(&a.id);
             let wb = waiting.contains_key(&b.id);
@@ -180,9 +205,20 @@ impl DurableCore {
 
     /// 已归档的支线对话（逻辑删除了、内容还在的），最近归档的在前，最多 [`MAX_SIDE_CHATS`] 段。
     pub async fn archived_chats(&self) -> Result<ChatListResponse, SessionError> {
+        self.archived_chats_of(None).await
+    }
+
+    /// 已归档的支线；`bot` 给了只要它名下的。
+    pub async fn archived_chats_of(
+        &self,
+        bot: Option<&str>,
+    ) -> Result<ChatListResponse, SessionError> {
         let mut archived = self
             .side_chats_in(&[SessionLifecycle::Deleted, SessionLifecycle::Closing])
             .await?;
+        if let Some(bot) = bot {
+            archived.retain(|record| self.owned_by(record, bot));
+        }
         archived.sort_by(|a, b| b.changed_at.cmp(&a.changed_at).then(b.id.cmp(&a.id)));
         archived.truncate(MAX_SIDE_CHATS);
         let mut chats = Vec::with_capacity(archived.len());
@@ -216,7 +252,16 @@ impl DurableCore {
             waiting,
             running: live.run.is_some(),
             goal,
+            bot: record.agent.clone().or_else(|| self.default_agent()),
         })
+    }
+
+    /// 会话行上的 Agent 是 `bot`（没写的算默认 bot）。
+    fn owned_by(&self, record: &SessionRecord, bot: &str) -> bool {
+        match &record.agent {
+            Some(agent) => agent == bot,
+            None => self.default_agent().as_deref() == Some(bot),
+        }
     }
 
     /// 活着的支线对话（`kind = normal`，排除渠道 / 群的存量会话），次序不定。

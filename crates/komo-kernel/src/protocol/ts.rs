@@ -51,6 +51,7 @@ use super::{
     LookAroundSetRequest, MemoryChangesResponse, MemoryLineChange, RunMemoryChanges,
     TidyUpSetRequest,
 };
+use super::{BotGreeting, BotTemplateListResponse};
 
 /// `GET /v1/sessions/{id}/events` 与 SSE `event` 帧里一条事件的线上信封（[`crate::events::Event`] 的 JSON）。
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -182,6 +183,9 @@ pub fn export_all(dir: &Path) -> Result<(), String> {
     each(AreaMigrationResponse::export_all(&cfg))?;
     each(TidyUpSetRequest::export_all(&cfg))?;
     each(LookAroundSetRequest::export_all(&cfg))?;
+    // 三期：内置模板与空对话的开场白（`docs/redesign-product.md` §10）。
+    each(BotTemplateListResponse::export_all(&cfg))?;
+    each(BotGreeting::export_all(&cfg))?;
 
     let names: BTreeSet<String> = std::fs::read_dir(dir)
         .map_err(|error| error.to_string())?

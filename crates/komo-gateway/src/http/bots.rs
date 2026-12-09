@@ -11,13 +11,15 @@ use komo_config::{
     BotPatch, bot_toml_path, create_bot_toml, edit_bot_toml_file, patch_bot_toml_text,
 };
 use komo_kernel::protocol::http::{
-    BotActivity, BotCreateRequest, BotDetail, BotListResponse, BotRow, BotUpdateRequest,
+    BotActivity, BotCreateRequest, BotDetail, BotGreeting, BotListResponse, BotRow,
+    BotTemplateListResponse, BotUpdateRequest,
 };
 use komo_kernel::types::model::Effort;
 
 use super::Api;
 use super::error::{ApiFailure, ApiResult};
 use crate::service::bots;
+use crate::service::starter;
 
 fn check_model(api: &Api, model: Option<&str>) -> ApiResult<Option<String>> {
     let Some(alias) = model.map(str::trim).filter(|alias| !alias.is_empty()) else {
@@ -45,10 +47,18 @@ pub async fn list(State(api): State<Api>) -> ApiResult<Json<BotListResponse>> {
 }
 
 /// `POST /v1/bots`：只填名字即可（省略 model 时继承 default_bot 的 model），建 `bots/<slug>/bot.toml` 并分配 uuid。
+/// 带 `template`（[`crate::service::starter`]）时同一次编辑里把主动看看关掉，建好再写模板的 `SOUL.md`；模板不存在 400。
 pub async fn create(
     State(api): State<Api>,
     Json(request): Json<BotCreateRequest>,
 ) -> ApiResult<Json<BotRow>> {
+    let template = match request.template.as_deref().map(str::trim) {
+        Some(id) if !id.is_empty() => Some(
+            starter::template(id)
+                .ok_or_else(|| ApiFailure::invalid(format!("没有叫 `{id}` 的模板")))?,
+        ),
+        _ => None,
+    };
     let model = match check_model(&api, request.model.as_deref())? {
         Some(alias) => alias,
         None => {
@@ -75,12 +85,58 @@ pub async fn create(
         sandbox: request.sandbox,
     };
     let now = api.state.clock.now();
+    let quiet = template.is_some();
     let created = super::config::run_bot_edit(&api, |data_dir, _| {
         let bots_dir = std::path::Path::new(data_dir).join("bots");
-        create_bot_toml(&bots_dir, now, &patch, &model)
+        let created = create_bot_toml(&bots_dir, now, &patch, &model)?;
+        if quiet {
+            let path = bots_dir.join(&created.dir_name).join("bot.toml");
+            edit_bot_toml_file(&path, |text| {
+                komo_config::set_bot_look_around_text(
+                    text,
+                    &komo_config::LookAroundPatch {
+                        enabled: Some(false),
+                        ..Default::default()
+                    },
+                )
+            })?;
+        }
+        Ok(created)
     })
     .await?;
+    if let Some(template) = template {
+        api.state
+            .bot_files(&created.id)
+            .write_soul(
+                &template.soul,
+                None,
+                komo_kernel::types::bot_doc::DocChange::new(
+                    komo_kernel::types::bot_doc::DocAuthor::Owner,
+                    format!("从模板「{}」开始", template.name),
+                ),
+                now,
+            )
+            .await
+            .map_err(|error| ApiFailure::invalid(format!("写模板的 SOUL.md 失败：{error}")))?;
+    }
     Ok(Json(bots::one(&api.state, &created.id).await?))
+}
+
+/// `GET /v1/bot-templates`：新建 bot 弹窗里「从模板开始」的几项。
+pub async fn templates() -> Json<BotTemplateListResponse> {
+    Json(BotTemplateListResponse {
+        templates: starter::templates(),
+    })
+}
+
+/// `GET /v1/bots/{id}/greeting`：空对话的开场白（按 `SOUL.md` 生成并缓存，见 [`starter::greeting`]）。
+/// 拿不到时回空的，客户端退回通用一句；bot 不存在 404。
+pub async fn greeting(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<BotGreeting>> {
+    let profile = bots::profile_of(&api.state, &id)?;
+    Ok(Json(starter::greeting(&api.state, &profile.id).await))
 }
 
 /// `GET /v1/bots/{id}/activity`：活动面板里归这个 bot 的几块。

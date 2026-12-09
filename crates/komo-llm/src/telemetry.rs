@@ -23,6 +23,8 @@ pub mod role {
     pub const COMPACTION: &str = "compaction";
     pub const TITLE: &str = "title";
     pub const TIDY_UP: &str = "tidy_up";
+    /// 空对话的开场白（按 `SOUL.md` 生成，`docs/redesign-product.md` §4.2）。
+    pub const GREETING: &str = "greeting";
 }
 
 /// 指标事件的 target。init 侧按它放行 DEBUG。

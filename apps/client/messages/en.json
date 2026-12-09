@@ -1244,5 +1244,7 @@
   "bot_panel_usage_spent": "Spent this run",
   "bot_panel_usage_none": "Open a chat to see its usage here.",
   "bot_panel_usage_note": "Usage by bot, over 7 days and cache hits needs a Gateway usage endpoint (phase two); only this chat's numbers are shown for now.",
-  "cron_every_hours": "Every {n} hours"
+  "cron_every_hours": "Every {n} hours",
+  "chat_model_main_hint": "This bot's model — change it in the bot panel's settings",
+  "chat_model_pick": "Model: {model} — click to change"
 }

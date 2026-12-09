@@ -1238,5 +1238,7 @@
   "bot_panel_usage_spent": "这一轮已花",
   "bot_panel_usage_none": "打开一段对话后，这里显示它的用量。",
   "bot_panel_usage_note": "按 bot、近 7 天、缓存命中的用量要等 Gateway 加用量接口（二期）；现在只显示这段对话的数。",
-  "cron_every_hours": "每 {n} 小时"
+  "cron_every_hours": "每 {n} 小时",
+  "chat_model_main_hint": "这个 bot 的模型；点开 bot 面板的设置去改",
+  "chat_model_pick": "模型：{model}，点开换一个"
 }

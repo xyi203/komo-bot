@@ -264,7 +264,7 @@ impl DurableCore {
         }
     }
 
-    /// 活着的支线对话（`kind = normal`，排除渠道 / 群的存量会话），次序不定。
+    /// 活着的支线对话（`kind = normal`，排除渠道 / 群的存量会话与看不见的后台会话），次序不定。
     async fn side_chats(&self) -> Result<Vec<SessionRecord>, SessionError> {
         self.side_chats_in(&[SessionLifecycle::Active]).await
     }
@@ -290,7 +290,7 @@ impl DurableCore {
             found.extend(
                 page.items
                     .into_iter()
-                    .filter(|record| !is_channel_session(record)),
+                    .filter(|record| !is_channel_session(record) && !record.hidden),
             );
             match page.next {
                 Some(next) => cursor = Some(next),

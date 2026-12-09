@@ -49,6 +49,9 @@ pub struct ItemRow {
     pub chat_session: Option<String>,
     /// 只给 goal：完成标准（`docs/lean.md` §7.2，附加列）；旧行为空。
     pub done_means: Option<String>,
+    /// 负责人（`docs/redesign-bots.md` §4，附加列）：某个 bot 的 id；`NULL` / 空 = 主人，存量行都是主人。
+    /// 改它不升 `revision`，只由 `set_assignee` 写。
+    pub assignee: Option<String>,
 }
 
 pub const SPEC: TableSpec = TableSpec {
@@ -57,7 +60,7 @@ pub const SPEC: TableSpec = TableSpec {
     columns: COLUMNS,
 };
 
-pub const DDL: &str = r#"CREATE TABLE "matters" ("id" TEXT NOT NULL, "revision" INTEGER NOT NULL, "kind" TEXT NOT NULL, "title" TEXT NOT NULL, "state" TEXT NOT NULL, "next" TEXT, "waiting_for" TEXT, "due" TEXT, "standard" TEXT, "evidence" TEXT NOT NULL, "created_at" INTEGER NOT NULL, "updated_at" INTEGER NOT NULL, "closed_at" INTEGER NOT NULL, "triggers" TEXT NOT NULL, "description" TEXT, "schedule" TEXT, "schedule_status" TEXT NOT NULL, "next_run_at" INTEGER NOT NULL, "last_error" TEXT, "migrated_from" TEXT, "chat_session" TEXT, "done_means" TEXT, PRIMARY KEY ("id"))"#;
+pub const DDL: &str = r#"CREATE TABLE "matters" ("id" TEXT NOT NULL, "revision" INTEGER NOT NULL, "kind" TEXT NOT NULL, "title" TEXT NOT NULL, "state" TEXT NOT NULL, "next" TEXT, "waiting_for" TEXT, "due" TEXT, "standard" TEXT, "evidence" TEXT NOT NULL, "created_at" INTEGER NOT NULL, "updated_at" INTEGER NOT NULL, "closed_at" INTEGER NOT NULL, "triggers" TEXT NOT NULL, "description" TEXT, "schedule" TEXT, "schedule_status" TEXT NOT NULL, "next_run_at" INTEGER NOT NULL, "last_error" TEXT, "migrated_from" TEXT, "chat_session" TEXT, "done_means" TEXT, "assignee" TEXT, PRIMARY KEY ("id"))"#;
 
 pub const COLUMNS: &[ColumnSpec] = &[
     ColumnSpec::new("id", "TEXT NOT NULL DEFAULT ''"),
@@ -82,4 +85,5 @@ pub const COLUMNS: &[ColumnSpec] = &[
     ColumnSpec::new("migrated_from", "TEXT"),
     ColumnSpec::new("chat_session", "TEXT"),
     ColumnSpec::new("done_means", "TEXT"),
+    ColumnSpec::new("assignee", "TEXT"),
 ];

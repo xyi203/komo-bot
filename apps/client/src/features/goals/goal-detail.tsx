@@ -1,4 +1,4 @@
-import { actMatter, addMatterNote, isApiError, keys, useMatter, uuid } from "@komo/api";
+import { actMatter, addMatterNote, assignMatter, isApiError, keys, useBots, useMatter, uuid } from "@komo/api";
 import type { Matter, MatterActionRequest, MatterActivity, MatterDetail, MatterNote, MatterTrigger, MonitorSummary } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
@@ -8,8 +8,10 @@ import { BlockError, EmptyFrame, Page, SkeletonRows } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { useDefaultBot } from "@/features/bots/use-default-bot";
 import { presetDraft } from "@/features/composer/draft";
+import { NativeSelect } from "@/features/settings/controls";
 import { errorText } from "@/lib/errors";
 import { formatRelative } from "@/lib/format";
+import { showToast } from "@/lib/toast";
 import { m } from "@/paraglide/messages.js";
 import { AskCard } from "./ask-card";
 import { displayLabel, displayTone, dueOf, formatInstantDay, formatWhen, isClosed, isOngoing, isTracked, noteAuthor, noteKindLabel, serverText, statusLabel, taskLabel } from "./model";
@@ -266,6 +268,8 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
       )}
       {form && <ActionForm key={form} verb={form} matter={matter} busy={busy !== null} onSubmit={submit} onCancel={() => (setForm(null), setFail(""))} />}
 
+      {!closed && <AssigneeMenu matter={matter} />}
+
       {status?.question && (
         <Section title={m.goal_ask_section()}>
           <AskCard matter={matter.id} question={status.question} />
@@ -342,6 +346,47 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
         ]}
       />
     </>
+  );
+}
+
+/**
+ * 负责人（docs/redesign-bots.md §4）：主人或某个 bot。转给 bot 时 Gateway 给它发一条带这件事的交接并唤醒它；
+ * 转回自己只改负责人，不唤醒谁。
+ */
+function AssigneeMenu({ matter }: { matter: Matter }) {
+  const queryClient = useQueryClient();
+  const bots = useBots().data?.bots ?? [];
+  const [busy, setBusy] = useState(false);
+  const [fail, setFail] = useState("");
+  const current = matter.assignee ?? "owner";
+  const change = async (next: string) => {
+    if (next === current) return;
+    setBusy(true);
+    setFail("");
+    try {
+      await assignMatter(matter.id, { assignee: next });
+      const name = next === "owner" ? m.goal_assignee_owner() : (bots.find((bot) => bot.id === next)?.name ?? next);
+      showToast(m.goal_assignee_done({ name }));
+      await Promise.all([queryClient.invalidateQueries({ queryKey: keys.matters }), queryClient.invalidateQueries({ queryKey: keys.bots })]);
+    } catch (error) {
+      setFail(serverText(error));
+    }
+    setBusy(false);
+  };
+  return (
+    <Section title={m.goal_assignee()}>
+      <NativeSelect aria-label={m.goal_assignee()} value={current} disabled={busy} onChange={(event) => void change(event.target.value)}>
+        <option value="owner">{m.goal_assignee_owner()}</option>
+        {bots.map((bot) => (
+          <option key={bot.id} value={bot.id}>
+            {bot.name}
+          </option>
+        ))}
+        {current !== "owner" && !bots.some((bot) => bot.id === current) && <option value={current}>{current}</option>}
+      </NativeSelect>
+      <Hint>{m.goal_assignee_hint()}</Hint>
+      {fail && <FormError>{fail}</FormError>}
+    </Section>
   );
 }
 

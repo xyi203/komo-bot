@@ -58,6 +58,10 @@ pub use starter::*;
 pub mod usage;
 pub use usage::*;
 
+#[path = "bot_message.rs"]
+pub mod bot_message;
+pub use bot_message::*;
+
 use super::config::{ConfigIssue, KeyPath, McpExposure, SourceFile};
 use crate::types::ids::{CronJobId, ItemId, RequestKey, RunId, Seq, SessionId};
 use crate::types::memory::MemoryScope;
@@ -1351,6 +1355,10 @@ pub struct TidyUpSetRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
     pub enabled: bool,
+    /// 在 Run 里调时的调用方（CLI 读 `KOMO_SESSION` / `KOMO_RUN`）：别的 bot 发起的轮次不能改设置（`docs/redesign-bots.md` §3.3）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub caller: Option<super::orchestrate::CallerIdentity>,
 }
 
 /// `POST /v1/memory/migrate`：把 aux.db 里的内置记忆交给 Hindsight（一次性，`docs/lean.md` §5.7）。
@@ -2074,6 +2082,10 @@ pub struct LookAroundSetRequest {
     pub weekdays_only: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focus: Option<String>,
+    /// 在 Run 里调时的调用方（CLI 读 `KOMO_SESSION` / `KOMO_RUN`）：别的 bot 发起的轮次不能改设置（`docs/redesign-bots.md` §3.3）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub caller: Option<super::orchestrate::CallerIdentity>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2277,6 +2289,15 @@ pub struct BotUpdateRequest {
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<String>,
+    /// 「别的 bot 怎么看它」一行；空串 = 清掉（回到取 `SOUL.md` 第一句）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<String>,
+    /// 接受其他 bot 的消息。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accept_bot_messages: Option<bool>,
+    /// 每天最多发给别的 bot 几条（1–500）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_messages_per_day: Option<u32>,
 }
 
 /// bot 设置页读的：一个 bot 的定义与主动看看、Tidy-up 的现状。
@@ -2302,6 +2323,23 @@ pub struct BotDetail {
     pub look_around_weekdays_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look_around_focus: Option<String>,
+    /// 「别的 bot 怎么看它」（`bot.toml` 的 `card`）；没填缺省。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<String>,
+    /// 接受其他 bot 的消息（默认开）。
+    #[serde(default = "default_accept")]
+    pub accept_bot_messages: bool,
+    /// 每天最多发给别的 bot 几条（默认 30）。
+    #[serde(default = "default_per_day")]
+    pub bot_messages_per_day: u32,
+}
+
+fn default_accept() -> bool {
+    true
+}
+
+fn default_per_day() -> u32 {
+    crate::types::agent::DEFAULT_BOT_MESSAGES_PER_DAY
 }
 
 /// 一份 bot 文档（或共享文档）此刻的样子（`docs/memory-redesign.md` §10）：

@@ -4,6 +4,7 @@
 //! `komo gateway` 走 komo-gateway。**没有第二份业务逻辑**——每条命令要么打一个 HTTP
 //! 接口，要么读一次配置文件。
 
+mod bot_mail;
 mod commands;
 mod connect;
 mod items;
@@ -96,6 +97,11 @@ enum Command {
     Monitor {
         #[command(subcommand)]
         action: MonitorCommand,
+    },
+    /// 和别的 bot 来往：send 发 question / handoff / status，reply 答复，inbox 看往来，list 看有哪些 bot（docs/redesign-bots.md §3）。
+    Bot {
+        #[command(subcommand)]
+        action: bot_mail::BotCommand,
     },
     /// worker：模型派出去做事的后台会话——派、追问、看进度、停（docs/lean.md §2.2）。
     #[command(alias = "task")]
@@ -656,6 +662,7 @@ fn runs_in_a_run(command: &Command) -> bool {
         Command::Worker { action } => orchestrate::needs_run(action),
         Command::Monitor { action } => matches!(action, MonitorCommand::Start { .. }),
         Command::Context { .. } => true,
+        Command::Bot { action } => bot_mail::needs_run(action),
         Command::Suggest { action } => matches!(action, orchestrate::SuggestCommand::Add { .. }),
         _ => false,
     }
@@ -767,6 +774,7 @@ async fn operator(command: Command, client: &komo_client::KomoClient) -> Result<
             }
         },
         Command::Worker { action } => orchestrate::worker(client, action).await,
+        Command::Bot { action } => bot_mail::bot(client, action).await,
         Command::Context { action } => orchestrate::context(client, action).await,
         Command::Automation { action } => orchestrate::automation(client, action).await,
         Command::LookAround { action } => orchestrate::look_around(client, action).await,

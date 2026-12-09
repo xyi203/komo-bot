@@ -12,6 +12,7 @@
 //! [`durable::sessions::lifecycle::boot`] 负责，后台循环在 [`durable::background`]。
 
 pub(crate) mod background_runs;
+pub(crate) mod bot_messages;
 pub(crate) mod bots;
 pub mod changes;
 pub mod cron_watch;

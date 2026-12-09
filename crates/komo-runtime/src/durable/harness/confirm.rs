@@ -12,13 +12,16 @@ use super::orchestration::monitor::{MONITOR_END_ENTRY, MONITOR_EVENT_ENTRY};
 use crate::durable::error::TaskError;
 use crate::durable::runtime::TaskRuntime;
 
-/// 不是人打的字起的 Run。`cron.input` 是 gateway 的 kind，这里只认名字。
-const UNATTENDED_INPUTS: [&str; 5] = [
+/// 不是人打的字起的 Run。`cron.input` 是 gateway 的 kind，这里只认名字。别的 bot 发来的提问、交办与答复
+/// （`docs/redesign-bots.md` §3.3）起的轮次也不是主人说的。
+const UNATTENDED_INPUTS: [&str; 7] = [
     "cron.input",
     super::orchestration::automation::AUTOMATION_FIRE_ENTRY,
     MONITOR_EVENT_ENTRY,
     MONITOR_END_ENTRY,
     TASK_RESULT_ENTRY,
+    komo_kernel::protocol::http::BOT_MESSAGE_ENTRY,
+    komo_kernel::protocol::http::BOT_REPLY_ENTRY,
 ];
 
 /// 这种输入 entry 起的 Run 是不是触发器起的（不是人打的字）。与 [`attended`] 同一张表。

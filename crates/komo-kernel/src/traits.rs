@@ -339,6 +339,10 @@ pub trait ItemRepo: Send + Sync {
     /// 记下 / 清掉（`None`）绑定。**不升事项的版本**：绑定不进注入行，网页上绑一段支线不该让正在编辑
     /// 的人撞上版本冲突（同定时那几列）。事项不存在 [`RepoError::NotFound`]。
     async fn set_chat(&self, id: &ItemId, chat: Option<String>) -> Result<(), RepoError>;
+
+    /// 换负责人（`docs/redesign-bots.md` §4）：某个 bot 的 id，`None` = 主人。同 [`Self::set_chat`]，**不升版**。
+    /// 事项不存在 [`RepoError::NotFound`]。
+    async fn set_assignee(&self, id: &ItemId, assignee: Option<String>) -> Result<(), RepoError>;
 }
 
 // ---------------------------------------------------------------- 模型

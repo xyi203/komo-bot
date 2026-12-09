@@ -201,6 +201,12 @@ async fn tidy_up_set(
     Json(request): Json<TidyUpSetRequest>,
 ) -> ApiResult<Json<CommandReply>> {
     let state = &api.state;
+    crate::service::bot_messages::refuse_if_bot_turn(
+        state,
+        request.caller.as_ref(),
+        "改整理的设置",
+    )
+    .await?;
     let snapshot = state.snapshot();
     let profile = match request
         .agent
@@ -409,6 +415,12 @@ async fn require_evidence(
     caller: Option<&komo_kernel::protocol::http::CallerIdentity>,
     verb: &str,
 ) -> ApiResult<()> {
+    let what = if verb.ends_with("remove") {
+        "删 automation"
+    } else {
+        "建 automation"
+    };
+    crate::service::bot_messages::refuse_if_bot_turn(state, caller, what).await?;
     let (session, run) = match caller {
         Some(identity) => (Some(identity.session.clone()), Some(identity.run.clone())),
         None => (None, None),

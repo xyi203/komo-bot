@@ -111,7 +111,7 @@ impl Identity {
         })
     }
 
-    fn require(what: &str) -> Result<Identity, String> {
+    pub(crate) fn require(what: &str) -> Result<Identity, String> {
         Identity::from_env().ok_or_else(|| {
             format!(
                 "{what} 只能在 komo 起的那一轮的 shell 里跑（要有 KOMO_SESSION / KOMO_RUN）；\
@@ -120,7 +120,12 @@ impl Identity {
         })
     }
 
-    fn caller(&self) -> CallerIdentity {
+    /// 在 Run 里就带上身份（改设置的命令据此拒掉别的 bot 起的轮次），终端里是 `None`。
+    pub fn ambient_caller() -> Option<CallerIdentity> {
+        Identity::from_env().map(|me| me.caller())
+    }
+
+    pub(crate) fn caller(&self) -> CallerIdentity {
         CallerIdentity {
             session: self.session.clone(),
             run: self.run.clone(),
@@ -147,7 +152,7 @@ fn render(reply: &CommandReply) -> String {
     }
 }
 
-fn read_prompt(what: &str) -> Result<String, String> {
+pub(crate) fn read_prompt(what: &str) -> Result<String, String> {
     let mut stdin = std::io::stdin();
     if stdin.is_terminal() {
         return Err(format!(
@@ -750,6 +755,7 @@ pub async fn look_around(client: &KomoClient, command: LookAroundCommand) -> Out
                     every,
                     weekdays_only,
                     focus,
+                    caller: Identity::ambient_caller(),
                 })
                 .await
                 .map_err(|e| e.to_string())?;

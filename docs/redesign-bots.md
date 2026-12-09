@@ -69,6 +69,13 @@ flowchart LR
 
 ## 3. bot 之间发消息（核心）
 
+> **已实现（2026-12，二三期）**，与下文的出入：
+> - 命令 `komo bot send / reply / inbox / list`（`crates/komo/src/bot_mail.rs`）；Gateway `POST /v1/bot-messages`、`POST /v1/bot-messages/{id}/reply`、`GET /v1/bot-messages`（inbox，要 Run 身份）、`GET /v1/bot-peers`、`GET /v1/bots/{id}/messages`（`service/bot_messages.rs`）。往来存在 Session 级 document `komo.bot_mail`（最多留 2000 条，消息 id `m<序号>`）。
+> - 投递：question / handoff 是收件 bot 主会话的 `bot.message` 输入（忙就排在下一轮）；status 是带 model 的 `bot.message` 写入，不起轮，进它下一轮上下文；答复是发件方那条 conversation 的 `bot.reply` 输入。**带 `--item` 也落主会话**（事项对话 D2 没做），handoff 带事项时负责人改成收件方。
+> - 护栏取 §8 建议值：深度 4 跳、每天 30 条（`bot.toml` 的 `bot_messages_per_day`，1–500）、有「答复轮只答复」（status 放行）。超深度时拒绝并给主人发推送（不是 Needs you 项）。bot 发起的轮次（首个输入是 `bot.message` / `bot.reply`）：写 `SOUL.md` / `MEMORY.md` 走 runtime 的无人值守拒绝；改整理、主动看看设置与建 / 删 automation 在 Gateway 拒（403）。「不能替主人发外部消息」没有单独做。
+> - 「接受其他 bot 的消息」= `accept_bot_messages`，「别的 bot 怎么看它」= `card`（一行、120 字内；空时 `komo bot list` 取 `SOUL.md` 第一句）。
+> - 界面：收件卡、发件行「已问 X：…」（内核把 `bot.sent` 投成不挂 run 的 `line.reply`）、bot 面板「最近往来」（默认收起）都有；答复到了是**后面那一轮开头的一张卡**，没挂到发件行下面，也没有只读往来视图与 ⌘K 搜消息。
+
 ### 3.1 三种消息
 
 | 类型 | 意思 | 收件方 | 回到发件方 |
@@ -116,6 +123,8 @@ komo bot list                       # 其他 bot：名字 + 「别的 bot 怎么
 - **Needs you 不放 bot 之间的消息**，只放需要主人的（提问、确认、超出护栏的链路）。
 
 ## 4. 事项：加负责人，可转交
+
+> **已实现（2026-12，二三期）**：`matters.assignee` 列（空 = 主人，存量全部归主人；幂等加列）；`POST /v1/matters/{id}/assignee`（`{assignee: "owner" | bot 名或 id, note?}`，204）；事项详情的「负责人」菜单；bot 面板「在做的事」只列 `assignee` 是这个 bot 的。没做的：新建时默认归发起的 bot（现在都归主人）、事项页按负责人分组与筛选、事项自己的对话。
 
 - 字段：`assignee` = `owner`（你）或某个 bot 的 id。新建时默认是发起的那个 bot；你在事项页手动建的默认是你。
 - **转交**：事项详情里一个「负责人」菜单。转给 bot = 给它发一条带 `--item` 的 handoff（唤醒它）；转给自己不唤醒任何 bot（同 Orca）。

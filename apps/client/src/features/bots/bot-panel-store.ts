@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 
 // bot 面板（docs/redesign-product.md §4.3）的开关与当前标签，照设置弹窗的 store：对话顶栏的按钮、旧的 `/bots/$id/settings` 地址都只管调这里。
 // 默认收起；换对话不关，同一个 bot 的几段对话之间来回切时面板留着。
-export const BOT_PANEL_TABS = ["overview", "memory", "settings", "usage"] as const;
+export const BOT_PANEL_TABS = ["overview", "memory", "settings", "usage", "runs"] as const;
 export type BotPanelTab = (typeof BOT_PANEL_TABS)[number];
 
 interface State {

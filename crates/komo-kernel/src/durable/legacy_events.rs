@@ -458,6 +458,11 @@ impl Projection {
                 origin,
                 task,
                 intervention,
+                // 后台投进来的种类与来源（`types::reply`）：形状不对就当没有，照普通的一句话显示。
+                kind: data_field(data, "kind"),
+                from: data_field(data, "from"),
+                receipt: data_field(data, "receipt"),
+                card: data_field(data, "card"),
             }),
         );
     }
@@ -941,6 +946,11 @@ fn shell_command(entry: &EntryRecord, text: &str) -> Option<ShellCommand> {
 
 fn data_str<'a>(entry: &'a EntryRecord, key: &str) -> Option<&'a str> {
     entry.data.as_ref()?.get(key)?.as_str()
+}
+
+/// `data` 里的一格按类型读出来；没有或形状不对都是 `None`。
+fn data_field<T: serde::de::DeserializeOwned>(data: Option<&Value>, key: &str) -> Option<T> {
+    serde_json::from_value(data?.get(key)?.clone()).ok()
 }
 
 fn assistant_text(message: &AssistantMessage) -> String {

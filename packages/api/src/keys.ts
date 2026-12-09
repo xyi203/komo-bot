@@ -49,4 +49,7 @@ export const keys = {
   runs: {
     diff: (run: string, index: number) => ["runs", run, "diff", index] as const,
   },
+  // 运行记录（看不见的后台会话）按 bot；每轮回执按会话
+  runRecords: (agent: string) => ["run-records", agent] as const,
+  runReceipts: (session: string) => ["run-receipts", session] as const,
 };

@@ -372,6 +372,10 @@ pub struct ExecutionConfig {
     /// 同上，worker（任务）会话用这个：worker 没人在等，阻塞跑久一点。
     #[serde(default = "default_worker_script_timeout_max_secs")]
     pub worker_script_timeout_max_secs: u64,
+    /// 后台运行的隐藏会话（每次主动看看、每次定时运行）保留几天，到期逻辑删除（`docs/redesign-product.md` §5）。
+    /// 0 = 不删。只管新建时带 `auto_delete` 的；存量迁移成隐藏的不删。
+    #[serde(default = "default_hidden_run_retention_days")]
+    pub hidden_run_retention_days: u32,
 }
 
 impl ExecutionConfig {
@@ -432,6 +436,12 @@ fn default_worker_script_timeout_max_secs() -> u64 {
     DEFAULT_WORKER_SCRIPT_TIMEOUT_MAX_SECS
 }
 
+pub const DEFAULT_HIDDEN_RUN_RETENTION_DAYS: u32 = 14;
+
+fn default_hidden_run_retention_days() -> u32 {
+    DEFAULT_HIDDEN_RUN_RETENTION_DAYS
+}
+
 fn default_detach_after_secs() -> u64 {
     DEFAULT_DETACH_AFTER_SECS
 }
@@ -457,6 +467,7 @@ impl Default for ExecutionConfig {
             decay_tail_bytes: DEFAULT_DECAY_TAIL_BYTES,
             script_timeout_max_secs: DEFAULT_SCRIPT_TIMEOUT_MAX_SECS,
             worker_script_timeout_max_secs: DEFAULT_WORKER_SCRIPT_TIMEOUT_MAX_SECS,
+            hidden_run_retention_days: DEFAULT_HIDDEN_RUN_RETENTION_DAYS,
         }
     }
 }

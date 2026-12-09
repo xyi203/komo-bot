@@ -19,6 +19,7 @@ import { m } from "@/paraglide/messages.js";
 import { BotAvatar } from "./bot-avatar";
 import { isBotPanelTab, setBotPanelTab, useBotPanel } from "./bot-panel-store";
 import { BotMemoryTab, BotSettingsTab } from "./bot-settings-page";
+import { RunRecordsTab } from "./run-records";
 
 /** 用量标签里能显示的数：只有当前打开的这段对话的（没有按 bot 聚合的接口）。 */
 export interface PanelUsage {
@@ -60,6 +61,9 @@ export function BotPanel({ bot, usage, onClose }: { bot: BotRow; usage?: PanelUs
           <TabsTrigger value="usage" className={tabClass}>
             {m.bot_panel_tab_usage()}
           </TabsTrigger>
+          <TabsTrigger value="runs" className={tabClass}>
+            {m.bg_runs_tab()}
+          </TabsTrigger>
         </TabsList>
         <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-8">
           <TabsContent value="overview">
@@ -73,6 +77,9 @@ export function BotPanel({ bot, usage, onClose }: { bot: BotRow; usage?: PanelUs
           </TabsContent>
           <TabsContent value="usage">
             <UsageTab usage={usage} botId={bot.id} />
+          </TabsContent>
+          <TabsContent value="runs">
+            <RunRecordsTab id={bot.id} />
           </TabsContent>
         </div>
       </Tabs>

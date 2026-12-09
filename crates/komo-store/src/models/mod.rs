@@ -30,6 +30,7 @@ pub mod memory_item;
 pub mod memory_terms;
 pub mod memory_vector;
 pub mod push_subscription;
+pub mod run_receipt;
 pub mod session_kind;
 pub mod suggestion;
 
@@ -47,6 +48,7 @@ pub use memory_item::MemoryItemRow;
 pub use memory_terms::MemoryTermsRow;
 pub use memory_vector::MemoryVectorRow;
 pub use push_subscription::PushSubscriptionRow;
+pub use run_receipt::RunReceiptRow;
 pub use session_kind::SessionKind;
 pub use suggestion::SuggestionRow;
 
@@ -123,6 +125,7 @@ pub const TABLES: &[TableSpec] = &[
     suggestion::SPEC,
     bot_document::SPEC,
     bot_document_revision::SPEC,
+    run_receipt::SPEC,
 ];
 
 /// 索引由 store 自己建（见模块头），新文件与旧文件走同一条路。
@@ -142,6 +145,7 @@ pub const INDEXES: &[&str] = &[
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "bot_documents_key" ON "bot_documents" ("scope", "bot_id", "path")"#,
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "bot_document_revisions_doc" ON "bot_document_revisions" ("document_id", "revision")"#,
     r#"CREATE INDEX IF NOT EXISTS "bot_document_revisions_session" ON "bot_document_revisions" ("session_id")"#,
+    r#"CREATE INDEX IF NOT EXISTS "run_receipts_session" ON "run_receipts" ("session_id")"#,
 ];
 
 /// 交给 `Db::builder().models(..)` 的模型集合。
@@ -162,6 +166,7 @@ pub fn model_set() -> toasty::ModelSet {
         SuggestionRow,
         BotDocumentRow,
         BotDocumentRevisionRow,
+        RunReceiptRow,
     )
 }
 

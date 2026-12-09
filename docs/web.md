@@ -12,6 +12,8 @@ TUI 与聊天渠道之外的第三个入口，给电脑上的长会话用，之�
 
 ## 2. 布局
 
+> **2026-12-10 起（docs/redesign-product.md §10「一」第一期）**：侧栏是 bot / 对话树（`sidebar.tsx`，只有一个 bot 时平铺主对话与它派出去的 worker；主动看看、watchdog 等没有主人消息的会话不列），底部只留定时与设置，目标入口去掉（bot 面板「在做的事 · 全部」进 `/goals`）。右栏的活动面板换成 bot 面板（`features/bots/bot-panel.tsx`，见 §20）。窄屏底部标签栏是对话、定时、设置三个，「对话」是铺满一屏的侧栏（`Sidebar full`），`bot-column.tsx` 已删。
+
 > **2026-12-09 起（照 Grok 改版）**：`apps/client/src/features/layout/`（`app-shell.tsx` 外壳、`sidebar.tsx` 侧栏、`settings-problem.ts` 设置入口的提醒点、`tab-bar.tsx` 窄屏底部标签栏、`paths.ts` 地址归属）。宽屏是浅灰底上 260 宽的侧栏（komo 标志、胶囊搜索框 ⌘K、Bots 小标题带加号与 bot 行、定时、目标，底部设置）加一块圆角近白的主区卡片，各页一样；图标栏 `rail.tsx` 与宽屏的 bot 列已删（窄屏 `/bots` 仍用 `bot-column.tsx` 铺满）。窄屏的底部标签栏是 Bots、定时、目标、搜索、设置。颜色、圆角见 `DESIGN.md`。下面这段是改版前的记录。
 >
 > 旧：`apps/client/src/features/layout/`（`app-shell.tsx` 外壳、`rail.tsx` 图标栏、`paths.ts` 哪些地址算对话页）、`features/chats/chat-column.tsx`（对话列）；对话页在 `features/session/`。
@@ -106,6 +108,8 @@ TUI 与聊天渠道之外的第三个入口，给电脑上的长会话用，之�
   - 没做：悬停浮出对比、左右对比与换行切换、语法高亮、在侧栏预览或用本机应用打开文件；产出（模型用 `present` 显式交付的文件）也还没有。
 
 ## 5. 输入框
+
+> **2026-12-10 起**：加号只管添加附件；模型与推理强度挪到对话顶栏的模型胶囊（`features/session/model-chip.tsx`，选择存在 `features/composer/model-choice.ts`，支线对话发送时带上）；上下文占用从顶栏挪到输入框下方一行脚，到 80% 变提醒色。下面是之前的记录。
 
 > 新版：`features/composer/`（`composer.tsx` 输入框与加号菜单、上下文环，`use-send.ts` 发送 / 重试 / 停止，`use-attachments.ts` 附件，`context-usage.ts` 上下文占用）；消息里的附件在 `features/conversation/attachments.tsx`。
 
@@ -313,6 +317,8 @@ C1 的原则是行为以本文为准、只搬不改、只修 bug；下面是有�
 
 ## 18. 手机与 PWA
 
+> **2026-12-10 起**：底部标签栏是对话、定时、设置三个（`tab-bar.tsx`；搜索在「对话」页顶上的搜索框，目标从 bot 面板进）；`/bots` 在窄屏铺满侧栏的 bot / 对话树；bot 面板在窄屏盖满整屏、从右滑入。下面是 5d 时的记录。
+
 > 5d（2026-11-14）网页侧。代码：`features/layout/`（`app-shell.tsx`、`tab-bar.tsx`、`paths.ts`）、`routes/_app/chats.index.tsx`、`lib/{viewport,pwa,push}.ts`、`features/settings/sections/push-row.tsx`、`public/{manifest.webmanifest,sw.js,icon.svg,icon-1024.png}`、`routes/__root.tsx` 的 `head`；接口在 `packages/api/src/push.ts`，类型在 `packages/protocol/src/push.ts`（手写，不在 `generated/`）。**没编译、没在手机或浏览器里点过**（全部步骤做完后统一做）。推送的服务端（VAPID、存订阅、发送）是之后另一步，这里只按下面的接口形状写网页侧。
 
 **单栏布局**。断点 ≤ 900（Tailwind 变体 `narrow:`，定义在 `styles.css`；脚本里用 `useNarrow()`，同一个值在 `lib/hooks.ts` 的 `NARROW_QUERY`，要改两处一起改）。>900 的宽屏布局原样不动。
@@ -375,6 +381,14 @@ C1 的原则是行为以本文为准、只搬不改、只修 bug；下面是有�
 **没验证**：整套登录没有对真实的 Pocket ID 走过；登录页、关于里的账号与设备、401 回登录页、SSE 重连前的核对都没在浏览器里点过；桌面壳里的行为照 `apps/desktop/src/shared/api.ts` 的接口写，没在壳里跑过。iOS 上「添加到主屏幕」的应用与 Safari 登录状态分开，是否顺畅未验证。
 
 ## 20. Bots 主页（`docs/lean.md` §9.7，2026-12-06）
+
+> **2026-12-10 起（第一期改版，docs/redesign-product.md §4、§5、§10「一」）**：
+> - **bot 面板**取代活动面板与 bot 设置页（`bot-panel.tsx`，开关状态在 `bot-panel-store.ts`）：对话顶栏的 bot 按钮打开，默认收起；四个标签——概况（需要你 → 在做的事 → 定时，内置的主动看看与整理合成一行带「现在看」 → 最近整理，空块不画）、记忆（SOUL / MEMORY、按需文件、搜 Hindsight，原设置页的内容）、设置（定义、主动看看、删除）、用量（这段对话的上下文与本轮已花；按 bot / 7 天 / 缓存命中要等用量接口）。`/bots/$id/settings` 改为打开面板的设置标签。`activity-panel.tsx`、`bot-column.tsx` 已删。
+> - **顶栏**浮在正文上：bot 名胶囊（状态点、对话名）+ 模型胶囊 + 右边等待中与 bot 面板按钮（见 `DESIGN.md`「会话顶栏」）。
+> - **主对话末尾**放待处理卡片（`features/session/pending-cards.tsx`）：事项里在等你的问题（`AskCard` 就地答复）、主动看看的待处理建议（采纳 / 不用了）。
+> - **空会话**只有 bot 头像与「有什么要我做的？」，不放起手胶囊（按 SOUL.md 生成开场白要等后端接口）。
+> - **定时页**按 bot 分组，主人建的在前，内置的每个 bot 一行，时间写人话、不露 cron 与 id；主人建的定时用各 bot 的 `/activity` 认领。
+> - 下面各条凡与上面冲突的（活动面板、设置页、实底顶栏、常用操作胶囊、Bots 标签）以上面为准。
 
 > 代码：`apps/client/src/features/bots/`（`bot-column.tsx` 列表、`bot-page.tsx` 主会话页、`activity-panel.tsx` 活动面板、`bot-settings-page.tsx` 设置、`new-bot-dialog.tsx` 新建）；路由 `routes/_app/bots/`；会话页仍是 `features/session/session-page.tsx`。
 

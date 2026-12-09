@@ -1245,5 +1245,6 @@
   "owner_timezone_desc": "Used for look-around times, Tidy-up's \"today\", and new automations without a time zone",
   "owner_timezone_desc_system": "Not set; following the system time zone ({zone}). Used for look-around times, Tidy-up's \"today\", and new automations",
   "owner_timezone_save": "Save",
-  "owner_timezone_follow_system": "Follow system"
+  "owner_timezone_follow_system": "Follow system",
+  "automation_look_work_hours": "Weekdays 9:00, 13:00 & 18:00"
 }

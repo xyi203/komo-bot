@@ -81,9 +81,11 @@ pub enum LookAroundFrequency {
     FourHours,
     #[serde(rename = "2h")]
     TwoHours,
-    #[default]
     TwiceDaily,
     Mornings,
+    /// 主人时区的工作日 9:00、13:00、18:00（2026-12 起的默认；`weekdays_only` 对它不起作用）。
+    #[default]
+    WorkHours,
 }
 
 impl LookAroundFrequency {
@@ -93,6 +95,7 @@ impl LookAroundFrequency {
             LookAroundFrequency::TwoHours => "2h",
             LookAroundFrequency::TwiceDaily => "twice-daily",
             LookAroundFrequency::Mornings => "mornings",
+            LookAroundFrequency::WorkHours => "work-hours",
         }
     }
 
@@ -102,12 +105,18 @@ impl LookAroundFrequency {
             "2h" | "every-2h" => Some(LookAroundFrequency::TwoHours),
             "twice-daily" => Some(LookAroundFrequency::TwiceDaily),
             "mornings" => Some(LookAroundFrequency::Mornings),
+            "work-hours" => Some(LookAroundFrequency::WorkHours),
             _ => None,
         }
     }
 
     pub fn is_twice_daily(&self) -> bool {
         matches!(self, LookAroundFrequency::TwiceDaily)
+    }
+
+    /// 是默认值（不写进 bot.toml）。
+    pub fn is_default(&self) -> bool {
+        *self == LookAroundFrequency::default()
     }
 
     pub fn cron_expr(self, weekdays_only: bool) -> &'static str {
@@ -120,6 +129,7 @@ impl LookAroundFrequency {
             (LookAroundFrequency::TwiceDaily, true) => "0 9,18 * * 1-5",
             (LookAroundFrequency::Mornings, false) => "0 9 * * *",
             (LookAroundFrequency::Mornings, true) => "0 9 * * 1-5",
+            (LookAroundFrequency::WorkHours, _) => "0 9,13,18 * * 1-5",
         }
     }
 }
@@ -128,7 +138,7 @@ impl LookAroundFrequency {
 pub struct LookAroundConfig {
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub enabled: bool,
-    #[serde(default, skip_serializing_if = "LookAroundFrequency::is_twice_daily")]
+    #[serde(default, skip_serializing_if = "LookAroundFrequency::is_default")]
     pub every: LookAroundFrequency,
     #[serde(default, skip_serializing_if = "is_false")]
     pub weekdays_only: bool,

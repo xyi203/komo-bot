@@ -1239,5 +1239,6 @@
   "owner_timezone_desc": "主动看看的时刻、整理的「今天」、新建定时不给时区时都按它算",
   "owner_timezone_desc_system": "没设，跟着系统时区（{zone}）；主动看看的时刻、整理的「今天」、新建定时都按它算",
   "owner_timezone_save": "保存",
-  "owner_timezone_follow_system": "跟随系统"
+  "owner_timezone_follow_system": "跟随系统",
+  "automation_look_work_hours": "工作日 9:00、13:00、18:00"
 }

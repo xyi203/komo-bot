@@ -269,6 +269,7 @@ function ProactiveSection({ detail }: { detail: BotDetail }) {
               title={<label htmlFor="la-every">{m.automation_look_every()}</label>}
               control={
                 <NativeSelect id="la-every" value={every} onChange={(event) => setEvery(event.target.value as LookAroundFrequency)}>
+                  <option value="work-hours">{m.automation_look_work_hours()}</option>
                   <option value="2h">{m.automation_look_2h()}</option>
                   <option value="4h">{m.automation_look_4h()}</option>
                   <option value="twice-daily">{m.automation_look_twice_daily()}</option>

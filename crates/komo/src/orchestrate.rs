@@ -678,7 +678,7 @@ pub async fn automation(client: &KomoClient, command: AutomationCommand) -> Outc
 
 #[derive(Subcommand)]
 pub enum LookAroundCommand {
-    /// 设置某个 Agent 的「主动看看」：开关、频率（4h|2h|twice-daily|mornings）、仅工作日、关注点。
+    /// 设置某个 Agent 的「主动看看」：开关、频率（4h|2h|twice-daily|mornings|work-hours）、仅工作日、关注点。
     Set {
         /// 哪个 bot（uuid、uuid 前缀或名字）；省略用默认 bot。
         #[arg(long, alias = "bot")]
@@ -689,8 +689,8 @@ pub enum LookAroundCommand {
         /// 关闭主动看看。
         #[arg(long, conflicts_with = "on")]
         off: bool,
-        /// 频率：4h / 2h / twice-daily / mornings。
-        #[arg(long, value_name = "4h|2h|twice-daily|mornings")]
+        /// 频率：4h / 2h / twice-daily / mornings / work-hours（默认：工作日 9、13、18 点）。
+        #[arg(long, value_name = "4h|2h|twice-daily|mornings|work-hours")]
         every: Option<String>,
         /// 只在工作日（周一到周五）跑。
         #[arg(long, conflicts_with = "every_day")]
@@ -724,7 +724,9 @@ pub async fn look_around(client: &KomoClient, command: LookAroundCommand) -> Out
             };
             let every = match every {
                 Some(raw) => Some(LookAroundFrequency::parse(&raw).ok_or_else(|| {
-                    format!("--every `{raw}` 看不懂：只支持 4h、2h、twice-daily、mornings")
+                    format!(
+                        "--every `{raw}` 看不懂：只支持 4h、2h、twice-daily、mornings、work-hours"
+                    )
                 })?),
                 None => None,
             };

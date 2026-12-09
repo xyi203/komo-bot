@@ -146,7 +146,7 @@ token、上下文占用、工具调用这些 harness 看得见的东西一律显
 
 实现（2026-12，二三期）：
 
-- **用量行 `in 0` / `context 0`**：中转在 Anthropic 的 `message_delta`、或 Chat 流的后续帧里补了全 0 的 usage，原先「以后到的为准」把 `message_start` 报的真数盖成 0。现在各字段合并取较大值、没报不动（`komo-llm` `model_stream::merge_reported`）；在线状态读到 0 的输入当未知（`prompt_tokens`）；用量行里没报的缓存读 / 写写「unknown」。
+- **用量行 `in 0` / `context 0`**：中转在 Anthropic 的 `message_delta`、或 Chat 流的后续帧里补了全 0 的 usage，原先「以后到的为准」把 `message_start` 报的真数盖成 0。现在各字段合并取较大值、没报不动（`komo-llm` `model_stream::merge_reported`）；在线状态读到 0 的输入当未知（`prompt_tokens`）；用量行里没报的缓存读 / 写写「unknown」。集成实测时抓包确认了另一种来源：magpie 的 Responses 接口对带工具调用的回复，在 `response.completed` 里报全 0 的 usage；现在输入、输出都是 0 的整组 usage 记成未知（`model_stream::unless_all_zero`，chat / responses / anthropic 三处都接上），用量行里这一轮到此为止没报的输入、输出也写「unknown」，不再写 `in 0` / `out 0`。
 - **worker 预算**：`[compaction] worker_max_context_tokens`（默认 150k，0 = 跟主会话一样），见 `komo_bot.md` §6。
 - **主动看看**：
   - 预检在 cron 调度器里（`CronTarget::precheck`，只对 `look-around:` 的 Job），不调模型：事项、这个 bot 的 worker、主人建的定时、工作目录 git 的 HEAD 与 status，再加上主人时区的日期，算一个指纹；和上次真跑时一样就跳过这一槽，触发记录写 `skipped`「预检：…」。
@@ -196,7 +196,7 @@ token、上下文占用、工具调用这些 harness 看得见的东西一律显
 遗留（四个分支交回时写明没做的，集成时未补）：
 
 - 后台结果（W1）：侧栏仍按标题 `HIDDEN_TITLES` 藏会话，没换成看 `hidden` 字段；watchdog 新建的会话没标 `hidden`（存量已迁）；撤销整理时，整理前不存在的主题文档会被写回空内容而不是删掉。
-- 用量与效率（W2）：`in 0` 的原因是推断（中转后续帧补全 0 的 usage），改成取各帧较大值，未抓包核实；没设主人时区时新建定时仍按 UTC；以前显式选过「每天两次」、但 `bot.toml` 没写 `every` 的，也被换成工作日三次。
+- 用量与效率（W2）：`in 0` 已抓包核实（magpie Responses 对带工具调用的回复报全 0 usage），这类轮次的用量现在记成未知，`/v1/usage` 里这些轮不计 token，所以按天 / 按会话的合计会偏少；没设主人时区时新建定时仍按 UTC；以前显式选过「每天两次」、但 `bot.toml` 没写 `every` 的，也被换成工作日三次。
 - 多对话与模板（W3）：起手只按 SOUL.md 生成，不能在设置里手配；开场白缓存只在内存，Gateway 重启后重新问一次模型。
 - bot 来往与负责人（W4，见 `redesign-bots.md` §3、§4）：带 `--item` 的消息仍落主会话（事项对话没做）；答复卡不挂在发件那行下面；没有只读的往来视图，⌘K 不搜 bot 消息；新建事项默认归主人而不是发起的 bot；事项页不按负责人分组与筛选。
 

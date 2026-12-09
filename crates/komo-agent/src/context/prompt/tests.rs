@@ -9,6 +9,7 @@ fn build(workspace: &Path, project_files: &[ProjectFile], skills_dirs: &[String]
     sections(
         workspace,
         false,
+        false,
         project_files,
         skills_dirs,
         Path::new("/home/yi/.komo/bots/assistant"),
@@ -34,16 +35,16 @@ fn the_lean_base_carries_no_tool_rules_or_server_lines() {
     }
 }
 
-/// 验收：lean `base`（带两个 skills 目录）小于 400 token（字节 / 4，与压缩的估价同一把尺子）。
+/// 验收：lean `base`（含 SOUL/MEMORY 维护规则与 skills 目录）保持紧凑，小于 650 token（字节 / 4）。
 #[test]
-fn the_lean_base_stays_under_400_tokens() {
+fn the_lean_base_stays_under_650_tokens() {
     let base = build(
         Path::new("/home/yi/work/komo"),
         &[],
         &["/home/yi/.komo/skills".to_string()],
     );
     let tokens = komo_kernel::compaction::estimate_tokens(&base);
-    assert!(tokens < 400, "{tokens} token：{base}");
+    assert!(tokens < 650, "{tokens} token：{base}");
     // 段快照：命令表与行为约定都在。
     for needle in [
         "工具只有一个：codemode",
@@ -53,8 +54,10 @@ fn the_lean_base_stays_under_400_tokens() {
         "komo monitor start",
         "komo memory recall",
         "komo context show / drop / replace",
-        "/home/yi/.komo/bots/assistant：SOUL.md 是你的身份",
-        "komo memory forget",
+        "/home/yi/.komo/bots/assistant/SOUL.md：说明你是谁",
+        "/home/yi/.komo/bots/assistant/MEMORY.md：一行一事",
+        "/home/yi/.komo/bots/assistant/memory/<主题>.md",
+        "komo memory forget --fact",
         "NO_REPLY",
         "完整内容在给出的路径里",
         "每轮之后 komo 追加一行用量",

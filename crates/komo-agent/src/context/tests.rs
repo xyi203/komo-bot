@@ -15,6 +15,7 @@ fn input() -> ContextInput {
         soul_file: None,
         memory_file: None,
         background_task: false,
+        look_around: false,
     }
 }
 
@@ -178,7 +179,14 @@ fn the_memory_file_is_a_section_after_project_and_empty_ones_are_skipped() {
         memory.ends_with("2026-12-01 总是用中文回复\n2026-11-20 部署在 homelab"),
         "{memory}"
     );
-    assert!(sections[0].1.contains("/tmp/bot：SOUL.md 是你的身份"));
+    assert!(sections[0].1.contains("/tmp/bot/SOUL.md：说明你是谁"));
+    assert!(sections[0].1.contains("/tmp/bot/MEMORY.md：一行一事"));
+    assert!(sections[0].1.contains("/tmp/bot/memory/<主题>.md"));
+    assert!(sections[0].1.contains("只有主人要求时才改"));
+    assert!(sections[0].1.contains("不存密钥"));
+    assert!(sections[0].1.contains("不存工作状态"));
+    assert!(sections[0].1.contains("只存学到的东西"));
+    assert!(sections[0].1.contains("komo memory forget --fact"));
 
     for blank in [None, Some(String::new()), Some("  \n".into())] {
         let keys: Vec<String> = system_sections(&ContextInput {
@@ -189,5 +197,26 @@ fn the_memory_file_is_a_section_after_project_and_empty_ones_are_skipped() {
         .map(|(key, _)| key)
         .collect();
         assert_eq!(keys, ["base"]);
+    }
+}
+
+/// look-around 只读巡检的提示里不带 `SOUL.md` / `MEMORY.md` 的维护规则和 `forget` 命令。
+#[test]
+fn a_look_around_prompt_omits_bot_file_maintenance_rules() {
+    let sections = system_sections(&ContextInput {
+        look_around: true,
+        soul_file: Some("你是助手。".into()),
+        memory_file: Some("2026-12-01 用 pnpm\n".into()),
+        ..input()
+    });
+    let base = &sections[0].1;
+    assert!(base.contains("当前只读，不要修改"), "{base}");
+    for omitted in [
+        "komo memory forget",
+        "只有主人要求时才改",
+        "已有文件用 edit",
+        "一行一事",
+    ] {
+        assert!(!base.contains(omitted), "{omitted}：{base}");
     }
 }

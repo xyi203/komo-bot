@@ -267,7 +267,7 @@ pub(crate) async fn forgetting_agent(
     let resolved = hooks::resolve(state, storage, conversation, snapshot)
         .await
         .map_err(|error| OperationError::invalid(error.to_string()))?;
-    if resolved.is_task() {
+    if resolved.is_task() || resolved.is_look_around() {
         return Err(OperationError::invalid(WORKER_FORGET_DENIED));
     }
     Ok(resolved.agent_id)

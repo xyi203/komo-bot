@@ -37,20 +37,20 @@ pub(super) fn run_roots(
     session: &SessionId,
     cwd: PathBuf,
     skill_dirs: &[PathBuf],
-    bot_dir: Option<PathBuf>,
+    bot_dir: Option<(PathBuf, bool)>,
 ) -> Vec<WorkspaceRoot> {
     let mut roots = vec![WorkspaceRoot {
         path: cwd,
         writable: true,
         label: "workspace".into(),
     }];
-    // `{bot_dir}`（`SOUL.md`、`MEMORY.md`、`memory/`）：主会话在正常对话里直接写，所以可写；`workspace-write`
-    // 档的 bwrap 只绑可写根，不列在这里就写不进去。`read-only` 档和 worker 的调用方不给（记忆归 bot，
-    // worker 只读，`docs/lean.md` §7.9；`full` 档没有写保护，靠提示和 `komo memory forget` 的拒绝兜住）。
-    if let Some(dir) = bot_dir {
+    // `{bot_dir}`（`SOUL.md`、`MEMORY.md`、`memory/`）：主会话在正常对话里直接写，所以可写；
+    // worker、`look-around` 和 `read-only` 档标成只读（`writable: false`），`edit` 与
+    // `bwrap` 据此拒绝修改（`docs/lean.md` §7.9）。
+    if let Some((dir, writable)) = bot_dir {
         roots.push(WorkspaceRoot {
             path: paths::real_root(&dir),
-            writable: true,
+            writable,
             label: "bot".into(),
         });
     }
@@ -109,20 +109,20 @@ pub(crate) fn build(
     let cwd = resolved.workspace.clone();
     let skills = state.skills.read().expect("skills 注册表");
     let skill_dirs = skills.dirs().to_vec();
-    // bwrap 只绑存在的目录：第一次用之前建出来。
-    let bot_dir = (!resolved.profile.sandbox.is_read_only() && !resolved.is_task()).then(|| {
-        let dir = crate::bot_files::bot_dir_of(&config, &resolved.agent_id);
-        if let Err(error) = std::fs::create_dir_all(&dir) {
-            tracing::warn!(%error, dir = %dir.display(), "建不了 {{bot_dir}}");
-        }
-        dir
-    });
+    let look_around = resolved.is_look_around();
+    let writable_bot_dir =
+        !resolved.profile.sandbox.is_read_only() && !resolved.is_task() && !look_around;
+    // bwrap 只绑存在的目录：主会话第一次用之前建出来；worker / look-around / read-only 标为只读根。
+    let bot_dir_path = crate::bot_files::bot_dir_of(&config, &resolved.agent_id);
+    if writable_bot_dir && let Err(error) = std::fs::create_dir_all(&bot_dir_path) {
+        tracing::warn!(%error, dir = %bot_dir_path.display(), "建不了 {{bot_dir}}");
+    }
     let roots = run_roots(
         Some(sessions_dir),
         session,
         cwd.clone(),
         &skill_dirs,
-        bot_dir,
+        Some((bot_dir_path, writable_bot_dir)),
     );
 
     // `artifact://` 的挂载点：会话根来自这个 Session。
@@ -132,7 +132,6 @@ pub(crate) fn build(
     };
     drop(skills);
 
-    let look_around = resolved.is_look_around();
     let sandbox = if look_around {
         komo_kernel::types::agent::SandboxMode::ReadOnly
     } else {

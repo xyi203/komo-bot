@@ -41,6 +41,8 @@ pub struct ContextInput {
     /// 这是 `task` / `worker` 派出的 fresh 任务会话：`base` 段末尾补 [`TASK_MODE_BLOCK`]（中途没人能回答）。
     /// fork 任务不走这里，它沿用父的段。
     pub background_task: bool,
+    /// 这是「主动看看」（Look around）的只读定时巡检：不带写 `SOUL.md` / `MEMORY.md` 的维护规则。
+    pub look_around: bool,
 }
 
 /// 系统提示按段交回 `(key, 正文)`（新存储的 `komo.system` entry 按段名补丁，
@@ -50,6 +52,7 @@ pub fn system_sections(input: &ContextInput) -> Vec<(String, String)> {
     prompt::sections(
         &input.workspace,
         input.background_task,
+        input.look_around,
         &input.project_files,
         &input.skills_dirs,
         &input.bot_dir,
@@ -73,6 +76,11 @@ pub fn project_section(files: &[ProjectFile]) -> Option<String> {
 /// 会话里规范改过之后补在任务后面的那一块。
 pub fn project_update_block(files: &[ProjectFile]) -> String {
     prompt::project_update_block(files)
+}
+
+/// 从已渲染的 `soul` / `memory_file` 系统段里取出文件正文（去掉第一行标题）。
+pub fn file_section_body(section: &str) -> &str {
+    section.split_once('\n').map_or("", |(_, body)| body.trim())
 }
 
 #[cfg(test)]

@@ -197,22 +197,31 @@ fn writable_roots(ctx: &ToolContext) -> Vec<PathBuf> {
     }
 }
 
+fn read_only_roots(ctx: &ToolContext) -> Vec<PathBuf> {
+    ctx.roots
+        .iter()
+        .filter(|root| !root.writable && root.path.exists())
+        .map(|root| root.path.clone())
+        .collect()
+}
+
 /// 按沙箱档位拼出 `bwrap` 参数；返回 `None` 表示直接跑 shell（`full` 且无受保护路径）。
 fn bwrap_args(
     mode: SandboxMode,
     protected: &[PathBuf],
     writable_roots: &[PathBuf],
+    read_only_roots: &[PathBuf],
     ssh_dir: Option<&Path>,
     shell: &str,
     command: &str,
 ) -> Option<Vec<String>> {
     let mut args = match mode {
         SandboxMode::Full => {
-            if protected.is_empty() {
+            if protected.is_empty() && read_only_roots.is_empty() {
                 return None;
             }
             let mut args = vec!["--dev-bind".into(), "/".into(), "/".into()];
-            for path in protected {
+            for path in protected.iter().chain(read_only_roots) {
                 let path = path.display().to_string();
                 args.extend(["--ro-bind".into(), path.clone(), path]);
             }
@@ -235,7 +244,7 @@ fn bwrap_args(
                 let path = root.display().to_string();
                 args.extend(["--bind".into(), path.clone(), path]);
             }
-            for path in protected {
+            for path in protected.iter().chain(read_only_roots) {
                 let path = path.display().to_string();
                 args.extend(["--ro-bind".into(), path.clone(), path]);
             }
@@ -289,6 +298,7 @@ impl Sandbox {
         &self,
         mode: SandboxMode,
         writable_roots: &[PathBuf],
+        read_only_roots: &[PathBuf],
         shell: &str,
         command: &str,
     ) -> Option<(String, Vec<String>)> {
@@ -300,6 +310,7 @@ impl Sandbox {
             mode,
             &protected,
             writable_roots,
+            read_only_roots,
             ssh.as_deref(),
             shell,
             command,
@@ -391,7 +402,9 @@ impl BashTool {
         let (program, args) = self
             .sandbox
             .as_ref()
-            .and_then(|sandbox| sandbox.wrap(sandbox_mode, writable_roots, &self.shell, command))
+            .and_then(|sandbox| {
+                sandbox.wrap(sandbox_mode, writable_roots, &[], &self.shell, command)
+            })
             .unwrap_or_else(|| (self.shell.clone(), vec!["-c".into(), command.to_string()]));
         ChildSpec {
             program,
@@ -477,10 +490,13 @@ impl Tool for BashTool {
             .min(ctx.call_timeout);
 
         let roots = writable_roots(ctx);
+        let ro_roots = read_only_roots(ctx);
         let (program, child_args) = self
             .sandbox
             .as_ref()
-            .and_then(|sandbox| sandbox.wrap(ctx.sandbox, &roots, &self.shell, &args.command))
+            .and_then(|sandbox| {
+                sandbox.wrap(ctx.sandbox, &roots, &ro_roots, &self.shell, &args.command)
+            })
             .unwrap_or_else(|| (self.shell.clone(), vec!["-c".into(), args.command.clone()]));
         let spec = ChildSpec {
             program,
@@ -1472,6 +1488,7 @@ mod tests {
                 SandboxMode::Full,
                 &[],
                 &[ws.clone()],
+                &[],
                 None,
                 "/bin/bash",
                 "ls"
@@ -1479,10 +1496,15 @@ mod tests {
             None
         );
 
+        let bot = dir.path().join("bot");
+        std::fs::create_dir_all(&bot).unwrap();
+        let bot_s = bot.display().to_string();
+
         let full = bwrap_args(
             SandboxMode::Full,
             std::slice::from_ref(&protected),
             std::slice::from_ref(&ws),
+            std::slice::from_ref(&bot),
             Some(&ssh),
             "/bin/bash",
             "ls",
@@ -1497,6 +1519,9 @@ mod tests {
                 "--ro-bind",
                 &prot_s,
                 &prot_s,
+                "--ro-bind",
+                &bot_s,
+                &bot_s,
                 "--die-with-parent",
                 "--",
                 "/bin/bash",
@@ -1514,6 +1539,7 @@ mod tests {
                 PathBuf::from("/"),
                 PathBuf::from("/tmp"),
             ],
+            &[],
             Some(&ssh),
             "/bin/bash",
             "ls",
@@ -1549,6 +1575,7 @@ mod tests {
             SandboxMode::WorkspaceWrite,
             std::slice::from_ref(&protected),
             std::slice::from_ref(&ws),
+            &[],
             None,
             "/bin/bash",
             "ls",
@@ -1582,6 +1609,7 @@ mod tests {
             SandboxMode::ReadOnly,
             std::slice::from_ref(&protected),
             std::slice::from_ref(&ws),
+            &[],
             Some(&ssh),
             "/bin/bash",
             "ls",

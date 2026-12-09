@@ -13,6 +13,7 @@
 //! 钩子拿 `GatewayState` 的路径是 `StateSlot`（`assemble` 的断环）：槽没填之前被问到就干净地
 //! 失败（调度此刻也还是暂停的，不会被问到）。
 
+mod bot_files_sync;
 mod compaction;
 /// `!` 命令直跑（`shell.rs`）也要同一份执行环境与能力面。
 pub(crate) mod env;
@@ -129,7 +130,9 @@ impl AgentHooks for GatewayHooks {
         let config = state.snapshot();
         let core = state.core().map_err(|e| HookError::Failed(e.to_string()))?;
         let resolved = resolve(&state, &*core.storage, request.conversation, &config).await?;
-        Ok(recall::entries(&state, &resolved, request).await)
+        let mut drafts = bot_files_sync::entries(&state, &resolved, &request).await;
+        drafts.extend(recall::entries(&state, &resolved, request).await);
+        Ok(drafts)
     }
 
     /// 只要工具表：不召回记忆、不渲染系统段（默认实现会走完整的 `setup`）。

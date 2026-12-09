@@ -1,9 +1,12 @@
 //! `/v1/bots`（`docs/lean.md` §9.7、§9.8：主页 = bot）：bot 列表与状态、新建、设置。
 //! 每个 bot 的文档（`SOUL.md`、`MEMORY.md`、主题）在 [`super::documents`]。
+//! 删除是软删：`bots/<slug>` 改名成 `bots/.deleted-<slug>-<秒>`（`load_bots` 跳过点开头的目录），名下会话逻辑删除；
+//! aux.db 里的文档、Hindsight 里的记忆原样留着。
 //! 业务在 [`crate::service::bots`]；配置的改写写进 `{data}/bots/<slug>/bot.toml`，持同一把编辑锁并热重载。
 
 use axum::Json;
 use axum::extract::{Path, State};
+use axum::http::StatusCode;
 use komo_config::{
     BotPatch, bot_toml_path, create_bot_toml, edit_bot_toml_file, patch_bot_toml_text,
 };
@@ -131,4 +134,30 @@ pub async fn update(
     })
     .await?;
     Ok(Json(bots::detail(&api.state, &id).await?))
+}
+
+/// `DELETE /v1/bots/{id}`：软删。默认 bot、名下还有在跑工作的 bot 回 409。
+pub async fn delete(State(api): State<Api>, Path(id): Path<String>) -> ApiResult<StatusCode> {
+    let sessions = bots::sessions_to_close(&api.state, &id).await?;
+    let now = api.state.clock.now();
+    super::config::run_bot_edit(&api, |_, snapshot| {
+        if snapshot.agent.default_bot == id {
+            return Err(komo_config::EditError::InUse("默认 bot 不能删".into()));
+        }
+        let current = snapshot
+            .agent
+            .get(&id)
+            .ok_or_else(|| komo_config::EditError::NotFound(format!("bot `{id}`")))?;
+        let dir = current.bot_dir(&snapshot.start_only.data_dir);
+        let slug = dir.file_name().unwrap_or_default().to_string_lossy();
+        let target = dir.with_file_name(format!(".deleted-{slug}-{}", now.as_second()));
+        std::fs::rename(&dir, &target)
+            .map_err(|e| komo_config::EditError::Invalid(format!("移走 bot 目录失败：{e}")))
+    })
+    .await?;
+    let core = api.state.core()?;
+    for session in sessions {
+        core.delete_session(&session, false).await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
 }

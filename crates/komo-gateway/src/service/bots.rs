@@ -9,7 +9,8 @@ use std::collections::HashMap;
 
 use jiff::Timestamp;
 use komo_kernel::protocol::http::{
-    BotActivity, BotDetail, BotListResponse, BotRow, BotStatus, InterventionListQuery, TaskSource,
+    BotActivity, BotDetail, BotListResponse, BotRow, BotStatus, ErrorCode, InterventionListQuery,
+    TaskSource,
 };
 use komo_kernel::protocol::orchestrate::AutomationSummary;
 use komo_kernel::types::agent::{AgentProfile, MemoryMode, SandboxMode};
@@ -220,6 +221,30 @@ pub(crate) fn profile_of(state: &GatewayState, id: &str) -> OperationResult<Agen
         .get(id)
         .cloned()
         .ok_or_else(|| OperationError::not_found(format!("bot `{id}`")))
+}
+
+/// 删 bot 前的检查：存在、不是默认 bot、名下活着的会话都没有还在跑的工作。返回这些会话的 id，
+/// 目录移走之后逐个逻辑删除。
+pub(crate) async fn sessions_to_close(
+    state: &GatewayState,
+    id: &str,
+) -> OperationResult<Vec<String>> {
+    profile_of(state, id)?;
+    if state.snapshot().agent.default_bot == id {
+        return Err(OperationError::new(ErrorCode::Conflict, "默认 bot 不能删"));
+    }
+    let core = state.core()?;
+    let sessions = core.live_sessions_of(id).await?;
+    for session in &sessions {
+        if !core.work_remaining(&session.id).await?.is_empty() {
+            let title = session.title.as_deref().unwrap_or(&session.id);
+            return Err(OperationError::new(
+                ErrorCode::Conflict,
+                format!("会话「{title}」还有在跑的工作，等它结束或先停掉再删"),
+            ));
+        }
+    }
+    Ok(sessions.into_iter().map(|session| session.id).collect())
 }
 
 pub(crate) async fn detail(state: &GatewayState, id: &str) -> OperationResult<BotDetail> {

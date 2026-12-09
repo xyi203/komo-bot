@@ -3,7 +3,8 @@
 
 use komo_gateway::bot_files::{BotFiles, PROJECTION_HEADER};
 use komo_gateway::service::test_support::harness::{
-    DEFAULT_BOT_ID, FakeLlm, GatewayBuilder, Home, TestGateway, call_round, config_toml, text_round,
+    DEFAULT_BOT_ID, FakeLlm, GatewayBuilder, Home, TestGateway, call_round, config_toml,
+    text_round, wait_run,
 };
 use komo_gateway::service::test_support::{Gate, write_bot};
 use komo_kernel::types::ids::SessionId;
@@ -1110,4 +1111,93 @@ async fn a_session_reports_the_memory_each_run_changed_and_one_line_can_be_rever
         )
         .await;
     assert_eq!(status, 409, "撤销之后又改过：带旧 revision 的撤销被拒");
+}
+
+/// 删 bot 是软删：目录改名成 `.deleted-…` 不再加载，名下会话逻辑删除；默认 bot 与还有在跑工作的 bot 不让删。
+#[tokio::test]
+async fn deleting_a_bot_moves_its_directory_aside_and_closes_its_sessions() {
+    const LEDGER_ID: &str = "019a0000-0000-7000-8000-000000000002";
+    let config = config_toml("");
+    let home = Home::with_config(&config);
+    write_bot(
+        home.path(),
+        "ledger",
+        LEDGER_ID,
+        "ledger",
+        "main",
+        "tools = [\"gate\"]\n",
+    );
+    let gate = Gate::new();
+    home.install_tools(vec![gate.tool()]);
+    let llm = FakeLlm::new(vec![vec![
+        call_round(1, "c1", "gate", json!({})),
+        text_round(2, "好"),
+    ]]);
+    let gateway = home.start(llm).await;
+    let delete = |id: &str| {
+        let path = format!("/v1/bots/{id}");
+        let gateway = &gateway;
+        async move { gateway.request(reqwest::Method::DELETE, &path, None).await }
+    };
+
+    let (status, body) = delete(DEFAULT_BOT_ID).await;
+    assert_eq!(status, 409, "{body}");
+    let (status, _) = delete("ghost").await;
+    assert_eq!(status, 404);
+
+    let (_, list) = gateway.get_json("/v1/bots").await;
+    let session = list["bots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|bot| bot["id"] == LEDGER_ID)
+        .expect("ledger 在列表里")["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Run 停在 gate 里：拒绝，目录不动。
+    let run = gateway
+        .submit(&SessionId::from_raw(&session), "run-1", "跑一下")
+        .await
+        .run;
+    gate.wait_entered(1).await;
+    let (status, body) = delete(LEDGER_ID).await;
+    assert_eq!(status, 409, "{body}");
+    assert!(home.path().join("bots/ledger/bot.toml").exists());
+    gate.release();
+    wait_run(gateway.state(), &run).await;
+
+    let (status, body) = delete(LEDGER_ID).await;
+    assert_eq!(status, 204, "{body}");
+    assert!(!home.path().join("bots/ledger").exists());
+    let moved: Vec<String> = std::fs::read_dir(home.path().join("bots"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(".deleted-ledger-"))
+        .collect();
+    assert_eq!(moved.len(), 1, "{moved:?}");
+    assert!(
+        home.path()
+            .join("bots")
+            .join(&moved[0])
+            .join("bot.toml")
+            .exists()
+    );
+
+    let (_, list) = gateway.get_json("/v1/bots").await;
+    assert_eq!(ids(&list), [DEFAULT_BOT_ID]);
+    let (status, _) = gateway.get_json(&format!("/v1/bots/{LEDGER_ID}")).await;
+    assert_eq!(status, 404);
+    let record = gateway
+        .state()
+        .core()
+        .unwrap()
+        .session(&session)
+        .await
+        .unwrap();
+    assert_eq!(
+        record.lifecycle,
+        komo_kernel::durable::SessionLifecycle::Deleted
+    );
 }

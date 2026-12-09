@@ -1021,7 +1021,7 @@
   "goal_wake_worker": "worker #{id}",
   "goal_wake_monitor": "监听 #{id}",
   "suggestions_accept": "采纳",
-  "suggestions_dismiss": "忽略",
+  "suggestions_dismiss": "不用了",
   "suggestions_busy": "处理中……",
   "suggestions_error": "操作失败：{message}",
   "suggestions_accepted": "已发进主对话",
@@ -1240,5 +1240,7 @@
   "bot_panel_usage_note": "按 bot、近 7 天、缓存命中的用量要等 Gateway 加用量接口（二期）；现在只显示这段对话的数。",
   "cron_every_hours": "每 {n} 小时",
   "chat_model_main_hint": "这个 bot 的模型；点开 bot 面板的设置去改",
-  "chat_model_pick": "模型：{model}，点开换一个"
+  "chat_model_pick": "模型：{model}，点开换一个",
+  "chat_pending_ask": "在等你回答 · {title}",
+  "chat_pending_suggestion": "主动看看的建议"
 }

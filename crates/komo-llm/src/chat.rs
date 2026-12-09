@@ -515,7 +515,7 @@ impl ChatAssembled {
             text: (!self.text.is_empty()).then_some(self.text),
             tool_calls,
             provider_blocks: Some(Value::Object(message)),
-            usage: self.usage,
+            usage: crate::model_stream::unless_all_zero(self.usage),
             truncated,
         })
     }

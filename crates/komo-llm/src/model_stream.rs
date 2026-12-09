@@ -475,6 +475,18 @@ pub fn merge_reported(acc: &mut Option<u64>, reported: Option<u64>) {
     }
 }
 
+/// 一次请求最终的用量里输入和输出都是 0（或没报）= provider 其实没报：真的请求至少有输入。
+/// 中转会这样报（2026-12 实测 magpie 的 Responses 接口，带工具调用的回复 `response.completed`
+/// 里 usage 全是 0），记成未知，不记成 0——否则用量行写 `in 0`、用量汇总把它当成报了的 0。
+pub fn unless_all_zero(usage: TokenUsage) -> TokenUsage {
+    let zero = |value: Option<u64>| value.unwrap_or(0) == 0;
+    if zero(usage.input) && zero(usage.output) {
+        TokenUsage::default()
+    } else {
+        usage
+    }
+}
+
 /// 反过来：从 `extra["usage"]` 读回 [`TokenUsage`]（D4 累计用量时用）。
 pub fn usage_of(message: &AssistantMessage) -> TokenUsage {
     let read = |key: &str| message.extra.get("usage")?.get(key)?.as_u64();

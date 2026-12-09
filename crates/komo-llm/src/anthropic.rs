@@ -838,7 +838,7 @@ impl Assembled {
             text: (!text.is_empty()).then_some(text),
             tool_calls,
             provider_blocks: Some(Value::Array(content)),
-            usage: self.usage,
+            usage: crate::model_stream::unless_all_zero(self.usage),
             truncated,
         })
     }

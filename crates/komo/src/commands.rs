@@ -490,7 +490,11 @@ pub async fn memory_read(
 /// `komo tidy-up set --on|--off`。
 pub async fn tidy_up_set(client: &KomoClient, agent: Option<String>, enabled: bool) -> Outcome {
     let reply = client
-        .tidy_up_set(&TidyUpSetRequest { agent, enabled })
+        .tidy_up_set(&TidyUpSetRequest {
+            agent,
+            enabled,
+            caller: crate::orchestrate::Identity::ambient_caller(),
+        })
         .await
         .map_err(failed)?;
     Ok(reply.text)

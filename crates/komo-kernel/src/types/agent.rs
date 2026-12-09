@@ -157,6 +157,51 @@ impl LookAroundConfig {
     }
 }
 
+/// 每个 bot 每天最多发几条消息给别的 bot 的默认值（`docs/redesign-bots.md` §3.3）。
+pub const DEFAULT_BOT_MESSAGES_PER_DAY: u32 = 30;
+
+fn default_per_day() -> u32 {
+    DEFAULT_BOT_MESSAGES_PER_DAY
+}
+
+fn is_default_per_day(value: &u32) -> bool {
+    *value == DEFAULT_BOT_MESSAGES_PER_DAY
+}
+
+/// 和别的 bot 来往（`docs/redesign-bots.md` §3）：别的 bot 怎么看它、收不收别的 bot 的消息、每天最多发几条。
+/// `bot.toml` 里是顶层的 `card`、`accept_bot_messages`、`bot_messages_per_day`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerConfig {
+    /// 「别的 bot 怎么看它」一行（`komo bot list` 列出，别的 bot 据此挑人）；没填时取 `SOUL.md` 第一句。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<String>,
+    /// 接受其他 bot 的消息；关了别的 bot 发来直接报错。默认开。
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub accept: bool,
+    /// 每天最多发给别的 bot 几条（`reply` 不算）。
+    #[serde(
+        default = "default_per_day",
+        skip_serializing_if = "is_default_per_day"
+    )]
+    pub per_day: u32,
+}
+
+impl Default for PeerConfig {
+    fn default() -> Self {
+        Self {
+            card: None,
+            accept: true,
+            per_day: DEFAULT_BOT_MESSAGES_PER_DAY,
+        }
+    }
+}
+
+impl PeerConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// 一个助手的长期定义。
 ///
 /// **不含运行现场**：没有"当前会话"、没有正在跑的调用、没有取消令牌。并发跑两个助手时，
@@ -207,6 +252,9 @@ pub struct AgentProfile {
     /// 每天一次整理 `MEMORY.md`（Tidy-up，`docs/lean.md` §7.9）。默认开；连续失败 10 次自动关。
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub tidy_up: bool,
+    /// 和别的 bot 来往的设置（`docs/redesign-bots.md` §3）。
+    #[serde(default, skip_serializing_if = "PeerConfig::is_default")]
+    pub peers: PeerConfig,
 }
 
 impl AgentProfile {
@@ -229,6 +277,7 @@ impl AgentProfile {
             sandbox: SandboxMode::Full,
             look_around: LookAroundConfig::default(),
             tidy_up: true,
+            peers: PeerConfig::default(),
         }
     }
 

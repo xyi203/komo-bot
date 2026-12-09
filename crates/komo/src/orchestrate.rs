@@ -120,6 +120,11 @@ impl Identity {
         })
     }
 
+    /// 在 Run 里就带上身份（改设置的命令据此拒掉别的 bot 起的轮次），终端里是 `None`。
+    pub fn ambient_caller() -> Option<CallerIdentity> {
+        Identity::from_env().map(|me| me.caller())
+    }
+
     fn caller(&self) -> CallerIdentity {
         CallerIdentity {
             session: self.session.clone(),
@@ -748,6 +753,7 @@ pub async fn look_around(client: &KomoClient, command: LookAroundCommand) -> Out
                     every,
                     weekdays_only,
                     focus,
+                    caller: Identity::ambient_caller(),
                 })
                 .await
                 .map_err(|e| e.to_string())?;

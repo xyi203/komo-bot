@@ -182,6 +182,9 @@ pub fn export_all(dir: &Path) -> Result<(), String> {
     each(AreaMigrationResponse::export_all(&cfg))?;
     each(TidyUpSetRequest::export_all(&cfg))?;
     each(LookAroundSetRequest::export_all(&cfg))?;
+    // bot 之间发消息与事项负责人（docs/redesign-bots.md §3、§4）。
+    each(super::BotMessagesResponse::export_all(&cfg))?;
+    each(super::ItemAssignRequest::export_all(&cfg))?;
 
     let names: BTreeSet<String> = std::fs::read_dir(dir)
         .map_err(|error| error.to_string())?

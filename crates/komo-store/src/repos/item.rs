@@ -118,6 +118,7 @@ impl ItemRepo for TursoItemRepo {
                                 migrated_from: None::<String>,
                                 chat_session: None::<String>,
                                 done_means: item.done_means.clone(),
+                                assignee: item.assignee.clone(),
                             })
                             .exec(ex)
                             .await
@@ -234,6 +235,35 @@ impl ItemRepo for TursoItemRepo {
             .await
             .map_err(RepoError::from)
     }
+
+    async fn set_assignee(&self, id: &ItemId, assignee: Option<String>) -> Result<(), RepoError> {
+        let id = id.to_string();
+        let assignee = assignee.filter(|bot| !bot.trim().is_empty());
+        self.db
+            .with_write_retry(move |ex| {
+                let (id, assignee) = (id.clone(), assignee.clone());
+                Box::pin(async move {
+                    let Some(mut row) = ItemRow::filter_by_id(&id)
+                        .first()
+                        .exec(ex)
+                        .await
+                        .map_err(map_toasty)?
+                    else {
+                        return Err(StoreError::NotFound {
+                            what: format!("事项 {id}"),
+                        });
+                    };
+                    // 同 `set_chat`：只写这一列，负责人不进注入行，不升版。
+                    row.update()
+                        .assignee(assignee)
+                        .exec(ex)
+                        .await
+                        .map_err(map_toasty)
+                }) as BoxFuture<'_, Result<(), StoreError>>
+            })
+            .await
+            .map_err(RepoError::from)
+    }
 }
 
 fn item_from_row(row: &ItemRow) -> Result<Item, StoreError> {
@@ -260,6 +290,7 @@ fn item_from_row(row: &ItemRow) -> Result<Item, StoreError> {
         created_at: from_ts(row.created_at),
         updated_at: from_ts(row.updated_at),
         closed_at: from_ts_opt(row.closed_at),
+        assignee: row.assignee.clone().filter(|bot| !bot.is_empty()),
     })
 }
 
@@ -418,6 +449,45 @@ mod tests {
             ids(repo.list(Some(ItemKind::Area), false).await.unwrap()),
             ["g-2"]
         );
+    }
+
+    /// 负责人：存量（没写过）的读成主人（`None`）；只由 `set_assignee` 写，不升版，改内容不覆盖它；空串读成主人。
+    #[tokio::test]
+    async fn the_assignee_defaults_to_the_owner_and_survives_edits() {
+        let (repo, _dir) = temp().await;
+        let stored = repo.put(goal("g-1"), None).await.unwrap();
+        let id = stored.id.clone();
+        assert_eq!(repo.get(&id).await.unwrap().unwrap().assignee, None);
+
+        repo.set_assignee(&id, Some("bot-ops".into()))
+            .await
+            .unwrap();
+        let read = repo.get(&id).await.unwrap().unwrap();
+        assert_eq!(read.assignee.as_deref(), Some("bot-ops"));
+        assert_eq!(read.revision, stored.revision, "换负责人不升版");
+
+        let edited = transition(
+            &stored,
+            &ItemChange::Wait {
+                waiting_for: "账单出来".into(),
+                wake: None,
+            },
+            T0,
+        )
+        .unwrap()
+        .unwrap();
+        repo.put(edited, Some(stored.revision)).await.unwrap();
+        assert_eq!(
+            repo.get(&id).await.unwrap().unwrap().assignee.as_deref(),
+            Some("bot-ops")
+        );
+
+        repo.set_assignee(&id, Some(String::new())).await.unwrap();
+        assert_eq!(repo.get(&id).await.unwrap().unwrap().assignee, None);
+        assert!(matches!(
+            repo.set_assignee(&ItemId::from_raw("nope"), None).await,
+            Err(RepoError::NotFound { .. })
+        ));
     }
 
     /// 绑定的支线只由 `set_chat` 写：改目标内容（`put`）不覆盖它，绑定也不动目标的版本；`None` 与空串都读成没绑；

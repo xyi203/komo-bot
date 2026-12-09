@@ -1233,5 +1233,6 @@
   "chat_pending_ask": "在等你回答 · {title}",
   "chat_pending_suggestion": "主动看看的建议",
   "hero_ask": "有什么要我做的？",
-  "automation_group_other": "没归到 bot 的"
+  "automation_group_other": "没归到 bot 的",
+  "nav_chats_waiting": "对话（{count} 件在等你）"
 }

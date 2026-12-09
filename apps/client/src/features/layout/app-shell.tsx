@@ -1,7 +1,6 @@
 import { Outlet, useRouterState } from "@tanstack/react-router";
 import { useEffect } from "react";
 import { Toaster } from "@/components/toaster";
-import { BotColumn } from "@/features/bots/bot-column";
 import { Palette } from "@/features/palette/palette";
 import { togglePalette } from "@/features/palette/store";
 import { useNarrow } from "@/lib/hooks";
@@ -60,7 +59,7 @@ export function AppShell() {
       {narrow ? (
         <div className="fixed inset-x-0 top-[var(--app-top,0px)] flex h-[var(--app-height,100dvh)] flex-col overflow-hidden bg-surface pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)]">
           {isBotListPath(pathname) ? (
-            <BotColumn full />
+            <Sidebar full />
           ) : (
             <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain bg-surface">{page}</main>
           )}

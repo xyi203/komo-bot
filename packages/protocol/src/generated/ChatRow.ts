@@ -33,4 +33,8 @@ running: boolean,
 /**
  * 绑定了目标（P22：这个目标的定时结果与提问发到这段支线）；网页在行上画一面小旗。主对话没有。
  */
-goal?: ChatGoal, };
+goal?: ChatGoal, 
+/**
+ * 这段对话归哪个 bot（UUID；会话行上没写 Agent 的算默认 bot）。老 Gateway 不带。
+ */
+bot?: string, };

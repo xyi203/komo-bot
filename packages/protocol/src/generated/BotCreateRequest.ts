@@ -11,4 +11,8 @@ name: string, avatar?: string, model?: string, effort?: string,
 /**
  * `full`（默认）/ `workspace-write` / `read-only`。
  */
-sandbox?: string, };
+sandbox?: string, 
+/**
+ * 从内置模板开始（[`BotTemplate::id`]）：建好后写进模板的 `SOUL.md` 开头，主动看看关掉。没给是空白 bot。
+ */
+template?: string, };

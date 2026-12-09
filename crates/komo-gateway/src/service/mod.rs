@@ -24,6 +24,7 @@ pub(crate) mod look_around;
 pub(crate) mod project_files;
 pub(crate) mod schedule;
 pub(crate) mod sessions;
+pub mod starter;
 pub mod state;
 pub mod units;
 pub(crate) mod windows;

@@ -1201,3 +1201,5 @@ async fn deleting_a_bot_moves_its_directory_aside_and_closes_its_sessions() {
         komo_kernel::durable::SessionLifecycle::Deleted
     );
 }
+
+mod conversations;

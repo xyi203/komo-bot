@@ -11,6 +11,7 @@
 
 pub mod cron;
 pub mod cron_watch;
+pub mod hidden_runs;
 pub mod memory;
 pub mod monitor_runner;
 pub mod tidy_up;
@@ -53,6 +54,8 @@ pub fn spawn(state: &Arc<GatewayState>, shutdown: &Shutdown) {
     tidy_up::spawn(state, shutdown);
     // Telegram 备用入口的长轮询（没配就不起，`docs/telegram.md`）。
     crate::telegram::spawn(state, shutdown);
+    // 看不见的后台会话：存量迁移一次，之后按保留期逻辑删除（`docs/redesign-product.md` §5）。
+    hidden_runs::spawn(state, shutdown);
 }
 
 /// 启动时收掉上一代留下的监听（`docs/monitor.md` §5）：先让编排钩子核对并终止遗留的进程组、

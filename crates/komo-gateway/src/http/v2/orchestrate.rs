@@ -305,7 +305,7 @@ pub(super) async fn worker_start(
             &caller.who,
             task::Request {
                 prompt: request.prompt,
-                title: Some(title),
+                title: Some(title.clone()),
                 task_id: None,
                 model,
                 effort: request.effort,
@@ -328,6 +328,19 @@ pub(super) async fn worker_start(
         reply
             .text
             .push_str(&format!("（独立工作区 {}，分支 {branch}）", path.display()));
+    }
+    // 这一轮回复下面出一行「派出 worker：…」，交回后原地变交回卡（`docs/redesign-product.md` §4.2）。
+    if let Some(handle) = &reply.handle {
+        crate::service::background_runs::remember(
+            state,
+            Some(&request.caller),
+            request.request_key.as_str(),
+            komo_kernel::protocol::background::RunReceiptKind::Worker,
+            handle,
+            &title,
+            "",
+        )
+        .await;
     }
     Ok(reply)
 }

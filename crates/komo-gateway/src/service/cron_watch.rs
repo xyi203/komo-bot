@@ -19,6 +19,11 @@ use komo_kernel::cron::{CronJob, FiringStatus, NotifyPolicy};
 use komo_kernel::types::ids::{CronJobId, RunId, SessionId};
 use komo_runtime::scheduler::Fired;
 
+use komo_kernel::durable::SessionRecord;
+use komo_kernel::types::reply::{ReplyFrom, ReplyKind};
+
+use super::durable::chats::Route;
+use super::durable::{DurableCore, SessionError};
 use super::state::GatewayState;
 
 /// 这一次触发要盯的东西。`scheduled_at` 是触发记录的一半主键——用它回写状态，不必再
@@ -99,11 +104,11 @@ pub(crate) async fn notify(
     };
     let posted = async {
         let session = core.session(watched.session.as_str()).await?;
-        let route = core.cron_route(&session).await?;
-        let chat = core.resolve_route(route).await?;
+        let chat = routine_chat(core, &session).await?;
         core.say_in(
             &chat.id,
             super::durable::chats::say::Say {
+                // 正文照旧带「定时任务「名」：」（Telegram、CLI 与模型只看正文）；网页按 `from` 画来源行时去掉它
                 text: format!("定时任务「{}」：{text}", watched.name),
                 model_note: None,
                 source: super::durable::chats::say::SaySource::Cron,
@@ -113,6 +118,8 @@ pub(crate) async fn notify(
                     "firing": firing,
                     "run": watched.run,
                     "session": watched.session,
+                    "kind": ReplyKind::RoutineResult,
+                    "from": routine_from(watched),
                 }),
             },
         )
@@ -121,5 +128,39 @@ pub(crate) async fn notify(
     .await;
     if let Err(error) = posted {
         tracing::warn!(%error, job = %watched.job, "定时任务的结果没能投到对话里");
+    }
+}
+
+/// 定时结果落在哪段对话（`docs/redesign-product.md` §5）：建定时时绑了支线（目标的对话）就是那段，
+/// 否则是**这个定时所属 bot** 的主会话（不再一律落默认 bot）。
+pub(crate) async fn routine_chat(
+    core: &DurableCore,
+    session: &SessionRecord,
+) -> Result<SessionRecord, SessionError> {
+    match core.cron_route(session).await? {
+        Route::Chat(chat) => Ok(*chat),
+        Route::Main => match session.agent.as_deref() {
+            Some(agent) => Ok(core.main_session(agent).await?.0),
+            None => core.resolve_route(Route::Main).await,
+        },
+    }
+}
+
+/// 这一次运行的来源行（哪个定时、哪次运行、几点）。
+pub(crate) fn routine_from(watched: &Watched) -> ReplyFrom {
+    let builtin = super::look_around::agent_of_look_around_job(watched.job.as_str())
+        .map(|_| "look_around".to_owned());
+    ReplyFrom {
+        name: if builtin.is_some() {
+            "主动看看".to_owned()
+        } else {
+            watched.name.clone()
+        },
+        builtin,
+        routine: Some(watched.job.as_str().to_owned()),
+        session: Some(watched.session.clone()),
+        run: Some(watched.run.clone()),
+        at: Some(watched.scheduled_at),
+        manual: !watched.scheduled,
     }
 }

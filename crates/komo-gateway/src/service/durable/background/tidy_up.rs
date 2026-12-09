@@ -18,6 +18,7 @@ use komo_kernel::events::{Event, EventPayload};
 use komo_kernel::traits::{LlmClient as _, SessionEvents as _, Shutdown};
 use komo_kernel::types::digest::ContentHash;
 use komo_kernel::types::ids::{RunId, SessionId};
+use komo_kernel::types::reply::{ReceiptDocument, ReplyFrom, ReplyKind, ReplyReceipt};
 use komo_kernel::types::turn::{ReplayMessage, Role, RoundInput, TurnRequest};
 use komo_runtime::durable::memory::DurableSessionEvents;
 use serde::{Deserialize, Serialize};
@@ -350,6 +351,9 @@ pub(crate) async fn run_once(
     }
     let dropped_count = plan.dropped.len();
     let applied = tidy::apply(&current, plan);
+    // 整理前每份要动的文档在第几版：回执凭它看对比、撤销（恢复到这一版，§5）。
+    let touched = touched_docs(&applied);
+    let before: Vec<u32> = touched.iter().map(|path| files.revision(path)).collect();
     let mut summary = applied.summary();
     if dropped_count > 0 {
         summary.push_str(&format!("；过滤或保留 {dropped_count} 条"));
@@ -373,7 +377,27 @@ pub(crate) async fn run_once(
     {
         return Ok("MEMORY.md 在整理期间被改了，这次不应用".into());
     } else {
-        say_summary(state, agent, &applied.summary(), now).await;
+        let documents: Vec<ReceiptDocument> = touched
+            .iter()
+            .zip(before)
+            .filter_map(|(path, from)| {
+                let to = files.revision(path);
+                (to != from).then(|| ReceiptDocument {
+                    path: path.clone(),
+                    from_revision: from,
+                    to_revision: to,
+                })
+            })
+            .collect();
+        let receipt = ReplyReceipt::TidyUp {
+            bot: agent.to_owned(),
+            learned: applied.learned as u32,
+            merged: applied.replaced as u32,
+            filed: applied.filed.values().sum::<usize>() as u32,
+            archived: applied.archive.len() as u32,
+            documents,
+        };
+        say_summary(state, agent, &applied.summary(), receipt, now).await;
     }
     suggest_promotions(state, agent).await;
     saved.last_run_ms = now;
@@ -456,7 +480,29 @@ async fn record_failure(
     }
 }
 
-async fn say_summary(state: &Arc<GatewayState>, agent: &str, summary: &str, now: i64) {
+/// 这次整理会写的文档：archive、各主题、`MEMORY.md`（与 `BotFiles::commit_tidy` 同序）。
+fn touched_docs(applied: &tidy::Applied) -> Vec<String> {
+    let mut out = Vec::new();
+    if !applied.archive.is_empty() {
+        out.push(crate::bot_files::ARCHIVE.to_owned());
+    }
+    out.extend(
+        applied
+            .topics
+            .keys()
+            .map(|topic| format!("memory/{topic}.md")),
+    );
+    out.push(crate::bot_files::MEMORY.to_owned());
+    out
+}
+
+async fn say_summary(
+    state: &Arc<GatewayState>,
+    agent: &str,
+    summary: &str,
+    receipt: ReplyReceipt,
+    now: i64,
+) {
     let Ok(core) = state.core() else { return };
     let Ok((main, _)) = core.main_session(agent).await else {
         return;
@@ -469,7 +515,17 @@ async fn say_summary(state: &Arc<GatewayState>, agent: &str, summary: &str, now:
                 model_note: None,
                 source: SaySource::Cron,
                 key: format!("tidy-up-summary:{agent}:{now}"),
-                data: json!({ "tidyUp": true }),
+                data: json!({
+                    "tidyUp": true,
+                    "kind": ReplyKind::Receipt,
+                    "from": ReplyFrom {
+                        builtin: Some("tidy_up".to_owned()),
+                        name: "整理记忆".to_owned(),
+                        at: jiff::Timestamp::from_millisecond(now).ok(),
+                        ..ReplyFrom::default()
+                    },
+                    "receipt": receipt,
+                }),
             },
         )
         .await

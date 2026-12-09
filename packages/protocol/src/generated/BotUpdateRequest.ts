@@ -3,4 +3,16 @@
 /**
  * `PUT /v1/bots/{id}`：改名字、头像、模型、effort、沙箱档位；给了才改，空串 = 回到默认（`name`/`model` 不可为空）。
  */
-export type BotUpdateRequest = { name?: string, avatar?: string, model?: string, effort?: string, sandbox?: string, };
+export type BotUpdateRequest = { name?: string, avatar?: string, model?: string, effort?: string, sandbox?: string, 
+/**
+ * 「别的 bot 怎么看它」一行；空串 = 清掉（回到取 `SOUL.md` 第一句）。
+ */
+card?: string, 
+/**
+ * 接受其他 bot 的消息。
+ */
+accept_bot_messages?: boolean, 
+/**
+ * 每天最多发给别的 bot 几条（1–500）。
+ */
+bot_messages_per_day?: number, };

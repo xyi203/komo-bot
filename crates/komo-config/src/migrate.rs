@@ -479,6 +479,7 @@ fn build_migrated_profile(
             sandbox: SandboxMode::Full,
             look_around: LookAroundConfig::default(),
             tidy_up: true,
+            peers: Default::default(),
         });
     };
 
@@ -536,6 +537,7 @@ fn build_migrated_profile(
             .map(LookAroundSection::into_config)
             .unwrap_or_default(),
         tidy_up: section.tidy_up.unwrap_or(true),
+        peers: Default::default(),
     })
 }
 

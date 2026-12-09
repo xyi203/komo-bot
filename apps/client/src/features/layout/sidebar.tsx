@@ -32,7 +32,8 @@ export function visibleWorkers(workers: readonly TaskSummary[]): TaskSummary[] {
  * 侧栏（宽屏，260 宽；docs/redesign-product.md §4.1）：标志、搜索（⌘K）、bot 与对话树，最底下定时总表与设置。
  * 只有一个 bot 时不画 bot 这一层，直接平铺它的对话（主对话 + 派出的 worker）；多个 bot 时一行一个 bot，点小箭头展开。
  */
-export function Sidebar() {
+/** 左侧栏；`full` 是手机上「对话」标签铺满一屏的样子：定时与设置已在底部标签里，这里不再列。 */
+export function Sidebar({ full = false }: { full?: boolean }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const bots = useBots();
   const list = bots.data?.bots ?? [];
@@ -41,7 +42,7 @@ export function Sidebar() {
   const [creating, setCreating] = useState(false);
   const single = list.length === 1 ? list[0] : undefined;
   return (
-    <nav aria-label={m.nav_label()} className="flex min-h-0 flex-col bg-ground px-3 pt-3 pb-3">
+    <nav aria-label={m.nav_label()} className={cn("flex min-h-0 flex-col bg-ground px-3 pt-3 pb-3", full && "flex-1 pt-[max(0.75rem,env(safe-area-inset-top))]")}>
       <div className="rail-logo flex h-9 items-center gap-2 px-2">
         <svg viewBox="0 0 28 28" aria-hidden="true" className="size-6 shrink-0">
           <circle cx="11" cy="12" r="8" className="fill-accent" />
@@ -57,7 +58,7 @@ export function Sidebar() {
       >
         <Icon name="search" className="size-4" />
         <span className="flex-1 text-left">{m.nav_search()}</span>
-        <kbd className="font-sans text-small text-faint">⌘K</kbd>
+        <kbd className="font-sans text-small text-faint narrow:hidden">⌘K</kbd>
       </button>
 
       <div className="mt-5 flex items-center justify-between px-3 pb-1 text-small font-medium text-faint">
@@ -76,7 +77,7 @@ export function Sidebar() {
         {single ? <BotChats bot={single} pathname={pathname} flat /> : list.map((bot) => <BotItem key={bot.id} bot={bot} pathname={pathname} />)}
       </div>
 
-      <div className="flex flex-col gap-0.5 pt-3">
+      <div className={cn("flex flex-col gap-0.5 pt-3", full && "hidden")}>
         <NavLink to="/automations" icon="clock" label={m.nav_automations()} active={isAutomationsPath(pathname)} />
         <button type="button" aria-label={label} title={label} aria-pressed={settingsOpen} onClick={() => openSettings()} className={cn(item, settingsOpen && on)}>
           <Icon name="gear" className="size-4.5" />

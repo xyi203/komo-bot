@@ -1201,5 +1201,7 @@
   "activity_run_now": "Run now",
   "activity_look_now": "Look now",
   "activity_workers": "Workers",
-  "activity_workers_empty": "No workers."
+  "activity_workers_empty": "No workers.",
+  "wake_notice_expand": "Show the full prompt",
+  "wake_notice_collapse": "Hide the full prompt"
 }

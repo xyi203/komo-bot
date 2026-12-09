@@ -1,42 +1,16 @@
-import type { IconName } from "@/components/icon";
-import { Icon } from "@/components/icon";
+import type { BotRow } from "@komo/protocol";
+import { BotAvatar } from "@/features/bots/bot-avatar";
 import { m } from "@/paraglide/messages.js";
 
-/** 空会话 hero 的标题：主对话问今天做什么，支线对话说明这是新的一段。下面一行沿用原来空对话的提示。 */
-export function SessionHeroTitle({ isHome }: { isHome: boolean }) {
+/**
+ * 空对话的 hero（docs/redesign-product.md §4.4）：bot 头像加一句「有什么要我做的？」，不放写死的通用起手胶囊。
+ * 按 SOUL.md 第一段生成开场白要等后端给接口；现在拿不到，就只放这一句。
+ */
+export function SessionHero({ bot }: { bot?: BotRow }) {
   return (
-    <>
-      <h2 className="text-[28px] leading-9 font-medium tracking-[-0.01em] text-text max-[600px]:text-[24px] max-[600px]:leading-8">
-        {isHome ? m.hero_title_home() : m.hero_title()}
-      </h2>
-      <p className="mt-2 text-read text-muted">{isHome ? m.thread_empty_hint_home() : m.thread_empty_hint()}</p>
-    </>
-  );
-}
-
-const picks: { icon: IconName; label: () => string; text: () => string }[] = [
-  { icon: "globe", label: m.hero_pick_link, text: m.hero_pick_link_text },
-  { icon: "file", label: m.hero_pick_clip, text: m.hero_pick_clip_text },
-  { icon: "inbox", label: m.hero_pick_waiting, text: m.hero_pick_waiting_text },
-  { icon: "clock", label: m.hero_pick_remind, text: m.hero_pick_remind_text },
-];
-
-/** 输入框下面的一排常用操作（胶囊）：点一下只把开头的话填进输入框，等主人补完再发，不自动发送。 */
-export function SessionHeroPicks({ onPick }: { onPick: (text: string) => void }) {
-  return (
-    <ul aria-label={m.hero_suggestions()} className="mx-auto mt-4 flex max-w-180 flex-wrap justify-center gap-2 px-8 max-[600px]:px-4">
-      {picks.map((pick) => (
-        <li key={pick.icon}>
-          <button
-            type="button"
-            onClick={() => onPick(pick.text())}
-            className="flex h-9 cursor-pointer items-center gap-2 rounded-full border border-border bg-surface px-3.5 text-label text-muted transition-colors hover:bg-hover-on-white hover:text-text"
-          >
-            <Icon name={pick.icon} className="size-4 shrink-0" />
-            {pick.label()}
-          </button>
-        </li>
-      ))}
-    </ul>
+    <div className="flex flex-col items-center gap-4">
+      {bot && <BotAvatar bot={bot} size="lg" />}
+      <h2 className="m-0 text-[24px] leading-8 font-medium tracking-[-0.01em] text-text max-[600px]:text-[20px] max-[600px]:leading-7">{m.hero_ask()}</h2>
+    </div>
   );
 }

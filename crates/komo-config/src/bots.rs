@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 use komo_kernel::types::agent::{
-    AgentProfile, DEFAULT_BOT_MESSAGES_PER_DAY, LookAroundConfig, MemoryMode,
-    PeerConfig, SandboxMode,
+    AgentProfile, DEFAULT_BOT_MESSAGES_PER_DAY, LookAroundConfig, MemoryMode, PeerConfig,
+    SandboxMode,
 };
 use komo_kernel::types::ids::uuid_v7_at;
 use komo_kernel::types::model::Effort;

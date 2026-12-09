@@ -107,7 +107,7 @@ function Overview({ bot }: { bot: BotRow }) {
   const activity = useBotActivity(bot.id);
   const detail = useBot(bot.id).data;
   const matters = useMatterList().data;
-  const suggestions = useSuggestions(bot.id).data?.suggestions ?? [];
+  const suggestions = (useSuggestions(bot.id).data?.suggestions ?? []).filter((suggestion) => suggestion.status === "pending");
   const revisions = useRevisions({ bot: bot.id }, "MEMORY.md", true).data?.revisions ?? [];
   const data = activity.data;
   if (!data) return <p className="mt-2 text-label text-faint">{activity.isError ? m.activity_error({ message: errorText(activity.error) }) : m.sessions_loading()}</p>;

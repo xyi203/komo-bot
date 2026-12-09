@@ -27,6 +27,7 @@ import { m } from "@/paraglide/messages.js";
 import { ChatLayout, SkeletonThread } from "./chat-layout";
 import { SessionHeroPicks, SessionHeroTitle } from "./session-hero";
 import { ModelChip } from "./model-chip";
+import { PendingCards } from "./pending-cards";
 import { WaitingPopover } from "./waiting-popover";
 
 const NO_INTERVENTIONS: readonly InterventionSummary[] = [];
@@ -294,7 +295,12 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
             </button>
           </div>
         ) : (
-          view && <Thread view={view} delta={delta} pending={pending} kids={kids} isHome={main} busy={busy} onRetry={retry} />
+          view && (
+            <>
+              <Thread view={view} delta={delta} pending={pending} kids={kids} isHome={main} busy={busy} onRetry={retry} />
+              {main && panelBot && <PendingCards bot={panelBot.id} />}
+            </>
+          )
         )}
       </ChatLayout>
     </ConversationProvider>

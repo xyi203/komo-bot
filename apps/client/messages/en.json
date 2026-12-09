@@ -1027,7 +1027,7 @@
   "goal_wake_worker": "Worker #{id}",
   "goal_wake_monitor": "Monitor #{id}",
   "suggestions_accept": "Accept",
-  "suggestions_dismiss": "Dismiss",
+  "suggestions_dismiss": "No thanks",
   "suggestions_busy": "Working…",
   "suggestions_error": "Failed: {message}",
   "suggestions_accepted": "Sent to main chat",
@@ -1246,5 +1246,7 @@
   "bot_panel_usage_note": "Usage by bot, over 7 days and cache hits needs a Gateway usage endpoint (phase two); only this chat's numbers are shown for now.",
   "cron_every_hours": "Every {n} hours",
   "chat_model_main_hint": "This bot's model — change it in the bot panel's settings",
-  "chat_model_pick": "Model: {model} — click to change"
+  "chat_model_pick": "Model: {model} — click to change",
+  "chat_pending_ask": "Waiting on you · {title}",
+  "chat_pending_suggestion": "Suggestions from looking around"
 }

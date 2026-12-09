@@ -98,6 +98,7 @@ use crate::events::{
     MessageUser, RunAbsorbed, RunAccepted, RunCancelled, RunCompleted, RunFailed, RunQueued,
     RunStarted, ShellCommand, ToolPlanned, ToolResult, ToolStarted,
 };
+use crate::protocol::http::BOT_SENT_ENTRY;
 use crate::protocol::nested::display_result;
 use crate::types::{
     AttemptId, ContentHash, EventId, ExecutorId, OutputRef, PlanHash, PlanSource, RequestKey,
@@ -369,6 +370,7 @@ impl Projection {
             NOTE_ENTRY_KIND => self.host_note(entry, &frame, out),
             ASSISTANT_ENTRY_KIND => self.assistant(entry, &frame, out),
             TOOL_RESULT_ENTRY_KIND => self.tool_result(entry, &frame, out),
+            BOT_SENT_ENTRY => self.bot_sent(entry, &frame, out),
             kind => {
                 let plain = kind == USER_ENTRY_KIND
                     || !(kind.starts_with("komo.") || kind == BRANCH_SUMMARY_KIND);
@@ -458,6 +460,33 @@ impl Projection {
                 origin,
                 task,
                 intervention,
+            }),
+        );
+    }
+
+    /// 发给别的 bot 的消息在发件方对话里的一行（`bot.sent`，`docs/redesign-bots.md` §3）：投成不挂 run 的
+    /// `LineReply`，首行 `[已发给 bot {名字} · {种类} {消息 id}]`，下面是主题（没有就是正文）；网页据此画成「已问 X：…」。
+    fn bot_sent(&mut self, entry: &EntryRecord, frame: &Frame, out: &mut Vec<Event>) {
+        let (Some(id), Some(kind), Some(to)) = (
+            data_str(entry, "id"),
+            data_str(entry, "kind"),
+            data_str(entry, "toName"),
+        ) else {
+            return;
+        };
+        let line = data_str(entry, "subject")
+            .filter(|subject| !subject.is_empty())
+            .or_else(|| data_str(entry, "body"))
+            .unwrap_or_default();
+        frame.emit(
+            out,
+            0,
+            None,
+            EventPayload::LineReply(LineReply {
+                text: format!("[已发给 bot {to} · {kind} {id}]\n{line}"),
+                origin: None,
+                task: None,
+                intervention: None,
             }),
         );
     }

@@ -278,22 +278,49 @@ async fn look_around_defaults_whitelist_suggestions_accept_dismiss_and_history()
         .await;
     let _ = runs_resp;
 
-    // 找到刚才建出来的 cron 会话（source = cron:look-around:assistant）
+    // 找到刚才建出来的 cron 会话（source = cron:look-around:assistant）：它是看不见的后台会话，
+    // 不进 /v1/sessions，在运行记录（/v1/run-records）里；等它跑完。
+    let mut look_session_id = None;
+    for _ in 0..200 {
+        let (status, records) = gateway.get_json("/v1/run-records").await;
+        assert_eq!(status, 200, "{records}");
+        if let Some(row) = records["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["kind"] == "look_around")
+        {
+            look_session_id = Some(row["session"].as_str().unwrap().to_owned());
+            if row["running"].as_bool() != Some(true) {
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let look_session_id = look_session_id.expect("应新建了主动看看会话");
+    for _ in 0..200 {
+        let events = gateway.events(&look_session_id).await;
+        if events.iter().any(|e| {
+            matches!(
+                e.payload,
+                komo_kernel::events::EventPayload::RunCompleted(_)
+                    | komo_kernel::events::EventPayload::RunFailed(_)
+            )
+        }) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     let (status, sessions_body) = gateway.get_json("/v1/sessions").await;
     assert_eq!(status, 200, "{sessions_body}");
-    let look_session = sessions_body["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["title"].as_str().is_some_and(|t| t.contains("主动看看")))
-        .expect("应新建了主动看看会话");
-    let look_session_id = look_session["session"].as_str().unwrap().to_owned();
-    let look_run_id = look_session["current_run"].as_str().map(str::to_owned);
-    if let Some(run_id) = look_run_id {
-        wait_cron_run_done(&gateway, &look_session_id, &run_id).await;
-    } else {
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    }
+    assert!(
+        !sessions_body["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["session"] == look_session_id.as_str()),
+        "主动看看的会话不进会话列表：{sessions_body}"
+    );
 
     // 核对白名单拒绝文本与最多 3 条限制
     let events = gateway.events(&look_session_id).await;

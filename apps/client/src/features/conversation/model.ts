@@ -1,5 +1,6 @@
 import type { NestedCallView } from "@komo/protocol";
 import type { WireEvent } from "@komo/protocol";
+import type { ReplyCard, ReplyFrom, ReplyKind, ReplyReceipt } from "@komo/protocol";
 import {
   injectedUses,
   payload,
@@ -57,7 +58,18 @@ export type Item =
   | Turn
   | { kind: "user"; id: string; text: string; at: string }
   /** 投进对话的一句话（`line.reply`，不挂 Run）：停住的运行的提问、定时的结果。 */
-  | { kind: "reply"; id: string; text: string; at: string; intervention?: string }
+  | {
+      kind: "reply";
+      id: string;
+      text: string;
+      at: string;
+      intervention?: string;
+      /** 后台工作投进来的种类（docs/redesign-product.md §4.2）：回执、卡、定时结果；普通的话没有。 */
+      reply?: ReplyKind;
+      from?: ReplyFrom;
+      receipt?: ReplyReceipt;
+      card?: ReplyCard;
+    }
   | { kind: "note"; id: string };
 
 export interface View {
@@ -131,8 +143,15 @@ function apply(view: View, event: WireEvent): void {
     case "line.reply": {
       // Router 时代的展示消息，现在是 Komo 往对话里投一句话的载体（docs/redesign.md §2.1）；
       // 停住的运行的提问带 `intervention`（介入句柄），这句话下面放答复按钮
-      const { text = "", intervention } = payload<{ text: string; intervention?: string }>(event);
-      if (text.trim()) view.items.push({ kind: "reply", id: event.event_id, text, at: event.at, intervention });
+      const { text = "", intervention, kind: reply, from, receipt, card } = payload<{
+        text: string;
+        intervention?: string;
+        kind?: ReplyKind;
+        from?: ReplyFrom;
+        receipt?: ReplyReceipt;
+        card?: ReplyCard;
+      }>(event);
+      if (text.trim()) view.items.push({ kind: "reply", id: event.event_id, text, at: event.at, intervention, reply, from, receipt, card });
       break;
     }
     case "host.note":

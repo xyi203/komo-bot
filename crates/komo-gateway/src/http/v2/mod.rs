@@ -32,6 +32,7 @@ pub mod runs;
 pub mod sessions;
 pub mod tasks;
 pub mod tree;
+pub mod usage;
 
 #[cfg(test)]
 mod tree_tests;
@@ -55,4 +56,5 @@ pub fn routes() -> Router<Api> {
         .merge(automations::routes())
         .merge(items::routes())
         .merge(look_around::routes())
+        .merge(usage::routes())
 }

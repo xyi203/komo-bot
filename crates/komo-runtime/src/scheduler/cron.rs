@@ -68,6 +68,13 @@ pub trait CronTarget: Send + Sync {
         self.fire(spec).await
     }
 
+    /// 预检（不调模型）：返回 `Some(原因)` 就跳过这一槽并留痕。默认不跳。Gateway 用它让主动看看
+    /// 在没有新东西时不起轮次（`docs/redesign-product.md` §2 第 4 点）。只在计划触发时问，手动
+    /// `run` 不问。
+    async fn precheck(&self, _job: &CronJob, _now: Timestamp) -> Result<Option<String>, CronError> {
+        Ok(None)
+    }
+
     /// 这个 Job 上一次触发还没结束吗（重叠判定）：按 submission 的结算状态判。
     async fn has_unfinished(&self, jobs: &dyn CronRepo, job: &CronJobId)
     -> Result<bool, CronError>;
@@ -124,6 +131,8 @@ pub enum SkipReason {
     /// 触发目标没能投出去（Durable：建会话 / 受理 / 跑命令失败）。这一槽记成 `error`，
     /// 别的 Job 照跑。
     Failed(String),
+    /// 预检说这一槽不必跑（[`CronTarget::precheck`]），带它的理由。
+    Precheck(String),
 }
 
 impl SkipReason {
@@ -136,6 +145,7 @@ impl SkipReason {
             SkipReason::Schedule(reason) => format!("算不出槽位：{reason}"),
             SkipReason::TooLate => "错过得超过这个 Job 自己的间隔，不补跑".into(),
             SkipReason::Failed(reason) => format!("触发没投成：{reason}"),
+            SkipReason::Precheck(reason) => format!("预检：{reason}"),
         }
     }
 }
@@ -247,6 +257,13 @@ impl CronScheduler {
         {
             tracing::info!(job = %job.id, scheduled_at = %slot, "上一次触发还没结束，跳过本次");
             return self.skip(job, slot, now, SkipReason::Overlap).await;
+        }
+
+        if let Some(reason) = self.target.precheck(&job, now).await? {
+            tracing::info!(job = %job.id, scheduled_at = %slot, %reason, "预检说这一槽不必跑");
+            return self
+                .skip(job, slot, now, SkipReason::Precheck(reason))
+                .await;
         }
 
         // Session ID 先分配、随占位一起写进触发记录：目标（Durable）据它做到重启幂等，
@@ -496,6 +513,8 @@ mod tests {
     struct RecordingTarget {
         fired: std::sync::Mutex<Vec<FireSpec>>,
         unfinished: std::sync::Mutex<Vec<CronJobId>>,
+        /// 预检说"没有新东西"的 Job。
+        quiet: std::sync::Mutex<Vec<CronJobId>>,
     }
 
     #[async_trait]
@@ -515,6 +534,19 @@ mod tests {
             job: &CronJobId,
         ) -> Result<bool, CronError> {
             Ok(self.unfinished.lock().unwrap().contains(job))
+        }
+
+        async fn precheck(
+            &self,
+            job: &CronJob,
+            _now: Timestamp,
+        ) -> Result<Option<String>, CronError> {
+            Ok(self
+                .quiet
+                .lock()
+                .unwrap()
+                .contains(&job.id)
+                .then(|| "没有新东西".to_owned()))
         }
     }
 
@@ -584,6 +616,43 @@ mod tests {
         let second = h.scheduler.tick().await.unwrap();
         assert!(second.fired.is_empty(), "{second:?}");
         assert_eq!(second.skipped[0].reason, SkipReason::AlreadyFired);
+    }
+
+    /// 预检说没有新东西 → 不投出、跳过留痕，槽位照样往前推。
+    #[tokio::test]
+    async fn a_quiet_precheck_skips_the_slot_without_firing() {
+        let h = harness();
+        h.jobs
+            .put(job("job-1", Some(NOW - jiff::SignedDuration::from_mins(1))))
+            .await
+            .unwrap();
+        h.target
+            .quiet
+            .lock()
+            .unwrap()
+            .push(CronJobId::from_raw("job-1"));
+
+        let tick = h.scheduler.tick().await.unwrap();
+        assert!(tick.fired.is_empty());
+        assert!(h.target.fired.lock().unwrap().is_empty());
+        assert_eq!(
+            tick.skipped[0].reason,
+            SkipReason::Precheck("没有新东西".into())
+        );
+        let firings = h
+            .jobs
+            .firings(&CronJobId::from_raw("job-1"), 10)
+            .await
+            .unwrap();
+        assert_eq!(firings[0].status, komo_kernel::cron::FiringStatus::Skipped);
+        assert_eq!(firings[0].error.as_deref(), Some("预检：没有新东西"));
+        let stored = h
+            .jobs
+            .get(&CronJobId::from_raw("job-1"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(stored.next_run_at.unwrap() > NOW);
     }
 
     /// 上一次还没结束 → 跳过本次并记录原因。

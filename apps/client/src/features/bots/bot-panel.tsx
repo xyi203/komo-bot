@@ -101,6 +101,7 @@ const LOOK_EVERY: Record<LookAroundFrequency, () => string> = {
   "4h": m.automation_look_4h,
   "twice-daily": m.automation_look_twice_daily,
   mornings: m.automation_look_mornings,
+  "work-hours": m.automation_look_work_hours,
 };
 
 function Overview({ bot }: { bot: BotRow }) {

@@ -4,9 +4,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
-use komo_kernel::types::agent::{
-    AgentProfile, LookAroundConfig, LookAroundFrequency, MemoryMode, SandboxMode,
-};
+use komo_kernel::types::agent::{AgentProfile, LookAroundConfig, MemoryMode, SandboxMode};
 use komo_kernel::types::ids::uuid_v7_at;
 use komo_kernel::types::model::Effort;
 use serde::Deserialize;
@@ -460,7 +458,7 @@ pub fn set_bot_look_around_text(
         }
     }
     if let Some(every) = patch.every {
-        if every == LookAroundFrequency::TwiceDaily {
+        if every.is_default() {
             look.remove("every");
         } else {
             look.insert("every", value(every.as_str()));
@@ -502,6 +500,7 @@ pub fn edit_bot_toml_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use komo_kernel::types::agent::LookAroundFrequency;
 
     #[test]
     fn slug_generates_english_slugs_and_deduplicates_collisions() {
@@ -598,7 +597,7 @@ mod tests {
             &la,
             &LookAroundPatch {
                 enabled: Some(true),
-                every: Some(LookAroundFrequency::TwiceDaily),
+                every: Some(LookAroundFrequency::WorkHours),
                 weekdays_only: Some(false),
                 focus: Some(String::new()),
             },

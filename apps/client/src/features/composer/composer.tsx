@@ -1,5 +1,5 @@
 import { useModels } from "@komo/api";
-import { useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent } from "react";
 import { Icon } from "@/components/icon";
 import { ImageZoom } from "@/components/image-zoom";
 import { Spinner } from "@/components/spinner";
@@ -44,6 +44,7 @@ export function Composer({
   busy = false,
   onStop,
   onSend,
+  seed,
 }: {
   sessionId: string;
   /** 主对话：加号只有添加附件，模型不在这里选（去设置改默认模型）。 */
@@ -55,9 +56,25 @@ export function Composer({
   busy?: boolean;
   onStop?: () => void;
   onSend: (text: string, options: SendOptions) => void;
+  /** 外面要往框里填的一句话（空会话的常用操作）：`at` 变了就换成这句，光标放到末尾，不发送。 */
+  seed?: { text: string; at: number };
 }) {
   const [text, setText] = useDraftText(sessionId);
   const area = useRef<HTMLTextAreaElement>(null);
+  const seedAt = seed?.at;
+  useEffect(() => {
+    if (!seed) return;
+    setText(seed.text);
+    const el = area.current;
+    if (!el) return;
+    el.focus();
+    requestAnimationFrame(() => {
+      el.setSelectionRange(el.value.length, el.value.length);
+      el.style.height = "auto";
+      el.style.height = `${el.scrollHeight}px`;
+    });
+    // 只认 at：同一句再点一次也要重新填
+  }, [seedAt]);
   const picker = useRef<HTMLInputElement>(null);
   const { drafts, add, remove, clear } = useAttachments(sessionId);
   // 带着草稿挂上来时按内容撑开高度（平时在 onChange 里撑）

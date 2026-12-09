@@ -1203,5 +1203,16 @@
   "activity_workers": "Workers",
   "activity_workers_empty": "No workers.",
   "wake_notice_expand": "Show the full prompt",
-  "wake_notice_collapse": "Hide the full prompt"
+  "wake_notice_collapse": "Hide the full prompt",
+  "hero_title_home": "What shall we do today?",
+  "hero_title": "A fresh side conversation",
+  "hero_suggestions": "Starting points",
+  "hero_pick_link": "Save a link",
+  "hero_pick_link_text": "Save this link for later: ",
+  "hero_pick_clip": "Clip an article",
+  "hero_pick_clip_text": "Clip this article into my notes: ",
+  "hero_pick_waiting": "What's waiting on me",
+  "hero_pick_waiting_text": "What's waiting on me right now?",
+  "hero_pick_remind": "Set a reminder",
+  "hero_pick_remind_text": "Remind me at "
 }

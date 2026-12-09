@@ -1197,5 +1197,16 @@
   "activity_workers": "Workers",
   "activity_workers_empty": "没有 worker。",
   "wake_notice_expand": "展开全文",
-  "wake_notice_collapse": "收起全文"
+  "wake_notice_collapse": "收起全文",
+  "hero_title_home": "今天想做点什么？",
+  "hero_title": "开一段新的支线对话",
+  "hero_suggestions": "常用操作",
+  "hero_pick_link": "记下一个链接",
+  "hero_pick_link_text": "把这个链接记下来：",
+  "hero_pick_clip": "剪藏一篇文章",
+  "hero_pick_clip_text": "把这篇文章剪藏进笔记：",
+  "hero_pick_waiting": "有什么在等我",
+  "hero_pick_waiting_text": "现在有什么在等我处理？",
+  "hero_pick_remind": "设一个提醒",
+  "hero_pick_remind_text": "到点提醒我："
 }

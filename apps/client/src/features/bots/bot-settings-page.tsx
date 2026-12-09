@@ -40,6 +40,7 @@ export function BotSettingsTab({ id }: { id: string }) {
     <>
       <DefinitionForm key={JSON.stringify([bot.data.name, bot.data.model, bot.data.effort ?? "", bot.data.sandbox])} detail={bot.data} />
       <ProactiveSection detail={bot.data} />
+      <PeersSection key={JSON.stringify([bot.data.card, bot.data.bot_messages_per_day])} detail={bot.data} />
       {!bot.data.default && <DeleteSection id={id} />}
     </>
   );
@@ -316,6 +317,101 @@ function ProactiveSection({ detail }: { detail: BotDetail }) {
           control={<Switch checked={detail.tidy_up} disabled={busy} label={m.bots_tidy_up()} onChange={(next) => void act(() => setTidyUp({ agent: detail.id, enabled: next }))} />}
         />
       </SettingsCard>
+      {fail && <FormError>{fail}</FormError>}
+    </Section>
+  );
+}
+
+/**
+ * 和别的 bot 来往（docs/redesign-bots.md §3）：接不接受别的 bot 的消息（开关，一改就生效）；
+ * 「别的 bot 怎么看它」一行与每天最多发几条（改了才出保存）。
+ */
+function PeersSection({ detail }: { detail: BotDetail }) {
+  const queryClient = useQueryClient();
+  const [card, setCard] = useState(detail.card ?? "");
+  const [perDay, setPerDay] = useState(String(detail.bot_messages_per_day));
+  const [busy, setBusy] = useState(false);
+  const [fail, setFail] = useState("");
+  const dirty = card.trim() !== (detail.card ?? "").trim() || Number(perDay) !== detail.bot_messages_per_day;
+
+  const save = async (body: Parameters<typeof updateBot>[1]) => {
+    setBusy(true);
+    setFail("");
+    try {
+      await updateBot(detail.id, body);
+      await Promise.all([queryClient.invalidateQueries({ queryKey: keys.bot(detail.id) }), queryClient.invalidateQueries({ queryKey: keys.bots })]);
+    } catch (error) {
+      setFail(m.bots_save_error({ message: serverText(error) }));
+    }
+    setBusy(false);
+  };
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (!dirty || busy) return;
+    void save({ card: card.trim(), bot_messages_per_day: Number(perDay) });
+  };
+
+  return (
+    <Section title={m.bots_peers_title()}>
+      <SettingsCard>
+        <CardRow
+          inline
+          title={m.bots_accept_messages()}
+          desc={m.bots_accept_messages_hint()}
+          control={
+            <Switch
+              checked={detail.accept_bot_messages}
+              disabled={busy}
+              label={m.bots_accept_messages()}
+              onChange={(next) => void save({ accept_bot_messages: next })}
+            />
+          }
+        />
+      </SettingsCard>
+      <form onSubmit={submit}>
+        <SettingsCard>
+          <CardRow
+            title={<label htmlFor="bs-card">{m.bots_card()}</label>}
+            desc={<span id="bs-card-hint">{m.bots_card_hint()}</span>}
+            control={
+              <TextInput
+                id="bs-card"
+                value={card}
+                maxLength={120}
+                onChange={(event) => setCard(event.target.value)}
+                aria-describedby="bs-card-hint"
+                className="w-55 max-[600px]:w-auto max-[600px]:flex-1"
+              />
+            }
+          />
+        </SettingsCard>
+        <SettingsCard>
+          <CardRow
+            title={<label htmlFor="bs-per-day">{m.bots_per_day()}</label>}
+            desc={<span id="bs-per-day-hint">{m.bots_per_day_hint()}</span>}
+            control={
+              <TextInput
+                id="bs-per-day"
+                type="number"
+                min={1}
+                max={500}
+                required
+                value={perDay}
+                onChange={(event) => setPerDay(event.target.value)}
+                aria-describedby="bs-per-day-hint"
+                className="w-24"
+              />
+            }
+          />
+        </SettingsCard>
+        {dirty && (
+          <div className="mt-2">
+            <Button type="submit" variant="primary" disabled={busy}>
+              {busy ? m.goal_schedule_saving() : m.matter_save()}
+            </Button>
+          </div>
+        )}
+      </form>
       {fail && <FormError>{fail}</FormError>}
     </Section>
   );

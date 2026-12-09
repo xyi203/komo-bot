@@ -3,6 +3,7 @@ import type {
   BotCreateRequest,
   BotDetail,
   BotListResponse,
+  BotMessagesResponse,
   BotMemoryEdit,
   BotRow,
   BotUpdateRequest,
@@ -30,6 +31,8 @@ export const updateBot = (id: string, body: BotUpdateRequest) => put<BotDetail>(
 /** 软删：目录移走、名下会话逻辑删除；默认 bot 与还有在跑工作的 bot 回 409。 */
 export const deleteBot = (id: string) => del<void>(`/v1/bots/${enc(id)}`);
 export const fetchBotActivity = (id: string) => get<BotActivity>(`/v1/bots/${enc(id)}/activity`);
+/** 这个 bot 和别的 bot 的往来（收的与发的、主人转给它的），新的在前（docs/redesign-bots.md §3）。 */
+export const fetchBotMessages = (id: string, limit?: number) => get<BotMessagesResponse>(`/v1/bots/${enc(id)}/messages`, { limit });
 
 /** 文档归谁：某个 bot，或共享记忆（「关于主人」，所有 bot 共用）。 */
 export type DocOwner = { bot: string } | "shared";
@@ -89,6 +92,11 @@ export function useBotActivity(id: string) {
     refetchInterval: (query) => (query.state.data?.workers.some((worker) => worker.state === "running") ? 5000 : IDLE_POLL_MS),
     retry: false,
   });
+}
+
+/** bot 面板「最近往来」：展开时才取，15 秒一次。 */
+export function useBotMessages(id: string, enabled: boolean) {
+  return useQuery({ queryKey: keys.botMessages(id), queryFn: () => fetchBotMessages(id), enabled, refetchInterval: IDLE_POLL_MS, retry: false });
 }
 
 /** 一个 bot（或共享）的文档清单：路径、版本、大小。 */

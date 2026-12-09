@@ -267,6 +267,9 @@ pub(crate) async fn detail(state: &GatewayState, id: &str) -> OperationResult<Bo
         look_around_every: profile.look_around.every,
         look_around_weekdays_only: profile.look_around.weekdays_only,
         look_around_focus: profile.look_around.focus.clone(),
+        card: profile.peers.card.clone(),
+        accept_bot_messages: profile.peers.accept,
+        bot_messages_per_day: profile.peers.per_day,
     })
 }
 

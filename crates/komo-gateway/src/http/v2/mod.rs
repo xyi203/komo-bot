@@ -18,9 +18,11 @@
 //! | `orchestrate` | worker / monitor 命令的业务（路由在 `tasks`、`monitors`） | S4b |
 //! | `items` | `komo item note|ask|answer`（Item 的评论日志、向主人提问与答复） | 5c |
 //! | `changes` | 每轮改了哪些文件与逐文件对比（只活在进程里） | — |
+//! | `bot_messages` | `komo bot send|reply|inbox|list`、bot 面板的往来、事项换负责人（`docs/redesign-bots.md` §3、§4） | — |
 
 pub mod automations;
 pub mod background;
+pub mod bot_messages;
 pub mod changes;
 pub mod events;
 pub mod export;
@@ -59,4 +61,5 @@ pub fn routes() -> Router<Api> {
         .merge(look_around::routes())
         .merge(usage::routes())
         .merge(background::routes())
+        .merge(bot_messages::routes())
 }

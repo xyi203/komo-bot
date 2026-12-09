@@ -4,6 +4,8 @@ import { RunReceipts } from "./background-reply";
 import { MemoryReceipt } from "./memory-receipt";
 import { m } from "@/paraglide/messages.js";
 import { wakeHeaderOf } from "./events";
+import { botMailOf } from "@/features/bots/mail";
+import { BotMailCard } from "./bot-mail-card";
 import { UserBubble, WakeNotice } from "./user-bubble";
 import { InlineProcess, LiveMark } from "./inline-process";
 import { useConversation } from "./context";
@@ -31,6 +33,8 @@ export function TurnView({ turn, delta, always }: { turn: Turn; delta: Delta | n
   return (
     <section className="group/msg mb-5">
       {turn.users.map((u, i) => {
+        const mail = botMailOf(u.text);
+        if (mail) return <BotMailCard key={i} mail={mail} className="mt-4 mb-2" />;
         const wake = wakeHeaderOf(u.text);
         return wake ? <WakeNotice key={i} header={wake} text={u.text} className="mt-4 mb-2" /> : <UserBubble key={i} text={u.text} at={u.at} />;
       })}

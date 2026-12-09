@@ -4,7 +4,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
-use komo_kernel::types::agent::{AgentProfile, LookAroundConfig, MemoryMode, SandboxMode};
+use komo_kernel::types::agent::{
+    AgentProfile, DEFAULT_BOT_MESSAGES_PER_DAY, LookAroundConfig, MemoryMode,
+    PeerConfig, SandboxMode,
+};
 use komo_kernel::types::ids::uuid_v7_at;
 use komo_kernel::types::model::Effort;
 use serde::Deserialize;
@@ -23,6 +26,10 @@ pub struct BotPatch {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub sandbox: Option<String>,
+    /// 「别的 bot 怎么看它」；`Some("")` = 删掉。
+    pub card: Option<String>,
+    pub accept_bot_messages: Option<bool>,
+    pub bot_messages_per_day: Option<u32>,
 }
 
 /// `{data}/bots/<slug>/bot.toml` 的磁盘结构。只有 `id`、`name`、`model` 必写，其余缺省即内置默认。
@@ -45,6 +52,12 @@ pub(super) struct BotFile {
     #[serde(default)]
     pub look_around: Option<LookAroundSection>,
     pub tidy_up: Option<bool>,
+    /// 「别的 bot 怎么看它」一行（`docs/redesign-bots.md` §3.1）。
+    pub card: Option<String>,
+    /// 接受其他 bot 的消息；缺省开。
+    pub accept_bot_messages: Option<bool>,
+    /// 每天最多发给别的 bot 几条；缺省 30。
+    pub bot_messages_per_day: Option<u32>,
 }
 
 impl BotFile {
@@ -83,6 +96,16 @@ impl BotFile {
                 .map(LookAroundSection::into_config)
                 .unwrap_or_default(),
             tidy_up: self.tidy_up.unwrap_or(true),
+            peers: PeerConfig {
+                card: self
+                    .card
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty()),
+                accept: self.accept_bot_messages.unwrap_or(true),
+                per_day: self
+                    .bot_messages_per_day
+                    .unwrap_or(DEFAULT_BOT_MESSAGES_PER_DAY),
+            },
         })
     }
 }
@@ -254,6 +277,21 @@ pub fn render_bot_toml(profile: &AgentProfile) -> String {
     if !profile.tidy_up {
         doc["tidy_up"] = value(false);
     }
+    if let Some(card) = profile
+        .peers
+        .card
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        doc["card"] = value(card);
+    }
+    if !profile.peers.accept {
+        doc["accept_bot_messages"] = value(false);
+    }
+    if profile.peers.per_day != DEFAULT_BOT_MESSAGES_PER_DAY {
+        doc["bot_messages_per_day"] = value(i64::from(profile.peers.per_day));
+    }
     if !profile.look_around.is_default() {
         let la = &profile.look_around;
         let def = LookAroundConfig::default();
@@ -361,6 +399,7 @@ pub fn create_bot_toml(
         sandbox,
         look_around: LookAroundConfig::default(),
         tidy_up: true,
+        peers: PeerConfig::default(),
     };
     let text = render_bot_toml(&profile);
     super::holder::write_atomic(&bot_dir.join("bot.toml"), &text, None)
@@ -411,7 +450,53 @@ pub fn patch_bot_toml_text(toml_text: &str, patch: &BotPatch) -> Result<String, 
             }
         }
     }
+    if let Some(card) = &patch.card {
+        let card = check_card(card)?;
+        if card.is_empty() {
+            table.remove("card");
+        } else {
+            table.insert("card", value(card));
+        }
+    }
+    if let Some(accept) = patch.accept_bot_messages {
+        if accept {
+            table.remove("accept_bot_messages");
+        } else {
+            table.insert("accept_bot_messages", value(false));
+        }
+    }
+    if let Some(per_day) = patch.bot_messages_per_day {
+        if !(1..=MAX_BOT_MESSAGES_PER_DAY).contains(&per_day) {
+            return Err(EditError::Invalid(format!(
+                "每天发给别的 bot 的条数要在 1 到 {MAX_BOT_MESSAGES_PER_DAY} 之间"
+            )));
+        }
+        if per_day == DEFAULT_BOT_MESSAGES_PER_DAY {
+            table.remove("bot_messages_per_day");
+        } else {
+            table.insert("bot_messages_per_day", value(i64::from(per_day)));
+        }
+    }
     Ok(doc.to_string())
+}
+
+/// 每天条数上限能设的最大值。
+pub const MAX_BOT_MESSAGES_PER_DAY: u32 = 500;
+
+/// 「别的 bot 怎么看它」：一行、不超过 120 字；空串表示清掉。
+fn check_card(raw: &str) -> Result<String, EditError> {
+    let trimmed = raw.trim();
+    if trimmed.chars().count() > 120 {
+        return Err(EditError::Invalid(
+            "「别的 bot 怎么看它」写一行，不超过 120 字".into(),
+        ));
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(EditError::Invalid(
+            "「别的 bot 怎么看它」里不能有换行或控制字符".into(),
+        ));
+    }
+    Ok(trimmed.to_owned())
 }
 
 /// 在 `bot.toml` 原文上开关 Tidy-up：开 = 删掉键（默认开），关 = 写 `tidy_up = false`。
@@ -532,6 +617,7 @@ mod tests {
             sandbox: SandboxMode::Full,
             look_around: LookAroundConfig::default(),
             tidy_up: true,
+            peers: PeerConfig::default(),
         };
         let minimal = render_bot_toml(&profile);
         assert_eq!(
@@ -571,6 +657,53 @@ mod tests {
         assert!(!reset.contains("sandbox"));
         assert!(reset.contains("id = \"019a0000-0000-7000-8000-000000000001\""));
         assert!(reset.contains("name = \"改个新名字\""));
+    }
+
+    #[test]
+    fn peer_settings_in_bot_toml_drop_default_keys_and_reject_bad_values() {
+        let base =
+            "id = \"019a0000-0000-7000-8000-000000000001\"\nname = \"记账\"\nmodel = \"opus\"\n";
+        let set = patch_bot_toml_text(
+            base,
+            &BotPatch {
+                card: Some("  记账：信用卡、报销、月度开销 ".into()),
+                accept_bot_messages: Some(false),
+                bot_messages_per_day: Some(10),
+                ..BotPatch::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            set.contains("card = \"记账：信用卡、报销、月度开销\""),
+            "{set}"
+        );
+        assert!(set.contains("accept_bot_messages = false"), "{set}");
+        assert!(set.contains("bot_messages_per_day = 10"), "{set}");
+
+        let reset = patch_bot_toml_text(
+            &set,
+            &BotPatch {
+                card: Some(String::new()),
+                accept_bot_messages: Some(true),
+                bot_messages_per_day: Some(DEFAULT_BOT_MESSAGES_PER_DAY),
+                ..BotPatch::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(reset, base);
+
+        for bad in [0, MAX_BOT_MESSAGES_PER_DAY + 1] {
+            let patch = BotPatch {
+                bot_messages_per_day: Some(bad),
+                ..BotPatch::default()
+            };
+            assert!(patch_bot_toml_text(base, &patch).is_err(), "{bad}");
+        }
+        let two_lines = BotPatch {
+            card: Some("一行\n两行".into()),
+            ..BotPatch::default()
+        };
+        assert!(patch_bot_toml_text(base, &two_lines).is_err());
     }
 
     #[test]

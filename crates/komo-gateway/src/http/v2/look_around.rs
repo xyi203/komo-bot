@@ -34,6 +34,12 @@ async fn set(
     State(api): State<Api>,
     Json(request): Json<LookAroundSetRequest>,
 ) -> ApiResult<Json<CommandReply>> {
+    crate::service::bot_messages::refuse_if_bot_turn(
+        &api.state,
+        request.caller.as_ref(),
+        "改主动看看的设置",
+    )
+    .await?;
     let snapshot = api.state.snapshot();
     let profile = match request
         .agent

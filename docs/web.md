@@ -412,6 +412,11 @@ C1 的原则是行为以本文为准、只搬不改、只修 bug；下面是有�
 - **活动面板**（右栏，宽屏 >1180 默认开着，窄屏由顶栏的按钮打开；和过程面板、面板入口共用右栏，那两个开着时让位）：Needs you（`AskCard` 问题卡可直接点选；停住的运行链回对话答复）→ Items（追踪中的事项，要你回答的在前）→ 建议（主动看看提的，采纳 = 发进这个 bot 的主会话）→ Automations（带「现在看」「立即跑」）→ Workers。Items 与 Automations 的「全部」进 `/goals`、`/automations`；其余块超过 4 条折叠。**事项属于操作者本人，不分 bot**，所以 Items 在每个 bot 的面板里一样；其余几块只放归这个 bot 的。
 - **记忆归 bot**：设置页里有 `SOUL.md`（整份编辑）、`MEMORY.md`（逐行加 / 忘掉 / 换）和「搜这个 bot 的 Hindsight」。**`MEMORY.md` 不整份覆盖**：忘掉与换走 `komo memory forget` 的语义（原行进 `memory/archive.md`），否则下次装配提示时会被「放回」；疑似密钥的行不写。设置页还有主动看看与 Tidy-up 的开关与参数。
 
+> **bot 之间来往与事项负责人（二三期，`docs/redesign-bots.md` §3、§4）**：
+> - 对话里别的 bot 发来的提问 / 交接 / 告知 / 答复画成一张卡（`features/conversation/bot-mail-card.tsx`，解析在 `features/bots/mail.ts`）：头像、名字、类型标签，注明不是主人说的；发件方是一行「已问 X：…」（`line.reply`，首行 `[已发给 bot X · 种类 id]`）。
+> - bot 面板概况末尾「最近往来」，默认收起，展开才取 `GET /v1/bots/{id}/messages`；「在做的事」只列这个 bot 负责的事项。设置标签加「和别的 bot 来往」：接受其他 bot 的消息、别的 bot 怎么看它、每天最多发几条（`PUT /v1/bots/{id}` 的 `card` / `accept_bot_messages` / `bot_messages_per_day`）。
+> - 事项详情加「负责人」菜单（`POST /v1/matters/{id}/assignee`）：转给 bot 发交接并唤醒它，转回自己不唤醒。
+
 Gateway 侧新增（`crates/komo-gateway/src/http/bots.rs`、`service/bots.rs`）：
 
 | 路由 | 作用 |

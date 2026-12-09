@@ -128,6 +128,15 @@ impl ItemManager {
         Ok(self.repo.set_chat(id, chat).await?)
     }
 
+    /// 换负责人（`docs/redesign-bots.md` §4）：bot 的 id，`None` = 主人。不升版；唤不唤醒谁由调用方定。
+    pub async fn set_assignee(
+        &self,
+        id: &ItemId,
+        assignee: Option<String>,
+    ) -> Result<(), ItemFailure> {
+        Ok(self.repo.set_assignee(id, assignee).await?)
+    }
+
     pub async fn get(&self, id: &ItemId) -> Result<Item, ItemFailure> {
         self.repo.get(id).await?.ok_or_else(|| {
             ItemFailure::Repo(RepoError::NotFound {

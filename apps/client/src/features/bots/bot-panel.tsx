@@ -1,4 +1,4 @@
-import { keys, runAutomation, useBot, useBotActivity, useMatterList, useRevisions, useSuggestions, useUsage } from "@komo/api";
+import { keys, runAutomation, useBot, useBotActivity, useBotMessages, useMatterList, useRevisions, useSuggestions, useUsage } from "@komo/api";
 import type { AutomationSummary, BotDetail, BotRow, LookAroundFrequency, UsageSession, UsageTotals } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -18,6 +18,7 @@ import { showToast } from "@/lib/toast";
 import { m } from "@/paraglide/messages.js";
 import { BotAvatar } from "./bot-avatar";
 import { isBotPanelTab, setBotPanelTab, useBotPanel } from "./bot-panel-store";
+import { mailKindLabel, oneLine } from "./mail";
 import { BotMemoryTab, BotSettingsTab } from "./bot-settings-page";
 import { RunRecordsTab } from "./run-records";
 
@@ -122,7 +123,10 @@ function Overview({ bot }: { bot: BotRow }) {
 
   const status = matters?.status ?? {};
   const rank = (id: string) => (status[id]?.display === "needs_you" ? 0 : status[id]?.no_wake ? 1 : 2);
-  const tracked = (matters?.matters ?? []).filter(isTracked).sort((a, b) => rank(a.id) - rank(b.id));
+  // 只列这个 bot 负责的（docs/redesign-bots.md §4）；没有负责人的归主人，不进任何 bot 的面板。
+  const tracked = (matters?.matters ?? [])
+    .filter((item) => isTracked(item) && item.assignee === bot.id)
+    .sort((a, b) => rank(a.id) - rank(b.id));
   const live = visibleWorkers(data.workers).filter((worker) => worker.state === "running" || worker.state === "waiting");
   const builtins = data.automations.filter((automation) => automation.builtin);
   const own = data.automations.filter((automation) => !automation.builtin);
@@ -203,7 +207,51 @@ function Overview({ bot }: { bot: BotRow }) {
         </Block>
       )}
       {quiet && <p className="mt-2 text-label text-faint">{m.bot_panel_quiet()}</p>}
+      <RecentMail bot={bot} />
     </>
+  );
+}
+
+/** 「最近往来」：和别的 bot 的提问、交接、告知（含主人转来的），默认收起，展开才取。 */
+function RecentMail({ bot }: { bot: BotRow }) {
+  const [open, setOpen] = useState(false);
+  const mail = useBotMessages(bot.id, open);
+  const list = mail.data?.messages ?? [];
+  return (
+    <section aria-label={m.bot_mail_recent()} className="mt-5">
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="flex items-center gap-1.5 text-label font-semibold text-text">
+        <Icon name={open ? "down" : "right"} className="size-3.5 text-muted" />
+        {m.bot_mail_recent()}
+      </button>
+      {open &&
+        (mail.isError ? (
+          <p className="mt-1.5 mb-0 px-2 text-label text-faint">{m.activity_error({ message: errorText(mail.error) })}</p>
+        ) : !mail.data ? (
+          <p className="mt-1.5 mb-0 px-2 text-label text-faint">{m.sessions_loading()}</p>
+        ) : list.length === 0 ? (
+          <p className="mt-1.5 mb-0 px-2 text-label text-faint">{m.bot_mail_none()}</p>
+        ) : (
+          <div className="mt-1.5">
+            {list.map((item) => (
+              <div key={item.id} className="rounded-inner px-2 py-1.5 text-label leading-5">
+                <div className="flex min-w-0 items-center gap-2">
+                  <Pill tone="off">{mailKindLabel(item.kind)}</Pill>
+                  <span className="min-w-0 flex-1 truncate">{item.subject || oneLine(item.body)}</span>
+                  <span className={hint}>{formatRelative(item.at)}</span>
+                </div>
+                <p className="m-0 truncate text-small text-muted">
+                  {item.from === bot.id ? m.bot_mail_to({ name: item.to_name }) : m.bot_mail_from({ name: item.from_name })}
+                  {item.reply
+                    ? ` · ${m.bot_mail_reply_line({ text: oneLine(item.reply.body, 60) })}`
+                    : item.kind !== "status"
+                      ? ` · ${m.bot_mail_waiting()}`
+                      : ""}
+                </p>
+              </div>
+            ))}
+          </div>
+        ))}
+    </section>
   );
 }
 

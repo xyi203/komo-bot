@@ -83,6 +83,7 @@ pub async fn create(
         model: Some(model.clone()),
         effort: request.effort,
         sandbox: request.sandbox,
+        ..BotPatch::default()
     };
     let now = api.state.clock.now();
     let quiet = template.is_some();
@@ -179,6 +180,9 @@ pub async fn update(
         model: request.model,
         effort: request.effort,
         sandbox: request.sandbox,
+        card: request.card,
+        accept_bot_messages: request.accept_bot_messages,
+        bot_messages_per_day: request.bot_messages_per_day,
     };
     super::config::run_bot_edit(&api, |_, snapshot| {
         let current = snapshot

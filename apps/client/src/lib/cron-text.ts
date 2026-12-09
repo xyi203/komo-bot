@@ -1,4 +1,4 @@
-import type { Trigger } from "@komo/protocol";
+import type { AutomationSummary, Trigger } from "@komo/protocol";
 import { m } from "@/paraglide/messages.js";
 import { getLocale } from "@/paraglide/runtime.js";
 import { formatClock } from "./format";
@@ -63,7 +63,23 @@ export function scheduleText(trigger: Trigger): string {
       words = dw === "1-5" ? m.cron_weekdays({ time: hm }) : m.cron_weekly({ days: [...parsed.sets[4]].sort().map(weekday).join(m.cron_day_separator()), time: hm });
     else if (single(dm) && dw === "*") words = m.cron_monthly({ day: dm, time: hm });
   } else if (single(mi) && ho === "*" && dm === "*" && mo === "*" && dw === "*") words = m.cron_hourly({ minute: mi });
+  else if (single(mi) && /^\*\/\d+$/.test(ho) && dm === "*" && mo === "*" && dw === "*") words = m.cron_every_hours({ n: ho.slice(2) });
   else if (/^\*\/\d+$/.test(mi) && ho === "*" && dm === "*" && mo === "*" && dw === "*") words = m.cron_every_minutes({ n: mi.slice(2) });
   const localTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
   return (words ?? trigger.expr) + (trigger.tz && trigger.tz !== localTz ? m.cron_tz({ tz: trigger.tz }) : "");
+}
+
+/**
+ * 一条 automation（`AutomationSummary`）的时间写成人话：一次性写到点的时刻；重复的 `schedule` 是「表达式 时区」，翻成「工作日 09:00」一类；
+ * 内置的（「每天一次，Agent 空闲时」）本来就是人话，原样。
+ */
+export function automationWhen(automation: Pick<AutomationSummary, "kind" | "schedule" | "next">): string {
+  if (automation.kind === "once") {
+    const at = automation.next ?? automation.schedule;
+    return Number.isNaN(Date.parse(at)) ? automation.schedule : scheduleText({ kind: "at", at });
+  }
+  const parts = automation.schedule.trim().split(/\s+/);
+  const expr = parts.slice(0, 5).join(" ");
+  if (parts.length >= 5 && cronParse(expr)) return scheduleText({ kind: "cron", expr, tz: parts[5] ?? "" });
+  return automation.schedule;
 }

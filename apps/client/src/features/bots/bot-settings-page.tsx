@@ -1,10 +1,10 @@
 import { deleteBot, keys, setLookAround, setTidyUp, updateBot, useBot, useBotRecall, useMemoryStatus, useModels } from "@komo/api";
 import type { BotDetail, LookAroundFrequency, MemoryRecallHit } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useState, type FormEvent } from "react";
 import { Icon } from "@/components/icon";
-import { BlockError, EmptyFrame, Page, SkeletonRows } from "@/components/page";
+import { BlockError, EmptyFrame, SkeletonRows } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { serverText } from "@/features/goals/model";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -29,62 +29,59 @@ function useDebounced<T>(value: T, ms: number): T {
 }
 
 /**
- * 一个 bot 的设置（docs/lean.md §9.7、§9.8）：名字（可编辑，不改 uuid 与目录）、用途、模型、effort、沙箱档位；
- * 版式照设置弹窗：一行一项，名字与说明在左、控件在右；主动看看与 Tidy-up 用开关；`SOUL.md` 与 `MEMORY.md` 在「身份与记忆」里用标签页切换。
- * 主动看看与 Tidy-up；**记忆归 bot**（docs/memory-redesign.md §9）：`SOUL.md`；每次都带的共享记忆（折叠，去设置改）与
- * `MEMORY.md`（逐行改，删与换的原行进 `memory/archive.md`）；用到时查的主题与 archive；每份都能看历史、恢复；最后是按这个 bot 搜 Hindsight。
+ * bot 面板（docs/redesign-product.md §4.3）的「设置」标签（docs/lean.md §9.7、§9.8）：名字（可编辑，不改 uuid 与目录）、模型、effort、沙箱档位；
+ * 主动看看与 Tidy-up 用开关；不是默认 bot 的最后是删除。版式照设置弹窗：一行一项，名字与说明在左、控件在右。接口调用同原来的 bot 设置页。
  */
-export function BotSettingsPage({ id }: { id: string }) {
+export function BotSettingsTab({ id }: { id: string }) {
   const bot = useBot(id);
-  const titleName = bot.data?.name || id;
-  const back = (
-    <Link to="/bots/$id" params={{ id }} className="inline-flex h-8 items-center gap-1 text-label text-muted no-underline hover:text-text">
-      <Icon name="left" className="size-3.5" />
-      {m.bots_back_to_chat()}
-    </Link>
-  );
-  useEffect(() => {
-    document.title = `${m.bots_settings_title({ name: titleName })} · ${m.app_name()}`;
-  }, [titleName]);
+  if (bot.isError) return <BlockError message={m.bots_error({ message: errorText(bot.error) })} onRetry={() => void bot.refetch()} />;
+  if (!bot.data) return <SkeletonRows count={4} />;
   return (
-    <Page title={m.bots_settings_title({ name: titleName })} actions={back}>
-      <div className="max-w-160">
-        {bot.isError ? (
-          <BlockError message={m.bots_error({ message: errorText(bot.error) })} onRetry={() => void bot.refetch()} />
-        ) : !bot.data ? (
-          <SkeletonRows count={4} />
-        ) : (
-          <>
-            <DefinitionForm key={JSON.stringify([bot.data.name, bot.data.model, bot.data.effort ?? "", bot.data.sandbox])} detail={bot.data} />
-            <ProactiveSection detail={bot.data} />
-            <Section title={m.bots_docs_title()}>
-              <Tabs defaultValue="soul" className="mt-2">
-                <TabsList aria-label={m.bots_docs_title()} className="gap-0.5 rounded-full bg-raised p-1">
-                  <TabsTrigger value="soul" className="h-8 rounded-full px-3.5 text-label text-muted transition-colors hover:text-text data-[state=active]:bg-surface data-[state=active]:text-text data-[state=active]:shadow-[0_0_0_1px_var(--color-border)]">
-                    SOUL.md
-                  </TabsTrigger>
-                  <TabsTrigger value="memory" className="h-8 rounded-full px-3.5 text-label text-muted transition-colors hover:text-text data-[state=active]:bg-surface data-[state=active]:text-text data-[state=active]:shadow-[0_0_0_1px_var(--color-border)]">
-                    MEMORY.md
-                  </TabsTrigger>
-                </TabsList>
-                <TabsContent value="soul" className="mt-4">
-                  <Hint className="mt-0 mb-2">{m.bots_soul_hint()}</Hint>
-                  <WholeDocEditor owner={{ bot: id }} path="SOUL.md" label="SOUL.md" placeholder={m.bots_soul_placeholder()} />
-                </TabsContent>
-                {/* MemoryDoc 自带一节（节标题「每次都带」）：放进标签页后收掉它的上边距 */}
-                <TabsContent value="memory" className="mt-4 [&>section]:mt-5">
-                  <SharedSummary onEdit={() => openSettings("memory")} />
-                  <MemoryDoc owner={{ bot: id }} title={m.mem_always()} hint={m.bots_memory_hint()} />
-                </TabsContent>
-              </Tabs>
-            </Section>
-            <OnDemandSection owner={{ bot: id }} />
-            <RecallSection id={id} memory={bot.data.memory} />
-            {!bot.data.default && <DeleteSection id={id} />}
-          </>
-        )}
-      </div>
-    </Page>
+    <>
+      <DefinitionForm key={JSON.stringify([bot.data.name, bot.data.model, bot.data.effort ?? "", bot.data.sandbox])} detail={bot.data} />
+      <ProactiveSection detail={bot.data} />
+      {!bot.data.default && <DeleteSection id={id} />}
+    </>
+  );
+}
+
+const docTab =
+  "h-8 rounded-full px-3.5 text-label text-muted transition-colors hover:text-text data-[state=active]:bg-surface data-[state=active]:text-text data-[state=active]:shadow-[0_0_0_1px_var(--color-border)]";
+
+/**
+ * bot 面板的「记忆」标签：**记忆归 bot**（docs/memory-redesign.md §9）。`SOUL.md` 与 `MEMORY.md` 用标签页切换（MEMORY.md 上面是每次都带的
+ * 共享记忆，折叠，去设置改；逐行改，删与换的原行进 `memory/archive.md`）；再是用到时查的主题与 archive；每份都能看历史、恢复；最后按这个 bot 搜 Hindsight。
+ */
+export function BotMemoryTab({ id }: { id: string }) {
+  const bot = useBot(id);
+  if (bot.isError) return <BlockError message={m.bots_error({ message: errorText(bot.error) })} onRetry={() => void bot.refetch()} />;
+  if (!bot.data) return <SkeletonRows count={4} />;
+  return (
+    <>
+      <Section title={m.bots_docs_title()}>
+        <Tabs defaultValue="soul" className="mt-2">
+          <TabsList aria-label={m.bots_docs_title()} className="gap-0.5 rounded-full bg-raised p-1">
+            <TabsTrigger value="soul" className={docTab}>
+              SOUL.md
+            </TabsTrigger>
+            <TabsTrigger value="memory" className={docTab}>
+              MEMORY.md
+            </TabsTrigger>
+          </TabsList>
+          <TabsContent value="soul" className="mt-4">
+            <Hint className="mt-0 mb-2">{m.bots_soul_hint()}</Hint>
+            <WholeDocEditor owner={{ bot: id }} path="SOUL.md" label="SOUL.md" placeholder={m.bots_soul_placeholder()} />
+          </TabsContent>
+          {/* MemoryDoc 自带一节（节标题「每次都带」）：放进标签页后收掉它的上边距 */}
+          <TabsContent value="memory" className="mt-4 [&>section]:mt-5">
+            <SharedSummary onEdit={() => openSettings("memory")} />
+            <MemoryDoc owner={{ bot: id }} title={m.mem_always()} hint={m.bots_memory_hint()} />
+          </TabsContent>
+        </Tabs>
+      </Section>
+      <OnDemandSection owner={{ bot: id }} />
+      <RecallSection id={id} memory={bot.data.memory} />
+    </>
   );
 }
 

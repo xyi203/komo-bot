@@ -1,10 +1,12 @@
 import { useBots, useInterventions, useMemoryChanges, useModels, useSessionChanges, useSessionEvents, useSessions, useSessionTree } from "@komo/api";
 import type { BotRow, InterventionSummary, RunChanges, RunMemoryChanges } from "@komo/protocol";
 import { Link, useRouterState } from "@tanstack/react-router";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "@/components/icon";
 import { IconButton } from "@/components/ui/icon-button";
 import { BotHeader } from "@/features/bots/bot-header";
+import { BotPanel } from "@/features/bots/bot-panel";
+import { closeBotPanel, openBotPanel, toggleBotPanel, useBotPanel } from "@/features/bots/bot-panel-store";
 import { BrowserPane, desktopBrowser, useBrowserOpen } from "@/features/browser/browser-pane";
 import { contextView } from "@/features/composer/context-usage";
 import { Composer } from "@/features/composer/composer";
@@ -28,22 +30,16 @@ import { WaitingPopover } from "./waiting-popover";
 
 const NO_INTERVENTIONS: readonly InterventionSummary[] = [];
 
-/** 活动面板默认开着的最小窗口宽度：再窄它浮在对话上面（同过程面板），默认收起，由顶栏按钮打开。 */
-const ACTIVITY_WIDE = "(min-width: 1181px)";
-
-/** 右栏的活动面板：由 bot 页给，`close` 收起它。 */
-export type ActivitySlot = (close: () => void) => ReactNode;
-
 /**
  * 一段会话的页面（docs/web.md §2–§4，docs/lean.md §9.7）：`bot` 给了就是这个 bot 的主会话（`/bots/$id`），顶栏是 bot 名、状态与下一次
- * automation 的时间，右栏默认放 `activity`（活动面板）；没给就是别的会话（`/sessions/$id`，比如 worker、定时触发的），顶栏是它的标题。
+ * automation 的时间，右栏是 bot 面板（默认收起，docs/redesign-product.md §4.3）；没给就是别的会话（`/sessions/$id`，比如 worker、定时触发的），顶栏是它的标题。
  * 中间是按 Run 排下来的正文，下面是输入框。换会话就整页重挂（`key`），状态清掉。
  */
-export function SessionPage({ sessionId, bot, activity }: { sessionId: string; bot?: BotRow; activity?: ActivitySlot }) {
-  return <SessionBody key={sessionId} sessionId={sessionId} bot={bot} activity={activity} />;
+export function SessionPage({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
+  return <SessionBody key={sessionId} sessionId={sessionId} bot={bot} />;
 }
 
-function SessionBody({ sessionId, bot, activity }: { sessionId: string; bot?: BotRow; activity?: ActivitySlot }) {
+function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   const main = !!bot;
   const sessions = useSessions(true);
   const pendingInterventions = useInterventions();
@@ -193,16 +189,18 @@ function SessionBody({ sessionId, bot, activity }: { sessionId: string; bot?: Bo
       setLauncher(false);
     } else setLauncher(true);
   };
-  // 活动面板与过程面板、面板入口共用右栏：宽屏默认开着，过程面板或入口开着时让位，关掉它们又回来；窄屏默认收起
-  const [activityOpen, setActivityOpen] = useState(() => typeof window !== "undefined" && window.matchMedia(ACTIVITY_WIDE).matches);
-  const activityShown = !!activity && activityOpen && !sideOpen;
-  const toggleActivity = () => {
+  // bot 面板与过程面板、面板入口共用右栏：默认收起；过程面板或入口开着时让位，关掉它们又回来。worker 等会话给派它的那个 bot 的面板
+  const panelBot = bot ?? parentBotRow;
+  const botPanel = useBotPanel();
+  const botPanelShown = !!panelBot && botPanel.open && !sideOpen;
+  const onBotPanelButton = () => {
     if (sideOpen) {
       setPanel(null);
       setLauncher(false);
-      setActivityOpen(true);
-    } else setActivityOpen(!activityOpen);
+      openBotPanel();
+    } else toggleBotPanel();
   };
+  const needsYou = !!panelBot && panelBot.needs_you + panelBot.asks > 0;
   return (
     <ConversationProvider value={conversation}>
       <ChatLayout
@@ -234,25 +232,16 @@ function SessionBody({ sessionId, bot, activity }: { sessionId: string; bot?: Bo
           <>
             <SessionUsageTag total={context.total} win={context.win} cost={summary?.cost} spentUsd={spentUsd} />
             <WaitingPopover sessionId={sessionId} kids={kids} />
-            {activity && (
+            {panelBot && (
               <IconButton
-                name="list"
-                label={activityShown ? m.activity_close() : m.activity_open()}
-                aria-pressed={activityShown}
-                onClick={toggleActivity}
-                className={cn(activityShown && "bg-active text-text")}
-              />
-            )}
-            {bot && (
-              <Link
-                to="/bots/$id/settings"
-                params={{ id: bot.id }}
-                aria-label={m.bots_settings()}
-                title={m.bots_settings()}
-                className="grid size-8 cursor-pointer place-items-center rounded-control text-muted no-underline transition-colors hover:bg-hover hover:text-text narrow:size-11"
+                label={botPanelShown ? m.bot_panel_close() : needsYou ? m.bot_panel_open_waiting() : m.bot_panel_open()}
+                aria-pressed={botPanelShown}
+                onClick={onBotPanelButton}
+                className={cn("relative", botPanelShown && "bg-active text-text")}
               >
-                <Icon name="gear" />
-              </Link>
+                <Icon name="bot" />
+                {needsYou && <span aria-hidden="true" className="absolute top-1 right-1 size-2 rounded-full bg-wait-dot shadow-[0_0_0_2px_var(--color-surface)]" />}
+              </IconButton>
             )}
             <IconButton
               name="panel-right"
@@ -288,8 +277,8 @@ function SessionBody({ sessionId, bot, activity }: { sessionId: string; bot?: Bo
             />
           ) : launcher ? (
             <PanelLauncher entries={entries} onClose={closeLauncher} />
-          ) : activityShown ? (
-            activity(() => setActivityOpen(false))
+          ) : botPanelShown && panelBot ? (
+            <BotPanel bot={panelBot} usage={{ context, spentUsd, priced: !!summary?.cost?.priced }} onClose={closeBotPanel} />
           ) : undefined
         }
         composer={

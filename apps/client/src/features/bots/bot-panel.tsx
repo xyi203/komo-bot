@@ -1,0 +1,283 @@
+import { keys, runAutomation, useBot, useBotActivity, useMatterList, useRevisions, useSuggestions } from "@komo/api";
+import type { AutomationSummary, BotDetail, BotRow, LookAroundFrequency } from "@komo/protocol";
+import { useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import { useState, type ReactNode } from "react";
+import { Icon } from "@/components/icon";
+import { Button } from "@/components/ui/button";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import type { ContextView } from "@/features/composer/context-usage";
+import { displayLabel, displayTone, formatWhen, isTracked, serverText, taskLabel } from "@/features/goals/model";
+import { Pill } from "@/features/goals/parts";
+import { visibleWorkers } from "@/features/layout/sidebar";
+import { PanelShell, panelNavClass } from "@/features/process/panel-shell";
+import { automationWhen } from "@/lib/cron-text";
+import { errorText } from "@/lib/errors";
+import { formatRelative, formatTokens, formatUsd } from "@/lib/format";
+import { showToast } from "@/lib/toast";
+import { m } from "@/paraglide/messages.js";
+import { BotAvatar } from "./bot-avatar";
+import { isBotPanelTab, setBotPanelTab, useBotPanel } from "./bot-panel-store";
+import { BotMemoryTab, BotSettingsTab } from "./bot-settings-page";
+
+/** 用量标签里能显示的数：只有当前打开的这段对话的（没有按 bot 聚合的接口）。 */
+export interface PanelUsage {
+  context: ContextView;
+  spentUsd?: number;
+  priced: boolean;
+}
+
+const tabClass =
+  "h-8 rounded-full px-3.5 text-label text-muted transition-colors hover:text-text data-[state=active]:bg-surface data-[state=active]:text-text data-[state=active]:shadow-[0_0_0_1px_var(--color-border)]";
+
+/**
+ * bot 面板（docs/redesign-product.md §4.3）��对话右侧，默认收起，由顶栏按钮开关；手机上盖满整屏。
+ * 四个标签：概况（需要你 → 在做的事 → 定时 → 最近整理，空块不画）、记忆、设置（原 bot 设置页搬进来，接口不变）、用量。
+ * 取代原来的活动面板与 `/bots/$id/settings` 页。
+ */
+export function BotPanel({ bot, usage, onClose }: { bot: BotRow; usage?: PanelUsage; onClose: () => void }) {
+  const { tab } = useBotPanel();
+  return (
+    <PanelShell label={m.bot_panel_title({ name: bot.name })}>
+      <header className="flex h-14 shrink-0 items-center gap-2.5 pr-3 pl-4 max-[900px]:pr-1.5">
+        <BotAvatar bot={bot} />
+        <h2 className="m-0 min-w-0 flex-1 truncate text-section-title font-semibold">{bot.name}</h2>
+        <button type="button" aria-label={m.bot_panel_close()} title={m.bot_panel_close()} onClick={onClose} className={panelNavClass}>
+          <Icon name="x" />
+        </button>
+      </header>
+      <Tabs value={tab} onValueChange={(value) => isBotPanelTab(value) && setBotPanelTab(value)} className="flex min-h-0 flex-1 flex-col">
+        <TabsList aria-label={m.bot_panel_title({ name: bot.name })} className="mx-4 mb-2 gap-0.5 self-start rounded-full bg-raised p-1">
+          <TabsTrigger value="overview" className={tabClass}>
+            {m.bot_panel_tab_overview()}
+          </TabsTrigger>
+          <TabsTrigger value="memory" className={tabClass}>
+            {m.bot_panel_tab_memory()}
+          </TabsTrigger>
+          <TabsTrigger value="settings" className={tabClass}>
+            {m.bot_panel_tab_settings()}
+          </TabsTrigger>
+          <TabsTrigger value="usage" className={tabClass}>
+            {m.bot_panel_tab_usage()}
+          </TabsTrigger>
+        </TabsList>
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-8">
+          <TabsContent value="overview">
+            <Overview bot={bot} />
+          </TabsContent>
+          <TabsContent value="memory" className="[&>section:first-child]:mt-2">
+            <BotMemoryTab id={bot.id} />
+          </TabsContent>
+          <TabsContent value="settings" className="mt-3">
+            <BotSettingsTab id={bot.id} />
+          </TabsContent>
+          <TabsContent value="usage">
+            <UsageTab usage={usage} />
+          </TabsContent>
+        </div>
+      </Tabs>
+    </PanelShell>
+  );
+}
+
+function Block({ title, all, children }: { title: string; all?: ReactNode; children: ReactNode }) {
+  return (
+    <section aria-label={title} className="mt-5 first:mt-2">
+      <div className="mb-1.5 flex items-baseline gap-2">
+        <h3 className="m-0 text-label font-semibold">{title}</h3>
+        {all && <span className="ml-auto text-small">{all}</span>}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+const allLink = "text-muted no-underline hover:text-text hover:underline hover:underline-offset-3";
+const rowLink = "flex min-w-0 items-center gap-2 rounded-inner px-2 py-1.5 text-label leading-5 text-text no-underline transition-colors hover:bg-hover";
+const hint = "shrink-0 text-small text-muted";
+
+const LOOK_EVERY: Record<LookAroundFrequency, () => string> = {
+  "2h": m.automation_look_2h,
+  "4h": m.automation_look_4h,
+  "twice-daily": m.automation_look_twice_daily,
+  mornings: m.automation_look_mornings,
+};
+
+function Overview({ bot }: { bot: BotRow }) {
+  const activity = useBotActivity(bot.id);
+  const detail = useBot(bot.id).data;
+  const matters = useMatterList().data;
+  const suggestions = useSuggestions(bot.id).data?.suggestions ?? [];
+  const revisions = useRevisions({ bot: bot.id }, "MEMORY.md", true).data?.revisions ?? [];
+  const data = activity.data;
+  if (!data) return <p className="mt-2 text-label text-faint">{activity.isError ? m.activity_error({ message: errorText(activity.error) }) : m.sessions_loading()}</p>;
+
+  const status = matters?.status ?? {};
+  const rank = (id: string) => (status[id]?.display === "needs_you" ? 0 : status[id]?.no_wake ? 1 : 2);
+  const tracked = (matters?.matters ?? []).filter(isTracked).sort((a, b) => rank(a.id) - rank(b.id));
+  const live = visibleWorkers(data.workers).filter((worker) => worker.state === "running" || worker.state === "waiting");
+  const builtins = data.automations.filter((automation) => automation.builtin);
+  const own = data.automations.filter((automation) => !automation.builtin);
+  const tidied = revisions.find((revision) => revision.author === "tidy_up");
+  const needs = data.asks.length + data.interventions.length + suggestions.length;
+  const quiet = needs === 0 && tracked.length === 0 && live.length === 0 && own.length === 0 && builtins.length === 0 && !detail && !tidied;
+
+  return (
+    <>
+      {needs > 0 && (
+        <Block title={m.bot_panel_needs_you()}>
+          {data.asks.map((ask) => (
+            <Link key={`${ask.matter}:${ask.question.id}`} to="/bots/$id" params={{ id: bot.id }} className={rowLink}>
+              <span className="min-w-0 flex-1 truncate">{ask.title}</span>
+              <span className={hint}>{m.activity_answer_in_chat()}</span>
+            </Link>
+          ))}
+          {data.interventions.map((intervention) => (
+            <Link key={intervention.handle} to="/sessions/$sessionId" params={{ sessionId: intervention.session }} className={rowLink}>
+              <span className="min-w-0 flex-1 truncate">{intervention.question}</span>
+              <span className={hint}>{m.activity_answer_in_chat()}</span>
+            </Link>
+          ))}
+          {suggestions.map((suggestion) => (
+            <Link key={suggestion.id} to="/bots/$id" params={{ id: bot.id }} className={rowLink}>
+              <span className="min-w-0 flex-1 truncate">{suggestion.title}</span>
+              <span className={hint}>{m.bot_panel_suggestion_in_chat()}</span>
+            </Link>
+          ))}
+        </Block>
+      )}
+      {(tracked.length > 0 || live.length > 0) && (
+        <Block
+          title={m.bot_panel_doing()}
+          all={
+            <Link to="/goals" className={allLink}>
+              {m.activity_all()}
+            </Link>
+          }
+        >
+          {live.map((worker) => (
+            <Link key={worker.session} to="/sessions/$sessionId" params={{ sessionId: worker.session }} className={rowLink}>
+              {worker.state === "running" && <span aria-hidden="true" className="size-2 shrink-0 animate-breathe rounded-full bg-accent" />}
+              <span className="min-w-0 flex-1 truncate">{worker.title || `#${worker.handle}`}</span>
+              <span className={hint}>{taskLabel(worker, worker.state === "waiting")}</span>
+            </Link>
+          ))}
+          {tracked.map((item) => {
+            const state = status[item.id];
+            return (
+              <Link key={item.id} to="/goals/$id" params={{ id: item.id }} className={rowLink}>
+                <span className="min-w-0 flex-1 truncate">{item.title}</span>
+                {state && <Pill tone={displayTone(state)}>{state.no_wake ? m.goal_no_wake() : displayLabel(state.display)}</Pill>}
+              </Link>
+            );
+          })}
+        </Block>
+      )}
+      {(own.length > 0 || builtins.length > 0 || detail) && (
+        <Block
+          title={m.bot_panel_automations()}
+          all={
+            <Link to="/automations" className={allLink}>
+              {m.activity_all()}
+            </Link>
+          }
+        >
+          {own.map((automation) => (
+            <AutomationRow key={automation.id} automation={automation} title={automation.title} sub={automationWhen(automation)} />
+          ))}
+          {detail && <BuiltinRow detail={detail} builtins={builtins} />}
+        </Block>
+      )}
+      {tidied && (
+        <Block title={m.bot_panel_tidied()}>
+          <p className="m-0 px-2 text-label leading-5">{m.bot_panel_tidied_line({ reason: tidied.reason })}</p>
+          <p className="m-0 px-2 text-small text-muted">{formatRelative(tidied.created_at)}</p>
+        </Block>
+      )}
+      {quiet && <p className="mt-2 text-label text-faint">{m.bot_panel_quiet()}</p>}
+    </>
+  );
+}
+
+/** 内置的主动看看与整理合成一行：各自开没开、多久一次，下次是两者里最近的；「现在看」跑一次主动看看。 */
+function BuiltinRow({ detail, builtins }: { detail: BotDetail; builtins: AutomationSummary[] }) {
+  const look = detail.look_around_enabled ? LOOK_EVERY[detail.look_around_every]() : m.bot_panel_look_off();
+  const tidy = detail.tidy_up ? m.bot_panel_tidy_on() : m.bot_panel_tidy_off();
+  const next = builtins
+    .map((automation) => automation.next)
+    .filter((value): value is string => !!value)
+    .sort()[0];
+  const lookAround = builtins.find((automation) => automation.id.startsWith("look-around:"));
+  return (
+    <AutomationRow
+      automation={detail.look_around_enabled ? lookAround : undefined}
+      title={m.bot_panel_builtin()}
+      sub={[look, tidy, next ? m.bot_panel_next({ when: formatWhen(next) }) : null].filter(Boolean).join(" · ")}
+      runLabel={m.activity_look_now()}
+    />
+  );
+}
+
+function AutomationRow({ automation, title, sub, runLabel }: { automation?: AutomationSummary; title: string; sub: string; runLabel?: string }) {
+  const queryClient = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  const run = async () => {
+    if (!automation) return;
+    setBusy(true);
+    try {
+      const reply = await runAutomation(automation.id);
+      showToast(reply.text);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: keys.automations }),
+        queryClient.invalidateQueries({ queryKey: keys.bots }),
+        queryClient.invalidateQueries({ queryKey: keys.sessions.all }),
+      ]);
+    } catch (error) {
+      showToast(serverText(error));
+    }
+    setBusy(false);
+  };
+  return (
+    <div className="flex min-w-0 items-center gap-2 rounded-inner px-2 py-1.5 text-label leading-5">
+      <span className="min-w-0 flex-1">
+        <span className="block truncate">{title}</span>
+        <span className="block text-small leading-4.5 text-muted">{sub}</span>
+      </span>
+      {automation && automation.kind !== "once" && (
+        <Button size="sm" disabled={busy} onClick={() => void run()}>
+          {runLabel ?? m.activity_run_now()}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+function UsageTab({ usage }: { usage?: PanelUsage }) {
+  const used = usage?.context.measured ? usage.context.total : 0;
+  const win = usage?.context.win;
+  const row = "flex items-baseline justify-between gap-3 border-b border-rule py-2.5 text-label";
+  return (
+    <div className="mt-2">
+      {usage ? (
+        <>
+          <div className={row}>
+            <span className="text-muted">{m.bot_panel_usage_context()}</span>
+            <span className="num">
+              {used ? `${formatTokens(used)} / ${win ? formatTokens(win) : "—"}` : "—"}
+              {used && win ? <span className="ml-1.5 text-muted">{`${Math.round((used / win) * 100)}%`}</span> : null}
+            </span>
+          </div>
+          {usage.priced && (
+            <div className={row}>
+              <span className="text-muted">{m.bot_panel_usage_spent()}</span>
+              <span className="num">{usage.spentUsd !== undefined ? formatUsd(usage.spentUsd) : "—"}</span>
+            </div>
+          )}
+        </>
+      ) : (
+        <p className="m-0 text-label text-faint">{m.bot_panel_usage_none()}</p>
+      )}
+      <p className="mt-3 mb-0 text-small leading-4.5 text-faint">{m.bot_panel_usage_note()}</p>
+    </div>
+  );
+}

@@ -75,12 +75,9 @@ fn now_ms(state: &GatewayState) -> i64 {
     state.clock.now().as_millisecond()
 }
 
+/// 主人时区里的今天（`[owner] timezone`，没写是系统时区）：整理的日切与 journal 日期。
 pub(crate) fn today(state: &GatewayState) -> jiff::civil::Date {
-    state
-        .clock
-        .now()
-        .to_zoned_datetime(jiff::tz::TimeZone::system())
-        .date()
+    crate::service::owner_time::owner_today(&state.snapshot(), state.clock.now())
 }
 
 fn files_of(state: &GatewayState, agent: &str) -> BotFiles {

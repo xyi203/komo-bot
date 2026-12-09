@@ -1234,5 +1234,10 @@
   "chat_pending_suggestion": "主动看看的建议",
   "hero_ask": "有什么要我做的？",
   "automation_group_other": "没归到 bot 的",
-  "nav_chats_waiting": "对话（{count} 件在等你）"
+  "nav_chats_waiting": "对话（{count} 件在等你）",
+  "owner_timezone_title": "主人时区",
+  "owner_timezone_desc": "主动看看的时刻、整理的「今天」、新建定时不给时区时都按它算",
+  "owner_timezone_desc_system": "没设，跟着系统时区（{zone}）；主动看看的时刻、整理的「今天」、新建定时都按它算",
+  "owner_timezone_save": "保存",
+  "owner_timezone_follow_system": "跟随系统"
 }

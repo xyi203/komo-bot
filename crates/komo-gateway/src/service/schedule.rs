@@ -212,7 +212,13 @@ pub(crate) fn build_job(
     if rescheduled {
         let zone = match (&spec.timezone, creating) {
             (Some(name), _) => TimeZone::new(name.trim()),
-            (None, true) => TimeZone::new(DEFAULT_TIMEZONE),
+            // 不给时区：主人时区；没设主人时区时照旧是 UTC。
+            (None, true) => state
+                .snapshot()
+                .owner
+                .timezone
+                .as_deref()
+                .map_or_else(|| TimeZone::new(DEFAULT_TIMEZONE), TimeZone::new),
             (None, false) => zone_of(&job.trigger),
         };
         let schedule = spec

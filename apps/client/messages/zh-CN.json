@@ -1232,5 +1232,6 @@
   "chat_model_pick": "模型：{model}，点开换一个",
   "chat_pending_ask": "在等你回答 · {title}",
   "chat_pending_suggestion": "主动看看的建议",
-  "hero_ask": "有什么要我做的？"
+  "hero_ask": "有什么要我做的？",
+  "automation_group_other": "没归到 bot 的"
 }

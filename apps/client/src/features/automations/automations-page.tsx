@@ -1,6 +1,7 @@
 import {
   createAutomation,
   deleteAutomation,
+  fetchBotActivity,
   keys,
   runAutomation,
   setLookAround,
@@ -9,19 +10,21 @@ import {
   useAutomation,
   useAutomationRuns,
   useAutomations,
+  useBots,
   useMatters,
   uuid,
 } from "@komo/api";
-import type { AutomationSummary, LookAroundFrequency } from "@komo/protocol";
-import { useQueryClient } from "@tanstack/react-query";
+import type { AutomationSummary, BotRow, LookAroundFrequency } from "@komo/protocol";
+import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { Icon, type IconName } from "@/components/icon";
 import { BlockError, EmptyFrame, Page, SkeletonRows } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { IconButton } from "@/components/ui/icon-button";
+import { BotAvatar } from "@/features/bots/bot-avatar";
 import { formatWhen, serverText } from "@/features/goals/model";
 import {
   FormError,
@@ -39,7 +42,7 @@ import {
   TextButton,
 } from "@/features/goals/parts";
 import { browserZone, CronRunRow, exprOf, ScheduleFields, Switch, type ScheduleFreq } from "@/features/goals/schedule";
-import { scheduleText } from "@/lib/cron-text";
+import { automationWhen, scheduleText } from "@/lib/cron-text";
 import { errorText } from "@/lib/errors";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -150,6 +153,22 @@ export function AutomationsPage() {
     [matters.data],
   );
   const hasTidyUp = items.some((item) => item.id.startsWith("tidy-up:"));
+  // 按 bot 分组：内置的从 id 认出 bot；主人建的列表里不带 bot，用每个 bot 的 activity 里的定时认领；只有一个 bot 时全归它。
+  const bots = useBots().data?.bots ?? [];
+  const activities = useQueries({
+    queries: bots.map((bot) => ({ queryKey: keys.botActivity(bot.id), queryFn: () => fetchBotActivity(bot.id), retry: false })),
+  });
+  const owners = new Map<string, string>();
+  activities.forEach((activity, index) => activity.data?.automations.forEach((automation) => owners.set(automation.id, bots[index]!.id)));
+  const botOf = (item: AutomationSummary) =>
+    lookAroundAgent(item.id) ?? tidyUpAgent(item.id) ?? owners.get(item.id) ?? (bots.length === 1 ? bots[0]!.id : null);
+  const groups = bots
+    .map((bot) => {
+      const mine = items.filter((item) => botOf(item) === bot.id);
+      return { bot, own: mine.filter((item) => !item.builtin), builtins: mine.filter((item) => item.builtin) };
+    })
+    .filter((group) => group.own.length > 0 || group.builtins.length > 0);
+  const others = items.filter((item) => !groups.some((group) => group.bot.id === botOf(item)));
   const unscheduledAreas = useMemo(
     () => (areaMigration.data?.unscheduled ?? []).map(parseAreaEntry),
     [areaMigration.data],
@@ -239,10 +258,15 @@ export function AutomationsPage() {
         ) : (
           <>
             <section aria-label={m.nav_automations()}>
-              <SectionTitle count={items.length}>{m.automation_list_title()}</SectionTitle>
-              {items.length ? (
-                <ul className={listClass}>
-                  {items.map((item) => (
+              {items.length === 0 && (
+                <>
+                  <SectionTitle count={0}>{m.automation_list_title()}</SectionTitle>
+                  <EmptyFrame className="mt-2">{m.automation_empty()}</EmptyFrame>
+                </>
+              )}
+              {groups.map(({ bot, own, builtins }) => (
+                <BotGroup key={bot.id} bot={bot} count={own.length + (builtins.length > 0 ? 1 : 0)}>
+                  {own.map((item) => (
                     <AutomationRow
                       key={item.id}
                       item={item}
@@ -252,9 +276,24 @@ export function AutomationsPage() {
                       onToggle={() => void toggleBuiltin(item)}
                     />
                   ))}
-                </ul>
-              ) : (
-                <EmptyFrame className="mt-2">{m.automation_empty()}</EmptyFrame>
+                  {builtins.length > 0 && (
+                    <BuiltinRow builtins={builtins} toggling={toggling} onOpen={setSelectedId} onToggle={(item) => void toggleBuiltin(item)} />
+                  )}
+                </BotGroup>
+              ))}
+              {others.length > 0 && (
+                <BotGroup count={others.length}>
+                  {others.map((item) => (
+                    <AutomationRow
+                      key={item.id}
+                      item={item}
+                      itemTitle={item.item ? itemTitles.get(item.item) : undefined}
+                      toggling={toggling === item.id}
+                      onOpen={() => setSelectedId(item.id)}
+                      onToggle={() => void toggleBuiltin(item)}
+                    />
+                  ))}
+                </BotGroup>
               )}
               {!hasTidyUp && (
                 <div className="mt-3 flex items-center justify-between gap-3 rounded-control bg-raised px-3.5 py-2.5 text-label text-muted">
@@ -297,6 +336,73 @@ export function AutomationsPage() {
   );
 }
 
+/** 一个 bot 的定时：小标题是头像与名字，主人建的在前，内置的合成最后一行；没归到 bot 的（多个 bot 时认领不到）单独一组。 */
+function BotGroup({ bot, count, children }: { bot?: BotRow; count: number; children: ReactNode }) {
+  return (
+    <div className="mt-7 first:mt-0">
+      <h2 className="m-0 flex items-center gap-2 text-label font-medium text-text">
+        {bot ? <BotAvatar bot={bot} className="size-6 text-small" /> : null}
+        <span className="truncate">{bot ? bot.name : m.automation_group_other()}</span>
+        <span className="font-normal text-faint tabular-nums">{count}</span>
+      </h2>
+      <ul className={cn(listClass, "mt-2")}>{children}</ul>
+    </div>
+  );
+}
+
+/** 每个 bot 一行内置定时：主动看看（开关、频率）与整理（开 / 关）写在一行里，点开是主动看看的设置。 */
+function BuiltinRow({
+  builtins,
+  toggling,
+  onOpen,
+  onToggle,
+}: {
+  builtins: AutomationSummary[];
+  toggling: string | null;
+  onOpen: (id: string) => void;
+  onToggle: (item: AutomationSummary) => void;
+}) {
+  const look = builtins.find((item) => lookAroundAgent(item.id));
+  const tidy = builtins.find((item) => tidyUpAgent(item.id));
+  const lookOn = look?.state === "active";
+  const next = builtins
+    .filter((item) => item.state === "active" && item.next)
+    .map((item) => item.next!)
+    .sort()[0];
+  const sub = [
+    lookOn && look ? automationWhen(look) : m.bot_panel_look_off(),
+    tidy && tidy.state === "active" ? m.bot_panel_tidy_on() : m.bot_panel_tidy_off(),
+    next ? m.goal_schedule_next({ when: formatWhen(next) }) : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const open = look ?? tidy;
+  return (
+    <li className={cn(rowClass, ROW)}>
+      <span className="mt-0.5 grid size-5 place-items-center text-faint">
+        <Icon name="loop" className="size-4" />
+      </span>
+      <button type="button" onClick={() => open && onOpen(open.id)} className="flex min-w-0 cursor-pointer flex-col gap-1 text-left text-text">
+        <span className="flex flex-wrap items-center gap-x-2 gap-y-1 leading-5.5">
+          <span>{m.bot_panel_builtin()}</span>
+          <Pill>{m.automation_kind_builtin()}</Pill>
+        </span>
+        <span className="text-small text-muted tabular-nums">{sub}</span>
+      </button>
+      <span className="flex items-center justify-end gap-2 max-[600px]:col-start-2 max-[600px]:mt-1 max-[600px]:justify-start">
+        {look && (
+          <Switch
+            on={lookOn}
+            busy={toggling === look.id}
+            label={lookOn ? m.goal_schedule_pause() : m.goal_schedule_resume()}
+            onToggle={() => onToggle(look)}
+          />
+        )}
+      </span>
+    </li>
+  );
+}
+
 function AutomationRow({
   item,
   itemTitle,
@@ -333,7 +439,6 @@ function AutomationRow({
           <span>{formatAutomationSchedule(item)}</span>
           {next && item.kind !== "once" && <span className="tabular-nums">· {m.goal_schedule_next({ when: next })}</span>}
           {item.item && <span>· {itemTitle ?? item.item}</span>}
-          {!item.builtin && <span className="font-mono text-faint">#{item.id}</span>}
         </span>
       </button>
       <span className="flex items-center justify-end gap-2 max-[600px]:col-start-2 max-[600px]:mt-1 max-[600px]:justify-start">

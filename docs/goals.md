@@ -101,7 +101,7 @@ area:  active → retired →（reopen）active
 - **状态不允许报 409**（`conflict`，消息写出当前状态与允许的起点）；种类不对、字段不对报 400；预期版本不符报 409 `version_conflict`；private / off 会话报 403 `denied`，读写都拦。
 - **可空字段给空串 = 清空**：`komo goal next ID ""` 清下一步，`komo area edit --standard ""` 清标准；标题与 `waiting_for` 不许空。所有文字去首尾空白、不许换行（清单与注入都是一行一条）、标题 ≤ 80 字、其余 ≤ 300 字（同记忆的 `MAX_CONTENT_CHARS`）、不像凭证。
 - **动词只认自己的字段**，带了别的报错（`park` 带 `title`）；`--due` 与 `--no-due` 互斥。CLI 在每次改动里带上 `kind`，拿领域的 id 跑 `komo goal edit` 报错而不是悄悄改了领域。
-- **今天由 Gateway 给**：每个响应带 `today`（系统时区的日历日，换算不出来退回 UTC 日期），客户端按它读超期。
+- **今天由 Gateway 给**：每个响应带 `today`（主人时区的日历日——`config.toml` 的 `[owner] timezone`，没写是系统时区，2026-12 起；换算不出来退回 UTC 日期），客户端按它读超期。
 - **证据只在真改了时追加**（按引用去重）；状态没变的承诺类操作仍要先过原话这一关。Cron 的 Run 不单列：提示词不算用户原话，自然被拒。
 - 清单按创建先后（id）排，整表读出在内存里筛；不开索引。
 

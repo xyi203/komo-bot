@@ -645,9 +645,10 @@ impl Assembled {
                 }
                 if let Some(usage) = payload.get("usage") {
                     self.absorb_input_usage(usage);
-                    if let Some(tokens) = usage.get("output_tokens").and_then(Value::as_u64) {
-                        self.usage.output = Some(tokens);
-                    }
+                    crate::model_stream::merge_reported(
+                        &mut self.usage.output,
+                        usage.get("output_tokens").and_then(Value::as_u64),
+                    );
                 }
             }
             MESSAGE_STOP => self.message_stop = true,
@@ -680,19 +681,20 @@ impl Assembled {
         }
     }
 
-    /// `message_start` 与 `message_delta` 的 usage 都可能带提示侧的三个数（后者是累计值），
-    /// 有就以后到的为准。
+    /// `message_start` 与 `message_delta` 的 usage 都可能带提示侧的三个数（后者是累计值）。
+    /// 累计值只会涨，所以取较大的那个：中转常在 `message_delta` 里补一份全 0 的 usage，
+    /// 以后到的为准会把 `message_start` 报的真实数字盖成 0（每轮用量行显示 `in 0` 的原因）。
     fn absorb_input_usage(&mut self, usage: &Value) {
         let read = |key: &str| usage.get(key).and_then(Value::as_u64);
-        if let Some(tokens) = read("input_tokens") {
-            self.uncached_input = Some(tokens);
-        }
-        if let Some(tokens) = read("cache_read_input_tokens") {
-            self.usage.cache_read = Some(tokens);
-        }
-        if let Some(tokens) = read("cache_creation_input_tokens") {
-            self.usage.cache_write = Some(tokens);
-        }
+        crate::model_stream::merge_reported(&mut self.uncached_input, read("input_tokens"));
+        crate::model_stream::merge_reported(
+            &mut self.usage.cache_read,
+            read("cache_read_input_tokens"),
+        );
+        crate::model_stream::merge_reported(
+            &mut self.usage.cache_write,
+            read("cache_creation_input_tokens"),
+        );
     }
 
     fn start_block(&mut self, index: usize, block: &Value) {
@@ -923,7 +925,7 @@ mod tests {
                 r#"{"message":{"usage":{"input_tokens":10,"cache_read_input_tokens":0,"cache_creation_input_tokens":1500,"output_tokens":1}}}"#,
                 r#"{"delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":4}}"#,
             ),
-            // message_delta 带的是累计值：以后到的为准。
+            // message_delta 带的是累计值：取较大的。
             round(
                 r#"{"message":{"usage":{"input_tokens":1,"output_tokens":1}}}"#,
                 r#"{"delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":20,"cache_read_input_tokens":1500,"cache_creation_input_tokens":30,"output_tokens":2}}"#,
@@ -950,6 +952,42 @@ mod tests {
         assert_eq!(total.input, Some(3060));
         assert_eq!(total.cache_read, Some(1500));
         assert_eq!(total.cache_write, Some(1530));
+    }
+
+    /// 中转在 message_delta 里补一份全 0 的 usage：不能把 message_start 报的真数盖成 0
+    /// （每轮用量行显示 `context 0 | in 0` 的根因）。
+    #[tokio::test]
+    async fn a_zero_usage_in_message_delta_does_not_erase_the_reported_prompt() {
+        let transport = ScriptedTransport::new(vec![Reply::raw(
+            200,
+            &[
+                event(
+                    MESSAGE_START,
+                    r#"{"message":{"usage":{"input_tokens":1715,"cache_read_input_tokens":32768,"cache_creation_input_tokens":0,"output_tokens":1}}}"#,
+                ),
+                event(
+                    CONTENT_BLOCK_START,
+                    r#"{"index":0,"content_block":{"type":"text","text":""}}"#,
+                ),
+                event(
+                    CONTENT_BLOCK_DELTA,
+                    r#"{"index":0,"delta":{"type":"text_delta","text":"好"}}"#,
+                ),
+                event(CONTENT_BLOCK_STOP, r#"{"index":0}"#),
+                event(
+                    MESSAGE_DELTA,
+                    r#"{"delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":0}}"#,
+                ),
+                event(MESSAGE_STOP, r#"{}"#),
+            ],
+        )]);
+        let config = model(None);
+        let llm = factory(&transport).build(&config, ModelRole::Main).unwrap();
+        let mut driver = llm.begin_turn(request(&config)).await.unwrap();
+        let round = driver.next(RoundInput::First).await.unwrap();
+        assert_eq!(round.usage.input, Some(34_483));
+        assert_eq!(round.usage.cache_read, Some(32_768));
+        assert_eq!(round.usage.cache_write, Some(0));
     }
 
     #[tokio::test]

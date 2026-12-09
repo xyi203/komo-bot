@@ -144,6 +144,16 @@ token、上下文占用、工具调用这些 harness 看得见的东西一律显
 | 每轮末尾的用量行显示 `in 0` | 修 |
 | provider 不报缓存写入 | 显示「未知」，不当 0 |
 
+实现（2026-12，二三期）：
+
+- **用量行 `in 0` / `context 0`**：中转在 Anthropic 的 `message_delta`、或 Chat 流的后续帧里补了全 0 的 usage，原先「以后到的为准」把 `message_start` 报的真数盖成 0。现在各字段合并取较大值、没报不动（`komo-llm` `model_stream::merge_reported`）；在线状态读到 0 的输入当未知（`prompt_tokens`）；用量行里没报的缓存读 / 写写「unknown」。
+- **worker 预算**：`[compaction] worker_max_context_tokens`（默认 150k，0 = 跟主会话一样），见 `komo_bot.md` §6。
+- **主动看看**：
+  - 预检在 cron 调度器里（`CronTarget::precheck`，只对 `look-around:` 的 Job），不调模型：事项、这个 bot 的 worker、主人建的定时、工作目录 git 的 HEAD 与 status，再加上主人时区的日期，算一个指纹；和上次真跑时一样就跳过这一槽，触发记录写 `skipped`「预检：…」。
+  - 默认频率改成 `work-hours`（主人时区工作日 9:00、13:00、18:00）。只是默认值：`bot.toml` 里写了 `every` 的不动；没写的（原来等于 `twice-daily`）跟着换。
+  - 连续 10 次真跑之后都没出新建议，就降成每天最多一次，并在主对话里说一句；有了新建议自动恢复。状态存在 bot 目录的 `memory/.look-around.json`，不改 `bot.toml`。
+- **主人时区**：`[owner] timezone`，见 `redesign-bots.md` §9 第 1 条。
+
 新的消息种类与投递，需要 Gateway 配合（只列要什么）：
 
 - 消息带种类：`receipt`（回执）、`card`（问题 / 确认 / 建议）、`routine_result`（定时结果），附来源。

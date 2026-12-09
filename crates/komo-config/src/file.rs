@@ -52,6 +52,8 @@ pub(super) struct FileConfig {
     pub execution: ExecutionSection,
     #[serde(default)]
     pub compaction: CompactionSection,
+    #[serde(default)]
+    pub owner: OwnerSection,
     /// 没有明确归属的入口走哪个 bot（指向 `bots/<slug>/bot.toml` 里的 `id`）。
     pub default_bot: Option<String>,
     /// 已退役的 `[channels.*]`（聊天渠道在 2026-11-13 删除，`docs/redesign.md` P17）。只为让旧配置里
@@ -323,6 +325,7 @@ pub(super) struct CompactionSection {
     pub window_ratio: Option<f64>,
     pub max_context_tokens: Option<u64>,
     pub memo_token_estimate: Option<u64>,
+    pub worker_max_context_tokens: Option<u64>,
 }
 
 impl CompactionSection {
@@ -334,6 +337,26 @@ impl CompactionSection {
             window_ratio: self.window_ratio.unwrap_or(base.window_ratio),
             max_context_tokens: self.max_context_tokens.unwrap_or(base.max_context_tokens),
             memo_token_estimate: self.memo_token_estimate.unwrap_or(base.memo_token_estimate),
+            worker_max_context_tokens: self
+                .worker_max_context_tokens
+                .unwrap_or(base.worker_max_context_tokens),
+        }
+    }
+}
+
+/// `[owner]`：主人时区。空串当没写。
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct OwnerSection {
+    pub timezone: Option<String>,
+}
+
+impl OwnerSection {
+    fn into_owner(self) -> komo_kernel::protocol::config::OwnerConfig {
+        komo_kernel::protocol::config::OwnerConfig {
+            timezone: self
+                .timezone
+                .map(|zone| zone.trim().to_owned())
+                .filter(|zone| !zone.is_empty()),
         }
     }
 }
@@ -707,6 +730,7 @@ pub(super) fn assemble(
             agent,
             execution: file.execution.into_execution(),
             compaction: file.compaction.into_compaction(),
+            owner: file.owner.into_owner(),
             paths,
             mcp,
             credentials,

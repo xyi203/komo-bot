@@ -122,9 +122,11 @@ function parseLookAround(schedule: string, prompt: string): { every: LookAroundF
     ? "4h"
     : expr.includes("*/2")
       ? "2h"
-      : expr.includes("9,18")
-        ? "twice-daily"
-        : "mornings";
+      : expr.includes("9,13,18")
+        ? "work-hours"
+        : expr.includes("9,18")
+          ? "twice-daily"
+          : "mornings";
   const prefix = "主动看看：";
   const focus =
     prompt.startsWith(prefix) && prompt.trim() !== DEFAULT_LOOK_AROUND_PROMPT
@@ -791,6 +793,7 @@ function LookAroundSettingsForm({
     <form onSubmit={(event) => void submit(event)} className="mt-4 border-t border-rule pt-3">
       <Label htmlFor="la-every">{m.automation_look_every()}</Label>
       <Select id="la-every" value={every} onChange={(e) => setEvery(e.target.value as LookAroundFrequency)}>
+        <option value="work-hours">{m.automation_look_work_hours()}</option>
         <option value="2h">{m.automation_look_2h()}</option>
         <option value="4h">{m.automation_look_4h()}</option>
         <option value="twice-daily">{m.automation_look_twice_daily()}</option>

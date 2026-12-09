@@ -331,6 +331,20 @@ impl CronTarget for DurableCronTarget {
         }
     }
 
+    /// 主动看看的预检（不调模型）：没有新东西或已降频时跳过这一槽。别的 Job 不问。
+    async fn precheck(
+        &self,
+        job: &CronJob,
+        now: jiff::Timestamp,
+    ) -> Result<Option<String>, CronError> {
+        match crate::service::look_around::agent_of_look_around_job(job.id.as_str()) {
+            Some(agent) => {
+                Ok(crate::service::look_around_precheck::precheck(&self.state, agent, now).await)
+            }
+            None => Ok(None),
+        }
+    }
+
     /// 重叠判定：Durable 没有 `runs` 表，按触发记录里的 Run 对应的 submission 有没有结算来判。
     /// `skipped` / `ok` / `error` 的记录都不算；`queued` / `waiting` 的看 submission——结算了就不算
     /// （回写状态的看客可能还差一步）；没有 Run 的 `queued` 记录（占位之后还没投出）算没结束。

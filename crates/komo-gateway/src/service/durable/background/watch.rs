@@ -454,6 +454,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_new_chat_of_another_bot_gets_a_model_title_too() {
+        let llm = FakeLlm::new(vec![
+            vec![text_round(1, "收好了")],
+            vec![text_round(1, "换季收纳")],
+        ]);
+        let gw = gateway(&llm).await;
+        let (code, bot) = gw.post("/v1/bots", json!({ "name": "家务" })).await;
+        assert_eq!(code, 200, "{bot}");
+        let bot: serde_json::Value = serde_json::from_str(&bot).expect("bot");
+        let session = side_session(&gw, json!({ "bot": bot["id"] })).await;
+        assert_eq!(
+            record(gw.state(), &session).await.agent.as_deref(),
+            bot["id"].as_str()
+        );
+
+        let receipt = gw
+            .say_in(&SessionId::from_raw(&session), "冬衣怎么收", "k1", false)
+            .await;
+        gw.wait_run(&receipt.run).await;
+
+        wait_title(gw.state(), &session, "换季收纳").await;
+        assert_eq!(llm.turns(), 2, "一次主回复、一次起标题");
+    }
+
+    #[tokio::test]
     async fn a_session_with_a_real_title_keeps_it() {
         let llm = FakeLlm::always(vec![text_round(1, "好的")]);
         let gw = gateway(&llm).await;

@@ -12,7 +12,9 @@ TUI 与聊天渠道之外的第三个入口，给电脑上的长会话用，之�
 
 ## 2. 布局
 
-> 新版：`apps/client/src/features/layout/`（`app-shell.tsx` 外壳、`rail.tsx` 图标栏、`paths.ts` 哪些地址算对话页）、`features/chats/chat-column.tsx`（对话列）；对话页在 `features/session/`。
+> **2026-12-09 起（照 Grok 改版）**：`apps/client/src/features/layout/`（`app-shell.tsx` 外壳、`sidebar.tsx` 侧栏、`settings-problem.ts` 设置入口的提醒点、`tab-bar.tsx` 窄屏底部标签栏、`paths.ts` 地址归属）。宽屏是浅灰底上 260 宽的侧栏（komo 标志、胶囊搜索框 ⌘K、Bots 小标题带加号与 bot 行、定时、目标，底部设置）加一块圆角近白的主区卡片，各页一样；图标栏 `rail.tsx` 与宽屏的 bot 列已删（窄屏 `/bots` 仍用 `bot-column.tsx` 铺满）。窄屏的底部标签栏是 Bots、定时、目标、搜索、设置。颜色、圆角见 `DESIGN.md`。下面这段是改版前的记录。
+>
+> 旧：`apps/client/src/features/layout/`（`app-shell.tsx` 外壳、`rail.tsx` 图标栏、`paths.ts` 哪些地址算对话页）、`features/chats/chat-column.tsx`（对话列）；对话页在 `features/session/`。
 
 1440 宽：64 的图标栏 + 264 的对话列 + 主区。对话页的主区是一条对话（阅读列上限 720，居中）；不在对话页（目标、记忆）时没有对话列，主区紧挨图标栏。没有右栏。
 
@@ -379,9 +381,12 @@ C1 的原则是行为以本文为准、只搬不改、只修 bug；下面是有�
 **一个 Agent 一个 bot，一个 bot 只有一个会话（它的主会话）。** 没有多 chat 列表，没有「新建 chat」；worker、定时触发的会话不算 chat，从活动面板点进 `/sessions/$id`。
 
 - **路由**：`/` 跳到默认 bot（配置里的 `default_agent`）→ `/bots/$id`（主会话 + 活动面板）；`/bots/$id/settings`（设置）；`/bots`（宽屏跳默认 bot，窄屏是铺满的 bot 列表）；`/sessions/$id`（bot 的主会话跳 `/bots/$id`，其余会话原样打开）。`/chats*`、`/memory` 已删；`/goals` 留作活动面板「全部」点进去的完整视图，`/automations` 在图标栏与底部标签栏的 Bots 下方 / 旁边提供直达入口（活动面板「全部」也指向这里）。
-- **导航**：图标栏与底部标签栏为 Bots（带在等你的条数：介入 + 未答的 `item ask`）、Automations（定时，放在 Bots 下方）、搜索、设置。
+- **导航**（2026-12-09 起）：宽屏是侧栏（搜索、Bots 与各 bot 行、定时、目标、设置），窄屏底部标签栏是 Bots（带在等你的条数：介入 + 未答的 `item ask`）、定时、目标、搜索、设置。
 - **bot 列**：需要主人的（`needs_you` 介入、`asking` 未答的提问）在前，其余按主会话最近一句话的时间；一行名字、时间，下面一行状态（需要你处理 / 等你回答 / 运行中 / 空闲）。顶上加号新建 bot：名字（字母、数字、`-`、`_`，建好后不能改，它是配置里的键和记忆目录名）、用途（写进 `instructions`）、模型、沙箱档位。
-- **顶栏**：bot 名、状态、下一次 automation 的时间（一次性的、重复的、主动看看、Tidy-up 里最近的）。暂停与 bot 之间交接是第二版，不画。
+- **顶栏**（2026-12-09 起）：实底一行，bot 名后只跟一个状态点（在等你时写出状态）；下一次 automation 的时间不在顶栏，看活动面板。暂停与 bot 之间交接是第二版，不画。
+- **对话里的唤醒提示**：唤醒抬头与「主动看看」的内置巡检提示折成一行可展开的胶囊小卡（`features/conversation/user-bubble.tsx` 的 `WakeNotice`，识别在 `events.ts` 的 `wakeHeaderOf`）。
+- **空会话**：居中的大标题、输入框与一排常用操作（`features/session/session-hero.tsx`），点常用操作只把文字填进输入框。
+- **设置页**（`bot-settings-page.tsx`）：照设置弹窗一行一项；主动看看、仅工作日、整理 MEMORY.md 是开关；SOUL.md 与 MEMORY.md 在「身份与记忆」里用标签页切换。
 - **活动面板**（右栏，宽屏 >1180 默认开着，窄屏由顶栏的按钮打开；和过程面板、面板入口共用右栏，那两个开着时让位）：Needs you（`AskCard` 问题卡可直接点选；停住的运行链回对话答复）→ Items（追踪中的事项，要你回答的在前）→ 建议（主动看看提的，采纳 = 发进这个 bot 的主会话）→ Automations（带「现在看」「立即跑」）→ Workers。Items 与 Automations 的「全部」进 `/goals`、`/automations`；其余块超过 4 条折叠。**事项属于操作者本人，不分 bot**，所以 Items 在每个 bot 的面板里一样；其余几块只放归这个 bot 的。
 - **记忆归 bot**：设置页里有 `SOUL.md`（整份编辑）、`MEMORY.md`（逐行加 / 忘掉 / 换）和「搜这个 bot 的 Hindsight」。**`MEMORY.md` 不整份覆盖**：忘掉与换走 `komo memory forget` 的语义（原行进 `memory/archive.md`），否则下次装配提示时会被「放回」；疑似密钥的行不写。设置页还有主动看看与 Tidy-up 的开关与参数。
 

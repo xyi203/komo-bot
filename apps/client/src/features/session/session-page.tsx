@@ -1,6 +1,6 @@
 import { useBots, useInterventions, useMemoryChanges, useModels, useSessionChanges, useSessionEvents, useSessions, useSessionTree } from "@komo/api";
 import type { BotRow, InterventionSummary, RunChanges, RunMemoryChanges } from "@komo/protocol";
-import { Link, useRouterState } from "@tanstack/react-router";
+import { useRouterState } from "@tanstack/react-router";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "@/components/icon";
 import { IconButton } from "@/components/ui/icon-button";
@@ -19,13 +19,14 @@ import { ProcessPanel } from "@/features/process/process-panel";
 import { isArchived, isLive } from "@/features/sessions/model";
 import { sessionTitle } from "@/features/sessions/title";
 import { useTraceUi } from "@/features/trace/state";
-import { formatTokens, formatUsd } from "@/lib/format";
+import { formatUsd } from "@/lib/format";
 import { errorText } from "@/lib/errors";
 import { setStreamStatus } from "@/lib/stream-status";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { ChatLayout, SkeletonThread } from "./chat-layout";
 import { SessionHeroPicks, SessionHeroTitle } from "./session-hero";
+import { ModelChip } from "./model-chip";
 import { WaitingPopover } from "./waiting-popover";
 
 const NO_INTERVENTIONS: readonly InterventionSummary[] = [];
@@ -63,7 +64,6 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   const bots = useBots();
   const parentBotRow = summary?.home ? bots.data?.bots.find((candidate) => candidate.session === summary.home) : undefined;
   const parentBot = parentBotRow?.id;
-  const parentBotName = parentBotRow?.name ?? parentBot;
   const spentUsd = useMemo(() => {
     if (!events?.length) return summary?.cost?.run_usd;
     let total = 0;
@@ -205,22 +205,8 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
     <ConversationProvider value={conversation}>
       <ChatLayout
         name={name}
-        title={
-          bot ? (
-            <BotHeader bot={bot} />
-          ) : parentBot ? (
-            // worker 等会话：名字前面带上派它的 bot，点一下回到那个 bot 的主会话
-            <span className="flex min-w-0 items-baseline gap-1.5 px-2">
-              <Link to="/bots/$id" params={{ id: parentBot }} className="shrink-0 text-muted no-underline hover:text-text">
-                {parentBotName}
-              </Link>
-              <span aria-hidden="true" className="text-faint">
-                /
-              </span>
-              <span className="truncate">{name}</span>
-            </span>
-          ) : undefined
-        }
+        title={<BotHeader bot={panelBot} chat={main ? m.sidebar_main_chat() : name} main={main} />}
+        model={<ModelChip main={main} bot={panelBot} />}
         backBot={bot ? undefined : parentBot}
         hero={empty ? <SessionHeroTitle isHome={main} /> : undefined}
         heroFooter={empty && ready ? <SessionHeroPicks onPick={(text) => setSeed({ text, at: Date.now() })} /> : undefined}
@@ -230,7 +216,6 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
         }}
         corner={
           <>
-            <SessionUsageTag total={context.total} win={context.win} cost={summary?.cost} spentUsd={spentUsd} />
             <WaitingPopover sessionId={sessionId} kids={kids} />
             {panelBot && (
               <IconButton
@@ -295,6 +280,7 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
               send(text, options);
             }}
             seed={seed}
+            spent={summary?.cost?.priced && spentUsd !== undefined ? formatUsd(spentUsd) : undefined}
           />
         }
       >
@@ -315,38 +301,3 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   );
 }
 
-function SessionUsageTag({
-  total,
-  win,
-  cost,
-  spentUsd,
-}: {
-  total: number;
-  win: number;
-  cost?: { run_usd?: number; priced: boolean };
-  spentUsd?: number;
-}) {
-  const hasCtx = total > 0 || win > 0;
-  const hasCost = !!cost?.priced || spentUsd != null;
-  if (!hasCtx && !hasCost) return null;
-
-  const ctxPart = hasCtx ? (win > 0 ? `${formatTokens(total)}/${formatTokens(win)}` : formatTokens(total)) : "";
-  const costPart = hasCost ? formatUsd(spentUsd ?? cost?.run_usd ?? 0) : "";
-  const text = [ctxPart, costPart].filter(Boolean).join(" · ");
-  const ratio = win > 0 ? total / win : 0;
-
-  return (
-    <span
-      className={cn(
-        "inline-flex h-8 max-w-72 items-center rounded-full px-3 text-small whitespace-nowrap tabular-nums max-[600px]:hidden",
-        ratio >= 1
-          ? "bg-pill-bad-bg text-pill-bad-ink"
-          : ratio >= 0.8
-            ? "bg-pill-wait-bg text-pill-wait-ink"
-            : "bg-surface text-muted shadow-[0_0_0_1px_rgb(0_0_0/0.1)]",
-      )}
-    >
-      <span className="truncate">{text}</span>
-    </span>
-  );
-}

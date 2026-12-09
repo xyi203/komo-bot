@@ -1,38 +1,24 @@
-import { useModels } from "@komo/api";
-import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent } from "react";
 import { Icon } from "@/components/icon";
 import { ImageZoom } from "@/components/image-zoom";
 import { Spinner } from "@/components/spinner";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { pctOf, pctText, type ContextView } from "./context-usage";
 import { formatTokens } from "@/lib/format";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { useDraftText } from "./draft";
-import { effortLabel, modelLabel } from "./effort";
+import { useModelChoice } from "./model-choice";
 import { useAttachments, type Draft } from "./use-attachments";
 import type { SendOptions } from "./use-send";
-
-// 模型与 effort 的选择在会话之间保留（原型里它们是页面上唯一的两个 <select>，换会话不重置），刷新后回到默认。
-let chosen: { model: string | null; effort: string } = { model: null, effort: "" };
 
 /** 上下文占用到这个比例（%）就在输入框旁出小提示。 */
 const CONTEXT_WARN = 80;
 
 /**
  * 输入框（docs/web.md §5）：加号、一行文字、发送，别的都收进加号菜单（docs/redesign.md P15）。
- * 支线对话的加号是一个菜单：添加附件、模型、effort、上下文占用；主对话的加号就是添加附件（只有这一项，不开菜单）。
- * 上下文占用到 80% 时输入框旁出一个小提示。图片与文件也可以直接粘贴或拖进来：先传给 Gateway，发送时把每个附件的那行说明拼在文字前面。
+ * 加号就是添加附件；模型与 effort 在对话顶栏的模型胶囊里选（docs/redesign-product.md §4.2），支线对话发送时带上。
+ * 框下面一行脚是上下文占用（与这一轮已花），到 80% 变成提醒色。图片与文件也可以直接粘贴或拖进来：先传给 Gateway，发送时把每个附件的那行说明拼在文字前面。
  * 有 Run 在跑时发送就是插话；停止在对话末尾的"正在输入"旁。没发出去的文字和附件按会话留着（`draft.ts`、`use-attachments.ts`）。
  */
 export function Composer({
@@ -45,6 +31,7 @@ export function Composer({
   onStop,
   onSend,
   seed,
+  spent,
 }: {
   sessionId: string;
   /** 主对话：加号只有添加附件，模型不在这里选（去设置改默认模型）。 */
@@ -58,6 +45,8 @@ export function Composer({
   onSend: (text: string, options: SendOptions) => void;
   /** 外面要往框里填的一句话（空会话的常用操作）：`at` 变了就换成这句，光标放到末尾，不发送。 */
   seed?: { text: string; at: number };
+  /** 这一轮已花（已格式化）；没配价格不给。 */
+  spent?: string;
 }) {
   const [text, setText] = useDraftText(sessionId);
   const area = useRef<HTMLTextAreaElement>(null);
@@ -84,19 +73,8 @@ export function Composer({
     el.style.height = "auto";
     el.style.height = `${el.scrollHeight}px`;
   }, []);
-  const models = useModels().data;
-  const [pick, setPick] = useState(chosen);
-
-  const defaultModel = models?.find((x) => x.default) ?? models?.[0];
-  const current = models?.find((x) => x.id === (pick.model ?? defaultModel?.id)) ?? defaultModel;
-  const efforts = current?.efforts ?? [];
-  const effort = efforts.includes(pick.effort) ? pick.effort : "";
+  const { defaultModel, current, effort } = useModelChoice();
   const warn = context.measured && context.win > 0 && pctOf(context.total, context.win) >= CONTEXT_WARN;
-  const choose = (next: typeof chosen) => {
-    chosen = next;
-    setPick(next);
-  };
-
   const submit = (event?: FormEvent) => {
     event?.preventDefault();
     if (disabled || (!text.trim() && drafts.length === 0)) return;
@@ -156,63 +134,16 @@ export function Composer({
               event.target.value = "";
             }}
           />
-          {main ? (
-            <button
-              type="button"
-              aria-label={m.composer_attach()}
-              title={m.composer_attach()}
-              disabled={disabled}
-              onClick={() => picker.current?.click()}
-              className={plusClass}
-            >
-              <Icon name="plus" />
-            </button>
-          ) : (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button type="button" aria-label={m.composer_menu()} title={m.composer_menu()} disabled={disabled} className={plusClass}>
-                  <Icon name="plus" />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" side="top" sideOffset={8}>
-                <DropdownMenuItem onSelect={() => picker.current?.click()}>
-                  <Icon name="file" className="size-4 text-muted" />
-                  {m.composer_attach()}
-                </DropdownMenuItem>
-                {models && models.length > 0 && (
-                  <>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuLabel>{m.composer_model()}</DropdownMenuLabel>
-                    <DropdownMenuRadioGroup value={current?.id ?? ""} onValueChange={(id) => choose({ model: id, effort: "" })}>
-                      {models.map((model) => (
-                        <DropdownMenuRadioItem key={model.id} value={model.id}>
-                          <span className="truncate">{modelLabel(model.name || model.id)}</span>
-                        </DropdownMenuRadioItem>
-                      ))}
-                    </DropdownMenuRadioGroup>
-                    {efforts.length > 0 && (
-                      <>
-                        <DropdownMenuLabel>{m.composer_effort()}</DropdownMenuLabel>
-                        <DropdownMenuRadioGroup value={effort} onValueChange={(value) => choose({ ...pick, effort: value })}>
-                          <DropdownMenuRadioItem value="">{m.effort_default()}</DropdownMenuRadioItem>
-                          {efforts.map((value) => (
-                            <DropdownMenuRadioItem key={value} value={value}>
-                              {effortLabel(value)}
-                            </DropdownMenuRadioItem>
-                          ))}
-                        </DropdownMenuRadioGroup>
-                      </>
-                    )}
-                  </>
-                )}
-                <DropdownMenuSeparator />
-                <div className="flex items-center gap-2 px-2.5 py-1.5 text-label text-muted">
-                  <ContextRing context={context} />
-                  <span className="min-w-0 truncate tabular-nums">{ringLabel(context)}</span>
-                </div>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          )}
+          <button
+            type="button"
+            aria-label={m.composer_attach()}
+            title={m.composer_attach()}
+            disabled={disabled}
+            onClick={() => picker.current?.click()}
+            className={plusClass}
+          >
+            <Icon name="plus" />
+          </button>
           <label className="sr-only" htmlFor="composer-input">
             {m.composer_label()}
           </label>
@@ -232,12 +163,6 @@ export function Composer({
             onPaste={onPaste}
             className="max-h-60 min-h-8 min-w-0 flex-1 resize-none bg-transparent px-1 py-1.5 text-read leading-5 text-text outline-none placeholder:text-faint max-[600px]:min-h-11 max-[600px]:py-3 narrow:text-[16px]"
           />
-          {warn && (
-            <span role="img" aria-label={ringLabel(context)} title={ringLabel(context)} className="flex h-8 shrink-0 items-center gap-1.5 text-small text-accent tabular-nums">
-              <ContextRing context={context} />
-              {m.composer_ctx_hint({ pct: pctText(context.total, context.win) })}
-            </span>
-          )}
           {busy && onStop && !text.trim() && drafts.length === 0 ? (
             <button
               type="button"
@@ -264,6 +189,15 @@ export function Composer({
           )}
         </div>
       </form>
+      <div
+        role="status"
+        aria-label={ringLabel(context)}
+        className={cn("mx-auto mt-1.5 flex max-w-180 items-center gap-1.5 px-4 text-small tabular-nums", warn ? "text-pill-wait-ink" : "text-faint")}
+      >
+        <ContextRing context={context} />
+        <span className="min-w-0 truncate">{warn ? m.composer_ctx_hint({ pct: pctText(context.total, context.win) }) : ringLabel(context)}</span>
+        {spent && <span className="shrink-0">· {spent}</span>}
+      </div>
     </div>
   );
 }
@@ -334,7 +268,7 @@ function ContextRing({ context }: { context: ContextView }) {
   return (
     <svg viewBox="0 0 16 16" aria-hidden="true" className="size-4 shrink-0 -rotate-90 fill-none [&_circle]:stroke-[2.2]">
       <circle cx="8" cy="8" r={r} className="stroke-active" />
-      <circle cx="8" cy="8" r={r} strokeLinecap="round" className="stroke-accent" strokeDasharray={`${(len * pct) / 100} ${len}`} />
+      <circle cx="8" cy="8" r={r} strokeLinecap="round" className={pct >= CONTEXT_WARN ? "stroke-wait-dot" : "stroke-muted"} strokeDasharray={`${(len * pct) / 100} ${len}`} />
     </svg>
   );
 }

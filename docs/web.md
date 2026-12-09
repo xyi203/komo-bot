@@ -390,6 +390,14 @@ C1 的原则是行为以本文为准、只搬不改、只修 bug；下面是有�
 > - **定时页**按 bot 分组，主人建的在前，内置的每个 bot 一行，时间写人话、不露 cron 与 id；主人建的定时用各 bot 的 `/activity` 认领。
 > - 下面各条凡与上面冲突的（活动面板、设置页、实底顶栏、常用操作胶囊、Bots 标签）以上面为准。
 
+> **2026-12-10 起（三期：一个 bot 多条对话、内置模板、空对话开场白，docs/redesign-product.md §4.1、§4.2、§10「三」）**：
+> - **一个 bot 多条对话**：主对话仍是它的默认对话（`/bots/$id`）；侧栏每个 bot 下面是主对话、「新对话」、它的支线对话、worker，最底下折起来的「已归档（n）」（`features/layout/bot-chat-list.tsx`，数据 `packages/api/src/chats.ts` 的 `useBotChats`，即 `GET /v1/chats?bot=`，有在跑的 4 秒一次，否则 15 秒）。多 bot 时 bot 行悬停还有一个 +。只有一个 bot 时照样平铺。「新对话」先看这个 bot 有没有一段还没说过话的空对话，有就直接进它，没有才 `POST /v1/sessions`（带 `bot`）建一段，进 `/sessions/$id`；标题先是「新对话」，第一轮之后由 Gateway 按内容起（同支线的起标题）。
+> - **改名、归档**：支线行右键或悬停出的「⋯」：改名就地改（回车 / 失焦存，Esc 放弃，`POST /v1/sessions/{id}/name`）；归档 = 逻辑删除（`POST /v1/sessions/{id}/delete`），归档的是当前这段就回到 bot 主对话；已归档的行菜单里是恢复（`POST …/restore`）。主对话没有菜单。
+> - **支线对话页**按对话行上的 `bot`（`GET /v1/chats`）认它归谁：顶栏 bot 名胶囊、bot 面板、空对话头像都用它。
+> - **⌘K**：对话组先按标题在本地配 `GET /v1/chats` 的支线（含还没说过话的新对话，第二行是 bot 名与最后一句），再接全文检索的命中，去重后最多 8 条。
+> - **新建 bot 弹窗**可「从模板开始」（`GET /v1/bot-templates`，五个：日常助手、阅读与剪藏、学习教练、家居与设备、代码与仓库，文案自写）：选了模板而名字空着或还是上一个模板名时，名字跟着填模板名；建的时候带 `template`，Gateway 写好 SOUL.md 开头、主动看看默认关。老 Gateway 没有这个接口时不出这一组。
+> - **空会话**：bot 头像、一句开场、2–3 条起手胶囊（`GET /v1/bots/{id}/greeting`，`useBotGreeting`，5 分钟内不重取）；点起手只把那句话换进输入框（`fillDraft`，覆盖框里的字），不发送。拿不到（没写 SOUL.md、出错、老 Gateway）就只有「有什么要我做的？」。
+
 > 代码：`apps/client/src/features/bots/`（`bot-column.tsx` 列表、`bot-page.tsx` 主会话页、`activity-panel.tsx` 活动面板、`bot-settings-page.tsx` 设置、`new-bot-dialog.tsx` 新建）；路由 `routes/_app/bots/`；会话页仍是 `features/session/session-page.tsx`。
 
 **一个 Agent 一个 bot，一个 bot 只有一个会话（它的主会话）。** 没有多 chat 列表，没有「新建 chat」；worker、定时触发的会话不算 chat，从活动面板点进 `/sessions/$id`。
@@ -414,6 +422,11 @@ Gateway 侧新增（`crates/komo-gateway/src/http/bots.rs`、`service/bots.rs`�
 | `GET /v1/bots/{id}/activity` | 归这个 bot 的提问、介入、worker、automation |
 | `GET /v1/bots/{id}/files`、`PUT …/soul`、`POST …/memory` | `SOUL.md`、`MEMORY.md` |
 | `POST /v1/memory/recall` 加 `agent` | 操作者按某个 bot 搜 Hindsight（只看这个 bot 召回得到的作用域） |
+| `POST /v1/sessions` 加 `bot` | 给这个 bot（UUID 或名字，没给是默认 bot）新建一段对话；找不到 404，名字歧义 400 |
+| `GET /v1/chats?bot=`（可加 `archived=true`） | 这个 bot 的对话：主对话打头，再是它名下的支线（在等你的在前，再按最后一句话倒序）；带 `archived` 是它已归档的支线。每行带 `bot`（不带 `bot` 参数的老列表也带） |
+| `GET /v1/bot-templates` | 内置模板：`{ templates: [{ id, name, summary, soul }] }`（`service/starter.rs`） |
+| `POST /v1/bots` 加 `template` | 从模板建：同一次配置编辑里关掉主动看看，建好写 SOUL.md（改动记作主人、「从模板「X」开始」）；不认识的模板 400 |
+| `GET /v1/bots/{id}/greeting` | 空对话开场白 `{ line, starters }`：按 SOUL.md 不带工具问一次这个 bot 的模型（遥测角色 `greeting`），缓存在内存里到 SOUL.md 变化为止；问不到时 10 分钟内不再问、回空；没写 SOUL.md 回空不问；bot 不存在 404 |
 
-归属规则：介入与提问落在哪个 bot，由发起它们的会话沿 `parent_session` 往上找到的那个会话的 Agent 定（同对话的落话规则，`DurableCore::bot_of`）。`GET /v1/chats`、`GET /v1/home-session` 还在（只有集成测试在用，网页和 CLI 都不再调），之后可以删。
+归属规则：介入与提问落在哪个 bot，由发起它们的会话沿 `parent_session` 往上找到的那个会话的 Agent 定（同对话的落话规则，`DurableCore::bot_of`）。`GET /v1/chats`、`GET /v1/home-session` 还在（只有集成测试在用，网页和 CLI 都不再调），之后可以删。（2026-12-10 三期起网页又用 `GET /v1/chats`：带 `bot` 列一个 bot 的对话，不带的给 ⌘K 与支线对话页认 bot。）
 

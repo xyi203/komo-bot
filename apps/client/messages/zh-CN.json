@@ -1195,5 +1195,7 @@
   "activity_run_now": "立即跑",
   "activity_look_now": "现在看",
   "activity_workers": "Workers",
-  "activity_workers_empty": "没有 worker。"
+  "activity_workers_empty": "没有 worker。",
+  "wake_notice_expand": "展开全文",
+  "wake_notice_collapse": "收起全文"
 }

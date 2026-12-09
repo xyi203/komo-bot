@@ -1,6 +1,6 @@
 //! `system_sections`：系统提示的按段装配。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use komo_kernel::types::task::{TASK_STATUS_BLOCKED, TASK_STATUS_DONE};
 
@@ -179,12 +179,18 @@ fn the_memory_file_is_a_section_after_project_and_empty_ones_are_skipped() {
         memory.ends_with("2026-12-01 总是用中文回复\n2026-11-20 部署在 homelab"),
         "{memory}"
     );
-    assert!(sections[0].1.contains("/tmp/bot/SOUL.md：说明你是谁"));
-    assert!(sections[0].1.contains("/tmp/bot/MEMORY.md：一行一事"));
-    assert!(sections[0].1.contains("/tmp/bot/memory/<主题>.md"));
-    assert!(sections[0].1.contains("只有主人要求时才改"));
-    assert!(sections[0].1.contains("不存密钥"));
-    assert!(sections[0].1.contains("不存工作状态"));
+    assert!(sections[0].1.contains("保持 /tmp/bot/MEMORY.md 最新"));
+    assert!(sections[0].1.contains("当轮就写进 /tmp/bot/MEMORY.md"));
+    assert!(sections[0].1.contains("（主人决定）"));
+    assert!(
+        sections[0]
+            .1
+            .contains("先查 /tmp/bot/memory/ 下的主题文件和 journal 再回答")
+    );
+    assert!(sections[0].1.contains("/tmp/bot/SOUL.md 说明你是谁"));
+    assert!(sections[0].1.contains("只有主人要求改时才改"));
+    assert!(sections[0].1.contains("改完用一句话告诉主人改了什么"));
+    assert!(sections[0].1.contains("不存密钥、工作状态"));
     assert!(sections[0].1.contains("只存学到的东西"));
     assert!(sections[0].1.contains("komo memory forget --fact"));
 
@@ -213,10 +219,43 @@ fn a_look_around_prompt_omits_bot_file_maintenance_rules() {
     assert!(base.contains("当前只读，不要修改"), "{base}");
     for omitted in [
         "komo memory forget",
-        "只有主人要求时才改",
-        "已有文件用 edit",
+        "只有主人要求改时才改",
+        "保持 ",
+        "当轮就写进",
+        "（主人决定）",
+        "已有用 edit",
         "一行一事",
     ] {
         assert!(!base.contains(omitted), "{omitted}：{base}");
+    }
+}
+
+/// 首次运行识别：空 / 模板 / 只有 `## Never` 算首次运行；已有定制用途的不算；规则块涵盖全部四条。
+#[test]
+fn first_run_detects_empty_or_template_soul_and_renders_rules() {
+    assert!(is_soul_empty_or_template(""));
+    assert!(is_soul_empty_or_template("  \n\t "));
+    assert!(is_soul_empty_or_template(DEFAULT_SOUL_TEMPLATE));
+    assert!(is_soul_empty_or_template(&format!(
+        "{DEFAULT_SOUL_TEMPLATE}\n"
+    )));
+    assert!(is_soul_empty_or_template("## Never\n- 不要自动合并\n"));
+    assert!(!is_soul_empty_or_template("你是代码审查助手。\n"));
+    assert!(!is_soul_empty_or_template(
+        "你是周报助手。\n\n## How I work\n- 从 git log 看\n"
+    ));
+
+    let block = first_run_block(Path::new("/tmp/bot"));
+    for needle in [
+        "首次运行",
+        "打招呼并问先从哪件事开始",
+        "先做一小件真活",
+        "/tmp/bot/SOUL.md",
+        "## How I work",
+        "## Never",
+        "原样保留",
+        "告诉主人你存了什么",
+    ] {
+        assert!(block.contains(needle), "{needle}：{block}");
     }
 }

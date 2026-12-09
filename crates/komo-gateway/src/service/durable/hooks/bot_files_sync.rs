@@ -10,9 +10,12 @@
 
 use std::collections::HashMap;
 
-use komo_agent::context::{SECTION_MEMORY_FILE, SECTION_SOUL, file_section_body};
+use komo_agent::context::{
+    SECTION_MEMORY_FILE, SECTION_SOUL, file_section_body, first_run_block,
+    is_soul_empty_or_template,
+};
 use komo_kernel::durable::{
-    Content, EntryId, EntryRecord, HOST_ORIGIN_KEY, Message, SubmissionId, UserMessage,
+    Content, EntryId, EntryRecord, HOST_ORIGIN_KEY, Message, SessionKind, SubmissionId, UserMessage,
 };
 use komo_kernel::types::digest::ContentHash;
 use komo_runtime::durable::EntryDraft;
@@ -28,6 +31,13 @@ use crate::service::durable::background::watch;
 use crate::service::state::GatewayState;
 
 pub(crate) const BOT_FILES_SYNC_ENTRY_KIND: &str = "komo.bot-files.sync";
+pub(crate) const FIRST_RUN_ENTRY_KIND: &str = "komo.first-run";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FirstRunData {
+    submission: SubmissionId,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -106,10 +116,6 @@ pub(super) async fn entries(
     let memory_hash = hash_trimmed(memory);
 
     let shown = replay_sections(&request.view.messages);
-    if shown.is_empty() {
-        // 全新 head：`sections::build` 刚把当前文件内容放进 `komo.system`，无需另发同步记录。
-        return Vec::new();
-    }
 
     let start_entry = match state.core() {
         Ok(core) => watch::input_entry(core, run).await,
@@ -122,6 +128,9 @@ pub(super) async fn entries(
         .map(|entry| (entry.id, entry))
         .collect();
 
+    let mut out = Vec::new();
+    let mut saw_first_run = false;
+    let mut saw_settled = false;
     let mut last_sync: Option<SyncData> = None;
     let mut after_tool_round = false;
     let mut hit_settled = false;
@@ -129,6 +138,12 @@ pub(super) async fn entries(
         let Some(record) = records.get(id) else {
             continue;
         };
+        if record.kind == FIRST_RUN_ENTRY_KIND {
+            saw_first_run = true;
+        }
+        if record.kind == SETTLED {
+            saw_settled = true;
+        }
         if last_sync.is_none()
             && record.kind == BOT_FILES_SYNC_ENTRY_KIND
             && let Some(data) = record
@@ -153,9 +168,37 @@ pub(super) async fn entries(
             }
             None => {}
         }
-        if last_sync.is_some() && (start_entry.is_some_and(|s| *id <= s) || hit_settled) {
-            break;
-        }
+    }
+
+    // 新建 bot 的主会话（SOUL.md 为空或只有模板，且尚未处理完主人第一条消息）：注入首次运行规则。
+    // 只在当前轮尚未注入且此前未结算过任何轮次时放一次；下一轮不再带，也不改写系统前缀。
+    if resolved.kind == Some(SessionKind::Main)
+        && !resolved.is_task()
+        && !resolved.is_look_around()
+        && resolved.is_conversation()
+        && !saw_first_run
+        && !saw_settled
+        && is_soul_empty_or_template(&soul_raw)
+    {
+        let mut extra = serde_json::Map::new();
+        extra.insert(HOST_ORIGIN_KEY.into(), Value::from("host"));
+        out.push(
+            EntryDraft::new(FIRST_RUN_ENTRY_KIND)
+                .with_data(
+                    serde_json::to_value(FirstRunData { submission: run })
+                        .expect("FirstRunData 可序列化"),
+                )
+                .with_model(vec![Message::User(UserMessage {
+                    content: Content::Text(first_run_block(files.dir())),
+                    timestamp: request.now,
+                    extra,
+                })]),
+        );
+    }
+
+    if shown.is_empty() {
+        // 全新 head：`sections::build` 刚把当前文件内容放进 `komo.system`，无需另发文件变更记录。
+        return out;
     }
 
     let (prev_soul_hash, prev_memory_hash, prev_submission) = match &last_sync {
@@ -187,7 +230,7 @@ pub(super) async fn entries(
     let memory_changed = prev_memory_hash != memory_hash;
 
     if !soul_changed && !memory_changed {
-        return Vec::new();
+        return out;
     }
 
     let data = SyncData {
@@ -212,5 +255,6 @@ pub(super) async fn entries(
         }
     }
 
-    vec![draft]
+    out.push(draft);
+    out
 }

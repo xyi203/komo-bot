@@ -49,17 +49,6 @@ pub(crate) fn is_item(line: &str) -> bool {
     !line.is_empty() && !line.starts_with('#')
 }
 
-/// 一行里有没有 `YYYY-MM-DD`。
-pub(crate) fn has_date(line: &str) -> bool {
-    let bytes = line.as_bytes();
-    bytes.windows(10).any(|w| {
-        w.iter().enumerate().all(|(at, byte)| match at {
-            4 | 7 => *byte == b'-',
-            _ => byte.is_ascii_digit(),
-        })
-    })
-}
-
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ForgetError {
     #[error("要忘掉哪一行：--fact 写 MEMORY.md 里那一行的原文")]
@@ -291,7 +280,7 @@ impl BotFiles {
         }
         append_lines(&self.archive_path(), &applied.archive)?;
         for (topic, lines) in &applied.topics {
-            append_lines(&self.topic_path(topic), lines)?;
+            append_topic_lines(&self.topic_path(topic), topic, lines)?;
         }
         atomic_write(&self.memory_path(), &applied.memory)?;
         append_lines(&self.journal_path(date), &[format!("{date} {summary}")])?;
@@ -349,6 +338,35 @@ fn read_or_empty(path: &Path) -> std::io::Result<String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
         Err(error) => Err(error),
     }
+}
+
+fn append_topic_lines(path: &Path, topic: &str, lines: &[String]) -> std::io::Result<()> {
+    if lines.is_empty() {
+        return Ok(());
+    }
+    let existing = read_or_empty(path)?;
+    let has_existing = !existing.trim().is_empty();
+    let seen: BTreeSet<&str> = existing.lines().map(str::trim).collect();
+    let fresh: Vec<String> = lines
+        .iter()
+        .enumerate()
+        .filter(|(idx, line)| {
+            let trimmed = line.trim();
+            !trimmed.is_empty()
+                && !seen.contains(trimmed)
+                && !(*idx == 0 && has_existing && trimmed.starts_with("# "))
+        })
+        .map(|(_, line)| line.clone())
+        .collect();
+    if fresh.is_empty() {
+        return Ok(());
+    }
+    let mut to_append = Vec::new();
+    if !has_existing && !fresh[0].trim_start().starts_with("# ") {
+        to_append.push(format!("# {topic}"));
+    }
+    to_append.extend(fresh);
+    append_lines(path, &to_append)
 }
 
 fn append_lines(path: &Path, lines: &[String]) -> std::io::Result<()> {

@@ -242,7 +242,7 @@ async fn look_around_defaults_whitelist_suggestions_accept_dismiss_and_history()
         builtin["schedule"]
             .as_str()
             .unwrap()
-            .starts_with("0 9,18 * * *")
+            .starts_with("0 9,13,18 * * 1-5")
     );
 
     let (status, body) = gateway

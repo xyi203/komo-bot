@@ -1,32 +1,45 @@
-import type { BotRow } from "@komo/protocol";
-import { useBots } from "@komo/api";
+import type { BotRow, TaskSummary } from "@komo/protocol";
+import { useBotActivity, useBots } from "@komo/api";
 import { Link, useRouterState } from "@tanstack/react-router";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { Icon, type IconName } from "@/components/icon";
+import { BotAvatar } from "@/features/bots/bot-avatar";
 import { NewBotDialog } from "@/features/bots/new-bot-dialog";
 import { needsOwner, statusLabel } from "@/features/bots/model";
 import { openPalette } from "@/features/palette/store";
 import { openSettings, useSettingsState } from "@/features/settings/store";
+import { formatChatTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
-import { botKeyOf, isAutomationsPath, isGoalsPath } from "./paths";
+import { botKeyOf, isAutomationsPath } from "./paths";
 import { useSettingsProblem } from "./settings-problem";
 
 const item =
   "relative flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-full px-3 text-left text-body text-muted no-underline transition-colors hover:bg-hover hover:text-text";
 const on = "bg-active font-medium text-text";
+const chatRow = "flex min-w-0 cursor-pointer items-center gap-2 rounded-inner px-2.5 py-1.5 text-label leading-5 text-muted no-underline transition-colors hover:bg-hover hover:text-text";
+
+/** 侧栏里每个 bot 下面最多列几条 worker 对话；全部在 bot 面板「在做的事」。 */
+const SHOWN = 6;
+
+/** 进侧栏的 worker：主人派的任务会话；主动看看、watchdog 与定时会话不进（docs/redesign-product.md §5）。 */
+const HIDDEN_TITLES = new Set(["主动看看", "watchdog"]);
+export function visibleWorkers(workers: readonly TaskSummary[]): TaskSummary[] {
+  return workers.filter((worker) => worker.source === "dispatched" && !HIDDEN_TITLES.has(worker.title.trim()));
+}
 
 /**
- * 侧栏（宽屏，260 宽）：参考 Grok 的单条侧栏，取代原来的 64 图标栏 + 264 bot 列。
- * 自上而下：标志、搜索（⌘K）、Bots（每个 bot 一行，带状态点；加号新建）、定时与目标两个入口，最底下设置。
+ * 侧栏（宽屏，260 宽；docs/redesign-product.md §4.1）：标志、搜索（⌘K）、bot 与对话树，最底下定时总表与设置。
+ * 只有一个 bot 时不画 bot 这一层，直接平铺它的对话（主对话 + 派出的 worker）；多个 bot 时一行一个 bot，点小箭头展开。
  */
 export function Sidebar() {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const bots = useBots();
-  const current = botKeyOf(pathname);
+  const list = bots.data?.bots ?? [];
   const settingsOpen = useSettingsState().open;
   const { problem, label } = useSettingsProblem();
   const [creating, setCreating] = useState(false);
+  const single = list.length === 1 ? list[0] : undefined;
   return (
     <nav aria-label={m.nav_label()} className="flex min-h-0 flex-col bg-ground px-3 pt-3 pb-3">
       <div className="rail-logo flex h-9 items-center gap-2 px-2">
@@ -40,7 +53,7 @@ export function Sidebar() {
       <button
         type="button"
         onClick={openPalette}
-        className="mt-3 flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-full bg-surface px-3 text-body text-faint shadow-[0_0_0_1px_var(--color-border)] transition-colors hover:text-text"
+        className="mt-3 flex h-9 w-full shrink-0 cursor-pointer items-center gap-2.5 rounded-full bg-surface px-3 text-body text-faint shadow-[0_0_0_1px_var(--color-border)] transition-colors hover:text-text"
       >
         <Icon name="search" className="size-4" />
         <span className="flex-1 text-left">{m.nav_search()}</span>
@@ -48,7 +61,7 @@ export function Sidebar() {
       </button>
 
       <div className="mt-5 flex items-center justify-between px-3 pb-1 text-small font-medium text-faint">
-        <span>{m.nav_bots()}</span>
+        <span>{single ? m.sidebar_chats() : m.nav_bots()}</span>
         <button
           type="button"
           aria-label={m.bots_new()}
@@ -59,18 +72,12 @@ export function Sidebar() {
           <Icon name="plus" className="size-3.5" />
         </button>
       </div>
-      <div className="flex min-h-0 flex-col gap-0.5 overflow-y-auto">
-        {(bots.data?.bots ?? []).map((bot) => (
-          <BotItem key={bot.id} bot={bot} current={current === bot.id} />
-        ))}
+      <div className="-mx-1 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-1">
+        {single ? <BotChats bot={single} pathname={pathname} flat /> : list.map((bot) => <BotItem key={bot.id} bot={bot} pathname={pathname} />)}
       </div>
 
-      <div className="mt-4 flex flex-col gap-0.5">
+      <div className="flex flex-col gap-0.5 pt-3">
         <NavLink to="/automations" icon="clock" label={m.nav_automations()} active={isAutomationsPath(pathname)} />
-        <NavLink to="/goals" icon="target" label={m.nav_goals()} active={isGoalsPath(pathname)} />
-      </div>
-
-      <div className="mt-auto pt-3">
         <button type="button" aria-label={label} title={label} aria-pressed={settingsOpen} onClick={() => openSettings()} className={cn(item, settingsOpen && on)}>
           <Icon name="gear" className="size-4.5" />
           <span>{m.nav_settings()}</span>
@@ -92,22 +99,107 @@ function NavLink({ to, icon, label, active, children }: { to: ComponentProps<typ
   );
 }
 
-function BotItem({ bot, current }: { bot: BotRow; current: boolean }) {
+/** 一个 bot 的状态点：等你是黄圈，在跑是陶土橙（在场），空闲不画。 */
+export function StatusDot({ bot, className }: { bot: BotRow; className?: string }) {
   const status = statusLabel(bot.status);
-  const waiting = needsOwner(bot.status);
+  if (needsOwner(bot.status)) return <span role="img" aria-label={status} className={cn("size-2.5 rounded-full border-2 border-wait-dot bg-surface", className)} />;
+  if (bot.running) return <span role="img" aria-label={status} className={cn("size-2.5 animate-breathe rounded-full bg-accent shadow-[0_0_0_2px_var(--color-ground)]", className)} />;
+  return null;
+}
+
+/** 多个 bot 时的一行：头像（右下角状态点）、名字、时间、最后一句；小箭头展开最近对话与在跑的 worker。 */
+function BotItem({ bot, pathname }: { bot: BotRow; pathname: string }) {
+  const current = botKeyOf(pathname) === bot.id;
+  const [open, setOpen] = useState(current);
   return (
-    <Link to="/bots/$id" params={{ id: bot.id }} aria-current={current ? "page" : undefined} title={status} className={cn(item, current && on)}>
-      <span className="grid size-4.5 shrink-0 place-items-center">
-        {waiting ? (
-          <span role="img" aria-label={status} className="size-2 rounded-full border-2 border-wait-dot" />
-        ) : bot.running ? (
-          <span role="img" aria-label={status} className="size-2 animate-breathe rounded-full bg-accent" />
+    <div>
+      <div className={cn("group relative flex items-center rounded-inner transition-colors hover:bg-hover", current && !open && "bg-active")}>
+        <Link
+          to="/bots/$id"
+          params={{ id: bot.id }}
+          aria-current={current ? "page" : undefined}
+          className="grid min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2.5 py-2 pr-1 pl-2 text-text no-underline"
+        >
+          <span className="relative row-span-2">
+            <BotAvatar bot={bot} />
+            <StatusDot bot={bot} className="absolute -right-0.5 -bottom-0.5" />
+          </span>
+          <span className="truncate text-body font-medium">{bot.name}</span>
+          <span className="text-small text-faint tabular-nums">{bot.last_message ? formatChatTime(bot.last_message_at) : ""}</span>
+          <span className="col-span-2 truncate text-small text-faint">{bot.last_message || statusLabel(bot.status)}</span>
+        </Link>
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-label={open ? m.sidebar_collapse({ name: bot.name }) : m.sidebar_expand({ name: bot.name })}
+          title={open ? m.sidebar_collapse({ name: bot.name }) : m.sidebar_expand({ name: bot.name })}
+          onClick={() => setOpen(!open)}
+          className="mr-1 grid size-6 shrink-0 cursor-pointer place-items-center self-start mt-2 rounded-full text-faint hover:bg-active hover:text-text"
+        >
+          <Icon name="right" className={cn("size-3.5 transition-transform", open && "rotate-90")} />
+        </button>
+      </div>
+      {open && (
+        <div className="ml-5 border-l border-control pl-2">
+          <BotChats bot={bot} pathname={pathname} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 一个 bot 的对话：主对话一行，再是它派出的 worker（在跑的在前，再按最近）。`flat` 是只有一个 bot 时的平铺。 */
+function BotChats({ bot, pathname, flat }: { bot: BotRow; pathname: string; flat?: boolean }) {
+  const activity = useBotActivity(bot.id);
+  const workers = visibleWorkers(activity.data?.workers ?? []).slice(0, SHOWN);
+  const mainCurrent = pathname === `/bots/${bot.id}` || pathname === `/sessions/${bot.session}`;
+  return (
+    <div className="flex flex-col gap-0.5 py-0.5">
+      {flat ? (
+        <Link
+          to="/bots/$id"
+          params={{ id: bot.id }}
+          aria-current={mainCurrent ? "page" : undefined}
+          className={cn(
+            "grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2.5 rounded-inner py-2 pr-2.5 pl-2 text-text no-underline transition-colors hover:bg-hover",
+            mainCurrent && "bg-active",
+          )}
+        >
+          <span className="relative row-span-2">
+            <BotAvatar bot={bot} />
+            <StatusDot bot={bot} className="absolute -right-0.5 -bottom-0.5" />
+          </span>
+          <span className="truncate text-body font-medium">{bot.name}</span>
+          <span className="text-small text-faint tabular-nums">{bot.last_message ? formatChatTime(bot.last_message_at) : ""}</span>
+          <span className="col-span-2 truncate text-small text-faint">{bot.last_message || statusLabel(bot.status)}</span>
+        </Link>
+      ) : (
+        <Link to="/bots/$id" params={{ id: bot.id }} aria-current={mainCurrent ? "page" : undefined} className={cn(chatRow, mainCurrent && "bg-active text-text")}>
+          <span className="min-w-0 flex-1 truncate">{m.sidebar_main_chat()}</span>
+        </Link>
+      )}
+      {workers.map((worker) => (
+        <WorkerRow key={worker.session} worker={worker} current={pathname === `/sessions/${worker.session}`} />
+      ))}
+    </div>
+  );
+}
+
+function WorkerRow({ worker, current }: { worker: TaskSummary; current: boolean }) {
+  const when = worker.ended_at ?? worker.started_at;
+  return (
+    <Link to="/sessions/$sessionId" params={{ sessionId: worker.session }} aria-current={current ? "page" : undefined} className={cn(chatRow, current && "bg-active text-text")}>
+      <span className="grid size-3 shrink-0 place-items-center">
+        {worker.state === "running" ? (
+          <span role="img" aria-label={m.goal_task_running()} className="size-2 animate-breathe rounded-full bg-accent" />
+        ) : worker.state === "waiting" ? (
+          <span role="img" aria-label={m.goal_task_waiting()} className="size-2 rounded-full border-2 border-wait-dot" />
         ) : (
-          <span role="img" aria-label={status} className="size-1.5 rounded-full bg-control" />
+          <span aria-hidden="true" className="size-1 rounded-full bg-control" />
         )}
       </span>
-      <span className="truncate">{bot.name}</span>
-      {waiting && <span className="ml-auto text-small font-medium text-pill-wait-ink">{status}</span>}
+      <span className="min-w-0 flex-1 truncate">{worker.title || `#${worker.handle}`}</span>
+      <span className="shrink-0 text-small text-faint tabular-nums">{formatChatTime(when)}</span>
     </Link>
   );
 }

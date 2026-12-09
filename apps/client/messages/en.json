@@ -1215,5 +1215,9 @@
   "hero_pick_waiting_text": "What's waiting on me right now?",
   "hero_pick_remind": "Set a reminder",
   "hero_pick_remind_text": "Remind me at ",
-  "bots_docs_title": "Identity & memory"
+  "bots_docs_title": "Identity & memory",
+  "sidebar_chats": "Chats",
+  "sidebar_main_chat": "Main chat",
+  "sidebar_expand": "Show {name}'s chats",
+  "sidebar_collapse": "Hide {name}'s chats"
 }

@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use jiff::Timestamp;
 use komo_kernel::traits::{BotDocRepo, RepoError, StoreError};
 use komo_kernel::types::bot_doc::{
-    BotDoc, DocAuthor, DocChange, DocKey, DocRevision, DocScope, DocWrite,
+    BotDoc, DocAuthor, DocChange, DocKey, DocRevision, DocScope, DocWrite, SessionDocRevision,
 };
 use komo_kernel::types::ids::uuid_v7_at;
 
@@ -45,6 +45,20 @@ fn matches(row: &BotDocumentRow, key: &DocKey) -> bool {
 
 fn empty_to_none(text: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
+}
+
+fn revision_of(row: BotDocumentRevisionRow) -> DocRevision {
+    DocRevision {
+        revision: u32::try_from(row.revision).unwrap_or(u32::MAX),
+        change: DocChange {
+            author: DocAuthor::parse(&row.author).unwrap_or(DocAuthor::System),
+            session: empty_to_none(&row.session_id),
+            run: empty_to_none(&row.run_id),
+            reason: row.reason.clone(),
+        },
+        content: row.content,
+        created_at: from_ts(row.created_at),
+    }
 }
 
 #[async_trait]
@@ -190,22 +204,114 @@ impl BotDocRepo for TursoBotDocRepo {
                     .await
                     .map_err(map_toasty)?;
                     revisions.sort_by_key(|row| std::cmp::Reverse(row.revision));
-                    Ok(revisions
-                        .into_iter()
-                        .take(limit)
-                        .map(|row| DocRevision {
-                            revision: u32::try_from(row.revision).unwrap_or(u32::MAX),
-                            change: DocChange {
-                                author: DocAuthor::parse(&row.author).unwrap_or(DocAuthor::System),
-                                session: empty_to_none(&row.session_id),
-                                run: empty_to_none(&row.run_id),
-                                reason: row.reason.clone(),
-                            },
-                            content: row.content,
-                            created_at: from_ts(row.created_at),
-                        })
-                        .collect())
+                    Ok(revisions.into_iter().take(limit).map(revision_of).collect())
                 }) as BoxFuture<'_, Result<Vec<DocRevision>, StoreError>>
+            })
+            .await
+            .map_err(RepoError::from)
+    }
+
+    async fn revision(
+        &self,
+        key: &DocKey,
+        revision: u32,
+    ) -> Result<Option<DocRevision>, RepoError> {
+        let key = key.clone();
+        self.db
+            .read(move |ex| {
+                let key = key.clone();
+                Box::pin(async move {
+                    let rows = BotDocumentRow::all()
+                        .exec(&mut *ex)
+                        .await
+                        .map_err(map_toasty)?;
+                    let Some(doc) = rows.iter().find(|row| matches(row, &key)) else {
+                        return Ok(None);
+                    };
+                    let found = BotDocumentRevisionRow::filter(
+                        BotDocumentRevisionRow::fields()
+                            .document_id()
+                            .eq(doc.id.as_str())
+                            .and(
+                                BotDocumentRevisionRow::fields()
+                                    .revision()
+                                    .eq(i64::from(revision)),
+                            ),
+                    )
+                    .first()
+                    .exec(&mut *ex)
+                    .await
+                    .map_err(map_toasty)?;
+                    Ok(found.map(revision_of))
+                }) as BoxFuture<'_, Result<Option<DocRevision>, StoreError>>
+            })
+            .await
+            .map_err(RepoError::from)
+    }
+
+    async fn session_revisions(&self, session: &str) -> Result<Vec<SessionDocRevision>, RepoError> {
+        let session = session.to_owned();
+        self.db
+            .read(move |ex| {
+                let session = session.clone();
+                Box::pin(async move {
+                    if session.is_empty() {
+                        return Ok(Vec::new());
+                    }
+                    let mut found = BotDocumentRevisionRow::filter(
+                        BotDocumentRevisionRow::fields()
+                            .session_id()
+                            .eq(session.as_str()),
+                    )
+                    .exec(&mut *ex)
+                    .await
+                    .map_err(map_toasty)?;
+                    if found.is_empty() {
+                        return Ok(Vec::new());
+                    }
+                    // 按存的时刻排；同一毫秒里同一份文档按 revision（回执要先看到它的第一版）。
+                    found.sort_by_key(|row| (row.created_at, row.revision));
+                    let docs = BotDocumentRow::all()
+                        .exec(&mut *ex)
+                        .await
+                        .map_err(map_toasty)?;
+                    let mut out = Vec::new();
+                    for row in found {
+                        let Some(key) = docs
+                            .iter()
+                            .find(|doc| doc.id == row.document_id)
+                            .and_then(key_of)
+                        else {
+                            continue;
+                        };
+                        let before = if row.revision > 1 {
+                            BotDocumentRevisionRow::filter(
+                                BotDocumentRevisionRow::fields()
+                                    .document_id()
+                                    .eq(row.document_id.as_str())
+                                    .and(
+                                        BotDocumentRevisionRow::fields()
+                                            .revision()
+                                            .eq(row.revision - 1),
+                                    ),
+                            )
+                            .first()
+                            .exec(&mut *ex)
+                            .await
+                            .map_err(map_toasty)?
+                            .map(|prev| prev.content)
+                            .unwrap_or_default()
+                        } else {
+                            String::new()
+                        };
+                        out.push(SessionDocRevision {
+                            key,
+                            revision: revision_of(row),
+                            before,
+                        });
+                    }
+                    Ok(out)
+                }) as BoxFuture<'_, Result<Vec<SessionDocRevision>, StoreError>>
             })
             .await
             .map_err(RepoError::from)
@@ -282,6 +388,37 @@ mod tests {
         ));
         let all = repo.all().await.unwrap();
         assert_eq!(all.len(), 1, "archive 也没写：{all:?}");
+    }
+
+    #[tokio::test]
+    async fn a_session_lists_its_revisions_with_the_version_before() {
+        let repo = TursoBotDocRepo::new(Db::open_memory().await.unwrap());
+        let now = Timestamp::now();
+        repo.save(
+            vec![write("MEMORY.md", "- a\n", None)],
+            DocChange::new(DocAuthor::Owner, "主人"),
+            now,
+        )
+        .await
+        .unwrap();
+        let mut change = DocChange::new(DocAuthor::Model, "记一行");
+        change.session = Some("s-1".into());
+        change.run = Some("r-1".into());
+        repo.save(vec![write("MEMORY.md", "- b\n- a\n", None)], change, now)
+            .await
+            .unwrap();
+        let found = repo.session_revisions("s-1").await.unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].before, "- a\n");
+        assert_eq!(found[0].revision.content, "- b\n- a\n");
+        assert_eq!(found[0].revision.change.run.as_deref(), Some("r-1"));
+        assert!(repo.session_revisions("other").await.unwrap().is_empty());
+        let first = repo
+            .revision(&DocKey::bot("bot-1", "MEMORY.md"), 1)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.content, "- a\n");
     }
 
     #[tokio::test]

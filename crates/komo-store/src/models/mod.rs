@@ -141,6 +141,7 @@ pub const INDEXES: &[&str] = &[
     r#"CREATE INDEX IF NOT EXISTS "suggestions_run" ON "suggestions" ("run_id")"#,
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "bot_documents_key" ON "bot_documents" ("scope", "bot_id", "path")"#,
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "bot_document_revisions_doc" ON "bot_document_revisions" ("document_id", "revision")"#,
+    r#"CREATE INDEX IF NOT EXISTS "bot_document_revisions_session" ON "bot_document_revisions" ("session_id")"#,
 ];
 
 /// 交给 `Db::builder().models(..)` 的模型集合。

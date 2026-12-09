@@ -3,7 +3,7 @@
 
 use jiff::Timestamp;
 
-/// 文档归谁：某个 bot，或所有 bot 共用（共享记忆，`docs/memory-redesign.md` §3，第 3 步才用）。
+/// 文档归谁：某个 bot，或所有 bot 共用（共享记忆「关于主人」，`docs/memory-redesign.md` §3）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum DocScope {
     Bot,
@@ -40,6 +40,15 @@ impl DocKey {
         DocKey {
             scope: DocScope::Bot,
             bot: bot.to_owned(),
+            path: path.to_owned(),
+        }
+    }
+
+    /// 共享文档：`bot` 为空串。
+    pub fn shared(path: &str) -> Self {
+        DocKey {
+            scope: DocScope::Shared,
+            bot: String::new(),
             path: path.to_owned(),
         }
     }
@@ -124,4 +133,13 @@ pub struct DocRevision {
     pub content: String,
     pub change: DocChange,
     pub created_at: Timestamp,
+}
+
+/// 某个会话里存的一版，连同它的上一版正文（回执按行比对用，`docs/memory-redesign.md` §7）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionDocRevision {
+    pub key: DocKey,
+    pub revision: DocRevision,
+    /// 这份文档上一版的正文；这一版是第 1 版时为空。
+    pub before: String,
 }

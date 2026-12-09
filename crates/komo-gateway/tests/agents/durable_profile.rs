@@ -188,7 +188,7 @@ async fn editing_a_profile_applies_from_the_next_request_of_a_run_in_flight() {
     let (code, body) = gateway
         .request(
             reqwest::Method::PUT,
-            &format!("/v1/bots/{ASSISTANT_ID}/soul"),
+            &format!("/v1/bots/{ASSISTANT_ID}/documents/SOUL.md"),
             Some(serde_json::json!({ "text": SECOND })),
         )
         .await;

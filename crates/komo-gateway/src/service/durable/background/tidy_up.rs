@@ -137,6 +137,7 @@ pub fn spawn(state: &Arc<GatewayState>, shutdown: &Shutdown) {
 
 async fn tick(state: &Arc<GatewayState>) {
     let config = state.snapshot();
+    expire_all(state).await;
     for profile in config.agent.agents.values().filter(|p| p.tidy_up) {
         let files = files_of(state, &profile.id);
         let saved = load_state(&files);
@@ -154,6 +155,96 @@ async fn tick(state: &Arc<GatewayState>) {
         match run_once(state, &profile.id, false).await {
             Ok(outcome) => tracing::info!(agent = %profile.id, %outcome, "Tidy-up"),
             Err(error) => tracing::warn!(agent = %profile.id, %error, "Tidy-up 失败"),
+        }
+    }
+}
+
+/// 到期的行（`· until:` 早于今天）移进 archive：确定性的一步，不交给模型，Tidy-up 关着也做
+/// （`docs/memory-redesign.md` §5.3）。每个 bot 与共享记忆各一次。
+pub(crate) async fn expire_all(state: &GatewayState) {
+    let date = today(state);
+    let now = state.clock.now();
+    let config = state.snapshot();
+    let mut all: Vec<BotFiles> = config
+        .agent
+        .agents
+        .values()
+        .map(|profile| files_of(state, &profile.id))
+        .collect();
+    all.push(state.shared_files());
+    for files in all {
+        match files.expire(date, now).await {
+            Ok(gone) if !gone.is_empty() => {
+                tracing::info!(
+                    bot = files.bot(),
+                    count = gone.len(),
+                    "到期的记忆移进 archive"
+                )
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(bot = files.bot(), %error, "到期的记忆没移成"),
+        }
+    }
+}
+
+/// 「提升到共享」（§5.3）：这个 bot 的 `MEMORY.md` 里有、别的 bot 也有、共享记忆里还没有的事实，
+/// 各提一条建议；主人采纳后由这个 bot 自己搬（加进共享、从自己的去掉）。同一句只提一次（按正文去重）。
+async fn suggest_promotions(state: &GatewayState, agent: &str) {
+    let memories = state.bot_docs.bot_memories();
+    let Some((_, mine)) = memories.iter().find(|(bot, _)| bot == agent) else {
+        return;
+    };
+    let shared = state.shared_files().read_memory();
+    let in_shared: std::collections::BTreeSet<&str> = shared
+        .lines()
+        .filter(|line| crate::bot_files::is_item(line))
+        .map(crate::bot_files::fact_body)
+        .collect();
+    let now = state.clock.now();
+    for line in mine.lines().filter(|line| crate::bot_files::is_item(line)) {
+        let body = crate::bot_files::fact_body(line);
+        if body.is_empty() || in_shared.contains(body) {
+            continue;
+        }
+        let others = memories
+            .iter()
+            .filter(|(bot, text)| {
+                bot != agent
+                    && text
+                        .lines()
+                        .any(|other| crate::bot_files::fact_body(other) == body)
+            })
+            .count();
+        if others == 0 {
+            continue;
+        }
+        let line = line.trim();
+        let key = format!("promote-shared:{}", ContentHash::of_str(body));
+        let title: String = body.chars().take(40).collect();
+        let quoted = line.replace('\'', "'\\''");
+        let added = state
+            .suggestions
+            .add(
+                &key,
+                agent,
+                "tidy-up",
+                &format!("提升到共享记忆：{title}"),
+                &format!(
+                    "这一条在 {} 个 bot 的 MEMORY.md 里都有；放进共享记忆（关于主人）后所有 bot 都会带上",
+                    others + 1
+                ),
+                &format!(
+                    "主人同意把这一条提升到共享记忆（关于主人）：先 `komo memory add --shared '{quoted}'`，\
+                     再从你的 MEMORY.md 去掉它：`komo memory forget --fact '{quoted}'`。做完用一句话告诉主人。"
+                ),
+                None,
+                None,
+                3,
+                now,
+            )
+            .await;
+        if let Err(error) = added {
+            tracing::warn!(agent, %error, "「提升到共享」的建议没提成");
         }
     }
 }
@@ -284,6 +375,7 @@ pub(crate) async fn run_once(
     } else {
         say_summary(state, agent, &applied.summary(), now).await;
     }
+    suggest_promotions(state, agent).await;
     saved.last_run_ms = now;
     saved.failures = 0;
     saved.memory_hash = Some(if applied.is_empty() {
@@ -373,7 +465,7 @@ async fn say_summary(state: &Arc<GatewayState>, agent: &str, summary: &str, now:
         .say_in(
             &main.id,
             Say {
-                text: summary.to_owned(),
+                text: format!("{summary}\n（整理得不对：bot 资料页 → 记忆 → 历史，恢复上一版）"),
                 model_note: None,
                 source: SaySource::Cron,
                 key: format!("tidy-up-summary:{agent}:{now}"),

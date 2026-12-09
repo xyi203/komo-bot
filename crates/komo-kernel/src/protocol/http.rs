@@ -1254,6 +1254,9 @@ pub struct MemoryRetainResponse {
 #[serde(deny_unknown_fields)]
 pub struct MemoryForgetRequest {
     pub fact: String,
+    /// 改共享记忆（「关于主人」）而不是这个 bot 的。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1268,6 +1271,9 @@ pub struct MemoryForgetRequest {
 #[serde(deny_unknown_fields)]
 pub struct MemoryEditRequest {
     pub op: MemoryEditOp,
+    /// 改共享记忆（「关于主人」）：只有 `add` / `replace` / `apply`。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1287,6 +1293,17 @@ pub enum MemoryEditOp {
     Write { topic: String, text: String },
     /// 整份换掉 `SOUL.md`。
     Soul { text: String },
+    /// 几个行操作一次做完，全成或全不成（`komo memory apply`）。
+    Apply { ops: Vec<MemoryLineOp> },
+}
+
+/// `komo memory apply` 的一行：`{"add": "…"}`、`{"replace": ["原文", "新的一行"]}`、`{"forget": "原文"}`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum MemoryLineOp {
+    Add(String),
+    Replace(String, String),
+    Forget(String),
 }
 
 /// `POST /v1/memory/read`：读 bot 的文档。不给 `topic` 回 `MEMORY.md` 全文与主题列表；`archive` 读 `memory/archive.md`。
@@ -1297,6 +1314,9 @@ pub struct MemoryReadRequest {
     pub topic: Option<String>,
     #[serde(default)]
     pub archive: bool,
+    /// 读共享记忆（「关于主人」）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2264,34 +2284,160 @@ pub struct BotDetail {
     pub look_around_focus: Option<String>,
 }
 
-/// `GET /v1/bots/{id}/files`：`SOUL.md` 与 `MEMORY.md` 的现状（没有文件就是空串）。
+/// 一份 bot 文档（或共享文档）此刻的样子（`docs/memory-redesign.md` §10）：
+/// `GET /v1/bots/{id}/documents/{path}`、`GET /v1/shared/documents/{path}`。还没有这份时 `revision` 为 0、正文为空。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-pub struct BotFilesResponse {
-    pub soul: String,
-    pub memory: String,
+#[cfg_attr(feature = "ts", ts(optional_fields))]
+pub struct DocumentView {
+    pub path: String,
+    pub content: String,
+    pub revision: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    /// 字节上限（只有 `MEMORY.md` 有：bot 4096、共享 2048）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
 }
 
-/// `PUT /v1/bots/{id}/soul`：整份换掉 `SOUL.md`。
+/// 文档清单里的一行。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct DocumentSummary {
+    pub path: String,
+    pub revision: u32,
+    pub bytes: u32,
+    pub updated_at: String,
+    /// 正文第一行非空文字（主题文档的标题），列表上显示。
+    pub title: String,
+}
+
+/// `GET /v1/bots/{id}/documents`、`GET /v1/shared/documents`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct DocumentListResponse {
+    pub documents: Vec<DocumentSummary>,
+}
+
+/// 修订列表里的一版（新的在前）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
+pub struct DocumentRevisionView {
+    pub revision: u32,
+    /// owner / model / tidy_up / system。
+    pub author: String,
+    pub reason: String,
+    pub bytes: u32,
+    pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+}
+
+/// `GET …/documents/{path}/revisions`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct DocumentRevisionsResponse {
+    pub revisions: Vec<DocumentRevisionView>,
+}
+
+/// `PUT …/documents/{path}`：整份写（`SOUL.md`、`MEMORY.md`、主题；共享的只有 `MEMORY.md`）。
+/// `expected` 是开始编辑时的 revision：之后被改过就 409（「它刚改过，看一下再存」），不带就直接覆盖。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-pub struct BotSoulRequest {
+#[cfg_attr(feature = "ts", ts(optional_fields))]
+pub struct DocumentPutRequest {
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected: Option<u32>,
 }
 
-/// `MEMORY.md` 的一次改动（`POST /v1/bots/{id}/memory`）。**不整份覆盖**：删与换走 `komo memory forget` 的语义，
-/// 原行进 `memory/archive.md`，所以下次装配提示时不会被"放回"。
+/// `POST …/documents/{path}/restore`：把第 `revision` 版存成新的一版。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
+pub struct DocumentRestoreRequest {
+    pub revision: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected: Option<u32>,
+}
+
+/// `MEMORY.md` 的一次改动（`POST /v1/bots/{id}/memory`、`POST /v1/shared/memory`），回这份 `MEMORY.md` 的 [`DocumentView`]。
+/// **不整份覆盖**：删与换走 `komo memory forget` 的语义，原行进 `memory/archive.md`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum BotMemoryEdit {
-    /// 末尾加一行。
+    /// 加一行（标题之后）。
     Add { text: String },
     /// 忘掉一行：`line` 是 `MEMORY.md` 里那一行的原文。
     Forget { line: String },
     /// 换一行：旧行（原文 `line`）进 archive，原位写上 `text`。
     Replace { line: String, text: String },
+    /// 撤销回执里的一条（§7）：去掉 `remove`、把 `restore` 放回原位，不进 archive。
+    /// `expected` 是回执里这份文档的 revision，之后又改过就 409。
+    Revert {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        remove: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        restore: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        expected: Option<u32>,
+    },
+}
+
+/// 回执里的一行改动：加（只有 `new`）、忘（只有 `old`）、改（都有）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
+pub struct MemoryLineChange {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new: Option<String>,
+}
+
+/// 一轮里一份文档的改动（`docs/memory-redesign.md` §7）。`MEMORY.md` 按行给；`SOUL.md` 与主题给前后全文。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
+pub struct DocumentChange {
+    /// `bot` 或 `shared`。
+    pub scope: String,
+    /// bot UUID；共享的是空串。
+    pub bot: String,
+    pub path: String,
+    /// 这一轮之前的那一版（撤销整份 = 恢复它）与这一轮存下的最后一版（撤销时作期望值）。
+    pub from_revision: u32,
+    pub revision: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<MemoryLineChange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
+}
+
+/// 一轮（一条 Run）的记忆回执。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct RunMemoryChanges {
+    pub run: String,
+    pub documents: Vec<DocumentChange>,
+}
+
+/// `GET /v1/sessions/{id}/memory-changes`：这个会话里每一轮改了哪些记忆，按轮的先后。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct MemoryChangesResponse {
+    pub runs: Vec<RunMemoryChanges>,
 }
 
 /// `GET /v1/bots/{id}/activity`：活动面板里归这个 bot 的几块（事项与建议另走 `/v1/matters`、`/v1/suggestions?agent=`）。

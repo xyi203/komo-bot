@@ -117,7 +117,7 @@ async fn replacing_or_adding_refuses_empty_multi_line_and_missing_lines() {
         files
             .replace_memory_line("没有这一行", "新的", DAY, change(), now())
             .await,
-        Err(DocError::NotFound(_))
+        Err(DocError::NotFound(..))
     ));
     assert_eq!(files.read_memory(), "# 记忆\n2026-11-20 部署在 homelab\n");
     assert_eq!(files.revision(MEMORY), 1, "失败的操作不存新版");
@@ -137,10 +137,245 @@ async fn adding_a_line_puts_it_after_the_headings_with_a_date_once() {
         .add_memory_line("- 2026-12-06 喜欢茶", DAY, by(DocAuthor::Model), now())
         .await
         .unwrap();
-    assert_eq!(again, None, "同一句换了日期也算已经有了");
+    assert_eq!(
+        again.as_deref(),
+        Some("- 2026-12-06 喜欢茶"),
+        "同一句换了日期：只刷新日期，不加第二行"
+    );
     assert_eq!(
         files.read_memory(),
-        "# 记忆\n- 2026-12-05 喜欢茶\n- 2026-11-20 部署在 homelab\n"
+        "# 记忆\n- 2026-12-06 喜欢茶\n- 2026-11-20 部署在 homelab\n"
+    );
+    let same = files
+        .add_memory_line("- 2026-12-06 喜欢茶", DAY, by(DocAuthor::Model), now())
+        .await
+        .unwrap();
+    assert_eq!(same, None, "一模一样的不再存一版");
+    assert_eq!(files.revision(MEMORY), 3);
+}
+
+#[tokio::test]
+async fn apply_does_every_line_op_in_one_save_or_none_of_them() {
+    let (_dir, files) = files().await;
+    write_memory(&files, "# 记忆\n- 2026-11-20 a\n- 2026-11-21 b\n").await;
+    let failed = files
+        .apply_lines(
+            &[
+                LineOp::Add("c".into()),
+                LineOp::Forget("- 2026-11-20 没有这一行".into()),
+            ],
+            DAY,
+            by(DocAuthor::Model),
+            now(),
+        )
+        .await;
+    match failed {
+        Err(DocError::NotFound(_, near)) => {
+            assert_eq!(
+                near.first().map(String::as_str),
+                Some("- 2026-11-20 a"),
+                "{near:?}"
+            )
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(files.revision(MEMORY), 1, "一条不成就都不存");
+
+    let changes = files
+        .apply_lines(
+            &[
+                LineOp::Add("c".into()),
+                LineOp::Add("d".into()),
+                LineOp::Replace {
+                    old: "- 2026-11-21 b".into(),
+                    new: "B".into(),
+                },
+                LineOp::Forget("- 2026-11-20 a".into()),
+            ],
+            DAY,
+            by(DocAuthor::Model),
+            now(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(changes.len(), 4);
+    assert_eq!(
+        files.read_memory(),
+        "# 记忆\n- 2026-12-05 c\n- 2026-12-05 d\n- 2026-12-05 B\n"
+    );
+    assert_eq!(files.revision(MEMORY), 2);
+    assert_eq!(
+        files.read_archive(),
+        "[2026-12-05 replace] - 2026-11-21 b\n[2026-12-05 forget] - 2026-11-20 a\n"
+    );
+}
+
+#[tokio::test]
+async fn memory_over_the_limit_refuses_growth_but_still_allows_shrinking() {
+    let (_dir, files) = files().await;
+    let long: String = (0..MEMORY_LIMIT / 40)
+        .map(|i| format!("- 2026-11-20 第 {i:03} 条：{}\n", "x".repeat(20)))
+        .collect();
+    write_memory(&files, &long).await;
+    assert!(files.read_memory().len() > MEMORY_LIMIT - 60);
+    let grown = files
+        .add_memory_line(&"y".repeat(80), DAY, by(DocAuthor::Model), now())
+        .await;
+    assert!(
+        matches!(&grown, Err(DocError::Invalid(m)) if m.contains("超过上限 4096")),
+        "{grown:?}"
+    );
+    let first = long.lines().next().unwrap().to_owned();
+    files
+        .apply_lines(
+            &[LineOp::Forget(first), LineOp::Add("短".into())],
+            DAY,
+            by(DocAuthor::Model),
+            now(),
+        )
+        .await
+        .expect("删旧加新、总量没变大，照样能做");
+}
+
+#[tokio::test]
+async fn until_must_be_a_future_date_and_expired_lines_move_to_the_archive() {
+    let (_dir, files) = files().await;
+    write_memory(&files, "# 记忆\n- 2026-11-20 长期的\n").await;
+    let past = files
+        .add_memory_line("出差 · until: 2026-12-01", DAY, by(DocAuthor::Model), now())
+        .await;
+    assert!(matches!(past, Err(DocError::Invalid(m)) if m.contains("已经过了")));
+    let bad = files
+        .add_memory_line("出差 · until: 下周", DAY, by(DocAuthor::Model), now())
+        .await;
+    assert!(matches!(bad, Err(DocError::Invalid(_))));
+    files
+        .add_memory_line(
+            "本周在上海出差 · until: 2026-12-07",
+            DAY,
+            by(DocAuthor::Model),
+            now(),
+        )
+        .await
+        .unwrap();
+
+    assert!(
+        files
+            .expire(date(2026, 12, 7), now())
+            .await
+            .unwrap()
+            .is_empty(),
+        "当天还算"
+    );
+    let gone = files.expire(date(2026, 12, 8), now()).await.unwrap();
+    assert_eq!(gone, ["- 2026-12-05 本周在上海出差 · until: 2026-12-07"]);
+    assert_eq!(files.read_memory(), "# 记忆\n- 2026-11-20 长期的\n");
+    assert_eq!(
+        files.read_archive(),
+        "[2026-12-08 到期] - 2026-12-05 本周在上海出差 · until: 2026-12-07\n"
+    );
+}
+
+#[tokio::test]
+async fn reverting_a_line_puts_the_old_one_back_and_a_stale_revision_conflicts() {
+    let (_dir, files) = files().await;
+    write_memory(&files, "# 记忆\n- 2026-11-20 a\n- 2026-11-21 b\n").await;
+    files
+        .replace_memory_line("- 2026-11-21 b", "B", DAY, by(DocAuthor::Model), now())
+        .await
+        .unwrap();
+    let seen = files.revision(MEMORY);
+    files
+        .add_memory_line("c", DAY, by(DocAuthor::Model), now())
+        .await
+        .unwrap();
+    assert_eq!(
+        files
+            .revert_line(
+                Some("- 2026-12-05 B"),
+                Some("- 2026-11-21 b"),
+                Some(seen),
+                by(DocAuthor::Owner),
+                now()
+            )
+            .await,
+        Err(DocError::Conflict),
+        "回执之后又改过：不猜"
+    );
+    files
+        .revert_line(
+            Some("- 2026-12-05 B"),
+            Some("- 2026-11-21 b"),
+            Some(files.revision(MEMORY)),
+            by(DocAuthor::Owner),
+            now(),
+        )
+        .await
+        .unwrap();
+    files
+        .revert_line(
+            Some("- 2026-12-05 c"),
+            None,
+            None,
+            by(DocAuthor::Owner),
+            now(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        files.read_memory(),
+        "# 记忆\n- 2026-11-20 a\n- 2026-11-21 b\n"
+    );
+}
+
+#[tokio::test]
+async fn an_old_revision_can_be_restored_as_a_new_one() {
+    let (_dir, files) = files().await;
+    write_memory(&files, "- 第一版\n").await;
+    write_memory(&files, "- 第二版\n").await;
+    files
+        .restore(MEMORY, 1, Some(2), by(DocAuthor::Owner), now())
+        .await
+        .unwrap();
+    assert_eq!(files.read_memory(), "- 第一版\n");
+    assert_eq!(files.revision(MEMORY), 3);
+    assert_eq!(
+        files
+            .restore(MEMORY, 9, None, by(DocAuthor::Owner), now())
+            .await,
+        Err(DocError::Invalid("MEMORY.md 没有第 9 版".into()))
+    );
+}
+
+#[tokio::test]
+async fn shared_memory_is_its_own_document_projected_under_shared() {
+    let dir = tempfile::tempdir().unwrap();
+    let docs = docs().await;
+    let bot = BotFiles::new(Arc::clone(&docs), BOT, dir.path().join("bots").join("main"));
+    let shared = BotFiles::shared(Arc::clone(&docs), shared_dir(dir.path()));
+    bot.add_memory_line("用 pnpm", DAY, by(DocAuthor::Model), now())
+        .await
+        .unwrap();
+    shared
+        .add_memory_line("主人叫 Yi", DAY, by(DocAuthor::Owner), now())
+        .await
+        .unwrap();
+    assert_eq!(bot.read_memory(), "- 2026-12-05 用 pnpm\n");
+    assert_eq!(shared.read_memory(), "- 2026-12-05 主人叫 Yi\n");
+    assert_eq!(
+        projected(dir.path().join("shared").join("MEMORY.md")),
+        "- 2026-12-05 主人叫 Yi\n"
+    );
+    assert_eq!(shared.memory_limit(), SHARED_MEMORY_LIMIT);
+    assert!(matches!(
+        shared
+            .write_document(SOUL, "x", None, by(DocAuthor::Owner), now())
+            .await,
+        Err(DocError::Invalid(_))
+    ));
+    assert_eq!(
+        docs.bot_memories(),
+        [(BOT.to_owned(), "- 2026-12-05 用 pnpm\n".to_owned())]
     );
 }
 

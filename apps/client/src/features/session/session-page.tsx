@@ -1,5 +1,5 @@
-import { useBots, useInterventions, useModels, useSessionChanges, useSessionEvents, useSessions, useSessionTree } from "@komo/api";
-import type { BotRow, InterventionSummary, RunChanges } from "@komo/protocol";
+import { useBots, useInterventions, useMemoryChanges, useModels, useSessionChanges, useSessionEvents, useSessions, useSessionTree } from "@komo/api";
+import type { BotRow, InterventionSummary, RunChanges, RunMemoryChanges } from "@komo/protocol";
 import { Link, useRouterState } from "@tanstack/react-router";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Icon } from "@/components/icon";
@@ -49,6 +49,7 @@ function SessionBody({ sessionId, bot, activity }: { sessionId: string; bot?: Bo
   const { events, status, error, delta, nestedCalls, stream, reload } = useSessionEvents(sessionId);
   const models = useModels();
   const changesQuery = useSessionChanges(sessionId);
+  const memoryQuery = useMemoryChanges(sessionId);
   const trace = useTraceUi();
   const browserApi = desktopBrowser();
   const [browserOpen, setBrowserOpen] = useBrowserOpen();
@@ -96,6 +97,7 @@ function SessionBody({ sessionId, bot, activity }: { sessionId: string; bot?: Bo
   const tree = useSessionTree(sessionId, !!panel || (!!view && !view.usage));
   const context = useMemo(() => contextView(view, tree.data, models.data), [view, tree.data, models.data]);
   const changes = useMemo(() => new Map((changesQuery.data?.runs ?? []).map((r): [string, RunChanges] => [r.run, r])), [changesQuery.data]);
+  const memoryChanges = useMemo(() => new Map((memoryQuery.data?.runs ?? []).map((r): [string, RunMemoryChanges] => [r.run, r])), [memoryQuery.data]);
   const [openFiles, setOpenFiles] = useState<Record<string, boolean>>({});
   const [reviewAt, setReviewAt] = useState<string | null>(null);
   const openProcess = useCallback((run: string, tab: ProcessTab = "steps") => {
@@ -157,8 +159,8 @@ function SessionBody({ sessionId, bot, activity }: { sessionId: string; bot?: Bo
   // 全部未答复的介入：投进对话的提问按句柄认领自己那条（`ReplyView`）
   const interventions = pendingInterventions.data?.interventions ?? NO_INTERVENTIONS;
   const conversation = useMemo<ConversationContext>(
-    () => ({ changes, processRun: panel?.run ?? null, openProcess, inspect, review, interventions }),
-    [changes, panel?.run, openProcess, inspect, review, interventions],
+    () => ({ changes, memoryChanges, processRun: panel?.run ?? null, openProcess, inspect, review, interventions }),
+    [changes, memoryChanges, panel?.run, openProcess, inspect, review, interventions],
   );
 
   // 滚动：对话在底部时跟着长；第一次出内容落到底

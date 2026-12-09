@@ -182,6 +182,14 @@ impl GatewayState {
         )
     }
 
+    /// 共享记忆（「关于主人」，所有 bot 共用，`docs/memory-redesign.md` §3）。
+    pub fn shared_files(&self) -> crate::bot_files::BotFiles {
+        crate::bot_files::BotFiles::shared(
+            Arc::clone(&self.bot_docs),
+            crate::bot_files::shared_dir(&self.snapshot().start_only.data_dir),
+        )
+    }
+
     /// 要操作者知道的一句话：推给订阅了的浏览器，配了 Telegram 也发一份（`docs/telegram.md`）。
     /// 网页进不去时浏览器推送点开也没用，Telegram 那份带着全文。
     pub fn notify_operator(&self, message: crate::push::PushMessage) {

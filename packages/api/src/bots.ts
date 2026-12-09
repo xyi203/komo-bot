@@ -2,18 +2,24 @@ import type {
   BotActivity,
   BotCreateRequest,
   BotDetail,
-  BotFilesResponse,
   BotListResponse,
   BotMemoryEdit,
   BotRow,
   BotUpdateRequest,
+  DocumentListResponse,
+  DocumentPutRequest,
+  DocumentRestoreRequest,
+  DocumentRevisionsResponse,
+  DocumentView,
+  MemoryChangesResponse,
   MemoryRecallResponse,
 } from "@komo/protocol";
 import { useQuery, type QueryClient } from "@tanstack/react-query";
 import { get, post, put } from "./http";
 import { keys } from "./keys";
 
-// bot = Agent（docs/lean.md §9.7）：列表与状态、新建、设置，以及每个 bot 的 SOUL.md / MEMORY.md 与按 bot 搜 Hindsight。
+// bot = Agent（docs/lean.md §9.7）：列表与状态、新建、设置，每个 bot 的文档（SOUL.md / MEMORY.md / 主题，
+// docs/memory-redesign.md §10）、共享记忆（「关于主人」），以及按 bot 搜 Hindsight。
 
 const enc = encodeURIComponent;
 
@@ -22,10 +28,28 @@ export const createBot = (body: BotCreateRequest) => post<BotRow>("/v1/bots", bo
 export const fetchBot = (id: string) => get<BotDetail>(`/v1/bots/${enc(id)}`);
 export const updateBot = (id: string, body: BotUpdateRequest) => put<BotDetail>(`/v1/bots/${enc(id)}`, body);
 export const fetchBotActivity = (id: string) => get<BotActivity>(`/v1/bots/${enc(id)}/activity`);
-export const fetchBotFiles = (id: string) => get<BotFilesResponse>(`/v1/bots/${enc(id)}/files`);
-export const putBotSoul = (id: string, text: string) => put<BotFilesResponse>(`/v1/bots/${enc(id)}/soul`, { text });
-/** 改 MEMORY.md：加一行、忘掉一行、换一行。删与换走 `komo memory forget` 的语义，原行进 archive。 */
-export const editBotMemory = (id: string, edit: BotMemoryEdit) => post<BotFilesResponse>(`/v1/bots/${enc(id)}/memory`, edit);
+
+/** 文档归谁：某个 bot，或共享记忆（「关于主人」，所有 bot 共用）。 */
+export type DocOwner = { bot: string } | "shared";
+/** Query key 里的归属：bot 的 uuid，或 `shared`。 */
+export const ownerKey = (owner: DocOwner) => (owner === "shared" ? "shared" : owner.bot);
+const docBase = (owner: DocOwner) => (owner === "shared" ? "/v1/shared" : `/v1/bots/${enc(owner.bot)}`);
+// 文档路径里的 `/`（`memory/x.md`）原样留着：Gateway 用通配段收
+const docPath = (path: string) => path.split("/").map(enc).join("/");
+
+export const fetchDocuments = (owner: DocOwner) => get<DocumentListResponse>(`${docBase(owner)}/documents`);
+export const fetchDocument = (owner: DocOwner, path: string, revision?: number) =>
+  get<DocumentView>(`${docBase(owner)}/documents/${docPath(path)}${revision === undefined ? "" : `?revision=${revision}`}`);
+export const fetchRevisions = (owner: DocOwner, path: string) => get<DocumentRevisionsResponse>(`${docBase(owner)}/documents/${docPath(path)}/revisions`);
+/** 整份写（SOUL.md、MEMORY.md、主题）；带 `expected` 时之后被改过就 409。 */
+export const putDocument = (owner: DocOwner, path: string, body: DocumentPutRequest) => put<DocumentView>(`${docBase(owner)}/documents/${docPath(path)}`, body);
+/** 把某一版存成新的一版。 */
+export const restoreDocument = (owner: DocOwner, path: string, body: DocumentRestoreRequest) =>
+  post<DocumentView>(`${docBase(owner)}/documents/${docPath(path)}/restore`, body);
+/** 改 MEMORY.md：加一行、忘掉一行、换一行、撤销回执里的一条。删与换的原行进 archive。 */
+export const editMemory = (owner: DocOwner, edit: BotMemoryEdit) => post<DocumentView>(`${docBase(owner)}/memory`, edit);
+/** 一个会话里每一轮改了哪些记忆（回执）。 */
+export const fetchMemoryChanges = (session: string) => get<MemoryChangesResponse>(`/v1/sessions/${enc(session)}/memory-changes`);
 /** 按这个 bot 搜 Hindsight：只看这个 bot 自己召回得到的作用域。 */
 export const recallForBot = (id: string, query: string, limit: number, signal?: AbortSignal) =>
   post<MemoryRecallResponse>("/v1/memory/recall", { query, limit, agent: id }, signal);
@@ -65,8 +89,40 @@ export function useBotActivity(id: string) {
   });
 }
 
-export function useBotFiles(id: string) {
-  return useQuery({ queryKey: keys.botFiles(id), queryFn: () => fetchBotFiles(id), retry: false });
+/** 一个 bot（或共享）的文档清单：路径、版本、大小。 */
+export function useDocuments(owner: DocOwner) {
+  return useQuery({ queryKey: keys.docs(ownerKey(owner)), queryFn: () => fetchDocuments(owner), retry: false });
+}
+
+/** 一份文档此刻的样子（还没有时 revision 为 0、正文为空）。 */
+export function useDocument(owner: DocOwner, path: string) {
+  return useQuery({ queryKey: keys.doc(ownerKey(owner), path), queryFn: () => fetchDocument(owner, path), retry: false });
+}
+
+/** 一份文档的修订列表：展开历史时才取。 */
+export function useRevisions(owner: DocOwner, path: string, enabled: boolean) {
+  return useQuery({ queryKey: keys.docRevisions(ownerKey(owner), path), queryFn: () => fetchRevisions(owner, path), enabled, retry: false });
+}
+
+/** 某一版的正文：点开才取，取到不再变。 */
+export function useRevision(owner: DocOwner, path: string, revision: number | null) {
+  return useQuery({
+    queryKey: keys.docRevision(ownerKey(owner), path, revision ?? 0),
+    queryFn: () => fetchDocument(owner, path, revision!),
+    enabled: revision !== null,
+    staleTime: Infinity,
+    retry: false,
+  });
+}
+
+/** 这个会话每一轮的记忆回执；一轮进终态时重取（`useSessionEvents`）。旧 Gateway 没有这个接口：当作没有。 */
+export function useMemoryChanges(session: string | undefined) {
+  return useQuery({
+    queryKey: keys.session(session ?? "").memory,
+    queryFn: () => fetchMemoryChanges(session!),
+    enabled: !!session,
+    retry: false,
+  });
 }
 
 /** 按这个 bot 搜 Hindsight：关键词非空才查，结果按 bot 与关键词缓存。连不上时 Gateway 回 `memory_unavailable`，由调用方显示。 */

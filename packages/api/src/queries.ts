@@ -251,6 +251,8 @@ export function useSessionEvents(session: string) {
             setNestedCalls({});
             void queryClient.invalidateQueries({ queryKey: keys.session(session).tree });
             if (event.run_id && event.type !== "run.abandoned") void mergeRunChanges(queryClient, session, event.run_id);
+            // 这一轮记了 / 改了什么记忆：回执重取
+            void queryClient.invalidateQueries({ queryKey: keys.session(session).memory });
           }
           // 对话列的最后一句话与状态：Run 的进展、用户发的话、投进对话的话（`line.reply`）、助手消息/成本更新都会改它
           if (/^(run\.|memory\.|message\.user$|message\.assistant$|host\.note$|line\.reply$)/.test(event.type)) side.schedule();

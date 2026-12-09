@@ -1,5 +1,6 @@
 import { Markdown } from "@/components/markdown";
 import { ChangesCard } from "@/features/changes/changes-card";
+import { MemoryReceipt } from "./memory-receipt";
 import { m } from "@/paraglide/messages.js";
 import { wakeHeaderOf } from "./events";
 import { UserBubble, WakeNotice } from "./user-bubble";
@@ -16,7 +17,7 @@ import type { Delta } from "@komo/api";
  * 失败 / 被取消时在回复的位置给一句说明。
  */
 export function TurnView({ turn, delta, always }: { turn: Turn; delta: Delta | null; always: boolean }) {
-  const { changes, review } = useConversation();
+  const { changes, memoryChanges, review } = useConversation();
   const live = turn.status === "running" || turn.status === "queued";
   const changesOfRun = changes.get(turn.run);
   const card = changesOfRun && !live ? <ChangesCard changes={changesOfRun} onReview={review} /> : null;
@@ -40,6 +41,7 @@ export function TurnView({ turn, delta, always }: { turn: Turn; delta: Delta | n
       )}
       {live && <LiveMark />}
       {card}
+      {!live && memoryChanges.get(turn.run) && <MemoryReceipt run={memoryChanges.get(turn.run)!} />}
       {turn.status === "failed" && <p className="mt-4 mb-1 text-label text-negative">{m.turn_failed_note({ reason: turn.reason ?? m.turn_no_reason() })}</p>}
       {turn.status === "cancelled" && <p className="mt-4 mb-1 text-label text-muted">{m.turn_cancelled_note()}</p>}
       {showTools && <ReplyTools text={turn.answer?.text} run={hasProcess ? turn.run : undefined} always={always} />}

@@ -45,8 +45,11 @@ use super::{
     TaskListResponse, UploadAttachmentResponse,
 };
 use super::{
-    BotActivity, BotCreateRequest, BotDetail, BotFilesResponse, BotListResponse, BotMemoryEdit,
-    BotSoulRequest, BotUpdateRequest, LookAroundSetRequest, TidyUpSetRequest,
+    BotActivity, BotCreateRequest, BotDetail, BotListResponse, BotMemoryEdit, BotUpdateRequest,
+    DocumentChange, DocumentListResponse, DocumentPutRequest, DocumentRestoreRequest,
+    DocumentRevisionView, DocumentRevisionsResponse, DocumentSummary, DocumentView,
+    LookAroundSetRequest, MemoryChangesResponse, MemoryLineChange, RunMemoryChanges,
+    TidyUpSetRequest,
 };
 
 /// `GET /v1/sessions/{id}/events` 与 SSE `event` 帧里一条事件的线上信封（[`crate::events::Event`] 的 JSON）。
@@ -115,9 +118,18 @@ pub fn export_all(dir: &Path) -> Result<(), String> {
     each(BotCreateRequest::export_all(&cfg))?;
     each(BotUpdateRequest::export_all(&cfg))?;
     each(BotDetail::export_all(&cfg))?;
-    each(BotFilesResponse::export_all(&cfg))?;
-    each(BotSoulRequest::export_all(&cfg))?;
     each(BotMemoryEdit::export_all(&cfg))?;
+    each(DocumentView::export_all(&cfg))?;
+    each(DocumentSummary::export_all(&cfg))?;
+    each(DocumentListResponse::export_all(&cfg))?;
+    each(DocumentRevisionView::export_all(&cfg))?;
+    each(DocumentRevisionsResponse::export_all(&cfg))?;
+    each(DocumentPutRequest::export_all(&cfg))?;
+    each(DocumentRestoreRequest::export_all(&cfg))?;
+    each(MemoryLineChange::export_all(&cfg))?;
+    each(DocumentChange::export_all(&cfg))?;
+    each(RunMemoryChanges::export_all(&cfg))?;
+    each(MemoryChangesResponse::export_all(&cfg))?;
     each(MemoryRecallRequest::export_all(&cfg))?;
     each(MemoryRecallResponse::export_all(&cfg))?;
     each(MemoryRecallHit::export_all(&cfg))?;

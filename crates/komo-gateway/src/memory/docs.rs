@@ -3,24 +3,24 @@
 //!
 //! 谁能改什么（§5.2）由这里按调用会话定，不靠提示词也不靠沙箱：
 //!
-//! | 调用方 | `MEMORY.md` / 主题 | `SOUL.md` |
-//! |---|---|---|
-//! | 终端（不带会话，= 主人） | 写 | 写 |
-//! | 主会话里主人发起的 Run | 写 | 写（提示词要求只在主人要求时） |
-//! | 主会话里定时 / 监听 / 任务交回唤醒的 Run | 写 | 不能 |
-//! | 主动看看、worker | 不能 | 不能 |
+//! | 调用方 | `MEMORY.md` / 主题 | 共享 `MEMORY.md`（`--shared`） | `SOUL.md` |
+//! |---|---|---|---|
+//! | 终端（不带会话，= 主人） | 写 | 写 | 写 |
+//! | 主会话里主人发起的 Run | 写 | 写 | 写（提示词要求只在主人要求时） |
+//! | 主会话里定时 / 监听 / 任务交回唤醒的 Run | 写 | 不能 | 不能 |
+//! | 主动看看、worker | 不能 | 不能 | 不能 |
 //!
 //! 和 `ops` 里的作用域一样，这只防误用，不是安全边界：身份来自环境变量。
 
 use komo_items::looks_like_secret;
 use komo_kernel::protocol::http::{
-    MemoryEditOp, MemoryEditRequest, MemoryForgetRequest, MemoryReadRequest,
+    MemoryEditOp, MemoryEditRequest, MemoryForgetRequest, MemoryLineOp, MemoryReadRequest,
 };
 use komo_kernel::types::bot_doc::{DocAuthor, DocChange};
 use komo_kernel::types::ids::{RunId, SessionId};
 
 use super::ops::writing_agent;
-use crate::bot_files::{ARCHIVE, BotFiles, DocError, MEMORY, SOUL};
+use crate::bot_files::{ARCHIVE, BotFiles, DocError, LineChange, LineOp, MEMORY, SOUL};
 use crate::service::durable::background::tidy_up;
 use crate::service::error::{OperationError, OperationResult};
 use crate::service::state::GatewayState;
@@ -29,13 +29,18 @@ use crate::service::state::GatewayState;
 pub(crate) const UNATTENDED_SOUL_DENIED: &str =
     "这一轮不是主人发起的（定时、监听或任务交回唤醒），不能改 SOUL.md；要改先问主人。";
 
+/// 定时 / 监听唤醒的 Run 改共享记忆的拒绝文本。
+pub(crate) const UNATTENDED_SHARED_DENIED: &str = "这一轮不是主人发起的（定时、监听或任务交回唤醒），不能改共享记忆（关于主人）；\
+     记进自己的 MEMORY.md（去掉 --shared），或等主人在的时候再记。";
+
 /// 一次写入的调用方：改哪个 bot、算谁改的、能不能动 `SOUL.md`。
 struct Writer {
     agent: String,
     author: DocAuthor,
     session: Option<SessionId>,
     run: Option<RunId>,
-    may_edit_soul: bool,
+    /// 主人在场（终端，或主人发起的 Run）：能改 `SOUL.md` 与共享记忆。
+    attended: bool,
 }
 
 impl Writer {
@@ -113,7 +118,7 @@ async fn writer(
             author: DocAuthor::Owner,
             session: None,
             run: None,
-            may_edit_soul: true,
+            attended: true,
         },
         Some((session, run)) => {
             let core = state.core()?;
@@ -123,7 +128,7 @@ async fn writer(
                 author: DocAuthor::Model,
                 session: Some(session),
                 run: Some(run),
-                may_edit_soul: attended,
+                attended,
             }
         }
     })
@@ -164,8 +169,7 @@ pub(crate) async fn forget(
         request.agent.as_deref(),
     )
     .await?;
-    state
-        .bot_files(&writer.agent)
+    target(state, &writer, request.shared)?
         .forget(
             &request.fact,
             tidy_up::today(state),
@@ -174,7 +178,51 @@ pub(crate) async fn forget(
         )
         .await
         .map_err(failure)?;
-    Ok(format!("已移到 {ARCHIVE}"))
+    Ok(format!("已移到 {}", where_archive(request.shared)))
+}
+
+fn where_archive(shared: bool) -> String {
+    if shared {
+        format!("共享的 {ARCHIVE}")
+    } else {
+        ARCHIVE.to_owned()
+    }
+}
+
+/// 行操作改哪份：这个 bot 的，或共享的（要主人在场）。
+fn target(state: &GatewayState, writer: &Writer, shared: bool) -> OperationResult<BotFiles> {
+    if !shared {
+        return Ok(state.bot_files(&writer.agent));
+    }
+    if !writer.attended {
+        return Err(OperationError::invalid(UNATTENDED_SHARED_DENIED));
+    }
+    Ok(state.shared_files())
+}
+
+/// 一次行操作的回执：每条改动一行。
+fn describe(changes: &[LineChange], shared: bool) -> String {
+    let doc = if shared { "共享 MEMORY.md" } else { MEMORY };
+    if changes.is_empty() {
+        return format!("{doc} 里已经有这一句了，没再加");
+    }
+    let mut out = Vec::new();
+    for change in changes {
+        out.push(match (&change.old, &change.new) {
+            (None, Some(new)) => format!("已记进 {doc}：{new}"),
+            (Some(old), Some(new))
+                if crate::bot_files::fact_body(old) == crate::bot_files::fact_body(new) =>
+            {
+                format!("{doc} 里已经有这一句了，日期刷新为：{new}")
+            }
+            (Some(old), Some(new)) => {
+                format!("已换成：{new}（原行「{old}」在 {}）", where_archive(shared))
+            }
+            (Some(old), None) => format!("已忘掉：{old}（移到 {}）", where_archive(shared)),
+            (None, None) => continue,
+        });
+    }
+    out.join("\n")
 }
 
 /// `komo memory add / replace / write`、`komo soul edit`。
@@ -189,28 +237,55 @@ pub(crate) async fn edit(
         request.agent.as_deref(),
     )
     .await?;
-    let files = state.bot_files(&writer.agent);
+    let shared = request.shared;
     let date = tidy_up::today(state);
     let now = state.clock.now();
-    match request.op {
-        MemoryEditOp::Add { text } => {
-            refuse_secret(&text, "这一行")?;
-            let added = files
-                .add_memory_line(&text, date, writer.change("记一行"), now)
-                .await
-                .map_err(failure)?;
-            Ok(match added {
-                Some(line) => format!("已记进 {MEMORY}：{line}"),
-                None => format!("{MEMORY} 里已经有这一句了，没再加"),
-            })
+    let (ops, reason) = match request.op {
+        MemoryEditOp::Add { text } => (vec![LineOp::Add(text)], "记一行"),
+        MemoryEditOp::Replace { old, new } => (vec![LineOp::Replace { old, new }], "换一行"),
+        MemoryEditOp::Apply { ops } => (
+            ops.into_iter()
+                .map(|op| match op {
+                    MemoryLineOp::Add(text) => LineOp::Add(text),
+                    MemoryLineOp::Replace(old, new) => LineOp::Replace { old, new },
+                    MemoryLineOp::Forget(old) => LineOp::Forget(old),
+                })
+                .collect(),
+            "一次改几行",
+        ),
+        other => {
+            if shared {
+                return Err(OperationError::invalid(
+                    "共享记忆只有 MEMORY.md：只能 add / replace / forget / apply",
+                ));
+            }
+            return edit_whole(state, &writer, other).await;
         }
-        MemoryEditOp::Replace { old, new } => {
-            refuse_secret(&new, "新的一行")?;
-            let line = files
-                .replace_memory_line(&old, &new, date, writer.change("换一行"), now)
-                .await
-                .map_err(failure)?;
-            Ok(format!("已换成：{line}；原行在 {ARCHIVE}"))
+    };
+    for op in &ops {
+        if let LineOp::Add(text) | LineOp::Replace { new: text, .. } = op {
+            refuse_secret(text, "这一行")?;
+        }
+    }
+    let files = target(state, &writer, shared)?;
+    let changes = files
+        .apply_lines(&ops, date, writer.change(reason), now)
+        .await
+        .map_err(failure)?;
+    Ok(describe(&changes, shared))
+}
+
+/// `komo memory write <主题>`、`komo soul edit`：整份写这个 bot 的一份文档。
+async fn edit_whole(
+    state: &GatewayState,
+    writer: &Writer,
+    op: MemoryEditOp,
+) -> OperationResult<String> {
+    let files = state.bot_files(&writer.agent);
+    let now = state.clock.now();
+    match op {
+        MemoryEditOp::Add { .. } | MemoryEditOp::Replace { .. } | MemoryEditOp::Apply { .. } => {
+            unreachable!("行操作在 edit 里处理")
         }
         MemoryEditOp::Write { topic, text } => {
             refuse_secret(&text, "这份主题")?;
@@ -223,7 +298,7 @@ pub(crate) async fn edit(
             Ok(format!("已写 {path}（第 {} 版）", files.revision(&path)))
         }
         MemoryEditOp::Soul { text } => {
-            if !writer.may_edit_soul {
+            if !writer.attended {
                 return Err(OperationError::invalid(UNATTENDED_SOUL_DENIED));
             }
             refuse_secret(&text, "SOUL.md 里")?;
@@ -255,7 +330,11 @@ pub(crate) async fn read(
         false,
     )
     .await?;
-    let files = state.bot_files(&agent);
+    let files = if request.shared {
+        state.shared_files()
+    } else {
+        state.bot_files(&agent)
+    };
     if request.archive {
         let archive = files.read_archive();
         return Ok(if archive.trim().is_empty() {
@@ -280,13 +359,34 @@ pub(crate) async fn read(
     }
 }
 
-/// `MEMORY.md` 全文（替换、忘掉时从这里逐字复制原文）与各主题文档的大小，`read <主题>` 读全文。
-fn listing(files: &BotFiles) -> String {
+/// 共享 `MEMORY.md` 的全文（`komo memory read --shared`）。
+fn shared_listing(files: &BotFiles) -> String {
     let memory = files.read_memory();
     let mut out = format!(
-        "{MEMORY}（第 {} 版，{} 字节）：\n",
+        "共享 {MEMORY}（关于主人，所有 bot 共用；第 {} 版，{} / {} 字节）：\n",
         files.revision(MEMORY),
-        memory.len()
+        memory.len(),
+        files.memory_limit()
+    );
+    if memory.trim().is_empty() {
+        out.push_str("（空的）");
+    } else {
+        out.push_str(memory.trim_end());
+    }
+    out
+}
+
+/// `MEMORY.md` 全文（替换、忘掉时从这里逐字复制原文）与各主题文档的大小，`read <主题>` 读全文。
+fn listing(files: &BotFiles) -> String {
+    if files.is_shared() {
+        return shared_listing(files);
+    }
+    let memory = files.read_memory();
+    let mut out = format!(
+        "{MEMORY}（第 {} 版，{} / {} 字节）：\n",
+        files.revision(MEMORY),
+        memory.len(),
+        files.memory_limit()
     );
     if memory.trim().is_empty() {
         out.push_str("（空的）\n");

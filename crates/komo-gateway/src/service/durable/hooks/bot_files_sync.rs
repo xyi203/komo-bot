@@ -1,4 +1,4 @@
-//! `SOUL.md` / `MEMORY.md` 变更检测与同步（[`AgentHooks::context_entries`]）。
+//! `SOUL.md` / `MEMORY.md` / 共享记忆的变更检测与同步（[`AgentHooks::context_entries`]）。
 //!
 //! - 不改写已展示的 `komo.system` 前缀，前缀照旧到下一次换 head 才换；
 //! - 在每轮开始前把文档（库为准，`docs/memory-redesign.md` §4）与上一轮结束时记下的快照比，
@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 
 use komo_agent::context::{
-    SECTION_MEMORY_FILE, SECTION_SOUL, file_section_body, first_run_block,
+    SECTION_MEMORY_FILE, SECTION_SHARED_MEMORY, SECTION_SOUL, file_section_body, first_run_block,
     is_soul_empty_or_template,
 };
 use komo_kernel::durable::{
@@ -44,6 +44,9 @@ struct SyncData {
     submission: SubmissionId,
     soul_hash: String,
     memory_hash: String,
+    /// 共享记忆的哈希；升级前的记录没有（空串），那时以已展示的段为准。
+    #[serde(default)]
+    shared_hash: String,
 }
 
 fn hash_trimmed(text: &str) -> String {
@@ -64,8 +67,19 @@ fn update_notice(
     soul: &str,
     memory_changed: bool,
     memory: &str,
+    shared_changed: bool,
+    shared: &str,
 ) -> Option<String> {
     let mut parts = Vec::new();
+    if shared_changed {
+        if shared.is_empty() {
+            parts.push("[关于主人（共享记忆）在本对话之外被清空]".to_owned());
+        } else {
+            parts.push(format!(
+                "[关于主人（共享记忆）在本对话之外被修改，当前内容如下]\n{shared}"
+            ));
+        }
+    }
     if soul_changed {
         if soul.is_empty() {
             parts.push("[SOUL.md 已清空，之前的身份说明不再适用]".to_owned());
@@ -109,10 +123,15 @@ pub(super) async fn entries(
         files.read_soul()
     };
     let memory_raw = files.read_memory();
+    let shared_files = state.shared_files();
+    shared_files.project();
+    let shared_raw = shared_files.read_memory();
     let soul = soul_raw.trim();
     let memory = memory_raw.trim();
+    let shared = shared_raw.trim();
     let soul_hash = hash_trimmed(soul);
     let memory_hash = hash_trimmed(memory);
+    let shared_hash = hash_trimmed(shared);
 
     let shown = replay_sections(&request.view.messages);
 
@@ -225,10 +244,20 @@ pub(super) async fn entries(
         (base_soul.as_str(), base_memory.as_str())
     };
 
+    let base_shared;
+    let prev_shared_hash = match &last_sync {
+        Some(prev) if !prev.shared_hash.is_empty() => prev.shared_hash.as_str(),
+        _ => {
+            base_shared = section_hash(&shown, SECTION_SHARED_MEMORY);
+            base_shared.as_str()
+        }
+    };
+
     let soul_changed = !resolved.is_task() && prev_soul_hash != soul_hash;
     let memory_changed = prev_memory_hash != memory_hash;
+    let shared_changed = prev_shared_hash != shared_hash;
 
-    if !soul_changed && !memory_changed {
+    if !soul_changed && !memory_changed && !shared_changed {
         return out;
     }
 
@@ -236,6 +265,7 @@ pub(super) async fn entries(
         submission: run,
         soul_hash,
         memory_hash,
+        shared_hash,
     };
     let mut draft = EntryDraft::new(BOT_FILES_SYNC_ENTRY_KIND)
         .with_data(serde_json::to_value(&data).expect("SyncData 可序列化"));
@@ -243,7 +273,14 @@ pub(super) async fn entries(
     // 工具回合之后仍在同一个 Run 里：bot 自己刚改的，并进快照，不重复发变更提示。
     // 同一个 Run 的第一轮之前（或新 Run 开始时）发生的变动视为外部修改，带新全文进提示。
     if !after_tool_round && prev_submission != Some(run) {
-        if let Some(notice) = update_notice(soul_changed, soul, memory_changed, memory) {
+        if let Some(notice) = update_notice(
+            soul_changed,
+            soul,
+            memory_changed,
+            memory,
+            shared_changed,
+            shared,
+        ) {
             let mut extra = serde_json::Map::new();
             extra.insert(HOST_ORIGIN_KEY.into(), Value::from("host"));
             draft.model = Some(vec![Message::User(UserMessage {

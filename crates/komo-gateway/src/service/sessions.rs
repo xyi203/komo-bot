@@ -38,6 +38,11 @@ pub(crate) async fn list(
             (page.records, page.next.map(|next| next.encode()))
         }
     };
+    // 看不见的后台会话（定时运行、主动看看、watchdog）不进列表：在运行记录里看（`/v1/run-records`）。
+    let records: Vec<_> = records
+        .into_iter()
+        .filter(|record| !record.hidden)
+        .collect();
     // 每条概览是几次点查（live / inbox / 末条 entry）：有界并发、保持次序。上限取读连接池
     // （`TursoStorage` 4 条）的一半，与 feed 补读同一个口径，给提交线留出空连接。
     let snapshot = state.snapshot();

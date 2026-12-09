@@ -184,6 +184,13 @@ pub fn export_all(dir: &Path) -> Result<(), String> {
     each(LookAroundSetRequest::export_all(&cfg))?;
     // 产品改版二期：bot 面板「用量」。
     each(super::usage::UsageReport::export_all(&cfg))?;
+    // 后台工作进对话（docs/redesign-product.md §4.2、§5）：消息种类、运行记录、每轮回执。
+    each(crate::types::reply::ReplyKind::export_all(&cfg))?;
+    each(crate::types::reply::ReplyFrom::export_all(&cfg))?;
+    each(crate::types::reply::ReplyReceipt::export_all(&cfg))?;
+    each(crate::types::reply::ReplyCard::export_all(&cfg))?;
+    each(super::background::RunRecordsResponse::export_all(&cfg))?;
+    each(super::background::RunReceiptsResponse::export_all(&cfg))?;
 
     let names: BTreeSet<String> = std::fs::read_dir(dir)
         .map_err(|error| error.to_string())?

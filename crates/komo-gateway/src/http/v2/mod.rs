@@ -20,6 +20,7 @@
 //! | `changes` | 每轮改了哪些文件与逐文件对比（只活在进程里） | — |
 
 pub mod automations;
+pub mod background;
 pub mod changes;
 pub mod events;
 pub mod export;
@@ -57,4 +58,5 @@ pub fn routes() -> Router<Api> {
         .merge(items::routes())
         .merge(look_around::routes())
         .merge(usage::routes())
+        .merge(background::routes())
 }

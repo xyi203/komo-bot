@@ -1,5 +1,6 @@
 import { Markdown } from "@/components/markdown";
 import { ChangesCard } from "@/features/changes/changes-card";
+import { RunReceipts } from "./background-reply";
 import { MemoryReceipt } from "./memory-receipt";
 import { m } from "@/paraglide/messages.js";
 import { wakeHeaderOf } from "./events";
@@ -42,6 +43,7 @@ export function TurnView({ turn, delta, always }: { turn: Turn; delta: Delta | n
       {live && <LiveMark />}
       {card}
       {!live && memoryChanges.get(turn.run) && <MemoryReceipt run={memoryChanges.get(turn.run)!} />}
+      {!live && <RunReceipts run={turn.run} />}
       {turn.status === "failed" && <p className="mt-4 mb-1 text-label text-negative">{m.turn_failed_note({ reason: turn.reason ?? m.turn_no_reason() })}</p>}
       {turn.status === "cancelled" && <p className="mt-4 mb-1 text-label text-muted">{m.turn_cancelled_note()}</p>}
       {showTools && <ReplyTools text={turn.answer?.text} run={hasProcess ? turn.run : undefined} always={always} />}

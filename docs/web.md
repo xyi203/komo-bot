@@ -417,3 +417,20 @@ Gateway 侧新增（`crates/komo-gateway/src/http/bots.rs`、`service/bots.rs`�
 
 归属规则：介入与提问落在哪个 bot，由发起它们的会话沿 `parent_session` 往上找到的那个会话的 Agent 定（同对话的落话规则，`DurableCore::bot_of`）。`GET /v1/chats`、`GET /v1/home-session` 还在（只有集成测试在用，网页和 CLI 都不再调），之后可以删。
 
+
+
+## 21. 后台工作进对话（`docs/redesign-product.md` §4.2、§5，二三期 W1）
+
+投进对话的话（`line.reply`）多带四格，都可缺省（老 Gateway 不带，照旧画成普通的话）：`kind`（`receipt` 回执 / `card` 卡 / `routine_result` 定时结果）、`from`（来源：内置的 `look_around` / `tidy_up` 或定时 id、名字、跑那一次的会话与 Run、时刻、是否手动）、`receipt`、`card`。网页照 §4.2 的表画：
+
+- **定时结果**：正文上面一行来源小字「主动看看 · 09:00」「定时：开热水器 · 18:00」，旁边「看过程」进那次运行的对话。落在**这个定时所属 bot** 的主会话（建定时时绑了目标支线就是那段支线）；运行回 `NO_REPLY` 什么都不投、不产生未读。正文仍以「定时任务「名」：」开头（Telegram、CLI 与模型只看正文），网页有来源行时把这段前缀去掉。
+- **建议卡**：主动看看一次运行提的建议（按 Run 对上）合成**一张**卡投进那个 bot 主会话的末尾，每条「采纳 / 不用了」沿用 `POST /v1/suggestions/{id}/accept|dismiss`；都处理过了卡里写一句。没提建议不投。
+- **整理记忆回执**：一行「合并 X、下放 Y、归档 Z（· 新记 N）」，「详情」逐份文档对比整理前后（按回执里的 revision 取历史版），「撤销」先核对每份文档此刻还在整理后的那一版，都对就逐份恢复整理前那版（之前没有的主题文档写回空），任一份之后又改过就报冲突、什么都不动。
+- **每轮回执**（`GET /v1/sessions/{id}/receipts`）：一轮里派出了 worker、建了定时，回复下面各出一行「派出 worker：…」「建了定时：… · 0 9 * * 1-5」。worker 交回后那一行原地变成交回卡（标题 + 结局 + 打开对话）；定时那行「详情」去定时页，「撤销」点两次删掉它。记忆的「记住 N 条 · 改 M 条」仍是 §11 那套（`memory-changes`）。
+
+**运行记录**：每次定时运行（含主动看看）的会话建成看不见的后台对话（会话行 `hidden` + `auto_delete`），`GET /v1/sessions` 不列；bot 面板多一个「运行记录」标签（`GET /v1/run-records?agent=&limit=`），按时间倒序列出，点开看过程，在跑的那行写「在跑」（陶土橙）。新建的到 `[execution] hidden_run_retention_days`（默认 14，0 = 不删）天后逻辑删除（每小时一扫，跳过还在跑的）；启动时把存量的主动看看与 watchdog 会话幂等迁成 `hidden`，不设 `auto_delete`，不自动删。
+
+| 路由 | 作用 |
+|---|---|
+| `GET /v1/run-records` | 看不见的后台会话：种类（`look_around` / `routine` / `watchdog` / `other`）、定时 id、状态、在不在跑、几时删；带保留期天数 |
+| `GET /v1/sessions/{id}/receipts` | 这段对话各轮的回执（派出 worker、建定时）；worker 带它此刻的任务概览 |

@@ -42,3 +42,4 @@ export * from "./monitors";
 export * from "./config-models";
 export * from "./push";
 export * from "./usage";
+export * from "./background";

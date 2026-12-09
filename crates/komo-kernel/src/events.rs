@@ -421,6 +421,18 @@ pub struct LineReply {
     /// 这句话是停住的运行投进对话的提问：那条介入的句柄（`/v1/interventions/{handle}`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intervention: Option<String>,
+    /// 消息种类（`docs/redesign-product.md` §4.2）：回执、卡片、定时结果；普通的一句话为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<crate::types::reply::ReplyKind>,
+    /// 来自哪次后台运行（定时、主动看看、整理记忆）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<crate::types::reply::ReplyFrom>,
+    /// `kind = receipt` 的内容。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<crate::types::reply::ReplyReceipt>,
+    /// `kind = card` 的内容。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<crate::types::reply::ReplyCard>,
 }
 
 /// [`LineReply::task`]：说话的任务会话。

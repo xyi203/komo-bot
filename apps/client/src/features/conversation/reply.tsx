@@ -7,16 +7,59 @@ import { errorText } from "@/lib/errors";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
+import { ReplySource, SuggestionsCardView, TidyReceiptView } from "./background-reply";
 import { useConversation } from "./context";
+import type { Item } from "./model";
 import { ReplyTools } from "./tools";
 
 /**
  * 投进对话的一句话（`line.reply`，docs/redesign.md §2.1）：一条普通的 Komo 消息，按时间顺序排在轮之间。
  * 停住的运行投进来的提问带介入句柄：那条介入还没答复（还在 `GET /v1/interventions` 里）时，下面给答复按钮。
  */
-export function ReplyView({ text, always, intervention }: { text: string; always: boolean; intervention?: string }) {
+export function ReplyView({
+  text,
+  always,
+  intervention,
+  item,
+}: {
+  text: string;
+  always: boolean;
+  intervention?: string;
+  /** 后台工作投进来的（带种类）：按 docs/redesign-product.md §4.2 的表画。 */
+  item?: Extract<Item, { kind: "reply" }>;
+}) {
   const { interventions } = useConversation();
   const open = intervention ? interventions.filter((item) => item.handle === intervention) : [];
+  // 回执：一行小字（来源 + 计数 + 详情 / 撤销），正文只给旧客户端与模型看
+  if (item?.reply === "receipt" && item.receipt?.type === "tidy_up") {
+    return (
+      <section className="mb-4">
+        {item.from && <ReplySource from={item.from} />}
+        <TidyReceiptView receipt={item.receipt} />
+      </section>
+    );
+  }
+  // 建议卡：来源一行，下面一张卡
+  if (item?.reply === "card" && item.card?.type === "suggestions") {
+    return (
+      <section className="mb-5">
+        {item.from && <ReplySource from={item.from} />}
+        <SuggestionsCardView card={item.card} />
+      </section>
+    );
+  }
+  if (item?.reply === "routine_result" && item.from) {
+    // 定时结果：正文上面一行来源小字；正文开头给旧客户端看的「定时任务「名」：」不再重复
+    const body = text.replace(/^定时任务「[^」]*」：/, "");
+    return (
+      <section className="group/msg mb-5">
+        <ReplySource from={item.from} />
+        <Markdown text={body} className="mt-1" />
+        <ReplyTools text={text} always={always} />
+        {open.length > 0 && <AnswerButtons interventions={open} />}
+      </section>
+    );
+  }
   return (
     <section className="group/msg mb-5">
       <Markdown text={text} className="mt-4" />

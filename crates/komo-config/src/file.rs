@@ -293,6 +293,7 @@ pub(super) struct ExecutionSection {
     pub decay_tail_bytes: Option<usize>,
     pub script_timeout_max_secs: Option<u64>,
     pub worker_script_timeout_max_secs: Option<u64>,
+    pub hidden_run_retention_days: Option<u32>,
 }
 
 impl ExecutionSection {
@@ -314,6 +315,9 @@ impl ExecutionSection {
             worker_script_timeout_max_secs: self
                 .worker_script_timeout_max_secs
                 .unwrap_or(base.worker_script_timeout_max_secs),
+            hidden_run_retention_days: self
+                .hidden_run_retention_days
+                .unwrap_or(base.hidden_run_retention_days),
         }
     }
 }

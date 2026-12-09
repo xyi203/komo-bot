@@ -1,5 +1,6 @@
 //! 协议线格式：HTTP 接口、SSE、配置快照。
 
+pub mod background;
 pub mod config;
 pub mod http;
 pub mod nested;

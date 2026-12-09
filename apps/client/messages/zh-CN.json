@@ -1209,5 +1209,9 @@
   "hero_pick_waiting_text": "现在有什么在等我处理？",
   "hero_pick_remind": "设一个提醒",
   "hero_pick_remind_text": "到点提醒我：",
-  "bots_docs_title": "身份与记忆"
+  "bots_docs_title": "身份与记忆",
+  "sidebar_chats": "对话",
+  "sidebar_main_chat": "主对话",
+  "sidebar_expand": "展开 {name} 的对话",
+  "sidebar_collapse": "收起 {name} 的对话"
 }

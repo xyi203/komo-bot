@@ -421,8 +421,15 @@ fn debt_of(entry: &EntryRecord) -> CompactionDebt {
 }
 
 /// 一条 assistant 消息报告的提示 token 数（整个提示，含缓存）；没有用量是 `None`。
+/// 报 0 也当未知：真发出去的请求提示不可能是 0，那是中转补的空 usage（落在旧 entry 里的
+/// 也一样），当成 0 会让用量行写 `context 0`、压缩判断以为上下文是空的。
 fn prompt_tokens(message: &super::message::AssistantMessage) -> Option<u64> {
-    message.extra.get("usage")?.get("input")?.as_u64()
+    message
+        .extra
+        .get("usage")?
+        .get("input")?
+        .as_u64()
+        .filter(|tokens| *tokens > 0)
 }
 
 /// 把可见 entry（按 ID 升序）折成在线压缩状态。可切分：先折前缀再续折等于一次折完。

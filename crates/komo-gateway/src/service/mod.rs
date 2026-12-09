@@ -21,11 +21,14 @@ pub(crate) mod interventions;
 pub(crate) mod item_ops;
 pub(crate) mod items;
 pub(crate) mod look_around;
+pub(crate) mod look_around_precheck;
+pub(crate) mod owner_time;
 pub(crate) mod project_files;
 pub(crate) mod schedule;
 pub(crate) mod sessions;
 pub mod state;
 pub mod units;
+pub(crate) mod usage_report;
 pub(crate) mod windows;
 
 // W5 恢复故障注入验收（§14）要在集成测试里包一层故障账本，所以它也在 feature 后面。

@@ -42,8 +42,10 @@ pub fn format_meter_line(input: MeterInput) -> String {
         None => format_u64(input.context),
     };
     let in_tok = format_u64(input.usage.input.unwrap_or(0));
-    let cached = format_u64(input.usage.cache_read.unwrap_or(0));
-    let written = format_u64(input.usage.cache_write.unwrap_or(0));
+    // provider 没报的缓存数是未知，不是 0（chat / responses 从不报缓存写入）。
+    let known = |value: Option<u64>| value.map_or_else(|| "unknown".to_owned(), format_u64);
+    let cached = known(input.usage.cache_read);
+    let written = known(input.usage.cache_write);
     let out_tok = format_u64(input.usage.output.unwrap_or(0));
     let cost_part = format_cost_segment(input.has_price, input.run_cost)
         .map(|seg| format!(" | {seg}"))
@@ -53,4 +55,31 @@ pub fn format_meter_line(input: MeterInput) -> String {
         "[komo] turn {} | context {ctx} | in {in_tok} (cached {cached}, written {written}) out {out_tok}{cost_part} | {mins:.1} min",
         input.turn
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unreported_cache_counts_read_unknown_not_zero() {
+        let line = format_meter_line(MeterInput {
+            turn: 3,
+            context: 34_483,
+            window: Some(1_000_000),
+            usage: TokenUsage {
+                input: Some(34_483),
+                output: Some(628),
+                cache_read: Some(32_768),
+                ..TokenUsage::default()
+            },
+            has_price: false,
+            run_cost: 0.0,
+            elapsed_ms: 60_000,
+        });
+        assert_eq!(
+            line,
+            "[komo] turn 3 | context 34,483 / 1,000,000 | in 34,483 (cached 32,768, written unknown) out 628 | 1.0 min"
+        );
+    }
 }

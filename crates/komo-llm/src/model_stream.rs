@@ -467,6 +467,14 @@ pub fn usage_json(usage: &TokenUsage) -> Value {
     Value::Object(out)
 }
 
+/// 同一次请求里多次报的用量合成一份：流里的用量是累计值，只会涨，所以取较大的；没报的
+/// （`None`）不动已知的数。中转常在收尾帧补一份全 0 或缺项的 usage，不能盖掉前面的真数。
+pub fn merge_reported(acc: &mut Option<u64>, reported: Option<u64>) {
+    if let Some(value) = reported {
+        *acc = Some(acc.map_or(value, |known| known.max(value)));
+    }
+}
+
 /// 反过来：从 `extra["usage"]` 读回 [`TokenUsage`]（D4 累计用量时用）。
 pub fn usage_of(message: &AssistantMessage) -> TokenUsage {
     let read = |key: &str| message.extra.get("usage")?.get(key)?.as_u64();

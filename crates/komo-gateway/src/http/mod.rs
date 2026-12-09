@@ -11,6 +11,7 @@ pub mod attachments;
 pub mod auth;
 pub mod bots;
 pub mod config;
+pub mod documents;
 pub mod error;
 pub mod idempotency;
 pub mod items;
@@ -140,9 +141,26 @@ fn shared_routes() -> Router<Api> {
         .route("/v1/bots", get(bots::list).post(bots::create))
         .route("/v1/bots/{id}", get(bots::detail).put(bots::update))
         .route("/v1/bots/{id}/activity", get(bots::activity))
-        .route("/v1/bots/{id}/files", get(bots::files))
-        .route("/v1/bots/{id}/soul", put(bots::put_soul))
-        .route("/v1/bots/{id}/memory", post(bots::edit_memory))
+        .route("/v1/bots/{id}/documents", get(documents::bot_list))
+        .route(
+            "/v1/bots/{id}/documents/{*path}",
+            get(documents::bot_get)
+                .put(documents::bot_put)
+                .post(documents::bot_restore),
+        )
+        .route("/v1/bots/{id}/memory", post(documents::bot_memory))
+        .route("/v1/shared/documents", get(documents::shared_list))
+        .route(
+            "/v1/shared/documents/{*path}",
+            get(documents::shared_get)
+                .put(documents::shared_put)
+                .post(documents::shared_restore),
+        )
+        .route("/v1/shared/memory", post(documents::shared_memory))
+        .route(
+            "/v1/sessions/{id}/memory-changes",
+            get(documents::session_changes),
+        )
         .route("/v1/memory-provider", get(memory::provider))
         .route("/v1/memory/recall", post(memory::recall))
         .route("/v1/memory/retain", post(memory::retain))

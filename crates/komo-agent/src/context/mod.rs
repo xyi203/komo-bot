@@ -16,7 +16,8 @@ use komo_kernel::types::delegate::DelegateContract;
 
 pub use prompt::{
     DEFAULT_SOUL_TEMPLATE, PROJECT_UPDATE_HEAD, SECTION_BASE, SECTION_MEMORY_FILE, SECTION_PROJECT,
-    SECTION_SKILLS, SECTION_SOUL, TASK_MODE_BLOCK, first_run_block, is_soul_empty_or_template,
+    SECTION_SHARED_MEMORY, SECTION_SKILLS, SECTION_SOUL, TASK_MODE_BLOCK, first_run_block,
+    is_soul_empty_or_template,
 };
 
 /// 一次装配所需的**全部事实**（`docs/agent.md` §5）。
@@ -36,6 +37,8 @@ pub struct ContextInput {
     pub bot_dir: PathBuf,
     /// `SOUL.md` 的正文（已读回）；没有或空白 = 没有 `soul` 段。worker 不带（网关传 `None`）。
     pub soul_file: Option<String>,
+    /// 共享记忆（「关于主人」）的正文；没有或空白 = 没有 `shared_memory` 段。
+    pub shared_memory: Option<String>,
     /// `MEMORY.md` 的正文（已读回）；没有或空白 = 没有 `memory_file` 段。
     pub memory_file: Option<String>,
     /// 这是 `task` / `worker` 派出的 fresh 任务会话：`base` 段末尾补 [`TASK_MODE_BLOCK`]（中途没人能回答）。
@@ -57,6 +60,7 @@ pub fn system_sections(input: &ContextInput) -> Vec<(String, String)> {
         &input.skills_dirs,
         &input.bot_dir,
         input.soul_file.as_deref(),
+        input.shared_memory.as_deref(),
         input.memory_file.as_deref(),
     )
 }
@@ -78,7 +82,7 @@ pub fn project_update_block(files: &[ProjectFile]) -> String {
     prompt::project_update_block(files)
 }
 
-/// 从已渲染的 `soul` / `memory_file` 系统段里取出文件正文（去掉第一行标题）。
+/// 从已渲染的 `soul` / `shared_memory` / `memory_file` 系统段里取出文件正文（去掉第一行标题）。
 pub fn file_section_body(section: &str) -> &str {
     section.split_once('\n').map_or("", |(_, body)| body.trim())
 }

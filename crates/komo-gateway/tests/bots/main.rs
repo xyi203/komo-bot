@@ -146,7 +146,7 @@ async fn renaming_keeps_uuid_and_directory_and_clearing_drops_default_keys() {
     // 写入 SOUL 验证目录没搬家。
     let (status, _) = put_json(
         &gateway,
-        &format!("/v1/bots/{bot_id}/soul"),
+        &format!("/v1/bots/{bot_id}/documents/SOUL.md"),
         json!({"text": "代码助手。\n"}),
     )
     .await;
@@ -214,24 +214,29 @@ async fn renaming_keeps_uuid_and_directory_and_clearing_drops_default_keys() {
 
     let (status, _) = put_json(&gateway, "/v1/bots/ghost", json!({"name": "x"})).await;
     assert_eq!(status, 404);
-    let (status, _) = gateway.get_json("/v1/bots/ghost/files").await;
+    let (status, _) = gateway.get_json("/v1/bots/ghost/documents").await;
     assert_eq!(status, 404);
 }
 
 #[tokio::test]
 async fn soul_is_written_whole_and_a_secret_is_refused() {
     let gateway = start().await;
-    let files_url = format!("/v1/bots/{DEFAULT_BOT_ID}/files");
-    let soul_url = format!("/v1/bots/{DEFAULT_BOT_ID}/soul");
+    let soul_url = format!("/v1/bots/{DEFAULT_BOT_ID}/documents/SOUL.md");
 
-    let (status, body) = gateway.get_json(&files_url).await;
+    let (status, body) = gateway.get_json(&soul_url).await;
     assert_eq!(status, 200, "{body}");
-    assert_eq!(body, json!({"soul": "", "memory": ""}));
+    assert_eq!(body["content"], "");
+    assert_eq!(body["revision"], 0);
 
     let (status, body) = put_json(&gateway, &soul_url, json!({"text": "我是管家。\n"})).await;
     assert_eq!(status, 200, "{body}");
-    assert_eq!(body["soul"], "我是管家。\n");
+    assert_eq!(body["content"], "我是管家。\n");
+    assert_eq!(body["revision"], 1);
     assert_eq!(files_of(&gateway).read_soul(), "我是管家。\n");
+
+    // 带着旧的 revision 存：409（「它刚改过，看一下再存」），不覆盖。
+    let (status, _) = put_json(&gateway, &soul_url, json!({"text": "别的", "expected": 0})).await;
+    assert_eq!(status, 409);
 
     let (status, _) = put_json(
         &gateway,
@@ -268,13 +273,14 @@ async fn memory_edits_archive_what_they_remove_and_project_the_file() {
     let (status, body) = edit(json!({"op": "replace", "line": "- 2026-12-01 喜欢简短的回复", "text": "2026-12-06 喜欢详细的回复"})).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(
-        body["memory"],
+        body["content"],
         "- 2026-12-06 喜欢详细的回复\n- 2026-11-20 部署在 homelab\n"
     );
+    assert_eq!(body["limit"], 4096);
 
     let (status, body) = edit(json!({"op": "forget", "line": "- 2026-11-20 部署在 homelab"})).await;
     assert_eq!(status, 200, "{body}");
-    assert_eq!(body["memory"], "- 2026-12-06 喜欢详细的回复\n");
+    assert_eq!(body["content"], "- 2026-12-06 喜欢详细的回复\n");
 
     let archive = files.read_archive();
     assert!(
@@ -331,7 +337,7 @@ async fn the_memory_commands_edit_and_read_the_documents_as_the_owner() {
             .contains("- 2026-12-01 用 pnpm"),
         "{body}"
     );
-    let (status, body) = edit(json!({"kind": "add", "text": "用 pnpm"})).await;
+    let (status, body) = edit(json!({"kind": "add", "text": "- 2026-12-01 用 pnpm"})).await;
     assert_eq!(status, 200, "{body}");
     assert!(body["text"].as_str().unwrap().contains("已经有"), "{body}");
 
@@ -359,6 +365,150 @@ async fn the_memory_commands_edit_and_read_the_documents_as_the_owner() {
         .post_json("/v1/memory/read", json!({"topic": "nope"}))
         .await;
     assert_eq!(status, 400);
+
+    // apply：几行一次做完，一条不成就都不做。
+    let (status, body) = edit(json!({"kind": "apply", "ops": [
+        {"add": "主人在上海 · until: 2099-01-01"},
+        {"forget": "- 没有这一行"}
+    ]}))
+    .await;
+    assert_eq!(status, 400, "{body}");
+    let (status, body) = edit(json!({"kind": "apply", "ops": [
+        {"replace": ["- 2026-12-01 用 pnpm", "用 bun"]},
+        {"add": "喜欢茶"}
+    ]}))
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let memory = files_of(&gateway).read_memory();
+    assert!(
+        memory.contains("用 bun") && memory.contains("喜欢茶") && !memory.contains("pnpm"),
+        "{memory}"
+    );
+}
+
+/// 共享记忆（「关于主人」）：`--shared` 的命令与 `/v1/shared/…` 改的是同一份，各 bot 的不受影响。
+#[tokio::test]
+async fn shared_memory_is_one_document_for_every_bot() {
+    let gateway = start().await;
+    let (status, body) = gateway
+        .post_json(
+            "/v1/memory/edit",
+            json!({"op": {"kind": "add", "text": "主人叫 Yi"}, "shared": true}),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body["text"].as_str().unwrap().contains("共享"), "{body}");
+    assert_eq!(
+        gateway.state().shared_files().read_memory().lines().count(),
+        1
+    );
+    assert_eq!(files_of(&gateway).read_memory(), "");
+
+    let (status, body) = gateway
+        .post_json(
+            "/v1/memory/edit",
+            json!({"op": {"kind": "write", "topic": "x", "text": "y"}, "shared": true}),
+        )
+        .await;
+    assert_eq!(status, 400, "共享记忆没有主题：{body}");
+
+    let (status, body) = gateway.get_json("/v1/shared/documents/MEMORY.md").await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body["content"].as_str().unwrap().contains("主人叫 Yi"));
+    assert_eq!(body["limit"], 2048);
+    let line = body["content"].as_str().unwrap().trim().to_owned();
+
+    let (status, body) = gateway
+        .post_json("/v1/shared/memory", json!({"op": "forget", "line": line}))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["content"], "");
+    let (status, body) = gateway
+        .post_json("/v1/memory/read", json!({"shared": true, "archive": true}))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        body["text"].as_str().unwrap().contains("主人叫 Yi"),
+        "{body}"
+    );
+    assert!(
+        std::fs::read_to_string(gateway.home.join("shared/MEMORY.md"))
+            .unwrap()
+            .starts_with(PROJECTION_HEADER)
+    );
+}
+
+/// 文档清单、修订历史、读历史版、恢复某一版。
+#[tokio::test]
+async fn documents_list_their_history_and_an_old_version_can_be_restored() {
+    let gateway = start().await;
+    let base = format!("/v1/bots/{DEFAULT_BOT_ID}");
+    for line in ["用 pnpm", "用 bun"] {
+        let (status, body) = gateway
+            .post_json(
+                &format!("{base}/memory"),
+                json!({"op": "add", "text": line}),
+            )
+            .await;
+        assert_eq!(status, 200, "{body}");
+    }
+    let (status, body) = gateway.get_json(&format!("{base}/documents")).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["documents"][0]["path"], "MEMORY.md");
+    assert_eq!(body["documents"][0]["revision"], 2);
+
+    let (status, body) = gateway
+        .get_json(&format!("{base}/documents/MEMORY.md/revisions"))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let revisions = body["revisions"].as_array().unwrap();
+    assert_eq!(revisions.len(), 2);
+    assert_eq!(revisions[0]["revision"], 2);
+    assert_eq!(revisions[0]["author"], "owner");
+
+    let (status, body) = gateway
+        .get_json(&format!("{base}/documents/MEMORY.md?revision=1"))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert!(!body["content"].as_str().unwrap().contains("bun"), "{body}");
+
+    let (status, body) = gateway
+        .post_json(
+            &format!("{base}/documents/MEMORY.md/restore"),
+            json!({"revision": 1, "expected": 2}),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["revision"], 3);
+    assert!(!files_of(&gateway).read_memory().contains("bun"));
+
+    let (status, body) = gateway
+        .post_json(
+            &format!("{base}/documents/MEMORY.md/restore"),
+            json!({"revision": 1, "expected": 2}),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
+
+    let (status, body) = put_json(
+        &gateway,
+        &format!("{base}/documents/memory/tooling.md"),
+        json!({"text": "# 工具\n- 用 uv\n"}),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let (status, _) = put_json(
+        &gateway,
+        &format!("{base}/documents/memory/archive.md"),
+        json!({"text": "x"}),
+    )
+    .await;
+    assert_eq!(status, 400, "archive 不能整份写");
+    let (status, body) = gateway
+        .get_json(&format!("{base}/documents/memory/tooling.md"))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["content"], "# 工具\n- 用 uv\n");
 }
 
 #[tokio::test]
@@ -898,4 +1048,66 @@ tidy_up = false
             .any(|s| s.id == "s-legacy" && s.agent.as_deref() == Some(assistant_id.as_str()))
     );
     second.stop().await;
+}
+
+/// 每轮的记忆回执：一个会话里按 Run 分组，`MEMORY.md` 按行给加 / 改 / 忘；撤销一条存成新的一版。
+#[tokio::test]
+async fn a_session_reports_the_memory_each_run_changed_and_one_line_can_be_reverted() {
+    use komo_kernel::types::bot_doc::{DocAuthor, DocChange};
+    let gateway = start().await;
+    let files = files_of(&gateway);
+    let in_run = |run: &str| {
+        let mut change = DocChange::new(DocAuthor::Model, "记一行");
+        change.session = Some("sess-1".into());
+        change.run = Some(run.into());
+        change
+    };
+    let day = jiff::civil::date(2026, 12, 9);
+    let now = jiff::Timestamp::now();
+    files
+        .add_memory_line("用 pnpm", day, in_run("run-1"), now)
+        .await
+        .unwrap();
+    files
+        .replace_memory_line(
+            "- 2026-12-09 用 pnpm",
+            "用 bun",
+            day,
+            in_run("run-2"),
+            now + std::time::Duration::from_millis(5),
+        )
+        .await
+        .unwrap();
+
+    let (status, body) = gateway.get_json("/v1/sessions/sess-1/memory-changes").await;
+    assert_eq!(status, 200, "{body}");
+    let runs = body["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 2, "{body}");
+    assert_eq!(runs[0]["run"], "run-1");
+    assert_eq!(
+        runs[0]["documents"][0]["lines"],
+        json!([{"new": "- 2026-12-09 用 pnpm"}])
+    );
+    let second = &runs[1]["documents"][0];
+    assert_eq!(
+        second["lines"],
+        json!([{"old": "- 2026-12-09 用 pnpm", "new": "- 2026-12-09 用 bun"}])
+    );
+    assert_eq!(second["path"], "MEMORY.md");
+
+    let (status, body) = gateway
+        .post_json(
+            &format!("/v1/bots/{DEFAULT_BOT_ID}/memory"),
+            json!({"op": "revert", "remove": "- 2026-12-09 用 bun", "restore": "- 2026-12-09 用 pnpm", "expected": second["revision"]}),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["content"], "- 2026-12-09 用 pnpm\n");
+    let (status, _) = gateway
+        .post_json(
+            &format!("/v1/bots/{DEFAULT_BOT_ID}/memory"),
+            json!({"op": "revert", "remove": "- 2026-12-09 用 pnpm", "expected": second["revision"]}),
+        )
+        .await;
+    assert_eq!(status, 409, "撤销之后又改过：带旧 revision 的撤销被拒");
 }

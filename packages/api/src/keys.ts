@@ -12,7 +12,11 @@ export const keys = {
   bots: ["bots"] as const,
   bot: (id: string) => ["bots", "detail", id] as const,
   botActivity: (id: string) => ["bots", "activity", id] as const,
-  botFiles: (id: string) => ["bots", "files", id] as const,
+  // 文档按归属（bot uuid 或 `shared`）：失效 `docs(owner)` 前缀一次，清单、各份文档、历史一起重取
+  docs: (owner: string) => ["docs", owner] as const,
+  doc: (owner: string, path: string) => ["docs", owner, "doc", path] as const,
+  docRevisions: (owner: string, path: string) => ["docs", owner, "revisions", path] as const,
+  docRevision: (owner: string, path: string, revision: number) => ["docs", owner, "revision", path, revision] as const,
   botRecall: (id: string, query: string) => ["bots", "recall", id, query] as const,
   models: ["models"] as const,
   memoryStatus: ["memories", "status"] as const,
@@ -40,6 +44,7 @@ export const keys = {
     events: ["session", id, "events"] as const,
     tree: ["session", id, "tree"] as const,
     changes: ["session", id, "changes"] as const,
+    memory: ["session", id, "memory"] as const,
   }),
   runs: {
     diff: (run: string, index: number) => ["runs", run, "diff", index] as const,

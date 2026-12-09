@@ -8,12 +8,14 @@ import { m } from "@/paraglide/messages.js";
 import { AboutSection } from "./sections/about-section";
 import { ConnectSection } from "./sections/connect-section";
 import { GeneralSection } from "./sections/general-section";
+import { MemorySection } from "./sections/memory-section";
 import { ModelsSection } from "./sections/models-section";
 import { closeSettings, SETTINGS_SECTIONS, selectSettingsSection, useSettingsState, type SettingsSection } from "./store";
 
 const ICONS: Record<SettingsSection, IconName> = {
   general: "sliders",
   models: "think",
+  memory: "file",
   connect: "plug",
   about: "details",
 };
@@ -21,6 +23,7 @@ const ICONS: Record<SettingsSection, IconName> = {
 const LABELS: Record<SettingsSection, () => string> = {
   general: () => m.settings_sec_general(),
   models: () => m.settings_sec_models(),
+  memory: () => m.settings_sec_memory(),
   connect: () => m.settings_sec_connect(),
   about: () => m.settings_sec_about(),
 };
@@ -29,6 +32,7 @@ const LABELS: Record<SettingsSection, () => string> = {
 const SEARCH: Record<SettingsSection, () => string[]> = {
   general: () => [m.language_label(), m.config_compaction(), m.memory_service_title(), m.push_title()],
   models: () => [m.models_providers(), m.models_add_provider(), m.models_price_input(), m.models_price_output()],
+  memory: () => [m.mem_shared_heading(), "MEMORY.md"],
   connect: () => [m.connect_tab_tools(), m.connect_tab_skills(), "MCP"],
   about: () => [m.conn_url(), m.gateway_version(), m.gateway_started(), m.config_check_ok(), m.settings_sec_env(), "Gateway"],
 };
@@ -36,6 +40,7 @@ const SEARCH: Record<SettingsSection, () => string[]> = {
 const BODIES: Record<SettingsSection, () => ReactNode> = {
   general: () => <GeneralSection />,
   models: () => <ModelsSection />,
+  memory: () => <MemorySection />,
   connect: () => <ConnectSection />,
   about: () => <AboutSection />,
 };
@@ -81,6 +86,7 @@ function useSectionWarnings(): Record<SettingsSection, boolean> {
   const health = useHealth();
   return {
     general: false,
+    memory: false,
     models: !!models.data?.providers.some((p) => !p.key_set && !p.auth),
     connect: !!mcp.data?.servers.some((s) => s.enabled && (s.state === "needs_auth" || s.state === "failed")),
     about: (check.data?.issues.length ?? 0) > 0 || health.isError,

@@ -1,4 +1,5 @@
-//! `/v1/bots`（`docs/lean.md` §9.7、§9.8：主页 = bot）：bot 列表与状态、新建、设置，以及每个 bot 的 `SOUL.md`、`MEMORY.md`。
+//! `/v1/bots`（`docs/lean.md` §9.7、§9.8：主页 = bot）：bot 列表与状态、新建、设置。
+//! 每个 bot 的文档（`SOUL.md`、`MEMORY.md`、主题）在 [`super::documents`]。
 //! 业务在 [`crate::service::bots`]；配置的改写写进 `{data}/bots/<slug>/bot.toml`，持同一把编辑锁并热重载。
 
 use axum::Json;
@@ -6,20 +7,14 @@ use axum::extract::{Path, State};
 use komo_config::{
     BotPatch, bot_toml_path, create_bot_toml, edit_bot_toml_file, patch_bot_toml_text,
 };
-use komo_items::looks_like_secret;
 use komo_kernel::protocol::http::{
-    BotActivity, BotCreateRequest, BotDetail, BotFilesResponse, BotListResponse, BotMemoryEdit,
-    BotRow, BotSoulRequest, BotUpdateRequest, ErrorCode,
+    BotActivity, BotCreateRequest, BotDetail, BotListResponse, BotRow, BotUpdateRequest,
 };
 use komo_kernel::types::model::Effort;
 
 use super::Api;
 use super::error::{ApiFailure, ApiResult};
-use komo_kernel::types::bot_doc::{DocAuthor, DocChange};
-
-use crate::bot_files::{BotFiles, DocError};
 use crate::service::bots;
-use crate::service::durable::background::tidy_up;
 
 fn check_model(api: &Api, model: Option<&str>) -> ApiResult<Option<String>> {
     let Some(alias) = model.map(str::trim).filter(|alias| !alias.is_empty()) else {
@@ -136,110 +131,4 @@ pub async fn update(
     })
     .await?;
     Ok(Json(bots::detail(&api.state, &id).await?))
-}
-
-fn files_of(api: &Api, id: &str) -> ApiResult<BotFiles> {
-    bots::profile_of(&api.state, id)?;
-    Ok(api.state.bot_files(id))
-}
-
-fn read_both(files: &BotFiles) -> ApiResult<Json<BotFilesResponse>> {
-    Ok(Json(BotFilesResponse {
-        soul: files.read_soul(),
-        memory: files.read_memory(),
-    }))
-}
-
-/// `GET /v1/bots/{id}/files`
-pub async fn files(
-    State(api): State<Api>,
-    Path(id): Path<String>,
-) -> ApiResult<Json<BotFilesResponse>> {
-    read_both(&files_of(&api, &id)?)
-}
-
-/// `PUT /v1/bots/{id}/soul`：整份换掉 `SOUL.md`。
-pub async fn put_soul(
-    State(api): State<Api>,
-    Path(id): Path<String>,
-    Json(request): Json<BotSoulRequest>,
-) -> ApiResult<Json<BotFilesResponse>> {
-    let files = files_of(&api, &id)?;
-    if looks_like_secret(&request.text) {
-        return Err(ApiFailure::invalid(
-            "SOUL.md 里像是有密钥或令牌，不写：去掉后再存",
-        ));
-    }
-    files
-        .write_soul(
-            &request.text,
-            None,
-            DocChange::new(DocAuthor::Owner, "主人改身份说明"),
-            api.state.clock.now(),
-        )
-        .await
-        .map_err(|error| memory_failure(error, &files))?;
-    read_both(&files)
-}
-
-fn memory_failure(error: DocError, files: &BotFiles) -> ApiFailure {
-    match error {
-        DocError::Empty => ApiFailure::invalid("这一行是空的"),
-        DocError::Conflict => ApiFailure::new(ErrorCode::Conflict, error.to_string()),
-        DocError::NotFound(_) => ApiFailure::new(
-            ErrorCode::Conflict,
-            format!(
-                "MEMORY.md 里已经没有这一行了（可能刚被 bot 自己改过）：刷新再改。文件在 {}",
-                files.memory_path().display()
-            ),
-        ),
-        DocError::Invalid(message) => ApiFailure::invalid(message),
-        DocError::Io(message) => ApiFailure::new(
-            ErrorCode::Internal,
-            format!("读写 bot 的文档失败：{message}"),
-        ),
-    }
-}
-
-/// `POST /v1/bots/{id}/memory`：加一行、忘掉一行、换一行。疑似密钥的行不写（同 Tidy-up 的规则）。
-pub async fn edit_memory(
-    State(api): State<Api>,
-    Path(id): Path<String>,
-    Json(edit): Json<BotMemoryEdit>,
-) -> ApiResult<Json<BotFilesResponse>> {
-    let files = files_of(&api, &id)?;
-    let date = tidy_up::today(&api.state);
-    let refuse_secret = |text: &str| {
-        if looks_like_secret(text) {
-            Err(ApiFailure::invalid(
-                "这一行像是有密钥或令牌，不记：去掉后再写",
-            ))
-        } else {
-            Ok(())
-        }
-    };
-    let now = api.state.clock.now();
-    let owner = |reason: &str| DocChange::new(DocAuthor::Owner, reason);
-    let done = match &edit {
-        BotMemoryEdit::Add { text } => {
-            refuse_secret(text)?;
-            files
-                .add_memory_line(text, date, owner("主人记一行"), now)
-                .await
-                .map(|_| ())
-        }
-        BotMemoryEdit::Forget { line } => files
-            .forget(line, date, owner("主人忘掉一行"), now)
-            .await
-            .map(|_| ()),
-        BotMemoryEdit::Replace { line, text } => {
-            refuse_secret(text)?;
-            files
-                .replace_memory_line(line, text, date, owner("主人换一行"), now)
-                .await
-                .map(|_| ())
-        }
-    };
-    done.map_err(|error| memory_failure(error, &files))?;
-    read_both(&files)
 }

@@ -1,4 +1,4 @@
-import type { InterventionSummary, RunChanges } from "@komo/protocol";
+import type { InterventionSummary, RunChanges, RunMemoryChanges } from "@komo/protocol";
 import { createContext, useContext } from "react";
 
 export type ProcessTab = "steps" | "changes" | "trace";
@@ -6,6 +6,8 @@ export type ProcessTab = "steps" | "changes" | "trace";
 /** 对话里的子组件要用到会话页的东西：每轮改动，以及打开过程面板的几个入口。 */
 export interface ConversationContext {
   changes: ReadonlyMap<string, RunChanges>;
+  /** 每轮的记忆回执（按 run）。 */
+  memoryChanges: ReadonlyMap<string, RunMemoryChanges>;
   /** 过程面板（右侧滑出）当前看的那一轮；没开是 null。 */
   processRun: string | null;
   /** 打开过程面板并定位到这一轮（回复下的"看过程"）。 */

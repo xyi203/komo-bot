@@ -1,5 +1,5 @@
-import { editBotMemory, keys, putBotSoul, setLookAround, setTidyUp, updateBot, useBot, useBotFiles, useBotRecall, useMemoryStatus, useModels } from "@komo/api";
-import type { BotDetail, BotMemoryEdit, LookAroundFrequency, MemoryRecallHit } from "@komo/protocol";
+import { keys, setLookAround, setTidyUp, updateBot, useBot, useBotRecall, useMemoryStatus, useModels } from "@komo/api";
+import type { BotDetail, LookAroundFrequency, MemoryRecallHit } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useState, type FormEvent } from "react";
@@ -7,12 +7,14 @@ import { Icon } from "@/components/icon";
 import { BlockError, EmptyFrame, Page, SkeletonRows } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { serverText } from "@/features/goals/model";
-import { FormError, Hint, Input, Label, listClass, Notice, rowClass, Section, Select, Textarea, TextButton } from "@/features/goals/parts";
+import { openSettings } from "@/features/settings/store";
+import { FormError, Hint, Input, Label, listClass, Notice, rowClass, Section, Select } from "@/features/goals/parts";
 import { errorText } from "@/lib/errors";
 import { formatRelative } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { kindName, scopeName } from "./memory";
+import { MemoryDoc, OnDemandSection, SharedSummary, WholeDocEditor } from "./memory-docs";
 import { isSandbox, SANDBOXES, sandboxHint, sandboxLabel, type Sandbox } from "./model";
 
 function useDebounced<T>(value: T, ms: number): T {
@@ -26,8 +28,8 @@ function useDebounced<T>(value: T, ms: number): T {
 
 /**
  * 一个 bot 的设置（docs/lean.md §9.7、§9.8）：名字（可编辑，不改 uuid 与目录）、用途、模型、effort、沙箱档位；
- * 主动看看与 Tidy-up；**记忆归 bot**——`SOUL.md`、`MEMORY.md` 的查看与编辑，和按这个 bot 搜 Hindsight 都在这里。
- * `MEMORY.md` 不整份覆盖：加一行、忘掉一行、换一行三个动作，删与换走 `komo memory forget` 的语义，原行进 `memory/archive.md`。
+ * 主动看看与 Tidy-up；**记忆归 bot**（docs/memory-redesign.md §9）：`SOUL.md`；每次都带的共享记忆（折叠，去设置改）与
+ * `MEMORY.md`（逐行改，删与换的原行进 `memory/archive.md`）；用到时查的主题与 archive；每份都能看历史、恢复；最后是按这个 bot 搜 Hindsight。
  */
 export function BotSettingsPage({ id }: { id: string }) {
   const bot = useBot(id);
@@ -52,8 +54,15 @@ export function BotSettingsPage({ id }: { id: string }) {
           <>
             <DefinitionForm key={JSON.stringify([bot.data.name, bot.data.model, bot.data.effort ?? "", bot.data.sandbox])} detail={bot.data} />
             <ProactiveSection detail={bot.data} />
-            <SoulSection id={id} />
-            <MemorySection id={id} />
+            <Section title="SOUL.md">
+              <Hint className="mt-0 mb-2">{m.bots_soul_hint()}</Hint>
+              <WholeDocEditor owner={{ bot: id }} path="SOUL.md" label="SOUL.md" placeholder={m.bots_soul_placeholder()} />
+            </Section>
+            <section className="mt-9">
+              <SharedSummary onEdit={() => openSettings("memory")} />
+            </section>
+            <MemoryDoc owner={{ bot: id }} title={m.mem_always()} hint={m.bots_memory_hint()} />
+            <OnDemandSection owner={{ bot: id }} />
             <RecallSection id={id} memory={bot.data.memory} />
           </>
         )}
@@ -240,196 +249,6 @@ function ProactiveSection({ detail }: { detail: BotDetail }) {
       </div>
       {fail && <FormError>{fail}</FormError>}
     </Section>
-  );
-}
-
-// ---- SOUL.md ----
-
-function SoulSection({ id }: { id: string }) {
-  const queryClient = useQueryClient();
-  const files = useBotFiles(id);
-  const loaded = files.data?.soul;
-  const [text, setText] = useState<string | undefined>(undefined);
-  const [busy, setBusy] = useState(false);
-  const [fail, setFail] = useState("");
-  const [saved, setSaved] = useState(false);
-  const value = text ?? loaded ?? "";
-  const dirty = loaded !== undefined && value.trimEnd() !== loaded.trimEnd();
-
-  const save = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!dirty || busy) return;
-    setBusy(true);
-    setFail("");
-    setSaved(false);
-    try {
-      const next = await putBotSoul(id, value);
-      queryClient.setQueryData(keys.botFiles(id), next);
-      setText(undefined);
-      setSaved(true);
-    } catch (error) {
-      setFail(m.bots_save_error({ message: serverText(error) }));
-    }
-    setBusy(false);
-  };
-
-  return (
-    <Section title="SOUL.md">
-      <Hint className="mt-0 mb-2">{m.bots_soul_hint()}</Hint>
-      {files.isError ? (
-        <BlockError message={m.bots_files_error({ message: errorText(files.error) })} onRetry={() => void files.refetch()} />
-      ) : loaded === undefined ? (
-        <SkeletonRows count={2} className="h-9" />
-      ) : (
-        <form onSubmit={(event) => void save(event)}>
-          <Textarea
-            aria-label="SOUL.md"
-            value={value}
-            rows={8}
-            maxLength={20000}
-            onChange={(event) => {
-              setText(event.target.value);
-              setSaved(false);
-            }}
-            className="font-mono text-label"
-            placeholder={m.bots_soul_placeholder()}
-          />
-          {fail && <FormError>{fail}</FormError>}
-          {saved && !dirty && <Notice>{m.bots_saved()}</Notice>}
-          {dirty && (
-            <div className="mt-3 flex gap-2">
-              <Button type="submit" variant="primary" disabled={busy}>
-                {busy ? m.goal_schedule_saving() : m.matter_save()}
-              </Button>
-              <Button onClick={() => setText(undefined)}>{m.bots_discard()}</Button>
-            </div>
-          )}
-        </form>
-      )}
-    </Section>
-  );
-}
-
-// ---- MEMORY.md ----
-
-/** `MEMORY.md` 里的一行是"一件事"：非空、不是标题（同 Gateway 的 `is_item`）；标题只是排版。 */
-const isItem = (line: string) => line.trim() !== "" && !line.trim().startsWith("#");
-
-function MemorySection({ id }: { id: string }) {
-  const queryClient = useQueryClient();
-  const files = useBotFiles(id);
-  const [busy, setBusy] = useState(false);
-  const [fail, setFail] = useState("");
-  const [adding, setAdding] = useState("");
-
-  const apply = async (edit: BotMemoryEdit): Promise<boolean> => {
-    setBusy(true);
-    setFail("");
-    try {
-      queryClient.setQueryData(keys.botFiles(id), await editBotMemory(id, edit));
-      setBusy(false);
-      return true;
-    } catch (error) {
-      setFail(serverText(error));
-      // 文件在这期间被 bot 自己改过：重取，让列表跟上
-      void queryClient.invalidateQueries({ queryKey: keys.botFiles(id) });
-      setBusy(false);
-      return false;
-    }
-  };
-
-  const lines = (files.data?.memory ?? "").split("\n");
-  const items = lines.filter(isItem).length;
-  return (
-    <Section title="MEMORY.md" count={files.data ? items : undefined}>
-      <Hint className="mt-0 mb-2">{m.bots_memory_hint()}</Hint>
-      {files.isError ? (
-        <BlockError message={m.bots_files_error({ message: errorText(files.error) })} onRetry={() => void files.refetch()} />
-      ) : !files.data ? (
-        <SkeletonRows count={3} className="h-9" />
-      ) : (
-        <>
-          {items === 0 && <EmptyFrame>{m.bots_memory_empty()}</EmptyFrame>}
-          <ul className={cn(listClass, "m-0 list-none p-0")}>
-            {lines.map((line, index) =>
-              isItem(line) ? (
-                <MemoryLine key={`${index}:${line}`} line={line.trim()} busy={busy} onForget={() => apply({ op: "forget", line: line.trim() })} onReplace={(text) => apply({ op: "replace", line: line.trim(), text })} />
-              ) : line.trim() ? (
-                <li key={`${index}:${line}`} className="list-none pt-3 pb-1 text-small font-semibold text-muted">
-                  {line.trim().replace(/^#+\s*/, "")}
-                </li>
-              ) : null,
-            )}
-          </ul>
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (adding.trim() && !busy) void apply({ op: "add", text: adding.trim() }).then((ok) => ok && setAdding(""));
-            }}
-            className="mt-3 flex gap-2"
-          >
-            <Input value={adding} maxLength={500} onChange={(event) => setAdding(event.target.value)} placeholder={m.bots_memory_add_placeholder()} aria-label={m.bots_memory_add()} />
-            <Button type="submit" disabled={busy || !adding.trim()}>
-              {m.bots_memory_add()}
-            </Button>
-          </form>
-          {fail && <FormError>{fail}</FormError>}
-        </>
-      )}
-    </Section>
-  );
-}
-
-function MemoryLine({ line, busy, onForget, onReplace }: { line: string; busy: boolean; onForget: () => Promise<boolean>; onReplace: (text: string) => Promise<boolean> }) {
-  const [editing, setEditing] = useState(false);
-  const [text, setText] = useState(line);
-  const [sure, setSure] = useState(false);
-  if (editing) {
-    return (
-      <li className={cn(rowClass, "list-none")}>
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (text.trim() && text.trim() !== line && !busy) void onReplace(text.trim()).then((ok) => ok && setEditing(false));
-          }}
-          className="flex gap-2"
-        >
-          <Input value={text} maxLength={500} autoFocus onChange={(event) => setText(event.target.value)} aria-label={m.bots_memory_edit()} />
-          <Button type="submit" variant="primary" disabled={busy || !text.trim() || text.trim() === line}>
-            {m.matter_save()}
-          </Button>
-          <Button
-            onClick={() => {
-              setText(line);
-              setEditing(false);
-            }}
-          >
-            {m.cancel()}
-          </Button>
-        </form>
-      </li>
-    );
-  }
-  return (
-    <li className={cn(rowClass, "grid list-none grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3")}>
-      <span className="leading-6 [overflow-wrap:anywhere]">{line}</span>
-      <span className="flex items-center gap-3 pt-0.5">
-        <TextButton tone="quiet" disabled={busy} onClick={() => setEditing(true)}>
-          {m.bots_memory_edit()}
-        </TextButton>
-        <TextButton
-          tone="danger"
-          disabled={busy}
-          onClick={() => {
-            if (sure) void onForget();
-            else setSure(true);
-          }}
-          onBlur={() => setSure(false)}
-        >
-          {sure ? m.bots_memory_forget_sure() : m.bots_memory_forget()}
-        </TextButton>
-      </span>
-    </li>
   );
 }
 

@@ -493,6 +493,19 @@ pub trait BotDocRepo: Send + Sync {
         key: &crate::types::bot_doc::DocKey,
         limit: usize,
     ) -> Result<Vec<crate::types::bot_doc::DocRevision>, RepoError>;
+
+    /// 一份文档的第 `revision` 版；没有就是 `None`。
+    async fn revision(
+        &self,
+        key: &crate::types::bot_doc::DocKey,
+        revision: u32,
+    ) -> Result<Option<crate::types::bot_doc::DocRevision>, RepoError>;
+
+    /// 某个会话里存的全部修订（各带上一版正文），按存的先后排。
+    async fn session_revisions(
+        &self,
+        session: &str,
+    ) -> Result<Vec<crate::types::bot_doc::SessionDocRevision>, RepoError>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

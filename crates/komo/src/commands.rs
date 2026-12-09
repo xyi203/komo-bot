@@ -322,11 +322,17 @@ pub async fn memory_retain(client: &KomoClient, text: Option<String>) -> Outcome
 }
 
 /// `komo memory forget`：MEMORY.md 里逐字匹配的一行移到 archive。
-pub async fn memory_forget(client: &KomoClient, fact: String, agent: Option<String>) -> Outcome {
+pub async fn memory_forget(
+    client: &KomoClient,
+    fact: String,
+    shared: bool,
+    agent: Option<String>,
+) -> Outcome {
     let (session, run) = caller();
     let reply = client
         .memory_forget(&MemoryForgetRequest {
             fact,
+            shared,
             session,
             run,
             agent,
@@ -352,11 +358,17 @@ fn text_or_stdin(text: Option<String>, what: &str) -> Result<String, String> {
     Ok(buffer)
 }
 
-async fn memory_edit(client: &KomoClient, op: MemoryEditOp, agent: Option<String>) -> Outcome {
+async fn memory_edit(
+    client: &KomoClient,
+    op: MemoryEditOp,
+    shared: bool,
+    agent: Option<String>,
+) -> Outcome {
     let (session, run) = caller();
     let reply = client
         .memory_edit(&MemoryEditRequest {
             op,
+            shared,
             session,
             run,
             agent,
@@ -370,17 +382,44 @@ async fn memory_edit(client: &KomoClient, op: MemoryEditOp, agent: Option<String
 pub async fn memory_add(
     client: &KomoClient,
     text: Option<String>,
+    shared: bool,
+    until: Option<String>,
     agent: Option<String>,
 ) -> Outcome {
     let text = text_or_stdin(text, "要记哪一行")?;
-    memory_edit(
-        client,
-        MemoryEditOp::Add {
-            text: text.trim().to_owned(),
-        },
-        agent,
-    )
-    .await
+    let mut text = text.trim().to_owned();
+    if let Some(until) = until.map(|u| u.trim().to_owned()).filter(|u| !u.is_empty()) {
+        text = format!("{text} · until: {until}");
+    }
+    memory_edit(client, MemoryEditOp::Add { text }, shared, agent).await
+}
+
+/// `komo memory apply`：stdin 每行一个 JSON 行操作，一次做完。
+pub async fn memory_apply(client: &KomoClient, shared: bool, agent: Option<String>) -> Outcome {
+    let input = text_or_stdin(None, "行操作从 stdin 传入，每行一个 JSON")?;
+    let ops = parse_apply(&input)?;
+    memory_edit(client, MemoryEditOp::Apply { ops }, shared, agent).await
+}
+
+/// `komo memory apply` 的输入：空行跳过，每行一个 `{"add": …}` / `{"replace": [原文, 新行]}` / `{"forget": …}`。
+fn parse_apply(input: &str) -> Result<Vec<komo_kernel::protocol::http::MemoryLineOp>, String> {
+    let ops = input
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| !line.trim().is_empty())
+        .map(|(at, line)| {
+            serde_json::from_str(line.trim()).map_err(|error| {
+                format!(
+                    "第 {} 行不是行操作（{error}）：写成 {{\"add\": \"…\"}}、{{\"replace\": [\"原文\", \"新的一行\"]}} 或 {{\"forget\": \"原文\"}}",
+                    at + 1
+                )
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    if ops.is_empty() {
+        return Err("stdin 里没有行操作".into());
+    }
+    Ok(ops)
 }
 
 /// `komo memory replace`：逐字匹配的旧行换成新行。
@@ -388,6 +427,7 @@ pub async fn memory_replace(
     client: &KomoClient,
     old: String,
     new: Option<String>,
+    shared: bool,
     agent: Option<String>,
 ) -> Outcome {
     let new = text_or_stdin(new, "换成哪一行")?;
@@ -397,6 +437,7 @@ pub async fn memory_replace(
             old,
             new: new.trim().to_owned(),
         },
+        shared,
         agent,
     )
     .await
@@ -410,7 +451,7 @@ pub async fn memory_write(
     agent: Option<String>,
 ) -> Outcome {
     let text = text_or_stdin(text, "主题文档的正文")?;
-    memory_edit(client, MemoryEditOp::Write { topic, text }, agent).await
+    memory_edit(client, MemoryEditOp::Write { topic, text }, false, agent).await
 }
 
 /// `komo soul edit`：整份换掉 SOUL.md。
@@ -420,7 +461,7 @@ pub async fn soul_edit(
     agent: Option<String>,
 ) -> Outcome {
     let text = text_or_stdin(text, "SOUL.md 的新全文")?;
-    memory_edit(client, MemoryEditOp::Soul { text }, agent).await
+    memory_edit(client, MemoryEditOp::Soul { text }, false, agent).await
 }
 
 /// `komo memory read [<主题>] [--archive]`。
@@ -428,6 +469,7 @@ pub async fn memory_read(
     client: &KomoClient,
     topic: Option<String>,
     archive: bool,
+    shared: bool,
     agent: Option<String>,
 ) -> Outcome {
     let (session, run) = caller();
@@ -435,6 +477,7 @@ pub async fn memory_read(
         .memory_read(&MemoryReadRequest {
             topic,
             archive,
+            shared,
             session,
             run,
             agent,
@@ -718,6 +761,27 @@ pub fn offer_context() -> OfferContext {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `komo memory apply`：每行一个 JSON 行操作，空行跳过；写错的那行说清楚是第几行、该怎么写。
+    #[test]
+    fn apply_reads_one_line_op_per_line() {
+        use komo_kernel::protocol::http::MemoryLineOp;
+        let ops = parse_apply(
+            "{\"add\": \"喜欢茶\"}\n\n{\"replace\": [\"- a\", \"b\"]}\n{\"forget\": \"- c\"}\n",
+        )
+        .unwrap();
+        assert_eq!(
+            ops,
+            [
+                MemoryLineOp::Add("喜欢茶".into()),
+                MemoryLineOp::Replace("- a".into(), "b".into()),
+                MemoryLineOp::Forget("- c".into()),
+            ]
+        );
+        let error = parse_apply("{\"add\": \"x\"}\n{\"remove\": \"y\"}").unwrap_err();
+        assert!(error.starts_with("第 2 行"), "{error}");
+        assert!(parse_apply("\n").is_err());
+    }
 
     /// `komo init`：印出生成了什么与下一步；再跑一次拒绝覆盖并说明怎么办。
     #[test]

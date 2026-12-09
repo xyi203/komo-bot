@@ -232,10 +232,10 @@ retain 泵与 recall 照旧；作用域沿用 bot 的 `memory = shared / private
 | 步 | 内容 | 依赖 |
 |---|---|---|
 | 1 | 库表、投影、迁移；`komo memory add/replace/forget/read/write`、`komo soul edit`；权限表（§5.2）；Tidy-up 改为存版本（**已完成**，见下） | — |
-| 2 | 每轮回执与撤销、整理撤销、修订历史；资料页记忆标签（§9） | 1 |
-| 3 | 共享记忆（装配、命令 `--shared`、设置页、「提升到共享」建议） | 1 |
-| 4 | `until` 到期、4 KB 上限校验、去重 | 1 |
-| 5 | bot 互发消息后的 `from: bot X` 与降权（`redesign-bots.md` §3） | 1、bot 消息 |
+| 2 | 每轮回执与撤销、整理撤销、修订历史；资料页记忆标签（§9）（**已完成**，见下） | 1 |
+| 3 | 共享记忆（装配、命令 `--shared`、设置页、「提升到共享」建议）（**已完成**，见下） | 1 |
+| 4 | `until` 到期、4 KB 上限校验、去重（**已完成**，见下） | 1 |
+| 5 | bot 互发消息后的 `from: bot X` 与降权（`redesign-bots.md` §3）（**未做**：bot 之间还不能发消息） | 1、bot 消息 |
 
 步骤 2–4 互不依赖，可以并行。
 
@@ -247,10 +247,41 @@ retain 泵与 recall 照旧；作用域沿用 bot 的 `memory = shared / private
 - 权限：「别的 bot 消息唤醒的轮次」还没有（等 bot 消息）；定时、监听、任务交回唤醒的 Run 能写自己的 `MEMORY.md` / 主题，不能写 `SOUL.md`；主动看看、worker 都不能写；读谁都能读。
 - 未做：`--shared`、`--until`、`apply`、4 KB 上限、`from` 自动补（分别在第 3、4、5 步）。
 
+第 2–4 步的实际做法与上文的出入：
+
+- **行操作一处**：`add` / `replace` / `forget` / `apply` 都走 `BotFiles::apply_lines`，一次调用多行全成或全不成；结果超上限
+  （bot 4096、共享 2048 字节）**且比原来大**才拒绝，删、缩短总能做。`replace` / `forget` 找不到原文时报错里列最像的三行（按共有的相邻字对）。
+  去重按「去掉列表符号与行首日期后的正文」：已有同一句只把那一行刷新成新日期。
+- **`apply`**：`komo memory apply [--shared]`，stdin 每行一个 JSON（`{"add": …}` / `{"replace": [原文, 新行]}` / `{"forget": …}`）。
+- **到期**：`komo memory add --until YYYY-MM-DD` 在行尾补 ` · until: YYYY-MM-DD`；到期日写错或已过拒绝。
+  到期的移走不放在 Tidy-up 的模型那一步，而是 Tidy-up 的 10 分钟节拍里对每个 bot 与共享记忆各做一次（Tidy-up 关着也做），作者 `system`、原因「到期」。
+  Tidy-up 的提示词目标改成「4 KB 以内（约 60 行）」，并要求原样保留 `· until:`；校验逻辑（行数、1/5）没改。
+- **共享记忆**：作用域 `shared`、bot 为空，只有 `MEMORY.md` 与它的 `memory/archive.md`，投影在 `<数据目录>/shared/`。
+  系统提示里是 `shared_memory` 段，位置在 `project` 之后、bot 的 `memory_file` 之前（不在 SOUL 紧后，因为 `project` 一直在 SOUL 与 MEMORY 之间）；
+  worker、主动看看也带。会话中途在对话外被改，下一轮同 `MEMORY.md` 一样补一条 host 提示。
+  权限：终端（主人）与主人发起的 Run 能写；定时 / 监听 / 任务交回唤醒的 Run 不能（`UNATTENDED_SHARED_DENIED`）；共享记忆没有主题与 `SOUL.md`。
+  「待定」里「bot 直接写还是只提建议」按本稿：主人发起的轮次可直接写。
+- **「提升到共享」**：Tidy-up 整理完这个 bot 后，它的 `MEMORY.md` 里有、别的 bot 也有、共享里还没有的事实（按正文比），各提一条建议
+  （`request_key = promote-shared:<正文哈希>`，全局只提一次，每次最多 3 条）；采纳 = 建议的 ask 送进主会话，由这个 bot 自己
+  `komo memory add --shared` 再 `forget` 自己的那行。别的 bot 里的同一句不动。
+- **回执**：`GET /v1/sessions/{id}/memory-changes`，按修订上的 `run_id` 分组（不是 `source_turn`）；`MEMORY.md` 用最长公共子序列算按行的加 / 改 / 忘，
+  `SOUL.md` 与主题给前后全文，archive 不单列。网页在每轮回复下面折叠一行，展开逐条、每条可撤销：
+  行的撤销是 `POST …/memory {op: "revert", remove, restore, expected}`（不进 archive）；整份的撤销是恢复这一轮之前那一版。
+  撤销本身是主人的一版（不带会话），所以回执里那条还在，只在当前页面标「已撤销」。
+- **整理撤销**：Home Chat 里的 Tidy-up 摘要没有加按钮（主动说的话不是一轮，挂不上回执），改成摘要后附一句「整理得不对：bot 资料页 → 记忆 → 历史，恢复上一版」；
+  修订历史里 Tidy-up 那一版可以看正文、恢复。
+- **接口**：§10 的 `documents` 一组都做了（bot 与 `/v1/shared/…` 各一套），`…/{path}/revisions`、`…/{path}/restore` 用通配段拆；
+  `GET /v1/bots/{id}/files`、`PUT /v1/bots/{id}/soul` 删了（网页改用 `documents`）；`POST /v1/bots/{id}/memory` 回 `DocumentView`，多了 `revert`。
+  `apply` 只在 CLI（`POST /v1/memory/edit` 的 `apply`），网页没有。
+- **资料页 · 记忆标签**：SOUL（整份编辑，带期望 revision，冲突时提示、再点一次覆盖）→ 关于主人（折叠、只读，去设置改）→ 每次都带的 `MEMORY.md`
+  （用量、日期 / 主人决定 / 来源 / 到期的小标签）→ 用到时查（主题点开就地编辑、换掉的行只读）→ 搜 Hindsight。每份文档都有「历史」：
+  看任一版、恢复成新的一版。「履历：12 月 8 件」没做（要按月数事项，和记忆无关）。设置里多了「记忆」一节，是共享记忆整页；
+  各 bot 用量一览与 Hindsight 连接没挪（连接仍在「通用」）。
+
 ## 13. 待定
 
-- 上限取值：bot 4 KB、共享 2 KB、`SOUL.md` 不设硬上限，是否合适。
-- 共享记忆让 bot 直接写，还是只能提建议、主人点头才写（本稿：主人发起的轮次可直接写）。
+- 上限取值：bot 4 KB、共享 2 KB、`SOUL.md` 不设硬上限，是否合适（已按这个实现）。
+- 共享记忆让 bot 直接写，还是只能提建议、主人点头才写（已按本稿实现：主人发起的轮次可直接写）。
 - 投影文件被直接改时是静默覆盖，还是先把差异当一次「建议」给主人看。
 - journal 旧文件是否要导成事项的补充记录（老的结案记录可能没有对应事项）。
 - `bot.toml` 是否一并进库（与本设计无关，可以不动）。

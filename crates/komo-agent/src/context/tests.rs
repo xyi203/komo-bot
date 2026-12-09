@@ -13,6 +13,7 @@ fn input() -> ContextInput {
         skills_dirs: Vec::new(),
         bot_dir: PathBuf::from("/tmp/bot"),
         soul_file: None,
+        shared_memory: None,
         memory_file: None,
         background_task: false,
         look_around: false,
@@ -64,6 +65,7 @@ fn the_soul_is_a_section_after_base_and_empty_ones_are_skipped() {
             content: "规范".into(),
         }],
         soul_file: Some("# 灵魂\n说话简短，不寒暄。\n".into()),
+        shared_memory: None,
         memory_file: Some("2026-12-01 用 pnpm\n".into()),
         ..input()
     });
@@ -91,6 +93,7 @@ fn the_soul_is_a_section_after_base_and_empty_ones_are_skipped() {
 fn a_worker_prompt_says_memory_is_read_only_and_never_offers_forget() {
     let sections = system_sections(&ContextInput {
         background_task: true,
+        shared_memory: None,
         memory_file: Some("2026-12-01 用 pnpm\n".into()),
         ..input()
     });
@@ -168,12 +171,19 @@ fn the_memory_file_is_a_section_after_project_and_empty_ones_are_skipped() {
             path: "/w/AGENTS.md".into(),
             content: "规范".into(),
         }],
+        shared_memory: Some("- 2026-12-01 主人叫 Yi\n".into()),
         memory_file: Some("2026-12-01 总是用中文回复\n2026-11-20 部署在 homelab\n".into()),
         ..input()
     });
     let keys: Vec<&str> = sections.iter().map(|(key, _)| key.as_str()).collect();
-    assert_eq!(keys, ["base", "project", "memory_file"]);
-    let memory = &sections[2].1;
+    assert_eq!(keys, ["base", "project", "shared_memory", "memory_file"]);
+    assert!(
+        sections[2].1.starts_with("关于主人（共享记忆"),
+        "{}",
+        sections[2].1
+    );
+    assert!(sections[2].1.ends_with("主人叫 Yi"));
+    let memory = &sections[3].1;
     assert!(memory.starts_with("MEMORY（/tmp/bot/MEMORY.md"), "{memory}");
     assert!(
         memory.ends_with("2026-12-01 总是用中文回复\n2026-11-20 部署在 homelab"),
@@ -182,7 +192,9 @@ fn the_memory_file_is_a_section_after_project_and_empty_ones_are_skipped() {
     assert!(sections[0].1.contains("/tmp/bot 下是只读投影"));
     assert!(sections[0].1.contains("当轮就 `komo memory add"));
     assert!(sections[0].1.contains("（主人决定）"));
-    assert!(sections[0].1.contains("komo memory read <主题>"));
+    assert!(sections[0].1.contains("komo memory read [主题]"));
+    assert!(sections[0].1.contains("--shared"));
+    assert!(sections[0].1.contains("--until"));
     assert!(sections[0].1.contains("/tmp/bot/memory/journal/"));
     assert!(sections[0].1.contains("komo soul edit"));
     assert!(sections[0].1.contains("只有主人要求改时才改"));
@@ -195,6 +207,7 @@ fn the_memory_file_is_a_section_after_project_and_empty_ones_are_skipped() {
 
     for blank in [None, Some(String::new()), Some("  \n".into())] {
         let keys: Vec<String> = system_sections(&ContextInput {
+            shared_memory: None,
             memory_file: blank,
             ..input()
         })
@@ -211,6 +224,7 @@ fn a_look_around_prompt_omits_bot_file_maintenance_rules() {
     let sections = system_sections(&ContextInput {
         look_around: true,
         soul_file: Some("你是助手。".into()),
+        shared_memory: None,
         memory_file: Some("2026-12-01 用 pnpm\n".into()),
         ..input()
     });

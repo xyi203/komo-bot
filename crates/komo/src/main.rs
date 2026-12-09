@@ -341,12 +341,18 @@ enum MemoryCommand {
         /// 正文；省略就读 stdin。
         text: Option<String>,
     },
-    /// 加一行到 MEMORY.md 顶部（标题之后）：没写日期补今天，已有同一句不再加。正文从参数或 stdin 来；
-    /// 在 Run 里按这个会话的 bot，终端里用 --agent / --bot。
+    /// 加一行到 MEMORY.md 顶部（标题之后）：没写日期补今天，已有同一句只刷新日期。正文从参数或 stdin 来；
+    /// 在 Run 里按这个会话的 bot，终端里用 --agent / --bot。超过上限（4 KB，共享 2 KB）拒绝。
     Add {
         /// 那一行；省略就读 stdin。
         #[arg(allow_hyphen_values = true)]
         text: Option<String>,
+        /// 关于主人本人的（称呼、家人、所在地、通用偏好）：记进所有 bot 共用的共享记忆。
+        #[arg(long)]
+        shared: bool,
+        /// 到这天为止（YYYY-MM-DD）：过了自动移进 archive。
+        #[arg(long)]
+        until: Option<String>,
         #[arg(long, alias = "bot")]
         agent: Option<String>,
     },
@@ -358,15 +364,29 @@ enum MemoryCommand {
         /// 新的一行；省略就读 stdin。
         #[arg(allow_hyphen_values = true)]
         new: Option<String>,
+        /// 改共享记忆的那一行。
+        #[arg(long)]
+        shared: bool,
         #[arg(long, alias = "bot")]
         agent: Option<String>,
     },
-    /// 读 bot 的文档：不给主题 = MEMORY.md 全文与主题列表；--archive 读 memory/archive.md。
+    /// 几个行操作一次做完，全成或全不成。stdin 每行一个 JSON：`{"add": "…"}`、`{"replace": ["原文", "新的一行"]}`、
+    /// `{"forget": "原文"}`。用来在超上限时同一次删旧加新。
+    Apply {
+        /// 改共享记忆。
+        #[arg(long)]
+        shared: bool,
+        #[arg(long, alias = "bot")]
+        agent: Option<String>,
+    },
+    /// 读 bot 的文档：不给主题 = MEMORY.md 全文与主题列表；--archive 读 memory/archive.md；--shared 读共享记忆。
     Read {
         /// 主题名（memory/<主题>.md）。
         topic: Option<String>,
         #[arg(long, conflicts_with = "topic")]
         archive: bool,
+        #[arg(long, conflicts_with = "topic")]
+        shared: bool,
         #[arg(long, alias = "bot")]
         agent: Option<String>,
     },
@@ -386,6 +406,9 @@ enum MemoryCommand {
         // MEMORY.md 的行多以 `- ` 开头：不当成参数。
         #[arg(long, allow_hyphen_values = true)]
         fact: String,
+        /// 忘掉共享记忆里的那一行。
+        #[arg(long)]
+        shared: bool,
         #[arg(long, alias = "bot")]
         agent: Option<String>,
     },
@@ -680,18 +703,32 @@ async fn operator(command: Command, client: &komo_client::KomoClient) -> Result<
                 commands::memory_recall(client, query, limit).await
             }
             MemoryCommand::Retain { text } => commands::memory_retain(client, text).await,
-            MemoryCommand::Forget { fact, agent } => {
-                commands::memory_forget(client, fact, agent).await
-            }
-            MemoryCommand::Add { text, agent } => commands::memory_add(client, text, agent).await,
-            MemoryCommand::Replace { old, new, agent } => {
-                commands::memory_replace(client, old, new, agent).await
+            MemoryCommand::Forget {
+                fact,
+                shared,
+                agent,
+            } => commands::memory_forget(client, fact, shared, agent).await,
+            MemoryCommand::Add {
+                text,
+                shared,
+                until,
+                agent,
+            } => commands::memory_add(client, text, shared, until, agent).await,
+            MemoryCommand::Replace {
+                old,
+                new,
+                shared,
+                agent,
+            } => commands::memory_replace(client, old, new, shared, agent).await,
+            MemoryCommand::Apply { shared, agent } => {
+                commands::memory_apply(client, shared, agent).await
             }
             MemoryCommand::Read {
                 topic,
                 archive,
+                shared,
                 agent,
-            } => commands::memory_read(client, topic, archive, agent).await,
+            } => commands::memory_read(client, topic, archive, shared, agent).await,
             MemoryCommand::Write { topic, text, agent } => {
                 commands::memory_write(client, topic, text, agent).await
             }
@@ -1157,6 +1194,11 @@ mod tests {
             &["memory", "read"],
             &["memory", "read", "tooling"],
             &["memory", "read", "--archive"],
+            &["memory", "read", "--shared", "--archive"],
+            &["memory", "add", "x", "--shared"],
+            &["memory", "add", "x", "--until", "2026-12-13"],
+            &["memory", "replace", "- a", "b", "--shared"],
+            &["memory", "forget", "--fact", "- a", "--shared"],
             &["memory", "write", "tooling", "# 工具"],
             &["soul", "edit", "你是管家。"],
             &["soul", "edit", "--agent", "ledger"],
@@ -1167,7 +1209,7 @@ mod tests {
         for args in [
             &["memory", "recall", "x", "--scope", "agent:helper"][..],
             &["memory", "search", "x"],
-            &["memory", "add", "x", "--shared"],
+            &["memory", "read", "tooling", "--shared"],
             &["memory", "read", "tooling", "--archive"],
             &["memory", "write"],
             &["memory", "forget", "m-1", "--revision", "1"],
@@ -1416,9 +1458,35 @@ mod tests {
         ] {
             assert!(Cli::try_parse_from(argv).is_err(), "{argv:?}");
         }
+        let parsed = Cli::parse_from([
+            "komo",
+            "memory",
+            "add",
+            "- 本周出差",
+            "--shared",
+            "--until",
+            "2026-12-13",
+        ]);
+        let Some(Command::Memory {
+            action:
+                MemoryCommand::Add {
+                    text,
+                    shared,
+                    until,
+                    ..
+                },
+        }) = parsed.command
+        else {
+            panic!("解析不出 memory add");
+        };
+        assert_eq!(
+            (text.as_deref(), shared, until.as_deref()),
+            (Some("- 本周出差"), true, Some("2026-12-13"))
+        );
+        assert!(Cli::try_parse_from(["komo", "memory", "apply", "--shared"]).is_ok());
         let parsed = Cli::parse_from(["komo", "memory", "forget", "--fact", "2026-12-01 用 pnpm"]);
         let Some(Command::Memory {
-            action: MemoryCommand::Forget { fact, agent },
+            action: MemoryCommand::Forget { fact, agent, .. },
         }) = parsed.command
         else {
             panic!("解析不出 memory forget");

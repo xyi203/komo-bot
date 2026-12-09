@@ -593,6 +593,14 @@ pub struct SessionRecord {
     /// 创建请求正文的哈希，旧记录为空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_hash: Option<String>,
+    /// 后台运行的会话（每次主动看看、每次定时运行、watchdog，`docs/redesign-product.md` §5）：不进会话列表与
+    /// 侧栏，在 bot 面板的「运行记录」里看。旧记录没有，读成 `false`。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    /// 隐藏会话到保留期（`execution.hidden_run_retention_days`）自动逻辑删除。只有新建的带它；存量迁移成
+    /// hidden 的不带，主人自己决定删不删。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_delete: bool,
 }
 
 impl SessionRecord {
@@ -616,6 +624,8 @@ impl SessionRecord {
             last_message_at: 0,
             request_key: None,
             request_hash: None,
+            hidden: false,
+            auto_delete: false,
         }
     }
 }

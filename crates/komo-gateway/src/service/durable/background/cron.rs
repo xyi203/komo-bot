@@ -96,7 +96,9 @@ fn new_session(config: &ConfigSnapshot, spec: &FireSpec) -> Result<NewSession, C
     let mut new = NewSession::new(agent)
         .kind(SessionKind::Cron)
         .title(job.name.clone())
-        .source(format!("cron:{}", job.id));
+        .source(format!("cron:{}", job.id))
+        // 每次定时运行（含主动看看）都是看不见的对话：结论投进主对话，过程在运行记录里看。
+        .hidden_run();
     if let Some(dir) = &job.workdir {
         new = new.workdir(dir.display().to_string());
     }

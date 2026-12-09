@@ -182,6 +182,7 @@ fn a_session_list_shows_status_and_title() {
                 home: None,
                 task: None,
                 cost: None,
+                hidden: false,
             },
             SessionSummary {
                 session: SessionId::from_raw("sess-2"),
@@ -198,6 +199,7 @@ fn a_session_list_shows_status_and_title() {
                 home: None,
                 task: None,
                 cost: None,
+                hidden: false,
             },
         ],
         next_cursor: None,
@@ -242,6 +244,7 @@ fn a_task_session_is_marked_with_its_short_id() {
                     home: Some(SessionId::from_raw("sess-home")),
                     task: None,
                     cost: None,
+                    hidden: false,
                 },
                 SessionSummary {
                     session: SessionId::from_raw("sess-main"),
@@ -258,6 +261,7 @@ fn a_task_session_is_marked_with_its_short_id() {
                     home: None,
                     task: None,
                     cost: None,
+                    hidden: false,
                 },
             ],
             next_cursor: None,
@@ -297,6 +301,7 @@ fn a_session_list_says_when_a_run_is_waiting_on_an_earlier_one() {
                 home: None,
                 task: None,
                 cost: None,
+                hidden: false,
             }],
             next_cursor: None,
         },
@@ -324,6 +329,7 @@ fn a_session_list_marks_every_state_that_is_not_active() {
         home: None,
         task: None,
         cost: None,
+        hidden: false,
     };
     let printed = session_list(
         &SessionListResponse {

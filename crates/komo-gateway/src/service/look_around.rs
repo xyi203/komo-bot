@@ -226,3 +226,71 @@ pub async fn build_prompt(state: &GatewayState, agent_id: &str) -> String {
 
     out
 }
+
+/// 主动看看一次运行收尾：这一次提的、还待处理的建议合成**一张**建议卡，投进这个 bot 主会话的末尾
+/// （`docs/redesign-product.md` §5、D3）。没提建议（回了 NO_REPLY）什么都不投；关联键是这次 Run，
+/// 重启后看客重挂也只投一次。采纳 / 忽略沿用 `komo suggest` 的接口，卡里只带建议 id。
+pub(crate) async fn post_card(
+    state: &std::sync::Arc<GatewayState>,
+    watched: &super::cron_watch::Watched,
+) {
+    let Some(agent) = agent_of_look_around_job(watched.job.as_str()) else {
+        return;
+    };
+    let suggestions = match state.suggestions.list(Some(agent), false).await {
+        Ok(all) => all,
+        Err(error) => {
+            tracing::warn!(%error, agent, "读不出这次主动看看的建议，建议卡没投");
+            return;
+        }
+    };
+    let mine: Vec<_> = suggestions
+        .into_iter()
+        .filter(|s| s.run_id == watched.run.as_str())
+        .collect();
+    if mine.is_empty() {
+        return;
+    }
+    let Ok(core) = state.core() else { return };
+    let text = card_text(&mine);
+    let ids: Vec<String> = mine.iter().map(|s| s.id.clone()).collect();
+    let posted = async {
+        let (main, _) = core.main_session(agent).await?;
+        core.say_in(
+            &main.id,
+            super::durable::chats::say::Say {
+                text,
+                model_note: Some(
+                    "（这是主动看看提的建议；主人采纳时会把建议里的那句话发给你）".to_owned(),
+                ),
+                source: super::durable::chats::say::SaySource::Cron,
+                key: format!("look-around-card:{}", watched.run),
+                data: serde_json::json!({
+                    "job": watched.job,
+                    "run": watched.run,
+                    "session": watched.session,
+                    "kind": komo_kernel::types::reply::ReplyKind::Card,
+                    "from": super::cron_watch::routine_from(watched),
+                    "card": komo_kernel::types::reply::ReplyCard::Suggestions {
+                        bot: agent.to_owned(),
+                        ids,
+                    },
+                }),
+            },
+        )
+        .await
+    }
+    .await;
+    if let Err(error) = posted {
+        tracing::warn!(%error, agent, "主动看看的建议卡没能投进主会话");
+    }
+}
+
+/// 卡的正文（旧客户端与模型看到的那段）：每条一行标题与为什么。
+fn card_text(suggestions: &[komo_kernel::types::suggestion::Suggestion]) -> String {
+    let mut out = format!("主动看看提了 {} 条建议：", suggestions.len());
+    for s in suggestions {
+        out.push_str(&format!("\n- {}：{}", s.title, s.why));
+    }
+    out
+}

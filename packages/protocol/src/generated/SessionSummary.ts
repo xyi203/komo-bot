@@ -37,4 +37,9 @@ task?: string,
 /**
  * 当前 Agent 与 Run 的用量和成本上限（阶段 1 会话头标签用）。
  */
-cost?: SessionCost, };
+cost?: SessionCost, 
+/**
+ * 后台运行的会话（主动看看、定时运行、watchdog，`docs/redesign-product.md` §5）：客户端不放进会话列表与
+ * 侧栏，在「运行记录」（`GET /v1/run-records`）里看。老 Gateway 不带，读成 `false`。
+ */
+hidden: boolean, };

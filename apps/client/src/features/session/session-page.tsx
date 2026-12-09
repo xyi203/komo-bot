@@ -157,8 +157,8 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   // 全部未答复的介入：投进对话的提问按句柄认领自己那条（`ReplyView`）
   const interventions = pendingInterventions.data?.interventions ?? NO_INTERVENTIONS;
   const conversation = useMemo<ConversationContext>(
-    () => ({ changes, memoryChanges, processRun: panel?.run ?? null, openProcess, inspect, review, interventions }),
-    [changes, memoryChanges, panel?.run, openProcess, inspect, review, interventions],
+    () => ({ changes, memoryChanges, processRun: panel?.run ?? null, openProcess, inspect, review, interventions, session: sessionId }),
+    [changes, memoryChanges, panel?.run, openProcess, inspect, review, interventions, sessionId],
   );
 
   // 滚动：对话在底部时跟着长；第一次出内容落到底

@@ -18,6 +18,8 @@ export interface ConversationContext {
   review: (run: string, index: number) => void;
   /** 指向这段对话、还没答复的介入（停住的运行在等你）：最后一句投进来的话下面给答复按钮。 */
   interventions: readonly InterventionSummary[];
+  /** 这段对话的 id：回复下面的派出 / 定时回执按它取（`GET /v1/sessions/{id}/receipts`）。 */
+  session?: string;
 }
 
 const Context = createContext<ConversationContext | null>(null);

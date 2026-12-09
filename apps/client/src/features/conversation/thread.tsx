@@ -69,7 +69,7 @@ export function Thread({
             <UserBubble key={item.id} text={item.text} at={item.at} standalone />
           );
         }
-        if (item.kind === "reply") return <ReplyView key={item.id} text={item.text} always={item === lastSpoken && !busy} intervention={item.intervention} />;
+        if (item.kind === "reply") return <ReplyView key={item.id} text={item.text} always={item === lastSpoken && !busy} intervention={item.intervention} item={item} />;
         return (
           <p key={item.id} className="mb-3.5 text-label text-muted">
             {m.thread_compacted()}

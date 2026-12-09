@@ -1,0 +1,238 @@
+import { deleteAutomation, fetchDocument, keys, putDocument, restoreDocument, useRunReceipts, useSuggestions } from "@komo/api";
+import type { ReceiptDocument, ReplyCard, ReplyFrom, ReplyReceipt, RunReceipt, TaskOutcome } from "@komo/protocol";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import { useState } from "react";
+import { SuggestionCard } from "@/features/bots/suggestion-card";
+import { serverText } from "@/features/goals/model";
+import { TextButton } from "@/features/goals/parts";
+import { formatStamp } from "@/lib/format";
+import { m } from "@/paraglide/messages.js";
+import { useConversation } from "./context";
+
+// 后台工作进对话（docs/redesign-product.md §4.2、§5）：定时结果正文上面的来源小字、主动看看的建议卡、
+// 整理记忆的回执行，以及回复下面「派出 worker / 建了定时」的回执行（worker 交回后原地变成交回卡）。
+
+/** 定时结果、建议卡、回执正文上面的一行来源：「主动看看 · 09:00」「定时：开热水器 · 18:00」，点「看过程」进那次运行的对话。 */
+export function ReplySource({ from }: { from: ReplyFrom }) {
+  const name = from.builtin ? from.name : m.bg_source_routine({ name: from.name });
+  return (
+    <p className="m-0 mt-4 flex flex-wrap items-baseline gap-x-2 text-label text-muted">
+      <span>
+        {name}
+        {from.at && ` · ${formatStamp(from.at)}`}
+        {from.manual && ` · ${m.bg_source_manual()}`}
+      </span>
+      {from.session && (
+        <Link to="/sessions/$sessionId" params={{ sessionId: from.session }} className="text-faint no-underline hover:text-text hover:underline hover:underline-offset-3">
+          {m.bg_open_run()}
+        </Link>
+      )}
+    </p>
+  );
+}
+
+/** 主动看看一次运行的建议卡：这次提的几条合在一张里，各自「采纳 / 不用了」（沿用 `komo suggest` 的接口）。 */
+export function SuggestionsCardView({ card }: { card: Extract<ReplyCard, { type: "suggestions" }> }) {
+  const suggestions = useSuggestions(card.bot);
+  const pending = (suggestions.data?.suggestions ?? []).filter((s) => card.ids.includes(s.id));
+  if (suggestions.isLoading) return null;
+  return (
+    <section className="mt-2 rounded-card bg-raised p-3 shadow-ring">
+      <p className="m-0 text-label font-medium text-text">{m.bg_card_title()}</p>
+      {pending.length > 0 ? (
+        <ul className="m-0 mt-2 flex list-none flex-col gap-2 p-0">
+          {pending.map((suggestion) => (
+            <SuggestionCard key={suggestion.id} suggestion={suggestion} />
+          ))}
+        </ul>
+      ) : (
+        <p className="m-0 mt-1 text-label text-muted">{m.bg_card_done()}</p>
+      )}
+    </section>
+  );
+}
+
+/** 整理记忆的回执：一行「合并 X、下放 Y、归档 Z」，「详情」逐份看对比，「撤销」恢复整理前那一版；之后又改过就报冲突。 */
+export function TidyReceiptView({ receipt }: { receipt: Extract<ReplyReceipt, { type: "tidy_up" }> }) {
+  const queryClient = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [state, setState] = useState<"idle" | "busy" | "done">("idle");
+  const [fail, setFail] = useState("");
+  const owner = { bot: receipt.bot };
+  const undo = async () => {
+    setState("busy");
+    setFail("");
+    try {
+      const current = await Promise.all(receipt.documents.map((doc) => fetchDocument(owner, doc.path).catch(() => null)));
+      if (current.some((doc, i) => (doc?.revision ?? 0) !== receipt.documents[i].to_revision)) {
+        setFail(m.bg_undo_conflict());
+        setState("idle");
+        return;
+      }
+      for (const doc of receipt.documents) {
+        if (doc.from_revision > 0) await restoreDocument(owner, doc.path, { revision: doc.from_revision, expected: doc.to_revision });
+        else await putDocument(owner, doc.path, { text: "", expected: doc.to_revision });
+      }
+      setState("done");
+    } catch (error) {
+      setFail(m.bg_undo_failed({ message: serverText(error) }));
+      setState("idle");
+    }
+    void queryClient.invalidateQueries({ queryKey: keys.docs(receipt.bot) });
+  };
+  const parts = [m.bg_tidy_summary({ merged: receipt.merged, filed: receipt.filed, archived: receipt.archived })];
+  if (receipt.learned) parts.push(m.bg_tidy_learned({ count: receipt.learned }));
+  return (
+    <div className="mt-1 text-label text-muted">
+      <span>{parts.join(" · ")}</span>
+      {receipt.documents.length > 0 && (
+        <>
+          <TextButton tone="quiet" className="ml-3" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+            {open ? m.bg_hide() : m.bg_details()}
+          </TextButton>
+          <span className="ml-3">
+            {state === "done" ? (
+              <span className="text-small text-faint">{m.bg_undone()}</span>
+            ) : (
+              <TextButton tone="quiet" disabled={state === "busy"} onClick={() => void undo()}>
+                {m.bg_undo()}
+              </TextButton>
+            )}
+          </span>
+        </>
+      )}
+      {fail && <p className="m-0 mt-1 text-negative">{fail}</p>}
+      {open && (
+        <ul className="m-0 mt-1.5 list-none space-y-2 p-0">
+          {receipt.documents.map((doc) => (
+            <DocCompare key={doc.path} bot={receipt.bot} doc={doc} />
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function useRevisionText(bot: string, path: string, revision: number) {
+  return useQuery({
+    queryKey: keys.docRevision(bot, path, revision),
+    queryFn: async () => (revision > 0 ? (await fetchDocument({ bot }, path, revision)).content : ""),
+    staleTime: Infinity,
+  });
+}
+
+function DocCompare({ bot, doc }: { bot: string; doc: ReceiptDocument }) {
+  const before = useRevisionText(bot, doc.path, doc.from_revision);
+  const after = useRevisionText(bot, doc.path, doc.to_revision);
+  return (
+    <li>
+      <p className="m-0 font-mono text-small text-muted">{doc.path}</p>
+      <div className="mt-1 grid gap-2 sm:grid-cols-2">
+        <figure className="m-0">
+          <figcaption className="text-small text-faint">{m.bg_before()}</figcaption>
+          <pre className="m-0 mt-0.5 max-h-56 overflow-auto rounded-control bg-raised p-2 font-mono text-small leading-5 whitespace-pre-wrap text-muted shadow-ring">{before.data || " "}</pre>
+        </figure>
+        <figure className="m-0">
+          <figcaption className="text-small text-faint">{m.bg_after()}</figcaption>
+          <pre className="m-0 mt-0.5 max-h-56 overflow-auto rounded-control bg-raised p-2 font-mono text-small leading-5 whitespace-pre-wrap text-text shadow-ring">{after.data || " "}</pre>
+        </figure>
+      </div>
+    </li>
+  );
+}
+
+const OUTCOME: Record<TaskOutcome, () => string> = {
+  done: () => m.bg_outcome_done(),
+  blocked: () => m.bg_outcome_blocked(),
+  unstated: () => m.bg_outcome_unstated(),
+  not_completed: () => m.bg_outcome_not_completed(),
+};
+
+/** 一轮回复下面的派出 / 定时回执（`GET /v1/sessions/{id}/receipts`）。 */
+export function RunReceipts({ run }: { run: string }) {
+  const { session } = useConversation();
+  const receipts = useRunReceipts(session);
+  const mine = (receipts.data?.receipts ?? []).filter((receipt) => receipt.run === run);
+  if (mine.length === 0) return null;
+  return (
+    <div className="mt-2 flex flex-col gap-1.5">
+      {mine.map((receipt) =>
+        receipt.kind === "worker" ? <WorkerReceipt key={`w:${receipt.target}`} receipt={receipt} /> : <AutomationReceipt key={`a:${receipt.target}`} receipt={receipt} session={session} />,
+      )}
+    </div>
+  );
+}
+
+function WorkerReceipt({ receipt }: { receipt: RunReceipt }) {
+  const task = receipt.task;
+  const returned = task && task.outcome && (task.state === "returned" || task.state === "waiting");
+  if (task && returned) {
+    // 交回了：那一行原地变成交回卡，点开进它的对话
+    return (
+      <Link
+        to="/sessions/$sessionId"
+        params={{ sessionId: task.session }}
+        className="block rounded-card bg-raised px-3 py-2 text-label text-text no-underline shadow-ring transition-colors hover:bg-hover"
+      >
+        <span className="font-medium">{m.bg_worker_back({ title: receipt.title })}</span>
+        <span className="ml-2 text-muted">{OUTCOME[task.outcome!]()}</span>
+        <span className="ml-3 text-faint">{m.bg_open_chat()}</span>
+      </Link>
+    );
+  }
+  return (
+    <p className="m-0 text-label text-muted">
+      <span>{m.bg_worker_sent({ title: receipt.title })}</span>
+      {task && (
+        <Link to="/sessions/$sessionId" params={{ sessionId: task.session }} className="ml-3 text-muted no-underline hover:text-text hover:underline hover:underline-offset-3">
+          {m.bg_details()}
+        </Link>
+      )}
+    </p>
+  );
+}
+
+function AutomationReceipt({ receipt, session }: { receipt: RunReceipt; session?: string }) {
+  const queryClient = useQueryClient();
+  const [state, setState] = useState<"idle" | "sure" | "busy" | "done">("idle");
+  const [fail, setFail] = useState("");
+  const undo = async () => {
+    if (state === "idle") {
+      setState("sure");
+      return;
+    }
+    setState("busy");
+    setFail("");
+    try {
+      await deleteAutomation(receipt.target);
+      setState("done");
+    } catch (error) {
+      setFail(m.bg_undo_failed({ message: serverText(error) }));
+      setState("idle");
+    }
+    void queryClient.invalidateQueries({ queryKey: keys.automations });
+    if (session) void queryClient.invalidateQueries({ queryKey: keys.runReceipts(session) });
+  };
+  return (
+    <p className="m-0 text-label text-muted">
+      <span>
+        {m.bg_automation_created({ title: receipt.title })}
+        {receipt.detail && ` · ${receipt.detail}`}
+      </span>
+      <Link to="/automations" className="ml-3 text-muted no-underline hover:text-text hover:underline hover:underline-offset-3">
+        {m.bg_details()}
+      </Link>
+      <span className="ml-3">
+        {state === "done" ? (
+          <span className="text-small text-faint">{m.bg_undone()}</span>
+        ) : (
+          <TextButton tone={state === "sure" ? "danger" : "quiet"} disabled={state === "busy"} onClick={() => void undo()}>
+            {state === "sure" ? m.bg_automation_undo_sure() : m.bg_undo()}
+          </TextButton>
+        )}
+      </span>
+      {fail && <span className="ml-2 text-negative">{fail}</span>}
+    </p>
+  );
+}

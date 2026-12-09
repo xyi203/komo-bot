@@ -2028,3 +2028,149 @@ async fn bot_self_edits_merge_at_turn_end_and_do_not_trigger_external_notice() {
     let _ = conv;
     gateway.stop().await;
 }
+
+/// 新建 bot 的 `SOUL.md` 为空或只有模板时：主会话第一轮带首次运行规则（含 `SOUL.md` 绝对路径、
+/// `## How I work`、`## Never` 保留要求）；处理完主人第一条消息后第二轮不再注入 `komo.first-run`，
+/// 也不改写 `komo.system` 前缀；已有定制 `SOUL.md` 的 bot 从不触发首次运行。
+#[tokio::test]
+async fn first_run_rules_appear_only_on_first_owner_turn_for_empty_or_template_soul() {
+    use crate::service::test_support::{DEFAULT_BOT_ID, write_bot};
+    use komo_agent::context::DEFAULT_SOUL_TEMPLATE;
+
+    let home =
+        crate::service::test_support::harness::Home::with_config(&config_with("", NO_MEMORY));
+    write_bot(
+        home.path(),
+        "custom",
+        "019a0000-0000-7000-8000-000000000099",
+        "custom",
+        "main",
+        "",
+    );
+    write_bot(
+        home.path(),
+        "templated",
+        "019a0000-0000-7000-8000-000000000098",
+        "templated",
+        "main",
+        "",
+    );
+    std::fs::write(home.path().join("bots/custom/SOUL.md"), "你是代码助手。\n").unwrap();
+    std::fs::write(
+        home.path().join("bots/templated/SOUL.md"),
+        format!("{DEFAULT_SOUL_TEMPLATE}\n"),
+    )
+    .unwrap();
+
+    let gateway = home
+        .start(FakeLlm::new(vec![
+            vec![text_round(1, "你好！先从哪件事开始？")],
+            vec![text_round(1, "第二轮正常回复")],
+            vec![text_round(1, "模板 bot 的第一轮")],
+            vec![text_round(1, "定制 bot 的第一轮")],
+        ]))
+        .await;
+    let core = gateway.state().core().unwrap();
+
+    // 1. 空 SOUL.md 的主会话：第 1 轮带首次运行规则，第 2 轮（即使没写 SOUL.md）不再注入。
+    let (main_empty, _) = core.main_session(DEFAULT_BOT_ID).await.unwrap();
+    let r1 = core
+        .submit_input(
+            &main_empty.id,
+            crate::service::durable::submit::InputRequest::new("你好"),
+        )
+        .await
+        .unwrap();
+    core.wait_submission(r1.submission).await.unwrap();
+
+    let r2 = core
+        .submit_input(
+            &main_empty.id,
+            crate::service::durable::submit::InputRequest::new("继续下一件事"),
+        )
+        .await
+        .unwrap();
+    core.wait_submission(r2.submission).await.unwrap();
+
+    let ctx_empty = core
+        .engine
+        .context(main_empty.current_branch, None)
+        .await
+        .unwrap();
+    let first_run_entries: Vec<_> = ctx_empty
+        .messages
+        .iter()
+        .filter(|m| match m {
+            Message::User(u) if u.host_origin() == Some("host") => match &u.content {
+                Content::Text(t) => t.contains("## 首次运行"),
+                _ => false,
+            },
+            _ => false,
+        })
+        .collect();
+    assert_eq!(first_run_entries.len(), 1, "首次运行只应在第一轮注入一次");
+    let first_run_text = match &first_run_entries[0] {
+        Message::User(u) => match &u.content {
+            Content::Text(t) => t.as_str(),
+            _ => "",
+        },
+        _ => "",
+    };
+    assert!(first_run_text.contains("## How I work"), "{first_run_text}");
+    assert!(first_run_text.contains("## Never"), "{first_run_text}");
+    assert!(first_run_text.contains("SOUL.md"), "{first_run_text}");
+
+    // 2. 只有默认模板的 bot 也进入首次运行。
+    let (main_tpl, _) = core
+        .main_session("019a0000-0000-7000-8000-000000000098")
+        .await
+        .unwrap();
+    let rt = core
+        .submit_input(
+            &main_tpl.id,
+            crate::service::durable::submit::InputRequest::new("第一句话"),
+        )
+        .await
+        .unwrap();
+    core.wait_submission(rt.submission).await.unwrap();
+    let ctx_tpl = core
+        .engine
+        .context(main_tpl.current_branch, None)
+        .await
+        .unwrap();
+    assert!(ctx_tpl.messages.iter().any(|m| match m {
+        Message::User(u) if u.host_origin() == Some("host") => match &u.content {
+            Content::Text(t) => t.contains("## 首次运行"),
+            _ => false,
+        },
+        _ => false,
+    }));
+
+    // 3. 已有定制 SOUL.md 的 bot 不触发首次运行。
+    let (main_custom, _) = core
+        .main_session("019a0000-0000-7000-8000-000000000099")
+        .await
+        .unwrap();
+    let rc = core
+        .submit_input(
+            &main_custom.id,
+            crate::service::durable::submit::InputRequest::new("hello"),
+        )
+        .await
+        .unwrap();
+    core.wait_submission(rc.submission).await.unwrap();
+    let ctx_custom = core
+        .engine
+        .context(main_custom.current_branch, None)
+        .await
+        .unwrap();
+    assert!(!ctx_custom.messages.iter().any(|m| match m {
+        Message::User(u) if u.host_origin() == Some("host") => match &u.content {
+            Content::Text(t) => t.contains("## 首次运行"),
+            _ => false,
+        },
+        _ => false,
+    }));
+
+    gateway.stop().await;
+}

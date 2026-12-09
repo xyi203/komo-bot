@@ -35,8 +35,9 @@ const INTERVAL_MS: i64 = 24 * 3600 * 1000;
 const RETRY_AFTER_ERROR_MS: i64 = 3600 * 1000;
 /// 连续失败这么多次就自动关。
 pub const MAX_FAILURES: u32 = 10;
-/// 喂给模型的对话总字数上限；一条消息最多这么多字。
+/// 喂给模型的对话总字数上限；单个会话、单条消息的字数上限。
 const TALK_CHARS: usize = 12_000;
+const CHAT_CHARS: usize = 4_000;
 const MESSAGE_CHARS: usize = 400;
 /// 一次最多看这么多个会话。
 const SESSION_LIMIT: usize = 200;
@@ -205,29 +206,37 @@ pub(crate) async fn run_once(
 
     let memory = files.read_memory().map_err(|e| e.to_string())?;
     let hash = ContentHash::of_str(&memory).to_string();
-    if !memory.lines().any(crate::bot_files::is_item) {
+    let talk = talk_since(state, agent, saved.last_run_ms).await?;
+    let has_items = memory.lines().any(crate::bot_files::is_item);
+    if !force
+        && talk.is_empty()
+        && (!has_items || saved.memory_hash.as_deref() == Some(hash.as_str()))
+    {
         saved.last_run_ms = now;
         saved.failures = 0;
         saved.memory_hash = Some(hash);
         save_state(&files, &saved);
-        return Ok("MEMORY.md 里没有内容，没什么可整理".into());
-    }
-    let talk = talk_since(state, agent, saved.last_run_ms).await?;
-    if !force && talk.is_empty() && saved.memory_hash.as_deref() == Some(hash.as_str()) {
-        saved.last_run_ms = now;
-        save_state(&files, &saved);
         return Ok("上次整理以后没有新对话，MEMORY.md 也没变".into());
     }
+    if !has_items && talk.is_empty() {
+        saved.last_run_ms = now;
+        saved.failures = 0;
+        saved.memory_hash = Some(hash);
+        save_state(&files, &saved);
+        return Ok("MEMORY.md 里没有内容，也没有新对话，没什么可整理".into());
+    }
 
+    let date = today(state);
     let topics = files.topics().map_err(|e| e.to_string())?;
     let archive = std::fs::read_to_string(files.archive_path()).unwrap_or_default();
     let input = tidy::input(&Material {
+        today: date,
         memory: &memory,
         topics: &topics,
         archive: &archive,
         talk: &talk,
     });
-    let reply = match ask_model(state, profile, agent, input).await {
+    let reply = match ask_model(state, profile, agent, tidy::system_prompt(date), input).await {
         Ok(reply) => reply,
         Err(error) => {
             saved.last_run_ms = now - INTERVAL_MS + RETRY_AFTER_ERROR_MS;
@@ -238,44 +247,43 @@ pub(crate) async fn run_once(
 
     // 校验与应用都对着**现在**的文件：模型想的这段时间里它可能变了。
     let current = files.read_memory().map_err(|e| e.to_string())?;
-    let plan = match tidy::plan(&current, &reply) {
+    let plan = match tidy::plan(&current, &reply, date) {
         Ok(plan) => plan,
         Err(error) => {
             record_failure(state, agent, &files, saved, now).await;
             return Err(format!("整理的回答用不了（{error}）"));
         }
     };
-    for (op, why) in &plan.skipped {
-        tracing::info!(agent, %op, %why, "Tidy-up 跳过了一条操作");
+    for (line, why) in &plan.dropped {
+        tracing::info!(agent, %line, %why, "Tidy-up 过滤或保留了一条行");
     }
-    if plan.all_rejected() {
-        record_failure(state, agent, &files, saved, now).await;
-        return Err(format!(
-            "{} 条操作全被跳过：{}",
-            plan.proposed,
-            plan.skipped
-                .iter()
-                .map(|(_, why)| why.as_str())
-                .collect::<Vec<_>>()
-                .join("；")
-        ));
+    let dropped_count = plan.dropped.len();
+    let applied = tidy::apply(&current, plan);
+    let mut summary = applied.summary();
+    if dropped_count > 0 {
+        summary.push_str(&format!("；过滤或保留 {dropped_count} 条"));
     }
-    let applied = tidy::apply(&current, &plan, today(state));
-    let mut summary = format!("{}；跳过 {} 条", applied.summary(), plan.skipped.len());
     if applied.is_empty() {
-        summary = format!("没有要改的；跳过 {} 条", plan.skipped.len());
+        summary = if dropped_count > 0 {
+            format!("没有要改的；过滤或保留 {dropped_count} 条")
+        } else {
+            "没有要改的".into()
+        };
     } else if !files
-        .commit_tidy(&current, &applied, today(state), &applied.summary())
+        .commit_tidy(&current, &applied, date, &applied.summary())
         .map_err(|e| e.to_string())?
     {
         return Ok("MEMORY.md 在整理期间被改了，这次不应用".into());
+    } else {
+        say_summary(state, agent, &applied.summary(), now).await;
     }
     saved.last_run_ms = now;
     saved.failures = 0;
-    saved.memory_hash = Some(ContentHash::of_str(&applied.memory).to_string());
-    if applied.is_empty() {
-        saved.memory_hash = Some(hash);
-    }
+    saved.memory_hash = Some(if applied.is_empty() {
+        hash
+    } else {
+        ContentHash::of_str(&applied.memory).to_string()
+    });
     save_state(&files, &saved);
     Ok(summary)
 }
@@ -284,6 +292,7 @@ async fn ask_model(
     state: &GatewayState,
     profile: &komo_kernel::types::agent::AgentProfile,
     agent: &str,
+    system_prompt: String,
     input: String,
 ) -> Result<String, String> {
     let model = state
@@ -293,7 +302,7 @@ async fn ask_model(
         session: SessionId::from_raw(format!("tidy-up:{agent}")),
         run: RunId::from_raw(format!("tidy-up:{agent}:{}", now_ms(state))),
         model: model.clone(),
-        system_prompt: tidy::SYSTEM_PROMPT.to_owned(),
+        system_prompt,
         messages: vec![ReplayMessage {
             role: Role::User,
             seq: komo_kernel::types::ids::Seq::ZERO,
@@ -345,6 +354,28 @@ async fn record_failure(
         Err(error) => {
             tracing::error!(agent, %error, "Tidy-up 连续失败，想自动关掉却没写成配置")
         }
+    }
+}
+
+async fn say_summary(state: &Arc<GatewayState>, agent: &str, summary: &str, now: i64) {
+    let Ok(core) = state.core() else { return };
+    let Ok((main, _)) = core.main_session(agent).await else {
+        return;
+    };
+    if let Err(error) = core
+        .say_in(
+            &main.id,
+            Say {
+                text: summary.to_owned(),
+                model_note: None,
+                source: SaySource::Cron,
+                key: format!("tidy-up-summary:{agent}:{now}"),
+                data: json!({ "tidyUp": true }),
+            },
+        )
+        .await
+    {
+        tracing::warn!(%error, agent, "没能在主会话里发 Tidy-up 摘要");
     }
 }
 
@@ -439,11 +470,19 @@ async fn talk_since(state: &GatewayState, agent: &str, since_ms: i64) -> Result<
         if lines.is_empty() {
             continue;
         }
-        let mut block = format!("### {}\n", record.title.as_deref().unwrap_or("（无标题）"));
-        for line in lines.into_iter().rev() {
-            block.push_str(&line);
-            block.push('\n');
+        let title = record.title.as_deref().unwrap_or("（无标题）");
+        let joined = lines.join("\n");
+        let count = joined.chars().count();
+        let cap = CHAT_CHARS.min(budget.saturating_sub(title.chars().count() + 6));
+        if cap == 0 {
+            break;
         }
+        let clipped: String = if count > cap {
+            joined.chars().skip(count - cap).collect()
+        } else {
+            joined
+        };
+        let block = format!("### {title}\n{clipped}\n");
         let used = block.chars().count();
         if used > budget {
             break;
@@ -455,7 +494,7 @@ async fn talk_since(state: &GatewayState, agent: &str, since_ms: i64) -> Result<
     Ok(out.trim_end().to_owned())
 }
 
-/// 一个会话里 `since_ms` 之后的话，时间顺序。
+/// 一个会话里 `since_ms` 之后的话，按对话时间顺序；只保留主人交互消息和对应 bot 回复。
 fn messages(log: &[Event], since_ms: i64) -> Vec<String> {
     let clip = |label: &str, text: &str| {
         let text = redact_secrets(text.trim());
@@ -467,27 +506,36 @@ fn messages(log: &[Event], since_ms: i64) -> Vec<String> {
         };
         format!("{label}：{}{more}", head.replace('\n', " "))
     };
+    let mut owner_runs: std::collections::BTreeSet<RunId> = std::collections::BTreeSet::new();
     let mut lines = Vec::new();
     for event in log {
+        if let EventPayload::RunAccepted(body) = &event.payload
+            && !HANDBACK_KEY_PREFIXES
+                .iter()
+                .any(|prefix| body.request_key.as_str().starts_with(prefix))
+            && matches!(
+                body.source,
+                komo_kernel::types::plan::PlanSource::Interactive { .. }
+            )
+            && body.delegate.is_none()
+            && let Some(run) = &event.run
+        {
+            owner_runs.insert(run.clone());
+        }
         if event.ts.as_millisecond() <= since_ms {
             continue;
         }
         match &event.payload {
             EventPayload::RunAccepted(body)
-                if !HANDBACK_KEY_PREFIXES
-                    .iter()
-                    .any(|prefix| body.request_key.as_str().starts_with(prefix))
-                    && matches!(
-                        body.source,
-                        komo_kernel::types::plan::PlanSource::Interactive { .. }
-                    )
-                    && body.delegate.is_none() =>
+                if event.run.as_ref().is_some_and(|r| owner_runs.contains(r)) =>
             {
                 if let Some(text) = body.text.as_deref().filter(|t| !t.trim().is_empty()) {
                     lines.push(clip("主人", text));
                 }
             }
-            EventPayload::MessageAssistant(body) => {
+            EventPayload::MessageAssistant(body)
+                if event.run.as_ref().is_some_and(|r| owner_runs.contains(r)) =>
+            {
                 if let Some(text) = body.text.as_deref().filter(|t| !t.trim().is_empty()) {
                     lines.push(clip("bot", text));
                 }
@@ -519,19 +567,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_valid_reply_is_applied_in_one_commit_with_a_journal_line_and_the_run_has_no_tools() {
+    async fn a_valid_reply_is_applied_in_one_commit_with_journal_and_main_summary_and_no_tools() {
         let text = memory(&[
             "2026-12-05 最新的事",
             "2026-12-04 PR #9 pending 等评审",
             "2026-12-03 部署在 homelab",
             "2026-12-02 周报写在 Notion",
+            "2026-12-01 旧工具栈",
+            "2026-11-30 保留一行",
         ]);
-        let reply = serde_json::json!([{
-            "op": "retire",
-            "line": tidy::reference(2, "2026-12-04 PR #9 pending 等评审"),
-            "reason": "done",
-        }])
-        .to_string();
+        let today = jiff::Timestamp::now()
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .date();
+        let reply = format!(
+            "BEGIN MEMORY.md\n\
+             - {today} 周报改为用表格（主人决定）\n\
+             2026-12-05 最新的事\n\
+             2026-12-03 部署在 homelab\n\
+             2026-12-02 周报写在 Notion\n\
+             2026-11-30 保留一行\n\
+             END MEMORY.md\n\
+             BEGIN REPLACED\n\
+             2026-12-01 旧工具栈\n\
+             END"
+        );
         let llm = FakeLlm::new(vec![vec![text_round(1, &reply)]]);
         let gateway = gateway(Arc::clone(&llm)).await;
         let files = files(&gateway);
@@ -541,25 +600,43 @@ mod tests {
             .await
             .unwrap();
 
-        assert!(outcome.contains("退休 1 行"), "{outcome}");
-        assert_eq!(
-            files.read_memory().unwrap(),
-            memory(&[
-                "2026-12-05 最新的事",
-                "2026-12-03 部署在 homelab",
-                "2026-12-02 周报写在 Notion"
-            ])
-        );
+        assert!(outcome.contains("记下了 1 条"), "{outcome}");
+        assert!(outcome.contains("替换 1 条"), "{outcome}");
+        assert!(outcome.contains("去掉了 1 条"), "{outcome}");
+        let disk = files.read_memory().unwrap();
+        assert!(disk.contains("周报改为用表格（主人决定）"), "{disk}");
+        assert!(!disk.contains("PR #9 pending"), "{disk}");
+        assert!(!disk.contains("2026-12-01 旧工具栈"), "{disk}");
+
         let archive = std::fs::read_to_string(files.archive_path()).unwrap();
         assert!(
-            archive.contains("retire:done] 2026-12-04 PR #9 pending 等评审"),
+            archive.contains(&format!("[{today} replaced] 2026-12-01 旧工具栈")),
             "{archive}"
         );
-        let today = today(gateway.state());
+        assert!(
+            archive.contains(&format!(
+                "[{today} removed] 2026-12-04 PR #9 pending 等评审"
+            )),
+            "{archive}"
+        );
         let journal = std::fs::read_to_string(files.journal_path(today)).unwrap();
         assert!(
-            journal.contains("tidy-up 合并 0 行、退休 1 行"),
+            journal.contains("tidy-up 记下了 1 条、替换 1 条、下放 0 条、去掉了 1 条"),
             "{journal}"
+        );
+        let (main, _) = gateway
+            .state()
+            .core()
+            .unwrap()
+            .main_session(DEFAULT_BOT_ID)
+            .await
+            .unwrap();
+        let main_log = events_of(gateway.state(), &SessionId::from_raw(main.id)).await;
+        assert!(
+            serde_json::to_string(&main_log)
+                .unwrap()
+                .contains("tidy-up 记下了 1 条、替换 1 条、下放 0 条、去掉了 1 条"),
+            "主会话应该收到摘要：{main_log:?}"
         );
         assert_eq!(load_state(&files).failures, 0);
 
@@ -567,8 +644,7 @@ mod tests {
         assert_eq!(requests.len(), 1);
         assert!(requests[0].tools.is_empty(), "这个 Run 没有工具");
         let input = requests[0].messages[0].text.as_deref().unwrap();
-        assert!(input.contains(&tidy::reference(2, "2026-12-04 PR #9 pending 等评审")));
-        assert!(input.contains("[疑似工作状态]"));
+        assert!(input.contains("2026-12-04 PR #9 pending 等评审"));
     }
 
     #[tokio::test]
@@ -612,18 +688,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn every_operation_skipped_counts_as_a_failure_but_an_empty_array_does_not() {
-        let text = memory(&["2026-12-05 a", "2026-12-04 b"]);
-        let bad = serde_json::json!([{"op": "retire", "line": "L9#000000", "reason": "stale"}])
-            .to_string();
-        let llm = FakeLlm::new(vec![vec![text_round(1, &bad)], vec![text_round(1, "[]")]]);
+    async fn over_one_fifth_removed_counts_as_a_failure_but_unchanged_block_resets_failures() {
+        let text = memory(&[
+            "2026-12-05 a",
+            "2026-12-04 b",
+            "2026-12-03 c",
+            "2026-12-02 d",
+            "2026-12-01 e",
+        ]);
+        let bad = "BEGIN MEMORY.md\n2026-12-05 a\nEND MEMORY.md";
+        let unchanged = format!("BEGIN MEMORY.md\n{text}END MEMORY.md");
+        let llm = FakeLlm::new(vec![
+            vec![text_round(1, bad)],
+            vec![text_round(1, &unchanged)],
+        ]);
         let gateway = gateway(llm).await;
         let files = files(&gateway);
         crate::bot_files::atomic_write(&files.memory_path(), &text).unwrap();
 
-        run_once(gateway.state(), DEFAULT_BOT_ID, true)
+        let err = run_once(gateway.state(), DEFAULT_BOT_ID, true)
             .await
             .unwrap_err();
+        assert!(err.contains("1/5"), "{err}");
         assert_eq!(load_state(&files).failures, 1);
 
         let outcome = run_once(gateway.state(), DEFAULT_BOT_ID, true)
@@ -632,6 +718,41 @@ mod tests {
         assert!(outcome.contains("没有要改的"), "{outcome}");
         assert_eq!(load_state(&files).failures, 0, "成功把连续失败清零");
         assert_eq!(files.read_memory().unwrap(), text);
+    }
+
+    #[tokio::test]
+    async fn empty_memory_with_new_talk_still_runs_and_learns_facts() {
+        let today_str = jiff::Timestamp::now()
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .date()
+            .to_string();
+        let reply =
+            format!("BEGIN MEMORY.md\n- {today_str} 以后周报都用表格（主人决定）\nEND MEMORY.md");
+        let llm = FakeLlm::new(vec![
+            vec![text_round(1, "好，以后周报都用表格")],
+            vec![text_round(1, &reply)],
+        ]);
+        let gateway = gateway(Arc::clone(&llm)).await;
+        let core = gateway.state().core().unwrap();
+        let (main, _) = core.main_session(DEFAULT_BOT_ID).await.unwrap();
+        let receipt = core
+            .submit_input(
+                &main.id,
+                crate::service::durable::submit::InputRequest::new("以后周报都用表格"),
+            )
+            .await
+            .unwrap();
+        core.wait_submission(receipt.submission).await.unwrap();
+
+        let outcome = run_once(gateway.state(), DEFAULT_BOT_ID, false)
+            .await
+            .unwrap();
+        assert!(outcome.contains("记下了 1 条"), "{outcome}");
+        let disk = files(&gateway).read_memory().unwrap();
+        assert!(disk.contains("以后周报都用表格（主人决定）"), "{disk}");
+        let reqs = llm.requests.lock().unwrap();
+        let input = reqs.last().unwrap().messages[0].text.as_deref().unwrap();
+        assert!(input.contains("主人：以后周报都用表格"), "{input}");
     }
 
     #[tokio::test]

@@ -15,7 +15,7 @@ import type {
   MemoryRecallResponse,
 } from "@komo/protocol";
 import { useQuery, type QueryClient } from "@tanstack/react-query";
-import { get, post, put } from "./http";
+import { del, get, post, put } from "./http";
 import { keys } from "./keys";
 
 // bot = Agent（docs/lean.md §9.7）：列表与状态、新建、设置，每个 bot 的文档（SOUL.md / MEMORY.md / 主题，
@@ -27,6 +27,8 @@ export const fetchBots = () => get<BotListResponse>("/v1/bots");
 export const createBot = (body: BotCreateRequest) => post<BotRow>("/v1/bots", body);
 export const fetchBot = (id: string) => get<BotDetail>(`/v1/bots/${enc(id)}`);
 export const updateBot = (id: string, body: BotUpdateRequest) => put<BotDetail>(`/v1/bots/${enc(id)}`, body);
+/** 软删：目录移走、名下会话逻辑删除；默认 bot 与还有在跑工作的 bot 回 409。 */
+export const deleteBot = (id: string) => del<void>(`/v1/bots/${enc(id)}`);
 export const fetchBotActivity = (id: string) => get<BotActivity>(`/v1/bots/${enc(id)}/activity`);
 
 /** 文档归谁：某个 bot，或共享记忆（「关于主人」，所有 bot 共用）。 */

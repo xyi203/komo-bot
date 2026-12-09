@@ -1,7 +1,7 @@
-import { keys, setLookAround, setTidyUp, updateBot, useBot, useBotRecall, useMemoryStatus, useModels } from "@komo/api";
+import { deleteBot, keys, setLookAround, setTidyUp, updateBot, useBot, useBotRecall, useMemoryStatus, useModels } from "@komo/api";
 import type { BotDetail, LookAroundFrequency, MemoryRecallHit } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState, type FormEvent } from "react";
 import { Icon } from "@/components/icon";
 import { BlockError, EmptyFrame, Page, SkeletonRows } from "@/components/page";
@@ -64,6 +64,7 @@ export function BotSettingsPage({ id }: { id: string }) {
             <MemoryDoc owner={{ bot: id }} title={m.mem_always()} hint={m.bots_memory_hint()} />
             <OnDemandSection owner={{ bot: id }} />
             <RecallSection id={id} memory={bot.data.memory} />
+            {!bot.data.default && <DeleteSection id={id} />}
           </>
         )}
       </div>
@@ -295,6 +296,50 @@ function RecallSection({ id, memory }: { id: string; memory: string }) {
           )}
         </div>
       )}
+    </Section>
+  );
+}
+
+// ---- 删除 ----
+
+/** 软删这个 bot：点两次才删；删完跳回列表首页（默认 bot）。默认 bot 不画这块。 */
+function DeleteSection({ id }: { id: string }) {
+  const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [fail, setFail] = useState("");
+  const remove = async () => {
+    setBusy(true);
+    setFail("");
+    try {
+      await deleteBot(id);
+      queryClient.removeQueries({ queryKey: keys.bot(id) });
+      await queryClient.invalidateQueries({ queryKey: keys.bots });
+      void navigate({ to: "/" });
+    } catch (failure) {
+      setFail(errorText(failure));
+      setBusy(false);
+    }
+  };
+  return (
+    <Section title={m.bots_delete_title()}>
+      <Hint className="mt-0 mb-2">{m.bots_delete_hint()}</Hint>
+      {confirming ? (
+        <div className="flex items-center gap-2">
+          <Button variant="danger" size="sm" disabled={busy} onClick={() => void remove()}>
+            {m.bots_delete_confirm()}
+          </Button>
+          <Button size="sm" disabled={busy} onClick={() => setConfirming(false)}>
+            {m.cancel()}
+          </Button>
+        </div>
+      ) : (
+        <Button variant="danger" size="sm" onClick={() => setConfirming(true)}>
+          {m.bots_delete()}
+        </Button>
+      )}
+      {fail && <FormError>{fail}</FormError>}
     </Section>
   );
 }

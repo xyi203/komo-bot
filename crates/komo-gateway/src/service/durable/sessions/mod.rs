@@ -388,6 +388,27 @@ impl DurableCore {
         }
     }
 
+    /// 这个 Agent 名下还活着（`active` / `closing`）的会话，全部读完。
+    pub async fn live_sessions_of(&self, agent: &str) -> Result<Vec<SessionRecord>, SessionError> {
+        let query = SessionQuery {
+            agent: Some(agent.to_owned()),
+            ..list_query(false)
+        };
+        let mut records = Vec::new();
+        let mut cursor: Option<SessionCursor> = None;
+        loop {
+            let page = self
+                .storage
+                .scan_sessions(&query, SCAN_PAGE, cursor.as_ref())
+                .await?;
+            records.extend(page.items);
+            match page.next {
+                Some(next) => cursor = Some(next),
+                None => return Ok(records),
+            }
+        }
+    }
+
     /// 会话列表的一页（次序与 [`Self::list_sessions`] 相同）。条件下推到存储：每种生命周期各走一次
     /// `(lifecycle, id)` 索引，一页的读取量只和 `limit` 有关。
     pub async fn list_sessions_page(

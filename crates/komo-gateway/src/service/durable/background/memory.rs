@@ -16,6 +16,19 @@ use super::super::DurableCore;
 use crate::service::state::GatewayState;
 use komo_kernel::traits::Shutdown;
 
+/// 会话的 Agent 的记忆模式；没写 Agent 的按默认 bot。
+fn memory_mode_of(
+    snapshot: &komo_kernel::protocol::config::ConfigSnapshot,
+    agent: Option<&str>,
+) -> (MemoryMode, String) {
+    let id = agent.unwrap_or(snapshot.agent.default_bot.as_str());
+    match snapshot.agent.get(id) {
+        Some(profile) => (profile.memory, profile.id.clone()),
+        // bot 已删：不知道它原来是不是私有的，按共享写会把私有内容漏给所有 bot，干脆不写。
+        None => (MemoryMode::Off, id.to_owned()),
+    }
+}
+
 /// 记忆在 Durable 下要的两个接缝。`config` 供按会话的 Agent 取记忆模式。
 pub fn seams(
     core: &Arc<DurableCore>,
@@ -25,14 +38,8 @@ pub fn seams(
     let events: Arc<dyn SessionEvents> =
         Arc::new(DurableSessionEvents::new(Arc::clone(&core.storage)));
     let config = Arc::clone(config);
-    let modes: MemoryModes = Arc::new(move |agent: Option<&str>| {
-        let snapshot = config.current();
-        let id = agent.unwrap_or(snapshot.agent.default_bot.as_str());
-        match snapshot.agent.get(id) {
-            Some(profile) => (profile.memory, profile.id.clone()),
-            None => (MemoryMode::Shared, id.to_owned()),
-        }
-    });
+    let modes: MemoryModes =
+        Arc::new(move |agent: Option<&str>| memory_mode_of(&config.current(), agent));
     let work: Arc<dyn MemoryWorkLog> = Arc::new(DurableMemoryWork::new(
         Arc::clone(&core.storage),
         Arc::clone(&core.engine),
@@ -77,4 +84,26 @@ pub fn spawn_tick(state: &Arc<GatewayState>, shutdown: &Shutdown) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deleted_bot_is_not_retained_as_shared() {
+        let mut snapshot = crate::service::test_support::sample_snapshot();
+        let default = snapshot.agent.default_bot.clone();
+        if let Some(profile) = snapshot.agent.agents.get_mut(&default) {
+            profile.memory = MemoryMode::Private;
+        }
+        assert_eq!(
+            memory_mode_of(&snapshot, None),
+            (MemoryMode::Private, default)
+        );
+        assert_eq!(
+            memory_mode_of(&snapshot, Some("gone")),
+            (MemoryMode::Off, "gone".to_owned())
+        );
+    }
 }

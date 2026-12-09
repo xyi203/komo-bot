@@ -139,7 +139,10 @@ pub fn router(api: Api) -> Router {
 fn shared_routes() -> Router<Api> {
     Router::new()
         .route("/v1/bots", get(bots::list).post(bots::create))
-        .route("/v1/bots/{id}", get(bots::detail).put(bots::update))
+        .route(
+            "/v1/bots/{id}",
+            get(bots::detail).put(bots::update).delete(bots::delete),
+        )
         .route("/v1/bots/{id}/activity", get(bots::activity))
         .route("/v1/bots/{id}/documents", get(documents::bot_list))
         .route(

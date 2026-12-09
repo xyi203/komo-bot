@@ -23,6 +23,7 @@ import { setStreamStatus } from "@/lib/stream-status";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { ChatLayout, SkeletonThread } from "./chat-layout";
+import { SessionHeroPicks, SessionHeroTitle } from "./session-hero";
 import { WaitingPopover } from "./waiting-popover";
 
 const NO_INTERVENTIONS: readonly InterventionSummary[] = [];
@@ -181,6 +182,9 @@ function SessionBody({ sessionId, bot, activity }: { sessionId: string; bot?: Bo
   const ready = status === "ready" && !archived && !navigating;
   // 「正在输入」只给真在跑的 Run；停住等你答复的（`waiting`）由投进对话的提问和对话列的黄点表示
   const busy = [...(view?.runs.values() ?? [])].some((run) => !run.waiting);
+  // 还没说过一句话的会话：标题、输入框、常用操作一起居中（Grok 式空状态），发出第一句话后回到输入框在底部的样子
+  const empty = status === "ready" && !!view && !view.items.length && !pending.length && !view.runs.size;
+  const [seed, setSeed] = useState<{ text: string; at: number }>();
   const closePanel = () => setPanel(null);
   const sideOpen = !!panel || launcher;
   const toggleSide = () => {
@@ -220,6 +224,8 @@ function SessionBody({ sessionId, bot, activity }: { sessionId: string; bot?: Bo
           ) : undefined
         }
         backBot={bot ? undefined : parentBot}
+        hero={empty ? <SessionHeroTitle isHome={main} /> : undefined}
+        heroFooter={empty && ready ? <SessionHeroPicks onPick={(text) => setSeed({ text, at: Date.now() })} /> : undefined}
         scroller={scroller}
         onScroll={(el) => {
           atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
@@ -299,6 +305,7 @@ function SessionBody({ sessionId, bot, activity }: { sessionId: string; bot?: Bo
               atBottom.current = true;
               send(text, options);
             }}
+            seed={seed}
           />
         }
       >

@@ -24,7 +24,6 @@ export function ChatLayout({
   corner,
   composer,
   hero,
-  heroFooter,
   children,
 }: {
   name: string;
@@ -44,8 +43,6 @@ export function ChatLayout({
   composer: ReactNode;
   /** 居中的空状态：标题在上、输入框紧跟在下，整组略高于正中。 */
   hero?: ReactNode;
-  /** hero 模式下输入框下面的东西（常用操作）。 */
-  heroFooter?: ReactNode;
   children?: ReactNode;
 }) {
   return (
@@ -90,7 +87,6 @@ export function ChatLayout({
             <div className="mb-7 px-8 text-center max-[600px]:px-4">{hero}</div>
             <ConnectionNotice />
             {composer}
-            {heroFooter}
           </div>
         ) : (
           <>

@@ -1238,5 +1238,6 @@
   "chat_model_pick": "Model: {model} — click to change",
   "chat_pending_ask": "Waiting on you · {title}",
   "chat_pending_suggestion": "Suggestions from looking around",
-  "hero_ask": "What can I do for you?"
+  "hero_ask": "What can I do for you?",
+  "automation_group_other": "Not tied to a bot"
 }

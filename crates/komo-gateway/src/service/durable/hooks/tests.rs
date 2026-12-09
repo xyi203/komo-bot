@@ -1219,7 +1219,7 @@ async fn the_bot_dir_is_a_writable_root_except_in_read_only() {
     }
 }
 
-/// worker 的可写根不含 `{bot_dir}`（记忆归 bot，worker 只读），哪个沙箱档都一样。
+/// worker 与 look-around 的可写根不含 `{bot_dir}`（`bot` 根存在但标为只读），哪个沙箱档都一样。
 #[tokio::test]
 async fn a_worker_has_no_writable_bot_dir_root() {
     for sandbox in ["full", "workspace-write", "read-only"] {
@@ -1235,16 +1235,14 @@ async fn a_worker_has_no_writable_bot_dir_root() {
             &world.gateway.state().snapshot().start_only.data_dir,
             "assistant",
         ));
-        assert!(
-            setup
-                .tools
-                .env
-                .roots
-                .iter()
-                .all(|root| root.path != bot_dir && root.label != "bot"),
-            "{sandbox}：{:?}",
-            setup.tools.env.roots
-        );
+        let bot_root = setup
+            .tools
+            .env
+            .roots
+            .iter()
+            .find(|root| root.path == bot_dir)
+            .expect("worker 也保留只读 bot 根以便工具拦截写操作");
+        assert!(!bot_root.writable, "{sandbox}：{bot_root:?}");
         // 工作目录照常可写（read-only 档由沙箱自己拦）。
         assert!(
             setup
@@ -1256,6 +1254,76 @@ async fn a_worker_has_no_writable_bot_dir_root() {
             "{sandbox}"
         );
     }
+}
+
+/// look-around 会话里 `{bot_dir}` 只读、提示不带维护规则，worker 调 `edit` 写 `{bot_dir}` 被拒并说明原因。
+#[tokio::test]
+async fn worker_and_look_around_cannot_write_bot_dir_and_look_around_omits_rules() {
+    let world = World::new(&config_with("", NO_MEMORY), finisher()).await;
+    let bot_dir = crate::bot_files::bot_dir(
+        &world.gateway.state().snapshot().start_only.data_dir,
+        "assistant",
+    );
+    std::fs::create_dir_all(bot_dir.join("memory")).unwrap();
+    std::fs::write(bot_dir.join("SOUL.md"), "旧身份\n").unwrap();
+    std::fs::write(bot_dir.join("MEMORY.md"), "2026-12-01 旧记忆\n").unwrap();
+
+    let parent = world.conversation(Some(agent("assistant"))).await;
+    let worker = world.task_conversation(parent, None, |doc| doc).await;
+    let worker_set = world.hooks().tools(worker).await.unwrap();
+    let edit_tool = worker_set.get("edit").expect("edit 工具在");
+    let worker_ctx = tool_context(&worker_set);
+    for file in [bot_dir.join("SOUL.md"), bot_dir.join("MEMORY.md")] {
+        let err = edit_tool
+            .prepare(
+                serde_json::json!({
+                    "path": file.display().to_string(),
+                    "edits": [{ "match_text": "旧", "replace_text": "新" }]
+                }),
+                &worker_ctx,
+            )
+            .await
+            .expect_err("worker 不能改 bot_dir");
+        assert!(matches!(err, ToolError::Denied { .. }), "{err:?}");
+        assert!(err.to_string().contains("worker"), "{err}");
+    }
+
+    // look-around 会话：`bot_dir` 只读、`base` 不带维护规则、`komo memory forget` 被拒。
+    let look_around = world
+        .conversation(Some(AgentDoc {
+            source: Some("cron:look-around:assistant".into()),
+            ..agent("assistant")
+        }))
+        .await;
+    let setup = world.hooks().setup(look_around, &[]).await.unwrap();
+    let real_bot = komo_tools::tools::paths::real_root(&bot_dir);
+    let bot_root = setup
+        .tools
+        .env
+        .roots
+        .iter()
+        .find(|root| root.path == real_bot)
+        .expect("look-around 也带只读 bot 根");
+    assert!(!bot_root.writable);
+    assert!(setup.tools.env.look_around);
+    let base = setup
+        .sections
+        .iter()
+        .find(|s| s.key == "base")
+        .map(|s| s.text.as_str())
+        .unwrap();
+    assert!(!base.contains("komo memory forget"), "{base}");
+    assert!(!base.contains("只有主人要求时才改"), "{base}");
+
+    let la_err = crate::memory::ops::forgetting_agent(
+        world.gateway.state(),
+        &*world.core().storage,
+        look_around,
+        &world.gateway.state().snapshot(),
+    )
+    .await
+    .expect_err("look-around 也不能调 forget");
+    assert!(la_err.0.message.contains("不能改"), "{la_err:?}");
 }
 
 /// 能力面里点名的 MCP 工具、目录里还没有：钩子有超时地等那台服务器；等到它起不来，工具以桩
@@ -1644,4 +1712,319 @@ enabled = false
         hooks.tools(conv_coder).await.unwrap().env.sandbox,
         SandboxMode::ReadOnly
     );
+}
+
+// ---------------------------------------------------------------- SOUL / MEMORY 同步与缓存
+
+/// 外部修改 `SOUL.md` 与 `MEMORY.md`：下一轮带上新全文提示，但系统段前缀逐字节不变、不触发
+/// `revised_from`；再下一轮无新改动时不再重复提示；被悄悄删掉的记忆行会在比较前放回。
+#[tokio::test]
+async fn external_bot_file_edits_notify_next_turn_without_busting_prefix_and_do_not_repeat() {
+    let world = World::new(&config_with("", NO_MEMORY), finisher()).await;
+    let hooks = world.hooks();
+    let conversation = world.conversation(Some(agent("assistant"))).await;
+    let files = crate::bot_files::BotFiles::new(crate::bot_files::bot_dir(
+        &world.gateway.state().snapshot().start_only.data_dir,
+        "assistant",
+    ));
+    std::fs::create_dir_all(files.dir()).unwrap();
+    std::fs::write(files.soul_path(), "旧的身份\n").unwrap();
+    std::fs::write(
+        files.memory_path(),
+        "2026-12-01 旧记忆\n2026-12-02 不可丢的规则\n",
+    )
+    .unwrap();
+
+    let core = world.core();
+    let sub1 = core
+        .harness
+        .submit(&core.engine, conversation, SubmissionDraft::input("第一轮"))
+        .await
+        .unwrap();
+    core.wait_submission(sub1).await.unwrap();
+
+    // 记下第一轮结束时已展示的系统提示。
+    let snap1 = core.engine.context(conversation, None).await.unwrap();
+    let sys1 = komo_llm::replay_system(&snap1.messages);
+
+    // 外部修改 SOUL.md，并悄悄删掉一行 MEMORY.md 又加了一行（未走 forget）。
+    std::fs::write(files.soul_path(), "新的身份：先给结论\n").unwrap();
+    std::fs::write(
+        files.memory_path(),
+        "2026-12-09 喜欢乌龙茶\n2026-12-01 旧记忆\n",
+    )
+    .unwrap();
+
+    let sub2 = core
+        .harness
+        .submit(
+            &core.engine,
+            conversation,
+            SubmissionDraft::input("第二轮：你记得我什么偏好"),
+        )
+        .await
+        .unwrap();
+    core.wait_submission(sub2).await.unwrap();
+
+    // 被悄悄删掉的 "2026-12-02 不可丢的规则" 已被放回文件，并包含在新全文里。
+    let disk_memory = files.read_memory().unwrap();
+    assert!(
+        disk_memory.contains("2026-12-02 不可丢的规则"),
+        "{disk_memory}"
+    );
+    assert!(
+        disk_memory.contains("2026-12-09 喜欢乌龙茶"),
+        "{disk_memory}"
+    );
+
+    let snap2 = core.engine.context(conversation, None).await.unwrap();
+    let sys2 = komo_llm::replay_system(&snap2.messages);
+    assert_eq!(sys2.prompt, sys1.prompt, "系统段前缀在同一个 head 内不动");
+
+    let notices: Vec<String> = snap2
+        .messages
+        .iter()
+        .filter_map(|m| match m {
+            Message::User(u) if u.host_origin() == Some("host") => match &u.content {
+                Content::Text(t)
+                    if t.contains("SOUL.md 已更新")
+                        || t.contains("MEMORY.md 在本对话之外被修改") =>
+                {
+                    Some(t.clone())
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(
+        notices[0].contains("[SOUL.md 已更新，以下内容替换之前的]"),
+        "{}",
+        notices[0]
+    );
+    assert!(notices[0].contains("新的身份：先给结论"), "{}", notices[0]);
+    assert!(
+        notices[0].contains("[MEMORY.md 在本对话之外被修改，当前内容如下]"),
+        "{}",
+        notices[0]
+    );
+    assert!(
+        notices[0].contains("2026-12-09 喜欢乌龙茶"),
+        "{}",
+        notices[0]
+    );
+    assert!(
+        notices[0].contains("2026-12-02 不可丢的规则"),
+        "{}",
+        notices[0]
+    );
+
+    // 第三轮没有外部改动：不再重复发变更提示。
+    let sub3 = core
+        .harness
+        .submit(&core.engine, conversation, SubmissionDraft::input("第三轮"))
+        .await
+        .unwrap();
+    core.wait_submission(sub3).await.unwrap();
+    let snap3 = core.engine.context(conversation, None).await.unwrap();
+    let notices3: Vec<String> = snap3
+        .messages
+        .iter()
+        .filter_map(|m| match m {
+            Message::User(u) if u.host_origin() == Some("host") => match &u.content {
+                Content::Text(t)
+                    if t.contains("SOUL.md 已更新")
+                        || t.contains("MEMORY.md 在本对话之外被修改") =>
+                {
+                    Some(t.clone())
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notices3.len(), 1, "没有新改动时不重复提示：{notices3:?}");
+
+    // 防止未使用的 `hooks` 警告
+    let _ = hooks;
+}
+
+/// bot 自己在第一轮工具调用里修改 `SOUL.md` 和 `MEMORY.md`：第二轮不会重复发"外部修改"提示，
+/// 直到之后真的从外部修改才提示。
+#[tokio::test]
+async fn bot_self_edits_merge_at_turn_end_and_do_not_trigger_external_notice() {
+    use std::sync::{Mutex, OnceLock};
+
+    use crate::service::test_support::harness::GatewayBuilder;
+
+    struct SeenCapture {
+        requests: Mutex<Vec<Vec<Message>>>,
+        bot_dir: OnceLock<std::path::PathBuf>,
+    }
+    #[async_trait]
+    impl komo_llm::ModelStream for SeenCapture {
+        async fn stream(
+            &self,
+            request: &komo_llm::ModelRequest<'_>,
+            _progress: &mut (dyn for<'m> FnMut(&'m komo_kernel::durable::AssistantMessage) + Send),
+        ) -> Result<komo_kernel::durable::AssistantMessage, komo_kernel::types::turn::LlmError>
+        {
+            use komo_kernel::durable::{AssistantMessage, ContentBlock, StopReason};
+            let index = {
+                let mut reqs = self.requests.lock().unwrap();
+                reqs.push(request.messages.to_vec());
+                reqs.len() - 1
+            };
+            let (content, stop_reason) = match index {
+                0 => {
+                    let bot_dir = self.bot_dir.get().expect("bot_dir 已注入");
+                    (
+                        vec![ContentBlock::tool_call(
+                            "call-edit-both",
+                            "codemode",
+                            serde_json::json!({
+                                "description": "更新 SOUL.md 与 MEMORY.md",
+                                "code": format!(
+                                    "await edit({{ path: {}, edits: [{{ match_text: '旧身份', replace_text: '先给结论' }}] }});\n\
+                                     await edit({{ path: {}, edits: [{{ match_text: '2026-12-01 用 pnpm', replace_text: '2026-12-09 喜欢简短回复\\n2026-12-01 用 pnpm' }}] }});",
+                                    serde_json::to_string(&bot_dir.join("SOUL.md").display().to_string()).unwrap(),
+                                    serde_json::to_string(&bot_dir.join("MEMORY.md").display().to_string()).unwrap(),
+                                )
+                            }),
+                        )],
+                        StopReason::ToolUse,
+                    )
+                }
+                1 => (
+                    vec![ContentBlock::text("已更新 SOUL 和 MEMORY")],
+                    StopReason::Stop,
+                ),
+                2 => (vec![ContentBlock::text("第二轮正常回复")], StopReason::Stop),
+                _ => (
+                    vec![ContentBlock::text("第三轮看到了新内容")],
+                    StopReason::Stop,
+                ),
+            };
+            let mut extra = serde_json::Map::new();
+            extra.insert("api".into(), serde_json::json!("openai-responses"));
+            extra.insert("provider".into(), serde_json::json!(request.model.provider));
+            extra.insert("model".into(), serde_json::json!(request.model.model));
+            Ok(AssistantMessage {
+                content,
+                stop_reason,
+                timestamp: 1,
+                extra,
+            })
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let config = config_with(
+        &format!(
+            "tools = [\"codemode\", \"edit\", \"read\", \"bash\"]\nworkspace = \"{}\"",
+            ws.display()
+        ),
+        NO_MEMORY,
+    );
+    let capture = Arc::new(SeenCapture {
+        requests: Mutex::new(Vec::new()),
+        bot_dir: OnceLock::new(),
+    });
+    let mut gateway = GatewayBuilder::new(&config)
+        .stream(Arc::clone(&capture) as Arc<dyn komo_llm::ModelStream>)
+        .start()
+        .await;
+    let bot_dir =
+        crate::bot_files::bot_dir(&gateway.state().snapshot().start_only.data_dir, "assistant");
+    capture.bot_dir.set(bot_dir.clone()).unwrap();
+    std::fs::create_dir_all(&bot_dir).unwrap();
+    std::fs::write(bot_dir.join("SOUL.md"), "旧身份\n").unwrap();
+    std::fs::write(bot_dir.join("MEMORY.md"), "2026-12-01 用 pnpm\n").unwrap();
+
+    let core = gateway.state().core().unwrap();
+    let session = core
+        .create_session(crate::service::durable::sessions::NewSession::new(
+            "assistant",
+        ))
+        .await
+        .unwrap();
+    let conv = session.root_conversation;
+
+    // 第一轮：bot 自己改 SOUL.md 和 MEMORY.md。
+    let r1 = core
+        .submit_input(
+            &session.id,
+            crate::service::durable::submit::InputRequest::new("记住并更新"),
+        )
+        .await
+        .unwrap();
+    core.wait_submission(r1.submission).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(bot_dir.join("SOUL.md")).unwrap(),
+        "先给结论\n"
+    );
+    assert!(
+        std::fs::read_to_string(bot_dir.join("MEMORY.md"))
+            .unwrap()
+            .contains("2026-12-09 喜欢简短回复")
+    );
+
+    // 第二轮：没有任何外部修改，不应该收到变更提示。
+    let r2 = core
+        .submit_input(
+            &session.id,
+            crate::service::durable::submit::InputRequest::new("继续聊"),
+        )
+        .await
+        .unwrap();
+    core.wait_submission(r2.submission).await.unwrap();
+
+    // 第三轮前：从外部改 MEMORY.md。
+    std::fs::write(
+        bot_dir.join("MEMORY.md"),
+        "2026-12-09 喜欢喝茶\n2026-12-09 喜欢简短回复\n2026-12-01 用 pnpm\n",
+    )
+    .unwrap();
+    let r3 = core
+        .submit_input(
+            &session.id,
+            crate::service::durable::submit::InputRequest::new("你记得什么"),
+        )
+        .await
+        .unwrap();
+    core.wait_submission(r3.submission).await.unwrap();
+
+    let reqs = capture.requests.lock().unwrap();
+    // 请求 0：第一轮 Gen1；请求 1：第一轮 Gen2；请求 2：第二轮；请求 3：第三轮。
+    assert_eq!(reqs.len(), 4, "共 4 次模型请求：{}", reqs.len());
+    let has_sync_notice = |msgs: &[Message]| {
+        msgs.iter().any(|m| match m {
+            Message::User(u) if u.host_origin() == Some("host") => match &u.content {
+                Content::Text(t) => {
+                    t.contains("SOUL.md 已更新") || t.contains("MEMORY.md 在本对话之外被修改")
+                }
+                _ => false,
+            },
+            _ => false,
+        })
+    };
+    assert!(
+        !has_sync_notice(&reqs[1]),
+        "第一轮工具之后 Gen2 不该弹外部修改提示"
+    );
+    assert!(
+        !has_sync_notice(&reqs[2]),
+        "第二轮不该重复提示 bot 自己改的内容"
+    );
+    assert!(has_sync_notice(&reqs[3]), "第三轮外部修改之后应该提示");
+    assert_eq!(
+        komo_llm::replay_system(&reqs[0]).prompt,
+        komo_llm::replay_system(&reqs[3]).prompt,
+        "系统提示前缀始终未变"
+    );
+    let _ = conv;
+    gateway.stop().await;
 }

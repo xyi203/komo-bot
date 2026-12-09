@@ -122,6 +122,7 @@ pub(super) fn build(
             })
             .ok(),
         background_task: resolved.is_task(),
+        look_around: resolved.is_look_around(),
     };
     Ok(system_sections(&input)
         .into_iter()

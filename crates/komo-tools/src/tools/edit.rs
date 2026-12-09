@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 use komo_kernel::traits::{OutputWriter, Tool};
+use komo_kernel::types::agent::SandboxMode;
 use komo_kernel::types::digest::ContentHash;
 use komo_kernel::types::ids::OperationId;
 use komo_kernel::types::plan::{
@@ -151,6 +152,11 @@ impl Tool for EditTool {
                 message: super::bash::LOOK_AROUND_REFUSAL.into(),
             });
         }
+        if ctx.sandbox.is_read_only() {
+            return Err(ToolError::Denied {
+                reason: "当前是只读沙箱（read-only），edit 不能修改文件".into(),
+            });
+        }
         let mut args: EditArgs = parse_args(lenient(args), "edit")?;
         args.result_version = None;
         args.expected_version = None;
@@ -160,8 +166,10 @@ impl Tool for EditTool {
             args.replace_all = Some(args.replace_all.unwrap_or(false));
         }
         let path = super::paths::resolve(&args.path, &ctx.cwd)?;
-        // 唯一的硬限制（§7）：komo 自己的状态不许改。
+        // 唯一的硬限制（§7）：komo 自己的状态不许改；只读根（worker 的 bot_dir 等）与
+        // workspace-write 沙箱外的路径同样拒在 prepare。
         self.protected.check(&path)?;
+        check_writable(&path, ctx)?;
 
         // 读元信息与正文是允许的（prepare 不得执行未审核代码，读文件不是执行）。
         let before_hash = match current(&path)? {
@@ -231,6 +239,48 @@ impl Tool for EditTool {
             preview: Some(format!("{} 替换了 {} 处", result.path, result.replacements)),
         })
     }
+}
+
+fn check_writable(path: &Path, ctx: &ToolContext) -> Result<(), ToolError> {
+    for root in &ctx.roots {
+        if !root.writable && path.starts_with(super::paths::real_root(&root.path)) {
+            let reason = if root.label == "bot" {
+                format!(
+                    "{} 归主会话 bot 自己维护，worker / 只读会话不能修改；要记的写进交回结果。",
+                    path.display()
+                )
+            } else {
+                format!(
+                    "{} 在只读目录（{}）里，edit 不能修改它",
+                    path.display(),
+                    root.label
+                )
+            };
+            return Err(ToolError::Denied { reason });
+        }
+    }
+    if ctx.sandbox == SandboxMode::WorkspaceWrite {
+        let writable: Vec<PathBuf> = ctx
+            .roots
+            .iter()
+            .filter(|root| root.writable)
+            .map(|root| super::paths::real_root(&root.path))
+            .collect();
+        let allowed = if writable.is_empty() {
+            path.starts_with(super::paths::real_root(&ctx.cwd))
+        } else {
+            writable.iter().any(|root| path.starts_with(root))
+        };
+        if !allowed {
+            return Err(ToolError::Denied {
+                reason: format!(
+                    "{} 不在可写目录（workspace-write 沙箱）里，edit 不能修改它",
+                    path.display()
+                ),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn missing(path: &std::path::Path) -> ToolError {
@@ -960,5 +1010,97 @@ mod tests {
             matches!(error, ToolError::InvalidArguments { .. }),
             "{error:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn editing_bot_dir_is_allowed_for_main_and_refused_for_worker_or_read_only() {
+        use komo_kernel::types::tool::WorkspaceRoot;
+
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("ws");
+        let bot = dir.path().join("bot");
+        let topic = bot.join("memory");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&topic).unwrap();
+        for file in [
+            bot.join("SOUL.md"),
+            bot.join("MEMORY.md"),
+            topic.join("prefs.md"),
+        ] {
+            std::fs::write(&file, "old line\n").unwrap();
+        }
+        let tool = EditTool::new();
+
+        // 主会话（bot root 可写，即使是 workspace-write 也允许写 SOUL.md / MEMORY.md / memory/**）
+        let mut main_ctx = context(&ws);
+        main_ctx.sandbox = SandboxMode::WorkspaceWrite;
+        main_ctx.roots.push(WorkspaceRoot {
+            path: bot.clone(),
+            writable: true,
+            label: "bot".into(),
+        });
+        for file in [
+            bot.join("SOUL.md"),
+            bot.join("MEMORY.md"),
+            topic.join("prefs.md"),
+        ] {
+            let plan = plan_for(
+                &tool,
+                &main_ctx,
+                serde_json::json!({
+                    "path": file.display().to_string(),
+                    "edits": [{ "match_text": "old line", "replace_text": "new line" }]
+                }),
+            )
+            .await
+            .unwrap();
+            tool.execute(plan, &main_ctx, &mut writer(&main_ctx))
+                .await
+                .unwrap();
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "new line\n");
+        }
+
+        // worker（bot root 只读，即使 sandbox 是 Full 也拒绝并说明原因）
+        let mut worker_ctx = context(&ws);
+        worker_ctx.sandbox = SandboxMode::Full;
+        worker_ctx.roots.push(WorkspaceRoot {
+            path: bot.clone(),
+            writable: false,
+            label: "bot".into(),
+        });
+        for file in [
+            bot.join("SOUL.md"),
+            bot.join("MEMORY.md"),
+            topic.join("prefs.md"),
+        ] {
+            let err = plan_for(
+                &tool,
+                &worker_ctx,
+                serde_json::json!({
+                    "path": file.display().to_string(),
+                    "edits": [{ "match_text": "new line", "replace_text": "hacked" }]
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert!(matches!(err, ToolError::Denied { .. }), "{err:?}");
+            assert!(err.to_string().contains("worker"), "{err}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "new line\n");
+        }
+
+        // ReadOnly 沙箱一样拒绝
+        let mut ro_ctx = context(&ws);
+        ro_ctx.sandbox = SandboxMode::ReadOnly;
+        let err = plan_for(
+            &tool,
+            &ro_ctx,
+            serde_json::json!({
+                "path": bot.join("MEMORY.md").display().to_string(),
+                "edits": [{ "match_text": "new line", "replace_text": "hacked" }]
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, ToolError::Denied { .. }), "{err:?}");
     }
 }

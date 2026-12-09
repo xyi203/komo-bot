@@ -1,0 +1,216 @@
+//! `SOUL.md` / `MEMORY.md` 变更检测与同步（[`AgentHooks::context_entries`]）。
+//!
+//! - 不改写已展示的 `komo.system` 前缀，前缀照旧到下一次换 head 才换；
+//! - 在每轮开始前先跑一次 `restore_missing`（不是经 `komo memory forget` 删掉的行放回），
+//!   再把磁盘当前内容与上一轮结束时记下的快照比；
+//! - 外部改了（网页 bot 设置或手工编辑等）时，本轮追加一条 `komoOrigin = "host"` 的提示消息，
+//!   带上新全文；
+//! - bot 自己在本轮工具调用里改的内容，在工具回合之后的下一圈 `prepare` 并进
+//!   `komo.bot-files.sync` 快照（`model: None`），下一轮不再重复提示。
+
+use std::collections::HashMap;
+
+use komo_agent::context::{SECTION_MEMORY_FILE, SECTION_SOUL, file_section_body};
+use komo_kernel::durable::{
+    Content, EntryId, EntryRecord, HOST_ORIGIN_KEY, Message, SubmissionId, UserMessage,
+};
+use komo_kernel::types::digest::ContentHash;
+use komo_runtime::durable::EntryDraft;
+use komo_runtime::durable::harness::ContextRequest;
+use komo_runtime::durable::harness::entries::{SETTLED, TOOL_RESULT};
+use komo_runtime::durable::harness::system::replay_sections;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::setup::Resolved;
+use crate::bot_files::BotFiles;
+use crate::service::durable::background::watch;
+use crate::service::state::GatewayState;
+
+pub(crate) const BOT_FILES_SYNC_ENTRY_KIND: &str = "komo.bot-files.sync";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncData {
+    submission: SubmissionId,
+    soul_hash: String,
+    memory_hash: String,
+}
+
+fn hash_trimmed(text: &str) -> String {
+    ContentHash::of_str(text.trim()).to_string()
+}
+
+fn section_hash(shown: &[(String, String)], key: &str) -> String {
+    let body = shown
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, text)| file_section_body(text))
+        .unwrap_or("");
+    hash_trimmed(body)
+}
+
+fn update_notice(
+    soul_changed: bool,
+    soul: &str,
+    memory_changed: bool,
+    memory: &str,
+) -> Option<String> {
+    let mut parts = Vec::new();
+    if soul_changed {
+        if soul.is_empty() {
+            parts.push("[SOUL.md 已清空，之前的身份说明不再适用]".to_owned());
+        } else {
+            parts.push(format!("[SOUL.md 已更新，以下内容替换之前的]\n{soul}"));
+        }
+    }
+    if memory_changed {
+        if memory.is_empty() {
+            parts.push("[MEMORY.md 在本对话之外被清空]".to_owned());
+        } else {
+            parts.push(format!(
+                "[MEMORY.md 在本对话之外被修改，当前内容如下]\n{memory}"
+            ));
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
+}
+
+pub(super) async fn entries(
+    state: &GatewayState,
+    resolved: &Resolved,
+    request: &ContextRequest<'_>,
+) -> Vec<EntryDraft> {
+    if resolved.is_fork() {
+        return Vec::new();
+    }
+    let Some(run) = request.run else {
+        return Vec::new();
+    };
+
+    let snapshot = state.snapshot();
+    let files = BotFiles::new(crate::bot_files::bot_dir_of(&snapshot, &resolved.agent_id));
+    if let Err(error) = files.restore_missing() {
+        tracing::warn!(agent = %resolved.agent_id, %error, "MEMORY.md 没能核对被删的行");
+    }
+
+    let soul_raw = if resolved.is_task() {
+        String::new()
+    } else {
+        files.read_soul().unwrap_or_default()
+    };
+    let memory_raw = files.read_memory().unwrap_or_default();
+    let soul = soul_raw.trim();
+    let memory = memory_raw.trim();
+    let soul_hash = hash_trimmed(soul);
+    let memory_hash = hash_trimmed(memory);
+
+    let shown = replay_sections(&request.view.messages);
+    if shown.is_empty() {
+        // 全新 head：`sections::build` 刚把当前文件内容放进 `komo.system`，无需另发同步记录。
+        return Vec::new();
+    }
+
+    let start_entry = match state.core() {
+        Ok(core) => watch::input_entry(core, run).await,
+        Err(_) => None,
+    };
+
+    let records: HashMap<EntryId, &EntryRecord> = request
+        .entries
+        .iter()
+        .map(|entry| (entry.id, entry))
+        .collect();
+
+    let mut last_sync: Option<SyncData> = None;
+    let mut after_tool_round = false;
+    let mut hit_settled = false;
+    for id in request.view.entries.iter().rev() {
+        let Some(record) = records.get(id) else {
+            continue;
+        };
+        if last_sync.is_none()
+            && record.kind == BOT_FILES_SYNC_ENTRY_KIND
+            && let Some(data) = record
+                .data
+                .as_ref()
+                .and_then(|d| serde_json::from_value::<SyncData>(d.clone()).ok())
+        {
+            last_sync = Some(data);
+        }
+        match start_entry {
+            Some(start) => {
+                if *id > start && record.kind == TOOL_RESULT {
+                    after_tool_round = true;
+                }
+            }
+            None if !hit_settled => {
+                if record.kind == SETTLED {
+                    hit_settled = true;
+                } else if record.kind == TOOL_RESULT {
+                    after_tool_round = true;
+                }
+            }
+            None => {}
+        }
+        if last_sync.is_some() && (start_entry.is_some_and(|s| *id <= s) || hit_settled) {
+            break;
+        }
+    }
+
+    let (prev_soul_hash, prev_memory_hash, prev_submission) = match &last_sync {
+        Some(prev) => (
+            prev.soul_hash.as_str(),
+            prev.memory_hash.as_str(),
+            Some(prev.submission),
+        ),
+        None => (
+            // `komo.system` 已经展示了基线，之前没有同步记录时用它当上一份快照。
+            // 注意 worker 不带 SOUL，这里用空串。
+            "", "", None,
+        ),
+    };
+    let (base_soul, base_memory);
+    let (prev_soul_hash, prev_memory_hash) = if last_sync.is_some() {
+        (prev_soul_hash, prev_memory_hash)
+    } else {
+        base_soul = if resolved.is_task() {
+            hash_trimmed("")
+        } else {
+            section_hash(&shown, SECTION_SOUL)
+        };
+        base_memory = section_hash(&shown, SECTION_MEMORY_FILE);
+        (base_soul.as_str(), base_memory.as_str())
+    };
+
+    let soul_changed = !resolved.is_task() && prev_soul_hash != soul_hash;
+    let memory_changed = prev_memory_hash != memory_hash;
+
+    if !soul_changed && !memory_changed {
+        return Vec::new();
+    }
+
+    let data = SyncData {
+        submission: run,
+        soul_hash,
+        memory_hash,
+    };
+    let mut draft = EntryDraft::new(BOT_FILES_SYNC_ENTRY_KIND)
+        .with_data(serde_json::to_value(&data).expect("SyncData 可序列化"));
+
+    // 工具回合之后仍在同一个 Run 里：bot 自己刚改的，并进快照，不重复发变更提示。
+    // 同一个 Run 的第一轮之前（或新 Run 开始时）发生的变动视为外部修改，带新全文进提示。
+    if !after_tool_round && prev_submission != Some(run) {
+        if let Some(notice) = update_notice(soul_changed, soul, memory_changed, memory) {
+            let mut extra = serde_json::Map::new();
+            extra.insert(HOST_ORIGIN_KEY.into(), Value::from("host"));
+            draft.model = Some(vec![Message::User(UserMessage {
+                content: Content::Text(notice),
+                timestamp: request.now,
+                extra,
+            })]);
+        }
+    }
+
+    vec![draft]
+}

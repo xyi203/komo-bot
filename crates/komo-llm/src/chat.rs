@@ -385,16 +385,31 @@ impl ChatAssembled {
                 message: error.to_string(),
             });
         }
-        if let Some(usage) = chunk.get("usage") {
-            self.usage.input = usage.get("prompt_tokens").and_then(Value::as_u64);
-            self.usage.output = usage.get("completion_tokens").and_then(Value::as_u64);
-            self.usage.reasoning = usage
-                .pointer("/completion_tokens_details/reasoning_tokens")
-                .and_then(Value::as_u64);
+        if let Some(usage) = chunk.get("usage").filter(|usage| usage.is_object()) {
+            // 有的中转每一帧都带 usage（前面是 0 或缺项，最后才是真数）：累计值只会涨，
+            // 逐项取较大的，后到的 0 或缺项不把已知的数盖掉。
+            use crate::model_stream::merge_reported as merge;
+            merge(
+                &mut self.usage.input,
+                usage.get("prompt_tokens").and_then(Value::as_u64),
+            );
+            merge(
+                &mut self.usage.output,
+                usage.get("completion_tokens").and_then(Value::as_u64),
+            );
+            merge(
+                &mut self.usage.reasoning,
+                usage
+                    .pointer("/completion_tokens_details/reasoning_tokens")
+                    .and_then(Value::as_u64),
+            );
             // `prompt_tokens` 已经含缓存；Chat Completions 不报缓存写入。
-            self.usage.cache_read = usage
-                .pointer("/prompt_tokens_details/cached_tokens")
-                .and_then(Value::as_u64);
+            merge(
+                &mut self.usage.cache_read,
+                usage
+                    .pointer("/prompt_tokens_details/cached_tokens")
+                    .and_then(Value::as_u64),
+            );
         }
         let Some(choice) = chunk
             .get("choices")
@@ -564,6 +579,39 @@ mod tests {
             covers: None,
             cache_session: None,
         }
+    }
+
+    /// 有的中转每一帧都带 usage：真数之后再来一帧全 0 或缺项的，不能把它盖掉。
+    #[tokio::test]
+    async fn a_later_zero_usage_chunk_does_not_erase_the_reported_usage() {
+        let transport = ScriptedTransport::new(vec![Reply::raw(
+            200,
+            &[
+                frame(
+                    r#"{"choices":[{"delta":{"content":"好"},"finish_reason":null}],"usage":{"prompt_tokens":0,"completion_tokens":0}}"#,
+                ),
+                frame(
+                    r#"{"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":900,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":512}}}"#,
+                ),
+                frame(r#"{"choices":[],"usage":{"prompt_tokens":0,"completion_tokens":0}}"#),
+                frame(r#"{"choices":[],"usage":null}"#),
+                frame("[DONE]"),
+            ],
+        )]);
+        let config = model();
+        let llm = ChatCompletionsLlm::new(
+            config.clone(),
+            ModelRole::Main,
+            Some("secret".into()),
+            Arc::new(transport.clone()),
+            EffortCapabilities::builtin(),
+        )
+        .unwrap();
+        let mut driver = llm.begin_turn(request(&config)).await.unwrap();
+        let round = driver.next(RoundInput::First).await.unwrap();
+        assert_eq!(round.usage.input, Some(900));
+        assert_eq!(round.usage.output, Some(7));
+        assert_eq!(round.usage.cache_read, Some(512));
     }
 
     #[tokio::test]

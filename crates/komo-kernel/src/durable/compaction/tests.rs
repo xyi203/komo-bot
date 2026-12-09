@@ -275,6 +275,16 @@ fn decay_edits_replace_the_view_and_derivation_picks_the_short_one() {
     assert!(decay_candidates(&entries, &view, &POLICY).is_empty());
 }
 
+/// 中转补的全 0 usage 落进了 entry：提示 0 是未知，不是空上下文（用量行 `context 0`）。
+#[test]
+fn a_zero_prompt_count_reads_as_unknown_context() {
+    let mut entries = conversation();
+    entries.push(assistant_text(7, "zero", 0));
+    let state = online_state(&entries, None);
+    assert_eq!(state.request_count, 4);
+    assert_eq!(state.last_context_tokens, None);
+}
+
 #[test]
 fn online_state_counts_requests_debts_and_resets_like_the_old_fold() {
     let mut entries = conversation();

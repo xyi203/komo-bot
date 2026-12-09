@@ -150,7 +150,7 @@ impl Default for LookAroundConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            every: LookAroundFrequency::TwiceDaily,
+            every: LookAroundFrequency::WorkHours,
             weekdays_only: false,
             focus: None,
         }
@@ -692,14 +692,14 @@ mod tests {
     }
 
     #[test]
-    fn look_around_defaults_to_enabled_twice_daily_and_roundtrips() {
+    fn look_around_defaults_to_enabled_work_hours_and_roundtrips() {
         let profile: AgentProfile =
             serde_json::from_str(r#"{"id":"assistant","name":"assistant"}"#).unwrap();
         assert!(profile.look_around.enabled);
-        assert_eq!(profile.look_around.every, LookAroundFrequency::TwiceDaily);
+        assert_eq!(profile.look_around.every, LookAroundFrequency::WorkHours);
         assert!(!profile.look_around.weekdays_only);
         assert!(profile.look_around.focus.is_none());
-        assert_eq!(profile.look_around.cron_expr(), "0 9,18 * * *");
+        assert_eq!(profile.look_around.cron_expr(), "0 9,13,18 * * 1-5");
         assert_eq!(
             profile.revision(),
             AgentProfile::new("assistant").revision()

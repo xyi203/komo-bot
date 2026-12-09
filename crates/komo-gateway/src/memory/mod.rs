@@ -6,12 +6,14 @@
 //! | `hindsight` | Hindsight 的 HTTP 适配 |
 //! | `retain` | 后台泵：会话空闲后把窗口正文交给后端 |
 //! | `ops` | `recall` / `retain` / 清单 / 迁移的入口，HTTP 与 CLI 共用 |
+//! | `docs` | `komo memory add / replace / forget / read / write`、`komo soul edit`：bot 的文档（不经 Hindsight），按调用会话定权限 |
 //! | `migrate` | 内置记忆 → Hindsight 的一次性迁移 |
 //!
 //! 没配 `[memory.hindsight]` 时记忆功能关闭：`komo memory *` 报「没配记忆服务」，泵不领工作。
 //! 后端连不上只让这几个命令报错，**不拦 Run**；泵失败不推进游标，下一拍重试。
 
 pub mod backend;
+pub(crate) mod docs;
 pub mod hindsight;
 pub(crate) mod migrate;
 pub(crate) mod ops;

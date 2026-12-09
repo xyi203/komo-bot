@@ -211,54 +211,12 @@ pub(crate) async fn retain(
     Ok(MemoryRetainResponse { key })
 }
 
-/// `komo memory forget --fact`：`MEMORY.md` 里逐字匹配的行移到 `memory/archive.md`。文件在 `{bot_dir}`
-/// （`docs/lean.md` §7.9），不经 Hindsight，所以没配记忆服务、`memory = off` 的 Agent 也能用。
-pub(crate) async fn forget(
-    state: &GatewayState,
-    request: komo_kernel::protocol::http::MemoryForgetRequest,
-) -> OperationResult<String> {
-    let snapshot = state.snapshot();
-    let agent = match caller(request.session.clone(), request.run.as_ref())? {
-        Caller::Run { session } => {
-            if request.agent.is_some() {
-                return Err(OperationError::invalid(
-                    "在 Run 里调用时 Agent 由会话决定，不要再给 --agent",
-                ));
-            }
-            let core = state.core()?;
-            let record = core.session(session.as_str()).await?;
-            forgetting_agent(state, &*core.storage, record.current_branch, &snapshot).await?
-        }
-        Caller::Operator => {
-            match request
-                .agent
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                Some(wanted) => snapshot
-                    .agent
-                    .resolve_ref(wanted)
-                    .map_err(|err| OperationError::invalid(err.to_string()))?
-                    .id
-                    .clone(),
-                None => snapshot.agent.default_bot.clone(),
-            }
-        }
-    };
-    let files = crate::bot_files::BotFiles::new(crate::bot_files::bot_dir_of(&snapshot, &agent));
-    let date = crate::service::durable::background::tidy_up::today(state);
-    match files.forget(&request.fact, date) {
-        Ok(_) => Ok("已移到 memory/archive.md".to_owned()),
-        Err(error) => Err(OperationError::invalid(error.to_string())),
-    }
-}
-
-/// worker 调 `komo memory forget` 的拒绝文本（`docs/lean.md` §7.9：记忆只由 bot 自己写）。
+/// worker 改 bot 文档的拒绝文本（`docs/lean.md` §7.9：记忆只由 bot 自己写）。
 pub(crate) const WORKER_FORGET_DENIED: &str = "记忆归 bot，worker 不能改；要记的写进交回结果。";
 
-/// 在 Run 里调 forget 的会话归哪个 Agent；worker（任务会话，含 fork）一律拒绝。
-pub(crate) async fn forgetting_agent(
+/// 在 Run 里改 bot 文档（`komo memory add / forget …`、`komo soul edit`）的会话归哪个 Agent；
+/// worker（任务会话，含 fork）与主动看看一律拒绝（`docs/memory-redesign.md` §5.2）。
+pub(crate) async fn writing_agent(
     state: &GatewayState,
     storage: &dyn komo_kernel::durable::Storage,
     conversation: komo_kernel::durable::ConversationId,

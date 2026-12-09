@@ -1,31 +1,39 @@
-//! `{bot_dir}` 里的文件（`docs/lean.md` §7.9、§9.8）：`SOUL.md`、`MEMORY.md`、`memory/<主题>.md`、
-//! `memory/archive.md`、`memory/journal/YYYY-MM.md`。每个 bot 一份，目录是 `<数据目录>/bots/<slug>`。
+//! bot 的文档（`docs/memory-redesign.md` §4）：`SOUL.md`、`MEMORY.md`、`memory/archive.md`、`memory/<主题>.md`
+//! 存在 `aux.db`（`bot_documents` + 每一版的 `bot_document_revisions`），**库里的为准**；
+//! `{bot_dir}`（`<数据目录>/bots/<slug>`）下的同名文件是投影，给 worker、`cat` 与下载看，直接改不会生效。
 //!
-//! 模型在对话里直接写 `MEMORY.md` 的新行；删或换用 `komo memory forget`，被删的行进 `archive.md`。
-//! 用别的方式删掉的行，装配提示时放回去：判断靠 `memory/.seen`（上一次装配时 `MEMORY.md` 的样子）——
-//! 上次在、这次不在、也不在 archive 和主题文件里，就是被悄悄删掉的。
+//! 写入只走这里（`komo memory` / `komo soul`、网页、Tidy-up）：读改写过同一把进程内的锁，
+//! 一次保存是一个事务、每份文档带期望 revision；存完更新缓存、再写投影。读走缓存，同步、不碰库，
+//! 所以装配提示（同步的 `sections::build`）照旧能读。
 //!
-//! 所有写都过同一把进程内的锁（Gateway 是唯一开状态的进程），一个文件一次原子替换：先写临时文件、
-//! sync，再 rename。多个文件的改动按"先落去处、最后改 `MEMORY.md`"排序，中途崩了只会多一份而不会丢。
+//! `memory/journal/YYYY-MM.md` 不是文档，照旧是 komo 追加的文件（结案时记一行）。
+//!
+//! 旧版直接改文件、靠 `memory/.seen` 把悄悄删掉的行放回；文档进库之后没人能绕开这里改，那一套删了。
+//! 启动时 [`BotDocs::import_legacy`] 把还没进库的 bot 的旧文件导成第一版（原样另存一份在 `.pre-db-<日期>/`）。
 
 pub mod tidy;
 
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, RwLock};
 
+use jiff::Timestamp;
 use jiff::civil::Date;
+use komo_kernel::traits::{BotDocRepo, RepoError};
+use komo_kernel::types::bot_doc::{BotDoc, DocAuthor, DocChange, DocKey, DocWrite};
 
-static LOCK: Mutex<()> = Mutex::new(());
+pub const SOUL: &str = "SOUL.md";
+pub const MEMORY: &str = "MEMORY.md";
+pub const ARCHIVE: &str = "memory/archive.md";
 
-fn locked() -> std::sync::MutexGuard<'static, ()> {
-    LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
+/// 投影文件的第一行：`cat` 的人和模型一眼知道改它没用。
+pub const PROJECTION_HEADER: &str =
+    "<!-- komo 生成：直接改这个文件不会生效，用 komo memory / komo soul 改 -->";
 
 /// 这个 bot 的 `{bot_dir}`（`bots/<dir_name>`）。
 pub fn bot_dir(data_dir: &Path, dir_name: &str) -> PathBuf {
@@ -43,273 +51,618 @@ pub fn bot_dir_of(config: &komo_kernel::protocol::config::ConfigSnapshot, bot_id
     bot_dir(&config.start_only.data_dir, dir_name)
 }
 
-/// 一行是不是"一件事"：非空、不是标题。标题和空行只是排版，Tidy-up 与放回都不管它们。
+/// 一行是不是"一件事"：非空、不是标题。标题和空行只是排版，Tidy-up 不管它们。
 pub(crate) fn is_item(line: &str) -> bool {
     let line = line.trim();
     !line.is_empty() && !line.starts_with('#')
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
-pub enum ForgetError {
-    #[error("要忘掉哪一行：--fact 写 MEMORY.md 里那一行的原文")]
+pub enum DocError {
+    #[error("要写什么：内容是空的")]
     Empty,
-    #[error("MEMORY.md 里没有这一行，先 cat {0}/MEMORY.md 复制原文")]
+    #[error(
+        "MEMORY.md 里没有这一行（要逐字一样）：先 komo memory read（或 cat {0}/MEMORY.md）复制原文"
+    )]
     NotFound(String),
+    #[error("{0}")]
+    Invalid(String),
+    #[error("它刚被改过：重新读一遍再改")]
+    Conflict,
     #[error("{0}")]
     Io(String),
 }
 
+impl From<RepoError> for DocError {
+    fn from(error: RepoError) -> Self {
+        match error {
+            RepoError::VersionConflict { .. } => DocError::Conflict,
+            other => DocError::Io(other.to_string()),
+        }
+    }
+}
+
+/// 全部 bot 文档的缓存与唯一写入口。
+pub struct BotDocs {
+    repo: Arc<dyn BotDocRepo>,
+    cache: RwLock<BTreeMap<DocKey, BotDoc>>,
+    write: tokio::sync::Mutex<()>,
+}
+
+impl BotDocs {
+    pub async fn load(repo: Arc<dyn BotDocRepo>) -> Result<Self, RepoError> {
+        let docs = repo.all().await?;
+        Ok(BotDocs {
+            repo,
+            cache: RwLock::new(docs.into_iter().map(|doc| (doc.key.clone(), doc)).collect()),
+            write: tokio::sync::Mutex::new(()),
+        })
+    }
+
+    pub fn repo(&self) -> &Arc<dyn BotDocRepo> {
+        &self.repo
+    }
+
+    fn get(&self, key: &DocKey) -> Option<BotDoc> {
+        self.cache
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(key)
+            .cloned()
+    }
+
+    fn docs_of(&self, bot: &str) -> Vec<BotDoc> {
+        self.cache
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .values()
+            .filter(|doc| doc.key.bot == bot)
+            .cloned()
+            .collect()
+    }
+
+    fn has_any(&self, bot: &str) -> bool {
+        self.cache
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .keys()
+            .any(|key| key.bot == bot)
+    }
+
+    /// 读改写一次：持锁时 `edit` 拿到这个 bot 此刻的文档（路径 → 正文），返回要写的（路径 → 新全文）；
+    /// 每份带它此刻的 revision 作期望值，一个事务存完，再更新缓存、写投影。返回 `edit` 给的结果。
+    async fn edit<T>(
+        &self,
+        bot: &str,
+        dir: &Path,
+        change: DocChange,
+        now: Timestamp,
+        edit: impl FnOnce(&Current) -> Result<(Vec<(String, String)>, T), DocError>,
+    ) -> Result<T, DocError> {
+        let _guard = self.write.lock().await;
+        let current = Current {
+            docs: self
+                .docs_of(bot)
+                .into_iter()
+                .map(|doc| (doc.key.path.clone(), doc))
+                .collect(),
+        };
+        let (changes, out) = edit(&current)?;
+        if changes.is_empty() {
+            return Ok(out);
+        }
+        let writes = changes
+            .into_iter()
+            .map(|(path, content)| DocWrite {
+                expected: Some(current.revision(&path)),
+                key: DocKey::bot(bot, &path),
+                content,
+            })
+            .collect();
+        let saved = self.repo.save(writes, change, now).await?;
+        {
+            let mut cache = self.cache.write().unwrap_or_else(|p| p.into_inner());
+            for doc in &saved {
+                cache.insert(doc.key.clone(), doc.clone());
+            }
+        }
+        for doc in &saved {
+            if let Err(error) = project(dir, doc) {
+                tracing::warn!(path = %doc.key.path, %error, "文档存进库了，投影文件没写成");
+            }
+        }
+        Ok(out)
+    }
+
+    /// 还没有任何文档进库的 bot：把 `{bot_dir}` 里的旧文件导成第一版，原样另存到 `.pre-db-<日期>/`，
+    /// 删掉不再用的 `memory/.seen`，再写投影。没有旧文件就什么都不做。返回导了几份。
+    pub async fn import_legacy(
+        &self,
+        bot: &str,
+        dir: &Path,
+        today: Date,
+        now: Timestamp,
+    ) -> Result<usize, DocError> {
+        if self.has_any(bot) {
+            return Ok(0);
+        }
+        let io = |error: std::io::Error| DocError::Io(error.to_string());
+        let mut found: Vec<(String, String)> = Vec::new();
+        for path in [SOUL, MEMORY, ARCHIVE] {
+            if let Some(text) = read_if_exists(&dir.join(path)).map_err(io)? {
+                found.push((path.to_owned(), strip_header(&text)));
+            }
+        }
+        for (name, text) in legacy_topics(dir).map_err(io)? {
+            found.push((format!("memory/{name}.md"), strip_header(&text)));
+        }
+        if found.is_empty() {
+            return Ok(0);
+        }
+        let backup = dir.join(format!(".pre-db-{today}"));
+        for (path, _) in &found {
+            let target = backup.join(path);
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(io)?;
+            }
+            fs::copy(dir.join(path), &target).map_err(io)?;
+        }
+        let count = found.len();
+        let _guard = self.write.lock().await;
+        let writes = found
+            .into_iter()
+            .map(|(path, content)| DocWrite {
+                key: DocKey::bot(bot, &path),
+                content,
+                expected: Some(0),
+            })
+            .collect();
+        let saved = self
+            .repo
+            .save(writes, DocChange::new(DocAuthor::System, "迁移"), now)
+            .await?;
+        {
+            let mut cache = self.cache.write().unwrap_or_else(|p| p.into_inner());
+            for doc in &saved {
+                cache.insert(doc.key.clone(), doc.clone());
+            }
+        }
+        for doc in &saved {
+            project(dir, doc).map_err(io)?;
+        }
+        let _ = fs::remove_file(dir.join("memory").join(".seen"));
+        Ok(count)
+    }
+}
+
+/// [`BotDocs::edit`] 里这个 bot 此刻的文档。
+pub(crate) struct Current {
+    docs: BTreeMap<String, BotDoc>,
+}
+
+impl Current {
+    fn text(&self, path: &str) -> &str {
+        self.docs
+            .get(path)
+            .map(|doc| doc.content.as_str())
+            .unwrap_or("")
+    }
+
+    fn revision(&self, path: &str) -> u32 {
+        self.docs.get(path).map(|doc| doc.revision).unwrap_or(0)
+    }
+}
+
+/// 一个 bot 的文档：同步读缓存，异步写。`dir` 只用来写投影与 journal。
+#[derive(Clone)]
 pub struct BotFiles {
+    docs: Arc<BotDocs>,
+    bot: String,
     dir: PathBuf,
 }
 
 impl BotFiles {
-    pub fn new(dir: PathBuf) -> Self {
-        BotFiles { dir }
+    pub fn new(docs: Arc<BotDocs>, bot: &str, dir: PathBuf) -> Self {
+        BotFiles {
+            docs,
+            bot: bot.to_owned(),
+            dir,
+        }
     }
 
     pub fn dir(&self) -> &Path {
         &self.dir
     }
 
-    pub fn memory_path(&self) -> PathBuf {
-        self.dir.join("MEMORY.md")
+    pub fn bot(&self) -> &str {
+        &self.bot
     }
 
-    fn memory_dir(&self) -> PathBuf {
-        self.dir.join("memory")
+    pub fn memory_path(&self) -> PathBuf {
+        self.dir.join(MEMORY)
     }
 
     pub fn archive_path(&self) -> PathBuf {
-        self.memory_dir().join("archive.md")
+        self.dir.join(ARCHIVE)
     }
 
     pub fn topic_path(&self, topic: &str) -> PathBuf {
-        self.memory_dir().join(format!("{topic}.md"))
-    }
-
-    fn seen_path(&self) -> PathBuf {
-        self.memory_dir().join(".seen")
+        self.dir.join(topic_doc(topic))
     }
 
     pub fn journal_path(&self, date: Date) -> PathBuf {
-        self.memory_dir()
-            .join("journal")
-            .join(format!("{:04}-{:02}.md", date.year(), date.month()))
+        self.dir.join("memory").join("journal").join(format!(
+            "{:04}-{:02}.md",
+            date.year(),
+            date.month()
+        ))
     }
 
     pub fn soul_path(&self) -> PathBuf {
-        self.dir.join("SOUL.md")
+        self.dir.join(SOUL)
     }
 
-    /// `SOUL.md` 的正文；没有这个文件就是空的。
-    pub fn read_soul(&self) -> std::io::Result<String> {
-        read_or_empty(&self.soul_path())
+    fn text(&self, path: &str) -> String {
+        self.docs
+            .get(&DocKey::bot(&self.bot, path))
+            .map(|doc| doc.content)
+            .unwrap_or_default()
     }
 
-    /// `MEMORY.md` 的正文；没有这个文件就是空的。
-    pub fn read_memory(&self) -> std::io::Result<String> {
-        read_or_empty(&self.memory_path())
+    /// 一份文档此刻的 revision；还没有 = 0。
+    pub fn revision(&self, path: &str) -> u32 {
+        self.docs
+            .get(&DocKey::bot(&self.bot, path))
+            .map(|doc| doc.revision)
+            .unwrap_or(0)
     }
 
-    /// 主题文件（`memory/*.md`，不含 `archive.md`）：名字与正文，按名字排。
-    pub fn topics(&self) -> std::io::Result<Vec<(String, String)>> {
-        let mut out = Vec::new();
-        let entries = match fs::read_dir(self.memory_dir()) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(out),
-            Err(error) => return Err(error),
-        };
-        for entry in entries {
-            let path = entry?.path();
-            let Some(name) = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .and_then(|name| name.strip_suffix(".md"))
-            else {
-                continue;
-            };
-            if name == "archive" || !path.is_file() {
-                continue;
-            }
-            out.push((name.to_owned(), fs::read_to_string(&path)?));
-        }
+    /// `SOUL.md` 的正文；还没有就是空的。
+    pub fn read_soul(&self) -> String {
+        self.text(SOUL)
+    }
+
+    /// `MEMORY.md` 的正文；还没有就是空的。
+    pub fn read_memory(&self) -> String {
+        self.text(MEMORY)
+    }
+
+    pub fn read_archive(&self) -> String {
+        self.text(ARCHIVE)
+    }
+
+    /// 主题文档（`memory/*.md`，不含 `archive.md`）：名字与正文，按名字排。
+    pub fn topics(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = self
+            .docs
+            .docs_of(&self.bot)
+            .into_iter()
+            .filter_map(|doc| {
+                let name = doc.key.path.strip_prefix("memory/")?.strip_suffix(".md")?;
+                (doc.key.path != ARCHIVE).then(|| (name.to_owned(), doc.content.clone()))
+            })
+            .collect();
         out.sort();
-        Ok(out)
+        out
     }
 
-    /// 装配提示前调：把被悄悄删掉的行放回 `MEMORY.md`（顶部，标题之后），再把现在的样子记成 `.seen`。
-    /// 返回放回的行。
-    pub fn restore_missing(&self) -> std::io::Result<Vec<String>> {
-        let _guard = locked();
-        let current = read_or_empty(&self.memory_path())?;
-        let seen = read_or_empty(&self.seen_path())?;
-        let present: BTreeSet<&str> = current
-            .lines()
-            .filter(|line| is_item(line))
-            .map(str::trim)
-            .collect();
-        let archive = read_or_empty(&self.archive_path())?;
-        let topics = self.topics()?;
-        let mut restored: Vec<String> = Vec::new();
-        for line in seen.lines().filter(|line| is_item(line)) {
-            let line = line.trim();
-            if present.contains(line)
-                || restored.iter().any(|done| done == line)
-                || is_archived(&archive, line)
-                || topics
-                    .iter()
-                    .any(|(_, text)| text.lines().any(|other| other.trim() == line))
-            {
+    /// 一份主题文档；没有就是 `None`。
+    pub fn topic(&self, name: &str) -> Option<String> {
+        self.docs
+            .get(&DocKey::bot(&self.bot, &topic_doc(name)))
+            .map(|doc| doc.content)
+    }
+
+    /// 把这个 bot 的投影文件校回库里的样子（装配提示前调）：被直接改过、删掉的都写回去。返回写回了几份。
+    pub fn project(&self) -> usize {
+        let mut fixed = 0;
+        for doc in self.docs.docs_of(&self.bot) {
+            let path = self.dir.join(&doc.key.path);
+            let wanted = projection(&doc.content);
+            if read_if_exists(&path).ok().flatten().as_deref() == Some(wanted.as_str()) {
                 continue;
             }
-            restored.push(line.to_owned());
-        }
-        let next = if restored.is_empty() {
-            current
-        } else {
-            let text = insert_after_headings(&current, &restored);
-            atomic_write(&self.memory_path(), &text)?;
-            text
-        };
-        if next != seen {
-            atomic_write(&self.seen_path(), &next)?;
-        }
-        Ok(restored)
-    }
-
-    /// `komo memory forget --fact`：逐字匹配的行移到 `archive.md`。返回移走了几行。
-    pub fn forget(&self, fact: &str, date: Date) -> Result<usize, ForgetError> {
-        let fact = fact.trim();
-        if fact.is_empty() {
-            return Err(ForgetError::Empty);
-        }
-        let _guard = locked();
-        let io = |error: std::io::Error| ForgetError::Io(error.to_string());
-        let current = read_or_empty(&self.memory_path()).map_err(io)?;
-        let (kept, gone): (Vec<&str>, Vec<&str>) =
-            current.lines().partition(|line| line.trim() != fact);
-        if gone.is_empty() {
-            return Err(ForgetError::NotFound(self.dir.display().to_string()));
-        }
-        let entries: Vec<String> = gone
-            .iter()
-            .map(|line| archive_entry(date, "forget", line.trim()))
-            .collect();
-        append_lines(&self.archive_path(), &entries).map_err(io)?;
-        atomic_write(&self.memory_path(), &join_lines(&kept)).map_err(io)?;
-        Ok(gone.len())
-    }
-
-    /// 网页上整份换掉 `SOUL.md`（一个文件、一次原子替换）。它是 bot 的身份说明，不像 `MEMORY.md` 有"被悄悄删掉
-    /// 放回"的机制，所以直接写。
-    pub fn write_soul(&self, text: &str) -> std::io::Result<()> {
-        let _guard = locked();
-        let mut text = text.trim_end().to_owned();
-        if !text.is_empty() {
-            text.push('\n');
-        }
-        atomic_write(&self.soul_path(), &text)
-    }
-
-    /// 网页上给 `MEMORY.md` 末尾加一行；这一行已经在就什么都不做。
-    pub fn add_memory_line(&self, line: &str) -> Result<(), ForgetError> {
-        let line = single_line(line)?;
-        let _guard = locked();
-        let io = |error: std::io::Error| ForgetError::Io(error.to_string());
-        let mut current = read_or_empty(&self.memory_path()).map_err(io)?;
-        if current.lines().any(|existing| existing.trim() == line) {
-            return Ok(());
-        }
-        if !current.is_empty() && !current.ends_with('\n') {
-            current.push('\n');
-        }
-        current.push_str(&line);
-        current.push('\n');
-        atomic_write(&self.memory_path(), &current).map_err(io)
-    }
-
-    /// 网页上换一行：旧行（逐字匹配）按 `forget` 的方式进 `archive.md`（原因 `replace`），新行写在原位。
-    /// 先写 archive、再改 `MEMORY.md`：中途崩了只会多一份，旧行不会既不在文件里又不在 archive 里而被放回。
-    pub fn replace_memory_line(&self, old: &str, new: &str, date: Date) -> Result<(), ForgetError> {
-        let old = single_line(old)?;
-        let new = single_line(new)?;
-        let _guard = locked();
-        let io = |error: std::io::Error| ForgetError::Io(error.to_string());
-        let current = read_or_empty(&self.memory_path()).map_err(io)?;
-        let first = current
-            .lines()
-            .position(|line| line.trim() == old)
-            .ok_or_else(|| ForgetError::NotFound(self.dir.display().to_string()))?;
-        let already = current.lines().any(|line| line.trim() == new);
-        let mut gone = Vec::new();
-        let mut kept: Vec<&str> = Vec::new();
-        for (at, line) in current.lines().enumerate() {
-            if line.trim() != old {
-                kept.push(line);
-            } else {
-                gone.push(archive_entry(date, "replace", line.trim()));
-                if at == first && !already {
-                    kept.push(&new);
+            match project(&self.dir, &doc) {
+                Ok(()) => fixed += 1,
+                Err(error) => {
+                    tracing::warn!(path = %path.display(), %error, "投影文件没写成")
                 }
             }
         }
-        append_lines(&self.archive_path(), &gone).map_err(io)?;
-        atomic_write(&self.memory_path(), &join_lines(&kept)).map_err(io)?;
-        Ok(())
+        fixed
     }
 
-    /// 往当月的 journal 记一行（日期放行首）。
+    /// `komo memory add`：加一行到 `MEMORY.md` 顶部（标题之后）。没写日期补上 `date`；已经有同一句就不再加。
+    /// 返回实际写下的那一行；`None` = 已经有了。
+    pub async fn add_memory_line(
+        &self,
+        line: &str,
+        date: Date,
+        change: DocChange,
+        now: Timestamp,
+    ) -> Result<Option<String>, DocError> {
+        let line = with_date(&single_line(line)?, date);
+        self.docs
+            .edit(&self.bot, &self.dir, change, now, |current| {
+                let memory = current.text(MEMORY);
+                if memory.lines().any(|existing| same_fact(existing, &line)) {
+                    return Ok((Vec::new(), None));
+                }
+                let next = insert_after_headings(memory, std::slice::from_ref(&line));
+                Ok((vec![(MEMORY.to_owned(), next)], Some(line.clone())))
+            })
+            .await
+    }
+
+    /// `komo memory forget`：逐字匹配的行移到 `memory/archive.md`。返回移走了几行。
+    pub async fn forget(
+        &self,
+        fact: &str,
+        date: Date,
+        change: DocChange,
+        now: Timestamp,
+    ) -> Result<usize, DocError> {
+        let fact = single_line(fact)?;
+        let dir = self.dir.display().to_string();
+        self.docs
+            .edit(&self.bot, &self.dir, change, now, |current| {
+                let memory = current.text(MEMORY);
+                let (kept, gone): (Vec<&str>, Vec<&str>) =
+                    memory.lines().partition(|line| line.trim() != fact);
+                if gone.is_empty() {
+                    return Err(DocError::NotFound(dir));
+                }
+                let entries: Vec<String> = gone
+                    .iter()
+                    .map(|line| archive_entry(date, "forget", line.trim()))
+                    .collect();
+                Ok((
+                    vec![
+                        (ARCHIVE.to_owned(), append(current.text(ARCHIVE), &entries)),
+                        (MEMORY.to_owned(), join_lines(&kept)),
+                    ],
+                    gone.len(),
+                ))
+            })
+            .await
+    }
+
+    /// `komo memory replace`：旧行（逐字匹配）进 `memory/archive.md`（原因 `replace`），新行写在原位。
+    /// 新行没写日期补上 `date`。返回写下的新行。
+    pub async fn replace_memory_line(
+        &self,
+        old: &str,
+        new: &str,
+        date: Date,
+        change: DocChange,
+        now: Timestamp,
+    ) -> Result<String, DocError> {
+        let old = single_line(old)?;
+        let new = with_date(&single_line(new)?, date);
+        let dir = self.dir.display().to_string();
+        self.docs
+            .edit(&self.bot, &self.dir, change, now, |current| {
+                let memory = current.text(MEMORY);
+                let first = memory
+                    .lines()
+                    .position(|line| line.trim() == old)
+                    .ok_or(DocError::NotFound(dir))?;
+                let already = memory.lines().any(|line| line.trim() == new);
+                let mut gone = Vec::new();
+                let mut kept: Vec<&str> = Vec::new();
+                for (at, line) in memory.lines().enumerate() {
+                    if line.trim() != old {
+                        kept.push(line);
+                    } else {
+                        gone.push(archive_entry(date, "replace", line.trim()));
+                        if at == first && !already {
+                            kept.push(&new);
+                        }
+                    }
+                }
+                Ok((
+                    vec![
+                        (ARCHIVE.to_owned(), append(current.text(ARCHIVE), &gone)),
+                        (MEMORY.to_owned(), join_lines(&kept)),
+                    ],
+                    new.clone(),
+                ))
+            })
+            .await
+    }
+
+    /// 整份换掉 `SOUL.md`。`expected` 是编辑开始时的 revision（网页防覆盖）；`None` 不查。
+    pub async fn write_soul(
+        &self,
+        text: &str,
+        expected: Option<u32>,
+        change: DocChange,
+        now: Timestamp,
+    ) -> Result<(), DocError> {
+        let text = normalized(text);
+        self.docs
+            .edit(&self.bot, &self.dir, change, now, |current| {
+                if let Some(expected) = expected
+                    && expected != current.revision(SOUL)
+                {
+                    return Err(DocError::Conflict);
+                }
+                Ok((vec![(SOUL.to_owned(), text.clone())], ()))
+            })
+            .await
+    }
+
+    /// `komo memory write <主题>`：整份写一份主题文档。
+    pub async fn write_topic(
+        &self,
+        topic: &str,
+        text: &str,
+        change: DocChange,
+        now: Timestamp,
+    ) -> Result<(), DocError> {
+        let path = topic_doc(&valid_topic(topic)?);
+        let text = normalized(text);
+        if text.is_empty() {
+            return Err(DocError::Empty);
+        }
+        self.docs
+            .edit(&self.bot, &self.dir, change, now, |_| {
+                Ok((vec![(path.clone(), text.clone())], ()))
+            })
+            .await
+    }
+
+    /// 测试用：整份存一版（作者 owner），等价于主人在网页上整份改。
+    #[cfg(test)]
+    pub(crate) async fn put(&self, path: &str, text: &str) {
+        let text = text.to_owned();
+        let path = path.to_owned();
+        self.docs
+            .edit(
+                &self.bot,
+                &self.dir,
+                DocChange::new(DocAuthor::Owner, "测试"),
+                Timestamp::now(),
+                |_| Ok((vec![(path, text)], ())),
+            )
+            .await
+            .expect("测试存一版");
+    }
+
+    /// 往当月的 journal 记一行（日期放行首）。journal 不是文档，照旧追加文件。
     pub fn journal(&self, date: Date, text: &str) -> std::io::Result<()> {
-        let _guard = locked();
-        append_lines(&self.journal_path(date), &[format!("{date} {text}")])
+        let path = self.journal_path(date);
+        let mut current = read_if_exists(&path)?.unwrap_or_default();
+        if !current.is_empty() && !current.ends_with('\n') {
+            current.push('\n');
+        }
+        current.push_str(&format!("{date} {text}\n"));
+        atomic_write(&path, &current)
     }
 
-    /// 应用 Tidy-up 校验过的改动：先写 archive 与主题文件，最后改 `MEMORY.md`，再记 journal。
-    /// `expected` 是校验时那份 `MEMORY.md`：文件在这期间变了就整个放弃（返回 `Ok(false)`）。
-    pub fn commit_tidy(
+    /// 应用 Tidy-up 校验过的改动：archive、主题、`MEMORY.md` 一次保存，再记 journal。
+    /// `expected` 是校验时那份 `MEMORY.md`：这期间变了就整个放弃（返回 `Ok(false)`）。
+    pub async fn commit_tidy(
         &self,
         expected: &str,
         applied: &tidy::Applied,
         date: Date,
         summary: &str,
-    ) -> std::io::Result<bool> {
-        let _guard = locked();
-        if read_or_empty(&self.memory_path())? != expected {
-            return Ok(false);
+        now: Timestamp,
+    ) -> Result<bool, DocError> {
+        let committed = self
+            .docs
+            .edit(
+                &self.bot,
+                &self.dir,
+                DocChange::new(DocAuthor::TidyUp, format!("整理：{summary}")),
+                now,
+                |current| {
+                    if current.text(MEMORY) != expected {
+                        return Ok((Vec::new(), false));
+                    }
+                    let mut writes = Vec::new();
+                    if !applied.archive.is_empty() {
+                        writes.push((
+                            ARCHIVE.to_owned(),
+                            append(current.text(ARCHIVE), &applied.archive),
+                        ));
+                    }
+                    for (topic, lines) in &applied.topics {
+                        let path = topic_doc(topic);
+                        let next = append_topic_lines(current.text(&path), topic, lines);
+                        if next != current.text(&path) {
+                            writes.push((path, next));
+                        }
+                    }
+                    writes.push((MEMORY.to_owned(), applied.memory.clone()));
+                    Ok((writes, true))
+                },
+            )
+            .await?;
+        if committed && let Err(error) = self.journal(date, summary) {
+            tracing::warn!(%error, "整理存好了，journal 没记上");
         }
-        append_lines(&self.archive_path(), &applied.archive)?;
-        for (topic, lines) in &applied.topics {
-            append_topic_lines(&self.topic_path(topic), topic, lines)?;
-        }
-        atomic_write(&self.memory_path(), &applied.memory)?;
-        append_lines(&self.journal_path(date), &[format!("{date} {summary}")])?;
-        Ok(true)
+        Ok(committed)
     }
 }
 
-/// 网页上写进 `MEMORY.md` 的一行：去掉首尾空白，不能是空的、不能是标题、不能跨行。
-fn single_line(text: &str) -> Result<String, ForgetError> {
+fn topic_doc(topic: &str) -> String {
+    format!("memory/{topic}.md")
+}
+
+/// 主题名：不能空、不能带路径分隔、不能以 `.` 开头，`archive` / `journal` 留给 komo。
+pub(crate) fn valid_topic(topic: &str) -> Result<String, DocError> {
+    let topic = topic.trim().trim_end_matches(".md");
+    if topic.is_empty()
+        || topic.starts_with('.')
+        || topic.contains(['/', '\\'])
+        || topic.chars().count() > 64
+        || ["archive", "journal"].contains(&topic)
+    {
+        return Err(DocError::Invalid(format!(
+            "主题名「{topic}」用不了：一个词，不带 / 或开头的 .，archive 与 journal 是保留名"
+        )));
+    }
+    Ok(topic.to_owned())
+}
+
+/// 写进 `MEMORY.md` 的一行：去掉首尾空白，不能是空的、不能跨行。
+fn single_line(text: &str) -> Result<String, DocError> {
     let text = text.trim();
     if text.is_empty() {
-        return Err(ForgetError::Empty);
+        return Err(DocError::Empty);
     }
     if text.contains('\n') || text.contains('\r') {
-        return Err(ForgetError::Io("一次只写一行".into()));
+        return Err(DocError::Invalid("一次只写一行".into()));
     }
     Ok(text.to_owned())
 }
 
-/// archive 里一行：`[日期 原因] 原文`。判断"是不是 forget 过"就看行尾是不是 `] 原文`。
-pub(crate) fn archive_entry(date: Date, reason: &str, line: &str) -> String {
-    format!("[{date} {reason}] {line}")
+/// 一行事实补成 `- YYYY-MM-DD …`：没有列表符号补上，没有日期补 `date`。
+pub(crate) fn with_date(line: &str, date: Date) -> String {
+    let body = line.strip_prefix("- ").unwrap_or(line).trim_start();
+    if starts_with_date(body) {
+        format!("- {body}")
+    } else {
+        format!("- {date} {body}")
+    }
 }
 
-fn is_archived(archive: &str, line: &str) -> bool {
-    let tail = format!("] {line}");
-    archive
-        .lines()
-        .any(|entry| entry.trim_end().ends_with(&tail))
+fn starts_with_date(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.len() >= 10
+        && bytes[..10].iter().enumerate().all(|(at, b)| match at {
+            4 | 7 => *b == b'-',
+            _ => b.is_ascii_digit(),
+        })
+}
+
+/// 去掉列表符号与行首日期后比较：同一句话换了日期也算已经有了。
+fn same_fact(existing: &str, line: &str) -> bool {
+    fn body(line: &str) -> &str {
+        let line = line.trim();
+        let line = line.strip_prefix("- ").unwrap_or(line).trim_start();
+        if starts_with_date(line) {
+            line[10..].trim_start()
+        } else {
+            line
+        }
+    }
+    is_item(existing) && body(existing) == body(line)
+}
+
+fn normalized(text: &str) -> String {
+    let mut text = strip_header(text).trim_end().to_owned();
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    text
+}
+
+/// archive 里一行：`[日期 原因] 原文`。
+pub(crate) fn archive_entry(date: Date, reason: &str, line: &str) -> String {
+    format!("[{date} {reason}] {line}")
 }
 
 fn insert_after_headings(text: &str, lines: &[String]) -> String {
@@ -332,19 +685,19 @@ pub(crate) fn join_lines(lines: &[&str]) -> String {
     text
 }
 
-fn read_or_empty(path: &Path) -> std::io::Result<String> {
-    match fs::read_to_string(path) {
-        Ok(text) => Ok(text),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        Err(error) => Err(error),
+fn append(text: &str, lines: &[String]) -> String {
+    let mut text = text.to_owned();
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
     }
+    for line in lines {
+        text.push_str(line);
+        text.push('\n');
+    }
+    text
 }
 
-fn append_topic_lines(path: &Path, topic: &str, lines: &[String]) -> std::io::Result<()> {
-    if lines.is_empty() {
-        return Ok(());
-    }
-    let existing = read_or_empty(path)?;
+fn append_topic_lines(existing: &str, topic: &str, lines: &[String]) -> String {
     let has_existing = !existing.trim().is_empty();
     let seen: BTreeSet<&str> = existing.lines().map(str::trim).collect();
     let fresh: Vec<String> = lines
@@ -359,29 +712,65 @@ fn append_topic_lines(path: &Path, topic: &str, lines: &[String]) -> std::io::Re
         .map(|(_, line)| line.clone())
         .collect();
     if fresh.is_empty() {
-        return Ok(());
+        return existing.to_owned();
     }
     let mut to_append = Vec::new();
     if !has_existing && !fresh[0].trim_start().starts_with("# ") {
         to_append.push(format!("# {topic}"));
     }
     to_append.extend(fresh);
-    append_lines(path, &to_append)
+    append(existing, &to_append)
 }
 
-fn append_lines(path: &Path, lines: &[String]) -> std::io::Result<()> {
-    if lines.is_empty() {
-        return Ok(());
+/// 投影文件的全文：一行说明 + 正文。
+fn projection(content: &str) -> String {
+    format!("{PROJECTION_HEADER}\n{content}")
+}
+
+/// 读回来的文件去掉投影说明那一行（导入旧文件、或有人把投影内容原样贴回来时）。
+fn strip_header(text: &str) -> String {
+    text.strip_prefix(PROJECTION_HEADER)
+        .map(|rest| rest.strip_prefix('\n').unwrap_or(rest))
+        .unwrap_or(text)
+        .to_owned()
+}
+
+fn project(dir: &Path, doc: &BotDoc) -> std::io::Result<()> {
+    atomic_write(&dir.join(&doc.key.path), &projection(&doc.content))
+}
+
+/// 旧目录里的主题文件（`memory/*.md`，不含 `archive.md`）。
+fn legacy_topics(dir: &Path) -> std::io::Result<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    let entries = match fs::read_dir(dir.join("memory")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let path = entry?.path();
+        let Some(name) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".md"))
+        else {
+            continue;
+        };
+        if valid_topic(name).is_err() || !path.is_file() {
+            continue;
+        }
+        out.push((name.to_owned(), fs::read_to_string(&path)?));
     }
-    let mut text = read_or_empty(path)?;
-    if !text.is_empty() && !text.ends_with('\n') {
-        text.push('\n');
+    out.sort();
+    Ok(out)
+}
+
+fn read_if_exists(path: &Path) -> std::io::Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
     }
-    for line in lines {
-        text.push_str(line);
-        text.push('\n');
-    }
-    atomic_write(path, &text)
 }
 
 pub(crate) fn atomic_write(path: &Path, text: &str) -> std::io::Result<()> {

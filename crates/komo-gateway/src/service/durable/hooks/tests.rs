@@ -907,23 +907,20 @@ async fn every_section_is_pinned_until_the_next_head() {
     assert_eq!(after_head, first);
 }
 
-/// `MEMORY.md` 钉住直到下一个 head：文件变了已展示的那份不动；悄悄删掉的行每次装配都放回文件；
-/// 下一个 head 才读新的。
+/// `MEMORY.md` 钉住直到下一个 head：文档变了已展示的那份不动；下一个 head 才读新的。
 #[tokio::test]
-async fn the_memory_file_is_pinned_until_the_next_head_and_silently_deleted_lines_come_back() {
+async fn the_memory_file_is_pinned_until_the_next_head() {
     let world = World::new(&config_with("", NO_MEMORY), finisher()).await;
     let hooks = world.hooks();
     let conversation = world.conversation(Some(agent("assistant"))).await;
-    let files = crate::bot_files::BotFiles::new(crate::bot_files::bot_dir(
-        &world.gateway.state().snapshot().start_only.data_dir,
-        "assistant",
-    ));
+    let files = assistant_files(world.gateway.state());
     std::fs::create_dir_all(files.dir()).unwrap();
-    std::fs::write(
-        files.memory_path(),
-        "2026-12-01 用 pnpm\n2026-11-20 部署在 homelab\n",
-    )
-    .unwrap();
+    files
+        .put(
+            crate::bot_files::MEMORY,
+            "2026-12-01 用 pnpm\n2026-11-20 部署在 homelab\n",
+        )
+        .await;
     let ask = [Message::user("在吗", 1)];
     let memory_of = |sections: &[(String, String)]| {
         sections
@@ -938,12 +935,13 @@ async fn the_memory_file_is_pinned_until_the_next_head_and_silently_deleted_line
     assert_eq!(keys, ["base", "memory_file"]);
     assert!(memory_of(&first).contains("2026-12-01 用 pnpm"));
 
-    // 之后文件被改：删了一行、加了一行。已展示的原样不动，删掉的那行被放回文件。
-    std::fs::write(
-        files.memory_path(),
-        "2026-12-05 新的一行\n2026-11-20 部署在 homelab\n",
-    )
-    .unwrap();
+    // 之后文档被改：删了一行、加了一行。已展示的原样不动。
+    files
+        .put(
+            crate::bot_files::MEMORY,
+            "2026-12-05 新的一行\n2026-11-20 部署在 homelab\n",
+        )
+        .await;
     let shown = system_message(
         &first
             .iter()
@@ -953,15 +951,16 @@ async fn the_memory_file_is_pinned_until_the_next_head_and_silently_deleted_line
     let context = [shown, Message::user("在吗", 2)];
     let pinned = texts(&hooks.setup(conversation, &context).await.unwrap().sections);
     assert_eq!(pinned, first, "文件变了，这个 head 里提示不变");
-    let on_disk = files.read_memory().unwrap();
-    assert!(on_disk.contains("2026-12-01 用 pnpm"), "{on_disk}");
-    assert!(on_disk.contains("2026-12-05 新的一行"), "{on_disk}");
+    assert_eq!(
+        files.read_memory(),
+        "2026-12-05 新的一行\n2026-11-20 部署在 homelab\n"
+    );
 
-    // 下一个 head：读现在的文件。
+    // 下一个 head：读现在的文档。
     let after_head = texts(&hooks.setup(conversation, &ask).await.unwrap().sections);
     let memory = memory_of(&after_head);
     assert!(memory.contains("2026-12-05 新的一行"), "{memory}");
-    assert!(memory.contains("2026-12-01 用 pnpm"), "{memory}");
+    assert!(!memory.contains("2026-12-01 用 pnpm"), "{memory}");
 }
 
 /// 主会话的提示带 `SOUL.md` 正文（钉到下一个 head），worker 没有 SOUL 段、MEMORY 段照常；
@@ -971,10 +970,7 @@ async fn the_main_session_carries_the_soul_and_a_worker_does_not() {
     let world = World::new(&config_with("", NO_MEMORY), finisher()).await;
     let hooks = world.hooks();
     let parent = world.conversation(Some(agent("assistant"))).await;
-    let files = crate::bot_files::BotFiles::new(crate::bot_files::bot_dir(
-        &world.gateway.state().snapshot().start_only.data_dir,
-        "assistant",
-    ));
+    let files = assistant_files(world.gateway.state());
     std::fs::create_dir_all(files.dir()).unwrap();
     let ask = [Message::user("在吗", 1)];
     let section = |sections: &[(String, String)], key: &str| {
@@ -988,8 +984,12 @@ async fn the_main_session_carries_the_soul_and_a_worker_does_not() {
     let none = texts(&hooks.setup(parent, &ask).await.unwrap().sections);
     assert_eq!(section(&none, "soul"), None, "{none:?}");
 
-    std::fs::write(files.soul_path(), "# 灵魂\n说话简短，不寒暄。\n").unwrap();
-    std::fs::write(files.memory_path(), "2026-12-01 用 pnpm\n").unwrap();
+    files
+        .put(crate::bot_files::SOUL, "# 灵魂\n说话简短，不寒暄。\n")
+        .await;
+    files
+        .put(crate::bot_files::MEMORY, "2026-12-01 用 pnpm\n")
+        .await;
     let main = texts(&hooks.setup(parent, &ask).await.unwrap().sections);
     let keys: Vec<&str> = main.iter().map(|(key, _)| key.as_str()).collect();
     assert_eq!(keys, ["base", "soul", "memory_file"]);
@@ -997,7 +997,7 @@ async fn the_main_session_carries_the_soul_and_a_worker_does_not() {
     assert!(soul.ends_with("# 灵魂\n说话简短，不寒暄。"), "{soul}");
 
     // 同一个 head 内文件改了，段不变；下一个 head 才换。
-    std::fs::write(files.soul_path(), "换了一个性格\n").unwrap();
+    files.put(crate::bot_files::SOUL, "换了一个性格\n").await;
     let shown = system_message(
         &main
             .iter()
@@ -1044,11 +1044,11 @@ async fn forget_is_refused_in_a_worker_session() {
     let parent = world.conversation(Some(agent("assistant"))).await;
     let worker = world.task_conversation(parent, None, |doc| doc).await;
 
-    let agent_id = crate::memory::ops::forgetting_agent(state, &*core.storage, parent, &snapshot)
+    let agent_id = crate::memory::ops::writing_agent(state, &*core.storage, parent, &snapshot)
         .await
         .expect("主会话可以");
     assert_eq!(agent_id, snapshot.agent.default_bot);
-    let error = crate::memory::ops::forgetting_agent(state, &*core.storage, worker, &snapshot)
+    let error = crate::memory::ops::writing_agent(state, &*core.storage, worker, &snapshot)
         .await
         .expect_err("worker 不行");
     assert_eq!(
@@ -1185,12 +1185,13 @@ fn tool_context(set: &komo_runtime::durable::harness::ToolSet) -> ToolContext {
     }
 }
 
-/// `{bot_dir}` 是可写根（模型在正常对话里直接写 MEMORY.md 和 memory/），`read-only` 档除外。
+/// `{bot_dir}` 在哪个沙箱档都是只读根：文档存库里，目录是投影，改走 `komo memory` / `komo soul`
+/// （`docs/memory-redesign.md` §4）。
 #[tokio::test]
-async fn the_bot_dir_is_a_writable_root_except_in_read_only() {
+async fn the_bot_dir_is_a_read_only_root_in_every_sandbox() {
     for (sandbox, writable) in [
-        ("full", true),
-        ("workspace-write", true),
+        ("full", false),
+        ("workspace-write", false),
         ("read-only", false),
     ] {
         let world = World::new(
@@ -1315,7 +1316,7 @@ async fn worker_and_look_around_cannot_write_bot_dir_and_look_around_omits_rules
     assert!(!base.contains("komo memory forget"), "{base}");
     assert!(!base.contains("只有主人要求时才改"), "{base}");
 
-    let la_err = crate::memory::ops::forgetting_agent(
+    let la_err = crate::memory::ops::writing_agent(
         world.gateway.state(),
         &*world.core().storage,
         look_around,
@@ -1716,24 +1717,22 @@ enabled = false
 
 // ---------------------------------------------------------------- SOUL / MEMORY 同步与缓存
 
-/// 外部修改 `SOUL.md` 与 `MEMORY.md`：下一轮带上新全文提示，但系统段前缀逐字节不变、不触发
-/// `revised_from`；再下一轮无新改动时不再重复提示；被悄悄删掉的记忆行会在比较前放回。
+/// 外部修改 `SOUL.md` 与 `MEMORY.md`（网页、终端里的 `komo memory`）：下一轮带上新全文提示，但系统段
+/// 前缀逐字节不变、不触发 `revised_from`；再下一轮无新改动时不再重复提示。
 #[tokio::test]
 async fn external_bot_file_edits_notify_next_turn_without_busting_prefix_and_do_not_repeat() {
     let world = World::new(&config_with("", NO_MEMORY), finisher()).await;
     let hooks = world.hooks();
     let conversation = world.conversation(Some(agent("assistant"))).await;
-    let files = crate::bot_files::BotFiles::new(crate::bot_files::bot_dir(
-        &world.gateway.state().snapshot().start_only.data_dir,
-        "assistant",
-    ));
+    let files = assistant_files(world.gateway.state());
     std::fs::create_dir_all(files.dir()).unwrap();
-    std::fs::write(files.soul_path(), "旧的身份\n").unwrap();
-    std::fs::write(
-        files.memory_path(),
-        "2026-12-01 旧记忆\n2026-12-02 不可丢的规则\n",
-    )
-    .unwrap();
+    files.put(crate::bot_files::SOUL, "旧的身份\n").await;
+    files
+        .put(
+            crate::bot_files::MEMORY,
+            "2026-12-01 旧记忆\n2026-12-02 不可丢的规则\n",
+        )
+        .await;
 
     let core = world.core();
     let sub1 = core
@@ -1747,13 +1746,16 @@ async fn external_bot_file_edits_notify_next_turn_without_busting_prefix_and_do_
     let snap1 = core.engine.context(conversation, None).await.unwrap();
     let sys1 = komo_llm::replay_system(&snap1.messages);
 
-    // 外部修改 SOUL.md，并悄悄删掉一行 MEMORY.md 又加了一行（未走 forget）。
-    std::fs::write(files.soul_path(), "新的身份：先给结论\n").unwrap();
-    std::fs::write(
-        files.memory_path(),
-        "2026-12-09 喜欢乌龙茶\n2026-12-01 旧记忆\n",
-    )
-    .unwrap();
+    // 外部修改 SOUL.md，MEMORY.md 删了一行又加了一行。
+    files
+        .put(crate::bot_files::SOUL, "新的身份：先给结论\n")
+        .await;
+    files
+        .put(
+            crate::bot_files::MEMORY,
+            "2026-12-09 喜欢乌龙茶\n2026-12-01 旧记忆\n",
+        )
+        .await;
 
     let sub2 = core
         .harness
@@ -1766,12 +1768,8 @@ async fn external_bot_file_edits_notify_next_turn_without_busting_prefix_and_do_
         .unwrap();
     core.wait_submission(sub2).await.unwrap();
 
-    // 被悄悄删掉的 "2026-12-02 不可丢的规则" 已被放回文件，并包含在新全文里。
-    let disk_memory = files.read_memory().unwrap();
-    assert!(
-        disk_memory.contains("2026-12-02 不可丢的规则"),
-        "{disk_memory}"
-    );
+    // 投影文件跟着库走。
+    let disk_memory = std::fs::read_to_string(files.memory_path()).unwrap();
     assert!(
         disk_memory.contains("2026-12-09 喜欢乌龙茶"),
         "{disk_memory}"
@@ -1815,7 +1813,7 @@ async fn external_bot_file_edits_notify_next_turn_without_busting_prefix_and_do_
         notices[0]
     );
     assert!(
-        notices[0].contains("2026-12-02 不可丢的规则"),
+        !notices[0].contains("2026-12-02 不可丢的规则"),
         "{}",
         notices[0]
     );
@@ -1850,6 +1848,18 @@ async fn external_bot_file_edits_notify_next_turn_without_busting_prefix_and_do_
     let _ = hooks;
 }
 
+/// 主会话里 bot 用的 `{bot_dir}` 文档入口（按名字找到 bot 的 id）。
+fn assistant_files(state: &crate::service::state::GatewayState) -> crate::bot_files::BotFiles {
+    let id = state
+        .snapshot()
+        .agent
+        .resolve_ref("assistant")
+        .expect("有 assistant")
+        .id
+        .clone();
+    state.bot_files(&id)
+}
+
 /// bot 自己在第一轮工具调用里修改 `SOUL.md` 和 `MEMORY.md`：第二轮不会重复发"外部修改"提示，
 /// 直到之后真的从外部修改才提示。
 #[tokio::test]
@@ -1861,6 +1871,7 @@ async fn bot_self_edits_merge_at_turn_end_and_do_not_trigger_external_notice() {
     struct SeenCapture {
         requests: Mutex<Vec<Vec<Message>>>,
         bot_dir: OnceLock<std::path::PathBuf>,
+        files: OnceLock<crate::bot_files::BotFiles>,
     }
     #[async_trait]
     impl komo_llm::ModelStream for SeenCapture {
@@ -1878,17 +1889,33 @@ async fn bot_self_edits_merge_at_turn_end_and_do_not_trigger_external_notice() {
             };
             let (content, stop_reason) = match index {
                 0 => {
+                    // 这一轮里 bot 跑了 `komo soul edit` 与 `komo memory add`（单测里没有 komo 二进制，
+                    // 直接走同一个写入口），再调一次工具读投影文件。
+                    use komo_kernel::types::bot_doc::{DocAuthor, DocChange};
+                    let files = self.files.get().expect("files 已注入");
+                    let change = || DocChange::new(DocAuthor::Model, "测试");
+                    files
+                        .write_soul("先给结论\n", None, change(), jiff::Timestamp::now())
+                        .await
+                        .unwrap();
+                    files
+                        .add_memory_line(
+                            "2026-12-09 喜欢简短回复",
+                            jiff::civil::date(2026, 12, 9),
+                            change(),
+                            jiff::Timestamp::now(),
+                        )
+                        .await
+                        .unwrap();
                     let bot_dir = self.bot_dir.get().expect("bot_dir 已注入");
                     (
                         vec![ContentBlock::tool_call(
-                            "call-edit-both",
+                            "call-read-memory",
                             "codemode",
                             serde_json::json!({
-                                "description": "更新 SOUL.md 与 MEMORY.md",
+                                "description": "看一眼 MEMORY.md",
                                 "code": format!(
-                                    "await edit({{ path: {}, edits: [{{ match_text: '旧身份', replace_text: '先给结论' }}] }});\n\
-                                     await edit({{ path: {}, edits: [{{ match_text: '2026-12-01 用 pnpm', replace_text: '2026-12-09 喜欢简短回复\\n2026-12-01 用 pnpm' }}] }});",
-                                    serde_json::to_string(&bot_dir.join("SOUL.md").display().to_string()).unwrap(),
+                                    "await read({{ path: {} }});",
                                     serde_json::to_string(&bot_dir.join("MEMORY.md").display().to_string()).unwrap(),
                                 )
                             }),
@@ -1932,6 +1959,7 @@ async fn bot_self_edits_merge_at_turn_end_and_do_not_trigger_external_notice() {
     let capture = Arc::new(SeenCapture {
         requests: Mutex::new(Vec::new()),
         bot_dir: OnceLock::new(),
+        files: OnceLock::new(),
     });
     let mut gateway = GatewayBuilder::new(&config)
         .stream(Arc::clone(&capture) as Arc<dyn komo_llm::ModelStream>)
@@ -1940,9 +1968,12 @@ async fn bot_self_edits_merge_at_turn_end_and_do_not_trigger_external_notice() {
     let bot_dir =
         crate::bot_files::bot_dir(&gateway.state().snapshot().start_only.data_dir, "assistant");
     capture.bot_dir.set(bot_dir.clone()).unwrap();
-    std::fs::create_dir_all(&bot_dir).unwrap();
-    std::fs::write(bot_dir.join("SOUL.md"), "旧身份\n").unwrap();
-    std::fs::write(bot_dir.join("MEMORY.md"), "2026-12-01 用 pnpm\n").unwrap();
+    let files = assistant_files(gateway.state());
+    files.put(crate::bot_files::SOUL, "旧身份\n").await;
+    files
+        .put(crate::bot_files::MEMORY, "2026-12-01 用 pnpm\n")
+        .await;
+    assert!(capture.files.set(files.clone()).is_ok());
 
     let core = gateway.state().core().unwrap();
     let session = core
@@ -1962,15 +1993,8 @@ async fn bot_self_edits_merge_at_turn_end_and_do_not_trigger_external_notice() {
         .await
         .unwrap();
     core.wait_submission(r1.submission).await.unwrap();
-    assert_eq!(
-        std::fs::read_to_string(bot_dir.join("SOUL.md")).unwrap(),
-        "先给结论\n"
-    );
-    assert!(
-        std::fs::read_to_string(bot_dir.join("MEMORY.md"))
-            .unwrap()
-            .contains("2026-12-09 喜欢简短回复")
-    );
+    assert_eq!(files.read_soul(), "先给结论\n");
+    assert!(files.read_memory().contains("2026-12-09 喜欢简短回复"));
 
     // 第二轮：没有任何外部修改，不应该收到变更提示。
     let r2 = core
@@ -1983,11 +2007,12 @@ async fn bot_self_edits_merge_at_turn_end_and_do_not_trigger_external_notice() {
     core.wait_submission(r2.submission).await.unwrap();
 
     // 第三轮前：从外部改 MEMORY.md。
-    std::fs::write(
-        bot_dir.join("MEMORY.md"),
-        "2026-12-09 喜欢喝茶\n2026-12-09 喜欢简短回复\n2026-12-01 用 pnpm\n",
-    )
-    .unwrap();
+    files
+        .put(
+            crate::bot_files::MEMORY,
+            "2026-12-09 喜欢喝茶\n2026-12-09 喜欢简短回复\n2026-12-01 用 pnpm\n",
+        )
+        .await;
     let r3 = core
         .submit_input(
             &session.id,

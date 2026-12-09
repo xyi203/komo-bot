@@ -1262,6 +1262,49 @@ pub struct MemoryForgetRequest {
     pub agent: Option<String>,
 }
 
+/// `POST /v1/memory/edit`：改 bot 的文档（`docs/memory-redesign.md` §5.1）。谁能改什么由 Gateway 按调用会话定（§5.2）；
+/// 在 Run 里调的（带 `session` 与 `run`）按这个会话的 bot，终端里用 `agent`，不给就是默认 bot。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryEditRequest {
+    pub op: MemoryEditOp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<RunId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MemoryEditOp {
+    /// 加一行到 `MEMORY.md` 顶部。
+    Add { text: String },
+    /// 逐字匹配的旧行换成新行，旧行进 `memory/archive.md`。
+    Replace { old: String, new: String },
+    /// 整份写一份主题文档 `memory/<topic>.md`。
+    Write { topic: String, text: String },
+    /// 整份换掉 `SOUL.md`。
+    Soul { text: String },
+}
+
+/// `POST /v1/memory/read`：读 bot 的文档。不给 `topic` 回 `MEMORY.md` 全文与主题列表；`archive` 读 `memory/archive.md`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryReadRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<String>,
+    #[serde(default)]
+    pub archive: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<RunId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+}
+
 /// `POST /v1/agents/tidy-up`：开 / 关一个 Agent 的 Tidy-up（`komo tidy-up set`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

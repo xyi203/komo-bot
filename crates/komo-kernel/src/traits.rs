@@ -472,6 +472,29 @@ pub trait SuggestionRepo: Send + Sync {
     ) -> Result<Suggestion, RepoError>;
 }
 
+/// bot 文档（`docs/memory-redesign.md` §4）：一次保存整份写、留一版修订，多份文档同一个事务。
+#[async_trait]
+pub trait BotDocRepo: Send + Sync {
+    /// 全部文档（Gateway 启动时装进缓存）。
+    async fn all(&self) -> Result<Vec<crate::types::bot_doc::BotDoc>, RepoError>;
+
+    /// 一次保存：每份写入各升一个 revision、各记一版修订，全成或全不成。任何一份的
+    /// `expected` 不符就 [`RepoError::VersionConflict`]，什么都不写。内容没变的那份跳过。
+    async fn save(
+        &self,
+        writes: Vec<crate::types::bot_doc::DocWrite>,
+        change: crate::types::bot_doc::DocChange,
+        now: Timestamp,
+    ) -> Result<Vec<crate::types::bot_doc::BotDoc>, RepoError>;
+
+    /// 一份文档的修订，新的在前；`limit` 封顶。
+    async fn revisions(
+        &self,
+        key: &crate::types::bot_doc::DocKey,
+        limit: usize,
+    ) -> Result<Vec<crate::types::bot_doc::DocRevision>, RepoError>;
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SuggestionAddOutcome {
     Created(Suggestion),
@@ -525,6 +548,7 @@ mod tests {
         assert_object_safe::<dyn CronRepo>();
         assert_object_safe::<dyn ItemRepo>();
         assert_object_safe::<dyn SuggestionRepo>();
+        assert_object_safe::<dyn BotDocRepo>();
         assert_object_safe::<dyn LlmClient>();
         assert_object_safe::<dyn TurnDriver>();
         assert_object_safe::<dyn Tool>();

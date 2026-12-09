@@ -728,6 +728,20 @@ impl KomoClient {
         self.post("/v1/memory/forget", request).await
     }
 
+    pub async fn memory_edit(
+        &self,
+        request: &komo_kernel::protocol::http::MemoryEditRequest,
+    ) -> ClientResult<CommandReply> {
+        self.post("/v1/memory/edit", request).await
+    }
+
+    pub async fn memory_read(
+        &self,
+        request: &komo_kernel::protocol::http::MemoryReadRequest,
+    ) -> ClientResult<CommandReply> {
+        self.post("/v1/memory/read", request).await
+    }
+
     pub async fn tidy_up_set(&self, request: &TidyUpSetRequest) -> ClientResult<CommandReply> {
         self.post("/v1/tidy-up", request).await
     }

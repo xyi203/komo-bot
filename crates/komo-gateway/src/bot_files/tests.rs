@@ -1,171 +1,309 @@
+use std::sync::Arc;
+
 use jiff::civil::date;
+use komo_kernel::types::bot_doc::DocAuthor;
+use komo_store::{Db, TursoBotDocRepo};
 
 use super::tidy::{self, Material};
 use super::*;
 
 const DAY: Date = date(2026, 12, 5);
+const BOT: &str = "bot-main";
 
-fn files() -> (tempfile::TempDir, BotFiles) {
+async fn docs() -> Arc<BotDocs> {
+    let repo = Arc::new(TursoBotDocRepo::new(Db::open_memory().await.unwrap()));
+    Arc::new(BotDocs::load(repo).await.unwrap())
+}
+
+async fn files() -> (tempfile::TempDir, BotFiles) {
     let dir = tempfile::tempdir().unwrap();
-    let files = BotFiles::new(dir.path().join("agents").join("main"));
+    let files = BotFiles::new(docs().await, BOT, dir.path().join("bots").join("main"));
     (dir, files)
 }
 
-fn write_memory(files: &BotFiles, text: &str) {
-    atomic_write(&files.memory_path(), text).unwrap();
+fn now() -> Timestamp {
+    Timestamp::now()
+}
+
+fn by(author: DocAuthor) -> DocChange {
+    DocChange::new(author, "测试")
+}
+
+async fn write_memory(files: &BotFiles, text: &str) {
+    files.put(MEMORY, text).await;
 }
 
 fn read(path: PathBuf) -> String {
     fs::read_to_string(path).unwrap_or_default()
 }
 
-// ---------------------------------------------------------------- 放回、forget、journal
-
-#[test]
-fn a_line_deleted_by_other_means_is_put_back_at_the_next_assembly() {
-    let (_dir, files) = files();
-    write_memory(
-        &files,
-        "# 记忆\n2026-12-01 喜欢简短的回复\n2026-11-20 部署在 homelab\n",
-    );
-    assert!(files.restore_missing().unwrap().is_empty());
-
-    write_memory(&files, "# 记忆\n2026-11-20 部署在 homelab\n");
-    let restored = files.restore_missing().unwrap();
-
-    assert_eq!(restored, ["2026-12-01 喜欢简短的回复"]);
-    assert_eq!(
-        files.read_memory().unwrap(),
-        "# 记忆\n2026-12-01 喜欢简短的回复\n2026-11-20 部署在 homelab\n",
-        "放回在标题之后、第一行之前"
-    );
-    assert!(
-        files.restore_missing().unwrap().is_empty(),
-        "放回之后再装配不重复放"
-    );
+/// 投影文件去掉说明行之后的正文。
+fn projected(path: PathBuf) -> String {
+    strip_header(&read(path))
 }
 
-#[test]
-fn forget_moves_the_exact_line_to_the_archive_and_it_is_not_put_back() {
-    let (_dir, files) = files();
-    write_memory(&files, "2026-12-01 用 pnpm\n2026-11-20 部署在 homelab\n");
-    files.restore_missing().unwrap();
+// ---------------------------------------------------------------- 行操作、版本与投影
 
-    let moved = files.forget("2026-12-01 用 pnpm", DAY).unwrap();
+#[tokio::test]
+async fn forget_moves_the_exact_line_to_the_archive_in_one_save() {
+    let (_dir, files) = files().await;
+    write_memory(&files, "2026-12-01 用 pnpm\n2026-11-20 部署在 homelab\n").await;
 
-    assert_eq!(moved, 1);
-    assert_eq!(files.read_memory().unwrap(), "2026-11-20 部署在 homelab\n");
-    assert_eq!(
-        read(files.archive_path()),
-        "[2026-12-05 forget] 2026-12-01 用 pnpm\n"
-    );
-    assert!(files.restore_missing().unwrap().is_empty());
-    assert_eq!(files.read_memory().unwrap(), "2026-11-20 部署在 homelab\n");
-}
-
-#[test]
-fn replacing_a_line_archives_the_old_one_and_the_new_one_stays_in_place_and_nothing_is_put_back() {
-    let (_dir, files) = files();
-    write_memory(
-        &files,
-        "# 记忆\n2026-12-01 喜欢简短的回复\n2026-11-20 部署在 homelab\n",
-    );
-    files.restore_missing().unwrap();
-
-    files
-        .replace_memory_line(
-            "2026-12-01 喜欢简短的回复",
-            "2026-12-06 喜欢详细的回复",
-            DAY,
-        )
+    let moved = files
+        .forget("2026-12-01 用 pnpm", DAY, by(DocAuthor::Model), now())
+        .await
         .unwrap();
 
+    assert_eq!(moved, 1);
+    assert_eq!(files.read_memory(), "2026-11-20 部署在 homelab\n");
     assert_eq!(
-        files.read_memory().unwrap(),
-        "# 记忆\n2026-12-06 喜欢详细的回复\n2026-11-20 部署在 homelab\n"
+        files.read_archive(),
+        "[2026-12-05 forget] 2026-12-01 用 pnpm\n"
+    );
+    assert_eq!(files.revision(MEMORY), 2);
+    assert_eq!(files.revision(ARCHIVE), 1);
+    assert_eq!(
+        projected(files.memory_path()),
+        "2026-11-20 部署在 homelab\n"
+    );
+    assert!(read(files.memory_path()).starts_with(PROJECTION_HEADER));
+}
+
+#[tokio::test]
+async fn replacing_a_line_archives_the_old_one_and_writes_the_new_one_in_place() {
+    let (_dir, files) = files().await;
+    write_memory(
+        &files,
+        "# 记忆\n- 2026-12-01 喜欢简短的回复\n- 2026-11-20 部署在 homelab\n",
+    )
+    .await;
+
+    let line = files
+        .replace_memory_line(
+            "- 2026-12-01 喜欢简短的回复",
+            "喜欢详细的回复",
+            DAY,
+            by(DocAuthor::Model),
+            now(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(line, "- 2026-12-05 喜欢详细的回复", "没写日期补今天");
+    assert_eq!(
+        files.read_memory(),
+        "# 记忆\n- 2026-12-05 喜欢详细的回复\n- 2026-11-20 部署在 homelab\n"
     );
     assert_eq!(
-        read(files.archive_path()),
-        "[2026-12-05 replace] 2026-12-01 喜欢简短的回复\n"
-    );
-    assert!(
-        files.restore_missing().unwrap().is_empty(),
-        "旧行在 archive 里，不放回"
+        files.read_archive(),
+        "[2026-12-05 replace] - 2026-12-01 喜欢简短的回复\n"
     );
 }
 
-#[test]
-fn replacing_or_adding_refuses_empty_multi_line_and_missing_lines() {
-    let (_dir, files) = files();
-    write_memory(&files, "# 记忆\n2026-11-20 部署在 homelab\n");
-    assert_eq!(files.add_memory_line("  "), Err(ForgetError::Empty));
+#[tokio::test]
+async fn replacing_or_adding_refuses_empty_multi_line_and_missing_lines() {
+    let (_dir, files) = files().await;
+    write_memory(&files, "# 记忆\n2026-11-20 部署在 homelab\n").await;
+    let change = || by(DocAuthor::Model);
+    assert_eq!(
+        files.add_memory_line("  ", DAY, change(), now()).await,
+        Err(DocError::Empty)
+    );
     assert!(matches!(
-        files.add_memory_line("a\nb"),
-        Err(ForgetError::Io(_))
+        files.add_memory_line("a\nb", DAY, change(), now()).await,
+        Err(DocError::Invalid(_))
     ));
     assert!(matches!(
-        files.replace_memory_line("没有这一行", "新的", DAY),
-        Err(ForgetError::NotFound(_))
+        files
+            .replace_memory_line("没有这一行", "新的", DAY, change(), now())
+            .await,
+        Err(DocError::NotFound(_))
     ));
+    assert_eq!(files.read_memory(), "# 记忆\n2026-11-20 部署在 homelab\n");
+    assert_eq!(files.revision(MEMORY), 1, "失败的操作不存新版");
+    assert_eq!(files.revision(ARCHIVE), 0);
+}
+
+#[tokio::test]
+async fn adding_a_line_puts_it_after_the_headings_with_a_date_once() {
+    let (_dir, files) = files().await;
+    write_memory(&files, "# 记忆\n- 2026-11-20 部署在 homelab").await;
+    let added = files
+        .add_memory_line("喜欢茶", DAY, by(DocAuthor::Model), now())
+        .await
+        .unwrap();
+    assert_eq!(added.as_deref(), Some("- 2026-12-05 喜欢茶"));
+    let again = files
+        .add_memory_line("- 2026-12-06 喜欢茶", DAY, by(DocAuthor::Model), now())
+        .await
+        .unwrap();
+    assert_eq!(again, None, "同一句换了日期也算已经有了");
     assert_eq!(
-        files.read_memory().unwrap(),
-        "# 记忆\n2026-11-20 部署在 homelab\n"
+        files.read_memory(),
+        "# 记忆\n- 2026-12-05 喜欢茶\n- 2026-11-20 部署在 homelab\n"
     );
-    assert!(!files.archive_path().exists());
 }
 
-#[test]
-fn adding_a_line_appends_it_once() {
-    let (_dir, files) = files();
-    write_memory(&files, "# 记忆\n2026-11-20 部署在 homelab");
-    files.add_memory_line("2026-12-06 喜欢茶").unwrap();
-    files.add_memory_line("2026-12-06 喜欢茶").unwrap();
+#[tokio::test]
+async fn every_save_keeps_a_revision_with_who_and_why() {
+    let (_dir, files) = files().await;
+    files
+        .add_memory_line(
+            "用 pnpm",
+            DAY,
+            DocChange::new(DocAuthor::Model, "记一行"),
+            now(),
+        )
+        .await
+        .unwrap();
+    files
+        .forget(
+            "- 2026-12-05 用 pnpm",
+            DAY,
+            DocChange::new(DocAuthor::Owner, "忘掉一行"),
+            now(),
+        )
+        .await
+        .unwrap();
+    let revisions = files
+        .docs
+        .repo()
+        .revisions(&DocKey::bot(BOT, MEMORY), 10)
+        .await
+        .unwrap();
+    let seen: Vec<_> = revisions
+        .iter()
+        .map(|r| (r.revision, r.change.author, r.change.reason.as_str()))
+        .collect();
     assert_eq!(
-        files.read_memory().unwrap(),
-        "# 记忆\n2026-11-20 部署在 homelab\n2026-12-06 喜欢茶\n"
+        seen,
+        [
+            (2, DocAuthor::Owner, "忘掉一行"),
+            (1, DocAuthor::Model, "记一行")
+        ]
     );
 }
 
-#[test]
-fn soul_is_written_whole_and_read_back_empty_when_missing() {
-    let (_dir, files) = files();
-    assert_eq!(files.read_soul().unwrap(), "");
-    files.write_soul("我是管账的。\n\n").unwrap();
-    assert_eq!(files.read_soul().unwrap(), "我是管账的。\n");
-}
-
-#[test]
-fn forgetting_a_line_that_is_not_there_says_to_cat_the_file_first() {
-    let (_dir, files) = files();
-    write_memory(&files, "2026-12-01 用 pnpm\n");
-
-    let error = files.forget("2026-12-01 用 npm", DAY).unwrap_err();
-
-    assert!(
-        error
-            .to_string()
-            .contains(&format!("cat {}/MEMORY.md", files.dir().display())),
-        "{error}"
+#[tokio::test]
+async fn soul_is_written_whole_and_a_stale_expected_revision_is_a_conflict() {
+    let (_dir, files) = files().await;
+    assert_eq!(files.read_soul(), "");
+    files
+        .write_soul("我是管账的。\n\n", None, by(DocAuthor::Owner), now())
+        .await
+        .unwrap();
+    assert_eq!(files.read_soul(), "我是管账的。\n");
+    assert_eq!(
+        files
+            .write_soul("别的", Some(0), by(DocAuthor::Owner), now())
+            .await,
+        Err(DocError::Conflict)
     );
-    assert_eq!(files.forget("  ", DAY).unwrap_err(), ForgetError::Empty);
-    assert_eq!(files.read_memory().unwrap(), "2026-12-01 用 pnpm\n");
+    assert_eq!(files.read_soul(), "我是管账的。\n");
 }
 
-#[test]
-fn a_line_moved_to_a_topic_file_by_hand_is_not_put_back() {
-    let (_dir, files) = files();
-    write_memory(&files, "2026-12-01 用 pnpm\n2026-11-20 部署在 homelab\n");
-    files.restore_missing().unwrap();
+#[tokio::test]
+async fn forgetting_a_line_that_is_not_there_says_how_to_copy_it() {
+    let (_dir, files) = files().await;
+    write_memory(&files, "2026-12-01 用 pnpm\n").await;
 
-    atomic_write(&files.topic_path("tooling"), "2026-12-01 用 pnpm\n").unwrap();
-    write_memory(&files, "2026-11-20 部署在 homelab\n");
+    let error = files
+        .forget("2026-12-01 用 npm", DAY, by(DocAuthor::Model), now())
+        .await
+        .unwrap_err();
 
-    assert!(files.restore_missing().unwrap().is_empty());
+    assert!(error.to_string().contains("komo memory read"), "{error}");
+    assert_eq!(
+        files.forget("  ", DAY, by(DocAuthor::Model), now()).await,
+        Err(DocError::Empty)
+    );
+    assert_eq!(files.read_memory(), "2026-12-01 用 pnpm\n");
 }
 
-#[test]
-fn closing_an_item_appends_one_line_to_the_months_journal() {
-    let (_dir, files) = files();
+#[tokio::test]
+async fn a_projection_edited_by_hand_is_put_back_and_does_not_change_the_document() {
+    let (_dir, files) = files().await;
+    write_memory(&files, "- 2026-12-01 用 pnpm\n").await;
+    atomic_write(&files.memory_path(), "随手改的\n").unwrap();
+    fs::remove_file(files.dir().join(SOUL)).ok();
+
+    assert_eq!(files.read_memory(), "- 2026-12-01 用 pnpm\n", "库为准");
+    assert_eq!(files.project(), 1);
+    assert_eq!(projected(files.memory_path()), "- 2026-12-01 用 pnpm\n");
+    assert_eq!(files.project(), 0, "校回之后不再写");
+}
+
+#[tokio::test]
+async fn topics_are_written_whole_listed_and_reserved_names_refused() {
+    let (_dir, files) = files().await;
+    files
+        .write_topic("tooling", "# 工具\n- 用 uv\n", by(DocAuthor::Model), now())
+        .await
+        .unwrap();
+    for bad in ["archive", "journal", "a/b", ".seen", ""] {
+        assert!(
+            files
+                .write_topic(bad, "x", by(DocAuthor::Model), now())
+                .await
+                .is_err(),
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        files.topics(),
+        [("tooling".to_owned(), "# 工具\n- 用 uv\n".to_owned())]
+    );
+    assert_eq!(files.topic("tooling").as_deref(), Some("# 工具\n- 用 uv\n"));
+    assert_eq!(projected(files.topic_path("tooling")), "# 工具\n- 用 uv\n");
+}
+
+#[tokio::test]
+async fn legacy_files_are_imported_once_with_a_backup_and_the_seen_file_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let bot_dir = dir.path().join("bots").join("main");
+    atomic_write(&bot_dir.join(SOUL), "我是管账的。\n").unwrap();
+    atomic_write(&bot_dir.join(MEMORY), "2026-12-01 用 pnpm\n").unwrap();
+    atomic_write(&bot_dir.join(ARCHIVE), "[2026-11-01 forget] 旧的\n").unwrap();
+    atomic_write(&bot_dir.join("memory/tooling.md"), "# 工具\n").unwrap();
+    atomic_write(&bot_dir.join("memory/.seen"), "x\n").unwrap();
+    atomic_write(
+        &bot_dir.join("memory/journal/2026-12.md"),
+        "2026-12-01 i-1 done\n",
+    )
+    .unwrap();
+    let docs = docs().await;
+
+    assert_eq!(
+        docs.import_legacy(BOT, &bot_dir, DAY, now()).await.unwrap(),
+        4
+    );
+    assert_eq!(
+        docs.import_legacy(BOT, &bot_dir, DAY, now()).await.unwrap(),
+        0,
+        "进过库的不再导"
+    );
+
+    let files = BotFiles::new(docs, BOT, bot_dir.clone());
+    assert_eq!(files.read_soul(), "我是管账的。\n");
+    assert_eq!(files.read_memory(), "2026-12-01 用 pnpm\n");
+    assert_eq!(files.read_archive(), "[2026-11-01 forget] 旧的\n");
+    assert_eq!(files.topics().len(), 1, "journal 与 .seen 不是文档");
+    assert!(!bot_dir.join("memory/.seen").exists());
+    assert_eq!(
+        read(bot_dir.join(".pre-db-2026-12-05/MEMORY.md")),
+        "2026-12-01 用 pnpm\n"
+    );
+    assert!(read(bot_dir.join(MEMORY)).starts_with(PROJECTION_HEADER));
+    assert_eq!(
+        read(bot_dir.join("memory/journal/2026-12.md")),
+        "2026-12-01 i-1 done\n",
+        "journal 不动"
+    );
+}
+
+#[tokio::test]
+async fn closing_an_item_appends_one_line_to_the_months_journal() {
+    let (_dir, files) = files().await;
 
     files.journal(DAY, "i-3 done 盯 owl 发布").unwrap();
     files
@@ -408,9 +546,9 @@ fn tidy_validates_topic_names_copy_only_and_max_20_filed_per_night() {
     assert!(err.to_string().contains("20"), "{err}");
 }
 
-#[test]
-fn committing_a_tidy_plan_writes_archive_topics_memory_journal_and_restore_does_not_put_back() {
-    let (_dir, files) = files();
+#[tokio::test]
+async fn committing_a_tidy_plan_saves_archive_topics_and_memory_as_one_version() {
+    let (_dir, files) = files().await;
     let memory = memory_of(&[
         "- 2026-12-05 最新的偏好",
         "- 2026-12-04 PR #9 pending",
@@ -419,8 +557,7 @@ fn committing_a_tidy_plan_writes_archive_topics_memory_journal_and_restore_does_
         "- 2026-12-01 另一条",
         "- 2026-11-30 再一条",
     ]);
-    write_memory(&files, &memory);
-    files.restore_missing().unwrap();
+    write_memory(&files, &memory).await;
 
     let reply = "\
 BEGIN MEMORY.md
@@ -441,59 +578,75 @@ END";
 
     assert!(
         files
-            .commit_tidy(&memory, &applied, DAY, &applied.summary())
+            .commit_tidy(&memory, &applied, DAY, &applied.summary(), now())
+            .await
             .unwrap()
     );
     assert_eq!(
-        files.read_memory().unwrap(),
+        files.read_memory(),
         "- 2026-12-05 新增的偏好（主人决定）\n- 2026-12-05 最新的偏好\n- 2026-12-01 另一条\n- 2026-11-30 再一条\n"
     );
-    let archive = read(files.archive_path());
+    let archive = files.read_archive();
     assert!(archive.contains("[2026-12-05 replaced] - 2026-12-02 旧规则"));
     assert!(archive.contains("[2026-12-05 removed] - 2026-12-04 PR #9 pending"));
     assert_eq!(
-        read(files.topic_path("details")),
-        "# 细节主题\n- 2026-12-03 细节 x\n"
+        files.topic("details").as_deref(),
+        Some("# 细节主题\n- 2026-12-03 细节 x\n")
     );
     assert!(read(files.journal_path(DAY)).contains(
         "2026-12-05 tidy-up 记下了 1 条、替换 1 条、下放到 details（1 条）、去掉了 1 条"
     ));
-    assert!(
-        files.restore_missing().unwrap().is_empty(),
-        "进 archive 和主题文件的行不会被误放回"
-    );
+    let latest = files
+        .docs
+        .repo()
+        .revisions(&DocKey::bot(BOT, MEMORY), 1)
+        .await
+        .unwrap();
+    assert_eq!(latest[0].change.author, DocAuthor::TidyUp);
 }
 
-#[test]
-fn a_plan_is_dropped_when_the_file_changed_while_the_model_was_thinking() {
-    let (_dir, files) = files();
+#[tokio::test]
+async fn a_plan_is_dropped_when_memory_changed_while_the_model_was_thinking() {
+    let (_dir, files) = files().await;
     let memory = memory_of(&["2026-12-05 a", "2026-12-04 PR #9 pending", "x", "y"]);
-    write_memory(&files, &memory);
+    write_memory(&files, &memory).await;
     let reply = "BEGIN MEMORY.md\n2026-12-05 a\nx\ny\nEND MEMORY.md";
     let plan = tidy::plan(&memory, reply, DAY).unwrap();
     let applied = tidy::apply(&memory, plan);
-    write_memory(&files, &format!("2026-12-06 新的\n{memory}"));
+    write_memory(&files, &format!("2026-12-06 新的\n{memory}")).await;
 
-    assert!(!files.commit_tidy(&memory, &applied, DAY, "x").unwrap());
-    assert!(files.read_memory().unwrap().starts_with("2026-12-06 新的"));
-    assert_eq!(read(files.archive_path()), "");
+    assert!(
+        !files
+            .commit_tidy(&memory, &applied, DAY, "x", now())
+            .await
+            .unwrap()
+    );
+    assert!(files.read_memory().starts_with("2026-12-06 新的"));
+    assert_eq!(files.read_archive(), "");
 }
 
-#[test]
-fn soul_md_is_never_a_tidy_up_target() {
-    let (_dir, files) = files();
-    atomic_write(&files.dir().join("SOUL.md"), "你是 komo。\n").unwrap();
+#[tokio::test]
+async fn soul_md_is_never_a_tidy_up_target() {
+    let (_dir, files) = files().await;
+    files
+        .write_soul("你是 komo。\n", None, by(DocAuthor::Owner), now())
+        .await
+        .unwrap();
     let memory = memory_of(&[
         "2026-12-05 a",
         "2026-12-04 b",
         "2026-12-03 c",
         "2026-12-02 d",
     ]);
-    write_memory(&files, &memory);
+    write_memory(&files, &memory).await;
     let reply = "BEGIN MEMORY.md\n2026-12-04 b\n2026-12-03 c\n2026-12-02 d\nEND MEMORY.md";
     let plan = tidy::plan(&memory, reply, DAY).unwrap();
     let applied = tidy::apply(&memory, plan);
-    files.commit_tidy(&memory, &applied, DAY, "x").unwrap();
+    files
+        .commit_tidy(&memory, &applied, DAY, "x", now())
+        .await
+        .unwrap();
 
-    assert_eq!(read(files.dir().join("SOUL.md")), "你是 komo。\n");
+    assert_eq!(files.read_soul(), "你是 komo。\n");
+    assert_eq!(files.revision(SOUL), 1);
 }

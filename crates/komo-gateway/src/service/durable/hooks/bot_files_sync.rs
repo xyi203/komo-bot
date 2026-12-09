@@ -1,8 +1,8 @@
 //! `SOUL.md` / `MEMORY.md` 变更检测与同步（[`AgentHooks::context_entries`]）。
 //!
 //! - 不改写已展示的 `komo.system` 前缀，前缀照旧到下一次换 head 才换；
-//! - 在每轮开始前先跑一次 `restore_missing`（不是经 `komo memory forget` 删掉的行放回），
-//!   再把磁盘当前内容与上一轮结束时记下的快照比；
+//! - 在每轮开始前把文档（库为准，`docs/memory-redesign.md` §4）与上一轮结束时记下的快照比，
+//!   顺手把被直接改过的投影文件校回去；
 //! - 外部改了（网页 bot 设置或手工编辑等）时，本轮追加一条 `komoOrigin = "host"` 的提示消息，
 //!   带上新全文；
 //! - bot 自己在本轮工具调用里改的内容，在工具回合之后的下一圈 `prepare` 并进
@@ -26,7 +26,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::setup::Resolved;
-use crate::bot_files::BotFiles;
 use crate::service::durable::background::watch;
 use crate::service::state::GatewayState;
 
@@ -98,18 +97,18 @@ pub(super) async fn entries(
         return Vec::new();
     };
 
-    let snapshot = state.snapshot();
-    let files = BotFiles::new(crate::bot_files::bot_dir_of(&snapshot, &resolved.agent_id));
-    if let Err(error) = files.restore_missing() {
-        tracing::warn!(agent = %resolved.agent_id, %error, "MEMORY.md 没能核对被删的行");
+    let files = state.bot_files(&resolved.agent_id);
+    let fixed = files.project();
+    if fixed > 0 {
+        tracing::info!(agent = %resolved.agent_id, fixed, "投影文件被直接改过，已按库里的写回");
     }
 
     let soul_raw = if resolved.is_task() {
         String::new()
     } else {
-        files.read_soul().unwrap_or_default()
+        files.read_soul()
     };
-    let memory_raw = files.read_memory().unwrap_or_default();
+    let memory_raw = files.read_memory();
     let soul = soul_raw.trim();
     let memory = memory_raw.trim();
     let soul_hash = hash_trimmed(soul);

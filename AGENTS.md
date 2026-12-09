@@ -42,6 +42,7 @@ komo worker start|send|status|list|stop   # 后台 worker：start / send 在 Run
 komo automation create|list|show|remove|run|runs   # 一次性 --after|--at（定时唤醒 wake.fire）与重复 --every|--cron（Cron，独立的 automations 表，--item 可选）；migrate-areas 只读核对领域
 komo intervention list|show|answer
 komo tidy-up set --on|--off  # MEMORY.md 的每日整理（默认开，也列在 automation list 里）；`komo memory forget --fact "<原文>"` 把 MEMORY.md 的一行移进 archive
+komo memory add|replace|forget|read|write · komo soul edit   # bot 的文档（SOUL.md / MEMORY.md / 主题 / archive）存 aux.db，{bot_dir} 下是只读投影；权限按调用会话定（docs/memory-redesign.md §5.2）
 komo memory … | komo item …（原 goal，旧名仍可用；`komo area` 已删，area 并进 automation，`automation migrate-areas` 列出还没定时的旧领域）| komo skills … | komo doctor
 komo update                    # swap the on-disk binary from the GitHub release (§13.6)
 ```

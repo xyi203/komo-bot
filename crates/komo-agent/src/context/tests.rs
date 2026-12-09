@@ -179,20 +179,19 @@ fn the_memory_file_is_a_section_after_project_and_empty_ones_are_skipped() {
         memory.ends_with("2026-12-01 总是用中文回复\n2026-11-20 部署在 homelab"),
         "{memory}"
     );
-    assert!(sections[0].1.contains("保持 /tmp/bot/MEMORY.md 最新"));
-    assert!(sections[0].1.contains("当轮就写进 /tmp/bot/MEMORY.md"));
+    assert!(sections[0].1.contains("/tmp/bot 下是只读投影"));
+    assert!(sections[0].1.contains("当轮就 `komo memory add"));
     assert!(sections[0].1.contains("（主人决定）"));
-    assert!(
-        sections[0]
-            .1
-            .contains("先查 /tmp/bot/memory/ 下的主题文件和 journal 再回答")
-    );
-    assert!(sections[0].1.contains("/tmp/bot/SOUL.md 说明你是谁"));
+    assert!(sections[0].1.contains("komo memory read <主题>"));
+    assert!(sections[0].1.contains("/tmp/bot/memory/journal/"));
+    assert!(sections[0].1.contains("komo soul edit"));
     assert!(sections[0].1.contains("只有主人要求改时才改"));
     assert!(sections[0].1.contains("改完用一句话告诉主人改了什么"));
     assert!(sections[0].1.contains("不存密钥、工作状态"));
     assert!(sections[0].1.contains("只存学到的东西"));
     assert!(sections[0].1.contains("komo memory forget --fact"));
+    assert!(sections[0].1.contains("komo memory replace"));
+    assert!(sections[0].1.contains("komo memory write <主题>"));
 
     for blank in [None, Some(String::new()), Some("  \n".into())] {
         let keys: Vec<String> = system_sections(&ContextInput {

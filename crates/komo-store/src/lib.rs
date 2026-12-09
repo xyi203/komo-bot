@@ -29,6 +29,7 @@ pub use repos::automation::{
     AuxBotRewriteCounts, TursoAutomationRepo, migrate_schedules_into_automations,
     rewrite_bot_ids_in_aux_db,
 };
+pub use repos::bot_document::TursoBotDocRepo;
 pub use repos::item::TursoItemRepo;
 #[cfg(any(test, feature = "test-support"))]
 pub use repos::legacy_memory::seed_legacy_memory;

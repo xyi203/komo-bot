@@ -26,8 +26,8 @@ use serde_json::json;
 use super::super::DurableCore;
 use super::super::chats::say::{Say, SaySource};
 use super::super::sessions::tree::busy_reason;
+use crate::bot_files::BotFiles;
 use crate::bot_files::tidy::{self, Material};
-use crate::bot_files::{BotFiles, bot_dir_of};
 use crate::service::state::GatewayState;
 
 const TICK: Duration = Duration::from_secs(600);
@@ -84,7 +84,7 @@ pub(crate) fn today(state: &GatewayState) -> jiff::civil::Date {
 }
 
 fn files_of(state: &GatewayState, agent: &str) -> BotFiles {
-    BotFiles::new(bot_dir_of(&state.snapshot(), agent))
+    state.bot_files(agent)
 }
 
 /// 内置项在 `automation list` 里的样子：每个开着 Tidy-up 的 bot 一行。
@@ -204,7 +204,7 @@ pub(crate) async fn run_once(
     let mut saved = load_state(&files);
     let now = now_ms(state);
 
-    let memory = files.read_memory().map_err(|e| e.to_string())?;
+    let memory = files.read_memory();
     let hash = ContentHash::of_str(&memory).to_string();
     let talk = talk_since(state, agent, saved.last_run_ms).await?;
     let has_items = memory.lines().any(crate::bot_files::is_item);
@@ -227,8 +227,8 @@ pub(crate) async fn run_once(
     }
 
     let date = today(state);
-    let topics = files.topics().map_err(|e| e.to_string())?;
-    let archive = std::fs::read_to_string(files.archive_path()).unwrap_or_default();
+    let topics = files.topics();
+    let archive = files.read_archive();
     let input = tidy::input(&Material {
         today: date,
         memory: &memory,
@@ -245,8 +245,8 @@ pub(crate) async fn run_once(
         }
     };
 
-    // 校验与应用都对着**现在**的文件：模型想的这段时间里它可能变了。
-    let current = files.read_memory().map_err(|e| e.to_string())?;
+    // 校验与应用都对着**现在**的文档：模型想的这段时间里它可能变了。
+    let current = files.read_memory();
     let plan = match tidy::plan(&current, &reply, date) {
         Ok(plan) => plan,
         Err(error) => {
@@ -270,7 +270,14 @@ pub(crate) async fn run_once(
             "没有要改的".into()
         };
     } else if !files
-        .commit_tidy(&current, &applied, date, &applied.summary())
+        .commit_tidy(
+            &current,
+            &applied,
+            date,
+            &applied.summary(),
+            state.clock.now(),
+        )
+        .await
         .map_err(|e| e.to_string())?
     {
         return Ok("MEMORY.md 在整理期间被改了，这次不应用".into());
@@ -594,7 +601,7 @@ mod tests {
         let llm = FakeLlm::new(vec![vec![text_round(1, &reply)]]);
         let gateway = gateway(Arc::clone(&llm)).await;
         let files = files(&gateway);
-        crate::bot_files::atomic_write(&files.memory_path(), &text).unwrap();
+        files.put(crate::bot_files::MEMORY, &text).await;
 
         let outcome = run_once(gateway.state(), DEFAULT_BOT_ID, true)
             .await
@@ -603,12 +610,12 @@ mod tests {
         assert!(outcome.contains("记下了 1 条"), "{outcome}");
         assert!(outcome.contains("替换 1 条"), "{outcome}");
         assert!(outcome.contains("去掉了 1 条"), "{outcome}");
-        let disk = files.read_memory().unwrap();
+        let disk = files.read_memory();
         assert!(disk.contains("周报改为用表格（主人决定）"), "{disk}");
         assert!(!disk.contains("PR #9 pending"), "{disk}");
         assert!(!disk.contains("2026-12-01 旧工具栈"), "{disk}");
 
-        let archive = std::fs::read_to_string(files.archive_path()).unwrap();
+        let archive = files.read_archive();
         assert!(
             archive.contains(&format!("[{today} replaced] 2026-12-01 旧工具栈")),
             "{archive}"
@@ -652,11 +659,12 @@ mod tests {
         let llm = FakeLlm::new(vec![]);
         let gateway = gateway(llm).await;
         let files = files(&gateway);
-        crate::bot_files::atomic_write(
-            &files.memory_path(),
-            &memory(&["2026-12-05 a", "2026-12-04 b"]),
-        )
-        .unwrap();
+        files
+            .put(
+                crate::bot_files::MEMORY,
+                &memory(&["2026-12-05 a", "2026-12-04 b"]),
+            )
+            .await;
         let state = gateway.state();
         assert!(state.snapshot().agent.get(DEFAULT_BOT_ID).unwrap().tidy_up);
 
@@ -704,7 +712,7 @@ mod tests {
         ]);
         let gateway = gateway(llm).await;
         let files = files(&gateway);
-        crate::bot_files::atomic_write(&files.memory_path(), &text).unwrap();
+        files.put(crate::bot_files::MEMORY, &text).await;
 
         let err = run_once(gateway.state(), DEFAULT_BOT_ID, true)
             .await
@@ -717,7 +725,7 @@ mod tests {
             .unwrap();
         assert!(outcome.contains("没有要改的"), "{outcome}");
         assert_eq!(load_state(&files).failures, 0, "成功把连续失败清零");
-        assert_eq!(files.read_memory().unwrap(), text);
+        assert_eq!(files.read_memory(), text);
     }
 
     #[tokio::test]
@@ -748,7 +756,7 @@ mod tests {
             .await
             .unwrap();
         assert!(outcome.contains("记下了 1 条"), "{outcome}");
-        let disk = files(&gateway).read_memory().unwrap();
+        let disk = files(&gateway).read_memory();
         assert!(disk.contains("以后周报都用表格（主人决定）"), "{disk}");
         let reqs = llm.requests.lock().unwrap();
         let input = reqs.last().unwrap().messages[0].text.as_deref().unwrap();

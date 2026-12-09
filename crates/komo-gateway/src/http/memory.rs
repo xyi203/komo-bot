@@ -33,7 +33,31 @@ pub async fn forget(
     State(api): State<Api>,
     Json(request): Json<komo_kernel::protocol::http::MemoryForgetRequest>,
 ) -> ApiResult<Json<komo_kernel::protocol::http::CommandReply>> {
-    let text = ops::forget(&api.state, request).await?;
+    let text = crate::memory::docs::forget(&api.state, request).await?;
+    Ok(Json(komo_kernel::protocol::http::CommandReply {
+        handle: None,
+        text,
+    }))
+}
+
+/// `POST /v1/memory/edit`：`komo memory add / replace / write`、`komo soul edit`。
+pub async fn edit(
+    State(api): State<Api>,
+    Json(request): Json<komo_kernel::protocol::http::MemoryEditRequest>,
+) -> ApiResult<Json<komo_kernel::protocol::http::CommandReply>> {
+    let text = crate::memory::docs::edit(&api.state, request).await?;
+    Ok(Json(komo_kernel::protocol::http::CommandReply {
+        handle: None,
+        text,
+    }))
+}
+
+/// `POST /v1/memory/read`：`komo memory read`。
+pub async fn read(
+    State(api): State<Api>,
+    Json(request): Json<komo_kernel::protocol::http::MemoryReadRequest>,
+) -> ApiResult<Json<komo_kernel::protocol::http::CommandReply>> {
+    let text = crate::memory::docs::read(&api.state, request).await?;
     Ok(Json(komo_kernel::protocol::http::CommandReply {
         handle: None,
         text,

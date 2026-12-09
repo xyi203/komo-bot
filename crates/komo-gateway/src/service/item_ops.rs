@@ -198,7 +198,11 @@ async fn journal_close(state: &GatewayState, caller: &Caller, item: &Item, verb:
     } else {
         "canceled"
     };
-    let files = crate::bot_files::BotFiles::new(crate::bot_files::bot_dir_of(&config, &agent));
+    let files = crate::bot_files::BotFiles::new(
+        Arc::clone(&state.bot_docs),
+        &agent,
+        crate::bot_files::bot_dir_of(&config, &agent),
+    );
     let date = super::durable::background::tidy_up::today(state);
     if let Err(error) = files.journal(date, &format!("{} {outcome} {}", item.id, item.title)) {
         tracing::warn!(%error, agent, item = %item.id, "Item 结案的 journal 没记下来");
@@ -451,10 +455,14 @@ mod tests {
         .await
         .unwrap();
 
-        let files = crate::bot_files::BotFiles::new(crate::bot_files::bot_dir(
-            &state.snapshot().start_only.data_dir,
-            "assistant",
-        ));
+        let assistant = state
+            .snapshot()
+            .agent
+            .resolve_ref("assistant")
+            .unwrap()
+            .id
+            .clone();
+        let files = state.bot_files(&assistant);
         let journal = std::fs::read_to_string(
             files.journal_path(super::super::durable::background::tidy_up::today(state)),
         )

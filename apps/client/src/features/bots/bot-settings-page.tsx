@@ -7,8 +7,10 @@ import { Icon } from "@/components/icon";
 import { BlockError, EmptyFrame, Page, SkeletonRows } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { serverText } from "@/features/goals/model";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { CardRow, NativeSelect, SettingsCard, Switch, TextInput } from "@/features/settings/controls";
 import { openSettings } from "@/features/settings/store";
-import { FormError, Hint, Input, Label, listClass, Notice, rowClass, Section, Select } from "@/features/goals/parts";
+import { FormError, Hint, listClass, Notice, rowClass, Section } from "@/features/goals/parts";
 import { errorText } from "@/lib/errors";
 import { formatRelative } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -28,6 +30,7 @@ function useDebounced<T>(value: T, ms: number): T {
 
 /**
  * 一个 bot 的设置（docs/lean.md §9.7、§9.8）：名字（可编辑，不改 uuid 与目录）、用途、模型、effort、沙箱档位；
+ * 版式照设置弹窗：一行一项，名字与说明在左、控件在右；主动看看与 Tidy-up 用开关；`SOUL.md` 与 `MEMORY.md` 在「身份与记忆」里用标签页切换。
  * 主动看看与 Tidy-up；**记忆归 bot**（docs/memory-redesign.md §9）：`SOUL.md`；每次都带的共享记忆（折叠，去设置改）与
  * `MEMORY.md`（逐行改，删与换的原行进 `memory/archive.md`）；用到时查的主题与 archive；每份都能看历史、恢复；最后是按这个 bot 搜 Hindsight。
  */
@@ -54,14 +57,27 @@ export function BotSettingsPage({ id }: { id: string }) {
           <>
             <DefinitionForm key={JSON.stringify([bot.data.name, bot.data.model, bot.data.effort ?? "", bot.data.sandbox])} detail={bot.data} />
             <ProactiveSection detail={bot.data} />
-            <Section title="SOUL.md">
-              <Hint className="mt-0 mb-2">{m.bots_soul_hint()}</Hint>
-              <WholeDocEditor owner={{ bot: id }} path="SOUL.md" label="SOUL.md" placeholder={m.bots_soul_placeholder()} />
+            <Section title={m.bots_docs_title()}>
+              <Tabs defaultValue="soul" className="mt-2">
+                <TabsList aria-label={m.bots_docs_title()} className="gap-0.5 rounded-full bg-raised p-1">
+                  <TabsTrigger value="soul" className="h-8 rounded-full px-3.5 text-label text-muted transition-colors hover:text-text data-[state=active]:bg-surface data-[state=active]:text-text data-[state=active]:shadow-[0_0_0_1px_var(--color-border)]">
+                    SOUL.md
+                  </TabsTrigger>
+                  <TabsTrigger value="memory" className="h-8 rounded-full px-3.5 text-label text-muted transition-colors hover:text-text data-[state=active]:bg-surface data-[state=active]:text-text data-[state=active]:shadow-[0_0_0_1px_var(--color-border)]">
+                    MEMORY.md
+                  </TabsTrigger>
+                </TabsList>
+                <TabsContent value="soul" className="mt-4">
+                  <Hint className="mt-0 mb-2">{m.bots_soul_hint()}</Hint>
+                  <WholeDocEditor owner={{ bot: id }} path="SOUL.md" label="SOUL.md" placeholder={m.bots_soul_placeholder()} />
+                </TabsContent>
+                {/* MemoryDoc 自带一节（节标题「每次都带」）：放进标签页后收掉它的上边距 */}
+                <TabsContent value="memory" className="mt-4 [&>section]:mt-5">
+                  <SharedSummary onEdit={() => openSettings("memory")} />
+                  <MemoryDoc owner={{ bot: id }} title={m.mem_always()} hint={m.bots_memory_hint()} />
+                </TabsContent>
+              </Tabs>
             </Section>
-            <section className="mt-9">
-              <SharedSummary onEdit={() => openSettings("memory")} />
-            </section>
-            <MemoryDoc owner={{ bot: id }} title={m.mem_always()} hint={m.bots_memory_hint()} />
             <OnDemandSection owner={{ bot: id }} />
             <RecallSection id={id} memory={bot.data.memory} />
             {!bot.data.default && <DeleteSection id={id} />}
@@ -110,52 +126,80 @@ function DefinitionForm({ detail }: { detail: BotDetail }) {
 
   return (
     <form onSubmit={(event) => void submit(event)}>
-      <Label htmlFor="bs-name">{m.bots_field_name()}</Label>
-      <Input id="bs-name" value={name} required maxLength={60} onChange={(event) => setName(event.target.value)} aria-describedby="bs-name-hint" />
-      <Hint className="mt-1.5">
-        <span id="bs-name-hint">{m.bots_field_name_hint()}</span>
-      </Hint>
-      <Label htmlFor="bs-model">{m.bots_field_model()}</Label>
-      <Select
-        id="bs-model"
-        value={model}
-        onChange={(event) => {
-          const next = event.target.value;
-          setModel(next);
-          const supported = models.find((entry) => entry.id === next)?.efforts ?? [];
-          if (effort && !supported.includes(effort)) setEffort("");
-        }}
-      >
-        {models.map((entry) => (
-          <option key={entry.id} value={entry.id}>
-            {entry.name || entry.id}
-          </option>
-        ))}
-        {model && !models.some((entry) => entry.id === model) && <option value={model}>{model}</option>}
-      </Select>
+      <SettingsCard className="pt-0">
+        <CardRow
+          title={<label htmlFor="bs-name">{m.bots_field_name()}</label>}
+          desc={<span id="bs-name-hint">{m.bots_field_name_hint()}</span>}
+          control={
+            <TextInput
+              id="bs-name"
+              value={name}
+              required
+              maxLength={60}
+              onChange={(event) => setName(event.target.value)}
+              aria-describedby="bs-name-hint"
+              className="w-55 max-[600px]:w-auto max-[600px]:flex-1"
+            />
+          }
+        />
+      </SettingsCard>
+      <SettingsCard>
+        <CardRow
+          title={<label htmlFor="bs-model">{m.bots_field_model()}</label>}
+          control={
+            <NativeSelect
+              id="bs-model"
+              value={model}
+              onChange={(event) => {
+                const next = event.target.value;
+                setModel(next);
+                const supported = models.find((entry) => entry.id === next)?.efforts ?? [];
+                if (effort && !supported.includes(effort)) setEffort("");
+              }}
+            >
+              {models.map((entry) => (
+                <option key={entry.id} value={entry.id}>
+                  {entry.name || entry.id}
+                </option>
+              ))}
+              {model && !models.some((entry) => entry.id === model) && <option value={model}>{model}</option>}
+            </NativeSelect>
+          }
+        />
+      </SettingsCard>
       {(effortChoices.length > 0 || effort !== "") && (
-        <>
-          <Label htmlFor="bs-effort">{m.bots_field_effort()}</Label>
-          <Select id="bs-effort" value={effort} onChange={(event) => setEffort(event.target.value)}>
-            <option value="">{m.effort_default()}</option>
-            {effortChoices.map((level) => (
-              <option key={level} value={level}>
-                {level}
-              </option>
-            ))}
-            {effort && !effortChoices.includes(effort) && <option value={effort}>{effort}</option>}
-          </Select>
-        </>
+        <SettingsCard>
+          <CardRow
+            title={<label htmlFor="bs-effort">{m.bots_field_effort()}</label>}
+            control={
+              <NativeSelect id="bs-effort" value={effort} onChange={(event) => setEffort(event.target.value)}>
+                <option value="">{m.effort_default()}</option>
+                {effortChoices.map((level) => (
+                  <option key={level} value={level}>
+                    {level}
+                  </option>
+                ))}
+                {effort && !effortChoices.includes(effort) && <option value={effort}>{effort}</option>}
+              </NativeSelect>
+            }
+          />
+        </SettingsCard>
       )}
-      <Label htmlFor="bs-sandbox">{m.bots_field_sandbox()}</Label>
-      <Select id="bs-sandbox" value={sandbox} onChange={(event) => setSandbox(event.target.value as Sandbox)}>
-        {SANDBOXES.map((value) => (
-          <option key={value} value={value}>
-            {sandboxLabel(value)}
-          </option>
-        ))}
-      </Select>
-      <Hint>{sandboxHint(sandbox)}</Hint>
+      <SettingsCard>
+        <CardRow
+          title={<label htmlFor="bs-sandbox">{m.bots_field_sandbox()}</label>}
+          desc={sandboxHint(sandbox)}
+          control={
+            <NativeSelect id="bs-sandbox" value={sandbox} onChange={(event) => setSandbox(event.target.value as Sandbox)}>
+              {SANDBOXES.map((value) => (
+                <option key={value} value={value}>
+                  {sandboxLabel(value)}
+                </option>
+              ))}
+            </NativeSelect>
+          }
+        />
+      </SettingsCard>
       {fail && <FormError>{fail}</FormError>}
       {saved && !dirty && <Notice>{m.bots_saved()}</Notice>}
       {dirty && (
@@ -200,38 +244,65 @@ function ProactiveSection({ detail }: { detail: BotDetail }) {
 
   return (
     <Section title={m.bots_proactive()}>
-      <div className="flex items-center gap-3 py-2">
-        <div className="min-w-0 flex-1">
-          <p className="m-0 text-body font-medium">{m.bots_look_around()}</p>
-          <p className="m-0 text-label leading-5 text-muted">{m.bots_look_around_hint()}</p>
-        </div>
-        <Button disabled={busy} onClick={() => void act(() => setLookAround({ agent: detail.id, enabled: !detail.look_around_enabled }))}>
-          {detail.look_around_enabled ? m.bots_turn_off() : m.bots_turn_on()}
-        </Button>
-      </div>
+      <SettingsCard className="pt-2">
+        <CardRow
+          inline
+          title={m.bots_look_around()}
+          desc={m.bots_look_around_hint()}
+          control={
+            <Switch
+              checked={detail.look_around_enabled}
+              disabled={busy}
+              label={m.bots_look_around()}
+              onChange={(next) => void act(() => setLookAround({ agent: detail.id, enabled: next }))}
+            />
+          }
+        />
+      </SettingsCard>
       {detail.look_around_enabled && (
         <form
           onSubmit={(event) => {
             event.preventDefault();
             if (dirty && !busy) void act(() => setLookAround({ agent: detail.id, every, weekdays_only: weekdaysOnly, focus: focus.trim() }));
           }}
-          className="mb-2 border-t border-rule pt-3"
+          className="border-b border-rule pb-4 pl-4 max-[600px]:pl-3 [&>section]:border-b-0 [&>section]:py-2.5"
         >
-          <Label htmlFor="la-every">{m.automation_look_every()}</Label>
-          <Select id="la-every" value={every} onChange={(event) => setEvery(event.target.value as LookAroundFrequency)}>
-            <option value="2h">{m.automation_look_2h()}</option>
-            <option value="4h">{m.automation_look_4h()}</option>
-            <option value="twice-daily">{m.automation_look_twice_daily()}</option>
-            <option value="mornings">{m.automation_look_mornings()}</option>
-          </Select>
-          <label className="mt-3 flex cursor-pointer items-center gap-2 text-label">
-            <input type="checkbox" checked={weekdaysOnly} onChange={(event) => setWeekdaysOnly(event.target.checked)} className="accent-primary" />
-            {m.automation_look_weekdays()}
-          </label>
-          <Label htmlFor="la-focus">{m.automation_look_focus()}</Label>
-          <Input id="la-focus" value={focus} onChange={(event) => setFocus(event.target.value)} placeholder={m.automation_look_focus_hint()} />
+          <SettingsCard>
+            <CardRow
+              title={<label htmlFor="la-every">{m.automation_look_every()}</label>}
+              control={
+                <NativeSelect id="la-every" value={every} onChange={(event) => setEvery(event.target.value as LookAroundFrequency)}>
+                  <option value="2h">{m.automation_look_2h()}</option>
+                  <option value="4h">{m.automation_look_4h()}</option>
+                  <option value="twice-daily">{m.automation_look_twice_daily()}</option>
+                  <option value="mornings">{m.automation_look_mornings()}</option>
+                </NativeSelect>
+              }
+            />
+          </SettingsCard>
+          <SettingsCard>
+            <CardRow
+              inline
+              title={m.automation_look_weekdays()}
+              control={<Switch checked={weekdaysOnly} label={m.automation_look_weekdays()} onChange={setWeekdaysOnly} />}
+            />
+          </SettingsCard>
+          <SettingsCard>
+            <CardRow
+              title={<label htmlFor="la-focus">{m.automation_look_focus()}</label>}
+              control={
+                <TextInput
+                  id="la-focus"
+                  value={focus}
+                  onChange={(event) => setFocus(event.target.value)}
+                  placeholder={m.automation_look_focus_hint()}
+                  className="w-55 max-[600px]:w-auto max-[600px]:flex-1"
+                />
+              }
+            />
+          </SettingsCard>
           {dirty && (
-            <div className="mt-3">
+            <div className="mt-2">
               <Button type="submit" variant="primary" disabled={busy}>
                 {busy ? m.goal_schedule_saving() : m.matter_save()}
               </Button>
@@ -239,15 +310,14 @@ function ProactiveSection({ detail }: { detail: BotDetail }) {
           )}
         </form>
       )}
-      <div className="flex items-center gap-3 border-t border-rule py-2 pt-3">
-        <div className="min-w-0 flex-1">
-          <p className="m-0 text-body font-medium">{m.bots_tidy_up()}</p>
-          <p className="m-0 text-label leading-5 text-muted">{m.bots_tidy_up_hint()}</p>
-        </div>
-        <Button disabled={busy} onClick={() => void act(() => setTidyUp({ agent: detail.id, enabled: !detail.tidy_up }))}>
-          {detail.tidy_up ? m.bots_turn_off() : m.bots_turn_on()}
-        </Button>
-      </div>
+      <SettingsCard>
+        <CardRow
+          inline
+          title={m.bots_tidy_up()}
+          desc={m.bots_tidy_up_hint()}
+          control={<Switch checked={detail.tidy_up} disabled={busy} label={m.bots_tidy_up()} onChange={(next) => void act(() => setTidyUp({ agent: detail.id, enabled: next }))} />}
+        />
+      </SettingsCard>
       {fail && <FormError>{fail}</FormError>}
     </Section>
   );

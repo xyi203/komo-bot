@@ -1214,5 +1214,6 @@
   "hero_pick_waiting": "What's waiting on me",
   "hero_pick_waiting_text": "What's waiting on me right now?",
   "hero_pick_remind": "Set a reminder",
-  "hero_pick_remind_text": "Remind me at "
+  "hero_pick_remind_text": "Remind me at ",
+  "bots_docs_title": "Identity & memory"
 }

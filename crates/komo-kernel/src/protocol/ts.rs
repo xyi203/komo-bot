@@ -182,6 +182,8 @@ pub fn export_all(dir: &Path) -> Result<(), String> {
     each(AreaMigrationResponse::export_all(&cfg))?;
     each(TidyUpSetRequest::export_all(&cfg))?;
     each(LookAroundSetRequest::export_all(&cfg))?;
+    // 产品改版二期：bot 面板「用量」。
+    each(super::usage::UsageReport::export_all(&cfg))?;
 
     let names: BTreeSet<String> = std::fs::read_dir(dir)
         .map_err(|error| error.to_string())?

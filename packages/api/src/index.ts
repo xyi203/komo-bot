@@ -41,3 +41,4 @@ export * from "./memory";
 export * from "./monitors";
 export * from "./config-models";
 export * from "./push";
+export * from "./chats";

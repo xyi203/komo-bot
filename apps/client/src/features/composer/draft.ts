@@ -1,4 +1,4 @@
-import { useCallback, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { readStored, writeStored } from "@/lib/storage";
 
 // 输入框里没发出去的文字按会话存在这个浏览器的 localStorage（`komo.draft.<会话>`）：
@@ -69,6 +69,17 @@ export function presetDraft(session: string, text: string) {
   mark(withText, session, true);
 }
 
+// 挂着的输入框各自登记一个"换成这段文字"的回调：空对话的起手（`fillDraft`）点了就直接换进框里。
+const fillers = new Map<string, (text: string) => void>();
+
+/** 把一句话填进某个会话的输入框（空对话的起手，docs/redesign-product.md §4.2）：覆盖框里的字，不发送；输入框没挂着时写进草稿，挂上来时读到。 */
+export function fillDraft(session: string, text: string) {
+  const fill = fillers.get(session);
+  if (fill) return fill(text);
+  writeStored(keyOf(session), JSON.stringify(text));
+  mark(withText, session, text !== "");
+}
+
 /** 某个会话的文字草稿：初值从 localStorage 读，每次改动写回。 */
 export function useDraftText(session: string) {
   const [text, setText] = useState(() => readStored<string>(keyOf(session), (raw) => (typeof raw === "string" ? raw : undefined), ""));
@@ -82,5 +93,11 @@ export function useDraftText(session: string) {
     },
     [session],
   );
+  useEffect(() => {
+    fillers.set(session, update);
+    return () => {
+      if (fillers.get(session) === update) fillers.delete(session);
+    };
+  }, [session, update]);
   return [text, update] as const;
 }

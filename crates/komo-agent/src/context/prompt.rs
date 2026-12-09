@@ -89,7 +89,8 @@ fn lean_base(
          komo automation create   到点或定时叫醒你（--after|--at 一次，--every|--cron 重复）\n  \
          komo monitor start       盯一个命令的输出，有输出或退出时叫醒你\n  \
          komo memory recall / retain   长期记忆（觉得以前聊过时先查）\n  \
-         komo context show / drop / replace   看和精简自己的上下文（meter 显示占用）\n\
+         komo context show / drop / replace   看和精简自己的上下文（meter 显示占用）\n  \
+         komo bot list / send / reply   和别的 bot 来往\n\
          被叫醒时开头会写明原因；不值得转告就只回 NO_REPLY。命令被拒时，报错会说下一步。\n\
          工具输出太长时中间会被截掉，完整内容在给出的路径里，需要就用 sed/rg 读。\n\
          每轮之后 komo 追加一行用量。\n",

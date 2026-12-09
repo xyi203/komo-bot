@@ -111,7 +111,7 @@ impl Identity {
         })
     }
 
-    fn require(what: &str) -> Result<Identity, String> {
+    pub(crate) fn require(what: &str) -> Result<Identity, String> {
         Identity::from_env().ok_or_else(|| {
             format!(
                 "{what} 只能在 komo 起的那一轮的 shell 里跑（要有 KOMO_SESSION / KOMO_RUN）；\
@@ -125,7 +125,7 @@ impl Identity {
         Identity::from_env().map(|me| me.caller())
     }
 
-    fn caller(&self) -> CallerIdentity {
+    pub(crate) fn caller(&self) -> CallerIdentity {
         CallerIdentity {
             session: self.session.clone(),
             run: self.run.clone(),
@@ -152,7 +152,7 @@ fn render(reply: &CommandReply) -> String {
     }
 }
 
-fn read_prompt(what: &str) -> Result<String, String> {
+pub(crate) fn read_prompt(what: &str) -> Result<String, String> {
     let mut stdin = std::io::stdin();
     if stdin.is_terminal() {
         return Err(format!(

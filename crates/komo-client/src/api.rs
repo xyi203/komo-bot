@@ -814,6 +814,53 @@ impl KomoClient {
     }
 
     /// `komo item note|ask|answer`：评论、向主人提问、答复。
+    /// `komo bot send`（`docs/redesign-bots.md` §3）。
+    pub async fn bot_send(
+        &self,
+        request: &komo_kernel::protocol::http::BotSendRequest,
+    ) -> ClientResult<CommandReply> {
+        self.post("/v1/bot-messages", request).await
+    }
+
+    /// `komo bot reply`。
+    pub async fn bot_reply(
+        &self,
+        id: &str,
+        request: &komo_kernel::protocol::http::BotReplyRequest,
+    ) -> ClientResult<CommandReply> {
+        self.post(
+            &format!("/v1/bot-messages/{}/reply", path_segment(id)),
+            request,
+        )
+        .await
+    }
+
+    /// `komo bot inbox`：调用方这个 bot 的往来（Run 身份必给）。
+    pub async fn bot_inbox(
+        &self,
+        session: &str,
+        run: &str,
+        limit: Option<usize>,
+    ) -> ClientResult<komo_kernel::protocol::http::BotMessagesResponse> {
+        let mut query = vec![("session", session.to_owned()), ("run", run.to_owned())];
+        if let Some(limit) = limit {
+            query.push(("limit", limit.to_string()));
+        }
+        self.get_with("/v1/bot-messages", &query).await
+    }
+
+    /// `komo bot list`：在 Run 里给身份时标出自己。
+    pub async fn bot_peers(
+        &self,
+        who: Option<(&str, &str)>,
+    ) -> ClientResult<komo_kernel::protocol::http::BotPeersResponse> {
+        let query = match who {
+            Some((session, run)) => vec![("session", session.to_owned()), ("run", run.to_owned())],
+            None => Vec::new(),
+        };
+        self.get_with("/v1/bot-peers", &query).await
+    }
+
     pub async fn item_note(
         &self,
         item: &ItemId,

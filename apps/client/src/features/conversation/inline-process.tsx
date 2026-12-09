@@ -6,6 +6,8 @@ import { useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/icon";
 import { cn } from "@/lib/utils";
 import { wakeHeaderOf } from "./events";
+import { botMailOf } from "@/features/bots/mail";
+import { BotMailCard } from "./bot-mail-card";
 import { StepsFold } from "./steps";
 import { UserBubble, WakeNotice } from "./user-bubble";
 
@@ -37,6 +39,8 @@ export function InlineProcess({ turn, streaming, thinking = "" }: { turn: Turn; 
           <Markdown key={part.id} text={part.text} className="process-in my-3" />
         ) : part.kind === "steer" ? (
           (() => {
+            const mail = botMailOf(part.text);
+            if (mail) return <BotMailCard key={part.id} mail={mail} className="process-in my-2" />;
             const wake = wakeHeaderOf(part.text);
             return wake ? (
               <WakeNotice key={part.id} header={wake} text={part.text} className="process-in my-2" />

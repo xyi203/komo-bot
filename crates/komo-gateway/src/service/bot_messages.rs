@@ -47,7 +47,7 @@ use super::state::GatewayState;
 
 pub const MAIL_KIND: &str = "komo.bot_mail";
 /// 发件方对话里那一行「已问 X：…」（只展示）。
-pub const BOT_SENT_ENTRY: &str = "bot.sent";
+pub use komo_kernel::protocol::http::BOT_SENT_ENTRY;
 const VERSION: u32 = 1;
 /// document 里最多留多少条。
 const MAX_KEPT: usize = 2000;

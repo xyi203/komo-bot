@@ -135,6 +135,13 @@ async fn a_question_wakes_the_other_bot_and_the_guards_refuse_with_reasons() {
         again["text"].as_str().unwrap().contains("之前已经发过"),
         "{again}"
     );
+    // 发件方对话里那一行（bot.sent → line.reply），网页据首行画成「已问 assistant：…」。
+    let shown =
+        serde_json::to_string(&gateway.events(&SessionId::from_raw(&ledger)).await).unwrap();
+    assert!(
+        shown.contains("[已发给 bot assistant · question m1]"),
+        "{shown}"
+    );
 
     // 提问唤醒了 assistant：它那一轮停在 gate 里。
     gate.wait_entered(2).await;

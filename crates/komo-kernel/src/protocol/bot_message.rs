@@ -16,6 +16,8 @@ pub const BOT_MESSAGE_ENTRY: &str = "bot.message";
 pub const BOT_REPLY_ENTRY: &str = "bot.reply";
 /// 主人在事项详情里把事项转给某个 bot 时落进它对话的那条输入（主人做的，按有人值守算）。
 pub const ITEM_HANDOFF_ENTRY: &str = "item.handoff";
+/// 发件方对话里那一行「已问 X：…」（只展示、不进模型；事件流里是不挂 run 的 `LineReply`）。
+pub const BOT_SENT_ENTRY: &str = "bot.sent";
 /// 负责人是主人时 `assignee` 的写法（请求里；存库是空）。
 pub const OWNER: &str = "owner";
 

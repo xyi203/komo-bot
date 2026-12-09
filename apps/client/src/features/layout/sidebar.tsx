@@ -11,6 +11,7 @@ import { openSettings, useSettingsState } from "@/features/settings/store";
 import { formatChatTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
+import { ArchivedChats, NewChatRow, SideChatRows, useNewChat, useSideChats } from "./bot-chat-list";
 import { botKeyOf, isAutomationsPath } from "./paths";
 import { useSettingsProblem } from "./settings-problem";
 
@@ -110,8 +111,12 @@ export function StatusDot({ bot, className }: { bot: BotRow; className?: string 
 
 /** 多个 bot 时的一行：头像（右下角状态点）、名字、时间、最后一句；小箭头展开最近对话与在跑的 worker。 */
 function BotItem({ bot, pathname }: { bot: BotRow; pathname: string }) {
+  const sides = useSideChats(bot);
+  const inSide = sides.some((chat) => pathname === `/sessions/${chat.id}`);
   const current = botKeyOf(pathname) === bot.id;
-  const [open, setOpen] = useState(current);
+  const [toggled, setOpen] = useState<boolean | null>(null);
+  const open = toggled ?? (current || inSide);
+  const newChat = useNewChat(bot, sides);
   return (
     <div>
       <div className={cn("group relative flex items-center rounded-inner transition-colors hover:bg-hover", current && !open && "bg-active")}>
@@ -129,6 +134,16 @@ function BotItem({ bot, pathname }: { bot: BotRow; pathname: string }) {
           <span className="text-small text-faint tabular-nums">{bot.last_message ? formatChatTime(bot.last_message_at) : ""}</span>
           <span className="col-span-2 truncate text-small text-faint">{bot.last_message || statusLabel(bot.status)}</span>
         </Link>
+        <button
+          type="button"
+          aria-label={m.chat_new_for({ name: bot.name })}
+          title={m.chat_new_for({ name: bot.name })}
+          disabled={newChat.busy}
+          onClick={() => void newChat.start()}
+          className="grid size-6 shrink-0 cursor-pointer place-items-center self-start mt-2 rounded-full text-faint opacity-0 transition-opacity group-hover:opacity-100 hover:bg-active hover:text-text focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
+        >
+          <Icon name="plus" className="size-3.5" />
+        </button>
         <button
           type="button"
           aria-expanded={open}
@@ -149,9 +164,13 @@ function BotItem({ bot, pathname }: { bot: BotRow; pathname: string }) {
   );
 }
 
-/** 一个 bot 的对话：主对话一行，再是它派出的 worker（在跑的在前，再按最近）。`flat` 是只有一个 bot 时的平铺。 */
+/**
+ * 一个 bot 的对话：主对话一行，「新对话」，它的支线对话（`bot-chat-list.tsx`），再是它派出的 worker（在跑的在前，再按最近），
+ * 最底下折起来的已归档。`flat` 是只有一个 bot 时的平铺。
+ */
 function BotChats({ bot, pathname, flat }: { bot: BotRow; pathname: string; flat?: boolean }) {
   const activity = useBotActivity(bot.id);
+  const sides = useSideChats(bot);
   const workers = visibleWorkers(activity.data?.workers ?? []).slice(0, SHOWN);
   const mainCurrent = pathname === `/bots/${bot.id}` || pathname === `/sessions/${bot.session}`;
   return (
@@ -179,9 +198,12 @@ function BotChats({ bot, pathname, flat }: { bot: BotRow; pathname: string; flat
           <span className="min-w-0 flex-1 truncate">{m.sidebar_main_chat()}</span>
         </Link>
       )}
+      <NewChatRow bot={bot} sides={sides} />
+      <SideChatRows bot={bot} sides={sides} pathname={pathname} />
       {workers.map((worker) => (
         <WorkerRow key={worker.session} worker={worker} current={pathname === `/sessions/${worker.session}`} />
       ))}
+      <ArchivedChats bot={bot} pathname={pathname} />
     </div>
   );
 }

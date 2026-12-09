@@ -45,7 +45,8 @@ fn the_lean_base_stays_under_650_tokens() {
         &["/home/yi/.komo/skills".to_string()],
     );
     let tokens = komo_kernel::compaction::estimate_tokens(&base);
-    assert!(tokens < 650, "{tokens} token：{base}");
+    // 650 → 665：命令表加了 `komo bot` 一行（bot 之间来往，docs/redesign-bots.md §3）。
+    assert!(tokens < 665, "{tokens} token：{base}");
     // 段快照：命令表与行为约定都在。
     for needle in [
         "工具只有一个：codemode",
@@ -68,7 +69,10 @@ fn the_lean_base_stays_under_650_tokens() {
     ] {
         assert!(base.contains(needle), "{needle}：{base}");
     }
-    assert!(!base.contains("komo bot"), "bot 之间交接是第二版：{base}");
+    assert!(
+        base.contains("komo bot list / send / reply"),
+        "bot 之间来往（docs/redesign-bots.md §3）：{base}"
+    );
 }
 
 /// 没有 skills 目录就不说这一句；有就列出，按优先级。

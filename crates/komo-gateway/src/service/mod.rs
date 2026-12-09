@@ -11,6 +11,7 @@
 //! `aux.db`（cron / memory / 幂等键等辅助表；`deliveries` 表还在库里，不再读写）。恢复由引擎开库时的 reconciliation 与
 //! [`durable::sessions::lifecycle::boot`] 负责，后台循环在 [`durable::background`]。
 
+pub(crate) mod bot_messages;
 pub(crate) mod bots;
 pub mod changes;
 pub mod cron_watch;

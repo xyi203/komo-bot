@@ -10,6 +10,8 @@ use komo_gateway::service::test_support::{Gate, write_bot};
 use komo_kernel::types::ids::SessionId;
 use serde_json::{Value, json};
 
+mod messages;
+
 async fn start() -> TestGateway {
     GatewayBuilder::new(&config_toml(""))
         .fake_llm(FakeLlm::finisher("好"))

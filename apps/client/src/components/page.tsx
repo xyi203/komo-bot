@@ -47,7 +47,7 @@ export function DetailCard({ label, compact, children }: { label: string; compac
 
 /** 虚线框：空与没有选中时的说明。 */
 export function EmptyFrame({ children, className }: { children: ReactNode; className?: string }) {
-  return <p className={cn("my-3 rounded-control border border-dashed border-control px-3.5 py-2.5 text-label text-muted", className)}>{children}</p>;
+  return <p className={cn("my-3 rounded-[14px] bg-raised px-4 py-3 text-label text-muted", className)}>{children}</p>;
 }
 
 /** 加载：最终布局里放平的灰条，不做微光。 */
@@ -66,7 +66,7 @@ export function SkeletonRows({ count = 5, className }: { count?: number; classNa
 /** 出错留在出问题的那一块：一句原因与重试。 */
 export function BlockError({ message, onRetry }: { message: string; onRetry: () => void }) {
   return (
-    <div className="m-2 rounded-control border border-dashed border-control p-3 text-label text-muted">
+    <div className="m-2 rounded-[14px] bg-raised px-4 py-3 text-label text-muted">
       <p className="mb-1.5">{message}</p>
       <button type="button" onClick={onRetry} className="cursor-pointer font-medium text-text underline underline-offset-3">
         {m.retry()}

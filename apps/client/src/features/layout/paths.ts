@@ -7,7 +7,10 @@ export const isBotListPath = (pathname: string) => pathname.replace(/\/$/, "") =
 /** 定时（Automations）页的地址：`/automations`。 */
 export const isAutomationsPath = (pathname: string) => pathname === "/automations" || pathname.startsWith("/automations/");
 
-/** 左边带 bot 列的页：bot 页，和从活动面板、搜索点进来的 worker 等会话页（`/sessions/$id`）。 */
+/** 目标页的地址：`/goals`、目标详情与旧的 `/matters` 地址。 */
+export const isGoalsPath = (pathname: string) => pathname.startsWith("/goals") || pathname.startsWith("/matters");
+
+/** 归在 Bots 下面的页（窄屏标签栏上高亮 Bots）：bot 页，和从活动面板、搜索点进来的 worker 等会话页（`/sessions/$id`）。 */
 export const hasBotColumn = (pathname: string) => isBotPath(pathname) || pathname.startsWith("/sessions/");
 
 /** 窄屏上不画底部标签栏的页：bot 的会话与设置（输入框贴底）、会话页、目标的详情页（带返回）。 */

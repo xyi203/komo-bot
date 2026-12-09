@@ -9,7 +9,7 @@ import { openPalette } from "@/features/palette/store";
 import { openSettings, useSettingsState } from "@/features/settings/store";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
-import { botKeyOf, isAutomationsPath } from "./paths";
+import { botKeyOf, isAutomationsPath, isGoalsPath } from "./paths";
 import { useSettingsProblem } from "./settings-problem";
 
 const item =
@@ -67,7 +67,7 @@ export function Sidebar() {
 
       <div className="mt-4 flex flex-col gap-0.5">
         <NavLink to="/automations" icon="clock" label={m.nav_automations()} active={isAutomationsPath(pathname)} />
-        <NavLink to="/goals" icon="target" label={m.nav_goals()} active={pathname.startsWith("/goals") || pathname.startsWith("/matters")} />
+        <NavLink to="/goals" icon="target" label={m.nav_goals()} active={isGoalsPath(pathname)} />
       </div>
 
       <div className="mt-auto pt-3">

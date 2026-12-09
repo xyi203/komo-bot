@@ -43,3 +43,4 @@ export * from "./config-models";
 export * from "./push";
 export * from "./usage";
 export * from "./background";
+export * from "./chats";

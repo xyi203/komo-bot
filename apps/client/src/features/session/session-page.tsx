@@ -1,4 +1,4 @@
-import { useBots, useInterventions, useMemoryChanges, useModels, useSessionChanges, useSessionEvents, useSessions, useSessionTree } from "@komo/api";
+import { useAllChats, useBots, useInterventions, useMemoryChanges, useModels, useSessionChanges, useSessionEvents, useSessions, useSessionTree } from "@komo/api";
 import type { BotRow, InterventionSummary, RunChanges, RunMemoryChanges } from "@komo/protocol";
 import { useRouterState } from "@tanstack/react-router";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -63,7 +63,13 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   const name = bot ? bot.name : sessionTitle(summary);
   // 别的会话（worker 等）的窄屏返回键回到派它的那个 bot；找不到就回 bot 列表
   const bots = useBots();
-  const parentBotRow = summary?.home ? bots.data?.bots.find((candidate) => candidate.session === summary.home) : undefined;
+  // 一个 bot 的支线对话（docs/redesign-product.md §4.1）没有 home：按对话列表行上的 `bot` 认它归谁
+  const chatOwner = useAllChats(!bot && !summary?.home).data?.chats.find((chat) => chat.id === sessionId)?.bot;
+  const parentBotRow = summary?.home
+    ? bots.data?.bots.find((candidate) => candidate.session === summary.home)
+    : chatOwner
+      ? bots.data?.bots.find((candidate) => candidate.id === chatOwner)
+      : undefined;
   const parentBot = parentBotRow?.id;
   const spentUsd = useMemo(() => {
     if (!events?.length) return summary?.cost?.run_usd;
@@ -208,7 +214,7 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
         title={<BotHeader bot={panelBot} chat={main ? m.sidebar_main_chat() : name} main={main} />}
         model={<ModelChip main={main} bot={panelBot} />}
         backBot={bot ? undefined : parentBot}
-        hero={empty ? <SessionHero bot={panelBot} /> : undefined}
+        hero={empty ? <SessionHero bot={panelBot} session={sessionId} /> : undefined}
         scroller={scroller}
         onScroll={(el) => {
           atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;

@@ -95,8 +95,8 @@ async fn search(
     Ok(Json(sessions::search(&api.state, query).await?))
 }
 
-/// `POST /v1/sessions`：建会话（sessions 行 + 根 conversation + `komo.agent`，一次提交），落在默认
-/// Agent 名下。请求键和正文哈希随会话持久化。
+/// `POST /v1/sessions`：建会话（sessions 行 + 根 conversation + `komo.agent`，一次提交），落在 `bot`
+/// 名下（没给是默认 Agent；给了找不到 404）。请求键和正文哈希随会话持久化。
 async fn create(
     State(api): State<Api>,
     Json(request): Json<CreateSessionRequest>,
@@ -104,8 +104,11 @@ async fn create(
     let hash = body_hash(&request);
     let core = api.state.core()?;
     // 支线对话：用户自己开的普通会话（`kind = normal`），来源 `web`；消息直通，不经任何分发。
-    let mut spec = NewSession::new(api.state.snapshot().agent.default_bot.clone())
-        .source(crate::service::durable::chats::WEB_SOURCE);
+    let agent = match request.bot.as_deref() {
+        Some(wanted) => bot_id(&api, wanted)?,
+        None => api.state.snapshot().agent.default_bot.clone(),
+    };
+    let mut spec = NewSession::new(agent).source(crate::service::durable::chats::WEB_SOURCE);
     if let Some(title) = &request.title {
         spec = spec.title(title);
     }
@@ -131,6 +134,24 @@ pub(crate) struct ChatsQuery {
     /// `true` = 已归档的支线（逻辑删除了、可恢复的），见 `DurableCore::archived_chats`。
     #[serde(default)]
     archived: bool,
+    /// 只要这个 bot 的对话（UUID 或名字）：它的主对话打头，再是它名下的支线。
+    #[serde(default)]
+    bot: Option<String>,
+}
+
+/// 按 UUID 或名字找 bot（同 `komo --bot`），回它的 UUID；找不到 404，写得有歧义 400。
+pub(crate) fn bot_id(api: &Api, wanted: &str) -> Result<String, ApiFailure> {
+    let snapshot = api.state.snapshot();
+    snapshot
+        .agent
+        .resolve_ref(wanted.trim())
+        .map(|profile| profile.id.clone())
+        .map_err(|err| match err {
+            komo_kernel::types::agent::ResolveBotError::NotFound { .. } => {
+                ApiFailure::not_found(err.to_string())
+            }
+            _ => ApiFailure::invalid(err.to_string()),
+        })
 }
 
 async fn chats(
@@ -138,10 +159,14 @@ async fn chats(
     Query(query): Query<ChatsQuery>,
 ) -> ApiResult<Json<ChatListResponse>> {
     let core = api.state.core()?;
-    Ok(Json(if query.archived {
-        core.archived_chats().await?
-    } else {
-        core.chats().await?
+    let bot = match query.bot.as_deref().filter(|bot| !bot.trim().is_empty()) {
+        Some(wanted) => Some(bot_id(&api, wanted)?),
+        None => None,
+    };
+    Ok(Json(match (query.archived, bot) {
+        (true, bot) => core.archived_chats_of(bot.as_deref()).await?,
+        (false, Some(bot)) => core.bot_chats(&bot).await?,
+        (false, None) => core.chats().await?,
     }))
 }
 

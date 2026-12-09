@@ -152,6 +152,8 @@ fn shared_routes() -> Router<Api> {
                 .post(documents::bot_restore),
         )
         .route("/v1/bots/{id}/memory", post(documents::bot_memory))
+        .route("/v1/bots/{id}/greeting", get(bots::greeting))
+        .route("/v1/bot-templates", get(bots::templates))
         .route("/v1/shared/documents", get(documents::shared_list))
         .route(
             "/v1/shared/documents/{*path}",

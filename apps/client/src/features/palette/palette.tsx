@@ -1,4 +1,4 @@
-import { useBots, useMatters, useSessionSearch } from "@komo/api";
+import { useAllChats, useBots, useMatters, useSessionSearch } from "@komo/api";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
@@ -76,6 +76,8 @@ function PaletteBody() {
   const matters = useMatters(true).data;
   const settled = useDebounced(q, 200);
   const search = useSessionSearch(settled, CAP);
+  // 对话标题（含还没说过话的新对话）在本地按标题配，排在全文检索的命中前面
+  const chats = useAllChats(q !== "").data?.chats;
   const searchDone = settled === q && (search.isSuccess || search.isError);
   const waiting = q !== "" && !searchDone;
 
@@ -94,7 +96,21 @@ function PaletteBody() {
       return items.length ? [{ title: m.palette_sec_recent(), items }] : [];
     }
     const botItems = (bots ?? []).filter((bot) => has(bot.name, q) || has(bot.id, q)).slice(0, CAP).map(botItem);
-    const chatItems = (search.data ?? []).map((hit): Item => {
+    const titleItems = (chats ?? [])
+      .filter((chat) => !chat.main && has(chat.title, q))
+      .slice(0, CAP)
+      .map(
+        (chat): Item => ({
+          key: `c:${chat.id}`,
+          icon: "chat",
+          title: chat.title || m.session_untitled(),
+          detail: [bots?.find((bot) => bot.id === chat.bot)?.name, chat.lastMessage].filter(Boolean).join(" · "),
+          stamp: chat.lastMessage ? formatChatTime(chat.lastMessageAt) : "",
+          run: () => void navigate({ to: "/sessions/$sessionId", params: { sessionId: chat.id } }),
+        }),
+      );
+    const byTitle = new Set(titleItems.map((item) => item.key));
+    const hitItems = (search.data ?? []).filter((hit) => !byTitle.has(`c:${hit.session}`)).map((hit): Item => {
       const owner = bots?.find((bot) => bot.session === hit.session);
       return {
         key: `c:${hit.session}`,
@@ -105,6 +121,7 @@ function PaletteBody() {
         run: owner ? openBot(owner.id) : () => void navigate({ to: "/sessions/$sessionId", params: { sessionId: hit.session } }),
       };
     });
+    const chatItems = [...titleItems, ...hitItems].slice(0, CAP);
     const goalItems = (matters ?? [])
       .filter((x) => has(x.title, q))
       .slice(0, CAP)
@@ -123,7 +140,7 @@ function PaletteBody() {
       { title: m.palette_sec_chats(), items: chatItems },
       { title: m.palette_sec_goals(), items: goalItems },
     ].filter((section) => section.items.length);
-  }, [q, bots, matters, search.data, navigate]);
+  }, [q, bots, chats, matters, search.data, navigate]);
   const flat = useMemo(() => sections.flatMap((s) => s.items), [sections]);
   const active = Math.min(sel, Math.max(0, flat.length - 1));
 

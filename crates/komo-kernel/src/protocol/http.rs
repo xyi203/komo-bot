@@ -50,6 +50,9 @@ pub use item::*;
 #[path = "orchestrate.rs"]
 pub mod orchestrate;
 pub use orchestrate::*;
+#[path = "starter.rs"]
+pub mod starter;
+pub use starter::*;
 
 #[path = "usage.rs"]
 pub mod usage;
@@ -275,6 +278,9 @@ pub struct CreateSessionRequest {
     pub workdir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_key: Option<RequestKey>,
+    /// 这段对话归哪个 bot（UUID 或名字，同 `komo --bot`）；没给是默认 bot（与加这个字段之前相同）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -395,6 +401,9 @@ pub struct ChatRow {
     /// 绑定了目标（P22：这个目标的定时结果与提问发到这段支线）；网页在行上画一面小旗。主对话没有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<ChatGoal>,
+    /// 这段对话归哪个 bot（UUID；会话行上没写 Agent 的算默认 bot）。老 Gateway 不带。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<String>,
 }
 
 /// 支线对话绑定的目标。
@@ -2247,6 +2256,9 @@ pub struct BotCreateRequest {
     /// `full`（默认）/ `workspace-write` / `read-only`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<String>,
+    /// 从内置模板开始（[`BotTemplate::id`]）：建好后写进模板的 `SOUL.md` 开头，主动看看关掉。没给是空白 bot。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
 }
 
 /// `PUT /v1/bots/{id}`：改名字、头像、模型、effort、沙箱档位；给了才改，空串 = 回到默认（`name`/`model` 不可为空）。

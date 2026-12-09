@@ -484,6 +484,11 @@ pub struct CompactionConfig {
     /// 摘要本身的 token 估计。
     #[serde(default = "default_memo_token_estimate")]
     pub memo_token_estimate: u64,
+    /// worker（任务会话）的上下文预算：到了就压缩，与 `max_context_tokens` 取小的那个；
+    /// **不看 `enabled`**——worker 一跑几小时，每次请求都带着整段上下文（10-31 一个 worker
+    /// 平均每次请求 292k、11 小时 68.7M）。0 = 不单独设，worker 跟主会话一样。
+    #[serde(default = "default_worker_max_context_tokens")]
+    pub worker_max_context_tokens: u64,
 }
 
 impl CompactionConfig {
@@ -510,6 +515,10 @@ fn default_memo_token_estimate() -> u64 {
     1_000
 }
 
+fn default_worker_max_context_tokens() -> u64 {
+    150_000
+}
+
 impl Default for CompactionConfig {
     fn default() -> Self {
         Self {
@@ -518,8 +527,18 @@ impl Default for CompactionConfig {
             window_ratio: default_window_ratio(),
             max_context_tokens: default_max_context_tokens(),
             memo_token_estimate: default_memo_token_estimate(),
+            worker_max_context_tokens: default_worker_max_context_tokens(),
         }
     }
+}
+
+/// `[owner]`：关于主人的设置（产品改版二期，`docs/redesign-bots.md` §9 第 1 条）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnerConfig {
+    /// 主人时区（IANA 名，如 `Asia/Shanghai`）。主动看看的时刻、整理的「今天」与 journal 日期、
+    /// 新建定时不给时区时的默认值都按它算；不写 = 取系统时区（容器里通常是 UTC）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
 }
 
 /// 数据目录下的各个位置（§12）。
@@ -561,6 +580,9 @@ pub struct ConfigSnapshot {
     pub execution: ExecutionConfig,
     #[serde(default)]
     pub compaction: CompactionConfig,
+    /// `[owner]`：关于主人的设置（时区）。
+    #[serde(default)]
+    pub owner: OwnerConfig,
     pub paths: PathsConfig,
     /// MCP 服务器（`[mcp.servers.<name>]`，`docs/mcp.md`）。重载时按名字比对：新增的后台连上，
     /// 删掉的撤工具、断开，改了的先删后加（照 pi 的 `mcp_servers_change`）。
@@ -670,6 +692,7 @@ mod tests {
         ConfigSnapshot {
             execution: ExecutionConfig::default(),
             compaction: CompactionConfig::default(),
+            owner: OwnerConfig::default(),
             start_only: StartOnly {
                 data_dir: PathBuf::from("/home/u/.komo"),
                 listen: "127.0.0.1:7777".into(),

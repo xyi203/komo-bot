@@ -30,11 +30,9 @@ pub fn is_builtin_job(job_id: &str) -> bool {
     job_id.starts_with(LOOK_AROUND_JOB_PREFIX)
 }
 
-pub fn local_timezone() -> TimeZone {
-    jiff::tz::TimeZone::system()
-        .iana_name()
-        .map(TimeZone::new)
-        .unwrap_or_else(|| TimeZone::new("UTC"))
+/// 主动看看按主人时区排（`[owner] timezone`，没写是系统时区）。
+pub fn local_timezone(snapshot: &komo_kernel::protocol::config::ConfigSnapshot) -> TimeZone {
+    super::owner_time::owner_timezone(snapshot)
 }
 
 fn summary_prompt(profile: &AgentProfile) -> String {
@@ -84,7 +82,7 @@ fn desired_job(
 
 pub async fn sync_jobs(state: &GatewayState) {
     let snapshot = state.snapshot();
-    let tz = local_timezone();
+    let tz = local_timezone(&snapshot);
     let zones = JiffZoneResolver::new();
     let now = state.clock.now();
     let single = snapshot.agent.agents.len() == 1;

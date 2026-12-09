@@ -150,11 +150,7 @@ async fn cron_run(
 }
 
 fn items_today(state: &GatewayState) -> komo_kernel::types::item::Date {
-    state
-        .clock
-        .now()
-        .to_zoned_datetime(jiff::tz::TimeZone::system())
-        .date()
+    crate::service::owner_time::owner_today(&state.snapshot(), state.clock.now())
 }
 
 fn content_text(content: &Content) -> String {

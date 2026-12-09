@@ -328,6 +328,7 @@ komo 跑在一台 Linux 容器里（仓库的 `Dockerfile`：`debian:trixie-slim
    Tidy-up 的「今天」与 journal 日期（`tidy_up.rs` 用 `TimeZone::system()`）、新建 automation 不给时区时默认 UTC（`schedule.rs` `DEFAULT_TIMEZONE`）。
    系统时区是 UTC 时，「每天 9:00、18:00」实际在北京时间 17:00、次日 02:00 跑，整理按 UTC 日切。
    → 加一个**主人时区**设置（`config.toml`，首聊或设置页填），上面三处与界面里所有「人话时间」都用它，不再读系统时区。属于一期。
+   **已做（2026-12，产品改版二期）**：`config.toml` 的 `[owner] timezone`（设置弹窗「通用」里可改，常用设置键 `owner.timezone`）；主动看看、Tidy-up 的今天与 journal 日期、事项与召回里的「今天」、新建定时不给时区时都读它（gateway `service/owner_time.rs`）。没设时取系统时区，保持原行为；新建定时没设主人时区时仍是 UTC。界面里其余「人话时间」还按浏览器本地时间显示。
 2. **沙箱可能没生效，界面要说实话。** 命令沙箱靠 `bwrap`，找不到或起不来时**静默直接跑**（`bash.rs` 的 `probe`）。镜像没装 `bubblewrap`；
    系统容器里 bwrap 还要容器允许嵌套的非特权 user namespace。沙箱不生效时，数据目录不再只读，任何 bot 的 shell 都能直接改别的 bot 的
    `MEMORY.md`、共享记忆和 `SOUL.md`，§3.3「bot 发起的轮次降权」、§5.5「共享记忆只经 forget/写入规则」就只剩提示词约束。

@@ -368,9 +368,12 @@ pub(crate) fn failure(error: ItemFailure) -> OperationError {
     }
 }
 
-/// Gateway 本地时区的今天（§3「超期」）。时区走系统的（同 `komo cron` 的时刻显示）。
+/// 主人时区的今天（§3「超期」；`[owner] timezone`，没写是系统时区）。
 fn today(state: &GatewayState) -> Date {
-    local_date(state.clock.now(), &jiff::tz::TimeZone::system())
+    local_date(
+        state.clock.now(),
+        &crate::service::owner_time::owner_zone(&state.snapshot()),
+    )
 }
 
 fn local_date(now: Timestamp, zone: &jiff::tz::TimeZone) -> Date {

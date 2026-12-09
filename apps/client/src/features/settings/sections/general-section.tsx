@@ -1,10 +1,12 @@
 import { putSetting, useConfigSettings, useMemoryStatus } from "@komo/api";
+import type { ConfigSetting } from "@komo/protocol";
+import { useState } from "react";
 import { BlockError, SkeletonRows } from "@/components/page";
 import { errorText } from "@/lib/errors";
 import { formatNumber } from "@/lib/format";
 import { useLocale } from "@/lib/i18n";
 import { m } from "@/paraglide/messages.js";
-import { CardRow, FormError, Segmented, SettingsCard, Switch, TextButton } from "../controls";
+import { CardRow, FormError, Segmented, SettingsCard, Switch, TextButton, TextInput } from "../controls";
 import { EditNoticeView } from "../rich";
 import { SectionHead } from "../section-head";
 import { useConfigEdit } from "../use-config-edit";
@@ -66,8 +68,62 @@ export function GeneralSection() {
           );
         })
       )}
+      {settings.data && <TimezoneRow setting={settings.data.settings.find((x) => x.key === TIMEZONE_KEY)} edit={edit} />}
       <MemoryServiceRow />
     </>
+  );
+}
+
+const TIMEZONE_KEY = "owner.timezone";
+
+/**
+ * 主人时区（config.toml 的 `[owner] timezone`）：主动看看的时刻、整理的「今天」、新建定时不给时区时都按它。
+ * 没写时生效值是系统时区；选项是 IANA 名，输入框带补全，回车或点保存才写。
+ */
+function TimezoneRow({ setting, edit }: { setting: ConfigSetting | undefined; edit: ReturnType<typeof useConfigEdit> }) {
+  const current = typeof setting?.effective === "string" ? setting.effective : "";
+  const [draft, setDraft] = useState<string | null>(null);
+  if (!setting) return null;
+  const written = typeof setting.value === "string" ? setting.value : null;
+  const value = draft ?? current;
+  const label = m.owner_timezone_title();
+  const save = (next: string | null) =>
+    void edit.run(TIMEZONE_KEY, (version) => putSetting(TIMEZONE_KEY, version, next), m.config_done_set({ label })).then(() => setDraft(null));
+  const dirty = draft !== null && draft.trim() !== "" && draft.trim() !== current;
+  return (
+    <SettingsCard>
+      <CardRow
+        title={<label htmlFor="owner-timezone">{label}</label>}
+        desc={written ? m.owner_timezone_desc() : m.owner_timezone_desc_system({ zone: current })}
+        control={
+          <form
+            className="flex items-center gap-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (dirty) save((draft ?? "").trim());
+            }}
+          >
+            <TextInput id="owner-timezone" mono list="owner-timezone-options" value={value} onChange={(e) => setDraft(e.target.value)} className="w-56" />
+            <datalist id="owner-timezone-options">
+              {(setting.options ?? []).map((zone) => (
+                <option key={zone} value={zone} />
+              ))}
+            </datalist>
+            {dirty && (
+              <TextButton type="submit" disabled={edit.busy !== ""}>
+                {m.owner_timezone_save()}
+              </TextButton>
+            )}
+            {written && !dirty && (
+              <TextButton type="button" quiet disabled={edit.busy !== ""} onClick={() => save(null)}>
+                {m.owner_timezone_follow_system()}
+              </TextButton>
+            )}
+          </form>
+        }
+      />
+      {edit.failure?.key === TIMEZONE_KEY && <FormError>{edit.failure.text}</FormError>}
+    </SettingsCard>
   );
 }
 

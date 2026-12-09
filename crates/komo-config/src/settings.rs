@@ -16,6 +16,8 @@ enum Options {
     None,
     /// 当前装上的 bot uuid（`bots/*/bot.toml`）。
     Bots,
+    /// IANA 时区名（jiff 的时区库）。
+    Timezones,
 }
 
 struct Spec {
@@ -59,6 +61,8 @@ const SETTINGS: &[Spec] = &[
     // 上限是工具结果投影的硬顶（§8.6）：配置只能往小调。
     int("execution.model_result_bytes", 1, Some(30 * 1024)),
     int("execution.call_timeout_secs", 1, None),
+    // 主人时区：不写 = 系统时区（生效值写出系统时区的名字）。
+    spec("owner.timezone", SettingKind::Choice, Options::Timezones),
 ];
 
 fn find(key: &str) -> Result<&'static Spec, EditError> {
@@ -101,6 +105,14 @@ fn options_of(snapshot: &ConfigSnapshot, options: Options) -> Vec<String> {
     match options {
         Options::None => Vec::new(),
         Options::Bots => snapshot.agent.agents.keys().cloned().collect(),
+        Options::Timezones => {
+            let mut names: Vec<String> = jiff::tz::db()
+                .available()
+                .map(|name| name.as_str().to_owned())
+                .collect();
+            names.sort();
+            names
+        }
     }
 }
 
@@ -111,6 +123,14 @@ fn effective(key: &str, snapshot: &ConfigSnapshot) -> Option<Value> {
         "compaction.enabled" => Value::Bool(snapshot.compaction.enabled),
         "execution.model_result_bytes" => Value::from(snapshot.execution.model_result_bytes),
         "execution.call_timeout_secs" => Value::from(snapshot.execution.call_timeout_secs),
+        "owner.timezone" => Value::String(
+            snapshot
+                .owner
+                .timezone
+                .clone()
+                .or_else(|| jiff::tz::TimeZone::system().iana_name().map(str::to_owned))
+                .unwrap_or_else(|| "UTC".to_owned()),
+        ),
         _ => return None,
     })
 }

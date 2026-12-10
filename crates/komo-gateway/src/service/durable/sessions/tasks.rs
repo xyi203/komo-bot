@@ -129,20 +129,6 @@ impl DurableCore {
         }))
     }
 
-    /// 任务会话列表（最新的在前）；`parent` 给了就只列那个会话派出的。不列已删除的。
-    pub async fn task_sessions(&self, parent: Option<&str>) -> Result<Vec<TaskLine>, SessionError> {
-        let mut lines = Vec::new();
-        for record in self.list_sessions(false).await? {
-            if parent.is_some_and(|parent| record.parent_session.as_deref() != Some(parent)) {
-                continue;
-            }
-            if let Some(line) = self.task_line(&record).await? {
-                lines.push(line);
-            }
-        }
-        Ok(lines)
-    }
-
     /// 任务会话里那些"需要你判断"的消息前面挂的标签：`后台任务 #12「查空调」`。不是任务会话
     /// （或不存在）就是 `None`。
     pub async fn task_label(&self, session: &str) -> Option<String> {

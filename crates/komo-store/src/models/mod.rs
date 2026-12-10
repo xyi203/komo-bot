@@ -52,47 +52,21 @@ pub use run_receipt::RunReceiptRow;
 pub use session_kind::SessionKind;
 pub use suggestion::SuggestionRow;
 
-/// 一列在 `ALTER TABLE ADD COLUMN` 里的写法，以及补完之后要跑的回填。
+/// 一列在 `ALTER TABLE ADD COLUMN` 里的写法。
 ///
 /// toasty 生成的 `CREATE TABLE` 不带 `DEFAULT`，而 SQLite 拒绝为已有数据的表加一个
 /// 没有默认值的 `NOT NULL` 列——所以补列的子句必须在这里单独给出，**要么
 /// `NOT NULL DEFAULT …`，要么可空**（§8.2）。
-///
-/// 默认值答不出的那一类列（"已有的行这一列该是什么"要看别的列）由 [`Self::backfill`]
-/// 回答：回填与补列写在同一个地方，所以没有一条升级路径能漏掉它——`migrate_file`（文件
-/// 库）与 `ensure_schema`（内存库）走的是同一份材料。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ColumnSpec {
     pub name: &'static str,
     /// `ALTER TABLE "t" ADD COLUMN <name> <clause>` 里的 `<clause>`。
     pub clause: &'static str,
-    /// 补完这一列之后在同一张表上跑一次的回填语句；`None` = 默认值就是答案。
-    pub backfill: Option<&'static str>,
 }
 
 impl ColumnSpec {
     pub const fn new(name: &'static str, clause: &'static str) -> Self {
-        Self {
-            name,
-            clause,
-            backfill: None,
-        }
-    }
-
-    /// 一列光有默认值不够、还要按别的列回填的写法。
-    ///
-    /// `backfill` 必须**幂等**：补列与回填没有事务包着（DDL 不进 `BEGIN CONCURRENT`），
-    /// 半途失败重跑时要能接着跑。
-    pub const fn with_backfill(
-        name: &'static str,
-        clause: &'static str,
-        backfill: &'static str,
-    ) -> Self {
-        Self {
-            name,
-            clause,
-            backfill: Some(backfill),
-        }
+        Self { name, clause }
     }
 }
 

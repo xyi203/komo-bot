@@ -2199,3 +2199,112 @@ async fn first_run_rules_appear_only_on_first_owner_turn_for_empty_or_template_s
 
     gateway.stop().await;
 }
+
+/// SOUL 有用途但很短、没有 `## How I work`：主人发起的主会话轮次带一次补写提示，状态记进
+/// `memory/.soul-fill-in.json`，第二轮不再带；有 `## How I work` 的 bot 从不带。
+#[tokio::test]
+async fn a_short_soul_gets_one_fill_in_hint_and_never_again() {
+    use crate::service::test_support::write_bot;
+
+    let home =
+        crate::service::test_support::harness::Home::with_config(&config_with("", NO_MEMORY));
+    write_bot(
+        home.path(),
+        "short",
+        "019a0000-0000-7000-8000-000000000097",
+        "short",
+        "main",
+        "",
+    );
+    write_bot(
+        home.path(),
+        "full",
+        "019a0000-0000-7000-8000-000000000096",
+        "full",
+        "main",
+        "",
+    );
+    std::fs::write(
+        home.path().join("bots/short/SOUL.md"),
+        "你是代码助手，回答简短。\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.path().join("bots/full/SOUL.md"),
+        "你是代码助手。\n\n## How I work\n- 先给结论\n",
+    )
+    .unwrap();
+    let gateway = home
+        .start(FakeLlm::new(vec![
+            vec![text_round(1, "一")],
+            vec![text_round(1, "二")],
+            vec![text_round(1, "三")],
+        ]))
+        .await;
+    let core = gateway.state().core().unwrap();
+    let hints = |messages: &[Message]| {
+        messages
+            .iter()
+            .filter(|m| match m {
+                Message::User(u) if u.host_origin() == Some("host") => match &u.content {
+                    Content::Text(t) => t.contains("这条提示只出现这一次"),
+                    _ => false,
+                },
+                _ => false,
+            })
+            .count()
+    };
+
+    let (short, _) = core
+        .main_session("019a0000-0000-7000-8000-000000000097")
+        .await
+        .unwrap();
+    for text in ["先看看这个仓库", "再看看测试"] {
+        let r = core
+            .submit_input(
+                &short.id,
+                crate::service::durable::submit::InputRequest::new(text),
+            )
+            .await
+            .unwrap();
+        core.wait_submission(r.submission).await.unwrap();
+    }
+    let ctx = core
+        .engine
+        .context(short.current_branch, None)
+        .await
+        .unwrap();
+    assert_eq!(hints(&ctx.messages), 1, "补写提示只带一次");
+    assert!(
+        home.path()
+            .join("bots/short/memory/.soul-fill-in.json")
+            .exists()
+    );
+
+    let (full, _) = core
+        .main_session("019a0000-0000-7000-8000-000000000096")
+        .await
+        .unwrap();
+    let r = core
+        .submit_input(
+            &full.id,
+            crate::service::durable::submit::InputRequest::new("hello"),
+        )
+        .await
+        .unwrap();
+    core.wait_submission(r.submission).await.unwrap();
+    let ctx = core
+        .engine
+        .context(full.current_branch, None)
+        .await
+        .unwrap();
+    assert_eq!(hints(&ctx.messages), 0);
+    assert!(
+        !home
+            .path()
+            .join("bots/full/memory/.soul-fill-in.json")
+            .exists()
+    );
+
+    gateway.stop().await;
+}

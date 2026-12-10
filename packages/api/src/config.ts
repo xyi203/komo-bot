@@ -50,7 +50,6 @@ export const deleteEnv = (version: string, name: string) =>
 export const reconnectMcp = (servers: string[] = []) => post<McpReconnectResponse>("/v1/mcp/reconnect", { servers });
 /** 网页里的 MCP 登录（OAuth）：回授权地址，浏览器去那里授权，Gateway 收回调后后台重连。没配 public_url 时 400。 */
 export const startMcpOauth = (name: string) => post<{ authorization_url: string }>(`/v1/mcp/${enc(name)}/oauth/start`);
-export const disconnectMcp = (servers: string[]) => post<McpReconnectResponse>("/v1/mcp/disconnect", { servers });
 
 /** MCP 整台开关（持久，写 `enabled`）：回应是所有服务器此刻的样子。 */
 export const setMcpServerEnabled = (name: string, enabled: boolean) =>
@@ -133,9 +132,4 @@ export function useGatewayHealth() {
     },
     ...fresh,
   });
-}
-
-export function useRefreshConfig() {
-  const queryClient = useQueryClient();
-  return () => queryClient.invalidateQueries({ queryKey: ["config"] });
 }

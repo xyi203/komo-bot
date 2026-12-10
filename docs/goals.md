@@ -76,7 +76,7 @@ area:  active → retired →（reopen）active
 | `komo area retire ID` / `reopen ID` | 不再管 / 重开 | active / retired |
 | `komo area list [--all]` / `show ID` | 清单 / 详情 | — |
 
-> **以上 `komo area` 五行：lean 起这一组命令已删**（`docs/lean.md` §2.2：area 并进 automation；有定时的转成 automation，没有的用 `komo automation migrate-areas` 列出来交主人决定），保留作历史。
+> **以上 `komo area` 五行：lean 起这一组命令已删**（`docs/lean.md` §2.2：area 并进 automation；有定时的转成 automation，没有的用 `komo automation migrate-areas` 列出来交用户决定），保留作历史。
 
 - `list` 默认只列未结案的，`--all` 带上结案的。一条一行：`id@版本 状态 标题`，goal 另带下一步或在等什么、截止日期与"已超期"，area 另带标准。
 - 状态不允许的操作报错并说明当前状态，不静默忽略。状态没变（对 `parked` 再 park）返回原样、不升版。
@@ -101,7 +101,7 @@ area:  active → retired →（reopen）active
 - **状态不允许报 409**（`conflict`，消息写出当前状态与允许的起点）；种类不对、字段不对报 400；预期版本不符报 409 `version_conflict`；private / off 会话报 403 `denied`，读写都拦。
 - **可空字段给空串 = 清空**：`komo goal next ID ""` 清下一步，`komo area edit --standard ""` 清标准；标题与 `waiting_for` 不许空。所有文字去首尾空白、不许换行（清单与注入都是一行一条）、标题 ≤ 80 字、其余 ≤ 300 字（同记忆的 `MAX_CONTENT_CHARS`）、不像凭证。
 - **动词只认自己的字段**，带了别的报错（`park` 带 `title`）；`--due` 与 `--no-due` 互斥。CLI 在每次改动里带上 `kind`，拿领域的 id 跑 `komo goal edit` 报错而不是悄悄改了领域。
-- **今天由 Gateway 给**：每个响应带 `today`（主人时区的日历日——`config.toml` 的 `[owner] timezone`，没写是系统时区，2026-12 起；换算不出来退回 UTC 日期），客户端按它读超期。
+- **今天由 Gateway 给**：每个响应带 `today`（用户时区的日历日——`config.toml` 的 `[owner] timezone`，没写是系统时区，2026-12 起；换算不出来退回 UTC 日期），客户端按它读超期。
 - **证据只在真改了时追加**（按引用去重）；状态没变的承诺类操作仍要先过原话这一关。Cron 的 Run 不单列：提示词不算用户原话，自然被拒。
 - 清单按创建先后（id）排，整表读出在内存里筛；不开索引。
 

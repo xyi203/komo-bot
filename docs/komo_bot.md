@@ -450,7 +450,7 @@ Gateway 设置活动执行时限、输出长度和子进程并发预算。总轮
 
 普通追问可以作为 assistant 回复结束本轮；用户下一条输入开启同一 Session 的新 Run。没有工具审批（§7）；需要人回答的只有 faulted 的任务（§7.5），回答通常来自聊天渠道（§11）。
 
-**主 Agent 的系统提示是一段 lean `base`（lean 阶段 2，`docs/lean.md` §4.2）。** 只有环境描述：身份与工作目录、codemode 是唯一工具（`$` 跑 shell、`read` / `edit`、`tools.*` 调外部服务，先 `await api(...)` 查签名）、脚本默认超时与更久的命令用 `komo monitor start --on-exit`、`komo item / worker / automation / monitor / memory / context` 各一行、唤醒与 `NO_REPLY`、命令被拒时看报错、输出被截时看路径、每轮的用量行、skills 所在的目录与「`read("skill://")` 列出」（只列目录，不列目录行）、"做完了就直接回复"。**`base` 不含任何会变的事实**——不列工具名、不列 skills——所以一个 head 内逐字节不变。脚本能调的外部服务单独成 `services` 段（2026-12-10，`docs/codemode.md` §6）：每个服务一行，head 内钉住，中途变化由 `services_sync` 补 host 提示，同样不改前缀；规则不写在提示里，写进命令的校验与报错。验收：系统提示（带两个 skills 目录）小于 400 token（字节 / 4）。任务会话（`worker` / `task`）的 `base` 末尾多一句 `TASK_MODE_BLOCK`（没人能回答；需要主人决定的事用 `komo item ask`；末行 `状态：完成` / `状态：受阻：原因`，带结果契约时只给 JSON）。`rules()`、MCP 服务器段只留给子代理的提示（`InvocationContext::Delegated`，没有调用方，随阶段 6 清理）；`SELF_BLOCK`、`RESTART_NOTE` 已删。`skills` 段不再有，旧会话里钉着的原样沿用到下一个 head。
+**主 Agent 的系统提示是一段 lean `base`（lean 阶段 2，`docs/lean.md` §4.2）。** 只有环境描述：身份与工作目录、codemode 是唯一工具（`$` 跑 shell、`read` / `edit`、`tools.*` 调外部服务，先 `await api(...)` 查签名）、脚本默认超时与更久的命令用 `komo monitor start --on-exit`、`komo item / worker / automation / monitor / memory / context` 各一行、唤醒与 `NO_REPLY`、命令被拒时看报错、输出被截时看路径、每轮的用量行、skills 所在的目录与「`read("skill://")` 列出」（只列目录，不列目录行）、"做完了就直接回复"。**`base` 不含任何会变的事实**——不列工具名、不列 skills——所以一个 head 内逐字节不变。脚本能调的外部服务单独成 `services` 段（2026-12-10，`docs/codemode.md` §6）：每个服务一行，head 内钉住，中途变化由 `services_sync` 补 host 提示，同样不改前缀；规则不写在提示里，写进命令的校验与报错。验收：系统提示（带两个 skills 目录）小于 400 token（字节 / 4）。任务会话（`worker` / `task`）的 `base` 末尾多一句 `TASK_MODE_BLOCK`（没人能回答；需要用户决定的事用 `komo item ask`；末行 `状态：完成` / `状态：受阻：原因`，带结果契约时只给 JSON）。`rules()`、MCP 服务器段只留给子代理的提示（`InvocationContext::Delegated`，没有调用方，随阶段 6 清理）；`SELF_BLOCK`、`RESTART_NOTE` 已删。`skills` 段不再有，旧会话里钉着的原样沿用到下一个 head。
 
 （下面一段是被它取代的旧提示的记录。）
 **系统提示告诉模型它就跑在 komo 里（2026-09-24）。** 主 Agent 的提示在工作目录 / 工具 / 行为约束之后、skills 目录之前多一小段：cron、会话与 Run、记忆、待处理的介入、配置、skills、Gateway 都是 komo 自己的状态，问到就用 `komo` 工具（动作清单一句话带过，字段指向 `tool://komo/doc`；2026-11-11 起不再教模型在 `bash` 里跑 `komo <子命令>`，见上文）。这一段是**常量**，提示前缀因此稳定。只在主 Agent 且挂了 `komo` 工具时出现：子代理只拿任务里写的东西；没给 `komo` 的 Profile 说了也调不了。挂了 `bash` 时另有一句重启 Gateway 的提醒（`komo gateway restart|stop` 是给人用的命令，不在工具里）。回归测试：`context::prompt::tests::the_main_prompt_tells_the_model_to_query_komo_with_its_tool`、`the_komo_section_needs_the_komo_tool_and_the_main_agent`，`context::tests::the_self_block_follows_the_komo_tool_not_the_shell`。
@@ -1208,7 +1208,7 @@ memo_token_estimate = 1000
 worker_max_context_tokens = 150000
 
 [owner]
-# 主人时区（IANA 名）：主动看看的时刻、Tidy-up 的「今天」与 journal 日期、事项的「今天」、
+# 用户时区（IANA 名）：主动看看的时刻、Tidy-up 的「今天」与 journal 日期、事项的「今天」、
 # 新建定时不给时区时的默认都按它。省略 = 系统时区（新建定时省略时区仍是 UTC）。设置弹窗「通用」里可改。
 # timezone = "Asia/Shanghai"
 ```

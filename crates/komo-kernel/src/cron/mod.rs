@@ -231,11 +231,12 @@ pub fn next_occurrence(
     }
 }
 
-/// 重复那段墙上时间里，第一个匹配表达式的墙上时刻的**后一半**那个瞬时。
+/// 重复那段墙上时间里，晚于 `after` 的第一个匹配表达式的墙上时刻的**后一半**那个瞬时。
 ///
 /// 在**前一半**里搜（croner 对固定时刻的任务返回的正是较早的孪生瞬时），拿到墙上时间，
-/// 再按后一半的偏移换算一次。重复区间里任何一个匹配的墙上时刻，它的后一半瞬时都晚于
-/// `after`——`after` 自己就在前一半里——所以第一个就是最近的那个。
+/// 再按后一半的偏移换算一次。`after` 在前一半里时，重复区间里任何一个匹配的墙上时刻的
+/// 后一半瞬时都晚于它，从区间开头搜；`after` 已在后一半里时，从它的前一半孪生
+/// （`after - shift`，同一墙上时间）之后搜。
 fn repeated_twin(
     cron: &Cron,
     fold: &LaterFold,
@@ -245,14 +246,12 @@ fn repeated_twin(
 ) -> Result<Option<Timestamp>, ScheduleError> {
     let wall_start = fold.wall_start();
     let first_earlier = fold.transition - fold.shift();
-    let Some(found) = search_from(
-        cron,
-        first_earlier - SignedDuration::from_secs(1),
-        false,
-        zone,
-        zones,
-    )?
-    else {
+    let from = if after >= fold.transition {
+        after - fold.shift()
+    } else {
+        first_earlier - SignedDuration::from_secs(1)
+    };
+    let Some(found) = search_from(cron, from, false, zone, zones)? else {
         return Ok(None);
     };
 
@@ -1070,5 +1069,19 @@ mod props {
             }
             prop_assert_eq!(next, probe, "{} 从 {} 起漏了一槽", expr, after);
         }
+    }
+
+    /// 上面性质找到的反例：起点已在回拨那段重复墙上时间的后一半（柏林 02:00 CET），后一半
+    /// 里的 02:30 还没到，不能跳到第二天。
+    #[test]
+    fn a_start_inside_the_later_half_still_gets_the_later_twin() {
+        let zones = ScriptedZoneResolver::european_2026();
+        let trigger = Trigger::Cron {
+            expr: "30 2 * * *".into(),
+            tz: TimeZone::new("Europe/Berlin"),
+        };
+        let after: Timestamp = "2026-10-25T01:00:00Z".parse().unwrap();
+        let next = next_occurrence(&trigger, after, &zones).unwrap();
+        assert_eq!(next, Some("2026-10-25T01:30:00Z".parse().unwrap()));
     }
 }

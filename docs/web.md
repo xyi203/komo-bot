@@ -437,6 +437,11 @@ Gateway 侧新增（`crates/komo-gateway/src/http/bots.rs`、`service/bots.rs`�
 
 
 
+> **2026-12-10 起（对话与 worker，照 Orca Bots 在 bot 下分列 chat 与 worker；叫法、图标、颜色见 `DESIGN.md`「对话与 worker」）**：
+> - **侧栏**（`features/layout/sidebar.tsx` 的 `BotChats`）：每个 bot 下面先列对话（主对话、「新对话」、支线），worker 按 `TaskSummary.dispatched_by` 挂在派它的那段对话下面（缩进 + 细线）；派它的不是列着的对话就在对话之后单独一组「worker」。对话行是 `chat` 图标、worker 行是 `worker` 图标，状态点叠在图标右下（`features/sessions/worker.tsx`）。worker 行标题去掉存量的「任务·#短号」前缀，第二行是 `#短号 · 最后一句`（末尾的「状态：完成」之类去掉）（`GET /v1/bots/{id}/activity` 的 `workers[].last_message`，只有这个接口填；老 Gateway 不带就不画第二行）。手机「对话」标签铺满的就是这份侧栏，同样标识。
+> - **worker 页**（会话 kind = `task`）：顶栏胶囊「bot 名 / worker 图标 标题 worker · #短号」，右边「← 派它的对话名」（派它的是某个 bot 的主对话就去 `/bots/$id`，否则 `/sessions/$home`；窄屏收起，左上角返回键回同一处）；不出开场白。bot 面板给派它那段对话所属的 bot（支线派的也认得出：按 `GET /v1/chats` 行上的 `bot`）。输入框不变（后端收不收照旧）。
+> - **派出回执 / 交回卡**、**⌘K**（`/v1/session-search` 命中 `kind = task` 的用 worker 图标，第二行「worker · #短号 · 片段」）、**bot 面板**「在做的事」与用量「最耗的」、**等待弹窗**的「worker」一节，都用同一对图标。
+
 ## 21. 后台工作进对话（`docs/redesign-product.md` §4.2、§5，二三期 W1）
 
 投进对话的话（`line.reply`）多带四格，都可缺省（老 Gateway 不带，照旧画成普通的话）：`kind`（`receipt` 回执 / `card` 卡 / `routine_result` 定时结果）、`from`（来源：内置的 `look_around` / `tidy_up` 或定时 id、名字、跑那一次的会话与 Run、时刻、是否手动）、`receipt`、`card`。网页照 §4.2 的表画：
@@ -453,3 +458,4 @@ Gateway 侧新增（`crates/komo-gateway/src/http/bots.rs`、`service/bots.rs`�
 |---|---|
 | `GET /v1/run-records` | 看不见的后台会话：种类（`look_around` / `routine` / `watchdog` / `other`）、定时 id、状态、在不在跑、几时删；带保留期天数 |
 | `GET /v1/sessions/{id}/receipts` | 这段对话各轮的回执（派出 worker、建定时）；worker 带它此刻的任务概览 |
+| `GET /v1/bots/{id}/activity` 的 `workers[].last_message` | （2026-12-10）侧栏 worker 行的最后一句预览：只给面板留下的那几个读（同对话行 `lastMessage` 的截断），别的任务清单不填 |

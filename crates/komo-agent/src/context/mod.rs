@@ -13,11 +13,13 @@ use std::path::PathBuf;
 
 use komo_kernel::types::agent::ProjectFile;
 use komo_kernel::types::delegate::DelegateContract;
+use komo_kernel::types::tool::ToolNamespace;
 
 pub use prompt::{
     DEFAULT_SOUL_TEMPLATE, PROJECT_UPDATE_HEAD, SECTION_BASE, SECTION_MEMORY_FILE, SECTION_PROJECT,
-    SECTION_SHARED_MEMORY, SECTION_SKILLS, SECTION_SOUL, TASK_MODE_BLOCK, first_run_block,
-    is_soul_empty_or_template, soul_fill_in_block, soul_needs_how_i_work,
+    SECTION_SERVICES, SECTION_SHARED_MEMORY, SECTION_SKILLS, SECTION_SOUL, SERVICES_UPDATE_HEAD,
+    TASK_MODE_BLOCK, first_run_block, is_soul_empty_or_template, soul_fill_in_block,
+    soul_needs_how_i_work,
 };
 
 /// 一次装配所需的**全部事实**（`docs/agent.md` §5）。
@@ -35,6 +37,8 @@ pub struct ContextInput {
     pub skills_dirs: Vec<String>,
     /// 这个 Agent 的 `{bot_dir}`（`SOUL.md`、`MEMORY.md` 所在，`docs/lean.md` §7.9）。
     pub bot_dir: PathBuf,
+    /// 脚本能调的外部服务（能力面里的工具所属的组，一台 MCP 服务器一个）；空 = 没有 `services` 段。
+    pub services: Vec<ToolNamespace>,
     /// `SOUL.md` 的正文（已读回）；没有或空白 = 没有 `soul` 段。worker 不带（网关传 `None`）。
     pub soul_file: Option<String>,
     /// 共享记忆（「关于主人」）的正文；没有或空白 = 没有 `shared_memory` 段。
@@ -49,7 +53,7 @@ pub struct ContextInput {
 }
 
 /// 系统提示按段交回 `(key, 正文)`（新存储的 `komo.system` entry 按段名补丁，
-/// `docs/storage-durable-d5.md` §6）：`base` / `soul` / `project` / `memory_file`，空的段不出现，
+/// `docs/storage-durable-d5.md` §6）：`base` / `services` / `soul` / `project` / `shared_memory` / `memory_file`，空的段不出现，
 /// 用 `"\n\n"` 连起来就是完整的系统提示。
 pub fn system_sections(input: &ContextInput) -> Vec<(String, String)> {
     prompt::sections(
@@ -59,6 +63,7 @@ pub fn system_sections(input: &ContextInput) -> Vec<(String, String)> {
         &input.project_files,
         &input.skills_dirs,
         &input.bot_dir,
+        &input.services,
         input.soul_file.as_deref(),
         input.shared_memory.as_deref(),
         input.memory_file.as_deref(),
@@ -80,6 +85,17 @@ pub fn project_section(files: &[ProjectFile]) -> Option<String> {
 /// 会话里规范改过之后补在任务后面的那一块。
 pub fn project_update_block(files: &[ProjectFile]) -> String {
     prompt::project_update_block(files)
+}
+
+/// 这些服务渲染成的系统段正文（`services` 段）；一个都没有是 `None`。网关拿它与已展示的
+/// `services` 段比，看服务清单是不是在会话中变了（变了就补 [`services_update_block`]）。
+pub fn services_section(services: &[ToolNamespace]) -> Option<String> {
+    prompt::services_block(services)
+}
+
+/// 会话里服务清单变了之后补在输入后面的那一块。
+pub fn services_update_block(services: &[ToolNamespace]) -> String {
+    prompt::services_update_block(services)
 }
 
 /// 从已渲染的 `soul` / `shared_memory` / `memory_file` 系统段里取出文件正文（去掉第一行标题）。

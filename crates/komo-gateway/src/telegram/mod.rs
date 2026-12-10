@@ -566,3 +566,33 @@ mod tests {
         assert!(chunks("  ", 10).is_empty());
     }
 }
+
+/// 分段的不变量（docs/invariants.md C-2）：每段非空、不超过字数上限；去掉空白后按序拼回就是原文
+///（只在切口处吃掉空白）。前提：`limit > 0`（调用方用常量 `MESSAGE_CHARS`；`limit == 0` 会死循环）。
+#[cfg(test)]
+mod props {
+    use proptest::prelude::*;
+
+    use super::chunks;
+
+    fn squeeze(text: &str) -> String {
+        text.chars().filter(|c| !c.is_whitespace()).collect()
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(2000))]
+
+        #[test]
+        fn chunks_are_bounded_and_lose_only_whitespace(
+            text in "(a|好|😀|\\n| |\\n\\n){0,60}",
+            limit in 1usize..20,
+        ) {
+            let parts = chunks(&text, limit);
+            for part in &parts {
+                prop_assert!(!part.is_empty());
+                prop_assert!(part.chars().count() <= limit, "{:?} 超过 {}", part, limit);
+            }
+            prop_assert_eq!(squeeze(&parts.concat()), squeeze(&text));
+        }
+    }
+}

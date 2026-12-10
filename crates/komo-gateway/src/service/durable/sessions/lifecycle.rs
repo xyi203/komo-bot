@@ -11,6 +11,11 @@
 //!   `now = false`：撤回排队的，其余让在跑的 run 跑完，空了才 `deleted`（后台补做按判定推进，不是时钟）。
 //! - **restore**（网页的「恢复」）：`deleted` / `closing` 回到 `active`。逻辑删除就是网页上的「归档」：
 //!   内容不动，所以能原样回来；删除时停掉的监听、撤回的排队输入、取消的 Run 不会跟着回来。`purged` 回不来。
+//! - **archive**（网页的「归档」、`komo worker archive`）：就是上面的逻辑删除，多两条规矩：主对话不能归档；
+//!   还在跑（有在跑的 Run 或排着的输入）的拒掉（`Busy`），除非 `stop`——那就是 `now = true` 的删除，先停再归档。
+//! - **remove**（网页的「删除」、`komo worker delete`）：`now = true` 的逻辑删除，再在行上记 `removed`：
+//!   内容照样不动，只是「已归档」里不再列；`--all` 的清单仍列，`restore` 能拿回来（同时清掉 `removed`）。
+//!   主对话不能删。网页不暴露 purge。
 //! - **purge**：要求已 `deleted`（旧 komo 会自动先删；新存储不——purge 是破坏性的，不替人做上一步）。
 //!   先算阻挡项（未结束的工作 + `aux.db` 里的记忆证据 / 投递 / cron 触发），有就 409 并列出；没有就**一次
 //!   提交**里 `PurgeConversations` + 退役 `komo.interventions.ack` + 墓碑 `purged`，**提交之后**才删
@@ -33,8 +38,8 @@ use std::time::Duration;
 
 use komo_kernel::durable::storage::{SessionQuery, TaskQuery};
 use komo_kernel::durable::{
-    ConversationId, ConversationRecord, SessionCursor, SessionLifecycle, SessionRecord, TaskState,
-    TaskStatus,
+    ConversationId, ConversationRecord, SessionCursor, SessionKind, SessionLifecycle,
+    SessionRecord, TaskState, TaskStatus,
 };
 use komo_kernel::protocol::http::{PurgeBlocker, ReconcileResponse};
 use komo_kernel::traits::Shutdown;
@@ -55,6 +60,33 @@ const CLOSING_TICK: Duration = Duration::from_secs(5);
 /// "撤回 → abort → 看还剩什么"最多转几圈。
 const DRAIN_ROUNDS: usize = 8;
 const SCAN_PAGE: usize = 256;
+
+/// 主对话不能归档、不能删除（它是 bot 的家，`/v1/chats` 没有就会再建一个）。
+fn refuse_main(record: &SessionRecord, verb: &str) -> Result<(), SessionError> {
+    if record.kind == SessionKind::Main {
+        return Err(SessionError::Invalid(format!(
+            "#{} 是主对话，不能{verb}",
+            short_handle(record.root_conversation.get())
+        )));
+    }
+    Ok(())
+}
+
+/// 报错里说它是什么：worker 带短号与标题，其余是「这段对话」。
+fn what_it_is(record: &SessionRecord) -> String {
+    let titled = match record.title.as_deref().map(str::trim) {
+        Some(title) if !title.is_empty() => format!("「{title}」"),
+        _ => String::new(),
+    };
+    match record.kind {
+        SessionKind::Task => format!(
+            "worker #{}{titled} ",
+            short_handle(record.root_conversation.get())
+        ),
+        SessionKind::Cron => format!("定时会话{titled}"),
+        _ => format!("对话{titled}"),
+    }
+}
 
 /// delete 的结果。
 #[derive(Debug, Clone)]
@@ -394,9 +426,9 @@ impl DurableCore {
     }
 
     /// 恢复一段逻辑删除（归档）了的会话：`deleted` / `closing` → `active`。已经 `active` 是幂等的；
-    /// `purged` 内容没了，409。
+    /// `purged` 内容没了，409。删除过的（`removed`）一并清掉标记。
     pub async fn restore_session(&self, id: &str) -> Result<SessionRecord, SessionError> {
-        let (record, _) = self
+        let (mut record, _) = self
             .advance(
                 id,
                 &[SessionLifecycle::Deleted, SessionLifecycle::Closing],
@@ -408,7 +440,92 @@ impl DurableCore {
                 "会话 {id} 已经永久删除，恢复不了"
             )));
         }
+        if record.removed {
+            record = self.mark_removed(id, false).await?;
+        }
         Ok(record)
+    }
+
+    /// 归档（见模块文档）：主对话被拒；在跑的不带 `stop` 被拒（`Busy`），带了就先停下（`now = true`）。
+    /// 已经归档的幂等；删除过的再归档 = 回到「已归档」里（清掉 `removed`）。
+    pub async fn archive_session(&self, id: &str, stop: bool) -> Result<Deleted, SessionError> {
+        let record = self.session(id).await?;
+        refuse_main(&record, "归档")?;
+        match record.lifecycle {
+            SessionLifecycle::Purged => {
+                return Err(SessionError::Conflict(format!(
+                    "会话 {id} 已经永久删除，归档不了"
+                )));
+            }
+            SessionLifecycle::Deleted | SessionLifecycle::Closing => {
+                let record = if record.removed {
+                    self.mark_removed(id, false).await?
+                } else {
+                    record
+                };
+                return Ok(Deleted {
+                    lifecycle: record.lifecycle,
+                    changed_at: record.changed_at,
+                    cancelled: Vec::new(),
+                });
+            }
+            SessionLifecycle::Active => {}
+        }
+        if !stop && self.is_busy(id).await? {
+            return Err(SessionError::Busy(format!(
+                "{}还在跑，不能直接归档：先停下再归档（命令行加 --stop，网页上是「停下并归档」）",
+                what_it_is(&record)
+            )));
+        }
+        self.delete_session(id, stop).await
+    }
+
+    /// 删除（见模块文档）：`now = true` 的逻辑删除，再记 `removed`。主对话被拒；已经删除的幂等。
+    pub async fn remove_session(&self, id: &str) -> Result<Deleted, SessionError> {
+        let record = self.session(id).await?;
+        refuse_main(&record, "删除")?;
+        if record.lifecycle == SessionLifecycle::Purged {
+            return Ok(Deleted {
+                lifecycle: record.lifecycle,
+                changed_at: record.changed_at,
+                cancelled: Vec::new(),
+            });
+        }
+        let mut outcome = self.delete_session(id, true).await?;
+        let marked = self.mark_removed(id, true).await?;
+        outcome.lifecycle = marked.lifecycle;
+        outcome.changed_at = marked.changed_at;
+        Ok(outcome)
+    }
+
+    /// 这个会话此刻在跑吗：任一 conversation 上有在跑的 Run，或收件箱里排着（不算展示用的 write）输入。
+    pub async fn is_busy(&self, id: &str) -> Result<bool, SessionError> {
+        Ok(self
+            .work_remaining(id)
+            .await?
+            .iter()
+            .any(|blocker| matches!(blocker.what.as_str(), "unfinished_run" | "queued_input")))
+    }
+
+    /// 改行上的 `removed`（并记 `changed_at`），返回改后的行。
+    async fn mark_removed(&self, id: &str, removed: bool) -> Result<SessionRecord, SessionError> {
+        let id = id.to_owned();
+        Ok(self
+            .engine
+            .commit(move |tx| {
+                Box::pin(async move {
+                    let mut record = tx.session(&id).await?.ok_or_else(|| {
+                        komo_runtime::durable::DurableError::rejected(format!("会话 {id} 不存在"))
+                    })?;
+                    if record.removed != removed {
+                        record.removed = removed;
+                        record.changed_at = tx.now();
+                        tx.put_session(record.clone());
+                    }
+                    Ok(record)
+                })
+            })
+            .await?)
     }
 
     /// 把停在 `closing` 的会话推进到 `deleted`：撤回新到的排队输入，工作都做完了就推进。返回推进了几个。

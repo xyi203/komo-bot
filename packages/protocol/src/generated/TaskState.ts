@@ -3,4 +3,4 @@
 /**
  * 任务现在的状态（读出来的，不落库；`docs/tasks.md` §3.2）。
  */
-export type TaskState = "running" | "waiting" | "returned" | "idle" | "archived";
+export type TaskState = "running" | "waiting" | "returned" | "idle" | "archived" | "deleted";

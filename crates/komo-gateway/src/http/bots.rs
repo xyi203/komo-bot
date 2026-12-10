@@ -12,7 +12,7 @@ use komo_config::{
 };
 use komo_kernel::protocol::http::{
     BotActivity, BotCreateRequest, BotDetail, BotGreeting, BotListResponse, BotRow,
-    BotTemplateListResponse, BotUpdateRequest,
+    BotTemplateListResponse, BotUpdateRequest, TaskListResponse,
 };
 use komo_kernel::types::model::Effort;
 
@@ -146,6 +146,14 @@ pub async fn activity(
     Path(id): Path<String>,
 ) -> ApiResult<Json<BotActivity>> {
     Ok(Json(bots::activity(&api.state, &id).await?))
+}
+
+/// `GET /v1/bots/{id}/archived-workers`：这个 bot 名下已归档的 worker（侧栏「已归档」组；删除了的不列）。
+pub async fn archived_workers(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<TaskListResponse>> {
+    Ok(Json(bots::archived_workers(&api.state, &id).await?))
 }
 
 /// `GET /v1/bots/{id}`

@@ -1,5 +1,6 @@
-import type { BotGreeting, BotTemplateListResponse, ChatListResponse, SessionSummary } from "@komo/protocol";
+import type { ArchiveSessionRequest, BotGreeting, BotTemplateListResponse, ChatListResponse, SessionLifecycleResponse, SessionSummary } from "@komo/protocol";
 import { useQuery, type QueryClient } from "@tanstack/react-query";
+import { isApiError } from "./errors";
 import { get, post } from "./http";
 
 // 一个 bot 的多条对话（docs/redesign-product.md §4.1、§10 三期）：按 bot 列对话、新建、改名、归档与恢复；
@@ -27,10 +28,18 @@ export const fetchAllChats = () => get<ChatListResponse>("/v1/chats");
 export const createChat = (bot: string) => post<SessionSummary>("/v1/sessions", { bot });
 /** 改对话名（`POST /v1/sessions/{id}/name`）。 */
 export const renameChat = (session: string, name: string) => post<unknown>(`/v1/sessions/${enc(session)}/name`, { name });
-/** 归档 = 逻辑删除（`POST /v1/sessions/{id}/delete`），内容都在、可恢复。 */
-export const archiveChat = (session: string) => post<unknown>(`/v1/sessions/${enc(session)}/delete`, {});
-/** 从归档里拿回来（`POST /v1/sessions/{id}/restore`）。 */
-export const restoreChat = (session: string) => post<unknown>(`/v1/sessions/${enc(session)}/restore`, {});
+/**
+ * 归档一段对话或一个 worker（`POST /v1/sessions/{id}/archive`，逻辑删除，内容都在、能取消归档）。
+ * 主对话 400；还在跑的 409——带 `stop` 就先停下再归档（「停下并归档」）。
+ */
+export const archiveSession = (session: string, stop = false) =>
+  post<SessionLifecycleResponse>(`/v1/sessions/${enc(session)}/archive`, { stop: stop || undefined } satisfies ArchiveSessionRequest);
+/** 删除（`POST /v1/sessions/{id}/remove`）：在跑的先停下，再逻辑删除；内容不动，但「已归档」里也不再列。主对话 400。 */
+export const removeSession = (session: string) => post<SessionLifecycleResponse>(`/v1/sessions/${enc(session)}/remove`, {});
+/** 取消归档（`POST /v1/sessions/{id}/restore`）：归档或删除了的回到活着的。 */
+export const restoreSession = (session: string) => post<SessionLifecycleResponse>(`/v1/sessions/${enc(session)}/restore`, {});
+/** 在跑、不能直接归档（409）：界面改问「停下并归档」。 */
+export const isStillRunning = (error: unknown) => isApiError(error) && error.status === 409;
 export const fetchBotTemplates = () => get<BotTemplateListResponse>("/v1/bot-templates");
 export const fetchBotGreeting = (bot: string) => get<BotGreeting>(`/v1/bots/${enc(bot)}/greeting`);
 
@@ -63,4 +72,9 @@ export function useBotGreeting(bot: string | undefined) {
 /** 新建、改名、归档、恢复之后：按 bot 的与全部的对话列表都重取。 */
 export function invalidateChats(queryClient: QueryClient) {
   return Promise.all([queryClient.invalidateQueries({ queryKey: chatKeys.all }), queryClient.invalidateQueries({ queryKey: ["sessions"] })]);
+}
+
+/** 归档、删除、取消归档之后：对话列表、bot 的 worker（活动面板、已归档）、bot 行与会话都重取。 */
+export function invalidateSessionLists(queryClient: QueryClient) {
+  return Promise.all([queryClient.invalidateQueries({ queryKey: ["bots"] }), queryClient.invalidateQueries({ queryKey: ["sessions"] })]);
 }

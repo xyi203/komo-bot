@@ -1034,7 +1034,7 @@
   "session_waiting_title": "当前会话等待中",
   "waiting_automations": "定时唤醒",
   "waiting_monitors": "监听",
-  "waiting_tasks": "后台任务",
+  "waiting_tasks": "worker",
   "automation_new_button": "新建定时",
   "automation_new_title": "新建 automation",
   "automation_list_title": "全部 automation",
@@ -1339,5 +1339,15 @@
   "goal_assignee": "负责人",
   "goal_assignee_owner": "我",
   "goal_assignee_hint": "转给 bot 会给它发一条带这件事的交接并唤醒它；转回自己不唤醒。",
-  "goal_assignee_done": "负责人改成了 {name}"
+  "goal_assignee_done": "负责人改成了 {name}",
+  "worker_label": "worker",
+  "chat_label": "对话",
+  "worker_untitled": "worker",
+  "worker_tone_done": "已交回",
+  "worker_header_tag": "worker · #{handle}",
+  "worker_back_to": "回到「{title}」",
+  "worker_back": "回到派它的对话",
+  "worker_home_fallback": "派它的对话",
+  "sidebar_workers": "worker",
+  "bg_open_worker": "打开 worker"
 }

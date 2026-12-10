@@ -5,6 +5,7 @@ import { type ComponentProps, type ReactNode, useState } from "react";
 import { Icon, type IconName } from "@/components/icon";
 import { BotAvatar } from "@/features/bots/bot-avatar";
 import { NewBotDialog } from "@/features/bots/new-bot-dialog";
+import { ChatMark, WorkerMark, workerPreview, workerTitle, workerTone } from "@/features/sessions/worker";
 import { needsOwner, statusLabel } from "@/features/bots/model";
 import { openPalette } from "@/features/palette/store";
 import { openSettings, useSettingsState } from "@/features/settings/store";
@@ -31,7 +32,7 @@ export function visibleWorkers(workers: readonly TaskSummary[]): TaskSummary[] {
 
 /**
  * 侧栏（宽屏，260 宽；docs/redesign-product.md §4.1）：标志、搜索（⌘K）、bot 与对话树，最底下定时总表与设置。
- * 只有一个 bot 时不画 bot 这一层，直接平铺它的对话（主对话 + 派出的 worker）；多个 bot 时一行一个 bot，点小箭头展开。
+ * 只有一个 bot 时不画 bot 这一层，直接平铺它的对话与 worker；多个 bot 时一行一个 bot，点小箭头展开。
  */
 /** 左侧栏；`full` 是手机上「对话」标签铺满一屏的样子：定时与设置已在底部标签里，这里不再列。 */
 export function Sidebar({ full = false }: { full?: boolean }) {
@@ -165,13 +166,17 @@ function BotItem({ bot, pathname }: { bot: BotRow; pathname: string }) {
 }
 
 /**
- * 一个 bot 的对话：主对话一行，「新对话」，它的支线对话（`bot-chat-list.tsx`），再是它派出的 worker（在跑的在前，再按最近），
+ * 一个 bot 的对话与 worker（DESIGN.md「对话与 worker」）：先列对话——主对话、「新对话」、支线对话——每段对话下面缩进挂着
+ * 它派出的 worker（`dispatched_by`）；派它的会话不在这里（别的 worker 派的、已归档的对话派的）的 worker 在最后单独一组「worker」。
  * 最底下折起来的已归档。`flat` 是只有一个 bot 时的平铺。
  */
 function BotChats({ bot, pathname, flat }: { bot: BotRow; pathname: string; flat?: boolean }) {
   const activity = useBotActivity(bot.id);
   const sides = useSideChats(bot);
   const workers = visibleWorkers(activity.data?.workers ?? []).slice(0, SHOWN);
+  const chatIds = new Set([bot.session, ...sides.map((chat) => chat.id)]);
+  const under = (session: string) => <WorkerBranch workers={workers.filter((worker) => worker.dispatched_by === session)} pathname={pathname} />;
+  const loose = workers.filter((worker) => !worker.dispatched_by || !chatIds.has(worker.dispatched_by));
   const mainCurrent = pathname === `/bots/${bot.id}` || pathname === `/sessions/${bot.session}`;
   return (
     <div className="flex flex-col gap-0.5 py-0.5">
@@ -195,33 +200,58 @@ function BotChats({ bot, pathname, flat }: { bot: BotRow; pathname: string; flat
         </Link>
       ) : (
         <Link to="/bots/$id" params={{ id: bot.id }} aria-current={mainCurrent ? "page" : undefined} className={cn(chatRow, mainCurrent && "bg-active text-text")}>
+          <ChatMark running={bot.running} />
           <span className="min-w-0 flex-1 truncate">{m.sidebar_main_chat()}</span>
         </Link>
       )}
+      {under(bot.session)}
       <NewChatRow bot={bot} sides={sides} />
-      <SideChatRows bot={bot} sides={sides} pathname={pathname} />
-      {workers.map((worker) => (
-        <WorkerRow key={worker.session} worker={worker} current={pathname === `/sessions/${worker.session}`} />
-      ))}
+      <SideChatRows bot={bot} sides={sides} pathname={pathname} below={(chat) => under(chat.id)} />
+      {loose.length > 0 && (
+        <>
+          <div className="flex items-center gap-2 px-2.5 pt-2 pb-0.5 text-small text-faint">{m.sidebar_workers()}</div>
+          {loose.map((worker) => (
+            <WorkerRow key={worker.session} worker={worker} current={pathname === `/sessions/${worker.session}`} />
+          ))}
+        </>
+      )}
       <ArchivedChats bot={bot} pathname={pathname} />
     </div>
   );
 }
 
+/** 挂在一段对话下面的 worker：缩进，左边一条细线对着对话图标的中线。 */
+function WorkerBranch({ workers, pathname }: { workers: readonly TaskSummary[]; pathname: string }) {
+  if (!workers.length) return null;
+  return (
+    <div role="group" aria-label={m.sidebar_workers()} className="ml-[17px] flex flex-col gap-0.5 border-l border-control pl-1.5">
+      {workers.map((worker) => (
+        <WorkerRow key={worker.session} worker={worker} current={pathname === `/sessions/${worker.session}`} />
+      ))}
+    </div>
+  );
+}
+
+/** worker 一行：worker 图标（右下角状态点）、标题、时间；第二行 `#短号` 加最后一句（`--faint`，有才写）。 */
 function WorkerRow({ worker, current }: { worker: TaskSummary; current: boolean }) {
   const when = worker.ended_at ?? worker.started_at;
+  const tone = workerTone(worker.state, worker.outcome);
+  const preview = workerPreview(worker.last_message);
   return (
-    <Link to="/sessions/$sessionId" params={{ sessionId: worker.session }} aria-current={current ? "page" : undefined} className={cn(chatRow, current && "bg-active text-text")}>
-      <span className="grid size-3 shrink-0 place-items-center">
-        {worker.state === "running" ? (
-          <span role="img" aria-label={m.goal_task_running()} className="size-2 animate-breathe rounded-full bg-accent" />
-        ) : worker.state === "waiting" ? (
-          <span role="img" aria-label={m.goal_task_waiting()} className="size-2 rounded-full border-2 border-wait-dot" />
-        ) : (
-          <span aria-hidden="true" className="size-1 rounded-full bg-control" />
-        )}
+    <Link
+      to="/sessions/$sessionId"
+      params={{ sessionId: worker.session }}
+      aria-current={current ? "page" : undefined}
+      className={cn(chatRow, "items-start", current && "bg-active text-text")}
+    >
+      <WorkerMark tone={tone} className="mt-0.5" />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate">{workerTitle(worker.title, worker.handle)}</span>
+        <span className="block truncate text-small leading-4.5 text-faint">
+          <span className="font-mono">#{worker.handle}</span>
+          {preview && ` · ${preview}`}
+        </span>
       </span>
-      <span className="min-w-0 flex-1 truncate">{worker.title || `#${worker.handle}`}</span>
       <span className="shrink-0 text-small text-faint tabular-nums">{formatChatTime(when)}</span>
     </Link>
   );

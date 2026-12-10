@@ -4,9 +4,8 @@ import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "@/components/icon";
-import { Spinner } from "@/components/spinner";
 import { formatWhen } from "@/features/goals/model";
-import { sessionTitle } from "@/features/sessions/title";
+import { WorkerMark, workerTitle } from "@/features/sessions/worker";
 import { errorText } from "@/lib/errors";
 import { formatElapsed } from "@/lib/format";
 import { useNow } from "@/lib/hooks";
@@ -192,8 +191,9 @@ export function WaitingPopover({ sessionId, kids }: { sessionId: string; kids: r
                       onClick={() => setOpen(false)}
                       className="group/kid flex items-center gap-2 text-label leading-5 text-muted no-underline hover:text-text"
                     >
-                      <Spinner small />
-                      <span className="min-w-0 flex-1 truncate text-text group-hover/kid:underline">{sessionTitle(kid)}</span>
+                      <WorkerMark tone="running" ring="shadow-[0_0_0_1.5px_var(--color-surface)]" />
+                      <span className="min-w-0 flex-1 truncate text-text group-hover/kid:underline">{workerTitle(kid.title, kid.task)}</span>
+                      {kid.task && <span className="shrink-0 font-mono text-small text-faint">#{kid.task}</span>}
                       <span className="shrink-0 text-small tabular-nums">{formatElapsed(kid.created_at, now)}</span>
                       <Icon name="right" className="size-3.5 shrink-0" />
                     </Link>

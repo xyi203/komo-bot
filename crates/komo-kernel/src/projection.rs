@@ -485,6 +485,9 @@ fn bytes(size: u64) -> String {
 }
 
 #[cfg(test)]
+mod props;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::types::digest::ContentHash;

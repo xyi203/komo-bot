@@ -70,6 +70,15 @@ fn hostname(raw: &str) -> String {
 pub struct WebAuth {
     hosts: HostPolicy,
     web_dir: Option<PathBuf>,
+    /// 静态文件的 gzip 结果：键是文件路径，按（修改时间、长度）判断还新不新。
+    gzipped: std::sync::Mutex<std::collections::HashMap<PathBuf, Gzipped>>,
+}
+
+#[derive(Debug, Clone)]
+struct Gzipped {
+    modified: Option<std::time::SystemTime>,
+    len: u64,
+    body: axum::body::Bytes,
 }
 
 impl WebAuth {
@@ -77,6 +86,7 @@ impl WebAuth {
         WebAuth {
             hosts: HostPolicy::new(listen, trusted_hosts),
             web_dir,
+            gzipped: Default::default(),
         }
     }
 
@@ -159,7 +169,17 @@ pub async fn fallback(State(api): State<Api>, request: Request) -> Response {
         return StatusCode::NOT_FOUND.into_response();
     }
     match resolve(dir, &path).await {
-        Some(file) => serve_file(&file, &path, request.method() == Method::HEAD).await,
+        Some(file) => {
+            let gzip = accepts_gzip(request.headers());
+            serve_file(
+                &api.web,
+                &file,
+                &path,
+                request.method() == Method::HEAD,
+                gzip,
+            )
+            .await
+        }
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -204,9 +224,102 @@ async fn resolve(dir: &Path, url_path: &str) -> Option<PathBuf> {
     None
 }
 
-async fn serve_file(file: &Path, url_path: &str, head: bool) -> Response {
+/// 请求接受 gzip 吗（`Accept-Encoding` 里有 `gzip` 且 q 不是 0）。
+fn accepts_gzip(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|item| {
+            let mut parts = item.split(';');
+            let name = parts.next().unwrap_or("").trim();
+            if !name.eq_ignore_ascii_case("gzip") {
+                return false;
+            }
+            !parts.any(|param| {
+                param
+                    .trim()
+                    .strip_prefix("q=")
+                    .and_then(|q| q.trim().parse::<f32>().ok())
+                    .is_some_and(|q| q <= 0.0)
+            })
+        })
+}
+
+/// 值得压缩的文本类型（图片、字体、wasm 之类本身已压缩或收益小）。
+fn compressible(file: &Path) -> bool {
+    matches!(
+        file.extension().and_then(|ext| ext.to_str()).unwrap_or(""),
+        "html" | "js" | "mjs" | "css" | "json" | "map" | "webmanifest" | "svg" | "txt"
+    )
+}
+
+/// 小于这个的文件不压：省下的字节抵不过一次往返里的头与 CPU。
+const GZIP_MIN: usize = 1024;
+
+/// 文件的 gzip 结果：缓存里还新就直接给，否则压一次放回去。压不了就是 `None`（照原样发）。
+async fn gzipped(web: &WebAuth, file: &Path, body: &[u8]) -> Option<axum::body::Bytes> {
+    let meta = tokio::fs::metadata(file).await.ok()?;
+    let (modified, len) = (meta.modified().ok(), meta.len());
+    // 读文件与取元数据之间文件可能被换（安装新网页）：长度对不上就不压也不缓存。
+    if len != body.len() as u64 {
+        return None;
+    }
+    {
+        let cache = web
+            .gzipped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(hit) = cache.get(file)
+            && hit.modified == modified
+            && hit.len == len
+        {
+            return Some(hit.body.clone());
+        }
+    }
+    let raw = body.to_vec();
+    let compressed = tokio::task::spawn_blocking(move || {
+        use std::io::Write;
+        let mut encoder = flate2::write::GzEncoder::new(
+            Vec::with_capacity(raw.len() / 3),
+            flate2::Compression::default(),
+        );
+        encoder.write_all(&raw).ok()?;
+        encoder.finish().ok()
+    })
+    .await
+    .ok()??;
+    let compressed = axum::body::Bytes::from(compressed);
+    web.gzipped
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(
+            file.to_path_buf(),
+            Gzipped {
+                modified,
+                len,
+                body: compressed.clone(),
+            },
+        );
+    Some(compressed)
+}
+
+async fn serve_file(
+    web: &WebAuth,
+    file: &Path,
+    url_path: &str,
+    head: bool,
+    gzip: bool,
+) -> Response {
     let Ok(body) = tokio::fs::read(file).await else {
         return StatusCode::NOT_FOUND.into_response();
+    };
+    let compressible = compressible(file) && body.len() >= GZIP_MIN;
+    let encoded = if compressible && gzip {
+        gzipped(web, file, &body).await
+    } else {
+        None
     };
     let is_html = file.extension().is_some_and(|ext| ext == "html");
     // 带哈希的构建产物永不变；壳与其余文件每次问一下。
@@ -225,6 +338,17 @@ async fn serve_file(file: &Path, url_path: &str, head: bool) -> Response {
             .header(header::REFERRER_POLICY, "no-referrer")
             .header(header::X_FRAME_OPTIONS, "DENY");
     }
+    if compressible {
+        // 同一个 URL 按 Accept-Encoding 给不同的字节：缓存要按它分开存。
+        builder = builder.header(header::VARY, "Accept-Encoding");
+    }
+    let body = match encoded {
+        Some(encoded) => {
+            builder = builder.header(header::CONTENT_ENCODING, "gzip");
+            encoded
+        }
+        None => axum::body::Bytes::from(body),
+    };
     let length = body.len();
     let body = if head {
         axum::body::Body::empty()
@@ -374,5 +498,85 @@ mod tests {
                 .ends_with("_shell.html")
         );
         assert!(resolve(dir.path(), "/assets/missing.js").await.is_none());
+    }
+
+    #[test]
+    fn gzip_is_accepted_unless_refused() {
+        let accept = |value: &str| accepts_gzip(&headers(&[("accept-encoding", value)]));
+        assert!(accept("gzip, deflate, br"));
+        assert!(accept("br;q=1.0, GZIP;q=0.5"));
+        assert!(!accept("gzip;q=0"));
+        assert!(!accept("br, deflate"));
+        assert!(!accept("identity"));
+        assert!(!accepts_gzip(&HeaderMap::new()));
+    }
+
+    /// 接受 gzip 的拿到压缩过的字节（解开等于原文件），不接受的拿原样；小文件与图片不压；
+    /// 文件换了之后不再给旧的压缩结果。
+    #[tokio::test]
+    async fn text_assets_are_gzipped_when_accepted() {
+        use std::io::Read;
+        let dir = tempfile::tempdir().expect("目录");
+        let web = WebAuth::new("127.0.0.1:0".parse().unwrap(), &[], Some(dir.path().into()));
+        let big = "console.log('komo');\n".repeat(400);
+        let js = dir.path().join("app.js");
+        std::fs::write(&js, &big).unwrap();
+        let body = |response: Response| async move {
+            axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec()
+        };
+        let gunzip = |bytes: &[u8]| {
+            let mut out = String::new();
+            flate2::read::GzDecoder::new(bytes)
+                .read_to_string(&mut out)
+                .unwrap();
+            out
+        };
+
+        let response = serve_file(&web, &js, "/assets/app.js", false, true).await;
+        assert_eq!(response.headers()[header::CONTENT_ENCODING], "gzip");
+        assert_eq!(response.headers()[header::VARY], "Accept-Encoding");
+        let length: usize = response.headers()[header::CONTENT_LENGTH]
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let bytes = body(response).await;
+        assert_eq!(bytes.len(), length);
+        assert!(
+            bytes.len() < big.len() / 4,
+            "{} vs {}",
+            bytes.len(),
+            big.len()
+        );
+        assert_eq!(gunzip(&bytes), big);
+
+        let response = serve_file(&web, &js, "/assets/app.js", false, false).await;
+        assert!(response.headers().get(header::CONTENT_ENCODING).is_none());
+        assert_eq!(response.headers()[header::VARY], "Accept-Encoding");
+        assert_eq!(body(response).await, big.as_bytes());
+
+        // HEAD：头与 GET 一致，没有正文。
+        let response = serve_file(&web, &js, "/assets/app.js", true, true).await;
+        assert_eq!(response.headers()[header::CONTENT_ENCODING], "gzip");
+        assert!(body(response).await.is_empty());
+
+        // 换了内容（长度也变）：给新内容的压缩结果。
+        let newer = "console.log('new');\n".repeat(500);
+        std::fs::write(&js, &newer).unwrap();
+        let response = serve_file(&web, &js, "/assets/app.js", false, true).await;
+        assert_eq!(gunzip(&body(response).await), newer);
+
+        let small = dir.path().join("small.js");
+        std::fs::write(&small, "x").unwrap();
+        let response = serve_file(&web, &small, "/assets/small.js", false, true).await;
+        assert!(response.headers().get(header::CONTENT_ENCODING).is_none());
+        let png = dir.path().join("big.png");
+        std::fs::write(&png, vec![0u8; 4096]).unwrap();
+        let response = serve_file(&web, &png, "/big.png", false, true).await;
+        assert!(response.headers().get(header::CONTENT_ENCODING).is_none());
+        assert!(response.headers().get(header::VARY).is_none());
     }
 }

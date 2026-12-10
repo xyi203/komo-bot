@@ -15,6 +15,7 @@ komo-tools = { workspace = true }
 komo-items = { workspace = true }
 # 目标/领域 HTTP 接口按本机时区解释日期（§13.4）。
 jiff = { workspace = true }
+flate2 = { workspace = true }
 komo-agent = { workspace = true }
 # 只用 store 的构造函数与 repo 类型（Db / Coordinator / Turso*Repo / RecoveryStore），不碰 toasty 类型。
 komo-store = { workspace = true }

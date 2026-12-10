@@ -12,7 +12,8 @@
 //!
 //! 同时满足几条时，从上到下取第一条：
 //!
-//! 1. **已归档**——会话 `closing` / `deleted`。会话已经在删了，别的都不再有意义。
+//! 1. **已归档**——会话 `closing` / `deleted`。会话已经在删了，别的都不再有意义。用户删除了的
+//!    （行上 `removed`）读成**已删除**，只在 `all` 的清单里出现。
 //! 2. **等你（未答的介入）**——有待处理的介入或 `confirm`。哪怕 Run 还在跑（停在 `confirm` 上），
 //!    用户该做的事也是去答复，不是"进行中"。
 //! 3. **进行中**——`komo.live.run` 在，或收件箱里排着输入（马上要开跑）。新 Run 一开，上一次的
@@ -263,7 +264,9 @@ impl DurableCore {
 
         let archived = record.lifecycle != SessionLifecycle::Active;
         let running = live.run.is_some() || queued;
-        let state = if archived {
+        let state = if archived && record.removed {
+            TaskState::Deleted
+        } else if archived {
             TaskState::Archived
         } else if asking {
             TaskState::Waiting

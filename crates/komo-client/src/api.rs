@@ -611,6 +611,43 @@ impl KomoClient {
     /// `now` 是「立刻走完」：把未完成的 Run 各写一条明确取消（回执里的 `cancelled`）再进
     /// `deleted`。不带 `now` 时，`closing → deleted` 由 reconcile 在"已无未完成 Run"时
     /// 推进——那是判定，不是时钟。
+    /// 归档（`POST /v1/sessions/{id}/archive`）：在跑的不带 `stop` 被拒。
+    pub async fn archive_session(
+        &self,
+        session: &SessionId,
+        stop: bool,
+    ) -> ClientResult<SessionLifecycleResponse> {
+        self.post(
+            &format!("/v1/sessions/{session}/archive"),
+            &ArchiveSessionRequest { stop },
+        )
+        .await
+    }
+
+    /// 删除（`POST /v1/sessions/{id}/remove`）：停下、逻辑删除，「已归档」里也不再列。
+    pub async fn remove_session(
+        &self,
+        session: &SessionId,
+    ) -> ClientResult<SessionLifecycleResponse> {
+        self.post(
+            &format!("/v1/sessions/{session}/remove"),
+            &serde_json::json!({}),
+        )
+        .await
+    }
+
+    /// 恢复（`POST /v1/sessions/{id}/restore`）：归档或删除了的回到活着的。
+    pub async fn restore_session(
+        &self,
+        session: &SessionId,
+    ) -> ClientResult<SessionLifecycleResponse> {
+        self.post(
+            &format!("/v1/sessions/{session}/restore"),
+            &serde_json::json!({}),
+        )
+        .await
+    }
+
     pub async fn delete_session(
         &self,
         session: &SessionId,

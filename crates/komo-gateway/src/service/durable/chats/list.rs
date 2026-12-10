@@ -203,7 +203,7 @@ impl DurableCore {
         })
     }
 
-    /// 已归档的支线；`bot` 给了只要它名下的。
+    /// 已归档的支线；`bot` 给了只要它名下的。删除了的（`removed`）不列。
     pub async fn archived_chats_of(
         &self,
         bot: Option<&str>,
@@ -211,6 +211,7 @@ impl DurableCore {
         let mut archived = self
             .side_chats_in(&[SessionLifecycle::Deleted, SessionLifecycle::Closing])
             .await?;
+        archived.retain(|record| !record.removed);
         if let Some(bot) = bot {
             archived.retain(|record| self.owned_by(record, bot));
         }

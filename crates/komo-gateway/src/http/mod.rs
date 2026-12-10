@@ -144,6 +144,10 @@ fn shared_routes() -> Router<Api> {
             get(bots::detail).put(bots::update).delete(bots::delete),
         )
         .route("/v1/bots/{id}/activity", get(bots::activity))
+        .route(
+            "/v1/bots/{id}/archived-workers",
+            get(bots::archived_workers),
+        )
         .route("/v1/bots/{id}/documents", get(documents::bot_list))
         .route(
             "/v1/bots/{id}/documents/{*path}",

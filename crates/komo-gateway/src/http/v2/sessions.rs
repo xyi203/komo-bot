@@ -13,10 +13,11 @@ use axum::{Json, Router};
 use komo_kernel::durable::context_edit::ContextListing;
 use komo_kernel::durable::legacy_ids;
 use komo_kernel::protocol::http::{
-    ChatListResponse, ContextEditRequest, ContextEditResponse, CreateSessionRequest,
-    DeleteSessionRequest, PurgeBlocked, PurgeSessionRequest, PurgeSessionResponse, SessionDetail,
-    SessionLifecycleResponse, SessionListQuery, SessionListResponse, SessionSearchQuery,
-    SessionSearchResponse, SessionSummary, SubmitRunRequest, SubmitRunResponse,
+    ArchiveSessionRequest, ChatListResponse, ContextEditRequest, ContextEditResponse,
+    CreateSessionRequest, DeleteSessionRequest, PurgeBlocked, PurgeSessionRequest,
+    PurgeSessionResponse, SessionDetail, SessionLifecycleResponse, SessionListQuery,
+    SessionListResponse, SessionSearchQuery, SessionSearchResponse, SessionSummary,
+    SubmitRunRequest, SubmitRunResponse,
 };
 use komo_kernel::types::ids::{RunId, Seq, SessionId};
 use komo_kernel::types::model::Effort;
@@ -47,6 +48,8 @@ pub fn routes() -> Router<Api> {
         .route("/v1/sessions/{id}/delete", post(delete))
         .route("/v1/sessions/{id}/purge", post(purge))
         .route("/v1/sessions/{id}/restore", post(restore))
+        .route("/v1/sessions/{id}/archive", post(archive))
+        .route("/v1/sessions/{id}/remove", post(remove))
 }
 
 /// query 里那个开关开着吗。`?all`、`?all=1`、`?all=true`、`?all=yes` 都算开（
@@ -391,6 +394,45 @@ async fn restore(
         changed_at: crate::service::durable::sessions::time_of(record.changed_at),
         cancelled: Vec::new(),
         notices: Vec::new(),
+    }))
+}
+
+/// `POST /v1/sessions/{id}/archive`：归档（逻辑删除，能恢复）。主对话 400；还在跑的不带 `stop` 409，
+/// 带了就先停下再归档。已经归档的幂等。
+async fn archive(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    body: Option<Json<ArchiveSessionRequest>>,
+) -> ApiResult<Json<SessionLifecycleResponse>> {
+    let request = body.map(|Json(request)| request).unwrap_or_default();
+    let core = api.state.core()?;
+    let outcome = core.archive_session(&id, request.stop).await?;
+    lifecycle_response(core, id, outcome).await
+}
+
+/// `POST /v1/sessions/{id}/remove`：删除（立刻停下的逻辑删除，内容不动；不再出现在「已归档」里，
+/// `?all` 的清单仍列，`restore` 拿得回来）。主对话 400。幂等。
+async fn remove(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<SessionLifecycleResponse>> {
+    let core = api.state.core()?;
+    let outcome = core.remove_session(&id).await?;
+    lifecycle_response(core, id, outcome).await
+}
+
+async fn lifecycle_response(
+    core: &DurableCore,
+    id: String,
+    outcome: lifecycle::Deleted,
+) -> ApiResult<Json<SessionLifecycleResponse>> {
+    let notices = core.worktree_notices(&id).await?;
+    Ok(Json(SessionLifecycleResponse {
+        session: SessionId::from_raw(id),
+        state: crate::service::durable::sessions::state_of(outcome.lifecycle),
+        changed_at: crate::service::durable::sessions::time_of(outcome.changed_at),
+        cancelled: outcome.cancelled,
+        notices,
     }))
 }
 

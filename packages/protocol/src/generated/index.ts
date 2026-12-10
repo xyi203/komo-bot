@@ -1,6 +1,7 @@
 // 由 `cargo test -p komo-kernel --features ts` 生成，不要手改。
 export type { ActivityWaiting } from "./ActivityWaiting";
 export type { ApiError } from "./ApiError";
+export type { ArchiveSessionRequest } from "./ArchiveSessionRequest";
 export type { AreaMigrationResponse } from "./AreaMigrationResponse";
 export type { AuthCredentialKind } from "./AuthCredentialKind";
 export type { AuthMeResponse } from "./AuthMeResponse";

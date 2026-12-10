@@ -370,6 +370,12 @@ pub trait TurnDriver: Send {
 pub trait Tool: Send + Sync {
     fn definition(&self) -> ToolDefinition;
 
+    /// `tool://<名字>/doc` 给的长说明（照 omp：description 保持精简，细节按需读）。默认没有，
+    /// 那时 `tool://<名字>/doc` 就是 description。
+    fn doc(&self) -> Option<String> {
+        None
+    }
+
     /// 解析参数、检查元信息、生成执行计划。**不能通过导入未知 Python 模块、运行命令
     /// 等方式提前执行代码**——计划先落盘（`tool.planned`），副作用才能发生（§8.5）。
     ///

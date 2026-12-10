@@ -124,10 +124,16 @@ pub(crate) fn build(
         Some((bot_dir_path, false)),
     );
 
-    // `artifact://` 的挂载点：会话根来自这个 Session。
+    // 资源入口的挂载点：`artifact://` 的会话根来自这个 Session，`skill://` 是 skill 根，`tool://` 是这次的能力面。
     let session_paths = SessionPaths::new(sessions_dir, session);
     let mounts = ResourceMounts {
         session_root: Some(paths::real_root(session_paths.root())),
+        skill_dirs: skill_dirs
+            .iter()
+            .filter(|dir| dir.is_dir())
+            .map(|dir| paths::real_root(dir))
+            .collect(),
+        tools: Arc::new(super::tools::tool_resources(state, resolved)),
     };
     drop(skills);
 

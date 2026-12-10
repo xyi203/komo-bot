@@ -1,5 +1,5 @@
 //! skills 与系统提示（`docs/lean.md` §4.2）：提示里**不再列目录行**，只说 skills 在哪几个目录，
-//! 模型自己 `ls`、`cat`；这句话与整个系统提示一样钉到下一次 head。skills 管理接口
+//! 模型用 `read("skill://")` 列出、`read("skill://名字")` 读；这句话与整个系统提示一样钉到下一次 head。skills 管理接口
 //! （`GET /v1/skills`、`PUT /v1/skills/{name}`）照旧。
 
 use std::path::Path;

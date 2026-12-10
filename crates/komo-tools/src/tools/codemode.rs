@@ -44,6 +44,11 @@ impl CodemodeTool {
 
 #[async_trait]
 impl Tool for CodemodeTool {
+    /// `tool://codemode/doc`：完整参考（入口全表、api()、子调用返回、上限、被打断之后），description 里只留最常用的。
+    fn doc(&self) -> Option<String> {
+        Some(include_str!("../codemode/doc.md").to_string())
+    }
+
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: CODEMODE_TOOL.into(),
@@ -66,7 +71,8 @@ impl Tool for CodemodeTool {
                           console.log 附在末尾。ToolError 是工具调用失败或被拒时抛的 Error 子类。\n\
                           - timeout_s 默认 120 秒，上限 home 会话 600、worker 会话 7200；到点杀掉在跑的命令并返回已有输出，不转后台，\
                           更久用 komo monitor start --on-exit 或交给 worker。\n\
-                          脚本不会在 Gateway 重启后重放：被打断时只告诉你已执行了哪些子调用。"
+                          脚本不会在 Gateway 重启后重放：被打断时只告诉你已执行了哪些子调用。\n\
+                          完整参考：read(\"tool://codemode/doc\")。"
                 .into(),
             parameters: serde_json::json!({
                 "type": "object",

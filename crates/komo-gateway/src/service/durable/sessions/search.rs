@@ -86,7 +86,7 @@ pub(crate) async fn search_in(
         }
         let mut found: Vec<(i64, String)> = Vec::new();
         if let Some(title) = &record.title
-            && matches_all(title, &terms)
+            && matches_all(title, terms)
         {
             found.push((record.changed_at, format!("标题：{title}")));
         }

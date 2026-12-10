@@ -266,7 +266,7 @@ async fn perf_bench_read_paths() {
             .unwrap();
         biggest.push((records.entries.len(), record.id.clone()));
     }
-    biggest.sort_by(|a, b| b.0.cmp(&a.0));
+    biggest.sort_by_key(|a| std::cmp::Reverse(a.0));
     for (entries, id) in biggest.iter().take(2) {
         timed(&format!("read_session_records {entries} entries"), || {
             feed::read_session_records(storage, id)

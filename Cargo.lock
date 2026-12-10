@@ -2144,6 +2144,7 @@ dependencies = [
  "async-trait",
  "jiff",
  "komo-kernel",
+ "proptest",
  "serde",
  "serde_json",
  "tempfile",

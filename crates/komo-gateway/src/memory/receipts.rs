@@ -6,7 +6,7 @@ use komo_kernel::protocol::http::{
 };
 use komo_kernel::types::bot_doc::{DocKey, SessionDocRevision};
 
-use crate::bot_files::{ARCHIVE, MEMORY, is_item};
+use crate::bot_files::{ARCHIVE, MEMORY, SOUL, is_item};
 use crate::service::error::OperationResult;
 use crate::service::state::GatewayState;
 
@@ -29,6 +29,77 @@ pub(crate) async fn session_changes(
     Ok(MemoryChangesResponse {
         runs: group(revisions),
     })
+}
+
+/// 主人在对话之外改了 `SOUL.md`（网页编辑或终端 `komo soul edit`，不在任何一轮里）：在这个 bot 的主会话里放一行「改了身份说明」回执，
+/// 带对比与撤销（`ReplyReceipt::Soul`）。只给人看、不推送；投不进去只记日志。
+pub(crate) async fn say_soul_changed(
+    state: &GatewayState,
+    bot: &str,
+    via: SoulEditVia,
+    from: u32,
+    to: u32,
+) {
+    use komo_kernel::types::reply::{ReceiptDocument, ReplyFrom, ReplyKind, ReplyReceipt};
+
+    use crate::service::durable::chats::say::{Say, SaySource};
+    let Ok(core) = state.core() else { return };
+    let (main, _) = match core.main_session(bot).await {
+        Ok(found) => found,
+        Err(error) => {
+            tracing::warn!(%error, bot, "找不到主会话，「改了身份说明」的回执没投");
+            return;
+        }
+    };
+    let receipt = ReplyReceipt::Soul {
+        bot: bot.to_owned(),
+        by: "owner".to_owned(),
+        documents: vec![ReceiptDocument {
+            path: SOUL.to_owned(),
+            from_revision: from,
+            to_revision: to,
+        }],
+    };
+    let said = core
+        .say_in(
+            &main.id,
+            Say {
+                text: format!("主人{}改了身份说明（SOUL.md 第 {to} 版）", via.place()),
+                model_note: Some("（新的 SOUL.md 下一轮开头会带上；照新的做。）".to_owned()),
+                source: SaySource::Quiet,
+                key: format!("soul-edit:{bot}:{to}"),
+                data: serde_json::json!({
+                    "kind": ReplyKind::Receipt,
+                    "from": ReplyFrom {
+                        builtin: Some("owner_edit".to_owned()),
+                        name: format!("你{}改的", via.place()),
+                        at: Some(state.clock.now()),
+                        ..ReplyFrom::default()
+                    },
+                    "receipt": receipt,
+                }),
+            },
+        )
+        .await;
+    if let Err(error) = said {
+        tracing::warn!(%error, bot, "「改了身份说明」的回执没投进主会话");
+    }
+}
+
+/// 对话之外改 `SOUL.md` 的地方。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SoulEditVia {
+    Web,
+    Terminal,
+}
+
+impl SoulEditVia {
+    fn place(self) -> &'static str {
+        match self {
+            SoulEditVia::Web => "在网页上",
+            SoulEditVia::Terminal => "在终端里",
+        }
+    }
 }
 
 /// 按 Run（先出现的在前）、再按文档分组，算出每份文档这一轮的改动。

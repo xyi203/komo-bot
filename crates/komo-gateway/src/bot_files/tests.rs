@@ -590,6 +590,7 @@ fn tidy_input_carries_memory_topics_archive_tail_and_talk() {
     let rendered = tidy::input(&Material {
         today: DAY,
         memory: "2026-12-01 测试行\n",
+        soul: "你是助手。\n\n## How I work\n- 先给结论\n",
         topics: &[("tooling".into(), "# 工具\n2026-11-01 用 uv\n".into())],
         archive: "[2026-11-20 removed] 旧记忆\n",
         talk: "### 主会话\n主人：以后用表格\nbot：收到\n",
@@ -884,4 +885,17 @@ async fn soul_md_is_never_a_tidy_up_target() {
 
     assert_eq!(files.read_soul(), "你是 komo。\n");
     assert_eq!(files.revision(SOUL), 1);
+}
+
+/// 「挪进 SOUL」的候选：只认 MEMORY 里还在的事实行，SOUL 里已有的、重复的不算，最多 5 行；没有块就是空的。
+#[test]
+fn soul_candidates_keep_only_lines_still_in_memory_and_not_in_soul() {
+    let memory = "- 2026-12-01 汇报先给结论（主人决定）\n- 2026-12-02 周三打羽毛球\n- 2026-12-03 大活派 worker（主人决定）\n";
+    let soul = "你是助手。\n\n## How I work\n- 2026-12-03 大活派 worker（主人决定）\n";
+    let reply = "BEGIN MEMORY.md\n- x\nEND\nBEGIN SOUL\n- 2026-12-01 汇报先给结论（主人决定）\n- 2026-12-01 汇报先给结论（主人决定）\n- 2026-12-03 大活派 worker（主人决定）\n- 2026-12-09 编出来的一行\nEND\n";
+    assert_eq!(
+        tidy::soul_candidates(reply, memory, soul),
+        ["- 2026-12-01 汇报先给结论（主人决定）"]
+    );
+    assert!(tidy::soul_candidates("BEGIN MEMORY.md\n- x\nEND\n", memory, soul).is_empty());
 }

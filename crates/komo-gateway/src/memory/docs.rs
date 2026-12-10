@@ -6,7 +6,7 @@
 //! | 调用方 | `MEMORY.md` / 主题 | 共享 `MEMORY.md`（`--shared`） | `SOUL.md` |
 //! |---|---|---|---|
 //! | 终端（不带会话，= 主人） | 写 | 写 | 写 |
-//! | 主会话里主人发起的 Run | 写 | 写 | 写（提示词要求只在主人要求时） |
+//! | 主会话里主人发起的 Run | 写 | 写 | 写（提示词：持久的做事方式变了才改，改完告诉主人） |
 //! | 主会话里定时 / 监听 / 任务交回唤醒的 Run | 写 | 不能 | 不能 |
 //! | 主动看看、worker | 不能 | 不能 | 不能 |
 //!
@@ -305,10 +305,23 @@ async fn edit_whole(
             if text.trim().is_empty() {
                 return Err(OperationError::invalid("SOUL.md 不能写成空的"));
             }
+            let from = files.revision(SOUL);
             files
                 .write_soul(&text, None, writer.change("改身份说明"), now)
                 .await
                 .map_err(failure)?;
+            // 在一轮里改的由那一轮的记忆回执带出（`memory-changes`）；终端里主人直接改的，在主会话放一行回执。
+            let to = files.revision(SOUL);
+            if writer.session.is_none() && to != from {
+                super::receipts::say_soul_changed(
+                    state,
+                    &writer.agent,
+                    super::receipts::SoulEditVia::Terminal,
+                    from,
+                    to,
+                )
+                .await;
+            }
             Ok(format!(
                 "{SOUL} 已更新（第 {} 版），从下一个会话起生效",
                 files.revision(SOUL)

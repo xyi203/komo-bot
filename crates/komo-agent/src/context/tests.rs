@@ -197,7 +197,19 @@ fn the_memory_file_is_a_section_after_project_and_empty_ones_are_skipped() {
     assert!(sections[0].1.contains("--until"));
     assert!(sections[0].1.contains("/tmp/bot/memory/journal/"));
     assert!(sections[0].1.contains("komo soul edit"));
-    assert!(sections[0].1.contains("只有主人要求改时才改"));
+    // SOUL 可以主动改（持久的做事方式、职责、汇报方式变了，或同类纠正第二次），Never 段原样保留
+    assert!(
+        sections[0]
+            .1
+            .contains("同类纠正第二次出现时，当轮 `komo soul edit` 更新")
+    );
+    assert!(
+        sections[0]
+            .1
+            .contains("`## Never` 段原样保留，除非主人明确要改")
+    );
+    assert!(sections[0].1.contains("单纯的事实仍进 MEMORY"));
+    assert!(!sections[0].1.contains("只有主人要求改时才改"));
     assert!(sections[0].1.contains("改完用一句话告诉主人改了什么"));
     assert!(sections[0].1.contains("不存密钥、工作状态"));
     assert!(sections[0].1.contains("只存学到的东西"));
@@ -232,7 +244,8 @@ fn a_look_around_prompt_omits_bot_file_maintenance_rules() {
     assert!(base.contains("当前只读，不要修改"), "{base}");
     for omitted in [
         "komo memory forget",
-        "只有主人要求改时才改",
+        "komo soul edit",
+        "同类纠正第二次",
         "保持 ",
         "当轮就写进",
         "（主人决定）",
@@ -268,6 +281,39 @@ fn first_run_detects_empty_or_template_soul_and_renders_rules() {
         "## Never",
         "原样保留",
         "告诉主人你存了什么",
+    ] {
+        assert!(block.contains(needle), "{needle}：{block}");
+    }
+}
+
+/// 补写判断：有用途但很短、没有 ## How I work 的才算；空的 / 模板归首次运行；有 How I work 或够长的不算。
+#[test]
+fn a_short_soul_without_how_i_work_needs_filling_in_once() {
+    assert!(!soul_needs_how_i_work(""));
+    assert!(!soul_needs_how_i_work(DEFAULT_SOUL_TEMPLATE));
+    assert!(soul_needs_how_i_work(
+        "你是我的个人助手，回答用中文，简洁直接，不寒暄。"
+    ));
+    // Never 段不算正文
+    let never = format!(
+        "你是周报助手。\n\n## Never\n- {}\n",
+        "不要自动发出".repeat(40)
+    );
+    assert!(soul_needs_how_i_work(&never));
+    assert!(!soul_needs_how_i_work(
+        "你是周报助手。\n\n## How I work\n- 从 git log 看\n"
+    ));
+    assert!(!soul_needs_how_i_work("你是周报助手。\n\n## how i work\n"));
+    assert!(!soul_needs_how_i_work(&"你是周报助手，".repeat(30)));
+
+    let block = soul_fill_in_block(Path::new("/tmp/bot"));
+    for needle in [
+        "只出现这一次",
+        "komo soul edit",
+        "/tmp/bot/SOUL.md",
+        "## How I work",
+        "## Never",
+        "原样保留",
     ] {
         assert!(block.contains(needle), "{needle}：{block}");
     }

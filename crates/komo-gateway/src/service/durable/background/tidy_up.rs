@@ -15,10 +15,11 @@ use komo_items::{HANDBACK_KEY_PREFIXES, redact_secrets};
 use komo_kernel::durable::storage::SessionQuery;
 use komo_kernel::durable::{ScanOrder, SessionKind, SessionLifecycle};
 use komo_kernel::events::{Event, EventPayload};
+use komo_kernel::traits::SuggestionAddOutcome;
 use komo_kernel::traits::{LlmClient as _, SessionEvents as _, Shutdown};
 use komo_kernel::types::digest::ContentHash;
 use komo_kernel::types::ids::{RunId, SessionId};
-use komo_kernel::types::reply::{ReceiptDocument, ReplyFrom, ReplyKind, ReplyReceipt};
+use komo_kernel::types::reply::{ReceiptDocument, ReplyCard, ReplyFrom, ReplyKind, ReplyReceipt};
 use komo_kernel::types::turn::{ReplayMessage, Role, RoundInput, TurnRequest};
 use komo_runtime::durable::memory::DurableSessionEvents;
 use serde::{Deserialize, Serialize};
@@ -187,10 +188,11 @@ pub(crate) async fn expire_all(state: &GatewayState) {
 
 /// 「提升到共享」（§5.3）：这个 bot 的 `MEMORY.md` 里有、别的 bot 也有、共享记忆里还没有的事实，
 /// 各提一条建议；主人采纳后由这个 bot 自己搬（加进共享、从自己的去掉）。同一句只提一次（按正文去重）。
-async fn suggest_promotions(state: &GatewayState, agent: &str) {
+async fn suggest_promotions(state: &GatewayState, agent: &str) -> Vec<String> {
+    let mut ids = Vec::new();
     let memories = state.bot_docs.bot_memories();
     let Some((_, mine)) = memories.iter().find(|(bot, _)| bot == agent) else {
-        return;
+        return ids;
     };
     let shared = state.shared_files().read_memory();
     let in_shared: std::collections::BTreeSet<&str> = shared
@@ -241,9 +243,119 @@ async fn suggest_promotions(state: &GatewayState, agent: &str) {
                 now,
             )
             .await;
-        if let Err(error) = added {
-            tracing::warn!(agent, %error, "「提升到共享」的建议没提成");
+        match added {
+            Ok(SuggestionAddOutcome::Created(suggestion)) => ids.push(suggestion.id),
+            Ok(_) => {}
+            Err(error) => tracing::warn!(agent, %error, "「提升到共享」的建议没提成"),
         }
+    }
+    ids
+}
+
+/// 「挪进 SOUL」（`docs/memory-redesign.md` §5.3）：整理的回复里 `BEGIN SOUL` 块列出的、`MEMORY.md` 里属于
+/// 「怎么做事」的行，合成一条建议。主人采纳 = 建议的 ask 送进主会话，由这个 bot 自己 `komo soul edit`
+/// 写进 `## How I work` 再 `forget` 掉那几行（那一轮的记忆回执可看对比、可撤销）；不采纳什么都不动。
+/// 同样几行只提一次（按内容去重），每个 bot 每天最多一条。
+async fn suggest_soul_moves(
+    state: &GatewayState,
+    agent: &str,
+    files: &BotFiles,
+    reply: &str,
+    date: jiff::civil::Date,
+) -> Vec<String> {
+    let mut lines = tidy::soul_candidates(reply, &files.read_memory(), &files.read_soul());
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    lines.sort();
+    let list = lines.join("\n");
+    let key = format!("soul-move:{agent}:{}", ContentHash::of_str(&list));
+    let quoted: Vec<String> = lines
+        .iter()
+        .map(|line| {
+            format!(
+                "`komo memory forget --fact '{}'`",
+                line.replace('\'', "'\\''")
+            )
+        })
+        .collect();
+    let added = state
+        .suggestions
+        .add(
+            &key,
+            agent,
+            &format!("tidy-up-soul:{agent}:{date}"),
+            &format!("把 {} 条做事方式挪进 SOUL", lines.len()),
+            &format!(
+                "这几条是怎么做事的长期规矩，放进 SOUL.md 的 ## How I work 更合适（MEMORY 留给事实）：\n{list}"
+            ),
+            &format!(
+                "主人同意把 MEMORY.md 里这几条做事方式挪进 SOUL.md 的 `## How I work`：\n{list}\n\n\
+                 先 `komo soul edit`（新全文走 stdin，以现在的 SOUL.md 为底稿）：把它们写成 `## How I work` 段里的条目\
+                 （去掉日期、「（主人决定）」与 `· from:` 标记），没有这一段就新建在 `## Never` 之前；其余内容与\
+                 `## Never` 段原样保留。再从 MEMORY.md 去掉这几行：{}。做完用一句话告诉主人。",
+                quoted.join("、")
+            ),
+            None,
+            None,
+            1,
+            state.clock.now(),
+        )
+        .await;
+    match added {
+        Ok(SuggestionAddOutcome::Created(suggestion)) => vec![suggestion.id],
+        Ok(_) => Vec::new(),
+        Err(error) => {
+            tracing::warn!(agent, %error, "「挪进 SOUL」的建议没提成");
+            Vec::new()
+        }
+    }
+}
+
+/// 这次整理新提的建议合成一张卡，投进主会话（同主动看看的建议卡，采纳 / 不用了在卡上点）。
+async fn say_card(state: &Arc<GatewayState>, agent: &str, ids: Vec<String>, now: i64) {
+    if ids.is_empty() {
+        return;
+    }
+    let Ok(core) = state.core() else { return };
+    let mut text = format!("整理记忆提了 {} 条建议：", ids.len());
+    for id in &ids {
+        if let Ok(Some(suggestion)) = state.suggestions.get(id).await {
+            text.push_str(&format!("\n- {}", suggestion.title));
+        }
+    }
+    let posted = async {
+        let (main, _) = core.main_session(agent).await?;
+        core.say_in(
+            &main.id,
+            Say {
+                text,
+                model_note: Some(
+                    "（这是每日整理提的建议；主人采纳时会把建议里的那句话发给你，不采纳就什么都不做）".to_owned(),
+                ),
+                source: SaySource::Cron,
+                key: format!("tidy-up-card:{agent}:{now}"),
+                data: json!({
+                    "tidyUp": true,
+                    "kind": ReplyKind::Card,
+                    "from": ReplyFrom {
+                        builtin: Some("tidy_up".to_owned()),
+                        name: "整理记忆".to_owned(),
+                        at: jiff::Timestamp::from_millisecond(now).ok(),
+                        ..ReplyFrom::default()
+                    },
+                    "card": ReplyCard::Suggestions {
+                        bot: agent.to_owned(),
+                        ids,
+                    },
+                }),
+            },
+        )
+        .await
+    }
+    .await;
+    if let Err(error) = posted {
+        tracing::warn!(%error, agent, "整理记忆的建议卡没能投进主会话");
     }
 }
 
@@ -318,9 +430,11 @@ pub(crate) async fn run_once(
     let date = today(state);
     let topics = files.topics();
     let archive = files.read_archive();
+    let soul = files.read_soul();
     let input = tidy::input(&Material {
         today: date,
         memory: &memory,
+        soul: &soul,
         topics: &topics,
         archive: &archive,
         talk: &talk,
@@ -396,7 +510,9 @@ pub(crate) async fn run_once(
         };
         say_summary(state, agent, &applied.summary(), receipt, now).await;
     }
-    suggest_promotions(state, agent).await;
+    let mut ids = suggest_soul_moves(state, agent, &files, &reply, date).await;
+    ids.extend(suggest_promotions(state, agent).await);
+    say_card(state, agent, ids, now).await;
     saved.last_run_ms = now;
     saved.failures = 0;
     saved.memory_hash = Some(if applied.is_empty() {

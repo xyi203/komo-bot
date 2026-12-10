@@ -4,11 +4,14 @@
 //! 「已超期」，领域另带标准。Agent 经 bash 读它，所以一行就是一条，没有表头和对齐空格。
 //! 超期按响应里 Gateway 的今天读（`Item::is_overdue`），不按本机时区再算。
 
+use std::collections::HashMap;
+
 use jiff::civil::Date;
 use komo_kernel::protocol::http::{
     ItemDetail, ItemDisplay, ItemListResponse, ItemNote, ItemNoteReply, ItemStatus, NoteKind,
-    TaskListResponse, TaskState, TaskSummary,
+    TaskListResponse, TaskSource, TaskState, TaskSummary,
 };
+use komo_kernel::types::ids::SessionId;
 use komo_kernel::types::item::{Item, ItemKind, ItemState};
 
 use super::{evidence_ref, provenance, schedule_brief, schedule_lines, stamp};
@@ -340,14 +343,54 @@ pub fn task_stopped(task: &TaskSummary) -> String {
     )
 }
 
-/// `komo worker list`：一个 worker 一行，`#短号 状态 · 「标题」 · N 轮 · M 个监听`。
-pub fn worker_list(response: &TaskListResponse) -> String {
-    if response.tasks.is_empty() {
-        return "没有 worker".into();
-    }
+/// 派出 worker 的那个会话，`komo worker list` 每行标「由 #短号「标题」派」用。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dispatcher {
+    /// 短号（不带 `#`）；拿不到（比如主对话）就是 `None`。
+    pub handle: Option<String>,
+    pub title: String,
+    /// 主对话：没有短号时写「主对话」。
+    pub main: bool,
+}
+
+/// `/v1/tasks` 本身就列着对话、定时会话与 worker：从里面认出派出方，省得再一个个去查。
+/// 主对话、已归档没列出来的派出方不在里面，由调用方补上。
+pub fn dispatchers_in(response: &TaskListResponse) -> HashMap<SessionId, Dispatcher> {
     response
         .tasks
         .iter()
+        .map(|task| {
+            (
+                task.session.clone(),
+                Dispatcher {
+                    handle: Some(task.handle.clone()),
+                    title: task.title.clone(),
+                    main: false,
+                },
+            )
+        })
+        .collect()
+}
+
+/// worker 是别的会话用 `komo worker start` 派出去的会话（`source == dispatched`，DESIGN.md「对话与 worker」）。
+/// 对话（主人开的、群与话题的）不是；定时触发的会话归「运行记录」，也不是——它们没有派出方，
+/// `komo worker status` / `send` 也认不出它们。
+pub fn is_worker(task: &TaskSummary) -> bool {
+    task.source == TaskSource::Dispatched
+}
+
+/// `komo worker list`：只列 worker（[`is_worker`]），一个一行，
+/// `#短号 状态 · 「标题」 · 你派的 | 由 #短号「标题」派 · N 轮 · M 个监听`。
+/// `me` 是调用方所在的会话（Run 里的 `KOMO_SESSION`；终端里没有，就不标「你派的」）。
+pub fn worker_list(
+    response: &TaskListResponse,
+    me: Option<&SessionId>,
+    dispatchers: &HashMap<SessionId, Dispatcher>,
+) -> String {
+    let lines: Vec<String> = response
+        .tasks
+        .iter()
+        .filter(|task| is_worker(task))
         .map(|task| {
             let mut line = format!(
                 "#{} {} · 「{}」",
@@ -355,6 +398,10 @@ pub fn worker_list(response: &TaskListResponse) -> String {
                 state_word(task.state),
                 flat(&task.title)
             );
+            if let Some(by) = &task.dispatched_by {
+                line.push_str(" · ");
+                line.push_str(&dispatched_by(by, me, dispatchers));
+            }
             if let Some(rounds) = task.rounds {
                 line.push_str(&format!(" · {rounds} 轮"));
             }
@@ -363,8 +410,53 @@ pub fn worker_list(response: &TaskListResponse) -> String {
             }
             line
         })
-        .collect::<Vec<_>>()
-        .join("\n")
+        .collect();
+    if lines.is_empty() {
+        return "没有 worker".into();
+    }
+    lines.join("\n")
+}
+
+fn dispatched_by(
+    by: &SessionId,
+    me: Option<&SessionId>,
+    dispatchers: &HashMap<SessionId, Dispatcher>,
+) -> String {
+    if me == Some(by) {
+        return "你派的".into();
+    }
+    let Some(dispatcher) = dispatchers.get(by) else {
+        return format!("由会话 {by} 派");
+    };
+    let title = flat(dispatcher.title.trim());
+    match (&dispatcher.handle, title.is_empty()) {
+        (Some(handle), false) => format!("由 #{handle}「{title}」派"),
+        (Some(handle), true) if dispatcher.main => format!("由 #{handle}（主对话）派"),
+        (Some(handle), true) => format!("由 #{handle} 派"),
+        (None, _) if dispatcher.main => "由主对话派".into(),
+        (None, false) => format!("由「{title}」派"),
+        (None, true) => format!("由会话 {by} 派"),
+    }
+}
+
+/// `komo worker stop` 在 Run 里先核对目标是不是 worker：是调用方自己所在的会话、或是对话 / 定时会话时
+/// 给出拒绝的话（与 `worker status` / `send` 认不出时同一套说法），是 worker 就 `None`。
+pub fn not_a_worker(target: &TaskSummary, me: &SessionId) -> Option<String> {
+    let title = match flat(target.title.trim()) {
+        title if title.is_empty() => String::new(),
+        title => format!("「{title}」"),
+    };
+    if &target.session == me {
+        return Some(format!(
+            "#{} 就是你现在所在的会话，不是 worker",
+            target.handle
+        ));
+    }
+    match target.source {
+        TaskSource::Dispatched => None,
+        TaskSource::Conversation => Some(format!("#{}{title} 是对话，不是 worker", target.handle)),
+        TaskSource::Cron => Some(format!("#{}{title} 是定时会话，不是 worker", target.handle)),
+    }
 }
 
 fn state_word(state: TaskState) -> &'static str {
@@ -537,5 +629,192 @@ mod tests {
             ..detail
         };
         assert_eq!(item_changed(&plain).lines().count(), 1);
+    }
+
+    fn task(
+        session: &str,
+        handle: &str,
+        title: &str,
+        source: TaskSource,
+        by: Option<&str>,
+    ) -> TaskSummary {
+        TaskSummary {
+            session: SessionId::from_raw(session),
+            handle: handle.into(),
+            title: title.into(),
+            state: TaskState::Running,
+            outcome: None,
+            source,
+            dispatched_by: by.map(SessionId::from_raw),
+            started_at: T0,
+            ended_at: None,
+            rounds: None,
+            monitors: 0,
+            goals: Vec::new(),
+            last_message: None,
+        }
+    }
+
+    /// 2026-12-10 的现场：主人开的对话 #kz161b 也在 `/v1/tasks` 里（`source = conversation`），旧的
+    /// `worker list` 把它当 worker 列出来，模型以为是别人派的、和自己重复的 worker。
+    fn incident() -> TaskListResponse {
+        TaskListResponse {
+            tasks: vec![
+                task(
+                    "01a25f73",
+                    "kz161b",
+                    "借鉴pi的codemode api()工具查找",
+                    TaskSource::Conversation,
+                    None,
+                ),
+                task(
+                    "01a26001",
+                    "k3x9qa",
+                    "改 codemode api()",
+                    TaskSource::Dispatched,
+                    Some("01a25f73"),
+                ),
+                task(
+                    "01a26002",
+                    "p7m2rt",
+                    "每天早上看告警",
+                    TaskSource::Cron,
+                    None,
+                ),
+                task(
+                    "01a26003",
+                    "w4n8ze",
+                    "查 ZFS 温度",
+                    TaskSource::Dispatched,
+                    Some("01a20000"),
+                ),
+                task(
+                    "01a26004",
+                    "c5d6ef",
+                    "给 owl 写周报",
+                    TaskSource::Dispatched,
+                    Some("01a19999"),
+                ),
+            ],
+            next_cursor: None,
+        }
+    }
+
+    #[test]
+    fn the_worker_list_shows_only_dispatched_workers_and_who_sent_them() {
+        let response = incident();
+        let mut dispatchers = dispatchers_in(&response);
+        // 主对话不在 `/v1/tasks` 里，由命令行查会话补上。
+        dispatchers.insert(
+            SessionId::from_raw("01a20000"),
+            Dispatcher {
+                handle: None,
+                title: "主对话".into(),
+                main: true,
+            },
+        );
+
+        // 在对话 #kz161b 的 Run 里看：它自己不在清单里，它派的标「你派的」。
+        let me = SessionId::from_raw("01a25f73");
+        assert_eq!(
+            worker_list(&response, Some(&me), &dispatchers),
+            "#k3x9qa 进行中 · 「改 codemode api()」 · 你派的\n\
+             #w4n8ze 进行中 · 「查 ZFS 温度」 · 由主对话派\n\
+             #c5d6ef 进行中 · 「给 owl 写周报」 · 由会话 01a19999 派"
+        );
+
+        // 终端里（没有 KOMO_SESSION）：不标「你派的」，只标派出方。
+        let terminal = worker_list(&response, None, &dispatchers);
+        assert!(
+            terminal.starts_with(
+                "#k3x9qa 进行中 · 「改 codemode api()」 · 由 #kz161b「借鉴pi的codemode api()工具查找」派"
+            ),
+            "{terminal}"
+        );
+        assert!(!terminal.contains("你派的"), "{terminal}");
+        for line in terminal.lines() {
+            assert!(!line.starts_with("#kz161b"), "对话不是 worker：{line}");
+            assert!(!line.starts_with("#p7m2rt"), "定时会话不是 worker：{line}");
+        }
+    }
+
+    #[test]
+    fn a_list_with_only_conversations_and_cron_runs_has_no_workers() {
+        let mut response = incident();
+        response.tasks.retain(|task| !is_worker(task));
+        assert_eq!(response.tasks.len(), 2);
+        assert_eq!(worker_list(&response, None, &HashMap::new()), "没有 worker");
+        assert_eq!(
+            worker_list(&TaskListResponse::default(), None, &HashMap::new()),
+            "没有 worker"
+        );
+    }
+
+    #[test]
+    fn the_dispatcher_label_falls_back_when_the_title_or_handle_is_missing() {
+        let by = SessionId::from_raw("s-1");
+        let label = |dispatcher: Dispatcher| {
+            let map = HashMap::from([(by.clone(), dispatcher)]);
+            dispatched_by(&by, None, &map)
+        };
+        assert_eq!(
+            label(Dispatcher {
+                handle: Some("ab12cd".into()),
+                title: "  ".into(),
+                main: false
+            }),
+            "由 #ab12cd 派"
+        );
+        assert_eq!(
+            label(Dispatcher {
+                handle: Some("ab12cd".into()),
+                title: String::new(),
+                main: true
+            }),
+            "由 #ab12cd（主对话）派"
+        );
+        assert_eq!(
+            label(Dispatcher {
+                handle: None,
+                title: "支线\n对话".into(),
+                main: false
+            }),
+            "由「支线 对话」派"
+        );
+        assert_eq!(dispatched_by(&by, None, &HashMap::new()), "由会话 s-1 派");
+    }
+
+    #[test]
+    fn stopping_from_a_run_names_what_the_target_really_is() {
+        let response = incident();
+        let me = SessionId::from_raw("01a25f73");
+        let row = |handle: &str| {
+            response
+                .tasks
+                .iter()
+                .find(|task| task.handle == handle)
+                .unwrap()
+        };
+        assert_eq!(
+            not_a_worker(row("kz161b"), &me).as_deref(),
+            Some("#kz161b 就是你现在所在的会话，不是 worker")
+        );
+        let elsewhere = SessionId::from_raw("01a00000");
+        assert_eq!(
+            not_a_worker(row("kz161b"), &elsewhere).as_deref(),
+            Some("#kz161b「借鉴pi的codemode api()工具查找」 是对话，不是 worker")
+        );
+        assert_eq!(
+            not_a_worker(row("p7m2rt"), &me).as_deref(),
+            Some("#p7m2rt「每天早上看告警」 是定时会话，不是 worker")
+        );
+        assert_eq!(not_a_worker(row("k3x9qa"), &me), None);
+        assert_eq!(not_a_worker(row("w4n8ze"), &me), None);
+        // worker 在自己的 Run 里也不能停自己。
+        let worker = SessionId::from_raw("01a26001");
+        assert_eq!(
+            not_a_worker(row("k3x9qa"), &worker).as_deref(),
+            Some("#k3x9qa 就是你现在所在的会话，不是 worker")
+        );
     }
 }

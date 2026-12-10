@@ -425,6 +425,29 @@ impl Env {
             .await
     }
 
+    /// 这个 conversation 属于的 komo Session 行；不属于任何 Session（或行不在）就是 `None`。只读，
+    /// 认不出短号时用来说清它到底是什么。
+    pub async fn session_of(
+        &self,
+        conversation: ConversationId,
+    ) -> Result<Option<komo_kernel::durable::SessionRecord>, DurableError> {
+        let storage = self.line.storage().clone();
+        self.line
+            .read_on_line(move || {
+                Box::pin(async move {
+                    let Some(session) = storage
+                        .conversation(conversation)
+                        .await?
+                        .and_then(|record| record.session)
+                    else {
+                        return Ok(None);
+                    };
+                    Ok(storage.session(&session).await?)
+                })
+            })
+            .await
+    }
+
     /// 最新可见 entry，只读一条。
     pub async fn latest_entry(
         &self,

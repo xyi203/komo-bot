@@ -203,11 +203,6 @@ impl DurableCore {
         })
     }
 
-    /// 已归档的支线对话（逻辑删除了、内容还在的），最近归档的在前，最多 [`MAX_SIDE_CHATS`] 段。
-    pub async fn archived_chats(&self) -> Result<ChatListResponse, SessionError> {
-        self.archived_chats_of(None).await
-    }
-
     /// 已归档的支线；`bot` 给了只要它名下的。
     pub async fn archived_chats_of(
         &self,

@@ -16,12 +16,10 @@
 //! `komo session list` 的"任务·#短号"由 `SessionSummary.task` 带过去（2026-10-31 起与这里同一个短号）；
 //! 老 Gateway 不带这一格时客户端仍按会话 ID 后四位算。
 
-use komo_kernel::durable::{ConversationId, SessionKind, SessionLifecycle, SessionRecord};
+use komo_kernel::durable::{ConversationId, SessionKind, SessionLifecycle};
 use komo_kernel::types::handle::{self as short, short_handle};
-use komo_runtime::durable::harness::{Harness, task_doc};
 
 use super::super::DurableCore;
-use super::SessionError;
 
 /// 任务短号：`#` 加子 conversation 的 6 位短号。
 pub fn handle(conversation: ConversationId) -> String {
@@ -92,57 +90,6 @@ impl TaskLine {
 }
 
 impl DurableCore {
-    /// 一个 sessions 行的任务视图；不是任务会话是 `None`。
-    pub async fn task_line(
-        &self,
-        record: &SessionRecord,
-    ) -> Result<Option<TaskLine>, SessionError> {
-        if record.kind != SessionKind::Task {
-            return Ok(None);
-        }
-        let conversation = record.root_conversation;
-        let live = Harness::live(&*self.storage, conversation).await?;
-        let phase = if let Some(run) = &live.run {
-            TaskPhase::Running { rounds: run.rounds }
-        } else if !Harness::inbox(&*self.storage, conversation)
-            .await?
-            .items
-            .is_empty()
-        {
-            TaskPhase::Queued
-        } else {
-            match task_doc(&*self.storage, conversation)
-                .await?
-                .and_then(|doc| doc.last_run)
-            {
-                Some(last) => TaskPhase::Finished(last.state),
-                None => TaskPhase::Starting,
-            }
-        };
-        Ok(Some(TaskLine {
-            conversation,
-            session: record.id.clone(),
-            title: record.title.clone().unwrap_or_default(),
-            parent_session: record.parent_session.clone(),
-            lifecycle: record.lifecycle,
-            phase,
-        }))
-    }
-
-    /// 任务会话列表（最新的在前）；`parent` 给了就只列那个会话派出的。不列已删除的。
-    pub async fn task_sessions(&self, parent: Option<&str>) -> Result<Vec<TaskLine>, SessionError> {
-        let mut lines = Vec::new();
-        for record in self.list_sessions(false).await? {
-            if parent.is_some_and(|parent| record.parent_session.as_deref() != Some(parent)) {
-                continue;
-            }
-            if let Some(line) = self.task_line(&record).await? {
-                lines.push(line);
-            }
-        }
-        Ok(lines)
-    }
-
     /// 任务会话里那些"需要你判断"的消息前面挂的标签：`后台任务 #12「查空调」`。不是任务会话
     /// （或不存在）就是 `None`。
     pub async fn task_label(&self, session: &str) -> Option<String> {

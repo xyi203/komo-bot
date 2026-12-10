@@ -345,15 +345,6 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
     })
 }
 
-/// Bot 配置在哪个文件里（日志用）。
-pub fn agent_config_file(config: &ConfigHolder) -> PathBuf {
-    let snapshot = config.current();
-    komo_config::bot_toml_path(
-        &snapshot.start_only.data_dir,
-        snapshot.agent.default_profile(),
-    )
-}
-
 /// codemode 的 worker：当前这个可执行文件的 `__codemode-worker` 子命令，启动时解析一次
 /// （`docs/codemode.md` §3）。测试进程自己不是 `komo`，用进程内 worker。
 #[cfg(not(any(test, feature = "test-support")))]

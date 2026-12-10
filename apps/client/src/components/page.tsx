@@ -31,20 +31,6 @@ export function Page({
   );
 }
 
-/** 一页里的"列表 + 详情"：宽屏并排，列表只占左边；窄屏（≤1180）详情盖住列表（由页面决定渲染哪一个）。 */
-export function PageBody({ columns, children }: { columns: string; children: ReactNode }) {
-  return <div className={cn("grid items-start gap-6", columns)}>{children}</div>;
-}
-
-/** 右边的详情卡：宽屏贴顶；窄屏去掉卡片外观，自己撑满。 */
-export function DetailCard({ label, compact, children }: { label: string; compact?: boolean; children: ReactNode }) {
-  return (
-    <aside aria-label={label} className={cn("min-w-0", compact ? "max-w-160" : "sticky top-0 rounded-card bg-surface shadow-lift")}>
-      {children}
-    </aside>
-  );
-}
-
 /** 虚线框：空与没有选中时的说明。 */
 export function EmptyFrame({ children, className }: { children: ReactNode; className?: string }) {
   return <p className={cn("my-3 rounded-[14px] bg-raised px-4 py-3 text-label text-muted", className)}>{children}</p>;

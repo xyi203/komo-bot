@@ -67,11 +67,6 @@ pub mod iso_date {
     }
 }
 
-/// 一个时刻在 UTC 里的日期（记忆的「观察于」、提取提示里的「当前时间」都按 UTC 日期写）。
-pub fn utc_date(at: Timestamp) -> Date {
-    jiff::tz::Offset::UTC.to_datetime(at).date()
-}
-
 /// 标题的上限（字符数，§3）：一句能独立看懂的话。
 pub const MAX_TITLE_CHARS: usize = 80;
 

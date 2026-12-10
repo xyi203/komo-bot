@@ -1,5 +1,3 @@
-import { useCallback, useState } from "react";
-
 // 偏好只存在这个浏览器的 localStorage（与原型同一组键，`komo.*`）。读写都可能抛（隐私模式、配额），
 // 失败就当没存过：界面照常工作，只是不记住。
 
@@ -31,38 +29,4 @@ export function writeStored(key: string, value: string): void {
 /** 取值受限的字符串偏好（`group` / `sort` / `filter`）。 */
 export function oneOf<T extends string>(allowed: readonly T[]): (raw: unknown) => T | undefined {
   return (raw) => (typeof raw === "string" && (allowed as readonly string[]).includes(raw) ? (raw as T) : undefined);
-}
-
-/** 字符串集合偏好（收起的分组、展开了子任务的父会话），JSON 数组。 */
-export function usePersistedSet(key: string) {
-  const [set, setSet] = useState<ReadonlySet<string>>(
-    () => new Set(readStored<string[]>(key, (raw) => (Array.isArray(raw) ? raw.filter((x) => typeof x === "string") : undefined), [])),
-  );
-  const toggle = useCallback(
-    (id: string, force?: boolean) => {
-      setSet((previous) => {
-        const next = new Set(previous);
-        const want = force ?? !next.has(id);
-        if (want) next.add(id);
-        else next.delete(id);
-        writeStored(key, JSON.stringify([...next]));
-        return next;
-      });
-    },
-    [key],
-  );
-  return [set, toggle] as const;
-}
-
-/** 单个字符串偏好。 */
-export function usePersistedChoice<T extends string>(key: string, allowed: readonly T[], fallback: T) {
-  const [value, setValue] = useState<T>(() => readStored(key, oneOf(allowed), fallback));
-  const update = useCallback(
-    (next: T) => {
-      setValue(next);
-      writeStored(key, next);
-    },
-    [key],
-  );
-  return [value, update] as const;
 }

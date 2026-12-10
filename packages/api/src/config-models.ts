@@ -18,11 +18,6 @@ export const putProvider = (id: string, version: string, body: WithoutVersion<Pr
 export const deleteProvider = (id: string, version: string) =>
   request<ConfigEditResponse>("DELETE", `/v1/config/model-providers/${enc(id)}`, { body: { version } });
 
-export const putModel = (alias: string, version: string, body: WithoutVersion<ModelUpsertRequest>) =>
-  request<ConfigEditResponse>("PUT", `/v1/config/models/${enc(alias)}`, { body: { version, ...body } satisfies ModelUpsertRequest });
-export const deleteModel = (alias: string, version: string) =>
-  request<ConfigEditResponse>("DELETE", `/v1/config/models/${enc(alias)}`, { body: { version } });
-
 /** 向提供商取可用模型 id（会访问它的 `/models`）；用表单里还没保存的地址、协议与密钥。 */
 export const fetchProviderModels = (body: ProviderModelsRequest) => post<ProviderModelsResponse>("/v1/config/provider-models", body);
 

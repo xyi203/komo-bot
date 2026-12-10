@@ -21,6 +21,10 @@ sha2 = { workspace = true }
 # 只在 `ts` feature 下编进来（客户端协议类型生成，docs/clients.md D3）；默认构建不拉它。
 ts-rs = { workspace = true, optional = true }
 
+[dev-dependencies]
+# 历史修复的属性测试（docs/regression-properties.md）。
+proptest = { workspace = true }
+
 [features]
 # §13.4：跨 crate 需要的替身放在 test-support 后面，只作为 dev-dependency 启用。
 test-support = []

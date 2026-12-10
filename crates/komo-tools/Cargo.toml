@@ -43,6 +43,8 @@ djs-prelude = { workspace = true }
 libc = { workspace = true }
 
 [dev-dependencies]
+# 历史修复的属性测试（docs/regression-properties.md）。
+proptest = { workspace = true }
 komo-kernel = { workspace = true, features = ["test-support"] }
 # MCP 的测试要 `telemetry::capture` 抓 span。
 komo-llm = { workspace = true, features = ["test-support"] }

@@ -112,6 +112,9 @@ fn candidates(hard: u64) -> Vec<u64> {
 }
 
 #[cfg(test)]
+mod props;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -108,19 +108,60 @@ impl Excerpt {
     }
 
     fn to_string_lossy(&self) -> String {
-        let head = String::from_utf8_lossy(&self.head);
-        let tail = String::from_utf8_lossy(&self.tail);
         let omitted = self.total - self.head.len() - self.tail.len();
         if omitted == 0 {
-            format!("{head}{tail}")
-        } else {
-            format!("{head}\n…（中间省略 {omitted} 字节）…\n{tail}")
+            // 头尾之间没丢东西：拼起来一起解码，跨在两段交界上的字符不被拆开。
+            let mut whole = self.head.clone();
+            whole.extend_from_slice(&self.tail);
+            return String::from_utf8_lossy(&whole).into_owned();
         }
+        // 头按字节截满，末尾可能是半个字符；尾从中间截起，开头可能是半个字符的后几字节。
+        // 两边各退到字符边界，退出来的字节记进省略数，预览里不出 U+FFFD。
+        let head = &self.head[..utf8_prefix_end(&self.head)];
+        let tail = &self.tail[utf8_suffix_start(&self.tail)..];
+        let omitted = self.total - head.len() - tail.len();
+        let head = String::from_utf8_lossy(head);
+        let tail = String::from_utf8_lossy(tail);
+        format!("{head}\n…（中间省略 {omitted} 字节）…\n{tail}")
     }
 
     fn into_string(self) -> String {
         self.to_string_lossy()
     }
+}
+
+/// `bytes` 末尾若是一个没收齐的 UTF-8 字符（最多 3 字节），返回它开始的位置，否则返回全长。
+/// 只看末尾：前面本来就不合法的字节照旧交给 `from_utf8_lossy`。
+fn utf8_prefix_end(bytes: &[u8]) -> usize {
+    let start = bytes.len().saturating_sub(3);
+    for at in (start..bytes.len()).rev() {
+        let byte = bytes[at];
+        if byte & 0xC0 == 0x80 {
+            continue; // 续字节，往前找首字节
+        }
+        let width = match byte {
+            0x00..=0x7F => 1,
+            0xC0..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xF7 => 4,
+            _ => return bytes.len(),
+        };
+        return if at + width > bytes.len() {
+            at
+        } else {
+            bytes.len()
+        };
+    }
+    bytes.len()
+}
+
+/// `bytes` 开头若是某个字符的后几个续字节（最多 3 个），跳过它们。
+fn utf8_suffix_start(bytes: &[u8]) -> usize {
+    bytes
+        .iter()
+        .take(3)
+        .take_while(|byte| *byte & 0xC0 == 0x80)
+        .count()
 }
 
 /// 起进程、流式收输出、按需终止进程组。
@@ -499,6 +540,9 @@ pub fn process_group_alive(pgid: u32) -> bool {
         .map(|out| !out.stdout.iter().all(u8::is_ascii_whitespace))
         .unwrap_or(false)
 }
+
+#[cfg(test)]
+mod props;
 
 #[cfg(test)]
 mod tests {

@@ -222,6 +222,9 @@ pub fn already_sent(frame: &SseFrame, last: Seq) -> bool {
 pub type SharedHub = Arc<EventHub>;
 
 #[cfg(test)]
+mod props;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use komo_kernel::events::{Event, EventPayload, RunCompleted};

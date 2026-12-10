@@ -12,7 +12,7 @@ use std::collections::HashMap;
 
 use komo_agent::context::{
     SECTION_MEMORY_FILE, SECTION_SHARED_MEMORY, SECTION_SOUL, file_section_body, first_run_block,
-    is_soul_empty_or_template,
+    is_soul_empty_or_template, soul_fill_in_block, soul_needs_how_i_work,
 };
 use komo_kernel::durable::{
     Content, EntryId, EntryRecord, HOST_ORIGIN_KEY, Message, SessionKind, SubmissionId, UserMessage,
@@ -31,6 +31,22 @@ use crate::service::state::GatewayState;
 
 pub(crate) const BOT_FILES_SYNC_ENTRY_KIND: &str = "komo.bot-files.sync";
 pub(crate) const FIRST_RUN_ENTRY_KIND: &str = "komo.first-run";
+/// 补写 SOUL 的提示（SOUL 很短、没有 `## How I work`）：每个 bot 只带一次。
+pub(crate) const SOUL_FILL_IN_ENTRY_KIND: &str = "komo.soul-fill-in";
+
+/// 补写提示带过的记录，放在 bot 目录（同 `.tidy-up.json`）：有这个文件就不再带。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SoulFillInState {
+    session: String,
+    submission: SubmissionId,
+    at_ms: i64,
+    soul_hash: String,
+}
+
+pub(crate) fn soul_fill_in_path(dir: &std::path::Path) -> std::path::PathBuf {
+    dir.join("memory").join(".soul-fill-in.json")
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -212,6 +228,49 @@ pub(super) async fn entries(
                     extra,
                 })]),
         );
+    }
+
+    // 首次运行之外：SOUL 有用途但很短、没有 `## How I work`（模板改过一点的 bot，首次运行不再触发），
+    // 主人发起的主会话轮次开头带一次补写提示。带过就记进 bot 目录，之后所有会话都不再带。
+    if resolved.kind == Some(SessionKind::Main)
+        && !resolved.is_task()
+        && !resolved.is_look_around()
+        && resolved.is_conversation()
+        && !saw_first_run
+        && !after_tool_round
+        && soul_needs_how_i_work(&soul_raw)
+        && !soul_fill_in_path(files.dir()).exists()
+        && let Ok(core) = state.core()
+        && core
+            .run_started_by_operator(&komo_kernel::durable::legacy_ids::run_id(run))
+            .await
+    {
+        let record = SoulFillInState {
+            session: request.conversation.to_string(),
+            submission: run,
+            at_ms: request.now,
+            soul_hash: soul_hash.clone(),
+        };
+        let text = serde_json::to_string_pretty(&record).expect("SoulFillInState 可序列化");
+        match crate::bot_files::atomic_write(&soul_fill_in_path(files.dir()), &text) {
+            Ok(()) => {
+                let mut extra = serde_json::Map::new();
+                extra.insert(HOST_ORIGIN_KEY.into(), Value::from("host"));
+                out.push(
+                    EntryDraft::new(SOUL_FILL_IN_ENTRY_KIND)
+                        .with_data(serde_json::to_value(&record).expect("SoulFillInState 可序列化"))
+                        .with_model(vec![Message::User(UserMessage {
+                            content: Content::Text(soul_fill_in_block(files.dir())),
+                            timestamp: request.now,
+                            extra,
+                        })]),
+                );
+            }
+            // 记不下来就不带：宁可不提示，也不每轮都提示
+            Err(error) => {
+                tracing::warn!(%error, agent = %resolved.agent_id, "补写 SOUL 的提示状态没写下来，这次不带")
+            }
+        }
     }
 
     if shown.is_empty() {

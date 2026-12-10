@@ -29,8 +29,6 @@ async-trait = { workspace = true }
 tracing = { workspace = true }
 arc-swap = { workspace = true }
 futures-util = { workspace = true }
-bytes = { workspace = true }
-tokio-util = { workspace = true }
 # OIDC：ID token 验签（RS256 / ES256 / EdDSA）与 JWKS / 载荷的 base64url 解码。
 ring = { workspace = true }
 base64 = { workspace = true }

@@ -1992,8 +1992,6 @@ dependencies = [
 name = "komo-client"
 version = "0.8.1"
 dependencies = [
- "async-trait",
- "bytes",
  "futures-util",
  "jiff",
  "komo-kernel",
@@ -2035,7 +2033,6 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.23.1",
- "bytes",
  "futures-util",
  "jiff",
  "komo-agent",
@@ -2056,7 +2053,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "tokio-util",
  "tracing",
  "uuid",
 ]

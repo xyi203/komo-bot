@@ -148,7 +148,6 @@ futures-util = { version = "0.3", default-features = false, features = [
     "std",
     "sink",
 ] }
-bytes = "1"
 tokio-util = { version = "0.7.20", features = ["io", "codec"] }
 tempfile = "3"
 # Gateway 起来时抬"能开的文件数"（limits.rs）；codemode worker 的内存看门狗读 RSS、超限 SIGKILL

@@ -668,6 +668,112 @@ impl LlmFactory {
     }
 }
 
+/// 单轮（stateless）请求怎么拼一条流：三家 provider 共用 [`stream_round_trip`]，各家只给拼帧这几样。
+pub(super) trait RoundAssembler: Default + Send {
+    /// `partial_message` 的 api 名。
+    const API: &'static str;
+    /// 流断在收尾帧之前时，告警里点名的那一帧；`None` 不告警。
+    const END_FRAME: Option<&'static str>;
+    fn push_frame(&mut self, name: Option<&str>, data: &str);
+    fn done(&self) -> bool;
+    /// 到目前为止收到的块（进度回调用）。
+    fn content_so_far(&self) -> Vec<ContentBlock>;
+    fn into_message(self, model: &ModelConfig) -> Result<AssistantMessage, LlmError>;
+}
+
+/// 发一次请求、读完整条流、拼成一条助手消息：非 2xx 读完错误体报 `http_error`（§13.3：模型 400
+/// 不触发静默删参重试），流里按 `progress_interval` 节流回报进度，没收到收尾就是 `Incomplete`。
+/// `stats` 记首字节时刻与总字节数，给调用方的日志用。
+pub(super) async fn stream_round_trip<A, F>(
+    transport: &dyn crate::transport::HttpTransport,
+    model: &ModelConfig,
+    http: crate::transport::HttpRequest,
+    progress: &mut F,
+    progress_interval: Option<Duration>,
+    started: std::time::Instant,
+    stats: &mut (Option<u64>, usize),
+) -> Result<AssistantMessage, LlmError>
+where
+    A: RoundAssembler,
+    F: for<'m> FnMut(&'m AssistantMessage) + Send + ?Sized,
+{
+    use futures_util::StreamExt;
+    let response = transport.post(http).await.map_err(transport_error)?;
+    let status = response.status;
+    let retry_after_ms = response.retry_after_ms;
+    if !(200..300).contains(&status) {
+        let mut body = response.body;
+        let mut bytes = Vec::new();
+        let mut failed = false;
+        while let Some(chunk) = body.next().await {
+            match chunk {
+                Ok(chunk) => {
+                    if !chunk.is_empty() {
+                        stats.0.get_or_insert(started.elapsed().as_millis() as u64);
+                        stats.1 += chunk.len();
+                        bytes.extend_from_slice(&chunk);
+                    }
+                }
+                Err(_) => {
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        let text = if failed {
+            String::new()
+        } else {
+            String::from_utf8_lossy(&bytes).into_owned()
+        };
+        return Err(crate::http_error(
+            status,
+            crate::wire::error_message(status, &text),
+            retry_after_ms,
+        ));
+    }
+
+    let mut stream = response.body;
+    let mut decoder = crate::sse::SseDecoder::new();
+    let mut assembled = A::default();
+    let mut throttle = ProgressThrottle::new(progress_interval);
+    loop {
+        let chunk = match throttle.next(&mut stream).await {
+            Next::Item(Some(chunk)) => chunk,
+            Next::Item(None) => break,
+            Next::Due => {
+                progress(&partial_message(model, A::API, assembled.content_so_far()));
+                continue;
+            }
+        };
+        let chunk = chunk.map_err(transport_error)?;
+        if !chunk.is_empty() {
+            stats.0.get_or_insert(started.elapsed().as_millis() as u64);
+            stats.1 += chunk.len();
+        }
+        let mut changed = false;
+        for frame in decoder.push(&chunk) {
+            assembled.push_frame(frame.name.as_deref(), &frame.data);
+            changed = true;
+        }
+        if assembled.done() {
+            break;
+        }
+        if changed && throttle.changed() {
+            progress(&partial_message(model, A::API, assembled.content_so_far()));
+        }
+    }
+    if !assembled.done() {
+        if let Some(frame) = A::END_FRAME {
+            tracing::warn!(
+                mid_frame = decoder.has_trailing_bytes(),
+                "流结束时没有收到 {frame}"
+            );
+        }
+        return Err(LlmError::Incomplete);
+    }
+    assembled.into_message(model)
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;

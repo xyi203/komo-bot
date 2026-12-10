@@ -38,6 +38,8 @@ pub struct DurableCore {
     pub(super) shells: super::submit::shell::RunningShells,
     /// feed 推过的最近事件：重连补读先看它（`feed::backfill_recent`）。
     pub(super) recent: Arc<super::feed::RecentEvents>,
+    /// `GET /v1/usage` 的读缓存：开库时接上提交订阅，写了 entry 的 conversation 随提交作废。
+    pub(crate) usage: Arc<crate::service::usage_report::UsageCache>,
     /// 测试用：受理一律走读整棵树的落点路径，好与快速路径比对（`submit::land`）。
     #[cfg(test)]
     pub(super) full_tree_landing: AtomicBool,
@@ -87,6 +89,14 @@ impl DurableCore {
                 .line()
                 .subscribe_commits(move |publication| faults.observe(&publication.writes));
         }
+        let usage = Arc::new(crate::service::usage_report::UsageCache::default());
+        {
+            // 同上：在调度开始之前接上，之后的 entry 写入一条不漏地作废缓存。
+            let usage = Arc::clone(&usage);
+            let _ = engine
+                .line()
+                .subscribe_commits(move |publication| usage.observe(&publication.writes));
+        }
         Ok(Arc::new(DurableCore {
             engine: Arc::new(engine),
             harness,
@@ -99,6 +109,7 @@ impl DurableCore {
             state: OnceLock::new(),
             shells: super::submit::shell::RunningShells::default(),
             recent: Arc::default(),
+            usage,
             #[cfg(test)]
             full_tree_landing: AtomicBool::new(false),
         }))

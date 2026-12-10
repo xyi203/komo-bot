@@ -49,4 +49,6 @@ pub use assemble::StateSlot;
 pub use sessions::SessionError;
 
 #[cfg(test)]
+mod perf_bench;
+#[cfg(test)]
 mod tests;

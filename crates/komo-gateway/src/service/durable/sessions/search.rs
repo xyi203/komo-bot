@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 
-use komo_kernel::durable::storage::EntryQuery;
+use komo_kernel::durable::storage::{EntryQuery, Storage};
 use komo_kernel::durable::{
     ContentBlock, Cursor, EntryRecord, Message, ScanOrder, SessionKind, SessionRecord,
 };
@@ -51,62 +51,72 @@ impl DurableCore {
         if terms.is_empty() {
             return Err(SessionError::Invalid("要给关键词".into()));
         }
-        let limit = limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
         let records = self.list_sessions(false).await?;
-        let by_id: HashMap<&str, &SessionRecord> =
-            records.iter().map(|r| (r.id.as_str(), r)).collect();
-        let monitors = monitor::list(&*self.storage).await?;
-
-        let mut hits = Vec::new();
-        for record in &records {
-            if !visible(record, &by_id, agents) {
-                continue;
-            }
-            let mut found: Vec<(i64, String)> = Vec::new();
-            if let Some(title) = &record.title
-                && matches_all(title, &terms)
-            {
-                found.push((record.changed_at, format!("标题：{title}")));
-            }
-            let conversations = session_conversations(&*self.storage, &record.id).await?;
-            for conversation in &conversations {
-                for entry in own_entries(self, conversation.id).await? {
-                    for (at, role, text) in texts(&entry) {
-                        if let Some(snippet) = snippet(&text, &terms) {
-                            found.push((at, format!("{role}：{snippet}")));
-                        }
-                    }
-                }
-            }
-            if found.is_empty() {
-                continue;
-            }
-            found.sort_by(|a, b| b.0.cmp(&a.0));
-            let ids: Vec<_> = conversations.iter().map(|c| c.id).collect();
-            hits.push(SessionSearchHit {
-                session: SessionId::from_raw(record.id.clone()),
-                title: record.title.clone().unwrap_or_default(),
-                kind: kind_word(record.kind).to_owned(),
-                matched_at: time_of(found[0].0),
-                task: (record.kind == SessionKind::Task).then(|| handle(record.root_conversation)),
-                parent_session: record.parent_session.clone().map(SessionId::from_raw),
-                monitors: monitors
-                    .iter()
-                    .filter(|m| m.is_live() && ids.contains(&m.conversation))
-                    .map(|m| format!("#{}「{}」", m.handle(), m.title))
-                    .collect(),
-                matches: found.len() as u32,
-                snippets: found.into_iter().take(SNIPPETS).map(|(_, s)| s).collect(),
-            });
-        }
-        hits.sort_by(|a, b| b.matched_at.cmp(&a.matched_at));
-        hits.truncate(limit);
-        Ok(hits)
+        search_in(&*self.storage, &records, &terms, limit, agents).await
     }
 }
 
+/// [`DurableCore::search_sessions`] 的主体：在 `records`（已列出的会话）里找 `terms`。
+pub(crate) async fn search_in(
+    storage: &dyn Storage,
+    records: &[SessionRecord],
+    terms: &[Vec<char>],
+    limit: Option<usize>,
+    agents: &AgentConfig,
+) -> Result<Vec<SessionSearchHit>, SessionError> {
+    let limit = limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
+    let by_id: HashMap<&str, &SessionRecord> = records.iter().map(|r| (r.id.as_str(), r)).collect();
+    let monitors = monitor::list(storage).await?;
+
+    let mut hits = Vec::new();
+    for record in records {
+        if !visible(record, &by_id, agents) {
+            continue;
+        }
+        let mut found: Vec<(i64, String)> = Vec::new();
+        if let Some(title) = &record.title
+            && matches_all(title, &terms)
+        {
+            found.push((record.changed_at, format!("标题：{title}")));
+        }
+        let conversations = session_conversations(storage, &record.id).await?;
+        for conversation in &conversations {
+            for entry in own_entries(storage, conversation.id).await? {
+                for (at, role, text) in texts(&entry) {
+                    if let Some(snippet) = snippet(&text, &terms) {
+                        found.push((at, format!("{role}：{snippet}")));
+                    }
+                }
+            }
+        }
+        if found.is_empty() {
+            continue;
+        }
+        found.sort_by(|a, b| b.0.cmp(&a.0));
+        let ids: Vec<_> = conversations.iter().map(|c| c.id).collect();
+        hits.push(SessionSearchHit {
+            session: SessionId::from_raw(record.id.clone()),
+            title: record.title.clone().unwrap_or_default(),
+            kind: kind_word(record.kind).to_owned(),
+            matched_at: time_of(found[0].0),
+            task: (record.kind == SessionKind::Task).then(|| handle(record.root_conversation)),
+            parent_session: record.parent_session.clone().map(SessionId::from_raw),
+            monitors: monitors
+                .iter()
+                .filter(|m| m.is_live() && ids.contains(&m.conversation))
+                .map(|m| format!("#{}「{}」", m.handle(), m.title))
+                .collect(),
+            matches: found.len() as u32,
+            snippets: found.into_iter().take(SNIPPETS).map(|(_, s)| s).collect(),
+        });
+    }
+    hits.sort_by(|a, b| b.matched_at.cmp(&a.matched_at));
+    hits.truncate(limit);
+    Ok(hits)
+}
+
 /// 关键词：空白分开、转小写。
-fn terms(query: &str) -> Vec<Vec<char>> {
+pub(crate) fn terms(query: &str) -> Vec<Vec<char>> {
     query
         .split_whitespace()
         .map(|term| lower(term))
@@ -183,7 +193,7 @@ fn visible(
 
 /// 这个 conversation 自己的 entry（不含 fork 祖先的），升序。
 async fn own_entries(
-    core: &DurableCore,
+    storage: &dyn Storage,
     conversation: komo_kernel::durable::ConversationId,
 ) -> Result<Vec<EntryRecord>, SessionError> {
     let query = EntryQuery {
@@ -193,8 +203,7 @@ async fn own_entries(
     let mut out = Vec::new();
     let mut cursor: Option<Cursor> = None;
     loop {
-        let page = core
-            .storage
+        let page = storage
             .scan_entries(&query, SCAN_PAGE, cursor.as_ref())
             .await?;
         out.extend(

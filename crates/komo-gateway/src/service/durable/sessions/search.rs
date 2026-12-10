@@ -12,6 +12,7 @@
 //! - 每个 conversation 只看它自己的 entry（`scan_entries` 会带上 fork 祖先，那些算在祖先所在的会话里）。
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use komo_kernel::durable::storage::{EntryQuery, Storage};
 use komo_kernel::durable::{
@@ -23,10 +24,10 @@ use komo_kernel::types::ids::SessionId;
 use komo_runtime::durable::harness::orchestration::monitor;
 
 use super::super::DurableCore;
-use super::runs::session_conversations;
 use super::tasks::handle;
 use super::tree::content_text;
 use super::{SessionError, time_of};
+use crate::service::read_cache::{Lookup, ReadCache, Weigh, scan_session_conversations};
 
 /// 没给 `limit` 时给几个会话。
 pub const DEFAULT_LIMIT: usize = 10;
@@ -52,19 +53,29 @@ impl DurableCore {
             return Err(SessionError::Invalid("要给关键词".into()));
         }
         let records = self.list_sessions(false).await?;
-        search_in(&*self.storage, &records, &terms, limit, agents).await
+        search_in(
+            &*self.storage,
+            Some(&self.search),
+            &records,
+            &terms,
+            limit,
+            agents,
+        )
+        .await
     }
 }
 
 /// [`DurableCore::search_sessions`] 的主体：在 `records`（已列出的会话）里找 `terms`。
 pub(crate) async fn search_in(
     storage: &dyn Storage,
+    cache: Option<&SearchCache>,
     records: &[SessionRecord],
     terms: &[Vec<char>],
     limit: Option<usize>,
     agents: &AgentConfig,
 ) -> Result<Vec<SessionSearchHit>, SessionError> {
     let limit = limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
+    let needles: Vec<String> = terms.iter().map(|term| term.iter().collect()).collect();
     let by_id: HashMap<&str, &SessionRecord> = records.iter().map(|r| (r.id.as_str(), r)).collect();
     let monitors = monitor::list(storage).await?;
 
@@ -79,13 +90,17 @@ pub(crate) async fn search_in(
         {
             found.push((record.changed_at, format!("标题：{title}")));
         }
-        let conversations = session_conversations(storage, &record.id).await?;
+        let conversations = match cache {
+            Some(cache) => cache.session_conversations(storage, &record.id).await?,
+            None => scan_session_conversations(storage, &record.id).await?,
+        };
         for conversation in &conversations {
-            for entry in own_entries(storage, conversation.id).await? {
-                for (at, role, text) in texts(&entry) {
-                    if let Some(snippet) = snippet(&text, &terms) {
-                        found.push((at, format!("{role}：{snippet}")));
-                    }
+            for item in conversation_texts(storage, cache, *conversation)
+                .await?
+                .iter()
+            {
+                if let Some(snippet) = snippet_in(&item.text, &item.low, &needles) {
+                    found.push((item.at, format!("{}：{snippet}", item.role)));
                 }
             }
         }
@@ -93,7 +108,7 @@ pub(crate) async fn search_in(
             continue;
         }
         found.sort_by(|a, b| b.0.cmp(&a.0));
-        let ids: Vec<_> = conversations.iter().map(|c| c.id).collect();
+        let ids = &conversations;
         hits.push(SessionSearchHit {
             session: SessionId::from_raw(record.id.clone()),
             title: record.title.clone().unwrap_or_default(),
@@ -143,7 +158,15 @@ fn matches_all(text: &str, terms: &[Vec<char>]) -> bool {
     terms.iter().all(|term| find(&low, term).is_some())
 }
 
+/// [`lower`] 的字符串版：同样一个字对一个字，字数与原文相同。
+fn lower_string(text: &str) -> String {
+    text.chars()
+        .map(|c| c.to_lowercase().next().unwrap_or(c))
+        .collect()
+}
+
 /// 全部词都出现时，第一个词所在处前后的一段（换行压成空格，截了就带「…」）。
+#[cfg(test)]
 fn snippet(text: &str, terms: &[Vec<char>]) -> Option<String> {
     let low = lower(text);
     let mut at = None;
@@ -151,7 +174,22 @@ fn snippet(text: &str, terms: &[Vec<char>]) -> Option<String> {
         let pos = find(&low, term)?;
         at.get_or_insert(pos);
     }
-    let at = at?;
+    snippet_at(text, at?)
+}
+
+/// 同 [`snippet`]，但用预先算好的小写副本 `low`（[`lower_string`]）和字符串形式的词：
+/// 子串查找走 `str::find`，字节位置换回字的位置（一个字对一个字，所以与原文对得上）。
+fn snippet_in(text: &str, low: &str, needles: &[String]) -> Option<String> {
+    let mut at = None;
+    for needle in needles {
+        let pos = low.find(needle.as_str())?;
+        at.get_or_insert(pos);
+    }
+    snippet_at(text, low[..at?].chars().count())
+}
+
+/// 第 `at` 个字前后的一段。
+fn snippet_at(text: &str, at: usize) -> Option<String> {
     let chars: Vec<char> = text.chars().collect();
     let start = at.saturating_sub(BEFORE);
     let end = (at + AFTER).min(chars.len());
@@ -189,6 +227,64 @@ fn visible(
         }
     }
     agents.default_profile().memory == MemoryMode::Shared
+}
+
+/// 一段可搜的文字：时刻、谁、原文与小写副本。
+#[derive(Debug)]
+pub struct SearchText {
+    at: i64,
+    role: String,
+    text: String,
+    low: String,
+}
+
+/// 一个 conversation 自己的可搜文字（升序）。
+#[derive(Debug, Clone)]
+pub struct ConversationTexts(Arc<Vec<SearchText>>);
+
+impl Weigh for ConversationTexts {
+    fn weight(&self) -> usize {
+        64 + self
+            .0
+            .iter()
+            .map(|item| 64 + item.role.len() + item.text.len() + item.low.len())
+            .sum::<usize>()
+    }
+}
+
+/// 搜索的读缓存（见 [`crate::service::read_cache`]）。
+pub type SearchCache = ReadCache<ConversationTexts>;
+
+/// 搜索缓存的预算：存原文与小写副本，64 MB 大约是 30 MB 的正文。
+pub const SEARCH_CACHE_BUDGET: usize = 64 << 20;
+
+/// 一个 conversation 自己的可搜文字；有缓存先看缓存，读过的放回去。
+async fn conversation_texts(
+    storage: &dyn Storage,
+    cache: Option<&SearchCache>,
+    conversation: komo_kernel::durable::ConversationId,
+) -> Result<Arc<Vec<SearchText>>, SessionError> {
+    let version = match cache.map(|cache| cache.conversation(conversation, |_| true)) {
+        Some(Lookup::Hit(found)) => return Ok(found.0),
+        Some(Lookup::Miss(version)) => Some(version),
+        None => None,
+    };
+    let items: Vec<SearchText> = own_entries(storage, conversation)
+        .await?
+        .iter()
+        .flat_map(texts)
+        .map(|(at, role, text)| SearchText {
+            at,
+            role,
+            low: lower_string(&text),
+            text,
+        })
+        .collect();
+    let items = Arc::new(items);
+    if let (Some(cache), Some(version)) = (cache, version) {
+        cache.put_conversation(conversation, version, ConversationTexts(Arc::clone(&items)));
+    }
+    Ok(items)
 }
 
 /// 这个 conversation 自己的 entry（不含 fork 祖先的），升序。
@@ -336,8 +432,69 @@ mod tests {
             "{snippets:?}"
         );
 
+        // 再说一句：搜索缓存随这次提交作废，新消息也搜得到。
+        let before = hits[0]["matches"].as_u64().unwrap();
+        let accepted = core
+            .submit_input(
+                &shared.id,
+                InputRequest::new("再看一遍 deepseek，还是 weixin 那篇").request_id("s:2"),
+            )
+            .await
+            .unwrap();
+        gateway.wait_run(&accepted.run).await;
+        let (status, body) = gateway
+            .get_json("/v1/session-search?q=deepseek%20weixin")
+            .await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(
+            body["hits"][0]["matches"].as_u64().unwrap(),
+            before + 1,
+            "{body}"
+        );
+        assert!(
+            body["hits"][0]["snippets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s.as_str().unwrap().starts_with("用户：再看一遍")),
+            "{body}"
+        );
+
         let (status, body) = gateway.get_json("/v1/session-search?q=%20").await;
         assert_eq!(status, 400, "{body}");
+    }
+
+    /// 用小写副本的快速版与逐字版给出一样的片段（含小写后字节数会变的字）。
+    #[test]
+    fn the_precomputed_snippet_matches_the_char_by_char_one() {
+        let texts = [
+            format!(
+                "{}İSTANBUL ẞtraße DeepSeek 文章 {}",
+                "前".repeat(70),
+                "后".repeat(150)
+            ),
+            "ΑΒΓ deepseek ΣΊΣΥΦΟΣ 文章".to_owned(),
+            "没有命中".to_owned(),
+            "deepseek".to_owned(),
+        ];
+        for query in [
+            "deepseek 文章",
+            "istanbul",
+            "σίσυφος",
+            "straße deepseek",
+            "命中",
+            "x",
+        ] {
+            let wanted = terms(query);
+            let needles: Vec<String> = wanted.iter().map(|t| t.iter().collect()).collect();
+            for text in &texts {
+                assert_eq!(
+                    snippet(text, &wanted),
+                    snippet_in(text, &lower_string(text), &needles),
+                    "{query:?} in {text:?}"
+                );
+            }
+        }
     }
 
     /// 几个词都在才算；不分大小写；片段围着第一个词，截了带「…」，换行压成空格。

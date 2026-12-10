@@ -873,3 +873,396 @@ async fn a_script_killed_at_its_deadline_hands_back_the_text_it_had_already_prod
         vec!["第一步完成".to_string(), "第二步完成".to_string()]
     );
 }
+
+// ---------------------------------------------------------------- api()
+
+fn api_catalog() -> ScriptCatalog {
+    let tool =
+        |name: &str, description: &str, parameters: Value, namespace: Option<&str>| ScriptTool {
+            name: name.into(),
+            description: description.into(),
+            parameters,
+            namespace: namespace.map(Into::into),
+        };
+    let mut tools = vec![
+        tool(
+            "read",
+            "读取本地文件内容。图片也能读。",
+            json!({ "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"] }),
+            None,
+        ),
+        tool(
+            "mcp__git-hub__get_me",
+            "Get details of the authenticated GitHub user. Use this when a request is about the user's own profile.",
+            json!({ "type": "object", "properties": {} }),
+            Some("mcp__git-hub"),
+        ),
+        tool(
+            "mcp__git-hub__create_issue",
+            "Create a new issue in a GitHub repository. Requires push access when labels are set.\n\nExtra details here.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "owner": { "type": "string", "description": "Repository owner" },
+                    "repo": { "type": "string", "description": "Repository name" },
+                    "title": { "type": "string" },
+                    "body": { "type": ["string", "null"], "description": "x".repeat(300) },
+                    "labels": { "type": "array", "items": { "type": "string" } },
+                    "state": { "type": "string", "enum": ["open", "closed"], "default": "open" },
+                    "milestone": { "anyOf": [{ "type": "string" }, { "type": "number" }] },
+                    "assignee": { "$ref": "#/$defs/user" },
+                    "meta": {
+                        "type": "object",
+                        "properties": {
+                            "a": { "type": "object", "properties": { "b": { "type": "object", "properties": { "c": { "type": "string" } } } } }
+                        },
+                        "additionalProperties": { "type": "integer" }
+                    }
+                },
+                "required": ["owner", "repo", "title"],
+                "$defs": {
+                    "user": { "type": "object", "properties": { "login": { "type": "string" }, "id": { "type": "integer" } }, "required": ["login"] }
+                }
+            }),
+            Some("mcp__git-hub"),
+        ),
+        tool(
+            "mcp__git-hub__list_issues",
+            "List issues in a repository.",
+            json!({ "type": "object", "properties": { "owner": { "type": "string" }, "repo": { "type": "string" } }, "required": ["owner", "repo"] }),
+            Some("mcp__git-hub"),
+        ),
+        tool(
+            "mcp__notes__get_me",
+            "Who owns this notes vault",
+            json!({ "type": "object" }),
+            Some("mcp__notes"),
+        ),
+        tool(
+            "mcp__notes__find_notes",
+            "Find personal notes by query.",
+            json!({ "type": "object", "properties": { "query": { "type": "string" }, "limit": { "type": "integer" } }, "required": ["query"] }),
+            Some("mcp__notes"),
+        ),
+    ];
+    for i in 0..60 {
+        tools.push(tool(
+            &format!("mcp__grafana__search_dashboards_{i}"),
+            &format!("Search Grafana dashboards in folder {i}. Returns titles, uids and urls for every dashboard that matches the given query string."),
+            json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Text to match against dashboard titles" },
+                    "tag": { "type": "array", "items": { "type": "string" }, "description": "Only dashboards carrying all these tags" },
+                    "limit": { "type": "integer", "description": "Maximum number of results" }
+                }
+            }),
+            Some("mcp__grafana"),
+        ));
+    }
+    ScriptCatalog {
+        tools,
+        namespaces: vec![
+            ToolNamespace {
+                name: "mcp__git-hub".into(),
+                server: "git-hub".into(),
+                description: Some("GitHub 仓库、issue 与 PR".into()),
+                instructions: Some("先用 get_me 确认身份。".into()),
+            },
+            ToolNamespace {
+                name: "mcp__notes".into(),
+                server: "notes".into(),
+                description: None,
+                instructions: Some("Personal notes vault\nSecond line of instructions.".into()),
+            },
+            ToolNamespace {
+                name: "mcp__grafana".into(),
+                server: "grafana".into(),
+                description: Some("Grafana 看板".into()),
+                instructions: None,
+            },
+        ],
+    }
+}
+
+async fn run_api(code: &str) -> ScriptOutcome {
+    let catalog = api_catalog();
+    let names: Vec<String> = catalog.tools.iter().map(|t| t.name.clone()).collect();
+    Worker::in_process()
+        .run(code, &names, &catalog, TIMEOUT, |_, _| async {
+            Err(String::new())
+        })
+        .await
+}
+
+/// 服务名的各种写法都认，交回该服务所有工具的精简 TS 签名：描述只留第一句（后面还有标 …）、参数说明
+/// 截到 120 字、必填在前、enum / anyOf / 可空 / $ref / additionalProperties 都渲染成 TS 类型，不给原始 schema。
+#[tokio::test]
+async fn api_renders_a_namespace_as_compact_typescript() {
+    let outcome = run_api(
+        r#"
+const a = await api("GitHub");
+text(a);
+text(String(a === await api("mcp__git_hub") && a === await api("git-hub") && a === await api("mcp__git-hub") && a === await api({ namespace: "github" })));
+"#,
+    )
+    .await;
+    assert_eq!(outcome.error, None);
+    let ns = &outcome.outputs[0];
+    assert_eq!(outcome.outputs[1], "true", "写法不同，结果一样");
+    assert!(
+        ns.starts_with("// mcp__git_hub（服务器 git-hub）：GitHub 仓库、issue 与 PR，3 个工具\n// 先用 get_me 确认身份。\n"),
+        "{ns}"
+    );
+    assert!(
+        ns.contains(
+            "/** Get details of the authenticated GitHub user. … */\ntools.mcp__git_hub__get_me()\n"
+        ),
+        "{ns}"
+    );
+    assert!(
+        ns.contains("/** Create a new issue in a GitHub repository. … */"),
+        "{ns}"
+    );
+    assert!(!ns.contains("Extra details"), "只留第一句：{ns}");
+    assert!(
+        ns.contains("tools.mcp__git_hub__create_issue(args: {\n  /** Repository owner */\n  owner: string;\n  /** Repository name */\n  repo: string;\n  title: string;\n"),
+        "必填在前、带参数说明：{ns}"
+    );
+    assert!(
+        ns.contains("  assignee?: { login: string; id?: number };\n"),
+        "$ref 解开：{ns}"
+    );
+    assert!(ns.contains("  body?: string | null;\n"), "可空：{ns}");
+    assert!(ns.contains("  labels?: string[];\n"), "{ns}");
+    assert!(
+        ns.contains("  meta?: { a?: { b?: object }; [key: string]: number };\n"),
+        "嵌套深度上限与 additionalProperties：{ns}"
+    );
+    assert!(
+        ns.contains("  milestone?: string | number;\n"),
+        "anyOf：{ns}"
+    );
+    assert!(
+        ns.contains("  /** (默认 \"open\") */\n  state?: \"open\" | \"closed\";\n"),
+        "enum 与默认值：{ns}"
+    );
+    let note = ns.lines().find(|line| line.contains("xxxx")).unwrap();
+    assert_eq!(
+        note.trim()
+            .trim_start_matches("/** ")
+            .trim_end_matches(" */")
+            .chars()
+            .count(),
+        120,
+        "{note}"
+    );
+    assert!(note.contains("x…"), "{note}");
+    assert!(
+        ns.contains("tools.mcp__git_hub__list_issues(args: { owner: string; repo: string })"),
+        "短对象写成一行：{ns}"
+    );
+    assert!(!ns.contains("\"type\""), "不给原始 JSON Schema：{ns}");
+}
+
+/// 工具名：全名（原名 / 标识符 / 大小写与分隔符不同）、服务.短名、服务__短名 都给完整描述加签名；短名同名的
+/// 都列出来（最多 5 个）。
+#[tokio::test]
+async fn api_finds_a_tool_by_any_spelling_with_its_whole_description() {
+    let outcome = run_api(
+        r#"
+const full = await api("mcp__git_hub__create_issue");
+text(full);
+const same = [
+  "mcp__git-hub__create_issue", "MCP__GIT_HUB__CREATE_ISSUE", "github.create_issue",
+  "git_hub.createIssue", "git_hub__create_issue",
+].map((name) => api(name) === full);
+text(same.join(","));
+text(await api("get_me"));
+text(await api("read"));
+"#,
+    )
+    .await;
+    assert_eq!(outcome.error, None);
+    let full = &outcome.outputs[0];
+    assert!(
+        full.starts_with("// mcp__git_hub\n/**\n * Create a new issue in a GitHub repository. Requires push access when labels are set.\n *\n * Extra details here.\n */\ntools.mcp__git_hub__create_issue(args: {\n"),
+        "{full}"
+    );
+    assert_eq!(outcome.outputs[1], "true,true,true,true,true");
+    let short = &outcome.outputs[2];
+    assert!(short.starts_with("// 叫 get_me 的工具有 2 个\n"), "{short}");
+    assert!(
+        short.contains("Use this when a request is about the user's own profile."),
+        "完整描述：{short}"
+    );
+    assert!(
+        short.contains("tools.mcp__git_hub__get_me()")
+            && short.contains("tools.mcp__notes__get_me()"),
+        "{short}"
+    );
+    assert_eq!(
+        outcome.outputs[3],
+        "/** 读取本地文件内容。图片也能读。 */\ntools.read(args: { path: string })"
+    );
+}
+
+/// { query, namespace?, limit? }：默认 6 个，前两个给签名（600 字以内的描述整段给），其余每个一行；
+/// 限定的服务小到能整体显示就直接给整个服务。其他字符串当查询。
+#[tokio::test]
+async fn api_query_returns_signatures_for_the_best_hits_and_lines_for_the_rest() {
+    let outcome = run_api(
+        r#"
+text(await api({ query: "dashboard tags" }));
+text(await api({ query: "dashboard", limit: 3 }));
+text(String(await api({ query: "anything", namespace: "Notes" }) === await api("notes")));
+text(await api({ query: "dashboard folder 7", namespace: "grafana", limit: 2 }));
+text(await api("search grafana dashboards"));
+"#,
+    )
+    .await;
+    assert_eq!(outcome.error, None);
+    let hits = &outcome.outputs[0];
+    assert!(
+        hits.starts_with("// 「dashboard tags」最相关的 6 个\n"),
+        "{hits}"
+    );
+    assert_eq!(hits.matches("(args?: {").count(), 2, "前两个给签名：{hits}");
+    assert!(
+        hits.contains("/** Search Grafana dashboards in folder 0. Returns titles, uids and urls for every dashboard that matches the given query string. */"),
+        "600 字以内整段：{hits}"
+    );
+    let lines: Vec<&str> = hits.lines().filter(|line| line.contains(" — ")).collect();
+    assert_eq!(lines.len(), 4, "其余每个一行：{hits}");
+    assert!(
+        lines[0].ends_with("Search Grafana dashboards in folder 2. …"),
+        "{hits}"
+    );
+    assert!(
+        outcome.outputs[1].starts_with("// 「dashboard」最相关的 3 个\n"),
+        "{}",
+        outcome.outputs[1]
+    );
+    assert_eq!(outcome.outputs[2], "true", "小服务直接整体返回");
+    let scoped = &outcome.outputs[3];
+    assert!(
+        scoped.starts_with("// 「dashboard folder 7」最相关的 2 个（mcp__grafana）\n"),
+        "大服务按查询搜：{scoped}"
+    );
+    assert!(
+        scoped.contains("tools.mcp__grafana__search_dashboards_7("),
+        "{scoped}"
+    );
+    assert!(
+        outcome.outputs[4].starts_with("// 「search grafana dashboards」最相关的 6 个\n"),
+        "{}",
+        outcome.outputs[4]
+    );
+}
+
+/// 服务全部签名超过约 6000 字符时只列工具名（带第一句），并提示怎么看签名。
+#[tokio::test]
+async fn api_lists_only_names_when_a_namespace_is_too_large() {
+    let outcome = run_api(r#"text(await api("grafana"));"#).await;
+    assert_eq!(outcome.error, None);
+    let ns = &outcome.outputs[0];
+    assert!(ns.len() <= 6000, "{}", ns.len());
+    assert!(
+        ns.starts_with("// mcp__grafana：Grafana 看板，60 个工具\n// 签名太长（"),
+        "{ns}"
+    );
+    assert!(
+        ns.contains(
+            "只列工具名；用 api(\"工具名\") 或 api({ query, namespace: \"mcp__grafana\" }) 看签名"
+        ),
+        "{ns}"
+    );
+    assert!(!ns.contains("(args"), "{ns}");
+    assert_eq!(
+        ns.matches("tools.mcp__grafana__search_dashboards_").count(),
+        60,
+        "{ns}"
+    );
+}
+
+/// 多个参数一次查，结果用空行连起来；不传参数给服务总览。
+#[tokio::test]
+async fn api_answers_several_lookups_at_once_and_gives_an_overview_without_arguments() {
+    let outcome = run_api(
+        r#"
+text(String(await api("notes", { query: "create issue", limit: 1 }) === (await api("notes")) + "\n\n" + (await api({ query: "create issue", limit: 1 }))));
+text(await api());
+"#,
+    )
+    .await;
+    assert_eq!(outcome.error, None);
+    assert_eq!(outcome.outputs[0], "true");
+    assert_eq!(
+        outcome.outputs[1],
+        "// api(\"服务名\") 看签名，api({ query }) 按功能搜\n\
+         mcp__git_hub — GitHub 仓库、issue 与 PR（3 个工具）\n\
+         mcp__notes — Personal notes vault（2 个工具）\n\
+         mcp__grafana — Grafana 看板（60 个工具）\n\
+         内置：read"
+    );
+}
+
+/// 不认识的名字给提示（最接近的工具、已接入的服务），不抛错；参数类型不对才抛 ToolError。
+#[tokio::test]
+async fn api_explains_unknown_names_and_rejects_bad_arguments() {
+    let outcome = run_api(
+        r#"
+text(await api("zzqqxx"));
+text(await api("mcp__notes__find_note"));
+text(await api({ namespace: "jira" }));
+text(await api({ query: "x", namespace: "jira" }));
+for (const bad of [42, ["notes"], { limit: 3 }, { query: "x", limit: 0 }, { query: 1 }]) {
+  try { api(bad); text("没抛"); } catch (e) { text(e.name + "：" + e.message); }
+}
+"#,
+    )
+    .await;
+    assert_eq!(outcome.error, None);
+    let services = "已接入的服务：mcp__git_hub、mcp__notes、mcp__grafana";
+    assert_eq!(
+        outcome.outputs[0],
+        format!("// 没有叫 zzqqxx 的服务或工具，也搜不到相关的；{services}")
+    );
+    let near = &outcome.outputs[1];
+    assert!(
+        near.starts_with("// 没有叫 mcp__notes__find_note 的服务或工具，下面是按它搜到的"),
+        "{near}"
+    );
+    assert!(near.contains("tools.mcp__notes__find_notes("), "{near}");
+    assert_eq!(
+        outcome.outputs[2],
+        format!("// 没有叫 jira 的服务；{services}")
+    );
+    assert_eq!(
+        outcome.outputs[3],
+        format!("// 没有叫 jira 的服务；{services}")
+    );
+    for bad in &outcome.outputs[4..] {
+        assert!(bad.starts_with("ToolError：api("), "{bad}");
+    }
+    assert_eq!(outcome.outputs.len(), 9);
+}
+
+/// 旧的发现函数照旧（兼容旧脚本）。
+#[tokio::test]
+async fn api_leaves_the_old_discovery_functions_alone() {
+    let outcome = run_api(
+        r#"
+text(describeTool("mcp__git_hub__list_issues").parameters.required);
+text(describeNamespace("notes").tools);
+text(searchTools("notes", 1)[0].name);
+text(String(ALL_TOOLS.length));
+"#,
+    )
+    .await;
+    assert_eq!(outcome.error, None);
+    assert!(outcome.outputs[0].contains("\"owner\""));
+    assert!(outcome.outputs[1].contains("mcp__notes__find_notes"));
+    assert_eq!(outcome.outputs[2], "mcp__notes__find_notes");
+    assert_eq!(outcome.outputs[3], "66");
+}

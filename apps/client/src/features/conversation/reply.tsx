@@ -31,7 +31,7 @@ export function ReplyView({
   const { interventions } = useConversation();
   const open = intervention ? interventions.filter((item) => item.handle === intervention) : [];
   // 回执：一行小字（来源 + 计数 + 详情 / 撤销），正文只给旧客户端与模型看
-  if (item?.reply === "receipt" && item.receipt?.type === "tidy_up") {
+  if (item?.reply === "receipt" && (item.receipt?.type === "tidy_up" || item.receipt?.type === "soul")) {
     return (
       <section className="mb-4">
         {item.from && <ReplySource from={item.from} />}

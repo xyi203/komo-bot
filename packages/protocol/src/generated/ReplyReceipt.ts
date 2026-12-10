@@ -20,4 +20,8 @@ filed: number,
 /**
  * 移进 archive 的行。
  */
-archived: number, documents: Array<ReceiptDocument>, };
+archived: number, documents: Array<ReceiptDocument>, } | { "type": "soul", bot: string, 
+/**
+ * 谁改的：`owner`（主人在网页或终端里改）。
+ */
+by: string, documents: Array<ReceiptDocument>, };

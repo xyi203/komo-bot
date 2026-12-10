@@ -17,7 +17,7 @@ use serde::Deserialize;
 
 use super::Api;
 use super::error::{ApiFailure, ApiResult};
-use crate::bot_files::{BotFiles, DocError, LineOp, MEMORY};
+use crate::bot_files::{BotFiles, DocError, LineOp, MEMORY, SOUL};
 use crate::service::bots;
 use crate::service::durable::background::tidy_up;
 
@@ -256,14 +256,28 @@ pub async fn bot_get(
     get_doc(&bot_files(&api, &id)?, &path, query).await
 }
 
-/// `PUT /v1/bots/{id}/documents/{path}`
+/// `PUT /v1/bots/{id}/documents/{path}`。改的是 `SOUL.md` 时，在这个 bot 的主会话里放一行「改了身份说明」回执
+/// （带对比与撤销，`docs/memory-redesign.md` §7）。
 pub async fn bot_put(
     State(api): State<Api>,
     Path((id, path)): Path<(String, String)>,
     Json(request): Json<DocumentPutRequest>,
 ) -> ApiResult<Json<DocumentView>> {
     let files = bot_files(&api, &id)?;
-    put_doc(&api, &files, &path, request).await
+    let soul = path.trim_start_matches('/') == SOUL;
+    let from = files.revision(SOUL);
+    let view = put_doc(&api, &files, &path, request).await?;
+    if soul && view.revision != from {
+        crate::memory::receipts::say_soul_changed(
+            &api.state,
+            files.bot(),
+            crate::memory::receipts::SoulEditVia::Web,
+            from,
+            view.revision,
+        )
+        .await;
+    }
+    Ok(view)
 }
 
 /// `POST /v1/bots/{id}/documents/{path}/restore`

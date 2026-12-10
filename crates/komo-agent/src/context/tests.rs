@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use komo_kernel::types::task::{TASK_STATUS_BLOCKED, TASK_STATUS_DONE};
+use komo_kernel::types::tool::ToolNamespace;
 
 use super::*;
 
@@ -12,6 +13,7 @@ fn input() -> ContextInput {
         workspace: PathBuf::from("/tmp/w"),
         skills_dirs: Vec::new(),
         bot_dir: PathBuf::from("/tmp/bot"),
+        services: Vec::new(),
         soul_file: None,
         shared_memory: None,
         memory_file: None,
@@ -105,6 +107,89 @@ fn a_worker_prompt_says_memory_is_read_only_and_never_offers_forget() {
     for said in ["komo memory forget", "新增直接写进", "SOUL"] {
         assert!(!base.contains(said), "{said}：{base}");
     }
+}
+
+fn service(name: &str, description: Option<&str>, instructions: Option<&str>) -> ToolNamespace {
+    ToolNamespace {
+        name: name.into(),
+        server: name.trim_start_matches("mcp__").into(),
+        description: description.map(Into::into),
+        instructions: instructions.map(Into::into),
+    }
+}
+
+/// 脚本能调的外部服务是 `base` 之后的 `services` 段：每个服务一行（脚本里的名字 + 一句简介），按名字排；
+/// 简介是配置的 description，没写就是 instructions 第一行，太长截断；没有服务就没有这一段。
+/// `base` 告诉模型用 api() 查签名。
+#[test]
+fn services_are_listed_one_per_line_after_base() {
+    let long = "很".repeat(200);
+    let sections = system_sections(&ContextInput {
+        services: vec![
+            service(
+                "mcp__notes",
+                None,
+                Some("Personal notes vault\nsecond line"),
+            ),
+            service("mcp__git-hub", Some("GitHub 仓库与 issue"), Some("忽略")),
+            service("mcp__bare", None, None),
+            service("mcp__long", Some(&long), None),
+        ],
+        soul_file: Some("灵魂".into()),
+        ..input()
+    });
+    let keys: Vec<&str> = sections.iter().map(|(key, _)| key.as_str()).collect();
+    assert_eq!(keys, ["base", "services", "soul"]);
+    let block = &sections[1].1;
+    let lines: Vec<&str> = block.lines().collect();
+    assert_eq!(
+        lines[0],
+        "脚本能调的外部服务（本会话开始时的清单；签名用 api(\"服务名\") 查）："
+    );
+    assert_eq!(lines[1], "- mcp__bare");
+    assert_eq!(lines[2], "- mcp__git_hub：GitHub 仓库与 issue");
+    assert!(lines[3].starts_with("- mcp__long：很很"), "{}", lines[3]);
+    assert_eq!(
+        lines[3].chars().count(),
+        "- mcp__long：".chars().count() + 120
+    );
+    assert!(lines[3].ends_with('…'));
+    assert_eq!(lines[4], "- mcp__notes：Personal notes vault");
+    assert_eq!(lines.len(), 5);
+    assert!(
+        sections[0].1.contains("api(\"服务名或功能\")"),
+        "{}",
+        sections[0].1
+    );
+    assert!(!sections[0].1.contains("searchTools"), "{}", sections[0].1);
+
+    let none = system_sections(&input());
+    assert!(none.iter().all(|(key, _)| key != SECTION_SERVICES));
+}
+
+/// 会话中途服务变了：补在输入后面的那块以固定的开头认得出，列现在的清单；一个都不剩就明说。
+#[test]
+fn the_services_update_block_lists_the_current_services() {
+    let block = services_update_block(&[service("mcp__notes", Some("笔记"), None)]);
+    assert!(block.starts_with(SERVICES_UPDATE_HEAD), "{block}");
+    assert!(
+        block.ends_with("脚本能调的外部服务：\n- mcp__notes：笔记"),
+        "{block}"
+    );
+    assert_eq!(
+        services_section(&[service("mcp__notes", Some("笔记"), None)]).unwrap(),
+        system_sections(&ContextInput {
+            services: vec![service("mcp__notes", Some("笔记"), None)],
+            ..input()
+        })[1]
+            .1
+    );
+    let gone = services_update_block(&[]);
+    assert!(
+        gone.starts_with(SERVICES_UPDATE_HEAD) && gone.contains("现在没有接入外部服务"),
+        "{gone}"
+    );
+    assert_eq!(services_section(&[]), None);
 }
 
 /// 召回的记忆不进系统提示：它按 Run 追加在输入之后（`docs/memory.md` §9.4）。

@@ -107,19 +107,18 @@ command = "/nonexistent/mcp-server"
     );
 }
 
-/// 默认 `exposure = "codemode"`（`docs/mcp.md` §3）：MCP 工具不进交给模型的 Schema，系统提示也不列
-/// 服务器（lean，`docs/lean.md` §4.1）；脚本里 `describe_namespace` 拿得到全文，`search_tools` 用中文
-/// 也搜得到，找到的工具照常调用、只执行一次。
+/// 默认 `exposure = "codemode"`（`docs/mcp.md` §3）：MCP 工具不进交给模型的 Schema；系统提示的 `services`
+/// 段每个服务一行（名字 + 一句简介），不列工具。脚本里 `api("demo")` 拿到整个服务的精简签名，
+/// `api({ query })` 用中文也搜得到；旧的 `describeNamespace` / `searchTools` 照旧；找到的工具照常调用、只执行一次。
 #[tokio::test]
 async fn codemode_exposure_keeps_mcp_out_of_the_schema_and_reachable_from_scripts() {
     let (home, counter) = home_with_demo("");
     let code = r#"
+text(await api("demo"));
+text(await api({ query: "计数文件" }));
 const ns = describeNamespace("demo");
 text(ns.instructions);
-text(ns.tools);
-const hits = searchTools("计数文件");
-text(hits[0].name);
-text(describeTool(hits[0].name).parameters);
+text(searchTools("计数文件")[0].name);
 await tools.mcp__demo__bump();
 "#;
     let llm = FakeLlm::new(vec![vec![
@@ -154,29 +153,47 @@ await tools.mcp__demo__bump();
         !declared.iter().any(|name| name.starts_with("mcp__")),
         "{declared:?}"
     );
-    // lean 提示不列 MCP 服务器（`docs/lean.md` §4.1：会变的事实不进系统提示，重连不改前缀）；
-    // 服务器靠脚本里的 searchTools / describeNamespace 找到。
+    // 系统提示列服务（每个一行，不列工具名；这个 head 开始时的清单，中途变了另补提示），告诉模型用 api() 查签名。
     assert!(
-        !request.system_prompt.contains("mcp__demo")
-            && !request.system_prompt.contains("演示服务器"),
-        "系统提示里没有 MCP 服务器清单：{}",
+        request
+            .system_prompt
+            .contains("\n- mcp__demo：演示服务器：先 echo 再 bump。"),
+        "系统提示列出服务：{}",
         request.system_prompt
     );
     assert!(
-        request.system_prompt.contains("searchTools"),
-        "提示告诉模型用 searchTools 找外部服务：{}",
+        !request.system_prompt.contains("mcp__demo__"),
+        "系统提示不列工具：{}",
+        request.system_prompt
+    );
+    assert!(
+        request.system_prompt.contains("api(") && !request.system_prompt.contains("searchTools"),
+        "提示告诉模型用 api() 查外部服务：{}",
         request.system_prompt
     );
 
     let result = tool_results(&llm).pop().expect("有一条工具结果");
+    assert!(
+        result.contains("// mcp__demo：演示服务器：先 echo 再 bump。，2 个工具"),
+        "{result}"
+    );
+    assert!(
+        result.contains("tools.mcp__demo__echo(args"),
+        "api 给签名：{result}"
+    );
+    assert!(result.contains("tools.mcp__demo__bump()"), "{result}");
+    assert!(result.contains("「计数文件」最相关的"), "{result}");
+    assert!(
+        !result.contains("\"properties\""),
+        "不给原始 schema：{result}"
+    );
     assert!(result.contains("bump 往计数文件里追加一行。"), "{result}");
-    assert!(result.contains("mcp__demo__echo"), "{result}");
     assert!(result.contains("mcp__demo__bump"), "{result}");
     assert_eq!(std::fs::read_to_string(&counter).unwrap(), "bump\n");
 }
 
-/// `exposure = "direct"` 与 `tool_exposure`：直出的进 Schema，`hidden` 的不挂；服务器上只剩直出的
-/// 工具时，系统提示不出服务器段。
+/// `exposure = "direct"` 与 `tool_exposure`：`hidden` 的不挂；直出的也不进工具表（模型只有 codemode），
+/// 照样从脚本里调，所以服务清单里照样有这台服务器。
 #[tokio::test]
 async fn direct_and_hidden_exposure_follow_the_config() {
     let (home, _) = home_with_demo(
@@ -209,7 +226,7 @@ tool_exposure = { "b*" = "hidden" }"#,
         ["codemode"]
     );
     assert!(
-        !request.system_prompt.contains("mcp__demo"),
+        request.system_prompt.contains("\n- mcp__demo："),
         "{}",
         request.system_prompt
     );
@@ -733,4 +750,107 @@ command = "python3"
     assert_eq!(gw.state().tool_names(), before);
     assert!(gw.state().snapshot().mcp.contains_key("demo"));
     gw.stop().await;
+}
+
+/// 服务清单在会话中途变了（关掉一台服务器、再开回来）：系统提示一个字节都不换（前缀缓存照样命中），
+/// 变化补在下一轮输入后面（host 消息）——关掉后说"现在没有接入外部服务"，开回来再列现在的清单；
+/// 同一份只补一次。
+#[tokio::test]
+async fn a_mid_session_service_change_is_appended_without_touching_the_system_prompt() {
+    use komo_agent::context::SERVICES_UPDATE_HEAD;
+    use komo_kernel::durable::{Content, Message};
+
+    let (home, _) = home_with_demo("");
+    let llm = FakeLlm::finisher("好");
+    let gw = home.start(Arc::clone(&llm)).await;
+    let session = gw.open_session().await;
+    let core = Arc::clone(gw.state().core().expect("Durable 模式"));
+    let toggle = |enabled: bool| {
+        let gw = &gw;
+        async move {
+            let (status, body) = gw
+                .request(
+                    reqwest::Method::PUT,
+                    "/v1/mcp/demo",
+                    Some(serde_json::json!({ "enabled": enabled })),
+                )
+                .await;
+            assert_eq!(status, 200, "{body}");
+        }
+    };
+    let ask = |key: &'static str| {
+        let gw = &gw;
+        let session = &session;
+        async move {
+            let run = gw.submit(session, key, "看看").await.run;
+            let detail = gw.wait_terminal(&run).await;
+            assert_eq!(detail.summary.state, RunState::Completed, "{detail:?}");
+        }
+    };
+    // 补的提示是 host 消息（假模型的请求记录滤掉了它），直接读会话的上下文。
+    let notices = |index: usize| {
+        let core = Arc::clone(&core);
+        let session = &session;
+        let prompt = llm.requests.lock().unwrap()[index].system_prompt.clone();
+        async move {
+            let branch = core
+                .session(session.as_str())
+                .await
+                .expect("会话")
+                .current_branch;
+            let view = core.engine.context(branch, None).await.expect("上下文");
+            let found: Vec<String> = view
+                .messages
+                .iter()
+                .filter_map(|message| match message {
+                    Message::User(user) if user.host_origin() == Some("host") => {
+                        match &user.content {
+                            Content::Text(text) if text.starts_with(SERVICES_UPDATE_HEAD) => {
+                                Some(text.clone())
+                            }
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                })
+                .collect();
+            (prompt, found)
+        }
+    };
+
+    ask("svc-1").await;
+    let (first, found) = notices(0).await;
+    assert!(first.contains("\n- mcp__demo："), "{first}");
+    assert!(found.is_empty(), "{found:?}");
+
+    toggle(false).await;
+    ask("svc-2").await;
+    let (second, found) = notices(1).await;
+    assert_eq!(second, first, "系统提示不换");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("现在没有接入外部服务"), "{found:?}");
+
+    ask("svc-3").await;
+    let (_, found) = notices(2).await;
+    assert_eq!(found.len(), 1, "同一份不再补：{found:?}");
+
+    toggle(true).await;
+    for _ in 0..200 {
+        if mounted(&gw)
+            .await
+            .iter()
+            .any(|name| name == "mcp__demo__bump")
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    ask("svc-4").await;
+    let (fourth, found) = notices(3).await;
+    assert_eq!(fourth, first, "系统提示不换");
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(
+        found[1].ends_with("脚本能调的外部服务：\n- mcp__demo：演示服务器：先 echo 再 bump。"),
+        "{found:?}"
+    );
 }

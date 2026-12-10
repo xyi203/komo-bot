@@ -1020,3 +1020,55 @@ mod tests {
         );
     }
 }
+
+/// 下一次触发的不变量（docs/invariants.md K-1）：在会跳时、会回拨的时区里（脚本替身，欧洲
+/// 2026 两次切换前后），`next_occurrence` 严格在 `after` 之后、本身是计划时间，并且和逐分钟
+/// 暴力找到的第一个计划时间相同——中间一槽都不漏，回拨那天两次都算。
+#[cfg(test)]
+mod props {
+    use jiff::{SignedDuration, Timestamp};
+    use proptest::prelude::*;
+
+    use super::*;
+    use crate::test_support::ScriptedZoneResolver;
+
+    const EXPRS: &[&str] = &[
+        "30 2 * * *",
+        "0 2 * * *",
+        "59 2 * * *",
+        "0 3 * * *",
+        "15 1-3 * * *",
+        "*/20 * * * *",
+        "0 * * * *",
+    ];
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(160))]
+
+        #[test]
+        fn the_next_occurrence_is_the_first_matching_minute(
+            expr in proptest::sample::select(EXPRS),
+            fall in any::<bool>(),
+            offset_secs in -2 * 86_400i64..2 * 86_400,
+        ) {
+            let zones = ScriptedZoneResolver::european_2026();
+            let trigger = Trigger::Cron { expr: expr.into(), tz: TimeZone::new("Europe/Berlin") };
+            let pivot: Timestamp = if fall { "2026-10-25T01:00:00Z" } else { "2026-03-29T01:00:00Z" }
+                .parse()
+                .unwrap();
+            let after = pivot + SignedDuration::from_secs(offset_secs);
+            let next = next_occurrence(&trigger, after, &zones).unwrap().expect("周期任务总有下一次");
+            prop_assert!(next > after);
+            prop_assert!(matches(&trigger, next, &zones).unwrap(), "{} 不是计划时间", next);
+
+            // 暴力：after 之后的第一个整分钟起逐分钟找。
+            let minute = 60;
+            let mut probe = Timestamp::from_second(after.as_second().div_euclid(minute) * minute + minute).unwrap();
+            while !matches(&trigger, probe, &zones).unwrap() {
+                probe += SignedDuration::from_secs(minute);
+                prop_assert!(probe <= next, "暴力搜索越过了 {}", next);
+            }
+            prop_assert_eq!(next, probe, "{} 从 {} 起漏了一槽", expr, after);
+        }
+    }
+}

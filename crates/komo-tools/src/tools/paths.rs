@@ -200,3 +200,81 @@ mod tests {
         );
     }
 }
+
+/// 路径解析的不变量（docs/invariants.md F-1）：在一棵带符号链接的真实目录树上，任意由
+/// `.` / `..` / 链接 / 不存在的名字拼成的路径，解析结果没有 `.` / `..`、再解析一次不变；
+/// 操作系统答得出的地方（路径本身存在，或者父目录存在——新建文件走的就是父目录）和
+/// 操作系统的答案相同。保护名单按真实路径比对，所以经链接绕进 `sessions` 也会被拦。
+#[cfg(test)]
+mod props {
+    use std::path::Component;
+
+    use proptest::prelude::*;
+
+    use super::*;
+    use crate::tools::protect::Protected;
+
+    const PARTS: &[&str] = &[".", "..", "ws", "ln", "dbl", "sessions", "state.db", "new", "x"];
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(1000))]
+
+        #[test]
+        fn resolution_agrees_with_the_os_and_lands_protected_paths_in_the_list(
+            parts in proptest::collection::vec(proptest::sample::select(PARTS), 1..7),
+        ) {
+            let dir = tempfile::tempdir().unwrap();
+            let home = std::fs::canonicalize(dir.path()).unwrap();
+            std::fs::create_dir_all(home.join("sessions/x")).unwrap();
+            std::fs::create_dir_all(home.join("ws")).unwrap();
+            std::fs::write(home.join("state.db"), "").unwrap();
+            std::os::unix::fs::symlink("../sessions", home.join("ws/ln")).unwrap();
+            std::os::unix::fs::symlink("../state.db", home.join("ws/dbl")).unwrap();
+            let protected = Protected::new(vec![home.join("sessions"), home.join("state.db")]);
+
+            let raw = parts.join("/");
+            let cwd = home.join("ws");
+            let resolved = resolve(&raw, &cwd).unwrap();
+            prop_assert!(resolved.is_absolute());
+            prop_assert!(
+                resolved.components().all(|c| !matches!(c, Component::CurDir | Component::ParentDir)),
+                "{:?} 里还有 . / ..", resolved
+            );
+            prop_assert_eq!(&real_path(&resolved).unwrap(), &resolved, "再解析一次不变");
+
+            // 和操作系统一样不认尾部与中间的 `.`（`a/./b`、`a/.` 就是 `a/b`、`a`）。
+            let absolute: std::path::PathBuf = cwd.join(&raw).components().collect();
+            let os_view = std::fs::canonicalize(&absolute).ok().or_else(|| {
+                let name = absolute.file_name()?;
+                Some(std::fs::canonicalize(absolute.parent()?).ok()?.join(name))
+            });
+            if let Some(os) = os_view {
+                prop_assert_eq!(&resolved, &os, "{} 与操作系统的答案不同", raw);
+                let inside = |root: &str| os.starts_with(home.join(root));
+                if inside("sessions") || os == home.join("state.db") {
+                    prop_assert!(protected.denies(&resolved), "{} → {:?} 没被拦", raw, resolved);
+                }
+            }
+        }
+    }
+}
+
+/// 反例（docs/invariants.md F-1）：指向文件的符号链接后面跟 `/.`（或 `/`），`canonicalize` 报
+/// ENOTDIR，回退分支把父目录解析后把链接名原样接上——"真实路径"里留着一个没解析的链接。
+/// read 按它判范围（在工作区里），实际读的是链接指向的工作区外文件。
+#[cfg(test)]
+mod counterexamples {
+    use super::*;
+
+    #[test]
+    fn a_file_symlink_followed_by_a_dot_still_resolves_to_its_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir(home.join("ws")).unwrap();
+        std::fs::write(home.join("secret"), "x").unwrap();
+        std::os::unix::fs::symlink("../secret", home.join("ws/link")).unwrap();
+        for raw in ["link/.", "link/", "./link/."] {
+            assert_eq!(resolve(raw, &home.join("ws")).unwrap(), home.join("secret"), "{raw}");
+        }
+    }
+}

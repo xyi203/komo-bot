@@ -2172,6 +2172,7 @@ dependencies = [
  "komo-kernel",
  "komo-llm",
  "libc",
+ "proptest",
  "reqwest",
  "rmcp",
  "serde",

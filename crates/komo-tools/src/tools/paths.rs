@@ -30,6 +30,10 @@ pub fn absolute(raw: &str, cwd: &Path) -> Result<PathBuf, ToolError> {
 
 /// 真实路径：符号链接解析后的绝对路径。不存在的尾段按字面保留。
 pub fn real_path(path: &Path) -> Result<PathBuf, ToolError> {
+    // 先去掉中间与尾部的 `.`（`a/.`、`a/` 就是 `a`）：指向文件的链接后面跟 `/.` 时
+    // `canonicalize` 报 ENOTDIR，下面的回退会把链接名原样接在父目录后面，留下一个没解析的链接。
+    let normalized: PathBuf = path.components().collect();
+    let path: &Path = &normalized;
     match std::fs::canonicalize(path) {
         Ok(real) => Ok(real),
         Err(_) => {

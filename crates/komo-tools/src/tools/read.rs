@@ -4,8 +4,8 @@
 //! 截断不是"少给一点"，是"给一部分并说清楚少了哪一段"：一个把第 200 行当成文件末尾
 //! 的模型，会自信地报告一个不存在的结论。
 //!
-//! `path` 除了本地路径，还认 `artifact://`（本会话自己的工具输出与产物，只读）：它进计划时是
-//! 资源目标（逻辑 URI + 解析出来的真实目标），读法与本地路径相同。拒绝（越权、没有会话目录）
+//! `path` 除了本地路径，还认资源入口（只读，照 omp）：`skill://`、`artifact://` 进计划时是资源目标（逻辑
+//! URI + 解析出来的真实目标），读法与本地路径相同；`tool://` 与两个列表入口是虚拟的，执行时从挂载点现算。拒绝（越权、没有会话目录）
 //! 发生在 `prepare`——**不进计划就没有执行**。
 
 use async_trait::async_trait;
@@ -16,7 +16,7 @@ use komo_kernel::types::plan::{
     ExecutionPlan, Operation, PlanTarget, PlanVersions, RecoveryMode, Replay, TargetAccess,
 };
 use komo_kernel::types::refs::ToolResultStatus;
-use komo_kernel::types::resource::{ResourceUri, output_file_path};
+use komo_kernel::types::resource::{ResourceUri, SKILL_FILE, ToolPart, output_file_path};
 use komo_kernel::types::tool::{
     IMAGE_LIMIT_BYTES, ToolContext, ToolDefinition, ToolError, ToolImage, ToolOutput, image_mime,
 };
@@ -103,13 +103,13 @@ impl Tool for ReadTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "read".into(),
-            description: "读取一份文本：本地文件，或本会话的 artifact:// 入口。大文件会截断，并列出未读的行范围。\
+            description: "读取一份文本：本地文件，或资源入口 skill:// / tool:// / artifact://。大文件会截断，并列出未读的行范围。\
                  PNG / JPEG / GIF / WebP 图片整张附在结果里给你看。"
                 .into(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "本地路径（相对路径按工作目录解析），或输出被截断时给出的 artifact:// 引用" },
+                    "path": { "type": "string", "description": "本地路径（相对路径按工作目录解析）；skill://（列 skills）、skill://<名字>[/文件]、tool://（列工具）、tool://<工具>[/doc|/schema]，或输出被截断时给出的 artifact:// 引用" },
                     "start_line": { "type": "integer", "minimum": 1, "description": "从第几行开始读，1 起" },
                     "line_count": { "type": "integer", "minimum": 1, "description": "最多读几行" }
                 },
@@ -166,6 +166,22 @@ impl Tool for ReadTool {
             message: "计划里没有目标".into(),
         })?;
 
+        if let Some(uri) = target.uri().filter(|uri| uri.is_virtual()) {
+            let text = virtual_text(uri, _ctx)?;
+            let version = FileVersion::of(text.as_bytes(), None);
+            let result = slice(&text, &version, &args, self.byte_limit, &uri.to_string());
+            let preview = preview_of(&result);
+            return Ok(ToolOutput {
+                status: ToolResultStatus::Completed,
+                result: serde_json::to_value(&result).map_err(|error| ToolError::Failed {
+                    message: error.to_string(),
+                })?,
+                exit_code: None,
+                artifacts: vec![],
+                images: vec![],
+                preview: Some(preview),
+            });
+        }
         let path = target.path().ok_or_else(|| ToolError::Failed {
             message: format!("{target} 没有磁盘目标"),
         })?;
@@ -260,29 +276,49 @@ fn target_of(raw: &str, ctx: &ToolContext) -> Result<PlanTarget, ToolError> {
     }
     let uri = ResourceUri::parse(raw).map_err(|why| ToolError::Failed {
         message: format!(
-            "{raw} 看着像资源 URI（里面有 `://`），但它不成立：{why}。本地路径里不该出现 `://`；\
-             资源入口只有 `artifact://`"
+            "{raw} 看着像资源 URI（里面有 ://），但它不成立：{why}。本地路径里不该出现 ://；\
+             资源入口有 skill://、tool://、artifact://"
         ),
     })?;
-    let session = ctx
-        .mounts
-        .session_root
-        .as_deref()
-        .ok_or_else(|| ToolError::Failed {
-            message: format!("{uri} 要这个会话的内容目录，而这次运行没有"),
-        })?;
     let (root, path) = match &uri {
-        ResourceUri::ArtifactFile { path } if !path.contains('\\') => {
-            let root = session.join("artifacts");
-            let path = root.join(path);
-            (root, path)
+        ResourceUri::SkillRoot | ResourceUri::ToolRoot => {
+            return Ok(PlanTarget::resource(uri, None, TargetAccess::Read));
         }
-        ResourceUri::ArtifactFile { .. } => {
+        ResourceUri::Tool { name, .. } => {
+            if !ctx.mounts.tools.contains_key(name) {
+                return Err(ToolError::Failed {
+                    message: format!("{uri}：这次没有叫 {name} 的工具，read(\"tool://\") 看有哪些"),
+                });
+            }
+            return Ok(PlanTarget::resource(uri, None, TargetAccess::Read));
+        }
+        ResourceUri::Skill { path, .. } | ResourceUri::ArtifactFile { path }
+            if path.contains('\\') =>
+        {
             return Err(ToolError::Failed {
                 message: format!("{uri} 的路径段不许有反斜杠"),
             });
         }
+        ResourceUri::Skill { name, path } => {
+            let root = ctx
+                .mounts
+                .skill_dirs
+                .iter()
+                .map(|dir| dir.join(name))
+                .find(|dir| dir.is_dir())
+                .ok_or_else(|| ToolError::Failed {
+                    message: format!("{uri}：没有叫 {name} 的 skill，read(\"skill://\") 看有哪些"),
+                })?;
+            let path = root.join(path);
+            (root, path)
+        }
+        ResourceUri::ArtifactFile { path } => {
+            let root = session_root(&uri, ctx)?.join("artifacts");
+            let path = root.join(path);
+            (root, path)
+        }
         ResourceUri::Output { .. } => {
+            let session = session_root(&uri, ctx)?;
             let path = output_file_path(session, &uri).ok_or_else(|| ToolError::Failed {
                 message: format!("{uri} 算不出落盘位置"),
             })?;
@@ -294,7 +330,7 @@ fn target_of(raw: &str, ctx: &ToolContext) -> Result<PlanTarget, ToolError> {
     if !resolved.starts_with(&root) {
         return Err(ToolError::Failed {
             message: format!(
-                "{uri} 解析之后落在 {}，已经跳出 {} 了；指向会话目录之外的链接一律拒绝，\
+                "{uri} 解析之后落在 {}，已经跳出 {} 了；指向挂载点之外的链接一律拒绝，\
                  要读那份内容请给它绝对路径",
                 resolved.display(),
                 root.display()
@@ -306,6 +342,114 @@ fn target_of(raw: &str, ctx: &ToolContext) -> Result<PlanTarget, ToolError> {
         Some(resolved),
         TargetAccess::Read,
     ))
+}
+
+/// artifact:// 要这个会话的内容目录。
+fn session_root<'a>(
+    uri: &ResourceUri,
+    ctx: &'a ToolContext,
+) -> Result<&'a std::path::Path, ToolError> {
+    ctx.mounts
+        .session_root
+        .as_deref()
+        .ok_or_else(|| ToolError::Failed {
+            message: format!("{uri} 要这个会话的内容目录，而这次运行没有"),
+        })
+}
+
+/// 虚拟入口（skill://、tool://、tool://<工具>/…）的正文：执行那一刻从挂载点现算。
+fn virtual_text(uri: &ResourceUri, ctx: &ToolContext) -> Result<String, ToolError> {
+    match uri {
+        ResourceUri::SkillRoot => {
+            let mut seen = std::collections::BTreeSet::new();
+            let mut lines = Vec::new();
+            for dir in &ctx.mounts.skill_dirs {
+                let Ok(entries) = std::fs::read_dir(dir) else {
+                    continue;
+                };
+                let mut names: Vec<String> = entries
+                    .filter_map(|entry| entry.ok())
+                    .filter(|entry| entry.path().join(SKILL_FILE).is_file())
+                    .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
+                    .collect();
+                names.sort();
+                for name in names {
+                    if !seen.insert(name.clone()) {
+                        continue;
+                    }
+                    let text = std::fs::read_to_string(dir.join(&name).join(SKILL_FILE))
+                        .unwrap_or_default();
+                    let summary = skill_summary(&text);
+                    lines.push(if summary.is_empty() {
+                        format!("skill://{name}")
+                    } else {
+                        format!("skill://{name} — {summary}")
+                    });
+                }
+            }
+            if lines.is_empty() {
+                return Ok("没有 skill。".into());
+            }
+            Ok(format!(
+                "read(\"skill://<名字>\") 读它的 SKILL.md，skill://<名字>/<文件> 读同目录的其他文件。\n{}",
+                lines.join("\n")
+            ))
+        }
+        ResourceUri::ToolRoot => {
+            let lines: Vec<String> = ctx
+                .mounts
+                .tools
+                .iter()
+                .map(|(name, tool)| format!("tool://{name} — {}", tool.summary))
+                .collect();
+            if lines.is_empty() {
+                return Ok("这次没有可列的工具。".into());
+            }
+            Ok(format!(
+                "read(\"tool://<工具>\") 读完整说明，tool://<工具>/schema 读参数 schema；外部服务的签名用脚本里的 api()。\n{}",
+                lines.join("\n")
+            ))
+        }
+        ResourceUri::Tool { name, part } => {
+            let tool = ctx
+                .mounts
+                .tools
+                .get(name)
+                .ok_or_else(|| ToolError::Failed {
+                    message: format!("{uri}：这次没有叫 {name} 的工具，read(\"tool://\") 看有哪些"),
+                })?;
+            Ok(match part {
+                ToolPart::Doc => tool.doc.clone(),
+                ToolPart::Schema => serde_json::to_string_pretty(&tool.schema).unwrap_or_default(),
+            })
+        }
+        _ => Err(ToolError::Failed {
+            message: format!("{uri} 不是虚拟入口"),
+        }),
+    }
+}
+
+/// SKILL.md frontmatter 里的 description（单行），没有就空；200 字封顶。
+fn skill_summary(text: &str) -> String {
+    let mut lines = text.lines();
+    if lines.next().map(str::trim) != Some("---") {
+        return String::new();
+    }
+    for line in lines {
+        let line = line.trim();
+        if line == "---" {
+            break;
+        }
+        if let Some(value) = line.strip_prefix("description:") {
+            let value = value.trim().trim_matches('"').trim_matches('\'');
+            let mut summary: String = value.chars().take(200).collect();
+            if value.chars().count() > 200 {
+                summary.push('…');
+            }
+            return summary;
+        }
+    }
+    String::new()
 }
 
 /// 读到的东西不在盘上。资源那条要把"这个入口在本会话里没有对应的落盘"说清楚——它和
@@ -451,12 +595,32 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let session = dir.path().join("s1");
             std::fs::create_dir_all(session.join("artifacts")).unwrap();
+            let review = dir.path().join("skills").join("review");
+            std::fs::create_dir_all(&review).unwrap();
+            std::fs::write(
+                review.join("SKILL.md"),
+                "---\nname: review\ndescription: 审代码时用\n---\n\n先看测试。\n",
+            )
+            .unwrap();
+            std::fs::write(review.join("checklist.md"), "1. 有没有测试\n").unwrap();
             Self { dir, session }
         }
 
         fn mounts(&self) -> ResourceMounts {
+            let skills = self.dir.path().join("skills");
+            let mut tools = std::collections::BTreeMap::new();
+            tools.insert(
+                "codemode".to_string(),
+                komo_kernel::types::resource::ToolResource {
+                    summary: "写一段脚本".into(),
+                    doc: "# codemode 参考\n完整说明".into(),
+                    schema: serde_json::json!({ "type": "object" }),
+                },
+            );
             ResourceMounts {
                 session_root: Some(std::fs::canonicalize(&self.session).unwrap()),
+                skill_dirs: vec![std::fs::canonicalize(&skills).unwrap()],
+                tools: std::sync::Arc::new(tools),
             }
         }
 
@@ -550,8 +714,11 @@ mod tests {
         let tool = ReadTool::new();
         for (raw, needle) in [
             ("artifact://files/../../etc/passwd", "://"),
-            ("skill://review/SKILL.md", "artifact://"),
-            ("tool://read/schema", "artifact://"),
+            ("skill://ghost", "skill://"),
+            ("skill://review/../../s1/artifacts/x", "://"),
+            ("tool://ghost/doc", "tool://"),
+            ("tool://codemode/manual", "doc 或 schema"),
+            ("ftp://host/x", "skill://、tool://、artifact://"),
             ("artifact://files", "://"),
         ] {
             let error = tool
@@ -916,6 +1083,186 @@ mod tests {
         assert!(
             matches!(error, ToolError::InvalidArguments { .. }),
             "{error:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod resource_entry_tests {
+    use super::*;
+    use crate::tools::test_support::{context, writer};
+    use komo_kernel::types::resource::{ResourceMounts, ToolResource};
+
+    struct Mounted {
+        _dir: tempfile::TempDir,
+        ctx: ToolContext,
+    }
+
+    /// 两个 skill 根（前面的同名优先）、一个能力面里的工具。
+    fn mounted() -> Mounted {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("a");
+        let second = dir.path().join("b");
+        for (root, name, description) in [
+            (&first, "review", "审代码时用"),
+            (&second, "review", "被前面的盖住"),
+            (&second, "deploy", "\"发版前看\""),
+        ] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+            std::fs::write(
+                root.join(name).join("SKILL.md"),
+                format!("---\nname: {name}\ndescription: {description}\n---\n正文 {name}\n"),
+            )
+            .unwrap();
+        }
+        std::fs::write(first.join("review").join("checklist.md"), "1. 有没有测试\n").unwrap();
+        // 不是 skill（没有 SKILL.md）的目录不列。
+        std::fs::create_dir_all(second.join("notes")).unwrap();
+        // 指出 skill 目录的链接要拒。
+        std::fs::write(dir.path().join("secret.txt"), "别读\n").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            dir.path().join("secret.txt"),
+            first.join("review").join("leak.md"),
+        )
+        .unwrap();
+        let mut tools = std::collections::BTreeMap::new();
+        tools.insert(
+            "codemode".to_string(),
+            ToolResource {
+                summary: "你唯一的工具：写一段脚本".into(),
+                doc: "# codemode 参考\n入口全表".into(),
+                schema: serde_json::json!({ "type": "object", "required": ["code"] }),
+            },
+        );
+        let mut ctx = context(dir.path());
+        ctx.mounts = ResourceMounts {
+            session_root: None,
+            skill_dirs: vec![
+                std::fs::canonicalize(&first).unwrap(),
+                std::fs::canonicalize(&second).unwrap(),
+            ],
+            tools: std::sync::Arc::new(tools),
+        };
+        Mounted { _dir: dir, ctx }
+    }
+
+    /// 错误原文（Debug 会把引号转义）。
+    fn message(error: &ToolError) -> String {
+        match error {
+            ToolError::Failed { message } => message.clone(),
+            other => format!("{other:?}"),
+        }
+    }
+
+    async fn read_text(ctx: &ToolContext, path: &str) -> Result<String, ToolError> {
+        let tool = ReadTool::new();
+        let plan = tool
+            .prepare(serde_json::json!({ "path": path }), ctx)
+            .await?;
+        let output = tool.execute(plan, ctx, &mut writer(ctx)).await?;
+        let result: ReadResult = serde_json::from_value(output.result).unwrap();
+        assert_eq!(
+            result.path,
+            ResourceUri::parse(path).unwrap().to_string(),
+            "抬头印逻辑入口"
+        );
+        Ok(result.text)
+    }
+
+    /// skill://：不给路径读 SKILL.md，给了读同目录的文件；同名 skill 前面的根赢；列表带一句简介、去重、不列没有 SKILL.md 的目录。
+    #[tokio::test]
+    async fn skill_uris_read_skill_files_and_list_the_skills() {
+        let m = mounted();
+        let text = read_text(&m.ctx, "skill://review").await.unwrap();
+        assert!(
+            text.contains("正文 review") && text.contains("审代码时用"),
+            "{text}"
+        );
+        let text = read_text(&m.ctx, "skill://review/checklist.md")
+            .await
+            .unwrap();
+        assert!(text.contains("有没有测试"), "{text}");
+        let text = read_text(&m.ctx, "skill://deploy/SKILL.md").await.unwrap();
+        assert!(text.contains("正文 deploy"), "{text}");
+
+        let list = read_text(&m.ctx, "skill://").await.unwrap();
+        assert!(list.contains("skill://review — 审代码时用"), "{list}");
+        assert!(list.contains("skill://deploy — 发版前看"), "{list}");
+        assert!(
+            !list.contains("被前面的盖住") && !list.contains("notes"),
+            "{list}"
+        );
+    }
+
+    /// 指出 skill 目录的链接、不存在的 skill / 文件：都给能照着改的话。
+    #[tokio::test]
+    async fn skill_uris_refuse_escapes_and_explain_missing_ones() {
+        let m = mounted();
+        #[cfg(unix)]
+        {
+            let error = read_text(&m.ctx, "skill://review/leak.md")
+                .await
+                .unwrap_err();
+            assert!(format!("{error:?}").contains("跳出"), "{error:?}");
+        }
+        let error = read_text(&m.ctx, "skill://ghost").await.unwrap_err();
+        assert!(message(&error).contains("read(\"skill://\")"), "{error:?}");
+        let error = read_text(&m.ctx, "skill://review/nope.md")
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error:?}").contains("skill://review/nope.md"),
+            "{error:?}"
+        );
+    }
+
+    /// tool://：列这次能调的工具；tool://<工具> 与 /doc 是长说明，/schema 是参数 schema；没有的工具说去哪看。
+    #[tokio::test]
+    async fn tool_uris_answer_from_the_surface() {
+        let m = mounted();
+        let list = read_text(&m.ctx, "tool://").await.unwrap();
+        assert!(
+            list.contains("tool://codemode — 你唯一的工具：写一段脚本"),
+            "{list}"
+        );
+        for uri in ["tool://codemode", "tool://codemode/doc"] {
+            let doc = read_text(&m.ctx, uri).await.unwrap();
+            assert!(
+                doc.contains("# codemode 参考") && doc.contains("入口全表"),
+                "{doc}"
+            );
+        }
+        let schema = read_text(&m.ctx, "tool://codemode/schema").await.unwrap();
+        assert!(schema.contains("\"required\""), "{schema}");
+        let error = read_text(&m.ctx, "tool://bash").await.unwrap_err();
+        assert!(message(&error).contains("read(\"tool://\")"), "{error:?}");
+    }
+
+    /// 真正的 codemode 工具：tool://codemode/doc 是编进程序的完整参考，比 description 长，且两边对得上。
+    #[test]
+    fn the_codemode_doc_is_the_full_reference() {
+        let tool = crate::tools::codemode::CodemodeTool::new();
+        let doc = tool.doc().expect("codemode 有长说明");
+        let description = tool.definition().description;
+        assert!(
+            doc.starts_with("# codemode 参考（tool://codemode/doc）"),
+            "{doc}"
+        );
+        for needle in [
+            "api(",
+            "256",
+            "artifact://",
+            "skill://",
+            "不会重放",
+            "timeout_s",
+        ] {
+            assert!(doc.contains(needle), "doc 里有 {needle}");
+        }
+        assert!(doc.chars().count() > 2 * description.chars().count());
+        assert!(
+            description.contains("read(\"tool://codemode/doc\")"),
+            "{description}"
         );
     }
 }

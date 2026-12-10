@@ -246,8 +246,19 @@ mod props {
     /// 由 SSE 碎片拼成的字节流：换行、回车、字段、汉字、坏字节（0xFF）、半个汉字。
     fn stream() -> impl Strategy<Value = Vec<u8>> {
         let pieces: Vec<&'static [u8]> = vec![
-            b"\n", b"\r\n", b"\r", b"data: ", b"data:x", b"event: e", b"id: 7", b": ping",
-            "好".as_bytes(), b"\xff", b"\xe5\xa5", b"{\"a\":1}", b" ",
+            b"\n",
+            b"\r\n",
+            b"\r",
+            b"data: ",
+            b"data:x",
+            b"event: e",
+            b"id: 7",
+            b": ping",
+            "好".as_bytes(),
+            b"\xff",
+            b"\xe5\xa5",
+            b"{\"a\":1}",
+            b" ",
         ];
         proptest::collection::vec(proptest::sample::select(pieces), 0..40)
             .prop_map(|parts| parts.concat())

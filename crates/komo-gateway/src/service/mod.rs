@@ -26,6 +26,7 @@ pub(crate) mod look_around;
 pub(crate) mod look_around_precheck;
 pub(crate) mod owner_time;
 pub(crate) mod project_files;
+pub(crate) mod read_cache;
 pub(crate) mod schedule;
 pub(crate) mod sessions;
 pub mod starter;

@@ -12,6 +12,9 @@ pub struct SseDecoder {
     /// 上一段末尾没收齐的 UTF-8 字节（一个汉字 3 字节，网络分段可能把它切成两半）。
     /// 留到下一段拼上再解码；按段各自 `from_utf8_lossy` 会把半个字变成 U+FFFD。
     pending: Vec<u8>,
+    /// `buffer` 里这个位置之前已经找过、没有分隔符（留了 3 字节的余量给跨段的分隔符）。
+    /// 一帧很长、分很多段到时，每段只扫新来的那点，不从头再扫。
+    scanned: usize,
 }
 
 /// 一帧。
@@ -33,13 +36,18 @@ impl SseDecoder {
         self.decode_pending();
         let mut frames = Vec::new();
         // SSE 的事件以空行分隔；一个事件里可以有多条 `data:` 行，按协议要拼起来。
-        while let Some((length, separator)) = find_event_boundary(&self.buffer) {
-            let event: String = self.buffer[..length].to_string();
-            self.buffer.drain(..length + separator);
-            if let Some(frame) = decode_event(&event) {
+        // 一段里的几帧都取完了再一次性挪掉，不每帧挪一遍剩下的。
+        let mut start = 0;
+        let mut from = self.scanned;
+        while let Some((at, separator)) = find_event_boundary(&self.buffer, from) {
+            if let Some(frame) = decode_event(&self.buffer[start..at]) {
                 frames.push(frame);
             }
+            start = at + separator;
+            from = start;
         }
+        self.buffer.drain(..start);
+        self.scanned = self.buffer.len().saturating_sub(3);
         frames
     }
 
@@ -81,17 +89,32 @@ impl SseDecoder {
     }
 }
 
-/// 返回 (事件正文长度, 分隔符长度)。
-fn find_event_boundary(buffer: &str) -> Option<(usize, usize)> {
-    let lf = buffer.find("\n\n").map(|at| (at, 2));
-    let crlf = buffer.find("\r\n\r\n").map(|at| (at, 4));
-    match (lf, crlf) {
-        (Some(a), Some(b)) if a.0 <= b.0 => Some(a),
-        (Some(_), Some(b)) => Some(b),
-        (Some(a), None) => Some(a),
-        (None, Some(b)) => Some(b),
-        (None, None) => None,
+/// 从 `from` 起（在它之前的分隔符已经找过）最早的 `\n\n` 或 `\r\n\r\n`：
+/// 返回 (分隔符起点, 分隔符长度)。
+///
+/// 只扫一遍：两种分隔符都含 `\n`，挨个看换行——`\n\n` 从这个换行起，`\r\n\r\n` 从它前一个字节
+/// 起。换行按位置升序看，第一个对上的就是两者中最早的（两者不会同起点）。
+fn find_event_boundary(buffer: &str, from: usize) -> Option<(usize, usize)> {
+    let bytes = buffer.as_bytes();
+    // 换行是 ASCII，不会落在多字节字符中间：往后挪到字符边界不会漏掉。
+    let mut at = from.min(bytes.len());
+    while !buffer.is_char_boundary(at) {
+        at += 1;
     }
+    while let Some(offset) = buffer[at..].find('\n') {
+        let newline = at + offset;
+        if bytes.get(newline + 1) == Some(&b'\n') {
+            return Some((newline, 2));
+        }
+        if newline >= 1
+            && bytes[newline - 1] == b'\r'
+            && bytes.get(newline + 1..newline + 3) == Some(b"\r\n".as_slice())
+        {
+            return Some((newline - 1, 4));
+        }
+        at = newline + 1;
+    }
+    None
 }
 
 fn decode_event(event: &str) -> Option<SseEvent> {
@@ -118,6 +141,143 @@ fn decode_event(event: &str) -> Option<SseEvent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 改写前的解码器（每帧从头找两种分隔符、每帧挪一次），用来对照。
+    #[derive(Default)]
+    struct Reference {
+        buffer: String,
+    }
+
+    impl Reference {
+        fn push(&mut self, chunk: &str) -> Vec<SseEvent> {
+            self.buffer.push_str(chunk);
+            let mut frames = Vec::new();
+            loop {
+                let lf = self.buffer.find("\n\n").map(|at| (at, 2));
+                let crlf = self.buffer.find("\r\n\r\n").map(|at| (at, 4));
+                let found = match (lf, crlf) {
+                    (Some(a), Some(b)) if a.0 <= b.0 => Some(a),
+                    (Some(_), Some(b)) => Some(b),
+                    (a, b) => a.or(b),
+                };
+                let Some((length, separator)) = found else {
+                    return frames;
+                };
+                let event = self.buffer[..length].to_string();
+                self.buffer.drain(..length + separator);
+                frames.extend(decode_event(&event));
+            }
+        }
+    }
+
+    /// 随便拼的流（`\n` / `\r\n` 混着、空行、汉字），随便切段：与旧实现逐帧一样，剩下的也一样。
+    #[test]
+    fn any_chunking_of_any_stream_matches_the_reference() {
+        let pieces = [
+            "event: a\n",
+            "data: 你好\n",
+            "\n",
+            "\r\n",
+            "data: x\r\n",
+            "\r",
+            "\n",
+            ": c\n",
+            "data:{\"k\":1}",
+            "\n\n",
+            "\r\n\r\n",
+            "event: 完\r\n",
+            "data: y",
+            "z",
+        ];
+        let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for _ in 0..2000 {
+            let stream: String = (0..next(40)).map(|_| pieces[next(pieces.len())]).collect();
+            let mut decoder = SseDecoder::new();
+            let mut reference = Reference::default();
+            let (mut got, mut want) = (Vec::new(), Vec::new());
+            let bytes = stream.as_bytes();
+            let mut at = 0;
+            while at < bytes.len() {
+                let end = (at + 1 + next(9)).min(bytes.len());
+                got.extend(decoder.push(&bytes[at..end]));
+                at = end;
+            }
+            want.extend(reference.push(&stream));
+            assert_eq!(got, want, "{stream:?}");
+            assert_eq!(decoder.buffer, reference.buffer, "{stream:?}");
+        }
+    }
+
+    /// 计时（`--ignored`）：一帧 4 MB 分 1 KB 到；一段里 2 万个小帧。
+    #[test]
+    #[ignore]
+    fn perf_bench_sse() {
+        let big = format!("data: {}\n\n", "x".repeat(4 << 20));
+        let start = std::time::Instant::now();
+        let mut decoder = SseDecoder::new();
+        let mut n = 0;
+        for chunk in big.as_bytes().chunks(1024) {
+            n += decoder.push(chunk).len();
+        }
+        assert_eq!(n, 1);
+        eprintln!(
+            "BENCH sse one 4MB frame in 1KB chunks {:?}",
+            start.elapsed()
+        );
+        let start = std::time::Instant::now();
+        let mut reference = Reference::default();
+        for chunk in big.as_bytes().chunks(1024) {
+            reference.push(std::str::from_utf8(chunk).unwrap());
+        }
+        eprintln!(
+            "BENCH sse (old) one 4MB frame in 1KB chunks {:?}",
+            start.elapsed()
+        );
+
+        let many: String = (0..20_000)
+            .map(|i| format!("event: response.output_text.delta\ndata: {{\"delta\":\"{i}\"}}\n\n"))
+            .collect();
+        let start = std::time::Instant::now();
+        let mut decoder = SseDecoder::new();
+        assert_eq!(decoder.push(many.as_bytes()).len(), 20_000);
+        eprintln!(
+            "BENCH sse 20k frames in one chunk ({} KB) {:?}",
+            many.len() >> 10,
+            start.elapsed()
+        );
+        let start = std::time::Instant::now();
+        assert_eq!(Reference::default().push(&many).len(), 20_000);
+        eprintln!(
+            "BENCH sse (old) 20k frames in one chunk {:?}",
+            start.elapsed()
+        );
+
+        let start = std::time::Instant::now();
+        let mut decoder = SseDecoder::new();
+        let mut n = 0;
+        for chunk in many.as_bytes().chunks(16 << 10) {
+            n += decoder.push(chunk).len();
+        }
+        assert_eq!(n, 20_000);
+        eprintln!("BENCH sse 20k frames in 16KB chunks {:?}", start.elapsed());
+        let start = std::time::Instant::now();
+        let mut reference = Reference::default();
+        let mut n = 0;
+        for chunk in many.as_bytes().chunks(16 << 10) {
+            n += reference.push(std::str::from_utf8(chunk).unwrap()).len();
+        }
+        assert_eq!(n, 20_000);
+        eprintln!(
+            "BENCH sse (old) 20k frames in 16KB chunks {:?}",
+            start.elapsed()
+        );
+    }
 
     fn event(name: &str, data: &str) -> SseEvent {
         SseEvent {

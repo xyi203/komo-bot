@@ -2033,6 +2033,7 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.23.1",
+ "flate2",
  "futures-util",
  "jiff",
  "komo-agent",

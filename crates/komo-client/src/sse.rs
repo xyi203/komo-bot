@@ -839,3 +839,68 @@ mod wire_tests {
         assert_eq!(server.requests()[1].param("from").as_deref(), Some("9"));
     }
 }
+
+/// 解析与网络分段无关（docs/invariants.md D-2）：同一串字节任意切开喂进去，出来的消息相同；
+/// 一个坏字节不卡住后面的流。
+#[cfg(test)]
+mod props {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    /// 由 SSE 碎片拼成的字节流：换行、回车、字段、汉字、坏字节（0xFF）、半个汉字。
+    fn stream() -> impl Strategy<Value = Vec<u8>> {
+        let pieces: Vec<&'static [u8]> = vec![
+            b"\n", b"\r\n", b"\r", b"data: ", b"data:x", b"event: e", b"id: 7", b": ping",
+            "好".as_bytes(), b"\xff", b"\xe5\xa5", b"{\"a\":1}", b" ",
+        ];
+        proptest::collection::vec(proptest::sample::select(pieces), 0..40)
+            .prop_map(|parts| parts.concat())
+    }
+
+    /// 在任意位置切开。
+    fn split(bytes: &[u8], mut cuts: Vec<usize>) -> Vec<&[u8]> {
+        cuts.iter_mut().for_each(|cut| *cut %= bytes.len() + 1);
+        cuts.sort_unstable();
+        let mut out = Vec::new();
+        let mut from = 0;
+        for cut in cuts {
+            out.push(&bytes[from..cut]);
+            from = cut;
+        }
+        out.push(&bytes[from..]);
+        out
+    }
+
+    fn feed<'a>(chunks: impl IntoIterator<Item = &'a [u8]>) -> String {
+        let mut parser = FrameParser::default();
+        let mut out = Vec::new();
+        for chunk in chunks {
+            out.extend(parser.push(chunk));
+        }
+        format!("{out:?}")
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(2000))]
+
+        #[test]
+        fn any_chunking_parses_the_same_messages(
+            bytes in stream(),
+            cuts in proptest::collection::vec(any::<usize>(), 0..8),
+        ) {
+            prop_assert_eq!(feed(split(&bytes, cuts)), feed([bytes.as_slice()]));
+        }
+    }
+
+    /// 反例：流里一个不合法的 UTF-8 字节（不是被截断的半个字）一直留在 `pending` 头上，之后
+    /// 每一片都解不出东西，这条连接再也收不到帧。
+    #[test]
+    fn a_broken_byte_does_not_stall_the_stream() {
+        let mut parser = FrameParser::default();
+        let mut out = parser.push(b"id: 1\ndata: x\xff\n\n");
+        out.extend(parser.push(b"id: 2\ndata: y\n\n"));
+        let cursors: Vec<u64> = out.iter().map(|message| message.cursor().0).collect();
+        assert_eq!(cursors, vec![1, 2]);
+    }
+}

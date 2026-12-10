@@ -85,6 +85,10 @@ use komo_llm::{ModelRequest, RequestOptions, is_context_overflow, retry_cause, u
 /// 被截断的回复失败时的文字（沿用 `AgentLoop` 的）。
 const TRUNCATED: &str = "模型回复被截断，调用参数未收齐——不按半轮调用执行";
 
+/// 正常结束却既没有字也没有调用的回复：按失败收场（`StopReason::Error`，不进之后的上下文），
+/// 而不是记成"已回答"。
+const EMPTY_REPLY: &str = "模型正常结束了这一轮，但没有给出任何文字或调用（empty reply）";
+
 /// 带工具调用的回复连续被截断几次之后放弃（再截断就按 [`TRUNCATED`] 失败）。
 const MAX_TRUNCATIONS: u32 = 2;
 
@@ -789,6 +793,14 @@ impl GenerationTask {
                 let calls = entries_tool_calls(&message);
                 if message.stop_reason == StopReason::ToolUse && !calls.is_empty() {
                     self.start_tool_round(rt, request, message, calls, tools)
+                        .await
+                } else if calls.is_empty() && !answer_said(&message) {
+                    let mut message = message;
+                    message.stop_reason = StopReason::Error;
+                    message
+                        .extra
+                        .insert("errorMessage".into(), json!(EMPTY_REPLY));
+                    self.fail_with_message(rt, message, EMPTY_REPLY.to_owned())
                         .await
                 } else {
                     self.answer(rt, request, message).await

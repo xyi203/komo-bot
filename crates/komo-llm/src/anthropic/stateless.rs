@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use komo_kernel::durable::{AssistantMessage, ContentBlock, Message};
+use komo_kernel::durable::{AssistantMessage, ContentBlock, Message, StopReason};
 use komo_kernel::types::model::{EffortSetting, ModelConfig};
 use komo_kernel::types::turn::{LlmError, Round};
 use serde_json::{Map, Value, json};
@@ -25,6 +25,13 @@ use crate::model_stream::{
     stream_round_trip, thinking_block, tool_result_run, user_parts,
 };
 use crate::transport::HttpRequest;
+
+/// 安全分类器拒答：HTTP 200，`stop_reason` 是这个值（Claude Opus 5.5 起类别含 cyber / bio /
+/// reasoning_extraction）。
+const STOP_REFUSAL: &str = "refusal";
+
+/// 拒答时交给 harness 的错误文字：这一轮按失败收场，回复不进之后的上下文。
+const REFUSED: &str = "模型拒答了这次请求（stop_reason: refusal），没有给出回答";
 
 /// 一条 user 消息，带图片时是文字块 + base64 图片块（和工具结果里的图片同一个表达）。
 fn user_with_images(parts: &[UserPart]) -> Value {
@@ -231,7 +238,14 @@ impl RoundAssembler for Assembled {
     }
 
     fn into_message(self, model: &ModelConfig) -> Result<AssistantMessage, LlmError> {
-        Ok(message_from_round(model, self.finish(1)?))
+        // 拒答之前只看"截断了没有"，会落成 `stop`，被当成正常回答（常常是空的）收尾。
+        let refused = self.stop_reason.as_deref() == Some(STOP_REFUSAL);
+        let mut message = message_from_round(model, self.finish(1)?);
+        if refused {
+            message.stop_reason = StopReason::Error;
+            message.extra.insert("errorMessage".into(), json!(REFUSED));
+        }
+        Ok(message)
     }
 
     /// 到目前为止收到的块（已收尾的 + 还在拼的），按 provider 的块序。

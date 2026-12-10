@@ -2,7 +2,7 @@
 //!
 //! 消息存在 durable.db 的 document 里（gateway `service::bot_messages`），落进对话的是输入 / write entry：
 //! 提问与交给你唤醒收件方（[`BOT_MESSAGE_ENTRY`]），告知只进它下一轮的上下文，答复唤醒发件方（[`BOT_REPLY_ENTRY`]）。
-//! 这两种 entry 起的轮次都算「bot 发起的」：不是主人说的，权限更低（`docs/confirm.md` 的无人值守那张表）。
+//! 这两种 entry 起的轮次都算「bot 发起的」：不是用户说的，权限更低（`docs/confirm.md` 的无人值守那张表）。
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -14,11 +14,11 @@ use crate::types::ids::RequestKey;
 pub const BOT_MESSAGE_ENTRY: &str = "bot.message";
 /// 答复回到发件方对话里的那条输入（起一轮）。
 pub const BOT_REPLY_ENTRY: &str = "bot.reply";
-/// 主人在事项详情里把事项转给某个 bot 时落进它对话的那条输入（主人做的，按有人值守算）。
+/// 用户在事项详情里把事项转给某个 bot 时落进它对话的那条输入（用户做的，按有人值守算）。
 pub const ITEM_HANDOFF_ENTRY: &str = "item.handoff";
 /// 发件方对话里那一行「已问 X：…」（只展示、不进模型；事件流里是不挂 run 的 `LineReply`）。
 pub const BOT_SENT_ENTRY: &str = "bot.sent";
-/// 负责人是主人时 `assignee` 的写法（请求里；存库是空）。
+/// 负责人是用户时 `assignee` 的写法（请求里；存库是空）。
 pub const OWNER: &str = "owner";
 
 /// 一条消息的种类。`reply` 只能回给发来的那个 bot。
@@ -101,7 +101,7 @@ pub struct BotMessageReply {
     pub at: Timestamp,
 }
 
-/// 一条 bot 之间的消息（发件方是 bot 的 id，主人转交时是 `owner`）。
+/// 一条 bot 之间的消息（发件方是 bot 的 id，用户转交时是 `owner`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
@@ -152,7 +152,7 @@ pub struct BotPeersResponse {
 }
 
 /// `POST /v1/items/{id}/assignee`：换负责人。`assignee` 是 bot（名字或 id）或 `owner`；转给 bot 会给它发一条带事项的
-/// handoff（唤醒它），转给主人不唤醒任何 bot。
+/// handoff（唤醒它），转给用户不唤醒任何 bot。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]

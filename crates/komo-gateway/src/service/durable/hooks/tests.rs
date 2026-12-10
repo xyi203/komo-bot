@@ -1314,7 +1314,7 @@ async fn worker_and_look_around_cannot_write_bot_dir_and_look_around_omits_rules
         .map(|s| s.text.as_str())
         .unwrap();
     assert!(!base.contains("komo memory forget"), "{base}");
-    assert!(!base.contains("只有主人要求时才改"), "{base}");
+    assert!(!base.contains("只有用户要求时才改"), "{base}");
 
     let la_err = crate::memory::ops::writing_agent(
         world.gateway.state(),
@@ -2055,7 +2055,7 @@ async fn bot_self_edits_merge_at_turn_end_and_do_not_trigger_external_notice() {
 }
 
 /// 新建 bot 的 `SOUL.md` 为空或只有模板时：主会话第一轮带首次运行规则（含 `SOUL.md` 绝对路径、
-/// `## How I work`、`## Never` 保留要求）；处理完主人第一条消息后第二轮不再注入 `komo.first-run`，
+/// `## How I work`、`## Never` 保留要求）；处理完用户第一条消息后第二轮不再注入 `komo.first-run`，
 /// 也不改写 `komo.system` 前缀；已有定制 `SOUL.md` 的 bot 从不触发首次运行。
 #[tokio::test]
 async fn first_run_rules_appear_only_on_first_owner_turn_for_empty_or_template_soul() {
@@ -2200,7 +2200,7 @@ async fn first_run_rules_appear_only_on_first_owner_turn_for_empty_or_template_s
     gateway.stop().await;
 }
 
-/// SOUL 有用途但很短、没有 `## How I work`：主人发起的主会话轮次带一次补写提示，状态记进
+/// SOUL 有用途但很短、没有 `## How I work`：用户发起的主会话轮次带一次补写提示，状态记进
 /// `memory/.soul-fill-in.json`，第二轮不再带；有 `## How I work` 的 bot 从不带。
 #[tokio::test]
 async fn a_short_soul_gets_one_fill_in_hint_and_never_again() {

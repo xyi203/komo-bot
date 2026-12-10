@@ -3,7 +3,7 @@
 
 use jiff::Timestamp;
 
-/// 文档归谁：某个 bot，或所有 bot 共用（共享记忆「关于主人」，`docs/memory-redesign.md` §3）。
+/// 文档归谁：某个 bot，或所有 bot 共用（共享记忆「关于用户」，`docs/memory-redesign.md` §3）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum DocScope {
     Bot,
@@ -66,7 +66,7 @@ pub struct BotDoc {
 /// 谁改的。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DocAuthor {
-    /// 主人：网页或不在 Run 里的 CLI。
+    /// 用户：网页或不在 Run 里的 CLI。
     Owner,
     /// 模型：Run 里的 `komo memory` / `komo soul`。
     Model,
@@ -100,7 +100,7 @@ impl DocAuthor {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocChange {
     pub author: DocAuthor,
-    /// 在哪个会话、哪个 Run 里改的；主人在网页改时为空。
+    /// 在哪个会话、哪个 Run 里改的；用户在网页改时为空。
     pub session: Option<String>,
     pub run: Option<String>,
     /// 一句原因：「记住一行」「忘掉一行」「整理」「迁移」……

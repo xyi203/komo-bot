@@ -30,7 +30,7 @@ pub fn is_builtin_job(job_id: &str) -> bool {
     job_id.starts_with(LOOK_AROUND_JOB_PREFIX)
 }
 
-/// 主动看看按主人时区排（`[owner] timezone`，没写是系统时区）。
+/// 主动看看按用户时区排（`[owner] timezone`，没写是系统时区）。
 pub fn local_timezone(snapshot: &komo_kernel::protocol::config::ConfigSnapshot) -> TimeZone {
     super::owner_time::owner_timezone(snapshot)
 }
@@ -38,7 +38,7 @@ pub fn local_timezone(snapshot: &komo_kernel::protocol::config::ConfigSnapshot) 
 fn summary_prompt(profile: &AgentProfile) -> String {
     match profile.look_around.focus.as_deref() {
         Some(focus) if !focus.trim().is_empty() => format!("主动看看：{focus}"),
-        _ => "主动看看：检查待主人处理、卡住检查、未答问题与闲置 Item".into(),
+        _ => "主动看看：检查待用户处理、卡住检查、未答问题与闲置 Item".into(),
     }
 }
 
@@ -169,7 +169,7 @@ pub async fn build_prompt(state: &GatewayState, agent_id: &str) -> String {
 
     let focus_block = match focus {
         Some(custom) => format!("本次重点关注：{custom}"),
-        None => "重点查看：等主人的事（请他评审的 PR、他工作上挂了的检查、问他的问题、他答应过的跟进），以及闲置的 Item（in-progress 但没有活着的任务或唤醒）。".into(),
+        None => "重点查看：等用户的事（请他评审的 PR、他工作上挂了的检查、问他的问题、他答应过的跟进），以及闲置的 Item（in-progress 但没有活着的任务或唤醒）。".into(),
     };
 
     let history = state
@@ -205,8 +205,8 @@ pub async fn build_prompt(state: &GatewayState, agent_id: &str) -> String {
          规则：\n\
          1. 当前在 read-only 沙箱中，只允许白名单只读命令：komo item list|show、komo worker list|status、komo automation list|show、komo monitor list、git log|show|diff|status、gh pr view|list|checks|diff、gh issue|run view|list，以及 komo suggest add；可用 ; && || 连接，禁用管道、$(...)、重定向。被拒不要重试。\n\
          2. 最多提 {MAX_SUGGESTIONS_PER_RUN} 条建议，每条用：\n\
-            komo suggest add --title \"短标题\" --why \"一句话说明为什么是现在\" --ask \"主人会发给你的那句话\" [--link URL] [--item ID]\n\
-         3. 没有值得现在提醒主人的事就直接回复 NO_REPLY 结束，不要凑数。"
+            komo suggest add --title \"短标题\" --why \"一句话说明为什么是现在\" --ask \"用户会发给你的那句话\" [--link URL] [--item ID]\n\
+         3. 没有值得现在提醒用户的事就直接回复 NO_REPLY 结束，不要凑数。"
     );
 
     if !pending.is_empty() {
@@ -214,11 +214,11 @@ pub async fn build_prompt(state: &GatewayState, agent_id: &str) -> String {
         out.push_str(&pending.join("\n"));
     }
     if !accepted.is_empty() {
-        out.push_str("\n\n主人以前采纳过的建议类型：\n");
+        out.push_str("\n\n用户以前采纳过的建议类型：\n");
         out.push_str(&accepted.join("\n"));
     }
     if !dismissed.is_empty() {
-        out.push_str("\n\n主人已经否掉的建议（换任何措辞都不要再提）：\n");
+        out.push_str("\n\n用户已经否掉的建议（换任何措辞都不要再提）：\n");
         out.push_str(&dismissed.join("\n"));
     }
 
@@ -259,7 +259,7 @@ pub(crate) async fn post_card(
             super::durable::chats::say::Say {
                 text,
                 model_note: Some(
-                    "（这是主动看看提的建议；主人采纳时会把建议里的那句话发给你）".to_owned(),
+                    "（这是主动看看提的建议；用户采纳时会把建议里的那句话发给你）".to_owned(),
                 ),
                 source: super::durable::chats::say::SaySource::Cron,
                 key: format!("look-around-card:{}", watched.run),

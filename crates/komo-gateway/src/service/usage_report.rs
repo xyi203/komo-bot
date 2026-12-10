@@ -1,5 +1,5 @@
 //! 用量聚合（`GET /v1/usage`，协议见 `komo_kernel::protocol::usage`）：从 durable 的 entry 里读每条
-//! assistant 消息的 `extra.usage`，按 bot、会话、主人时区的日子加总。只扫这段时间里说过话的会话，
+//! assistant 消息的 `extra.usage`，按 bot、会话、用户时区的日子加总。只扫这段时间里说过话的会话，
 //! 每个 conversation 只算它自己的 entry（fork 出来的不重复算祖先那段），倒着扫到时间之前就停。
 
 use std::collections::{BTreeMap, HashMap};
@@ -104,7 +104,7 @@ fn kind_name(kind: SessionKind) -> &'static str {
     }
 }
 
-/// 最近 `days` 天（含今天，主人时区）的用量；`bot` 是已解析的 bot id。
+/// 最近 `days` 天（含今天，用户时区）的用量；`bot` 是已解析的 bot id。
 pub async fn report(
     state: &GatewayState,
     bot: Option<&str>,

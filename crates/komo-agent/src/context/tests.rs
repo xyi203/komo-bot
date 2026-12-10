@@ -256,18 +256,18 @@ fn the_memory_file_is_a_section_after_project_and_empty_ones_are_skipped() {
             path: "/w/AGENTS.md".into(),
             content: "规范".into(),
         }],
-        shared_memory: Some("- 2026-12-01 主人叫 Yi\n".into()),
+        shared_memory: Some("- 2026-12-01 用户叫 Yi\n".into()),
         memory_file: Some("2026-12-01 总是用中文回复\n2026-11-20 部署在 homelab\n".into()),
         ..input()
     });
     let keys: Vec<&str> = sections.iter().map(|(key, _)| key.as_str()).collect();
     assert_eq!(keys, ["base", "project", "shared_memory", "memory_file"]);
     assert!(
-        sections[2].1.starts_with("关于主人（共享记忆"),
+        sections[2].1.starts_with("关于用户（共享记忆"),
         "{}",
         sections[2].1
     );
-    assert!(sections[2].1.ends_with("主人叫 Yi"));
+    assert!(sections[2].1.ends_with("用户叫 Yi"));
     let memory = &sections[3].1;
     assert!(memory.starts_with("MEMORY（/tmp/bot/MEMORY.md"), "{memory}");
     assert!(
@@ -276,7 +276,7 @@ fn the_memory_file_is_a_section_after_project_and_empty_ones_are_skipped() {
     );
     assert!(sections[0].1.contains("/tmp/bot 下是只读投影"));
     assert!(sections[0].1.contains("当轮就 `komo memory add"));
-    assert!(sections[0].1.contains("（主人决定）"));
+    assert!(sections[0].1.contains("（用户决定）"));
     assert!(sections[0].1.contains("komo memory read [主题]"));
     assert!(sections[0].1.contains("--shared"));
     assert!(sections[0].1.contains("--until"));
@@ -291,11 +291,11 @@ fn the_memory_file_is_a_section_after_project_and_empty_ones_are_skipped() {
     assert!(
         sections[0]
             .1
-            .contains("`## Never` 段原样保留，除非主人明确要改")
+            .contains("`## Never` 段原样保留，除非用户明确要改")
     );
     assert!(sections[0].1.contains("单纯的事实仍进 MEMORY"));
-    assert!(!sections[0].1.contains("只有主人要求改时才改"));
-    assert!(sections[0].1.contains("改完用一句话告诉主人改了什么"));
+    assert!(!sections[0].1.contains("只有用户要求改时才改"));
+    assert!(sections[0].1.contains("改完用一句话告诉用户改了什么"));
     assert!(sections[0].1.contains("不存密钥、工作状态"));
     assert!(sections[0].1.contains("只存学到的东西"));
     assert!(sections[0].1.contains("komo memory forget --fact"));
@@ -333,7 +333,7 @@ fn a_look_around_prompt_omits_bot_file_maintenance_rules() {
         "同类纠正第二次",
         "保持 ",
         "当轮就写进",
-        "（主人决定）",
+        "（用户决定）",
         "已有用 edit",
         "一行一事",
     ] {
@@ -365,7 +365,7 @@ fn first_run_detects_empty_or_template_soul_and_renders_rules() {
         "## How I work",
         "## Never",
         "原样保留",
-        "告诉主人你存了什么",
+        "告诉用户你存了什么",
     ] {
         assert!(block.contains(needle), "{needle}：{block}");
     }

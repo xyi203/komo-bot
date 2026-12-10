@@ -611,7 +611,7 @@ pub fn memory_recall(response: &komo_kernel::protocol::http::MemoryRecallRespons
         .join("\n")
 }
 
-/// 事实日期只到天，按 UTC 写（Hindsight 给的是带时区的时刻，这里不假装知道主人在哪个时区）。
+/// 事实日期只到天，按 UTC 写（Hindsight 给的是带时区的时刻，这里不假装知道用户在哪个时区）。
 fn fact_date(at: Timestamp) -> String {
     at.to_string().chars().take(10).collect()
 }

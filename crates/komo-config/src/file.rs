@@ -348,7 +348,7 @@ impl CompactionSection {
     }
 }
 
-/// `[owner]`：主人时区。空串当没写。
+/// `[owner]`：用户时区。空串当没写。
 #[derive(Debug, Default, Deserialize)]
 pub(super) struct OwnerSection {
     pub timezone: Option<String>,

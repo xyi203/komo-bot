@@ -222,7 +222,7 @@ async fn an_intervention_answer_from_the_command_line_inside_a_run_is_refused() 
     say(&gateway, &session, "answer", "答：424242").await;
     let seen = llm.seen.lock().unwrap().clone();
     assert!(
-        seen.iter().any(|text| text.contains("只能由主人给出")),
+        seen.iter().any(|text| text.contains("只能由用户给出")),
         "Run 里答介入该被拒并说明：{seen:#?}"
     );
 

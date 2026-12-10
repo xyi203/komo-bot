@@ -177,7 +177,7 @@ async fn an_intervention_cannot_be_answered_from_inside_a_run() {
         let (code, refused) = gateway.post_json(&path, body).await;
         assert_eq!(code, 403, "{refused}");
         assert!(
-            refused.to_string().contains("只能由主人给出"),
+            refused.to_string().contains("只能由用户给出"),
             "报错要写明为什么、该怎么办：{refused}"
         );
     }
@@ -186,7 +186,7 @@ async fn an_intervention_cannot_be_answered_from_inside_a_run() {
     let stored = core(&gateway).storage.task(task).await.unwrap().unwrap();
     assert_eq!(stored.state.status(), TaskStatus::Pending, "没被放行");
 
-    // 主人这一侧（不带身份）照常答。
+    // 用户这一侧（不带身份）照常答。
     let answered: InterventionAnswerResponse =
         serde_json::from_str(&gateway.answer(&task.to_string(), "resolve").await).unwrap();
     assert_eq!(answered.verdict, InterventionVerdict::Resolve);

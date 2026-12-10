@@ -340,7 +340,7 @@ pub trait ItemRepo: Send + Sync {
     /// 的人撞上版本冲突（同定时那几列）。事项不存在 [`RepoError::NotFound`]。
     async fn set_chat(&self, id: &ItemId, chat: Option<String>) -> Result<(), RepoError>;
 
-    /// 换负责人（`docs/redesign-bots.md` §4）：某个 bot 的 id，`None` = 主人。同 [`Self::set_chat`]，**不升版**。
+    /// 换负责人（`docs/redesign-bots.md` §4）：某个 bot 的 id，`None` = 用户。同 [`Self::set_chat`]，**不升版**。
     /// 事项不存在 [`RepoError::NotFound`]。
     async fn set_assignee(&self, id: &ItemId, assignee: Option<String>) -> Result<(), RepoError>;
 }

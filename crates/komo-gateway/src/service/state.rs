@@ -182,7 +182,7 @@ impl GatewayState {
         )
     }
 
-    /// 共享记忆（「关于主人」，所有 bot 共用，`docs/memory-redesign.md` §3）。
+    /// 共享记忆（「关于用户」，所有 bot 共用，`docs/memory-redesign.md` §3）。
     pub fn shared_files(&self) -> crate::bot_files::BotFiles {
         crate::bot_files::BotFiles::shared(
             Arc::clone(&self.bot_docs),

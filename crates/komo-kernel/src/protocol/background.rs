@@ -27,7 +27,7 @@ pub struct RunRecord {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
-    /// `look_around`（主动看看）、`routine`（主人建的定时）、`watchdog`、`other`。
+    /// `look_around`（主动看看）、`routine`（用户建的定时）、`watchdog`、`other`。
     pub kind: String,
     /// 触发它的定时 id（`cron:<id>` 来源里解出来的）。
     #[serde(default, skip_serializing_if = "Option::is_none")]

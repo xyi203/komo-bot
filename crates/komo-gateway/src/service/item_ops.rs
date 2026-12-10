@@ -368,7 +368,7 @@ pub(crate) fn failure(error: ItemFailure) -> OperationError {
     }
 }
 
-/// 主人时区的今天（§3「超期」；`[owner] timezone`，没写是系统时区）。
+/// 用户时区的今天（§3「超期」；`[owner] timezone`，没写是系统时区）。
 fn today(state: &GatewayState) -> Date {
     local_date(
         state.clock.now(),

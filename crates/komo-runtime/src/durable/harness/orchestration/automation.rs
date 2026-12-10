@@ -291,7 +291,7 @@ pub(super) async fn create(
                 .unwrap_or_default();
             return Ok(Reply::error(format!(
                 "唤醒起的 Run 里 24 小时内最多再登记 {MAX_FROM_AUTOMATION_PER_DAY} 次，已经 {} 次{earliest}：\
-                 这一轮先结束，等主人说话或已有的 automation 触发",
+                 这一轮先结束，等用户说话或已有的 automation 触发",
                 recent.len()
             )));
         }

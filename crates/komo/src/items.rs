@@ -141,7 +141,7 @@ pub enum GoalCommand {
         /// 事项 ID。
         id: String,
     },
-    /// 向主人提问：一行问题加 2–5 个选项（可标推荐项）。答复会唤醒你，问完这一轮就可以结束。
+    /// 向用户提问：一行问题加 2–5 个选项（可标推荐项）。答复会唤醒你，问完这一轮就可以结束。
     ///
     /// 只能在 komo 起的那一轮的 shell 里问；同一个 Item 同时只有一个未答的问题。
     Ask {
@@ -160,7 +160,7 @@ pub enum GoalCommand {
         #[arg(long, value_name = "QUESTION")]
         replace: Option<String>,
     },
-    /// 答复一个问题（只有主人这一侧能调，komo 起的那一轮里被拒）；唤醒提问的会话。
+    /// 答复一个问题（只有用户这一侧能调，komo 起的那一轮里被拒）；唤醒提问的会话。
     Answer {
         /// 事项 ID。
         id: String,
@@ -400,7 +400,7 @@ async fn answer_question(
     question: String,
     answer: String,
 ) -> Outcome {
-    // 带上 Run 里的身份，Gateway 据此拒绝：答复只能由主人给出。
+    // 带上 Run 里的身份，Gateway 据此拒绝：答复只能由用户给出。
     let request = ItemAnswerRequest {
         request_key: fresh_key(),
         question,

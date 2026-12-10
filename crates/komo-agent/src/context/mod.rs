@@ -41,7 +41,7 @@ pub struct ContextInput {
     pub services: Vec<ToolNamespace>,
     /// `SOUL.md` 的正文（已读回）；没有或空白 = 没有 `soul` 段。worker 不带（网关传 `None`）。
     pub soul_file: Option<String>,
-    /// 共享记忆（「关于主人」）的正文；没有或空白 = 没有 `shared_memory` 段。
+    /// 共享记忆（「关于用户」）的正文；没有或空白 = 没有 `shared_memory` 段。
     pub shared_memory: Option<String>,
     /// `MEMORY.md` 的正文（已读回）；没有或空白 = 没有 `memory_file` 段。
     pub memory_file: Option<String>,

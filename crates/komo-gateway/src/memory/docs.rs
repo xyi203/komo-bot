@@ -5,8 +5,8 @@
 //!
 //! | 调用方 | `MEMORY.md` / 主题 | 共享 `MEMORY.md`（`--shared`） | `SOUL.md` |
 //! |---|---|---|---|
-//! | 终端（不带会话，= 主人） | 写 | 写 | 写 |
-//! | 主会话里主人发起的 Run | 写 | 写 | 写（提示词：持久的做事方式变了才改，改完告诉主人） |
+//! | 终端（不带会话，= 用户） | 写 | 写 | 写 |
+//! | 主会话里用户发起的 Run | 写 | 写 | 写（提示词：持久的做事方式变了才改，改完告诉用户） |
 //! | 主会话里定时 / 监听 / 任务交回唤醒的 Run | 写 | 不能 | 不能 |
 //! | 主动看看、worker | 不能 | 不能 | 不能 |
 //!
@@ -27,11 +27,11 @@ use crate::service::state::GatewayState;
 
 /// 定时 / 监听唤醒的 Run 改 `SOUL.md` 的拒绝文本。
 pub(crate) const UNATTENDED_SOUL_DENIED: &str =
-    "这一轮不是主人发起的（定时、监听或任务交回唤醒），不能改 SOUL.md；要改先问主人。";
+    "这一轮不是用户发起的（定时、监听或任务交回唤醒），不能改 SOUL.md；要改先问用户。";
 
 /// 定时 / 监听唤醒的 Run 改共享记忆的拒绝文本。
-pub(crate) const UNATTENDED_SHARED_DENIED: &str = "这一轮不是主人发起的（定时、监听或任务交回唤醒），不能改共享记忆（关于主人）；\
-     记进自己的 MEMORY.md（去掉 --shared），或等主人在的时候再记。";
+pub(crate) const UNATTENDED_SHARED_DENIED: &str = "这一轮不是用户发起的（定时、监听或任务交回唤醒），不能改共享记忆（关于用户）；\
+     记进自己的 MEMORY.md（去掉 --shared），或等用户在的时候再记。";
 
 /// 一次写入的调用方：改哪个 bot、算谁改的、能不能动 `SOUL.md`。
 struct Writer {
@@ -39,7 +39,7 @@ struct Writer {
     author: DocAuthor,
     session: Option<SessionId>,
     run: Option<RunId>,
-    /// 主人在场（终端，或主人发起的 Run）：能改 `SOUL.md` 与共享记忆。
+    /// 用户在场（终端，或用户发起的 Run）：能改 `SOUL.md` 与共享记忆。
     attended: bool,
 }
 
@@ -100,7 +100,7 @@ async fn agent_of(
             Ok((agent, None))
         }
         _ => Err(OperationError::invalid(
-            "session 与 run 要么都给（bot 在 Run 里调），要么都不给（主人在终端里调）",
+            "session 与 run 要么都给（bot 在 Run 里调），要么都不给（用户在终端里调）",
         )),
     }
 }
@@ -189,7 +189,7 @@ fn where_archive(shared: bool) -> String {
     }
 }
 
-/// 行操作改哪份：这个 bot 的，或共享的（要主人在场）。
+/// 行操作改哪份：这个 bot 的，或共享的（要用户在场）。
 fn target(state: &GatewayState, writer: &Writer, shared: bool) -> OperationResult<BotFiles> {
     if !shared {
         return Ok(state.bot_files(&writer.agent));
@@ -310,7 +310,7 @@ async fn edit_whole(
                 .write_soul(&text, None, writer.change("改身份说明"), now)
                 .await
                 .map_err(failure)?;
-            // 在一轮里改的由那一轮的记忆回执带出（`memory-changes`）；终端里主人直接改的，在主会话放一行回执。
+            // 在一轮里改的由那一轮的记忆回执带出（`memory-changes`）；终端里用户直接改的，在主会话放一行回执。
             let to = files.revision(SOUL);
             if writer.session.is_none() && to != from {
                 super::receipts::say_soul_changed(
@@ -376,7 +376,7 @@ pub(crate) async fn read(
 fn shared_listing(files: &BotFiles) -> String {
     let memory = files.read_memory();
     let mut out = format!(
-        "共享 {MEMORY}（关于主人，所有 bot 共用；第 {} 版，{} / {} 字节）：\n",
+        "共享 {MEMORY}（关于用户，所有 bot 共用；第 {} 版，{} / {} 字节）：\n",
         files.revision(MEMORY),
         memory.len(),
         files.memory_limit()

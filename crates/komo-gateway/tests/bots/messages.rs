@@ -1,4 +1,4 @@
-//! bot 之间发消息（`docs/redesign-bots.md` §3）与主人换事项负责人（§4）经 HTTP 往返。
+//! bot 之间发消息（`docs/redesign-bots.md` §3）与用户换事项负责人（§4）经 HTTP 往返。
 
 use komo_gateway::service::test_support::harness::Gw;
 use komo_kernel::durable::legacy_ids;
@@ -202,7 +202,7 @@ async fn a_question_wakes_the_other_bot_and_the_guards_refuse_with_reasons() {
     gate.release();
 }
 
-/// 主人在事项详情里换负责人：转给 bot 记一条 handoff（发件方是主人），转回主人清掉；存量事项都归主人。
+/// 用户在事项详情里换负责人：转给 bot 记一条 handoff（发件方是用户），转回用户清掉；存量事项都归用户。
 #[tokio::test]
 async fn the_owner_hands_an_item_to_a_bot_and_takes_it_back() {
     let home = Home::with_config(&config_toml(""));
@@ -251,6 +251,6 @@ async fn the_owner_hands_an_item_to_a_bot_and_takes_it_back() {
     assert_eq!(
         mail["messages"].as_array().unwrap().len(),
         1,
-        "转回主人不发消息：{mail}"
+        "转回用户不发消息：{mail}"
     );
 }

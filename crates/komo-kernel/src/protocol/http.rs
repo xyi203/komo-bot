@@ -741,7 +741,7 @@ pub struct ReconcileResponse {
     pub resumed: u32,
     /// 停成 `blocked` Intervention 的。
     pub blocked: u32,
-    /// 没主人的 `running` 回收成 `interrupted` 的。
+    /// 无主的 `running` 回收成 `interrupted` 的。
     pub reclaimed: u32,
     /// `closing → deleted` 推进的会话数。
     pub closed: u32,
@@ -1279,7 +1279,7 @@ pub struct MemoryRetainResponse {
 #[serde(deny_unknown_fields)]
 pub struct MemoryForgetRequest {
     pub fact: String,
-    /// 改共享记忆（「关于主人」）而不是这个 bot 的。
+    /// 改共享记忆（「关于用户」）而不是这个 bot 的。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shared: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1296,7 +1296,7 @@ pub struct MemoryForgetRequest {
 #[serde(deny_unknown_fields)]
 pub struct MemoryEditRequest {
     pub op: MemoryEditOp,
-    /// 改共享记忆（「关于主人」）：只有 `add` / `replace` / `apply`。
+    /// 改共享记忆（「关于用户」）：只有 `add` / `replace` / `apply`。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shared: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1339,7 +1339,7 @@ pub struct MemoryReadRequest {
     pub topic: Option<String>,
     #[serde(default)]
     pub archive: bool,
-    /// 读共享记忆（「关于主人」）。
+    /// 读共享记忆（「关于用户」）。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shared: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2246,7 +2246,7 @@ pub struct BotRow {
     pub next_automation_at: Option<Timestamp>,
 }
 
-/// `GET /v1/bots`：需要主人的在前（介入、提问），其余按最近活动。
+/// `GET /v1/bots`：需要用户的在前（介入、提问），其余按最近活动。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct BotListResponse {

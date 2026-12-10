@@ -3,7 +3,7 @@
 //! 降成每天最多一次，并在主对话里说一句。提出过建议就恢复。
 //!
 //! 状态在 bot 目录的 `memory/.look-around.json`（同 Tidy-up 的 `.tidy-up.json`），不改 bot.toml——
-//! 降频是运行时的刹车，不是改主人的配置。
+//! 降频是运行时的刹车，不是改用户的配置。
 
 use std::path::Path;
 use std::time::Duration;
@@ -133,7 +133,7 @@ async fn announce_throttle(state: &GatewayState, agent: &str, runs: u32) {
     }
 }
 
-/// 不调模型的指纹：事项、这个 bot 的 worker、主人建的定时、工作目录的 git 状态，再加上主人时区的
+/// 不调模型的指纹：事项、这个 bot 的 worker、用户建的定时、工作目录的 git 状态，再加上用户时区的
 /// 日期（闲置事项靠时间流逝才算出来，同一天没变化才跳过）。
 async fn fingerprint(state: &GatewayState, agent: &str, today: jiff::civil::Date) -> String {
     let mut parts: Vec<String> = vec![format!("date:{today}")];

@@ -1,5 +1,5 @@
 //! 无人值守的对外动作（`docs/confirm.md`、`docs/lean.md` 第二次修订 §2）：被点名的对外工具在无人
-//! 值守的 Run 里不执行，报错让模型先 `komo item ask`；主人答复（`item.answer`）唤醒的那一轮按有人
+//! 值守的 Run 里不执行，报错让模型先 `komo item ask`；用户答复（`item.answer`）唤醒的那一轮按有人
 //! 值守处理。没有确认卡、也不挂起等批准。
 
 use komo_kernel::durable::{InputState, SubmissionKind};
@@ -13,7 +13,7 @@ use crate::durable::error::TaskError;
 use crate::durable::runtime::TaskRuntime;
 
 /// 不是人打的字起的 Run。`cron.input` 是 gateway 的 kind，这里只认名字。别的 bot 发来的提问、交办与答复
-/// （`docs/redesign-bots.md` §3.3）起的轮次也不是主人说的。
+/// （`docs/redesign-bots.md` §3.3）起的轮次也不是用户说的。
 const UNATTENDED_INPUTS: [&str; 7] = [
     "cron.input",
     super::orchestration::automation::AUTOMATION_FIRE_ENTRY,
@@ -50,7 +50,7 @@ pub(super) async fn attended(env: &ToolEnv, rt: &TaskRuntime) -> Result<bool, Ta
     let Some(entry) = rt.entry(entry).await? else {
         return Ok(false);
     };
-    // 主人答复（`item.answer`）唤醒的 Run 有人值守，任务会话里提问、被答复唤醒的那一轮也算
+    // 用户答复（`item.answer`）唤醒的 Run 有人值守，任务会话里提问、被答复唤醒的那一轮也算
     // （`docs/lean.md` 第二次修订 §2）；其余只有对话会话里人打的字才算。
     if entry.kind == ITEM_ANSWER_ENTRY {
         return Ok(true);
@@ -61,7 +61,7 @@ pub(super) async fn attended(env: &ToolEnv, rt: &TaskRuntime) -> Result<bool, Ta
 /// 被点名的对外工具在无人值守的 Run 里不执行（`docs/lean.md` 第二次修订 §2）。
 pub(super) fn needs_owner(tool: &str) -> String {
     format!(
-        "{tool} 需要主人同意。先 komo item ask <item> --question \"…\" --option 同意 --option 不同意；\
+        "{tool} 需要用户同意。先 komo item ask <item> --question \"…\" --option 同意 --option 不同意；\
          答复会唤醒你，那一轮可以直接调用。"
     )
 }

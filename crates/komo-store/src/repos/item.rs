@@ -451,7 +451,7 @@ mod tests {
         );
     }
 
-    /// 负责人：存量（没写过）的读成主人（`None`）；只由 `set_assignee` 写，不升版，改内容不覆盖它；空串读成主人。
+    /// 负责人：存量（没写过）的读成用户（`None`）；只由 `set_assignee` 写，不升版，改内容不覆盖它；空串读成用户。
     #[tokio::test]
     async fn the_assignee_defaults_to_the_owner_and_survives_edits() {
         let (repo, _dir) = temp().await;

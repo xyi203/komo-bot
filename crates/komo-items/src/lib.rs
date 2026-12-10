@@ -268,7 +268,7 @@ mod props {
     }
 
     /// 反例（docs/invariants.md S-1）：小写化会改变字节长度（开尔文符号 K 3 字节 → k 1 字节），
-    /// 拿小写串里的下标去切原文，切到字符中间就 panic——记忆泵遮挡每一句主人原话时会走到这里。
+    /// 拿小写串里的下标去切原文，切到字符中间就 panic——记忆泵遮挡每一句用户原话时会走到这里。
     #[test]
     fn a_case_folding_that_changes_byte_length_does_not_panic() {
         for text in ["\u{212A}-----BEGIN KEY", "\u{130}\u{130}-----BEGIN KEY abc"] {

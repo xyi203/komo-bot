@@ -543,10 +543,10 @@ impl Default for CompactionConfig {
     }
 }
 
-/// `[owner]`：关于主人的设置（产品改版二期，`docs/redesign-bots.md` §9 第 1 条）。
+/// `[owner]`：关于用户的设置（产品改版二期，`docs/redesign-bots.md` §9 第 1 条）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OwnerConfig {
-    /// 主人时区（IANA 名，如 `Asia/Shanghai`）。主动看看的时刻、整理的「今天」与 journal 日期、
+    /// 用户时区（IANA 名，如 `Asia/Shanghai`）。主动看看的时刻、整理的「今天」与 journal 日期、
     /// 新建定时不给时区时的默认值都按它算；不写 = 取系统时区（容器里通常是 UTC）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timezone: Option<String>,
@@ -591,7 +591,7 @@ pub struct ConfigSnapshot {
     pub execution: ExecutionConfig,
     #[serde(default)]
     pub compaction: CompactionConfig,
-    /// `[owner]`：关于主人的设置（时区）。
+    /// `[owner]`：关于用户的设置（时区）。
     #[serde(default)]
     pub owner: OwnerConfig,
     pub paths: PathsConfig,

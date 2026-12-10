@@ -73,7 +73,7 @@ fn tool_results(llm: &FakeLlm) -> Vec<String> {
 #[tokio::test]
 async fn a_cron_run_is_refused_an_outward_mcp_call_and_told_to_ask_the_owner_first() {
     let (home, counter) = home_with_outward();
-    let llm = bump_then("那我先问主人");
+    let llm = bump_then("那我先问用户");
     let gw = home.start(Arc::clone(&llm)).await;
     let job = gw.add_job(daily()).await;
     gw.make_due(&job.id).await;
@@ -85,7 +85,7 @@ async fn a_cron_run_is_refused_an_outward_mcp_call_and_told_to_ask_the_owner_fir
     assert!(
         results
             .iter()
-            .any(|text| text.contains("mcp__demo__bump 需要主人同意")),
+            .any(|text| text.contains("mcp__demo__bump 需要用户同意")),
         "{results:?}"
     );
     assert!(

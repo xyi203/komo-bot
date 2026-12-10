@@ -1,5 +1,5 @@
 //! 用量聚合（`GET /v1/usage`，`docs/redesign-product.md` §2 第 2 点、§7）：按 bot、会话、天汇总
-//! 请求数与各项 token、缓存命中率。日子按主人时区（`[owner] timezone`）切。
+//! 请求数与各项 token、缓存命中率。日子按用户时区（`[owner] timezone`）切。
 //!
 //! **未知不是零**：provider 没报的缓存读 / 写不当 0。每一项带「报了的请求数」，一次都没报是 `None`，
 //! 界面显示「未知」；命中率只按报了缓存读的那些请求算。
@@ -42,7 +42,7 @@ pub struct UsageTotals {
     pub hit_rate: Option<f64>,
 }
 
-/// 一天（主人时区的日历日，`YYYY-MM-DD`）。没有请求的日子也列出来，全是 0。
+/// 一天（用户时区的日历日，`YYYY-MM-DD`）。没有请求的日子也列出来，全是 0。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct UsageDay {

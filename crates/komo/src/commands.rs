@@ -228,7 +228,7 @@ pub async fn intervention_answer(client: &KomoClient, handle: &str, verdict: &st
             &InterventionAnswerRequest {
                 verdict,
                 request_key: Some(RequestKeys::named("cli-answer", handle)),
-                // 在 Run 里带上身份，Gateway 据此拒绝：答复只能由主人给出。
+                // 在 Run 里带上身份，Gateway 据此拒绝：答复只能由用户给出。
                 session: env_value("KOMO_SESSION").map(SessionId::from_raw),
                 run: env_value("KOMO_RUN").map(RunId::from_raw),
             },
@@ -576,7 +576,7 @@ pub async fn doctor(home: &Path, reconcile: bool) -> Outcome {
         // 它看过了多少条，否则"没输出"和"没跑"分不开。
         let report = client.reconcile().await.map_err(failed)?;
         out.push_str(&format!(
-            "\n对账（{}）：看了 {} 条未完成 Run；{} 条继续，{} 条停在等人，{} 条没主人的 running 已回收；{} 个会话推进到 deleted，{} 个会话的内容已补齐回收",
+            "\n对账（{}）：看了 {} 条未完成 Run；{} 条继续，{} 条停在等人，{} 条无主的 running 已回收；{} 个会话推进到 deleted，{} 个会话的内容已补齐回收",
             render::stamp(report.finished_at),
             report.checked,
             report.resumed,

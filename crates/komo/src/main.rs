@@ -353,7 +353,7 @@ enum MemoryCommand {
         /// 那一行；省略就读 stdin。
         #[arg(allow_hyphen_values = true)]
         text: Option<String>,
-        /// 关于主人本人的（称呼、家人、所在地、通用偏好）：记进所有 bot 共用的共享记忆。
+        /// 关于用户本人的（称呼、家人、所在地、通用偏好）：记进所有 bot 共用的共享记忆。
         #[arg(long)]
         shared: bool,
         /// 到这天为止（YYYY-MM-DD）：过了自动移进 archive。
@@ -439,7 +439,7 @@ enum MemoryCommand {
 
 #[derive(Subcommand)]
 enum SoulCommand {
-    /// 整份换掉 SOUL.md（bot 的身份与做事方式）。只在主人要求时改；定时、监听唤醒的轮次不能改。
+    /// 整份换掉 SOUL.md（bot 的身份与做事方式）。只在用户要求时改；定时、监听唤醒的轮次不能改。
     /// 正文从参数或 stdin 来；从下一个会话起生效。
     Edit {
         /// 新的全文；省略就读 stdin。

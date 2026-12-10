@@ -7,7 +7,7 @@
 //! `instructions`（Profile 的身份指令）→ `base`（lean 环境描述，`docs/lean.md` §4.2）→
 //! `services`（脚本能调的外部服务，每个一行；中途变了由 `services_sync` 补提示，段本身不换）→
 //! `soul`（`{bot_dir}/SOUL.md` 的正文，只有主会话带，worker 没有）→
-//! `project`（`AGENTS.md` 等）→ `shared_memory`（共享记忆「关于主人」，所有 bot 共用）→
+//! `project`（`AGENTS.md` 等）→ `shared_memory`（共享记忆「关于用户」，所有 bot 共用）→
 //! `memory_file`（`{bot_dir}/MEMORY.md` 的正文，`docs/lean.md` §7.9）。
 //!
 //! 召回的记忆不在系统提示里：每个 Run 一条召回块追加在输入之后（`recall.rs`，`docs/memory.md`

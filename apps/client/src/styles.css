@@ -39,7 +39,6 @@
   --color-pill-bad-bg: #fdecea;
   --color-pill-bad-ink: #8a1c15;
   --color-wait-dot: #c98a12;
-  --color-memory-off: #a1a1a6;
   --color-focus: hsl(212 100% 48%);
 
   --radius-xs: 4px;
@@ -147,11 +146,6 @@
 @keyframes breathe {
   50% {
     opacity: 0.2;
-  }
-}
-@keyframes sheet-in-left {
-  from {
-    transform: translateX(-100%);
   }
 }
 @keyframes sheet-in-right {
@@ -442,9 +436,6 @@
 }
 
 /* 设置弹窗：居中出现（translate 居中，所以动画只动 opacity 与 scale/位移的增量） */
-@theme {
-  --animate-dialog-in: dialog-in 180ms var(--ease-out-expo);
-}
 @keyframes dialog-in {
   from {
     opacity: 0;

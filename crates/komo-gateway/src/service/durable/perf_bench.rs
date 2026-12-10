@@ -117,13 +117,27 @@ async fn perf_bench_read_paths() {
     eprintln!("  sessions: live {} all {}", records.len(), all.len());
 
     let agents = komo_kernel::test_support::snapshot_fixture().agent;
+    let search_cache = search::SearchCache::new(search::SEARCH_CACHE_BUDGET);
     for q in ["komo", "zzzqqqxx", "性能 优化"] {
         let terms = search::terms(q);
         let hits = timed(&format!("search {q:?} (live)"), || {
-            search::search_in(storage, &records, &terms, None, &agents)
+            search::search_in(storage, None, &records, &terms, None, &agents)
         })
         .await
         .unwrap();
+        let cached = timed(&format!("search {q:?} cached"), || {
+            search::search_in(
+                storage,
+                Some(&search_cache),
+                &records,
+                &terms,
+                None,
+                &agents,
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(hits, cached, "缓存与直读的结果要一样");
         eprintln!("  hits {}", hits.len());
     }
 
@@ -148,7 +162,9 @@ async fn perf_bench_read_paths() {
         n
     })
     .await;
-    let cache = crate::service::usage_report::UsageCache::default();
+    let cache = crate::service::usage_report::UsageCache::new(
+        crate::service::usage_report::USAGE_CACHE_BUDGET,
+    );
     timed("usage 7d cached (1st = fill)", || async {
         let mut n = 0;
         for record in &recent {

@@ -18,6 +18,7 @@ import { PanelLauncher, type PanelEntry } from "@/features/process/panel-launche
 import { ProcessPanel } from "@/features/process/process-panel";
 import { isArchived, isLive } from "@/features/sessions/model";
 import { sessionTitle } from "@/features/sessions/title";
+import { workerTitle } from "@/features/sessions/worker";
 import { useTraceUi } from "@/features/trace/state";
 import { formatUsd } from "@/lib/format";
 import { errorText } from "@/lib/errors";
@@ -60,17 +61,31 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   const { pending, send, retry, stop } = useSend(sessionId, events, view?.runs ?? new Map());
   const kids = useMemo(() => (sessions.data ?? []).filter((s) => s.kind === "task" && s.home === sessionId && isLive(s)), [sessions.data, sessionId]);
 
-  const name = bot ? bot.name : sessionTitle(summary);
+  // worker（bot 派出去干活的后台会话，kind = task；DESIGN.md「对话与 worker」）：顶栏标「worker · #短号」，带回到派它那段对话的链接，没有开场白
+  const worker = !bot && summary?.kind === "task";
+  const handle = summary?.task ?? sessionId.slice(-4);
+  const name = bot ? bot.name : worker ? workerTitle(summary?.title, handle) : sessionTitle(summary);
   // 别的会话（worker 等）的窄屏返回键回到派它的那个 bot；找不到就回 bot 列表
   const bots = useBots();
-  // 一个 bot 的支线对话（docs/redesign-product.md §4.1）没有 home：按对话列表行上的 `bot` 认它归谁
-  const chatOwner = useAllChats(!bot && !summary?.home).data?.chats.find((chat) => chat.id === sessionId)?.bot;
-  const parentBotRow = summary?.home
-    ? bots.data?.bots.find((candidate) => candidate.session === summary.home)
-    : chatOwner
-      ? bots.data?.bots.find((candidate) => candidate.id === chatOwner)
-      : undefined;
+  const home = summary?.home;
+  const homeBotRow = home ? bots.data?.bots.find((candidate) => candidate.session === home) : undefined;
+  // 一个 bot 的支线对话（docs/redesign-product.md §4.1）没有 home：按对话列表行上的 `bot` 认它归谁；支线派出的 worker 按派它的那段支线认
+  const allChats = useAllChats(!bot && !homeBotRow).data?.chats;
+  const homeChat = home ? allChats?.find((chat) => chat.id === home) : undefined;
+  const chatOwner = (home ? homeChat : allChats?.find((chat) => chat.id === sessionId))?.bot;
+  const parentBotRow = homeBotRow ?? (chatOwner ? bots.data?.bots.find((candidate) => candidate.id === chatOwner) : undefined);
   const parentBot = parentBotRow?.id;
+  const homeSummary = home ? sessions.data?.find((s) => s.session === home) : undefined;
+  const homeLabel = homeBotRow
+    ? m.sidebar_main_chat()
+    : homeChat
+      ? homeChat.title || m.chat_new()
+      : homeSummary?.kind === "task"
+        ? workerTitle(homeSummary.title, homeSummary.task)
+        : homeSummary
+          ? sessionTitle(homeSummary)
+          : m.worker_home_fallback();
+  const back = worker && home ? { session: homeBotRow ? undefined : home, bot: homeBotRow?.id, label: homeLabel } : undefined;
   const spentUsd = useMemo(() => {
     if (!events?.length) return summary?.cost?.run_usd;
     let total = 0;
@@ -211,10 +226,11 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
     <ConversationProvider value={conversation}>
       <ChatLayout
         name={name}
-        title={<BotHeader bot={panelBot} chat={main ? m.sidebar_main_chat() : name} main={main} />}
+        title={<BotHeader bot={panelBot} chat={main ? m.sidebar_main_chat() : name} main={main} worker={worker ? { handle, back } : undefined} />}
         model={<ModelChip main={main} bot={panelBot} />}
         backBot={bot ? undefined : parentBot}
-        hero={empty ? <SessionHero bot={panelBot} session={sessionId} /> : undefined}
+        backTo={back?.session}
+        hero={empty && !worker ? <SessionHero bot={panelBot} session={sessionId} /> : undefined}
         scroller={scroller}
         onScroll={(el) => {
           atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;

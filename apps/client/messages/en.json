@@ -1345,5 +1345,15 @@
   "goal_assignee": "Assignee",
   "goal_assignee_owner": "Me",
   "goal_assignee_hint": "Handing it to a bot sends it a handoff with this item and wakes it; taking it back does not.",
-  "goal_assignee_done": "Assignee changed to {name}"
+  "goal_assignee_done": "Assignee changed to {name}",
+  "worker_label": "worker",
+  "chat_label": "Chat",
+  "worker_untitled": "worker",
+  "worker_tone_done": "Returned",
+  "worker_header_tag": "worker · #{handle}",
+  "worker_back_to": "Back to “{title}”",
+  "worker_back": "Back to the chat that dispatched it",
+  "worker_home_fallback": "Dispatching chat",
+  "sidebar_workers": "Workers",
+  "bg_open_worker": "Open worker"
 }

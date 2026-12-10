@@ -37,4 +37,7 @@ export interface SessionSearchHit {
   matched_at: string;
   /** 最近几条命中的片段（`用户：…` / `助手：…`），新的在前。 */
   snippets: string[];
+  /** worker（`kind = task`）的短号与派它的会话；别的会话没有。 */
+  task?: string;
+  parent_session?: string;
 }

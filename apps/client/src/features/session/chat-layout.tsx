@@ -17,6 +17,7 @@ export function ChatLayout({
   title,
   model,
   backBot,
+  backTo,
   scroller,
   onScroll,
   aside,
@@ -33,6 +34,8 @@ export function ChatLayout({
   model?: ReactNode;
   /** 窄屏返回键回到哪个 bot 的会话；不给就回 bot 列表。 */
   backBot?: string;
+  /** 窄屏返回键回到哪段会话（worker 回派它的支线 / worker）；给了优先于 `backBot`。 */
+  backTo?: string;
   scroller?: RefObject<HTMLDivElement | null>;
   onScroll?: (el: HTMLDivElement) => void;
   aside?: ReactNode;
@@ -66,7 +69,11 @@ export function ChatLayout({
           const className =
             "hidden size-11 shrink-0 place-items-center rounded-full text-muted no-underline transition-colors active:bg-hover narrow:grid";
           const icon = <Icon name="left" className="size-5" />;
-          return backBot ? (
+          return backTo ? (
+            <Link to="/sessions/$sessionId" params={{ sessionId: backTo }} aria-label={m.worker_back()} title={m.worker_back()} className={className}>
+              {icon}
+            </Link>
+          ) : backBot ? (
             <Link to="/bots/$id" params={{ id: backBot }} aria-label={m.nav_back_bot()} title={m.nav_back_bot()} className={className}>
               {icon}
             </Link>

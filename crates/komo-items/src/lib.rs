@@ -57,7 +57,9 @@ pub fn redact_secrets(text: &str) -> String {
     if !looks_like_secret(text) {
         return text.to_string();
     }
-    let lower = text.to_lowercase();
+    // 只做 ASCII 小写：标记全是 ASCII，而完整的小写化会改变字节长度（开尔文符号 3 字节 → `k`
+    // 1 字节），拿它的下标切原文会切到字符中间。
+    let lower = text.to_ascii_lowercase();
     if let Some(at) = lower.find("-----begin") {
         // 私钥块：从起头到文本尾（块可能跨很多行，没必要找 END）。
         let head = redact_secrets(&text[..at]);
@@ -93,7 +95,11 @@ pub fn redact_secrets(text: &str) -> String {
             out.push_str(word);
         }
         out.push_str(spaces);
-        after_bearer = word_lower == "bearer";
+        // `Bearer` 可能粘在前一个词上：`"Bearer`、`Authorization:Bearer`、`(Bearer`。
+        after_bearer = word_lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .rfind(|part| !part.is_empty())
+            == Some("bearer");
         rest = tail;
     }
     out
@@ -187,5 +193,101 @@ mod tests {
             redact_secrets("key: -----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----");
         assert!(!masked.contains("abc"));
         assert!(masked.starts_with("key: "));
+    }
+}
+
+/// 凭证遮挡的不变量（docs/invariants.md S-1…S-3）：任意文本不 panic；不像凭证的原样返回；
+/// 遮过的再遮一次不变；遮完的每个词都不再带标记或长串；`Bearer` 后面那个词总被遮掉。
+#[cfg(test)]
+mod props {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn piece() -> impl Strategy<Value = String> {
+        prop_oneof![
+            4 => "[a-zA-Z0-9]{1,6}",
+            2 => "[ \n\t\u{3000}]",
+            1 => "[\"'(:={}]",
+            1 => "[a-zA-Z0-9]{32,40}",
+            1 => Just("sk-".to_string()),
+            1 => Just("Bearer ".to_string()),
+            1 => Just("-----BEGIN".to_string()),
+            1 => Just("password=".to_string()),
+            1 => Just("\u{212A}".to_string()),
+            1 => Just("\u{130}".to_string()),
+            1 => "[é中😀]",
+        ]
+    }
+
+    fn text() -> impl Strategy<Value = String> {
+        proptest::collection::vec(piece(), 0..16).prop_map(|pieces| pieces.concat())
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(4000))]
+
+        #[test]
+        fn redaction_is_total_idempotent_and_leaves_no_marked_word(text in text()) {
+            let once = redact_secrets(&text);
+            if !looks_like_secret(&text) {
+                prop_assert_eq!(&once, &text);
+            }
+            // 再遮一次不变——相邻的占位可能并成一个（`Bearer` 后面那个词本身就是两个占位），不算变化。
+            let squash = |text: &str| {
+                let double = format!("{REDACTED}{REDACTED}");
+                let mut text = text.to_string();
+                while text.contains(&double) {
+                    text = text.replace(&double, REDACTED);
+                }
+                text
+            };
+            prop_assert_eq!(squash(&redact_secrets(&once)), squash(&once), "遮过的再遮一次不变");
+            prop_assert!(!once.to_lowercase().contains("-----begin"));
+            for word in once.split(char::is_whitespace) {
+                let lower = word.to_lowercase();
+                for marker in SECRET_MARKERS.iter().filter(|m| !m.starts_with("bearer")) {
+                    prop_assert!(!lower.contains(marker), "{:?} 里还留着 {:?}", word, marker);
+                }
+                prop_assert!(
+                    !word.split(|c: char| !c.is_ascii_alphanumeric()).any(is_opaque_token),
+                    "{:?} 是长串", word
+                );
+            }
+        }
+
+        #[test]
+        fn the_word_after_bearer_is_always_redacted(
+            // 前面可以粘着别的词，但要用标点隔开：`aBearer` 是另一个词。
+            before in "([\"'(:={ ]{0,2}[a-zA-Z]{0,6}[\":({ ])?",
+            token in "[a-z0-9]{3,10}",
+        ) {
+            let text = format!("{before}Bearer {token}");
+            prop_assert!(!redact_secrets(&text).contains(&token), "{:?}", text);
+        }
+    }
+
+    /// 反例（docs/invariants.md S-1）：小写化会改变字节长度（开尔文符号 K 3 字节 → k 1 字节），
+    /// 拿小写串里的下标去切原文，切到字符中间就 panic——记忆泵遮挡每一句主人原话时会走到这里。
+    #[test]
+    fn a_case_folding_that_changes_byte_length_does_not_panic() {
+        for text in ["\u{212A}-----BEGIN KEY", "\u{130}\u{130}-----BEGIN KEY abc"] {
+            let out = redact_secrets(text);
+            assert!(out.ends_with(REDACTED), "{out:?}");
+            assert!(!out.contains("KEY"), "{out:?}");
+        }
+    }
+
+    /// 反例（docs/invariants.md S-2）：`Bearer` 粘在前一个词上（JSON 头、`Authorization:Bearer`）
+    /// 时后面的令牌原样交给外部的记忆服务。
+    #[test]
+    fn a_token_after_a_glued_bearer_is_redacted() {
+        for text in [
+            "\"Authorization\": \"Bearer abc123\"",
+            "Authorization:Bearer abc123",
+            "(Bearer abc123)",
+        ] {
+            assert!(!redact_secrets(text).contains("abc123"), "{text}");
+        }
     }
 }

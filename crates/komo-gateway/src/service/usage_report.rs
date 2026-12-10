@@ -31,8 +31,10 @@ pub(crate) struct Acc {
     reasoning: Option<u64>,
     cache_read: u64,
     cache_read_reported: u64,
-    /// 报了缓存读的那些请求的输入（命中率的分母）。
+    /// 报了缓存读、也报了输入的那些请求的输入（命中率的分母）。
     cache_read_input: u64,
+    /// 同一批请求的缓存读（命中率的分子）：没报输入的那条不进来，否则分子有、分母没有。
+    cache_read_hit: u64,
     cache_write: u64,
     cache_write_reported: u64,
 }
@@ -42,8 +44,8 @@ impl Acc {
     pub(crate) fn add_usage(&mut self, usage: Option<&Value>) {
         let read = |key: &str| usage.and_then(|u| u.get(key)).and_then(Value::as_u64);
         self.requests += 1;
-        let input = read("input").unwrap_or(0);
-        self.input += input;
+        let input = read("input");
+        self.input += input.unwrap_or(0);
         self.output += read("output").unwrap_or(0);
         if let Some(reasoning) = read("reasoning") {
             self.reasoning = Some(self.reasoning.unwrap_or(0) + reasoning);
@@ -51,7 +53,10 @@ impl Acc {
         if let Some(cached) = read("cacheRead") {
             self.cache_read += cached;
             self.cache_read_reported += 1;
-            self.cache_read_input += input;
+            if let Some(input) = input {
+                self.cache_read_input += input;
+                self.cache_read_hit += cached;
+            }
         }
         if let Some(written) = read("cacheWrite") {
             self.cache_write += written;
@@ -69,6 +74,7 @@ impl Acc {
         self.cache_read += other.cache_read;
         self.cache_read_reported += other.cache_read_reported;
         self.cache_read_input += other.cache_read_input;
+        self.cache_read_hit += other.cache_read_hit;
         self.cache_write += other.cache_write;
         self.cache_write_reported += other.cache_write_reported;
     }
@@ -84,7 +90,7 @@ impl Acc {
             cache_write: (self.cache_write_reported > 0).then_some(self.cache_write),
             cache_write_reported: self.cache_write_reported,
             hit_rate: (self.cache_read_input > 0)
-                .then(|| self.cache_read as f64 / self.cache_read_input as f64),
+                .then(|| self.cache_read_hit as f64 / self.cache_read_input as f64),
         }
     }
 }
@@ -486,5 +492,98 @@ mod tests {
         let totals = acc.totals();
         assert_eq!(totals.cache_write, Some(0));
         assert_eq!(totals.hit_rate, Some(0.0));
+    }
+}
+
+/// 用量累加的不变量（docs/invariants.md U-1…U-3）：按任意切分先各自累加再合并，等于一口气累加；
+/// 报了的请求数不超过请求数，一次都没报的项是未知（\`None\`）不是 0；每条请求的缓存读不超过它的
+/// 输入时，命中率落在 [0, 1]。
+#[cfg(test)]
+mod props {
+    use proptest::prelude::*;
+    use serde_json::{Map, Value, json};
+
+    use super::*;
+
+    /// 一条 assistant 消息的 \`extra.usage\`：每项都可能没报；报了的缓存读不超过同一条的输入。
+    fn usage() -> impl Strategy<Value = Option<Value>> {
+        let one = (
+            proptest::option::of(0u64..100_000),
+            proptest::option::of(0u64..10_000),
+            proptest::option::of(0u64..10_000),
+            proptest::option::of(0u64..=100),
+            proptest::option::of(0u64..10_000),
+        )
+            .prop_map(|(input, output, reasoning, cache_percent, cache_write)| {
+                let mut out = Map::new();
+                for (key, value) in [
+                    ("input", input),
+                    ("output", output),
+                    ("reasoning", reasoning),
+                    (
+                        "cacheRead",
+                        cache_percent.map(|p| input.unwrap_or(0) * p / 100),
+                    ),
+                    ("cacheWrite", cache_write),
+                ] {
+                    if let Some(value) = value {
+                        out.insert(key.into(), json!(value));
+                    }
+                }
+                Value::Object(out)
+            });
+        proptest::option::of(one)
+    }
+
+    fn sum(usages: &[Option<Value>]) -> Acc {
+        let mut acc = Acc::default();
+        for usage in usages {
+            acc.add_usage(usage.as_ref());
+        }
+        acc
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(2000))]
+
+        #[test]
+        fn merging_partial_sums_is_the_same_as_summing_once(
+            usages in proptest::collection::vec(usage(), 0..20),
+            cut in 0usize..20,
+        ) {
+            let cut = cut.min(usages.len());
+            let mut merged = sum(&usages[..cut]);
+            merged.merge(&sum(&usages[cut..]));
+            prop_assert_eq!(&merged, &sum(&usages));
+        }
+
+        #[test]
+        fn unknown_is_not_zero_and_the_hit_rate_is_a_rate(
+            usages in proptest::collection::vec(usage(), 0..20),
+        ) {
+            let totals = sum(&usages).totals();
+            prop_assert_eq!(totals.requests, usages.len() as u64);
+            prop_assert!(totals.cache_read_reported <= totals.requests);
+            prop_assert!(totals.cache_write_reported <= totals.requests);
+            let reported = |key: &str| usages.iter().flatten().any(|u| u.get(key).is_some());
+            prop_assert_eq!(totals.cache_read.is_some(), reported("cacheRead"));
+            prop_assert_eq!(totals.cache_write.is_some(), reported("cacheWrite"));
+            prop_assert_eq!(totals.reasoning.is_some(), reported("reasoning"));
+            if let Some(rate) = totals.hit_rate {
+                prop_assert!((0.0..=1.0).contains(&rate), "命中率 {}", rate);
+            }
+        }
+    }
+
+    /// 反例（docs/invariants.md U-3）：报了缓存读、没报输入的那条请求，缓存读进了命中率的分子，
+    /// 分母却记 0，于是命中率可以大于 1。
+    #[test]
+    fn a_cache_read_without_its_input_does_not_inflate_the_hit_rate() {
+        let mut acc = Acc::default();
+        acc.add_usage(Some(&json!({ "cacheRead": 900 })));
+        acc.add_usage(Some(&json!({ "input": 100, "cacheRead": 50 })));
+        let rate = acc.totals().hit_rate.unwrap();
+        assert!(rate <= 1.0, "命中率 {rate}");
+        assert_eq!(acc.totals().cache_read, Some(950), "缓存读的合计照旧");
     }
 }

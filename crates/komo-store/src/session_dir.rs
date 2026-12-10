@@ -134,3 +134,35 @@ mod tests {
         assert!(paths.root().is_dir());
     }
 }
+
+/// 引用不越界（docs/invariants.md F-2）：任意引用串，解析成功就一定在 Session 目录下、不含 `..`；
+/// 只由普通段和 `.` 组成的引用一定解析成功。
+#[cfg(test)]
+mod props {
+    use std::path::Component;
+
+    use proptest::prelude::*;
+
+    use super::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(4000))]
+
+        #[test]
+        fn a_reference_never_escapes_the_session_directory(
+            relative in "(/|\\.\\.|\\.|a|b|//|\\\\|~|:){0,8}",
+        ) {
+            let paths = SessionPaths::at("/data/sessions/s1");
+            match paths.resolve(&relative) {
+                Ok(path) => {
+                    prop_assert!(path.starts_with("/data/sessions/s1"), "{:?}", path);
+                    prop_assert!(path.components().all(|c| c != Component::ParentDir));
+                }
+                Err(_) => prop_assert!(
+                    relative.starts_with('/')
+                        || Path::new(&relative).components().any(|c| c == Component::ParentDir)
+                ),
+            }
+        }
+    }
+}

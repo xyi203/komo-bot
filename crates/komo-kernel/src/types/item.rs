@@ -1302,3 +1302,164 @@ mod tests {
         assert_eq!(back, item);
     }
 }
+
+/// 不变量（docs/invariants.md「事项」）：随机操作序列对 [`transition`] 施加，每一步之后检查
+/// 种类与状态相容、`waiting_for` 只在 `waiting` 上、`closed_at` 与结案同进退、触发器不重、
+/// 结案后只能重开、revision 每次变更恰好 +1、什么都没变不升版。
+#[cfg(test)]
+mod props {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn trigger() -> impl Strategy<Value = ItemTrigger> {
+        prop_oneof![
+            (0u8..3).prop_map(|n| ItemTrigger::cron(CronJobId::from_raw(format!("job-{n}")))),
+            (0u8..3).prop_map(|n| ItemTrigger::Task {
+                handle: format!("h{n}")
+            }),
+            Just(ItemTrigger::Task {
+                handle: "bad handle".into()
+            }),
+            (0u8..2).prop_map(|n| ItemTrigger::Wake {
+                session: SessionId::from_raw("s-1"),
+                wake: format!("w{n}"),
+            }),
+        ]
+    }
+
+    fn text() -> impl Strategy<Value = String> {
+        prop_oneof![Just("a".to_string()), Just("b".to_string())]
+    }
+
+    fn change() -> impl Strategy<Value = ItemChange> {
+        prop_oneof![
+            proptest::option::of(text()).prop_map(ItemChange::Next),
+            (text(), proptest::option::of(trigger()))
+                .prop_map(|(waiting_for, wake)| ItemChange::Wait { waiting_for, wake }),
+            proptest::option::of(text()).prop_map(|next| ItemChange::Resume { next }),
+            Just(ItemChange::Park),
+            Just(ItemChange::Done),
+            Just(ItemChange::Drop),
+            Just(ItemChange::Retire),
+            Just(ItemChange::Reopen),
+            (
+                proptest::option::of(text()),
+                proptest::option::of(proptest::option::of(Just(jiff::civil::date(2026, 12, 1)))),
+                proptest::option::of(proptest::option::of(text())),
+                proptest::option::of(text()),
+                proptest::option::of(proptest::option::of(text())),
+            )
+                .prop_map(|(title, due, standard, done_means, description)| {
+                    ItemChange::Edit {
+                        title,
+                        due,
+                        standard,
+                        done_means,
+                        description,
+                    }
+                }),
+            trigger().prop_map(ItemChange::Link),
+            trigger().prop_map(ItemChange::Unlink),
+        ]
+    }
+
+    fn check(item: &Item) {
+        match item.kind {
+            ItemKind::Goal => {
+                assert_ne!(item.state, ItemState::Retired, "{item:?}");
+                assert!(item.standard.is_none(), "目标不带标准：{item:?}");
+            }
+            ItemKind::Area => {
+                assert!(
+                    matches!(item.state, ItemState::Active | ItemState::Retired),
+                    "{item:?}"
+                );
+                assert!(
+                    item.due.is_none() && item.next.is_none() && item.done_means.is_none(),
+                    "领域不带目标的字段：{item:?}"
+                );
+            }
+        }
+        assert_eq!(
+            item.state == ItemState::Waiting,
+            item.waiting_for.is_some(),
+            "waiting_for 只在 waiting 上：{item:?}"
+        );
+        assert_eq!(
+            item.state.is_closed(),
+            item.closed_at.is_some(),
+            "closed_at 与结案同进退：{item:?}"
+        );
+        let unique: std::collections::BTreeSet<String> =
+            item.triggers.iter().map(ToString::to_string).collect();
+        assert_eq!(unique.len(), item.triggers.len(), "触发器不重：{item:?}");
+        for trigger in &item.triggers {
+            assert!(
+                trigger.check_shape().is_ok(),
+                "挂上的触发器形状合格：{trigger:?}"
+            );
+        }
+    }
+
+    fn new_item(area: bool) -> NewItem {
+        if area {
+            NewItem {
+                kind: ItemKind::Area,
+                title: "t".into(),
+                next: None,
+                due: None,
+                standard: Some("s".into()),
+                done_means: None,
+            }
+        } else {
+            NewItem {
+                kind: ItemKind::Goal,
+                title: "t".into(),
+                next: Some("n".into()),
+                due: None,
+                standard: None,
+                done_means: Some("d".into()),
+            }
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(2000))]
+
+        #[test]
+        fn random_change_sequences_keep_every_item_invariant(
+            area in any::<bool>(),
+            changes in proptest::collection::vec(change(), 0..24),
+        ) {
+            let t0 = Timestamp::constant(1793260800, 0);
+            let mut item = new_item(area).build(ItemId::from_raw("g-1"), t0).unwrap();
+            check(&item);
+            for (step, change) in changes.iter().enumerate() {
+                let now = t0 + jiff::SignedDuration::from_secs(60 * (step as i64 + 1));
+                let was_closed = item.state.is_closed();
+                if let Ok(Some(next)) = transition(&item, change, now) {
+                    prop_assert_ne!(&next, &item);
+                    prop_assert_eq!(next.revision, item.revision + 1);
+                    prop_assert_eq!(next.updated_at, now);
+                    prop_assert_eq!(&next.id, &item.id);
+                    prop_assert_eq!(next.kind, item.kind);
+                    prop_assert_eq!(next.created_at, item.created_at);
+                    prop_assert_eq!(&next.evidence, &item.evidence);
+                    if was_closed {
+                        prop_assert!(
+                            matches!(change, ItemChange::Reopen),
+                            "结案后只能重开：{:?}",
+                            change
+                        );
+                    }
+                    if was_closed == next.state.is_closed() {
+                        prop_assert_eq!(next.closed_at, item.closed_at, "没跨结案线 closed_at 不动");
+                    }
+                    check(&next);
+                    item = next;
+                }
+            }
+        }
+    }
+}

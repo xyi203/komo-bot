@@ -394,3 +394,67 @@ mod tests {
         assert!(decoder.has_trailing_bytes());
     }
 }
+
+/// 解码与网络分段无关（docs/invariants.md D-1）：同一串字节任意切开喂进去，吐出的帧和剩下的
+/// 尾巴都与一口气喂进去相同。
+#[cfg(test)]
+mod props {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    /// 由 SSE 碎片拼成的字节流：换行、回车、字段、汉字、坏字节（0xFF）、半个汉字。
+    fn stream() -> impl Strategy<Value = Vec<u8>> {
+        let pieces: Vec<&'static [u8]> = vec![
+            b"\n",
+            b"\r\n",
+            b"\r",
+            b"data: ",
+            b"data:x",
+            b"event: e",
+            b"id: 7",
+            b": ping",
+            "好".as_bytes(),
+            b"\xff",
+            b"\xe5\xa5",
+            b"{\"a\":1}",
+            b" ",
+        ];
+        proptest::collection::vec(proptest::sample::select(pieces), 0..40)
+            .prop_map(|parts| parts.concat())
+    }
+
+    /// 在任意位置切开。
+    fn split(bytes: &[u8], mut cuts: Vec<usize>) -> Vec<&[u8]> {
+        cuts.iter_mut().for_each(|cut| *cut %= bytes.len() + 1);
+        cuts.sort_unstable();
+        let mut out = Vec::new();
+        let mut from = 0;
+        for cut in cuts {
+            out.push(&bytes[from..cut]);
+            from = cut;
+        }
+        out.push(&bytes[from..]);
+        out
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(2000))]
+
+        #[test]
+        fn any_chunking_decodes_the_same_frames(
+            bytes in stream(),
+            cuts in proptest::collection::vec(any::<usize>(), 0..8),
+        ) {
+            let mut whole = SseDecoder::new();
+            let expected = whole.push(&bytes);
+            let mut chunked = SseDecoder::new();
+            let mut frames = Vec::new();
+            for chunk in split(&bytes, cuts) {
+                frames.extend(chunked.push(chunk));
+            }
+            prop_assert_eq!(frames, expected);
+            prop_assert_eq!(chunked.has_trailing_bytes(), whole.has_trailing_bytes());
+        }
+    }
+}

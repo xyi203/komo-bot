@@ -98,8 +98,9 @@ flate2 = { version = "1", default-features = false, features = [
 ] }
 tar = "0.4"
 
-# 仅 dev-dependencies：历史修复的属性测试（docs/regression-properties.md）。关掉默认特性里的
-# fork / timeout（rusty-fork、wait-timeout），不进任何产物。
+# 仅 dev-dependencies：历史修复的属性测试（docs/regression-properties.md）与不变量的随机化验证
+# （docs/invariants.md）。关掉默认特性里的 fork / timeout（rusty-fork、wait-timeout），不进任何产物；
+# std 带进 regex 字符串策略。
 proptest = { version = "1", default-features = false, features = ["std"] }
 
 # §13.4：komo-llm 里按模式匹配报错文本用的 ripgrep 拆出来的库。默认特性集是空的

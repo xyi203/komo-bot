@@ -53,7 +53,7 @@ test-support = [
 
 
 [dev-dependencies]
-# 历史修复的属性测试（docs/regression-properties.md）。
+# 历史修复的属性测试（docs/regression-properties.md）与不变量（docs/invariants.md）。
 proptest = { workspace = true }
 # 自依赖：只给 test / bench 目标打开 `test-support`，`cargo test -p komo-gateway` 因此
 # 不必带 `--features`，而 `cargo build` 仍然看不到注入口。

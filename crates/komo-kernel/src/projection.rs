@@ -1071,3 +1071,132 @@ mod tests {
         assert_eq!(select(small.clone(), true), small.full);
     }
 }
+
+/// 不变量（docs/invariants.md「工具结果的模型视图」）：任意正文（多字节字符、长短行混排）、
+/// 任意预算下投影不 panic、确定；放得下就逐字给全文；放不下时头是正文前缀、尾是后缀，
+/// 默认预算下整份视图不超过 30 KiB；decayed 视图总比 full 短至少 [`MIN_DECAY_SAVING_BYTES`]。
+#[cfg(test)]
+mod invariants {
+    use proptest::prelude::*;
+
+    use super::*;
+    use crate::types::digest::ContentHash;
+
+    fn reference(path: &str, size: u64) -> ContentRef {
+        ContentRef {
+            path: path.into(),
+            size,
+            hash: ContentHash::of_str(path),
+            pointer: None,
+        }
+    }
+
+    fn line() -> impl Strategy<Value = String> {
+        prop_oneof![
+            8 => "[a-z é中😀]{0,12}",
+            1 => "[a-z中]{0,1500}",
+        ]
+    }
+
+    fn body() -> impl Strategy<Value = String> {
+        prop_oneof![
+            proptest::collection::vec(line(), 0..40).prop_map(|lines| lines.join("\n")),
+            (
+                proptest::collection::vec("[a-z中]{0,3}", 0..2600),
+                any::<bool>()
+            )
+                .prop_map(|(lines, trailing)| {
+                    let mut text = lines.join("\n");
+                    if trailing {
+                        text.push('\n');
+                    }
+                    text
+                }),
+        ]
+    }
+
+    fn render(text: &str, budget: usize, decay: Option<DecayPolicy>) -> Projected {
+        let output = OutputRef(reference("tool-output/r/c/1/output.json", 64));
+        let stdout = reference("tool-output/r/c/1/stdout.txt", text.len() as u64 + 10);
+        let facts = ToolResultFacts {
+            tool: "bash",
+            status: ToolResultStatus::Completed,
+            elapsed_ms: 1_240,
+            text: Some(text),
+            output: &output,
+            stdout: Some(&stdout),
+            stderr: None,
+            artifacts: &[],
+            images: &[],
+            session_root: None,
+        };
+        project_views(
+            &facts,
+            &ProjectionContext {
+                model_result_bytes: budget,
+                decay,
+            },
+        )
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn the_full_view_is_deterministic_bounded_and_honest(
+            text in body(),
+            budget in prop_oneof![Just(DEFAULT_MODEL_RESULT_BYTES), 2048usize..64 * 1024],
+        ) {
+            let once = render(&text, budget, None);
+            prop_assert_eq!(&once, &render(&text, budget, None));
+            let limit = budget.min(DEFAULT_MODEL_RESULT_BYTES);
+            let full = &once.full;
+            let header_len = full.find('\n').unwrap() + 1;
+            let room = limit.saturating_sub(header_len);
+            let fits = text.len() <= room && text.lines().count() <= MODEL_RESULT_LINES;
+            if fits {
+                prop_assert!(full[header_len..].starts_with(text.as_str()), "放得下就逐字给全文");
+            } else {
+                prop_assert!(full.contains("中间省略"), "裁剪必须写在正文里");
+                prop_assert!(full.len() <= limit, "视图 {} 字节，上限 {}", full.len(), limit);
+            }
+        }
+
+        #[test]
+        fn the_decayed_view_is_shorter_and_cut_from_the_facts(
+            text in proptest::collection::vec(line(), 0..60).prop_map(|lines| lines.join("\n")),
+            head in 0usize..4096,
+            tail in 0usize..4096,
+            threshold in 0usize..8192,
+        ) {
+            let policy = DecayPolicy { threshold_bytes: threshold, full_sends: 1, head_bytes: head, tail_bytes: tail };
+            let views = render(&text, DEFAULT_MODEL_RESULT_BYTES, Some(policy));
+            if let Some(decayed) = &views.decayed {
+                prop_assert!(decayed.len() + MIN_DECAY_SAVING_BYTES <= views.full.len());
+                prop_assert!(views.full.len() > threshold);
+            }
+            let cut = excerpt(&text, head, tail);
+            prop_assert!(text.starts_with(cut.head));
+            prop_assert!(text.ends_with(cut.tail));
+            prop_assert_eq!(
+                cut.head.len() as u64 + cut.omitted + cut.tail.len() as u64,
+                text.len() as u64
+            );
+        }
+    }
+
+    /// 反例（docs/invariants.md P-2，未修：改它会改变之后落的模型视图）：`push_middle_cut` 的注释说
+    /// 头尾各受行数上限的一半约束「所以不会超过行数上限」，但抬头、省略说明与「完整输出」三行
+    /// 另算，短行很多的正文投影出来是 2003 行。
+    #[test]
+    #[ignore = "反例：视图行数可超过 MODEL_RESULT_LINES，见 docs/invariants.md"]
+    fn many_short_lines_stay_within_the_line_limit() {
+        let text = "x\n".repeat(5000);
+        let full = render(&text, DEFAULT_MODEL_RESULT_BYTES, None).full;
+        assert!(
+            full.lines().count() <= MODEL_RESULT_LINES,
+            "{} 行",
+            full.lines().count()
+        );
+    }
+}

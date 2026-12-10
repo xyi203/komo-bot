@@ -20,6 +20,8 @@ use super::sse::SseDecoder;
 use super::transport::{HttpRequest, HttpTransport, TransportError};
 use super::wire;
 
+#[cfg(test)]
+mod props;
 mod stateless;
 
 pub struct ChatCompletionsLlm {

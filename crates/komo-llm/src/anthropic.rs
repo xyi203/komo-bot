@@ -35,6 +35,8 @@ use super::sse::SseDecoder;
 use super::transport::{HttpRequest, HttpTransport, TransportError};
 use super::wire;
 
+#[cfg(test)]
+mod props;
 mod stateless;
 
 pub(super) const ANTHROPIC_VERSION_HEADER: &str = "anthropic-version";

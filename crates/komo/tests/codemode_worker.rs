@@ -150,15 +150,24 @@ async fn discovery_works_in_the_real_worker() {
             ScriptTool {
                 name: "mcp__dev__search".into(),
                 description: "搜索代码仓库".into(),
-                parameters: json!({}),
-                namespace: None,
+                parameters: json!({
+                    "type": "object",
+                    "properties": { "query": { "type": "string", "description": "要找的内容" } },
+                    "required": ["query"]
+                }),
+                namespace: Some("mcp__dev".into()),
             },
         ],
-        namespaces: vec![],
+        namespaces: vec![komo_kernel::types::tool::ToolNamespace {
+            name: "mcp__dev".into(),
+            server: "dev".into(),
+            description: Some("开发仓库".into()),
+            instructions: None,
+        }],
     };
     let outcome = Worker::exe(exe())
         .run(
-            "text(searchTools('搜索').map((t) => t.name));",
+            "text(searchTools('搜索').map((t) => t.name)); text(await api('dev'));",
             &names(&["read", "mcp__dev__search"]),
             &catalog,
             Duration::from_secs(30),
@@ -169,6 +178,11 @@ async fn discovery_works_in_the_real_worker() {
     assert_eq!(
         serde_json::from_str::<Vec<String>>(&outcome.outputs[0]).unwrap(),
         ["mcp__dev__search"]
+    );
+    // api() 在固化进 Snapshot 的前置脚本里，真 worker 进程里照样有。
+    assert_eq!(
+        outcome.outputs[1],
+        "// mcp__dev：开发仓库，1 个工具\n/** 搜索代码仓库 */\ntools.mcp__dev__search(args: {\n  /** 要找的内容 */\n  query: string;\n})"
     );
 }
 

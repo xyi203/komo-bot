@@ -19,7 +19,9 @@ use komo_kernel::protocol::config::ConfigSnapshot;
 use komo_kernel::traits::{OutputWriter, Tool, ToolOutputStore};
 use komo_kernel::types::plan::ExecutionPlan;
 use komo_kernel::types::surface::AgentSurface;
-use komo_kernel::types::tool::{ToolContext, ToolDefinition, ToolError, ToolExposure, ToolOutput};
+use komo_kernel::types::tool::{
+    ToolContext, ToolDefinition, ToolError, ToolExposure, ToolNamespace, ToolOutput,
+};
 use komo_runtime::durable::harness::{HookError, ToolSet};
 
 use super::env;
@@ -81,6 +83,23 @@ pub(crate) fn surface_for(
         catalog,
         &crate::bot_files::bot_dir_of(&config, &resolved.agent_id).join("bot.toml"),
     )
+}
+
+/// 这个 conversation 此刻能调的外部服务：能力面里、执行器此刻装着的工具所属的组（一台 MCP 服务器
+/// 一个），按名字排、去重。系统提示的 `services` 段与会话中途的服务变更提示都用它，两边口径一致。
+/// 撤掉 / 还没连上的服务器不算（桩没有组）。
+pub(crate) fn services(state: &GatewayState, resolved: &Resolved) -> Vec<ToolNamespace> {
+    let executor = &state.tool_executor;
+    let present = executor.tools();
+    let catalog: Vec<String> = present.keys().cloned().collect();
+    let surface = surface_for(state, resolved, &catalog);
+    let mut found: BTreeMap<String, ToolNamespace> = BTreeMap::new();
+    for name in surface.names() {
+        if let Some(namespace) = present.get(name).and_then(|tool| tool.namespace()) {
+            found.entry(namespace.name.clone()).or_insert(namespace);
+        }
+    }
+    found.into_values().collect()
 }
 
 /// 组 `ToolSet`：能力面、工具实现（含桩）与执行环境。

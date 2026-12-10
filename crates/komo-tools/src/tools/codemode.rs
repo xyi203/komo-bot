@@ -54,26 +54,19 @@ impl Tool for CodemodeTool {
                           const [a, b] = await Promise.all([read(\"src/a.rs\"), read(\"src/b.rs\")]);\n\
                           const r = await $`wc -l ${\"src/a.rs\"} ${\"src/b.rs\"}`;\n\
                           text(r.text);\n\
-                          脚本跑在纯内存 djs（现代严格模式 JS + TypeScript 类型擦除）沙箱里：引擎内没有文件、网络、\
-                          子进程或环境变量，这些都经下面的入口。\n\
-                          - $`命令`：跑 shell（bash），含 komo …；`${}` 插进去的值自动按 shell 单词转义。返回 \
-                          { status, text, result }，非零退出正常返回 status='failed' 与 result.exit_code，不抛错。\n\
-                          - read(path)：读文件，能看图；edit({ path, edits: [{ match_text, replace_text }] })：改文件。\
-                          没有单独的搜索与写文件入口：搜索用 $`rg …`，新建或整体覆盖文件用 shell；同一文件改多处用一次 edit。\n\
-                          - tools.<服务>.*：已接入的外部服务；先 searchTools(query) 找，再 describeTool(name) 看参数。\
-                          参数传单个对象，返回 { status, text, result }；先检查 status。\
-                          MCP 的 result 是原生 CallToolResult，业务数据可能在 structuredContent，\
-                          或需 JSON.parse(content 中的 text)；不要猜外层有 data。\
-                          工具名里的 - 写成 _；写错名字立即抛带候选提示的 ToolError。\n\
-                          - 并发：直接用 Promise.all / Promise.allSettled。\n\
-                          - text(value)：加一段输出（非字符串自动 JSON 缩进 2 格）；也可直接顶层 return 值。\
-                          console.log(...) 附在输出末尾。\n\
-                          - ToolError：工具调用失败或被拒时抛出的 Error 子类。\n\
-                          - timeout_s：默认 120 秒，上限 home 会话 600 秒、worker 会话 7200 秒。到点杀掉在跑的命令并返回已有输出，\
-                          不会自动转后台；要跑更久用 komo monitor start --on-exit 或交给 worker。\n\
-                          脚本不会在 Gateway 重启后重放：被打断时只告诉你已执行了哪些子调用。\n\
-                          工具发现：ALL_TOOLS（[{name, description}]）、searchTools(query, limit=8, namespace=null)、\
-                          describeTool(name)、describeNamespace(name)。"
+                          脚本跑在纯内存 djs（严格模式 JS + TS 类型擦除）沙箱里，没有文件、网络、子进程、环境变量，都经下面的入口：\n\
+                          - $`命令`：跑 bash（含 komo …），${} 插值自动按 shell 单词转义。返回 { status, text, result }；\
+                          非零退出也正常返回 status='failed' 与 result.exit_code，不抛错。\n\
+                          - read(path) 读文件，能看图；edit({ path, edits: [{ match_text, replace_text }] }) 改文件，同一文件多处一次改完。\
+                          搜索用 $`rg …`，新建或整体覆盖文件用 shell。\n\
+                          - tools.<名字>(args)：外部服务，先 await api(\"服务名或要找的功能\") 查签名。参数是单个对象，\
+                          返回 { status, text, result }，先查 status；MCP 的 result 是原生 CallToolResult，数据在 structuredContent \
+                          或 JSON.parse(content 里的 text)，外层没有 data。名字里的 - 写成 _，写错立即抛带候选的 ToolError。\n\
+                          - 并发用 Promise.all / allSettled。text(value) 加一段输出（非字符串转成缩进 JSON），也可顶层 return；\
+                          console.log 附在末尾。ToolError 是工具调用失败或被拒时抛的 Error 子类。\n\
+                          - timeout_s 默认 120 秒，上限 home 会话 600、worker 会话 7200；到点杀掉在跑的命令并返回已有输出，不转后台，\
+                          更久用 komo monitor start --on-exit 或交给 worker。\n\
+                          脚本不会在 Gateway 重启后重放：被打断时只告诉你已执行了哪些子调用。"
                 .into(),
             parameters: serde_json::json!({
                 "type": "object",

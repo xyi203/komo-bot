@@ -26,7 +26,8 @@ pub mod worker;
 /// 引擎构建标识（[`engine_version`]），`komo` 版本号不同照常跑（[`Hello::compatible_with`]）。
 /// 5：切换为 djs（JS/TS）引擎与流式 `wait`（先完先交付 + 交付序记账）。
 /// 6：脚本入口 `$` / `read` / `edit`；`text()` 的每一段随即发给宿主（`{"text": ..}`），超时被杀时还拿得到。
-pub const WORKER_PROTOCOL: u32 = 6;
+/// 7：`api()` 查工具（精简 TS 签名）。
+pub const WORKER_PROTOCOL: u32 = 7;
 /// 一次熵请求最多向宿主要这么多字节。
 const MAX_URANDOM: usize = 1 << 16;
 

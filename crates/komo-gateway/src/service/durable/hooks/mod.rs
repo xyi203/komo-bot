@@ -7,6 +7,7 @@
 //! | `tools` | 能力面与工具表：MCP 有超时地等连上，撤掉的工具放桩，任务会话去掉 `task` / `monitor` |
 //! | `env` | 工具执行环境：根与挂载、投影、时限、Session 目录上的输出存储 |
 //! | `sections` | 系统段（key 与"已展示的段钉住"的规则见该文件） |
+//! | `services_sync` | 服务清单在会话中途变了时补的提示（系统段里的清单钉住不换） |
 //! | `recall` | 每个 Run 的目标块（记忆不再自动注入，`docs/lean.md` §5.5） |
 //! | `compaction` | `[compaction]` 的旋钮、摘要提示与摘要用的模型 |
 //!
@@ -19,6 +20,7 @@ mod compaction;
 pub(crate) mod env;
 mod recall;
 mod sections;
+mod services_sync;
 mod setup;
 pub(crate) mod tools;
 
@@ -131,6 +133,7 @@ impl AgentHooks for GatewayHooks {
         let core = state.core().map_err(|e| HookError::Failed(e.to_string()))?;
         let resolved = resolve(&state, &*core.storage, request.conversation, &config).await?;
         let mut drafts = bot_files_sync::entries(&state, &resolved, &request).await;
+        drafts.extend(services_sync::entries(&state, &resolved, &request));
         drafts.extend(recall::entries(&state, &resolved, request).await);
         Ok(drafts)
     }

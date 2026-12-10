@@ -102,7 +102,7 @@ oauth = true                           # 与 bearer_token_env 只能写一个
   `failed`，正文指名 `komo auth mcp login <name>`。401 说明服务器没处理这个请求，所以判"没执行"、
   不判"结果不明"；**也不在登录后自动重试**（照 pi），要不要再调由模型决定。之后登录了，下一次调用
   （或下一条 Run 受理时）重连。
-- **服务器段（lean 下已不出，`docs/lean.md` §4.1：提示里不放会变的事实，MCP 重连不该改前缀；服务器靠脚本里的 `searchTools` / `describeNamespace` 找到。下面写的是升级前的做法，保留作历史。）**：新连上的服务器从下一条 Run 起出现在系统提示里，这个会话的前缀缓存因此失效一次（同
+- **服务器段（现在是 `services` 段，2026-12-10）**：系统提示每个服务一行（名字 + 一句简介），一个 head 内钉住不换；会话中途清单变了，下一轮补一条 host 提示列现在的清单，不改前缀（`docs/codemode.md` §6）。签名在脚本里用 `api("<服务>")` 查。下面写的是 lean 之前的做法，保留作历史：新连上的服务器从下一条 Run 起出现在系统提示里，这个会话的前缀缓存因此失效一次（同
   skills 目录变了）。instructions 只记第一次连上时的，重连不换，免得摘要在会话中途变样。pi 是往对话
   末尾追加新的服务器段，komo 暂不做（§6）。
 - **第一次没连上的后台重连**（2026-10-21）：启动或热重载新加时"连不上"（不是登录问题，比如网络断了、
@@ -241,7 +241,7 @@ MCP 工具默认**不声明给模型**，只在 codemode 脚本里调：一台�
 
 | 值 | 模型 schema | codemode 脚本 | 用途 |
 |---|---|---|---|
-| `codemode`（默认） | 不声明 | 能调；脚本用 `searchTools` / `describeTool` / `describeNamespace` / `ALL_TOOLS` 找（保留 snake_case 别名） | 一般的服务器 |
+| `codemode`（默认） | 不声明 | 能调；脚本用 `api("<服务>")` / `api({ query })` 查签名（旧的 `searchTools` / `describeTool` / `describeNamespace` / `ALL_TOOLS` 及 snake_case 别名照旧） | 一般的服务器 |
 | `direct` | 像内置工具一样声明 | 能调 | 工具少、几乎每次都用 |
 | `hidden` | — | — | 不挂（不进工具目录，能力面里也就没有） |
 
@@ -251,14 +251,14 @@ MCP 工具默认**不声明给模型**，只在 codemode 脚本里调：一台�
 - **隐藏 schema 不等于撤权。** `codemode` 的工具仍在 Run 的能力面里（`AgentSurface` 不变），codemode
   子调用照常按能力面核对；顶层发来的同名调用（升级前的续跑、模型凭记忆拼出名字）也照常执行——
   它本来就在能力面里，没有越权，旧会话的历史与恢复也不用改。`tool://` 按能力面答，读得到它们。
-- **系统提示的服务器段**（lean 下已不出，见上；以下是旧做法）（主 Agent 与子代理都有）：能力面里有 `codemode` 工具、而且这次调得到
+- **系统提示的服务器段**（已由 `services` 段取代，见上；以下是旧做法）（主 Agent 与子代理都有）：能力面里有 `codemode` 工具、而且这次调得到
   codemode（Profile 给了）时，每台服务器一行 `- mcp__<server>：<摘要>`。摘要是配置的
   `description`，没写就是服务器 instructions 的**第一行**（pi 的 `serverSummary`）。整段 4096 字、每台
   250 字封顶：先缩短摘要，名字都放不下时后面的只计数。codemode 调不到时这段不出现——说了"在脚本里
   调"也调不到。内容只取决于能力面与连上过的服务器：同一条 Run 里不变；登录后才连上的服务器从下一条
   Run 起多出一行（§2.2），此外 Gateway 不重启就不变，不破坏前缀缓存。
 - **instructions 全文不进任何提示**（照 pi）：握手时服务器交回的 `instructions` 是外部文本，只在脚本里
-  `describeNamespace("<server>")`（亦兼容 `describe_namespace`）读得到，系统提示只取它的第一行作摘要。
+  `api("<server>")`（第一句做注释）或 `describeNamespace("<server>")`（全文，亦兼容 `describe_namespace`）读得到；系统提示的 `services` 段没配 `description` 时只取它的第一行作简介。
 - codemode 调不到（Profile 没给它）时**不自动改成直接声明**（照 pi）：这些工具这次调不到，要直接
   调就把那台服务器写成 `exposure = "direct"`。（2026-10-15 之前"沙箱自检没过"也会让 codemode 不挂、启动时 warn
   列出被搁浅的工具；djs 及此前 Monty 都没有自检，这一条随之没了。）

@@ -746,6 +746,8 @@ mod tests {
 
     const NOW: Timestamp = jiff::Timestamp::constant(1789459200, 0) /* 2026-09-15T08:00:00Z */;
 
+    mod props;
+
     async fn temp() -> (Db, tempfile::TempDir) {
         let dir = tempfile::tempdir().expect("临时目录");
         let db = Db::connect(dir.path().join("aux.db"))

@@ -241,6 +241,9 @@ impl fmt::Display for RequestKey {
 }
 
 #[cfg(test)]
+mod props;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

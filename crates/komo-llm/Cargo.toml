@@ -32,6 +32,8 @@ tempfile = { workspace = true }
 tracing-subscriber = { workspace = true, optional = true }
 
 [dev-dependencies]
+# 历史修复的属性测试（docs/regression-properties.md）。
+proptest = { workspace = true }
 komo-kernel = { workspace = true, features = ["test-support"] }
 # §47 / §48 的指标只进 trace：验收要把那两行抓出来数一数。
 tracing-subscriber = { workspace = true }

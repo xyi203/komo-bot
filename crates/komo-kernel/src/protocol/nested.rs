@@ -196,6 +196,9 @@ fn cut_bytes(text: &str, limit: usize) -> String {
 }
 
 #[cfg(test)]
+mod props;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

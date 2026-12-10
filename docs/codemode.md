@@ -186,7 +186,7 @@ bash 非零退出正常返回 `status: "failed"` 与 `result.exit_code`，脚本
 
 ## 6. 模型看到的接口
 
-> 工具发现的主入口是 `api()`（下表，照 pi v1.9.0 的「Find tools」）；工具 description 里只写「先 `await api("服务名或要找的功能")` 查签名」，系统提示的 `services` 段每个服务一行（名字 + 一句简介，见下）。旧的 `ALL_TOOLS` / `searchTools` / `describeTool` / `describeNamespace` 不变。子调用持久化与中断重跑语义、256 次调用上限、输出落盘与结果预算放在 `tool://codemode/doc`，工具 description 保持精简（见 `docs/komo_bot.md` §4「工具定义瘦身」）。
+> 工具发现的主入口是 `api()`（下表，照 pi v1.9.0 的「Find tools」）；工具 description 里只写「先 `await api("服务名或要找的功能")` 查签名」，系统提示的 `services` 段每个服务一行（名字 + 一句简介，见下）。旧的 `ALL_TOOLS` / `searchTools` / `describeTool` / `describeNamespace` 不变。入口全表、子调用返回、256 次调用上限、输出截断与 `artifact://`、被打断后怎么办写在 `komo` skill 的 `codemode.md`（仓库 `skills/komo/`，装在 skills 目录里，模型用 `read` 读；`tool://` 已随 lean 阶段 6 删除，不复活），工具 description 保持精简（见 `docs/komo_bot.md` §4「工具定义瘦身」）。
 
 工具 `codemode`，参数 `{"code": "<TypeScript 或 JavaScript 源码>"}`。脚本以 `async` 函数体执行（`Goal::AsyncBody` + `typescript: true`），顶层可直接 `await` 与 `return`，行号与用户传入的 `code` 逐行对齐。
 

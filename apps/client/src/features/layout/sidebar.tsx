@@ -267,7 +267,7 @@ function WorkerRow({ bot, worker, current, archived = false }: { bot: BotRow; wo
         to="/sessions/$sessionId"
         params={{ sessionId: worker.session }}
         aria-current={current ? "page" : undefined}
-        className={cn(chatRow, "items-start", archived && "text-faint", current && "bg-active text-text")}
+        className={cn(chatRow, "items-start [@media(hover:none)]:pr-8", archived && "text-faint", current && "bg-active text-text")}
       >
         <WorkerMark tone={tone} className={cn("mt-0.5", archived && "text-faint")} />
         <span className="min-w-0 flex-1">

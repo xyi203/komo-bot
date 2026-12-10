@@ -501,6 +501,9 @@ pub fn process_group_alive(pgid: u32) -> bool {
 }
 
 #[cfg(test)]
+mod props;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use komo_kernel::test_support::MemOutputWriter;

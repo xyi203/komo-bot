@@ -21,6 +21,7 @@ futures-util = { workspace = true }
 bytes = { workspace = true }
 
 [dev-dependencies]
+proptest = { workspace = true }
 komo-kernel = { workspace = true, features = ["test-support"] }
 # 假服务端（tokio TcpListener 手写 HTTP/SSE）只在测试里存在：`net` 挂在 dev-dependency
 # 上，正式构建的 komo-client 不因此多一个 tokio 特性。

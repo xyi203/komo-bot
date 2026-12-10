@@ -6,6 +6,7 @@ import { useState } from "react";
 import { SuggestionCard } from "@/features/bots/suggestion-card";
 import { serverText } from "@/features/goals/model";
 import { TextButton } from "@/features/goals/parts";
+import { WorkerMark, workerTitle, workerTone } from "@/features/sessions/worker";
 import { formatStamp } from "@/lib/format";
 import { m } from "@/paraglide/messages.js";
 import { useConversation } from "./context";
@@ -169,32 +170,41 @@ export function RunReceipts({ run }: { run: string }) {
   );
 }
 
+/** 派出回执与交回卡：同一个 worker 图标（状态点同侧栏），后面 `#短号`；点开进 worker 页（DESIGN.md「对话与 worker」）。 */
 function WorkerReceipt({ receipt }: { receipt: RunReceipt }) {
   const task = receipt.task;
+  const title = workerTitle(receipt.title, task?.handle);
   const returned = task && task.outcome && (task.state === "returned" || task.state === "waiting");
   if (task && returned) {
-    // 交回了：那一行原地变成交回卡，点开进它的对话
+    // 交回了：那一行原地变成交回卡，点开进 worker 页
     return (
       <Link
         to="/sessions/$sessionId"
         params={{ sessionId: task.session }}
-        className="block rounded-card bg-raised px-3 py-2 text-label text-text no-underline shadow-ring transition-colors hover:bg-hover"
+        className="flex items-center gap-2 rounded-card bg-raised px-3 py-2 text-label text-text no-underline shadow-ring transition-colors hover:bg-hover"
       >
-        <span className="font-medium">{m.bg_worker_back({ title: receipt.title })}</span>
-        <span className="ml-2 text-muted">{OUTCOME[task.outcome!]()}</span>
-        <span className="ml-3 text-faint">{m.bg_open_chat()}</span>
+        <WorkerMark tone={workerTone(task.state, task.outcome)} ring="shadow-[0_0_0_1.5px_var(--color-raised)]" />
+        <span className="min-w-0 truncate font-medium">{m.bg_worker_back({ title })}</span>
+        <span className="shrink-0 font-mono text-small text-faint">#{task.handle}</span>
+        <span className="shrink-0 text-muted">{OUTCOME[task.outcome!]()}</span>
+        <span className="ml-auto shrink-0 text-faint">{m.bg_open_worker()}</span>
       </Link>
     );
   }
-  return (
-    <p className="m-0 text-label text-muted">
-      <span>{m.bg_worker_sent({ title: receipt.title })}</span>
-      {task && (
-        <Link to="/sessions/$sessionId" params={{ sessionId: task.session }} className="ml-3 text-muted no-underline hover:text-text hover:underline hover:underline-offset-3">
-          {m.bg_details()}
-        </Link>
-      )}
-    </p>
+  const line = (
+    <>
+      <WorkerMark tone={task ? workerTone(task.state, task.outcome) : undefined} ring="shadow-[0_0_0_1.5px_var(--color-surface)]" />
+      <span className="min-w-0 truncate">{m.bg_worker_sent({ title })}</span>
+      {task && <span className="shrink-0 font-mono text-small text-faint">#{task.handle}</span>}
+    </>
+  );
+  return task ? (
+    <Link to="/sessions/$sessionId" params={{ sessionId: task.session }} className="group/wr flex items-center gap-2 text-label text-muted no-underline hover:text-text">
+      {line}
+      <span className="ml-1 shrink-0 text-faint group-hover/wr:text-text group-hover/wr:underline group-hover/wr:underline-offset-3">{m.bg_open_worker()}</span>
+    </Link>
+  ) : (
+    <p className="m-0 flex items-center gap-2 text-label text-muted">{line}</p>
   );
 }
 

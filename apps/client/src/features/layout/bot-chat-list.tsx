@@ -2,17 +2,18 @@ import { archiveChat, createChat, invalidateChats, renameChat, restoreChat, useB
 import type { BotRow, ChatRow } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useState, type KeyboardEvent } from "react";
+import { useState, type KeyboardEvent, type ReactNode } from "react";
 import { Icon } from "@/components/icon";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { errorText } from "@/lib/errors";
+import { ChatMark } from "@/features/sessions/worker";
 import { formatChatTime } from "@/lib/format";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 
 /*
- * 侧栏里一个 bot 的支线对话（docs/redesign-product.md §4.1，D2 允许随手新建）：主对话之下、worker 之上，
+ * 侧栏里一个 bot 的支线对话（docs/redesign-product.md §4.1，D2 允许随手新建）：主对话之下，各自派出的 worker 挂在下面，
  * 最底下是折起来的「已归档」。行上右键或「⋯」出菜单：改名（就地改）、归档（逻辑删除）；归档的行菜单里是恢复。
  * 标题在第一轮之后由 Gateway 按内容自动起（会话的临时标题换成模型起的）。
  */
@@ -57,20 +58,23 @@ export function NewChatRow({ bot, sides }: { bot: BotRow; sides: readonly ChatRo
   const { start, busy } = useNewChat(bot, sides);
   return (
     <button type="button" disabled={busy} onClick={() => void start()} title={m.chat_new_for({ name: bot.name })} className={cn(row, "w-full text-left disabled:cursor-default")}>
-      <span className="grid size-3 shrink-0 place-items-center">
-        <Icon name="plus" className="size-3" />
+      <span className="grid size-4 shrink-0 place-items-center">
+        <Icon name="plus" className="size-3.5" />
       </span>
       <span className="min-w-0 flex-1 truncate">{m.chat_new()}</span>
     </button>
   );
 }
 
-/** 支线对话的几行。 */
-export function SideChatRows({ bot, sides, pathname }: { bot: BotRow; sides: readonly ChatRow[]; pathname: string }) {
+/** 支线对话的几行；`below` 给每段对话下面挂它派出的 worker（侧栏的树）。 */
+export function SideChatRows({ bot, sides, pathname, below }: { bot: BotRow; sides: readonly ChatRow[]; pathname: string; below?: (chat: ChatRow) => ReactNode }) {
   return (
     <>
       {sides.map((chat) => (
-        <SideChatRow key={chat.id} bot={bot} chat={chat} current={pathname === `/sessions/${chat.id}`} />
+        <div key={chat.id} className="flex flex-col gap-0.5">
+          <SideChatRow bot={bot} chat={chat} current={pathname === `/sessions/${chat.id}`} />
+          {below?.(chat)}
+        </div>
       ))}
     </>
   );
@@ -84,7 +88,7 @@ export function ArchivedChats({ bot, pathname }: { bot: BotRow; pathname: string
   return (
     <>
       <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className={cn(row, "w-full text-left text-faint")}>
-        <span className="grid size-3 shrink-0 place-items-center">
+        <span className="grid size-4 shrink-0 place-items-center">
           <Icon name="right" className={cn("size-3 transition-transform", open && "rotate-90")} />
         </span>
         <span className="min-w-0 flex-1 truncate">{m.chat_archived_list({ count: archived.length })}</span>
@@ -130,15 +134,7 @@ function SideChatRow({ bot, chat, current, archived = false }: { bot: BotRow; ch
       }}
     >
       <Link to="/sessions/$sessionId" params={{ sessionId: chat.id }} aria-current={current ? "page" : undefined} className={cn(row, "pr-8", archived && "text-faint", current && "bg-active text-text")}>
-        <span className="grid size-3 shrink-0 place-items-center">
-          {chat.waiting ? (
-            <span role="img" aria-label={m.goal_task_waiting()} className="size-2 rounded-full border-2 border-wait-dot" />
-          ) : chat.running ? (
-            <span role="img" aria-label={m.goal_task_running()} className="size-2 animate-breathe rounded-full bg-accent" />
-          ) : (
-            <span aria-hidden="true" className="size-1 rounded-full bg-control" />
-          )}
-        </span>
+        <ChatMark running={chat.running} waiting={chat.waiting} className={cn(archived && "text-faint")} />
         <span className="min-w-0 flex-1 truncate">{title}</span>
         {chat.lastMessage && (
           <span className="shrink-0 text-small text-faint tabular-nums group-focus-within/chat:invisible group-hover/chat:invisible">{formatChatTime(chat.lastMessageAt)}</span>

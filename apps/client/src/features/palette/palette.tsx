@@ -8,6 +8,7 @@ import { formatChatTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { firstLine } from "@/features/goals/model";
+import { workerTitle } from "@/features/sessions/worker";
 import { closePalette, usePaletteOpen } from "./store";
 
 /** 没输入时列最近的几个 bot。 */
@@ -110,13 +111,16 @@ function PaletteBody() {
         }),
       );
     const byTitle = new Set(titleItems.map((item) => item.key));
+    // 命中的会话：worker（kind = task）用 worker 图标、标题去掉「任务·#」前缀，第二行先写「worker · #短号」；其余是对话
     const hitItems = (search.data ?? []).filter((hit) => !byTitle.has(`c:${hit.session}`)).map((hit): Item => {
       const owner = bots?.find((bot) => bot.session === hit.session);
+      const isWorker = !owner && hit.kind === "task";
+      const handle = hit.task?.replace(/^#/, "");
       return {
         key: `c:${hit.session}`,
-        icon: "chat",
-        title: owner ? owner.id : hit.title || m.session_untitled(),
-        detail: hit.snippets[0] ?? "",
+        icon: isWorker ? "worker" : "chat",
+        title: owner ? owner.id : isWorker ? workerTitle(hit.title, handle) : hit.title || m.session_untitled(),
+        detail: isWorker ? [m.worker_header_tag({ handle: handle ?? hit.session.slice(-4) }), hit.snippets[0]].filter(Boolean).join(" · ") : (hit.snippets[0] ?? ""),
         stamp: formatChatTime(hit.matched_at),
         run: owner ? openBot(owner.id) : () => void navigate({ to: "/sessions/$sessionId", params: { sessionId: hit.session } }),
       };

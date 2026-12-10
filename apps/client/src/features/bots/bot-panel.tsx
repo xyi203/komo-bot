@@ -10,6 +10,7 @@ import type { ContextView } from "@/features/composer/context-usage";
 import { displayLabel, displayTone, formatWhen, isTracked, serverText, taskLabel } from "@/features/goals/model";
 import { Pill } from "@/features/goals/parts";
 import { visibleWorkers } from "@/features/layout/sidebar";
+import { ChatMark, WorkerMark, workerTitle, workerTone } from "@/features/sessions/worker";
 import { PanelShell, panelNavClass } from "@/features/process/panel-shell";
 import { automationWhen } from "@/lib/cron-text";
 import { errorText } from "@/lib/errors";
@@ -169,8 +170,9 @@ function Overview({ bot }: { bot: BotRow }) {
         >
           {live.map((worker) => (
             <Link key={worker.session} to="/sessions/$sessionId" params={{ sessionId: worker.session }} className={rowLink}>
-              {worker.state === "running" && <span aria-hidden="true" className="size-2 shrink-0 animate-breathe rounded-full bg-accent" />}
-              <span className="min-w-0 flex-1 truncate">{worker.title || `#${worker.handle}`}</span>
+              <WorkerMark tone={workerTone(worker.state, worker.outcome)} ring="shadow-[0_0_0_1.5px_var(--color-surface)]" />
+              <span className="min-w-0 truncate">{workerTitle(worker.title, worker.handle)}</span>
+              <span className="min-w-0 flex-1 shrink-0 font-mono text-small text-faint">#{worker.handle}</span>
               <span className={hint}>{taskLabel(worker, worker.state === "waiting")}</span>
             </Link>
           ))}
@@ -446,8 +448,9 @@ function UsageSessions({ sessions }: { sessions: UsageSession[] }) {
       <h4 className="m-0 mb-1 text-small font-normal text-faint">{m.bot_usage_top_sessions()}</h4>
       {sessions.map((row) => (
         <Link key={row.session} to="/sessions/$sessionId" params={{ sessionId: row.session }} className={rowLink}>
+          {row.kind === "task" ? <WorkerMark ring="" /> : row.kind === "cron" ? null : <ChatMark ring="" />}
           <span className="shrink-0 text-small text-muted">{(KIND_LABEL[row.kind] ?? m.bot_usage_kind_normal)()}</span>
-          <span className="min-w-0 flex-1 truncate">{row.title || row.session.slice(0, 8)}</span>
+          <span className="min-w-0 flex-1 truncate">{row.kind === "task" ? workerTitle(row.title, undefined) : row.title || row.session.slice(0, 8)}</span>
           <span className={hint}>
             {formatTokens(row.totals.input)} · {percent(row.totals.hit_rate)}
           </span>

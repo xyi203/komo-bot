@@ -1266,3 +1266,22 @@ text(String(ALL_TOOLS.length));
     assert_eq!(outcome.outputs[2], "mcp__notes__find_notes");
     assert_eq!(outcome.outputs[3], "66");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn current_exe_uses_proc_self_exe_on_linux() {
+    let expected = std::path::Path::new("/proc/self/exe");
+    assert_eq!(self_exe_path().unwrap(), expected);
+    assert_eq!(Worker::current_exe().unwrap().exe_path(), Some(expected));
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn current_exe_uses_env_current_exe_off_linux() {
+    let expected = std::env::current_exe().unwrap();
+    assert_eq!(self_exe_path().unwrap(), expected);
+    assert_eq!(
+        Worker::current_exe().unwrap().exe_path(),
+        Some(expected.as_path())
+    );
+}

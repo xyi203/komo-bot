@@ -185,8 +185,21 @@ impl Worker {
     }
 
     /// 当前进程的可执行文件，Gateway 启动时解析一次。
+    ///
+    /// Linux 上固定用 `/proc/self/exe`：即使磁盘上的 `komo` 在升级时被原子替换，每次起
+    /// worker 仍执行 Gateway 自己正在跑的那份二进制；macOS 等没有 `/proc/self/exe` 的平台
+    /// 沿用 `std::env::current_exe()`。
     pub fn current_exe() -> std::io::Result<Self> {
-        std::env::current_exe().map(Self::exe)
+        self_exe_path().map(Self::exe)
+    }
+
+    /// 子进程模式要执行的路径；进程内测试 worker 返回 `None`。
+    pub fn exe_path(&self) -> Option<&std::path::Path> {
+        match &self.launch {
+            Launch::Process(path) => Some(path.as_path()),
+            #[cfg(any(test, feature = "test-support"))]
+            Launch::InProcess(_) => None,
+        }
     }
 
     fn base() -> Self {
@@ -522,6 +535,17 @@ async fn with_stderr_tail(
         error
     } else {
         format!("{error}\n{tail}")
+    }
+}
+
+fn self_exe_path() -> std::io::Result<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        Ok(PathBuf::from("/proc/self/exe"))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        std::env::current_exe()
     }
 }
 

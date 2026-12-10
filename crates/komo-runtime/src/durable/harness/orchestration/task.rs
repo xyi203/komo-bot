@@ -332,18 +332,13 @@ pub(super) async fn spawn_in_tx(
 // ---------------------------------------------------------------- 找到任务
 
 /// `task_id`（短号 `k3x9qa` / `#k3x9qa`，过渡期老的 `#12` 也收）解析成子 conversation：短号算回候选
-/// ID，`parent` 给了就只认父是它的那个（调用方派出去的）；认不出或不止一个都按"不是这个会话派出去的"答。
+/// ID，`parent` 给了就只认父是它的那个（调用方派出去的）。认不出或不止一个时被拒，报错由
+/// [`not_yours`] 说清它到底是什么（调用方自己、对话、定时会话、别的会话派的 worker），认领规则不变。
 async fn resolve(
     env: &Env,
     parent: Option<ConversationId>,
     raw: &str,
 ) -> Result<Result<(ConversationId, TaskDoc), Reply>, DurableError> {
-    let unknown = || {
-        Reply::error(format!(
-            "#{} 不是这个会话派出去的任务",
-            raw.trim_start_matches('#')
-        ))
-    };
     let mut found = Vec::new();
     for id in parse_handle(raw) {
         let child = ConversationId::new(id);
@@ -357,9 +352,85 @@ async fn resolve(
         }
     }
     if found.len() != 1 {
-        return Ok(Err(unknown()));
+        return Ok(Err(Reply::error(not_yours(env, parent, raw).await?)));
     }
     Ok(Ok(found.remove(0)))
+}
+
+/// 短号认不出时的报错正文：只读，按短号背后的会话说清它是什么。模型常把自己所在的对话误当成别人
+/// 派的 worker，所以先认"就是你自己"；对话、定时会话不是 worker；别的会话派的 worker 写出派它的
+/// 会话。短号对不上任何会话、或对上不止一个时照旧答"不是这个会话派出去的任务"。
+async fn not_yours(
+    env: &Env,
+    parent: Option<ConversationId>,
+    raw: &str,
+) -> Result<String, DurableError> {
+    let handle = raw.trim().trim_start_matches('#');
+    let unknown = format!("#{handle} 不是这个会话派出去的任务");
+    let mut targets: Vec<(ConversationId, SessionRecord)> = Vec::new();
+    for id in parse_handle(raw) {
+        let conversation = ConversationId::new(id);
+        if let Some(session) = env.session_of(conversation).await?
+            && !targets.iter().any(|(_, seen)| seen.id == session.id)
+        {
+            targets.push((conversation, session));
+        }
+    }
+    let [(conversation, target)] = targets.as_slice() else {
+        return Ok(unknown);
+    };
+    let caller = match parent {
+        Some(parent) => env.session_of(parent).await?,
+        None => None,
+    };
+    if caller.as_ref().is_some_and(|caller| caller.id == target.id) {
+        return Ok(format!("#{handle} 就是你现在所在的会话，不是 worker"));
+    }
+    let titled = |record: &SessionRecord| match record.title.as_deref().map(str::trim) {
+        Some(title) if !title.is_empty() => format!("「{title}」"),
+        _ => String::new(),
+    };
+    match target.kind {
+        SessionKind::Normal => Ok(format!("#{handle}{} 是对话，不是 worker", titled(target))),
+        SessionKind::Cron => Ok(format!(
+            "#{handle}{} 是定时会话，不是 worker",
+            titled(target)
+        )),
+        SessionKind::Main => Ok(format!("#{handle} 是主对话，不是 worker")),
+        SessionKind::Task => {
+            let Some(record) = env.find_document(&task_doc_address(*conversation)).await? else {
+                return Ok(unknown);
+            };
+            let Ok(doc) = serde_json::from_value::<TaskDoc>(record.value) else {
+                return Ok(unknown);
+            };
+            let Some(dispatcher) = env.session_of(doc.parent).await? else {
+                return Ok(format!(
+                    "#{handle} 是别的会话派的 worker，只有派它的会话能查或追问"
+                ));
+            };
+            if caller
+                .as_ref()
+                .is_some_and(|caller| caller.id == dispatcher.id)
+            {
+                // 同一个会话，但派它时在另一个分支上（认领按 conversation 算）。
+                return Ok(format!(
+                    "#{handle} 是你所在会话的另一个分支派的 worker，只有派它的那个分支能查或追问"
+                ));
+            }
+            let who = match dispatcher.kind {
+                SessionKind::Main => "主对话".to_owned(),
+                _ => match dispatcher.title.as_deref().map(str::trim) {
+                    Some(title) if !title.is_empty() => title.to_owned(),
+                    _ => "无标题".to_owned(),
+                },
+            };
+            Ok(format!(
+                "#{handle} 是 #{}（{who}）派的 worker，只有派它的会话能查或追问",
+                short_handle(dispatcher.root_conversation.get())
+            ))
+        }
+    }
 }
 
 // ---------------------------------------------------------------- 接着做

@@ -364,6 +364,161 @@ async fn a_command_line_follow_up_reaches_only_a_worker_this_session_started() {
     engine.close().await.unwrap();
 }
 
+/// 认不出的短号说清它到底是什么（2026-12-10：模型在对话 #kz161b 里查 #kz161b，得到"不是这个会话派出去的
+/// 任务"，以为是别人派的 worker）：调用方自己、对话、定时会话、主对话、别的会话派的 worker 各有各的说法；
+/// 认领规则不变——别的会话派的照样查不到，操作者照样都查得到。
+#[tokio::test(start_paused = true)]
+async fn a_refused_handle_says_what_it_really_is() {
+    use komo_kernel::durable::{SessionKind, SessionRecord};
+    use komo_kernel::types::handle::short_handle;
+
+    use super::super::SubmissionDraft;
+
+    let world = World::new();
+    world.script.calls(&[("s1", "slow", json!({}))]);
+    world.script.reply("parent done");
+    world
+        .script
+        .push_for("CHILD", Step::Reply(text_reply(&finished("ok"))));
+    let gate = install(&world);
+    let engine = world.open().await;
+    let made = engine
+        .commit(|tx| {
+            Box::pin(async move {
+                let mut made = Vec::new();
+                for (id, kind, title) in [
+                    (
+                        "sess-home",
+                        SessionKind::Normal,
+                        Some("借鉴pi的codemode api()工具查找"),
+                    ),
+                    ("sess-side", SessionKind::Normal, Some("支线")),
+                    ("sess-cron", SessionKind::Cron, Some("每天早上看告警")),
+                    ("sess-main", SessionKind::Main, None),
+                ] {
+                    let conversation = tx
+                        .create_conversation_in(
+                            id,
+                            crate::durable::tx::ConversationOwnership::Ownerless,
+                        )
+                        .await?
+                        .id;
+                    let mut record = SessionRecord::new(id, conversation);
+                    record.kind = kind;
+                    record.title = title.map(str::to_owned);
+                    tx.put_session(record);
+                    made.push(conversation);
+                }
+                Ok(made)
+            })
+        })
+        .await
+        .unwrap();
+    let [home, side, cron, main] = made[..] else {
+        panic!("{made:?}")
+    };
+    let run = world
+        .harness
+        .submit(&engine, home, SubmissionDraft::input("go"))
+        .await
+        .unwrap();
+    world.until_log("start slow #1").await;
+    let who = CliCaller {
+        conversation: home,
+        run,
+    };
+    let started = world
+        .harness
+        .worker_start(
+            &engine,
+            &who,
+            spawn_request("CHILD check", "查空调"),
+            "cli:r:1".into(),
+        )
+        .await
+        .unwrap();
+    let worker = handle(&started);
+    let at = |conversation: ConversationId| short_handle(conversation.get());
+    let status = |parent: Option<ConversationId>, raw: String| {
+        let world = &world;
+        let engine = &engine;
+        async move {
+            world
+                .harness
+                .worker_status(engine, parent, &raw)
+                .await
+                .unwrap()
+        }
+    };
+    let refused = |reply: Reply| {
+        assert!(reply.is_error, "{reply:?}");
+        reply.text
+    };
+
+    let me = at(home);
+    assert_eq!(
+        refused(status(Some(home), me.clone()).await),
+        format!("查不到进度：#{me} 就是你现在所在的会话，不是 worker")
+    );
+    let sent = world
+        .harness
+        .worker_send(
+            &engine,
+            &who,
+            &me,
+            task::Request {
+                title: None,
+                task_id: Some(me.clone()),
+                ..spawn_request("MORE", "")
+            },
+            "cli:r:2".into(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        refused(sent),
+        format!("转不过去：#{me} 就是你现在所在的会话，不是 worker")
+    );
+    assert_eq!(
+        refused(status(Some(home), format!("#{}", at(side))).await),
+        format!("查不到进度：#{}「支线」 是对话，不是 worker", at(side))
+    );
+    assert_eq!(
+        refused(status(Some(home), at(cron)).await),
+        format!(
+            "查不到进度：#{}「每天早上看告警」 是定时会话，不是 worker",
+            at(cron)
+        )
+    );
+    assert_eq!(
+        refused(status(Some(home), at(main)).await),
+        format!("查不到进度：#{} 是主对话，不是 worker", at(main))
+    );
+    // 别的会话看这个 worker：说出派它的是谁，但照样不给看。
+    assert_eq!(
+        refused(status(Some(side), worker.clone()).await),
+        format!(
+            "查不到进度：#{worker} 是 #{me}（借鉴pi的codemode api()工具查找）派的 worker，\
+             只有派它的会话能查或追问"
+        )
+    );
+    // 操作者（终端）什么 worker 都查得到，对话照样不是 worker。
+    assert!(!status(None, worker.clone()).await.is_error);
+    assert_eq!(
+        refused(status(None, at(side)).await),
+        format!("查不到进度：#{}「支线」 是对话，不是 worker", at(side))
+    );
+    // 派它的会话照旧查得到；对不上任何会话的短号照旧认不出。
+    assert!(!status(Some(home), worker.clone()).await.is_error);
+    assert_eq!(
+        refused(status(Some(home), "zzzzzz".into()).await),
+        "查不到进度：#zzzzzz 不是这个会话派出去的任务"
+    );
+
+    gate.notify_one();
+    engine.close().await.unwrap();
+}
+
 /// 命令行挂监听：登记、起进程、落 `running`；同键重发不会再起一个；起不来时重发同键也照实说。
 #[tokio::test(start_paused = true)]
 async fn a_command_line_monitor_is_registered_started_once_and_dedupes_on_the_key() {

@@ -8,16 +8,18 @@
 //! 输出两行：第一行回执给人读，第二行 `handle=…` 给脚本读。失败退出码非 0，错误正文写明为什么被拒
 //! 和下一步怎么做。长文本（prompt）从 stdin 读。
 
+use std::collections::HashMap;
 use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
 
 use clap::Subcommand;
 use komo_client::KomoClient;
+use komo_client::render::{self, Dispatcher};
 use komo_kernel::durable::context_edit::{EditOp, EditRequest};
 use komo_kernel::protocol::http::{
     AutomationCreateRequest, AutomationSummary, CallerIdentity, CommandReply, ContextEditRequest,
-    LookAroundSetRequest, MonitorStartRequest, SuggestionAddRequest, WorkerSendRequest,
-    WorkerStartRequest,
+    LookAroundSetRequest, MonitorStartRequest, SuggestionAddRequest, TaskListResponse,
+    WorkerSendRequest, WorkerStartRequest,
 };
 use komo_kernel::types::agent::LookAroundFrequency;
 use komo_kernel::types::digest::ContentHash;
@@ -78,13 +80,14 @@ pub enum WorkerCommand {
         /// worker 的短号。
         handle: String,
     },
-    /// worker 清单。
+    /// worker 清单：只列用 `komo worker start` 派出去的 worker，对话与定时会话不列。
+    /// 每行标出派出方：你所在的会话派的标「你派的」，别的会话派的标「由 #短号「标题」派」。
     List {
         /// 带上已归档的。
         #[arg(long)]
         all: bool,
     },
-    /// 停下一个 worker；之后晚到的监听事件不再起轮次。
+    /// 停下一个 worker；之后晚到的监听事件不再起轮次。在 Run 里不能停自己所在的会话、对话或定时会话。
     Stop {
         /// worker 的短号（`#` 可省）或会话 id。
         id: String,
@@ -273,11 +276,67 @@ pub async fn worker(client: &KomoClient, command: WorkerCommand) -> Outcome {
             Ok(reply.text)
         }
         WorkerCommand::List { all } => {
+            let me = from_env("KOMO_SESSION").map(SessionId::from_raw);
             let response = client.list_workers(all).await.map_err(|e| e.to_string())?;
-            Ok(komo_client::render::worker_list(&response))
+            let dispatchers = dispatchers(client, &response, me.as_ref()).await;
+            Ok(render::worker_list(&response, me.as_ref(), &dispatchers))
         }
-        WorkerCommand::Stop { id } => crate::commands::task_stop(client, &id).await,
+        WorkerCommand::Stop { id } => {
+            // `/v1/tasks/{id}/stop` 是操作者的接口，什么会话都停。Run 里的模型常把自己所在的对话误当成
+            // 别人派的 worker，所以在 Run 里先核对：自己、对话、定时会话都不停（终端里照旧）。
+            if let Some(me) = from_env("KOMO_SESSION").map(SessionId::from_raw) {
+                let wanted = id.trim().trim_start_matches('#').to_ascii_lowercase();
+                let tasks = client
+                    .list_workers(true)
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .tasks;
+                if let Some(why) = tasks
+                    .iter()
+                    .find(|task| task.session.as_str() == id.trim() || task.handle == wanted)
+                    .and_then(|task| render::not_a_worker(task, &me))
+                {
+                    return Err(format!("停不了：{why}"));
+                }
+            }
+            crate::commands::task_stop(client, &id).await
+        }
     }
+}
+
+/// 清单里每个 worker 的派出方：先从清单本身认（对话、定时会话、别的 worker 都在里面），认不出的
+/// （主对话、没列出来的已归档会话）逐个查会话补上；查不到就不补，那一行只写会话 id。
+async fn dispatchers(
+    client: &KomoClient,
+    response: &TaskListResponse,
+    me: Option<&SessionId>,
+) -> HashMap<SessionId, Dispatcher> {
+    let mut known = render::dispatchers_in(response);
+    let mut missing: Vec<SessionId> = Vec::new();
+    for by in response
+        .tasks
+        .iter()
+        .filter(|task| render::is_worker(task))
+        .filter_map(|task| task.dispatched_by.as_ref())
+    {
+        if Some(by) != me && !known.contains_key(by) && !missing.contains(by) {
+            missing.push(by.clone());
+        }
+    }
+    for by in missing {
+        if let Ok(detail) = client.session(&by).await {
+            let summary = detail.summary;
+            known.insert(
+                by,
+                Dispatcher {
+                    handle: summary.task,
+                    title: summary.title,
+                    main: summary.kind == "main",
+                },
+            );
+        }
+    }
+    known
 }
 
 /// `komo monitor start` 的参数（挂在 main.rs 的 `MonitorCommand::Start` 上）。

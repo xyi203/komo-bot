@@ -74,6 +74,32 @@ fn thinking_budget(effort: &Effort) -> Option<u32> {
     }
 }
 
+/// 拒收 `{"type":"enabled","budget_tokens":N}`（400 invalid_request_error）的模型：思考深度
+/// 只能用 `output_config.effort` 控制，thinking 发 `adaptive`。Claude Opus 5.5 还拒收
+/// `disabled`，所以 `none` 在这些模型上也关不掉思考。新模型上线时按其迁移说明往这里补。
+const ADAPTIVE_ONLY_MODELS: [&str; 9] = [
+    "claude-opus-5-5",
+    "claude-opus-5",
+    "claude-opus-4-8",
+    "claude-opus-4-7",
+    "claude-sonnet-5-5",
+    "claude-sonnet-5",
+    "claude-fable-5",
+    "claude-fable-5-1",
+    "claude-fable-5-2",
+];
+
+/// 按完整模型名比：先去掉中转的 `xxx/` 前缀和 Bedrock 的 `…anthropic.` 前缀，中转写法里的
+/// `.` 当作 `-`（`claude-sonnet-4.6`）。只比前缀会把 `claude-opus-5-5` 误当成 `claude-opus-5`。
+fn adaptive_only(model: &str) -> bool {
+    let bare = model.rsplit('/').next().unwrap_or(model);
+    let bare = bare
+        .rsplit_once("anthropic.")
+        .map_or(bare, |(_, rest)| rest);
+    let bare = bare.replace('.', "-");
+    ADAPTIVE_ONLY_MODELS.contains(&bare.as_str())
+}
+
 /// 一个讲 Anthropic Messages API 的后端。
 pub struct AnthropicMessagesLlm {
     config: ModelConfig,
@@ -326,10 +352,19 @@ fn request_body(
     // §13.3：未配置 / 显式 `none` = **不发送这个字段**。开着 thinking 时 API 不允许自定义
     // temperature——我们本来就不发。
     if let Some(budget_tokens) = thinking_tokens {
-        body.insert(
-            "thinking".into(),
-            json!({ "type": "enabled", "budget_tokens": budget_tokens }),
-        );
+        if adaptive_only(&config.model) {
+            // 这一档原样作为 effort 发出（low / medium / high / max 在这些模型上都有效）；
+            // `max_tokens` 不动，仍按旧表算（预算 + 余量）。
+            body.insert("thinking".into(), json!({ "type": "adaptive" }));
+            if let Some(effort) = &config.effort {
+                body.insert("output_config".into(), json!({ "effort": effort.as_str() }));
+            }
+        } else {
+            body.insert(
+                "thinking".into(),
+                json!({ "type": "enabled", "budget_tokens": budget_tokens }),
+            );
+        }
     }
     Value::Object(body)
 }
@@ -1440,6 +1475,43 @@ mod tests {
                 "{level}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn an_adaptive_only_model_gets_adaptive_thinking_and_the_level_as_effort() {
+        for name in [
+            "claude-opus-5-5",
+            "claude/claude-opus-5-5",
+            "us.anthropic.claude-opus-5-5",
+        ] {
+            let transport = ScriptedTransport::new(vec![Reply::raw(
+                200,
+                &[
+                    event(MESSAGE_DELTA, r#"{"delta":{"stop_reason":"end_turn"}}"#),
+                    event(MESSAGE_STOP, r#"{}"#),
+                ],
+            )]);
+            let mut config = model(Some("high"));
+            config.model = name.into();
+            let llm = factory(&transport).build(&config, ModelRole::Main).unwrap();
+            let mut driver = llm.begin_turn(request(&config)).await.unwrap();
+            driver.next(RoundInput::First).await.unwrap();
+            let body = &transport.bodies()[0];
+            assert_eq!(body["thinking"], json!({ "type": "adaptive" }), "{name}");
+            assert_eq!(body["output_config"], json!({ "effort": "high" }), "{name}");
+            assert_eq!(
+                body["max_tokens"],
+                json!(24_000 + RESPONSE_HEADROOM),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_longer_model_id_is_not_mistaken_for_a_shorter_one() {
+        assert!(adaptive_only("claude-opus-5"));
+        assert!(!adaptive_only("claude-opus-5-5-fast"));
+        assert!(!adaptive_only("claude-sonnet-4.6"));
     }
 
     #[tokio::test]

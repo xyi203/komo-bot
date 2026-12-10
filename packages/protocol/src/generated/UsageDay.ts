@@ -2,6 +2,6 @@
 import type { UsageTotals } from "./UsageTotals";
 
 /**
- * 一天（主人时区的日历日，`YYYY-MM-DD`）。没有请求的日子也列出来，全是 0。
+ * 一天（用户时区的日历日，`YYYY-MM-DD`）。没有请求的日子也列出来，全是 0。
  */
 export type UsageDay = { date: string, totals: UsageTotals, };

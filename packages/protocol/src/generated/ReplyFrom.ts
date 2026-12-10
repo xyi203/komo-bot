@@ -7,7 +7,7 @@ import type { SessionId } from "./SessionId";
  */
 export type ReplyFrom = { 
 /**
- * 内置的是哪一种：`look_around`（主动看看）、`tidy_up`（整理记忆）；主人建的定时为空。
+ * 内置的是哪一种：`look_around`（主动看看）、`tidy_up`（整理记忆）；用户建的定时为空。
  */
 builtin?: string, 
 /**

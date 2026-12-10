@@ -24,7 +24,7 @@ const chatRow = "flex min-w-0 cursor-pointer items-center gap-2 rounded-inner px
 /** 侧栏里每个 bot 下面最多列几条 worker 对话；全部在 bot 面板「在做的事」。 */
 const SHOWN = 6;
 
-/** 进侧栏的 worker：主人派的任务会话；主动看看、watchdog 与定时会话不进（docs/redesign-product.md §5）。 */
+/** 进侧栏的 worker：用户派的任务会话；主动看看、watchdog 与定时会话不进（docs/redesign-product.md §5）。 */
 const HIDDEN_TITLES = new Set(["主动看看", "watchdog"]);
 export function visibleWorkers(workers: readonly TaskSummary[]): TaskSummary[] {
   return workers.filter((worker) => worker.source === "dispatched" && !HIDDEN_TITLES.has(worker.title.trim()));

@@ -10,7 +10,7 @@ const STATUS: Record<BotStatus, () => string> = {
 };
 export const statusLabel = (status: BotStatus) => STATUS[status]();
 
-/** 在等主人的两种状态（排在列表前面、带琥珀圈）。 */
+/** 在等用户的两种状态（排在列表前面、带琥珀圈）。 */
 export const needsOwner = (status: BotStatus) => status === "needs_you" || status === "asking";
 
 /** 沙箱档位的取值（同 config.toml 的 `sandbox`）。 */

@@ -124,7 +124,7 @@ function Overview({ bot }: { bot: BotRow }) {
 
   const status = matters?.status ?? {};
   const rank = (id: string) => (status[id]?.display === "needs_you" ? 0 : status[id]?.no_wake ? 1 : 2);
-  // 只列这个 bot 负责的（docs/redesign-bots.md §4）；没有负责人的归主人，不进任何 bot 的面板。
+  // 只列这个 bot 负责的（docs/redesign-bots.md §4）；没有负责人的归用户，不进任何 bot 的面板。
   const tracked = (matters?.matters ?? [])
     .filter((item) => isTracked(item) && item.assignee === bot.id)
     .sort((a, b) => rank(a.id) - rank(b.id));
@@ -214,7 +214,7 @@ function Overview({ bot }: { bot: BotRow }) {
   );
 }
 
-/** 「最近往来」：和别的 bot 的提问、交接、告知（含主人转来的），默认收起，展开才取。 */
+/** 「最近往来」：和别的 bot 的提问、交接、告知（含用户转来的），默认收起，展开才取。 */
 function RecentMail({ bot }: { bot: BotRow }) {
   const [open, setOpen] = useState(false);
   const mail = useBotMessages(bot.id, open);
@@ -360,7 +360,7 @@ const KIND_LABEL: Record<string, () => string> = {
   cron: m.bot_usage_kind_cron,
 };
 
-/** 近 7 天（主人时区）：合计、每天一条、最耗的会话与 worker。数来自 `GET /v1/usage`。 */
+/** 近 7 天（用户时区）：合计、每天一条、最耗的会话与 worker。数来自 `GET /v1/usage`。 */
 function RecentUsage({ botId }: { botId: string }) {
   const query = useUsage(botId, 7);
   const report = query.data;

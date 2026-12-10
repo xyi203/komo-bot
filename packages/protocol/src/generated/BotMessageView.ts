@@ -3,7 +3,7 @@ import type { BotMessageKind } from "./BotMessageKind";
 import type { BotMessageReply } from "./BotMessageReply";
 
 /**
- * 一条 bot 之间的消息（发件方是 bot 的 id，主人转交时是 `owner`）。
+ * 一条 bot 之间的消息（发件方是 bot 的 id，用户转交时是 `owner`）。
  */
 export type BotMessageView = { id: string, kind: BotMessageKind, from: string, from_name: string, to: string, to_name: string, subject?: string, body: string, item?: string, 
 /**

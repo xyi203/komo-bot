@@ -41,7 +41,7 @@ export const addMatterNote = (id: string, body: MatterNoteRequest) => post<Matte
 /** 答复一个问题（只有人这一侧能调）：选项原文，或另写的一段话；答复会唤醒提问的会话。 */
 export const answerMatter = (id: string, body: MatterAnswerRequest) => post<MatterNoteReply>(`/v1/matters/${enc(id)}/answer`, body);
 
-/** 换负责人（docs/redesign-bots.md §4）：`owner` 收回给主人（不唤醒）；bot 的名字或 id 会给它发一条带事项的交接并唤醒它。 */
+/** 换负责人（docs/redesign-bots.md §4）：`owner` 收回给用户（不唤醒）；bot 的名字或 id 会给它发一条带事项的交接并唤醒它。 */
 export const assignMatter = (id: string, body: ItemAssignRequest) => post<void>(`/v1/matters/${enc(id)}/assignee`, body);
 
 /** 设置或修改定时：给出的字段才改；还没有定时时要给全（表达式、时区）。 */

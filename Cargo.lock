@@ -2084,6 +2084,7 @@ dependencies = [
  "async-trait",
  "croner",
  "jiff",
+ "proptest",
  "serde",
  "serde_json",
  "sha2 0.11.0",

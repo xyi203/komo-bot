@@ -99,7 +99,7 @@ djs 的关键收益：
 
 版本握手：`komo update` / `scripts/install-local.sh` 原子换掉磁盘上的二进制之后、Gateway 重启之前，这台 Gateway
 起的 worker 是新版本（路径没变）。所以 worker 的**第一行输出**是握手 `{"hello": {protocol, engine, komo}}`，
-宿主比协议号（`WORKER_PROTOCOL = 5`）与引擎构建 ID（`engine`，如 `djs-<8hex>`）：`komo` 版本号不同照常跑，
+宿主比协议号（`WORKER_PROTOCOL = 7`）与引擎构建 ID（`engine`，如 `djs-<8hex>`）：`komo` 版本号不同照常跑，
 只记一条 warn 提示重启 Gateway——所以凡是会改 worker 行为的变化都要升 `WORKER_PROTOCOL`。
 协议或引擎构建 ID 对不上就在发脚本之前干净失败（`ScriptOutcome.incompatible`）：工具结果是 Failed，
 消息说明两边的版本并让 operator 重启 Gateway（`komo gateway restart`）；脚本一行没跑，重启之后同一个调用能照常跑。
@@ -107,7 +107,7 @@ djs 的关键收益：
 
 worker 在专用的 8 MiB 栈线程里跑 djs（不经 tokio），并用 `catch_unwind` 兜底引擎异常。
 
-协议：stdin/stdout 每行一个 JSON（`WORKER_PROTOCOL = 5`）。
+协议：stdin/stdout 每行一个 JSON（`WORKER_PROTOCOL = 7`；7 = 前置脚本加了 `api()`）。
 
 ```text
 worker → 宿主   第 1 行 {"hello": {"protocol", "engine", "komo"}}
@@ -186,7 +186,7 @@ bash 非零退出正常返回 `status: "failed"` 与 `result.exit_code`，脚本
 
 ## 6. 模型看到的接口
 
-> 工具发现（`ALL_TOOLS` / `searchTools` / `describeTool` / `describeNamespace`）、子调用持久化与中断重跑语义、256 次调用上限、输出落盘与结果预算放在 `tool://codemode/doc`，工具 description 保持精简（见 `docs/komo_bot.md` §4「工具定义瘦身」）。
+> 工具发现的主入口是 `api()`（下表，照 pi v1.9.0 的「Find tools」）；工具 description 里只写「先 `await api("服务名或要找的功能")` 查签名」，系统提示的 `services` 段每个服务一行（名字 + 一句简介，见下）。旧的 `ALL_TOOLS` / `searchTools` / `describeTool` / `describeNamespace` 不变。入口全表、子调用返回、256 次调用上限、输出截断与 `artifact://`、被打断后怎么办写在 `komo` skill 的 `codemode.md`（仓库 `skills/komo/`，装在 skills 目录里，模型用 `read` 读；`tool://` 已随 lean 阶段 6 删除，不复活），工具 description 保持精简（见 `docs/komo_bot.md` §4「工具定义瘦身」）。
 
 工具 `codemode`，参数 `{"code": "<TypeScript 或 JavaScript 源码>"}`。脚本以 `async` 函数体执行（`Goal::AsyncBody` + `typescript: true`），顶层可直接 `await` 与 `return`，行号与用户传入的 `code` 逐行对齐。
 
@@ -198,12 +198,36 @@ bash 非零退出正常返回 `status: "failed"` 与 `result.exit_code`，脚本
 | `ToolError` | 真正的 `Error` 子类（`err instanceof ToolError`），工具调用失败或找不到工具名时抛出 |
 | `console.log / warn / error / info / debug` | 进输出末尾的 `<console>` 段 |
 | `TOOLS` | 这次脚本能调的工具名只读列表 |
+| `await api(...lookups)` | 查工具，交回精简 TypeScript 签名的**文本**（下面细说）；一次可传多个，结果按顺序拼起来；不带参数给服务总览 |
 | `ALL_TOOLS` | 常量数组：能调的工具 `[{ name, description }]`，含没声明给模型的 MCP 工具（`docs/mcp.md` §3） |
 | `searchTools(query, limit = 8, namespace?)` | 按相关度排的 `[{ name, description }]`（BM25F 字段加权 + 弱动词同义扩展 + CJK 分词）；保留 `search_tools` 别名 |
 | `describeTool(name)` | `{ name, description, parameters, namespace? }`，没有返回 `null`；保留 `describe_tool` 别名 |
 | `describeNamespace(name)` | 一台 MCP 服务器的 `{ name, description?, instructions?, tools }`；认 `mcp__dev_radius` / `mcp__dev-radius` / `dev-radius` / `dev_radius`；保留 `describe_namespace` 别名 |
 
-发现函数在 `prelude.js` 里本地做完（BM25F 字段加权 + 弱动词同义扩展 + CJK 分词），不经宿主、不记账，也不进指纹。
+`api()` 每个参数按下面的规则解析（`prelude.js`，照 pi v1.9.0 `codemode.md`「Find tools」）：
+
+- **服务名**（`"github"` / `"mcp__github"` / `"mcp__git-hub"`，写法随意）：首行 `// <名字>（服务器 <server>）：<简介>，N 个工具`，instructions 第一句做注释，接着该服务每个工具一段 `/** 描述第一句 … */` + `tools.<name>(args: {...})`。整段超过约 6000 字符时只列工具名，让模型再按工具名查。
+- **工具名**（全名、`服务.短名`、短名；短名同名最多给 5 个）：完整描述 + 签名。
+- **`{ query, namespace?, limit? }`**：按 `searchTools` 的相关度排，默认 6 个，前两个给签名、其余每个一行 `tools.<name> — 描述第一句`；`namespace` 限定的服务小到能整体显示就整体返回。
+- **`{ namespace }`**：同服务名。**其他字符串**：当作 query。
+- 签名的裁剪：描述只取第一句，后面还有内容标 `…`；搜索命中的描述最多 600 字；参数说明最多 120 字；嵌套对象最多展开两层，再深写成 `object`；必填参数在前，`default` / `enum` / `anyOf` / `$ref` / 数组 / `additionalProperties` 都折成 TS 写法。不给原始 JSON Schema（要原样用 `describeTool`）。
+
+示例（`api("GitHub")`）：
+
+```ts
+// mcp__git_hub（服务器 git-hub）：GitHub 仓库、issue 与 PR，3 个工具
+// 先用 get_me 确认身份。
+/** Get details of the authenticated GitHub user. … */
+tools.mcp__git_hub__get_me()
+/** List issues in a repository. */
+tools.mcp__git_hub__list_issues(args: { owner: string; repo: string })
+```
+
+**系统提示的 `services` 段**（`komo-agent` `context::prompt`，排在 `base` 之后）：开头一句「脚本能调的外部服务（本会话开始时的清单；签名用 api("服务名") 查）」，然后每个服务一行 `- <脚本里的名字>：<简介>`——简介是配置的 `description`，没写就是 instructions 的第一行，120 字封顶；不列工具名。清单取自本次能力面里、执行器此刻装着的工具所属的组（`hooks/tools.rs::services`）。
+
+它和别的系统段一样**一个 head 内钉住不换**，不打掉前缀缓存。会话中途清单变了（服务器关了、开了、登录后连上了），由 `hooks/services_sync.rs` 在下一轮的上下文里追加一条 host 提示（`SERVICES_UPDATE_HEAD` 开头，列现在的清单；清空了就明说「现在没有接入外部服务」），做法同 SOUL / MEMORY 的 `bot_files_sync`；与最近一次补过的（没补过就与钉住的段）一样就不再补。fork 不补。下一次 head（`/new`、压缩）重建系统段时清单回到系统提示里。
+
+发现函数（含 `api()`）在 `prelude.js` 里本地做完（BM25F 字段加权 + 弱动词同义扩展 + CJK 分词），不经宿主、不记账，也不进指纹。
 
 结果正文：正常时 `text()` 各段按顺序，`<console>` 段随后，最后是调用摘要（`调用了 3 次工具：read×2、rg×1`）。
 子调用失败但脚本处理后正常结束时，失败计数放到正文首部，外层状态仍为 completed。
@@ -214,7 +238,7 @@ bash 非零退出正常返回 `status: "failed"` 与 `result.exit_code`，脚本
 
 父计划是 `Operation::Codemode { code }`。`CodemodeTool::replay` 是 Safe（`SafeReread`），表示恢复时可以按 `docs/komo_bot.md` §8.6 的表**重跑整段脚本**（嵌套任务与 memo 把已发生的事原样接回），**不表示整段工具操作可以重做**；`is_read_only()` 为 false，父调用是调度屏障。
 
-外层 `komo.tool` 任务执行 `Operation::Codemode` 时，先写 memo `codemode.start`（指纹版本 4：脚本哈希、引擎构建 ID `djs-<8hex>`、worker 协议版本 5、前置代码哈希、能力表、cwd；对不上就是回放分歧），再起 worker。子调用按宿主收到的顺序编号 `c1..c256`：第 `n` 个调用 = 一个 `kind: "nested"` 的工具任务（`callId` 为 `<外层 callId>/c<n>`，输入里带工具名与完整参数）加 `komo.nested` 里 key 为 `c<n>` 的槽位。
+外层 `komo.tool` 任务执行 `Operation::Codemode` 时，先写 memo `codemode.start`（指纹版本 4：脚本哈希、引擎构建 ID `djs-<8hex>`、worker 协议版本（`WORKER_PROTOCOL`）、前置代码哈希、能力表、cwd；对不上就是回放分歧），再起 worker。子调用按宿主收到的顺序编号 `c1..c256`：第 `n` 个调用 = 一个 `kind: "nested"` 的工具任务（`callId` 为 `<外层 callId>/c<n>`，输入里带工具名与完整参数）加 `komo.nested` 里 key 为 `c<n>` 的槽位。
 
 重启后外层任务从 checkpoint 回来，**起新 worker 从头重跑脚本**：第 `n` 个调用在 `komo.nested` 里找 `c<n>`，工具名与完整参数都对得上就等它的任务（不另建），对不上是分歧。任务停在哪由引擎按 §8.4 的表恢复：
 
@@ -253,7 +277,7 @@ bash 非零退出正常返回 `status: "failed"` 与 `result.exit_code`，脚本
 | 位置 | 内容 |
 |---|---|
 | `komo-kernel` `types/plan.rs` | `Operation::Codemode` |
-| `komo-tools` `codemode/mod.rs` | `Worker`：起 worker 进程、协议对话（`WORKER_PROTOCOL = 5`）、流式 `wait` 与 `DeliverOracle`、墙钟 / 内存看门狗 / 杀进程；`ScriptCatalog`、`Nondet` |
+| `komo-tools` `codemode/mod.rs` | `Worker`：起 worker 进程、协议对话（`WORKER_PROTOCOL = 7`）、流式 `wait` 与 `DeliverOracle`、墙钟 / 内存看门狗 / 杀进程；`ScriptCatalog`、`Nondet` |
 | `komo-tools` `codemode/engine.rs` | 脚本引擎接缝：`ScriptEngine`（编译检查、运行）与 `EngineHost`（延后工具调用、流式等待、时钟 / 熵、`text()`） |
 | `komo-tools` `codemode/worker.rs` | worker 本体（`komo __codemode-worker` 的函数体，8 MiB 栈线程）：握手、行协议、`EngineHost` 实现（调用次数上限、流式 `wait`、本地超限 reject、`text()` 总量上限） |
 | `komo-tools` `codemode/djs.rs` | `DjsEngine`：进程级预编译 `prelude.js` 快照（`OnceLock` + `Vm::from_bytes_trusted`）、`Goal::AsyncBody` + `typescript: true`、硬 OOM、燃料片 + 截止时间、`JsonSink`、`build_id()` |
@@ -275,7 +299,7 @@ bash 非零退出正常返回 `status: "failed"` 与 `result.exit_code`，脚本
 - **语言、沙箱与协议（进程内 worker，`komo-tools::codemode::tests`，26/26 通过，0.13s）**：
   TypeScript 类型标注与顶层 `return`、`-`/`_` 工具名别名与 `undefined` 参数剥离、真正的 `ToolError instanceof Error`、
   未知工具名编辑距离建议、精确用户行号堆栈与部分输出保留、零文件/网络/env 与冻结内建原型、`Date.now()` / `Math.random()` 确定性注入、
-  `text()` 格式化（`Map`/`Set`/`BigInt`/UTF-8）、BM25+CJK 发现函数（`searchTools`/`describeTool`/`describeNamespace` 及 snake_case 别名）、
+  `text()` 格式化（`Map`/`Set`/`BigInt`/UTF-8）、BM25+CJK 发现函数（`api()` 与 `searchTools`/`describeTool`/`describeNamespace` 及 snake_case 别名）、
   `Promise.all` / `Promise.allSettled` 并发、**流式多跳并发**（快链第二跳在慢调用阻塞期间立即发出并完成）、256 次调用上限、
   燃料+截止时间终止死循环、硬 `max_heap_bytes` OOM 不可被 `try/catch` 捕获、`prepare` 编译检查拒绝 Python 语法并附迁移提示、
   版本握手（`protocol` / `engine` 不匹配即拒、`komo` 不同照常跑）。

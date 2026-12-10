@@ -13,6 +13,7 @@ fn build(workspace: &Path, project_files: &[ProjectFile], skills_dirs: &[String]
         project_files,
         skills_dirs,
         Path::new("/home/yi/.komo/bots/assistant"),
+        &[],
         None,
         None,
         None,

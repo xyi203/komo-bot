@@ -8,6 +8,7 @@ use std::path::Path;
 
 use komo_kernel::types::agent::ProjectFile;
 use komo_kernel::types::delegate::DelegateContract;
+use komo_kernel::types::tool::ToolNamespace;
 
 /// 系统段的 key（新存储的 `komo.system` entry 按名字补丁，`docs/storage-durable-d5.md` §6）。
 pub const SECTION_BASE: &str = "base";
@@ -16,9 +17,11 @@ pub const SECTION_SOUL: &str = "soul";
 pub const SECTION_MEMORY_FILE: &str = "memory_file";
 pub const SECTION_SHARED_MEMORY: &str = "shared_memory";
 pub const SECTION_SKILLS: &str = "skills";
+pub const SECTION_SERVICES: &str = "services";
 
 /// 按段交回 `(key, 正文)`：`base`（[`lean_base`]，与会话内的任何事实
-/// 变化无关）→ `soul`（`SOUL.md` 的正文，只有主会话带）→ `project`（项目规范）→ `shared_memory`
+/// 变化无关）→ `services`（脚本能调的外部服务，每个一行；这个 head 开始时的清单，中途变了由网关补在
+/// 下一条输入后面，见 [`services_update_block`]）→ `soul`（`SOUL.md` 的正文，只有主会话带）→ `project`（项目规范）→ `shared_memory`
 /// （共享记忆「关于主人」，所有 bot 共用，`docs/memory-redesign.md` §6）→ `memory_file`（这个 bot 的 `MEMORY.md`）。
 /// 空的段不出现。**用 `\n\n` 连起来就是完整的系统提示**。
 ///
@@ -32,6 +35,7 @@ pub(crate) fn sections(
     project_files: &[ProjectFile],
     skills_dirs: &[String],
     bot_dir: &Path,
+    services: &[ToolNamespace],
     soul_file: Option<&str>,
     shared_memory: Option<&str>,
     memory_file: Option<&str>,
@@ -52,6 +56,9 @@ pub(crate) fn sections(
             look_around,
         ),
     );
+    if let Some(block) = services_block(services) {
+        push(SECTION_SERVICES, block);
+    }
     if let Some(block) = soul_block(bot_dir, soul_file) {
         push(SECTION_SOUL, block);
     }
@@ -68,7 +75,7 @@ pub(crate) fn sections(
 }
 
 /// `base`：一段短的环境描述（`docs/lean.md` §4.2）。**不含任何会变的事实**——不列
-/// MCP 服务器、不列 skills、不列工具名——所以一个 head 内逐字节不变，提示缓存不会因为它被打掉；
+/// MCP 服务器（在单独的 `services` 段）、不列 skills、不列工具名——所以一个 head 内逐字节不变，提示缓存不会因为它被打掉；
 /// `{cwd}` 与 skills 目录在这个 head 开始时定下。规则不写在这里，写在命令的校验和报错里。
 fn lean_base(
     workspace: &Path,
@@ -80,7 +87,7 @@ fn lean_base(
     let mut prompt = format!(
         "你是 komo，跑在用户自己机器上的常驻助手。工作目录 {}。\n\
          工具只有一个：codemode，写 TS 脚本，description 写一句人话。\
-         $`命令` 跑 shell，read/edit 读写文件（read 能看图），tools.* 调外部服务（用 searchTools 找）。\n\
+         $`命令` 跑 shell，read/edit 读写文件（read 能看图），tools.* 调外部服务（先 await api(\"服务名或功能\") 查签名）。\n\
          脚本默认 120 秒超时（timeout_s 可调，有上限）；更久的用 komo monitor start --on-exit，\
          跑完叫醒你。\n\
          komo 自己的状态和能力都是命令，`komo --help` 列出全部。常用：\n  \
@@ -132,6 +139,76 @@ fn lean_base(
         prompt.push_str(TASK_MODE_BLOCK);
     }
     prompt
+}
+
+/// 服务清单里一行的摘要最多这么多字。
+const SERVICE_SUMMARY_MAX: usize = 120;
+
+/// 服务清单：每个服务一行 `- <脚本里的名字>：<一句简介>`（简介是配置的 description，没写就是
+/// instructions 第一行，[`ToolNamespace::summary`]）。按名字排；没有服务就是 `None`。
+fn services_lines(services: &[ToolNamespace]) -> Option<String> {
+    let mut lines: Vec<(String, String)> = services
+        .iter()
+        .map(|ns| {
+            let name: String = ns
+                .name
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '_' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            let summary = ns.summary();
+            let summary = if summary.chars().count() > SERVICE_SUMMARY_MAX {
+                let cut: String = summary.chars().take(SERVICE_SUMMARY_MAX - 1).collect();
+                format!("{cut}…")
+            } else {
+                summary
+            };
+            (name, summary)
+        })
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    lines.sort();
+    lines.dedup_by(|a, b| a.0 == b.0);
+    Some(
+        lines
+            .into_iter()
+            .map(|(name, summary)| {
+                if summary.is_empty() {
+                    format!("- {name}")
+                } else {
+                    format!("- {name}：{summary}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
+/// `services` 那一段：脚本里 `tools.*` 能调的外部服务（MCP 服务器），每个一行。
+pub(crate) fn services_block(services: &[ToolNamespace]) -> Option<String> {
+    services_lines(services).map(|lines| {
+        format!("脚本能调的外部服务（本会话开始时的清单；签名用 api(\"服务名\") 查）：\n{lines}")
+    })
+}
+
+/// [`services_update_block`] 的开头一句；网关凭它在上下文里认出最近补过的那一块。
+pub const SERVICES_UPDATE_HEAD: &str = "（脚本能调的外部服务在本会话中变了。系统提示里的是早先的清单，下面是现在的；冲突时以这里为准。）";
+
+/// 会话里服务清单变了之后补在输入后面的那一块（同 [`project_update_block`]：系统段钉在 head
+/// 开始时的那份，不为它打掉前缀缓存）。一个都不剩就明说。
+pub(crate) fn services_update_block(services: &[ToolNamespace]) -> String {
+    let head = SERVICES_UPDATE_HEAD;
+    match services_lines(services) {
+        Some(lines) => format!("{head}\n\n脚本能调的外部服务：\n{lines}"),
+        None => format!("{head}\n\n现在没有接入外部服务，系统提示里那份清单不再适用。"),
+    }
 }
 
 /// `SOUL.md` 那一段：文件正文原样，开头一句说明它是这个 head 开始时的样子。空白正文不出现。

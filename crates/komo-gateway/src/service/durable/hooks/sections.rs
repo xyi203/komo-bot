@@ -5,6 +5,7 @@
 //! 命中）。段的文字全部来自 `komo_agent::context::system_sections`；key 与次序：
 //!
 //! `instructions`（Profile 的身份指令）→ `base`（lean 环境描述，`docs/lean.md` §4.2）→
+//! `services`（脚本能调的外部服务，每个一行；中途变了由 `services_sync` 补提示，段本身不换）→
 //! `soul`（`{bot_dir}/SOUL.md` 的正文，只有主会话带，worker 没有）→
 //! `project`（`AGENTS.md` 等）→ `shared_memory`（共享记忆「关于主人」，所有 bot 共用）→
 //! `memory_file`（`{bot_dir}/MEMORY.md` 的正文，`docs/lean.md` §7.9）。
@@ -27,8 +28,8 @@
 use std::sync::Arc;
 
 use komo_agent::context::{
-    ContextInput, SECTION_BASE, SECTION_MEMORY_FILE, SECTION_PROJECT, SECTION_SHARED_MEMORY,
-    SECTION_SKILLS, SECTION_SOUL, system_sections,
+    ContextInput, SECTION_BASE, SECTION_MEMORY_FILE, SECTION_PROJECT, SECTION_SERVICES,
+    SECTION_SHARED_MEMORY, SECTION_SKILLS, SECTION_SOUL, system_sections,
 };
 use komo_kernel::durable::Message;
 use komo_kernel::types::agent::MemoryMode;
@@ -68,6 +69,7 @@ pub(super) fn build(
                 !text.is_empty()
                     && [
                         SECTION_BASE,
+                        SECTION_SERVICES,
                         SECTION_SOUL,
                         SECTION_PROJECT,
                         SECTION_SHARED_MEMORY,
@@ -99,6 +101,7 @@ pub(super) fn build(
         workspace: resolved.workspace.clone(),
         skills_dirs,
         bot_dir: files.dir().to_path_buf(),
+        services: super::tools::services(state, resolved),
         // worker 不带 SOUL（`docs/lean.md` §7.9）：身份是 bot 的，worker 只做派给它的事。
         soul_file: (!resolved.is_task()).then(|| files.read_soul()),
         shared_memory: Some(shared.read_memory()),

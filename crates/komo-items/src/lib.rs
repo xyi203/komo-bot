@@ -57,7 +57,9 @@ pub fn redact_secrets(text: &str) -> String {
     if !looks_like_secret(text) {
         return text.to_string();
     }
-    let lower = text.to_lowercase();
+    // 只做 ASCII 小写：标记全是 ASCII，而完整的小写化会改变字节长度（开尔文符号 3 字节 → `k`
+    // 1 字节），拿它的下标切原文会切到字符中间。
+    let lower = text.to_ascii_lowercase();
     if let Some(at) = lower.find("-----begin") {
         // 私钥块：从起头到文本尾（块可能跨很多行，没必要找 END）。
         let head = redact_secrets(&text[..at]);
@@ -93,7 +95,11 @@ pub fn redact_secrets(text: &str) -> String {
             out.push_str(word);
         }
         out.push_str(spaces);
-        after_bearer = word_lower == "bearer";
+        // `Bearer` 可能粘在前一个词上：`"Bearer`、`Authorization:Bearer`、`(Bearer`。
+        after_bearer = word_lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .rfind(|part| !part.is_empty())
+            == Some("bearer");
         rest = tail;
     }
     out
@@ -227,7 +233,16 @@ mod props {
             if !looks_like_secret(&text) {
                 prop_assert_eq!(&once, &text);
             }
-            prop_assert_eq!(redact_secrets(&once), once.clone(), "遮过的再遮一次不变");
+            // 再遮一次不变——相邻的占位可能并成一个（`Bearer` 后面那个词本身就是两个占位），不算变化。
+            let squash = |text: &str| {
+                let double = format!("{REDACTED}{REDACTED}");
+                let mut text = text.to_string();
+                while text.contains(&double) {
+                    text = text.replace(&double, REDACTED);
+                }
+                text
+            };
+            prop_assert_eq!(squash(&redact_secrets(&once)), squash(&once), "遮过的再遮一次不变");
             prop_assert!(!once.to_lowercase().contains("-----begin"));
             for word in once.split(char::is_whitespace) {
                 let lower = word.to_lowercase();
@@ -243,7 +258,8 @@ mod props {
 
         #[test]
         fn the_word_after_bearer_is_always_redacted(
-            before in "[\"'(:={ ]{0,2}[a-zA-Z]{0,6}[\":]?",
+            // 前面可以粘着别的词，但要用标点隔开：`aBearer` 是另一个词。
+            before in "([\"'(:={ ]{0,2}[a-zA-Z]{0,6}[\":({ ])?",
             token in "[a-z0-9]{3,10}",
         ) {
             let text = format!("{before}Bearer {token}");

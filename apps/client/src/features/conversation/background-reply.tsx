@@ -54,7 +54,8 @@ export function SuggestionsCardView({ card }: { card: Extract<ReplyCard, { type:
 }
 
 /** 整理记忆的回执：一行「合并 X、下放 Y、归档 Z」，「详情」逐份看对比，「撤销」恢复整理前那一版；之后又改过就报冲突。 */
-export function TidyReceiptView({ receipt }: { receipt: Extract<ReplyReceipt, { type: "tidy_up" }> }) {
+/** 整理记忆的回执与「改了身份说明」（主人在网页 / 终端改 SOUL.md）的回执：同一套看对比、撤销（恢复改前那版，之后又改过就报冲突、不动）。 */
+export function TidyReceiptView({ receipt }: { receipt: ReplyReceipt }) {
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [state, setState] = useState<"idle" | "busy" | "done">("idle");
@@ -81,8 +82,12 @@ export function TidyReceiptView({ receipt }: { receipt: Extract<ReplyReceipt, { 
     }
     void queryClient.invalidateQueries({ queryKey: keys.docs(receipt.bot) });
   };
-  const parts = [m.bg_tidy_summary({ merged: receipt.merged, filed: receipt.filed, archived: receipt.archived })];
-  if (receipt.learned) parts.push(m.bg_tidy_learned({ count: receipt.learned }));
+  const parts: string[] = [];
+  if (receipt.type === "soul") parts.push(m.rcpt_soul());
+  else {
+    parts.push(m.bg_tidy_summary({ merged: receipt.merged, filed: receipt.filed, archived: receipt.archived }));
+    if (receipt.learned) parts.push(m.bg_tidy_learned({ count: receipt.learned }));
+  }
   return (
     <div className="mt-1 text-label text-muted">
       <span>{parts.join(" · ")}</span>

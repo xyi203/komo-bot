@@ -37,6 +37,8 @@ pub enum SaySource {
     Intervention,
     /// 定时任务的结果。
     Cron,
+    /// 只放进对话给人看、不推送的回执（主人自己在网页上做的改动）。
+    Quiet,
 }
 
 impl SaySource {
@@ -44,6 +46,7 @@ impl SaySource {
         match self {
             SaySource::Intervention => "intervention",
             SaySource::Cron => "cron",
+            SaySource::Quiet => "quiet",
         }
     }
 }
@@ -158,6 +161,9 @@ impl DurableCore {
 
     /// 这句话是要操作者看的（停住的提问、定时结果）：往订阅的设备推一条系统通知。后台发，失败不影响投递。
     async fn push_say(&self, session: &str, (source, text, key): (SaySource, String, String)) {
+        if source == SaySource::Quiet {
+            return;
+        }
         let Some(state) = self.gateway() else { return };
         let Ok(record) = self.session(session).await else {
             return;
@@ -166,6 +172,7 @@ impl DurableCore {
             title: match source {
                 SaySource::Intervention => "Komo 在等你".to_owned(),
                 SaySource::Cron => "Komo 的定时任务".to_owned(),
+                SaySource::Quiet => return,
             },
             body: text,
             url: chat_url(&record),

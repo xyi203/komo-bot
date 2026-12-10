@@ -294,6 +294,25 @@ mod tests {
         );
     }
 
+    /// 反例（docs/invariants.md T-2，proptest 找到的最小序列）：completing 自己到自己换一个结局
+    /// 也是「换结局」，之后的收尾提交照着新结局走，握着的结局就这样被换掉了。
+    #[test]
+    fn a_held_outcome_cannot_be_swapped_while_still_completing() {
+        let held = record(TaskState::Completing {
+            outcome: completed(),
+        });
+        let swapped = with_state(
+            &held,
+            TaskState::Completing {
+                outcome: TaskOutcome::Orphaned { reason: "x".into() },
+            },
+        );
+        assert_eq!(
+            check_replacement(&held, &swapped),
+            Err(StateError::ImmutableField(held.id, "held outcome"))
+        );
+    }
+
     #[test]
     fn ownership_fields_are_immutable() {
         let old = record(TaskState::Running {
@@ -364,5 +383,183 @@ mod tests {
             !cancellation_intent(&ended),
             "a terminal owner never cascades"
         );
+    }
+}
+
+/// 状态边的结构性质（docs/invariants.md T-1）：terminal 吸收；每个活着的状态一步能到 terminal；
+/// completing 只能收尾；pending / waiting 只从 running 进来（调度器的 reservation 与 handover 之外，
+/// 没有别的路回到 pending）。Kani 对全部 25 条边证明，单测把同一张表逐条跑一遍。
+#[cfg(any(test, kani))]
+fn edge_properties_hold(from: TaskStatus, to: TaskStatus) {
+    use TaskStatus::*;
+    let legal = legal_transition(from, to);
+    if from == Terminal {
+        assert!(!legal, "terminal 之后不再变");
+    } else {
+        assert!(legal_transition(from, Terminal), "活着的状态一步能到 terminal");
+        assert!(legal_transition(from, from), "同状态替换总是允许");
+    }
+    if legal && from == Completing {
+        assert!(matches!(to, Completing | Terminal), "completing 只能收尾");
+    }
+    if legal && from != to && matches!(to, Pending | Waiting) {
+        assert!(
+            from == Running || (to == Pending && from == Pending),
+            "pending / waiting 只从 running 进来"
+        );
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    fn any_status() -> TaskStatus {
+        match kani::any::<u8>() % 5 {
+            0 => TaskStatus::Pending,
+            1 => TaskStatus::Running,
+            2 => TaskStatus::Waiting,
+            3 => TaskStatus::Completing,
+            _ => TaskStatus::Terminal,
+        }
+    }
+
+    #[kani::proof]
+    fn every_edge_keeps_the_task_lifecycle() {
+        edge_properties_hold(any_status(), any_status());
+    }
+}
+
+/// 随机的整条替换序列（docs/invariants.md T-2）：只保留 [`check_replacement`] 接受的那些，
+/// 接受链上归属字段不变、terminal 之后不再有被接受的替换、completing 握着的结局就是 terminal
+/// 的结局、结局定了 memo 就没了、memo 先写者赢。
+#[cfg(test)]
+mod props {
+    use proptest::prelude::*;
+    use serde_json::json;
+
+    use super::*;
+    use crate::durable::ids::ConversationId;
+    use crate::durable::records::TaskOutcomeError;
+
+    #[derive(Debug, Clone)]
+    enum Op {
+        State(u8, u8),
+        Abort(bool),
+        Memo(u8, u8),
+        Reown,
+    }
+
+    fn op() -> impl Strategy<Value = Op> {
+        prop_oneof![
+            4 => (0u8..5, 0u8..3).prop_map(|(s, o)| Op::State(s, o)),
+            1 => any::<bool>().prop_map(Op::Abort),
+            2 => (0u8..3, 0u8..3).prop_map(|(k, v)| Op::Memo(k, v)),
+            1 => Just(Op::Reown),
+        ]
+    }
+
+    fn outcome(n: u8) -> TaskOutcome {
+        match n {
+            0 => TaskOutcome::Completed { result: json!(1) },
+            1 => TaskOutcome::Failed {
+                error: TaskOutcomeError {
+                    message: "m".into(),
+                    detail: None,
+                },
+                result: None,
+            },
+            _ => TaskOutcome::Orphaned { reason: "x".into() },
+        }
+    }
+
+    fn state(n: u8, o: u8) -> TaskState {
+        let checkpoint = json!({"phase": "p"});
+        match n {
+            0 => TaskState::Pending { checkpoint },
+            1 => TaskState::Running { checkpoint },
+            2 => TaskState::Waiting {
+                checkpoint,
+                on: vec![],
+                policy: JoinPolicy::AllSettled,
+            },
+            3 => TaskState::Completing { outcome: outcome(o) },
+            _ => TaskState::Terminal { outcome: outcome(o) },
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(2000))]
+
+        #[test]
+        fn accepted_replacement_chains_keep_the_lifecycle(ops in proptest::collection::vec(op(), 0..30)) {
+            let first = TaskRecord::pending(
+                TaskId::new(5),
+                ConversationId::new(1),
+                "k",
+                json!({}),
+                json!({"phase": "a"}),
+            );
+            let mut current = first.clone();
+            let mut memos: BTreeMap<String, Value> = BTreeMap::new();
+            let mut held: Option<TaskOutcome> = None;
+            for op in ops {
+                let candidate = match op {
+                    Op::State(s, o) => with_state(&current, state(s, o)),
+                    Op::Abort(restart) => with_abort_mark(
+                        &current,
+                        restart.then_some(AbortReason::Restart),
+                    ),
+                    Op::Memo(k, v) => {
+                        let (next, winner) = put_memo(&current, &format!("k{k}"), json!(v));
+                        if let Some(known) = memos.get(&format!("k{k}")) {
+                            prop_assert_eq!(&winner, known, "先写者赢");
+                        }
+                        next
+                    }
+                    Op::Reown => {
+                        let mut next = current.clone();
+                        next.owner = Some(TaskId::new(9));
+                        next
+                    }
+                };
+                let accepted = check_replacement(&current, &candidate).is_ok();
+                if current.state.status() == TaskStatus::Terminal {
+                    prop_assert!(!accepted || candidate == current || legal_transition(TaskStatus::Terminal, candidate.state.status()),
+                        "terminal 之后不接受换状态");
+                }
+                if !accepted {
+                    continue;
+                }
+                prop_assert_eq!(candidate.id, first.id);
+                prop_assert_eq!(candidate.conversation, first.conversation);
+                prop_assert_eq!(candidate.owner, first.owner);
+                if let TaskState::Completing { outcome } = &candidate.state {
+                    held.get_or_insert_with(|| outcome.clone());
+                }
+                if let (Some(held), TaskState::Terminal { outcome }) = (&held, &candidate.state) {
+                    prop_assert_eq!(held, outcome, "completing 握着的结局就是终局");
+                }
+                if matches!(candidate.state, TaskState::Completing { .. } | TaskState::Terminal { .. }) {
+                    prop_assert!(candidate.memos.is_none(), "结局定了 memo 就没了");
+                    memos.clear();
+                } else if let Some(have) = &candidate.memos {
+                    for (key, value) in have {
+                        memos.entry(key.clone()).or_insert_with(|| value.clone());
+                    }
+                }
+                current = candidate;
+            }
+        }
+    }
+
+    #[test]
+    fn the_transition_table_has_the_lifecycle_properties() {
+        use TaskStatus::*;
+        for from in [Pending, Running, Waiting, Completing, Terminal] {
+            for to in [Pending, Running, Waiting, Completing, Terminal] {
+                edge_properties_hold(from, to);
+            }
+        }
     }
 }

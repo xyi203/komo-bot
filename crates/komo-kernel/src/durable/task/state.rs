@@ -164,11 +164,23 @@ pub fn check_replacement(old: &TaskRecord, new: &TaskRecord) -> Result<(), State
             to,
         });
     }
-    if let (TaskState::Completing { outcome: a }, TaskState::Terminal { outcome: b }) =
-        (&old.state, &new.state)
+    // 握着的结局到收尾为止都不能换：completing 自己到自己（abort 标记、memo）同样要对得上。
+    if let (
+        TaskState::Completing { outcome: a },
+        TaskState::Completing { outcome: b } | TaskState::Terminal { outcome: b },
+    ) = (&old.state, &new.state)
         && a != b
     {
         return Err(StateError::ImmutableField(old.id, "held outcome"));
+    }
+    // 结局定了 memo 就没了（[`with_state`]）。runtime 只在 running 上放 memo（`gated`），这里把
+    // 这条调用约定收进记录本身的规矩。
+    if matches!(
+        new.state,
+        TaskState::Completing { .. } | TaskState::Terminal { .. }
+    ) && new.memos.is_some()
+    {
+        return Err(StateError::ImmutableField(old.id, "memos after the outcome"));
     }
     Ok(())
 }

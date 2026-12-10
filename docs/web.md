@@ -392,7 +392,14 @@ C1 的原则是行为以本文为准、只搬不改、只修 bug；下面是有�
 
 > **2026-12-10 起（三期：一个 bot 多条对话、内置模板、空对话开场白，docs/redesign-product.md §4.1、§4.2、§10「三」）**：
 > - **一个 bot 多条对话**：主对话仍是它的默认对话（`/bots/$id`）；侧栏每个 bot 下面是主对话、「新对话」、它的支线对话、worker，最底下折起来的「已归档（n）」（`features/layout/bot-chat-list.tsx`，数据 `packages/api/src/chats.ts` 的 `useBotChats`，即 `GET /v1/chats?bot=`，有在跑的 4 秒一次，否则 15 秒）。多 bot 时 bot 行悬停还有一个 +。只有一个 bot 时照样平铺。「新对话」先看这个 bot 有没有一段还没说过话的空对话，有就直接进它，没有才 `POST /v1/sessions`（带 `bot`）建一段，进 `/sessions/$id`；标题先是「新对话」，第一轮之后由 Gateway 按内容起（同支线的起标题）。
-> - **改名、归档**：支线行右键或悬停出的「⋯」：改名就地改（回车 / 失焦存，Esc 放弃，`POST /v1/sessions/{id}/name`）；归档 = 逻辑删除（`POST /v1/sessions/{id}/delete`），归档的是当前这段就回到 bot 主对话；已归档的行菜单里是恢复（`POST …/restore`）。主对话没有菜单。
+> - **改名、归档、删除**：支线行右键或悬停出的「⋯」：改名就地改（回车 / 失焦存，Esc 放弃，`POST /v1/sessions/{id}/name`），另有归档与删除（规则见下一条，和 worker 一样）。主对话没有菜单。
+> - **归档与删除（对话与 worker 同一套，2026-12-10）**：菜单项与确认弹窗在 `features/sessions/session-actions.tsx`（`useSessionActions` / `SessionMenu`），侧栏的对话行、worker 行（悬停「⋯」与右键）和会话页顶栏的「⋯」（worker 与支线对话；桌面与手机同一格）共用。
+>   - **归档** `POST /v1/sessions/{id}/archive`：逻辑删除，内容都在。还在跑（没跑完的 Run 或排着的输入）回 409，菜单在跑的行上直接给「停下并归档」，二次确认后带 `{"stop": true}` 先停再归档；直接归档碰上 409 也改弹这一问。主对话回 400。
+>   - **删除** `POST /v1/sessions/{id}/remove`：二次确认；立刻停下、逻辑删除并在会话记录上记 `removed`。删了的不进 `GET /v1/chats?archived=true`、`GET /v1/bots/{id}/archived-workers`、`/v1/tasks` 与 ⌘K，只有 `komo worker list --all`（状态「已删除」）看得到。网页不给 purge。
+>   - **取消归档** `POST /v1/sessions/{id}/restore`（同时清掉 `removed`）。
+>   - **已归档组**：`ArchivedChats` 把 `GET /v1/chats?bot=&archived=true` 的对话和 `GET /v1/bots/{id}/archived-workers`（`useArchivedWorkers`，名下已归档的 worker，最多 50 条，不轮询）合成一组「已归档（n）」，默认折起。三个动作成功后失效 `bots` 与 `sessions` 两个前缀。
+>   - 归档或删除的正是当前这段：worker 回派它的对话，对话回 bot 主对话（顶栏菜单里没有派它的对话时回所属 bot）。
+>   - 命令行对应 `komo worker archive [--stop] / unarchive / delete`，对不是 worker 的会话报「是对话 / 是主对话 / 是定时会话，不是 worker」。
 > - **支线对话页**按对话行上的 `bot`（`GET /v1/chats`）认它归谁：顶栏 bot 名胶囊、bot 面板、空对话头像都用它。
 > - **⌘K**：对话组先按标题在本地配 `GET /v1/chats` 的支线（含还没说过话的新对话，第二行是 bot 名与最后一句），再接全文检索的命中，去重后最多 8 条。
 > - **新建 bot 弹窗**可「从模板开始」（`GET /v1/bot-templates`，五个：日常助手、阅读与剪藏、学习教练、家居与设备、代码与仓库，文案自写）：选了模板而名字空着或还是上一个模板名时，名字跟着填模板名；建的时候带 `template`，Gateway 写好 SOUL.md 开头、主动看看默认关。老 Gateway 没有这个接口时不出这一组。

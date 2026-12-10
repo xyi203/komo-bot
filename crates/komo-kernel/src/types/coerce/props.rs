@@ -14,6 +14,7 @@ fn schema() -> Value {
             "ratio": {"type": "number"},
             "flag": {"type": "boolean"},
             "maybe": {"type": ["string", "null"]},
+            "code": {"type": ["string", "integer"]},
             "nested": {"type": "object", "properties": {"count": {"type": "integer"}}},
             "list": {"type": "array", "items": {"type": "integer"}},
         },
@@ -85,9 +86,14 @@ fn as_strings(map: &Map<String, Value>, which: &[bool]) -> Value {
 }
 
 proptest! {
-    /// 写对了的参数原样不动；转换是幂等的。
+    /// 写对了的参数原样不动；转换是幂等的。schema 允许 string 的字段（含 string|integer 联合），
+    /// 长得像数字的字符串也是模型有意写的字符串，不转。
     #[test]
-    fn valid_arguments_are_left_alone(args in valid()) {
+    fn valid_arguments_are_left_alone(args in valid(), code in prop::option::of("[1-9][0-9]{0,5}")) {
+        let mut args = args;
+        if let Some(code) = code {
+            args.insert("code".into(), json!(code));
+        }
         let args = Value::Object(args);
         let once = coerce_arguments(args.clone(), &schema());
         prop_assert_eq!(&once, &args);

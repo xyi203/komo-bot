@@ -9,6 +9,9 @@
 #[derive(Debug, Default)]
 pub struct SseDecoder {
     buffer: String,
+    /// 上一段末尾没收齐的 UTF-8 字节（一个汉字 3 字节，网络分段可能把它切成两半）。
+    /// 留到下一段拼上再解码；按段各自 `from_utf8_lossy` 会把半个字变成 U+FFFD。
+    pending: Vec<u8>,
 }
 
 /// 一帧。
@@ -26,7 +29,8 @@ impl SseDecoder {
 
     /// 喂一段字节，取出这段里已经完整的帧。
     pub fn push(&mut self, chunk: &[u8]) -> Vec<SseEvent> {
-        self.buffer.push_str(&String::from_utf8_lossy(chunk));
+        self.pending.extend_from_slice(chunk);
+        self.decode_pending();
         let mut frames = Vec::new();
         // SSE 的事件以空行分隔；一个事件里可以有多条 `data:` 行，按协议要拼起来。
         while let Some((length, separator)) = find_event_boundary(&self.buffer) {
@@ -42,7 +46,38 @@ impl SseDecoder {
     /// 流结束了，缓冲区里还剩着没有以空行收尾的东西吗。诊断用：没有终止帧时，它区分
     /// 得开"断在一帧中间"和"最后一帧完整但没有终止事件"。
     pub fn has_trailing_bytes(&self) -> bool {
-        !self.buffer.trim().is_empty()
+        !self.buffer.trim().is_empty() || !self.pending.is_empty()
+    }
+
+    /// 把 `pending` 里已经完整的字符移进 `buffer`；末尾没收齐的留着等下一段。
+    /// 真正坏掉的字节（不是被截断，而是本身不合法）照旧换成 U+FFFD，不卡住流。
+    fn decode_pending(&mut self) {
+        loop {
+            match std::str::from_utf8(&self.pending) {
+                Ok(text) => {
+                    self.buffer.push_str(text);
+                    self.pending.clear();
+                    return;
+                }
+                Err(error) => {
+                    let valid = error.valid_up_to();
+                    let head = std::str::from_utf8(&self.pending[..valid])
+                        .expect("valid_up_to 之前都是合法 UTF-8");
+                    self.buffer.push_str(head);
+                    match error.error_len() {
+                        // 末尾被截断：留着，等下一段。
+                        None => {
+                            self.pending.drain(..valid);
+                            return;
+                        }
+                        Some(bad) => {
+                            self.buffer.push(char::REPLACEMENT_CHARACTER);
+                            self.pending.drain(..valid + bad);
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -108,6 +143,49 @@ mod tests {
                 event("response.completed", "{}"),
             ]
         );
+    }
+
+    #[test]
+    fn a_character_split_across_chunks_is_not_garbled() {
+        let bytes = "event: e\ndata: {\"delta\":\"定时清理\"}\n\n".as_bytes();
+        // 每一个切口都试一遍，包括切在汉字的第 1、2 个字节之后。
+        for cut in 1..bytes.len() {
+            let mut decoder = SseDecoder::new();
+            let mut frames = decoder.push(&bytes[..cut]);
+            frames.extend(decoder.push(&bytes[cut..]));
+            assert_eq!(
+                frames,
+                vec![event("e", "{\"delta\":\"定时清理\"}")],
+                "切在第 {cut} 个字节"
+            );
+            assert!(!decoder.has_trailing_bytes());
+        }
+    }
+
+    #[test]
+    fn one_byte_at_a_time_still_decodes() {
+        let bytes = "data: 靓仔，worker 全部清理完了\n\n".as_bytes();
+        let mut decoder = SseDecoder::new();
+        let mut frames = Vec::new();
+        for byte in bytes {
+            frames.extend(decoder.push(std::slice::from_ref(byte)));
+        }
+        assert_eq!(frames[0].data, "靓仔，worker 全部清理完了");
+    }
+
+    #[test]
+    fn truly_invalid_bytes_become_a_replacement_and_do_not_stall() {
+        let mut decoder = SseDecoder::new();
+        let frames = decoder.push(b"data: a\xffb\n\n");
+        assert_eq!(frames[0].data, "a\u{FFFD}b");
+        assert!(!decoder.has_trailing_bytes());
+    }
+
+    #[test]
+    fn a_half_character_left_at_the_end_is_visible() {
+        let mut decoder = SseDecoder::new();
+        decoder.push(&"data: 好".as_bytes()[..7]);
+        assert!(decoder.has_trailing_bytes());
     }
 
     #[test]

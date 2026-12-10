@@ -10,7 +10,6 @@ export const listClass = "relative z-0 divide-y divide-rule";
 /** 列表的一行：悬停与选中的底色画在伪元素上，向两侧各探出 8px，不挤正文。 */
 export const rowClass =
   "relative py-3.5 before:absolute before:inset-x-[-8px] before:inset-y-0.5 before:-z-10 before:rounded-control before:transition-colors hover:before:bg-hover-on-white";
-export const rowOnClass = "before:bg-active hover:before:bg-active";
 
 /** 一节的标题（节标题字号，计数灰字）。 */
 export function SectionTitle({ children, count, className }: { children: ReactNode; count?: ReactNode; className?: string }) {
@@ -21,9 +20,6 @@ export function SectionTitle({ children, count, className }: { children: ReactNo
     </h2>
   );
 }
-
-/** 列名：灰色小字，跟在节标题那一行里，底对齐（英文在窄列里会折成两行，随内容长高，不定高）。 */
-export const columnLabelClass = "text-small leading-4 text-muted max-[600px]:hidden";
 
 /** 小药丸：`wait` 琥珀、`bad` 红、`off` 灰字，默认纸色。 */
 export function Pill({ tone, children, className }: { tone?: "wait" | "bad" | "off"; children: ReactNode; className?: string }) {

@@ -101,7 +101,6 @@ pub struct OpenAiResponsesLlm {
     credential: Credential,
     transport: Arc<dyn HttpTransport>,
     caps: EffortCapabilities,
-    max_output_tokens: Option<u32>,
 }
 
 impl std::fmt::Debug for OpenAiResponsesLlm {
@@ -139,14 +138,7 @@ impl OpenAiResponsesLlm {
             credential,
             transport,
             caps,
-            max_output_tokens: None,
         })
-    }
-
-    /// 单轮输出上限。不设就由服务端决定。
-    pub fn with_max_output_tokens(mut self, max_output_tokens: u32) -> Self {
-        self.max_output_tokens = Some(max_output_tokens);
-        self
     }
 
     pub fn config(&self) -> &ModelConfig {
@@ -206,7 +198,6 @@ impl LlmClient for OpenAiResponsesLlm {
             tools: req.tools,
             instructions,
             input: replay(&req.messages),
-            max_output_tokens: self.max_output_tokens,
             usage: TokenUsage::default(),
             round: 0,
         }))
@@ -313,7 +304,6 @@ struct ResponsesDriver {
     instructions: String,
     /// 到目前为止的全部 items——**回放靠它全量携带**（`store: false`）。
     input: Vec<Value>,
-    max_output_tokens: Option<u32>,
     usage: TokenUsage,
     round: u32,
 }
@@ -335,7 +325,7 @@ impl TurnDriver for ResponsesDriver {
             &self.input,
             &self.tools,
             effort.as_option(),
-            self.max_output_tokens,
+            None,
         );
         wire::with_prompt_cache_key(&mut body, &self.session.to_string());
         let started = Instant::now();

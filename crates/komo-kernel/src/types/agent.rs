@@ -110,10 +110,6 @@ impl LookAroundFrequency {
         }
     }
 
-    pub fn is_twice_daily(&self) -> bool {
-        matches!(self, LookAroundFrequency::TwiceDaily)
-    }
-
     /// 是默认值（不写进 bot.toml）。
     pub fn is_default(&self) -> bool {
         *self == LookAroundFrequency::default()

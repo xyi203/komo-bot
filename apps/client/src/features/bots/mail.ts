@@ -14,10 +14,6 @@ export function mailKindLabel(kind: BotMessageKind): string {
   return KIND[kind]();
 }
 
-export function isMailKind(value: string): value is BotMessageKind {
-  return value in KIND;
-}
-
 /** 正文压成一行，过长截断。 */
 export function oneLine(text: string, max = 80): string {
   const flat = text.split(/\s+/).filter(Boolean).join(" ");

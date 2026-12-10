@@ -80,8 +80,6 @@ export function thinkingOf(blocks: unknown[] | undefined): string {
     .trim();
 }
 
-export const isTerminalRun = (type: string) => /^run\.(completed|failed|cancelled|abandoned)$/.test(type);
-
 const WAKE_PREFIX = /^\[(?:唤醒\s*·|后台任务\s*#|监听\s*#)/;
 /** Gateway 自己发给 bot 的长提示（「主动看看」的巡检说明，见 komo-gateway service/look_around.rs）：不是主人写的话，一样折成一行。 */
 const BUILTIN_PROMPT = /^这是一次只读的「主动看看」/;

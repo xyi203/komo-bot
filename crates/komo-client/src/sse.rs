@@ -332,21 +332,33 @@ impl FrameParser {
     /// 喂一片字节，取出这一片里读完的帧。
     pub fn push(&mut self, chunk: &[u8]) -> Vec<SseMessage> {
         self.pending.extend_from_slice(chunk);
-        // 尽量多地解出合法 UTF-8，剩下的留到下一片。
-        let text = match std::str::from_utf8(&self.pending) {
-            Ok(text) => {
-                let text = text.to_string();
-                self.pending.clear();
-                text
+        // 尽量多地解出合法 UTF-8；末尾没收齐的留到下一片，本身就坏的字节换成 U+FFFD 往下走
+        //（留在 `pending` 头上的话，后面每一片都解不出东西）。
+        loop {
+            match std::str::from_utf8(&self.pending) {
+                Ok(text) => {
+                    self.buffer.push_str(text);
+                    self.pending.clear();
+                    break;
+                }
+                Err(error) => {
+                    let valid = error.valid_up_to();
+                    let head = std::str::from_utf8(&self.pending[..valid])
+                        .expect("valid_up_to 之前都是合法 UTF-8");
+                    self.buffer.push_str(head);
+                    match error.error_len() {
+                        None => {
+                            self.pending.drain(..valid);
+                            break;
+                        }
+                        Some(bad) => {
+                            self.buffer.push(char::REPLACEMENT_CHARACTER);
+                            self.pending.drain(..valid + bad);
+                        }
+                    }
+                }
             }
-            Err(error) => {
-                let valid = error.valid_up_to();
-                let text = String::from_utf8_lossy(&self.pending[..valid]).into_owned();
-                self.pending.drain(..valid);
-                text
-            }
-        };
-        self.buffer.push_str(&text);
+        }
 
         let mut out = Vec::new();
         while let Some(index) = self.buffer.find('\n') {

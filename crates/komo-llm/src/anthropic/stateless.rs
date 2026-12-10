@@ -9,7 +9,6 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use futures_util::StreamExt;
 use komo_kernel::durable::{AssistantMessage, ContentBlock, Message};
 use komo_kernel::types::model::{EffortSetting, ModelConfig};
 use komo_kernel::types::turn::{LlmError, Round};
@@ -21,13 +20,11 @@ use super::{
     check_effort, request_body, thinking_budget, tool_results_message, user_message,
 };
 use crate::model_stream::{
-    API_ANTHROPIC, ImageResolver, ModelRequest, ModelStream, Next, ProgressThrottle, UserPart,
-    assistant_replay, final_message, lenient_arguments, partial_message, plain_text, replay_system,
-    stop_reason, thinking_block, tool_result_run, transport_error, user_parts,
+    API_ANTHROPIC, ImageResolver, ModelRequest, ModelStream, RoundAssembler, UserPart,
+    assistant_replay, final_message, lenient_arguments, plain_text, replay_system, stop_reason,
+    stream_round_trip, thinking_block, tool_result_run, user_parts,
 };
-use crate::sse::SseDecoder;
 use crate::transport::HttpRequest;
-use crate::wire;
 
 /// 一条 user 消息，带图片时是文字块 + base64 图片块（和工具结果里的图片同一个表达）。
 fn user_with_images(parts: &[UserPart]) -> Value {
@@ -132,16 +129,16 @@ impl ModelStream for AnthropicMessagesLlm {
         }
         let started = Instant::now();
         let mut stats = (None, 0usize);
-        let outcome = self
-            .stream_round_trip(
-                model,
-                http,
-                progress,
-                request.options.progress_interval,
-                started,
-                &mut stats,
-            )
-            .await;
+        let outcome = stream_round_trip::<Assembled, _>(
+            &*self.transport,
+            model,
+            http,
+            progress,
+            request.options.progress_interval,
+            started,
+            &mut stats,
+        )
+        .await;
         let elapsed_ms = started.elapsed().as_millis() as u64;
         match &outcome {
             Ok(message) => tracing::info!(
@@ -167,100 +164,6 @@ impl ModelStream for AnthropicMessagesLlm {
             ),
         }
         outcome
-    }
-}
-
-impl AnthropicMessagesLlm {
-    async fn stream_round_trip<F: for<'m> FnMut(&'m AssistantMessage) + Send + ?Sized>(
-        &self,
-        model: &ModelConfig,
-        http: HttpRequest,
-        progress: &mut F,
-        progress_interval: Option<Duration>,
-        started: Instant,
-        stats: &mut (Option<u64>, usize),
-    ) -> Result<AssistantMessage, LlmError> {
-        let response = self.transport.post(http).await.map_err(transport_error)?;
-        let status = response.status;
-        let retry_after_ms = response.retry_after_ms;
-        if !(200..300).contains(&status) {
-            let mut body = response.body;
-            let mut bytes = Vec::new();
-            let mut failed = false;
-            while let Some(chunk) = body.next().await {
-                match chunk {
-                    Ok(chunk) => {
-                        if !chunk.is_empty() {
-                            stats.0.get_or_insert(started.elapsed().as_millis() as u64);
-                            stats.1 += chunk.len();
-                            bytes.extend_from_slice(&chunk);
-                        }
-                    }
-                    Err(_) => {
-                        failed = true;
-                        break;
-                    }
-                }
-            }
-            let text = if failed {
-                String::new()
-            } else {
-                String::from_utf8_lossy(&bytes).into_owned()
-            };
-            return Err(crate::http_error(
-                status,
-                wire::error_message(status, &text),
-                retry_after_ms,
-            ));
-        }
-
-        let mut stream = response.body;
-        let mut decoder = SseDecoder::new();
-        let mut assembled = Assembled::default();
-        let mut throttle = ProgressThrottle::new(progress_interval);
-        loop {
-            let chunk = match throttle.next(&mut stream).await {
-                Next::Item(Some(chunk)) => chunk,
-                Next::Item(None) => break,
-                Next::Due => {
-                    progress(&partial_message(
-                        model,
-                        API_ANTHROPIC,
-                        assembled.content_so_far(),
-                    ));
-                    continue;
-                }
-            };
-            let chunk = chunk.map_err(transport_error)?;
-            if !chunk.is_empty() {
-                stats.0.get_or_insert(started.elapsed().as_millis() as u64);
-                stats.1 += chunk.len();
-            }
-            let mut changed = false;
-            for frame in decoder.push(&chunk) {
-                assembled.absorb(frame.name.as_deref(), &frame.data);
-                changed = true;
-            }
-            if assembled.settled() {
-                break;
-            }
-            if changed && throttle.changed() {
-                progress(&partial_message(
-                    model,
-                    API_ANTHROPIC,
-                    assembled.content_so_far(),
-                ));
-            }
-        }
-        if !assembled.settled() {
-            tracing::warn!(
-                mid_frame = decoder.has_trailing_bytes(),
-                "流结束时没有收到 message_stop"
-            );
-            return Err(LlmError::Incomplete);
-        }
-        let round = assembled.finish(1)?;
-        Ok(message_from_round(model, round))
     }
 }
 
@@ -315,7 +218,22 @@ fn message_from_round(model: &ModelConfig, round: Round) -> AssistantMessage {
     )
 }
 
-impl Assembled {
+impl RoundAssembler for Assembled {
+    const API: &'static str = API_ANTHROPIC;
+    const END_FRAME: Option<&'static str> = Some("message_stop");
+
+    fn push_frame(&mut self, name: Option<&str>, data: &str) {
+        self.absorb(name, data);
+    }
+
+    fn done(&self) -> bool {
+        self.settled()
+    }
+
+    fn into_message(self, model: &ModelConfig) -> Result<AssistantMessage, LlmError> {
+        Ok(message_from_round(model, self.finish(1)?))
+    }
+
     /// 到目前为止收到的块（已收尾的 + 还在拼的），按 provider 的块序。
     fn content_so_far(&self) -> Vec<ContentBlock> {
         let mut by_index: BTreeMap<usize, ContentBlock> = BTreeMap::new();

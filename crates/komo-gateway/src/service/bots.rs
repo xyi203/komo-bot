@@ -326,6 +326,16 @@ pub(crate) async fn activity(state: &GatewayState, id: &str) -> OperationResult<
     // 在跑的在前，其余保持最近的在前；面板里不放太长。
     workers.sort_by_key(|task| task.state != komo_kernel::protocol::http::TaskState::Running);
     workers.truncate(WORKERS_SHOWN);
+    // 侧栏 worker 行的预览：留下的这几个才去读最后一句（读不出就缺省，不让整个面板失败）。
+    for task in &mut workers {
+        if let Ok(Some(record)) = core.storage.session(task.session.as_str()).await {
+            task.last_message = core
+                .last_words(&record)
+                .await
+                .ok()
+                .filter(|words| !words.is_empty());
+        }
+    }
 
     let mut automations = automations_by_bot(state, core, &default)
         .await?

@@ -38,7 +38,8 @@ pub(crate) const SOUL_FILL_IN_ENTRY_KIND: &str = "komo.soul-fill-in";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SoulFillInState {
-    session: String,
+    /// 带提示的那段对话（conversation id）。
+    conversation: String,
     submission: SubmissionId,
     at_ms: i64,
     soul_hash: String,
@@ -246,7 +247,7 @@ pub(super) async fn entries(
             .await
     {
         let record = SoulFillInState {
-            session: request.conversation.to_string(),
+            conversation: request.conversation.to_string(),
             submission: run,
             at_ms: request.now,
             soul_hash: soul_hash.clone(),

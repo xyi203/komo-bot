@@ -102,6 +102,41 @@ pub(crate) fn services(state: &GatewayState, resolved: &Resolved) -> Vec<ToolNam
     found.into_values().collect()
 }
 
+/// `tool://` 的内容：能力面里此刻装着的工具，各自的长说明（[`komo_kernel::traits::Tool::doc`]，没有就是
+/// description）、一句简介与参数 schema。
+pub(crate) fn tool_resources(
+    state: &GatewayState,
+    resolved: &Resolved,
+) -> BTreeMap<String, komo_kernel::types::resource::ToolResource> {
+    let present = state.tool_executor.tools();
+    let catalog: Vec<String> = present.keys().cloned().collect();
+    let surface = surface_for(state, resolved, &catalog);
+    let mut found = BTreeMap::new();
+    for name in surface.names() {
+        let Some(tool) = present.get(name) else {
+            continue;
+        };
+        let definition = tool.definition();
+        let summary = definition
+            .description
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .take(160)
+            .collect();
+        found.insert(
+            name.clone(),
+            komo_kernel::types::resource::ToolResource {
+                summary,
+                doc: tool.doc().unwrap_or(definition.description),
+                schema: definition.parameters,
+            },
+        );
+    }
+    found
+}
+
 /// 组 `ToolSet`：能力面、工具实现（含桩）与执行环境。
 pub(super) async fn build(
     state: &Arc<GatewayState>,

@@ -138,6 +138,10 @@ const PATHS = {
   "trash": (
     <><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></>
   ),
+  // worker：bot 派出去干活的后台会话（扳手）；对话用 "chat"（DESIGN.md「对话与 worker」）
+  "worker": (
+    <><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.3-3.3a6 6 0 0 1-7.9 7.9l-6.6 6.6a2.1 2.1 0 0 1-3-3l6.6-6.6a6 6 0 0 1 7.9-7.9z"/></>
+  ),
   "stop": (
     <><rect x="7" y="7" width="10" height="10" rx="1.5"/></>
   ),

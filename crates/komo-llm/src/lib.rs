@@ -470,6 +470,8 @@ impl LlmClient for RoutingLlm {
 }
 
 #[cfg(test)]
+mod props;
+#[cfg(test)]
 mod stream_tests;
 #[cfg(test)]
 mod tests;

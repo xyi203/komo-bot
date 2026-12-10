@@ -328,6 +328,8 @@ impl DurableCore {
             },
             monitors,
             goals,
+            // 逐个扫正文太贵：只有 bot 的 activity 给侧栏要预览时才补（`service/bots.rs`）。
+            last_message: None,
         })
     }
 }

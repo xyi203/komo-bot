@@ -533,6 +533,10 @@ pub struct TaskSummary {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts", ts(as = "Option<Vec<TaskGoal>>"))]
     pub goals: Vec<TaskGoal>,
+    /// 这段 worker 会话里最后一句话（截断过，同对话行的 `lastMessage`）。只有 `GET /v1/bots/{id}/activity`
+    /// 的 `workers` 填（侧栏 worker 行的预览）；别的清单与老 Gateway 缺省。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_message: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

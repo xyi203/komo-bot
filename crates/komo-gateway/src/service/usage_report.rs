@@ -3,17 +3,18 @@
 //! 每个 conversation 只算它自己的 entry（fork 出来的不重复算祖先那段），倒着扫到时间之前就停。
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::PoisonError;
 
 use jiff::{Timestamp, civil::Date};
-use komo_kernel::durable::Message;
 use komo_kernel::durable::records::{SessionKind, SessionRecord};
+use komo_kernel::durable::storage::StorageWrite;
 use komo_kernel::durable::storage::{ConversationQuery, EntryQuery, ScanOrder};
+use komo_kernel::durable::{ConversationId, Message, Storage};
 use komo_kernel::protocol::http::{
     BotUsage, USAGE_TOP_SESSIONS, UsageDay, UsageReport, UsageSession, UsageTotals,
 };
 use serde_json::Value;
 
-use super::durable::DurableCore;
 use super::state::GatewayState;
 
 const PAGE: usize = 256;
@@ -132,7 +133,8 @@ pub async fn report(
         if bot.is_some_and(|wanted| wanted != owner) {
             continue;
         }
-        let by_day = session_usage(core, &record, cutoff_ms, &zone).await?;
+        let by_day =
+            session_usage(&*core.storage, Some(&core.usage), &record, cutoff_ms, &zone).await?;
         if by_day.is_empty() {
             continue;
         }
@@ -196,77 +198,254 @@ pub async fn report(
     })
 }
 
-/// 一个会话在 `cutoff_ms` 之后每天的用量。
-async fn session_usage(
-    core: &DurableCore,
+/// 一条 assistant 消息花的：时刻与 `extra.usage`。
+#[derive(Debug, Clone)]
+struct Spent {
+    at: i64,
+    /// 祖先那段的消息不算钱，但和旧扫描一样参与「碰到早于 cutoff 就停」的判断。
+    own: bool,
+    usage: Option<Value>,
+}
+
+/// 一个 conversation 自己的 assistant 消息，按扫描次序（entry 降序、entry 内消息升序），一直到第一条
+/// 早于 `floor` 的为止（不含）或扫到开头。`cutoff >= floor` 的请求都能只看这一份。
+#[derive(Debug, Clone)]
+struct ConversationSpent {
+    floor: i64,
+    spent: Vec<Spent>,
+}
+
+/// 用量的读缓存（`GET /v1/usage`）：entry 不可变，所以一个 conversation 扫过一次，在它再写进 entry
+/// 之前结果不变。提交线每次提交后同步调 [`UsageCache::observe`]（订阅在 `DurableCore::open` 接上）：
+/// 写了 entry 的 conversation、建了 conversation 的 Session、被 purge 的，作废它们的那一份。
+///
+/// 填缓存与作废之间的竞争靠版本号：读存储之前记下键的版本，读完版本没变才放进去（提交在通知之前
+/// 已经可读，所以读到的要么包含那次提交、要么版本已经变了）。
+#[derive(Debug, Default)]
+pub struct UsageCache {
+    state: std::sync::Mutex<CacheState>,
+}
+
+#[derive(Debug, Default)]
+struct CacheState {
+    conversations: HashMap<ConversationId, ConversationSpent>,
+    sessions: HashMap<String, Vec<ConversationId>>,
+    conversation_versions: HashMap<ConversationId, u64>,
+    session_versions: HashMap<String, u64>,
+    /// purge 时整个 Session 表作废：并进每个 Session 键的版本。
+    purges: u64,
+}
+
+impl CacheState {
+    fn session_version(&self, session: &str) -> (u64, u64) {
+        (
+            self.purges,
+            self.session_versions.get(session).copied().unwrap_or(0),
+        )
+    }
+
+    fn conversation_version(&self, conversation: ConversationId) -> u64 {
+        self.conversation_versions
+            .get(&conversation)
+            .copied()
+            .unwrap_or(0)
+    }
+}
+
+impl UsageCache {
+    fn lock(&self) -> std::sync::MutexGuard<'_, CacheState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// 一次提交写了什么：作废受影响的那几份。只看 entry、conversation 与 purge（document 的进度提交
+    /// 不碰这里）。
+    pub fn observe(&self, writes: &[StorageWrite]) {
+        let relevant = writes.iter().any(|write| {
+            matches!(
+                write,
+                StorageWrite::Entry(_)
+                    | StorageWrite::Conversation(_)
+                    | StorageWrite::PurgeConversations { .. }
+            )
+        });
+        if !relevant {
+            return;
+        }
+        let mut state = self.lock();
+        for write in writes {
+            match write {
+                StorageWrite::Entry(entry) => {
+                    state.conversations.remove(&entry.conversation);
+                    *state
+                        .conversation_versions
+                        .entry(entry.conversation)
+                        .or_default() += 1;
+                }
+                StorageWrite::Conversation(conversation) => {
+                    if let Some(session) = &conversation.session {
+                        state.sessions.remove(session);
+                        *state.session_versions.entry(session.clone()).or_default() += 1;
+                    }
+                }
+                StorageWrite::PurgeConversations { conversations } => {
+                    for conversation in conversations {
+                        state.conversations.remove(conversation);
+                        *state
+                            .conversation_versions
+                            .entry(*conversation)
+                            .or_default() += 1;
+                    }
+                    state.sessions.clear();
+                    state.purges += 1;
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// 一个会话的 conversation（升序）。有缓存先看缓存。
+async fn conversations_of(
+    storage: &dyn Storage,
+    cache: Option<&UsageCache>,
+    session: &str,
+) -> Result<Vec<ConversationId>, String> {
+    let version = match cache {
+        Some(cache) => {
+            let state = cache.lock();
+            if let Some(found) = state.sessions.get(session) {
+                return Ok(found.clone());
+            }
+            Some(state.session_version(session))
+        }
+        None => None,
+    };
+    let query = ConversationQuery {
+        session: Some(session.to_owned()),
+        order: Some(ScanOrder::Ascending),
+        ..ConversationQuery::default()
+    };
+    let mut ids = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = storage
+            .scan_conversations(&query, PAGE, cursor.as_ref())
+            .await
+            .map_err(|error| error.to_string())?;
+        ids.extend(page.items.iter().map(|conversation| conversation.id));
+        match page.next {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    if let (Some(cache), Some(version)) = (cache, version) {
+        let mut state = cache.lock();
+        if state.session_version(session) == version {
+            state.sessions.insert(session.to_owned(), ids.clone());
+        }
+    }
+    Ok(ids)
+}
+
+/// 一个 conversation 链上的 assistant 消息（倒着扫），扫到第一条早于 `cutoff_ms` 的为止。祖先那段的
+/// 标成 `own: false`：只算自己的（祖先那段算在祖先头上，不重复算），但停的位置与逐条扫一样。
+async fn spent_of(
+    storage: &dyn Storage,
+    cache: Option<&UsageCache>,
+    conversation: ConversationId,
+    cutoff_ms: i64,
+) -> Result<Vec<Spent>, String> {
+    let version = match cache {
+        Some(cache) => {
+            let state = cache.lock();
+            if let Some(found) = state.conversations.get(&conversation)
+                && found.floor <= cutoff_ms
+            {
+                return Ok(found.spent.clone());
+            }
+            Some(state.conversation_version(conversation))
+        }
+        None => None,
+    };
+    let entries = EntryQuery {
+        order: Some(ScanOrder::Descending),
+        ..EntryQuery::new(conversation)
+    };
+    let mut spent = Vec::new();
+    let mut cursor = None;
+    'entries: loop {
+        let page = storage
+            .scan_entries(&entries, PAGE, cursor.as_ref())
+            .await
+            .map_err(|error| error.to_string())?;
+        for entry in &page.items {
+            let Some(messages) = &entry.model else {
+                continue;
+            };
+            for message in messages {
+                let Message::Assistant(assistant) = message else {
+                    continue;
+                };
+                if assistant.timestamp < cutoff_ms {
+                    // 倒着扫：再往前的都更早。
+                    break 'entries;
+                }
+                let own = entry.conversation == conversation;
+                spent.push(Spent {
+                    at: assistant.timestamp,
+                    own,
+                    usage: own.then(|| assistant.extra.get("usage").cloned()).flatten(),
+                });
+            }
+        }
+        match page.next {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    if let (Some(cache), Some(version)) = (cache, version) {
+        let mut state = cache.lock();
+        if state.conversation_version(conversation) == version {
+            state.conversations.insert(
+                conversation,
+                ConversationSpent {
+                    floor: cutoff_ms,
+                    spent: spent.clone(),
+                },
+            );
+        }
+    }
+    Ok(spent)
+}
+
+/// 一个会话在 `cutoff_ms` 之后每天的用量。给了 `cache` 就先看它、读过的放回去（见 [`UsageCache`]）。
+pub(crate) async fn session_usage(
+    storage: &dyn Storage,
+    cache: Option<&UsageCache>,
     record: &SessionRecord,
     cutoff_ms: i64,
     zone: &jiff::tz::TimeZone,
 ) -> Result<BTreeMap<Date, Acc>, String> {
     let mut by_day: BTreeMap<Date, Acc> = BTreeMap::new();
     let mut dates: HashMap<i64, Date> = HashMap::new();
-    let query = ConversationQuery {
-        session: Some(record.id.clone()),
-        order: Some(ScanOrder::Ascending),
-        ..ConversationQuery::default()
-    };
-    let mut conv_cursor = None;
-    loop {
-        let page = core
-            .storage
-            .scan_conversations(&query, PAGE, conv_cursor.as_ref())
-            .await
-            .map_err(|error| error.to_string())?;
-        for conversation in &page.items {
-            let entries = EntryQuery {
-                order: Some(ScanOrder::Descending),
-                ..EntryQuery::new(conversation.id)
-            };
-            let mut cursor = None;
-            'entries: loop {
-                let page = core
-                    .storage
-                    .scan_entries(&entries, PAGE, cursor.as_ref())
-                    .await
-                    .map_err(|error| error.to_string())?;
-                for entry in &page.items {
-                    let Some(messages) = &entry.model else {
-                        continue;
-                    };
-                    for message in messages {
-                        let Message::Assistant(assistant) = message else {
-                            continue;
-                        };
-                        if assistant.timestamp < cutoff_ms {
-                            // 倒着扫：再往前的都更早。
-                            break 'entries;
-                        }
-                        if entry.conversation != conversation.id {
-                            continue;
-                        }
-                        let day = *dates
-                            .entry(assistant.timestamp / 60_000)
-                            .or_insert_with(|| {
-                                Timestamp::from_millisecond(assistant.timestamp)
-                                    .unwrap_or(Timestamp::UNIX_EPOCH)
-                                    .to_zoned_datetime(zone.clone())
-                                    .date()
-                            });
-                        by_day
-                            .entry(day)
-                            .or_default()
-                            .add_usage(assistant.extra.get("usage"));
-                    }
-                }
-                match page.next {
-                    Some(next) => cursor = Some(next),
-                    None => break,
-                }
-            }
-        }
-        match page.next {
-            Some(next) => conv_cursor = Some(next),
-            None => break,
+    for conversation in conversations_of(storage, cache, &record.id).await? {
+        let spent = spent_of(storage, cache, conversation, cutoff_ms).await?;
+        // 缓存里那份可能扫得更早：同样在第一条早于 cutoff 的地方停。
+        for item in spent
+            .iter()
+            .take_while(|item| item.at >= cutoff_ms)
+            .filter(|item| item.own)
+        {
+            let day = *dates.entry(item.at / 60_000).or_insert_with(|| {
+                Timestamp::from_millisecond(item.at)
+                    .unwrap_or(Timestamp::UNIX_EPOCH)
+                    .to_zoned_datetime(zone.clone())
+                    .date()
+            });
+            by_day
+                .entry(day)
+                .or_default()
+                .add_usage(item.usage.as_ref());
         }
     }
     Ok(by_day)
@@ -338,6 +517,83 @@ mod tests {
 
         let (status, body) = gateway.get("/v1/usage?bot=nope").await;
         assert_eq!(status, 404, "{body}");
+    }
+
+    /// 读缓存（`UsageCache`）：读过一次之后同一会话再说一轮、再开一个会话，第二次读都看得到，
+    /// 且与不带缓存直接扫存储的结果相同。
+    #[tokio::test]
+    async fn the_usage_cache_follows_new_rounds_and_sessions() {
+        use crate::service::test_support::harness::{FakeLlm, Home, text_round};
+        use komo_kernel::types::model::TokenUsage;
+        use komo_kernel::types::status::RunState;
+
+        let round = |input: u64| komo_kernel::types::turn::Round {
+            usage: TokenUsage {
+                input: Some(input),
+                output: Some(1),
+                ..TokenUsage::default()
+            },
+            ..text_round(1, "好了。").unwrap()
+        };
+        let home = Home::new();
+        let gateway = home
+            .start(FakeLlm::new(vec![
+                vec![Ok(round(10))],
+                vec![Ok(round(20))],
+                vec![Ok(round(40))],
+            ]))
+            .await;
+        let inputs = |body: &str| -> (u64, u64, usize) {
+            let report: UsageReport = serde_json::from_str(body).unwrap();
+            let bot = &report.bots[0];
+            (bot.totals.requests, bot.totals.input, bot.sessions.len())
+        };
+        let session = gateway.open_session().await;
+        let run = gateway.submit(&session, "ins-1", "一").await.run;
+        gateway
+            .wait_db_state(&run, RunState::is_terminal, "终态")
+            .await;
+        let (_, body) = gateway.get("/v1/usage?days=7").await;
+        assert_eq!(inputs(&body), (1, 10, 1), "{body}");
+
+        let run = gateway.submit(&session, "ins-2", "二").await.run;
+        gateway
+            .wait_db_state(&run, RunState::is_terminal, "终态")
+            .await;
+        let (_, body) = gateway.get("/v1/usage?days=7").await;
+        assert_eq!(
+            inputs(&body),
+            (2, 30, 1),
+            "同一会话的新一轮要作废缓存：{body}"
+        );
+
+        let other = gateway.open_session().await;
+        let run = gateway.submit(&other, "ins-3", "三").await.run;
+        gateway
+            .wait_db_state(&run, RunState::is_terminal, "终态")
+            .await;
+        let (_, body) = gateway.get("/v1/usage?days=7").await;
+        assert_eq!(inputs(&body), (3, 70, 2), "新会话要算进来：{body}");
+
+        // 与不带缓存逐个会话直接扫存储的结果一致。
+        let core = gateway.state().core().unwrap();
+        let zone = jiff::tz::TimeZone::UTC;
+        let cutoff = jiff::Timestamp::now().as_millisecond() - 7 * 86_400_000;
+        for id in [&session, &other] {
+            let record = core
+                .storage
+                .session(id.as_str())
+                .await
+                .unwrap()
+                .expect("会话在");
+            let cached = session_usage(&*core.storage, Some(&core.usage), &record, cutoff, &zone)
+                .await
+                .unwrap();
+            let plain = session_usage(&*core.storage, None, &record, cutoff, &zone)
+                .await
+                .unwrap();
+            assert_eq!(cached, plain);
+        }
     }
 
     /// 报了 0 的缓存写入是 0，不是未知。

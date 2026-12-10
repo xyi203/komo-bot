@@ -2,7 +2,7 @@
 //! - 默认开启、频率 twice-daily、出现在 `automation list` 作为内置项；`komo look-around set` 更新配置；
 //! - 到点起只读新会话，shell 子调用按 `;` `&&` `||` 切段校验白名单，白名单外 / 管道 / `$(...)` / 重定向被拒；
 //! - `komo suggest add` 只在这个 Run 里可用，每次最多 3 条；
-//! - 采纳把 `ask` 当成主人消息送进主会话；忽略记为否掉，并在下次主动看看提示里带上历史。
+//! - 采纳把 `ask` 当成用户消息送进主会话；忽略记为否掉，并在下次主动看看提示里带上历史。
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, Once};
@@ -377,7 +377,7 @@ async fn look_around_defaults_whitelist_suggestions_accept_dismiss_and_history()
             }
             _ => false,
         }),
-        "采纳后 ask 应作为主人消息送进主会话"
+        "采纳后 ask 应作为用户消息送进主会话"
     );
 
     let (status, dismiss_reply) = gateway

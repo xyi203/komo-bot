@@ -318,7 +318,7 @@ async fn memory_edits_archive_what_they_remove_and_project_the_file() {
     assert_eq!(files.revision("MEMORY.md"), 4);
 }
 
-/// 终端里的 `komo memory add / write / read`、`komo soul edit`（不带会话 = 主人）。
+/// 终端里的 `komo memory add / write / read`、`komo soul edit`（不带会话 = 用户）。
 #[tokio::test]
 async fn the_memory_commands_edit_and_read_the_documents_as_the_owner() {
     let gateway = start().await;
@@ -371,7 +371,7 @@ async fn the_memory_commands_edit_and_read_the_documents_as_the_owner() {
 
     // apply：几行一次做完，一条不成就都不做。
     let (status, body) = edit(json!({"kind": "apply", "ops": [
-        {"add": "主人在上海 · until: 2099-01-01"},
+        {"add": "用户在上海 · until: 2099-01-01"},
         {"forget": "- 没有这一行"}
     ]}))
     .await;
@@ -389,14 +389,14 @@ async fn the_memory_commands_edit_and_read_the_documents_as_the_owner() {
     );
 }
 
-/// 共享记忆（「关于主人」）：`--shared` 的命令与 `/v1/shared/…` 改的是同一份，各 bot 的不受影响。
+/// 共享记忆（「关于用户」）：`--shared` 的命令与 `/v1/shared/…` 改的是同一份，各 bot 的不受影响。
 #[tokio::test]
 async fn shared_memory_is_one_document_for_every_bot() {
     let gateway = start().await;
     let (status, body) = gateway
         .post_json(
             "/v1/memory/edit",
-            json!({"op": {"kind": "add", "text": "主人叫 Yi"}, "shared": true}),
+            json!({"op": {"kind": "add", "text": "用户叫 Yi"}, "shared": true}),
         )
         .await;
     assert_eq!(status, 200, "{body}");
@@ -417,7 +417,7 @@ async fn shared_memory_is_one_document_for_every_bot() {
 
     let (status, body) = gateway.get_json("/v1/shared/documents/MEMORY.md").await;
     assert_eq!(status, 200, "{body}");
-    assert!(body["content"].as_str().unwrap().contains("主人叫 Yi"));
+    assert!(body["content"].as_str().unwrap().contains("用户叫 Yi"));
     assert_eq!(body["limit"], 2048);
     let line = body["content"].as_str().unwrap().trim().to_owned();
 
@@ -431,7 +431,7 @@ async fn shared_memory_is_one_document_for_every_bot() {
         .await;
     assert_eq!(status, 200, "{body}");
     assert!(
-        body["text"].as_str().unwrap().contains("主人叫 Yi"),
+        body["text"].as_str().unwrap().contains("用户叫 Yi"),
         "{body}"
     );
     assert!(
@@ -656,7 +656,7 @@ async fn an_open_question_makes_the_asking_bot_wait_for_you_and_sorts_it_first()
         .await;
     assert_eq!(other["asks"], json!([]), "别的 bot 的面板里没有它：{other}");
 
-    // 答复（主人这一侧）之后不再等你。
+    // 答复（用户这一侧）之后不再等你。
     let (status, body) = gateway
         .post_json(
             &format!("/v1/matters/{item}/answer"),

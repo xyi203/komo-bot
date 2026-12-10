@@ -1,4 +1,4 @@
-//! bot 之间发消息（`komo bot send|reply|inbox|list`，`docs/redesign-bots.md` §3）与主人换事项负责人（§4）。
+//! bot 之间发消息（`komo bot send|reply|inbox|list`，`docs/redesign-bots.md` §3）与用户换事项负责人（§4）。
 //! 业务在 `service::bot_messages`；这里只做解析与回话。
 
 use axum::extract::{Path, Query, State};
@@ -142,7 +142,7 @@ async fn of_bot(
     Ok(Json(BotMessagesResponse { messages }))
 }
 
-/// `POST /v1/matters/{id}/assignee`：事项详情的「负责人」菜单（主人做的，不收 Run 身份）。
+/// `POST /v1/matters/{id}/assignee`：事项详情的「负责人」菜单（用户做的，不收 Run 身份）。
 async fn assign(
     State(api): State<Api>,
     Path(id): Path<String>,

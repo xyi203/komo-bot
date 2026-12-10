@@ -83,7 +83,7 @@ pub enum LookAroundFrequency {
     TwoHours,
     TwiceDaily,
     Mornings,
-    /// 主人时区的工作日 9:00、13:00、18:00（2026-12 起的默认；`weekdays_only` 对它不起作用）。
+    /// 用户时区的工作日 9:00、13:00、18:00（2026-12 起的默认；`weekdays_only` 对它不起作用）。
     #[default]
     WorkHours,
 }

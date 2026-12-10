@@ -1,7 +1,7 @@
 //! bot 文档与共享文档的网页接口（`docs/memory-redesign.md` §10）：列清单、读一份（可读历史版）、修订列表、
-//! 整份写、恢复某一版、`MEMORY.md` 的行操作，以及每个会话的记忆回执。网页上改的都算主人改的。
+//! 整份写、恢复某一版、`MEMORY.md` 的行操作，以及每个会话的记忆回执。网页上改的都算用户改的。
 //!
-//! `/v1/bots/{id}/…` 是这个 bot 的，`/v1/shared/…` 是共享记忆（「关于主人」）。路径里的文档名带 `/`
+//! `/v1/bots/{id}/…` 是这个 bot 的，`/v1/shared/…` 是共享记忆（「关于用户」）。路径里的文档名带 `/`
 //! （`memory/x.md`），所以用通配段，`…/revisions`、`…/restore` 由这里拆。
 
 use axum::Json;
@@ -157,7 +157,7 @@ async fn put_doc(
             path,
             &request.text,
             request.expected,
-            owner(format!("主人改 {path}")),
+            owner(format!("用户改 {path}")),
             api.state.clock.now(),
         )
         .await
@@ -198,12 +198,12 @@ async fn edit_lines(
         BotMemoryEdit::Add { text } => {
             refuse_secret(&text)?;
             files
-                .apply_lines(&[LineOp::Add(text)], date, owner("主人记一行"), now)
+                .apply_lines(&[LineOp::Add(text)], date, owner("用户记一行"), now)
                 .await
         }
         BotMemoryEdit::Forget { line } => {
             files
-                .apply_lines(&[LineOp::Forget(line)], date, owner("主人忘掉一行"), now)
+                .apply_lines(&[LineOp::Forget(line)], date, owner("用户忘掉一行"), now)
                 .await
         }
         BotMemoryEdit::Replace { line, text } => {
@@ -215,7 +215,7 @@ async fn edit_lines(
                         new: text,
                     }],
                     date,
-                    owner("主人换一行"),
+                    owner("用户换一行"),
                     now,
                 )
                 .await

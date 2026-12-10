@@ -23,9 +23,9 @@ use crate::types::model::{Effort, ModelConfig};
 pub enum NoteKind {
     /// 备注：模型（`komo item note`）或操作者（网页）写的。
     Note,
-    /// 向主人提问（`komo item ask`）：一行问题、2–5 个选项、可带推荐项。
+    /// 向用户提问（`komo item ask`）：一行问题、2–5 个选项、可带推荐项。
     Question,
-    /// 主人的答复：`answer_of` 指向那条问题。
+    /// 用户的答复：`answer_of` 指向那条问题。
     Answer,
     /// worker 交回时写的：标题、状态、最后回复的前 500 字、轮数。
     Report,
@@ -136,7 +136,7 @@ pub struct ItemNoteRequest {
     pub request_key: Option<RequestKey>,
 }
 
-/// `POST /v1/matters/{id}/ask`：向主人提问，只能在 Run 里（答复唤醒这个会话）。
+/// `POST /v1/matters/{id}/ask`：向用户提问，只能在 Run 里（答复唤醒这个会话）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(rename = "MatterAskRequest"))]

@@ -128,7 +128,7 @@ impl ItemManager {
         Ok(self.repo.set_chat(id, chat).await?)
     }
 
-    /// 换负责人（`docs/redesign-bots.md` §4）：bot 的 id，`None` = 主人。不升版；唤不唤醒谁由调用方定。
+    /// 换负责人（`docs/redesign-bots.md` §4）：bot 的 id，`None` = 用户。不升版；唤不唤醒谁由调用方定。
     pub async fn set_assignee(
         &self,
         id: &ItemId,

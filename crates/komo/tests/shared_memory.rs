@@ -1,6 +1,6 @@
-//! 共享记忆（「关于主人」，`docs/memory-redesign.md` §5.2）的写权限：模型在 Run 的 shell 里跑**真的
-//! `komo memory add --shared`**（bash 工具注入 `KOMO_SESSION` / `KOMO_RUN`）。主人发起的一轮能写；
-//! 任务交回唤醒的一轮（不是主人发起的）被拒、共享记忆不变，但同一轮里写 bot 自己的 `MEMORY.md` 照常。
+//! 共享记忆（「关于用户」，`docs/memory-redesign.md` §5.2）的写权限：模型在 Run 的 shell 里跑**真的
+//! `komo memory add --shared`**（bash 工具注入 `KOMO_SESSION` / `KOMO_RUN`）。用户发起的一轮能写；
+//! 任务交回唤醒的一轮（不是用户发起的）被拒、共享记忆不变，但同一轮里写 bot 自己的 `MEMORY.md` 照常。
 //!
 //! 真数据目录、真 `service::start`、真子进程；模型是按输入分流的脚本。
 
@@ -22,7 +22,7 @@ use komo_kernel::types::turn::{LlmError, Round, RoundInput, TurnRequest};
 /// - `共享：<一句>` → 调 `bash` 跑 `komo memory add --shared`；
 /// - `派：<任务>` → 调 `bash` 跑 `komo worker start`（任务以 `SUB` 开头）；
 /// - `SUB…` → worker 先等测试放行（`release`），再交回：保证交回是派发那一轮结束后**单独唤醒**的一轮，
-///   不会作为插话并进主人发起的那一轮；
+///   不会作为插话并进用户发起的那一轮；
 /// - `[后台任务…` → 唤醒的这一轮里先写共享记忆、再写自己的 `MEMORY.md`；
 /// - 其他 → 原样回一句。
 ///
@@ -127,7 +127,7 @@ async fn shared_memory(gateway: &TestGateway) -> String {
     body["content"].as_str().unwrap_or_default().to_owned()
 }
 
-/// 主人发起的一轮：`komo memory add --shared` 写进共享记忆，修订记着是 bot 在哪个会话写的。
+/// 用户发起的一轮：`komo memory add --shared` 写进共享记忆，修订记着是 bot 在哪个会话写的。
 #[tokio::test]
 async fn a_run_the_owner_started_can_write_shared_memory() {
     let (mut gateway, llm) = start().await;
@@ -154,7 +154,7 @@ async fn a_run_the_owner_started_can_write_shared_memory() {
     gateway.stop().await;
 }
 
-/// 任务交回唤醒的一轮不是主人发起的：写共享记忆被拒并说明，共享记忆不变；同一轮写自己的 `MEMORY.md` 照常。
+/// 任务交回唤醒的一轮不是用户发起的：写共享记忆被拒并说明，共享记忆不变；同一轮写自己的 `MEMORY.md` 照常。
 #[tokio::test]
 async fn a_run_woken_by_a_task_result_cannot_write_shared_memory() {
     let (mut gateway, llm) = start().await;
@@ -168,9 +168,9 @@ async fn a_run_woken_by_a_task_result_cannot_write_shared_memory() {
     let seen = llm.seen.lock().unwrap().clone();
     let woken = seen
         .iter()
-        .find(|text| text.contains("关于主人"))
+        .find(|text| text.contains("关于用户"))
         .unwrap_or_else(|| panic!("唤醒的一轮没跑写记忆的命令：{seen:#?}"));
-    assert!(woken.contains("不是主人发起的"), "{woken}");
+    assert!(woken.contains("不是用户发起的"), "{woken}");
     assert!(
         woken.contains("已记进 MEMORY.md"),
         "自己的记忆照常写：{woken}"

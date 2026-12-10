@@ -502,7 +502,7 @@ impl ToolTask {
             );
             return self.settle_unrun(rt, &set, &call, message).await;
         }
-        // 被点名的对外工具在无人值守的 Run 里不执行：不挂起、不等确认，让模型先问主人，答复唤醒的
+        // 被点名的对外工具在无人值守的 Run 里不执行：不挂起、不等确认，让模型先问用户，答复唤醒的
         // 那一轮按有人值守处理（`docs/lean.md` 第二次修订 §2）。
         if tool.outward() && !confirm::attended(&set.env, rt).await? {
             let message = confirm::needs_owner(&call.name);

@@ -1077,7 +1077,7 @@ async fn a_safe_nested_call_reruns_after_probe_but_the_script_is_not_replayed() 
     engine.close().await.unwrap();
 }
 
-/// `docs/lean.md` 第二次修订 §2：无人值守的 Run 里，被点名的对外工具不执行，报错让模型先问主人；
+/// `docs/lean.md` 第二次修订 §2：无人值守的 Run 里，被点名的对外工具不执行，报错让模型先问用户；
 /// 工具一次也没执行。（顶层与脚本里一样，见 `tests/confirm.rs`。）
 #[tokio::test]
 async fn an_outward_sub_call_in_an_unattended_run_is_refused_without_running() {
@@ -1106,7 +1106,7 @@ async fn an_outward_sub_call_in_an_unattended_run_is_refused_without_running() {
 
     let (status, view) = only_result(&world).await;
     assert_eq!(status, "completed");
-    assert!(view.contains("send 需要主人同意"), "{view}");
+    assert!(view.contains("send 需要用户同意"), "{view}");
     assert!(view.contains("komo item ask"), "{view}");
     assert_eq!(send.runs(), 0);
     engine.close().await.unwrap();

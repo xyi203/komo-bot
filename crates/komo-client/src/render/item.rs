@@ -82,10 +82,10 @@ fn with_display(line: &str, item: &Item, status: &ItemStatus) -> String {
     }
 }
 
-/// 一条评论一行：`  q2 12-03 14:22 主人 … `。
+/// 一条评论一行：`  q2 12-03 14:22 用户 … `。
 fn note_line(note: &ItemNote) -> String {
     let who = match note.kind {
-        NoteKind::Answer => "主人答复",
+        NoteKind::Answer => "用户答复",
         NoteKind::Question => "提问",
         NoteKind::Report => "worker 交回",
         NoteKind::Note => "备注",
@@ -373,7 +373,7 @@ pub fn dispatchers_in(response: &TaskListResponse) -> HashMap<SessionId, Dispatc
 }
 
 /// worker 是别的会话用 `komo worker start` 派出去的会话（`source == dispatched`，DESIGN.md「对话与 worker」）。
-/// 对话（主人开的、群与话题的）不是；定时触发的会话归「运行记录」，也不是——它们没有派出方，
+/// 对话（用户开的、群与话题的）不是；定时触发的会话归「运行记录」，也不是——它们没有派出方，
 /// `komo worker status` / `send` 也认不出它们。
 pub fn is_worker(task: &TaskSummary) -> bool {
     task.source == TaskSource::Dispatched
@@ -655,7 +655,7 @@ mod tests {
         }
     }
 
-    /// 2026-12-10 的现场：主人开的对话 #kz161b 也在 `/v1/tasks` 里（`source = conversation`），旧的
+    /// 2026-12-10 的现场：用户开的对话 #kz161b 也在 `/v1/tasks` 里（`source = conversation`），旧的
     /// `worker list` 把它当 worker 列出来，模型以为是别人派的、和自己重复的 worker。
     fn incident() -> TaskListResponse {
         TaskListResponse {

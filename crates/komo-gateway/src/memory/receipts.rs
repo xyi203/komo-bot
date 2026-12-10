@@ -31,7 +31,7 @@ pub(crate) async fn session_changes(
     })
 }
 
-/// 主人在对话之外改了 `SOUL.md`（网页编辑或终端 `komo soul edit`，不在任何一轮里）：在这个 bot 的主会话里放一行「改了身份说明」回执，
+/// 用户在对话之外改了 `SOUL.md`（网页编辑或终端 `komo soul edit`，不在任何一轮里）：在这个 bot 的主会话里放一行「改了身份说明」回执，
 /// 带对比与撤销（`ReplyReceipt::Soul`）。只给人看、不推送；投不进去只记日志。
 pub(crate) async fn say_soul_changed(
     state: &GatewayState,
@@ -64,7 +64,7 @@ pub(crate) async fn say_soul_changed(
         .say_in(
             &main.id,
             Say {
-                text: format!("主人{}改了身份说明（SOUL.md 第 {to} 版）", via.place()),
+                text: format!("用户{}改了身份说明（SOUL.md 第 {to} 版）", via.place()),
                 model_note: Some("（新的 SOUL.md 下一轮开头会带上；照新的做。）".to_owned()),
                 source: SaySource::Quiet,
                 key: format!("soul-edit:{bot}:{to}"),

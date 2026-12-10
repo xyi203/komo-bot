@@ -77,7 +77,7 @@ fn now_ms(state: &GatewayState) -> i64 {
     state.clock.now().as_millisecond()
 }
 
-/// 主人时区里的今天（`[owner] timezone`，没写是系统时区）：整理的日切与 journal 日期。
+/// 用户时区里的今天（`[owner] timezone`，没写是系统时区）：整理的日切与 journal 日期。
 pub(crate) fn today(state: &GatewayState) -> jiff::civil::Date {
     crate::service::owner_time::owner_today(&state.snapshot(), state.clock.now())
 }
@@ -187,7 +187,7 @@ pub(crate) async fn expire_all(state: &GatewayState) {
 }
 
 /// 「提升到共享」（§5.3）：这个 bot 的 `MEMORY.md` 里有、别的 bot 也有、共享记忆里还没有的事实，
-/// 各提一条建议；主人采纳后由这个 bot 自己搬（加进共享、从自己的去掉）。同一句只提一次（按正文去重）。
+/// 各提一条建议；用户采纳后由这个 bot 自己搬（加进共享、从自己的去掉）。同一句只提一次（按正文去重）。
 async fn suggest_promotions(state: &GatewayState, agent: &str) -> Vec<String> {
     let mut ids = Vec::new();
     let memories = state.bot_docs.bot_memories();
@@ -230,12 +230,12 @@ async fn suggest_promotions(state: &GatewayState, agent: &str) -> Vec<String> {
                 "tidy-up",
                 &format!("提升到共享记忆：{title}"),
                 &format!(
-                    "这一条在 {} 个 bot 的 MEMORY.md 里都有；放进共享记忆（关于主人）后所有 bot 都会带上",
+                    "这一条在 {} 个 bot 的 MEMORY.md 里都有；放进共享记忆（关于用户）后所有 bot 都会带上",
                     others + 1
                 ),
                 &format!(
-                    "主人同意把这一条提升到共享记忆（关于主人）：先 `komo memory add --shared '{quoted}'`，\
-                     再从你的 MEMORY.md 去掉它：`komo memory forget --fact '{quoted}'`。做完用一句话告诉主人。"
+                    "用户同意把这一条提升到共享记忆（关于用户）：先 `komo memory add --shared '{quoted}'`，\
+                     再从你的 MEMORY.md 去掉它：`komo memory forget --fact '{quoted}'`。做完用一句话告诉用户。"
                 ),
                 None,
                 None,
@@ -253,7 +253,7 @@ async fn suggest_promotions(state: &GatewayState, agent: &str) -> Vec<String> {
 }
 
 /// 「挪进 SOUL」（`docs/memory-redesign.md` §5.3）：整理的回复里 `BEGIN SOUL` 块列出的、`MEMORY.md` 里属于
-/// 「怎么做事」的行，合成一条建议。主人采纳 = 建议的 ask 送进主会话，由这个 bot 自己 `komo soul edit`
+/// 「怎么做事」的行，合成一条建议。用户采纳 = 建议的 ask 送进主会话，由这个 bot 自己 `komo soul edit`
 /// 写进 `## How I work` 再 `forget` 掉那几行（那一轮的记忆回执可看对比、可撤销）；不采纳什么都不动。
 /// 同样几行只提一次（按内容去重），每个 bot 每天最多一条。
 async fn suggest_soul_moves(
@@ -290,10 +290,10 @@ async fn suggest_soul_moves(
                 "这几条是怎么做事的长期规矩，放进 SOUL.md 的 ## How I work 更合适（MEMORY 留给事实）：\n{list}"
             ),
             &format!(
-                "主人同意把 MEMORY.md 里这几条做事方式挪进 SOUL.md 的 `## How I work`：\n{list}\n\n\
+                "用户同意把 MEMORY.md 里这几条做事方式挪进 SOUL.md 的 `## How I work`：\n{list}\n\n\
                  先 `komo soul edit`（新全文走 stdin，以现在的 SOUL.md 为底稿）：把它们写成 `## How I work` 段里的条目\
-                 （去掉日期、「（主人决定）」与 `· from:` 标记），没有这一段就新建在 `## Never` 之前；其余内容与\
-                 `## Never` 段原样保留。再从 MEMORY.md 去掉这几行：{}。做完用一句话告诉主人。",
+                 （去掉日期、行尾「（用户决定）」这类决定标记与 `· from:` 标记），没有这一段就新建在 `## Never` 之前；其余内容与\
+                 `## Never` 段原样保留。再从 MEMORY.md 去掉这几行：{}。做完用一句话告诉用户。",
                 quoted.join("、")
             ),
             None,
@@ -331,7 +331,7 @@ async fn say_card(state: &Arc<GatewayState>, agent: &str, ids: Vec<String>, now:
             Say {
                 text,
                 model_note: Some(
-                    "（这是每日整理提的建议；主人采纳时会把建议里的那句话发给你，不采纳就什么都不做）".to_owned(),
+                    "（这是每日整理提的建议；用户采纳时会把建议里的那句话发给你，不采纳就什么都不做）".to_owned(),
                 ),
                 source: SaySource::Cron,
                 key: format!("tidy-up-card:{agent}:{now}"),
@@ -705,7 +705,7 @@ pub(crate) async fn set_enabled(
 }
 
 /// 上次整理以来这个 Agent 的对话：按会话（最近说话的在前）、会话内最新在前，总字数有上限。
-/// 只取主人说的话和 bot 的文字回复；唤醒、worker 交回这类系统输入不算。
+/// 只取用户说的话和 bot 的文字回复；唤醒、worker 交回这类系统输入不算。
 async fn talk_since(state: &GatewayState, agent: &str, since_ms: i64) -> Result<String, String> {
     let core: &Arc<DurableCore> = state.core().map_err(|e| e.to_string())?;
     let query = SessionQuery {
@@ -762,7 +762,7 @@ async fn talk_since(state: &GatewayState, agent: &str, since_ms: i64) -> Result<
     Ok(out.trim_end().to_owned())
 }
 
-/// 一个会话里 `since_ms` 之后的话，按对话时间顺序；只保留主人交互消息和对应 bot 回复。
+/// 一个会话里 `since_ms` 之后的话，按对话时间顺序；只保留用户交互消息和对应 bot 回复。
 fn messages(log: &[Event], since_ms: i64) -> Vec<String> {
     let clip = |label: &str, text: &str| {
         let text = redact_secrets(text.trim());
@@ -798,7 +798,7 @@ fn messages(log: &[Event], since_ms: i64) -> Vec<String> {
                 if event.run.as_ref().is_some_and(|r| owner_runs.contains(r)) =>
             {
                 if let Some(text) = body.text.as_deref().filter(|t| !t.trim().is_empty()) {
-                    lines.push(clip("主人", text));
+                    lines.push(clip("用户", text));
                 }
             }
             EventPayload::MessageAssistant(body)
@@ -849,7 +849,7 @@ mod tests {
             .date();
         let reply = format!(
             "BEGIN MEMORY.md\n\
-             - {today} 周报改为用表格（主人决定）\n\
+             - {today} 周报改为用表格（用户决定）\n\
              2026-12-05 最新的事\n\
              2026-12-03 部署在 homelab\n\
              2026-12-02 周报写在 Notion\n\
@@ -872,7 +872,7 @@ mod tests {
         assert!(outcome.contains("替换 1 条"), "{outcome}");
         assert!(outcome.contains("去掉了 1 条"), "{outcome}");
         let disk = files.read_memory();
-        assert!(disk.contains("周报改为用表格（主人决定）"), "{disk}");
+        assert!(disk.contains("周报改为用表格（用户决定）"), "{disk}");
         assert!(!disk.contains("PR #9 pending"), "{disk}");
         assert!(!disk.contains("2026-12-01 旧工具栈"), "{disk}");
 
@@ -996,7 +996,7 @@ mod tests {
             .date()
             .to_string();
         let reply =
-            format!("BEGIN MEMORY.md\n- {today_str} 以后周报都用表格（主人决定）\nEND MEMORY.md");
+            format!("BEGIN MEMORY.md\n- {today_str} 以后周报都用表格（用户决定）\nEND MEMORY.md");
         let llm = FakeLlm::new(vec![
             vec![text_round(1, "好，以后周报都用表格")],
             vec![text_round(1, &reply)],
@@ -1018,10 +1018,10 @@ mod tests {
             .unwrap();
         assert!(outcome.contains("记下了 1 条"), "{outcome}");
         let disk = files(&gateway).read_memory();
-        assert!(disk.contains("以后周报都用表格（主人决定）"), "{disk}");
+        assert!(disk.contains("以后周报都用表格（用户决定）"), "{disk}");
         let reqs = llm.requests.lock().unwrap();
         let input = reqs.last().unwrap().messages[0].text.as_deref().unwrap();
-        assert!(input.contains("主人：以后周报都用表格"), "{input}");
+        assert!(input.contains("用户：以后周报都用表格"), "{input}");
     }
 
     #[tokio::test]

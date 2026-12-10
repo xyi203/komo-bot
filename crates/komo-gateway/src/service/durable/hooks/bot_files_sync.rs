@@ -90,10 +90,10 @@ fn update_notice(
     let mut parts = Vec::new();
     if shared_changed {
         if shared.is_empty() {
-            parts.push("[关于主人（共享记忆）在本对话之外被清空]".to_owned());
+            parts.push("[关于用户（共享记忆）在本对话之外被清空]".to_owned());
         } else {
             parts.push(format!(
-                "[关于主人（共享记忆）在本对话之外被修改，当前内容如下]\n{shared}"
+                "[关于用户（共享记忆）在本对话之外被修改，当前内容如下]\n{shared}"
             ));
         }
     }
@@ -205,7 +205,7 @@ pub(super) async fn entries(
         }
     }
 
-    // 新建 bot 的主会话（SOUL.md 为空或只有模板，且尚未处理完主人第一条消息）：注入首次运行规则。
+    // 新建 bot 的主会话（SOUL.md 为空或只有模板，且尚未处理完用户第一条消息）：注入首次运行规则。
     // 只在当前轮尚未注入且此前未结算过任何轮次时放一次；下一轮不再带，也不改写系统前缀。
     if resolved.kind == Some(SessionKind::Main)
         && !resolved.is_task()
@@ -232,7 +232,7 @@ pub(super) async fn entries(
     }
 
     // 首次运行之外：SOUL 有用途但很短、没有 `## How I work`（模板改过一点的 bot，首次运行不再触发），
-    // 主人发起的主会话轮次开头带一次补写提示。带过就记进 bot 目录，之后所有会话都不再带。
+    // 用户发起的主会话轮次开头带一次补写提示。带过就记进 bot 目录，之后所有会话都不再带。
     if resolved.kind == Some(SessionKind::Main)
         && !resolved.is_task()
         && !resolved.is_look_around()

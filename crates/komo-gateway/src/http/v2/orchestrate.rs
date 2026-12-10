@@ -157,7 +157,7 @@ async fn open_item(state: &GatewayState, raw: &str) -> ApiResult<Item> {
 
 /// `--worktree`：在 worker 的工作目录（得是 git 仓库）旁建一个独立工作区，分支 `komo/<名>`。
 /// 名字取请求键的摘要，重发同一条命令得到同一个目录（已经建好就沿用，不再 `git worktree add`）。
-/// worker 会话删除时不自动清理：目录与分支留给主人处理（`docs/lean.md` §7.5）。
+/// worker 会话删除时不自动清理：目录与分支留给用户处理（`docs/lean.md` §7.5）。
 async fn create_worktree(
     state: &GatewayState,
     core: &DurableCore,

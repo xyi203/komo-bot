@@ -1,4 +1,4 @@
-//! Item 的评论日志、向主人提问与答复、worker 与 Item 的绑定（`docs/lean.md` §7.2、§7.3、§7.5、§7.6）。
+//! Item 的评论日志、向用户提问与答复、worker 与 Item 的绑定（`docs/lean.md` §7.2、§7.3、§7.5、§7.6）。
 //!
 //! 父的 Run 靠一个卡住的写工具 `slow` 保持在跑，测试在它卡着的时候以那条 Run 的身份调命令（同 `commands.rs`）。
 
@@ -231,7 +231,7 @@ async fn an_answer_wakes_the_asking_session_and_that_run_may_call_the_outward_to
     assert!(
         messages.iter().any(|message| {
             message.is_user()
-                && text_of(message).contains("[唤醒 · 主人答复 i-3「owl 发布观察」 #q1]")
+                && text_of(message).contains("[唤醒 · 用户答复 i-3「owl 发布观察」 #q1]")
                 && text_of(message).contains("答：B. 先观察 30 分钟（推荐项）")
         }),
         "{:?}",

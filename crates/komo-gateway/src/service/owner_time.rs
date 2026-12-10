@@ -1,11 +1,11 @@
-//! 主人时区（`[owner] timezone`，`docs/redesign-bots.md` §9 第 1 条）：主动看看的时刻、整理的
+//! 用户时区（`[owner] timezone`，`docs/redesign-bots.md` §9 第 1 条）：主动看看的时刻、整理的
 //! 「今天」与 journal 日期、新建定时不给时区时的默认值都按它算。没写就取系统时区，保持原来的
 //! 行为；写了认不出的名字（校验会报）也退回系统时区。
 
 use komo_kernel::cron::TimeZone;
 use komo_kernel::protocol::config::ConfigSnapshot;
 
-/// 主人时区（jiff）：配置的，没有就系统的。
+/// 用户时区（jiff）：配置的，没有就系统的。
 pub fn owner_zone(snapshot: &ConfigSnapshot) -> jiff::tz::TimeZone {
     snapshot
         .owner
@@ -15,7 +15,7 @@ pub fn owner_zone(snapshot: &ConfigSnapshot) -> jiff::tz::TimeZone {
         .unwrap_or_else(jiff::tz::TimeZone::system)
 }
 
-/// 主人时区的 IANA 名（定时用），系统时区也取不到名字时是 UTC。
+/// 用户时区的 IANA 名（定时用），系统时区也取不到名字时是 UTC。
 pub fn owner_timezone(snapshot: &ConfigSnapshot) -> TimeZone {
     owner_zone(snapshot)
         .iana_name()
@@ -23,7 +23,7 @@ pub fn owner_timezone(snapshot: &ConfigSnapshot) -> TimeZone {
         .unwrap_or_else(|| TimeZone::new("UTC"))
 }
 
-/// 主人时区里的今天。
+/// 用户时区里的今天。
 pub fn owner_today(snapshot: &ConfigSnapshot, now: jiff::Timestamp) -> jiff::civil::Date {
     now.to_zoned_datetime(owner_zone(snapshot)).date()
 }

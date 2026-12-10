@@ -833,7 +833,7 @@ pub enum SuggestCommand {
         /// 为什么是现在（一句话）。
         #[arg(long)]
         why: String,
-        /// 主人采纳时要发给 bot 的那句话（用主人自己的口吻）。
+        /// 用户采纳时要发给 bot 的那句话（用用户自己的口吻）。
         #[arg(long)]
         ask: String,
         /// 关联链接（PR / issue / 帖子）。
@@ -855,7 +855,7 @@ pub enum SuggestCommand {
         #[arg(long)]
         all: bool,
     },
-    /// 采纳一条建议，把 ask 当主人消息送进主会话。
+    /// 采纳一条建议，把 ask 当用户消息送进主会话。
     Accept {
         /// 建议的短号（`#s1` / `s1`）或 id。
         id: String,

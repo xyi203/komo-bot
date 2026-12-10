@@ -11,7 +11,7 @@
 //! 旧版直接改文件、靠 `memory/.seen` 把悄悄删掉的行放回；文档进库之后没人能绕开这里改，那一套删了。
 //! 启动时 [`BotDocs::import_legacy`] 把还没进库的 bot 的旧文件导成第一版（原样另存一份在 `.pre-db-<日期>/`）。
 //!
-//! 共享记忆（「关于主人」，§3）是同一套：作用域 `shared`、bot 为空，只有 `MEMORY.md` 与它的 archive，
+//! 共享记忆（「关于用户」，§3）是同一套：作用域 `shared`、bot 为空，只有 `MEMORY.md` 与它的 archive，
 //! 投影在 `<数据目录>/shared/`。[`BotFiles::shared`] 拿到它，读写的方法与 bot 的一样。
 //!
 //! `MEMORY.md` 的行操作（加、换、忘）都走 [`BotFiles::apply_lines`]：一次调用多行全成或全不成，
@@ -361,7 +361,7 @@ impl BotFiles {
         }
     }
 
-    /// 共享记忆（「关于主人」）：`dir` 是 [`shared_dir`]。
+    /// 共享记忆（「关于用户」）：`dir` 是 [`shared_dir`]。
     pub fn shared(docs: Arc<BotDocs>, dir: PathBuf) -> Self {
         BotFiles {
             docs,
@@ -865,7 +865,7 @@ impl BotFiles {
             .await
     }
 
-    /// 测试用：整份存一版（作者 owner），等价于主人在网页上整份改。
+    /// 测试用：整份存一版（作者 owner），等价于用户在网页上整份改。
     #[cfg(test)]
     pub(crate) async fn put(&self, path: &str, text: &str) {
         let text = text.to_owned();

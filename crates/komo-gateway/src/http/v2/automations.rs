@@ -700,7 +700,7 @@ async fn runs(
 }
 
 /// 领域并进 automation 的一次性核对（只读）：有定时的领域已经是重复的 automation（定时存在它那一行），
-/// 没有定时的列出来，转 Item 还是丢弃由主人定。
+/// 没有定时的列出来，转 Item 还是丢弃由用户定。
 async fn migrate_areas(State(api): State<Api>) -> ApiResult<Json<AreaMigrationResponse>> {
     let state = &api.state;
     let areas = state

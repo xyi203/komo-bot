@@ -357,14 +357,14 @@ async fn shared_memory_is_its_own_document_projected_under_shared() {
         .await
         .unwrap();
     shared
-        .add_memory_line("主人叫 Yi", DAY, by(DocAuthor::Owner), now())
+        .add_memory_line("用户叫 Yi", DAY, by(DocAuthor::Owner), now())
         .await
         .unwrap();
     assert_eq!(bot.read_memory(), "- 2026-12-05 用 pnpm\n");
-    assert_eq!(shared.read_memory(), "- 2026-12-05 主人叫 Yi\n");
+    assert_eq!(shared.read_memory(), "- 2026-12-05 用户叫 Yi\n");
     assert_eq!(
         projected(dir.path().join("shared").join("MEMORY.md")),
-        "- 2026-12-05 主人叫 Yi\n"
+        "- 2026-12-05 用户叫 Yi\n"
     );
     assert_eq!(shared.memory_limit(), SHARED_MEMORY_LIMIT);
     assert!(matches!(
@@ -585,7 +585,7 @@ fn tidy_input_carries_memory_topics_archive_tail_and_talk() {
     assert!(prompt.contains("BEGIN memory/<topic>.md"), "{prompt}");
     assert!(prompt.contains("BEGIN REPLACED"), "{prompt}");
     assert!(prompt.contains("· from:"), "{prompt}");
-    assert!(prompt.contains("（主人决定）"), "{prompt}");
+    assert!(prompt.contains("（用户决定）"), "{prompt}");
 
     let rendered = tidy::input(&Material {
         today: DAY,
@@ -593,12 +593,12 @@ fn tidy_input_carries_memory_topics_archive_tail_and_talk() {
         soul: "你是助手。\n\n## How I work\n- 先给结论\n",
         topics: &[("tooling".into(), "# 工具\n2026-11-01 用 uv\n".into())],
         archive: "[2026-11-20 removed] 旧记忆\n",
-        talk: "### 主会话\n主人：以后用表格\nbot：收到\n",
+        talk: "### 主会话\n用户：以后用表格\nbot：收到\n",
     });
     assert!(rendered.contains("2026-12-01 测试行"), "{rendered}");
     assert!(rendered.contains("### memory/tooling.md"), "{rendered}");
     assert!(rendered.contains("旧记忆"), "{rendered}");
-    assert!(rendered.contains("主人：以后用表格"), "{rendered}");
+    assert!(rendered.contains("用户：以后用表格"), "{rendered}");
 }
 
 #[test]
@@ -608,7 +608,7 @@ fn tidy_block_merges_replaces_files_to_topics_and_learns_with_summary() {
 BEGIN MEMORY.md
 # 记忆
 - 2026-12-05 喜欢喝乌龙茶
-- 2026-12-05 以后周报都用表格（主人决定）
+- 2026-12-05 以后周报都用表格（用户决定）
 - 2026-12-03 部署的时候先 cargo build 再复制二进制
 - 2026-12-02 PR #123 pending 等评审
 - 2026-12-01 总是用中文回复
@@ -689,7 +689,7 @@ BEGIN MEMORY.md
 - 没有日期的新增行
 - 2020-01-01 日期不是今天也不是旧行的新增行
 - 2026-12-05 API 密钥是 sk-abcdefghijklmnopqrstuvwxyz0123456789
-- 2026-12-05 主人喜欢深色主题（主人决定）
+- 2026-12-05 用户喜欢深色主题（用户决定）
 END MEMORY.md";
 
     let plan = tidy::plan(&memory, reply, DAY).unwrap();
@@ -703,7 +703,7 @@ END MEMORY.md";
     assert!(
         applied
             .memory
-            .contains("- 2026-12-05 主人喜欢深色主题（主人决定）")
+            .contains("- 2026-12-05 用户喜欢深色主题（用户决定）")
     );
 }
 
@@ -797,7 +797,7 @@ async fn committing_a_tidy_plan_saves_archive_topics_and_memory_as_one_version()
 
     let reply = "\
 BEGIN MEMORY.md
-- 2026-12-05 新增的偏好（主人决定）
+- 2026-12-05 新增的偏好（用户决定）
 - 2026-12-05 最新的偏好
 - 2026-12-01 另一条
 - 2026-11-30 再一条
@@ -820,7 +820,7 @@ END";
     );
     assert_eq!(
         files.read_memory(),
-        "- 2026-12-05 新增的偏好（主人决定）\n- 2026-12-05 最新的偏好\n- 2026-12-01 另一条\n- 2026-11-30 再一条\n"
+        "- 2026-12-05 新增的偏好（用户决定）\n- 2026-12-05 最新的偏好\n- 2026-12-01 另一条\n- 2026-11-30 再一条\n"
     );
     let archive = files.read_archive();
     assert!(archive.contains("[2026-12-05 replaced] - 2026-12-02 旧规则"));
@@ -890,12 +890,12 @@ async fn soul_md_is_never_a_tidy_up_target() {
 /// 「挪进 SOUL」的候选：只认 MEMORY 里还在的事实行，SOUL 里已有的、重复的不算，最多 5 行；没有块就是空的。
 #[test]
 fn soul_candidates_keep_only_lines_still_in_memory_and_not_in_soul() {
-    let memory = "- 2026-12-01 汇报先给结论（主人决定）\n- 2026-12-02 周三打羽毛球\n- 2026-12-03 大活派 worker（主人决定）\n";
-    let soul = "你是助手。\n\n## How I work\n- 2026-12-03 大活派 worker（主人决定）\n";
-    let reply = "BEGIN MEMORY.md\n- x\nEND\nBEGIN SOUL\n- 2026-12-01 汇报先给结论（主人决定）\n- 2026-12-01 汇报先给结论（主人决定）\n- 2026-12-03 大活派 worker（主人决定）\n- 2026-12-09 编出来的一行\nEND\n";
+    let memory = "- 2026-12-01 汇报先给结论（用户决定）\n- 2026-12-02 周三打羽毛球\n- 2026-12-03 大活派 worker（用户决定）\n";
+    let soul = "你是助手。\n\n## How I work\n- 2026-12-03 大活派 worker（用户决定）\n";
+    let reply = "BEGIN MEMORY.md\n- x\nEND\nBEGIN SOUL\n- 2026-12-01 汇报先给结论（用户决定）\n- 2026-12-01 汇报先给结论（用户决定）\n- 2026-12-03 大活派 worker（用户决定）\n- 2026-12-09 编出来的一行\nEND\n";
     assert_eq!(
         tidy::soul_candidates(reply, memory, soul),
-        ["- 2026-12-01 汇报先给结论（主人决定）"]
+        ["- 2026-12-01 汇报先给结论（用户决定）"]
     );
     assert!(tidy::soul_candidates("BEGIN MEMORY.md\n- x\nEND\n", memory, soul).is_empty());
 }

@@ -169,7 +169,7 @@ async fn row(
     })
 }
 
-/// 需要主人的在前（介入、提问），其余按最近活动，再按名字与 id。
+/// 需要用户的在前（介入、提问），其余按最近活动，再按名字与 id。
 fn order(a: &BotRow, b: &BotRow) -> std::cmp::Ordering {
     let needs = |row: &BotRow| matches!(row.status, BotStatus::NeedsYou | BotStatus::Asking);
     needs(b)

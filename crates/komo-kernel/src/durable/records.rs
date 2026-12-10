@@ -598,7 +598,7 @@ pub struct SessionRecord {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
     /// 隐藏会话到保留期（`execution.hidden_run_retention_days`）自动逻辑删除。只有新建的带它；存量迁移成
-    /// hidden 的不带，主人自己决定删不删。
+    /// hidden 的不带，用户自己决定删不删。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_delete: bool,
 }

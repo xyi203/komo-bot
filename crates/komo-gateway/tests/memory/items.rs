@@ -603,14 +603,14 @@ async fn item_commands_refuse_with_the_next_step() {
         "{body}"
     );
 
-    // answer：Run 里调用被拒（只有主人这一侧能答）。
+    // answer：Run 里调用被拒（只有用户这一侧能答）。
     let answer = in_run(json!({"question": "q1", "answer": "A"}), &session, &run);
     let (status, body) = gateway
         .post_json(&format!("/v1/matters/{id}/answer"), answer)
         .await;
     assert_eq!(status, 403, "{body}");
-    assert!(message_of(&body).contains("答复只能由主人给出"), "{body}");
-    // 主人这一侧：没有这个问题。
+    assert!(message_of(&body).contains("答复只能由用户给出"), "{body}");
+    // 用户这一侧：没有这个问题。
     let (status, body) = gateway
         .post_json(
             &format!("/v1/matters/{id}/answer"),

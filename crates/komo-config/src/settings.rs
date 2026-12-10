@@ -61,7 +61,7 @@ const SETTINGS: &[Spec] = &[
     // 上限是工具结果投影的硬顶（§8.6）：配置只能往小调。
     int("execution.model_result_bytes", 1, Some(30 * 1024)),
     int("execution.call_timeout_secs", 1, None),
-    // 主人时区：不写 = 系统时区（生效值写出系统时区的名字）。
+    // 用户时区：不写 = 系统时区（生效值写出系统时区的名字）。
     spec("owner.timezone", SettingKind::Choice, Options::Timezones),
 ];
 

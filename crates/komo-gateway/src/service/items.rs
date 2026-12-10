@@ -330,7 +330,7 @@ pub(crate) fn clean_text(what: &str, raw: &str, max: usize) -> OperationResult<S
 
 pub(crate) const MAX_ANSWER_CHARS: usize = 500;
 
-/// 主人答复一个问题（网页、终端、推送通知与 Telegram 按钮都走这里）：写答复评论并唤醒提问的会话。
+/// 用户答复一个问题（网页、终端、推送通知与 Telegram 按钮都走这里）：写答复评论并唤醒提问的会话。
 pub(crate) async fn answer_question(
     state: &GatewayState,
     id: &ItemId,
@@ -360,7 +360,7 @@ pub(crate) async fn answer_question(
     answered.map_err(|reason| OperationError::new(ErrorCode::Conflict, reason))
 }
 
-/// 问了主人一个问题：推到浏览器（带选项按钮）和 Telegram（带内联按钮）。点一个按钮等同于 `item answer`。
+/// 问了用户一个问题：推到浏览器（带选项按钮）和 Telegram（带内联按钮）。点一个按钮等同于 `item answer`。
 pub(crate) fn notify_question(state: &GatewayState, item: &Item, question: &ItemNote) {
     state.notify_operator(PushMessage {
         title: "Komo 在等你".to_owned(),

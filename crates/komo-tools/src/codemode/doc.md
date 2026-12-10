@@ -46,7 +46,7 @@
 - 所有子调用都是异步的：`Promise.all` 并发、任一失败整体 reject（其余照常跑完）；`Promise.allSettled` 逐个看结果。没 await 的调用也已发出，脚本结束后会等它们落下。
 - 一次脚本最多 256 次子调用，超了的调用直接抛 `ToolError`。
 - 脚本里不能再调 `codemode`。
-- `timeout_s` 默认 120 秒，上限：主人开的对话 600 秒、worker 7200 秒。到点杀掉在跑的命令、返回已有输出，不会转后台。更久的用 `komo monitor start --on-exit`（跑完唤醒你）或交给 worker。
+- `timeout_s` 默认 120 秒，上限：用户开的对话 600 秒、worker 7200 秒。到点杀掉在跑的命令、返回已有输出，不会转后台。更久的用 `komo monitor start --on-exit`（跑完唤醒你）或交给 worker。
 
 ## 结果与失败
 

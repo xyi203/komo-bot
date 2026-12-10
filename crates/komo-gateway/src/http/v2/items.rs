@@ -113,8 +113,8 @@ async fn ask(
     let Some(identity) = run_identity(&request.session, &request.run)? else {
         return Err(ApiFailure::new(
             ErrorCode::Denied,
-            "item ask 是模型向主人提问，只能在 komo 起的那一轮的 shell 里跑（要有 KOMO_SESSION / KOMO_RUN）；\
-             你就是主人的话，直接 komo item note 记一条",
+            "item ask 是模型向用户提问，只能在 komo 起的那一轮的 shell 里跑（要有 KOMO_SESSION / KOMO_RUN）；\
+             你是用户本人的话，直接 komo item note 记一条",
         ));
     };
     gate(&api.state, &identity.session).await?;
@@ -190,7 +190,7 @@ async fn ask(
             items::notify_question(&api.state, &item, &note);
             Ok(Json(ItemNoteReply {
                 text: format!(
-                    "已问主人 #{}（{id}）。答复会唤醒你，这一轮可以结束。",
+                    "已问用户 #{}（{id}）。答复会唤醒你，这一轮可以结束。",
                     note.id
                 ),
                 note,
@@ -209,7 +209,7 @@ async fn answer(
     if request.session.is_some() || request.run.is_some() {
         return Err(ApiFailure::new(
             ErrorCode::Denied,
-            "答复只能由主人给出：在网页上点选，或在终端里 komo item answer（不是在 komo 起的那一轮里）",
+            "答复只能由用户给出：在网页上点选，或在终端里 komo item answer（不是在 komo 起的那一轮里）",
         ));
     }
     let done = items::answer_question(

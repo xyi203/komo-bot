@@ -1,4 +1,4 @@
-//! bot 之间发消息（`docs/redesign-bots.md` §3）与主人转交事项（§4）。
+//! bot 之间发消息（`docs/redesign-bots.md` §3）与用户转交事项（§4）。
 //!
 //! # 存储
 //!
@@ -9,16 +9,16 @@
 //! # 投递
 //!
 //! - `question` / `handoff`：往收件 bot 的主会话当前分支放一条 `bot.message` 输入（忙就排在后面），起一轮；
-//!   抬头写明「来自 bot X，不是主人说的」。
+//!   抬头写明「来自 bot X，不是用户说的」。
 //! - `status`：同一个 entry kind，但是 write（带 `model`）：不起轮，进它下一轮的上下文。
 //! - 发件方对话里落一条只展示的 `bot.sent`（「已问 X：…」），不进模型上下文。
 //! - `reply`：写进原消息，往发件方当时的 conversation 放 `bot.reply` 输入唤醒它。
-//! - 主人在事项详情里转给某个 bot：同样记一条（发件方 `owner`），往那个 bot 的主会话放 `item.handoff` 输入。
+//! - 用户在事项详情里转给某个 bot：同样记一条（发件方 `owner`），往那个 bot 的主会话放 `item.handoff` 输入。
 //!
 //! # 护栏（§3.3）
 //!
 //! 不能发给自己；收件方不存在、对话停住或不接受其他 bot 的消息时报错；链路深度最多 [`MAX_DEPTH`] 跳（`reply`
-//! 不算跳），超出拒绝并推送给主人；被 `question` 唤醒的那一轮只能 `reply`（可以发 `status`）；每个 bot 24 小时内
+//! 不算跳），超出拒绝并推送给用户；被 `question` 唤醒的那一轮只能 `reply`（可以发 `status`）；每个 bot 24 小时内
 //! 最多发 `bot_messages_per_day` 条。`bot.message` / `bot.reply` 起的轮次算无人值守（runtime 的
 //! `UNATTENDED_INPUTS`）：不能改 `SOUL.md`、设置，不能建 / 删 automation（[`started_by_bot`]）。
 
@@ -78,7 +78,7 @@ struct StoredReply {
 struct Mail {
     id: String,
     kind: BotMessageKind,
-    /// 发件 bot 的 id；主人转交是 `owner`。
+    /// 发件 bot 的 id；用户转交是 `owner`。
     from: String,
     to: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -90,7 +90,7 @@ struct Mail {
     at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reply: Option<StoredReply>,
-    /// 发件那一轮所在的 conversation（答复唤醒它）；主人转交没有。
+    /// 发件那一轮所在的 conversation（答复唤醒它）；用户转交没有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sender: Option<ConversationId>,
     key: String,
@@ -124,10 +124,15 @@ fn timestamp(ms: i64) -> jiff::Timestamp {
     jiff::Timestamp::from_millisecond(ms).unwrap_or(jiff::Timestamp::UNIX_EPOCH)
 }
 
-/// 界面与抬头里 bot 的名字；主人是「主人」，找不到（删掉了）用 id。
+/// 负责人写的是不是用户本人：`owner`、空、「用户」；2026-12-10 前的叫法「主人」也认（旧脚本与习惯）。
+fn means_owner(wanted: &str) -> bool {
+    wanted == OWNER || wanted.is_empty() || wanted == "用户" || wanted == "主人"
+}
+
+/// 界面与抬头里 bot 的名字；用户本人显示为「用户」，找不到（删掉了）用 id。
 fn name_of(agents: &AgentConfig, id: &str) -> String {
     if id == OWNER {
-        return "主人".to_owned();
+        return "用户".to_owned();
     }
     agents
         .get(id)
@@ -159,7 +164,7 @@ fn view(agents: &AgentConfig, mail: &Mail) -> BotMessageView {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Refusal {
     Plain(String),
-    /// 链路超过 [`MAX_DEPTH`]：除了拒绝，还要推送给主人。
+    /// 链路超过 [`MAX_DEPTH`]：除了拒绝，还要推送给用户。
     TooDeep {
         text: String,
         notice: String,
@@ -225,7 +230,7 @@ pub(crate) async fn refuse_if_bot_turn(
     match caller {
         Some(identity) if started_by_bot(state, &identity.run).await => Err(OperationError::new(
             ErrorCode::Denied,
-            format!("这一轮是别的 bot 的消息起的，不能{what}；需要的话在答复里说明，由主人来改"),
+            format!("这一轮是别的 bot 的消息起的，不能{what}；需要的话在答复里说明，由用户来改"),
         )),
         _ => Ok(()),
     }
@@ -430,7 +435,7 @@ pub(crate) async fn send(
                 if depth > MAX_DEPTH {
                     return Ok(Err(Refusal::TooDeep {
                         text: format!(
-                            "这条消息链已经 {MAX_DEPTH} 跳了，不能再发：停下来，把进展写进答复或事项，主人会看"
+                            "这条消息链已经 {MAX_DEPTH} 跳了，不能再发：停下来，把进展写进答复或事项，用户会看"
                         ),
                         notice: format!(
                             "{my_name} 和别的 bot 已经来回了 {MAX_DEPTH} 次，要你看一下"
@@ -555,15 +560,15 @@ pub(crate) async fn send(
 fn wake_text(from_name: &str, mail: &Mail, item: Option<&(String, String)>) -> String {
     let head = match mail.kind {
         BotMessageKind::Question => format!(
-            "[唤醒 · 来自 bot {from_name} 的提问 {}，不是主人说的]",
+            "[唤醒 · 来自 bot {from_name} 的提问 {}，不是用户说的]",
             mail.id
         ),
         BotMessageKind::Handoff => format!(
-            "[唤醒 · bot {from_name} 交给你一件事 {}，不是主人说的]",
+            "[唤醒 · bot {from_name} 交给你一件事 {}，不是用户说的]",
             mail.id
         ),
         _ => format!(
-            "[来自 bot {from_name} 的告知 {}，不用回，不是主人说的]",
+            "[来自 bot {from_name} 的告知 {}，不用回，不是用户说的]",
             mail.id
         ),
     };
@@ -650,7 +655,7 @@ pub(crate) async fn reply(
                         "提问"
                     };
                     let mut text =
-                        format!("[唤醒 · bot {my_name} 答复了你的{what} {id}，不是主人说的]");
+                        format!("[唤醒 · bot {my_name} 答复了你的{what} {id}，不是用户说的]");
                     if let Some(subject) = &mail.subject {
                         text.push_str(&format!("\n主题：{subject}"));
                     }
@@ -764,8 +769,8 @@ pub(crate) fn first_sentence(soul: &str) -> String {
     line[..end].chars().take(80).collect()
 }
 
-/// 主人在事项详情里换负责人（§4）：转给 bot 记一条 handoff 并唤醒它（`item.handoff`，主人做的），转给主人不唤醒。
-/// 负责人没变就什么都不做。返回新的负责人（`None` = 主人）。
+/// 用户在事项详情里换负责人（§4）：转给 bot 记一条 handoff 并唤醒它（`item.handoff`，用户做的），转给用户不唤醒。
+/// 负责人没变就什么都不做。返回新的负责人（`None` = 用户）。
 pub(crate) async fn assign(
     state: &Arc<GatewayState>,
     item: &str,
@@ -779,7 +784,7 @@ pub(crate) async fn assign(
         .await
         .map_err(super::item_ops::failure)?;
     let wanted = assignee.trim();
-    if wanted == OWNER || wanted == "主人" || wanted.is_empty() {
+    if means_owner(wanted) {
         state
             .items
             .set_assignee(&id, None)
@@ -813,13 +818,13 @@ pub(crate) async fn assign(
                 let body = note
                     .clone()
                     .unwrap_or_else(|| format!("事项「{title}」交给你负责"));
-                let mut text = format!("[唤醒 · 主人把事项 {item_id}「{title}」交给你负责]");
+                let mut text = format!("[唤醒 · 用户把事项 {item_id}「{title}」交给你负责]");
                 if let Some(note) = &note {
                     text.push('\n');
                     text.push_str(note);
                 }
                 text.push_str(&format!(
-                    "\n\n（先 komo item show {item_id} 看来龙去脉；需要主人决定的用 komo item ask。）"
+                    "\n\n（先 komo item show {item_id} 看来龙去脉；需要用户决定的用 komo item ask。）"
                 ));
                 let key = format!("item-handoff:{item_id}:{id}");
                 let draft = SubmissionDraft::Input {
@@ -881,5 +886,13 @@ mod tests {
         assert_eq!(first_sentence(soul), "我管信用卡、报销与月度开销。");
         assert_eq!(first_sentence(""), "");
         assert_eq!(first_sentence("没有句号的一行"), "没有句号的一行");
+    }
+
+    #[test]
+    fn the_owner_is_named_by_id_new_word_or_old_word() {
+        for wanted in [OWNER, "", "用户", "主人"] {
+            assert!(means_owner(wanted), "{wanted:?}");
+        }
+        assert!(!means_owner("ledger"));
     }
 }

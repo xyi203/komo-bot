@@ -396,7 +396,7 @@ mod tests {
         let now = Timestamp::now();
         repo.save(
             vec![write("MEMORY.md", "- a\n", None)],
-            DocChange::new(DocAuthor::Owner, "主人"),
+            DocChange::new(DocAuthor::Owner, "用户"),
             now,
         )
         .await

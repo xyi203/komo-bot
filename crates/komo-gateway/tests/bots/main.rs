@@ -1205,3 +1205,67 @@ async fn deleting_a_bot_moves_its_directory_aside_and_closes_its_sessions() {
 }
 
 mod conversations;
+
+/// 网页上改 `SOUL.md`：主会话里出一行「改了身份说明」回执（from → to 两版，撤销就是恢复 from）。
+#[tokio::test]
+async fn editing_the_soul_on_the_web_leaves_a_receipt_in_the_main_chat() {
+    use komo_kernel::events::EventPayload;
+    use komo_kernel::types::reply::{ReplyKind, ReplyReceipt};
+
+    let gateway = start().await;
+    let soul_url = format!("/v1/bots/{DEFAULT_BOT_ID}/documents/SOUL.md");
+    let (status, _) = put_json(&gateway, &soul_url, json!({"text": "我是管家。\n"})).await;
+    assert_eq!(status, 200);
+    let (status, _) = put_json(
+        &gateway,
+        &soul_url,
+        json!({"text": "我是管家，说话简短。\n", "expected": 1}),
+    )
+    .await;
+    assert_eq!(status, 200);
+    // 内容没变的保存不出回执
+    let (status, _) = put_json(
+        &gateway,
+        &soul_url,
+        json!({"text": "我是管家，说话简短。\n"}),
+    )
+    .await;
+    assert_eq!(status, 200);
+
+    let home = gateway.home_session().await;
+    let receipts: Vec<_> = gateway
+        .events(home.as_str())
+        .await
+        .into_iter()
+        .filter_map(|event| match event.payload {
+            EventPayload::LineReply(line) if line.kind == Some(ReplyKind::Receipt) => line.receipt,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(receipts.len(), 2, "{receipts:?}");
+    let ReplyReceipt::Soul { by, documents, .. } = &receipts[1] else {
+        panic!("{receipts:?}");
+    };
+    assert_eq!(by, "owner");
+    assert_eq!(
+        (documents[0].from_revision, documents[0].to_revision),
+        (1, 2)
+    );
+
+    // 撤销 = 恢复第 1 版，带期望 revision；之后又改过就 409、不动。
+    let (status, body) = gateway
+        .post_json(
+            &format!("{soul_url}/restore"),
+            json!({"revision": 1, "expected": 2}),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(files_of(&gateway).read_soul(), "我是管家。\n");
+    let (status, _) = gateway
+        .post_json(
+            &format!("{soul_url}/restore"),
+            json!({"revision": 1, "expected": 2}),
+        )
+        .await;
+    assert_eq!(status, 409);
+}

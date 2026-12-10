@@ -90,6 +90,15 @@ pub enum ReplyReceipt {
         archived: u32,
         documents: Vec<ReceiptDocument>,
     },
+    /// 身份说明（`SOUL.md`）在对话之外被改了（主人在网页上编辑）：「改了身份说明」，带对比与撤销
+    /// （恢复 `from_revision`，此刻已不是 `to_revision` 就是冲突、不动）。bot 在一轮里自己改的走那一轮的
+    /// 记忆回执（`GET /v1/sessions/{id}/memory-changes`），不发这个。
+    Soul {
+        bot: String,
+        /// 谁改的：`owner`（主人在网页或终端里改）。
+        by: String,
+        documents: Vec<ReceiptDocument>,
+    },
 }
 
 /// 卡片的内容。

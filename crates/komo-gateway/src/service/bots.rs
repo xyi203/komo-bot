@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use jiff::Timestamp;
 use komo_kernel::protocol::http::{
     BotActivity, BotDetail, BotListResponse, BotRow, BotStatus, ErrorCode, InterventionListQuery,
-    TaskSource,
+    TaskListResponse, TaskSource, TaskState,
 };
 use komo_kernel::protocol::orchestrate::AutomationSummary;
 use komo_kernel::types::agent::{AgentProfile, MemoryMode, SandboxMode};
@@ -351,6 +351,43 @@ pub(crate) async fn activity(state: &GatewayState, id: &str) -> OperationResult<
 }
 
 /// 往回看多少个任务会话找这个 bot 的 worker、面板里最多放几个。
+/// 这个 bot 名下已归档的 worker（`TaskState::Archived`，删除了的不列），最近的在前，最多
+/// [`ARCHIVED_SHOWN`] 个；每行带最后一句（读不出就缺省）。
+pub(crate) async fn archived_workers(
+    state: &GatewayState,
+    id: &str,
+) -> OperationResult<TaskListResponse> {
+    let core = state.core()?;
+    profile_of(state, id)?;
+    let default = state.snapshot().agent.default_bot.clone();
+    let mut tasks = Vec::new();
+    for task in core.task_page_for_goal(true, None, None, None).await?.tasks {
+        if task.source != TaskSource::Dispatched || task.state != TaskState::Archived {
+            continue;
+        }
+        if bot_of_session(core, Some(task.session.as_str()), &default).await == id {
+            tasks.push(task);
+            if tasks.len() >= ARCHIVED_SHOWN {
+                break;
+            }
+        }
+    }
+    for task in &mut tasks {
+        if let Ok(Some(record)) = core.storage.session(task.session.as_str()).await {
+            task.last_message = core
+                .last_words(&record)
+                .await
+                .ok()
+                .filter(|words| !words.is_empty());
+        }
+    }
+    Ok(TaskListResponse {
+        tasks,
+        next_cursor: None,
+    })
+}
+
+const ARCHIVED_SHOWN: usize = 50;
 const WORKER_SCAN: usize = 60;
 const WORKERS_SHOWN: usize = 12;
 

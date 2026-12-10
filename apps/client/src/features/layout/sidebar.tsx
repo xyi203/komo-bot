@@ -1,10 +1,12 @@
 import type { BotRow, TaskSummary } from "@komo/protocol";
 import { useBotActivity, useBots } from "@komo/api";
-import { Link, useRouterState } from "@tanstack/react-router";
+import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { Icon, type IconName } from "@/components/icon";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { BotAvatar } from "@/features/bots/bot-avatar";
 import { NewBotDialog } from "@/features/bots/new-bot-dialog";
+import { useSessionActions } from "@/features/sessions/session-actions";
 import { ChatMark, WorkerMark, workerPreview, workerTitle, workerTone } from "@/features/sessions/worker";
 import { needsOwner, statusLabel } from "@/features/bots/model";
 import { openPalette } from "@/features/palette/store";
@@ -175,7 +177,7 @@ function BotChats({ bot, pathname, flat }: { bot: BotRow; pathname: string; flat
   const sides = useSideChats(bot);
   const workers = visibleWorkers(activity.data?.workers ?? []).slice(0, SHOWN);
   const chatIds = new Set([bot.session, ...sides.map((chat) => chat.id)]);
-  const under = (session: string) => <WorkerBranch workers={workers.filter((worker) => worker.dispatched_by === session)} pathname={pathname} />;
+  const under = (session: string) => <WorkerBranch bot={bot} workers={workers.filter((worker) => worker.dispatched_by === session)} pathname={pathname} />;
   const loose = workers.filter((worker) => !worker.dispatched_by || !chatIds.has(worker.dispatched_by));
   const mainCurrent = pathname === `/bots/${bot.id}` || pathname === `/sessions/${bot.session}`;
   return (
@@ -211,48 +213,88 @@ function BotChats({ bot, pathname, flat }: { bot: BotRow; pathname: string; flat
         <>
           <div className="flex items-center gap-2 px-2.5 pt-2 pb-0.5 text-small text-faint">{m.sidebar_workers()}</div>
           {loose.map((worker) => (
-            <WorkerRow key={worker.session} worker={worker} current={pathname === `/sessions/${worker.session}`} />
+            <WorkerRow key={worker.session} bot={bot} worker={worker} current={pathname === `/sessions/${worker.session}`} />
           ))}
         </>
       )}
-      <ArchivedChats bot={bot} pathname={pathname} />
+      <ArchivedChats
+        bot={bot}
+        pathname={pathname}
+        workerRow={(worker) => <WorkerRow key={worker.session} bot={bot} worker={worker} archived current={pathname === `/sessions/${worker.session}`} />}
+      />
     </div>
   );
 }
 
 /** 挂在一段对话下面的 worker：缩进，左边一条细线对着对话图标的中线。 */
-function WorkerBranch({ workers, pathname }: { workers: readonly TaskSummary[]; pathname: string }) {
+function WorkerBranch({ bot, workers, pathname }: { bot: BotRow; workers: readonly TaskSummary[]; pathname: string }) {
   if (!workers.length) return null;
   return (
     <div role="group" aria-label={m.sidebar_workers()} className="ml-[17px] flex flex-col gap-0.5 border-l border-control pl-1.5">
       {workers.map((worker) => (
-        <WorkerRow key={worker.session} worker={worker} current={pathname === `/sessions/${worker.session}`} />
+        <WorkerRow key={worker.session} bot={bot} worker={worker} current={pathname === `/sessions/${worker.session}`} />
       ))}
     </div>
   );
 }
 
-/** worker 一行：worker 图标（右下角状态点）、标题、时间；第二行 `#短号` 加最后一句（`--faint`，有才写）。 */
-function WorkerRow({ worker, current }: { worker: TaskSummary; current: boolean }) {
+/**
+ * worker 一行：worker 图标（右下角状态点）、标题、时间；第二行 `#短号` 加最后一句（`--faint`，有才写）。
+ * 右键或悬停的「⋯」出菜单，和对话行一样：归档（在跑的是「停下并归档」）、删除；已归档组里是取消归档、删除。
+ */
+function WorkerRow({ bot, worker, current, archived = false }: { bot: BotRow; worker: TaskSummary; current: boolean; archived?: boolean }) {
+  const navigate = useNavigate();
+  const [menu, setMenu] = useState(false);
   const when = worker.ended_at ?? worker.started_at;
-  const tone = workerTone(worker.state, worker.outcome);
+  const tone = archived ? undefined : workerTone(worker.state, worker.outcome);
   const preview = workerPreview(worker.last_message);
+  const title = workerTitle(worker.title, worker.handle);
+  // 正开着它时归档 / 删除了：回派它的那段对话，没有就回 bot
+  const actions = useSessionActions({ id: worker.session, title, worker: true, archived, running: worker.state === "running" }, () => {
+    if (!current) return;
+    if (worker.dispatched_by) void navigate({ to: "/sessions/$sessionId", params: { sessionId: worker.dispatched_by } });
+    else void navigate({ to: "/bots/$id", params: { id: bot.id } });
+  });
   return (
-    <Link
-      to="/sessions/$sessionId"
-      params={{ sessionId: worker.session }}
-      aria-current={current ? "page" : undefined}
-      className={cn(chatRow, "items-start", current && "bg-active text-text")}
+    <div
+      className="group/worker relative"
+      onContextMenu={(event) => {
+        event.preventDefault();
+        setMenu(true);
+      }}
     >
-      <WorkerMark tone={tone} className="mt-0.5" />
-      <span className="min-w-0 flex-1">
-        <span className="block truncate">{workerTitle(worker.title, worker.handle)}</span>
-        <span className="block truncate text-small leading-4.5 text-faint">
-          <span className="font-mono">#{worker.handle}</span>
-          {preview && ` · ${preview}`}
+      <Link
+        to="/sessions/$sessionId"
+        params={{ sessionId: worker.session }}
+        aria-current={current ? "page" : undefined}
+        className={cn(chatRow, "items-start [@media(hover:none)]:pr-8", archived && "text-faint", current && "bg-active text-text")}
+      >
+        <WorkerMark tone={tone} className={cn("mt-0.5", archived && "text-faint")} />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate">{title}</span>
+          <span className="block truncate text-small leading-4.5 text-faint">
+            <span className="font-mono">#{worker.handle}</span>
+            {preview && ` · ${preview}`}
+          </span>
         </span>
-      </span>
-      <span className="shrink-0 text-small text-faint tabular-nums">{formatChatTime(when)}</span>
-    </Link>
+        <span className="shrink-0 text-small text-faint tabular-nums group-focus-within/worker:invisible group-hover/worker:invisible">{formatChatTime(when)}</span>
+      </Link>
+      <DropdownMenu open={menu} onOpenChange={setMenu}>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            aria-label={m.worker_menu({ title })}
+            title={m.worker_menu({ title })}
+            className="absolute top-1.5 right-1 grid size-6 cursor-pointer place-items-center rounded-full text-faint opacity-0 transition-opacity group-hover/worker:opacity-100 hover:bg-active hover:text-text focus-visible:opacity-100 data-[state=open]:opacity-100 [@media(hover:none)]:opacity-100"
+          >
+            <Icon name="more" className="size-3.5" />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" size="compact" onCloseAutoFocus={(event) => event.preventDefault()}>
+          {actions.items}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {actions.dialog}
+    </div>
   );
 }

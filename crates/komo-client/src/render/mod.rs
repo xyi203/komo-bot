@@ -22,7 +22,7 @@ use komo_kernel::types::status::{RetryCause, RunState, SessionState, ToolCallSta
 mod item;
 pub use item::{
     Dispatcher, dispatchers_in, is_worker, item_changed, item_line, item_list, item_show,
-    not_a_worker, note_reply, task_stopped, worker_list,
+    not_a_worker, not_a_worker_for, note_reply, task_stopped, worker_list,
 };
 
 /// 状态那一格：`Waiting` 时把**理由**接上（§8.4）。

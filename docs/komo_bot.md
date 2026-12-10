@@ -89,6 +89,9 @@ Gateway 持有模型连接、数据库与提交线、工具环境和运行状态
 | `komo monitor list [--all]`                   | 监听清单（`monitor` 挂的与转后台的 bash）：短号、已跑多久、距截止、标题、挂它的会话、脚本；只读（`docs/monitor.md`） |
 | `komo monitor stop HANDLE`                    | 操作者停一个监听（`POST /v1/monitors/{handle}/stop`），结束消息交回挂它的会话（`docs/monitor.md` §2） |
 | `komo worker stop ID`（旧名 `komo task stop`） | 停下一个后台 worker（短号或会话 id，`POST /v1/tasks/{id}/stop` → `DurableCore::stop_task`）：撤回排队输入、停名下监听、取消当前一轮、取消名下待触发的 automation。在 Run 里（带 `KOMO_SESSION`）命令行先核对目标：调用方自己所在的会话、对话、定时会话都不停，报「#xx 就是你现在所在的会话 / 是对话 / 是定时会话，不是 worker」；终端里照旧什么都能停（2026-12-10） |
+| `komo worker archive ID [--stop]` | 归档一个 worker（`POST /v1/sessions/{id}/archive`）：逻辑删除，内容不动，收进网页 bot 下的「已归档」，`worker list` 不再列。还在跑（没跑完的 Run 或排着的输入）就拒绝并说明，加 `--stop` 先停下再归档。主对话、对话、定时会话报「是主对话 / 是对话 / 是定时会话，不是 worker」（2026-12-10） |
+| `komo worker unarchive ID` | 取消归档（`POST /v1/sessions/{id}/restore`）：归档或删除了的 worker 回到清单（2026-12-10） |
+| `komo worker delete ID` | 删除一个 worker（`POST /v1/sessions/{id}/remove`）：在跑的立刻停下，逻辑删除并记 `removed`，之后哪个列表都不列，只有 `komo worker list --all`（状态「已删除」）看得到，`unarchive` 能拿回来；不 purge（2026-12-10） |
 | `komo worker start/send/status/list`          | 编排命令（`docs/lean.md` §2.2）：`start` / `send` 只在 Run 里跑，Gateway 核对 `KOMO_RUN` 是当前 Run；请求键 `cli:{run}:{sha256}`，同键重发不再产生效果。`status` / `send` 认不出短号时说清它是什么：调用方自己所在的会话、对话、定时会话、主对话（「不是 worker」），或别的会话派的 worker（「是 #yy（标题）派的 worker，只有派它的会话能查或追问」）；认领规则不变 |
 | `komo worker list [--all]`                    | worker 清单（2026-12-10 起）：读 `GET /v1/tasks`（接口语义不变，仍列对话与定时会话），命令行只留 `source = dispatched` 的行——对话与定时会话不是 worker（DESIGN.md「对话与 worker」：定时运行归「运行记录」）。每行 `#短号 状态 · 「标题」 · 派出方 · N 轮 · M 个监听`；派出方在 Run 里是自己所在会话的标「你派的」，别的标「由 #短号「标题」派」（主对话标「由主对话派」，清单里认不出的逐个查 `GET /v1/sessions/{id}` 补，查不到写会话 id）。终端里没有 `KOMO_SESSION`，不标「你派的」 |
 | `komo monitor start --title T -- 脚本`        | 在 Run 里挂监听（`POST /v1/monitors`）；`--on-exit` 的进程那一半属阶段 3，未接上时被拒 |

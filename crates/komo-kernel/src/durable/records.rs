@@ -601,6 +601,11 @@ pub struct SessionRecord {
     /// hidden 的不带，用户自己决定删不删。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_delete: bool,
+    /// 用户在界面上「删除」了它（`POST /v1/sessions/{id}/remove`，`komo worker delete`）：生命周期照常是
+    /// 逻辑删除（`deleted`，内容不动），这一格只决定它不再出现在「已归档」里；`--all` 的清单仍列。
+    /// 恢复（`restore`）时清掉。旧记录没有，读成 `false`。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub removed: bool,
 }
 
 impl SessionRecord {
@@ -626,6 +631,7 @@ impl SessionRecord {
             request_hash: None,
             hidden: false,
             auto_delete: false,
+            removed: false,
         }
     }
 }

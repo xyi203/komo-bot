@@ -1,6 +1,6 @@
 import { useAllChats, useBots, useInterventions, useMemoryChanges, useModels, useSessionChanges, useSessionEvents, useSessions, useSessionTree } from "@komo/api";
 import type { BotRow, InterventionSummary, RunChanges, RunMemoryChanges } from "@komo/protocol";
-import { useRouterState } from "@tanstack/react-router";
+import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "@/components/icon";
 import { IconButton } from "@/components/ui/icon-button";
@@ -17,6 +17,7 @@ import { Thread } from "@/features/conversation/thread";
 import { PanelLauncher, type PanelEntry } from "@/features/process/panel-launcher";
 import { ProcessPanel } from "@/features/process/process-panel";
 import { isArchived, isLive } from "@/features/sessions/model";
+import { SessionMenu } from "@/features/sessions/session-actions";
 import { sessionTitle } from "@/features/sessions/title";
 import { workerTitle } from "@/features/sessions/worker";
 import { useTraceUi } from "@/features/trace/state";
@@ -200,6 +201,15 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   const ready = status === "ready" && !archived && !navigating;
   // 「正在输入」只给真在跑的 Run；停住等你答复的（`waiting`）由投进对话的提问和对话列的黄点表示
   const busy = [...(view?.runs.values() ?? [])].some((run) => !run.waiting);
+  // 顶栏「⋯」里的归档 / 删除：worker 与支线对话才有（主对话、定时会话不给）；删除后回派它的对话或它的 bot
+  const navigate = useNavigate();
+  const menuTarget =
+    !main && summary && (worker || summary.kind === "normal") ? { id: sessionId, title: name, worker, archived, running: busy } : undefined;
+  const leave = () => {
+    if (home) void navigate({ to: "/sessions/$sessionId", params: { sessionId: home } });
+    else if (parentBot) void navigate({ to: "/bots/$id", params: { id: parentBot } });
+    else void navigate({ to: "/" });
+  };
   // 还没说过一句话的会话：标题、输入框、常用操作一起居中（Grok 式空状态），发出第一句话后回到输入框在底部的样子
   const empty = status === "ready" && !!view && !view.items.length && !pending.length && !view.runs.size;
   const closePanel = () => setPanel(null);
@@ -238,6 +248,7 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
         corner={
           <>
             <WaitingPopover sessionId={sessionId} kids={kids} />
+            {menuTarget && <SessionMenu target={menuTarget} onGone={leave} />}
             {panelBot && (
               <IconButton
                 label={botPanelShown ? m.bot_panel_close() : needsYou ? m.bot_panel_open_waiting() : m.bot_panel_open()}

@@ -1,11 +1,12 @@
-import { archiveChat, createChat, invalidateChats, renameChat, restoreChat, useBotChats } from "@komo/api";
-import type { BotRow, ChatRow } from "@komo/protocol";
+import { createChat, invalidateChats, renameChat, useArchivedWorkers, useBotChats } from "@komo/api";
+import type { BotRow, ChatRow, TaskSummary } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useState, type KeyboardEvent, type ReactNode } from "react";
 import { Icon } from "@/components/icon";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { errorText } from "@/lib/errors";
+import { useSessionActions } from "@/features/sessions/session-actions";
 import { ChatMark } from "@/features/sessions/worker";
 import { formatChatTime } from "@/lib/format";
 import { showToast } from "@/lib/toast";
@@ -14,7 +15,8 @@ import { m } from "@/paraglide/messages.js";
 
 /*
  * 侧栏里一个 bot 的支线对话（docs/redesign-product.md §4.1，D2 允许随手新建）：主对话之下，各自派出的 worker 挂在下面，
- * 最底下是折起来的「已归档」。行上右键或「⋯」出菜单：改名（就地改）、归档（逻辑删除）；归档的行菜单里是恢复。
+ * 最底下是折起来的「已归档」（对话与 worker 共用一组）。行上右键或「⋯」出菜单：改名（就地改）、归档、删除（二次确认）；
+ * 归档的行菜单里是取消归档。归档 / 删除的规则见 session-actions.tsx。
  * 标题在第一轮之后由 Gateway 按内容自动起（会话的临时标题换成模型起的）。
  */
 
@@ -80,49 +82,39 @@ export function SideChatRows({ bot, sides, pathname, below }: { bot: BotRow; sid
   );
 }
 
-/** 最底下折起来的「已归档（n）」：没有归档的就不画。 */
-export function ArchivedChats({ bot, pathname }: { bot: BotRow; pathname: string }) {
+/**
+ * 最底下折起来的「已归档（n）」：对话与 worker 共用一组，默认折起，先对话后 worker（worker 用扳手图标）；都没有就不画。
+ * `workerRow` 由侧栏给（worker 行在 sidebar.tsx 里画）。
+ */
+export function ArchivedChats({ bot, pathname, workerRow }: { bot: BotRow; pathname: string; workerRow?: (worker: TaskSummary) => ReactNode }) {
   const archived = useSideChats(bot, true);
+  const workers = useArchivedWorkers(bot.id).data?.tasks ?? [];
+  const shownWorkers = workerRow ? workers : [];
   const [open, setOpen] = useState(false);
-  if (!archived.length) return null;
+  const count = archived.length + shownWorkers.length;
+  if (!count) return null;
   return (
     <>
       <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className={cn(row, "w-full text-left text-faint")}>
         <span className="grid size-4 shrink-0 place-items-center">
           <Icon name="right" className={cn("size-3 transition-transform", open && "rotate-90")} />
         </span>
-        <span className="min-w-0 flex-1 truncate">{m.chat_archived_list({ count: archived.length })}</span>
+        <span className="min-w-0 flex-1 truncate">{m.chat_archived_list({ count })}</span>
       </button>
       {open && archived.map((chat) => <SideChatRow key={chat.id} bot={bot} chat={chat} archived current={pathname === `/sessions/${chat.id}`} />)}
+      {open && shownWorkers.map((worker) => workerRow?.(worker))}
     </>
   );
 }
 
 function SideChatRow({ bot, chat, current, archived = false }: { bot: BotRow; chat: ChatRow; current: boolean; archived?: boolean }) {
-  const queryClient = useQueryClient();
   const navigate = useNavigate();
   const [menu, setMenu] = useState(false);
   const [editing, setEditing] = useState(false);
   const title = chat.title || m.chat_new();
-
-  const archive = async () => {
-    try {
-      await archiveChat(chat.id);
-      await invalidateChats(queryClient);
-      showToast(m.chat_archived({ title }));
-      if (current) void navigate({ to: "/bots/$id", params: { id: bot.id } });
-    } catch (error) {
-      showToast(m.chat_archive_error({ message: errorText(error) }));
-    }
-  };
-  const restore = async () => {
-    try {
-      await restoreChat(chat.id);
-      await invalidateChats(queryClient);
-    } catch (error) {
-      showToast(m.chat_restore_error({ message: errorText(error) }));
-    }
-  };
+  const actions = useSessionActions({ id: chat.id, title, worker: false, archived, running: chat.running }, () => {
+    if (current) void navigate({ to: "/bots/$id", params: { id: bot.id } });
+  });
 
   if (editing) return <RenameField chat={chat} title={title} onDone={() => setEditing(false)} />;
   return (
@@ -155,17 +147,10 @@ function SideChatRow({ bot, chat, current, archived = false }: { bot: BotRow; ch
           <DropdownMenuItem size="compact" onSelect={() => setEditing(true)}>
             {m.chat_rename()}
           </DropdownMenuItem>
-          {archived ? (
-            <DropdownMenuItem size="compact" onSelect={() => void restore()}>
-              {m.chat_restore()}
-            </DropdownMenuItem>
-          ) : (
-            <DropdownMenuItem size="compact" onSelect={() => void archive()}>
-              {m.chat_archive()}
-            </DropdownMenuItem>
-          )}
+          {actions.items}
         </DropdownMenuContent>
       </DropdownMenu>
+      {actions.dialog}
     </div>
   );
 }

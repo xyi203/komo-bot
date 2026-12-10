@@ -26,22 +26,22 @@ use super::orchestrate::{
     AutomationRun, AutomationRunsResponse, AutomationSummary, CommandReply,
 };
 use super::{
-    AuthMeResponse, AuthRevokeResponse, AuthSessionsResponse, CancelRunResponse, ChatListResponse,
-    ConfigCheckResponse, ConfigEditResponse, ConfigEnvResponse, ConfigModelsResponse,
-    ConfigReloadResponse, ConfigSettingsResponse, ConfigVersionRequest, CreateSessionRequest,
-    DeleteSessionRequest, DeviceTokenRequest, DeviceTokenResponse, EnabledRequest, EnvSetRequest,
-    ErrorBody, EventPage, EventQuery, FileDiff, ForkSessionResponse, HealthResponse,
-    InterventionAnswerRequest, InterventionAnswerResponse, InterventionListResponse,
-    ItemActionRequest, ItemAddRequest, ItemAnswerRequest, ItemAskRequest, ItemChatResponse,
-    ItemDetail, ItemListResponse, ItemNoteReply, ItemNoteRequest, ItemRunsResponse,
-    LocalLinkResponse, ManualCronRunResponse, McpReconnectRequest, McpReconnectResponse,
-    McpServersResponse, MemoryMigrateRequest, MemoryMigrateResponse, MemoryRecallHit,
-    MemoryRecallRequest, MemoryRecallResponse, MemoryRetainRequest, MemoryRetainResponse,
-    ModelUpsertRequest, ModelsResponse, MonitorListResponse, NameSessionRequest,
-    ProviderMemoryList, ProviderMemoryQuery, ProviderModelsRequest, ProviderModelsResponse,
-    ProviderUpsertRequest, PurgeBlocked, PurgeSessionResponse, SessionChanges,
-    SessionLifecycleResponse, SessionListResponse, SettingRequest, SkillsResponse, SseFrame,
-    SubmitRunRequest, SubmitRunResponse, SuggestionActReply, SuggestionListResponse,
+    ArchiveSessionRequest, AuthMeResponse, AuthRevokeResponse, AuthSessionsResponse,
+    CancelRunResponse, ChatListResponse, ConfigCheckResponse, ConfigEditResponse,
+    ConfigEnvResponse, ConfigModelsResponse, ConfigReloadResponse, ConfigSettingsResponse,
+    ConfigVersionRequest, CreateSessionRequest, DeleteSessionRequest, DeviceTokenRequest,
+    DeviceTokenResponse, EnabledRequest, EnvSetRequest, ErrorBody, EventPage, EventQuery, FileDiff,
+    ForkSessionResponse, HealthResponse, InterventionAnswerRequest, InterventionAnswerResponse,
+    InterventionListResponse, ItemActionRequest, ItemAddRequest, ItemAnswerRequest, ItemAskRequest,
+    ItemChatResponse, ItemDetail, ItemListResponse, ItemNoteReply, ItemNoteRequest,
+    ItemRunsResponse, LocalLinkResponse, ManualCronRunResponse, McpReconnectRequest,
+    McpReconnectResponse, McpServersResponse, MemoryMigrateRequest, MemoryMigrateResponse,
+    MemoryRecallHit, MemoryRecallRequest, MemoryRecallResponse, MemoryRetainRequest,
+    MemoryRetainResponse, ModelUpsertRequest, ModelsResponse, MonitorListResponse,
+    NameSessionRequest, ProviderMemoryList, ProviderMemoryQuery, ProviderModelsRequest,
+    ProviderModelsResponse, ProviderUpsertRequest, PurgeBlocked, PurgeSessionResponse,
+    SessionChanges, SessionLifecycleResponse, SessionListResponse, SettingRequest, SkillsResponse,
+    SseFrame, SubmitRunRequest, SubmitRunResponse, SuggestionActReply, SuggestionListResponse,
     TaskListResponse, UploadAttachmentResponse,
 };
 use super::{
@@ -98,6 +98,7 @@ pub fn export_all(dir: &Path) -> Result<(), String> {
     each(ForkSessionResponse::export_all(&cfg))?;
     each(NameSessionRequest::export_all(&cfg))?;
     each(DeleteSessionRequest::export_all(&cfg))?;
+    each(ArchiveSessionRequest::export_all(&cfg))?;
     each(SessionLifecycleResponse::export_all(&cfg))?;
     each(PurgeSessionResponse::export_all(&cfg))?;
     each(PurgeBlocked::export_all(&cfg))?;

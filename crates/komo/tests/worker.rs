@@ -228,3 +228,136 @@ async fn an_intervention_answer_from_the_command_line_inside_a_run_is_refused() 
 
     gateway.stop().await;
 }
+
+/// 终端里跑 `komo worker …`（`KOMO_HOME` 找到 Gateway，不在 Run 里）。
+async fn run_cli(
+    gateway: &komo_gateway::service::test_support::harness::TestGateway,
+    args: &[&str],
+) -> (bool, String) {
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_komo"))
+        .env("KOMO_HOME", gateway.home.clone())
+        .env_remove("KOMO_SESSION")
+        .env_remove("KOMO_RUN")
+        .env_remove("KOMO_CALL")
+        .args(args)
+        .output()
+        .await
+        .expect("执行 komo CLI");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (output.status.success(), text)
+}
+
+async fn task_rows(
+    gateway: &komo_gateway::service::test_support::harness::TestGateway,
+    all: bool,
+) -> Vec<serde_json::Value> {
+    let path = if all {
+        "/v1/tasks?all=true"
+    } else {
+        "/v1/tasks"
+    };
+    let (_, body) = gateway.get_json(path).await;
+    body["tasks"].as_array().cloned().unwrap_or_default()
+}
+
+/// 命令行归档、取消归档、删除一个交回了的 worker：归档后默认清单不见、`--all` 里是已归档；删除后
+/// 只有 `--all` 看得到（已删除）；拿回来回到清单。对话、主对话、找不到的短号都给准确的报错。
+#[tokio::test]
+async fn workers_are_archived_unarchived_and_deleted_from_the_command_line() {
+    let llm = WorkerLlm::new();
+    let mut gateway = start(&llm).await;
+    // 一段普通对话（下面用来试「不是 worker」）；worker 从主对话派，归默认 bot。
+    let _chat = open_session(&gateway).await;
+    let (_, home) = gateway.get_json("/v1/home-session").await;
+    let home_id = home["session"].as_str().unwrap().to_owned();
+    say(&gateway, &home_id, "dispatch", "派：SUB 查空调").await;
+    wait_keyed(&gateway, "task-result:", Duration::from_secs(20)).await;
+
+    let worker = task_rows(&gateway, false)
+        .await
+        .into_iter()
+        .find(|task| task["source"] == "dispatched")
+        .expect("派出的 worker");
+    let handle = worker["handle"].as_str().unwrap().to_owned();
+    let hashed = format!("#{handle}");
+    let (_, bots) = gateway.get_json("/v1/bots").await;
+    let archived_path = format!(
+        "/v1/bots/{}/archived-workers",
+        bots["bots"][0]["id"].as_str().expect("有一个 bot")
+    );
+    let state_of = |rows: &[serde_json::Value]| {
+        rows.iter()
+            .find(|task| task["handle"] == handle.as_str())
+            .map(|task| task["state"].as_str().unwrap_or_default().to_owned())
+    };
+
+    let (ok, text) = run_cli(&gateway, &["worker", "archive", &hashed]).await;
+    assert!(ok, "{text}");
+    assert!(text.contains("已归档"), "{text}");
+    assert_eq!(state_of(&task_rows(&gateway, false).await), None);
+    assert_eq!(
+        state_of(&task_rows(&gateway, true).await).as_deref(),
+        Some("archived")
+    );
+    let (_, archived) = gateway.get_json(&archived_path).await;
+    assert!(
+        archived["tasks"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|task| task["handle"] == handle.as_str())),
+        "归档的在已归档里：{archived}"
+    );
+
+    let (ok, text) = run_cli(&gateway, &["worker", "unarchive", &handle]).await;
+    assert!(ok, "{text}");
+    assert!(text.contains("已取消归档"), "{text}");
+    assert!(state_of(&task_rows(&gateway, false).await).is_some());
+
+    let (ok, text) = run_cli(&gateway, &["worker", "delete", &handle]).await;
+    assert!(ok, "{text}");
+    assert!(text.contains("已删除"), "{text}");
+    assert_eq!(state_of(&task_rows(&gateway, false).await), None);
+    assert_eq!(
+        state_of(&task_rows(&gateway, true).await).as_deref(),
+        Some("deleted")
+    );
+    let (ok, text) = run_cli(&gateway, &["worker", "list", "--all"]).await;
+    assert!(ok && text.contains("已删除"), "{text}");
+    let (_, archived) = gateway.get_json(&archived_path).await;
+    assert!(
+        archived["tasks"]
+            .as_array()
+            .is_none_or(|rows| rows.iter().all(|task| task["handle"] != handle.as_str())),
+        "删除了的不在已归档里：{archived}"
+    );
+
+    // 对话不是 worker。
+    let chat = task_rows(&gateway, true)
+        .await
+        .into_iter()
+        .find(|task| task["source"] == "conversation")
+        .expect("普通对话");
+    let chat_handle = chat["handle"].as_str().unwrap().to_owned();
+    let (ok, text) = run_cli(&gateway, &["worker", "archive", &chat_handle]).await;
+    assert!(!ok, "{text}");
+    assert!(
+        text.contains("归档不了") && text.contains("是对话，不是 worker"),
+        "{text}"
+    );
+
+    // 主对话（会话 id）也不是。
+    for verb in ["archive", "delete"] {
+        let (ok, text) = run_cli(&gateway, &["worker", verb, &home_id]).await;
+        assert!(!ok, "{text}");
+        assert!(text.contains("是主对话，不是 worker"), "{verb}: {text}");
+    }
+
+    let (ok, text) = run_cli(&gateway, &["worker", "unarchive", "zzzzzz"]).await;
+    assert!(!ok, "{text}");
+    assert!(text.contains("找不到 worker #zzzzzz"), "{text}");
+
+    gateway.stop().await;
+}

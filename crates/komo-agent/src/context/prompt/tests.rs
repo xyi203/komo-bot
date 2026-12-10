@@ -46,7 +46,8 @@ fn the_lean_base_stays_under_650_tokens() {
     );
     let tokens = komo_kernel::compaction::estimate_tokens(&base);
     // 650 → 665：命令表加了 `komo bot` 一行（bot 之间来往，docs/redesign-bots.md §3）。
-    assert!(tokens < 665, "{tokens} token：{base}");
+    // 665 → 715：SOUL 从「只在主人要求时改」改成主动更新的规则（docs/memory-redesign.md §5.2）。
+    assert!(tokens < 715, "{tokens} token：{base}");
     // 段快照：命令表与行为约定都在。
     for needle in [
         "工具只有一个：codemode",

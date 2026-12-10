@@ -7,7 +7,7 @@ import { m } from "@/paraglide/messages.js";
 import { AttachmentList, splitAttachments } from "./attachments";
 
 /**
- * 唤醒 / 定时巡检这类不是主人写的长提示：平时是一行胶囊小卡（首行文字 + 箭头），点开在下面看全文，再点收起。
+ * 唤醒 / 定时巡检这类不是用户写的长提示：平时是一行胶囊小卡（首行文字 + 箭头），点开在下面看全文，再点收起。
  * 只有一行、没有更多内容时不给展开。
  */
 export function WakeNotice({ header, text, className }: { header: string; text: string; className?: string }) {

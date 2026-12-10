@@ -4,7 +4,7 @@ import { get } from "./http";
 
 const enc = encodeURIComponent;
 
-/** `GET /v1/usage`：按 bot、会话、天（主人时区）汇总的用量；`bot` 不给 = 全部 bot。 */
+/** `GET /v1/usage`：按 bot、会话、天（用户时区）汇总的用量；`bot` 不给 = 全部 bot。 */
 export const fetchUsage = (bot?: string, days = 7) =>
   get<UsageReport>(`/v1/usage?days=${days}${bot ? `&bot=${enc(bot)}` : ""}`);
 

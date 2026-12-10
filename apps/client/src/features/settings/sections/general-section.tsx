@@ -77,7 +77,7 @@ export function GeneralSection() {
 const TIMEZONE_KEY = "owner.timezone";
 
 /**
- * 主人时区（config.toml 的 `[owner] timezone`）：主动看看的时刻、整理的「今天」、新建定时不给时区时都按它。
+ * 用户时区（config.toml 的 `[owner] timezone`）：主动看看的时刻、整理的「今天」、新建定时不给时区时都按它。
  * 没写时生效值是系统时区；选项是 IANA 名，输入框带补全，回车或点保存才写。
  */
 function TimezoneRow({ setting, edit }: { setting: ConfigSetting | undefined; edit: ReturnType<typeof useConfigEdit> }) {

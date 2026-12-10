@@ -2,7 +2,7 @@
 import type { BotRow } from "./BotRow";
 
 /**
- * `GET /v1/bots`：需要主人的在前（介入、提问），其余按最近活动。
+ * `GET /v1/bots`：需要用户的在前（介入、提问），其余按最近活动。
  */
 export type BotListResponse = { bots: Array<BotRow>, 
 /**

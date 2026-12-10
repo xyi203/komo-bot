@@ -2,7 +2,7 @@
 
 /**
  * `POST /v1/items/{id}/assignee`：换负责人。`assignee` 是 bot（名字或 id）或 `owner`；转给 bot 会给它发一条带事项的
- * handoff（唤醒它），转给主人不唤醒任何 bot。
+ * handoff（唤醒它），转给用户不唤醒任何 bot。
  */
 export type ItemAssignRequest = { assignee: string, 
 /**

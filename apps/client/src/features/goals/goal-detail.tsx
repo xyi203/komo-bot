@@ -350,7 +350,7 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
 }
 
 /**
- * 负责人（docs/redesign-bots.md §4）：主人或某个 bot。转给 bot 时 Gateway 给它发一条带这件事的交接并唤醒它；
+ * 负责人（docs/redesign-bots.md §4）：用户或某个 bot。转给 bot 时 Gateway 给它发一条带这件事的交接并唤醒它；
  * 转回自己只改负责人，不唤醒谁。
  */
 function AssigneeMenu({ matter }: { matter: Matter }) {

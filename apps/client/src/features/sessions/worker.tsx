@@ -5,7 +5,7 @@ import { m } from "@/paraglide/messages.js";
 
 /*
  * 「对话」与「worker」的标识（DESIGN.md「对话与 worker」）：
- * - 对话：主人开、主人在里面说话的会话（主对话、支线对话），图标 `chat`。
+ * - 对话：用户开、用户在里面说话的会话（主对话、支线对话），图标 `chat`。
  * - worker：bot 派出去干活的后台会话（`komo worker start`，会话 kind = task），图标 `worker`。
  * 定时运行、主动看看这类看不见的后台会话归「运行记录」，不用这两个标识。
  * 状态点叠在图标右下角：worker 运行中陶土橙呼吸、在等你琥珀空心圈、没做完（停了、没完成）红点、交回或空闲中性灰；

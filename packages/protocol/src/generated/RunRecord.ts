@@ -7,7 +7,7 @@ import type { SessionState } from "./SessionState";
  */
 export type RunRecord = { session: SessionId, title: string, agent?: string, 
 /**
- * `look_around`（主动看看）、`routine`（主人建的定时）、`watchdog`、`other`。
+ * `look_around`（主动看看）、`routine`（用户建的定时）、`watchdog`、`other`。
  */
 kind: string, 
 /**

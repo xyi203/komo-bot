@@ -7,7 +7,7 @@ import { m } from "@/paraglide/messages.js";
 
 /**
  * 收件方对话里别的 bot 发来的一条（docs/redesign-bots.md §3）：头像、名字、类型标签（提问 / 交给你 / 告知 / 答复），
- * 注明不是主人说的，下面是正文。不用陶土橙。
+ * 注明不是用户说的，下面是正文。不用陶土橙。
  */
 export function BotMailCard({ mail, className }: { mail: BotMail; className?: string }) {
   const bot = useBots().data?.bots.find((row) => row.name === mail.from);

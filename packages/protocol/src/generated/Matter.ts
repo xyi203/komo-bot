@@ -52,7 +52,7 @@ triggers?: Array<MatterTrigger>, created_at: string, updated_at: string,
  */
 closed_at?: string, 
 /**
- * 负责人（`docs/redesign-bots.md` §4）：某个 bot 的 id；`None` = 主人（存量事项全部是主人）。
+ * 负责人（`docs/redesign-bots.md` §4）：某个 bot 的 id；`None` = 用户（存量事项全部是用户）。
  * 不进注入行、改它不升版（同绑定的支线），只由 `ItemRepo::set_assignee` 写。
  */
 assignee?: string, };

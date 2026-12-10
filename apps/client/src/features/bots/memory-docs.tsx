@@ -11,14 +11,17 @@ import { formatRelative } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 
-// bot 的文档与共享记忆（docs/memory-redesign.md §9）：MEMORY.md 逐行改（带日期、主人决定、来源、到期的标签），
+// bot 的文档与共享记忆（docs/memory-redesign.md §9）：MEMORY.md 逐行改（带日期、用户决定、来源、到期的标签），
 // SOUL.md 与主题整份改（带期望 revision，bot 中途改过就提示），每份文档都能看修订历史、恢复任一版。
 // bot 资料页与设置里的「共享记忆」共用这里。
 
 /** `MEMORY.md` 里的一行是"一件事"：非空、不是标题（同 Gateway 的 `is_item`）；标题只是排版。 */
+/** 决定标记：新写的是「（用户决定）」，旧行是「（主人决定）」。 */
+const DECIDED = /（(?:用户|主人)决定）/;
+
 export const isItem = (line: string) => line.trim() !== "" && !line.trim().startsWith("#");
 
-/** 一行事实拆成正文与标签：行首日期、`（主人决定）`、`· from:`、`· until:`（同 Gateway 的行格式，§3）。 */
+/** 一行事实拆成正文与标签：行首日期、`（用户决定）`（2026-12-10 前写作 `（主人决定）`，两种都认）、`· from:`、`· until:`（同 Gateway 的行格式，§3）。 */
 export function parseFact(line: string) {
   let text = line.trim().replace(/^- /, "");
   const date = /^\d{4}-\d{2}-\d{2}/.exec(text)?.[0];
@@ -27,9 +30,9 @@ export function parseFact(line: string) {
   if (until) text = text.replace(until[0], "");
   const from = /\s*·\s*from:\s*([^·]+)/.exec(text);
   if (from) text = text.replace(from[0], "");
-  const decided = text.includes("（主人决定）");
-  if (decided) text = text.replace("（主人决定）", "");
-  return { date, text: text.trim(), decided, from: from?.[1]?.trim(), until: until?.[1] };
+  const decided = DECIDED.exec(text);
+  if (decided) text = text.replace(decided[0], "");
+  return { date, text: text.trim(), decided: decided !== null, from: from?.[1]?.trim(), until: until?.[1] };
 }
 
 const tagClass = "rounded-full bg-raised px-1.5 text-small leading-5 text-muted shadow-ring";

@@ -55,7 +55,7 @@ export function SuggestionsCardView({ card }: { card: Extract<ReplyCard, { type:
 }
 
 /** 整理记忆的回执：一行「合并 X、下放 Y、归档 Z」，「详情」逐份看对比，「撤销」恢复整理前那一版；之后又改过就报冲突。 */
-/** 整理记忆的回执与「改了身份说明」（主人在网页 / 终端改 SOUL.md）的回执：同一套看对比、撤销（恢复改前那版，之后又改过就报冲突、不动）。 */
+/** 整理记忆的回执与「改了身份说明」（用户在网页 / 终端改 SOUL.md）的回执：同一套看对比、撤销（恢复改前那版，之后又改过就报冲突、不动）。 */
 export function TidyReceiptView({ receipt }: { receipt: ReplyReceipt }) {
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);

@@ -49,7 +49,11 @@ import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 
 const ROW = "grid grid-cols-[20px_minmax(0,1fr)_auto] items-start gap-x-3 max-[600px]:grid-cols-[20px_minmax(0,1fr)]";
-const DEFAULT_LOOK_AROUND_PROMPT = "主动看看：检查待主人处理、卡住检查、未答问题与闲置 Item";
+// 内置的默认提示（同 Gateway look_around.rs 的 summary_prompt）；2026-12-10 前写的是「待主人处理」，旧定时同步前两种都认。
+const DEFAULT_LOOK_AROUND_PROMPTS = [
+  "主动看看：检查待用户处理、卡住检查、未答问题与闲置 Item",
+  "主动看看：检查待主人处理、卡住检查、未答问题与闲置 Item",
+];
 
 function splitCronSchedule(raw: string): { expr: string; tz: string } | null {
   const trimmed = raw.trim();
@@ -129,7 +133,7 @@ function parseLookAround(schedule: string, prompt: string): { every: LookAroundF
           : "mornings";
   const prefix = "主动看看：";
   const focus =
-    prompt.startsWith(prefix) && prompt.trim() !== DEFAULT_LOOK_AROUND_PROMPT
+    prompt.startsWith(prefix) && !DEFAULT_LOOK_AROUND_PROMPTS.includes(prompt.trim())
       ? prompt.slice(prefix.length).trim()
       : "";
   return { every, weekdaysOnly, focus };
@@ -155,7 +159,7 @@ export function AutomationsPage() {
     [matters.data],
   );
   const hasTidyUp = items.some((item) => item.id.startsWith("tidy-up:"));
-  // 按 bot 分组：内置的从 id 认出 bot；主人建的列表里不带 bot，用每个 bot 的 activity 里的定时认领；只有一个 bot 时全归它。
+  // 按 bot 分组：内置的从 id 认出 bot；用户建的列表里不带 bot，用每个 bot 的 activity 里的定时认领；只有一个 bot 时全归它。
   const bots = useBots().data?.bots ?? [];
   const activities = useQueries({
     queries: bots.map((bot) => ({ queryKey: keys.botActivity(bot.id), queryFn: () => fetchBotActivity(bot.id), retry: false })),
@@ -338,7 +342,7 @@ export function AutomationsPage() {
   );
 }
 
-/** 一个 bot 的定时：小标题是头像与名字，主人建的在前，内置的合成最后一行；没归到 bot 的（多个 bot 时认领不到）单独一组。 */
+/** 一个 bot 的定时：小标题是头像与名字，用户建的在前，内置的合成最后一行；没归到 bot 的（多个 bot 时认领不到）单独一组。 */
 function BotGroup({ bot, count, children }: { bot?: BotRow; count: number; children: ReactNode }) {
   return (
     <div className="mt-7 first:mt-0">

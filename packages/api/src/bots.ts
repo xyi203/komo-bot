@@ -20,7 +20,7 @@ import { del, get, post, put } from "./http";
 import { keys } from "./keys";
 
 // bot = Agent（docs/lean.md §9.7）：列表与状态、新建、设置，每个 bot 的文档（SOUL.md / MEMORY.md / 主题，
-// docs/memory-redesign.md §10）、共享记忆（「关于主人」），以及按 bot 搜 Hindsight。
+// docs/memory-redesign.md §10）、共享记忆（「关于用户」），以及按 bot 搜 Hindsight。
 
 const enc = encodeURIComponent;
 
@@ -31,10 +31,10 @@ export const updateBot = (id: string, body: BotUpdateRequest) => put<BotDetail>(
 /** 软删：目录移走、名下会话逻辑删除；默认 bot 与还有在跑工作的 bot 回 409。 */
 export const deleteBot = (id: string) => del<void>(`/v1/bots/${enc(id)}`);
 export const fetchBotActivity = (id: string) => get<BotActivity>(`/v1/bots/${enc(id)}/activity`);
-/** 这个 bot 和别的 bot 的往来（收的与发的、主人转给它的），新的在前（docs/redesign-bots.md §3）。 */
+/** 这个 bot 和别的 bot 的往来（收的与发的、用户转给它的），新的在前（docs/redesign-bots.md §3）。 */
 export const fetchBotMessages = (id: string, limit?: number) => get<BotMessagesResponse>(`/v1/bots/${enc(id)}/messages`, { limit });
 
-/** 文档归谁：某个 bot，或共享记忆（「关于主人」，所有 bot 共用）。 */
+/** 文档归谁：某个 bot，或共享记忆（「关于用户」，所有 bot 共用）。 */
 export type DocOwner = { bot: string } | "shared";
 /** Query key 里的归属：bot 的 uuid，或 `shared`。 */
 export const ownerKey = (owner: DocOwner) => (owner === "shared" ? "shared" : owner.bot);

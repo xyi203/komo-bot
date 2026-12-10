@@ -30,8 +30,10 @@ pub(crate) struct Acc {
     reasoning: Option<u64>,
     cache_read: u64,
     cache_read_reported: u64,
-    /// 报了缓存读的那些请求的输入（命中率的分母）。
+    /// 报了缓存读、也报了输入的那些请求的输入（命中率的分母）。
     cache_read_input: u64,
+    /// 同一批请求的缓存读（命中率的分子）：没报输入的那条不进来，否则分子有、分母没有。
+    cache_read_hit: u64,
     cache_write: u64,
     cache_write_reported: u64,
 }
@@ -41,8 +43,8 @@ impl Acc {
     pub(crate) fn add_usage(&mut self, usage: Option<&Value>) {
         let read = |key: &str| usage.and_then(|u| u.get(key)).and_then(Value::as_u64);
         self.requests += 1;
-        let input = read("input").unwrap_or(0);
-        self.input += input;
+        let input = read("input");
+        self.input += input.unwrap_or(0);
         self.output += read("output").unwrap_or(0);
         if let Some(reasoning) = read("reasoning") {
             self.reasoning = Some(self.reasoning.unwrap_or(0) + reasoning);
@@ -50,7 +52,10 @@ impl Acc {
         if let Some(cached) = read("cacheRead") {
             self.cache_read += cached;
             self.cache_read_reported += 1;
-            self.cache_read_input += input;
+            if let Some(input) = input {
+                self.cache_read_input += input;
+                self.cache_read_hit += cached;
+            }
         }
         if let Some(written) = read("cacheWrite") {
             self.cache_write += written;
@@ -68,6 +73,7 @@ impl Acc {
         self.cache_read += other.cache_read;
         self.cache_read_reported += other.cache_read_reported;
         self.cache_read_input += other.cache_read_input;
+        self.cache_read_hit += other.cache_read_hit;
         self.cache_write += other.cache_write;
         self.cache_write_reported += other.cache_write_reported;
     }
@@ -83,7 +89,7 @@ impl Acc {
             cache_write: (self.cache_write_reported > 0).then_some(self.cache_write),
             cache_write_reported: self.cache_write_reported,
             hit_rate: (self.cache_read_input > 0)
-                .then(|| self.cache_read as f64 / self.cache_read_input as f64),
+                .then(|| self.cache_read_hit as f64 / self.cache_read_input as f64),
         }
     }
 }

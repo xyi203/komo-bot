@@ -1,13 +1,13 @@
 ---
 name: komo
-description: komo 自己怎么用：codemode 脚本的完整参考（api() 查工具、子调用返回、输出截断与 artifact、上限、被打断后怎么办），以及 item / worker / automation / monitor / memory / context / bot 各命令什么时候用。不确定某个入口或命令怎么用时先读这里。
+description: komo 自己怎么用：item / worker / automation / monitor / memory / context / bot 各命令什么时候用、被唤醒时的规矩；codemode 的完整参考在 tool://codemode/doc。不确定某个命令怎么用时先读这里。
 ---
 
 # komo
 
 你跑在 komo 里，唯一的工具是 codemode。系统提示只给了最短的说明，细节在这里：
 
-- 写脚本前不确定入口、返回结构、上限或被打断后的处理：读同目录的 `codemode.md`。
+- 写脚本前不确定入口、返回结构、上限或被打断后的处理：`read("tool://codemode/doc")`（完整参考，随程序走）。资源入口统一：`skill://` 列 skills、`tool://` 列工具、`artifact://…` 读截断的输出。
 - 要用 komo 命令：看下面的速查；参数以 `komo <命令> --help` 为准（命令被拒时，报错会说下一步）。
 
 ## 命令速查：什么时候用哪个

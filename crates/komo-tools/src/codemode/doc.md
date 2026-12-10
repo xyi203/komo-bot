@@ -1,4 +1,4 @@
-# codemode 参考
+# codemode 参考（tool://codemode/doc）
 
 工具参数：`description`（一句人话，界面当步骤标题）、`code`（TypeScript 或 JavaScript，按 async 函数体执行，顶层可直接 `await` / `return`，报错行号与 `code` 逐行对齐）、`timeout_s`（可选）。
 
@@ -9,7 +9,7 @@
 | 名字 | 作用 |
 |---|---|
 | `` $`命令` `` | 跑 bash（含 `komo …`）。`${}` 插进去的值自动按 shell 单词转义（数组逐项转义、空格连接），模板里的反斜杠原样交给 shell。返回 `{ status, text, result }`，非零退出返回 `status: "failed"` 与 `result.exit_code`，不抛错 |
-| `read(path, options?)` | 读文件（本地路径或 `artifact://…`），能看图；大文件截断并列出没读的行范围 |
+| `read(path, options?)` | 读文件，能看图；大文件截断并列出没读的行范围。除了本地路径还认资源入口：`skill://`（列 skills）、`skill://<名字>[/文件]`（默认 SKILL.md）、`tool://`（列工具）、`tool://<工具>[/doc\|/schema]`、`artifact://…`（本会话的工具输出与产物） |
 | `edit({ path, edits: [{ match_text, replace_text }] })` | 改文件。同一文件多处放进一次 edit；**原子**：有一处不匹配就整批不改 |
 | `await tools.<名字>(args)` | 调外部服务（MCP 等）。参数是单个对象；名字里的 `-` 写成 `_`；写错名字立即抛带候选的 `ToolError` |
 | `await api(...)` | 查工具签名，见下节 |
@@ -30,7 +30,6 @@
 - `api({ query: "建 issue", namespace?, limit? })`：按功能搜，默认 6 个；前两个给签名，其余一行一个。限定的服务够小就整个给出。
 - 其他字符串当 query；`api()` 不带参数给服务总览；一次可传多个参数，结果按顺序拼起来。
 - 签名里描述只留第一句（后面还有标 `…`），参数说明截到 120 字，嵌套对象展开两层，必填在前。
-- 脚本里 `typeof api === "undefined"`（还没装上带 api() 的版本）时，改用 `searchTools("功能")` 找、`describeTool(名字).parameters` 看参数、`describeNamespace("服务")` 看整个服务。
 
 系统提示里列的是会话开始时的服务清单；中途变了会在某一轮输入后面补一条说明，以补的为准。
 

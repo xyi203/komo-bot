@@ -16,7 +16,7 @@
 > **2026-11-24 已实施：djs 引擎 + 预编译快照 + 流式并行**。所有 `tools.<name>(args)` 均返回原生 `Promise`，
 > 支持顶层 `await` / `return`、TypeScript 类型标注、`Promise.all` / `Promise.allSettled` / `Promise.race`
 > 与多跳流式并发流水线；`prelude.js` 预编译成进程级字节快照复原；worker 协议升到 5。
-> **lean 阶段 6（2026-12）**：嵌套重放（`Nondet::Deliver`、`DeliverOracle`、`with_nondet`）与 `rg` / `write` / `then_run` / `skill://` / `tool://` 已删；脚本不重放，被打断只报已执行的子调用（`docs/lean.md` §2.1）。
+> **lean 阶段 6（2026-12）**：嵌套重放（`Nondet::Deliver`、`DeliverOracle`、`with_nondet`）与 `rg` / `write` / `then_run` 已删（`skill://` / `tool://` 当时也删了，2026-12-10 照 omp 加回 `read`，见 §6）；脚本不重放，被打断只报已执行的子调用（`docs/lean.md` §2.1）。
 
 ## 1. 要解决什么
 
@@ -186,7 +186,7 @@ bash 非零退出正常返回 `status: "failed"` 与 `result.exit_code`，脚本
 
 ## 6. 模型看到的接口
 
-> 工具发现的主入口是 `api()`（下表，照 pi v1.9.0 的「Find tools」）；工具 description 里只写「先 `await api("服务名或要找的功能")` 查签名」，系统提示的 `services` 段每个服务一行（名字 + 一句简介，见下）。旧的 `ALL_TOOLS` / `searchTools` / `describeTool` / `describeNamespace` 不变。入口全表、子调用返回、256 次调用上限、输出截断与 `artifact://`、被打断后怎么办写在 `komo` skill 的 `codemode.md`（仓库 `skills/komo/`，装在 skills 目录里，模型用 `read` 读；`tool://` 已随 lean 阶段 6 删除，不复活），工具 description 保持精简（见 `docs/komo_bot.md` §4「工具定义瘦身」）。
+> 工具发现的主入口是 `api()`（下表，照 pi v1.9.0 的「Find tools」）；工具 description 里只写「先 `await api("服务名或要找的功能")` 查签名」，系统提示的 `services` 段每个服务一行（名字 + 一句简介，见下）。旧的 `ALL_TOOLS` / `searchTools` / `describeTool` / `describeNamespace` 不变。入口全表、子调用返回、256 次调用上限、输出截断与 `artifact://`、被打断后怎么办写在 `tool://codemode/doc`（`crates/komo-tools/src/codemode/doc.md`，`include_str!` 编进程序，经 `Tool::doc` 进 `tool://`；description 末尾一句「完整参考：read("tool://codemode/doc")」），工具 description 保持精简（见 `docs/komo_bot.md` §4「工具定义瘦身」）。
 
 工具 `codemode`，参数 `{"code": "<TypeScript 或 JavaScript 源码>"}`。脚本以 `async` 函数体执行（`Goal::AsyncBody` + `typescript: true`），顶层可直接 `await` 与 `return`，行号与用户传入的 `code` 逐行对齐。
 

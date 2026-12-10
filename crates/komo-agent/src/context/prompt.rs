@@ -129,7 +129,7 @@ fn lean_base(
     }
     if !skills_dirs.is_empty() {
         prompt.push_str(&format!(
-            "skills 在 {}，用到时自己 ls、cat。\n",
+            "skills 在 {}，read(\"skill://\") 列出。\n",
             skills_dirs.join("、")
         ));
     }

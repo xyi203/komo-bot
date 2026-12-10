@@ -21,6 +21,10 @@ sha2 = { workspace = true }
 # 只在 `ts` feature 下编进来（客户端协议类型生成，docs/clients.md D3）；默认构建不拉它。
 ts-rs = { workspace = true, optional = true }
 
+[lints.rust]
+# `cfg(kani)`：Kani 有界证明（docs/invariants.md），`cargo kani -p komo-kernel` 才编进来。
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+
 [dev-dependencies]
 # 不变量的随机化验证（docs/invariants.md），不进发布构建。
 proptest = { workspace = true }

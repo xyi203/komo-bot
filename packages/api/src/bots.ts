@@ -14,6 +14,7 @@ import type {
   DocumentView,
   MemoryChangesResponse,
   MemoryRecallResponse,
+  TaskListResponse,
 } from "@komo/protocol";
 import { useQuery, type QueryClient } from "@tanstack/react-query";
 import { del, get, post, put } from "./http";
@@ -31,6 +32,8 @@ export const updateBot = (id: string, body: BotUpdateRequest) => put<BotDetail>(
 /** 软删：目录移走、名下会话逻辑删除；默认 bot 与还有在跑工作的 bot 回 409。 */
 export const deleteBot = (id: string) => del<void>(`/v1/bots/${enc(id)}`);
 export const fetchBotActivity = (id: string) => get<BotActivity>(`/v1/bots/${enc(id)}/activity`);
+/** 这个 bot 名下已归档的 worker（侧栏「已归档」组；删除了的不列），最近的在前。 */
+export const fetchArchivedWorkers = (id: string) => get<TaskListResponse>(`/v1/bots/${enc(id)}/archived-workers`);
 /** 这个 bot 和别的 bot 的往来（收的与发的、用户转给它的），新的在前（docs/redesign-bots.md §3）。 */
 export const fetchBotMessages = (id: string, limit?: number) => get<BotMessagesResponse>(`/v1/bots/${enc(id)}/messages`, { limit });
 
@@ -92,6 +95,11 @@ export function useBotActivity(id: string) {
     refetchInterval: (query) => (query.state.data?.workers.some((worker) => worker.state === "running") ? 5000 : IDLE_POLL_MS),
     retry: false,
   });
+}
+
+/** 已归档的 worker：不轮询，归档 / 删除 / 取消归档后随 `bots` 前缀失效重取。老 Gateway 没有这个接口：当作没有。 */
+export function useArchivedWorkers(id: string) {
+  return useQuery({ queryKey: keys.botArchivedWorkers(id), queryFn: () => fetchArchivedWorkers(id), retry: false, staleTime: 30_000 });
 }
 
 /** bot 面板「最近往来」：展开时才取，15 秒一次。 */

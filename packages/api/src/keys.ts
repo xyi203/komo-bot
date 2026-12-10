@@ -12,6 +12,7 @@ export const keys = {
   bots: ["bots"] as const,
   bot: (id: string) => ["bots", "detail", id] as const,
   botActivity: (id: string) => ["bots", "activity", id] as const,
+  botArchivedWorkers: (id: string) => ["bots", "archived-workers", id] as const,
   botMessages: (id: string) => ["bots", "messages", id] as const,
   // 文档按归属（bot uuid 或 `shared`）：失效 `docs(owner)` 前缀一次，清单、各份文档、历史一起重取
   docs: (owner: string) => ["docs", owner] as const,

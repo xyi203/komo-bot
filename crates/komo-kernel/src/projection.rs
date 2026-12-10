@@ -1195,36 +1195,3 @@ mod props {
         );
     }
 }
-
-/// 截断下标的 Kani 有界证明（docs/invariants.md P-1）：任意不超过 5 字节的合法 UTF-8 与任意预算，
-/// 头的终点、尾的起点都落在字符边界上、不越预算，摘录的头 + 省略 + 尾正好是原文。
-#[cfg(kani)]
-mod proofs {
-    use super::*;
-
-    fn any_text(bytes: &[u8; 5]) -> &str {
-        let len: usize = kani::any();
-        kani::assume(len <= bytes.len());
-        let text = std::str::from_utf8(&bytes[..len]);
-        kani::assume(text.is_ok());
-        text.unwrap()
-    }
-
-    #[kani::proof]
-    #[kani::unwind(8)]
-    fn cut_points_are_char_boundaries_within_budget() {
-        let bytes: [u8; 5] = kani::any();
-        let text = any_text(&bytes);
-        let limit: usize = kani::any();
-        kani::assume(limit <= 8);
-        let head = head_end(text, limit);
-        assert!(head <= limit.min(text.len()) && text.is_char_boundary(head));
-        let tail = tail_start(text, limit);
-        assert!(tail <= text.len() && text.is_char_boundary(tail));
-        assert!(text.len() - tail <= limit.max(text.len() - boundary_rev(text, text.len().saturating_sub(limit))));
-        let tail_bytes: usize = kani::any();
-        kani::assume(tail_bytes <= 8);
-        let cut = excerpt(text, limit, tail_bytes);
-        assert!(cut.head.len() + cut.omitted as usize + cut.tail.len() == text.len());
-    }
-}

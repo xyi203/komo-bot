@@ -393,14 +393,6 @@ impl Db {
                 )
                 .await
                 .map_err(|error| StoreError::Other(error.to_string()))?;
-                if let Some(backfill) = column.backfill {
-                    // 补完之后**已有的行**是空的，默认值答不出它们该是什么——回填就写在
-                    // 列旁边（`ColumnSpec::backfill`），这条路径与 `ensure_schema` 用同一份。
-                    tracing::info!(table = table.name, column = column.name, "回填新列");
-                    conn.execute(backfill, ())
-                        .await
-                        .map_err(|error| StoreError::Other(error.to_string()))?;
-                }
             }
         }
         for index in models::INDEXES {
@@ -476,15 +468,6 @@ impl Db {
                         .exec(&mut conn)
                         .await
                         .map_err(map_toasty)?;
-                        if let Some(backfill) = column.backfill {
-                            // 与 [`Db::migrate_file`] 同一份材料：列旁边写着回填，两条升级
-                            // 路径就不会有一条漏掉（这条是内存库那条）。
-                            tracing::info!(table = table.name, column = column.name, "回填新列");
-                            toasty::sql::statement(backfill)
-                                .exec(&mut conn)
-                                .await
-                                .map_err(map_toasty)?;
-                        }
                     }
                 }
             }
@@ -642,14 +625,6 @@ pub fn column_i64(row: &toasty::stmt::Value, index: usize) -> Option<i64> {
         toasty::stmt::Value::U64(n) => i64::try_from(*n).ok(),
         toasty::stmt::Value::U32(n) => Some(i64::from(*n)),
         toasty::stmt::Value::Bool(b) => Some(i64::from(*b)),
-        _ => None,
-    }
-}
-
-/// 取第 `index` 列（BLOB）。
-pub fn column_bytes(row: &toasty::stmt::Value, index: usize) -> Option<Vec<u8>> {
-    match column(row, index)? {
-        toasty::stmt::Value::Bytes(bytes) => Some(bytes.clone()),
         _ => None,
     }
 }

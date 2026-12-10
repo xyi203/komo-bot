@@ -99,12 +99,6 @@ pub fn live(request: &Nondet) -> Result<serde_json::Value, String> {
     }
 }
 
-/// 脚本前置代码（`prelude.js`）的哈希：写进 `codemode.start` 指纹，它变了意味着同一段脚本的
-/// 行为可能变了。
-pub fn prelude_hash() -> komo_kernel::types::digest::ContentHash {
-    komo_kernel::types::digest::ContentHash::of_str(djs::PRELUDE)
-}
-
 /// 怎么起一个 worker。
 #[derive(Clone)]
 pub struct Worker {

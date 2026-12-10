@@ -112,7 +112,7 @@ impl ModelStream for OpenAiResponsesLlm {
             &input,
             &system.tools,
             effort.as_option(),
-            request.options.max_output_tokens.or(self.max_output_tokens),
+            request.options.max_output_tokens,
         );
         if let Some(key) = request.options.cache_key {
             wire::with_prompt_cache_key(&mut body, key);

@@ -83,15 +83,6 @@ impl RunState {
         !self.is_terminal()
     }
 
-    /// 还在等领取这一段：`Accepted` 的输入还没落全，`Queued` 才是"缺 worker"。
-    ///
-    /// 回放窗口要跳过这一种的用户消息。照搬日志位置发出去，provider 看到的是"助手要了
-    /// 一次调用、紧接着另一个 Run 的用户消息、最后才是那次调用的输出"，直接 400
-    /// （`No tool output found for tool call …`）。
-    pub fn awaits_claim(self) -> bool {
-        matches!(self, RunState::Accepted | RunState::Queued)
-    }
-
     /// 数据库那一列（`runs.state`）与日志里的写法。
     pub fn as_str(self) -> &'static str {
         match self {

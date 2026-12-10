@@ -416,10 +416,6 @@ impl BotFiles {
         self.dir.join(MEMORY)
     }
 
-    pub fn archive_path(&self) -> PathBuf {
-        self.dir.join(ARCHIVE)
-    }
-
     pub fn topic_path(&self, topic: &str) -> PathBuf {
         self.dir.join(topic_doc(topic))
     }

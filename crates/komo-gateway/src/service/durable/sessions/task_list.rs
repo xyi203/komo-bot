@@ -194,34 +194,6 @@ impl DurableCore {
         }
     }
 
-    /// 每个目标被几个**活着的**任务带着（目标 id → 个数），`goal.list` 用。归档的任务不算，
-    /// 与 `GET /v1/tasks?goal=` 默认列出的范围一致；目标结案不影响计数（键留着，见 `TaskDoc::goals`）。
-    pub async fn goal_task_counts(&self) -> Result<HashMap<String, u32>, SessionError> {
-        let query = SessionQuery {
-            kind: Some(SessionKind::Task),
-            ..task_query(false)
-        };
-        let mut counts: HashMap<String, u32> = HashMap::new();
-        let mut cursor: Option<SessionCursor> = None;
-        loop {
-            let page = self
-                .storage
-                .scan_sessions(&query, SCAN_PAGE, cursor.as_ref())
-                .await?;
-            for record in page.items {
-                if let Some(doc) = task_doc(&*self.storage, record.root_conversation).await? {
-                    for goal in doc.goals {
-                        *counts.entry(goal).or_default() += 1;
-                    }
-                }
-            }
-            match page.next {
-                Some(next) => cursor = Some(next),
-                None => return Ok(counts),
-            }
-        }
-    }
-
     /// 此刻有活着的 Run 在做的目标（目标 id）：带着它的键的任务会话、定时触发的会话里，有 Run 在跑或排着队的。
     /// 展示状态的 in-progress 用它（`docs/lean.md` §7.1）；停在等你上的不算在做。
     pub async fn running_goals(&self) -> Result<std::collections::HashSet<String>, SessionError> {

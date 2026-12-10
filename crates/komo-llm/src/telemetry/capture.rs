@@ -71,10 +71,6 @@ impl Capture {
             .collect()
     }
 
-    pub fn all_spans(&self) -> Vec<SpanRec> {
-        self.0.lock().unwrap().spans.clone()
-    }
-
     /// `komo::metrics` 事件里带这个前缀字段（`histogram.` / `monotonic_counter.`）的。
     pub fn metrics(&self, field: &str) -> Vec<EventRec> {
         let inner = self.0.lock().unwrap();

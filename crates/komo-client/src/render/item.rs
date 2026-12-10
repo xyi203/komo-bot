@@ -442,11 +442,17 @@ fn dispatched_by(
 /// `komo worker stop` 在 Run 里先核对目标是不是 worker：是调用方自己所在的会话、或是对话 / 定时会话时
 /// 给出拒绝的话（与 `worker status` / `send` 认不出时同一套说法），是 worker 就 `None`。
 pub fn not_a_worker(target: &TaskSummary, me: &SessionId) -> Option<String> {
+    not_a_worker_for(target, Some(me))
+}
+
+/// [`not_a_worker`]，`me` 可缺（终端里没有所在的会话，就不认「就是你自己」）。
+/// `komo worker archive|unarchive|delete` 用它：对话、定时会话不归这几条命令管。
+pub fn not_a_worker_for(target: &TaskSummary, me: Option<&SessionId>) -> Option<String> {
     let title = match flat(target.title.trim()) {
         title if title.is_empty() => String::new(),
         title => format!("「{title}」"),
     };
-    if &target.session == me {
+    if Some(&target.session) == me {
         return Some(format!(
             "#{} 就是你现在所在的会话，不是 worker",
             target.handle
@@ -466,6 +472,7 @@ fn state_word(state: TaskState) -> &'static str {
         TaskState::Returned => "已交回",
         TaskState::Idle => "空闲",
         TaskState::Archived => "已归档",
+        TaskState::Deleted => "已删除",
     }
 }
 

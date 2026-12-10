@@ -92,6 +92,26 @@ pub enum WorkerCommand {
         /// worker 的短号（`#` 可省）或会话 id。
         id: String,
     },
+    /// 归档一个 worker：从清单和侧栏收进「已归档」，内容都在，`worker unarchive` 拿回来。
+    /// 还在跑的会被拒；加 --stop 先停下再归档。只管 worker：对话、定时会话、主对话不归它管。
+    Archive {
+        /// worker 的短号（`#` 可省）或会话 id。
+        id: String,
+        /// 还在跑就先停下（取消在跑的一轮、撤回排着的输入、停掉它的监听）再归档。
+        #[arg(long)]
+        stop: bool,
+    },
+    /// 把归档（或删除）了的 worker 拿回来：回到清单和侧栏，之后能再追问。
+    Unarchive {
+        /// worker 的短号（`#` 可省）或会话 id。
+        id: String,
+    },
+    /// 删除一个 worker：在跑的先停下，再逻辑删除（内容不动，不是 purge）。之后任何清单都不列它，
+    /// 只有 `worker list --all` 看得到，`worker unarchive` 仍能拿回来。
+    Delete {
+        /// worker 的短号（`#` 可省）或会话 id。
+        id: String,
+    },
 }
 
 /// 脚本里的 shell 带的身份：缺 `KOMO_SESSION` / `KOMO_RUN` 就是不在 Run 里。
@@ -301,7 +321,104 @@ pub async fn worker(client: &KomoClient, command: WorkerCommand) -> Outcome {
             }
             crate::commands::task_stop(client, &id).await
         }
+        WorkerCommand::Archive { id, stop } => {
+            let task = find_worker(client, &id, "归档不了").await?;
+            let response = client
+                .archive_session(&task.session, stop)
+                .await
+                .map_err(|e| format!("归档不了：{e}"))?;
+            let mut text = if response.cancelled.is_empty() {
+                format!(
+                    "#{} 已归档；`komo worker unarchive #{}` 拿回来",
+                    task.handle, task.handle
+                )
+            } else {
+                format!(
+                    "#{} 已停下并归档（取消了 {} 条没跑完的 Run）；`komo worker unarchive #{}` 拿回来",
+                    task.handle,
+                    response.cancelled.len(),
+                    task.handle
+                )
+            };
+            for notice in &response.notices {
+                text.push('\n');
+                text.push_str(notice);
+            }
+            Ok(text)
+        }
+        WorkerCommand::Unarchive { id } => {
+            let task = find_worker(client, &id, "拿不回来").await?;
+            client
+                .restore_session(&task.session)
+                .await
+                .map_err(|e| format!("拿不回来：{e}"))?;
+            Ok(format!("#{} 已取消归档，回到 worker 清单", task.handle))
+        }
+        WorkerCommand::Delete { id } => {
+            let task = find_worker(client, &id, "删不了").await?;
+            let response = client
+                .remove_session(&task.session)
+                .await
+                .map_err(|e| format!("删不了：{e}"))?;
+            let mut text = format!(
+                "#{} 已删除（内容还在：`komo worker list --all` 看得到，`komo worker unarchive #{}` 拿回来）",
+                task.handle, task.handle
+            );
+            if !response.cancelled.is_empty() {
+                text.push_str(&format!(
+                    "；取消了 {} 条没跑完的 Run",
+                    response.cancelled.len()
+                ));
+            }
+            for notice in &response.notices {
+                text.push('\n');
+                text.push_str(notice);
+            }
+            Ok(text)
+        }
     }
+}
+
+/// `worker archive|unarchive|delete` 的目标：短号（`#` 可省）或会话 id，在含已归档的清单里找。
+/// 不是 worker 时照 `worker stop` 的口径说清它是什么（`why` 是报错开头，如「归档不了」）；
+/// 清单里没有的（主对话不进任务清单）再按会话 id 查一次，认出主对话。
+async fn find_worker(
+    client: &KomoClient,
+    id: &str,
+    why: &str,
+) -> Result<komo_kernel::protocol::http::TaskSummary, String> {
+    let me = from_env("KOMO_SESSION").map(SessionId::from_raw);
+    let raw = id.trim();
+    let wanted = raw.trim_start_matches('#').to_ascii_lowercase();
+    let tasks = client
+        .list_workers(true)
+        .await
+        .map_err(|e| e.to_string())?
+        .tasks;
+    if let Some(task) = tasks
+        .into_iter()
+        .find(|task| task.session.as_str() == raw || task.handle == wanted)
+    {
+        if let Some(reason) = render::not_a_worker_for(&task, me.as_ref()) {
+            return Err(format!("{why}：{reason}"));
+        }
+        return Ok(task);
+    }
+    if !raw.is_empty()
+        && let Ok(detail) = client.session(&SessionId::from_raw(raw)).await
+    {
+        let label = match detail.summary.task.as_deref() {
+            Some(handle) => format!("#{}", handle.trim_start_matches('#')),
+            None => raw.to_owned(),
+        };
+        return Err(match detail.summary.kind.as_str() {
+            "main" => format!("{why}：{label} 是主对话，不是 worker"),
+            _ => format!("{why}：{raw} 不是 worker"),
+        });
+    }
+    Err(format!(
+        "{why}：找不到 worker #{wanted}；`komo worker list --all` 看全部的短号"
+    ))
 }
 
 /// 清单里每个 worker 的派出方：先从清单本身认（对话、定时会话、别的 worker 都在里面），认不出的

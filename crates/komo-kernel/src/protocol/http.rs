@@ -471,8 +471,10 @@ pub enum TaskState {
     Returned,
     /// 没有在跑的 Run，也没有交回过。
     Idle,
-    /// 会话在关闭 / 已删除。
+    /// 会话在关闭 / 已删除（归档）。
     Archived,
+    /// 用户删除了它（逻辑删除，内容还在）：只在 `--all` 的清单里出现。
+    Deleted,
 }
 
 /// 最近一次交回的结局（`state` 为 `returned` 或因受阻而 `waiting` 时有）。
@@ -678,6 +680,18 @@ pub struct DeleteSessionRequest {
     pub now: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_key: Option<RequestKey>,
+}
+
+/// `POST /v1/sessions/{id}/archive`：归档一段对话或一个 worker（逻辑删除，内容不动，能恢复）。
+/// 主对话不能归档；还在跑（有在跑的 Run 或排着的输入）的被拒，除非 `stop`：先停下再归档。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
+pub struct ArchiveSessionRequest {
+    /// 在跑的先停下（取消在跑的 Run、撤回排队的输入、停掉监听）再归档。
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>"))]
+    pub stop: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

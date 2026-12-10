@@ -142,6 +142,73 @@ async fn delete_now_aborts_the_run_and_withdraws_every_queued_input_including_in
     assert_eq!(body["cancelled"], json!([]));
 }
 
+/// `/archive`：在跑的 409 且不动它；带 `stop` 停下并归档（`deleted`，列出取消的 run）；`/remove` 幂等；
+/// `/restore` 拿回来。
+#[tokio::test]
+async fn archive_refuses_a_busy_session_with_409_and_stop_archives_it() {
+    let busy = busy().await;
+    let (code, body) = busy
+        .gateway
+        .post_json(&format!("/v1/sessions/{}/archive", busy.session), json!({}))
+        .await;
+    assert_eq!(code, 409, "{body}");
+    assert!(body.to_string().contains("还在跑"), "{body}");
+    let core = core(&busy.gateway);
+    assert_eq!(
+        core.session(&busy.session).await.unwrap().lifecycle,
+        SessionLifecycle::Active
+    );
+
+    let (code, body) = busy
+        .gateway
+        .post_json(
+            &format!("/v1/sessions/{}/archive", busy.session),
+            json!({ "stop": true }),
+        )
+        .await;
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(body["state"], "deleted", "{body}");
+    assert_eq!(
+        body["cancelled"].as_array().map(Vec::len),
+        Some(3),
+        "{body}"
+    );
+    assert_eq!(busy.llm.turns(), 1, "没有后继 run");
+
+    let (code, body) = busy
+        .gateway
+        .post_json(&format!("/v1/sessions/{}/remove", busy.session), json!({}))
+        .await;
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(body["state"], "deleted");
+    assert!(core.session(&busy.session).await.unwrap().removed);
+
+    let (code, body) = busy
+        .gateway
+        .post_json(&format!("/v1/sessions/{}/restore", busy.session), json!({}))
+        .await;
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(body["state"], "active");
+    assert!(!core.session(&busy.session).await.unwrap().removed);
+}
+
+/// 主对话：`/archive`、`/remove` 都 400。
+#[tokio::test]
+async fn archive_and_remove_refuse_the_main_conversation() {
+    let gateway = GatewayBuilder::new(&config_toml(""))
+        .fake_llm(FakeLlm::finisher("好"))
+        .start()
+        .await;
+    let (home, _) = core(&gateway).main_session("assistant").await.unwrap();
+    for path in ["archive", "remove"] {
+        let (code, body) = gateway
+            .post_json(&format!("/v1/sessions/{}/{path}", home.id), json!({}))
+            .await;
+        assert_eq!(code, 400, "{path}: {body}");
+        assert!(body.to_string().contains("主对话"), "{body}");
+    }
+}
+
 /// 不带 `now`：`closing`（run 照跑完），排队的输入（含内部）被撤回所以不起后继 run；跑完后补做推进到 `deleted`。
 #[tokio::test]
 async fn a_closing_session_lets_the_run_finish_but_never_starts_a_successor() {

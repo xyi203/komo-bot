@@ -180,7 +180,10 @@ pub fn check_replacement(old: &TaskRecord, new: &TaskRecord) -> Result<(), State
         TaskState::Completing { .. } | TaskState::Terminal { .. }
     ) && new.memos.is_some()
     {
-        return Err(StateError::ImmutableField(old.id, "memos after the outcome"));
+        return Err(StateError::ImmutableField(
+            old.id,
+            "memos after the outcome",
+        ));
     }
     Ok(())
 }
@@ -408,7 +411,10 @@ fn edge_properties_hold(from: TaskStatus, to: TaskStatus) {
     if from == Terminal {
         assert!(!legal, "terminal 之后不再变");
     } else {
-        assert!(legal_transition(from, Terminal), "活着的状态一步能到 terminal");
+        assert!(
+            legal_transition(from, Terminal),
+            "活着的状态一步能到 terminal"
+        );
         assert!(legal_transition(from, from), "同状态替换总是允许");
     }
     if legal && from == Completing {
@@ -495,8 +501,12 @@ mod props {
                 on: vec![],
                 policy: JoinPolicy::AllSettled,
             },
-            3 => TaskState::Completing { outcome: outcome(o) },
-            _ => TaskState::Terminal { outcome: outcome(o) },
+            3 => TaskState::Completing {
+                outcome: outcome(o),
+            },
+            _ => TaskState::Terminal {
+                outcome: outcome(o),
+            },
         }
     }
 

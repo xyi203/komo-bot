@@ -384,7 +384,10 @@ mod props {
                     ("input", input),
                     ("output", output),
                     ("reasoning", reasoning),
-                    ("cacheRead", cache_percent.map(|p| input.unwrap_or(0) * p / 100)),
+                    (
+                        "cacheRead",
+                        cache_percent.map(|p| input.unwrap_or(0) * p / 100),
+                    ),
                     ("cacheWrite", cache_write),
                 ] {
                     if let Some(value) = value {

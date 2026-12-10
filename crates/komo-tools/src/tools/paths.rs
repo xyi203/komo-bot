@@ -218,7 +218,9 @@ mod props {
     use super::*;
     use crate::tools::protect::Protected;
 
-    const PARTS: &[&str] = &[".", "..", "ws", "ln", "dbl", "sessions", "state.db", "new", "x"];
+    const PARTS: &[&str] = &[
+        ".", "..", "ws", "ln", "dbl", "sessions", "state.db", "new", "x",
+    ];
 
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(1000))]
@@ -278,7 +280,11 @@ mod counterexamples {
         std::fs::write(home.join("secret"), "x").unwrap();
         std::os::unix::fs::symlink("../secret", home.join("ws/link")).unwrap();
         for raw in ["link/.", "link/", "./link/."] {
-            assert_eq!(resolve(raw, &home.join("ws")).unwrap(), home.join("secret"), "{raw}");
+            assert_eq!(
+                resolve(raw, &home.join("ws")).unwrap(),
+                home.join("secret"),
+                "{raw}"
+            );
         }
     }
 }

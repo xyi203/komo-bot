@@ -1098,15 +1098,17 @@ mod props {
     fn body() -> impl Strategy<Value = String> {
         prop_oneof![
             proptest::collection::vec(line(), 0..40).prop_map(|lines| lines.join("\n")),
-            (proptest::collection::vec("[a-z中]{0,3}", 0..2600), any::<bool>()).prop_map(
-                |(lines, trailing)| {
+            (
+                proptest::collection::vec("[a-z中]{0,3}", 0..2600),
+                any::<bool>()
+            )
+                .prop_map(|(lines, trailing)| {
                     let mut text = lines.join("\n");
                     if trailing {
                         text.push('\n');
                     }
                     text
-                }
-            ),
+                }),
         ]
     }
 

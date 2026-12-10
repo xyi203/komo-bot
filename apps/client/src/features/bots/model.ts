@@ -1,5 +1,4 @@
-import type { BotRow, BotStatus } from "@komo/protocol";
-import { formatWhen } from "@/features/goals/model";
+import type { BotStatus } from "@komo/protocol";
 import { m } from "@/paraglide/messages.js";
 
 /** 一行状态用的词：需要你处理 / 等你回答 / 运行中 / 空闲。 */
@@ -31,10 +30,3 @@ const SANDBOX_HINT: Record<Sandbox, () => string> = {
 export const isSandbox = (value: string): value is Sandbox => (SANDBOXES as readonly string[]).includes(value);
 export const sandboxLabel = (value: string) => (isSandbox(value) ? SANDBOX_LABEL[value]() : value);
 export const sandboxHint = (value: Sandbox) => SANDBOX_HINT[value]();
-
-/** 顶栏上"下一次 automation"一句；没有排上的是 `null`。 */
-export const nextAutomationText = (bot: Pick<BotRow, "next_automation_at">): string | null =>
-  bot.next_automation_at ? m.bots_next_automation({ when: formatWhen(bot.next_automation_at) }) : null;
-
-/** bot 名在地址里的写法。 */
-export const botParams = (id: string) => ({ id });

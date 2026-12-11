@@ -39,7 +39,7 @@ komo init            # 写最小的 config.toml 与 0600 的 .env（不会覆盖
 ```toml
 [gateway]
 listen = "127.0.0.1:7777"          # 只听回环，外面的人只能经隧道进来
-trusted_hosts = ["komo.example.com"]   # public_url 的主机会自动放行，这里可留空；经 Tailscale 直连时再加 tailnet 主机名
+trusted_hosts = ["komo.example.com"]   # public_url / extra_public_urls 的主机会自动放行，这里可留空；经 Tailscale 直连而不登录时再加 tailnet 主机名
 
 [auth.oidc]                         # 见 §4
 issuer = "https://id.example.com"

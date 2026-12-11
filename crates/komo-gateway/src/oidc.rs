@@ -241,6 +241,7 @@ impl OidcClient {
     /// 跳去提供方登录的地址（授权码 + PKCE S256）。
     pub async fn authorization_url(
         &self,
+        redirect_uri: &str,
         state: &str,
         nonce: &str,
         code_challenge: &str,
@@ -251,7 +252,7 @@ impl OidcClient {
         url.query_pairs_mut()
             .append_pair("response_type", "code")
             .append_pair("client_id", &self.config.client_id)
-            .append_pair("redirect_uri", &self.config.callback_url())
+            .append_pair("redirect_uri", redirect_uri)
             .append_pair("scope", "openid email profile")
             .append_pair("state", state)
             .append_pair("nonce", nonce)
@@ -262,9 +263,10 @@ impl OidcClient {
 
     /// 回调：拿授权码换令牌，验 ID token，（必要时）去 userinfo 补邮箱。
     ///
-    /// `client_secret` 为 `None` 就按公开客户端换（只靠 PKCE）。
+    /// `redirect_uri` 要与发起时的一致；`client_secret` 为 `None` 就按公开客户端换（只靠 PKCE）。
     pub async fn complete_login(
         &self,
+        redirect_uri: &str,
         code: &str,
         code_verifier: &str,
         nonce: &str,
@@ -273,7 +275,7 @@ impl OidcClient {
     ) -> Result<IdentityClaims, OidcError> {
         let doc = self.discovery().await?;
         let tokens = self
-            .exchange(&doc, code, code_verifier, client_secret)
+            .exchange(&doc, redirect_uri, code, code_verifier, client_secret)
             .await?;
         let mut claims = self
             .verify_with_rotation(&tokens.id_token, nonce, now_unix)
@@ -294,15 +296,15 @@ impl OidcClient {
     async fn exchange(
         &self,
         doc: &Discovery,
+        redirect_uri: &str,
         code: &str,
         code_verifier: &str,
         client_secret: Option<&str>,
     ) -> Result<TokenResponse, OidcError> {
-        let callback = self.config.callback_url();
         let mut form: Vec<(&str, &str)> = vec![
             ("grant_type", "authorization_code"),
             ("code", code),
-            ("redirect_uri", callback.as_str()),
+            ("redirect_uri", redirect_uri),
             ("code_verifier", code_verifier),
         ];
         let mut request = self.http.post(&doc.token_endpoint);
@@ -665,6 +667,7 @@ mod tests {
             allowed_subjects: vec!["u-1".into()],
             allowed_emails: vec!["Me@Example.com".into()],
             public_url: "https://komo.example.com".into(),
+            extra_public_urls: vec![],
         }
     }
 

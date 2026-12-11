@@ -927,7 +927,7 @@ subject = "mailto:me@example.com"
     assert_eq!(oidc.allowed_emails, ["Me@Example.com"]);
     assert_eq!(oidc.client_secret_env, "KOMO_OIDC_CLIENT_SECRET");
     assert_eq!(
-        oidc.callback_url(),
+        komo_kernel::protocol::config::OidcConfig::callback_url(&oidc.public_url),
         "https://komo.example.com/auth/callback"
     );
     assert!(!start.web_serve);

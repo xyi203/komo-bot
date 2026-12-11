@@ -110,15 +110,19 @@ pub fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
         })
 }
 
-/// `Origin` 是不是自己人：与 `Host` 同源，或等于公开地址（`[auth.oidc] public_url`）的源。
+/// `Origin` 是不是自己人：与 `Host` 同源，或等于某个公开地址（`[auth.oidc] public_url` /
+/// `extra_public_urls`）的源。
 /// 没带 `Origin` 不算：会改东西的请求，浏览器一定会带。
 ///
 /// 经隧道 / 反向代理时 `Host` 可能被改写成内网地址，所以公开地址也认——它是操作者自己配的。
-pub fn same_origin(headers: &HeaderMap, public_origin: Option<&str>) -> bool {
+pub fn same_origin(headers: &HeaderMap, public_origins: &[String]) -> bool {
     let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
         return false;
     };
-    if public_origin.is_some_and(|public| origin.eq_ignore_ascii_case(public)) {
+    if public_origins
+        .iter()
+        .any(|public| origin.eq_ignore_ascii_case(public))
+    {
         return true;
     }
     let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
@@ -456,24 +460,31 @@ mod tests {
             ("host", "127.0.0.1:7777"),
             ("origin", "http://127.0.0.1:7777"),
         ]);
-        assert!(same_origin(&ok, None));
+        assert!(same_origin(&ok, &[]));
         let other = headers(&[
             ("host", "127.0.0.1:7777"),
             ("origin", "http://evil.example.com"),
         ]);
-        assert!(!same_origin(&other, None));
+        assert!(!same_origin(&other, &[]));
         // 公开地址的源也算自己人（经隧道时 Host 可能被改写）。
         let behind_tunnel = headers(&[
             ("host", "127.0.0.1:7777"),
             ("origin", "https://komo.example.com"),
         ]);
-        assert!(same_origin(
-            &behind_tunnel,
-            Some("https://komo.example.com")
-        ));
-        assert!(!same_origin(&behind_tunnel, None));
+        let publics = [
+            "https://komo.example.com".to_string(),
+            "https://komo.tail1.ts.net:8443".to_string(),
+        ];
+        assert!(same_origin(&behind_tunnel, &publics));
+        assert!(!same_origin(&behind_tunnel, &[]));
+        // 额外的公开地址同样认。
+        let via_tailnet = headers(&[
+            ("host", "127.0.0.1:7777"),
+            ("origin", "https://komo.tail1.ts.net:8443"),
+        ]);
+        assert!(same_origin(&via_tailnet, &publics));
         let missing = headers(&[("host", "127.0.0.1:7777")]);
-        assert!(!same_origin(&missing, None));
+        assert!(!same_origin(&missing, &[]));
     }
 
     #[tokio::test]

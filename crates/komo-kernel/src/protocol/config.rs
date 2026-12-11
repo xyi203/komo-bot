@@ -179,14 +179,57 @@ pub struct OidcConfig {
     pub allowed_emails: Vec<String>,
     /// 这台 Gateway 的公开地址（`https://komo.example.com`）：回调地址由它拼成
     /// `<public_url>/auth/callback`，Pocket ID 那边的回调要填同一个值。
+    /// Telegram 链接、推送 subject、MCP 授权回调只用这一个。
     pub public_url: String,
+    /// 另外几个能登录的入口（如 tailnet 地址）。从哪个入口发起登录，就回调到哪个入口，
+    /// 每个的 `<地址>/auth/callback` 都要在提供方登记。
+    #[serde(default)]
+    pub extra_public_urls: Vec<String>,
 }
 
 impl OidcConfig {
-    /// 在提供方登记的回调地址。
-    pub fn callback_url(&self) -> String {
-        format!("{}/auth/callback", self.public_url.trim_end_matches('/'))
+    /// 所有公开地址，主地址在前。
+    pub fn public_urls(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.public_url.as_str())
+            .chain(self.extra_public_urls.iter().map(String::as_str))
     }
+
+    /// 请求的 `Host` 对上哪个公开地址就用哪个；对不上（经隧道 Host 被改写、直连内网地址）用主地址。
+    /// 只比主机名、不比端口，与 Gateway 的 Host 校验一致。
+    pub fn public_url_for_host(&self, host: Option<&str>) -> &str {
+        let Some(host) = host.map(hostname).filter(|host| !host.is_empty()) else {
+            return &self.public_url;
+        };
+        self.public_urls()
+            .find(|url| {
+                url.split_once("://")
+                    .is_some_and(|(_, authority)| hostname(authority.trim_end_matches('/')) == host)
+            })
+            .unwrap_or(&self.public_url)
+    }
+
+    /// 某个公开地址在提供方登记的回调地址。
+    pub fn callback_url(public_url: &str) -> String {
+        format!("{}/auth/callback", public_url.trim_end_matches('/'))
+    }
+}
+
+/// `主机[:端口]` → 小写主机名（去端口、去 IPv6 方括号、去结尾的点）。
+fn hostname(authority: &str) -> String {
+    let raw = authority.trim();
+    let name = if let Some(rest) = raw.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        match raw.rsplit_once(':') {
+            Some((host, port))
+                if !host.contains(':') && port.chars().all(|c| c.is_ascii_digit()) =>
+            {
+                host
+            }
+            _ => raw,
+        }
+    };
+    name.trim_end_matches('.').to_ascii_lowercase()
 }
 
 /// 一个 MCP 服务器（`docs/mcp.md`）。凭证不在这里：`env` / `bearer_token_env` 写的是
@@ -907,5 +950,41 @@ mod tests {
         assert!(!glob_matches("a*c", "abcd"));
         assert!(!glob_matches("ab*ba", "aba"));
         assert!(glob_matches("exact", "exact"));
+    }
+
+    #[test]
+    fn the_login_callback_follows_the_entry_the_request_came_in_on() {
+        let oidc = OidcConfig {
+            issuer: "https://id.example.com".into(),
+            client_id: "komo".into(),
+            client_secret_env: DEFAULT_OIDC_SECRET_ENV.into(),
+            allowed_subjects: vec!["u-1".into()],
+            allowed_emails: vec![],
+            public_url: "https://komo.example.com".into(),
+            extra_public_urls: vec!["https://komo.tail1.ts.net:8443".into()],
+        };
+        assert_eq!(
+            oidc.public_urls().collect::<Vec<_>>(),
+            ["https://komo.example.com", "https://komo.tail1.ts.net:8443"]
+        );
+        for host in [
+            "komo.tail1.ts.net:8443",
+            "KOMO.tail1.ts.net",
+            "komo.tail1.ts.net.",
+        ] {
+            assert_eq!(
+                oidc.public_url_for_host(Some(host)),
+                "https://komo.tail1.ts.net:8443",
+                "{host}"
+            );
+        }
+        // 对不上（隧道改写成内网地址）、没带 Host：都回主地址。
+        for host in [Some("192.168.50.106:7777"), Some(""), None] {
+            assert_eq!(oidc.public_url_for_host(host), "https://komo.example.com");
+        }
+        assert_eq!(
+            OidcConfig::callback_url("https://komo.tail1.ts.net:8443/"),
+            "https://komo.tail1.ts.net:8443/auth/callback"
+        );
     }
 }

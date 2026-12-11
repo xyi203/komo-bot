@@ -102,6 +102,8 @@ pub(super) struct OidcSection {
     pub allowed_emails: Vec<String>,
     #[serde(default)]
     pub public_url: String,
+    #[serde(default)]
+    pub extra_public_urls: Vec<String>,
 }
 
 impl OidcSection {
@@ -124,6 +126,10 @@ impl OidcSection {
             allowed_subjects: trimmed(self.allowed_subjects),
             allowed_emails: trimmed(self.allowed_emails),
             public_url: self.public_url.trim().trim_end_matches('/').to_string(),
+            extra_public_urls: trimmed(self.extra_public_urls)
+                .into_iter()
+                .map(|url| url.trim_end_matches('/').to_string())
+                .collect(),
         }
     }
 }

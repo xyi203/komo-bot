@@ -312,53 +312,6 @@ async fn suggest_soul_moves(
     }
 }
 
-/// 这次整理新提的建议合成一张卡，投进主会话（同主动看看的建议卡，采纳 / 不用了在卡上点）。
-async fn say_card(state: &Arc<GatewayState>, agent: &str, ids: Vec<String>, now: i64) {
-    if ids.is_empty() {
-        return;
-    }
-    let Ok(core) = state.core() else { return };
-    let mut text = format!("整理记忆提了 {} 条建议：", ids.len());
-    for id in &ids {
-        if let Ok(Some(suggestion)) = state.suggestions.get(id).await {
-            text.push_str(&format!("\n- {}", suggestion.title));
-        }
-    }
-    let posted = async {
-        let (main, _) = core.main_session(agent).await?;
-        core.say_in(
-            &main.id,
-            Say {
-                text,
-                model_note: Some(
-                    "（这是每日整理提的建议；用户采纳时会把建议里的那句话发给你，不采纳就什么都不做）".to_owned(),
-                ),
-                source: SaySource::Cron,
-                key: format!("tidy-up-card:{agent}:{now}"),
-                data: json!({
-                    "tidyUp": true,
-                    "kind": ReplyKind::Card,
-                    "from": ReplyFrom {
-                        builtin: Some("tidy_up".to_owned()),
-                        name: "整理记忆".to_owned(),
-                        at: jiff::Timestamp::from_millisecond(now).ok(),
-                        ..ReplyFrom::default()
-                    },
-                    "card": ReplyCard::Suggestions {
-                        bot: agent.to_owned(),
-                        ids,
-                    },
-                }),
-            },
-        )
-        .await
-    }
-    .await;
-    if let Err(error) = posted {
-        tracing::warn!(%error, agent, "整理记忆的建议卡没能投进主会话");
-    }
-}
-
 /// 这个 Agent 没有在跑的 Run（所有活着的会话都不忙）。
 async fn agent_idle(state: &GatewayState, agent: &str) -> Result<bool, String> {
     let core = state.core().map_err(|e| e.to_string())?;
@@ -469,12 +422,13 @@ pub(crate) async fn run_once(
     if dropped_count > 0 {
         summary.push_str(&format!("；过滤或保留 {dropped_count} 条"));
     }
-    if applied.is_empty() {
+    let change = if applied.is_empty() {
         summary = if dropped_count > 0 {
             format!("没有要改的；过滤或保留 {dropped_count} 条")
         } else {
             "没有要改的".into()
         };
+        None
     } else if !files
         .commit_tidy(
             &current,
@@ -508,11 +462,11 @@ pub(crate) async fn run_once(
             archived: applied.archive.len() as u32,
             documents,
         };
-        say_summary(state, agent, &applied.summary(), receipt, now).await;
-    }
+        Some((applied.summary(), receipt))
+    };
     let mut ids = suggest_soul_moves(state, agent, &files, &reply, date).await;
     ids.extend(suggest_promotions(state, agent).await);
-    say_card(state, agent, ids, now).await;
+    say_result(state, agent, change, ids, now).await;
     saved.last_run_ms = now;
     saved.failures = 0;
     saved.memory_hash = Some(if applied.is_empty() {
@@ -609,41 +563,83 @@ fn touched_docs(applied: &tidy::Applied) -> Vec<String> {
     out
 }
 
-async fn say_summary(
+/// 这次整理投进主会话的**一条**：有改动是回执（一行计数 + 详情 / 撤销），这次又提了建议就挂在同一条下面
+/// （`card`，采纳 / 不用了在卡上点）；只有建议时是一张建议卡。两样都没有就不发。
+async fn say_result(
     state: &Arc<GatewayState>,
     agent: &str,
-    summary: &str,
-    receipt: ReplyReceipt,
+    change: Option<(String, ReplyReceipt)>,
+    ids: Vec<String>,
     now: i64,
 ) {
-    let Ok(core) = state.core() else { return };
-    let Ok((main, _)) = core.main_session(agent).await else {
+    if change.is_none() && ids.is_empty() {
         return;
+    }
+    let Ok(core) = state.core() else { return };
+    let mut parts = Vec::new();
+    if let Some((summary, _)) = &change {
+        parts.push(format!(
+            "{summary}\n（整理得不对：bot 资料页 → 记忆 → 历史，恢复上一版）"
+        ));
+    }
+    if !ids.is_empty() {
+        let mut list = format!("整理记忆提了 {} 条建议：", ids.len());
+        for id in &ids {
+            if let Ok(Some(suggestion)) = state.suggestions.get(id).await {
+                list.push_str(&format!("\n- {}", suggestion.title));
+            }
+        }
+        parts.push(list);
+    }
+    let card = (!ids.is_empty()).then(|| ReplyCard::Suggestions {
+        bot: agent.to_owned(),
+        ids,
+    });
+    let model_note = card.is_some().then(|| {
+        "（这是每日整理提的建议；用户采纳时会把建议里的那句话发给你，不采纳就什么都不做）"
+            .to_owned()
+    });
+    let (kind, key, receipt) = match change {
+        Some((_, receipt)) => (
+            ReplyKind::Receipt,
+            format!("tidy-up-summary:{agent}:{now}"),
+            Some(receipt),
+        ),
+        None => (ReplyKind::Card, format!("tidy-up-card:{agent}:{now}"), None),
     };
-    if let Err(error) = core
-        .say_in(
+    let mut data = json!({
+        "tidyUp": true,
+        "kind": kind,
+        "from": ReplyFrom {
+            builtin: Some("tidy_up".to_owned()),
+            name: "整理记忆".to_owned(),
+            at: jiff::Timestamp::from_millisecond(now).ok(),
+            ..ReplyFrom::default()
+        },
+    });
+    if let Some(receipt) = receipt {
+        data["receipt"] = json!(receipt);
+    }
+    if let Some(card) = card {
+        data["card"] = json!(card);
+    }
+    let posted = async {
+        let (main, _) = core.main_session(agent).await?;
+        core.say_in(
             &main.id,
             Say {
-                text: format!("{summary}\n（整理得不对：bot 资料页 → 记忆 → 历史，恢复上一版）"),
-                model_note: None,
+                text: parts.join("\n\n"),
+                model_note,
                 source: SaySource::Cron,
-                key: format!("tidy-up-summary:{agent}:{now}"),
-                data: json!({
-                    "tidyUp": true,
-                    "kind": ReplyKind::Receipt,
-                    "from": ReplyFrom {
-                        builtin: Some("tidy_up".to_owned()),
-                        name: "整理记忆".to_owned(),
-                        at: jiff::Timestamp::from_millisecond(now).ok(),
-                        ..ReplyFrom::default()
-                    },
-                    "receipt": receipt,
-                }),
+                key,
+                data,
             },
         )
         .await
-    {
-        tracing::warn!(%error, agent, "没能在主会话里发 Tidy-up 摘要");
+    }
+    .await;
+    if let Err(error) = posted {
+        tracing::warn!(%error, agent, "整理记忆的结果没能投进主会话");
     }
 }
 
@@ -889,7 +885,7 @@ mod tests {
         );
         let journal = std::fs::read_to_string(files.journal_path(today)).unwrap();
         assert!(
-            journal.contains("tidy-up 记下了 1 条、替换 1 条、下放 0 条、去掉了 1 条"),
+            journal.contains("整理记忆：记下了 1 条、替换 1 条、去掉了 1 条"),
             "{journal}"
         );
         let (main, _) = gateway
@@ -903,7 +899,7 @@ mod tests {
         assert!(
             serde_json::to_string(&main_log)
                 .unwrap()
-                .contains("tidy-up 记下了 1 条、替换 1 条、下放 0 条、去掉了 1 条"),
+                .contains("整理记忆：记下了 1 条、替换 1 条、去掉了 1 条"),
             "主会话应该收到摘要：{main_log:?}"
         );
         assert_eq!(load_state(&files).failures, 0);
@@ -913,6 +909,83 @@ mod tests {
         assert!(requests[0].tools.is_empty(), "这个 Run 没有工具");
         let input = requests[0].messages[0].text.as_deref().unwrap();
         assert!(input.contains("2026-12-04 PR #9 pending 等评审"));
+    }
+
+    /// 一次整理既改了 MEMORY.md 又提了建议：主会话里只多**一条**——回执带着建议卡，正文两段都有、不写 0。
+    #[tokio::test]
+    async fn a_receipt_and_its_suggestions_from_one_run_go_into_one_message() {
+        let text = memory(&[
+            "2026-12-05 最新的事",
+            "2026-12-03 汇报先给结论（用户决定）",
+            "2026-12-01 部署在 homelab",
+        ]);
+        let today = jiff::Timestamp::now()
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .date();
+        let reply = format!(
+            "BEGIN MEMORY.md\n\
+             - {today} 周报改为用表格（用户决定）\n\
+             2026-12-05 最新的事\n\
+             2026-12-03 汇报先给结论（用户决定）\n\
+             2026-12-01 部署在 homelab\n\
+             END MEMORY.md\n\
+             BEGIN SOUL\n\
+             - 2026-12-03 汇报先给结论（用户决定）\n\
+             END SOUL"
+        );
+        let llm = FakeLlm::new(vec![vec![text_round(1, &reply)]]);
+        let gateway = gateway(llm).await;
+        let files = files(&gateway);
+        files.put(crate::bot_files::MEMORY, &text).await;
+
+        run_once(gateway.state(), DEFAULT_BOT_ID, true)
+            .await
+            .unwrap();
+
+        let (main, _) = gateway
+            .state()
+            .core()
+            .unwrap()
+            .main_session(DEFAULT_BOT_ID)
+            .await
+            .unwrap();
+        let main_log = events_of(gateway.state(), &SessionId::from_raw(main.id)).await;
+        let said: Vec<_> = main_log
+            .iter()
+            .filter_map(|event| match &event.payload {
+                EventPayload::LineReply(reply)
+                    if reply
+                        .from
+                        .as_ref()
+                        .is_some_and(|from| from.builtin.as_deref() == Some("tidy_up")) =>
+                {
+                    Some(reply)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(said.len(), 1, "整理一次只发一条：{said:?}");
+        let one = said[0];
+        assert_eq!(one.kind, Some(ReplyKind::Receipt));
+        assert!(
+            matches!(
+                one.receipt,
+                Some(ReplyReceipt::TidyUp {
+                    learned: 1,
+                    merged: 0,
+                    ..
+                })
+            ),
+            "{one:?}"
+        );
+        let Some(ReplyCard::Suggestions { ids, .. }) = &one.card else {
+            panic!("回执上应该挂着建议：{one:?}");
+        };
+        assert_eq!(ids.len(), 1);
+        assert!(one.text.contains("整理记忆：记下了 1 条"), "{}", one.text);
+        assert!(one.text.contains("整理记忆提了 1 条建议"), "{}", one.text);
+        assert!(!one.text.contains(" 0 条"), "不写 0：{}", one.text);
+        assert!(!one.text.contains("tidy-up"), "{}", one.text);
     }
 
     #[tokio::test]

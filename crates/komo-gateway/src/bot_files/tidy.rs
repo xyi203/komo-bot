@@ -646,21 +646,31 @@ pub struct Applied {
 }
 
 impl Applied {
+    /// 一句话说这次整理改了什么（主会话的回执正文、文档历史的说明）：只写不是 0 的项。
     pub fn summary(&self) -> String {
-        let filed_part = if self.filed.is_empty() {
-            "下放 0 条".to_owned()
-        } else {
-            let parts: Vec<String> = self
+        let mut parts = Vec::new();
+        if self.learned > 0 {
+            parts.push(format!("记下了 {} 条", self.learned));
+        }
+        if self.replaced > 0 {
+            parts.push(format!("替换 {} 条", self.replaced));
+        }
+        if !self.filed.is_empty() {
+            let topics: Vec<String> = self
                 .filed
                 .iter()
                 .map(|(topic, count)| format!("{topic}（{count} 条）"))
                 .collect();
-            format!("下放到 {}", parts.join("、"))
-        };
-        format!(
-            "tidy-up 记下了 {} 条、替换 {} 条、{}、去掉了 {} 条",
-            self.learned, self.replaced, filed_part, self.removed
-        )
+            parts.push(format!("下放到 {}", topics.join("、")));
+        }
+        if self.removed > 0 {
+            parts.push(format!("去掉了 {} 条", self.removed));
+        }
+        if parts.is_empty() {
+            "整理记忆：理了一下 MEMORY.md".to_owned()
+        } else {
+            format!("整理记忆：{}", parts.join("、"))
+        }
     }
 
     pub fn is_empty(&self) -> bool {

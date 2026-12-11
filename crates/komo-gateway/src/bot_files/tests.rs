@@ -641,12 +641,27 @@ END REPLACED";
         applied.archive
     );
     assert!(
-        applied
-            .summary()
-            .contains("tidy-up 记下了 2 条、替换 1 条、下放到 release-notes（1 条）、去掉了 1 条"),
+        applied.summary().contains(
+            "整理记忆：记下了 2 条、替换 1 条、下放到 release-notes（1 条）、去掉了 1 条"
+        ),
         "{}",
         applied.summary()
     );
+}
+
+#[test]
+fn the_tidy_summary_names_only_what_changed() {
+    let learned_only = tidy::Applied {
+        learned: 2,
+        ..tidy::Applied::default()
+    };
+    assert_eq!(learned_only.summary(), "整理记忆：记下了 2 条");
+    let removed_only = tidy::Applied {
+        removed: 1,
+        archive: vec!["x".to_owned()],
+        ..tidy::Applied::default()
+    };
+    assert_eq!(removed_only.summary(), "整理记忆：去掉了 1 条");
 }
 
 #[test]
@@ -830,7 +845,7 @@ END";
         Some("# 细节主题\n- 2026-12-03 细节 x\n")
     );
     assert!(read(files.journal_path(DAY)).contains(
-        "2026-12-05 tidy-up 记下了 1 条、替换 1 条、下放到 details（1 条）、去掉了 1 条"
+        "2026-12-05 整理记忆：记下了 1 条、替换 1 条、下放到 details（1 条）、去掉了 1 条"
     ));
     let latest = files
         .docs

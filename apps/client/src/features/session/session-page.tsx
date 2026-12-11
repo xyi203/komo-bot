@@ -1,5 +1,18 @@
-import { useAllChats, useBots, useInterventions, useMemoryChanges, useModels, useSessionChanges, useSessionEvents, useSessions, useSessionTree } from "@komo/api";
+import {
+  prefetchRunReceipts,
+  prefetchSuggestions,
+  useAllChats,
+  useBots,
+  useInterventions,
+  useMemoryChanges,
+  useModels,
+  useSessionChanges,
+  useSessionEvents,
+  useSessions,
+  useSessionTree,
+} from "@komo/api";
 import type { BotRow, InterventionSummary, RunChanges, RunMemoryChanges } from "@komo/protocol";
+import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "@/components/icon";
@@ -51,6 +64,13 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   const models = useModels();
   const changesQuery = useSessionChanges(sessionId);
   const memoryQuery = useMemoryChanges(sessionId);
+  // 各轮下的回执与主对话末尾的建议卡要等正文画出来才挂上：先取，不排在正文后面
+  const queryClient = useQueryClient();
+  const botId = bot?.id;
+  useEffect(() => {
+    prefetchRunReceipts(queryClient, sessionId);
+    if (botId) prefetchSuggestions(queryClient, botId);
+  }, [queryClient, sessionId, botId]);
   const trace = useTraceUi();
   const browserApi = desktopBrowser();
   const [browserOpen, setBrowserOpen] = useBrowserOpen();

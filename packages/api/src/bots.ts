@@ -73,6 +73,8 @@ export function useBots() {
   return useQuery({
     queryKey: keys.bots,
     queryFn: fetchBots,
+    // 启动时预取过（`prefetchBots`）：不设的话挂载时又取一遍
+    staleTime: LIVE_POLL_MS,
     refetchInterval: (query) => (query.state.data?.bots.some((bot) => bot.running) ? LIVE_POLL_MS : IDLE_POLL_MS),
   });
 }
@@ -92,6 +94,8 @@ export function useBotActivity(id: string) {
   return useQuery({
     queryKey: keys.botActivity(id),
     queryFn: () => fetchBotActivity(id),
+    // 侧栏、bot 面板、主对话末尾的待处理卡片各订一份：不设的话后挂上的每一处都重取一次
+    staleTime: 5000,
     refetchInterval: (query) => (query.state.data?.workers.some((worker) => worker.state === "running") ? 5000 : IDLE_POLL_MS),
     retry: false,
   });

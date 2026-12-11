@@ -8,6 +8,7 @@ export type EventQuery = {
 from: Seq, limit?: number | null, 
 /**
  * 只对 JSON 分页生效：`tool.result` 不带 `body`（`preview` 还在），`message.assistant` 的
- * `provider_blocks` 只留推理块。给只画对话的客户端省流量；不带就是完整事件。
+ * `provider_blocks` 只留推理块，且只留 `type`、`summary`、`thinking`（没有密文与签名）。
+ * 给只画对话的客户端省流量；不带就是完整事件。
  */
 lean?: boolean | null, };

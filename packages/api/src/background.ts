@@ -1,5 +1,5 @@
 import type { RunReceiptsResponse, RunRecordsResponse } from "@komo/protocol";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, type QueryClient } from "@tanstack/react-query";
 import { get } from "./http";
 import { keys } from "./keys";
 
@@ -21,12 +21,20 @@ export function useRunRecords(agent: string) {
   });
 }
 
+const runReceipts = (session: string) => ({ queryKey: keys.runReceipts(session), queryFn: () => fetchRunReceipts(session) });
+
+/** 对话页一挂上就取：回执挂在各轮下面，等正文取完再取就晚了一个来回。 */
+export function prefetchRunReceipts(queryClient: QueryClient, session: string) {
+  void queryClient.prefetchQuery(runReceipts(session));
+}
+
 /** 有在跑的 worker 时 5 秒一次（交回后回执行要原地变成交回卡），否则 30 秒。 */
 export function useRunReceipts(session: string | undefined) {
   return useQuery({
-    queryKey: keys.runReceipts(session ?? ""),
-    queryFn: () => fetchRunReceipts(session!),
+    ...runReceipts(session ?? ""),
     enabled: !!session,
+    // 每一轮各订一份、对话页还预取过：不设的话每挂一处都重取一次
+    staleTime: 5000,
     refetchInterval: (query) => (query.state.data?.receipts.some((r) => r.task?.state === "running") ? 5000 : 30_000),
     retry: false,
   });

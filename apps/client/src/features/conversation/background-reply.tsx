@@ -8,11 +8,12 @@ import { serverText } from "@/features/goals/model";
 import { TextButton } from "@/features/goals/parts";
 import { WorkerMark, workerTitle, workerTone } from "@/features/sessions/worker";
 import { formatStamp } from "@/lib/format";
+import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { useConversation } from "./context";
 
 // 后台工作进对话（docs/redesign-product.md §4.2、§5）：定时结果正文上面的来源小字、主动看看的建议卡、
-// 整理记忆的回执行，以及回复下面「派出 worker / 建了定时」的回执行（worker 交回后原地变成交回卡）。
+// 整理记忆的回执行（同一次又提了建议就挂在回执下面，一条消息），以及回复下面「派出 worker / 建了定时」的回执行（worker 交回后原地变成交回卡）。
 
 /** 定时结果、建议卡、回执正文上面的一行来源：「主动看看 · 09:00」「定时：开热水器 · 18:00」，点「看过程」进那次运行的对话。 */
 export function ReplySource({ from }: { from: ReplyFrom }) {
@@ -33,28 +34,44 @@ export function ReplySource({ from }: { from: ReplyFrom }) {
   );
 }
 
-/** 主动看看一次运行的建议卡：这次提的几条合在一张里，各自「采纳 / 不用了」（沿用 `komo suggest` 的接口）。 */
-export function SuggestionsCardView({ card }: { card: Extract<ReplyCard, { type: "suggestions" }> }) {
-  const suggestions = useSuggestions(card.bot);
-  const pending = (suggestions.data?.suggestions ?? []).filter((s) => card.ids.includes(s.id));
+/**
+ * 一次运行（主动看看、整理记忆）提的建议：还没处理的合在一张卡里，各自「采纳 / 不用了」（沿用 `komo suggest` 的接口）；
+ * 处理过的不消失，留成一行小字「已采纳：标题」「没采用：标题」。上面已有来源行（谁提的）时不再写标题。
+ */
+export function SuggestionsCardView({ card, titled = false }: { card: Extract<ReplyCard, { type: "suggestions" }>; titled?: boolean }) {
+  const suggestions = useSuggestions(card.bot, true);
   if (suggestions.isLoading) return null;
+  const byId = new Map((suggestions.data?.suggestions ?? []).map((s) => [s.id, s]));
+  const listed = card.ids.map((id) => byId.get(id)).filter((s) => s !== undefined);
+  const pending = listed.filter((s) => s.status === "pending");
+  const handled = listed.filter((s) => s.status !== "pending");
+  if (listed.length === 0) return <p className="m-0 mt-1 text-label text-muted">{m.bg_card_done()}</p>;
   return (
-    <section className="mt-2 rounded-card bg-raised p-3 shadow-ring">
-      <p className="m-0 text-label font-medium text-text">{m.bg_card_title()}</p>
-      {pending.length > 0 ? (
-        <ul className="m-0 mt-2 flex list-none flex-col gap-2 p-0">
-          {pending.map((suggestion) => (
-            <SuggestionCard key={suggestion.id} suggestion={suggestion} />
+    <div className="mt-2">
+      {pending.length > 0 && (
+        <section className="rounded-card bg-raised p-3 shadow-ring">
+          {titled && <p className="m-0 mb-2 text-label font-medium text-text">{m.bg_card_title()}</p>}
+          <ul className="m-0 flex list-none flex-col gap-2 p-0">
+            {pending.map((suggestion) => (
+              <SuggestionCard key={suggestion.id} suggestion={suggestion} />
+            ))}
+          </ul>
+        </section>
+      )}
+      {handled.length > 0 && (
+        <ul className={cn("m-0 flex list-none flex-col gap-0.5 p-0 text-label text-muted", pending.length > 0 && "mt-2")}>
+          {handled.map((s) => (
+            <li key={s.id} className="[overflow-wrap:anywhere]">
+              {s.status === "accepted" ? m.bg_suggestion_accepted({ title: s.title }) : m.bg_suggestion_dismissed({ title: s.title })}
+            </li>
           ))}
         </ul>
-      ) : (
-        <p className="m-0 mt-1 text-label text-muted">{m.bg_card_done()}</p>
       )}
-    </section>
+    </div>
   );
 }
 
-/** 整理记忆的回执：一行「合并 X、下放 Y、归档 Z」，「详情」逐份看对比，「撤销」恢复整理前那一版；之后又改过就报冲突。 */
+/** 整理记忆的回执：一行「新记 2 条 · 归档 1 条」（只写不是 0 的），「详情」逐份看对比，「撤销」恢复整理前那一版；之后又改过就报冲突。 */
 /** 整理记忆的回执与「改了身份说明」（用户在网页 / 终端改 SOUL.md）的回执：同一套看对比、撤销（恢复改前那版，之后又改过就报冲突、不动）。 */
 export function TidyReceiptView({ receipt }: { receipt: ReplyReceipt }) {
   const queryClient = useQueryClient();
@@ -86,8 +103,12 @@ export function TidyReceiptView({ receipt }: { receipt: ReplyReceipt }) {
   const parts: string[] = [];
   if (receipt.type === "soul") parts.push(m.rcpt_soul());
   else {
-    parts.push(m.bg_tidy_summary({ merged: receipt.merged, filed: receipt.filed, archived: receipt.archived }));
+    // 只写不是 0 的项；一项都没有（只去掉了几行之类）就说整理过了
     if (receipt.learned) parts.push(m.bg_tidy_learned({ count: receipt.learned }));
+    if (receipt.merged) parts.push(m.bg_tidy_merged({ count: receipt.merged }));
+    if (receipt.filed) parts.push(m.bg_tidy_filed({ count: receipt.filed }));
+    if (receipt.archived) parts.push(m.bg_tidy_archived({ count: receipt.archived }));
+    if (parts.length === 0) parts.push(m.bg_tidy_done());
   }
   return (
     <div className="mt-1 text-label text-muted">

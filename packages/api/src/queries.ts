@@ -28,7 +28,8 @@ import { subscribeSession, type StreamState } from "./sse";
 import type { SessionTree } from "./types";
 
 /** 主动看看的建议；给了 `agent` 只要这个 bot 的。 */
-export const fetchSuggestions = (agent?: string) => get<SuggestionListResponse>("/v1/suggestions", { agent });
+/** `all`：连已采纳 / 不用了的一起（对话里的建议卡要把处理过的留成一行）。 */
+export const fetchSuggestions = (agent?: string, all?: boolean) => get<SuggestionListResponse>("/v1/suggestions", { agent, all: all || undefined });
 export const fetchHealth = () => get<HealthResponse>("/healthz");
 /** 全部会话，一次取完（不带 `limit`）。 */
 export const fetchSessions = (all = false) =>
@@ -298,10 +299,10 @@ export function useSessionEvents(session: string) {
   };
 }
 
-export function useSuggestions(agent?: string) {
+export function useSuggestions(agent?: string, all?: boolean) {
   return useQuery({
-    queryKey: [...keys.suggestions, agent ?? ""],
-    queryFn: () => fetchSuggestions(agent),
+    queryKey: [...keys.suggestions, agent ?? "", all ? "all" : "pending"],
+    queryFn: () => fetchSuggestions(agent, all),
     refetchInterval: 30_000,
   });
 }

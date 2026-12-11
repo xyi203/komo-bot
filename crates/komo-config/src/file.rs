@@ -300,6 +300,7 @@ pub(super) struct ExecutionSection {
     pub script_timeout_max_secs: Option<u64>,
     pub worker_script_timeout_max_secs: Option<u64>,
     pub hidden_run_retention_days: Option<u32>,
+    pub worker_retention_days: Option<u32>,
 }
 
 impl ExecutionSection {
@@ -324,6 +325,9 @@ impl ExecutionSection {
             hidden_run_retention_days: self
                 .hidden_run_retention_days
                 .unwrap_or(base.hidden_run_retention_days),
+            worker_retention_days: self
+                .worker_retention_days
+                .unwrap_or(base.worker_retention_days),
         }
     }
 }

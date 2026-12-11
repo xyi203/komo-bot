@@ -397,6 +397,7 @@ C1 的原则是行为以本文为准、只搬不改、只修 bug；下面是有�
 >   - **归档** `POST /v1/sessions/{id}/archive`：逻辑删除，内容都在。还在跑（没跑完的 Run 或排着的输入）回 409，菜单在跑的行上直接给「停下并归档」，二次确认后带 `{"stop": true}` 先停再归档；直接归档碰上 409 也改弹这一问。主对话回 400。
 >   - **删除** `POST /v1/sessions/{id}/remove`：二次确认；立刻停下、逻辑删除并在会话记录上记 `removed`。删了的不进 `GET /v1/chats?archived=true`、`GET /v1/bots/{id}/archived-workers`、`/v1/tasks` 与 ⌘K，只有 `komo worker list --all`（状态「已删除」）看得到。网页不给 purge。
 >   - **取消归档** `POST /v1/sessions/{id}/restore`（同时清掉 `removed`）。
+>   - **到期自动归档**（2026-12-11）：已交回的 worker 不用手动收——最近一次交回或说话过了保留期，Gateway 每小时一扫替你归档（同上面的「归档」，进「已归档」，能取消归档）。保留期由派出时的 `komo worker start --keep` 定，没给就用 `[execution] worker_retention_days`（默认 3 天，0 = 不自动归档）。在跑的、在等你（受阻或有未答的介入）的、挂着监听的、从没交回过的不动；主对话与支线对话不归它管。见 §21。
 >   - **已归档组**：`ArchivedChats` 把 `GET /v1/chats?bot=&archived=true` 的对话和 `GET /v1/bots/{id}/archived-workers`（`useArchivedWorkers`，名下已归档的 worker，最多 50 条，不轮询）合成一组「已归档（n）」，默认折起。三个动作成功后失效 `bots` 与 `sessions` 两个前缀。
 >   - 归档或删除的正是当前这段：worker 回派它的对话，对话回 bot 主对话（顶栏菜单里没有派它的对话时回所属 bot）。
 >   - 命令行对应 `komo worker archive [--stop] / unarchive / delete`，对不是 worker 的会话报「是对话 / 是主对话 / 是定时会话，不是 worker」。
@@ -460,6 +461,8 @@ Gateway 侧新增（`crates/komo-gateway/src/http/bots.rs`、`service/bots.rs`�
 - **每轮回执**（`GET /v1/sessions/{id}/receipts`）：一轮里派出了 worker、建了定时，回复下面各出一行「派出 worker：…」「建了定时：… · 0 9 * * 1-5」。worker 交回后那一行原地变成交回卡（标题 + 结局 + 打开对话）；定时那行「详情」去定时页，「撤销」点两次删掉它。记忆的「记住 N 条 · 改 M 条」仍是 §11 那套（`memory-changes`）。
 
 **运行记录**：每次定时运行（含主动看看）的会话建成看不见的后台对话（会话行 `hidden` + `auto_delete`），`GET /v1/sessions` 不列；bot 面板多一个「运行记录」标签（`GET /v1/run-records?agent=&limit=`），按时间倒序列出，点开看过程，在跑的那行写「在跑」（陶土橙）。新建的到 `[execution] hidden_run_retention_days`（默认 14，0 = 不删）天后逻辑删除（每小时一扫，跳过还在跑的）；启动时把存量的主动看看与 watchdog 会话幂等迁成 `hidden`，不设 `auto_delete`，不自动删。
+
+**worker 到期归档**（2026-12-11，`service/durable/background/workers.rs` → `DurableCore::archive_expired_workers`）：worker 不是隐藏会话，留在侧栏与 `komo worker list` 里。任务清单上是「已交回」（`/v1/tasks` 的 `state = returned`：完成、没说做完、没有完成、被停下的都算）、没挂活着的监听的，最近一次交回（`lastRun.endedAt`）与最近一句话里晚的那个过了保留期，就走 `archive_session`（不带 `stop`）归档：逻辑删除、不记 `removed`，进 bot 下的「已归档」，能取消归档。保留期是派出时 `komo worker start --keep`（如 `2h`、`3d`，`never` = 不自动归档）记在 `komo.task` 的 `keepSecs`，没给就取 `[execution] worker_retention_days`（默认 3，热生效，0 = 不自动归档）。每小时一扫，扫完到归档之间又跑起来的被拒（`Busy`）、跳过。受阻（等你）、在跑、从没交回过的不动；交回之后又和它聊过，从聊的那时重新算。与上面「运行记录」的清理是两条：那条管隐藏的定时运行，按创建时刻算，逻辑删除；这条管 worker，按交回时刻算，归档。
 
 | 路由 | 作用 |
 |---|---|

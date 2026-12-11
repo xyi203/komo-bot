@@ -54,6 +54,9 @@ pub enum WorkerCommand {
         /// 在它自己的 git worktree 里干活（工作目录得是 git 仓库；分支 komo/…，不自动清理）。
         #[arg(long)]
         worktree: bool,
+        /// 交回后留多久再自动归档，例如 2h、3d；never = 不自动归档。省略按配置（默认 3 天）。
+        #[arg(long)]
+        keep: Option<String>,
         /// 同一条命令再派一个新的（默认重发同一条命令得到的是同一个 worker）。
         #[arg(long)]
         again: bool,
@@ -220,9 +223,11 @@ pub async fn worker(client: &KomoClient, command: WorkerCommand) -> Outcome {
             contract,
             item,
             worktree,
+            keep,
             again,
         } => {
             let who = Identity::require("komo worker start")?;
+            let keep_secs = keep.as_deref().map(keep_seconds).transpose()?;
             let prompt = read_prompt("worker start")?;
             let contract = read_contract(contract.as_ref())?;
             let effort = effort(effort_arg);
@@ -230,7 +235,7 @@ pub async fn worker(client: &KomoClient, command: WorkerCommand) -> Outcome {
                 &serde_json::json!({
                     "title": title, "prompt": prompt, "model": model,
                     "effort": effort, "fork": fork, "contract": contract,
-                    "item": item, "worktree": worktree,
+                    "item": item, "worktree": worktree, "keep": keep_secs,
                 }),
                 again,
             )?;
@@ -246,6 +251,7 @@ pub async fn worker(client: &KomoClient, command: WorkerCommand) -> Outcome {
                     contract,
                     item,
                     worktree,
+                    keep_secs,
                 })
                 .await
                 .map_err(|e| e.to_string())?;
@@ -687,6 +693,14 @@ fn seconds(raw: &str) -> Result<u64, String> {
     Ok(value * factor)
 }
 
+/// `--keep`：`never` = 0（不自动归档），其余同 [`seconds`]。
+fn keep_seconds(raw: &str) -> Result<u64, String> {
+    if raw.trim().eq_ignore_ascii_case("never") {
+        return Ok(0);
+    }
+    seconds(raw)
+}
+
 /// 备注 / 提示词：`--note`，没有就读 stdin（终端里不阻塞地等输入，当空）。
 fn note_or_stdin(note: Option<String>) -> Result<String, String> {
     if let Some(note) = note {
@@ -1083,6 +1097,14 @@ mod tests {
         assert_eq!(seconds("1d").unwrap(), 86_400);
         assert_eq!(seconds("15").unwrap(), 900);
         assert!(seconds("tomorrow").unwrap_err().contains("20m"));
+    }
+
+    #[test]
+    fn keep_reads_a_duration_or_never() {
+        assert_eq!(keep_seconds("3d").unwrap(), 3 * 86_400);
+        assert_eq!(keep_seconds("never").unwrap(), 0);
+        assert_eq!(keep_seconds("0").unwrap(), 0);
+        assert!(keep_seconds("forever").is_err());
     }
 
     #[test]

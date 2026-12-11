@@ -419,6 +419,10 @@ pub struct ExecutionConfig {
     /// 0 = 不删。只管新建时带 `auto_delete` 的；存量迁移成隐藏的不删。
     #[serde(default = "default_hidden_run_retention_days")]
     pub hidden_run_retention_days: u32,
+    /// 已交回的 worker 在侧栏与清单里留几天，到期自动归档（与网页「归档」同一条路，能取消归档）。从最近一次
+    /// 交回或说话算起；还在跑、在等你、挂着监听、从没交回过的不动。0 = 不自动归档。
+    #[serde(default = "default_worker_retention_days")]
+    pub worker_retention_days: u32,
 }
 
 impl ExecutionConfig {
@@ -485,6 +489,12 @@ fn default_hidden_run_retention_days() -> u32 {
     DEFAULT_HIDDEN_RUN_RETENTION_DAYS
 }
 
+pub const DEFAULT_WORKER_RETENTION_DAYS: u32 = 3;
+
+fn default_worker_retention_days() -> u32 {
+    DEFAULT_WORKER_RETENTION_DAYS
+}
+
 fn default_detach_after_secs() -> u64 {
     DEFAULT_DETACH_AFTER_SECS
 }
@@ -511,6 +521,7 @@ impl Default for ExecutionConfig {
             script_timeout_max_secs: DEFAULT_SCRIPT_TIMEOUT_MAX_SECS,
             worker_script_timeout_max_secs: DEFAULT_WORKER_SCRIPT_TIMEOUT_MAX_SECS,
             hidden_run_retention_days: DEFAULT_HIDDEN_RUN_RETENTION_DAYS,
+            worker_retention_days: DEFAULT_WORKER_RETENTION_DAYS,
         }
     }
 }

@@ -4,7 +4,7 @@ import { AskCard } from "@/features/goals/ask-card";
 import { m } from "@/paraglide/messages.js";
 
 /**
- * 主对话末尾的待处理卡片（docs/redesign-product.md §4.3）：bot 在事项里问你的问题（就地答复），主动看看留下的建议（采纳 / 不用了）。
+ * 主对话末尾的待处理卡片（docs/redesign-product.md §4.3）：bot 在事项里问你的问题（就地答复），主动看看、整理记忆留下的建议（采纳 / 不用了；标题不指名是谁提的）。
  * 都没有就什么也不画；答完、采纳或不用了之后接口不再返回，卡片自己消失。
  */
 export function PendingCards({ bot }: { bot: string }) {

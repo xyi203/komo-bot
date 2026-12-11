@@ -263,7 +263,12 @@ mod props {
             token in "[a-z0-9]{3,10}",
         ) {
             let text = format!("{before}Bearer {token}");
-            prop_assert!(!redact_secrets(&text).contains(&token), "{:?}", text);
+            // 看最后那个词被换掉，不看令牌还在不在：`are`、`ear` 这类令牌本来就是 `Bearer` 的一部分。
+            let redacted = redact_secrets(&text);
+            prop_assert!(
+                redacted.ends_with(&format!(" {REDACTED}")),
+                "{:?} → {:?}", text, redacted
+            );
         }
     }
 

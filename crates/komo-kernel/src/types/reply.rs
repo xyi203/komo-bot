@@ -106,7 +106,7 @@ pub enum ReplyReceipt {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ReplyCard {
-    /// 主动看看一次运行提的建议（一次最多一张卡，多条合在一张）。卡里只放 id：标题、为什么、状态现取
+    /// 主动看看、整理记忆一次运行提的建议（一次最多一张卡，多条合在一张；整理记忆有回执时挂在回执上）。卡里只放 id：标题、为什么、状态现取
     /// `GET /v1/suggestions?all=1`，采纳 / 忽略走 `/v1/suggestions/{id}/accept|dismiss`。
     Suggestions { bot: String, ids: Vec<String> },
 }

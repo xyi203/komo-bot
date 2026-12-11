@@ -30,21 +30,23 @@ export function ReplyView({
 }) {
   const { interventions } = useConversation();
   const open = intervention ? interventions.filter((item) => item.handle === intervention) : [];
-  // 回执：一行小字（来源 + 计数 + 详情 / 撤销），正文只给旧客户端与模型看
+  // 回执：一行小字（来源 + 计数 + 详情 / 撤销），正文只给旧客户端与模型看；整理记忆同一次提的建议挂在下面（一条消息）
   if (item?.reply === "receipt" && (item.receipt?.type === "tidy_up" || item.receipt?.type === "soul")) {
+    const card = item.card?.type === "suggestions" ? item.card : undefined;
     return (
-      <section className="mb-4">
+      <section className={card ? "mb-5" : "mb-4"}>
         {item.from && <ReplySource from={item.from} />}
         <TidyReceiptView receipt={item.receipt} />
+        {card && <SuggestionsCardView card={card} titled={!item.from} />}
       </section>
     );
   }
-  // 建议卡：来源一行，下面一张卡
+  // 建议卡：来源一行（写明是谁提的），下面一张卡
   if (item?.reply === "card" && item.card?.type === "suggestions") {
     return (
       <section className="mb-5">
         {item.from && <ReplySource from={item.from} />}
-        <SuggestionsCardView card={item.card} />
+        <SuggestionsCardView card={item.card} titled={!item.from} />
       </section>
     );
   }

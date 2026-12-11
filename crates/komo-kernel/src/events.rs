@@ -430,7 +430,7 @@ pub struct LineReply {
     /// `kind = receipt` 的内容。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receipt: Option<crate::types::reply::ReplyReceipt>,
-    /// `kind = card` 的内容。
+    /// `kind = card` 的内容；整理记忆的回执（`kind = receipt`）同一次提了建议时也挂在这里，一条消息画回执加建议。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card: Option<crate::types::reply::ReplyCard>,
 }

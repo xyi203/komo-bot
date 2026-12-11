@@ -1185,7 +1185,7 @@
   "chat_model_main_hint": "这个 bot 的模型；点开 bot 面板的设置去改",
   "chat_model_pick": "模型：{model}，点开换一个",
   "chat_pending_ask": "在等你回答 · {title}",
-  "chat_pending_suggestion": "主动看看的建议",
+  "chat_pending_suggestion": "待处理的建议",
   "hero_ask": "有什么要我做的？",
   "automation_group_other": "没归到 bot 的",
   "nav_chats_waiting": "对话（{count} 件在等你）",

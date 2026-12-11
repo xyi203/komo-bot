@@ -1191,7 +1191,7 @@
   "chat_model_main_hint": "This bot's model — change it in the bot panel's settings",
   "chat_model_pick": "Model: {model} — click to change",
   "chat_pending_ask": "Waiting on you · {title}",
-  "chat_pending_suggestion": "Suggestions from looking around",
+  "chat_pending_suggestion": "Pending suggestions",
   "hero_ask": "What can I do for you?",
   "automation_group_other": "Not tied to a bot",
   "nav_chats_waiting": "Chats ({count} waiting on you)",

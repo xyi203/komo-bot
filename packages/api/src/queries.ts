@@ -298,10 +298,18 @@ export function useSessionEvents(session: string) {
   };
 }
 
+const suggestions = (agent?: string) => ({ queryKey: [...keys.suggestions, agent ?? ""], queryFn: () => fetchSuggestions(agent) });
+
+/** 主对话一挂上就取：待处理卡片在正文末尾，等正文取完再取就晚了一个来回。 */
+export function prefetchSuggestions(queryClient: QueryClient, agent: string) {
+  void queryClient.prefetchQuery(suggestions(agent));
+}
+
 export function useSuggestions(agent?: string) {
   return useQuery({
-    queryKey: [...keys.suggestions, agent ?? ""],
-    queryFn: () => fetchSuggestions(agent),
+    ...suggestions(agent),
+    // 待处理卡片、建议卡、bot 面板各订一份，主对话还预取过：不设的话每挂一处都重取一次
+    staleTime: 5000,
     refetchInterval: 30_000,
   });
 }

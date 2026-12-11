@@ -41,6 +41,7 @@ use crate::http::error::{ApiFailure, ApiResult};
 use crate::service::durable::feed::{self, nested_view};
 use crate::service::durable::{DurableCore, SessionError};
 use crate::sse::{HEARTBEAT, already_sent, cursor_from, encode_frame, heartbeat};
+use crate::web::accepts_gzip;
 
 /// 一页最多多少条（`limit` 不给时）。
 const PAGE: usize = 500;
@@ -85,7 +86,8 @@ fn frame_of(event: Event) -> SseFrame {
 /// `?lean=true` 的一条事件：`tool.result` 去掉 `body`（完整的模型视图，一条最多 30 KiB；1 KiB 的
 /// `preview` 留着），只留 `body.result.calls`（codemode 子调用的展示视图，刷新后画子调用要它），
 /// `message.assistant` 的 `provider_blocks` 只留推理块（其余与 `text` /
-/// `tool_calls` 重复）。
+/// `tool_calls` 重复），推理块里也只留画得出来的 `type`、`summary`、`thinking`：`encrypted_content`、
+/// `signature` 是只回传给模型的密文，压不动，在长对话里占到整段历史的约六分之一。
 fn lean(event: &mut Event) {
     match &mut event.payload {
         EventPayload::ToolResult(result) => {
@@ -110,10 +112,55 @@ fn lean(event: &mut Event) {
                         Some("reasoning" | "thinking")
                     )
                 });
+                for block in blocks.iter_mut() {
+                    if let Value::Object(fields) = block {
+                        fields.retain(|key, _| {
+                            matches!(key.as_str(), "type" | "summary" | "thinking")
+                        });
+                    }
+                }
             }
         }
         _ => {}
     }
+}
+
+/// 一页 JSON 不小于这个才压：整段历史动辄几 MB（经 Tunnel / tailnet 都不压缩），小页省下的抵不过 CPU。
+const GZIP_MIN: usize = 16 * 1024;
+
+/// 一页 JSON；客户端接受 gzip 且够大就压了再给。压失败照原样给。
+async fn page_response(page: EventPage, gzip: bool) -> Response {
+    let Ok(body) = serde_json::to_vec(&page) else {
+        return Json(page).into_response();
+    };
+    let compressed = if gzip && body.len() >= GZIP_MIN {
+        let raw = body.clone();
+        tokio::task::spawn_blocking(move || {
+            use std::io::Write;
+            let mut encoder = flate2::write::GzEncoder::new(
+                Vec::with_capacity(raw.len() / 3),
+                flate2::Compression::fast(),
+            );
+            encoder.write_all(&raw).ok()?;
+            encoder.finish().ok()
+        })
+        .await
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
+    let mut builder = Response::builder()
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::VARY, "Accept-Encoding");
+    let body = match compressed {
+        Some(compressed) => {
+            builder = builder.header(header::CONTENT_ENCODING, "gzip");
+            compressed
+        }
+        None => body,
+    };
+    builder.body(Body::from(body)).expect("JSON 响应")
 }
 
 async fn stream(
@@ -150,13 +197,13 @@ async fn stream(
             events.iter_mut().for_each(lean);
         }
         let next = events.last().map_or(from, |event| event.seq);
-        return Ok(Json(EventPage {
+        let page = EventPage {
             session: SessionId::from_raw(id),
             events,
             next,
             more,
-        })
-        .into_response());
+        };
+        return Ok(page_response(page, accepts_gzip(&headers)).await);
     }
 
     // **先订阅再补读**：中间新推进来的帧才不会掉在两者之间。
@@ -304,7 +351,7 @@ mod tests {
     fn lean_keeps_only_the_reasoning_blocks_of_an_assistant_message() {
         let mut event = event(
             "message.assistant",
-            r#"{"round":3,"text":"答","provider_blocks":[{"type":"reasoning","summary":[{"text":"想"}]},{"type":"message","content":[{"text":"答"}]},{"type":"thinking","thinking":"想"},{"type":"function_call","arguments":"{}"}]}"#,
+            r#"{"round":3,"text":"答","provider_blocks":[{"type":"reasoning","id":"rs_1","summary":[{"text":"想"}],"encrypted_content":"gAAAA"},{"type":"message","content":[{"text":"答"}]},{"type":"thinking","thinking":"想","signature":"EqQB"},{"type":"function_call","arguments":"{}"}]}"#,
         );
         lean(&mut event);
         let EventPayload::MessageAssistant(message) = &event.payload else {
@@ -321,5 +368,71 @@ mod tests {
             .collect();
         assert_eq!(kinds, ["reasoning", "thinking"]);
         assert_eq!(message.text.as_deref(), Some("答"));
+        let blocks = message.provider_blocks.as_ref().unwrap();
+        assert_eq!(
+            blocks[0],
+            serde_json::json!({"type": "reasoning", "summary": [{"text": "想"}]})
+        );
+        assert_eq!(
+            blocks[1],
+            serde_json::json!({"type": "thinking", "thinking": "想"})
+        );
+    }
+
+    fn page_of(count: usize) -> EventPage {
+        let events: Vec<Event> = (0..count)
+            .map(|_| {
+                event(
+                    "message.user",
+                    r#"{"text":"一段不算短的话，重复很多次之后压缩效果明显"}"#,
+                )
+            })
+            .collect();
+        EventPage {
+            session: SessionId::from_raw("sess-1"),
+            next: Seq(1),
+            more: false,
+            events,
+        }
+    }
+
+    async fn body_of(response: Response) -> Vec<u8> {
+        axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec()
+    }
+
+    #[tokio::test]
+    async fn a_big_page_is_gzipped_when_the_client_accepts_it() {
+        let page = page_of(500);
+        let plain = serde_json::to_vec(&page).unwrap();
+        let response = page_response(page, true).await;
+        assert_eq!(response.headers()[header::CONTENT_ENCODING], "gzip");
+        let compressed = body_of(response).await;
+        assert!(
+            compressed.len() < plain.len() / 4,
+            "{} vs {}",
+            compressed.len(),
+            plain.len()
+        );
+        let mut decoded = Vec::new();
+        std::io::Read::read_to_end(
+            &mut flate2::read::GzDecoder::new(&compressed[..]),
+            &mut decoded,
+        )
+        .unwrap();
+        assert_eq!(decoded, plain);
+    }
+
+    #[tokio::test]
+    async fn a_small_page_or_a_client_without_gzip_gets_plain_json() {
+        for (page, gzip) in [(page_of(2), true), (page_of(500), false)] {
+            let plain = serde_json::to_vec(&page).unwrap();
+            let response = page_response(page, gzip).await;
+            assert!(response.headers().get(header::CONTENT_ENCODING).is_none());
+            assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+            assert_eq!(body_of(response).await, plain);
+        }
     }
 }

@@ -229,7 +229,7 @@ async fn resolve(dir: &Path, url_path: &str) -> Option<PathBuf> {
 }
 
 /// 请求接受 gzip 吗（`Accept-Encoding` 里有 `gzip` 且 q 不是 0）。
-fn accepts_gzip(headers: &HeaderMap) -> bool {
+pub(crate) fn accepts_gzip(headers: &HeaderMap) -> bool {
     headers
         .get_all(header::ACCEPT_ENCODING)
         .iter()

@@ -128,6 +128,8 @@ pub struct DeviceRequest {
 struct PendingLogin {
     nonce: String,
     verifier: String,
+    /// 发起时给提供方的回调地址；换令牌时要原样再给一次。
+    redirect_uri: String,
     purpose: Purpose,
     expires: Timestamp,
 }
@@ -239,10 +241,16 @@ impl AuthService {
             .is_some_and(|config| config.public_url.starts_with("https://"))
     }
 
-    /// 公开地址的源（`https://komo.example.com`），`Origin` 核对用。
-    pub fn public_origin(&self) -> Option<String> {
+    /// 所有公开地址的源（`https://komo.example.com`），`Origin` 核对用。
+    pub fn public_origins(&self) -> Vec<String> {
         self.oidc_config()
-            .map(|config| config.public_url.trim_end_matches('/').to_string())
+            .map(|config| {
+                config
+                    .public_urls()
+                    .map(|url| url.trim_end_matches('/').to_string())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// `Set-Cookie` 的值：会话 cookie。
@@ -332,7 +340,7 @@ impl AuthService {
                 .map_err(internal)?;
             if let Some(record) = found {
                 if !matches!(*method, Method::GET | Method::HEAD)
-                    && !same_origin(headers, self.public_origin().as_deref())
+                    && !same_origin(headers, &self.public_origins())
                 {
                     return Err(ApiFailure::new(
                         ErrorCode::Denied,
@@ -378,13 +386,21 @@ impl AuthService {
     // ------------------------------------------------------------ OIDC 登录
 
     /// 发起登录：记下 `state` / `nonce` / verifier，交回要跳去的提供方地址与 `state`。
-    pub async fn begin(&self, purpose: Purpose) -> Result<(String, String), AuthError> {
+    ///
+    /// 回调落在请求 `host` 对应的公开地址上（对不上就用主地址），这样登录 cookie 与会话 cookie
+    /// 都种在浏览器正在用的那个入口。
+    pub async fn begin(
+        &self,
+        purpose: Purpose,
+        host: Option<&str>,
+    ) -> Result<(String, String), AuthError> {
         let oidc = self.oidc.as_ref().ok_or(AuthError::NotConfigured)?;
         let state = random_token();
         let nonce = random_token();
         let verifier = random_token();
+        let redirect_uri = OidcConfig::callback_url(oidc.config().public_url_for_host(host));
         let url = oidc
-            .authorization_url(&state, &nonce, &s256_challenge(&verifier))
+            .authorization_url(&redirect_uri, &state, &nonce, &s256_challenge(&verifier))
             .await?;
         let now = self.now();
         insert_bounded(
@@ -393,6 +409,7 @@ impl AuthService {
             PendingLogin {
                 nonce,
                 verifier,
+                redirect_uri,
                 purpose,
                 expires: now + LOGIN_TTL,
             },
@@ -428,6 +445,7 @@ impl AuthService {
             .map(str::to_string);
         let claims = oidc
             .complete_login(
+                &pending.redirect_uri,
                 code,
                 &pending.verifier,
                 &pending.nonce,
@@ -1302,9 +1320,9 @@ mod tests {
         assert!(!f.auth.oidc_configured());
         assert!(f.auth.oidc_config().is_none());
         assert!(!f.auth.secure_cookies());
-        assert!(f.auth.public_origin().is_none());
+        assert!(f.auth.public_origins().is_empty());
         assert!(matches!(
-            f.auth.begin(Purpose::Web { next: "/".into() }).await,
+            f.auth.begin(Purpose::Web { next: "/".into() }, None).await,
             Err(AuthError::NotConfigured)
         ));
         assert!(matches!(

@@ -40,16 +40,23 @@ pub struct LoginQuery {
 }
 
 /// `GET /auth/login`
-pub async fn login(State(api): State<Api>, Query(query): Query<LoginQuery>) -> Response {
+pub async fn login(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    Query(query): Query<LoginQuery>,
+) -> Response {
     let purpose = Purpose::Web {
         next: safe_next(query.next.as_deref()),
     };
-    start(&api, purpose).await
+    start(&api, &headers, purpose).await
 }
 
-/// 发起 OIDC：记下临时状态，种绑定浏览器的 cookie，跳去提供方。
-async fn start(api: &Api, purpose: Purpose) -> Response {
-    match api.auth.begin(purpose).await {
+/// 发起 OIDC：记下临时状态，种绑定浏览器的 cookie，跳去提供方（回调落在请求进来的那个公开地址）。
+async fn start(api: &Api, headers: &HeaderMap, purpose: Purpose) -> Response {
+    let host = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok());
+    match api.auth.begin(purpose, host).await {
         Ok((url, state)) => {
             let mut response = redirect(&url);
             append_cookie(&mut response, &api.auth.login_cookie(&state));
@@ -139,7 +146,7 @@ fn device_redirect(
 pub async fn logout(State(api): State<Api>, headers: HeaderMap) -> ApiResult<Response> {
     // 有 cookie 就是浏览器在退：核对 Origin，免得别的站点替你退出（成本低，顺手挡）。
     if cookie_value(&headers, crate::auth::SESSION_COOKIE).is_some()
-        && !same_origin(&headers, api.auth.public_origin().as_deref())
+        && !same_origin(&headers, &api.auth.public_origins())
     {
         return Err(ApiFailure::new(
             ErrorCode::Denied,
@@ -243,7 +250,7 @@ pub async fn device_authorize(
     };
     match api.auth.web_identity(&headers).await {
         Ok(Some((subject, email))) => device_redirect(&api, request, &subject, email.as_deref()),
-        Ok(None) => start(&api, Purpose::Device(request)).await,
+        Ok(None) => start(&api, &headers, Purpose::Device(request)).await,
         Err(error) => error_page(&error),
     }
 }

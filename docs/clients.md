@@ -232,7 +232,7 @@ komo 照搬的：Host 校验（D6）、`public_url` / `trusted_hosts`（§5）�
 - 包管理器用 pnpm；Node 版本跟 Electron 内置的版本对齐。
 - Apple Developer 账号与签名证书（C2 前）。
 - ~~设备清单与令牌放在哪（C3 前）~~：已定，`aux.db` 的 `auth_sessions`（§9）。
-- 远程访问先用 Tailscale 还是 Cloudflare Tunnel + Access（C3 前；Tunnel 连的是本机地址，Gateway 不用改，Tailscale 要加监听配置）。
+- ~~远程访问先用 Tailscale 还是 Cloudflare Tunnel + Access（C3 前）~~：两个都用（2026-12-11）。Tunnel 域名是主地址；Tailscale 用 `tailscale serve` 挂 HTTPS 转到 Gateway，不加监听配置，登录靠 `extra_public_urls`（§9）。
 
 ## 9. 登录：OIDC、设备令牌、操作者怎么实测（2026-11-14）
 
@@ -274,8 +274,15 @@ komo 照搬的：Host 校验（D6）、`public_url` / `trusted_hosts`（§5）�
 issuer = "https://id.example.com"
 client_id = "<Pocket ID 给的 Client ID>"
 public_url = "https://komo.example.com"
+# extra_public_urls = ["https://komo.<tailnet>.ts.net:8443"]   # 可选：另外能登录的入口
 allowed_subjects = ["<你的 sub>"]      # 或 allowed_emails = ["me@example.com"]
 ```
+
+**多个入口**（2026-12-11）：同一台 Gateway 可以同时经隧道域名与 tailnet 地址访问。`public_url` 是主地址，
+Telegram 链接、推送 subject、MCP 授权回调只用它；`extra_public_urls` 列出其余入口。网页 / 设备登录按请求的
+`Host`（只比主机名）选回调地址，选中的地址记在这次登录的临时状态里，换令牌时原样再给；认不出的 `Host`
+（经隧道被改写成内网地址）用主地址。每个入口的 `<地址>/auth/callback` 都要在提供方登记；这些地址的主机都自动
+放进 Host 校验，它们的源也都算 `Origin` 同源。会话 cookie 不跨入口：每个入口各登录一次。
 
 `.env`（权限 600）：`KOMO_OIDC_CLIENT_SECRET=<Client Secret>`（公开客户端不用写）。变量名可用 `client_secret_env` 改。`[auth.oidc]` 是启动期键：改完 `komo gateway restart`。再跑 `komo config check`：不应再有 `auth.oidc` 的「未配置登录」警告，也不应有 error。公开地址的域名要能打到 Gateway（Cloudflare 隧道 / Tailscale 已有，`public_url` 的主机会自动放进 Host 校验）。
 

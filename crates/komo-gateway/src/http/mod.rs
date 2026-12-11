@@ -69,16 +69,19 @@ impl Api {
         } else {
             None
         };
-        // 公开地址的主机自动放行：它是操作者在 `[auth.oidc]` 里写的，回调就落在它上面。
+        // 公开地址的主机自动放行：它们是操作者在 `[auth.oidc]` 里写的，回调就落在它们上面。
         let mut trusted = snapshot.start_only.trusted_hosts.clone();
-        if let Some(oidc) = &snapshot.start_only.oidc
-            && let Ok(url) = reqwest::Url::parse(&oidc.public_url)
-            && let Some(host) = url.host_str()
-        {
-            trusted.push(match url.port() {
-                Some(port) => format!("{host}:{port}"),
-                None => host.to_string(),
-            });
+        if let Some(oidc) = &snapshot.start_only.oidc {
+            for url in oidc.public_urls() {
+                if let Ok(url) = reqwest::Url::parse(url)
+                    && let Some(host) = url.host_str()
+                {
+                    trusted.push(match url.port() {
+                        Some(port) => format!("{host}:{port}"),
+                        None => host.to_string(),
+                    });
+                }
+            }
         }
         let web = Arc::new(WebAuth::new(listen, &trusted, web_dir));
         let auth = Arc::new(AuthService::new(

@@ -38,6 +38,8 @@ pub struct Request {
     pub item: Option<String>,
     /// `--worktree` 建好的工作目录。
     pub workdir: Option<String>,
+    /// `--keep`：交回后留几秒再自动归档（0 = 不自动归档）。只有派出时用；追问时忽略。
+    pub keep_secs: Option<u64>,
 }
 
 /// 任务那条输入的正文：任务，带契约时后面补契约段。
@@ -223,6 +225,7 @@ pub(super) async fn spawn_in_tx(
         fork,
         item,
         workdir,
+        keep_secs,
         ..
     } = request;
     let now = tx.now();
@@ -314,6 +317,7 @@ pub(super) async fn spawn_in_tx(
         goals: item.into_iter().collect(),
         workdir,
         session: Some(task_session),
+        keep_secs,
     };
     if let Some(contract) = contract {
         doc.contracts.insert(first.to_string(), contract);

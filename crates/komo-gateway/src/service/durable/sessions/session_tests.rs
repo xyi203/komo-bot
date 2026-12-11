@@ -1460,6 +1460,7 @@ mod task_list {
             stopped: false,
             goals: Vec::new(),
             workdir: None,
+            keep_secs: None,
             session: None,
         };
         let root = record.root_conversation;
@@ -1779,6 +1780,162 @@ mod task_list {
         let again = core.archive_session(&task.id, false).await.unwrap();
         assert_eq!(again.lifecycle, SessionLifecycle::Deleted);
         assert!(again.cancelled.is_empty());
+    }
+
+    /// 到期自动归档只收「已交回」的 worker（完成的、没有完成的都算），从最近一次交回或说话算起；
+    /// 在跑的、受阻在等你的、从没交回过的、对话与主对话都不动。归档进「已归档」，能取消归档。
+    #[tokio::test]
+    async fn only_returned_workers_past_retention_are_archived() {
+        const DAY_MS: i64 = 86_400_000;
+        let permits = Arc::new(Semaphore::new(0));
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _) = open_at(
+            dir.path(),
+            Arc::new(Gate {
+                inner: FakeLlm::finisher("好"),
+                permits,
+            }),
+        )
+        .await;
+        let (home, _) = core.main_session("assistant").await.unwrap();
+        let done = dispatched(
+            &core,
+            &home,
+            "做完的",
+            Some(last_run("completed", Some("done"))),
+            false,
+        )
+        .await;
+        let failed = dispatched(
+            &core,
+            &home,
+            "没做完的",
+            Some(last_run("failed", None)),
+            false,
+        )
+        .await;
+        let blocked = dispatched(
+            &core,
+            &home,
+            "受阻的",
+            Some(last_run("completed", Some("blocked"))),
+            false,
+        )
+        .await;
+        let fresh = dispatched(&core, &home, "刚派出", None, false).await;
+        let running = dispatched(
+            &core,
+            &home,
+            "又跑起来的",
+            Some(last_run("completed", Some("done"))),
+            false,
+        )
+        .await;
+        core.submit_input(&running.id, InputRequest::new("接着做"))
+            .await
+            .unwrap();
+        let chat = plain(
+            &core,
+            NewSession::new("assistant")
+                .source(crate::service::durable::chats::WEB_SOURCE)
+                .title("支线"),
+        )
+        .await;
+
+        let mut first = i64::MAX;
+        for record in [&done, &failed] {
+            first = first.min(core.session(&record.id).await.unwrap().last_message_ms());
+        }
+        assert!(
+            core.archive_expired_workers(first + 3 * DAY_MS - 1, 3)
+                .await
+                .unwrap()
+                .is_empty(),
+            "最近一句话起没满保留期，不动"
+        );
+        let due = i64::MAX / 2;
+        assert!(
+            core.archive_expired_workers(due, 0)
+                .await
+                .unwrap()
+                .is_empty(),
+            "保留期 0 = 不自动归档"
+        );
+
+        let mut archived = core.archive_expired_workers(due, 3).await.unwrap();
+        archived.sort();
+        let mut expected = vec![done.id.clone(), failed.id.clone()];
+        expected.sort();
+        assert_eq!(archived, expected);
+
+        let everything = all(&core, true).await;
+        assert_eq!(row(&everything, &done).state, TaskState::Archived);
+        assert_eq!(row(&everything, &failed).state, TaskState::Archived);
+        assert_eq!(row(&everything, &blocked).state, TaskState::Waiting);
+        assert_eq!(row(&everything, &fresh).state, TaskState::Idle);
+        assert_eq!(row(&everything, &running).state, TaskState::Running);
+        for record in [&home, &chat, &blocked, &fresh, &running] {
+            assert_eq!(
+                core.session(&record.id).await.unwrap().lifecycle,
+                SessionLifecycle::Active
+            );
+        }
+        assert!(
+            !core.session(&done.id).await.unwrap().removed,
+            "是归档不是删除"
+        );
+        let back = core.restore_session(&done.id).await.unwrap();
+        assert_eq!(back.lifecycle, SessionLifecycle::Active);
+    }
+
+    /// 派出时的 `--keep`（`komo.task.keepSecs`）盖过配置的天数：给了 1 小时的过 1 小时就归档，
+    /// 给了 0 的永不自动归档；没给的照配置。配置为 0 也不挡住给了 `--keep` 的。
+    #[tokio::test]
+    async fn a_worker_keep_overrides_the_configured_retention() {
+        const HOUR_MS: i64 = 3_600_000;
+        let fixture = Fixture::new(FakeLlm::finisher("好")).await;
+        let core = &fixture.core;
+        let (home, _) = core.main_session("assistant").await.unwrap();
+        let done = || Some(last_run("completed", Some("done")));
+        let hourly = dispatched(core, &home, "留一小时", done(), false).await;
+        let forever = dispatched(core, &home, "一直留着", done(), false).await;
+        let default = dispatched(core, &home, "按配置", done(), false).await;
+        for (record, keep) in [(&hourly, 3_600), (&forever, 0)] {
+            let root = record.root_conversation;
+            let mut doc = komo_runtime::durable::harness::task_doc(&*core.storage, root)
+                .await
+                .unwrap()
+                .unwrap();
+            doc.keep_secs = Some(keep);
+            core.engine
+                .commit(move |tx| {
+                    let doc = doc.clone();
+                    Box::pin(async move { store_task_doc(tx, root, &doc).await })
+                })
+                .await
+                .unwrap();
+        }
+        let mut latest = 0;
+        for record in [&hourly, &forever, &default] {
+            latest = latest.max(core.session(&record.id).await.unwrap().last_message_ms());
+        }
+
+        assert_eq!(
+            core.archive_expired_workers(latest + HOUR_MS, 0)
+                .await
+                .unwrap(),
+            vec![hourly.id.clone()],
+            "给了 --keep 的照它，配置 0 只管没给的"
+        );
+        assert_eq!(
+            core.archive_expired_workers(i64::MAX / 2, 3).await.unwrap(),
+            vec![default.id.clone()],
+            "--keep never 的永不自动归档"
+        );
+        assert_eq!(
+            core.session(&forever.id).await.unwrap().lifecycle,
+            SessionLifecycle::Active
+        );
     }
 
     /// 取消归档：回到 `active`、回到默认清单；删除过的拿回来时 `removed` 一并清掉。

@@ -49,6 +49,7 @@ fn spawn_request(prompt: &str, title: &str) -> task::Request {
         fork: false,
         item: None,
         workdir: None,
+        keep_secs: None,
     }
 }
 

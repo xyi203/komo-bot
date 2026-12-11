@@ -16,7 +16,7 @@ description: komo 自己怎么用：item / worker / automation / monitor / memor
 |---|---|
 | 答应了一件有结果、会结束的事 | `komo item add`；推进用 `next`，等别人用 `wait`，做完 `done`，不做了 `drop` |
 | 需要用户拍板 | `komo item ask <事项ID> --question … --option …`（2–5 个选项，可标推荐）；答复会唤醒你，问完这一轮就结束 |
-| 活儿长、不需要这段对话的上下文 | `komo worker start`（prompt 从 stdin 读），派完这一轮就结束，做完会唤醒你；`send` 追加一句，`status` 看进度，`stop` 停 |
+| 活儿长、不需要这段对话的上下文 | `komo worker start`（prompt 从 stdin 读），派完这一轮就结束，做完会唤醒你；`send` 追加一句，`status` 看进度，`stop` 停。交回后默认留 3 天再自动归档，一次性的小活儿加 `--keep 2h`，结果要留着看的加 `--keep never` |
 | 到点或定时叫醒 | `komo automation create`：一次性 `--after` / `--at`，重复 `--every` / `--cron`；跟某个事项走加 `--item ID` |
 | 盯一条命令的输出 | `komo monitor start`：每打一行唤醒一次；`--on-exit` 只在退出时唤醒一次（超过脚本时限的长命令用它） |
 | 觉得以前聊过 | 先 `komo memory recall "一句话"`；要长期记住的用 `komo memory retain`；MEMORY.md 用 `add` / `replace` / `forget`，细节写主题文档 `komo memory write <主题>` |

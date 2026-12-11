@@ -16,6 +16,7 @@ pub mod memory;
 pub mod monitor_runner;
 pub mod tidy_up;
 pub mod watch;
+pub mod workers;
 
 use std::sync::Arc;
 
@@ -56,6 +57,8 @@ pub fn spawn(state: &Arc<GatewayState>, shutdown: &Shutdown) {
     crate::telegram::spawn(state, shutdown);
     // 看不见的后台会话：存量迁移一次，之后按保留期逻辑删除（`docs/redesign-product.md` §5）。
     hidden_runs::spawn(state, shutdown);
+    // 已交回的 worker 到期自动归档（`docs/web.md` §21）。
+    workers::spawn(state, shutdown);
 }
 
 /// 启动时收掉上一代留下的监听（`docs/monitor.md` §5）：先让编排钩子核对并终止遗留的进程组、

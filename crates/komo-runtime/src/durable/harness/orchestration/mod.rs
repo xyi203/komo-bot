@@ -261,6 +261,10 @@ pub struct TaskDoc {
     /// 附加字段：旧 document 没有，读成 `None`（评论就不带会话链接）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+    /// `komo worker start --keep`：交回后留几秒再自动归档（0 = 不自动归档）；没有就按
+    /// `[execution] worker_retention_days`（`docs/web.md` §21）。附加字段：旧 document 没有，读成 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_secs: Option<u64>,
 }
 
 /// 提交里读 `komo.task`（document 读，不是表读：排在表写之后也行）。

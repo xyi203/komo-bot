@@ -207,6 +207,48 @@ impl DurableCore {
             .collect())
     }
 
+    /// 到期自动归档已交回的 worker（`docs/web.md` §21）：派出的任务会话、此刻是「已交回」（不在跑、
+    /// 不在等你、没受阻）、没挂着活着的监听，最近一次交回或说话过了保留期的，走
+    /// [`archive_session`](Self::archive_session)（不带 `stop`，扫完到归档之间又跑起来的被拒、跳过）。
+    /// 保留期是派出时的 `--keep`（`komo.task.keepSecs`），没给就是 `default_days` 天；为 0 不归档。
+    /// 返回归档了的会话 id。
+    pub async fn archive_expired_workers(
+        &self,
+        now_ms: i64,
+        default_days: u32,
+    ) -> Result<Vec<String>, SessionError> {
+        let mut archived = Vec::new();
+        for task in self.task_page(false, None, None).await?.tasks {
+            if task.source != TaskSource::Dispatched
+                || task.state != TaskState::Returned
+                || task.monitors > 0
+            {
+                continue;
+            }
+            let record = self.session(task.session.as_str()).await?;
+            let keep_ms = match task_doc(&*self.storage, record.root_conversation)
+                .await?
+                .and_then(|doc| doc.keep_secs)
+            {
+                Some(secs) => i64::try_from(secs).unwrap_or(i64::MAX / 2_000) * 1_000,
+                None => i64::from(default_days) * DAY_MS,
+            };
+            if keep_ms == 0 {
+                continue;
+            }
+            let returned = task.ended_at.map_or(0, |at| at.as_millisecond());
+            if worker_archive_after(&record, returned, keep_ms) > now_ms {
+                continue;
+            }
+            match self.archive_session(&record.id, false).await {
+                Ok(_) => archived.push(record.id),
+                Err(SessionError::Busy(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(archived)
+    }
+
     async fn task_summary(
         &self,
         record: &SessionRecord,
@@ -306,5 +348,43 @@ impl DurableCore {
             // 逐个扫正文太贵：只有 bot 的 activity 给侧栏要预览时才补（`service/bots.rs`）。
             last_message: None,
         })
+    }
+}
+
+const DAY_MS: i64 = 86_400_000;
+
+/// 已交回的 worker 几时到期：最近一次交回（`returned_ms`）与最近一句话里晚的那个，再留 `keep_ms`。
+/// 交回之后用户又和它聊过，就从聊的那时重新算。
+pub(crate) fn worker_archive_after(record: &SessionRecord, returned_ms: i64, keep_ms: i64) -> i64 {
+    returned_ms
+        .max(record.last_message_ms())
+        .saturating_add(keep_ms)
+}
+
+#[cfg(test)]
+mod tests {
+    use komo_kernel::durable::ConversationId;
+
+    use super::*;
+
+    #[test]
+    fn a_worker_expires_days_after_its_last_return_or_message_whichever_is_later() {
+        let mut record = SessionRecord::new("s", ConversationId::new(1));
+        record.created_at = 1_000;
+        assert_eq!(
+            worker_archive_after(&record, 5_000, 3 * DAY_MS),
+            5_000 + 3 * DAY_MS
+        );
+        record.last_message_at = 9_000;
+        assert_eq!(
+            worker_archive_after(&record, 5_000, 3 * DAY_MS),
+            9_000 + 3 * DAY_MS,
+            "交回之后又聊过，从聊的那时算"
+        );
+        assert_eq!(
+            worker_archive_after(&record, 0, 3 * DAY_MS),
+            9_000 + 3 * DAY_MS,
+            "停下的没有交回时刻，按最近一句话"
+        );
     }
 }

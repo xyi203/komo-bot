@@ -159,6 +159,7 @@ token、上下文占用、工具调用这些 harness 看得见的东西一律显
 - 消息带种类：`receipt`（回执）、`card`（问题 / 确认 / 建议）、`routine_result`（定时结果），附来源。
 - 建议、定时结果投递进指定会话。
 - 后台运行的会话带 `hidden` 标记与保留期。
+- 已交回的 worker 到期自动归档（2026-12-11 已做：派出时 `komo worker start --keep` 定保留期，没给用 `[execution] worker_retention_days`，默认 3 天，从最近一次交回或说话算起；见 `docs/web.md` §21）。
 - 用量聚合接口：按 bot、会话、天汇总 token 与缓存命中。
 - 给 bot 新建对话（现在一个 bot 只有主会话；未核实现有接口能否直接建）。（2026-12-10 已做：`POST /v1/sessions` 带 `bot`、`GET /v1/chats?bot=`，改名与归档复用会话的 name / delete / restore；见 `docs/web.md` §20。）
 

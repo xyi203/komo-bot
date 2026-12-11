@@ -315,6 +315,7 @@ pub(super) async fn worker_start(
                 workdir: worktree
                     .as_ref()
                     .map(|(path, _)| path.to_string_lossy().into_owned()),
+                keep_secs: request.keep_secs,
             },
             request.request_key.as_str().to_owned(),
         )
@@ -391,6 +392,7 @@ pub(super) async fn worker_send(
                 fork: false,
                 item,
                 workdir: None,
+                keep_secs: None,
             },
             request.request_key.as_str().to_owned(),
         )

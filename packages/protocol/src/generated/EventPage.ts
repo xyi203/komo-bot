@@ -2,4 +2,13 @@
 import type { Seq } from "./Seq";
 import type { SessionId } from "./SessionId";
 
-export type EventPage = { session: SessionId, events: Array<import('./WireEvent').WireEvent>, next: Seq, more: boolean, };
+export type EventPage = { session: SessionId, events: Array<import('./WireEvent').WireEvent>, next: Seq, more: boolean, 
+/**
+ * 只有 `last` 请求才有：这一页之前还有没有更早的事件。
+ */
+older?: boolean, 
+/**
+ * 只有 `last` 请求、且更早的事件里有估算成本时才有：那部分 `message.assistant` 的
+ * `cost_usd` 之和（网页的"已花"是整段的和，不能只算取到的那一截）。
+ */
+older_cost_usd?: number, };

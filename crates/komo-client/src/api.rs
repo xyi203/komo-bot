@@ -1469,6 +1469,8 @@ mod wire_tests {
                     from: Seq(7),
                     limit: Some(500),
                     lean: None,
+                    last: None,
+                    before: None,
                 },
             )
             .await

@@ -16,7 +16,7 @@
 //! 补读之后再跟一帧还在跑的那些的 `nested_calls` 快照（[`nested_view::snapshot`]），重连时的画面与
 //! 一直连着的一样。
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::convert::Infallible;
 use std::sync::Arc;
 
@@ -32,7 +32,7 @@ use komo_kernel::durable::Storage;
 use komo_kernel::events::{Event, EventPayload};
 use komo_kernel::protocol::http::{ErrorCode, EventPage, EventQuery};
 use komo_kernel::protocol::sse::{SseEvent, SseFrame};
-use komo_kernel::types::ids::{Seq, SessionId};
+use komo_kernel::types::ids::{RunId, Seq, SessionId};
 use komo_kernel::types::refs::ToolResultBody;
 use serde_json::Value;
 
@@ -125,6 +125,50 @@ fn lean(event: &mut Event) {
     }
 }
 
+/// `?last=` 的一页。
+struct Tail {
+    events: Vec<Event>,
+    /// 窗口之前还有事件。
+    older: bool,
+    /// 窗口之前那些 `message.assistant` 的 `cost_usd` 之和；一条都没有就是 `None`。
+    older_cost_usd: Option<f64>,
+}
+
+/// 按 seq 排好的整段事件里，`before` 之前（不给就是到最后）最新的 `last` 条；再往前补到窗口里每条 Run 的
+/// 第一条事件（补进来的又可能碰到更早开始的 Run，补到不再变），一轮不切开，fold 出来的每一轮都是完整的。
+fn tail(mut events: Vec<Event>, before: Option<Seq>, last: usize) -> Tail {
+    let end = before.map_or(events.len(), |before| {
+        events.partition_point(|event| event.seq < before)
+    });
+    events.truncate(end);
+    let mut start = end.saturating_sub(last.max(1));
+    loop {
+        let runs: HashSet<&RunId> = events[start..]
+            .iter()
+            .filter_map(|event| event.run.as_ref())
+            .collect();
+        let first = events[..start]
+            .iter()
+            .position(|event| event.run.as_ref().is_some_and(|run| runs.contains(run)));
+        match first {
+            Some(first) => start = first,
+            None => break,
+        }
+    }
+    let costs: Vec<f64> = events[..start]
+        .iter()
+        .filter_map(|event| match &event.payload {
+            EventPayload::MessageAssistant(message) => message.cost_usd,
+            _ => None,
+        })
+        .collect();
+    Tail {
+        older: start > 0,
+        older_cost_usd: (!costs.is_empty()).then(|| costs.iter().sum()),
+        events: events.split_off(start),
+    }
+}
+
 /// 一页 JSON 不小于这个才压：整段历史动辄几 MB（经 Tunnel / tailnet 都不压缩），小页省下的抵不过 CPU。
 const GZIP_MIN: usize = 16 * 1024;
 
@@ -183,6 +227,30 @@ async fn stream(
         query.from,
     );
 
+    if !wants_stream && let Some(last) = query.last {
+        let all = feed::backfill_recent(core, Some(&sessions_dir), &id, Seq(0))
+            .await
+            .map_err(failure)?;
+        let Tail {
+            mut events,
+            older,
+            older_cost_usd,
+        } = tail(all, query.before, last as usize);
+        if query.lean == Some(true) {
+            events.iter_mut().for_each(lean);
+        }
+        let next = events.last().map_or(Seq(0), |event| event.seq);
+        let page = EventPage {
+            session: SessionId::from_raw(id),
+            events,
+            next,
+            more: false,
+            older: Some(older),
+            older_cost_usd,
+        };
+        return Ok(page_response(page, accepts_gzip(&headers)).await);
+    }
+
     if !wants_stream {
         let limit = query
             .limit
@@ -202,6 +270,8 @@ async fn stream(
             events,
             next,
             more,
+            older: None,
+            older_cost_usd: None,
         };
         return Ok(page_response(page, accepts_gzip(&headers)).await);
     }
@@ -379,6 +449,79 @@ mod tests {
         );
     }
 
+    /// `(seq, run)` 一串用户消息；`run` 为空就是不挂 Run 的。
+    fn history(rows: &[(u64, &str)]) -> Vec<Event> {
+        rows.iter()
+            .map(|(seq, run)| {
+                let run = if run.is_empty() {
+                    String::new()
+                } else {
+                    format!(r#""run_id":"{run}","#)
+                };
+                Event::from_line(&format!(
+                    r#"{{"v":1,"seq":{seq},"event_id":"evt-{seq}","session_id":"sess-1",{run}"at":"2026-09-15T08:00:02Z","type":"message.user","data":{{"text":"话"}}}}"#
+                ))
+                .unwrap()
+            })
+            .collect()
+    }
+
+    fn seqs(tail: &Tail) -> Vec<u64> {
+        tail.events.iter().map(|event| event.seq.0).collect()
+    }
+
+    #[test]
+    fn the_tail_starts_at_the_first_event_of_every_run_it_touches() {
+        let events = history(&[
+            (1, "r1"),
+            (2, "r1"),
+            (3, "r1"),
+            (4, "r2"),
+            (5, "r2"),
+            (6, "r2"),
+        ]);
+        let window = tail(events, None, 2);
+        assert_eq!(seqs(&window), [4, 5, 6]);
+        assert!(window.older);
+        assert_eq!(window.older_cost_usd, None);
+    }
+
+    #[test]
+    fn an_interleaved_run_pulls_the_tail_back_to_its_own_start() {
+        // r2 排队时 r1 还在跑，r1 的收尾落在 r2 中间：补到 r2 的开头又碰到 r1，再补到 r1 的开头
+        let events = history(&[(1, "r1"), (2, "r1"), (3, "r2"), (4, "r1"), (5, "r2")]);
+        let window = tail(events, None, 1);
+        assert_eq!(seqs(&window), [1, 2, 3, 4, 5]);
+        assert!(!window.older);
+    }
+
+    #[test]
+    fn before_takes_the_newest_events_older_than_the_cursor() {
+        let events = history(&[(1, "r1"), (2, "r1"), (3, ""), (4, "r2"), (5, "r2")]);
+        let window = tail(events, Some(Seq(4)), 1);
+        assert_eq!(seqs(&window), [3]);
+        assert!(window.older);
+        let events = history(&[(1, "r1"), (2, "r1"), (3, ""), (4, "r2")]);
+        let window = tail(events, Some(Seq(3)), 5);
+        assert_eq!(seqs(&window), [1, 2]);
+        assert!(!window.older);
+    }
+
+    #[test]
+    fn the_cost_of_the_events_before_the_tail_is_summed() {
+        let mut events = history(&[(3, "r2"), (4, "r2")]);
+        let costs = [(1, 0.25), (2, 0.5)].map(|(seq, cost)| {
+            Event::from_line(&format!(
+                r#"{{"v":1,"seq":{seq},"event_id":"evt-{seq}","session_id":"sess-1","run_id":"r1","at":"2026-09-15T08:00:02Z","type":"message.assistant","data":{{"round":1,"text":"答","cost_usd":{cost}}}}}"#
+            ))
+            .unwrap()
+        });
+        events.splice(0..0, costs);
+        let window = tail(events, None, 2);
+        assert_eq!(seqs(&window), [3, 4]);
+        assert_eq!(window.older_cost_usd, Some(0.75));
+    }
+
     fn page_of(count: usize) -> EventPage {
         let events: Vec<Event> = (0..count)
             .map(|_| {
@@ -392,6 +535,8 @@ mod tests {
             session: SessionId::from_raw("sess-1"),
             next: Seq(1),
             more: false,
+            older: None,
+            older_cost_usd: None,
             events,
         }
     }

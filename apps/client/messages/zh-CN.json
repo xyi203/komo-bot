@@ -669,6 +669,8 @@
   "thread_empty_hint": "在这里聊的话题不会混进主对话。",
   "thread_empty_hint_home": "有想做的事，直接说。",
   "thread_empty_home": "这里是你和 Komo 的主对话。",
+  "thread_older_loading": "正在取更早的对话…",
+  "thread_older_error": "更早的对话没取到：{message}",
   "tool_bash": "运行命令",
   "tool_codemode": "代码",
   "tool_edit": "编辑",

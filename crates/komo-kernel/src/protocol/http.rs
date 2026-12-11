@@ -779,6 +779,14 @@ pub struct EventQuery {
     /// 给只画对话的客户端省流量；不带就是完整事件。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lean: Option<bool>,
+    /// 只对 JSON 生效，从尾部往前取：最新的 `last` 条（给了 `before` 就是 `seq < before` 里最新的），
+    /// 再往前补到窗口里每条 Run 的第一条事件，一轮不切开。给了它 `from` 与 `limit` 不看；
+    /// 回的页带 `older`。网页的对话先取尾部，往上滚再按 `before` 取更早的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<u32>,
+    /// 与 `last` 一起用：只取这个 seq 之前的（不含）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<Seq>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -790,6 +798,15 @@ pub struct EventPage {
     pub next: Seq,
     #[serde(default)]
     pub more: bool,
+    /// 只有 `last` 请求才有：这一页之前还有没有更早的事件。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub older: Option<bool>,
+    /// 只有 `last` 请求、且更早的事件里有估算成本时才有：那部分 `message.assistant` 的
+    /// `cost_usd` 之和（网页的"已花"是整段的和，不能只算取到的那一截）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub older_cost_usd: Option<f64>,
 }
 
 // ---- POST /v1/sessions/{id}/runs ----

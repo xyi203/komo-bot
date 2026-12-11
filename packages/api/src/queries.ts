@@ -10,9 +10,10 @@ import type {
   WireEvent,
 } from "@komo/protocol";
 import { useInfiniteQuery, useQuery, useQueryClient, type InfiniteData, type QueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   fetchEventPage,
+  fetchEventTail,
   fetchInterventions,
   fetchModels,
   fetchRunChanges,
@@ -175,24 +176,37 @@ async function mergeRunChanges(queryClient: QueryClient, session: string, run: s
 
 export type EventsStatus = "loading" | "ready" | "error";
 
+/** 正文缓存：取到的那一截事件；`older` 是前面还有没取的，`olderCost` 是没取的那部分的已花（美元）。 */
+interface SessionEventsData {
+  events: WireEvent[];
+  next: number;
+  older: boolean;
+  olderCost?: number;
+}
+
 /**
- * 一个会话的正文：先按页补读 `GET /v1/sessions/{id}/events`，再从 `next` 接 SSE 直播；
- * 到达的事件按 seq 去重后写进同一份 Query 缓存，界面从事件 fold 出正文（刷新即重建）。
+ * 一个会话的正文：先取尾部一页（`GET /v1/sessions/{id}/events?last=`，最近二十来轮），再从 `next` 接 SSE 直播；
+ * 更早的由 `loadOlder` 按 `before` 往前一页页补（对话页往上滚到顶时调）。到达的事件按 seq 去重后写进同一份
+ * Query 缓存，界面从事件 fold 出正文（刷新即重建）。
  */
 export function useSessionEvents(session: string) {
   const queryClient = useQueryClient();
   const key = keys.session(session).events;
   const query = useQuery({
     queryKey: key,
-    queryFn: async ({ signal }) => {
-      const events: WireEvent[] = [];
-      let from = 0;
-      for (;;) {
+    queryFn: async ({ signal }): Promise<SessionEventsData> => {
+      const tail = await fetchEventTail(session, undefined, signal);
+      if (tail.older !== undefined) return { events: tail.events, next: tail.next, older: tail.older, olderCost: tail.older_cost_usd };
+      // 老 Gateway 不认 `last`：回的是从头的第一页，照旧往后翻完
+      const events: WireEvent[] = [...tail.events];
+      let { next: from, more } = tail;
+      while (more) {
         const page = await fetchEventPage(session, from, signal);
         events.push(...page.events);
         from = page.next;
-        if (!page.more) return { events, next: from };
+        more = page.more;
       }
+      return { events, next: from, older: false };
     },
     // 离开再回来要重新补读：缓存里的事件在不看它的时候没有人在追加。
     gcTime: 0,
@@ -228,11 +242,11 @@ export function useSessionEvents(session: string) {
       onFrame: (frame) => {
         if (frame.event === "event") {
           const event = frame.data;
-          queryClient.setQueryData<{ events: WireEvent[]; next: number }>(key, (previous) => {
+          queryClient.setQueryData<SessionEventsData>(key, (previous) => {
             if (!previous) return previous;
             const last = previous.events[previous.events.length - 1];
             if (last && event.seq <= last.seq) return previous;
-            return { events: [...previous.events, event], next: event.seq };
+            return { ...previous, events: [...previous.events, event], next: event.seq };
           });
           if (event.type === "message.assistant" || TERMINAL.test(event.type)) setDelta(null);
           if (event.type === "tool.result") {
@@ -286,9 +300,45 @@ export function useSessionEvents(session: string) {
     }
   }, [session]);
 
+  // 往前补一页：`beforeApply` 在写进缓存前同步调一次（对话页在这时记下滚动位置，补完后原地不动）
+  const [older, setOlder] = useState<{ loading: boolean; error: unknown }>({ loading: false, error: null });
+  const loadingOlder = useRef(false);
+  const loadOlder = useCallback(
+    async (beforeApply?: () => void) => {
+      const key = keys.session(session).events;
+      const before = queryClient.getQueryData<SessionEventsData>(key);
+      const first = before?.events[0]?.seq;
+      if (!before?.older || first === undefined || loadingOlder.current) return;
+      loadingOlder.current = true;
+      setOlder({ loading: true, error: null });
+      try {
+        const page = await fetchEventTail(session, first);
+        beforeApply?.();
+        queryClient.setQueryData<SessionEventsData>(key, (previous) =>
+          previous && previous.events[0]?.seq === first
+            ? { ...previous, events: [...page.events, ...previous.events], older: !!page.older, olderCost: page.older_cost_usd }
+            : previous,
+        );
+        setOlder({ loading: false, error: null });
+      } catch (error) {
+        setOlder({ loading: false, error });
+      } finally {
+        loadingOlder.current = false;
+      }
+    },
+    [session, queryClient],
+  );
+
   const status: EventsStatus = query.isError ? "error" : query.isSuccess ? "ready" : "loading";
   return {
     events: query.data?.events,
+    /** 前面还有更早的没取。 */
+    hasOlder: !!query.data?.older,
+    /** 没取的那部分已花（美元）；没有或未定价为 `undefined`。 */
+    olderCost: query.data?.olderCost,
+    olderLoading: older.loading,
+    olderError: older.error,
+    loadOlder,
     status,
     error: query.error,
     delta,

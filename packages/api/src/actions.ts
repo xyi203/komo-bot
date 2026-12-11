@@ -21,9 +21,14 @@ import type { SessionSearchHit, SessionTree } from "./types";
 // 读
 export const fetchModels = () => get<ModelsResponse>("/v1/models");
 export const fetchInterventions = () => get<InterventionListResponse>("/v1/interventions");
-// 正文要整段历史，页取大：每多一页就多一个串行往返（经 Tunnel 一次约 0.5 s），而 Gateway 每页都把 `from` 之后的全读一遍再截断。
+// 老 Gateway（不认 `last`）的退路：从头往后翻完，页取大，每多一页就多一个串行往返（经 Tunnel 一次约 0.5 s）。
 export const fetchEventPage = (session: string, from: number, signal?: AbortSignal) =>
   get<EventPage>(`/v1/sessions/${enc(session)}/events`, { from, limit: 10_000, lean: true }, signal);
+/** 尾部一页约多少条事件（Gateway 往前补到每轮的开头，实际会多一些）：长主对话约二十轮。 */
+export const EVENT_TAIL = 300;
+/** 正文的尾部一页（`?last=`）：最新的若干条，一轮不切开；给了 `before` 就是它之前的。回的页带 `older`。 */
+export const fetchEventTail = (session: string, before?: number, signal?: AbortSignal) =>
+  get<EventPage>(`/v1/sessions/${enc(session)}/events`, { last: EVENT_TAIL, before, lean: true }, signal);
 export const fetchTree = (session: string) => get<SessionTree>(`/v1/sessions/${enc(session)}/tree`);
 export const fetchSessionChanges = (session: string) => get<SessionChanges>(`/v1/sessions/${enc(session)}/changes`);
 export const fetchRunChanges = (run: string) => get<RunChanges>(`/v1/runs/${enc(run)}/changes`);

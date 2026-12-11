@@ -14,7 +14,7 @@ import {
 import type { BotRow, InterventionSummary, RunChanges, RunMemoryChanges } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Icon } from "@/components/icon";
 import { IconButton } from "@/components/ui/icon-button";
 import { BotHeader } from "@/features/bots/bot-header";
@@ -60,7 +60,7 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   const main = !!bot;
   const sessions = useSessions(true);
   const pendingInterventions = useInterventions();
-  const { events, status, error, delta, nestedCalls, stream, reload } = useSessionEvents(sessionId);
+  const { events, hasOlder, olderCost, olderLoading, olderError, loadOlder, status, error, delta, nestedCalls, stream, reload } = useSessionEvents(sessionId);
   const models = useModels();
   const changesQuery = useSessionChanges(sessionId);
   const memoryQuery = useMemoryChanges(sessionId);
@@ -109,8 +109,9 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   const back = worker && home ? { session: homeBotRow ? undefined : home, bot: homeBotRow?.id, label: homeLabel } : undefined;
   const spentUsd = useMemo(() => {
     if (!events?.length) return summary?.cost?.run_usd;
-    let total = 0;
-    let any = false;
+    // 只取了尾部时，前面没取的那部分由 Gateway 算好给（`older_cost_usd`）
+    let total = olderCost ?? 0;
+    let any = olderCost !== undefined;
     for (const ev of events) {
       const data = ev.data as { cost_usd?: unknown } | undefined;
       if (data && typeof data.cost_usd === "number" && Number.isFinite(data.cost_usd)) {
@@ -119,7 +120,7 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
       }
     }
     return any ? total : summary?.cost?.run_usd;
-  }, [events, summary?.cost?.run_usd]);
+  }, [events, olderCost, summary?.cost?.run_usd]);
   // 连接状态给图标栏看；名字给浏览器标签
   useEffect(() => {
     setStreamStatus(stream);
@@ -207,10 +208,23 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   const scroller = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
   const opened = useRef(false);
+  // 往上补了更早的一截：补之前记下离底部多远，补完按它放回去，眼前这一屏原地不动
+  const keepFromBottom = useRef<number | null>(null);
+  const showOlder = useCallback(
+    () =>
+      void loadOlder(() => {
+        const el = scroller.current;
+        if (el) keepFromBottom.current = el.scrollHeight - el.scrollTop;
+      }),
+    [loadOlder],
+  );
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el || !view) return;
-    if (!opened.current || atBottom.current) {
+    if (keepFromBottom.current !== null) {
+      el.scrollTop = el.scrollHeight - keepFromBottom.current;
+      keepFromBottom.current = null;
+    } else if (!opened.current || atBottom.current) {
       el.scrollTop = el.scrollHeight;
       opened.current = true;
     }
@@ -347,6 +361,7 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
         ) : (
           view && (
             <>
+              {hasOlder && <OlderHistory scroller={scroller} loading={olderLoading} error={olderError} onLoad={showOlder} />}
               <Thread view={view} delta={delta} pending={pending} kids={kids} isHome={main} busy={busy} onRetry={retry} />
               {main && panelBot && <PendingCards bot={panelBot.id} />}
             </>
@@ -357,3 +372,34 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   );
 }
 
+/**
+ * 正文只取了尾部时顶上的一行：滚到离它一屏以内就往前补一页（`useSessionEvents` 的 `loadOlder`），
+ * 补完它还在顶上就接着补；没取到写原因与重试。
+ */
+function OlderHistory({ scroller, loading, error, onLoad }: { scroller: RefObject<HTMLDivElement | null>; loading: boolean; error: unknown; onLoad: () => void }) {
+  const row = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = row.current;
+    if (!el || loading || error) return;
+    const observer = new IntersectionObserver((entries) => entries.some((entry) => entry.isIntersecting) && onLoad(), {
+      root: scroller.current,
+      rootMargin: "100% 0px 0px 0px",
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [scroller, loading, error, onLoad]);
+  return (
+    <div ref={row} className="pt-4 pb-2 text-center text-small text-faint">
+      {error ? (
+        <>
+          {m.thread_older_error({ message: errorText(error) })} ·{" "}
+          <button type="button" className="cursor-pointer font-medium text-text underline underline-offset-3" onClick={onLoad}>
+            {m.retry()}
+          </button>
+        </>
+      ) : (
+        m.thread_older_loading()
+      )}
+    </div>
+  );
+}

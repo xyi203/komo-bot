@@ -675,6 +675,8 @@
   "thread_empty_hint": "What you talk about here stays out of the main chat.",
   "thread_empty_hint_home": "Tell it what you'd like done.",
   "thread_empty_home": "This is your main chat with Komo.",
+  "thread_older_loading": "Loading earlier messages…",
+  "thread_older_error": "Couldn't load earlier messages: {message}",
   "tool_bash": "Run command",
   "tool_codemode": "Code",
   "tool_edit": "Edit",

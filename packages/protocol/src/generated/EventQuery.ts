@@ -11,4 +11,14 @@ from: Seq, limit?: number | null,
  * `provider_blocks` 只留推理块，且只留 `type`、`summary`、`thinking`（没有密文与签名）。
  * 给只画对话的客户端省流量；不带就是完整事件。
  */
-lean?: boolean | null, };
+lean?: boolean | null, 
+/**
+ * 只对 JSON 生效，从尾部往前取：最新的 `last` 条（给了 `before` 就是 `seq < before` 里最新的），
+ * 再往前补到窗口里每条 Run 的第一条事件，一轮不切开。给了它 `from` 与 `limit` 不看；
+ * 回的页带 `older`。网页的对话先取尾部，往上滚再按 `before` 取更早的。
+ */
+last?: number | null, 
+/**
+ * 与 `last` 一起用：只取这个 seq 之前的（不含）。
+ */
+before?: Seq | null, };

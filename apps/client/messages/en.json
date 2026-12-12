@@ -586,6 +586,8 @@
   "nav_goals": "Goals",
   "nav_label": "Navigation",
   "nav_search": "Search",
+  "nav_sidebar_hide": "Hide sidebar",
+  "nav_sidebar_show": "Show sidebar",
   "nav_settings": "Settings",
   "palette_empty_blank": "Nothing here yet.",
   "palette_empty_none": "No results for \"{query}\"",

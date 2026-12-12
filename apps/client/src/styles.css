@@ -131,6 +131,21 @@
 [data-desktop="darwin"] :is(.rail-logo, .chats-header) {
   margin-top: 36px;
 }
+/* 侧栏收起后（app-shell 的 `.sidebar-collapsed`）：展开按钮落在主区卡片的左上角、和顶栏同一行，
+   对话顶栏与页头按 --shell-left 让开它；桌面壳里再让开红绿灯。 */
+.sidebar-expand {
+  top: 20px;
+  left: 20px;
+}
+.sidebar-collapsed {
+  --shell-left: 36px;
+}
+[data-desktop="darwin"] .sidebar-expand {
+  left: 84px;
+}
+[data-desktop="darwin"] .sidebar-collapsed {
+  --shell-left: 112px;
+}
 
 /* ---------- 动效与正文 ---------- */
 @theme {

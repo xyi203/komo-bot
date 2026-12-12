@@ -580,6 +580,8 @@
   "nav_goals": "目标",
   "nav_label": "导航",
   "nav_search": "搜索",
+  "nav_sidebar_hide": "收起侧栏",
+  "nav_sidebar_show": "展开侧栏",
   "nav_settings": "设置",
   "palette_empty_blank": "这里还没有东西。",
   "palette_empty_none": "没有找到「{query}」",

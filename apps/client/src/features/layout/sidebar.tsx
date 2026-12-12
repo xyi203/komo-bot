@@ -12,6 +12,7 @@ import { needsOwner, statusLabel } from "@/features/bots/model";
 import { openPalette } from "@/features/palette/store";
 import { openSettings, useSettingsState } from "@/features/settings/store";
 import { formatChatTime } from "@/lib/format";
+import { readStored, writeStored } from "@/lib/storage";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { ArchivedChats, NewChatRow, SideChatRows, useNewChat, useSideChats } from "./bot-chat-list";
@@ -36,8 +37,11 @@ export function visibleWorkers(workers: readonly TaskSummary[]): TaskSummary[] {
  * 侧栏（宽屏，260 宽；docs/redesign-product.md §4.1）：标志、搜索（⌘K）、bot 与对话树，最底下定时总表与设置。
  * 只有一个 bot 时不画 bot 这一层，直接平铺它的对话与 worker；多个 bot 时一行一个 bot，点小箭头展开。
  */
-/** 左侧栏；`full` 是手机上「对话」标签铺满一屏的样子：定时与设置已在底部标签里，这里不再列。 */
-export function Sidebar({ full = false }: { full?: boolean }) {
+/**
+ * 左侧栏；`full` 是手机上「对话」标签铺满一屏的样子：定时与设置已在底部标签里，这里不再列。
+ * 宽屏时标志那一行右边是收起按钮（`onCollapse`）；收起后外壳在左上角放一个展开按钮（`SidebarExpand`）。
+ */
+export function Sidebar({ full = false, onCollapse }: { full?: boolean; onCollapse?: () => void }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const bots = useBots();
   const list = bots.data?.bots ?? [];
@@ -54,6 +58,11 @@ export function Sidebar({ full = false }: { full?: boolean }) {
           <circle cx="20" cy="7" r="2.5" className="fill-accent" fillOpacity="0.3" />
         </svg>
         <span className="text-section-title font-semibold tracking-tight">komo</span>
+        {onCollapse && (
+          <button type="button" aria-label={m.nav_sidebar_hide()} title={m.nav_sidebar_hide()} onClick={onCollapse} className={cn(toggle, "-mr-1 ml-auto")}>
+            <Icon name="sidebar" className="size-4" />
+          </button>
+        )}
       </div>
       <button
         type="button"
@@ -92,6 +101,29 @@ export function Sidebar({ full = false }: { full?: boolean }) {
       <NewBotDialog open={creating} onOpenChange={setCreating} />
     </nav>
   );
+}
+
+const toggle = "grid size-8 shrink-0 cursor-pointer place-items-center rounded-full text-muted transition-colors hover:bg-hover hover:text-text";
+
+/** 侧栏收起时左上角的展开按钮（位置在 styles.css 的 `.sidebar-expand`）。 */
+export function SidebarExpand({ onExpand }: { onExpand: () => void }) {
+  return (
+    <button type="button" aria-label={m.nav_sidebar_show()} title={m.nav_sidebar_show()} onClick={onExpand} className={cn(toggle, "sidebar-expand fixed z-30")}>
+      <Icon name="sidebar" className="size-4" />
+    </button>
+  );
+}
+
+const COLLAPSED_KEY = "komo.sidebar.collapsed";
+
+/** 侧栏收没收起，记在这个浏览器里。 */
+export function useSidebarCollapsed(): [boolean, (collapsed: boolean) => void] {
+  const [collapsed, setCollapsed] = useState(() => readStored(COLLAPSED_KEY, (raw) => (typeof raw === "boolean" ? raw : undefined), false));
+  const set = (next: boolean) => {
+    setCollapsed(next);
+    writeStored(COLLAPSED_KEY, JSON.stringify(next));
+  };
+  return [collapsed, set];
 }
 
 function NavLink({ to, icon, label, active, children }: { to: ComponentProps<typeof Link>["to"]; icon: IconName; label: string; active: boolean; children?: ReactNode }) {

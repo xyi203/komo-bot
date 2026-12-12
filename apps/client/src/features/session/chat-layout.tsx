@@ -62,7 +62,7 @@ export function ChatLayout({
       )}
     >
       <div className="relative flex min-h-0 min-w-0 flex-col">
-        <div className="absolute inset-x-0 top-0 z-20 flex h-14 items-center gap-1 pr-4 pl-4 narrow:pr-2 narrow:pl-1">
+        <div className="absolute inset-x-0 top-0 z-20 flex h-14 items-center gap-1 pr-4 pl-[calc(1rem+var(--shell-left,0px))] narrow:pr-2 narrow:pl-1">
         <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 -bottom-5 -z-10 bg-linear-to-b from-surface from-60% to-transparent" />
         {/* 窄屏：左上角返回（单栏下对话页是全屏的，没有别处可回）：bot 的主会话回 bot 列表，worker 等会话回派它的 bot */}
         {(() => {

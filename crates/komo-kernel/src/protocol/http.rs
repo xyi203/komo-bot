@@ -663,6 +663,9 @@ pub struct MonitorSummary {
     /// 是转到后台的 `bash` 命令（不是 `monitor` 工具挂的监听）；旧 Gateway 不给，读成 `false`。
     #[serde(default)]
     pub detached: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(type = "string"))]
+    pub ended_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

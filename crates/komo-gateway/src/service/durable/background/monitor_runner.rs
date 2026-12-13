@@ -46,7 +46,6 @@ use komo_tools::tools::detach::Detacher;
 use komo_tools::tools::process::{
     ChildOutcome, ChildRegistration, ChildSpec, ProcessError, kill_process_group, run_child,
 };
-use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use super::super::DurableCore;
@@ -341,16 +340,16 @@ impl GatewayMonitorRunner {
                 live.on_exit,
             )
         };
-        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+        let pending = Arc::new(Mutex::new(Batch::default()));
+        let flood = (!on_exit).then(|| (Arc::clone(&ending), cancel.clone()));
+        let mut sink = LineSink::new(Arc::clone(&pending), attempt, flood);
         let child_cancel = cancel.clone();
-        let child = tokio::spawn(async move {
-            let mut sink = LineSink::new(tx, attempt);
+        let mut child = tokio::spawn(async move {
             let outcome = run_child(spec, &mut sink, &child_cancel).await;
             sink.flush();
             outcome
         });
 
-        let mut batch = Batch::default();
         let mut events = 0u64;
         // 重挂的监听：第一条事件注明中间断过（断开那几秒里打的行没人收到）。
         let mut gap_note = restarted;
@@ -360,39 +359,36 @@ impl GatewayMonitorRunner {
             restarted.then(|| komo_kernel::types::ids::uuid_v7_at(core.clock.now()).to_string());
         let mut in_flight: Option<(SubmissionId, Instant)> = None;
         let mut ticker = tokio::time::interval(TICK);
-        loop {
+        let outcome = loop {
             tokio::select! {
-                line = rx.recv() => {
-                    let Some(line) = line else { break };
-                    batch.push(line, Instant::now());
-                    if batch.total >= FLOOD_LINES && !on_exit {
-                        end_with(&ending, &cancel, Ending::Flood);
-                    }
-                }
-                _ = ticker.tick() => {
+                biased;
+                outcome = &mut child => break outcome,
+                _ = ticker.tick(), if !on_exit => {
                     if let Some((input, since)) = &in_flight
                         && (Self::settled(&core, conversation, *input).await
                             || since.elapsed() >= IN_FLIGHT_PATIENCE)
                     {
                         in_flight = None;
                     }
-                    if on_exit
-                        || cancel.is_cancelled()
-                        || in_flight.is_some()
-                        || !batch.ready(Instant::now())
-                    {
+                    if cancel.is_cancelled() || in_flight.is_some() {
                         continue;
                     }
-                    if events >= MAX_EVENTS {
-                        end_with(&ending, &cancel, Ending::TooManyEvents);
-                        continue;
-                    }
+                    let batch = {
+                        let mut pending = pending.lock().expect("监听输出");
+                        if !pending.ready(Instant::now()) {
+                            continue;
+                        }
+                        if events >= MAX_EVENTS {
+                            end_with(&ending, &cancel, Ending::TooManyEvents);
+                            continue;
+                        }
+                        std::mem::take(&mut *pending)
+                    };
                     events += 1;
                     let mut text = event_text(id, &title, &batch.lines(), batch.omitted());
                     if std::mem::take(&mut gap_note) {
                         text.push_str(RESTART_NOTE);
                     }
-                    batch = Batch::default();
                     let suffix = match &generation {
                         Some(generation) => format!("{generation}:{events}"),
                         None => events.to_string(),
@@ -409,9 +405,8 @@ impl GatewayMonitorRunner {
                     }
                 }
             }
-        }
-
-        let outcome = child.await;
+        };
+        let batch = std::mem::take(&mut *pending.lock().expect("监听输出"));
         let decided = ending.lock().expect("监听的结束原因").clone();
         let (end, stderr) = settle(decided, outcome, timeout_minutes);
         match end {
@@ -617,7 +612,7 @@ pub(crate) fn event_text(id: u64, title: &str, lines: &[String], omitted: usize)
     format!(
         "[监听 #{id}「{title}」]\n\n{}\n\n（这是监听脚本 #{id} 的输出，不是用户发来的消息，\
          用户看不到上面这段。需要用户知道的由你转告；不值得转告就整段只回 NO_REPLY，什么都不会\
-         发给用户；不用再盯了就调 monitor_stop。）",
+         发给用户；不用再盯了就运行 komo monitor stop {id}。）",
         body(lines, omitted)
     )
 }
@@ -694,9 +689,12 @@ fn elapsed_secs(pid: u32) -> Option<u64> {
     parse_etime(&String::from_utf8_lossy(&output.stdout))
 }
 
-/// 把 stdout 切成行送进泵；stderr 只计数（结束消息从 `ChildOutcome` 取它的末尾）。
+type FloodStop = (Arc<Mutex<Option<Ending>>>, CancelToken);
+
+/// stdout 在写入处直接合批，交回慢时也只保留首尾行。stderr 只计数（结束消息从 `ChildOutcome` 取它的末尾）。
 struct LineSink {
-    tx: mpsc::UnboundedSender<String>,
+    pending: Arc<Mutex<Batch>>,
+    flood: Option<FloodStop>,
     partial: Vec<u8>,
     written: u64,
     attempt: AttemptRef,
@@ -706,9 +704,10 @@ struct LineSink {
 const MAX_PARTIAL_BYTES: usize = 64 * 1024;
 
 impl LineSink {
-    fn new(tx: mpsc::UnboundedSender<String>, attempt: AttemptRef) -> Self {
+    fn new(pending: Arc<Mutex<Batch>>, attempt: AttemptRef, flood: Option<FloodStop>) -> Self {
         Self {
-            tx,
+            pending,
+            flood,
             partial: Vec::new(),
             written: 0,
             attempt,
@@ -727,8 +726,13 @@ impl LineSink {
         } else {
             line.to_string()
         };
-        // 泵已经不收了（它在收尾）：丢掉就是了。
-        let _ = self.tx.send(line);
+        let mut batch = self.pending.lock().expect("监听输出");
+        batch.push(line, Instant::now());
+        if batch.total == FLOOD_LINES
+            && let Some((ending, cancel)) = &self.flood
+        {
+            end_with(ending, cancel, Ending::Flood);
+        }
     }
 
     fn flush(&mut self) {
@@ -790,8 +794,8 @@ mod tests {
 
     #[tokio::test]
     async fn the_sink_splits_stdout_into_lines_across_chunks_and_drops_blank_ones() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let mut sink = LineSink::new(tx, attempt());
+        let pending = Arc::new(Mutex::new(Batch::default()));
+        let mut sink = LineSink::new(Arc::clone(&pending), attempt(), None);
         sink.write_stdout(b"job build: succ").await.unwrap();
         sink.write_stdout(b"ess\r\n\n  \njob test: fa")
             .await
@@ -799,13 +803,30 @@ mod tests {
         sink.write_stderr(b"noise\n").await.unwrap();
         sink.write_stdout(b"iled").await.unwrap();
         sink.flush();
-        drop(sink);
-
-        let mut lines = Vec::new();
-        while let Some(line) = rx.recv().await {
-            lines.push(line);
-        }
+        let lines = pending.lock().unwrap().lines();
         assert_eq!(lines, ["job build: success", "job test: failed"]);
+    }
+
+    #[tokio::test]
+    async fn a_burst_is_bounded_even_before_the_pump_reads_it() {
+        for on_exit in [true, false] {
+            let pending = Arc::new(Mutex::new(Batch::default()));
+            let ending = Arc::new(Mutex::new(None));
+            let cancel = CancelToken::new();
+            let flood = (!on_exit).then(|| (Arc::clone(&ending), cancel.clone()));
+            let mut sink = LineSink::new(Arc::clone(&pending), attempt(), flood);
+            sink.write_stdout(&b"progress\n".repeat(FLOOD_LINES))
+                .await
+                .unwrap();
+            sink.write_stdout(b"final").await.unwrap();
+            sink.flush();
+            let batch = pending.lock().unwrap();
+            assert_eq!(batch.lines().len(), MAX_EVENT_LINES);
+            assert_eq!(batch.lines().last().unwrap(), "final");
+            assert_eq!(batch.omitted(), FLOOD_LINES + 1 - MAX_EVENT_LINES);
+            assert_eq!(cancel.is_cancelled(), !on_exit);
+            assert_eq!(*ending.lock().unwrap(), (!on_exit).then_some(Ending::Flood));
+        }
     }
 
     #[test]
@@ -825,6 +846,7 @@ mod tests {
 
         let text = event_text(12, "流水线", &lines, batch.omitted());
         assert!(text.starts_with("[监听 #1lxxbx「流水线」]"), "{text}");
+        assert!(text.contains("komo monitor stop 1lxxbx"), "{text}");
         assert!(text.contains("l9\n…（中间省略 60 行）…\nl70"), "{text}");
     }
 

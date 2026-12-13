@@ -1,5 +1,5 @@
-import { fetchAutomationRuns, fetchBotActivity, keys, useBots, useSuggestions } from "@komo/api";
-import type { BotRow } from "@komo/protocol";
+import { fetchAutomationRuns, fetchBotActivity, keys, useBots, useMatterList, useSuggestions } from "@komo/api";
+import type { BotRow, TaskSummary } from "@komo/protocol";
 import { useQueries } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
@@ -15,12 +15,15 @@ import { errorText } from "@/lib/errors";
 import { formatChatTime, formatElapsed } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
+import { pendingSessions } from "./attention";
+import { IssueCard } from "./issue-actions";
+import { groupWorkers } from "./progress";
 
 const filters = ["attention", "running", "recent"] as const;
 type Filter = typeof filters[number];
 type Entry = { id: string; bot: BotRow; time: string; body: ReactNode; priority?: number };
 
-function Destination({ session, title, detail, status }: { session?: string; title: string; detail?: string; status: string }) {
+function Destination({ matter, session, title, detail, status }: { matter?: string; session?: string; title: string; detail?: string; status: string }) {
   const content = (
     <>
       <span className="flex min-w-0 flex-1 flex-col gap-1">
@@ -32,6 +35,7 @@ function Destination({ session, title, detail, status }: { session?: string; tit
     </>
   );
   const row = "flex items-center gap-3 rounded-inner px-3 py-2 text-text no-underline hover:bg-hover focus-visible:bg-hover";
+  if (matter) return <Link to="/goals/$id" params={{ id: matter }} className={row}>{content}</Link>;
   return session ? (
     <Link to="/sessions/$sessionId" params={{ sessionId: session }} className={row}>{content}</Link>
   ) : <Link to="/automations" className={row}>{content}</Link>;
@@ -41,6 +45,7 @@ export function ActivityPage() {
   const [selected, setFilter] = useState<Filter | null>(null);
   const bots = useBots();
   const list = bots.data?.bots ?? [];
+  const matters = useMatterList();
   const suggestions = useSuggestions();
   const activity = useQueries({
     queries: list.map((bot) => ({
@@ -63,16 +68,17 @@ export function ActivityPage() {
       retry: false,
     })),
   });
-  const queries = [bots, suggestions, ...activity, ...runs];
+  const queries = [bots, matters, suggestions, ...activity, ...runs];
   const loading = queries.some((q) => q.isPending);
   const errors = queries.filter((q) => q.isError);
   const groups: Record<Filter, Entry[]> = { attention: [], running: [], recent: [] };
   const needsReply = new Set<string>();
+  const workers: { bot: BotRow; task: TaskSummary }[] = [];
   activity.forEach(({ data }, index) => {
     if (!data) return;
     const bot = list[index];
+    for (const session of pendingSessions(data)) needsReply.add(session);
     for (const ask of data.asks) {
-      if (ask.question.session) needsReply.add(ask.question.session);
       groups.attention.push({
         bot, id: "ask-" + ask.matter + "-" + ask.question.id, time: ask.question.created_at,
         body: <>
@@ -82,25 +88,32 @@ export function ActivityPage() {
       });
     }
     for (const help of data.interventions) {
-      needsReply.add(help.session);
       groups.attention.push({
         bot, id: "help-" + help.handle, time: help.created_at,
-        body: <Destination session={help.session} title={help.question} status={m.goal_task_waiting()} />,
+        body: <IssueCard item={help} />,
       });
     }
-    for (const task of visibleWorkers(data.workers)) {
-      const tone = workerTone(task.state, task.outcome);
-      if (tone === "waiting" && needsReply.has(task.session)) continue;
-      const section = tone === "running" ? "running" : tone === "done" ? "recent" : "attention";
-      const duration = formatElapsed(task.started_at, task.ended_at ? Date.parse(task.ended_at) : undefined);
-      const status = [taskLabel(task, tone === "waiting"), (task.ended_at || tone === "running") && duration,
-        !!task.rounds && m.worker_rounds({ count: task.rounds })].filter(Boolean).join(" · ");
-      groups[section].push({
-        bot, id: task.session, time: task.ended_at ?? task.started_at, priority: 1,
-        body: <Destination session={task.session} title={workerTitle(task.title)} detail={workerPreview(task.last_message)} status={status} />,
-      });
-    }
+    for (const task of visibleWorkers(data.workers)) workers.push({ bot, task });
   });
+  const titles = new Map(matters.data?.matters.map(({ id, title }) => [id, title]));
+  const { singles, progress } = groupWorkers(workers, needsReply, titles);
+  for (const { id, title, time, running, ended, latest: { bot, task } } of progress) {
+    groups[running ? "running" : "recent"].push({
+      bot, id: "item-" + id, time, priority: 1,
+      body: <Destination matter={id} title={title} detail={workerTitle(task.title)} status={m.activity_group_progress({ running, ended })} />,
+    });
+  }
+  for (const { bot, task } of singles) {
+    const tone = workerTone(task.state, task.outcome);
+    const section = tone === "running" ? "running" : tone === "done" ? "recent" : "attention";
+    const duration = formatElapsed(task.started_at, task.ended_at ? Date.parse(task.ended_at) : undefined);
+    const status = [taskLabel(task, tone === "waiting"), (task.ended_at || tone === "running") && duration,
+      !!task.rounds && m.worker_rounds({ count: task.rounds })].filter(Boolean).join(" · ");
+    groups[section].push({
+      bot, id: task.session, time: task.ended_at ?? task.started_at, priority: 1,
+      body: <Destination session={task.session} title={workerTitle(task.title)} detail={workerPreview(task.last_message)} status={status} />,
+    });
+  }
   for (const suggestion of suggestions.data?.suggestions ?? []) {
     const bot = list.find((b) => b.id === suggestion.agent);
     if (bot && suggestion.status === "pending") groups.attention.push({

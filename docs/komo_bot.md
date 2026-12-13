@@ -477,6 +477,16 @@ Run 完成仅表示本轮结束。测试是否通过、性能是否改善、设�
 
 ### 6.1 Agent、Session 与 Run：三种身份
 
+Bot 是长期负责工作的 Agent。普通请求由当前会话直接处理。需要持续跟进的事用 Item 记录目标和完成条件，需要并行或独立上下文时才派 Worker。Worker 是任务会话，底层和主会话共用一套 Run 和收件箱逻辑。等待外部结果时，可以让当前 Run 结束，保留事项和等待条件。
+
+例如，主会话用 `komo monitor start --on-exit` 等 CI，拿到短号后用 `komo item wait ID --for 'CI 结束' --wake monitor:#短号` 关联事项。命令结束会唤醒挂它的会话，退出结果仍需核对。解除关联只移除事项的引用，单独停止命令用 `komo monitor stop`。已结束命令按登记的结束时间计算耗时。
+
+运行时在同一笔提交里判断唤醒目标能否接收输入。已删除、正在删除或已停止的目标不会被迟到的结果重新启动。一次性定时到点、监听结束、Worker 交回和事项答复沿用各自的请求键，统一构造内部输入。前三种在忙碌时按 `steer` 并入，用户答复以 `followUp` 另起一轮，保留用户答复的身份（§7.5）。
+
+同一 Gateway 的 Bash、转后台的命令和监听共用一个构建名额。排队计入原时限，可以取消。普通查询和外部状态监听不占名额。具体识别范围与唤醒方式见 [监听](monitor.md)。
+
+父会话忙时，队列中连续到达、明确完成且只关联同一 Item 的普通 Worker 结果可以在一轮内处理。每条正文、报告和请求键各自保留。阻塞、取消、契约复验和纯监听回报独立处理。父会话空闲时立即交回。动态页按事项汇总可见的近期进度，需答复和失败的任务保留独立入口。
+
 | 对象 | 是什么 | 住在哪 |
 | --- | --- | --- |
 | `AgentProfile` | 一个助手的长期定义：身份指令、模型、能给的工具、允许的 Skill、工作目录、记忆模式与作用域、要不要项目文件 | 操作者写在 `config.toml` 里 |
@@ -562,17 +572,17 @@ project_files = false              # 省略 = true
 
 审批 2026-10-11 删掉；2026-10-25 的存储重写又**不迁移旧数据**，旧会话与旧库里的审批痕迹（`approval.*` 事件解码、`waiting + approval` 旧行按批准续跑、退役的 delivery / outbox 行跳过、退役列写空值）所需的兼容代码一并删除。`ToolError::Denied` 保留：§7.2 与 codemode 还在用，落账时是一条 `failed` 结果（`ToolResultStatus` 只有 completed / failed / uncertain，从来没有 denied）。
 
-### 7.5 Intervention：一切"需要人判断"的同一个入口
+### 7.5 等你处理：事项提问与运行故障
 
-**Intervention 不再是一种等待状态。** 旧模型里的 `waiting + intervention`、`WaitReason`（`retry` / `intervention` / `dependency`）、`verify` 与 `blocked` 两类清单全部随存储重写移除（`docs/storage-durable.md` §6.2）。新存储里需要人的只剩两件事，都不进"等待"：
+网页把事项提问和运行故障放在「等你处理」中。事项提问按事项和问题编号答复，故障按任务句柄处理，按钮只展示服务端返回的 `verdicts`。动态和 Bot 面板省去同一会话的重复后台任务行，保留每个问题和故障。未关联事项的故障仍可在动态中处理。这个视图没有独立的状态表。
 
 - **子进程探不出是否结束**：工具任务的 `probe` 阶段每轮自动重探，不必等人（§8.7）。
 - **blob 引用损坏**（被引用的 `output.json` / stdout / stderr 读不到或对不上，§8.9）：该工具任务写成 **faulted**（pi-durable spec §10.1"用户代码只让自己那个单元失败"），run 的输入 `unanswered`，原因写明缺哪个文件。
 - **崩溃循环保护停住的任务**（2026-11-10，§8.4）：一个任务连续 5 次在执行中被 Gateway 崩溃打断，就不再自动恢复。它还是活任务（`pending`），所在会话一直忙着；清单里同样是 `Blocked`，句柄 = 任务 ID，问题写明被打断了几次，结论两个：`resolve` 放行（计数归零、照常调度，再崩到上限还会停住）、`abandon` 放弃（先记 ack，再不跑任务代码直接写 `faulted`，run 照 faulted 收尾）。它是调度器的派生状态（`Engine::inspect` 的 `Blocked { RestartLimit }`），不在 `FaultIndex` 里；只在开库时出现，所以 NeedsAttention 在 Gateway 启动时投一次（键按任务与起跑时刻，幂等）。
 
-**待确认的对外调用（2026-10-29）** 也在这份清单里：`kind = confirm`，句柄 = 停在 `confirm` 阶段的工具任务 ID，结论 `approve` / `reject`，答复写进 conversation 级 document `komo.confirm`（谁、什么时候、什么结论），由 `ConfirmIndex` 同样按提交订阅维护（`docs/confirm.md` §6）。
+**无人值守的对外调用**按 `docs/confirm.md` 处理。被标记为对外的工具会拒绝这次调用并提示用 `komo item ask` 提问，答复唤醒的 Run 按有人值守处理。运行时不会挂起一个工具调用等批准。
 
-**清单是 faulted 任务的派生视图，不是另一张表**：`GET /v1/interventions` / `komo intervention list | show | answer` / 网页的待处理页 / 聊天里的 `/pending` 与 `/answer`（§11.3）都读它。协议冻结，映射为：faulted terminal 任务 → `Blocked`，句柄 = 任务 ID，问题 = fault 原因，**可答的结论只有 `abandon`**（其余 422；崩溃循环保护停住的任务另有 `resolve`，见上）；`abandon` 记在 Session 级 document `komo.interventions.ack`（`{abandoned: [任务 ID]}`），重复答复回原结论，未知句柄 404；清单由 `FaultIndex`（开库时接提交订阅，首次用时全扫 terminal 任务一次，TODO：任务表没有结局索引）提供。**不再有"我说它发生了"这种结论**：没有 `satisfied` / `not_performed`，faulted 任务也没有 `resolve`——结果不明本来就交给模型判断（§8.6）；`resolve` 只用来放行停住的任务（它没有结局，放行就是让它接着跑）。
+**故障清单**由 `GET /v1/interventions` 和 `komo intervention list | show | answer` 提供。已经终止的 `faulted` 任务只有 `abandon` 选项，表示确认已知晓。确认记录在会话的 `komo.interventions.ack` 文档里，原任务的结局保持不变。只有崩溃保护停住的活任务能用 `resolve` 重试。
 
 投递沿用 §11.4：faulted 出现时按来源对端（渠道会话 `chat:{peer}`；主会话取路径上最近带 peer 的输入；任务会话沿父会话）与 home 投一条 NeedsAttention（逻辑键 `intervention_key`），**没有界面在看这个会话时进 home chat**——那是任务在问，不是在报告（§10）；cron 会话没有来源对端、不看 `notify`，照投 home。订阅在 `core.resume()` 之前建好，任务里先回放全部未确认的再等新的。
 

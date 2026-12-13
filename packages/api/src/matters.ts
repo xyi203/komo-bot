@@ -70,7 +70,11 @@ export function useMatter(id: string) {
   return useQuery({
     queryKey: keys.matter(id),
     queryFn: () => fetchMatter(id),
-    refetchInterval: (query) => (query.state.data?.overview?.activity?.some((item) => item.task.state === "running" || item.waiting) ? 5000 : false),
+    refetchInterval: (query) => {
+      const overview = query.state.data?.overview;
+      return overview?.activity?.some((item) => item.task.state === "running" || item.waiting)
+        || overview?.monitors?.some((monitor) => monitor.state !== "ended") ? 5000 : false;
+    },
     retry: false,
   });
 }

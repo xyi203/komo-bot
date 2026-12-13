@@ -56,6 +56,8 @@ fn the_lean_base_stays_under_650_tokens() {
         "工具只有一个：codemode",
         "komo item",
         "komo worker start",
+        "需并行或独立上下文",
+        "komo item wait ID --for 原因 --wake monitor:#短号",
         "komo automation create",
         "komo monitor start",
         "komo memory recall",

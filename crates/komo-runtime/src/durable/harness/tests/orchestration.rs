@@ -417,6 +417,7 @@ async fn an_answer_under_a_contract_is_reported_without_a_status_line() {
             }}))
             .expect("契约"),
         ),
+        item: Some("i-3".into()),
         ..spawn_request("CHILD check", "查")
     };
     let (child, text) = dispatch_and_collect(&world, request).await;
@@ -430,6 +431,14 @@ async fn an_answer_under_a_contract_is_reported_without_a_status_line() {
     );
     assert!(text.contains("（结果契约复验：符合"), "{text}");
     assert_eq!(continues(&world, child).await, 0);
+    assert!(
+        world.entries_of(TASK_RESULT_ENTRY).await[0]
+            .data
+            .as_ref()
+            .unwrap()
+            .get("batchItem")
+            .is_none()
+    );
     // 契约任务不看状态行，`lastRun` 记成 done（与标题"已完成"一致）。
     assert_eq!(
         last_run_of(&world, child).await,
@@ -841,6 +850,60 @@ async fn a_result_for_a_busy_parent_waits_in_the_inbox_for_the_boundary() {
     engine.close().await.unwrap();
 }
 
+#[tokio::test(start_paused = true)]
+async fn queued_successes_for_one_item_share_a_parent_answer_without_losing_results() {
+    let world = World::new();
+    world.script.calls(&slow_call());
+    world.script.reply("combined");
+    world.script.reply("other item");
+    world.script.reply("blocked");
+    world.script.reply("separate");
+    let (engine, who, gate) = parent_in_a_run(&world).await;
+    let long = finished(&format!("{}tail detail", "a".repeat(600)));
+    for (index, (item, result)) in [
+        ("i-1", long),
+        ("i-1", finished("second detail")),
+        ("i-2", finished("other detail")),
+        ("i-2", TASK_STATUS_BLOCKED.to_owned()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let prompt = format!("CHILD {index}");
+        world.script.reply_for(&prompt, &result);
+        let mut request = spawn_request(&prompt, &prompt);
+        request.item = Some(item.into());
+        spawn(&world, &engine, &who, request, &index.to_string()).await;
+        world
+            .until(|| async { world.inbox().await.items.len() == index + 1 })
+            .await;
+    }
+    let queued = world.inbox().await.items;
+    let mut external = queued[0].clone();
+    let InboxItem::Steer { internal, .. } = &mut external else {
+        panic!()
+    };
+    *internal = false;
+    assert!(super::super::orchestration::report::batch_item(&external).is_none());
+    gate.notify_one();
+    let mut answers = Vec::new();
+    for item in queued {
+        let delivered = world.harness.wait(&engine, item.id()).await.unwrap();
+        let InputState::Done { answer, .. } = input_state(&delivered) else {
+            panic!("{delivered:?}");
+        };
+        answers.push(answer);
+    }
+    assert_eq!(answers[0], answers[1]);
+    assert_ne!(answers[1], answers[2]);
+    assert_ne!(answers[2], answers[3]);
+    let results = world.entries_of(TASK_RESULT_ENTRY).await;
+    assert_eq!(results.len(), 4);
+    assert!(text_of(&results[0].model.as_ref().unwrap()[0]).contains("tail detail"));
+    assert!(text_of(&results[1].model.as_ref().unwrap()[0]).contains("second detail"));
+    engine.close().await.unwrap();
+}
+
 /// 设计 §5 / spec §6：重启不会让同一次收尾交两次。子 run 在飞时重启 → 重启后跑完交一次；交回
 /// 之后再重启 → 还是一条；同一个请求键再受理拿回原来那条。
 #[tokio::test(start_paused = true)]
@@ -963,7 +1026,10 @@ async fn aborting_the_child_reports_that_it_did_not_finish() {
         &world,
         &engine,
         &who,
-        spawn_request("CHILD stuck", "卡住"),
+        task::Request {
+            item: Some("i-3".into()),
+            ..spawn_request("CHILD stuck", "卡住")
+        },
         "a",
     )
     .await;
@@ -990,6 +1056,14 @@ async fn aborting_the_child_reports_that_it_did_not_finish() {
     );
     assert!(text.contains("]\n\n已取消"), "{text}");
     assert!(world.live_of(child).await.run.is_none());
+    assert!(
+        world.entries_of(TASK_RESULT_ENTRY).await[0]
+            .data
+            .as_ref()
+            .unwrap()
+            .get("batchItem")
+            .is_none()
+    );
     // 没完成的收尾没有状态，轮数照记。
     assert_eq!(
         last_run_of(&world, child).await,

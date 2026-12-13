@@ -309,6 +309,16 @@ async fn the_operators_monitor_stop_stops_a_detached_command_and_tells_the_sessi
         .post(&format!("/v1/monitors/{id}/stop"), serde_json::json!({}))
         .await;
     assert_eq!(code, 200, "{body}");
+    let stopped: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert!(stopped["ended_at"].is_string(), "{body}");
+    let (_, all) = gateway.get_json("/v1/monitors?all=true").await;
+    let listed = all["monitors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["handle"] == id)
+        .unwrap();
+    assert_eq!(listed["ended_at"], stopped["ended_at"]);
 
     assert_stopped(&marker).await;
     let records = registry(&gateway).await;

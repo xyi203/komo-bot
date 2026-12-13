@@ -233,7 +233,7 @@ enum MonitorCommand {
         /// 短号（`komo monitor list` 里的 `#xxxxxx`，`#` 可省）。
         handle: String,
     },
-    /// 挂一个脚本盯着某件事：它往 stdout 每打一行就唤醒你一次（`--on-exit`：只在进程退出时唤醒一次）。
+    /// 挂一个脚本。普通脚本按 stdout 合批唤醒，直接执行的 Cargo 构建、测试和前端 build 默认只在退出时唤醒。
     ///
     /// 脚本写在 `--` 后面。只打印要处理的行，先过滤；管道每段逐行刷新（grep --line-buffered）。
     Start {
@@ -249,6 +249,9 @@ enum MonitorCommand {
         /// 只在进程退出时唤醒一次，带退出码和输出末尾。
         #[arg(long)]
         on_exit: bool,
+        /// 构建也按 stdout 合批唤醒。
+        #[arg(long, conflicts_with = "on_exit")]
+        stream: bool,
         /// 把这个监听挂到哪个 Item 上（记进它的触发器，之后 `komo item wait --wake monitor:#…` 用它）。
         #[arg(long)]
         item: Option<String>,
@@ -754,6 +757,7 @@ async fn operator(command: Command, client: &komo_client::KomoClient) -> Result<
                 timeout,
                 resume_after_restart,
                 on_exit,
+                stream,
                 item,
                 again,
                 script,
@@ -765,6 +769,7 @@ async fn operator(command: Command, client: &komo_client::KomoClient) -> Result<
                         timeout,
                         resume_after_restart,
                         on_exit,
+                        stream,
                         item,
                         again,
                         script,
@@ -1550,6 +1555,9 @@ mod tests {
             &["worker", "unarchive", "k3x9qa"],
             &["worker", "delete", "k3x9qa"],
             &["task", "stop", "k3x9qa"],
+            &[
+                "monitor", "start", "--title", "CI", "--stream", "--", "cargo", "test",
+            ],
             &["context", "working"],
             &["context", "working", "--write"],
             &["context", "working", "--clear"],
@@ -1588,6 +1596,17 @@ mod tests {
         }
         for args in [
             &["automation", "create"][..],
+            &[
+                "monitor",
+                "start",
+                "--title",
+                "CI",
+                "--on-exit",
+                "--stream",
+                "--",
+                "cargo",
+                "test",
+            ],
             &["automation", "create", "--after", "20m", "--every", "1h"],
             &["automation", "create", "--at", "x", "--cron", "* * * * *"],
             &["monitor", "start", "--title", "CI"],

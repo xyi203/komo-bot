@@ -1,4 +1,4 @@
-import { actMatter, addMatterNote, assignMatter, isApiError, keys, useBots, useMatter, uuid } from "@komo/api";
+import { actMatter, addMatterNote, assignMatter, isApiError, keys, useBots, useInterventions, useMatter, uuid } from "@komo/api";
 import type { Matter, MatterActionRequest, MatterActivity, MatterDetail, MatterNote, MatterTrigger, MonitorSummary } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
@@ -6,17 +6,20 @@ import { useState, type FormEvent, type ReactNode } from "react";
 import { Icon } from "@/components/icon";
 import { BlockError, EmptyFrame, Page, SkeletonRows } from "@/components/page";
 import { Button } from "@/components/ui/button";
+import { itemIssues } from "@/features/activity/attention";
+import { IssueCard } from "@/features/activity/issue-actions";
 import { useDefaultBot } from "@/features/bots/use-default-bot";
 import { presetDraft } from "@/features/composer/draft";
 import { NativeSelect } from "@/features/settings/controls";
 import { errorText } from "@/lib/errors";
-import { formatRelative } from "@/lib/format";
+import { formatElapsed, formatRelative } from "@/lib/format";
 import { showToast } from "@/lib/toast";
 import { m } from "@/paraglide/messages.js";
 import { AskCard } from "./ask-card";
 import { displayLabel, displayTone, dueOf, formatInstantDay, formatWhen, isClosed, isOngoing, isTracked, noteAuthor, noteKindLabel, serverText, statusLabel, taskLabel } from "./model";
 import { ArrowLink, FormError, Hint, Input, ItemBody, itemClass, Kv, Label, linkClass, listClass, Notice, Pill, Section, Textarea, TextButton } from "./parts";
 import { ScheduleRow } from "./schedule";
+import { matchesMonitor } from "./waits";
 
 // 每个状态能做什么（docs/goals.md §4 的表；「不再追踪」对有终点的目标是搁置 `park`，对没有终点的是 `retire`，docs/redesign.md §1.4）。
 type Verb = "done" | "next" | "wait" | "park" | "edit" | "drop" | "resume" | "reopen" | "retire" | "unlink";
@@ -108,12 +111,16 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
   const ongoing = isOngoing(matter);
   const due = dueOf(matter, today);
   const chat = overview?.chat;
+  const triggers = matter.triggers ?? [];
   const monitors = overview?.monitors ?? [];
   const activity = overview?.activity ?? [];
   const notes = overview?.notes ?? [];
   const latest = activity.filter(({ task }) => task.source === "dispatched")
     .sort((a, b) => Date.parse(b.task.ended_at ?? b.task.started_at) - Date.parse(a.task.ended_at ?? a.task.started_at))[0]?.task;
-  const review = tracked && !ongoing && !status?.question && latest?.outcome === "done" && latest.ended_at
+  const waitingForOwner = activity.some((row) => row.waiting);
+  const needsOwner = !!status?.question || waitingForOwner;
+  const display = needsOwner && !closed ? "needs_you" : status?.display;
+  const review = tracked && !ongoing && !needsOwner && matter.state !== "waiting" && !monitors.some((monitor) => monitor.state !== "ended") && latest?.outcome === "done" && latest.ended_at
     && Date.parse(latest.ended_at) >= Date.parse(matter.updated_at)
     && !activity.some(({ task }) => task.state === "running" || task.state === "waiting");
 
@@ -202,12 +209,19 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
     <>
       <h1 className="mt-3 text-page-title font-semibold tracking-tight [overflow-wrap:anywhere]">{matter.title}</h1>
       <p className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-label text-muted">
-        <Pill tone={status ? displayTone(status) : matter.state === "waiting" ? "wait" : tracked ? undefined : "off"}>
-          {m.activity_item_status({ status: status ? displayLabel(status.display) : tracked ? m.goal_tracking() : statusLabel(matter.state) })}
+        <Pill tone={display === "needs_you" ? "wait" : status ? displayTone(status) : matter.state === "waiting" ? "wait" : tracked ? undefined : "off"}>
+          {m.activity_item_status({ status: display ? displayLabel(display) : tracked ? m.goal_tracking() : statusLabel(matter.state) })}
         </Pill>
         {status?.no_wake && <Pill tone="bad">{m.goal_no_wake()}</Pill>}
         {ongoing && m.goal_ongoing()}
       </p>
+
+      {needsOwner && (
+        <section aria-label={m.activity_attention()} className="mt-4 grid gap-3">
+          {status?.question && <AskCard matter={matter.id} question={status.question} />}
+          {waitingForOwner && <PendingIssues activity={activity} />}
+        </section>
+      )}
 
       {editingDescription ? (
         <DescriptionForm
@@ -280,12 +294,6 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
 
       {!closed && <AssigneeMenu matter={matter} />}
 
-      {status?.question && (
-        <Section title={m.goal_ask_section()}>
-          <AskCard matter={matter.id} question={status.question} />
-        </Section>
-      )}
-
       {chat && (
         <Section title={m.goal_chat()}>
           <div className={listClass}>
@@ -300,25 +308,19 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
         <ScheduleRow matter={matter} schedule={schedule} />
       </Section>
 
-      {monitors.length > 0 && (
-        <Section title={m.goal_monitors()} count={monitors.length}>
+      {triggers.length > 0 && (
+        <Section title={m.goal_wakes()} count={triggers.length}>
           <div className={listClass}>
-            {monitors.map((monitor) => (
-              <MonitorRow key={`${monitor.session ?? ""}:${monitor.handle}`} matter={matter} monitor={monitor} busy={busy !== null} onUnlink={(trigger) => void run("unlink", { trigger })} />
+            {triggers.map((trigger) => (
+              <WaitRow
+                key={JSON.stringify(trigger)}
+                trigger={trigger}
+                monitor={monitors.find((monitor) => matchesMonitor(trigger, monitor))}
+                busy={busy !== null}
+                onUnlink={!closed && trigger.kind === "monitor" ? () => void run("unlink", { trigger }) : undefined}
+              />
             ))}
           </div>
-        </Section>
-      )}
-
-      {(matter.triggers ?? []).some((trigger) => trigger.kind !== "monitor") && (
-        <Section title={m.goal_wakes()}>
-          <ul className="m-0 list-none p-0 text-label leading-6 text-muted">
-            {(matter.triggers ?? [])
-              .filter((trigger) => trigger.kind !== "monitor")
-              .map((trigger, index) => (
-                <li key={index}>{wakeText(trigger)}</li>
-              ))}
-          </ul>
         </Section>
       )}
 
@@ -506,46 +508,57 @@ function ActionForm({
   return null;
 }
 
-function MonitorRow({
-  matter,
-  monitor,
-  busy,
-  onUnlink,
-}: {
-  matter: Matter;
-  monitor: MonitorSummary;
+function PendingIssues({ activity }: { activity: MatterActivity[] }) {
+  const pending = useInterventions();
+  const issues = itemIssues(activity, pending.data?.interventions ?? []);
+  if (!issues.length) {
+    const target = activity.find((row) => row.waiting)?.waiting?.chat;
+    return target && <Link to="/sessions/$sessionId" params={{ sessionId: target }} className={linkClass}>{m.issue_details()}</Link>;
+  }
+  return issues.map((issue) => <IssueCard key={issue.handle} item={issue} />);
+}
+
+function endReason(reason?: string) {
+  switch (reason) {
+    case "exit": return undefined;
+    case "timeout": return m.wait_timeout();
+    case "interrupted": case "shutdown": return m.wait_interrupted();
+    case "stopped": case "cancelled": return m.automation_status_cancelled();
+    case "failed": case "start_failed": return m.call_failed();
+    case "limit": case "flood": return m.wait_limit();
+    default: return reason;
+  }
+}
+
+function WaitRow({ trigger, monitor, busy, onUnlink }: {
+  trigger: MatterTrigger;
+  monitor?: MonitorSummary;
   busy: boolean;
-  onUnlink: (trigger: NonNullable<MatterActionRequest["trigger"]>) => void;
+  onUnlink?: () => void;
 }) {
-  const ended = monitor.state === "ended";
-  const trigger = (matter.triggers ?? []).find(
-    (t) => t.kind === "monitor" && t.session === monitor.session && t.monitor === monitor.handle.replace(/^#/, ""),
-  );
-  const title = monitor.title || monitor.command;
+  const title = monitor?.title || monitor?.command || wakeText(trigger);
+  const ended = monitor?.state === "ended";
+  const duration = monitor?.ended_at && formatElapsed(monitor.started_at, Date.parse(monitor.ended_at));
   return (
     <div className={itemClass}>
       <ItemBody
-        icon={<Icon name="eye" />}
-        title={
-          monitor.session ? (
-            <Link to="/sessions/$sessionId" params={{ sessionId: monitor.session }} className={linkClass}>
-              <ArrowLink>{title}</ArrowLink>
-            </Link>
-          ) : (
-            title
-          )
-        }
+        icon={<Icon name="clock" />}
+        title={monitor?.session ? (
+          <Link to="/sessions/$sessionId" params={{ sessionId: monitor.session }} className={linkClass}>
+            <ArrowLink>{title}</ArrowLink>
+          </Link>
+        ) : title}
         end={
           <>
-            {ended ? m.goal_monitor_ended() : m.goal_monitor_running()}
-            {trigger && !isClosed(matter) && (
-              <TextButton tone="quiet" disabled={busy} onClick={() => onUnlink(trigger)} className="ml-2">
+            {monitor && (ended ? m.goal_monitor_ended() : m.goal_monitor_running())}
+            {onUnlink && (
+              <TextButton tone="quiet" disabled={busy} onClick={onUnlink} className="ml-2">
                 {m.matter_unlink()}
               </TextButton>
             )}
           </>
         }
-        desc={ended && monitor.reason ? monitor.reason : undefined}
+        desc={ended ? [endReason(monitor.reason), duration].filter(Boolean).join(" · ") : undefined}
       />
     </div>
   );
@@ -582,7 +595,6 @@ function ActivityRow({ item }: { item: MatterActivity }) {
   );
 }
 
-/** 挂着的唤醒（automation、重复的 automation、worker）。monitor 在「监听」一节里列。 */
 function wakeText(trigger: MatterTrigger): string {
   switch (trigger.kind) {
     case "wake":

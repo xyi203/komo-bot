@@ -28,6 +28,7 @@ import { Composer } from "@/features/composer/composer";
 import { useSend } from "@/features/composer/use-send";
 import { ConversationProvider, type ConversationContext, type ProcessTab } from "@/features/conversation/context";
 import { foldEvents, type Turn } from "@/features/conversation/model";
+import { carriedSuggestionIds } from "@/features/conversation/suggestion-cards";
 import { Thread } from "@/features/conversation/thread";
 import { PanelLauncher, type PanelEntry } from "@/features/process/panel-launcher";
 import { ProcessPanel } from "@/features/process/process-panel";
@@ -269,6 +270,9 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   };
   // bot 面板与过程面板、面板入口共用右栏：默认收起；过程面板或入口开着时让位，关掉它们又回来。worker 等会话给派它的那个 bot 的面板
   const panelBot = bot ?? parentBotRow;
+  // 已加载的消息里建议卡带着的建议：末尾的待处理卡片不再重复列它们
+  const panelBotId = panelBot?.id;
+  const carried = useMemo(() => (view && panelBotId ? carriedSuggestionIds(view.items, panelBotId) : new Set<string>()), [view, panelBotId]);
   const botPanel = useBotPanel();
   const botPanelShown = !!panelBot && botPanel.open && !sideOpen;
   const onBotPanelButton = () => {
@@ -377,7 +381,7 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
             <>
               {hasOlder && <OlderHistory scroller={scroller} loading={olderLoading} error={olderError} onLoad={showOlder} />}
               <Thread receipts={receipts?.receipts ?? []} view={view} delta={delta} pending={pending} kids={kids} isHome={main} busy={busy} onRetry={retry} />
-              {main && panelBot && <PendingCards bot={panelBot.id} />}
+              {main && panelBot && <PendingCards bot={panelBot.id} carried={carried} />}
             </>
           )
         )}

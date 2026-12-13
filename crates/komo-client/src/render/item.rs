@@ -317,10 +317,15 @@ pub fn item_show(detail: &ItemDetail) -> String {
     } else {
         out.push("证据".into());
         for evidence in &item.evidence {
+            // Agent 的核对说明不是用户原话，也不是推断出来的记忆：标成"Agent 核对"，不印来源。
+            let source = match evidence.reference {
+                komo_kernel::types::memory::EvidenceRef::Check { .. } => "不是用户原话",
+                _ => provenance(evidence.provenance),
+            };
             out.push(format!(
                 "  {} · {} · {}",
                 evidence_ref(&evidence.reference),
-                provenance(evidence.provenance),
+                source,
                 stamp(evidence.observed_at)
             ));
         }

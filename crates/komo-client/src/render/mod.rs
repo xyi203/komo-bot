@@ -687,6 +687,9 @@ fn evidence_ref(reference: &komo_kernel::types::memory::EvidenceRef) -> String {
             record_id,
             ..
         } => format!("memos {instance}/{record_id}"),
+        komo_kernel::types::memory::EvidenceRef::Check { session, run, note } => {
+            format!("Agent 核对「{note}」（{session} 的 Run {run}）")
+        }
     }
 }
 

@@ -914,3 +914,19 @@ fn soul_candidates_keep_only_lines_still_in_memory_and_not_in_soul() {
     );
     assert!(tidy::soul_candidates("BEGIN MEMORY.md\n- x\nEND\n", memory, soul).is_empty());
 }
+
+/// 覆盖已有文件时保留原权限；新建的照 umask。
+#[cfg(unix)]
+#[test]
+fn atomic_write_keeps_an_existing_files_permission_bits() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("MEMORY.md");
+    atomic_write(&path, "一\n").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    atomic_write(&path, "二\n").unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "二\n");
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode, 0o600);
+}

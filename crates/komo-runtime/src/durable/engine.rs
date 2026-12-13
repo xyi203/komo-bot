@@ -110,6 +110,24 @@ impl Engine {
         self.sched.contexts.view(&self.line, conversation, at).await
     }
 
+    /// 在同一个 cutoff 读取活动上下文及其原始记录，用于解析 fork 继承的结构化引用。
+    pub async fn context_range(
+        &self,
+        conversation: ConversationId,
+        at: komo_kernel::durable::EntryId,
+    ) -> Result<
+        (
+            Arc<Vec<komo_kernel::durable::EntryRecord>>,
+            Arc<komo_kernel::durable::ContextView>,
+        ),
+        DurableError,
+    > {
+        self.sched
+            .contexts
+            .range(&self.line, conversation, Some(at))
+            .await
+    }
+
     /// 开始（或继续）调度。幂等。
     pub fn resume(&self) {
         self.sched.resume();

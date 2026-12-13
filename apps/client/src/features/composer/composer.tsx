@@ -47,6 +47,9 @@ export function Composer({
 }) {
   const [text, setText] = useDraftText(sessionId);
   const area = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    if (!disabled && window.location.hash === "#composer-input") area.current?.focus();
+  }, [disabled]);
   const picker = useRef<HTMLInputElement>(null);
   const { drafts, add, remove, clear } = useAttachments(sessionId);
   // 带着草稿挂上来时按内容撑开高度（平时在 onChange 里撑）
@@ -57,6 +60,7 @@ export function Composer({
     el.style.height = `${el.scrollHeight}px`;
   }, []);
   const { defaultModel, current, effort } = useModelChoice();
+  const canSend = !disabled && (!!text.trim() || drafts.length > 0);
   const warn = context.measured && context.win > 0 && pctOf(context.total, context.win) >= CONTEXT_WARN;
   const submit = (event?: FormEvent) => {
     event?.preventDefault();
@@ -136,7 +140,7 @@ export function Composer({
             rows={1}
             value={text}
             disabled={disabled}
-            placeholder={archived ? m.composer_archived() : undefined}
+            placeholder={archived ? m.composer_archived() : m.chat_message()}
             onChange={(event) => {
               setText(event.target.value);
               event.target.style.height = "auto";
@@ -161,10 +165,10 @@ export function Composer({
               type="submit"
               aria-label={m.composer_send()}
               title={m.composer_send()}
-              disabled={disabled}
+              disabled={!canSend}
               className={cn(
                 "relative grid size-8 shrink-0 cursor-pointer place-items-center rounded-full bg-primary text-white transition-[transform,opacity] hover:opacity-90 active:scale-95 max-[600px]:m-1.5 narrow:after:absolute narrow:after:-inset-1.5",
-                disabled && "cursor-not-allowed opacity-35",
+                !canSend && "cursor-not-allowed opacity-35",
               )}
             >
               <Icon name="up" />
@@ -172,15 +176,17 @@ export function Composer({
           )}
         </div>
       </form>
-      <div
-        role="status"
-        aria-label={ringLabel(context)}
-        className={cn("mx-auto mt-1.5 flex max-w-180 items-center gap-1.5 px-4 text-small tabular-nums", warn ? "text-pill-wait-ink" : "text-faint")}
-      >
-        <ContextRing context={context} />
-        <span className="min-w-0 truncate">{warn ? m.composer_ctx_hint({ pct: pctText(context.total, context.win) }) : ringLabel(context)}</span>
-        {spent && <span className="shrink-0">· {spent}</span>}
-      </div>
+      {(context.measured || spent) && (
+        <div role="status" className={cn("mx-auto mt-1.5 flex max-w-180 items-center gap-1.5 px-4 text-small tabular-nums", warn ? "text-pill-wait-ink" : "text-muted")}>
+          {context.measured && (
+            <>
+              <ContextRing context={context} />
+              <span className="min-w-0 truncate">{warn ? m.composer_ctx_hint({ pct: pctText(context.total, context.win) }) : ringLabel(context)}</span>
+            </>
+          )}
+          {spent && <span className="shrink-0">{context.measured && "· "}{spent}</span>}
+        </div>
+      )}
     </div>
   );
 }

@@ -1,8 +1,11 @@
-import { deleteAutomation, fetchDocument, keys, putDocument, restoreDocument, useRunReceipts, useSuggestions } from "@komo/api";
-import type { ReceiptDocument, ReplyCard, ReplyFrom, ReplyReceipt, RunReceipt, TaskOutcome } from "@komo/protocol";
+import { cancelRun, deleteAutomation, fetchDocument, fetchSessionSummary, keys, putDocument, restoreDocument, useSuggestions } from "@komo/api";
+import type { ReceiptDocument, ReplyCard, ReplyFrom, ReplyReceipt, RunReceipt, SessionSummary, TaskOutcome } from "@komo/protocol";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
+import { Markdown } from "@/components/markdown";
+import { CopyButton } from "@/components/copy-button";
+import type { ChatReceipt } from "./receipts";
 import { SuggestionCard } from "@/features/bots/suggestion-card";
 import { serverText } from "@/features/goals/model";
 import { TextButton } from "@/features/goals/parts";
@@ -177,55 +180,75 @@ const OUTCOME: Record<TaskOutcome, () => string> = {
 };
 
 /** 一轮回复下面的派出 / 定时回执（`GET /v1/sessions/{id}/receipts`）。 */
-export function RunReceipts({ run }: { run: string }) {
+export function RunReceipts({ receipts, kids }: { receipts: ChatReceipt[]; kids: readonly SessionSummary[] }) {
   const { session } = useConversation();
-  const receipts = useRunReceipts(session);
-  const mine = (receipts.data?.receipts ?? []).filter((receipt) => receipt.run === run);
-  if (mine.length === 0) return null;
   return (
-    <div className="mt-2 flex flex-col gap-1.5">
-      {mine.map((receipt) =>
-        receipt.kind === "worker" ? <WorkerReceipt key={`w:${receipt.target}`} receipt={receipt} /> : <AutomationReceipt key={`a:${receipt.target}`} receipt={receipt} session={session} />,
+    <div className="mt-3 flex flex-col gap-2">
+      {receipts.map((receipt) =>
+        receipt.kind === "worker" ? (
+          <WorkerReceipt key={receipt.target} receipt={receipt} run={kids.find((kid) => kid.session === receipt.task?.session)?.current_run} />
+        ) : (
+          <AutomationReceipt key={receipt.target} receipt={receipt} session={session} />
+        ),
       )}
     </div>
   );
 }
 
-/** 派出回执与交回卡：同一个 worker 图标（状态点同侧栏），后面 `#短号`；点开进 worker 页（DESIGN.md「对话与 worker」）。 */
-function WorkerReceipt({ receipt }: { receipt: RunReceipt }) {
-  const task = receipt.task;
-  const title = workerTitle(receipt.title, task?.handle);
-  const returned = task && task.outcome && (task.state === "returned" || task.state === "waiting");
-  if (task && returned) {
-    // 交回了：那一行原地变成交回卡，点开进 worker 页
-    return (
-      <Link
-        to="/sessions/$sessionId"
-        params={{ sessionId: task.session }}
-        className="flex items-center gap-2 rounded-card bg-raised px-3 py-2 text-label text-text no-underline shadow-ring transition-colors hover:bg-hover"
-      >
-        <WorkerMark tone={workerTone(task.state, task.outcome)} ring="shadow-[0_0_0_1.5px_var(--color-raised)]" />
-        <span className="min-w-0 truncate font-medium">{m.bg_worker_back({ title })}</span>
-        <span className="shrink-0 font-mono text-small text-faint">#{task.handle}</span>
-        <span className="shrink-0 text-muted">{OUTCOME[task.outcome!]()}</span>
-        <span className="ml-auto shrink-0 text-faint">{m.bg_open_worker()}</span>
-      </Link>
-    );
-  }
-  const line = (
-    <>
-      <WorkerMark tone={task ? workerTone(task.state, task.outcome) : undefined} ring="shadow-[0_0_0_1.5px_var(--color-surface)]" />
-      <span className="min-w-0 truncate">{m.bg_worker_sent({ title })}</span>
-      {task && <span className="shrink-0 font-mono text-small text-faint">#{task.handle}</span>}
-    </>
-  );
-  return task ? (
-    <Link to="/sessions/$sessionId" params={{ sessionId: task.session }} className="group/wr flex items-center gap-2 text-label text-muted no-underline hover:text-text">
-      {line}
-      <span className="ml-1 shrink-0 text-faint group-hover/wr:text-text group-hover/wr:underline group-hover/wr:underline-offset-3">{m.bg_open_worker()}</span>
-    </Link>
-  ) : (
-    <p className="m-0 flex items-center gap-2 text-label text-muted">{line}</p>
+const action = "inline-flex min-h-8 cursor-pointer items-center text-label text-muted no-underline hover:text-text hover:underline hover:underline-offset-3 narrow:min-h-11";
+
+function WorkerReceipt({ receipt, run }: { receipt: ChatReceipt; run?: string }) {
+  const { session, openProcess } = useConversation();
+  const queryClient = useQueryClient();
+  const [collapsed, setCollapsed] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [error, setError] = useState("");
+  const { task, result } = receipt;
+  const title = workerTitle(task?.title || receipt.title);
+  const unavailable = !task || task.state === "deleted";
+  const running = task?.state === "running";
+  const state = unavailable ? m.worker_unavailable() : running ? m.goal_task_running() : task.state === "archived" ? m.session_archived_tag()
+    : task.outcome ? OUTCOME[task.outcome]() : task.state === "waiting" ? m.goal_task_waiting() : m.goal_task_ended();
+  const stop = async () => {
+    if (!task || stopping) return;
+    setStopping(true);
+    setError("");
+    try {
+      const current = run ?? (await fetchSessionSummary(task.session)).current_run;
+      if (current) await cancelRun(current);
+      if (session) await queryClient.invalidateQueries({ queryKey: keys.runReceipts(session) });
+      await queryClient.invalidateQueries({ queryKey: keys.sessions.all });
+    } catch (reason) {
+      setError(serverText(reason));
+    } finally {
+      setStopping(false);
+    }
+  };
+  return (
+    <section aria-label={title} className="min-w-0 rounded-card bg-raised px-4 pt-3 pb-1 shadow-ring">
+      <div className="flex items-start gap-2 text-body leading-5">
+        <WorkerMark className="mt-0.5" tone={task && workerTone(task.state, task.outcome)} ring="shadow-[0_0_0_1.5px_var(--color-raised)]" />
+        <strong className="min-w-0 flex-1 font-medium [overflow-wrap:anywhere]">{title}</strong>
+        <span role="status" className="shrink-0 text-label text-muted">{state}</span>
+      </div>
+      {running && <p className="mt-2 text-label text-muted">{formatStamp(task.started_at)}{task.rounds !== undefined && ` · ${m.worker_rounds({ count: task.rounds })}`}</p>}
+      {result && !collapsed && <Markdown text={result} className="compact mt-2 [overflow-wrap:anywhere]" />}
+      <div className="mt-1 flex flex-wrap items-center gap-x-4">
+        {!unavailable && <Link to="/sessions/$sessionId" params={{ sessionId: task.session }} className={action}>{m.worker_details()}</Link>}
+        <button type="button" className={action} onClick={() => openProcess(receipt.run)}>{m.proc_title()}</button>
+        {running && <button type="button" className={action} disabled={stopping} onClick={() => void stop()}>{stopping ? m.worker_stopping() : m.worker_stop()}</button>}
+        {!unavailable && !running && task.state !== "archived" && (
+          <Link to="/sessions/$sessionId" params={{ sessionId: task.session }} hash="composer-input" className={action}>{m.worker_followup()}</Link>
+        )}
+        {result && !collapsed && <CopyButton text={result} label={m.copy_answer()} />}
+        {result && (
+          <button type="button" className={`${action} ml-auto`} aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}>
+            {collapsed ? m.worker_expand() : m.bg_hide()}
+          </button>
+        )}
+      </div>
+      {error && <p role="alert" className="pb-2 text-label text-negative">{error}</p>}
+    </section>
   );
 }
 

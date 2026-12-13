@@ -730,6 +730,33 @@ pub async fn purge(
     let conversations = session_conversations(&*core.storage, id).await?;
     let mut blockers = core.work_remaining(id).await?;
     blockers.extend(core.live_monitors(&conversations).await?);
+    for parent in &conversations {
+        let query = komo_kernel::durable::storage::ConversationQuery {
+            parent_conversation: Some(parent.id),
+            ..Default::default()
+        };
+        let mut cursor = None;
+        loop {
+            let page = core
+                .storage
+                .scan_conversations(&query, SCAN_PAGE, cursor.as_ref())
+                .await?;
+            for child in page.items {
+                if let Some(session) = child.session
+                    && session != id
+                {
+                    blockers.push(PurgeBlocker {
+                        what: "fork".into(),
+                        detail: format!("会话 {session} 仍引用本会话的历史和文件，请先清除该分支"),
+                    });
+                }
+            }
+            cursor = page.next;
+            if cursor.is_none() {
+                break;
+            }
+        }
+    }
     blockers.extend(
         komo_store::purge::purge_blockers(&state.db, &SessionId::from_raw(id))
             .await

@@ -59,7 +59,7 @@ pub const API_CHAT: &str = "openai-completions";
 /// 没有收齐终止帧、被拒绝、超时都是 `Err`（同旧 driver：[`LlmError`] 分类决定重试）；被
 /// 截断的一轮是 `Ok`，`stopReason = length`，且**不含任何工具调用**。
 #[async_trait]
-pub trait ModelStream: Send + Sync {
+pub trait ModelStream: Send + Sync + std::any::Any {
     async fn stream(
         &self,
         request: &ModelRequest<'_>,

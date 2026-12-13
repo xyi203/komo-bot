@@ -25,6 +25,7 @@ export {
   useSessions,
   useSessionTree,
   useSuggestions,
+  prefetchSuggestions,
   type Delta,
   type SessionPages,
   type EventsStatus,

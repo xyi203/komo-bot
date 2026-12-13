@@ -24,7 +24,9 @@ mod services_sync;
 mod setup;
 pub(crate) mod tools;
 
-use std::collections::BTreeMap;
+use komo_kernel::protocol::config::ConfigSnapshot;
+use komo_runtime::durable::harness::system::replay_sections;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -45,6 +47,7 @@ pub(crate) use setup::{Resolved, catalog_model, profile_model, resolve};
 /// `AgentHooks` 的 Gateway 实现。
 pub struct GatewayHooks {
     slot: StateSlot,
+    catalog: Mutex<Option<tools::Catalog>>,
     /// 每个 Session 一个输出存储：`begin` 开出来的流要由同一个实例 `publish`，所以不能每次
     /// 解析工具表都新造一个（同 `RoutedOutputs`）。造它不碰磁盘，只算路径。
     outputs: Mutex<BTreeMap<SessionId, Arc<FileToolOutputStore>>>,
@@ -54,6 +57,7 @@ impl GatewayHooks {
     pub fn new(slot: StateSlot) -> Arc<Self> {
         Arc::new(GatewayHooks {
             slot,
+            catalog: Mutex::default(),
             outputs: Mutex::new(BTreeMap::new()),
         })
     }
@@ -76,16 +80,91 @@ impl GatewayHooks {
         }))
     }
 
+    async fn assemble(
+        &self,
+        conversation: ConversationId,
+        context: &[Message],
+        request: Option<ContextRequest<'_>>,
+    ) -> Result<(AgentSetup, Vec<EntryDraft>, CompactionSetup), HookError> {
+        let started = std::time::Instant::now();
+        let state = self.state()?;
+        let config = state.snapshot();
+        let core = &state.durable;
+        let resolved = resolve(&state, &*core.storage, conversation, &config).await?;
+        let model = resolved.model(&state, &config)?;
+        let compaction = compaction::build(&config, &resolved, model.clone());
+        core.lower_interjection(conversation);
+        state.refresh_mcp().await;
+        let tools = self.resolve_tools(&state, &resolved, &config).await?;
+        let shown = replay_sections(context);
+        sections::project(&state, &resolved);
+        let entries = match request {
+            Some(request) => additions(&state, &resolved, request, &shown, &tools).await,
+            None => Vec::new(),
+        };
+        let sections = sections::build(&state, &resolved, shown, &tools);
+        tracing::debug!(
+            %conversation,
+            elapsed_us = started.elapsed().as_micros() as u64,
+            messages = context.len(),
+            sections = sections.len(),
+            added = entries.len(),
+            tools = tools.surface().names().len(),
+            "生成上下文装配"
+        );
+        Ok((
+            AgentSetup {
+                sections,
+                tools,
+                model,
+                budget: resolved.budget,
+                cache_key: Some(resolved.cache_key),
+                max_output_tokens: None,
+            },
+            entries,
+            compaction,
+        ))
+    }
+
     /// 解析 conversation 并组好工具表（`setup` 与 `tools` 共用）。
     async fn resolve_tools(
         &self,
         state: &Arc<GatewayState>,
         resolved: &Resolved,
+        config: &ConfigSnapshot,
     ) -> Result<ToolSet, HookError> {
-        let config = state.snapshot();
         let outputs = self.output_store(&config.paths.sessions_dir, &resolved.session);
-        tools::build(state, &config, resolved, outputs).await
+        tools::build(state, config, resolved, outputs, &self.catalog).await
     }
+}
+
+async fn additions(
+    state: &Arc<GatewayState>,
+    resolved: &Resolved,
+    request: ContextRequest<'_>,
+    shown: &[(String, String)],
+    tools: &ToolSet,
+) -> Vec<EntryDraft> {
+    if resolved.is_fork() {
+        return Vec::new();
+    }
+    let records: HashMap<_, _> = request
+        .entries
+        .iter()
+        .map(|entry| (entry.id, entry))
+        .collect();
+    let mut drafts = bot_files_sync::entries(
+        state,
+        resolved,
+        &request,
+        &records,
+        shown,
+        tools.for_call("bash", true).is_some(),
+    )
+    .await;
+    drafts.extend(services_sync::entries(&request, shown, tools));
+    drafts.extend(recall::entries(state, resolved, request, &records).await);
+    drafts
 }
 
 /// 从槽里取 `GatewayState`；还没接上或已经释放就失败。
@@ -99,29 +178,33 @@ pub(crate) fn state_of(slot: &StateSlot) -> Result<Arc<GatewayState>, HookError>
 
 #[async_trait]
 impl AgentHooks for GatewayHooks {
+    async fn request_images(
+        &self,
+        conversation: ConversationId,
+    ) -> Result<Option<Arc<dyn komo_llm::ImageResolver>>, HookError> {
+        let state = self.state()?;
+        let config = state.snapshot();
+        let resolved = resolve(&state, &*state.durable.storage, conversation, &config).await?;
+        let outputs = self.output_store(&config.paths.sessions_dir, &resolved.session);
+        let mut env = env::build(&state, &config, &resolved, outputs, Default::default());
+        env::inherit(&state, &resolved, &mut env).await?;
+        Ok(env.images)
+    }
+
+    async fn prepare(
+        &self,
+        request: ContextRequest<'_>,
+    ) -> Result<(AgentSetup, Vec<EntryDraft>, CompactionSetup), HookError> {
+        self.assemble(request.conversation, &request.view.messages, Some(request))
+            .await
+    }
+
     async fn setup(
         &self,
         conversation: ConversationId,
         context: &[Message],
     ) -> Result<AgentSetup, HookError> {
-        let state = self.state()?;
-        let config = state.snapshot();
-        let core = state.core().map_err(|e| HookError::Failed(e.to_string()))?;
-        let resolved = resolve(&state, &*core.storage, conversation, &config).await?;
-        // 新的一段（一次模型请求）从没有插话开始：并进去的插话到这里已经落了地。
-        core.lower_interjection(conversation);
-        // 刚登录的 MCP 服务器这时连上，它的工具进这一轮的能力面（旧 `freeze_run` 同一步）。
-        state.refresh_mcp().await;
-        let tools = self.resolve_tools(&state, &resolved).await?;
-        let sections = sections::build(&state, &resolved, context)?;
-        Ok(AgentSetup {
-            sections,
-            tools,
-            model: resolved.model.clone(),
-            budget: resolved.budget,
-            cache_key: Some(resolved.cache_key.clone()),
-            max_output_tokens: None,
-        })
+        Ok(self.assemble(conversation, context, None).await?.0)
     }
 
     async fn context_entries(
@@ -130,12 +213,17 @@ impl AgentHooks for GatewayHooks {
     ) -> Result<Vec<EntryDraft>, HookError> {
         let state = self.state()?;
         let config = state.snapshot();
-        let core = state.core().map_err(|e| HookError::Failed(e.to_string()))?;
-        let resolved = resolve(&state, &*core.storage, request.conversation, &config).await?;
-        let mut drafts = bot_files_sync::entries(&state, &resolved, &request).await;
-        drafts.extend(services_sync::entries(&state, &resolved, &request));
-        drafts.extend(recall::entries(&state, &resolved, request).await);
-        Ok(drafts)
+        let resolved = resolve(
+            &state,
+            &*state.durable.storage,
+            request.conversation,
+            &config,
+        )
+        .await?;
+        let shown = replay_sections(&request.view.messages);
+        sections::project(&state, &resolved);
+        let tools = self.resolve_tools(&state, &resolved, &config).await?;
+        Ok(additions(&state, &resolved, request, &shown, &tools).await)
     }
 
     /// 只要工具表：不召回记忆、不渲染系统段（默认实现会走完整的 `setup`）。
@@ -144,7 +232,14 @@ impl AgentHooks for GatewayHooks {
         let config = state.snapshot();
         let core = state.core().map_err(|e| HookError::Failed(e.to_string()))?;
         let resolved = resolve(&state, &*core.storage, conversation, &config).await?;
-        self.resolve_tools(&state, &resolved).await
+        let set = self.resolve_tools(&state, &resolved, &config).await?;
+        #[cfg(any(test, feature = "test-support"))]
+        if crate::service::test_support::scripted_stream(
+            state.durable.harness.deps().stream.as_ref(),
+        ) {
+            return Ok(set.scripted());
+        }
+        Ok(set)
     }
 
     async fn compaction(&self, conversation: ConversationId) -> Result<CompactionSetup, HookError> {
@@ -152,7 +247,11 @@ impl AgentHooks for GatewayHooks {
         let config = state.snapshot();
         let core = state.core().map_err(|e| HookError::Failed(e.to_string()))?;
         let resolved = resolve(&state, &*core.storage, conversation, &config).await?;
-        Ok(compaction::build(&config, &resolved))
+        Ok(compaction::build(
+            &config,
+            &resolved,
+            resolved.model(&state, &config)?,
+        ))
     }
 }
 

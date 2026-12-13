@@ -81,7 +81,7 @@ impl OrchestrationHooks for GatewayOrchestration {
                     .map_err(|e| e.to_string())?;
                 // 接着做的任务：它上一次用的模型；新派的：调用方 Agent 的默认模型。
                 if resolved.is_task() {
-                    resolved.model
+                    resolved.model(&state, &config).map_err(|e| e.to_string())?
                 } else {
                     hooks::profile_model(&state, &config, &resolved.profile)
                 }

@@ -18,6 +18,7 @@ export function ChatLayout({
   model,
   backBot,
   backTo,
+  backLabel,
   scroller,
   onScroll,
   aside,
@@ -36,6 +37,7 @@ export function ChatLayout({
   backBot?: string;
   /** 窄屏返回键回到哪段会话（worker 回派它的支线 / worker）；给了优先于 `backBot`。 */
   backTo?: string;
+  backLabel?: string;
   scroller?: RefObject<HTMLDivElement | null>;
   onScroll?: (el: HTMLDivElement) => void;
   aside?: ReactNode;
@@ -62,7 +64,7 @@ export function ChatLayout({
       )}
     >
       <div className="relative flex min-h-0 min-w-0 flex-col">
-        <div className="absolute inset-x-0 top-0 z-20 flex h-14 items-center gap-1 pr-4 pl-4 narrow:pr-2 narrow:pl-1">
+        <div className="absolute inset-x-0 top-0 z-20 flex h-14 items-center gap-1 pr-4 pl-[calc(1rem+var(--shell-left,0px))] narrow:pr-2 narrow:pl-1">
         <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 -bottom-5 -z-10 bg-linear-to-b from-surface from-60% to-transparent" />
         {/* 窄屏：左上角返回（单栏下对话页是全屏的，没有别处可回）：bot 的主会话回 bot 列表，worker 等会话回派它的 bot */}
         {(() => {
@@ -70,11 +72,11 @@ export function ChatLayout({
             "hidden size-11 shrink-0 place-items-center rounded-full text-muted no-underline transition-colors active:bg-hover narrow:grid";
           const icon = <Icon name="left" className="size-5" />;
           return backTo ? (
-            <Link to="/sessions/$sessionId" params={{ sessionId: backTo }} aria-label={m.worker_back()} title={m.worker_back()} className={className}>
+            <Link to="/sessions/$sessionId" params={{ sessionId: backTo }} aria-label={backLabel ?? m.worker_back()} title={backLabel ?? m.worker_back()} className={className}>
               {icon}
             </Link>
           ) : backBot ? (
-            <Link to="/bots/$id" params={{ id: backBot }} aria-label={m.nav_back_bot()} title={m.nav_back_bot()} className={className}>
+            <Link to="/bots/$id" params={{ id: backBot }} aria-label={backLabel ?? m.nav_back_bot()} title={backLabel ?? m.nav_back_bot()} className={className}>
               {icon}
             </Link>
           ) : (
@@ -90,7 +92,7 @@ export function ChatLayout({
         {corner && <div className="flex shrink-0 items-center gap-1">{corner}</div>}
         </div>
         {hero ? (
-          <div className="flex min-h-0 flex-1 flex-col justify-center overflow-auto pt-14 pb-[14vh]">
+          <div className="flex min-h-0 flex-1 flex-col justify-center-safe overflow-auto pt-14 pb-[14vh]">
             <div className="mb-7 px-8 text-center max-[600px]:px-4">{hero}</div>
             <ConnectionNotice />
             {composer}

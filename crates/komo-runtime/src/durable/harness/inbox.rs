@@ -513,6 +513,10 @@ pub async fn apply_boundary(
         let record = tx
             .append_entry(conversation, entry.to_entry_draft())
             .await?;
+        if entry.is_reset() {
+            tx.retire_document(&super::working::address(conversation))
+                .await?;
+        }
         if let Some(head) = entry.head {
             boundary.head = Some(match head {
                 WriteHead::SelfHead => record.id,
@@ -885,6 +889,10 @@ pub async fn admit(
             let record = tx
                 .append_entry(conversation, entry.to_entry_draft())
                 .await?;
+            if entry.is_reset() {
+                tx.retire_document(&super::working::address(conversation))
+                    .await?;
+            }
             let submission = tx
                 .create_submission(
                     conversation,

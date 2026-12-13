@@ -1,3 +1,5 @@
+import { useMemo } from "react";
+import { chatItems } from "./receipts";
 import type { Delta } from "@komo/api";
 import { Spinner } from "@/components/spinner";
 import { Icon } from "@/components/icon";
@@ -5,7 +7,7 @@ import { LiveMark } from "./inline-process";
 import { useNow } from "@/lib/hooks";
 import { formatElapsed } from "@/lib/format";
 import { sessionTitle } from "@/features/sessions/title";
-import type { SessionSummary } from "@komo/protocol";
+import type { RunReceipt, SessionSummary } from "@komo/protocol";
 import { Link } from "@tanstack/react-router";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
@@ -35,6 +37,7 @@ export function Thread({
   delta,
   pending,
   kids,
+  receipts,
   isHome,
   busy,
   onRetry,
@@ -43,15 +46,18 @@ export function Thread({
   delta: Delta | null;
   pending: readonly PendingSend[];
   kids: readonly SessionSummary[];
+  receipts: readonly RunReceipt[];
   isHome: boolean;
   /** 这段对话此刻有 Run 在跑。停止在输入框（发送键在跑时变成停止）。 */
   busy: boolean;
   onRetry: (id: string) => void;
 }) {
   // 最后一条 Komo 的话（一轮的回复或投进来的话）：它下面的工具常显
-  const lastSpoken = view.items.findLast((item) => (item.kind === "turn" && item.answer) || item.kind === "reply");
+  const { items, byRun, workers } = useMemo(() => chatItems(view, receipts), [view, receipts]);
+  const otherKids = kids.filter((kid) => !kid.task || !workers.has(kid.task));
+  const lastSpoken = items.findLast((item) => (item.kind === "turn" && item.answer) || item.kind === "reply");
   const empty = !view.items.length && !pending.length && !view.runs.size;
-  const now = useNow(kids.length > 0);
+  const now = useNow(otherKids.length > 0);
   const liveTurn = view.items.findLast((item): item is Turn => item.kind === "turn" && (item.status === "running" || item.status === "queued"));
   return (
     <>
@@ -61,8 +67,8 @@ export function Thread({
           <p className="mb-1.5 text-muted">{isHome ? m.thread_empty_hint_home() : m.thread_empty_hint()}</p>
         </div>
       )}
-      {view.items.map((item) => {
-        if (item.kind === "turn") return <TurnView key={item.id} turn={item} delta={delta} always={item === lastSpoken && !busy} />;
+      {items.map((item) => {
+        if (item.kind === "turn") return <TurnView key={item.id} turn={item} receipts={byRun.get(item.run)} kids={kids} delta={delta} always={item === lastSpoken && !busy} />;
         if (item.kind === "user") {
           const mail = botMailOf(item.text);
           if (mail) return <BotMailCard key={item.id} mail={mail} className="mt-4" />;
@@ -109,7 +115,7 @@ export function Thread({
         );
       })}
       {busy && !liveTurn && <LiveMark />}
-      {kids.map((kid) => (
+      {otherKids.map((kid) => (
         <Link
           key={kid.session}
           to="/sessions/$sessionId"

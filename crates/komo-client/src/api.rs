@@ -403,6 +403,29 @@ impl KomoClient {
         .await
     }
 
+    pub async fn working(&self, session: &SessionId) -> ClientResult<Option<WorkingMemory>> {
+        self.get(&format!(
+            "/v1/sessions/{}/context/working",
+            path_segment(session.as_str())
+        ))
+        .await
+    }
+
+    pub async fn update_working(
+        &self,
+        session: &SessionId,
+        request: &WorkingRequest,
+    ) -> ClientResult<()> {
+        self.post(
+            &format!(
+                "/v1/sessions/{}/context/working",
+                path_segment(session.as_str())
+            ),
+            request,
+        )
+        .await
+    }
+
     /// 登记一条上下文编辑（`komo context drop` / `replace`）；带请求键，同键重发不登记第二遍。
     pub async fn context_edit(
         &self,
@@ -1469,6 +1492,8 @@ mod wire_tests {
                     from: Seq(7),
                     limit: Some(500),
                     lean: None,
+                    last: None,
+                    before: None,
                 },
             )
             .await

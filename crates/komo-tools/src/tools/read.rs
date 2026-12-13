@@ -185,11 +185,29 @@ impl Tool for ReadTool {
         let path = target.path().ok_or_else(|| ToolError::Failed {
             message: format!("{target} 没有磁盘目标"),
         })?;
+        let inherited = target.uri().and_then(|_| {
+            _ctx.mounts
+                .inherited
+                .values()
+                .find(|(source, _)| source == path)
+        });
+        if inherited.is_some() && path.canonicalize().as_deref().ok() != Some(path) {
+            return Err(ToolError::Failed {
+                message: format!("{target} 的父会话文件已失效"),
+            });
+        }
         let Some((bytes, version)) = current(path)? else {
             return Err(ToolError::Failed {
                 message: missing_message(target),
             });
         };
+        if let Some((_, Some(hash))) = inherited
+            && version.hash.as_str() != hash
+        {
+            return Err(ToolError::Failed {
+                message: format!("{target} 的父会话文件校验失败"),
+            });
+        }
         // 抬头与截断提示：资源印**逻辑入口**（模型给的就是它），本地路径印的还是
         // 模型给的那个字符串——解析出来的绝对路径不是它要的那份观察（§8.3）。
         let display = match target.uri() {
@@ -325,6 +343,24 @@ fn target_of(raw: &str, ctx: &ToolContext) -> Result<PlanTarget, ToolError> {
             (session.join("tool-output"), path)
         }
     };
+    if matches!(
+        uri,
+        ResourceUri::Output { .. } | ResourceUri::ArtifactFile { .. }
+    ) && let Ok(relative) = path.strip_prefix(session_root(&uri, ctx)?)
+        && let Some((source, _)) = ctx.mounts.inherited.get(relative)
+        && !path.exists()
+    {
+        if source.canonicalize().as_ref().ok() != Some(source) || !source.is_file() {
+            return Err(ToolError::Failed {
+                message: format!("{uri} 的父会话文件已失效"),
+            });
+        }
+        return Ok(PlanTarget::resource(
+            uri,
+            Some(source.clone()),
+            TargetAccess::Read,
+        ));
+    }
     let root = super::paths::real_root(&root);
     let resolved = super::paths::real_root(&path);
     if !resolved.starts_with(&root) {
@@ -618,6 +654,7 @@ mod tests {
                 },
             );
             ResourceMounts {
+                inherited: Default::default(),
                 session_root: Some(std::fs::canonicalize(&self.session).unwrap()),
                 skill_dirs: vec![std::fs::canonicalize(&skills).unwrap()],
                 tools: std::sync::Arc::new(tools),
@@ -633,6 +670,43 @@ mod tests {
     }
 
     /// 图片不当文本读：整张交给执行器，正文只说它是什么；太大的直接失败并给出办法。
+    #[tokio::test]
+    async fn inherited_artifact_checks_hash_and_rejects_replaced_links() {
+        use komo_kernel::types::digest::ContentHash;
+        let scene = Scene::new();
+        let mut ctx = scene.ctx();
+        let source = scene.dir.path().canonicalize().unwrap().join("original");
+        std::fs::write(&source, "parent").unwrap();
+        std::sync::Arc::make_mut(&mut ctx.mounts.inherited).insert(
+            "artifacts/only".into(),
+            (
+                source.clone(),
+                Some(ContentHash::of_str("parent").to_string()),
+            ),
+        );
+        let tool = ReadTool::new();
+        let args = serde_json::json!({"path":"artifact://files/only"});
+        let plan = tool.prepare(args.clone(), &ctx).await.unwrap();
+        tool.execute(plan.clone(), &ctx, &mut writer(&ctx))
+            .await
+            .unwrap();
+        std::fs::write(&source, "different").unwrap();
+        assert!(
+            tool.execute(plan.clone(), &ctx, &mut writer(&ctx))
+                .await
+                .is_err()
+        );
+        #[cfg(unix)]
+        {
+            let other = source.with_extension("other");
+            std::fs::write(&other, "parent").unwrap();
+            std::fs::remove_file(&source).unwrap();
+            std::os::unix::fs::symlink(other, &source).unwrap();
+            assert!(tool.prepare(args, &ctx).await.is_err());
+            assert!(tool.execute(plan, &ctx, &mut writer(&ctx)).await.is_err());
+        }
+    }
+
     #[tokio::test]
     async fn an_image_is_attached_whole_and_an_oversized_one_fails() {
         let dir = tempfile::tempdir().unwrap();
@@ -1137,6 +1211,7 @@ mod resource_entry_tests {
         );
         let mut ctx = context(dir.path());
         ctx.mounts = ResourceMounts {
+            inherited: Default::default(),
             session_root: None,
             skill_dirs: vec![
                 std::fs::canonicalize(&first).unwrap(),

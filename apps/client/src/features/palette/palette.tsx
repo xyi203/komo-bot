@@ -8,7 +8,8 @@ import { formatChatTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { firstLine } from "@/features/goals/model";
-import { workerTitle } from "@/features/sessions/worker";
+import { workerPreview, workerTitle } from "@/features/sessions/worker";
+import { preview, selectedIndex } from "./model";
 import { closePalette, usePaletteOpen } from "./store";
 
 /** 没输入时列最近的几个 bot。 */
@@ -67,10 +68,9 @@ function useDebounced<T>(value: T, ms: number): T {
 
 function PaletteBody() {
   const navigate = useNavigate();
-  const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const [text, setText] = useState("");
-  const [sel, setSel] = useState(0);
+  const [selected, select] = useState<string | null>(null);
   const q = text.trim();
 
   const bots = useBots().data?.bots;
@@ -88,7 +88,7 @@ function PaletteBody() {
       key: `b:${bot.id}`,
       icon: "bot",
       title: bot.name,
-      detail: bot.last_message || m.chats_no_message(),
+      detail: preview(bot.last_message) || m.chats_no_message(),
       stamp: bot.last_message ? formatChatTime(bot.last_message_at) : "",
       run: openBot(bot.id),
     });
@@ -105,22 +105,22 @@ function PaletteBody() {
           key: `c:${chat.id}`,
           icon: "chat",
           title: chat.title || m.session_untitled(),
-          detail: [bots?.find((bot) => bot.id === chat.bot)?.name, chat.lastMessage].filter(Boolean).join(" · "),
+          detail: [bots?.find((bot) => bot.id === chat.bot)?.name, preview(chat.lastMessage)].filter(Boolean).join(" · "),
           stamp: chat.lastMessage ? formatChatTime(chat.lastMessageAt) : "",
           run: () => void navigate({ to: "/sessions/$sessionId", params: { sessionId: chat.id } }),
         }),
       );
     const byTitle = new Set(titleItems.map((item) => item.key));
-    // 命中的会话：worker（kind = task）用 worker 图标、标题去掉「任务·#」前缀，第二行先写「worker · #短号」；其余是对话
-    const hitItems = (search.data ?? []).filter((hit) => !byTitle.has(`c:${hit.session}`)).map((hit): Item => {
+    const hitItems = (searchDone ? search.data ?? [] : []).filter((hit) => !byTitle.has(`c:${hit.session}`)).map((hit): Item => {
       const owner = bots?.find((bot) => bot.session === hit.session);
       const isWorker = !owner && hit.kind === "task";
+      const snippet = hit.snippets.map(preview).find(Boolean) ?? "";
       const handle = hit.task?.replace(/^#/, "");
       return {
         key: `c:${hit.session}`,
         icon: isWorker ? "worker" : "chat",
-        title: owner ? owner.id : isWorker ? workerTitle(hit.title, handle) : hit.title || m.session_untitled(),
-        detail: isWorker ? [m.worker_header_tag({ handle: handle ?? hit.session.slice(-4) }), hit.snippets[0]].filter(Boolean).join(" · ") : (hit.snippets[0] ?? ""),
+        title: owner ? owner.name : isWorker ? workerTitle(hit.title, handle) : hit.title || m.session_untitled(),
+        detail: isWorker ? [m.worker_label(), workerPreview(snippet)].filter(Boolean).join(" · ") : snippet,
         stamp: formatChatTime(hit.matched_at),
         run: owner ? openBot(owner.id) : () => void navigate({ to: "/sessions/$sessionId", params: { sessionId: hit.session } }),
       };
@@ -144,13 +144,17 @@ function PaletteBody() {
       { title: m.palette_sec_chats(), items: chatItems },
       { title: m.palette_sec_goals(), items: goalItems },
     ].filter((section) => section.items.length);
-  }, [q, bots, chats, matters, search.data, navigate]);
+  }, [q, bots, chats, matters, searchDone, search.data, navigate]);
   const flat = useMemo(() => sections.flatMap((s) => s.items), [sections]);
-  const active = Math.min(sel, Math.max(0, flat.length - 1));
+  const active = selectedIndex(flat, selected);
 
   useEffect(() => {
+    if (selected === null) {
+      list.current?.scrollTo(0, 0);
+      return;
+    }
     list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
-  }, [active, sections]);
+  }, [active, selected, sections]);
 
   const openAt = (i: number) => {
     const item = flat[i];
@@ -159,11 +163,12 @@ function PaletteBody() {
     item.run();
   };
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     const n = flat.length;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
-      if (n) setSel((active + (event.key === "ArrowDown" ? 1 : -1) + n) % n);
-    } else if (event.key === "Enter" && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+      if (n) select(flat[(active + (event.key === "ArrowDown" ? 1 : -1) + n) % n]!.key);
+    } else if (event.key === "Enter") {
       event.preventDefault();
       openAt(active);
     }
@@ -183,8 +188,6 @@ function PaletteBody() {
       <div className="flex items-center gap-2.5 border-b border-rule px-3 pt-2.5 pb-3.5 text-faint">
         <Icon name="search" className="shrink-0" />
         <input
-          ref={input}
-          autoFocus
           type="search"
           value={text}
           role="combobox"
@@ -196,7 +199,7 @@ function PaletteBody() {
           autoComplete="off"
           onChange={(event) => {
             setText(event.target.value);
-            setSel(0);
+            select(null);
           }}
           onKeyDown={onKeyDown}
           className="h-7 min-w-0 flex-1 bg-transparent text-section-title text-text outline-none placeholder:text-faint [&::-webkit-search-cancel-button]:hidden"
@@ -223,7 +226,9 @@ function PaletteBody() {
                     aria-selected={on}
                     tabIndex={-1}
                     onClick={() => openAt(i)}
-                    onMouseMove={() => i !== active && setSel(i)}
+                    onMouseMove={(event) => {
+                      if (event.movementX || event.movementY) select(item.key);
+                    }}
                     className={cn("grid w-full cursor-pointer grid-cols-[20px_minmax(0,1fr)_auto] items-center gap-x-3 rounded-[12px] px-3 py-2 text-left", on && "bg-ground")}
                   >
                     <Icon name={item.icon} className="row-span-2 size-4 text-muted" />

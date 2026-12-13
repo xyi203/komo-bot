@@ -12,7 +12,8 @@ import { m } from "@/paraglide/messages.js";
 export function SessionHero({ bot, session }: { bot?: BotRow; session: string }) {
   const greeting = useBotGreeting(bot?.id).data;
   const line = greeting?.line.trim() || m.hero_ask();
-  const starters = greeting?.line.trim() ? greeting.starters.filter((s) => s.trim()) : [];
+  const generated = greeting?.starters.filter((s) => s.trim()) ?? [];
+  const starters = generated.length ? generated : [m.hero_plan(), m.hero_review(), m.hero_summary()];
   const pick = (text: string) => {
     fillDraft(session, text);
     const input = document.getElementById("composer-input");
@@ -32,7 +33,7 @@ export function SessionHero({ bot, session }: { bot?: BotRow; session: string })
               <button
                 type="button"
                 onClick={() => pick(starter)}
-                className="cursor-pointer rounded-full bg-surface px-3.5 py-1.5 text-label leading-5 text-muted shadow-[0_0_0_1px_var(--color-border)] transition-colors hover:bg-hover hover:text-text"
+                className="cursor-pointer rounded-full narrow:min-h-11 bg-surface px-3.5 py-1.5 text-label leading-5 text-muted shadow-[0_0_0_1px_var(--color-border)] transition-colors hover:bg-hover hover:text-text"
               >
                 {starter}
               </button>

@@ -26,6 +26,7 @@ fn spawn_request(prompt: &str, title: &str, item: Option<&str>) -> task::Request
         fork: false,
         item: item.map(str::to_owned),
         workdir: None,
+        keep_secs: None,
     }
 }
 

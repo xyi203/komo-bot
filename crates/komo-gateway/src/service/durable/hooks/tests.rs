@@ -145,6 +145,7 @@ impl World {
                         stopped: false,
                         goals: Vec::new(),
                         workdir: None,
+                        keep_secs: None,
                         session: None,
                     });
                     store_task_doc(tx, record.id, &doc).await?;
@@ -2307,4 +2308,209 @@ async fn a_short_soul_gets_one_fill_in_hint_and_never_again() {
     );
 
     gateway.stop().await;
+}
+
+#[tokio::test]
+async fn removed_parent_alias_only_blocks_generations_using_it() {
+    let world = World::new(&config_with("", NO_MEMORY), finisher()).await;
+    let hooks = world.hooks();
+    let parent = world
+        .conversation(Some(AgentDoc {
+            model: Some("fast".into()),
+            ..agent("assistant")
+        }))
+        .await;
+    let fresh = world
+        .task_conversation(parent, None, |mut d| {
+            d.model = Some("main".into());
+            d
+        })
+        .await;
+    assert_eq!(
+        hooks.setup(parent, &[]).await.unwrap().model.model,
+        "fast-test"
+    );
+    assert_eq!(
+        hooks.setup(fresh, &[]).await.unwrap().model.model,
+        "gpt-test"
+    );
+    world.write_config_and_reload(
+        &config_with("", NO_MEMORY).replace("[model.fast]", "[model.other]"),
+    );
+    assert!(matches!(
+        hooks.setup(parent, &[]).await,
+        Err(HookError::NoModel(_))
+    ));
+    hooks.tools(parent).await.unwrap();
+    assert_eq!(
+        hooks.setup(fresh, &[]).await.unwrap().model.model,
+        "gpt-test"
+    );
+}
+
+#[tokio::test]
+async fn no_codemode_means_no_tool_prompt_or_direct_calls() {
+    let world = World::new(&config_with("tools = [\"read\"]", NO_MEMORY), finisher()).await;
+    let hooks = world.hooks();
+    let p = world.conversation(Some(agent("assistant"))).await;
+    let s = hooks.setup(p, &[]).await.unwrap();
+    assert!(s.tools.definitions().is_empty());
+    assert!(s.tools.for_call("read", false).is_none());
+    assert!(s.tools.for_call("read", true).is_none());
+    assert!(
+        !s.sections
+            .iter()
+            .any(|x| x.text.contains("工具只有一个：codemode"))
+    );
+}
+
+#[tokio::test]
+async fn fork_inherits_only_visible_file_references() {
+    use komo_kernel::durable::{ContentBlock, ToolResultMessage, UserMessage};
+    use komo_kernel::types::digest::ContentHash;
+    use serde_json::json;
+    let world = World::new(&config_with("", NO_MEMORY), finisher()).await;
+    let hooks = world.hooks();
+    let parent = world.conversation(Some(agent("assistant"))).await;
+    let root = hooks
+        .tools(parent)
+        .await
+        .unwrap()
+        .env
+        .mounts
+        .session_root
+        .unwrap();
+    std::fs::create_dir_all(root.join("artifacts")).unwrap();
+    let bytes = b"example";
+    for name in ["a", "b", "late"] {
+        std::fs::write(root.join("artifacts").join(name), bytes).unwrap();
+    }
+    let hash = ContentHash::of_bytes(bytes);
+    let image = |name: &str| {
+        Message::User(UserMessage {
+            content: Content::Blocks(vec![ContentBlock::Image {
+                extra: json!({"path":format!("artifacts/{name}"),"mime":"image/png","hash":hash})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            }]),
+            timestamp: 0,
+            extra: Default::default(),
+        })
+    };
+    world.entry(parent, "komo.user", image("a")).await;
+    let draft = EntryDraft::new("komo.tool-result")
+        .with_model(vec![Message::ToolResult(ToolResultMessage {
+            tool_call_id: "1".into(),
+            tool_name: "read".into(),
+            content: vec![ContentBlock::text("artifact://files/b")],
+            is_error: false,
+            details: None,
+            timestamp: 0,
+            extra: Default::default(),
+        })])
+        .with_data(json!({"artifacts":[{"path":"artifacts/a","size":7,"hash":hash}]}));
+    let at = world
+        .core()
+        .engine
+        .commit(move |tx| Box::pin(async move { Ok(tx.append_entry(parent, draft).await?.id) }))
+        .await
+        .unwrap();
+    world.entry(parent, "komo.user", image("late")).await;
+    let fork = world.task_conversation(parent, Some(at), |doc| doc).await;
+    let set = hooks.tools(fork).await.unwrap();
+    let resolver = set.env.images.as_deref().unwrap();
+    for (name, allowed) in [("a", true), ("b", false), ("late", false)] {
+        let path = format!("artifacts/{name}");
+        let reference = komo_llm::ImageRef {
+            path: path.clone(),
+            mime: "image/png".into(),
+            hash: hash.to_string(),
+        };
+        assert_eq!(resolver.load(&reference).is_ok(), allowed);
+        let plan = set
+            .get("read")
+            .unwrap()
+            .prepare(
+                json!({"path":format!("artifact://files/{name}")}),
+                &tool_context(&set),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            plan.targets[0].path() == Some(root.join(path).as_path()),
+            allowed
+        );
+    }
+    assert!(!set.env.roots.iter().any(|r| r.path.starts_with(&root)));
+    let fresh = world.task_conversation(parent, None, |doc| doc).await;
+    assert!(
+        hooks
+            .tools(fresh)
+            .await
+            .unwrap()
+            .env
+            .mounts
+            .inherited
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn script_permissions_follow_reload_and_reuse_only_matching_catalogs() {
+    let world = World::new(
+        &config_with("tools = [\"codemode\",\"read\"]", NO_MEMORY),
+        finisher(),
+    )
+    .await;
+    let hooks = world.hooks();
+    let id = world.conversation(Some(agent("assistant"))).await;
+    let first = hooks.setup(id, &[]).await.unwrap();
+    let tools = &first.tools;
+    assert!(tools.for_call("read", false).is_none());
+    assert!(tools.for_call("read", true).is_some());
+    assert!(tools.for_call("bash", true).is_none());
+    assert!(tools.for_call("codemode", true).is_none());
+    assert!(tools.for_call("codemode", false).is_some());
+    let definition = tools.definitions().pop().unwrap();
+    assert!(definition.description.contains("read(path)"));
+    assert!(!definition.description.contains("shell"));
+    let second = hooks.setup(id, &[]).await.unwrap();
+    assert!(Arc::ptr_eq(
+        &tools.env.mounts.tools,
+        &second.tools.env.mounts.tools
+    ));
+    let base = &first
+        .sections
+        .iter()
+        .find(|s| s.key == "base")
+        .unwrap()
+        .text;
+    assert!(!base.contains("shell"));
+    let state = world.gateway.state();
+    let config = state.snapshot();
+    let bot = &config.agent.default_bot;
+    let path = crate::bot_files::bot_dir_of(&config, bot).join("bot.toml");
+    std::fs::write(
+        path,
+        format!("id = \"{bot}\"\nname = \"assistant\"\nmodel = \"main\"\ntools = []\n"),
+    )
+    .unwrap();
+    state.config.reload().unwrap();
+    assert_eq!(state.snapshot().agent.default_profile().tools, Some(vec![]));
+    let after = hooks
+        .setup(id, &[system_message(&[("base", base)])])
+        .await
+        .unwrap();
+    assert!(after.tools.definitions().is_empty());
+    assert!(!after.sections.iter().any(|s| s.text.contains("codemode")));
+    assert!(after.tools.env.mounts.tools.is_empty());
+    assert!(
+        hooks
+            .tools(id)
+            .await
+            .unwrap()
+            .for_call("read", true)
+            .is_none()
+    );
 }

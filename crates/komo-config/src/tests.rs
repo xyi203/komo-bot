@@ -407,6 +407,23 @@ fn a_known_key_with_the_wrong_type_still_refuses_the_load() {
 }
 
 #[test]
+fn worker_retention_defaults_to_three_days_and_is_read_from_execution() {
+    let fixture = Fixture::valid();
+    write(
+        &fixture.sources().config,
+        &Fixture::config_text("chat-a", "medium"),
+    );
+    let loaded = load_config(&fixture.options()).unwrap();
+    assert_eq!(loaded.snapshot.execution.worker_retention_days, 3);
+
+    let mut text = Fixture::config_text("chat-a", "medium");
+    text.push_str("\n[execution]\nworker_retention_days = 0\n");
+    write(&fixture.sources().config, &text);
+    let loaded = load_config(&fixture.options()).unwrap();
+    assert_eq!(loaded.snapshot.execution.worker_retention_days, 0);
+}
+
+#[test]
 fn the_script_timeout_caps_default_to_ten_minutes_and_two_hours_and_are_read_from_execution() {
     let fixture = Fixture::valid();
     write(
@@ -927,7 +944,7 @@ subject = "mailto:me@example.com"
     assert_eq!(oidc.allowed_emails, ["Me@Example.com"]);
     assert_eq!(oidc.client_secret_env, "KOMO_OIDC_CLIENT_SECRET");
     assert_eq!(
-        oidc.callback_url(),
+        komo_kernel::protocol::config::OidcConfig::callback_url(&oidc.public_url),
         "https://komo.example.com/auth/callback"
     );
     assert!(!start.web_serve);

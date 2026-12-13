@@ -1175,6 +1175,10 @@ pub(crate) fn atomic_write(path: &Path, text: &str) -> std::io::Result<()> {
     let tmp = PathBuf::from(tmp);
     let mut file = fs::File::create(&tmp)?;
     file.write_all(text.as_bytes())?;
+    // 覆盖已有文件时带上原来的权限，别让 rename 把它换成 umask 默认值。
+    if let Ok(metadata) = fs::metadata(path) {
+        file.set_permissions(metadata.permissions())?;
+    }
     file.sync_all()?;
     drop(file);
     fs::rename(&tmp, path)?;

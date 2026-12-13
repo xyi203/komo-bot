@@ -481,6 +481,14 @@ fn atomic_replace(path: &Path, bytes: &[u8]) -> Result<(), ToolError> {
     file.flush().map_err(|error| ToolError::Failed {
         message: format!("刷新临时文件失败：{error}"),
     })?;
+    // 新的临时文件按 umask 建（通常 0644）；rename 过去会把原文件的权限一起换掉——
+    // 可执行脚本丢 x 位、0600 的私密文件变成人人可读。覆盖已有文件时照原样带过去。
+    if let Ok(metadata) = std::fs::metadata(path) {
+        file.set_permissions(metadata.permissions())
+            .map_err(|error| ToolError::Failed {
+                message: format!("给临时文件设权限失败：{error}"),
+            })?;
+    }
     // 关闭文件不等于已验证同步成功（§8.3）。
     file.sync_all().map_err(|error| ToolError::Failed {
         message: format!("同步临时文件失败：{error}"),
@@ -553,6 +561,34 @@ mod tests {
             std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
             "alpha\nBETA\ngamma\n"
         );
+    }
+
+    /// 覆盖写不能把原文件的权限换成 umask 默认值：可执行脚本留着 x 位，0600 的还是 0600。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn editing_keeps_the_files_permission_bits() {
+        use std::os::unix::fs::PermissionsExt;
+
+        for mode in [0o755, 0o600] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("run.sh");
+            std::fs::write(&file, "echo old\n").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+            let ctx = context(dir.path());
+            let tool = EditTool::new();
+            let plan = plan_for(
+                &tool,
+                &ctx,
+                serde_json::json!({ "path": "run.sh", "match_text": "old", "replace_text": "new" }),
+            )
+            .await
+            .unwrap();
+            tool.execute(plan, &ctx, &mut writer(&ctx)).await.unwrap();
+
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "echo new\n");
+            let after = std::fs::metadata(&file).unwrap().permissions().mode() & 0o7777;
+            assert_eq!(after, mode, "改前 {mode:o}，改后 {after:o}");
+        }
     }
 
     #[tokio::test]

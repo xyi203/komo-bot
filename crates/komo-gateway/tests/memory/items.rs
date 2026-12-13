@@ -284,6 +284,36 @@ async fn a_run_without_user_words_can_progress_but_not_commit() {
         )
         .await;
     assert_eq!(status, 400, "{body}");
+
+    // done 按完成标准结案：没有原话不带核对说明被拒，带了就结案，证据是 Agent 的核对。
+    let (status, body) = gateway
+        .post_json(
+            &format!("/v1/matters/{id}/done"),
+            in_run(json!({}), &session, &silent),
+        )
+        .await;
+    assert_eq!(status, 400, "{body}");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--checked"),
+        "{body}"
+    );
+    let done = post(
+        &gateway,
+        &format!("/v1/matters/{id}/done"),
+        in_run(json!({"checked": "推到 main，CI 通过"}), &session, &silent),
+    )
+    .await;
+    assert_eq!(done["matter"]["state"], "done", "{done}");
+    let evidence = &done["matter"]["evidence"][0];
+    assert_eq!(evidence["reference"]["kind"], "check", "{done}");
+    assert_eq!(
+        evidence["reference"]["note"], "推到 main，CI 通过",
+        "{done}"
+    );
+    assert_eq!(evidence["provenance"], "model_inference", "{done}");
 }
 
 /// 给别人用的 Agent（`memory = private / off`）的会话：读写一律拒（§2）。

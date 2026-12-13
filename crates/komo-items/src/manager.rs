@@ -4,10 +4,11 @@
 //! [`ItemChange`]（长度、凭证、哪个动词认哪些字段），按调用方决定要不要用户原话作证据，
 //! 再带着预期版本读改写。
 //!
-//! **谁能改什么**按改的是不是"承诺"分（[`ItemVerb::is_commitment`]）：add / done / drop /
+//! **谁能改什么**按改的是不是"承诺"分（[`ItemVerb::is_commitment`]）：add / drop /
 //! park / retire / reopen / edit 改的是用户要做、要管什么，Agent 在 Run 里改要有这个 Run 里
 //! 用户说的话（`docs/goals.md` §4），后台任务会话一律不行；next / wait / resume 是推进，
-//! Agent 自己的工作。这不是安全边界（bash 去掉两个变量就走终端那条路，
+//! Agent 自己的工作。done 是按用户定下的完成标准结案：有用户原话就引原话，没有就要一句核对说明
+//! （[`ItemManager::done_evidence`]），后台任务会话同样不行。这不是安全边界（bash 去掉两个变量就走终端那条路，
 //! §7 没有 Policy），分的是常态下谁在说话。
 
 use std::sync::Arc;
@@ -19,7 +20,7 @@ use komo_kernel::types::item::{
     Item, ItemChange, ItemError, ItemKind, ItemTrigger, ItemVerb, MAX_TITLE_CHARS, NewItem,
     transition,
 };
-use komo_kernel::types::memory::Evidence;
+use komo_kernel::types::memory::{Evidence, EvidenceRef, Provenance};
 
 use crate::{MAX_CONTENT_CHARS, looks_like_secret, run_user_evidence};
 
@@ -222,7 +223,10 @@ impl ItemManager {
         let now = self.clock.now();
         // 状态不允许的先报：比"缺原话"更说明问题。
         let changed = transition(&existing, &change, now)?;
-        let evidence = if verb.is_commitment() {
+        let evidence = if verb == ItemVerb::Done {
+            self.done_evidence(caller, request.checked.as_deref())
+                .await?
+        } else if verb.is_commitment() {
             self.commitment_evidence(caller, verb.as_str()).await?
         } else {
             Vec::new()
@@ -259,19 +263,71 @@ impl ItemManager {
             return Ok(Vec::new());
         };
         if *background_task {
-            return Err(ItemFailure::Invalid(format!(
-                "会话 {session} 是后台任务：任务正文不是用户原话，不能 {verb}；把要改的交回主会话"
-            )));
+            return Err(background_task_refused(session, verb));
         }
         let evidence = run_user_evidence(&*self.events, session, run, self.clock.now()).await?;
         if evidence.is_empty() {
             return Err(ItemFailure::Invalid(format!(
                 "会话 {session} 的 Run {run} 里找不到用户说的话：{verb} 改的是用户要做、要管什么，\
-                 要有用户原话作证据（推进用的 next / wait / resume 不需要）"
+                 要有用户原话作证据（推进用的 next / wait / resume 不需要；done 可带 --checked 核对说明）"
             )));
         }
         Ok(evidence)
     }
+
+    /// done 要的证据（§4「谁能改什么」）。完成标准是 add 时用户用原话定的，达到标准后结案是推进，
+    /// 不是改承诺，所以不非要用户原话：这个 Run 里有用户说的话照旧引作证据；没有（被监听、定时、
+    /// worker 交回叫醒的 Run）就要带一句核对说明（`checked`），记成 Agent 的核对、不冒充用户原话；
+    /// 有原话时也可同时带。两样都没有才拒。终端里不要证据（带了核对说明也只核对格式）；
+    /// 后台任务会话照旧拒：交回主会话结案。
+    pub async fn done_evidence(
+        &self,
+        caller: &Caller,
+        checked: Option<&str>,
+    ) -> Result<Vec<Evidence>, ItemFailure> {
+        let checked = checked
+            .map(|raw| line("核对说明", raw, MAX_CONTENT_CHARS))
+            .transpose()?;
+        let Caller::Run {
+            session,
+            run,
+            background_task,
+        } = caller
+        else {
+            return Ok(Vec::new());
+        };
+        if *background_task {
+            return Err(background_task_refused(session, "done"));
+        }
+        let now = self.clock.now();
+        let mut evidence = run_user_evidence(&*self.events, session, run, now).await?;
+        if let Some(note) = checked {
+            evidence.push(Evidence {
+                reference: EvidenceRef::Check {
+                    session: session.clone(),
+                    run: run.clone(),
+                    note,
+                },
+                provenance: Provenance::ModelInference,
+                observed_at: now,
+                extracted_from_run: Some(run.clone()),
+            });
+        }
+        if evidence.is_empty() {
+            return Err(ItemFailure::Invalid(format!(
+                "会话 {session} 的 Run {run} 里没有用户说的话：done 要带一句核对说明，写清对着完成标准\
+                 核对了什么，例如 komo item done ID --checked '推到 main，CI run 49083338527 通过'"
+            )));
+        }
+        Ok(evidence)
+    }
+}
+
+/// 后台任务会话（`kind = task`）改承诺、结案都被拒：任务正文是主 Agent 写的，不是用户原话。
+fn background_task_refused(session: &SessionId, verb: &str) -> ItemFailure {
+    ItemFailure::Invalid(format!(
+        "会话 {session} 是后台任务：任务正文不是用户原话，不能 {verb}；把要改的交回主会话"
+    ))
 }
 
 /// 一个动词认哪些字段（[`ItemActionRequest`] 的表），带了别的报错。
@@ -294,6 +350,7 @@ fn change_of(
         ("trigger", request.trigger.is_some()),
         ("wake", request.wake.is_some()),
         ("force", request.force),
+        ("checked", request.checked.is_some()),
     ]
     .into_iter()
     .filter_map(|(name, present)| present.then_some(name))
@@ -301,7 +358,7 @@ fn change_of(
     let accepted: &[&str] = match verb {
         ItemVerb::Next | ItemVerb::Resume => &["next"],
         ItemVerb::Wait => &["waiting_for", "wake"],
-        ItemVerb::Done => &["force"],
+        ItemVerb::Done => &["force", "checked"],
         ItemVerb::Edit => &[
             "title",
             "due",
@@ -557,8 +614,136 @@ mod tests {
             .map(|evidence| match &evidence.reference {
                 EvidenceRef::Event { event, .. } => event.as_str(),
                 EvidenceRef::Memos { .. } => "memos",
+                EvidenceRef::Check { note, .. } => note.as_str(),
             })
             .collect()
+    }
+
+    fn checked(note: &str) -> ItemActionRequest {
+        ItemActionRequest {
+            checked: Some(note.into()),
+            ..ItemActionRequest::default()
+        }
+    }
+
+    /// 被监听、定时叫醒的 Run 里没有用户原话：done 带核对说明就能结案，证据记成 Agent 的核对；
+    /// 不带核对说明被拒，报错说清要带 --checked。
+    #[tokio::test]
+    async fn a_done_without_user_words_needs_and_records_the_agents_check() {
+        let (manager, _dir) = manager().await;
+        let silent = in_run("run-silent");
+        let goal = manager
+            .add(&add_goal("发布观察"), &Caller::Operator)
+            .await
+            .unwrap();
+        assert!(matches!(
+            manager
+                .apply(&goal.id, ItemVerb::Done, &ItemActionRequest::default(), &silent)
+                .await,
+            Err(ItemFailure::Invalid(message)) if message.contains("--checked")
+        ));
+        // 空白的核对说明不算。
+        assert!(matches!(
+            manager
+                .apply(&goal.id, ItemVerb::Done, &checked("  "), &silent)
+                .await,
+            Err(ItemFailure::Invalid(_))
+        ));
+        assert_eq!(manager.get(&goal.id).await.unwrap(), goal, "被拒的不落库");
+
+        let done = manager
+            .apply(
+                &goal.id,
+                ItemVerb::Done,
+                &checked("推到 main，CI run 49083338527 通过"),
+                &silent,
+            )
+            .await
+            .unwrap();
+        assert_eq!(done.state, ItemState::Done);
+        assert_eq!(cited(&done), ["推到 main，CI run 49083338527 通过"]);
+        let evidence = &done.evidence[0];
+        assert_eq!(
+            evidence.provenance,
+            Provenance::ModelInference,
+            "不冒充用户原话"
+        );
+        assert_eq!(
+            evidence.reference,
+            EvidenceRef::Check {
+                session: SessionId::from_raw("sess-1"),
+                run: RunId::from_raw("run-silent"),
+                note: "推到 main，CI run 49083338527 通过".into(),
+            }
+        );
+        assert_eq!(
+            evidence.extracted_from_run,
+            Some(RunId::from_raw("run-silent"))
+        );
+    }
+
+    /// 有用户原话的 Run 里 done 也可带核对说明：两样都记下，原话在前。
+    #[tokio::test]
+    async fn a_done_with_user_words_can_also_carry_a_check() {
+        let (manager, _dir) = manager().await;
+        let goal = manager
+            .add(&add_goal("发布观察"), &Caller::Operator)
+            .await
+            .unwrap();
+        let done = manager
+            .apply(
+                &goal.id,
+                ItemVerb::Done,
+                &checked("5xx 0.02%"),
+                &in_run("run-user"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cited(&done), ["evt-1", "5xx 0.02%"]);
+        assert_eq!(done.evidence[0].provenance, Provenance::UserStatement);
+        // 终端里不要证据，带了核对说明也不记。
+        let other = manager
+            .add(&add_goal("周报"), &Caller::Operator)
+            .await
+            .unwrap();
+        let done = manager
+            .apply(
+                &other.id,
+                ItemVerb::Done,
+                &checked("发了"),
+                &Caller::Operator,
+            )
+            .await
+            .unwrap();
+        assert_eq!(done.state, ItemState::Done);
+        assert!(done.evidence.is_empty());
+    }
+
+    /// 核对说明只给 done：drop / park 等改用户要什么的，没有原话照旧被拒，带核对说明也不认。
+    #[tokio::test]
+    async fn only_done_takes_a_check_the_rest_still_need_user_words() {
+        let (manager, _dir) = manager().await;
+        let silent = in_run("run-silent");
+        let goal = manager
+            .add(&add_goal("发布观察"), &Caller::Operator)
+            .await
+            .unwrap();
+        assert!(matches!(
+            manager
+                .apply(&goal.id, ItemVerb::Drop, &ItemActionRequest::default(), &silent)
+                .await,
+            Err(ItemFailure::Invalid(message)) if message.contains("找不到用户说的话")
+        ));
+        for verb in [ItemVerb::Drop, ItemVerb::Park] {
+            assert!(
+                matches!(
+                    manager.apply(&goal.id, verb, &checked("看过了"), &silent).await,
+                    Err(ItemFailure::Invalid(message)) if message.contains("checked")
+                ),
+                "{verb}"
+            );
+        }
+        assert_eq!(manager.get(&goal.id).await.unwrap(), goal);
     }
 
     /// Run 里新建：引这个 Run 里用户说的话作证据；终端里新建不带证据。
@@ -628,7 +813,7 @@ mod tests {
         assert_eq!(resumed.state, ItemState::Active);
         assert!(resumed.evidence.is_empty(), "推进不追加证据");
 
-        // 承诺：park / done / drop / edit 都要原话。
+        // 承诺：park / drop 要原话；done 没有原话时要核对说明，两样都没有也被拒。
         for verb in [ItemVerb::Park, ItemVerb::Done, ItemVerb::Drop] {
             assert!(
                 matches!(
@@ -684,6 +869,13 @@ mod tests {
                 .await
                 .is_err()
         );
+        // done 带了核对说明也不行：worker 交回主会话结案。
+        assert!(matches!(
+            manager
+                .apply(&goal.id, ItemVerb::Done, &checked("都做完了"), &task)
+                .await,
+            Err(ItemFailure::Invalid(message)) if message.contains("后台任务")
+        ));
         let waiting = manager
             .apply_with_wake(
                 &goal.id,

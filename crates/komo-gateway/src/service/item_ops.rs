@@ -253,7 +253,8 @@ async fn act_on_schedule(
         || request.clear_due
         || request.standard.is_some()
         || request.description.is_some()
-        || request.trigger.is_some();
+        || request.trigger.is_some()
+        || request.checked.is_some();
     if other_fields {
         return Err(OperationError::invalid(format!(
             "{verb} 只认定时的字段，不改目标的内容：改内容用 edit"

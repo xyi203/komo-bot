@@ -26,8 +26,8 @@
 //! `komo.system` entry，段原样沿用——首请求与父的上一次请求逐字节同前缀。
 
 use komo_agent::context::{
-    ContextInput, SECTION_BASE, SECTION_MEMORY_FILE, SECTION_PROJECT, SECTION_SERVICES,
-    SECTION_SHARED_MEMORY, SECTION_SKILLS, SECTION_SOUL, system_sections,
+    ContextInput, PromptFacts, SECTION_BASE, SECTION_MEMORY_FILE, SECTION_PROJECT,
+    SECTION_SERVICES, SECTION_SHARED_MEMORY, SECTION_SKILLS, SECTION_SOUL, system_sections,
 };
 
 use komo_kernel::types::agent::MemoryMode;
@@ -53,6 +53,7 @@ pub(super) fn build(
     resolved: &Resolved,
     mut shown: Vec<(String, String)>,
     tools: &ToolSet,
+    compact_at: Option<u64>,
 ) -> Vec<PromptSection> {
     const LIMITED: &str = "当前工具权限：";
     let limited = (!tools.full_script()).then(|| {
@@ -72,7 +73,7 @@ pub(super) fn build(
         )
     });
     if shown.is_empty() {
-        shown = fresh(state, resolved, tools);
+        shown = fresh(state, resolved, tools, compact_at);
     } else if !resolved.is_fork() {
         shown.retain(|(key, text)| {
             !text.is_empty()
@@ -95,7 +96,7 @@ pub(super) fn build(
         if let Some(base) = limited {
             *text = base;
         } else if text.contains(LIMITED)
-            && let Some((_, base)) = fresh(state, resolved, tools)
+            && let Some((_, base)) = fresh(state, resolved, tools, compact_at)
                 .into_iter()
                 .find(|(key, _)| key == SECTION_BASE)
         {
@@ -108,7 +109,12 @@ pub(super) fn build(
         .collect()
 }
 
-fn fresh(state: &GatewayState, resolved: &Resolved, tools: &ToolSet) -> Vec<(String, String)> {
+fn fresh(
+    state: &GatewayState,
+    resolved: &Resolved,
+    tools: &ToolSet,
+    compact_at: Option<u64>,
+) -> Vec<(String, String)> {
     let files = state.bot_files(&resolved.agent_id);
     let shared = state.shared_files();
     let project_files = if resolved.profile.project_files {
@@ -137,8 +143,55 @@ fn fresh(state: &GatewayState, resolved: &Resolved, tools: &ToolSet) -> Vec<(Str
         memory_file: Some(files.read_memory()),
         background_task: resolved.is_task(),
         look_around: resolved.is_look_around(),
+        facts: PromptFacts {
+            script_default_secs: tools.env.script.default.as_secs(),
+            script_max_secs: tools.env.script.max.as_secs(),
+            compact_at_tokens: compact_at.filter(|_| resolved.is_task()),
+            rg: rg_installed(),
+        },
     };
     system_sections(&input)
+}
+
+/// 会话里的 shell 继承 Gateway 的 PATH：PATH 上有可执行的 `rg` 才在提示里教 rg，没有就教 grep。
+/// 进程内只查一次（装上 rg 之后重启 Gateway 生效）。
+fn rg_installed() -> bool {
+    static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FOUND.get_or_init(|| on_path("rg", std::env::var_os("PATH").as_deref()))
+}
+
+fn on_path(name: &str, path: Option<&std::ffi::OsStr>) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(path) = path else {
+        return false;
+    };
+    std::env::split_paths(path).any(|dir| {
+        std::fs::metadata(dir.join(name))
+            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    })
+}
+
+#[cfg(test)]
+mod rg_tests {
+    use super::on_path;
+
+    /// 只认 PATH 里可执行的同名文件：不可执行的、目录、PATH 外的都不算。
+    #[test]
+    fn a_tool_counts_as_installed_only_when_an_executable_is_on_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let path = std::env::join_paths([bin.clone()]).unwrap();
+        assert!(!on_path("rg", Some(&path)));
+        std::fs::write(bin.join("rg"), "#!/bin/sh\n").unwrap();
+        assert!(!on_path("rg", Some(&path)), "不可执行");
+        std::fs::set_permissions(bin.join("rg"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(on_path("rg", Some(&path)));
+        assert!(!on_path("rg", None));
+        std::fs::create_dir(bin.join("grep")).unwrap();
+        assert!(!on_path("grep", Some(&path)), "目录不算");
+    }
 }
 
 /// 一个 Agent 的 Profile 此刻放行哪些作用域（操作者在网页上"按这个 bot 搜"用，规则同 [`recall_scopes`]）。

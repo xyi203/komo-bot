@@ -29,7 +29,12 @@ pub fn format_cost_segment(has_price: bool, run_cost: f64) -> Option<String> {
 pub struct MeterInput {
     pub turn: u32,
     pub context: u64,
+    /// `context` 是按消息估出来的（provider 这一轮没报上下文用量）：显示成 `≈12,345`。
+    pub context_estimated: bool,
+    /// 分母：上下文到这么多就压缩（压缩关着时是模型窗口）。
     pub window: Option<u64>,
+    /// 模型窗口；和分母不同时附在后面。
+    pub model_window: Option<u64>,
     pub usage: TokenUsage,
     pub has_price: bool,
     pub run_cost: f64,
@@ -37,9 +42,18 @@ pub struct MeterInput {
 }
 
 pub fn format_meter_line(input: MeterInput) -> String {
-    let ctx = match input.window {
-        Some(w) => format!("{} / {}", format_u64(input.context), format_u64(w)),
-        None => format_u64(input.context),
+    let approx = if input.context_estimated { "≈" } else { "" };
+    let used = format!("{approx}{}", format_u64(input.context));
+    let ctx = match (input.window, input.model_window) {
+        (Some(w), Some(model)) if model != w => {
+            format!(
+                "{used} / {}（压缩阈值，窗口 {}）",
+                format_u64(w),
+                format_u64(model)
+            )
+        }
+        (Some(w), _) => format!("{used} / {}", format_u64(w)),
+        (None, _) => used,
     };
     // provider 没报的数是未知，不是 0（chat / responses 从不报缓存写入；有的中转对带工具调用的
     // 回复什么都不报，这一轮到此为止的输入、输出也是未知）。
@@ -67,7 +81,9 @@ mod tests {
         let line = format_meter_line(MeterInput {
             turn: 3,
             context: 34_483,
+            context_estimated: false,
             window: Some(1_000_000),
+            model_window: Some(1_000_000),
             usage: TokenUsage {
                 input: Some(34_483),
                 output: Some(628),
@@ -89,7 +105,9 @@ mod tests {
         let line = format_meter_line(MeterInput {
             turn: 1,
             context: 2_461,
-            window: Some(1_000_000),
+            context_estimated: true,
+            window: Some(150_000),
+            model_window: Some(1_000_000),
             usage: TokenUsage::default(),
             has_price: false,
             run_cost: 0.0,
@@ -97,7 +115,28 @@ mod tests {
         });
         assert_eq!(
             line,
-            "[komo] turn 1 | context 2,461 / 1,000,000 | in unknown (cached unknown, written unknown) out unknown | 0.0 min"
+            "[komo] turn 1 | context ≈2,461 / 150,000（压缩阈值，窗口 1,000,000） | in unknown (cached unknown, written unknown) out unknown | 0.0 min"
         );
+    }
+
+    /// 分母是压缩阈值；和模型窗口一样（压缩关着）或不知道窗口时不附窗口。
+    #[test]
+    fn the_denominator_is_the_compaction_threshold_and_the_window_follows_only_when_different() {
+        let line = |window, model_window| {
+            format_meter_line(MeterInput {
+                turn: 2,
+                context: 12_345,
+                context_estimated: false,
+                window,
+                model_window,
+                usage: TokenUsage::default(),
+                has_price: false,
+                run_cost: 0.0,
+                elapsed_ms: 0,
+            })
+        };
+        assert!(line(Some(150_000), None).contains("context 12,345 / 150,000 |"));
+        assert!(line(Some(200_000), Some(200_000)).contains("context 12,345 / 200,000 |"));
+        assert!(line(None, None).contains("context 12,345 |"));
     }
 }

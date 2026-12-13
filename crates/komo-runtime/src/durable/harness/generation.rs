@@ -370,14 +370,20 @@ impl GenerationTask {
         let has_price = setup.model.price.is_some();
         if let Some(run) = live.run.as_ref() {
             if run.rounds > run.metered_round {
-                let ctx_tokens = context
-                    .online_state(None)
-                    .last_context_tokens
-                    .unwrap_or_else(|| estimate_messages_tokens(&view.messages));
+                // provider 没报上下文用量时按消息估，行里标 ≈；分母是真正会压缩的地方
+                // （worker 取它自己的预算与主阈值的小者），压缩关着时才用模型窗口。
+                let reported = context.online_state(None).last_context_tokens;
+                let ctx_tokens =
+                    reported.unwrap_or_else(|| estimate_messages_tokens(&view.messages));
+                let threshold = csetup
+                    .enabled
+                    .then(|| csetup.settings.threshold(&setup.model));
                 note_lines.push(cost::format_meter_line(cost::MeterInput {
                     turn: run.rounds,
                     context: ctx_tokens,
-                    window: setup.model.context_window,
+                    context_estimated: reported.is_none(),
+                    window: threshold.or(setup.model.context_window),
+                    model_window: setup.model.context_window,
                     usage: run.usage,
                     has_price,
                     run_cost: run.cost_usd.unwrap_or(0.0),

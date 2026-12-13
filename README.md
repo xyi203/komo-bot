@@ -25,7 +25,9 @@ cargo run -- gateway --foreground
 ```
 
 改完本地代码要换上正在用的 komo：`scripts/install-local.sh`（编译 release、原子替换
-`~/.local/bin/komo`、重启 Gateway；`--no-restart` 只装不重启）。
+`~/.local/bin/komo`、重启 Gateway；`--no-restart` 只装不重启）。Gateway 是系统级 systemd 服务时用
+`scripts/install-and-restart.sh`：先备份到 `~/komo-backup-<时间>-<标签>/`，装完在临时单元里重启，网页不到 200 就自动回滚，
+最后核对并打印回滚命令。
 
 装好之后先 `komo init`：在数据目录（`KOMO_HOME`，默认 `~/.komo`）生成一份带注释的最小
 `config.toml` 和权限 600 的 `.env` 模板，已有 `config.toml` 不会被覆盖。照着改 `base_url` 与

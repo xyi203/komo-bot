@@ -19,6 +19,7 @@ fn input() -> ContextInput {
         memory_file: None,
         background_task: false,
         look_around: false,
+        facts: PromptFacts::default(),
     }
 }
 

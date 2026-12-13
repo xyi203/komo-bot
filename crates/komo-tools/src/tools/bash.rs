@@ -432,9 +432,9 @@ impl Tool for BashTool {
                  出错时打一行；对话会话里 10 秒以上的 sleep 会被拒绝。\n\
                  在跟用户对话的会话里，命令跑过 2 分钟还没完会自动转到后台：这次调用先返回「已转后台 #id」，\
                  跑完时退出码和输出尾部会作为一条消息交回这个会话。拿到「已转后台」就先回复用户、结束这一轮\
-                 ——别 sleep 等它，也别再发命令去查；要停用 monitor_stop。\n\
+                 ——别 sleep 等它，也别再发命令去查；要停用 komo monitor stop <id>。\n\
                  要中途每出一件事就知道（每个 job 的结果、日志里的每条报错）挂 monitor；要接着做一串事、\
-                 最后给结论派 task。\n\
+                 最后给结论用 komo worker start 派 worker。\n\
                  你自己就是后台任务时不会转后台，也可以 sleep 轮询，照常在这里等。"
                     .into(),
             parameters: serde_json::json!({
@@ -571,7 +571,7 @@ impl Tool for BashTool {
                 let preview = format!(
                     "已转后台 #{short}：命令跑了 {elapsed} 秒还没完（{why}），\
                      仍在运行；结束时退出码和输出尾部会作为一条消息交回这个会话，要停用 \
-                     monitor_stop #{short}。先回复用户、结束这一轮，别 sleep 等它，也别再发命令去查。\n\
+                     komo monitor stop {short}。先回复用户、结束这一轮，别 sleep 等它，也别再发命令去查。\n\
                      到现在的输出（stdout={stdout_bytes}B stderr={stderr_bytes}B，只列末尾）：\n{}{stderr_part}",
                     tail_lines(&stdout_excerpt, 40),
                     short = handle.short_id,
@@ -1333,7 +1333,7 @@ mod tests {
         assert_eq!(output.result["detached"], "0199-abcd");
         let preview = output.preview.unwrap();
         assert!(preview.starts_with("已转后台 #abcd"), "{preview}");
-        assert!(preview.contains("monitor_stop #abcd"), "{preview}");
+        assert!(preview.contains("komo monitor stop abcd"), "{preview}");
         assert!(preview.contains("before"), "{preview}");
 
         let outcome = done.await.expect("接手方跑完了它");

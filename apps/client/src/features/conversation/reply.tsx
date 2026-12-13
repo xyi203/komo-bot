@@ -10,6 +10,7 @@ import { m } from "@/paraglide/messages.js";
 import { ReplySource, SuggestionsCardView, TidyReceiptView } from "./background-reply";
 import { useConversation } from "./context";
 import type { Item } from "./model";
+import { suggestionsCardOf } from "./suggestion-cards";
 import { ReplyTools } from "./tools";
 
 /**
@@ -32,7 +33,7 @@ export function ReplyView({
   const open = intervention ? interventions.filter((item) => item.handle === intervention) : [];
   // 回执：一行小字（来源 + 计数 + 详情 / 撤销），正文只给旧客户端与模型看；整理记忆同一次提的建议挂在下面（一条消息）
   if (item?.reply === "receipt" && (item.receipt?.type === "tidy_up" || item.receipt?.type === "soul")) {
-    const card = item.card?.type === "suggestions" ? item.card : undefined;
+    const card = suggestionsCardOf(item);
     return (
       <section className={card ? "mb-5" : "mb-4"}>
         {item.from && <ReplySource from={item.from} />}
@@ -42,11 +43,12 @@ export function ReplyView({
     );
   }
   // 建议卡：来源一行（写明是谁提的），下面一张卡
-  if (item?.reply === "card" && item.card?.type === "suggestions") {
+  const card = item?.reply === "card" ? suggestionsCardOf(item) : undefined;
+  if (item && card) {
     return (
       <section className="mb-5">
         {item.from && <ReplySource from={item.from} />}
-        <SuggestionsCardView card={item.card} titled={!item.from} />
+        <SuggestionsCardView card={card} titled={!item.from} />
       </section>
     );
   }

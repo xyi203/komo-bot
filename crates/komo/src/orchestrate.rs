@@ -468,6 +468,7 @@ pub struct MonitorStart {
     pub timeout: Option<String>,
     pub resume_after_restart: bool,
     pub on_exit: bool,
+    pub stream: bool,
     pub item: Option<String>,
     pub again: bool,
     pub script: Vec<String>,
@@ -519,9 +520,14 @@ fn shell_quote(word: &str) -> String {
     }
 }
 
+fn monitor_on_exit(command: &str, on_exit: bool, stream: bool) -> bool {
+    on_exit || (!stream && komo_tools::tools::process::direct_build(command))
+}
+
 pub async fn monitor_start(client: &KomoClient, args: MonitorStart) -> Outcome {
     let who = Identity::require("komo monitor start")?;
     let command = shell_command(&args.script);
+    let on_exit = monitor_on_exit(&command, args.on_exit, args.stream);
     let timeout_minutes = args.timeout.as_deref().map(minutes).transpose()?;
     let cwd = std::env::current_dir()
         .ok()
@@ -530,7 +536,7 @@ pub async fn monitor_start(client: &KomoClient, args: MonitorStart) -> Outcome {
         &serde_json::json!({
             "title": args.title, "command": command, "cwd": cwd,
             "timeout_minutes": timeout_minutes,
-            "resume_after_restart": args.resume_after_restart, "on_exit": args.on_exit,
+            "resume_after_restart": args.resume_after_restart, "on_exit": on_exit,
             "item": args.item,
         }),
         args.again,
@@ -544,7 +550,7 @@ pub async fn monitor_start(client: &KomoClient, args: MonitorStart) -> Outcome {
             cwd,
             timeout_minutes,
             resume_after_restart: args.resume_after_restart,
-            on_exit: args.on_exit,
+            on_exit,
             item: args.item,
         })
         .await
@@ -1183,6 +1189,15 @@ mod tests {
         assert!(again.as_str().starts_with("cli:42:call-1:"));
         let other = serde_json::json!({ "title": "t", "prompt": "q" });
         assert_ne!(a, who.key(&other, false).unwrap());
+    }
+
+    #[test]
+    fn build_progress_only_wakes_the_model_when_requested() {
+        assert!(monitor_on_exit("cargo test --workspace", false, false));
+        assert!(!monitor_on_exit("cargo test --workspace", false, true));
+        assert!(!monitor_on_exit("tail -f log", false, false));
+        assert!(!monitor_on_exit("cargo test && tail -f log", false, false));
+        assert!(monitor_on_exit("tail -f log", true, false));
     }
 
     /// `komo monitor start -- bash -c '…'`：shell 拆好的几个词拼回去之后，交给 `bash -c` 跑的

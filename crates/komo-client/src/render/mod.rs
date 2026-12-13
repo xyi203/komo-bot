@@ -127,11 +127,16 @@ pub fn monitor_list(response: &MonitorListResponse, now: Timestamp) -> String {
             ("starting", _) => "启动中".into(),
             _ => "运行中".into(),
         };
-        let mut line = format!(
-            "#{} {state} · 已跑 {}",
-            monitor.handle,
-            komo_kernel::types::task::duration_words(now - monitor.started_at)
-        );
+        let mut line = format!("#{} {state}", monitor.handle);
+        if let Some(end) = monitor
+            .ended_at
+            .or_else(|| (monitor.state != "ended").then_some(now))
+        {
+            line.push_str(&format!(
+                " · 已跑 {}",
+                komo_kernel::types::task::duration_words(end - monitor.started_at)
+            ));
+        }
         if monitor.state != "ended" {
             line.push_str(&format!(
                 " · 距截止 {}",

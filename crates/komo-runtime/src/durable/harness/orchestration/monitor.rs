@@ -42,9 +42,7 @@
 
 use std::time::Duration;
 
-use komo_kernel::durable::{
-    Content, ConversationId, DocumentAddress, DocumentScope, SessionLifecycle, Storage,
-};
+use komo_kernel::durable::{ConversationId, DocumentAddress, DocumentScope, Storage};
 use komo_kernel::types::handle::short_handle;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -53,7 +51,7 @@ use super::{Env, Reply};
 use crate::durable::engine::Engine;
 use crate::durable::error::{DurableError, TaskError};
 use crate::durable::harness::generation::GenerationTask;
-use crate::durable::harness::inbox::{self, InputEntry, QueueModes, SubmissionDraft, WhenBusy};
+use crate::durable::harness::inbox::{self, QueueModes, SubmissionDraft};
 use crate::durable::tx::Tx;
 
 pub const MONITORS_KIND: &str = "komo.monitors";
@@ -243,17 +241,12 @@ where
 /// 一条监听事件的输入：steer，请求键 `monitor:{id}:{suffix}`（`suffix` 是 gateway 自己的"代 + 序号"，
 /// 重挂后用新的一代，免得撞上重启前交过的键被吞掉）。
 pub fn event_draft(id: u64, title: &str, suffix: &str, text: impl Into<String>) -> SubmissionDraft {
-    SubmissionDraft::Input {
-        content: Content::Text(text.into()),
-        entry: Some(InputEntry::new(
-            MONITOR_EVENT_ENTRY,
-            Some(json!({ "monitor": { "id": id, "handle": short_handle(id), "title": title } })),
-        )),
-        when_busy: WhenBusy::Steer,
-        request_id: Some(format!("monitor:{id}:{suffix}")),
-        // 内部输入：父被取消时不撤（见 `inbox` 模块文档）。
-        internal: true,
-    }
+    super::wake_input(
+        MONITOR_EVENT_ENTRY,
+        json!({ "monitor": { "id": id, "handle": short_handle(id), "title": title } }),
+        text,
+        format!("monitor:{id}:{suffix}"),
+    )
 }
 
 /// 结束一个监听并把消息交回挂它的会话，**同一次提交**：登记 `ended`（只有第一个结束它的人
@@ -277,20 +270,7 @@ pub(crate) async fn finish_in_tx(
     }
     let (conversation, title) = (record.conversation, record.title.clone());
     // 表读（会话在不在、请求键、head）先于这次提交的第一次表写；登记是 document，不算表写。
-    // 所在的 Session 已经在删（`closing` 之后）也只登记：结束消息会在要删的会话里再起一条 run
-    // （删会话时由 gateway 停掉它名下的监听，S2）。
-    let present = match tx.conversation(conversation).await? {
-        None => false,
-        Some(record) => match record.session.as_deref() {
-            None => true,
-            Some(session) => tx
-                .session(session)
-                .await?
-                .is_none_or(|row| row.lifecycle == SessionLifecycle::Active),
-        },
-    };
-    // 挂它的任务已被停下：只登记，不交回结束消息（`docs/tasks.md` §4.14 F4）。
-    let present = present && !super::is_stopped(tx, conversation).await?;
+    let present = super::can_wake(tx, conversation).await?;
     record.state = MonitorState::Ended {
         reason: reason.to_owned(),
         detail: detail.map(str::to_owned),
@@ -298,18 +278,12 @@ pub(crate) async fn finish_in_tx(
     };
     store(tx, &registry).await?;
     if present {
-        let draft = SubmissionDraft::Input {
-            content: Content::Text(message),
-            entry: Some(InputEntry::new(
-                MONITOR_END_ENTRY,
-                Some(json!({
-                    "monitor": { "id": id, "handle": short_handle(id), "title": title, "reason": reason }
-                })),
-            )),
-            when_busy: WhenBusy::Steer,
-            request_id: Some(format!("monitor-end:{id}")),
-            internal: true,
-        };
+        let draft = super::wake_input(
+            MONITOR_END_ENTRY,
+            json!({ "monitor": { "id": id, "handle": short_handle(id), "title": title, "reason": reason } }),
+            message,
+            format!("monitor-end:{id}"),
+        );
         inbox::admit(tx, generation, conversation, &draft, modes).await?;
     }
     Ok(true)

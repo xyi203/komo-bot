@@ -12,7 +12,7 @@ use tokio::sync::Notify;
 
 use super::super::orchestration::item::{self, Ask};
 use super::super::orchestration::{Reply, TASK_RESULT_ENTRY, task};
-use super::super::{CliCaller, ITEM_ANSWER_ENTRY, handle_of};
+use super::super::{CliCaller, ITEM_ANSWER_ENTRY, InboxItem, handle_of};
 use super::support::*;
 
 fn spawn_request(prompt: &str, title: &str, item: Option<&str>) -> task::Request {
@@ -178,6 +178,49 @@ async fn asking_from_a_run_that_is_not_current_is_refused() {
         .expect_err("Run 已结束");
     assert!(refused.contains("Run 已结束"), "{refused}");
     gate.notify_one();
+    engine.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_during_a_busy_run_starts_its_own_run() {
+    let world = World::new();
+    let (engine, who, gate, _) = parent_in_a_run(&world).await;
+    let asked = world
+        .harness
+        .item_ask(
+            &engine,
+            &who,
+            "i-3",
+            ask("要现在回滚吗？", None),
+            "ask:1".into(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    world
+        .harness
+        .item_answer(
+            &engine,
+            "i-3",
+            "发布观察".into(),
+            &asked.id,
+            "先观察".into(),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        world.inbox().await.items.as_slice(),
+        [InboxItem::FollowUp { internal: true, entry: Some(entry), .. }] if entry.kind == ITEM_ANSWER_ENTRY
+    ));
+    assert!(world.entries_of(ITEM_ANSWER_ENTRY).await.is_empty());
+    world.script.reply("收到");
+    gate.notify_one();
+    world
+        .until(|| async { world.live().await.run.is_none() })
+        .await;
+    assert_eq!(world.entries_of(ITEM_ANSWER_ENTRY).await.len(), 1);
     engine.close().await.unwrap();
 }
 

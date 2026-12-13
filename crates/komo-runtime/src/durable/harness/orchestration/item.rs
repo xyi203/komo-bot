@@ -14,20 +14,16 @@
 //! 值守处理（被点名的对外工具直接放行，`confirm::attended`）。
 
 use jiff::Timestamp;
-use komo_kernel::durable::{
-    Content, ConversationId, DocumentAddress, DocumentScope, SessionLifecycle, Storage,
-    SubmissionId,
-};
+use komo_kernel::durable::{ConversationId, DocumentAddress, DocumentScope, Storage, SubmissionId};
 use komo_kernel::protocol::item::{ItemNote, NoteKind};
 use komo_kernel::types::ids::SessionId;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::api::CliCaller;
-use super::is_stopped;
 use crate::durable::engine::Engine;
 use crate::durable::error::DurableError;
-use crate::durable::harness::inbox::{self, InputEntry, SubmissionDraft, WhenBusy};
+use crate::durable::harness::inbox;
 use crate::durable::harness::submit::Harness;
 use crate::durable::tx::Tx;
 
@@ -480,16 +476,7 @@ impl Harness {
 
                     let woke = match asked.asker {
                         Some(conversation) => {
-                            let present = match tx.conversation(conversation).await? {
-                                None => false,
-                                Some(row) => match row.session.as_deref() {
-                                    None => true,
-                                    Some(session) => tx.session(session).await?.is_none_or(|row| {
-                                        row.lifecycle == SessionLifecycle::Active
-                                    }),
-                                },
-                            };
-                            if present && !is_stopped(tx, conversation).await? {
+                            if super::can_wake(tx, conversation).await? {
                                 let recommended =
                                     asked.note.recommend.as_deref() == Some(answer.as_str());
                                 let text = format!(
@@ -497,22 +484,12 @@ impl Harness {
                                     asked.note.body,
                                     if recommended { "（推荐项）" } else { "" }
                                 );
-                                let draft = SubmissionDraft::Input {
-                                    content: Content::Text(text),
-                                    entry: Some(InputEntry::new(
-                                        ITEM_ANSWER_ENTRY,
-                                        Some(json!({
-                                            "item": item,
-                                            "question": question,
-                                            "answer": answer,
-                                        })),
-                                    )),
-                                    // 排在后面起新的一轮：答复是这一轮的起始输入，有人值守按它算
-                                    // （并进正在跑的 Run 就沿用那条 Run 的出身了）。
-                                    when_busy: WhenBusy::FollowUp,
-                                    request_id: Some(format!("item-answer:{item}:{question}")),
-                                    internal: true,
-                                };
+                                let draft = super::wake_input(
+                                    ITEM_ANSWER_ENTRY,
+                                    json!({ "item": item, "question": question, "answer": answer }),
+                                    text,
+                                    format!("item-answer:{item}:{question}"),
+                                );
                                 inbox::admit(
                                     tx,
                                     &generation,

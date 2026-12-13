@@ -5,6 +5,7 @@ import { Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "@/components/icon";
 import { formatWhen } from "@/features/goals/model";
+import { matchesMonitor } from "@/features/goals/waits";
 import { WorkerMark, workerTitle } from "@/features/sessions/worker";
 import { errorText } from "@/lib/errors";
 import { formatElapsed } from "@/lib/format";
@@ -30,7 +31,7 @@ export function WaitingPopover({ sessionId, kids }: { sessionId: string; kids: r
     () => (monitorsQuery.data ?? []).filter((mon) => mon.session === sessionId && mon.state !== "ended"),
     [monitorsQuery.data, sessionId],
   );
-  const matters = useMatters(true, open && wakes.some((w) => !!w.item));
+  const matters = useMatters(true, open && (monitors.length > 0 || wakes.some((w) => !!w.item)));
   const itemTitles = useMemo(
     () => new Map((matters.data ?? []).map((item) => [item.id, item.title])),
     [matters.data],
@@ -169,8 +170,12 @@ export function WaitingPopover({ sessionId, kids }: { sessionId: string; kids: r
                   <li key={mon.handle} className="py-2 first:pt-0 last:pb-0">
                     <div className="flex items-baseline gap-1.5 text-label leading-5 text-text">
                       <span className="min-w-0 truncate font-medium">{mon.title || mon.command}</span>
-                      <span className="shrink-0 font-mono text-small text-faint">#{mon.handle}</span>
                     </div>
+                    {matters.data?.filter((item) => item.triggers?.some((trigger) => matchesMonitor(trigger, mon))).map((item) => (
+                      <Link key={item.id} to="/goals/$id" params={{ id: item.id }} onClick={() => setOpen(false)} className="block truncate text-small text-muted hover:underline">
+                        {item.title}
+                      </Link>
+                    ))}
                     <p className="mt-0.5 mb-0 text-small text-faint tabular-nums">{formatWhen(mon.deadline)}</p>
                   </li>
                 ))}

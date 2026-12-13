@@ -97,10 +97,12 @@ pub(crate) async fn summaries(
             .map_err(SessionError::from)?
             .and_then(|conversation| conversation.session)
             .map(SessionId::from_raw);
-        let (state, reason) = match &record.state {
-            MonitorState::Starting => ("starting", None),
-            MonitorState::Running => ("running", None),
-            MonitorState::Ended { reason, .. } => ("ended", Some(reason.clone())),
+        let (state, reason, ended_at) = match &record.state {
+            MonitorState::Starting => ("starting", None, None),
+            MonitorState::Running => ("running", None, None),
+            MonitorState::Ended { reason, at, .. } => {
+                ("ended", Some(reason.clone()), Some(time_of(*at)))
+            }
         };
         let mut command: String = record.command.chars().take(COMMAND_CHARS).collect();
         if record.command.chars().count() > COMMAND_CHARS {
@@ -113,6 +115,7 @@ pub(crate) async fn summaries(
             state: state.to_owned(),
             reason,
             started_at: time_of(record.started_at),
+            ended_at,
             deadline: time_of(record.deadline),
             command,
             // 转后台的命令登记成 `timeout_minutes = 0`（`monitor_runner::detached::is_detached`）

@@ -28,4 +28,4 @@ command: string,
 /**
  * 是转到后台的 `bash` 命令（不是 `monitor` 工具挂的监听）；旧 Gateway 不给，读成 `false`。
  */
-detached: boolean, };
+detached: boolean, ended_at?: string, };

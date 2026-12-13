@@ -100,6 +100,7 @@ fn a_monitor_list_shows_age_deadline_title_and_session() {
         state: "running".into(),
         reason: None,
         started_at: NOW - jiff::SignedDuration::from_mins(90),
+        ended_at: None,
         deadline: NOW + jiff::SignedDuration::from_mins(30),
         command: "gh run watch 1".into(),
         detached: false,
@@ -108,12 +109,20 @@ fn a_monitor_list_shows_age_deadline_title_and_session() {
         handle: "8".into(),
         state: "ended".into(),
         reason: Some("timeout".into()),
+        ended_at: Some(NOW - jiff::SignedDuration::from_mins(60)),
         session: None,
         ..running.clone()
     };
     let text = monitor_list(
         &MonitorListResponse {
-            monitors: vec![running, ended],
+            monitors: vec![
+                running,
+                ended.clone(),
+                MonitorSummary {
+                    ended_at: None,
+                    ..ended
+                },
+            ],
         },
         NOW,
     );
@@ -123,7 +132,8 @@ fn a_monitor_list_shows_age_deadline_title_and_session() {
         "#7 运行中 · 已跑 1 时 30 分 · 距截止 30 分 0 秒 · 「CI」 · 会话 sess-1"
     );
     assert_eq!(lines[1], "  gh run watch 1");
-    assert_eq!(lines[2], "#8 已结束（timeout） · 已跑 1 时 30 分 · 「CI」");
+    assert_eq!(lines[2], "#8 已结束（timeout） · 已跑 30 分 0 秒 · 「CI」");
+    assert_eq!(lines[4], "#8 已结束（timeout） · 「CI」");
 }
 
 /// 会话搜索：一个命中一段，会话 ID 在前；任务短号、派它的会话、监听写在第二行；片段逐条列出。

@@ -141,6 +141,41 @@ async fn an_on_exit_monitor_wakes_once_with_the_exit_code_and_the_output_tail() 
     gateway.stop().await;
 }
 
+#[tokio::test]
+async fn a_direct_build_can_flood_stdout_and_still_deliver_its_failure_once() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let llm = MonitorLlm::new(Duration::ZERO);
+    let mut gateway = start(&llm, None).await;
+    let cargo = gateway.home.join("cargo");
+    std::fs::write(
+        &cargo,
+        "#!/bin/sh\ni=0; while [ $i -lt 2100 ]; do echo progress; i=$((i+1)); done\necho last-line; echo failed >&2; exit 7\n",
+    ).unwrap();
+    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // 短命令的结束消息可能并进启动它的同一轮，回执未必单独出现。
+    let session = open_session(&gateway).await;
+    submit(
+        &gateway,
+        &session,
+        "arm",
+        &format!("挂：{} test", cargo.display()),
+    )
+    .await;
+    wait_keyed(&gateway, "monitor-end:", Duration::from_secs(20)).await;
+    let records = registry(&gateway).await;
+    assert!(records[0].on_exit);
+    assert_eq!(ended_reason(&records[0]), Some("exit"));
+    assert!(submissions_keyed(&gateway, "monitor:").await.is_empty());
+    assert_eq!(submissions_keyed(&gateway, "monitor-end:").await.len(), 1);
+    let events = llm.events();
+    assert_eq!(events.len(), 1);
+    for expected in ["exit=7", "last-line", "failed"] {
+        assert!(events[0].contains(expected), "{events:?}");
+    }
+    gateway.stop().await;
+}
+
 /// 模型处理得慢时，脚本这段时间出的行合进下一条，而不是按批排一串 Run。
 #[tokio::test]
 async fn lines_printed_while_an_event_is_being_handled_are_merged_into_the_next() {

@@ -14,11 +14,17 @@ use komo_kernel::traits::{ChildStarted, OutputWriter};
 use komo_kernel::types::ids::ExecutorId;
 use komo_kernel::types::tool::{CancelToken, InterjectSignal};
 
-use crate::recovery::{ChildProcess, ChildRegistry};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 use crate::cancel::cancelled;
+use crate::recovery::{ChildProcess, ChildRegistry};
+
+mod build;
+pub use build::direct_build;
+
+static BUILD_SLOT: Semaphore = Semaphore::const_new(1);
 
 /// 取消或超时后，等进程组真正消失的上限。
 const REAP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -195,6 +201,7 @@ pub struct LiveChild {
     output_limit: u64,
     /// 执行器那一份在册；转后台时销掉，由接手的一方登记自己的（`docs/monitor.md` §8）。
     forget: Option<ForgetOnDrop>,
+    build_slot: Option<SemaphorePermit<'static>>,
 }
 
 impl LiveChild {
@@ -254,6 +261,32 @@ pub async fn run_child_detachable(
         )));
     }
 
+    // bash 和 bwrap 包装过的 bash 都以 -c <脚本> 结尾。排队也算在调用时限内。
+    let deadline = tokio::time::Instant::now() + spec.timeout;
+    let build_slot = if let [.., flag, script] = spec.args.as_slice()
+        && flag == "-c"
+        && build::includes_build(script)
+    {
+        let permit = tokio::select! {
+            biased;
+            () = cancelled(cancel) => None,
+            () = tokio::time::sleep_until(deadline) => None,
+            permit = BUILD_SLOT.acquire() => Some(permit.expect("构建名额不关闭")),
+        };
+        if cancel.is_cancelled() {
+            return Ok(Driven::Done(ChildOutcome {
+                cancelled: true,
+                ..Default::default()
+            }));
+        }
+        if permit.is_none() || tokio::time::Instant::now() >= deadline {
+            return Err(ProcessError::Spawn("等待构建名额超时，命令未启动".into()));
+        }
+        permit
+    } else {
+        None
+    };
+
     let mut child = command
         .spawn()
         .map_err(|error| ProcessError::Spawn(format!("{}: {error}", spec.program)))?;
@@ -300,7 +333,8 @@ pub async fn run_child_detachable(
         stdout_excerpt: Excerpt::default(),
         stderr_excerpt: Excerpt::default(),
         exit_status: None,
-        deadline: now + spec.timeout,
+        deadline,
+        build_slot,
         output_limit: spec.output_limit,
         forget: Some(forget),
     };
@@ -341,6 +375,7 @@ pub async fn drive(
         deadline,
         output_limit,
         forget,
+        build_slot,
     } = live;
     let mut stdout_buf = vec![0u8; 8192];
     let mut stderr_buf = vec![0u8; 8192];
@@ -429,6 +464,7 @@ pub async fn drive(
             deadline,
             output_limit,
             forget: None,
+            build_slot,
         })));
     }
 
@@ -571,6 +607,47 @@ mod tests {
             register: None,
             label: "测试".into(),
         }
+    }
+
+    #[tokio::test]
+    async fn detached_build_keeps_its_slot_until_reaped() {
+        let cancel = CancelToken::new();
+        let Driven::Detached(first) = run_child_detachable(
+            spec("cargo() { exec sleep 10; }; cargo build"),
+            &mut writer(),
+            &cancel,
+            Some(Duration::from_millis(20)),
+            None,
+        )
+        .await
+        .unwrap() else {
+            panic!("应当转后台")
+        };
+        let probe = spec("cargo() { echo launched; }; cargo test");
+        let mut probe_sink = writer();
+        let queued = run_child(probe.clone(), &mut probe_sink, &cancel);
+        tokio::pin!(queued);
+        let blocked = tokio::time::timeout(Duration::from_millis(100), &mut queued).await;
+        let mut short = probe.clone();
+        short.timeout = Duration::from_millis(30);
+        let expired = run_child(short, &mut writer(), &cancel).await;
+        let stopped = CancelToken::new();
+        let (cancelled, ()) = tokio::join!(
+            async { run_child(probe, &mut writer(), &stopped).await.unwrap() },
+            async {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                stopped.cancel();
+            }
+        );
+        let light = run_child(spec("echo ok"), &mut writer(), &cancel)
+            .await
+            .unwrap();
+        first.terminate().await;
+        assert!(matches!(expired, Err(ProcessError::Spawn(message)) if message.contains("未启动")));
+        assert!(cancelled.cancelled && cancelled.stdout_excerpt.is_empty());
+        assert!(blocked.is_err(), "后台构建还没结束，第二个构建已经执行了");
+        assert_eq!(light.stdout_excerpt, "ok\n");
+        assert_eq!(queued.await.unwrap().stdout_excerpt, "launched\n");
     }
 
     /// 工作目录不存在时，报的必须是**工作目录**，不是程序名。

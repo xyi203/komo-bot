@@ -32,7 +32,7 @@
 //! **非正常收尾不挡后面的消息**（D5 决定 8，恢复旧 komo 的行为）：run 因取消、模型失败、预算、
 //! fault、orphan 收尾时，收件箱里排着的东西——用户的 steer / followUp、内部输入、write——都在收尾的
 //! 同一次提交里按 final boundary 放置，有输入放置就起后继 run；不再等"下一条用户输入"才顺带放。
-//! 队列模式照旧（`OneAtATime` 时每种取第一项，余下的留给后继 run 自己的 boundary），所以每个后继
+//! 队列模式照旧（`OneAtATime` 时每种取第一项，连续的同 Item 普通成功交回算一组），所以每个后继
 //! run 至少消耗一个排队的输入，链条有限、不会死循环。放置在收尾那次提交里做（boundary 的表读在
 //! 这次提交的第一次表写之前），没有"run 结束了、后继没起"的崩溃窗口。
 //!
@@ -486,6 +486,14 @@ pub async fn apply_boundary(
         |item| matches!(item, InboxItem::Steer { .. }),
         boundary.modes.steering,
     );
+    if let [first] = users.as_slice()
+        && let Some(item) = super::orchestration::report::batch_item(&items[*first])
+    {
+        let next = *first + 1;
+        users.extend((next..items.len()).take_while(|&index| {
+            super::orchestration::report::batch_item(&items[index]) == Some(item)
+        }));
+    }
     if final_boundary {
         users.extend(pick(
             |item| matches!(item, InboxItem::FollowUp { .. }),

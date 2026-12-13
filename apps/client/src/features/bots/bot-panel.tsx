@@ -6,6 +6,8 @@ import { useState, type ReactNode } from "react";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { IssueCard } from "@/features/activity/issue-actions";
+import { pendingSessions } from "@/features/activity/attention";
 import type { ContextView } from "@/features/composer/context-usage";
 import { displayLabel, displayTone, formatWhen, isTracked, serverText, taskLabel } from "@/features/goals/model";
 import { Pill } from "@/features/goals/parts";
@@ -131,7 +133,8 @@ function Overview({ bot }: { bot: BotRow }) {
   const tracked = (matters?.matters ?? [])
     .filter((item) => isTracked(item) && item.assignee === bot.id)
     .sort((a, b) => rank(a.id) - rank(b.id));
-  const live = visibleWorkers(data.workers).filter((worker) => worker.state === "running" || worker.state === "waiting");
+  const pending = pendingSessions(data);
+  const live = visibleWorkers(data.workers).filter((worker) => !pending.has(worker.session) && (worker.state === "running" || worker.state === "waiting"));
   const builtins = data.automations.filter((automation) => automation.builtin);
   const own = data.automations.filter((automation) => !automation.builtin);
   const tidied = revisions.find((revision) => revision.author === "tidy_up");
@@ -143,16 +146,13 @@ function Overview({ bot }: { bot: BotRow }) {
       {needs > 0 && (
         <Block title={m.bot_panel_needs_you()}>
           {data.asks.map((ask) => (
-            <Link key={`${ask.matter}:${ask.question.id}`} to="/bots/$id" params={{ id: bot.id }} className={rowLink} onClick={follow}>
+            <Link key={`${ask.matter}:${ask.question.id}`} to="/goals/$id" params={{ id: ask.matter }} className={rowLink} onClick={follow}>
               <span className="min-w-0 flex-1 truncate">{ask.title}</span>
-              <span className={hint}>{m.activity_answer_in_chat()}</span>
+              <span className={hint}>{m.issue_answer()}</span>
             </Link>
           ))}
           {data.interventions.map((intervention) => (
-            <Link key={intervention.handle} to="/sessions/$sessionId" params={{ sessionId: intervention.session }} className={rowLink} onClick={follow}>
-              <span className="min-w-0 flex-1 truncate">{intervention.question}</span>
-              <span className={hint}>{m.activity_answer_in_chat()}</span>
-            </Link>
+            <IssueCard key={intervention.handle} item={intervention} onFollow={follow} />
           ))}
           {suggestions.map((suggestion) => (
             <Link key={suggestion.id} to="/bots/$id" params={{ id: bot.id }} className={rowLink} onClick={follow}>

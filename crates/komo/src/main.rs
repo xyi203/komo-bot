@@ -1550,6 +1550,9 @@ mod tests {
             &["worker", "unarchive", "k3x9qa"],
             &["worker", "delete", "k3x9qa"],
             &["task", "stop", "k3x9qa"],
+            &["context", "working"],
+            &["context", "working", "--write"],
+            &["context", "working", "--clear"],
             &["context", "show"],
             &["context", "show", "--from", "12"],
             &["context", "drop", "12-30"],
@@ -1588,6 +1591,7 @@ mod tests {
             &["automation", "create", "--after", "20m", "--every", "1h"],
             &["automation", "create", "--at", "x", "--cron", "* * * * *"],
             &["monitor", "start", "--title", "CI"],
+            &["context", "working", "--write", "--clear"],
             &["context", "drop"],
             &["context", "replace"],
         ] {

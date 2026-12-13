@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { IconButton } from "@/components/ui/icon-button";
 import { cn } from "@/lib/utils";
+import { weekday } from "@/lib/cron-text";
 import { errorText } from "@/lib/errors";
 import { m } from "@/paraglide/messages.js";
 import { firingLabel, formatWhen, isClosed, lastRunText, nextRunText, scheduleOn, scheduleSummary, serverText } from "./model";
@@ -35,7 +36,7 @@ export function Switch({ on, busy, label, onToggle }: { on: boolean; busy: boole
       disabled={busy}
       onClick={onToggle}
       className={cn(
-        "relative mt-0.5 h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors disabled:cursor-progress disabled:opacity-60",
+        "relative mt-0.5 h-5 w-9 narrow:after:absolute narrow:after:-inset-y-3 narrow:after:-inset-x-1 shrink-0 cursor-pointer rounded-full transition-colors disabled:cursor-progress disabled:opacity-60",
         on ? "bg-primary" : "bg-control",
       )}
     >
@@ -110,11 +111,12 @@ export function ScheduleRow({ matter, schedule }: { matter: Matter; schedule: Ma
 
 // ---- 配置表单 ----
 
-export type ScheduleMode = "minutes" | "hours" | "daily" | "custom";
+export type ScheduleMode = "minutes" | "hours" | "daily" | "weekly" | "weekdays" | "custom";
 export interface ScheduleFreq {
   mode: ScheduleMode;
   n: string;
   time: string;
+  days?: number[];
   expr: string;
 }
 
@@ -149,9 +151,13 @@ export function exprOf(f: ScheduleFreq): string | null {
       return Number.isInteger(n) && n >= 1 && n <= 59 ? `*/${n} * * * *` : null;
     case "hours":
       return Number.isInteger(n) && n >= 1 && n <= 23 ? `0 */${n} * * *` : null;
+    case "weekly":
+    case "weekdays":
     case "daily": {
       const hit = /^(\d{1,2}):(\d{2})$/.exec(f.time);
-      return hit ? `${Number(hit[2])} ${Number(hit[1])} * * *` : null;
+      if (!hit || Number(hit[1]) > 23 || Number(hit[2]) > 59) return null;
+      const days = f.mode === "weekly" ? f.days?.join(",") : f.mode === "weekdays" ? "1-5" : "*";
+      return days ? `${Number(hit[2])} ${Number(hit[1])} * * ${days}` : null;
     }
     case "custom":
       return f.expr.trim() || null;
@@ -182,11 +188,32 @@ export function ScheduleFields({
       <Label htmlFor="sc-mode">{m.goal_schedule_when()}</Label>
       <Select id="sc-mode" value={freq.mode} onChange={(event) => onFreqChange({ mode: event.target.value as ScheduleMode })}>
         <option value="daily">{m.goal_freq_daily()}</option>
+        <option value="weekly">{m.au_weekly()}</option>
+        <option value="weekdays">{m.au_workdays()}</option>
         <option value="hours">{m.goal_freq_hours()}</option>
         <option value="minutes">{m.goal_freq_minutes()}</option>
         <option value="custom">{m.goal_freq_custom()}</option>
       </Select>
-      {freq.mode === "daily" && (
+      {freq.mode === "weekly" && (
+        <div role="group" aria-label={m.au_days()} className="mt-2 grid grid-cols-7 gap-1">
+          {[1, 2, 3, 4, 5, 6, 0].map((day) => {
+            const days = freq.days ?? [];
+            const selected = days.includes(day);
+            return (
+              <button
+                key={day}
+                type="button"
+                aria-pressed={selected}
+                onClick={() => onFreqChange({ days: selected ? days.filter((d) => d !== day) : [...days, day].sort() })}
+                className={cn("min-h-9 cursor-pointer rounded-control text-label narrow:min-h-11", selected ? "bg-primary text-white" : "bg-raised hover:bg-hover")}
+              >
+                {weekday(day)}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {(freq.mode === "daily" || freq.mode === "weekly" || freq.mode === "weekdays") && (
         <Input aria-label={m.goal_freq_time()} type="time" required value={freq.time} onChange={(event) => onFreqChange({ time: event.target.value })} className="mt-2" />
       )}
       {(freq.mode === "minutes" || freq.mode === "hours") && (

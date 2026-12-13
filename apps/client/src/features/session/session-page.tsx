@@ -1,5 +1,7 @@
 import {
-  prefetchRunReceipts,
+  fetchSessionSummary,
+  keys,
+  useRunReceipts,
   prefetchSuggestions,
   useAllChats,
   useBots,
@@ -12,7 +14,7 @@ import {
   useSessionTree,
 } from "@komo/api";
 import type { BotRow, InterventionSummary, RunChanges, RunMemoryChanges } from "@komo/protocol";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Icon } from "@/components/icon";
@@ -67,8 +69,12 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   // 各轮下的回执与主对话末尾的建议卡要等正文画出来才挂上：先取，不排在正文后面
   const queryClient = useQueryClient();
   const botId = bot?.id;
+  const { data: receipts, refetch: refreshReceipts } = useRunReceipts(sessionId);
+  const last = events?.at(-1);
   useEffect(() => {
-    prefetchRunReceipts(queryClient, sessionId);
+    if (last?.type === "tool.result" || last?.type === "run.completed") void refreshReceipts();
+  }, [last, refreshReceipts]);
+  useEffect(() => {
     if (botId) prefetchSuggestions(queryClient, botId);
   }, [queryClient, sessionId, botId]);
   const trace = useTraceUi();
@@ -76,7 +82,14 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   const [browserOpen, setBrowserOpen] = useBrowserOpen();
   const showBrowser = !!browserApi && browserOpen;
 
-  const summary = sessions.data?.find((s) => s.session === sessionId);
+  const listed = sessions.data?.find((s) => s.session === sessionId);
+  const detail = useQuery({
+    queryKey: keys.sessions.detail(sessionId),
+    queryFn: () => fetchSessionSummary(sessionId),
+    enabled: !main && !listed && !sessions.isLoading,
+    retry: false,
+  });
+  const summary = listed ?? detail.data;
   const archived = !!summary && isArchived(summary);
   const view = useMemo(() => (events ? foldEvents(events, nestedCalls) : undefined), [events, nestedCalls]);
   const { pending, send, retry, stop } = useSend(sessionId, events, view?.runs ?? new Map());
@@ -228,7 +241,7 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
       el.scrollTop = el.scrollHeight;
       opened.current = true;
     }
-  }, [view, delta, pending]);
+  }, [view, delta, pending, receipts]);
 
   // 正在换页（比如点了对话列的加号，新页面的代码还在加载）时旧输入框立刻不再收话：否则这时敲的字会发进这段对话
   const navigating = useRouterState({ select: (state) => state.status === "pending" });
@@ -274,7 +287,8 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
         model={<ModelChip main={main} bot={panelBot} />}
         backBot={bot ? undefined : parentBot}
         backTo={back?.session}
-        hero={empty && !worker ? <SessionHero bot={panelBot} session={sessionId} /> : undefined}
+        backLabel={back ? m.worker_back_to({ title: back.label }) : undefined}
+        hero={empty && !worker && !bot?.asks && !archived ? <SessionHero bot={panelBot} session={sessionId} /> : undefined}
         scroller={scroller}
         onScroll={(el) => {
           atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
@@ -288,7 +302,7 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
                 label={botPanelShown ? m.bot_panel_close() : needsYou ? m.bot_panel_open_waiting() : m.bot_panel_open()}
                 aria-pressed={botPanelShown}
                 onClick={onBotPanelButton}
-                className={cn("relative", botPanelShown && "bg-active text-text")}
+                className={cn("relative narrow:size-11 narrow:after:inset-0", botPanelShown && "bg-active text-text")}
               >
                 <Icon name="bot" />
                 {needsYou && <span aria-hidden="true" className="absolute top-1 right-1 size-2 rounded-full bg-wait-dot shadow-[0_0_0_2px_var(--color-surface)]" />}
@@ -299,7 +313,7 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
               label={sideOpen ? m.panel_close() : m.panel_open()}
               aria-expanded={sideOpen}
               onClick={toggleSide}
-              className={cn(sideOpen && "bg-active text-text")}
+              className={cn("narrow:size-11 narrow:after:inset-0", sideOpen && "bg-active text-text")}
             />
           </>
         }
@@ -320,7 +334,7 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
                 clearReviewAt: () => setReviewAt(null),
               }}
               trace={trace}
-              kids={kids}
+              kids={kids.filter((kid) => receipts?.receipts.some((row) => row.run === panel.run && row.task?.session === kid.session))}
               delta={!!delta}
               onTab={(tab) => setPanel({ ...panel, tab })}
               onRun={(run) => setPanel({ ...panel, run })}
@@ -362,7 +376,7 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
           view && (
             <>
               {hasOlder && <OlderHistory scroller={scroller} loading={olderLoading} error={olderError} onLoad={showOlder} />}
-              <Thread view={view} delta={delta} pending={pending} kids={kids} isHome={main} busy={busy} onRetry={retry} />
+              <Thread receipts={receipts?.receipts ?? []} view={view} delta={delta} pending={pending} kids={kids} isHome={main} busy={busy} onRetry={retry} />
               {main && panelBot && <PendingCards bot={panelBot.id} />}
             </>
           )

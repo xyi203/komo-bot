@@ -3,7 +3,10 @@ import { ChangesCard } from "@/features/changes/changes-card";
 import { RunReceipts } from "./background-reply";
 import { MemoryReceipt } from "./memory-receipt";
 import { m } from "@/paraglide/messages.js";
-import { wakeHeaderOf } from "./events";
+import type { SessionSummary } from "@komo/protocol";
+import type { ChatReceipt } from "./receipts";
+import { formatStamp } from "@/lib/format";
+import { answeredQuestion, wakeHeaderOf } from "./events";
 import { botMailOf } from "@/features/bots/mail";
 import { BotMailCard } from "./bot-mail-card";
 import { UserBubble, WakeNotice } from "./user-bubble";
@@ -19,7 +22,7 @@ import type { Delta } from "@komo/api";
  * 跑着时回复末尾是 Komo 轨道（大圆不动、两个小圆绕着转）。召回、轨迹、改动的细节在右侧的过程面板（`features/process/`）。
  * 失败 / 被取消时在回复的位置给一句说明。
  */
-export function TurnView({ turn, delta, always }: { turn: Turn; delta: Delta | null; always: boolean }) {
+export function TurnView({ turn, delta, always, receipts, kids }: { turn: Turn; receipts?: ChatReceipt[]; kids: readonly SessionSummary[]; delta: Delta | null; always: boolean }) {
   const { changes, memoryChanges, review } = useConversation();
   const live = turn.status === "running" || turn.status === "queued";
   const changesOfRun = changes.get(turn.run);
@@ -30,9 +33,20 @@ export function TurnView({ turn, delta, always }: { turn: Turn; delta: Delta | n
   const mine = live && !turn.answer && delta?.run === turn.run ? delta : null;
   const streaming = !!mine?.text;
 
+  if (!live && turn.status === "done" && !turn.users.length && !turn.answer && !hasProcess && !receipts && !memoryChanges.has(turn.run)) return null;
   return (
     <section className="group/msg mb-5">
       {turn.users.map((u, i) => {
+        const answer = answeredQuestion(u.text);
+        if (answer) return (
+          <div key={i} className="mt-4 rounded-card bg-raised px-4 py-3 shadow-ring [overflow-wrap:anywhere]">
+            <p className="text-label whitespace-pre-wrap text-muted">{answer.question}</p>
+            <div className="mt-1 flex flex-wrap items-baseline justify-between gap-x-2">
+              <p className="text-read font-medium whitespace-pre-wrap">{m.ask_saved({ answer: answer.answer })}</p>
+              <time dateTime={u.at} className="text-small text-muted tabular-nums">{formatStamp(u.at)}</time>
+            </div>
+          </div>
+        );
         const mail = botMailOf(u.text);
         if (mail) return <BotMailCard key={i} mail={mail} className="mt-4 mb-2" />;
         const wake = wakeHeaderOf(u.text);
@@ -47,7 +61,7 @@ export function TurnView({ turn, delta, always }: { turn: Turn; delta: Delta | n
       {live && <LiveMark />}
       {card}
       {!live && memoryChanges.get(turn.run) && <MemoryReceipt run={memoryChanges.get(turn.run)!} />}
-      {!live && <RunReceipts run={turn.run} />}
+      {receipts && <RunReceipts receipts={receipts} kids={kids} />}
       {turn.status === "failed" && <p className="mt-4 mb-1 text-label text-negative">{m.turn_failed_note({ reason: turn.reason ?? m.turn_no_reason() })}</p>}
       {turn.status === "cancelled" && <p className="mt-4 mb-1 text-label text-muted">{m.turn_cancelled_note()}</p>}
       {showTools && <ReplyTools text={turn.answer?.text} run={hasProcess ? turn.run : undefined} always={always} />}

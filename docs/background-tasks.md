@@ -106,8 +106,9 @@ task(prompt, title, task_id?, model?, effort?, contract?, context?)   context: "
 - **切口在父此刻最新的 entry 上**（`fork(at = 父最新 entry)`，派出时只有这一个工具任务在写父）。切在"发起调用的那条 assistant entry"上会把同一轮里排在前面、已收尾的调用结果落在切口之外，所以取最新一条。发起调用的那条消息里还没有结果的调用，在**子里**补一条 `komo.tool-result`，不进父：`task` 那次是"这次调用派出的就是你（fork）。……你最后的回复会作为这次调用的结果交回给它"（`FORK_CALL_RESULT`）；同一轮排在后面的是"派你的会话在派出你之后才执行这次调用，你看不到它的结果"（`FORK_LATER_CALL_RESULT`）。
 - **角色说明在输入里，不在系统提示里。** 子的第一条输入开头是 `FORK_NOTICE`：上面是派你的会话到此刻的对话，你只做下面这件事；父同时还在跑，同一个工作目录里的文件可能正在变，不要接着做它没做完的事，不要改它正在改的东西，也不要再派任务；中途没人能回答，几种做法代价不同时自己选更保守的、在最后的回复里写明，只在做完或真的做不下去时才停（2026-10-28，fresh 任务同一套话在系统提示 `base` 段末尾，见 `docs/komo_bot.md` §4）；最后的回复交回。然后是 `prompt`。
 - **身份沿用父。** fork 任务的系统段取父那份（`replay_sections`），模型与 effort 沿用父，provider session 身份（提示缓存路由键）用父的——pi-durable 里 fork 会拿新的 provider session 身份，这里按 komo 改成不换；记忆段已在父的系统提示里，不再召回。能力面**保留父的（含 `task` 与 `monitor`）**，否则工具声明变了整段缓存作废；"不能再派"落在派出那一步（调用方 conversation 有 `komo.task` 就拒，落一条失败结果）。
-- **fork 不复制 document**：子不继承父的 `komo.live` 等；父追加在切口之后的 entry 子看不到。
-- **局限。** ① 前缀压不掉：父会话已经贴着窗口时派 fork，fork 自己跑几轮就可能超长（超长时按压缩的救援路径压 fork 自己，`docs/komo_bot.md` §6）——工具说明因此让模型在对话很长时用 fresh。② 前缀里的 `artifact://` 与 `tool-output/` 引用指向父会话的 Session 目录，fork 里 `read` 不到（只读根是当前会话的）。
+- **工作记忆。** fork 复制切口处的 `komo.working` 快照，运行状态 `komo.live` 仍由子任务自己维护。fresh 从空笔记开始。交回附上任务笔记，父会话自行决定怎么用，不自动覆盖自己的工作记忆。
+- **资源。** 仅回读切口处可见消息携带的结构化引用，包括图片、输出、产物与脚本子调用结果。文件保留在原会话，父目录不挂入子任务的工作根。跨会话的 fork 尚在时，清除父会话会返回 409。旧记录缺少结构化引用时，不从正文推测授权。
+- **窗口限制。** 父会话接近上下文上限时，fork 可能很快需要压缩。任务简报足以独立执行时优先用 fresh。
 - **不做。** 用户手动分叉会话（`/fork`、`/clone`）是另一件事（`docs/session-tree.md`）。
 
 验收：`harness/tests/orchestration.rs`（26 项，含 3 项 Turso：派出 / 交回 / 重开不重复交回，fork 与接着做，监听登记与对账；派出提交之后崩溃不重派）；gateway 的 `tests/agents/durable.rs`（`a_background_task_reports_back_through_home`、`a_fork_starts_from_the_parents_conversation_and_shares_its_prefix`、`a_fork_resumed_after_a_restart_sends_the_same_prefix`、`a_status_query_shows_what_a_running_task_is_doing` 等）；`tests/recovery_durable`（`a_background_task_in_flight_across_a_restart_still_reports_back`）。真机上 fork 首请求 4810 个输入 token 里 4016 个读自缓存（83%，2026-10-23 旧路径实测，前缀构造没变）。**未做**：Anthropic 原生接口上的核对（本机 relay 不回报缓存用量）。

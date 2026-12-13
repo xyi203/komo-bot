@@ -57,7 +57,7 @@ use komo_kernel::durable::context_edit::{CONTEXT_EDIT_ENTRY_KIND, revert_edits, 
 use komo_kernel::durable::task::RunningTask;
 use komo_kernel::durable::{
     AssistantMessage, Content, ContentBlock, ConversationId, EntryId, EntryRecord, Message,
-    StopReason, SubmissionSettlement, TaskId, derive_context,
+    StopReason, SubmissionSettlement, TaskId, ToolResultMessage, derive_context,
 };
 use komo_kernel::types::model::{ModelConfig, TokenUsage};
 use komo_kernel::types::turn::LlmError;
@@ -317,27 +317,12 @@ impl GenerationTask {
                 cost::format_u64(estimate_messages_tokens(&view.messages))
             )
         });
-        let setup = match self.deps.hooks.setup(conversation, &view.messages).await {
-            Ok(setup) => setup,
-            Err(HookError::NoModel(message)) => {
-                return self.fail_run(rt, "no_model", message, None).await;
-            }
-            Err(HookError::Failed(message)) => return Err(TaskError::new(message)),
-        };
         let now = rt.now()?;
-        let mut drafts = plan_system_entries(
-            &entries,
-            &view,
-            &setup.sections,
-            &setup.tools.definitions(),
-            now,
-        );
-        // 系统段之外追加的上下文（记忆召回块与它的遗忘改写，`docs/memory.md` §9.4）。
         let live = compaction::read_live(rt, conversation).await?;
-        let added = self
+        let (setup, added, csetup) = match self
             .deps
             .hooks
-            .context_entries(ContextRequest {
+            .prepare(ContextRequest {
                 conversation,
                 run: live
                     .run
@@ -348,7 +333,21 @@ impl GenerationTask {
                 now,
             })
             .await
-            .map_err(|error| TaskError::new(error.to_string()))?;
+        {
+            Ok(setup) => setup,
+            Err(HookError::NoModel(message)) => {
+                return self.fail_run(rt, "no_model", message, None).await;
+            }
+            Err(HookError::Failed(message)) => return Err(TaskError::new(message)),
+        };
+
+        let mut drafts = plan_system_entries(
+            &entries,
+            &view,
+            &setup.sections,
+            &setup.tools.definitions(),
+            now,
+        );
         // 模型自己登记的上下文编辑（`komo context`）：转成一条 write entry，与这一圈的 checkpoint
         // 同一次提交追加；登记在同一次提交里清掉。
         let pending_edits = context_edit::read_pending(rt, conversation).await?;
@@ -397,13 +396,14 @@ impl GenerationTask {
         }
         // 同一个调用原样连发了一串：补一句提醒（只追加，不改前缀）。提醒本身含提示文字，
         // 下一轮会截断这一串；普通 meter 附注不会截断。
-        if let Some((count, tool)) = identical_streak(&view.messages)
+        if let Some((count, tool, repeated_error)) = identical_streak(&view.messages)
             && count >= NUDGE_AFTER_IDENTICAL_CALLS
         {
-            note_lines.push(nudge_text(count, &tool));
+            note_lines.push(nudge_text(count, &tool, repeated_error));
             note_data.insert("count".into(), json!(count));
             note_data.insert("tool".into(), json!(tool));
         }
+        super::working::inject(rt, entries, view, &drafts, &mut note_lines, &mut note_data).await?;
         if !note_lines.is_empty() {
             drafts.push(entries::note_draft(
                 &note_lines,
@@ -419,13 +419,6 @@ impl GenerationTask {
         // 刚采用了模型自己的编辑：上下文刚被它减过，估价还是编辑之前的，这一圈不判压缩——
         // 下一圈按真实用量再判。
         if compacted.is_none() && !edited {
-            let csetup = match self.deps.hooks.compaction(conversation).await {
-                Ok(csetup) => csetup,
-                Err(HookError::NoModel(message)) => {
-                    return self.fail_run(rt, "no_model", message, None).await;
-                }
-                Err(HookError::Failed(message)) => return Err(TaskError::new(message)),
-            };
             let online = context.online_state(compaction::refused_after(&live));
             let planned: Vec<Message> = drafts
                 .iter()
@@ -717,21 +710,25 @@ impl GenerationTask {
         })
         .await?;
 
-        let tools = match self.deps.hooks.tools(conversation).await {
-            Ok(tools) => tools,
-            Err(HookError::NoModel(message)) => {
-                return self.fail_run(rt, "no_model", message, None).await;
-            }
-            Err(HookError::Failed(message)) => return Err(TaskError::new(message)),
-        };
         let view = rt.context(conversation, Some(request.cutoff)).await?;
-        let result = self.stream(rt, &request, &view.messages, &tools).await?;
+        let images = if view.messages.iter().any(has_image) {
+            self.deps
+                .hooks
+                .request_images(conversation)
+                .await
+                .map_err(|e| TaskError::new(e.to_string()))?
+        } else {
+            None
+        };
+        let result = self
+            .stream(rt, &request, &view.messages, images.as_deref())
+            .await?;
         // 取消 / 关闭：committed 状态由 abort 或重开后的这个阶段处理。
         let message = match result {
             Ok(message) => message,
             Err(error) => return self.classify_error(rt, &request, error).await,
         };
-        self.classify(rt, &request, message, &tools).await
+        self.classify(rt, &request, message).await
     }
 
     /// 流一次请求，部分回复最多每 `partial_interval` 提交一次；返回前停掉节流并等在飞的提交
@@ -741,7 +738,7 @@ impl GenerationTask {
         rt: &TaskRuntime,
         request: &RequestCheckpoint,
         messages: &[Message],
-        tools: &ToolSet,
+        images: Option<&dyn komo_llm::ImageResolver>,
     ) -> Result<Result<AssistantMessage, LlmError>, TaskError> {
         let interval = self.deps.settings().partial_interval;
         let latest: Arc<Mutex<Option<AssistantMessage>>> = Arc::default();
@@ -755,7 +752,7 @@ impl GenerationTask {
         ));
         let model_request =
             ModelRequest::new(&request.model, messages).with_options(RequestOptions {
-                images: tools.env.images.as_deref(),
+                images,
                 cache_key: request.cache_key.as_deref(),
                 max_output_tokens: request.max_output_tokens,
                 revised_from: request.revised_from,
@@ -786,14 +783,12 @@ impl GenerationTask {
         rt: &TaskRuntime,
         request: &RequestCheckpoint,
         message: AssistantMessage,
-        tools: &ToolSet,
     ) -> Result<(), TaskError> {
         match message.stop_reason {
             StopReason::ToolUse | StopReason::Stop => {
                 let calls = entries_tool_calls(&message);
                 if message.stop_reason == StopReason::ToolUse && !calls.is_empty() {
-                    self.start_tool_round(rt, request, message, calls, tools)
-                        .await
+                    self.start_tool_round(rt, request, message, calls).await
                 } else if calls.is_empty() && !answer_said(&message) {
                     let mut message = message;
                     message.stop_reason = StopReason::Error;
@@ -1303,10 +1298,19 @@ impl GenerationTask {
         request: &RequestCheckpoint,
         message: AssistantMessage,
         calls: Vec<(String, String)>,
-        tools: &ToolSet,
     ) -> Result<(), TaskError> {
         let conversation = rt.conversation();
-        let size = group_len(tools, &calls, Some(&message));
+        let size = if calls.len() == 1 {
+            1
+        } else {
+            let tools = self
+                .deps
+                .hooks
+                .tools(conversation)
+                .await
+                .map_err(|e| TaskError::new(e.to_string()))?;
+            group_len(&tools, &calls, Some(&message))
+        };
         let usage = usage_of(&message);
         let turn_cost = request
             .model
@@ -1568,7 +1572,20 @@ fn first_revised(
         .position(|(new, old)| !new.is_system() && new != old)
 }
 
-/// 这条消息里的工具调用 `(id, name)`，按调用顺序。
+fn has_image(message: &Message) -> bool {
+    let blocks = match message {
+        Message::User(user) => match &user.content {
+            Content::Blocks(blocks) => blocks,
+            _ => return false,
+        },
+        Message::ToolResult(result) => &result.content,
+        _ => return false,
+    };
+    blocks
+        .iter()
+        .any(|block| matches!(block, ContentBlock::Image { .. }))
+}
+
 /// 这条最终回答有字（只有思考或空回复不算"说了话"）。
 fn answer_said(message: &AssistantMessage) -> bool {
     message
@@ -1577,15 +1594,44 @@ fn answer_said(message: &AssistantMessage) -> bool {
         .any(|block| matches!(block, ContentBlock::Text { text, .. } if !text.trim().is_empty()))
 }
 
-/// 上下文末尾连续几个一模一样的调用（名字与参数都相同），和那个工具名。从后往前数：工具结果与
-/// system 消息跳过；一条没有调用的 assistant 回复、或任何别的消息（用户输入、插话、提醒本身）
-/// 都截断这一串。
-fn identical_streak(messages: &[Message]) -> Option<(usize, String)> {
-    let mut first: Option<(&str, &serde_json::Value)> = None;
+fn same_args(tool: &str, a: &Value, b: &Value) -> bool {
+    if tool != "codemode" {
+        return a == b;
+    }
+    let timeout = |args: &Value| {
+        args.get("timeout_s")
+            .and_then(Value::as_u64)
+            .unwrap_or(komo_kernel::types::plan::DEFAULT_SCRIPT_TIMEOUT_SECS)
+    };
+    a.get("code") == b.get("code") && timeout(a) == timeout(b)
+}
+
+fn same_result(a: &ToolResultMessage, b: &ToolResultMessage) -> bool {
+    if a.is_error != b.is_error {
+        return false;
+    }
+    match (
+        a.details.as_ref().and_then(|d| d.get("progress")),
+        b.details.as_ref().and_then(|d| d.get("progress")),
+    ) {
+        (Some(a), Some(b)) => a == b,
+        _ => a.content == b.content,
+    }
+}
+
+/// 只比较同一段中的连续调用。旧结果没有稳定摘要时，用可见内容比较。
+fn identical_streak(messages: &[Message]) -> Option<(usize, String, bool)> {
+    let mut first: Option<(&str, &Value, Option<&ToolResultMessage>)> = None;
     let mut count = 0;
-    for message in messages.iter().rev() {
+    let mut results = std::collections::HashMap::new();
+    let mut repeated_error = false;
+    'history: for message in messages.iter().rev() {
         let assistant = match message {
-            Message::ToolResult(_) | Message::System(_) => continue,
+            Message::ToolResult(result) => {
+                results.insert(result.tool_call_id.as_str(), result);
+                continue;
+            }
+            Message::System(_) => continue,
             Message::User(user)
                 if user.host_origin() == Some("host") && !is_nudge_note(&user.content) =>
             {
@@ -1594,46 +1640,66 @@ fn identical_streak(messages: &[Message]) -> Option<(usize, String)> {
             Message::Assistant(assistant) => assistant,
             _ => break,
         };
-        let mut calls = assistant
-            .content
-            .iter()
-            .rev()
-            .filter_map(|block| match block {
-                ContentBlock::ToolCall {
-                    name, arguments, ..
-                } => Some((name.as_str(), arguments)),
-                _ => None,
-            })
-            .peekable();
-        if calls.peek().is_none() {
-            break;
-        }
-        for call in calls {
-            match first {
-                None => first = Some(call),
-                Some(seen) if seen == call => {}
-                Some((name, _)) => return Some((count, name.to_owned())),
+        let mut called = false;
+        for block in assistant.content.iter().rev() {
+            let ContentBlock::ToolCall {
+                id,
+                name,
+                arguments,
+                ..
+            } = block
+            else {
+                continue;
+            };
+            called = true;
+            let result = results.remove(id.as_str());
+            let (tool, previous, prior) = *first.get_or_insert((name, arguments, result));
+            if tool != name {
+                break 'history;
+            }
+            let mut failed = false;
+            if name == "codemode"
+                && let (Some(a), Some(b)) = (result, prior)
+            {
+                if !same_result(a, b) {
+                    break 'history;
+                }
+                failed = a.is_error
+                    || a.details
+                        .as_ref()
+                        .is_some_and(|d| d["nestedFailed"] == true);
+            }
+            if !same_args(name, previous, arguments) {
+                if !failed {
+                    break 'history;
+                }
+                repeated_error = true;
             }
             count += 1;
         }
+        if !called {
+            break;
+        }
     }
-    first.map(|(name, _)| (count, name.to_owned()))
+    first.map(|(name, _, _)| (count, name.to_owned(), repeated_error))
 }
 
-/// 连发提醒的正文。
-fn nudge_text(count: usize, tool: &str) -> String {
+fn nudge_text(count: usize, tool: &str, repeated_error: bool) -> String {
+    let reason = if repeated_error {
+        format!("调用 `{tool}` 遇到相同错误")
+    } else {
+        format!("用完全相同的参数调用 `{tool}`")
+    };
     format!(
-        "[komo] 你已经连续 {count} 次用完全相同的参数调用 `{tool}`，\
-         再发一次结果也不会变。如果是在等某件事发生，改用 `monitor` 挂监听；否则换个办法，\
-         或者停下来说明卡在哪里、需要什么。"
+        "[komo] 你已经连续 {count} 次{reason}。请核对结果是否有变化。若在等待，可用 komo monitor start 监听；否则换个办法，或者说明卡在哪里、需要什么。"
     )
 }
 
 fn is_nudge_note(content: &Content) -> bool {
     match content {
-        Content::Text(text) => text.contains("用完全相同的参数调用"),
+        Content::Text(text) => text.contains("用完全相同的参数调用") || text.contains("遇到相同错误"),
         Content::Blocks(blocks) => blocks.iter().any(|block| {
-            matches!(block, ContentBlock::Text { text, .. } if text.contains("用完全相同的参数调用"))
+            matches!(block, ContentBlock::Text { text, .. } if text.contains("用完全相同的参数调用") || text.contains("遇到相同错误"))
         }),
     }
 }

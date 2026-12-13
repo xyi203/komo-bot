@@ -36,7 +36,7 @@ export function BotHeader({ bot, chat, main, worker }: { bot?: BotRow; chat: str
           (main ? (
             <span className="shrink-0 text-text">{bot.name}</span>
           ) : (
-            <Link to="/bots/$id" params={{ id: bot.id }} className="shrink-0 text-text no-underline hover:underline hover:underline-offset-3">
+            <Link to="/bots/$id" params={{ id: bot.id }} className={cn("shrink-0 text-text no-underline hover:underline hover:underline-offset-3", worker && "narrow:hidden")}>
               {bot.name}
             </Link>
           ))}
@@ -46,17 +46,14 @@ export function BotHeader({ bot, chat, main, worker }: { bot?: BotRow; chat: str
           <span role="img" aria-label={status} className="size-2 shrink-0 animate-breathe rounded-full bg-accent" />
         ) : null}
         {bot && (
-          <span aria-hidden="true" className="text-faint">
+          <span aria-hidden="true" className={cn("text-faint", worker && "narrow:hidden")}>
             /
           </span>
         )}
         {worker && <WorkerMark className="-mr-1" />}
         <span className={cn("truncate font-normal", bot ? "text-muted" : "text-text")}>{chat}</span>
         {worker && (
-          <span className="shrink-0 font-normal text-small text-faint">
-            <span className="narrow:hidden">{m.worker_header_tag({ handle: worker.handle })}</span>
-            <span className="hidden font-mono narrow:inline">#{worker.handle}</span>
-          </span>
+          <span className="shrink-0 text-small font-normal text-faint narrow:hidden">{m.worker_header_tag({ handle: worker.handle })}</span>
         )}
       </span>
       {back &&

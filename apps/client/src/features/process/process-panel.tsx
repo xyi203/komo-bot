@@ -7,7 +7,7 @@ import { Spinner } from "@/components/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ChangesPage, type ChangesUi } from "@/features/changes/changes-page";
 import { splitAttachments } from "@/features/conversation/attachments";
-import { wakeHeaderOf } from "@/features/conversation/events";
+import { answeredQuestion, workerReport, wakeHeaderOf } from "@/features/conversation/events";
 import type { ProcessTab } from "@/features/conversation/context";
 import { formatDuration } from "@/features/conversation/duration";
 import type { Turn, View } from "@/features/conversation/model";
@@ -65,7 +65,9 @@ export function ProcessPanel({
   const mine = changes.get(run);
 
   const firstUser = turn?.users[0]?.text ?? "";
-  const ask = firstUser ? (wakeHeaderOf(firstUser) ?? splitAttachments(firstUser).text.trim()) : "";
+  const report = workerReport(firstUser);
+  const ask = report ? m.proc_worker_result(report) : answeredQuestion(firstUser)?.question ?? wakeHeaderOf(firstUser) ?? splitAttachments(firstUser).text.trim();
+  const previous = turns.slice(0, index).findLast((t) => t.process.length > 0);
   const parts = turn ? segments(turn.process) : [];
   const steps = parts.reduce((sum, p) => sum + (p.kind === "steps" ? p.steps.filter((x) => x.kind === "call").length : 0), 0);
   const spent = turn ? formatDuration((turn.end ? new Date(turn.end).getTime() : now) - new Date(turn.start).getTime()) : "";
@@ -104,13 +106,18 @@ export function ProcessPanel({
               <TabsTrigger
                 key={key}
                 value={key}
-                className="h-7 rounded-sm px-3 text-label text-muted hover:text-text max-[900px]:h-9 data-[state=active]:bg-surface data-[state=active]:text-text data-[state=active]:shadow-ring"
+                className="h-7 rounded-sm px-3 text-label text-muted hover:text-text max-[900px]:h-11 data-[state=active]:bg-surface data-[state=active]:text-text data-[state=active]:shadow-ring"
               >
                 {key === "steps" ? m.proc_tab_steps() : key === "changes" ? m.proc_tab_changes() : m.proc_tab_trace()}
               </TabsTrigger>
             ))}
           </TabsList>
           <TabsContent value="steps" className="outline-none">
+            {turn && !parts.length && previous && (
+              <button type="button" onClick={() => onRun(previous.run)} className="min-h-9 cursor-pointer text-label underline underline-offset-4 narrow:min-h-11">
+                {m.proc_previous_steps()}
+              </button>
+            )}
             {turn ? <StepsTab turn={turn} parts={parts} streaming={delta} kids={kids} /> : null}
           </TabsContent>
           <TabsContent value="changes" className="outline-none">

@@ -529,6 +529,15 @@ pub async fn monitor_start(client: &KomoClient, args: MonitorStart) -> Outcome {
 /// `komo context …`（`docs/lean.md` §2.2、§4.7）：看和精简自己的上下文。
 #[derive(Subcommand)]
 pub enum ContextCommand {
+    /// 读取任务工作记忆。换任务时清空。仅 --fork 继承，worker 交回时附带笔记。
+    Working {
+        /// 从 stdin 全量覆盖，最多 4096 字节。JSON 示例 {"goal":"修复","constraints":[],"facts":[{"entry":12,"quote":"ok"}],"decisions":[],"todo":[],"next":"复测"}。facts 仅接受本会话成功工具结果的逐字引用，编号见 show。
+        #[arg(long, conflicts_with = "clear")]
+        write: bool,
+        /// 清空当前任务笔记。
+        #[arg(long)]
+        clear: bool,
+    },
     /// 列出你现在的上下文里能动的条目：`#编号 类型 token 一行摘要`，受保护的（首条输入、最近 2 轮）有标记。
     Show {
         /// 只列这个编号及以后的。
@@ -568,6 +577,29 @@ pub async fn context(client: &KomoClient, command: ContextCommand) -> Outcome {
     let who = Identity::require("komo context")?;
     let session = who.session.clone();
     match command {
+        ContextCommand::Working { write, clear } => {
+            if write || clear {
+                let update = if write {
+                    let memory = serde_json::from_str(&read_prompt("context working --write")?)
+                        .map_err(|e| format!("工作记忆 JSON 无效：{e}"))?;
+                    komo_kernel::protocol::http::WorkingUpdate::Write { memory }
+                } else {
+                    komo_kernel::protocol::http::WorkingUpdate::Clear
+                };
+                let request = komo_kernel::protocol::http::WorkingRequest {
+                    caller: who.caller(),
+                    update,
+                };
+                client
+                    .update_working(&session, &request)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok("工作记忆已更新".into())
+            } else {
+                let state = client.working(&session).await.map_err(|e| e.to_string())?;
+                serde_json::to_string(&state).map_err(|e| e.to_string())
+            }
+        }
         ContextCommand::Show { from } => {
             let listing = client
                 .context_listing(&session)

@@ -550,6 +550,22 @@ pub struct TaskListResponse {
     pub next_cursor: Option<String>,
 }
 
+pub use crate::durable::working::WorkingMemory;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkingRequest {
+    pub caller: CallerIdentity,
+    #[serde(flatten)]
+    pub update: WorkingUpdate,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum WorkingUpdate {
+    Write { memory: WorkingMemory },
+    Clear,
+}
+
 /// `POST /v1/sessions/{id}/context/edits` 的请求体（`komo context drop` / `replace`，`docs/lean.md` §4.7）：
 /// 一条 [`crate::durable::context_edit::EditRequest`] 加上命令行在 Run 里带的调用方身份与请求键
 /// （同键重发——模型重跑脚本——返回第一次的回话，不登记第二遍）。两个附加字段都可省，只发编辑也行。

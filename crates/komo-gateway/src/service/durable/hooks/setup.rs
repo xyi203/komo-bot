@@ -47,7 +47,7 @@ pub(crate) struct Resolved {
     pub doc: Option<AgentDoc>,
     /// 有 = 任务会话。
     pub task: Option<TaskDoc>,
-    pub model: ModelConfig,
+    pub(super) parent: Option<Box<Resolved>>,
     pub workspace: PathBuf,
     pub budget: RunBudget,
     /// 提示缓存的路由键：Session ID；fork 任务用父的。
@@ -55,6 +55,52 @@ pub(crate) struct Resolved {
 }
 
 impl Resolved {
+    pub(crate) fn model(
+        &self,
+        state: &GatewayState,
+        config: &ConfigSnapshot,
+    ) -> Result<ModelConfig, HookError> {
+        let mut model = match &self.task {
+            Some(TaskDoc {
+                model: Some(alias), ..
+            }) => catalog_model(config, alias)?,
+            Some(task) if task.fork => self
+                .parent
+                .as_ref()
+                .expect("fork parent")
+                .model(state, config)?,
+            // fresh 任务：Agent 的默认模型。
+            Some(_) => profile_model(state, config, &self.profile),
+            // 对话：sticky 的 `komo.agent.model`，没有就 Profile 的。
+            None => match self.doc.as_ref().and_then(|doc| doc.model.as_deref()) {
+                Some(alias) => {
+                    let mut m = catalog_model(config, alias)?;
+                    if let Some(effort) = &self.profile.effort {
+                        m.effort = Some(effort.clone());
+                    }
+                    m
+                }
+                None => profile_model(state, config, &self.profile),
+            },
+        };
+        match &self.task {
+            Some(task) => {
+                if let Some(effort) = &task.effort {
+                    model.effort = Some(effort.clone());
+                }
+            }
+            None => {
+                if let Some(effort) = self.doc.as_ref().and_then(|doc| doc.effort.as_deref()) {
+                    model.effort = effort_of(effort);
+                }
+            }
+        }
+        // 配置没写窗口时用探到的；探测还没回来就是 None。
+        model.context_window = state.windows.effective(&model);
+
+        Ok(model)
+    }
+
     pub fn is_task(&self) -> bool {
         self.task.is_some()
     }
@@ -156,42 +202,6 @@ fn resolve_at<'a>(
         let own_session = task.is_some();
         let (session, kind) = session_of(storage, conversation, own_session).await?;
 
-        let mut model = match (&task, &parent) {
-            // fork：沿用父此刻的模型与 effort（缓存才命中）。
-            (Some(task), Some(parent)) if task.fork => parent.model.clone(),
-            // fresh 任务：Agent 的默认模型。
-            (Some(_), _) => profile_model(state, config, &profile),
-            // 对话：sticky 的 `komo.agent.model`，没有就 Profile 的。
-            (None, _) => match doc.as_ref().and_then(|doc| doc.model.as_deref()) {
-                Some(alias) => {
-                    let mut m = catalog_model(config, alias)?;
-                    if let Some(effort) = &profile.effort {
-                        m.effort = Some(effort.clone());
-                    }
-                    m
-                }
-                None => profile_model(state, config, &profile),
-            },
-        };
-        match &task {
-            Some(task) => {
-                // `task` 给的名字优先；只给 effort 时模型沿用，档位换掉。
-                if let Some(alias) = task.model.as_deref() {
-                    model = catalog_model(config, alias)?;
-                }
-                if let Some(effort) = &task.effort {
-                    model.effort = Some(effort.clone());
-                }
-            }
-            None => {
-                if let Some(effort) = doc.as_ref().and_then(|doc| doc.effort.as_deref()) {
-                    model.effort = effort_of(effort);
-                }
-            }
-        }
-        // 配置没写窗口时用探到的；探测还没回来就是 None。
-        model.context_window = state.windows.effective(&model);
-
         let cache_key = match (&task, &parent) {
             (Some(task), Some(parent)) if task.fork => parent.session.to_string(),
             _ => session.to_string(),
@@ -222,7 +232,7 @@ fn resolve_at<'a>(
             profile,
             doc,
             task,
-            model,
+            parent,
             workspace,
             budget,
             cache_key,

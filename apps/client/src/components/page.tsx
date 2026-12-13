@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 
@@ -17,6 +17,9 @@ export function Page({
   bare?: boolean;
   children: ReactNode;
 }) {
+  useEffect(() => {
+    document.title = title + " · " + m.app_name();
+  }, [title]);
   return (
     <section aria-label={title} className="ml-[var(--shell-left,0px)] px-8 pt-7 pb-10 max-[600px]:px-4 max-[600px]:pt-4 narrow:pb-[calc(2rem+env(safe-area-inset-bottom))]">
       <header hidden={bare} className="mb-5 grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3">

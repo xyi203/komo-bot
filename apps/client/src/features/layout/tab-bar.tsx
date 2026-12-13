@@ -2,11 +2,9 @@ import { useBots } from "@komo/api";
 import { Link, useRouterState } from "@tanstack/react-router";
 import type { ComponentProps, ReactNode } from "react";
 import { Icon, type IconName } from "@/components/icon";
-import { openSettings, useSettingsState } from "@/features/settings/store";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { hasBotColumn, isAutomationsPath } from "./paths";
-import { useSettingsProblem } from "./settings-problem";
 
 const item =
   "relative flex min-h-14 min-w-0 cursor-pointer flex-col items-center justify-center gap-0.5 text-[11px] leading-4 text-muted no-underline transition-colors active:bg-hover";
@@ -20,12 +18,10 @@ const on = "text-text [&_svg]:stroke-[1.9]";
 export function TabBar() {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const waiting = useBots().data?.waiting_count ?? 0;
-  const settingsOpen = useSettingsState().open;
-  const { problem, label: settingsLabel } = useSettingsProblem();
-  const dot = "absolute top-2 left-1/2 ml-2.5 size-2 rounded-full shadow-[0_0_0_2px_var(--color-ground)]";
   return (
-    <nav aria-label={m.nav_label()} className="grid shrink-0 grid-cols-3 border-t border-border bg-ground pb-[env(safe-area-inset-bottom)]">
-      <Tab to="/bots" icon="chat" text={m.sidebar_chats()} label={waiting > 0 ? m.nav_chats_waiting({ count: waiting }) : m.sidebar_chats()} active={hasBotColumn(pathname)}>
+    <nav aria-label={m.nav_label()} className="grid shrink-0 grid-cols-4 border-t border-border bg-ground pb-[env(safe-area-inset-bottom)]">
+      <Tab to="/bots" icon="chat" text={m.sidebar_chats()} label={m.sidebar_chats()} active={hasBotColumn(pathname)} />
+      <Tab to="/activity" icon="inbox" text={m.nav_activity()} label={waiting > 0 ? m.activity_waiting({ count: waiting }) : m.nav_activity()} active={pathname.startsWith("/activity")}>
         {waiting > 0 && (
           <span
             aria-hidden="true"
@@ -35,12 +31,8 @@ export function TabBar() {
           </span>
         )}
       </Tab>
+      <Tab to="/goals" icon="list" text={m.nav_goals()} label={m.nav_goals()} active={pathname.startsWith("/goals")} />
       <Tab to="/automations" icon="clock" text={m.nav_automations()} label={m.nav_automations()} active={isAutomationsPath(pathname)} />
-      <button type="button" aria-label={settingsLabel} aria-pressed={settingsOpen} onClick={() => openSettings()} className={cn(item, settingsOpen && on)}>
-        <Icon name="gear" />
-        {m.nav_settings()}
-        {problem && <span aria-hidden="true" className={cn(dot, problem === "down" ? "bg-negative" : "bg-wait-dot")} />}
-      </button>
     </nav>
   );
 }

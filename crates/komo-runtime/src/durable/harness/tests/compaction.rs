@@ -912,3 +912,60 @@ async fn overflow_recovery_runs_on_the_turso_storage_and_replays_after_a_reopen(
     );
     reopened.close().await.unwrap();
 }
+
+#[tokio::test(start_paused = true)]
+async fn working_memory_checks_sources_and_survives_compaction_and_restart_until_reset() {
+    use super::super::working;
+    use komo_kernel::durable::working::WorkingMemory;
+    let world = World::new();
+    readers(&world, 2000);
+    world.hooks.set_compaction(false, settings(1, 10));
+    world.script.push(call(&world, "c1", "read"));
+    world.script.reply("first answer");
+    let engine = world.open().await;
+    let id = world.submit(&engine, "go").await;
+    world.harness.wait(&engine, id).await.unwrap();
+    let result = world.entries_of("komo.tool-result").await.pop().unwrap().id;
+    let assistant = world.entries_of("komo.assistant").await.pop().unwrap().id;
+    let state = |entry, quote: &str| {
+        serde_json::from_value::<WorkingMemory>(json!({
+            "goal":"verify-task", "facts":[{"entry":entry,"quote":quote}], "next":"resume"
+        }))
+        .unwrap()
+    };
+    let save = |memory| {
+        engine
+            .commit(move |tx| Box::pin(async move { working::save(tx, CONV, Some(memory)).await }))
+    };
+    assert!(save(state(assistant, "first answer")).await.is_err());
+    assert!(save(state(result, "fabricated")).await.is_err());
+    assert!(save(state(result, &"A".repeat(4096))).await.is_err());
+    save(state(result, "AAAA")).await.unwrap();
+    save(state(result, "AAAA")).await.unwrap();
+    assert_eq!(world.entries_of("komo.working").await.len(), 1);
+    for prompt in ["continue", "continue again"] {
+        world.script.reply("ok");
+        let id = world.submit(&engine, prompt).await;
+        world.harness.wait(&engine, id).await.unwrap();
+        let messages = world.script.requests().pop().unwrap();
+        assert_eq!(json_of(&messages).matches("verify-task").count(), 1);
+    }
+    world
+        .script
+        .push_summary(Step::Reply(text_reply("short summary")));
+    let task = world.harness.compact(&engine, CONV, None).await.unwrap();
+    engine.wait_for_task(task).await.unwrap();
+    assert_eq!(world.entries_of(COMPACTION_ENTRY_KIND).await.len(), 1);
+    let engine = world.restart(engine).await;
+    for (prompt, count) in [("resume", 1), ("unrelated", 0)] {
+        if count == 0 {
+            world.harness.reset(&engine, CONV, None).await.unwrap();
+        }
+        world.script.reply("ok");
+        let id = world.submit(&engine, prompt).await;
+        world.harness.wait(&engine, id).await.unwrap();
+        let messages = world.script.requests().pop().unwrap();
+        assert_eq!(json_of(&messages).matches("verify-task").count(), count);
+    }
+    engine.close().await.unwrap();
+}

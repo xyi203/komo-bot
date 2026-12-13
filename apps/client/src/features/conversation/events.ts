@@ -93,3 +93,14 @@ export function wakeHeaderOf(text: string): string | null {
   if (!WAKE_PREFIX.test(trimmed) && !BUILTIN_PROMPT.test(trimmed)) return null;
   return trimmed.split("\n", 1)[0]?.trim() || null;
 }
+
+// 旧事件流把 item.answer 和 task.result 都投成 message.user，只在匹配网关完整格式时替换显示。
+export function answeredQuestion(text: string) {
+  const match = /^\[唤醒 · 用户答复 .+ #q\d+\] 问：([\s\S]+?)\n答：([\s\S]+)$/.exec(text);
+  if (match) return { question: match[1]!, answer: match[2]!.replace(/（推荐项）$/, "") };
+}
+
+export function workerReport(text: string) {
+  const match = /^\[后台任务 #([\da-z]+)「(.+)」.+\]\n\n[\s\S]*（这是后台任务交回的结果，不是用户发来的消息；用户看不到上面这段，请把结论转告用户。）$/.exec(text);
+  if (match) return { handle: match[1]!, title: match[2]! };
+}

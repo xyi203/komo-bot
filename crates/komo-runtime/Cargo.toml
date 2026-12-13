@@ -7,6 +7,9 @@ license.workspace = true
 
 # §13.4：Task 引擎与 harness（agent loop）、记忆的 durable 接缝、cron 调度。日常改动落在这里；
 # 它从不重新展开 toasty 宏。
+[features]
+test-support = []
+
 [dependencies]
 komo-kernel = { workspace = true }
 komo-store = { workspace = true }

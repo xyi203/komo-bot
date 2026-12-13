@@ -119,7 +119,7 @@ async fn model_note(
         .await
         .ok()?;
     let mut chosen = match (fork, model) {
-        (true, _) => parent.model.clone(),
+        (true, _) => parent.model(state, &config).ok()?,
         (false, Some(alias)) => catalog_model(&config, alias).ok()?,
         (false, None) => profile_model(state, &config, &parent.profile),
     };

@@ -495,12 +495,15 @@ impl ItemVerb {
 
     /// 改的是"用户要做 / 要管什么"（§4「谁能改什么」）：在 Run 里要有用户原话作证据。
     /// next / wait / resume / link / unlink 是推进的进度，Agent 自己的工作，不要求原话。
+    /// done 也不在其中：完成标准是 add 时用户用原话定的，达到标准后结案是推进；没有用户原话时
+    /// 要带一句核对说明（`--checked`），见 `komo_items::ItemManager::done_evidence`。
     pub fn is_commitment(self) -> bool {
         !matches!(
             self,
             ItemVerb::Next
                 | ItemVerb::Wait
                 | ItemVerb::Resume
+                | ItemVerb::Done
                 | ItemVerb::Link
                 | ItemVerb::Unlink
                 | ItemVerb::Run
@@ -1184,11 +1187,24 @@ mod tests {
                 ItemVerb::Next,
                 ItemVerb::Wait,
                 ItemVerb::Resume,
+                ItemVerb::Done,
                 ItemVerb::Link,
                 ItemVerb::Unlink,
                 ItemVerb::Run
             ]
         );
+        // 改用户要什么的那几个仍要原话；done 按完成标准结案，另有规矩（原话或核对说明）。
+        for verb in [
+            ItemVerb::Park,
+            ItemVerb::Drop,
+            ItemVerb::Retire,
+            ItemVerb::Reopen,
+            ItemVerb::Edit,
+            ItemVerb::Schedule,
+            ItemVerb::Unschedule,
+        ] {
+            assert!(verb.is_commitment(), "{verb}");
+        }
         assert!("frobnicate".parse::<ItemVerb>().is_err());
     }
 

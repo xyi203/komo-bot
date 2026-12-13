@@ -1,7 +1,8 @@
 //! `komo item …`（旧名 `goal`，`docs/goals.md` §4）：clap 定义与分发。`komo area` 已删（`docs/lean.md` §2.2）。
 //!
 //! 谁在调由环境说：bash 工具的子进程带着 `KOMO_SESSION` 与 `KOMO_RUN`，CLI 原样带上，
-//! Gateway 据此要求改承诺的操作有这个 Run 里用户的原话（Agent 在 Run 里替用户改用户的东西，凭的只能是用户原话）；`list` / `show`
+//! Gateway 据此要求改承诺的操作有这个 Run 里用户的原话（Agent 在 Run 里替用户改用户的东西，凭的只能是用户原话）；
+//! `done` 按完成标准结案，没有原话时带 `--checked` 核对说明即可；`list` / `show`
 //! 带上会话，给别人用的 Agent 的会话被拒。
 
 use clap::{Args, Subcommand};
@@ -99,13 +100,20 @@ pub enum GoalCommand {
         #[command(flatten)]
         target: Target,
     },
-    /// 完成（active / waiting / parked）。
+    /// 完成（active / waiting / parked）：对着完成标准核对过再结案。
+    ///
+    /// 这一轮里有用户的话就引它作证据；没有（被 monitor、automation、worker 交回叫醒的那一轮）
+    /// 要带 --checked 写清核对了什么。后台 worker 不能结案，交回主会话。
     Done {
         #[command(flatten)]
         target: Target,
         /// 还有 worker 在为它跑时，确认仍要完成。
         #[arg(long)]
         force: bool,
+        /// 对着完成标准核对了什么（一行），记成 Agent 的核对证据，例如 --checked '推到 main，CI run 49083338527 通过'。
+        /// 这一轮里没有用户的话时必须带。
+        #[arg(long, value_name = "说明")]
+        checked: Option<String>,
     },
     /// 放弃（active / waiting / parked）。
     Drop {
@@ -249,8 +257,16 @@ pub async fn goal(client: &KomoClient, action: GoalCommand) -> Outcome {
             act(client, kind, target, ItemVerb::Resume, request).await
         }
         GoalCommand::Park { target } => act(client, kind, target, ItemVerb::Park, blank()).await,
-        GoalCommand::Done { target, force } => {
-            let request = ItemActionRequest { force, ..blank() };
+        GoalCommand::Done {
+            target,
+            force,
+            checked,
+        } => {
+            let request = ItemActionRequest {
+                force,
+                checked,
+                ..blank()
+            };
             act(client, kind, target, ItemVerb::Done, request).await
         }
         GoalCommand::Drop { target } => act(client, kind, target, ItemVerb::Drop, blank()).await,

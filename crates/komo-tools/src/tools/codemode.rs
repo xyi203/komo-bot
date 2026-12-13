@@ -28,7 +28,7 @@ pub struct CodemodeArgs {
     /// 一句人话：这段脚本要做什么。界面用它当步骤标题。
     pub description: String,
     pub code: String,
-    /// 墙钟上限（秒），省略 = [`DEFAULT_SCRIPT_TIMEOUT_SECS`]；上限按会话类型，由 harness 核对。
+    /// 墙钟上限（秒），省略 = [`DEFAULT_SCRIPT_TIMEOUT_SECS`]（worker 会话由 harness 换成它的默认值）；上限按会话类型，由 harness 核对。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_s: Option<u64>,
 }
@@ -63,13 +63,13 @@ impl Tool for CodemodeTool {
                           - $`命令`：跑 bash（含 komo …），${} 插值自动按 shell 单词转义。返回 { status, text, result }；\
                           非零退出也正常返回 status='failed' 与 result.exit_code，不抛错。\n\
                           - read(path) 读文件，能看图；edit({ path, edits: [{ match_text, replace_text }] }) 改文件，同一文件多处一次改完。\
-                          搜索用 $`rg …`，新建或整体覆盖文件用 shell。\n\
+                          搜索用 $`rg …`（没装 rg 的机器用 grep -rn），新建或整体覆盖文件用 shell。\n\
                           - tools.<名字>(args)：外部服务，先 await api(\"服务名或要找的功能\") 查签名。参数是单个对象，\
                           返回 { status, text, result }，先查 status；MCP 的 result 是原生 CallToolResult，数据在 structuredContent \
                           或 JSON.parse(content 里的 text)，外层没有 data。名字里的 - 写成 _，写错立即抛带候选的 ToolError。\n\
                           - 并发用 Promise.all / allSettled。text(value) 加一段输出（非字符串转成缩进 JSON），也可顶层 return；\
                           console.log 附在末尾。ToolError 是工具调用失败或被拒时抛的 Error 子类。\n\
-                          - timeout_s 默认 120 秒，上限 home 会话 600、worker 会话 7200；到点杀掉在跑的命令并返回已有输出，不转后台，\
+                          - timeout_s 省略时 home 会话 120 秒、worker 会话 600 秒，上限 home 600、worker 7200（以系统提示里的数为准）；到点杀掉在跑的命令并返回已有输出，不转后台，\
                           更久用 komo monitor start --on-exit 或交给 worker。\n\
                           脚本不会在 Gateway 重启后重放：被打断时只告诉你已执行了哪些子调用。\n\
                           完整参考：read(\"tool://codemode/doc\")。"
@@ -88,7 +88,7 @@ impl Tool for CodemodeTool {
                     "timeout_s": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "墙钟上限，秒；省略 = 120，上限按会话类型（home 600、worker 7200）。到点杀进程组并返回已有输出"
+                        "description": "墙钟上限，秒；省略时 home 会话 120、worker 会话 600，上限按会话类型（home 600、worker 7200）。到点杀进程组并返回已有输出"
                     }
                 },
                 "required": ["description", "code"],
@@ -115,7 +115,7 @@ impl Tool for CodemodeTool {
         }
         if args.timeout_s == Some(0) {
             return Err(ToolError::InvalidArguments {
-                message: "timeout_s 至少是 1 秒；省略 = 120".into(),
+                message: "timeout_s 至少是 1 秒；省略就用这个会话类型的默认值".into(),
             });
         }
         let refused = refused_calls(&args.code);

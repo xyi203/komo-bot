@@ -333,9 +333,10 @@ impl DurableCore {
             .map(|record| PurgeBlocker {
                 what: "monitor".into(),
                 detail: format!(
-                    "监听 #{}「{}」还在跑；先 monitor_stop 或等它结束",
+                    "监听 #{}「{}」还在跑；先 komo monitor stop {} 或等它结束",
                     record.handle(),
-                    record.title
+                    record.title,
+                    record.handle()
                 ),
             })
             .collect())

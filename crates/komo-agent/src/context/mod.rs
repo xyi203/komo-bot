@@ -16,10 +16,10 @@ use komo_kernel::types::delegate::DelegateContract;
 use komo_kernel::types::tool::ToolNamespace;
 
 pub use prompt::{
-    DEFAULT_SOUL_TEMPLATE, PROJECT_UPDATE_HEAD, SECTION_BASE, SECTION_MEMORY_FILE, SECTION_PROJECT,
-    SECTION_SERVICES, SECTION_SHARED_MEMORY, SECTION_SKILLS, SECTION_SOUL, SERVICES_UPDATE_HEAD,
-    TASK_MODE_BLOCK, first_run_block, is_soul_empty_or_template, soul_fill_in_block,
-    soul_needs_how_i_work,
+    DEFAULT_SOUL_TEMPLATE, PROJECT_UPDATE_HEAD, PromptFacts, SECTION_BASE, SECTION_MEMORY_FILE,
+    SECTION_PROJECT, SECTION_SERVICES, SECTION_SHARED_MEMORY, SECTION_SKILLS, SECTION_SOUL,
+    SERVICES_UPDATE_HEAD, TASK_MODE_BLOCK, first_run_block, is_soul_empty_or_template,
+    soul_fill_in_block, soul_needs_how_i_work,
 };
 
 /// 一次装配所需的**全部事实**（`docs/agent.md` §5）。
@@ -50,6 +50,8 @@ pub struct ContextInput {
     pub background_task: bool,
     /// 这是「主动看看」（Look around）的只读定时巡检：不带写 `SOUL.md` / `MEMORY.md` 的维护规则。
     pub look_around: bool,
+    /// `base` 里写出的几个数与本机事实（脚本超时、压缩阈值、有没有 rg）。
+    pub facts: PromptFacts,
 }
 
 /// 系统提示按段交回 `(key, 正文)`（新存储的 `komo.system` entry 按段名补丁，
@@ -67,6 +69,7 @@ pub fn system_sections(input: &ContextInput) -> Vec<(String, String)> {
         input.soul_file.as_deref(),
         input.shared_memory.as_deref(),
         input.memory_file.as_deref(),
+        &input.facts,
     )
 }
 

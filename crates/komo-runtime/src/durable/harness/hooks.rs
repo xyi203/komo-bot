@@ -141,6 +141,8 @@ pub struct ToolEnv {
 /// script_timeout_max_secs` / `worker_script_timeout_max_secs`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScriptLimits {
+    /// `timeout_s` 省略时用的时长（home 120 秒、worker 600 秒，不超过 `max`）。
+    pub default: Duration,
     pub max: Duration,
     /// 这个会话是 worker（没人在等，拆小或交回「受阻」），不是 home。
     pub worker: bool,
@@ -149,6 +151,7 @@ pub struct ScriptLimits {
 impl ScriptLimits {
     pub fn home() -> Self {
         Self {
+            default: Duration::from_secs(komo_kernel::types::plan::DEFAULT_SCRIPT_TIMEOUT_SECS),
             max: Duration::from_secs(
                 komo_kernel::protocol::config::DEFAULT_SCRIPT_TIMEOUT_MAX_SECS,
             ),
@@ -158,10 +161,27 @@ impl ScriptLimits {
 
     pub fn worker() -> Self {
         Self {
+            default: Duration::from_secs(
+                komo_kernel::types::plan::DEFAULT_WORKER_SCRIPT_TIMEOUT_SECS,
+            ),
             max: Duration::from_secs(
                 komo_kernel::protocol::config::DEFAULT_WORKER_SCRIPT_TIMEOUT_MAX_SECS,
             ),
             worker: true,
+        }
+    }
+
+    /// 按会话类型与配置的上限组一份：默认值不超过上限。
+    pub fn for_session(worker: bool, max_secs: u64) -> Self {
+        let default = if worker {
+            komo_kernel::types::plan::DEFAULT_WORKER_SCRIPT_TIMEOUT_SECS
+        } else {
+            komo_kernel::types::plan::DEFAULT_SCRIPT_TIMEOUT_SECS
+        };
+        Self {
+            default: Duration::from_secs(default.min(max_secs)),
+            max: Duration::from_secs(max_secs),
+            worker,
         }
     }
 }

@@ -275,7 +275,7 @@ fn timed_out_text(
     text.push_str(&format!("[killed after {secs}s] "));
     if secs < max {
         text.push_str(&format!(
-            "到了你设的 timeout_s={secs}，在跑的命令已先 SIGTERM、5 秒后 SIGKILL 整个进程组。\
+            "到了时限 timeout_s={secs}（没写 timeout_s 时是这个会话类型的默认值），在跑的命令已先 SIGTERM、5 秒后 SIGKILL 整个进程组。\
              需要更久就调大 timeout_s（上限 {max} 秒）；更久的事用 komo monitor start --on-exit 重跑，或交给 worker。"
         ));
     } else if limits.worker {

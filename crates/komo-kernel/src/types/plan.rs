@@ -117,8 +117,11 @@ pub enum Operation {
     },
 }
 
-/// `codemode` 的 `timeout_s` 省略时的默认值。
+/// `codemode` 的 `timeout_s` 省略时的默认值（home 会话；worker 见 [`DEFAULT_WORKER_SCRIPT_TIMEOUT_SECS`]）。
 pub const DEFAULT_SCRIPT_TIMEOUT_SECS: u64 = 120;
+
+/// worker 会话里 `timeout_s` 省略时的默认值：没人在等，构建、测试这类慢事给足，不用模型每次自己记得写。
+pub const DEFAULT_WORKER_SCRIPT_TIMEOUT_SECS: u64 = 600;
 
 fn default_script_timeout_secs() -> u64 {
     DEFAULT_SCRIPT_TIMEOUT_SECS

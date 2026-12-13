@@ -468,7 +468,7 @@ async fn a_script_timeout_kills_the_in_flight_call_and_hands_back_the_output_so_
     assert!(view.contains("第一步完成"), "{view}");
     assert!(!view.contains("unreachable"), "{view}");
     assert!(view.contains("[killed after 1s]"), "{view}");
-    assert!(view.contains("到了你设的 timeout_s=1"), "{view}");
+    assert!(view.contains("到了时限 timeout_s=1"), "{view}");
     assert!(view.contains("komo monitor start --on-exit"), "{view}");
     let tasks = world.tasks("komo.tool").await;
     let children = nested(&tasks);
@@ -478,6 +478,41 @@ async fn a_script_timeout_kills_the_in_flight_call_and_hands_back_the_output_so_
         TaskOutcome::Aborted { .. }
     ));
     engine.close().await.unwrap();
+}
+
+/// 脚本没写 `timeout_s`：默认值随会话类型，home 120 秒、worker 600 秒（子命令的时限是它加 10 秒）。
+#[tokio::test]
+async fn a_script_without_timeout_s_gets_the_session_types_default() {
+    for (limits, expected) in [
+        (super::super::hooks::ScriptLimits::home(), 130),
+        (super::super::hooks::ScriptLimits::worker(), 610),
+    ] {
+        let world = World::new();
+        let bash = Arc::new(TestTool::writer("bash", &world.log));
+        setup(&world, vec![bash.clone()]);
+        world.hooks.set_script_limits(limits);
+        script_round(&world, "await tools.bash({ command: 'x' });");
+        let engine = world.open().await;
+        let id = world.submit(&engine, "go").await;
+        world.harness.wait(&engine, id).await.unwrap();
+        let tasks = world.tasks("komo.tool").await;
+        let children = nested(&tasks);
+        assert_eq!(
+            children[0].input["arguments"]["timeout_secs"], expected,
+            "{limits:?}"
+        );
+        engine.close().await.unwrap();
+    }
+}
+
+/// 配置把上限压得比默认值还低时，默认值跟着降到上限，不会一开跑就被拒。
+#[test]
+fn the_default_script_timeout_never_exceeds_the_cap() {
+    let limits = super::super::hooks::ScriptLimits::for_session(true, 300);
+    assert_eq!(limits.default, Duration::from_secs(300));
+    let home = super::super::hooks::ScriptLimits::for_session(false, 600);
+    assert_eq!(home.default, Duration::from_secs(120));
+    assert_eq!(home.max, Duration::from_secs(600));
 }
 
 /// 脚本里没写 `timeout_secs` 的 shell 命令不再各有一个 120 秒的默认值：时限是脚本的 `timeout_s`
@@ -514,6 +549,7 @@ async fn the_cap_a_script_hits_names_the_session_type_and_the_next_step() {
         )],
     );
     let limits = |worker| super::super::hooks::ScriptLimits {
+        default: Duration::from_secs(1),
         max: Duration::from_secs(1),
         worker,
     };

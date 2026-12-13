@@ -17,6 +17,7 @@ fn build(workspace: &Path, project_files: &[ProjectFile], skills_dirs: &[String]
         None,
         None,
         None,
+        &PromptFacts::default(),
     )
     .into_iter()
     .map(|(_, text)| text)
@@ -48,7 +49,8 @@ fn the_lean_base_stays_under_650_tokens() {
     let tokens = komo_kernel::compaction::estimate_tokens(&base);
     // 650 → 665：命令表加了 `komo bot` 一行（bot 之间来往，docs/redesign-bots.md §3）。
     // 665 → 715：SOUL 从「只在用户要求时改」改成主动更新的规则（docs/memory-redesign.md §5.2）。
-    assert!(tokens < 715, "{tokens} token：{base}");
+    // 715 → 830：写出真实的超时数字、对话里 sleep 的规则、「环境问题」出口与用量行的读法（unhobbling 第一批）。
+    assert!(tokens < 830, "{tokens} token：{base}");
     // 段快照：命令表与行为约定都在。
     for needle in [
         "工具只有一个：codemode",
@@ -75,6 +77,82 @@ fn the_lean_base_stays_under_650_tokens() {
         base.contains("komo bot list / send / reply"),
         "bot 之间来往（docs/redesign-bots.md §3）：{base}"
     );
+}
+
+fn base_with(background_task: bool, look_around: bool, facts: PromptFacts) -> String {
+    lean_base(
+        Path::new("/tmp/w"),
+        Path::new("/tmp/bot"),
+        &[],
+        background_task,
+        look_around,
+        &facts,
+    )
+}
+
+/// 对话会话：写出默认 120 秒、最多 600 秒，并提前说明 bash 里 10 秒以上的 sleep 会被拒和原因。
+#[test]
+fn the_home_base_states_the_script_limits_and_the_sleep_rule() {
+    let base = base_with(false, false, PromptFacts::default());
+    assert!(
+        base.contains("脚本默认 120 秒超时，timeout_s 最多 600 秒；"),
+        "{base}"
+    );
+    assert!(
+        base.contains(
+            "sleep 到 10 秒以上会被拒，因为对话要随时能回复用户；等一个状态用 komo monitor"
+        ),
+        "{base}"
+    );
+    assert!(!base.contains("有上限）"), "旧的含糊写法：{base}");
+    assert!(base.contains("单列一行「环境问题：…」"), "{base}");
+    assert!(!base.contains("压缩成摘要"), "对话会话不写压缩阈值：{base}");
+    // 巡检不是对话，不受 sleep 规则约束。
+    assert!(!base_with(false, true, PromptFacts::default()).contains("sleep"));
+}
+
+/// worker：数字来自配置（默认 600 / 7200），压缩阈值与任务笔记写在任务模式前；没有 sleep 那句。
+#[test]
+fn the_worker_base_states_its_limits_and_compaction_threshold() {
+    let facts = PromptFacts {
+        script_default_secs: 600,
+        script_max_secs: 7200,
+        compact_at_tokens: Some(150_000),
+        rg: true,
+    };
+    let base = base_with(true, false, facts);
+    assert!(
+        base.contains("脚本默认 600 秒超时，timeout_s 最多 7200 秒，慢的构建、测试直接给足"),
+        "{base}"
+    );
+    assert!(
+        base.contains("上下文到 150,000 token 会被压缩成摘要，细节会丢；长任务把中间结论记进 komo context working --write。"),
+        "{base}"
+    );
+    assert!(base.contains("单列一行「环境问题：…」"), "{base}");
+    assert!(!base.contains("sleep"), "{base}");
+    assert!(base.ends_with(TASK_MODE_BLOCK), "{base}");
+    assert_eq!(base, base_with(true, false, facts), "同一份输入逐字相同");
+}
+
+/// rg 按检测结果写：有就写 rg，没有写 grep 并说明本机没装。
+#[test]
+fn the_search_hint_follows_whether_rg_is_installed() {
+    let with = base_with(false, false, PromptFacts::default());
+    assert!(with.contains("需要就用 sed -n / rg 读"), "{with}");
+    let without = base_with(
+        false,
+        false,
+        PromptFacts {
+            rg: false,
+            ..PromptFacts::default()
+        },
+    );
+    assert!(
+        without.contains("需要就用 sed -n / grep -n 读（本机没装 rg）。"),
+        "{without}"
+    );
+    assert!(!without.contains("/ rg"), "{without}");
 }
 
 /// 没有 skills 目录就不说这一句；有就列出，按优先级。

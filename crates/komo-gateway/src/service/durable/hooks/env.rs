@@ -182,14 +182,14 @@ pub(crate) fn build(
         })),
         sandbox,
         look_around,
-        script: ScriptLimits {
-            max: Duration::from_secs(if resolved.is_task() {
+        script: ScriptLimits::for_session(
+            resolved.is_task(),
+            if resolved.is_task() {
                 config.execution.worker_script_timeout_max_secs
             } else {
                 config.execution.script_timeout_max_secs
-            }),
-            worker: resolved.is_task(),
-        },
+            },
+        ),
     }
 }
 

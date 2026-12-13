@@ -529,10 +529,16 @@ impl ToolTask {
             _ = cancelled.cancelled() => return Err(TaskError::new("the tool call was cancelled")),
             prepared = tool.prepare(call.arguments.clone(), &ctx) => prepared,
         };
-        let plan = match prepared {
+        let mut plan = match prepared {
             Ok(plan) => plan,
             Err(error) => return self.settle_unrun(rt, &set, &call, error.to_string()).await,
         };
+        // 脚本没写 `timeout_s`：用这个会话类型的默认值（worker 600 秒，home 120 秒）。
+        if let Operation::Codemode { timeout_secs, .. } = &mut plan.operation
+            && call.arguments.get("timeout_s").is_none_or(Value::is_null)
+        {
+            *timeout_secs = set.env.script.default.as_secs();
+        }
         // 脚本里只放行读写文件、bash 与 MCP：其余操作不支持（脚本里的命令各自提交，别的形态没有账可记）。
         if call.nested.is_some()
             && !matches!(

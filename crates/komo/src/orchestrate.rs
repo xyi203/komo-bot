@@ -491,9 +491,37 @@ fn minutes(raw: &str) -> Result<u64, String> {
     }
 }
 
+/// `komo monitor start -- …` 的参数拼成交给 `bash -c` 的一条命令。
+///
+/// 只有一个参数时它本身就是一条 shell 命令（`-- 'tail -f x | grep y'`），原样用；多个参数时
+/// 每个都是 shell 已经拆好的一个词，逐个按单引号转义再拼，引号、空格、`$` 原样到达
+/// （直接 `join(" ")` 会把 `bash -c 'a && b'` 拼成 `bash -c a && b`）。
+fn shell_command(script: &[String]) -> String {
+    match script {
+        [one] => one.clone(),
+        words => words
+            .iter()
+            .map(|word| shell_quote(word))
+            .collect::<Vec<_>>()
+            .join(" "),
+    }
+}
+
+fn shell_quote(word: &str) -> String {
+    let plain = !word.is_empty()
+        && word
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-./:=@%+,".contains(&b));
+    if plain {
+        word.to_owned()
+    } else {
+        format!("'{}'", word.replace('\'', r"'\''"))
+    }
+}
+
 pub async fn monitor_start(client: &KomoClient, args: MonitorStart) -> Outcome {
     let who = Identity::require("komo monitor start")?;
-    let command = args.script.join(" ");
+    let command = shell_command(&args.script);
     let timeout_minutes = args.timeout.as_deref().map(minutes).transpose()?;
     let cwd = std::env::current_dir()
         .ok()
@@ -1155,5 +1183,48 @@ mod tests {
         assert!(again.as_str().starts_with("cli:42:call-1:"));
         let other = serde_json::json!({ "title": "t", "prompt": "q" });
         assert_ne!(a, who.key(&other, false).unwrap());
+    }
+
+    /// `komo monitor start -- bash -c '…'`：shell 拆好的几个词拼回去之后，交给 `bash -c` 跑的
+    /// 结果与直接执行这几个词一样——引号、空格、`$`、反斜杠和单引号都原样到达。
+    #[test]
+    fn monitor_words_reach_the_shell_unchanged() {
+        let script: Vec<String> = [
+            "bash",
+            "-c",
+            r#"printf '%s|' "$0" "$1" && echo "a  b" && echo '$HOME' && echo it\'s"#,
+            "first arg",
+            "it's $NOT_EXPANDED \\ \"q\"",
+        ]
+        .map(String::from)
+        .to_vec();
+        let joined = shell_command(&script);
+        let via_shell = std::process::Command::new("bash")
+            .arg("-c")
+            .arg(&joined)
+            .output()
+            .expect("bash");
+        let direct = std::process::Command::new(&script[0])
+            .args(&script[1..])
+            .output()
+            .expect("bash");
+        assert!(direct.status.success(), "{direct:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&via_shell.stdout),
+            String::from_utf8_lossy(&direct.stdout),
+            "{joined}"
+        );
+        assert_eq!(via_shell.status.code(), direct.status.code());
+    }
+
+    /// 只有一个参数时它就是一条 shell 命令，原样交出去；普通的词不加引号。
+    #[test]
+    fn a_single_monitor_argument_is_the_command_itself() {
+        let one = vec!["tail -f log | grep 'a b'".to_string()];
+        assert_eq!(shell_command(&one), "tail -f log | grep 'a b'");
+        let plain: Vec<String> = ["make", "-C", "src/a", "X=1"].map(String::from).to_vec();
+        assert_eq!(shell_command(&plain), "make -C src/a X=1");
+        let empty: Vec<String> = ["printf", ""].map(String::from).to_vec();
+        assert_eq!(shell_command(&empty), "printf ''");
     }
 }

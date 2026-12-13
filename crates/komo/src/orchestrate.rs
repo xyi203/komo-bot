@@ -54,6 +54,9 @@ pub enum WorkerCommand {
         /// 在它自己的 git worktree 里干活（工作目录得是 git 仓库；分支 komo/…，不自动清理）。
         #[arg(long)]
         worktree: bool,
+        /// 交回后留多久再自动归档，例如 2h、3d；never = 不自动归档。省略按配置（默认 3 天）。
+        #[arg(long)]
+        keep: Option<String>,
         /// 同一条命令再派一个新的（默认重发同一条命令得到的是同一个 worker）。
         #[arg(long)]
         again: bool,
@@ -220,9 +223,11 @@ pub async fn worker(client: &KomoClient, command: WorkerCommand) -> Outcome {
             contract,
             item,
             worktree,
+            keep,
             again,
         } => {
             let who = Identity::require("komo worker start")?;
+            let keep_secs = keep.as_deref().map(keep_seconds).transpose()?;
             let prompt = read_prompt("worker start")?;
             let contract = read_contract(contract.as_ref())?;
             let effort = effort(effort_arg);
@@ -230,7 +235,7 @@ pub async fn worker(client: &KomoClient, command: WorkerCommand) -> Outcome {
                 &serde_json::json!({
                     "title": title, "prompt": prompt, "model": model,
                     "effort": effort, "fork": fork, "contract": contract,
-                    "item": item, "worktree": worktree,
+                    "item": item, "worktree": worktree, "keep": keep_secs,
                 }),
                 again,
             )?;
@@ -246,6 +251,7 @@ pub async fn worker(client: &KomoClient, command: WorkerCommand) -> Outcome {
                     contract,
                     item,
                     worktree,
+                    keep_secs,
                 })
                 .await
                 .map_err(|e| e.to_string())?;
@@ -523,6 +529,15 @@ pub async fn monitor_start(client: &KomoClient, args: MonitorStart) -> Outcome {
 /// `komo context …`（`docs/lean.md` §2.2、§4.7）：看和精简自己的上下文。
 #[derive(Subcommand)]
 pub enum ContextCommand {
+    /// 读取任务工作记忆。换任务时清空。仅 --fork 继承，worker 交回时附带笔记。
+    Working {
+        /// 从 stdin 全量覆盖，最多 4096 字节。JSON 示例 {"goal":"修复","constraints":[],"facts":[{"entry":12,"quote":"ok"}],"decisions":[],"todo":[],"next":"复测"}。facts 仅接受本会话成功工具结果的逐字引用，编号见 show。
+        #[arg(long, conflicts_with = "clear")]
+        write: bool,
+        /// 清空当前任务笔记。
+        #[arg(long)]
+        clear: bool,
+    },
     /// 列出你现在的上下文里能动的条目：`#编号 类型 token 一行摘要`，受保护的（首条输入、最近 2 轮）有标记。
     Show {
         /// 只列这个编号及以后的。
@@ -562,6 +577,29 @@ pub async fn context(client: &KomoClient, command: ContextCommand) -> Outcome {
     let who = Identity::require("komo context")?;
     let session = who.session.clone();
     match command {
+        ContextCommand::Working { write, clear } => {
+            if write || clear {
+                let update = if write {
+                    let memory = serde_json::from_str(&read_prompt("context working --write")?)
+                        .map_err(|e| format!("工作记忆 JSON 无效：{e}"))?;
+                    komo_kernel::protocol::http::WorkingUpdate::Write { memory }
+                } else {
+                    komo_kernel::protocol::http::WorkingUpdate::Clear
+                };
+                let request = komo_kernel::protocol::http::WorkingRequest {
+                    caller: who.caller(),
+                    update,
+                };
+                client
+                    .update_working(&session, &request)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok("工作记忆已更新".into())
+            } else {
+                let state = client.working(&session).await.map_err(|e| e.to_string())?;
+                serde_json::to_string(&state).map_err(|e| e.to_string())
+            }
+        }
         ContextCommand::Show { from } => {
             let listing = client
                 .context_listing(&session)
@@ -685,6 +723,14 @@ fn seconds(raw: &str) -> Result<u64, String> {
         _ => return Err(format!("`{raw}` 看不懂：写 20m、2h、90s、1d 这样的")),
     };
     Ok(value * factor)
+}
+
+/// `--keep`：`never` = 0（不自动归档），其余同 [`seconds`]。
+fn keep_seconds(raw: &str) -> Result<u64, String> {
+    if raw.trim().eq_ignore_ascii_case("never") {
+        return Ok(0);
+    }
+    seconds(raw)
 }
 
 /// 备注 / 提示词：`--note`，没有就读 stdin（终端里不阻塞地等输入，当空）。
@@ -1083,6 +1129,14 @@ mod tests {
         assert_eq!(seconds("1d").unwrap(), 86_400);
         assert_eq!(seconds("15").unwrap(), 900);
         assert!(seconds("tomorrow").unwrap_err().contains("20m"));
+    }
+
+    #[test]
+    fn keep_reads_a_duration_or_never() {
+        assert_eq!(keep_seconds("3d").unwrap(), 3 * 86_400);
+        assert_eq!(keep_seconds("never").unwrap(), 0);
+        assert_eq!(keep_seconds("0").unwrap(), 0);
+        assert!(keep_seconds("forever").is_err());
     }
 
     #[test]

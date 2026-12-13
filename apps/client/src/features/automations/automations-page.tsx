@@ -17,7 +17,7 @@ import {
 import type { AutomationSummary, BotRow, LookAroundFrequency } from "@komo/protocol";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { Icon, type IconName } from "@/components/icon";
 import { BlockError, EmptyFrame, Page, SkeletonRows } from "@/components/page";
 import { Button } from "@/components/ui/button";
@@ -42,13 +42,15 @@ import {
   TextButton,
 } from "@/features/goals/parts";
 import { browserZone, CronRunRow, exprOf, ScheduleFields, Switch, type ScheduleFreq } from "@/features/goals/schedule";
-import { automationWhen, scheduleText } from "@/lib/cron-text";
+import { scheduleText } from "@/lib/cron-text";
+import { useNow } from "@/lib/hooks";
+import { nextSlot, parseSchedule, slotLabel } from "./schedule";
 import { errorText } from "@/lib/errors";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 
-const ROW = "grid grid-cols-[20px_minmax(0,1fr)_auto] items-start gap-x-3 max-[600px]:grid-cols-[20px_minmax(0,1fr)]";
+const ROW = "grid grid-cols-[20px_minmax(0,1fr)_auto] items-start gap-x-3";
 // 内置的默认提示（同 Gateway look_around.rs 的 summary_prompt）；2026-12-10 前写的是「待主人处理」，旧定时同步前两种都认。
 const DEFAULT_LOOK_AROUND_PROMPTS = [
   "主动看看：检查待用户处理、卡住检查、未答问题与闲置 Item",
@@ -74,6 +76,20 @@ function formatAutomationSchedule(item: AutomationSummary): string {
   const parsed = splitCronSchedule(item.schedule);
   if (parsed) return scheduleText({ kind: "cron", expr: parsed.expr, tz: parsed.tz });
   return item.schedule;
+}
+
+function nextLabel(item: AutomationSummary) {
+  if (!item.next || item.kind === "once" || item.state !== "active") return null;
+  if (tidyUpAgent(item.id)) return m.au_earliest({ when: formatWhen(item.next) });
+  const zone = splitCronSchedule(item.schedule)?.tz;
+  if (zone && zone !== browserZone()) {
+    try {
+      return m.goal_schedule_next({ when: slotLabel(Date.parse(item.next), zone) });
+    } catch {
+      return m.goal_schedule_next({ when: item.next });
+    }
+  }
+  return m.goal_schedule_next({ when: formatWhen(item.next) });
 }
 
 function kindLabel(item: AutomationSummary): string {
@@ -158,7 +174,6 @@ export function AutomationsPage() {
     () => new Map((matters.data ?? []).map((item) => [item.id, item.title])),
     [matters.data],
   );
-  const hasTidyUp = items.some((item) => item.id.startsWith("tidy-up:"));
   // 按 bot 分组：内置的从 id 认出 bot；用户建的列表里不带 bot，用每个 bot 的 activity 里的定时认领；只有一个 bot 时全归它。
   const bots = useBots().data?.bots ?? [];
   const activities = useQueries({
@@ -168,21 +183,19 @@ export function AutomationsPage() {
   activities.forEach((activity, index) => activity.data?.automations.forEach((automation) => owners.set(automation.id, bots[index]!.id)));
   const botOf = (item: AutomationSummary) =>
     lookAroundAgent(item.id) ?? tidyUpAgent(item.id) ?? owners.get(item.id) ?? (bots.length === 1 ? bots[0]!.id : null);
-  const groups = bots
-    .map((bot) => {
-      const mine = items.filter((item) => botOf(item) === bot.id);
-      return { bot, own: mine.filter((item) => !item.builtin), builtins: mine.filter((item) => item.builtin) };
-    })
-    .filter((group) => group.own.length > 0 || group.builtins.length > 0);
+  const groups = bots.map((bot) => {
+    const mine = items.filter((item) => botOf(item) === bot.id);
+    // Gateway 只列开启的整理，关掉后仍要能为同一个助手重新开启。
+    if (!mine.some((item) => tidyUpAgent(item.id))) {
+      mine.push({ id: `tidy-up:${bot.id}`, title: m.au_tidy(), kind: "built-in", builtin: true, state: "paused", schedule: "" });
+    }
+    return { bot, rows: [...mine.filter((item) => !item.builtin), ...mine.filter((item) => item.builtin)] };
+  });
   const others = items.filter((item) => !groups.some((group) => group.bot.id === botOf(item)));
   const unscheduledAreas = useMemo(
     () => (areaMigration.data?.unscheduled ?? []).map(parseAreaEntry),
     [areaMigration.data],
   );
-
-  useEffect(() => {
-    document.title = `${m.nav_automations()} · ${m.app_name()}`;
-  }, []);
 
   const refresh = () =>
     Promise.all([
@@ -197,20 +210,7 @@ export function AutomationsPage() {
       const la = lookAroundAgent(item.id);
       const tu = tidyUpAgent(item.id);
       if (la) await setLookAround({ agent: la, enabled: item.state !== "active" });
-      else if (tu) await setTidyUp({ agent: tu, enabled: false });
-      await refresh();
-    } catch (error) {
-      showToast(serverText(error));
-    } finally {
-      setToggling(null);
-    }
-  };
-
-  const enableDefaultTidyUp = async () => {
-    if (toggling) return;
-    setToggling("tidy-up:default");
-    try {
-      await setTidyUp({ enabled: true });
+      else if (tu) await setTidyUp({ agent: tu, enabled: item.state !== "active" });
       await refresh();
     } catch (error) {
       showToast(serverText(error));
@@ -264,27 +264,24 @@ export function AutomationsPage() {
         ) : (
           <>
             <section aria-label={m.nav_automations()}>
-              {items.length === 0 && (
+              {items.length === 0 && !groups.length && (
                 <>
                   <SectionTitle count={0}>{m.automation_list_title()}</SectionTitle>
                   <EmptyFrame className="mt-2">{m.automation_empty()}</EmptyFrame>
                 </>
               )}
-              {groups.map(({ bot, own, builtins }) => (
-                <BotGroup key={bot.id} bot={bot} count={own.length + (builtins.length > 0 ? 1 : 0)}>
-                  {own.map((item) => (
+              {groups.map(({ bot, rows }) => (
+                <BotGroup key={bot.id} bot={bot} count={rows.length}>
+                  {rows.map((item) => (
                     <AutomationRow
                       key={item.id}
                       item={item}
                       itemTitle={item.item ? itemTitles.get(item.item) : undefined}
-                      toggling={toggling === item.id}
+                      toggling={toggling !== null}
                       onOpen={() => setSelectedId(item.id)}
                       onToggle={() => void toggleBuiltin(item)}
                     />
                   ))}
-                  {builtins.length > 0 && (
-                    <BuiltinRow builtins={builtins} toggling={toggling} onOpen={setSelectedId} onToggle={(item) => void toggleBuiltin(item)} />
-                  )}
                 </BotGroup>
               ))}
               {others.length > 0 && (
@@ -294,20 +291,12 @@ export function AutomationsPage() {
                       key={item.id}
                       item={item}
                       itemTitle={item.item ? itemTitles.get(item.item) : undefined}
-                      toggling={toggling === item.id}
+                      toggling={toggling !== null}
                       onOpen={() => setSelectedId(item.id)}
                       onToggle={() => void toggleBuiltin(item)}
                     />
                   ))}
                 </BotGroup>
-              )}
-              {!hasTidyUp && (
-                <div className="mt-3 flex items-center justify-between gap-3 rounded-control bg-raised px-3.5 py-2.5 text-label text-muted">
-                  <span>{m.automation_tidy_off_hint()}</span>
-                  <Button size="sm" disabled={toggling !== null} onClick={() => void enableDefaultTidyUp()}>
-                    {m.automation_tidy_enable()}
-                  </Button>
-                </div>
               )}
             </section>
 
@@ -342,7 +331,7 @@ export function AutomationsPage() {
   );
 }
 
-/** 一个 bot 的定时：小标题是头像与名字，用户建的在前，内置的合成最后一行；没归到 bot 的（多个 bot 时认领不到）单独一组。 */
+/** 一个 bot 的定时：小标题是头像与名字，用户建的在前，内置的各有自己的开关；没归到 bot 的（多个 bot 时认领不到）单独一组。 */
 function BotGroup({ bot, count, children }: { bot?: BotRow; count: number; children: ReactNode }) {
   return (
     <div className="mt-7 first:mt-0">
@@ -353,59 +342,6 @@ function BotGroup({ bot, count, children }: { bot?: BotRow; count: number; child
       </h2>
       <ul className={cn(listClass, "mt-2")}>{children}</ul>
     </div>
-  );
-}
-
-/** 每个 bot 一行内置定时：主动看看（开关、频率）与整理（开 / 关）写在一行里，点开是主动看看的设置。 */
-function BuiltinRow({
-  builtins,
-  toggling,
-  onOpen,
-  onToggle,
-}: {
-  builtins: AutomationSummary[];
-  toggling: string | null;
-  onOpen: (id: string) => void;
-  onToggle: (item: AutomationSummary) => void;
-}) {
-  const look = builtins.find((item) => lookAroundAgent(item.id));
-  const tidy = builtins.find((item) => tidyUpAgent(item.id));
-  const lookOn = look?.state === "active";
-  const next = builtins
-    .filter((item) => item.state === "active" && item.next)
-    .map((item) => item.next!)
-    .sort()[0];
-  const sub = [
-    lookOn && look ? automationWhen(look) : m.bot_panel_look_off(),
-    tidy && tidy.state === "active" ? m.bot_panel_tidy_on() : m.bot_panel_tidy_off(),
-    next ? m.goal_schedule_next({ when: formatWhen(next) }) : null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  const open = look ?? tidy;
-  return (
-    <li className={cn(rowClass, ROW)}>
-      <span className="mt-0.5 grid size-5 place-items-center text-faint">
-        <Icon name="loop" className="size-4" />
-      </span>
-      <button type="button" onClick={() => open && onOpen(open.id)} className="flex min-w-0 cursor-pointer flex-col gap-1 text-left text-text">
-        <span className="flex flex-wrap items-center gap-x-2 gap-y-1 leading-5.5">
-          <span>{m.bot_panel_builtin()}</span>
-          <Pill>{m.automation_kind_builtin()}</Pill>
-        </span>
-        <span className="text-small text-muted tabular-nums">{sub}</span>
-      </button>
-      <span className="flex items-center justify-end gap-2 max-[600px]:col-start-2 max-[600px]:mt-1 max-[600px]:justify-start">
-        {look && (
-          <Switch
-            on={lookOn}
-            busy={toggling === look.id}
-            label={lookOn ? m.goal_schedule_pause() : m.goal_schedule_resume()}
-            onToggle={() => onToggle(look)}
-          />
-        )}
-      </span>
-    </li>
   );
 }
 
@@ -425,10 +361,11 @@ function AutomationRow({
   const isLookAround = !!lookAroundAgent(item.id);
   const isTidyUp = !!tidyUpAgent(item.id);
   const hasSwitch = isLookAround || isTidyUp;
-  const switchOn = isLookAround ? item.state === "active" : true;
+  const switchOn = item.state === "active";
+  const title = isTidyUp ? m.au_tidy() : item.title;
   const ended = item.state === "fired" || item.state === "cancelled" || item.state === "done";
   const pillText = stateLabel(item.state);
-  const next = item.next && (item.state === "active" || item.state === "pending") ? formatWhen(item.next) : "";
+  const next = nextLabel(item);
 
   return (
     <li className={cn(rowClass, ROW, ended && "opacity-70")}>
@@ -437,22 +374,22 @@ function AutomationRow({
       </span>
       <button type="button" onClick={onOpen} className="flex min-w-0 cursor-pointer flex-col gap-1 text-left text-text">
         <span className="flex flex-wrap items-center gap-x-2 gap-y-1 leading-5.5">
-          <span className="[overflow-wrap:anywhere]">{item.title}</span>
+          <span className="[overflow-wrap:anywhere]">{title}</span>
           <Pill tone={item.builtin ? undefined : item.kind === "once" ? "wait" : undefined}>{kindLabel(item)}</Pill>
           {pillText && <Pill tone="off">{pillText}</Pill>}
         </span>
         <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-small text-muted">
           <span>{formatAutomationSchedule(item)}</span>
-          {next && item.kind !== "once" && <span className="tabular-nums">· {m.goal_schedule_next({ when: next })}</span>}
+          {next && <span className="tabular-nums">· {next}</span>}
           {item.item && <span>· {itemTitle ?? item.item}</span>}
         </span>
       </button>
-      <span className="flex items-center justify-end gap-2 max-[600px]:col-start-2 max-[600px]:mt-1 max-[600px]:justify-start">
+      <span className="flex items-center justify-end gap-2 narrow:min-h-11">
         {hasSwitch ? (
           <Switch
             on={switchOn}
             busy={toggling}
-            label={switchOn ? m.goal_schedule_pause() : m.goal_schedule_resume()}
+            label={title}
             onToggle={onToggle}
           />
         ) : (
@@ -491,9 +428,29 @@ function CreateBody({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const [fail, setFail] = useState("");
 
+  const [description, setDescription] = useState("");
+  const [parsed, setParsed] = useState<boolean | null>(null);
+  const fill = () => {
+    const result = parseSchedule(description);
+    setParsed(!!result);
+    if (!result) return;
+    setFreq(result.freq);
+    setPrompt(result.prompt);
+    setFail("");
+  };
   const expr = exprOf(freq);
   const zoneText = zone.trim();
-  const ready = expr !== null && !!zoneText && !!prompt.trim();
+  const minute = Math.floor(useNow(true, 10_000) / 60000);
+  const preview = useMemo(() => {
+    if (!zoneText || !expr) return null;
+    try {
+      const at = nextSlot(expr, zoneText, minute * 60000);
+      return { label: at ? m.goal_schedule_next({ when: `${slotLabel(at, zoneText)} · ${zoneText}` }) : m.au_no_preview(), valid: true };
+    } catch {
+      return { label: m.au_zone_error(), valid: false };
+    }
+  }, [expr, zoneText, minute]);
+  const ready = !!preview?.valid && !!prompt.trim() && (!description.trim() || parsed === true);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -529,11 +486,23 @@ function CreateBody({ onClose }: { onClose: () => void }) {
           <IconButton name="x" label={m.close()} className="-mr-2" />
         </DialogClose>
       </div>
-      <form onSubmit={(event) => void submit(event)} className="mt-2">
+      <form className="mt-3 rounded-card bg-raised p-3" onSubmit={(event) => { event.preventDefault(); fill(); }}>
+        <Label htmlFor="au-description">{m.au_text_label()}</Label>
+        <div className="flex gap-2">
+          <Input id="au-description" className="min-w-0 flex-1 narrow:h-11 narrow:text-[16px]" value={description} onChange={(e) => { setDescription(e.target.value); setParsed(null); }} placeholder={m.au_text_example()} />
+          <Button type="submit" className="narrow:h-11" disabled={!description.trim() || busy}>{m.au_parse()}</Button>
+        </div>
+        <div role="status" className="text-label text-muted">
+          {parsed !== null && <p className={cn("mt-2", !parsed && "text-negative")}>{parsed ? m.au_parse_ok() : m.au_parse_fail()}</p>}
+        </div>
+      </form>
+      <form onSubmit={(event) => void submit(event)} className="mt-4">
         <Label htmlFor="au-title">{m.automation_field_title()}</Label>
         <Input id="au-title" maxLength={80} value={title} onChange={(e) => setTitle(e.target.value)} placeholder={m.automation_field_title_hint()} />
 
         <ScheduleFields freq={freq} onFreqChange={(patch) => setFreq((prev) => ({ ...prev, ...patch }))} zone={zone} onZoneChange={setZone} />
+
+        <p role="status" className="mt-2 text-label text-muted">{preview?.label}</p>
 
         <Label htmlFor="au-item">{m.automation_field_item()}</Label>
         <Select id="au-item" value={item} onChange={(e) => setItem(e.target.value)}>
@@ -549,11 +518,11 @@ function CreateBody({ onClose }: { onClose: () => void }) {
         <Textarea id="au-prompt" required value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder={m.automation_field_prompt_hint()} />
 
         {fail && <FormError>{fail}</FormError>}
-        <div className="mt-4 flex flex-wrap gap-2">
-          <Button type="submit" variant="primary" disabled={!ready || busy}>
+        <div className="sticky -bottom-5 -mx-5 mt-4 flex flex-wrap gap-2 border-t border-rule bg-surface px-5 py-3">
+          <Button className="narrow:min-h-11" type="submit" variant="primary" disabled={!ready || busy}>
             {busy ? m.goal_schedule_saving() : m.automation_create_submit()}
           </Button>
-          <Button onClick={onClose}>{m.cancel()}</Button>
+          <Button className="narrow:min-h-11" onClick={onClose}>{m.cancel()}</Button>
         </div>
       </form>
     </div>
@@ -573,7 +542,7 @@ function AutomationDetailDialog({ id, onClose }: { id: string | null; onClose: (
 function DetailBody({ id, onClose }: { id: string; onClose: () => void }) {
   const queryClient = useQueryClient();
   const detailQuery = useAutomation(id);
-  const runsQuery = useAutomationRuns(id);
+  const runsQuery = useAutomationRuns(id, !tidyUpAgent(id));
   const matters = useMatters(true);
   const [busy, setBusy] = useState<"run" | "remove" | "look" | null>(null);
   const [sure, setSure] = useState(false);
@@ -581,6 +550,7 @@ function DetailBody({ id, onClose }: { id: string; onClose: () => void }) {
   const [receipt, setReceipt] = useState("");
 
   const detail = detailQuery.data;
+  const next = detail && nextLabel(detail);
   const runs = runsQuery.data ?? [];
   const itemTitle = detail?.item ? matters.data?.find((x) => x.id === detail.item)?.title : undefined;
   const laAgent = lookAroundAgent(id);
@@ -653,9 +623,7 @@ function DetailBody({ id, onClose }: { id: string; onClose: () => void }) {
             <Pill tone={detail.builtin ? undefined : detail.kind === "once" ? "wait" : undefined}>{kindLabel(detail)}</Pill>
             {stateLabel(detail.state) && <Pill tone="off">{stateLabel(detail.state)}</Pill>}
             <span>{formatAutomationSchedule(detail)}</span>
-            {detail.next && detail.kind !== "once" && (
-              <span className="tabular-nums">· {m.goal_schedule_next({ when: formatWhen(detail.next) })}</span>
-            )}
+            {next && <span className="tabular-nums">· {next}</span>}
           </div>
 
           {detail.origin && <p className="mt-2 mb-0 text-small text-faint [overflow-wrap:anywhere]">{detail.origin}</p>}

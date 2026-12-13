@@ -14,12 +14,16 @@ use super::setup::Resolved;
 /// 跟在 `<conversation>…</conversation>` 后面的指令（系统提示是 [`SUMMARY_INSTRUCTIONS`]）。
 const SUMMARY_REQUEST: &str = "上面是要压缩的工作记录，按系统提示的要求写摘要。只输出摘要正文。";
 
-pub(super) fn build(config: &ConfigSnapshot, resolved: &Resolved) -> CompactionSetup {
+pub(super) fn build(
+    config: &ConfigSnapshot,
+    resolved: &Resolved,
+    model: komo_kernel::types::model::ModelConfig,
+) -> CompactionSetup {
     let (enabled, settings) = settings_for(&config.compaction, resolved.is_task());
     CompactionSetup {
         enabled,
         settings,
-        model: resolved.model.clone(),
+        model,
         prompt: SummaryPrompt {
             system: SUMMARY_INSTRUCTIONS.to_owned(),
             instructions: SUMMARY_REQUEST.to_owned(),

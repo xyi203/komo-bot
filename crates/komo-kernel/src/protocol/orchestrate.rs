@@ -44,6 +44,9 @@ pub struct WorkerStartRequest {
     /// `--worktree`：在 worker 自己的 git worktree 里干活（`docs/lean.md` §7.5）。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub worktree: bool,
+    /// `--keep`：交回后留几秒再自动归档，0 = 不自动归档；不给用 `[execution] worker_retention_days`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_secs: Option<u64>,
 }
 
 /// `POST /v1/tasks/{handle}/inputs`：给自己派出去的 worker 再说一句。

@@ -47,6 +47,7 @@ pub mod outcome;
 pub mod submit;
 pub mod system;
 pub mod tool;
+pub mod working;
 
 #[cfg(test)]
 mod tests;

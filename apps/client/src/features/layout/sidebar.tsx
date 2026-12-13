@@ -1,5 +1,5 @@
 import type { BotRow, TaskSummary } from "@komo/protocol";
-import { useBotActivity, useBots } from "@komo/api";
+import { useBotActivity, useBots, useMatterList } from "@komo/api";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { Icon, type IconName } from "@/components/icon";
@@ -9,9 +9,11 @@ import { NewBotDialog } from "@/features/bots/new-bot-dialog";
 import { useSessionActions } from "@/features/sessions/session-actions";
 import { ChatMark, WorkerMark, workerPreview, workerTitle, workerTone } from "@/features/sessions/worker";
 import { needsOwner, statusLabel } from "@/features/bots/model";
+import { isTracked } from "@/features/goals/model";
 import { openPalette } from "@/features/palette/store";
 import { openSettings, useSettingsState } from "@/features/settings/store";
 import { formatChatTime } from "@/lib/format";
+import { readStored, writeStored } from "@/lib/storage";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { ArchivedChats, NewChatRow, SideChatRows, useNewChat, useSideChats } from "./bot-chat-list";
@@ -23,9 +25,6 @@ const item =
 const on = "bg-active font-medium text-text";
 const chatRow = "flex min-w-0 cursor-pointer items-center gap-2 rounded-inner px-2.5 py-1.5 text-label leading-5 text-muted no-underline transition-colors hover:bg-hover hover:text-text";
 
-/** 侧栏里每个 bot 下面最多列几条 worker 对话；全部在 bot 面板「在做的事」。 */
-const SHOWN = 6;
-
 /** 进侧栏的 worker：用户派的任务会话；主动看看、watchdog 与定时会话不进（docs/redesign-product.md §5）。 */
 const HIDDEN_TITLES = new Set(["主动看看", "watchdog"]);
 export function visibleWorkers(workers: readonly TaskSummary[]): TaskSummary[] {
@@ -36,8 +35,11 @@ export function visibleWorkers(workers: readonly TaskSummary[]): TaskSummary[] {
  * 侧栏（宽屏，260 宽；docs/redesign-product.md §4.1）：标志、搜索（⌘K）、bot 与对话树，最底下定时总表与设置。
  * 只有一个 bot 时不画 bot 这一层，直接平铺它的对话与 worker；多个 bot 时一行一个 bot，点小箭头展开。
  */
-/** 左侧栏；`full` 是手机上「对话」标签铺满一屏的样子：定时与设置已在底部标签里，这里不再列。 */
-export function Sidebar({ full = false }: { full?: boolean }) {
+/**
+ * 左侧栏；`full` 是手机上「对话」标签铺满一屏的样子：定时与设置已在底部标签里，这里不再列。
+ * 宽屏时标志那一行右边是收起按钮（`onCollapse`）；收起后外壳在左上角放一个展开按钮（`SidebarExpand`）。
+ */
+export function Sidebar({ full = false, onCollapse }: { full?: boolean; onCollapse?: () => void }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const bots = useBots();
   const list = bots.data?.bots ?? [];
@@ -54,6 +56,17 @@ export function Sidebar({ full = false }: { full?: boolean }) {
           <circle cx="20" cy="7" r="2.5" className="fill-accent" fillOpacity="0.3" />
         </svg>
         <span className="text-section-title font-semibold tracking-tight">komo</span>
+        {onCollapse && (
+          <button type="button" aria-label={m.nav_sidebar_hide()} title={m.nav_sidebar_hide()} onClick={onCollapse} className={cn(toggle, "-mr-1 ml-auto")}>
+            <Icon name="sidebar" className="size-4" />
+          </button>
+        )}
+        {full && (
+          <button type="button" aria-label={label} title={label} aria-pressed={settingsOpen} onClick={() => openSettings()} className={cn(toggle, "relative ml-auto size-11")}>
+            <Icon name="gear" />
+            {problem && <span aria-hidden="true" className={cn("absolute top-2 right-2 size-2 rounded-full", problem === "down" ? "bg-negative" : "bg-wait-dot")} />}
+          </button>
+        )}
       </div>
       <button
         type="button"
@@ -65,7 +78,8 @@ export function Sidebar({ full = false }: { full?: boolean }) {
         <kbd className="font-sans text-small text-faint narrow:hidden">⌘K</kbd>
       </button>
 
-      <div className="mt-5 flex items-center justify-between px-3 pb-1 text-small font-medium text-faint">
+      {!full && <Destinations waiting={bots.data?.waiting_count ?? 0} pathname={pathname} />}
+      <div className="mt-4 flex items-center justify-between px-3 pb-1 text-small font-medium text-faint">
         <span>{single ? m.sidebar_chats() : m.nav_bots()}</span>
         <button
           type="button"
@@ -82,7 +96,6 @@ export function Sidebar({ full = false }: { full?: boolean }) {
       </div>
 
       <div className={cn("flex flex-col gap-0.5 pt-3", full && "hidden")}>
-        <NavLink to="/automations" icon="clock" label={m.nav_automations()} active={isAutomationsPath(pathname)} />
         <button type="button" aria-label={label} title={label} aria-pressed={settingsOpen} onClick={() => openSettings()} className={cn(item, settingsOpen && on)}>
           <Icon name="gear" className="size-4.5" />
           <span>{m.nav_settings()}</span>
@@ -94,9 +107,47 @@ export function Sidebar({ full = false }: { full?: boolean }) {
   );
 }
 
-function NavLink({ to, icon, label, active, children }: { to: ComponentProps<typeof Link>["to"]; icon: IconName; label: string; active: boolean; children?: ReactNode }) {
+const toggle = "grid size-8 shrink-0 cursor-pointer place-items-center rounded-full text-muted transition-colors hover:bg-hover hover:text-text";
+
+/** 侧栏收起时左上角的展开按钮（位置在 styles.css 的 `.sidebar-expand`）。 */
+export function SidebarExpand({ onExpand }: { onExpand: () => void }) {
   return (
-    <Link to={to} aria-current={active ? "page" : undefined} className={cn(item, active && on)}>
+    <button type="button" aria-label={m.nav_sidebar_show()} title={m.nav_sidebar_show()} onClick={onExpand} className={cn(toggle, "sidebar-expand fixed z-30")}>
+      <Icon name="sidebar" className="size-4" />
+    </button>
+  );
+}
+
+const COLLAPSED_KEY = "komo.sidebar.collapsed";
+
+/** 侧栏收没收起，记在这个浏览器里。 */
+export function useSidebarCollapsed(): [boolean, (collapsed: boolean) => void] {
+  const [collapsed, setCollapsed] = useState(() => readStored(COLLAPSED_KEY, (raw) => (typeof raw === "boolean" ? raw : undefined), false));
+  const set = (next: boolean) => {
+    setCollapsed(next);
+    writeStored(COLLAPSED_KEY, JSON.stringify(next));
+  };
+  return [collapsed, set];
+}
+
+function Destinations({ waiting, pathname }: { waiting: number; pathname: string }) {
+  const tracked = useMatterList().data?.matters.filter(isTracked).length ?? 0;
+  return (
+    <div className="mt-3 flex flex-col gap-0.5">
+      <NavLink to="/activity" icon="inbox" label={m.nav_activity()} ariaLabel={waiting > 0 ? m.activity_waiting({ count: waiting }) : undefined} active={pathname.startsWith("/activity")}>
+        {waiting > 0 && <span aria-hidden="true" className="ml-auto rounded-full bg-wait-dot px-1.5 text-small font-semibold text-white tabular-nums">{waiting}</span>}
+      </NavLink>
+      <NavLink to="/goals" icon="list" label={m.nav_goals()} active={pathname.startsWith("/goals")}>
+        {tracked > 0 && <span className="ml-auto text-small tabular-nums">{tracked}</span>}
+      </NavLink>
+      <NavLink to="/automations" icon="clock" label={m.nav_automations()} active={isAutomationsPath(pathname)} />
+    </div>
+  );
+}
+
+function NavLink({ to, icon, label, ariaLabel, active, children }: { to: ComponentProps<typeof Link>["to"]; icon: IconName; label: string; ariaLabel?: string; active: boolean; children?: ReactNode }) {
+  return (
+    <Link to={to} aria-label={ariaLabel} aria-current={active ? "page" : undefined} className={cn(item, active && on)}>
       <Icon name={icon} className="size-4.5" />
       <span className="truncate">{label}</span>
       {children}
@@ -175,7 +226,7 @@ function BotItem({ bot, pathname }: { bot: BotRow; pathname: string }) {
 function BotChats({ bot, pathname, flat }: { bot: BotRow; pathname: string; flat?: boolean }) {
   const activity = useBotActivity(bot.id);
   const sides = useSideChats(bot);
-  const workers = visibleWorkers(activity.data?.workers ?? []).slice(0, SHOWN);
+  const workers = visibleWorkers(activity.data?.workers ?? []);
   const chatIds = new Set([bot.session, ...sides.map((chat) => chat.id)]);
   const under = (session: string) => <WorkerBranch bot={bot} workers={workers.filter((worker) => worker.dispatched_by === session)} pathname={pathname} />;
   const loose = workers.filter((worker) => !worker.dispatched_by || !chatIds.has(worker.dispatched_by));
@@ -212,9 +263,7 @@ function BotChats({ bot, pathname, flat }: { bot: BotRow; pathname: string; flat
       {loose.length > 0 && (
         <>
           <div className="flex items-center gap-2 px-2.5 pt-2 pb-0.5 text-small text-faint">{m.sidebar_workers()}</div>
-          {loose.map((worker) => (
-            <WorkerRow key={worker.session} bot={bot} worker={worker} current={pathname === `/sessions/${worker.session}`} />
-          ))}
+          <WorkerBranch bot={bot} workers={loose} pathname={pathname} />
         </>
       )}
       <ArchivedChats
@@ -228,20 +277,27 @@ function BotChats({ bot, pathname, flat }: { bot: BotRow; pathname: string; flat
 
 /** 挂在一段对话下面的 worker：缩进，左边一条细线对着对话图标的中线。 */
 function WorkerBranch({ bot, workers, pathname }: { bot: BotRow; workers: readonly TaskSummary[]; pathname: string }) {
+  const [expanded, setExpanded] = useState<boolean | null>(null);
   if (!workers.length) return null;
+  const finished = workers.filter((w) => (w.state === "returned" || w.state === "idle") && workerTone(w.state, w.outcome) === "done");
+  const active = workers.filter((w) => !finished.includes(w));
+  const current = (w: TaskSummary) => pathname === "/sessions/" + w.session;
+  const row = (w: TaskSummary) => <WorkerRow key={w.session} bot={bot} worker={w} current={current(w)} />;
+  const open = expanded ?? finished.some(current);
   return (
     <div role="group" aria-label={m.sidebar_workers()} className="ml-[17px] flex flex-col gap-0.5 border-l border-control pl-1.5">
-      {workers.map((worker) => (
-        <WorkerRow key={worker.session} bot={bot} worker={worker} current={pathname === `/sessions/${worker.session}`} />
-      ))}
+      {active.map(row)}
+      {finished.length > 0 && (
+        <button type="button" aria-expanded={open} onClick={() => setExpanded(!open)} className={cn(chatRow, "text-small narrow:min-h-10")}>
+          <Icon name="right" className={cn("size-3.5", open && "rotate-90")} />
+          {m.activity_done({ count: finished.length })}
+        </button>
+      )}
+      {open && finished.map(row)}
     </div>
   );
 }
 
-/**
- * worker 一行：worker 图标（右下角状态点）、标题、时间；第二行 `#短号` 加最后一句（`--faint`，有才写）。
- * 右键或悬停的「⋯」出菜单，和对话行一样：归档（在跑的是「停下并归档」）、删除；已归档组里是取消归档、删除。
- */
 function WorkerRow({ bot, worker, current, archived = false }: { bot: BotRow; worker: TaskSummary; current: boolean; archived?: boolean }) {
   const navigate = useNavigate();
   const [menu, setMenu] = useState(false);
@@ -272,12 +328,9 @@ function WorkerRow({ bot, worker, current, archived = false }: { bot: BotRow; wo
         <WorkerMark tone={tone} className={cn("mt-0.5", archived && "text-faint")} />
         <span className="min-w-0 flex-1">
           <span className="block truncate">{title}</span>
-          <span className="block truncate text-small leading-4.5 text-faint">
-            <span className="font-mono">#{worker.handle}</span>
-            {preview && ` · ${preview}`}
-          </span>
+          {preview && <span className="block truncate text-small leading-4.5 text-faint">{preview}</span>}
         </span>
-        <span className="shrink-0 text-small text-faint tabular-nums group-focus-within/worker:invisible group-hover/worker:invisible">{formatChatTime(when)}</span>
+        <span className="shrink-0 text-small text-faint tabular-nums narrow:hidden group-focus-within/worker:invisible group-hover/worker:invisible">{formatChatTime(when)}</span>
       </Link>
       <DropdownMenu open={menu} onOpenChange={setMenu}>
         <DropdownMenuTrigger asChild>

@@ -17,7 +17,7 @@ use komo_kernel::protocol::http::{
     CreateSessionRequest, DeleteSessionRequest, PurgeBlocked, PurgeSessionRequest,
     PurgeSessionResponse, SessionDetail, SessionLifecycleResponse, SessionListQuery,
     SessionListResponse, SessionSearchQuery, SessionSearchResponse, SessionSummary,
-    SubmitRunRequest, SubmitRunResponse,
+    SubmitRunRequest, SubmitRunResponse, WorkingMemory, WorkingRequest,
 };
 use komo_kernel::types::ids::{RunId, Seq, SessionId};
 use komo_kernel::types::model::Effort;
@@ -44,6 +44,10 @@ pub fn routes() -> Router<Api> {
         .route("/v1/sessions/{id}", get(detail))
         .route("/v1/sessions/{id}/runs", post(submit))
         .route("/v1/sessions/{id}/context", get(context))
+        .route(
+            "/v1/sessions/{id}/context/working",
+            get(working).post(update_working),
+        )
         .route("/v1/sessions/{id}/context/edits", post(context_edit))
         .route("/v1/sessions/{id}/delete", post(delete))
         .route("/v1/sessions/{id}/purge", post(purge))
@@ -223,7 +227,8 @@ async fn model_override(
             hooks::resolve(&api.state, &*core.storage, record.current_branch, &snapshot)
                 .await
                 .map_err(|error| ApiFailure::invalid(error.to_string()))?
-                .model
+                .model(&api.state, &snapshot)
+                .map_err(|error| ApiFailure::invalid(error.to_string()))?
         }
     };
     if let Some(effort) = effort {
@@ -468,4 +473,23 @@ async fn purge(
             blockers,
         })),
     }
+}
+
+async fn working(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Option<WorkingMemory>>> {
+    Ok(Json(api.state.core()?.working(&id).await?))
+}
+
+async fn update_working(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    Json(request): Json<WorkingRequest>,
+) -> ApiResult<Json<()>> {
+    if request.caller.session.as_str() != id {
+        return Err(ApiFailure::invalid("只能更新当前会话的工作记忆"));
+    }
+    api.state.core()?.update_working(request).await?;
+    Ok(Json(()))
 }

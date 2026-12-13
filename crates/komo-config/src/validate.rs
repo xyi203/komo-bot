@@ -225,6 +225,39 @@ fn check_telegram(snapshot: &ConfigSnapshot, issues: &mut Vec<ConfigIssue>) {
     }
 }
 
+/// 一个公开根地址：http(s)://主机[:端口]，不带路径；非回环的 http 只警告。
+fn check_public_url(public_url: &str, key: &str, issues: &mut Vec<ConfigIssue>) {
+    let loopback = |url: &reqwest::Url| {
+        matches!(
+            url.host_str(),
+            Some("localhost" | "127.0.0.1" | "[::1]" | "::1")
+        )
+    };
+    match reqwest::Url::parse(public_url) {
+        Ok(url)
+            if url.host().is_some()
+                && matches!(url.path(), "" | "/")
+                && url.query().is_none()
+                && url.fragment().is_none()
+                && matches!(url.scheme(), "http" | "https") =>
+        {
+            if url.scheme() == "http" && !loopback(&url) {
+                issues.push(warning(
+                    key,
+                    "公开地址是 http：会话 cookie 不带 Secure，令牌明文过网。经 Cloudflare / Tailscale 访问时应填 https 地址",
+                ));
+            }
+        }
+        _ => issues.push(error(
+            key,
+            format!(
+                "`{}` 要写成 komo 的公开根地址（http(s)://主机[:端口]，不带路径），回调地址由它拼成 <public_url>/auth/callback",
+                public_url
+            ),
+        )),
+    }
+}
+
 fn check_oidc(snapshot: &ConfigSnapshot, issues: &mut Vec<ConfigIssue>) {
     let Some(oidc) = &snapshot.start_only.oidc else {
         return;
@@ -251,28 +284,9 @@ fn check_oidc(snapshot: &ConfigSnapshot, issues: &mut Vec<ConfigIssue>) {
     if oidc.client_id.is_empty() {
         issues.push(error("auth.oidc.client_id", "client_id 不能是空的"));
     }
-    match reqwest::Url::parse(&oidc.public_url) {
-        Ok(url)
-            if url.host().is_some()
-                && matches!(url.path(), "" | "/")
-                && url.query().is_none()
-                && url.fragment().is_none()
-                && matches!(url.scheme(), "http" | "https") =>
-        {
-            if url.scheme() == "http" && !loopback(&url) {
-                issues.push(warning(
-                    "auth.oidc.public_url",
-                    "公开地址是 http：会话 cookie 不带 Secure，令牌明文过网。经 Cloudflare / Tailscale 访问时应填 https 地址",
-                ));
-            }
-        }
-        _ => issues.push(error(
-            "auth.oidc.public_url",
-            format!(
-                "`{}` 要写成 komo 的公开根地址（http(s)://主机[:端口]，不带路径），回调地址由它拼成 <public_url>/auth/callback",
-                oidc.public_url
-            ),
-        )),
+    check_public_url(&oidc.public_url, "auth.oidc.public_url", issues);
+    for url in &oidc.extra_public_urls {
+        check_public_url(url, "auth.oidc.extra_public_urls", issues);
     }
     if oidc.allowed_subjects.is_empty() && oidc.allowed_emails.is_empty() {
         issues.push(error(
@@ -703,6 +717,7 @@ mod tests {
             allowed_subjects: vec!["u-1".into()],
             allowed_emails: vec![],
             public_url: "https://komo.example.com".into(),
+            extra_public_urls: vec![],
         }
     }
 
@@ -758,6 +773,10 @@ mod tests {
             (
                 "auth.oidc.public_url",
                 Box::new(|c| c.public_url = "ftp://komo.example.com".into()),
+            ),
+            (
+                "auth.oidc.extra_public_urls",
+                Box::new(|c| c.extra_public_urls = vec!["https://komo.example.com/app".into()]),
             ),
             (
                 "auth.oidc.allowed_subjects",

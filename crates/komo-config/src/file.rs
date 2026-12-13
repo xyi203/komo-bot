@@ -102,6 +102,8 @@ pub(super) struct OidcSection {
     pub allowed_emails: Vec<String>,
     #[serde(default)]
     pub public_url: String,
+    #[serde(default)]
+    pub extra_public_urls: Vec<String>,
 }
 
 impl OidcSection {
@@ -124,6 +126,10 @@ impl OidcSection {
             allowed_subjects: trimmed(self.allowed_subjects),
             allowed_emails: trimmed(self.allowed_emails),
             public_url: self.public_url.trim().trim_end_matches('/').to_string(),
+            extra_public_urls: trimmed(self.extra_public_urls)
+                .into_iter()
+                .map(|url| url.trim_end_matches('/').to_string())
+                .collect(),
         }
     }
 }
@@ -294,6 +300,7 @@ pub(super) struct ExecutionSection {
     pub script_timeout_max_secs: Option<u64>,
     pub worker_script_timeout_max_secs: Option<u64>,
     pub hidden_run_retention_days: Option<u32>,
+    pub worker_retention_days: Option<u32>,
 }
 
 impl ExecutionSection {
@@ -318,6 +325,9 @@ impl ExecutionSection {
             hidden_run_retention_days: self
                 .hidden_run_retention_days
                 .unwrap_or(base.hidden_run_retention_days),
+            worker_retention_days: self
+                .worker_retention_days
+                .unwrap_or(base.worker_retention_days),
         }
     }
 }

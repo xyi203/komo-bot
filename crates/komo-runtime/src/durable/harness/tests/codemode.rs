@@ -1111,3 +1111,67 @@ async fn an_outward_sub_call_in_an_unattended_run_is_refused_without_running() {
     assert_eq!(send.runs(), 0);
     engine.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn repeated_script_errors_warn_once_even_when_code_changes() {
+    let world = World::new();
+    setup(&world, vec![]);
+    for i in 0..7 {
+        world.script.calls(&[(&format!("c{i}"),"codemode",json!({"description":format!("try {i}"),"code":format!("throw new Error('same'); // {i}")}))]);
+    }
+    world.script.reply("ok");
+    let engine = world.open().await;
+    let id = world.submit(&engine, "go").await;
+    world.harness.wait(&engine, id).await.unwrap();
+    assert_eq!(world.script.request_count(), 8);
+    assert_eq!(
+        world
+            .entries_of("komo.note")
+            .await
+            .iter()
+            .filter(|e| e.data.as_ref().is_some_and(|d| d["count"] == 6))
+            .count(),
+        1
+    );
+    engine.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_changed_nested_result_breaks_the_streak_even_if_script_prints_nothing() {
+    let world = World::new();
+    let read = Arc::new(TestTool::reader("read", &world.log));
+    setup(&world, vec![read.clone()]);
+    let gate = Arc::new(Notify::new());
+    for i in 0..6 {
+        let call = Step::Reply(call_reply(&[(
+            &format!("c{i}"),
+            "codemode",
+            json!({"description":"check","code":"await read('a')"}),
+        )]));
+        world.script.push(if i == 5 {
+            Step::Gate(gate.clone(), Box::new(call))
+        } else {
+            call
+        });
+    }
+    world.script.reply("ok");
+    let engine = world.open().await;
+    let id = world.submit(&engine, "go").await;
+    world
+        .until(|| async { world.script.request_count() == 6 })
+        .await;
+    assert_eq!(read.runs(), 5);
+    let changed = Arc::new(TestTool::reader("read", &world.log).with_text("new"));
+    setup(&world, vec![changed.clone()]);
+    gate.notify_one();
+    world.harness.wait(&engine, id).await.unwrap();
+    assert_eq!(changed.runs(), 1);
+    assert!(
+        !world
+            .entries_of("komo.note")
+            .await
+            .iter()
+            .any(|e| e.data.as_ref().is_some_and(|d| d.get("count").is_some()))
+    );
+    engine.close().await.unwrap();
+}

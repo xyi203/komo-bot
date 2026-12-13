@@ -178,20 +178,38 @@ impl std::fmt::Debug for ToolEnv {
 /// 这次运行的工具表：实现、能力面（允许哪些名字）与执行环境。
 #[derive(Clone)]
 pub struct ToolSet {
-    tools: BTreeMap<String, Arc<dyn Tool>>,
+    tools: Arc<BTreeMap<String, Arc<dyn Tool>>>,
     surface: AgentSurface,
     pub env: ToolEnv,
+    #[cfg(any(test, feature = "test-support"))]
+    scripted: bool,
 }
 
 impl ToolSet {
     pub fn new(tools: Vec<Arc<dyn Tool>>, surface: AgentSurface, env: ToolEnv) -> Self {
-        Self {
-            tools: tools
-                .into_iter()
-                .map(|tool| (tool.definition().name, tool))
-                .collect(),
+        Self::from_catalog(
+            Arc::new(
+                tools
+                    .into_iter()
+                    .map(|tool| (tool.definition().name, tool))
+                    .collect(),
+            ),
             surface,
             env,
+        )
+    }
+
+    pub fn from_catalog(
+        tools: Arc<BTreeMap<String, Arc<dyn Tool>>>,
+        surface: AgentSurface,
+        env: ToolEnv,
+    ) -> Self {
+        Self {
+            tools,
+            surface,
+            env,
+            #[cfg(any(test, feature = "test-support"))]
+            scripted: false,
         }
     }
 
@@ -208,17 +226,76 @@ impl ToolSet {
         }
     }
 
-    /// 交给模型的工具声明：只有 `codemode`（`docs/lean.md` §2.1）。能力面里的其余工具都在脚本里调，
-    /// 无人值守的 Run 也不再把对外工具提升进工具表（D5）：工具表在一个 head 内始终不变。
-    pub fn definitions(&self) -> Vec<ToolDefinition> {
-        let codemode = komo_tools::tools::codemode::CODEMODE_TOOL;
-        self.surface
-            .names()
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn scripted(mut self) -> Self {
+        self.scripted = true;
+        self
+    }
+
+    pub(super) fn direct_names(&self) -> Vec<String> {
+        #[cfg(any(test, feature = "test-support"))]
+        if self.scripted {
+            return self.surface.names().to_vec();
+        }
+        self.definitions().into_iter().map(|d| d.name).collect()
+    }
+
+    pub fn for_call(&self, name: &str, nested: bool) -> Option<&Arc<dyn Tool>> {
+        use komo_tools::tools::codemode::{CODEMODE_TOOL, NOT_IN_SCRIPTS};
+        #[cfg(any(test, feature = "test-support"))]
+        if self.scripted && !nested {
+            return self.get(name);
+        }
+        if nested {
+            self.get(CODEMODE_TOOL)?;
+            if NOT_IN_SCRIPTS.contains(&name) {
+                return None;
+            }
+        } else if name != CODEMODE_TOOL {
+            return None;
+        }
+        self.get(name)
+    }
+
+    pub fn full_script(&self) -> bool {
+        ["read", "edit", "bash"]
             .iter()
-            .filter(|name| name.as_str() == codemode)
-            .filter_map(|name| self.tools.get(name))
-            .map(|tool| tool.definition())
-            .collect()
+            .all(|name| self.for_call(name, true).is_some())
+    }
+
+    /// 交给模型的工具声明只有 codemode，脚本入口按实际能力面列出。
+    pub fn definitions(&self) -> Vec<ToolDefinition> {
+        let Some(tool) = self.get(komo_tools::tools::codemode::CODEMODE_TOOL) else {
+            return Vec::new();
+        };
+        let mut definition = tool.definition();
+        if !self.full_script() {
+            let mut entries = Vec::new();
+            for (name, usage) in [
+                ("read", "read(path) 读文件"),
+                ("edit", "edit({path, edits}) 编辑文件"),
+                ("bash", "$`命令` 执行 shell"),
+            ] {
+                if self.for_call(name, true).is_some() {
+                    entries.push(usage);
+                }
+            }
+            if self.surface.names().iter().any(|name| {
+                self.for_call(name, true)
+                    .is_some_and(|tool| tool.namespace().is_some())
+            }) {
+                entries.push("await api(关键词) 查询外部服务，再用 tools 调用");
+            }
+            let entries = if entries.is_empty() {
+                "无".into()
+            } else {
+                entries.join("、")
+            };
+            definition.description = format!(
+                "写一段 TypeScript / JavaScript 脚本，顶层可用 await 和 return。description 简述目的，text(value) 输出结果。可用的宿主入口：{entries}。"
+            );
+        }
+        vec![definition]
     }
 
     /// 同一轮里能不能和后面的调用同时在飞（§6："只读的并行，有副作用的与 codemode 顺序"）。
@@ -263,6 +340,24 @@ pub struct ContextRequest<'a> {
 
 #[async_trait]
 pub trait AgentHooks: Send + Sync {
+    async fn prepare(
+        &self,
+        request: ContextRequest<'_>,
+    ) -> Result<(AgentSetup, Vec<EntryDraft>, CompactionSetup), HookError> {
+        let conversation = request.conversation;
+        let setup = self.setup(conversation, &request.view.messages).await?;
+        let entries = self.context_entries(request).await?;
+        Ok((setup, entries, self.compaction(conversation).await?))
+    }
+
+    /// 冻结请求只按需取图片解析器，不能依赖当前模型目录。
+    async fn request_images(
+        &self,
+        _conversation: ConversationId,
+    ) -> Result<Option<Arc<dyn ImageResolver>>, HookError> {
+        Ok(None)
+    }
+
     /// 生成的 `prepare` 问：conversation 此刻的 agent 是什么样。`context` 是已提交上下文
     /// 推导出的消息（带 system 消息），渲染"只在变了才重写"的段时要看已经展示过什么。
     async fn setup(

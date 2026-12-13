@@ -12,27 +12,20 @@ use komo_agent::context::{
 use komo_kernel::durable::{Content, HOST_ORIGIN_KEY, Message, UserMessage};
 use komo_runtime::durable::EntryDraft;
 use komo_runtime::durable::harness::ContextRequest;
-use komo_runtime::durable::harness::system::replay_sections;
+use komo_runtime::durable::harness::ToolSet;
 use serde_json::Value;
-
-use super::setup::Resolved;
-use crate::service::state::GatewayState;
 
 pub(crate) const SERVICES_SYNC_ENTRY_KIND: &str = "komo.services.sync";
 
 pub(super) fn entries(
-    state: &GatewayState,
-    resolved: &Resolved,
     request: &ContextRequest<'_>,
+    shown: &[(String, String)],
+    tools: &ToolSet,
 ) -> Vec<EntryDraft> {
-    if resolved.is_fork() {
-        return Vec::new();
-    }
-    let shown = replay_sections(&request.view.messages);
     if shown.is_empty() {
         return Vec::new();
     }
-    let current = super::tools::services(state, resolved);
+    let current = super::tools::services(tools);
     let block = services_update_block(&current);
     let attached = request
         .view

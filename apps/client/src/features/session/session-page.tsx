@@ -1,7 +1,22 @@
-import { useAllChats, useBots, useInterventions, useMemoryChanges, useModels, useSessionChanges, useSessionEvents, useSessions, useSessionTree } from "@komo/api";
+import {
+  fetchSessionSummary,
+  keys,
+  useRunReceipts,
+  prefetchSuggestions,
+  useAllChats,
+  useBots,
+  useInterventions,
+  useMemoryChanges,
+  useModels,
+  useSessionChanges,
+  useSessionEvents,
+  useSessions,
+  useSessionTree,
+} from "@komo/api";
 import type { BotRow, InterventionSummary, RunChanges, RunMemoryChanges } from "@komo/protocol";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Icon } from "@/components/icon";
 import { IconButton } from "@/components/ui/icon-button";
 import { BotHeader } from "@/features/bots/bot-header";
@@ -47,16 +62,34 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   const main = !!bot;
   const sessions = useSessions(true);
   const pendingInterventions = useInterventions();
-  const { events, status, error, delta, nestedCalls, stream, reload } = useSessionEvents(sessionId);
+  const { events, hasOlder, olderCost, olderLoading, olderError, loadOlder, status, error, delta, nestedCalls, stream, reload } = useSessionEvents(sessionId);
   const models = useModels();
   const changesQuery = useSessionChanges(sessionId);
   const memoryQuery = useMemoryChanges(sessionId);
+  // 各轮下的回执与主对话末尾的建议卡要等正文画出来才挂上：先取，不排在正文后面
+  const queryClient = useQueryClient();
+  const botId = bot?.id;
+  const { data: receipts, refetch: refreshReceipts } = useRunReceipts(sessionId);
+  const last = events?.at(-1);
+  useEffect(() => {
+    if (last?.type === "tool.result" || last?.type === "run.completed") void refreshReceipts();
+  }, [last, refreshReceipts]);
+  useEffect(() => {
+    if (botId) prefetchSuggestions(queryClient, botId);
+  }, [queryClient, sessionId, botId]);
   const trace = useTraceUi();
   const browserApi = desktopBrowser();
   const [browserOpen, setBrowserOpen] = useBrowserOpen();
   const showBrowser = !!browserApi && browserOpen;
 
-  const summary = sessions.data?.find((s) => s.session === sessionId);
+  const listed = sessions.data?.find((s) => s.session === sessionId);
+  const detail = useQuery({
+    queryKey: keys.sessions.detail(sessionId),
+    queryFn: () => fetchSessionSummary(sessionId),
+    enabled: !main && !listed && !sessions.isLoading,
+    retry: false,
+  });
+  const summary = listed ?? detail.data;
   const archived = !!summary && isArchived(summary);
   const view = useMemo(() => (events ? foldEvents(events, nestedCalls) : undefined), [events, nestedCalls]);
   const { pending, send, retry, stop } = useSend(sessionId, events, view?.runs ?? new Map());
@@ -89,8 +122,9 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   const back = worker && home ? { session: homeBotRow ? undefined : home, bot: homeBotRow?.id, label: homeLabel } : undefined;
   const spentUsd = useMemo(() => {
     if (!events?.length) return summary?.cost?.run_usd;
-    let total = 0;
-    let any = false;
+    // 只取了尾部时，前面没取的那部分由 Gateway 算好给（`older_cost_usd`）
+    let total = olderCost ?? 0;
+    let any = olderCost !== undefined;
     for (const ev of events) {
       const data = ev.data as { cost_usd?: unknown } | undefined;
       if (data && typeof data.cost_usd === "number" && Number.isFinite(data.cost_usd)) {
@@ -99,7 +133,7 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
       }
     }
     return any ? total : summary?.cost?.run_usd;
-  }, [events, summary?.cost?.run_usd]);
+  }, [events, olderCost, summary?.cost?.run_usd]);
   // 连接状态给图标栏看；名字给浏览器标签
   useEffect(() => {
     setStreamStatus(stream);
@@ -187,14 +221,27 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   const scroller = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
   const opened = useRef(false);
+  // 往上补了更早的一截：补之前记下离底部多远，补完按它放回去，眼前这一屏原地不动
+  const keepFromBottom = useRef<number | null>(null);
+  const showOlder = useCallback(
+    () =>
+      void loadOlder(() => {
+        const el = scroller.current;
+        if (el) keepFromBottom.current = el.scrollHeight - el.scrollTop;
+      }),
+    [loadOlder],
+  );
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el || !view) return;
-    if (!opened.current || atBottom.current) {
+    if (keepFromBottom.current !== null) {
+      el.scrollTop = el.scrollHeight - keepFromBottom.current;
+      keepFromBottom.current = null;
+    } else if (!opened.current || atBottom.current) {
       el.scrollTop = el.scrollHeight;
       opened.current = true;
     }
-  }, [view, delta, pending]);
+  }, [view, delta, pending, receipts]);
 
   // 正在换页（比如点了对话列的加号，新页面的代码还在加载）时旧输入框立刻不再收话：否则这时敲的字会发进这段对话
   const navigating = useRouterState({ select: (state) => state.status === "pending" });
@@ -240,7 +287,8 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
         model={<ModelChip main={main} bot={panelBot} />}
         backBot={bot ? undefined : parentBot}
         backTo={back?.session}
-        hero={empty && !worker ? <SessionHero bot={panelBot} session={sessionId} /> : undefined}
+        backLabel={back ? m.worker_back_to({ title: back.label }) : undefined}
+        hero={empty && !worker && !bot?.asks && !archived ? <SessionHero bot={panelBot} session={sessionId} /> : undefined}
         scroller={scroller}
         onScroll={(el) => {
           atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
@@ -254,7 +302,7 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
                 label={botPanelShown ? m.bot_panel_close() : needsYou ? m.bot_panel_open_waiting() : m.bot_panel_open()}
                 aria-pressed={botPanelShown}
                 onClick={onBotPanelButton}
-                className={cn("relative", botPanelShown && "bg-active text-text")}
+                className={cn("relative narrow:size-11 narrow:after:inset-0", botPanelShown && "bg-active text-text")}
               >
                 <Icon name="bot" />
                 {needsYou && <span aria-hidden="true" className="absolute top-1 right-1 size-2 rounded-full bg-wait-dot shadow-[0_0_0_2px_var(--color-surface)]" />}
@@ -265,7 +313,7 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
               label={sideOpen ? m.panel_close() : m.panel_open()}
               aria-expanded={sideOpen}
               onClick={toggleSide}
-              className={cn(sideOpen && "bg-active text-text")}
+              className={cn("narrow:size-11 narrow:after:inset-0", sideOpen && "bg-active text-text")}
             />
           </>
         }
@@ -286,7 +334,7 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
                 clearReviewAt: () => setReviewAt(null),
               }}
               trace={trace}
-              kids={kids}
+              kids={kids.filter((kid) => receipts?.receipts.some((row) => row.run === panel.run && row.task?.session === kid.session))}
               delta={!!delta}
               onTab={(tab) => setPanel({ ...panel, tab })}
               onRun={(run) => setPanel({ ...panel, run })}
@@ -327,7 +375,8 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
         ) : (
           view && (
             <>
-              <Thread view={view} delta={delta} pending={pending} kids={kids} isHome={main} busy={busy} onRetry={retry} />
+              {hasOlder && <OlderHistory scroller={scroller} loading={olderLoading} error={olderError} onLoad={showOlder} />}
+              <Thread receipts={receipts?.receipts ?? []} view={view} delta={delta} pending={pending} kids={kids} isHome={main} busy={busy} onRetry={retry} />
               {main && panelBot && <PendingCards bot={panelBot.id} />}
             </>
           )
@@ -337,3 +386,34 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   );
 }
 
+/**
+ * 正文只取了尾部时顶上的一行：滚到离它一屏以内就往前补一页（`useSessionEvents` 的 `loadOlder`），
+ * 补完它还在顶上就接着补；没取到写原因与重试。
+ */
+function OlderHistory({ scroller, loading, error, onLoad }: { scroller: RefObject<HTMLDivElement | null>; loading: boolean; error: unknown; onLoad: () => void }) {
+  const row = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = row.current;
+    if (!el || loading || error) return;
+    const observer = new IntersectionObserver((entries) => entries.some((entry) => entry.isIntersecting) && onLoad(), {
+      root: scroller.current,
+      rootMargin: "100% 0px 0px 0px",
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [scroller, loading, error, onLoad]);
+  return (
+    <div ref={row} className="pt-4 pb-2 text-center text-small text-faint">
+      {error ? (
+        <>
+          {m.thread_older_error({ message: errorText(error) })} ·{" "}
+          <button type="button" className="cursor-pointer font-medium text-text underline underline-offset-3" onClick={onLoad}>
+            {m.retry()}
+          </button>
+        </>
+      ) : (
+        m.thread_older_loading()
+      )}
+    </div>
+  );
+}

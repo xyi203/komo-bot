@@ -210,7 +210,7 @@ function Row({
         <span className="flex flex-wrap items-center gap-x-2 gap-y-1 leading-5.5">
           <span className="[overflow-wrap:anywhere]">{matter.title}</span>
           {asking && <Pill tone="wait">{m.goal_asking()}</Pill>}
-          {status && tracked && !asking && <Pill tone={displayTone(status)}>{displayLabel(status.display)}</Pill>}
+          {status && tracked && !asking && <Pill tone={displayTone(status)}>{m.activity_item_status({ status: displayLabel(status.display) })}</Pill>}
           {status?.no_wake && <Pill tone="bad">{m.goal_no_wake()}</Pill>}
           {!tracked && <Pill tone="off">{statusLabel(matter.state)}</Pill>}
         </span>

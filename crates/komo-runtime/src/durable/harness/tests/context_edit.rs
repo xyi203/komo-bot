@@ -229,3 +229,37 @@ async fn a_second_rejection_after_the_revert_fails_the_run() {
     assert_eq!(world.entries_of(CONTEXT_EDIT_ENTRY_KIND).await.len(), 2);
     engine.close().await.unwrap();
 }
+
+#[tokio::test(start_paused = true)]
+async fn working_memory_is_restored_in_the_request_that_drops_its_note() {
+    let world = World::new();
+    let engine = history(&world).await;
+    let state = serde_json::from_value(json!({"goal":"active-goal"})).unwrap();
+    engine
+        .commit(|tx| {
+            Box::pin(async move { super::super::working::save(tx, CONV, Some(state)).await })
+        })
+        .await
+        .unwrap();
+    for prompt in ["one", "two"] {
+        world.script.reply("ok");
+        let id = world.submit(&engine, prompt).await;
+        world.harness.wait(&engine, id).await.unwrap();
+    }
+    let note = world
+        .entries_of("komo.note")
+        .await
+        .into_iter()
+        .find(|entry| entry.data.as_ref().unwrap().get("working").is_some())
+        .unwrap();
+    register(&engine, drop_range(&note, &note)).await;
+    world.script.reply("ok");
+    let id = world.submit(&engine, "three").await;
+    world.harness.wait(&engine, id).await.unwrap();
+    assert_eq!(world.entries_of(CONTEXT_EDIT_ENTRY_KIND).await.len(), 1);
+    assert!(mentions(
+        &world.script.requests().pop().unwrap(),
+        "active-goal"
+    ));
+    engine.close().await.unwrap();
+}

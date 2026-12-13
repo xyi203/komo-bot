@@ -14,7 +14,7 @@ description: komo 自己怎么用：item / worker / automation / monitor / memor
 
 | 场景 | 命令 |
 |---|---|
-| 答应了一件有结果、会结束的事 | `komo item add`；推进用 `next`，等别人用 `wait`，做完 `done`，不做了 `drop` |
+| 答应了一件有结果、会结束的事 | `komo item add`；推进用 `next`，等别人用 `wait`，做完 `done`，不做了 `drop`。达到完成标准就 `done`，不用等用户再说一句：这一轮里没有用户的话（被 monitor / automation / worker 交回叫醒）时带 `--checked '对着完成标准核对了什么'`；add / drop / park / edit 改的是用户要什么，仍要用户原话；worker 不能 done，交回主会话结案 |
 | 需要用户拍板 | `komo item ask <事项ID> --question … --option …`（2–5 个选项，可标推荐）；答复会唤醒你，问完这一轮就结束 |
 | 活儿长、不需要这段对话的上下文 | `komo worker start`（prompt 从 stdin 读），派完这一轮就结束，做完会唤醒你；`send` 追加一句，`status` 看进度，`stop` 停。交回后默认留 3 天再自动归档，一次性的小活儿加 `--keep 2h`，结果要留着看的加 `--keep never` |
 | 到点或定时叫醒 | `komo automation create`：一次性 `--after` / `--at`，重复 `--every` / `--cron`；跟某个事项走加 `--item ID` |

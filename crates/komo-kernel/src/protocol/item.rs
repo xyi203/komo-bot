@@ -506,7 +506,7 @@ pub struct ItemAddRequest {
 /// |---|---|
 /// | `next` | `next`（必填；空 = 清空下一步） |
 /// | `wait` | `waiting_for`（必填）、`wake`（必填：本会话待触发的 automation、活着的 monitor 或未交回的 worker） |
-/// | `done` | `force`（还有 worker 带着它时确认） |
+/// | `done` | `force`（还有 worker 带着它时确认）、`checked`（核对说明：Run 里没有用户原话时必填） |
 /// | `resume` | `next`（可选） |
 /// | `link` / `unlink` | `trigger`（必填：Cron Job 或 monitor） |
 /// | `edit` | `title` / `due` / `clear_due`（goal）/ `done_means`（goal）/ `standard`（area；空 = 清空）/ `description`（空 = 清空），至少一样 |
@@ -554,6 +554,10 @@ pub struct ItemActionRequest {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(feature = "ts", ts(as = "Option<bool>"))]
     pub force: bool,
+    /// `done` 的核对说明（`--checked`）：对着完成标准核对了什么。Run 里没有用户原话时必须带，
+    /// 记成 Agent 的核对证据（不冒充用户原话）；有原话时可同时带。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked: Option<String>,
     /// `schedule` 动词的内容。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<ScheduleSpec>,

@@ -21,6 +21,7 @@ description: komo 自己怎么用：item / worker / automation / monitor / memor
 | 盯一条命令的输出 | `komo monitor start`：每打一行唤醒一次；`--on-exit` 只在退出时唤醒一次（超过脚本时限的长命令用它） |
 | 觉得以前聊过 | 先 `komo memory recall "一句话"`；要长期记住的用 `komo memory retain`；MEMORY.md 用 `add` / `replace` / `forget`，细节写主题文档 `komo memory write <主题>` |
 | 上下文太长 | `komo context show` 看条目，`drop 12-30` 删，`replace 12-30` 换成摘要（摘要从 stdin 读，写清之后还要用的事实）；工具调用和它的结果要一起删 |
+| 改了 komo 源码要换上正在跑的 | 在源码检出里 `scripts/install-and-restart.sh --check '<新文字>'`：备份、装、在临时单元里重启，起不来自动回滚；在 komo 里跑会先返回，重启后跑它打印的 `--verify` 命令核对 |
 | 别的 bot 更懂 | `komo bot list` 看有谁；`komo bot send <名字> --type question|handoff|status`；细节见 `bot-messages` skill |
 
 `komo --help` 列出全部命令（还有 session / run / intervention / mcp / skills / doctor 等）。

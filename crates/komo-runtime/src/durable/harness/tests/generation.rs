@@ -997,6 +997,57 @@ fn reply_with_usage(
     Step::Reply(message)
 }
 
+/// 压缩开着时用量行的分母是压缩阈值，后面附模型窗口；provider 没报用量的那一轮，上下文是估算值，标 ≈。
+#[tokio::test(start_paused = true)]
+async fn the_meter_divides_by_the_compaction_threshold_and_marks_estimates() {
+    let world = World::new();
+    let read = Arc::new(TestTool::reader("read", &world.log));
+    world.tools(vec![read]);
+    world.hooks.set_model(Some(priced_model()));
+    world.hooks.set_compaction(
+        true,
+        super::super::compaction::CompactionSettings {
+            keep_recent_tokens: 20_000,
+            memo_tokens: 1_000,
+            max_context_tokens: 150_000,
+            window_ratio: 0.9,
+        },
+    );
+    world.script.push(reply_with_usage(
+        call_reply(&[("c1", "read", json!({"path": "a"}))]),
+        100_000,
+        80_000,
+        10_000,
+        1_000,
+    ));
+    // 第二轮 provider 什么用量都没报。
+    let mut silent = call_reply(&[("c2", "read", json!({"path": "b"}))]);
+    silent.extra.remove("usage");
+    world.script.push(Step::Reply(silent));
+    world.script.reply("all done");
+
+    let engine = world.open().await;
+    let id = world.submit(&engine, "inspect").await;
+    world.harness.wait(&engine, id).await.unwrap();
+
+    let requests = world.script.requests();
+    let r2 = outline(&requests[1]);
+    assert!(
+        r2.last()
+            .unwrap()
+            .contains("context 100,000 / 150,000（压缩阈值，窗口 200,000） |"),
+        "{r2:?}"
+    );
+    let r3 = outline(&requests[2]);
+    let meter = r3.last().unwrap();
+    assert!(meter.contains("turn 2 | context ≈"), "{r3:?}");
+    assert!(
+        meter.contains(" / 150,000（压缩阈值，窗口 200,000） |"),
+        "{r3:?}"
+    );
+    engine.close().await.unwrap();
+}
+
 #[tokio::test(start_paused = true)]
 async fn meter_accumulates_usage_and_cost_across_rounds_and_lands_after_tool_results() {
     let world = World::new();

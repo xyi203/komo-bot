@@ -102,7 +102,11 @@ impl GatewayHooks {
             Some(request) => additions(&state, &resolved, request, &shown, &tools).await,
             None => Vec::new(),
         };
-        let sections = sections::build(&state, &resolved, shown, &tools);
+        // worker 的提示写出它的压缩阈值（自己的预算与主阈值的小者，见 `compaction::settings_for`）。
+        let compact_at = compaction
+            .enabled
+            .then(|| compaction.settings.threshold(&model));
+        let sections = sections::build(&state, &resolved, shown, &tools, compact_at);
         tracing::debug!(
             %conversation,
             elapsed_us = started.elapsed().as_micros() as u64,

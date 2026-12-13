@@ -19,6 +19,32 @@ pub const SECTION_SHARED_MEMORY: &str = "shared_memory";
 pub const SECTION_SKILLS: &str = "skills";
 pub const SECTION_SERVICES: &str = "services";
 
+/// `base` 里写给模型的几个数和本机事实：脚本超时的默认值与上限、worker 的压缩阈值、本机有没有 rg。
+/// 同一种会话类型、同一份配置下逐字节不变（数字随配置，一个 head 内钉住）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PromptFacts {
+    /// `codemode` 不写 `timeout_s` 时的秒数。
+    pub script_default_secs: u64,
+    /// `timeout_s` 的上限（秒）。
+    pub script_max_secs: u64,
+    /// 上下文到多少 token 会被压缩成摘要；只有 worker 的提示写这个数。
+    pub compact_at_tokens: Option<u64>,
+    /// 本机 PATH 上有 `rg`：没有时提示里写 grep。
+    pub rg: bool,
+}
+
+impl Default for PromptFacts {
+    /// home 会话的默认：120 / 600 秒，不写压缩阈值，有 rg。
+    fn default() -> Self {
+        Self {
+            script_default_secs: komo_kernel::types::plan::DEFAULT_SCRIPT_TIMEOUT_SECS,
+            script_max_secs: komo_kernel::protocol::config::DEFAULT_SCRIPT_TIMEOUT_MAX_SECS,
+            compact_at_tokens: None,
+            rg: true,
+        }
+    }
+}
+
 /// 按段交回 `(key, 正文)`：`base`（[`lean_base`]，与会话内的任何事实
 /// 变化无关）→ `services`（脚本能调的外部服务，每个一行；这个 head 开始时的清单，中途变了由网关补在
 /// 下一条输入后面，见 [`services_update_block`]）→ `soul`（`SOUL.md` 的正文，只有主会话带）→ `project`（项目规范）→ `shared_memory`
@@ -39,6 +65,7 @@ pub(crate) fn sections(
     soul_file: Option<&str>,
     shared_memory: Option<&str>,
     memory_file: Option<&str>,
+    facts: &PromptFacts,
 ) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     let mut push = |key: &str, text: String| {
@@ -54,6 +81,7 @@ pub(crate) fn sections(
             skills_dirs,
             background_task,
             look_around,
+            facts,
         ),
     );
     if let Some(block) = services_block(services) {
@@ -83,13 +111,42 @@ fn lean_base(
     skills_dirs: &[String],
     background_task: bool,
     look_around: bool,
+    facts: &PromptFacts,
 ) -> String {
+    let PromptFacts {
+        script_default_secs,
+        script_max_secs,
+        compact_at_tokens,
+        rg,
+    } = *facts;
+    // 超时：写出真实的默认值与上限，模型不用试出来；worker 没人在等，慢的构建、测试直接给足。
+    let timeouts = if background_task {
+        format!(
+            "脚本默认 {script_default_secs} 秒超时，timeout_s 最多 {script_max_secs} 秒，慢的构建、测试直接给足；\
+             更久的用 komo monitor start --on-exit，跑完叫醒你。\n"
+        )
+    } else {
+        format!(
+            "脚本默认 {script_default_secs} 秒超时，timeout_s 最多 {script_max_secs} 秒；\
+             更久的用 komo monitor start --on-exit，跑完叫醒你。\n"
+        )
+    };
+    // 对话会话里 bash 的长 sleep 会被拒（对话要能随时回复用户），先说清楚，免得撞上再改。
+    let sleep = if background_task || look_around {
+        ""
+    } else {
+        "对话里 bash 的 sleep 到 10 秒以上会被拒，因为对话要随时能回复用户；等一个状态用 komo monitor。\n"
+    };
+    let search = if rg {
+        "需要就用 sed -n / rg 读。"
+    } else {
+        "需要就用 sed -n / grep -n 读（本机没装 rg）。"
+    };
     let mut prompt = format!(
         "你是 komo，跑在用户自己机器上的常驻助手。工作目录 {}。\n\
          工具只有一个：codemode，写 TS 脚本，description 写一句人话。\
          $`命令` 跑 shell，read/edit 读写文件（read 能看图），tools.* 调外部服务（先 await api(\"服务名或功能\") 查签名）。\n\
-         脚本默认 120 秒超时（timeout_s 可调，有上限）；更久的用 komo monitor start --on-exit，\
-         跑完叫醒你。\n\
+         {timeouts}{sleep}\
          komo 自己的状态和能力都是命令，`komo --help` 列出全部。常用：\n  \
          komo item …      你答应要做的事：状态、完成标准、向用户提问\n  \
          komo worker start  派一个看不到这段对话的后台 worker，派完这一轮可以结束\n  \
@@ -99,8 +156,9 @@ fn lean_base(
          komo context show / drop / replace   精简上下文，working --help 管任务笔记\n  \
          komo bot list / send / reply   和别的 bot 来往\n\
          被叫醒时开头会写明原因；不值得转告就只回 NO_REPLY。命令被拒时，报错会说下一步。\n\
-         工具输出太长时中间会被截掉，完整内容在给出的路径里，需要就用 sed/rg 读。\n\
-         每轮之后 komo 追加一行用量。\n",
+         碰到 komo 或环境本身的问题（命令找不到、权限、服务异常），回复末尾单列一行「环境问题：…」，用户好去修。\n\
+         工具输出太长时中间会被截掉，完整内容在给出的路径里，{search}\n\
+         每轮之后 komo 追加一行用量（context 的分母是压缩阈值，≈ 是估算）。\n",
         workspace.display(),
     );
     let bot_dir = bot_dir.display();
@@ -135,6 +193,12 @@ fn lean_base(
     }
     prompt.push_str("做完了就直接回复，不再调工具。");
     if background_task {
+        if let Some(tokens) = compact_at_tokens {
+            prompt.push_str(&format!(
+                "\n上下文到 {} token 会被压缩成摘要，细节会丢；长任务把中间结论记进 komo context working --write。",
+                group_thousands(tokens)
+            ));
+        }
         prompt.push_str("\n\n");
         prompt.push_str(TASK_MODE_BLOCK);
     }
@@ -218,6 +282,19 @@ fn soul_block(bot_dir: &Path, content: Option<&str>) -> Option<String> {
         "SOUL（{}/SOUL.md，你的身份，本会话开始时的内容，之后改过的以文件为准）：\n{content}",
         bot_dir.display()
     ))
+}
+
+/// 150000 → `150,000`。
+fn group_thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (idx, ch) in digits.chars().enumerate() {
+        if idx > 0 && (digits.len() - idx).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
 }
 
 /// `MEMORY.md` 那一段：文件正文原样，开头一句说明它是这个 head 开始时的样子。空白正文不出现。

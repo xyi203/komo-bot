@@ -26,6 +26,8 @@ pub struct DurableCore {
     pub clock: Arc<dyn Clock>,
     /// 数据目录：`durable.db` 在这里，blob 在 `sessions/{uuid}/`。
     pub home: PathBuf,
+    pub(super) fork_files:
+        Mutex<HashMap<ConversationId, Arc<komo_kernel::types::resource::InheritedFiles>>>,
     closed: AtomicBool,
     /// 用户插话的旗子，按 conversation 一面（`bash` 转后台，`docs/monitor.md` §8）。
     interjections: Mutex<HashMap<ConversationId, InterjectSignal>>,
@@ -117,6 +119,7 @@ impl DurableCore {
             clock,
             home: home.to_path_buf(),
             closed: AtomicBool::new(false),
+            fork_files: Mutex::default(),
             interjections: Mutex::new(HashMap::new()),
             faults,
             state: OnceLock::new(),

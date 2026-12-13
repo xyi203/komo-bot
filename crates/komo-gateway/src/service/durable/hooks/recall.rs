@@ -41,6 +41,7 @@ pub(super) async fn entries(
     state: &Arc<GatewayState>,
     resolved: &Resolved,
     request: ContextRequest<'_>,
+    records: &HashMap<EntryId, &EntryRecord>,
 ) -> Vec<EntryDraft> {
     if resolved.is_fork() || resolved.profile.memory != MemoryMode::Shared {
         return Vec::new();
@@ -48,16 +49,12 @@ pub(super) async fn entries(
     let Some(run) = request.run else {
         return Vec::new();
     };
-    let records: HashMap<EntryId, &EntryRecord> = request
-        .entries
-        .iter()
-        .map(|entry| (entry.id, entry))
-        .collect();
-    if recalled(&records, &request, run) || cron_run(state, &records, run).await {
+
+    if recalled(records, &request, run) || cron_run(state, records, run).await {
         return Vec::new();
     }
 
-    let shown = shown_item_uses(&records, &request);
+    let shown = shown_item_uses(records, &request);
     let open: Vec<_> = state
         .items
         .list(None, false)

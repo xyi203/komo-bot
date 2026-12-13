@@ -271,6 +271,7 @@ pub(super) async fn spawn_in_tx(
     record.request_key = Some(key.to_owned());
     tx.put_session(record);
     if let Some(seed) = &seed {
+        super::super::working::inherit(tx, parent, child, seed.at).await?;
         for (call_id, tool, text) in &seed.synth {
             let message = ToolResultMessage {
                 tool_call_id: call_id.clone(),

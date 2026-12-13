@@ -45,6 +45,7 @@ default = []
 test-support = [
     "komo-kernel/test-support",
     "komo-llm/test-support",
+    "komo-runtime/test-support",
     "komo-tools/test-support",
     "komo-store/test-support",
     "dep:tempfile",

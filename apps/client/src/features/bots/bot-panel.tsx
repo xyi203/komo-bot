@@ -15,10 +15,11 @@ import { PanelShell, panelNavClass } from "@/features/process/panel-shell";
 import { automationWhen } from "@/lib/cron-text";
 import { errorText } from "@/lib/errors";
 import { formatRelative, formatTokens, formatUsd } from "@/lib/format";
+import { useNarrow } from "@/lib/hooks";
 import { showToast } from "@/lib/toast";
 import { m } from "@/paraglide/messages.js";
 import { BotAvatar } from "./bot-avatar";
-import { isBotPanelTab, setBotPanelTab, useBotPanel } from "./bot-panel-store";
+import { closeBotPanel, isBotPanelTab, setBotPanelTab, useBotPanel } from "./bot-panel-store";
 import { mailKindLabel, oneLine } from "./mail";
 import { BotMemoryTab, BotSettingsTab } from "./bot-settings-page";
 import { RunRecordsTab } from "./run-records";
@@ -31,7 +32,7 @@ export interface PanelUsage {
 }
 
 const tabClass =
-  "h-8 rounded-full px-3.5 text-label text-muted transition-colors hover:text-text data-[state=active]:bg-surface data-[state=active]:text-text data-[state=active]:shadow-[0_0_0_1px_var(--color-border)]";
+  "h-8 rounded-full px-3.5 narrow:h-11 narrow:px-2 text-label text-muted transition-colors hover:text-text data-[state=active]:bg-surface data-[state=active]:text-text data-[state=active]:shadow-[0_0_0_1px_var(--color-border)]";
 
 /**
  * bot 面板（docs/redesign-product.md §4.3）��对话右侧，默认收起，由顶栏按钮开关；手机上盖满整屏。
@@ -101,8 +102,8 @@ function Block({ title, all, children }: { title: string; all?: ReactNode; child
   );
 }
 
-const allLink = "text-muted no-underline hover:text-text hover:underline hover:underline-offset-3";
-const rowLink = "flex min-w-0 items-center gap-2 rounded-inner px-2 py-1.5 text-label leading-5 text-text no-underline transition-colors hover:bg-hover";
+const allLink = "inline-flex min-h-8 items-center narrow:min-h-11 text-muted no-underline hover:text-text hover:underline hover:underline-offset-3";
+const rowLink = "flex min-w-0 narrow:min-h-11 items-center gap-2 rounded-inner px-2 py-1.5 text-label leading-5 text-text no-underline transition-colors hover:bg-hover";
 const hint = "shrink-0 text-small text-muted";
 
 const LOOK_EVERY: Record<LookAroundFrequency, () => string> = {
@@ -115,6 +116,8 @@ const LOOK_EVERY: Record<LookAroundFrequency, () => string> = {
 
 function Overview({ bot }: { bot: BotRow }) {
   const activity = useBotActivity(bot.id);
+  const narrow = useNarrow();
+  const follow = narrow ? closeBotPanel : undefined;
   const detail = useBot(bot.id).data;
   const matters = useMatterList().data;
   const suggestions = (useSuggestions(bot.id).data?.suggestions ?? []).filter((suggestion) => suggestion.status === "pending");
@@ -140,58 +143,56 @@ function Overview({ bot }: { bot: BotRow }) {
       {needs > 0 && (
         <Block title={m.bot_panel_needs_you()}>
           {data.asks.map((ask) => (
-            <Link key={`${ask.matter}:${ask.question.id}`} to="/bots/$id" params={{ id: bot.id }} className={rowLink}>
+            <Link key={`${ask.matter}:${ask.question.id}`} to="/bots/$id" params={{ id: bot.id }} className={rowLink} onClick={follow}>
               <span className="min-w-0 flex-1 truncate">{ask.title}</span>
               <span className={hint}>{m.activity_answer_in_chat()}</span>
             </Link>
           ))}
           {data.interventions.map((intervention) => (
-            <Link key={intervention.handle} to="/sessions/$sessionId" params={{ sessionId: intervention.session }} className={rowLink}>
+            <Link key={intervention.handle} to="/sessions/$sessionId" params={{ sessionId: intervention.session }} className={rowLink} onClick={follow}>
               <span className="min-w-0 flex-1 truncate">{intervention.question}</span>
               <span className={hint}>{m.activity_answer_in_chat()}</span>
             </Link>
           ))}
           {suggestions.map((suggestion) => (
-            <Link key={suggestion.id} to="/bots/$id" params={{ id: bot.id }} className={rowLink}>
+            <Link key={suggestion.id} to="/bots/$id" params={{ id: bot.id }} className={rowLink} onClick={follow}>
               <span className="min-w-0 flex-1 truncate">{suggestion.title}</span>
               <span className={hint}>{m.bot_panel_suggestion_in_chat()}</span>
             </Link>
           ))}
         </Block>
       )}
-      {(tracked.length > 0 || live.length > 0) && (
-        <Block
-          title={m.bot_panel_doing()}
-          all={
-            <Link to="/goals" className={allLink}>
-              {m.activity_all()}
+      <Block
+        title={m.bot_panel_doing()}
+        all={
+          <Link to="/goals" className={allLink} onClick={follow}>
+            {m.overview_all_items()}
+          </Link>
+        }
+      >
+        {!tracked.length && !live.length && matters && <p className="px-2 text-label text-muted">{m.overview_no_items()}</p>}
+        {live.map((worker) => (
+          <Link key={worker.session} to="/sessions/$sessionId" params={{ sessionId: worker.session }} className={rowLink} onClick={follow}>
+            <WorkerMark tone={workerTone(worker.state, worker.outcome)} ring="shadow-[0_0_0_1.5px_var(--color-surface)]" />
+            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{workerTitle(worker.title, worker.handle)}</span>
+            <span className={hint}>{taskLabel(worker, worker.state === "waiting")}</span>
+          </Link>
+        ))}
+        {tracked.map((item) => {
+          const state = status[item.id];
+          return (
+            <Link key={item.id} to="/goals/$id" params={{ id: item.id }} className={rowLink} onClick={follow}>
+              <span className="min-w-0 flex-1 truncate">{item.title}</span>
+              {state && <Pill tone={displayTone(state)}>{state.no_wake ? m.goal_no_wake() : displayLabel(state.display)}</Pill>}
             </Link>
-          }
-        >
-          {live.map((worker) => (
-            <Link key={worker.session} to="/sessions/$sessionId" params={{ sessionId: worker.session }} className={rowLink}>
-              <WorkerMark tone={workerTone(worker.state, worker.outcome)} ring="shadow-[0_0_0_1.5px_var(--color-surface)]" />
-              <span className="min-w-0 truncate">{workerTitle(worker.title, worker.handle)}</span>
-              <span className="min-w-0 flex-1 shrink-0 font-mono text-small text-faint">#{worker.handle}</span>
-              <span className={hint}>{taskLabel(worker, worker.state === "waiting")}</span>
-            </Link>
-          ))}
-          {tracked.map((item) => {
-            const state = status[item.id];
-            return (
-              <Link key={item.id} to="/goals/$id" params={{ id: item.id }} className={rowLink}>
-                <span className="min-w-0 flex-1 truncate">{item.title}</span>
-                {state && <Pill tone={displayTone(state)}>{state.no_wake ? m.goal_no_wake() : displayLabel(state.display)}</Pill>}
-              </Link>
-            );
-          })}
-        </Block>
-      )}
+          );
+        })}
+      </Block>
       {(own.length > 0 || builtins.length > 0 || detail) && (
         <Block
           title={m.bot_panel_automations()}
           all={
-            <Link to="/automations" className={allLink}>
+            <Link to="/automations" className={allLink} onClick={follow}>
               {m.activity_all()}
             </Link>
           }
@@ -199,7 +200,7 @@ function Overview({ bot }: { bot: BotRow }) {
           {own.map((automation) => (
             <AutomationRow key={automation.id} automation={automation} title={automation.title} sub={automationWhen(automation)} />
           ))}
-          {detail && <BuiltinRow detail={detail} builtins={builtins} />}
+          {detail && <BuiltinRows detail={detail} builtins={builtins} />}
         </Block>
       )}
       {tidied && (
@@ -257,22 +258,26 @@ function RecentMail({ bot }: { bot: BotRow }) {
   );
 }
 
-/** 内置的主动看看与整理合成一行：各自开没开、多久一次，下次是两者里最近的；「现在看」跑一次主动看看。 */
-function BuiltinRow({ detail, builtins }: { detail: BotDetail; builtins: AutomationSummary[] }) {
-  const look = detail.look_around_enabled ? LOOK_EVERY[detail.look_around_every]() : m.bot_panel_look_off();
-  const tidy = detail.tidy_up ? m.bot_panel_tidy_on() : m.bot_panel_tidy_off();
-  const next = builtins
-    .map((automation) => automation.next)
-    .filter((value): value is string => !!value)
-    .sort()[0];
-  const lookAround = builtins.find((automation) => automation.id.startsWith("look-around:"));
+function BuiltinRows({ detail, builtins }: { detail: BotDetail; builtins: AutomationSummary[] }) {
+  const look = builtins.find((item) => item.id.startsWith("look-around:"));
+  const tidy = builtins.find((item) => item.id.startsWith("tidy-up:"));
+  const frequency = look ? automationWhen(look) : LOOK_EVERY[detail.look_around_every]();
+  const lookNext = look?.next ? m.bot_panel_next({ when: formatWhen(look.next) }) : "";
+  const tidyNext = tidy?.next ? m.au_earliest({ when: formatWhen(tidy.next) }) : "";
   return (
-    <AutomationRow
-      automation={detail.look_around_enabled ? lookAround : undefined}
-      title={m.bot_panel_builtin()}
-      sub={[look, tidy, next ? m.bot_panel_next({ when: formatWhen(next) }) : null].filter(Boolean).join(" · ")}
-      runLabel={m.activity_look_now()}
-    />
+    <>
+      <AutomationRow
+        automation={detail.look_around_enabled ? look : undefined}
+        title={m.bots_look_around()}
+        sub={detail.look_around_enabled ? [frequency, lookNext].filter(Boolean).join(" · ") : m.cron_paused()}
+        runLabel={m.activity_look_now()}
+      />
+      <AutomationRow
+        automation={detail.tidy_up ? tidy : undefined}
+        title={m.au_tidy()}
+        sub={detail.tidy_up ? [m.automation_tidy_schedule(), tidyNext].filter(Boolean).join(" · ") : m.cron_paused()}
+      />
+    </>
   );
 }
 
@@ -302,7 +307,7 @@ function AutomationRow({ automation, title, sub, runLabel }: { automation?: Auto
         <span className="block text-small leading-4.5 text-muted">{sub}</span>
       </span>
       {automation && automation.kind !== "once" && (
-        <Button size="sm" disabled={busy} onClick={() => void run()}>
+        <Button size="sm" className="narrow:h-11" disabled={busy} onClick={() => void run()}>
           {runLabel ?? m.activity_run_now()}
         </Button>
       )}
@@ -443,11 +448,12 @@ function UsageDays({ days }: { days: { date: string; totals: UsageTotals }[] }) 
 
 /** 最耗的会话与 worker：按输入 token 排，点进会话。 */
 function UsageSessions({ sessions }: { sessions: UsageSession[] }) {
+  const follow = useNarrow() ? closeBotPanel : undefined;
   return (
     <div className="mt-3">
       <h4 className="m-0 mb-1 text-small font-normal text-faint">{m.bot_usage_top_sessions()}</h4>
       {sessions.map((row) => (
-        <Link key={row.session} to="/sessions/$sessionId" params={{ sessionId: row.session }} className={rowLink}>
+        <Link key={row.session} to="/sessions/$sessionId" params={{ sessionId: row.session }} className={rowLink} onClick={follow}>
           {row.kind === "task" ? <WorkerMark ring="" /> : row.kind === "cron" ? null : <ChatMark ring="" />}
           <span className="shrink-0 text-small text-muted">{(KIND_LABEL[row.kind] ?? m.bot_usage_kind_normal)()}</span>
           <span className="min-w-0 flex-1 truncate">{row.kind === "task" ? workerTitle(row.title, undefined) : row.title || row.session.slice(0, 8)}</span>

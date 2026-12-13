@@ -29,6 +29,7 @@ export const EVENT_TAIL = 300;
 /** 正文的尾部一页（`?last=`）：最新的若干条，一轮不切开；给了 `before` 就是它之前的。回的页带 `older`。 */
 export const fetchEventTail = (session: string, before?: number, signal?: AbortSignal) =>
   get<EventPage>(`/v1/sessions/${enc(session)}/events`, { last: EVENT_TAIL, before, lean: true }, signal);
+export const fetchSessionSummary = (session: string) => get<SessionSummary>(`/v1/sessions/${enc(session)}`);
 export const fetchTree = (session: string) => get<SessionTree>(`/v1/sessions/${enc(session)}/tree`);
 export const fetchSessionChanges = (session: string) => get<SessionChanges>(`/v1/sessions/${enc(session)}/changes`);
 export const fetchRunChanges = (run: string) => get<RunChanges>(`/v1/runs/${enc(run)}/changes`);

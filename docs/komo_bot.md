@@ -86,6 +86,8 @@ Gateway 持有模型连接、数据库与提交线、工具环境和运行状态
 | `komo logout`                                | 吊销服务端的设备令牌（尽力而为）并删掉 `remote.json`，命令回到连本机 |
 | `komo session list [--all] [--limit N] [--cursor C]` | 查看会话列表和状态（最新创建的在前）；`--all` 才列出已逻辑删除的会话（§8.10）。一页 50 条，还有更多时末尾印出接着列的 `--cursor`；`--limit 0` 一次列完 |
 | `komo session search 关键词 [--limit N]`         | 跨会话找回：在会话标题与正文里找，给会话、片段与能接着查的 ID（§8.11「跨会话找回」） |
+| `komo context show / drop / replace` | 在 Run 里查看、精简当前上下文（§6） |
+| `komo context working [--write\|--clear]` | 在 Run 里读取当前分支的工作记忆，`--write` 从 stdin 全量覆盖，`--clear` 清空（§6） |
 | `komo monitor list [--all]`                   | 监听清单（`monitor` 挂的与转后台的 bash）：短号、已跑多久、距截止、标题、挂它的会话、脚本；只读（`docs/monitor.md`） |
 | `komo monitor stop HANDLE`                    | 操作者停一个监听（`POST /v1/monitors/{handle}/stop`），结束消息交回挂它的会话（`docs/monitor.md` §2） |
 | `komo worker stop ID`（旧名 `komo task stop`） | 停下一个后台 worker（短号或会话 id，`POST /v1/tasks/{id}/stop` → `DurableCore::stop_task`）：撤回排队输入、停名下监听、取消当前一轮、取消名下待触发的 automation。在 Run 里（带 `KOMO_SESSION`）命令行先核对目标：调用方自己所在的会话、对话、定时会话都不停，报「#xx 就是你现在所在的会话 / 是对话 / 是定时会话，不是 worker」；终端里照旧什么都能停（2026-12-10） |
@@ -436,6 +438,19 @@ komo.generation（一轮）
 
 **衰减并入窗口保护。** 工具结果换短视图（§8.3）是对前缀的改写，只在窗口保护成立时与压缩一起判（`compaction::plan`）：先换短视图；没有可换的，或换完仍贴着窗口，就直接压缩——否则下一次请求又触发，每次只省一点却整段重写前缀。其余时候（包括缓存冷了）前缀只追加，不改写。**资格**（`projection::decay_eligible`）：成功、full 超过 `[execution] decay_threshold_bytes`、短视图至少省 1 KiB、且已完整给过 `decay_full_sends` 次（= 它之后的 assistant 消息数）；失败与结果不明的结果**从不衰减**——那是模型要对着改的正文。换的时候一次换一批，提交**一条 `komo.decay` write entry**：只带 `edits`（每个目标 = `replace` 成"原结果 + 正文换成 `data.decayed`、图片块留着"的消息）与 `data { decayed: [entry id], debt, decision }`，和 `komo.system` 同一次提交追加，所以 `cutoff` 之后的请求就带短视图；这一轮的 `revised_from`（第一条被换的结果在请求里的下标，Anthropic 要在被改消息前补一个缓存断点）写进 `request` 的 checkpoint，重启后重发带同一个值。回放按 edits 选视图，决定是记下来的、不是重算的：刚跑完与回放逐字节相同。**改写代价按后端算**：Anthropic Messages 有显式断点，代价 = 从最早被改那条消息到末尾；Responses / Chat Completions / 代理是自动前缀缓存，按全部消息算。估高只会少换，符合缓存优先。
 
+**当前任务的工作记忆。** 长任务在切换步骤、暂停或交接前，用 `komo context working --write` 保存一份短笔记。先用 `komo context show` 找到成功工具结果的编号。以下示例假设 #42 的原文含有 `3 passed`。
+
+```sh
+komo context working --write <<'JSON'
+{"goal":"修复导入","constraints":["保留旧格式"],"facts":[{"entry":42,"quote":"3 passed"}],"decisions":["复用解析器"],"todo":["检查空文件"],"next":"运行集成测试"}
+JSON
+komo context working
+```
+
+仅 `goal` 必填。规范化后的 JSON 最多 4096 字节，`facts` 最多 16 条。每条新引用须逐字匹配当前 conversation 的成功工具结果 entry（原始 `model`，不取衰减或编辑后的版本）。核对范围限于引文出处，工具结果的内容仍可能不可信。模型自述、决策、待办不充当验证证据。工作记忆只保留当前任务的快照，同一对话换任务时用 `komo context working --clear` 或全量覆盖，`/new` 落地时清空。这里不做长期记忆提取，也不额外请求模型。
+
+`GET /v1/sessions/{id}/context/working` 返回快照或 `null`。`POST` 同路径收 `{caller, op:"write", memory}` 或 `{caller, op:"clear"}`，校验调用方会话和当前 Run。一次提交追加 `komo.working` entry 并更新 conversation 级同名 document，重复写入相同状态无副作用。下一次 `prepare` 将快照并进 `komo.note`，同一版本仍可见就复用，压缩或编辑移走后再补。暂停后按原 checkpoint 恢复，已发出的请求仍遵守原 cutoff。普通 worker 从空白开始，`--fork` 继承切点的独立快照。worker 交回时在结果中标注其笔记，父会话的工作记忆保持原样。
+
 **模型自管上下文：`komo context show / drop / replace`（lean 阶段 2，`docs/lean.md` §4.7）。** 平时由模型自己精简上下文，衰减与阈值压缩退为兜底。`show` 列出当前上下文的可见条目：`#编号 类型 token 一行摘要`（编号 = entry ID，登记与采用之间不会错位；工具结果写工具名与调用的 `description`；受保护的行标"（受保护）"）。`drop A-B` 删掉范围，`replace A-B < 摘要` 用一段摘要替换（摘要是一条普通 user 消息，之后压缩时当内容收进摘要）。
 命令**只登记**：会话级 document `komo.context_edits`（`{ next, pending: [{ id, op, from, to, summary?, at }] }`）；下一圈 `prepare` 把登记按次序对着当前上下文过一遍，合法的转成一条 `komo.context-edit` write entry——只带 `edits`（`Omit` / `Replace`），与这一圈的 checkpoint 同一次提交追加，登记同一次提交里清掉（只清处理过的号），所以重启后既不丢也不采用两次；这一圈不判压缩（估价还是编辑之前的）。
 校验（`komo-kernel/src/durable/context_edit.rs`，登记时先查一遍好当场 400，采用时再查）：范围两端必须是现有条目；tool 调用与结果必须成对处理（范围里有一边、另一边不在就拒）；不能动系统提示（不是条目）、首条输入（或压缩后的摘要）、最近 2 轮（一轮 = 一条 assistant 回复加它的工具结果；不足两轮时整个上下文都算最近）；`replace` 要有摘要。不合法的不采用，原因写进这一圈的 `[komo]` 附注（与"已删除 #12-#30，约省 N token"同一条 `komo.note`）。**不用 `head`**：编辑只改条目的视图；挪 `head` 会把首条输入与系统基线一起切掉、系统段还要重写基线。
@@ -502,7 +517,11 @@ project_files = false              # 省略 = true
 
 ### 6.2 按名字解析，已开始的请求才冻结
 
-新存储没有"受理时冻结一份 `RunSnapshot`"。每个决定点按**当前配置**重新解析（pi-durable 的 "names resolved at each use"）：`komo.agent` document 与 `komo.task`（任务会话）只存 Agent / 模型 / effort 的**名字**，生成任务的 `prepare` 每次问 `AgentHooks::setup` 解析 Agent、指令、能力面、投影预算、模型，工具任务的 `call` 问 `AgentHooks::tools`。**已经开始的 `request` 阶段**用 checkpoint 里冻结的模型、effort、预算与 `cutoff`（重启 / 重发逐字节相同）；退避重发走 `prepare` 会重新解析，所以配置变化从下一次尝试起生效，`[execution] model_result_bytes` 与 `decay_*` 的变化只影响之后落的结果（旧结果按当时存下的视图）。
+新存储没有"受理时冻结一份 `RunSnapshot`"。每个决定点按**当前配置**重新解析（pi-durable 的 "names resolved at each use"）：`komo.agent` document 与 `komo.task`（任务会话）只存 Agent / 模型 / effort 的**名字**，生成任务的 `prepare` 每次问 `AgentHooks::prepare` 解析 Agent、指令、能力面、投影预算、模型，工具任务的 `call` 问 `AgentHooks::tools`。**已经开始的 `request` 阶段**用 checkpoint 里冻结的模型、effort、预算与 `cutoff`（重启 / 重发逐字节相同）；退避重发走 `prepare` 会重新解析，所以配置变化从下一次尝试起生效，`[execution] model_result_bytes` 与 `decay_*` 的变化只影响之后落的结果（旧结果按当时存下的视图）。
+
+**生成和恢复分开解析。** 同一次 `prepare` 共享配置快照、记录索引、工具目录和记忆投影，调试日志记录耗时及消息、系统段、工具数量。工具执行与冻结请求的图片读回不解析模型别名，纯文本重放跳过图片解析。新开的独立后台任务可以指定自己的模型，只有沿用父模型的生成才依赖父别名。
+
+**工具能力变化。** 模型直接调用的入口只有 `codemode`，脚本内部再按本次能力面分发。没有该入口时不声明工具，读、改、执行权限不完整时缩减工具说明。权限变化时同步修正基础提示和服务清单，执行仍须核对当下权限。连续六次相同调用且结果没有变化时，追加提醒。脚本比较忽略说明文字和耗时，保留代码、超时和嵌套结果差异，连续同类错误也能触发提醒。
 
 **一个 head 内整套系统段钉住**（lean 阶段 2；此前只钉 `project` / `skills` / `memory`）：系统段（`instructions` / `base` / `project`，`komo.system` entry 里按 key 一段一段存；升级前的会话还可能钉着 `skills` / `memory`）一旦展示过，**所有段都用已展示的那份**——Profile 身份指令、工作目录、规范文件、skills 目录的变化——到下一个 head 标记（`/new`、压缩）才重算；认得的段原样沿用，升级前的 `memory` 段由补丁去掉。不然一个 skill 的增删、规范文件的改动、记忆条目的变化会让前缀缓存从系统提示起整段作废；规范文件变了，由 `submit` 把 `project_update_block` 补在下一条输入正文后面——比的是模型最近看到的那一版（这个 head 之后补过的最近一块，没补过才比钉住的 `project` 段），同一版只补一次；补的那段只给模型，输入 entry 的 `data.projectUpdateAt` 记下原话长度，消息面与记忆抽取只读原话，客户端只提一行。fork 任务的系统段取父那份（`replay_sections`），模型与 effort 沿用父。随 Run 变化的提示（记忆召回块 §9.4、渠道篇幅附注 §11.2）不进系统段，按 Run 追加在输入之后。`SKILL.md` 的增删改、`disable` 名单、配置重载都从下一个 head 起生效。
 
@@ -614,6 +633,8 @@ project_files = false              # 省略 = true
 2. 收尾：同步文件 → 原子改名 → 同步目录 → **再**提交引用它的结果 entry。blob 先于引用，所以"引用指向不存在的文件"只可能来自人为删除。
 3. blob 写完后不再改；解析引用时基准是 Session 目录、禁止越出（不依赖进程工作目录）。
 4. 因中断只留下的 `.partial` 可以用于诊断，不能当作完成结果：重启后那次调用的中断结果接管它（末尾一段进正文，完整的那份随结果发布成那次尝试的 stdout / stderr，§8.6）。
+
+**后台任务的只读引用。** `worker start --fork` 按分叉点的有效上下文取结构化图片、工具输出、标准流、产物和脚本子调用结果引用。当前会话文件优先，缺失时才按相对路径精确回读，不把父目录加入工作根。带哈希的引用在读回时校验。正文里写出的 URI 不产生授权，独立任务不继承。仍有其他 Session 的分支引用父历史时，清除父会话返回 409 并列出分支。网页复制会话的语义仍见 §8.11。
 
 **模型视图只有一处投影**（`komo-kernel/src/projection.rs`），**收尾时算一次、存进结果 entry 的 `model`**：full 视图放得下（`30 * 1024` 字节且 2000 行以内）就给全文，逐字不变；放不下时**每个工具都一样**给头 12 KiB + 尾 12 KiB 的整行（预算小于 30 KiB 时按比例缩小；头尾各再受 1000 行约束；单行超长时退到 UTF-8 边界），中间一行写明省了多少行 / 多少字节、原文多大、超了哪条上限、剩下的怎么看（`sed -n` 按行读或 `rg`）——裁剪必须写在正文里，模型才不会把摘录当成全部；尾部通常是结论、报错与退出状态，只留开头会丢掉它们（lean 阶段 2，`docs/lean.md` §4.4）。30 KiB 也是**上限**：`[execution] model_result_bytes` 只能往小调，写得更大按 30 KiB 算、`config check` 报警告。理由是模型后端：magpie 把工具结果当 MCP 结果交给 Claude Code，超过 `MAX_MCP_OUTPUT_TOKENS`（默认 25000 token）就把整条结果换成一句报错、全文另存，komo 账上记的与模型看到的不再是同一份（2026-10-26 实测 50,083 / 50,836 字符的两次被换，47,609 字符的通过）；压在 30 KiB 以内，裁剪就只发生在 komo 这里。`read` 的默认读取量随之收在投影之内（28 KiB / 1999 行，抬头占一行），截断在 `read` 自己按整行发生并报未读范围，照着引用读回来的不会又是一份预览。"刚跑完"与"重启后回放"逐字节相同，因为存下的就是那份——这条性质由"同一函数算两次"改成了"只算一次"。超限视图总给出完整输出的**绝对路径**：`<Session 目录>/tool-output/<run>/<call>/<attempt>/output.json`，流另有 `stdout.txt` 与 `stderr.txt`；脚本里的 shell 直接 `sed -n` / `rg`（bwrap 下数据目录只读挂载可读）。路径取自结果 entry 里落盘事实（相对 Session 目录）拼上 Session 目录，所以刚跑完与回放逐字节相同；事实里没有 Session 目录时（测试替身、嵌套调用的旧路径）退回 `artifact://<conversation>/<task>/<attempt>/result` 入口（§4.7），它们映射到同一份只读的 `tool-output/` 原件。产物同样印绝对路径。只对新 entry 生效：投影在收尾时算一次，老 entry 重放不变。`[execution] model_result_bytes` 改了只影响之后的结果，旧结果按当时存下的视图。codemode 的 1 MiB 聚合保护属于执行保护，不是模型投影预算。
 
@@ -1482,6 +1503,8 @@ load average 11–40，绝对数只能看相对。拆分前用 `git archive 1f36
 - 增量 dev `cargo build --timings` **29.92s**（`komo-tools` 3.03s，报告 `cargo-timing-20261124T104535881Z-ce4345f6994bcbbc.html`）。全量 `cargo test --workspace --no-fail-fast` **2205 通过 / 0 失败 / 11 忽略**（`komo-kernel --features ts` 398 通过）。
 
 **2026-11-30 Gateway 共享服务提取**：本机 macOS 执行 `cargo build --locked --offline --timings` 成功，Cargo 报 **2m 16s**（复用依赖缓存，同一 target 的 workspace 测试也在执行）。报告位于 `target/cargo-timings/cargo-timing-20261130T122610706Z-14e82b29dd00db58.html`。
+
+**2026-12-13 生成恢复和工作记忆。** 本机 macOS 复用依赖缓存，`cargo build --locked --timings` 耗时 37.92 秒。报告在 `target/cargo-timings/cargo-timing-20261212T235630780Z-fb1376ab185a3c22.html`。
 
 ### 13.5 trait 边界
 

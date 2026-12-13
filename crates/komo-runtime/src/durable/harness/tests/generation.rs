@@ -1152,3 +1152,45 @@ async fn multiple_notes_in_one_turn_merge_into_a_single_komo_note() {
     ));
     engine.close().await.unwrap();
 }
+
+#[tokio::test(start_paused = true)]
+async fn codemode_streak_ignores_description() {
+    for (variable, expected) in [(false, true), (true, true)] {
+        let world = World::new();
+        for n in 0..6 {
+            let description = if variable {
+                format!("check {n}")
+            } else {
+                "check".to_string()
+            };
+            world.script.calls(&[(
+                &format!("c{n}"),
+                "codemode",
+                json!({"code":"return await read('a')","description":description}),
+            )]);
+        }
+        world.script.reply("ok");
+        let engine = world.open().await;
+        let id = world.submit(&engine, "hi").await;
+        let _ = world.harness.wait(&engine, id).await.unwrap();
+        let req = world.script.requests();
+        assert_eq!(req.len(), 7);
+        assert_eq!(last_user_text(&req[6]).contains("完全相同的参数"), expected);
+        engine.close().await.unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn frozen_request_does_not_ask_for_a_current_tool_model() {
+    let world = World::new();
+    world.script.reply("ok");
+    world
+        .hooks
+        .fail_tools_once(HookError::NoModel("gone".into()));
+    let engine = world.open().await;
+    let id = world.submit(&engine, "hi").await;
+    let settled = world.harness.wait(&engine, id).await.unwrap();
+    assert!(matches!(input_state(&settled), InputState::Done { .. }));
+    assert_eq!(world.script.request_count(), 1);
+    engine.close().await.unwrap();
+}

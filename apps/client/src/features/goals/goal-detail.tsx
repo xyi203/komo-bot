@@ -73,7 +73,7 @@ export function GoalDetailPage({ id }: { id: string }) {
   const query = useMatter(id);
   const gone = query.isError && isApiError(query.error) && query.error.code === "not_found";
   return (
-    <Page title={m.nav_goals()} bare>
+    <Page title={query.data?.matter.title || m.nav_goals()} bare>
       <article className="max-w-160">
         <Back />
         {query.data ? (
@@ -111,6 +111,11 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
   const monitors = overview?.monitors ?? [];
   const activity = overview?.activity ?? [];
   const notes = overview?.notes ?? [];
+  const latest = activity.filter(({ task }) => task.source === "dispatched")
+    .sort((a, b) => Date.parse(b.task.ended_at ?? b.task.started_at) - Date.parse(a.task.ended_at ?? a.task.started_at))[0]?.task;
+  const review = tracked && !ongoing && !status?.question && latest?.outcome === "done" && latest.ended_at
+    && Date.parse(latest.ended_at) >= Date.parse(matter.updated_at)
+    && !activity.some(({ task }) => task.state === "running" || task.state === "waiting");
 
   const refresh = () => Promise.all([queryClient.invalidateQueries({ queryKey: keys.matters }), queryClient.invalidateQueries({ queryKey: keys.bots })]);
 
@@ -198,7 +203,7 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
       <h1 className="mt-3 text-page-title font-semibold tracking-tight [overflow-wrap:anywhere]">{matter.title}</h1>
       <p className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-label text-muted">
         <Pill tone={status ? displayTone(status) : matter.state === "waiting" ? "wait" : tracked ? undefined : "off"}>
-          {status ? displayLabel(status.display) : tracked ? m.goal_tracking() : statusLabel(matter.state)}
+          {m.activity_item_status({ status: status ? displayLabel(status.display) : tracked ? m.goal_tracking() : statusLabel(matter.state) })}
         </Pill>
         {status?.no_wake && <Pill tone="bad">{m.goal_no_wake()}</Pill>}
         {ongoing && m.goal_ongoing()}
@@ -223,7 +228,12 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
       )}
 
       <Kv rows={kv} />
-      {status?.no_wake && (
+      {review && latest ? (
+        <Notice>
+          <p>{m.activity_review()}</p>
+          <Link to="/sessions/$sessionId" params={{ sessionId: latest.session }} className={linkClass}>{m.activity_review_link()}</Link>
+        </Notice>
+      ) : status?.no_wake && (
         <Notice>
           <p>{m.goal_no_wake_hint()}</p>
         </Notice>
@@ -566,7 +576,7 @@ function ActivityRow({ item }: { item: MatterActivity }) {
           </>
         }
         end={<span className="tabular-nums">{formatWhen(task.started_at)}</span>}
-        desc={taskLabel(task, waiting !== undefined)}
+        desc={task.source === "dispatched" ? m.activity_task_status({ status: taskLabel(task, waiting !== undefined) }) : taskLabel(task, waiting !== undefined)}
       />
     </Link>
   );

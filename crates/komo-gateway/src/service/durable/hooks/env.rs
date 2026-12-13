@@ -11,7 +11,7 @@ use komo_kernel::protocol::config::ConfigSnapshot;
 use komo_kernel::traits::ToolOutputStore;
 use komo_kernel::types::ids::SessionId;
 use komo_kernel::types::plan::PlanSource;
-use komo_kernel::types::resource::ResourceMounts;
+use komo_kernel::types::resource::{InheritedFiles, ResourceMounts, ResourceUri, output_file_path};
 use komo_kernel::types::tool::WorkspaceRoot;
 use komo_llm::{ImageLoadError, ImageRef, ImageResolver};
 use komo_runtime::durable::harness::{ScriptLimits, ToolEnv};
@@ -81,6 +81,7 @@ pub(super) fn run_roots(
 
 /// 图片引用 `{mime, path, hash}` 的 `path` 相对 Session 目录（§3.5）：读 `sessions/{uuid}/<path>`。
 struct SessionImages {
+    inherited: Arc<InheritedFiles>,
     paths: SessionPaths,
 }
 
@@ -94,6 +95,18 @@ impl ImageResolver for SessionImages {
             .paths
             .resolve(&image.path)
             .map_err(|error| fail(error.to_string()))?;
+        if !path.exists()
+            && let Some((source, Some(hash))) =
+                self.inherited.get(std::path::Path::new(&image.path))
+        {
+            if image.hash.is_empty()
+                || hash != &image.hash
+                || source.canonicalize().ok().as_ref() != Some(source)
+            {
+                return Err(fail("父会话图片引用已失效".into()));
+            }
+            return std::fs::read(source).map_err(|error| fail(error.to_string()));
+        }
         std::fs::read(path).map_err(|error| fail(error.to_string()))
     }
 }
@@ -103,6 +116,7 @@ pub(crate) fn build(
     config: &ConfigSnapshot,
     resolved: &Resolved,
     outputs: Arc<dyn ToolOutputStore>,
+    tools: super::tools::Resources,
 ) -> ToolEnv {
     let session: &SessionId = &resolved.session;
     let sessions_dir = &config.paths.sessions_dir;
@@ -127,13 +141,14 @@ pub(crate) fn build(
     // 资源入口的挂载点：`artifact://` 的会话根来自这个 Session，`skill://` 是 skill 根，`tool://` 是这次的能力面。
     let session_paths = SessionPaths::new(sessions_dir, session);
     let mounts = ResourceMounts {
+        inherited: Default::default(),
         session_root: Some(paths::real_root(session_paths.root())),
         skill_dirs: skill_dirs
             .iter()
             .filter(|dir| dir.is_dir())
             .map(|dir| paths::real_root(dir))
             .collect(),
-        tools: Arc::new(super::tools::tool_resources(state, resolved)),
+        tools,
     };
     drop(skills);
 
@@ -163,6 +178,7 @@ pub(crate) fn build(
         outputs,
         images: Some(Arc::new(SessionImages {
             paths: session_paths,
+            inherited: Default::default(),
         })),
         sandbox,
         look_around,
@@ -175,4 +191,124 @@ pub(crate) fn build(
             worker: resolved.is_task(),
         },
     }
+}
+
+pub(super) async fn inherit(
+    state: &GatewayState,
+    resolved: &Resolved,
+    env: &mut ToolEnv,
+) -> Result<(), komo_runtime::durable::harness::HookError> {
+    use komo_kernel::durable::{Content, ContentBlock, Message};
+    use komo_runtime::durable::harness::HookError;
+    let Some(parent) = resolved.parent.as_deref().filter(|_| resolved.is_fork()) else {
+        return Ok(());
+    };
+    let Some(root) = env.mounts.session_root.as_ref() else {
+        return Ok(());
+    };
+    let core = &state.durable;
+    let cached = core
+        .fork_files
+        .lock()
+        .unwrap()
+        .get(&resolved.conversation)
+        .cloned();
+    let inherited = if let Some(files) = cached {
+        files
+    } else {
+        let fork = core
+            .storage
+            .conversation(resolved.conversation)
+            .await
+            .map_err(|e| HookError::Failed(e.to_string()))?
+            .and_then(|c| c.parent)
+            .filter(|p| p.conversation == parent.conversation)
+            .ok_or_else(|| HookError::Failed("找不到后台任务的分叉点".into()))?;
+        let (entries, view) = core
+            .engine
+            .context_range(fork.conversation, fork.at)
+            .await
+            .map_err(|e| HookError::Failed(e.to_string()))?;
+        let paths = SessionPaths::new(
+            root.parent()
+                .ok_or_else(|| HookError::Failed("无效的会话目录".into()))?,
+            &parent.session,
+        );
+        let mut files = InheritedFiles::new();
+        let mut grant = |relative: &str, hash: Option<String>| {
+            if let Ok(path) = paths.resolve(relative) {
+                files.entry(relative.into()).or_insert((path, hash));
+            }
+        };
+        for (id, messages) in view.entries.iter().zip(&view.contributions) {
+            for message in messages {
+                let blocks = match message {
+                    Message::User(user) => match &user.content {
+                        Content::Blocks(blocks) => blocks,
+                        _ => continue,
+                    },
+                    Message::ToolResult(result) => &result.content,
+                    _ => continue,
+                };
+                for block in blocks {
+                    if let ContentBlock::Image { extra } = block
+                        && let Some(image) = ImageRef::from_extra(extra)
+                        && !image.hash.is_empty()
+                    {
+                        grant(&image.path, Some(image.hash));
+                    }
+                }
+            }
+            if !messages.iter().any(|m| matches!(m, Message::ToolResult(_))) {
+                continue;
+            }
+            let Ok(index) = entries.binary_search_by_key(id, |entry| entry.id) else {
+                continue;
+            };
+            let Some(data) = entries[index]
+                .data
+                .as_ref()
+                .filter(|_| entries[index].kind == "komo.tool-result")
+            else {
+                continue;
+            };
+            for value in ["output", "stdout", "stderr"]
+                .iter()
+                .filter_map(|k| data.get(*k))
+                .chain(data["artifacts"].as_array().into_iter().flatten())
+            {
+                if let Ok(file) =
+                    serde_json::from_value::<komo_kernel::types::refs::ContentRef>(value.clone())
+                {
+                    grant(&file.path, Some(file.hash.to_string()));
+                }
+            }
+            for uri in data["nestedOutputs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str())
+            {
+                if let Ok(uri) = ResourceUri::parse(uri)
+                    && let Some(relative) = output_file_path(std::path::Path::new(""), &uri)
+                    && let Some(path) = relative.to_str()
+                {
+                    grant(path, None);
+                }
+            }
+        }
+        let files = Arc::new(files);
+        let mut cache = core.fork_files.lock().unwrap();
+        if cache.len() >= 64 {
+            cache.clear();
+        }
+        cache.insert(resolved.conversation, files.clone());
+        files
+    };
+    env.mounts.inherited = inherited.clone();
+    env.images = Some(Arc::new(SessionImages {
+        paths: SessionPaths::at(root),
+        inherited,
+    }));
+    Ok(())
 }

@@ -11,6 +11,16 @@
 pub mod driver_stream;
 pub mod harness;
 
+pub(crate) fn scripted_stream(stream: &dyn komo_llm::ModelStream) -> bool {
+    use std::any::TypeId;
+    [
+        TypeId::of::<harness::FakeLlm>(),
+        TypeId::of::<driver_stream::DriverStream>(),
+        TypeId::of::<driver_stream::RecordingStream>(),
+    ]
+    .contains(&stream.type_id())
+}
+
 use std::path::Path;
 #[cfg(test)]
 use std::sync::Arc;

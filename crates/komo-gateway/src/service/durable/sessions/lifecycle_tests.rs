@@ -391,3 +391,45 @@ async fn ids_after_a_purge_and_restart_are_never_reused() {
     let next = core(&second).storage.mint_id().await.unwrap();
     assert!(next > seen, "{next} 不该复用已发出的 {seen}");
 }
+
+#[tokio::test]
+async fn parent_purge_waits_for_cross_session_forks() {
+    use komo_runtime::durable::{ConversationOwnership, EntryDraft};
+    let gateway = GatewayBuilder::new(&config_toml(""))
+        .fake_llm(FakeLlm::finisher("好"))
+        .start()
+        .await;
+    let parent = open_session(&gateway).await;
+    let child = open_session(&gateway).await;
+    let core = core(&gateway);
+    let branch = core.session(&parent).await.unwrap().current_branch;
+    let target = child.clone();
+    core.engine
+        .commit(move |tx| {
+            Box::pin(async move {
+                let at = tx.append_entry(branch, EntryDraft::new("test")).await?.id;
+                tx.fork_conversation_in(branch, at, &target, ConversationOwnership::Ownerless)
+                    .await?;
+                Ok(())
+            })
+        })
+        .await
+        .unwrap();
+    for id in [&parent, &child] {
+        let (code, body) = gateway
+            .post_json(&format!("/v1/sessions/{id}/delete"), json!({}))
+            .await;
+        assert_eq!(code, 200, "{body}");
+    }
+    let (code, body) = gateway
+        .post_json(&format!("/v1/sessions/{parent}/purge"), json!({}))
+        .await;
+    assert_eq!(code, 409, "{body}");
+    assert!(body.to_string().contains(&child), "{body}");
+    for id in [&child, &parent] {
+        let (code, body) = gateway
+            .post_json(&format!("/v1/sessions/{id}/purge"), json!({}))
+            .await;
+        assert_eq!(code, 200, "{body}");
+    }
+}

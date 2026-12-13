@@ -456,8 +456,9 @@ async fn report(
         }
         _ => String::new(),
     };
+    let working = super::super::working::handoff(tx, conversation).await?;
     let input = format!(
-        "[后台任务 #{handle}「{title}」{headline}{facts}]\n\n{text}\n\n{verdict}\
+        "[后台任务 #{handle}「{title}」{headline}{facts}]\n\n{text}\n\n{verdict}{working}\
          （这是后台任务交回的结果，不是用户发来的消息；用户看不到上面这段，请把结论转告用户。）",
         handle = short_handle(conversation.get()),
         title = doc.title,

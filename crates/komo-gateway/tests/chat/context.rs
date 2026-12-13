@@ -115,3 +115,34 @@ async fn context_show_lists_entries_and_edits_are_validated_before_they_are_regi
     assert_eq!(code, 404);
     gw.stop().await;
 }
+
+#[tokio::test]
+async fn working_memory_accepts_only_the_current_run_and_stays_in_its_session() {
+    let home = Home::with_config(&config_toml(""));
+    std::fs::create_dir_all(home.workspace()).unwrap();
+    let gate = home.workspace().join("release");
+    let command = format!(
+        "for i in {{1..100}}; do test -e '{}' && break; sleep 0.05; done",
+        gate.display()
+    );
+    let llm = FakeLlm::new(vec![vec![
+        call_round(1, "pc-gate", "bash", json!({"command": command})),
+        text_round(2, "ok"),
+    ]]);
+    let gw = home.start(llm).await;
+    let session = gw.open_session().await;
+    let other = gw.open_session().await;
+    let path = format!("/v1/sessions/{session}/context/working");
+    let other_path = format!("/v1/sessions/{other}/context/working");
+    let run = gw.submit(&session, "work-1", "start").await.run;
+    let body = json!({"caller":{"session":session,"run":run},"op":"write","memory":{"goal":"task-A","next":"verify"}});
+    let (code, text) = gw.post(&path, body.clone()).await;
+    std::fs::write(gate, "").unwrap();
+    assert_eq!(code, 200, "{text}");
+    gw.wait_terminal(&run).await;
+    assert_eq!(gw.get_json(&path).await.1["goal"], "task-A");
+    assert_eq!(gw.get_json(&other_path).await, (200, Value::Null));
+    assert_eq!(gw.post(&other_path, body.clone()).await.0, 400);
+    assert_eq!(gw.post(&path, body).await.0, 400);
+    gw.stop().await;
+}

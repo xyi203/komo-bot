@@ -221,7 +221,7 @@ pub async fn run_command(
         .map_err(|error| SessionError::Internal(error.to_string()))?;
 
     let catalog = state.tool_executor.tool_names();
-    let surface = tools::surface_for(state, &resolved, &catalog);
+    let surface = tools::surface_for(&config, &resolved, &catalog);
     if !surface.allows("bash") {
         return Err(SessionError::Invalid(format!(
             "这个会话的 Agent（{}）没有 bash 工具，`!` 用不了",
@@ -245,6 +245,7 @@ pub async fn run_command(
         &config,
         &resolved,
         Arc::clone(&store) as Arc<dyn ToolOutputStore>,
+        tools::tool_resources(&state.tool_executor.tools(), &surface),
     );
     let attempt = AttemptRef {
         session: session_id.clone(),

@@ -206,6 +206,21 @@ async fn run_script(
             }
         }
     }
+    // bash 的 text 投影含每次不同的耗时和路径，result 已有退出码与输出摘录。
+    let nested_progress = docs
+        .iter()
+        .map(|doc| {
+            let value = doc.result.as_ref()?.value.as_ref()?;
+            let stable = if doc.name == "bash" {
+                &value["result"]
+            } else {
+                value
+            };
+            Some(komo_kernel::types::digest::ContentHash::of_bytes(
+                &serde_json::to_vec(stable).expect("工具结果可序列化"),
+            ))
+        })
+        .collect::<Vec<_>>();
     let output = ToolOutput {
         status: if outcome.error.is_some() {
             ToolResultStatus::Failed
@@ -214,6 +229,7 @@ async fn run_script(
         },
         result: json!({
             "calls": calls,
+            "nestedProgress":nested_progress,
             "error": outcome.error,
             "killed_after_secs": outcome.timed_out.then(|| ctx.call_timeout.as_secs()),
         }),

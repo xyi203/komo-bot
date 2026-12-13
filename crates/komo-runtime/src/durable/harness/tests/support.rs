@@ -1058,7 +1058,7 @@ impl TestHooks {
             Some(names) => AgentSurface::new(names.clone()),
             None => AgentSurface::new(state.tools.iter().map(|tool| tool.definition().name)),
         };
-        ToolSet::new(state.tools.clone(), surface, state.env.clone())
+        ToolSet::new(state.tools.clone(), surface, state.env.clone()).scripted()
     }
 }
 

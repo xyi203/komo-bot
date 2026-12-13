@@ -18,7 +18,7 @@ export type WorkerTone = "running" | "waiting" | "failed" | "done";
 export function workerTone(state: TaskState, outcome?: TaskOutcome): WorkerTone {
   if (state === "running") return "running";
   if (state === "waiting") return "waiting";
-  if (outcome === "not_completed") return "failed";
+  if (outcome === "not_completed" || outcome === "blocked") return "failed";
   return "done";
 }
 

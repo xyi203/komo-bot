@@ -1728,3 +1728,69 @@ async fn the_monitor_registry_survives_reopening_a_turso_database() {
     );
     engine.close().await.unwrap();
 }
+
+#[tokio::test(start_paused = true)]
+async fn working_memory_is_fork_only_and_handoff_does_not_overwrite_the_parent() {
+    use super::super::working;
+    for fork in [false, true] {
+        let world = World::new();
+        let child_gate = Arc::new(Notify::new());
+        world.script.calls(&slow_call());
+        world.script.reply("dispatched");
+        world.script.reply("relayed");
+        world
+            .script
+            .push_for("CHILD", gated(&child_gate, &finished("ok")));
+        let (engine, who, gate) = parent_in_a_run(&world).await;
+        let save = |id, goal: &'static str| {
+            engine.commit(move |tx| {
+                Box::pin(async move {
+                    working::save(
+                        tx,
+                        id,
+                        Some(serde_json::from_value(json!({"goal":goal})).unwrap()),
+                    )
+                    .await
+                })
+            })
+        };
+        save(CONV, "parent-goal").await.unwrap();
+        spawn(
+            &world,
+            &engine,
+            &who,
+            task::Request {
+                fork,
+                ..spawn_request("CHILD", "child")
+            },
+            "a",
+        )
+        .await;
+        let child = world.child().await;
+        let storage = world.storage_handle();
+        let state = storage
+            .find_document(&working::address(child))
+            .await
+            .unwrap();
+        assert_eq!(state.is_some(), fork);
+        save(child, "worker-goal").await.unwrap();
+        gate.notify_one();
+        world.harness.wait(&engine, who.run).await.unwrap();
+        child_gate.notify_one();
+        world
+            .until(|| async {
+                world.entries_of(TASK_RESULT_ENTRY).await.len() == 1
+                    && world.live().await.run.is_none()
+            })
+            .await;
+        let result = world.entries_of(TASK_RESULT_ENTRY).await.pop().unwrap();
+        assert!(text_of(&result.model.unwrap()[0]).contains("worker-goal"));
+        let parent = storage
+            .find_document(&working::address(CONV))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(parent.value["memory"]["goal"], "parent-goal");
+        engine.close().await.unwrap();
+    }
+}

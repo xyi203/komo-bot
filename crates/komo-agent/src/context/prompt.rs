@@ -151,7 +151,7 @@ fn lean_base(
          komo item …      你答应要做的事：状态、完成标准、向用户提问\n  \
          komo worker start  通常自己做；需并行或独立上下文时派后台任务，默认不带对话\n  \
          komo automation create   到点或定时叫醒你（--after|--at 一次，--every|--cron 重复）\n  \
-         komo monitor start       等输出或退出；关联事项用 komo item wait ID --for 原因 --wake monitor:#短号\n  \
+         komo monitor start       等输出或退出；关联事项用 komo item wait ID --for 原因 -- 命令\n  \
          komo memory recall / retain   长期记忆（觉得以前聊过时先查）\n  \
          komo context show / drop / replace   精简上下文，working --help 管任务笔记\n  \
          komo bot list / send / reply   和别的 bot 来往\n\

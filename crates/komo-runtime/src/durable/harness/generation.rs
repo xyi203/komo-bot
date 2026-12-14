@@ -409,6 +409,9 @@ impl GenerationTask {
             note_data.insert("count".into(), json!(count));
             note_data.insert("tool".into(), json!(tool));
         }
+        if let Some(run) = live.run.as_ref() {
+            super::working::checkpoint(run, entries, &mut note_lines, &mut note_data);
+        }
         super::working::inject(rt, entries, view, &drafts, &mut note_lines, &mut note_data).await?;
         if !note_lines.is_empty() {
             drafts.push(entries::note_draft(

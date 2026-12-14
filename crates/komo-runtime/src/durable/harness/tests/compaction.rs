@@ -969,3 +969,232 @@ async fn working_memory_checks_sources_and_survives_compaction_and_restart_until
     }
     engine.close().await.unwrap();
 }
+
+async fn idle_history(
+    world: &World,
+) -> (
+    crate::durable::engine::Engine,
+    komo_kernel::durable::ConversationId,
+    komo_kernel::durable::EntryId,
+) {
+    readers(world, 4000);
+    world.hooks.set_compaction(true, settings(1, 10));
+    world.script.push(call(world, "c1", "read"));
+    world.script.push(say(world, "first answer"));
+    let engine = world.open().await;
+    let conversation = engine
+        .commit(|tx| {
+            Box::pin(async move {
+                let conversation = tx
+                    .create_conversation_in(
+                        "home",
+                        crate::durable::tx::ConversationOwnership::Ownerless,
+                    )
+                    .await?
+                    .id;
+                let mut session = komo_kernel::durable::SessionRecord::new("home", conversation);
+                session.kind = komo_kernel::durable::SessionKind::Main;
+                tx.put_session(session);
+                Ok(conversation)
+            })
+        })
+        .await
+        .unwrap();
+    let id = world
+        .harness
+        .submit(
+            &engine,
+            conversation,
+            super::super::SubmissionDraft::input("go"),
+        )
+        .await
+        .unwrap();
+    world.harness.wait(&engine, id).await.unwrap();
+    (
+        engine,
+        conversation,
+        world.entries_in(conversation).await.last().unwrap().id,
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn idle_compaction_is_background_and_keeps_the_last_answer_after_a_tool_pair() {
+    let world = World::new();
+    let (engine, conversation, tail) = idle_history(&world).await;
+    world.script.push_summary(say(&world, "early work"));
+    assert_eq!(
+        world
+            .harness
+            .compact_idle(&engine, conversation, tail, 100_000)
+            .await
+            .unwrap(),
+        None
+    );
+    let task = world
+        .harness
+        .compact_idle(&engine, conversation, tail, 500)
+        .await
+        .unwrap()
+        .unwrap();
+    let record = engine.wait_for_task(task).await.unwrap();
+    assert!(record.background && record.owner.is_none());
+    let summaries = world
+        .entries_in(conversation)
+        .await
+        .into_iter()
+        .filter(|e| e.kind == COMPACTION_ENTRY_KIND)
+        .collect::<Vec<_>>();
+    assert_eq!(summaries.len(), 1);
+    let data = data_of(&summaries[0]);
+    assert_eq!(data["reason"], "idle");
+    assert!(data["decision"]["context_tokens"].as_u64().unwrap() >= 500);
+    assert!(data["decision"]["post_compaction_tokens"].as_u64().unwrap() < 500);
+    let transcript = text_of(&world.script.summary_requests()[0][1]);
+    assert!(transcript.contains("read") && transcript.contains("AAAA"));
+    let messages = world.messages_in(conversation).await;
+    assert_eq!(messages.len(), 2);
+    assert_eq!(text_of(&messages[1]), "first answer");
+    assert_eq!(
+        world
+            .harness
+            .compact_idle(&engine, conversation, tail, 500)
+            .await
+            .unwrap(),
+        None
+    );
+    engine.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn idle_summary_never_delays_new_input_or_lands_at_a_changed_tail() {
+    let world = World::new();
+    let (engine, conversation, tail) = idle_history(&world).await;
+    let gate = Arc::new(Notify::new());
+    world
+        .script
+        .push_summary(Step::Gate(gate.clone(), Box::new(say(&world, "stale"))));
+    let task = world
+        .harness
+        .compact_idle(&engine, conversation, tail, 500)
+        .await
+        .unwrap()
+        .unwrap();
+    world
+        .until(|| async { world.script.summary_requests().len() == 1 })
+        .await;
+    assert!(world.live_of(conversation).await.run.is_none());
+    assert_eq!(
+        world
+            .harness
+            .compact_idle(&engine, conversation, tail, 500)
+            .await
+            .unwrap(),
+        None
+    );
+    world.script.push(say(&world, "second answer"));
+    let id = world
+        .harness
+        .submit(
+            &engine,
+            conversation,
+            super::super::SubmissionDraft::input("continue"),
+        )
+        .await
+        .unwrap();
+    let settled = world.harness.wait(&engine, id).await.unwrap();
+    assert!(matches!(input_state(&settled), InputState::Done { .. }));
+    tokio::time::timeout(Duration::from_secs(1), engine.wait_for_task(task))
+        .await
+        .expect("新输入应立即取消尚未返回的摘要")
+        .unwrap();
+    assert!(
+        !world
+            .entries_in(conversation)
+            .await
+            .iter()
+            .any(|e| e.kind == COMPACTION_ENTRY_KIND)
+    );
+    assert!(world.live_of(conversation).await.compactions.is_none());
+    engine.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_idle_compaction_is_not_repeated_on_restart_and_does_not_refuse_window_protection() {
+    let world = World::new();
+    let (engine, conversation, tail) = idle_history(&world).await;
+    world.script.push_summary(too_long());
+    let task = world
+        .harness
+        .compact_idle(&engine, conversation, tail, 500)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        outcome(&engine.wait_for_task(task).await.unwrap()),
+        TaskOutcome::Failed { .. }
+    ));
+    assert!(
+        world
+            .live_of(conversation)
+            .await
+            .compaction_failure
+            .is_none()
+    );
+    engine.close().await.unwrap();
+    let engine = world.open().await;
+    assert_eq!(
+        world
+            .harness
+            .compact_idle(&engine, conversation, tail, 500)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(world.script.summary_requests().len(), 1);
+    engine.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn idle_summary_is_discarded_if_navigation_changes_the_selected_branch() {
+    let world = World::new();
+    let (engine, conversation, tail) = idle_history(&world).await;
+    let gate = Arc::new(Notify::new());
+    world
+        .script
+        .push_summary(Step::Gate(gate.clone(), Box::new(say(&world, "stale"))));
+    let task = world
+        .harness
+        .compact_idle(&engine, conversation, tail, 500)
+        .await
+        .unwrap()
+        .unwrap();
+    world
+        .until(|| async { world.script.summary_requests().len() == 1 })
+        .await;
+    engine
+        .commit(move |tx| {
+            Box::pin(async move {
+                let mut session = tx.session("home").await?.unwrap();
+                session.current_branch = tx
+                    .fork_conversation(
+                        conversation,
+                        tail,
+                        crate::durable::tx::ConversationOwnership::Ownerless,
+                    )
+                    .await?
+                    .id;
+                tx.put_session(session);
+                Ok(())
+            })
+        })
+        .await
+        .unwrap();
+    gate.notify_one();
+    engine.wait_for_task(task).await.unwrap();
+    assert_eq!(
+        world.entries_in(conversation).await.last().unwrap().id,
+        tail
+    );
+    assert!(world.live_of(conversation).await.compactions.is_none());
+    engine.close().await.unwrap();
+}

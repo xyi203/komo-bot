@@ -220,14 +220,14 @@ impl Harness {
         &self,
         engine: &Engine,
         id: u64,
-        reason: &str,
+        reason: impl Into<monitor::MonitorEnd>,
         detail: Option<&str>,
         message: String,
     ) -> Result<bool, DurableError> {
         engine.resume();
         let generation = self.generation.clone();
         let modes = self.modes();
-        let (reason, detail) = (reason.to_owned(), detail.map(str::to_owned));
+        let (reason, detail) = (reason.into(), detail.map(str::to_owned));
         engine
             .commit(move |tx| {
                 Box::pin(async move {
@@ -236,7 +236,7 @@ impl Harness {
                         &generation,
                         modes,
                         id,
-                        &reason,
+                        reason,
                         detail.as_deref(),
                         message,
                     )
@@ -266,6 +266,24 @@ impl Harness {
         &self,
         engine: &Engine,
     ) -> Result<Vec<monitor::Reconciled>, DurableError> {
+        self.reconcile_monitors_with(engine, |record| async move {
+            monitor::interrupted_message(
+                &record,
+                "Gateway 重启，后台命令中断，结果不明，不会自动重跑。",
+            )
+        })
+        .await
+    }
+
+    pub async fn reconcile_monitors_with<F, Fut>(
+        &self,
+        engine: &Engine,
+        detached_message: F,
+    ) -> Result<Vec<monitor::Reconciled>, DurableError>
+    where
+        F: Fn(monitor::MonitorRecord) -> Fut,
+        Fut: std::future::Future<Output = String>,
+    {
         use monitor::{LaunchMode, MIN_RESUME, MonitorLaunch, MonitorState, Reconciled};
         let line = engine.line();
         let records = monitor::list(&**line.storage()).await?;
@@ -280,18 +298,17 @@ impl Harness {
                     if line.storage().task(TaskId::new(record.id)).await?.is_none() => {}
                 _ => continue,
             }
+            let resumable = !record.is_detached() && record.resume_after_restart;
             let remaining = record.deadline - now;
-            let mut why = if record.resume_after_restart {
+            let mut why = if record.is_detached() {
+                "Gateway 重启，后台命令中断，结果不明，不会自动重跑。".to_owned()
+            } else if resumable {
                 "时限已经到了（Gateway 重启时已过截止或只剩不到 1 分钟），没有重挂。".to_owned()
             } else {
                 "已中断：Gateway 重启了，脚本没有在跑，也不会自动重挂。".to_owned()
             };
-            let mut reason = if record.resume_after_restart {
-                "timeout"
-            } else {
-                "interrupted"
-            };
-            if record.resume_after_restart && remaining >= MIN_RESUME.as_millis() as i64 {
+            let mut reason = if resumable { "timeout" } else { "interrupted" };
+            if resumable && remaining >= MIN_RESUME.as_millis() as i64 {
                 let launch = MonitorLaunch {
                     record: record.clone(),
                     mode: LaunchMode::Resume,
@@ -308,7 +325,11 @@ impl Harness {
                     }
                 }
             }
-            let message = monitor::interrupted_message(&record, &why);
+            let message = if record.is_detached() {
+                detached_message(record.clone()).await
+            } else {
+                monitor::interrupted_message(&record, &why)
+            };
             if self
                 .finish_monitor(engine, record.id, reason, Some(&why), message)
                 .await?

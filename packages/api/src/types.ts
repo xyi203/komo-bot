@@ -10,11 +10,15 @@ export interface TreeEntry {
   customType?: string;
   /** `komo.system` 等自定义条目的负载（压缩条目的 `summary` / `head` 也在这里，可能多包一层 `data`）。 */
   data?: unknown;
+  /** pi v3 的压缩和重置条目。 */
+  firstKeptEntryId?: string;
+  summary?: string;
+  details?: { reason?: string; decision?: { context_tokens?: number; post_compaction_tokens?: number } } | null;
   /** `type: "message"` 的消息本体（pi 的 message：role + content）。 */
   message?: TreeMessage;
   /** `type: "context_edit"`：被替换模型视图的目标条目与替换后的内容。 */
   targetId?: string;
-  replacement?: Partial<TreeMessage>;
+  replacement?: Partial<TreeMessage> | null;
 }
 
 /** 树上一条消息：`content` 是字符串或块数组（文本、toolCall…）。 */

@@ -6,12 +6,10 @@
 //! | 谁起 | 所有者 | background | 生成等它 | 落点 |
 //! |---|---|---|---|---|
 //! | `Harness::compact`（手动） | conversation | 否 | 否 | write submission |
-//! | 生成越过后台阈值 | conversation | 是 | 否 | write submission |
+//! | 空闲达到软阈值 | conversation | 是 | 否 | 复核后直接追加 |
 //! | 生成越过阻塞阈值，或上下文超长 | 那个生成 | 否 | 是 | 直接追加 |
 //!
-//! 只有阻塞的压缩在 run 等着它的时候跑；其余的从不拿 run 的控制权：conversation 在它们摘要的
-//! 时候照常工作，摘要像任何被动的 write 一样在 boundary 放置（过期了——head 指到当前范围起点
-//! 之前——就 `unanswered{stale}`）。
+//! 空闲和手动压缩不占 run。空闲摘要要求分支和尾部仍然有效，手动摘要按被动 write 放置。
 //!
 //! ```json
 //! { "phase": "select" }
@@ -27,7 +25,7 @@
 //!   发无状态的 [`ModelStream`](komo_llm::ModelStream)——**没有工具，两条消息**：系统提示与
 //!   这段文本。干净的 `stop` 且有文字、没有调用 = 摘要，一次提交里放置并 `completed`；可重试的
 //!   错误按有界退避进 `retry`；其余（含被截断的 `length`，摘要不完整）`failed`。
-//! - 失败（`model_error` / `no_model`）的提交移除状态、记下 `komo.live.compactionFailure`；调度
+//! - 失败（`model_error` / `no_model`）的提交移除状态，非空闲任务记下 `komo.live.compactionFailure`；调度
 //!   器写的 `faulted` / `orphaned` 也一样（`settle_scheduler_outcome`）。只有真的产出摘要才清它。
 //!
 //! 摘要 entry：`kind = komo.compaction`，`head` = 第一条保留的 entry，`model` = 包好的摘要 user
@@ -73,7 +71,8 @@ const SHORT_SUMMARY_ATTEMPTS: u32 = 3;
 pub enum Reason {
     /// `Harness::compact`。
     Manual,
-    /// 生成越过了阻塞或后台阈值。
+    Idle,
+    /// 生成越过了阻塞阈值。
     Threshold,
     /// provider 以上下文超长拒了请求。
     Overflow,
@@ -83,6 +82,7 @@ impl Reason {
     pub fn as_str(self) -> &'static str {
         match self {
             Reason::Manual => "manual",
+            Reason::Idle => "idle",
             Reason::Threshold => "threshold",
             Reason::Overflow => "overflow",
         }
@@ -95,6 +95,8 @@ impl Reason {
 pub struct Input {
     pub reason: Reason,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_tail: Option<EntryId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
     /// 起它的那个决策（缓存账）；手动压缩没有，`select` 现算。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -105,6 +107,7 @@ impl Input {
     pub fn new(reason: Reason, decision: Option<CompactionDecision>) -> Self {
         Self {
             reason,
+            expected_tail: None,
             instructions: None,
             decision,
         }
@@ -208,6 +211,10 @@ impl CompactionTask {
         let Some(cut) = select_cut(&view, setup.settings.keep_recent_tokens) else {
             return self.complete(rt, None).await;
         };
+        if input.reason == Reason::Idle && (!setup.enabled || Some(cut.tail) != input.expected_tail)
+        {
+            return self.complete(rt, None).await;
+        }
         let decision = match input.decision {
             Some(decision) => decision,
             None => {
@@ -250,6 +257,7 @@ impl CompactionTask {
         rt: &TaskRuntime,
         task: &RunningTask,
         request: SummaryRequest,
+        changed: &tokio_util::sync::CancellationToken,
     ) -> Result<(), TaskError> {
         let conversation = rt.conversation();
         let input = input_of(task)?;
@@ -305,6 +313,7 @@ impl CompactionTask {
                 // abort 标记或关闭：已提交的状态由 abort handler 或重开后的这个阶段处理。
                 return Err(TaskError::new("the compaction was cancelled"));
             }
+            _ = changed.cancelled() => return self.complete(rt, None).await,
             result = self.deps.stream.stream(&model_request, &mut progress) => result,
         };
         match result {
@@ -377,8 +386,7 @@ impl CompactionTask {
     // -------------------------------------------------------------------- 落点
 
     /// 放置摘要并结束（一次提交）。阻塞的压缩由它的生成直接追加——生成拿着 run 在等，没有别的
-    /// 东西会写这个 conversation；其余的当 write submission 受理，空闲时立刻落（或过期），否则
-    /// 在下一个 boundary 落。
+    /// 东西会写这个 conversation。空闲压缩在同一笔提交里验证末尾再追加；手动压缩走 write submission。
     async fn place(
         &self,
         rt: &TaskRuntime,
@@ -390,14 +398,30 @@ impl CompactionTask {
         let modes = self.modes();
         let now = rt.now()?;
         let reason = input.reason;
+        let storage = rt.line().storage().clone();
         rt.commit(move |tx, task| {
             Box::pin(async move {
+                if reason == Reason::Idle
+                    && !super::idle::current(
+                        tx,
+                        storage.as_ref(),
+                        conversation,
+                        request.tail,
+                        Some(task.id()),
+                    )
+                    .await?
+                {
+                    let mut live = live::load(tx, conversation).await?;
+                    live.remove_compaction(task.id());
+                    live::store(tx, conversation, &live).await?;
+                    return Ok(Some(completed(json!({}))));
+                }
                 let debt = request.decision.debt();
                 let decision = serde_json::to_value(&request.decision).ok();
                 let data = compaction_data(reason.as_str(), decision.as_ref(), &debt);
                 let model = vec![Message::user(wrap_summary(&summary), now)];
                 let blocking = task.record.owner.is_some();
-                let result = if blocking {
+                let result = if blocking || reason == Reason::Idle {
                     let entry = tx
                         .append_entry(
                             conversation,
@@ -450,7 +474,7 @@ impl CompactionTask {
         Ok(())
     }
 
-    /// 失败：移除状态、记下 `compactionFailure`。
+    /// 空闲摘要失败不置拒绝标记，以免窗口保护被跳过。
     async fn fail(
         &self,
         rt: &TaskRuntime,
@@ -463,11 +487,13 @@ impl CompactionTask {
             Box::pin(async move {
                 let mut live = live::load(tx, conversation).await?;
                 live.remove_compaction(task.id());
-                live.compaction_failure = Some(CompactionFailure {
-                    task: task.id(),
-                    reason: reason.as_str().to_owned(),
-                    error: message.clone(),
-                });
+                if reason != Reason::Idle {
+                    live.compaction_failure = Some(CompactionFailure {
+                        task: task.id(),
+                        reason: reason.as_str().to_owned(),
+                        error: message.clone(),
+                    });
+                }
                 live::store(tx, conversation, &live).await?;
                 Ok(Some(failed(message, code, None)))
             })
@@ -593,11 +619,13 @@ pub(in crate::durable::harness) async fn settle_scheduler_outcome(
         .map(|status| status.reason.clone())
         .unwrap_or_else(|| reason.to_owned());
     live.remove_compaction(task);
-    live.compaction_failure = Some(CompactionFailure {
-        task,
-        reason,
-        error: error.to_owned(),
-    });
+    if reason != Reason::Idle.as_str() {
+        live.compaction_failure = Some(CompactionFailure {
+            task,
+            reason,
+            error: error.to_owned(),
+        });
+    }
     live::store(tx, conversation, &live).await
 }
 
@@ -612,11 +640,37 @@ impl TaskKind for CompactionTask {
     }
 
     async fn run_phase(&self, task: &RunningTask, rt: &TaskRuntime) -> Result<(), TaskError> {
+        let changed = tokio_util::sync::CancellationToken::new();
+        let _watch;
+        if task.input()["reason"] == Reason::Idle.as_str() {
+            _watch = super::idle::TailWatch::new(rt, changed.clone());
+            let tail = input_of(task)?
+                .expected_tail
+                .ok_or_else(|| TaskError::new("missing idle tail"))?;
+            let line = rt.line();
+            let storage = line.storage().clone();
+            let conversation = rt.conversation();
+            let id = task.id();
+            if !line
+                .commit(None, move |tx| {
+                    Box::pin(async move {
+                        super::idle::current(tx, storage.as_ref(), conversation, tail, Some(id))
+                            .await
+                    })
+                })
+                .await?
+            {
+                return self.complete(rt, None).await;
+            }
+        }
         match decode(task)? {
             Checkpoint::Select => self.select(rt, task).await,
-            Checkpoint::Summarize { request } => self.summarize(rt, task, request).await,
+            Checkpoint::Summarize { request } => self.summarize(rt, task, request, &changed).await,
             Checkpoint::Retry { until, request } => {
-                rt.sleep_until(until).await?;
+                tokio::select! {
+                    _ = changed.cancelled() => return self.complete(rt, None).await,
+                    result = rt.sleep_until(until) => result?,
+                }
                 let conversation = rt.conversation();
                 let attempt = request.attempt + 1;
                 rt.commit(move |tx, task| {

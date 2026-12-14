@@ -12,7 +12,7 @@ use komo_kernel::protocol::http::{
 };
 use komo_kernel::types::agent::MemoryMode;
 use komo_kernel::types::ids::{CronJobId, ItemId, SessionId};
-use komo_kernel::types::item::{Item, ItemError, ItemVerb};
+use komo_kernel::types::item::{Item, ItemError, ItemTrigger, ItemVerb};
 
 use super::durable::hooks;
 use super::error::{OperationError, OperationResult};
@@ -132,6 +132,9 @@ pub(crate) async fn act(
         return Ok(detail);
     }
     let core = state.core()?;
+    if let (ItemVerb::Link, Some(ItemTrigger::Monitor { monitor, .. })) = (verb, &request.trigger) {
+        items::check_monitor_link(core, monitor).await?;
+    }
     // `wait` 要等的唤醒先对着登记核对一遍：本会话待触发的 automation、活着的 monitor 或未交回的 worker。
     let wake = match (verb, request.wake.as_deref()) {
         (ItemVerb::Wait, Some(raw)) => {

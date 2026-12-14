@@ -35,6 +35,24 @@ pub(crate) async fn notes_of(core: &DurableCore, id: &ItemId) -> OperationResult
     store(item::notes_of(&*core.storage, id.as_str()).await)
 }
 
+pub(crate) fn wakes_on_exit(delivery: komo_kernel::types::monitor::MonitorDelivery) -> bool {
+    use komo_kernel::types::monitor::MonitorDelivery;
+    matches!(delivery, MonitorDelivery::Events | MonitorDelivery::Exit)
+}
+
+pub(crate) async fn check_monitor_link(core: &DurableCore, handle: &str) -> OperationResult<()> {
+    let ids = parse_handle(handle);
+    if store(monitor::list(&*core.storage).await)?
+        .iter()
+        .any(|record| ids.contains(&record.id) && !wakes_on_exit(record.delivery))
+    {
+        return Err(OperationError::invalid(format!(
+            "监听 #{handle} 正常结束时不会唤醒，不能关联事项"
+        )));
+    }
+    Ok(())
+}
+
 /// 登记里的唤醒，一次读完：`waiting` 的事项很少，不为每条各读一遍。
 struct Registries {
     wakes: Vec<automation::AutomationRecord>,
@@ -90,7 +108,7 @@ async fn trigger_alive(
             .is_some_and(automation::AutomationRecord::is_pending),
         ItemTrigger::Monitor { monitor, .. } => registries
             .monitor(monitor)
-            .is_some_and(monitor::MonitorRecord::is_live),
+            .is_some_and(|record| record.is_live() && wakes_on_exit(record.delivery)),
         ItemTrigger::Cron { job } => registries
             .jobs
             .iter()
@@ -214,6 +232,11 @@ pub(crate) async fn resolve_wake(
             .monitor(handle)
             .filter(|record| record.is_live() && scope.is_none_or(|c| record.conversation == c))
             .ok_or_else(|| not_here("monitor", handle))?;
+        if !wakes_on_exit(record.delivery) {
+            return Err(OperationError::invalid(format!(
+                "监听 #{handle} 正常结束时不会唤醒，不能用作等待条件"
+            )));
+        }
         let session = session_of(record.conversation)
             .await?
             .ok_or_else(|| not_here("monitor", handle))?;

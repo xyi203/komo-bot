@@ -541,6 +541,8 @@ fn compaction_is_off_by_default_and_its_keys_map_onto_the_threshold() {
     let loaded = load_config(&fixture.options()).unwrap();
     let compaction = &loaded.snapshot.compaction;
     assert!(!compaction.enabled, "默认关");
+    assert_eq!(compaction.idle_secs, 300);
+    assert_eq!(compaction.idle_context_tokens, 100_000);
     assert_eq!(compaction.keep_recent_tokens, 20_000);
     assert_eq!(compaction.memo_token_estimate, 1_000);
     assert_eq!(compaction.max_context_tokens, 150_000);
@@ -548,11 +550,13 @@ fn compaction_is_off_by_default_and_its_keys_map_onto_the_threshold() {
 
     let mut text = Fixture::config_text("chat-a", "medium");
     text.push_str(
-        "\n[compaction]\nenabled = true\nwindow_ratio = 0.9\nmax_context_tokens = 200000\n",
+        "\n[compaction]\nenabled = true\nidle_secs = 0\nidle_context_tokens = 90000\nwindow_ratio = 0.9\nmax_context_tokens = 200000\n",
     );
     write(&fixture.sources().config, &text);
     let loaded = load_config(&fixture.options()).unwrap();
     assert!(loaded.snapshot.compaction.enabled);
+    assert_eq!(loaded.snapshot.compaction.idle_secs, 0);
+    assert_eq!(loaded.snapshot.compaction.idle_context_tokens, 90_000);
     assert_eq!(loaded.snapshot.compaction.max_context_tokens, 200_000);
     assert_eq!(
         loaded.snapshot.compaction.threshold(Some(1_000_000)),

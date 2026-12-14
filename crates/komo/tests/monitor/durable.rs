@@ -18,6 +18,7 @@ use komo_gateway::service::test_support::driver_stream::{
 };
 use komo_gateway::service::test_support::harness::{GatewayBuilder, TestGateway};
 use komo_kernel::traits::LlmClient;
+use komo_kernel::types::monitor::MonitorDelivery;
 use komo_runtime::durable::harness::orchestration::monitor::{self, MonitorRecord, MonitorState};
 use serde_json::json;
 
@@ -135,7 +136,7 @@ async fn an_on_exit_monitor_wakes_once_with_the_exit_code_and_the_output_tail() 
     }
     assert!(end.contains("stderr 末尾：\nboom"), "{end}");
     let records = registry(&gateway).await;
-    assert!(records[0].on_exit, "{records:?}");
+    assert_eq!(records[0].delivery, MonitorDelivery::Exit, "{records:?}");
     assert_eq!(ended_reason(&records[0]), Some("exit"), "{records:?}");
 
     gateway.stop().await;
@@ -164,7 +165,7 @@ async fn a_direct_build_can_flood_stdout_and_still_deliver_its_failure_once() {
     .await;
     wait_keyed(&gateway, "monitor-end:", Duration::from_secs(20)).await;
     let records = registry(&gateway).await;
-    assert!(records[0].on_exit);
+    assert_eq!(records[0].delivery, MonitorDelivery::Exit);
     assert_eq!(ended_reason(&records[0]), Some("exit"));
     assert!(submissions_keyed(&gateway, "monitor:").await.is_empty());
     assert_eq!(submissions_keyed(&gateway, "monitor-end:").await.len(), 1);
@@ -737,5 +738,127 @@ async fn a_monitor_triggered_reply_is_pushed_but_the_operators_own_turn_is_not()
         events,
         "每个监听触发的回复推一条；操作者那一轮（挂监听）不推"
     );
+    gateway.stop().await;
+}
+
+async fn new_item(gateway: &TestGateway) -> String {
+    let (status, body) = gateway
+        .post_json(
+            "/v1/matters",
+            json!({
+                "kind":"goal", "title":"发布", "done_means":"CI 通过"
+            }),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    body["matter"]["id"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn item_wait_starts_once_and_replays_even_with_the_original_revision() {
+    let llm = MonitorLlm::new(Duration::ZERO);
+    let mut gateway = start(&llm, None).await;
+    let session = open_session(&gateway).await;
+    let id = new_item(&gateway).await;
+    let command = format!("$KOMO item wait {id} --for 'CI 结束' --revision 1 -- tail -f /dev/null");
+    let reply = say(
+        &gateway,
+        &session,
+        "wait",
+        &format!("命令：{command} && {command}"),
+    )
+    .await;
+    let records = registry(&gateway).await;
+    assert_eq!(records.len(), 1, "{reply}");
+    assert_eq!(records[0].delivery, MonitorDelivery::Exit);
+    let handle = records[0].handle();
+    assert_eq!(
+        reply.matches(&format!("handle={handle}")).count(),
+        2,
+        "{reply}"
+    );
+    let (_, detail) = gateway.get_json(&format!("/v1/matters/{id}")).await;
+    let item = &detail["matter"];
+    assert_eq!(item["state"], "waiting", "{detail}");
+    assert_eq!(item["waiting_for"], "CI 结束");
+    assert_eq!(item["revision"], 2);
+    assert_eq!(item["triggers"].as_array().unwrap().len(), 1);
+    let reply = say(&gateway, &session, "stale", &format!("命令：{command}")).await;
+    assert!(reply.contains("版本"), "{reply}");
+    assert_eq!(registry(&gateway).await.len(), 1);
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn item_wait_rejects_a_monitor_that_can_finish_without_a_wake() {
+    let llm = MonitorLlm::new(Duration::ZERO);
+    let mut gateway = start(&llm, None).await;
+    let session = open_session(&gateway).await;
+    let id = new_item(&gateway).await;
+    for mode in ["--silent", "--on-failure"] {
+        let reply = say(
+            &gateway,
+            &session,
+            mode,
+            &format!("命令：$KOMO monitor start --title CI {mode} -- tail -f /dev/null"),
+        )
+        .await;
+        let handle = reply
+            .split("handle=")
+            .nth(1)
+            .unwrap_or_else(|| panic!("{reply}"))
+            .split_whitespace()
+            .next()
+            .unwrap();
+        let (status, body) = gateway
+            .post_json(
+                &format!("/v1/matters/{id}/wait"),
+                json!({
+                    "waiting_for": "CI 结束", "wake": format!("monitor:#{handle}")
+                }),
+            )
+            .await;
+        assert_eq!(status, 400, "{body}");
+        assert!(body.to_string().contains("不会唤醒"), "{body}");
+        let (status, body) = gateway
+            .post_json(
+                &format!("/v1/matters/{id}/link"),
+                json!({
+                    "trigger": {"kind":"monitor", "session":session, "monitor":handle}
+                }),
+            )
+            .await;
+        assert_eq!(status, 400, "{body}");
+        assert!(body.to_string().contains("不会唤醒"), "{body}");
+    }
+    let (_, detail) = gateway.get_json(&format!("/v1/matters/{id}")).await;
+    assert_eq!(detail["matter"]["state"], "active");
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn item_wait_with_an_immediate_exit_links_and_wakes_once() {
+    let llm = MonitorLlm::new(Duration::ZERO);
+    let mut gateway = start(&llm, None).await;
+    let session = open_session(&gateway).await;
+    let id = new_item(&gateway).await;
+    let command = format!("$KOMO item wait {id} --for CI -- true");
+    let reply = say(
+        &gateway,
+        &session,
+        "fast",
+        &format!("命令：{command} && {command}"),
+    )
+    .await;
+    wait_keyed(&gateway, "monitor-end:", Duration::from_secs(20)).await;
+    assert_eq!(registry(&gateway).await.len(), 1, "{reply}");
+    assert_eq!(submissions_keyed(&gateway, "monitor-end:").await.len(), 1);
+    let (_, detail) = gateway.get_json(&format!("/v1/matters/{id}")).await;
+    assert_eq!(
+        detail["matter"]["triggers"].as_array().unwrap().len(),
+        1,
+        "{detail}"
+    );
+    assert_eq!(detail["matter"]["revision"], 2);
     gateway.stop().await;
 }

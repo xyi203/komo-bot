@@ -216,7 +216,7 @@ pub struct LiveState {
 #[serde(rename_all = "camelCase")]
 pub struct CompactionStatus {
     pub task: TaskId,
-    /// `manual` / `threshold` / `overflow`。
+    /// `manual` / `idle` / `threshold` / `overflow`。
     pub reason: String,
     /// 有没有生成在等它：生成自己拥有的那个。
     pub blocking: bool,

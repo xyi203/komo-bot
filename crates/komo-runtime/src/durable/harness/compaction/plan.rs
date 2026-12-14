@@ -1,4 +1,4 @@
-//! 压不压、换不换（`docs/lean.md` §4.6）：只有两个触发——**窗口保护**与**超长**。
+//! 压不压、换不换（`docs/lean.md` §4.6）：窗口保护、空闲与超长。
 //!
 //! 窗口保护：估计的上下文到了阈值（模型窗口的 `window_ratio` 与 `max_context_tokens` 先到的那个）
 //! 才判——先换短视图（衰减，比压缩便宜，不调模型）；没有可换的，或换完仍贴着窗口，就压成摘要。
@@ -54,9 +54,12 @@ fn context_tokens(input: &PlanInput<'_>) -> u64 {
 
 /// 这一刻压不压 / 换不换。
 pub fn plan(input: PlanInput<'_>) -> Plan {
-    let settings = &input.setup.settings;
+    let threshold = input.setup.settings.threshold(input.model);
+    plan_at(input, threshold)
+}
+
+pub(super) fn plan_at(input: PlanInput<'_>, threshold: u64) -> Plan {
     let tokens = context_tokens(&input);
-    let threshold = settings.threshold(input.model);
     if tokens < threshold {
         return Plan::Nothing;
     }

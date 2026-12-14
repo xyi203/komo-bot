@@ -61,6 +61,7 @@ export function Composer({
   }, []);
   const { defaultModel, current, effort } = useModelChoice();
   const canSend = !disabled && (!!text.trim() || drafts.length > 0);
+  const showContext = context.total > 0;
   const warn = context.measured && context.win > 0 && pctOf(context.total, context.win) >= CONTEXT_WARN;
   const submit = (event?: FormEvent) => {
     event?.preventDefault();
@@ -176,15 +177,15 @@ export function Composer({
           )}
         </div>
       </form>
-      {(context.measured || spent) && (
+      {(showContext || spent) && (
         <div role="status" className={cn("mx-auto mt-1.5 flex max-w-180 items-center gap-1.5 px-4 text-small tabular-nums", warn ? "text-pill-wait-ink" : "text-muted")}>
-          {context.measured && (
+          {showContext && (
             <>
               <ContextRing context={context} />
               <span className="min-w-0 truncate">{warn ? m.composer_ctx_hint({ pct: pctText(context.total, context.win) }) : ringLabel(context)}</span>
             </>
           )}
-          {spent && <span className="shrink-0">{context.measured && "· "}{spent}</span>}
+          {spent && <span className="shrink-0">{showContext && "· "}{spent}</span>}
         </div>
       )}
     </div>
@@ -243,14 +244,14 @@ const plusClass =
 
 /** 上下文占用的一句话：`上下文 12%（24k / 200k）`；还没请求过模型时写明。 */
 function ringLabel({ total, win, measured }: ContextView): string {
-  const used = measured ? total : 0;
-  return used ? m.composer_ring({ pct: win ? pctText(used, win) : "—", used: formatTokens(used), win: win ? formatTokens(win) : "?" }) : m.composer_ring_none();
+  if (!total) return m.composer_ring_none();
+  const label = m.composer_ring({ pct: win ? pctText(total, win) : "—", used: formatTokens(total), win: win ? formatTokens(win) : "?" });
+  return measured ? label : m.context_estimate({ value: label });
 }
 
-/** 上下文环：上一次请求的 input_tokens ÷ 模型窗口。 */
+/** 上下文环：当前用量 ÷ 模型窗口。 */
 function ContextRing({ context }: { context: ContextView }) {
-  const { total, win, measured } = context;
-  const used = measured ? total : 0;
+  const { total: used, win } = context;
   const pct = win && used ? Math.min(100, pctOf(used, win)) : 0;
   const r = 6;
   const len = 2 * Math.PI * r;

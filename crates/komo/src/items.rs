@@ -74,9 +74,9 @@ pub enum GoalCommand {
         /// 下一步，一句话。
         next: String,
     },
-    /// 转等待，写明在等谁、等什么，并挂一个会叫醒你的唤醒（active / waiting）。
+    /// 等待命令退出，或用 --wake 指定已有的唤醒（active / waiting）。
     ///
-    /// `--wake` 写本会话待触发的 automation 句柄、`monitor:#句柄` 或 `worker:#句柄`；没有有效的唤醒就拒绝。
+    /// 例如 `komo item wait i-3 --for "CI 结束" -- ./check-ci.sh`。命令只在退出时唤醒。
     Wait {
         #[command(flatten)]
         target: Target,
@@ -86,6 +86,9 @@ pub enum GoalCommand {
         /// 会叫醒你的那个唤醒：automation 句柄、monitor:#句柄 或 worker:#句柄。
         #[arg(long)]
         wake: Option<String>,
+        /// 在 -- 后给出命令，直接启动并在退出时唤醒。
+        #[arg(last = true, conflicts_with = "wake")]
+        script: Vec<String>,
     },
     /// 回到进行中（waiting / parked）。
     Resume {
@@ -244,7 +247,23 @@ pub async fn goal(client: &KomoClient, action: GoalCommand) -> Outcome {
             target,
             waiting_for,
             wake,
+            script,
         } => {
+            if !script.is_empty() {
+                return crate::orchestrate::monitor_start(
+                    client,
+                    crate::orchestrate::MonitorStart {
+                        title: waiting_for,
+                        item: Some(target.id),
+                        on_exit: true,
+                        wait: true,
+                        expected_revision: target.revision,
+                        script,
+                        ..Default::default()
+                    },
+                )
+                .await;
+            }
             let request = ItemActionRequest {
                 waiting_for: Some(waiting_for),
                 wake,

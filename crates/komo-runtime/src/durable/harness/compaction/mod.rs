@@ -4,7 +4,7 @@
 //! |---|---|
 //! | [`setup`] | 钩子交回来的值：设置、摘要提示、摘要模型（[`AgentHooks::compaction`](super::AgentHooks::compaction)） |
 //! | [`plan`] | 压不压、换不换：窗口保护与超长两个触发，接到 entry 推导出的上下文上 |
-//! | [`task`] | `komo.compaction` 任务：阻塞与手动两种，摘要请求走无状态 `ModelStream` |
+//! | [`task`] | `komo.compaction` 任务：阻塞、空闲和手动，摘要请求走无状态 `ModelStream` |
 //!
 //! 纯逻辑（切点、摘要输入序列化、衰减候选与 `edits`、在线状态折账）在
 //! `komo_kernel::durable::compaction`。
@@ -15,6 +15,7 @@
 //! entry 里的是"刚压失败过"（旧的 `compaction_refused`）：它在 `komo.live.compactionFailure`
 //! （任务 ID 当位置标记，ID 与 entry 同一计数）。
 
+mod idle;
 pub mod plan;
 pub mod setup;
 pub mod task;

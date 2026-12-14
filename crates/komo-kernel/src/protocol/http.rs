@@ -666,6 +666,9 @@ pub struct MonitorSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(type = "string"))]
     pub ended_at: Option<Timestamp>,
+    // 退出码或结束原因说明，不含 stdout、stderr。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

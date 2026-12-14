@@ -84,6 +84,12 @@ pub struct MonitorStartRequest {
     /// 只在进程退出时唤醒一次。
     #[serde(default)]
     pub on_exit: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<crate::types::monitor::MonitorDelivery>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_for: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<u32>,
     /// `--item`：把这个监听挂到哪个 Item 上（记进 Item 的触发器）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<String>,

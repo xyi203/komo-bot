@@ -1,5 +1,5 @@
 import type { BotRow, TaskSummary } from "@komo/protocol";
-import { useBotActivity, useBots, useMatterList } from "@komo/api";
+import { useBotActivity, useBots } from "@komo/api";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { Icon, type IconName } from "@/components/icon";
@@ -11,7 +11,6 @@ import { NewBotDialog } from "@/features/bots/new-bot-dialog";
 import { useSessionActions } from "@/features/sessions/session-actions";
 import { ChatMark, WorkerMark, workerPreview, workerTitle, workerTone } from "@/features/sessions/worker";
 import { needsOwner, statusLabel } from "@/features/bots/model";
-import { isTracked } from "@/features/goals/model";
 import { openPalette } from "@/features/palette/store";
 import { openSettings, useSettingsState } from "@/features/settings/store";
 import { formatChatTime } from "@/lib/format";
@@ -118,14 +117,10 @@ export function useSidebarCollapsed(): [boolean, (collapsed: boolean) => void] {
 }
 
 function Destinations({ waiting, pathname }: { waiting: number; pathname: string }) {
-  const tracked = useMatterList().data?.matters.filter(isTracked).length ?? 0;
   return (
     <div className="mt-3 flex flex-col gap-0.5">
-      <NavLink to="/activity" icon="inbox" label={m.nav_activity()} ariaLabel={waiting > 0 ? m.activity_waiting({ count: waiting }) : undefined} active={pathname.startsWith("/activity")}>
+      <NavLink to="/activity" icon="inbox" label={m.nav_activity()} ariaLabel={waiting > 0 ? m.activity_waiting({ count: waiting }) : undefined} active={pathname.startsWith("/activity") || pathname.startsWith("/goals")}>
         {waiting > 0 && <span aria-hidden="true" className="ml-auto rounded-full bg-wait-dot px-1.5 text-small font-semibold text-white tabular-nums">{waiting}</span>}
-      </NavLink>
-      <NavLink to="/goals" icon="target" label={m.nav_goals()} active={pathname.startsWith("/goals")}>
-        {tracked > 0 && <span className="ml-auto text-small tabular-nums">{tracked}</span>}
       </NavLink>
       <NavLink to="/automations" icon="clock" label={m.nav_automations()} active={isAutomationsPath(pathname)} />
     </div>

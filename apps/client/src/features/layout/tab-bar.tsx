@@ -11,7 +11,7 @@ const item =
 const on = "text-text [&_svg]:stroke-[1.9]";
 
 /**
- * 窄屏的底部标签栏（侧栏在手机上的样子，docs/redesign-product.md §7）：对话、定时、设置三个。
+ * 窄屏的底部标签栏（侧栏在手机上的样子，docs/redesign-product.md §7）：对话、动态、定时三个（事项并在动态里）。
  * 角标与侧栏一致：对话上是在等你的条数，设置上是连接 / 配置的提醒点。
  * 底部留出 iOS 的安全区（主屏幕横条）。
  */
@@ -19,9 +19,9 @@ export function TabBar() {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const waiting = useBots().data?.waiting_count ?? 0;
   return (
-    <nav aria-label={m.nav_label()} className="grid shrink-0 grid-cols-4 border-t border-border bg-ground pb-[env(safe-area-inset-bottom)]">
+    <nav aria-label={m.nav_label()} className="grid shrink-0 grid-cols-3 border-t border-border bg-ground pb-[env(safe-area-inset-bottom)]">
       <Tab to="/bots" icon="chat" text={m.sidebar_chats()} label={m.sidebar_chats()} active={hasBotColumn(pathname)} />
-      <Tab to="/activity" icon="inbox" text={m.nav_activity()} label={waiting > 0 ? m.activity_waiting({ count: waiting }) : m.nav_activity()} active={pathname.startsWith("/activity")}>
+      <Tab to="/activity" icon="inbox" text={m.nav_activity()} label={waiting > 0 ? m.activity_waiting({ count: waiting }) : m.nav_activity()} active={pathname.startsWith("/activity") || pathname.startsWith("/goals")}>
         {waiting > 0 && (
           <span
             aria-hidden="true"
@@ -31,7 +31,6 @@ export function TabBar() {
           </span>
         )}
       </Tab>
-      <Tab to="/goals" icon="target" text={m.nav_goals()} label={m.nav_goals()} active={pathname.startsWith("/goals")} />
       <Tab to="/automations" icon="clock" text={m.nav_automations()} label={m.nav_automations()} active={isAutomationsPath(pathname)} />
     </nav>
   );

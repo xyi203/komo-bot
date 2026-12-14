@@ -4,6 +4,7 @@ import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "@/components/icon";
+import { waitingFor } from "@/features/activity/waiting";
 import { formatWhen } from "@/features/goals/model";
 import { matchesMonitor } from "@/features/goals/waits";
 import { WorkerMark, workerTitle } from "@/features/sessions/worker";
@@ -23,13 +24,10 @@ export function WaitingPopover({ sessionId, kids }: { sessionId: string; kids: r
 
   const automations = useAutomations(false);
   const monitorsQuery = useMonitors(false);
-  const wakes = useMemo(
-    () => (automations.data ?? []).filter((a) => a.kind === "once" && a.session === sessionId && a.state === "pending"),
-    [automations.data, sessionId],
-  );
-  const monitors = useMemo(
-    () => (monitorsQuery.data ?? []).filter((mon) => mon.session === sessionId && mon.state !== "ended"),
-    [monitorsQuery.data, sessionId],
+  // 与动态页「追踪中」同一个筛选（features/activity/waiting.ts）
+  const { wakes, monitors } = useMemo(
+    () => waitingFor({ automations: automations.data, monitors: monitorsQuery.data }, () => false, sessionId),
+    [automations.data, monitorsQuery.data, sessionId],
   );
   const matters = useMatters(true, open && (monitors.length > 0 || wakes.some((w) => !!w.item)));
   const itemTitles = useMemo(

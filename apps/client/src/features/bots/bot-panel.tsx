@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
 import { Icon } from "@/components/icon";
+import { IconButton } from "@/components/ui/icon-button";
 import { Spinner } from "@/components/spinner";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -49,9 +50,7 @@ export function BotPanel({ bot, usage, onClose }: { bot: BotRow; usage?: PanelUs
       <header className="flex h-14 shrink-0 items-center gap-2.5 pr-3 pl-4 max-[900px]:pr-1.5">
         <BotAvatar bot={bot} />
         <h2 className="m-0 min-w-0 flex-1 truncate text-section-title font-semibold">{bot.name}</h2>
-        <button type="button" aria-label={m.bot_panel_close()} title={m.bot_panel_close()} onClick={onClose} className={panelNavClass}>
-          <Icon name="x" />
-        </button>
+        <IconButton name="x" label={m.bot_panel_close()} onClick={onClose} className={panelNavClass} />
       </header>
       <Tabs value={tab} onValueChange={(value) => isBotPanelTab(value) && setBotPanelTab(value)} className="flex min-h-0 flex-1 flex-col">
         <TabsList aria-label={m.bot_panel_title({ name: bot.name })} className="mx-4 mb-2 gap-0.5 self-start rounded-full bg-raised p-1">

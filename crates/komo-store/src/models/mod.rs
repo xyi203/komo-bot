@@ -24,6 +24,7 @@ pub mod cron_firing;
 pub mod cron_job;
 pub mod delivery;
 pub mod item;
+pub mod item_event;
 pub mod memory_evidence;
 pub mod memory_index_generation;
 pub mod memory_item;
@@ -42,6 +43,7 @@ pub use cron_firing::CronFiringRow;
 pub use cron_job::CronJobRow;
 pub use delivery::DeliveryRow;
 pub use item::ItemRow;
+pub use item_event::ItemEventRow;
 pub use memory_evidence::MemoryEvidenceRow;
 pub use memory_index_generation::MemoryIndexGenerationRow;
 pub use memory_item::MemoryItemRow;
@@ -93,6 +95,7 @@ pub const TABLES: &[TableSpec] = &[
     memory_vector::SPEC,
     memory_index_generation::SPEC,
     item::SPEC,
+    item_event::SPEC,
     automation::SPEC,
     auth_session::SPEC,
     push_subscription::SPEC,
@@ -109,6 +112,7 @@ pub const INDEXES: &[&str] = &[
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "auth_sessions_token" ON "auth_sessions" ("token_hash")"#,
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "push_subscriptions_endpoint" ON "push_subscriptions" ("endpoint")"#,
     r#"CREATE INDEX IF NOT EXISTS "matters_next_run" ON "matters" ("next_run_at")"#,
+    r#"CREATE INDEX IF NOT EXISTS "matter_events_item" ON "matter_events" ("item_id", "at")"#,
     r#"CREATE INDEX IF NOT EXISTS "automations_next_run" ON "automations" ("next_run_at")"#,
     r#"CREATE INDEX IF NOT EXISTS "automations_item" ON "automations" ("item_id")"#,
     r#"CREATE INDEX IF NOT EXISTS "memory_evidence_memory" ON "memory_evidence" ("memory_id")"#,
@@ -134,6 +138,7 @@ pub fn model_set() -> toasty::ModelSet {
         MemoryVectorRow,
         MemoryIndexGenerationRow,
         ItemRow,
+        ItemEventRow,
         AutomationRow,
         AuthSessionRow,
         PushSubscriptionRow,

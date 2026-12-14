@@ -285,6 +285,65 @@ impl fmt::Display for ItemTrigger {
     }
 }
 
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// 事项历史里的一条：建出来、换状态（`matters` 之外另一张只追加的表，`ItemRepo::put` 同一次写入里记）。
+/// 只记状态这一维：标题、下一步之类的改动不进历史（它们的现值就在事项上）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "MatterEvent"))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
+pub struct ItemEvent {
+    pub kind: ItemEventKind,
+    #[cfg_attr(feature = "ts", ts(type = "string"))]
+    pub at: Timestamp,
+    /// 换状态前的状态；`created` 没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<ItemState>,
+    pub to: ItemState,
+    /// 谁做的：这次写入新带的证据所在的会话（Agent 在某段会话里改的）；网页上操作、或没带证据的没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionId>,
+    /// 读时补上：`session` 归哪个 bot（bot id）。存储里不写。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<String>,
+    /// 读时由事项本身推出来的（加历史表之前的存量：建出时刻、结案时刻），不是当时记下的。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>"))]
+    pub derived: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "MatterEventKind"))]
+#[serde(rename_all = "snake_case")]
+pub enum ItemEventKind {
+    Created,
+    State,
+}
+
+impl ItemEventKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ItemEventKind::Created => "created",
+            ItemEventKind::State => "state",
+        }
+    }
+}
+
+impl FromStr for ItemEventKind {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "created" => Ok(ItemEventKind::Created),
+            "state" => Ok(ItemEventKind::State),
+            other => Err(format!("未知的事项历史种类 {other}")),
+        }
+    }
+}
+
 /// 一个目标或领域（§3）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -292,6 +351,12 @@ impl fmt::Display for ItemTrigger {
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct Item {
     pub id: ItemId,
+    /// 短号（网页的 `#29`）：全部事项一个序列，按创建先后递增，从 1 起；存量在 Gateway 启动时按创建时刻回填。
+    /// 事项属于用户、不分 bot（§2），所以不按 bot 各编一套。`0` = 还没分配（刚构造、还没进库）。
+    /// 只由 `ItemRepo::put` 新建时写，之后不变；不进注入行、不升版。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<u32>"))]
+    pub number: u32,
     /// 任何会进注入行的字段变了都升一版（注入按 `id@revision` 去重与失效，P1b）。
     pub revision: u32,
     pub kind: ItemKind,
@@ -412,6 +477,7 @@ impl NewItem {
         }
         Ok(Item {
             id,
+            number: 0,
             revision: 1,
             kind: self.kind,
             title: self.title,

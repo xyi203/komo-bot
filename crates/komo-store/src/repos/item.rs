@@ -6,14 +6,18 @@
 
 use async_trait::async_trait;
 use komo_kernel::traits::{ItemRepo, RepoError, StoreError};
-use komo_kernel::types::ids::ItemId;
-use komo_kernel::types::item::{Item, ItemKind, ItemState, ItemTrigger, parse_due};
-use komo_kernel::types::memory::Evidence;
+use komo_kernel::types::ids::{ItemId, SessionId, uuid_v7_at};
+use komo_kernel::types::item::{
+    Item, ItemEvent, ItemEventKind, ItemKind, ItemState, ItemTrigger, parse_due,
+};
+use komo_kernel::types::memory::{Evidence, EvidenceRef};
+
+use toasty::Executor;
 
 use crate::db::{
     BoxFuture, Db, decode, encode, from_ts, from_ts_opt, map_toasty, to_ts, to_ts_opt,
 };
-use crate::models::ItemRow;
+use crate::models::{ItemEventRow, ItemRow};
 
 /// Turso 上的 [`ItemRepo`]。
 #[derive(Debug, Clone)]
@@ -82,7 +86,7 @@ impl ItemRepo for TursoItemRepo {
     async fn put(&self, item: Item, expected_revision: Option<u32>) -> Result<Item, RepoError> {
         self.db
             .with_write_retry(move |ex| {
-                let item = item.clone();
+                let mut item = item.clone();
                 Box::pin(async move {
                     let existing = ItemRow::filter_by_id(item.id.as_str())
                         .first()
@@ -94,6 +98,10 @@ impl ItemRepo for TursoItemRepo {
                     let due = item.due.map(|due| due.to_string());
                     match (existing, expected_revision) {
                         (None, None) => {
+                            // 短号：全部事项一个序列，取当前最大加一（同一个写事务里读，不会撞号）。
+                            let rows = ItemRow::all().exec(ex).await.map_err(map_toasty)?;
+                            let number = rows.iter().map(|row| row.number).max().unwrap_or(0) + 1;
+                            item.number = u32::try_from(number).unwrap_or(u32::MAX);
                             toasty::create!(ItemRow {
                                 id: item.id.as_str(),
                                 revision: i64::from(item.revision),
@@ -119,10 +127,13 @@ impl ItemRepo for TursoItemRepo {
                                 chat_session: None::<String>,
                                 done_means: item.done_means.clone(),
                                 assignee: item.assignee.clone(),
+                                number: number,
                             })
                             .exec(ex)
                             .await
                             .map_err(map_toasty)?;
+                            let session = acting_session(&[], &item.evidence);
+                            record_event(ex, &item, ItemEventKind::Created, None, session).await?;
                         }
                         (Some(_), None) => {
                             return Err(StoreError::Other(format!("事项 {} 已经存在", item.id)));
@@ -137,6 +148,11 @@ impl ItemRepo for TursoItemRepo {
                             if actual != expected {
                                 return Err(StoreError::VersionConflict { expected, actual });
                             }
+                            item.number = u32::try_from(row.number).unwrap_or(0);
+                            let before = row.state.parse::<ItemState>().ok();
+                            let old_evidence: Vec<Evidence> =
+                                decode(&row.evidence, "事项证据").unwrap_or_default();
+                            let session = acting_session(&old_evidence, &item.evidence);
                             row.update()
                                 .revision(i64::from(item.revision))
                                 .title(item.title.clone())
@@ -157,6 +173,10 @@ impl ItemRepo for TursoItemRepo {
                                 .exec(ex)
                                 .await
                                 .map_err(map_toasty)?;
+                            if before != Some(item.state) {
+                                record_event(ex, &item, ItemEventKind::State, before, session)
+                                    .await?;
+                            }
                         }
                     }
                     Ok(item)
@@ -264,12 +284,118 @@ impl ItemRepo for TursoItemRepo {
             .await
             .map_err(RepoError::from)
     }
+
+    async fn events(&self, id: &ItemId) -> Result<Vec<ItemEvent>, RepoError> {
+        let id = id.to_string();
+        self.db
+            .read(move |ex| {
+                let id = id.clone();
+                Box::pin(async move {
+                    // 历史表很小（一件事几条）：整表读出来筛，不为它开 toasty 查询。
+                    let rows = ItemEventRow::all().exec(ex).await.map_err(map_toasty)?;
+                    let mut out = Vec::new();
+                    for row in rows.into_iter().filter(|row| row.item_id == id) {
+                        let corrupt = |what: String| {
+                            StoreError::Corrupt(format!("事项 {id} 的历史 {}：{what}", row.id))
+                        };
+                        out.push((
+                            row.at,
+                            row.id.clone(),
+                            ItemEvent {
+                                kind: row.kind.parse::<ItemEventKind>().map_err(corrupt)?,
+                                at: from_ts(row.at),
+                                from: row
+                                    .from_state
+                                    .as_deref()
+                                    .map(str::parse::<ItemState>)
+                                    .transpose()
+                                    .map_err(corrupt)?,
+                                to: row.to_state.parse::<ItemState>().map_err(corrupt)?,
+                                session: row.session.clone().map(SessionId::from_raw),
+                                bot: None,
+                                derived: false,
+                            },
+                        ));
+                    }
+                    out.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+                    Ok(out.into_iter().map(|(_, _, event)| event).collect())
+                }) as BoxFuture<'_, Result<Vec<ItemEvent>, StoreError>>
+            })
+            .await
+            .map_err(RepoError::from)
+    }
+}
+
+/// 这次写入新带的证据里最后一条指向会话的：谁做的。
+fn acting_session(before: &[Evidence], after: &[Evidence]) -> Option<SessionId> {
+    after
+        .iter()
+        .skip(before.len())
+        .rev()
+        .find_map(|evidence| match &evidence.reference {
+            EvidenceRef::Event { session, .. } | EvidenceRef::Check { session, .. } => {
+                Some(session.clone())
+            }
+            EvidenceRef::Memos { .. } => None,
+        })
+}
+
+async fn record_event(
+    ex: &mut dyn Executor,
+    item: &Item,
+    kind: ItemEventKind,
+    from: Option<ItemState>,
+    session: Option<SessionId>,
+) -> Result<(), StoreError> {
+    toasty::create!(ItemEventRow {
+        id: uuid_v7_at(item.updated_at).to_string(),
+        item_id: item.id.as_str(),
+        kind: kind.as_str(),
+        from_state: from.map(|state| state.as_str().to_owned()),
+        to_state: item.state.as_str(),
+        session: session.map(|session| session.as_str().to_owned()),
+        at: to_ts(item.updated_at),
+    })
+    .exec(ex)
+    .await
+    .map_err(map_toasty)?;
+    Ok(())
+}
+
+/// 还没有短号的事项（加这一列之前建的）按创建先后接着现有最大号编下去。可重入：都编过了就什么都不做。
+/// Gateway 启动时跑一次。回 编了几条。
+pub async fn backfill_numbers(db: &Db) -> Result<usize, StoreError> {
+    db.with_write_retry(move |ex| {
+        Box::pin(async move {
+            let rows = ItemRow::all().exec(ex).await.map_err(map_toasty)?;
+            let mut next = rows.iter().map(|row| row.number).max().unwrap_or(0);
+            let mut missing: Vec<ItemRow> =
+                rows.into_iter().filter(|row| row.number <= 0).collect();
+            missing.sort_by(|a, b| {
+                a.created_at
+                    .cmp(&b.created_at)
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+            let count = missing.len();
+            for mut row in missing {
+                next += 1;
+                row.update()
+                    .number(next)
+                    .exec(ex)
+                    .await
+                    .map_err(map_toasty)?;
+            }
+            Ok(count)
+        }) as BoxFuture<'_, Result<usize, StoreError>>
+    })
+    .await
 }
 
 fn item_from_row(row: &ItemRow) -> Result<Item, StoreError> {
     let corrupt = |what: String| StoreError::Corrupt(format!("事项 {}：{what}", row.id));
     Ok(Item {
         id: ItemId::from_raw(row.id.clone()),
+        number: u32::try_from(row.number).unwrap_or(0),
         revision: u32::try_from(row.revision).map_err(|_| corrupt("revision 越界".into()))?,
         kind: row.kind.parse::<ItemKind>().map_err(corrupt)?,
         title: row.title.clone(),
@@ -418,6 +544,103 @@ mod tests {
             repo.put(goal("g-2"), Some(1)).await,
             Err(RepoError::NotFound { .. })
         ));
+    }
+
+    /// 短号按新建先后递增；换状态记进历史（带这次新证据的会话），只改标题不记；存量按创建时刻回填短号。
+    #[tokio::test]
+    async fn numbers_go_up_and_state_changes_are_recorded() {
+        let (repo, _dir) = temp().await;
+        let first = repo.put(goal("g-1"), None).await.unwrap();
+        let second = repo.put(goal("g-2"), None).await.unwrap();
+        assert_eq!((first.number, second.number), (1, 2));
+
+        let mut renamed = first.clone();
+        renamed.title = "换个标题".into();
+        renamed.revision = 2;
+        let renamed = repo.put(renamed, Some(1)).await.unwrap();
+        assert_eq!(renamed.number, 1, "改别的不动短号");
+
+        let mut done = renamed.clone();
+        done.state = ItemState::Done;
+        done.revision = 3;
+        done.updated_at = T0 + jiff::SignedDuration::from_hours(1);
+        done.closed_at = Some(done.updated_at);
+        done.evidence.push(Evidence {
+            reference: EvidenceRef::Check {
+                session: SessionId::from_raw("sess-9"),
+                run: RunId::from_raw("run-9"),
+                note: "核对过".into(),
+            },
+            provenance: Provenance::UserStatement,
+            observed_at: done.updated_at,
+            extracted_from_run: None,
+        });
+        repo.put(done, Some(2)).await.unwrap();
+
+        let events = repo.events(&first.id).await.unwrap();
+        let brief: Vec<_> = events
+            .iter()
+            .map(|e| {
+                (
+                    e.kind,
+                    e.from,
+                    e.to,
+                    e.session.as_ref().map(|s| s.as_str().to_owned()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            brief,
+            vec![
+                (
+                    ItemEventKind::Created,
+                    None,
+                    ItemState::Active,
+                    Some("sess-1".to_owned())
+                ),
+                (
+                    ItemEventKind::State,
+                    Some(ItemState::Active),
+                    ItemState::Done,
+                    Some("sess-9".to_owned())
+                ),
+            ]
+        );
+        assert_eq!(repo.events(&second.id).await.unwrap().len(), 1);
+
+        // 存量：号被清成 0 的两行按创建先后接着最大号编
+        repo.db
+            .with_write_retry(|ex| {
+                Box::pin(async move {
+                    for mut row in ItemRow::all().exec(&mut *ex).await.map_err(map_toasty)? {
+                        row.update()
+                            .number(0)
+                            .exec(&mut *ex)
+                            .await
+                            .map_err(map_toasty)?;
+                    }
+                    Ok(())
+                }) as BoxFuture<'_, Result<(), StoreError>>
+            })
+            .await
+            .unwrap();
+        let mut third = goal("g-0");
+        third.created_at = T0 - jiff::SignedDuration::from_hours(1);
+        let third = repo.put(third, None).await.unwrap();
+        assert_eq!(third.number, 1);
+        assert_eq!(backfill_numbers(&repo.db).await.unwrap(), 2);
+        assert_eq!(backfill_numbers(&repo.db).await.unwrap(), 0, "可重入");
+        let numbers: Vec<_> = repo
+            .list(None, true)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|item| (item.id.as_str().to_owned(), item.number))
+            .collect();
+        assert_eq!(
+            numbers,
+            vec![("g-0".into(), 1), ("g-1".into(), 2), ("g-2".into(), 3)]
+        );
     }
 
     /// 清单默认只给未结案的，按创建先后；可按种类筛。

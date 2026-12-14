@@ -16,7 +16,8 @@ use komo_kernel::protocol::http::{
     ItemListResponse, ItemOverview, ItemRun, ItemRunsQuery, ItemRunsResponse, ItemShowQuery,
 };
 use komo_kernel::types::ids::{CronJobId, ItemId, SessionId};
-use komo_kernel::types::item::{Item, ItemTrigger, ItemVerb};
+use komo_kernel::types::item::{Item, ItemEvent, ItemEventKind, ItemState, ItemTrigger, ItemVerb};
+use komo_kernel::types::memory::EvidenceRef;
 
 use super::Api;
 use super::error::{ApiFailure, ApiResult};
@@ -118,12 +119,116 @@ async fn overview_of(api: &Api, item: &Item) -> ApiResult<ItemOverview> {
     let skip = notes.len().saturating_sub(ITEM_NOTES_LIMIT);
     notes.drain(..skip);
 
+    let recorded = api.state.items.events(&item.id).await.map_err(failure)?;
+    let mut events = history_of(item, recorded);
+
+    // 归属：事项、评论作者、report 的 worker、历史里的会话各归哪个 bot（时间线上的头像与名字）。
+    let default = api.state.snapshot().agent.default_bot.clone();
+    let mut sessions: Vec<String> = Vec::new();
+    for note in &notes {
+        if let Some(session) = note.author.strip_prefix("agent:") {
+            sessions.push(session.to_owned());
+        }
+        if let Some(session) = &note.session {
+            sessions.push(session.as_str().to_owned());
+        }
+    }
+    sessions.extend(
+        events
+            .iter()
+            .filter_map(|e| e.session.as_ref().map(|s| s.as_str().to_owned())),
+    );
+    sessions.sort();
+    sessions.dedup();
+    let mut bots = std::collections::BTreeMap::new();
+    for session in sessions {
+        let bot = crate::service::bots::bot_of_session(core, Some(&session), &default).await;
+        bots.insert(session, bot);
+    }
+    for event in &mut events {
+        event.bot = event
+            .session
+            .as_ref()
+            .and_then(|s| bots.get(s.as_str()).cloned());
+    }
+    let owner_session = chat
+        .as_ref()
+        .map(|chat| chat.session.as_str().to_owned())
+        .or_else(|| first_session(item).map(|s| s.as_str().to_owned()));
+    let bot = match &item.assignee {
+        Some(bot) => bot.clone(),
+        None => {
+            crate::service::bots::bot_of_session(core, owner_session.as_deref(), &default).await
+        }
+    };
+
     Ok(ItemOverview {
         chat,
         monitors,
         activity,
         notes,
+        events,
+        bot: Some(bot),
+        bots,
     })
+}
+
+/// 证据里最早一条指向会话的：这件事是在哪段会话里建的。
+fn first_session(item: &Item) -> Option<&SessionId> {
+    item.evidence
+        .iter()
+        .find_map(|evidence| match &evidence.reference {
+            EvidenceRef::Event { session, .. } | EvidenceRef::Check { session, .. } => {
+                Some(session)
+            }
+            EvidenceRef::Memos { .. } => None,
+        })
+}
+
+/// 记下的历史，加上加历史表之前就有的存量缺的两头：没有「建出」就按 `created_at` 补一条，结了案却没有
+/// 换到这个状态的记录就按 `closed_at` 补一条（都标 `derived`）。按时刻排。
+pub(crate) fn history_of(item: &Item, mut events: Vec<ItemEvent>) -> Vec<ItemEvent> {
+    if !events.iter().any(|e| e.kind == ItemEventKind::Created) {
+        events.insert(
+            0,
+            ItemEvent {
+                kind: ItemEventKind::Created,
+                at: item.created_at,
+                from: None,
+                to: ItemState::Active,
+                session: first_session(item).cloned(),
+                bot: None,
+                derived: true,
+            },
+        );
+    }
+    if let Some(closed) = item.closed_at
+        && !events
+            .iter()
+            .any(|e| e.kind == ItemEventKind::State && e.to == item.state)
+    {
+        let session = item
+            .evidence
+            .iter()
+            .rev()
+            .find_map(|evidence| match &evidence.reference {
+                EvidenceRef::Check { session, .. } | EvidenceRef::Event { session, .. } => {
+                    Some(session.clone())
+                }
+                EvidenceRef::Memos { .. } => None,
+            });
+        events.push(ItemEvent {
+            kind: ItemEventKind::State,
+            at: closed,
+            from: None,
+            to: item.state,
+            session,
+            bot: None,
+            derived: true,
+        });
+    }
+    events.sort_by_key(|e| e.at);
+    events
 }
 
 fn chat_of(item: &Item, record: &komo_kernel::durable::SessionRecord) -> ItemChat {

@@ -10,6 +10,12 @@ import type { MatterTrigger } from "./MatterTrigger";
  */
 export type Matter = { id: MatterId, 
 /**
+ * 短号（网页的 `#29`）：全部事项一个序列，按创建先后递增，从 1 起；存量在 Gateway 启动时按创建时刻回填。
+ * 事项属于用户、不分 bot（§2），所以不按 bot 各编一套。`0` = 还没分配（刚构造、还没进库）。
+ * 只由 `ItemRepo::put` 新建时写，之后不变；不进注入行、不升版。
+ */
+number?: number, 
+/**
  * 任何会进注入行的字段变了都升一版（注入按 `id@revision` 去重与失效，P1b）。
  */
 revision: number, kind: MatterKind, title: string, state: MatterState, 

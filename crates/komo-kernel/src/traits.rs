@@ -20,7 +20,7 @@ use crate::cron::{
 };
 use crate::events::Event;
 use crate::types::ids::{CronJobId, ItemId, SessionId};
-use crate::types::item::{Item, ItemKind};
+use crate::types::item::{Item, ItemEvent, ItemKind};
 use crate::types::model::TokenUsage;
 use crate::types::plan::{ExecutionPlan, Replay};
 use crate::types::refs::{
@@ -343,6 +343,13 @@ pub trait ItemRepo: Send + Sync {
     /// 换负责人（`docs/redesign-bots.md` §4）：某个 bot 的 id，`None` = 用户。同 [`Self::set_chat`]，**不升版**。
     /// 事项不存在 [`RepoError::NotFound`]。
     async fn set_assignee(&self, id: &ItemId, assignee: Option<String>) -> Result<(), RepoError>;
+
+    /// 事项的历史（建出、换状态），按发生先后。只有 [`Self::put`] 写；加历史之前的存量没有，读的人自己由
+    /// `created_at` / `closed_at` 补。默认空：不记历史的实现照旧能用。
+    async fn events(&self, id: &ItemId) -> Result<Vec<ItemEvent>, RepoError> {
+        let _ = id;
+        Ok(Vec::new())
+    }
 }
 
 // ---------------------------------------------------------------- 模型

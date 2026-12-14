@@ -392,7 +392,11 @@ const WORKER_SCAN: usize = 60;
 const WORKERS_SHOWN: usize = 12;
 
 /// 一个会话归哪个 bot；没有会话或读不出来的算默认 bot。
-async fn bot_of_session(core: &DurableCore, session: Option<&str>, default: &str) -> String {
+pub(crate) async fn bot_of_session(
+    core: &DurableCore,
+    session: Option<&str>,
+    default: &str,
+) -> String {
     let Some(session) = session else {
         return default.to_owned();
     };

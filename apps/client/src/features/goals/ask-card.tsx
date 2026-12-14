@@ -27,7 +27,11 @@ export function AskCard({ matter, question }: { matter: string; question: Matter
     try {
       const { note } = await answerMatter(matter, { question: question.id, answer, request_key: `web:matter-answer:${matter}:${question.id}:${uuid()}` });
       showToast(m.ask_saved({ answer: note.body }), 3000);
-      await Promise.all([queryClient.invalidateQueries({ queryKey: keys.matters }), queryClient.invalidateQueries({ queryKey: keys.bots })]);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: keys.matters }),
+        queryClient.invalidateQueries({ queryKey: keys.bots }),
+        queryClient.invalidateQueries({ queryKey: keys.activity }),
+      ]);
     } catch (error) {
       setFail(m.goal_ask_error({ message: serverText(error) }));
     }

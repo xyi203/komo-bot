@@ -52,7 +52,7 @@ fn status_of(needs_you: u32, asks: u32, running: bool) -> BotStatus {
 }
 
 /// 一条 automation 归哪个 bot：一次性的看登记它的会话，主动看看与 Tidy-up 按 Agent，其余重复的（挂在事项上的）记在默认 bot 名下。
-async fn automation_owner(
+pub(crate) async fn automation_owner(
     core: &DurableCore,
     summary: &AutomationSummary,
     default: &str,

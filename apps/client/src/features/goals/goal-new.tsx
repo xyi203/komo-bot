@@ -41,7 +41,10 @@ function NewForm({ onClose }: { onClose: () => void }) {
     setFail("");
     try {
       const response = await addMatter(body);
-      await queryClient.invalidateQueries({ queryKey: keys.matters });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: keys.matters }),
+        queryClient.invalidateQueries({ queryKey: keys.activity }),
+      ]);
       onClose();
       void navigate({ to: "/goals/$id", params: { id: response.matter.id } });
     } catch (error) {

@@ -1,5 +1,5 @@
 import { actMatter, addMatterNote, assignMatter, isApiError, keys, stopMonitor, useBots, useInterventions, useMatter, uuid } from "@komo/api";
-import type { Matter, MatterActionRequest, MatterActivity, MatterDetail, MatterTrigger, MonitorSummary } from "@komo/protocol";
+import type { ActivityWaiting, Matter, MatterActionRequest, MatterActivity, MatterDetail, MatterTrigger, MonitorSummary } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useState, type FormEvent, type ReactNode } from "react";
@@ -111,14 +111,18 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
   const activity = overview?.activity ?? [];
   const latest = activity.filter(({ task }) => task.source === "dispatched")
     .sort((a, b) => Date.parse(b.task.ended_at ?? b.task.started_at) - Date.parse(a.task.ended_at ?? a.task.started_at))[0]?.task;
-  const waitingForOwner = activity.some((row) => row.waiting);
-  const needsOwner = !!status?.question || waitingForOwner;
-  const display = needsOwner && !closed ? "needs_you" : status?.display;
+  const waitingForOwner = !!status?.intervention || activity.some((row) => row.waiting);
+  const needsOwner = status?.display === "needs_you" || !!status?.question || waitingForOwner;
+  const display = status?.display;
   const review = tracked && !ongoing && !needsOwner && matter.state !== "waiting" && !monitors.some((monitor) => monitor.state !== "ended") && latest?.outcome === "done" && latest.ended_at
     && Date.parse(latest.ended_at) >= Date.parse(matter.updated_at)
     && !activity.some(({ task }) => task.state === "running" || task.state === "waiting");
 
-  const refresh = () => Promise.all([queryClient.invalidateQueries({ queryKey: keys.matters }), queryClient.invalidateQueries({ queryKey: keys.bots })]);
+  const refresh = () => Promise.all([
+    queryClient.invalidateQueries({ queryKey: keys.matters }),
+    queryClient.invalidateQueries({ queryKey: keys.bots }),
+    queryClient.invalidateQueries({ queryKey: keys.activity }),
+  ]);
 
   const stop = async (handle: string) => {
     setBusy("stop");
@@ -231,7 +235,7 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
         <Pill tone={display === "needs_you" ? "wait" : status ? displayTone(status) : matter.state === "waiting" ? "wait" : tracked ? undefined : "off"}>
           {display ? displayLabel(display) : tracked ? m.goal_tracking() : statusLabel(matter.state)}
         </Pill>
-        {status?.no_wake && <Pill tone="bad">{m.goal_no_wake()}</Pill>}
+        {status?.no_wake && status.display !== "stale" && <Pill tone="bad">{m.goal_no_wake()}</Pill>}
         <NativeSelect
           aria-label={m.detail_status_change()}
           value=""
@@ -264,7 +268,7 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
       {needsOwner && (
         <section aria-label={m.activity_attention()} className="mt-4 grid gap-3">
           {status?.question && <AskCard matter={matter.id} question={status.question} />}
-          {waitingForOwner && <PendingIssues activity={activity} />}
+          {waitingForOwner && <PendingIssues activity={activity} intervention={status?.intervention} />}
         </section>
       )}
 
@@ -296,7 +300,7 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
           <p>{m.activity_review()}</p>
           <Link to="/activity/worker/$session" params={{ session: latest.session }} className={linkClass}>{m.activity_review_link()}</Link>
         </Notice>
-      ) : status?.no_wake && (
+      ) : (status?.display === "stale" || status?.no_wake) && (
         <Notice>
           <p>{m.goal_no_wake_hint()}</p>
         </Notice>
@@ -356,7 +360,11 @@ function AssigneeMenu({ matter }: { matter: Matter }) {
       await assignMatter(matter.id, { assignee: next });
       const name = next === "owner" ? m.goal_assignee_owner() : (bots.find((bot) => bot.id === next)?.name ?? next);
       showToast(m.goal_assignee_done({ name }));
-      await Promise.all([queryClient.invalidateQueries({ queryKey: keys.matters }), queryClient.invalidateQueries({ queryKey: keys.bots })]);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: keys.matters }),
+        queryClient.invalidateQueries({ queryKey: keys.bots }),
+        queryClient.invalidateQueries({ queryKey: keys.activity }),
+      ]);
     } catch (error) {
       setFail(serverText(error));
     }
@@ -485,11 +493,13 @@ function ActionForm({
   return null;
 }
 
-function PendingIssues({ activity }: { activity: MatterActivity[] }) {
+function PendingIssues({ activity, intervention }: { activity: MatterActivity[]; intervention?: ActivityWaiting }) {
   const pending = useInterventions();
-  const issues = itemIssues(activity, pending.data?.interventions ?? []);
+  const list = pending.data?.interventions ?? [];
+  const matched = itemIssues(activity, list);
+  const issues = matched.length || !intervention ? matched : list.filter((issue) => issue.handle === intervention.handle);
   if (!issues.length) {
-    const target = activity.find((row) => row.waiting)?.waiting?.chat;
+    const target = activity.find((row) => row.waiting)?.waiting?.chat ?? intervention?.chat;
     return target && <Link to="/sessions/$sessionId" params={{ sessionId: target }} className={linkClass}>{m.issue_details()}</Link>;
   }
   return issues.map((issue) => <IssueCard key={issue.handle} item={issue} />);
@@ -580,7 +590,10 @@ function NoteForm({ matter }: { matter: string }) {
     try {
       await addMatterNote(matter, { body: text.trim(), request_key: `web:matter-note:${matter}:${uuid()}` });
       setText("");
-      await queryClient.invalidateQueries({ queryKey: keys.matters });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: keys.matters }),
+        queryClient.invalidateQueries({ queryKey: keys.activity }),
+      ]);
     } catch (error) {
       setFail(m.goal_note_error({ message: serverText(error) }));
     }

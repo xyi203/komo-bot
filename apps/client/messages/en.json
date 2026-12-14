@@ -935,6 +935,7 @@
   "goal_display_planned": "Planned",
   "goal_display_in_progress": "In progress",
   "goal_display_waiting": "Waiting",
+  "goal_display_stale": "Stale",
   "goal_display_needs_you": "Needs you",
   "goal_display_parked": "Parked",
   "goal_display_done": "Done",

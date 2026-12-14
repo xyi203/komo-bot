@@ -1,4 +1,5 @@
 export * from "./actions";
+export * from "./activity";
 export * from "./auth";
 export { notifyUnauthorized, setUnauthorizedHandler } from "./unauthorized";
 export { ApiError, isApiError } from "./errors";

@@ -199,6 +199,9 @@ pub fn export_all(dir: &Path) -> Result<(), String> {
     // bot 之间发消息与事项负责人（docs/redesign-bots.md §3、§4）。
     each(super::BotMessagesResponse::export_all(&cfg))?;
     each(super::ItemAssignRequest::export_all(&cfg))?;
+    // 动态页聚合与 Worker 详情。
+    each(super::ActivityResponse::export_all(&cfg))?;
+    each(super::WorkerDetailResponse::export_all(&cfg))?;
 
     let names: BTreeSet<String> = std::fs::read_dir(dir)
         .map_err(|error| error.to_string())?

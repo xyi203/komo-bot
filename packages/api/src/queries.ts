@@ -153,7 +153,7 @@ function sideRefresher(queryClient: QueryClient) {
   const schedule = () => {
     clearTimeout(timer);
     timer = setTimeout(() => {
-      for (const key of [keys.sessions.all, keys.bots, keys.matters, keys.interventions, keys.automations]) {
+      for (const key of [keys.sessions.all, keys.bots, keys.matters, keys.interventions, keys.automations, keys.activity, keys.workers]) {
         void queryClient.invalidateQueries({ queryKey: key });
       }
     }, 400);

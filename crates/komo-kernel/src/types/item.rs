@@ -395,6 +395,9 @@ pub struct Item {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts", ts(as = "Option<Vec<ItemTrigger>>"))]
     pub triggers: Vec<ItemTrigger>,
+    /// 本次 `wait` 实际等待的唤醒源；离开 `waiting` 或被 `unlink` 摘掉时清空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_wake: Option<ItemTrigger>,
     #[cfg_attr(feature = "ts", ts(type = "string"))]
     pub created_at: Timestamp,
     #[cfg_attr(feature = "ts", ts(type = "string"))]
@@ -490,6 +493,7 @@ impl NewItem {
             description: None,
             evidence: Vec::new(),
             triggers: Vec::new(),
+            waiting_wake: None,
             created_at: now,
             updated_at: now,
             closed_at: None,
@@ -756,6 +760,7 @@ pub fn transition(
                     next.triggers.push(wake.clone());
                 }
             }
+            next.waiting_wake = wake.clone();
         }
         ItemChange::Resume { next: Some(text) } => next.next = Some(text.clone()),
         ItemChange::Edit {
@@ -819,6 +824,9 @@ pub fn transition(
                     item.id
                 )));
             }
+            if next.waiting_wake.as_ref() == Some(trigger) {
+                next.waiting_wake = None;
+            }
         }
         ItemChange::Resume { next: None }
         | ItemChange::Park
@@ -830,6 +838,7 @@ pub fn transition(
 
     if next.state != ItemState::Waiting {
         next.waiting_for = None;
+        next.waiting_wake = None;
     }
     if !next.state.is_closed() {
         next.closed_at = None;
@@ -1053,6 +1062,68 @@ mod tests {
             transition(&goal(ItemState::Done), &ItemChange::Done, T1),
             Ok(None)
         );
+    }
+
+    /// `Wait` 只把本次唤醒写入 `waiting_wake` 并保留历史 `triggers`；离场与 `Unlink` 同步清空。
+    #[test]
+    fn wait_sets_waiting_wake_without_dropping_history_and_leaving_or_unlinking_clears_it() {
+        let old_cron = ItemTrigger::Cron {
+            job: crate::types::ids::CronJobId::from_raw("job-1"),
+        };
+        let old_mon = ItemTrigger::Monitor {
+            session: SessionId::from_raw("s1"),
+            monitor: "m0".into(),
+        };
+        let new_wake = ItemTrigger::Monitor {
+            session: SessionId::from_raw("s1"),
+            monitor: "m1".into(),
+        };
+        let mut base = goal(ItemState::Active);
+        base.triggers = vec![old_cron.clone(), old_mon.clone()];
+
+        let waiting = transition(
+            &base,
+            &ItemChange::Wait {
+                waiting_for: "等 CI".into(),
+                wake: Some(new_wake.clone()),
+            },
+            T1,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(waiting.waiting_wake, Some(new_wake.clone()));
+        assert_eq!(
+            waiting.triggers,
+            vec![old_cron.clone(), old_mon.clone(), new_wake.clone()]
+        );
+
+        // 摘掉历史触发器不动 `waiting_wake`；摘掉 `waiting_wake` 本身则清空它。
+        let kept = transition(&waiting, &ItemChange::Unlink(old_mon), T1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(kept.waiting_wake, Some(new_wake.clone()));
+        let cleared = transition(&kept, &ItemChange::Unlink(new_wake), T1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(cleared.waiting_wake, None);
+
+        // 离开 Waiting 同样清空 `waiting_wake`。
+        for change in [
+            ItemChange::Resume { next: None },
+            ItemChange::Park,
+            ItemChange::Done,
+            ItemChange::Drop,
+        ] {
+            let after = transition(&waiting, &change, T1).unwrap().unwrap();
+            assert_eq!(after.waiting_wake, None, "{change:?}");
+        }
+        let closed = transition(&waiting, &ItemChange::Done, T1)
+            .unwrap()
+            .unwrap();
+        let reopened = transition(&closed, &ItemChange::Reopen, T1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(reopened.waiting_wake, None);
     }
 
     /// resume 带 --next 时一并改下一步；在 active 上带 --next 只改下一步。

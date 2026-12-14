@@ -162,13 +162,33 @@ impl DurableCore {
         Ok(TaskPage { tasks, next })
     }
 
+    /// 单条任务会话的摘要（含是否停在待答复介入与活监听计数），给 `GET /v1/workers/{id}` 直查详情用。
+    pub async fn task_summary_for(
+        &self,
+        record: &SessionRecord,
+    ) -> Result<TaskSummary, SessionError> {
+        let asking = !self
+            .interventions(&InterventionListQuery {
+                session: Some(SessionId::from_raw(record.id.clone())),
+                ..InterventionListQuery::default()
+            })
+            .await?
+            .is_empty();
+        let live_monitors = monitor::list(&*self.storage)
+            .await?
+            .into_iter()
+            .filter(|m| m.is_live() && m.conversation == record.current_branch)
+            .count() as u32;
+        self.task_summary(record, asking, live_monitors).await
+    }
+
     /// 这条会话是不是带着这个目标的键：
     ///
     /// - 定时触发的会话（`kind = cron`）：来源 `cron:{目标 id}` 就是键（[`cron_goal`]），手动触发的同样；
     /// - 任务会话：`komo.task.goals` 里有，或它的派出方是这个目标的定时会话（定时运行里派出的任务算
     ///   这个目标的活动；只看一层，任务再派任务不追）；
     /// - 其余会话没有键。
-    pub(in crate::service::durable) async fn carries_goal(
+    pub(crate) async fn carries_goal(
         &self,
         record: &SessionRecord,
         goal: &ItemId,

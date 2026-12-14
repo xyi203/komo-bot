@@ -1,5 +1,13 @@
 // 由 `cargo test -p komo-kernel --features ts` 生成，不要手改。
+export type { ActivityAttention } from "./ActivityAttention";
+export type { ActivityCronRun } from "./ActivityCronRun";
+export type { ActivityDone } from "./ActivityDone";
+export type { ActivityItemRow } from "./ActivityItemRow";
+export type { ActivityMonitor } from "./ActivityMonitor";
+export type { ActivityResponse } from "./ActivityResponse";
+export type { ActivityTracked } from "./ActivityTracked";
 export type { ActivityWaiting } from "./ActivityWaiting";
+export type { ActivityWorker } from "./ActivityWorker";
 export type { ApiError } from "./ApiError";
 export type { ArchiveSessionRequest } from "./ArchiveSessionRequest";
 export type { AreaMigrationResponse } from "./AreaMigrationResponse";
@@ -223,3 +231,5 @@ export type { UsageTotals } from "./UsageTotals";
 export type { WaitReason } from "./WaitReason";
 export type { WindowSource } from "./WindowSource";
 export type { WireEvent } from "./WireEvent";
+export type { WorkerBotInfo } from "./WorkerBotInfo";
+export type { WorkerDetailResponse } from "./WorkerDetailResponse";

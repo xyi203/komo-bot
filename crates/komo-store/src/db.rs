@@ -1056,6 +1056,64 @@ mod tests {
         assert!(old.triggers.is_empty());
     }
 
+    /// `waiting_wake` 在旧形状的 matters 表上补得回来，旧行读出来是 `None`，新行能写入并读回。
+    #[tokio::test]
+    async fn the_waiting_wake_column_is_added_to_an_existing_items_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("aux.db");
+
+        let legacy = old_items_ddl(r#""waiting_wake" TEXT, "#);
+        assert!(!legacy.contains("waiting_wake"), "旧形状里不该有这一列");
+        plain_build_old(&path, Some(("matters", legacy))).await;
+        plain_exec(
+            &path,
+            "INSERT INTO matters (id, revision, kind, title, state, evidence, created_at, \
+             updated_at, closed_at, triggers, schedule_status, next_run_at, number) \
+             VALUES ('g-old', 1, 'goal', '旧事项', 'waiting', '[]', 0, 0, 0, '[]', 'active', 0, 1)",
+        )
+        .await;
+        let before = plain_columns(&path, "matters").await;
+        assert!(
+            !before.iter().any(|name| name == "waiting_wake"),
+            "旧形状没落盘：{before:?}"
+        );
+
+        let db = Db::connect(&path).await.unwrap();
+        let after = plain_columns(&path, "matters").await;
+        assert!(
+            after.iter().any(|name| name == "waiting_wake"),
+            "补回来了，而且落盘：{after:?}"
+        );
+        use komo_kernel::traits::ItemRepo;
+        use komo_kernel::types::item::{ItemChange, ItemTrigger, transition};
+        let repo = crate::repos::item::TursoItemRepo::new(db);
+        let old = repo
+            .get(&komo_kernel::types::ids::ItemId::from_raw("g-old"))
+            .await
+            .unwrap()
+            .expect("旧行还在");
+        assert_eq!(old.waiting_wake, None);
+
+        let wake = ItemTrigger::parse_monitor("sess-1:#3f2a").unwrap();
+        let updated = transition(
+            &old,
+            &ItemChange::Wait {
+                waiting_for: "CI".into(),
+                wake: Some(wake.clone()),
+            },
+            Timestamp::UNIX_EPOCH,
+        )
+        .unwrap()
+        .unwrap();
+        repo.put(updated, Some(old.revision)).await.unwrap();
+        let reread = repo
+            .get(&komo_kernel::types::ids::ItemId::from_raw("g-old"))
+            .await
+            .unwrap()
+            .expect("更新后读得回");
+        assert_eq!(reread.waiting_wake, Some(wake));
+    }
+
     /// `superseded_by` 在旧形状的 memory_items 表上补得回来（§9.8 的加列规则）。
     #[tokio::test]
     async fn the_superseded_by_column_is_added_to_an_existing_memory_items_table() {

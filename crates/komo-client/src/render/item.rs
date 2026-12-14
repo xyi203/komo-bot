@@ -60,6 +60,7 @@ fn display_word(display: ItemDisplay) -> &'static str {
         ItemDisplay::Planned => "planned",
         ItemDisplay::InProgress => "in-progress",
         ItemDisplay::Waiting => "waiting",
+        ItemDisplay::Stale => "stale",
         ItemDisplay::NeedsYou => "needs-you",
         ItemDisplay::Parked => "parked",
         ItemDisplay::Done => "done",

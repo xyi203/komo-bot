@@ -68,7 +68,11 @@ fn monitor_request(title: &str, resumable: bool, minutes: u64, on_exit: bool) ->
         cwd: ".".into(),
         timeout_minutes: minutes,
         resume_after_restart: resumable,
-        on_exit,
+        delivery: if on_exit {
+            monitor::MonitorDelivery::Exit
+        } else {
+            monitor::MonitorDelivery::Events
+        },
     }
 }
 
@@ -1202,7 +1206,7 @@ async fn a_monitor_is_registered_started_and_readable_after_a_restart() {
     engine.close().await.unwrap();
 }
 
-/// `--on-exit`：登记里记着 `on_exit`（gateway 的运行器据此不交回中途的输出），回执说明只在退出时唤醒一次。
+/// `--on-exit`：登记里记着 `Exit`（gateway 的运行器据此不交回中途的输出），回执说明只在退出时唤醒一次。
 #[tokio::test(start_paused = true)]
 async fn an_on_exit_monitor_is_registered_as_such_and_the_receipt_says_it_wakes_once() {
     let world = World::new();
@@ -1222,7 +1226,7 @@ async fn an_on_exit_monitor_is_registered_as_such_and_the_receipt_says_it_wakes_
 
     let records = monitors(&world).await;
     assert_eq!(records.len(), 1);
-    assert!(records[0].on_exit);
+    assert_eq!(records[0].delivery, monitor::MonitorDelivery::Exit);
     assert!(reply.text.contains("进程退出时会"), "{}", reply.text);
     assert!(reply.text.contains("唤醒你一次"), "{}", reply.text);
     assert!(!reply.text.contains("事件会以"), "{}", reply.text);
@@ -1319,6 +1323,53 @@ async fn a_finished_monitor_hands_back_exactly_one_end_message() {
     engine.close().await.unwrap();
 }
 
+#[tokio::test(start_paused = true)]
+async fn monitor_delivery_filters_wakes_but_always_records_the_outcome() {
+    use monitor::{
+        MonitorDelivery::{Failure, Silent},
+        MonitorEnd,
+    };
+    let world = World::new();
+    world.script.calls(&slow_call());
+    world.script.reply("done");
+    let (engine, who, gate) = parent_in_a_run(&world).await;
+    for (key, delivery, end, wakes) in [
+        ("ok", Failure, MonitorEnd::Exit(Some(0)), false),
+        ("error", Failure, MonitorEnd::Exit(Some(1)), true),
+        ("signal", Failure, MonitorEnd::Exit(None), true),
+        ("timeout", Failure, "timeout".into(), true),
+        ("quiet", Silent, MonitorEnd::Exit(Some(1)), false),
+        ("restart", Silent, "interrupted".into(), false),
+    ] {
+        let mut request = monitor_request(key, false, 30, false);
+        request.delivery = delivery;
+        let reply = start_monitor(&world, &engine, &who, request, key).await;
+        let id = reply.result["id"].as_u64().unwrap();
+        assert!(
+            world
+                .harness
+                .finish_monitor(&engine, id, end, Some(key), key.into())
+                .await
+                .unwrap()
+        );
+        let records = monitors(&world).await;
+        let record = records.iter().find(|record| record.id == id).unwrap();
+        assert!(
+            matches!(&record.state, MonitorState::Ended { detail: Some(detail), .. } if detail == key)
+        );
+        assert_eq!(
+            submissions_with(&world, CONV, &format!("monitor-end:{id}"))
+                .await
+                .len(),
+            usize::from(wakes),
+            "{key}"
+        );
+    }
+    gate.notify_one();
+    world.harness.wait(&engine, who.run).await.unwrap();
+    engine.close().await.unwrap();
+}
+
 /// gateway 接手的、不是 `monitor start` 挂的进程（`bash` 转后台，`docs/monitor.md` §8）：`register_monitor`
 /// 登记之后，结束消息与登记同一次提交，重启对账把没结束的判为中断。
 #[tokio::test(start_paused = true)]
@@ -1332,10 +1383,11 @@ async fn a_registered_foreign_process_is_finishable_and_reconciled() {
         command: "sleep 600".into(),
         cwd: ".".into(),
         timeout_minutes: 0,
-        resume_after_restart: false,
-        on_exit: false,
+        resume_after_restart: true,
+        detached: true,
+        delivery: monitor::MonitorDelivery::Exit,
         started_at: 0,
-        deadline: 0,
+        deadline: i64::MAX,
         state: MonitorState::Running,
     };
     for (id, title) in [(9001, "转后台甲"), (9002, "转后台乙")] {

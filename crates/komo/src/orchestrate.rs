@@ -463,15 +463,42 @@ async fn dispatchers(
 }
 
 /// `komo monitor start` 的参数（挂在 main.rs 的 `MonitorCommand::Start` 上）。
+#[derive(clap::Args, Default)]
 pub struct MonitorStart {
+    /// 给人看的标题，建议不超过 30 字。
+    #[arg(long)]
     pub title: String,
+    /// 最长跑多久：30m、2h（省略 = 30 分钟）。
+    #[arg(long)]
     pub timeout: Option<String>,
+    /// 脚本只读、重跑无副作用：Gateway 重启后按原句柄自动重挂。
+    #[arg(long)]
     pub resume_after_restart: bool,
+    /// 只在进程退出时唤醒一次，带退出码和输出末尾。
+    #[arg(long)]
     pub on_exit: bool,
+    /// 构建也按 stdout 合批唤醒。
+    #[arg(long, conflicts_with = "on_exit")]
     pub stream: bool,
+    /// 仅在执行失败时唤醒。
+    #[arg(long, conflicts_with_all = ["stream", "on_exit", "silent", "item"])]
+    pub on_failure: bool,
+    /// 只记录执行结果，不唤醒。
+    #[arg(long, conflicts_with_all = ["stream", "on_exit", "item"])]
+    pub silent: bool,
+    /// 把这个监听挂到哪个 Item 上（记进它的触发器，之后 `komo item wait --wake monitor:#…` 用它）。
+    #[arg(long)]
     pub item: Option<String>,
+    /// 同一条命令再挂一个新的（默认重发同一条命令得到的是同一个监听）。
+    #[arg(long)]
     pub again: bool,
+    /// 脚本。
+    #[arg(last = true, required = true)]
     pub script: Vec<String>,
+    #[arg(skip)]
+    pub wait: bool,
+    #[arg(skip)]
+    pub expected_revision: Option<u32>,
 }
 
 /// `30m` / `2h` / `45`（分钟）。
@@ -525,22 +552,39 @@ fn monitor_on_exit(command: &str, on_exit: bool, stream: bool) -> bool {
 }
 
 pub async fn monitor_start(client: &KomoClient, args: MonitorStart) -> Outcome {
-    let who = Identity::require("komo monitor start")?;
+    use komo_kernel::types::monitor::MonitorDelivery;
+    let who = Identity::require(if args.wait {
+        "komo item wait"
+    } else {
+        "komo monitor start"
+    })?;
     let command = shell_command(&args.script);
-    let on_exit = monitor_on_exit(&command, args.on_exit, args.stream);
+    let delivery = if args.on_failure {
+        Some(MonitorDelivery::Failure)
+    } else if args.silent {
+        Some(MonitorDelivery::Silent)
+    } else {
+        None
+    };
+    let on_exit = delivery.is_none() && monitor_on_exit(&command, args.on_exit, args.stream);
+    let wait_for = args.wait.then(|| args.title.clone());
     let timeout_minutes = args.timeout.as_deref().map(minutes).transpose()?;
     let cwd = std::env::current_dir()
         .ok()
         .map(|dir| dir.to_string_lossy().into_owned());
-    let key = who.key(
-        &serde_json::json!({
-            "title": args.title, "command": command, "cwd": cwd,
-            "timeout_minutes": timeout_minutes,
-            "resume_after_restart": args.resume_after_restart, "on_exit": on_exit,
-            "item": args.item,
-        }),
-        args.again,
-    )?;
+    let mut body = serde_json::json!({
+        "title": args.title, "command": command, "cwd": cwd,
+        "timeout_minutes": timeout_minutes,
+        "resume_after_restart": args.resume_after_restart, "on_exit": on_exit,
+        "item": args.item,
+    });
+    if let Some(delivery) = delivery {
+        body["delivery"] = serde_json::json!(delivery);
+    }
+    if args.wait {
+        body["wait"] = true.into();
+    }
+    let key = who.key(&body, args.again)?;
     let reply = client
         .monitor_start(&MonitorStartRequest {
             caller: who.caller(),
@@ -551,6 +595,9 @@ pub async fn monitor_start(client: &KomoClient, args: MonitorStart) -> Outcome {
             timeout_minutes,
             resume_after_restart: args.resume_after_restart,
             on_exit,
+            delivery,
+            wait_for,
+            expected_revision: args.expected_revision,
             item: args.item,
         })
         .await

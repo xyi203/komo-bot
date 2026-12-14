@@ -46,7 +46,7 @@ fn monitor_request(title: &str) -> monitor::Request {
         cwd: ".".into(),
         timeout_minutes: 30,
         resume_after_restart: false,
-        on_exit: false,
+        delivery: Default::default(),
     }
 }
 
@@ -596,7 +596,8 @@ async fn a_command_line_registration_that_never_started_is_interrupted_at_reconc
                 cwd: ".".into(),
                 timeout_minutes: 30,
                 resume_after_restart: false,
-                on_exit: false,
+                detached: false,
+                delivery: Default::default(),
                 started_at: 0,
                 deadline: 30 * 60_000,
                 state: MonitorState::Starting,

@@ -335,6 +335,8 @@ impl ExecutionSection {
 #[derive(Debug, Default, Deserialize)]
 pub(super) struct CompactionSection {
     pub enabled: Option<bool>,
+    pub idle_secs: Option<u64>,
+    pub idle_context_tokens: Option<u64>,
     pub keep_recent_tokens: Option<u64>,
     pub window_ratio: Option<f64>,
     pub max_context_tokens: Option<u64>,
@@ -347,6 +349,8 @@ impl CompactionSection {
         let base = CompactionConfig::default();
         CompactionConfig {
             enabled: self.enabled.unwrap_or(base.enabled),
+            idle_secs: self.idle_secs.unwrap_or(base.idle_secs),
+            idle_context_tokens: self.idle_context_tokens.unwrap_or(base.idle_context_tokens),
             keep_recent_tokens: self.keep_recent_tokens.unwrap_or(base.keep_recent_tokens),
             window_ratio: self.window_ratio.unwrap_or(base.window_ratio),
             max_context_tokens: self.max_context_tokens.unwrap_or(base.max_context_tokens),

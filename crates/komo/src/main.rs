@@ -236,32 +236,7 @@ enum MonitorCommand {
     /// 挂一个脚本。普通脚本按 stdout 合批唤醒，直接执行的 Cargo 构建、测试和前端 build 默认只在退出时唤醒。
     ///
     /// 脚本写在 `--` 后面。只打印要处理的行，先过滤；管道每段逐行刷新（grep --line-buffered）。
-    Start {
-        /// 给人看的标题，建议不超过 30 字。
-        #[arg(long)]
-        title: String,
-        /// 最长跑多久：30m、2h（省略 = 30 分钟）。
-        #[arg(long)]
-        timeout: Option<String>,
-        /// 脚本只读、重跑无副作用：Gateway 重启后按原句柄自动重挂。
-        #[arg(long)]
-        resume_after_restart: bool,
-        /// 只在进程退出时唤醒一次，带退出码和输出末尾。
-        #[arg(long)]
-        on_exit: bool,
-        /// 构建也按 stdout 合批唤醒。
-        #[arg(long, conflicts_with = "on_exit")]
-        stream: bool,
-        /// 把这个监听挂到哪个 Item 上（记进它的触发器，之后 `komo item wait --wake monitor:#…` 用它）。
-        #[arg(long)]
-        item: Option<String>,
-        /// 同一条命令再挂一个新的（默认重发同一条命令得到的是同一个监听）。
-        #[arg(long)]
-        again: bool,
-        /// 脚本。
-        #[arg(last = true, required = true)]
-        script: Vec<String>,
-    },
+    Start(orchestrate::MonitorStart),
 }
 
 #[derive(Subcommand)]
@@ -663,7 +638,10 @@ async fn dispatch(cli: Cli, home: &Path) -> Result<Option<String>, String> {
 fn runs_in_a_run(command: &Command) -> bool {
     match command {
         Command::Worker { action } => orchestrate::needs_run(action),
-        Command::Monitor { action } => matches!(action, MonitorCommand::Start { .. }),
+        Command::Monitor { action } => matches!(action, MonitorCommand::Start(_)),
+        Command::Item {
+            action: items::GoalCommand::Wait { script, .. },
+        } => !script.is_empty(),
         Command::Context { .. } => true,
         Command::Bot { action } => bot_mail::needs_run(action),
         Command::Suggest { action } => matches!(action, orchestrate::SuggestCommand::Add { .. }),
@@ -752,31 +730,7 @@ async fn operator(command: Command, client: &komo_client::KomoClient) -> Result<
         Command::Monitor { action } => match action {
             MonitorCommand::List { all } => commands::monitor_list(client, all).await,
             MonitorCommand::Stop { handle } => commands::monitor_stop(client, &handle).await,
-            MonitorCommand::Start {
-                title,
-                timeout,
-                resume_after_restart,
-                on_exit,
-                stream,
-                item,
-                again,
-                script,
-            } => {
-                orchestrate::monitor_start(
-                    client,
-                    orchestrate::MonitorStart {
-                        title,
-                        timeout,
-                        resume_after_restart,
-                        on_exit,
-                        stream,
-                        item,
-                        again,
-                        script,
-                    },
-                )
-                .await
-            }
+            MonitorCommand::Start(args) => orchestrate::monitor_start(client, args).await,
         },
         Command::Worker { action } => orchestrate::worker(client, action).await,
         Command::Bot { action } => bot_mail::bot(client, action).await,
@@ -1635,6 +1589,25 @@ mod tests {
         );
     }
 
+    #[test]
+    fn monitor_delivery_flags_are_exclusive() {
+        for mode in ["--silent", "--on-failure"] {
+            let base = ["komo", "monitor", "start", "--title", "CI", mode];
+            assert!(Cli::try_parse_from(base.into_iter().chain(["--", "true"])).is_ok());
+            for other in [
+                "--stream",
+                "--on-exit",
+                "--silent",
+                "--on-failure",
+                "--item=i-3",
+            ] {
+                assert!(
+                    Cli::try_parse_from(base.into_iter().chain([other, "--", "true"])).is_err()
+                );
+            }
+        }
+    }
+
     /// `komo item` 的工作模型命令（docs/lean.md §2.2、§7）：add 带完成标准，wait 带 `--for` 与 `--wake`，
     /// ask 带选项与推荐项，answer 是位置参数；note 的正文从 stdin 读，不是参数。
     #[test]
@@ -1665,6 +1638,15 @@ mod tests {
                 "CI 跑完",
                 "--wake",
                 "monitor:#3f2a",
+            ],
+            &[
+                "item",
+                "wait",
+                "i-3",
+                "--for",
+                "CI 结束",
+                "--",
+                "./check-ci.sh",
             ],
             &["item", "done", "i-3", "--force"],
             &["item", "edit", "i-3", "--done-means", "新的标准"],
@@ -1705,6 +1687,9 @@ mod tests {
             &["item", "add", "--title", "发布观察"][..],
             &["item", "ask", "i-3", "--question", "回滚吗？"],
             &["item", "wait", "i-3"],
+            &[
+                "item", "wait", "i-3", "--for", "CI", "--wake", "k3x9qa", "--", "true",
+            ],
             &["item", "answer", "i-3", "q2"],
         ] {
             let argv = std::iter::once("komo").chain(args.iter().copied());

@@ -3,6 +3,17 @@
 //!
 //! 时限常量放在这里：`monitor` 工具（runtime）按它收紧模型给的时限。
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum MonitorDelivery {
+    #[default]
+    Events,
+    Exit,
+    Failure,
+    Silent,
+}
+
 /// 省略 `timeout_minutes` 时监听跑多久。
 pub const DEFAULT_MONITOR_MINUTES: u64 = 30;
 /// 一个监听最多跑多久。到点终止进程组并交回一条"超时"，要接着盯就重新挂。

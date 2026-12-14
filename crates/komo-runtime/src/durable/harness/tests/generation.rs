@@ -467,6 +467,16 @@ async fn different_arguments_are_not_a_streak() {
             .and_then(|d| d.get("count"))
             .is_none())
     );
+    let notes = world.entries_of("komo.note").await;
+    let checkpoints = notes
+        .iter()
+        .filter_map(|e| e.data.as_ref()?.get("workingCheckpoint"))
+        .collect::<Vec<_>>();
+    assert_eq!(checkpoints.len(), 1);
+    assert_eq!(checkpoints[0]["rounds"], 6);
+    assert_eq!(checkpoints[0]["results"].as_array().unwrap().len(), 6);
+    assert!(last_user_text(&world.script.requests()[6]).contains("komo context working --write"));
+    assert!(world.entries_of("komo.working").await.is_empty());
     engine.close().await.unwrap();
 }
 

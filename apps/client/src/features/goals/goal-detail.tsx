@@ -1,4 +1,4 @@
-import { actMatter, addMatterNote, assignMatter, isApiError, keys, useBots, useInterventions, useMatter, uuid } from "@komo/api";
+import { actMatter, addMatterNote, assignMatter, isApiError, keys, stopMonitor, useBots, useInterventions, useMatter, uuid } from "@komo/api";
 import type { Matter, MatterActionRequest, MatterActivity, MatterDetail, MatterNote, MatterTrigger, MonitorSummary } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
@@ -102,7 +102,7 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
   const bot = useDefaultBot();
   const [form, setForm] = useState<Verb | null>(null);
   const [editingDescription, setEditingDescription] = useState(false);
-  const [busy, setBusy] = useState<Verb | null>(null);
+  const [busy, setBusy] = useState<Verb | "stop" | null>(null);
   const [fail, setFail] = useState("");
   const [receipt, setReceipt] = useState<Receipt | null>(null);
 
@@ -125,6 +125,19 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
     && !activity.some(({ task }) => task.state === "running" || task.state === "waiting");
 
   const refresh = () => Promise.all([queryClient.invalidateQueries({ queryKey: keys.matters }), queryClient.invalidateQueries({ queryKey: keys.bots })]);
+
+  const stop = async (handle: string) => {
+    setBusy("stop");
+    setFail("");
+    try {
+      await stopMonitor(handle);
+      await Promise.all([refresh(), queryClient.invalidateQueries({ queryKey: keys.monitors })]);
+    } catch (error) {
+      setFail(errorText(error));
+    } finally {
+      setBusy(null);
+    }
+  };
 
   /** 发一个动作；成功回 true。 */
   const run = async (verb: Verb, fields: MatterActionRequest = {}): Promise<boolean> => {
@@ -317,6 +330,7 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
                 trigger={trigger}
                 monitor={monitors.find((monitor) => matchesMonitor(trigger, monitor))}
                 busy={busy !== null}
+                onStop={(handle) => void stop(handle)}
                 onUnlink={!closed && trigger.kind === "monitor" ? () => void run("unlink", { trigger }) : undefined}
               />
             ))}
@@ -530,12 +544,14 @@ function endReason(reason?: string) {
   }
 }
 
-function WaitRow({ trigger, monitor, busy, onUnlink }: {
+function WaitRow({ trigger, monitor, busy, onStop, onUnlink }: {
   trigger: MatterTrigger;
   monitor?: MonitorSummary;
   busy: boolean;
+  onStop: (handle: string) => void;
   onUnlink?: () => void;
 }) {
+  const [confirm, setConfirm] = useState(false);
   const title = monitor?.title || monitor?.command || wakeText(trigger);
   const ended = monitor?.state === "ended";
   const duration = monitor?.ended_at && formatElapsed(monitor.started_at, Date.parse(monitor.ended_at));
@@ -551,14 +567,24 @@ function WaitRow({ trigger, monitor, busy, onUnlink }: {
         end={
           <>
             {monitor && (ended ? m.goal_monitor_ended() : m.goal_monitor_running())}
-            {onUnlink && (
+            {monitor && !ended && (confirm ? (
+              <>
+                <TextButton tone="danger" disabled={busy} onClick={() => { setConfirm(false); onStop(monitor.handle); }}>
+                  {m.goal_monitor_confirm_stop()}
+                </TextButton>
+                <TextButton tone="quiet" disabled={busy} onClick={() => setConfirm(false)}>{m.cancel()}</TextButton>
+              </>
+            ) : (
+              <TextButton tone="quiet" disabled={busy} onClick={() => setConfirm(true)}>{m.goal_monitor_stop()}</TextButton>
+            ))}
+            {onUnlink && (!confirm || ended) && (
               <TextButton tone="quiet" disabled={busy} onClick={onUnlink} className="ml-2">
                 {m.matter_unlink()}
               </TextButton>
             )}
           </>
         }
-        desc={ended ? [endReason(monitor.reason), duration].filter(Boolean).join(" · ") : undefined}
+        desc={ended ? [endReason(monitor.reason), monitor.detail, duration].filter(Boolean).join(" · ") : confirm && monitor ? m.goal_monitor_stop_hint({ command: monitor.command }) : undefined}
       />
     </div>
   );

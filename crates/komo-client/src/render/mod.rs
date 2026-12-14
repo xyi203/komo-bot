@@ -147,6 +147,9 @@ pub fn monitor_list(response: &MonitorListResponse, now: Timestamp) -> String {
         if let Some(session) = &monitor.session {
             line.push_str(&format!(" · 会话 {session}"));
         }
+        if let Some(detail) = &monitor.detail {
+            line.push_str(&format!(" · {detail}"));
+        }
         out.push(line);
         out.push(format!("  {}", monitor.command));
     }

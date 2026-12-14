@@ -94,6 +94,10 @@ impl std::fmt::Debug for ItemManager {
 }
 
 impl ItemManager {
+    pub fn validate_waiting_for(raw: &str) -> Result<String, ItemFailure> {
+        line("在等什么", raw, MAX_CONTENT_CHARS)
+    }
+
     pub fn new(
         repo: Arc<dyn ItemRepo>,
         events: Arc<dyn SessionEvents>,
@@ -382,10 +386,8 @@ fn change_of(
             ItemChange::Next(next)
         }
         ItemVerb::Wait => {
-            let waiting_for = line(
-                "在等什么",
+            let waiting_for = ItemManager::validate_waiting_for(
                 request.waiting_for.as_deref().unwrap_or_default(),
-                MAX_CONTENT_CHARS,
             )?;
             // waiting 必须挂一个会叫醒你的东西（`docs/lean.md` §7.4）。
             let Some(wake) = wake else {
@@ -464,8 +466,8 @@ fn missing_done_means() -> ItemFailure {
 /// `item wait` 没带有效唤醒时的拒绝（`docs/lean.md` §7.4）。
 pub fn no_wake_text(id: &ItemId) -> String {
     format!(
-        "不能只标 waiting 而不挂唤醒：没有东西会叫醒你。先 komo automation create --after 30m --item {id}\
-         （或 komo monitor start --item {id} …），再用返回的句柄重试：komo item wait {id} --for \"…\" --wake <句柄>。"
+        "不能只标 waiting 而不挂唤醒：有命令就用 komo item wait {id} --for \"CI 结束\" -- ./check-ci.sh。\
+         也可以先 komo automation create --after 30m --item {id}，再用返回的句柄重试：komo item wait {id} --for \"…\" --wake <句柄>。"
     )
 }
 
@@ -1167,7 +1169,13 @@ mod tests {
             )),
             "{message}"
         );
-        assert!(message.contains("komo monitor start --item"), "{message}");
+        assert!(
+            message.contains(&format!(
+                "komo item wait {} --for \"CI 结束\" -- ./check-ci.sh",
+                goal.id
+            )),
+            "{message}"
+        );
         assert_eq!(
             manager.get(&goal.id).await.unwrap().state,
             ItemState::Active

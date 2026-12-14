@@ -93,6 +93,47 @@ pub async fn save(
     .await
 }
 
+pub(super) fn checkpoint(
+    run: &super::live::RunControl,
+    history: &[EntryRecord],
+    lines: &mut Vec<String>,
+    data: &mut Map<String, Value>,
+) {
+    const INTERVAL: u32 = 6;
+    if run.rounds <= run.metered_round || !run.rounds.is_multiple_of(INTERVAL) {
+        return;
+    }
+    let mut results = Vec::new();
+    let mut turns = 0;
+    for entry in history.iter().rev() {
+        match entry.kind.as_str() {
+            KIND => return,
+            super::entries::ASSISTANT => {
+                turns += 1;
+                if turns == INTERVAL {
+                    break;
+                }
+            }
+            super::entries::TOOL_RESULT if results.len() < 6 => results.push(entry.id),
+            _ => {}
+        }
+    }
+    if results.is_empty() {
+        return;
+    }
+    results.reverse();
+    data.insert(
+        "workingCheckpoint".into(),
+        json!({
+            "run": run.task, "rounds": run.rounds, "results": results,
+        }),
+    );
+    lines.push(format!(
+        "[komo] 已做 {} 轮。如果还有后续步骤，用 komo context working --write 更新目标、约束、已验证事实和下一步。facts 只逐字引用成功的工具结果。",
+        run.rounds
+    ));
+}
+
 pub(super) async fn inject(
     rt: &TaskRuntime,
     entries: &[EntryRecord],

@@ -23,7 +23,7 @@ import { BotHeader } from "@/features/bots/bot-header";
 import { BotPanel } from "@/features/bots/bot-panel";
 import { closeBotPanel, openBotPanel, toggleBotPanel, useBotPanel } from "@/features/bots/bot-panel-store";
 import { BrowserPane, desktopBrowser, useBrowserOpen } from "@/features/browser/browser-pane";
-import { contextView } from "@/features/composer/context-usage";
+import { contextBoundary, contextView } from "@/features/composer/context-usage";
 import { Composer } from "@/features/composer/composer";
 import { useSend } from "@/features/composer/use-send";
 import { ConversationProvider, type ConversationContext, type ProcessTab } from "@/features/conversation/context";
@@ -148,9 +148,6 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   const [panel, setPanel] = useState<{ run: string; tab: ProcessTab } | null>(null);
   // 面板入口（右上角侧栏开关）：右栏还没选面板时显示；选了就换成那个面板
   const [launcher, setLauncher] = useState(false);
-  // 会话树很大，首屏不取：过程面板的系统提示要它；上下文占用只在还没有实报用量时拿它估算
-  const tree = useSessionTree(sessionId, !!panel || (!!view && !view.usage));
-  const context = useMemo(() => contextView(view, tree.data, models.data), [view, tree.data, models.data]);
   const changes = useMemo(() => new Map((changesQuery.data?.runs ?? []).map((r): [string, RunChanges] => [r.run, r])), [changesQuery.data]);
   const memoryChanges = useMemo(() => new Map((memoryQuery.data?.runs ?? []).map((r): [string, RunMemoryChanges] => [r.run, r])), [memoryQuery.data]);
   const [openFiles, setOpenFiles] = useState<Record<string, boolean>>({});
@@ -275,6 +272,15 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   const carried = useMemo(() => (view && panelBotId ? carriedSuggestionIds(view.items, panelBotId) : new Set<string>()), [view, panelBotId]);
   const botPanel = useBotPanel();
   const botPanelShown = !!panelBot && botPanel.open && !sideOpen;
+  // 空闲压缩没有 run.completed。只在过程或用量面板打开时取树，输入框直接用事件流。
+  const needsTree = !!panel || (botPanelShown && botPanel.tab === "usage");
+  const tree = useSessionTree(sessionId, needsTree);
+  const boundaryId = useMemo(() => events?.findLast(contextBoundary)?.event_id, [events]);
+  useEffect(() => {
+    if (boundaryId) void queryClient.invalidateQueries({ queryKey: keys.session(sessionId).tree });
+  }, [boundaryId, queryClient, sessionId]);
+  const usageTree = needsTree && !tree.isFetching ? tree.data : undefined;
+  const context = useMemo(() => contextView(view, usageTree, models.data, events), [view, usageTree, models.data, events]);
   const onBotPanelButton = () => {
     if (sideOpen) {
       setPanel(null);

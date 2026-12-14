@@ -3,20 +3,19 @@
 //! （[`Detacher`]）；这里把它**交回 Harness**：
 //!
 //! - 接手时 `Harness::register_monitor` 登记一条 `komo.monitors`（`id` 取那次 `bash` 调用的工具任务
-//!   ID，`timeout_minutes = 0` 标记"转后台的命令"），之后 `monitor_stop #id`、停机与重启收尾都与
+//!   ID，`detached` 标记"转后台的命令"），之后 `monitor_stop #id`、停机与重启收尾都与
 //!   监听同一套；
 //! - 结束时 `Harness::finish_monitor`：登记 `ended` 与结束消息（`monitor-end:{id}` 的内部 steer
 //!   输入）同一次提交。`monitor_stop` 停的不再交回消息（它已经把登记写成 `ended{stopped}`，
 //!   模型自己知道）——这与旧实现里"停了也交回一条『已被 monitor_stop 停止』"不同；
-//! - 重启：停机时登记留着 `running`，下一代启动时 [`MonitorRunner::boot`] 对每个没结束的转后台命令
-//!   交回一条"结果不明"（带输出末尾与完整输出引用），不走 `reconcile_monitors` 那条通用的"已中断"。
+//! - 重启：停机时登记留着 `running`，下一代启动时对账 对每个没结束的转后台命令
+//!   交回一条"结果不明"（带输出末尾与完整输出引用）。
 //!
 //! 转后台之后的输出写进这次尝试目录里的 `background.log`——`stdout.txt` / `stderr.txt` 在那次调用结算
 //! 时已按哈希封口，不能再追加。
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use komo_kernel::durable::ConversationId;
@@ -30,20 +29,15 @@ use komo_runtime::durable::harness::orchestration::monitor;
 use komo_runtime::durable::harness::{MonitorRecord, MonitorState};
 use komo_tools::recovery::ChildProcess;
 use komo_tools::tools::detach::{Detached, DetachedCall, Detacher};
-use komo_tools::tools::process::{ChildOutcome, Driven, LiveChild, drive};
+use komo_tools::tools::process::{ChildOutcome, Driven, LiveChild, ProcessError, drive};
 
 use super::{
-    Ctx, Ending, GatewayMonitorRunner, HEAD_LINES, Live, MAX_EVENT_LINES, STDERR_TAIL_LINES,
+    Ctx, Ending, GatewayMonitorRunner, HEAD_LINES, MAX_EVENT_LINES, Process, STDERR_TAIL_LINES,
     session_of,
 };
 
 /// 结束消息里命令那一行最多留多少字符。
 const COMMAND_CHARS: usize = 60;
-
-/// 登记里转后台命令的标记：监听总有时限（≥ 1 分钟），转后台的命令没有。
-pub(crate) fn is_detached(record: &MonitorRecord) -> bool {
-    record.timeout_minutes == 0
-}
 
 /// 转后台之后的输出：stdout 与 stderr 按到达顺序混写进一个文件。
 struct LogSink {
@@ -103,14 +97,46 @@ fn reference_of(attempt: &AttemptRef) -> String {
     .to_string()
 }
 
-struct Adopted {
-    id: u64,
-    cancel: CancelToken,
-    ending: Arc<Mutex<Option<Ending>>>,
-    log: PathBuf,
+pub(super) struct Log {
+    pub path: PathBuf,
+    pub pid: u32,
     reference: String,
     started_at: jiff::Timestamp,
-    title: String,
+}
+
+impl Log {
+    pub(super) fn new(ctx: &Ctx, attempt: &AttemptRef, child: &LiveChild) -> Self {
+        Self {
+            path: attempt_dir(&ctx.state.snapshot().paths.sessions_dir, attempt)
+                .join(OutputFile::Background.file_name()),
+            pid: child.pgid,
+            reference: reference_of(attempt),
+            started_at: child.started_at,
+        }
+    }
+
+    pub(super) fn message(
+        &self,
+        id: u64,
+        title: &str,
+        end: &Ending,
+        outcome: &ChildOutcome,
+    ) -> String {
+        let elapsed = (jiff::Timestamp::now() - self.started_at).as_secs().max(0) as u64;
+        let headline = match end {
+            Ending::Exited(Some(code)) => format!("退出码 {code}"),
+            Ending::Exited(None) => "被信号终止".into(),
+            _ => end.headline(),
+        };
+        done_text(
+            id,
+            title,
+            &headline,
+            elapsed,
+            &outcome_tail(outcome),
+            &self.reference,
+        )
+    }
 }
 
 #[async_trait]
@@ -123,14 +149,13 @@ impl Detacher for GatewayMonitorRunner {
             live,
         } = call;
         match self.adopt_inner(&attempt, &command, cwd, &live).await {
-            Ok(adopted) => {
+            Ok((ctx, record)) => {
                 let handle = Detached {
-                    id: adopted.id.to_string(),
-                    short_id: short_handle(adopted.id),
+                    id: record.id.to_string(),
+                    short_id: short_handle(record.id),
                 };
                 let me = self.me.upgrade().expect("刚用过 self");
-                let ctx = self.ctx().map_err(|error| error.to_string())?;
-                tokio::spawn(me.watch_detached(ctx, attempt, adopted, live));
+                me.supervise(ctx, record, attempt, Process::Adopted(Box::new(live)));
                 Ok(handle)
             }
             Err(message) => {
@@ -149,7 +174,7 @@ impl GatewayMonitorRunner {
         command: &str,
         cwd: PathBuf,
         live: &LiveChild,
-    ) -> Result<Adopted, String> {
+    ) -> Result<(Ctx, MonitorRecord), String> {
         if self.is_closing() {
             return Err("Gateway 正在停机".into());
         }
@@ -160,7 +185,7 @@ impl GatewayMonitorRunner {
         };
         let conversation = ConversationId::new(parse(attempt.run.as_str(), "conversation")?);
         let id = parse(attempt.call.as_str(), "工具任务")?;
-        let sessions_dir = ctx.state.snapshot().paths.sessions_dir.clone();
+        self.ensure_reaped(&ctx).await;
         let title = command_title(command);
         let now = ctx.core.engine.line().now_ms();
         let record = MonitorRecord {
@@ -171,14 +196,15 @@ impl GatewayMonitorRunner {
             cwd,
             timeout_minutes: 0,
             resume_after_restart: false,
-            on_exit: false,
+            detached: true,
+            delivery: monitor::MonitorDelivery::Exit,
             started_at: now,
             deadline: now,
             state: MonitorState::Running,
         };
         ctx.core
             .harness
-            .register_monitor(&ctx.core.engine, record)
+            .register_monitor(&ctx.core.engine, record.clone())
             .await
             .map_err(|error| format!("登记写不进去：{error}"))?;
         if let Err(error) = ctx.children.record(
@@ -192,164 +218,63 @@ impl GatewayMonitorRunner {
         ) {
             tracing::warn!(%error, "转后台的子进程登记写不进去");
         }
-        let cancel = CancelToken::new();
-        let ending = Arc::new(Mutex::new(None));
-        self.insert(
-            id,
-            Live {
-                title: title.clone(),
-                on_exit: false,
-                conversation,
-                timeout_minutes: 0,
-                cancel: cancel.clone(),
-                ending: Arc::clone(&ending),
-            },
-        );
-        Ok(Adopted {
-            id,
-            cancel,
-            ending,
-            log: attempt_dir(&sessions_dir, attempt).join(OutputFile::Background.file_name()),
-            reference: reference_of(attempt),
-            started_at: live.started_at,
-            title,
-        })
+        Ok((ctx, record))
     }
+}
 
-    /// 收转后台命令的输出，等它收尾，交回结束消息。
-    async fn watch_detached(
-        self: Arc<Self>,
-        ctx: Ctx,
-        attempt: AttemptRef,
-        adopted: Adopted,
-        live: LiveChild,
-    ) {
-        let Adopted {
-            id,
-            cancel,
-            ending,
-            log,
-            reference,
-            started_at,
-            title,
-        } = adopted;
-        let pid = live.pgid;
-        let driven = match tokio::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&log)
-            .await
-        {
-            Ok(file) => {
-                let mut sink = LogSink {
-                    file,
-                    written: 0,
-                    attempt,
-                };
-                drive(live, &mut sink, &cancel, None, None)
-                    .await
-                    .map_err(|error| error.to_string())
-            }
-            Err(error) => {
-                live.terminate().await;
-                Err(format!("background.log 打不开：{error}"))
-            }
-        };
-        let decided = ending.lock().expect("结束原因").clone();
-        let elapsed = (jiff::Timestamp::now() - started_at).as_secs().max(0) as u64;
-        // `(reason, headline)`；没有 = 不交回（停机、`monitor_stop`）。
-        let (finished, tail) = match driven {
-            Ok(Driven::Done(outcome)) => {
-                let tail = outcome_tail(&outcome);
-                let finished = match decided.clone() {
-                    Some(Ending::Shutdown | Ending::Stopped) => None,
-                    Some(other) => Some((other.reason(), other.headline())),
-                    None if outcome.timed_out => {
-                        Some(("timeout", "超时，进程组已终止".to_string()))
-                    }
-                    None if outcome.cancelled => Some(("stopped", "已停止".to_string())),
-                    None => Some((
-                        "exit",
-                        match outcome.exit_code {
-                            Some(code) => format!("退出码 {code}"),
-                            None => "被信号终止".to_string(),
-                        },
-                    )),
-                };
-                (finished, tail)
-            }
-            Ok(Driven::Detached(_)) => unreachable!("接手后不再给 detach_at"),
-            Err(error) => (
-                Some(("failed", format!("后台命令出错：{error}"))),
-                String::new(),
-            ),
-        };
-        if let Some((reason, headline)) = finished {
-            let text = done_text(id, &title, &headline, elapsed, &tail, &reference);
-            let detail = format!("已结束（{headline}）；结束消息会单独交回会话（可能已经到了）");
-            if let Err(error) = ctx
-                .core
-                .harness
-                .finish_monitor(&ctx.core.engine, id, reason, Some(&detail), text)
-                .await
-            {
-                tracing::warn!(%error, command = id, "后台命令的结束消息交不回会话");
-            }
+pub(super) async fn capture(
+    live: LiveChild,
+    attempt: AttemptRef,
+    cancel: CancelToken,
+    log: PathBuf,
+) -> Result<ChildOutcome, ProcessError> {
+    let file = match tokio::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log)
+        .await
+    {
+        Ok(file) => file,
+        Err(error) => {
+            live.terminate().await;
+            return Err(ProcessError::Sink(format!(
+                "background.log 打不开：{error}"
+            )));
         }
-        let _ = ctx
-            .children
-            .forget(&ExecutorId::from_raw(id.to_string()), pid);
-        self.retire(id);
+    };
+    let mut sink = LogSink {
+        file,
+        written: 0,
+        attempt,
+    };
+    let driven = drive(live, &mut sink, &cancel, None, None).await?;
+    sink.file
+        .sync_all()
+        .await
+        .map_err(|error| ProcessError::Sink(format!("background.log 同步失败：{error}")))?;
+    match driven {
+        Driven::Done(outcome) => Ok(outcome),
+        Driven::Detached(_) => unreachable!("接手后不再给 detach_at"),
     }
+}
 
-    /// 启动时收掉上一代留下的转后台命令：进程已经没了（[`Self::ensure_reaped`] 核对身份后终止），
-    /// 每个没结束的交回一条"结果不明"。登记不是转后台命令的留给 `reconcile_monitors`。
-    pub(super) async fn finish_leftover_detached(&self, ctx: &Ctx) {
-        let records = match monitor::list(&*ctx.core.storage).await {
-            Ok(records) => records,
-            Err(error) => {
-                tracing::warn!(%error, "监听登记读不出来，转后台命令的收尾留给对账");
-                return;
-            }
-        };
-        let sessions_dir = ctx.state.snapshot().paths.sessions_dir.clone();
-        let now = ctx.core.engine.line().now_ms();
-        for record in records {
-            if !is_detached(&record) || record.state != MonitorState::Running {
-                continue;
-            }
-            if self.is_running(record.id) {
-                continue;
-            }
-            let session = session_of(&*ctx.core.storage, record.conversation).await;
-            let (log, reference) = leftover_log(&sessions_dir, &session, &record);
-            let tail = read_tail(&log, MAX_EVENT_LINES);
-            let elapsed = ((now - record.started_at).max(0) / 1000) as u64;
-            let headline = "Gateway 重启，后台命令中断，结果不明";
-            let text = done_text(
-                record.id,
-                &record.title,
-                headline,
-                elapsed,
-                &tail,
-                &reference,
-            );
-            if let Err(error) = ctx
-                .core
-                .harness
-                .finish_monitor(
-                    &ctx.core.engine,
-                    record.id,
-                    "interrupted",
-                    Some(headline),
-                    text,
-                )
-                .await
-            {
-                tracing::warn!(%error, command = record.id, "后台命令中断的消息交不回会话");
-            }
-        }
-    }
+pub(in crate::service::durable::background) async fn interrupted(
+    core: &super::DurableCore,
+    sessions_dir: &Path,
+    record: MonitorRecord,
+) -> String {
+    let session = session_of(&*core.storage, record.conversation).await;
+    let (log, reference) = leftover_log(sessions_dir, &session, &record);
+    let tail = read_tail(&log, MAX_EVENT_LINES);
+    let elapsed = ((core.engine.line().now_ms() - record.started_at).max(0) / 1000) as u64;
+    done_text(
+        record.id,
+        &record.title,
+        "Gateway 重启，后台命令中断，结果不明",
+        elapsed,
+        &tail,
+        &reference,
+    )
 }
 
 /// 重启后找那条转后台命令的 `background.log`：尝试号登记里没有，在工具任务的目录下找最新的一份。
@@ -505,7 +430,7 @@ mod tests {
     }
 
     #[test]
-    fn only_zero_timeout_records_count_as_detached() {
+    fn detached_is_independent_of_timeout() {
         let mut record = MonitorRecord {
             id: 1,
             conversation: ConversationId::new(2),
@@ -514,13 +439,14 @@ mod tests {
             cwd: ".".into(),
             timeout_minutes: 0,
             resume_after_restart: false,
-            on_exit: false,
+            detached: true,
+            delivery: monitor::MonitorDelivery::Exit,
             started_at: 0,
             deadline: 0,
             state: MonitorState::Running,
         };
-        assert!(is_detached(&record));
+        assert!(record.is_detached());
         record.timeout_minutes = 5;
-        assert!(!is_detached(&record));
+        assert!(record.is_detached());
     }
 }

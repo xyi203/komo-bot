@@ -316,8 +316,11 @@ function AutomationRow({ automation, title, sub, runLabel }: { automation?: Auto
 }
 
 function UsageTab({ usage, botId }: { usage?: PanelUsage; botId: string }) {
-  const used = usage?.context.measured ? usage.context.total : 0;
+  const used = usage?.context.total ?? 0;
+  const idle = usage?.context.idle;
   const win = usage?.context.win;
+  const amount = `${formatTokens(used)} / ${win ? formatTokens(win) : "—"}`;
+  const label = usage?.context.measured ? amount : m.context_estimate({ value: amount });
   const row = "flex items-baseline justify-between gap-3 border-b border-rule py-2.5 text-label";
   return (
     <div className="mt-2">
@@ -326,10 +329,16 @@ function UsageTab({ usage, botId }: { usage?: PanelUsage; botId: string }) {
           <div className={row}>
             <span className="text-muted">{m.bot_panel_usage_context()}</span>
             <span className="num">
-              {used ? `${formatTokens(used)} / ${win ? formatTokens(win) : "—"}` : "—"}
+              {used ? label : "—"}
               {used && win ? <span className="ml-1.5 text-muted">{`${Math.round((used / win) * 100)}%`}</span> : null}
             </span>
           </div>
+          {idle && (
+            <div className={row}>
+              <span className="text-muted">{m.bot_panel_idle_compaction()}</span>
+              <span className="num">{m.context_estimate({ value: `${formatTokens(idle.before)} → ${formatTokens(idle.after)}` })}</span>
+            </div>
+          )}
           {usage.priced && (
             <div className={row}>
               <span className="text-muted">{m.bot_panel_usage_spent()}</span>

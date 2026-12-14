@@ -1,52 +1,138 @@
-import { fetchAutomationRuns, fetchBotActivity, keys, useBots, useMatterList, useSuggestions } from "@komo/api";
-import type { BotRow, TaskSummary } from "@komo/protocol";
+import { fetchAutomationRuns, fetchBotActivity, keys, useAutomations, useBots, useMatterList, useMonitors, useSessions, useSuggestions } from "@komo/api";
+import type { AutomationSummary, BotRow, Matter, MonitorSummary, SessionSummary, TaskSummary } from "@komo/protocol";
 import { useQueries } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
-import { Icon } from "@/components/icon";
+import { Icon, type IconName } from "@/components/icon";
 import { BlockError, EmptyFrame, Page, SkeletonRows } from "@/components/page";
-import { BotAvatar } from "@/features/bots/bot-avatar";
 import { SuggestionCard } from "@/features/bots/suggestion-card";
 import { AskCard } from "@/features/goals/ask-card";
-import { taskLabel } from "@/features/goals/model";
+import { displayLabel, displayTone, formatInstantDay, formatWhen, statusLabel, taskLabel } from "@/features/goals/model";
+import { Pill, SectionTitle } from "@/features/goals/parts";
 import { visibleWorkers } from "@/features/layout/sidebar";
-import { workerPreview, workerTitle, workerTone } from "@/features/sessions/worker";
+import { isLive } from "@/features/sessions/model";
+import { WorkerMark, workerPreview, workerTitle, workerTone } from "@/features/sessions/worker";
 import { errorText } from "@/lib/errors";
-import { formatChatTime, formatElapsed } from "@/lib/format";
+import { formatClock, formatDateTime, formatElapsed } from "@/lib/format";
+import { useNow } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { pendingSessions } from "./attention";
+import { buildBoard, byTimeDesc, checkNote, workerTime, type MatterGroup } from "./board";
 import { IssueCard } from "./issue-actions";
-import { groupWorkers } from "./progress";
+import { humanTime } from "./time";
+import { waitingFor } from "./waiting";
 
-const filters = ["attention", "running", "recent"] as const;
-type Filter = typeof filters[number];
-type Entry = { id: string; bot: BotRow; time: string; body: ReactNode; priority?: number };
+type Tab = "tracked" | "done";
+type Worker = { bot: BotRow; task: TaskSummary };
+type Entry = { id: string; time: string; node: ReactNode };
 
-function Destination({ matter, session, title, detail, status }: { matter?: string; session?: string; title: string; detail?: string; status: string }) {
-  const content = (
-    <>
-      <span className="flex min-w-0 flex-1 flex-col gap-1">
-        <span className="text-body font-medium [overflow-wrap:anywhere]">{title}</span>
-        {detail && <span className="line-clamp-2 text-label text-muted [overflow-wrap:anywhere]">{detail}</span>}
-        <span className="text-small text-muted">{status}</span>
-      </span>
-      <Icon name="right" className="size-4 shrink-0 text-faint" />
-    </>
-  );
-  const row = "flex items-center gap-3 rounded-inner px-3 py-2 text-text no-underline hover:bg-hover focus-visible:bg-hover";
-  if (matter) return <Link to="/goals/$id" params={{ id: matter }} className={row}>{content}</Link>;
-  return session ? (
-    <Link to="/sessions/$sessionId" params={{ sessionId: session }} className={row}>{content}</Link>
-  ) : <Link to="/automations" className={row}>{content}</Link>;
+/** 时间写人话；悬停看完整时刻。 */
+function When({ iso, className }: { iso?: string; className?: string }) {
+  if (!iso) return null;
+  const t = humanTime(iso);
+  if (!t) return null;
+  const text = t.kind === "now" ? m.activity_just_now() : t.kind === "today" ? formatClock(t.date) : t.kind === "yesterday" ? m.cron_day_yesterday() : formatInstantDay(iso);
+  return <time dateTime={iso} title={formatDateTime(iso)} className={cn("shrink-0 text-small text-faint tabular-nums", className)}>{text}</time>;
 }
 
+const childRow = "flex min-h-10 min-w-0 items-center gap-2.5 rounded-inner px-2 py-1.5 text-label leading-5 text-text no-underline transition-colors hover:bg-hover-on-white";
+
+/** 子行（挂在事项下，或单列）：图标、标题（截断，悬停看全）、状态、时间。 */
+function Child({ icon, title, status, time, to }: { icon: ReactNode; title: string; status?: string; time?: string; to?: { session: string } | { automations: true } }) {
+  const body = (
+    <>
+      {icon}
+      <span className="min-w-0 flex-1 truncate" title={title}>{title}</span>
+      {status && <span className="max-w-[45%] shrink-0 truncate text-small text-muted narrow:max-w-[40%]" title={status}>{status}</span>}
+      <When iso={time} />
+    </>
+  );
+  if (to && "session" in to) return <Link to="/sessions/$sessionId" params={{ sessionId: to.session }} className={childRow}>{body}</Link>;
+  if (to) return <Link to="/automations" className={childRow}>{body}</Link>;
+  return <div className={childRow}>{body}</div>;
+}
+
+const Glyph = ({ name }: { name: IconName }) => <span className="grid size-4 shrink-0 place-items-center text-muted"><Icon name={name} className="size-3.5" /></span>;
+
+function WorkerChild({ worker: { task, bot }, now }: { worker: Worker; now: number }) {
+  const tone = workerTone(task.state, task.outcome);
+  const running = tone === "running";
+  const status = [taskLabel(task, tone === "waiting"), (task.ended_at || running) && formatElapsed(task.started_at, task.ended_at ? Date.parse(task.ended_at) : now), bot.name].filter(Boolean).join(" · ");
+  const title = workerTitle(task.title, task.handle);
+  const preview = workerPreview(task.last_message);
+  return <Child icon={<WorkerMark tone={tone} ring="shadow-[0_0_0_1.5px_var(--color-surface)]" />} title={preview && !running ? title : title} status={status} time={workerTime({ task })} to={{ session: task.session }} />;
+}
+
+function KidChild({ kid, now }: { kid: SessionSummary; now: number }) {
+  return <Child icon={<WorkerMark tone="running" ring="shadow-[0_0_0_1.5px_var(--color-surface)]" />} title={workerTitle(kid.title, kid.task)} status={m.goal_task_running() + " · " + formatElapsed(kid.created_at, now)} time={kid.created_at} to={{ session: kid.session }} />;
+}
+
+function MonitorChild({ monitor, place, now }: { monitor: MonitorSummary; place?: string; now: number }) {
+  const ended = monitor.state === "ended";
+  const status = ended
+    ? m.activity_monitor_ended({ reason: [monitor.reason, monitor.detail].filter(Boolean).join(" · ") || "—" })
+    : m.activity_monitor_running({ elapsed: formatElapsed(monitor.started_at, now), deadline: formatWhen(monitor.deadline) });
+  return <Child icon={<Glyph name="loop" />} title={[monitor.title || monitor.command, place && m.activity_in_chat({ title: place })].filter(Boolean).join(" · ")} status={status} time={ended ? (monitor.ended_at ?? monitor.started_at) : monitor.started_at} to={monitor.session ? { session: monitor.session } : undefined} />;
+}
+
+function WakeChild({ wake }: { wake: AutomationSummary }) {
+  return <Child icon={<Glyph name="clock" />} title={wake.title} status={m.activity_wake_at({ when: formatWhen(wake.next ?? wake.schedule) })} to={wake.session ? { session: wake.session } : { automations: true }} />;
+}
+
+/** 事项一行：标题（正文 500）→ 完成标准 / 核对说明（小一档灰）→ 挂着的后台任务、监听、定时（缩进子行）。 */
+function MatterRow({ group, status, now, place }: { group: MatterGroup<Worker>; status?: Parameters<typeof displayTone>[0]; now: number; place: (s?: string) => string | undefined }) {
+  const { matter } = group;
+  const closed = matter.state === "done" || matter.state === "dropped";
+  const note = closed ? checkNote(matter) : undefined;
+  const sub = note ? m.activity_checked({ text: note }) : matter.done_means ? m.activity_done_means({ text: matter.done_means }) : undefined;
+  const children = group.workers.length + group.kids.length + group.monitors.length + group.wakes.length;
+  return (
+    <li className="py-3">
+      <Link to="/goals/$id" params={{ id: matter.id }} className="group/item -mx-2 flex min-h-10 min-w-0 flex-col gap-0.5 rounded-inner px-2 py-1.5 text-text no-underline transition-colors hover:bg-hover-on-white">
+        <span className="flex min-w-0 items-center gap-2">
+          <Icon name={closed ? "check" : "target"} className="size-4 shrink-0 text-faint" />
+          <span className="min-w-0 truncate text-body font-medium" title={matter.title}>{matter.title}</span>
+          {closed ? <Pill tone="off">{statusLabel(matter.state)}</Pill> : status && <Pill tone={displayTone(status)}>{displayLabel(status.display)}</Pill>}
+          <When iso={closed ? (matter.closed_at ?? matter.updated_at) : group.time} className="ml-auto" />
+        </span>
+        {sub && <span className="truncate pl-6 text-label text-muted" title={sub}>{sub}</span>}
+      </Link>
+      {children > 0 && (
+        <div className="mt-1 ml-[7px] flex flex-col border-l border-control pl-3">
+          {group.workers.map((w) => <WorkerChild key={w.task.session} worker={w} now={now} />)}
+          {group.kids.map((kid) => <KidChild key={kid.session} kid={kid} now={now} />)}
+          {group.monitors.map((x) => <MonitorChild key={x.handle} monitor={x} place={place(x.session)} now={now} />)}
+          {group.wakes.map((x) => <WakeChild key={x.id} wake={x} />)}
+        </div>
+      )}
+    </li>
+  );
+}
+
+function Section({ title, count, children, className }: { title: string; count?: number; children: ReactNode; className?: string }) {
+  return (
+    <section aria-label={title} className={cn("mt-8 first:mt-6", className)}>
+      <SectionTitle count={count}>{title}</SectionTitle>
+      {children}
+    </section>
+  );
+}
+
+/**
+ * 动态页（docs/web.md「/activity」）：两个标签。「追踪中」最上面是等你处理（提问、介入、建议），下面是进行中的事项
+ * （挂着的后台任务、监听、一次性定时缩进在下），再是没挂事项的后台任务、监听、定时；「已完成」按时间倒序列结了的事项、
+ * 做完的后台任务、结束的监听与重复定时的最近一次执行。「等待中」的条目与对话顶栏同一个筛选（`waitingFor`）。
+ */
 export function ActivityPage() {
-  const [selected, setFilter] = useState<Filter | null>(null);
+  const [tab, setTab] = useState<Tab>("tracked");
   const bots = useBots();
   const list = bots.data?.bots ?? [];
   const matters = useMatterList();
   const suggestions = useSuggestions();
+  const automations = useAutomations(false);
+  const monitors = useMonitors(true);
+  const sessions = useSessions(false);
   const activity = useQueries({
     queries: list.map((bot) => ({
       queryKey: keys.botActivity(bot.id),
@@ -68,103 +154,129 @@ export function ActivityPage() {
       retry: false,
     })),
   });
-  const queries = [bots, matters, suggestions, ...activity, ...runs];
+  const queries = [bots, matters, suggestions, automations, monitors, sessions, ...activity, ...runs];
   const loading = queries.some((q) => q.isPending);
   const errors = queries.filter((q) => q.isError);
-  const groups: Record<Filter, Entry[]> = { attention: [], running: [], recent: [] };
+  const now = useNow(true);
+
+  const attention: Entry[] = [];
   const needsReply = new Set<string>();
-  const workers: { bot: BotRow; task: TaskSummary }[] = [];
+  const workers: Worker[] = [];
   activity.forEach(({ data }, index) => {
     if (!data) return;
     const bot = list[index];
     for (const session of pendingSessions(data)) needsReply.add(session);
     for (const ask of data.asks) {
-      groups.attention.push({
-        bot, id: "ask-" + ask.matter + "-" + ask.question.id, time: ask.question.created_at,
-        body: <>
-          <Link to="/goals/$id" params={{ id: ask.matter }} className="mb-2 inline-block text-label text-muted underline-offset-2 hover:underline">{ask.title}</Link>
+      attention.push({
+        id: "ask-" + ask.matter + "-" + ask.question.id, time: ask.question.created_at,
+        node: <>
+          <Link to="/goals/$id" params={{ id: ask.matter }} className="mb-1.5 block truncate text-label text-muted no-underline hover:text-text" title={ask.title}>{bot.name} · {ask.title}</Link>
           <AskCard matter={ask.matter} question={ask.question} />
         </>,
       });
     }
-    for (const help of data.interventions) {
-      groups.attention.push({
-        bot, id: "help-" + help.handle, time: help.created_at,
-        body: <IssueCard item={help} />,
-      });
-    }
+    for (const help of data.interventions) attention.push({ id: "help-" + help.handle, time: help.created_at, node: <IssueCard item={help} /> });
     for (const task of visibleWorkers(data.workers)) workers.push({ bot, task });
   });
-  const titles = new Map(matters.data?.matters.map(({ id, title }) => [id, title]));
-  const { singles, progress } = groupWorkers(workers, needsReply, titles);
-  for (const { id, title, time, running, ended, latest: { bot, task } } of progress) {
-    groups[running ? "running" : "recent"].push({
-      bot, id: "item-" + id, time, priority: 1,
-      body: <Destination matter={id} title={title} detail={workerTitle(task.title)} status={m.activity_group_progress({ running, ended })} />,
-    });
-  }
-  for (const { bot, task } of singles) {
-    const tone = workerTone(task.state, task.outcome);
-    const section = tone === "running" ? "running" : tone === "done" ? "recent" : "attention";
-    const duration = formatElapsed(task.started_at, task.ended_at ? Date.parse(task.ended_at) : undefined);
-    const status = [taskLabel(task, tone === "waiting"), (task.ended_at || tone === "running") && duration,
-      !!task.rounds && m.worker_rounds({ count: task.rounds })].filter(Boolean).join(" · ");
-    groups[section].push({
-      bot, id: task.session, time: task.ended_at ?? task.started_at, priority: 1,
-      body: <Destination session={task.session} title={workerTitle(task.title)} detail={workerPreview(task.last_message)} status={status} />,
-    });
-  }
   for (const suggestion of suggestions.data?.suggestions ?? []) {
-    const bot = list.find((b) => b.id === suggestion.agent);
-    if (bot && suggestion.status === "pending") groups.attention.push({
-      bot, id: suggestion.id, time: suggestion.created_at, priority: 2,
-      body: <ul className="m-0 list-none p-0"><SuggestionCard suggestion={suggestion} /></ul>,
+    if (suggestion.status === "pending" && list.some((b) => b.id === suggestion.agent)) attention.push({
+      id: suggestion.id, time: suggestion.created_at,
+      node: <ul className="m-0 list-none p-0"><SuggestionCard suggestion={suggestion} /></ul>,
     });
   }
+  attention.sort(byTimeDesc((e) => e.time));
+
+  const allSessions = sessions.data ?? [];
+  const waiting = waitingFor({ automations: automations.data, monitors: monitors.data, sessions: allSessions }, isLive);
+  const board = buildBoard({ matters: matters.data?.matters ?? [], workers, waiting, monitors: monitors.data ?? [] });
+  const statuses = matters.data?.status;
+  const titles = new Map<string, string>([...allSessions.map((s): [string, string] => [s.session, s.title]), ...list.map((b): [string, string] => [b.session, b.name])]);
+  const place = (session?: string) => (session ? titles.get(session) : undefined);
+
+  const done: Entry[] = [
+    ...board.done.groups.map((g) => ({ id: "item-" + g.matter.id, time: g.time, node: <MatterRow group={g} now={now} place={place} /> })),
+    ...board.done.workers.filter((w) => !needsReply.has(w.task.session)).map((w) => ({ id: w.task.session, time: workerTime(w), node: <WorkerChild worker={w} now={now} /> })),
+    ...board.done.monitors.map((x) => ({ id: "mon-" + x.handle, time: x.ended_at ?? x.started_at, node: <MonitorChild monitor={x} place={place(x.session)} now={now} /> })),
+  ];
   runs.forEach(({ data }, index) => {
-    const { job, bot } = jobs[index];
+    const { job } = jobs[index];
     const last = data?.runs[0];
-    if (!last || (last.session && needsReply.has(last.session))) return;
-    const section = last.status === "queued" ? "running" : last.status === "ok" ? "recent" : "attention";
-    const status = last.status === "waiting" ? m.goal_task_waiting() : last.status === "skipped" ? m.activity_skipped()
-      : section === "recent" ? m.bg_outcome_done() : section === "running" ? m.activity_queued() : m.activity_failed();
-    groups[section].push({
-      bot, id: "job-" + job.id, time: last.at, priority: 1,
-      body: <Destination session={last.session} title={job.title} detail={last.error} status={m.nav_automations() + " · " + status} />,
-    });
+    if (!last || last.status === "queued") return;
+    const status = last.status === "waiting" ? m.goal_task_waiting() : last.status === "skipped" ? m.activity_skipped() : last.status === "ok" ? m.bg_outcome_done() : m.activity_failed();
+    done.push({ id: "job-" + job.id, time: last.at, node: <Child icon={<Glyph name="clock" />} title={job.title} status={[status, last.error].filter(Boolean).join(" · ")} time={last.at} to={last.session ? { session: last.session } : { automations: true }} /> });
   });
-  const filter = selected ?? (groups.attention.length || loading ? "attention" : groups.running.length ? "running" : groups.recent.length ? "recent" : "attention");
-  const labels = { attention: m.activity_attention(), running: m.activity_running(), recent: m.activity_recent() };
-  const empty = { attention: m.activity_clear(), running: m.activity_idle(), recent: m.activity_empty() };
-  const entries = groups[filter].sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0) || Date.parse(b.time) - Date.parse(a.time));
+  done.sort(byTimeDesc((e) => e.time));
+
+  const { tracked } = board;
+  const loose = tracked.workers.length + tracked.kids.length + tracked.monitors.length + tracked.wakes.length;
+  const trackedCount = attention.length + tracked.groups.length + loose;
+  const labels: Record<Tab, string> = { tracked: m.activity_tab_tracked(), done: m.activity_tab_done() };
+  const counts: Record<Tab, number> = { tracked: trackedCount, done: done.length };
+  const empty = tab === "tracked" ? !trackedCount : !done.length;
+
   return (
     <Page title={m.nav_activity()}>
-      <div className="max-w-3xl">
-        <div role="group" aria-label={m.nav_activity()} className="flex flex-wrap gap-x-5 border-b border-rule narrow:gap-x-3">
-          {filters.map((key) => (
-            <button key={key} type="button" aria-pressed={filter === key} onClick={() => setFilter(key)}
-              className={cn("flex min-h-11 cursor-pointer items-center gap-1.5 border-b-2 text-body narrow:text-label", filter === key ? "border-accent font-medium text-text" : "border-transparent text-muted hover:text-text")}>
+      <div className="max-w-190">
+        <div role="tablist" aria-label={m.nav_activity()} className="flex gap-x-6 border-b border-rule">
+          {(["tracked", "done"] as const).map((key) => (
+            <button key={key} type="button" role="tab" aria-selected={tab === key} onClick={() => setTab(key)}
+              className={cn("-mb-px flex min-h-11 cursor-pointer items-center gap-1.5 border-b-2 text-body", tab === key ? "border-accent font-medium text-text" : "border-transparent text-muted hover:text-text")}>
               {labels[key]}
-              {groups[key].length > 0 && <span className="text-small tabular-nums">{groups[key].length}</span>}
+              {counts[key] > 0 && <span className="text-small font-normal text-muted tabular-nums">{counts[key]}</span>}
             </button>
           ))}
         </div>
         {errors.length > 0 && <BlockError message={m.activity_error({ message: errorText(errors[0].error) })} onRetry={() => errors.forEach((q) => void q.refetch())} />}
-        {!entries.length && (loading ? <SkeletonRows count={3} /> : !errors.length && <EmptyFrame>{empty[filter]}</EmptyFrame>)}
-        <ul className="m-0 list-none divide-y divide-rule p-0">
-          {entries.map(({ id, bot, time, body }) => (
-            <li key={id} className="py-4">
-              <div className="mb-1.5 flex items-center gap-2 text-label text-muted">
-                <Link to="/bots/$id" params={{ id: bot.id }} className="flex min-w-0 items-center gap-2 text-muted no-underline hover:text-text">
-                  <BotAvatar bot={bot} /><span className="truncate">{bot.name}</span>
-                </Link>
-                <time className="ml-auto shrink-0 text-small tabular-nums" dateTime={time}>{formatChatTime(time)}</time>
-              </div>
-              {body}
-            </li>
-          ))}
-        </ul>
+        {empty && (loading ? <SkeletonRows count={3} /> : !errors.length && <EmptyFrame className="mt-6">{tab === "tracked" ? m.activity_tracked_empty() : m.activity_done_empty()}</EmptyFrame>)}
+        {tab === "tracked" ? (
+          <>
+            {attention.length > 0 && (
+              <section aria-label={m.activity_attention()} className="mt-6 rounded-card bg-pill-wait-bg/45 p-4 shadow-[0_0_0_1px_var(--color-wait-dot)] narrow:-mx-1 narrow:p-3">
+                <h2 className="m-0 flex items-center gap-2 text-section-title font-semibold">
+                  <span aria-hidden="true" className="size-2.5 rounded-full bg-wait-dot" />
+                  {m.activity_attention()}
+                  <span className="text-body font-normal text-muted tabular-nums">{attention.length}</span>
+                </h2>
+                <ul className="m-0 mt-3 flex list-none flex-col gap-3 p-0">
+                  {attention.map(({ id, node }) => <li key={id}>{node}</li>)}
+                </ul>
+              </section>
+            )}
+            {tracked.groups.length > 0 && (
+              <Section title={m.activity_section_items()} count={tracked.groups.length}>
+                <ul className="m-0 mt-1 list-none divide-y divide-rule p-0">
+                  {tracked.groups.map((g) => <MatterRow key={g.matter.id} group={g} status={statuses?.[g.matter.id]} now={now} place={place} />)}
+                </ul>
+              </Section>
+            )}
+            {loose > 0 && (
+              <Section title={m.activity_section_loose()} count={loose}>
+                <div className="mt-2 flex flex-col divide-y divide-rule">
+                  {tracked.workers.map((w) => <WorkerChild key={w.task.session} worker={w} now={now} />)}
+                  {tracked.kids.map((kid) => <KidChild key={kid.session} kid={kid} now={now} />)}
+                  {tracked.monitors.map((x) => <MonitorChild key={x.handle} monitor={x} place={place(x.session)} now={now} />)}
+                  {tracked.wakes.map((x) => <WakeChild key={x.id} wake={x} />)}
+                </div>
+              </Section>
+            )}
+          </>
+        ) : (
+          done.length > 0 && (
+            <ul className="m-0 mt-3 list-none divide-y divide-rule p-0 [&>li]:py-1.5 [&>li:has(>a.group\/item)]:py-3">
+              {done.map(({ id, node }) => (id.startsWith("item-") ? <Wrap key={id}>{node}</Wrap> : <li key={id}>{node}</li>))}
+            </ul>
+          )
+        )}
+        {tab === "done" && !loading && (
+          <Link to="/goals" className="mt-6 inline-flex min-h-10 items-center gap-1 text-label text-muted no-underline hover:text-text">
+            {m.activity_all_items()}
+            <Icon name="right" className="size-3.5" />
+          </Link>
+        )}
       </div>
     </Page>
   );
 }
+
+/** `MatterRow` 自己就是一个 `li`。 */
+const Wrap = ({ children }: { children: ReactNode }) => <>{children}</>;

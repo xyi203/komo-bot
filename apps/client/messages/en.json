@@ -1385,5 +1385,19 @@
   "au_no_preview": "Preview unavailable. The server will validate this expression on submission.",
   "au_weekday_hours": "Every {n} hours on weekdays",
   "overview_all_items": "All items",
-  "overview_no_items": "This assistant has no active items."
+  "overview_no_items": "This assistant has no active items.",
+  "activity_tab_tracked": "Tracking",
+  "activity_tab_done": "Done",
+  "activity_just_now": "just now",
+  "activity_monitor_ended": "Ended · {reason}",
+  "activity_monitor_running": "Running {elapsed} · until {deadline}",
+  "activity_in_chat": "in “{title}”",
+  "activity_wake_at": "Fires {when}",
+  "activity_checked": "Checked: {text}",
+  "activity_done_means": "Done means: {text}",
+  "activity_tracked_empty": "Nothing is being tracked and no background tasks are running.",
+  "activity_done_empty": "Nothing finished yet.",
+  "activity_section_items": "Items in progress",
+  "activity_section_loose": "Not linked to an item",
+  "activity_all_items": "Earlier items"
 }

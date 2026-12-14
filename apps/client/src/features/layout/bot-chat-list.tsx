@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useState, type KeyboardEvent, type ReactNode } from "react";
 import { Icon } from "@/components/icon";
+import { IconButton } from "@/components/ui/icon-button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { errorText } from "@/lib/errors";
 import { useSessionActions } from "@/features/sessions/session-actions";
@@ -134,14 +135,12 @@ function SideChatRow({ bot, chat, current, archived = false }: { bot: BotRow; ch
       </Link>
       <DropdownMenu open={menu} onOpenChange={setMenu}>
         <DropdownMenuTrigger asChild>
-          <button
-            type="button"
-            aria-label={m.chat_menu({ title })}
-            title={m.chat_menu({ title })}
-            className="absolute top-1/2 right-1 grid size-6 -translate-y-1/2 cursor-pointer place-items-center rounded-full text-faint opacity-0 transition-opacity group-hover/chat:opacity-100 hover:bg-active hover:text-text focus-visible:opacity-100 data-[state=open]:opacity-100 [@media(hover:none)]:opacity-100"
-          >
-            <Icon name="more" className="size-3.5" />
-          </button>
+          <IconButton
+            name="more"
+            size="sm"
+            label={m.chat_menu({ title })}
+            className="absolute top-1/2 right-1 size-6 -translate-y-1/2 rounded-full text-faint opacity-0 transition-opacity group-hover/chat:opacity-100 hover:bg-active focus-visible:opacity-100 data-[state=open]:opacity-100 narrow:absolute [@media(hover:none)]:opacity-100"
+          />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" size="compact" onCloseAutoFocus={(event) => event.preventDefault()}>
           <DropdownMenuItem size="compact" onSelect={() => setEditing(true)}>

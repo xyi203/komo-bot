@@ -236,14 +236,7 @@ export function AutomationsPage() {
       </Button>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <button
-            type="button"
-            aria-label={m.goal_more()}
-            title={m.goal_more()}
-            className="grid size-8 cursor-pointer place-items-center rounded-control text-muted transition-colors hover:bg-hover-on-white hover:text-text data-[state=open]:bg-hover-on-white data-[state=open]:text-text"
-          >
-            <Icon name="more" />
-          </button>
+          <IconButton name="more" label={m.goal_more()} className="rounded-control data-[state=open]:bg-hover-on-white data-[state=open]:text-text" />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" size="compact">
           <DropdownMenuItem size="compact" onSelect={() => setShowAll((v) => !v)}>
@@ -393,14 +386,7 @@ function AutomationRow({
             onToggle={onToggle}
           />
         ) : (
-          <button
-            type="button"
-            aria-label={item.title}
-            onClick={onOpen}
-            className="grid size-7 cursor-pointer place-items-center text-faint hover:text-text"
-          >
-            <Icon name="right" className="size-3.5" />
-          </button>
+          <IconButton name="right" size="sm" label={item.title} onClick={onOpen} className="size-7 rounded-full text-faint" />
         )}
       </span>
     </li>

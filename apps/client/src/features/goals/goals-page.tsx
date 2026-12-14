@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { Icon } from "@/components/icon";
+import { IconButton } from "@/components/ui/icon-button";
 import { BlockError, EmptyFrame, Page, SkeletonRows } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -96,14 +97,7 @@ export function GoalsPage() {
       </Button>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <button
-            type="button"
-            aria-label={m.goal_more()}
-            title={m.goal_more()}
-            className="grid size-8 cursor-pointer place-items-center rounded-control text-muted transition-colors hover:bg-hover-on-white hover:text-text data-[state=open]:bg-hover-on-white data-[state=open]:text-text"
-          >
-            <Icon name="more" />
-          </button>
+          <IconButton name="more" label={m.goal_more()} className="rounded-control data-[state=open]:bg-hover-on-white data-[state=open]:text-text" />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" size="compact">
           <DropdownMenuItem size="compact" onSelect={() => setShowRest((on) => !on)}>

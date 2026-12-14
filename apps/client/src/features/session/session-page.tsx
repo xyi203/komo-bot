@@ -32,6 +32,7 @@ import { carriedSuggestionIds } from "@/features/conversation/suggestion-cards";
 import { Thread } from "@/features/conversation/thread";
 import { PanelLauncher, type PanelEntry } from "@/features/process/panel-launcher";
 import { ProcessPanel } from "@/features/process/process-panel";
+import { waitingFor } from "@/features/activity/waiting";
 import { isArchived, isLive } from "@/features/sessions/model";
 import { SessionMenu } from "@/features/sessions/session-actions";
 import { sessionTitle } from "@/features/sessions/title";
@@ -94,7 +95,7 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   const archived = !!summary && isArchived(summary);
   const view = useMemo(() => (events ? foldEvents(events, nestedCalls) : undefined), [events, nestedCalls]);
   const { pending, send, retry, stop } = useSend(sessionId, events, view?.runs ?? new Map());
-  const kids = useMemo(() => (sessions.data ?? []).filter((s) => s.kind === "task" && s.home === sessionId && isLive(s)), [sessions.data, sessionId]);
+  const kids = useMemo(() => waitingFor({ sessions: sessions.data }, isLive, sessionId).kids, [sessions.data, sessionId]);
 
   // worker（bot 派出去干活的后台会话，kind = task；DESIGN.md「对话与 worker」）：顶栏标「worker · #短号」，带回到派它那段对话的链接，没有开场白
   const worker = !bot && summary?.kind === "task";

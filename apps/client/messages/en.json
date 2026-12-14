@@ -1336,5 +1336,11 @@
   "activity_section_items": "Items in progress",
   "activity_section_loose": "Not linked to an item",
   "activity_all_items": "{count} earlier",
-  "activity_new_item": "New item"
+  "activity_new_item": "New item",
+  "activity_nothing_needs_you": "Nothing needs you",
+  "activity_show_more": "Show {count} more",
+  "activity_ago_min": "{n}m",
+  "activity_ago_hour": "{n}h",
+  "activity_ago_day": "{n}d",
+  "activity_row_attached": "{count} attached workers / monitors"
 }

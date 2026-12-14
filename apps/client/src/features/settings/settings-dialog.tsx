@@ -14,10 +14,10 @@ import { closeSettings, SETTINGS_SECTIONS, selectSettingsSection, useSettingsSta
 
 const ICONS: Record<SettingsSection, IconName> = {
   general: "sliders",
-  models: "think",
-  memory: "file",
+  models: "model",
+  memory: "memory",
   connect: "plug",
-  about: "details",
+  about: "info",
 };
 
 const LABELS: Record<SettingsSection, () => string> = {

@@ -172,7 +172,7 @@ export function Composer({
                 !canSend && "cursor-not-allowed opacity-35",
               )}
             >
-              <Icon name="up" />
+              <Icon name="arrow-up" />
             </button>
           )}
         </div>

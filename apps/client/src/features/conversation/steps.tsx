@@ -19,10 +19,10 @@ export const CATEGORY_ICON: Record<Category, IconName> = {
   edit: "edit",
   commands: "term",
   code: "code",
-  subagents: "branch",
+  subagents: "worker",
   waiting: "clock",
   items: "target",
-  memory: "leaf",
+  memory: "memory",
   tools: "plug",
 };
 

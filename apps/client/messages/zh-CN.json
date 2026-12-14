@@ -1333,5 +1333,11 @@
   "activity_section_items": "进行中的事项",
   "activity_section_loose": "没挂事项的",
   "activity_all_items": "更早的 {count} 条",
-  "activity_new_item": "新建事项"
+  "activity_new_item": "新建事项",
+  "activity_nothing_needs_you": "没有要你处理的",
+  "activity_show_more": "再显示 {count} 条",
+  "activity_ago_min": "{n} 分钟",
+  "activity_ago_hour": "{n} 小时",
+  "activity_ago_day": "{n} 天",
+  "activity_row_attached": "挂着 {count} 个 worker / 监听"
 }

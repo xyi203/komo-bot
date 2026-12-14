@@ -67,14 +67,6 @@ export function statusLabel(state: MatterState): string {
 /** 说明的第一行（列表里一句话用）。 */
 export const firstLine = (text: string | undefined) => (text ?? "").split("\n").find((line) => line.trim())?.trim() ?? "";
 
-/** 列表里的一句话：说明的第一行，加「下一步」或「在等」。 */
-export function goalSub(matter: Matter): string {
-  const parts = [firstLine(matter.description) || (isOngoing(matter) ? matter.standard : "") || ""];
-  if (matter.state === "waiting" && matter.waiting_for) parts.push(m.matter_sub_waiting({ what: matter.waiting_for }));
-  else if (matter.state === "active" && matter.next) parts.push(m.matter_sub_next({ what: matter.next }));
-  return parts.filter(Boolean).join(" · ");
-}
-
 const FIRING_LABEL: Record<FiringStatus, () => string> = {
   queued: m.cron_firing_queued,
   ok: m.cron_firing_ok,

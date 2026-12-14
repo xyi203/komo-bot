@@ -4,6 +4,7 @@ import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { Icon, type IconName } from "@/components/icon";
 import { Logo } from "@/components/logo";
+import { IconButton } from "@/components/ui/icon-button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { BotAvatar } from "@/features/bots/bot-avatar";
 import { NewBotDialog } from "@/features/bots/new-bot-dialog";
@@ -54,15 +55,13 @@ export function Sidebar({ full = false, onCollapse }: { full?: boolean; onCollap
         <Logo className="size-6" />
         <span className="text-section-title font-semibold tracking-tight">komo</span>
         {onCollapse && (
-          <button type="button" aria-label={m.nav_sidebar_hide()} title={m.nav_sidebar_hide()} onClick={onCollapse} className={cn(toggle, "-mr-1 ml-auto")}>
-            <Icon name="sidebar" className="size-4" />
-          </button>
+          <IconButton name="sidebar" label={m.nav_sidebar_hide()} onClick={onCollapse} className={cn(toggle, "-mr-1 ml-auto")} />
         )}
         {full && (
-          <button type="button" aria-label={label} title={label} aria-pressed={settingsOpen} onClick={() => openSettings()} className={cn(toggle, "relative ml-auto size-11")}>
+          <IconButton label={label} aria-pressed={settingsOpen} onClick={() => openSettings()} className={cn(toggle, "relative ml-auto size-11")}>
             <Icon name="gear" />
             {problem && <span aria-hidden="true" className={cn("absolute top-2 right-2 size-2 rounded-full", problem === "down" ? "bg-negative" : "bg-wait-dot")} />}
-          </button>
+          </IconButton>
         )}
       </div>
       <button
@@ -78,15 +77,7 @@ export function Sidebar({ full = false, onCollapse }: { full?: boolean; onCollap
       {!full && <Destinations waiting={bots.data?.waiting_count ?? 0} pathname={pathname} />}
       <div className="mt-4 flex items-center justify-between px-3 pb-1 text-small font-medium text-faint">
         <span>{single ? m.sidebar_chats() : m.nav_bots()}</span>
-        <button
-          type="button"
-          aria-label={m.bots_new()}
-          title={m.bots_new()}
-          onClick={() => setCreating(true)}
-          className="-mr-1.5 grid size-6 cursor-pointer place-items-center rounded-full text-faint transition-colors hover:bg-hover hover:text-text"
-        >
-          <Icon name="plus" className="size-3.5" />
-        </button>
+        <IconButton name="plus" size="sm" label={m.bots_new()} onClick={() => setCreating(true)} className="-mr-1.5 size-6 rounded-full text-faint hover:bg-hover" />
       </div>
       <div className="-mx-1 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-1">
         {single ? <BotChats bot={single} pathname={pathname} flat /> : list.map((bot) => <BotItem key={bot.id} bot={bot} pathname={pathname} />)}
@@ -104,14 +95,13 @@ export function Sidebar({ full = false, onCollapse }: { full?: boolean; onCollap
   );
 }
 
-const toggle = "grid size-8 shrink-0 cursor-pointer place-items-center rounded-full text-muted transition-colors hover:bg-hover hover:text-text";
+// 侧栏在灰底上，悬停用 hover 而不是 IconButton 默认的 hover-on-white
+const toggle = "hover:bg-hover";
 
 /** 侧栏收起时左上角的展开按钮（位置在 styles.css 的 `.sidebar-expand`）。 */
 export function SidebarExpand({ onExpand }: { onExpand: () => void }) {
   return (
-    <button type="button" aria-label={m.nav_sidebar_show()} title={m.nav_sidebar_show()} onClick={onExpand} className={cn(toggle, "sidebar-expand fixed z-30")}>
-      <Icon name="sidebar" className="size-4" />
-    </button>
+    <IconButton name="sidebar" label={m.nav_sidebar_show()} onClick={onExpand} className={cn(toggle, "sidebar-expand fixed z-30 narrow:fixed")} />
   );
 }
 

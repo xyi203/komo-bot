@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Icon } from "@/components/icon";
+import { IconButton } from "@/components/ui/icon-button";
 import { m } from "@/paraglide/messages.js";
 import { cn } from "@/lib/utils";
 
@@ -10,10 +10,10 @@ export function CopyButton({ text, label, className }: { text: string; label?: s
   useEffect(() => () => clearTimeout(timer.current), []);
   const name = label ?? m.copy();
   return (
-    <button
-      type="button"
-      aria-label={name}
-      title={name}
+    <IconButton
+      name="copy"
+      size="sm"
+      label={name}
       onClick={() => {
         void navigator.clipboard?.writeText(text).then(
           () => {
@@ -24,13 +24,7 @@ export function CopyButton({ text, label, className }: { text: string; label?: s
           () => {},
         );
       }}
-      className={cn(
-        "grid size-6.5 shrink-0 cursor-pointer place-items-center rounded-sm text-muted narrow:relative narrow:after:absolute narrow:after:-inset-2.5 transition-colors hover:bg-hover-on-white hover:text-text",
-        done && "text-text",
-        className,
-      )}
-    >
-      <Icon name="copy" className="size-3.5" />
-    </button>
+      className={cn(done && "text-text", className)}
+    />
   );
 }

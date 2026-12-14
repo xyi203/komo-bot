@@ -1,4 +1,4 @@
-import { Icon } from "@/components/icon";
+import { IconButton } from "@/components/ui/icon-button";
 import { dismissToast, useToasts } from "@/lib/toast";
 import { m } from "@/paraglide/messages.js";
 
@@ -11,14 +11,7 @@ export function Toaster() {
       {toasts.map((toast) => (
         <div key={toast.id} className="flex max-w-lg items-start gap-2 rounded-card bg-surface py-2.5 pr-2 pl-3.5 text-label leading-5 shadow-[0_0_0_1px_rgb(0_0_0/0.12),0_8px_24px_rgb(0_0_0/0.12)]">
           <span className="min-w-0 break-words">{toast.text}</span>
-          <button
-            type="button"
-            aria-label={m.dismiss()}
-            onClick={() => dismissToast(toast.id)}
-            className="grid size-5 shrink-0 cursor-pointer place-items-center rounded-xs text-muted hover:bg-hover-on-white hover:text-text"
-          >
-            <Icon name="x" className="size-3.5" />
-          </button>
+          <IconButton name="x" size="sm" label={m.dismiss()} onClick={() => dismissToast(toast.id)} className="size-5 rounded-xs" />
         </div>
       ))}
     </div>

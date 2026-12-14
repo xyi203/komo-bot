@@ -31,7 +31,6 @@ export interface Board<W> {
   };
 }
 
-const CLOSED = new Set(["done", "dropped"]);
 const TRACKED = new Set(["active", "waiting"]);
 
 /** 一件后台任务归哪个事项：只带一个事项时归它，带多个或没带就不归。 */
@@ -76,7 +75,8 @@ export function buildBoard<W extends { task: TaskSummary }>({
     if (!g) groups.set(matter.id, (g = { matter, workers: [], kids: [], monitors: [], wakes: [], time: matter.updated_at, live: false }));
     return g;
   };
-  for (const matter of matters) if (TRACKED.has(matter.state) || CLOSED.has(matter.state)) group(matter);
+  // 每个事项都有一行：在追踪的（或还挂着在跑的东西）进追踪中，其余（结了、搁置、不再追踪）进已完成
+  for (const matter of matters) group(matter);
 
   const board: Board<W> = {
     tracked: { groups: [], workers: [], kids: [], monitors: [], wakes: [] },

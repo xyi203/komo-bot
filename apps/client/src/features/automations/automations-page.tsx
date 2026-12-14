@@ -114,7 +114,7 @@ function stateLabel(state: string): string | null {
 
 function rowIcon(item: AutomationSummary): IconName {
   if (item.id.startsWith("look-around:")) return "eye";
-  if (item.id.startsWith("tidy-up:")) return "leaf";
+  if (item.id.startsWith("tidy-up:")) return "tidy";
   return item.kind === "once" ? "clock" : "loop";
 }
 

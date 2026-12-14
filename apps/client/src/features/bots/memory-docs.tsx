@@ -2,6 +2,7 @@ import { editMemory, isApiError, keys, ownerKey, putDocument, restoreDocument, u
 import type { BotMemoryEdit, DocumentRevisionView } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
+import { Icon } from "@/components/icon";
 import { BlockError, EmptyFrame, SkeletonRows } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { serverText } from "@/features/goals/model";
@@ -346,7 +347,7 @@ export function SharedSummary({ onEdit }: { onEdit: () => void }) {
     <div className="mb-3 rounded-control px-3 py-2 shadow-ring">
       <div className="flex items-center gap-3">
         <button type="button" className="cursor-pointer text-left text-label font-medium" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
-          {m.mem_shared_title({ count: lines.length })} {open ? "▾" : "▸"}
+          {m.mem_shared_title({ count: lines.length })} <Icon name="right" className={open ? "inline-block size-3.5 rotate-90 align-[-3px] transition-transform" : "inline-block size-3.5 align-[-3px] transition-transform"} />
         </button>
         <TextButton tone="quiet" className="ml-auto" onClick={onEdit}>
           {m.mem_shared_edit()}

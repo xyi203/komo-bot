@@ -1,5 +1,6 @@
 import { useAuthMe } from "@komo/api";
 import type { ReactNode } from "react";
+import { Logo } from "@/components/logo";
 import { Button } from "@/components/ui/button";
 import { m } from "@/paraglide/messages.js";
 
@@ -18,21 +19,11 @@ export function AuthGate({ children }: { children: ReactNode }) {
   return me.data.oidc_configured ? <LoginPage /> : <NotConfigured onRecheck={() => void me.refetch()} />;
 }
 
-function Logo() {
-  return (
-    <svg viewBox="0 0 28 28" aria-hidden="true" className="size-12">
-      <circle cx="11" cy="12" r="8" className="fill-accent" />
-      <circle cx="20.5" cy="18.5" r="4.5" className="fill-accent" fillOpacity="0.55" />
-      <circle cx="20" cy="7" r="2.5" className="fill-accent" fillOpacity="0.3" />
-    </svg>
-  );
-}
-
 function Centered({ title, body, children }: { title: string; body: string; children?: ReactNode }) {
   return (
     <main className="grid min-h-dvh place-items-center bg-surface px-6 py-10">
       <div className="flex w-full max-w-sm flex-col items-center gap-3 text-center">
-        <Logo />
+        <Logo className="size-12" />
         <h1 className="mt-2 text-dialog-title font-semibold">{title}</h1>
         <p className="text-read text-muted [overflow-wrap:anywhere]">{body}</p>
         {children && <div className="mt-3 flex flex-wrap justify-center gap-2">{children}</div>}

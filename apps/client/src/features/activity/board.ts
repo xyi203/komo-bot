@@ -107,7 +107,13 @@ export function buildBoard<W extends { task: TaskSummary }>({
       g.live = true;
     } else board.tracked.monitors.push(monitor);
   }
-  for (const monitor of monitors) if (monitor.state === "ended" && !monitorMatter(monitor)) board.done.monitors.push(monitor);
+  // 结束的监听：关联了事项的挂进那个事项那一行（不算在跑），没关联的进「已完成」单列
+  for (const monitor of monitors) {
+    if (monitor.state !== "ended") continue;
+    const matter = monitorMatter(monitor);
+    if (matter) group(matter).monitors.push(monitor);
+    else board.done.monitors.push(monitor);
+  }
   for (const wake of waiting.wakes) {
     const matter = byId.get(wake.item ?? "");
     if (matter) {

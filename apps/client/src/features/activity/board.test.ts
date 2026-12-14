@@ -44,3 +44,12 @@ test("时间写人话：刚刚、今天钟点、昨天、更早", () => {
   assert.equal(humanTime(new Date(2026, 11, 1).toISOString(), now)?.kind, "earlier");
   assert.equal(humanTime("bad", now), null);
 });
+
+test("结束的监听：关联了事项的挂进那个事项那一行，没关联的进已完成单列", () => {
+  const ended = (handle: string) => ({ handle, title: "CI", session: "s", state: "ended", started_at: "2026-12-13T08:00:00Z", ended_at: "2026-12-13T09:00:00Z", deadline: "2026-12-13T10:00:00Z", command: "ci", detached: false });
+  const linked = matter("a", { state: "done", closed_at: "2026-12-13T10:00:00Z", triggers: [{ kind: "monitor", session: "s", monitor: "m1" }] as Matter["triggers"] });
+  const board = buildBoard({ matters: [linked], workers: [], waiting: none, monitors: [ended("#m1"), ended("#m2")] });
+  assert.deepEqual(board.tracked.groups, []);
+  assert.deepEqual(board.done.groups[0]?.monitors.map((x) => x.handle), ["#m1"]);
+  assert.deepEqual(board.done.monitors.map((x) => x.handle), ["#m2"]);
+});

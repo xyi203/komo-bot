@@ -305,7 +305,7 @@ impl ItemRepo for TursoItemRepo {
                                 kind: row.kind.parse::<ItemEventKind>().map_err(corrupt)?,
                                 at: from_ts(row.at),
                                 from: row
-                                    .from_state
+                                    .prev_state
                                     .as_deref()
                                     .map(str::parse::<ItemState>)
                                     .transpose()
@@ -351,7 +351,7 @@ async fn record_event(
         id: uuid_v7_at(item.updated_at).to_string(),
         item_id: item.id.as_str(),
         kind: kind.as_str(),
-        from_state: from.map(|state| state.as_str().to_owned()),
+        prev_state: from.map(|state| state.as_str().to_owned()),
         to_state: item.state.as_str(),
         session: session.map(|session| session.as_str().to_owned()),
         at: to_ts(item.updated_at),

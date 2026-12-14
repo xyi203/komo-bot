@@ -381,3 +381,83 @@ pub async fn act(
         item_ops::act(&api.state, &api.idempotency, id, verb, request).await?,
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use komo_kernel::types::ids::RunId;
+    use komo_kernel::types::item::{ItemKind, NewItem};
+    use komo_kernel::types::memory::{Evidence, Provenance};
+
+    const T0: jiff::Timestamp = jiff::Timestamp::constant(1_793_260_800, 0);
+
+    fn goal() -> Item {
+        NewItem {
+            kind: ItemKind::Goal,
+            title: "把图标换掉".into(),
+            next: None,
+            due: None,
+            standard: None,
+            done_means: None,
+        }
+        .build(ItemId::from_raw("g-1"), T0)
+        .unwrap()
+    }
+
+    /// 加历史之前的存量：建出、结案都由事项本身补，标 derived；结案归最后一条核对的会话。
+    #[test]
+    fn old_items_get_derived_created_and_closed() {
+        let mut item = goal();
+        let closed = T0 + jiff::SignedDuration::from_hours(2);
+        item.state = ItemState::Done;
+        item.closed_at = Some(closed);
+        item.evidence.push(Evidence {
+            reference: EvidenceRef::Check {
+                session: SessionId::from_raw("sess-9"),
+                run: RunId::from_raw("run-9"),
+                note: "核对过".into(),
+            },
+            provenance: Provenance::UserStatement,
+            observed_at: closed,
+            extracted_from_run: None,
+        });
+        let history = history_of(&item, Vec::new());
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].kind, ItemEventKind::Created);
+        assert!(history.iter().all(|e| e.derived));
+        assert_eq!(history[1].to, ItemState::Done);
+        assert_eq!(history[1].at, closed);
+        assert_eq!(history[1].session, Some(SessionId::from_raw("sess-9")));
+    }
+
+    /// 记下了的不重复补。
+    #[test]
+    fn recorded_history_is_kept_as_is() {
+        let mut item = goal();
+        item.state = ItemState::Done;
+        item.closed_at = Some(T0 + jiff::SignedDuration::from_hours(1));
+        let recorded = vec![
+            ItemEvent {
+                kind: ItemEventKind::Created,
+                at: T0,
+                from: None,
+                to: ItemState::Active,
+                session: None,
+                bot: None,
+                derived: false,
+            },
+            ItemEvent {
+                kind: ItemEventKind::State,
+                at: item.closed_at.unwrap(),
+                from: Some(ItemState::Active),
+                to: ItemState::Done,
+                session: None,
+                bot: None,
+                derived: false,
+            },
+        ];
+        let history = history_of(&item, recorded);
+        assert_eq!(history.len(), 2);
+        assert!(history.iter().all(|e| !e.derived));
+    }
+}

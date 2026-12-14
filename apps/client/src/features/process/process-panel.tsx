@@ -2,6 +2,7 @@ import type { SessionTree } from "@komo/api";
 import type { RunChanges, SessionSummary, WireEvent } from "@komo/protocol";
 import { Link } from "@tanstack/react-router";
 import { Icon } from "@/components/icon";
+import { IconButton } from "@/components/ui/icon-button";
 import { Markdown } from "@/components/markdown";
 import { Spinner } from "@/components/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -87,9 +88,7 @@ export function ProcessPanel({
             </button>
           </div>
         )}
-        <button type="button" aria-label={m.proc_close()} title={m.proc_close()} onClick={onClose} className={`${nav} ml-auto`}>
-          <Icon name="x" />
-        </button>
+        <IconButton name="x" label={m.proc_close()} onClick={onClose} className={`${nav} ml-auto`} />
       </header>
       <Tabs value={tab} onValueChange={(value) => onTab(value as ProcessTab)} className="flex min-h-0 flex-1 flex-col">
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pb-6 max-[900px]:pb-[calc(1.5rem+env(safe-area-inset-bottom))]">

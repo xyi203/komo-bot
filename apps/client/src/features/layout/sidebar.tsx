@@ -175,16 +175,14 @@ function BotItem({ bot, pathname }: { bot: BotRow; pathname: string }) {
           <span className="text-small text-faint tabular-nums">{bot.last_message ? formatChatTime(bot.last_message_at) : ""}</span>
           <span className="col-span-2 truncate text-small text-faint">{bot.last_message || statusLabel(bot.status)}</span>
         </Link>
-        <button
-          type="button"
-          aria-label={m.chat_new_for({ name: bot.name })}
-          title={m.chat_new_for({ name: bot.name })}
+        <IconButton
+          name="plus"
+          size="sm"
+          label={m.chat_new_for({ name: bot.name })}
           disabled={newChat.busy}
           onClick={() => void newChat.start()}
-          className="grid size-6 shrink-0 cursor-pointer place-items-center self-start mt-2 rounded-full text-faint opacity-0 transition-opacity group-hover:opacity-100 hover:bg-active hover:text-text focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
-        >
-          <Icon name="plus" className="size-3.5" />
-        </button>
+          className="mt-2 size-6 self-start rounded-full text-faint opacity-0 transition-opacity group-hover:opacity-100 hover:bg-active focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
+        />
         <button
           type="button"
           aria-expanded={open}
@@ -321,14 +319,12 @@ function WorkerRow({ bot, worker, current, archived = false }: { bot: BotRow; wo
       </Link>
       <DropdownMenu open={menu} onOpenChange={setMenu}>
         <DropdownMenuTrigger asChild>
-          <button
-            type="button"
-            aria-label={m.worker_menu({ title })}
-            title={m.worker_menu({ title })}
-            className="absolute top-1.5 right-1 grid size-6 cursor-pointer place-items-center rounded-full text-faint opacity-0 transition-opacity group-hover/worker:opacity-100 hover:bg-active hover:text-text focus-visible:opacity-100 data-[state=open]:opacity-100 [@media(hover:none)]:opacity-100"
-          >
-            <Icon name="more" className="size-3.5" />
-          </button>
+          <IconButton
+            name="more"
+            size="sm"
+            label={m.worker_menu({ title })}
+            className="absolute top-1.5 right-1 size-6 rounded-full text-faint opacity-0 transition-opacity group-hover/worker:opacity-100 hover:bg-active focus-visible:opacity-100 data-[state=open]:opacity-100 narrow:absolute [@media(hover:none)]:opacity-100"
+          />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" size="compact" onCloseAutoFocus={(event) => event.preventDefault()}>
           {actions.items}

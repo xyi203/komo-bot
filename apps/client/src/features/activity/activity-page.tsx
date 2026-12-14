@@ -41,7 +41,7 @@ function When({ iso, className }: { iso?: string; className?: string }) {
   return <time dateTime={iso} title={formatDateTime(iso)} className={cn("shrink-0 text-small text-faint tabular-nums", className)}>{text}</time>;
 }
 
-const childRow = "flex min-h-10 min-w-0 items-center gap-2.5 rounded-inner px-2 py-1.5 text-label leading-5 text-text no-underline transition-colors hover:bg-hover-on-white";
+const childRow = "flex min-h-10 min-w-0 items-center gap-x-2.5 narrow:flex-wrap narrow:gap-y-0.5 rounded-inner px-2 py-1.5 text-label leading-5 text-text no-underline transition-colors hover:bg-hover-on-white";
 
 /** 子行（挂在事项下，或单列）：图标、标题（截断，悬停看全）、状态、时间。 */
 function Child({ icon, title, status, time, to }: { icon: ReactNode; title: string; status?: string; time?: string; to?: { session: string } | { automations: true } }) {
@@ -49,7 +49,7 @@ function Child({ icon, title, status, time, to }: { icon: ReactNode; title: stri
     <>
       {icon}
       <span className="min-w-0 flex-1 truncate" title={title}>{title}</span>
-      {status && <span className="max-w-[45%] shrink-0 truncate text-small text-muted narrow:max-w-[40%]" title={status}>{status}</span>}
+      {status && <span className="max-w-[45%] shrink-0 truncate text-small text-muted narrow:order-last narrow:max-w-none narrow:basis-full narrow:pl-[26px]" title={status}>{status}</span>}
       <When iso={time} />
     </>
   );
@@ -74,7 +74,7 @@ function KidChild({ kid, now }: { kid: SessionSummary; now: number }) {
 function MonitorChild({ monitor, place, now }: { monitor: MonitorSummary; place?: string; now: number }) {
   const ended = monitor.state === "ended";
   const status = ended
-    ? m.activity_monitor_ended({ reason: [monitor.reason, monitor.detail].filter(Boolean).join(" · ") || "—" })
+    ? monitor.detail || m.activity_monitor_ended({ reason: monitor.reason || "—" })
     : m.activity_monitor_running({ elapsed: formatElapsed(monitor.started_at, now), deadline: formatWhen(monitor.deadline) });
   return <Child icon={<Glyph name="loop" />} title={[monitor.title || monitor.command, place && m.activity_in_chat({ title: place })].filter(Boolean).join(" · ")} status={status} time={ended ? (monitor.ended_at ?? monitor.started_at) : monitor.started_at} to={monitor.session ? { session: monitor.session } : undefined} />;
 }

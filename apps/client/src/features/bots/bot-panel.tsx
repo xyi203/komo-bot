@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
 import { Icon } from "@/components/icon";
+import { Spinner } from "@/components/spinner";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { IssueCard } from "@/features/activity/issue-actions";
@@ -385,7 +386,7 @@ function RecentUsage({ botId }: { botId: string }) {
       {query.isError ? (
         <p className="m-0 text-label text-negative">{m.bot_usage_error({ message: errorText(query.error) })}</p>
       ) : !report ? (
-        <p className="m-0 text-label text-faint">…</p>
+        <Spinner small />
       ) : !bot || bot.totals.requests === 0 ? (
         <p className="m-0 text-label text-faint">{m.bot_usage_empty()}</p>
       ) : (

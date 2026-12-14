@@ -1379,5 +1379,19 @@
   "au_no_preview": "无法预览此表达式，提交时由服务端验证。",
   "au_weekday_hours": "工作日每 {n} 小时",
   "overview_all_items": "全部事项",
-  "overview_no_items": "这个助手暂无进行中的事项。"
+  "overview_no_items": "这个助手暂无进行中的事项。",
+  "activity_tab_tracked": "追踪中",
+  "activity_tab_done": "已完成",
+  "activity_just_now": "刚刚",
+  "activity_monitor_ended": "已结束 · {reason}",
+  "activity_monitor_running": "已跑 {elapsed} · {deadline} 截止",
+  "activity_in_chat": "在「{title}」",
+  "activity_wake_at": "{when} 触发",
+  "activity_checked": "核对：{text}",
+  "activity_done_means": "完成标准：{text}",
+  "activity_tracked_empty": "现在没有在追踪的事项，也没有在跑的后台任务。",
+  "activity_done_empty": "还没有做完的事。",
+  "activity_section_items": "进行中的事项",
+  "activity_section_loose": "没挂事项的",
+  "activity_all_items": "更早的事项"
 }

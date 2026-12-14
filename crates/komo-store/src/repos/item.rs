@@ -95,6 +95,7 @@ impl ItemRepo for TursoItemRepo {
                         .map_err(map_toasty)?;
                     let evidence = encode(&item.evidence)?;
                     let triggers = encode(&item.triggers)?;
+                    let waiting_wake = item.waiting_wake.as_ref().map(encode).transpose()?;
                     let due = item.due.map(|due| due.to_string());
                     match (existing, expected_revision) {
                         (None, None) => {
@@ -128,6 +129,7 @@ impl ItemRepo for TursoItemRepo {
                                 done_means: item.done_means.clone(),
                                 assignee: item.assignee.clone(),
                                 number: number,
+                                waiting_wake: waiting_wake,
                             })
                             .exec(ex)
                             .await
@@ -166,6 +168,7 @@ impl ItemRepo for TursoItemRepo {
                                 .updated_at(to_ts(item.updated_at))
                                 .closed_at(to_ts_opt(item.closed_at))
                                 .triggers(triggers)
+                                .waiting_wake(waiting_wake)
                                 .description(item.description.clone())
                                 // 定时的列（schedule / schedule_status / next_run_at / last_error）
                                 // 一个字都不写：它们归 `CronRepo`，这里带着旧值写回会把调度器刚推进的
@@ -413,6 +416,12 @@ fn item_from_row(row: &ItemRow) -> Result<Item, StoreError> {
         description: row.description.clone(),
         evidence: decode::<Vec<Evidence>>(&row.evidence, "事项证据")?,
         triggers: decode::<Vec<ItemTrigger>>(&row.triggers, "事项触发器")?,
+        waiting_wake: row
+            .waiting_wake
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|s| decode::<ItemTrigger>(s, "事项等待唤醒"))
+            .transpose()?,
         created_at: from_ts(row.created_at),
         updated_at: from_ts(row.updated_at),
         closed_at: from_ts_opt(row.closed_at),

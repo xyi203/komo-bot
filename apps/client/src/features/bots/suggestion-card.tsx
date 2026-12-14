@@ -19,6 +19,7 @@ export function SuggestionCard({ suggestion }: { suggestion: Suggestion }) {
       queryClient.invalidateQueries({ queryKey: keys.suggestions }),
       queryClient.invalidateQueries({ queryKey: keys.bots }),
       queryClient.invalidateQueries({ queryKey: keys.sessions.all }),
+      queryClient.invalidateQueries({ queryKey: keys.activity }),
     ];
     if (session) {
       tasks.push(queryClient.invalidateQueries({ queryKey: keys.session(session).events }));

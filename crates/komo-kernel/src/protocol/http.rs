@@ -43,6 +43,10 @@ use serde::{Deserialize, Serialize};
 pub mod session;
 pub use session::*;
 
+#[path = "activity.rs"]
+pub mod activity;
+pub use activity::*;
+
 #[path = "item.rs"]
 pub mod item;
 pub use item::*;

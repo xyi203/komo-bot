@@ -34,15 +34,11 @@ pub(crate) async fn list(
         .await
         .map_err(failure)?;
     let schedules = schedule::schedules_of(state, &items).await?;
-    // 在等你的目标（P16）：读不出来不拖垮列表，只是这一回不标。
-    let waiting = match state.core()?.waiting_by_goal(&items).await {
-        Ok(waiting) => waiting.into_iter().collect(),
-        Err(error) => {
-            tracing::warn!(%error, "目标列表的「在等你」没算出来");
-            Default::default()
-        }
-    };
     let (status, asks) = items::statuses(state, &items).await?;
+    let waiting = status
+        .iter()
+        .filter_map(|(id, s)| s.intervention.as_ref().map(|w| (id.clone(), w.clone())))
+        .collect();
     Ok(ItemListResponse {
         items,
         schedules,
@@ -135,19 +131,6 @@ pub(crate) async fn act(
     if let (ItemVerb::Link, Some(ItemTrigger::Monitor { monitor, .. })) = (verb, &request.trigger) {
         items::check_monitor_link(core, monitor).await?;
     }
-    // `wait` 要等的唤醒先对着登记核对一遍：本会话待触发的 automation、活着的 monitor 或未交回的 worker。
-    let wake = match (verb, request.wake.as_deref()) {
-        (ItemVerb::Wait, Some(raw)) => {
-            let scope = match &caller {
-                Caller::Run { session, .. } => {
-                    Some(core.session(session.as_str()).await?.current_branch)
-                }
-                Caller::Operator => None,
-            };
-            Some(items::resolve_wake(state, scope, raw, &id).await?)
-        }
-        _ => None,
-    };
     // 还有 worker 在为它跑：完成要确认（`item done --force`）。
     if verb == ItemVerb::Done && !request.force {
         let running = items::running_workers(core, &id).await?;
@@ -162,11 +145,15 @@ pub(crate) async fn act(
             ));
         }
     }
-    let item = state
-        .items
-        .apply_with_wake(&id, verb, &request, &caller, wake)
-        .await
-        .map_err(failure)?;
+    let item = if verb == ItemVerb::Wait {
+        super::item_wait::act_wait(state, core, &id, &request, &caller).await?
+    } else {
+        state
+            .items
+            .apply(&id, verb, &request, &caller)
+            .await
+            .map_err(failure)?
+    };
     if matches!(verb, ItemVerb::Done | ItemVerb::Drop) {
         journal_close(state, &caller, &item, verb).await;
     }

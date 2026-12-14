@@ -201,6 +201,7 @@ export function AutomationsPage() {
     Promise.all([
       queryClient.invalidateQueries({ queryKey: keys.automations }),
       queryClient.invalidateQueries({ queryKey: keys.bots }),
+      queryClient.invalidateQueries({ queryKey: keys.activity }),
     ]);
 
   const toggleBuiltin = async (item: AutomationSummary) => {
@@ -456,6 +457,7 @@ function CreateBody({ onClose }: { onClose: () => void }) {
         queryClient.invalidateQueries({ queryKey: keys.automations }),
         queryClient.invalidateQueries({ queryKey: keys.matters }),
         queryClient.invalidateQueries({ queryKey: keys.bots }),
+        queryClient.invalidateQueries({ queryKey: keys.activity }),
       ]);
       onClose();
     } catch (error) {
@@ -548,6 +550,7 @@ function DetailBody({ id, onClose }: { id: string; onClose: () => void }) {
       queryClient.invalidateQueries({ queryKey: keys.automation(id) }),
       queryClient.invalidateQueries({ queryKey: keys.automationRuns(id) }),
       queryClient.invalidateQueries({ queryKey: keys.bots }),
+      queryClient.invalidateQueries({ queryKey: keys.activity }),
     ]);
 
   const runNow = async () => {
@@ -577,6 +580,7 @@ function DetailBody({ id, onClose }: { id: string; onClose: () => void }) {
         queryClient.invalidateQueries({ queryKey: keys.automations }),
         queryClient.invalidateQueries({ queryKey: keys.matters }),
         queryClient.invalidateQueries({ queryKey: keys.bots }),
+        queryClient.invalidateQueries({ queryKey: keys.activity }),
       ]);
       onClose();
     } catch (error) {

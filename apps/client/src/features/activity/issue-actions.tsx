@@ -47,7 +47,7 @@ export function IssueActions({ item }: { item: InterventionSummary }) {
       showToast(m.verdict_error({ message: errorText(error) }));
     } finally {
       setSure(false);
-      await Promise.all([keys.interventions, keys.bots, keys.matters, keys.sessions.all].map((queryKey) => queryClient.invalidateQueries({ queryKey })));
+      await Promise.all([keys.interventions, keys.bots, keys.matters, keys.sessions.all, keys.activity, keys.workers].map((queryKey) => queryClient.invalidateQueries({ queryKey })));
       setBusy(false);
     }
   };

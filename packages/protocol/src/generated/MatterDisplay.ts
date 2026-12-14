@@ -3,4 +3,4 @@
 /**
  * 展示状态（`docs/lean.md` §7.1）：存储状态不加新值，这里是读出来的。
  */
-export type MatterDisplay = "planned" | "in_progress" | "waiting" | "needs_you" | "parked" | "done" | "canceled" | "retired";
+export type MatterDisplay = "planned" | "in_progress" | "waiting" | "stale" | "needs_you" | "parked" | "done" | "canceled" | "retired";

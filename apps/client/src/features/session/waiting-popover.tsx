@@ -81,6 +81,7 @@ export function WaitingPopover({ sessionId, kids }: { sessionId: string; kids: r
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: keys.automations }),
         queryClient.invalidateQueries({ queryKey: keys.matters }),
+        queryClient.invalidateQueries({ queryKey: keys.activity }),
       ]);
     } catch (error) {
       showToast(m.automation_delete_error({ message: errorText(error) }));

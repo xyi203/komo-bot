@@ -52,7 +52,11 @@ evidence?: Array<Evidence>,
 /**
  * 挂着的触发器（§8），按挂上的先后；变了升版。
  */
-triggers?: Array<MatterTrigger>, created_at: string, updated_at: string, 
+triggers?: Array<MatterTrigger>, 
+/**
+ * 本次 `wait` 实际等待的唤醒源；离开 `waiting` 或被 `unlink` 摘掉时清空。
+ */
+waiting_wake?: MatterTrigger, created_at: string, updated_at: string, 
 /**
  * 进 `done` / `dropped` / `retired` 时写，重开时清空。
  */

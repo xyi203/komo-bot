@@ -7,6 +7,7 @@
 //! **除 `GET /healthz`、`/auth/*` 与静态文件外统一认证**（所有 `/v1/**`），由 [`crate::auth`] 的 layer
 //! 一次性挡住；所有路由之外还有一层 Host 校验（[`crate::web::host_guard`]）。
 
+pub mod activity;
 pub mod attachments;
 pub mod auth;
 pub mod bots;
@@ -147,6 +148,8 @@ fn shared_routes() -> Router<Api> {
             get(bots::detail).put(bots::update).delete(bots::delete),
         )
         .route("/v1/bots/{id}/activity", get(bots::activity))
+        .route("/v1/activity", get(activity::overview))
+        .route("/v1/workers/{id}", get(activity::worker))
         .route(
             "/v1/bots/{id}/archived-workers",
             get(bots::archived_workers),

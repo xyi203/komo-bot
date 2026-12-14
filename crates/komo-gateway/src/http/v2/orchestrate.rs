@@ -13,20 +13,14 @@ use komo_kernel::protocol::http::{
 use komo_kernel::types::delegate::{DelegateContract, SchemaMode};
 use komo_kernel::types::ids::SessionId;
 use komo_kernel::types::model::Effort;
-use komo_kernel::types::monitor::clamp_minutes;
+use komo_kernel::types::monitor::MonitorDelivery;
 use komo_runtime::durable::harness::CliCaller;
-use komo_runtime::durable::harness::orchestration::{Reply, monitor, task};
+use komo_runtime::durable::harness::orchestration::{Reply, task};
 
 use crate::http::error::{ApiFailure, ApiResult};
 use crate::service::durable::DurableCore;
+use crate::service::item_wait;
 use crate::service::state::GatewayState;
-use crate::service::{item_ops, items};
-use komo_kernel::protocol::http::ItemActionRequest;
-use komo_kernel::types::ids::ItemId;
-use komo_kernel::types::item::ItemState;
-use komo_kernel::types::item::ItemTrigger;
-use komo_kernel::types::item::{Item, ItemKind, ItemVerb};
-use komo_kernel::types::monitor::MonitorDelivery;
 
 /// 调用方 Run 的身份，加上它所在的会话是什么种类。
 pub(super) struct Resolved {
@@ -135,26 +129,6 @@ async fn model_note(
         .as_ref()
         .map_or_else(|| "默认".to_owned(), ToString::to_string);
     Some(format!("（模型 {name}，effort {effort}）"))
-}
-
-/// `--item` 要是一个未结案的 Item（`docs/lean.md` §7.6）。
-async fn open_item(state: &GatewayState, raw: &str) -> ApiResult<Item> {
-    let id = ItemId::from_raw(raw.trim());
-    let item = state
-        .items
-        .get(&id)
-        .await
-        .map_err(crate::service::item_ops::failure)?;
-    if item.kind != ItemKind::Goal || item.state.is_closed() {
-        return Err(ApiFailure::new(
-            ErrorCode::Conflict,
-            format!(
-                "--item {id} 现在是 {}，不再追踪：先 komo item reopen {id}，或者去掉 --item",
-                item.state
-            ),
-        ));
-    }
-    Ok(item)
 }
 
 /// `--worktree`：在 worker 的工作目录（得是 git 仓库）旁建一个独立工作区，分支 `komo/<名>`。
@@ -275,7 +249,7 @@ pub(super) async fn worker_start(
         .as_deref()
         .filter(|item| !item.trim().is_empty())
     {
-        Some(raw) => Some(open_item(state, raw).await?.id.to_string()),
+        Some(raw) => Some(item_wait::open_item(state, raw).await?.id.to_string()),
         None => None,
     };
     let worktree = if request.worktree {
@@ -375,7 +349,7 @@ pub(super) async fn worker_send(
         .as_deref()
         .filter(|item| !item.trim().is_empty())
     {
-        Some(raw) => Some(open_item(state, raw).await?.id.to_string()),
+        Some(raw) => Some(item_wait::open_item(state, raw).await?.id.to_string()),
         None => None,
     };
     let reply = core
@@ -453,111 +427,8 @@ pub(super) async fn monitor_start(
         } else {
             MonitorDelivery::Events
         });
-    if request.item.is_some() && !items::wakes_on_exit(delivery) {
-        return Err(ApiFailure::invalid("正常结束时不会唤醒的监听不能关联事项"));
-    }
-    let item = match request.item.as_deref() {
-        Some(raw) => {
-            let who = item_ops::caller(
-                state,
-                &Some(request.caller.session.clone()),
-                &Some(request.caller.run.clone()),
-            )
-            .await?;
-            Some((open_item(state, raw).await?, who))
-        }
-        None if request.wait_for.is_some() || request.expected_revision.is_some() => {
-            return Err(ApiFailure::invalid("等待需要指定事项"));
-        }
-        None => None,
-    };
-    let wait_for = request
-        .wait_for
-        .as_deref()
-        .map(komo_items::ItemManager::validate_waiting_for)
-        .transpose()
-        .map_err(item_ops::failure)?;
-    let stale = item.as_ref().is_some_and(|(item, _)| {
-        request
-            .expected_revision
-            .is_some_and(|revision| revision != item.revision)
-            || (wait_for.is_some() && !matches!(item.state, ItemState::Active | ItemState::Waiting))
-    });
-    let (reply, fresh) = core
-        .harness
-        .monitor_start_checked(
-            &core.engine,
-            &caller.who,
-            (!stale).then_some(monitor::Request {
-                command: request.command,
-                title,
-                cwd,
-                timeout_minutes: clamp_minutes(request.timeout_minutes),
-                resume_after_restart: request.resume_after_restart,
-                delivery,
-            }),
-            request.request_key.as_str().to_owned(),
-        )
-        .await
-        .map_err(crate::service::durable::SessionError::from)?;
-    if stale && reply.is_error {
-        return Err(ApiFailure::new(ErrorCode::Conflict, reply.text));
-    }
-    let id = reply.result.get("id").and_then(serde_json::Value::as_u64);
-    let mut reply = command_reply(reply)?;
-    let (Some((item, who)), Some(id), Some(handle)) = (item, id, reply.handle.clone()) else {
-        return Ok(reply);
-    };
-    let trigger = ItemTrigger::Monitor {
-        session: request.caller.session,
-        monitor: handle.clone(),
-    };
-    if !fresh {
-        let current = state.items.get(&item.id).await.map_err(item_ops::failure)?;
-        if !current.triggers.contains(&trigger) {
-            return Err(ApiFailure::new(
-                ErrorCode::Conflict,
-                format!("监听 #{handle} 已登记但未关联 {}，未重复启动", item.id),
-            ));
-        }
-        return Ok(reply);
-    }
-    let linked = async {
-        let mut action = ItemActionRequest {
-            expected_revision: Some(item.revision),
-            ..ItemActionRequest::default()
-        };
-        if wait_for.is_some()
-            && monitor::list(&*core.storage)
-                .await
-                .map_err(crate::service::durable::SessionError::from)?
-                .iter()
-                .any(|record| record.id == id && record.is_live())
-        {
-            action.waiting_for = wait_for;
-            state
-                .items
-                .apply_with_wake(&item.id, ItemVerb::Wait, &action, &who, Some(trigger))
-                .await
-                .map_err(item_ops::failure)?;
-            reply.text.push_str(&format!("（{} 已转等待）", item.id));
-        } else {
-            action.trigger = Some(trigger);
-            state
-                .items
-                .apply(&item.id, ItemVerb::Link, &action, &who)
-                .await
-                .map_err(item_ops::failure)?;
-            if wait_for.is_some() {
-                reply.text = format!("监听 #{handle} 已结束，已关联 {}，无需转等待。", item.id);
-            }
-        }
-        Ok::<_, ApiFailure>(())
-    }
-    .await;
-    if let Err(error) = linked {
-        core.stop_monitor(id, "关联事项失败").await?;
-        return Err(error);
-    }
-    Ok(reply)
+    Ok(
+        item_wait::start_monitor_with_item(state, core, &caller.who, request, title, cwd, delivery)
+            .await?,
+    )
 }

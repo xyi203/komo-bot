@@ -7,18 +7,21 @@
 use std::collections::{BTreeMap, HashMap};
 
 use komo_kernel::cron::JobStatus;
-use komo_kernel::durable::ConversationId;
+use komo_kernel::durable::storage::SubmissionQuery;
+use komo_kernel::durable::{
+    ConversationId, InputState, SessionLifecycle, SubmissionKind, SubmissionRecord,
+    SubmissionStatus,
+};
 use komo_kernel::protocol::http::{
     ErrorCode, ItemAsk, ItemDisplay, ItemNote, ItemStatus, TaskSource, TaskState,
 };
 use komo_kernel::types::handle::{parse_handle, short_handle};
 use komo_kernel::types::ids::{CronJobId, ItemId, SessionId};
 use komo_kernel::types::item::{Item, ItemState, ItemTrigger};
-use komo_runtime::durable::harness::Answered;
 use komo_runtime::durable::harness::orchestration::automation;
 use komo_runtime::durable::harness::orchestration::item;
 use komo_runtime::durable::harness::orchestration::monitor;
-use komo_runtime::durable::harness::task_doc;
+use komo_runtime::durable::harness::{Answered, Harness, task_doc};
 
 use super::durable::DurableCore;
 use super::durable::sessions::SessionError;
@@ -117,15 +120,146 @@ async fn trigger_alive(
     })
 }
 
-fn display_of(item: &Item, asking: bool, working: bool) -> ItemDisplay {
+fn submission_is_unsettled(sub: &SubmissionRecord) -> bool {
+    matches!(
+        sub.kind,
+        SubmissionKind::Input {
+            state: InputState::Queued | InputState::Placed { .. }
+        }
+    )
+}
+
+async fn has_unsettled_task_result(
+    core: &DurableCore,
+    parent: ConversationId,
+    child: ConversationId,
+) -> OperationResult<bool> {
+    let prefix = format!("task-result:{child}:");
+    for status in [SubmissionStatus::Queued, SubmissionStatus::Placed] {
+        let mut cursor = None;
+        loop {
+            let query = SubmissionQuery {
+                conversation: Some(parent),
+                status: Some(status),
+                order: None,
+            };
+            let page = store(
+                core.storage
+                    .scan_submissions(&query, 64, cursor.as_ref())
+                    .await
+                    .map_err(Into::into),
+            )?;
+            if page.items.iter().any(|sub| {
+                submission_is_unsettled(sub)
+                    && sub
+                        .request_id
+                        .as_deref()
+                        .is_some_and(|key| key.starts_with(&prefix))
+            }) {
+                return Ok(true);
+            }
+            match page.next {
+                Some(next) => cursor = Some(next),
+                None => break,
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// 等待触发器对应的唤醒 submission 是否仍在目标会话中排队（`Queued`）或正在运行（`Placed`）。
+async fn wake_submission_unsettled(
+    core: &DurableCore,
+    registries: &Registries,
+    trigger: &ItemTrigger,
+) -> OperationResult<bool> {
+    match trigger {
+        ItemTrigger::Monitor { session, monitor } => {
+            if let Some(record) = registries.monitor(monitor) {
+                let key = format!("monitor-end:{}", record.id);
+                if let Some(sub) = store(
+                    core.storage
+                        .submission_by_request(record.conversation, &key)
+                        .await
+                        .map_err(Into::into),
+                )? {
+                    return Ok(submission_is_unsettled(&sub));
+                }
+                return Ok(false);
+            }
+            for id in parse_handle(monitor) {
+                let key = format!("monitor-end:{id}");
+                if let Some(sub) = store(
+                    core.storage
+                        .submission_by_session_request(session.as_str(), &key)
+                        .await
+                        .map_err(Into::into),
+                )? && submission_is_unsettled(&sub)
+                {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        ItemTrigger::Wake { session, wake } => {
+            if let Some(record) = registries.wake(wake) {
+                let key = format!("wake:{}", record.id);
+                if let Some(sub) = store(
+                    core.storage
+                        .submission_by_request(record.conversation, &key)
+                        .await
+                        .map_err(Into::into),
+                )? {
+                    return Ok(submission_is_unsettled(&sub));
+                }
+                return Ok(false);
+            }
+            for id in parse_handle(wake) {
+                let key = format!("wake:{id}");
+                if let Some(sub) = store(
+                    core.storage
+                        .submission_by_session_request(session.as_str(), &key)
+                        .await
+                        .map_err(Into::into),
+                )? && submission_is_unsettled(&sub)
+                {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        ItemTrigger::Task { handle } => {
+            for id in parse_handle(handle) {
+                let child = ConversationId::new(id);
+                let Some(doc) = store(task_doc(&*core.storage, child).await)? else {
+                    continue;
+                };
+                if has_unsettled_task_result(core, doc.parent, child).await? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        ItemTrigger::Cron { .. } => Ok(false),
+    }
+}
+
+fn display_of(
+    item: &Item,
+    asking: bool,
+    has_intervention: bool,
+    working: bool,
+    wake_alive: bool,
+) -> ItemDisplay {
     match item.state {
         ItemState::Done => ItemDisplay::Done,
         ItemState::Dropped => ItemDisplay::Canceled,
         ItemState::Retired => ItemDisplay::Retired,
-        _ if asking => ItemDisplay::NeedsYou,
-        ItemState::Waiting => ItemDisplay::Waiting,
         ItemState::Parked => ItemDisplay::Parked,
-        ItemState::Active if working => ItemDisplay::InProgress,
+        _ if asking || has_intervention => ItemDisplay::NeedsYou,
+        _ if working => ItemDisplay::InProgress,
+        ItemState::Waiting if wake_alive => ItemDisplay::Waiting,
+        ItemState::Waiting => ItemDisplay::Stale,
         ItemState::Active => ItemDisplay::Planned,
     }
 }
@@ -142,35 +276,111 @@ pub(crate) async fn statuses(
         ordered.push((item.clone(), note.clone()));
         open.insert(item, note);
     }
-    let working = core.running_goals().await?;
-    let registries = if items.iter().any(|item| item.state == ItemState::Waiting) {
-        Some(Registries::load(state, core).await?)
+    let mut working = core.running_goals().await?;
+    let mut waiting_interventions = core.waiting_by_goal(items).await?;
+
+    // 绑定支线会话有活着的 Run 或排队输入时，对应事项也视为 working。
+    for (item_id, session_id) in state
+        .items
+        .chats()
+        .await
+        .map_err(super::item_ops::failure)?
+    {
+        let Ok(Some(record)) = core.storage.session(&session_id).await else {
+            continue;
+        };
+        if record.lifecycle != SessionLifecycle::Active {
+            continue;
+        }
+        let live = store(
+            Harness::live(&*core.storage, record.current_branch)
+                .await
+                .map_err(Into::into),
+        )?;
+        let has_input = live.run.is_some()
+            || !store(
+                Harness::inbox(&*core.storage, record.current_branch)
+                    .await
+                    .map_err(Into::into),
+            )?
+            .items
+            .is_empty();
+        if has_input {
+            working.insert(item_id.as_str().to_owned());
+        }
+    }
+
+    let has_open = items.iter().any(|item| !item.state.is_closed());
+    let registries = if has_open {
+        let reg = Registries::load(state, core).await?;
+        for job in &reg.jobs {
+            if let Some(item_id) = &job.item
+                && working.contains(job.id.as_str())
+            {
+                working.insert(item_id.as_str().to_owned());
+            }
+        }
+        Some(reg)
     } else {
         None
     };
 
     let mut out = BTreeMap::new();
     for item in items {
-        let question = open
-            .get(item.id.as_str())
-            .cloned()
-            .filter(|_| !item.state.is_closed());
-        let mut status = ItemStatus {
-            display: display_of(item, question.is_some(), working.contains(item.id.as_str())),
-            no_wake: false,
-            question,
-        };
+        let closed = item.state.is_closed();
+        let question = open.get(item.id.as_str()).cloned().filter(|_| !closed);
+        let intervention = waiting_interventions
+            .remove(item.id.as_str())
+            .filter(|_| !closed);
+        let mut is_working = !closed && working.contains(item.id.as_str());
+        let mut wake_alive = false;
+
         if let (ItemState::Waiting, Some(registries)) = (item.state, &registries) {
-            let mut alive = false;
-            for trigger in &item.triggers {
-                if trigger_alive(core, registries, trigger).await? {
-                    alive = true;
-                    break;
+            if !is_working {
+                if let Some(trigger) = &item.waiting_wake {
+                    if wake_submission_unsettled(core, registries, trigger).await? {
+                        is_working = true;
+                    }
+                } else {
+                    for trigger in &item.triggers {
+                        if wake_submission_unsettled(core, registries, trigger).await? {
+                            is_working = true;
+                            break;
+                        }
+                    }
                 }
             }
-            status.no_wake = !alive;
+            if !is_working && question.is_none() && intervention.is_none() {
+                if let Some(trigger) = &item.waiting_wake {
+                    wake_alive = trigger_alive(core, registries, trigger).await?;
+                } else {
+                    for trigger in &item.triggers {
+                        if trigger_alive(core, registries, trigger).await? {
+                            wake_alive = true;
+                            break;
+                        }
+                    }
+                }
+            }
         }
-        out.insert(item.id.as_str().to_owned(), status);
+
+        let display = display_of(
+            item,
+            question.is_some(),
+            intervention.is_some(),
+            is_working,
+            wake_alive,
+        );
+        let no_wake = display == ItemDisplay::Stale;
+        out.insert(
+            item.id.as_str().to_owned(),
+            ItemStatus {
+                display,
+                no_wake,
+                question,
+                intervention,
+            },
+        );
     }
 
     let tracked: HashMap<&str, &Item> = items

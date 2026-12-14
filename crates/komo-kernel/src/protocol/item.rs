@@ -82,7 +82,9 @@ pub enum ItemDisplay {
     Planned,
     InProgress,
     Waiting,
-    /// 有未答的问题。
+    /// 等待中，但本次等待的唤醒已经失效且没有在跑的唤醒 Run。
+    Stale,
+    /// 有未答的问题或关联的未答介入。
     NeedsYou,
     Parked,
     Done,
@@ -107,6 +109,9 @@ pub struct ItemStatus {
     /// 未答的问题。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<ItemNote>,
+    /// 关联的未答运行时介入（`waiting_by_goal`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intervention: Option<ActivityWaiting>,
 }
 
 /// 「等你」清单里的一条：哪个 Item、问了什么。

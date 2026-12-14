@@ -932,6 +932,7 @@
   "goal_display_planned": "待开始",
   "goal_display_in_progress": "进行中",
   "goal_display_waiting": "在等",
+  "goal_display_stale": "等待失效",
   "goal_display_needs_you": "等你处理",
   "goal_display_parked": "搁置",
   "goal_display_done": "已完成",

@@ -128,7 +128,7 @@ function Overview({ bot }: { bot: BotRow }) {
   if (!data) return <p className="mt-2 text-label text-faint">{activity.isError ? m.activity_error({ message: errorText(activity.error) }) : m.sessions_loading()}</p>;
 
   const status = matters?.status ?? {};
-  const rank = (id: string) => (status[id]?.display === "needs_you" ? 0 : status[id]?.no_wake ? 1 : 2);
+  const rank = (id: string) => (status[id]?.display === "needs_you" ? 0 : (status[id]?.display === "stale" || status[id]?.no_wake) ? 1 : 2);
   // 只列这个 bot 负责的（docs/redesign-bots.md §4）；没有负责人的归用户，不进任何 bot 的面板。
   const tracked = (matters?.matters ?? [])
     .filter((item) => isTracked(item) && item.assignee === bot.id)
@@ -183,7 +183,7 @@ function Overview({ bot }: { bot: BotRow }) {
           return (
             <Link key={item.id} to="/goals/$id" params={{ id: item.id }} className={rowLink} onClick={follow}>
               <span className="min-w-0 flex-1 truncate">{item.title}</span>
-              {state && <Pill tone={displayTone(state)}>{state.no_wake ? m.goal_no_wake() : displayLabel(state.display)}</Pill>}
+              {state && <Pill tone={displayTone(state)}>{state.display !== "stale" && state.no_wake ? m.goal_no_wake() : displayLabel(state.display)}</Pill>}
             </Link>
           );
         })}

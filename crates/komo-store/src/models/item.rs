@@ -54,6 +54,8 @@ pub struct ItemRow {
     pub assignee: Option<String>,
     /// 短号（附加列）：全部事项一个序列，新建时取当前最大值加一；`0` = 还没回填（`repos::item::backfill_numbers`）。
     pub number: i64,
+    /// 本次 `wait` 实际等待的唤醒源（JSON，可空，附加列）。
+    pub waiting_wake: Option<String>,
 }
 
 pub const SPEC: TableSpec = TableSpec {
@@ -62,7 +64,7 @@ pub const SPEC: TableSpec = TableSpec {
     columns: COLUMNS,
 };
 
-pub const DDL: &str = r#"CREATE TABLE "matters" ("id" TEXT NOT NULL, "revision" INTEGER NOT NULL, "kind" TEXT NOT NULL, "title" TEXT NOT NULL, "state" TEXT NOT NULL, "next" TEXT, "waiting_for" TEXT, "due" TEXT, "standard" TEXT, "evidence" TEXT NOT NULL, "created_at" INTEGER NOT NULL, "updated_at" INTEGER NOT NULL, "closed_at" INTEGER NOT NULL, "triggers" TEXT NOT NULL, "description" TEXT, "schedule" TEXT, "schedule_status" TEXT NOT NULL, "next_run_at" INTEGER NOT NULL, "last_error" TEXT, "migrated_from" TEXT, "chat_session" TEXT, "done_means" TEXT, "assignee" TEXT, "number" INTEGER NOT NULL, PRIMARY KEY ("id"))"#;
+pub const DDL: &str = r#"CREATE TABLE "matters" ("id" TEXT NOT NULL, "revision" INTEGER NOT NULL, "kind" TEXT NOT NULL, "title" TEXT NOT NULL, "state" TEXT NOT NULL, "next" TEXT, "waiting_for" TEXT, "due" TEXT, "standard" TEXT, "evidence" TEXT NOT NULL, "created_at" INTEGER NOT NULL, "updated_at" INTEGER NOT NULL, "closed_at" INTEGER NOT NULL, "triggers" TEXT NOT NULL, "description" TEXT, "schedule" TEXT, "schedule_status" TEXT NOT NULL, "next_run_at" INTEGER NOT NULL, "last_error" TEXT, "migrated_from" TEXT, "chat_session" TEXT, "done_means" TEXT, "assignee" TEXT, "number" INTEGER NOT NULL, "waiting_wake" TEXT, PRIMARY KEY ("id"))"#;
 
 pub const COLUMNS: &[ColumnSpec] = &[
     ColumnSpec::new("id", "TEXT NOT NULL DEFAULT ''"),
@@ -89,4 +91,5 @@ pub const COLUMNS: &[ColumnSpec] = &[
     ColumnSpec::new("done_means", "TEXT"),
     ColumnSpec::new("assignee", "TEXT"),
     ColumnSpec::new("number", "INTEGER NOT NULL DEFAULT 0"),
+    ColumnSpec::new("waiting_wake", "TEXT"),
 ];

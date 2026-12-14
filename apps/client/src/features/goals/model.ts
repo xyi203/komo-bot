@@ -1,5 +1,5 @@
 import { isApiError } from "@komo/api";
-import type { FiringStatus, Matter, MatterDisplay, MatterNote, MatterSchedule, MatterState, MatterStatus, TaskSummary } from "@komo/protocol";
+import type { FiringStatus, Matter, MatterDisplay, MatterNote, MatterSchedule, MatterState, TaskSummary } from "@komo/protocol";
 import { errorText } from "@/lib/errors";
 import { formatClock } from "@/lib/format";
 import { scheduleText } from "@/lib/cron-text";
@@ -117,6 +117,7 @@ const DISPLAY_LABEL: Record<MatterDisplay, () => string> = {
   planned: m.goal_display_planned,
   in_progress: m.goal_display_in_progress,
   waiting: m.goal_display_waiting,
+  stale: m.goal_display_stale,
   needs_you: m.goal_display_needs_you,
   parked: m.goal_display_parked,
   done: m.goal_display_done,
@@ -125,14 +126,7 @@ const DISPLAY_LABEL: Record<MatterDisplay, () => string> = {
 };
 export const displayLabel = (display: MatterDisplay) => DISPLAY_LABEL[display]();
 
-/** 药丸的色调：在等你琥珀，没有唤醒的 waiting 红，不再追踪的灰。 */
-export function displayTone(status: MatterStatus | undefined): "wait" | "bad" | "off" | undefined {
-  if (!status) return undefined;
-  if (status.no_wake) return "bad";
-  if (status.display === "needs_you") return "wait";
-  if (status.display === "parked" || status.display === "done" || status.display === "canceled" || status.display === "retired") return "off";
-  return undefined;
-}
+export { displayTone } from "./status.ts";
 
 const NOTE_KIND_LABEL = {
   note: m.goal_note_kind_note,

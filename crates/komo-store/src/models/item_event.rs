@@ -12,7 +12,7 @@ pub struct ItemEventRow {
     /// \`ItemEventKind\`：created / state。
     pub kind: String,
     /// 换状态前的状态；\`created\` 为空。
-    pub from_state: Option<String>,
+    pub prev_state: Option<String>,
     pub to_state: String,
     /// 这次写入新带的证据所在的会话（谁做的）；没有为空。
     pub session: Option<String>,
@@ -25,13 +25,13 @@ pub const SPEC: TableSpec = TableSpec {
     columns: COLUMNS,
 };
 
-pub const DDL: &str = r#"CREATE TABLE "matter_events" ("id" TEXT NOT NULL, "item_id" TEXT NOT NULL, "kind" TEXT NOT NULL, "from_state" TEXT, "to_state" TEXT NOT NULL, "session" TEXT, "at" INTEGER NOT NULL, PRIMARY KEY ("id"))"#;
+pub const DDL: &str = r#"CREATE TABLE "matter_events" ("id" TEXT NOT NULL, "item_id" TEXT NOT NULL, "kind" TEXT NOT NULL, "prev_state" TEXT, "to_state" TEXT NOT NULL, "session" TEXT, "at" INTEGER NOT NULL, PRIMARY KEY ("id"))"#;
 
 pub const COLUMNS: &[ColumnSpec] = &[
     ColumnSpec::new("id", "TEXT NOT NULL DEFAULT ''"),
     ColumnSpec::new("item_id", "TEXT NOT NULL DEFAULT ''"),
     ColumnSpec::new("kind", "TEXT NOT NULL DEFAULT 'state'"),
-    ColumnSpec::new("from_state", "TEXT"),
+    ColumnSpec::new("prev_state", "TEXT"),
     ColumnSpec::new("to_state", "TEXT NOT NULL DEFAULT ''"),
     ColumnSpec::new("session", "TEXT"),
     ColumnSpec::new("at", "INTEGER NOT NULL DEFAULT 0"),

@@ -182,7 +182,7 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
     const last = turns.at(-1)?.run;
     const changed = turns.findLast((t) => (changes.get(t.run)?.total ?? 0) > 0)?.run;
     const list: PanelEntry[] = [
-      { key: "p", icon: "details", label: m.proc_title(), hint: last ? m.panel_process_hint() : m.panel_none_yet(), disabled: !last, onOpen: () => last && openProcess(last, "steps") },
+      { key: "p", icon: "steps", label: m.proc_title(), hint: last ? m.panel_process_hint() : m.panel_none_yet(), disabled: !last, onOpen: () => last && openProcess(last, "steps") },
       {
         key: "c",
         icon: "diff",

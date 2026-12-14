@@ -31,7 +31,7 @@ export function TabBar() {
           </span>
         )}
       </Tab>
-      <Tab to="/goals" icon="list" text={m.nav_goals()} label={m.nav_goals()} active={pathname.startsWith("/goals")} />
+      <Tab to="/goals" icon="target" text={m.nav_goals()} label={m.nav_goals()} active={pathname.startsWith("/goals")} />
       <Tab to="/automations" icon="clock" text={m.nav_automations()} label={m.nav_automations()} active={isAutomationsPath(pathname)} />
     </nav>
   );

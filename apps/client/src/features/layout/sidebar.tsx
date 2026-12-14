@@ -3,6 +3,7 @@ import { useBotActivity, useBots, useMatterList } from "@komo/api";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { Icon, type IconName } from "@/components/icon";
+import { Logo } from "@/components/logo";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { BotAvatar } from "@/features/bots/bot-avatar";
 import { NewBotDialog } from "@/features/bots/new-bot-dialog";
@@ -50,11 +51,7 @@ export function Sidebar({ full = false, onCollapse }: { full?: boolean; onCollap
   return (
     <nav aria-label={m.nav_label()} className={cn("flex min-h-0 flex-col bg-ground px-3 pt-3 pb-3", full && "flex-1 pt-[max(0.75rem,env(safe-area-inset-top))]")}>
       <div className="rail-logo flex h-9 items-center gap-2 px-2">
-        <svg viewBox="0 0 28 28" aria-hidden="true" className="size-6 shrink-0">
-          <circle cx="11" cy="12" r="8" className="fill-accent" />
-          <circle cx="20.5" cy="18.5" r="4.5" className="fill-accent" fillOpacity="0.55" />
-          <circle cx="20" cy="7" r="2.5" className="fill-accent" fillOpacity="0.3" />
-        </svg>
+        <Logo className="size-6" />
         <span className="text-section-title font-semibold tracking-tight">komo</span>
         {onCollapse && (
           <button type="button" aria-label={m.nav_sidebar_hide()} title={m.nav_sidebar_hide()} onClick={onCollapse} className={cn(toggle, "-mr-1 ml-auto")}>
@@ -137,7 +134,7 @@ function Destinations({ waiting, pathname }: { waiting: number; pathname: string
       <NavLink to="/activity" icon="inbox" label={m.nav_activity()} ariaLabel={waiting > 0 ? m.activity_waiting({ count: waiting }) : undefined} active={pathname.startsWith("/activity")}>
         {waiting > 0 && <span aria-hidden="true" className="ml-auto rounded-full bg-wait-dot px-1.5 text-small font-semibold text-white tabular-nums">{waiting}</span>}
       </NavLink>
-      <NavLink to="/goals" icon="list" label={m.nav_goals()} active={pathname.startsWith("/goals")}>
+      <NavLink to="/goals" icon="target" label={m.nav_goals()} active={pathname.startsWith("/goals")}>
         {tracked > 0 && <span className="ml-auto text-small tabular-nums">{tracked}</span>}
       </NavLink>
       <NavLink to="/automations" icon="clock" label={m.nav_automations()} active={isAutomationsPath(pathname)} />

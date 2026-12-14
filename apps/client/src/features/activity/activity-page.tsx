@@ -1,17 +1,19 @@
 import { fetchAutomationRuns, fetchBotActivity, keys, useAutomations, useBots, useMatterList, useMonitors, useSessions, useSuggestions } from "@komo/api";
-import type { AutomationSummary, BotRow, Matter, MonitorSummary, SessionSummary, TaskSummary } from "@komo/protocol";
+import type { AutomationSummary, BotRow, MonitorSummary, SessionSummary, TaskSummary } from "@komo/protocol";
 import { useQueries } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
-import { useState, type ReactNode } from "react";
+import { Link, useNavigate, useSearch } from "@tanstack/react-router";
+import { Fragment, useState, type ReactNode } from "react";
 import { Icon, type IconName } from "@/components/icon";
 import { BlockError, EmptyFrame, Page, SkeletonRows } from "@/components/page";
+import { Button } from "@/components/ui/button";
 import { SuggestionCard } from "@/features/bots/suggestion-card";
+import { GoalNewDialog } from "@/features/goals/goal-new";
 import { AskCard } from "@/features/goals/ask-card";
 import { displayLabel, displayTone, formatInstantDay, formatWhen, statusLabel, taskLabel } from "@/features/goals/model";
 import { Pill, SectionTitle } from "@/features/goals/parts";
 import { visibleWorkers } from "@/features/layout/sidebar";
 import { isLive } from "@/features/sessions/model";
-import { WorkerMark, workerPreview, workerTitle, workerTone } from "@/features/sessions/worker";
+import { WorkerMark, workerTitle, workerTone } from "@/features/sessions/worker";
 import { errorText } from "@/lib/errors";
 import { formatClock, formatDateTime, formatElapsed } from "@/lib/format";
 import { useNow } from "@/lib/hooks";
@@ -26,6 +28,9 @@ import { waitingFor } from "./waiting";
 type Tab = "tracked" | "done";
 type Worker = { bot: BotRow; task: TaskSummary };
 type Entry = { id: string; time: string; node: ReactNode };
+
+/** 「已完成」先列这么多条，其余点「更早的」展开。 */
+const DONE_PAGE = 20;
 
 /** 时间写人话；悬停看完整时刻。 */
 function When({ iso, className }: { iso?: string; className?: string }) {
@@ -59,9 +64,7 @@ function WorkerChild({ worker: { task, bot }, now }: { worker: Worker; now: numb
   const tone = workerTone(task.state, task.outcome);
   const running = tone === "running";
   const status = [taskLabel(task, tone === "waiting"), (task.ended_at || running) && formatElapsed(task.started_at, task.ended_at ? Date.parse(task.ended_at) : now), bot.name].filter(Boolean).join(" · ");
-  const title = workerTitle(task.title, task.handle);
-  const preview = workerPreview(task.last_message);
-  return <Child icon={<WorkerMark tone={tone} ring="shadow-[0_0_0_1.5px_var(--color-surface)]" />} title={preview && !running ? title : title} status={status} time={workerTime({ task })} to={{ session: task.session }} />;
+  return <Child icon={<WorkerMark tone={tone} ring="shadow-[0_0_0_1.5px_var(--color-surface)]" />} title={workerTitle(task.title, task.handle)} status={status} time={workerTime({ task })} to={{ session: task.session }} />;
 }
 
 function KidChild({ kid, now }: { kid: SessionSummary; now: number }) {
@@ -83,15 +86,17 @@ function WakeChild({ wake }: { wake: AutomationSummary }) {
 /** 事项一行：标题（正文 500）→ 完成标准 / 核对说明（小一档灰）→ 挂着的后台任务、监听、定时（缩进子行）。 */
 function MatterRow({ group, status, now, place }: { group: MatterGroup<Worker>; status?: Parameters<typeof displayTone>[0]; now: number; place: (s?: string) => string | undefined }) {
   const { matter } = group;
-  const closed = matter.state === "done" || matter.state === "dropped";
+  // 不在追踪：结了、搁置、不再追踪
+  const closed = matter.state !== "active" && matter.state !== "waiting";
   const note = closed ? checkNote(matter) : undefined;
-  const sub = note ? m.activity_checked({ text: note }) : matter.done_means ? m.activity_done_means({ text: matter.done_means }) : undefined;
+  const means = matter.done_means || matter.standard;
+  const sub = note ? m.activity_checked({ text: note }) : means ? m.activity_done_means({ text: means }) : undefined;
   const children = group.workers.length + group.kids.length + group.monitors.length + group.wakes.length;
   return (
     <li className="py-3">
       <Link to="/goals/$id" params={{ id: matter.id }} className="group/item -mx-2 flex min-h-10 min-w-0 flex-col gap-0.5 rounded-inner px-2 py-1.5 text-text no-underline transition-colors hover:bg-hover-on-white">
         <span className="flex min-w-0 items-center gap-2">
-          <Icon name={closed ? "check" : "target"} className="size-4 shrink-0 text-faint" />
+          <Icon name={matter.state === "done" ? "check" : "target"} className="size-4 shrink-0 text-faint" />
           <span className="min-w-0 truncate text-body font-medium" title={matter.title}>{matter.title}</span>
           {closed ? <Pill tone="off">{statusLabel(matter.state)}</Pill> : status && <Pill tone={displayTone(status)}>{displayLabel(status.display)}</Pill>}
           <When iso={closed ? (matter.closed_at ?? matter.updated_at) : group.time} className="ml-auto" />
@@ -125,7 +130,12 @@ function Section({ title, count, children, className }: { title: string; count?:
  * 做完的后台任务、结束的监听与重复定时的最近一次执行。「等待中」的条目与对话顶栏同一个筛选（`waitingFor`）。
  */
 export function ActivityPage() {
-  const [tab, setTab] = useState<Tab>("tracked");
+  const search = useSearch({ from: "/_app/activity/" });
+  const navigate = useNavigate();
+  const tab: Tab = search.tab === "done" ? "done" : "tracked";
+  const setTab = (next: Tab) => void navigate({ to: "/activity", search: next === "done" ? { tab: "done" } : {}, replace: true });
+  const [creating, setCreating] = useState(false);
+  const [showAll, setShowAll] = useState(false);
   const bots = useBots();
   const list = bots.data?.bots ?? [];
   const matters = useMatterList();
@@ -215,7 +225,15 @@ export function ActivityPage() {
   const empty = tab === "tracked" ? !trackedCount : !done.length;
 
   return (
-    <Page title={m.nav_activity()}>
+    <Page
+      title={m.nav_activity()}
+      actions={
+        <Button onClick={() => setCreating(true)}>
+          <Icon name="plus" className="size-4" />
+          {m.activity_new_item()}
+        </Button>
+      }
+    >
       <div className="max-w-190">
         <div role="tablist" aria-label={m.nav_activity()} className="flex gap-x-6 border-b border-rule">
           {(["tracked", "done"] as const).map((key) => (
@@ -262,21 +280,19 @@ export function ActivityPage() {
           </>
         ) : (
           done.length > 0 && (
-            <ul className="m-0 mt-3 list-none divide-y divide-rule p-0 [&>li]:py-1.5 [&>li:has(>a.group\/item)]:py-3">
-              {done.map(({ id, node }) => (id.startsWith("item-") ? <Wrap key={id}>{node}</Wrap> : <li key={id}>{node}</li>))}
+            <ul className="m-0 mt-3 list-none divide-y divide-rule p-0">
+              {(showAll ? done : done.slice(0, DONE_PAGE)).map(({ id, node }) => (id.startsWith("item-") ? <Fragment key={id}>{node}</Fragment> : <li key={id} className="py-1.5">{node}</li>))}
             </ul>
           )
         )}
-        {tab === "done" && !loading && (
-          <Link to="/goals" className="mt-6 inline-flex min-h-10 items-center gap-1 text-label text-muted no-underline hover:text-text">
-            {m.activity_all_items()}
-            <Icon name="right" className="size-3.5" />
-          </Link>
+        {tab === "done" && !showAll && done.length > DONE_PAGE && (
+          <button type="button" onClick={() => setShowAll(true)} className="-ml-2 mt-4 inline-flex min-h-10 cursor-pointer items-center gap-1 rounded-control px-2 text-label text-muted hover:bg-hover-on-white hover:text-text">
+            {m.activity_all_items({ count: done.length - DONE_PAGE })}
+            <Icon name="down" className="size-3.5" />
+          </button>
         )}
       </div>
+      <GoalNewDialog open={creating} onOpenChange={setCreating} />
     </Page>
   );
 }
-
-/** `MatterRow` 自己就是一个 `li`。 */
-const Wrap = ({ children }: { children: ReactNode }) => <>{children}</>;

@@ -282,48 +282,14 @@
   "goal_act_untrack": "不再追踪",
   "goal_activity": "活动",
   "goal_activity_empty": "还没有为它做过事。",
-  "goal_asking": "等你处理",
   "goal_chat": "对话",
   "goal_chat_bound_hint": "这个事项的结果和提问都发到这段支线",
   "goal_chat_draft": "关于「{title}」：",
   "goal_chat_talk": "和 Komo 聊这件事",
-  "goal_complete": "完成「{title}」",
   "goal_description": "说明",
   "goal_description_edit": "编辑说明",
   "goal_description_empty": "还没有说明。写几句：这件事是什么、到点要做什么。",
   "goal_description_hint": "留空就是清掉。",
-  "goal_draft": "我想跟进一件事，",
-  "goal_empty": "现在没有在追踪的事项。点「新建」，或者在对话里告诉 Komo。",
-  "goal_finding_asking": [
-    {
-      "declarations": [
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
-      "match": {
-        "countPlural=other": "{count} 件事项在等你回话。"
-      }
-    }
-  ],
-  "goal_finding_counts": [
-    {
-      "declarations": [
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
-      "match": {
-        "countPlural=other": "{count} 件事项在追踪。"
-      }
-    }
-  ],
-  "goal_finding_error": "事项没取到。",
-  "goal_finding_none": "现在没有在追踪的事项。",
   "goal_freq_custom": "自己写表达式",
   "goal_freq_custom_hint": "五字段 cron 表达式（分 时 日 月 周），例如 30 9 * * 1-5；只跑一次写 @at 2026-12-01 09:00。",
   "goal_freq_daily": "每天固定时间",
@@ -334,8 +300,6 @@
   "goal_freq_unit_hours": "小时",
   "goal_freq_unit_minutes": "分钟",
   "goal_gone": "这个事项不存在了。",
-  "goal_hide_rest": "收起不再追踪的",
-  "goal_list_error": "事项没取到：{message}。",
   "goal_load_error": "这个事项没取到：{message}。",
   "goal_monitor_ended": "已结束",
   "wait_timeout": "等待超时",
@@ -379,10 +343,6 @@
   "goal_schedule_title": "定时",
   "goal_schedule_when": "什么时候",
   "goal_schedule_zone": "时区",
-  "goal_show_rest": "显示不再追踪的",
-  "goal_start": "新建事项",
-  "goal_start_chat": "让 Komo 帮你定",
-  "goal_start_chat_hint": "去主对话，说说想做成什么",
   "goal_task_blocked": "被卡住了",
   "goal_task_done": "已完成",
   "goal_task_ended": "已结束",
@@ -390,8 +350,6 @@
   "goal_task_running": "正在做",
   "goal_task_waiting": "等你处理",
   "goal_tracking": "追踪中",
-  "goal_untracked": "不再追踪",
-  "goal_untracked_empty": "暂无已停止追踪的事项。",
   "language_en": "English",
   "language_label": "语言",
   "language_zh_cn": "中文",
@@ -403,7 +361,6 @@
   "matter_act_next_write": "写下一步",
   "matter_act_resume_wait": "等到了，继续",
   "matter_busy_edit": "正在改",
-  "matter_closed_on": "结案 {date}",
   "matter_closure_linked": [
     {
       "declarations": [
@@ -454,21 +411,6 @@
   "matter_field_next": "下一步",
   "matter_field_standard": "标准",
   "matter_field_waiting": "在等",
-  "matter_finding_late_many": "{count} 件超期了，最早的是「{title}」。",
-  "matter_finding_late_one": [
-    {
-      "declarations": [
-        "input days",
-        "local daysPlural = days: plural"
-      ],
-      "selectors": [
-        "daysPlural"
-      ],
-      "match": {
-        "daysPlural=other": "「{title}」超期 {days} 天。"
-      }
-    }
-  ],
   "matter_form_due": "截止日期",
   "matter_form_due_hint": "清空日期就是不再设截止。",
   "matter_form_next": "下一步",
@@ -495,8 +437,6 @@
   "matter_status_parked": "搁置",
   "matter_status_retired": "不再管",
   "matter_status_waiting": "在等",
-  "matter_sub_next": "下一步：{what}",
-  "matter_sub_waiting": "在等：{what}",
   "matter_submit_resume": "继续",
   "matter_submit_wait": "转为在等",
   "matter_unlink": "解除关联",
@@ -1018,7 +958,6 @@
   "goal_note_author_task": "后台任务 #{handle}",
   "goal_note_answer_of": "答 #{id}",
   "goal_note_open_session": "打开那段会话",
-  "goal_ask_section": "等你处理",
   "goal_ask_recommended": "推荐",
   "goal_ask_other": "或者另写一个答复……",
   "goal_ask_send": "答复",
@@ -1393,5 +1332,6 @@
   "activity_done_empty": "还没有做完的事。",
   "activity_section_items": "进行中的事项",
   "activity_section_loose": "没挂事项的",
-  "activity_all_items": "更早的事项"
+  "activity_all_items": "更早的 {count} 条",
+  "activity_new_item": "新建事项"
 }

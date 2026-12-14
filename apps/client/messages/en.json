@@ -282,50 +282,14 @@
   "goal_act_untrack": "Stop tracking",
   "goal_activity": "Activity",
   "goal_activity_empty": "Nothing has been done for it yet.",
-  "goal_asking": "Needs you",
   "goal_chat": "Chat",
   "goal_chat_bound_hint": "Results and questions for this item go to this chat",
   "goal_chat_draft": "About “{title}”: ",
   "goal_chat_talk": "Talk to Komo about this",
-  "goal_complete": "Complete “{title}”",
   "goal_description": "Description",
   "goal_description_edit": "Edit description",
   "goal_description_empty": "No description yet. Say what this is and what to do when it's time.",
   "goal_description_hint": "Leave it empty to clear it.",
-  "goal_draft": "I want to track an item, ",
-  "goal_empty": "No items are being tracked. Click New, or tell Komo in a chat.",
-  "goal_finding_asking": [
-    {
-      "declarations": [
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
-      "match": {
-        "countPlural=one": "{count} item is waiting for your reply.",
-        "countPlural=other": "{count} items are waiting for your reply."
-      }
-    }
-  ],
-  "goal_finding_counts": [
-    {
-      "declarations": [
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
-      "match": {
-        "countPlural=one": "{count} item is being tracked.",
-        "countPlural=other": "{count} items are being tracked."
-      }
-    }
-  ],
-  "goal_finding_error": "Couldn't load items.",
-  "goal_finding_none": "No items are being tracked.",
   "goal_freq_custom": "Write an expression",
   "goal_freq_custom_hint": "A five-field cron expression (minute hour day month weekday), e.g. 30 9 * * 1-5; for a single run write @at 2026-12-01 09:00.",
   "goal_freq_daily": "Every day at a set time",
@@ -336,8 +300,6 @@
   "goal_freq_unit_hours": "hours",
   "goal_freq_unit_minutes": "minutes",
   "goal_gone": "This item no longer exists.",
-  "goal_hide_rest": "Hide items no longer tracked",
-  "goal_list_error": "Couldn't load items: {message}.",
   "goal_load_error": "Couldn't load this item: {message}.",
   "goal_monitor_ended": "Ended",
   "wait_timeout": "Timed out",
@@ -381,10 +343,6 @@
   "goal_schedule_title": "Schedule",
   "goal_schedule_when": "When",
   "goal_schedule_zone": "Time zone",
-  "goal_show_rest": "Show items no longer tracked",
-  "goal_start": "New item",
-  "goal_start_chat": "Let Komo help you set one",
-  "goal_start_chat_hint": "Go to the main chat and say what you want to get done",
   "goal_task_blocked": "Blocked",
   "goal_task_done": "Completed",
   "goal_task_ended": "Ended",
@@ -392,8 +350,6 @@
   "goal_task_running": "In progress",
   "goal_task_waiting": "Needs you",
   "goal_tracking": "Tracking",
-  "goal_untracked": "No longer tracked",
-  "goal_untracked_empty": "No inactive items.",
   "language_en": "English",
   "language_label": "Language",
   "language_zh_cn": "中文",
@@ -405,7 +361,6 @@
   "matter_act_next_write": "Write next step",
   "matter_act_resume_wait": "Got it, continue",
   "matter_busy_edit": "Saving…",
-  "matter_closed_on": "Closed {date}",
   "matter_closure_linked": [
     {
       "declarations": [
@@ -459,22 +414,6 @@
   "matter_field_next": "Next step",
   "matter_field_standard": "Standard",
   "matter_field_waiting": "Waiting for",
-  "matter_finding_late_many": "{count} are overdue; the earliest is “{title}”.",
-  "matter_finding_late_one": [
-    {
-      "declarations": [
-        "input days",
-        "local daysPlural = days: plural"
-      ],
-      "selectors": [
-        "daysPlural"
-      ],
-      "match": {
-        "daysPlural=one": "“{title}” is {days} day overdue.",
-        "daysPlural=other": "“{title}” is {days} days overdue."
-      }
-    }
-  ],
   "matter_form_due": "Due date",
   "matter_form_due_hint": "Clear the date to remove the deadline.",
   "matter_form_next": "Next step",
@@ -501,8 +440,6 @@
   "matter_status_parked": "Parked",
   "matter_status_retired": "Retired",
   "matter_status_waiting": "Waiting",
-  "matter_sub_next": "Next: {what}",
-  "matter_sub_waiting": "Waiting: {what}",
   "matter_submit_resume": "Resume",
   "matter_submit_wait": "Mark as waiting",
   "matter_unlink": "Unlink",
@@ -1024,7 +961,6 @@
   "goal_note_author_task": "Background task #{handle}",
   "goal_note_answer_of": "answers #{id}",
   "goal_note_open_session": "Open the session",
-  "goal_ask_section": "Needs you",
   "goal_ask_recommended": "Recommended",
   "goal_ask_other": "Or write your own answer…",
   "goal_ask_send": "Answer",
@@ -1399,5 +1335,6 @@
   "activity_done_empty": "Nothing finished yet.",
   "activity_section_items": "Items in progress",
   "activity_section_loose": "Not linked to an item",
-  "activity_all_items": "Earlier items"
+  "activity_all_items": "{count} earlier",
+  "activity_new_item": "New item"
 }

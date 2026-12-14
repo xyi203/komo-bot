@@ -1,5 +1,5 @@
 import { actMatter, addMatterNote, assignMatter, isApiError, keys, stopMonitor, useBots, useInterventions, useMatter, uuid } from "@komo/api";
-import type { Matter, MatterActionRequest, MatterActivity, MatterDetail, MatterNote, MatterTrigger, MonitorSummary } from "@komo/protocol";
+import type { Matter, MatterActionRequest, MatterActivity, MatterDetail, MatterTrigger, MonitorSummary } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useState, type FormEvent, type ReactNode } from "react";
@@ -16,9 +16,11 @@ import { formatElapsed, formatRelative } from "@/lib/format";
 import { showToast } from "@/lib/toast";
 import { m } from "@/paraglide/messages.js";
 import { AskCard } from "./ask-card";
-import { displayLabel, displayTone, dueOf, formatInstantDay, formatWhen, isClosed, isOngoing, isTracked, noteAuthor, noteKindLabel, serverText, statusLabel, taskLabel } from "./model";
+import { displayLabel, displayTone, dueOf, formatInstantDay, isClosed, isOngoing, isTracked, serverText, statusLabel } from "./model";
 import { ArrowLink, FormError, Hint, Input, ItemBody, itemClass, Kv, Label, linkClass, listClass, Notice, Pill, Section, Textarea, TextButton } from "./parts";
+import { GoalChips, GoalTimeline, useBotIndex } from "./goal-timeline";
 import { ScheduleRow } from "./schedule";
+import { BackLink, Chip } from "./timeline-ui";
 import { matchesMonitor } from "./waits";
 
 // 每个状态能做什么（docs/goals.md §4 的表；「不再追踪」对有终点的目标是搁置 `park`，对没有终点的是 `retire`，docs/redesign.md §1.4）。
@@ -64,21 +66,14 @@ interface Receipt {
   stillLinked: number;
 }
 
-const Back = () => (
-  <Link to="/activity" className="-ml-1.5 inline-flex h-7 items-center gap-1 rounded-control px-1.5 narrow:h-11 text-label text-muted no-underline hover:bg-hover-on-white hover:text-text">
-    <Icon name="left" className="size-3.5" />
-    {m.nav_activity()}
-  </Link>
-);
-
 /** 目标详情页（docs/web.md §12）：`/goals/$id`。 */
 export function GoalDetailPage({ id }: { id: string }) {
   const query = useMatter(id);
   const gone = query.isError && isApiError(query.error) && query.error.code === "not_found";
   return (
     <Page title={query.data?.matter.title || m.nav_goals()} bare>
-      <article className="max-w-160">
-        <Back />
+      <article className="max-w-190">
+        <BackLink tab={query.data && isClosed(query.data.matter) ? "done" : undefined} />
         {query.data ? (
           <GoalDetail key={query.data.matter.id} detail={query.data} />
         ) : gone ? (
@@ -114,7 +109,6 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
   const triggers = matter.triggers ?? [];
   const monitors = overview?.monitors ?? [];
   const activity = overview?.activity ?? [];
-  const notes = overview?.notes ?? [];
   const latest = activity.filter(({ task }) => task.source === "dispatched")
     .sort((a, b) => Date.parse(b.task.ended_at ?? b.task.started_at) - Date.parse(a.task.ended_at ?? a.task.started_at))[0]?.task;
   const waitingForOwner = activity.some((row) => row.waiting);
@@ -218,16 +212,54 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
         ],
       ];
 
+  const botOf = useBotIndex();
+  const owner = botOf(overview?.bot);
+  const meta = [
+    matter.number ? m.detail_item_number({ n: matter.number }) : undefined,
+    owner?.name,
+    chat?.title,
+    m.detail_created_at({ when: formatInstantDay(matter.created_at) }),
+  ].filter(Boolean).join(" · ");
+
   return (
     <>
-      <h1 className="mt-3 text-page-title font-semibold tracking-tight [overflow-wrap:anywhere]">{matter.title}</h1>
-      <p className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-label text-muted">
+      <h1 className="mt-3 text-page-title font-semibold tracking-tight [overflow-wrap:anywhere]">
+        {matter.number ? <span className="mr-2 font-normal text-faint tabular-nums">#{matter.number}</span> : null}
+        {matter.title}
+      </h1>
+      <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-label text-muted">
         <Pill tone={display === "needs_you" ? "wait" : status ? displayTone(status) : matter.state === "waiting" ? "wait" : tracked ? undefined : "off"}>
-          {m.activity_item_status({ status: display ? displayLabel(display) : tracked ? m.goal_tracking() : statusLabel(matter.state) })}
+          {display ? displayLabel(display) : tracked ? m.goal_tracking() : statusLabel(matter.state)}
         </Pill>
         {status?.no_wake && <Pill tone="bad">{m.goal_no_wake()}</Pill>}
-        {ongoing && m.goal_ongoing()}
-      </p>
+        <NativeSelect
+          aria-label={m.detail_status_change()}
+          value=""
+          disabled={busy !== null}
+          onChange={(event) => {
+            const action = actions.find((a) => a.verb === event.target.value);
+            if (!action) return;
+            if (action.form) return void (setForm(action.verb), setFail(""));
+            void run(action.verb);
+          }}
+          className="w-auto min-w-0"
+        >
+          <option value="">{m.detail_status_change()}</option>
+          {actions.map((a) => (
+            <option key={a.verb} value={a.verb}>{a.label}</option>
+          ))}
+        </NativeSelect>
+        <span>{meta}{ongoing ? " · " + m.goal_ongoing() : ""}</span>
+      </div>
+
+      <div className="mt-4 flex flex-wrap gap-2">
+        {chat ? (
+          <Chip icon="chat" to={{ session: chat.session }} title={m.goal_chat_bound_hint()}>{m.detail_open_session()}</Chip>
+        ) : (
+          !closed && <button type="button" onClick={openChat} className="inline-flex min-h-8 items-center gap-1.5 rounded-control border border-border bg-surface px-2.5 text-label text-text hover:bg-hover-on-white"><Icon name="chat" className="size-3.5 text-muted" />{m.goal_chat_talk()}</button>
+        )}
+        <GoalChips detail={detail} />
+      </div>
 
       {needsOwner && (
         <section aria-label={m.activity_attention()} className="mt-4 grid gap-3">
@@ -235,6 +267,10 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
           {waitingForOwner && <PendingIssues activity={activity} />}
         </section>
       )}
+
+      {fail && <FormError>{fail}</FormError>}
+      {receipt && <ReceiptView receipt={receipt} />}
+      {form && <ActionForm key={form} verb={form} matter={matter} busy={busy !== null} onSubmit={submit} onCancel={() => (setForm(null), setFail(""))} />}
 
       {editingDescription ? (
         <DescriptionForm
@@ -258,72 +294,26 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
       {review && latest ? (
         <Notice>
           <p>{m.activity_review()}</p>
-          <Link to="/sessions/$sessionId" params={{ sessionId: latest.session }} className={linkClass}>{m.activity_review_link()}</Link>
+          <Link to="/activity/worker/$session" params={{ session: latest.session }} className={linkClass}>{m.activity_review_link()}</Link>
         </Notice>
       ) : status?.no_wake && (
         <Notice>
           <p>{m.goal_no_wake_hint()}</p>
         </Notice>
       )}
-      {fail && <FormError>{fail}</FormError>}
-      {receipt && <ReceiptView receipt={receipt} />}
 
-      <div className="mt-5 flex flex-wrap gap-2">
-        {actions
-          .filter((a) => !a.text)
-          .map((a) => (
-            <Button
-              key={a.verb}
-              variant={a.primary ? "primary" : "default"}
-              disabled={busy !== null}
-              onClick={() => (a.form ? (setForm(form === a.verb ? null : a.verb), setFail("")) : void run(a.verb))}
-            >
-              {a.label}
-            </Button>
-          ))}
-        {!closed && (
-          <Button disabled={busy !== null} onClick={openChat}>
-            {m.goal_chat_talk()}
-          </Button>
-        )}
+      <GoalTimeline detail={detail} />
+      <div className="mt-4">
+        <NoteForm matter={matter.id} />
       </div>
-      {actions.some((a) => a.text) && (
-        <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1">
-          {actions
-            .filter((a) => a.text)
-            .map((a) => (
-              <TextButton
-                key={a.verb}
-                tone={a.verb === "drop" ? "danger" : "quiet"}
-                disabled={busy !== null}
-                onClick={() => (a.form ? (setForm(form === a.verb ? null : a.verb), setFail("")) : void run(a.verb))}
-              >
-                {a.label}
-              </TextButton>
-            ))}
+
+      <Section title={m.detail_more()}>
+        {!closed && <AssigneeMenu matter={matter} />}
+        <div className="mt-3">
+          <ScheduleRow matter={matter} schedule={schedule} />
         </div>
-      )}
-      {form && <ActionForm key={form} verb={form} matter={matter} busy={busy !== null} onSubmit={submit} onCancel={() => (setForm(null), setFail(""))} />}
-
-      {!closed && <AssigneeMenu matter={matter} />}
-
-      {chat && (
-        <Section title={m.goal_chat()}>
-          <div className={listClass}>
-            <Link to="/sessions/$sessionId" params={{ sessionId: chat.session }} className={itemClass}>
-              <ItemBody icon={<Icon name="chat" />} title={chat.title || m.session_untitled()} end={<Icon name="right" className="size-3.5" />} desc={m.goal_chat_bound_hint()} />
-            </Link>
-          </div>
-        </Section>
-      )}
-
-      <Section title={m.goal_schedule()}>
-        <ScheduleRow matter={matter} schedule={schedule} />
-      </Section>
-
-      {triggers.length > 0 && (
-        <Section title={m.goal_wakes()} count={triggers.length}>
-          <div className={listClass}>
+        {triggers.length > 0 && (
+          <div className={listClass + " mt-3"}>
             {triggers.map((trigger) => (
               <WaitRow
                 key={JSON.stringify(trigger)}
@@ -335,42 +325,15 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
               />
             ))}
           </div>
-        </Section>
-      )}
-
-      <Section title={m.goal_notes()} count={notes.length || undefined}>
-        {notes.length ? (
-          <ol className="m-0 list-none p-0">
-            {notes.map((note) => (
-              <NoteRow key={note.id} note={note} />
-            ))}
-          </ol>
-        ) : (
-          <Hint>{m.goal_notes_empty()}</Hint>
         )}
-        <NoteForm matter={matter.id} />
+        <Kv
+          rows={[
+            [m.matter_kv_created(), <span className="tabular-nums">{formatInstantDay(matter.created_at)}</span>],
+            [m.matter_kv_updated(), <span className="tabular-nums">{formatRelative(matter.updated_at)}</span>],
+            matter.closed_at ? [m.matter_kv_closed(), <span className="tabular-nums">{formatInstantDay(matter.closed_at)}</span>] : null,
+          ]}
+        />
       </Section>
-
-      <Section title={m.goal_activity()} count={activity.length || undefined}>
-        {activity.length ? (
-          <div className={listClass}>
-            {activity.map((item) => (
-              <ActivityRow key={item.task.session} item={item} />
-            ))}
-          </div>
-        ) : (
-          <Hint>{m.goal_activity_empty()}</Hint>
-        )}
-      </Section>
-
-      <Kv
-        className="mt-9"
-        rows={[
-          [m.matter_kv_created(), <span className="tabular-nums">{formatInstantDay(matter.created_at)}</span>],
-          [m.matter_kv_updated(), <span className="tabular-nums">{formatRelative(matter.updated_at)}</span>],
-          matter.closed_at ? [m.matter_kv_closed(), <span className="tabular-nums">{formatInstantDay(matter.closed_at)}</span>] : null,
-        ]}
-      />
     </>
   );
 }
@@ -590,37 +553,6 @@ function WaitRow({ trigger, monitor, busy, onStop, onUnlink }: {
   );
 }
 
-/** 活动里一件事的标记：在跑橙点、在等你琥珀圈、卡住 / 没做完红点、做完一个勾、其余灰点。 */
-function ActivityMark({ item }: { item: MatterActivity }) {
-  const { task, waiting } = item;
-  if (waiting) return <span aria-hidden="true" className="size-2.5 rounded-full border-[1.5px] border-wait-dot" />;
-  if (task.state === "running") return <span aria-hidden="true" className="size-2.5 animate-breathe rounded-full bg-accent" />;
-  if (task.outcome === "blocked" || task.outcome === "not_completed") return <span aria-hidden="true" className="size-2.5 rounded-full bg-negative" />;
-  if (task.outcome === "done") return <Icon name="check" className="size-4" />;
-  return <span aria-hidden="true" className="size-2 rounded-full bg-control" />;
-}
-
-/** 活动的一行：点进对应会话看过程；在等你的去问话所在的那段对话。 */
-function ActivityRow({ item }: { item: MatterActivity }) {
-  const { task, waiting } = item;
-  const target = waiting?.chat ?? task.session;
-  return (
-    <Link to="/sessions/$sessionId" params={{ sessionId: target }} className={itemClass}>
-      <ItemBody
-        icon={<ActivityMark item={item} />}
-        title={
-          <>
-            {task.title || m.session_untitled()}
-            {waiting && <Pill tone="wait">{m.goal_task_waiting()}</Pill>}
-          </>
-        }
-        end={<span className="tabular-nums">{formatWhen(task.started_at)}</span>}
-        desc={task.source === "dispatched" ? m.activity_task_status({ status: taskLabel(task, waiting !== undefined) }) : taskLabel(task, waiting !== undefined)}
-      />
-    </Link>
-  );
-}
-
 function wakeText(trigger: MatterTrigger): string {
   switch (trigger.kind) {
     case "wake":
@@ -632,33 +564,6 @@ function wakeText(trigger: MatterTrigger): string {
     case "monitor":
       return m.goal_wake_monitor({ id: trigger.monitor });
   }
-}
-
-/** 评论日志的一条：备注、提问、答复、worker 交回四种样式；提问已答的变淡，交回的链到 worker 会话。 */
-function NoteRow({ note }: { note: MatterNote }) {
-  const tone =
-    note.kind === "question" ? "border-wait-dot bg-raised" : note.kind === "report" ? "border-control bg-raised" : note.kind === "answer" ? "border-accent" : "border-rule";
-  return (
-    <li className={`mt-2 border-l-2 py-1 pl-3 ${tone}`}>
-      <p className="m-0 flex flex-wrap items-baseline gap-x-2 text-small text-muted">
-        <span className="font-medium text-text">{noteKindLabel(note)}</span>
-        <span>{noteAuthor(note)}</span>
-        <span className="tabular-nums">{formatWhen(note.created_at)}</span>
-        {note.answer_of && <span>{m.goal_note_answer_of({ id: note.answer_of })}</span>}
-        {note.kind === "report" && note.session && (
-          <Link to="/sessions/$sessionId" params={{ sessionId: note.session }} className={linkClass}>
-            <ArrowLink>{m.goal_note_open_session()}</ArrowLink>
-          </Link>
-        )}
-      </p>
-      <p className="m-0 mt-0.5 text-read leading-6 whitespace-pre-wrap [overflow-wrap:anywhere]">{note.body}</p>
-      {note.kind === "question" && (note.options?.length ?? 0) > 0 && (
-        <p className="m-0 mt-0.5 text-small text-muted">
-          {note.options?.map((option) => (note.recommend === option ? `${option} · ${m.goal_ask_recommended()}` : option)).join(" / ")}
-        </p>
-      )}
-    </li>
-  );
 }
 
 /** 操作者加评论的输入框。 */

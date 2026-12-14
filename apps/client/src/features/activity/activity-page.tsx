@@ -108,7 +108,7 @@ function MatterRow({ group, status, now, place }: { group: MatterGroup<Worker>; 
         <MatterMark state={matter.state} />
         <Num n={matter.number} />
         <span className="min-w-0 flex-1 truncate" title={[matter.title, sub].filter(Boolean).join("\n")}>{matter.title}</span>
-        {!closed && status && status.display !== "active" && <Pill tone={displayTone(status)}>{displayLabel(status.display)}</Pill>}
+        {!closed && status && status.display !== "in_progress" && <Pill tone={displayTone(status)}>{displayLabel(status.display)}</Pill>}
         {count > 0 && (
           <span title={m.activity_row_attached({ count })} className="inline-flex shrink-0 items-center gap-1 text-small text-muted tabular-nums">
             {live ? <span aria-hidden="true" className="size-1.5 rounded-full bg-accent" /> : <Icon name="worker" className="size-3.5 text-faint" />}

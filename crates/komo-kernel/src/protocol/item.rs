@@ -388,6 +388,20 @@ pub struct ItemOverview {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts", ts(as = "Option<Vec<ItemNote>>"))]
     pub notes: Vec<ItemNote>,
+    /// 事项历史：建出、换状态，按先后（`ItemRepo::events`；加历史之前的存量由建出 / 结案时刻补，`derived`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<crate::types::item::ItemEvent>>"))]
+    pub events: Vec<crate::types::item::ItemEvent>,
+    /// 这件事归哪个 bot（bot id）：有负责人的是负责人，否则看绑的支线、再看最早一条证据所在会话，都没有就是默认 bot。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<String>,
+    /// 评论、历史里出现的会话各归哪个 bot（会话 id → bot id）：评论作者 `agent:<会话>`、report 的 worker 会话。
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[cfg_attr(
+        feature = "ts",
+        ts(as = "Option<std::collections::BTreeMap<String, String>>")
+    )]
+    pub bots: std::collections::BTreeMap<String, String>,
 }
 
 /// 详情里带的评论条数上限。

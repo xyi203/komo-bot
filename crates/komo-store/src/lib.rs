@@ -30,7 +30,7 @@ pub use repos::automation::{
     rewrite_bot_ids_in_aux_db,
 };
 pub use repos::bot_document::TursoBotDocRepo;
-pub use repos::item::TursoItemRepo;
+pub use repos::item::{TursoItemRepo, backfill_numbers};
 #[cfg(any(test, feature = "test-support"))]
 pub use repos::legacy_memory::seed_legacy_memory;
 pub use repos::legacy_memory::{LegacyMemory, list_legacy_memories};

@@ -123,6 +123,14 @@ impl ItemManager {
         Ok(self.repo.chat(id).await?)
     }
 
+    /// 事项的历史（建出、换状态），按先后；加历史之前的存量没有。
+    pub async fn events(
+        &self,
+        id: &ItemId,
+    ) -> Result<Vec<komo_kernel::types::item::ItemEvent>, ItemFailure> {
+        Ok(self.repo.events(id).await?)
+    }
+
     /// 全部绑定：`(事项 id, 会话 id)`。
     pub async fn chats(&self) -> Result<Vec<(ItemId, String)>, ItemFailure> {
         Ok(self.repo.chats().await?)

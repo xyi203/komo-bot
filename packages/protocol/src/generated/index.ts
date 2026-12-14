@@ -107,6 +107,8 @@ export type { MatterChat } from "./MatterChat";
 export type { MatterChatResponse } from "./MatterChatResponse";
 export type { MatterDetail } from "./MatterDetail";
 export type { MatterDisplay } from "./MatterDisplay";
+export type { MatterEvent } from "./MatterEvent";
+export type { MatterEventKind } from "./MatterEventKind";
 export type { MatterId } from "./MatterId";
 export type { MatterKind } from "./MatterKind";
 export type { MatterListResponse } from "./MatterListResponse";

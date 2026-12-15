@@ -21,6 +21,7 @@ export {
   useModels,
   useRunDiff,
   useSessionChanges,
+  useSessionModel,
   useSessionEvents,
   useSessionSearch,
   useSessions,

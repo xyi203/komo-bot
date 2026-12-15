@@ -361,7 +361,7 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
             sessionId={sessionId}
             main={main}
             context={context}
-            model={<ModelChip main={main} bot={panelBot} />}
+            model={<ModelChip sessionId={sessionId} busy={busy} />}
             disabled={!ready}
             archived={archived}
             busy={busy}

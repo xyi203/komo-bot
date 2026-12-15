@@ -121,6 +121,8 @@ TUI 与聊天渠道之外的第三个入口，给电脑上的长会话用，之�
 
 ## 5. 输入框
 
+> **2026-12-15 起（工具行与模型选择）**：工具行左边只有「+」，右边一组依次是模型胶囊、上下文圆环、发送 / 停止（卡片态在第二行，胶囊态与文字同一行）。模型胶囊（`features/session/model-chip.tsx`）写「模型图标 + 模型名 + 思考档位（灰一点）+ ▾」，主对话、支线、worker 一样；窄屏 ≤ 380 省掉档位、名字截断，胶囊与 ▾ 一直在。点它**原地**选这个会话的模型与思考档位：桌面是向上展开的下拉，窄屏 ≤ 600 是底部弹层；下面一行小字写「只改这个对话，下一轮起生效」（有一轮在跑时写「正在跑的这一轮仍用原来的模型，下一轮起换」），会话选过时多一项「恢复 bot 默认」，最底是次要入口「改 bot 默认模型…」（打开 bot 面板的设置）。选择存在会话上：`GET / PUT /v1/sessions/{id}/model`（`SessionModel { model, effort?, custom, pending }`；`SetSessionModelRequest { model?, effort? }`，空串 = 回到 bot 的设置；换模型时 effort 一并回默认），Gateway 写进当前分支的 `komo.agent`，在跑的 Run 经 `komo.agent.before` 接着用换之前的；worker（任务会话）里选的盖过派它时指定的模型。发送不再按条消息带 model / effort，`features/composer/model-choice.ts` 已删。上下文圆环桌面也只留环（原来旁边写全的「上下文 8.1%（80.5k / 1.0M）」挪进悬停 title 与点开的小菜单），与窄屏一致。
+
 > **2026-12-10 起**：加号只管添加附件；模型与推理强度挪到对话顶栏的模型胶囊（`features/session/model-chip.tsx`，选择存在 `features/composer/model-choice.ts`，支线对话发送时带上）；上下文占用从顶栏挪到输入框下方一行脚，到 80% 变提醒色。下面是之前的记录。
 
 > 新版：`features/composer/`（`composer.tsx` 输入框与加号菜单、上下文环，`use-send.ts` 发送 / 重试 / 停止，`use-attachments.ts` 附件，`context-usage.ts` 上下文占用）；消息里的附件在 `features/conversation/attachments.tsx`。

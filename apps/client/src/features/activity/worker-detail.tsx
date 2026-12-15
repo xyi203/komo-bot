@@ -8,6 +8,7 @@ import { errorText } from "@/lib/errors";
 import { formatElapsed } from "@/lib/format";
 import { useNow } from "@/lib/hooks";
 import { m } from "@/paraglide/messages.js";
+import { isSilentReply } from "@/lib/silent-reply";
 
 /**
  * worker 详情（docs/web.md「/activity/worker/$session」）：直接走 `GET /v1/workers/{id}`，
@@ -61,7 +62,7 @@ export function WorkerDetailPage({ session }: { session: string }) {
           {task.ended_at && (
             <Card bot={bot} name={bot.name} at={task.ended_at}>
               <p className="m-0 text-muted">{m.worker_detail_finished()}<span className="text-text"> {task.title}</span>{task.rounds ? " · " + m.worker_detail_rounds({ count: task.rounds }) : ""}</p>
-              {task.last_message && <Markdown text={task.last_message} className="mt-2" />}
+              {task.last_message && (isSilentReply(task.last_message) ? <p className="mt-2 text-small text-faint">{m.reply_silent()}</p> : <Markdown text={task.last_message} className="mt-2" />)}
             </Card>
           )}
         </Rail>

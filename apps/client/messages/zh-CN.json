@@ -814,6 +814,7 @@
   "trace_waiting_model": "等模型回话",
   "trace_where_start": "会话开始",
   "trace_where_step": "第 {n} 轮 · 第 {step} 步",
+  "reply_silent": "已看过，无需转告",
   "turn_cancelled_note": "任务已停止",
   "turn_failed_note": "本轮运行失败：{reason}",
   "turn_no_reason": "没有给出原因",

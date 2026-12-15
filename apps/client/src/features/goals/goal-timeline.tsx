@@ -5,6 +5,7 @@ import { Icon } from "@/components/icon";
 import { Markdown } from "@/components/markdown";
 import { WorkerMark, workerTone } from "@/features/sessions/worker";
 import { m } from "@/paraglide/messages.js";
+import { isSilentReply } from "@/lib/silent-reply";
 import { noteAuthor, noteKindLabel, statusLabel, taskLabel } from "./model";
 import { buildTimeline, noteBot, splitReport } from "./timeline";
 import { Card, Chip, Line, Rail } from "./timeline-ui";
@@ -100,7 +101,7 @@ export function GoalTimeline({ detail }: { detail: MatterDetail }) {
                   {m.worker_detail_finished()} <Link to="/activity/worker/$session" params={{ session: task.session }} className={workerLink}>{title}</Link>
                   <span className="inline-flex items-center gap-1 text-small"><WorkerMark tone={tone} ring="" />{taskLabel(task, false)}</span>
                 </p>
-                {task.last_message && <Markdown text={task.last_message} className="mt-2" />}
+                {task.last_message && (isSilentReply(task.last_message) ? <p className="mt-2 text-small text-faint">{m.reply_silent()}</p> : <Markdown text={task.last_message} className="mt-2" />)}
               </Card>
             );
           }

@@ -16,6 +16,7 @@ import { openSettings, useSettingsState } from "@/features/settings/store";
 import { formatChatTime } from "@/lib/format";
 import { readStored, writeStored } from "@/lib/storage";
 import { cn } from "@/lib/utils";
+import { isSilentReply } from "@/lib/silent-reply";
 import { m } from "@/paraglide/messages.js";
 import { ArchivedChats, NewChatRow, ownedBy, SideChatRows, useNewChat, useSideChats } from "./bot-chat-list";
 import { botKeyOf, isAutomationsPath } from "./paths";
@@ -171,7 +172,7 @@ function BotItem({ bot, pathname }: { bot: BotRow; pathname: string }) {
           </span>
           <span className="truncate text-body font-medium">{bot.name}</span>
           <span className="text-small text-faint tabular-nums">{bot.last_message ? formatChatTime(bot.last_message_at) : ""}</span>
-          <span className="col-span-2 truncate text-small text-faint">{bot.last_message || statusLabel(bot.status)}</span>
+          <span className="col-span-2 truncate text-small text-faint">{isSilentReply(bot.last_message) ? m.reply_silent() : bot.last_message || statusLabel(bot.status)}</span>
         </Link>
         <IconButton
           name="plus"
@@ -232,7 +233,7 @@ function BotChats({ bot, pathname, flat }: { bot: BotRow; pathname: string; flat
           </span>
           <span className="truncate text-body font-medium">{bot.name}</span>
           <span className="text-small text-faint tabular-nums">{bot.last_message ? formatChatTime(bot.last_message_at) : ""}</span>
-          <span className="col-span-2 truncate text-small text-faint">{bot.last_message || statusLabel(bot.status)}</span>
+          <span className="col-span-2 truncate text-small text-faint">{isSilentReply(bot.last_message) ? m.reply_silent() : bot.last_message || statusLabel(bot.status)}</span>
         </Link>
       ) : (
         <Link to="/bots/$id" params={{ id: bot.id }} aria-current={mainCurrent ? "page" : undefined} className={cn(chatRow, mainCurrent && "bg-active text-text")}>

@@ -18,6 +18,7 @@ import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { byTimeDesc, checkNote, workerTime } from "./board";
 import { IssueCard } from "./issue-actions";
+import { extraDetail } from "./monitor";
 import { monitorStatusText } from "./monitor-detail";
 import { shortAgo } from "./time";
 
@@ -76,7 +77,7 @@ function MonitorChild({ item: { monitor, place }, now }: { item: ActivityMonitor
   const status = monitorStatusText(monitor, now);
   return (
     <Child icon={<Glyph name="loop" />} title={monitor.title || monitor.command} place={place ? m.activity_in_chat({ title: place }) : undefined} status={status}
-      statusTitle={[status, monitor.detail].filter(Boolean).join("\n")} time={ended ? (monitor.ended_at ?? monitor.started_at) : monitor.started_at} num={monitor.handle} to={{ monitor: monitor.handle.replace(/^#/, "") }} />
+      statusTitle={[status, extraDetail(status, monitor.detail)].filter(Boolean).join("\n")} time={ended ? (monitor.ended_at ?? monitor.started_at) : monitor.started_at} num={monitor.handle} to={{ monitor: monitor.handle.replace(/^#/, "") }} />
   );
 }
 

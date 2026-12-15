@@ -1,7 +1,8 @@
 import { Fragment, memo, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
+import { parseMarkdown, type Block } from "./markdown-parse";
 
-// 回复正文：代码块、标题、列表、表格、行内代码、粗体、链接，够看就行（与原型同一份规则）。
+// 回复正文：代码块、标题、列表（可嵌套）、表格、行内代码、粗体、链接，够看就行（与原型同一份规则）。块级解析在 markdown-parse.ts。
 // 解析成 React 节点，不拼 HTML 字符串，所以不需要转义，也没有 dangerouslySetInnerHTML。
 
 // 行内：代码 > 粗体 > 链接 > 裸链接，粗体与链接文字里可以再套行内代码等（原型是按顺序整串替换，嵌套自然成立）。
@@ -57,51 +58,6 @@ function inline(text: string): ReactNode[] {
   return out;
 }
 
-type Block =
-  | { kind: "code"; text: string }
-  | { kind: "table"; head: string[]; rows: string[][] }
-  | { kind: "list"; ordered: boolean; items: string[] }
-  | { kind: "heading"; text: string }
-  | { kind: "paragraph"; lines: string[] };
-
-const LIST_ITEM = /^\s*([-*]|\d+\.)\s+/;
-
-export function parseMarkdown(source: string): Block[] {
-  const blocks: Block[] = [];
-  const lines = source.replace(/\r/g, "").split("\n");
-  const cells = (line: string) => line.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
-  for (let i = 0; i < lines.length; ) {
-    const line = lines[i]!;
-    if (/^```/.test(line)) {
-      const buffer: string[] = [];
-      for (i++; i < lines.length && !/^```/.test(lines[i]!); i++) buffer.push(lines[i]!);
-      i++;
-      blocks.push({ kind: "code", text: buffer.join("\n") });
-    } else if (/^\s*\|.*\|\s*$/.test(line) && /^\s*\|[\s:|-]+\|\s*$/.test(lines[i + 1] ?? "")) {
-      const head = cells(line);
-      i += 2;
-      const rows: string[][] = [];
-      for (; i < lines.length && /^\s*\|/.test(lines[i]!); i++) rows.push(cells(lines[i]!));
-      blocks.push({ kind: "table", head, rows });
-    } else if (LIST_ITEM.test(line)) {
-      const ordered = /^\s*\d+\./.test(line);
-      const items: string[] = [];
-      for (; i < lines.length && LIST_ITEM.test(lines[i]!); i++) items.push(lines[i]!.replace(LIST_ITEM, ""));
-      blocks.push({ kind: "list", ordered, items });
-    } else if (/^#{1,6}\s/.test(line)) {
-      blocks.push({ kind: "heading", text: line.replace(/^#+\s/, "") });
-      i++;
-    } else if (!line.trim()) {
-      i++;
-    } else {
-      const buffer: string[] = [];
-      for (; i < lines.length && lines[i]!.trim() && !/^(```|#{1,6}\s|\s*([-*]|\d+\.)\s|\s*\|)/.test(lines[i]!); i++) buffer.push(lines[i]!);
-      blocks.push({ kind: "paragraph", lines: buffer });
-    }
-  }
-  return blocks;
-}
-
 function renderBlock(block: Block, i: number): ReactNode {
   switch (block.kind) {
     case "code":
@@ -127,22 +83,32 @@ function renderBlock(block: Block, i: number): ReactNode {
       );
     case "list": {
       const Tag = block.ordered ? "ol" : "ul";
-      return <Tag key={i}>{block.items.map((item, j) => <li key={j}>{inline(item)}</li>)}</Tag>;
+      return (
+        <Tag key={i} start={block.ordered && block.start !== 1 ? block.start : undefined}>
+          {block.items.map((item, j) => (
+            <li key={j}>
+              {lineNodes(item.lines)}
+              {item.blocks.map(renderBlock)}
+            </li>
+          ))}
+        </Tag>
+      );
     }
     case "heading":
       return <p key={i} className="md-h">{inline(block.text)}</p>;
     case "paragraph":
-      return (
-        <p key={i}>
-          {block.lines.map((line, j) => (
-            <Fragment key={j}>
-              {j > 0 && <br />}
-              {inline(line)}
-            </Fragment>
-          ))}
-        </p>
-      );
+      return <p key={i}>{lineNodes(block.lines)}</p>;
   }
+}
+
+/** 几行话，行间 <br>。 */
+function lineNodes(lines: string[]): ReactNode[] {
+  return lines.map((line, j) => (
+    <Fragment key={j}>
+      {j > 0 && <br />}
+      {inline(line)}
+    </Fragment>
+  ));
 }
 
 /**

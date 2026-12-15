@@ -203,6 +203,55 @@ impl DurableCore {
         })
     }
 
+    /// 一个 bot 名下已归档的支线对话与 worker 各几个（侧栏「已归档（n）」的 n）：口径同
+    /// [`Self::archived_chats_of`] 与 `GET /v1/bots/{id}/archived-workers`，各按 `chat_cap` / `worker_cap` 截；
+    /// 只数不拼行（不读最后一句），比取两份清单省。
+    pub async fn archived_count_of(
+        &self,
+        bot: &str,
+        default: &str,
+        chat_cap: usize,
+        worker_cap: usize,
+    ) -> Result<u32, SessionError> {
+        let chats = self
+            .side_chats_in(&[SessionLifecycle::Deleted, SessionLifecycle::Closing])
+            .await?
+            .iter()
+            .filter(|record| !record.removed && self.owned_by(record, bot))
+            .count()
+            .min(chat_cap.min(MAX_SIDE_CHATS));
+        let query = SessionQuery {
+            lifecycles: vec![SessionLifecycle::Closing, SessionLifecycle::Deleted],
+            kind: Some(SessionKind::Task),
+            order: Some(ScanOrder::Descending),
+            ..SessionQuery::default()
+        };
+        let mut workers = 0usize;
+        let mut cursor: Option<SessionCursor> = None;
+        'scan: loop {
+            let page = self
+                .storage
+                .scan_sessions(&query, SCAN_PAGE, cursor.as_ref())
+                .await?;
+            for record in &page.items {
+                if record.removed {
+                    continue;
+                }
+                if self.bot_of(record, default).await? == bot {
+                    workers += 1;
+                    if workers >= worker_cap {
+                        break 'scan;
+                    }
+                }
+            }
+            match page.next {
+                Some(next) => cursor = Some(next),
+                None => break,
+            }
+        }
+        Ok(u32::try_from(chats + workers).unwrap_or(u32::MAX))
+    }
+
     /// 已归档的支线；`bot` 给了只要它名下的。删除了的（`removed`）不列。
     pub async fn archived_chats_of(
         &self,

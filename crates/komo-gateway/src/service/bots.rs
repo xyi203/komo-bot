@@ -342,11 +342,15 @@ pub(crate) async fn activity(state: &GatewayState, id: &str) -> OperationResult<
         .remove(id)
         .unwrap_or_default();
     automations.sort_by_key(|summary| summary.next);
+    let archived = core
+        .archived_count_of(id, &default, usize::MAX, ARCHIVED_SHOWN)
+        .await?;
     Ok(BotActivity {
         asks,
         interventions,
         workers,
         automations,
+        archived: Some(archived),
     })
 }
 

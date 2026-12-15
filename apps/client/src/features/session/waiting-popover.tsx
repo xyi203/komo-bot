@@ -22,8 +22,9 @@ export function WaitingPopover({ sessionId, kids }: { sessionId: string; kids: r
   const box = useRef<HTMLDivElement>(null);
   const queryClient = useQueryClient();
 
-  const automations = useAutomations(false);
-  const monitorsQuery = useMonitors(false);
+  // 角标只算这段对话自己的：它的定时与监听变了都有这段对话的 `run.*` 事件（useSessionEvents 失效重取），不再空闲时也每 15 秒取
+  const automations = useAutomations(false, true, false);
+  const monitorsQuery = useMonitors(false, true, false);
   // 与动态页「追踪中」同一个筛选（features/activity/waiting.ts）
   const { wakes, monitors } = useMemo(
     () => waitingFor({ automations: automations.data, monitors: monitorsQuery.data }, () => false, sessionId),

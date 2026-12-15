@@ -41,12 +41,13 @@ export const setTidyUp = (body: TidyUpSetRequest) =>
 export const setLookAround = (body: LookAroundSetRequest) =>
   put<CommandReply>("/v1/look-around", body);
 
-export function useAutomations(all = false, enabled = true) {
+/** `poll = false`：不自己定时取，只随事件流失效（对话页的「等待中」：这段对话的定时变了会有 `run.*` 事件）与回到窗口时重取。 */
+export function useAutomations(all = false, enabled = true, poll = true) {
   return useQuery({
     queryKey: all ? keys.automationsAll : keys.automations,
     queryFn: () => fetchAutomations(all),
     select: (data) => data.automations,
-    refetchInterval: 15_000,
+    refetchInterval: poll ? 15_000 : false,
     enabled,
     retry: false,
   });

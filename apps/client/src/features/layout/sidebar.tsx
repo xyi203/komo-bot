@@ -1,5 +1,5 @@
 import type { BotRow, TaskSummary } from "@komo/protocol";
-import { useBotActivity, useBots } from "@komo/api";
+import { useAllChats, useBotActivity, useBots } from "@komo/api";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { Icon, type IconName } from "@/components/icon";
@@ -17,7 +17,7 @@ import { formatChatTime } from "@/lib/format";
 import { readStored, writeStored } from "@/lib/storage";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
-import { ArchivedChats, NewChatRow, SideChatRows, useNewChat, useSideChats } from "./bot-chat-list";
+import { ArchivedChats, NewChatRow, ownedBy, SideChatRows, useNewChat, useSideChats } from "./bot-chat-list";
 import { botKeyOf, isAutomationsPath } from "./paths";
 import { useSettingsProblem } from "./settings-problem";
 
@@ -147,12 +147,15 @@ export function StatusDot({ bot, className }: { bot: BotRow; className?: string 
 
 /** 多个 bot 时的一行：头像（右下角状态点）、名字、时间、最后一句；小箭头展开最近对话与在跑的 worker。 */
 function BotItem({ bot, pathname }: { bot: BotRow; pathname: string }) {
-  const sides = useSideChats(bot);
-  const inSide = sides.some((chat) => pathname === `/sessions/${chat.id}`);
+  // 折起时行上只用 bot 行自己的字段，不取它的对话列表；开着的是不是它的支线，用不分 bot 的那一份对话（各 bot 共用一个请求，
+  // 对话页也在用），只在开着某段会话时取
+  const onSession = pathname.startsWith("/sessions/");
+  const every = useAllChats(onSession).data?.chats;
+  const inSide = onSession && !!every?.some((chat) => pathname === `/sessions/${chat.id}` && !chat.main && ownedBy(chat, bot));
   const current = botKeyOf(pathname) === bot.id;
   const [toggled, setOpen] = useState<boolean | null>(null);
   const open = toggled ?? (current || inSide);
-  const newChat = useNewChat(bot, sides);
+  const newChat = useNewChat(bot);
   return (
     <div>
       <div className={cn("group relative flex items-center rounded-inner transition-colors hover:bg-hover", current && !open && "bg-active")}>

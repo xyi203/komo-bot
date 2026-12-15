@@ -62,7 +62,9 @@ export function SessionPage({ sessionId, bot }: { sessionId: string; bot?: BotRo
 
 function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   const main = !!bot;
-  const sessions = useSessions(true);
+  // 不自己 4 秒轮询（那是全局前 50 个会话，任何地方有会话在跑都会触发）：这段对话自己的变化随事件流失效，
+  // 它派出的 worker（kids）的进展由回执（有在跑的 5 秒一次）带回来，回执里 worker 的状态一变就重取一次
+  const sessions = useSessions(true, { poll: false });
   const pendingInterventions = useInterventions();
   const { events, hasOlder, olderCost, olderLoading, olderError, loadOlder, status, error, delta, nestedCalls, stream, reload } = useSessionEvents(sessionId);
   const models = useModels();
@@ -76,6 +78,14 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   useEffect(() => {
     if (last?.type === "tool.result" || last?.type === "run.completed") void refreshReceipts();
   }, [last, refreshReceipts]);
+  const workerStates = receipts?.receipts.map((r) => (r.task ? `${r.task.session}:${r.task.state}` : "")).join(",");
+  const seenStates = useRef(workerStates);
+  useEffect(() => {
+    if (seenStates.current === workerStates) return;
+    const first = seenStates.current === undefined;
+    seenStates.current = workerStates;
+    if (!first) void queryClient.invalidateQueries({ queryKey: keys.sessions.all });
+  }, [workerStates, queryClient]);
   useEffect(() => {
     if (botId) prefetchSuggestions(queryClient, botId);
   }, [queryClient, sessionId, botId]);

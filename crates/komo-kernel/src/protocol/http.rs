@@ -2606,4 +2606,10 @@ pub struct BotActivity {
     pub workers: Vec<TaskSummary>,
     /// Automations：一次性、重复（含主动看看）、Tidy-up；已结束的不列。
     pub automations: Vec<crate::protocol::orchestrate::AutomationSummary>,
+    /// 侧栏「已归档（n）」的 n：已归档的支线对话（同 `GET /v1/chats?bot=&archived=true`）加已归档的 worker
+    /// （同 `GET /v1/bots/{id}/archived-workers`），两边各按那两个清单的上限截。网页只为这个数不再首屏取两份清单，
+    /// 展开时才取。老 Gateway 不带。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub archived: Option<u32>,
 }

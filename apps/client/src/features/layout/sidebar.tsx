@@ -154,8 +154,8 @@ function BotItem({ bot, pathname }: { bot: BotRow; pathname: string }) {
   const every = useAllChats(onSession || !!last[bot.id]).data?.chats;
   const inSide = onSession && !!every?.some((chat) => pathname === `/sessions/${chat.id}` && !chat.main && ownedBy(chat, bot));
   const current = botKeyOf(pathname) === bot.id;
-  // 开着的是不是它派出的 worker：看这段会话是谁派的（摘要里的 task），派它的是这个 bot 的主对话或支线就算
-  const parent = useSessionSummary(onSession ? pathname.slice("/sessions/".length) : undefined, onSession && !current && !inSide).data?.task;
+  // 开着的是不是它派出的 worker：看这段会话是谁派的（摘要里的 home），派它的是这个 bot 的主对话或支线就算
+  const parent = useSessionSummary(onSession ? pathname.slice("/sessions/".length) : undefined, onSession && !current && !inSide).data?.home;
   const inWorker = !!parent && (parent === bot.session || !!every?.some((chat) => chat.id === parent && ownedBy(chat, bot)));
   // 展开 / 收起由用户决定（记在 localStorage，按 bot id）；路由落在它下面只会让它展开，不会让它收起（expand-memory.ts）
   const [open, setOpen] = useExpanded(expandId("bot", bot.id), current || inSide || inWorker ? pathname : null);

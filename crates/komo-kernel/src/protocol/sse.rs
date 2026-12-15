@@ -68,6 +68,51 @@ pub enum SseEvent {
     Heartbeat,
 }
 
+/// 全局事件流（`GET /v1/events/stream`）的一帧：跨会话、只说「什么变了」，不带正文。
+///
+/// 网页靠它让对应的清单（会话、bot、对话、worker、监听、定时、事项）失效重取，替掉按时轮询。
+/// `id` 是全局单调递增的游标（与会话 seq 无关），断线后作为 `Last-Event-ID` / `?from=` 交回来；
+/// Gateway 只在内存里留最近一段，游标落在那一段之外（太旧、或 Gateway 重启过）就先给一帧 [`GlobalChange::Resync`]。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct GlobalFrame {
+    /// SSE 的 `id:`。
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub id: u64,
+    #[serde(flatten)]
+    pub change: GlobalChange,
+}
+
+/// 全局事件流里变了的是什么（`kind` 是 SSE 的 `event:`）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum GlobalChange {
+    /// 某个会话里一条 Run 的状态变了（派出的 worker 开跑、交回，定时运行，都是这一种）。
+    Run {
+        session: SessionId,
+        run: RunId,
+        state: RunState,
+    },
+    /// 某个会话里多了一句不属于 Run 进展的话（用户的话、投进来的话、`host.note`）：最后一句与未读变了。
+    Talk {
+        session: SessionId,
+        /// 事件的 `type`。
+        #[serde(rename = "type")]
+        event_type: String,
+    },
+    /// worker（任务）清单有变：派出、状态变化、交回、归档。`changed` 是变了的会话 id。
+    Workers { changed: Vec<String> },
+    /// 监听清单有变：挂上、结束、停下。`changed` 是变了的短号。
+    Monitors { changed: Vec<String> },
+    /// 定时清单有变：建、删、改、跑过一次。`changed` 是变了的定时 id。
+    Automations { changed: Vec<String> },
+    /// 事项（目标与领域）有变。`changed` 是变了的事项 id。
+    Items { changed: Vec<String> },
+    /// 游标续不上（太旧，或 Gateway 重启过）：客户端把这些清单全部重取一遍。
+    Resync,
+}
+
 /// 客户端的订阅游标。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cursor {

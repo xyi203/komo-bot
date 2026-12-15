@@ -47,7 +47,9 @@ use crate::web::accepts_gzip;
 const PAGE: usize = 500;
 
 pub fn routes() -> Router<Api> {
-    Router::new().route("/v1/sessions/{id}/events", get(stream))
+    Router::new()
+        .route("/v1/sessions/{id}/events", get(stream))
+        .route("/v1/events/stream", get(global_stream))
 }
 
 fn failure(error: SessionError) -> ApiFailure {
@@ -302,6 +304,69 @@ async fn stream(
         .header("x-accel-buffering", "no")
         .body(body)
         .expect("SSE 响应"))
+}
+
+/// `?from=`：全局流的游标（`Last-Event-ID` 头优先）。
+#[derive(serde::Deserialize, Default)]
+struct GlobalQuery {
+    #[serde(default)]
+    from: u64,
+}
+
+/// `GET /v1/events/stream`：全局事件流（[`crate::sse::global`]）。`text/event-stream` 才是流；别的 `Accept`
+/// 回一份 `{"head": 最新号}`，网页拿它探 Gateway 有没有这条流（老 Gateway 是 404）。
+async fn global_stream(
+    State(api): State<Api>,
+    Query(query): Query<GlobalQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let hub = Arc::clone(&api.state.hub);
+    let wants_stream = headers
+        .get(header::ACCEPT)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|accept| accept.contains("text/event-stream"));
+    if !wants_stream {
+        return Json(serde_json::json!({ "head": hub.global.head() })).into_response();
+    }
+    let from = headers
+        .get("last-event-id")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .unwrap_or(query.from);
+    let (backlog, live) = hub.global.subscribe(from);
+    let queue: VecDeque<_> = backlog.into();
+    let body = stream::unfold(
+        (queue, live, hub),
+        |(mut queue, mut live, hub)| async move {
+            loop {
+                if let Some(frame) = queue.pop_front() {
+                    return Some((
+                        Ok::<_, Infallible>(crate::sse::global::encode(&frame)),
+                        (queue, live, hub),
+                    ));
+                }
+                let tick = tokio::time::sleep(HEARTBEAT);
+                tokio::pin!(tick);
+                tokio::select! {
+                    frame = live.recv() => match frame {
+                        Ok(frame) => queue.push_back(frame),
+                        // 落后了：中间丢了几帧，让客户端全部重取
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            queue.push_back(crate::sse::global::resync(hub.global.head()));
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                    },
+                    () = &mut tick => return Some((Ok(heartbeat()), (queue, live, hub))),
+                }
+            }
+        },
+    );
+    Response::builder()
+        .header(header::CONTENT_TYPE, "text/event-stream")
+        .header(header::CACHE_CONTROL, "no-cache")
+        .header("x-accel-buffering", "no")
+        .body(Body::from_stream(body))
+        .expect("SSE 响应")
 }
 
 struct State_ {

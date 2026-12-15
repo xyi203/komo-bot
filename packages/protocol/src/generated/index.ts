@@ -88,6 +88,7 @@ export type { FileChange } from "./FileChange";
 export type { FileDiff } from "./FileDiff";
 export type { FiringStatus } from "./FiringStatus";
 export type { ForkSessionResponse } from "./ForkSessionResponse";
+export type { GlobalFrame } from "./GlobalFrame";
 export type { HealthResponse } from "./HealthResponse";
 export type { InterventionAnswerRequest } from "./InterventionAnswerRequest";
 export type { InterventionAnswerResponse } from "./InterventionAnswerResponse";

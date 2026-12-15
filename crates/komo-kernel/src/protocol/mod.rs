@@ -13,7 +13,7 @@ pub use config::{
     PushConfig, SourceFile, StartOnly,
 };
 pub use http::*;
-pub use sse::{Cursor, SseEvent, SseFrame};
+pub use sse::{Cursor, GlobalChange, GlobalFrame, SseEvent, SseFrame};
 
 /// 协议版本。`GET /healthz` 回它；对不上就不是同一个 komo。
 pub const PROTOCOL_VERSION: u32 = 1;

@@ -102,12 +102,15 @@ export function SideChatRows({ bot, sides, pathname, below }: { bot: BotRow; sid
 export function ArchivedChats({ bot, pathname, workerRow }: { bot: BotRow; pathname: string; workerRow?: (worker: TaskSummary) => ReactNode }) {
   const [open, setOpen] = useState(false);
   // 个数由 bot 活动带（`archived`）：折着时不取两份清单，展开才取；老 Gateway 不带这个数，照旧先取清单来数
-  const known = useBotActivity(bot.id).data?.archived;
-  const lists = open || known === undefined;
+  const activity = useBotActivity(bot.id);
+  const known = activity.data?.archived;
+  // 活动还没回来时先不取（不然首屏照旧两份清单）；回来了没有这个数（老 Gateway）或出错才退回取清单
+  const legacy = (activity.isSuccess && known === undefined) || activity.isError;
+  const lists = open || legacy;
   const archived = useSideChats(bot, true, lists);
   const workers = useArchivedWorkers(bot.id, lists).data?.tasks ?? [];
   const shownWorkers = workerRow ? workers : [];
-  const count = open || known === undefined ? archived.length + shownWorkers.length || (known ?? 0) : known;
+  const count = open || legacy ? archived.length + shownWorkers.length || (known ?? 0) : (known ?? 0);
   if (!count) return null;
   return (
     <>

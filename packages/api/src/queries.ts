@@ -1,4 +1,5 @@
 import type {
+  MemoryChangesResponse,
   FileDiff,
   HealthResponse,
   ModelsResponse,
@@ -22,7 +23,9 @@ import {
   fetchSessionModel,
   searchSessions,
   fetchTree,
+  fetchEvent,
 } from "./actions";
+import { fetchMemoryChanges, mergeMemoryChanges } from "./bots";
 import { get } from "./http";
 import { keys } from "./keys";
 import type { NestedCallView } from "@komo/protocol";
@@ -260,8 +263,15 @@ export function useSessionEvents(session: string) {
             finished.clear();
             void queryClient.invalidateQueries({ queryKey: keys.session(session).tree });
             if (event.run_id && event.type !== "run.abandoned") void mergeRunChanges(queryClient, session, event.run_id);
-            // 这一轮记了 / 改了什么记忆：回执重取
-            void queryClient.invalidateQueries({ queryKey: keys.session(session).memory });
+            // 这一轮记了 / 改了什么记忆：只取这一轮的回执，并进已有的（还没取过首屏的就等首屏一起取）
+            if (event.run_id) {
+              const run = event.run_id;
+              void fetchMemoryChanges(session, [run])
+                .then((fresh) =>
+                  queryClient.setQueryData<MemoryChangesResponse>(keys.session(session).memory, (previous) => previous && mergeMemoryChanges(previous, fresh, [run])),
+                )
+                .catch(() => undefined);
+            }
           }
           // 对话列的最后一句话与状态：Run 的进展、用户发的话、投进对话的话（`line.reply`）、助手消息/成本更新都会改它
           const scope = sideScope(event.type);
@@ -380,5 +390,19 @@ export function useSessionModel(session: string | undefined) {
     enabled: !!session,
     retry: false,
     staleTime: 10_000,
+  });
+}
+
+/**
+ * 一条完整事件（不瘦身）：lean 页里截短、去掉的正文展开时按需取（`GET /v1/sessions/{id}/events/{event}`）。
+ * 事件写下就不再变，取一次一直用；不在 `keys.session(id)` 底下，会话级的失效不会把它重取一遍。
+ */
+export function useFullEvent(session: string | undefined, event: string | undefined) {
+  return useQuery({
+    queryKey: ["event", session ?? "", event ?? ""],
+    queryFn: () => fetchEvent(session!, event!),
+    enabled: !!session && !!event,
+    staleTime: Infinity,
+    retry: false,
   });
 }

@@ -20,6 +20,7 @@ export interface AssistantPayload {
   cache_write_tokens?: number;
   reasoning_tokens?: number;
   cost_usd?: number;
+  lean_cut?: LeanCut;
 }
 
 export interface ToolResultPayload {
@@ -27,6 +28,7 @@ export interface ToolResultPayload {
   status?: string;
   preview?: string;
   elapsed_ms?: number;
+  lean_cut?: LeanCut;
   body?: {
     result?: {
       calls?: NestedCallView[];
@@ -58,6 +60,25 @@ export function injectedUses(event: WireEvent): MemoryUse[] {
 export interface RunPayload {
   into?: string;
   reason?: string;
+}
+
+/**
+ * lean 页（`?lean=true`）里截短或去掉的正文：键是字段路径（`preview`、`summary`、`tool_calls.0.arguments.code`、
+ * `provider_blocks.0.thinking`……），值是原来的字节数。展开时按需取完整事件（`useFullEvent`）。
+ */
+export type LeanCut = Record<string, number>;
+
+/** 这条事件在 `path` 这个字段（或它底下的）有没有被截短 / 去掉。 */
+export function cutAt(event: WireEvent, path: string): boolean {
+  const cut = payload<{ lean_cut: LeanCut }>(event).lean_cut;
+  if (!cut) return false;
+  return Object.keys(cut).some((key) => key === path || key.startsWith(`${path}.`));
+}
+
+/** 完整的 `message.assistant` 里这次调用的参数；取不到就是 undefined。 */
+export function fullArguments(event: WireEvent | undefined, callId: string): Record<string, unknown> | undefined {
+  if (!event) return undefined;
+  return payload<AssistantPayload>(event).tool_calls?.find((call) => call.call_id === callId)?.arguments;
 }
 
 /** 事件负载按需收窄；没有负载当空对象。 */

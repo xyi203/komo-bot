@@ -1,3 +1,4 @@
+import { useFullEvent } from "@komo/api";
 import type { NestedCallView } from "@komo/protocol";
 import { useState, type ReactNode } from "react";
 import { CopyButton } from "@/components/copy-button";
@@ -10,6 +11,7 @@ import { m } from "@/paraglide/messages.js";
 import type { Call } from "./model";
 import { callBad, callBusy, callDetail, categoryOf, groupSummary, thinkPreview, type Category, type Segment, type Step } from "./process";
 import { useConversation } from "./context";
+import { fullArguments, payload, thinkingOf, type AssistantPayload, type ToolResultPayload } from "./events";
 
 export const CATEGORY_ICON: Record<Category, IconName> = {
   thinking: "think",
@@ -128,7 +130,7 @@ function StepRow({ step }: { step: Step }) {
           <Verb>{m.step_think()}</Verb>
           <span className="min-w-0 flex-1 truncate text-faint">{thinkPreview(step.text)}</span>
         </button>
-        {open && <Markdown text={step.text} className="compact mb-1 ml-6 text-muted" />}
+        {open && <ThinkBody text={step.text} cut={step.cut} />}
       </div>
     );
   }
@@ -203,16 +205,41 @@ function NestedCallsList({ calls }: { calls: readonly NestedCallView[] }) {
 }
 
 /** 展开的一次调用：命令（可复制）在上，codemode 脚本默认折叠、下面列子调用与输出；"查看"跳到轨迹里这一条。 */
+/** lean 页里截短的正文正在取 / 没取到：截短的先照样显示，下面一行灰字说明。 */
+function FullTextState({ loading, failed, className }: { loading: boolean; failed: boolean; className?: string }) {
+  if (!loading && !failed) return null;
+  return <p className={cn("m-0 text-small text-faint", className)}>{failed ? m.lean_full_failed() : m.lean_loading_full()}</p>;
+}
+
+/** 展开的推理：lean 页里截短了（`cut` 是那条 `message.assistant`）就按需取全文。 */
+function ThinkBody({ text, cut }: { text: string; cut?: string }) {
+  const { session } = useConversation();
+  const full = useFullEvent(session, cut);
+  const shown = (full.data && thinkingOf(payload<AssistantPayload>(full.data).provider_blocks)) || text;
+  return (
+    <div className="mb-1 ml-6">
+      <Markdown text={shown} className="compact text-muted" />
+      {cut && <FullTextState loading={full.isPending} failed={full.isError} className="mt-1" />}
+    </div>
+  );
+}
+
 function CallCard({ call }: { call: Call }) {
-  const { inspect } = useConversation();
+  const { inspect, session } = useConversation();
   const [scriptOpen, setScriptOpen] = useState(false);
-  const args = call.args;
+  // lean 页里截短的参数（codemode 脚本、长命令）与输出预览：卡片展开时按需取全文
+  const fullPlan = useFullEvent(session, call.argsCut ? call.planEvent : undefined);
+  const fullResult = useFullEvent(session, call.previewCut ? call.resultEvent : undefined);
+  const args = fullArguments(fullPlan.data, call.id) ?? call.args;
+  const preview = (fullResult.data && payload<ToolResultPayload>(fullResult.data).preview) || call.preview;
+  const fetching = (call.argsCut && fullPlan.isPending) || (call.previewCut && fullResult.isPending);
+  const fetchFailed = (call.argsCut && fullPlan.isError) || (call.previewCut && fullResult.isError);
   const isCodemode = call.name === "codemode";
   const command =
     call.name === "bash" ? String(args.command ?? "")
     : isCodemode ? String(args.code ?? args.script ?? "")
     : JSON.stringify(args, null, 2);
-  const lines = (call.preview ?? "").split("\n");
+  const lines = (preview ?? "").split("\n");
   const meta = [lines.shift()?.replace(/^\[|\]$/g, "")];
   if (/^exit=/.test(lines[0] ?? "")) meta.push(lines.shift());
   const output = lines.join("\n").replace(/^\n+/, "").trimEnd();
@@ -263,11 +290,12 @@ function CallCard({ call }: { call: Call }) {
         ) : (
           busy && nested.length === 0 && <p className={cn("m-0 py-1.5 pb-2 text-small leading-[18px] text-faint", pad)}>{m.call_no_output()}</p>
         )}
-        {call.preview && (
+        {preview && (
           <p className={cn("m-0 py-1.5 pb-2 text-small leading-[18px] text-faint shadow-[inset_0_1px_0_var(--color-rule)]", pad)}>
             {meta.filter(Boolean).join(" · ")}
           </p>
         )}
+        <FullTextState loading={!!fetching} failed={!!fetchFailed} className={cn("pb-2", pad)} />
       </div>
       {call.resultEvent && (
         <button

@@ -1405,5 +1405,9 @@
   "detail_more": "负责人、定时与时间",
   "thread_queued_count": "{count} 条消息在排队",
   "thread_queued_images": "{count} 张图片",
+  "thread_compacted_show": "查看摘要",
+  "thread_compacted_hide": "收起摘要",
+  "lean_loading_full": "正在取全文…",
+  "lean_full_failed": "全文没取到，这里显示的是截短的",
   "thread_queued_more": "还有 {count} 条在排队"
 }

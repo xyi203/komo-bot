@@ -23,6 +23,7 @@ export {
   useRunDiff,
   useSessionChanges,
   useSessionModel,
+  useFullEvent,
   useSessionEvents,
   useSessionSearch,
   useSessions,

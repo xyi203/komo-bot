@@ -1,0 +1,28 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { WireEvent } from "@komo/protocol";
+import { cutAt, fullArguments } from "./events.ts";
+
+const ev = (type: string, data: unknown) => ({ seq: 1, event_id: "evt-1", run_id: "r1", at: "2026-12-15T00:00:00Z", type, data }) as unknown as WireEvent;
+
+test("cutAt 认字段本身和它底下的路径", () => {
+  const e = ev("message.assistant", { lean_cut: { "tool_calls.1.arguments.code": 900, "provider_blocks.0.thinking": 700 } });
+  assert.equal(cutAt(e, "tool_calls.1.arguments"), true);
+  assert.equal(cutAt(e, "tool_calls.0.arguments"), false);
+  assert.equal(cutAt(e, "tool_calls.1"), true);
+  assert.equal(cutAt(e, "provider_blocks"), true);
+  // 前缀要在路径边界上：tool_calls.1 不该算到 tool_calls.10
+  assert.equal(cutAt(ev("message.assistant", { lean_cut: { "tool_calls.10.arguments.code": 1 } }), "tool_calls.1"), false);
+});
+
+test("没有 lean_cut（老 Gateway 或没截）就是没截", () => {
+  assert.equal(cutAt(ev("tool.result", { preview: "短" }), "preview"), false);
+  assert.equal(cutAt(ev("tool.result", undefined), "preview"), false);
+});
+
+test("fullArguments 按 call_id 找完整参数", () => {
+  const e = ev("message.assistant", { tool_calls: [{ call_id: "a", name: "bash", arguments: { command: "ls" } }, { call_id: "b", name: "codemode", arguments: { code: "全文" } }] });
+  assert.deepEqual(fullArguments(e, "b"), { code: "全文" });
+  assert.equal(fullArguments(e, "x"), undefined);
+  assert.equal(fullArguments(undefined, "b"), undefined);
+});

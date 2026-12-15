@@ -72,7 +72,10 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   const { events, hasOlder, olderCost, olderLoading, olderError, loadOlder, status, error, delta, nestedCalls, stream, reload } = useSessionEvents(sessionId);
   const models = useModels();
   const changesQuery = useSessionChanges(sessionId);
-  const memoryQuery = useMemoryChanges(sessionId);
+  // 记忆回执只取正文窗口里的那几轮（往上翻出来的再补取）
+  const runKey = useMemo(() => [...new Set((events ?? []).flatMap((event) => (event.run_id ? [event.run_id] : [])))].join(","), [events]);
+  const windowRuns = useMemo(() => (runKey ? runKey.split(",") : []), [runKey]);
+  const memoryQuery = useMemoryChanges(sessionId, windowRuns);
   // 各轮下的回执与主对话末尾的建议卡要等正文画出来才挂上：先取，不排在正文后面
   const queryClient = useQueryClient();
   const botId = bot?.id;

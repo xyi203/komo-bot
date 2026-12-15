@@ -31,6 +31,9 @@ export const EVENT_TAIL = 300;
 /** 正文的尾部一页（`?last=`）：最新的若干条，一轮不切开；给了 `before` 就是它之前的。回的页带 `older`。 */
 export const fetchEventTail = (session: string, before?: number, signal?: AbortSignal) =>
   get<EventPage>(`/v1/sessions/${enc(session)}/events`, { last: EVENT_TAIL, before, lean: true }, signal);
+/** 一条完整事件（不瘦身）：lean 页里截短、去掉的正文（`data.lean_cut`）展开时按需取。`event` 是 `evt-<seq>` 或 seq。 */
+export const fetchEvent = (session: string, event: string) =>
+  get<EventPage["events"][number]>(`/v1/sessions/${enc(session)}/events/${enc(event)}`);
 export const fetchSessionSummary = (session: string) => get<SessionSummary>(`/v1/sessions/${enc(session)}`);
 export const fetchTree = (session: string) => get<SessionTree>(`/v1/sessions/${enc(session)}/tree`);
 export const fetchSessionChanges = (session: string) => get<SessionChanges>(`/v1/sessions/${enc(session)}/changes`);

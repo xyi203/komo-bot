@@ -3,6 +3,7 @@ import type { BotRow, ChatRow, TaskSummary } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useState, type KeyboardEvent, type ReactNode } from "react";
+import { expandId, useExpanded } from "./expand-memory";
 import { Icon } from "@/components/icon";
 import { IconButton } from "@/components/ui/icon-button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -87,7 +88,8 @@ export function SideChatRows({ bot, sides, pathname, below }: { bot: BotRow; sid
  * `workerRow` 由侧栏给（worker 行在 sidebar.tsx 里画）。
  */
 export function ArchivedChats({ bot, pathname, workerRow }: { bot: BotRow; pathname: string; workerRow?: (worker: TaskSummary) => ReactNode }) {
-  const [open, setOpen] = useState(false);
+  // 展开 / 收起按 bot 记在 localStorage（expand-memory.ts），刷新、换路由都照旧
+  const [open, setOpen] = useExpanded(expandId("archived", bot.id), null);
   // 个数由 bot 活动带（`archived`）：折着时不取两份清单，展开才取；老 Gateway 不带这个数，照旧先取清单来数
   const activity = useBotActivity(bot.id);
   const known = activity.data?.archived;

@@ -1,5 +1,5 @@
 import type { BotRow, TaskSummary } from "@komo/protocol";
-import { useAllChats, useBotActivity, useBots } from "@komo/api";
+import { useAllChats, useBotActivity, useBots, useSessionSummary } from "@komo/api";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { Icon, type IconName } from "@/components/icon";
@@ -21,6 +21,7 @@ import { isSilentReply } from "@/lib/silent-reply";
 import { m } from "@/paraglide/messages.js";
 import { ArchivedChats, ownedBy, SideChatRows, useNewChat, useSideChats } from "./bot-chat-list";
 import { botTree, visibleWorkers } from "./tree";
+import { expandId, useExpanded } from "./expand-memory";
 import { botKeyOf, isAutomationsPath } from "./paths";
 import { useSettingsProblem } from "./settings-problem";
 
@@ -153,8 +154,11 @@ function BotItem({ bot, pathname }: { bot: BotRow; pathname: string }) {
   const every = useAllChats(onSession || !!last[bot.id]).data?.chats;
   const inSide = onSession && !!every?.some((chat) => pathname === `/sessions/${chat.id}` && !chat.main && ownedBy(chat, bot));
   const current = botKeyOf(pathname) === bot.id;
-  const [toggled, setOpen] = useState<boolean | null>(null);
-  const open = toggled ?? (current || inSide);
+  // 开着的是不是它派出的 worker：看这段会话是谁派的（摘要里的 task），派它的是这个 bot 的主对话或支线就算
+  const parent = useSessionSummary(onSession ? pathname.slice("/sessions/".length) : undefined, onSession && !current && !inSide).data?.task;
+  const inWorker = !!parent && (parent === bot.session || !!every?.some((chat) => chat.id === parent && ownedBy(chat, bot)));
+  // 展开 / 收起由用户决定（记在 localStorage，按 bot id）；路由落在它下面只会让它展开，不会让它收起（expand-memory.ts）
+  const [open, setOpen] = useExpanded(expandId("bot", bot.id), current || inSide || inWorker ? pathname : null);
   const newChat = useNewChat(bot);
   const resume = resumeChat(bot.id, last, every, pathname);
   return (
@@ -233,7 +237,7 @@ function BotChats({ bot, pathname, flat }: { bot: BotRow; pathname: string; flat
           {tree.loose.map(workerRow)}
         </>
       )}
-      <FinishedWorkers workers={tree.finished} current={current} row={workerRow} />
+      <FinishedWorkers bot={bot.id} workers={tree.finished} current={current} row={workerRow} />
       <ArchivedChats
         bot={bot}
         pathname={pathname}
@@ -285,11 +289,11 @@ function FlatBotRow({ bot, current }: { bot: BotRow; current: boolean }) {
   );
 }
 
-/** 底部折叠组「已完成的后台任务 · n」：做完的 worker 不分谁派的收在这里，默认折起（正开着其中一个时展开）。 */
-function FinishedWorkers({ workers, current, row }: { workers: readonly TaskSummary[]; current: (worker: TaskSummary) => boolean; row: (worker: TaskSummary) => ReactNode }) {
-  const [expanded, setExpanded] = useState<boolean | null>(null);
+/** 底部折叠组「已完成的后台任务 · n」：做完的 worker 不分谁派的收在这里，默认折起（正开着其中一个时展开）；展开 / 收起按 bot 记住。 */
+function FinishedWorkers({ bot, workers, current, row }: { bot: string; workers: readonly TaskSummary[]; current: (worker: TaskSummary) => boolean; row: (worker: TaskSummary) => ReactNode }) {
+  const inside = workers.find(current);
+  const [open, setExpanded] = useExpanded(expandId("finished", bot), inside ? inside.session : null);
   if (!workers.length) return null;
-  const open = expanded ?? workers.some(current);
   return (
     <>
       <button type="button" aria-expanded={open} onClick={() => setExpanded(!open)} className={cn(chatRow, "w-full text-left text-faint narrow:min-h-10")}>

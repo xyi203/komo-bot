@@ -14,6 +14,7 @@ import { formatStamp } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { useConversation } from "./context";
+import { useWorkerCollapsed } from "./worker-fold";
 
 // 后台工作进对话（docs/redesign-product.md §4.2、§5）：定时结果正文上面的来源小字、主动看看的建议卡、
 // 整理记忆的回执行（同一次又提了建议就挂在回执下面，一条消息），以及回复下面「派出 worker / 建了定时」的回执行（worker 交回后原地变成交回卡）。
@@ -200,7 +201,8 @@ const action = "inline-flex min-h-8 cursor-pointer items-center text-label text-
 function WorkerReceipt({ receipt, run }: { receipt: ChatReceipt; run?: string }) {
   const { session } = useConversation();
   const queryClient = useQueryClient();
-  const [collapsed, setCollapsed] = useState(false);
+  // 「展开结果 / 收起」点过的按会话 + worker 短号记在这个浏览器里，刷新后照旧；没点过的默认展开（worker-fold.ts）
+  const [collapsed, setCollapsed] = useWorkerCollapsed(session, receipt.target);
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState("");
   const { task, result } = receipt;

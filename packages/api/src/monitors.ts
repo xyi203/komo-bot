@@ -1,5 +1,6 @@
 import type { MonitorListResponse, MonitorSummary } from "@komo/protocol";
 import { useQuery } from "@tanstack/react-query";
+import { globalLive } from "./global-stream";
 import { get, post } from "./http";
 import { keys } from "./keys";
 
@@ -17,7 +18,7 @@ export function useMonitors(all = false, enabled = true, idlePoll = true) {
     queryKey: all ? keys.monitorsAll : keys.monitors,
     queryFn: () => fetchMonitors(all),
     select: (data) => data.monitors,
-    refetchInterval: (query) => (query.state.data?.monitors.some((x) => x.state !== "ended") ? 4000 : idlePoll ? 15_000 : false),
+    refetchInterval: (query) => (globalLive() ? false : query.state.data?.monitors.some((x) => x.state !== "ended") ? 4000 : idlePoll ? 15_000 : false),
     enabled,
     retry: false,
   });

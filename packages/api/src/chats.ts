@@ -1,6 +1,7 @@
 import type { ArchiveSessionRequest, BotGreeting, BotTemplateListResponse, ChatListResponse, SessionLifecycleResponse, SessionSummary } from "@komo/protocol";
 import { useQuery, type QueryClient } from "@tanstack/react-query";
 import { isApiError } from "./errors";
+import { globalLive } from "./global-stream";
 import { get, post } from "./http";
 
 // 一个 bot 的多条对话（docs/redesign-product.md §4.1、§10 三期）：按 bot 列对话、新建、改名、归档与恢复；
@@ -50,7 +51,7 @@ export function useBotChats(bot: string, archived = false, enabled = true) {
     queryFn: () => fetchBotChats(bot, archived),
     enabled,
     retry: false,
-    refetchInterval: (query) => (archived ? false : query.state.data?.chats.some((chat) => chat.running) ? LIVE_POLL_MS : IDLE_POLL_MS),
+    refetchInterval: (query) => (archived || globalLive() ? false : query.state.data?.chats.some((chat) => chat.running) ? LIVE_POLL_MS : IDLE_POLL_MS),
   });
 }
 

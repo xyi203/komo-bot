@@ -1,5 +1,6 @@
 import type { RunReceiptsResponse, RunRecordsResponse } from "@komo/protocol";
 import { useQuery, type QueryClient } from "@tanstack/react-query";
+import { globalLive } from "./global-stream";
 import { get } from "./http";
 import { keys } from "./keys";
 
@@ -16,7 +17,7 @@ export function useRunRecords(agent: string) {
   return useQuery({
     queryKey: keys.runRecords(agent),
     queryFn: () => fetchRunRecords(agent, 100),
-    refetchInterval: (query) => (query.state.data?.runs.some((run) => run.running) ? 5000 : 30_000),
+    refetchInterval: (query) => (globalLive() ? false : query.state.data?.runs.some((run) => run.running) ? 5000 : 30_000),
     retry: false,
   });
 }
@@ -35,7 +36,7 @@ export function useRunReceipts(session: string | undefined) {
     enabled: !!session,
     // 每一轮各订一份、对话页还预取过：不设的话每挂一处都重取一次
     staleTime: 5000,
-    refetchInterval: (query) => (query.state.data?.receipts.some((r) => r.task?.state === "running") ? 5000 : 30_000),
+    refetchInterval: (query) => (globalLive() ? false : query.state.data?.receipts.some((r) => r.task?.state === "running") ? 5000 : 30_000),
     retry: false,
   });
 }

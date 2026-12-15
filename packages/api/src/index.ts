@@ -9,6 +9,7 @@ export * from "./bots";
 export { keys } from "./keys";
 export { uuid } from "./uuid";
 export { subscribeSession, type StreamState, type SubscribeOptions } from "./sse";
+export { followGlobalStream, globalLive, startGlobalStream, useGlobalLive } from "./global-stream";
 export {
   fetchHealth,
   fetchSessionPage,

@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { globalLive } from "./global-stream";
 import { del, get, post, put } from "./http";
 import { keys } from "./keys";
 import type {
@@ -47,7 +48,7 @@ export function useAutomations(all = false, enabled = true, poll = true) {
     queryKey: all ? keys.automationsAll : keys.automations,
     queryFn: () => fetchAutomations(all),
     select: (data) => data.automations,
-    refetchInterval: poll ? 15_000 : false,
+    refetchInterval: () => (poll && !globalLive() ? 15_000 : false),
     enabled,
     retry: false,
   });

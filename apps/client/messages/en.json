@@ -818,6 +818,8 @@
   "trace_where_start": "Session start",
   "trace_where_step": "Turn {n} · step {step}",
   "reply_silent": "Seen, nothing to report",
+  "update_available": "New version available",
+  "update_reload": "Reload",
   "turn_cancelled_note": "Task stopped",
   "turn_failed_note": "This turn failed: {reason}",
   "turn_no_reason": "No reason given",

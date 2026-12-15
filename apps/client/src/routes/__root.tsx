@@ -4,6 +4,7 @@ import { HeadContent, Outlet, Scripts, createRootRouteWithContext } from "@tanst
 import type { ReactNode } from "react";
 import { AuthGate } from "@/features/auth/auth-gate";
 import { ProtocolBanner } from "@/features/auth/protocol-banner";
+import { UpdateBanner } from "@/features/update/update-banner";
 import { LocaleProvider } from "@/lib/i18n";
 import appCss from "@/styles.css?url";
 
@@ -20,6 +21,8 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { name: "mobile-web-app-capable", content: "yes" },
       { name: "apple-mobile-web-app-status-bar-style", content: "default" },
       { name: "apple-mobile-web-app-title", content: "Komo" },
+      // 这一代网页的构建号：已开着的页面取 `/` 读它，和自己包里的比，不一样就提示刷新（features/update/）
+      { name: "komo-build", content: __KOMO_BUILD__ },
       { title: "komo" },
     ],
     links: [
@@ -59,6 +62,7 @@ function RootComponent() {
     <QueryClientProvider client={queryClient}>
       <LocaleProvider>
         <ProtocolBanner />
+        <UpdateBanner />
         <AuthGate>
           <Outlet />
         </AuthGate>

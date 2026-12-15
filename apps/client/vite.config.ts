@@ -2,11 +2,28 @@ import { paraglideVitePlugin } from "@inlang/paraglide-js";
 import tailwindcss from "@tailwindcss/vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 import viteReact from "@vitejs/plugin-react";
+import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import { komoGatewayProxy } from "./vite-gateway-proxy.ts";
 
-export default defineConfig({
+/**
+ * 构建号：每次 `vite build` 一个（时间戳 + git 短提交号），编进包里（`__KOMO_BUILD__`）也写进壳的 meta，
+ * 运行时拿来和服务器上那一代比（`features/update/`）；`vite dev` 是 "dev"，不检查。
+ */
+function buildId(command: string): string {
+  if (command !== "build") return "dev";
+  let sha = "";
+  try {
+    sha = execFileSync("git", ["rev-parse", "--short", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch {
+    // 不在 git 检出里（打包好的源码）：只用时间戳
+  }
+  return [Date.now().toString(36), sha].filter(Boolean).join("-");
+}
+
+export default defineConfig(({ command }) => ({
+  define: { __KOMO_BUILD__: JSON.stringify(buildId(command)) },
   resolve: {
     alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },
   },
@@ -26,4 +43,4 @@ export default defineConfig({
     tailwindcss(),
     viteReact(),
   ],
-});
+}));

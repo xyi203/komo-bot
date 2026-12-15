@@ -41,7 +41,7 @@ export const setTidyUp = (body: TidyUpSetRequest) =>
 export const setLookAround = (body: LookAroundSetRequest) =>
   put<CommandReply>("/v1/look-around", body);
 
-/** `poll = false`：不自己定时取，只随事件流失效（对话页的「等待中」：这段对话的定时变了会有 `run.*` 事件）与回到窗口时重取。 */
+/** `poll = false`：不自己定时取，只随事件流失效（对话页的「等待中」：这段对话中途建的定时随工具调用做完失效，一轮结束随 `run.*` 再取）与回到窗口时重取。 */
 export function useAutomations(all = false, enabled = true, poll = true) {
   return useQuery({
     queryKey: all ? keys.automationsAll : keys.automations,

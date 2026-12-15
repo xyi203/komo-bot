@@ -22,10 +22,25 @@ import { isSilentReply, maybeSilentReply } from "@/lib/silent-reply";
 /**
  * 一轮（一条 Run）：用户的话在上，Komo 的回复在下，回复下面一行悬停工具（`tools.tsx`）。
  * 过程（思考、工具调用、中间说的话）按时间顺序排在回复上方（[`InlineProcess`]，照 Claude Desktop）；
- * 跑着时回复末尾是 Komo 轨道（大圆不动、两个小圆绕着转）。召回、轨迹、改动的细节在右侧的过程面板（`features/process/`）。
+ * 跑着时回复末尾是 Komo 轨道（大圆不动、两个小圆绕着转；整段对话只在正在跑的那一轮画一个）。召回、轨迹、改动的细节在右侧的过程面板（`features/process/`）。
  * 失败 / 被取消时在回复的位置给一句说明。
  */
-export function TurnView({ turn, delta, always, receipts, kids }: { turn: Turn; receipts?: ChatReceipt[]; kids: readonly SessionSummary[]; delta: Delta | null; always: boolean }) {
+export function TurnView({
+  turn,
+  delta,
+  always,
+  receipts,
+  kids,
+  liveMark = false,
+}: {
+  turn: Turn;
+  receipts?: ChatReceipt[];
+  kids: readonly SessionSummary[];
+  delta: Delta | null;
+  always: boolean;
+  /** 这一轮末尾带 Komo 轨道：整段对话同一时刻只有一轮带（`queue.ts` 的 `liveLayout`）。 */
+  liveMark?: boolean;
+}) {
   const { changes, memoryChanges, review } = useConversation();
   const live = turn.status === "running" || turn.status === "queued";
   const changesOfRun = changes.get(turn.run);
@@ -64,7 +79,7 @@ export function TurnView({ turn, delta, always, receipts, kids }: { turn: Turn; 
         // 流到一半像是记号的开头（N、NO_RE…）先不显示，免得闪一下 NO_REPLY
         streaming && !maybeSilentReply(mine?.text) && <Markdown text={mine?.text ?? ""} className="streaming mt-4" />
       )}
-      {live && <LiveMark />}
+      {liveMark && <LiveMark />}
       {card}
       {!live && memoryChanges.get(turn.run) && <MemoryReceipt run={memoryChanges.get(turn.run)!} />}
       {receipts && <RunReceipts receipts={receipts} kids={kids} />}

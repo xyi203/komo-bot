@@ -1370,5 +1370,7 @@
   "timeline_monitor_ended": "已结束",
   "detail_item_number": "事项 #{n}",
   "detail_status_change": "改状态…",
-  "detail_more": "负责人、定时与时间"
+  "detail_more": "负责人、定时与时间",
+  "thread_queued_count": "{count} 条消息在排队",
+  "thread_queued_more": "还有 {count} 条在排队"
 }

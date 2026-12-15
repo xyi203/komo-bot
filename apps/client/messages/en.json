@@ -1373,5 +1373,7 @@
   "timeline_monitor_ended": "ended",
   "detail_item_number": "Item #{n}",
   "detail_status_change": "Change status…",
-  "detail_more": "Owner, schedule & dates"
+  "detail_more": "Owner, schedule & dates",
+  "thread_queued_count": "{count} queued",
+  "thread_queued_more": "{count} more queued"
 }

@@ -15,10 +15,10 @@ import { chooseModel, useModelChoice } from "@/features/composer/model-choice";
 import { m } from "@/paraglide/messages.js";
 
 const chip =
-  "inline-flex h-8 max-w-52 min-w-0 shrink cursor-pointer items-center gap-1 rounded-full px-3 text-label font-medium text-muted transition-colors hover:bg-hover-on-white hover:text-text max-[600px]:hidden";
+  "inline-flex h-8 max-w-52 min-w-0 shrink cursor-pointer items-center gap-1 rounded-full px-2.5 text-label font-medium text-muted transition-colors hover:bg-hover-on-white hover:text-text max-[600px]:max-w-40";
 
 /**
- * 对话顶栏的模型胶囊（docs/redesign-product.md §4.2）：主对话显示 bot 自己的模型与推理强度，点开 bot 面板的「设置」去改；
+ * 模型胶囊（docs/redesign-product.md §4.2）：2026-12-15 起放在输入框的工具行里（原来在对话顶栏，窄屏还藏着），主对话显示 bot 自己的模型与推理强度，点开 bot 面板的「设置」去改；
  * 支线对话（worker 等）是下拉，选的模型与 effort 跟着下一条消息走（同原来加号菜单里的那两项）。
  */
 export function ModelChip({ main, bot }: { main: boolean; bot?: BotRow }) {

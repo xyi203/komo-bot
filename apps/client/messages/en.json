@@ -1295,7 +1295,7 @@
   "ask_instant": "Select an option to submit it immediately",
   "ask_custom": "Write my own",
   "ask_saved": "You answered · {answer}",
-  "chat_message": "Send a regular message",
+  "chat_message": "Ask anything",
   "hero_plan": "Help me prioritize today’s tasks",
   "hero_review": "Review these changes and list what to verify",
   "hero_summary": "Turn meeting notes into a checklist",

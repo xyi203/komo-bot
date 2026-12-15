@@ -1292,7 +1292,7 @@
   "ask_instant": "点选后立即提交答复",
   "ask_custom": "自己填写",
   "ask_saved": "你已答复 · {answer}",
-  "chat_message": "发送普通消息",
+  "chat_message": "问点什么",
   "hero_plan": "帮我列出今天的优先事项",
   "hero_review": "检查这次改动，列出需要验证的地方",
   "hero_summary": "把会议记录整理成待办清单",

@@ -13,7 +13,7 @@ export interface WorkerHeader {
 }
 
 /**
- * 对话顶栏左边的胶囊（docs/redesign-product.md §4.2）：bot 名、状态点、对话名。主对话里 bot 名就是标题；worker 等会话里点 bot 名回它的主对话。
+ * 对话顶栏左边的胶囊（docs/redesign-product.md §4.2）：bot 名、状态点、对话名。主对话里只有 bot 名（「Main / 主对话」是重复的，2026-12-15）；worker 等会话里点 bot 名回它的主对话。
  * 状态点与侧栏一致：在等你的琥珀空心圈，在跑的橙点呼吸；空闲不画，状态文字给读屏与悬停提示。
  * worker 页（DESIGN.md「对话与 worker」）：名字前是 worker 图标，后面 `--faint` 的「worker · #短号」；胶囊右边一个安静的「← 派它的对话名」链接。
  */
@@ -45,13 +45,13 @@ export function BotHeader({ bot, chat, main, worker }: { bot?: BotRow; chat: str
         ) : bot?.running ? (
           <span role="img" aria-label={status} className="size-2 shrink-0 animate-breathe rounded-full bg-accent" />
         ) : null}
-        {bot && (
+        {bot && !main && (
           <span aria-hidden="true" className={cn("text-faint", worker && "narrow:hidden")}>
             /
           </span>
         )}
         {worker && <WorkerMark className="-mr-1" />}
-        <span className={cn("truncate font-normal", bot ? "text-muted" : "text-text")}>{chat}</span>
+        {(!main || !bot) && <span className={cn("truncate font-normal", bot ? "text-muted" : "text-text")}>{chat}</span>}
         {worker && (
           <span className="shrink-0 text-small font-normal text-faint narrow:hidden">{m.worker_header_tag({ handle: worker.handle })}</span>
         )}

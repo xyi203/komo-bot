@@ -91,7 +91,7 @@ export function ProcessPanel({
         <IconButton name="x" label={m.proc_close()} onClick={onClose} className={`${nav} ml-auto`} />
       </header>
       <Tabs value={tab} onValueChange={(value) => onTab(value as ProcessTab)} className="flex min-h-0 flex-1 flex-col">
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pb-6 max-[900px]:pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pb-6 max-[900px]:pb-[calc(1.5rem+var(--safe-bottom))]">
           {ask && <p className="line-clamp-3 rounded-[12px] bg-raised px-3 py-2 text-label leading-5 break-words whitespace-pre-wrap">{ask}</p>}
           {turn && (
             <p className="mt-2 flex items-center gap-1.5 text-small text-faint tabular-nums">

@@ -10,7 +10,7 @@ export const stopMonitor = (handle: string) => post<MonitorSummary>(`/v1/monitor
 
 /**
  * 有还在跑的就 4 秒取一次（结束了才看得到），否则 15 秒：转后台不走会话的事件流，只能取。`idlePoll = false`：没有在跑的就
- * 不定时取，新挂的监听随挂它那一轮的 `run.*` 事件失效重取（对话页的「等待中」只看这段对话自己的）。
+ * 不定时取，新挂的监听随挂它的那个工具调用做完（`tool.result`、子调用完成）失效重取（对话页的「等待中」只看这段对话自己的）。
  */
 export function useMonitors(all = false, enabled = true, idlePoll = true) {
   return useQuery({

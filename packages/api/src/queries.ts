@@ -26,6 +26,7 @@ import {
 import { get } from "./http";
 import { keys } from "./keys";
 import type { NestedCallView } from "@komo/protocol";
+import { mergeScope, nestedFinished, SIDE_TOOL, sideScope, type SideKey } from "./side-scope";
 import { subscribeSession, type StreamState } from "./sse";
 import type { SessionTree } from "./types";
 
@@ -149,51 +150,12 @@ export interface Delta {
 
 const TERMINAL = /^run\.(completed|failed|cancelled|abandoned)$/;
 
-/** 一条失效：`exact` 只认这一个 key；否则按前缀，`predicate` 再筛。 */
-interface SideKey {
-  queryKey: readonly unknown[];
-  exact?: boolean;
-  predicate?: (key: readonly unknown[]) => boolean;
-}
-
-/**
- * 说话类事件（用户 / 助手的话、投进来的话、记忆）只改「最后一句与在跑」：bot 列表这一个 key（不连带 `bots` 前缀下的
- * 设置、已归档、开场白、文档）、没归档的对话列表、会话列表。
- */
-export const SIDE_TALK: readonly SideKey[] = [
-  { queryKey: keys.bots, exact: true },
-  { queryKey: ["bots", "chats"], predicate: (key) => !(key[3] as { archived?: boolean } | undefined)?.archived },
-  { queryKey: keys.sessions.all },
-];
-
-/**
- * Run 的进展（`run.*`）还可能改：介入（停住等你）、目标、定时、监听、动态、worker、bot 活动（派出的 worker、提问）。
- * 这些别处有各自的轮询，这里让当前会话自己引起的变化不必等下一拍。
- */
-export const SIDE_RUN: readonly SideKey[] = [
-  ...SIDE_TALK,
-  { queryKey: keys.interventions },
-  { queryKey: keys.matters },
-  { queryKey: keys.automations },
-  { queryKey: keys.monitors },
-  { queryKey: keys.activity },
-  { queryKey: keys.workers },
-  { queryKey: ["bots", "activity"] },
-];
-
-/** 这条事件要不要重取侧栏 / 右栏、重取哪一档；跟这些无关的（工具调用、思考……）回 `undefined`。 */
-export function sideScope(type: string): readonly SideKey[] | undefined {
-  if (type.startsWith("run.")) return SIDE_RUN;
-  if (/^(memory\.|message\.user$|message\.assistant$|host\.note$|line\.reply$)/.test(type)) return SIDE_TALK;
-  return undefined;
-}
-
-/** 事件影响到侧栏和右栏的，按需重取那一块（合并成 400 ms 内一次；合并期间来过 `run.*` 就按宽的一档）。 */
+/** 事件影响到侧栏和右栏的，按需重取那一块（合并成 400 ms 内一次；合并期间来过几档就取几档的并集）。 */
 function sideRefresher(queryClient: QueryClient) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let scope: readonly SideKey[] = [];
   const schedule = (next: readonly SideKey[]) => {
-    if (next.length > scope.length) scope = next;
+    scope = mergeScope(scope, next);
     clearTimeout(timer);
     timer = setTimeout(() => {
       const now = scope;
@@ -271,6 +233,8 @@ export function useSessionEvents(session: string) {
     // （onState 又触发渲染，形成每秒几百次的重连循环）。
     const key = keys.session(session).events;
     const side = sideRefresher(queryClient);
+    // 每个外层调用里已经做完的子调用：子调用一做完（比如脚本里刚 `komo monitor start`）就按工具一档重取
+    const finished = new Map<string, Set<string>>();
     const next = queryClient.getQueryData<{ next: number }>(key)?.next ?? 0;
     // 断开过又连上：可能是 Gateway 重启了。改动记录只活在 Gateway 进程里，重启前那几轮的卡片已经给不出对比，
     // 重取一次摘要，Gateway 不记得的轮次卡片就自己消失（只是网络抖了一下也重取，代价是一个请求）。
@@ -309,6 +273,7 @@ export function useSessionEvents(session: string) {
           }
           if (TERMINAL.test(event.type)) {
             setNestedCalls({});
+            finished.clear();
             void queryClient.invalidateQueries({ queryKey: keys.session(session).tree });
             if (event.run_id && event.type !== "run.abandoned") void mergeRunChanges(queryClient, session, event.run_id);
             // 这一轮记了 / 改了什么记忆：回执重取
@@ -328,6 +293,9 @@ export function useSessionEvents(session: string) {
         } else if (frame.event === "nested_calls") {
           const { call, calls } = frame.data;
           setNestedCalls((current) => ({ ...current, [call]: calls as NestedCallView[] }));
+          let seen = finished.get(call);
+          if (!seen) finished.set(call, (seen = new Set()));
+          if (nestedFinished(seen, calls)) side.schedule(SIDE_TOOL);
         }
       },
     });

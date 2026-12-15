@@ -22,7 +22,8 @@ export function WaitingPopover({ sessionId, kids }: { sessionId: string; kids: r
   const box = useRef<HTMLDivElement>(null);
   const queryClient = useQueryClient();
 
-  // 角标只算这段对话自己的：它的定时与监听变了都有这段对话的 `run.*` 事件（useSessionEvents 失效重取），不再空闲时也每 15 秒取
+  // 角标只算这段对话自己的：一轮中途挂的监听、建的定时随工具调用（含脚本里的子调用）做完失效重取，
+  // 一轮结束随 `run.*` 再取一次（useSessionEvents，见 @komo/api 的 side-scope.ts）；空闲时不再每 15 秒取
   const automations = useAutomations(false, true, false);
   const monitorsQuery = useMonitors(false, true, false);
   // 与动态页「追踪中」同一个筛选（features/activity/waiting.ts）

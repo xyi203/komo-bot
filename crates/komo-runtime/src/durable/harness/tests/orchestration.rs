@@ -1357,6 +1357,24 @@ async fn monitor_delivery_filters_wakes_but_always_records_the_outcome() {
         assert!(
             matches!(&record.state, MonitorState::Ended { detail: Some(detail), .. } if detail == key)
         );
+        // 结束消息、退出码、交回没有都记在登记里（不交回的也记），界面的监听详情看它。
+        let MonitorState::Ended {
+            code,
+            output,
+            delivered,
+            ..
+        } = &record.state
+        else {
+            unreachable!()
+        };
+        assert_eq!(output.as_deref(), Some(key), "{key}");
+        assert_eq!(*delivered, Some(wakes), "{key}");
+        let want_code = match key {
+            "ok" => Some(0),
+            "error" | "quiet" => Some(1),
+            _ => None,
+        };
+        assert_eq!(*code, want_code, "{key}");
         assert_eq!(
             submissions_with(&world, CONV, &format!("monitor-end:{id}"))
                 .await

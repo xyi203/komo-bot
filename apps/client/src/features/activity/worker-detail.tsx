@@ -1,4 +1,6 @@
-import { isApiError, useWorkerDetail } from "@komo/api";
+import { isApiError, useSessionSummary, useWorkerDetail } from "@komo/api";
+import { Link, Navigate } from "@tanstack/react-router";
+import { Icon } from "@/components/icon";
 import { Markdown } from "@/components/markdown";
 import { BlockError, EmptyFrame, Page, SkeletonRows } from "@/components/page";
 import { formatInstantDay, taskLabel } from "@/features/goals/model";
@@ -9,6 +11,29 @@ import { formatElapsed } from "@/lib/format";
 import { useNow } from "@/lib/hooks";
 import { m } from "@/paraglide/messages.js";
 import { isSilentReply } from "@/lib/silent-reply";
+import { workerFallback } from "./monitor";
+import { monitorStatusText, monitorTone } from "./monitor-detail";
+
+const fallbackLink = "inline-flex min-h-9 items-center gap-1.5 rounded-control border border-border bg-surface px-3 text-label text-text no-underline hover:bg-hover-on-white";
+
+/**
+ * worker 详情查不到时：这个 id 其实是一段对话（老链接、别处传错了）就直接转去对话；否则说明可能已删除，
+ * 给「回到动态」和「去对话列表」。
+ */
+function WorkerGone({ session }: { session: string }) {
+  const summary = useSessionSummary(session);
+  if (summary.isPending) return <SkeletonRows count={2} />;
+  if (workerFallback(summary.data) === "chat") return <><EmptyFrame className="mt-6">{m.worker_detail_opening_chat()}</EmptyFrame><Navigate to="/sessions/$sessionId" params={{ sessionId: session }} replace /></>;
+  return (
+    <>
+      <EmptyFrame className="mt-6">{m.worker_detail_gone()}</EmptyFrame>
+      <div className="flex flex-wrap gap-2">
+        <Link to="/activity" className={fallbackLink}><Icon name="arrow-left" className="size-3.5 text-muted" />{m.worker_detail_to_activity()}</Link>
+        <Link to="/" className={fallbackLink}><Icon name="chat" className="size-3.5 text-muted" />{m.worker_detail_to_chats()}</Link>
+      </div>
+    </>
+  );
+}
 
 /**
  * worker 详情（docs/web.md「/activity/worker/$session」）：直接走 `GET /v1/workers/{id}`，
@@ -27,7 +52,7 @@ export function WorkerDetailPage({ session }: { session: string }) {
           {query.isPending ? (
             <SkeletonRows count={3} />
           ) : gone ? (
-            <EmptyFrame className="mt-6">{m.worker_detail_missing()}</EmptyFrame>
+            <WorkerGone session={session} />
           ) : (
             <BlockError message={m.activity_error({ message: errorText(query.error) })} onRetry={() => void query.refetch()} />
           )}
@@ -54,8 +79,8 @@ export function WorkerDetailPage({ session }: { session: string }) {
         <Rail>
           <Line bot={bot} at={task.started_at}>{m.worker_detail_started({ name: bot.name })}</Line>
           {monitors.length > 0 ? monitors.map((mon) => (
-            <Line key={mon.handle} icon={<WorkerMark tone={mon.state === "ended" ? "done" : "running"} ring="" />} at={mon.started_at}>
-              {mon.title || mon.command} · {mon.state === "ended" ? (mon.detail || m.activity_monitor_ended({ reason: mon.reason || "—" })) : m.goal_task_running()}
+            <Line key={mon.handle} icon={<WorkerMark tone={monitorTone(mon)} ring="" />} at={mon.started_at}>
+              <Link to="/activity/monitor/$handle" params={{ handle: mon.handle.replace(/^#/, "") }} className="text-text no-underline hover:underline" title={mon.detail}>{mon.title || mon.command}</Link> · {monitorStatusText(mon, now)}
             </Line>
           )) : task.monitors > 0 && <Line icon={<WorkerMark tone="running" ring="" />} at={task.started_at}>{m.worker_detail_monitors({ count: task.monitors })}</Line>}
           {live && <Line icon={<WorkerMark tone={tone} ring="" />} at={task.started_at}>{m.worker_detail_running({ elapsed: formatElapsed(task.started_at, now) })}</Line>}

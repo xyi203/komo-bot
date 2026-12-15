@@ -94,7 +94,31 @@ pub enum MonitorState {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
         at: i64,
+        /// 脚本自己退出时的退出码（被信号终止、别的原因结束为空）；界面按它出各语言的状态。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<i32>,
+        /// 结束时组的那条消息（最后的输出、stderr 末尾），截到末尾 [`OUTPUT_CHARS`] 字；
+        /// 按 `delivery` 不交回的也记，界面的监听详情看它。旧登记没有。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+        /// 结束消息交回挂它的会话了没有（`delivery` 过滤、会话不在了都是 `false`）。旧登记没有。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delivered: Option<bool>,
     },
+}
+
+/// 登记里结束消息最多留多少字（留末尾）：64 条已结束的都在一份 document 里，不能太大。
+pub const OUTPUT_CHARS: usize = 2000;
+
+/// 留 `text` 的末尾 `max` 个字，截过的开头加 `…`。
+fn tail_chars(text: &str, max: usize) -> String {
+    let count = text.chars().count();
+    if count <= max {
+        return text.to_owned();
+    }
+    let mut kept: String = "…".into();
+    kept.extend(text.chars().skip(count - max));
+    kept
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -311,14 +335,17 @@ pub(crate) async fn finish_in_tx(
     let (conversation, title) = (record.conversation, record.title.clone());
     // 表读（会话在不在、请求键、head）先于这次提交的第一次表写；登记是 document，不算表写。
     let present = end.wakes(record.delivery) && super::can_wake(tx, conversation).await?;
-    let reason = match &end {
-        MonitorEnd::Exit(_) => "exit",
-        MonitorEnd::Other(reason) => reason.as_str(),
+    let (reason, code) = match &end {
+        MonitorEnd::Exit(code) => ("exit", *code),
+        MonitorEnd::Other(reason) => (reason.as_str(), None),
     };
     record.state = MonitorState::Ended {
         reason: reason.to_owned(),
         detail: detail.map(str::to_owned),
         at: tx.now(),
+        code,
+        output: Some(tail_chars(&message, OUTPUT_CHARS)),
+        delivered: Some(present),
     };
     store(tx, &registry).await?;
     if present {
@@ -486,6 +513,9 @@ async fn end_record(
                 reason: reason.to_owned(),
                 detail: Some(detail),
                 at: now,
+                code: None,
+                output: None,
+                delivered: None,
             };
         }
     })
@@ -549,5 +579,11 @@ mod tests {
         assert_eq!(exit.delivery, MonitorDelivery::Exit);
         assert_eq!(events.delivery, MonitorDelivery::Events);
         assert_eq!(parse(json!(registry)).unwrap(), registry);
+    }
+
+    #[test]
+    fn the_end_message_keeps_its_tail() {
+        assert_eq!(tail_chars("abc", 3), "abc");
+        assert_eq!(tail_chars("已结束abc", 3), "…abc");
     }
 }

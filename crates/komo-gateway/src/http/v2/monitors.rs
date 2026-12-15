@@ -78,6 +78,17 @@ async fn list(
     }))
 }
 
+/// 线上的 `delivery` 词（与 `MonitorDelivery` 的 serde 一致）。
+fn delivery_word(delivery: monitor::MonitorDelivery) -> &'static str {
+    use monitor::MonitorDelivery;
+    match delivery {
+        MonitorDelivery::Events => "events",
+        MonitorDelivery::Exit => "exit",
+        MonitorDelivery::Failure => "failure",
+        MonitorDelivery::Silent => "silent",
+    }
+}
+
 /// 监听清单（见 [`list`]）；目标详情（`matters::overview`）也用它。
 pub(crate) async fn summaries(
     core: &DurableCore,
@@ -100,12 +111,23 @@ pub(crate) async fn summaries(
         let (state, reason, detail, ended_at) = match &record.state {
             MonitorState::Starting => ("starting", None, None, None),
             MonitorState::Running => ("running", None, None, None),
-            MonitorState::Ended { reason, detail, at } => (
+            MonitorState::Ended {
+                reason, detail, at, ..
+            } => (
                 "ended",
                 Some(reason.clone()),
                 detail.clone(),
                 Some(time_of(*at)),
             ),
+        };
+        let (exit_code, output, delivered) = match &record.state {
+            MonitorState::Ended {
+                code,
+                output,
+                delivered,
+                ..
+            } => (*code, output.clone(), *delivered),
+            _ => (None, None, None),
         };
         let mut command: String = record.command.chars().take(COMMAND_CHARS).collect();
         if record.command.chars().count() > COMMAND_CHARS {
@@ -123,6 +145,10 @@ pub(crate) async fn summaries(
             deadline: time_of(record.deadline),
             command,
             detached: record.is_detached(),
+            exit_code,
+            output,
+            delivered,
+            delivery: Some(delivery_word(record.delivery).to_owned()),
         });
     }
     Ok(monitors)

@@ -1,6 +1,7 @@
-import type { ActivityResponse, WorkerDetailResponse } from "@komo/protocol";
+import type { ActivityResponse, SessionSummary, WorkerDetailResponse } from "@komo/protocol";
 import { useQuery } from "@tanstack/react-query";
 import { globalLive } from "./global-stream";
+import { fetchSessionSummary } from "./actions";
 import { get } from "./http";
 import { keys } from "./keys";
 
@@ -26,6 +27,17 @@ export function useActivity(bot?: string) {
           || data.tracked.items.some((row) => row.attached_live || row.status.display === "in_progress"));
       return live ? LIVE_POLL_MS : IDLE_POLL_MS;
     },
+    retry: false,
+  });
+}
+
+/** 单个会话的摘要（`GET /v1/sessions/{id}`）：监听详情看挂它的会话是对话还是 worker，worker 详情查不到时看它是不是对话。 */
+export function useSessionSummary(id: string | undefined, enabled = true) {
+  return useQuery<SessionSummary>({
+    queryKey: keys.sessions.detail(id ?? ""),
+    queryFn: () => fetchSessionSummary(id ?? ""),
+    enabled: !!id && enabled,
+    staleTime: 30_000,
     retry: false,
   });
 }

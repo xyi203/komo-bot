@@ -6,8 +6,7 @@
 //! | 调用方 | `MEMORY.md` / 主题 | 共享 `MEMORY.md`（`--shared`） | `SOUL.md` |
 //! |---|---|---|---|
 //! | 终端（不带会话，= 主人） | 写 | 写 | 写 |
-//! | 主会话里主人发起的 Run | 写 | 写 | 写（提示词要求只在主人要求时） |
-//! | 主会话里定时 / 监听 / 任务交回唤醒的 Run | 写 | 不能 | 不能 |
+//! | 主会话里的 Run（主人发起，或定时 / 监听 / 任务交回唤醒） | 写 | 写 | 写（提示词要求只在主人要求时） |
 //! | 主动看看、worker | 不能 | 不能 | 不能 |
 //!
 //! 和 `ops` 里的作用域一样，这只防误用，不是安全边界：身份来自环境变量。
@@ -25,22 +24,12 @@ use crate::service::durable::background::tidy_up;
 use crate::service::error::{OperationError, OperationResult};
 use crate::service::state::GatewayState;
 
-/// 定时 / 监听唤醒的 Run 改 `SOUL.md` 的拒绝文本。
-pub(crate) const UNATTENDED_SOUL_DENIED: &str =
-    "这一轮不是主人发起的（定时、监听或任务交回唤醒），不能改 SOUL.md；要改先问主人。";
-
-/// 定时 / 监听唤醒的 Run 改共享记忆的拒绝文本。
-pub(crate) const UNATTENDED_SHARED_DENIED: &str = "这一轮不是主人发起的（定时、监听或任务交回唤醒），不能改共享记忆（关于主人）；\
-     记进自己的 MEMORY.md（去掉 --shared），或等主人在的时候再记。";
-
-/// 一次写入的调用方：改哪个 bot、算谁改的、能不能动 `SOUL.md`。
+/// 一次写入的调用方：改哪个 bot、算谁改的。
 struct Writer {
     agent: String,
     author: DocAuthor,
     session: Option<SessionId>,
     run: Option<RunId>,
-    /// 主人在场（终端，或主人发起的 Run）：能改 `SOUL.md` 与共享记忆。
-    attended: bool,
 }
 
 impl Writer {
@@ -118,19 +107,13 @@ async fn writer(
             author: DocAuthor::Owner,
             session: None,
             run: None,
-            attended: true,
         },
-        Some((session, run)) => {
-            let core = state.core()?;
-            let attended = core.run_started_by_operator(&run).await;
-            Writer {
-                agent,
-                author: DocAuthor::Model,
-                session: Some(session),
-                run: Some(run),
-                attended,
-            }
-        }
+        Some((session, run)) => Writer {
+            agent,
+            author: DocAuthor::Model,
+            session: Some(session),
+            run: Some(run),
+        },
     })
 }
 
@@ -189,15 +172,13 @@ fn where_archive(shared: bool) -> String {
     }
 }
 
-/// 行操作改哪份：这个 bot 的，或共享的（要主人在场）。
+/// 行操作改哪份：这个 bot 的，或共享的。
 fn target(state: &GatewayState, writer: &Writer, shared: bool) -> OperationResult<BotFiles> {
-    if !shared {
-        return Ok(state.bot_files(&writer.agent));
+    if shared {
+        Ok(state.shared_files())
+    } else {
+        Ok(state.bot_files(&writer.agent))
     }
-    if !writer.attended {
-        return Err(OperationError::invalid(UNATTENDED_SHARED_DENIED));
-    }
-    Ok(state.shared_files())
 }
 
 /// 一次行操作的回执：每条改动一行。
@@ -298,9 +279,6 @@ async fn edit_whole(
             Ok(format!("已写 {path}（第 {} 版）", files.revision(&path)))
         }
         MemoryEditOp::Soul { text } => {
-            if !writer.attended {
-                return Err(OperationError::invalid(UNATTENDED_SOUL_DENIED));
-            }
             refuse_secret(&text, "SOUL.md 里")?;
             if text.trim().is_empty() {
                 return Err(OperationError::invalid("SOUL.md 不能写成空的"));

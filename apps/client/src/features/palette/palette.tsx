@@ -44,7 +44,7 @@ export function Palette() {
         <Dialog.Overlay className="fixed inset-0 z-30 bg-[rgb(0_0_0/0.08)]" />
         <Dialog.Content
           aria-describedby={undefined}
-          className="fixed top-[18vh] left-1/2 z-35 flex max-h-[min(560px,calc(100svh-96px))] w-[min(560px,calc(100vw-32px))] -translate-x-1/2 flex-col overflow-hidden rounded-[20px] bg-surface p-2 text-text shadow-[0_0_0_1px_rgb(0_0_0/0.08),0_16px_48px_rgb(0_0_0/0.16)] outline-none max-[900px]:top-[var(--app-top,0px)] max-[900px]:left-0 max-[900px]:h-[var(--app-height,100dvh)] max-[900px]:max-h-none max-[900px]:w-full max-[900px]:translate-x-0 max-[900px]:rounded-none max-[900px]:pb-[env(safe-area-inset-bottom)] max-[900px]:shadow-none"
+          className="fixed top-[18vh] left-1/2 z-35 flex max-h-[min(560px,calc(100svh-96px))] w-[min(560px,calc(100vw-32px))] -translate-x-1/2 flex-col overflow-hidden rounded-[20px] bg-surface p-2 text-text shadow-[0_0_0_1px_rgb(0_0_0/0.08),0_16px_48px_rgb(0_0_0/0.16)] outline-none max-[900px]:top-[var(--app-top,0px)] max-[900px]:left-0 max-[900px]:h-[var(--app-height,100dvh)] max-[900px]:max-h-none max-[900px]:w-full max-[900px]:translate-x-0 max-[900px]:rounded-none max-[900px]:pb-[var(--safe-bottom)] max-[900px]:shadow-none"
         >
           <Dialog.Title className="sr-only">{m.palette_title()}</Dialog.Title>
           <PaletteBody />

@@ -19,7 +19,7 @@ export function TabBar() {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const waiting = useBots().data?.waiting_count ?? 0;
   return (
-    <nav aria-label={m.nav_label()} className="grid shrink-0 grid-cols-3 border-t border-border bg-ground pb-[env(safe-area-inset-bottom)]">
+    <nav aria-label={m.nav_label()} className="grid shrink-0 grid-cols-3 border-t border-border bg-ground pb-[var(--safe-bottom)]">
       <Tab to="/bots" icon="chat" text={m.sidebar_chats()} label={m.sidebar_chats()} active={hasBotColumn(pathname)} />
       <Tab to="/activity" icon="inbox" text={m.nav_activity()} label={waiting > 0 ? m.activity_waiting({ count: waiting }) : m.nav_activity()} active={pathname.startsWith("/activity") || pathname.startsWith("/goals")}>
         {waiting > 0 && (

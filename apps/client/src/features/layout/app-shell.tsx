@@ -7,6 +7,7 @@ import { useNarrow } from "@/lib/hooks";
 import { useServiceWorker } from "@/lib/pwa";
 import { cn } from "@/lib/utils";
 import { useViewportVars } from "@/lib/viewport";
+import { ViewportDebug } from "@/lib/viewport-debug";
 import { SettingsDialog } from "@/features/settings/settings-dialog";
 import { openSettings, settingsSectionOf } from "@/features/settings/store";
 import { hidesTabBar, isBotListPath } from "./paths";
@@ -59,7 +60,7 @@ export function AppShell() {
       {/* 桌面壳的拖窗口条（只在 macOS 桌面壳里显示，见 styles.css）：要排在最前，后面的按钮才能从拖动区里挖出来 */}
       <div aria-hidden="true" className="titlebar" />
       {narrow ? (
-        <div className="fixed inset-x-0 top-[var(--app-top,0px)] flex h-[var(--app-height,100dvh)] flex-col overflow-hidden bg-surface pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)]">
+        <div data-app-shell className="fixed inset-x-0 top-[var(--app-top,0px)] flex h-[var(--app-height,100dvh)] flex-col overflow-hidden bg-surface pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)]">
           {isBotListPath(pathname) ? (
             <Sidebar full />
           ) : (
@@ -76,6 +77,7 @@ export function AppShell() {
       <Palette />
       <SettingsDialog />
       <Toaster />
+      <ViewportDebug />
     </>
   );
 }

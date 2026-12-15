@@ -78,6 +78,8 @@
 @custom-variant narrow (@media (max-width: 900px));
 /* macOS 桌面壳（data-desktop="darwin"）：图标栏在那里更宽，带文字标签 */
 @custom-variant mac ([data-desktop="darwin"] &);
+/* 手机软键盘弹起（src/lib/viewport.ts 在 <html> 上标 data-keyboard），用法 `keyboard:pb-2`。 */
+@custom-variant keyboard ([data-keyboard] &);
 
 @layer base {
   html,
@@ -86,7 +88,12 @@
     height: 100%;
   }
   html {
+    /* 底部安全区（主屏幕横条）：软键盘弹起时键盘已经盖住横条，再留就是输入框和键盘之间的空白，置 0（src/lib/viewport.ts） */
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
     -webkit-tap-highlight-color: transparent;
+  }
+  html[data-keyboard] {
+    --safe-bottom: 0px;
     -webkit-text-size-adjust: 100%;
   }
   body {

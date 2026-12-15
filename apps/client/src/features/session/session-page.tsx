@@ -295,7 +295,6 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
       <ChatLayout
         name={name}
         title={<BotHeader bot={panelBot} chat={main ? m.sidebar_main_chat() : name} main={main} worker={worker ? { handle, back } : undefined} />}
-        model={<ModelChip main={main} bot={panelBot} />}
         backBot={bot ? undefined : parentBot}
         backTo={back?.session}
         backLabel={back ? m.worker_back_to({ title: back.label }) : undefined}
@@ -362,6 +361,7 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
             sessionId={sessionId}
             main={main}
             context={context}
+            model={<ModelChip main={main} bot={panelBot} />}
             disabled={!ready}
             archived={archived}
             busy={busy}

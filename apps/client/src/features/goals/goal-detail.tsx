@@ -22,6 +22,8 @@ import { GoalChips, GoalTimeline, useBotIndex } from "./goal-timeline";
 import { ScheduleRow } from "./schedule";
 import { BackLink, Chip } from "./timeline-ui";
 import { matchesMonitor } from "./waits";
+import { monitorEnd } from "@/features/activity/monitor";
+import { monitorEndText } from "@/features/activity/monitor-detail";
 
 // 每个状态能做什么（docs/goals.md §4 的表；「不再追踪」对有终点的目标是搁置 `park`，对没有终点的是 `retire`，docs/redesign.md §1.4）。
 type Verb = "done" | "next" | "wait" | "park" | "edit" | "drop" | "resume" | "reopen" | "retire" | "unlink";
@@ -505,16 +507,10 @@ function PendingIssues({ activity, intervention }: { activity: MatterActivity[];
   return issues.map((issue) => <IssueCard key={issue.handle} item={issue} />);
 }
 
-function endReason(reason?: string) {
-  switch (reason) {
-    case "exit": return undefined;
-    case "timeout": return m.wait_timeout();
-    case "interrupted": case "shutdown": return m.wait_interrupted();
-    case "stopped": case "cancelled": return m.automation_status_cancelled();
-    case "failed": case "start_failed": return m.call_failed();
-    case "limit": case "flood": return m.wait_limit();
-    default: return reason;
-  }
+/** 结束原因按界面语言（Gateway 的中文 `detail` 在监听详情里原样给）。 */
+function endText(monitor: MonitorSummary) {
+  const end = monitorEnd(monitor);
+  return end && monitorEndText(end);
 }
 
 function WaitRow({ trigger, monitor, busy, onStop, onUnlink }: {
@@ -532,8 +528,8 @@ function WaitRow({ trigger, monitor, busy, onStop, onUnlink }: {
     <div className={itemClass}>
       <ItemBody
         icon={<Icon name="clock" />}
-        title={monitor?.session ? (
-          <Link to="/sessions/$sessionId" params={{ sessionId: monitor.session }} className={linkClass}>
+        title={monitor ? (
+          <Link to="/activity/monitor/$handle" params={{ handle: monitor.handle.replace(/^#/, "") }} className={linkClass}>
             <ArrowLink>{title}</ArrowLink>
           </Link>
         ) : title}
@@ -557,7 +553,7 @@ function WaitRow({ trigger, monitor, busy, onStop, onUnlink }: {
             )}
           </>
         }
-        desc={ended ? [endReason(monitor.reason), monitor.detail, duration].filter(Boolean).join(" · ") : confirm && monitor ? m.goal_monitor_stop_hint({ command: monitor.command }) : undefined}
+        desc={ended ? [endText(monitor), duration].filter(Boolean).join(" · ") : confirm && monitor ? m.goal_monitor_stop_hint({ command: monitor.command }) : undefined}
       />
     </div>
   );

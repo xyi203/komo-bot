@@ -413,6 +413,26 @@ async fn unsettled_monitor_wake_keeps_item_in_progress_until_run_settles() {
     })
     .await;
 
+    // 已结束的监听在清单里带退出码、交回的结束消息与交回没有（网页的监听详情看它们）。
+    let (_, listed) = gateway.get_json("/v1/monitors?all=true").await;
+    let ended = listed["monitors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["handle"] == handle)
+        .unwrap_or_else(|| panic!("{listed}"));
+    assert_eq!(ended["state"], "ended", "{ended}");
+    assert_eq!(ended["reason"], "exit", "{ended}");
+    assert_eq!(ended["exit_code"], 0, "{ended}");
+    assert_eq!(ended["delivered"], true, "{ended}");
+    assert!(ended["delivery"].is_string(), "{ended}");
+    assert!(
+        ended["output"]
+            .as_str()
+            .is_some_and(|text| text.contains("快退脚本")),
+        "{ended}"
+    );
+
     // 空窗 1：监听已结束、`monitor-end:` 处于 Queued（Run1 仍卡在 gate1）：必须是 `in_progress`！
     let (_, detail_queued) = gateway.get_json(&format!("/v1/matters/{id}")).await;
     assert_eq!(detail_queued["matter"]["state"], "waiting");

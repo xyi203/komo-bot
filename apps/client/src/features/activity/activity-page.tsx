@@ -18,6 +18,7 @@ import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { byTimeDesc, checkNote, workerTime } from "./board";
 import { IssueCard } from "./issue-actions";
+import { monitorStatusText } from "./monitor-detail";
 import { shortAgo } from "./time";
 
 type Tab = "tracked" | "done";
@@ -38,20 +39,24 @@ function When({ iso, className }: { iso?: string; className?: string }) {
 /** 一行：状态图标、#编号、标题（单行截断）、行尾小计数 / 状态、相对时间。点进去是详情，不进会话。 */
 const childRow = "-mx-2 flex min-h-10 min-w-0 items-center gap-x-2.5 rounded-inner px-2 py-1.5 text-body leading-5 text-text no-underline transition-colors hover:bg-hover-on-white";
 const Num = ({ n }: { n?: string | number }) => (n ? <span className="shrink-0 text-label text-faint tabular-nums">#{n}</span> : null);
-type RowLink = { worker: string } | { automations: true };
+type RowLink = { worker: string } | { monitor: string } | { automations: true };
 
 /** 子行（单列）：图标、标题（截断，悬停看全）、状态、时间。 */
-function Child({ icon, num, title, status, time, to }: { icon: ReactNode; num?: string; title: string; status?: string; time?: string; to?: RowLink }) {
+function Child({ icon, num, title, place, status, statusTitle, time, to }: { icon: ReactNode; num?: string; title: string; place?: string; status?: string; statusTitle?: string; time?: string; to?: RowLink }) {
   const body = (
     <>
       {icon}
       <Num n={num} />
-      <span className="min-w-0 flex-1 truncate" title={title}>{title}</span>
-      {status && <span className="max-w-[40%] shrink-0 truncate text-small text-muted narrow:hidden" title={status}>{status}</span>}
+      <span className="flex min-w-0 flex-1 items-baseline gap-x-2" title={[title, place].filter(Boolean).join("\n")}>
+        <span className="min-w-0 truncate">{title}</span>
+        {place && <span className="max-w-[45%] shrink-0 truncate text-small text-faint">{place}</span>}
+      </span>
+      {status && <span className="max-w-[40%] shrink-0 truncate text-small text-muted narrow:hidden" title={statusTitle ?? status}>{status}</span>}
       <When iso={time} />
     </>
   );
   if (to && "worker" in to) return <Link to="/activity/worker/$session" params={{ session: to.worker }} className={childRow}>{body}</Link>;
+  if (to && "monitor" in to) return <Link to="/activity/monitor/$handle" params={{ handle: to.monitor }} className={childRow}>{body}</Link>;
   if (to) return <Link to="/automations" className={childRow}>{body}</Link>;
   return <div className={childRow}>{body}</div>;
 }
@@ -65,12 +70,14 @@ function WorkerChild({ worker: { task, bot_name }, now }: { worker: ActivityWork
   return <Child icon={<WorkerMark tone={tone} ring="shadow-[0_0_0_1.5px_var(--color-surface)]" />} num={task.handle} title={task.title || workerTitle(task.title, task.handle)} status={status} time={workerTime({ task })} to={{ worker: task.session }} />;
 }
 
+/** 监听一行：标题、所在会话（淡色，单独一段，不和标题拼成一句）、按界面语言的状态；点进去是监听详情。 */
 function MonitorChild({ item: { monitor, place }, now }: { item: ActivityMonitor; now: number }) {
   const ended = monitor.state === "ended";
-  const status = ended
-    ? monitor.detail || m.activity_monitor_ended({ reason: monitor.reason || "—" })
-    : m.activity_monitor_running({ elapsed: formatElapsed(monitor.started_at, now), deadline: formatWhen(monitor.deadline) });
-  return <Child icon={<Glyph name="loop" />} title={[monitor.title || monitor.command, place && m.activity_in_chat({ title: place })].filter(Boolean).join(" · ")} status={status} time={ended ? (monitor.ended_at ?? monitor.started_at) : monitor.started_at} num={monitor.handle} to={monitor.session ? { worker: monitor.session } : undefined} />;
+  const status = monitorStatusText(monitor, now);
+  return (
+    <Child icon={<Glyph name="loop" />} title={monitor.title || monitor.command} place={place ? m.activity_in_chat({ title: place }) : undefined} status={status}
+      statusTitle={[status, monitor.detail].filter(Boolean).join("\n")} time={ended ? (monitor.ended_at ?? monitor.started_at) : monitor.started_at} num={monitor.handle} to={{ monitor: monitor.handle.replace(/^#/, "") }} />
+  );
 }
 
 function WakeChild({ wake }: { wake: AutomationSummary }) {

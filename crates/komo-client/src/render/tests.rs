@@ -105,6 +105,10 @@ fn a_monitor_list_shows_age_deadline_title_and_session() {
         deadline: NOW + jiff::SignedDuration::from_mins(30),
         command: "gh run watch 1".into(),
         detached: false,
+        exit_code: None,
+        output: None,
+        delivered: None,
+        delivery: None,
     };
     let ended = MonitorSummary {
         handle: "8".into(),

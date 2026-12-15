@@ -670,9 +670,23 @@ pub struct MonitorSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(type = "string"))]
     pub ended_at: Option<Timestamp>,
-    // 退出码或结束原因说明，不含 stdout、stderr。
+    // 退出码或结束原因说明，不含 stdout、stderr。Gateway 写的中文句子，给模型看的；界面按
+    // `reason` / `exit_code` 出各语言的状态，这句放详情里原样给。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// 脚本自己退出时的退出码（只有 `reason == "exit"` 且不是被信号终止的有；旧登记没有）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// 结束时交回（或按 `delivery` 本该交回）的那条消息，留末尾约 2000 字；旧登记、被停掉的没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    /// 结束消息交回挂它的会话了没有；旧登记、没结束的为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered: Option<bool>,
+    /// 什么时候叫醒挂它的会话：`events`（每条事件）/ `exit`（结束时）/ `failure`（失败才叫）/
+    /// `silent`（不叫）。旧 Gateway 不给。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

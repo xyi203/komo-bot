@@ -71,6 +71,18 @@ export function findMonitor<T extends Pick<MonitorSummary, "handle">>(monitors: 
 }
 
 /** 挂监听的会话点过去到哪：worker（kind = task）去 worker 详情，别的去对话。 */
+/**
+ * 监听所在会话叫什么，和 Gateway 给动态列表算的一样（service/activity.rs 的 session_place）：
+ * 某个 bot 的主对话叫 bot 名，别的会话用标题；都没有返回 undefined（调用方显示「未知会话」）。
+ */
+export function placeName(session: string | undefined, bots: readonly { session: string; name: string }[] | undefined, summary?: { kind: string; title?: string | null }): string | undefined {
+  if (!session) return undefined;
+  const bot = bots?.find((row) => row.session === session);
+  if (bot) return bot.name;
+  if (summary?.kind === "main") return undefined;
+  return summary?.title?.trim() || undefined;
+}
+
 export function placeTarget(session: string, kind?: string): { worker: string } | { session: string } {
   return kind === "task" ? { worker: session } : { session };
 }

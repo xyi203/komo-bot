@@ -1351,6 +1351,7 @@
   "monitor_place_unknown": "Unknown conversation",
   "monitor_detail_started": "Started",
   "monitor_detail_command": "Command",
+  "monitor_detail_ended": "Ended",
   "monitor_detail_deadline": "Deadline {when}",
   "monitor_detail_running": "Running for {elapsed}",
   "monitor_detail_ran": "Ran {elapsed}",

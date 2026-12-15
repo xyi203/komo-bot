@@ -7,6 +7,7 @@ import {
   useBots,
   useInterventions,
   useMemoryChanges,
+  useQueuedInputs,
   useModels,
   useSessionChanges,
   useSessionEvents,
@@ -30,6 +31,7 @@ import { useSend } from "@/features/composer/use-send";
 import { ConversationProvider, type ConversationContext, type ProcessTab } from "@/features/conversation/context";
 import { foldEvents, type Turn } from "@/features/conversation/model";
 import { carriedSuggestionIds } from "@/features/conversation/suggestion-cards";
+import { queuedRuns } from "@/features/conversation/queue";
 import { Thread } from "@/features/conversation/thread";
 import { PanelLauncher, type PanelEntry } from "@/features/process/panel-launcher";
 import { ProcessPanel } from "@/features/process/process-panel";
@@ -263,6 +265,9 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   const ready = status === "ready" && !archived && !navigating;
   // 「正在输入」只给真在跑的 Run；停住等你答复的（`waiting`）由投进对话的提问和对话列的黄点表示
   const busy = [...(view?.runs.values() ?? [])].some((run) => !run.waiting);
+  // 只有排队、还没有话的那几轮：向 Gateway 要原话，刷新后、别的设备发的也画成气泡
+  const waitingRuns = useMemo(() => (view ? queuedRuns(view.items.filter((item): item is Turn => item.kind === "turn")) : []), [view]);
+  const queuedInputs = useQueuedInputs(sessionId, waitingRuns).data?.items;
   // 顶栏「⋯」里的归档 / 删除：worker 与支线对话才有（主对话、定时会话不给）；删除后回派它的对话或它的 bot
   const navigate = useNavigate();
   const menuTarget =
@@ -403,7 +408,7 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
           view && (
             <>
               {hasOlder && <OlderHistory scroller={scroller} loading={olderLoading} error={olderError} onLoad={showOlder} />}
-              <Thread receipts={receipts?.receipts ?? []} view={view} delta={delta} pending={pending} kids={kids} isHome={main} busy={busy} onRetry={retry} />
+              <Thread receipts={receipts?.receipts ?? []} view={view} delta={delta} pending={pending} known={queuedInputs} kids={kids} isHome={main} busy={busy} onRetry={retry} />
               {main && panelBot && <PendingCards bot={panelBot.id} carried={carried} />}
             </>
           )

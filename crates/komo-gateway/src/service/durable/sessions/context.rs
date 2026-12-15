@@ -5,13 +5,14 @@
 //! （采用时还会再查，上下文在这之间可能变了）。目标是会话当前分支（`current_branch`）。
 
 use komo_kernel::durable::context_edit::{ContextListing, EditOp, EditRequest, list, plan_edit};
+use komo_kernel::durable::{Content, ContentBlock, Storage};
 use komo_kernel::durable::{ConversationId, SessionLifecycle, legacy_ids};
 use komo_kernel::protocol::http::{
-    ContextEditResponse, WorkingMemory, WorkingRequest, WorkingUpdate,
+    ContextEditResponse, QueuedInput, QueuedInputs, WorkingMemory, WorkingRequest, WorkingUpdate,
 };
 use komo_runtime::durable::{
     DurableError,
-    harness::{context_edit, live, working},
+    harness::{InboxItem, InboxState, context_edit, inbox, live, working},
 };
 
 use super::{DurableCore, SessionError};
@@ -19,6 +20,14 @@ use super::{DurableCore, SessionError};
 impl DurableCore {
     async fn context_conversation(&self, session: &str) -> Result<ConversationId, SessionError> {
         Ok(self.session(session).await?.current_branch)
+    }
+
+    /// 还在排队的用户输入的原话（`GET /v1/sessions/{id}/queue`）：读已提交的 `komo.inbox`，不经过提交线。
+    pub async fn queued_inputs(&self, session: &str) -> Result<QueuedInputs, SessionError> {
+        let conversation = self.context_conversation(session).await?;
+        Ok(QueuedInputs {
+            items: queued_inputs(&*self.storage, conversation).await?,
+        })
     }
 
     /// 当前上下文里的可见条目（`komo context show`）。
@@ -102,4 +111,51 @@ impl DurableCore {
             .await?;
         Ok(())
     }
+}
+
+/// \`komo.inbox\` 里排着的用户输入（插话与后续输入；系统递的内部输入与 write 不算）。
+pub(super) async fn queued_inputs(
+    storage: &dyn Storage,
+    conversation: ConversationId,
+) -> Result<Vec<QueuedInput>, DurableError> {
+    let state: InboxState = match storage
+        .find_document(&inbox::inbox_address(conversation))
+        .await?
+    {
+        None => return Ok(Vec::new()),
+        Some(record) => serde_json::from_value(record.value)
+            .map_err(|e| DurableError::rejected(format!("komo.inbox is malformed: {e}")))?,
+    };
+    Ok(state.items.iter().filter_map(queued_input).collect())
+}
+
+fn queued_input(item: &InboxItem) -> Option<QueuedInput> {
+    let (id, content, steer) = match item {
+        InboxItem::Steer {
+            id,
+            content,
+            internal: false,
+            ..
+        } => (id, content, true),
+        InboxItem::FollowUp {
+            id,
+            content,
+            internal: false,
+            ..
+        } => (id, content, false),
+        _ => return None,
+    };
+    let images = match content {
+        Content::Text(_) => 0,
+        Content::Blocks(blocks) => blocks
+            .iter()
+            .filter(|block| matches!(block, ContentBlock::Image { .. }))
+            .count(),
+    };
+    Some(QueuedInput {
+        run: legacy_ids::run_id(*id).as_str().to_owned(),
+        text: super::tree::content_text(content),
+        images: u32::try_from(images).unwrap_or(u32::MAX),
+        steer,
+    })
 }

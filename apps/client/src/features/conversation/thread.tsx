@@ -20,7 +20,7 @@ import { BotMailCard, SentMailLine } from "./bot-mail-card";
 import { ReplyView } from "./reply";
 import { TurnView } from "./turn";
 import { UserBubble, WakeNotice } from "./user-bubble";
-import { liveLayout } from "./queue";
+import { liveLayout, type KnownQueued } from "./queue";
 
 export interface PendingSend {
   id: string;
@@ -41,6 +41,7 @@ export function Thread({
   view,
   delta,
   pending,
+  known,
   kids,
   receipts,
   isHome,
@@ -50,6 +51,8 @@ export function Thread({
   view: View;
   delta: Delta | null;
   pending: readonly PendingSend[];
+  /** Gateway 给的排队原话（`GET /v1/sessions/{id}/queue`）：对不上本页气泡的排队轮用它画气泡。 */
+  known?: readonly KnownQueued[];
   kids: readonly SessionSummary[];
   receipts: readonly RunReceipt[];
   isHome: boolean;
@@ -63,7 +66,7 @@ export function Thread({
   const lastSpoken = items.findLast((item) => (item.kind === "turn" && item.answer && !isSilentReply(item.answer.text)) || item.kind === "reply");
   const empty = !view.items.length && !pending.length && !view.runs.size;
   const now = useNow(otherKids.length > 0);
-  const layout = useMemo(() => liveLayout(view.items.filter((item): item is Turn => item.kind === "turn"), pending, busy), [view, pending, busy]);
+  const layout = useMemo(() => liveLayout(view.items.filter((item): item is Turn => item.kind === "turn"), pending, busy, known), [view, pending, busy, known]);
   return (
     <>
       {empty && (
@@ -126,9 +129,25 @@ export function Thread({
           </div>
         );
       })}
+      {layout.queuedTexts.map((q) => {
+        // 刷新后、别的设备发的排队消息：和本页发的一样画成气泡 + 灰字「排队中」
+        const { attachments, text } = splitAttachments(q.text);
+        return (
+          <div key={`queued-${q.run}`} className="mt-6 mb-2 flex flex-col items-end gap-1">
+            <AttachmentList attachments={attachments} />
+            {text.trim() && (
+              <div className="max-w-[80%] rounded-[16px] bg-raised px-3.5 py-2 text-read leading-6 break-words whitespace-pre-wrap max-[600px]:max-w-[88%]">{text}</div>
+            )}
+            {!!q.images && !attachments.length && <span className="text-small text-muted">{m.thread_queued_images({ count: q.images })}</span>}
+            <span role="status" className="text-small text-muted">
+              {m.live_queued()}
+            </span>
+          </div>
+        );
+      })}
       {layout.unknownQueued > 0 && (
         <p role="status" className="mt-2 mb-2 text-right text-small text-muted">
-          {layout.queuedPending.size > 0 ? m.thread_queued_more({ count: layout.unknownQueued }) : m.thread_queued_count({ count: layout.unknownQueued })}
+          {layout.queuedPending.size + layout.queuedTexts.length > 0 ? m.thread_queued_more({ count: layout.unknownQueued }) : m.thread_queued_count({ count: layout.unknownQueued })}
         </p>
       )}
       {otherKids.map((kid) => (

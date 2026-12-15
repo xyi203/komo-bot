@@ -51,6 +51,7 @@ export const keys = {
     tree: ["session", id, "tree"] as const,
     changes: ["session", id, "changes"] as const,
     memory: ["session", id, "memory"] as const,
+    queue: ["session", id, "queue"] as const,
     model: ["session", id, "model"] as const,
   }),
   runs: {

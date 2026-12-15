@@ -15,7 +15,7 @@ use komo_kernel::durable::legacy_ids;
 use komo_kernel::protocol::http::{
     ArchiveSessionRequest, ChatListResponse, ContextEditRequest, ContextEditResponse,
     CreateSessionRequest, DeleteSessionRequest, PurgeBlocked, PurgeSessionRequest,
-    PurgeSessionResponse, SessionDetail, SessionLifecycleResponse, SessionListQuery,
+    PurgeSessionResponse, QueuedInputs, SessionDetail, SessionLifecycleResponse, SessionListQuery,
     SessionListResponse, SessionModel, SessionSearchQuery, SessionSearchResponse, SessionSummary,
     SetSessionModelRequest, SubmitRunRequest, SubmitRunResponse, WorkingMemory, WorkingRequest,
 };
@@ -50,6 +50,7 @@ pub fn routes() -> Router<Api> {
             get(session_model).put(set_session_model),
         )
         .route("/v1/sessions/{id}/context", get(context))
+        .route("/v1/sessions/{id}/queue", get(queue))
         .route(
             "/v1/sessions/{id}/context/working",
             get(working).post(update_working),
@@ -418,6 +419,12 @@ async fn context(
 ) -> ApiResult<Json<ContextListing>> {
     let core = api.state.core()?;
     Ok(Json(core.context_listing(&id).await?))
+}
+
+/// `GET /v1/sessions/{id}/queue`：还在排队的用户输入的原话（[`QueuedInputs`]）。
+async fn queue(State(api): State<Api>, Path(id): Path<String>) -> ApiResult<Json<QueuedInputs>> {
+    let core = api.state.core()?;
+    Ok(Json(core.queued_inputs(&id).await?))
 }
 
 /// `POST /v1/sessions/{id}/context/edits`（`komo context drop` / `replace`）：登记一条编辑，下一圈

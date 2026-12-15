@@ -864,6 +864,40 @@ pub struct SetSessionModelRequest {
     pub effort: Option<String>,
 }
 
+/// `GET /v1/sessions/{id}/queue`：还在排队、没轮到的用户输入的原话（`komo.inbox` 里的那几项）。
+///
+/// 事件流在轮到之前只有 `run.accepted` / `run.queued`、没有正文（`message.user` 要等放置），刷新后或别的设备
+/// 发的排队消息靠这里拿原话。系统递的内部输入（唤醒等）与 write 不在里面。鉴权同会话的其它接口；全局事件流
+/// 照旧只说哪个会话变了，不带正文。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
+pub struct QueuedInputs {
+    /// 按排队顺序。
+    pub items: Vec<QueuedInput>,
+}
+
+/// 一条排队中的用户输入。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
+pub struct QueuedInput {
+    /// 它那一轮的 run（= 这条输入的提交号，与事件流里 `run.accepted` 的 `run_id` 相同）。
+    pub run: String,
+    /// 原话（文字块拼起来）。
+    pub text: String,
+    /// 带的图片张数（字节不在这里）。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub images: u32,
+    /// 插话（等着并进正在跑的那一轮），不是排在后面的新一轮。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub steer: bool,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
 /// `GET` / `PUT /v1/sessions/{id}/model` 的回答：这个会话下一轮用什么。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]

@@ -11,6 +11,7 @@ import type { RunReceipt, SessionSummary } from "@komo/protocol";
 import { Link } from "@tanstack/react-router";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
+import { isSilentReply } from "@/lib/silent-reply";
 import type { Turn, View } from "./model";
 import { AttachmentList, splitAttachments } from "./attachments";
 import { wakeHeaderOf } from "./events";
@@ -55,7 +56,7 @@ export function Thread({
   // 最后一条 Komo 的话（一轮的回复或投进来的话）：它下面的工具常显
   const { items, byRun, workers } = useMemo(() => chatItems(view, receipts), [view, receipts]);
   const otherKids = kids.filter((kid) => !kid.task || !workers.has(kid.task));
-  const lastSpoken = items.findLast((item) => (item.kind === "turn" && item.answer) || item.kind === "reply");
+  const lastSpoken = items.findLast((item) => (item.kind === "turn" && item.answer && !isSilentReply(item.answer.text)) || item.kind === "reply");
   const empty = !view.items.length && !pending.length && !view.runs.size;
   const now = useNow(otherKids.length > 0);
   const liveTurn = view.items.findLast((item): item is Turn => item.kind === "turn" && (item.status === "running" || item.status === "queued"));

@@ -817,6 +817,7 @@
   "trace_waiting_model": "Waiting for the model",
   "trace_where_start": "Session start",
   "trace_where_step": "Turn {n} · step {step}",
+  "reply_silent": "Seen, nothing to report",
   "turn_cancelled_note": "Task stopped",
   "turn_failed_note": "This turn failed: {reason}",
   "turn_no_reason": "No reason given",

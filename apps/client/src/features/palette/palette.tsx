@@ -7,6 +7,7 @@ import { Icon, type IconName } from "@/components/icon";
 import { formatChatTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
+import { isSilentReply } from "@/lib/silent-reply";
 import { firstLine } from "@/features/goals/model";
 import { workerPreview, workerTitle } from "@/features/sessions/worker";
 import { preview, selectedIndex } from "./model";
@@ -88,7 +89,7 @@ function PaletteBody() {
       key: `b:${bot.id}`,
       icon: "bot",
       title: bot.name,
-      detail: preview(bot.last_message) || m.chats_no_message(),
+      detail: isSilentReply(bot.last_message) ? m.reply_silent() : preview(bot.last_message) || m.chats_no_message(),
       stamp: bot.last_message ? formatChatTime(bot.last_message_at) : "",
       run: openBot(bot.id),
     });

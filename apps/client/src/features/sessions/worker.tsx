@@ -1,6 +1,7 @@
 import type { TaskOutcome, TaskState } from "@komo/protocol";
 import { Icon } from "@/components/icon";
 import { cn } from "@/lib/utils";
+import { isSilentReply } from "@/lib/silent-reply";
 import { m } from "@/paraglide/messages.js";
 
 /*
@@ -31,8 +32,9 @@ export function workerTitle(title: string | undefined, handle?: string): string 
   return clean || (handle ? `#${handle}` : m.worker_untitled());
 }
 
-/** 侧栏预览用的最后一句：去掉 worker 交回时末尾的「状态：完成 / 受阻…」行（状态点已经说了）。 */
+/** 侧栏预览用的最后一句：去掉 worker 交回时末尾的「状态：完成 / 受阻…」行（状态点已经说了）；不说话的记号换成那句灰字。 */
 export function workerPreview(text: string | undefined): string {
+  if (isSilentReply(text)) return m.reply_silent();
   return (text ?? "").replace(/\s*(?:状态|status)\s*[:：]\s*\S+\s*$/i, "").trim();
 }
 

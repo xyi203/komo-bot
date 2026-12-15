@@ -9,13 +9,15 @@ import type {
   ModelsResponse,
   RunChanges,
   SessionChanges,
+  SessionModel,
   SessionSummary,
+  SetSessionModelRequest,
   SubmitRunRequest,
   SubmitRunResponse,
   SuggestionActReply,
   UploadAttachmentResponse,
 } from "@komo/protocol";
-import { get, post, request } from "./http";
+import { get, post, put, request } from "./http";
 import type { SessionSearchHit, SessionTree } from "./types";
 
 // 读
@@ -39,6 +41,10 @@ export const searchSessions = (q: string, limit: number, signal?: AbortSignal) =
 export const fetchRunDiff = (run: string, index: number) => get<FileDiff>(`/v1/runs/${enc(run)}/changes/${index}`);
 
 // 写
+/** 这个会话下一轮用的模型与 effort（输入框的模型胶囊）。 */
+export const fetchSessionModel = (session: string) => get<SessionModel>(`/v1/sessions/${enc(session)}/model`);
+/** 改这个会话用的模型 / effort：给了才改，空串 = 回到 bot 的设置；下一轮起生效（在跑的这一轮不变）。 */
+export const putSessionModel = (session: string, body: SetSessionModelRequest) => put<SessionModel>(`/v1/sessions/${enc(session)}/model`, body);
 export const submitRun = (session: string, body: SubmitRunRequest) =>
   post<SubmitRunResponse>(`/v1/sessions/${enc(session)}/runs`, body);
 /** 存一个附件（粘贴、拖入或选的图片与文件），回执里的 `note` 拼在正文前面一起提交（Gateway 不认识附件）。 */

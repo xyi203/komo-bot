@@ -175,6 +175,11 @@
     transform: translateX(100%);
   }
 }
+@keyframes sheet-up {
+  from {
+    transform: translateY(100%);
+  }
+}
 @keyframes fade-in {
   from {
     opacity: 0;

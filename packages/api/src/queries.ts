@@ -19,6 +19,7 @@ import {
   fetchRunChanges,
   fetchRunDiff,
   fetchSessionChanges,
+  fetchSessionModel,
   searchSessions,
   fetchTree,
 } from "./actions";
@@ -365,5 +366,16 @@ export function useSuggestions(agent?: string, all?: boolean) {
     // 待处理卡片、建议卡、bot 面板各订一份，主对话还预取过：不设的话每挂一处都重取一次
     staleTime: 5000,
     refetchInterval: 30_000,
+  });
+}
+
+/** 这个会话下一轮用的模型（输入框的模型胶囊）；一轮进终态、bot 设置改了时随 `session` / `bots` 失效重取。旧 Gateway 没有：不显示。 */
+export function useSessionModel(session: string | undefined) {
+  return useQuery({
+    queryKey: keys.session(session ?? "").model,
+    queryFn: () => fetchSessionModel(session!),
+    enabled: !!session,
+    retry: false,
+    staleTime: 10_000,
   });
 }

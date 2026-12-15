@@ -11,7 +11,6 @@ import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { useDraftText } from "./draft";
 import { composerExpanded } from "./expanded";
-import { useModelChoice } from "./model-choice";
 import { useAttachments, type Draft } from "./use-attachments";
 import type { SendOptions } from "./use-send";
 
@@ -25,15 +24,14 @@ const MORPH_MS = 180;
  * 输入框（docs/web.md §5，2026-12-15 起两态，见 `expanded.ts`）：
  * - 窄屏没聚焦、没内容时是一行胶囊：左「+」、居中的占位、右边发送（在跑时是停止）；
  * - 聚焦或有内容时（桌面一直是）长成两行卡片：上面多行文字（随内容长高，到上限在框里滚），
- *   下面工具行：「+」、模型胶囊（`model`，原来在对话顶栏）、上下文圆环与本轮已花、发送 / 停止。
- * 上下文：桌面在圆环旁写全「上下文 12%（24k / 200k）· $0.12」；窄屏只留圆环，点开（或悬停）看同一句；到 80% 变提醒色，
+ *   下面工具行：左边只有「+」，右边一组依次是模型胶囊（`model`，点开原地选这个会话的模型）、上下文圆环、发送 / 停止。
+ * 上下文：桌面与窄屏都只留圆环，悬停看、点开看全文「上下文 12%（24k / 200k）· $0.12」；到 80% 变提醒色，
  * 窄屏胶囊态也露出圆环，提醒不丢。图片与文件可粘贴或拖进来：先传给 Gateway，发送时把每个附件的那行说明拼在文字前面。
  * 有 Run 在跑时发送就是插话。没发出去的文字和附件按会话留着（`draft.ts`、`use-attachments.ts`）。
  * 两态共用同一组元素（只换 grid 区域），切换时文字框不重新挂载，焦点与输入法不丢。
  */
 export function Composer({
   sessionId,
-  main,
   context,
   model,
   disabled,
@@ -44,8 +42,8 @@ export function Composer({
   spent,
 }: {
   sessionId: string;
-  /** 主对话：加号只有添加附件，模型不在这里选（去设置改默认模型）。 */
-  main: boolean;
+  /** 主对话（目前输入框里两者一样：模型都按会话在胶囊里选）。 */
+  main?: boolean;
   context: ContextView;
   /** 工具行里的模型胶囊（`ModelChip`）。 */
   model?: ReactNode;
@@ -73,7 +71,6 @@ export function Composer({
     el.style.height = "auto";
     el.style.height = `${el.scrollHeight}px`;
   }, []);
-  const { defaultModel, current, effort } = useModelChoice();
   const narrow = useNarrow();
   const [focused, setFocused] = useState(false);
   const expanded = composerExpanded({ narrow, focused, text, attachments: drafts.length });
@@ -122,11 +119,8 @@ export function Composer({
     if (drafts.some((d) => d.state === "failed")) return showToast(m.composer_attach_blocked());
     // 说明在前、用户的话在后
     const body = [...drafts.map((d) => d.note ?? ""), text.trim() ? text : ""].filter(Boolean).join("\n");
-    onSend(body, main ? {} : {
-      // 选的就是默认模型时不带 model，让 Gateway 用当前快照的主模型
-      ...(current && current.id !== defaultModel?.id ? { model: current.id } : {}),
-      ...(effort ? { effort } : {}),
-    });
+    // 模型与 effort 不跟着消息走：胶囊里选的已经存在会话上（`PUT /v1/sessions/{id}/model`）
+    onSend(body, {});
     setText("");
     clear();
     if (area.current) area.current.style.height = "auto";
@@ -172,8 +166,8 @@ export function Composer({
       >
         {drafts.length > 0 && <DraftList drafts={drafts} onRemove={remove} />}
         <div
-          className={cn("grid items-center", expanded ? "grid-cols-[auto_auto_minmax(0,1fr)_auto_auto]" : "grid-cols-[auto_minmax(0,1fr)_auto_auto]")}
-          style={{ gridTemplateAreas: expanded ? '"text text text text text" "plus model gap meta send"' : '"plus text meta send"' }}
+          className={cn("grid items-center", expanded ? "grid-cols-[auto_minmax(0,1fr)_auto_auto_auto]" : "grid-cols-[auto_minmax(0,1fr)_auto_auto]")}
+          style={{ gridTemplateAreas: expanded ? '"text text text text text" "plus gap model meta send"' : '"plus text meta send"' }}
         >
           <input
             ref={picker}
@@ -221,7 +215,7 @@ export function Composer({
             )}
           />
           {expanded && model && (
-            <div className={cn("flex min-w-0 items-center pl-1", narrow && fadeIn)} style={{ gridArea: "model" }}>
+            <div className={cn("flex min-w-0 items-center justify-end", narrow && fadeIn)} style={{ gridArea: "model" }}>
               {model}
             </div>
           )}
@@ -259,8 +253,8 @@ export function Composer({
 }
 
 /**
- * 工具行右边的上下文用量：圆环 + 一句话（「上下文 12%（24k / 200k）· $0.12」）。宽屏整句写出来；
- * 窄屏只留圆环，点开是一个小菜单写同一句（悬停也有 title），信息不丢。
+ * 工具行右边的上下文用量：只有圆环（桌面与窄屏一样紧凑）；悬停 title、点开小菜单都写全那一句
+ * （「上下文 12%（24k / 200k）· $0.12」），信息不丢。
  */
 function UsageMeta({
   context,
@@ -278,10 +272,6 @@ function UsageMeta({
   const tone = warn ? "text-pill-wait-ink" : "text-muted";
   return (
     <>
-      <span className={cn("flex min-w-0 items-center gap-1.5 px-2 text-small tabular-nums narrow:hidden", tone)} title={line}>
-        {showContext && <ContextRing context={context} />}
-        <span className="min-w-0 truncate">{line}</span>
-      </span>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <button
@@ -290,7 +280,7 @@ function UsageMeta({
             title={line}
             onMouseDown={onMouseDown}
             className={cn(
-              "relative hidden size-8 shrink-0 cursor-pointer place-items-center rounded-full transition-colors hover:bg-hover-on-white narrow:grid narrow:after:absolute narrow:after:-inset-1",
+              "relative grid size-8 shrink-0 cursor-pointer place-items-center rounded-full transition-colors hover:bg-hover-on-white narrow:after:absolute narrow:after:-inset-1",
               tone,
             )}
           >

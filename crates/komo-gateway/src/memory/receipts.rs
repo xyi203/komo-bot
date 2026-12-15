@@ -10,10 +10,11 @@ use crate::bot_files::{ARCHIVE, MEMORY, SOUL, is_item};
 use crate::service::error::OperationResult;
 use crate::service::state::GatewayState;
 
-/// `GET /v1/sessions/{id}/memory-changes`。
+/// `GET /v1/sessions/{id}/memory-changes`；给了 `runs` 就只回这几轮的（网页首屏只要窗口里的那些轮，一轮结束只要那一轮）。
 pub(crate) async fn session_changes(
     state: &GatewayState,
     session: &str,
+    runs: Option<&[&str]>,
 ) -> OperationResult<MemoryChangesResponse> {
     let revisions = state
         .bot_docs
@@ -27,8 +28,16 @@ pub(crate) async fn session_changes(
             )
         })?;
     Ok(MemoryChangesResponse {
-        runs: group(revisions),
+        runs: only(group(revisions), runs),
     })
+}
+
+/// 只留 `runs` 里的那几轮；不给就全留。先按轮分组再挑：一轮的「之前」要看更早的修订。
+fn only(mut changes: Vec<RunMemoryChanges>, runs: Option<&[&str]>) -> Vec<RunMemoryChanges> {
+    if let Some(runs) = runs {
+        changes.retain(|change| runs.contains(&change.run.as_str()));
+    }
+    changes
 }
 
 /// 用户在对话之外改了 `SOUL.md`（网页编辑或终端 `komo soul edit`，不在任何一轮里）：在这个 bot 的主会话里放一行「改了身份说明」回执，
@@ -290,6 +299,28 @@ mod tests {
             old: old.map(str::to_owned),
             new: new.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn only_keeps_the_asked_runs_and_everything_without_a_filter() {
+        let runs = |names: &[&str]| -> Vec<RunMemoryChanges> {
+            names
+                .iter()
+                .map(|run| RunMemoryChanges {
+                    run: (*run).to_owned(),
+                    documents: Vec::new(),
+                })
+                .collect()
+        };
+        let names = |changes: Vec<RunMemoryChanges>| -> Vec<String> {
+            changes.into_iter().map(|change| change.run).collect()
+        };
+        assert_eq!(names(only(runs(&["a", "b", "c"]), None)), ["a", "b", "c"]);
+        assert_eq!(
+            names(only(runs(&["a", "b", "c"]), Some(&["c", "a", "x"]))),
+            ["a", "c"]
+        );
+        assert!(only(runs(&["a"]), Some(&[])).is_empty());
     }
 
     #[test]

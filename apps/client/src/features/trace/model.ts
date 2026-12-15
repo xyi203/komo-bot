@@ -2,7 +2,7 @@ import type { WireEvent } from "@komo/protocol";
 import type { SessionTree } from "@komo/api";
 import { formatList } from "@/lib/format";
 import { m } from "@/paraglide/messages.js";
-import { injectedUses, payload, thinkingOf, type AssistantPayload, type RunPayload, type ToolResultPayload } from "../conversation/events";
+import { cutAt, injectedUses, payload, thinkingOf, type AssistantPayload, type RunPayload, type ToolResultPayload } from "../conversation/events";
 
 // 轨迹：同一份事件加上树上的 `komo.system` 摊平成记录，照 DeepSeek Harness 的 Trajectory。
 // 记录是：系统（初始系统提示词、之后的更新）、用户、上下文（召回、压缩、失败）、思考、助手（只调用工具时写"（仅工具调用）"）、
@@ -41,6 +41,8 @@ export interface ThinkRow extends RowBase {
   text: string;
   step: number;
   parent: string;
+  /** 推理在 lean 页里被截短：详情里按 `parent` 取全文。 */
+  cut?: boolean;
 }
 export interface ModelRow extends RowBase {
   kind: "model";
@@ -49,6 +51,8 @@ export interface ModelRow extends RowBase {
   plain: boolean;
   body: string;
   thought: string;
+  /** `thought` 在 lean 页里被截短：详情里按这一行的 id 取全文。 */
+  thoughtCut?: boolean;
   step: number;
   ms: number;
   tokens: Tokens;
@@ -62,6 +66,11 @@ export interface ToolRow extends RowBase {
   args: Record<string, unknown>;
   step: number;
   parent: string;
+  /** 调用 id：参数截短时在 `parent` 的完整事件里按它找。 */
+  call?: string;
+  /** lean 页里截短了：参数按 `parent`、预览按这一行的 id（结果事件）取全文。 */
+  argsCut?: boolean;
+  previewCut?: boolean;
   ms?: number;
   preview: string;
   status: string;
@@ -179,6 +188,7 @@ interface CallRecord {
   parent: string;
   step: number;
   done?: string;
+  argsCut?: boolean;
 }
 
 /**
@@ -264,10 +274,11 @@ export function traceOf(
         }
         if (tokens.costUsd != null) cum.costUsd = (cum.costUsd ?? 0) + tokens.costUsd;
         const s = step(run);
-        if (thought) rows.push({ kind: "think", id: `${e.event_id}:think`, n, step: s, at: from, end: e.at, parent: e.event_id, text: thought });
+        const thoughtCut = cutAt(e, "provider_blocks");
+        if (thought) rows.push({ kind: "think", id: `${e.event_id}:think`, n, step: s, at: from, end: e.at, parent: e.event_id, text: thought, cut: thoughtCut });
         const callIds: string[] = [];
-        for (const tc of d.tool_calls ?? []) {
-          calls.set(tc.call_id, { name: tc.name, args: tc.arguments ?? {}, start: e.at, run, parent: e.event_id, step: s });
+        for (const [index, tc] of (d.tool_calls ?? []).entries()) {
+          calls.set(tc.call_id, { name: tc.name, args: tc.arguments ?? {}, start: e.at, run, parent: e.event_id, step: s, argsCut: cutAt(e, `tool_calls.${index}.arguments`) });
           callIds.push(tc.call_id);
         }
         const body = d.text ?? "";
@@ -283,6 +294,7 @@ export function traceOf(
           plain: !body.trim(),
           body,
           thought,
+          thoughtCut,
           tokens,
           cum: { ...cum },
           // 先记调用 id，收尾时换成它们落在哪一行
@@ -313,6 +325,9 @@ export function traceOf(
           name: c.name,
           args: c.args,
           parent: c.parent,
+          call: d.call_id,
+          argsCut: c.argsCut,
+          previewCut: cutAt(e, "preview"),
           preview: d.preview ?? "",
           status,
           bad: status === "failed" || status === "uncertain",

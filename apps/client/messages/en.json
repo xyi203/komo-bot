@@ -1408,5 +1408,9 @@
   "detail_more": "Owner, schedule & dates",
   "thread_queued_count": "{count} queued",
   "thread_queued_images": "{count} image(s)",
+  "thread_compacted_show": "Show summary",
+  "thread_compacted_hide": "Hide summary",
+  "lean_loading_full": "Loading the full text…",
+  "lean_full_failed": "Couldn't load the full text; showing a shortened version",
   "thread_queued_more": "{count} more queued"
 }

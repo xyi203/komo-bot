@@ -25,6 +25,11 @@ export interface ConversationContext {
 const Context = createContext<ConversationContext | null>(null);
 export const ConversationProvider = Context.Provider;
 
+/** 所在会话的 id；不在会话页里（没有 Provider）就是 undefined。 */
+export function useSessionId(): string | undefined {
+  return useContext(Context)?.session;
+}
+
 export function useConversation(): ConversationContext {
   const value = useContext(Context);
   if (!value) throw new Error("useConversation 要在 ConversationProvider 里用");

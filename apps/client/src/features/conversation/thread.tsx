@@ -1,4 +1,7 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
+import { useFullEvent } from "@komo/api";
+import { Markdown } from "@/components/markdown";
+import { useConversation } from "./context";
 import { chatItems } from "./receipts";
 import type { Delta } from "@komo/api";
 import { Spinner } from "@/components/spinner";
@@ -14,7 +17,7 @@ import { m } from "@/paraglide/messages.js";
 import { isSilentReply } from "@/lib/silent-reply";
 import type { Turn, View } from "./model";
 import { AttachmentList, splitAttachments } from "./attachments";
-import { wakeHeaderOf } from "./events";
+import { payload, wakeHeaderOf } from "./events";
 import { botMailOf, sentMailOf } from "@/features/bots/mail";
 import { BotMailCard, SentMailLine } from "./bot-mail-card";
 import { ReplyView } from "./reply";
@@ -92,11 +95,7 @@ export function Thread({
         }
         if (item.kind === "reply" && sentMailOf(item.text)) return <SentMailLine key={item.id} sent={sentMailOf(item.text)!} />;
         if (item.kind === "reply") return <ReplyView key={item.id} text={item.text} always={item === lastSpoken && !busy} intervention={item.intervention} item={item} />;
-        return (
-          <p key={item.id} className="mb-3.5 text-label text-muted">
-            {m.thread_compacted()}
-          </p>
-        );
+        return <CompactedNote key={item.id} id={item.id} summary={item.summary} cut={item.summaryCut} />;
       })}
       {layout.tailMark && <LiveMark />}
       {pending.map((p) => {
@@ -164,5 +163,33 @@ export function Thread({
         </Link>
       ))}
     </>
+  );
+}
+
+/**
+ * 「上下文已压缩」分隔行；有摘要就给「查看摘要」。lean 页里摘要正文去掉了（`cut`），展开时才按这条事件取全文。
+ */
+function CompactedNote({ id, summary, cut }: { id: string; summary?: string; cut?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const { session } = useConversation();
+  const full = useFullEvent(session, open && cut && !summary ? id : undefined);
+  const text = summary ?? (full.data ? payload<{ summary?: string }>(full.data).summary : undefined);
+  return (
+    <div className="mb-3.5">
+      <p className="m-0 flex flex-wrap items-center gap-x-2 text-label text-muted">
+        <span>{m.thread_compacted()}</span>
+        {(summary || cut) && (
+          <button type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)} className="cursor-pointer text-small text-faint underline-offset-2 hover:text-text hover:underline">
+            {open ? m.thread_compacted_hide() : m.thread_compacted_show()}
+          </button>
+        )}
+      </p>
+      {open &&
+        (text ? (
+          <Markdown text={text} className="compact mt-1.5 rounded-control bg-raised px-3 py-2 text-muted" />
+        ) : (
+          <p className="m-0 mt-1 text-small text-faint">{full.isError ? m.lean_full_failed() : m.lean_loading_full()}</p>
+        ))}
+    </div>
   );
 }

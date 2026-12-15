@@ -1,4 +1,7 @@
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
+import { useFullEvent } from "@komo/api";
+import { useSessionId } from "@/features/conversation/context";
+import { fullArguments, payload, thinkingOf, type AssistantPayload, type ToolResultPayload } from "@/features/conversation/events";
 import { Icon } from "@/components/icon";
 import { IconButton } from "@/components/ui/icon-button";
 import { Markdown } from "@/components/markdown";
@@ -66,7 +69,36 @@ interface TabDef {
  * 详情：顶上是真的标签页；"概述"把各页的开头摆在一起，段标题点了切到那一页；
  * 工具是概述 / 参数 / 结果 / Schema / 计时，助手是概述 / 思考 / 预览 / 原始内容 / 用量 / 计时，系统是差异 / 系统提示词 / 工具。
  */
-export function TraceDetail({ row, trace, ui }: { row: TraceRow; trace: Trace; ui: TraceUi }) {
+/**
+ * lean 页里截短的这一行（参数、结果预览、推理）：详情打开时按需取完整事件换成全文；取到之前先画截短的。
+ */
+function useUncut(row: TraceRow): TraceRow {
+  const session = useSessionId();
+  const planId =
+    row.kind === "tool" ? ((row as ToolRow).argsCut ? (row as ToolRow).parent : undefined)
+    : row.kind === "think" ? ((row as ThinkRow).cut ? (row as ThinkRow).parent : undefined)
+    : row.kind === "model" && (row as ModelRow).thoughtCut ? row.id
+    : undefined;
+  const resultId = row.kind === "tool" && (row as ToolRow).previewCut ? row.id : undefined;
+  const plan = useFullEvent(session, planId).data;
+  const result = useFullEvent(session, resultId).data;
+  return useMemo(() => {
+    if (row.kind === "tool") {
+      const tool = row as ToolRow;
+      const args = tool.call ? fullArguments(plan, tool.call) : undefined;
+      const preview = result ? payload<ToolResultPayload>(result).preview : undefined;
+      return args || preview ? { ...tool, args: args ?? tool.args, preview: preview ?? tool.preview } : row;
+    }
+    const thought = plan ? thinkingOf(payload<AssistantPayload>(plan).provider_blocks) : "";
+    if (!thought) return row;
+    if (row.kind === "think") return { ...(row as ThinkRow), text: thought };
+    if (row.kind === "model") return { ...(row as ModelRow), thought };
+    return row;
+  }, [row, plan, result]);
+}
+
+export function TraceDetail({ row: leanRow, trace, ui }: { row: TraceRow; trace: Trace; ui: TraceUi }) {
+  const row = useUncut(leanRow);
   const jump = (id: string) => {
     ui.select(id, true);
     requestAnimationFrame(() => requestAnimationFrame(() => document.getElementById(`tr-${id}`)?.scrollIntoView({ block: "nearest", behavior: "smooth" })));

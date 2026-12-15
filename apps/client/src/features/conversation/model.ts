@@ -5,6 +5,7 @@ import {
   injectedUses,
   payload,
   thinkingOf,
+  cutAt,
   type AssistantPayload,
   type MemoryUse,
   type RunPayload,
@@ -29,13 +30,18 @@ export interface Call {
   resultEvent?: string;
   /** codemode 嵌套子调用（直播来自 SSE `nested_calls`，已完成的来自 `tool.result.body.result.calls`）。 */
   nested?: NestedCallView[];
+  /** 派出这次调用的 `message.assistant` 的 id：参数在 lean 页里被截短（`argsCut`）时按它取全文。 */
+  planEvent?: string;
+  argsCut?: boolean;
+  /** `preview` 在 lean 页里被截短：展开时按 `resultEvent` 取全文。 */
+  previewCut?: boolean;
 }
 
 export type ProcessItem =
   | { kind: "steer"; id: string; text: string; at: string }
   | { kind: "recall"; id: string; uses: MemoryUse[] }
   | { kind: "text"; id: string; text: string }
-  | { kind: "think"; id: string; text: string }
+  | { kind: "think"; id: string; text: string; /** 推理在 lean 页里被截短：展开时按这条事件取全文。 */ cut?: string }
   | { kind: "tools"; id: string; calls: Call[] };
 
 export type TurnStatus = "queued" | "running" | "done" | "failed" | "cancelled";
@@ -70,7 +76,7 @@ export type Item =
       receipt?: ReplyReceipt;
       card?: ReplyCard;
     }
-  | { kind: "note"; id: string };
+  | { kind: "note"; id: string; /** 压缩摘要：事件里带着就直接给；lean 页里去掉了（`summaryCut`）就展开时按 `id` 取。 */ summary?: string; summaryCut?: boolean };
 
 export interface View {
   items: Item[];
@@ -183,18 +189,19 @@ function apply(view: View, event: WireEvent): void {
       }
       const calls: ToolCallPayload[] = d.tool_calls ?? [];
       const thought = thinkingOf(d.provider_blocks);
-      if (thought) turn.process.push({ kind: "think", id: `${event.event_id}:think`, text: thought });
+      if (thought) turn.process.push({ kind: "think", id: `${event.event_id}:think`, text: thought, cut: cutAt(event, "provider_blocks") ? event.event_id : undefined });
       if (d.text && d.text.trim()) {
         if (calls.length) turn.process.push({ kind: "text", id: event.event_id, text: d.text });
         else turn.answer = { id: event.event_id, text: d.text, at: event.at };
       }
-      for (const tc of calls) {
+      for (const [index, tc] of calls.entries()) {
         let group = turn.process[turn.process.length - 1];
         if (!group || group.kind !== "tools") {
           group = { kind: "tools", id: `g-${tc.call_id}`, calls: [] };
           turn.process.push(group);
         }
-        const call: Call = { id: tc.call_id, name: tc.name, args: tc.arguments ?? {}, status: "planned" };
+        const call: Call = { id: tc.call_id, name: tc.name, args: tc.arguments ?? {}, status: "planned", planEvent: event.event_id };
+        if (cutAt(event, `tool_calls.${index}.arguments`)) call.argsCut = true;
         group.calls.push(call);
         view.calls.set(tc.call_id, call);
         view.stats.steps++;
@@ -216,6 +223,7 @@ function apply(view: View, event: WireEvent): void {
         call.status = d.status ?? "completed";
         call.ms = d.elapsed_ms;
         call.preview = d.preview;
+        call.previewCut = cutAt(event, "preview");
         call.resultEvent = event.event_id;
         if (Array.isArray(d.body?.result?.calls)) call.nested = d.body.result.calls;
       }
@@ -268,7 +276,9 @@ function apply(view: View, event: WireEvent): void {
       break;
     case "context.compacted":
       // 只有真换成摘要才标；`decayed`（旧工具结果换短视图）与 `skipped`（没压）不是给人看的边界
-      if (payload<{ outcome?: string }>(event).outcome === "compacted") view.items.push({ kind: "note", id: event.event_id });
+      if (payload<{ outcome?: string }>(event).outcome === "compacted") {
+        view.items.push({ kind: "note", id: event.event_id, summary: payload<{ summary?: string }>(event).summary, summaryCut: cutAt(event, "summary") });
+      }
       break;
     case "config.changed": {
       const { model } = payload<{ model: string }>(event);

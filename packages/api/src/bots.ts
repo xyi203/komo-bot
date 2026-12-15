@@ -17,10 +17,12 @@ import type {
   QueuedInputs,
   TaskListResponse,
 } from "@komo/protocol";
-import { useQuery, type QueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useEffect, useRef } from "react";
 import { del, get, post, put } from "./http";
 import { globalLive } from "./global-stream";
 import { keys } from "./keys";
+import { mergeMemoryChanges } from "./memory-merge";
 
 // bot = Agent（docs/lean.md §9.7）：列表与状态、新建、设置，每个 bot 的文档（SOUL.md / MEMORY.md / 主题，
 // docs/memory-redesign.md §10）、共享记忆（「关于用户」），以及按 bot 搜 Hindsight。
@@ -59,7 +61,11 @@ export const restoreDocument = (owner: DocOwner, path: string, body: DocumentRes
 /** 改 MEMORY.md：加一行、忘掉一行、换一行、撤销回执里的一条。删与换的原行进 archive。 */
 export const editMemory = (owner: DocOwner, edit: BotMemoryEdit) => post<DocumentView>(`${docBase(owner)}/memory`, edit);
 /** 一个会话里每一轮改了哪些记忆（回执）。 */
-export const fetchMemoryChanges = (session: string) => get<MemoryChangesResponse>(`/v1/sessions/${enc(session)}/memory-changes`);
+/** 记忆回执；给了 `runs` 只要这几轮的（老 Gateway 不认，照样回整个会话的，并进来结果一样）。 */
+export const fetchMemoryChanges = (session: string, runs?: readonly string[]) =>
+  get<MemoryChangesResponse>(`/v1/sessions/${enc(session)}/memory-changes`, runs ? { runs: runs.join(",") } : undefined);
+
+export { mergeMemoryChanges };
 /** 按这个 bot 搜 Hindsight：只看这个 bot 自己召回得到的作用域。 */
 export const recallForBot = (id: string, query: string, limit: number, signal?: AbortSignal) =>
   post<MemoryRecallResponse>("/v1/memory/recall", { query, limit, agent: id }, signal);
@@ -139,14 +145,40 @@ export function useRevision(owner: DocOwner, path: string, revision: number | nu
   });
 }
 
-/** 这个会话每一轮的记忆回执；一轮进终态时重取（`useSessionEvents`）。旧 Gateway 没有这个接口：当作没有。 */
-export function useMemoryChanges(session: string | undefined) {
-  return useQuery({
+/**
+ * 这个会话的记忆回执，只取 `runs`（正文窗口里的那几轮）：首屏一次取窗口里的；后来进窗口的（往上翻出来的、新开的一轮）
+ * 只补取缺的那几个；一轮进终态时 `useSessionEvents` 只重取那一轮。旧 Gateway 没有这个接口：当作没有。
+ */
+export function useMemoryChanges(session: string | undefined, runs: readonly string[]) {
+  const queryClient = useQueryClient();
+  const latest = useRef(runs);
+  latest.current = runs;
+  // 这个会话里问过哪几轮（首屏那次 + 补取的）
+  const asked = useRef<{ session?: string; runs: Set<string> }>({ runs: new Set() });
+  if (asked.current.session !== session) asked.current = { session, runs: new Set() };
+  const query = useQuery({
     queryKey: keys.session(session ?? "").memory,
-    queryFn: () => fetchMemoryChanges(session!),
-    enabled: !!session,
+    queryFn: () => {
+      const want = [...latest.current];
+      want.forEach((run) => asked.current.runs.add(run));
+      return fetchMemoryChanges(session!, want);
+    },
+    enabled: !!session && runs.length > 0,
     retry: false,
   });
+  const loaded = !!query.data;
+  useEffect(() => {
+    if (!session || !loaded) return;
+    const missing = runs.filter((run) => !asked.current.runs.has(run));
+    if (!missing.length) return;
+    missing.forEach((run) => asked.current.runs.add(run));
+    void fetchMemoryChanges(session, missing)
+      .then((fresh) =>
+        queryClient.setQueryData<MemoryChangesResponse>(keys.session(session).memory, (previous) => previous && mergeMemoryChanges(previous, fresh, missing)),
+      )
+      .catch(() => undefined);
+  }, [session, loaded, runs, queryClient]);
+  return query;
 }
 
 export const fetchQueuedInputs = (session: string) => get<QueuedInputs>(`/v1/sessions/${enc(session)}/queue`);

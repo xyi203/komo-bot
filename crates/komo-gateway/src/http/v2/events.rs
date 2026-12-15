@@ -49,6 +49,7 @@ const PAGE: usize = 500;
 pub fn routes() -> Router<Api> {
     Router::new()
         .route("/v1/sessions/{id}/events", get(stream))
+        .route("/v1/sessions/{id}/events/{event}", get(one))
         .route("/v1/events/stream", get(global_stream))
 }
 
@@ -127,6 +128,171 @@ fn lean(event: &mut Event) {
     }
 }
 
+/// lean 页里截短的预览、推理、摘要之类留多少字节（按字符边界往回退）。
+const LEAN_KEEP: usize = 300;
+/// lean 页里 `tool_calls[].arguments` 的字符串参数（codemode 的 `code`、bash 的 `command`）留多少字节。
+const LEAN_ARG_KEEP: usize = 600;
+
+/// 超过 `keep` 字节就截到 `keep` 以内最近的字符边界，返回原长。
+fn cut(text: &mut String, keep: usize) -> Option<usize> {
+    if text.len() <= keep {
+        return None;
+    }
+    let len = text.len();
+    let mut end = keep;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    Some(len)
+}
+
+/// 去掉的字段原来多长：字符串是字节数，别的是 JSON 的字节数。
+fn removed_len(value: &Value) -> usize {
+    match value {
+        Value::String(text) => text.len(),
+        other => serde_json::to_string(other).map_or(0, |json| json.len()),
+    }
+}
+
+/// `?lean=true` 再在 JSON 层瘦一遍（[`lean`] 之后）；返回 `false` 是整条不给（`tool.planned`：只画对话的
+/// 客户端不读，`tool.started` / `tool.result` 有同一个 `call_id`）。`session_id` 与页上的 `session` 相同，不再逐条带。
+///
+/// 截短或去掉的正文记在 `data.lean_cut`：键是字段路径（`preview`、`summary`、`final_message`、
+/// `tool_calls.0.arguments.code`、`provider_blocks.0.thinking`、`provider_blocks.0.summary.1.text`），值是原来的
+/// 字节数。客户端展开时按需取全文：`GET /v1/sessions/{id}/events/{seq}`（[`one`]，完整事件）。
+///
+/// - `tool.result`：`preview` 截到 [`LEAN_KEEP`]；`stdout` / `stderr` 的引用去掉（不记，网页不读，完整事件里有）。
+/// - `tool.started`：`plan_hash` / `plan_ref` 去掉（同上）。
+/// - `run.completed`：`final_message`（与这一轮最后一条 `message.assistant` 的 `text` 相同）去掉。
+/// - `context.compacted`：`summary` 去掉。
+/// - `message.assistant`：工具调用的字符串参数截到 [`LEAN_ARG_KEEP`]，推理块的 `thinking` / `summary[].text` 同。
+fn trim_json(event: &mut Value) -> bool {
+    let Some(object) = event.as_object_mut() else {
+        return true;
+    };
+    object.remove("session_id");
+    let kind = object
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    if kind == "tool.planned" {
+        return false;
+    }
+    let Some(Value::Object(data)) = object.get_mut("data") else {
+        return true;
+    };
+    let mut cuts = serde_json::Map::new();
+    let mut note = |path: String, len: usize| {
+        cuts.insert(path, Value::from(len));
+    };
+    match kind.as_str() {
+        "tool.result" => {
+            data.remove("stdout");
+            data.remove("stderr");
+            if let Some(Value::String(preview)) = data.get_mut("preview")
+                && let Some(len) = cut(preview, LEAN_KEEP)
+            {
+                note("preview".into(), len);
+            }
+        }
+        "tool.started" => {
+            data.remove("plan_hash");
+            data.remove("plan_ref");
+        }
+        "run.completed" | "context.compacted" => {
+            for key in ["final_message", "summary"] {
+                if let Some(value) = data.remove(key) {
+                    note(key.into(), removed_len(&value));
+                }
+            }
+            data.remove("final_message_ref");
+        }
+        "message.assistant" => {
+            if let Some(Value::Array(calls)) = data.get_mut("tool_calls") {
+                for (index, call) in calls.iter_mut().enumerate() {
+                    let Some(Value::Object(arguments)) = call.get_mut("arguments") else {
+                        continue;
+                    };
+                    for (key, value) in arguments.iter_mut() {
+                        if let Value::String(text) = value
+                            && let Some(len) = cut(text, LEAN_ARG_KEEP)
+                        {
+                            note(format!("tool_calls.{index}.arguments.{key}"), len);
+                        }
+                    }
+                }
+            }
+            if let Some(Value::Array(blocks)) = data.get_mut("provider_blocks") {
+                for (index, block) in blocks.iter_mut().enumerate() {
+                    if let Some(Value::String(text)) = block.get_mut("thinking")
+                        && let Some(len) = cut(text, LEAN_ARG_KEEP)
+                    {
+                        note(format!("provider_blocks.{index}.thinking"), len);
+                    }
+                    if let Some(Value::Array(parts)) = block.get_mut("summary") {
+                        for (part_index, part) in parts.iter_mut().enumerate() {
+                            if let Some(Value::String(text)) = part.get_mut("text")
+                                && let Some(len) = cut(text, LEAN_ARG_KEEP)
+                            {
+                                note(
+                                    format!("provider_blocks.{index}.summary.{part_index}.text"),
+                                    len,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    if !cuts.is_empty() {
+        data.insert("lean_cut".into(), Value::Object(cuts));
+    }
+    true
+}
+
+/// 一页按 `?lean=` 给：不要瘦身就原样，要就逐条 [`lean`] 再 [`trim_json`]。`next` 在瘦身前算好，丢掉的
+/// `tool.planned` 不影响游标。
+fn page_body(mut page: EventPage, lean_page: bool) -> Value {
+    if lean_page {
+        page.events.iter_mut().for_each(lean);
+    }
+    let mut value = serde_json::to_value(&page).unwrap_or(Value::Null);
+    if lean_page && let Some(Value::Array(events)) = value.get_mut("events") {
+        events.retain_mut(trim_json);
+    }
+    value
+}
+
+/// `GET /v1/sessions/{id}/events/{event}`：一条完整事件（不瘦身），`event` 是 seq 或 `evt-<seq>`。lean 页里截短、
+/// 去掉的正文（`data.lean_cut`）展开时从这里取。没有这一条是 404。
+async fn one(
+    State(api): State<Api>,
+    Path((id, event)): Path<(String, String)>,
+) -> ApiResult<Json<Event>> {
+    let seq =
+        parse_seq(&event).ok_or_else(|| ApiFailure::invalid(format!("事件号不对：{event}")))?;
+    let core = api.state.core()?;
+    let sessions_dir = api.state.snapshot().paths.sessions_dir.clone();
+    let events = feed::backfill_recent(core, Some(&sessions_dir), &id, Seq(seq.0 - 1))
+        .await
+        .map_err(failure)?;
+    events
+        .into_iter()
+        .find(|candidate| candidate.seq == seq)
+        .map(Json)
+        .ok_or_else(|| ApiFailure::not_found(format!("事件 {event}")))
+}
+
+/// `123` 或 `evt-123`；0 不是事件。
+fn parse_seq(event: &str) -> Option<Seq> {
+    let seq: u64 = event.strip_prefix("evt-").unwrap_or(event).parse().ok()?;
+    (seq > 0).then_some(Seq(seq))
+}
+
 /// `?last=` 的一页。
 struct Tail {
     events: Vec<Event>,
@@ -175,7 +341,7 @@ fn tail(mut events: Vec<Event>, before: Option<Seq>, last: usize) -> Tail {
 const GZIP_MIN: usize = 16 * 1024;
 
 /// 一页 JSON；客户端接受 gzip 且够大就压了再给。压失败照原样给。
-async fn page_response(page: EventPage, gzip: bool) -> Response {
+async fn page_response<T: serde::Serialize>(page: T, gzip: bool) -> Response {
     let Ok(body) = serde_json::to_vec(&page) else {
         return Json(page).into_response();
     };
@@ -234,13 +400,10 @@ async fn stream(
             .await
             .map_err(failure)?;
         let Tail {
-            mut events,
+            events,
             older,
             older_cost_usd,
         } = tail(all, query.before, last as usize);
-        if query.lean == Some(true) {
-            events.iter_mut().for_each(lean);
-        }
         let next = events.last().map_or(Seq(0), |event| event.seq);
         let page = EventPage {
             session: SessionId::from_raw(id),
@@ -250,7 +413,8 @@ async fn stream(
             older: Some(older),
             older_cost_usd,
         };
-        return Ok(page_response(page, accepts_gzip(&headers)).await);
+        let body = page_body(page, query.lean == Some(true));
+        return Ok(page_response(body, accepts_gzip(&headers)).await);
     }
 
     if !wants_stream {
@@ -263,9 +427,6 @@ async fn stream(
             .map_err(failure)?;
         let more = events.len() > limit;
         events.truncate(limit);
-        if query.lean == Some(true) {
-            events.iter_mut().for_each(lean);
-        }
         let next = events.last().map_or(from, |event| event.seq);
         let page = EventPage {
             session: SessionId::from_raw(id),
@@ -275,7 +436,8 @@ async fn stream(
             older: None,
             older_cost_usd: None,
         };
-        return Ok(page_response(page, accepts_gzip(&headers)).await);
+        let body = page_body(page, query.lean == Some(true));
+        return Ok(page_response(body, accepts_gzip(&headers)).await);
     }
 
     // **先订阅再补读**：中间新推进来的帧才不会掉在两者之间。
@@ -449,6 +611,123 @@ mod tests {
             r#"{{"v":1,"seq":1,"event_id":"evt-1","session_id":"sess-1","run_id":"run-1","at":"2026-09-15T08:00:02Z","type":"{kind}","data":{data}}}"#
         ))
         .unwrap()
+    }
+
+    /// trim_json 只看 JSON：直接拼一条（不经 Event 解析，省得写全每种负载的必填字段）。
+    fn trimmed(kind: &str, data: &str) -> Option<Value> {
+        let mut value = serde_json::json!({
+            "v": 1, "seq": 1, "event_id": "evt-1", "session_id": "sess-1", "run_id": "run-1",
+            "at": "2026-09-15T08:00:02Z", "type": kind,
+            "data": serde_json::from_str::<Value>(data).unwrap(),
+        });
+        trim_json(&mut value).then_some(value)
+    }
+
+    #[test]
+    fn trim_cuts_a_long_preview_on_a_char_boundary_and_records_its_length() {
+        let preview = "预".repeat(200); // 600 字节，LEAN_KEEP 落在一个字的中间
+        let value = trimmed(
+            "tool.result",
+            &format!(
+                r#"{{"call_id":"call-7","attempt_id":"attempt-1","status":"completed","output_ref":{{"path":"p","size":1,"hash":"h"}},"preview":"{preview}","stdout":{{"path":"s","size":1,"hash":"h"}}}}"#
+            ),
+        )
+        .unwrap();
+        assert!(value.get("session_id").is_none());
+        let data = &value["data"];
+        let kept = data["preview"].as_str().unwrap();
+        assert_eq!(kept, "预".repeat(100));
+        assert_eq!(data["lean_cut"]["preview"], 600);
+        assert!(data.get("stdout").is_none());
+        assert_eq!(data["call_id"], "call-7");
+    }
+
+    #[test]
+    fn trim_leaves_a_short_preview_alone_without_a_mark() {
+        let value = trimmed(
+            "tool.result",
+            r#"{"call_id":"call-7","attempt_id":"attempt-1","status":"completed","output_ref":{"path":"p","size":1,"hash":"h"},"preview":"短"}"#,
+        )
+        .unwrap();
+        assert_eq!(value["data"]["preview"], "短");
+        assert!(value["data"].get("lean_cut").is_none());
+    }
+
+    #[test]
+    fn trim_drops_the_final_message_and_the_compaction_summary_but_keeps_their_lengths() {
+        let done = trimmed(
+            "run.completed",
+            r#"{"final_message":"最后一句","rounds":3}"#,
+        )
+        .unwrap();
+        assert!(done["data"].get("final_message").is_none());
+        assert_eq!(done["data"]["lean_cut"]["final_message"], "最后一句".len());
+        assert_eq!(done["data"]["rounds"], 3);
+        let compacted = trimmed(
+            "context.compacted",
+            r#"{"outcome":"compacted","summary":"摘要正文"}"#,
+        )
+        .unwrap();
+        assert!(compacted["data"].get("summary").is_none());
+        assert_eq!(compacted["data"]["lean_cut"]["summary"], "摘要正文".len());
+        assert_eq!(compacted["data"]["outcome"], "compacted");
+    }
+
+    #[test]
+    fn trim_cuts_long_tool_arguments_and_reasoning_and_says_where() {
+        let code = "x".repeat(1000);
+        let thinking = "想".repeat(400);
+        let value = trimmed(
+            "message.assistant",
+            &format!(
+                r#"{{"round":1,"text":"答","tool_calls":[{{"call_id":"c1","name":"codemode","arguments":{{"description":"做事","code":"{code}"}}}}],"provider_blocks":[{{"type":"thinking","thinking":"{thinking}"}},{{"type":"reasoning","summary":[{{"text":"短"}},{{"text":"{code}"}}]}}]}}"#
+            ),
+        )
+        .unwrap();
+        let data = &value["data"];
+        let arguments = &data["tool_calls"][0]["arguments"];
+        assert_eq!(arguments["description"], "做事");
+        assert_eq!(arguments["code"].as_str().unwrap().len(), LEAN_ARG_KEEP);
+        let cuts = &data["lean_cut"];
+        assert_eq!(cuts["tool_calls.0.arguments.code"], 1000);
+        assert_eq!(cuts["provider_blocks.0.thinking"], 1200);
+        assert_eq!(cuts["provider_blocks.1.summary.1.text"], 1000);
+        assert!(cuts.get("provider_blocks.1.summary.0.text").is_none());
+        assert_eq!(data["text"], "答");
+    }
+
+    #[test]
+    fn trim_drops_tool_planned_and_the_plan_fields_of_tool_started() {
+        assert!(trimmed("tool.planned", r#"{"call_id":"c1","plan_hash":"h"}"#).is_none());
+        let started = trimmed(
+            "tool.started",
+            r#"{"call_id":"c1","attempt_id":"attempt-1","plan_hash":"h","plan_ref":"evt-1"}"#,
+        )
+        .unwrap();
+        assert!(started["data"].get("plan_hash").is_none());
+        assert!(started["data"].get("plan_ref").is_none());
+        assert_eq!(started["data"]["call_id"], "c1");
+    }
+
+    #[test]
+    fn a_lean_page_keeps_its_cursor_and_a_full_page_is_untouched() {
+        let mut page = page_of(2);
+        page.events
+            .push(event("tool.planned", r#"{"call_id":"c1","plan_hash":"h"}"#));
+        page.next = Seq(9);
+        let full = page_body(page.clone(), false);
+        assert_eq!(full, serde_json::to_value(&page).unwrap());
+        let lean_page = page_body(page, true);
+        assert_eq!(lean_page["next"], 9);
+        assert_eq!(lean_page["events"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn an_event_is_named_by_its_seq_or_its_event_id() {
+        assert_eq!(parse_seq("42"), Some(Seq(42)));
+        assert_eq!(parse_seq("evt-42"), Some(Seq(42)));
+        assert_eq!(parse_seq("0"), None);
+        assert_eq!(parse_seq("evt-x"), None);
     }
 
     #[test]

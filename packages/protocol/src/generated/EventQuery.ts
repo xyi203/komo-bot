@@ -9,6 +9,9 @@ from: Seq, limit?: number | null,
 /**
  * 只对 JSON 分页生效：`tool.result` 不带 `body`（`preview` 还在），`message.assistant` 的
  * `provider_blocks` 只留推理块，且只留 `type`、`summary`、`thinking`（没有密文与签名）。
+ * 再截短长正文（预览、工具参数、推理）、去掉 `run.completed.final_message` 与 `context.compacted.summary`，
+ * 截短或去掉的记在 `data.lean_cut`（字段路径 → 原字节数），全文按需取
+ * `GET /v1/sessions/{id}/events/{seq}`；不带 `session_id`，没有 `tool.planned`。
  * 给只画对话的客户端省流量；不带就是完整事件。
  */
 lean?: boolean | null, 

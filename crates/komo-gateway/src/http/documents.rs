@@ -343,12 +343,26 @@ pub async fn shared_memory(
     edit_lines(&api, &files, edit).await
 }
 
-/// `GET /v1/sessions/{id}/memory-changes`：这个会话每一轮的记忆回执。
+#[derive(Debug, Default, Deserialize)]
+pub struct MemoryChangesQuery {
+    /// 逗号分开的 Run id：只要这几轮的回执。不给就是整个会话的。
+    #[serde(default)]
+    runs: Option<String>,
+}
+
+/// `GET /v1/sessions/{id}/memory-changes[?runs=a,b]`：这个会话每一轮的记忆回执；给了 `runs` 只回这几轮的。
 pub async fn session_changes(
     State(api): State<Api>,
     Path(id): Path<String>,
+    Query(query): Query<MemoryChangesQuery>,
 ) -> ApiResult<Json<MemoryChangesResponse>> {
+    let runs: Option<Vec<&str>> = query.runs.as_deref().map(|runs| {
+        runs.split(',')
+            .map(str::trim)
+            .filter(|run| !run.is_empty())
+            .collect()
+    });
     Ok(Json(
-        crate::memory::receipts::session_changes(&api.state, &id).await?,
+        crate::memory::receipts::session_changes(&api.state, &id, runs.as_deref()).await?,
     ))
 }

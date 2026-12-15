@@ -8,7 +8,7 @@ import { m } from "@/paraglide/messages.js";
 import { resultLine, traceText, type Overview, type Trace, type TraceRow } from "./model";
 import type { TraceUi } from "./state";
 
-const KIND_ICON: Record<TraceRow["kind"], IconName> = { user: "chat", think: "think", model: "model", tool: "term", ctx: "layers", sys: "system" };
+const KIND_ICON: Record<TraceRow["kind"], IconName> = { user: "chat", think: "idea", model: "model", tool: "term", ctx: "layers", sys: "system" };
 export const kindLabel = (kind: TraceRow["kind"]) =>
   ({ user: m.trace_kind_user(), think: m.trace_kind_think(), model: m.trace_kind_model(), tool: m.trace_kind_tool(), ctx: m.trace_kind_ctx(), sys: m.trace_kind_sys() })[kind];
 

@@ -20,6 +20,7 @@ import { useNarrow } from "@/lib/hooks";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
+import { chipParts, effortBody, modelBody } from "./model-pick";
 
 const chip =
   "inline-flex h-8 max-w-60 min-w-0 shrink cursor-pointer items-center gap-1 rounded-full px-2.5 text-label font-medium text-text transition-colors hover:bg-hover-on-white max-[600px]:max-w-44 max-[600px]:px-2";
@@ -42,10 +43,9 @@ export function ModelChip({ sessionId, busy }: { sessionId: string; busy: boolea
   }, [busy, refetch]);
   const current = query.data;
   if (!models?.length || !current) return null;
-  const entry = models.find((x) => x.id === current.model);
-  const name = modelLabel(entry?.name || current.model);
-  const effort = current.effort ?? "";
-  const efforts = entry?.efforts ?? [];
+  const parts = chipParts(models, current);
+  const name = modelLabel(parts.name);
+  const { effort, efforts } = parts;
   const label = [name, effort ? effortLabel(effort) : ""].filter(Boolean).join(" · ");
 
   const choose = async (body: { model?: string; effort?: string }) => {
@@ -57,9 +57,16 @@ export function ModelChip({ sessionId, busy }: { sessionId: string; busy: boolea
       showToast(m.model_set_failed({ message: error instanceof Error ? error.message : String(error) }));
     }
   };
-  // 换模型时 effort 回到默认（新模型未必支持原来的档位）
-  const pickModel = (id: string) => id !== current.model && void choose({ model: id, effort: "" });
-  const pickEffort = (value: string) => value !== effort && void choose({ effort: value });
+  const pickModel = (id: string) => {
+    const body = modelBody(id, current);
+    if (body) void choose(body);
+    else setOpen(false);
+  };
+  const pickEffort = (value: string) => {
+    const body = effortBody(value, current);
+    if (body) void choose(body);
+    else setOpen(false);
+  };
   const toBot = () => {
     setOpen(false);
     openBotPanel("settings");

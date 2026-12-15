@@ -433,7 +433,7 @@ enum MemoryCommand {
 
 #[derive(Subcommand)]
 enum SoulCommand {
-    /// 整份换掉 SOUL.md（bot 的身份与做事方式）。只在主人要求时改；定时、监听唤醒的轮次不能改。
+    /// 整份换掉 SOUL.md（bot 的身份与做事方式）。只在主人要求时改。
     /// 正文从参数或 stdin 来；从下一个会话起生效。
     Edit {
         /// 新的全文；省略就读 stdin。

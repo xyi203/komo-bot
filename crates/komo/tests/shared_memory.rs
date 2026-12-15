@@ -1,6 +1,6 @@
 //! 共享记忆（「关于主人」，`docs/memory-redesign.md` §5.2）的写权限：模型在 Run 的 shell 里跑**真的
 //! `komo memory add --shared`**（bash 工具注入 `KOMO_SESSION` / `KOMO_RUN`）。主人发起的一轮能写；
-//! 任务交回唤醒的一轮（不是主人发起的）被拒、共享记忆不变，但同一轮里写 bot 自己的 `MEMORY.md` 照常。
+//! 任务交回唤醒的一轮（不是主人发起的）也能写，不要主人审批，同一轮里写 bot 自己的 `MEMORY.md` 照常。
 //!
 //! 真数据目录、真 `service::start`、真子进程；模型是按输入分流的脚本。
 
@@ -154,9 +154,9 @@ async fn a_run_the_owner_started_can_write_shared_memory() {
     gateway.stop().await;
 }
 
-/// 任务交回唤醒的一轮不是主人发起的：写共享记忆被拒并说明，共享记忆不变；同一轮写自己的 `MEMORY.md` 照常。
+/// 任务交回唤醒的一轮不是主人发起的：照样能写共享记忆，不要主人审批；同一轮写自己的 `MEMORY.md` 照常。
 #[tokio::test]
-async fn a_run_woken_by_a_task_result_cannot_write_shared_memory() {
+async fn a_run_woken_by_a_task_result_can_write_shared_memory() {
     let (mut gateway, llm) = start().await;
     let session = open_session(&gateway).await;
 
@@ -168,16 +168,19 @@ async fn a_run_woken_by_a_task_result_cannot_write_shared_memory() {
     let seen = llm.seen.lock().unwrap().clone();
     let woken = seen
         .iter()
-        .find(|text| text.contains("关于主人"))
+        .find(|text| text.contains("住在杭州"))
         .unwrap_or_else(|| panic!("唤醒的一轮没跑写记忆的命令：{seen:#?}"));
-    assert!(woken.contains("不是主人发起的"), "{woken}");
+    assert!(
+        woken.contains("已记进 共享 MEMORY.md"),
+        "共享记忆照常写：{woken}"
+    );
     assert!(
         woken.contains("已记进 MEMORY.md"),
         "自己的记忆照常写：{woken}"
     );
     assert!(
-        !shared_memory(&gateway).await.contains("住在杭州"),
-        "被拒的那句不该进共享记忆"
+        shared_memory(&gateway).await.contains("住在杭州"),
+        "唤醒的一轮写的那句该进共享记忆"
     );
 
     gateway.stop().await;

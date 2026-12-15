@@ -125,13 +125,13 @@ komo soul edit < 整份                                            # 只在主�
 
 ### 5.2 谁能写什么
 
-由 Gateway 按调用会话判断，不靠提示词也不靠沙箱：
+由 Gateway 按调用会话判断，不靠提示词也不靠沙箱。2026-12-15 起与 Orca 对齐：SOUL 与共享记忆的改动不要主人审批，定时 / 监听 / 任务交回唤醒的轮次也能写（原先被拒并要求「先问主人」）；改了什么照常进每轮回执，主人可撤销。
 
 | 调用方 | 自己的 `MEMORY.md` / 主题 | 共享 | `SOUL.md` |
 |---|---|---|---|
 | 主会话，主人发起的轮次 | 写 | 写 | 主人要求时写 |
-| 主会话，别的 bot 消息唤醒的轮次 | 写（`from: bot X`） | 不能 | 不能 |
-| automation 的 Run | 写（`from: 定时 X`） | 不能 | 不能 |
+| 主会话，别的 bot 消息唤醒的轮次 | 写（`from: bot X`） | 写 | 主人要求时写 |
+| automation 的 Run | 写（`from: 定时 X`） | 写 | 主人要求时写 |
 | 主动看看（Look around） | 不能 | 不能 | 不能 |
 | worker | 不能（要记的写进交回结果，照旧） | 不能 | 不能 |
 | Tidy-up | 写（整份改写） | 不能（只提建议） | 不能 |
@@ -259,7 +259,7 @@ retain 泵与 recall 照旧；作用域沿用 bot 的 `memory = shared / private
 - **共享记忆**：作用域 `shared`、bot 为空，只有 `MEMORY.md` 与它的 `memory/archive.md`，投影在 `<数据目录>/shared/`。
   系统提示里是 `shared_memory` 段，位置在 `project` 之后、bot 的 `memory_file` 之前（不在 SOUL 紧后，因为 `project` 一直在 SOUL 与 MEMORY 之间）；
   worker、主动看看也带。会话中途在对话外被改，下一轮同 `MEMORY.md` 一样补一条 host 提示。
-  权限：终端（主人）与主人发起的 Run 能写；定时 / 监听 / 任务交回唤醒的 Run 不能（`UNATTENDED_SHARED_DENIED`）；共享记忆没有主题与 `SOUL.md`。
+  权限：终端（主人）与主会话里的 Run 都能写；共享记忆没有主题与 `SOUL.md`。
   「待定」里「bot 直接写还是只提建议」按本稿：主人发起的轮次可直接写。
 - **「提升到共享」**：Tidy-up 整理完这个 bot 后，它的 `MEMORY.md` 里有、别的 bot 也有、共享里还没有的事实（按正文比），各提一条建议
   （`request_key = promote-shared:<正文哈希>`，全局只提一次，每次最多 3 条）；采纳 = 建议的 ask 送进主会话，由这个 bot 自己

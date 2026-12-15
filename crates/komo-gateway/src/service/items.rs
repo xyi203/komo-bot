@@ -13,7 +13,8 @@ use komo_kernel::durable::{
     SubmissionStatus,
 };
 use komo_kernel::protocol::http::{
-    ErrorCode, ItemAsk, ItemDisplay, ItemNote, ItemStatus, TaskSource, TaskState,
+    ErrorCode, ItemAsk, ItemDisplay, ItemNote, ItemStatus, TaskOutcome, TaskSource, TaskState,
+    TaskSummary,
 };
 use komo_kernel::types::handle::{parse_handle, short_handle};
 use komo_kernel::types::ids::{CronJobId, ItemId, SessionId};
@@ -518,6 +519,36 @@ pub(crate) async fn running_workers(
         .filter(|task| task.source == TaskSource::Dispatched && task.state == TaskState::Running)
         .map(|task| task.handle)
         .collect())
+}
+
+/// 带着这个 Item、受阻交回后停在「等你」（等派它的会话回话）的派出 worker：结案时由
+/// [`super::item_ops`] 当作已交回收尾。还有待处理介入（faulted、崩溃保护停住）的不算——那要人看，
+/// 不替人放弃；在跑的、已交回的也不在这里。
+pub(crate) async fn blocked_workers(
+    core: &DurableCore,
+    id: &ItemId,
+) -> OperationResult<Vec<TaskSummary>> {
+    let page = core
+        .task_page_for_goal(false, Some(id), None, None)
+        .await
+        .map_err(OperationError::from)?;
+    let mut out = Vec::new();
+    for task in page.tasks {
+        if task.source != TaskSource::Dispatched
+            || task.state != TaskState::Waiting
+            || task.outcome != Some(TaskOutcome::Blocked)
+        {
+            continue;
+        }
+        let pending = core
+            .pending_of(task.session.as_str())
+            .await
+            .map_err(OperationError::from)?;
+        if pending.is_empty() {
+            out.push(task);
+        }
+    }
+    Ok(out)
 }
 
 /// 一次性唤醒抬头里的 Item 摘要（`docs/lean.md` §6.3）：标题、状态、等什么、完成标准、最近一条评论。

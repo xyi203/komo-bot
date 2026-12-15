@@ -13,13 +13,16 @@ import { komoGatewayProxy } from "./vite-gateway-proxy.ts";
  */
 function buildId(command: string): string {
   if (command !== "build") return "dev";
+  // 一次 `vite build` 里配置会被加载不止一次（客户端包一次、预渲染壳的服务端包一次），各算各的时间戳就对不上，
+  // 壳里的 meta 和包里的号永远不一样、每个页面都提示刷新。第一次算好存进环境变量，之后（含子进程）都用它。
+  if (process.env.KOMO_BUILD_ID) return process.env.KOMO_BUILD_ID;
   let sha = "";
   try {
     sha = execFileSync("git", ["rev-parse", "--short", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   } catch {
     // 不在 git 检出里（打包好的源码）：只用时间戳
   }
-  return [Date.now().toString(36), sha].filter(Boolean).join("-");
+  return (process.env.KOMO_BUILD_ID = [Date.now().toString(36), sha].filter(Boolean).join("-"));
 }
 
 export default defineConfig(({ command }) => ({

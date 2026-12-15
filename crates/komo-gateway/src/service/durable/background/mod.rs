@@ -40,6 +40,12 @@ pub fn spawn(state: &Arc<GatewayState>, shutdown: &Shutdown) {
         let state = Arc::clone(state);
         tokio::spawn(async move { reconcile_monitors(&state).await });
     }
+    // 全局事件流：worker / 监听 / 定时 / 事项清单的指纹比对（有人订阅时每秒一次）。
+    {
+        let state = Arc::clone(state);
+        let shutdown = shutdown.clone();
+        tokio::spawn(async move { crate::sse::global::watch(state, shutdown).await });
+    }
     // W3a / W4a：看客与未结算输入的小任务已在 `core.resume()` 之前挂好（`watch::reattach`）；
     // 这里只补"已结算、标题还没起"的那一窗（`watch::replay_recent`）。
     {

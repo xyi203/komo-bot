@@ -1312,3 +1312,144 @@ async fn settings_and_env_vars_are_edited_through_the_gateway_without_values_lea
     assert_eq!(status, 200, "{body}");
     assert!(!env_file().contains("WEB_TOKEN"));
 }
+
+/// 全局事件流：订阅之后，**别的会话**里 Run 的状态变化推得到（游标续传、帧里带会话），定时建、删由指纹比对推出来。
+#[tokio::test]
+async fn the_global_stream_carries_other_sessions_runs_and_list_changes() {
+    use crate::service::durable::sessions::NewSession;
+    use crate::service::durable::submit::InputRequest;
+    use crate::service::test_support::harness::{FakeLlm, text_round};
+    use futures_util::StreamExt;
+    let (gateway, _shutdown) =
+        gateway_with_feed(FakeLlm::new(vec![vec![text_round(1, "收到")]])).await;
+    let state = gateway.state();
+    let core = state.core().unwrap();
+    let mut probe = crate::sse::global::Probe::default();
+    crate::sse::global::probe_once(&state, &mut probe).await;
+
+    let stream = reqwest::Client::new()
+        .get(format!("{}/v1/events/stream", gateway.base_url()))
+        .bearer_auth(gateway.token())
+        .header("accept", "text/event-stream")
+        .send()
+        .await
+        .expect("连得上");
+    assert_eq!(stream.status(), 200);
+    let mut body = stream.bytes_stream();
+    let mut seen = String::new();
+    let mut read_until = async |seen: &mut String, needle: &str| {
+        while !seen.contains(needle) {
+            match tokio::time::timeout(std::time::Duration::from_secs(5), body.next()).await {
+                Ok(Some(chunk)) => seen.push_str(&String::from_utf8_lossy(&chunk.expect("一块"))),
+                _ => break,
+            }
+        }
+    };
+
+    // 另一个会话（不是谁正开着看的那个）跑一轮
+    let other = core
+        .create_session(NewSession::new("assistant"))
+        .await
+        .unwrap()
+        .id;
+    let accepted = core
+        .submit_input(&other, InputRequest::new("别处的一句").request_id("g-1"))
+        .await
+        .unwrap();
+    gateway.wait_run(&accepted.run).await;
+    read_until(&mut seen, r#""state":"completed""#).await;
+    assert!(seen.contains("event: run\n"), "{seen}");
+    assert!(seen.contains(&format!(r#""session":"{other}""#)), "{seen}");
+    assert!(seen.contains(r#""kind":"talk""#), "用户那句话也推：{seen}");
+    assert!(!seen.contains("别处的一句"), "不推正文：{seen}");
+
+    // 断线续传：从第一帧之后续读，第一帧不再给，后面的照给
+    let first: u64 = seen
+        .lines()
+        .find_map(|line| line.strip_prefix("id: "))
+        .and_then(|id| id.trim().parse().ok())
+        .expect("有号");
+    let resumed = reqwest::Client::new()
+        .get(format!("{}/v1/events/stream", gateway.base_url()))
+        .bearer_auth(gateway.token())
+        .header("accept", "text/event-stream")
+        .header("last-event-id", first.to_string())
+        .send()
+        .await
+        .unwrap();
+    let mut resumed = resumed.bytes_stream();
+    let chunk = tokio::time::timeout(std::time::Duration::from_secs(5), resumed.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let text = String::from_utf8_lossy(&chunk);
+    assert!(text.starts_with(&format!("id: {}\n", first + 1)), "{text}");
+    // 太旧的游标：先给一帧 resync
+    let stale = reqwest::Client::new()
+        .get(format!("{}/v1/events/stream?from=1", gateway.base_url()))
+        .bearer_auth(gateway.token())
+        .header("accept", "text/event-stream")
+        .send()
+        .await
+        .unwrap();
+    let chunk = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        stale.bytes_stream().next(),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap();
+    assert!(String::from_utf8_lossy(&chunk).contains("event: resync"));
+    // 不是 SSE 的 Accept：回最新号（网页拿它探有没有这条流）
+    let (status, head) = gateway.get("/v1/events/stream").await;
+    assert_eq!(status, 200, "{head}");
+    assert!(head.contains("\"head\""), "{head}");
+
+    // 上面那个会话也算一行任务：先比一次把它吸收掉
+    crate::sse::global::probe_once(&state, &mut probe).await;
+    let jobs_before: Vec<String> = state
+        .cron
+        .list()
+        .await
+        .unwrap()
+        .iter()
+        .map(|job| job.id.to_string())
+        .collect();
+    // 建一个定时：下一次比对推出 automations
+    let (status, reply) = gateway
+        .post(
+            "/v1/automations",
+            serde_json::json!({ "request_key": "g-auto-1", "every": "1h", "prompt": "看看" }),
+        )
+        .await;
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(crate::sse::global::probe_once(&state, &mut probe).await, 1);
+    read_until(&mut seen, r#""kind":"automations""#).await;
+    assert!(seen.contains("event: automations\n"), "{seen}");
+    // 删掉它：再推一帧
+    let job = state
+        .cron
+        .list()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|job| !jobs_before.contains(&job.id.to_string()))
+        .expect("新建的那个");
+    let removed = reqwest::Client::new()
+        .delete(format!("{}/v1/automations/{}", gateway.base_url(), job.id))
+        .bearer_auth(gateway.token())
+        .send()
+        .await
+        .unwrap();
+    assert!(removed.status().is_success(), "{}", removed.status());
+    let before = seen.matches(r#""kind":"automations""#).count();
+    assert_eq!(crate::sse::global::probe_once(&state, &mut probe).await, 1);
+    let mut more = String::new();
+    read_until(&mut more, r#""kind":"automations""#).await;
+    assert_eq!(before, 1);
+    assert!(more.contains(&job.id.to_string()), "{more}");
+    // 没再变：不推
+    assert_eq!(crate::sse::global::probe_once(&state, &mut probe).await, 0);
+}

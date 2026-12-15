@@ -32,6 +32,8 @@ pub struct EventHub {
     /// 订阅同一个广播，那是 Gateway 内部的一条，不代表屏幕前有人。要判断"有没有人在看"
     /// 只能用这个计数——它由 [`EventHub::watch`] 的守卫加减。
     viewers: Mutex<BTreeMap<SessionId, usize>>,
+    /// 跨会话的全局事件流（`GET /v1/events/stream`，[`global`]）。
+    pub global: global::GlobalHub,
 }
 
 /// 一条客户端订阅的凭据：**掉了就减一**（连接断开、任务被取消、进程退出都算）。
@@ -120,6 +122,9 @@ impl EventHub {
 
     /// 一条日志事件进来时推出去的那几帧：事件本身，加上它派生出的状态帧。
     pub fn publish_event(&self, event: &Event) {
+        if let Some(change) = global::change_of(event) {
+            self.global.publish(change);
+        }
         let session = event.session.clone();
         self.publish(SseFrame {
             id: event.seq,
@@ -220,6 +225,8 @@ pub fn already_sent(frame: &SseFrame, last: Seq) -> bool {
 
 /// 共享的 [`EventHub`]。
 pub type SharedHub = Arc<EventHub>;
+
+pub mod global;
 
 #[cfg(test)]
 mod props;

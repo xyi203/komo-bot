@@ -1407,5 +1407,6 @@
   "detail_status_change": "Change status…",
   "detail_more": "Owner, schedule & dates",
   "thread_queued_count": "{count} queued",
+  "thread_queued_images": "{count} image(s)",
   "thread_queued_more": "{count} more queued"
 }

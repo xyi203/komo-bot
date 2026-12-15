@@ -40,9 +40,9 @@ use super::{
     MemoryRetainRequest, MemoryRetainResponse, ModelUpsertRequest, ModelsResponse,
     MonitorListResponse, NameSessionRequest, ProviderMemoryList, ProviderMemoryQuery,
     ProviderModelsRequest, ProviderModelsResponse, ProviderUpsertRequest, PurgeBlocked,
-    PurgeSessionResponse, SessionChanges, SessionLifecycleResponse, SessionListResponse,
-    SessionModel, SetSessionModelRequest, SettingRequest, SkillsResponse, SseFrame,
-    SubmitRunRequest, SubmitRunResponse, SuggestionActReply, SuggestionListResponse,
+    PurgeSessionResponse, QueuedInputs, SessionChanges, SessionLifecycleResponse,
+    SessionListResponse, SessionModel, SetSessionModelRequest, SettingRequest, SkillsResponse,
+    SseFrame, SubmitRunRequest, SubmitRunResponse, SuggestionActReply, SuggestionListResponse,
     TaskListResponse, UploadAttachmentResponse,
 };
 use super::{
@@ -107,6 +107,7 @@ pub fn export_all(dir: &Path) -> Result<(), String> {
     each(SubmitRunRequest::export_all(&cfg))?;
     each(SetSessionModelRequest::export_all(&cfg))?;
     each(SessionModel::export_all(&cfg))?;
+    each(QueuedInputs::export_all(&cfg))?;
     each(SubmitRunResponse::export_all(&cfg))?;
     each(UploadAttachmentResponse::export_all(&cfg))?;
     each(CancelRunResponse::export_all(&cfg))?;

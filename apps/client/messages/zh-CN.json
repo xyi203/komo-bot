@@ -1404,5 +1404,6 @@
   "detail_status_change": "改状态…",
   "detail_more": "负责人、定时与时间",
   "thread_queued_count": "{count} 条消息在排队",
+  "thread_queued_images": "{count} 张图片",
   "thread_queued_more": "还有 {count} 条在排队"
 }

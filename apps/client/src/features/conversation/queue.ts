@@ -6,8 +6,16 @@ import type { Turn } from "./model";
  * - 排队中的输入在轮到它之前事件流里只有 `run.accepted` / `run.queued`，没有正文（`message.user` 要等 `run.started`），
  *   所以排队的那几轮不再各自画「排队中 + 三点」：
  *   - 这个页面自己发的（待发气泡记着提交回来的 run）：气泡照常显示原话，气泡下面一行灰字「排队中」；
- *   - 别的设备发的、刷新前发的、唤醒之类对不上气泡的：合成一行灰字「N 条在排队」，条数不丢。
+ *   - 别的设备发的、刷新前发的：原话向 Gateway 要（`GET /v1/sessions/{id}/queue`，按 run 对上），同样画成气泡 + 灰字「排队中」；
+ *   - 还是对不上的（唤醒之类内部输入、老 Gateway 没有这个接口）：合成一行灰字「N 条在排队」，条数不丢。
  */
+
+/** Gateway 给的一条排队原话（`QueuedInput` 里这里要用到的几格）。 */
+export interface KnownQueued {
+  run: string;
+  text: string;
+  images?: number;
+}
 
 /** 待发气泡里这里要用到的几格（`thread.tsx` 的 `PendingSend`）。 */
 export interface PendingLike {
@@ -26,13 +34,20 @@ export interface LiveLayout {
   hiddenRuns: Set<string>;
   /** 气泡下面写「排队中」的待发气泡。 */
   queuedPending: Set<string>;
-  /** 排队中、对不上本页气泡的条数：合成一行灰字。 */
+  /** 排队中、对不上本页气泡、但 Gateway 给了原话的：按排队顺序画成气泡 + 「排队中」。 */
+  queuedTexts: KnownQueued[];
+  /** 排队中、既对不上本页气泡也没有原话的条数：合成一行灰字。 */
   unknownQueued: number;
 }
 
 const blankQueued = (turn: Turn) => turn.status === "queued" && !turn.users.length && !turn.process.length && !turn.answer;
 
-export function liveLayout(turns: readonly Turn[], pending: readonly PendingLike[], busy: boolean): LiveLayout {
+/** 只有排队、什么都还没有的那几轮的 run（向 Gateway 要原话用）。 */
+export function queuedRuns(turns: readonly Turn[]): string[] {
+  return turns.filter(blankQueued).map((turn) => turn.run);
+}
+
+export function liveLayout(turns: readonly Turn[], pending: readonly PendingLike[], busy: boolean, known: readonly KnownQueued[] = []): LiveLayout {
   const running = turns.filter((turn) => turn.status === "running");
   const liveRun = running.length ? running[running.length - 1].run : null;
   const queued = turns.filter(blankQueued);
@@ -51,7 +66,8 @@ export function liveLayout(turns: readonly Turn[], pending: readonly PendingLike
   }
   // 对不上气泡的排队轮：先扣掉没带 run（老 Gateway）却已标了排队的气泡，免得一条算两次
   const loosePending = [...queuedPending].filter((id) => !pending.find((p) => p.id === id)?.run).length;
-  const unclaimed = queued.filter((turn) => !claimed.has(turn.run)).length;
-  const unknownQueued = Math.max(0, unclaimed - loosePending);
-  return { liveRun, tailMark: !liveRun && (busy || queued.length > 0), hiddenRuns, queuedPending, unknownQueued };
+  const unclaimed = queued.filter((turn) => !claimed.has(turn.run));
+  const queuedTexts = unclaimed.flatMap((turn) => known.find((k) => k.run === turn.run) ?? []);
+  const unknownQueued = Math.max(0, unclaimed.length - queuedTexts.length - loosePending);
+  return { liveRun, tailMark: !liveRun && (busy || queued.length > 0), hiddenRuns, queuedPending, queuedTexts, unknownQueued };
 }

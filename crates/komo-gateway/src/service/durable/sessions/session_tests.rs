@@ -1137,6 +1137,12 @@ async fn tree_ops_are_refused_while_any_branch_is_busy() {
         .await
         .unwrap();
     assert_eq!(queued.status, SubmissionStatus::Queued);
+    // 排队中的原话拿得到（网页刷新后显示气泡用），run 与提交回的一致
+    let waiting = core.queued_inputs(&record.id).await.unwrap();
+    assert_eq!(waiting.items.len(), 1, "{waiting:?}");
+    assert_eq!(waiting.items[0].text, "later");
+    assert_eq!(waiting.items[0].run, queued.run.as_str());
+    assert!(!waiting.items[0].steer);
     let before = core.read_tree(&record.id).await.unwrap();
     busy(
         core.submit_input(

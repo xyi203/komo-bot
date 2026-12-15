@@ -14,6 +14,7 @@ import type {
   DocumentView,
   MemoryChangesResponse,
   MemoryRecallResponse,
+  QueuedInputs,
   TaskListResponse,
 } from "@komo/protocol";
 import { useQuery, type QueryClient } from "@tanstack/react-query";
@@ -144,6 +145,21 @@ export function useMemoryChanges(session: string | undefined) {
     queryKey: keys.session(session ?? "").memory,
     queryFn: () => fetchMemoryChanges(session!),
     enabled: !!session,
+    retry: false,
+  });
+}
+
+export const fetchQueuedInputs = (session: string) => get<QueuedInputs>(`/v1/sessions/${enc(session)}/queue`);
+
+/**
+ * 还在排队的用户输入的原话（刷新后、别的设备发的排队消息显示成气泡用）。`runs` 是正文里只有排队、还没有话的
+ * 那几轮：有才取，变了（新排上一条、有一条轮到了）就重取。老 Gateway 没有这个接口：当作没有，界面退回「N 条在排队」。
+ */
+export function useQueuedInputs(session: string | undefined, runs: readonly string[]) {
+  return useQuery({
+    queryKey: [...keys.session(session ?? "").queue, runs.join(",")],
+    queryFn: () => fetchQueuedInputs(session!),
+    enabled: !!session && runs.length > 0,
     retry: false,
   });
 }

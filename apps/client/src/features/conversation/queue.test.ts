@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { liveLayout } from "./queue.ts";
+import { liveLayout, queuedRuns } from "./queue.ts";
 import type { Turn } from "./model";
 
 const turn = (run: string, status: Turn["status"], users = 0): Turn => ({
@@ -69,4 +69,37 @@ test("排队的轮已经有内容（不该有，防一手）就照常画", () =>
 
 test("好几轮同时在跑：只有最后一轮带指示", () => {
   assert.equal(liveLayout([turn("a", "running", 1), turn("b", "running", 1)], [], true).liveRun, "b");
+});
+
+test("刷新后或别的设备发的排队消息：Gateway 给了原话就画成气泡，对不上的才合成一行", () => {
+  const turns = [turn("a", "running", 1), turn("q1", "queued"), turn("q2", "queued"), turn("q3", "queued")];
+  assert.deepEqual(queuedRuns(turns), ["q1", "q2", "q3"]);
+  // q3 是唤醒之类的内部输入，Gateway 不给原话
+  const known = [
+    { run: "q2", text: "第二条" },
+    { run: "q1", text: "第一条", images: 1 },
+    { run: "zz", text: "已经不在排队的" },
+  ];
+  const layout = liveLayout(turns, [], true, known);
+  assert.deepEqual(
+    layout.queuedTexts.map((q) => q.text),
+    ["第一条", "第二条"],
+    "按排队顺序，不按接口顺序",
+  );
+  assert.equal(layout.unknownQueued, 1);
+  assert.deepEqual([...layout.hiddenRuns], ["q1", "q2", "q3"]);
+});
+
+test("本页气泡认领了的排队轮不再从原话里画第二遍", () => {
+  const turns = [turn("a", "running", 1), turn("q1", "queued")];
+  const layout = liveLayout(turns, [{ id: "p1", state: "sent", run: "q1" }], true, [{ run: "q1", text: "hi" }]);
+  assert.deepEqual([...layout.queuedPending], ["p1"]);
+  assert.deepEqual(layout.queuedTexts, []);
+  assert.equal(layout.unknownQueued, 0);
+});
+
+test("老 Gateway 没有原话：照旧合成一行", () => {
+  const layout = liveLayout([turn("q1", "queued"), turn("q2", "queued")], [], false);
+  assert.deepEqual(layout.queuedTexts, []);
+  assert.equal(layout.unknownQueued, 2);
 });

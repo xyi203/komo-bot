@@ -198,7 +198,7 @@ export function RunReceipts({ receipts, kids }: { receipts: ChatReceipt[]; kids:
 const action = "inline-flex min-h-8 cursor-pointer items-center text-label text-muted no-underline hover:text-text hover:underline hover:underline-offset-3 narrow:min-h-11";
 
 function WorkerReceipt({ receipt, run }: { receipt: ChatReceipt; run?: string }) {
-  const { session, openProcess } = useConversation();
+  const { session } = useConversation();
   const queryClient = useQueryClient();
   const [collapsed, setCollapsed] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -231,11 +231,14 @@ function WorkerReceipt({ receipt, run }: { receipt: ChatReceipt; run?: string })
         <strong className="min-w-0 flex-1 font-medium [overflow-wrap:anywhere]">{title}</strong>
         <span role="status" className="shrink-0 text-label text-muted">{state}</span>
       </div>
+      {/* 轮数：在跑时是这一次到目前为止的，交回后是交回那次的（TaskSummary.rounds）；只有跑完才说「完成」 */}
       {running && <p className="mt-2 text-label text-muted">{formatStamp(task.started_at)}{task.rounds !== undefined && ` · ${m.worker_rounds({ count: task.rounds })}`}</p>}
+      {!running && !unavailable && task.rounds !== undefined && <p className="mt-2 text-label text-muted">{m.worker_rounds_done({ count: task.rounds })}</p>}
       {result && !collapsed && <Markdown text={result} className="compact mt-2 [overflow-wrap:anywhere]" />}
       <div className="mt-1 flex flex-wrap items-center gap-x-4">
+        {/* 进 worker 自己的会话（它的对话和执行步骤）。派它的这一轮主对话的执行步骤在卡片下面那行「查看执行步骤」，
+            卡片里不再放一个同样打开 openProcess(receipt.run) 的「执行步骤」 */}
         {!unavailable && <Link to="/sessions/$sessionId" params={{ sessionId: task.session }} className={action}>{m.worker_details()}</Link>}
-        <button type="button" className={action} onClick={() => openProcess(receipt.run)}>{m.proc_title()}</button>
         {running && <button type="button" className={action} disabled={stopping} onClick={() => void stop()}>{stopping ? m.worker_stopping() : m.worker_stop()}</button>}
         {!unavailable && !running && task.state !== "archived" && (
           <Link to="/sessions/$sessionId" params={{ sessionId: task.session }} hash="composer-input" className={action}>{m.worker_followup()}</Link>

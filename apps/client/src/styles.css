@@ -209,6 +209,14 @@
 .prose-komo ol {
   list-style: decimal;
 }
+/* 嵌套列表（markdown-parse.ts 按缩进解析）：二、三层的圆点换成空心圈、方块，好分层 */
+.prose-komo ul ul {
+  list-style: circle;
+}
+.prose-komo ul ul ul {
+  list-style: square;
+}
+
 .prose-komo .md-h {
   font-weight: 600;
 }
@@ -266,6 +274,10 @@
   margin-bottom: 8px;
   font-size: var(--text-body);
   line-height: 22px;
+}
+/* 列表项里的子内容（嵌套列表、续段、代码块）：紧挨着项首那句，不再带段后 14px；放在 compact 之后，同优先级时它赢 */
+.prose-komo li > :is(ul, ol, p, pre, .table-wrap) {
+  margin: 4px 0 0;
 }
 /* 流式输出的光标 */
 .prose-komo.streaming > :last-child::after {

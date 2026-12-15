@@ -2515,3 +2515,81 @@ async fn script_permissions_follow_reload_and_reuse_only_matching_catalogs() {
             .is_none()
     );
 }
+
+/// 网页模型胶囊（`DurableCore::set_model`）：会话自己的选择下一轮就用，空串回到 bot 的；
+/// worker（任务会话）里用户选的盖过派它时 `komo.task` 给的模型，且不改它的 Agent。
+#[tokio::test]
+async fn a_session_pick_applies_next_turn_and_beats_the_task_model() {
+    use crate::service::durable::sessions::NewSession;
+    use crate::service::durable::submit::ModelOverride;
+    use komo_kernel::durable::SessionKind;
+
+    let world = World::new(&config_with("", NO_MEMORY), finisher()).await;
+    let hooks = world.hooks();
+    let core = world.core();
+    let default_bot = world.gateway.state().snapshot().agent.default_bot.clone();
+    let side = core
+        .create_session(NewSession::new(&default_bot))
+        .await
+        .unwrap();
+    let model_of = |conversation| {
+        let hooks = Arc::clone(&hooks);
+        async move { hooks.setup(conversation, &[]).await.unwrap().model.model }
+    };
+    let id = side.id.clone();
+    assert_eq!(model_of(side.root_conversation).await, "gpt-test");
+    assert!(
+        core.set_model(&id, Some("fast".into()), None, ModelOverride::default())
+            .await
+            .unwrap()
+    );
+    assert_eq!(model_of(side.root_conversation).await, "fast-test");
+    assert!(
+        !core
+            .set_model(&id, Some("fast".into()), None, ModelOverride::default())
+            .await
+            .unwrap(),
+        "没变不写"
+    );
+    assert!(
+        core.set_model(&id, Some(String::new()), None, ModelOverride::default())
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        model_of(side.root_conversation).await,
+        "gpt-test",
+        "回到 bot 的"
+    );
+
+    // 任务会话：komo.task 指 fast；用户在 worker 里选了 main，下一轮用 main，Agent 不变。
+    let main = core
+        .create_session(NewSession::new(&default_bot).kind(SessionKind::Main))
+        .await
+        .unwrap();
+    let task = world
+        .task_conversation(main.root_conversation, None, |mut doc| {
+            doc.model = Some("fast".into());
+            doc
+        })
+        .await;
+    assert_eq!(model_of(task).await, "fast-test");
+    let mut doc = agent_doc::base(&*core.storage, task, "nobody")
+        .await
+        .unwrap();
+    assert_eq!(doc.agent, default_bot, "抄父的 Agent");
+    doc.set_pick(Some("main"), None, None);
+    core.engine
+        .commit(move |tx| {
+            let doc = doc.clone();
+            Box::pin(async move {
+                agent_doc::write_in(tx, task, &doc).await?;
+                Ok(())
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(model_of(task).await, "gpt-test");
+    let resolved = hooks.setup(task, &[]).await.unwrap();
+    assert_eq!(resolved.model.model, "gpt-test");
+}

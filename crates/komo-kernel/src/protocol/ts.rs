@@ -40,9 +40,10 @@ use super::{
     MemoryRetainResponse, ModelUpsertRequest, ModelsResponse, MonitorListResponse,
     NameSessionRequest, ProviderMemoryList, ProviderMemoryQuery, ProviderModelsRequest,
     ProviderModelsResponse, ProviderUpsertRequest, PurgeBlocked, PurgeSessionResponse,
-    SessionChanges, SessionLifecycleResponse, SessionListResponse, SettingRequest, SkillsResponse,
-    SseFrame, SubmitRunRequest, SubmitRunResponse, SuggestionActReply, SuggestionListResponse,
-    TaskListResponse, UploadAttachmentResponse,
+    SessionChanges, SessionLifecycleResponse, SessionListResponse, SessionModel,
+    SetSessionModelRequest, SettingRequest, SkillsResponse, SseFrame, SubmitRunRequest,
+    SubmitRunResponse, SuggestionActReply, SuggestionListResponse, TaskListResponse,
+    UploadAttachmentResponse,
 };
 use super::{
     BotActivity, BotCreateRequest, BotDetail, BotListResponse, BotMemoryEdit, BotUpdateRequest,
@@ -103,6 +104,8 @@ pub fn export_all(dir: &Path) -> Result<(), String> {
     each(PurgeSessionResponse::export_all(&cfg))?;
     each(PurgeBlocked::export_all(&cfg))?;
     each(SubmitRunRequest::export_all(&cfg))?;
+    each(SetSessionModelRequest::export_all(&cfg))?;
+    each(SessionModel::export_all(&cfg))?;
     each(SubmitRunResponse::export_all(&cfg))?;
     each(UploadAttachmentResponse::export_all(&cfg))?;
     each(CancelRunResponse::export_all(&cfg))?;

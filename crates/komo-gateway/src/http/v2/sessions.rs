@@ -16,11 +16,12 @@ use komo_kernel::protocol::http::{
     ArchiveSessionRequest, ChatListResponse, ContextEditRequest, ContextEditResponse,
     CreateSessionRequest, DeleteSessionRequest, PurgeBlocked, PurgeSessionRequest,
     PurgeSessionResponse, SessionDetail, SessionLifecycleResponse, SessionListQuery,
-    SessionListResponse, SessionSearchQuery, SessionSearchResponse, SessionSummary,
-    SubmitRunRequest, SubmitRunResponse, WorkingMemory, WorkingRequest,
+    SessionListResponse, SessionModel, SessionSearchQuery, SessionSearchResponse, SessionSummary,
+    SetSessionModelRequest, SubmitRunRequest, SubmitRunResponse, WorkingMemory, WorkingRequest,
 };
 use komo_kernel::types::ids::{RunId, Seq, SessionId};
 use komo_kernel::types::model::Effort;
+use komo_kernel::types::model::ModelConfig;
 use komo_kernel::types::status::{RunState, SessionState};
 use komo_runtime::durable::harness::WhenBusy;
 
@@ -30,6 +31,7 @@ use crate::http::idempotency::body_hash;
 use crate::service::durable::DurableCore;
 use crate::service::durable::hooks;
 use crate::service::durable::sessions::NewSession;
+use crate::service::durable::sessions::agent_doc;
 use crate::service::durable::sessions::lifecycle;
 use crate::service::durable::submit::shell;
 use crate::service::durable::submit::{Accepted, InputRequest, ModelOverride};
@@ -43,6 +45,10 @@ pub fn routes() -> Router<Api> {
         .route("/v1/session-search", get(search))
         .route("/v1/sessions/{id}", get(detail))
         .route("/v1/sessions/{id}/runs", post(submit))
+        .route(
+            "/v1/sessions/{id}/model",
+            get(session_model).put(set_session_model),
+        )
         .route("/v1/sessions/{id}/context", get(context))
         .route(
             "/v1/sessions/{id}/context/working",
@@ -243,6 +249,95 @@ async fn model_override(
         model_id: Some(config.model.clone()),
         effort: effort.map(|effort| effort.as_str().to_owned()),
     }))
+}
+
+/// 这个会话下一轮用的模型（当前分支）；`edit` 有就按改完之后算（`PUT` 先这样校验再写）。
+async fn next_model(
+    api: &Api,
+    core: &DurableCore,
+    id: &str,
+    edit: Option<&SetSessionModelRequest>,
+) -> Result<(SessionModel, ModelConfig), ApiFailure> {
+    let record = core.session(id).await?;
+    let snapshot = api.state.snapshot();
+    let mut resolved = hooks::resolve(&api.state, &*core.storage, record.current_branch, &snapshot)
+        .await
+        .map_err(|error| ApiFailure::invalid(error.to_string()))?;
+    let pending = resolved.own_doc
+        && resolved
+            .doc
+            .as_ref()
+            .and_then(|doc| doc.before.as_ref())
+            .zip(resolved.run_first)
+            .is_some_and(|(before, run)| before.run == run.get());
+    if let Some(edit) = edit {
+        let mut doc = agent_doc::base(
+            &*core.storage,
+            record.current_branch,
+            record.agent.as_deref().unwrap_or_default(),
+        )
+        .await
+        .map_err(crate::service::durable::sessions::SessionError::from)?;
+        doc.set_pick(edit.model.as_deref(), edit.effort.as_deref(), None);
+        resolved.doc = Some(doc);
+        resolved.own_doc = true;
+    }
+    resolved.run_first = None;
+    let config = resolved
+        .model(&api.state, &snapshot)
+        .map_err(|error| ApiFailure::invalid(error.to_string()))?;
+    let custom = resolved.own_doc
+        && resolved
+            .doc
+            .as_ref()
+            .is_some_and(|doc| doc.model.is_some() || doc.effort.is_some());
+    Ok((
+        SessionModel {
+            model: resolved.next_alias(&snapshot),
+            effort: config
+                .effort
+                .as_ref()
+                .map(|effort| effort.as_str().to_owned()),
+            custom,
+            pending,
+        },
+        config,
+    ))
+}
+
+/// `GET /v1/sessions/{id}/model`：这个会话下一轮用的模型与 effort（网页输入框的模型胶囊）。
+async fn session_model(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<SessionModel>> {
+    let core = api.state.core()?;
+    Ok(Json(next_model(&api, core, &id, None).await?.0))
+}
+
+/// `PUT /v1/sessions/{id}/model`：改这个会话用的模型 / effort（不发消息，下一轮起生效）。不认识的
+/// alias、这个模型不支持的 effort 400；会话不收输入（归档、删除）409。
+async fn set_session_model(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    Json(request): Json<SetSessionModelRequest>,
+) -> ApiResult<Json<SessionModel>> {
+    let core = api.state.core()?;
+    if let Some(state) = core.input_refusal(&id).await? {
+        return Err(ApiFailure::session_not_open(state));
+    }
+    let (next, config) = next_model(&api, core, &id, Some(&request)).await?;
+    if let Err(problem) = api.state.caps.check(&config) {
+        return Err(ApiFailure::invalid(problem.to_string()));
+    }
+    let display = ModelOverride {
+        alias: Some(next.model.clone()),
+        provider: Some(config.provider.clone()),
+        model_id: Some(config.model.clone()),
+        effort: next.effort.clone(),
+    };
+    core.set_model(&id, request.model, request.effort, display)
+        .await?;
+    Ok(Json(next_model(&api, core, &id, None).await?.0))
 }
 
 /// 提交回执：旧协议的形状（`seq` = 受理那一帧 `RunAccepted` 的 `Seq`）。

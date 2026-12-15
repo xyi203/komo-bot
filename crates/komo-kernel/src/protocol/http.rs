@@ -835,6 +835,39 @@ pub struct EventPage {
     pub older_cost_usd: Option<f64>,
 }
 
+// ---- GET / PUT /v1/sessions/{id}/model ----
+
+/// `PUT /v1/sessions/{id}/model`：改这个会话（当前分支）用的模型 / effort，不发消息（网页输入框的
+/// 模型胶囊）。给了才改：`model` / `effort` 为空串 = 回到默认（跟着 bot 的设置）。**下一轮起生效**：
+/// 此刻有 Run 在跑，它接着用换之前的。worker 会话同样适用（盖过派它时指定的模型）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
+pub struct SetSessionModelRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+/// `GET` / `PUT /v1/sessions/{id}/model` 的回答：这个会话下一轮用什么。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
+pub struct SessionModel {
+    /// 模型 alias（`GET /v1/models` 的 `id`）。
+    pub model: String,
+    /// 下一轮带的 effort；没有 = 不带（模型自己的默认）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// 这个会话自己选过（model 或 effort），不是跟着 bot 的设置。
+    #[serde(default)]
+    pub custom: bool,
+    /// 此刻在跑的那一轮还用着换之前的模型：选择从下一轮起生效。
+    #[serde(default)]
+    pub pending: bool,
+}
+
 // ---- POST /v1/sessions/{id}/runs ----
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

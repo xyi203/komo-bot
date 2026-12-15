@@ -1348,6 +1348,7 @@
   "monitor_place_unknown": "未知会话",
   "monitor_detail_started": "开始监听",
   "monitor_detail_command": "命令",
+  "monitor_detail_ended": "结束",
   "monitor_detail_deadline": "{when} 截止",
   "monitor_detail_running": "已跑 {elapsed}",
   "monitor_detail_ran": "共跑 {elapsed}",

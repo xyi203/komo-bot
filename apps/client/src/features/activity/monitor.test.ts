@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { exitCode, findMonitor, monitorEnd, monitorEndTone, placeTarget, workerFallback } from "./monitor.ts";
+import { exitCode, findMonitor, monitorEnd, monitorEndTone, placeName, placeTarget, workerFallback } from "./monitor.ts";
 
 const ended = (over: Record<string, unknown>) => ({ state: "ended", ...over }) as Parameters<typeof monitorEnd>[0];
 
@@ -58,4 +58,13 @@ test("a missing worker that is really a chat goes to the chat", () => {
   assert.equal(workerFallback({ kind: "normal" }), "chat");
   assert.equal(workerFallback({ kind: "task" }), "gone");
   assert.equal(workerFallback(undefined), "gone");
+});
+
+test("主对话叫 bot 名，别的会话用标题，查不到不拿主对话的标题顶", () => {
+  const bots = [{ session: "s-main", name: "Main" }];
+  assert.equal(placeName("s-main", bots, { kind: "main", title: "加好了" }), "Main");
+  assert.equal(placeName("s-x", bots, { kind: "normal", title: " 修 CI " }), "修 CI");
+  assert.equal(placeName("s-y", bots, { kind: "main", title: "加好了" }), undefined);
+  assert.equal(placeName("s-z", undefined, { kind: "task", title: "" }), undefined);
+  assert.equal(placeName(undefined, bots), undefined);
 });

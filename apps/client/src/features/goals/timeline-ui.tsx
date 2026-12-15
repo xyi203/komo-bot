@@ -39,11 +39,11 @@ function At({ iso }: { iso: string }) {
 }
 
 /** 一张卡：头像、名字、时间，下面是正文（进度说明、完成汇报、交回）。 */
-export function Card({ bot, name, at, tone, children }: { bot?: Pick<BotRow, "name" | "avatar">; name: string; at: string; tone?: "check"; children: ReactNode }) {
+export function Card({ bot, icon = "edit", name, at, tone, children }: { bot?: Pick<BotRow, "name" | "avatar">; icon?: IconName; name: string; at: string; tone?: "check"; children: ReactNode }) {
   return (
     <li className={cn("relative rounded-card border border-border bg-surface px-4 py-3.5 narrow:px-3", tone === "check" && "bg-raised")}>
       <div className="flex min-w-0 items-center gap-2.5">
-        {bot ? <BotAvatar bot={bot} className="size-6 text-small" /> : <span className="grid size-6 shrink-0 place-items-center rounded-full bg-active text-muted"><Icon name="edit" className="size-3.5" /></span>}
+        {bot ? <BotAvatar bot={bot} className="size-6 text-small" /> : <span className="grid size-6 shrink-0 place-items-center rounded-full bg-active text-muted"><Icon name={icon} className="size-3.5" /></span>}
         <span className="min-w-0 truncate text-body font-medium">{name}</span>
         <At iso={at} />
       </div>

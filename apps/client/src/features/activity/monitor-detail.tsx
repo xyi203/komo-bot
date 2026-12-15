@@ -1,16 +1,17 @@
-import { useMonitors, useSessionSummary } from "@komo/api";
+import { useBots, useMonitors, useSessionSummary } from "@komo/api";
 import type { MonitorSummary } from "@komo/protocol";
 import { Link } from "@tanstack/react-router";
 import { Icon } from "@/components/icon";
 import { BlockError, EmptyFrame, Page, SkeletonRows } from "@/components/page";
 import { formatInstantDay, formatWhen } from "@/features/goals/model";
 import { BackLink, Card, Chip, Line, Rail } from "@/features/goals/timeline-ui";
-import { WorkerMark, type WorkerTone } from "@/features/sessions/worker";
+import type { WorkerTone } from "@/features/sessions/worker";
 import { errorText } from "@/lib/errors";
+import { cn } from "@/lib/utils";
 import { formatElapsed } from "@/lib/format";
 import { useNow } from "@/lib/hooks";
 import { m } from "@/paraglide/messages.js";
-import { findMonitor, monitorEnd, monitorEndTone, placeTarget, type MonitorEnd } from "./monitor";
+import { findMonitor, monitorEnd, monitorEndTone, placeName, placeTarget, type MonitorEnd } from "./monitor";
 
 /** 监听结束的状态，按界面语言（Gateway 的 `detail` 是中文句子，只在详情里原样附上）。 */
 export function monitorEndText(end: MonitorEnd): string {
@@ -74,6 +75,7 @@ export function MonitorDetailPage({ handle }: { handle: string }) {
   const now = useNow(true);
   const monitor = findMonitor(query.data, handle);
   const session = useSessionSummary(monitor?.session);
+  const bots = useBots();
   if (!monitor) {
     return (
       <Page title={m.monitor_label()} bare>
@@ -94,14 +96,17 @@ export function MonitorDetailPage({ handle }: { handle: string }) {
   const tone = monitorTone(monitor);
   const title = monitor.title || monitor.command;
   const summary = session.data;
-  const place = summary?.title || (summary?.kind === "main" ? m.monitor_place_main() : undefined) || (session.isPending && monitor.session ? undefined : m.monitor_place_unknown());
+  // 同动态列表：主对话叫 bot 名（不是它的标题），别的会话用标题；还在取就先不显示
+  const loading = Boolean(monitor.session) && (session.isPending || bots.isPending);
+  const place = placeName(monitor.session, bots.data?.bots, summary) ?? (summary?.kind === "main" ? m.monitor_place_main() : loading ? undefined : m.monitor_place_unknown());
   const target = monitor.session ? placeTarget(monitor.session, summary?.kind) : undefined;
   const placeLink = place && target ? (
     "worker" in target
       ? <Link to="/activity/worker/$session" params={{ session: target.worker }} className="text-text underline decoration-rule underline-offset-2 hover:decoration-text">{place}</Link>
       : <Link to="/sessions/$sessionId" params={{ sessionId: target.session }} className="text-text underline decoration-rule underline-offset-2 hover:decoration-text">{place}</Link>
   ) : place;
-  const mark = <WorkerMark tone={tone} ring="" />;
+  const mark = <Icon name="loop" className={cn("size-3.5 shrink-0", tone === "running" ? "text-accent" : tone === "failed" ? "text-negative" : "text-muted")} />;
+  const delivery = deliveryText(monitor.delivery);
   const ran = monitor.ended_at ? formatElapsed(monitor.started_at, Date.parse(monitor.ended_at)) : undefined;
   return (
     <Page title={title} bare>
@@ -110,7 +115,7 @@ export function MonitorDetailPage({ handle }: { handle: string }) {
         <h1 className="m-0 mt-2 text-page-title font-semibold break-words"><span className="font-normal text-faint tabular-nums">#{monitor.handle.replace(/^#/, "")}</span> {title}</h1>
         <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-label text-muted">
           <span className="inline-flex items-center gap-1.5 font-medium text-text">{mark}{monitorStatusText(monitor, now)}</span>
-          <span>{[monitor.detached ? m.monitor_detached_label() : m.monitor_label(), m.detail_created_at({ when: formatInstantDay(monitor.started_at) }), m.monitor_detail_deadline({ when: formatWhen(monitor.deadline) })].join(" · ")}</span>
+          <span>{[monitor.detached ? m.monitor_detached_label() : m.monitor_label(), m.detail_created_at({ when: formatInstantDay(monitor.started_at) }), m.monitor_detail_deadline({ when: formatWhen(monitor.deadline) }), delivery].filter(Boolean).join(" · ")}</span>
         </div>
         {target && place && (
           <div className="mt-4 flex flex-wrap gap-2">
@@ -121,15 +126,15 @@ export function MonitorDetailPage({ handle }: { handle: string }) {
           <Line icon={<Icon name="loop" className="size-3.5 text-muted" />} at={monitor.started_at}>
             {m.monitor_detail_started()}
             {placeLink && <> · {placeLink}</>}
-            {deliveryText(monitor.delivery) && <> · {deliveryText(monitor.delivery)}</>}
           </Line>
-          <Card name={m.monitor_detail_command()} at={monitor.started_at}>
+          <Card icon="term" name={m.monitor_detail_command()} at={monitor.started_at}>
             <pre className={pre}>{monitor.command}</pre>
           </Card>
           {!end && <Line icon={mark} at={monitor.started_at}>{m.monitor_detail_running({ elapsed: formatElapsed(monitor.started_at, now) })} · {m.monitor_detail_deadline({ when: formatWhen(monitor.deadline) })}</Line>}
           {end && (
-            <Card name={monitorEndText(end)} at={monitor.ended_at ?? monitor.started_at}>
-              <p className="m-0 text-label text-muted">
+            <Card icon={tone === "failed" ? "x" : "check"} name={m.monitor_detail_ended()} at={monitor.ended_at ?? monitor.started_at}>
+              <p className={cn("m-0 text-body font-medium", tone === "failed" ? "text-negative" : "text-text")}>{monitorEndText(end)}</p>
+              <p className="m-0 mt-1 text-label text-muted">
                 {[ran && m.monitor_detail_ran({ elapsed: ran }), monitor.delivered === true ? m.monitor_detail_delivered() : monitor.delivered === false ? m.monitor_detail_not_delivered() : undefined].filter(Boolean).join(" · ")}
               </p>
               {monitor.detail && <p className="m-0 mt-1 text-small text-faint" lang="zh-CN">{monitor.detail}</p>}

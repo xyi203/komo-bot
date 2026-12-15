@@ -156,6 +156,7 @@ pub(crate) async fn act(
     };
     if matches!(verb, ItemVerb::Done | ItemVerb::Drop) {
         journal_close(state, &caller, &item, verb).await;
+        settle_blocked_workers(state, &caller, &item, verb).await;
     }
     // 结案时提醒还挂着的触发器：不自动删，触发器可能另有用途（§8）。
     let still_linked = if matches!(verb, ItemVerb::Done | ItemVerb::Drop | ItemVerb::Retire) {
@@ -197,6 +198,95 @@ async fn journal_close(state: &GatewayState, caller: &Caller, item: &Item, verb:
     if let Err(error) = files.journal(date, &format!("{} {outcome} {}", item.id, item.title)) {
         tracing::warn!(%error, agent, item = %item.id, "Item 结案的 journal 没记下来");
     }
+}
+
+/// 结案（done / drop）时收尾名下「等你」的 worker：受阻交回后在等派它的会话回话的，事项都结了就不会
+/// 再有人回，留着只会让事项一直挂在「追踪中」。对每个走一遍 `komo worker stop` 的同一条路
+/// （[`DurableCore::stop_task`]：标成已停、撤回排着的输入、停名下监听与定时，之后晚到的事件不再起
+/// 轮次），worker 清单里就是「已交回」（结局「没有完成」），不另造状态；再在事项时间线记一条备注，
+/// 写明收尾了哪个 worker，不悄悄改。
+///
+/// 不动的：在跑的（`done` 要 `--force` 那一类）、有待处理介入的（见 [`items::blocked_workers`]）、
+/// 还带着别的未结案事项的（它的受阻对那个事项还有用）。失败只记日志：事项已经结了，不挡结案。
+///
+/// [`DurableCore::stop_task`]: super::durable::DurableCore::stop_task
+async fn settle_blocked_workers(
+    state: &GatewayState,
+    caller: &Caller,
+    item: &Item,
+    verb: ItemVerb,
+) {
+    if let Err(error) = try_settle_blocked_workers(state, caller, item, verb).await {
+        tracing::warn!(?error, item = %item.id, "结案时收尾「等你」的 worker 没做完");
+    }
+}
+
+async fn try_settle_blocked_workers(
+    state: &GatewayState,
+    caller: &Caller,
+    item: &Item,
+    verb: ItemVerb,
+) -> OperationResult<()> {
+    let core = state.core()?;
+    let workers = items::blocked_workers(core, &item.id).await?;
+    if workers.is_empty() {
+        return Ok(());
+    }
+    let author = match caller {
+        Caller::Operator => "operator".to_owned(),
+        Caller::Run { session, .. } => {
+            let record = core.session(session.as_str()).await?;
+            if record.kind == SessionKind::Task {
+                format!(
+                    "task:{}",
+                    komo_kernel::types::handle::short_handle(record.root_conversation.get())
+                )
+            } else {
+                format!("agent:{session}")
+            }
+        }
+    };
+    let closed = if verb == ItemVerb::Done {
+        "完成"
+    } else {
+        "放弃"
+    };
+    'workers: for worker in workers {
+        for goal in &worker.goals {
+            if goal.id == item.id {
+                continue;
+            }
+            match state.items.get(&goal.id).await {
+                Ok(other) if !other.state.is_closed() => {
+                    tracing::info!(item = %item.id, worker = %worker.handle, other = %other.id,
+                        "worker 还带着未结案的事项，结案时不收尾它");
+                    continue 'workers;
+                }
+                _ => {}
+            }
+        }
+        let session = core.session(worker.session.as_str()).await?;
+        core.stop_task(session.root_conversation).await?;
+        let body = format!(
+            "结案时自动收尾 worker #{}「{}」：它受阻交回后一直在「等你」（等派它的会话回话），事项已{closed}，\
+             按 komo worker stop 停下，转为已交回",
+            worker.handle, worker.title
+        );
+        core.harness
+            .item_note(
+                &core.engine,
+                item.id.as_str(),
+                author.clone(),
+                body,
+                Some(format!(
+                    "settle:{}:{}:{}",
+                    item.id, item.revision, worker.handle
+                )),
+            )
+            .await
+            .map_err(super::durable::sessions::SessionError::from)?;
+    }
+    Ok(())
 }
 
 /// `schedule` / `unschedule` / `run`：定时是目标上的另一块，不经状态机、不升目标的版本。
@@ -470,5 +560,218 @@ mod tests {
             "{journal}"
         );
         assert_eq!(journal.lines().count(), 2);
+    }
+
+    /// 派出的 worker 会话，`komo.task` 带着这些事项和这条 lastRun。
+    async fn worker_for(
+        core: &super::super::durable::DurableCore,
+        title: &str,
+        goals: &[&ItemId],
+        last: Option<komo_runtime::durable::harness::orchestration::LastRun>,
+    ) -> komo_kernel::durable::SessionRecord {
+        use super::super::durable::sessions::NewSession;
+        use komo_runtime::durable::harness::orchestration::{TaskDoc, store_task_doc};
+        let (home, _) = core.main_session("assistant").await.unwrap();
+        let mut spec = NewSession::new("assistant")
+            .kind(SessionKind::Task)
+            .title(title);
+        spec.parent_session = Some(home.id.clone());
+        let record = core.create_session(spec).await.unwrap();
+        let doc = TaskDoc {
+            parent: home.root_conversation,
+            anchor: komo_kernel::durable::TaskId::new(1),
+            title: title.into(),
+            fork: false,
+            model: None,
+            effort: None,
+            contracts: Default::default(),
+            last_run: last,
+            continued: None,
+            stopped: false,
+            goals: goals.iter().map(|id| id.as_str().to_owned()).collect(),
+            workdir: None,
+            keep_secs: None,
+            session: None,
+        };
+        let root = record.root_conversation;
+        core.engine
+            .commit(move |tx| Box::pin(async move { store_task_doc(tx, root, &doc).await }))
+            .await
+            .unwrap();
+        record
+    }
+
+    fn blocked_run() -> komo_runtime::durable::harness::orchestration::LastRun {
+        komo_runtime::durable::harness::orchestration::LastRun {
+            state: "completed".into(),
+            ended_at: 1_700_000_000_000,
+            final_message: Some("缺权限，等你定".into()),
+            reason: None,
+            status: Some("blocked".into()),
+            rounds: Some(3),
+        }
+    }
+
+    /// 结案时，名下受阻交回、停在「等你」的 worker 按 worker stop 收尾成「已交回」，时间线记一条
+    /// 备注；在跑的不动；还带着别的未结案事项的不动。drop 同样收尾。
+    #[tokio::test]
+    async fn closing_an_item_settles_its_blocked_workers_and_notes_it() {
+        use crate::service::durable::submit::InputRequest;
+        use crate::service::test_support::Gate;
+        use crate::service::test_support::harness::{
+            FakeLlm, GatewayBuilder, call_round, config_toml, text_round,
+        };
+        use komo_kernel::protocol::http::{TaskOutcome, TaskState};
+        use komo_kernel::protocol::item::ItemAddRequest;
+        use komo_kernel::types::item::ItemKind;
+
+        let gate = Gate::new();
+        let gateway = GatewayBuilder::new(&config_toml(""))
+            .fake_llm(FakeLlm::new(vec![vec![
+                call_round(1, "w-1", "gate", serde_json::json!({})),
+                text_round(2, "好"),
+            ]]))
+            .tool(gate.tool())
+            .start()
+            .await;
+        let state = gateway.state();
+        let core = state.core().unwrap();
+        let idempotency = Idempotency::new();
+        let add = |title: &str| ItemAddRequest {
+            kind: ItemKind::Goal,
+            title: title.into(),
+            next: None,
+            due: None,
+            standard: None,
+            description: None,
+            schedule: None,
+            session: None,
+            run: None,
+            request_key: None,
+            done_means: Some("做完".into()),
+        };
+        let goal = state
+            .items
+            .add(&add("修 owl"), &Caller::Operator)
+            .await
+            .unwrap();
+        let other = state
+            .items
+            .add(&add("还开着的"), &Caller::Operator)
+            .await
+            .unwrap();
+        let dropped = state
+            .items
+            .add(&add("换域名"), &Caller::Operator)
+            .await
+            .unwrap();
+
+        let blocked = worker_for(core, "受阻的", &[&goal.id], Some(blocked_run())).await;
+        let shared = worker_for(
+            core,
+            "两头挂着",
+            &[&goal.id, &other.id],
+            Some(blocked_run()),
+        )
+        .await;
+        let running = worker_for(core, "在跑的", &[&goal.id], None).await;
+        let on_drop = worker_for(core, "放弃前受阻", &[&dropped.id], Some(blocked_run())).await;
+        core.submit_input(&running.id, InputRequest::new("开工"))
+            .await
+            .unwrap();
+        gate.wait_entered(1).await;
+
+        let row = |id: &str| {
+            let id = id.to_owned();
+            async move {
+                core.task_page_for_goal(true, None, None, None)
+                    .await
+                    .unwrap()
+                    .tasks
+                    .into_iter()
+                    .find(|task| task.session.as_str() == id)
+                    .unwrap()
+            }
+        };
+        assert_eq!(row(&blocked.id).await.state, TaskState::Waiting);
+        assert_eq!(row(&running.id).await.state, TaskState::Running);
+
+        act(
+            state,
+            &idempotency,
+            goal.id.clone(),
+            ItemVerb::Done,
+            ItemActionRequest {
+                force: true,
+                ..ItemActionRequest::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let line = row(&blocked.id).await;
+        assert_eq!(
+            (line.state, line.outcome),
+            (TaskState::Returned, Some(TaskOutcome::NotCompleted)),
+            "受阻的转成已交回，同 worker stop"
+        );
+        assert_eq!(
+            row(&running.id).await.state,
+            TaskState::Running,
+            "在跑的不动"
+        );
+        assert_eq!(
+            row(&shared.id).await.state,
+            TaskState::Waiting,
+            "还带着未结案事项的不动"
+        );
+        let doc =
+            komo_runtime::durable::harness::task_doc(&*core.storage, blocked.root_conversation)
+                .await
+                .unwrap()
+                .unwrap();
+        assert!(doc.stopped, "走的是 stop 的收尾：晚到事件不再起轮次");
+
+        let handle = line.handle;
+        let notes = super::super::items::notes_of(core, &goal.id).await.unwrap();
+        let settled: Vec<_> = notes
+            .iter()
+            .filter(|note| note.body.contains("结案时自动收尾 worker"))
+            .collect();
+        assert_eq!(settled.len(), 1, "{notes:?}");
+        assert!(
+            settled[0].body.contains(&format!("#{handle}")),
+            "{}",
+            settled[0].body
+        );
+        assert!(
+            settled[0].body.contains("「受阻的」"),
+            "{}",
+            settled[0].body
+        );
+        assert_eq!(settled[0].author, "operator");
+
+        act(
+            state,
+            &idempotency,
+            dropped.id.clone(),
+            ItemVerb::Drop,
+            ItemActionRequest::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(row(&on_drop.id).await.state, TaskState::Returned);
+        let notes = super::super::items::notes_of(core, &dropped.id)
+            .await
+            .unwrap();
+        assert!(
+            notes
+                .iter()
+                .any(|note| note.body.contains("结案时自动收尾 worker")
+                    && note.body.contains("已放弃")),
+            "{notes:?}"
+        );
+
+        gate.release();
     }
 }

@@ -78,6 +78,14 @@ export function thinkPreview(text: string): string {
   return paragraphs[0]?.split("\n")[0]!.replace(/\*\*/g, "") ?? "";
 }
 
+/**
+ * 展开的过程组里步骤列表的样式。对话里（`capped`）限高自己滚，免得一组步骤把对话撑得很长；执行步骤面板本身就整块滚动，
+ * 组不再限高——面板里再套一层限高盒子（滚动条常是隐藏的），取全文后卡片变高会把同组后面的思考、调用挤到裁切线下，看着像丢了。
+ */
+export function stepsListClass(capped: boolean): string {
+  return capped ? "process-in mt-2 grid max-h-[min(400px,50vh)] grid-cols-[minmax(0,1fr)] gap-1 overflow-auto pl-6" : "process-in mt-2 grid grid-cols-[minmax(0,1fr)] gap-1 pl-6";
+}
+
 export type Step = { kind: "think"; id: string; text: string; cut?: string } | { kind: "call"; id: string; call: Call };
 export type Segment = { kind: "steps"; id: string; steps: Step[] } | Extract<ProcessItem, { kind: "steer" | "recall" | "text" }>;
 

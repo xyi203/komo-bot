@@ -1,8 +1,23 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { exitCode, findMonitor, monitorEnd, monitorEndTone, placeName, placeTarget, workerFallback } from "./monitor.ts";
+import { exitCode, extraDetail, findMonitor, monitorEnd, monitorEndTone, placeName, placeTarget, workerFallback } from "./monitor.ts";
 
 const ended = (over: Record<string, unknown>) => ({ state: "ended", ...over }) as Parameters<typeof monitorEnd>[0];
+
+test("the Gateway detail is shown only when it says something the status does not", () => {
+  // 中文界面：状态与 Gateway 原话一字不差（空白不算），只显示一句
+  assert.equal(extraDetail("已结束：脚本退出（exit=0）", "已结束：脚本退出（exit=0）"), undefined);
+  assert.equal(extraDetail("已停止", " 已停止\n"), undefined);
+  assert.equal(extraDetail("已结束：脚本退出（exit=0）", "已结束： 脚本退出 （exit=0）"), undefined);
+  // 原话多了信息：照旧附上
+  assert.equal(extraDetail("已结束：到了时限", "已结束：到了 30 分钟时限，进程组已终止"), "已结束：到了 30 分钟时限，进程组已终止");
+  assert.equal(extraDetail("已停止：出错", "已停止：读不了输出"), "已停止：读不了输出");
+  // 英文界面：两句不同，都显示
+  assert.equal(extraDetail("Exited (exit=0)", "已结束：脚本退出（exit=0）"), "已结束：脚本退出（exit=0）");
+  // 没有原话
+  assert.equal(extraDetail("Stopped", undefined), undefined);
+  assert.equal(extraDetail("Stopped", "  "), undefined);
+});
 
 test("a running monitor has no end", () => {
   assert.equal(monitorEnd({ state: "running" }), undefined);

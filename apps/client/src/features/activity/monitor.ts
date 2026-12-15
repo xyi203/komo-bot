@@ -49,6 +49,22 @@ export function monitorEnd(monitor: Pick<MonitorSummary, "state" | "reason" | "e
   }
 }
 
+/**
+ * Gateway 原话（`detail`，写死中文给模型看）和按界面语言显示的状态说的是不是同一句：去掉所有空白后逐字相同就算。
+ * 中文界面下多数结束原因两句一模一样，只显示一句；英文界面或原话多了信息（时限几分钟、出错原因）照旧两句都显示。
+ */
+export function sameSentence(a: string | undefined, b: string | undefined): boolean {
+  const squash = (text: string | undefined) => (text ?? "").replace(/\s+/gu, "");
+  return squash(a) !== "" && squash(a) === squash(b);
+}
+
+/** 状态旁边还要不要附上 Gateway 原话：没有、或与状态是同一句时不附。 */
+export function extraDetail(status: string, detail: string | undefined): string | undefined {
+  const text = detail?.trim();
+  if (!text || sameSentence(status, text)) return undefined;
+  return text;
+}
+
 /** 退出码非 0、超时、失败、刷屏算没成；停掉、中断不算失败也不算成。 */
 export function monitorEndTone(end: MonitorEnd): "done" | "failed" | "off" {
   switch (end.kind) {

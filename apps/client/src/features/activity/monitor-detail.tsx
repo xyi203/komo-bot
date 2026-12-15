@@ -11,7 +11,7 @@ import { cn } from "@/lib/utils";
 import { formatElapsed } from "@/lib/format";
 import { useNow } from "@/lib/hooks";
 import { m } from "@/paraglide/messages.js";
-import { findMonitor, monitorEnd, monitorEndTone, placeName, placeTarget, type MonitorEnd } from "./monitor";
+import { extraDetail, findMonitor, monitorEnd, monitorEndTone, placeName, placeTarget, type MonitorEnd } from "./monitor";
 
 /** 监听结束的状态，按界面语言（Gateway 的 `detail` 是中文句子，只在详情里原样附上）。 */
 export function monitorEndText(end: MonitorEnd): string {
@@ -108,6 +108,9 @@ export function MonitorDetailPage({ handle }: { handle: string }) {
   const mark = <Icon name="loop" className={cn("size-3.5 shrink-0", tone === "running" ? "text-accent" : tone === "failed" ? "text-negative" : "text-muted")} />;
   const delivery = deliveryText(monitor.delivery);
   const ran = monitor.ended_at ? formatElapsed(monitor.started_at, Date.parse(monitor.ended_at)) : undefined;
+  const endText = end ? monitorEndText(end) : undefined;
+  // 中文界面下 Gateway 原话常和状态一字不差，只显示一句；抬头那行只有状态，不附原话
+  const detail = endText ? extraDetail(endText, monitor.detail) : undefined;
   return (
     <Page title={title} bare>
       <div className="max-w-190">
@@ -133,11 +136,11 @@ export function MonitorDetailPage({ handle }: { handle: string }) {
           {!end && <Line icon={mark} at={monitor.started_at}>{m.monitor_detail_running({ elapsed: formatElapsed(monitor.started_at, now) })} · {m.monitor_detail_deadline({ when: formatWhen(monitor.deadline) })}</Line>}
           {end && (
             <Card icon={tone === "failed" ? "x" : "check"} name={m.monitor_detail_ended()} at={monitor.ended_at ?? monitor.started_at}>
-              <p className={cn("m-0 text-body font-medium", tone === "failed" ? "text-negative" : "text-text")}>{monitorEndText(end)}</p>
+              <p className={cn("m-0 text-body font-medium", tone === "failed" ? "text-negative" : "text-text")}>{endText}</p>
               <p className="m-0 mt-1 text-label text-muted">
                 {[ran && m.monitor_detail_ran({ elapsed: ran }), monitor.delivered === true ? m.monitor_detail_delivered() : monitor.delivered === false ? m.monitor_detail_not_delivered() : undefined].filter(Boolean).join(" · ")}
               </p>
-              {monitor.detail && <p className="m-0 mt-1 text-small text-faint" lang="zh-CN">{monitor.detail}</p>}
+              {detail && <p className="m-0 mt-1 text-small text-faint" lang="zh-CN">{detail}</p>}
               {monitor.output ? (
                 <>
                   <p className="m-0 mt-3 text-label font-medium text-text">{m.monitor_detail_output()}</p>

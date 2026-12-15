@@ -15,8 +15,8 @@ import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 
 /*
- * 侧栏里一个 bot 的支线对话（docs/redesign-product.md §4.1，D2 允许随手新建）：主对话之下，各自派出的 worker 挂在下面，
- * 最底下是折起来的「已归档」（对话与 worker 共用一组）。行上右键或「⋯」出菜单：改名（就地改）、归档、删除（二次确认）；
+ * 侧栏里一个 bot 的支线对话（docs/redesign-product.md §4.1，D2 允许随手新建，入口是 bot 行右侧的「+」）：主对话之下，各自派出的
+ * worker 跟在后面（同一缩进），最底下是折起来的「已归档」（对话与 worker 共用一组）。行上右键或「⋯」出菜单：改名（就地改）、归档、删除（二次确认）；
  * 归档的行菜单里是取消归档。归档 / 删除的规则见 session-actions.tsx。
  * 标题在第一轮之后由 Gateway 按内容自动起（会话的临时标题换成模型起的）。
  */
@@ -66,19 +66,6 @@ export function useNewChat(bot: BotRow, sides?: readonly ChatRow[]) {
     }
   };
   return { start, busy };
-}
-
-/** 「新对话」那一行。 */
-export function NewChatRow({ bot, sides }: { bot: BotRow; sides: readonly ChatRow[] }) {
-  const { start, busy } = useNewChat(bot, sides);
-  return (
-    <button type="button" disabled={busy} onClick={() => void start()} title={m.chat_new_for({ name: bot.name })} className={cn(row, "w-full text-left disabled:cursor-default")}>
-      <span className="grid size-4 shrink-0 place-items-center">
-        <Icon name="plus" className="size-3.5" />
-      </span>
-      <span className="min-w-0 flex-1 truncate">{m.chat_new()}</span>
-    </button>
-  );
 }
 
 /** 支线对话的几行；`below` 给每段对话下面挂它派出的 worker（侧栏的树）。 */
@@ -144,7 +131,7 @@ function SideChatRow({ bot, chat, current, archived = false }: { bot: BotRow; ch
         setMenu(true);
       }}
     >
-      <Link to="/sessions/$sessionId" params={{ sessionId: chat.id }} aria-current={current ? "page" : undefined} className={cn(row, "pr-8", archived && "text-faint", current && "bg-active text-text")}>
+      <Link to="/sessions/$sessionId" params={{ sessionId: chat.id }} aria-current={current ? "page" : undefined} className={cn(row, "pr-8", archived ? "text-faint" : "text-text", current && "bg-active text-text")}>
         <ChatMark running={chat.running} waiting={chat.waiting} className={cn(archived && "text-faint")} />
         <span className="min-w-0 flex-1 truncate">{title}</span>
         {chat.lastMessage && (

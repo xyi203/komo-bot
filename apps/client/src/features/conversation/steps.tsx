@@ -9,7 +9,7 @@ import { formatMs } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import type { Call } from "./model";
-import { callBad, callBusy, callDetail, categoryOf, groupSummary, thinkPreview, type Category, type Segment, type Step } from "./process";
+import { callBad, callBusy, callDetail, categoryOf, groupSummary, stepsListClass, thinkPreview, type Category, type Segment, type Step } from "./process";
 import { useConversation } from "./context";
 import { fullArguments, payload, thinkingOf, type AssistantPayload, type ToolResultPayload } from "./events";
 
@@ -83,8 +83,21 @@ export function groupTitle(seg: Extract<Segment, { kind: "steps" }>, live: boole
   return { text, detail: undefined, icon: summary.icon };
 }
 
-/** 过程组：组头是类别图标加活动摘要，悬停或展开时图标换成箭头；默认收起，展开后限高自己滚。 */
-export function StepsFold({ seg, live, defaultOpen = false }: { seg: Extract<Segment, { kind: "steps" }>; live: boolean; defaultOpen?: boolean }) {
+/**
+ * 过程组：组头是类别图标加活动摘要，悬停或展开时图标换成箭头；默认收起。展开后在对话里限高自己滚（`capped`），
+ * 在执行步骤面板里不限高、跟着面板整块滚（见 `stepsListClass`）。
+ */
+export function StepsFold({
+  seg,
+  live,
+  defaultOpen = false,
+  capped = true,
+}: {
+  seg: Extract<Segment, { kind: "steps" }>;
+  live: boolean;
+  defaultOpen?: boolean;
+  capped?: boolean;
+}) {
   const [open, setOpen] = useState(defaultOpen);
   const failed = seg.steps.filter((x) => x.kind === "call" && callBad(x.call)).length;
   const title = groupTitle(seg, live);
@@ -107,7 +120,7 @@ export function StepsFold({ seg, live, defaultOpen = false }: { seg: Extract<Seg
         {title.detail && <span key={title.detail} className={cn("min-w-0 truncate text-faint", live && "process-in")}>· {title.detail}</span>}
       </button>
       {open && (
-        <div className="process-in mt-2 grid max-h-[min(400px,50vh)] grid-cols-[minmax(0,1fr)] gap-1 overflow-auto pl-6">
+        <div className={stepsListClass(capped)}>
           {seg.steps.map((step) => (
             <StepRow key={step.id} step={step} />
           ))}
@@ -284,7 +297,7 @@ function CallCard({ call }: { call: Call }) {
         )}
         {nested.length > 0 && <NestedCallsList calls={nested} />}
         {output ? (
-          <pre className={cn("m-0 max-h-70 overflow-auto bg-surface py-2.5 font-mono text-small leading-5 whitespace-pre text-muted shadow-[inset_0_1px_0_var(--color-rule)]", pad)}>
+          <pre className={cn("m-0 max-h-70 overflow-auto bg-surface py-2.5 font-mono text-small leading-5 break-words whitespace-pre-wrap text-muted shadow-[inset_0_1px_0_var(--color-rule)]", pad)}>
             {output}
           </pre>
         ) : (

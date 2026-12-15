@@ -140,7 +140,7 @@ function StepsTab({ turn, parts, streaming, kids }: { turn: Turn; parts: ReturnT
     <>
       {parts.length === 0 && <p className="text-label text-muted">{m.proc_empty_steps()}</p>}
       {parts.map((part, i) => {
-        if (part.kind === "steps") return <StepsFold key={part.id} seg={part} live={live && i === lastIndex && !turn.answer && !streaming} defaultOpen />;
+        if (part.kind === "steps") return <StepsFold key={part.id} seg={part} live={live && i === lastIndex && !turn.answer && !streaming} defaultOpen capped={false} />;
         if (part.kind === "recall") return <RecallLine key={part.id} uses={part.uses} />;
         if (part.kind === "steer") {
           const wake = wakeHeaderOf(part.text);

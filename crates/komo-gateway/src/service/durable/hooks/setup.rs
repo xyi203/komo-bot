@@ -7,10 +7,13 @@
 //!
 //! 模型的优先级：
 //!
-//! - 对话 conversation：`komo.agent.model`（sticky，`/model`、`submit` 带的）→ Profile 的 alias →
-//!   主模型；`komo.agent.effort` 盖在上面。
-//! - 任务会话：`komo.task` 给的名字**优先**（`task` 工具带的 `model` / `effort`）；没给 model 时，
+//! - 对话 conversation：`komo.agent.model`（sticky，`/model`、`submit` 带的、网页的模型胶囊选的）→
+//!   Profile 的 alias → 主模型；`komo.agent.effort` 盖在上面。
+//! - 任务会话：用户对这个会话的显式选择（它**自己的** `komo.agent`，网页模型胶囊选的）最优先；
+//!   其次 `komo.task` 给的名字（`task` 工具带的 `model` / `effort`）；都没给 model 时，
 //!   fresh 任务用 Agent 的默认模型，fork 任务沿用父此刻解析出的模型与 effort（缓存才命中）。
+//! - 换模型时正在跑的那条 Run 接着用换之前的（`komo.agent.before`，按 Run 的首个输入认），
+//!   下一轮起才换。
 //! - 写进 document 的 alias 在当前配置里找不到（配置改过）= 没有可用的模型：`NoModel`，这一轮的
 //!   输入以 `no_model` 收场并说清是哪个 alias——同旧 `submit` 对"当前分支的模型不在配置中"的
 //!   拒绝；只有 *Profile* 指的 alias 写错时退回主模型（同旧 `agent_model`，一次笔误不该丢输入）。
@@ -19,7 +22,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 
-use komo_kernel::durable::{ConversationId, SessionKind, Storage};
+use komo_kernel::durable::{ConversationId, SessionKind, Storage, SubmissionId};
 use komo_kernel::protocol::config::ConfigSnapshot;
 use komo_kernel::types::agent::AgentProfile;
 use komo_kernel::types::ids::SessionId;
@@ -45,6 +48,10 @@ pub(crate) struct Resolved {
     pub profile: AgentProfile,
     /// 生效的 `komo.agent`：自己的，没有就是（任务会话）父的；都没有 = 默认 Agent。
     pub doc: Option<AgentDoc>,
+    /// `doc` 是这个 conversation 自己的（不是从父那里回退来的）：只有自己的 model / effort 算数。
+    pub own_doc: bool,
+    /// 此刻在跑的 Run 的首个输入（只在 `doc.before` 有值时才读）：认它是不是换模型时那条。
+    pub run_first: Option<SubmissionId>,
     /// 有 = 任务会话。
     pub task: Option<TaskDoc>,
     pub(super) parent: Option<Box<Resolved>>,
@@ -60,7 +67,69 @@ impl Resolved {
         state: &GatewayState,
         config: &ConfigSnapshot,
     ) -> Result<ModelConfig, HookError> {
-        let mut model = match &self.task {
+        // 用户对这个会话的显式选择（自己的 `komo.agent`；正在跑的那条 Run 用换之前的）。
+        let (pick_model, pick_effort) = match &self.doc {
+            Some(doc) if self.own_doc => doc.pick_for(self.run_first),
+            _ => (None, None),
+        };
+        let mut model = match (&self.task, pick_model) {
+            (Some(_), Some(alias)) => catalog_model(config, alias)?,
+            (task, _) => self.default_model(state, config, task.as_ref(), pick_model)?,
+        };
+        if let Some(effort) = self.task.as_ref().and_then(|task| task.effort.as_ref()) {
+            model.effort = Some(effort.clone());
+        }
+        if let Some(effort) = pick_effort {
+            model.effort = effort_of(effort);
+        }
+        // 配置没写窗口时用探到的；探测还没回来就是 None。
+        model.context_window = state.windows.effective(&model);
+
+        Ok(model)
+    }
+
+    /// 下一轮用的模型 alias（网页模型胶囊显示的）：会话自己的选择 → 任务给的 → fork 父的 →
+    /// Agent 的（不在目录里就是默认 bot 的）。
+    pub(crate) fn next_alias(&self, config: &ConfigSnapshot) -> String {
+        if let Some(alias) = self
+            .doc
+            .as_ref()
+            .filter(|_| self.own_doc)
+            .and_then(|doc| doc.model.clone())
+        {
+            return alias;
+        }
+        match &self.task {
+            Some(TaskDoc {
+                model: Some(alias), ..
+            }) => return alias.clone(),
+            Some(task) if task.fork => {
+                if let Some(parent) = &self.parent {
+                    return parent.next_alias(config);
+                }
+            }
+            _ => {}
+        }
+        if config
+            .model_catalog
+            .completion(&self.profile.model)
+            .is_some()
+        {
+            self.profile.model.clone()
+        } else {
+            config.agent.default_profile().model.clone()
+        }
+    }
+
+    /// 没有会话级模型选择（或对话会话有）时原来的那条路。
+    fn default_model(
+        &self,
+        state: &GatewayState,
+        config: &ConfigSnapshot,
+        task: Option<&TaskDoc>,
+        pick_model: Option<&str>,
+    ) -> Result<ModelConfig, HookError> {
+        Ok(match task {
             Some(TaskDoc {
                 model: Some(alias), ..
             }) => catalog_model(config, alias)?,
@@ -72,7 +141,7 @@ impl Resolved {
             // fresh 任务：Agent 的默认模型。
             Some(_) => profile_model(state, config, &self.profile),
             // 对话：sticky 的 `komo.agent.model`，没有就 Profile 的。
-            None => match self.doc.as_ref().and_then(|doc| doc.model.as_deref()) {
+            None => match pick_model {
                 Some(alias) => {
                     let mut m = catalog_model(config, alias)?;
                     if let Some(effort) = &self.profile.effort {
@@ -82,23 +151,7 @@ impl Resolved {
                 }
                 None => profile_model(state, config, &self.profile),
             },
-        };
-        match &self.task {
-            Some(task) => {
-                if let Some(effort) = &task.effort {
-                    model.effort = Some(effort.clone());
-                }
-            }
-            None => {
-                if let Some(effort) = self.doc.as_ref().and_then(|doc| doc.effort.as_deref()) {
-                    model.effort = effort_of(effort);
-                }
-            }
-        }
-        // 配置没写窗口时用探到的；探测还没回来就是 None。
-        model.context_window = state.windows.effective(&model);
-
-        Ok(model)
+        })
     }
 
     pub fn is_task(&self) -> bool {
@@ -168,6 +221,13 @@ fn resolve_at<'a>(
             )),
             None => None,
         };
+        let own_doc = own.is_some();
+        let run_first = match own.as_ref().and_then(|doc| doc.before.as_ref()) {
+            Some(_) => agent_doc::running(storage, conversation)
+                .await
+                .map_err(|e| HookError::Failed(format!("读 komo.live 失败：{e}")))?,
+            None => None,
+        };
         let doc = own.or_else(|| parent.as_ref().and_then(|parent| parent.doc.clone()));
 
         let default_agent = config.agent.default_bot.as_str();
@@ -231,6 +291,8 @@ fn resolve_at<'a>(
             agent_id: profile.id.clone(),
             profile,
             doc,
+            own_doc,
+            run_first,
             task,
             parent,
             workspace,

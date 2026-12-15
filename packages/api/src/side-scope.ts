@@ -21,6 +21,8 @@ const MONITORS: SideKey = { queryKey: keys.monitors };
 const ACTIVITY: SideKey = { queryKey: keys.activity };
 const WORKERS: SideKey = { queryKey: keys.workers };
 const BOT_ACTIVITY: SideKey = { queryKey: ["bots", "activity"] };
+const RECEIPTS: SideKey = { queryKey: ["run-receipts"] };
+const RUN_RECORDS: SideKey = { queryKey: ["run-records"] };
 
 /**
  * 说话类事件（用户 / 助手的话、投进来的话、记忆）只改「最后一句与在跑」：bot 列表这一个 key（不连带 `bots` 前缀下的
@@ -46,6 +48,42 @@ export function sideScope(type: string): readonly SideKey[] | undefined {
   if (type === "tool.result") return SIDE_TOOL;
   if (/^(memory\.|message\.user$|message\.assistant$|host\.note$|line\.reply$)/.test(type)) return SIDE_TALK;
   return undefined;
+}
+
+/** 全局流断开又连上、游标续不上（`resync`）：侧栏、右栏、动态与回执全部重取。 */
+export const SIDE_ALL: readonly SideKey[] = [
+  BOT_LIST, LIVE_CHATS, SESSIONS, INTERVENTIONS, MATTERS, AUTOMATIONS, MONITORS, ACTIVITY, WORKERS, BOT_ACTIVITY, RECEIPTS, RUN_RECORDS,
+];
+
+const GLOBAL_RUN: readonly SideKey[] = [BOT_LIST, LIVE_CHATS, SESSIONS, INTERVENTIONS, WORKERS, ACTIVITY, BOT_ACTIVITY, RECEIPTS, RUN_RECORDS];
+const GLOBAL_WORKERS: readonly SideKey[] = [WORKERS, ACTIVITY, BOT_ACTIVITY, RECEIPTS, SESSIONS];
+const GLOBAL_MONITORS: readonly SideKey[] = [MONITORS, ACTIVITY, MATTERS];
+const GLOBAL_AUTOMATIONS: readonly SideKey[] = [AUTOMATIONS, ACTIVITY, RECEIPTS, MATTERS];
+const GLOBAL_ITEMS: readonly SideKey[] = [MATTERS, ACTIVITY];
+
+/**
+ * 全局流的一帧要重取哪些（`kind` 见 `GlobalChange`）。Run 帧不连带监听 / 定时 / 事项：那几样各有自己的帧，
+ * 别的会话跑一轮不必把它们也重取一遍。读不懂的 `kind`（更新的 Gateway）回 `undefined`。
+ */
+export function globalScope(frame: { kind: string }): readonly SideKey[] | undefined {
+  switch (frame.kind) {
+    case "run":
+      return GLOBAL_RUN;
+    case "talk":
+      return SIDE_TALK;
+    case "workers":
+      return GLOBAL_WORKERS;
+    case "monitors":
+      return GLOBAL_MONITORS;
+    case "automations":
+      return GLOBAL_AUTOMATIONS;
+    case "items":
+      return GLOBAL_ITEMS;
+    case "resync":
+      return SIDE_ALL;
+    default:
+      return undefined;
+  }
 }
 
 /** 两档合起来（400 ms 合并期间先后来了不同档的事件）：按同一个对象去重，先来的在前。 */

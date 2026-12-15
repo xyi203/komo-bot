@@ -1,4 +1,4 @@
-import { markSignedOut, prefetchBots, setUnauthorizedHandler } from "@komo/api";
+import { followGlobalStream, markSignedOut, prefetchBots, setUnauthorizedHandler } from "@komo/api";
 import { QueryClient } from "@tanstack/react-query";
 import { createRouter } from "@tanstack/react-router";
 import { routeTree } from "./routeTree.gen";
@@ -10,7 +10,11 @@ export function getRouter() {
   });
   // 任何 `/v1/**` 回 401（或 SSE 重连前发现登录失效）：守卫换成登录页。
   setUnauthorizedHandler(() => markSignedOut(queryClient));
-  if (typeof window !== "undefined") prefetchBots(queryClient);
+  if (typeof window !== "undefined") {
+    prefetchBots(queryClient);
+    // 全局事件流（跨会话的变化摘要）：登录后才连，连着时各清单不再定时轮询。
+    followGlobalStream(queryClient);
+  }
   return createRouter({
     routeTree,
     context: { queryClient },

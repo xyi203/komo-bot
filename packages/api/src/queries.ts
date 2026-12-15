@@ -26,7 +26,9 @@ import {
 import { get } from "./http";
 import { keys } from "./keys";
 import type { NestedCallView } from "@komo/protocol";
-import { mergeScope, nestedFinished, SIDE_TOOL, sideScope, type SideKey } from "./side-scope";
+import { globalLive } from "./global-stream";
+import { sharedRefresher } from "./refresher";
+import { nestedFinished, SIDE_TOOL, sideScope } from "./side-scope";
 import { subscribeSession, type StreamState } from "./sse";
 import type { SessionTree } from "./types";
 
@@ -82,7 +84,7 @@ export function useSessions(all = false, options: { poll?: boolean } = {}) {
     getNextPageParam: (last) => last.next_cursor ?? undefined,
     select: (data) => data.pages.flatMap((page) => page.sessions),
     refetchInterval: (query) =>
-      poll && query.state.data?.pages.some((page) => page.sessions.some(sessionUnfinished)) ? LIVE_POLL_MS : false,
+      poll && !globalLive() && query.state.data?.pages.some((page) => page.sessions.some(sessionUnfinished)) ? LIVE_POLL_MS : false,
   });
 }
 
@@ -104,7 +106,7 @@ export function useModels() {
 
 /** 还没答复的介入清单（停住的运行）：不随会话事件流来，半分钟取一次；对话页在最后一句投进来的话下面给答复按钮。 */
 export function useInterventions() {
-  return useQuery({ queryKey: keys.interventions, queryFn: fetchInterventions, refetchInterval: 30_000, retry: false });
+  return useQuery({ queryKey: keys.interventions, queryFn: fetchInterventions, refetchInterval: () => (globalLive() ? false : 30_000), retry: false });
 }
 
 export function useSessionTree(session: string | undefined, enabled = true) {
@@ -149,24 +151,6 @@ export interface Delta {
 }
 
 const TERMINAL = /^run\.(completed|failed|cancelled|abandoned)$/;
-
-/** 事件影响到侧栏和右栏的，按需重取那一块（合并成 400 ms 内一次；合并期间来过几档就取几档的并集）。 */
-function sideRefresher(queryClient: QueryClient) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let scope: readonly SideKey[] = [];
-  const schedule = (next: readonly SideKey[]) => {
-    scope = mergeScope(scope, next);
-    clearTimeout(timer);
-    timer = setTimeout(() => {
-      const now = scope;
-      scope = [];
-      for (const { queryKey, exact, predicate } of now) {
-        void queryClient.invalidateQueries({ queryKey, exact, predicate: predicate && ((query) => predicate(query.queryKey)) });
-      }
-    }, 400);
-  };
-  return { schedule, stop: () => clearTimeout(timer) };
-}
 
 /** 一条 Run 进终态：Gateway 收尾后改动才齐，`GET /v1/runs/{id}/changes` 会等它。 */
 async function mergeRunChanges(queryClient: QueryClient, session: string, run: string) {
@@ -232,7 +216,7 @@ export function useSessionEvents(session: string) {
     // key 在 effect 里按 session 重算：外面那份每次渲染都是新数组，放进依赖会让每次渲染都断开重连
     // （onState 又触发渲染，形成每秒几百次的重连循环）。
     const key = keys.session(session).events;
-    const side = sideRefresher(queryClient);
+    const side = sharedRefresher(queryClient);
     // 每个外层调用里已经做完的子调用：子调用一做完（比如脚本里刚 `komo monitor start`）就按工具一档重取
     const finished = new Map<string, Set<string>>();
     const next = queryClient.getQueryData<{ next: number }>(key)?.next ?? 0;
@@ -301,7 +285,6 @@ export function useSessionEvents(session: string) {
     });
     return () => {
       stop();
-      side.stop();
     };
   }, [session, ready, queryClient]);
 

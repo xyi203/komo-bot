@@ -11,6 +11,7 @@ import type {
   ItemAssignRequest,
 } from "@komo/protocol";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { globalLive } from "./global-stream";
 import { get, post } from "./http";
 import { keys } from "./keys";
 
@@ -71,6 +72,7 @@ export function useMatter(id: string) {
     queryKey: keys.matter(id),
     queryFn: () => fetchMatter(id),
     refetchInterval: (query) => {
+      if (globalLive()) return false;
       const overview = query.state.data?.overview;
       return overview?.activity?.some((item) => item.task.state === "running" || item.waiting)
         || overview?.monitors?.some((monitor) => monitor.state !== "ended") ? 5000 : false;

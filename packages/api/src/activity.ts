@@ -1,5 +1,6 @@
 import type { ActivityResponse, WorkerDetailResponse } from "@komo/protocol";
 import { useQuery } from "@tanstack/react-query";
+import { globalLive } from "./global-stream";
 import { get } from "./http";
 import { keys } from "./keys";
 
@@ -17,6 +18,7 @@ export function useActivity(bot?: string) {
     queryFn: () => fetchActivity(bot),
     staleTime: LIVE_POLL_MS,
     refetchInterval: (query) => {
+      if (globalLive()) return false;
       const data = query.state.data;
       const live = data
         && (data.tracked.workers.length > 0
@@ -35,6 +37,7 @@ export function useWorkerDetail(id: string) {
     queryFn: () => fetchWorkerDetail(id),
     staleTime: LIVE_POLL_MS,
     refetchInterval: (query) => {
+      if (globalLive()) return false;
       const state = query.state.data?.task.state;
       return state === "running" || state === "waiting" ? LIVE_POLL_MS : IDLE_POLL_MS;
     },

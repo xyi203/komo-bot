@@ -374,6 +374,13 @@ C1 的原则是行为以本文为准、只搬不改、只修 bug；下面是有�
 4. 让 Komo 找你一次（让目标的定时跑一次、或在对话里让它稍后问你一句），退到后台或锁屏；收到系统通知，点开应落在对应的对话（`/chats/<id>` 或主对话）。
 5. 关掉开关，再触发一次：不应再收到。
 
+
+### 软键盘与 ?vvdebug（2026-12-15）
+
+- 键盘弹起：`lib/viewport.ts` 照旧把 visualViewport 的高度与偏移写进 `--app-height` / `--app-top`，另外判断键盘是否弹起（焦点在可输入元素上，且可见高度比"同宽度下见过的最大值与 innerHeight"少 120 以上），弹起时 <html> 标 `data-keyboard`：`--safe-bottom`（各处底部安全区都用它，不直接写 `env(safe-area-inset-bottom)`）置 0，`keyboard:` 变体可用。焦点进出后隔 100 / 350 / 700ms 补量（iOS 键盘动画中的最后一次 resize 可能是中间值）；键盘收起时 scrollY ≠ 0 就滚回 0。
+- iPhone Safari（iOS 26 浮动地址栏）键盘上方的大段空白，推断来自：输入框底部的 safe-area 留白（键盘弹起时 iOS 不归零）+ 输入框下面那整行上下文用量；后者已收进输入框工具行的圆环。桌面 Chromium 只能伪造 visualViewport 验证（模拟键盘下空白 60px → 8px），真机是否贴紧要在 iPhone 上确认。
+- **?vvdebug**：手机上打开任意页面地址加 `?vvdebug`（如 `https://komo.yix7.dev/?vvdebug`），左上角出一个半透明小浮层，之后本标签页一直显示（sessionStorage），`?vvdebug=0` 关掉。各行：innerWidth×innerHeight / outerHeight / clientHeight；visualViewport 的 height、offsetTop、pageTop、scale；scrollY、screen.height、dpr；`--app-height` / `--app-top`；外壳（`[data-app-shell]`）的 top / height / bottom；输入框（`[data-composer]`）底边与到可见区底边的距离 gap-to-vv；safe-area 底边实测值、键盘判定的基准与结果；是否 standalone。键盘没贴紧时，点开输入框截一张带浮层的图就能看出是哪一项不对。代码：`lib/viewport-debug.tsx`。
+
 ## 19. 登录
 
 > 5e（2026-11-14）网页侧，**没编译、没在浏览器里点过**（全部步骤做完后统一做）。服务端接口见 `docs/clients.md` §9、`docs/redesign.md` §2.9（P19–P21）。代码：`features/auth/{auth-gate,protocol-banner}.tsx`、`routes/__root.tsx`（守卫与提示条挂在根上）、`router.tsx`（注册 401 的处理）、`features/settings/sections/{account-section,desktop-connection}.tsx`；接口在 `packages/api/src/{auth,unauthorized,http,sse}.ts`，类型在 `packages/protocol/src/{auth,version,matters-waiting}.ts`（手写，不在 `generated/`）。`/auth/*` 是 Gateway 的路径，网页路由不占用；配对码的残留（`/pair` 页、`routes/pair.tsx`、`redeemPairCode`、未配对提示组件与文案）已删。

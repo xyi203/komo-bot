@@ -8,13 +8,16 @@ export const fetchMonitors = (all = false) => get<MonitorListResponse>("/v1/moni
 
 export const stopMonitor = (handle: string) => post<MonitorSummary>(`/v1/monitors/${encodeURIComponent(handle)}/stop`);
 
-/** 有还在跑的就 4 秒取一次（结束了才看得到），否则 15 秒：转后台不走会话的事件流，只能取。 */
-export function useMonitors(all = false, enabled = true) {
+/**
+ * 有还在跑的就 4 秒取一次（结束了才看得到），否则 15 秒：转后台不走会话的事件流，只能取。`idlePoll = false`：没有在跑的就
+ * 不定时取，新挂的监听随挂它那一轮的 `run.*` 事件失效重取（对话页的「等待中」只看这段对话自己的）。
+ */
+export function useMonitors(all = false, enabled = true, idlePoll = true) {
   return useQuery({
     queryKey: all ? keys.monitorsAll : keys.monitors,
     queryFn: () => fetchMonitors(all),
     select: (data) => data.monitors,
-    refetchInterval: (query) => (query.state.data?.monitors.some((x) => x.state !== "ended") ? 4000 : 15_000),
+    refetchInterval: (query) => (query.state.data?.monitors.some((x) => x.state !== "ended") ? 4000 : idlePoll ? 15_000 : false),
     enabled,
     retry: false,
   });

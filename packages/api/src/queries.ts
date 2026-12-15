@@ -72,7 +72,8 @@ const LIVE_POLL_MS = 4000;
  * 会话列表，按页取（每页 {@link SESSION_PAGE} 条，最新创建的在前）；`data` 是已取到的各页拼起来的数组，
  * `hasNextPage` / `fetchNextPage` 接着取下一页。重取时从第一页按新的游标逐页重来，不会漏掉被挤下去的会话。
  */
-export function useSessions(all = false) {
+export function useSessions(all = false, options: { poll?: boolean } = {}) {
+  const poll = options.poll ?? true;
   return useInfiniteQuery({
     queryKey: keys.sessions.list(all),
     queryFn: ({ pageParam }) => fetchSessionPage(all, pageParam),
@@ -80,7 +81,7 @@ export function useSessions(all = false) {
     getNextPageParam: (last) => last.next_cursor ?? undefined,
     select: (data) => data.pages.flatMap((page) => page.sessions),
     refetchInterval: (query) =>
-      query.state.data?.pages.some((page) => page.sessions.some(sessionUnfinished)) ? LIVE_POLL_MS : false,
+      poll && query.state.data?.pages.some((page) => page.sessions.some(sessionUnfinished)) ? LIVE_POLL_MS : false,
   });
 }
 
@@ -148,14 +149,57 @@ export interface Delta {
 
 const TERMINAL = /^run\.(completed|failed|cancelled|abandoned)$/;
 
-/** 事件影响到侧栏和右栏的，按需重取那一块（合并成 400 ms 内一次）。 */
+/** 一条失效：`exact` 只认这一个 key；否则按前缀，`predicate` 再筛。 */
+interface SideKey {
+  queryKey: readonly unknown[];
+  exact?: boolean;
+  predicate?: (key: readonly unknown[]) => boolean;
+}
+
+/**
+ * 说话类事件（用户 / 助手的话、投进来的话、记忆）只改「最后一句与在跑」：bot 列表这一个 key（不连带 `bots` 前缀下的
+ * 设置、已归档、开场白、文档）、没归档的对话列表、会话列表。
+ */
+export const SIDE_TALK: readonly SideKey[] = [
+  { queryKey: keys.bots, exact: true },
+  { queryKey: ["bots", "chats"], predicate: (key) => !(key[3] as { archived?: boolean } | undefined)?.archived },
+  { queryKey: keys.sessions.all },
+];
+
+/**
+ * Run 的进展（`run.*`）还可能改：介入（停住等你）、目标、定时、监听、动态、worker、bot 活动（派出的 worker、提问）。
+ * 这些别处有各自的轮询，这里让当前会话自己引起的变化不必等下一拍。
+ */
+export const SIDE_RUN: readonly SideKey[] = [
+  ...SIDE_TALK,
+  { queryKey: keys.interventions },
+  { queryKey: keys.matters },
+  { queryKey: keys.automations },
+  { queryKey: keys.monitors },
+  { queryKey: keys.activity },
+  { queryKey: keys.workers },
+  { queryKey: ["bots", "activity"] },
+];
+
+/** 这条事件要不要重取侧栏 / 右栏、重取哪一档；跟这些无关的（工具调用、思考……）回 `undefined`。 */
+export function sideScope(type: string): readonly SideKey[] | undefined {
+  if (type.startsWith("run.")) return SIDE_RUN;
+  if (/^(memory\.|message\.user$|message\.assistant$|host\.note$|line\.reply$)/.test(type)) return SIDE_TALK;
+  return undefined;
+}
+
+/** 事件影响到侧栏和右栏的，按需重取那一块（合并成 400 ms 内一次；合并期间来过 `run.*` 就按宽的一档）。 */
 function sideRefresher(queryClient: QueryClient) {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const schedule = () => {
+  let scope: readonly SideKey[] = [];
+  const schedule = (next: readonly SideKey[]) => {
+    if (next.length > scope.length) scope = next;
     clearTimeout(timer);
     timer = setTimeout(() => {
-      for (const key of [keys.sessions.all, keys.bots, keys.matters, keys.interventions, keys.automations, keys.activity, keys.workers]) {
-        void queryClient.invalidateQueries({ queryKey: key });
+      const now = scope;
+      scope = [];
+      for (const { queryKey, exact, predicate } of now) {
+        void queryClient.invalidateQueries({ queryKey, exact, predicate: predicate && ((query) => predicate(query.queryKey)) });
       }
     }, 400);
   };
@@ -271,7 +315,8 @@ export function useSessionEvents(session: string) {
             void queryClient.invalidateQueries({ queryKey: keys.session(session).memory });
           }
           // 对话列的最后一句话与状态：Run 的进展、用户发的话、投进对话的话（`line.reply`）、助手消息/成本更新都会改它
-          if (/^(run\.|memory\.|message\.user$|message\.assistant$|host\.note$|line\.reply$)/.test(event.type)) side.schedule();
+          const scope = sideScope(event.type);
+          if (scope) side.schedule(scope);
         } else if (frame.event === "assistant_delta") {
           const piece = frame.data;
           const thinking = piece.thinking ?? "";
@@ -350,19 +395,26 @@ export function useSessionEvents(session: string) {
   };
 }
 
-const suggestions = (agent?: string, all?: boolean) => ({
-  queryKey: [...keys.suggestions, agent ?? "", all ? "all" : "pending"],
-  queryFn: () => fetchSuggestions(agent, all),
+/**
+ * 一个 bot 的建议只取一份（连处理过的，`all=true`）：对话里的建议卡要处理过的那几行，待处理卡片与 bot 面板只要
+ * 待处理的，由 `select` 筛——不再同一个 bot 取两份。不给 `agent`（全部 bot）的照旧只取待处理的。
+ */
+const suggestions = (agent?: string) => ({
+  queryKey: [...keys.suggestions, agent ?? "", agent ? "all" : "pending"],
+  queryFn: () => fetchSuggestions(agent, !!agent),
 });
 
-/** 主对话一挂上就取（只取待处理的）：待处理卡片在正文末尾，等正文取完再取就晚了一个来回。 */
+const pendingOnly = (data: SuggestionListResponse): SuggestionListResponse => ({ ...data, suggestions: data.suggestions.filter((s) => s.status === "pending") });
+
+/** 主对话一挂上就取：待处理卡片在正文末尾，等正文取完再取就晚了一个来回。 */
 export function prefetchSuggestions(queryClient: QueryClient, agent: string) {
   void queryClient.prefetchQuery(suggestions(agent));
 }
 
 export function useSuggestions(agent?: string, all?: boolean) {
   return useQuery({
-    ...suggestions(agent, all),
+    ...suggestions(agent),
+    select: all ? undefined : pendingOnly,
     // 待处理卡片、建议卡、bot 面板各订一份，主对话还预取过：不设的话每挂一处都重取一次
     staleTime: 5000,
     refetchInterval: 30_000,

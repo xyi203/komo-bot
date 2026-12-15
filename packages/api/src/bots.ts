@@ -102,8 +102,8 @@ export function useBotActivity(id: string) {
 }
 
 /** 已归档的 worker：不轮询，归档 / 删除 / 取消归档后随 `bots` 前缀失效重取。老 Gateway 没有这个接口：当作没有。 */
-export function useArchivedWorkers(id: string) {
-  return useQuery({ queryKey: keys.botArchivedWorkers(id), queryFn: () => fetchArchivedWorkers(id), retry: false, staleTime: 30_000 });
+export function useArchivedWorkers(id: string, enabled = true) {
+  return useQuery({ queryKey: keys.botArchivedWorkers(id), queryFn: () => fetchArchivedWorkers(id), enabled, retry: false, staleTime: 30_000 });
 }
 
 /** bot 面板「最近往来」：展开时才取，15 秒一次。 */

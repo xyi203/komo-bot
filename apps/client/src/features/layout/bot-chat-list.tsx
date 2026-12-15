@@ -1,4 +1,4 @@
-import { createChat, invalidateChats, renameChat, useArchivedWorkers, useBotChats } from "@komo/api";
+import { chatKeys, createChat, fetchBotChats, invalidateChats, renameChat, useArchivedWorkers, useBotActivity, useBotChats } from "@komo/api";
 import type { BotRow, ChatRow, TaskSummary } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
@@ -25,21 +25,33 @@ const row =
   "flex min-w-0 cursor-pointer items-center gap-2 rounded-inner px-2.5 py-1.5 text-label leading-5 text-muted no-underline transition-colors hover:bg-hover hover:text-text";
 
 /** 这一行归不归这个 bot：老 Gateway 的行上没有 `bot`，那时只算给默认 bot。 */
-const ownedBy = (chat: ChatRow, bot: BotRow) => (chat.bot ? chat.bot === bot.id : bot.default);
+export const ownedBy = (chat: ChatRow, bot: BotRow) => (chat.bot ? chat.bot === bot.id : bot.default);
 
 /** 这个 bot 的支线对话（不含主对话），次序同 Gateway（在等你的在前，再按最后一句话倒序）。 */
-export function useSideChats(bot: BotRow, archived = false) {
-  const chats = useBotChats(bot.id, archived);
+export function useSideChats(bot: BotRow, archived = false, enabled = true) {
+  const chats = useBotChats(bot.id, archived, enabled);
   return (chats.data?.chats ?? []).filter((chat) => !chat.main && ownedBy(chat, bot));
 }
 
-/** 新建对话：这个 bot 已经有一段还没说过话的空对话就直接进它，不再多建一段。 */
-export function useNewChat(bot: BotRow, sides: readonly ChatRow[]) {
+/**
+ * 新建对话：这个 bot 已经有一段还没说过话的空对话就直接进它，不再多建一段。`sides` 不给（侧栏里折起的 bot 不取对话列表）
+ * 就在点下去时取一次再判断。
+ */
+export function useNewChat(bot: BotRow, sides?: readonly ChatRow[]) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
   const start = async () => {
-    const blank = sides.find((chat) => !chat.lastMessage && !chat.running && !chat.waiting);
+    let rows = sides;
+    if (!rows) {
+      try {
+        const data = await queryClient.fetchQuery({ queryKey: chatKeys.ofBot(bot.id, false), queryFn: () => fetchBotChats(bot.id), staleTime: 5000 });
+        rows = data.chats.filter((chat) => !chat.main && ownedBy(chat, bot));
+      } catch {
+        rows = []; // 取不到就照常新建
+      }
+    }
+    const blank = rows.find((chat) => !chat.lastMessage && !chat.running && !chat.waiting);
     if (blank) return void navigate({ to: "/sessions/$sessionId", params: { sessionId: blank.id } });
     if (busy) return;
     setBusy(true);
@@ -88,11 +100,14 @@ export function SideChatRows({ bot, sides, pathname, below }: { bot: BotRow; sid
  * `workerRow` 由侧栏给（worker 行在 sidebar.tsx 里画）。
  */
 export function ArchivedChats({ bot, pathname, workerRow }: { bot: BotRow; pathname: string; workerRow?: (worker: TaskSummary) => ReactNode }) {
-  const archived = useSideChats(bot, true);
-  const workers = useArchivedWorkers(bot.id).data?.tasks ?? [];
-  const shownWorkers = workerRow ? workers : [];
   const [open, setOpen] = useState(false);
-  const count = archived.length + shownWorkers.length;
+  // 个数由 bot 活动带（`archived`）：折着时不取两份清单，展开才取；老 Gateway 不带这个数，照旧先取清单来数
+  const known = useBotActivity(bot.id).data?.archived;
+  const lists = open || known === undefined;
+  const archived = useSideChats(bot, true, lists);
+  const workers = useArchivedWorkers(bot.id, lists).data?.tasks ?? [];
+  const shownWorkers = workerRow ? workers : [];
+  const count = open || known === undefined ? archived.length + shownWorkers.length || (known ?? 0) : known;
   if (!count) return null;
   return (
     <>

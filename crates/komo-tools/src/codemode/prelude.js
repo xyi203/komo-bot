@@ -30,9 +30,22 @@
     );
   }
 
+  // 子调用的结果 { status, text, result }：text() 只打它的 text（失败 / 结果不明加个标记），不把
+  // result 里同一份正文再打一遍。要看整个对象用 text(JSON.stringify(r, null, 2))。
+  function _toolResultText(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+    const keys = Object.keys(value);
+    if (keys.length !== 3 || !("status" in value) || !("result" in value)) return undefined;
+    if (typeof value.text !== "string" || typeof value.status !== "string") return undefined;
+    if (value.status === "failed") return "[失败] " + value.text;
+    if (value.status === "uncertain") return "[结果不明] " + value.text;
+    return value.text;
+  }
+
   function text(value) {
     try {
-      __text(_formatValue(value));
+      const shown = _toolResultText(value);
+      __text(shown !== undefined ? shown : _formatValue(value));
     } catch (e) {
       throw new ToolError(e && typeof e.message === "string" ? e.message : String(e));
     }

@@ -7,6 +7,7 @@ import { Logo } from "@/components/logo";
 import { IconButton } from "@/components/ui/icon-button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { BotAvatar } from "@/features/bots/bot-avatar";
+import { readLastChats, resumeChat } from "@/features/bots/last-chat";
 import { NewBotDialog } from "@/features/bots/new-bot-dialog";
 import { useSessionActions } from "@/features/sessions/session-actions";
 import { ChatMark, WorkerMark, workerPreview, workerTitle, workerTone } from "@/features/sessions/worker";
@@ -143,23 +144,24 @@ export function StatusDot({ bot, className }: { bot: BotRow; className?: string 
   return null;
 }
 
-/** 多个 bot 时的一行：头像（右下角状态点）、名字、时间、最后一句；「+」新建对话（展开时常显），小箭头展开它的对话与 worker。 */
+/** 多个 bot 时的一行（点它回到这个 bot 上次开着的对话，`last-chat.ts`）：头像（右下角状态点）、名字、时间、最后一句；「+」新建对话（展开时常显），小箭头展开它的对话与 worker。 */
 function BotItem({ bot, pathname }: { bot: BotRow; pathname: string }) {
   // 折起时行上只用 bot 行自己的字段，不取它的对话列表；开着的是不是它的支线，用不分 bot 的那一份对话（各 bot 共用一个请求，
-  // 对话页也在用），只在开着某段会话时取
+  // 对话页也在用），只在开着某段会话、或要回到它上次那段支线时取
   const onSession = pathname.startsWith("/sessions/");
-  const every = useAllChats(onSession).data?.chats;
+  const last = readLastChats();
+  const every = useAllChats(onSession || !!last[bot.id]).data?.chats;
   const inSide = onSession && !!every?.some((chat) => pathname === `/sessions/${chat.id}` && !chat.main && ownedBy(chat, bot));
   const current = botKeyOf(pathname) === bot.id;
   const [toggled, setOpen] = useState<boolean | null>(null);
   const open = toggled ?? (current || inSide);
   const newChat = useNewChat(bot);
+  const resume = resumeChat(bot.id, last, every, pathname);
   return (
     <div>
       <div className={cn("group relative flex items-center rounded-inner transition-colors hover:bg-hover", current && !open && "bg-active")}>
         <Link
-          to="/bots/$id"
-          params={{ id: bot.id }}
+          {...(resume ? { to: "/sessions/$sessionId", params: { sessionId: resume } } : { to: "/bots/$id", params: { id: bot.id } })}
           aria-current={current ? "page" : undefined}
           className="grid min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2.5 py-2 pr-1 pl-2 text-text no-underline"
         >

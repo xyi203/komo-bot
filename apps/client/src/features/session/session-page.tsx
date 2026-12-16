@@ -8,7 +8,6 @@ import {
   useInterventions,
   useMemoryChanges,
   useQueuedInputs,
-  useModels,
   useSessionChanges,
   useSessionEvents,
   useSessions,
@@ -25,7 +24,6 @@ import { BotPanel } from "@/features/bots/bot-panel";
 import { closeBotPanel, openBotPanel, toggleBotPanel, useBotPanel } from "@/features/bots/bot-panel-store";
 import { rememberChat } from "@/features/bots/last-chat";
 import { BrowserPane, desktopBrowser, useBrowserOpen } from "@/features/browser/browser-pane";
-import { contextBoundary, contextView } from "@/features/composer/context-usage";
 import { Composer } from "@/features/composer/composer";
 import { useSend } from "@/features/composer/use-send";
 import { ConversationProvider, type ConversationContext, type ProcessTab } from "@/features/conversation/context";
@@ -41,7 +39,6 @@ import { SessionMenu } from "@/features/sessions/session-actions";
 import { sessionTitle } from "@/features/sessions/title";
 import { workerTitle } from "@/features/sessions/worker";
 import { useTraceUi } from "@/features/trace/state";
-import { formatUsd } from "@/lib/format";
 import { errorText } from "@/lib/errors";
 import { setStreamStatus } from "@/lib/stream-status";
 import { cn } from "@/lib/utils";
@@ -70,7 +67,6 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   const sessions = useSessions(true, { poll: false });
   const pendingInterventions = useInterventions();
   const { events, hasOlder, olderCost, olderLoading, olderError, loadOlder, status, error, delta, nestedCalls, stream, reload } = useSessionEvents(sessionId);
-  const models = useModels();
   const changesQuery = useSessionChanges(sessionId);
   // 记忆回执只取正文窗口里的那几轮（往上翻出来的再补取）
   const runKey = useMemo(() => [...new Set((events ?? []).flatMap((event) => (event.run_id ? [event.run_id] : [])))].join(","), [events]);
@@ -297,15 +293,8 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   const carried = useMemo(() => (view && panelBotId ? carriedSuggestionIds(view.items, panelBotId) : new Set<string>()), [view, panelBotId]);
   const botPanel = useBotPanel();
   const botPanelShown = !!panelBot && botPanel.open && !sideOpen;
-  // 空闲压缩没有 run.completed。只在过程或用量面板打开时取树，输入框直接用事件流。
-  const needsTree = !!panel || (botPanelShown && botPanel.tab === "usage");
-  const tree = useSessionTree(sessionId, needsTree);
-  const boundaryId = useMemo(() => events?.findLast(contextBoundary)?.event_id, [events]);
-  useEffect(() => {
-    if (boundaryId) void queryClient.invalidateQueries({ queryKey: keys.session(sessionId).tree });
-  }, [boundaryId, queryClient, sessionId]);
-  const usageTree = needsTree && !tree.isFetching ? tree.data : undefined;
-  const context = useMemo(() => contextView(view, usageTree, models.data, events), [view, usageTree, models.data, events]);
+  // 会话树很大，首屏不取：只在过程面板打开时取（轨迹里的系统提示要它）。
+  const tree = useSessionTree(sessionId, !!panel);
   const onBotPanelButton = () => {
     if (sideOpen) {
       setPanel(null);
@@ -377,14 +366,13 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
           ) : launcher ? (
             <PanelLauncher entries={entries} onClose={closeLauncher} />
           ) : botPanelShown && panelBot ? (
-            <BotPanel bot={panelBot} usage={{ context, spentUsd, priced: !!summary?.cost?.priced }} onClose={closeBotPanel} />
+            <BotPanel bot={panelBot} usage={{ spentUsd, priced: !!summary?.cost?.priced }} onClose={closeBotPanel} />
           ) : undefined
         }
         composer={
           <Composer
             sessionId={sessionId}
             main={main}
-            context={context}
             model={<ModelChip sessionId={sessionId} busy={busy} />}
             disabled={!ready}
             archived={archived}
@@ -394,7 +382,6 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
               atBottom.current = true;
               send(text, options);
             }}
-            spent={summary?.cost?.priced && spentUsd !== undefined ? formatUsd(spentUsd) : undefined}
           />
         }
       >

@@ -2,9 +2,6 @@ import { useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent,
 import { Icon } from "@/components/icon";
 import { ImageZoom } from "@/components/image-zoom";
 import { Spinner } from "@/components/spinner";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { pctOf, pctText, type ContextView } from "./context-usage";
-import { formatTokens } from "@/lib/format";
 import { useNarrow } from "@/lib/hooks";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -14,9 +11,6 @@ import { composerExpanded } from "./expanded";
 import { useAttachments, type Draft } from "./use-attachments";
 import type { SendOptions } from "./use-send";
 
-/** 上下文占用到这个比例（%）就在输入框旁出小提示。 */
-const CONTEXT_WARN = 80;
-
 /** 两态切换的高度过渡（DESIGN.md 动效：指数缓出；`prefers-reduced-motion` 下不动）。 */
 const MORPH_MS = 180;
 
@@ -24,27 +18,23 @@ const MORPH_MS = 180;
  * 输入框（docs/web.md §5，2026-12-15 起两态，见 `expanded.ts`）：
  * - 窄屏没聚焦、没内容时是一行胶囊：左「+」、居中的占位、右边发送（在跑时是停止）；
  * - 聚焦或有内容时（桌面一直是）长成两行卡片：上面多行文字（随内容长高，到上限在框里滚），
- *   下面工具行：左边只有「+」，右边一组依次是模型胶囊（`model`，点开原地选这个会话的模型）、上下文圆环、发送 / 停止。
- * 上下文：桌面与窄屏都只留圆环，悬停看、点开看全文「上下文 12%（24k / 200k）· $0.12」；到 80% 变提醒色，
- * 窄屏胶囊态也露出圆环，提醒不丢。图片与文件可粘贴或拖进来：先传给 Gateway，发送时把每个附件的那行说明拼在文字前面。
+ *   下面工具行：左边只有「+」，右边依次是模型胶囊（`model`，点开原地选这个会话的模型）与发送 / 停止。
+ * 图片与文件可粘贴或拖进来：先传给 Gateway，发送时把每个附件的那行说明拼在文字前面。
  * 有 Run 在跑时发送就是插话。没发出去的文字和附件按会话留着（`draft.ts`、`use-attachments.ts`）。
  * 两态共用同一组元素（只换 grid 区域），切换时文字框不重新挂载，焦点与输入法不丢。
  */
 export function Composer({
   sessionId,
-  context,
   model,
   disabled,
   archived,
   busy = false,
   onStop,
   onSend,
-  spent,
 }: {
   sessionId: string;
   /** 主对话（目前输入框里两者一样：模型都按会话在胶囊里选）。 */
   main?: boolean;
-  context: ContextView;
   /** 工具行里的模型胶囊（`ModelChip`）。 */
   model?: ReactNode;
   disabled: boolean;
@@ -53,8 +43,6 @@ export function Composer({
   busy?: boolean;
   onStop?: () => void;
   onSend: (text: string, options: SendOptions) => void;
-  /** 这一轮已花（已格式化）；没配价格不给。 */
-  spent?: string;
 }) {
   const [text, setText] = useDraftText(sessionId);
   const area = useRef<HTMLTextAreaElement>(null);
@@ -75,10 +63,6 @@ export function Composer({
   const [focused, setFocused] = useState(false);
   const expanded = composerExpanded({ narrow, focused, text, attachments: drafts.length });
   const canSend = !disabled && (!!text.trim() || drafts.length > 0);
-  const showContext = context.total > 0;
-  const warn = context.measured && context.win > 0 && pctOf(context.total, context.win) >= CONTEXT_WARN;
-  const usage = showContext ? (warn ? m.composer_ctx_hint({ pct: pctText(context.total, context.win) }) : ringLabel(context)) : "";
-  const usageLine = [usage, spent].filter(Boolean).join(" · ");
 
   // 两态切换：量出前后高度，用一段短过渡接上，别跳
   const last = useRef<{ expanded: boolean; height: number } | null>(null);
@@ -99,7 +83,7 @@ export function Composer({
     animation.oncancel = done;
   });
 
-  // 焦点离开整块（文字框、按钮、模型菜单、用量菜单都算）才收回胶囊；菜单开着时焦点在 portal 里的 [role=menu]
+  // 焦点离开整块（文字框、按钮、模型菜单都算）才收回胶囊；菜单开着时焦点在 portal 里的 [role=menu]
   const onBlur = () => {
     window.setTimeout(() => {
       const active = document.activeElement;
@@ -166,8 +150,8 @@ export function Composer({
       >
         {drafts.length > 0 && <DraftList drafts={drafts} onRemove={remove} />}
         <div
-          className={cn("grid items-center", expanded ? "grid-cols-[auto_minmax(0,1fr)_auto_auto_auto]" : "grid-cols-[auto_minmax(0,1fr)_auto_auto]")}
-          style={{ gridTemplateAreas: expanded ? '"text text text text text" "plus gap model meta send"' : '"plus text meta send"' }}
+          className={cn("grid items-center", expanded ? "grid-cols-[auto_minmax(0,1fr)_auto_auto]" : "grid-cols-[auto_minmax(0,1fr)_auto]")}
+          style={{ gridTemplateAreas: expanded ? '"text text text text" "plus gap model send"' : '"plus text send"' }}
         >
           <input
             ref={picker}
@@ -215,20 +199,10 @@ export function Composer({
             )}
           />
           {expanded && model && (
-            <div className={cn("flex min-w-0 items-center justify-end", narrow && fadeIn)} style={{ gridArea: "model" }}>
+            <div className={cn("flex min-w-0 items-center justify-end pr-1", narrow && fadeIn)} style={{ gridArea: "model" }}>
               {model}
             </div>
           )}
-          {(showContext || spent) &&
-            (expanded || warn ? (
-              <div role="status" className={cn("flex min-w-0 items-center justify-end", expanded && narrow && fadeIn)} style={{ gridArea: "meta" }}>
-                <UsageMeta context={context} line={usageLine} warn={warn} showContext={showContext} onMouseDown={keepFocus} />
-              </div>
-            ) : (
-              <span role="status" className="sr-only">
-                {usageLine}
-              </span>
-            ))}
           {busy && onStop && !text.trim() && drafts.length === 0 ? (
             <button type="button" aria-label={m.composer_stop()} title={m.composer_stop()} onMouseDown={keepFocus} onClick={onStop} style={{ gridArea: "send" }} className={sendClass}>
               <span aria-hidden="true" className="size-2.5 rounded-[2px] bg-current" />
@@ -249,49 +223,6 @@ export function Composer({
         </div>
       </form>
     </div>
-  );
-}
-
-/**
- * 工具行右边的上下文用量：只有圆环（桌面与窄屏一样紧凑）；悬停 title、点开小菜单都写全那一句
- * （「上下文 12%（24k / 200k）· $0.12」），信息不丢。
- */
-function UsageMeta({
-  context,
-  line,
-  warn,
-  showContext,
-  onMouseDown,
-}: {
-  context: ContextView;
-  line: string;
-  warn: boolean;
-  showContext: boolean;
-  onMouseDown: (event: MouseEvent) => void;
-}) {
-  const tone = warn ? "text-pill-wait-ink" : "text-muted";
-  return (
-    <>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <button
-            type="button"
-            aria-label={line}
-            title={line}
-            onMouseDown={onMouseDown}
-            className={cn(
-              "relative grid size-8 shrink-0 cursor-pointer place-items-center rounded-full transition-colors hover:bg-hover-on-white narrow:after:absolute narrow:after:-inset-1",
-              tone,
-            )}
-          >
-            {showContext ? <ContextRing context={context} /> : <span className="text-small tabular-nums">$</span>}
-          </button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" side="top" sideOffset={8}>
-          <DropdownMenuLabel className={cn("max-w-[calc(100vw-48px)] text-label font-normal tabular-nums", tone)}>{line}</DropdownMenuLabel>
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </>
   );
 }
 
@@ -344,24 +275,3 @@ function DraftList({ drafts, onRemove }: { drafts: readonly Draft[]; onRemove: (
 
 const plusClass =
   "relative grid size-8 shrink-0 cursor-pointer place-items-center rounded-full bg-raised text-text transition-colors hover:bg-active disabled:cursor-not-allowed disabled:opacity-35 max-[600px]:m-1.5 narrow:after:absolute narrow:after:-inset-1.5";
-
-/** 上下文占用的一句话：`上下文 12%（24k / 200k）`；还没请求过模型时写明。 */
-function ringLabel({ total, win, measured }: ContextView): string {
-  if (!total) return m.composer_ring_none();
-  const label = m.composer_ring({ pct: win ? pctText(total, win) : "—", used: formatTokens(total), win: win ? formatTokens(win) : "?" });
-  return measured ? label : m.context_estimate({ value: label });
-}
-
-/** 上下文环：当前用量 ÷ 模型窗口。 */
-function ContextRing({ context }: { context: ContextView }) {
-  const { total: used, win } = context;
-  const pct = win && used ? Math.min(100, pctOf(used, win)) : 0;
-  const r = 6;
-  const len = 2 * Math.PI * r;
-  return (
-    <svg viewBox="0 0 16 16" aria-hidden="true" className="size-4 shrink-0 -rotate-90 fill-none [&_circle]:stroke-[2.2]">
-      <circle cx="8" cy="8" r={r} className="stroke-active" />
-      <circle cx="8" cy="8" r={r} strokeLinecap="round" className={pct >= CONTEXT_WARN ? "stroke-wait-dot" : "stroke-muted"} strokeDasharray={`${(len * pct) / 100} ${len}`} />
-    </svg>
-  );
-}

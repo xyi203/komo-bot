@@ -125,11 +125,13 @@ TUI 与聊天渠道之外的第三个入口，给电脑上的长会话用，之�
 
 ## 5. 输入框
 
-> **2026-12-15 起（工具行与模型选择）**：工具行左边只有「+」，右边一组依次是模型胶囊、上下文圆环、发送 / 停止（卡片态在第二行，胶囊态与文字同一行）。模型胶囊（`features/session/model-chip.tsx`）写「模型图标 + 模型名 + 思考档位（灰一点）+ ▾」，主对话、支线、worker 一样；窄屏 ≤ 380 省掉档位、名字截断，胶囊与 ▾ 一直在。点它**原地**选这个会话的模型与思考档位：桌面是向上展开的下拉，窄屏 ≤ 600 是底部弹层；下面一行小字写「只改这个对话，下一轮起生效」（有一轮在跑时写「正在跑的这一轮仍用原来的模型，下一轮起换」），会话选过时多一项「恢复 bot 默认」，最底是次要入口「改 bot 默认模型…」（打开 bot 面板的设置）。选择存在会话上：`GET / PUT /v1/sessions/{id}/model`（`SessionModel { model, effort?, custom, pending }`；`SetSessionModelRequest { model?, effort? }`，空串 = 回到 bot 的设置；换模型时 effort 一并回默认），Gateway 写进当前分支的 `komo.agent`，在跑的 Run 经 `komo.agent.before` 接着用换之前的；worker（任务会话）里选的盖过派它时指定的模型。发送不再按条消息带 model / effort，`features/composer/model-choice.ts` 已删。上下文圆环桌面也只留环（原来旁边写全的「上下文 8.1%（80.5k / 1.0M）」挪进悬停 title 与点开的小菜单），与窄屏一致。
+> **2026-12-16 起（不再向用户展示上下文窗口大小）**：输入框工具行去掉上下文圆环与本轮费用入口（`UsageMeta` / `ContextRing`），右边只留模型胶囊与发送 / 停止；右侧 bot 面板「用量」标签去掉「这段对话的上下文」与「空闲压缩前后」两行，只保留本轮费用与近 7 天 token 统计；`features/composer/context-usage.ts` 及对应的会话树拉取已删除（`useSessionTree` 只在过程面板打开时拉取）。设置-模型里的 `context_window` 配置项、后端自动压缩与对话流里的「上下文已压缩」分隔行均保留。
+
+> **2026-12-15 起（工具行与模型选择）**：工具行左边只有「+」，右边一组依次是模型胶囊、发送 / 停止（卡片态在第二行，胶囊态与文字同一行）。模型胶囊（`features/session/model-chip.tsx`）写「模型图标 + 模型名 + 思考档位（灰一点）+ ▾」，主对话、支线、worker 一样；窄屏 ≤ 380 省掉档位、名字截断，胶囊与 ▾ 一直在。点它**原地**选这个会话的模型与思考档位：桌面是向上展开的下拉，窄屏 ≤ 600 是底部弹层；下面一行小字写「只改这个对话，下一轮起生效」（有一轮在跑时写「正在跑的这一轮仍用原来的模型，下一轮起换」），会话选过时多一项「恢复 bot 默认」，最底是次要入口「改 bot 默认模型…」（打开 bot 面板的设置）。选择存在会话上：`GET / PUT /v1/sessions/{id}/model`（`SessionModel { model, effort?, custom, pending }`；`SetSessionModelRequest { model?, effort? }`，空串 = 回到 bot 的设置；换模型时 effort 一并回默认），Gateway 写进当前分支的 `komo.agent`，在跑的 Run 经 `komo.agent.before` 接着用换之前的；worker（任务会话）里选的盖过派它时指定的模型。发送不再按条消息带 model / effort，`features/composer/model-choice.ts` 已删。
 
 > **2026-12-10 起**：加号只管添加附件；模型与推理强度挪到对话顶栏的模型胶囊（`features/session/model-chip.tsx`，选择存在 `features/composer/model-choice.ts`，支线对话发送时带上）；上下文占用从顶栏挪到输入框下方一行脚，到 80% 变提醒色。下面是之前的记录。
 
-> 新版：`features/composer/`（`composer.tsx` 输入框与加号菜单、上下文环，`use-send.ts` 发送 / 重试 / 停止，`use-attachments.ts` 附件，`context-usage.ts` 上下文占用）；消息里的附件在 `features/conversation/attachments.tsx`。
+> 新版：`features/composer/`（`composer.tsx` 输入框，`use-send.ts` 发送 / 重试 / 停止，`use-attachments.ts` 附件）；消息里的附件在 `features/conversation/attachments.tsx`。
 
 一行：加号、文字、发送（2b-2，`docs/redesign.md` P15）；输入框下面没有别的行了（原来的模型选择、effort、"7 轮 94 步 · tok · 缓存"统计都去掉，统计不再显示）。
 - **加号**：**支线对话**里是一个弹出菜单（`components/ui/dropdown-menu.tsx`）：添加图片或文件；模型（单选，这段对话用的模型，沿用原来的逻辑：选的是默认模型时提交不带 `model`，换模型时 effort 回到默认）；推理强度（单选，按所选模型的 `efforts`，没有就不列）；一行上下文占用（环加"上下文 12%（24k / 200k）"，口径见 §6）。**主对话**里加号就是添加附件，直接开选文件框（只有这一项，不弹菜单；主对话提交也不带 `model` / `effort`，要换模型去设置改默认模型）。模型与 effort 的选择在对话之间保留，刷新后回到默认（`composer.tsx` 的模块变量 `chosen`）。
@@ -154,7 +156,7 @@ TUI 与聊天渠道之外的第三个入口，给电脑上的长会话用，之�
 
 - 在做的事：去掉，目标在目标页看。
 - 带上的记忆、步骤：回复下的"用上了 N 条记忆"与过程面板的"步骤"（2b-2，§4）。
-- 上下文：占用在支线对话的加号菜单里（§5），口径不变，在 `features/composer/context-usage.ts`：合计是上一次请求实报的 `input_tokens`，窗口取模型的 `context_window`（没配时环与占比显示 `—`）；构成（对话消息、工具结果、工具定义、记忆、Skills 清单、项目规范、系统提示、压缩摘要）仍能从 `GET /v1/sessions/{id}/tree` 算出，但没有界面展示，加号菜单里只放合计与占比。
+- 上下文：2026-12-16 起已完全去掉前端面向用户的上下文窗口占用展示（原输入框圆环、bot 面板「用量」页的上下文行与 `features/composer/context-usage.ts` 一并删除）。
 - 在后台：这段对话派出的任务会话仍在对话末尾各一行（§4）；监听与转到后台的命令不另做入口。
 - 连接：Gateway 版本等在设置的「关于」一节（§15）。
 

@@ -87,10 +87,6 @@ export interface View {
   stats: { output: number; input: number; cache: number; steps: number };
   /** 最近一次 `memory.injected` 带上的记忆（右栏"带上的记忆"）；那一次什么都没带就是空。 */
   recall: MemoryUse[];
-  /** 上一次请求实报的 `input_tokens`（上下文环与右栏"上下文"）。 */
-  usage: number | null;
-  /** 最近一次 `config.changed` 的模型。 */
-  model: string | null;
 }
 
 export function foldEvents(events: readonly WireEvent[], liveNested?: Readonly<Record<string, NestedCallView[]>>): View {
@@ -101,8 +97,6 @@ export function foldEvents(events: readonly WireEvent[], liveNested?: Readonly<R
     runs: new Map(),
     stats: { output: 0, input: 0, cache: 0, steps: 0 },
     recall: [],
-    usage: null,
-    model: null,
   };
   for (const event of events) apply(view, event);
   if (liveNested) {
@@ -180,7 +174,6 @@ function apply(view: View, event: WireEvent): void {
       view.stats.output += d.output_tokens ?? 0;
       view.stats.cache += d.cache_read_tokens ?? 0;
       view.stats.input += d.input_tokens ?? 0;
-      if (d.input_tokens) view.usage = d.input_tokens;
       if (!turn) break;
       // 上一段"回答"后面又来了一轮：它其实是过程中的说明，挪回过程里
       if (turn.answer) {
@@ -280,10 +273,5 @@ function apply(view: View, event: WireEvent): void {
         view.items.push({ kind: "note", id: event.event_id, summary: payload<{ summary?: string }>(event).summary, summaryCut: cutAt(event, "summary") });
       }
       break;
-    case "config.changed": {
-      const { model } = payload<{ model: string }>(event);
-      if (model) view.model = model;
-      break;
-    }
   }
 }

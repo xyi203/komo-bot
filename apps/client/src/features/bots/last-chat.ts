@@ -2,7 +2,8 @@ import type { ChatRow } from "@komo/protocol";
 import { readStored, writeStored } from "../../lib/storage.ts";
 
 /*
- * 各个 bot 上次开着哪段对话（docs/redesign-product.md §4.1）：从别的 bot 或页面切回来时接着那段，不总是掉回主对话。
+ * 各个 bot 上次开着哪段对话（docs/redesign-product.md §4.1）：搜索（⌘K）里点 bot 时接着那段，不总是掉回主对话。
+ * 侧栏的 bot 行不用它：2026-12-16 起 bot 行就是主对话，点它一律进主对话（layout/tree.ts 的 botRowLink）。
  * 只记支线，没有记录就是主对话；worker、定时会话不算对话，不记。存在这个浏览器里，各设备各记各的。
  */
 const KEY = "komo.bots.lastChat";

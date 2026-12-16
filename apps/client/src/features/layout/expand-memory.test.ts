@@ -42,6 +42,16 @@ test("路由变化不会让它收起：展开着点 worker 行、点主对话、
   }
 });
 
+test("在主对话（点 bot 行）时 bot 自动展开，切走不会自动收起", () => {
+  let s = initialExpand(false, false, "/bots/" + BOT);
+  assert.equal(s.open, true);
+  s = followRoute(s, null); // 去了别的 bot 或页面
+  assert.equal(s.open, true);
+  // 用户自己收起后再点 bot 行（回到主对话，新的一页）会再展开
+  s = followRoute({ ...s, open: false }, "/bots/" + BOT);
+  assert.equal(s.open, true);
+});
+
 test("用户收起的：离开这个 bot 的路由不会自己展开，也不会被改；换到它下面的新一页才自动展开", () => {
   let s: ExpandState = { open: false, inside: null };
   s = followRoute(s, null);

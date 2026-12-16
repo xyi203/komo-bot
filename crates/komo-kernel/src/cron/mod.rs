@@ -456,6 +456,10 @@ pub struct CronJob {
     /// `workdir`。`None` = 这是一条 prompt Job。与 `prompt` 二选一。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    /// 计划触发前先跑的 shell 命令：退出码 0 才起这一次，别的退出码跳过这一槽。只有重复的定时有；
+    /// 手动触发不问它。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precheck: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(type = "string"))]
     pub workdir: Option<std::path::PathBuf>,
@@ -790,6 +794,7 @@ mod tests {
             trigger: parse_schedule("0 9 * * *", &shanghai(), NOW, &zone).unwrap(),
             prompt: "整理今天的动态".into(),
             command: None,
+            precheck: None,
             workdir: None,
             status: JobStatus::Active,
             overlap: OverlapPolicy::Skip,
@@ -838,6 +843,7 @@ mod tests {
             },
             prompt: String::new(),
             command: None,
+            precheck: None,
             workdir: None,
             status: JobStatus::Active,
             overlap: OverlapPolicy::Skip,
@@ -919,6 +925,7 @@ mod tests {
             trigger: parse_schedule("0 9 * * *", &TimeZone::utc(), NOW, &zone).unwrap(),
             prompt: String::new(),
             command: None,
+            precheck: None,
             workdir: None,
             status: JobStatus::Active,
             overlap: OverlapPolicy::Skip,
@@ -975,6 +982,7 @@ mod tests {
             trigger: parse_schedule("0 9 * * *", &TimeZone::utc(), NOW, &zone).unwrap(),
             prompt: "整理".into(),
             command: None,
+            precheck: None,
             workdir: None,
             status: JobStatus::Active,
             overlap: OverlapPolicy::Skip,

@@ -61,6 +61,8 @@ pub struct ScheduleDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precheck: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workdir: Option<String>,
     #[serde(default)]
     pub overlap: OverlapPolicy,
@@ -83,6 +85,7 @@ impl ScheduleDef {
             trigger: job.trigger.clone(),
             prompt: job.prompt.clone(),
             command: job.command.clone(),
+            precheck: job.precheck.clone(),
             workdir: job.workdir.as_ref().map(|p| p.display().to_string()),
             overlap: job.overlap,
             model: job.model.clone(),
@@ -131,6 +134,7 @@ fn job_from_row(row: &AutomationRow, item: Option<&ItemRow>) -> Result<CronJob, 
             def.prompt
         },
         command: def.command,
+        precheck: def.precheck,
         workdir: def.workdir.map(std::path::PathBuf::from),
         // 一个读不出来的启停读成 `paused`：宁可不响，也不要在不该响的时候响。
         status: JobStatus::parse(&row.status).unwrap_or(JobStatus::Paused),
@@ -784,6 +788,7 @@ mod tests {
             },
             prompt: "整理今天的动态".into(),
             command: None,
+            precheck: None,
             workdir: None,
             status: JobStatus::Active,
             overlap: OverlapPolicy::Skip,

@@ -20,6 +20,10 @@ every?: string, cron?: string, timezone?: string, item?: string, title?: string,
  */
 prompt?: string, 
 /**
+ * 重复：到点先跑这条 shell 命令，退出码 0 才触发。
+ */
+precheck?: string, 
+/**
  * 登记它的命令行（原样写进到点的抬头）。
  */
 command?: string, };

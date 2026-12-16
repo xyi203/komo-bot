@@ -222,6 +222,9 @@ pub struct ScheduleSpec {
     pub prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    /// 计划触发前先跑的 shell 命令，退出码 0 才触发；给空串去掉。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precheck: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workdir: Option<String>,
     /// 模型目录里的 alias。

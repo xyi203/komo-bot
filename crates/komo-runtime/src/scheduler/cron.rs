@@ -133,6 +133,8 @@ pub enum SkipReason {
     Failed(String),
     /// 预检说这一槽不必跑（[`CronTarget::precheck`]），带它的理由。
     Precheck(String),
+    /// 预检自己没跑成。这一槽记成 `error`，别的 Job 照跑。
+    PrecheckFailed(String),
 }
 
 impl SkipReason {
@@ -146,6 +148,7 @@ impl SkipReason {
             SkipReason::TooLate => "错过得超过这个 Job 自己的间隔，不补跑".into(),
             SkipReason::Failed(reason) => format!("触发没投成：{reason}"),
             SkipReason::Precheck(reason) => format!("预检：{reason}"),
+            SkipReason::PrecheckFailed(reason) => format!("预检没跑成：{reason}"),
         }
     }
 }
@@ -259,11 +262,22 @@ impl CronScheduler {
             return self.skip(job, slot, now, SkipReason::Overlap).await;
         }
 
-        if let Some(reason) = self.target.precheck(&job, now).await? {
-            tracing::info!(job = %job.id, scheduled_at = %slot, %reason, "预检说这一槽不必跑");
-            return self
-                .skip(job, slot, now, SkipReason::Precheck(reason))
-                .await;
+        match self.target.precheck(&job, now).await {
+            Ok(None) => {}
+            Ok(Some(reason)) => {
+                tracing::info!(job = %job.id, scheduled_at = %slot, %reason, "预检说这一槽不必跑");
+                return self
+                    .skip(job, slot, now, SkipReason::Precheck(reason))
+                    .await;
+            }
+            // 预检自己没跑成（命令不存在、超时）：记成 error，不装作「不必跑」，也不拖住别的 Job。
+            Err(CronError::Target(reason)) => {
+                tracing::warn!(job = %job.id, scheduled_at = %slot, %reason, "预检没跑成");
+                return self
+                    .skip(job, slot, now, SkipReason::PrecheckFailed(reason))
+                    .await;
+            }
+            Err(other) => return Err(other),
         }
 
         // Session ID 先分配、随占位一起写进触发记录：目标（Durable）据它做到重启幂等，
@@ -359,7 +373,10 @@ impl CronScheduler {
         reason: SkipReason,
     ) -> Result<Outcome, CronError> {
         let note = reason.note();
-        let firing = CronFiring::skipped(&job, slot, note);
+        let mut firing = CronFiring::skipped(&job, slot, note);
+        if matches!(reason, SkipReason::PrecheckFailed(_)) {
+            firing.status = FiringStatus::Error;
+        }
         if !self.jobs.claim_firing(firing.clone()).await? {
             // 这一槽已经有记录了（重叠判定与 claim 之间还有别人）——那条记录是权威。
             let _ = self.jobs.update_firing(firing).await?;
@@ -494,6 +511,7 @@ mod tests {
             },
             prompt: "整理今天的技术动态".into(),
             command: None,
+            precheck: None,
             workdir: None,
             status: JobStatus::Active,
             overlap: OverlapPolicy::Skip,

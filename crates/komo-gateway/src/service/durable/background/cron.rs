@@ -53,6 +53,9 @@ pub const CRON_INPUT: &str = "cron.input";
 /// 一分钟一扫（五字段表达式的精度就是分钟）。
 const CRON_TICK: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// 预检命令最多跑多久：调度器一轮里挨个等，一条卡住的预检会拖住后面的 Job。
+const PRECHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Durable 的触发目标。
 pub struct DurableCronTarget {
     state: Arc<GatewayState>,
@@ -248,6 +251,37 @@ impl DurableCronTarget {
         })
     }
 
+    /// 跑定时自带的预检命令。环境取默认 bot 的主对话——触发建出来的会话也归它（[`new_session`]）。
+    async fn run_precheck(
+        &self,
+        job: &CronJob,
+        command: &str,
+    ) -> Result<Option<String>, CronError> {
+        let core = self.core()?;
+        let agent = self.state.snapshot().agent.default_bot.clone();
+        let (main, _) = core.main_session(&agent).await.map_err(target_error)?;
+        let probe = shell::probe(
+            &self.state,
+            main.current_branch,
+            command,
+            job.workdir.as_deref(),
+            PRECHECK_TIMEOUT,
+        )
+        .await
+        .map_err(target_error)?;
+        let said = if probe.last_line.is_empty() {
+            String::new()
+        } else {
+            format!("：{}", probe.last_line)
+        };
+        match probe.exit_code {
+            0 => Ok(None),
+            // shell 的约定：126 不可执行、127 找不到命令。那是预检写坏了，不是「不必跑」。
+            code @ (126 | 127) => Err(CronError::Target(format!("退出码 {code}{said}"))),
+            code => Ok(Some(format!("退出码 {code}{said}"))),
+        }
+    }
+
     async fn fire_command(
         &self,
         core: &Arc<DurableCore>,
@@ -333,7 +367,8 @@ impl CronTarget for DurableCronTarget {
         }
     }
 
-    /// 主动看看的预检（不调模型）：没有新东西或已降频时跳过这一槽。别的 Job 不问。
+    /// 预检（不调模型）：主动看看没有新东西或已降频时跳过这一槽；别的 Job 带了 `precheck` 命令的，退出码
+    /// 不是 0 就跳过。
     async fn precheck(
         &self,
         job: &CronJob,
@@ -343,7 +378,10 @@ impl CronTarget for DurableCronTarget {
             Some(agent) => {
                 Ok(crate::service::look_around_precheck::precheck(&self.state, agent, now).await)
             }
-            None => Ok(None),
+            None => match &job.precheck {
+                Some(command) => self.run_precheck(job, command).await,
+                None => Ok(None),
+            },
         }
     }
 

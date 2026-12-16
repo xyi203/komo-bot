@@ -310,6 +310,11 @@ async fn create(
         ));
     }
     if request.after_secs.is_some() || request.at.is_some() {
+        if request.precheck.is_some() {
+            return Err(ApiFailure::invalid(
+                "--precheck 只用在重复的 automation 上（--every / --cron）：一次性的到点就该叫醒你",
+            ));
+        }
         return create_once(&api, request).await.map(Json);
     }
     create_recurring(&api, request).await.map(Json)
@@ -434,6 +439,50 @@ async fn require_evidence(
     Ok(())
 }
 
+/// 预检命令在默认 bot 的环境里原样执行，不经模型。登记它的是另一个受限沙箱里的 bot 时拒绝：
+/// 否则它借一条预检就能跑出自己的沙箱。
+async fn precheck_stays_in_sandbox(
+    state: &crate::service::state::GatewayState,
+    caller: Option<&komo_kernel::protocol::http::CallerIdentity>,
+) -> ApiResult<()> {
+    let Some(identity) = caller else {
+        return Ok(());
+    };
+    let agent = state
+        .core()?
+        .storage
+        .session(identity.session.as_str())
+        .await
+        .map_err(internal)?
+        .and_then(|session| session.agent);
+    let snapshot = state.snapshot();
+    let profile = agent.as_deref().and_then(|id| snapshot.agent.get(id));
+    match profile {
+        Some(profile)
+            if leaves_sandbox(&profile.id, profile.sandbox, &snapshot.agent.default_bot) =>
+        {
+            Err(ApiFailure::new(
+                komo_kernel::protocol::http::ErrorCode::Denied,
+                format!(
+                    "{} 在受限沙箱里，不能登记 --precheck：预检命令由默认 bot 在沙箱外执行。去掉它，\
+                     或请用户在终端里登记",
+                    profile.name
+                ),
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// `bot` 登记的预检由 `default_bot` 执行，会不会因此跑出它自己的沙箱。
+fn leaves_sandbox(
+    bot: &str,
+    sandbox: komo_kernel::types::agent::SandboxMode,
+    default_bot: &str,
+) -> bool {
+    bot != default_bot && sandbox != komo_kernel::types::agent::SandboxMode::Full
+}
+
 async fn create_recurring(api: &Api, request: AutomationCreateRequest) -> ApiResult<CommandReply> {
     let state = &api.state;
     let hash = komo_kernel::types::digest::ContentHash::of_json(&request).map_err(internal)?;
@@ -467,6 +516,14 @@ async fn create_recurring(api: &Api, request: AutomationCreateRequest) -> ApiRes
             .map_err(|error| ApiFailure::from(item_ops::failure(error)))?;
     }
     require_evidence(state, request.caller.as_ref(), "automation.create").await?;
+    let precheck = request
+        .precheck
+        .as_deref()
+        .map(str::trim)
+        .filter(|command| !command.is_empty());
+    if precheck.is_some() {
+        precheck_stays_in_sandbox(state, request.caller.as_ref()).await?;
+    }
     let title = request
         .title
         .as_deref()
@@ -495,6 +552,7 @@ async fn create_recurring(api: &Api, request: AutomationCreateRequest) -> ApiRes
             schedule: Some(schedule),
             timezone: request.timezone.clone(),
             prompt: Some(request.prompt.trim().to_owned()),
+            precheck: precheck.map(str::to_owned),
             ..ScheduleSpec::default()
         },
     )?;
@@ -533,12 +591,14 @@ async fn show(State(api): State<Api>, Path(id): Path<String>) -> ApiResult<Json<
             AutomationDetail {
                 summary: wake_summary(&api.state, &record).await?,
                 prompt: record.note.clone(),
+                precheck: None,
                 origin: Some(origin),
             }
         }
         Found::Cron(job) => AutomationDetail {
             summary: cron_summary(&job),
             prompt: job.command.clone().unwrap_or_else(|| job.prompt.clone()),
+            precheck: job.precheck.clone(),
             origin: None,
         },
         Found::TidyUp(agent) => {
@@ -561,6 +621,7 @@ async fn show(State(api): State<Api>, Path(id): Path<String>) -> ApiResult<Json<
                 prompt: "内置：每天一次，Agent 空闲时整理 MEMORY.md（合并重复、退休过期、细节挪到主题文件），\
                          被移走的进 memory/archive.md；komo tidy-up set --off 关掉。"
                     .into(),
+                precheck: None,
                 origin: None,
             }
         }
@@ -729,6 +790,16 @@ async fn migrate_areas(State(api): State<Api>) -> ApiResult<Json<AreaMigrationRe
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sandboxed_bot_cannot_hand_a_precheck_to_the_default_bot() {
+        use komo_kernel::types::agent::SandboxMode;
+        assert!(leaves_sandbox("b", SandboxMode::ReadOnly, "a"));
+        assert!(leaves_sandbox("b", SandboxMode::WorkspaceWrite, "a"));
+        assert!(!leaves_sandbox("b", SandboxMode::Full, "a"));
+        // 默认 bot 自己登记的，预检就在它自己的沙箱里跑。
+        assert!(!leaves_sandbox("a", SandboxMode::ReadOnly, "a"));
+    }
 
     #[test]
     fn every_becomes_a_five_field_expression_or_says_to_use_cron() {

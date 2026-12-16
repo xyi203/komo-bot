@@ -20,6 +20,7 @@
 //! | `notify`（结果按 always / on_error / never 投进主对话；静默回复不投；写错的值当场拒绝） | `notify::*` |
 //! | 结果去原 Session 查看 | `firing::the_list_shows_the_last_firing_and_the_next_slot` |
 //! | 命令直跑：零模型请求、ok / error / 空输出语义 | `command::*` |
+//! | 预检命令：退出码 0 才触发，跳过与没跑成都留痕 | `precheck::*` |
 //!
 //! **失败即缺陷**：与文档不符的地方留成 `#[ignore]` + `// BUG(n):`。
 
@@ -31,4 +32,5 @@ mod definition;
 mod firing;
 mod goals;
 mod notify;
+mod precheck;
 mod push;

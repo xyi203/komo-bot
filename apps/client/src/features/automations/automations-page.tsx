@@ -646,6 +646,15 @@ function DetailBody({ id, onClose }: { id: string; onClose: () => void }) {
             </div>
           )}
 
+          {detail.precheck && (
+            <div className="mt-3">
+              <p className="m-0 mb-1 text-small font-medium text-muted">{m.automation_precheck_label()}</p>
+              <p className="m-0 rounded-control bg-raised px-3 py-2 font-mono text-label leading-5 whitespace-pre-wrap [overflow-wrap:anywhere]">
+                {detail.precheck}
+              </p>
+            </div>
+          )}
+
           {laAgent && (
             <LookAroundSettingsForm
               key={`${detail.schedule}:${detail.prompt}`}

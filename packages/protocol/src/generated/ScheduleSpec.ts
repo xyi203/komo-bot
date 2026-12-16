@@ -18,7 +18,11 @@ schedule?: string,
 /**
  * IANA 时区名。新建时必给；之后不给就沿用。
  */
-timezone?: string, prompt?: string, command?: string, workdir?: string, 
+timezone?: string, prompt?: string, command?: string, 
+/**
+ * 计划触发前先跑的 shell 命令，退出码 0 才触发；给空串去掉。
+ */
+precheck?: string, workdir?: string, 
 /**
  * 模型目录里的 alias。
  */

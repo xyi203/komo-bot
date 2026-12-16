@@ -7,6 +7,10 @@ export type AutomationDetail = {
  */
 prompt: string, 
 /**
+ * 重复的：到点先跑的预检命令。
+ */
+precheck?: string, 
+/**
  * 一次性的：登记于哪个 Run、哪条命令。
  */
 origin?: string, 

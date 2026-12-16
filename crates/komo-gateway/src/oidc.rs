@@ -865,8 +865,15 @@ mod tests {
             y: None,
         };
         assert_eq!(verify(&token, vec![jwk.clone()]).unwrap().subject, "u-1");
+        // 改签名的第一个字符：末尾几个字符换成固定值，约千分之一的签名本来就是那样，等于没改。
+        let at = input.len() + 1;
         let mut tampered = token.clone();
-        tampered.replace_range(token.len() - 3.., "AAA");
+        let other = if token[at..].starts_with('A') {
+            "B"
+        } else {
+            "A"
+        };
+        tampered.replace_range(at..=at, other);
         rejected(verify(&tampered, vec![jwk]), "签名");
     }
 

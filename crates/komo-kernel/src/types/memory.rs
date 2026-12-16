@@ -101,6 +101,13 @@ pub enum EvidenceRef {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         content_hash: Option<super::digest::ContentHash>,
     },
+    /// Agent 在某个 Run 里写下的核对说明：事项按完成标准结案（`done --checked`）时，Run 里没有用户
+    /// 原话就记这一句（`docs/goals.md` §4）。是 Agent 自己的核对，不是用户原话，也不指向一条事件。
+    Check {
+        session: SessionId,
+        run: RunId,
+        note: String,
+    },
 }
 
 /// 一条证据。

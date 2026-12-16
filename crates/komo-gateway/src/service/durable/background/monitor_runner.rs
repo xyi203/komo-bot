@@ -43,10 +43,10 @@ use komo_runtime::durable::harness::{
 use komo_tools::recovery::{ChildRegistry, Liveness, ProcessProbe, SysProcessProbe};
 use komo_tools::tools::BashTool;
 use komo_tools::tools::detach::Detacher;
+use komo_tools::tools::process::LiveChild;
 use komo_tools::tools::process::{
     ChildOutcome, ChildRegistration, ChildSpec, ProcessError, kill_process_group, run_child,
 };
-use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use super::super::DurableCore;
@@ -83,7 +83,7 @@ pub(crate) enum Ending {
     /// 脚本自己退出。
     Exited(Option<i32>),
     /// 到了时限，进程组已终止。
-    TimedOut(u64),
+    TimedOut(Option<u64>),
     /// 一条事件攒了太多行。
     Flood,
     /// 交回的事件到了上限。
@@ -102,7 +102,10 @@ impl Ending {
         match self {
             Ending::Exited(Some(code)) => format!("已结束：脚本退出（exit={code}）"),
             Ending::Exited(None) => "已结束：脚本被信号终止".into(),
-            Ending::TimedOut(minutes) => format!("已结束：到了 {minutes} 分钟时限，进程组已终止"),
+            Ending::TimedOut(None) => "超时，进程组已终止".into(),
+            Ending::TimedOut(Some(minutes)) => {
+                format!("已结束：到了 {minutes} 分钟时限，进程组已终止")
+            }
             Ending::Flood => format!(
                 "已停止：一次攒了超过 {FLOOD_LINES} 行，脚本没有过滤输出（每一行都是一个事件）"
             ),
@@ -128,12 +131,13 @@ impl Ending {
 }
 
 /// 正在跑的一个监听（或转后台的命令）。
-pub(crate) struct Live {
-    pub title: String,
-    /// 只在进程退出时唤醒（中途的行攒着，不交回、不算 flood）。
-    pub on_exit: bool,
-    pub conversation: ConversationId,
-    pub timeout_minutes: u64,
+enum Process {
+    Script { spec: ChildSpec, restarted: bool },
+    Adopted(Box<LiveChild>),
+}
+
+#[derive(Clone)]
+struct Live {
     pub cancel: CancelToken,
     /// 由外面决定的结束原因（停、停机、泵自己判的刷屏）。先写原因再取消。
     pub ending: Arc<Mutex<Option<Ending>>>,
@@ -199,13 +203,25 @@ impl GatewayMonitorRunner {
         self.running.lock().expect("监听表").contains_key(&id)
     }
 
-    pub(crate) fn insert(&self, id: u64, live: Live) {
-        self.running.lock().expect("监听表").insert(id, live);
-    }
-
-    /// 泵收尾：从在跑表里摘掉。
-    pub(crate) fn retire(&self, id: u64) {
-        self.running.lock().expect("监听表").remove(&id);
+    fn supervise(
+        self: Arc<Self>,
+        ctx: Ctx,
+        record: MonitorRecord,
+        attempt: AttemptRef,
+        process: Process,
+    ) {
+        let live = Live {
+            cancel: CancelToken::new(),
+            ending: Arc::new(Mutex::new(None)),
+        };
+        self.running
+            .lock()
+            .expect("监听表")
+            .insert(record.id, live.clone());
+        if self.is_closing() {
+            end_with(&live.ending, &live.cancel, Ending::Shutdown);
+        }
+        tokio::spawn(self.pump(ctx, record, attempt, process, live));
     }
 
     async fn ensure_reaped(&self, ctx: &Ctx) {
@@ -217,7 +233,7 @@ impl GatewayMonitorRunner {
     /// 起一个监听的进程并交给泵。新挂（`Fresh`）与重挂（`Resume`）都走这里；`limit` 是剩下的时限。
     async fn launch(
         &self,
-        ctx: &Ctx,
+        ctx: Ctx,
         record: &MonitorRecord,
         limit: Duration,
         restarted: bool,
@@ -273,15 +289,6 @@ impl GatewayMonitorRunner {
             executor: ExecutorId::from_raw(id.to_string()),
         });
 
-        let live = Live {
-            title: record.title.clone(),
-            on_exit: record.on_exit,
-            conversation: record.conversation,
-            timeout_minutes: record.timeout_minutes,
-            cancel: CancelToken::new(),
-            ending: Arc::new(Mutex::new(None)),
-        };
-        self.insert(id, live);
         let attempt = AttemptRef {
             session,
             run: RunId::from_raw(record.conversation.to_string()),
@@ -289,7 +296,15 @@ impl GatewayMonitorRunner {
             attempt: AttemptId::from_raw(id.to_string()),
         };
         tracing::info!(monitor = id, title = %record.title, restarted, "挂上监听");
-        tokio::spawn(me.pump(Arc::clone(&ctx.core), id, child, attempt, restarted));
+        me.supervise(
+            ctx,
+            record.clone(),
+            attempt,
+            Process::Script {
+                spec: child,
+                restarted,
+            },
+        );
         Ok(())
     }
 
@@ -323,34 +338,42 @@ impl GatewayMonitorRunner {
     /// 泵：收行、合批、交回，脚本收尾后交回结束消息。
     async fn pump(
         self: Arc<Self>,
-        core: Arc<DurableCore>,
-        id: u64,
-        spec: ChildSpec,
+        ctx: Ctx,
+        record: MonitorRecord,
         attempt: AttemptRef,
-        restarted: bool,
+        process: Process,
+        live: Live,
     ) {
-        let (title, conversation, cancel, ending, timeout_minutes, on_exit) = {
-            let running = self.running.lock().expect("监听表");
-            let live = running.get(&id).expect("泵起来之前已经登记");
-            (
-                live.title.clone(),
-                live.conversation,
-                live.cancel.clone(),
-                Arc::clone(&live.ending),
-                live.timeout_minutes,
-                live.on_exit,
-            )
-        };
-        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+        let core = &ctx.core;
+        let id = record.id;
+        let conversation = record.conversation;
+        let title = record.title;
+        let Live { cancel, ending } = live;
+        let pending = Arc::new(Mutex::new(Batch::default()));
+        let events_enabled = record.delivery == monitor::MonitorDelivery::Events;
         let child_cancel = cancel.clone();
-        let child = tokio::spawn(async move {
-            let mut sink = LineSink::new(tx, attempt);
-            let outcome = run_child(spec, &mut sink, &child_cancel).await;
-            sink.flush();
-            outcome
-        });
-
-        let mut batch = Batch::default();
+        let (mut child, restarted, log) = match process {
+            Process::Script { spec, restarted } => {
+                let flood = events_enabled.then(|| (Arc::clone(&ending), cancel.clone()));
+                let mut sink = LineSink::new(Arc::clone(&pending), attempt, flood);
+                let child = tokio::spawn(async move {
+                    let outcome = run_child(spec, &mut sink, &child_cancel).await;
+                    sink.flush();
+                    outcome
+                });
+                (child, restarted, None)
+            }
+            Process::Adopted(child) => {
+                let log = detached::Log::new(&ctx, &attempt, &child);
+                let task = tokio::spawn(detached::capture(
+                    *child,
+                    attempt,
+                    child_cancel,
+                    log.path.clone(),
+                ));
+                (task, false, Some(log))
+            }
+        };
         let mut events = 0u64;
         // 重挂的监听：第一条事件注明中间断过（断开那几秒里打的行没人收到）。
         let mut gap_note = restarted;
@@ -360,39 +383,36 @@ impl GatewayMonitorRunner {
             restarted.then(|| komo_kernel::types::ids::uuid_v7_at(core.clock.now()).to_string());
         let mut in_flight: Option<(SubmissionId, Instant)> = None;
         let mut ticker = tokio::time::interval(TICK);
-        loop {
+        let outcome = loop {
             tokio::select! {
-                line = rx.recv() => {
-                    let Some(line) = line else { break };
-                    batch.push(line, Instant::now());
-                    if batch.total >= FLOOD_LINES && !on_exit {
-                        end_with(&ending, &cancel, Ending::Flood);
-                    }
-                }
-                _ = ticker.tick() => {
+                biased;
+                outcome = &mut child => break outcome,
+                _ = ticker.tick(), if events_enabled => {
                     if let Some((input, since)) = &in_flight
-                        && (Self::settled(&core, conversation, *input).await
+                        && (Self::settled(core, conversation, *input).await
                             || since.elapsed() >= IN_FLIGHT_PATIENCE)
                     {
                         in_flight = None;
                     }
-                    if on_exit
-                        || cancel.is_cancelled()
-                        || in_flight.is_some()
-                        || !batch.ready(Instant::now())
-                    {
+                    if cancel.is_cancelled() || in_flight.is_some() {
                         continue;
                     }
-                    if events >= MAX_EVENTS {
-                        end_with(&ending, &cancel, Ending::TooManyEvents);
-                        continue;
-                    }
+                    let batch = {
+                        let mut pending = pending.lock().expect("监听输出");
+                        if !pending.ready(Instant::now()) {
+                            continue;
+                        }
+                        if events >= MAX_EVENTS {
+                            end_with(&ending, &cancel, Ending::TooManyEvents);
+                            continue;
+                        }
+                        std::mem::take(&mut *pending)
+                    };
                     events += 1;
                     let mut text = event_text(id, &title, &batch.lines(), batch.omitted());
                     if std::mem::take(&mut gap_note) {
                         text.push_str(RESTART_NOTE);
                     }
-                    batch = Batch::default();
                     let suffix = match &generation {
                         Some(generation) => format!("{generation}:{events}"),
                         None => events.to_string(),
@@ -409,35 +429,45 @@ impl GatewayMonitorRunner {
                     }
                 }
             }
-        }
-
-        let outcome = child.await;
+        };
+        let batch = std::mem::take(&mut *pending.lock().expect("监听输出"));
         let decided = ending.lock().expect("监听的结束原因").clone();
-        let (end, stderr) = settle(decided, outcome, timeout_minutes);
-        match end {
-            // 停：登记已经是 `ended{stopped}`；停机：登记留给下一代对账。都不交回。
-            Ending::Stopped | Ending::Shutdown => {}
-            ref end => {
-                let headline = end.headline();
-                let text = end_text(
+        let (end, outcome) = settle(
+            decided,
+            outcome,
+            (!record.detached).then_some(record.timeout_minutes),
+        );
+        if let Some(log) = &log {
+            let _ = ctx
+                .children
+                .forget(&ExecutorId::from_raw(id.to_string()), log.pid);
+        }
+        if !matches!(end, Ending::Stopped | Ending::Shutdown) {
+            let detail = end.headline();
+            let text = match log {
+                Some(log) => log.message(id, &title, &end, &outcome),
+                None => end_text(
                     id,
                     &title,
-                    &headline,
+                    &detail,
                     &batch.lines(),
                     batch.omitted(),
-                    &stderr,
-                );
-                let detail = format!("{headline}；结束消息会单独交回会话（可能已经到了）");
-                if let Err(error) = core
-                    .harness
-                    .finish_monitor(&core.engine, id, end.reason(), Some(&detail), text)
-                    .await
-                {
-                    tracing::warn!(%error, monitor = id, "监听的结束消息交不回会话");
-                }
+                    &last_lines(&outcome.stderr_excerpt, STDERR_TAIL_LINES),
+                ),
+            };
+            let reason = match end {
+                Ending::Exited(code) => monitor::MonitorEnd::Exit(code),
+                _ => end.reason().into(),
+            };
+            if let Err(error) = core
+                .harness
+                .finish_monitor(&core.engine, id, reason, Some(&detail), text)
+                .await
+            {
+                tracing::warn!(%error, monitor = id, "后台进程结束状态提交失败");
             }
         }
-        self.retire(id);
+        self.running.lock().expect("监听表").remove(&id);
     }
 }
 
@@ -493,6 +523,9 @@ impl MonitorRunner for GatewayMonitorRunner {
         let ctx = self.ctx()?;
         self.ensure_reaped(&ctx).await;
         let record = &launch.record;
+        if record.is_detached() {
+            return Err(MonitorError::Failed("转后台的命令不能重新启动".into()));
+        }
         // 同一个 id 已经在跑：认回（对账再问一遍落在这里）。
         if self.is_running(record.id) {
             return Ok(());
@@ -500,11 +533,11 @@ impl MonitorRunner for GatewayMonitorRunner {
         match launch.mode {
             LaunchMode::Fresh => {
                 let limit = Duration::from_secs(record.timeout_minutes * 60);
-                self.launch(&ctx, record, limit, false).await
+                self.launch(ctx, record, limit, false).await
             }
             LaunchMode::Resume => {
                 let limit = Duration::from_millis(launch.remaining_ms.max(0) as u64);
-                self.launch(&ctx, record, limit, true).await
+                self.launch(ctx, record, limit, true).await
             }
         }
     }
@@ -519,7 +552,6 @@ impl MonitorRunner for GatewayMonitorRunner {
     async fn boot(&self) {
         let Ok(ctx) = self.ctx() else { return };
         self.ensure_reaped(&ctx).await;
-        self.finish_leftover_detached(&ctx).await;
     }
 
     async fn shutdown(&self) {
@@ -541,21 +573,19 @@ impl MonitorRunner for GatewayMonitorRunner {
     }
 }
 
-/// 监听已经结束时给 `Ending` 一个结算：外面定过的优先，否则看进程怎么收尾的。第二个值是 stderr 的
-/// 最后几行。
+/// 监听已经结束时给 `Ending` 一个结算：外面定过的优先，否则看进程怎么收尾的。
 fn settle(
     decided: Option<Ending>,
     outcome: Result<Result<ChildOutcome, ProcessError>, tokio::task::JoinError>,
-    timeout_minutes: u64,
-) -> (Ending, String) {
-    let (from_process, stderr) = match outcome {
+    timeout_minutes: Option<u64>,
+) -> (Ending, ChildOutcome) {
+    let (from_process, outcome) = match outcome {
         Err(error) => (
             Ending::Failed(format!("监听任务崩了：{error}")),
-            String::new(),
+            ChildOutcome::default(),
         ),
-        Ok(Err(error)) => (Ending::Failed(error.to_string()), String::new()),
+        Ok(Err(error)) => (Ending::Failed(error.to_string()), ChildOutcome::default()),
         Ok(Ok(outcome)) => {
-            let stderr = last_lines(&outcome.stderr_excerpt, STDERR_TAIL_LINES);
             let ending = if outcome.timed_out {
                 Ending::TimedOut(timeout_minutes)
             } else if outcome.cancelled {
@@ -563,10 +593,10 @@ fn settle(
             } else {
                 Ending::Exited(outcome.exit_code)
             };
-            (ending, stderr)
+            (ending, outcome)
         }
     };
-    (decided.unwrap_or(from_process), stderr)
+    (decided.unwrap_or(from_process), outcome)
 }
 
 /// 攒着还没交出去的行：开头几行与最新的那些，中间只记个数。
@@ -617,7 +647,7 @@ pub(crate) fn event_text(id: u64, title: &str, lines: &[String], omitted: usize)
     format!(
         "[监听 #{id}「{title}」]\n\n{}\n\n（这是监听脚本 #{id} 的输出，不是用户发来的消息，\
          用户看不到上面这段。需要用户知道的由你转告；不值得转告就整段只回 NO_REPLY，什么都不会\
-         发给用户；不用再盯了就调 monitor_stop。）",
+         发给用户；不用再盯了就运行 komo monitor stop {id}。）",
         body(lines, omitted)
     )
 }
@@ -694,9 +724,12 @@ fn elapsed_secs(pid: u32) -> Option<u64> {
     parse_etime(&String::from_utf8_lossy(&output.stdout))
 }
 
-/// 把 stdout 切成行送进泵；stderr 只计数（结束消息从 `ChildOutcome` 取它的末尾）。
+type FloodStop = (Arc<Mutex<Option<Ending>>>, CancelToken);
+
+/// stdout 在写入处直接合批，交回慢时也只保留首尾行。stderr 只计数（结束消息从 `ChildOutcome` 取它的末尾）。
 struct LineSink {
-    tx: mpsc::UnboundedSender<String>,
+    pending: Arc<Mutex<Batch>>,
+    flood: Option<FloodStop>,
     partial: Vec<u8>,
     written: u64,
     attempt: AttemptRef,
@@ -706,9 +739,10 @@ struct LineSink {
 const MAX_PARTIAL_BYTES: usize = 64 * 1024;
 
 impl LineSink {
-    fn new(tx: mpsc::UnboundedSender<String>, attempt: AttemptRef) -> Self {
+    fn new(pending: Arc<Mutex<Batch>>, attempt: AttemptRef, flood: Option<FloodStop>) -> Self {
         Self {
-            tx,
+            pending,
+            flood,
             partial: Vec::new(),
             written: 0,
             attempt,
@@ -727,8 +761,13 @@ impl LineSink {
         } else {
             line.to_string()
         };
-        // 泵已经不收了（它在收尾）：丢掉就是了。
-        let _ = self.tx.send(line);
+        let mut batch = self.pending.lock().expect("监听输出");
+        batch.push(line, Instant::now());
+        if batch.total == FLOOD_LINES
+            && let Some((ending, cancel)) = &self.flood
+        {
+            end_with(ending, cancel, Ending::Flood);
+        }
     }
 
     fn flush(&mut self) {
@@ -790,8 +829,8 @@ mod tests {
 
     #[tokio::test]
     async fn the_sink_splits_stdout_into_lines_across_chunks_and_drops_blank_ones() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let mut sink = LineSink::new(tx, attempt());
+        let pending = Arc::new(Mutex::new(Batch::default()));
+        let mut sink = LineSink::new(Arc::clone(&pending), attempt(), None);
         sink.write_stdout(b"job build: succ").await.unwrap();
         sink.write_stdout(b"ess\r\n\n  \njob test: fa")
             .await
@@ -799,13 +838,30 @@ mod tests {
         sink.write_stderr(b"noise\n").await.unwrap();
         sink.write_stdout(b"iled").await.unwrap();
         sink.flush();
-        drop(sink);
-
-        let mut lines = Vec::new();
-        while let Some(line) = rx.recv().await {
-            lines.push(line);
-        }
+        let lines = pending.lock().unwrap().lines();
         assert_eq!(lines, ["job build: success", "job test: failed"]);
+    }
+
+    #[tokio::test]
+    async fn a_burst_is_bounded_even_before_the_pump_reads_it() {
+        for on_exit in [true, false] {
+            let pending = Arc::new(Mutex::new(Batch::default()));
+            let ending = Arc::new(Mutex::new(None));
+            let cancel = CancelToken::new();
+            let flood = (!on_exit).then(|| (Arc::clone(&ending), cancel.clone()));
+            let mut sink = LineSink::new(Arc::clone(&pending), attempt(), flood);
+            sink.write_stdout(&b"progress\n".repeat(FLOOD_LINES))
+                .await
+                .unwrap();
+            sink.write_stdout(b"final").await.unwrap();
+            sink.flush();
+            let batch = pending.lock().unwrap();
+            assert_eq!(batch.lines().len(), MAX_EVENT_LINES);
+            assert_eq!(batch.lines().last().unwrap(), "final");
+            assert_eq!(batch.omitted(), FLOOD_LINES + 1 - MAX_EVENT_LINES);
+            assert_eq!(cancel.is_cancelled(), !on_exit);
+            assert_eq!(*ending.lock().unwrap(), (!on_exit).then_some(Ending::Flood));
+        }
     }
 
     #[test]
@@ -825,6 +881,7 @@ mod tests {
 
         let text = event_text(12, "流水线", &lines, batch.omitted());
         assert!(text.starts_with("[监听 #1lxxbx「流水线」]"), "{text}");
+        assert!(text.contains("komo monitor stop 1lxxbx"), "{text}");
         assert!(text.contains("l9\n…（中间省略 60 行）…\nl70"), "{text}");
     }
 
@@ -844,9 +901,9 @@ mod tests {
             cancelled: true,
             ..ChildOutcome::default()
         };
-        let (end, _) = settle(Some(Ending::Flood), Ok(Ok(cancelled.clone())), 30);
+        let (end, _) = settle(Some(Ending::Flood), Ok(Ok(cancelled.clone())), Some(30));
         assert_eq!(end, Ending::Flood);
-        let (end, _) = settle(None, Ok(Ok(cancelled)), 30);
+        let (end, _) = settle(None, Ok(Ok(cancelled)), Some(30));
         assert_eq!(end, Ending::Stopped);
 
         let timed_out = ChildOutcome {
@@ -854,8 +911,9 @@ mod tests {
             stderr_excerpt: (1..=30).map(|i| format!("e{i}\n")).collect(),
             ..ChildOutcome::default()
         };
-        let (end, stderr) = settle(None, Ok(Ok(timed_out)), 45);
-        assert_eq!(end, Ending::TimedOut(45));
+        let (end, outcome) = settle(None, Ok(Ok(timed_out)), Some(45));
+        let stderr = last_lines(&outcome.stderr_excerpt, STDERR_TAIL_LINES);
+        assert_eq!(end, Ending::TimedOut(Some(45)));
         assert!(
             stderr.starts_with("e11\n") && stderr.ends_with("e30"),
             "{stderr}"
@@ -896,7 +954,7 @@ mod tests {
     fn every_ending_has_a_registry_reason() {
         for (end, reason) in [
             (Ending::Exited(Some(0)), "exit"),
-            (Ending::TimedOut(5), "timeout"),
+            (Ending::TimedOut(Some(5)), "timeout"),
             (Ending::Flood, "flood"),
             (Ending::TooManyEvents, "limit"),
             (Ending::Failed("x".into()), "failed"),

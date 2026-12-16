@@ -49,6 +49,7 @@ fn spawn_request(prompt: &str, title: &str) -> task::Request {
         fork: false,
         item: None,
         workdir: None,
+        keep_secs: None,
     }
 }
 
@@ -67,7 +68,11 @@ fn monitor_request(title: &str, resumable: bool, minutes: u64, on_exit: bool) ->
         cwd: ".".into(),
         timeout_minutes: minutes,
         resume_after_restart: resumable,
-        on_exit,
+        delivery: if on_exit {
+            monitor::MonitorDelivery::Exit
+        } else {
+            monitor::MonitorDelivery::Events
+        },
     }
 }
 
@@ -416,6 +421,7 @@ async fn an_answer_under_a_contract_is_reported_without_a_status_line() {
             }}))
             .expect("契约"),
         ),
+        item: Some("i-3".into()),
         ..spawn_request("CHILD check", "查")
     };
     let (child, text) = dispatch_and_collect(&world, request).await;
@@ -429,6 +435,14 @@ async fn an_answer_under_a_contract_is_reported_without_a_status_line() {
     );
     assert!(text.contains("（结果契约复验：符合"), "{text}");
     assert_eq!(continues(&world, child).await, 0);
+    assert!(
+        world.entries_of(TASK_RESULT_ENTRY).await[0]
+            .data
+            .as_ref()
+            .unwrap()
+            .get("batchItem")
+            .is_none()
+    );
     // 契约任务不看状态行，`lastRun` 记成 done（与标题"已完成"一致）。
     assert_eq!(
         last_run_of(&world, child).await,
@@ -840,6 +854,60 @@ async fn a_result_for_a_busy_parent_waits_in_the_inbox_for_the_boundary() {
     engine.close().await.unwrap();
 }
 
+#[tokio::test(start_paused = true)]
+async fn queued_successes_for_one_item_share_a_parent_answer_without_losing_results() {
+    let world = World::new();
+    world.script.calls(&slow_call());
+    world.script.reply("combined");
+    world.script.reply("other item");
+    world.script.reply("blocked");
+    world.script.reply("separate");
+    let (engine, who, gate) = parent_in_a_run(&world).await;
+    let long = finished(&format!("{}tail detail", "a".repeat(600)));
+    for (index, (item, result)) in [
+        ("i-1", long),
+        ("i-1", finished("second detail")),
+        ("i-2", finished("other detail")),
+        ("i-2", TASK_STATUS_BLOCKED.to_owned()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let prompt = format!("CHILD {index}");
+        world.script.reply_for(&prompt, &result);
+        let mut request = spawn_request(&prompt, &prompt);
+        request.item = Some(item.into());
+        spawn(&world, &engine, &who, request, &index.to_string()).await;
+        world
+            .until(|| async { world.inbox().await.items.len() == index + 1 })
+            .await;
+    }
+    let queued = world.inbox().await.items;
+    let mut external = queued[0].clone();
+    let InboxItem::Steer { internal, .. } = &mut external else {
+        panic!()
+    };
+    *internal = false;
+    assert!(super::super::orchestration::report::batch_item(&external).is_none());
+    gate.notify_one();
+    let mut answers = Vec::new();
+    for item in queued {
+        let delivered = world.harness.wait(&engine, item.id()).await.unwrap();
+        let InputState::Done { answer, .. } = input_state(&delivered) else {
+            panic!("{delivered:?}");
+        };
+        answers.push(answer);
+    }
+    assert_eq!(answers[0], answers[1]);
+    assert_ne!(answers[1], answers[2]);
+    assert_ne!(answers[2], answers[3]);
+    let results = world.entries_of(TASK_RESULT_ENTRY).await;
+    assert_eq!(results.len(), 4);
+    assert!(text_of(&results[0].model.as_ref().unwrap()[0]).contains("tail detail"));
+    assert!(text_of(&results[1].model.as_ref().unwrap()[0]).contains("second detail"));
+    engine.close().await.unwrap();
+}
+
 /// 设计 §5 / spec §6：重启不会让同一次收尾交两次。子 run 在飞时重启 → 重启后跑完交一次；交回
 /// 之后再重启 → 还是一条；同一个请求键再受理拿回原来那条。
 #[tokio::test(start_paused = true)]
@@ -962,7 +1030,10 @@ async fn aborting_the_child_reports_that_it_did_not_finish() {
         &world,
         &engine,
         &who,
-        spawn_request("CHILD stuck", "卡住"),
+        task::Request {
+            item: Some("i-3".into()),
+            ..spawn_request("CHILD stuck", "卡住")
+        },
         "a",
     )
     .await;
@@ -989,6 +1060,14 @@ async fn aborting_the_child_reports_that_it_did_not_finish() {
     );
     assert!(text.contains("]\n\n已取消"), "{text}");
     assert!(world.live_of(child).await.run.is_none());
+    assert!(
+        world.entries_of(TASK_RESULT_ENTRY).await[0]
+            .data
+            .as_ref()
+            .unwrap()
+            .get("batchItem")
+            .is_none()
+    );
     // 没完成的收尾没有状态，轮数照记。
     assert_eq!(
         last_run_of(&world, child).await,
@@ -1127,7 +1206,7 @@ async fn a_monitor_is_registered_started_and_readable_after_a_restart() {
     engine.close().await.unwrap();
 }
 
-/// `--on-exit`：登记里记着 `on_exit`（gateway 的运行器据此不交回中途的输出），回执说明只在退出时唤醒一次。
+/// `--on-exit`：登记里记着 `Exit`（gateway 的运行器据此不交回中途的输出），回执说明只在退出时唤醒一次。
 #[tokio::test(start_paused = true)]
 async fn an_on_exit_monitor_is_registered_as_such_and_the_receipt_says_it_wakes_once() {
     let world = World::new();
@@ -1147,7 +1226,7 @@ async fn an_on_exit_monitor_is_registered_as_such_and_the_receipt_says_it_wakes_
 
     let records = monitors(&world).await;
     assert_eq!(records.len(), 1);
-    assert!(records[0].on_exit);
+    assert_eq!(records[0].delivery, monitor::MonitorDelivery::Exit);
     assert!(reply.text.contains("进程退出时会"), "{}", reply.text);
     assert!(reply.text.contains("唤醒你一次"), "{}", reply.text);
     assert!(!reply.text.contains("事件会以"), "{}", reply.text);
@@ -1244,6 +1323,71 @@ async fn a_finished_monitor_hands_back_exactly_one_end_message() {
     engine.close().await.unwrap();
 }
 
+#[tokio::test(start_paused = true)]
+async fn monitor_delivery_filters_wakes_but_always_records_the_outcome() {
+    use monitor::{
+        MonitorDelivery::{Failure, Silent},
+        MonitorEnd,
+    };
+    let world = World::new();
+    world.script.calls(&slow_call());
+    world.script.reply("done");
+    let (engine, who, gate) = parent_in_a_run(&world).await;
+    for (key, delivery, end, wakes) in [
+        ("ok", Failure, MonitorEnd::Exit(Some(0)), false),
+        ("error", Failure, MonitorEnd::Exit(Some(1)), true),
+        ("signal", Failure, MonitorEnd::Exit(None), true),
+        ("timeout", Failure, "timeout".into(), true),
+        ("quiet", Silent, MonitorEnd::Exit(Some(1)), false),
+        ("restart", Silent, "interrupted".into(), false),
+    ] {
+        let mut request = monitor_request(key, false, 30, false);
+        request.delivery = delivery;
+        let reply = start_monitor(&world, &engine, &who, request, key).await;
+        let id = reply.result["id"].as_u64().unwrap();
+        assert!(
+            world
+                .harness
+                .finish_monitor(&engine, id, end, Some(key), key.into())
+                .await
+                .unwrap()
+        );
+        let records = monitors(&world).await;
+        let record = records.iter().find(|record| record.id == id).unwrap();
+        assert!(
+            matches!(&record.state, MonitorState::Ended { detail: Some(detail), .. } if detail == key)
+        );
+        // 结束消息、退出码、交回没有都记在登记里（不交回的也记），界面的监听详情看它。
+        let MonitorState::Ended {
+            code,
+            output,
+            delivered,
+            ..
+        } = &record.state
+        else {
+            unreachable!()
+        };
+        assert_eq!(output.as_deref(), Some(key), "{key}");
+        assert_eq!(*delivered, Some(wakes), "{key}");
+        let want_code = match key {
+            "ok" => Some(0),
+            "error" | "quiet" => Some(1),
+            _ => None,
+        };
+        assert_eq!(*code, want_code, "{key}");
+        assert_eq!(
+            submissions_with(&world, CONV, &format!("monitor-end:{id}"))
+                .await
+                .len(),
+            usize::from(wakes),
+            "{key}"
+        );
+    }
+    gate.notify_one();
+    world.harness.wait(&engine, who.run).await.unwrap();
+    engine.close().await.unwrap();
+}
+
 /// gateway 接手的、不是 `monitor start` 挂的进程（`bash` 转后台，`docs/monitor.md` §8）：`register_monitor`
 /// 登记之后，结束消息与登记同一次提交，重启对账把没结束的判为中断。
 #[tokio::test(start_paused = true)]
@@ -1257,10 +1401,11 @@ async fn a_registered_foreign_process_is_finishable_and_reconciled() {
         command: "sleep 600".into(),
         cwd: ".".into(),
         timeout_minutes: 0,
-        resume_after_restart: false,
-        on_exit: false,
+        resume_after_restart: true,
+        detached: true,
+        delivery: monitor::MonitorDelivery::Exit,
         started_at: 0,
-        deadline: 0,
+        deadline: i64::MAX,
         state: MonitorState::Running,
     };
     for (id, title) in [(9001, "转后台甲"), (9002, "转后台乙")] {
@@ -1726,4 +1871,70 @@ async fn the_monitor_registry_survives_reopening_a_turso_database() {
         1
     );
     engine.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn working_memory_is_fork_only_and_handoff_does_not_overwrite_the_parent() {
+    use super::super::working;
+    for fork in [false, true] {
+        let world = World::new();
+        let child_gate = Arc::new(Notify::new());
+        world.script.calls(&slow_call());
+        world.script.reply("dispatched");
+        world.script.reply("relayed");
+        world
+            .script
+            .push_for("CHILD", gated(&child_gate, &finished("ok")));
+        let (engine, who, gate) = parent_in_a_run(&world).await;
+        let save = |id, goal: &'static str| {
+            engine.commit(move |tx| {
+                Box::pin(async move {
+                    working::save(
+                        tx,
+                        id,
+                        Some(serde_json::from_value(json!({"goal":goal})).unwrap()),
+                    )
+                    .await
+                })
+            })
+        };
+        save(CONV, "parent-goal").await.unwrap();
+        spawn(
+            &world,
+            &engine,
+            &who,
+            task::Request {
+                fork,
+                ..spawn_request("CHILD", "child")
+            },
+            "a",
+        )
+        .await;
+        let child = world.child().await;
+        let storage = world.storage_handle();
+        let state = storage
+            .find_document(&working::address(child))
+            .await
+            .unwrap();
+        assert_eq!(state.is_some(), fork);
+        save(child, "worker-goal").await.unwrap();
+        gate.notify_one();
+        world.harness.wait(&engine, who.run).await.unwrap();
+        child_gate.notify_one();
+        world
+            .until(|| async {
+                world.entries_of(TASK_RESULT_ENTRY).await.len() == 1
+                    && world.live().await.run.is_none()
+            })
+            .await;
+        let result = world.entries_of(TASK_RESULT_ENTRY).await.pop().unwrap();
+        assert!(text_of(&result.model.unwrap()[0]).contains("worker-goal"));
+        let parent = storage
+            .find_document(&working::address(CONV))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(parent.value["memory"]["goal"], "parent-goal");
+        engine.close().await.unwrap();
+    }
 }

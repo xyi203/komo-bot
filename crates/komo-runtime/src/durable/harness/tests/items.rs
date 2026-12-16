@@ -1,4 +1,4 @@
-//! Item 的评论日志、向主人提问与答复、worker 与 Item 的绑定（`docs/lean.md` §7.2、§7.3、§7.5、§7.6）。
+//! Item 的评论日志、向用户提问与答复、worker 与 Item 的绑定（`docs/lean.md` §7.2、§7.3、§7.5、§7.6）。
 //!
 //! 父的 Run 靠一个卡住的写工具 `slow` 保持在跑，测试在它卡着的时候以那条 Run 的身份调命令（同 `commands.rs`）。
 
@@ -12,7 +12,7 @@ use tokio::sync::Notify;
 
 use super::super::orchestration::item::{self, Ask};
 use super::super::orchestration::{Reply, TASK_RESULT_ENTRY, task};
-use super::super::{CliCaller, ITEM_ANSWER_ENTRY, handle_of};
+use super::super::{CliCaller, ITEM_ANSWER_ENTRY, InboxItem, handle_of};
 use super::support::*;
 
 fn spawn_request(prompt: &str, title: &str, item: Option<&str>) -> task::Request {
@@ -26,6 +26,7 @@ fn spawn_request(prompt: &str, title: &str, item: Option<&str>) -> task::Request
         fork: false,
         item: item.map(str::to_owned),
         workdir: None,
+        keep_secs: None,
     }
 }
 
@@ -180,6 +181,49 @@ async fn asking_from_a_run_that_is_not_current_is_refused() {
     engine.close().await.unwrap();
 }
 
+#[tokio::test(start_paused = true)]
+async fn an_answer_during_a_busy_run_starts_its_own_run() {
+    let world = World::new();
+    let (engine, who, gate, _) = parent_in_a_run(&world).await;
+    let asked = world
+        .harness
+        .item_ask(
+            &engine,
+            &who,
+            "i-3",
+            ask("要现在回滚吗？", None),
+            "ask:1".into(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    world
+        .harness
+        .item_answer(
+            &engine,
+            "i-3",
+            "发布观察".into(),
+            &asked.id,
+            "先观察".into(),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        world.inbox().await.items.as_slice(),
+        [InboxItem::FollowUp { internal: true, entry: Some(entry), .. }] if entry.kind == ITEM_ANSWER_ENTRY
+    ));
+    assert!(world.entries_of(ITEM_ANSWER_ENTRY).await.is_empty());
+    world.script.reply("收到");
+    gate.notify_one();
+    world
+        .until(|| async { world.live().await.run.is_none() })
+        .await;
+    assert_eq!(world.entries_of(ITEM_ANSWER_ENTRY).await.len(), 1);
+    engine.close().await.unwrap();
+}
+
 /// 答复写评论、把问题从清单里划掉，并唤醒提问的会话：唤醒的输入是 `item.answer`，那一轮按有人值守处理，
 /// 被点名的对外工具直接放行；再答一次不再唤醒。
 #[tokio::test(start_paused = true)]
@@ -231,7 +275,7 @@ async fn an_answer_wakes_the_asking_session_and_that_run_may_call_the_outward_to
     assert!(
         messages.iter().any(|message| {
             message.is_user()
-                && text_of(message).contains("[唤醒 · 主人答复 i-3「owl 发布观察」 #q1]")
+                && text_of(message).contains("[唤醒 · 用户答复 i-3「owl 发布观察」 #q1]")
                 && text_of(message).contains("答：B. 先观察 30 分钟（推荐项）")
         }),
         "{:?}",

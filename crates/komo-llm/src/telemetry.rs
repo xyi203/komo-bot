@@ -23,6 +23,8 @@ pub mod role {
     pub const COMPACTION: &str = "compaction";
     pub const TITLE: &str = "title";
     pub const TIDY_UP: &str = "tidy_up";
+    /// 空对话的开场白（按 `SOUL.md` 生成，`docs/redesign-product.md` §4.2）。
+    pub const GREETING: &str = "greeting";
 }
 
 /// 指标事件的 target。init 侧按它放行 DEBUG。
@@ -172,21 +174,6 @@ pub fn finish_chat(
             }
         }
     }
-}
-
-/// 模型请求失败后让出名额去等退避：重试计数（原因 = [`RetryCause`] 的词）。
-///
-/// [`RetryCause`]: komo_kernel::types::status::RetryCause
-pub fn count_retry(model: &str, cause: &'static str) {
-    tracing::event!(
-        target: "komo::metrics",
-        tracing::Level::DEBUG,
-        {
-        monotonic_counter.komo.llm.retries = 1u64,
-        gen_ai.request.model = model,
-        komo.retry.cause = cause,
-        }
-    );
 }
 
 /// 跑一回合（一次 provider 往返）并留下 `chat` span 与指标。成功失败都记。

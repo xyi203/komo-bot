@@ -4,6 +4,7 @@
 //! `komo gateway` 走 komo-gateway。**没有第二份业务逻辑**——每条命令要么打一个 HTTP
 //! 接口，要么读一次配置文件。
 
+mod bot_mail;
 mod commands;
 mod connect;
 mod items;
@@ -96,6 +97,11 @@ enum Command {
     Monitor {
         #[command(subcommand)]
         action: MonitorCommand,
+    },
+    /// 和别的 bot 来往：send 发 question / handoff / status，reply 答复，inbox 看往来，list 看有哪些 bot（docs/redesign-bots.md §3）。
+    Bot {
+        #[command(subcommand)]
+        action: bot_mail::BotCommand,
     },
     /// worker：模型派出去做事的后台会话——派、追问、看进度、停（docs/lean.md §2.2）。
     #[command(alias = "task")]
@@ -227,32 +233,10 @@ enum MonitorCommand {
         /// 短号（`komo monitor list` 里的 `#xxxxxx`，`#` 可省）。
         handle: String,
     },
-    /// 挂一个脚本盯着某件事：它往 stdout 每打一行就唤醒你一次（`--on-exit`：只在进程退出时唤醒一次）。
+    /// 挂一个脚本。普通脚本按 stdout 合批唤醒，直接执行的 Cargo 构建、测试和前端 build 默认只在退出时唤醒。
     ///
     /// 脚本写在 `--` 后面。只打印要处理的行，先过滤；管道每段逐行刷新（grep --line-buffered）。
-    Start {
-        /// 给人看的标题，建议不超过 30 字。
-        #[arg(long)]
-        title: String,
-        /// 最长跑多久：30m、2h（省略 = 30 分钟）。
-        #[arg(long)]
-        timeout: Option<String>,
-        /// 脚本只读、重跑无副作用：Gateway 重启后按原句柄自动重挂。
-        #[arg(long)]
-        resume_after_restart: bool,
-        /// 只在进程退出时唤醒一次，带退出码和输出末尾。
-        #[arg(long)]
-        on_exit: bool,
-        /// 把这个监听挂到哪个 Item 上（记进它的触发器，之后 `komo item wait --wake monitor:#…` 用它）。
-        #[arg(long)]
-        item: Option<String>,
-        /// 同一条命令再挂一个新的（默认重发同一条命令得到的是同一个监听）。
-        #[arg(long)]
-        again: bool,
-        /// 脚本。
-        #[arg(last = true, required = true)]
-        script: Vec<String>,
-    },
+    Start(orchestrate::MonitorStart),
 }
 
 #[derive(Subcommand)]
@@ -347,7 +331,7 @@ enum MemoryCommand {
         /// 那一行；省略就读 stdin。
         #[arg(allow_hyphen_values = true)]
         text: Option<String>,
-        /// 关于主人本人的（称呼、家人、所在地、通用偏好）：记进所有 bot 共用的共享记忆。
+        /// 关于用户本人的（称呼、家人、所在地、通用偏好）：记进所有 bot 共用的共享记忆。
         #[arg(long)]
         shared: bool,
         /// 到这天为止（YYYY-MM-DD）：过了自动移进 archive。
@@ -433,7 +417,7 @@ enum MemoryCommand {
 
 #[derive(Subcommand)]
 enum SoulCommand {
-    /// 整份换掉 SOUL.md（bot 的身份与做事方式）。只在主人要求时改。
+    /// 整份换掉 SOUL.md（bot 的身份与做事方式）。持久的做事方式变了才改，改完告诉用户。
     /// 正文从参数或 stdin 来；从下一个会话起生效。
     Edit {
         /// 新的全文；省略就读 stdin。
@@ -654,8 +638,12 @@ async fn dispatch(cli: Cli, home: &Path) -> Result<Option<String>, String> {
 fn runs_in_a_run(command: &Command) -> bool {
     match command {
         Command::Worker { action } => orchestrate::needs_run(action),
-        Command::Monitor { action } => matches!(action, MonitorCommand::Start { .. }),
+        Command::Monitor { action } => matches!(action, MonitorCommand::Start(_)),
+        Command::Item {
+            action: items::GoalCommand::Wait { script, .. },
+        } => !script.is_empty(),
         Command::Context { .. } => true,
+        Command::Bot { action } => bot_mail::needs_run(action),
         Command::Suggest { action } => matches!(action, orchestrate::SuggestCommand::Add { .. }),
         _ => false,
     }
@@ -742,31 +730,10 @@ async fn operator(command: Command, client: &komo_client::KomoClient) -> Result<
         Command::Monitor { action } => match action {
             MonitorCommand::List { all } => commands::monitor_list(client, all).await,
             MonitorCommand::Stop { handle } => commands::monitor_stop(client, &handle).await,
-            MonitorCommand::Start {
-                title,
-                timeout,
-                resume_after_restart,
-                on_exit,
-                item,
-                again,
-                script,
-            } => {
-                orchestrate::monitor_start(
-                    client,
-                    orchestrate::MonitorStart {
-                        title,
-                        timeout,
-                        resume_after_restart,
-                        on_exit,
-                        item,
-                        again,
-                        script,
-                    },
-                )
-                .await
-            }
+            MonitorCommand::Start(args) => orchestrate::monitor_start(client, args).await,
         },
         Command::Worker { action } => orchestrate::worker(client, action).await,
+        Command::Bot { action } => bot_mail::bot(client, action).await,
         Command::Context { action } => orchestrate::context(client, action).await,
         Command::Automation { action } => orchestrate::automation(client, action).await,
         Command::LookAround { action } => orchestrate::look_around(client, action).await,
@@ -1537,7 +1504,17 @@ mod tests {
             &["worker", "status", "k3x9qa"],
             &["worker", "list", "--all"],
             &["worker", "stop", "k3x9qa"],
+            &["worker", "archive", "k3x9qa"],
+            &["worker", "archive", "#k3x9qa", "--stop"],
+            &["worker", "unarchive", "k3x9qa"],
+            &["worker", "delete", "k3x9qa"],
             &["task", "stop", "k3x9qa"],
+            &[
+                "monitor", "start", "--title", "CI", "--stream", "--", "cargo", "test",
+            ],
+            &["context", "working"],
+            &["context", "working", "--write"],
+            &["context", "working", "--clear"],
             &["context", "show"],
             &["context", "show", "--from", "12"],
             &["context", "drop", "12-30"],
@@ -1573,9 +1550,21 @@ mod tests {
         }
         for args in [
             &["automation", "create"][..],
+            &[
+                "monitor",
+                "start",
+                "--title",
+                "CI",
+                "--on-exit",
+                "--stream",
+                "--",
+                "cargo",
+                "test",
+            ],
             &["automation", "create", "--after", "20m", "--every", "1h"],
             &["automation", "create", "--at", "x", "--cron", "* * * * *"],
             &["monitor", "start", "--title", "CI"],
+            &["context", "working", "--write", "--clear"],
             &["context", "drop"],
             &["context", "replace"],
         ] {
@@ -1598,6 +1587,25 @@ mod tests {
             servers(&["komo", "mcp", "reconnect", "devops-mcp-prod", "cloudflare"]),
             vec!["devops-mcp-prod", "cloudflare"]
         );
+    }
+
+    #[test]
+    fn monitor_delivery_flags_are_exclusive() {
+        for mode in ["--silent", "--on-failure"] {
+            let base = ["komo", "monitor", "start", "--title", "CI", mode];
+            assert!(Cli::try_parse_from(base.into_iter().chain(["--", "true"])).is_ok());
+            for other in [
+                "--stream",
+                "--on-exit",
+                "--silent",
+                "--on-failure",
+                "--item=i-3",
+            ] {
+                assert!(
+                    Cli::try_parse_from(base.into_iter().chain([other, "--", "true"])).is_err()
+                );
+            }
+        }
     }
 
     /// `komo item` 的工作模型命令（docs/lean.md §2.2、§7）：add 带完成标准，wait 带 `--for` 与 `--wake`，
@@ -1630,6 +1638,15 @@ mod tests {
                 "CI 跑完",
                 "--wake",
                 "monitor:#3f2a",
+            ],
+            &[
+                "item",
+                "wait",
+                "i-3",
+                "--for",
+                "CI 结束",
+                "--",
+                "./check-ci.sh",
             ],
             &["item", "done", "i-3", "--force"],
             &["item", "edit", "i-3", "--done-means", "新的标准"],
@@ -1670,6 +1687,9 @@ mod tests {
             &["item", "add", "--title", "发布观察"][..],
             &["item", "ask", "i-3", "--question", "回滚吗？"],
             &["item", "wait", "i-3"],
+            &[
+                "item", "wait", "i-3", "--for", "CI", "--wake", "k3x9qa", "--", "true",
+            ],
             &["item", "answer", "i-3", "q2"],
         ] {
             let argv = std::iter::once("komo").chain(args.iter().copied());

@@ -155,6 +155,8 @@ pub struct NewSession {
     /// 创建请求的幂等键。
     pub request_key: Option<String>,
     pub request_hash: Option<String>,
+    /// 后台运行的会话（`SessionRecord::hidden`）：不进列表与侧栏，带 `auto_delete` 到保留期逻辑删除。
+    pub hidden: bool,
     /// 根 conversation 上的 `komo.agent`：Agent、模型 / effort 覆盖、工作目录、`maxRounds`、来源。
     /// `sessions.agent` / `source` / `cwd` 取自它，免得两处漂移。
     pub doc: AgentDoc,
@@ -170,6 +172,7 @@ impl NewSession {
             parent_session: None,
             request_key: None,
             request_hash: None,
+            hidden: false,
             doc: AgentDoc::new(agent),
         }
     }
@@ -198,6 +201,12 @@ impl NewSession {
         self.request_key = Some(key.into());
         self
     }
+
+    /// 后台运行的会话：隐藏，到保留期自动逻辑删除（`docs/redesign-product.md` §5）。
+    pub fn hidden_run(mut self) -> Self {
+        self.hidden = true;
+        self
+    }
 }
 
 /// 在**调用方自己的提交**里建会话：sessions 行 + 根 conversation + 根上的 `komo.agent`。
@@ -224,6 +233,8 @@ pub async fn create_in(
     record.parent_session = spec.parent_session.clone();
     record.request_key = spec.request_key.clone();
     record.request_hash = spec.request_hash.clone();
+    record.hidden = spec.hidden;
+    record.auto_delete = spec.hidden;
     record.agent = Some(spec.doc.agent.clone());
     record.source = spec.doc.source.clone();
     record.cwd = spec.doc.workdir.clone();
@@ -609,6 +620,7 @@ impl DurableCore {
             task: (record.kind == SessionKind::Task)
                 .then(|| komo_kernel::types::handle::short_handle(record.root_conversation.get())),
             cost,
+            hidden: record.hidden,
         }
     }
 

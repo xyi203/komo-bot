@@ -42,10 +42,9 @@
 
 use std::time::Duration;
 
-use komo_kernel::durable::{
-    Content, ConversationId, DocumentAddress, DocumentScope, SessionLifecycle, Storage,
-};
+use komo_kernel::durable::{ConversationId, DocumentAddress, DocumentScope, Storage};
 use komo_kernel::types::handle::short_handle;
+pub use komo_kernel::types::monitor::MonitorDelivery;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -53,7 +52,7 @@ use super::{Env, Reply};
 use crate::durable::engine::Engine;
 use crate::durable::error::{DurableError, TaskError};
 use crate::durable::harness::generation::GenerationTask;
-use crate::durable::harness::inbox::{self, InputEntry, QueueModes, SubmissionDraft, WhenBusy};
+use crate::durable::harness::inbox::{self, QueueModes, SubmissionDraft};
 use crate::durable::tx::Tx;
 
 pub const MONITORS_KIND: &str = "komo.monitors";
@@ -95,7 +94,31 @@ pub enum MonitorState {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
         at: i64,
+        /// 脚本自己退出时的退出码（被信号终止、别的原因结束为空）；界面按它出各语言的状态。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<i32>,
+        /// 结束时组的那条消息（最后的输出、stderr 末尾），截到末尾 [`OUTPUT_CHARS`] 字；
+        /// 按 `delivery` 不交回的也记，界面的监听详情看它。旧登记没有。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+        /// 结束消息交回挂它的会话了没有（`delivery` 过滤、会话不在了都是 `false`）。旧登记没有。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delivered: Option<bool>,
     },
+}
+
+/// 登记里结束消息最多留多少字（留末尾）：64 条已结束的都在一份 document 里，不能太大。
+pub const OUTPUT_CHARS: usize = 2000;
+
+/// 留 `text` 的末尾 `max` 个字，截过的开头加 `…`。
+fn tail_chars(text: &str, max: usize) -> String {
+    let count = text.chars().count();
+    if count <= max {
+        return text.to_owned();
+    }
+    let mut kept: String = "…".into();
+    kept.extend(text.chars().skip(count - max));
+    kept
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,10 +135,8 @@ pub struct MonitorRecord {
     /// 模型声明脚本只读、重跑无副作用：重启后按原句柄重挂。
     #[serde(default)]
     pub resume_after_restart: bool,
-    /// 只在进程退出时唤醒一次（`monitor start --on-exit`）：中途的输出不交回，结束消息带退出码和
-    /// 输出末尾。
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub on_exit: bool,
+    pub detached: bool,
+    pub delivery: MonitorDelivery,
     /// 登记时刻与截止时刻（`Line` 时钟，毫秒）。
     pub started_at: i64,
     pub deadline: i64,
@@ -126,6 +147,10 @@ impl MonitorRecord {
     /// 短号（6 位字母数字，`komo_kernel::types::handle`）：回执、事件头、`monitor_stop` 都用它。
     pub fn handle(&self) -> String {
         short_handle(self.id)
+    }
+
+    pub fn is_detached(&self) -> bool {
+        self.detached
     }
 
     pub fn is_live(&self) -> bool {
@@ -179,7 +204,23 @@ impl Registry {
     }
 }
 
-fn parse(value: Value) -> Result<Registry, DurableError> {
+fn parse(mut value: Value) -> Result<Registry, DurableError> {
+    // v1 旧登记用零时限区分转后台的 bash，且只有 onExit。
+    if let Some(items) = value.get_mut("items").and_then(Value::as_array_mut) {
+        for item in items {
+            if let Some(fields) = item.as_object_mut() {
+                let detached = fields.get("timeoutMinutes").and_then(Value::as_u64) == Some(0);
+                fields.entry("detached").or_insert(Value::Bool(detached));
+                if !fields.contains_key("delivery") {
+                    let exit = detached || fields.get("onExit") == Some(&Value::Bool(true));
+                    fields.insert(
+                        "delivery".into(),
+                        json!(if exit { "exit" } else { "events" }),
+                    );
+                }
+            }
+        }
+    }
     serde_json::from_value(value)
         .map_err(|e| DurableError::rejected(format!("komo.monitors is malformed: {e}")))
 }
@@ -243,16 +284,32 @@ where
 /// 一条监听事件的输入：steer，请求键 `monitor:{id}:{suffix}`（`suffix` 是 gateway 自己的"代 + 序号"，
 /// 重挂后用新的一代，免得撞上重启前交过的键被吞掉）。
 pub fn event_draft(id: u64, title: &str, suffix: &str, text: impl Into<String>) -> SubmissionDraft {
-    SubmissionDraft::Input {
-        content: Content::Text(text.into()),
-        entry: Some(InputEntry::new(
-            MONITOR_EVENT_ENTRY,
-            Some(json!({ "monitor": { "id": id, "handle": short_handle(id), "title": title } })),
-        )),
-        when_busy: WhenBusy::Steer,
-        request_id: Some(format!("monitor:{id}:{suffix}")),
-        // 内部输入：父被取消时不撤（见 `inbox` 模块文档）。
-        internal: true,
+    super::wake_input(
+        MONITOR_EVENT_ENTRY,
+        json!({ "monitor": { "id": id, "handle": short_handle(id), "title": title } }),
+        text,
+        format!("monitor:{id}:{suffix}"),
+    )
+}
+
+pub enum MonitorEnd {
+    Exit(Option<i32>),
+    Other(String),
+}
+
+impl From<&str> for MonitorEnd {
+    fn from(reason: &str) -> Self {
+        Self::Other(reason.to_owned())
+    }
+}
+
+impl MonitorEnd {
+    fn wakes(&self, delivery: MonitorDelivery) -> bool {
+        match delivery {
+            MonitorDelivery::Events | MonitorDelivery::Exit => true,
+            MonitorDelivery::Failure => !matches!(self, Self::Exit(Some(0))),
+            MonitorDelivery::Silent => false,
+        }
     }
 }
 
@@ -264,7 +321,7 @@ pub(crate) async fn finish_in_tx(
     generation: &GenerationTask,
     modes: QueueModes,
     id: u64,
-    reason: &str,
+    end: MonitorEnd,
     detail: Option<&str>,
     message: String,
 ) -> Result<bool, DurableError> {
@@ -277,39 +334,27 @@ pub(crate) async fn finish_in_tx(
     }
     let (conversation, title) = (record.conversation, record.title.clone());
     // 表读（会话在不在、请求键、head）先于这次提交的第一次表写；登记是 document，不算表写。
-    // 所在的 Session 已经在删（`closing` 之后）也只登记：结束消息会在要删的会话里再起一条 run
-    // （删会话时由 gateway 停掉它名下的监听，S2）。
-    let present = match tx.conversation(conversation).await? {
-        None => false,
-        Some(record) => match record.session.as_deref() {
-            None => true,
-            Some(session) => tx
-                .session(session)
-                .await?
-                .is_none_or(|row| row.lifecycle == SessionLifecycle::Active),
-        },
+    let present = end.wakes(record.delivery) && super::can_wake(tx, conversation).await?;
+    let (reason, code) = match &end {
+        MonitorEnd::Exit(code) => ("exit", *code),
+        MonitorEnd::Other(reason) => (reason.as_str(), None),
     };
-    // 挂它的任务已被停下：只登记，不交回结束消息（`docs/tasks.md` §4.14 F4）。
-    let present = present && !super::is_stopped(tx, conversation).await?;
     record.state = MonitorState::Ended {
         reason: reason.to_owned(),
         detail: detail.map(str::to_owned),
         at: tx.now(),
+        code,
+        output: Some(tail_chars(&message, OUTPUT_CHARS)),
+        delivered: Some(present),
     };
     store(tx, &registry).await?;
     if present {
-        let draft = SubmissionDraft::Input {
-            content: Content::Text(message),
-            entry: Some(InputEntry::new(
-                MONITOR_END_ENTRY,
-                Some(json!({
-                    "monitor": { "id": id, "handle": short_handle(id), "title": title, "reason": reason }
-                })),
-            )),
-            when_busy: WhenBusy::Steer,
-            request_id: Some(format!("monitor-end:{id}")),
-            internal: true,
-        };
+        let draft = super::wake_input(
+            MONITOR_END_ENTRY,
+            json!({ "monitor": { "id": id, "handle": short_handle(id), "title": title, "reason": reason } }),
+            message,
+            format!("monitor-end:{id}"),
+        );
         inbox::admit(tx, generation, conversation, &draft, modes).await?;
     }
     Ok(true)
@@ -350,7 +395,7 @@ pub struct Request {
     pub cwd: std::path::PathBuf,
     pub timeout_minutes: u64,
     pub resume_after_restart: bool,
-    pub on_exit: bool,
+    pub delivery: MonitorDelivery,
 }
 
 /// 登记（`starting`）。`id` 是这次登记的身份：工具路径是工具任务的 ID，命令行路径是新取的编号。
@@ -370,7 +415,8 @@ pub(super) async fn register(
         cwd: request.cwd,
         timeout_minutes: request.timeout_minutes,
         resume_after_restart: request.resume_after_restart,
-        on_exit: request.on_exit,
+        detached: false,
+        delivery: request.delivery,
         started_at: now,
         deadline: now + request.timeout_minutes as i64 * 60_000,
         state: MonitorState::Starting,
@@ -381,13 +427,18 @@ pub(super) async fn register(
 }
 
 fn started_reply(record: &MonitorRecord, note: &str) -> Reply {
-    let delivery = if record.on_exit {
-        format!(
-            "进程退出时会以 [监听 #{}「…」已结束] 开头的消息唤醒你一次（中途的输出不交回）。",
-            record.handle()
-        )
-    } else {
-        format!("事件会以 [监听 #{}…] 开头的消息交回。", record.handle())
+    let delivery = match record.delivery {
+        MonitorDelivery::Exit => {
+            format!(
+                "进程退出时会以 [监听 #{}「…」已结束] 开头的消息唤醒你一次（中途的输出不交回）。",
+                record.handle()
+            )
+        }
+        MonitorDelivery::Failure => "仅在失败或中断时唤醒你。".to_owned(),
+        MonitorDelivery::Silent => "只记录结束状态，不唤醒你。".to_owned(),
+        MonitorDelivery::Events => {
+            format!("事件会以 [监听 #{}…] 开头的消息交回。", record.handle())
+        }
     };
     Reply::ok(
         format!(
@@ -462,6 +513,9 @@ async fn end_record(
                 reason: reason.to_owned(),
                 detail: Some(detail),
                 at: now,
+                code: None,
+                output: None,
+                delivered: None,
             };
         }
     })
@@ -498,4 +552,38 @@ pub(super) async fn replayed(engine: &Engine, known: Reply) -> Result<Reply, Dur
         )),
         _ => known,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_monitors_keep_their_source_and_delivery_when_rewritten() {
+        let legacy = |minutes, exit| {
+            json!({
+                "id": 1, "conversation": 2, "title": "test", "command": "true", "cwd": ".",
+                "timeoutMinutes": minutes, "onExit": exit, "startedAt": 0, "deadline": 0,
+                "state": { "status": "running" }
+            })
+        };
+        let registry =
+            parse(json!({"items": [legacy(0, false), legacy(10, true), legacy(5, false)]}))
+                .unwrap();
+        let [bash, exit, events] = registry.items.as_slice() else {
+            panic!()
+        };
+        assert!(bash.is_detached());
+        assert_eq!(bash.delivery, MonitorDelivery::Exit);
+        assert!(!exit.is_detached());
+        assert_eq!(exit.delivery, MonitorDelivery::Exit);
+        assert_eq!(events.delivery, MonitorDelivery::Events);
+        assert_eq!(parse(json!(registry)).unwrap(), registry);
+    }
+
+    #[test]
+    fn the_end_message_keeps_its_tail() {
+        assert_eq!(tail_chars("abc", 3), "abc");
+        assert_eq!(tail_chars("已结束abc", 3), "…abc");
+    }
 }

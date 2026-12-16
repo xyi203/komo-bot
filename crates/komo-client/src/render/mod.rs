@@ -21,7 +21,8 @@ use komo_kernel::types::status::{RetryCause, RunState, SessionState, ToolCallSta
 
 mod item;
 pub use item::{
-    item_changed, item_line, item_list, item_show, note_reply, task_stopped, worker_list,
+    Dispatcher, dispatchers_in, is_worker, item_changed, item_line, item_list, item_show,
+    not_a_worker, not_a_worker_for, note_reply, task_stopped, worker_list,
 };
 
 /// 状态那一格：`Waiting` 时把**理由**接上（§8.4）。
@@ -126,11 +127,16 @@ pub fn monitor_list(response: &MonitorListResponse, now: Timestamp) -> String {
             ("starting", _) => "启动中".into(),
             _ => "运行中".into(),
         };
-        let mut line = format!(
-            "#{} {state} · 已跑 {}",
-            monitor.handle,
-            komo_kernel::types::task::duration_words(now - monitor.started_at)
-        );
+        let mut line = format!("#{} {state}", monitor.handle);
+        if let Some(end) = monitor
+            .ended_at
+            .or_else(|| (monitor.state != "ended").then_some(now))
+        {
+            line.push_str(&format!(
+                " · 已跑 {}",
+                komo_kernel::types::task::duration_words(end - monitor.started_at)
+            ));
+        }
         if monitor.state != "ended" {
             line.push_str(&format!(
                 " · 距截止 {}",
@@ -140,6 +146,9 @@ pub fn monitor_list(response: &MonitorListResponse, now: Timestamp) -> String {
         line.push_str(&format!(" · 「{}」", monitor.title));
         if let Some(session) = &monitor.session {
             line.push_str(&format!(" · 会话 {session}"));
+        }
+        if let Some(detail) = &monitor.detail {
+            line.push_str(&format!(" · {detail}"));
         }
         out.push(line);
         out.push(format!("  {}", monitor.command));
@@ -610,7 +619,7 @@ pub fn memory_recall(response: &komo_kernel::protocol::http::MemoryRecallRespons
         .join("\n")
 }
 
-/// 事实日期只到天，按 UTC 写（Hindsight 给的是带时区的时刻，这里不假装知道主人在哪个时区）。
+/// 事实日期只到天，按 UTC 写（Hindsight 给的是带时区的时刻，这里不假装知道用户在哪个时区）。
 fn fact_date(at: Timestamp) -> String {
     at.to_string().chars().take(10).collect()
 }
@@ -686,6 +695,9 @@ fn evidence_ref(reference: &komo_kernel::types::memory::EvidenceRef) -> String {
             record_id,
             ..
         } => format!("memos {instance}/{record_id}"),
+        komo_kernel::types::memory::EvidenceRef::Check { session, run, note } => {
+            format!("Agent 核对「{note}」（{session} 的 Run {run}）")
+        }
     }
 }
 

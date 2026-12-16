@@ -24,12 +24,14 @@ pub mod cron_firing;
 pub mod cron_job;
 pub mod delivery;
 pub mod item;
+pub mod item_event;
 pub mod memory_evidence;
 pub mod memory_index_generation;
 pub mod memory_item;
 pub mod memory_terms;
 pub mod memory_vector;
 pub mod push_subscription;
+pub mod run_receipt;
 pub mod session_kind;
 pub mod suggestion;
 
@@ -41,56 +43,32 @@ pub use cron_firing::CronFiringRow;
 pub use cron_job::CronJobRow;
 pub use delivery::DeliveryRow;
 pub use item::ItemRow;
+pub use item_event::ItemEventRow;
 pub use memory_evidence::MemoryEvidenceRow;
 pub use memory_index_generation::MemoryIndexGenerationRow;
 pub use memory_item::MemoryItemRow;
 pub use memory_terms::MemoryTermsRow;
 pub use memory_vector::MemoryVectorRow;
 pub use push_subscription::PushSubscriptionRow;
+pub use run_receipt::RunReceiptRow;
 pub use session_kind::SessionKind;
 pub use suggestion::SuggestionRow;
 
-/// 一列在 `ALTER TABLE ADD COLUMN` 里的写法，以及补完之后要跑的回填。
+/// 一列在 `ALTER TABLE ADD COLUMN` 里的写法。
 ///
 /// toasty 生成的 `CREATE TABLE` 不带 `DEFAULT`，而 SQLite 拒绝为已有数据的表加一个
 /// 没有默认值的 `NOT NULL` 列——所以补列的子句必须在这里单独给出，**要么
 /// `NOT NULL DEFAULT …`，要么可空**（§8.2）。
-///
-/// 默认值答不出的那一类列（"已有的行这一列该是什么"要看别的列）由 [`Self::backfill`]
-/// 回答：回填与补列写在同一个地方，所以没有一条升级路径能漏掉它——`migrate_file`（文件
-/// 库）与 `ensure_schema`（内存库）走的是同一份材料。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ColumnSpec {
     pub name: &'static str,
     /// `ALTER TABLE "t" ADD COLUMN <name> <clause>` 里的 `<clause>`。
     pub clause: &'static str,
-    /// 补完这一列之后在同一张表上跑一次的回填语句；`None` = 默认值就是答案。
-    pub backfill: Option<&'static str>,
 }
 
 impl ColumnSpec {
     pub const fn new(name: &'static str, clause: &'static str) -> Self {
-        Self {
-            name,
-            clause,
-            backfill: None,
-        }
-    }
-
-    /// 一列光有默认值不够、还要按别的列回填的写法。
-    ///
-    /// `backfill` 必须**幂等**：补列与回填没有事务包着（DDL 不进 `BEGIN CONCURRENT`），
-    /// 半途失败重跑时要能接着跑。
-    pub const fn with_backfill(
-        name: &'static str,
-        clause: &'static str,
-        backfill: &'static str,
-    ) -> Self {
-        Self {
-            name,
-            clause,
-            backfill: Some(backfill),
-        }
+        Self { name, clause }
     }
 }
 
@@ -117,12 +95,14 @@ pub const TABLES: &[TableSpec] = &[
     memory_vector::SPEC,
     memory_index_generation::SPEC,
     item::SPEC,
+    item_event::SPEC,
     automation::SPEC,
     auth_session::SPEC,
     push_subscription::SPEC,
     suggestion::SPEC,
     bot_document::SPEC,
     bot_document_revision::SPEC,
+    run_receipt::SPEC,
 ];
 
 /// 索引由 store 自己建（见模块头），新文件与旧文件走同一条路。
@@ -132,6 +112,7 @@ pub const INDEXES: &[&str] = &[
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "auth_sessions_token" ON "auth_sessions" ("token_hash")"#,
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "push_subscriptions_endpoint" ON "push_subscriptions" ("endpoint")"#,
     r#"CREATE INDEX IF NOT EXISTS "matters_next_run" ON "matters" ("next_run_at")"#,
+    r#"CREATE INDEX IF NOT EXISTS "matter_events_item" ON "matter_events" ("item_id", "at")"#,
     r#"CREATE INDEX IF NOT EXISTS "automations_next_run" ON "automations" ("next_run_at")"#,
     r#"CREATE INDEX IF NOT EXISTS "automations_item" ON "automations" ("item_id")"#,
     r#"CREATE INDEX IF NOT EXISTS "memory_evidence_memory" ON "memory_evidence" ("memory_id")"#,
@@ -142,6 +123,7 @@ pub const INDEXES: &[&str] = &[
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "bot_documents_key" ON "bot_documents" ("scope", "bot_id", "path")"#,
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "bot_document_revisions_doc" ON "bot_document_revisions" ("document_id", "revision")"#,
     r#"CREATE INDEX IF NOT EXISTS "bot_document_revisions_session" ON "bot_document_revisions" ("session_id")"#,
+    r#"CREATE INDEX IF NOT EXISTS "run_receipts_session" ON "run_receipts" ("session_id")"#,
 ];
 
 /// 交给 `Db::builder().models(..)` 的模型集合。
@@ -156,12 +138,14 @@ pub fn model_set() -> toasty::ModelSet {
         MemoryVectorRow,
         MemoryIndexGenerationRow,
         ItemRow,
+        ItemEventRow,
         AutomationRow,
         AuthSessionRow,
         PushSubscriptionRow,
         SuggestionRow,
         BotDocumentRow,
         BotDocumentRevisionRow,
+        RunReceiptRow,
     )
 }
 

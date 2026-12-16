@@ -1,146 +1,84 @@
 import type { ReactNode, SVGProps } from "react";
 import { cn } from "@/lib/utils";
 
-// 原型 index.html 里的图标集（24 网格、1.5 描边、圆头），逐个搬过来，外观与原型一致。
+// 图标取自 Lucide（lucide-static 1.91.0，ISC；部分图标源自 Feather，MIT），许可证见同目录 icon.LICENSE.txt。
+// 只拷路径、不装依赖；24 网格、圆头圆角，描边统一 1.5（Lucide 原稿 2）。要加新图标：从 lucide.dev 找同风格的拷 <svg> 里的内容。
+// 同一个意思只用一个图标、一个图标只表示一个意思（注释写着它表示什么）。
 const PATHS = {
-  "bot": (
-    <><rect x="4" y="8" width="16" height="11" rx="3"/><path d="M12 4v4M9 13h.01M15 13h.01M9.5 16.2h5" strokeLinecap="round"/></>
-  ),
-  "plus": (
-    <><path d="M12 5v14M5 12h14"/></>
-  ),
-  "search": (
-    <><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></>
-  ),
-  "target": (
-    <><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></>
-  ),
-  "leaf": (
-    <><path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z"/><path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"/></>
-  ),
-  "clock": (
-    <><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></>
-  ),
-  "sliders": (
-    <><path d="M20 5h-7M9 5H4M20 12h-9M7 12H4M20 19h-5M11 19H4M13 3v4M7 10v4M15 17v4"/></>
-  ),
-  "chev-up": (
-    <><path d="m6 15 6-6 6 6"/></>
-  ),
-  "up": (
-    <><path d="m6 11 6-6 6 6M12 19V5"/></>
-  ),
-  "down": (
-    <><path d="m7 10 5 5 5-5"/></>
-  ),
-  "right": (
-    <><path d="m10 7 5 5-5 5"/></>
-  ),
-  "think": (
-    <><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.8 10.6c.5.4.8 1 .8 1.7V16h6v-.7c0-.7.3-1.3.8-1.7A6 6 0 0 0 12 3Z"/></>
-  ),
-  "term": (
-    <><path d="m5 17 5-5-5-5M12 19h7"/></>
-  ),
-  "code": (
-    <><path d="m8 7-5 5 5 5M16 7l5 5-5 5"/></>
-  ),
-  "eye": (
-    <><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></>
-  ),
-  "branch": (
-    <><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="7" r="2"/><path d="M6 7v10M18 9a8 8 0 0 1-8 8H8"/></>
-  ),
-  "details": (
-    <><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9.5h.01M8 14.5h.01M11 9.5h5M11 14.5h5" strokeLinecap="round"/></>
-  ),
-  "diff": (
-    <><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M12 7.5v5M9.5 10h5M9.5 16h5" strokeLinecap="round"/></>
-  ),
-  "sidebar": (
-    <><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></>
-  ),
-  "panel-right": (
-    <><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></>
-  ),
-  "x": (
-    <><path d="M6 6l12 12M18 6 6 18"/></>
-  ),
-  "plug": (
-    <><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0V8ZM12 17v4"/></>
-  ),
-  "folder": (
-    <><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></>
-  ),
-  "list": (
-    <><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/></>
-  ),
-  "calendar": (
-    <><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/></>
-  ),
-  "eye-off": (
-    <><path d="M3 3l18 18M10.6 6.1A9.6 9.6 0 0 1 12 6c6.4 0 10 6 10 6a17 17 0 0 1-3.3 3.9M6.6 7.6C3.9 9.4 2 12 2 12s3.6 6 10 6a9.4 9.4 0 0 0 4.2-1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></>
-  ),
-  "chat": (
-    <><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></>
-  ),
-  "archive": (
-    <><rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9M10 13h4"/></>
-  ),
-  "check": (
-    <><path d="m5 12 5 5 9-10"/></>
-  ),
-  "copy": (
-    <><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></>
-  ),
-  "left": (
-    <><path d="m14 7-5 5 5 5"/></>
-  ),
-  "arrow-left": (
-    <><path d="M19 12H5M11 6l-6 6 6 6"/></>
-  ),
-  "arrow-right": (
-    <><path d="M5 12h14M13 6l6 6-6 6"/></>
-  ),
-  "reload": (
-    <><path d="M20 12a8 8 0 1 1-2.34-5.66L20 8.5"/><path d="M20 4v4.5h-4.5"/></>
-  ),
-  "globe": (
-    <><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3Z"/></>
-  ),
-  "camera": (
-    <><path d="M4 8a2 2 0 0 1 2-2h1.5l1.5-2h6l1.5 2H18a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><circle cx="12" cy="12.5" r="3.5"/></>
-  ),
-  "inbox": (
-    <><path d="M4 13h4l1.5 3h5L16 13h4"/><path d="M5.5 5h13L21 13v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-5z"/></>
-  ),
-  "gear": (
-    <><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></>
-  ),
-  "key": (
-    <><circle cx="8" cy="15" r="4"/><path d="m10.8 12.2 8.7-8.7M17 6l3 3M14.5 8.5l2 2"/></>
-  ),
-  "flag": (
-    <><path d="M5 21V4M5 4h11l-2 4 2 4H5"/></>
-  ),
-  "loop": (
-    <><path d="M4.8 10.8a6.6 6.6 0 0 1 6.6-6h5.4M16.8 4.8l-2.4-2.4M16.8 4.8l-2.4 2.4M19.2 13.2a6.6 6.6 0 0 1-6.6 6H7.2M7.2 19.2l2.4 2.4M7.2 19.2l2.4-2.4"/></>
-  ),
-  "more": (
-    <><circle cx="5" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="19" cy="12" r="1.3" fill="currentColor"/></>
-  ),
-  "file": (
-    <><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5"/></>
-  ),
-  "edit": (
-    <><path d="M4 20h4L19 9l-4-4L4 16v4zM14 6l4 4"/></>
-  ),
-  "trash": (
-    <><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></>
-  ),
-  "stop": (
-    <><rect x="7" y="7" width="10" height="10" rx="1.5"/></>
-  ),
+  // bot 本身
+  "bot": <><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></>, // lucide: bot
+  "plus": <><path d="M5 12h14"/><path d="M12 5v14"/></>, // lucide: plus
+  "search": <><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></>, // lucide: search
+  // 事项
+  "target": <><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></>, // lucide: target
+  // 一次性定时、等待
+  "clock": <><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></>, // lucide: clock
+  // 通用设置
+  "sliders": <><path d="M10 5H3"/><path d="M12 19H3"/><path d="M14 3v4"/><path d="M16 17v4"/><path d="M21 12h-9"/><path d="M21 19h-5"/><path d="M21 5h-7"/><path d="M8 10v4"/><path d="M8 12H3"/></>, // lucide: sliders-horizontal
+  "chev-up": <><path d="m18 15-6-6-6 6"/></>, // lucide: chevron-up
+  "down": <><path d="m6 9 6 6 6-6"/></>, // lucide: chevron-down
+  "right": <><path d="m9 18 6-6-6-6"/></>, // lucide: chevron-right
+  "left": <><path d="m15 18-6-6 6-6"/></>, // lucide: chevron-left
+  // 发送
+  "arrow-up": <><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></>, // lucide: arrow-up
+  "arrow-left": <><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></>, // lucide: arrow-left
+  "arrow-right": <><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></>, // lucide: arrow-right
+  // 模型在思考
+  "think": <><path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"/></>, // lucide: sparkle
+  // 思考的兜底：trace 记录表里思考与模型调用（sparkles）挨着，单星和多星分不清，那里用灯泡
+  "idea": <><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/></>, // lucide: lightbulb
+  // 模型：设置里的模型、trace 里的模型调用
+  "model": <><path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"/><path d="M20 2v4"/><path d="M22 4h-4"/><circle cx="4" cy="20" r="2"/></>, // lucide: sparkles
+  // 记忆
+  "memory": <><path d="M2 6h4"/><path d="M2 10h4"/><path d="M2 14h4"/><path d="M2 18h4"/><rect width="16" height="20" x="4" y="2" rx="2"/><path d="M16 2v20"/></>, // lucide: notebook
+  // 每日整理记忆
+  "tidy": <><path d="m16 22-1-4"/><path d="M19 14a1 1 0 0 0 1-1v-1a2 2 0 0 0-2-2h-3a1 1 0 0 1-1-1V4a2 2 0 0 0-4 0v5a1 1 0 0 1-1 1H6a2 2 0 0 0-2 2v1a1 1 0 0 0 1 1"/><path d="M19 14H5l-1.973 6.767A1 1 0 0 0 4 22h16a1 1 0 0 0 .973-1.233z"/><path d="m8 22 1-4"/></>, // lucide: brush-cleaning
+  // 命令、本地 MCP
+  "term": <><path d="M12 19h8"/><path d="m4 17 6-6-6-6"/></>, // lucide: terminal
+  // 跑代码
+  "code": <><path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/></>, // lucide: code
+  // 读、主动看看
+  "eye": <><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></>, // lucide: eye
+  // 写与改
+  "edit": <><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></>, // lucide: pencil
+  // 文件
+  "file": <><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/></>, // lucide: file
+  // 执行步骤
+  "steps": <><path d="M8 5h13"/><path d="M13 12h8"/><path d="M13 19h8"/><path d="M3 10a2 2 0 0 0 2 2h3"/><path d="M3 5v12a2 2 0 0 0 2 2h3"/></>, // lucide: list-tree
+  // 改动
+  "diff": <><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M9 10h6"/><path d="M12 13V7"/><path d="M9 17h6"/></>, // lucide: file-diff
+  // 关于
+  "info": <><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></>, // lucide: info
+  // 上下文
+  "layers": <><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"/><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"/><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"/></>, // lucide: layers
+  // 系统提示
+  "system": <><path d="M15 12h-5"/><path d="M15 8h-5"/><path d="M19 17V5a2 2 0 0 0-2-2H4"/><path d="M8 21h12a2 2 0 0 0 2-2v-1a1 1 0 0 0-1-1H11a1 1 0 0 0-1 1v1a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v2a1 1 0 0 0 1 1h3"/></>, // lucide: scroll-text
+  "sidebar": <><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></>, // lucide: panel-left
+  "panel-right": <><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></>, // lucide: panel-right
+  "x": <><path d="M18 6 6 18"/><path d="m6 6 12 12"/></>, // lucide: x
+  // 工具与连接（MCP）
+  "plug": <><path d="M12 22v-5"/><path d="M15 8V2"/><path d="M17 8a1 1 0 0 1 1 1v4a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1z"/><path d="M9 8V2"/></>, // lucide: plug
+  "list": <><path d="M3 5h.01"/><path d="M3 12h.01"/><path d="M3 19h.01"/><path d="M8 5h13"/><path d="M8 12h13"/><path d="M8 19h13"/></>, // lucide: list
+  // 对话
+  "chat": <><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/></>, // lucide: message-square
+  // worker：bot 派出去干活的后台会话，也用于协调子智能体
+  "worker": <><circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/></>, // lucide: git-fork
+  "check": <><path d="M20 6 9 17l-5-5"/></>, // lucide: check
+  "copy": <><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></>, // lucide: copy
+  "reload": <><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></>, // lucide: rotate-cw
+  // 网页、远程 MCP
+  "globe": <><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></>, // lucide: globe
+  "camera": <><path d="M13.997 4a2 2 0 0 1 1.76 1.05l.486.9A2 2 0 0 0 18.003 7H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h1.997a2 2 0 0 0 1.759-1.048l.489-.904A2 2 0 0 1 10.004 4z"/><circle cx="12" cy="13" r="3"/></>, // lucide: camera
+  // 动态
+  "inbox": <><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11"/></>, // lucide: inbox
+  // 设置
+  "gear": <><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></>, // lucide: settings
+  // 重复的定时
+  "loop": <><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></>, // lucide: repeat
+  "more": <><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></>, // lucide: ellipsis
+  "trash": <><path d="M10 11v6"/><path d="M14 11v6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></>, // lucide: trash-2
+  // 停止：实心方块（配 solid），自绘
+  "stop": <rect x="7" y="7" width="10" height="10" rx="1.5"/>,
 } satisfies Record<string, ReactNode>;
 
 export type IconName = keyof typeof PATHS;

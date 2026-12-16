@@ -1,4 +1,4 @@
-import { useBots, useMatters, useSessionSearch } from "@komo/api";
+import { useAllChats, useBots, useMatters, useSessionSearch } from "@komo/api";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
@@ -7,7 +7,10 @@ import { Icon, type IconName } from "@/components/icon";
 import { formatChatTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
+import { isSilentReply } from "@/lib/silent-reply";
 import { firstLine } from "@/features/goals/model";
+import { workerPreview, workerTitle } from "@/features/sessions/worker";
+import { preview, selectedIndex } from "./model";
 import { closePalette, usePaletteOpen } from "./store";
 
 /** 没输入时列最近的几个 bot。 */
@@ -42,7 +45,7 @@ export function Palette() {
         <Dialog.Overlay className="fixed inset-0 z-30 bg-[rgb(0_0_0/0.08)]" />
         <Dialog.Content
           aria-describedby={undefined}
-          className="fixed top-[18vh] left-1/2 z-35 flex max-h-[min(560px,calc(100svh-96px))] w-[min(560px,calc(100vw-32px))] -translate-x-1/2 flex-col overflow-hidden rounded-[20px] bg-surface p-2 text-text shadow-[0_0_0_1px_rgb(0_0_0/0.08),0_16px_48px_rgb(0_0_0/0.16)] outline-none max-[900px]:top-[var(--app-top,0px)] max-[900px]:left-0 max-[900px]:h-[var(--app-height,100dvh)] max-[900px]:max-h-none max-[900px]:w-full max-[900px]:translate-x-0 max-[900px]:rounded-none max-[900px]:pb-[env(safe-area-inset-bottom)] max-[900px]:shadow-none"
+          className="fixed top-[18vh] left-1/2 z-35 flex max-h-[min(560px,calc(100svh-96px))] w-[min(560px,calc(100vw-32px))] -translate-x-1/2 flex-col overflow-hidden rounded-[20px] bg-surface p-2 text-text shadow-[0_0_0_1px_rgb(0_0_0/0.08),0_16px_48px_rgb(0_0_0/0.16)] outline-none max-[900px]:top-[var(--app-top,0px)] max-[900px]:left-0 max-[900px]:h-[var(--app-height,100dvh)] max-[900px]:max-h-none max-[900px]:w-full max-[900px]:translate-x-0 max-[900px]:rounded-none max-[900px]:pb-[var(--safe-bottom)] max-[900px]:shadow-none"
         >
           <Dialog.Title className="sr-only">{m.palette_title()}</Dialog.Title>
           <PaletteBody />
@@ -66,16 +69,17 @@ function useDebounced<T>(value: T, ms: number): T {
 
 function PaletteBody() {
   const navigate = useNavigate();
-  const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const [text, setText] = useState("");
-  const [sel, setSel] = useState(0);
+  const [selected, select] = useState<string | null>(null);
   const q = text.trim();
 
   const bots = useBots().data?.bots;
   const matters = useMatters(true).data;
   const settled = useDebounced(q, 200);
   const search = useSessionSearch(settled, CAP);
+  // 对话标题（含还没说过话的新对话）在本地按标题配，排在全文检索的命中前面
+  const chats = useAllChats(q !== "").data?.chats;
   const searchDone = settled === q && (search.isSuccess || search.isError);
   const waiting = q !== "" && !searchDone;
 
@@ -85,7 +89,7 @@ function PaletteBody() {
       key: `b:${bot.id}`,
       icon: "bot",
       title: bot.name,
-      detail: bot.last_message || m.chats_no_message(),
+      detail: isSilentReply(bot.last_message) ? m.reply_silent() : preview(bot.last_message) || m.chats_no_message(),
       stamp: bot.last_message ? formatChatTime(bot.last_message_at) : "",
       run: openBot(bot.id),
     });
@@ -94,17 +98,35 @@ function PaletteBody() {
       return items.length ? [{ title: m.palette_sec_recent(), items }] : [];
     }
     const botItems = (bots ?? []).filter((bot) => has(bot.name, q) || has(bot.id, q)).slice(0, CAP).map(botItem);
-    const chatItems = (search.data ?? []).map((hit): Item => {
+    const titleItems = (chats ?? [])
+      .filter((chat) => !chat.main && has(chat.title, q))
+      .slice(0, CAP)
+      .map(
+        (chat): Item => ({
+          key: `c:${chat.id}`,
+          icon: "chat",
+          title: chat.title || m.session_untitled(),
+          detail: [bots?.find((bot) => bot.id === chat.bot)?.name, preview(chat.lastMessage)].filter(Boolean).join(" · "),
+          stamp: chat.lastMessage ? formatChatTime(chat.lastMessageAt) : "",
+          run: () => void navigate({ to: "/sessions/$sessionId", params: { sessionId: chat.id } }),
+        }),
+      );
+    const byTitle = new Set(titleItems.map((item) => item.key));
+    const hitItems = (searchDone ? search.data ?? [] : []).filter((hit) => !byTitle.has(`c:${hit.session}`)).map((hit): Item => {
       const owner = bots?.find((bot) => bot.session === hit.session);
+      const isWorker = !owner && hit.kind === "task";
+      const snippet = hit.snippets.map(preview).find(Boolean) ?? "";
+      const handle = hit.task?.replace(/^#/, "");
       return {
         key: `c:${hit.session}`,
-        icon: "chat",
-        title: owner ? owner.id : hit.title || m.session_untitled(),
-        detail: hit.snippets[0] ?? "",
+        icon: isWorker ? "worker" : "chat",
+        title: owner ? owner.name : isWorker ? workerTitle(hit.title, handle) : hit.title || m.session_untitled(),
+        detail: isWorker ? [m.worker_label(), workerPreview(snippet)].filter(Boolean).join(" · ") : snippet,
         stamp: formatChatTime(hit.matched_at),
         run: owner ? openBot(owner.id) : () => void navigate({ to: "/sessions/$sessionId", params: { sessionId: hit.session } }),
       };
     });
+    const chatItems = [...titleItems, ...hitItems].slice(0, CAP);
     const goalItems = (matters ?? [])
       .filter((x) => has(x.title, q))
       .slice(0, CAP)
@@ -123,13 +145,17 @@ function PaletteBody() {
       { title: m.palette_sec_chats(), items: chatItems },
       { title: m.palette_sec_goals(), items: goalItems },
     ].filter((section) => section.items.length);
-  }, [q, bots, matters, search.data, navigate]);
+  }, [q, bots, chats, matters, searchDone, search.data, navigate]);
   const flat = useMemo(() => sections.flatMap((s) => s.items), [sections]);
-  const active = Math.min(sel, Math.max(0, flat.length - 1));
+  const active = selectedIndex(flat, selected);
 
   useEffect(() => {
+    if (selected === null) {
+      list.current?.scrollTo(0, 0);
+      return;
+    }
     list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
-  }, [active, sections]);
+  }, [active, selected, sections]);
 
   const openAt = (i: number) => {
     const item = flat[i];
@@ -138,11 +164,12 @@ function PaletteBody() {
     item.run();
   };
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     const n = flat.length;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
-      if (n) setSel((active + (event.key === "ArrowDown" ? 1 : -1) + n) % n);
-    } else if (event.key === "Enter" && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+      if (n) select(flat[(active + (event.key === "ArrowDown" ? 1 : -1) + n) % n]!.key);
+    } else if (event.key === "Enter") {
       event.preventDefault();
       openAt(active);
     }
@@ -162,8 +189,6 @@ function PaletteBody() {
       <div className="flex items-center gap-2.5 border-b border-rule px-3 pt-2.5 pb-3.5 text-faint">
         <Icon name="search" className="shrink-0" />
         <input
-          ref={input}
-          autoFocus
           type="search"
           value={text}
           role="combobox"
@@ -175,7 +200,7 @@ function PaletteBody() {
           autoComplete="off"
           onChange={(event) => {
             setText(event.target.value);
-            setSel(0);
+            select(null);
           }}
           onKeyDown={onKeyDown}
           className="h-7 min-w-0 flex-1 bg-transparent text-section-title text-text outline-none placeholder:text-faint [&::-webkit-search-cancel-button]:hidden"
@@ -202,7 +227,9 @@ function PaletteBody() {
                     aria-selected={on}
                     tabIndex={-1}
                     onClick={() => openAt(i)}
-                    onMouseMove={() => i !== active && setSel(i)}
+                    onMouseMove={(event) => {
+                      if (event.movementX || event.movementY) select(item.key);
+                    }}
                     className={cn("grid w-full cursor-pointer grid-cols-[20px_minmax(0,1fr)_auto] items-center gap-x-3 rounded-[12px] px-3 py-2 text-left", on && "bg-ground")}
                   >
                     <Icon name={item.icon} className="row-span-2 size-4 text-muted" />

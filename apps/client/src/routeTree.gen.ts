@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as AppRouteImport } from './routes/_app'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
+import { Route as AppActivityIndexRouteImport } from './routes/_app/activity/index'
 import { Route as AppAutomationsIndexRouteImport } from './routes/_app/automations/index'
 import { Route as AppBotsIndexRouteImport } from './routes/_app/bots/index'
 import { Route as AppGoalsIndexRouteImport } from './routes/_app/goals/index'
@@ -20,6 +21,8 @@ import { Route as AppMattersIdRouteImport } from './routes/_app/matters/$id'
 import { Route as AppSessionsSessionIdRouteImport } from './routes/_app/sessions.$sessionId'
 import { Route as AppSettingsIndexRouteImport } from './routes/_app/settings/index'
 import { Route as AppSettingsSectionRouteImport } from './routes/_app/settings/$section'
+import { Route as AppActivityMonitorHandleRouteImport } from './routes/_app/activity/monitor/$handle'
+import { Route as AppActivityWorkerSessionRouteImport } from './routes/_app/activity/worker/$session'
 import { Route as AppBotsIdIndexRouteImport } from './routes/_app/bots/$id/index'
 import { Route as AppBotsIdSettingsRouteImport } from './routes/_app/bots/$id/settings'
 
@@ -30,6 +33,11 @@ const AppRoute = AppRouteImport.update({
 const AppIndexRoute = AppIndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppActivityIndexRoute = AppActivityIndexRouteImport.update({
+  id: '/activity/',
+  path: '/activity/',
   getParentRoute: () => AppRoute,
 } as any)
 const AppAutomationsIndexRoute = AppAutomationsIndexRouteImport.update({
@@ -77,6 +85,18 @@ const AppSettingsSectionRoute = AppSettingsSectionRouteImport.update({
   path: '/settings/$section',
   getParentRoute: () => AppRoute,
 } as any)
+const AppActivityMonitorHandleRoute =
+  AppActivityMonitorHandleRouteImport.update({
+    id: '/activity/monitor/$handle',
+    path: '/activity/monitor/$handle',
+    getParentRoute: () => AppRoute,
+  } as any)
+const AppActivityWorkerSessionRoute =
+  AppActivityWorkerSessionRouteImport.update({
+    id: '/activity/worker/$session',
+    path: '/activity/worker/$session',
+    getParentRoute: () => AppRoute,
+  } as any)
 const AppBotsIdIndexRoute = AppBotsIdIndexRouteImport.update({
   id: '/bots/$id/',
   path: '/bots/$id/',
@@ -94,11 +114,14 @@ export interface FileRoutesByFullPath {
   '/matters/$id': typeof AppMattersIdRoute
   '/sessions/$sessionId': typeof AppSessionsSessionIdRoute
   '/settings/$section': typeof AppSettingsSectionRoute
+  '/activity/': typeof AppActivityIndexRoute
   '/automations/': typeof AppAutomationsIndexRoute
   '/bots/': typeof AppBotsIndexRoute
   '/goals/': typeof AppGoalsIndexRoute
   '/matters/': typeof AppMattersIndexRoute
   '/settings/': typeof AppSettingsIndexRoute
+  '/activity/monitor/$handle': typeof AppActivityMonitorHandleRoute
+  '/activity/worker/$session': typeof AppActivityWorkerSessionRoute
   '/bots/$id/settings': typeof AppBotsIdSettingsRoute
   '/bots/$id/': typeof AppBotsIdIndexRoute
 }
@@ -108,11 +131,14 @@ export interface FileRoutesByTo {
   '/matters/$id': typeof AppMattersIdRoute
   '/sessions/$sessionId': typeof AppSessionsSessionIdRoute
   '/settings/$section': typeof AppSettingsSectionRoute
+  '/activity': typeof AppActivityIndexRoute
   '/automations': typeof AppAutomationsIndexRoute
   '/bots': typeof AppBotsIndexRoute
   '/goals': typeof AppGoalsIndexRoute
   '/matters': typeof AppMattersIndexRoute
   '/settings': typeof AppSettingsIndexRoute
+  '/activity/monitor/$handle': typeof AppActivityMonitorHandleRoute
+  '/activity/worker/$session': typeof AppActivityWorkerSessionRoute
   '/bots/$id/settings': typeof AppBotsIdSettingsRoute
   '/bots/$id': typeof AppBotsIdIndexRoute
 }
@@ -124,11 +150,14 @@ export interface FileRoutesById {
   '/_app/matters/$id': typeof AppMattersIdRoute
   '/_app/sessions/$sessionId': typeof AppSessionsSessionIdRoute
   '/_app/settings/$section': typeof AppSettingsSectionRoute
+  '/_app/activity/': typeof AppActivityIndexRoute
   '/_app/automations/': typeof AppAutomationsIndexRoute
   '/_app/bots/': typeof AppBotsIndexRoute
   '/_app/goals/': typeof AppGoalsIndexRoute
   '/_app/matters/': typeof AppMattersIndexRoute
   '/_app/settings/': typeof AppSettingsIndexRoute
+  '/_app/activity/monitor/$handle': typeof AppActivityMonitorHandleRoute
+  '/_app/activity/worker/$session': typeof AppActivityWorkerSessionRoute
   '/_app/bots/$id/settings': typeof AppBotsIdSettingsRoute
   '/_app/bots/$id/': typeof AppBotsIdIndexRoute
 }
@@ -140,11 +169,14 @@ export interface FileRouteTypes {
     | '/matters/$id'
     | '/sessions/$sessionId'
     | '/settings/$section'
+    | '/activity/'
     | '/automations/'
     | '/bots/'
     | '/goals/'
     | '/matters/'
     | '/settings/'
+    | '/activity/monitor/$handle'
+    | '/activity/worker/$session'
     | '/bots/$id/settings'
     | '/bots/$id/'
   fileRoutesByTo: FileRoutesByTo
@@ -154,11 +186,14 @@ export interface FileRouteTypes {
     | '/matters/$id'
     | '/sessions/$sessionId'
     | '/settings/$section'
+    | '/activity'
     | '/automations'
     | '/bots'
     | '/goals'
     | '/matters'
     | '/settings'
+    | '/activity/monitor/$handle'
+    | '/activity/worker/$session'
     | '/bots/$id/settings'
     | '/bots/$id'
   id:
@@ -169,11 +204,14 @@ export interface FileRouteTypes {
     | '/_app/matters/$id'
     | '/_app/sessions/$sessionId'
     | '/_app/settings/$section'
+    | '/_app/activity/'
     | '/_app/automations/'
     | '/_app/bots/'
     | '/_app/goals/'
     | '/_app/matters/'
     | '/_app/settings/'
+    | '/_app/activity/monitor/$handle'
+    | '/_app/activity/worker/$session'
     | '/_app/bots/$id/settings'
     | '/_app/bots/$id/'
   fileRoutesById: FileRoutesById
@@ -196,6 +234,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof AppIndexRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/activity/': {
+      id: '/_app/activity/'
+      path: '/activity'
+      fullPath: '/activity/'
+      preLoaderRoute: typeof AppActivityIndexRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/automations/': {
@@ -261,6 +306,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppSettingsSectionRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/activity/monitor/$handle': {
+      id: '/_app/activity/monitor/$handle'
+      path: '/activity/monitor/$handle'
+      fullPath: '/activity/monitor/$handle'
+      preLoaderRoute: typeof AppActivityMonitorHandleRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/activity/worker/$session': {
+      id: '/_app/activity/worker/$session'
+      path: '/activity/worker/$session'
+      fullPath: '/activity/worker/$session'
+      preLoaderRoute: typeof AppActivityWorkerSessionRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/bots/$id/': {
       id: '/_app/bots/$id/'
       path: '/bots/$id'
@@ -284,11 +343,14 @@ interface AppRouteChildren {
   AppMattersIdRoute: typeof AppMattersIdRoute
   AppSessionsSessionIdRoute: typeof AppSessionsSessionIdRoute
   AppSettingsSectionRoute: typeof AppSettingsSectionRoute
+  AppActivityIndexRoute: typeof AppActivityIndexRoute
   AppAutomationsIndexRoute: typeof AppAutomationsIndexRoute
   AppBotsIndexRoute: typeof AppBotsIndexRoute
   AppGoalsIndexRoute: typeof AppGoalsIndexRoute
   AppMattersIndexRoute: typeof AppMattersIndexRoute
   AppSettingsIndexRoute: typeof AppSettingsIndexRoute
+  AppActivityMonitorHandleRoute: typeof AppActivityMonitorHandleRoute
+  AppActivityWorkerSessionRoute: typeof AppActivityWorkerSessionRoute
   AppBotsIdSettingsRoute: typeof AppBotsIdSettingsRoute
   AppBotsIdIndexRoute: typeof AppBotsIdIndexRoute
 }
@@ -299,11 +361,14 @@ const AppRouteChildren: AppRouteChildren = {
   AppMattersIdRoute: AppMattersIdRoute,
   AppSessionsSessionIdRoute: AppSessionsSessionIdRoute,
   AppSettingsSectionRoute: AppSettingsSectionRoute,
+  AppActivityIndexRoute: AppActivityIndexRoute,
   AppAutomationsIndexRoute: AppAutomationsIndexRoute,
   AppBotsIndexRoute: AppBotsIndexRoute,
   AppGoalsIndexRoute: AppGoalsIndexRoute,
   AppMattersIndexRoute: AppMattersIndexRoute,
   AppSettingsIndexRoute: AppSettingsIndexRoute,
+  AppActivityMonitorHandleRoute: AppActivityMonitorHandleRoute,
+  AppActivityWorkerSessionRoute: AppActivityWorkerSessionRoute,
   AppBotsIdSettingsRoute: AppBotsIdSettingsRoute,
   AppBotsIdIndexRoute: AppBotsIdIndexRoute,
 }

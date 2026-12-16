@@ -27,11 +27,6 @@ export function Panel({ children, className }: { children: ReactNode; className?
   return <div className={cn("min-w-0 py-1", className)}>{children}</div>;
 }
 
-/** 节头右边按钮的一行：右上角的操作。 */
-export function SectionActions({ children }: { children: ReactNode }) {
-  return <div className="mb-3 flex flex-wrap items-center justify-end gap-2">{children}</div>;
-}
-
 /** 表单项：标签、控件、一句提示。 */
 export function Field({ label, htmlFor, hint, children, className }: { label: ReactNode; htmlFor?: string; hint?: ReactNode; children: ReactNode; className?: string }) {
   return (
@@ -50,11 +45,6 @@ const fieldBase =
 
 export function TextInput({ mono, className, ...props }: { mono?: boolean } & ComponentProps<"input">) {
   return <input className={cn(fieldBase, mono && "font-mono text-label", className)} {...props} />;
-}
-
-/** 数字框：数字用等宽的对齐（`tabular-nums`），宽度 120。 */
-export function NumberInput({ className, ...props }: ComponentProps<"input">) {
-  return <input type="number" className={cn(fieldBase, "w-30 tabular-nums max-[600px]:w-auto max-[600px]:flex-1", className)} {...props} />;
 }
 
 /** 原生下拉（原型就是原生 select，手机上的选择器也更好用）。 */

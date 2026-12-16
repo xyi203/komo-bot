@@ -11,6 +11,9 @@
 //! `aux.db`（cron / memory / 幂等键等辅助表；`deliveries` 表还在库里，不再读写）。恢复由引擎开库时的 reconciliation 与
 //! [`durable::sessions::lifecycle::boot`] 负责，后台循环在 [`durable::background`]。
 
+pub(crate) mod activity;
+pub(crate) mod background_runs;
+pub(crate) mod bot_messages;
 pub(crate) mod bots;
 pub mod changes;
 pub mod cron_watch;
@@ -19,13 +22,19 @@ pub(crate) mod error;
 pub(crate) mod idempotency;
 pub(crate) mod interventions;
 pub(crate) mod item_ops;
+pub(crate) mod item_wait;
 pub(crate) mod items;
 pub(crate) mod look_around;
+pub(crate) mod look_around_precheck;
+pub(crate) mod owner_time;
 pub(crate) mod project_files;
+pub(crate) mod read_cache;
 pub(crate) mod schedule;
 pub(crate) mod sessions;
+pub mod starter;
 pub mod state;
 pub mod units;
+pub(crate) mod usage_report;
 pub(crate) mod windows;
 
 // W5 恢复故障注入验收（§14）要在集成测试里包一层故障账本，所以它也在 feature 后面。
@@ -337,15 +346,6 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
         discovery,
         lock,
     })
-}
-
-/// Bot 配置在哪个文件里（日志用）。
-pub fn agent_config_file(config: &ConfigHolder) -> PathBuf {
-    let snapshot = config.current();
-    komo_config::bot_toml_path(
-        &snapshot.start_only.data_dir,
-        snapshot.agent.default_profile(),
-    )
 }
 
 /// codemode 的 worker：当前这个可执行文件的 `__codemode-worker` 子命令，启动时解析一次

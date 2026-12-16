@@ -179,14 +179,57 @@ pub struct OidcConfig {
     pub allowed_emails: Vec<String>,
     /// 这台 Gateway 的公开地址（`https://komo.example.com`）：回调地址由它拼成
     /// `<public_url>/auth/callback`，Pocket ID 那边的回调要填同一个值。
+    /// Telegram 链接、推送 subject、MCP 授权回调只用这一个。
     pub public_url: String,
+    /// 另外几个能登录的入口（如 tailnet 地址）。从哪个入口发起登录，就回调到哪个入口，
+    /// 每个的 `<地址>/auth/callback` 都要在提供方登记。
+    #[serde(default)]
+    pub extra_public_urls: Vec<String>,
 }
 
 impl OidcConfig {
-    /// 在提供方登记的回调地址。
-    pub fn callback_url(&self) -> String {
-        format!("{}/auth/callback", self.public_url.trim_end_matches('/'))
+    /// 所有公开地址，主地址在前。
+    pub fn public_urls(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.public_url.as_str())
+            .chain(self.extra_public_urls.iter().map(String::as_str))
     }
+
+    /// 请求的 `Host` 对上哪个公开地址就用哪个；对不上（经隧道 Host 被改写、直连内网地址）用主地址。
+    /// 只比主机名、不比端口，与 Gateway 的 Host 校验一致。
+    pub fn public_url_for_host(&self, host: Option<&str>) -> &str {
+        let Some(host) = host.map(hostname).filter(|host| !host.is_empty()) else {
+            return &self.public_url;
+        };
+        self.public_urls()
+            .find(|url| {
+                url.split_once("://")
+                    .is_some_and(|(_, authority)| hostname(authority.trim_end_matches('/')) == host)
+            })
+            .unwrap_or(&self.public_url)
+    }
+
+    /// 某个公开地址在提供方登记的回调地址。
+    pub fn callback_url(public_url: &str) -> String {
+        format!("{}/auth/callback", public_url.trim_end_matches('/'))
+    }
+}
+
+/// `主机[:端口]` → 小写主机名（去端口、去 IPv6 方括号、去结尾的点）。
+fn hostname(authority: &str) -> String {
+    let raw = authority.trim();
+    let name = if let Some(rest) = raw.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        match raw.rsplit_once(':') {
+            Some((host, port))
+                if !host.contains(':') && port.chars().all(|c| c.is_ascii_digit()) =>
+            {
+                host
+            }
+            _ => raw,
+        }
+    };
+    name.trim_end_matches('.').to_ascii_lowercase()
 }
 
 /// 一个 MCP 服务器（`docs/mcp.md`）。凭证不在这里：`env` / `bearer_token_env` 写的是
@@ -372,6 +415,14 @@ pub struct ExecutionConfig {
     /// 同上，worker（任务）会话用这个：worker 没人在等，阻塞跑久一点。
     #[serde(default = "default_worker_script_timeout_max_secs")]
     pub worker_script_timeout_max_secs: u64,
+    /// 后台运行的隐藏会话（每次主动看看、每次定时运行）保留几天，到期逻辑删除（`docs/redesign-product.md` §5）。
+    /// 0 = 不删。只管新建时带 `auto_delete` 的；存量迁移成隐藏的不删。
+    #[serde(default = "default_hidden_run_retention_days")]
+    pub hidden_run_retention_days: u32,
+    /// 已交回的 worker 在侧栏与清单里留几天，到期自动归档（与网页「归档」同一条路，能取消归档）。从最近一次
+    /// 交回或说话算起；还在跑、在等你、挂着监听、从没交回过的不动。0 = 不自动归档。
+    #[serde(default = "default_worker_retention_days")]
+    pub worker_retention_days: u32,
 }
 
 impl ExecutionConfig {
@@ -432,6 +483,18 @@ fn default_worker_script_timeout_max_secs() -> u64 {
     DEFAULT_WORKER_SCRIPT_TIMEOUT_MAX_SECS
 }
 
+pub const DEFAULT_HIDDEN_RUN_RETENTION_DAYS: u32 = 14;
+
+fn default_hidden_run_retention_days() -> u32 {
+    DEFAULT_HIDDEN_RUN_RETENTION_DAYS
+}
+
+pub const DEFAULT_WORKER_RETENTION_DAYS: u32 = 3;
+
+fn default_worker_retention_days() -> u32 {
+    DEFAULT_WORKER_RETENTION_DAYS
+}
+
 fn default_detach_after_secs() -> u64 {
     DEFAULT_DETACH_AFTER_SECS
 }
@@ -457,6 +520,8 @@ impl Default for ExecutionConfig {
             decay_tail_bytes: DEFAULT_DECAY_TAIL_BYTES,
             script_timeout_max_secs: DEFAULT_SCRIPT_TIMEOUT_MAX_SECS,
             worker_script_timeout_max_secs: DEFAULT_WORKER_SCRIPT_TIMEOUT_MAX_SECS,
+            hidden_run_retention_days: DEFAULT_HIDDEN_RUN_RETENTION_DAYS,
+            worker_retention_days: DEFAULT_WORKER_RETENTION_DAYS,
         }
     }
 }
@@ -464,13 +529,19 @@ impl Default for ExecutionConfig {
 /// `[compaction]`：在线上下文压缩（§6）。**默认关**——要先在真实会话上核对触发频率与
 /// 省下的量（§14），再打开。
 ///
-/// 只有两个触发（`docs/lean.md` §4.6）：窗口保护（上下文到窗口的 `window_ratio` 与
+/// 主会话空闲时可提前压缩。请求时另有窗口保护（上下文到窗口的 `window_ratio` 与
 /// `max_context_tokens` 先到的那个）与超长（不看这里的开关）。每到一次决策就读当前快照，不随 Run
 /// 冻结：决定本身连同全部中间量记进 `context.compacted`，回放只认那条事件，不重算。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CompactionConfig {
     #[serde(default)]
     pub enabled: bool,
+    /// 主会话空闲多久才尝试提前压缩。0 关闭空闲压缩。
+    #[serde(default = "default_idle_secs")]
+    pub idle_secs: u64,
+    /// 空闲压缩的软阈值。硬阈值更低时以硬阈值为准。
+    #[serde(default = "default_idle_context_tokens")]
+    pub idle_context_tokens: u64,
     /// 切点之后至少原样保留这么多 token 的近期轮次。
     #[serde(default = "default_keep_recent_tokens")]
     pub keep_recent_tokens: u64,
@@ -484,6 +555,11 @@ pub struct CompactionConfig {
     /// 摘要本身的 token 估计。
     #[serde(default = "default_memo_token_estimate")]
     pub memo_token_estimate: u64,
+    /// worker（任务会话）的上下文预算：到了就压缩，与 `max_context_tokens` 取小的那个；
+    /// **不看 `enabled`**——worker 一跑几小时，每次请求都带着整段上下文（10-31 一个 worker
+    /// 平均每次请求 292k、11 小时 68.7M）。0 = 不单独设，worker 跟主会话一样。
+    #[serde(default = "default_worker_max_context_tokens")]
+    pub worker_max_context_tokens: u64,
 }
 
 impl CompactionConfig {
@@ -491,6 +567,14 @@ impl CompactionConfig {
     pub fn threshold(&self, model_window: Option<u64>) -> u64 {
         crate::compaction::threshold(model_window, self.max_context_tokens, self.window_ratio)
     }
+}
+
+fn default_idle_secs() -> u64 {
+    300
+}
+
+fn default_idle_context_tokens() -> u64 {
+    100_000
 }
 
 fn default_keep_recent_tokens() -> u64 {
@@ -510,16 +594,32 @@ fn default_memo_token_estimate() -> u64 {
     1_000
 }
 
+fn default_worker_max_context_tokens() -> u64 {
+    150_000
+}
+
 impl Default for CompactionConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            idle_secs: default_idle_secs(),
+            idle_context_tokens: default_idle_context_tokens(),
             keep_recent_tokens: default_keep_recent_tokens(),
             window_ratio: default_window_ratio(),
             max_context_tokens: default_max_context_tokens(),
             memo_token_estimate: default_memo_token_estimate(),
+            worker_max_context_tokens: default_worker_max_context_tokens(),
         }
     }
+}
+
+/// `[owner]`：关于用户的设置（产品改版二期，`docs/redesign-bots.md` §9 第 1 条）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnerConfig {
+    /// 用户时区（IANA 名，如 `Asia/Shanghai`）。主动看看的时刻、整理的「今天」与 journal 日期、
+    /// 新建定时不给时区时的默认值都按它算；不写 = 取系统时区（容器里通常是 UTC）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
 }
 
 /// 数据目录下的各个位置（§12）。
@@ -561,6 +661,9 @@ pub struct ConfigSnapshot {
     pub execution: ExecutionConfig,
     #[serde(default)]
     pub compaction: CompactionConfig,
+    /// `[owner]`：关于用户的设置（时区）。
+    #[serde(default)]
+    pub owner: OwnerConfig,
     pub paths: PathsConfig,
     /// MCP 服务器（`[mcp.servers.<name>]`，`docs/mcp.md`）。重载时按名字比对：新增的后台连上，
     /// 删掉的撤工具、断开，改了的先删后加（照 pi 的 `mcp_servers_change`）。
@@ -670,6 +773,7 @@ mod tests {
         ConfigSnapshot {
             execution: ExecutionConfig::default(),
             compaction: CompactionConfig::default(),
+            owner: OwnerConfig::default(),
             start_only: StartOnly {
                 data_dir: PathBuf::from("/home/u/.komo"),
                 listen: "127.0.0.1:7777".into(),
@@ -873,5 +977,41 @@ mod tests {
         assert!(!glob_matches("a*c", "abcd"));
         assert!(!glob_matches("ab*ba", "aba"));
         assert!(glob_matches("exact", "exact"));
+    }
+
+    #[test]
+    fn the_login_callback_follows_the_entry_the_request_came_in_on() {
+        let oidc = OidcConfig {
+            issuer: "https://id.example.com".into(),
+            client_id: "komo".into(),
+            client_secret_env: DEFAULT_OIDC_SECRET_ENV.into(),
+            allowed_subjects: vec!["u-1".into()],
+            allowed_emails: vec![],
+            public_url: "https://komo.example.com".into(),
+            extra_public_urls: vec!["https://komo.tail1.ts.net:8443".into()],
+        };
+        assert_eq!(
+            oidc.public_urls().collect::<Vec<_>>(),
+            ["https://komo.example.com", "https://komo.tail1.ts.net:8443"]
+        );
+        for host in [
+            "komo.tail1.ts.net:8443",
+            "KOMO.tail1.ts.net",
+            "komo.tail1.ts.net.",
+        ] {
+            assert_eq!(
+                oidc.public_url_for_host(Some(host)),
+                "https://komo.tail1.ts.net:8443",
+                "{host}"
+            );
+        }
+        // 对不上（隧道改写成内网地址）、没带 Host：都回主地址。
+        for host in [Some("192.168.50.106:7777"), Some(""), None] {
+            assert_eq!(oidc.public_url_for_host(host), "https://komo.example.com");
+        }
+        assert_eq!(
+            OidcConfig::callback_url("https://komo.tail1.ts.net:8443/"),
+            "https://komo.tail1.ts.net:8443/auth/callback"
+        );
     }
 }

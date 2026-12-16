@@ -8,7 +8,7 @@ import { errorText } from "@/lib/errors";
 import { showToast } from "@/lib/toast";
 import { m } from "@/paraglide/messages.js";
 
-/** 主动看看的一条建议（docs/lean.md §7.8）：标题、为什么、关联的 Item 或链接；采纳 = 把 ask 当主人的话发进这个 bot 的主会话，忽略 = 以后不再提类似的。 */
+/** 主动看看的一条建议（docs/lean.md §7.8）：标题、为什么、关联的 Item 或链接；采纳 = 把 ask 当用户的话发进这个 bot 的主会话，忽略 = 以后不再提类似的。 */
 export function SuggestionCard({ suggestion }: { suggestion: Suggestion }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -19,6 +19,7 @@ export function SuggestionCard({ suggestion }: { suggestion: Suggestion }) {
       queryClient.invalidateQueries({ queryKey: keys.suggestions }),
       queryClient.invalidateQueries({ queryKey: keys.bots }),
       queryClient.invalidateQueries({ queryKey: keys.sessions.all }),
+      queryClient.invalidateQueries({ queryKey: keys.activity }),
     ];
     if (session) {
       tasks.push(queryClient.invalidateQueries({ queryKey: keys.session(session).events }));

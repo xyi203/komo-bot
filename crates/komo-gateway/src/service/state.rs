@@ -182,7 +182,7 @@ impl GatewayState {
         )
     }
 
-    /// 共享记忆（「关于主人」，所有 bot 共用，`docs/memory-redesign.md` §3）。
+    /// 共享记忆（「关于用户」，所有 bot 共用，`docs/memory-redesign.md` §3）。
     pub fn shared_files(&self) -> crate::bot_files::BotFiles {
         crate::bot_files::BotFiles::shared(
             Arc::clone(&self.bot_docs),
@@ -271,6 +271,12 @@ impl GatewayState {
                 tracing::error!(%error, "定时搬进 automations 表失败，Gateway 不起");
                 return Err(GatewayError::from(error));
             }
+        }
+        // 加短号之前建的事项按创建先后编号（可重入）。编不上不挡启动：网页上只是不显示号。
+        match komo_store::backfill_numbers(&db).await {
+            Ok(0) => {}
+            Ok(numbered) => tracing::info!(numbered, "存量事项已编短号"),
+            Err(error) => tracing::warn!(%error, "存量事项编短号失败"),
         }
         let cron: Arc<dyn CronRepo> = Arc::new(TursoAutomationRepo::new(db.clone()));
         let suggestions: Arc<dyn SuggestionRepo> = Arc::new(TursoSuggestionRepo::new(db.clone()));

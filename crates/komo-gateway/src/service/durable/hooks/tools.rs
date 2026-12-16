@@ -19,7 +19,9 @@ use komo_kernel::protocol::config::ConfigSnapshot;
 use komo_kernel::traits::{OutputWriter, Tool, ToolOutputStore};
 use komo_kernel::types::plan::ExecutionPlan;
 use komo_kernel::types::surface::AgentSurface;
-use komo_kernel::types::tool::{ToolContext, ToolDefinition, ToolError, ToolExposure, ToolOutput};
+use komo_kernel::types::tool::{
+    ToolContext, ToolDefinition, ToolError, ToolExposure, ToolNamespace, ToolOutput,
+};
 use komo_runtime::durable::harness::{HookError, ToolSet};
 
 use super::env;
@@ -71,16 +73,68 @@ impl Tool for WithdrawnTool {
 
 /// 按当前目录与配置算这个 conversation 的能力面。
 pub(crate) fn surface_for(
-    state: &GatewayState,
+    config: &ConfigSnapshot,
     resolved: &Resolved,
     catalog: &[String],
 ) -> AgentSurface {
-    let config = state.snapshot();
     komo_agent::surface_of(
         &resolved.profile,
         catalog,
-        &crate::bot_files::bot_dir_of(&config, &resolved.agent_id).join("bot.toml"),
+        &crate::bot_files::bot_dir_of(config, &resolved.agent_id).join("bot.toml"),
     )
+}
+
+/// 这个 conversation 此刻能调的外部服务：能力面里、执行器此刻装着的工具所属的组（一台 MCP 服务器
+/// 一个），按名字排、去重。系统提示的 `services` 段与会话中途的服务变更提示都用它，两边口径一致。
+/// 撤掉 / 还没连上的服务器不算（桩没有组）。
+pub(super) fn services(tools: &ToolSet) -> Vec<ToolNamespace> {
+    if tools.get("codemode").is_none() {
+        return Vec::new();
+    }
+    let mut found: BTreeMap<String, ToolNamespace> = BTreeMap::new();
+    for name in tools.surface().names() {
+        if let Some(namespace) = tools.get(name).and_then(|tool| tool.namespace()) {
+            found.entry(namespace.name.clone()).or_insert(namespace);
+        }
+    }
+    found.into_values().collect()
+}
+
+type Registry = Arc<BTreeMap<String, Arc<dyn Tool>>>;
+pub(crate) type Resources = Arc<BTreeMap<String, komo_kernel::types::resource::ToolResource>>;
+
+pub(super) struct Catalog {
+    source: Registry,
+    surface: AgentSurface,
+    tools: Registry,
+    resources: Resources,
+}
+
+pub(crate) fn tool_resources(present: &Registry, surface: &AgentSurface) -> Resources {
+    let mut found = BTreeMap::new();
+    for name in surface.names() {
+        let Some(tool) = present.get(name) else {
+            continue;
+        };
+        let definition = tool.definition();
+        let summary = definition
+            .description
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .take(160)
+            .collect();
+        found.insert(
+            name.clone(),
+            komo_kernel::types::resource::ToolResource {
+                summary,
+                doc: tool.doc().unwrap_or(definition.description),
+                schema: definition.parameters,
+            },
+        );
+    }
+    Arc::new(found)
 }
 
 /// 组 `ToolSet`：能力面、工具实现（含桩）与执行环境。
@@ -89,6 +143,7 @@ pub(super) async fn build(
     config: &ConfigSnapshot,
     resolved: &Resolved,
     outputs: Arc<dyn ToolOutputStore>,
+    cache: &std::sync::Mutex<Option<Catalog>>,
 ) -> Result<ToolSet, HookError> {
     let executor = &state.tool_executor;
     let mut catalog = executor.tool_names();
@@ -103,13 +158,40 @@ pub(super) async fn build(
             }
         }
     }
-    let surface = surface_for(state, resolved, &catalog);
+    let surface = surface_for(config, resolved, &catalog);
 
     // 能力面里有、目录里还没有的 MCP 工具：有超时地等（至多 `STARTUP_WAIT`）。
     let unresolved = executor.await_mcp(surface.names()).await;
 
     let present = executor.tools();
-    let mut tools: Vec<Arc<dyn Tool>> = present.values().cloned().collect();
+    // install / withdraw 都会发布新的 Arc。只缓存目录和能力面，环境与未连上服务器的原因每次现算。
+    let (mut tools, resources) = {
+        let mut guard = cache.lock().expect("工具目录缓存");
+        let hit = guard
+            .as_ref()
+            .is_some_and(|c| Arc::ptr_eq(&c.source, &present) && c.surface == surface);
+        if !hit {
+            let tools = present
+                .iter()
+                .filter(|(name, _)| surface.allows(name))
+                .map(|(name, tool)| {
+                    (
+                        name.clone(),
+                        crate::service::changes::Recording::wrap(tool.clone(), state),
+                    )
+                })
+                .collect();
+            *guard = Some(Catalog {
+                source: present.clone(),
+                surface: surface.clone(),
+                tools: Arc::new(tools),
+                resources: tool_resources(&present, &surface),
+            });
+        }
+        tracing::debug!(hit, tools = surface.names().len(), "装配工具目录");
+        let cached = guard.as_ref().unwrap();
+        (cached.tools.clone(), cached.resources.clone())
+    };
     let reasons: BTreeMap<&str, &str> = withdrawn
         .iter()
         .map(|(name, reason)| (name.as_str(), reason.as_str()))
@@ -124,17 +206,17 @@ pub(super) async fn build(
             continue;
         }
         if let Some(reason) = reasons.get(name.as_str()) {
-            tools.push(Arc::new(WithdrawnTool {
-                name: name.clone(),
-                reason: (*reason).to_owned(),
-            }));
+            Arc::make_mut(&mut tools).insert(
+                name.clone(),
+                Arc::new(WithdrawnTool {
+                    name: name.clone(),
+                    reason: (*reason).to_owned(),
+                }),
+            );
         }
     }
 
-    let env = env::build(state, config, resolved, outputs);
-    let tools = tools
-        .into_iter()
-        .map(|tool| crate::service::changes::Recording::wrap(tool, state))
-        .collect();
-    Ok(ToolSet::new(tools, surface, env))
+    let mut env = env::build(state, config, resolved, outputs, resources);
+    env::inherit(state, resolved, &mut env).await?;
+    Ok(ToolSet::from_catalog(tools, surface, env))
 }

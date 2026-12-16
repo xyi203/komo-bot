@@ -35,8 +35,8 @@ export function useSend(sessionId: string, events: readonly WireEvent[] | undefi
     async (id: string, body: SubmitRunRequest) => {
       const patch = (change: Partial<PendingSend>) => setPending((all) => all.map((p) => (p.id === id ? { ...p, ...change } : p)));
       try {
-        await submitRun(sessionId, body);
-        patch({ state: "sent" });
+        const accepted = await submitRun(sessionId, body);
+        patch({ state: "sent", run: accepted.run });
       } catch (error) {
         patch({ state: "failed", error: errorText(error) });
       }

@@ -439,6 +439,23 @@ impl DurableCore {
                         }
                     }
 
+                    // sticky 覆盖要的已提交状态（在第一次表写之前读）：在跑的 Run（它接着用换之前的）
+                    // 与任务会话没有自己的 `komo.agent` 时抄父的底稿。
+                    let (running, base) = match (&model, &place) {
+                        (Some(_), Placement::Existing(conversation)) => (
+                            agent_doc::running(&*storage, *conversation).await?,
+                            Some(
+                                agent_doc::base(
+                                    &*storage,
+                                    *conversation,
+                                    session.agent.as_deref().unwrap_or_default(),
+                                )
+                                .await?,
+                            ),
+                        ),
+                        _ => (None, None),
+                    };
+
                     let current = session.current_branch;
                     let conversation = realize(tx, &id, current, place).await?;
 
@@ -447,22 +464,14 @@ impl DurableCore {
                     if let Some(over) = &model {
                         let mut doc = match agent_doc::read_in(tx, conversation).await? {
                             Some(doc) => doc,
-                            None => AgentDoc::new(session.agent.clone().unwrap_or_default()),
+                            None => base.unwrap_or_else(|| {
+                                AgentDoc::new(session.agent.clone().unwrap_or_default())
+                            }),
                         };
-                        let mut changed = false;
-                        if let Some(alias) = &over.alias
-                            && doc.model.as_ref() != Some(alias)
-                        {
-                            doc.model = Some(alias.clone());
-                            changed = true;
-                        }
-                        if let Some(effort) = &over.effort
-                            && doc.effort.as_ref() != Some(effort)
-                        {
-                            doc.effort = Some(effort.clone());
-                            changed = true;
-                        }
-                        if changed {
+                        // 只给了的才改（这条路不清空：空值在 HTTP 层就是"不带"）
+                        let alias = over.alias.as_deref().filter(|alias| !alias.is_empty());
+                        let effort = over.effort.as_deref().filter(|effort| !effort.is_empty());
+                        if doc.set_pick(alias, effort, running) {
                             agent_doc::write_in(tx, conversation, &doc).await?;
                             let mut data = serde_json::Map::new();
                             for (key, value) in [
@@ -538,6 +547,72 @@ impl DurableCore {
             deduplicated: landed.deduplicated,
             status,
         })
+    }
+
+    /// 网页的模型胶囊（`PUT /v1/sessions/{id}/model`）：改这个会话当前分支的 sticky model / effort，
+    /// 不提交输入。`None` = 这一项不动，空串 = 回到默认（跟着 bot）；调用方已经按当前配置校验过。
+    /// **下一轮起生效**：此刻有 Run 在跑，它接着用换之前的（`komo.agent.before`）。值变了才写，并追加
+    /// 一条 `model.change` 展示 entry（`display` 是换完之后下一轮用的）。返回变没变。
+    pub async fn set_model(
+        &self,
+        session: &str,
+        model: Option<String>,
+        effort: Option<String>,
+        display: ModelOverride,
+    ) -> Result<bool, SessionError> {
+        let record = self.session(session).await?;
+        ensure_open(&record)?;
+        let storage = self.storage.clone();
+        let id = session.to_owned();
+        self.engine.resume();
+        let changed = self
+            .engine
+            .commit(move |tx| {
+                Box::pin(async move {
+                    // 先读后写：都是已提交状态。
+                    let session = match storage.session(&id).await {
+                        Ok(Some(record)) => record,
+                        Ok(None) => {
+                            return Ok(Err(SessionError::NotFound(format!("会话 {id}"))));
+                        }
+                        Err(error) => return Ok(Err(error.into())),
+                    };
+                    if let Err(error) = ensure_open(&session) {
+                        return Ok(Err(error));
+                    }
+                    let conversation = session.current_branch;
+                    let running = agent_doc::running(&*storage, conversation).await?;
+                    let mut doc = agent_doc::base(
+                        &*storage,
+                        conversation,
+                        session.agent.as_deref().unwrap_or_default(),
+                    )
+                    .await?;
+                    if !doc.set_pick(model.as_deref(), effort.as_deref(), running) {
+                        return Ok(Ok(false));
+                    }
+                    agent_doc::write_in(tx, conversation, &doc).await?;
+                    let mut data = serde_json::Map::new();
+                    for (key, value) in [
+                        ("alias", &display.alias),
+                        ("provider", &display.provider),
+                        ("modelId", &display.model_id),
+                        ("effort", &display.effort),
+                    ] {
+                        if let Some(value) = value {
+                            data.insert(key.to_owned(), json!(value));
+                        }
+                    }
+                    tx.append_entry(
+                        conversation,
+                        EntryDraft::new(MODEL_CHANGE_ENTRY).with_data(Value::Object(data)),
+                    )
+                    .await?;
+                    Ok(Ok(true))
+                })
+            })
+            .await??;
+        Ok(changed)
     }
 
     /// `/new`：在当前分支追加 `komo.reset`（`Harness::reset`），可带交接文字。

@@ -5,8 +5,8 @@
 //!
 //! | 调用方 | `MEMORY.md` / 主题 | 共享 `MEMORY.md`（`--shared`） | `SOUL.md` |
 //! |---|---|---|---|
-//! | 终端（不带会话，= 主人） | 写 | 写 | 写 |
-//! | 主会话里的 Run（主人发起，或定时 / 监听 / 任务交回唤醒） | 写 | 写 | 写（提示词要求只在主人要求时） |
+//! | 终端（不带会话，= 用户） | 写 | 写 | 写 |
+//! | 主会话里的 Run（用户发起，或定时 / 监听 / 任务交回唤醒） | 写 | 写 | 写（提示词：持久的做事方式变了才改，改完告诉用户） |
 //! | 主动看看、worker | 不能 | 不能 | 不能 |
 //!
 //! 和 `ops` 里的作用域一样，这只防误用，不是安全边界：身份来自环境变量。
@@ -89,7 +89,7 @@ async fn agent_of(
             Ok((agent, None))
         }
         _ => Err(OperationError::invalid(
-            "session 与 run 要么都给（bot 在 Run 里调），要么都不给（主人在终端里调）",
+            "session 与 run 要么都给（bot 在 Run 里调），要么都不给（用户在终端里调）",
         )),
     }
 }
@@ -283,10 +283,23 @@ async fn edit_whole(
             if text.trim().is_empty() {
                 return Err(OperationError::invalid("SOUL.md 不能写成空的"));
             }
+            let from = files.revision(SOUL);
             files
                 .write_soul(&text, None, writer.change("改身份说明"), now)
                 .await
                 .map_err(failure)?;
+            // 在一轮里改的由那一轮的记忆回执带出（`memory-changes`）；终端里用户直接改的，在主会话放一行回执。
+            let to = files.revision(SOUL);
+            if writer.session.is_none() && to != from {
+                super::receipts::say_soul_changed(
+                    state,
+                    &writer.agent,
+                    super::receipts::SoulEditVia::Terminal,
+                    from,
+                    to,
+                )
+                .await;
+            }
             Ok(format!(
                 "{SOUL} 已更新（第 {} 版），从下一个会话起生效",
                 files.revision(SOUL)
@@ -341,7 +354,7 @@ pub(crate) async fn read(
 fn shared_listing(files: &BotFiles) -> String {
     let memory = files.read_memory();
     let mut out = format!(
-        "共享 {MEMORY}（关于主人，所有 bot 共用；第 {} 版，{} / {} 字节）：\n",
+        "共享 {MEMORY}（关于用户，所有 bot 共用；第 {} 版，{} / {} 字节）：\n",
         files.revision(MEMORY),
         memory.len(),
         files.memory_limit()

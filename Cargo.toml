@@ -98,6 +98,11 @@ flate2 = { version = "1", default-features = false, features = [
 ] }
 tar = "0.4"
 
+# 仅 dev-dependencies：历史修复的属性测试（docs/regression-properties.md）与不变量的随机化验证
+# （docs/invariants.md）。关掉默认特性里的 fork / timeout（rusty-fork、wait-timeout），不进任何产物；
+# std 带进 regex 字符串策略。
+proptest = { version = "1", default-features = false, features = ["std"] }
+
 # §13.4：komo-llm 里按模式匹配报错文本用的 ripgrep 拆出来的库。默认特性集是空的
 # （pcre2 / simd-accel 都不开）。
 grep = { version = "0.4", default-features = false }
@@ -148,7 +153,6 @@ futures-util = { version = "0.3", default-features = false, features = [
     "std",
     "sink",
 ] }
-bytes = "1"
 tokio-util = { version = "0.7.20", features = ["io", "codec"] }
 tempfile = "3"
 # Gateway 起来时抬"能开的文件数"（limits.rs）；codemode worker 的内存看门狗读 RSS、超限 SIGKILL

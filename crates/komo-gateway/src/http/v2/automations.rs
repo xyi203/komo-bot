@@ -201,6 +201,12 @@ async fn tidy_up_set(
     Json(request): Json<TidyUpSetRequest>,
 ) -> ApiResult<Json<CommandReply>> {
     let state = &api.state;
+    crate::service::bot_messages::refuse_if_bot_turn(
+        state,
+        request.caller.as_ref(),
+        "改整理的设置",
+    )
+    .await?;
     let snapshot = state.snapshot();
     let profile = match request
         .agent
@@ -358,8 +364,47 @@ async fn create_once(api: &Api, request: AutomationCreateRequest) -> ApiResult<C
             reply.text,
         ));
     }
+    let handle = komo_runtime::durable::harness::handle_of(&reply);
+    if let Some(handle) = &handle {
+        let detail = match (request.after_secs, &request.at) {
+            (Some(secs), _) if secs >= 3600 && secs % 3600 == 0 => {
+                format!("{} 小时后", secs / 3600)
+            }
+            (Some(secs), _) if secs >= 60 => format!("{} 分钟后", secs / 60),
+            (Some(secs), _) => format!("{secs} 秒后"),
+            (None, Some(at)) => at.clone(),
+            (None, None) => String::new(),
+        };
+        let title = request
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                request
+                    .prompt
+                    .trim()
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(30)
+                    .collect()
+            });
+        crate::service::background_runs::remember(
+            state,
+            Some(identity),
+            request.request_key.as_str(),
+            komo_kernel::protocol::background::RunReceiptKind::Automation,
+            handle,
+            &title,
+            &detail,
+        )
+        .await;
+    }
     Ok(CommandReply {
-        handle: komo_runtime::durable::harness::handle_of(&reply),
+        handle,
         text: reply.text,
     })
 }
@@ -370,6 +415,12 @@ async fn require_evidence(
     caller: Option<&komo_kernel::protocol::http::CallerIdentity>,
     verb: &str,
 ) -> ApiResult<()> {
+    let what = if verb.ends_with("remove") {
+        "删 automation"
+    } else {
+        "建 automation"
+    };
+    crate::service::bot_messages::refuse_if_bot_turn(state, caller, what).await?;
     let (session, run) = match caller {
         Some(identity) => (Some(identity.session.clone()), Some(identity.run.clone())),
         None => (None, None),
@@ -454,10 +505,21 @@ async fn create_recurring(api: &Api, request: AutomationCreateRequest) -> ApiRes
             "已登记 #{}「{}」（{}）",
             summary.id, job.name, summary.schedule
         ),
-        handle: Some(summary.id),
+        handle: Some(summary.id.clone()),
     };
     api.idempotency
         .remember(Some(&request.request_key), &hash, &reply);
+    // 这一轮回复下面出一行「建了定时：…」（`docs/redesign-product.md` §4.2）。
+    crate::service::background_runs::remember(
+        state,
+        request.caller.as_ref(),
+        request.request_key.as_str(),
+        komo_kernel::protocol::background::RunReceiptKind::Automation,
+        &summary.id,
+        &job.name,
+        &summary.schedule,
+    )
+    .await;
     Ok(reply)
 }
 
@@ -638,7 +700,7 @@ async fn runs(
 }
 
 /// 领域并进 automation 的一次性核对（只读）：有定时的领域已经是重复的 automation（定时存在它那一行），
-/// 没有定时的列出来，转 Item 还是丢弃由主人定。
+/// 没有定时的列出来，转 Item 还是丢弃由用户定。
 async fn migrate_areas(State(api): State<Api>) -> ApiResult<Json<AreaMigrationResponse>> {
     let state = &api.state;
     let areas = state

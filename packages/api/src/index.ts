@@ -1,4 +1,5 @@
 export * from "./actions";
+export * from "./activity";
 export * from "./auth";
 export { notifyUnauthorized, setUnauthorizedHandler } from "./unauthorized";
 export { ApiError, isApiError } from "./errors";
@@ -8,6 +9,7 @@ export * from "./bots";
 export { keys } from "./keys";
 export { uuid } from "./uuid";
 export { subscribeSession, type StreamState, type SubscribeOptions } from "./sse";
+export { followGlobalStream, globalLive, startGlobalStream, useGlobalLive } from "./global-stream";
 export {
   fetchHealth,
   fetchSessionPage,
@@ -20,11 +22,13 @@ export {
   useModels,
   useRunDiff,
   useSessionChanges,
+  useSessionModel,
   useSessionEvents,
   useSessionSearch,
   useSessions,
   useSessionTree,
   useSuggestions,
+  prefetchSuggestions,
   type Delta,
   type SessionPages,
   type EventsStatus,
@@ -41,3 +45,6 @@ export * from "./memory";
 export * from "./monitors";
 export * from "./config-models";
 export * from "./push";
+export * from "./usage";
+export * from "./background";
+export * from "./chats";

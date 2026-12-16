@@ -66,7 +66,6 @@ pub const LABEL_KIND: &str = "label";
 pub const SESSION_INFO_KIND: &str = "session.info";
 pub const BRANCH_SUMMARY_KIND: &str = "branch.summary";
 pub const MODEL_CHANGE_KIND: &str = "model.change";
-pub const CONTEXT_EDIT_KIND: &str = "context.edit";
 
 /// 一个 conversation 与它自己的全部 entry（按 ID 升序）。
 #[derive(Debug, Clone, Copy)]

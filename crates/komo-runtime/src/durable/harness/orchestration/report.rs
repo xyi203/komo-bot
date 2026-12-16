@@ -26,8 +26,8 @@
 //!   一次；带结果契约的回答只放 JSON，不看状态行。
 
 use komo_kernel::durable::{
-    Content, ConversationId, EntryId, EntryRecord, Message, SessionLifecycle, SubmissionId,
-    SubmissionSettlement, TaskId,
+    Content, ConversationId, EntryId, EntryRecord, Message, SubmissionId, SubmissionSettlement,
+    TaskId,
 };
 use komo_kernel::types::chat::is_silent_reply;
 use komo_kernel::types::delegate::{DelegateContract, Validation, validate};
@@ -41,7 +41,7 @@ use super::{
 };
 use crate::durable::error::DurableError;
 use crate::durable::harness::generation::GenerationTask;
-use crate::durable::harness::inbox::{self, At, Boundary, InputEntry, SubmissionDraft, WhenBusy};
+use crate::durable::harness::inbox::{self, At, Boundary, InboxItem, InputEntry};
 use crate::durable::harness::live::{self, LiveState};
 use crate::durable::tx::Tx;
 
@@ -236,7 +236,7 @@ fn contract_verdict(contract: &DelegateContract, text: &str) -> String {
 /// - `boundary` 由调用方在闭包开头（第一次表写之前）[`inbox::prepare_boundary`] 备好——放置要读
 ///   最新的 head 标记。
 /// - 放置顺序同 final boundary：先排队的 write，再 steer 与 followUp（用户的与内部的一起，各按
-///   ID 序，队列模式照旧：`OneAtATime` 每种取第一项，余下的留给后继 run 自己的 boundary）。
+///   ID 序，队列模式照旧：`OneAtATime` 每种取第一项，连续的同 Item 普通成功交回算一组）。
 ///   没有输入可放（只有 write 或收件箱空）就不起 run，write 照样放了。
 /// - **取消时排队的用户输入**去留不在这里决定：`Harness::abort_conversation` 先撤回它们再 abort，
 ///   收件箱里就只剩内部输入；`Harness::abort_run` 不撤，它们和别的一起在这里放置。后继 run 里
@@ -428,17 +428,7 @@ async fn report(
 
     // 父不在了就没有可交回的对象；不能因此让这次收尾失败（失败路径会再走一遍这里）。
     let parent = doc.parent;
-    let Some(parent_record) = tx.conversation(parent).await? else {
-        return Ok(None);
-    };
-    // 父所在的 Session 已经在删（`closing` / `deleted` / `purged`）：不再交回——交回的输入是内部
-    // 输入，会在父里起后继 run，删除流程撤过一遍之后晚到的结果不能再让已删的会话动起来。
-    if let Some(session) = parent_record.session.as_deref()
-        && tx
-            .session(session)
-            .await?
-            .is_some_and(|record| record.lifecycle != SessionLifecycle::Active)
-    {
+    if !super::can_wake(tx, parent).await? {
         return Ok(None);
     }
     // 带契约的回答只放 JSON，结局看契约复验，不看状态行。
@@ -456,37 +446,52 @@ async fn report(
         }
         _ => String::new(),
     };
+    let working = super::super::working::handoff(tx, conversation).await?;
     let input = format!(
-        "[后台任务 #{handle}「{title}」{headline}{facts}]\n\n{text}\n\n{verdict}\
+        "[后台任务 #{handle}「{title}」{headline}{facts}]\n\n{text}\n\n{verdict}{working}\
          （这是后台任务交回的结果，不是用户发来的消息；用户看不到上面这段，请把结论转告用户。）",
         handle = short_handle(conversation.get()),
         title = doc.title,
     );
-    let draft = SubmissionDraft::Input {
-        content: Content::Text(input),
-        entry: Some(InputEntry::new(
-            TASK_RESULT_ENTRY,
-            Some(json!({
-                "task": {
-                    "conversation": conversation,
-                    "handle": conversation.to_string(),
-                    "title": doc.title,
-                    "outcome": match outcome {
-                        Outcome::Completed => "completed",
-                        Outcome::NotCompleted => "notCompleted",
-                    },
-                    "status": status.map(Status::as_str),
-                    "rounds": run.rounds,
-                }
-            })),
-        )),
-        when_busy: WhenBusy::Steer,
-        request_id: Some(format!("task-result:{conversation}:{first}")),
-        // 交回的结果是内部输入：父被取消时不撤，非正常收尾后用它起后继 run。
-        internal: true,
-    };
+    let mut data = json!({
+        "task": {
+            "conversation": conversation,
+            "handle": conversation.to_string(),
+            "title": doc.title,
+            "outcome": match outcome {
+                Outcome::Completed => "completed",
+                Outcome::NotCompleted => "notCompleted",
+            },
+            "status": status.map(Status::as_str),
+            "rounds": run.rounds,
+        }
+    });
+    if let [item] = doc.goals.as_slice()
+        && status == Some(Status::Done)
+        && !doc.stopped
+        && !events_only
+    {
+        data["batchItem"] = json!(item);
+    }
+    let draft = super::wake_input(
+        TASK_RESULT_ENTRY,
+        data,
+        input,
+        format!("task-result:{conversation}:{first}"),
+    );
     inbox::admit(tx, generation, parent, &draft, generation.modes()).await?;
     Ok(None)
+}
+
+pub(crate) fn batch_item(input: &InboxItem) -> Option<&str> {
+    match input {
+        InboxItem::Steer {
+            entry: Some(entry),
+            internal: true,
+            ..
+        } if entry.kind == TASK_RESULT_ENTRY => entry.data.as_ref()?.get("batchItem")?.as_str(),
+        _ => None,
+    }
 }
 
 /// 从最后一条回复里取 JSON 并按契约验一遍：`task` 交回之前的复验（`orchestration::report`）用它。

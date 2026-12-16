@@ -2,32 +2,26 @@ import { useBots } from "@komo/api";
 import { Link, useRouterState } from "@tanstack/react-router";
 import type { ComponentProps, ReactNode } from "react";
 import { Icon, type IconName } from "@/components/icon";
-import { openPalette, usePaletteOpen } from "@/features/palette/store";
-import { openSettings, useSettingsState } from "@/features/settings/store";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { hasBotColumn, isAutomationsPath } from "./paths";
-import { useSettingsProblem } from "./rail";
 
 const item =
   "relative flex min-h-14 min-w-0 cursor-pointer flex-col items-center justify-center gap-0.5 text-[11px] leading-4 text-muted no-underline transition-colors active:bg-hover";
 const on = "text-text [&_svg]:stroke-[1.9]";
 
 /**
- * 窄屏的底部标签栏（图标栏在手机上的样子）：Bots、Automations（定时）、搜索、设置。
- * 角标与图标栏一致：Bots 上是在等你的条数，设置上是连接 / 配置的提醒点。
+ * 窄屏的底部标签栏（侧栏在手机上的样子，docs/redesign-product.md §7）：对话、动态、定时三个（事项并在动态里）。
+ * 角标与侧栏一致：对话上是在等你的条数，设置上是连接 / 配置的提醒点。
  * 底部留出 iOS 的安全区（主屏幕横条）。
  */
 export function TabBar() {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const waiting = useBots().data?.waiting_count ?? 0;
-  const paletteOpen = usePaletteOpen();
-  const settingsOpen = useSettingsState().open;
-  const { problem, label: settingsLabel } = useSettingsProblem();
-  const dot = "absolute top-2 left-1/2 ml-2.5 size-2 rounded-full shadow-[0_0_0_2px_var(--color-ground)]";
   return (
-    <nav aria-label={m.nav_label()} className="grid shrink-0 grid-cols-4 border-t border-border bg-ground pb-[env(safe-area-inset-bottom)]">
-      <Tab to="/bots" icon="bot" text={m.nav_bots()} label={waiting > 0 ? m.nav_bots_waiting({ count: waiting }) : m.nav_bots()} active={hasBotColumn(pathname)}>
+    <nav aria-label={m.nav_label()} className="grid shrink-0 grid-cols-3 border-t border-border bg-ground pb-[var(--safe-bottom)]">
+      <Tab to="/bots" icon="chat" text={m.sidebar_chats()} label={m.sidebar_chats()} active={hasBotColumn(pathname)} />
+      <Tab to="/activity" icon="inbox" text={m.nav_activity()} label={waiting > 0 ? m.activity_waiting({ count: waiting }) : m.nav_activity()} active={pathname.startsWith("/activity") || pathname.startsWith("/goals")}>
         {waiting > 0 && (
           <span
             aria-hidden="true"
@@ -38,15 +32,6 @@ export function TabBar() {
         )}
       </Tab>
       <Tab to="/automations" icon="clock" text={m.nav_automations()} label={m.nav_automations()} active={isAutomationsPath(pathname)} />
-      <button type="button" aria-label={m.nav_search()} aria-pressed={paletteOpen} onClick={openPalette} className={cn(item, paletteOpen && on)}>
-        <Icon name="search" />
-        {m.nav_search()}
-      </button>
-      <button type="button" aria-label={settingsLabel} aria-pressed={settingsOpen} onClick={() => openSettings()} className={cn(item, settingsOpen && on)}>
-        <Icon name="gear" />
-        {m.nav_settings()}
-        {problem && <span aria-hidden="true" className={cn(dot, problem === "down" ? "bg-negative" : "bg-wait-dot")} />}
-      </button>
     </nav>
   );
 }

@@ -26,7 +26,8 @@ pub mod worker;
 /// 引擎构建标识（[`engine_version`]），`komo` 版本号不同照常跑（[`Hello::compatible_with`]）。
 /// 5：切换为 djs（JS/TS）引擎与流式 `wait`（先完先交付 + 交付序记账）。
 /// 6：脚本入口 `$` / `read` / `edit`；`text()` 的每一段随即发给宿主（`{"text": ..}`），超时被杀时还拿得到。
-pub const WORKER_PROTOCOL: u32 = 6;
+/// 7：`api()` 查工具（精简 TS 签名）。
+pub const WORKER_PROTOCOL: u32 = 7;
 /// 一次熵请求最多向宿主要这么多字节。
 const MAX_URANDOM: usize = 1 << 16;
 
@@ -97,12 +98,6 @@ pub fn live(request: &Nondet) -> Result<serde_json::Value, String> {
             ))
         }
     }
-}
-
-/// 脚本前置代码（`prelude.js`）的哈希：写进 `codemode.start` 指纹，它变了意味着同一段脚本的
-/// 行为可能变了。
-pub fn prelude_hash() -> komo_kernel::types::digest::ContentHash {
-    komo_kernel::types::digest::ContentHash::of_str(djs::PRELUDE)
 }
 
 /// 怎么起一个 worker。
@@ -190,8 +185,21 @@ impl Worker {
     }
 
     /// 当前进程的可执行文件，Gateway 启动时解析一次。
+    ///
+    /// Linux 上固定用 `/proc/self/exe`：即使磁盘上的 `komo` 在升级时被原子替换，每次起
+    /// worker 仍执行 Gateway 自己正在跑的那份二进制；macOS 等没有 `/proc/self/exe` 的平台
+    /// 沿用 `std::env::current_exe()`。
     pub fn current_exe() -> std::io::Result<Self> {
-        std::env::current_exe().map(Self::exe)
+        self_exe_path().map(Self::exe)
+    }
+
+    /// 子进程模式要执行的路径；进程内测试 worker 返回 `None`。
+    pub fn exe_path(&self) -> Option<&std::path::Path> {
+        match &self.launch {
+            Launch::Process(path) => Some(path.as_path()),
+            #[cfg(any(test, feature = "test-support"))]
+            Launch::InProcess(_) => None,
+        }
     }
 
     fn base() -> Self {
@@ -527,6 +535,17 @@ async fn with_stderr_tail(
         error
     } else {
         format!("{error}\n{tail}")
+    }
+}
+
+fn self_exe_path() -> std::io::Result<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        Ok(PathBuf::from("/proc/self/exe"))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        std::env::current_exe()
     }
 }
 

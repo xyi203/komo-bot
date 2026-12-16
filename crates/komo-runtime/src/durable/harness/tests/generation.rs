@@ -467,6 +467,16 @@ async fn different_arguments_are_not_a_streak() {
             .and_then(|d| d.get("count"))
             .is_none())
     );
+    let notes = world.entries_of("komo.note").await;
+    let checkpoints = notes
+        .iter()
+        .filter_map(|e| e.data.as_ref()?.get("workingCheckpoint"))
+        .collect::<Vec<_>>();
+    assert_eq!(checkpoints.len(), 1);
+    assert_eq!(checkpoints[0]["rounds"], 6);
+    assert_eq!(checkpoints[0]["results"].as_array().unwrap().len(), 6);
+    assert!(last_user_text(&world.script.requests()[6]).contains("komo context working --write"));
+    assert!(world.entries_of("komo.working").await.is_empty());
     engine.close().await.unwrap();
 }
 
@@ -997,6 +1007,57 @@ fn reply_with_usage(
     Step::Reply(message)
 }
 
+/// 压缩开着时用量行的分母是压缩阈值，后面附模型窗口；provider 没报用量的那一轮，上下文是估算值，标 ≈。
+#[tokio::test(start_paused = true)]
+async fn the_meter_divides_by_the_compaction_threshold_and_marks_estimates() {
+    let world = World::new();
+    let read = Arc::new(TestTool::reader("read", &world.log));
+    world.tools(vec![read]);
+    world.hooks.set_model(Some(priced_model()));
+    world.hooks.set_compaction(
+        true,
+        super::super::compaction::CompactionSettings {
+            keep_recent_tokens: 20_000,
+            memo_tokens: 1_000,
+            max_context_tokens: 150_000,
+            window_ratio: 0.9,
+        },
+    );
+    world.script.push(reply_with_usage(
+        call_reply(&[("c1", "read", json!({"path": "a"}))]),
+        100_000,
+        80_000,
+        10_000,
+        1_000,
+    ));
+    // 第二轮 provider 什么用量都没报。
+    let mut silent = call_reply(&[("c2", "read", json!({"path": "b"}))]);
+    silent.extra.remove("usage");
+    world.script.push(Step::Reply(silent));
+    world.script.reply("all done");
+
+    let engine = world.open().await;
+    let id = world.submit(&engine, "inspect").await;
+    world.harness.wait(&engine, id).await.unwrap();
+
+    let requests = world.script.requests();
+    let r2 = outline(&requests[1]);
+    assert!(
+        r2.last()
+            .unwrap()
+            .contains("context 100,000 / 150,000（压缩阈值，窗口 200,000） |"),
+        "{r2:?}"
+    );
+    let r3 = outline(&requests[2]);
+    let meter = r3.last().unwrap();
+    assert!(meter.contains("turn 2 | context ≈"), "{r3:?}");
+    assert!(
+        meter.contains(" / 150,000（压缩阈值，窗口 200,000） |"),
+        "{r3:?}"
+    );
+    engine.close().await.unwrap();
+}
+
 #[tokio::test(start_paused = true)]
 async fn meter_accumulates_usage_and_cost_across_rounds_and_lands_after_tool_results() {
     let world = World::new();
@@ -1150,5 +1211,47 @@ async fn multiple_notes_in_one_turn_merge_into_a_single_komo_note() {
         last_req[last_req.len() - 2],
         Message::ToolResult(_)
     ));
+    engine.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn codemode_streak_ignores_description() {
+    for (variable, expected) in [(false, true), (true, true)] {
+        let world = World::new();
+        for n in 0..6 {
+            let description = if variable {
+                format!("check {n}")
+            } else {
+                "check".to_string()
+            };
+            world.script.calls(&[(
+                &format!("c{n}"),
+                "codemode",
+                json!({"code":"return await read('a')","description":description}),
+            )]);
+        }
+        world.script.reply("ok");
+        let engine = world.open().await;
+        let id = world.submit(&engine, "hi").await;
+        let _ = world.harness.wait(&engine, id).await.unwrap();
+        let req = world.script.requests();
+        assert_eq!(req.len(), 7);
+        assert_eq!(last_user_text(&req[6]).contains("完全相同的参数"), expected);
+        engine.close().await.unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn frozen_request_does_not_ask_for_a_current_tool_model() {
+    let world = World::new();
+    world.script.reply("ok");
+    world
+        .hooks
+        .fail_tools_once(HookError::NoModel("gone".into()));
+    let engine = world.open().await;
+    let id = world.submit(&engine, "hi").await;
+    let settled = world.harness.wait(&engine, id).await.unwrap();
+    assert!(matches!(input_state(&settled), InputState::Done { .. }));
+    assert_eq!(world.script.request_count(), 1);
     engine.close().await.unwrap();
 }

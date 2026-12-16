@@ -5,7 +5,9 @@ import { segments } from "./process";
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/icon";
 import { cn } from "@/lib/utils";
-import { wakeHeaderOf } from "./events";
+import { wakeHeaderOf, workerReport } from "./events";
+import { botMailOf } from "@/features/bots/mail";
+import { BotMailCard } from "./bot-mail-card";
 import { StepsFold } from "./steps";
 import { UserBubble, WakeNotice } from "./user-bubble";
 
@@ -19,7 +21,7 @@ import { UserBubble, WakeNotice } from "./user-bubble";
  */
 export function InlineProcess({ turn, streaming, thinking = "" }: { turn: Turn; streaming: boolean; thinking?: string }) {
   const live = turn.status === "running" || turn.status === "queued";
-  const parts = segments(turn.process).filter((part) => part.kind === "steps" || part.kind === "text" || part.kind === "steer");
+  const parts = segments(turn.process).filter((part) => part.kind === "steps" || part.kind === "text" || (part.kind === "steer" && !workerReport(part.text)));
   const lastIndex = parts.length - 1;
   // 这一轮的思考正在流进来：由下面的思考框说话，上一组过程不再标「在跑」
   const thinkingLive = live && !!thinking;
@@ -37,6 +39,8 @@ export function InlineProcess({ turn, streaming, thinking = "" }: { turn: Turn; 
           <Markdown key={part.id} text={part.text} className="process-in my-3" />
         ) : part.kind === "steer" ? (
           (() => {
+            const mail = botMailOf(part.text);
+            if (mail) return <BotMailCard key={part.id} mail={mail} className="process-in my-2" />;
             const wake = wakeHeaderOf(part.text);
             return wake ? (
               <WakeNotice key={part.id} header={wake} text={part.text} className="process-in my-2" />

@@ -13,13 +13,15 @@ use axum::{Json, Router};
 use komo_kernel::durable::context_edit::ContextListing;
 use komo_kernel::durable::legacy_ids;
 use komo_kernel::protocol::http::{
-    ChatListResponse, ContextEditRequest, ContextEditResponse, CreateSessionRequest,
-    DeleteSessionRequest, PurgeBlocked, PurgeSessionRequest, PurgeSessionResponse, SessionDetail,
-    SessionLifecycleResponse, SessionListQuery, SessionListResponse, SessionSearchQuery,
-    SessionSearchResponse, SessionSummary, SubmitRunRequest, SubmitRunResponse,
+    ArchiveSessionRequest, ChatListResponse, ContextEditRequest, ContextEditResponse,
+    CreateSessionRequest, DeleteSessionRequest, PurgeBlocked, PurgeSessionRequest,
+    PurgeSessionResponse, SessionDetail, SessionLifecycleResponse, SessionListQuery,
+    SessionListResponse, SessionModel, SessionSearchQuery, SessionSearchResponse, SessionSummary,
+    SetSessionModelRequest, SubmitRunRequest, SubmitRunResponse, WorkingMemory, WorkingRequest,
 };
 use komo_kernel::types::ids::{RunId, Seq, SessionId};
 use komo_kernel::types::model::Effort;
+use komo_kernel::types::model::ModelConfig;
 use komo_kernel::types::status::{RunState, SessionState};
 use komo_runtime::durable::harness::WhenBusy;
 
@@ -29,6 +31,7 @@ use crate::http::idempotency::body_hash;
 use crate::service::durable::DurableCore;
 use crate::service::durable::hooks;
 use crate::service::durable::sessions::NewSession;
+use crate::service::durable::sessions::agent_doc;
 use crate::service::durable::sessions::lifecycle;
 use crate::service::durable::submit::shell;
 use crate::service::durable::submit::{Accepted, InputRequest, ModelOverride};
@@ -42,11 +45,21 @@ pub fn routes() -> Router<Api> {
         .route("/v1/session-search", get(search))
         .route("/v1/sessions/{id}", get(detail))
         .route("/v1/sessions/{id}/runs", post(submit))
+        .route(
+            "/v1/sessions/{id}/model",
+            get(session_model).put(set_session_model),
+        )
         .route("/v1/sessions/{id}/context", get(context))
+        .route(
+            "/v1/sessions/{id}/context/working",
+            get(working).post(update_working),
+        )
         .route("/v1/sessions/{id}/context/edits", post(context_edit))
         .route("/v1/sessions/{id}/delete", post(delete))
         .route("/v1/sessions/{id}/purge", post(purge))
         .route("/v1/sessions/{id}/restore", post(restore))
+        .route("/v1/sessions/{id}/archive", post(archive))
+        .route("/v1/sessions/{id}/remove", post(remove))
 }
 
 /// query 里那个开关开着吗。`?all`、`?all=1`、`?all=true`、`?all=yes` 都算开（
@@ -95,8 +108,8 @@ async fn search(
     Ok(Json(sessions::search(&api.state, query).await?))
 }
 
-/// `POST /v1/sessions`：建会话（sessions 行 + 根 conversation + `komo.agent`，一次提交），落在默认
-/// Agent 名下。请求键和正文哈希随会话持久化。
+/// `POST /v1/sessions`：建会话（sessions 行 + 根 conversation + `komo.agent`，一次提交），落在 `bot`
+/// 名下（没给是默认 Agent；给了找不到 404）。请求键和正文哈希随会话持久化。
 async fn create(
     State(api): State<Api>,
     Json(request): Json<CreateSessionRequest>,
@@ -104,8 +117,11 @@ async fn create(
     let hash = body_hash(&request);
     let core = api.state.core()?;
     // 支线对话：用户自己开的普通会话（`kind = normal`），来源 `web`；消息直通，不经任何分发。
-    let mut spec = NewSession::new(api.state.snapshot().agent.default_bot.clone())
-        .source(crate::service::durable::chats::WEB_SOURCE);
+    let agent = match request.bot.as_deref() {
+        Some(wanted) => bot_id(&api, wanted)?,
+        None => api.state.snapshot().agent.default_bot.clone(),
+    };
+    let mut spec = NewSession::new(agent).source(crate::service::durable::chats::WEB_SOURCE);
     if let Some(title) = &request.title {
         spec = spec.title(title);
     }
@@ -131,6 +147,24 @@ pub(crate) struct ChatsQuery {
     /// `true` = 已归档的支线（逻辑删除了、可恢复的），见 `DurableCore::archived_chats`。
     #[serde(default)]
     archived: bool,
+    /// 只要这个 bot 的对话（UUID 或名字）：它的主对话打头，再是它名下的支线。
+    #[serde(default)]
+    bot: Option<String>,
+}
+
+/// 按 UUID 或名字找 bot（同 `komo --bot`），回它的 UUID；找不到 404，写得有歧义 400。
+pub(crate) fn bot_id(api: &Api, wanted: &str) -> Result<String, ApiFailure> {
+    let snapshot = api.state.snapshot();
+    snapshot
+        .agent
+        .resolve_ref(wanted.trim())
+        .map(|profile| profile.id.clone())
+        .map_err(|err| match err {
+            komo_kernel::types::agent::ResolveBotError::NotFound { .. } => {
+                ApiFailure::not_found(err.to_string())
+            }
+            _ => ApiFailure::invalid(err.to_string()),
+        })
 }
 
 async fn chats(
@@ -138,10 +172,14 @@ async fn chats(
     Query(query): Query<ChatsQuery>,
 ) -> ApiResult<Json<ChatListResponse>> {
     let core = api.state.core()?;
-    Ok(Json(if query.archived {
-        core.archived_chats().await?
-    } else {
-        core.chats().await?
+    let bot = match query.bot.as_deref().filter(|bot| !bot.trim().is_empty()) {
+        Some(wanted) => Some(bot_id(&api, wanted)?),
+        None => None,
+    };
+    Ok(Json(match (query.archived, bot) {
+        (true, bot) => core.archived_chats_of(bot.as_deref()).await?,
+        (false, Some(bot)) => core.bot_chats(&bot).await?,
+        (false, None) => core.chats().await?,
     }))
 }
 
@@ -195,7 +233,8 @@ async fn model_override(
             hooks::resolve(&api.state, &*core.storage, record.current_branch, &snapshot)
                 .await
                 .map_err(|error| ApiFailure::invalid(error.to_string()))?
-                .model
+                .model(&api.state, &snapshot)
+                .map_err(|error| ApiFailure::invalid(error.to_string()))?
         }
     };
     if let Some(effort) = effort {
@@ -210,6 +249,95 @@ async fn model_override(
         model_id: Some(config.model.clone()),
         effort: effort.map(|effort| effort.as_str().to_owned()),
     }))
+}
+
+/// 这个会话下一轮用的模型（当前分支）；`edit` 有就按改完之后算（`PUT` 先这样校验再写）。
+async fn next_model(
+    api: &Api,
+    core: &DurableCore,
+    id: &str,
+    edit: Option<&SetSessionModelRequest>,
+) -> Result<(SessionModel, ModelConfig), ApiFailure> {
+    let record = core.session(id).await?;
+    let snapshot = api.state.snapshot();
+    let mut resolved = hooks::resolve(&api.state, &*core.storage, record.current_branch, &snapshot)
+        .await
+        .map_err(|error| ApiFailure::invalid(error.to_string()))?;
+    let pending = resolved.own_doc
+        && resolved
+            .doc
+            .as_ref()
+            .and_then(|doc| doc.before.as_ref())
+            .zip(resolved.run_first)
+            .is_some_and(|(before, run)| before.run == run.get());
+    if let Some(edit) = edit {
+        let mut doc = agent_doc::base(
+            &*core.storage,
+            record.current_branch,
+            record.agent.as_deref().unwrap_or_default(),
+        )
+        .await
+        .map_err(crate::service::durable::sessions::SessionError::from)?;
+        doc.set_pick(edit.model.as_deref(), edit.effort.as_deref(), None);
+        resolved.doc = Some(doc);
+        resolved.own_doc = true;
+    }
+    resolved.run_first = None;
+    let config = resolved
+        .model(&api.state, &snapshot)
+        .map_err(|error| ApiFailure::invalid(error.to_string()))?;
+    let custom = resolved.own_doc
+        && resolved
+            .doc
+            .as_ref()
+            .is_some_and(|doc| doc.model.is_some() || doc.effort.is_some());
+    Ok((
+        SessionModel {
+            model: resolved.next_alias(&snapshot),
+            effort: config
+                .effort
+                .as_ref()
+                .map(|effort| effort.as_str().to_owned()),
+            custom,
+            pending,
+        },
+        config,
+    ))
+}
+
+/// `GET /v1/sessions/{id}/model`：这个会话下一轮用的模型与 effort（网页输入框的模型胶囊）。
+async fn session_model(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<SessionModel>> {
+    let core = api.state.core()?;
+    Ok(Json(next_model(&api, core, &id, None).await?.0))
+}
+
+/// `PUT /v1/sessions/{id}/model`：改这个会话用的模型 / effort（不发消息，下一轮起生效）。不认识的
+/// alias、这个模型不支持的 effort 400；会话不收输入（归档、删除）409。
+async fn set_session_model(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    Json(request): Json<SetSessionModelRequest>,
+) -> ApiResult<Json<SessionModel>> {
+    let core = api.state.core()?;
+    if let Some(state) = core.input_refusal(&id).await? {
+        return Err(ApiFailure::session_not_open(state));
+    }
+    let (next, config) = next_model(&api, core, &id, Some(&request)).await?;
+    if let Err(problem) = api.state.caps.check(&config) {
+        return Err(ApiFailure::invalid(problem.to_string()));
+    }
+    let display = ModelOverride {
+        alias: Some(next.model.clone()),
+        provider: Some(config.provider.clone()),
+        model_id: Some(config.model.clone()),
+        effort: next.effort.clone(),
+    };
+    core.set_model(&id, request.model, request.effort, display)
+        .await?;
+    Ok(Json(next_model(&api, core, &id, None).await?.0))
 }
 
 /// 提交回执：旧协议的形状（`seq` = 受理那一帧 `RunAccepted` 的 `Seq`）。
@@ -369,6 +497,45 @@ async fn restore(
     }))
 }
 
+/// `POST /v1/sessions/{id}/archive`：归档（逻辑删除，能恢复）。主对话 400；还在跑的不带 `stop` 409，
+/// 带了就先停下再归档。已经归档的幂等。
+async fn archive(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    body: Option<Json<ArchiveSessionRequest>>,
+) -> ApiResult<Json<SessionLifecycleResponse>> {
+    let request = body.map(|Json(request)| request).unwrap_or_default();
+    let core = api.state.core()?;
+    let outcome = core.archive_session(&id, request.stop).await?;
+    lifecycle_response(core, id, outcome).await
+}
+
+/// `POST /v1/sessions/{id}/remove`：删除（立刻停下的逻辑删除，内容不动；不再出现在「已归档」里，
+/// `?all` 的清单仍列，`restore` 拿得回来）。主对话 400。幂等。
+async fn remove(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<SessionLifecycleResponse>> {
+    let core = api.state.core()?;
+    let outcome = core.remove_session(&id).await?;
+    lifecycle_response(core, id, outcome).await
+}
+
+async fn lifecycle_response(
+    core: &DurableCore,
+    id: String,
+    outcome: lifecycle::Deleted,
+) -> ApiResult<Json<SessionLifecycleResponse>> {
+    let notices = core.worktree_notices(&id).await?;
+    Ok(Json(SessionLifecycleResponse {
+        session: SessionId::from_raw(id),
+        state: crate::service::durable::sessions::state_of(outcome.lifecycle),
+        changed_at: crate::service::durable::sessions::time_of(outcome.changed_at),
+        cancelled: outcome.cancelled,
+        notices,
+    }))
+}
+
 /// `POST /v1/sessions/{id}/purge`（§8.10 第 3 条）：要求已 `deleted`；有没做完的工作（或记忆证据、
 /// 未送出的投递、cron 触发）就 409 并列出；否则一次提交 `PurgeConversations` + 墓碑，之后删目录。幂等。
 async fn purge(
@@ -401,4 +568,23 @@ async fn purge(
             blockers,
         })),
     }
+}
+
+async fn working(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Option<WorkingMemory>>> {
+    Ok(Json(api.state.core()?.working(&id).await?))
+}
+
+async fn update_working(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    Json(request): Json<WorkingRequest>,
+) -> ApiResult<Json<()>> {
+    if request.caller.session.as_str() != id {
+        return Err(ApiFailure::invalid("只能更新当前会话的工作记忆"));
+    }
+    api.state.core()?.update_working(request).await?;
+    Ok(Json(()))
 }

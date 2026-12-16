@@ -1460,6 +1460,7 @@ mod task_list {
             stopped: false,
             goals: Vec::new(),
             workdir: None,
+            keep_secs: None,
             session: None,
         };
         let root = record.root_conversation;
@@ -1721,6 +1722,326 @@ mod task_list {
         let tasks = all(&core, false).await;
         let line = row(&tasks, &task);
         assert_eq!((line.state, line.outcome), (TaskState::Running, None));
+    }
+
+    /// 在跑的 worker 直接归档被拒（`Busy`，说清是哪个 worker、怎么办）；`stop` 先停下再归档：
+    /// 取消在跑的一轮，进 `deleted`，默认清单里不见，`all` 里是「已归档」。
+    #[tokio::test]
+    async fn archiving_a_running_worker_is_refused_unless_it_is_stopped_first() {
+        let permits = Arc::new(Semaphore::new(0));
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _) = open_at(
+            dir.path(),
+            Arc::new(Gate {
+                inner: FakeLlm::finisher("好"),
+                permits,
+            }),
+        )
+        .await;
+        let (home, _) = core.main_session("assistant").await.unwrap();
+        let task = dispatched(&core, &home, "在跑的", None, false).await;
+        core.submit_input(&task.id, InputRequest::new("开工"))
+            .await
+            .unwrap();
+        assert_eq!(
+            row(&all(&core, false).await, &task).state,
+            TaskState::Running
+        );
+
+        match core.archive_session(&task.id, false).await {
+            Err(SessionError::Busy(message)) => {
+                assert!(message.contains("还在跑"), "{message}");
+                assert!(message.contains("「在跑的」"), "{message}");
+                assert!(message.contains("--stop"), "{message}");
+            }
+            other => panic!("在跑的 worker 不能直接归档：{other:?}"),
+        }
+        assert_eq!(
+            core.session(&task.id).await.unwrap().lifecycle,
+            SessionLifecycle::Active,
+            "被拒时什么都不动"
+        );
+
+        let archived = core.archive_session(&task.id, true).await.unwrap();
+        assert_eq!(archived.lifecycle, SessionLifecycle::Deleted);
+        assert!(!archived.cancelled.is_empty(), "在跑的那一轮被取消");
+        assert!(!core.is_busy(&task.id).await.unwrap());
+        assert!(
+            all(&core, false)
+                .await
+                .iter()
+                .all(|line| line.session.as_str() != task.id)
+        );
+        assert_eq!(
+            row(&all(&core, true).await, &task).state,
+            TaskState::Archived
+        );
+        // 幂等：再归档一次原样返回。
+        let again = core.archive_session(&task.id, false).await.unwrap();
+        assert_eq!(again.lifecycle, SessionLifecycle::Deleted);
+        assert!(again.cancelled.is_empty());
+    }
+
+    /// 到期自动归档只收「已交回」的 worker（完成的、没有完成的都算），从最近一次交回或说话算起；
+    /// 在跑的、受阻在等你的、从没交回过的、对话与主对话都不动。归档进「已归档」，能取消归档。
+    #[tokio::test]
+    async fn only_returned_workers_past_retention_are_archived() {
+        const DAY_MS: i64 = 86_400_000;
+        let permits = Arc::new(Semaphore::new(0));
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _) = open_at(
+            dir.path(),
+            Arc::new(Gate {
+                inner: FakeLlm::finisher("好"),
+                permits,
+            }),
+        )
+        .await;
+        let (home, _) = core.main_session("assistant").await.unwrap();
+        let done = dispatched(
+            &core,
+            &home,
+            "做完的",
+            Some(last_run("completed", Some("done"))),
+            false,
+        )
+        .await;
+        let failed = dispatched(
+            &core,
+            &home,
+            "没做完的",
+            Some(last_run("failed", None)),
+            false,
+        )
+        .await;
+        let blocked = dispatched(
+            &core,
+            &home,
+            "受阻的",
+            Some(last_run("completed", Some("blocked"))),
+            false,
+        )
+        .await;
+        let fresh = dispatched(&core, &home, "刚派出", None, false).await;
+        let running = dispatched(
+            &core,
+            &home,
+            "又跑起来的",
+            Some(last_run("completed", Some("done"))),
+            false,
+        )
+        .await;
+        core.submit_input(&running.id, InputRequest::new("接着做"))
+            .await
+            .unwrap();
+        let chat = plain(
+            &core,
+            NewSession::new("assistant")
+                .source(crate::service::durable::chats::WEB_SOURCE)
+                .title("支线"),
+        )
+        .await;
+
+        let mut first = i64::MAX;
+        for record in [&done, &failed] {
+            first = first.min(core.session(&record.id).await.unwrap().last_message_ms());
+        }
+        assert!(
+            core.archive_expired_workers(first + 3 * DAY_MS - 1, 3)
+                .await
+                .unwrap()
+                .is_empty(),
+            "最近一句话起没满保留期，不动"
+        );
+        let due = i64::MAX / 2;
+        assert!(
+            core.archive_expired_workers(due, 0)
+                .await
+                .unwrap()
+                .is_empty(),
+            "保留期 0 = 不自动归档"
+        );
+
+        let mut archived = core.archive_expired_workers(due, 3).await.unwrap();
+        archived.sort();
+        let mut expected = vec![done.id.clone(), failed.id.clone()];
+        expected.sort();
+        assert_eq!(archived, expected);
+
+        let everything = all(&core, true).await;
+        assert_eq!(row(&everything, &done).state, TaskState::Archived);
+        assert_eq!(row(&everything, &failed).state, TaskState::Archived);
+        assert_eq!(row(&everything, &blocked).state, TaskState::Waiting);
+        assert_eq!(row(&everything, &fresh).state, TaskState::Idle);
+        assert_eq!(row(&everything, &running).state, TaskState::Running);
+        for record in [&home, &chat, &blocked, &fresh, &running] {
+            assert_eq!(
+                core.session(&record.id).await.unwrap().lifecycle,
+                SessionLifecycle::Active
+            );
+        }
+        assert!(
+            !core.session(&done.id).await.unwrap().removed,
+            "是归档不是删除"
+        );
+        let back = core.restore_session(&done.id).await.unwrap();
+        assert_eq!(back.lifecycle, SessionLifecycle::Active);
+    }
+
+    /// 派出时的 `--keep`（`komo.task.keepSecs`）盖过配置的天数：给了 1 小时的过 1 小时就归档，
+    /// 给了 0 的永不自动归档；没给的照配置。配置为 0 也不挡住给了 `--keep` 的。
+    #[tokio::test]
+    async fn a_worker_keep_overrides_the_configured_retention() {
+        const HOUR_MS: i64 = 3_600_000;
+        let fixture = Fixture::new(FakeLlm::finisher("好")).await;
+        let core = &fixture.core;
+        let (home, _) = core.main_session("assistant").await.unwrap();
+        let done = || Some(last_run("completed", Some("done")));
+        let hourly = dispatched(core, &home, "留一小时", done(), false).await;
+        let forever = dispatched(core, &home, "一直留着", done(), false).await;
+        let default = dispatched(core, &home, "按配置", done(), false).await;
+        for (record, keep) in [(&hourly, 3_600), (&forever, 0)] {
+            let root = record.root_conversation;
+            let mut doc = komo_runtime::durable::harness::task_doc(&*core.storage, root)
+                .await
+                .unwrap()
+                .unwrap();
+            doc.keep_secs = Some(keep);
+            core.engine
+                .commit(move |tx| {
+                    let doc = doc.clone();
+                    Box::pin(async move { store_task_doc(tx, root, &doc).await })
+                })
+                .await
+                .unwrap();
+        }
+        let mut latest = 0;
+        for record in [&hourly, &forever, &default] {
+            latest = latest.max(core.session(&record.id).await.unwrap().last_message_ms());
+        }
+
+        assert_eq!(
+            core.archive_expired_workers(latest + HOUR_MS, 0)
+                .await
+                .unwrap(),
+            vec![hourly.id.clone()],
+            "给了 --keep 的照它，配置 0 只管没给的"
+        );
+        assert_eq!(
+            core.archive_expired_workers(i64::MAX / 2, 3).await.unwrap(),
+            vec![default.id.clone()],
+            "--keep never 的永不自动归档"
+        );
+        assert_eq!(
+            core.session(&forever.id).await.unwrap().lifecycle,
+            SessionLifecycle::Active
+        );
+    }
+
+    /// 取消归档：回到 `active`、回到默认清单；删除过的拿回来时 `removed` 一并清掉。
+    #[tokio::test]
+    async fn unarchiving_brings_a_worker_back_and_clears_the_removed_mark() {
+        let fixture = Fixture::new(FakeLlm::finisher("好")).await;
+        let core = &fixture.core;
+        let (home, _) = core.main_session("assistant").await.unwrap();
+        let task = dispatched(core, &home, "收起来的", None, false).await;
+
+        core.archive_session(&task.id, false).await.unwrap();
+        assert_eq!(
+            row(&all(core, true).await, &task).state,
+            TaskState::Archived
+        );
+        let back = core.restore_session(&task.id).await.unwrap();
+        assert_eq!(back.lifecycle, SessionLifecycle::Active);
+        assert_eq!(row(&all(core, false).await, &task).state, TaskState::Idle);
+
+        core.remove_session(&task.id).await.unwrap();
+        assert!(core.session(&task.id).await.unwrap().removed);
+        let back = core.restore_session(&task.id).await.unwrap();
+        assert_eq!(back.lifecycle, SessionLifecycle::Active);
+        assert!(!back.removed, "拿回来的不再算删除");
+        assert_eq!(row(&all(core, false).await, &task).state, TaskState::Idle);
+    }
+
+    /// 删除：逻辑删除（内容不动）并记 `removed`——默认清单不见、已归档的对话里也不见，只有 `all`
+    /// 里看得到，状态是「已删除」。对话同一套。
+    #[tokio::test]
+    async fn deleted_workers_and_chats_leave_every_list_but_all() {
+        let fixture = Fixture::new(FakeLlm::finisher("好")).await;
+        let core = &fixture.core;
+        let (home, _) = core.main_session("assistant").await.unwrap();
+        let task = dispatched(core, &home, "删掉的", None, false).await;
+        let kept = dispatched(core, &home, "归档的", None, false).await;
+        let chat = plain(
+            core,
+            NewSession::new("assistant")
+                .source(crate::service::durable::chats::WEB_SOURCE)
+                .title("删掉的对话"),
+        )
+        .await;
+        let archived_chat = plain(
+            core,
+            NewSession::new("assistant")
+                .source(crate::service::durable::chats::WEB_SOURCE)
+                .title("归档的对话"),
+        )
+        .await;
+
+        let removed = core.remove_session(&task.id).await.unwrap();
+        assert_eq!(removed.lifecycle, SessionLifecycle::Deleted);
+        core.archive_session(&kept.id, false).await.unwrap();
+        core.remove_session(&chat.id).await.unwrap();
+        core.archive_session(&archived_chat.id, false)
+            .await
+            .unwrap();
+
+        let default = all(core, false).await;
+        assert!(default.iter().all(|line| line.session.as_str() != task.id));
+        let everything = all(core, true).await;
+        assert_eq!(row(&everything, &task).state, TaskState::Deleted);
+        assert_eq!(row(&everything, &kept).state, TaskState::Archived);
+        assert_eq!(row(&everything, &chat).state, TaskState::Deleted);
+
+        let archived: Vec<String> = core
+            .archived_chats_of(None)
+            .await
+            .unwrap()
+            .chats
+            .into_iter()
+            .map(|row| row.id.as_str().to_owned())
+            .collect();
+        assert_eq!(
+            archived,
+            vec![archived_chat.id.clone()],
+            "删除的对话不在已归档里"
+        );
+        // 内容不动：会话行还在，只是标了 removed。
+        let record = core.session(&task.id).await.unwrap();
+        assert!(record.removed);
+        assert_eq!(record.lifecycle, SessionLifecycle::Deleted);
+    }
+
+    /// 主对话不能归档、不能删除；被拒时什么都不动。
+    #[tokio::test]
+    async fn the_main_conversation_cannot_be_archived_or_deleted() {
+        let fixture = Fixture::new(FakeLlm::finisher("好")).await;
+        let core = &fixture.core;
+        let (home, _) = core.main_session("assistant").await.unwrap();
+        for result in [
+            core.archive_session(&home.id, false).await,
+            core.archive_session(&home.id, true).await,
+            core.remove_session(&home.id).await,
+        ] {
+            match result {
+                Err(SessionError::Invalid(message)) => {
+                    assert!(message.contains("是主对话，不能"), "{message}")
+                }
+                other => panic!("主对话不能归档或删除：{other:?}"),
+            }
+        }
+        let record = core.session(&home.id).await.unwrap();
+        assert_eq!(record.lifecycle, SessionLifecycle::Active);
+        assert!(!record.removed);
     }
 
     #[tokio::test]

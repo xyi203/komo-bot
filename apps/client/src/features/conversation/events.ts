@@ -80,13 +80,27 @@ export function thinkingOf(blocks: unknown[] | undefined): string {
     .trim();
 }
 
-export const isTerminalRun = (type: string) => /^run\.(completed|failed|cancelled|abandoned)$/.test(type);
-
 const WAKE_PREFIX = /^\[(?:唤醒\s*·|后台任务\s*#|监听\s*#)/;
+/** Gateway 自己发给 bot 的长提示（「主动看看」的巡检说明，见 komo-gateway service/look_around.rs）：不是用户写的话，一样折成一行。 */
+const BUILTIN_PROMPT = /^这是一次只读的「主动看看」/;
 
-/** 唤醒抬头（`[唤醒 · …]` / `[后台任务 #…]` / `[监听 #…]`）：取首行在对话里显示成一行淡字系统提示；普通用户消息返回 null。 */
+/**
+ * 唤醒抬头（`[唤醒 · …]` / `[后台任务 #…]` / `[监听 #…]`）与内置巡检提示：取首行，在对话里显示成一行可展开的小卡；
+ * 普通用户消息返回 null。
+ */
 export function wakeHeaderOf(text: string): string | null {
   const trimmed = text.trimStart();
-  if (!WAKE_PREFIX.test(trimmed)) return null;
+  if (!WAKE_PREFIX.test(trimmed) && !BUILTIN_PROMPT.test(trimmed)) return null;
   return trimmed.split("\n", 1)[0]?.trim() || null;
+}
+
+// 旧事件流把 item.answer 和 task.result 都投成 message.user，只在匹配网关完整格式时替换显示。
+export function answeredQuestion(text: string) {
+  const match = /^\[唤醒 · 用户答复 .+ #q\d+\] 问：([\s\S]+?)\n答：([\s\S]+)$/.exec(text);
+  if (match) return { question: match[1]!, answer: match[2]!.replace(/（推荐项）$/, "") };
+}
+
+export function workerReport(text: string) {
+  const match = /^\[后台任务 #([\da-z]+)「(.+)」.+\]\n\n[\s\S]*（这是后台任务交回的结果，不是用户发来的消息；用户看不到上面这段，请把结论转告用户。）$/.exec(text);
+  if (match) return { handle: match[1]!, title: match[2]! };
 }

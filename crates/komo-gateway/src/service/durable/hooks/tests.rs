@@ -145,6 +145,7 @@ impl World {
                         stopped: false,
                         goals: Vec::new(),
                         workdir: None,
+                        keep_secs: None,
                         session: None,
                     });
                     store_task_doc(tx, record.id, &doc).await?;
@@ -1314,7 +1315,7 @@ async fn worker_and_look_around_cannot_write_bot_dir_and_look_around_omits_rules
         .map(|s| s.text.as_str())
         .unwrap();
     assert!(!base.contains("komo memory forget"), "{base}");
-    assert!(!base.contains("只有主人要求时才改"), "{base}");
+    assert!(!base.contains("只有用户要求时才改"), "{base}");
 
     let la_err = crate::memory::ops::writing_agent(
         world.gateway.state(),
@@ -1473,7 +1474,8 @@ async fn the_contract_block_is_komo_agents_and_monitor_fails_cleanly_when_unasse
             cwd: "/".into(),
             timeout_minutes: 1,
             resume_after_restart: false,
-            on_exit: false,
+            detached: false,
+            delivery: Default::default(),
             started_at: 0,
             deadline: 60_000,
             state: komo_runtime::durable::harness::MonitorState::Starting,
@@ -2055,7 +2057,7 @@ async fn bot_self_edits_merge_at_turn_end_and_do_not_trigger_external_notice() {
 }
 
 /// 新建 bot 的 `SOUL.md` 为空或只有模板时：主会话第一轮带首次运行规则（含 `SOUL.md` 绝对路径、
-/// `## How I work`、`## Never` 保留要求）；处理完主人第一条消息后第二轮不再注入 `komo.first-run`，
+/// `## How I work`、`## Never` 保留要求）；处理完用户第一条消息后第二轮不再注入 `komo.first-run`，
 /// 也不改写 `komo.system` 前缀；已有定制 `SOUL.md` 的 bot 从不触发首次运行。
 #[tokio::test]
 async fn first_run_rules_appear_only_on_first_owner_turn_for_empty_or_template_soul() {
@@ -2198,4 +2200,396 @@ async fn first_run_rules_appear_only_on_first_owner_turn_for_empty_or_template_s
     }));
 
     gateway.stop().await;
+}
+
+/// SOUL 有用途但很短、没有 `## How I work`：用户发起的主会话轮次带一次补写提示，状态记进
+/// `memory/.soul-fill-in.json`，第二轮不再带；有 `## How I work` 的 bot 从不带。
+#[tokio::test]
+async fn a_short_soul_gets_one_fill_in_hint_and_never_again() {
+    use crate::service::test_support::write_bot;
+
+    let home =
+        crate::service::test_support::harness::Home::with_config(&config_with("", NO_MEMORY));
+    write_bot(
+        home.path(),
+        "short",
+        "019a0000-0000-7000-8000-000000000097",
+        "short",
+        "main",
+        "",
+    );
+    write_bot(
+        home.path(),
+        "full",
+        "019a0000-0000-7000-8000-000000000096",
+        "full",
+        "main",
+        "",
+    );
+    std::fs::write(
+        home.path().join("bots/short/SOUL.md"),
+        "你是代码助手，回答简短。\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.path().join("bots/full/SOUL.md"),
+        "你是代码助手。\n\n## How I work\n- 先给结论\n",
+    )
+    .unwrap();
+    let gateway = home
+        .start(FakeLlm::new(vec![
+            vec![text_round(1, "一")],
+            vec![text_round(1, "二")],
+            vec![text_round(1, "三")],
+        ]))
+        .await;
+    let core = gateway.state().core().unwrap();
+    let hints = |messages: &[Message]| {
+        messages
+            .iter()
+            .filter(|m| match m {
+                Message::User(u) if u.host_origin() == Some("host") => match &u.content {
+                    Content::Text(t) => t.contains("这条提示只出现这一次"),
+                    _ => false,
+                },
+                _ => false,
+            })
+            .count()
+    };
+
+    let (short, _) = core
+        .main_session("019a0000-0000-7000-8000-000000000097")
+        .await
+        .unwrap();
+    for text in ["先看看这个仓库", "再看看测试"] {
+        let r = core
+            .submit_input(
+                &short.id,
+                crate::service::durable::submit::InputRequest::new(text),
+            )
+            .await
+            .unwrap();
+        core.wait_submission(r.submission).await.unwrap();
+    }
+    let ctx = core
+        .engine
+        .context(short.current_branch, None)
+        .await
+        .unwrap();
+    assert_eq!(hints(&ctx.messages), 1, "补写提示只带一次");
+    assert!(
+        home.path()
+            .join("bots/short/memory/.soul-fill-in.json")
+            .exists()
+    );
+
+    let (full, _) = core
+        .main_session("019a0000-0000-7000-8000-000000000096")
+        .await
+        .unwrap();
+    let r = core
+        .submit_input(
+            &full.id,
+            crate::service::durable::submit::InputRequest::new("hello"),
+        )
+        .await
+        .unwrap();
+    core.wait_submission(r.submission).await.unwrap();
+    let ctx = core
+        .engine
+        .context(full.current_branch, None)
+        .await
+        .unwrap();
+    assert_eq!(hints(&ctx.messages), 0);
+    assert!(
+        !home
+            .path()
+            .join("bots/full/memory/.soul-fill-in.json")
+            .exists()
+    );
+
+    gateway.stop().await;
+}
+
+#[tokio::test]
+async fn removed_parent_alias_only_blocks_generations_using_it() {
+    let world = World::new(&config_with("", NO_MEMORY), finisher()).await;
+    let hooks = world.hooks();
+    let parent = world
+        .conversation(Some(AgentDoc {
+            model: Some("fast".into()),
+            ..agent("assistant")
+        }))
+        .await;
+    let fresh = world
+        .task_conversation(parent, None, |mut d| {
+            d.model = Some("main".into());
+            d
+        })
+        .await;
+    assert_eq!(
+        hooks.setup(parent, &[]).await.unwrap().model.model,
+        "fast-test"
+    );
+    assert_eq!(
+        hooks.setup(fresh, &[]).await.unwrap().model.model,
+        "gpt-test"
+    );
+    world.write_config_and_reload(
+        &config_with("", NO_MEMORY).replace("[model.fast]", "[model.other]"),
+    );
+    assert!(matches!(
+        hooks.setup(parent, &[]).await,
+        Err(HookError::NoModel(_))
+    ));
+    hooks.tools(parent).await.unwrap();
+    assert_eq!(
+        hooks.setup(fresh, &[]).await.unwrap().model.model,
+        "gpt-test"
+    );
+}
+
+#[tokio::test]
+async fn no_codemode_means_no_tool_prompt_or_direct_calls() {
+    let world = World::new(&config_with("tools = [\"read\"]", NO_MEMORY), finisher()).await;
+    let hooks = world.hooks();
+    let p = world.conversation(Some(agent("assistant"))).await;
+    let s = hooks.setup(p, &[]).await.unwrap();
+    assert!(s.tools.definitions().is_empty());
+    assert!(s.tools.for_call("read", false).is_none());
+    assert!(s.tools.for_call("read", true).is_none());
+    assert!(
+        !s.sections
+            .iter()
+            .any(|x| x.text.contains("工具只有一个：codemode"))
+    );
+}
+
+#[tokio::test]
+async fn fork_inherits_only_visible_file_references() {
+    use komo_kernel::durable::{ContentBlock, ToolResultMessage, UserMessage};
+    use komo_kernel::types::digest::ContentHash;
+    use serde_json::json;
+    let world = World::new(&config_with("", NO_MEMORY), finisher()).await;
+    let hooks = world.hooks();
+    let parent = world.conversation(Some(agent("assistant"))).await;
+    let root = hooks
+        .tools(parent)
+        .await
+        .unwrap()
+        .env
+        .mounts
+        .session_root
+        .unwrap();
+    std::fs::create_dir_all(root.join("artifacts")).unwrap();
+    let bytes = b"example";
+    for name in ["a", "b", "late"] {
+        std::fs::write(root.join("artifacts").join(name), bytes).unwrap();
+    }
+    let hash = ContentHash::of_bytes(bytes);
+    let image = |name: &str| {
+        Message::User(UserMessage {
+            content: Content::Blocks(vec![ContentBlock::Image {
+                extra: json!({"path":format!("artifacts/{name}"),"mime":"image/png","hash":hash})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            }]),
+            timestamp: 0,
+            extra: Default::default(),
+        })
+    };
+    world.entry(parent, "komo.user", image("a")).await;
+    let draft = EntryDraft::new("komo.tool-result")
+        .with_model(vec![Message::ToolResult(ToolResultMessage {
+            tool_call_id: "1".into(),
+            tool_name: "read".into(),
+            content: vec![ContentBlock::text("artifact://files/b")],
+            is_error: false,
+            details: None,
+            timestamp: 0,
+            extra: Default::default(),
+        })])
+        .with_data(json!({"artifacts":[{"path":"artifacts/a","size":7,"hash":hash}]}));
+    let at = world
+        .core()
+        .engine
+        .commit(move |tx| Box::pin(async move { Ok(tx.append_entry(parent, draft).await?.id) }))
+        .await
+        .unwrap();
+    world.entry(parent, "komo.user", image("late")).await;
+    let fork = world.task_conversation(parent, Some(at), |doc| doc).await;
+    let set = hooks.tools(fork).await.unwrap();
+    let resolver = set.env.images.as_deref().unwrap();
+    for (name, allowed) in [("a", true), ("b", false), ("late", false)] {
+        let path = format!("artifacts/{name}");
+        let reference = komo_llm::ImageRef {
+            path: path.clone(),
+            mime: "image/png".into(),
+            hash: hash.to_string(),
+        };
+        assert_eq!(resolver.load(&reference).is_ok(), allowed);
+        let plan = set
+            .get("read")
+            .unwrap()
+            .prepare(
+                json!({"path":format!("artifact://files/{name}")}),
+                &tool_context(&set),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            plan.targets[0].path() == Some(root.join(path).as_path()),
+            allowed
+        );
+    }
+    assert!(!set.env.roots.iter().any(|r| r.path.starts_with(&root)));
+    let fresh = world.task_conversation(parent, None, |doc| doc).await;
+    assert!(
+        hooks
+            .tools(fresh)
+            .await
+            .unwrap()
+            .env
+            .mounts
+            .inherited
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn script_permissions_follow_reload_and_reuse_only_matching_catalogs() {
+    let world = World::new(
+        &config_with("tools = [\"codemode\",\"read\"]", NO_MEMORY),
+        finisher(),
+    )
+    .await;
+    let hooks = world.hooks();
+    let id = world.conversation(Some(agent("assistant"))).await;
+    let first = hooks.setup(id, &[]).await.unwrap();
+    let tools = &first.tools;
+    assert!(tools.for_call("read", false).is_none());
+    assert!(tools.for_call("read", true).is_some());
+    assert!(tools.for_call("bash", true).is_none());
+    assert!(tools.for_call("codemode", true).is_none());
+    assert!(tools.for_call("codemode", false).is_some());
+    let definition = tools.definitions().pop().unwrap();
+    assert!(definition.description.contains("read(path)"));
+    assert!(!definition.description.contains("shell"));
+    let second = hooks.setup(id, &[]).await.unwrap();
+    assert!(Arc::ptr_eq(
+        &tools.env.mounts.tools,
+        &second.tools.env.mounts.tools
+    ));
+    let base = &first
+        .sections
+        .iter()
+        .find(|s| s.key == "base")
+        .unwrap()
+        .text;
+    assert!(!base.contains("shell"));
+    let state = world.gateway.state();
+    let config = state.snapshot();
+    let bot = &config.agent.default_bot;
+    let path = crate::bot_files::bot_dir_of(&config, bot).join("bot.toml");
+    std::fs::write(
+        path,
+        format!("id = \"{bot}\"\nname = \"assistant\"\nmodel = \"main\"\ntools = []\n"),
+    )
+    .unwrap();
+    state.config.reload().unwrap();
+    assert_eq!(state.snapshot().agent.default_profile().tools, Some(vec![]));
+    let after = hooks
+        .setup(id, &[system_message(&[("base", base)])])
+        .await
+        .unwrap();
+    assert!(after.tools.definitions().is_empty());
+    assert!(!after.sections.iter().any(|s| s.text.contains("codemode")));
+    assert!(after.tools.env.mounts.tools.is_empty());
+    assert!(
+        hooks
+            .tools(id)
+            .await
+            .unwrap()
+            .for_call("read", true)
+            .is_none()
+    );
+}
+
+/// 网页模型胶囊（`DurableCore::set_model`）：会话自己的选择下一轮就用，空串回到 bot 的；
+/// worker（任务会话）里用户选的盖过派它时 `komo.task` 给的模型，且不改它的 Agent。
+#[tokio::test]
+async fn a_session_pick_applies_next_turn_and_beats_the_task_model() {
+    use crate::service::durable::sessions::NewSession;
+    use crate::service::durable::submit::ModelOverride;
+    use komo_kernel::durable::SessionKind;
+
+    let world = World::new(&config_with("", NO_MEMORY), finisher()).await;
+    let hooks = world.hooks();
+    let core = world.core();
+    let default_bot = world.gateway.state().snapshot().agent.default_bot.clone();
+    let side = core
+        .create_session(NewSession::new(&default_bot))
+        .await
+        .unwrap();
+    let model_of = |conversation| {
+        let hooks = Arc::clone(&hooks);
+        async move { hooks.setup(conversation, &[]).await.unwrap().model.model }
+    };
+    let id = side.id.clone();
+    assert_eq!(model_of(side.root_conversation).await, "gpt-test");
+    assert!(
+        core.set_model(&id, Some("fast".into()), None, ModelOverride::default())
+            .await
+            .unwrap()
+    );
+    assert_eq!(model_of(side.root_conversation).await, "fast-test");
+    assert!(
+        !core
+            .set_model(&id, Some("fast".into()), None, ModelOverride::default())
+            .await
+            .unwrap(),
+        "没变不写"
+    );
+    assert!(
+        core.set_model(&id, Some(String::new()), None, ModelOverride::default())
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        model_of(side.root_conversation).await,
+        "gpt-test",
+        "回到 bot 的"
+    );
+
+    // 任务会话：komo.task 指 fast；用户在 worker 里选了 main，下一轮用 main，Agent 不变。
+    let main = core
+        .create_session(NewSession::new(&default_bot).kind(SessionKind::Main))
+        .await
+        .unwrap();
+    let task = world
+        .task_conversation(main.root_conversation, None, |mut doc| {
+            doc.model = Some("fast".into());
+            doc
+        })
+        .await;
+    assert_eq!(model_of(task).await, "fast-test");
+    let mut doc = agent_doc::base(&*core.storage, task, "nobody")
+        .await
+        .unwrap();
+    assert_eq!(doc.agent, default_bot, "抄父的 Agent");
+    doc.set_pick(Some("main"), None, None);
+    core.engine
+        .commit(move |tx| {
+            let doc = doc.clone();
+            Box::pin(async move {
+                agent_doc::write_in(tx, task, &doc).await?;
+                Ok(())
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(model_of(task).await, "gpt-test");
+    let resolved = hooks.setup(task, &[]).await.unwrap();
+    assert_eq!(resolved.model.model, "gpt-test");
 }

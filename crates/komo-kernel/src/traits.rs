@@ -20,7 +20,7 @@ use crate::cron::{
 };
 use crate::events::Event;
 use crate::types::ids::{CronJobId, ItemId, SessionId};
-use crate::types::item::{Item, ItemKind};
+use crate::types::item::{Item, ItemEvent, ItemKind};
 use crate::types::model::TokenUsage;
 use crate::types::plan::{ExecutionPlan, Replay};
 use crate::types::refs::{
@@ -339,6 +339,17 @@ pub trait ItemRepo: Send + Sync {
     /// 记下 / 清掉（`None`）绑定。**不升事项的版本**：绑定不进注入行，网页上绑一段支线不该让正在编辑
     /// 的人撞上版本冲突（同定时那几列）。事项不存在 [`RepoError::NotFound`]。
     async fn set_chat(&self, id: &ItemId, chat: Option<String>) -> Result<(), RepoError>;
+
+    /// 换负责人（`docs/redesign-bots.md` §4）：某个 bot 的 id，`None` = 用户。同 [`Self::set_chat`]，**不升版**。
+    /// 事项不存在 [`RepoError::NotFound`]。
+    async fn set_assignee(&self, id: &ItemId, assignee: Option<String>) -> Result<(), RepoError>;
+
+    /// 事项的历史（建出、换状态），按发生先后。只有 [`Self::put`] 写；加历史之前的存量没有，读的人自己由
+    /// `created_at` / `closed_at` 补。默认空：不记历史的实现照旧能用。
+    async fn events(&self, id: &ItemId) -> Result<Vec<ItemEvent>, RepoError> {
+        let _ = id;
+        Ok(Vec::new())
+    }
 }
 
 // ---------------------------------------------------------------- 模型
@@ -365,6 +376,12 @@ pub trait TurnDriver: Send {
 #[async_trait]
 pub trait Tool: Send + Sync {
     fn definition(&self) -> ToolDefinition;
+
+    /// `tool://<名字>/doc` 给的长说明（照 omp：description 保持精简，细节按需读）。默认没有，
+    /// 那时 `tool://<名字>/doc` 就是 description。
+    fn doc(&self) -> Option<String> {
+        None
+    }
 
     /// 解析参数、检查元信息、生成执行计划。**不能通过导入未知 Python 模块、运行命令
     /// 等方式提前执行代码**——计划先落盘（`tool.planned`），副作用才能发生（§8.5）。

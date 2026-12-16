@@ -12,7 +12,8 @@
 //!
 //! 同时满足几条时，从上到下取第一条：
 //!
-//! 1. **已归档**——会话 `closing` / `deleted`。会话已经在删了，别的都不再有意义。
+//! 1. **已归档**——会话 `closing` / `deleted`。会话已经在删了，别的都不再有意义。用户删除了的
+//!    （行上 `removed`）读成**已删除**，只在 `all` 的清单里出现。
 //! 2. **等你（未答的介入）**——有待处理的介入或 `confirm`。哪怕 Run 还在跑（停在 `confirm` 上），
 //!    用户该做的事也是去答复，不是"进行中"。
 //! 3. **进行中**——`komo.live.run` 在，或收件箱里排着输入（马上要开跑）。新 Run 一开，上一次的
@@ -161,13 +162,33 @@ impl DurableCore {
         Ok(TaskPage { tasks, next })
     }
 
+    /// 单条任务会话的摘要（含是否停在待答复介入与活监听计数），给 `GET /v1/workers/{id}` 直查详情用。
+    pub async fn task_summary_for(
+        &self,
+        record: &SessionRecord,
+    ) -> Result<TaskSummary, SessionError> {
+        let asking = !self
+            .interventions(&InterventionListQuery {
+                session: Some(SessionId::from_raw(record.id.clone())),
+                ..InterventionListQuery::default()
+            })
+            .await?
+            .is_empty();
+        let live_monitors = monitor::list(&*self.storage)
+            .await?
+            .into_iter()
+            .filter(|m| m.is_live() && m.conversation == record.current_branch)
+            .count() as u32;
+        self.task_summary(record, asking, live_monitors).await
+    }
+
     /// 这条会话是不是带着这个目标的键：
     ///
     /// - 定时触发的会话（`kind = cron`）：来源 `cron:{目标 id}` 就是键（[`cron_goal`]），手动触发的同样；
     /// - 任务会话：`komo.task.goals` 里有，或它的派出方是这个目标的定时会话（定时运行里派出的任务算
     ///   这个目标的活动；只看一层，任务再派任务不追）；
     /// - 其余会话没有键。
-    pub(in crate::service::durable) async fn carries_goal(
+    pub(crate) async fn carries_goal(
         &self,
         record: &SessionRecord,
         goal: &ItemId,
@@ -194,34 +215,6 @@ impl DurableCore {
         }
     }
 
-    /// 每个目标被几个**活着的**任务带着（目标 id → 个数），`goal.list` 用。归档的任务不算，
-    /// 与 `GET /v1/tasks?goal=` 默认列出的范围一致；目标结案不影响计数（键留着，见 `TaskDoc::goals`）。
-    pub async fn goal_task_counts(&self) -> Result<HashMap<String, u32>, SessionError> {
-        let query = SessionQuery {
-            kind: Some(SessionKind::Task),
-            ..task_query(false)
-        };
-        let mut counts: HashMap<String, u32> = HashMap::new();
-        let mut cursor: Option<SessionCursor> = None;
-        loop {
-            let page = self
-                .storage
-                .scan_sessions(&query, SCAN_PAGE, cursor.as_ref())
-                .await?;
-            for record in page.items {
-                if let Some(doc) = task_doc(&*self.storage, record.root_conversation).await? {
-                    for goal in doc.goals {
-                        *counts.entry(goal).or_default() += 1;
-                    }
-                }
-            }
-            match page.next {
-                Some(next) => cursor = Some(next),
-                None => return Ok(counts),
-            }
-        }
-    }
-
     /// 此刻有活着的 Run 在做的目标（目标 id）：带着它的键的任务会话、定时触发的会话里，有 Run 在跑或排着队的。
     /// 展示状态的 in-progress 用它（`docs/lean.md` §7.1）；停在等你上的不算在做。
     pub async fn running_goals(&self) -> Result<std::collections::HashSet<String>, SessionError> {
@@ -232,6 +225,48 @@ impl DurableCore {
             .filter(|task| task.state == TaskState::Running)
             .flat_map(|task| task.goals.into_iter().map(|goal| goal.id.to_string()))
             .collect())
+    }
+
+    /// 到期自动归档已交回的 worker（`docs/web.md` §21）：派出的任务会话、此刻是「已交回」（不在跑、
+    /// 不在等你、没受阻）、没挂着活着的监听，最近一次交回或说话过了保留期的，走
+    /// [`archive_session`](Self::archive_session)（不带 `stop`，扫完到归档之间又跑起来的被拒、跳过）。
+    /// 保留期是派出时的 `--keep`（`komo.task.keepSecs`），没给就是 `default_days` 天；为 0 不归档。
+    /// 返回归档了的会话 id。
+    pub async fn archive_expired_workers(
+        &self,
+        now_ms: i64,
+        default_days: u32,
+    ) -> Result<Vec<String>, SessionError> {
+        let mut archived = Vec::new();
+        for task in self.task_page(false, None, None).await?.tasks {
+            if task.source != TaskSource::Dispatched
+                || task.state != TaskState::Returned
+                || task.monitors > 0
+            {
+                continue;
+            }
+            let record = self.session(task.session.as_str()).await?;
+            let keep_ms = match task_doc(&*self.storage, record.root_conversation)
+                .await?
+                .and_then(|doc| doc.keep_secs)
+            {
+                Some(secs) => i64::try_from(secs).unwrap_or(i64::MAX / 2_000) * 1_000,
+                None => i64::from(default_days) * DAY_MS,
+            };
+            if keep_ms == 0 {
+                continue;
+            }
+            let returned = task.ended_at.map_or(0, |at| at.as_millisecond());
+            if worker_archive_after(&record, returned, keep_ms) > now_ms {
+                continue;
+            }
+            match self.archive_session(&record.id, false).await {
+                Ok(_) => archived.push(record.id),
+                Err(SessionError::Busy(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(archived)
     }
 
     async fn task_summary(
@@ -291,7 +326,9 @@ impl DurableCore {
 
         let archived = record.lifecycle != SessionLifecycle::Active;
         let running = live.run.is_some() || queued;
-        let state = if archived {
+        let state = if archived && record.removed {
+            TaskState::Deleted
+        } else if archived {
             TaskState::Archived
         } else if asking {
             TaskState::Waiting
@@ -328,6 +365,46 @@ impl DurableCore {
             },
             monitors,
             goals,
+            // 逐个扫正文太贵：只有 bot 的 activity 给侧栏要预览时才补（`service/bots.rs`）。
+            last_message: None,
         })
+    }
+}
+
+const DAY_MS: i64 = 86_400_000;
+
+/// 已交回的 worker 几时到期：最近一次交回（`returned_ms`）与最近一句话里晚的那个，再留 `keep_ms`。
+/// 交回之后用户又和它聊过，就从聊的那时重新算。
+pub(crate) fn worker_archive_after(record: &SessionRecord, returned_ms: i64, keep_ms: i64) -> i64 {
+    returned_ms
+        .max(record.last_message_ms())
+        .saturating_add(keep_ms)
+}
+
+#[cfg(test)]
+mod tests {
+    use komo_kernel::durable::ConversationId;
+
+    use super::*;
+
+    #[test]
+    fn a_worker_expires_days_after_its_last_return_or_message_whichever_is_later() {
+        let mut record = SessionRecord::new("s", ConversationId::new(1));
+        record.created_at = 1_000;
+        assert_eq!(
+            worker_archive_after(&record, 5_000, 3 * DAY_MS),
+            5_000 + 3 * DAY_MS
+        );
+        record.last_message_at = 9_000;
+        assert_eq!(
+            worker_archive_after(&record, 5_000, 3 * DAY_MS),
+            9_000 + 3 * DAY_MS,
+            "交回之后又聊过，从聊的那时算"
+        );
+        assert_eq!(
+            worker_archive_after(&record, 0, 3 * DAY_MS),
+            9_000 + 3 * DAY_MS,
+            "停下的没有交回时刻，按最近一句话"
+        );
     }
 }

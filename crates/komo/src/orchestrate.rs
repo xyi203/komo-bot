@@ -8,16 +8,18 @@
 //! 输出两行：第一行回执给人读，第二行 `handle=…` 给脚本读。失败退出码非 0，错误正文写明为什么被拒
 //! 和下一步怎么做。长文本（prompt）从 stdin 读。
 
+use std::collections::HashMap;
 use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
 
 use clap::Subcommand;
 use komo_client::KomoClient;
+use komo_client::render::{self, Dispatcher};
 use komo_kernel::durable::context_edit::{EditOp, EditRequest};
 use komo_kernel::protocol::http::{
     AutomationCreateRequest, AutomationSummary, CallerIdentity, CommandReply, ContextEditRequest,
-    LookAroundSetRequest, MonitorStartRequest, SuggestionAddRequest, WorkerSendRequest,
-    WorkerStartRequest,
+    LookAroundSetRequest, MonitorStartRequest, SuggestionAddRequest, TaskListResponse,
+    WorkerSendRequest, WorkerStartRequest,
 };
 use komo_kernel::types::agent::LookAroundFrequency;
 use komo_kernel::types::digest::ContentHash;
@@ -52,6 +54,9 @@ pub enum WorkerCommand {
         /// 在它自己的 git worktree 里干活（工作目录得是 git 仓库；分支 komo/…，不自动清理）。
         #[arg(long)]
         worktree: bool,
+        /// 交回后留多久再自动归档，例如 2h、3d；never = 不自动归档。省略按配置（默认 3 天）。
+        #[arg(long)]
+        keep: Option<String>,
         /// 同一条命令再派一个新的（默认重发同一条命令得到的是同一个 worker）。
         #[arg(long)]
         again: bool,
@@ -78,14 +83,35 @@ pub enum WorkerCommand {
         /// worker 的短号。
         handle: String,
     },
-    /// worker 清单。
+    /// worker 清单：只列用 `komo worker start` 派出去的 worker，对话与定时会话不列。
+    /// 每行标出派出方：你所在的会话派的标「你派的」，别的会话派的标「由 #短号「标题」派」。
     List {
         /// 带上已归档的。
         #[arg(long)]
         all: bool,
     },
-    /// 停下一个 worker；之后晚到的监听事件不再起轮次。
+    /// 停下一个 worker；之后晚到的监听事件不再起轮次。在 Run 里不能停自己所在的会话、对话或定时会话。
     Stop {
+        /// worker 的短号（`#` 可省）或会话 id。
+        id: String,
+    },
+    /// 归档一个 worker：从清单和侧栏收进「已归档」，内容都在，`worker unarchive` 拿回来。
+    /// 还在跑的会被拒；加 --stop 先停下再归档。只管 worker：对话、定时会话、主对话不归它管。
+    Archive {
+        /// worker 的短号（`#` 可省）或会话 id。
+        id: String,
+        /// 还在跑就先停下（取消在跑的一轮、撤回排着的输入、停掉它的监听）再归档。
+        #[arg(long)]
+        stop: bool,
+    },
+    /// 把归档（或删除）了的 worker 拿回来：回到清单和侧栏，之后能再追问。
+    Unarchive {
+        /// worker 的短号（`#` 可省）或会话 id。
+        id: String,
+    },
+    /// 删除一个 worker：在跑的先停下，再逻辑删除（内容不动，不是 purge）。之后任何清单都不列它，
+    /// 只有 `worker list --all` 看得到，`worker unarchive` 仍能拿回来。
+    Delete {
         /// worker 的短号（`#` 可省）或会话 id。
         id: String,
     },
@@ -111,7 +137,7 @@ impl Identity {
         })
     }
 
-    fn require(what: &str) -> Result<Identity, String> {
+    pub(crate) fn require(what: &str) -> Result<Identity, String> {
         Identity::from_env().ok_or_else(|| {
             format!(
                 "{what} 只能在 komo 起的那一轮的 shell 里跑（要有 KOMO_SESSION / KOMO_RUN）；\
@@ -120,7 +146,12 @@ impl Identity {
         })
     }
 
-    fn caller(&self) -> CallerIdentity {
+    /// 在 Run 里就带上身份（改设置的命令据此拒掉别的 bot 起的轮次），终端里是 `None`。
+    pub fn ambient_caller() -> Option<CallerIdentity> {
+        Identity::from_env().map(|me| me.caller())
+    }
+
+    pub(crate) fn caller(&self) -> CallerIdentity {
         CallerIdentity {
             session: self.session.clone(),
             run: self.run.clone(),
@@ -147,7 +178,7 @@ fn render(reply: &CommandReply) -> String {
     }
 }
 
-fn read_prompt(what: &str) -> Result<String, String> {
+pub(crate) fn read_prompt(what: &str) -> Result<String, String> {
     let mut stdin = std::io::stdin();
     if stdin.is_terminal() {
         return Err(format!(
@@ -192,9 +223,11 @@ pub async fn worker(client: &KomoClient, command: WorkerCommand) -> Outcome {
             contract,
             item,
             worktree,
+            keep,
             again,
         } => {
             let who = Identity::require("komo worker start")?;
+            let keep_secs = keep.as_deref().map(keep_seconds).transpose()?;
             let prompt = read_prompt("worker start")?;
             let contract = read_contract(contract.as_ref())?;
             let effort = effort(effort_arg);
@@ -202,7 +235,7 @@ pub async fn worker(client: &KomoClient, command: WorkerCommand) -> Outcome {
                 &serde_json::json!({
                     "title": title, "prompt": prompt, "model": model,
                     "effort": effort, "fork": fork, "contract": contract,
-                    "item": item, "worktree": worktree,
+                    "item": item, "worktree": worktree, "keep": keep_secs,
                 }),
                 again,
             )?;
@@ -218,6 +251,7 @@ pub async fn worker(client: &KomoClient, command: WorkerCommand) -> Outcome {
                     contract,
                     item,
                     worktree,
+                    keep_secs,
                 })
                 .await
                 .map_err(|e| e.to_string())?;
@@ -268,22 +302,203 @@ pub async fn worker(client: &KomoClient, command: WorkerCommand) -> Outcome {
             Ok(reply.text)
         }
         WorkerCommand::List { all } => {
+            let me = from_env("KOMO_SESSION").map(SessionId::from_raw);
             let response = client.list_workers(all).await.map_err(|e| e.to_string())?;
-            Ok(komo_client::render::worker_list(&response))
+            let dispatchers = dispatchers(client, &response, me.as_ref()).await;
+            Ok(render::worker_list(&response, me.as_ref(), &dispatchers))
         }
-        WorkerCommand::Stop { id } => crate::commands::task_stop(client, &id).await,
+        WorkerCommand::Stop { id } => {
+            // `/v1/tasks/{id}/stop` 是操作者的接口，什么会话都停。Run 里的模型常把自己所在的对话误当成
+            // 别人派的 worker，所以在 Run 里先核对：自己、对话、定时会话都不停（终端里照旧）。
+            if let Some(me) = from_env("KOMO_SESSION").map(SessionId::from_raw) {
+                let wanted = id.trim().trim_start_matches('#').to_ascii_lowercase();
+                let tasks = client
+                    .list_workers(true)
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .tasks;
+                if let Some(why) = tasks
+                    .iter()
+                    .find(|task| task.session.as_str() == id.trim() || task.handle == wanted)
+                    .and_then(|task| render::not_a_worker(task, &me))
+                {
+                    return Err(format!("停不了：{why}"));
+                }
+            }
+            crate::commands::task_stop(client, &id).await
+        }
+        WorkerCommand::Archive { id, stop } => {
+            let task = find_worker(client, &id, "归档不了").await?;
+            let response = client
+                .archive_session(&task.session, stop)
+                .await
+                .map_err(|e| format!("归档不了：{e}"))?;
+            let mut text = if response.cancelled.is_empty() {
+                format!(
+                    "#{} 已归档；`komo worker unarchive #{}` 拿回来",
+                    task.handle, task.handle
+                )
+            } else {
+                format!(
+                    "#{} 已停下并归档（取消了 {} 条没跑完的 Run）；`komo worker unarchive #{}` 拿回来",
+                    task.handle,
+                    response.cancelled.len(),
+                    task.handle
+                )
+            };
+            for notice in &response.notices {
+                text.push('\n');
+                text.push_str(notice);
+            }
+            Ok(text)
+        }
+        WorkerCommand::Unarchive { id } => {
+            let task = find_worker(client, &id, "拿不回来").await?;
+            client
+                .restore_session(&task.session)
+                .await
+                .map_err(|e| format!("拿不回来：{e}"))?;
+            Ok(format!("#{} 已取消归档，回到 worker 清单", task.handle))
+        }
+        WorkerCommand::Delete { id } => {
+            let task = find_worker(client, &id, "删不了").await?;
+            let response = client
+                .remove_session(&task.session)
+                .await
+                .map_err(|e| format!("删不了：{e}"))?;
+            let mut text = format!(
+                "#{} 已删除（内容还在：`komo worker list --all` 看得到，`komo worker unarchive #{}` 拿回来）",
+                task.handle, task.handle
+            );
+            if !response.cancelled.is_empty() {
+                text.push_str(&format!(
+                    "；取消了 {} 条没跑完的 Run",
+                    response.cancelled.len()
+                ));
+            }
+            for notice in &response.notices {
+                text.push('\n');
+                text.push_str(notice);
+            }
+            Ok(text)
+        }
     }
 }
 
+/// `worker archive|unarchive|delete` 的目标：短号（`#` 可省）或会话 id，在含已归档的清单里找。
+/// 不是 worker 时照 `worker stop` 的口径说清它是什么（`why` 是报错开头，如「归档不了」）；
+/// 清单里没有的（主对话不进任务清单）再按会话 id 查一次，认出主对话。
+async fn find_worker(
+    client: &KomoClient,
+    id: &str,
+    why: &str,
+) -> Result<komo_kernel::protocol::http::TaskSummary, String> {
+    let me = from_env("KOMO_SESSION").map(SessionId::from_raw);
+    let raw = id.trim();
+    let wanted = raw.trim_start_matches('#').to_ascii_lowercase();
+    let tasks = client
+        .list_workers(true)
+        .await
+        .map_err(|e| e.to_string())?
+        .tasks;
+    if let Some(task) = tasks
+        .into_iter()
+        .find(|task| task.session.as_str() == raw || task.handle == wanted)
+    {
+        if let Some(reason) = render::not_a_worker_for(&task, me.as_ref()) {
+            return Err(format!("{why}：{reason}"));
+        }
+        return Ok(task);
+    }
+    if !raw.is_empty()
+        && let Ok(detail) = client.session(&SessionId::from_raw(raw)).await
+    {
+        let label = match detail.summary.task.as_deref() {
+            Some(handle) => format!("#{}", handle.trim_start_matches('#')),
+            None => raw.to_owned(),
+        };
+        return Err(match detail.summary.kind.as_str() {
+            "main" => format!("{why}：{label} 是主对话，不是 worker"),
+            _ => format!("{why}：{raw} 不是 worker"),
+        });
+    }
+    Err(format!(
+        "{why}：找不到 worker #{wanted}；`komo worker list --all` 看全部的短号"
+    ))
+}
+
+/// 清单里每个 worker 的派出方：先从清单本身认（对话、定时会话、别的 worker 都在里面），认不出的
+/// （主对话、没列出来的已归档会话）逐个查会话补上；查不到就不补，那一行只写会话 id。
+async fn dispatchers(
+    client: &KomoClient,
+    response: &TaskListResponse,
+    me: Option<&SessionId>,
+) -> HashMap<SessionId, Dispatcher> {
+    let mut known = render::dispatchers_in(response);
+    let mut missing: Vec<SessionId> = Vec::new();
+    for by in response
+        .tasks
+        .iter()
+        .filter(|task| render::is_worker(task))
+        .filter_map(|task| task.dispatched_by.as_ref())
+    {
+        if Some(by) != me && !known.contains_key(by) && !missing.contains(by) {
+            missing.push(by.clone());
+        }
+    }
+    for by in missing {
+        if let Ok(detail) = client.session(&by).await {
+            let summary = detail.summary;
+            known.insert(
+                by,
+                Dispatcher {
+                    handle: summary.task,
+                    title: summary.title,
+                    main: summary.kind == "main",
+                },
+            );
+        }
+    }
+    known
+}
+
 /// `komo monitor start` 的参数（挂在 main.rs 的 `MonitorCommand::Start` 上）。
+#[derive(clap::Args, Default)]
 pub struct MonitorStart {
+    /// 给人看的标题，建议不超过 30 字。
+    #[arg(long)]
     pub title: String,
+    /// 最长跑多久：30m、2h（省略 = 30 分钟）。
+    #[arg(long)]
     pub timeout: Option<String>,
+    /// 脚本只读、重跑无副作用：Gateway 重启后按原句柄自动重挂。
+    #[arg(long)]
     pub resume_after_restart: bool,
+    /// 只在进程退出时唤醒一次，带退出码和输出末尾。
+    #[arg(long)]
     pub on_exit: bool,
+    /// 构建也按 stdout 合批唤醒。
+    #[arg(long, conflicts_with = "on_exit")]
+    pub stream: bool,
+    /// 仅在执行失败时唤醒。
+    #[arg(long, conflicts_with_all = ["stream", "on_exit", "silent", "item"])]
+    pub on_failure: bool,
+    /// 只记录执行结果，不唤醒。
+    #[arg(long, conflicts_with_all = ["stream", "on_exit", "item"])]
+    pub silent: bool,
+    /// 把这个监听挂到哪个 Item 上（记进它的触发器，之后 `komo item wait --wake monitor:#…` 用它）。
+    #[arg(long)]
     pub item: Option<String>,
+    /// 同一条命令再挂一个新的（默认重发同一条命令得到的是同一个监听）。
+    #[arg(long)]
     pub again: bool,
+    /// 脚本。
+    #[arg(last = true, required = true)]
     pub script: Vec<String>,
+    #[arg(skip)]
+    pub wait: bool,
+    #[arg(skip)]
+    pub expected_revision: Option<u32>,
 }
 
 /// `30m` / `2h` / `45`（分钟）。
@@ -304,22 +519,72 @@ fn minutes(raw: &str) -> Result<u64, String> {
     }
 }
 
+/// `komo monitor start -- …` 的参数拼成交给 `bash -c` 的一条命令。
+///
+/// 只有一个参数时它本身就是一条 shell 命令（`-- 'tail -f x | grep y'`），原样用；多个参数时
+/// 每个都是 shell 已经拆好的一个词，逐个按单引号转义再拼，引号、空格、`$` 原样到达
+/// （直接 `join(" ")` 会把 `bash -c 'a && b'` 拼成 `bash -c a && b`）。
+fn shell_command(script: &[String]) -> String {
+    match script {
+        [one] => one.clone(),
+        words => words
+            .iter()
+            .map(|word| shell_quote(word))
+            .collect::<Vec<_>>()
+            .join(" "),
+    }
+}
+
+fn shell_quote(word: &str) -> String {
+    let plain = !word.is_empty()
+        && word
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-./:=@%+,".contains(&b));
+    if plain {
+        word.to_owned()
+    } else {
+        format!("'{}'", word.replace('\'', r"'\''"))
+    }
+}
+
+fn monitor_on_exit(command: &str, on_exit: bool, stream: bool) -> bool {
+    on_exit || (!stream && komo_tools::tools::process::direct_build(command))
+}
+
 pub async fn monitor_start(client: &KomoClient, args: MonitorStart) -> Outcome {
-    let who = Identity::require("komo monitor start")?;
-    let command = args.script.join(" ");
+    use komo_kernel::types::monitor::MonitorDelivery;
+    let who = Identity::require(if args.wait {
+        "komo item wait"
+    } else {
+        "komo monitor start"
+    })?;
+    let command = shell_command(&args.script);
+    let delivery = if args.on_failure {
+        Some(MonitorDelivery::Failure)
+    } else if args.silent {
+        Some(MonitorDelivery::Silent)
+    } else {
+        None
+    };
+    let on_exit = delivery.is_none() && monitor_on_exit(&command, args.on_exit, args.stream);
+    let wait_for = args.wait.then(|| args.title.clone());
     let timeout_minutes = args.timeout.as_deref().map(minutes).transpose()?;
     let cwd = std::env::current_dir()
         .ok()
         .map(|dir| dir.to_string_lossy().into_owned());
-    let key = who.key(
-        &serde_json::json!({
-            "title": args.title, "command": command, "cwd": cwd,
-            "timeout_minutes": timeout_minutes,
-            "resume_after_restart": args.resume_after_restart, "on_exit": args.on_exit,
-            "item": args.item,
-        }),
-        args.again,
-    )?;
+    let mut body = serde_json::json!({
+        "title": args.title, "command": command, "cwd": cwd,
+        "timeout_minutes": timeout_minutes,
+        "resume_after_restart": args.resume_after_restart, "on_exit": on_exit,
+        "item": args.item,
+    });
+    if let Some(delivery) = delivery {
+        body["delivery"] = serde_json::json!(delivery);
+    }
+    if args.wait {
+        body["wait"] = true.into();
+    }
+    let key = who.key(&body, args.again)?;
     let reply = client
         .monitor_start(&MonitorStartRequest {
             caller: who.caller(),
@@ -329,7 +594,10 @@ pub async fn monitor_start(client: &KomoClient, args: MonitorStart) -> Outcome {
             cwd,
             timeout_minutes,
             resume_after_restart: args.resume_after_restart,
-            on_exit: args.on_exit,
+            on_exit,
+            delivery,
+            wait_for,
+            expected_revision: args.expected_revision,
             item: args.item,
         })
         .await
@@ -342,6 +610,15 @@ pub async fn monitor_start(client: &KomoClient, args: MonitorStart) -> Outcome {
 /// `komo context …`（`docs/lean.md` §2.2、§4.7）：看和精简自己的上下文。
 #[derive(Subcommand)]
 pub enum ContextCommand {
+    /// 读取任务工作记忆。换任务时清空。仅 --fork 继承，worker 交回时附带笔记。
+    Working {
+        /// 从 stdin 全量覆盖，最多 4096 字节。JSON 示例 {"goal":"修复","constraints":[],"facts":[{"entry":12,"quote":"ok"}],"decisions":[],"todo":[],"next":"复测"}。facts 仅接受本会话成功工具结果的逐字引用，编号见 show。
+        #[arg(long, conflicts_with = "clear")]
+        write: bool,
+        /// 清空当前任务笔记。
+        #[arg(long)]
+        clear: bool,
+    },
     /// 列出你现在的上下文里能动的条目：`#编号 类型 token 一行摘要`，受保护的（首条输入、最近 2 轮）有标记。
     Show {
         /// 只列这个编号及以后的。
@@ -381,6 +658,29 @@ pub async fn context(client: &KomoClient, command: ContextCommand) -> Outcome {
     let who = Identity::require("komo context")?;
     let session = who.session.clone();
     match command {
+        ContextCommand::Working { write, clear } => {
+            if write || clear {
+                let update = if write {
+                    let memory = serde_json::from_str(&read_prompt("context working --write")?)
+                        .map_err(|e| format!("工作记忆 JSON 无效：{e}"))?;
+                    komo_kernel::protocol::http::WorkingUpdate::Write { memory }
+                } else {
+                    komo_kernel::protocol::http::WorkingUpdate::Clear
+                };
+                let request = komo_kernel::protocol::http::WorkingRequest {
+                    caller: who.caller(),
+                    update,
+                };
+                client
+                    .update_working(&session, &request)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok("工作记忆已更新".into())
+            } else {
+                let state = client.working(&session).await.map_err(|e| e.to_string())?;
+                serde_json::to_string(&state).map_err(|e| e.to_string())
+            }
+        }
         ContextCommand::Show { from } => {
             let listing = client
                 .context_listing(&session)
@@ -504,6 +804,14 @@ fn seconds(raw: &str) -> Result<u64, String> {
         _ => return Err(format!("`{raw}` 看不懂：写 20m、2h、90s、1d 这样的")),
     };
     Ok(value * factor)
+}
+
+/// `--keep`：`never` = 0（不自动归档），其余同 [`seconds`]。
+fn keep_seconds(raw: &str) -> Result<u64, String> {
+    if raw.trim().eq_ignore_ascii_case("never") {
+        return Ok(0);
+    }
+    seconds(raw)
 }
 
 /// 备注 / 提示词：`--note`，没有就读 stdin（终端里不阻塞地等输入，当空）。
@@ -678,7 +986,7 @@ pub async fn automation(client: &KomoClient, command: AutomationCommand) -> Outc
 
 #[derive(Subcommand)]
 pub enum LookAroundCommand {
-    /// 设置某个 Agent 的「主动看看」：开关、频率（4h|2h|twice-daily|mornings）、仅工作日、关注点。
+    /// 设置某个 Agent 的「主动看看」：开关、频率（4h|2h|twice-daily|mornings|work-hours）、仅工作日、关注点。
     Set {
         /// 哪个 bot（uuid、uuid 前缀或名字）；省略用默认 bot。
         #[arg(long, alias = "bot")]
@@ -689,8 +997,8 @@ pub enum LookAroundCommand {
         /// 关闭主动看看。
         #[arg(long, conflicts_with = "on")]
         off: bool,
-        /// 频率：4h / 2h / twice-daily / mornings。
-        #[arg(long, value_name = "4h|2h|twice-daily|mornings")]
+        /// 频率：4h / 2h / twice-daily / mornings / work-hours（默认：工作日 9、13、18 点）。
+        #[arg(long, value_name = "4h|2h|twice-daily|mornings|work-hours")]
         every: Option<String>,
         /// 只在工作日（周一到周五）跑。
         #[arg(long, conflicts_with = "every_day")]
@@ -724,7 +1032,9 @@ pub async fn look_around(client: &KomoClient, command: LookAroundCommand) -> Out
             };
             let every = match every {
                 Some(raw) => Some(LookAroundFrequency::parse(&raw).ok_or_else(|| {
-                    format!("--every `{raw}` 看不懂：只支持 4h、2h、twice-daily、mornings")
+                    format!(
+                        "--every `{raw}` 看不懂：只支持 4h、2h、twice-daily、mornings、work-hours"
+                    )
                 })?),
                 None => None,
             };
@@ -748,6 +1058,7 @@ pub async fn look_around(client: &KomoClient, command: LookAroundCommand) -> Out
                     every,
                     weekdays_only,
                     focus,
+                    caller: Identity::ambient_caller(),
                 })
                 .await
                 .map_err(|e| e.to_string())?;
@@ -766,7 +1077,7 @@ pub enum SuggestCommand {
         /// 为什么是现在（一句话）。
         #[arg(long)]
         why: String,
-        /// 主人采纳时要发给 bot 的那句话（用主人自己的口吻）。
+        /// 用户采纳时要发给 bot 的那句话（用用户自己的口吻）。
         #[arg(long)]
         ask: String,
         /// 关联链接（PR / issue / 帖子）。
@@ -788,7 +1099,7 @@ pub enum SuggestCommand {
         #[arg(long)]
         all: bool,
     },
-    /// 采纳一条建议，把 ask 当主人消息送进主会话。
+    /// 采纳一条建议，把 ask 当用户消息送进主会话。
     Accept {
         /// 建议的短号（`#s1` / `s1`）或 id。
         id: String,
@@ -902,6 +1213,14 @@ mod tests {
     }
 
     #[test]
+    fn keep_reads_a_duration_or_never() {
+        assert_eq!(keep_seconds("3d").unwrap(), 3 * 86_400);
+        assert_eq!(keep_seconds("never").unwrap(), 0);
+        assert_eq!(keep_seconds("0").unwrap(), 0);
+        assert!(keep_seconds("forever").is_err());
+    }
+
+    #[test]
     fn the_request_key_is_stable_per_body_and_again_makes_it_new() {
         let who = Identity {
             session: SessionId::from_raw("s"),
@@ -917,5 +1236,57 @@ mod tests {
         assert!(again.as_str().starts_with("cli:42:call-1:"));
         let other = serde_json::json!({ "title": "t", "prompt": "q" });
         assert_ne!(a, who.key(&other, false).unwrap());
+    }
+
+    #[test]
+    fn build_progress_only_wakes_the_model_when_requested() {
+        assert!(monitor_on_exit("cargo test --workspace", false, false));
+        assert!(!monitor_on_exit("cargo test --workspace", false, true));
+        assert!(!monitor_on_exit("tail -f log", false, false));
+        assert!(!monitor_on_exit("cargo test && tail -f log", false, false));
+        assert!(monitor_on_exit("tail -f log", true, false));
+    }
+
+    /// `komo monitor start -- bash -c '…'`：shell 拆好的几个词拼回去之后，交给 `bash -c` 跑的
+    /// 结果与直接执行这几个词一样——引号、空格、`$`、反斜杠和单引号都原样到达。
+    #[test]
+    fn monitor_words_reach_the_shell_unchanged() {
+        let script: Vec<String> = [
+            "bash",
+            "-c",
+            r#"printf '%s|' "$0" "$1" && echo "a  b" && echo '$HOME' && echo it\'s"#,
+            "first arg",
+            "it's $NOT_EXPANDED \\ \"q\"",
+        ]
+        .map(String::from)
+        .to_vec();
+        let joined = shell_command(&script);
+        let via_shell = std::process::Command::new("bash")
+            .arg("-c")
+            .arg(&joined)
+            .output()
+            .expect("bash");
+        let direct = std::process::Command::new(&script[0])
+            .args(&script[1..])
+            .output()
+            .expect("bash");
+        assert!(direct.status.success(), "{direct:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&via_shell.stdout),
+            String::from_utf8_lossy(&direct.stdout),
+            "{joined}"
+        );
+        assert_eq!(via_shell.status.code(), direct.status.code());
+    }
+
+    /// 只有一个参数时它就是一条 shell 命令，原样交出去；普通的词不加引号。
+    #[test]
+    fn a_single_monitor_argument_is_the_command_itself() {
+        let one = vec!["tail -f log | grep 'a b'".to_string()];
+        assert_eq!(shell_command(&one), "tail -f log | grep 'a b'");
+        let plain: Vec<String> = ["make", "-C", "src/a", "X=1"].map(String::from).to_vec();
+        assert_eq!(shell_command(&plain), "make -C src/a X=1");
+        let empty: Vec<String> = ["printf", ""].map(String::from).to_vec();
+        assert_eq!(shell_command(&empty), "printf ''");
     }
 }

@@ -1,4 +1,5 @@
-//! `artifact://` 只读入口的端到端验收（`docs/komo_bot.md` §六、§4.7；`skill://` 与 `tool://` 已删）。
+//! 资源入口（`skill://`、`tool://`、`artifact://`）的端到端验收（`docs/komo_bot.md` §六、§4.7；`skill://` 与
+//! `tool://` 随 lean 阶段 6 删过，2026-12-10 照 omp 加回 `read`）。
 //!
 //! 三条，每一条盯着一件"模型看到的东西":
 //!
@@ -33,8 +34,13 @@ fn tools(list: &str) -> String {
 
 /// 一个数据目录 + 一份给定的 config.toml。
 fn home_with(bot_extra: &str) -> Home {
+    home_with_config(bot_extra, "")
+}
+
+/// 同上，config.toml 另带一段（比如 `[paths] skill_dirs`）。
+fn home_with_config(bot_extra: &str, config_extra: &str) -> Home {
     let home = Home::new();
-    write_home(home.path(), &config_toml(""), DEFAULT_ENV);
+    write_home(home.path(), &config_toml(config_extra), DEFAULT_ENV);
     write_bot(
         home.path(),
         "assistant",

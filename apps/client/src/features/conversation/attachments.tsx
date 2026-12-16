@@ -1,5 +1,6 @@
 import { Icon } from "@/components/icon";
 import { ImageZoom } from "@/components/image-zoom";
+import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 
 /**
@@ -36,28 +37,50 @@ export function splitAttachments(text: string): { attachments: Attachment[]; tex
   return { attachments, text: lines.slice(at).join("\n") };
 }
 
-/** 用户消息里的附件：图片是缩略图（取不回来的退成文件名），点开看大图；其他文件是一枚带文件名的标签；悬停看完整路径。 */
+/**
+ * 用户消息里的附件：图片在上、文件标签在下，悬停看完整路径。只有一张图时按原比例放大（宽高都不过 320）；
+ * 多张时是一样大的方块（两张 160，三张起 120），靠右换行，图还没到时先占着灰底，不跳版。
+ * 取不回来的图退成文件名标签；点图看大图。
+ */
 export function AttachmentList({ attachments }: { attachments: readonly Attachment[] }) {
   if (!attachments.length) return null;
+  const images = attachments.filter((a): a is Attachment & { kind: "image"; url: string } => a.kind === "image" && !!a.url);
+  const others = attachments.filter((a) => !(a.kind === "image" && a.url));
+  const single = images.length === 1;
   return (
-    <div className="flex max-w-[80%] flex-wrap justify-end gap-1.5 max-[600px]:max-w-[88%]">
-      {attachments.map((a, i) =>
-        a.kind === "image" && a.url ? (
-          <ImageZoom key={i} src={a.url} name={a.path.split(/[/\\]/).pop() ?? m.attachment_image()} title={a.path} className="rounded-[12px]">
-            <img
-              src={a.url}
-              alt={m.attachment_image()}
-              loading="lazy"
-              className="max-h-40 max-w-60 rounded-[12px] bg-raised object-cover shadow-ring"
-            />
-          </ImageZoom>
-        ) : (
-          <span key={i} title={a.path} className="inline-flex h-8 max-w-60 items-center gap-1.5 rounded-control bg-raised px-2.5 text-label text-text">
-            <Icon name="file" className="size-3.5 shrink-0 text-muted" />
-            <span className="truncate">{a.kind === "file" ? a.name : (a.path.split(/[/\\]/).pop() ?? a.path)}</span>
-          </span>
-        ),
+    <div className="flex max-w-[80%] flex-col items-end gap-1.5 max-[600px]:max-w-[88%]">
+      {images.length > 0 && (
+        <div className="flex flex-wrap justify-end gap-1">
+          {images.map((a, i) => (
+            <ImageZoom key={i} src={a.url} name={baseName(a.path)} title={a.path} className={single ? "rounded-[16px]" : "rounded-[12px]"}>
+              <img
+                src={a.url}
+                alt={m.attachment_image()}
+                loading="lazy"
+                className={cn(
+                  "bg-raised shadow-ring transition-[filter] hover:brightness-95",
+                  single ? "max-h-80 max-w-[min(320px,70vw)] rounded-[16px] object-contain" : "rounded-[12px] object-cover",
+                  !single && (images.length === 2 ? "size-40" : "size-30 max-[600px]:size-24"),
+                )}
+              />
+            </ImageZoom>
+          ))}
+        </div>
+      )}
+      {others.length > 0 && (
+        <div className="flex flex-wrap justify-end gap-1.5">
+          {others.map((a, i) => (
+            <span key={i} title={a.path} className="inline-flex h-8 max-w-60 items-center gap-1.5 rounded-control bg-raised px-2.5 text-label text-text">
+              <Icon name="file" className="size-3.5 shrink-0 text-muted" />
+              <span className="truncate">{a.kind === "file" ? a.name : baseName(a.path)}</span>
+            </span>
+          ))}
+        </div>
       )}
     </div>
   );
+}
+
+function baseName(path: string): string {
+  return path.split(/[/\\]/).pop() || path;
 }

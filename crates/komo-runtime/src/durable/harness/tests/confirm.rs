@@ -1,5 +1,5 @@
 //! 被点名的对外工具（`docs/lean.md` 第二次修订 §2）：有人值守的 Run 照常执行；无人值守的 Run
-//! （Cron、监听、worker 交回、任务会话）不执行也不等确认，报错让模型先问主人；主人答复唤醒的那一轮
+//! （Cron、监听、worker 交回、任务会话）不执行也不等确认，报错让模型先问用户；用户答复唤醒的那一轮
 //! 按有人值守处理。工具表始终只有 codemode，无人值守的 Run 也不把对外工具提升进去（D5）。
 
 use std::sync::Arc;
@@ -66,7 +66,7 @@ async fn a_cron_run_is_refused_an_outward_call_and_told_to_ask_the_owner_first()
     assert_eq!(send.runs(), 0);
     let (data, view) = result_view(&world).await;
     assert_eq!(data["status"], "failed");
-    assert!(view.contains("send 需要主人同意"), "{view}");
+    assert!(view.contains("send 需要用户同意"), "{view}");
     assert!(
         view.contains(r#"komo item ask <item> --question "…" --option 同意 --option 不同意"#),
         "{view}"
@@ -76,7 +76,7 @@ async fn a_cron_run_is_refused_an_outward_call_and_told_to_ask_the_owner_first()
     engine.close().await.unwrap();
 }
 
-/// 主人答复（`item.answer`）唤醒的那一轮按有人值守处理：同一个调用直接执行。
+/// 用户答复（`item.answer`）唤醒的那一轮按有人值守处理：同一个调用直接执行。
 #[tokio::test(start_paused = true)]
 async fn a_run_woken_by_the_owners_answer_may_call_the_outward_tool_directly() {
     let world = World::new();
@@ -155,7 +155,7 @@ async fn a_task_session_counts_as_unattended_even_for_typed_input() {
     world.harness.wait(&engine, id).await.unwrap();
     assert_eq!(send.runs(), 0);
     let (_, view) = result_view(&world).await;
-    assert!(view.contains("send 需要主人同意"), "{view}");
+    assert!(view.contains("send 需要用户同意"), "{view}");
     engine.close().await.unwrap();
 }
 

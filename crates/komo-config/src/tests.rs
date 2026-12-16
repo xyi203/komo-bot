@@ -407,6 +407,23 @@ fn a_known_key_with_the_wrong_type_still_refuses_the_load() {
 }
 
 #[test]
+fn worker_retention_defaults_to_three_days_and_is_read_from_execution() {
+    let fixture = Fixture::valid();
+    write(
+        &fixture.sources().config,
+        &Fixture::config_text("chat-a", "medium"),
+    );
+    let loaded = load_config(&fixture.options()).unwrap();
+    assert_eq!(loaded.snapshot.execution.worker_retention_days, 3);
+
+    let mut text = Fixture::config_text("chat-a", "medium");
+    text.push_str("\n[execution]\nworker_retention_days = 0\n");
+    write(&fixture.sources().config, &text);
+    let loaded = load_config(&fixture.options()).unwrap();
+    assert_eq!(loaded.snapshot.execution.worker_retention_days, 0);
+}
+
+#[test]
 fn the_script_timeout_caps_default_to_ten_minutes_and_two_hours_and_are_read_from_execution() {
     let fixture = Fixture::valid();
     write(
@@ -524,6 +541,8 @@ fn compaction_is_off_by_default_and_its_keys_map_onto_the_threshold() {
     let loaded = load_config(&fixture.options()).unwrap();
     let compaction = &loaded.snapshot.compaction;
     assert!(!compaction.enabled, "默认关");
+    assert_eq!(compaction.idle_secs, 300);
+    assert_eq!(compaction.idle_context_tokens, 100_000);
     assert_eq!(compaction.keep_recent_tokens, 20_000);
     assert_eq!(compaction.memo_token_estimate, 1_000);
     assert_eq!(compaction.max_context_tokens, 150_000);
@@ -531,11 +550,13 @@ fn compaction_is_off_by_default_and_its_keys_map_onto_the_threshold() {
 
     let mut text = Fixture::config_text("chat-a", "medium");
     text.push_str(
-        "\n[compaction]\nenabled = true\nwindow_ratio = 0.9\nmax_context_tokens = 200000\n",
+        "\n[compaction]\nenabled = true\nidle_secs = 0\nidle_context_tokens = 90000\nwindow_ratio = 0.9\nmax_context_tokens = 200000\n",
     );
     write(&fixture.sources().config, &text);
     let loaded = load_config(&fixture.options()).unwrap();
     assert!(loaded.snapshot.compaction.enabled);
+    assert_eq!(loaded.snapshot.compaction.idle_secs, 0);
+    assert_eq!(loaded.snapshot.compaction.idle_context_tokens, 90_000);
     assert_eq!(loaded.snapshot.compaction.max_context_tokens, 200_000);
     assert_eq!(
         loaded.snapshot.compaction.threshold(Some(1_000_000)),
@@ -927,7 +948,7 @@ subject = "mailto:me@example.com"
     assert_eq!(oidc.allowed_emails, ["Me@Example.com"]);
     assert_eq!(oidc.client_secret_env, "KOMO_OIDC_CLIENT_SECRET");
     assert_eq!(
-        oidc.callback_url(),
+        komo_kernel::protocol::config::OidcConfig::callback_url(&oidc.public_url),
         "https://komo.example.com/auth/callback"
     );
     assert!(!start.web_serve);

@@ -17,6 +17,7 @@ pub mod model;
 pub mod monitor;
 pub mod plan;
 pub mod refs;
+pub mod reply;
 pub mod resource;
 pub mod status;
 pub mod suggestion;
@@ -52,7 +53,8 @@ pub use refs::{
     PayloadRef, PublishedOutput, ToolResultBody, ToolResultStatus, VerifiedOutput,
 };
 pub use resource::{
-    OutputFile, ResourceMounts, ResourceUri, TargetRef, UriError, artifact_uri, output_file_path,
+    OutputFile, ResourceMounts, ResourceUri, SKILL_FILE, TargetRef, ToolPart, ToolResource,
+    UriError, artifact_uri, output_file_path,
 };
 pub use status::{
     AttemptState, FinalEventRef, RetryCause, RunState, SessionState, ToolCallState, WaitReason,

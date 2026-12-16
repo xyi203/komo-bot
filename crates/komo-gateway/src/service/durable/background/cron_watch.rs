@@ -241,4 +241,6 @@ async fn finish(state: &Arc<GatewayState>, watched: &Watched, outcome: Outcome) 
     if deliver {
         notify(state, watched, status, &text).await;
     }
+    // 主动看看（notify = never）：这一次提的建议合成一张卡进主会话。
+    crate::service::look_around::post_card(state, watched).await;
 }

@@ -26,21 +26,22 @@ use super::orchestrate::{
     AutomationRun, AutomationRunsResponse, AutomationSummary, CommandReply,
 };
 use super::{
-    AuthMeResponse, AuthRevokeResponse, AuthSessionsResponse, CancelRunResponse, ChatListResponse,
-    ConfigCheckResponse, ConfigEditResponse, ConfigEnvResponse, ConfigModelsResponse,
-    ConfigReloadResponse, ConfigSettingsResponse, ConfigVersionRequest, CreateSessionRequest,
-    DeleteSessionRequest, DeviceTokenRequest, DeviceTokenResponse, EnabledRequest, EnvSetRequest,
-    ErrorBody, EventPage, EventQuery, FileDiff, ForkSessionResponse, HealthResponse,
-    InterventionAnswerRequest, InterventionAnswerResponse, InterventionListResponse,
-    ItemActionRequest, ItemAddRequest, ItemAnswerRequest, ItemAskRequest, ItemChatResponse,
-    ItemDetail, ItemListResponse, ItemNoteReply, ItemNoteRequest, ItemRunsResponse,
-    LocalLinkResponse, ManualCronRunResponse, McpReconnectRequest, McpReconnectResponse,
-    McpServersResponse, MemoryMigrateRequest, MemoryMigrateResponse, MemoryRecallHit,
-    MemoryRecallRequest, MemoryRecallResponse, MemoryRetainRequest, MemoryRetainResponse,
-    ModelUpsertRequest, ModelsResponse, MonitorListResponse, NameSessionRequest,
-    ProviderMemoryList, ProviderMemoryQuery, ProviderModelsRequest, ProviderModelsResponse,
-    ProviderUpsertRequest, PurgeBlocked, PurgeSessionResponse, SessionChanges,
-    SessionLifecycleResponse, SessionListResponse, SettingRequest, SkillsResponse, SseFrame,
+    ArchiveSessionRequest, AuthMeResponse, AuthRevokeResponse, AuthSessionsResponse,
+    CancelRunResponse, ChatListResponse, ConfigCheckResponse, ConfigEditResponse,
+    ConfigEnvResponse, ConfigModelsResponse, ConfigReloadResponse, ConfigSettingsResponse,
+    ConfigVersionRequest, CreateSessionRequest, DeleteSessionRequest, DeviceTokenRequest,
+    DeviceTokenResponse, EnabledRequest, EnvSetRequest, ErrorBody, EventPage, EventQuery, FileDiff,
+    ForkSessionResponse, GlobalFrame, HealthResponse, InterventionAnswerRequest,
+    InterventionAnswerResponse, InterventionListResponse, ItemActionRequest, ItemAddRequest,
+    ItemAnswerRequest, ItemAskRequest, ItemChatResponse, ItemDetail, ItemListResponse,
+    ItemNoteReply, ItemNoteRequest, ItemRunsResponse, LocalLinkResponse, ManualCronRunResponse,
+    McpReconnectRequest, McpReconnectResponse, McpServersResponse, MemoryMigrateRequest,
+    MemoryMigrateResponse, MemoryRecallHit, MemoryRecallRequest, MemoryRecallResponse,
+    MemoryRetainRequest, MemoryRetainResponse, ModelUpsertRequest, ModelsResponse,
+    MonitorListResponse, NameSessionRequest, ProviderMemoryList, ProviderMemoryQuery,
+    ProviderModelsRequest, ProviderModelsResponse, ProviderUpsertRequest, PurgeBlocked,
+    PurgeSessionResponse, SessionChanges, SessionLifecycleResponse, SessionListResponse,
+    SessionModel, SetSessionModelRequest, SettingRequest, SkillsResponse, SseFrame,
     SubmitRunRequest, SubmitRunResponse, SuggestionActReply, SuggestionListResponse,
     TaskListResponse, UploadAttachmentResponse,
 };
@@ -51,6 +52,7 @@ use super::{
     LookAroundSetRequest, MemoryChangesResponse, MemoryLineChange, RunMemoryChanges,
     TidyUpSetRequest,
 };
+use super::{BotGreeting, BotTemplateListResponse};
 
 /// `GET /v1/sessions/{id}/events` 与 SSE `event` 帧里一条事件的线上信封（[`crate::events::Event`] 的 JSON）。
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -85,6 +87,7 @@ pub fn export_all(dir: &Path) -> Result<(), String> {
     each(EventQuery::export_all(&cfg))?;
     each(EventPage::export_all(&cfg))?;
     each(SseFrame::export_all(&cfg))?;
+    each(GlobalFrame::export_all(&cfg))?;
     each(AuthMeResponse::export_all(&cfg))?;
     each(AuthSessionsResponse::export_all(&cfg))?;
     each(AuthRevokeResponse::export_all(&cfg))?;
@@ -97,10 +100,13 @@ pub fn export_all(dir: &Path) -> Result<(), String> {
     each(ForkSessionResponse::export_all(&cfg))?;
     each(NameSessionRequest::export_all(&cfg))?;
     each(DeleteSessionRequest::export_all(&cfg))?;
+    each(ArchiveSessionRequest::export_all(&cfg))?;
     each(SessionLifecycleResponse::export_all(&cfg))?;
     each(PurgeSessionResponse::export_all(&cfg))?;
     each(PurgeBlocked::export_all(&cfg))?;
     each(SubmitRunRequest::export_all(&cfg))?;
+    each(SetSessionModelRequest::export_all(&cfg))?;
+    each(SessionModel::export_all(&cfg))?;
     each(SubmitRunResponse::export_all(&cfg))?;
     each(UploadAttachmentResponse::export_all(&cfg))?;
     each(CancelRunResponse::export_all(&cfg))?;
@@ -182,6 +188,24 @@ pub fn export_all(dir: &Path) -> Result<(), String> {
     each(AreaMigrationResponse::export_all(&cfg))?;
     each(TidyUpSetRequest::export_all(&cfg))?;
     each(LookAroundSetRequest::export_all(&cfg))?;
+    // 产品改版二期：bot 面板「用量」。
+    each(super::usage::UsageReport::export_all(&cfg))?;
+    // 后台工作进对话（docs/redesign-product.md §4.2、§5）：消息种类、运行记录、每轮回执。
+    each(crate::types::reply::ReplyKind::export_all(&cfg))?;
+    each(crate::types::reply::ReplyFrom::export_all(&cfg))?;
+    each(crate::types::reply::ReplyReceipt::export_all(&cfg))?;
+    each(crate::types::reply::ReplyCard::export_all(&cfg))?;
+    each(super::background::RunRecordsResponse::export_all(&cfg))?;
+    each(super::background::RunReceiptsResponse::export_all(&cfg))?;
+    // 三期：内置模板与空对话的开场白（`docs/redesign-product.md` §10）。
+    each(BotTemplateListResponse::export_all(&cfg))?;
+    each(BotGreeting::export_all(&cfg))?;
+    // bot 之间发消息与事项负责人（docs/redesign-bots.md §3、§4）。
+    each(super::BotMessagesResponse::export_all(&cfg))?;
+    each(super::ItemAssignRequest::export_all(&cfg))?;
+    // 动态页聚合与 Worker 详情。
+    each(super::ActivityResponse::export_all(&cfg))?;
+    each(super::WorkerDetailResponse::export_all(&cfg))?;
 
     let names: BTreeSet<String> = std::fs::read_dir(dir)
         .map_err(|error| error.to_string())?

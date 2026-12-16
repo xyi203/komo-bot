@@ -37,4 +37,9 @@ monitors: number,
 /**
  * 带着的目标（"这件事是为这个目标做的"）；只用于找回与显示。目标已结案仍在列。
  */
-goals?: Array<TaskGoal>, };
+goals?: Array<TaskGoal>, 
+/**
+ * 这段 worker 会话里最后一句话（截断过，同对话行的 `lastMessage`）。只有 `GET /v1/bots/{id}/activity`
+ * 的 `workers` 填（侧栏 worker 行的预览）；别的清单与老 Gateway 缺省。
+ */
+last_message?: string, };

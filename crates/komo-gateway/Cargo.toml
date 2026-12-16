@@ -15,6 +15,7 @@ komo-tools = { workspace = true }
 komo-items = { workspace = true }
 # 目标/领域 HTTP 接口按本机时区解释日期（§13.4）。
 jiff = { workspace = true }
+flate2 = { workspace = true }
 komo-agent = { workspace = true }
 # 只用 store 的构造函数与 repo 类型（Db / Coordinator / Turso*Repo / RecoveryStore），不碰 toasty 类型。
 komo-store = { workspace = true }
@@ -29,8 +30,6 @@ async-trait = { workspace = true }
 tracing = { workspace = true }
 arc-swap = { workspace = true }
 futures-util = { workspace = true }
-bytes = { workspace = true }
-tokio-util = { workspace = true }
 # OIDC：ID token 验签（RS256 / ES256 / EdDSA）与 JWKS / 载荷的 base64url 解码。
 ring = { workspace = true }
 base64 = { workspace = true }
@@ -46,6 +45,7 @@ default = []
 test-support = [
     "komo-kernel/test-support",
     "komo-llm/test-support",
+    "komo-runtime/test-support",
     "komo-tools/test-support",
     "komo-store/test-support",
     "dep:tempfile",
@@ -54,6 +54,8 @@ test-support = [
 
 
 [dev-dependencies]
+# 历史修复的属性测试（docs/regression-properties.md）与不变量（docs/invariants.md）。
+proptest = { workspace = true }
 # 自依赖：只给 test / bench 目标打开 `test-support`，`cargo test -p komo-gateway` 因此
 # 不必带 `--features`，而 `cargo build` 仍然看不到注入口。
 komo-gateway = { path = ".", features = ["test-support"] }

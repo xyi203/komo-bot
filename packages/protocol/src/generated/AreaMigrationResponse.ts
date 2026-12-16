@@ -2,7 +2,7 @@
 import type { AutomationSummary } from "./AutomationSummary";
 
 /**
- * `komo automation migrate-areas`：每个领域一行——有定时的已经是 automation，没有的列给主人决定。
+ * `komo automation migrate-areas`：每个领域一行——有定时的已经是 automation，没有的列给用户决定。
  */
 export type AreaMigrationResponse = { scheduled: Array<AutomationSummary>, 
 /**

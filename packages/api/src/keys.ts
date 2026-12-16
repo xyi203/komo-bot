@@ -12,6 +12,12 @@ export const keys = {
   bots: ["bots"] as const,
   bot: (id: string) => ["bots", "detail", id] as const,
   botActivity: (id: string) => ["bots", "activity", id] as const,
+  botArchivedWorkers: (id: string) => ["bots", "archived-workers", id] as const,
+  botMessages: (id: string) => ["bots", "messages", id] as const,
+  activity: ["activity"] as const,
+  activityOf: (bot?: string) => ["activity", bot ?? "all"] as const,
+  workers: ["workers"] as const,
+  worker: (id: string) => ["workers", id] as const,
   // 文档按归属（bot uuid 或 `shared`）：失效 `docs(owner)` 前缀一次，清单、各份文档、历史一起重取
   docs: (owner: string) => ["docs", owner] as const,
   doc: (owner: string, path: string) => ["docs", owner, "doc", path] as const,
@@ -45,8 +51,12 @@ export const keys = {
     tree: ["session", id, "tree"] as const,
     changes: ["session", id, "changes"] as const,
     memory: ["session", id, "memory"] as const,
+    model: ["session", id, "model"] as const,
   }),
   runs: {
     diff: (run: string, index: number) => ["runs", run, "diff", index] as const,
   },
+  // 运行记录（看不见的后台会话）按 bot；每轮回执按会话
+  runRecords: (agent: string) => ["run-records", agent] as const,
+  runReceipts: (session: string) => ["run-receipts", session] as const,
 };

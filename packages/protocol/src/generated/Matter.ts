@@ -10,6 +10,12 @@ import type { MatterTrigger } from "./MatterTrigger";
  */
 export type Matter = { id: MatterId, 
 /**
+ * 短号（网页的 `#29`）：全部事项一个序列，按创建先后递增，从 1 起；存量在 Gateway 启动时按创建时刻回填。
+ * 事项属于用户、不分 bot（§2），所以不按 bot 各编一套。`0` = 还没分配（刚构造、还没进库）。
+ * 只由 `ItemRepo::put` 新建时写，之后不变；不进注入行、不升版。
+ */
+number?: number, 
+/**
  * 任何会进注入行的字段变了都升一版（注入按 `id@revision` 去重与失效，P1b）。
  */
 revision: number, kind: MatterKind, title: string, state: MatterState, 
@@ -46,8 +52,17 @@ evidence?: Array<Evidence>,
 /**
  * 挂着的触发器（§8），按挂上的先后；变了升版。
  */
-triggers?: Array<MatterTrigger>, created_at: string, updated_at: string, 
+triggers?: Array<MatterTrigger>, 
+/**
+ * 本次 `wait` 实际等待的唤醒源；离开 `waiting` 或被 `unlink` 摘掉时清空。
+ */
+waiting_wake?: MatterTrigger, created_at: string, updated_at: string, 
 /**
  * 进 `done` / `dropped` / `retired` 时写，重开时清空。
  */
-closed_at?: string, };
+closed_at?: string, 
+/**
+ * 负责人（`docs/redesign-bots.md` §4）：某个 bot 的 id；`None` = 用户（存量事项全部是用户）。
+ * 不进注入行、改它不升版（同绑定的支线），只由 `ItemRepo::set_assignee` 写。
+ */
+assignee?: string, };

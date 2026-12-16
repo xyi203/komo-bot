@@ -21,6 +21,7 @@ pub mod recall;
 pub mod records;
 pub mod storage;
 pub mod task;
+pub mod working;
 
 pub use context::{ContextView, derive_context, order_tool_results};
 pub use fork::{ForkError, ForkSegment, fork_chain, visible_entries};

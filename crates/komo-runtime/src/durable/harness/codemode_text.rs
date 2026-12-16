@@ -255,3 +255,31 @@ mod tests {
         assert_eq!(joined, "==> text 1/2 <==\na\nb\n==> text 2/2 <==\nc");
     }
 }
+
+/// 截断的不变量（docs/invariants.md C-1）：不 panic、切在字符边界、保留的前缀不超过预算、没超就原样。
+#[cfg(test)]
+mod props {
+    use proptest::prelude::*;
+
+    use super::truncate;
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(2000))]
+
+        #[test]
+        fn truncation_keeps_a_whole_char_prefix_within_the_budget(
+            text in "(a|好|😀|\\n| ){0,40}",
+            limit in 0usize..80,
+        ) {
+            let out = truncate(&text, limit);
+            if text.len() <= limit {
+                prop_assert_eq!(out, text);
+            } else {
+                let kept = out.strip_suffix("…（截断）").expect("超了就带截断标记");
+                prop_assert!(kept.len() <= limit);
+                prop_assert!(text.starts_with(kept));
+                prop_assert!(limit - kept.len() < 4, "最多退一个字符");
+            }
+        }
+    }
+}

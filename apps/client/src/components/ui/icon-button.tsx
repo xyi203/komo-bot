@@ -22,7 +22,9 @@ export function IconButton({
       aria-label={label}
       title={label}
       className={cn(
-        "grid shrink-0 cursor-pointer place-items-center rounded-control text-muted transition-colors hover:bg-hover-on-white hover:text-text",
+        "grid shrink-0 cursor-pointer place-items-center rounded-full text-muted transition-colors hover:bg-hover-on-white hover:text-text",
+        // 禁用：变淡、不响应悬停（和 Button 一样不再是可点的样子）
+        "disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-muted",
         // 窄屏（触屏）：外观不变，用伪元素把可点区域补到 44px
         "narrow:relative narrow:after:absolute narrow:after:content-['']",
         size === "default" && "size-8 narrow:after:-inset-1.5",

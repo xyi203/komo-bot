@@ -1,63 +1,67 @@
-import { useModels } from "@komo/api";
-import { useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent } from "react";
+import { useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { Icon } from "@/components/icon";
 import { ImageZoom } from "@/components/image-zoom";
 import { Spinner } from "@/components/spinner";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { pctOf, pctText, type ContextView } from "./context-usage";
 import { formatTokens } from "@/lib/format";
+import { useNarrow } from "@/lib/hooks";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { useDraftText } from "./draft";
-import { effortLabel, modelLabel } from "./effort";
+import { composerExpanded } from "./expanded";
 import { useAttachments, type Draft } from "./use-attachments";
 import type { SendOptions } from "./use-send";
-
-// 模型与 effort 的选择在会话之间保留（原型里它们是页面上唯一的两个 <select>，换会话不重置），刷新后回到默认。
-let chosen: { model: string | null; effort: string } = { model: null, effort: "" };
 
 /** 上下文占用到这个比例（%）就在输入框旁出小提示。 */
 const CONTEXT_WARN = 80;
 
+/** 两态切换的高度过渡（DESIGN.md 动效：指数缓出；`prefers-reduced-motion` 下不动）。 */
+const MORPH_MS = 180;
+
 /**
- * 输入框（docs/web.md §5）：加号、一行文字、发送，别的都收进加号菜单（docs/redesign.md P15）。
- * 支线对话的加号是一个菜单：添加附件、模型、effort、上下文占用；主对话的加号就是添加附件（只有这一项，不开菜单）。
- * 上下文占用到 80% 时输入框旁出一个小提示。图片与文件也可以直接粘贴或拖进来：先传给 Gateway，发送时把每个附件的那行说明拼在文字前面。
- * 有 Run 在跑时发送就是插话；停止在对话末尾的"正在输入"旁。没发出去的文字和附件按会话留着（`draft.ts`、`use-attachments.ts`）。
+ * 输入框（docs/web.md §5，2026-12-15 起两态，见 `expanded.ts`）：
+ * - 窄屏没聚焦、没内容时是一行胶囊：左「+」、居中的占位、右边发送（在跑时是停止）；
+ * - 聚焦或有内容时（桌面一直是）长成两行卡片：上面多行文字（随内容长高，到上限在框里滚），
+ *   下面工具行：左边只有「+」，右边一组依次是模型胶囊（`model`，点开原地选这个会话的模型）、上下文圆环、发送 / 停止。
+ * 上下文：桌面与窄屏都只留圆环，悬停看、点开看全文「上下文 12%（24k / 200k）· $0.12」；到 80% 变提醒色，
+ * 窄屏胶囊态也露出圆环，提醒不丢。图片与文件可粘贴或拖进来：先传给 Gateway，发送时把每个附件的那行说明拼在文字前面。
+ * 有 Run 在跑时发送就是插话。没发出去的文字和附件按会话留着（`draft.ts`、`use-attachments.ts`）。
+ * 两态共用同一组元素（只换 grid 区域），切换时文字框不重新挂载，焦点与输入法不丢。
  */
 export function Composer({
   sessionId,
-  main,
   context,
+  model,
   disabled,
   archived,
   busy = false,
   onStop,
   onSend,
+  spent,
 }: {
   sessionId: string;
-  /** 主对话：加号只有添加附件，模型不在这里选（去设置改默认模型）。 */
-  main: boolean;
+  /** 主对话（目前输入框里两者一样：模型都按会话在胶囊里选）。 */
+  main?: boolean;
   context: ContextView;
+  /** 工具行里的模型胶囊（`ModelChip`）。 */
+  model?: ReactNode;
   disabled: boolean;
   archived: boolean;
   /** 这段对话有 Run 在跑：框里没东西时发送键换成停止（有字照样发，算插话）。 */
   busy?: boolean;
   onStop?: () => void;
   onSend: (text: string, options: SendOptions) => void;
+  /** 这一轮已花（已格式化）；没配价格不给。 */
+  spent?: string;
 }) {
   const [text, setText] = useDraftText(sessionId);
   const area = useRef<HTMLTextAreaElement>(null);
+  const form = useRef<HTMLFormElement>(null);
+  useLayoutEffect(() => {
+    if (!disabled && window.location.hash === "#composer-input") area.current?.focus();
+  }, [disabled]);
   const picker = useRef<HTMLInputElement>(null);
   const { drafts, add, remove, clear } = useAttachments(sessionId);
   // 带着草稿挂上来时按内容撑开高度（平时在 onChange 里撑）
@@ -67,17 +71,45 @@ export function Composer({
     el.style.height = "auto";
     el.style.height = `${el.scrollHeight}px`;
   }, []);
-  const models = useModels().data;
-  const [pick, setPick] = useState(chosen);
-
-  const defaultModel = models?.find((x) => x.default) ?? models?.[0];
-  const current = models?.find((x) => x.id === (pick.model ?? defaultModel?.id)) ?? defaultModel;
-  const efforts = current?.efforts ?? [];
-  const effort = efforts.includes(pick.effort) ? pick.effort : "";
+  const narrow = useNarrow();
+  const [focused, setFocused] = useState(false);
+  const expanded = composerExpanded({ narrow, focused, text, attachments: drafts.length });
+  const canSend = !disabled && (!!text.trim() || drafts.length > 0);
+  const showContext = context.total > 0;
   const warn = context.measured && context.win > 0 && pctOf(context.total, context.win) >= CONTEXT_WARN;
-  const choose = (next: typeof chosen) => {
-    chosen = next;
-    setPick(next);
+  const usage = showContext ? (warn ? m.composer_ctx_hint({ pct: pctText(context.total, context.win) }) : ringLabel(context)) : "";
+  const usageLine = [usage, spent].filter(Boolean).join(" · ");
+
+  // 两态切换：量出前后高度，用一段短过渡接上，别跳
+  const last = useRef<{ expanded: boolean; height: number } | null>(null);
+  useLayoutEffect(() => {
+    const el = form.current;
+    if (!el) return;
+    const height = el.offsetHeight;
+    const before = last.current;
+    last.current = { expanded, height };
+    if (!before || before.expanded === expanded || before.height === height) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches || typeof el.animate !== "function") return;
+    el.style.overflow = "hidden";
+    const animation = el.animate([{ height: `${before.height}px` }, { height: `${height}px` }], { duration: MORPH_MS, easing: "cubic-bezier(0.16, 1, 0.3, 1)" });
+    const done = () => {
+      el.style.overflow = "";
+    };
+    animation.onfinish = done;
+    animation.oncancel = done;
+  });
+
+  // 焦点离开整块（文字框、按钮、模型菜单、用量菜单都算）才收回胶囊；菜单开着时焦点在 portal 里的 [role=menu]
+  const onBlur = () => {
+    window.setTimeout(() => {
+      const active = document.activeElement;
+      if (active && (form.current?.contains(active) || active.closest('[role="menu"]'))) return;
+      setFocused(false);
+    }, 120);
+  };
+  // 文字框聚焦时点按钮不抢焦点：手机上键盘不收起、布局不在手指下面跳；桌面上焦点也留在文字框里
+  const keepFocus = (event: MouseEvent) => {
+    if (document.activeElement === area.current) event.preventDefault();
   };
 
   const submit = (event?: FormEvent) => {
@@ -87,11 +119,8 @@ export function Composer({
     if (drafts.some((d) => d.state === "failed")) return showToast(m.composer_attach_blocked());
     // 说明在前、用户的话在后
     const body = [...drafts.map((d) => d.note ?? ""), text.trim() ? text : ""].filter(Boolean).join("\n");
-    onSend(body, main ? {} : {
-      // 选的就是默认模型时不带 model，让 Gateway 用当前快照的主模型
-      ...(current && current.id !== defaultModel?.id ? { model: current.id } : {}),
-      ...(effort ? { effort } : {}),
-    });
+    // 模型与 effort 不跟着消息走：胶囊里选的已经存在会话上（`PUT /v1/sessions/{id}/model`）
+    onSend(body, {});
     setText("");
     clear();
     if (area.current) area.current.style.height = "auto";
@@ -115,20 +144,31 @@ export function Composer({
       submit();
     }
   };
+  const sendClass =
+    "relative grid size-8 shrink-0 cursor-pointer place-items-center justify-self-end rounded-full bg-primary text-white transition-[transform,opacity] hover:opacity-90 active:scale-95 max-[600px]:m-1.5 narrow:after:absolute narrow:after:-inset-1.5";
+  const fadeIn = "animate-[fade-in_180ms_cubic-bezier(0.16,1,0.3,1)]";
 
   return (
-    <div className="shrink-0 px-8 pb-3 max-[600px]:px-3 narrow:pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+    <div className="shrink-0 px-8 pb-3 max-[600px]:px-3 narrow:pb-[max(0.5rem,var(--safe-bottom))]">
       <form
+        ref={form}
+        data-composer={expanded ? "card" : "pill"}
         onSubmit={submit}
+        onFocus={() => setFocused(true)}
+        onBlur={onBlur}
         onDragOver={(event) => event.dataTransfer.types.includes("Files") && event.preventDefault()}
         onDrop={onDrop}
         className={cn(
-          "mx-auto max-w-180 rounded-[16px] p-1.5 shadow-[0_0_0_1px_rgb(0_0_0/0.2),0_2px_8px_rgb(0_0_0/0.05)] transition-shadow focus-within:shadow-[0_0_0_1px_var(--color-muted),0_2px_8px_rgb(0_0_0/0.05)]",
-          disabled ? "bg-raised" : "bg-surface",
+          "mx-auto max-w-180 shadow-[0_0_0_1px_var(--color-border),0_4px_16px_rgb(0_0_0/0.04)] transition-[box-shadow,border-radius] focus-within:shadow-[0_0_0_1px_var(--color-control),0_4px_16px_rgb(0_0_0/0.06)]",
+          expanded ? "rounded-[24px] p-2" : "rounded-[28px] p-1",
+          disabled ? "bg-raised" : "bg-white",
         )}
       >
         {drafts.length > 0 && <DraftList drafts={drafts} onRemove={remove} />}
-        <div className="flex items-end gap-1">
+        <div
+          className={cn("grid items-center", expanded ? "grid-cols-[auto_minmax(0,1fr)_auto_auto_auto]" : "grid-cols-[auto_minmax(0,1fr)_auto_auto]")}
+          style={{ gridTemplateAreas: expanded ? '"text text text text text" "plus gap model meta send"' : '"plus text meta send"' }}
+        >
           <input
             ref={picker}
             type="file"
@@ -139,63 +179,18 @@ export function Composer({
               event.target.value = "";
             }}
           />
-          {main ? (
-            <button
-              type="button"
-              aria-label={m.composer_attach()}
-              title={m.composer_attach()}
-              disabled={disabled}
-              onClick={() => picker.current?.click()}
-              className={plusClass}
-            >
-              <Icon name="plus" />
-            </button>
-          ) : (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button type="button" aria-label={m.composer_menu()} title={m.composer_menu()} disabled={disabled} className={plusClass}>
-                  <Icon name="plus" />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" side="top" sideOffset={8}>
-                <DropdownMenuItem onSelect={() => picker.current?.click()}>
-                  <Icon name="file" className="size-4 text-muted" />
-                  {m.composer_attach()}
-                </DropdownMenuItem>
-                {models && models.length > 0 && (
-                  <>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuLabel>{m.composer_model()}</DropdownMenuLabel>
-                    <DropdownMenuRadioGroup value={current?.id ?? ""} onValueChange={(id) => choose({ model: id, effort: "" })}>
-                      {models.map((model) => (
-                        <DropdownMenuRadioItem key={model.id} value={model.id}>
-                          <span className="truncate">{modelLabel(model.name || model.id)}</span>
-                        </DropdownMenuRadioItem>
-                      ))}
-                    </DropdownMenuRadioGroup>
-                    {efforts.length > 0 && (
-                      <>
-                        <DropdownMenuLabel>{m.composer_effort()}</DropdownMenuLabel>
-                        <DropdownMenuRadioGroup value={effort} onValueChange={(value) => choose({ ...pick, effort: value })}>
-                          <DropdownMenuRadioItem value="">{m.effort_default()}</DropdownMenuRadioItem>
-                          {efforts.map((value) => (
-                            <DropdownMenuRadioItem key={value} value={value}>
-                              {effortLabel(value)}
-                            </DropdownMenuRadioItem>
-                          ))}
-                        </DropdownMenuRadioGroup>
-                      </>
-                    )}
-                  </>
-                )}
-                <DropdownMenuSeparator />
-                <div className="flex items-center gap-2 px-2.5 py-1.5 text-label text-muted">
-                  <ContextRing context={context} />
-                  <span className="min-w-0 truncate tabular-nums">{ringLabel(context)}</span>
-                </div>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          )}
+          <button
+            type="button"
+            aria-label={m.composer_attach()}
+            title={m.composer_attach()}
+            disabled={disabled}
+            onMouseDown={keepFocus}
+            onClick={() => picker.current?.click()}
+            className={plusClass}
+            style={{ gridArea: "plus" }}
+          >
+            <Icon name="plus" />
+          </button>
           <label className="sr-only" htmlFor="composer-input">
             {m.composer_label()}
           </label>
@@ -205,7 +200,7 @@ export function Composer({
             rows={1}
             value={text}
             disabled={disabled}
-            placeholder={archived ? m.composer_archived() : undefined}
+            placeholder={archived ? m.composer_archived() : m.chat_message()}
             onChange={(event) => {
               setText(event.target.value);
               event.target.style.height = "auto";
@@ -213,22 +208,29 @@ export function Composer({
             }}
             onKeyDown={onKeyDown}
             onPaste={onPaste}
-            className="max-h-60 min-h-8 min-w-0 flex-1 resize-none bg-transparent px-1 py-1.5 text-read leading-5 text-text outline-none placeholder:text-faint max-[600px]:min-h-11 max-[600px]:py-3 narrow:text-[16px]"
+            style={{ gridArea: "text" }}
+            className={cn(
+              "max-h-60 min-h-8 min-w-0 resize-none bg-transparent text-read leading-5 text-text outline-none placeholder:text-faint narrow:max-h-[calc(var(--app-height,100dvh)*0.35)] narrow:text-[16px]",
+              expanded ? "px-2.5 pt-1.5 pb-2 max-[600px]:pt-2.5" : "px-1 py-1.5 text-center max-[600px]:min-h-11 max-[600px]:py-3",
+            )}
           />
-          {warn && (
-            <span role="img" aria-label={ringLabel(context)} title={ringLabel(context)} className="flex h-8 shrink-0 items-center gap-1.5 text-small text-accent tabular-nums">
-              <ContextRing context={context} />
-              {m.composer_ctx_hint({ pct: pctText(context.total, context.win) })}
-            </span>
+          {expanded && model && (
+            <div className={cn("flex min-w-0 items-center justify-end", narrow && fadeIn)} style={{ gridArea: "model" }}>
+              {model}
+            </div>
           )}
+          {(showContext || spent) &&
+            (expanded || warn ? (
+              <div role="status" className={cn("flex min-w-0 items-center justify-end", expanded && narrow && fadeIn)} style={{ gridArea: "meta" }}>
+                <UsageMeta context={context} line={usageLine} warn={warn} showContext={showContext} onMouseDown={keepFocus} />
+              </div>
+            ) : (
+              <span role="status" className="sr-only">
+                {usageLine}
+              </span>
+            ))}
           {busy && onStop && !text.trim() && drafts.length === 0 ? (
-            <button
-              type="button"
-              aria-label={m.composer_stop()}
-              title={m.composer_stop()}
-              onClick={onStop}
-              className="relative grid size-8 shrink-0 cursor-pointer place-items-center rounded-full bg-primary text-white transition-[transform,opacity] hover:opacity-90 active:scale-95 max-[600px]:m-1.5 narrow:after:absolute narrow:after:-inset-1.5"
-            >
+            <button type="button" aria-label={m.composer_stop()} title={m.composer_stop()} onMouseDown={keepFocus} onClick={onStop} style={{ gridArea: "send" }} className={sendClass}>
               <span aria-hidden="true" className="size-2.5 rounded-[2px] bg-current" />
             </button>
           ) : (
@@ -236,18 +238,60 @@ export function Composer({
               type="submit"
               aria-label={m.composer_send()}
               title={m.composer_send()}
-              disabled={disabled}
-              className={cn(
-                "relative grid size-8 shrink-0 cursor-pointer place-items-center rounded-full bg-primary text-white transition-[transform,opacity] hover:opacity-90 active:scale-95 max-[600px]:m-1.5 narrow:after:absolute narrow:after:-inset-1.5",
-                disabled && "cursor-not-allowed opacity-35",
-              )}
+              disabled={!canSend}
+              onMouseDown={keepFocus}
+              style={{ gridArea: "send" }}
+              className={cn(sendClass, !canSend && "cursor-not-allowed opacity-35")}
             >
-              <Icon name="up" />
+              <Icon name="arrow-up" />
             </button>
           )}
         </div>
       </form>
     </div>
+  );
+}
+
+/**
+ * 工具行右边的上下文用量：只有圆环（桌面与窄屏一样紧凑）；悬停 title、点开小菜单都写全那一句
+ * （「上下文 12%（24k / 200k）· $0.12」），信息不丢。
+ */
+function UsageMeta({
+  context,
+  line,
+  warn,
+  showContext,
+  onMouseDown,
+}: {
+  context: ContextView;
+  line: string;
+  warn: boolean;
+  showContext: boolean;
+  onMouseDown: (event: MouseEvent) => void;
+}) {
+  const tone = warn ? "text-pill-wait-ink" : "text-muted";
+  return (
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            aria-label={line}
+            title={line}
+            onMouseDown={onMouseDown}
+            className={cn(
+              "relative grid size-8 shrink-0 cursor-pointer place-items-center rounded-full transition-colors hover:bg-hover-on-white narrow:after:absolute narrow:after:-inset-1",
+              tone,
+            )}
+          >
+            {showContext ? <ContextRing context={context} /> : <span className="text-small tabular-nums">$</span>}
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" side="top" sideOffset={8}>
+          <DropdownMenuLabel className={cn("max-w-[calc(100vw-48px)] text-label font-normal tabular-nums", tone)}>{line}</DropdownMenuLabel>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </>
   );
 }
 
@@ -299,25 +343,25 @@ function DraftList({ drafts, onRemove }: { drafts: readonly Draft[]; onRemove: (
 }
 
 const plusClass =
-  "relative grid size-8 shrink-0 cursor-pointer place-items-center rounded-full text-text transition-colors hover:bg-hover-on-white disabled:cursor-not-allowed disabled:opacity-35 max-[600px]:m-1.5 narrow:after:absolute narrow:after:-inset-1.5";
+  "relative grid size-8 shrink-0 cursor-pointer place-items-center rounded-full bg-raised text-text transition-colors hover:bg-active disabled:cursor-not-allowed disabled:opacity-35 max-[600px]:m-1.5 narrow:after:absolute narrow:after:-inset-1.5";
 
 /** 上下文占用的一句话：`上下文 12%（24k / 200k）`；还没请求过模型时写明。 */
 function ringLabel({ total, win, measured }: ContextView): string {
-  const used = measured ? total : 0;
-  return used ? m.composer_ring({ pct: win ? pctText(used, win) : "—", used: formatTokens(used), win: win ? formatTokens(win) : "?" }) : m.composer_ring_none();
+  if (!total) return m.composer_ring_none();
+  const label = m.composer_ring({ pct: win ? pctText(total, win) : "—", used: formatTokens(total), win: win ? formatTokens(win) : "?" });
+  return measured ? label : m.context_estimate({ value: label });
 }
 
-/** 上下文环：上一次请求的 input_tokens ÷ 模型窗口。 */
+/** 上下文环：当前用量 ÷ 模型窗口。 */
 function ContextRing({ context }: { context: ContextView }) {
-  const { total, win, measured } = context;
-  const used = measured ? total : 0;
+  const { total: used, win } = context;
   const pct = win && used ? Math.min(100, pctOf(used, win)) : 0;
   const r = 6;
   const len = 2 * Math.PI * r;
   return (
     <svg viewBox="0 0 16 16" aria-hidden="true" className="size-4 shrink-0 -rotate-90 fill-none [&_circle]:stroke-[2.2]">
       <circle cx="8" cy="8" r={r} className="stroke-active" />
-      <circle cx="8" cy="8" r={r} strokeLinecap="round" className="stroke-accent" strokeDasharray={`${(len * pct) / 100} ${len}`} />
+      <circle cx="8" cy="8" r={r} strokeLinecap="round" className={pct >= CONTEXT_WARN ? "stroke-wait-dot" : "stroke-muted"} strokeDasharray={`${(len * pct) / 100} ${len}`} />
     </svg>
   );
 }

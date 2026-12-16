@@ -114,6 +114,78 @@ async fn entries_text(gateway: &TestGateway, conversation: ConversationId) -> St
         .join("\n")
 }
 
+#[tokio::test]
+async fn monitor_delivery_only_wakes_for_a_failed_script_when_requested() {
+    use monitor::{
+        LaunchMode,
+        MonitorDelivery::{Failure, Silent},
+        MonitorLaunch,
+    };
+    let llm = DetachLlm::new();
+    let mut gateway = start(&llm, 1, None).await;
+    let session = open_session(&gateway).await;
+    let host = submit(&gateway, &session, "host", "ready").await;
+    wait_keyed(&gateway, "host", Duration::from_secs(10)).await;
+    let core = core(&gateway);
+    for (id, delivery, code) in [(9001, Failure, 0), (9002, Silent, 2), (9003, Failure, 3)] {
+        let now = core.engine.line().now_ms();
+        let record = MonitorRecord {
+            id,
+            conversation: host.conversation,
+            title: format!("test {id}"),
+            command: format!("echo line; sleep 2; exit {code}"),
+            cwd: gateway.home.clone(),
+            timeout_minutes: 1,
+            resume_after_restart: false,
+            detached: false,
+            delivery,
+            started_at: now,
+            deadline: now + 60_000,
+            state: MonitorState::Running,
+        };
+        core.harness
+            .register_monitor(&core.engine, record.clone())
+            .await
+            .unwrap();
+        core.harness
+            .deps()
+            .orchestration
+            .start_monitor(&MonitorLaunch {
+                record,
+                mode: LaunchMode::Fresh,
+                remaining_ms: 60_000,
+            })
+            .await
+            .unwrap();
+    }
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while registry(&gateway).await.iter().any(MonitorRecord::is_live) {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    for record in registry(&gateway).await {
+        assert_eq!(ended_reason(&record), Some("exit"));
+    }
+    let (_, list) = gateway.get_json("/v1/monitors?all=true").await;
+    let silent = list["monitors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["title"] == "test 9002")
+        .unwrap();
+    let detail = silent["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("exit=2") && !detail.contains("line"),
+        "{detail}"
+    );
+    assert!(submissions_keyed(&gateway, "monitor:").await.is_empty());
+    assert_eq!(submissions_keyed(&gateway, "monitor-end:").await.len(), 1);
+    wait_keyed(&gateway, "monitor-end:9003", Duration::from_secs(10)).await;
+    gateway.stop().await;
+}
+
 /// 端到端：跑过阈值的命令这次调用立刻返回「已转后台」，进程接着跑完，结束时交回带退出码、
 /// 输出尾部与完整输出引用的消息；那次调用已经收口（Run 已 Completed），重启也不会再把它
 /// 当没结果的调用。
@@ -150,6 +222,8 @@ async fn a_long_command_detaches_and_its_end_comes_back_as_an_input() {
         "{end}"
     );
     let records = registry(&gateway).await;
+    assert!(records[0].is_detached());
+    assert_eq!(records[0].delivery, monitor::MonitorDelivery::Exit);
     assert_eq!(
         ended_reason(&records[0]),
         Some("exit"),
@@ -309,6 +383,16 @@ async fn the_operators_monitor_stop_stops_a_detached_command_and_tells_the_sessi
         .post(&format!("/v1/monitors/{id}/stop"), serde_json::json!({}))
         .await;
     assert_eq!(code, 200, "{body}");
+    let stopped: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert!(stopped["ended_at"].is_string(), "{body}");
+    let (_, all) = gateway.get_json("/v1/monitors?all=true").await;
+    let listed = all["monitors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["handle"] == id)
+        .unwrap();
+    assert_eq!(listed["ended_at"], stopped["ended_at"]);
 
     assert_stopped(&marker).await;
     let records = registry(&gateway).await;
@@ -326,7 +410,7 @@ async fn the_operators_monitor_stop_stops_a_detached_command_and_tells_the_sessi
 /// 重启时还没交回的转后台命令：进程随 Gateway 没了，下一代给会话一条"结果不明"。
 ///
 /// 按新语义改写：Legacy 靠 `runtime/monitors/<id>.json` 留着、下一代读它交回；新版登记在
-/// `komo.monitors`，停机时它还是 `running`，下一代启动时 `MonitorRunner::boot` 对没结束的转后台命令
+/// `komo.monitors`，停机时它还是 `running`，下一代启动时对账，对没结束的转后台命令
 /// 交回"结果不明"（带输出末尾与完整输出引用），请求键是 `monitor-end:{id}`，登记随之 `ended{interrupted}`。
 /// 原调用仍是 Completed（已收口，不是 uncertain）。
 #[tokio::test]

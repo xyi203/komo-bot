@@ -8,7 +8,7 @@ import { m } from "@/paraglide/messages.js";
 import { resultLine, traceText, type Overview, type Trace, type TraceRow } from "./model";
 import type { TraceUi } from "./state";
 
-const KIND_ICON: Record<TraceRow["kind"], IconName> = { user: "chat", think: "think", model: "leaf", tool: "term", ctx: "list", sys: "gear" };
+const KIND_ICON: Record<TraceRow["kind"], IconName> = { user: "chat", think: "idea", model: "model", tool: "term", ctx: "layers", sys: "system" };
 export const kindLabel = (kind: TraceRow["kind"]) =>
   ({ user: m.trace_kind_user(), think: m.trace_kind_think(), model: m.trace_kind_model(), tool: m.trace_kind_tool(), ctx: m.trace_kind_ctx(), sys: m.trace_kind_sys() })[kind];
 
@@ -152,7 +152,7 @@ function RecordRow({ row, ui, narrow }: { row: TraceRow; ui: TraceUi; narrow: bo
         <span className="max-w-[42%] min-w-0 overflow-hidden font-mono text-small text-ellipsis whitespace-nowrap text-text">
           {row.name} {JSON.stringify(row.args)}
         </span>
-        <span aria-hidden="true" className="shrink-0 text-small text-faint">→</span>
+        <Icon name="arrow-right" className="size-3 shrink-0 text-faint" />
         <span className="min-w-0 flex-1 overflow-hidden font-mono text-small text-ellipsis whitespace-nowrap text-muted">
           {row.live ? m.trace_running() : resultLine(row) || m.trace_no_output()}
         </span>

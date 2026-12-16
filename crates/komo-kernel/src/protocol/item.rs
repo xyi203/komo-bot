@@ -23,9 +23,9 @@ use crate::types::model::{Effort, ModelConfig};
 pub enum NoteKind {
     /// 备注：模型（`komo item note`）或操作者（网页）写的。
     Note,
-    /// 向主人提问（`komo item ask`）：一行问题、2–5 个选项、可带推荐项。
+    /// 向用户提问（`komo item ask`）：一行问题、2–5 个选项、可带推荐项。
     Question,
-    /// 主人的答复：`answer_of` 指向那条问题。
+    /// 用户的答复：`answer_of` 指向那条问题。
     Answer,
     /// worker 交回时写的：标题、状态、最后回复的前 500 字、轮数。
     Report,
@@ -82,7 +82,9 @@ pub enum ItemDisplay {
     Planned,
     InProgress,
     Waiting,
-    /// 有未答的问题。
+    /// 等待中，但本次等待的唤醒已经失效且没有在跑的唤醒 Run。
+    Stale,
+    /// 有未答的问题或关联的未答介入。
     NeedsYou,
     Parked,
     Done,
@@ -107,6 +109,9 @@ pub struct ItemStatus {
     /// 未答的问题。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<ItemNote>,
+    /// 关联的未答运行时介入（`waiting_by_goal`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intervention: Option<ActivityWaiting>,
 }
 
 /// 「等你」清单里的一条：哪个 Item、问了什么。
@@ -136,7 +141,7 @@ pub struct ItemNoteRequest {
     pub request_key: Option<RequestKey>,
 }
 
-/// `POST /v1/matters/{id}/ask`：向主人提问，只能在 Run 里（答复唤醒这个会话）。
+/// `POST /v1/matters/{id}/ask`：向用户提问，只能在 Run 里（答复唤醒这个会话）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(rename = "MatterAskRequest"))]
@@ -388,6 +393,20 @@ pub struct ItemOverview {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts", ts(as = "Option<Vec<ItemNote>>"))]
     pub notes: Vec<ItemNote>,
+    /// 事项历史：建出、换状态，按先后（`ItemRepo::events`；加历史之前的存量由建出 / 结案时刻补，`derived`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<crate::types::item::ItemEvent>>"))]
+    pub events: Vec<crate::types::item::ItemEvent>,
+    /// 这件事归哪个 bot（bot id）：有负责人的是负责人，否则看绑的支线、再看最早一条证据所在会话，都没有就是默认 bot。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<String>,
+    /// 评论、历史里出现的会话各归哪个 bot（会话 id → bot id）：评论作者 `agent:<会话>`、report 的 worker 会话。
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[cfg_attr(
+        feature = "ts",
+        ts(as = "Option<std::collections::BTreeMap<String, String>>")
+    )]
+    pub bots: std::collections::BTreeMap<String, String>,
 }
 
 /// 详情里带的评论条数上限。
@@ -506,7 +525,7 @@ pub struct ItemAddRequest {
 /// |---|---|
 /// | `next` | `next`（必填；空 = 清空下一步） |
 /// | `wait` | `waiting_for`（必填）、`wake`（必填：本会话待触发的 automation、活着的 monitor 或未交回的 worker） |
-/// | `done` | `force`（还有 worker 带着它时确认） |
+/// | `done` | `force`（还有 worker 带着它时确认）、`checked`（核对说明：Run 里没有用户原话时必填） |
 /// | `resume` | `next`（可选） |
 /// | `link` / `unlink` | `trigger`（必填：Cron Job 或 monitor） |
 /// | `edit` | `title` / `due` / `clear_due`（goal）/ `done_means`（goal）/ `standard`（area；空 = 清空）/ `description`（空 = 清空），至少一样 |
@@ -554,6 +573,10 @@ pub struct ItemActionRequest {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(feature = "ts", ts(as = "Option<bool>"))]
     pub force: bool,
+    /// `done` 的核对说明（`--checked`）：对着完成标准核对了什么。Run 里没有用户原话时必须带，
+    /// 记成 Agent 的核对证据（不冒充用户原话）；有原话时可同时带。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked: Option<String>,
     /// `schedule` 动词的内容。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<ScheduleSpec>,

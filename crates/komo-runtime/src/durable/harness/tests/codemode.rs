@@ -468,7 +468,7 @@ async fn a_script_timeout_kills_the_in_flight_call_and_hands_back_the_output_so_
     assert!(view.contains("第一步完成"), "{view}");
     assert!(!view.contains("unreachable"), "{view}");
     assert!(view.contains("[killed after 1s]"), "{view}");
-    assert!(view.contains("到了你设的 timeout_s=1"), "{view}");
+    assert!(view.contains("到了时限 timeout_s=1"), "{view}");
     assert!(view.contains("komo monitor start --on-exit"), "{view}");
     let tasks = world.tasks("komo.tool").await;
     let children = nested(&tasks);
@@ -478,6 +478,41 @@ async fn a_script_timeout_kills_the_in_flight_call_and_hands_back_the_output_so_
         TaskOutcome::Aborted { .. }
     ));
     engine.close().await.unwrap();
+}
+
+/// 脚本没写 `timeout_s`：默认值随会话类型，home 120 秒、worker 600 秒（子命令的时限是它加 10 秒）。
+#[tokio::test]
+async fn a_script_without_timeout_s_gets_the_session_types_default() {
+    for (limits, expected) in [
+        (super::super::hooks::ScriptLimits::home(), 130),
+        (super::super::hooks::ScriptLimits::worker(), 610),
+    ] {
+        let world = World::new();
+        let bash = Arc::new(TestTool::writer("bash", &world.log));
+        setup(&world, vec![bash.clone()]);
+        world.hooks.set_script_limits(limits);
+        script_round(&world, "await tools.bash({ command: 'x' });");
+        let engine = world.open().await;
+        let id = world.submit(&engine, "go").await;
+        world.harness.wait(&engine, id).await.unwrap();
+        let tasks = world.tasks("komo.tool").await;
+        let children = nested(&tasks);
+        assert_eq!(
+            children[0].input["arguments"]["timeout_secs"], expected,
+            "{limits:?}"
+        );
+        engine.close().await.unwrap();
+    }
+}
+
+/// 配置把上限压得比默认值还低时，默认值跟着降到上限，不会一开跑就被拒。
+#[test]
+fn the_default_script_timeout_never_exceeds_the_cap() {
+    let limits = super::super::hooks::ScriptLimits::for_session(true, 300);
+    assert_eq!(limits.default, Duration::from_secs(300));
+    let home = super::super::hooks::ScriptLimits::for_session(false, 600);
+    assert_eq!(home.default, Duration::from_secs(120));
+    assert_eq!(home.max, Duration::from_secs(600));
 }
 
 /// 脚本里没写 `timeout_secs` 的 shell 命令不再各有一个 120 秒的默认值：时限是脚本的 `timeout_s`
@@ -514,6 +549,7 @@ async fn the_cap_a_script_hits_names_the_session_type_and_the_next_step() {
         )],
     );
     let limits = |worker| super::super::hooks::ScriptLimits {
+        default: Duration::from_secs(1),
         max: Duration::from_secs(1),
         worker,
     };
@@ -1077,7 +1113,7 @@ async fn a_safe_nested_call_reruns_after_probe_but_the_script_is_not_replayed() 
     engine.close().await.unwrap();
 }
 
-/// `docs/lean.md` 第二次修订 §2：无人值守的 Run 里，被点名的对外工具不执行，报错让模型先问主人；
+/// `docs/lean.md` 第二次修订 §2：无人值守的 Run 里，被点名的对外工具不执行，报错让模型先问用户；
 /// 工具一次也没执行。（顶层与脚本里一样，见 `tests/confirm.rs`。）
 #[tokio::test]
 async fn an_outward_sub_call_in_an_unattended_run_is_refused_without_running() {
@@ -1106,8 +1142,72 @@ async fn an_outward_sub_call_in_an_unattended_run_is_refused_without_running() {
 
     let (status, view) = only_result(&world).await;
     assert_eq!(status, "completed");
-    assert!(view.contains("send 需要主人同意"), "{view}");
+    assert!(view.contains("send 需要用户同意"), "{view}");
     assert!(view.contains("komo item ask"), "{view}");
     assert_eq!(send.runs(), 0);
+    engine.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn repeated_script_errors_warn_once_even_when_code_changes() {
+    let world = World::new();
+    setup(&world, vec![]);
+    for i in 0..7 {
+        world.script.calls(&[(&format!("c{i}"),"codemode",json!({"description":format!("try {i}"),"code":format!("throw new Error('same'); // {i}")}))]);
+    }
+    world.script.reply("ok");
+    let engine = world.open().await;
+    let id = world.submit(&engine, "go").await;
+    world.harness.wait(&engine, id).await.unwrap();
+    assert_eq!(world.script.request_count(), 8);
+    assert_eq!(
+        world
+            .entries_of("komo.note")
+            .await
+            .iter()
+            .filter(|e| e.data.as_ref().is_some_and(|d| d["count"] == 6))
+            .count(),
+        1
+    );
+    engine.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_changed_nested_result_breaks_the_streak_even_if_script_prints_nothing() {
+    let world = World::new();
+    let read = Arc::new(TestTool::reader("read", &world.log));
+    setup(&world, vec![read.clone()]);
+    let gate = Arc::new(Notify::new());
+    for i in 0..6 {
+        let call = Step::Reply(call_reply(&[(
+            &format!("c{i}"),
+            "codemode",
+            json!({"description":"check","code":"await read('a')"}),
+        )]));
+        world.script.push(if i == 5 {
+            Step::Gate(gate.clone(), Box::new(call))
+        } else {
+            call
+        });
+    }
+    world.script.reply("ok");
+    let engine = world.open().await;
+    let id = world.submit(&engine, "go").await;
+    world
+        .until(|| async { world.script.request_count() == 6 })
+        .await;
+    assert_eq!(read.runs(), 5);
+    let changed = Arc::new(TestTool::reader("read", &world.log).with_text("new"));
+    setup(&world, vec![changed.clone()]);
+    gate.notify_one();
+    world.harness.wait(&engine, id).await.unwrap();
+    assert_eq!(changed.runs(), 1);
+    assert!(
+        !world
+            .entries_of("komo.note")
+            .await
+            .iter()
+            .any(|e| e.data.as_ref().is_some_and(|d| d.get("count").is_some()))
+    );
     engine.close().await.unwrap();
 }

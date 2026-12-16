@@ -13,6 +13,9 @@
 //!   最多给 [`MAX_SIDE_CHATS`] 段（等你的在前，所以不会被截掉）。
 //! - **已归档**（`GET /v1/chats?archived=true`，[`DurableCore::archived_chats`]）：归档就是逻辑删除
 //!   （`deleted` / 还在收尾的 `closing`），内容都在、可恢复；按归档时刻倒序，不带主对话，`waitingCount` 恒为 0。
+//! - **按 bot**（`?bot=<id>`，[`DurableCore::bot_chats`]，`docs/redesign-product.md` §4.1）：第一行是这个 bot 的
+//!   主对话（它的默认对话，没有就建），其余只要会话行上的 Agent 是它的支线（没写 Agent 的算默认 bot）；归档的同理。
+//!   每行都带 `bot`。
 
 use std::collections::HashMap;
 
@@ -134,13 +137,32 @@ impl DurableCore {
     /// 对话列表（见模块文档）。主对话没有就建（同 `/v1/home-session`）。
     pub async fn chats(&self) -> Result<ChatListResponse, SessionError> {
         let main = self.resolve_route(Route::Main).await?;
+        self.chats_with(main, None).await
+    }
+
+    /// 一个 bot 的对话：它的主对话在前（没有就建），再是它名下的支线（排序同 [`Self::chats`]）。
+    pub async fn bot_chats(&self, bot: &str) -> Result<ChatListResponse, SessionError> {
+        let (main, _) = self.main_session(bot).await?;
+        self.chats_with(main, Some(bot)).await
+    }
+
+    /// `main` 打头、`bot` 给了就只要它名下支线的对话列表。
+    async fn chats_with(
+        &self,
+        main: SessionRecord,
+        bot: Option<&str>,
+    ) -> Result<ChatListResponse, SessionError> {
+        let default_main = match bot {
+            Some(_) => self.resolve_route(Route::Main).await?.id,
+            None => main.id.clone(),
+        };
 
         // 等你的事：每条介入归到它落话的那段对话。
         let mut waiting: HashMap<String, u32> = HashMap::new();
         for session in self.pending_intervention_sessions().await? {
             let chat = match self.route_of(&session).await? {
                 Route::Chat(record) => record.id,
-                Route::Main => main.id.clone(),
+                Route::Main => default_main.clone(),
             };
             *waiting.entry(chat).or_default() += 1;
         }
@@ -149,6 +171,9 @@ impl DurableCore {
         let mut goals = self.bound_goals().await?;
 
         let mut sides = self.side_chats().await?;
+        if let Some(bot) = bot {
+            sides.retain(|record| self.owned_by(record, bot));
+        }
         sides.sort_by(|a, b| {
             let wa = waiting.contains_key(&a.id);
             let wb = waiting.contains_key(&b.id);
@@ -178,11 +203,67 @@ impl DurableCore {
         })
     }
 
-    /// 已归档的支线对话（逻辑删除了、内容还在的），最近归档的在前，最多 [`MAX_SIDE_CHATS`] 段。
-    pub async fn archived_chats(&self) -> Result<ChatListResponse, SessionError> {
+    /// 一个 bot 名下已归档的支线对话与 worker 各几个（侧栏「已归档（n）」的 n）：口径同
+    /// [`Self::archived_chats_of`] 与 `GET /v1/bots/{id}/archived-workers`，各按 `chat_cap` / `worker_cap` 截；
+    /// 只数不拼行（不读最后一句），比取两份清单省。
+    pub async fn archived_count_of(
+        &self,
+        bot: &str,
+        default: &str,
+        chat_cap: usize,
+        worker_cap: usize,
+    ) -> Result<u32, SessionError> {
+        let chats = self
+            .side_chats_in(&[SessionLifecycle::Deleted, SessionLifecycle::Closing])
+            .await?
+            .iter()
+            .filter(|record| !record.removed && self.owned_by(record, bot))
+            .count()
+            .min(chat_cap.min(MAX_SIDE_CHATS));
+        let query = SessionQuery {
+            lifecycles: vec![SessionLifecycle::Closing, SessionLifecycle::Deleted],
+            kind: Some(SessionKind::Task),
+            order: Some(ScanOrder::Descending),
+            ..SessionQuery::default()
+        };
+        let mut workers = 0usize;
+        let mut cursor: Option<SessionCursor> = None;
+        'scan: loop {
+            let page = self
+                .storage
+                .scan_sessions(&query, SCAN_PAGE, cursor.as_ref())
+                .await?;
+            for record in &page.items {
+                if record.removed {
+                    continue;
+                }
+                if self.bot_of(record, default).await? == bot {
+                    workers += 1;
+                    if workers >= worker_cap {
+                        break 'scan;
+                    }
+                }
+            }
+            match page.next {
+                Some(next) => cursor = Some(next),
+                None => break,
+            }
+        }
+        Ok(u32::try_from(chats + workers).unwrap_or(u32::MAX))
+    }
+
+    /// 已归档的支线；`bot` 给了只要它名下的。删除了的（`removed`）不列。
+    pub async fn archived_chats_of(
+        &self,
+        bot: Option<&str>,
+    ) -> Result<ChatListResponse, SessionError> {
         let mut archived = self
             .side_chats_in(&[SessionLifecycle::Deleted, SessionLifecycle::Closing])
             .await?;
+        archived.retain(|record| !record.removed);
+        if let Some(bot) = bot {
+            archived.retain(|record| self.owned_by(record, bot));
+        }
         archived.sort_by(|a, b| b.changed_at.cmp(&a.changed_at).then(b.id.cmp(&a.id)));
         archived.truncate(MAX_SIDE_CHATS);
         let mut chats = Vec::with_capacity(archived.len());
@@ -216,10 +297,19 @@ impl DurableCore {
             waiting,
             running: live.run.is_some(),
             goal,
+            bot: record.agent.clone().or_else(|| self.default_agent()),
         })
     }
 
-    /// 活着的支线对话（`kind = normal`，排除渠道 / 群的存量会话），次序不定。
+    /// 会话行上的 Agent 是 `bot`（没写的算默认 bot）。
+    fn owned_by(&self, record: &SessionRecord, bot: &str) -> bool {
+        match &record.agent {
+            Some(agent) => agent == bot,
+            None => self.default_agent().as_deref() == Some(bot),
+        }
+    }
+
+    /// 活着的支线对话（`kind = normal`，排除渠道 / 群的存量会话与看不见的后台会话），次序不定。
     async fn side_chats(&self) -> Result<Vec<SessionRecord>, SessionError> {
         self.side_chats_in(&[SessionLifecycle::Active]).await
     }
@@ -245,7 +335,7 @@ impl DurableCore {
             found.extend(
                 page.items
                     .into_iter()
-                    .filter(|record| !is_channel_session(record)),
+                    .filter(|record| !is_channel_session(record) && !record.hidden),
             );
             match page.next {
                 Some(next) => cursor = Some(next),

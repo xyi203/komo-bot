@@ -9,4 +9,16 @@ export type BotDetail = { id: string, name: string, avatar?: string, default: bo
 /**
  * 记忆模式：`shared` / `private` / `off`（只读；`off` 的 bot 不能搜 Hindsight）。
  */
-memory: string, tidy_up: boolean, look_around_enabled: boolean, look_around_every: LookAroundFrequency, look_around_weekdays_only: boolean, look_around_focus?: string, };
+memory: string, tidy_up: boolean, look_around_enabled: boolean, look_around_every: LookAroundFrequency, look_around_weekdays_only: boolean, look_around_focus?: string, 
+/**
+ * 「别的 bot 怎么看它」（`bot.toml` 的 `card`）；没填缺省。
+ */
+card?: string, 
+/**
+ * 接受其他 bot 的消息（默认开）。
+ */
+accept_bot_messages: boolean, 
+/**
+ * 每天最多发给别的 bot 几条（默认 30）。
+ */
+bot_messages_per_day: number, };

@@ -1,8 +1,24 @@
-# 监听：脚本每出一行，就交回会话一条
+# 监听输出按批交回，构建默认在退出时交回
 
 > 状态：现行规格，已落地（2026-10-14）；长 `bash` 自动转后台与对话会话禁 `sleep` 等待见 §8（2026-10-19）。与 `docs/komo_bot.md` 冲突处以本文为准。
 > 新存储上：监听的登记、工具任务的起停与恢复、结束 / 中断消息的原子交回、重启对账在 runtime（`docs/storage-durable.md` §13.2，`harness/orchestration/monitor.rs`），进程与泵留在 gateway（D5）；§5 的登记是 `komo.monitors` document，重启对账是 `Harness::reconcile_monitors`；旧的 `runtime/monitors/<id>.json` 登记已移除。
 > **lean 阶段 6（2026-12）**：`monitor` / `monitor_stop` 工具已删，挂监听是 `komo monitor start`（`--on-exit` 只在退出时唤醒一次），停是 `komo monitor stop`（`POST /v1/monitors/{handle}/stop`）；登记、泵、对账与结束消息的规则不变。下文凡写"`monitor` 工具"处读作这些命令。
+
+### 事项等待和后台命令
+
+在 Run 里执行 `komo item wait ID --for "CI 结束" -- ./check-ci.sh`，命令退出时唤醒当前会话一次。已有唤醒仍可用 `--wake` 关联。相同请求键重放原登记，版本不匹配时拒绝启动新命令。关联失败时停止本次新启动的进程。命令若在检查时已经结束，保留关联并返回结束状态。
+
+无需事项时直接用 `komo monitor start --title T -- CMD`。显式选择 `--stream` 时按批交回，`--on-exit` 只在结束时交回，`--on-failure` 在失败或中断时交回，`--silent` 仅记状态。后两种不能关联事项，避免成功退出时无人接手。旧 HTTP 请求的 `on_exit` 仍有效。
+
+长 Bash 命令转后台和独立监听共用进程监督、停止、结束登记和重启对账。转后台的命令保留原有日志文件和截止时间，重启后标记为中断，不重跑。事项详情里的“停止命令”经确认后终止进程并保留关联，“解除关联”只移除引用。列表的 `detail` 显示退出码或结束说明。
+
+### 构建与日志
+
+`komo monitor start --title 测试 -- cargo test --workspace` 这类直接构建默认只在退出时唤醒一次，带退出码、stdout 首尾和 stderr 末尾。需要分批处理日志时加 `--stream`。其他脚本（含管道、复合命令）仍按输出合批，显式 `--on-exit` 可改为只等结束。CLI 在生成请求键前决定方式，重挂沿用登记值。HTTP 调用沿用请求里的 `on_exit`。
+
+Bash 与监听在启动前共用一个进程内构建名额，转后台后继续持有。识别直接写出的 Cargo 构建、检查、测试等命令和 pnpm、npm、bun、yarn 的 build 命令。复合命令包含这些步骤时，名额覆盖整条命令。排队计入命令时限，排队超时或取消都不启动进程。这里只限制同时启动的构建命令数，脚本内部的并发、间接调用和其他 Gateway 各自独立。
+
+stdout 在读取时合批，每个未交回的批次保留前 10 行、最后 30 行及省略行数。只等退出的监听不因日志过多而停止。按批交回的监听仍有刷屏保护。
 
 ## 1. 问题
 

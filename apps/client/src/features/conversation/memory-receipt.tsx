@@ -2,6 +2,7 @@ import { editMemory, keys, ownerKey, restoreDocument, type DocOwner } from "@kom
 import type { DocumentChange, MemoryLineChange, RunMemoryChanges } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { Icon } from "@/components/icon";
 import { FactText } from "@/features/bots/memory-docs";
 import { serverText } from "@/features/goals/model";
 import { TextButton } from "@/features/goals/parts";
@@ -49,7 +50,7 @@ export function MemoryReceipt({ run }: { run: RunMemoryChanges }) {
   return (
     <div className="mt-3 text-label text-muted">
       <button type="button" className="cursor-pointer hover:text-text" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
-        {open ? "▾" : "▸"} {text}
+        <Icon name="right" className={open ? "inline-block size-3.5 rotate-90 align-[-3px] transition-transform" : "inline-block size-3.5 align-[-3px] transition-transform"} /> {text}
       </button>
       {open && (
         <ul className="m-0 mt-1.5 list-none space-y-1.5 p-0 pl-4">

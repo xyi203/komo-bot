@@ -314,6 +314,39 @@ async fn a_retryable_summary_error_backs_off_and_resends_the_same_request() {
     engine.close().await.unwrap();
 }
 
+/// 阻塞压缩的摘要请求撞上额度用完：压缩挂着等，生成跟着等；中途插进去的那句说明不影响摘要落下。
+#[tokio::test(start_paused = true)]
+async fn a_blocking_compaction_waits_for_quota_and_the_turn_goes_on() {
+    let world = World::new();
+    readers(&world, 2000);
+    windowed(&world, 1000);
+    world.hooks.set_compaction(true, settings(1, 50));
+    world.script.push(call(&world, "c1", "read"));
+    world.script.push(call(&world, "c2", "rg"));
+    for _ in 0..12 {
+        world.script.push_summary(Step::Error(LlmError::Throttled {
+            message: "usage limit reached".into(),
+            retry_after_ms: Some(2 * 3_600_000),
+        }));
+    }
+    world.script.push_summary(Step::Reply(text_reply("S")));
+    world.script.push(say(&world, "done"));
+    let engine = world.open().await;
+    let id = world.submit(&engine, "go").await;
+    let settled = world.harness.wait(&engine, id).await.unwrap();
+    assert!(matches!(input_state(&settled), InputState::Done { .. }));
+    let requests = world.script.summary_requests();
+    assert_eq!(
+        requests.len(),
+        13,
+        "more probes than the retry budget allows"
+    );
+    assert_eq!(json_of(&requests[0]), json_of(&requests[12]));
+    assert_eq!(world.entries_of(COMPACTION_ENTRY_KIND).await.len(), 1);
+    assert_eq!(world.entries_of("main.reply").await.len(), 1);
+    engine.close().await.unwrap();
+}
+
 /// 摘要短于 `min_chars` 当退化的回复：退避再要一次；够长的那份落下，后面接上 `footer`。
 #[tokio::test(start_paused = true)]
 async fn a_degenerate_summary_is_asked_again_and_the_footer_follows_the_summary() {

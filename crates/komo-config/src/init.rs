@@ -164,6 +164,7 @@ model = "gpt-5"
 # issuer = "https://id.example.com"
 # client_id = "komo"
 # public_url = "https://komo.example.com"      # 回调地址 = <public_url>/auth/callback
+# extra_public_urls = ["https://komo.<tailnet>.ts.net"]   # 另外能登录的入口；每个的 /auth/callback 都要在提供方登记
 # allowed_subjects = ["<你的 sub>"]            # 或 allowed_emails = ["me@example.com"]；不在名单里一律拒绝
 
 # 网页：默认由 Gateway 托管；网页单独发布（Cloudflare Pages 等）时关掉。

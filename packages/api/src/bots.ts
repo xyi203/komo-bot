@@ -3,6 +3,7 @@ import type {
   BotCreateRequest,
   BotDetail,
   BotListResponse,
+  BotMessagesResponse,
   BotMemoryEdit,
   BotRow,
   BotUpdateRequest,
@@ -13,13 +14,15 @@ import type {
   DocumentView,
   MemoryChangesResponse,
   MemoryRecallResponse,
+  TaskListResponse,
 } from "@komo/protocol";
 import { useQuery, type QueryClient } from "@tanstack/react-query";
 import { del, get, post, put } from "./http";
+import { globalLive } from "./global-stream";
 import { keys } from "./keys";
 
 // bot = Agent（docs/lean.md §9.7）：列表与状态、新建、设置，每个 bot 的文档（SOUL.md / MEMORY.md / 主题，
-// docs/memory-redesign.md §10）、共享记忆（「关于主人」），以及按 bot 搜 Hindsight。
+// docs/memory-redesign.md §10）、共享记忆（「关于用户」），以及按 bot 搜 Hindsight。
 
 const enc = encodeURIComponent;
 
@@ -30,8 +33,12 @@ export const updateBot = (id: string, body: BotUpdateRequest) => put<BotDetail>(
 /** 软删：目录移走、名下会话逻辑删除；默认 bot 与还有在跑工作的 bot 回 409。 */
 export const deleteBot = (id: string) => del<void>(`/v1/bots/${enc(id)}`);
 export const fetchBotActivity = (id: string) => get<BotActivity>(`/v1/bots/${enc(id)}/activity`);
+/** 这个 bot 名下已归档的 worker（侧栏「已归档」组；删除了的不列），最近的在前。 */
+export const fetchArchivedWorkers = (id: string) => get<TaskListResponse>(`/v1/bots/${enc(id)}/archived-workers`);
+/** 这个 bot 和别的 bot 的往来（收的与发的、用户转给它的），新的在前（docs/redesign-bots.md §3）。 */
+export const fetchBotMessages = (id: string, limit?: number) => get<BotMessagesResponse>(`/v1/bots/${enc(id)}/messages`, { limit });
 
-/** 文档归谁：某个 bot，或共享记忆（「关于主人」，所有 bot 共用）。 */
+/** 文档归谁：某个 bot，或共享记忆（「关于用户」，所有 bot 共用）。 */
 export type DocOwner = { bot: string } | "shared";
 /** Query key 里的归属：bot 的 uuid，或 `shared`。 */
 export const ownerKey = (owner: DocOwner) => (owner === "shared" ? "shared" : owner.bot);
@@ -67,7 +74,9 @@ export function useBots() {
   return useQuery({
     queryKey: keys.bots,
     queryFn: fetchBots,
-    refetchInterval: (query) => (query.state.data?.bots.some((bot) => bot.running) ? LIVE_POLL_MS : IDLE_POLL_MS),
+    // 启动时预取过（`prefetchBots`）：不设的话挂载时又取一遍
+    staleTime: LIVE_POLL_MS,
+    refetchInterval: (query) => (globalLive() ? false : query.state.data?.bots.some((bot) => bot.running) ? LIVE_POLL_MS : IDLE_POLL_MS),
   });
 }
 
@@ -86,9 +95,21 @@ export function useBotActivity(id: string) {
   return useQuery({
     queryKey: keys.botActivity(id),
     queryFn: () => fetchBotActivity(id),
-    refetchInterval: (query) => (query.state.data?.workers.some((worker) => worker.state === "running") ? 5000 : IDLE_POLL_MS),
+    // 侧栏、bot 面板、主对话末尾的待处理卡片各订一份：不设的话后挂上的每一处都重取一次
+    staleTime: 5000,
+    refetchInterval: (query) => (globalLive() ? false : query.state.data?.workers.some((worker) => worker.state === "running") ? 5000 : IDLE_POLL_MS),
     retry: false,
   });
+}
+
+/** 已归档的 worker：不轮询，归档 / 删除 / 取消归档后随 `bots` 前缀失效重取。老 Gateway 没有这个接口：当作没有。 */
+export function useArchivedWorkers(id: string, enabled = true) {
+  return useQuery({ queryKey: keys.botArchivedWorkers(id), queryFn: () => fetchArchivedWorkers(id), enabled, retry: false, staleTime: 30_000 });
+}
+
+/** bot 面板「最近往来」：展开时才取，15 秒一次。 */
+export function useBotMessages(id: string, enabled: boolean) {
+  return useQuery({ queryKey: keys.botMessages(id), queryFn: () => fetchBotMessages(id), enabled, refetchInterval: IDLE_POLL_MS, retry: false });
 }
 
 /** 一个 bot（或共享）的文档清单：路径、版本、大小。 */

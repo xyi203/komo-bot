@@ -206,6 +206,19 @@ impl Harness {
         request: monitor::Request,
         key: String,
     ) -> Result<Reply, DurableError> {
+        self.monitor_start_checked(engine, who, Some(request), key)
+            .await
+            .map(|(reply, _)| reply)
+    }
+
+    /// 关联事项时，版本过期只允许重放。仅首次启动的调用方可以写事项、失败时停进程。
+    pub async fn monitor_start_checked(
+        &self,
+        engine: &Engine,
+        who: &CliCaller,
+        request: Option<monitor::Request>,
+        key: String,
+    ) -> Result<(Reply, bool), DurableError> {
         engine.resume();
         let env = self.orchestration_env(engine);
         let who = who.clone();
@@ -218,6 +231,9 @@ impl Harness {
                     if let Some(refused) = check_run(tx, &who).await? {
                         return Ok(Started::Refused(refused));
                     }
+                    let Some(request) = request else {
+                        return Ok(Started::Refused(Reply::error("事项状态或版本已变化")));
+                    };
                     let id = tx.mint_id().await?;
                     let record = monitor::register(tx, id, who.conversation, request).await?;
                     remember(
@@ -232,10 +248,13 @@ impl Harness {
             })
             .await?;
         match outcome {
-            Started::Refused(reply) => Ok(reply),
-            Started::Replayed(known) => monitor::replayed(engine, known).await,
+            Started::Refused(reply) => Ok((reply, false)),
+            Started::Replayed(known) => monitor::replayed(engine, known)
+                .await
+                .map(|reply| (reply, false)),
             Started::Registered(record) => monitor::start_via_engine(&env, engine, record)
                 .await
+                .map(|reply| (reply, true))
                 .map_err(|error| DurableError::rejected(error.to_string())),
         }
     }

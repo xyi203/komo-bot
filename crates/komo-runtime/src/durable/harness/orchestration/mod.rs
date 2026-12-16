@@ -57,7 +57,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use komo_kernel::durable::task::RunningTask;
 use komo_kernel::durable::{
-    ConversationId, DocumentAddress, DocumentScope, EntryId, Storage, SubmissionId,
+    ConversationId, DocumentAddress, DocumentScope, EntryId, SessionLifecycle, Storage,
+    SubmissionId,
 };
 use komo_kernel::types::delegate::DelegateContract;
 use komo_kernel::types::model::Effort;
@@ -71,7 +72,7 @@ use komo_kernel::durable::{DocumentRecord, EntryRecord};
 
 use super::generation::GenerationTask;
 use super::hooks::HarnessDeps;
-use super::inbox::QueueModes;
+use super::inbox::{InputEntry, QueueModes, SubmissionDraft, WhenBusy};
 use crate::durable::error::{DurableError, TaskError};
 use crate::durable::kind::TaskKind;
 use crate::durable::line::Line;
@@ -261,6 +262,10 @@ pub struct TaskDoc {
     /// 附加字段：旧 document 没有，读成 `None`（评论就不带会话链接）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+    /// `komo worker start --keep`：交回后留几秒再自动归档（0 = 不自动归档）；没有就按
+    /// `[execution] worker_retention_days`（`docs/web.md` §21）。附加字段：旧 document 没有，读成 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_secs: Option<u64>,
 }
 
 /// 提交里读 `komo.task`（document 读，不是表读：排在表写之后也行）。
@@ -273,6 +278,43 @@ pub async fn load_task_doc(
         Some((_, value)) => serde_json::from_value(value)
             .map(Some)
             .map_err(|e| DurableError::rejected(format!("komo.task is malformed: {e}"))),
+    }
+}
+
+/// 没有登记 Session 的会话也能接收事件，但删除中的会话和已停止的任务不能被重新唤醒。
+async fn can_wake(tx: &mut Tx, conversation: ConversationId) -> Result<bool, DurableError> {
+    let Some(record) = tx.conversation(conversation).await? else {
+        return Ok(false);
+    };
+    if let Some(session) = record.session.as_deref()
+        && tx
+            .session(session)
+            .await?
+            .is_some_and(|row| row.lifecycle != SessionLifecycle::Active)
+    {
+        return Ok(false);
+    }
+    Ok(!is_stopped(tx, conversation).await?)
+}
+
+fn wake_input(
+    kind: &str,
+    data: Value,
+    text: impl Into<String>,
+    request_id: String,
+) -> SubmissionDraft {
+    // 用户答复单独起一轮，避免沿用当前 Run 的无人值守身份。
+    let when_busy = if kind == item::ITEM_ANSWER_ENTRY {
+        WhenBusy::FollowUp
+    } else {
+        WhenBusy::Steer
+    };
+    SubmissionDraft::Input {
+        content: komo_kernel::durable::Content::Text(text.into()),
+        entry: Some(InputEntry::new(kind, Some(data))),
+        request_id: Some(request_id),
+        internal: true,
+        when_busy,
     }
 }
 
@@ -421,6 +463,29 @@ impl Env {
         self.line
             .read_on_line(move || {
                 Box::pin(async move { Ok(storage.find_document(&address).await?) })
+            })
+            .await
+    }
+
+    /// 这个 conversation 属于的 komo Session 行；不属于任何 Session（或行不在）就是 `None`。只读，
+    /// 认不出短号时用来说清它到底是什么。
+    pub async fn session_of(
+        &self,
+        conversation: ConversationId,
+    ) -> Result<Option<komo_kernel::durable::SessionRecord>, DurableError> {
+        let storage = self.line.storage().clone();
+        self.line
+            .read_on_line(move || {
+                Box::pin(async move {
+                    let Some(session) = storage
+                        .conversation(conversation)
+                        .await?
+                        .and_then(|record| record.session)
+                    else {
+                        return Ok(None);
+                    };
+                    Ok(storage.session(&session).await?)
+                })
             })
             .await
     }

@@ -10,25 +10,31 @@ import type {
   WireEvent,
 } from "@komo/protocol";
 import { useInfiniteQuery, useQuery, useQueryClient, type InfiniteData, type QueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   fetchEventPage,
+  fetchEventTail,
   fetchInterventions,
   fetchModels,
   fetchRunChanges,
   fetchRunDiff,
   fetchSessionChanges,
+  fetchSessionModel,
   searchSessions,
   fetchTree,
 } from "./actions";
 import { get } from "./http";
 import { keys } from "./keys";
 import type { NestedCallView } from "@komo/protocol";
+import { globalLive } from "./global-stream";
+import { sharedRefresher } from "./refresher";
+import { nestedFinished, SIDE_TOOL, sideScope } from "./side-scope";
 import { subscribeSession, type StreamState } from "./sse";
 import type { SessionTree } from "./types";
 
 /** 主动看看的建议；给了 `agent` 只要这个 bot 的。 */
-export const fetchSuggestions = (agent?: string) => get<SuggestionListResponse>("/v1/suggestions", { agent });
+/** `all`：连已采纳 / 不用了的一起（对话里的建议卡要把处理过的留成一行）。 */
+export const fetchSuggestions = (agent?: string, all?: boolean) => get<SuggestionListResponse>("/v1/suggestions", { agent, all: all || undefined });
 export const fetchHealth = () => get<HealthResponse>("/healthz");
 /** 全部会话，一次取完（不带 `limit`）。 */
 export const fetchSessions = (all = false) =>
@@ -69,7 +75,8 @@ const LIVE_POLL_MS = 4000;
  * 会话列表，按页取（每页 {@link SESSION_PAGE} 条，最新创建的在前）；`data` 是已取到的各页拼起来的数组，
  * `hasNextPage` / `fetchNextPage` 接着取下一页。重取时从第一页按新的游标逐页重来，不会漏掉被挤下去的会话。
  */
-export function useSessions(all = false) {
+export function useSessions(all = false, options: { poll?: boolean } = {}) {
+  const poll = options.poll ?? true;
   return useInfiniteQuery({
     queryKey: keys.sessions.list(all),
     queryFn: ({ pageParam }) => fetchSessionPage(all, pageParam),
@@ -77,7 +84,7 @@ export function useSessions(all = false) {
     getNextPageParam: (last) => last.next_cursor ?? undefined,
     select: (data) => data.pages.flatMap((page) => page.sessions),
     refetchInterval: (query) =>
-      query.state.data?.pages.some((page) => page.sessions.some(sessionUnfinished)) ? LIVE_POLL_MS : false,
+      poll && !globalLive() && query.state.data?.pages.some((page) => page.sessions.some(sessionUnfinished)) ? LIVE_POLL_MS : false,
   });
 }
 
@@ -99,7 +106,7 @@ export function useModels() {
 
 /** 还没答复的介入清单（停住的运行）：不随会话事件流来，半分钟取一次；对话页在最后一句投进来的话下面给答复按钮。 */
 export function useInterventions() {
-  return useQuery({ queryKey: keys.interventions, queryFn: fetchInterventions, refetchInterval: 30_000, retry: false });
+  return useQuery({ queryKey: keys.interventions, queryFn: fetchInterventions, refetchInterval: () => (globalLive() ? false : 30_000), retry: false });
 }
 
 export function useSessionTree(session: string | undefined, enabled = true) {
@@ -145,20 +152,6 @@ export interface Delta {
 
 const TERMINAL = /^run\.(completed|failed|cancelled|abandoned)$/;
 
-/** 事件影响到侧栏和右栏的，按需重取那一块（合并成 400 ms 内一次）。 */
-function sideRefresher(queryClient: QueryClient) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const schedule = () => {
-    clearTimeout(timer);
-    timer = setTimeout(() => {
-      for (const key of [keys.sessions.all, keys.bots, keys.matters, keys.interventions, keys.automations]) {
-        void queryClient.invalidateQueries({ queryKey: key });
-      }
-    }, 400);
-  };
-  return { schedule, stop: () => clearTimeout(timer) };
-}
-
 /** 一条 Run 进终态：Gateway 收尾后改动才齐，`GET /v1/runs/{id}/changes` 会等它。 */
 async function mergeRunChanges(queryClient: QueryClient, session: string, run: string) {
   let changes: RunChanges;
@@ -175,24 +168,37 @@ async function mergeRunChanges(queryClient: QueryClient, session: string, run: s
 
 export type EventsStatus = "loading" | "ready" | "error";
 
+/** 正文缓存：取到的那一截事件；`older` 是前面还有没取的，`olderCost` 是没取的那部分的已花（美元）。 */
+interface SessionEventsData {
+  events: WireEvent[];
+  next: number;
+  older: boolean;
+  olderCost?: number;
+}
+
 /**
- * 一个会话的正文：先按页补读 `GET /v1/sessions/{id}/events`，再从 `next` 接 SSE 直播；
- * 到达的事件按 seq 去重后写进同一份 Query 缓存，界面从事件 fold 出正文（刷新即重建）。
+ * 一个会话的正文：先取尾部一页（`GET /v1/sessions/{id}/events?last=`，最近二十来轮），再从 `next` 接 SSE 直播；
+ * 更早的由 `loadOlder` 按 `before` 往前一页页补（对话页往上滚到顶时调）。到达的事件按 seq 去重后写进同一份
+ * Query 缓存，界面从事件 fold 出正文（刷新即重建）。
  */
 export function useSessionEvents(session: string) {
   const queryClient = useQueryClient();
   const key = keys.session(session).events;
   const query = useQuery({
     queryKey: key,
-    queryFn: async ({ signal }) => {
-      const events: WireEvent[] = [];
-      let from = 0;
-      for (;;) {
+    queryFn: async ({ signal }): Promise<SessionEventsData> => {
+      const tail = await fetchEventTail(session, undefined, signal);
+      if (tail.older !== undefined) return { events: tail.events, next: tail.next, older: tail.older, olderCost: tail.older_cost_usd };
+      // 老 Gateway 不认 `last`：回的是从头的第一页，照旧往后翻完
+      const events: WireEvent[] = [...tail.events];
+      let { next: from, more } = tail;
+      while (more) {
         const page = await fetchEventPage(session, from, signal);
         events.push(...page.events);
         from = page.next;
-        if (!page.more) return { events, next: from };
+        more = page.more;
       }
+      return { events, next: from, older: false };
     },
     // 离开再回来要重新补读：缓存里的事件在不看它的时候没有人在追加。
     gcTime: 0,
@@ -210,7 +216,9 @@ export function useSessionEvents(session: string) {
     // key 在 effect 里按 session 重算：外面那份每次渲染都是新数组，放进依赖会让每次渲染都断开重连
     // （onState 又触发渲染，形成每秒几百次的重连循环）。
     const key = keys.session(session).events;
-    const side = sideRefresher(queryClient);
+    const side = sharedRefresher(queryClient);
+    // 每个外层调用里已经做完的子调用：子调用一做完（比如脚本里刚 `komo monitor start`）就按工具一档重取
+    const finished = new Map<string, Set<string>>();
     const next = queryClient.getQueryData<{ next: number }>(key)?.next ?? 0;
     // 断开过又连上：可能是 Gateway 重启了。改动记录只活在 Gateway 进程里，重启前那几轮的卡片已经给不出对比，
     // 重取一次摘要，Gateway 不记得的轮次卡片就自己消失（只是网络抖了一下也重取，代价是一个请求）。
@@ -228,11 +236,11 @@ export function useSessionEvents(session: string) {
       onFrame: (frame) => {
         if (frame.event === "event") {
           const event = frame.data;
-          queryClient.setQueryData<{ events: WireEvent[]; next: number }>(key, (previous) => {
+          queryClient.setQueryData<SessionEventsData>(key, (previous) => {
             if (!previous) return previous;
             const last = previous.events[previous.events.length - 1];
             if (last && event.seq <= last.seq) return previous;
-            return { events: [...previous.events, event], next: event.seq };
+            return { ...previous, events: [...previous.events, event], next: event.seq };
           });
           if (event.type === "message.assistant" || TERMINAL.test(event.type)) setDelta(null);
           if (event.type === "tool.result") {
@@ -249,13 +257,15 @@ export function useSessionEvents(session: string) {
           }
           if (TERMINAL.test(event.type)) {
             setNestedCalls({});
+            finished.clear();
             void queryClient.invalidateQueries({ queryKey: keys.session(session).tree });
             if (event.run_id && event.type !== "run.abandoned") void mergeRunChanges(queryClient, session, event.run_id);
             // 这一轮记了 / 改了什么记忆：回执重取
             void queryClient.invalidateQueries({ queryKey: keys.session(session).memory });
           }
           // 对话列的最后一句话与状态：Run 的进展、用户发的话、投进对话的话（`line.reply`）、助手消息/成本更新都会改它
-          if (/^(run\.|memory\.|message\.user$|message\.assistant$|host\.note$|line\.reply$)/.test(event.type)) side.schedule();
+          const scope = sideScope(event.type);
+          if (scope) side.schedule(scope);
         } else if (frame.event === "assistant_delta") {
           const piece = frame.data;
           const thinking = piece.thinking ?? "";
@@ -267,12 +277,14 @@ export function useSessionEvents(session: string) {
         } else if (frame.event === "nested_calls") {
           const { call, calls } = frame.data;
           setNestedCalls((current) => ({ ...current, [call]: calls as NestedCallView[] }));
+          let seen = finished.get(call);
+          if (!seen) finished.set(call, (seen = new Set()));
+          if (nestedFinished(seen, calls)) side.schedule(SIDE_TOOL);
         }
       },
     });
     return () => {
       stop();
-      side.stop();
     };
   }, [session, ready, queryClient]);
 
@@ -286,9 +298,45 @@ export function useSessionEvents(session: string) {
     }
   }, [session]);
 
+  // 往前补一页：`beforeApply` 在写进缓存前同步调一次（对话页在这时记下滚动位置，补完后原地不动）
+  const [older, setOlder] = useState<{ loading: boolean; error: unknown }>({ loading: false, error: null });
+  const loadingOlder = useRef(false);
+  const loadOlder = useCallback(
+    async (beforeApply?: () => void) => {
+      const key = keys.session(session).events;
+      const before = queryClient.getQueryData<SessionEventsData>(key);
+      const first = before?.events[0]?.seq;
+      if (!before?.older || first === undefined || loadingOlder.current) return;
+      loadingOlder.current = true;
+      setOlder({ loading: true, error: null });
+      try {
+        const page = await fetchEventTail(session, first);
+        beforeApply?.();
+        queryClient.setQueryData<SessionEventsData>(key, (previous) =>
+          previous && previous.events[0]?.seq === first
+            ? { ...previous, events: [...page.events, ...previous.events], older: !!page.older, olderCost: page.older_cost_usd }
+            : previous,
+        );
+        setOlder({ loading: false, error: null });
+      } catch (error) {
+        setOlder({ loading: false, error });
+      } finally {
+        loadingOlder.current = false;
+      }
+    },
+    [session, queryClient],
+  );
+
   const status: EventsStatus = query.isError ? "error" : query.isSuccess ? "ready" : "loading";
   return {
     events: query.data?.events,
+    /** 前面还有更早的没取。 */
+    hasOlder: !!query.data?.older,
+    /** 没取的那部分已花（美元）；没有或未定价为 `undefined`。 */
+    olderCost: query.data?.olderCost,
+    olderLoading: older.loading,
+    olderError: older.error,
+    loadOlder,
     status,
     error: query.error,
     delta,
@@ -298,10 +346,39 @@ export function useSessionEvents(session: string) {
   };
 }
 
-export function useSuggestions(agent?: string) {
+/**
+ * 一个 bot 的建议只取一份（连处理过的，`all=true`）：对话里的建议卡要处理过的那几行，待处理卡片与 bot 面板只要
+ * 待处理的，由 `select` 筛——不再同一个 bot 取两份。不给 `agent`（全部 bot）的照旧只取待处理的。
+ */
+const suggestions = (agent?: string) => ({
+  queryKey: [...keys.suggestions, agent ?? "", agent ? "all" : "pending"],
+  queryFn: () => fetchSuggestions(agent, !!agent),
+});
+
+const pendingOnly = (data: SuggestionListResponse): SuggestionListResponse => ({ ...data, suggestions: data.suggestions.filter((s) => s.status === "pending") });
+
+/** 主对话一挂上就取：待处理卡片在正文末尾，等正文取完再取就晚了一个来回。 */
+export function prefetchSuggestions(queryClient: QueryClient, agent: string) {
+  void queryClient.prefetchQuery(suggestions(agent));
+}
+
+export function useSuggestions(agent?: string, all?: boolean) {
   return useQuery({
-    queryKey: [...keys.suggestions, agent ?? ""],
-    queryFn: () => fetchSuggestions(agent),
+    ...suggestions(agent),
+    select: all ? undefined : pendingOnly,
+    // 待处理卡片、建议卡、bot 面板各订一份，主对话还预取过：不设的话每挂一处都重取一次
+    staleTime: 5000,
     refetchInterval: 30_000,
+  });
+}
+
+/** 这个会话下一轮用的模型（输入框的模型胶囊）；一轮进终态、bot 设置改了时随 `session` / `bots` 失效重取。旧 Gateway 没有：不显示。 */
+export function useSessionModel(session: string | undefined) {
+  return useQuery({
+    queryKey: keys.session(session ?? "").model,
+    queryFn: () => fetchSessionModel(session!),
+    enabled: !!session,
+    retry: false,
+    staleTime: 10_000,
   });
 }

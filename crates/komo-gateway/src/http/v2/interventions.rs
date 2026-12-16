@@ -58,7 +58,7 @@ async fn answer(
     if request.session.is_some() || request.run.is_some() {
         return Err(ApiFailure::new(
             ErrorCode::Denied,
-            "介入的答复只能由主人给出：在网页上点选，或在终端里 komo intervention answer（不是在 komo 起的那一轮里）",
+            "介入的答复只能由用户给出：在网页上点选，或在终端里 komo intervention answer（不是在 komo 起的那一轮里）",
         ));
     }
     let hash = body_hash(&request);

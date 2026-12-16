@@ -12,7 +12,21 @@ TUI 与聊天渠道之外的第三个入口，给电脑上的长会话用，之�
 
 ## 2. 布局
 
-> 新版：`apps/client/src/features/layout/`（`app-shell.tsx` 外壳、`rail.tsx` 图标栏、`paths.ts` 哪些地址算对话页）、`features/chats/chat-column.tsx`（对话列）；对话页在 `features/session/`。
+**2026-12-13 当前界面**
+
+- 桌面侧栏从上到下是搜索、动态、定时、对话树和设置（2026-12-14 起事项并进动态，没有单独入口）。已完成的后台任务折叠在派发对话下。手机底部为对话、动态、定时，设置移到对话列表顶部。界面统一称助手、后台任务和事项；「事项」是动态里一类条目的名字，没有单独的事项页。
+- `/activity`（`features/activity/`）是事项与后台工作的唯一入口，由 `GET /v1/activity`（可选 `?bot=`）在服务端一次性聚合并返回，两个标签：**追踪中**（默认）和**已完成**（`?tab=done`）。**（2026-12-14 起紧凑列表）**每样东西一行：状态图标、`#编号`（事项是 `Matter.number`，worker 是它的短号）、标题（单行截断，悬停看完成标准 / 核对说明）、右侧相对时间（`3 分钟`、`2 天`，30 天以上写日期，`time.ts` 的 `shortAgo`）。事项下挂着的后台任务、监听、一次性定时不再展开成子行，只在行尾给个计数（有在跑的带橙点）；没挂事项的 worker、监听、定时也是同样的一行。追踪中最上面是「等你处理」（提问、介入、建议）；处于 `NeedsYou`（有未答提问或关联未答介入）的事项只出现在「等你处理」中，不在下方事项列表重复列出；没有时只一行「没有要你处理的」。事项状态包含 `Stale`（`等待失效`），表示 `Waiting` 事项当前等待的唤醒源已失效且唤醒 Run 已结算；若唤醒 submission 仍在排队或执行则保持 `InProgress`。已完成按时间倒序，先列 8 条，「再显示 N 条」原地展开。**点任何一行都进详情、不直接进会话**：事项去 `/goals/$id`，没挂事项的 worker 去 `/activity/worker/$session`，定时去 `/automations`。右上角「新建事项」。`/goals`、`/matters` 跳到 `/activity?tab=done`。
+- 对话里，匹配的后台任务结果合入派发卡。执行记录保留各轮。答复卡可从历史恢复，点击选项立即提交，也可展开自定义输入。任务完成后，关联事项仍需单独更新下一步或确认完成。
+- 定时中，主动看看和每日整理记忆分开设置。创建时可按日、工作日或星期选择，也可用中英文常见时间描述回填。预览按所选时区计算，点击创建才保存。复杂表达式以 Gateway 校验为准。
+- 搜索结果显示助手名称和摘要。键盘选择按结果标识保留，异步命中插入时光标仍跟随原选项。
+
+以下为历次版本记录。
+
+> **2026-12-10 起（docs/redesign-product.md §10「一」第一期）**：侧栏是 bot / 对话树（`sidebar.tsx`，只有一个 bot 时平铺主对话与它派出去的 worker；主动看看、watchdog 等没有用户消息的会话不列），底部只留定时与设置，目标入口去掉（bot 面板「在做的事 · 全部」进 `/goals`）。右栏的活动面板换成 bot 面板（`features/bots/bot-panel.tsx`，见 §20）。窄屏底部标签栏是对话、定时、设置三个，「对话」是铺满一屏的侧栏（`Sidebar full`），`bot-column.tsx` 已删。
+
+> **2026-12-09 起（照 Grok 改版）**：`apps/client/src/features/layout/`（`app-shell.tsx` 外壳、`sidebar.tsx` 侧栏、`settings-problem.ts` 设置入口的提醒点、`tab-bar.tsx` 窄屏底部标签栏、`paths.ts` 地址归属）。宽屏是浅灰底上 260 宽的侧栏（komo 标志、胶囊搜索框 ⌘K、Bots 小标题带加号与 bot 行、定时、目标，底部设置）加一块圆角近白的主区卡片，各页一样；图标栏 `rail.tsx` 与宽屏的 bot 列已删（窄屏 `/bots` 仍用 `bot-column.tsx` 铺满）。窄屏的底部标签栏是 Bots、定时、目标、搜索、设置。颜色、圆角见 `DESIGN.md`。下面这段是改版前的记录。
+>
+> 旧：`apps/client/src/features/layout/`（`app-shell.tsx` 外壳、`rail.tsx` 图标栏、`paths.ts` 哪些地址算对话页）、`features/chats/chat-column.tsx`（对话列）；对话页在 `features/session/`。
 
 1440 宽：64 的图标栏 + 264 的对话列 + 主区。对话页的主区是一条对话（阅读列上限 720，居中）；不在对话页（目标、记忆）时没有对话列，主区紧挨图标栏。没有右栏。
 
@@ -57,6 +71,10 @@ TUI 与聊天渠道之外的第三个入口，给电脑上的长会话用，之�
 ## 4. 对话
 
 > 新版：`apps/client/src/features/conversation/`（`model.ts` 事件 fold、`process.ts` 过程分组、`turn.tsx` 一轮、`tools.tsx` 回复下的悬停工具、`recall.tsx` 带上的记忆、`steps.tsx` 过程行、`inline-process.tsx` 回复里的过程与在跑时的标志、`thread.tsx` 正文、`reply.tsx` 投进来的话与答复按钮）、`features/process/process-panel.tsx`（过程面板）、`features/trace/`（轨迹）、`features/changes/`（改动卡片与对比）；数据 hook 在 `packages/api/src/queries.ts` 的 `useSessionEvents`、`useSessionChanges`；对话页 `features/session/session-page.tsx`。
+
+**首屏取数**（2026-12-11）：正文先取尾部 `GET /v1/sessions/{id}/events?last=300&lean=true`（最新约 300 条，Gateway 往前补到窗口里每条 Run 的第一条，一轮不切开；长主对话约二十轮），从它的 `next` 接 SSE。前面还有（页上 `older: true`）时正文顶上一行「正在取更早的对话…」，滚到离它一屏以内就按 `before=<最早一条的 seq>` 再补一页，补完原地不动（记下离底部的距离再放回去）；没取到写原因与重试。原先从头每页 500 条、页与页串行，长主对话要 6 个来回、3 MB。「已花」是整段的和：没取的那部分由页上的 `older_cost_usd` 给。不认 `last` 的老 Gateway 回的是从头的一页（没有 `older`），网页照旧往后翻完。Gateway 对 16 KiB 以上的页 gzip，`lean` 下推理块只留 `type`、`summary`、`thinking`。各轮下的回执（`/receipts`）与主对话末尾的建议（`/suggestions`）在对话页挂上时就预取，不排在正文之后；`/v1/bots`（启动时预取）、`/activity`、`/receipts`、`/suggestions` 带几秒的 `staleTime`，多处订阅不再各取一次。
+
+**全局事件流**（2026-12-15）：应用级只挂一条 `GET /v1/events/stream`（SSE，`packages/api/src/global-stream.ts`，`router.tsx` 里 `followGlobalStream` 跟着 `/auth/me` 缓存开关：登着才连，401 / 退出就断）。帧只说「什么变了」不带正文：`run`（会话、Run、状态）、`talk`（会话里多了一句不属于 Run 进展的话）、`workers` / `monitors` / `automations` / `items`（变了的 id），游标续不上（太旧、Gateway 重启过、连接落后）给一帧 `resync`。Gateway 端（`crates/komo-gateway/src/sse/global.rs`）：`run` / `talk` 在 `EventHub::publish_event` 当场推；清单类没有统一的事件，有人订阅时每秒比一次指纹（worker 与监听只比状态，定时与事项比整行），变了才推。游标是全局单调号（起点取启动毫秒 × 1000），内存留最近 1024 帧，断线带 `?from=` / `Last-Event-ID` 补发。网页按帧用 `globalScope`（`side-scope.ts`）精确失效，与当前会话流共用一个 400 ms 合并的 `sharedRefresher`（同一件事两边各来一次只取一遍）。**连着时** `/v1/bots`、bot activity、对话列表、会话列表、receipts、run-records、动态 / worker 详情、监听、定时、事项详情、介入的 `refetchInterval` 都返回 `false`（问 `globalLive()`）；断开时全部失效一遍，让轮询重新计时接手，连上时再全部失效一遍补齐断开期间的变化。重连退避与会话流相同（1 s 起翻倍到 15 s），重连前先问 `/auth/me`；从没连上过就探一次 `GET /v1/events/stream`（JSON），404 是老 Gateway，不再重连、一直轮询。
 
 **对话页**：左上角是名字（主对话"Komo"，支线是它的标题；2026-11-19 去掉了上面的圆形 Komo 头像；同日照 Claude 桌面端从顶上居中的圆角框改成左上角不加框的文字，支线的名字后跟下拉箭头、就是对话菜单，右上角的「…」随之去掉；窄屏让到返回按钮右边），与右上角按钮同高，浮在正文上面、不占高度，正文顶上留出位置并叠一段白到透明的渐隐；没有顶栏，也就没有标题编辑、对话 / 轨迹切换、改动按钮、分叉、右栏开关。右上角是一个侧栏开关（2026-11-26，`features/process/panel-launcher.tsx`）：右栏空着时点它打开**面板入口**，开着任何面板时点它关掉。入口占过程面板那一栏（同一个外壳 `panel-shell.tsx`，宽度共用），居中一列：过程（P）、改动（C）、轨迹（T），桌面壳里再加浏览器（B）；过程与轨迹定位到最近一轮，改动定位到最近改过文件的那一轮；还没说过话、没改过文件的项置灰，悬停写原因。入口开着、焦点不在输入框里时按字母直接打开，Esc 关掉。选过程 / 改动 / 轨迹后入口换成过程面板；选浏览器则开关内置浏览器那一列并收起入口（原来右上角单独的浏览器按钮并进了入口）。正文只有话：用户的话与 Komo 的回复，过程不在正文里。
 
@@ -105,6 +123,10 @@ TUI 与聊天渠道之外的第三个入口，给电脑上的长会话用，之�
 
 ## 5. 输入框
 
+> **2026-12-15 起（工具行与模型选择）**：工具行左边只有「+」，右边一组依次是模型胶囊、上下文圆环、发送 / 停止（卡片态在第二行，胶囊态与文字同一行）。模型胶囊（`features/session/model-chip.tsx`）写「模型图标 + 模型名 + 思考档位（灰一点）+ ▾」，主对话、支线、worker 一样；窄屏 ≤ 380 省掉档位、名字截断，胶囊与 ▾ 一直在。点它**原地**选这个会话的模型与思考档位：桌面是向上展开的下拉，窄屏 ≤ 600 是底部弹层；下面一行小字写「只改这个对话，下一轮起生效」（有一轮在跑时写「正在跑的这一轮仍用原来的模型，下一轮起换」），会话选过时多一项「恢复 bot 默认」，最底是次要入口「改 bot 默认模型…」（打开 bot 面板的设置）。选择存在会话上：`GET / PUT /v1/sessions/{id}/model`（`SessionModel { model, effort?, custom, pending }`；`SetSessionModelRequest { model?, effort? }`，空串 = 回到 bot 的设置；换模型时 effort 一并回默认），Gateway 写进当前分支的 `komo.agent`，在跑的 Run 经 `komo.agent.before` 接着用换之前的；worker（任务会话）里选的盖过派它时指定的模型。发送不再按条消息带 model / effort，`features/composer/model-choice.ts` 已删。上下文圆环桌面也只留环（原来旁边写全的「上下文 8.1%（80.5k / 1.0M）」挪进悬停 title 与点开的小菜单），与窄屏一致。
+
+> **2026-12-10 起**：加号只管添加附件；模型与推理强度挪到对话顶栏的模型胶囊（`features/session/model-chip.tsx`，选择存在 `features/composer/model-choice.ts`，支线对话发送时带上）；上下文占用从顶栏挪到输入框下方一行脚，到 80% 变提醒色。下面是之前的记录。
+
 > 新版：`features/composer/`（`composer.tsx` 输入框与加号菜单、上下文环，`use-send.ts` 发送 / 重试 / 停止，`use-attachments.ts` 附件，`context-usage.ts` 上下文占用）；消息里的附件在 `features/conversation/attachments.tsx`。
 
 一行：加号、文字、发送（2b-2，`docs/redesign.md` P15）；输入框下面没有别的行了（原来的模型选择、effort、"7 轮 94 步 · tok · 缓存"统计都去掉，统计不再显示）。
@@ -118,7 +140,7 @@ TUI 与聊天渠道之外的第三个入口，给电脑上的长会话用，之�
 - **传：** 一放进来就 `POST /v1/attachments?name=文件名` 上传，请求体是原始字节。Gateway 像聊天渠道收图片一样存进 `{workspaces_dir}/inbox/web/`（komo_bot.md §11.2）：认得出的图片（png / jpg / gif / webp）按内容哈希命名，其他文件存成 `<哈希>/<原文件名>`；单个上限 20 MB。回执里有拼进正文的那行说明（与渠道逐字相同），图片还有缩略图地址。
 - **框里：** 图片是方形缩略图，文件是带名字的标签；传着的半透明，传失败的标红，悬停看原因。还在传时不让发；有传失败的要先移除，不会悄悄丢掉。
 - **发：** 每个附件的说明一行，排在用户文字前面，一起作为 `text` 提交。消息结构、受理、回放都不认识附件，模型自己用 `read` 去看。
-- **消息里：** 用户消息开头的这些说明行拆出来显示：收件箱里的图片从 `GET /v1/attachments/{收件箱}/{文件名}` 取缩略图（聊天渠道收的图也能看），点缩略图看大图（输入框里待发的图也一样，`components/image-zoom.tsx`：暗色遮罩上按比例缩进视口，点任意处、关闭键或 Esc 关），文件是名字标签，悬停看完整路径；复制按钮只复制用户写的话。临时标题跳过这些说明行，只有附件时叫「图片」「文件 a.md」。
+- **消息里：** 用户消息开头的这些说明行拆出来显示：收件箱里的图片从 `GET /v1/attachments/{收件箱}/{文件名}` 取缩略图（聊天渠道收的图也能看；图在上、文件标签在下：只有一张图时按原比例放大，宽高都不过 320；多张是一样大的方块，两张 160、三张起 120，靠右换行），点缩略图看大图（输入框里待发的图也一样，`components/image-zoom.tsx`：暗色遮罩上按比例缩进视口，点任意处、关闭键或 Esc 关），文件是名字标签，悬停看完整路径；复制按钮只复制用户写的话。临时标题跳过这些说明行，只有附件时叫「图片」「文件 a.md」。
 - **桌面壳：** 走同一个 app:// 代理，不需要额外处理。浏览器拿不到本机文件路径，所以不发路径；即使能拿到，远程 Gateway 上也没有那个文件。
 
 停止（"正在输入"旁的按钮）逐个 `POST /v1/runs/{id}/cancel`；Run 在跑时输入了文字或附件则是插话（`interject: true`）。发送先显示一个淡色的待发气泡，失败标红并给重试，同一请求键重发。
@@ -203,6 +225,12 @@ TUI 与聊天渠道之外的第三个入口，给电脑上的长会话用，之�
 
 ## 12. 目标页
 
+> **2026-12-14 起列表页并进动态（见开头 `/activity` 一条）**：`goals-page.tsx` 已删，`/goals` 只剩跳转；下面关于列表的描述是历史，详情页（`goal-detail.tsx`）与新建弹窗仍按下文。
+
+> **2026-12-14 起详情页是时间线**（`goal-detail.tsx` + `goal-timeline.tsx` + `timeline.ts` / `timeline-ui.tsx`）：左上「← 返回动态」（结了的回「已完成」标签）；标题 `#编号 标题`；下面一行是状态药丸、「改状态…」下拉（选项就是原来那排按钮的动作：完成、写下一步、搁置、放弃、重新追踪…，要填字的照旧展开小表单，接口仍是 `POST /v1/matters/{id}/{verb}`）、元信息（事项 #N · 归哪个 bot · 绑定的对话 · 创建于）；再一排芯片：打开会话（没绑对话时是「和 Komo 聊这件事」）、为它派的 worker（状态点 + `#短号 标题`，点进 worker 详情）、挂着的监听。等你处理的提问 / 介入卡、描述、完成标准 / 下一步 / 截止仍在上面。主体是竖线串起来的时间线，旧的在上：建出、换状态是细行（「Komo 把它改为「等待中」」「标记完成 ✓」；记历史之前的存量是按建出 / 结案时刻推出来的，不说是谁，悬停说明），评论、worker 交回（首行当标题，其余当摘要，markdown）、结案核对说明是卡片（bot 头像 + 名字 + 时间），派出 worker 是细行。同一刻先评论、后核对、再换状态。时间线下是评论输入框；负责人、定时、挂着的唤醒、创建 / 更新 / 结案时间收在最下面「负责人、定时与时间」一节。
+>
+> `/activity/worker/$session`（`features/activity/worker-detail.tsx`）：没挂事项的 worker 用同一套样子——`#短号 标题`、状态、元信息（worker · bot · 创建于）、芯片（它挂着的事项、打开会话），时间线是派出、挂着的监听、还在做 / 交回（最后一句 markdown）。数据直接取自 `GET /v1/workers/{id}`（支持 `session` ID 或短号，含早期及已自动归档 `Archived` 的 worker）；找不到（已清除或不存在）时说一句。
+
 > 新版（3b，2026-11-14）：`features/goals/`——`goals-page.tsx` 列表、`goal-detail.tsx` 详情与动作、`goal-new.tsx` 新建弹窗、`schedule.tsx` 定时一行与弹层（配置、立即跑、去掉、运行历史）、`model.ts` 日期与状态的小算法、`parts.tsx` 目标与记忆页共用的小部件；路由 `routes/_app/goals/`（`index` 与 `$id`），数据与写接口在 `packages/api/src/matters.ts`。旧的事项页（`features/matters/`）与定时页已删。目标与领域在 Gateway 里仍是 `matters` 一张表，网页只说「目标」：**没有终点的目标 = 领域（`kind = area`）**（`docs/redesign.md` P7）。
 
 `#/goals`。**追踪中** = 进行中 / 等待中（P6、§1.4 的状态映射）；搁置、完成、放弃、不再管都是「不再追踪」，默认不显示。
@@ -237,7 +265,7 @@ TUI 与聊天渠道之外的第三个入口，给电脑上的长会话用，之�
 
 设置是弹窗，不是页：开着它，底下的会话或页面照旧，不换地址、不断事件流。尺寸固定（960 × 680，屏幕放不下时四周各留 16），换节时外框不动，只换右边的内容，长了在右边滚。左边是浅灰底上一个搜索框（按分节名与各项的名字筛分节）和一列分节：**通用、模型、连接、关于**（灰药丸标当前节；有一项要处理的分节名右边带黄点：模型里有提供商缺密钥、连接里有启用的服务器要登录或连不上、关于里配置有提醒或连不上 Gateway——判断是 `settings-dialog.tsx` 的 `useSectionWarnings` 现算出来的布尔值）。节标题吸顶，右上角关闭，点遮罩或按 Esc 也关，关掉时丢下没提交的表单与删除确认。每次打开都重读一遍。手机上铺满全屏，分节变成顶上一条横着滑的药丸（搜索框收起）。界面不显示配置文件与 `.env` 在磁盘上的路径，只说"配置""环境变量"。
 
-- **通用**：语言（中文 / English，只存在这台设备）；记忆、自动压缩两个开关（一改就写，`PUT /v1/config/settings/{key}`）；记忆索引一行（向量模型、状态、覆盖，加"重建索引"，`POST /v1/memory-index/rebuild`，回执写在行下）。工具结果上限、各种时限、检索方式、默认助手不在界面里（原型已精简；仍可在配置文件里改，设置白名单里还在）。没有主题项（网页现在没有主题切换）。
+- **通用**：语言（中文 / English，只存在这台设备）；记忆、自动压缩两个开关（一改就写，`PUT /v1/config/settings/{key}`）；**你的时区**一行（`owner.timezone`，2026-12：输入框带 IANA 名补全，回车或「保存」才写；写过的显示「跟随系统」= 清掉；没写时说明里带出系统时区名）；记忆索引一行（向量模型、状态、覆盖，加"重建索引"，`POST /v1/memory-index/rebuild`，回执写在行下）。工具结果上限、各种时限、检索方式、默认助手不在界面里（原型已精简；仍可在配置文件里改，设置白名单里还在）。没有主题项（网页现在没有主题切换）。
 - **模型**：读 `GET /v1/config/models` 与 `GET /v1/config/settings`。上面四个选择，各一行（名字、一句说明、下拉）：**默认模型**（`PUT /v1/config/default-model`）、**主对话的模型**（`models.main`，第一项"跟默认模型（…）"= 清掉；只主对话这一段会话用它）、**记忆的模型**（`memory.model`，第一项跟默认模型）、**向量模型**（`memory.embedding`，第一项"不设（只按关键词检索）"；换了写一句"要重启 Gateway 才换上"）。下面"提供商"列表：一个提供商一行（显示名称、"嵌入"与"自定义"标签、凭证状态点、模型数），右边"编辑"（缺密钥的写"填密钥"）；没挂提供商的向量模型各占一行；没挂提供商的对话模型只读。最下面"添加模型提供商"。**点编辑 / 添加，右侧整块换成提供商编辑视图**（左上角返回"模型"，标题是名称与灰色的 id）：类型两段切换（对话 / 嵌入；挂着模型时锁住）、API 密钥（已设置时"留空使用已保存的凭据"，只写不回显）、可收起的"自定义设置"（Provider ID、显示名称、API 地址、API 协议、凭证变量名、请求时限）、"模型目录"（"获取可用模型"取到的 id 列成可点的标签；一行一个模型：ID、显示名称、›展开 alias / 窗口 / 默认 effort / 档位，删除；"添加模型"）、保存 / 取消，**最底下"删除"**（先点一下展开确认，被引用的由 Gateway 拒绝并说出引用方）。新增时顶上多一个"第三方模型提供商（预设）/ 自定义模型 API"两段切换，预设填好 ID、名称、地址、协议。保存出错、409、422 / 400 都显示服务端的原话；409 给"重新读取"。每次写都带读到的 `version`，成功写一句回执（变了几个键、哪些要重启）并刷新输入框下的模型菜单。向量模型的细节同旧版：嵌入协议的提供商下的向量模型跟着它的模型目录一起改；没挂提供商的向量模型（端点写在模型项里）单独一行、编辑视图里能改名（同步改 `memory.embedding`），删记忆在用的由 Gateway 拒绝；改的是记忆在用的向量模型时，回执里明说要重启 Gateway 才换上。
 - **连接**：右上角"工具 / 技能"两段切换（聊天渠道随 P17 去掉了）。
   - **工具**（`GET /v1/mcp`，不等握手、不重连；有服务器在"连接中"时 2 秒重取一次）：一张表，一台 MCP 服务器一行——名字（等宽）、下面灰字它在哪（`endpoint`：本机进程是程序名，远程是去掉查询串与账号的 URL）与"N 个工具 / 开着 a / b 个工具"、类型（本机进程 / 远程，走 OAuth 的带标签）、状态（已连上 / 连接中 / 要登录 / 连不上 / 已断开 / 已关闭）、最右一个**整台开关**（`PUT /v1/mcp/{name}`，持久写 `enabled`；关 = 断开并撤掉工具，重启后仍关着；开 = 后台连）。点名字展开（行尾小箭头）：服务器说明、要登录的写出 `komo auth mcp login <名字>` 并给「登录」按钮（走 OAuth、状态是要登录或连不上时出现：`POST /v1/mcp/{name}/oauth/start` 返回 `authorization_url`，新标签打开——桌面壳里交给系统浏览器——被浏览器拦了就把地址摆成链接；之后每 2 秒重取列表，直到这台的状态变了或满 10 分钟，授权回调由 Gateway 收下并后台重连；没配 `[auth.oidc] public_url` 时 400，显示 Gateway 原话）、连不上的写出原因，然后列它的工具——原名、一行说明，"直接给模型 / 不挂"（与服务器默认不同才标）、对外、只读标签，右边**逐个开关**（`PUT /v1/mcp/{name}/tools/{tool}`，持久写 `disabled_tools`，不重连；**整台关着时置灰**）；底下"重连"只重连这一台（`POST /v1/mcp/reconnect`，状态是"已断开"时叫"连接"）；表下面"重连全部"。两种开关写的回应都是所有服务器此刻的样子，直接写回缓存；失败写在那一行 / 那个工具下面，原话来自 Gateway。关着的服务器若还留着最近一次握手的工具列表，也能展开看（开关置灰），否则不给展开。**不再有"断开连接"按钮**（原型只有重连；接口还在）。增删改服务器仍在配置文件里（`docs/redesign.md` §2.3：网页添加 MCP 待定）。在跑的 Gateway 没有这个接口（404）时说明要装新版。
@@ -311,6 +339,8 @@ C1 的原则是行为以本文为准、只搬不改、只修 bug；下面是有�
 
 ## 18. 手机与 PWA
 
+> **2026-12-10 起**：底部标签栏是对话、定时、设置三个（`tab-bar.tsx`；搜索在「对话」页顶上的搜索框，目标从 bot 面板进）；`/bots` 在窄屏铺满侧栏的 bot / 对话树；bot 面板在窄屏盖满整屏、从右滑入。下面是 5d 时的记录。
+
 > 5d（2026-11-14）网页侧。代码：`features/layout/`（`app-shell.tsx`、`tab-bar.tsx`、`paths.ts`）、`routes/_app/chats.index.tsx`、`lib/{viewport,pwa,push}.ts`、`features/settings/sections/push-row.tsx`、`public/{manifest.webmanifest,sw.js,icon.svg,icon-1024.png}`、`routes/__root.tsx` 的 `head`；接口在 `packages/api/src/push.ts`，类型在 `packages/protocol/src/push.ts`（手写，不在 `generated/`）。**没编译、没在手机或浏览器里点过**（全部步骤做完后统一做）。推送的服务端（VAPID、存订阅、发送）是之后另一步，这里只按下面的接口形状写网页侧。
 
 **单栏布局**。断点 ≤ 900（Tailwind 变体 `narrow:`，定义在 `styles.css`；脚本里用 `useNarrow()`，同一个值在 `lib/hooks.ts` 的 `NARROW_QUERY`，要改两处一起改）。>900 的宽屏布局原样不动。
@@ -348,6 +378,13 @@ C1 的原则是行为以本文为准、只搬不改、只修 bug；下面是有�
 4. 让 Komo 找你一次（让目标的定时跑一次、或在对话里让它稍后问你一句），退到后台或锁屏；收到系统通知，点开应落在对应的对话（`/chats/<id>` 或主对话）。
 5. 关掉开关，再触发一次：不应再收到。
 
+
+### 软键盘与 ?vvdebug（2026-12-15）
+
+- 键盘弹起：`lib/viewport.ts` 照旧把 visualViewport 的高度与偏移写进 `--app-height` / `--app-top`，另外判断键盘是否弹起（焦点在可输入元素上，且可见高度比"同宽度下见过的最大值与 innerHeight"少 120 以上），弹起时 <html> 标 `data-keyboard`：`--safe-bottom`（各处底部安全区都用它，不直接写 `env(safe-area-inset-bottom)`）置 0，`keyboard:` 变体可用。焦点进出后隔 100 / 350 / 700ms 补量（iOS 键盘动画中的最后一次 resize 可能是中间值）；键盘收起时 scrollY ≠ 0 就滚回 0。
+- iPhone Safari（iOS 26 浮动地址栏）键盘上方的大段空白，推断来自：输入框底部的 safe-area 留白（键盘弹起时 iOS 不归零）+ 输入框下面那整行上下文用量；后者已收进输入框工具行的圆环。桌面 Chromium 只能伪造 visualViewport 验证（模拟键盘下空白 60px → 8px），真机是否贴紧要在 iPhone 上确认。
+- **?vvdebug**：手机上打开任意页面地址加 `?vvdebug`（如 `https://komo.yix7.dev/?vvdebug`），左上角出一个半透明小浮层，之后本标签页一直显示（sessionStorage），`?vvdebug=0` 关掉。各行：innerWidth×innerHeight / outerHeight / clientHeight；visualViewport 的 height、offsetTop、pageTop、scale；scrollY、screen.height、dpr；`--app-height` / `--app-top`；外壳（`[data-app-shell]`）的 top / height / bottom；输入框（`[data-composer]`）底边与到可见区底边的距离 gap-to-vv；safe-area 底边实测值、键盘判定的基准与结果；是否 standalone。键盘没贴紧时，点开输入框截一张带浮层的图就能看出是哪一项不对。代码：`lib/viewport-debug.tsx`。
+
 ## 19. 登录
 
 > 5e（2026-11-14）网页侧，**没编译、没在浏览器里点过**（全部步骤做完后统一做）。服务端接口见 `docs/clients.md` §9、`docs/redesign.md` §2.9（P19–P21）。代码：`features/auth/{auth-gate,protocol-banner}.tsx`、`routes/__root.tsx`（守卫与提示条挂在根上）、`router.tsx`（注册 401 的处理）、`features/settings/sections/{account-section,desktop-connection}.tsx`；接口在 `packages/api/src/{auth,unauthorized,http,sse}.ts`，类型在 `packages/protocol/src/{auth,version,matters-waiting}.ts`（手写，不在 `generated/`）。`/auth/*` 是 Gateway 的路径，网页路由不占用；配对码的残留（`/pair` 页、`routes/pair.tsx`、`redeemPairCode`、未配对提示组件与文案）已删。
@@ -374,16 +411,48 @@ C1 的原则是行为以本文为准、只搬不改、只修 bug；下面是有�
 
 ## 20. Bots 主页（`docs/lean.md` §9.7，2026-12-06）
 
+> **2026-12-10 起（第一期改版，docs/redesign-product.md §4、§5、§10「一」）**：
+> - **bot 面板**取代活动面板与 bot 设置页（`bot-panel.tsx`，开关状态在 `bot-panel-store.ts`）：对话顶栏的 bot 按钮打开，默认收起；四个标签——概况（需要你 → 在做的事 → 定时，内置的主动看看与整理合成一行带「现在看」 → 最近整理，空块不画）、记忆（SOUL / MEMORY、按需文件、搜 Hindsight，原设置页的内容）、设置（定义、主动看看、删除）、用量（这段对话的上下文与本轮已花；按 bot / 7 天 / 缓存命中要等用量接口）。**2026-12 二期**：用量标签下面加「近 7 天」（`GET /v1/usage?bot=&days=7`，`@komo/api` 的 `useUsage`）：请求、输入、缓存读、命中率、缓存写入、输出、推理；每天一行横条（输入 · 命中，按用户时区切日）；最耗的会话与 worker（按输入排，点进会话）。provider 没报的项写「未知」，部分报了的写「几次里报了几次」，不当 0。原来那行「要等二期」的说明不再显示。`/bots/$id/settings` 改为打开面板的设置标签。`activity-panel.tsx`、`bot-column.tsx` 已删。
+> - **顶栏**浮在正文上：bot 名胶囊（状态点、对话名）+ 模型胶囊 + 右边等待中与 bot 面板按钮（见 `DESIGN.md`「会话顶栏」）。
+> - **主对话末尾**放待处理卡片（`features/session/pending-cards.tsx`）：事项里在等你的问题（`AskCard` 就地答复）、主动看看的待处理建议（采纳 / 不用了）。
+> - **空会话**只有 bot 头像与「有什么要我做的？」，不放起手胶囊（按 SOUL.md 生成开场白要等后端接口）。
+> - **定时页**按 bot 分组，用户建的在前，内置的每个 bot 一行，时间写人话、不露 cron 与 id；用户建的定时用各 bot 的 `/activity` 认领。
+> - 下面各条凡与上面冲突的（活动面板、设置页、实底顶栏、常用操作胶囊、Bots 标签）以上面为准。
+
+> **2026-12-10 起（三期：一个 bot 多条对话、内置模板、空对话开场白，docs/redesign-product.md §4.1、§4.2、§10「三」）**：
+> - **一个 bot 多条对话**：主对话仍是它的默认对话（`/bots/$id`）；侧栏每个 bot 下面是主对话、「新对话」、它的支线对话、worker，最底下折起来的「已归档（n）」（`features/layout/bot-chat-list.tsx`，数据 `packages/api/src/chats.ts` 的 `useBotChats`，即 `GET /v1/chats?bot=`，有在跑的 4 秒一次，否则 15 秒）。多 bot 时 bot 行悬停还有一个 +。只有一个 bot 时照样平铺。「新对话」先看这个 bot 有没有一段还没说过话的空对话，有就直接进它，没有才 `POST /v1/sessions`（带 `bot`）建一段，进 `/sessions/$id`；标题先是「新对话」，第一轮之后由 Gateway 按内容起（同支线的起标题）。
+> - **改名、归档、删除**：支线行右键或悬停出的「⋯」：改名就地改（回车 / 失焦存，Esc 放弃，`POST /v1/sessions/{id}/name`），另有归档与删除（规则见下一条，和 worker 一样）。主对话没有菜单。
+> - **归档与删除（对话与 worker 同一套，2026-12-10）**：菜单项与确认弹窗在 `features/sessions/session-actions.tsx`（`useSessionActions` / `SessionMenu`），侧栏的对话行、worker 行（悬停「⋯」与右键）和会话页顶栏的「⋯」（worker 与支线对话；桌面与手机同一格）共用。
+>   - **归档** `POST /v1/sessions/{id}/archive`：逻辑删除，内容都在。还在跑（没跑完的 Run 或排着的输入）回 409，菜单在跑的行上直接给「停下并归档」，二次确认后带 `{"stop": true}` 先停再归档；直接归档碰上 409 也改弹这一问。主对话回 400。
+>   - **删除** `POST /v1/sessions/{id}/remove`：二次确认；立刻停下、逻辑删除并在会话记录上记 `removed`。删了的不进 `GET /v1/chats?archived=true`、`GET /v1/bots/{id}/archived-workers`、`/v1/tasks` 与 ⌘K，只有 `komo worker list --all`（状态「已删除」）看得到。网页不给 purge。
+>   - **取消归档** `POST /v1/sessions/{id}/restore`（同时清掉 `removed`）。
+>   - **到期自动归档**（2026-12-11）：已交回的 worker 不用手动收——最近一次交回或说话过了保留期，Gateway 每小时一扫替你归档（同上面的「归档」，进「已归档」，能取消归档）。保留期由派出时的 `komo worker start --keep` 定，没给就用 `[execution] worker_retention_days`（默认 3 天，0 = 不自动归档）。在跑的、在等你（受阻或有未答的介入）的、挂着监听的、从没交回过的不动；主对话与支线对话不归它管。见 §21。
+>   - **已归档组**：`ArchivedChats` 把 `GET /v1/chats?bot=&archived=true` 的对话和 `GET /v1/bots/{id}/archived-workers`（`useArchivedWorkers`，名下已归档的 worker，最多 50 条，不轮询）合成一组「已归档（n）」，默认折起。三个动作成功后失效 `bots` 与 `sessions` 两个前缀。
+>   - 归档或删除的正是当前这段：worker 回派它的对话，对话回 bot 主对话（顶栏菜单里没有派它的对话时回所属 bot）。
+>   - 命令行对应 `komo worker archive [--stop] / unarchive / delete`，对不是 worker 的会话报「是对话 / 是主对话 / 是定时会话，不是 worker」。
+> - **支线对话页**按对话行上的 `bot`（`GET /v1/chats`）认它归谁：顶栏 bot 名胶囊、bot 面板、空对话头像都用它。
+> - **⌘K**：对话组先按标题在本地配 `GET /v1/chats` 的支线（含还没说过话的新对话，第二行是 bot 名与最后一句），再接全文检索的命中，去重后最多 8 条。
+> - **新建 bot 弹窗**可「从模板开始」（`GET /v1/bot-templates`，五个：日常助手、阅读与剪藏、学习教练、家居与设备、代码与仓库，文案自写）：选了模板而名字空着或还是上一个模板名时，名字跟着填模板名；建的时候带 `template`，Gateway 写好 SOUL.md 开头、主动看看默认关。老 Gateway 没有这个接口时不出这一组。
+> - **空会话**：bot 头像、一句开场、2–3 条起手胶囊（`GET /v1/bots/{id}/greeting`，`useBotGreeting`，5 分钟内不重取）；点起手只把那句话换进输入框（`fillDraft`，覆盖框里的字），不发送。拿不到（没写 SOUL.md、出错、老 Gateway）就只有「有什么要我做的？」。
+
 > 代码：`apps/client/src/features/bots/`（`bot-column.tsx` 列表、`bot-page.tsx` 主会话页、`activity-panel.tsx` 活动面板、`bot-settings-page.tsx` 设置、`new-bot-dialog.tsx` 新建）；路由 `routes/_app/bots/`；会话页仍是 `features/session/session-page.tsx`。
 
 **一个 Agent 一个 bot，一个 bot 只有一个会话（它的主会话）。** 没有多 chat 列表，没有「新建 chat」；worker、定时触发的会话不算 chat，从活动面板点进 `/sessions/$id`。
 
 - **路由**：`/` 跳到默认 bot（配置里的 `default_agent`）→ `/bots/$id`（主会话 + 活动面板）；`/bots/$id/settings`（设置）；`/bots`（宽屏跳默认 bot，窄屏是铺满的 bot 列表）；`/sessions/$id`（bot 的主会话跳 `/bots/$id`，其余会话原样打开）。`/chats*`、`/memory` 已删；`/goals` 留作活动面板「全部」点进去的完整视图，`/automations` 在图标栏与底部标签栏的 Bots 下方 / 旁边提供直达入口（活动面板「全部」也指向这里）。
-- **导航**：图标栏与底部标签栏为 Bots（带在等你的条数：介入 + 未答的 `item ask`）、Automations（定时，放在 Bots 下方）、搜索、设置。
-- **bot 列**：需要主人的（`needs_you` 介入、`asking` 未答的提问）在前，其余按主会话最近一句话的时间；一行名字、时间，下面一行状态（需要你处理 / 等你回答 / 运行中 / 空闲）。顶上加号新建 bot：名字（字母、数字、`-`、`_`，建好后不能改，它是配置里的键和记忆目录名）、用途（写进 `instructions`）、模型、沙箱档位。
-- **顶栏**：bot 名、状态、下一次 automation 的时间（一次性的、重复的、主动看看、Tidy-up 里最近的）。暂停与 bot 之间交接是第二版，不画。
+- **导航**（2026-12-09 起）：宽屏是侧栏（搜索、Bots 与各 bot 行、定时、目标、设置），窄屏底部标签栏是 Bots（带在等你的条数：介入 + 未答的 `item ask`）、定时、目标、搜索、设置。
+- **bot 列**：需要用户的（`needs_you` 介入、`asking` 未答的提问）在前，其余按主会话最近一句话的时间；一行名字、时间，下面一行状态（需要你处理 / 等你回答 / 运行中 / 空闲）。顶上加号新建 bot：名字（字母、数字、`-`、`_`，建好后不能改，它是配置里的键和记忆目录名）、用途（写进 `instructions`）、模型、沙箱档位。
+- **顶栏**（2026-12-09 起）：实底一行，bot 名后只跟一个状态点（在等你时写出状态）；下一次 automation 的时间不在顶栏，看活动面板。暂停与 bot 之间交接是第二版，不画。
+- **对话里的唤醒提示**：唤醒抬头与「主动看看」的内置巡检提示折成一行可展开的胶囊小卡（`features/conversation/user-bubble.tsx` 的 `WakeNotice`，识别在 `events.ts` 的 `wakeHeaderOf`）。
+- **空会话**：居中的大标题、输入框与一排常用操作（`features/session/session-hero.tsx`），点常用操作只把文字填进输入框。
+- **设置页**（`bot-settings-page.tsx`）：照设置弹窗一行一项；主动看看、仅工作日、整理 MEMORY.md 是开关；SOUL.md 与 MEMORY.md 在「身份与记忆」里用标签页切换。
 - **活动面板**（右栏，宽屏 >1180 默认开着，窄屏由顶栏的按钮打开；和过程面板、面板入口共用右栏，那两个开着时让位）：Needs you（`AskCard` 问题卡可直接点选；停住的运行链回对话答复）→ Items（追踪中的事项，要你回答的在前）→ 建议（主动看看提的，采纳 = 发进这个 bot 的主会话）→ Automations（带「现在看」「立即跑」）→ Workers。Items 与 Automations 的「全部」进 `/goals`、`/automations`；其余块超过 4 条折叠。**事项属于操作者本人，不分 bot**，所以 Items 在每个 bot 的面板里一样；其余几块只放归这个 bot 的。
 - **记忆归 bot**：设置页里有 `SOUL.md`（整份编辑）、`MEMORY.md`（逐行加 / 忘掉 / 换）和「搜这个 bot 的 Hindsight」。**`MEMORY.md` 不整份覆盖**：忘掉与换走 `komo memory forget` 的语义（原行进 `memory/archive.md`），否则下次装配提示时会被「放回」；疑似密钥的行不写。设置页还有主动看看与 Tidy-up 的开关与参数。
+
+> **bot 之间来往与事项负责人（二三期，`docs/redesign-bots.md` §3、§4）**：
+> - 对话里别的 bot 发来的提问 / 交接 / 告知 / 答复画成一张卡（`features/conversation/bot-mail-card.tsx`，解析在 `features/bots/mail.ts`）：头像、名字、类型标签，注明不是用户说的；发件方是一行「已问 X：…」（`line.reply`，首行 `[已发给 bot X · 种类 id]`）。
+> - bot 面板概况末尾「最近往来」，默认收起，展开才取 `GET /v1/bots/{id}/messages`；「在做的事」只列这个 bot 负责的事项。设置标签加「和别的 bot 来往」：接受其他 bot 的消息、别的 bot 怎么看它、每天最多发几条（`PUT /v1/bots/{id}` 的 `card` / `accept_bot_messages` / `bot_messages_per_day`）。
+> - 事项详情加「负责人」菜单（`POST /v1/matters/{id}/assignee`）：转给 bot 发交接并唤醒它，转回自己不唤醒。
 
 Gateway 侧新增（`crates/komo-gateway/src/http/bots.rs`、`service/bots.rs`）：
 
@@ -395,6 +464,38 @@ Gateway 侧新增（`crates/komo-gateway/src/http/bots.rs`、`service/bots.rs`�
 | `GET /v1/bots/{id}/activity` | 归这个 bot 的提问、介入、worker、automation |
 | `GET /v1/bots/{id}/files`、`PUT …/soul`、`POST …/memory` | `SOUL.md`、`MEMORY.md` |
 | `POST /v1/memory/recall` 加 `agent` | 操作者按某个 bot 搜 Hindsight（只看这个 bot 召回得到的作用域） |
+| `POST /v1/sessions` 加 `bot` | 给这个 bot（UUID 或名字，没给是默认 bot）新建一段对话；找不到 404，名字歧义 400 |
+| `GET /v1/chats?bot=`（可加 `archived=true`） | 这个 bot 的对话：主对话打头，再是它名下的支线（在等你的在前，再按最后一句话倒序）；带 `archived` 是它已归档的支线。每行带 `bot`（不带 `bot` 参数的老列表也带） |
+| `GET /v1/bot-templates` | 内置模板：`{ templates: [{ id, name, summary, soul }] }`（`service/starter.rs`） |
+| `POST /v1/bots` 加 `template` | 从模板建：同一次配置编辑里关掉主动看看，建好写 SOUL.md（改动记作用户、「从模板「X」开始」）；不认识的模板 400 |
+| `GET /v1/bots/{id}/greeting` | 空对话开场白 `{ line, starters }`：按 SOUL.md 不带工具问一次这个 bot 的模型（遥测角色 `greeting`），缓存在内存里到 SOUL.md 变化为止；问不到时 10 分钟内不再问、回空；没写 SOUL.md 回空不问；bot 不存在 404 |
 
-归属规则：介入与提问落在哪个 bot，由发起它们的会话沿 `parent_session` 往上找到的那个会话的 Agent 定（同对话的落话规则，`DurableCore::bot_of`）。`GET /v1/chats`、`GET /v1/home-session` 还在（只有集成测试在用，网页和 CLI 都不再调），之后可以删。
+归属规则：介入与提问落在哪个 bot，由发起它们的会话沿 `parent_session` 往上找到的那个会话的 Agent 定（同对话的落话规则，`DurableCore::bot_of`）。`GET /v1/chats`、`GET /v1/home-session` 还在（只有集成测试在用，网页和 CLI 都不再调），之后可以删。（2026-12-10 三期起网页又用 `GET /v1/chats`：带 `bot` 列一个 bot 的对话，不带的给 ⌘K 与支线对话页认 bot。）
 
+
+
+> **2026-12-10 起（对话与 worker，照 Orca Bots 在 bot 下分列 chat 与 worker；叫法、图标、颜色见 `DESIGN.md`「对话与 worker」）**：
+> - **侧栏**（`features/layout/sidebar.tsx` 的 `BotChats`）：每个 bot 下面先列对话（主对话、「新对话」、支线），worker 按 `TaskSummary.dispatched_by` 挂在派它的那段对话下面（缩进 + 细线）；派它的不是列着的对话就在对话之后单独一组「worker」。对话行是 `chat` 图标、worker 行是 `worker` 图标，状态点叠在图标右下（`features/sessions/worker.tsx`）。worker 行标题去掉存量的「任务·#短号」前缀，第二行是 `#短号 · 最后一句`（末尾的「状态：完成」之类去掉）（`GET /v1/bots/{id}/activity` 的 `workers[].last_message`，只有这个接口填；老 Gateway 不带就不画第二行）。手机「对话」标签铺满的就是这份侧栏，同样标识。
+> - **worker 页**（会话 kind = `task`）：顶栏胶囊「bot 名 / worker 图标 标题 worker · #短号」，右边「← 派它的对话名」（派它的是某个 bot 的主对话就去 `/bots/$id`，否则 `/sessions/$home`；窄屏收起，左上角返回键回同一处）；不出开场白。bot 面板给派它那段对话所属的 bot（支线派的也认得出：按 `GET /v1/chats` 行上的 `bot`）。输入框不变（后端收不收照旧）。
+> - **派出回执 / 交回卡**、**⌘K**（`/v1/session-search` 命中 `kind = task` 的用 worker 图标，第二行「worker · #短号 · 片段」）、**bot 面板**「在做的事」与用量「最耗的」、**等待弹窗**的「worker」一节，都用同一对图标。
+
+## 21. 后台工作进对话（`docs/redesign-product.md` §4.2、§5，二三期 W1）
+
+投进对话的话（`line.reply`）多带四格，都可缺省（老 Gateway 不带，照旧画成普通的话）：`kind`（`receipt` 回执 / `card` 卡 / `routine_result` 定时结果）、`from`（来源：内置的 `look_around` / `tidy_up` 或定时 id、名字、跑那一次的会话与 Run、时刻、是否手动）、`receipt`、`card`。网页照 §4.2 的表画：
+
+- **定时结果**：正文上面一行来源小字「主动看看 · 09:00」「定时：开热水器 · 18:00」，旁边「看过程」进那次运行的对话。落在**这个定时所属 bot** 的主会话（建定时时绑了目标支线就是那段支线）；运行回 `NO_REPLY` 什么都不投、不产生未读。正文仍以「定时任务「名」：」开头（Telegram、CLI 与模型只看正文），网页有来源行时把这段前缀去掉。
+- **建议卡**：主动看看一次运行提的建议（按 Run 对上）合成**一张**卡投进那个 bot 主会话的末尾，每条「采纳 / 不用了」沿用 `POST /v1/suggestions/{id}/accept|dismiss`；都处理过了卡里写一句。没提建议不投。
+- **改了身份说明**（2026-12-10）：用户在网页或终端改了 `SOUL.md`，主会话里一行 `receipt`（`type = soul`，来源「你在网页上改的」），「详情 / 撤销」同下面的整理回执。bot 在一轮里自己改的仍走那一轮的记忆回执。整理记忆提的建议（「提升到共享」「把 N 条做事方式挪进 SOUL」）也合成一张建议卡投进主会话，来源「整理记忆」。
+- **整理记忆回执**：一行「合并 X、下放 Y、归档 Z（· 新记 N）」，「详情」逐份文档对比整理前后（按回执里的 revision 取历史版），「撤销」先核对每份文档此刻还在整理后的那一版，都对就逐份恢复整理前那版（之前没有的主题文档写回空），任一份之后又改过就报冲突、什么都不动。
+- **每轮回执**（`GET /v1/sessions/{id}/receipts`）：一轮里派出了 worker、建了定时，回复下面各出一行「派出 worker：…」「建了定时：… · 0 9 * * 1-5」。worker 交回后那一行原地变成交回卡（标题 + 结局 + 打开对话）；定时那行「详情」去定时页，「撤销」点两次删掉它。记忆的「记住 N 条 · 改 M 条」仍是 §11 那套（`memory-changes`）。
+
+**运行记录**：每次定时运行（含主动看看）的会话建成看不见的后台对话（会话行 `hidden` + `auto_delete`），`GET /v1/sessions` 不列；bot 面板多一个「运行记录」标签（`GET /v1/run-records?agent=&limit=`），按时间倒序列出，点开看过程，在跑的那行写「在跑」（陶土橙）。新建的到 `[execution] hidden_run_retention_days`（默认 14，0 = 不删）天后逻辑删除（每小时一扫，跳过还在跑的）；启动时把存量的主动看看与 watchdog 会话幂等迁成 `hidden`，不设 `auto_delete`，不自动删。
+
+**worker 到期归档**（2026-12-11，`service/durable/background/workers.rs` → `DurableCore::archive_expired_workers`）：worker 不是隐藏会话，留在侧栏与 `komo worker list` 里。任务清单上是「已交回」（`/v1/tasks` 的 `state = returned`：完成、没说做完、没有完成、被停下的都算）、没挂活着的监听的，最近一次交回（`lastRun.endedAt`）与最近一句话里晚的那个过了保留期，就走 `archive_session`（不带 `stop`）归档：逻辑删除、不记 `removed`，进 bot 下的「已归档」，能取消归档。保留期是派出时 `komo worker start --keep`（如 `2h`、`3d`，`never` = 不自动归档）记在 `komo.task` 的 `keepSecs`，没给就取 `[execution] worker_retention_days`（默认 3，热生效，0 = 不自动归档）。每小时一扫，扫完到归档之间又跑起来的被拒（`Busy`）、跳过。受阻（等你）、在跑、从没交回过的不动；交回之后又和它聊过，从聊的那时重新算。与上面「运行记录」的清理是两条：那条管隐藏的定时运行，按创建时刻算，逻辑删除；这条管 worker，按交回时刻算，归档。
+
+| 路由 | 作用 |
+|---|---|
+| `GET /v1/run-records` | 看不见的后台会话：种类（`look_around` / `routine` / `watchdog` / `other`）、定时 id、状态、在不在跑、几时删；带保留期天数 |
+| `GET /v1/sessions/{id}/receipts` | 这段对话各轮的回执（派出 worker、建定时）；worker 带它此刻的任务概览 |
+| `GET /v1/bots/{id}/activity` 的 `workers[].last_message` | （2026-12-10）侧栏 worker 行的最后一句预览：只给面板留下的那几个读（同对话行 `lastMessage` 的截断），别的任务清单不填 |
+| `GET /v1/matters/{id}` 的 `matter.number`、`overview.events` / `bot` / `bots` | （2026-12-14）详情时间线：`number` 是全局递增的事项编号（新建时取最大 +1，存量启动时按创建时间回填，`komo_store::backfill_numbers`）；`events` 是建出 / 换状态的历史（`matter_events` 表，同一次写入里记；存量缺的由建出、结案时刻补并标 `derived`）；`bot` 是这件事归哪个 bot，`bots` 是评论、历史里出现的会话 → bot id，网页拿来画头像与名字 |

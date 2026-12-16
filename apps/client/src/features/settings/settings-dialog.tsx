@@ -14,10 +14,10 @@ import { closeSettings, SETTINGS_SECTIONS, selectSettingsSection, useSettingsSta
 
 const ICONS: Record<SettingsSection, IconName> = {
   general: "sliders",
-  models: "think",
-  memory: "file",
+  models: "model",
+  memory: "memory",
   connect: "plug",
-  about: "details",
+  about: "info",
 };
 
 const LABELS: Record<SettingsSection, () => string> = {
@@ -68,7 +68,7 @@ export function SettingsDialog() {
           <div
             id="settings-main"
             key={section}
-            className="min-h-0 min-w-0 overflow-y-auto overscroll-contain px-(--pad) pb-(--pad) [--pad:28px] max-[900px]:[--pad:20px] max-[600px]:[--pad:16px] max-[900px]:pb-6 max-[600px]:pb-[calc(1.5rem+env(safe-area-inset-bottom))]"
+            className="min-h-0 min-w-0 overflow-y-auto overscroll-contain px-(--pad) pb-(--pad) [--pad:28px] max-[900px]:[--pad:20px] max-[600px]:[--pad:16px] max-[900px]:pb-6 max-[600px]:pb-[calc(1.5rem+var(--safe-bottom))]"
           >
             {BODIES[section]()}
           </div>

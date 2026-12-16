@@ -4,9 +4,10 @@ import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "@/components/icon";
-import { Spinner } from "@/components/spinner";
+import { waitingFor } from "@/features/activity/waiting";
 import { formatWhen } from "@/features/goals/model";
-import { sessionTitle } from "@/features/sessions/title";
+import { matchesMonitor } from "@/features/goals/waits";
+import { WorkerMark, workerTitle } from "@/features/sessions/worker";
 import { errorText } from "@/lib/errors";
 import { formatElapsed } from "@/lib/format";
 import { useNow } from "@/lib/hooks";
@@ -21,17 +22,16 @@ export function WaitingPopover({ sessionId, kids }: { sessionId: string; kids: r
   const box = useRef<HTMLDivElement>(null);
   const queryClient = useQueryClient();
 
-  const automations = useAutomations(false);
-  const monitorsQuery = useMonitors(false);
-  const wakes = useMemo(
-    () => (automations.data ?? []).filter((a) => a.kind === "once" && a.session === sessionId && a.state === "pending"),
-    [automations.data, sessionId],
+  // 角标只算这段对话自己的：一轮中途挂的监听、建的定时随工具调用（含脚本里的子调用）做完失效重取，
+  // 一轮结束随 `run.*` 再取一次（useSessionEvents，见 @komo/api 的 side-scope.ts）；空闲时不再每 15 秒取
+  const automations = useAutomations(false, true, false);
+  const monitorsQuery = useMonitors(false, true, false);
+  // 与动态页「追踪中」同一个筛选（features/activity/waiting.ts）
+  const { wakes, monitors } = useMemo(
+    () => waitingFor({ automations: automations.data, monitors: monitorsQuery.data }, () => false, sessionId),
+    [automations.data, monitorsQuery.data, sessionId],
   );
-  const monitors = useMemo(
-    () => (monitorsQuery.data ?? []).filter((mon) => mon.session === sessionId && mon.state !== "ended"),
-    [monitorsQuery.data, sessionId],
-  );
-  const matters = useMatters(true, open && wakes.some((w) => !!w.item));
+  const matters = useMatters(true, open && (monitors.length > 0 || wakes.some((w) => !!w.item)));
   const itemTitles = useMemo(
     () => new Map((matters.data ?? []).map((item) => [item.id, item.title])),
     [matters.data],
@@ -83,6 +83,7 @@ export function WaitingPopover({ sessionId, kids }: { sessionId: string; kids: r
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: keys.automations }),
         queryClient.invalidateQueries({ queryKey: keys.matters }),
+        queryClient.invalidateQueries({ queryKey: keys.activity }),
       ]);
     } catch (error) {
       showToast(m.automation_delete_error({ message: errorText(error) }));
@@ -170,8 +171,12 @@ export function WaitingPopover({ sessionId, kids }: { sessionId: string; kids: r
                   <li key={mon.handle} className="py-2 first:pt-0 last:pb-0">
                     <div className="flex items-baseline gap-1.5 text-label leading-5 text-text">
                       <span className="min-w-0 truncate font-medium">{mon.title || mon.command}</span>
-                      <span className="shrink-0 font-mono text-small text-faint">#{mon.handle}</span>
                     </div>
+                    {matters.data?.filter((item) => item.triggers?.some((trigger) => matchesMonitor(trigger, mon))).map((item) => (
+                      <Link key={item.id} to="/goals/$id" params={{ id: item.id }} onClick={() => setOpen(false)} className="block truncate text-small text-muted hover:underline">
+                        {item.title}
+                      </Link>
+                    ))}
                     <p className="mt-0.5 mb-0 text-small text-faint tabular-nums">{formatWhen(mon.deadline)}</p>
                   </li>
                 ))}
@@ -192,8 +197,9 @@ export function WaitingPopover({ sessionId, kids }: { sessionId: string; kids: r
                       onClick={() => setOpen(false)}
                       className="group/kid flex items-center gap-2 text-label leading-5 text-muted no-underline hover:text-text"
                     >
-                      <Spinner small />
-                      <span className="min-w-0 flex-1 truncate text-text group-hover/kid:underline">{sessionTitle(kid)}</span>
+                      <WorkerMark tone="running" ring="shadow-[0_0_0_1.5px_var(--color-surface)]" />
+                      <span className="min-w-0 flex-1 truncate text-text group-hover/kid:underline">{workerTitle(kid.title, kid.task)}</span>
+                      {kid.task && <span className="shrink-0 font-mono text-small text-faint">#{kid.task}</span>}
                       <span className="shrink-0 text-small tabular-nums">{formatElapsed(kid.created_at, now)}</span>
                       <Icon name="right" className="size-3.5 shrink-0" />
                     </Link>

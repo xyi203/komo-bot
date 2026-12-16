@@ -90,7 +90,6 @@ use crate::durable::runtime::TaskRuntime;
 use crate::durable::tx::EntryDraft;
 use komo_tools::cancel::race;
 use komo_tools::recovery::{ChildProcess, Liveness};
-use komo_tools::tools::codemode::NOT_IN_SCRIPTS;
 
 /// 脚本里的调用比脚本的墙钟上限多给的时间（见 `context`）。
 const NESTED_CALL_SLACK: Duration = Duration::from_secs(30);
@@ -260,6 +259,20 @@ fn render(
         "elapsedMs": published.elapsed_ms,
         "output": published.output,
     });
+    if !body.artifacts.is_empty() {
+        data["artifacts"] = json!(body.artifacts);
+    }
+    if tool == "codemode"
+        && let Some(calls) = body.result["calls"].as_array()
+    {
+        let outputs: Vec<_> = calls
+            .iter()
+            .filter_map(|call| call["output"].as_str())
+            .collect();
+        if !outputs.is_empty() {
+            data["nestedOutputs"] = json!(outputs);
+        }
+    }
     if let Some(stdout) = &published.stdout {
         data["stdout"] = json!(stdout);
     }
@@ -275,6 +288,45 @@ fn render(
         images,
         data,
     })
+}
+
+// 子调用的耗时、输出路径和调用 ID 每轮都会变，不能当作有进展。
+fn script_progress(body: &ToolResultBody) -> Value {
+    use komo_kernel::types::digest::ContentHash;
+    let calls = body
+        .result
+        .get("calls")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let mut failed = false;
+    let outcomes: Vec<_> = calls
+        .iter()
+        .map(|call| {
+            failed |=
+                call["ok"] == false || call["status"] == "failed" || call["uncertain"] == true;
+            (
+                &call["tool"],
+                &call["arguments"],
+                &call["status"],
+                &call["error"],
+                &call["ok"],
+                &call["uncertain"],
+            )
+        })
+        .collect();
+    let progress = ContentHash::of_json(&(
+        outcomes,
+        &body.result["nestedProgress"],
+        &body.error,
+        &body.preview,
+        body.images
+            .iter()
+            .map(|image| &image.content.hash)
+            .collect::<Vec<_>>(),
+    ))
+    .expect("工具结果可序列化");
+    json!({"progress":progress,"nestedFailed":failed})
 }
 
 fn store_error(error: StoreError) -> TaskError {
@@ -447,8 +499,8 @@ impl ToolTask {
         let conversation = rt.conversation();
         let set = self.tools(conversation).await?;
         // 能力边界先于"有没有这个工具"（§4 末）：不在能力面里就等于不认识这个名字。
-        let Some(tool) = set.get(&call.name).cloned() else {
-            let names = set.surface().names();
+        let Some(tool) = set.for_call(&call.name, call.nested.is_some()).cloned() else {
+            let names = set.direct_names();
             let message = if call.nested.is_some() {
                 format!("脚本里不能调 {}", call.name)
             } else if names.is_empty() {
@@ -462,11 +514,6 @@ impl ToolTask {
             };
             return self.settle_unrun(rt, &set, &call, message).await;
         };
-        // 脚本里调不了的（`write` / `codemode` 这些）：和能力面外的一样当作不认识。
-        if call.nested.is_some() && NOT_IN_SCRIPTS.contains(&call.name.as_str()) {
-            let message = format!("脚本里不能调 {}", call.name);
-            return self.settle_unrun(rt, &set, &call, message).await;
-        }
         // 参数按 schema 宽松转换（"3" → 3、可选字段的 null 去掉）发生在 `prepare` 之前：之后写进
         // `confirm` / `execute` 检查点与编排调用读到的都是转换后的，回放与首次一致。
         let mut call = call;
@@ -482,10 +529,16 @@ impl ToolTask {
             _ = cancelled.cancelled() => return Err(TaskError::new("the tool call was cancelled")),
             prepared = tool.prepare(call.arguments.clone(), &ctx) => prepared,
         };
-        let plan = match prepared {
+        let mut plan = match prepared {
             Ok(plan) => plan,
             Err(error) => return self.settle_unrun(rt, &set, &call, error.to_string()).await,
         };
+        // 脚本没写 `timeout_s`：用这个会话类型的默认值（worker 600 秒，home 120 秒）。
+        if let Operation::Codemode { timeout_secs, .. } = &mut plan.operation
+            && call.arguments.get("timeout_s").is_none_or(Value::is_null)
+        {
+            *timeout_secs = set.env.script.default.as_secs();
+        }
         // 脚本里只放行读写文件、bash 与 MCP：其余操作不支持（脚本里的命令各自提交，别的形态没有账可记）。
         if call.nested.is_some()
             && !matches!(
@@ -502,7 +555,7 @@ impl ToolTask {
             );
             return self.settle_unrun(rt, &set, &call, message).await;
         }
-        // 被点名的对外工具在无人值守的 Run 里不执行：不挂起、不等确认，让模型先问主人，答复唤醒的
+        // 被点名的对外工具在无人值守的 Run 里不执行：不挂起、不等确认，让模型先问用户，答复唤醒的
         // 那一轮按有人值守处理（`docs/lean.md` 第二次修订 §2）。
         if tool.outward() && !confirm::attended(&set.env, rt).await? {
             let message = confirm::needs_owner(&call.name);
@@ -758,6 +811,11 @@ impl ToolTask {
             &set.env.projection,
             set.env.mounts.session_root.as_deref(),
         )?;
+        let details = if call.name == "codemode" {
+            published.body.as_deref().map(script_progress)
+        } else {
+            None
+        };
         let (call_id, name) = (call.id.clone(), call.name.clone());
         let conversation = rt.conversation();
         rt.commit(move |tx, task| {
@@ -769,7 +827,7 @@ impl ToolTask {
                     tool_name: name,
                     content,
                     is_error: rendered.is_error,
-                    details: None,
+                    details,
                     timestamp: tx.now(),
                     extra: Default::default(),
                 };
@@ -861,7 +919,7 @@ impl ToolTask {
 
         // 存下的与工具现在声明的都是 Safe 才重跑；现在的 unsafe 能否决存下的 safe，反过来不行。
         // 工具名已经没了（或移出了能力面）：没有工具可问，直接按中断处理。
-        if let Some(tool) = set.get(&call.name).cloned()
+        if let Some(tool) = set.for_call(&call.name, call.nested.is_some()).cloned()
             && stored.and(tool.replay()) == Replay::Safe
         {
             let next = attempt + 1;

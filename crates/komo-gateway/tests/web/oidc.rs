@@ -319,10 +319,15 @@ struct Env {
 }
 
 async fn start(basic: bool) -> Env {
+    start_with(basic, "").await
+}
+
+/// `oidc_extra`：追加在 `[auth.oidc]` 里的几行。
+async fn start_with(basic: bool, oidc_extra: &str) -> Env {
     let provider = Provider::start(basic).await;
     let config = config_toml(&format!(
         "\n[auth.oidc]\nissuer = \"{}\"\nclient_id = \"komo\"\nallowed_subjects = [\"u-1\"]\n\
-         allowed_emails = [\"me@example.com\"]\npublic_url = \"{PUBLIC_URL}\"\n",
+         allowed_emails = [\"me@example.com\"]\npublic_url = \"{PUBLIC_URL}\"\n{oidc_extra}",
         provider.origin
     ));
     let gateway = GatewayBuilder::new(&config)
@@ -557,6 +562,60 @@ async fn a_web_login_signs_the_browser_in_and_a_logout_signs_it_out() {
 }
 
 /// 提供方只列了 client_secret_basic：用 Basic 认证换令牌；名单按邮箱（忽略大小写）放行。
+/// 多个公开地址：从哪个入口发起，回调就落在哪个入口（换令牌时 redirect_uri 一致，假提供方会核对）；
+/// 认不出的入口用主地址。额外入口的主机过 Host 校验，它的源也算同源。
+#[tokio::test]
+async fn a_login_started_on_an_extra_public_url_comes_back_to_it() {
+    const TAILNET: &str = "https://komo.tail1.ts.net:8443";
+    let env = start_with(false, &format!("extra_public_urls = [\"{TAILNET}/\"]\n")).await;
+
+    let response = client()
+        .get(format!("{}/auth/login", env.base))
+        .header("host", "komo.tail1.ts.net:8443")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 303);
+    let cookie = cookie_pair(&response, "komo_oidc").expect("绑定浏览器的 cookie");
+    let login = Login {
+        authorize_url: reqwest::Url::parse(&location(&response)).unwrap(),
+        state: cookie.trim_start_matches("komo_oidc=").to_string(),
+        cookie,
+    };
+    assert_eq!(
+        login.param("redirect_uri"),
+        format!("{TAILNET}/auth/callback")
+    );
+    let code = env.provider.authorize(&login, Mint::me());
+    let done = callback(
+        &env.base,
+        Some(&code),
+        Some(&login.state),
+        Some(&login.cookie),
+    )
+    .await;
+    assert_eq!(done.status(), 303, "换令牌没成功");
+    let session = cookie_pair(&done, "komo_session").expect("会话 cookie");
+
+    // 额外入口的源发起的写请求按同源放行。
+    let logout = client()
+        .post(format!("{}/auth/logout", env.base))
+        .header("host", "komo.tail1.ts.net:8443")
+        .header("origin", TAILNET)
+        .header("cookie", &session)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(logout.status(), 200);
+
+    // 回环地址进来（认不出是哪个入口）：仍回主地址。
+    let login = begin(&env.base, "/auth/login").await;
+    assert_eq!(
+        login.param("redirect_uri"),
+        format!("{PUBLIC_URL}/auth/callback")
+    );
+}
+
 #[tokio::test]
 async fn a_provider_that_only_offers_basic_auth_is_used_with_basic_auth_and_emails_match_case_insensitively()
  {

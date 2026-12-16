@@ -21,18 +21,18 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use komo_kernel::durable::task::RunningTask;
 use komo_kernel::durable::{
-    Content, ConversationId, DocumentAddress, DocumentScope, InputState, SessionLifecycle, Storage,
-    SubmissionId, SubmissionKind, TaskId,
+    ConversationId, DocumentAddress, DocumentScope, InputState, Storage, SubmissionId,
+    SubmissionKind, TaskId,
 };
 use komo_kernel::types::handle::short_handle;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Reply, is_stopped};
+use super::Reply;
 use crate::durable::error::{DurableError, TaskError};
 use crate::durable::harness::generation::GenerationTask;
 use crate::durable::harness::hooks::HarnessDeps;
-use crate::durable::harness::inbox::{self, InputEntry, QueueModes, SubmissionDraft, WhenBusy};
+use crate::durable::harness::inbox::{self, QueueModes};
 use crate::durable::harness::outcome;
 use crate::durable::kind::TaskKind;
 use crate::durable::runtime::TaskRuntime;
@@ -291,7 +291,7 @@ pub(super) async fn create(
                 .unwrap_or_default();
             return Ok(Reply::error(format!(
                 "唤醒起的 Run 里 24 小时内最多再登记 {MAX_FROM_AUTOMATION_PER_DAY} 次，已经 {} 次{earliest}：\
-                 这一轮先结束，等主人说话或已有的 automation 触发",
+                 这一轮先结束，等用户说话或已有的 automation 触发",
                 recent.len()
             )));
         }
@@ -392,34 +392,19 @@ async fn fire_in_tx(
         return Ok(());
     }
     let conversation = record.conversation;
-    let present = match tx.conversation(conversation).await? {
-        None => false,
-        Some(row) => match row.session.as_deref() {
-            None => true,
-            Some(session) => tx
-                .session(session)
-                .await?
-                .is_none_or(|row| row.lifecycle == SessionLifecycle::Active),
-        },
-    };
-    let present = present && !is_stopped(tx, conversation).await?;
+    let present = super::can_wake(tx, conversation).await?;
     record.state = AutomationState::Fired { at: tx.now() };
     let text = fire_text(record, brief);
     let handle = record.handle();
     let item = record.item.clone();
     store(tx, &registry).await?;
     if present {
-        let draft = SubmissionDraft::Input {
-            content: Content::Text(text),
-            entry: Some(InputEntry::new(
-                AUTOMATION_FIRE_ENTRY,
-                Some(json!({ "wake": { "id": id, "handle": handle, "item": item } })),
-            )),
-            when_busy: WhenBusy::Steer,
-            request_id: Some(format!("wake:{id}")),
-            // 内部输入：父被取消时不撤。
-            internal: true,
-        };
+        let draft = super::wake_input(
+            AUTOMATION_FIRE_ENTRY,
+            json!({ "wake": { "id": id, "handle": handle, "item": item } }),
+            text,
+            format!("wake:{id}"),
+        );
         inbox::admit(tx, generation, conversation, &draft, modes).await?;
     }
     Ok(())

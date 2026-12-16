@@ -1,4 +1,4 @@
-import type { Trigger } from "@komo/protocol";
+import type { AutomationSummary, Trigger } from "@komo/protocol";
 import { m } from "@/paraglide/messages.js";
 import { getLocale } from "@/paraglide/runtime.js";
 import { formatClock } from "./format";
@@ -27,6 +27,7 @@ export function cronParse(expression: string): { sets: Set<number>[]; raw: strin
   for (let i = 0; i < 5; i++) {
     const set = new Set<number>();
     for (const part of fields[i].split(",")) {
+      if (!/^(?:\*|[a-z0-9]+(?:-[a-z0-9]+)?)(?:\/\d+)?$/i.test(part)) return null;
       const [range, stepText] = part.split("/");
       const step = stepText ? Number(stepText) : 1;
       let lo: number;
@@ -34,7 +35,7 @@ export function cronParse(expression: string): { sets: Set<number>[]; raw: strin
       if (range === "*") [lo, hi] = RANGES[i];
       else [lo, hi] = range.split("-").map((x) => value(x, i)) as [number, number | undefined];
       if (hi === undefined) hi = stepText ? RANGES[i][1] : lo;
-      if (![lo, hi, step].every(Number.isFinite) || step < 1) return null;
+      if (![lo, hi, step].every(Number.isInteger) || step < 1 || lo > hi || lo < RANGES[i][0] || hi > RANGES[i][1]) return null;
       for (let v = lo; v <= hi; v += step) set.add(i === 4 && v === 7 ? 0 : v);
     }
     sets.push(set);
@@ -42,7 +43,7 @@ export function cronParse(expression: string): { sets: Set<number>[]; raw: strin
   return { sets, raw: fields };
 }
 
-const weekday = (d: number) =>
+export const weekday = (d: number) =>
   [m.cron_dow_sun, m.cron_dow_mon, m.cron_dow_tue, m.cron_dow_wed, m.cron_dow_thu, m.cron_dow_fri, m.cron_dow_sat][d]();
 
 export function scheduleText(trigger: Trigger): string {
@@ -55,7 +56,9 @@ export function scheduleText(trigger: Trigger): string {
   if (!parsed) return trigger.expr;
   const [mi, ho, dm, mo, dw] = parsed.raw;
   const single = (x: string) => /^\d+$/.test(x);
-  const hm = single(mi) && single(ho) ? `${ho.padStart(2, "0")}:${mi.padStart(2, "0")}` : null;
+  const hm = single(mi) && /^\d+(?:,\d+)*$/.test(ho)
+    ? [...parsed.sets[1]].sort((a, b) => a - b).map((h) => `${String(h).padStart(2, "0")}:${mi.padStart(2, "0")}`).join(m.cron_day_separator())
+    : null;
   let words: string | null = null;
   if (hm && mo === "*") {
     if (dm === "*" && dw === "*") words = m.cron_daily({ time: hm });
@@ -63,7 +66,25 @@ export function scheduleText(trigger: Trigger): string {
       words = dw === "1-5" ? m.cron_weekdays({ time: hm }) : m.cron_weekly({ days: [...parsed.sets[4]].sort().map(weekday).join(m.cron_day_separator()), time: hm });
     else if (single(dm) && dw === "*") words = m.cron_monthly({ day: dm, time: hm });
   } else if (single(mi) && ho === "*" && dm === "*" && mo === "*" && dw === "*") words = m.cron_hourly({ minute: mi });
-  else if (/^\*\/\d+$/.test(mi) && ho === "*" && dm === "*" && mo === "*" && dw === "*") words = m.cron_every_minutes({ n: mi.slice(2) });
+  else if (mi === "0" && /^\*\/\d+$/.test(ho) && dm === "*" && mo === "*") {
+    if (dw === "*") words = m.cron_every_hours({ n: ho.slice(2) });
+    if (dw === "1-5") words = m.au_weekday_hours({ n: ho.slice(2) });
+  } else if (/^\*\/\d+$/.test(mi) && ho === "*" && dm === "*" && mo === "*" && dw === "*") words = m.cron_every_minutes({ n: mi.slice(2) });
   const localTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
   return (words ?? trigger.expr) + (trigger.tz && trigger.tz !== localTz ? m.cron_tz({ tz: trigger.tz }) : "");
+}
+
+/**
+ * 一条 automation（`AutomationSummary`）的时间写成人话：一次性写到点的时刻；重复的 `schedule` 是「表达式 时区」，翻成「工作日 09:00」一类；
+ * 内置的（「每天一次，Agent 空闲时」）本来就是人话，原样。
+ */
+export function automationWhen(automation: Pick<AutomationSummary, "kind" | "schedule" | "next">): string {
+  if (automation.kind === "once") {
+    const at = automation.next ?? automation.schedule;
+    return Number.isNaN(Date.parse(at)) ? automation.schedule : scheduleText({ kind: "at", at });
+  }
+  const parts = automation.schedule.trim().split(/\s+/);
+  const expr = parts.slice(0, 5).join(" ");
+  if (parts.length >= 5 && cronParse(expr)) return scheduleText({ kind: "cron", expr, tz: parts[5] ?? "" });
+  return automation.schedule;
 }

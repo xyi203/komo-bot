@@ -1,3 +1,5 @@
+import { useMemo } from "react";
+import { chatItems } from "./receipts";
 import type { Delta } from "@komo/api";
 import { Spinner } from "@/components/spinner";
 import { Icon } from "@/components/icon";
@@ -5,27 +7,34 @@ import { LiveMark } from "./inline-process";
 import { useNow } from "@/lib/hooks";
 import { formatElapsed } from "@/lib/format";
 import { sessionTitle } from "@/features/sessions/title";
-import type { SessionSummary } from "@komo/protocol";
+import type { RunReceipt, SessionSummary } from "@komo/protocol";
 import { Link } from "@tanstack/react-router";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
+import { isSilentReply } from "@/lib/silent-reply";
 import type { Turn, View } from "./model";
 import { AttachmentList, splitAttachments } from "./attachments";
 import { wakeHeaderOf } from "./events";
+import { botMailOf, sentMailOf } from "@/features/bots/mail";
+import { BotMailCard, SentMailLine } from "./bot-mail-card";
 import { ReplyView } from "./reply";
 import { TurnView } from "./turn";
 import { UserBubble, WakeNotice } from "./user-bubble";
+import { liveLayout } from "./queue";
 
 export interface PendingSend {
   id: string;
   text: string;
   state: "sending" | "sent" | "failed";
   error?: string;
+  /** 提交成功后 Gateway 回的 run：用来认出「这条在排队」。 */
+  run?: string;
 }
 
 /**
  * 对话正文：按轮排下来，末尾是还没确认收到的待发气泡和这段对话派出、还在跑的任务会话。在跑的那一轮自己画过程与
- * Komo 标志（`turn.tsx`）；有 Run 在跑却还没折出那一轮时，末尾先放一个标志。
+ * Komo 标志（`turn.tsx`）；有 Run 在跑却还没折出那一轮时，末尾先放一个标志。整段只有一个活的加载指示；排队的输入
+ * 不再各画一轮「排队中 + 标志」，本页发的在气泡下写一行灰字「排队中」，对不上气泡的合成一行「N 条在排队」（`queue.ts`）。
  * 回复下的悬停工具最后一条常显（没有 Run 在跑时）。
  */
 export function Thread({
@@ -33,6 +42,7 @@ export function Thread({
   delta,
   pending,
   kids,
+  receipts,
   isHome,
   busy,
   onRetry,
@@ -41,16 +51,19 @@ export function Thread({
   delta: Delta | null;
   pending: readonly PendingSend[];
   kids: readonly SessionSummary[];
+  receipts: readonly RunReceipt[];
   isHome: boolean;
   /** 这段对话此刻有 Run 在跑。停止在输入框（发送键在跑时变成停止）。 */
   busy: boolean;
   onRetry: (id: string) => void;
 }) {
   // 最后一条 Komo 的话（一轮的回复或投进来的话）：它下面的工具常显
-  const lastSpoken = view.items.findLast((item) => (item.kind === "turn" && item.answer) || item.kind === "reply");
+  const { items, byRun, workers } = useMemo(() => chatItems(view, receipts), [view, receipts]);
+  const otherKids = kids.filter((kid) => !kid.task || !workers.has(kid.task));
+  const lastSpoken = items.findLast((item) => (item.kind === "turn" && item.answer && !isSilentReply(item.answer.text)) || item.kind === "reply");
   const empty = !view.items.length && !pending.length && !view.runs.size;
-  const now = useNow(kids.length > 0);
-  const liveTurn = view.items.findLast((item): item is Turn => item.kind === "turn" && (item.status === "running" || item.status === "queued"));
+  const now = useNow(otherKids.length > 0);
+  const layout = useMemo(() => liveLayout(view.items.filter((item): item is Turn => item.kind === "turn"), pending, busy), [view, pending, busy]);
   return (
     <>
       {empty && (
@@ -59,9 +72,14 @@ export function Thread({
           <p className="mb-1.5 text-muted">{isHome ? m.thread_empty_hint_home() : m.thread_empty_hint()}</p>
         </div>
       )}
-      {view.items.map((item) => {
-        if (item.kind === "turn") return <TurnView key={item.id} turn={item} delta={delta} always={item === lastSpoken && !busy} />;
+      {items.map((item) => {
+        if (item.kind === "turn") {
+          if (layout.hiddenRuns.has(item.run)) return null;
+          return <TurnView key={item.id} turn={item} receipts={byRun.get(item.run)} kids={kids} delta={delta} always={item === lastSpoken && !busy} liveMark={item.run === layout.liveRun} />;
+        }
         if (item.kind === "user") {
+          const mail = botMailOf(item.text);
+          if (mail) return <BotMailCard key={item.id} mail={mail} className="mt-4" />;
           const wake = wakeHeaderOf(item.text);
           return wake ? (
             <WakeNotice key={item.id} header={wake} text={item.text} className="mt-4" />
@@ -69,18 +87,21 @@ export function Thread({
             <UserBubble key={item.id} text={item.text} at={item.at} standalone />
           );
         }
-        if (item.kind === "reply") return <ReplyView key={item.id} text={item.text} always={item === lastSpoken && !busy} intervention={item.intervention} />;
+        if (item.kind === "reply" && sentMailOf(item.text)) return <SentMailLine key={item.id} sent={sentMailOf(item.text)!} />;
+        if (item.kind === "reply") return <ReplyView key={item.id} text={item.text} always={item === lastSpoken && !busy} intervention={item.intervention} item={item} />;
         return (
           <p key={item.id} className="mb-3.5 text-label text-muted">
             {m.thread_compacted()}
           </p>
         );
       })}
+      {layout.tailMark && <LiveMark />}
       {pending.map((p) => {
         const { attachments, text } = splitAttachments(p.text);
+        const queued = layout.queuedPending.has(p.id);
         return (
           <div key={p.id} className="mt-6 mb-2 flex flex-col items-end gap-1">
-            <div className={cn("flex w-full flex-col items-end gap-1", p.state !== "failed" && "opacity-60")}>
+            <div className={cn("flex w-full flex-col items-end gap-1", p.state !== "failed" && !queued && "opacity-60")}>
               <AttachmentList attachments={attachments} />
               {text.trim() && (
                 <div className={cn("max-w-[80%] rounded-[16px] bg-raised px-3.5 py-2 text-read leading-6 break-words whitespace-pre-wrap max-[600px]:max-w-[88%]", p.state === "failed" && "outline outline-negative -outline-offset-1")}>
@@ -88,7 +109,7 @@ export function Thread({
                 </div>
               )}
             </div>
-            <span className="text-small text-muted">
+            <span role={queued ? "status" : undefined} className="text-small text-muted">
               {p.state === "failed" ? (
                 <>
                   {m.send_failed({ message: p.error ?? "" })} ·{" "}
@@ -96,6 +117,8 @@ export function Thread({
                     {m.retry()}
                   </button>
                 </>
+              ) : queued ? (
+                m.live_queued()
               ) : (
                 m.send_sending()
               )}
@@ -103,8 +126,12 @@ export function Thread({
           </div>
         );
       })}
-      {busy && !liveTurn && <LiveMark />}
-      {kids.map((kid) => (
+      {layout.unknownQueued > 0 && (
+        <p role="status" className="mt-2 mb-2 text-right text-small text-muted">
+          {layout.queuedPending.size > 0 ? m.thread_queued_more({ count: layout.unknownQueued }) : m.thread_queued_count({ count: layout.unknownQueued })}
+        </p>
+      )}
+      {otherKids.map((kid) => (
         <Link
           key={kid.session}
           to="/sessions/$sessionId"

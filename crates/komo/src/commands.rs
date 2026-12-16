@@ -228,7 +228,7 @@ pub async fn intervention_answer(client: &KomoClient, handle: &str, verdict: &st
             &InterventionAnswerRequest {
                 verdict,
                 request_key: Some(RequestKeys::named("cli-answer", handle)),
-                // 在 Run 里带上身份，Gateway 据此拒绝：答复只能由主人给出。
+                // 在 Run 里带上身份，Gateway 据此拒绝：答复只能由用户给出。
                 session: env_value("KOMO_SESSION").map(SessionId::from_raw),
                 run: env_value("KOMO_RUN").map(RunId::from_raw),
             },
@@ -451,6 +451,7 @@ pub async fn memory_write(
     agent: Option<String>,
 ) -> Outcome {
     let text = text_or_stdin(text, "主题文档的正文")?;
+    refuse_polluted(&text, "主题文档")?;
     memory_edit(client, MemoryEditOp::Write { topic, text }, false, agent).await
 }
 
@@ -461,7 +462,35 @@ pub async fn soul_edit(
     agent: Option<String>,
 ) -> Outcome {
     let text = text_or_stdin(text, "SOUL.md 的新全文")?;
+    refuse_polluted(&text, "SOUL.md")?;
     memory_edit(client, MemoryEditOp::Soul { text }, false, agent).await
+}
+
+/// 正文像不像被污染了：把 `komo memory read` / 只读投影原样读回来（开头是 komo 生成的说明行），
+/// 或把工具输出的头（`[bash · …]`、`exit=0 stdout=…`、`[codemode · …]`）一起抄进来。像就回原因。
+pub(crate) fn polluted(text: &str) -> Option<String> {
+    if text.trim_start().starts_with("<!-- komo 生成") {
+        return Some("开头是「<!-- komo 生成」说明行：这是读出来的投影 / 回显，不是正文；去掉说明行只留正文再写".into());
+    }
+    for (number, line) in text.lines().enumerate() {
+        for head in ["[bash · ", "[codemode · ", "exit=0 stdout="] {
+            if line.starts_with(head) {
+                return Some(format!(
+                    "第 {} 行以「{}」开头：这是工具输出的头，正文里混进了命令的回显；只留正文再写",
+                    number + 1,
+                    head.trim_end()
+                ));
+            }
+        }
+    }
+    None
+}
+
+fn refuse_polluted(text: &str, what: &str) -> Result<(), String> {
+    match polluted(text) {
+        Some(reason) => Err(format!("没有写入 {what}：{reason}")),
+        None => Ok(()),
+    }
 }
 
 /// `komo memory read [<主题>] [--archive]`。
@@ -490,7 +519,11 @@ pub async fn memory_read(
 /// `komo tidy-up set --on|--off`。
 pub async fn tidy_up_set(client: &KomoClient, agent: Option<String>, enabled: bool) -> Outcome {
     let reply = client
-        .tidy_up_set(&TidyUpSetRequest { agent, enabled })
+        .tidy_up_set(&TidyUpSetRequest {
+            agent,
+            enabled,
+            caller: crate::orchestrate::Identity::ambient_caller(),
+        })
         .await
         .map_err(failed)?;
     Ok(reply.text)
@@ -572,7 +605,7 @@ pub async fn doctor(home: &Path, reconcile: bool) -> Outcome {
         // 它看过了多少条，否则"没输出"和"没跑"分不开。
         let report = client.reconcile().await.map_err(failed)?;
         out.push_str(&format!(
-            "\n对账（{}）：看了 {} 条未完成 Run；{} 条继续，{} 条停在等人，{} 条没主人的 running 已回收；{} 个会话推进到 deleted，{} 个会话的内容已补齐回收",
+            "\n对账（{}）：看了 {} 条未完成 Run；{} 条继续，{} 条停在等人，{} 条无主的 running 已回收；{} 个会话推进到 deleted，{} 个会话的内容已补齐回收",
             render::stamp(report.finished_at),
             report.checked,
             report.resumed,
@@ -761,6 +794,26 @@ pub fn offer_context() -> OfferContext {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `komo soul edit` / `komo memory write`：读回来的投影、混进工具输出头的正文不写，说清原因。
+    #[test]
+    fn polluted_text_is_refused_with_a_reason() {
+        let echoed = "<!-- komo 生成：只读投影，改用 komo soul edit -->\n你是管家。";
+        assert!(polluted(echoed).unwrap().contains("komo 生成"));
+        for head in [
+            "[bash · 完成 · 3ms · stdout 198 B]",
+            "exit=0 stdout=198B stderr=0B",
+            "[codemode · 完成 · 1.0s]",
+        ] {
+            let text = format!("你是管家。\n{head}\n说话随和。");
+            let reason = polluted(&text).unwrap_or_else(|| panic!("{head}"));
+            assert!(reason.contains("第 2 行"), "{reason}");
+        }
+        assert!(polluted("你是管家。\n命令里会出现 [bash · 这样的字，但不在行首。").is_none());
+        assert!(polluted("你是管家。\n  exit=0 stdout= 缩进的不算").is_none());
+        let refused = refuse_polluted(echoed, "SOUL.md").unwrap_err();
+        assert!(refused.starts_with("没有写入 SOUL.md"), "{refused}");
+    }
 
     /// `komo memory apply`：每行一个 JSON 行操作，空行跳过；写错的那行说清楚是第几行、该怎么写。
     #[test]

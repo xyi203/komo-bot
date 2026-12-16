@@ -11,6 +11,7 @@
 //! | `matters` | 目标与领域经 HTTP 往返（拆出 `komo-items` 之后原样全绿） |
 //! | `startup` | Hindsight 不回话时 Gateway 照样就绪 |
 
+mod activity;
 mod harness;
 
 mod hindsight;

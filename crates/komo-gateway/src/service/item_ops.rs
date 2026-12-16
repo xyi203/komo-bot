@@ -12,7 +12,7 @@ use komo_kernel::protocol::http::{
 };
 use komo_kernel::types::agent::MemoryMode;
 use komo_kernel::types::ids::{CronJobId, ItemId, SessionId};
-use komo_kernel::types::item::{Item, ItemError, ItemVerb};
+use komo_kernel::types::item::{Item, ItemError, ItemTrigger, ItemVerb};
 
 use super::durable::hooks;
 use super::error::{OperationError, OperationResult};
@@ -34,15 +34,11 @@ pub(crate) async fn list(
         .await
         .map_err(failure)?;
     let schedules = schedule::schedules_of(state, &items).await?;
-    // 在等你的目标（P16）：读不出来不拖垮列表，只是这一回不标。
-    let waiting = match state.core()?.waiting_by_goal(&items).await {
-        Ok(waiting) => waiting.into_iter().collect(),
-        Err(error) => {
-            tracing::warn!(%error, "目标列表的「在等你」没算出来");
-            Default::default()
-        }
-    };
     let (status, asks) = items::statuses(state, &items).await?;
+    let waiting = status
+        .iter()
+        .filter_map(|(id, s)| s.intervention.as_ref().map(|w| (id.clone(), w.clone())))
+        .collect();
     Ok(ItemListResponse {
         items,
         schedules,
@@ -132,19 +128,9 @@ pub(crate) async fn act(
         return Ok(detail);
     }
     let core = state.core()?;
-    // `wait` 要等的唤醒先对着登记核对一遍：本会话待触发的 automation、活着的 monitor 或未交回的 worker。
-    let wake = match (verb, request.wake.as_deref()) {
-        (ItemVerb::Wait, Some(raw)) => {
-            let scope = match &caller {
-                Caller::Run { session, .. } => {
-                    Some(core.session(session.as_str()).await?.current_branch)
-                }
-                Caller::Operator => None,
-            };
-            Some(items::resolve_wake(state, scope, raw, &id).await?)
-        }
-        _ => None,
-    };
+    if let (ItemVerb::Link, Some(ItemTrigger::Monitor { monitor, .. })) = (verb, &request.trigger) {
+        items::check_monitor_link(core, monitor).await?;
+    }
     // 还有 worker 在为它跑：完成要确认（`item done --force`）。
     if verb == ItemVerb::Done && !request.force {
         let running = items::running_workers(core, &id).await?;
@@ -159,11 +145,15 @@ pub(crate) async fn act(
             ));
         }
     }
-    let item = state
-        .items
-        .apply_with_wake(&id, verb, &request, &caller, wake)
-        .await
-        .map_err(failure)?;
+    let item = if verb == ItemVerb::Wait {
+        super::item_wait::act_wait(state, core, &id, &request, &caller).await?
+    } else {
+        state
+            .items
+            .apply(&id, verb, &request, &caller)
+            .await
+            .map_err(failure)?
+    };
     if matches!(verb, ItemVerb::Done | ItemVerb::Drop) {
         journal_close(state, &caller, &item, verb).await;
     }
@@ -253,7 +243,8 @@ async fn act_on_schedule(
         || request.clear_due
         || request.standard.is_some()
         || request.description.is_some()
-        || request.trigger.is_some();
+        || request.trigger.is_some()
+        || request.checked.is_some();
     if other_fields {
         return Err(OperationError::invalid(format!(
             "{verb} 只认定时的字段，不改目标的内容：改内容用 edit"
@@ -368,9 +359,12 @@ pub(crate) fn failure(error: ItemFailure) -> OperationError {
     }
 }
 
-/// Gateway 本地时区的今天（§3「超期」）。时区走系统的（同 `komo cron` 的时刻显示）。
+/// 用户时区的今天（§3「超期」；`[owner] timezone`，没写是系统时区）。
 fn today(state: &GatewayState) -> Date {
-    local_date(state.clock.now(), &jiff::tz::TimeZone::system())
+    local_date(
+        state.clock.now(),
+        &crate::service::owner_time::owner_zone(&state.snapshot()),
+    )
 }
 
 fn local_date(now: Timestamp, zone: &jiff::tz::TimeZone) -> Date {

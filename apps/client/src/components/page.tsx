@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 
@@ -17,8 +17,11 @@ export function Page({
   bare?: boolean;
   children: ReactNode;
 }) {
+  useEffect(() => {
+    document.title = title + " · " + m.app_name();
+  }, [title]);
   return (
-    <section aria-label={title} className="px-8 pt-7 pb-10 max-[600px]:px-4 max-[600px]:pt-4 narrow:pb-[calc(2rem+env(safe-area-inset-bottom))]">
+    <section aria-label={title} className="ml-[var(--shell-left,0px)] px-8 pt-7 pb-10 max-[600px]:px-4 max-[600px]:pt-4 narrow:pb-[calc(2rem+var(--safe-bottom))]">
       <header hidden={bare} className="mb-5 grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3">
         <div className="min-w-0">
           <h1 className="text-page-title font-semibold tracking-tight">{title}</h1>
@@ -31,23 +34,9 @@ export function Page({
   );
 }
 
-/** 一页里的"列表 + 详情"：宽屏并排，列表只占左边；窄屏（≤1180）详情盖住列表（由页面决定渲染哪一个）。 */
-export function PageBody({ columns, children }: { columns: string; children: ReactNode }) {
-  return <div className={cn("grid items-start gap-6", columns)}>{children}</div>;
-}
-
-/** 右边的详情卡：宽屏贴顶；窄屏去掉卡片外观，自己撑满。 */
-export function DetailCard({ label, compact, children }: { label: string; compact?: boolean; children: ReactNode }) {
-  return (
-    <aside aria-label={label} className={cn("min-w-0", compact ? "max-w-160" : "sticky top-0 rounded-card bg-surface shadow-lift")}>
-      {children}
-    </aside>
-  );
-}
-
 /** 虚线框：空与没有选中时的说明。 */
 export function EmptyFrame({ children, className }: { children: ReactNode; className?: string }) {
-  return <p className={cn("my-3 rounded-control border border-dashed border-control px-3.5 py-2.5 text-label text-muted", className)}>{children}</p>;
+  return <p className={cn("my-3 rounded-[14px] bg-raised px-4 py-3 text-label text-muted", className)}>{children}</p>;
 }
 
 /** 加载：最终布局里放平的灰条，不做微光。 */
@@ -66,7 +55,7 @@ export function SkeletonRows({ count = 5, className }: { count?: number; classNa
 /** 出错留在出问题的那一块：一句原因与重试。 */
 export function BlockError({ message, onRetry }: { message: string; onRetry: () => void }) {
   return (
-    <div className="m-2 rounded-control border border-dashed border-control p-3 text-label text-muted">
+    <div className="m-2 rounded-[14px] bg-raised px-4 py-3 text-label text-muted">
       <p className="mb-1.5">{message}</p>
       <button type="button" onClick={onRetry} className="cursor-pointer font-medium text-text underline underline-offset-3">
         {m.retry()}

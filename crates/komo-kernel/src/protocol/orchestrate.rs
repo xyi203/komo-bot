@@ -44,6 +44,9 @@ pub struct WorkerStartRequest {
     /// `--worktree`：在 worker 自己的 git worktree 里干活（`docs/lean.md` §7.5）。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub worktree: bool,
+    /// `--keep`：交回后留几秒再自动归档，0 = 不自动归档；不给用 `[execution] worker_retention_days`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_secs: Option<u64>,
 }
 
 /// `POST /v1/tasks/{handle}/inputs`：给自己派出去的 worker 再说一句。
@@ -81,6 +84,12 @@ pub struct MonitorStartRequest {
     /// 只在进程退出时唤醒一次。
     #[serde(default)]
     pub on_exit: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<crate::types::monitor::MonitorDelivery>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_for: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<u32>,
     /// `--item`：把这个监听挂到哪个 Item 上（记进 Item 的触发器）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<String>,
@@ -224,7 +233,7 @@ pub struct AutomationListQuery {
     pub all: bool,
 }
 
-/// `komo automation migrate-areas`：每个领域一行——有定时的已经是 automation，没有的列给主人决定。
+/// `komo automation migrate-areas`：每个领域一行——有定时的已经是 automation，没有的列给用户决定。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]

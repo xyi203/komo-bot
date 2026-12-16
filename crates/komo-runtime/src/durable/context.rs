@@ -194,6 +194,17 @@ impl ContextCache {
         conversation: ConversationId,
         at: Option<EntryId>,
     ) -> Result<Arc<ContextView>, DurableError> {
+        self.range(line, conversation, at)
+            .await
+            .map(|(_, view)| view)
+    }
+
+    pub async fn range(
+        &self,
+        line: &Line,
+        conversation: ConversationId,
+        at: Option<EntryId>,
+    ) -> Result<(Arc<Vec<EntryRecord>>, Arc<ContextView>), DurableError> {
         self.view_inner(line, conversation, at)
             .await
             .map_err(|error| line.settle_error(error))
@@ -204,7 +215,7 @@ impl ContextCache {
         line: &Line,
         conversation: ConversationId,
         at: Option<EntryId>,
-    ) -> Result<Arc<ContextView>, DurableError> {
+    ) -> Result<(Arc<Vec<EntryRecord>>, Arc<ContextView>), DurableError> {
         let slot = self.slot(conversation);
         let mut cached = slot.cached.lock().await;
         let bounds = capture_bounds(line, conversation, at).await?;
@@ -216,7 +227,7 @@ impl ContextCache {
         )
         .await?;
         check_slot(&slot)?;
-        Ok(range.derived.view.clone())
+        Ok((range.entries.clone(), range.derived.view.clone()))
     }
 }
 

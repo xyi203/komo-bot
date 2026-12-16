@@ -16,7 +16,8 @@ use komo_kernel::protocol::http::{
     ItemListResponse, ItemOverview, ItemRun, ItemRunsQuery, ItemRunsResponse, ItemShowQuery,
 };
 use komo_kernel::types::ids::{CronJobId, ItemId, SessionId};
-use komo_kernel::types::item::{Item, ItemTrigger, ItemVerb};
+use komo_kernel::types::item::{Item, ItemEvent, ItemEventKind, ItemState, ItemTrigger, ItemVerb};
+use komo_kernel::types::memory::EvidenceRef;
 
 use super::Api;
 use super::error::{ApiFailure, ApiResult};
@@ -118,12 +119,116 @@ async fn overview_of(api: &Api, item: &Item) -> ApiResult<ItemOverview> {
     let skip = notes.len().saturating_sub(ITEM_NOTES_LIMIT);
     notes.drain(..skip);
 
+    let recorded = api.state.items.events(&item.id).await.map_err(failure)?;
+    let mut events = history_of(item, recorded);
+
+    // 归属：事项、评论作者、report 的 worker、历史里的会话各归哪个 bot（时间线上的头像与名字）。
+    let default = api.state.snapshot().agent.default_bot.clone();
+    let mut sessions: Vec<String> = Vec::new();
+    for note in &notes {
+        if let Some(session) = note.author.strip_prefix("agent:") {
+            sessions.push(session.to_owned());
+        }
+        if let Some(session) = &note.session {
+            sessions.push(session.as_str().to_owned());
+        }
+    }
+    sessions.extend(
+        events
+            .iter()
+            .filter_map(|e| e.session.as_ref().map(|s| s.as_str().to_owned())),
+    );
+    sessions.sort();
+    sessions.dedup();
+    let mut bots = std::collections::BTreeMap::new();
+    for session in sessions {
+        let bot = crate::service::bots::bot_of_session(core, Some(&session), &default).await;
+        bots.insert(session, bot);
+    }
+    for event in &mut events {
+        event.bot = event
+            .session
+            .as_ref()
+            .and_then(|s| bots.get(s.as_str()).cloned());
+    }
+    let owner_session = chat
+        .as_ref()
+        .map(|chat| chat.session.as_str().to_owned())
+        .or_else(|| first_session(item).map(|s| s.as_str().to_owned()));
+    let bot = match &item.assignee {
+        Some(bot) => bot.clone(),
+        None => {
+            crate::service::bots::bot_of_session(core, owner_session.as_deref(), &default).await
+        }
+    };
+
     Ok(ItemOverview {
         chat,
         monitors,
         activity,
         notes,
+        events,
+        bot: Some(bot),
+        bots,
     })
+}
+
+/// 证据里最早一条指向会话的：这件事是在哪段会话里建的。
+fn first_session(item: &Item) -> Option<&SessionId> {
+    item.evidence
+        .iter()
+        .find_map(|evidence| match &evidence.reference {
+            EvidenceRef::Event { session, .. } | EvidenceRef::Check { session, .. } => {
+                Some(session)
+            }
+            EvidenceRef::Memos { .. } => None,
+        })
+}
+
+/// 记下的历史，加上加历史表之前就有的存量缺的两头：没有「建出」就按 `created_at` 补一条，结了案却没有
+/// 换到这个状态的记录就按 `closed_at` 补一条（都标 `derived`）。按时刻排。
+pub(crate) fn history_of(item: &Item, mut events: Vec<ItemEvent>) -> Vec<ItemEvent> {
+    if !events.iter().any(|e| e.kind == ItemEventKind::Created) {
+        events.insert(
+            0,
+            ItemEvent {
+                kind: ItemEventKind::Created,
+                at: item.created_at,
+                from: None,
+                to: ItemState::Active,
+                session: first_session(item).cloned(),
+                bot: None,
+                derived: true,
+            },
+        );
+    }
+    if let Some(closed) = item.closed_at
+        && !events
+            .iter()
+            .any(|e| e.kind == ItemEventKind::State && e.to == item.state)
+    {
+        let session = item
+            .evidence
+            .iter()
+            .rev()
+            .find_map(|evidence| match &evidence.reference {
+                EvidenceRef::Check { session, .. } | EvidenceRef::Event { session, .. } => {
+                    Some(session.clone())
+                }
+                EvidenceRef::Memos { .. } => None,
+            });
+        events.push(ItemEvent {
+            kind: ItemEventKind::State,
+            at: closed,
+            from: None,
+            to: item.state,
+            session,
+            bot: None,
+            derived: true,
+        });
+    }
+    events.sort_by_key(|e| e.at);
+    events
 }
 
 fn chat_of(item: &Item, record: &komo_kernel::durable::SessionRecord) -> ItemChat {
@@ -275,4 +380,84 @@ pub async fn act(
     Ok(Json(
         item_ops::act(&api.state, &api.idempotency, id, verb, request).await?,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use komo_kernel::types::ids::RunId;
+    use komo_kernel::types::item::{ItemKind, NewItem};
+    use komo_kernel::types::memory::{Evidence, Provenance};
+
+    const T0: jiff::Timestamp = jiff::Timestamp::constant(1_793_260_800, 0);
+
+    fn goal() -> Item {
+        NewItem {
+            kind: ItemKind::Goal,
+            title: "把图标换掉".into(),
+            next: None,
+            due: None,
+            standard: None,
+            done_means: None,
+        }
+        .build(ItemId::from_raw("g-1"), T0)
+        .unwrap()
+    }
+
+    /// 加历史之前的存量：建出、结案都由事项本身补，标 derived；结案归最后一条核对的会话。
+    #[test]
+    fn old_items_get_derived_created_and_closed() {
+        let mut item = goal();
+        let closed = T0 + jiff::SignedDuration::from_hours(2);
+        item.state = ItemState::Done;
+        item.closed_at = Some(closed);
+        item.evidence.push(Evidence {
+            reference: EvidenceRef::Check {
+                session: SessionId::from_raw("sess-9"),
+                run: RunId::from_raw("run-9"),
+                note: "核对过".into(),
+            },
+            provenance: Provenance::UserStatement,
+            observed_at: closed,
+            extracted_from_run: None,
+        });
+        let history = history_of(&item, Vec::new());
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].kind, ItemEventKind::Created);
+        assert!(history.iter().all(|e| e.derived));
+        assert_eq!(history[1].to, ItemState::Done);
+        assert_eq!(history[1].at, closed);
+        assert_eq!(history[1].session, Some(SessionId::from_raw("sess-9")));
+    }
+
+    /// 记下了的不重复补。
+    #[test]
+    fn recorded_history_is_kept_as_is() {
+        let mut item = goal();
+        item.state = ItemState::Done;
+        item.closed_at = Some(T0 + jiff::SignedDuration::from_hours(1));
+        let recorded = vec![
+            ItemEvent {
+                kind: ItemEventKind::Created,
+                at: T0,
+                from: None,
+                to: ItemState::Active,
+                session: None,
+                bot: None,
+                derived: false,
+            },
+            ItemEvent {
+                kind: ItemEventKind::State,
+                at: item.closed_at.unwrap(),
+                from: Some(ItemState::Active),
+                to: ItemState::Done,
+                session: None,
+                bot: None,
+                derived: false,
+            },
+        ];
+        let history = history_of(&item, recorded);
+        assert_eq!(history.len(), 2);
+        assert!(history.iter().all(|e| !e.derived));
+    }
 }

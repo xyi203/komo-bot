@@ -13,18 +13,14 @@ use komo_kernel::protocol::http::{
 use komo_kernel::types::delegate::{DelegateContract, SchemaMode};
 use komo_kernel::types::ids::SessionId;
 use komo_kernel::types::model::Effort;
-use komo_kernel::types::monitor::clamp_minutes;
+use komo_kernel::types::monitor::MonitorDelivery;
 use komo_runtime::durable::harness::CliCaller;
-use komo_runtime::durable::harness::orchestration::{Reply, monitor, task};
+use komo_runtime::durable::harness::orchestration::{Reply, task};
 
 use crate::http::error::{ApiFailure, ApiResult};
 use crate::service::durable::DurableCore;
+use crate::service::item_wait;
 use crate::service::state::GatewayState;
-use komo_items::Caller as ItemCaller;
-use komo_kernel::protocol::http::ItemActionRequest;
-use komo_kernel::types::ids::ItemId;
-use komo_kernel::types::item::ItemTrigger;
-use komo_kernel::types::item::{Item, ItemKind, ItemVerb};
 
 /// 调用方 Run 的身份，加上它所在的会话是什么种类。
 pub(super) struct Resolved {
@@ -119,7 +115,7 @@ async fn model_note(
         .await
         .ok()?;
     let mut chosen = match (fork, model) {
-        (true, _) => parent.model.clone(),
+        (true, _) => parent.model(state, &config).ok()?,
         (false, Some(alias)) => catalog_model(&config, alias).ok()?,
         (false, None) => profile_model(state, &config, &parent.profile),
     };
@@ -135,29 +131,9 @@ async fn model_note(
     Some(format!("（模型 {name}，effort {effort}）"))
 }
 
-/// `--item` 要是一个未结案的 Item（`docs/lean.md` §7.6）。
-async fn open_item(state: &GatewayState, raw: &str) -> ApiResult<Item> {
-    let id = ItemId::from_raw(raw.trim());
-    let item = state
-        .items
-        .get(&id)
-        .await
-        .map_err(crate::service::item_ops::failure)?;
-    if item.kind != ItemKind::Goal || item.state.is_closed() {
-        return Err(ApiFailure::new(
-            ErrorCode::Conflict,
-            format!(
-                "--item {id} 现在是 {}，不再追踪：先 komo item reopen {id}，或者去掉 --item",
-                item.state
-            ),
-        ));
-    }
-    Ok(item)
-}
-
 /// `--worktree`：在 worker 的工作目录（得是 git 仓库）旁建一个独立工作区，分支 `komo/<名>`。
 /// 名字取请求键的摘要，重发同一条命令得到同一个目录（已经建好就沿用，不再 `git worktree add`）。
-/// worker 会话删除时不自动清理：目录与分支留给主人处理（`docs/lean.md` §7.5）。
+/// worker 会话删除时不自动清理：目录与分支留给用户处理（`docs/lean.md` §7.5）。
 async fn create_worktree(
     state: &GatewayState,
     core: &DurableCore,
@@ -273,7 +249,7 @@ pub(super) async fn worker_start(
         .as_deref()
         .filter(|item| !item.trim().is_empty())
     {
-        Some(raw) => Some(open_item(state, raw).await?.id.to_string()),
+        Some(raw) => Some(item_wait::open_item(state, raw).await?.id.to_string()),
         None => None,
     };
     let worktree = if request.worktree {
@@ -305,7 +281,7 @@ pub(super) async fn worker_start(
             &caller.who,
             task::Request {
                 prompt: request.prompt,
-                title: Some(title),
+                title: Some(title.clone()),
                 task_id: None,
                 model,
                 effort: request.effort,
@@ -315,6 +291,7 @@ pub(super) async fn worker_start(
                 workdir: worktree
                     .as_ref()
                     .map(|(path, _)| path.to_string_lossy().into_owned()),
+                keep_secs: request.keep_secs,
             },
             request.request_key.as_str().to_owned(),
         )
@@ -328,6 +305,19 @@ pub(super) async fn worker_start(
         reply
             .text
             .push_str(&format!("（独立工作区 {}，分支 {branch}）", path.display()));
+    }
+    // 这一轮回复下面出一行「派出 worker：…」，交回后原地变交回卡（`docs/redesign-product.md` §4.2）。
+    if let Some(handle) = &reply.handle {
+        crate::service::background_runs::remember(
+            state,
+            Some(&request.caller),
+            request.request_key.as_str(),
+            komo_kernel::protocol::background::RunReceiptKind::Worker,
+            handle,
+            &title,
+            "",
+        )
+        .await;
     }
     Ok(reply)
 }
@@ -359,7 +349,7 @@ pub(super) async fn worker_send(
         .as_deref()
         .filter(|item| !item.trim().is_empty())
     {
-        Some(raw) => Some(open_item(state, raw).await?.id.to_string()),
+        Some(raw) => Some(item_wait::open_item(state, raw).await?.id.to_string()),
         None => None,
     };
     let reply = core
@@ -378,6 +368,7 @@ pub(super) async fn worker_send(
                 fork: false,
                 item,
                 workdir: None,
+                keep_secs: None,
             },
             request.request_key.as_str().to_owned(),
         )
@@ -426,52 +417,18 @@ pub(super) async fn monitor_start(
         .as_deref()
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from("."));
-    let item = match request
-        .item
-        .as_deref()
-        .filter(|item| !item.trim().is_empty())
-    {
-        Some(raw) => Some(open_item(state, raw).await?),
-        None => None,
-    };
-    let reply = core
-        .harness
-        .monitor_start(
-            &core.engine,
-            &caller.who,
-            monitor::Request {
-                command: request.command,
-                title,
-                cwd,
-                timeout_minutes: clamp_minutes(request.timeout_minutes),
-                resume_after_restart: request.resume_after_restart,
-                on_exit: request.on_exit,
-            },
-            request.request_key.as_str().to_owned(),
-        )
-        .await
-        .map_err(crate::service::durable::SessionError::from)?;
-    let mut reply = command_reply(reply)?;
-    // `--item`：监听挂进 Item 的触发器，Item 页上看得到它在不在跑。
-    if let (Some(item), Some(handle)) = (item, reply.handle.clone()) {
-        let link = ItemActionRequest {
-            trigger: Some(ItemTrigger::Monitor {
-                session: request.caller.session.clone(),
-                monitor: handle,
-            }),
-            ..ItemActionRequest::default()
-        };
-        let who = ItemCaller::Operator;
-        if let Err(error) = state
-            .items
-            .apply(&item.id, ItemVerb::Link, &link, &who)
-            .await
-        {
-            reply.text.push_str(&format!(
-                "（没能挂到 {}：{error}；之后 komo item wait {} --wake monitor:#… 时会再挂）",
-                item.id, item.id
-            ));
-        }
+    if request.on_exit && request.delivery.is_some() {
+        return Err(ApiFailure::invalid("on_exit 与 delivery 不能同时指定"));
     }
-    Ok(reply)
+    let delivery = request
+        .delivery
+        .unwrap_or(if request.on_exit || request.wait_for.is_some() {
+            MonitorDelivery::Exit
+        } else {
+            MonitorDelivery::Events
+        });
+    Ok(
+        item_wait::start_monitor_with_item(state, core, &caller.who, request, title, cwd, delivery)
+            .await?,
+    )
 }

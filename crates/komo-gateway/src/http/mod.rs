@@ -7,6 +7,7 @@
 //! **除 `GET /healthz`、`/auth/*` 与静态文件外统一认证**（所有 `/v1/**`），由 [`crate::auth`] 的 layer
 //! 一次性挡住；所有路由之外还有一层 Host 校验（[`crate::web::host_guard`]）。
 
+pub mod activity;
 pub mod attachments;
 pub mod auth;
 pub mod bots;
@@ -69,16 +70,19 @@ impl Api {
         } else {
             None
         };
-        // 公开地址的主机自动放行：它是操作者在 `[auth.oidc]` 里写的，回调就落在它上面。
+        // 公开地址的主机自动放行：它们是操作者在 `[auth.oidc]` 里写的，回调就落在它们上面。
         let mut trusted = snapshot.start_only.trusted_hosts.clone();
-        if let Some(oidc) = &snapshot.start_only.oidc
-            && let Ok(url) = reqwest::Url::parse(&oidc.public_url)
-            && let Some(host) = url.host_str()
-        {
-            trusted.push(match url.port() {
-                Some(port) => format!("{host}:{port}"),
-                None => host.to_string(),
-            });
+        if let Some(oidc) = &snapshot.start_only.oidc {
+            for url in oidc.public_urls() {
+                if let Ok(url) = reqwest::Url::parse(url)
+                    && let Some(host) = url.host_str()
+                {
+                    trusted.push(match url.port() {
+                        Some(port) => format!("{host}:{port}"),
+                        None => host.to_string(),
+                    });
+                }
+            }
         }
         let web = Arc::new(WebAuth::new(listen, &trusted, web_dir));
         let auth = Arc::new(AuthService::new(
@@ -144,6 +148,12 @@ fn shared_routes() -> Router<Api> {
             get(bots::detail).put(bots::update).delete(bots::delete),
         )
         .route("/v1/bots/{id}/activity", get(bots::activity))
+        .route("/v1/activity", get(activity::overview))
+        .route("/v1/workers/{id}", get(activity::worker))
+        .route(
+            "/v1/bots/{id}/archived-workers",
+            get(bots::archived_workers),
+        )
         .route("/v1/bots/{id}/documents", get(documents::bot_list))
         .route(
             "/v1/bots/{id}/documents/{*path}",
@@ -152,6 +162,8 @@ fn shared_routes() -> Router<Api> {
                 .post(documents::bot_restore),
         )
         .route("/v1/bots/{id}/memory", post(documents::bot_memory))
+        .route("/v1/bots/{id}/greeting", get(bots::greeting))
+        .route("/v1/bot-templates", get(bots::templates))
         .route("/v1/shared/documents", get(documents::shared_list))
         .route(
             "/v1/shared/documents/{*path}",

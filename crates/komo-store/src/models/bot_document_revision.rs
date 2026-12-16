@@ -12,7 +12,7 @@ pub struct BotDocumentRevisionRow {
     pub content: String,
     /// `DocAuthor`：owner / model / tidy_up / system。
     pub author: String,
-    /// 改它的会话与 Run；主人在网页改时为空串。
+    /// 改它的会话与 Run；用户在网页改时为空串。
     pub session_id: String,
     pub run_id: String,
     pub reason: String,

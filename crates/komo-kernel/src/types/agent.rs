@@ -81,9 +81,11 @@ pub enum LookAroundFrequency {
     FourHours,
     #[serde(rename = "2h")]
     TwoHours,
-    #[default]
     TwiceDaily,
     Mornings,
+    /// 用户时区的工作日 9:00、13:00、18:00（2026-12 起的默认；`weekdays_only` 对它不起作用）。
+    #[default]
+    WorkHours,
 }
 
 impl LookAroundFrequency {
@@ -93,6 +95,7 @@ impl LookAroundFrequency {
             LookAroundFrequency::TwoHours => "2h",
             LookAroundFrequency::TwiceDaily => "twice-daily",
             LookAroundFrequency::Mornings => "mornings",
+            LookAroundFrequency::WorkHours => "work-hours",
         }
     }
 
@@ -102,12 +105,14 @@ impl LookAroundFrequency {
             "2h" | "every-2h" => Some(LookAroundFrequency::TwoHours),
             "twice-daily" => Some(LookAroundFrequency::TwiceDaily),
             "mornings" => Some(LookAroundFrequency::Mornings),
+            "work-hours" => Some(LookAroundFrequency::WorkHours),
             _ => None,
         }
     }
 
-    pub fn is_twice_daily(&self) -> bool {
-        matches!(self, LookAroundFrequency::TwiceDaily)
+    /// 是默认值（不写进 bot.toml）。
+    pub fn is_default(&self) -> bool {
+        *self == LookAroundFrequency::default()
     }
 
     pub fn cron_expr(self, weekdays_only: bool) -> &'static str {
@@ -120,6 +125,7 @@ impl LookAroundFrequency {
             (LookAroundFrequency::TwiceDaily, true) => "0 9,18 * * 1-5",
             (LookAroundFrequency::Mornings, false) => "0 9 * * *",
             (LookAroundFrequency::Mornings, true) => "0 9 * * 1-5",
+            (LookAroundFrequency::WorkHours, _) => "0 9,13,18 * * 1-5",
         }
     }
 }
@@ -128,7 +134,7 @@ impl LookAroundFrequency {
 pub struct LookAroundConfig {
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub enabled: bool,
-    #[serde(default, skip_serializing_if = "LookAroundFrequency::is_twice_daily")]
+    #[serde(default, skip_serializing_if = "LookAroundFrequency::is_default")]
     pub every: LookAroundFrequency,
     #[serde(default, skip_serializing_if = "is_false")]
     pub weekdays_only: bool,
@@ -140,7 +146,7 @@ impl Default for LookAroundConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            every: LookAroundFrequency::TwiceDaily,
+            every: LookAroundFrequency::WorkHours,
             weekdays_only: false,
             focus: None,
         }
@@ -154,6 +160,51 @@ impl LookAroundConfig {
 
     pub fn cron_expr(&self) -> &'static str {
         self.every.cron_expr(self.weekdays_only)
+    }
+}
+
+/// 每个 bot 每天最多发几条消息给别的 bot 的默认值（`docs/redesign-bots.md` §3.3）。
+pub const DEFAULT_BOT_MESSAGES_PER_DAY: u32 = 30;
+
+fn default_per_day() -> u32 {
+    DEFAULT_BOT_MESSAGES_PER_DAY
+}
+
+fn is_default_per_day(value: &u32) -> bool {
+    *value == DEFAULT_BOT_MESSAGES_PER_DAY
+}
+
+/// 和别的 bot 来往（`docs/redesign-bots.md` §3）：别的 bot 怎么看它、收不收别的 bot 的消息、每天最多发几条。
+/// `bot.toml` 里是顶层的 `card`、`accept_bot_messages`、`bot_messages_per_day`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerConfig {
+    /// 「别的 bot 怎么看它」一行（`komo bot list` 列出，别的 bot 据此挑人）；没填时取 `SOUL.md` 第一句。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<String>,
+    /// 接受其他 bot 的消息；关了别的 bot 发来直接报错。默认开。
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub accept: bool,
+    /// 每天最多发给别的 bot 几条（`reply` 不算）。
+    #[serde(
+        default = "default_per_day",
+        skip_serializing_if = "is_default_per_day"
+    )]
+    pub per_day: u32,
+}
+
+impl Default for PeerConfig {
+    fn default() -> Self {
+        Self {
+            card: None,
+            accept: true,
+            per_day: DEFAULT_BOT_MESSAGES_PER_DAY,
+        }
+    }
+}
+
+impl PeerConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
     }
 }
 
@@ -207,6 +258,9 @@ pub struct AgentProfile {
     /// 每天一次整理 `MEMORY.md`（Tidy-up，`docs/lean.md` §7.9）。默认开；连续失败 10 次自动关。
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub tidy_up: bool,
+    /// 和别的 bot 来往的设置（`docs/redesign-bots.md` §3）。
+    #[serde(default, skip_serializing_if = "PeerConfig::is_default")]
+    pub peers: PeerConfig,
 }
 
 impl AgentProfile {
@@ -229,6 +283,7 @@ impl AgentProfile {
             sandbox: SandboxMode::Full,
             look_around: LookAroundConfig::default(),
             tidy_up: true,
+            peers: PeerConfig::default(),
         }
     }
 
@@ -633,14 +688,14 @@ mod tests {
     }
 
     #[test]
-    fn look_around_defaults_to_enabled_twice_daily_and_roundtrips() {
+    fn look_around_defaults_to_enabled_work_hours_and_roundtrips() {
         let profile: AgentProfile =
             serde_json::from_str(r#"{"id":"assistant","name":"assistant"}"#).unwrap();
         assert!(profile.look_around.enabled);
-        assert_eq!(profile.look_around.every, LookAroundFrequency::TwiceDaily);
+        assert_eq!(profile.look_around.every, LookAroundFrequency::WorkHours);
         assert!(!profile.look_around.weekdays_only);
         assert!(profile.look_around.focus.is_none());
-        assert_eq!(profile.look_around.cron_expr(), "0 9,18 * * *");
+        assert_eq!(profile.look_around.cron_expr(), "0 9,13,18 * * 1-5");
         assert_eq!(
             profile.revision(),
             AgentProfile::new("assistant").revision()

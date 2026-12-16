@@ -11,6 +11,16 @@
 pub mod driver_stream;
 pub mod harness;
 
+pub(crate) fn scripted_stream(stream: &dyn komo_llm::ModelStream) -> bool {
+    use std::any::TypeId;
+    [
+        TypeId::of::<harness::FakeLlm>(),
+        TypeId::of::<driver_stream::DriverStream>(),
+        TypeId::of::<driver_stream::RecordingStream>(),
+    ]
+    .contains(&stream.type_id())
+}
+
 use std::path::Path;
 #[cfg(test)]
 use std::sync::Arc;
@@ -71,6 +81,7 @@ pub fn sample_snapshot() -> ConfigSnapshot {
     ConfigSnapshot {
         execution: Default::default(),
         compaction: Default::default(),
+        owner: Default::default(),
         start_only: StartOnly {
             data_dir: "/tmp/komo".into(),
             listen: "127.0.0.1:7777".into(),

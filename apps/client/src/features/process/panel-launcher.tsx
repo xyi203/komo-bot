@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { Icon, type IconName } from "@/components/icon";
+import { IconButton } from "@/components/ui/icon-button";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { PanelShell, panelNavClass } from "./panel-shell";
@@ -48,9 +49,7 @@ export function PanelLauncher({ entries, onClose }: { entries: readonly PanelEnt
   return (
     <PanelShell label={m.panel_launcher_title()}>
       <header className="flex h-14 shrink-0 items-center justify-end pr-3 max-[900px]:pr-1.5">
-        <button type="button" aria-label={m.panel_close()} title={m.panel_close()} onClick={onClose} className={panelNavClass}>
-          <Icon name="x" />
-        </button>
+        <IconButton name="x" label={m.panel_close()} onClick={onClose} className={panelNavClass} />
       </header>
       <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-6 pb-24">
         <h2 className="mb-3 text-body font-medium">{m.panel_launcher_title()}</h2>

@@ -115,6 +115,9 @@ fn convert_string(text: &str, types: &[&str]) -> Option<Value> {
 }
 
 #[cfg(test)]
+mod props;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;

@@ -120,7 +120,10 @@ impl LaterFold {
     }
 }
 
-/// `after` 如果落在一段重复墙上时间的**前一半**里，返回那一段；否则 `None`。
+/// `after` 如果落在一段重复墙上时间里（前一半或后一半），返回那一段；否则 `None`。
+///
+/// 后一半也要：croner 对重复墙上时刻只认较早的孪生瞬时，起点已在后一半时，这一段里还没到的
+/// 墙上时刻它会当成"已过去"跳到下一天（docs/invariants.md K-1 的反例）。
 ///
 /// 用 `offset_at` 在 24 小时窗口里二分找时钟往回拨的瞬时——没有哪个时区一次拨超过几个
 /// 钟头，一天是很宽的余量，而这十几次 resolver 调用只在切换那天付。
@@ -134,7 +137,27 @@ pub(super) fn later_fold(
     let ZoneResolution::Ambiguous(earlier_offset, later_offset) = zones.resolve(zone, wall)? else {
         return Ok(None);
     };
-    // 已经在后一半上了，另一半在身后。
+    if offset == later_offset {
+        // 已经在后一半上：往回二分找拨回的那个瞬时（后一半的起点）。
+        let mut inside = after;
+        let mut outside = after - SignedDuration::from_hours(24);
+        if zones.offset_at(zone, outside)? != earlier_offset {
+            return Ok(None);
+        }
+        while (inside - outside).as_secs() > 1 {
+            let middle = outside + SignedDuration::from_secs((inside - outside).as_secs() / 2);
+            if zones.offset_at(zone, middle)? == earlier_offset {
+                outside = middle;
+            } else {
+                inside = middle;
+            }
+        }
+        return Ok(Some(LaterFold {
+            transition: inside,
+            earlier_offset,
+            later_offset,
+        }));
+    }
     if offset != earlier_offset || after >= assume_offset(wall, later_offset)? {
         return Ok(None);
     }

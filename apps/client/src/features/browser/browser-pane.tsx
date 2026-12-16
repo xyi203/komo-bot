@@ -129,12 +129,12 @@ export function BrowserPane({ api, sessionId, onClose }: { api: DesktopBrowser; 
   return (
     <section aria-label={m.browser_title()} className="flex min-h-0 min-w-0 flex-col border-l border-border">
       <div className="flex h-11 shrink-0 items-center gap-0.5 border-b border-border px-2">
-        <IconButton name="arrow-left" label={m.browser_back()} disabled={!state?.canGoBack} onClick={() => void api.act("back")} className={DISABLED} />
-        <IconButton name="arrow-right" label={m.browser_forward()} disabled={!state?.canGoForward} onClick={() => void api.act("forward")} className={DISABLED} />
+        <IconButton name="arrow-left" label={m.browser_back()} disabled={!state?.canGoBack} onClick={() => void api.act("back")} />
+        <IconButton name="arrow-right" label={m.browser_forward()} disabled={!state?.canGoForward} onClick={() => void api.act("forward")} />
         {state?.loading ? (
           <IconButton name="x" label={m.browser_stop()} onClick={() => void api.act("stop")} />
         ) : (
-          <IconButton name="reload" label={m.browser_reload()} disabled={!state?.url} onClick={() => void api.act("reload")} className={DISABLED} />
+          <IconButton name="reload" label={m.browser_reload()} disabled={!state?.url} onClick={() => void api.act("reload")} />
         )}
         <form onSubmit={submit} className="mx-1 min-w-0 flex-1">
           <input
@@ -160,7 +160,7 @@ export function BrowserPane({ api, sessionId, onClose }: { api: DesktopBrowser; 
             className="h-8 w-full min-w-0 rounded-control bg-ground px-3 text-label text-text outline-none placeholder:text-faint focus-visible:shadow-[0_0_0_2px_var(--color-focus)]"
           />
         </form>
-        <IconButton name="camera" label={m.browser_capture()} disabled={!showing} onClick={() => void capture()} className={DISABLED} />
+        <IconButton name="camera" label={m.browser_capture()} disabled={!showing} onClick={() => void capture()} />
         <IconButton name="x" label={m.browser_close()} onClick={onClose} />
       </div>
       {error && <p className="m-0 shrink-0 border-b border-rule px-4 py-2 text-label text-negative [overflow-wrap:anywhere]">{m.browser_load_failed({ message: error })}</p>}
@@ -170,8 +170,6 @@ export function BrowserPane({ api, sessionId, onClose }: { api: DesktopBrowser; 
     </section>
   );
 }
-
-const DISABLED = "disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-muted";
 
 function Empty({ onOpen, detect }: { onOpen: (url: string) => void; detect: DesktopBrowser["detectDevServers"] }) {
   const [servers, setServers] = useState<DevServer[] | "loading" | null>(null);

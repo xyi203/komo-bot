@@ -16,7 +16,7 @@
 //! 补读之后再跟一帧还在跑的那些的 `nested_calls` 快照（[`nested_view::snapshot`]），重连时的画面与
 //! 一直连着的一样。
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::convert::Infallible;
 use std::sync::Arc;
 
@@ -32,7 +32,7 @@ use komo_kernel::durable::Storage;
 use komo_kernel::events::{Event, EventPayload};
 use komo_kernel::protocol::http::{ErrorCode, EventPage, EventQuery};
 use komo_kernel::protocol::sse::{SseEvent, SseFrame};
-use komo_kernel::types::ids::{Seq, SessionId};
+use komo_kernel::types::ids::{RunId, Seq, SessionId};
 use komo_kernel::types::refs::ToolResultBody;
 use serde_json::Value;
 
@@ -41,12 +41,15 @@ use crate::http::error::{ApiFailure, ApiResult};
 use crate::service::durable::feed::{self, nested_view};
 use crate::service::durable::{DurableCore, SessionError};
 use crate::sse::{HEARTBEAT, already_sent, cursor_from, encode_frame, heartbeat};
+use crate::web::accepts_gzip;
 
 /// 一页最多多少条（`limit` 不给时）。
 const PAGE: usize = 500;
 
 pub fn routes() -> Router<Api> {
-    Router::new().route("/v1/sessions/{id}/events", get(stream))
+    Router::new()
+        .route("/v1/sessions/{id}/events", get(stream))
+        .route("/v1/events/stream", get(global_stream))
 }
 
 fn failure(error: SessionError) -> ApiFailure {
@@ -85,7 +88,8 @@ fn frame_of(event: Event) -> SseFrame {
 /// `?lean=true` 的一条事件：`tool.result` 去掉 `body`（完整的模型视图，一条最多 30 KiB；1 KiB 的
 /// `preview` 留着），只留 `body.result.calls`（codemode 子调用的展示视图，刷新后画子调用要它），
 /// `message.assistant` 的 `provider_blocks` 只留推理块（其余与 `text` /
-/// `tool_calls` 重复）。
+/// `tool_calls` 重复），推理块里也只留画得出来的 `type`、`summary`、`thinking`：`encrypted_content`、
+/// `signature` 是只回传给模型的密文，压不动，在长对话里占到整段历史的约六分之一。
 fn lean(event: &mut Event) {
     match &mut event.payload {
         EventPayload::ToolResult(result) => {
@@ -110,10 +114,99 @@ fn lean(event: &mut Event) {
                         Some("reasoning" | "thinking")
                     )
                 });
+                for block in blocks.iter_mut() {
+                    if let Value::Object(fields) = block {
+                        fields.retain(|key, _| {
+                            matches!(key.as_str(), "type" | "summary" | "thinking")
+                        });
+                    }
+                }
             }
         }
         _ => {}
     }
+}
+
+/// `?last=` 的一页。
+struct Tail {
+    events: Vec<Event>,
+    /// 窗口之前还有事件。
+    older: bool,
+    /// 窗口之前那些 `message.assistant` 的 `cost_usd` 之和；一条都没有就是 `None`。
+    older_cost_usd: Option<f64>,
+}
+
+/// 按 seq 排好的整段事件里，`before` 之前（不给就是到最后）最新的 `last` 条；再往前补到窗口里每条 Run 的
+/// 第一条事件（补进来的又可能碰到更早开始的 Run，补到不再变），一轮不切开，fold 出来的每一轮都是完整的。
+fn tail(mut events: Vec<Event>, before: Option<Seq>, last: usize) -> Tail {
+    let end = before.map_or(events.len(), |before| {
+        events.partition_point(|event| event.seq < before)
+    });
+    events.truncate(end);
+    let mut start = end.saturating_sub(last.max(1));
+    loop {
+        let runs: HashSet<&RunId> = events[start..]
+            .iter()
+            .filter_map(|event| event.run.as_ref())
+            .collect();
+        let first = events[..start]
+            .iter()
+            .position(|event| event.run.as_ref().is_some_and(|run| runs.contains(run)));
+        match first {
+            Some(first) => start = first,
+            None => break,
+        }
+    }
+    let costs: Vec<f64> = events[..start]
+        .iter()
+        .filter_map(|event| match &event.payload {
+            EventPayload::MessageAssistant(message) => message.cost_usd,
+            _ => None,
+        })
+        .collect();
+    Tail {
+        older: start > 0,
+        older_cost_usd: (!costs.is_empty()).then(|| costs.iter().sum()),
+        events: events.split_off(start),
+    }
+}
+
+/// 一页 JSON 不小于这个才压：整段历史动辄几 MB（经 Tunnel / tailnet 都不压缩），小页省下的抵不过 CPU。
+const GZIP_MIN: usize = 16 * 1024;
+
+/// 一页 JSON；客户端接受 gzip 且够大就压了再给。压失败照原样给。
+async fn page_response(page: EventPage, gzip: bool) -> Response {
+    let Ok(body) = serde_json::to_vec(&page) else {
+        return Json(page).into_response();
+    };
+    let compressed = if gzip && body.len() >= GZIP_MIN {
+        let raw = body.clone();
+        tokio::task::spawn_blocking(move || {
+            use std::io::Write;
+            let mut encoder = flate2::write::GzEncoder::new(
+                Vec::with_capacity(raw.len() / 3),
+                flate2::Compression::fast(),
+            );
+            encoder.write_all(&raw).ok()?;
+            encoder.finish().ok()
+        })
+        .await
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
+    let mut builder = Response::builder()
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::VARY, "Accept-Encoding");
+    let body = match compressed {
+        Some(compressed) => {
+            builder = builder.header(header::CONTENT_ENCODING, "gzip");
+            compressed
+        }
+        None => body,
+    };
+    builder.body(Body::from(body)).expect("JSON 响应")
 }
 
 async fn stream(
@@ -136,6 +229,30 @@ async fn stream(
         query.from,
     );
 
+    if !wants_stream && let Some(last) = query.last {
+        let all = feed::backfill_recent(core, Some(&sessions_dir), &id, Seq(0))
+            .await
+            .map_err(failure)?;
+        let Tail {
+            mut events,
+            older,
+            older_cost_usd,
+        } = tail(all, query.before, last as usize);
+        if query.lean == Some(true) {
+            events.iter_mut().for_each(lean);
+        }
+        let next = events.last().map_or(Seq(0), |event| event.seq);
+        let page = EventPage {
+            session: SessionId::from_raw(id),
+            events,
+            next,
+            more: false,
+            older: Some(older),
+            older_cost_usd,
+        };
+        return Ok(page_response(page, accepts_gzip(&headers)).await);
+    }
+
     if !wants_stream {
         let limit = query
             .limit
@@ -150,13 +267,15 @@ async fn stream(
             events.iter_mut().for_each(lean);
         }
         let next = events.last().map_or(from, |event| event.seq);
-        return Ok(Json(EventPage {
+        let page = EventPage {
             session: SessionId::from_raw(id),
             events,
             next,
             more,
-        })
-        .into_response());
+            older: None,
+            older_cost_usd: None,
+        };
+        return Ok(page_response(page, accepts_gzip(&headers)).await);
     }
 
     // **先订阅再补读**：中间新推进来的帧才不会掉在两者之间。
@@ -185,6 +304,69 @@ async fn stream(
         .header("x-accel-buffering", "no")
         .body(body)
         .expect("SSE 响应"))
+}
+
+/// `?from=`：全局流的游标（`Last-Event-ID` 头优先）。
+#[derive(serde::Deserialize, Default)]
+struct GlobalQuery {
+    #[serde(default)]
+    from: u64,
+}
+
+/// `GET /v1/events/stream`：全局事件流（[`crate::sse::global`]）。`text/event-stream` 才是流；别的 `Accept`
+/// 回一份 `{"head": 最新号}`，网页拿它探 Gateway 有没有这条流（老 Gateway 是 404）。
+async fn global_stream(
+    State(api): State<Api>,
+    Query(query): Query<GlobalQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let hub = Arc::clone(&api.state.hub);
+    let wants_stream = headers
+        .get(header::ACCEPT)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|accept| accept.contains("text/event-stream"));
+    if !wants_stream {
+        return Json(serde_json::json!({ "head": hub.global.head() })).into_response();
+    }
+    let from = headers
+        .get("last-event-id")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .unwrap_or(query.from);
+    let (backlog, live) = hub.global.subscribe(from);
+    let queue: VecDeque<_> = backlog.into();
+    let body = stream::unfold(
+        (queue, live, hub),
+        |(mut queue, mut live, hub)| async move {
+            loop {
+                if let Some(frame) = queue.pop_front() {
+                    return Some((
+                        Ok::<_, Infallible>(crate::sse::global::encode(&frame)),
+                        (queue, live, hub),
+                    ));
+                }
+                let tick = tokio::time::sleep(HEARTBEAT);
+                tokio::pin!(tick);
+                tokio::select! {
+                    frame = live.recv() => match frame {
+                        Ok(frame) => queue.push_back(frame),
+                        // 落后了：中间丢了几帧，让客户端全部重取
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            queue.push_back(crate::sse::global::resync(hub.global.head()));
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                    },
+                    () = &mut tick => return Some((Ok(heartbeat()), (queue, live, hub))),
+                }
+            }
+        },
+    );
+    Response::builder()
+        .header(header::CONTENT_TYPE, "text/event-stream")
+        .header(header::CACHE_CONTROL, "no-cache")
+        .header("x-accel-buffering", "no")
+        .body(Body::from_stream(body))
+        .expect("SSE 响应")
 }
 
 struct State_ {
@@ -304,7 +486,7 @@ mod tests {
     fn lean_keeps_only_the_reasoning_blocks_of_an_assistant_message() {
         let mut event = event(
             "message.assistant",
-            r#"{"round":3,"text":"答","provider_blocks":[{"type":"reasoning","summary":[{"text":"想"}]},{"type":"message","content":[{"text":"答"}]},{"type":"thinking","thinking":"想"},{"type":"function_call","arguments":"{}"}]}"#,
+            r#"{"round":3,"text":"答","provider_blocks":[{"type":"reasoning","id":"rs_1","summary":[{"text":"想"}],"encrypted_content":"gAAAA"},{"type":"message","content":[{"text":"答"}]},{"type":"thinking","thinking":"想","signature":"EqQB"},{"type":"function_call","arguments":"{}"}]}"#,
         );
         lean(&mut event);
         let EventPayload::MessageAssistant(message) = &event.payload else {
@@ -321,5 +503,146 @@ mod tests {
             .collect();
         assert_eq!(kinds, ["reasoning", "thinking"]);
         assert_eq!(message.text.as_deref(), Some("答"));
+        let blocks = message.provider_blocks.as_ref().unwrap();
+        assert_eq!(
+            blocks[0],
+            serde_json::json!({"type": "reasoning", "summary": [{"text": "想"}]})
+        );
+        assert_eq!(
+            blocks[1],
+            serde_json::json!({"type": "thinking", "thinking": "想"})
+        );
+    }
+
+    /// `(seq, run)` 一串用户消息；`run` 为空就是不挂 Run 的。
+    fn history(rows: &[(u64, &str)]) -> Vec<Event> {
+        rows.iter()
+            .map(|(seq, run)| {
+                let run = if run.is_empty() {
+                    String::new()
+                } else {
+                    format!(r#""run_id":"{run}","#)
+                };
+                Event::from_line(&format!(
+                    r#"{{"v":1,"seq":{seq},"event_id":"evt-{seq}","session_id":"sess-1",{run}"at":"2026-09-15T08:00:02Z","type":"message.user","data":{{"text":"话"}}}}"#
+                ))
+                .unwrap()
+            })
+            .collect()
+    }
+
+    fn seqs(tail: &Tail) -> Vec<u64> {
+        tail.events.iter().map(|event| event.seq.0).collect()
+    }
+
+    #[test]
+    fn the_tail_starts_at_the_first_event_of_every_run_it_touches() {
+        let events = history(&[
+            (1, "r1"),
+            (2, "r1"),
+            (3, "r1"),
+            (4, "r2"),
+            (5, "r2"),
+            (6, "r2"),
+        ]);
+        let window = tail(events, None, 2);
+        assert_eq!(seqs(&window), [4, 5, 6]);
+        assert!(window.older);
+        assert_eq!(window.older_cost_usd, None);
+    }
+
+    #[test]
+    fn an_interleaved_run_pulls_the_tail_back_to_its_own_start() {
+        // r2 排队时 r1 还在跑，r1 的收尾落在 r2 中间：补到 r2 的开头又碰到 r1，再补到 r1 的开头
+        let events = history(&[(1, "r1"), (2, "r1"), (3, "r2"), (4, "r1"), (5, "r2")]);
+        let window = tail(events, None, 1);
+        assert_eq!(seqs(&window), [1, 2, 3, 4, 5]);
+        assert!(!window.older);
+    }
+
+    #[test]
+    fn before_takes_the_newest_events_older_than_the_cursor() {
+        let events = history(&[(1, "r1"), (2, "r1"), (3, ""), (4, "r2"), (5, "r2")]);
+        let window = tail(events, Some(Seq(4)), 1);
+        assert_eq!(seqs(&window), [3]);
+        assert!(window.older);
+        let events = history(&[(1, "r1"), (2, "r1"), (3, ""), (4, "r2")]);
+        let window = tail(events, Some(Seq(3)), 5);
+        assert_eq!(seqs(&window), [1, 2]);
+        assert!(!window.older);
+    }
+
+    #[test]
+    fn the_cost_of_the_events_before_the_tail_is_summed() {
+        let mut events = history(&[(3, "r2"), (4, "r2")]);
+        let costs = [(1, 0.25), (2, 0.5)].map(|(seq, cost)| {
+            Event::from_line(&format!(
+                r#"{{"v":1,"seq":{seq},"event_id":"evt-{seq}","session_id":"sess-1","run_id":"r1","at":"2026-09-15T08:00:02Z","type":"message.assistant","data":{{"round":1,"text":"答","cost_usd":{cost}}}}}"#
+            ))
+            .unwrap()
+        });
+        events.splice(0..0, costs);
+        let window = tail(events, None, 2);
+        assert_eq!(seqs(&window), [3, 4]);
+        assert_eq!(window.older_cost_usd, Some(0.75));
+    }
+
+    fn page_of(count: usize) -> EventPage {
+        let events: Vec<Event> = (0..count)
+            .map(|_| {
+                event(
+                    "message.user",
+                    r#"{"text":"一段不算短的话，重复很多次之后压缩效果明显"}"#,
+                )
+            })
+            .collect();
+        EventPage {
+            session: SessionId::from_raw("sess-1"),
+            next: Seq(1),
+            more: false,
+            older: None,
+            older_cost_usd: None,
+            events,
+        }
+    }
+
+    async fn body_of(response: Response) -> Vec<u8> {
+        axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec()
+    }
+
+    #[tokio::test]
+    async fn a_big_page_is_gzipped_when_the_client_accepts_it() {
+        let page = page_of(500);
+        let plain = serde_json::to_vec(&page).unwrap();
+        let response = page_response(page, true).await;
+        assert_eq!(response.headers()[header::CONTENT_ENCODING], "gzip");
+        let compressed = body_of(response).await;
+        assert!(
+            compressed.len() < plain.len() / 4,
+            "{} vs {}",
+            compressed.len(),
+            plain.len()
+        );
+        let mut decoded = Vec::new();
+        std::io::Read::read_to_end(
+            &mut flate2::read::GzDecoder::new(&compressed[..]),
+            &mut decoded,
+        )
+        .unwrap();
+        assert_eq!(decoded, plain);
+    }
+
+    #[tokio::test]
+    async fn a_small_page_or_a_client_without_gzip_gets_plain_json() {
+        for (page, gzip) in [(page_of(2), true), (page_of(500), false)] {
+            let plain = serde_json::to_vec(&page).unwrap();
+            let response = page_response(page, gzip).await;
+            assert!(response.headers().get(header::CONTENT_ENCODING).is_none());
+            assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+            assert_eq!(body_of(response).await, plain);
+        }
     }
 }

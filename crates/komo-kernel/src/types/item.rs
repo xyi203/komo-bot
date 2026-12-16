@@ -67,11 +67,6 @@ pub mod iso_date {
     }
 }
 
-/// 一个时刻在 UTC 里的日期（记忆的「观察于」、提取提示里的「当前时间」都按 UTC 日期写）。
-pub fn utc_date(at: Timestamp) -> Date {
-    jiff::tz::Offset::UTC.to_datetime(at).date()
-}
-
 /// 标题的上限（字符数，§3）：一句能独立看懂的话。
 pub const MAX_TITLE_CHARS: usize = 80;
 
@@ -290,6 +285,65 @@ impl fmt::Display for ItemTrigger {
     }
 }
 
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// 事项历史里的一条：建出来、换状态（`matters` 之外另一张只追加的表，`ItemRepo::put` 同一次写入里记）。
+/// 只记状态这一维：标题、下一步之类的改动不进历史（它们的现值就在事项上）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "MatterEvent"))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
+pub struct ItemEvent {
+    pub kind: ItemEventKind,
+    #[cfg_attr(feature = "ts", ts(type = "string"))]
+    pub at: Timestamp,
+    /// 换状态前的状态；`created` 没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<ItemState>,
+    pub to: ItemState,
+    /// 谁做的：这次写入新带的证据所在的会话（Agent 在某段会话里改的）；网页上操作、或没带证据的没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionId>,
+    /// 读时补上：`session` 归哪个 bot（bot id）。存储里不写。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<String>,
+    /// 读时由事项本身推出来的（加历史表之前的存量：建出时刻、结案时刻），不是当时记下的。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>"))]
+    pub derived: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "MatterEventKind"))]
+#[serde(rename_all = "snake_case")]
+pub enum ItemEventKind {
+    Created,
+    State,
+}
+
+impl ItemEventKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ItemEventKind::Created => "created",
+            ItemEventKind::State => "state",
+        }
+    }
+}
+
+impl FromStr for ItemEventKind {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "created" => Ok(ItemEventKind::Created),
+            "state" => Ok(ItemEventKind::State),
+            other => Err(format!("未知的事项历史种类 {other}")),
+        }
+    }
+}
+
 /// 一个目标或领域（§3）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -297,6 +351,12 @@ impl fmt::Display for ItemTrigger {
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct Item {
     pub id: ItemId,
+    /// 短号（网页的 `#29`）：全部事项一个序列，按创建先后递增，从 1 起；存量在 Gateway 启动时按创建时刻回填。
+    /// 事项属于用户、不分 bot（§2），所以不按 bot 各编一套。`0` = 还没分配（刚构造、还没进库）。
+    /// 只由 `ItemRepo::put` 新建时写，之后不变；不进注入行、不升版。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<u32>"))]
+    pub number: u32,
     /// 任何会进注入行的字段变了都升一版（注入按 `id@revision` 去重与失效，P1b）。
     pub revision: u32,
     pub kind: ItemKind,
@@ -335,6 +395,9 @@ pub struct Item {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts", ts(as = "Option<Vec<ItemTrigger>>"))]
     pub triggers: Vec<ItemTrigger>,
+    /// 本次 `wait` 实际等待的唤醒源；离开 `waiting` 或被 `unlink` 摘掉时清空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_wake: Option<ItemTrigger>,
     #[cfg_attr(feature = "ts", ts(type = "string"))]
     pub created_at: Timestamp,
     #[cfg_attr(feature = "ts", ts(type = "string"))]
@@ -343,6 +406,10 @@ pub struct Item {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(type = "string"))]
     pub closed_at: Option<Timestamp>,
+    /// 负责人（`docs/redesign-bots.md` §4）：某个 bot 的 id；`None` = 用户（存量事项全部是用户）。
+    /// 不进注入行、改它不升版（同绑定的支线），只由 `ItemRepo::set_assignee` 写。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<String>,
 }
 
 impl Item {
@@ -413,6 +480,7 @@ impl NewItem {
         }
         Ok(Item {
             id,
+            number: 0,
             revision: 1,
             kind: self.kind,
             title: self.title,
@@ -425,9 +493,11 @@ impl NewItem {
             description: None,
             evidence: Vec::new(),
             triggers: Vec::new(),
+            waiting_wake: None,
             created_at: now,
             updated_at: now,
             closed_at: None,
+            assignee: None,
         })
     }
 }
@@ -495,12 +565,15 @@ impl ItemVerb {
 
     /// 改的是"用户要做 / 要管什么"（§4「谁能改什么」）：在 Run 里要有用户原话作证据。
     /// next / wait / resume / link / unlink 是推进的进度，Agent 自己的工作，不要求原话。
+    /// done 也不在其中：完成标准是 add 时用户用原话定的，达到标准后结案是推进；没有用户原话时
+    /// 要带一句核对说明（`--checked`），见 `komo_items::ItemManager::done_evidence`。
     pub fn is_commitment(self) -> bool {
         !matches!(
             self,
             ItemVerb::Next
                 | ItemVerb::Wait
                 | ItemVerb::Resume
+                | ItemVerb::Done
                 | ItemVerb::Link
                 | ItemVerb::Unlink
                 | ItemVerb::Run
@@ -687,6 +760,7 @@ pub fn transition(
                     next.triggers.push(wake.clone());
                 }
             }
+            next.waiting_wake = wake.clone();
         }
         ItemChange::Resume { next: Some(text) } => next.next = Some(text.clone()),
         ItemChange::Edit {
@@ -750,6 +824,9 @@ pub fn transition(
                     item.id
                 )));
             }
+            if next.waiting_wake.as_ref() == Some(trigger) {
+                next.waiting_wake = None;
+            }
         }
         ItemChange::Resume { next: None }
         | ItemChange::Park
@@ -761,6 +838,7 @@ pub fn transition(
 
     if next.state != ItemState::Waiting {
         next.waiting_for = None;
+        next.waiting_wake = None;
     }
     if !next.state.is_closed() {
         next.closed_at = None;
@@ -986,6 +1064,68 @@ mod tests {
         );
     }
 
+    /// `Wait` 只把本次唤醒写入 `waiting_wake` 并保留历史 `triggers`；离场与 `Unlink` 同步清空。
+    #[test]
+    fn wait_sets_waiting_wake_without_dropping_history_and_leaving_or_unlinking_clears_it() {
+        let old_cron = ItemTrigger::Cron {
+            job: crate::types::ids::CronJobId::from_raw("job-1"),
+        };
+        let old_mon = ItemTrigger::Monitor {
+            session: SessionId::from_raw("s1"),
+            monitor: "m0".into(),
+        };
+        let new_wake = ItemTrigger::Monitor {
+            session: SessionId::from_raw("s1"),
+            monitor: "m1".into(),
+        };
+        let mut base = goal(ItemState::Active);
+        base.triggers = vec![old_cron.clone(), old_mon.clone()];
+
+        let waiting = transition(
+            &base,
+            &ItemChange::Wait {
+                waiting_for: "等 CI".into(),
+                wake: Some(new_wake.clone()),
+            },
+            T1,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(waiting.waiting_wake, Some(new_wake.clone()));
+        assert_eq!(
+            waiting.triggers,
+            vec![old_cron.clone(), old_mon.clone(), new_wake.clone()]
+        );
+
+        // 摘掉历史触发器不动 `waiting_wake`；摘掉 `waiting_wake` 本身则清空它。
+        let kept = transition(&waiting, &ItemChange::Unlink(old_mon), T1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(kept.waiting_wake, Some(new_wake.clone()));
+        let cleared = transition(&kept, &ItemChange::Unlink(new_wake), T1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(cleared.waiting_wake, None);
+
+        // 离开 Waiting 同样清空 `waiting_wake`。
+        for change in [
+            ItemChange::Resume { next: None },
+            ItemChange::Park,
+            ItemChange::Done,
+            ItemChange::Drop,
+        ] {
+            let after = transition(&waiting, &change, T1).unwrap().unwrap();
+            assert_eq!(after.waiting_wake, None, "{change:?}");
+        }
+        let closed = transition(&waiting, &ItemChange::Done, T1)
+            .unwrap()
+            .unwrap();
+        let reopened = transition(&closed, &ItemChange::Reopen, T1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(reopened.waiting_wake, None);
+    }
+
     /// resume 带 --next 时一并改下一步；在 active 上带 --next 只改下一步。
     #[test]
     fn resume_can_carry_a_new_next_step() {
@@ -1184,11 +1324,24 @@ mod tests {
                 ItemVerb::Next,
                 ItemVerb::Wait,
                 ItemVerb::Resume,
+                ItemVerb::Done,
                 ItemVerb::Link,
                 ItemVerb::Unlink,
                 ItemVerb::Run
             ]
         );
+        // 改用户要什么的那几个仍要原话；done 按完成标准结案，另有规矩（原话或核对说明）。
+        for verb in [
+            ItemVerb::Park,
+            ItemVerb::Drop,
+            ItemVerb::Retire,
+            ItemVerb::Reopen,
+            ItemVerb::Edit,
+            ItemVerb::Schedule,
+            ItemVerb::Unschedule,
+        ] {
+            assert!(verb.is_commitment(), "{verb}");
+        }
         assert!("frobnicate".parse::<ItemVerb>().is_err());
     }
 
@@ -1300,5 +1453,166 @@ mod tests {
         assert_eq!(json["triggers"][1]["monitor"], "1a");
         let back: Item = serde_json::from_value(json).unwrap();
         assert_eq!(back, item);
+    }
+}
+
+/// 不变量（docs/invariants.md「事项」）：随机操作序列对 [`transition`] 施加，每一步之后检查
+/// 种类与状态相容、`waiting_for` 只在 `waiting` 上、`closed_at` 与结案同进退、触发器不重、
+/// 结案后只能重开、revision 每次变更恰好 +1、什么都没变不升版。
+#[cfg(test)]
+mod props {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn trigger() -> impl Strategy<Value = ItemTrigger> {
+        prop_oneof![
+            (0u8..3).prop_map(|n| ItemTrigger::cron(CronJobId::from_raw(format!("job-{n}")))),
+            (0u8..3).prop_map(|n| ItemTrigger::Task {
+                handle: format!("h{n}")
+            }),
+            Just(ItemTrigger::Task {
+                handle: "bad handle".into()
+            }),
+            (0u8..2).prop_map(|n| ItemTrigger::Wake {
+                session: SessionId::from_raw("s-1"),
+                wake: format!("w{n}"),
+            }),
+        ]
+    }
+
+    fn text() -> impl Strategy<Value = String> {
+        prop_oneof![Just("a".to_string()), Just("b".to_string())]
+    }
+
+    fn change() -> impl Strategy<Value = ItemChange> {
+        prop_oneof![
+            proptest::option::of(text()).prop_map(ItemChange::Next),
+            (text(), proptest::option::of(trigger()))
+                .prop_map(|(waiting_for, wake)| ItemChange::Wait { waiting_for, wake }),
+            proptest::option::of(text()).prop_map(|next| ItemChange::Resume { next }),
+            Just(ItemChange::Park),
+            Just(ItemChange::Done),
+            Just(ItemChange::Drop),
+            Just(ItemChange::Retire),
+            Just(ItemChange::Reopen),
+            (
+                proptest::option::of(text()),
+                proptest::option::of(proptest::option::of(Just(jiff::civil::date(2026, 12, 1)))),
+                proptest::option::of(proptest::option::of(text())),
+                proptest::option::of(text()),
+                proptest::option::of(proptest::option::of(text())),
+            )
+                .prop_map(|(title, due, standard, done_means, description)| {
+                    ItemChange::Edit {
+                        title,
+                        due,
+                        standard,
+                        done_means,
+                        description,
+                    }
+                }),
+            trigger().prop_map(ItemChange::Link),
+            trigger().prop_map(ItemChange::Unlink),
+        ]
+    }
+
+    fn check(item: &Item) {
+        match item.kind {
+            ItemKind::Goal => {
+                assert_ne!(item.state, ItemState::Retired, "{item:?}");
+                assert!(item.standard.is_none(), "目标不带标准：{item:?}");
+            }
+            ItemKind::Area => {
+                assert!(
+                    matches!(item.state, ItemState::Active | ItemState::Retired),
+                    "{item:?}"
+                );
+                assert!(
+                    item.due.is_none() && item.next.is_none() && item.done_means.is_none(),
+                    "领域不带目标的字段：{item:?}"
+                );
+            }
+        }
+        assert_eq!(
+            item.state == ItemState::Waiting,
+            item.waiting_for.is_some(),
+            "waiting_for 只在 waiting 上：{item:?}"
+        );
+        assert_eq!(
+            item.state.is_closed(),
+            item.closed_at.is_some(),
+            "closed_at 与结案同进退：{item:?}"
+        );
+        let unique: std::collections::BTreeSet<String> =
+            item.triggers.iter().map(ToString::to_string).collect();
+        assert_eq!(unique.len(), item.triggers.len(), "触发器不重：{item:?}");
+        for trigger in &item.triggers {
+            assert!(
+                trigger.check_shape().is_ok(),
+                "挂上的触发器形状合格：{trigger:?}"
+            );
+        }
+    }
+
+    fn new_item(area: bool) -> NewItem {
+        if area {
+            NewItem {
+                kind: ItemKind::Area,
+                title: "t".into(),
+                next: None,
+                due: None,
+                standard: Some("s".into()),
+                done_means: None,
+            }
+        } else {
+            NewItem {
+                kind: ItemKind::Goal,
+                title: "t".into(),
+                next: Some("n".into()),
+                due: None,
+                standard: None,
+                done_means: Some("d".into()),
+            }
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(2000))]
+
+        #[test]
+        fn random_change_sequences_keep_every_item_invariant(
+            area in any::<bool>(),
+            changes in proptest::collection::vec(change(), 0..24),
+        ) {
+            let t0 = Timestamp::constant(1793260800, 0);
+            let mut item = new_item(area).build(ItemId::from_raw("g-1"), t0).unwrap();
+            check(&item);
+            for (step, change) in changes.iter().enumerate() {
+                let now = t0 + jiff::SignedDuration::from_secs(60 * (step as i64 + 1));
+                let was_closed = item.state.is_closed();
+                if let Ok(Some(next)) = transition(&item, change, now) {
+                    prop_assert_ne!(&next, &item);
+                    prop_assert_eq!(next.revision, item.revision + 1);
+                    prop_assert_eq!(next.updated_at, now);
+                    prop_assert_eq!(&next.id, &item.id);
+                    prop_assert_eq!(next.kind, item.kind);
+                    prop_assert_eq!(next.created_at, item.created_at);
+                    prop_assert_eq!(&next.evidence, &item.evidence);
+                    if was_closed {
+                        prop_assert!(
+                            matches!(change, ItemChange::Reopen),
+                            "结案后只能重开：{:?}",
+                            change
+                        );
+                    }
+                    if was_closed == next.state.is_closed() {
+                        prop_assert_eq!(next.closed_at, item.closed_at, "没跨结案线 closed_at 不动");
+                    }
+                    check(&next);
+                    item = next;
+                }
+            }
+        }
     }
 }

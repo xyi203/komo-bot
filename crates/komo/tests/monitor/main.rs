@@ -49,8 +49,10 @@ fn last_user_text(req: &TurnRequest) -> String {
     req.messages
         .iter()
         .rev()
-        .find(|message| message.role == komo_kernel::types::turn::Role::User)
-        .and_then(|message| message.text.clone())
+        .filter(|message| message.role == komo_kernel::types::turn::Role::User)
+        .filter_map(|message| message.text.as_ref())
+        .find(|text| !text.starts_with("[目标与领域]"))
+        .cloned()
         .unwrap_or_default()
 }
 
@@ -62,6 +64,12 @@ impl LlmClient for MonitorLlm {
             self.inputs.lock().unwrap().push(input);
             tokio::time::sleep(self.event_delay).await;
             Script::Reply("收到".into())
+        } else if let Some(command) = input.strip_prefix("命令：") {
+            let exe = env!("CARGO_BIN_EXE_komo");
+            Script::Call(
+                "bash",
+                serde_json::json!({"command": command.replace("$KOMO", exe)}),
+            )
         } else if let Some(command) = input.strip_prefix("续挂：") {
             Script::Call("bash", start_command(command, Flag::Resume))
         } else if let Some(command) = input.strip_prefix("等退出：") {

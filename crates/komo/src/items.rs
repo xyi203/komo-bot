@@ -1,7 +1,8 @@
 //! `komo item …`（旧名 `goal`，`docs/goals.md` §4）：clap 定义与分发。`komo area` 已删（`docs/lean.md` §2.2）。
 //!
 //! 谁在调由环境说：bash 工具的子进程带着 `KOMO_SESSION` 与 `KOMO_RUN`，CLI 原样带上，
-//! Gateway 据此要求改承诺的操作有这个 Run 里用户的原话（Agent 在 Run 里替用户改用户的东西，凭的只能是用户原话）；`list` / `show`
+//! Gateway 据此要求改承诺的操作有这个 Run 里用户的原话（Agent 在 Run 里替用户改用户的东西，凭的只能是用户原话）；
+//! `done` 按完成标准结案，没有原话时带 `--checked` 核对说明即可；`list` / `show`
 //! 带上会话，给别人用的 Agent 的会话被拒。
 
 use clap::{Args, Subcommand};
@@ -73,9 +74,9 @@ pub enum GoalCommand {
         /// 下一步，一句话。
         next: String,
     },
-    /// 转等待，写明在等谁、等什么，并挂一个会叫醒你的唤醒（active / waiting）。
+    /// 等待命令退出，或用 --wake 指定已有的唤醒（active / waiting）。
     ///
-    /// `--wake` 写本会话待触发的 automation 句柄、`monitor:#句柄` 或 `worker:#句柄`；没有有效的唤醒就拒绝。
+    /// 例如 `komo item wait i-3 --for "CI 结束" -- ./check-ci.sh`。命令只在退出时唤醒。
     Wait {
         #[command(flatten)]
         target: Target,
@@ -85,6 +86,9 @@ pub enum GoalCommand {
         /// 会叫醒你的那个唤醒：automation 句柄、monitor:#句柄 或 worker:#句柄。
         #[arg(long)]
         wake: Option<String>,
+        /// 在 -- 后给出命令，直接启动并在退出时唤醒。
+        #[arg(last = true, conflicts_with = "wake")]
+        script: Vec<String>,
     },
     /// 回到进行中（waiting / parked）。
     Resume {
@@ -99,13 +103,20 @@ pub enum GoalCommand {
         #[command(flatten)]
         target: Target,
     },
-    /// 完成（active / waiting / parked）。
+    /// 完成（active / waiting / parked）：对着完成标准核对过再结案。
+    ///
+    /// 这一轮里有用户的话就引它作证据；没有（被 monitor、automation、worker 交回叫醒的那一轮）
+    /// 要带 --checked 写清核对了什么。后台 worker 不能结案，交回主会话。
     Done {
         #[command(flatten)]
         target: Target,
         /// 还有 worker 在为它跑时，确认仍要完成。
         #[arg(long)]
         force: bool,
+        /// 对着完成标准核对了什么（一行），记成 Agent 的核对证据，例如 --checked '推到 main，CI run 49083338527 通过'。
+        /// 这一轮里没有用户的话时必须带。
+        #[arg(long, value_name = "说明")]
+        checked: Option<String>,
     },
     /// 放弃（active / waiting / parked）。
     Drop {
@@ -141,7 +152,7 @@ pub enum GoalCommand {
         /// 事项 ID。
         id: String,
     },
-    /// 向主人提问：一行问题加 2–5 个选项（可标推荐项）。答复会唤醒你，问完这一轮就可以结束。
+    /// 向用户提问：一行问题加 2–5 个选项（可标推荐项）。答复会唤醒你，问完这一轮就可以结束。
     ///
     /// 只能在 komo 起的那一轮的 shell 里问；同一个 Item 同时只有一个未答的问题。
     Ask {
@@ -160,7 +171,7 @@ pub enum GoalCommand {
         #[arg(long, value_name = "QUESTION")]
         replace: Option<String>,
     },
-    /// 答复一个问题（只有主人这一侧能调，komo 起的那一轮里被拒）；唤醒提问的会话。
+    /// 答复一个问题（只有用户这一侧能调，komo 起的那一轮里被拒）；唤醒提问的会话。
     Answer {
         /// 事项 ID。
         id: String,
@@ -236,7 +247,23 @@ pub async fn goal(client: &KomoClient, action: GoalCommand) -> Outcome {
             target,
             waiting_for,
             wake,
+            script,
         } => {
+            if !script.is_empty() {
+                return crate::orchestrate::monitor_start(
+                    client,
+                    crate::orchestrate::MonitorStart {
+                        title: waiting_for,
+                        item: Some(target.id),
+                        on_exit: true,
+                        wait: true,
+                        expected_revision: target.revision,
+                        script,
+                        ..Default::default()
+                    },
+                )
+                .await;
+            }
             let request = ItemActionRequest {
                 waiting_for: Some(waiting_for),
                 wake,
@@ -249,8 +276,16 @@ pub async fn goal(client: &KomoClient, action: GoalCommand) -> Outcome {
             act(client, kind, target, ItemVerb::Resume, request).await
         }
         GoalCommand::Park { target } => act(client, kind, target, ItemVerb::Park, blank()).await,
-        GoalCommand::Done { target, force } => {
-            let request = ItemActionRequest { force, ..blank() };
+        GoalCommand::Done {
+            target,
+            force,
+            checked,
+        } => {
+            let request = ItemActionRequest {
+                force,
+                checked,
+                ..blank()
+            };
             act(client, kind, target, ItemVerb::Done, request).await
         }
         GoalCommand::Drop { target } => act(client, kind, target, ItemVerb::Drop, blank()).await,
@@ -400,7 +435,7 @@ async fn answer_question(
     question: String,
     answer: String,
 ) -> Outcome {
-    // 带上 Run 里的身份，Gateway 据此拒绝：答复只能由主人给出。
+    // 带上 Run 里的身份，Gateway 据此拒绝：答复只能由用户给出。
     let request = ItemAnswerRequest {
         request_key: fresh_key(),
         question,

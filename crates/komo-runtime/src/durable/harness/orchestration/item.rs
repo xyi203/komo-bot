@@ -1,4 +1,4 @@
-//! Item 的评论日志与向主人提问（`komo item note|ask|answer`，`docs/lean.md` §7.2、§7.3、§7.5）。
+//! Item 的评论日志与向用户提问（`komo item note|ask|answer`，`docs/lean.md` §7.2、§7.3、§7.5）。
 //!
 //! 评论存在 `durable.db` 的 document 里，不在 `aux.db`：两处要求"同一次提交"——`item.answer` 写答复评论的
 //! 同时往提问的会话放唤醒输入；worker 交回时 report 评论与 `task.result` 同在一次提交。`aux.db` 与
@@ -10,30 +10,26 @@
 //! - `komo.item_asks`（Session 级，一份）：未答的问题的清单 `(item, 句柄)`，"等你"清单不必逐个 Item 翻。
 //!
 //! 一个问题记下提问的会话（conversation）：答复就唤醒它。输入是 `item.answer`，不在
-//! [`is_trigger_input`](super::super::confirm::is_trigger_input) 里——主人亲自答的，所以那一轮按有人
+//! [`is_trigger_input`](super::super::confirm::is_trigger_input) 里——用户亲自答的，所以那一轮按有人
 //! 值守处理（被点名的对外工具直接放行，`confirm::attended`）。
 
 use jiff::Timestamp;
-use komo_kernel::durable::{
-    Content, ConversationId, DocumentAddress, DocumentScope, SessionLifecycle, Storage,
-    SubmissionId,
-};
+use komo_kernel::durable::{ConversationId, DocumentAddress, DocumentScope, Storage, SubmissionId};
 use komo_kernel::protocol::item::{ItemNote, NoteKind};
 use komo_kernel::types::ids::SessionId;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::api::CliCaller;
-use super::is_stopped;
 use crate::durable::engine::Engine;
 use crate::durable::error::DurableError;
-use crate::durable::harness::inbox::{self, InputEntry, SubmissionDraft, WhenBusy};
+use crate::durable::harness::inbox;
 use crate::durable::harness::submit::Harness;
 use crate::durable::tx::Tx;
 
 pub const NOTES_KIND: &str = "komo.item_notes";
 pub const ASKS_KIND: &str = "komo.item_asks";
-/// 主人答复唤醒提问会话的输入的 entry kind。
+/// 用户答复唤醒提问会话的输入的 entry kind。
 pub const ITEM_ANSWER_ENTRY: &str = "item.answer";
 const VERSION: u32 = 1;
 /// 一个 Item 的日志最多留多少条；超出的从最早的已了结的条目开始丢（未答的问题不丢）。
@@ -263,7 +259,7 @@ pub(super) async fn append_report(
     store_notes(tx, item, &notes).await
 }
 
-/// 向主人提问要的东西（文字、选项已由 Gateway 校验过）。
+/// 向用户提问要的东西（文字、选项已由 Gateway 校验过）。
 pub struct Ask {
     /// `agent:<会话>` / `task:<短号>`。
     pub author: String,
@@ -480,39 +476,20 @@ impl Harness {
 
                     let woke = match asked.asker {
                         Some(conversation) => {
-                            let present = match tx.conversation(conversation).await? {
-                                None => false,
-                                Some(row) => match row.session.as_deref() {
-                                    None => true,
-                                    Some(session) => tx.session(session).await?.is_none_or(|row| {
-                                        row.lifecycle == SessionLifecycle::Active
-                                    }),
-                                },
-                            };
-                            if present && !is_stopped(tx, conversation).await? {
+                            if super::can_wake(tx, conversation).await? {
                                 let recommended =
                                     asked.note.recommend.as_deref() == Some(answer.as_str());
                                 let text = format!(
-                                    "[唤醒 · 主人答复 {label} #{question}] 问：{}\n答：{answer}{}",
+                                    "[唤醒 · 用户答复 {label} #{question}] 问：{}\n答：{answer}{}",
                                     asked.note.body,
                                     if recommended { "（推荐项）" } else { "" }
                                 );
-                                let draft = SubmissionDraft::Input {
-                                    content: Content::Text(text),
-                                    entry: Some(InputEntry::new(
-                                        ITEM_ANSWER_ENTRY,
-                                        Some(json!({
-                                            "item": item,
-                                            "question": question,
-                                            "answer": answer,
-                                        })),
-                                    )),
-                                    // 排在后面起新的一轮：答复是这一轮的起始输入，有人值守按它算
-                                    // （并进正在跑的 Run 就沿用那条 Run 的出身了）。
-                                    when_busy: WhenBusy::FollowUp,
-                                    request_id: Some(format!("item-answer:{item}:{question}")),
-                                    internal: true,
-                                };
+                                let draft = super::wake_input(
+                                    ITEM_ANSWER_ENTRY,
+                                    json!({ "item": item, "question": question, "answer": answer }),
+                                    text,
+                                    format!("item-answer:{item}:{question}"),
+                                );
                                 inbox::admit(
                                     tx,
                                     &generation,

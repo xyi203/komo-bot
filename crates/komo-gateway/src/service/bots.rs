@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use jiff::Timestamp;
 use komo_kernel::protocol::http::{
     BotActivity, BotDetail, BotListResponse, BotRow, BotStatus, ErrorCode, InterventionListQuery,
-    TaskSource,
+    TaskListResponse, TaskSource, TaskState,
 };
 use komo_kernel::protocol::orchestrate::AutomationSummary;
 use komo_kernel::types::agent::{AgentProfile, MemoryMode, SandboxMode};
@@ -52,7 +52,7 @@ fn status_of(needs_you: u32, asks: u32, running: bool) -> BotStatus {
 }
 
 /// 一条 automation 归哪个 bot：一次性的看登记它的会话，主动看看与 Tidy-up 按 Agent，其余重复的（挂在事项上的）记在默认 bot 名下。
-async fn automation_owner(
+pub(crate) async fn automation_owner(
     core: &DurableCore,
     summary: &AutomationSummary,
     default: &str,
@@ -169,7 +169,7 @@ async fn row(
     })
 }
 
-/// 需要主人的在前（介入、提问），其余按最近活动，再按名字与 id。
+/// 需要用户的在前（介入、提问），其余按最近活动，再按名字与 id。
 fn order(a: &BotRow, b: &BotRow) -> std::cmp::Ordering {
     let needs = |row: &BotRow| matches!(row.status, BotStatus::NeedsYou | BotStatus::Asking);
     needs(b)
@@ -267,6 +267,9 @@ pub(crate) async fn detail(state: &GatewayState, id: &str) -> OperationResult<Bo
         look_around_every: profile.look_around.every,
         look_around_weekdays_only: profile.look_around.weekdays_only,
         look_around_focus: profile.look_around.focus.clone(),
+        card: profile.peers.card.clone(),
+        accept_bot_messages: profile.peers.accept,
+        bot_messages_per_day: profile.peers.per_day,
     })
 }
 
@@ -323,26 +326,81 @@ pub(crate) async fn activity(state: &GatewayState, id: &str) -> OperationResult<
     // 在跑的在前，其余保持最近的在前；面板里不放太长。
     workers.sort_by_key(|task| task.state != komo_kernel::protocol::http::TaskState::Running);
     workers.truncate(WORKERS_SHOWN);
+    // 侧栏 worker 行的预览：留下的这几个才去读最后一句（读不出就缺省，不让整个面板失败）。
+    for task in &mut workers {
+        if let Ok(Some(record)) = core.storage.session(task.session.as_str()).await {
+            task.last_message = core
+                .last_words(&record)
+                .await
+                .ok()
+                .filter(|words| !words.is_empty());
+        }
+    }
 
     let mut automations = automations_by_bot(state, core, &default)
         .await?
         .remove(id)
         .unwrap_or_default();
     automations.sort_by_key(|summary| summary.next);
+    let archived = core
+        .archived_count_of(id, &default, usize::MAX, ARCHIVED_SHOWN)
+        .await?;
     Ok(BotActivity {
         asks,
         interventions,
         workers,
         automations,
+        archived: Some(archived),
     })
 }
 
 /// 往回看多少个任务会话找这个 bot 的 worker、面板里最多放几个。
+/// 这个 bot 名下已归档的 worker（`TaskState::Archived`，删除了的不列），最近的在前，最多
+/// [`ARCHIVED_SHOWN`] 个；每行带最后一句（读不出就缺省）。
+pub(crate) async fn archived_workers(
+    state: &GatewayState,
+    id: &str,
+) -> OperationResult<TaskListResponse> {
+    let core = state.core()?;
+    profile_of(state, id)?;
+    let default = state.snapshot().agent.default_bot.clone();
+    let mut tasks = Vec::new();
+    for task in core.task_page_for_goal(true, None, None, None).await?.tasks {
+        if task.source != TaskSource::Dispatched || task.state != TaskState::Archived {
+            continue;
+        }
+        if bot_of_session(core, Some(task.session.as_str()), &default).await == id {
+            tasks.push(task);
+            if tasks.len() >= ARCHIVED_SHOWN {
+                break;
+            }
+        }
+    }
+    for task in &mut tasks {
+        if let Ok(Some(record)) = core.storage.session(task.session.as_str()).await {
+            task.last_message = core
+                .last_words(&record)
+                .await
+                .ok()
+                .filter(|words| !words.is_empty());
+        }
+    }
+    Ok(TaskListResponse {
+        tasks,
+        next_cursor: None,
+    })
+}
+
+const ARCHIVED_SHOWN: usize = 50;
 const WORKER_SCAN: usize = 60;
 const WORKERS_SHOWN: usize = 12;
 
 /// 一个会话归哪个 bot；没有会话或读不出来的算默认 bot。
-async fn bot_of_session(core: &DurableCore, session: Option<&str>, default: &str) -> String {
+pub(crate) async fn bot_of_session(
+    core: &DurableCore,
+    session: Option<&str>,
+    default: &str,
+) -> String {
     let Some(session) = session else {
         return default.to_owned();
     };

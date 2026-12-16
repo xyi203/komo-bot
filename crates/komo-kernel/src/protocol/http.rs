@@ -43,6 +43,10 @@ use serde::{Deserialize, Serialize};
 pub mod session;
 pub use session::*;
 
+#[path = "activity.rs"]
+pub mod activity;
+pub use activity::*;
+
 #[path = "item.rs"]
 pub mod item;
 pub use item::*;
@@ -50,6 +54,17 @@ pub use item::*;
 #[path = "orchestrate.rs"]
 pub mod orchestrate;
 pub use orchestrate::*;
+#[path = "starter.rs"]
+pub mod starter;
+pub use starter::*;
+
+#[path = "usage.rs"]
+pub mod usage;
+pub use usage::*;
+
+#[path = "bot_message.rs"]
+pub mod bot_message;
+pub use bot_message::*;
 
 use super::config::{ConfigIssue, KeyPath, McpExposure, SourceFile};
 use crate::types::ids::{CronJobId, ItemId, RequestKey, RunId, Seq, SessionId};
@@ -271,6 +286,9 @@ pub struct CreateSessionRequest {
     pub workdir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_key: Option<RequestKey>,
+    /// 这段对话归哪个 bot（UUID 或名字，同 `komo --bot`）；没给是默认 bot（与加这个字段之前相同）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -325,6 +343,10 @@ pub struct SessionSummary {
     /// 当前 Agent 与 Run 的用量和成本上限（阶段 1 会话头标签用）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<SessionCost>,
+    /// 后台运行的会话（主动看看、定时运行、watchdog，`docs/redesign-product.md` §5）：客户端不放进会话列表与
+    /// 侧栏，在「运行记录」（`GET /v1/run-records`）里看。老 Gateway 不带，读成 `false`。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 fn session_still_active() -> SessionState {
@@ -387,6 +409,9 @@ pub struct ChatRow {
     /// 绑定了目标（P22：这个目标的定时结果与提问发到这段支线）；网页在行上画一面小旗。主对话没有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<ChatGoal>,
+    /// 这段对话归哪个 bot（UUID；会话行上没写 Agent 的算默认 bot）。老 Gateway 不带。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<String>,
 }
 
 /// 支线对话绑定的目标。
@@ -450,8 +475,10 @@ pub enum TaskState {
     Returned,
     /// 没有在跑的 Run，也没有交回过。
     Idle,
-    /// 会话在关闭 / 已删除。
+    /// 会话在关闭 / 已删除（归档）。
     Archived,
+    /// 用户删除了它（逻辑删除，内容还在）：只在 `--all` 的清单里出现。
+    Deleted,
 }
 
 /// 最近一次交回的结局（`state` 为 `returned` 或因受阻而 `waiting` 时有）。
@@ -512,6 +539,10 @@ pub struct TaskSummary {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts", ts(as = "Option<Vec<TaskGoal>>"))]
     pub goals: Vec<TaskGoal>,
+    /// 这段 worker 会话里最后一句话（截断过，同对话行的 `lastMessage`）。只有 `GET /v1/bots/{id}/activity`
+    /// 的 `workers` 填（侧栏 worker 行的预览）；别的清单与老 Gateway 缺省。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_message: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -521,6 +552,22 @@ pub struct TaskListResponse {
     pub tasks: Vec<TaskSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
+}
+
+pub use crate::durable::working::WorkingMemory;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkingRequest {
+    pub caller: CallerIdentity,
+    #[serde(flatten)]
+    pub update: WorkingUpdate,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum WorkingUpdate {
+    Write { memory: WorkingMemory },
+    Clear,
 }
 
 /// `POST /v1/sessions/{id}/context/edits` 的请求体（`komo context drop` / `replace`，`docs/lean.md` §4.7）：
@@ -620,6 +667,26 @@ pub struct MonitorSummary {
     /// 是转到后台的 `bash` 命令（不是 `monitor` 工具挂的监听）；旧 Gateway 不给，读成 `false`。
     #[serde(default)]
     pub detached: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(type = "string"))]
+    pub ended_at: Option<Timestamp>,
+    // 退出码或结束原因说明，不含 stdout、stderr。Gateway 写的中文句子，给模型看的；界面按
+    // `reason` / `exit_code` 出各语言的状态，这句放详情里原样给。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// 脚本自己退出时的退出码（只有 `reason == "exit"` 且不是被信号终止的有；旧登记没有）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// 结束时交回（或按 `delivery` 本该交回）的那条消息，留末尾约 2000 字；旧登记、被停掉的没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    /// 结束消息交回挂它的会话了没有；旧登记、没结束的为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered: Option<bool>,
+    /// 什么时候叫醒挂它的会话：`events`（每条事件）/ `exit`（结束时）/ `failure`（失败才叫）/
+    /// `silent`（不叫）。旧 Gateway 不给。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -653,6 +720,18 @@ pub struct DeleteSessionRequest {
     pub now: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_key: Option<RequestKey>,
+}
+
+/// `POST /v1/sessions/{id}/archive`：归档一段对话或一个 worker（逻辑删除，内容不动，能恢复）。
+/// 主对话不能归档；还在跑（有在跑的 Run 或排着的输入）的被拒，除非 `stop`：先停下再归档。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
+pub struct ArchiveSessionRequest {
+    /// 在跑的先停下（取消在跑的 Run、撤回排队的输入、停掉监听）再归档。
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>"))]
+    pub stop: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -716,7 +795,7 @@ pub struct ReconcileResponse {
     pub resumed: u32,
     /// 停成 `blocked` Intervention 的。
     pub blocked: u32,
-    /// 没主人的 `running` 回收成 `interrupted` 的。
+    /// 无主的 `running` 回收成 `interrupted` 的。
     pub reclaimed: u32,
     /// `closing → deleted` 推进的会话数。
     pub closed: u32,
@@ -736,9 +815,18 @@ pub struct EventQuery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
     /// 只对 JSON 分页生效：`tool.result` 不带 `body`（`preview` 还在），`message.assistant` 的
-    /// `provider_blocks` 只留推理块。给只画对话的客户端省流量；不带就是完整事件。
+    /// `provider_blocks` 只留推理块，且只留 `type`、`summary`、`thinking`（没有密文与签名）。
+    /// 给只画对话的客户端省流量；不带就是完整事件。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lean: Option<bool>,
+    /// 只对 JSON 生效，从尾部往前取：最新的 `last` 条（给了 `before` 就是 `seq < before` 里最新的），
+    /// 再往前补到窗口里每条 Run 的第一条事件，一轮不切开。给了它 `from` 与 `limit` 不看；
+    /// 回的页带 `older`。网页的对话先取尾部，往上滚再按 `before` 取更早的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<u32>,
+    /// 与 `last` 一起用：只取这个 seq 之前的（不含）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<Seq>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -750,6 +838,48 @@ pub struct EventPage {
     pub next: Seq,
     #[serde(default)]
     pub more: bool,
+    /// 只有 `last` 请求才有：这一页之前还有没有更早的事件。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub older: Option<bool>,
+    /// 只有 `last` 请求、且更早的事件里有估算成本时才有：那部分 `message.assistant` 的
+    /// `cost_usd` 之和（网页的"已花"是整段的和，不能只算取到的那一截）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub older_cost_usd: Option<f64>,
+}
+
+// ---- GET / PUT /v1/sessions/{id}/model ----
+
+/// `PUT /v1/sessions/{id}/model`：改这个会话（当前分支）用的模型 / effort，不发消息（网页输入框的
+/// 模型胶囊）。给了才改：`model` / `effort` 为空串 = 回到默认（跟着 bot 的设置）。**下一轮起生效**：
+/// 此刻有 Run 在跑，它接着用换之前的。worker 会话同样适用（盖过派它时指定的模型）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
+pub struct SetSessionModelRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+/// `GET` / `PUT /v1/sessions/{id}/model` 的回答：这个会话下一轮用什么。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
+pub struct SessionModel {
+    /// 模型 alias（`GET /v1/models` 的 `id`）。
+    pub model: String,
+    /// 下一轮带的 effort；没有 = 不带（模型自己的默认）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// 这个会话自己选过（model 或 effort），不是跟着 bot 的设置。
+    #[serde(default)]
+    pub custom: bool,
+    /// 此刻在跑的那一轮还用着换之前的模型：选择从下一轮起生效。
+    #[serde(default)]
+    pub pending: bool,
 }
 
 // ---- POST /v1/sessions/{id}/runs ----
@@ -1254,7 +1384,7 @@ pub struct MemoryRetainResponse {
 #[serde(deny_unknown_fields)]
 pub struct MemoryForgetRequest {
     pub fact: String,
-    /// 改共享记忆（「关于主人」）而不是这个 bot 的。
+    /// 改共享记忆（「关于用户」）而不是这个 bot 的。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shared: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1271,7 +1401,7 @@ pub struct MemoryForgetRequest {
 #[serde(deny_unknown_fields)]
 pub struct MemoryEditRequest {
     pub op: MemoryEditOp,
-    /// 改共享记忆（「关于主人」）：只有 `add` / `replace` / `apply`。
+    /// 改共享记忆（「关于用户」）：只有 `add` / `replace` / `apply`。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shared: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1314,7 +1444,7 @@ pub struct MemoryReadRequest {
     pub topic: Option<String>,
     #[serde(default)]
     pub archive: bool,
-    /// 读共享记忆（「关于主人」）。
+    /// 读共享记忆（「关于用户」）。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shared: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1334,6 +1464,10 @@ pub struct TidyUpSetRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
     pub enabled: bool,
+    /// 在 Run 里调时的调用方（CLI 读 `KOMO_SESSION` / `KOMO_RUN`）：别的 bot 发起的轮次不能改设置（`docs/redesign-bots.md` §3.3）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub caller: Option<super::orchestrate::CallerIdentity>,
 }
 
 /// `POST /v1/memory/migrate`：把 aux.db 里的内置记忆交给 Hindsight（一次性，`docs/lean.md` §5.7）。
@@ -2057,6 +2191,10 @@ pub struct LookAroundSetRequest {
     pub weekdays_only: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focus: Option<String>,
+    /// 在 Run 里调时的调用方（CLI 读 `KOMO_SESSION` / `KOMO_RUN`）：别的 bot 发起的轮次不能改设置（`docs/redesign-bots.md` §3.3）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub caller: Option<super::orchestrate::CallerIdentity>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2213,7 +2351,7 @@ pub struct BotRow {
     pub next_automation_at: Option<Timestamp>,
 }
 
-/// `GET /v1/bots`：需要主人的在前（介入、提问），其余按最近活动。
+/// `GET /v1/bots`：需要用户的在前（介入、提问），其余按最近活动。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct BotListResponse {
@@ -2239,6 +2377,9 @@ pub struct BotCreateRequest {
     /// `full`（默认）/ `workspace-write` / `read-only`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<String>,
+    /// 从内置模板开始（[`BotTemplate::id`]）：建好后写进模板的 `SOUL.md` 开头，主动看看关掉。没给是空白 bot。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
 }
 
 /// `PUT /v1/bots/{id}`：改名字、头像、模型、effort、沙箱档位；给了才改，空串 = 回到默认（`name`/`model` 不可为空）。
@@ -2257,6 +2398,15 @@ pub struct BotUpdateRequest {
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<String>,
+    /// 「别的 bot 怎么看它」一行；空串 = 清掉（回到取 `SOUL.md` 第一句）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<String>,
+    /// 接受其他 bot 的消息。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accept_bot_messages: Option<bool>,
+    /// 每天最多发给别的 bot 几条（1–500）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_messages_per_day: Option<u32>,
 }
 
 /// bot 设置页读的：一个 bot 的定义与主动看看、Tidy-up 的现状。
@@ -2282,6 +2432,23 @@ pub struct BotDetail {
     pub look_around_weekdays_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look_around_focus: Option<String>,
+    /// 「别的 bot 怎么看它」（`bot.toml` 的 `card`）；没填缺省。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<String>,
+    /// 接受其他 bot 的消息（默认开）。
+    #[serde(default = "default_accept")]
+    pub accept_bot_messages: bool,
+    /// 每天最多发给别的 bot 几条（默认 30）。
+    #[serde(default = "default_per_day")]
+    pub bot_messages_per_day: u32,
+}
+
+fn default_accept() -> bool {
+    true
+}
+
+fn default_per_day() -> u32 {
+    crate::types::agent::DEFAULT_BOT_MESSAGES_PER_DAY
 }
 
 /// 一份 bot 文档（或共享文档）此刻的样子（`docs/memory-redesign.md` §10）：
@@ -2453,4 +2620,10 @@ pub struct BotActivity {
     pub workers: Vec<TaskSummary>,
     /// Automations：一次性、重复（含主动看看）、Tidy-up；已结束的不列。
     pub automations: Vec<crate::protocol::orchestrate::AutomationSummary>,
+    /// 侧栏「已归档（n）」的 n：已归档的支线对话（同 `GET /v1/chats?bot=&archived=true`）加已归档的 worker
+    /// （同 `GET /v1/bots/{id}/archived-workers`），两边各按那两个清单的上限截。网页只为这个数不再首屏取两份清单，
+    /// 展开时才取。老 Gateway 不带。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub archived: Option<u32>,
 }

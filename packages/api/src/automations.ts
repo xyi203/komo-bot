@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { globalLive } from "./global-stream";
 import { del, get, post, put } from "./http";
 import { keys } from "./keys";
 import type {
@@ -41,12 +42,13 @@ export const setTidyUp = (body: TidyUpSetRequest) =>
 export const setLookAround = (body: LookAroundSetRequest) =>
   put<CommandReply>("/v1/look-around", body);
 
-export function useAutomations(all = false, enabled = true) {
+/** `poll = false`：不自己定时取，只随事件流失效（对话页的「等待中」：这段对话中途建的定时随工具调用做完失效，一轮结束随 `run.*` 再取）与回到窗口时重取。 */
+export function useAutomations(all = false, enabled = true, poll = true) {
   return useQuery({
     queryKey: all ? keys.automationsAll : keys.automations,
     queryFn: () => fetchAutomations(all),
     select: (data) => data.automations,
-    refetchInterval: 15_000,
+    refetchInterval: () => (poll && !globalLive() ? 15_000 : false),
     enabled,
     retry: false,
   });

@@ -1,5 +1,5 @@
-//! `artifact://` 与本地路径在 Durable 存储上（`docs/storage-durable-d5.md` W4b）。`skill://` 与 `tool://`
-//! 随 lean 阶段 6 删除，对应的两条测试一并删了。
+//! 资源入口与本地路径在 Durable 存储上（`docs/storage-durable-d5.md` W4b）。`skill://` 与 `tool://` 随 lean
+//! 阶段 6 删过，2026-12-10 加回：`skill_and_tool_uris_come_from_this_runs_mounts` 验真实装配。
 //!
 //! 与 Legacy 不同的断言（各测试里另有说明）：
 //!
@@ -19,7 +19,75 @@ use std::sync::Arc;
 use komo_gateway::service::test_support::harness::{FakeLlm, text_round};
 use komo_kernel::types::status::RunState;
 
-use super::{config, fed_back, home_with, read_call, tools};
+use super::{config, fed_back, home_with, home_with_config, read_call, tools};
+
+/// `skill://` 从配置的 skill 根读、`tool://` 只答这次能力面里的工具（`tool://codemode/doc` 是编进程序的完整
+/// 参考）；面外的工具与不存在的 skill 在 `prepare` 就是错误结果。
+#[tokio::test]
+async fn skill_and_tool_uris_come_from_this_runs_mounts() {
+    let skills = tempfile::tempdir().expect("skills 目录");
+    let review = skills.path().join("review");
+    std::fs::create_dir_all(&review).expect("skill 目录");
+    std::fs::write(
+        review.join("SKILL.md"),
+        "---\nname: review\ndescription: 审代码时用\n---\n先看测试。\n",
+    )
+    .expect("写 SKILL.md");
+    let home = home_with_config(
+        &config(&tools("\"read\", \"codemode\"")),
+        &format!("[paths]\nskill_dirs = [\"{}\"]\n", skills.path().display()),
+    );
+
+    let paths = [
+        "skill://",
+        "skill://review",
+        "tool://",
+        "tool://codemode/doc",
+        "tool://read/schema",
+        "tool://write/schema",
+        "skill://ghost",
+    ];
+    let mut round: Vec<_> = paths
+        .iter()
+        .enumerate()
+        .map(|(i, path)| read_call(i as u32 + 1, &format!("res-{i}"), path))
+        .collect();
+    round.push(text_round(paths.len() as u32 + 1, "读完了。"));
+    let llm = FakeLlm::new(vec![round]);
+    let gw = home.start(Arc::clone(&llm)).await;
+    let session = gw.open_session().await;
+    let run = gw
+        .submit(&session, "res-uris", "看看有哪些 skill 和工具")
+        .await
+        .run;
+    let detail = gw.wait_terminal(&run).await;
+    assert_eq!(detail.summary.state, RunState::Completed, "{detail:?}");
+
+    let results = fed_back(&llm);
+    assert_eq!(results.len(), paths.len(), "{results:?}");
+    let ok = |i: usize, needles: &[&str]| {
+        let (text, is_error) = &results[i];
+        assert!(!is_error, "{} 读得到：{text}", paths[i]);
+        for needle in needles {
+            assert!(text.contains(needle), "{} 里有 {needle}：{text}", paths[i]);
+        }
+    };
+    ok(0, &["skill://review — 审代码时用"]);
+    ok(1, &["先看测试。"]);
+    ok(2, &["tool://codemode — ", "tool://read — "]);
+    ok(
+        3,
+        &["# codemode 参考（tool://codemode/doc）", "api(", "256"],
+    );
+    ok(4, &["\"path\""]);
+    for (i, why) in [(5, "tool://"), (6, "skill://")] {
+        let (text, is_error) = &results[i];
+        assert!(is_error, "{} 该被拒：{text}", paths[i]);
+        assert!(text.contains(why), "{} 的报错指向 {why}：{text}", paths[i]);
+    }
+
+    gw.stop().await;
+}
 
 /// `read` 一个 workspace 里的真文件：正文回来。
 #[tokio::test]

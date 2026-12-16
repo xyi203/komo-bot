@@ -51,14 +51,6 @@ impl BotMigrationState {
         self.runtime_dir.join(MIGRATION_STATE_FILE)
     }
 
-    pub fn id_mapping(&self) -> BTreeMap<String, String> {
-        self.bots
-            .iter()
-            .filter(|entry| entry.old_id != entry.uuid)
-            .map(|entry| (entry.old_id.clone(), entry.uuid.clone()))
-            .collect()
-    }
-
     pub fn is_complete(&self) -> bool {
         self.bots
             .iter()
@@ -479,6 +471,7 @@ fn build_migrated_profile(
             sandbox: SandboxMode::Full,
             look_around: LookAroundConfig::default(),
             tidy_up: true,
+            peers: Default::default(),
         });
     };
 
@@ -536,6 +529,7 @@ fn build_migrated_profile(
             .map(LookAroundSection::into_config)
             .unwrap_or_default(),
         tidy_up: section.tidy_up.unwrap_or(true),
+        peers: Default::default(),
     })
 }
 

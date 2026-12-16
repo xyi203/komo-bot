@@ -403,6 +403,29 @@ impl KomoClient {
         .await
     }
 
+    pub async fn working(&self, session: &SessionId) -> ClientResult<Option<WorkingMemory>> {
+        self.get(&format!(
+            "/v1/sessions/{}/context/working",
+            path_segment(session.as_str())
+        ))
+        .await
+    }
+
+    pub async fn update_working(
+        &self,
+        session: &SessionId,
+        request: &WorkingRequest,
+    ) -> ClientResult<()> {
+        self.post(
+            &format!(
+                "/v1/sessions/{}/context/working",
+                path_segment(session.as_str())
+            ),
+            request,
+        )
+        .await
+    }
+
     /// 登记一条上下文编辑（`komo context drop` / `replace`）；带请求键，同键重发不登记第二遍。
     pub async fn context_edit(
         &self,
@@ -611,6 +634,43 @@ impl KomoClient {
     /// `now` 是「立刻走完」：把未完成的 Run 各写一条明确取消（回执里的 `cancelled`）再进
     /// `deleted`。不带 `now` 时，`closing → deleted` 由 reconcile 在"已无未完成 Run"时
     /// 推进——那是判定，不是时钟。
+    /// 归档（`POST /v1/sessions/{id}/archive`）：在跑的不带 `stop` 被拒。
+    pub async fn archive_session(
+        &self,
+        session: &SessionId,
+        stop: bool,
+    ) -> ClientResult<SessionLifecycleResponse> {
+        self.post(
+            &format!("/v1/sessions/{session}/archive"),
+            &ArchiveSessionRequest { stop },
+        )
+        .await
+    }
+
+    /// 删除（`POST /v1/sessions/{id}/remove`）：停下、逻辑删除，「已归档」里也不再列。
+    pub async fn remove_session(
+        &self,
+        session: &SessionId,
+    ) -> ClientResult<SessionLifecycleResponse> {
+        self.post(
+            &format!("/v1/sessions/{session}/remove"),
+            &serde_json::json!({}),
+        )
+        .await
+    }
+
+    /// 恢复（`POST /v1/sessions/{id}/restore`）：归档或删除了的回到活着的。
+    pub async fn restore_session(
+        &self,
+        session: &SessionId,
+    ) -> ClientResult<SessionLifecycleResponse> {
+        self.post(
+            &format!("/v1/sessions/{session}/restore"),
+            &serde_json::json!({}),
+        )
+        .await
+    }
+
     pub async fn delete_session(
         &self,
         session: &SessionId,
@@ -813,7 +873,54 @@ impl KomoClient {
             .await
     }
 
-    /// `komo item note|ask|answer`：评论、向主人提问、答复。
+    /// `komo item note|ask|answer`：评论、向用户提问、答复。
+    /// `komo bot send`（`docs/redesign-bots.md` §3）。
+    pub async fn bot_send(
+        &self,
+        request: &komo_kernel::protocol::http::BotSendRequest,
+    ) -> ClientResult<CommandReply> {
+        self.post("/v1/bot-messages", request).await
+    }
+
+    /// `komo bot reply`。
+    pub async fn bot_reply(
+        &self,
+        id: &str,
+        request: &komo_kernel::protocol::http::BotReplyRequest,
+    ) -> ClientResult<CommandReply> {
+        self.post(
+            &format!("/v1/bot-messages/{}/reply", path_segment(id)),
+            request,
+        )
+        .await
+    }
+
+    /// `komo bot inbox`：调用方这个 bot 的往来（Run 身份必给）。
+    pub async fn bot_inbox(
+        &self,
+        session: &str,
+        run: &str,
+        limit: Option<usize>,
+    ) -> ClientResult<komo_kernel::protocol::http::BotMessagesResponse> {
+        let mut query = vec![("session", session.to_owned()), ("run", run.to_owned())];
+        if let Some(limit) = limit {
+            query.push(("limit", limit.to_string()));
+        }
+        self.get_with("/v1/bot-messages", &query).await
+    }
+
+    /// `komo bot list`：在 Run 里给身份时标出自己。
+    pub async fn bot_peers(
+        &self,
+        who: Option<(&str, &str)>,
+    ) -> ClientResult<komo_kernel::protocol::http::BotPeersResponse> {
+        let query = match who {
+            Some((session, run)) => vec![("session", session.to_owned()), ("run", run.to_owned())],
+            None => Vec::new(),
+        };
+        self.get_with("/v1/bot-peers", &query).await
+    }
+
     pub async fn item_note(
         &self,
         item: &ItemId,
@@ -1385,6 +1492,8 @@ mod wire_tests {
                     from: Seq(7),
                     limit: Some(500),
                     lean: None,
+                    last: None,
+                    before: None,
                 },
             )
             .await

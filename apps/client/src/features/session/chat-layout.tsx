@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import type { ReactNode, RefObject } from "react";
+import { useState, type ReactNode, type RefObject } from "react";
 import { Icon } from "@/components/icon";
 import { useConnection } from "@/lib/connection";
 import { cn } from "@/lib/utils";
@@ -8,13 +8,17 @@ import { m } from "@/paraglide/messages.js";
 /**
  * 对话页的外框：左上角的名字，正文区，下面的输入框；`aside` 是桌面壳的内置浏览器（有才出现）。
  * 名字照 Claude 桌面端放左上角、不加框，`title` 给了就用它代替纯文字（对话页是带下拉箭头的对话菜单）。
- * 名字浮在正文上面（不占高度），与右上角的按钮同高对齐；正文顶上留出它的位置，再叠一段白到透明的渐隐，滚上去的字不会在名字后面被切成半行。
+ * 顶栏浮在正文上（docs/redesign-product.md §4.2）：窄屏的返回键、bot 名胶囊（带对话名）、模型胶囊、右边的按钮排在同一行；
+ * 它是 `--surface` 实底（2026-12-15 起；原来的渐隐让手机上滚过的字透出来、被压住半行），正文滚到它下面后底边出一条 1px 的线。
  * 给了 `hero`（还没说过话的新对话）就不画正文，标题与输入框一起居中，发出第一句话后由调用方去掉它，回到输入框在底部的样子。
  */
 export function ChatLayout({
   name,
   title,
+  model,
   backBot,
+  backTo,
+  backLabel,
   scroller,
   onScroll,
   aside,
@@ -27,8 +31,13 @@ export function ChatLayout({
   name: string;
   /** 代替纯文字名字的标题（bot 页是 bot 名加状态）。 */
   title?: ReactNode;
+  /** 名字后面的模型胶囊。 */
+  model?: ReactNode;
   /** 窄屏返回键回到哪个 bot 的会话；不给就回 bot 列表。 */
   backBot?: string;
+  /** 窄屏返回键回到哪段会话（worker 回派它的支线 / worker）；给了优先于 `backBot`。 */
+  backTo?: string;
+  backLabel?: string;
   scroller?: RefObject<HTMLDivElement | null>;
   onScroll?: (el: HTMLDivElement) => void;
   aside?: ReactNode;
@@ -41,6 +50,7 @@ export function ChatLayout({
   hero?: ReactNode;
   children?: ReactNode;
 }) {
+  const [scrolled, setScrolled] = useState(false);
   return (
     <div
       className={cn(
@@ -55,14 +65,23 @@ export function ChatLayout({
       )}
     >
       <div className="relative flex min-h-0 min-w-0 flex-col">
-        <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 z-10 h-14 bg-linear-to-b from-surface from-30% to-transparent" />
+        <div
+          className={cn(
+            "absolute inset-x-0 top-0 z-20 flex h-14 items-center gap-1 bg-surface pr-4 pl-[calc(1rem+var(--shell-left,0px))] transition-shadow narrow:pr-2 narrow:pl-1",
+            scrolled && !hero && "shadow-[0_1px_0_var(--color-border)]",
+          )}
+        >
         {/* 窄屏：左上角返回（单栏下对话页是全屏的，没有别处可回）：bot 的主会话回 bot 列表，worker 等会话回派它的 bot */}
         {(() => {
           const className =
-            "absolute top-2 left-1 z-20 hidden size-11 place-items-center rounded-full text-muted no-underline transition-colors active:bg-hover narrow:grid";
+            "hidden size-11 shrink-0 place-items-center rounded-full text-muted no-underline transition-colors active:bg-hover narrow:grid";
           const icon = <Icon name="left" className="size-5" />;
-          return backBot ? (
-            <Link to="/bots/$id" params={{ id: backBot }} aria-label={m.nav_back_bot()} title={m.nav_back_bot()} className={className}>
+          return backTo ? (
+            <Link to="/sessions/$sessionId" params={{ sessionId: backTo }} aria-label={backLabel ?? m.worker_back()} title={backLabel ?? m.worker_back()} className={className}>
+              {icon}
+            </Link>
+          ) : backBot ? (
+            <Link to="/bots/$id" params={{ id: backBot }} aria-label={backLabel ?? m.nav_back_bot()} title={backLabel ?? m.nav_back_bot()} className={className}>
               {icon}
             </Link>
           ) : (
@@ -71,12 +90,14 @@ export function ChatLayout({
             </Link>
           );
         })()}
-        <header className="absolute top-3 left-4 z-20 flex h-8 max-w-[60%] items-center narrow:top-2.5 narrow:left-12">
-          <h1 className={cn("max-w-full min-w-0 text-body font-medium", title ? "flex" : "truncate px-2")}>{title ?? name}</h1>
+        <header className="flex h-8 min-w-0 flex-1 items-center gap-1">
+          <h1 className={cn("m-0 min-w-0 shrink text-body font-medium", title ? "flex" : "truncate px-2")}>{title ?? name}</h1>
+          {model}
         </header>
-        {corner && <div className="absolute top-3 right-4 z-20 flex gap-1 narrow:top-2.5 narrow:right-2">{corner}</div>}
+        {corner && <div className="flex shrink-0 items-center gap-1">{corner}</div>}
+        </div>
         {hero ? (
-          <div className="flex min-h-0 flex-1 flex-col justify-center overflow-auto pt-14 pb-[14vh]">
+          <div className="flex min-h-0 flex-1 flex-col justify-center-safe overflow-auto pt-14 pb-[14vh] keyboard:justify-end keyboard:pb-0">
             <div className="mb-7 px-8 text-center max-[600px]:px-4">{hero}</div>
             <ConnectionNotice />
             {composer}
@@ -85,8 +106,12 @@ export function ChatLayout({
           <>
             <div
               ref={scroller}
-              onScroll={onScroll ? (event) => onScroll(event.currentTarget) : undefined}
-              className="min-h-0 flex-1 overflow-auto px-8 pt-14 pb-6 max-[600px]:px-4 max-[600px]:pb-4"
+              onScroll={(event) => {
+                const el = event.currentTarget;
+                setScrolled(el.scrollTop > 4);
+                onScroll?.(el);
+              }}
+              className="min-h-0 flex-1 overflow-auto px-8 pt-18 pb-6 max-[600px]:px-4 max-[600px]:pb-4"
             >
               <div className="mx-auto max-w-180">{children}</div>
             </div>

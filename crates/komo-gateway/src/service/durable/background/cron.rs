@@ -96,7 +96,9 @@ fn new_session(config: &ConfigSnapshot, spec: &FireSpec) -> Result<NewSession, C
     let mut new = NewSession::new(agent)
         .kind(SessionKind::Cron)
         .title(job.name.clone())
-        .source(format!("cron:{}", job.id));
+        .source(format!("cron:{}", job.id))
+        // 每次定时运行（含主动看看）都是看不见的对话：结论投进主对话，过程在运行记录里看。
+        .hidden_run();
     if let Some(dir) = &job.workdir {
         new = new.workdir(dir.display().to_string());
     }
@@ -328,6 +330,20 @@ impl CronTarget for DurableCronTarget {
         match spec.job.command.clone() {
             Some(command) => self.fire_command(core, new, &spec, &command).await,
             None => self.fire_prompt(core, new, &spec).await,
+        }
+    }
+
+    /// 主动看看的预检（不调模型）：没有新东西或已降频时跳过这一槽。别的 Job 不问。
+    async fn precheck(
+        &self,
+        job: &CronJob,
+        now: jiff::Timestamp,
+    ) -> Result<Option<String>, CronError> {
+        match crate::service::look_around::agent_of_look_around_job(job.id.as_str()) {
+            Some(agent) => {
+                Ok(crate::service::look_around_precheck::precheck(&self.state, agent, now).await)
+            }
+            None => Ok(None),
         }
     }
 

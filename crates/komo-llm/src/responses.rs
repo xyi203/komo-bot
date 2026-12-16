@@ -101,7 +101,6 @@ pub struct OpenAiResponsesLlm {
     credential: Credential,
     transport: Arc<dyn HttpTransport>,
     caps: EffortCapabilities,
-    max_output_tokens: Option<u32>,
 }
 
 impl std::fmt::Debug for OpenAiResponsesLlm {
@@ -139,14 +138,7 @@ impl OpenAiResponsesLlm {
             credential,
             transport,
             caps,
-            max_output_tokens: None,
         })
-    }
-
-    /// 单轮输出上限。不设就由服务端决定。
-    pub fn with_max_output_tokens(mut self, max_output_tokens: u32) -> Self {
-        self.max_output_tokens = Some(max_output_tokens);
-        self
     }
 
     pub fn config(&self) -> &ModelConfig {
@@ -206,7 +198,6 @@ impl LlmClient for OpenAiResponsesLlm {
             tools: req.tools,
             instructions,
             input: replay(&req.messages),
-            max_output_tokens: self.max_output_tokens,
             usage: TokenUsage::default(),
             round: 0,
         }))
@@ -313,7 +304,6 @@ struct ResponsesDriver {
     instructions: String,
     /// 到目前为止的全部 items——**回放靠它全量携带**（`store: false`）。
     input: Vec<Value>,
-    max_output_tokens: Option<u32>,
     usage: TokenUsage,
     round: u32,
 }
@@ -335,7 +325,7 @@ impl TurnDriver for ResponsesDriver {
             &self.input,
             &self.tools,
             effort.as_option(),
-            self.max_output_tokens,
+            None,
         );
         wire::with_prompt_cache_key(&mut body, &self.session.to_string());
         let started = Instant::now();
@@ -621,7 +611,7 @@ impl Assembled {
             &wire::reasoning_removals(response.input_transformations.as_ref()),
         );
         if let Some(usage) = response.usage {
-            self.usage = usage.to_kernel();
+            self.usage = crate::model_stream::unless_all_zero(usage.to_kernel());
         }
         if let Some(output) = response.output {
             self.final_output = Some(output);
@@ -773,6 +763,31 @@ mod tests {
         assert_eq!(round.usage.input, Some(5));
         assert_eq!(round.usage.reasoning, Some(1));
         assert!(!round.truncated);
+    }
+
+    /// 中转对带工具调用的回复报全 0 的 usage：记成未知，不是 0。
+    #[test]
+    fn an_all_zero_usage_is_unknown_not_zero() {
+        let round = assemble(&[
+            (
+                wire::OUTPUT_ITEM_ADDED,
+                r#"{"output_index":0,"item":{"type":"function_call","call_id":"call_1","name":"read","arguments":""}}"#,
+            ),
+            (
+                wire::FUNCTION_ARGS_DONE,
+                r#"{"output_index":0,"arguments":"{\"path\":\"a.txt\"}"}"#,
+            ),
+            (
+                wire::RESPONSE_COMPLETED,
+                r#"{"response":{"status":"completed","output":[
+                    {"type":"function_call","id":"fc_1","call_id":"call_1","name":"read","arguments":"{\"path\":\"a.txt\"}"}
+                ],"usage":{"input_tokens":0,"input_tokens_details":{"cached_tokens":0},"output_tokens":0,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":0}}}"#,
+            ),
+        ])
+        .unwrap();
+
+        assert_eq!(round.tool_calls.len(), 1);
+        assert!(round.usage.is_unknown(), "{:?}", round.usage);
     }
 
     /// §13.2：reasoning 项（含 `encrypted_content`）原样进 `provider_blocks`。

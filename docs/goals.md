@@ -76,7 +76,7 @@ area:  active → retired →（reopen）active
 | `komo area retire ID` / `reopen ID` | 不再管 / 重开 | active / retired |
 | `komo area list [--all]` / `show ID` | 清单 / 详情 | — |
 
-> **以上 `komo area` 五行：lean 起这一组命令已删**（`docs/lean.md` §2.2：area 并进 automation；有定时的转成 automation，没有的用 `komo automation migrate-areas` 列出来交主人决定），保留作历史。
+> **以上 `komo area` 五行：lean 起这一组命令已删**（`docs/lean.md` §2.2：area 并进 automation；有定时的转成 automation，没有的用 `komo automation migrate-areas` 列出来交用户决定），保留作历史。
 
 - `list` 默认只列未结案的，`--all` 带上结案的。一条一行：`id@版本 状态 标题`，goal 另带下一步或在等什么、截止日期与"已超期"，area 另带标准。
 - 状态不允许的操作报错并说明当前状态，不静默忽略。状态没变（对 `parked` 再 park）返回原样、不升版。
@@ -87,10 +87,13 @@ area:  active → retired →（reopen）active
 
 | 操作 | 改的是 | Run 里（带 `KOMO_SESSION` / `KOMO_RUN`） | 终端里 |
 |---|---|---|---|
-| add、done、drop、park、retire、reopen、edit | 用户要做 / 要管什么 | 要有这个 Run 里用户说的话，作为证据追加（规则同 `memory add`，§9.3）；一句都没有就拒绝 | 直接改，不带证据 |
+| add、drop、park、retire、reopen、edit | 用户要做 / 要管什么 | 要有这个 Run 里用户说的话，作为证据追加（规则同 `memory add`，§9.3）；一句都没有就拒绝 | 直接改，不带证据 |
+| done | 按用户定下的完成标准结案 | 有用户说的话就引作证据；没有（被 monitor、automation、worker 交回叫醒的 Run）就要带一句核对说明 `--checked '…'`（协议字段 `checked`），记成 Agent 的核对（`EvidenceRef::Check`，来源 `model_inference`，不冒充用户原话）；有原话时也可同时带。两样都没有才拒 | 直接改，不带证据 |
 | next、wait、resume、link、unlink | 推进的进度 | 不要求用户原话：推进是 Agent 自己的工作（它提了工单、转等待） | 直接改 |
 
-这和 `memory add` 一样不是安全边界（bash 去掉两个变量就走终端那条路，§7 没有 Policy），分的是常态下谁在说话。后台任务会话（`kind = task`）与 Cron 的 Run 里改承诺类操作被拒：那里没有用户原话。
+这和 `memory add` 一样不是安全边界（bash 去掉两个变量就走终端那条路，§7 没有 Policy），分的是常态下谁在说话。后台任务会话（`kind = task`）与 Cron 的 Run 里改承诺类操作被拒：那里没有用户原话。后台任务会话也不能 done（带了核对说明也不行），交回主会话结案。
+
+**done 不再非要用户原话（2026-12-13）。** 原来 done 算承诺类：用户说「推吧」，主会话推完后被 CI 监听叫醒，那个 Run 里没有用户的话，想按完成标准结案被拒，只能再让用户回一句「结了」。完成标准（`done_means`）是 add 时用户用原话定的，达到标准后结案是推进，不是改承诺，所以 done 从 `ItemVerb::is_commitment` 里拿出来，走 `ItemManager::done_evidence`：原话或核对说明有一样就行。核对说明一行、≤ 300 字、不像凭证（同其余文字）；终端里带了只核对格式、不记。测试：kernel `verbs_parse_and_split_into_commitment_and_progress`；items `a_done_without_user_words_needs_and_records_the_agents_check`、`a_done_with_user_words_can_also_carry_a_check`、`only_done_takes_a_check_the_rest_still_need_user_words`、`a_background_task_session_cannot_change_a_commitment`；gateway `items::a_run_without_user_words_can_progress_but_not_commit`。
 
 **系统提示。** `SELF_BLOCK` 加一句静态文字：用户说开始做某事、开始管某事、在等某人某事、先放一放、办完了、不管了，就当场用 `komo goal` / `komo area` 记下；推进时更新下一步。
 
@@ -101,8 +104,8 @@ area:  active → retired →（reopen）active
 - **状态不允许报 409**（`conflict`，消息写出当前状态与允许的起点）；种类不对、字段不对报 400；预期版本不符报 409 `version_conflict`；private / off 会话报 403 `denied`，读写都拦。
 - **可空字段给空串 = 清空**：`komo goal next ID ""` 清下一步，`komo area edit --standard ""` 清标准；标题与 `waiting_for` 不许空。所有文字去首尾空白、不许换行（清单与注入都是一行一条）、标题 ≤ 80 字、其余 ≤ 300 字（同记忆的 `MAX_CONTENT_CHARS`）、不像凭证。
 - **动词只认自己的字段**，带了别的报错（`park` 带 `title`）；`--due` 与 `--no-due` 互斥。CLI 在每次改动里带上 `kind`，拿领域的 id 跑 `komo goal edit` 报错而不是悄悄改了领域。
-- **今天由 Gateway 给**：每个响应带 `today`（系统时区的日历日，换算不出来退回 UTC 日期），客户端按它读超期。
-- **证据只在真改了时追加**（按引用去重）；状态没变的承诺类操作仍要先过原话这一关。Cron 的 Run 不单列：提示词不算用户原话，自然被拒。
+- **今天由 Gateway 给**：每个响应带 `today`（用户时区的日历日——`config.toml` 的 `[owner] timezone`，没写是系统时区，2026-12 起；换算不出来退回 UTC 日期），客户端按它读超期。
+- **证据只在真改了时追加**（按引用去重）；状态没变的承诺类操作仍要先过原话这一关（done 过"原话或核对说明"这一关）。Cron 的 Run 不单列：提示词不算用户原话，自然被拒。
 - 清单按创建先后（id）排，整表读出在内存里筛；不开索引。
 
 测试：kernel `every_goal_transition_follows_the_table`、`every_area_transition_follows_the_table`、`a_verb_of_the_other_kind_is_refused`、`leaving_waiting_clears_what_it_waited_for_and_closing_stamps_closed_at`、`resume_can_carry_a_new_next_step`、`an_unchanged_result_is_a_no_op`、`kind_specific_fields_are_refused_on_the_wrong_kind`、`overdue_is_read_from_the_due_date_and_today`、`a_matter_round_trips_through_json_with_an_iso_due_date`、`verbs_parse_and_split_into_commitment_and_progress`、`an_add_request_carries_the_due_date_as_iso_text`；store `a_matter_round_trips_through_the_row`、`a_stale_revision_writes_nothing`、`the_list_hides_closed_matters_unless_asked`（DDL 对齐与可补列由 `models::tests` 对全部表覆盖）；runtime `an_add_inside_a_run_cites_the_users_words`、`a_commitment_without_user_words_is_refused_but_progress_is_not`、`a_background_task_session_cannot_change_a_commitment`、`malformed_requests_are_refused`、`an_unchanged_state_returns_the_matter_as_is`；gateway 端到端（放在 `tests/memory`，少链接一个二进制）`matters::a_goal_walks_its_whole_life_over_http`（add → next → wait → resume → done → reopen，含 409 与版本冲突）、`an_area_retires_and_reopens_and_refuses_goal_verbs`、`a_run_without_user_words_can_progress_but_not_commit`、`a_private_or_off_session_cannot_see_or_change_matters`，以及 `http::matters::tests::today_is_the_local_calendar_date`；client `a_matter_list_is_one_line_per_matter`、`a_matter_detail_shows_every_field_and_the_overdue_mark`；bin `goal_and_area_commands_parse`；agent `the_self_block_teaches_recording_goals_and_areas_and_stays_byte_stable`。`cargo fmt --check` 通过；`cargo test --workspace --no-fail-fast`：2443 通过、0 失败、12 忽略。增量 `cargo build --timings`：35.33 秒，报告 `target/cargo-timings/cargo-timing-20261029T024754257Z-f55de822e3512fa2.html`。未验证：没装二进制、没在真 Gateway 上跑 CLI，Agent 是否按 `SELF_BLOCK` 那句当场记没有真模型验证；端到端用例里的 Run 原话走的是脚本化模型，不经真 bash 的 `KOMO_SESSION` / `KOMO_RUN`（那一段与 `memory add` 共用，见 `memory.md` §9.3 的 Durable Run 身份验收）。

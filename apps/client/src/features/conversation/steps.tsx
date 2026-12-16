@@ -19,10 +19,10 @@ export const CATEGORY_ICON: Record<Category, IconName> = {
   edit: "edit",
   commands: "term",
   code: "code",
-  subagents: "branch",
+  subagents: "worker",
   waiting: "clock",
   items: "target",
-  memory: "leaf",
+  memory: "memory",
   tools: "plug",
 };
 
@@ -98,12 +98,11 @@ export function StepsFold({ seg, live, defaultOpen = false }: { seg: Extract<Seg
           <Icon name={CATEGORY_ICON[title.icon]} />
         </span>
         <Icon name={open ? "chev-up" : "down"} className="hidden group-hover/head:block group-focus-visible/head:block group-aria-expanded/head:block" />
-        <span className="min-w-0 truncate">
-          <span className={cn(live && "text-shimmer")}>{title.text}</span>
-          {/* 细节换了（换了一个调用、来了新的思考）就淡入一次 */}
-          {title.detail && <span key={title.detail} className={cn("text-faint", live && "process-in inline-block")}> · {title.detail}</span>}
-        </span>
-        {failed > 0 && <span className="text-negative">· {m.steps_failed({ count: failed })}</span>}
+        {/* 标题、失败计数、细节一行排开：失败计数紧跟标题、不折行；有细节时挤不下只截细节（标题很短，不让它被截掉零点几像素出省略号），没细节时截标题 */}
+        <span className={cn(title.detail ? "shrink-0 whitespace-nowrap" : "min-w-0 truncate", live && "text-shimmer")}>{title.text}</span>
+        {failed > 0 && <span className="shrink-0 whitespace-nowrap text-negative">· {m.steps_failed({ count: failed })}</span>}
+        {/* 细节换了（换了一个调用、来了新的思考）就淡入一次 */}
+        {title.detail && <span key={title.detail} className={cn("min-w-0 truncate text-faint", live && "process-in")}>· {title.detail}</span>}
       </button>
       {open && (
         <div className="process-in mt-2 grid max-h-[min(400px,50vh)] grid-cols-[minmax(0,1fr)] gap-1 overflow-auto pl-6">

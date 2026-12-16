@@ -854,3 +854,26 @@ fn line_messages_project_in_entry_order_and_backfill_equals_live() {
     assert!(list.task.is_none());
     assert!(backfill.windows(2).all(|w| w[0].seq < w[1].seq));
 }
+
+/// 等额度的那句说明是一轮中途说的，挂在那一轮下；别的来源的话在同一个位置照旧不挂。
+#[test]
+fn the_quota_notice_belongs_to_its_run() {
+    for (source, owned) in [("quota", true), ("cron", false)] {
+        let entries = [
+            user(2, "q1"),
+            entry(4, "main.reply").with_data(json!({"text": "说明", "source": source})),
+            assistant(6, "a1", &[]),
+        ];
+        let events = legacy_events(SESSION, &entries, &[input_sub(1, done(2, 6))]);
+        let of = |name: &str| {
+            events
+                .iter()
+                .find(|event| event.payload.type_name() == name)
+                .unwrap_or_else(|| panic!("没有 {name}"))
+        };
+        let answer = of("message.assistant");
+        assert!(answer.run.is_some());
+        let expected = owned.then(|| answer.run.clone()).flatten();
+        assert_eq!(of("line.reply").run, expected, "{source}");
+    }
+}

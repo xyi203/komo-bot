@@ -119,7 +119,9 @@ async fn a_script_with_two_sub_calls_returns_only_its_text_and_leaves_one_nested
     assert_eq!(status, "completed");
     // `grep` 写了 stdout：脚本拿到的是完整 stdout，不是预览。
     assert!(view.contains("read output | stdout of grep"), "{view}");
-    assert!(view.contains("调用了 2 次工具：read×1、grep×1"), "{view}");
+    // 两次顺利的调用：末尾不附调用摘要，外层也没有抬头（快、成功、没截断）。
+    assert!(!view.contains("调用了"), "{view}");
+    assert!(!view.contains("[codemode ·"), "{view}");
     assert_eq!((read.runs(), grep.runs()), (1, 1));
 
     let tasks = world.tasks("komo.tool").await;
@@ -228,7 +230,7 @@ async fn atools_calls_run_as_concurrent_nested_tasks_keyed_in_script_order() {
     let (status, view) = only_result(&world).await;
     assert_eq!(status, "completed");
     assert!(view.contains("read output | grep output"), "{view}");
-    assert!(view.contains("调用了 2 次工具：read×1、grep×1"), "{view}");
+    assert!(!view.contains("调用了"), "两次顺利的调用不附摘要：{view}");
     let tasks = world.tasks("komo.tool").await;
     let children = nested(&tasks);
     assert_eq!(children.len(), 2);
@@ -1209,5 +1211,88 @@ async fn a_changed_nested_result_breaks_the_streak_even_if_script_prints_nothing
             .iter()
             .any(|e| e.data.as_ref().is_some_and(|d| d.get("count").is_some()))
     );
+    engine.close().await.unwrap();
+}
+
+/// \`docs/codemode.md\` §5：bash 正常退出、退出码非零（grep 没匹配）是个值，不算失败——脚本拿到
+/// 干净的 \`r.text\`（\`exit=1\` 一行加输出），外层不写「失败」，末尾摘要单独计「bash 非零退出」。
+#[tokio::test]
+async fn a_bash_nonzero_exit_is_a_value_counted_apart_from_failures() {
+    use komo_kernel::types::refs::ToolResultStatus;
+    use komo_kernel::types::tool::ToolOutput;
+    let world = World::new();
+    let bash = Arc::new(TestTool {
+        output: Some(ToolOutput {
+            status: ToolResultStatus::Failed,
+            result: json!({"exit_code": 1, "stdout_excerpt": "", "stderr_excerpt": "", "timed_out": false}),
+            exit_code: Some(1),
+            artifacts: vec![],
+            images: vec![],
+            preview: Some("exit=1 stdout=0B stderr=0B\n".into()),
+        }),
+        ..TestTool::writer("bash", &world.log)
+    });
+    setup(&world, vec![bash]);
+    script_round(
+        &world,
+        "const r = await tools.bash({ command: 'grep x f' });\ntext(r.status + ' ' + r.result.exit_code + ' ' + JSON.stringify(r.text));",
+    );
+    let engine = world.open().await;
+    let id = world.submit(&engine, "go").await;
+    world.harness.wait(&engine, id).await.unwrap();
+    let (status, view) = only_result(&world).await;
+    assert_eq!(status, "completed", "{view}");
+    assert!(view.contains(r#"failed 1 "exit=1\n""#), "{view}");
+    assert!(view.contains("bash 非零退出 1 次（exit 1×1）"), "{view}");
+    assert!(!view.contains("失败"), "{view}");
+    engine.close().await.unwrap();
+}
+
+/// \`docs/codemode.md\` §5：read 找不到文件不抛，返回 \`{status: "failed", text, result: null}\`，
+/// 脚本接着往下走；别的失败（参数错等）照旧抛 ToolError。
+#[tokio::test]
+async fn a_missing_file_read_is_a_failed_value_not_a_throw() {
+    use komo_kernel::types::tool::ToolError;
+    let world = World::new();
+    let read = Arc::new(TestTool {
+        execute_error: Some(ToolError::Failed {
+            message: "/nope.txt 不存在".into(),
+        }),
+        ..TestTool::reader("read", &world.log)
+    });
+    let after = Arc::new(TestTool::reader("grep", &world.log));
+    setup(&world, vec![read, after.clone()]);
+    script_round(
+        &world,
+        "const r = await tools.read({ path: '/nope.txt' });\nconst g = await tools.grep({ pattern: 'x' });\ntext([r.status, r.text, String(r.result), g.text].join(' | '));",
+    );
+    let engine = world.open().await;
+    let id = world.submit(&engine, "go").await;
+    world.harness.wait(&engine, id).await.unwrap();
+    let (_status, view) = only_result(&world).await;
+    assert!(
+        view.contains("failed | /nope.txt 不存在 | null | grep output"),
+        "{view}"
+    );
+    assert!(!view.contains("<traceback>"), "{view}");
+    assert_eq!(after.runs(), 1, "脚本没被打断");
+    engine.close().await.unwrap();
+}
+
+/// 调用多于 5 次的顺利脚本末尾仍附调用摘要（模型未必记得调了什么）。
+#[tokio::test]
+async fn a_busy_script_still_ends_with_the_call_summary() {
+    let world = World::new();
+    let read = Arc::new(TestTool::reader("read", &world.log));
+    setup(&world, vec![read]);
+    script_round(
+        &world,
+        "for (let i = 0; i < 6; i++) await tools.read({ path: 'a' + i });\ntext('done');",
+    );
+    let engine = world.open().await;
+    let id = world.submit(&engine, "go").await;
+    world.harness.wait(&engine, id).await.unwrap();
+    let (_status, view) = only_result(&world).await;
+    assert!(view.contains("调用了 6 次工具：read×6"), "{view}");
     engine.close().await.unwrap();
 }

@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use komo_kernel::durable::task::NextTaskState;
 use komo_kernel::durable::{TaskId, TaskOutcome, TaskState};
+use komo_kernel::projection::DEFAULT_MODEL_RESULT_BYTES;
 use komo_kernel::protocol::nested::bounded_args;
 use komo_kernel::traits::OutputWriter;
 use komo_kernel::types::plan::Replay;
@@ -37,6 +38,8 @@ use crate::durable::tx::{Ownership, TaskOptions};
 use komo_tools::codemode::{ScriptCatalog, ScriptTool};
 use komo_tools::tools::codemode::NOT_IN_SCRIPTS;
 
+/// 正常结束的脚本调了不超过这么多次工具、也没有 bash 非零退出时，末尾不附调用摘要。
+const QUIET_CALLS: usize = 5;
 /// 一段脚本最多调这么多次工具。
 const MAX_CALLS: usize = 256;
 /// 脚本里没写 `timeout_secs` 的 shell 命令比脚本的墙钟多给几秒：脚本先到点，由它统一收场。
@@ -170,9 +173,10 @@ async fn run_script(
         )
     };
     // 非 bash 结果的模型视图保留头部：失败原因与已交付调用必须先于大段脚本输出。
-    let child_failed = calls
-        .iter()
-        .any(|call| !call.ok || call.status == Some(ToolResultStatus::Failed));
+    let child_failed = calls.iter().any(NestedCall::failed);
+    // 正常结束时末尾的调用摘要只在有信息时给：有 bash 非零退出、调用多（模型未必记得调了什么）、
+    // 或正文要被截断。两三个顺利的调用，模型自己知道调了什么。
+    let nonzero = calls.iter().any(|call| call.nonzero_exit().is_some());
     let text = if outcome.timed_out {
         timed_out_text(&outcome.outputs, &calls, ctx.call_timeout, &set.env.script)
     } else {
@@ -188,7 +192,8 @@ async fn run_script(
         if let Some(error) = &outcome.error {
             text.push_str(&format!("\n<traceback>\n{error}\n</traceback>"));
         }
-        if outcome.error.is_none() && !child_failed && !calls.is_empty() {
+        let busy = calls.len() > QUIET_CALLS || text.len() > DEFAULT_MODEL_RESULT_BYTES;
+        if outcome.error.is_none() && !child_failed && (nonzero || busy) {
             text.push_str(&format!("\n（{}）", summary(&calls)));
         }
         text
@@ -368,6 +373,7 @@ impl Script<'_> {
                 return Err(message);
             }
         };
+        let result = missing_file_as_value(&name, result);
         let reply = if result.uncertain {
             let message = result
                 .error
@@ -396,6 +402,7 @@ impl Script<'_> {
         uncertain: bool,
     ) {
         let (args, arguments) = shown;
+        let is_bash = tool == "bash";
         let call = NestedCall {
             id: nested_key(index),
             tool,
@@ -409,6 +416,11 @@ impl Script<'_> {
             output: result.and_then(|result| result.output.clone()),
             elapsed_ms: started.elapsed().as_millis() as u64,
             error: reply.as_ref().err().cloned(),
+            exit_code: result
+                .filter(|_| is_bash)
+                .and_then(|result| result.value.as_ref())
+                .filter(|value| value["result"]["timed_out"] != true)
+                .and_then(|value| value["result"]["exit_code"].as_i64()),
         };
         self.state().calls.push((index, call));
     }
@@ -436,6 +448,7 @@ impl Script<'_> {
                     output: result.and_then(|result| result.output.clone()),
                     elapsed_ms: 0,
                     error: result.and_then(|result| result.error.clone()),
+                    exit_code: None,
                 },
             ));
         }
@@ -596,6 +609,24 @@ impl Script<'_> {
             Some(reason) => Err(uncertain(interruption(&reason, docs, set))),
         }
     }
+}
+
+/// `read` 找不到文件：交给脚本一个 `{status: "failed", text: 原因, result: null}`，不抛
+/// `ToolError`——和 bash 的非零退出一样是个值，脚本查 `status` 自己决定（`docs/codemode.md` §5）。
+/// 只认「不存在」这一种业务失败；参数错、被拒、结果不明照旧抛。`edit` 不动：改错文件的代价大。
+fn missing_file_as_value(name: &str, mut result: NestedResult) -> NestedResult {
+    if name != "read" || result.uncertain || result.value.is_some() {
+        return result;
+    }
+    let Some(error) = result.error.take() else {
+        return result;
+    };
+    if error.contains("不存在") {
+        result.value = Some(json!({ "status": "failed", "text": error, "result": Value::Null }));
+    } else {
+        result.error = Some(error);
+    }
+    result
 }
 
 /// "已中断"的正文：为什么中断，加已执行的子调用清单（有副作用的标 `← 对外`）。

@@ -32,6 +32,21 @@ pub(crate) struct NestedCall {
     pub(crate) elapsed_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) error: Option<String>,
+    /// bash 正常跑完的退出码（超时、转后台、起不来的没有）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) exit_code: Option<i64>,
+}
+
+impl NestedCall {
+    /// bash 正常退出、退出码非零（`grep` 没匹配一类）：那是命令的答案，不算工具失败，摘要里单独计。
+    pub(crate) fn nonzero_exit(&self) -> Option<i64> {
+        self.exit_code.filter(|code| *code != 0)
+    }
+
+    /// 真的失败了：宿主没正常返回，或工具报了失败——bash 的非零退出除外。
+    pub(crate) fn failed(&self) -> bool {
+        (!self.ok || self.status == Some(ToolResultStatus::Failed)) && self.nonzero_exit().is_none()
+    }
 }
 
 pub(crate) fn summary(calls: &[NestedCall]) -> String {
@@ -42,10 +57,14 @@ pub(crate) fn summary(calls: &[NestedCall]) -> String {
             None => counts.push((&call.tool, 1)),
         }
     }
-    let failed = calls
-        .iter()
-        .filter(|call| !call.ok || call.status == Some(ToolResultStatus::Failed))
-        .count();
+    let failed = calls.iter().filter(|call| call.failed()).count();
+    let mut exits: Vec<(i64, usize)> = Vec::new();
+    for code in calls.iter().filter_map(NestedCall::nonzero_exit) {
+        match exits.iter_mut().find(|(known, _)| *known == code) {
+            Some((_, count)) => *count += 1,
+            None => exits.push((code, 1)),
+        }
+    }
     let unknown = calls
         .iter()
         .filter(|call| call.status == Some(ToolResultStatus::Uncertain))
@@ -60,6 +79,15 @@ pub(crate) fn summary(calls: &[NestedCall]) -> String {
         0 => format!("调用了 {} 次工具：{listed}", calls.len()),
         n => format!("调用了 {} 次工具：{listed}；{n} 次失败", calls.len()),
     };
+    if !exits.is_empty() {
+        let total: usize = exits.iter().map(|(_, count)| count).sum();
+        let each = exits
+            .iter()
+            .map(|(code, count)| format!("exit {code}×{count}"))
+            .collect::<Vec<_>>()
+            .join("、");
+        text.push_str(&format!("；bash 非零退出 {total} 次（{each}）"));
+    }
     if unknown > 0 {
         text.push_str(&format!("；{unknown} 次结果不明"));
     }

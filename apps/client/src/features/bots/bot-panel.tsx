@@ -10,7 +10,6 @@ import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { IssueCard } from "@/features/activity/issue-actions";
 import { pendingSessions } from "@/features/activity/attention";
-import type { ContextView } from "@/features/composer/context-usage";
 import { displayLabel, displayTone, formatWhen, isTracked, serverText, taskLabel } from "@/features/goals/model";
 import { Pill } from "@/features/goals/parts";
 import { visibleWorkers } from "@/features/layout/sidebar";
@@ -28,9 +27,8 @@ import { mailKindLabel, oneLine } from "./mail";
 import { BotMemoryTab, BotSettingsTab } from "./bot-settings-page";
 import { RunRecordsTab } from "./run-records";
 
-/** 用量标签里能显示的数：只有当前打开的这段对话的（没有按 bot 聚合的接口）。 */
+/** 用量标签里能显示的当前对话费用（没有按 bot 聚合的接口）。 */
 export interface PanelUsage {
-  context: ContextView;
   spentUsd?: number;
   priced: boolean;
 }
@@ -316,38 +314,14 @@ function AutomationRow({ automation, title, sub, runLabel }: { automation?: Auto
 }
 
 function UsageTab({ usage, botId }: { usage?: PanelUsage; botId: string }) {
-  const used = usage?.context.total ?? 0;
-  const idle = usage?.context.idle;
-  const win = usage?.context.win;
-  const amount = `${formatTokens(used)} / ${win ? formatTokens(win) : "—"}`;
-  const label = usage?.context.measured ? amount : m.context_estimate({ value: amount });
   const row = "flex items-baseline justify-between gap-3 border-b border-rule py-2.5 text-label";
   return (
     <div className="mt-2">
-      {usage ? (
-        <>
-          <div className={row}>
-            <span className="text-muted">{m.bot_panel_usage_context()}</span>
-            <span className="num">
-              {used ? label : "—"}
-              {used && win ? <span className="ml-1.5 text-muted">{`${Math.round((used / win) * 100)}%`}</span> : null}
-            </span>
-          </div>
-          {idle && (
-            <div className={row}>
-              <span className="text-muted">{m.bot_panel_idle_compaction()}</span>
-              <span className="num">{m.context_estimate({ value: `${formatTokens(idle.before)} → ${formatTokens(idle.after)}` })}</span>
-            </div>
-          )}
-          {usage.priced && (
-            <div className={row}>
-              <span className="text-muted">{m.bot_panel_usage_spent()}</span>
-              <span className="num">{usage.spentUsd !== undefined ? formatUsd(usage.spentUsd) : "—"}</span>
-            </div>
-          )}
-        </>
-      ) : (
-        <p className="m-0 text-label text-faint">{m.bot_panel_usage_none()}</p>
+      {usage?.priced && (
+        <div className={row}>
+          <span className="text-muted">{m.bot_panel_usage_spent()}</span>
+          <span className="num">{usage.spentUsd !== undefined ? formatUsd(usage.spentUsd) : "—"}</span>
+        </div>
       )}
       <RecentUsage botId={botId} />
     </div>
@@ -380,7 +354,7 @@ function RecentUsage({ botId }: { botId: string }) {
   const report = query.data;
   const bot = report?.bots.find((row) => row.bot === botId);
   return (
-    <section className="mt-5">
+    <section className="mt-5 first:mt-0">
       <h3 className="m-0 mb-1 text-small font-medium text-muted">{m.bot_usage_recent_title()}</h3>
       {query.isError ? (
         <p className="m-0 text-label text-negative">{m.bot_usage_error({ message: errorText(query.error) })}</p>

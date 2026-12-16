@@ -115,9 +115,47 @@ pub fn select(projected: Projected, decayed: bool) -> String {
 
 /// 交给模型的正文（§8.3）：full 视图。放得下给全文，放不下给头尾各一段（[`push_middle_cut`]）。
 ///
-/// 每个工具都一样：bash 的退出码与流大小在正文第一行，预览里就有。
+/// bash 的退出码与流大小在正文第一行，预览里就有。codemode 的抬头只在有信息时给
+/// （[`codemode_header`]）：成功、快、没截断的脚本，抬头一个字也不占。
 pub fn project(facts: &ToolResultFacts<'_>, ctx: &ProjectionContext) -> String {
-    let mut out = header(facts);
+    let head = if facts.tool == CODEMODE {
+        codemode_header(facts, ctx)
+    } else {
+        header(facts)
+    };
+    project_from(head, facts, ctx)
+}
+
+/// 不带抬头的正文：codemode 脚本里的 `r.text` 用它（`docs/codemode.md` §5）。抬头
+/// （`[bash · 完成 · …]`）是写给模型看的；脚本把 `r.text` 当数据（`JSON.parse`、拼路径）时会被它
+/// 污染，`text(r.text)` 又会把它在外层重复一遍。截断、完整输出的位置、产物与图片的交代照旧。
+pub fn project_body(facts: &ToolResultFacts<'_>, ctx: &ProjectionContext) -> String {
+    project_from(String::new(), facts, ctx)
+}
+
+const CODEMODE: &str = "codemode";
+/// codemode 跑到这么久才在抬头里报耗时：再短的，耗时对下一步没有信息量。
+pub const SLOW_SCRIPT_MS: u64 = 10_000;
+
+/// codemode 外层结果的抬头：只在失败 / 结果不明、跑了 [`SLOW_SCRIPT_MS`] 以上、或正文放不下要截断时
+/// 给一行 `[codemode · 状态 · 耗时]`，不带流大小（正文就是那段 stdout）。其余情况空着——状态已经在
+/// 工具结果的 isError 里，耗时与大小对下一步没用。
+fn codemode_header(facts: &ToolResultFacts<'_>, ctx: &ProjectionContext) -> String {
+    let limit = ctx.model_result_bytes.min(DEFAULT_MODEL_RESULT_BYTES);
+    let text = facts.text.unwrap_or_default();
+    let fits = text.len() <= limit && text.lines().count() <= MODEL_RESULT_LINES;
+    if facts.status == ToolResultStatus::Completed && facts.elapsed_ms < SLOW_SCRIPT_MS && fits {
+        return String::new();
+    }
+    format!(
+        "[{} · {} · {}]\n",
+        facts.tool,
+        status_text(facts.status),
+        millis(facts.elapsed_ms)
+    )
+}
+
+fn project_from(mut out: String, facts: &ToolResultFacts<'_>, ctx: &ProjectionContext) -> String {
     let limit = ctx.model_result_bytes.min(DEFAULT_MODEL_RESULT_BYTES);
     let room = limit.saturating_sub(out.len());
 
@@ -254,12 +292,11 @@ fn push_excerpt(out: &mut String, cut: &Truncated<'_>) {
 ///
 /// 大小来自引用本身，不从工具的正文里猜——那样每加一个工具就要在这里加一条解析规则。
 fn header(facts: &ToolResultFacts<'_>) -> String {
-    let mut out = format!(
-        "[{} · {} · {}",
-        facts.tool,
-        status_text(facts.status),
-        millis(facts.elapsed_ms)
-    );
+    let status = match bash_exit(facts) {
+        Some(code) => format!("exit {code}"),
+        None => status_text(facts.status).to_owned(),
+    };
+    let mut out = format!("[{} · {status} · {}", facts.tool, millis(facts.elapsed_ms));
     for (label, reference) in [("stdout", facts.stdout), ("stderr", facts.stderr)] {
         if let Some(reference) = reference {
             out.push_str(&format!(" · {label} {}", bytes(reference.size)));
@@ -454,6 +491,18 @@ fn boundary_rev(text: &str, floor: usize) -> usize {
     cut
 }
 
+/// bash 正常退出但退出码非零（`grep` 没匹配、`test` 不成立）：抬头写 `exit N` 而不是「失败」——
+/// 那是命令的答案，不是工具出了问题（`docs/codemode.md` §5）。退出码取自 bash 预览第一行的
+/// `exit=N`（落盘事实，回放时一样）；超时、起不来等没有这一行的照旧写「失败」。
+fn bash_exit(facts: &ToolResultFacts<'_>) -> Option<i64> {
+    if facts.tool != "bash" || facts.status != ToolResultStatus::Failed {
+        return None;
+    }
+    let first = facts.text?.lines().next()?;
+    let code = first.strip_prefix("exit=")?.split_whitespace().next()?;
+    code.parse::<i64>().ok().filter(|code| *code != 0)
+}
+
 fn status_text(status: ToolResultStatus) -> &'static str {
     match status {
         ToolResultStatus::Completed => "完成",
@@ -561,6 +610,67 @@ mod tests {
             !printed.contains("完整输出："),
             "没有更多可读的东西时不留那一行：{printed}"
         );
+    }
+
+    #[test]
+    fn the_script_body_has_no_header_but_keeps_the_cut_and_where_the_rest_is() {
+        let body = project_body(&facts(Some("{\"a\":1}\n"), None), &budget(1024));
+        assert_eq!(body, "{\"a\":1}\n");
+        let long = lines(2000);
+        let cut = project_body(&facts(Some(&long), None), &budget(4096));
+        assert!(!cut.starts_with('['), "{cut}");
+        assert!(cut.contains("超过单条结果上限"), "{cut}");
+        assert!(cut.contains("完整输出："), "{cut}");
+    }
+
+    #[test]
+    fn a_quick_successful_script_gets_no_header() {
+        let quick = ToolResultFacts {
+            tool: "codemode",
+            elapsed_ms: 1200,
+            ..facts(Some("hello\n"), None)
+        };
+        assert_eq!(project(&quick, &budget(1024)), "hello\n");
+        let slow = ToolResultFacts {
+            elapsed_ms: 12_300,
+            ..quick
+        };
+        assert!(
+            project(&slow, &budget(1024)).starts_with("[codemode · 完成 · 12.3s]\nhello"),
+            "{}",
+            project(&slow, &budget(1024))
+        );
+        let failed = ToolResultFacts {
+            status: ToolResultStatus::Failed,
+            ..quick
+        };
+        assert!(project(&failed, &budget(1024)).starts_with("[codemode · 失败 · 1.2s]\n"));
+        let long = lines(200);
+        let cut = ToolResultFacts {
+            text: Some(&long),
+            ..quick
+        };
+        let printed = project(&cut, &budget(2048));
+        assert!(
+            printed.starts_with("[codemode · 完成 · 1.2s]\n"),
+            "{printed}"
+        );
+        assert!(!printed.contains("stdout"), "外层抬头不带流大小：{printed}");
+    }
+
+    #[test]
+    fn a_bash_nonzero_exit_is_headed_with_its_code_not_as_a_failure() {
+        let nonzero = ToolResultFacts {
+            status: ToolResultStatus::Failed,
+            ..facts(Some("exit=1 stdout=0B stderr=0B\n"), None)
+        };
+        let printed = project(&nonzero, &budget(1024));
+        assert!(printed.starts_with("[bash · exit 1 · 1.2s]\n"), "{printed}");
+        let timed_out = ToolResultFacts {
+            status: ToolResultStatus::Failed,
+            ..facts(Some("timeout after 5s\n"), None)
+        };
+        assert!(project(&timed_out, &budget(1024)).starts_with("[bash · 失败 · "));
     }
 
     #[test]

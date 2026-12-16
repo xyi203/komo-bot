@@ -2,18 +2,22 @@
 //! Gateway 还活着，就能在 Telegram 里跟 Komo 说话、看状态、答复在等你的确认。
 //!
 //! - **只认一个人**：`[telegram] operator` 那个用户的私聊。别人、群里的消息一律不理，也不回话（不给人试探）。
-//! - **收**：长轮询 `getUpdates`（Gateway 主动往外连，不要公开地址）。一句话进主对话，与网页发消息同一条路；
-//!   请求键是 `telegram:<update_id>`，重启后同一个 update 再来一次也只受理一次。
+//! - **收**：长轮询 `getUpdates`（Gateway 主动往外连，不要公开地址）。一句话进默认 bot 的主对话，与网页发消息
+//!   同一条路；请求键是 `telegram:<update_id>`，重启后同一个 update 再来一次也只受理一次。
+//! - **去哪**：`@bot名 …` 进那个 bot 的主对话；长按「回复」某条消息，进那条消息所属的对话（[`routes`]）；回复
+//!   问题卡就是答复它。
 //! - **回**：等这条输入结算，把那一轮的文字回复原样发回来（太长按 Telegram 的上限切几段）。
 //! - **主动找你**：与浏览器推送同一组时机（[`GatewayState::notify_operator`]）——停住的运行在问你、定时结果、
 //!   不是你发起的那一轮说了话。
-//! - **命令**：`/status`、`/pending`、`/resolve` `/abandon`（可带句柄，只有一条能答时省略）。
+//! - **命令**：`/status`、`/bots`、`/pending`、`/resolve` `/abandon`（可带句柄，只有一条能答时省略）。
 //!
 //! 不做群聊、话题、图片——2026-11-13 删掉的那套渠道里这些都有，备用入口用不上（`docs/redesign.md` P17）。
 //! 唯一的按钮是问题卡（`komo item ask`）的选项：点一个等同于 `komo item answer`。
 
 pub mod api;
+mod routes;
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,13 +26,16 @@ use komo_kernel::protocol::http::{
     InterventionListQuery, InterventionSummary, InterventionVerdict,
 };
 use komo_kernel::traits::Shutdown;
+use komo_kernel::types::agent::{AgentConfig, AgentProfile};
 use komo_runtime::durable::harness::InputEntry;
 use serde_json::json;
 
-use crate::push::PushMessage;
+use crate::push::{PushMessage, PushOrigin};
+use crate::service::durable::chats::say::origin_of;
 use crate::service::durable::submit::{DEFAULT_INPUT_KIND, InputRequest};
 use crate::service::state::GatewayState;
 use api::{BotApi, CallbackQuery, DEFAULT_ENDPOINT, Keyboard, Message, Update};
+use routes::{Route, Routes};
 
 /// 一次长轮询挂多久（秒）。
 const POLL_SECS: u64 = 25;
@@ -47,6 +54,7 @@ struct Bot {
     api: BotApi,
     /// 操作者的用户 id。私聊里 chat id 就是它，发消息也发到这里。
     operator: i64,
+    routes: Routes,
 }
 
 impl std::fmt::Debug for Telegram {
@@ -59,7 +67,8 @@ impl std::fmt::Debug for Telegram {
 
 impl Telegram {
     /// 按启动时的配置造。配了却没有 token 记一条警告，当作没配——别让一个漏填的变量拦住 Gateway 启动。
-    pub fn from_config(config: &ConfigHolder) -> Self {
+    /// `runtime_dir` 放「哪条消息属于哪段对话」的账。
+    pub fn from_config(config: &ConfigHolder, runtime_dir: &Path) -> Self {
         let snapshot = config.current();
         let Some(telegram) = snapshot.start_only.telegram.as_ref() else {
             return Telegram { bot: None };
@@ -77,10 +86,16 @@ impl Telegram {
             return Telegram { bot: None };
         };
         let endpoint = telegram.endpoint.as_deref().unwrap_or(DEFAULT_ENDPOINT);
+        // token 冒号前那段是 bot 的公开 id；后半段是密钥，不能写进账里。
+        let bot_id = token.split_once(':').map_or("", |(id, _)| id);
         Telegram {
             bot: Some(Bot {
                 api: BotApi::new(endpoint, token, reqwest::Client::new()),
                 operator: telegram.operator,
+                routes: Routes::open(
+                    runtime_dir.join("telegram-routes.json"),
+                    format!("{bot_id}:{}", telegram.operator),
+                ),
             }),
         }
     }
@@ -91,31 +106,30 @@ impl Telegram {
 
     /// 给操作者发一段话。太长切成几段按顺序发；任何失败只记日志——这是备用通道，不能反过来拖住主流程。
     pub async fn send(&self, text: &str) {
-        let Some(bot) = &self.bot else { return };
-        for part in chunks(text, MESSAGE_CHARS) {
-            if let Err(error) = bot.api.send_message(bot.operator, &part).await {
-                tracing::warn!(%error, "Telegram 消息没发出去");
-                return;
-            }
-        }
+        self.send_routed(text, None, None).await;
     }
 
-    /// 给操作者发一段话，最后一段带内联按钮。同 [`Self::send`]：失败只记日志。
-    async fn send_with_keyboard(&self, text: &str, keyboard: &Keyboard) {
+    /// 同 [`Self::send`]：`route` 是回复这段话时去哪，每一段都记上；`keyboard` 挂在最后一段。
+    async fn send_routed(&self, text: &str, route: Option<Route>, keyboard: Option<&Keyboard>) {
         let Some(bot) = &self.bot else { return };
         let parts = chunks(text, MESSAGE_CHARS);
         let last = parts.len().saturating_sub(1);
         for (at, part) in parts.iter().enumerate() {
-            let sent = if at == last {
-                bot.api
-                    .send_message_with_keyboard(bot.operator, part, keyboard)
-                    .await
-            } else {
-                bot.api.send_message(bot.operator, part).await
+            let sent = match keyboard.filter(|_| at == last) {
+                Some(keyboard) => {
+                    bot.api
+                        .send_message_with_keyboard(bot.operator, part, keyboard)
+                        .await
+                }
+                None => bot.api.send_message(bot.operator, part).await,
             };
-            if let Err(error) = sent {
-                tracing::warn!(%error, "Telegram 消息没发出去");
-                return;
+            match (sent, &route) {
+                (Ok(id), Some(route)) => bot.routes.put(id, route.clone()),
+                (Ok(_), None) => {}
+                (Err(error), _) => {
+                    tracing::warn!(%error, "Telegram 消息没发出去");
+                    return;
+                }
             }
         }
     }
@@ -126,7 +140,13 @@ impl Telegram {
         if self.bot.is_none() {
             return;
         }
-        let mut text = format!("{}\n\n{}", message.title, message.body.trim());
+        let label = message
+            .origin
+            .as_ref()
+            .and_then(|origin| origin.label.as_deref())
+            .map(|label| format!(" · {label}"))
+            .unwrap_or_default();
+        let mut text = format!("{}{label}\n\n{}", message.title, message.body.trim());
         if let Some(base) = public_url.filter(|base| !base.is_empty()) {
             text.push_str(&format!(
                 "\n\n{}{}",
@@ -147,13 +167,16 @@ impl Telegram {
                 })
                 .collect()
         });
+        let route = match (&message.question, &message.origin) {
+            (Some(question), _) => Some(Route::Question {
+                item: question.item.clone(),
+                id: question.id.clone(),
+            }),
+            (None, Some(origin)) => Some(Route::Session(origin.session.clone())),
+            (None, None) => None,
+        };
         let this = Arc::clone(self);
-        tokio::spawn(async move {
-            match keyboard {
-                Some(keyboard) => this.send_with_keyboard(&text, &keyboard).await,
-                None => this.send(&text).await,
-            }
-        });
+        tokio::spawn(async move { this.send_routed(&text, route, keyboard.as_ref()).await });
     }
 }
 
@@ -194,7 +217,7 @@ async fn poll(state: Arc<GatewayState>, shutdown: Shutdown) {
                     // 先推进 offset 再处理：处理里出的错不该让同一个 update 被无限重取。重启后没处理完的那条
                     // 会再来一次，靠请求键去重。
                     offset = Some(update.update_id + 1);
-                    handle(&state, bot.operator, update).await;
+                    handle(&state, bot, update).await;
                 }
             }
             Err(error) if error.is_fatal() => {
@@ -211,7 +234,8 @@ async fn poll(state: Arc<GatewayState>, shutdown: Shutdown) {
 }
 
 /// 一个 update：只收操作者私聊里的文字。
-async fn handle(state: &Arc<GatewayState>, operator: i64, update: Update) {
+async fn handle(state: &Arc<GatewayState>, bot: &Bot, update: Update) {
+    let operator = bot.operator;
     if let Some(callback) = update.callback_query {
         handle_callback(state, operator, callback).await;
         return;
@@ -236,14 +260,153 @@ async fn handle(state: &Arc<GatewayState>, operator: i64, update: Update) {
             .await;
         return;
     };
-    let reply = match Command::parse(text) {
-        Some(command) => command.run(state).await,
-        None => {
-            submit(state, update.update_id, text).await;
+    if let Some(command) = Command::parse(text) {
+        let reply = command.run(state).await;
+        state.telegram.send(&reply).await;
+        return;
+    }
+    let replied = message
+        .reply_to_message
+        .as_ref()
+        .map(|original| bot.routes.get(original.message_id));
+    if let Some(Some(Route::Question { item, id })) = &replied {
+        let reply = answer_card(state, update.update_id, item, id, text).await;
+        state.telegram.send(&reply).await;
+        return;
+    }
+    let (target, text) = match mention(&state.snapshot().agent, text) {
+        Mention::None => match replied {
+            Some(Some(Route::Session(session))) => (Target::Session(session), text),
+            Some(_) => (Target::Lost, text),
+            None => (Target::Default, text),
+        },
+        Mention::Bot { id, text } => (Target::Bot(id), text),
+        Mention::Refused(why) => {
+            state.telegram.send(&why).await;
             return;
         }
     };
-    state.telegram.send(&reply).await;
+    submit(state, bot, update.update_id, &message, target, text).await;
+}
+
+/// 一句话进哪段对话。
+enum Target {
+    /// 默认 bot 的主对话。
+    Default,
+    /// 回复了一条，但不知道它属于哪段：进默认 bot 的主对话，并说一声。
+    Lost,
+    /// 这个 bot 的主对话。
+    Bot(String),
+    Session(String),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Mention<'a> {
+    /// 没点名，整句照发。
+    None,
+    Bot {
+        id: String,
+        text: &'a str,
+    },
+    /// 点了名但发不了，这是原因。
+    Refused(String),
+}
+
+/// 开头的 `@bot名`。名字可以带空格、后面可以不隔开（中文打字常不隔），所以拿现有的名字去对，取最长的那个。
+fn mention<'a>(agents: &AgentConfig, text: &'a str) -> Mention<'a> {
+    let Some(rest) = text.strip_prefix('@') else {
+        return Mention::None;
+    };
+    let named: Vec<(&AgentProfile, &'a str)> = agents
+        .agents
+        .values()
+        .filter_map(|bot| Some((bot, after_name(rest, bot.name.trim())?)))
+        .collect();
+    let Some(shortest) = named.iter().map(|(_, after)| after.len()).min() else {
+        // 只有一个 bot 时没有点名这回事，`@types/node 怎么升` 就是一句话。
+        if agents.agents.len() < 2 {
+            return Mention::None;
+        }
+        return Mention::Refused(format!(
+            "没有这个名字的 bot，没发出去。现在有：\n{}\n\n@ 开头就是点名；要原样发这句话，别拿 @ 开头。",
+            bot_list(agents)
+        ));
+    };
+    let hits: Vec<_> = named
+        .into_iter()
+        .filter(|(_, after)| after.len() == shortest)
+        .collect();
+    let [(bot, after)] = hits.as_slice() else {
+        return Mention::Refused(format!(
+            "有 {} 个 bot 都叫「{}」，分不清是哪个，没发出去。先在网页里改个名。",
+            hits.len(),
+            hits[0].0.name
+        ));
+    };
+    let body = after.trim_start_matches(|c: char| c.is_whitespace() || ",，:：、".contains(c));
+    if body.is_empty() {
+        return Mention::Refused(format!("@{} 后面写上要说的话。", bot.name));
+    }
+    Mention::Bot {
+        id: bot.id.clone(),
+        text: body,
+    }
+}
+
+/// `rest` 以 `name` 开头（不分大小写）时，返回名字后面的部分。英文名后面紧跟字母数字的不算：`@Mainframe`
+/// 不是在叫 `Main`。
+fn after_name<'a>(rest: &'a str, name: &str) -> Option<&'a str> {
+    let mut left = rest.chars();
+    for want in name.chars() {
+        let got = left.next()?;
+        if !got.to_lowercase().eq(want.to_lowercase()) {
+            return None;
+        }
+    }
+    let after = left.as_str();
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    let runs_on =
+        name.chars().next_back().is_some_and(word) && after.chars().next().is_some_and(word);
+    (!name.is_empty() && !runs_on).then_some(after)
+}
+
+fn bot_list(agents: &AgentConfig) -> String {
+    agents
+        .agents
+        .values()
+        .map(|bot| {
+            let note = if bot.id == agents.default_bot {
+                "（默认，不点名就是它）"
+            } else {
+                ""
+            };
+            format!("@{}{note}", bot.name)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// 回复了一张问题卡：文字就是答复，等同于 `komo item answer`。
+async fn answer_card(
+    state: &Arc<GatewayState>,
+    update_id: i64,
+    item: &str,
+    question: &str,
+    text: &str,
+) -> String {
+    let id = komo_kernel::types::ids::ItemId::from_raw(item);
+    match crate::service::items::answer_question(
+        state,
+        &id,
+        question,
+        text,
+        Some(format!("telegram:{update_id}")),
+    )
+    .await
+    {
+        Ok(_) => "已答复。".to_owned(),
+        Err(error) => format!("没答上：{}", error.0.message),
+    }
 }
 
 /// 点了问题卡上的一个选项：等同于 `komo item answer`。只认操作者本人，别人点了不理也不回。
@@ -312,30 +475,45 @@ fn from_operator(message: &Message, operator: i64) -> bool {
             .is_some_and(|from| from.id == operator)
 }
 
-/// 一句话进主对话；结算后把回复发回来（后台等，不挡下一条 update）。
-async fn submit(state: &Arc<GatewayState>, update_id: i64, text: &str) {
+/// 一句话进 `target` 那段对话；结算后把回复发回来（后台等，不挡下一条 update）。
+async fn submit(
+    state: &Arc<GatewayState>,
+    bot: &Bot,
+    update_id: i64,
+    message: &Message,
+    target: Target,
+    text: &str,
+) {
+    let lost = matches!(target, Target::Lost);
     let accepted = async {
         let core = state.core().map_err(|error| error.to_string())?;
-        let agent = state.snapshot().agent.default_bot.clone();
-        let (record, _) = core
-            .main_session(&agent)
-            .await
-            .map_err(|error| error.to_string())?;
+        let config = state.snapshot();
+        let record = match &target {
+            Target::Session(id) => core.session(id).await,
+            Target::Bot(agent) => core.main_session(agent).await.map(|(record, _)| record),
+            Target::Default | Target::Lost => core
+                .main_session(&config.agent.default_bot)
+                .await
+                .map(|(record, _)| record),
+        }
+        .map_err(|error| error.to_string())?;
         let mut request = InputRequest::new(text);
         request.request_id = Some(format!("telegram:{update_id}"));
         request.entry = Some(InputEntry::new(
             DEFAULT_INPUT_KIND,
             Some(json!({ "via": "telegram" })),
         ));
-        core.submit_input(&record.id, request)
+        let accepted = core
+            .submit_input(&record.id, request)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        Ok::<_, String>((accepted, origin_of(&config, &record)))
     }
     .await;
-    let accepted = match accepted {
+    let (accepted, PushOrigin { session, label }) = match accepted {
         Ok(accepted) => accepted,
         Err(error) => {
-            tracing::warn!(%error, "Telegram 的消息没进主对话");
+            tracing::warn!(%error, "Telegram 的消息没进对话");
             state.telegram.send(&format!("没收进去：{error}")).await;
             return;
         }
@@ -343,6 +521,14 @@ async fn submit(state: &Arc<GatewayState>, update_id: i64, text: &str) {
     // 同一个 update 重启后再来一次：原来那条已经在跑或跑完了，它的回复由第一次的等待负责。
     if accepted.deduplicated {
         return;
+    }
+    let route = Route::Session(session);
+    bot.routes.put(message.message_id, route.clone());
+    if lost {
+        state
+            .telegram
+            .send("认不出你回复的那条属于哪段对话（太早了），这句进了默认 bot 的主对话。")
+            .await;
     }
     let state = Arc::clone(state);
     tokio::spawn(async move {
@@ -359,7 +545,11 @@ async fn submit(state: &Arc<GatewayState>, update_id: i64, text: &str) {
             },
             Err(error) => format!("等回复时出错了：{error}"),
         };
-        state.telegram.send(&reply).await;
+        let reply = match label {
+            Some(label) => format!("【{label}】\n{reply}"),
+            None => reply,
+        };
+        state.telegram.send_routed(&reply, Some(route), None).await;
     });
 }
 
@@ -369,6 +559,7 @@ async fn submit(state: &Arc<GatewayState>, update_id: i64, text: &str) {
 enum Command {
     Help,
     Status,
+    Bots,
     Pending,
     Answer {
         verdict: InterventionVerdict,
@@ -391,6 +582,7 @@ impl Command {
         let arg = words.next().map(str::to_owned);
         Some(match name.as_str() {
             "status" => Command::Status,
+            "bots" => Command::Bots,
             "pending" => Command::Pending,
             other => match InterventionVerdict::parse(other) {
                 Some(verdict) => Command::Answer {
@@ -406,6 +598,7 @@ impl Command {
         match self {
             Command::Help => HELP.to_owned(),
             Command::Status => status(state).await,
+            Command::Bots => bot_list(&state.snapshot().agent),
             Command::Pending => match pending(state).await {
                 Ok(list) if list.is_empty() => "没有在等你答复的。".to_owned(),
                 Ok(list) => list.iter().map(describe).collect::<Vec<_>>().join("\n\n"),
@@ -416,7 +609,10 @@ impl Command {
     }
 }
 
-const HELP: &str = "直接发文字就是在主对话里说话。\n\n\
+const HELP: &str = "直接发文字就是在主对话里说话。\n\
+@bot名 加上要说的话，发给那个 bot\n\
+长按一条消息选「回复」，接着它那段对话说；回复一个提问就是答复它\n\n\
+/bots 看有哪些 bot\n\
 /status 看 Gateway 在不在、有几条在等你\n\
 /pending 列出在等你答复的\n\
 /resolve /abandon 答复卡住的运行（在等的只有一条时可以不带句柄）";
@@ -525,6 +721,57 @@ mod tests {
         assert_eq!(parse_callback_data(&data), Some((item, "q12", 3)));
         assert_eq!(parse_callback_data("别的按钮"), None);
         assert_eq!(parse_callback_data("ia:x:q1:不是数字"), None);
+    }
+
+    fn agents(names: &[&str]) -> AgentConfig {
+        let agents = names.iter().enumerate().map(|(at, name)| {
+            let id = format!("bot-{at}");
+            let profile: AgentProfile =
+                serde_json::from_value(json!({ "id": id, "name": name })).unwrap();
+            (id, profile)
+        });
+        AgentConfig {
+            default_bot: "bot-0".into(),
+            agents: agents.collect(),
+        }
+    }
+
+    fn to(id: &str, text: &'static str) -> Mention<'static> {
+        Mention::Bot {
+            id: id.into(),
+            text,
+        }
+    }
+
+    #[test]
+    fn a_mention_takes_the_longest_name_with_or_without_a_gap() {
+        let bots = agents(&["Main", "研究", "研究员", "Main Two"]);
+        assert_eq!(mention(&bots, "帮我看看 @研究"), Mention::None);
+        assert_eq!(mention(&bots, "@研究员帮我查"), to("bot-2", "帮我查"));
+        assert_eq!(mention(&bots, "@研究：查一下"), to("bot-1", "查一下"));
+        assert_eq!(mention(&bots, "@main 在吗"), to("bot-0", "在吗"));
+        assert_eq!(mention(&bots, "@main two hi"), to("bot-3", "hi"));
+        assert!(matches!(
+            mention(&bots, "@Mainframe 坏了"),
+            Mention::Refused(_)
+        ));
+        assert!(matches!(mention(&bots, "@研究员"), Mention::Refused(_)));
+    }
+
+    #[test]
+    fn a_lone_bot_leaves_text_that_starts_with_an_at_sign_alone() {
+        let bots = agents(&["Main"]);
+        assert_eq!(mention(&bots, "@types/node 怎么升"), Mention::None);
+        assert_eq!(mention(&bots, "@Main 怎么升"), to("bot-0", "怎么升"));
+    }
+
+    #[test]
+    fn two_bots_with_the_same_name_are_not_guessed_between() {
+        let bots = agents(&["Main", "同名", "同名"]);
+        let Mention::Refused(why) = mention(&bots, "@同名 在吗") else {
+            panic!("该拒绝");
+        };
+        assert!(why.contains("2 个"), "{why}");
     }
 
     #[test]

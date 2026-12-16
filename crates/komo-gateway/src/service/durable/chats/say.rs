@@ -26,7 +26,7 @@ use serde_json::{Map, Value, json};
 
 use super::super::DurableCore;
 use super::super::sessions::{SessionError, ensure_open};
-use crate::push::PushMessage;
+use crate::push::{PushMessage, PushOrigin};
 
 pub use komo_kernel::durable::legacy_events::MAIN_REPLY_ENTRY;
 
@@ -178,7 +178,31 @@ impl DurableCore {
             url: chat_url(&record),
             tag: Some(key),
             question: None,
+            origin: Some(origin_of(&state.snapshot(), &record)),
         });
+    }
+}
+
+/// 一段对话的出处，Telegram 据它标出是谁说的、回复时回到哪（`docs/telegram.md` §3）。
+pub(crate) fn origin_of(
+    config: &komo_kernel::protocol::config::ConfigSnapshot,
+    record: &komo_kernel::durable::SessionRecord,
+) -> PushOrigin {
+    let default = config.agent.default_profile();
+    let bot = record
+        .agent
+        .as_deref()
+        .and_then(|id| config.agent.get(id))
+        .unwrap_or(default);
+    let chat = (record.kind != SessionKind::Main)
+        .then(|| record.title.as_deref().unwrap_or("没有标题的对话").trim());
+    // 只有一个 bot 时不用报它的名字。
+    let bot = (config.agent.agents.len() > 1 && (chat.is_some() || bot.id != default.id))
+        .then_some(bot.name.as_str());
+    let parts: Vec<&str> = [bot, chat].into_iter().flatten().collect();
+    PushOrigin {
+        session: record.id.clone(),
+        label: (!parts.is_empty()).then(|| parts.join(" · ")),
     }
 }
 

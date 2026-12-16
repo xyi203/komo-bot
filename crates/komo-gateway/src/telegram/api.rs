@@ -83,6 +83,15 @@ pub struct Message {
     /// 带图 / 文件的消息没有 `text`，写的字在这里。
     #[serde(default)]
     pub caption: Option<String>,
+    /// 长按「回复」的是哪一条。
+    #[serde(default)]
+    pub reply_to_message: Option<MessageRef>,
+}
+
+/// 只要 id 的一条消息：被回复的那条，或 `sendMessage` 发出去的那条。
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct MessageRef {
+    pub message_id: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -192,15 +201,16 @@ impl BotApi {
     }
 
     /// `sendMessage`，纯文本（不用 MarkdownV2：模型的回复里到处是要转义的字符，转错一个整条发不出去）。
-    pub async fn send_message(&self, chat_id: i64, text: &str) -> Result<(), TelegramError> {
-        let _: Value = self
+    /// 返回发出去那条的 id。
+    pub async fn send_message(&self, chat_id: i64, text: &str) -> Result<i64, TelegramError> {
+        let sent: MessageRef = self
             .call(
                 "sendMessage",
                 json!({ "chat_id": chat_id, "text": text }),
                 CALL_TIMEOUT,
             )
             .await?;
-        Ok(())
+        Ok(sent.message_id)
     }
 }
 
@@ -214,12 +224,12 @@ impl BotApi {
         chat_id: i64,
         text: &str,
         keyboard: &Keyboard,
-    ) -> Result<(), TelegramError> {
+    ) -> Result<i64, TelegramError> {
         let rows: Vec<Value> = keyboard
             .iter()
             .map(|(label, data)| json!([{ "text": label, "callback_data": data }]))
             .collect();
-        let _: Value = self
+        let sent: MessageRef = self
             .call(
                 "sendMessage",
                 json!({
@@ -230,7 +240,7 @@ impl BotApi {
                 CALL_TIMEOUT,
             )
             .await?;
-        Ok(())
+        Ok(sent.message_id)
     }
 
     /// 回应一次点按钮（让按钮上的转圈停下，`text` 以浮层显示，最多 200 字）。

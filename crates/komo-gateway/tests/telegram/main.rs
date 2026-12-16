@@ -1,6 +1,7 @@
 //! Telegram 备用入口（`docs/telegram.md`）：真数据目录、真 `service::start`，Bot API 换成本机的假服务。
 //!
-//! 覆盖：操作者私聊进主对话并收到回复、别人的消息不理、同一个 update 重投只受理一次、命令、主动通知。
+//! 覆盖：操作者私聊进主对话并收到回复、别人的消息不理、同一个 update 重投只受理一次、命令、主动通知、
+//! `@bot名` 点名、回复一条消息回到它那段对话。
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -9,14 +10,19 @@ use axum::Json;
 use axum::Router;
 use axum::extract::State;
 use axum::routing::post;
-use komo_gateway::push::PushMessage;
+use komo_gateway::push::{PushMessage, PushOrigin};
+use komo_gateway::service::test_support::Gate;
 use komo_gateway::service::test_support::harness::{
-    DEFAULT_ENV, FakeLlm, Gw, Home, config_toml, text_round,
+    DEFAULT_ENV, FakeLlm, Gw, Home, call_round, config_toml, text_round,
 };
+use komo_kernel::traits::Tool;
+use komo_kernel::types::ids::SessionId;
 use serde_json::{Value, json};
 
 const TOKEN: &str = "test-token";
 const OPERATOR: i64 = 4242;
+/// 假 Bot API 发出去的第 n 条，id 是这个数加 n；收进来的 id 是 update_id，远小于它。
+const FIRST_SENT_ID: i64 = 10_000;
 
 /// 假的 Bot API：`getUpdates` 交出排着的 update（**不看 offset**，所以重投也会再来一次），`sendMessage` 记下来。
 #[derive(Clone, Default)]
@@ -61,6 +67,23 @@ impl FakeBot {
                 "text": text,
             },
         }));
+    }
+
+    /// 操作者长按第 `to` 条消息回复。
+    fn reply(&self, update_id: i64, to: i64, text: &str) {
+        self.push(update_id, OPERATOR, text);
+        self.queued.lock().unwrap().last_mut().unwrap()["message"]["reply_to_message"] =
+            json!({ "message_id": to, "date": 0, "chat": { "id": OPERATOR, "type": "private" } });
+    }
+
+    /// 发出去的第一条含 `needle` 的消息的 id。
+    async fn sent_id(&self, needle: &str) -> i64 {
+        self.wait_sent(|(_, text)| text.contains(needle)).await;
+        let at = self
+            .sent()
+            .iter()
+            .position(|(_, text)| text.contains(needle));
+        FIRST_SENT_ID + at.unwrap() as i64
     }
 
     /// 操作者点了一个内联按钮。
@@ -108,7 +131,11 @@ async fn get_updates(State(bot): State<FakeBot>) -> Json<Value> {
 async fn send_message(State(bot): State<FakeBot>, Json(body): Json<Value>) -> Json<Value> {
     let chat = body["chat_id"].as_i64().unwrap();
     let text = body["text"].as_str().unwrap().to_owned();
-    bot.sent.lock().unwrap().push((chat, text));
+    let id = {
+        let mut sent = bot.sent.lock().unwrap();
+        sent.push((chat, text));
+        FIRST_SENT_ID + sent.len() as i64 - 1
+    };
     if let Some(rows) = body["reply_markup"]["inline_keyboard"].as_array() {
         let keyboard = rows
             .iter()
@@ -123,7 +150,7 @@ async fn send_message(State(bot): State<FakeBot>, Json(body): Json<Value>) -> Js
     }
     Json(json!({
         "ok": true,
-        "result": { "message_id": 1, "chat": { "id": chat, "type": "private" } },
+        "result": { "message_id": id, "chat": { "id": chat, "type": "private" } },
     }))
 }
 
@@ -140,6 +167,10 @@ async fn edit_markup() -> Json<Value> {
 }
 
 async fn start(llm: Arc<FakeLlm>) -> (Home, Gw, FakeBot) {
+    start_with(llm, vec![]).await
+}
+
+async fn start_with(llm: Arc<FakeLlm>, tools: Vec<Arc<dyn Tool>>) -> (Home, Gw, FakeBot) {
     let (bot, url) = FakeBot::start().await;
     let home = Home::with_config(&config_toml(&format!(
         "[telegram]\noperator = {OPERATOR}\nendpoint = \"{url}\"\n"
@@ -149,6 +180,7 @@ async fn start(llm: Arc<FakeLlm>) -> (Home, Gw, FakeBot) {
         format!("{DEFAULT_ENV}KOMO_TELEGRAM_BOT_TOKEN={TOKEN}\n"),
     )
     .unwrap();
+    home.install_tools(tools);
     let gw = home.start(llm).await;
     (home, gw, bot)
 }
@@ -220,6 +252,7 @@ async fn what_the_browser_is_told_also_reaches_telegram_in_full() {
         url: "/".into(),
         tag: None,
         question: None,
+        origin: None,
     });
     let (chat, text) = bot
         .wait_sent(|(_, text)| text.contains("Komo 的定时任务"))
@@ -244,6 +277,7 @@ async fn a_question_card_reaches_telegram_with_one_button_per_option() {
             id: "q2".into(),
             options: vec!["A. 立即回滚".into(), "B. 先观察 30 分钟".into()],
         }),
+        origin: None,
     });
     bot.wait_sent(|(_, text)| text.contains("要不要现在回滚"))
         .await;
@@ -277,5 +311,148 @@ async fn a_button_press_is_answered_only_for_the_operator() {
         toasts[0].contains("找不到") || toasts[0].contains("不在了"),
         "{toasts:?}"
     );
+    gw.stop().await;
+}
+
+async fn add_bot(gw: &Gw, name: &str) -> Value {
+    let (status, body) = gw.post("/v1/bots", json!({ "name": name })).await;
+    assert_eq!(status, 200, "{body}");
+    serde_json::from_str(&body).unwrap()
+}
+
+/// 这段会话里有没有这句话。
+async fn said_in(gw: &Gw, session: &str, needle: &str) -> bool {
+    let (status, tree) = gw.get(&format!("/v1/sessions/{session}/tree")).await;
+    assert_eq!(status, 200, "{tree}");
+    tree.contains(needle)
+}
+
+async fn main_session(gw: &Gw) -> String {
+    let (_, home) = gw.get("/v1/home-session").await;
+    let home: Value = serde_json::from_str(&home).unwrap();
+    home["session"].as_str().unwrap().to_owned()
+}
+
+/// `@名字` 进那个 bot 的主对话，回答标出是谁说的；接着回复那条回答，还在那段对话里。名字不认识就不发。
+#[tokio::test]
+async fn naming_a_bot_reaches_it_and_replying_stays_with_it() {
+    let (_home, gw, bot) = start(FakeLlm::always(vec![text_round(1, "查到了")])).await;
+    let researcher = add_bot(&gw, "研究员").await;
+    let its_main = researcher["session"].as_str().unwrap();
+    let main = main_session(&gw).await;
+
+    bot.push(1, OPERATOR, "@研究员帮我查机票");
+    let answer = bot.sent_id("【研究员】\n查到了").await;
+    assert!(said_in(&gw, its_main, "帮我查机票").await);
+    assert!(!said_in(&gw, its_main, "@研究员").await, "点名不进正文");
+    assert!(!said_in(&gw, &main, "帮我查机票").await);
+
+    bot.reply(2, answer, "再看看周五的");
+    bot.wait_sent(|(_, text)| text.contains("【研究员】")).await;
+    for _ in 0..200 {
+        if said_in(&gw, its_main, "再看看周五的").await {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(said_in(&gw, its_main, "再看看周五的").await);
+
+    bot.push(3, OPERATOR, "@会计 报销");
+    let (_, text) = bot
+        .wait_sent(|(_, text)| text.contains("没有这个名字的 bot"))
+        .await;
+    assert!(text.contains("@研究员"), "{text}");
+    assert!(!said_in(&gw, &main, "报销").await);
+
+    bot.push(4, OPERATOR, "/bots");
+    bot.wait_sent(|(_, text)| text.contains("默认，不点名就是它") && text.contains("@研究员"))
+        .await;
+    gw.stop().await;
+}
+
+/// 支线对话的通知：标出是哪段；Gateway 重启之后回复它，话仍进那段支线。认不出的旧消息进主对话并说一声。
+#[tokio::test]
+async fn replying_to_a_notification_returns_to_its_chat_even_after_a_restart() {
+    let (home, gw, bot) = start(FakeLlm::always(vec![text_round(1, "好的")])).await;
+    let (status, side) = gw.post("/v1/sessions", json!({})).await;
+    assert_eq!(status, 200, "{side}");
+    let side: Value = serde_json::from_str(&side).unwrap();
+    let side = side["session"].as_str().unwrap().to_owned();
+    gw.state().notify_operator(PushMessage {
+        title: "Komo".into(),
+        body: "构建红了".into(),
+        url: "/".into(),
+        tag: None,
+        question: None,
+        origin: Some(PushOrigin {
+            session: side.clone(),
+            label: Some("看构建".into()),
+        }),
+    });
+    let notice = bot.sent_id("Komo · 看构建\n\n构建红了").await;
+    gw.stop().await;
+
+    let gw = home
+        .start(FakeLlm::always(vec![text_round(1, "好的")]))
+        .await;
+    bot.reply(1, notice, "重跑一次");
+    bot.wait_sent(|(_, text)| text.ends_with("好的")).await;
+    assert!(said_in(&gw, &side, "重跑一次").await);
+    let main = main_session(&gw).await;
+    assert!(!said_in(&gw, &main, "重跑一次").await);
+
+    bot.reply(2, 77, "这条是回复老消息的");
+    bot.wait_sent(|(_, text)| text.contains("认不出你回复的那条"))
+        .await;
+    assert!(said_in(&gw, &main, "这条是回复老消息的").await);
+    gw.stop().await;
+}
+
+/// 回复一张问题卡：文字就是答复，不另起一轮对话；已经答过的说明白。
+#[tokio::test]
+async fn replying_to_a_question_card_answers_it() {
+    let gate = Gate::new();
+    let llm = FakeLlm::new(vec![
+        vec![call_round(1, "c1", "gate", json!({}))],
+        vec![text_round(2, "问过了")],
+    ]);
+    let (_home, gw, bot) = start_with(llm, vec![gate.tool()]).await;
+    let (status, item) = gw
+        .post(
+            "/v1/matters",
+            json!({ "kind": "goal", "title": "发布观察", "done_means": "稳定一小时" }),
+        )
+        .await;
+    assert_eq!(status, 200, "{item}");
+    let item: Value = serde_json::from_str(&item).unwrap();
+    let id = item["matter"]["id"].as_str().unwrap().to_owned();
+    // 提问只能在还活着的一轮里。
+    let session = main_session(&gw).await;
+    let run = gw
+        .submit(&SessionId::from_raw(&session), "ask", "盯着发布")
+        .await
+        .run;
+    gate.wait_entered(1).await;
+    let (status, asked) = gw
+        .post(
+            &format!("/v1/matters/{id}/ask"),
+            json!({
+                "session": session, "run": run, "request_key": "q-1",
+                "question": "要不要回滚？", "options": ["回滚", "再等等"],
+            }),
+        )
+        .await;
+    assert_eq!(status, 200, "{asked}");
+    gate.release();
+
+    let card = bot.sent_id("要不要回滚？").await;
+    bot.reply(1, card, "先降一半流量");
+    bot.wait_sent(|(_, text)| text == "已答复。").await;
+    let (_, detail) = gw.get(&format!("/v1/matters/{id}")).await;
+    assert!(detail.contains("先降一半流量"), "{detail}");
+
+    bot.reply(2, card, "还是回滚吧");
+    bot.wait_sent(|(_, text)| text.starts_with("没答上："))
+        .await;
     gw.stop().await;
 }

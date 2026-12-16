@@ -27,7 +27,8 @@
 //! - `request` = `stream`：无状态地把 `cutoff` 之前的上下文发给模型。**重启后回到这里**：
 //!   已节流提交的部分回复先转成一条 `aborted` 的 assistant entry，再按已提交上下文原样重发。
 //! - `retry`：持久化的次数与到点时刻（`until`）；预算 2 s 起、封顶 60 s、10 次，
-//!   成功一轮就清零（下一个 generation 从 attempt 1 起）。
+//!   成功一轮就清零（下一个 generation 从 attempt 1 起）。额度用完（429 带很长的 `Retry-After`）
+//!   另走一路（[`quota`]）：带 `quotaSince`，不吃次数，每 10 分钟探一次，最多等 24 小时。
 //! - `tools`：等这一轮的工具任务。工具按"组"建：连续的只读调用同时在飞，有副作用的与
 //!   codemode 自成一组、一个一个来；`pending` 是还没建的调用。一轮结束在 postTools
 //!   boundary 把 run 交给下一个 generation，或在 final boundary 收尾。
@@ -60,6 +61,7 @@ use komo_kernel::durable::{
     StopReason, SubmissionSettlement, TaskId, ToolResultMessage, derive_context,
 };
 use komo_kernel::types::model::{ModelConfig, TokenUsage};
+use komo_kernel::types::status::RetryCause;
 use komo_kernel::types::turn::LlmError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -72,6 +74,7 @@ use super::inbox::{self, At, QueueModes};
 use super::live::{self, GenerationLive, RetryLive, ToolSlot};
 use super::orchestration::report;
 use super::outcome::{aborted, completed, failed, running, unanswered, waiting};
+use super::quota::{self, Quota};
 use super::system::plan_system_entries;
 use super::tool::ToolTask;
 use super::{GENERATION_KIND, entries};
@@ -94,9 +97,6 @@ const MAX_TRUNCATIONS: u32 = 2;
 
 /// 截断的回复里每个调用的错误结果：模型看到的文字。
 const TRUNCATED_CALL: &str = "[komo] 这次回复超出了输出上限被截断，调用参数未收齐，没有执行。请重新发出这个调用；内容很长时拆成几次。";
-
-/// 服务端 `Retry-After` 最多照着等多久（10 分钟）。
-const MAX_RETRY_AFTER_MS: u64 = 600_000;
 
 /// 纯文字回复连续被截断几次之内接着写；再截断就按 [`TRUNCATED`] 失败。长报告、大段代码一次
 /// 写不完是输出上限的事，压缩救不回来，续写救得回来。
@@ -140,6 +140,9 @@ pub enum Checkpoint {
         /// `compacted` 是越过阻塞阈值起的；`prepare` 恢复时查一次它的结局。
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         threshold: bool,
+        /// 在等额度时，这次等待的起点（毫秒，`quota`）：等额度不吃重试次数。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quota_since: Option<i64>,
     },
     Request {
         attempt: u32,
@@ -160,6 +163,9 @@ pub enum Checkpoint {
         cache_key: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_output_tokens: Option<u32>,
+        /// 在等额度时，这次等待的起点（毫秒，`quota`）：等额度不吃重试次数。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quota_since: Option<i64>,
     },
     Retry {
         attempt: u32,
@@ -169,6 +175,9 @@ pub enum Checkpoint {
         until: i64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         compacted: Option<TaskId>,
+        /// 在等额度时，这次等待的起点（毫秒，`quota`）：等额度不吃重试次数。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quota_since: Option<i64>,
     },
     Tools {
         /// 发起这一轮调用的 assistant entry。
@@ -192,6 +201,7 @@ impl Checkpoint {
             compacted,
             overflow: None,
             threshold: false,
+            quota_since: None,
         }
     }
 }
@@ -278,6 +288,7 @@ impl GenerationTask {
             compacted,
             overflow,
             threshold,
+            quota_since,
         } = resumed;
         // 阻塞压缩回来了：读一次它的结局（spec §8.3）。有摘要，或阈值压缩"没有可收的"，接着
         // 这一轮；超长救不回来、压缩失败 / 被 abort 都以 `model_error` 收场，不发请求。
@@ -481,6 +492,7 @@ impl GenerationTask {
             },
             cache_key: setup.cache_key.clone(),
             max_output_tokens: setup.max_output_tokens,
+            quota_since,
         };
         let budget = setup.budget;
         let this = self.clone();
@@ -578,6 +590,7 @@ impl GenerationTask {
                     compacted: Some(id),
                     overflow: None,
                     threshold: true,
+                    quota_since: None,
                 };
                 Ok(Some(waiting(encode(&checkpoint), vec![id])))
             })
@@ -638,6 +651,7 @@ impl GenerationTask {
                     compacted: Some(id),
                     overflow: Some(text),
                     threshold: false,
+                    quota_since: None,
                 };
                 Ok(Some(waiting(encode(&checkpoint), vec![id])))
             })
@@ -690,6 +704,7 @@ impl GenerationTask {
                     compacted,
                     overflow: None,
                     threshold: false,
+                    quota_since: None,
                 };
                 Ok(Some(running(encode(&checkpoint))))
             })
@@ -1098,15 +1113,35 @@ impl GenerationTask {
                 )
                 .await;
         }
-        let retryable = retry_cause(&error).is_some();
+        let cause = retry_cause(&error);
+        let retryable = cause.is_some();
+        if retryable {
+            match quota::classify(&error, rt.now()?, request.quota_since) {
+                Quota::No => {}
+                Quota::Wait {
+                    since,
+                    resumes_at,
+                    until,
+                } => {
+                    return self
+                        .wait_for_quota(rt, request, message, text, since, resumes_at, until)
+                        .await;
+                }
+                Quota::TooLong { resumes_at } => {
+                    let reason = format!(
+                        "模型额度用完，要到 {}才恢复，等得太久，不再自动续跑：{text}",
+                        quota::clock_text(resumes_at)
+                    );
+                    return self.fail_with_message(rt, message, reason).await;
+                }
+            }
+        }
         if retryable && request.limits.retry.allows_another(request.attempt) {
             let conversation = rt.conversation();
             let attempt = request.attempt;
             let compacted = request.compacted;
-            // 429 带了 Retry-After 就至少等它要的那么久（封顶 [`MAX_RETRY_AFTER_MS`]，免得一个
-            // 离谱的值把 run 挂上几个小时）；没带照指数退避。
+            // 429 带了 Retry-After 就至少等它要的那么久（长的已经按等额度处理了）；没带照指数退避。
             let wait = komo_llm::retry_after_ms(&error)
-                .map(|ms| ms.min(MAX_RETRY_AFTER_MS))
                 .unwrap_or(0)
                 .max(request.limits.retry.delay_ms(attempt));
             let until = rt.now()? + wait as i64;
@@ -1122,6 +1157,7 @@ impl GenerationTask {
                             retry: Some(RetryLive {
                                 at: until,
                                 error: text,
+                                cause,
                             }),
                         });
                         live::store(tx, conversation, &live).await?;
@@ -1130,6 +1166,7 @@ impl GenerationTask {
                             empty_timeouts,
                             until,
                             compacted,
+                            quota_since: None,
                         }))))
                     })
                 })
@@ -1145,6 +1182,55 @@ impl GenerationTask {
             text
         };
         self.fail_with_message(rt, message, reason).await
+    }
+
+    /// 额度用完：写下恢复时刻挂着，到点探一次。失败的 assistant entry 与给用户看的那句话只在这次
+    /// 等待开头写一次，之后的探测不再往对话里添东西。
+    #[allow(clippy::too_many_arguments)]
+    async fn wait_for_quota(
+        &self,
+        rt: &TaskRuntime,
+        request: &RequestCheckpoint,
+        message: AssistantMessage,
+        error: String,
+        since: i64,
+        resumes_at: i64,
+        until: i64,
+    ) -> Result<(), TaskError> {
+        let conversation = rt.conversation();
+        let now = rt.now()?;
+        let attempt = request.attempt;
+        let compacted = request.compacted;
+        let first = request.quota_since.is_none();
+        tracing::warn!(resumes_at, until, %error, "模型额度用完，挂着等恢复");
+        rt.commit(move |tx, _| {
+            Box::pin(async move {
+                let mut live = live::load(tx, conversation).await?;
+                if first {
+                    append_assistant(tx, conversation, message).await?;
+                    quota::announce(tx, conversation, now, resumes_at).await?;
+                }
+                live.generation = Some(GenerationLive {
+                    attempt,
+                    message: None,
+                    retry: Some(RetryLive {
+                        at: resumes_at,
+                        error,
+                        cause: Some(RetryCause::RateLimited),
+                    }),
+                });
+                live::store(tx, conversation, &live).await?;
+                Ok(Some(running(encode(&Checkpoint::Retry {
+                    attempt,
+                    empty_timeouts: 0,
+                    until,
+                    compacted,
+                    quota_since: Some(since),
+                }))))
+            })
+        })
+        .await?;
+        Ok(())
     }
 
     /// 追加失败的 assistant entry，输入以 `model_error` 收场，任务失败。
@@ -1554,6 +1640,7 @@ struct Resumed {
     compacted: Option<TaskId>,
     overflow: Option<String>,
     threshold: bool,
+    quota_since: Option<i64>,
 }
 
 /// 追加 `drafts` 之后，请求里第一条被换了视图的消息（工具结果被衰减、记忆召回块被遗忘改写）
@@ -1912,6 +1999,7 @@ pub(super) struct RequestCheckpoint {
     limits: Limits,
     cache_key: Option<String>,
     max_output_tokens: Option<u32>,
+    quota_since: Option<i64>,
 }
 
 #[async_trait]
@@ -1932,12 +2020,14 @@ impl TaskKind for GenerationTask {
                 compacted,
                 overflow,
                 threshold,
+                quota_since,
             } => {
                 let resumed = Resumed {
                     empty_timeouts,
                     compacted,
                     overflow,
                     threshold,
+                    quota_since,
                 };
                 self.prepare(rt, attempt, resumed).await
             }
@@ -1951,6 +2041,7 @@ impl TaskKind for GenerationTask {
                 limits,
                 cache_key,
                 max_output_tokens,
+                quota_since,
             } => {
                 self.request(
                     rt,
@@ -1964,6 +2055,7 @@ impl TaskKind for GenerationTask {
                         limits,
                         cache_key,
                         max_output_tokens,
+                        quota_since,
                     },
                 )
                 .await
@@ -1973,23 +2065,33 @@ impl TaskKind for GenerationTask {
                 empty_timeouts,
                 until,
                 compacted,
+                quota_since,
             } => {
                 rt.sleep_until(until).await?;
                 let conversation = rt.conversation();
+                // 等额度不吃重试次数。
+                let attempt = if quota_since.is_some() {
+                    attempt
+                } else {
+                    attempt + 1
+                };
                 rt.commit(move |tx, _| {
                     Box::pin(async move {
                         let mut live = live::load(tx, conversation).await?;
                         live.generation = Some(GenerationLive {
-                            attempt: attempt + 1,
+                            attempt,
                             message: None,
                             retry: None,
                         });
                         live::store(tx, conversation, &live).await?;
-                        Ok(Some(running(encode(&Checkpoint::prepare(
-                            attempt + 1,
-                            compacted,
+                        Ok(Some(running(encode(&Checkpoint::Prepare {
+                            attempt,
                             empty_timeouts,
-                        )))))
+                            compacted,
+                            overflow: None,
+                            threshold: false,
+                            quota_since,
+                        }))))
                     })
                 })
                 .await?;

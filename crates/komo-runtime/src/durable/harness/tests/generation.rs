@@ -508,6 +508,127 @@ async fn a_throttled_request_waits_for_retry_after() {
     engine.close().await.unwrap();
 }
 
+fn out_of_quota(hours: u64) -> Step {
+    Step::Error(LlmError::Throttled {
+        message: "usage limit reached".into(),
+        retry_after_ms: Some(hours * 3_600_000),
+    })
+}
+
+/// 额度用完：挂着等恢复，不吃重试次数，等多少次探测都行；对话里只多一条失败记录和一句说明。
+#[tokio::test(start_paused = true)]
+async fn an_exhausted_quota_waits_past_the_retry_budget_and_then_answers() {
+    let world = World::new();
+    for _ in 0..15 {
+        world.script.push(out_of_quota(3));
+    }
+    world.script.push(Step::Error(rejected(503)));
+    world.script.reply("回来了");
+    let engine = world.open().await;
+    let id = world.submit(&engine, "hi").await;
+    let settled = world.harness.wait(&engine, id).await.unwrap();
+    assert!(matches!(input_state(&settled), InputState::Done { .. }));
+
+    let times = world.script.request_times();
+    assert_eq!(times.len(), 17, "more probes than the retry budget allows");
+    assert!(
+        times[..16]
+            .windows(2)
+            .all(|pair| pair[1] - pair[0] == 600_000)
+    );
+    assert_eq!(
+        times[16] - times[15],
+        2_000,
+        "an ordinary failure afterwards still starts at the first backoff"
+    );
+    let notices = world.entries_of("main.reply").await;
+    assert_eq!(notices.len(), 1, "said once, not at every probe");
+    assert!(notices[0].model.is_none(), "the model never sees it");
+    let text = notices[0].data.as_ref().unwrap()["text"].as_str().unwrap();
+    assert!(text.contains("额度用完"), "{text}");
+    let failures = world.entries_of("komo.assistant").await;
+    let failures = failures
+        .iter()
+        .filter(|entry| assistant_stop(entry) == StopReason::Error)
+        .count();
+    assert_eq!(failures, 2, "one for the quota, one for the 503");
+    engine.close().await.unwrap();
+}
+
+/// 等额度时重启：还是同一次等待，不重新说一句、不重新算起点。
+#[tokio::test(start_paused = true)]
+async fn a_restart_while_waiting_for_quota_keeps_waiting() {
+    let world = World::new();
+    world.script.push(out_of_quota(3));
+    world.script.push(out_of_quota(2));
+    world.script.reply("ok");
+    let engine = world.open().await;
+    let id = world.submit(&engine, "hi").await;
+    world
+        .until(|| async {
+            world
+                .live()
+                .await
+                .generation
+                .is_some_and(|g| g.retry.is_some())
+        })
+        .await;
+    let started = world.script.request_times()[0];
+    let retry = world.live().await.generation.unwrap().retry.unwrap();
+    assert_eq!(retry.at, started + 3 * 3_600_000, "shows when it is back");
+    engine.close().await.unwrap();
+
+    let engine = world.open().await;
+    let settled = world.harness.wait(&engine, id).await.unwrap();
+    assert!(matches!(input_state(&settled), InputState::Done { .. }));
+    assert_eq!(world.script.request_times().len(), 3);
+    assert_eq!(world.entries_of("main.reply").await.len(), 1);
+    engine.close().await.unwrap();
+}
+
+/// 要等好几天的（周额度）不挂着：马上失败，说清什么时候恢复。
+#[tokio::test(start_paused = true)]
+async fn a_quota_that_is_days_away_fails_at_once() {
+    let world = World::new();
+    world.script.push(out_of_quota(72));
+    let engine = world.open().await;
+    let id = world.submit(&engine, "hi").await;
+    let settled = world.harness.wait(&engine, id).await.unwrap();
+    let (reason, detail) = unanswered(&settled);
+    assert_eq!(reason, "model_error");
+    let detail = detail.unwrap();
+    assert!(
+        detail.contains("额度用完") && detail.contains("恢复"),
+        "{detail}"
+    );
+    assert_eq!(world.script.request_times().len(), 1);
+    assert!(world.entries_of("main.reply").await.is_empty());
+    engine.close().await.unwrap();
+}
+
+/// 等额度时可以停掉这一轮。
+#[tokio::test(start_paused = true)]
+async fn a_run_waiting_for_quota_can_be_stopped() {
+    let world = World::new();
+    world.script.push(out_of_quota(3));
+    let engine = world.open().await;
+    let id = world.submit(&engine, "hi").await;
+    world
+        .until(|| async {
+            world
+                .live()
+                .await
+                .generation
+                .is_some_and(|g| g.retry.is_some())
+        })
+        .await;
+    world.harness.abort_run(&engine, CONV).await.unwrap();
+    let settled = world.harness.wait(&engine, id).await.unwrap();
+    assert_eq!(unanswered(&settled).0, "aborted");
+    assert_eq!(world.script.request_times().len(), 1);
+    engine.close().await.unwrap();
+}
+
 /// 一轮里的只读调用一组至多 10 个同时在飞，多出来的等前一组收尾。
 #[tokio::test(start_paused = true)]
 async fn at_most_ten_read_only_calls_run_at_once() {

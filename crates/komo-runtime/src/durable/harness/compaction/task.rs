@@ -47,6 +47,7 @@ use komo_kernel::durable::{
     SystemMessage, TaskId,
 };
 use komo_kernel::types::model::ModelConfig;
+use komo_kernel::types::status::RetryCause;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -56,6 +57,7 @@ use super::super::hooks::{HarnessDeps, HookError, RetryPolicy};
 use super::super::inbox::{self, Admitted, QueueModes, SubmissionDraft, WriteDraft, WriteHead};
 use super::super::live::{self, CompactionFailure, CompactionStatus, LiveState, RetryLive};
 use super::super::outcome::{aborted, completed, failed, running};
+use super::super::quota::{self, Quota};
 use crate::durable::error::{DurableError, TaskError};
 use crate::durable::kind::TaskKind;
 use crate::durable::runtime::TaskRuntime;
@@ -140,6 +142,9 @@ pub struct SummaryRequest {
     /// 第一条原样保留的 entry：摘要 entry 的 `head`。
     pub first_kept: EntryId,
     pub decision: CompactionDecision,
+    /// 在等额度时，这次等待的起点（毫秒，`quota`）：等额度不吃重试次数。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_since: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -244,6 +249,7 @@ impl CompactionTask {
             tail: cut.tail,
             first_kept: cut.first_kept,
             decision,
+            quota_since: None,
         };
         rt.commit_next(running(encode(&Checkpoint::Summarize { request })))
             .await?;
@@ -328,7 +334,7 @@ impl CompactionTask {
                     if request.attempt < SHORT_SUMMARY_ATTEMPTS
                         && request.retry.allows_another(request.attempt)
                     {
-                        return self.back_off(rt, request, text).await;
+                        return self.back_off(rt, request, text, None).await;
                     }
                     self.fail(rt, input.reason, "model_error", text).await
                 }
@@ -345,8 +351,38 @@ impl CompactionTask {
                 }
             },
             Err(error) => {
-                if retry_cause(&error).is_some() && request.retry.allows_another(request.attempt) {
-                    return self.back_off(rt, request, error.to_string()).await;
+                let cause = retry_cause(&error);
+                // 空闲压缩是顺手做的，撞上额度就算了，不挂着等；别的压缩有人（或一轮）在等它。
+                if cause.is_some() && input.reason != Reason::Idle {
+                    match quota::classify(&error, rt.now()?, request.quota_since) {
+                        Quota::No => {}
+                        Quota::Wait {
+                            since,
+                            resumes_at,
+                            until,
+                        } => {
+                            return self
+                                .wait_for_quota(
+                                    rt,
+                                    request,
+                                    error.to_string(),
+                                    since,
+                                    resumes_at,
+                                    until,
+                                )
+                                .await;
+                        }
+                        Quota::TooLong { resumes_at } => {
+                            let text = format!(
+                                "Summarization failed: 模型额度用完，要到 {}才恢复：{error}",
+                                quota::clock_text(resumes_at)
+                            );
+                            return self.fail(rt, input.reason, "model_error", text).await;
+                        }
+                    }
+                }
+                if cause.is_some() && request.retry.allows_another(request.attempt) {
+                    return self.back_off(rt, request, error.to_string(), cause).await;
                 }
                 self.fail(
                     rt,
@@ -363,9 +399,11 @@ impl CompactionTask {
     async fn back_off(
         &self,
         rt: &TaskRuntime,
-        request: SummaryRequest,
+        mut request: SummaryRequest,
         error: String,
+        cause: Option<RetryCause>,
     ) -> Result<(), TaskError> {
+        request.quota_since = None;
         let conversation = rt.conversation();
         let until = rt.now()? + request.retry.delay_ms(request.attempt) as i64;
         tracing::warn!(attempt = request.attempt, until, %error, "摘要请求失败，持久化退避后再试");
@@ -373,7 +411,46 @@ impl CompactionTask {
             Box::pin(async move {
                 let mut live = live::load(tx, conversation).await?;
                 if let Some(status) = live.compaction_status_mut(task.id()) {
-                    status.retry = Some(RetryLive { at: until, error });
+                    status.retry = Some(RetryLive {
+                        at: until,
+                        error,
+                        cause,
+                    });
+                }
+                live::store(tx, conversation, &live).await?;
+                Ok(Some(running(encode(&Checkpoint::Retry { until, request }))))
+            })
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// 额度用完：同生成那一侧（`GenerationTask::wait_for_quota`），挂着等恢复，到点探一次。
+    async fn wait_for_quota(
+        &self,
+        rt: &TaskRuntime,
+        mut request: SummaryRequest,
+        error: String,
+        since: i64,
+        resumes_at: i64,
+        until: i64,
+    ) -> Result<(), TaskError> {
+        let conversation = rt.conversation();
+        let now = rt.now()?;
+        let first = request.quota_since.replace(since).is_none();
+        tracing::warn!(resumes_at, until, %error, "摘要请求时模型额度用完，挂着等恢复");
+        rt.commit(move |tx, task| {
+            Box::pin(async move {
+                let mut live = live::load(tx, conversation).await?;
+                if first {
+                    quota::announce(tx, conversation, now, resumes_at).await?;
+                }
+                if let Some(status) = live.compaction_status_mut(task.id()) {
+                    status.retry = Some(RetryLive {
+                        at: resumes_at,
+                        error,
+                        cause: Some(RetryCause::RateLimited),
+                    });
                 }
                 live::store(tx, conversation, &live).await?;
                 Ok(Some(running(encode(&Checkpoint::Retry { until, request }))))
@@ -672,7 +749,8 @@ impl TaskKind for CompactionTask {
                     result = rt.sleep_until(until) => result?,
                 }
                 let conversation = rt.conversation();
-                let attempt = request.attempt + 1;
+                // 等额度不吃重试次数。
+                let attempt = request.attempt + u32::from(request.quota_since.is_none());
                 rt.commit(move |tx, task| {
                     Box::pin(async move {
                         let mut live = live::load(tx, conversation).await?;

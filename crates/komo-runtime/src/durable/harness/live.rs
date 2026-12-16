@@ -34,6 +34,7 @@ use komo_kernel::durable::{
 };
 use komo_kernel::types::model::TokenUsage;
 use komo_kernel::types::plan::Replay;
+use komo_kernel::types::status::RetryCause;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -87,9 +88,12 @@ pub struct RunControl {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RetryLive {
-    /// 到点时刻（毫秒）。
+    /// 到点时刻（毫秒）；等额度时是服务端说的恢复时刻，中间的探测不在这里。
     pub at: i64,
     pub error: String,
+    /// 哪一类失败；旧数据没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<RetryCause>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

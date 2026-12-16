@@ -61,7 +61,7 @@ pub(in crate::service::durable) fn retry_wait(generation: &GenerationLive) -> Op
     Some(WaitReason::Retry {
         attempts: generation.attempt,
         not_before: time_of(retry.at),
-        cause: RetryCause::Transport,
+        cause: retry.cause.unwrap_or(RetryCause::Transport),
     })
 }
 

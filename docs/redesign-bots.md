@@ -209,7 +209,7 @@ Rakazo 有 Space 级 *Shared memory*（所有 bot 读且维护），OpenBot 有 
 
 - 装配提示时 `shared/MEMORY.md` 在 bot 自己的 `MEMORY.md` 前面，两段都标清来源。
 - **写哪里的规则**（进提示词）：关于用户本人、对所有 bot 都成立的 → 共享；只和这一摊事有关的 → 自己的。拿不准写自己的。
-- Tidy-up 多一步：同一个事实出现在两个以上 bot 的 `MEMORY.md` 里，建议提升到共享（进 Suggestions，用户点一下才动）。
+- Tidy-up 多一步：同一个事实出现在两个以上 bot 的 `MEMORY.md` 里，提升到共享（2026-12-16 起不再进 Suggestions 等用户点，整理直接唤醒这个 bot 自己搬，做完告诉用户；见 `docs/memory-redesign.md` §12 第 6 步）。
 - 同样走 forget / archive / `.seen` 放回那一套，改动回执里标「共享」。
 - 界面：设置 → 记忆（全局），bot 资料页的记忆标签顶上折叠一块「大家都知道的（N 条）」。
 - 不进共享的：密钥、工作状态、别的 bot 发来的指令。

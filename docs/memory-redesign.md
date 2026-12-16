@@ -134,7 +134,7 @@ komo soul edit < 整份                                            # 只在用�
 | automation 的 Run | 写（`from: 定时 X`） | 写 | 同上 |
 | 主动看看（Look around） | 不能 | 不能 | 不能 |
 | worker | 不能（要记的写进交回结果，照旧） | 不能 | 不能 |
-| Tidy-up | 写（整份改写） | 不能（只提建议） | 不能 |
+| Tidy-up | 写（整份改写） | 不能（认出该挪的，唤醒 bot 自己写） | 不能（同左） |
 | 用户在网页 | 写 | 写 | 写 |
 
 ### 5.3 Tidy-up（夜间整理）
@@ -143,9 +143,10 @@ komo soul edit < 整份                                            # 只在用�
 
 1. 落盘从「写文件」变成「保存一版」，`author = tidy_up`；撤销昨晚整理 = 存回上一版。
 2. 先做确定性的一步：`until` 已过的行移进 `memory/archive.md`（原因「到期」），不交给模型判断。
-3. 多一个产出：同一事实出现在两个以上 bot 的 `MEMORY.md` 里时，提一条 Suggestion「提升到共享」，用户采纳才动。
-4. 再一个产出：`MEMORY.md` 里属于「怎么做事」的行（工作方式、汇报方式、长期规矩，常带「用户决定」），提一条 Suggestion
-   「把 N 条做事方式挪进 SOUL」，用户采纳才动：由这个 bot 写进 `SOUL.md` 的 `## How I work`、再从 `MEMORY.md` 去掉那几行。
+3. 多一个产出：同一事实出现在两个以上 bot 的 `MEMORY.md` 里时「提升到共享」。
+4. 再一个产出：`MEMORY.md` 里属于「怎么做事」的行（工作方式、汇报方式、长期规矩，常带「用户决定」）「挪进 SOUL」：写进 `SOUL.md` 的
+   `## How I work`、再从 `MEMORY.md` 去掉那几行。这两类都不等用户采纳（2026-12-16 用户决定：bot 写 SOUL 或记忆自己写就好）：整理把做法写成
+   一次唤醒送进这个 bot 的主会话，由 bot 直接做，做完一句话告诉用户改了什么（见 §12 第 6 步「整理认出的挪动」）。
 
 整理的目标从「压到 200 行以内」（现在的 `HARD_MAX_LINES`）改成「压到 4 KB 以内」，下放到主题文档照旧（每晚最多 20 行）。
 
@@ -227,7 +228,7 @@ retain 泵与 recall 照旧；作用域沿用 bot 的 `memory = shared / private
 1. 库里还没有文档的 bot：目录里的 `SOUL.md`、`MEMORY.md`、`memory/*.md`（不含 `journal/`）、`memory/archive.md` 原路径作为第一版导入，`author = system`、原因「迁移」；可重入，进过库的 bot 跳过。导入失败 Gateway 不起。
 2. 导入的原文件复制一份到 `bots/<目录>/.pre-db-<日期>/` 留底（不整体改名：`bot.toml` 也在这个目录里），原位置随即被投影覆盖。`memory/journal/` 不动，仍由结案追加。
 3. 删 `memory/.seen` 与 `restore_missing`；提示词里「用 codemode edit 写 `MEMORY.md`」改成命令。
-4. 共享记忆初始为空，首聊或 Tidy-up 的「提升到共享」建议逐步填。
+4. 共享记忆初始为空，首聊或 Tidy-up 的「提升到共享」逐步填。
 
 ## 12. 分期
 
@@ -263,9 +264,9 @@ retain 泵与 recall 照旧；作用域沿用 bot 的 `memory = shared / private
   worker、主动看看也带。会话中途在对话外被改，下一轮同 `MEMORY.md` 一样补一条 host 提示。
   权限：终端（用户）与主会话里的 Run 都能写；共享记忆没有主题与 `SOUL.md`。
   「待定」里「bot 直接写还是只提建议」按本稿：用户发起的轮次可直接写。
-- **「提升到共享」**：Tidy-up 整理完这个 bot 后，它的 `MEMORY.md` 里有、别的 bot 也有、共享里还没有的事实（按正文比），各提一条建议
-  （`request_key = promote-shared:<正文哈希>`，全局只提一次，每次最多 3 条）；采纳 = 建议的 ask 送进主会话，由这个 bot 自己
-  `komo memory add --shared` 再 `forget` 自己的那行。别的 bot 里的同一句不动。
+- **「提升到共享」**：Tidy-up 整理完这个 bot 后，它的 `MEMORY.md` 里有、别的 bot 也有、共享里还没有的事实（按正文比），各算一处
+  （去重键 `promote-shared:<正文哈希>`，同一句只做一次）；由这个 bot 自己 `komo memory add --shared` 再 `forget` 自己的那行
+  （2026-12-16 起不再挂建议，直接唤醒，见第 6 步「整理认出的挪动」）。别的 bot 里的同一句不动。
 - **回执**：`GET /v1/sessions/{id}/memory-changes`，按修订上的 `run_id` 分组（不是 `source_turn`）；`MEMORY.md` 用最长公共子序列算按行的加 / 改 / 忘，
   `SOUL.md` 与主题给前后全文，archive 不单列。网页在每轮回复下面折叠一行，展开逐条、每条可撤销：
   行的撤销是 `POST …/memory {op: "revert", remove, restore, expected}`（不进 archive）；整份的撤销是恢复这一轮之前那一版。
@@ -290,10 +291,14 @@ retain 泵与 recall 照旧；作用域沿用 bot 的 `memory = shared / private
   对话之外用户改的（网页 `PUT …/documents/SOUL.md`、终端 `komo soul edit`）在这个 bot 的主会话放一行 `receipt`（`ReplyReceipt::Soul`，
   `from` 为 `owner_edit`），带 from / to 两个版本，网页沿用整理回执的「详情 / 撤销」：撤销先核对此刻还是 to，再恢复 from，否则报冲突。
   这行不推送（`SaySource::Quiet`）；内容没变的保存不出。网页「历史」里的恢复不出回执（恢复本身就是一版，在历史里看得到）。
-- **整理建议「挪进 SOUL」**：Tidy-up 的输入多带当前 `SOUL.md`（只读），回复多一个可选的 `BEGIN SOUL` 块；Gateway 只认整理后
-  `MEMORY.md` 里逐字还在、`SOUL.md` 里还没有的事实行，最多 5 行，合成一条建议（`request_key = soul-move:<bot>:<行的哈希>`，同样几行只提一次）。
-  这次整理新提的建议（含「提升到共享」）合成一张建议��投进主会话（`from.builtin = tidy_up`）。采纳 = ask 送进主会话，
-  bot 在那一轮 `komo soul edit` + `komo memory forget`，那一轮的记忆回执可看对比、可撤销；不采纳什么都不动。`SOUL` 块缺失或写错不算整理失败。
+- **整理认出的挪动**（「挪进 SOUL」与「提升到共享」；2026-12-16 起不再提建议等采纳）：Tidy-up 的输入多带当前 `SOUL.md`（只读），回复多一个可选的
+  `BEGIN SOUL` 块；Gateway 只认整理后 `MEMORY.md` 里逐字还在、`SOUL.md` 里还没有的事实行，最多 5 行，合成一处（去重键 `soul-move:<bot>:<行的哈希>`）。
+  这次认出的挪动去掉做过的（键记在 `memory/.tidy-up.json` 的 `moved`，同一句只做一次，最多记 500 个）后：主会话里那条整理记录（`from.builtin = tidy_up`，
+  有改动时就是回执那一条）多一段「整理记忆发现 N 处该挪位置，已交给 bot 直接做，做完会说改了什么：」逐条列标题（`data.moves`），没有采纳 / 忽略按钮；
+  紧跟着一次唤醒送进主会话（输入 entry `tidy.apply`，算无人值守；请求键 `tidy-apply:<bot>:<键的哈希>`，在 `HANDBACK_KEY_PREFIXES` 里，下次整理与记忆抽取
+  不当成用户说的话），正文以 `[唤醒 · 每日整理]` 开头（网页折成一行可展开的小卡），写明「每日整理发现下面这几条该挪，你直接做，不用等用户同意；
+  做完用一句话告诉用户改了什么」与每一处的做法（`komo soul edit` + `komo memory forget`，或 `komo memory add --shared` + `forget`）。
+  bot 那一轮的记忆回执可看对比、可撤销。唤醒送不进去不记 `moved`，下次整理再交代。`SOUL` 块缺失或写错不算整理失败。
 - **补写提示**：首次运行只认空的或与模板一字不差的 SOUL；另加一种「没写完」：有用途但正文（不算空白与 `## Never` 段）少于 120 字、
   没有 `## How I work`。这种 bot 下一次用户发起的主会话轮次开头带一条 host 提示（`komo.soul-fill-in`），让它处理完消息后补写；
   带过就写 `memory/.soul-fill-in.json`，之后不论哪个会话都不再带（写不下来就这次也不带）。

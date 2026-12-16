@@ -12,10 +12,11 @@ use super::orchestration::monitor::{MONITOR_END_ENTRY, MONITOR_EVENT_ENTRY};
 use crate::durable::error::TaskError;
 use crate::durable::runtime::TaskRuntime;
 
-/// 不是人打的字起的 Run。`cron.input` 是 gateway 的 kind，这里只认名字。别的 bot 发来的提问、交办与答复
-/// （`docs/redesign-bots.md` §3.3）起的轮次也不是用户说的。
-const UNATTENDED_INPUTS: [&str; 7] = [
+/// 不是人打的字起的 Run。`cron.input`、`tidy.apply`（每日整理交代 bot 挪记忆的唤醒）是 gateway 的 kind，
+/// 这里只认名字。别的 bot 发来的提问、交办与答复（`docs/redesign-bots.md` §3.3）起的轮次也不是用户说的。
+const UNATTENDED_INPUTS: [&str; 8] = [
     "cron.input",
+    "tidy.apply",
     super::orchestration::automation::AUTOMATION_FIRE_ENTRY,
     MONITOR_EVENT_ENTRY,
     MONITOR_END_ENTRY,

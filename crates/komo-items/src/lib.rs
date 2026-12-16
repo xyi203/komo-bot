@@ -21,10 +21,16 @@ pub use manager::{Caller, ItemFailure, ItemManager};
 /// 事项文字的长度上限（字符）。
 pub const MAX_CONTENT_CHARS: usize = 300;
 
-/// 系统交回会话的内容在 `run.accepted` 里的请求键前缀（`service/tasks.rs`、`service/monitors.rs`）：
-/// 任务结果、监听事件与结束、转后台命令的结束。这些**不是用户说的话**。
-pub const HANDBACK_KEY_PREFIXES: [&str; 4] =
-    ["task-result:", "monitor:", "monitor-end:", "bash-done:"];
+/// 系统交回会话的内容在 `run.accepted` 里的请求键前缀（`service/tasks.rs`、`service/monitors.rs`、
+/// `background/tidy_up.rs`）：任务结果、监听事件与结束、转后台命令的结束、每日整理交代 bot 挪记忆的唤醒。
+/// 这些**不是用户说的话**。
+pub const HANDBACK_KEY_PREFIXES: [&str; 5] = [
+    "task-result:",
+    "monitor:",
+    "monitor-end:",
+    "bash-done:",
+    "tidy-apply:",
+];
 
 const SECRET_MARKERS: [&str; 6] = [
     "sk-",

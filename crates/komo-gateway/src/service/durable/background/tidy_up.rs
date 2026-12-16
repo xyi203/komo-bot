@@ -15,12 +15,12 @@ use komo_items::{HANDBACK_KEY_PREFIXES, redact_secrets};
 use komo_kernel::durable::storage::SessionQuery;
 use komo_kernel::durable::{ScanOrder, SessionKind, SessionLifecycle};
 use komo_kernel::events::{Event, EventPayload};
-use komo_kernel::traits::SuggestionAddOutcome;
 use komo_kernel::traits::{LlmClient as _, SessionEvents as _, Shutdown};
 use komo_kernel::types::digest::ContentHash;
 use komo_kernel::types::ids::{RunId, SessionId};
-use komo_kernel::types::reply::{ReceiptDocument, ReplyCard, ReplyFrom, ReplyKind, ReplyReceipt};
+use komo_kernel::types::reply::{ReceiptDocument, ReplyFrom, ReplyKind, ReplyReceipt};
 use komo_kernel::types::turn::{ReplayMessage, Role, RoundInput, TurnRequest};
+use komo_runtime::durable::harness::InputEntry;
 use komo_runtime::durable::memory::DurableSessionEvents;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -28,6 +28,7 @@ use serde_json::json;
 use super::super::DurableCore;
 use super::super::chats::say::{Say, SaySource};
 use super::super::sessions::tree::busy_reason;
+use super::super::submit::InputRequest;
 use crate::bot_files::BotFiles;
 use crate::bot_files::tidy::{self, Material};
 use crate::service::state::GatewayState;
@@ -53,6 +54,9 @@ struct TidyState {
     /// 上次整理后 `MEMORY.md` 的哈希：没变、也没有新对话就不必再问模型。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     memory_hash: Option<String>,
+    /// 已经唤醒 bot 去挪过的键（「提升到共享」「挪进 SOUL」）：同一句只交代一次。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    moved: Vec<String>,
 }
 
 fn state_path(files: &BotFiles) -> std::path::PathBuf {
@@ -186,13 +190,38 @@ pub(crate) async fn expire_all(state: &GatewayState) {
     }
 }
 
-/// 「提升到共享」（§5.3）：这个 bot 的 `MEMORY.md` 里有、别的 bot 也有、共享记忆里还没有的事实，
-/// 各提一条建议；用户采纳后由这个 bot 自己搬（加进共享、从自己的去掉）。同一句只提一次（按正文去重）。
-async fn suggest_promotions(state: &GatewayState, agent: &str) -> Vec<String> {
-    let mut ids = Vec::new();
+/// 每日整理认出来、该挪位置的一处（§5.3）：「提升到共享」或「挪进 SOUL」。不再挂建议等用户采纳，
+/// 直接写进一次唤醒送进这个 bot 的主会话，由它自己 `komo memory add --shared` / `komo soul edit` +
+/// `komo memory forget`，做完一句话告诉用户（那一轮的记忆回执可看对比、可撤销）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Move {
+    /// 去重键：同一句（同样几行）只做一次，记在 `.tidy-up.json` 的 `moved` 里。
+    key: String,
+    /// 一行说明（对话里的整理记录与唤醒里各用一次）。
+    title: String,
+    /// 交给 bot 的做法（原来「采纳后发给 bot 的那句话」）。
+    todo: String,
+}
+
+/// 唤醒输入的 entry kind：无人值守（runtime `confirm::UNATTENDED_INPUTS` 认这个名字）。
+pub const TIDY_APPLY_ENTRY: &str = "tidy.apply";
+/// 唤醒的请求键前缀：`komo_items::HANDBACK_KEY_PREFIXES` 里有它，下次整理与记忆抽取不把它当用户说的话。
+const TIDY_APPLY_KEY: &str = "tidy-apply:";
+/// 唤醒抬头：网页按 `[唤醒 · …]` 折成一行可展开的小卡。
+const WAKE_HEADER: &str = "[唤醒 · 每日整理]";
+/// `moved` 最多记这么多个键（旧的先丢）。
+const MOVED_KEEP: usize = 500;
+
+fn shell_quote(text: &str) -> String {
+    text.replace('\'', "'\\''")
+}
+
+/// 「提升到共享」（§5.3）：这个 bot 的 `MEMORY.md` 里有、别的 bot 也有、共享记忆里还没有的事实，各一处。
+fn promotion_moves(state: &GatewayState, agent: &str) -> Vec<Move> {
+    let mut moves = Vec::new();
     let memories = state.bot_docs.bot_memories();
     let Some((_, mine)) = memories.iter().find(|(bot, _)| bot == agent) else {
-        return ids;
+        return moves;
     };
     let shared = state.shared_files().read_memory();
     let in_shared: std::collections::BTreeSet<&str> = shared
@@ -200,7 +229,6 @@ async fn suggest_promotions(state: &GatewayState, agent: &str) -> Vec<String> {
         .filter(|line| crate::bot_files::is_item(line))
         .map(crate::bot_files::fact_body)
         .collect();
-    let now = state.clock.now();
     for line in mine.lines().filter(|line| crate::bot_files::is_item(line)) {
         let body = crate::bot_files::fact_body(line);
         if body.is_empty() || in_shared.contains(body) {
@@ -219,94 +247,110 @@ async fn suggest_promotions(state: &GatewayState, agent: &str) -> Vec<String> {
             continue;
         }
         let line = line.trim();
-        let key = format!("promote-shared:{}", ContentHash::of_str(body));
         let title: String = body.chars().take(40).collect();
-        let quoted = line.replace('\'', "'\\''");
-        let added = state
-            .suggestions
-            .add(
-                &key,
-                agent,
-                "tidy-up",
-                &format!("提升到共享记忆：{title}"),
-                &format!(
-                    "这一条在 {} 个 bot 的 MEMORY.md 里都有；放进共享记忆（关于用户）后所有 bot 都会带上",
-                    others + 1
-                ),
-                &format!(
-                    "用户同意把这一条提升到共享记忆（关于用户）：先 `komo memory add --shared '{quoted}'`，\
-                     再从你的 MEMORY.md 去掉它：`komo memory forget --fact '{quoted}'`。做完用一句话告诉用户。"
-                ),
-                None,
-                None,
-                3,
-                now,
-            )
-            .await;
-        match added {
-            Ok(SuggestionAddOutcome::Created(suggestion)) => ids.push(suggestion.id),
-            Ok(_) => {}
-            Err(error) => tracing::warn!(agent, %error, "「提升到共享」的建议没提成"),
-        }
+        let quoted = shell_quote(line);
+        moves.push(Move {
+            key: format!("promote-shared:{}", ContentHash::of_str(body)),
+            title: format!("提升到共享记忆：{title}"),
+            todo: format!(
+                "这一条在 {} 个 bot 的 MEMORY.md 里都有，放进共享记忆（关于用户）后所有 bot 都会带上：\n{line}\n\
+                 先 `komo memory add --shared '{quoted}'`，再从你的 MEMORY.md 去掉它：`komo memory forget --fact '{quoted}'`。",
+                others + 1
+            ),
+        });
     }
-    ids
+    moves
 }
 
 /// 「挪进 SOUL」（`docs/memory-redesign.md` §5.3）：整理的回复里 `BEGIN SOUL` 块列出的、`MEMORY.md` 里属于
-/// 「怎么做事」的行，合成一条建议。用户采纳 = 建议的 ask 送进主会话，由这个 bot 自己 `komo soul edit`
-/// 写进 `## How I work` 再 `forget` 掉那几行（那一轮的记忆回执可看对比、可撤销）；不采纳什么都不动。
-/// 同样几行只提一次（按内容去重），每个 bot 每天最多一条。
-async fn suggest_soul_moves(
-    state: &GatewayState,
-    agent: &str,
-    files: &BotFiles,
-    reply: &str,
-    date: jiff::civil::Date,
-) -> Vec<String> {
+/// 「怎么做事」的行，合成一处：写进 `SOUL.md` 的 `## How I work` 再 `forget` 掉那几行。
+fn soul_move(agent: &str, files: &BotFiles, reply: &str) -> Option<Move> {
     let mut lines = tidy::soul_candidates(reply, &files.read_memory(), &files.read_soul());
     if lines.is_empty() {
-        return Vec::new();
+        return None;
     }
     lines.sort();
     let list = lines.join("\n");
-    let key = format!("soul-move:{agent}:{}", ContentHash::of_str(&list));
     let quoted: Vec<String> = lines
         .iter()
-        .map(|line| {
-            format!(
-                "`komo memory forget --fact '{}'`",
-                line.replace('\'', "'\\''")
-            )
-        })
+        .map(|line| format!("`komo memory forget --fact '{}'`", shell_quote(line)))
         .collect();
-    let added = state
-        .suggestions
-        .add(
-            &key,
-            agent,
-            &format!("tidy-up-soul:{agent}:{date}"),
-            &format!("把 {} 条做事方式挪进 SOUL", lines.len()),
-            &format!(
-                "这几条是怎么做事的长期规矩，放进 SOUL.md 的 ## How I work 更合适（MEMORY 留给事实）：\n{list}"
-            ),
-            &format!(
-                "用户同意把 MEMORY.md 里这几条做事方式挪进 SOUL.md 的 `## How I work`：\n{list}\n\n\
-                 先 `komo soul edit`（新全文走 stdin，以现在的 SOUL.md 为底稿）：把它们写成 `## How I work` 段里的条目\
-                 （去掉日期、行尾「（用户决定）」这类决定标记与 `· from:` 标记），没有这一段就新建在 `## Never` 之前；其余内容与\
-                 `## Never` 段原样保留。再从 MEMORY.md 去掉这几行：{}。做完用一句话告诉用户。",
-                quoted.join("、")
-            ),
-            None,
-            None,
-            1,
-            state.clock.now(),
-        )
-        .await;
-    match added {
-        Ok(SuggestionAddOutcome::Created(suggestion)) => vec![suggestion.id],
-        Ok(_) => Vec::new(),
+    Some(Move {
+        key: format!("soul-move:{agent}:{}", ContentHash::of_str(&list)),
+        title: format!("把 {} 条做事方式挪进 SOUL", lines.len()),
+        todo: format!(
+            "MEMORY.md 里这几条是怎么做事的长期规矩，挪进 SOUL.md 的 `## How I work`（MEMORY 留给事实）：\n{list}\n\
+             先 `komo soul edit`（新全文走 stdin，以现在的 SOUL.md 为底稿）：把它们写成 `## How I work` 段里的条目\
+             （去掉日期、行尾「（用户决定）」这类决定标记与 `· from:` 标记），没有这一段就新建在 `## Never` 之前；其余内容与\
+             `## Never` 段原样保留。再从 MEMORY.md 去掉这几行：{}。",
+            quoted.join("、")
+        ),
+    })
+}
+
+/// 送进主会话的唤醒原文。
+fn wake_text(moves: &[Move]) -> String {
+    let mut text = format!(
+        "{WAKE_HEADER} 记忆里有 {} 处该挪位置\n\
+         每日整理发现下面这几条该挪，你直接做，不用等用户同意；做完用一句话告诉用户改了什么。\n",
+        moves.len()
+    );
+    for (index, one) in moves.iter().enumerate() {
+        text.push_str(&format!("\n{}. {}\n{}\n", index + 1, one.title, one.todo));
+    }
+    text.push_str("\n（这是每日整理发来的，不是用户说的话。）");
+    text
+}
+
+/// 去掉做过的（`moved` 里有键的），剩下的合成一次唤醒送进主会话；送进去了才把键记进 `moved`。
+/// 返回这次真送出去的。
+async fn wake_to_move(
+    state: &Arc<GatewayState>,
+    agent: &str,
+    moves: Vec<Move>,
+    saved: &mut TidyState,
+) -> Vec<Move> {
+    let mut fresh: Vec<Move> = Vec::new();
+    for one in moves {
+        if !saved.moved.contains(&one.key) && !fresh.iter().any(|seen| seen.key == one.key) {
+            fresh.push(one);
+        }
+    }
+    if fresh.is_empty() {
+        return fresh;
+    }
+    let keys: Vec<String> = fresh.iter().map(|one| one.key.clone()).collect();
+    let sent = async {
+        let core = state.core()?;
+        let (main, _) = core.main_session(agent).await?;
+        super::watch::ensure(state, &main.id);
+        let request = InputRequest::new(wake_text(&fresh))
+            .request_id(format!(
+                "{TIDY_APPLY_KEY}{agent}:{}",
+                ContentHash::of_str(&keys.join("\n"))
+            ))
+            .entry(InputEntry::new(
+                TIDY_APPLY_ENTRY,
+                Some(json!({ "tidyUp": true, "moves": keys })),
+            ));
+        core.submit_input(&main.id, request)
+            .await
+            .map_err(crate::service::error::OperationError::from)
+    }
+    .await;
+    match sent {
+        Ok(_) => {
+            saved.moved.extend(keys);
+            let extra = saved.moved.len().saturating_sub(MOVED_KEEP);
+            saved.moved.drain(..extra);
+            fresh
+        }
         Err(error) => {
-            tracing::warn!(agent, %error, "「挪进 SOUL」的建议没提成");
+            tracing::warn!(
+                agent,
+                ?error,
+                "每日整理要挪的记忆没能送进主会话，下次整理再试"
+            );
             Vec::new()
         }
     }
@@ -464,9 +508,15 @@ pub(crate) async fn run_once(
         };
         Some((applied.summary(), receipt))
     };
-    let mut ids = suggest_soul_moves(state, agent, &files, &reply, date).await;
-    ids.extend(suggest_promotions(state, agent).await);
-    say_result(state, agent, change, ids, now).await;
+    let mut moves: Vec<Move> = soul_move(agent, &files, &reply).into_iter().collect();
+    moves.extend(promotion_moves(state, agent));
+    let moves: Vec<Move> = moves
+        .into_iter()
+        .filter(|one| !saved.moved.contains(&one.key))
+        .collect();
+    // 先在主会话留下这次整理做了什么（含交给 bot 去挪的几处），再送唤醒：对话里记录在前、bot 那一轮在后。
+    say_result(state, agent, change, &moves, now).await;
+    wake_to_move(state, agent, moves, &mut saved).await;
     saved.last_run_ms = now;
     saved.failures = 0;
     saved.memory_hash = Some(if applied.is_empty() {
@@ -563,16 +613,16 @@ fn touched_docs(applied: &tidy::Applied) -> Vec<String> {
     out
 }
 
-/// 这次整理投进主会话的**一条**：有改动是回执（一行计数 + 详情 / 撤销），这次又提了建议就挂在同一条下面
-/// （`card`，采纳 / 不用了在卡上点）；只有建议时是一张建议卡。两样都没有就不发。
+/// 这次整理投进主会话的**一条**：有改动是回执（一行计数 + 详情 / 撤销）；这次认出了该挪的几处，就在同一条里
+/// 列出来、写明已交给 bot 直接做（没有采纳 / 忽略按钮，bot 做完会自己说改了什么）。两样都没有就不发。
 async fn say_result(
     state: &Arc<GatewayState>,
     agent: &str,
     change: Option<(String, ReplyReceipt)>,
-    ids: Vec<String>,
+    moves: &[Move],
     now: i64,
 ) {
-    if change.is_none() && ids.is_empty() {
+    if change.is_none() && moves.is_empty() {
         return;
     }
     let Ok(core) = state.core() else { return };
@@ -582,22 +632,18 @@ async fn say_result(
             "{summary}\n（整理得不对：bot 资料页 → 记忆 → 历史，恢复上一版）"
         ));
     }
-    if !ids.is_empty() {
-        let mut list = format!("整理记忆提了 {} 条建议：", ids.len());
-        for id in &ids {
-            if let Ok(Some(suggestion)) = state.suggestions.get(id).await {
-                list.push_str(&format!("\n- {}", suggestion.title));
-            }
+    if !moves.is_empty() {
+        let mut list = format!(
+            "整理记忆发现 {} 处该挪位置，已交给 bot 直接做，做完会说改了什么：",
+            moves.len()
+        );
+        for one in moves {
+            list.push_str(&format!("\n- {}", one.title));
         }
         parts.push(list);
     }
-    let card = (!ids.is_empty()).then(|| ReplyCard::Suggestions {
-        bot: agent.to_owned(),
-        ids,
-    });
-    let model_note = card.is_some().then(|| {
-        "（这是每日整理提的建议；用户采纳时会把建议里的那句话发给你，不采纳就什么都不做）"
-            .to_owned()
+    let model_note = (!moves.is_empty()).then(|| {
+        "（具体做法紧跟着以「[唤醒 · 每日整理]」送进来，照着直接做，不用等用户同意）".to_owned()
     });
     let (kind, key, receipt) = match change {
         Some((_, receipt)) => (
@@ -620,8 +666,8 @@ async fn say_result(
     if let Some(receipt) = receipt {
         data["receipt"] = json!(receipt);
     }
-    if let Some(card) = card {
-        data["card"] = json!(card);
+    if !moves.is_empty() {
+        data["moves"] = json!(moves.iter().map(|one| &one.title).collect::<Vec<_>>());
     }
     let posted = async {
         let (main, _) = core.main_session(agent).await?;
@@ -911,9 +957,10 @@ mod tests {
         assert!(input.contains("2026-12-04 PR #9 pending 等评审"));
     }
 
-    /// 一次整理既改了 MEMORY.md 又提了建议：主会话里只多**一条**——回执带着建议卡，正文两段都有、不写 0。
+    /// 一次整理既改了 MEMORY.md 又认出该挪进 SOUL 的行：主会话里只多**一条**整理记录（回执 + 交给 bot 挪了什么，
+    /// 没有建议卡、不建建议），紧跟一次 `tidy.apply` 唤醒让 bot 直接做；同样几行下次整理不再交代。
     #[tokio::test]
-    async fn a_receipt_and_its_suggestions_from_one_run_go_into_one_message() {
+    async fn moves_found_by_tidy_up_wake_the_bot_directly_once_without_suggestions() {
         let text = memory(&[
             "2026-12-05 最新的事",
             "2026-12-03 汇报先给结论（用户决定）",
@@ -933,15 +980,14 @@ mod tests {
              - 2026-12-03 汇报先给结论（用户决定）\n\
              END SOUL"
         );
-        let llm = FakeLlm::new(vec![vec![text_round(1, &reply)]]);
+        let llm = FakeLlm::new(vec![
+            vec![text_round(1, &reply)],
+            vec![text_round(1, "挪好了：汇报先给结论写进了 SOUL")],
+            vec![text_round(1, &reply)],
+        ]);
         let gateway = gateway(llm).await;
         let files = files(&gateway);
         files.put(crate::bot_files::MEMORY, &text).await;
-
-        run_once(gateway.state(), DEFAULT_BOT_ID, true)
-            .await
-            .unwrap();
-
         let (main, _) = gateway
             .state()
             .core()
@@ -949,23 +995,62 @@ mod tests {
             .main_session(DEFAULT_BOT_ID)
             .await
             .unwrap();
-        let main_log = events_of(gateway.state(), &SessionId::from_raw(main.id)).await;
-        let said: Vec<_> = main_log
-            .iter()
-            .filter_map(|event| match &event.payload {
-                EventPayload::LineReply(reply)
-                    if reply
-                        .from
-                        .as_ref()
-                        .is_some_and(|from| from.builtin.as_deref() == Some("tidy_up")) =>
+        let main_id = SessionId::from_raw(main.id);
+
+        run_once(gateway.state(), DEFAULT_BOT_ID, true)
+            .await
+            .unwrap();
+
+        // 等唤醒起的那一轮跑完（FakeLlm 的脚本按请求先后取，下一次整理之前它得先取走自己那段）。
+        let mut main_log = Vec::new();
+        for _ in 0..200 {
+            main_log = events_of(gateway.state(), &main_id).await;
+            let answered = main_log.iter().any(|event| {
+                matches!(&event.payload, EventPayload::MessageAssistant(body)
+                    if body.text.as_deref().is_some_and(|t| t.contains("挪好了")))
+            });
+            if answered {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let said = |log: &[Event]| -> Vec<komo_kernel::events::LineReply> {
+            log.iter()
+                .filter_map(|event| match &event.payload {
+                    EventPayload::LineReply(reply)
+                        if reply
+                            .from
+                            .as_ref()
+                            .is_some_and(|from| from.builtin.as_deref() == Some("tidy_up")) =>
+                    {
+                        Some(reply.clone())
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let wakes = |log: &[Event]| -> Vec<(String, String)> {
+            let keys = log.iter().filter_map(|event| match &event.payload {
+                EventPayload::RunAccepted(body)
+                    if body.request_key.as_str().starts_with("tidy-apply:") =>
                 {
-                    Some(reply)
+                    Some(body.request_key.as_str().to_owned())
                 }
                 _ => None,
-            })
-            .collect();
-        assert_eq!(said.len(), 1, "整理一次只发一条：{said:?}");
-        let one = said[0];
+            });
+            let texts = log.iter().filter_map(|event| match &event.payload {
+                EventPayload::MessageUser(body) => body
+                    .text
+                    .clone()
+                    .filter(|t| t.starts_with("[唤醒 · 每日整理]")),
+                _ => None,
+            });
+            keys.zip(texts).collect()
+        };
+
+        let lines = said(&main_log);
+        assert_eq!(lines.len(), 1, "整理一次只发一条：{lines:?}");
+        let one = &lines[0];
         assert_eq!(one.kind, Some(ReplyKind::Receipt));
         assert!(
             matches!(
@@ -978,14 +1063,71 @@ mod tests {
             ),
             "{one:?}"
         );
-        let Some(ReplyCard::Suggestions { ids, .. }) = &one.card else {
-            panic!("回执上应该挂着建议：{one:?}");
-        };
-        assert_eq!(ids.len(), 1);
+        assert!(one.card.is_none(), "不再挂建议卡：{one:?}");
         assert!(one.text.contains("整理记忆：记下了 1 条"), "{}", one.text);
-        assert!(one.text.contains("整理记忆提了 1 条建议"), "{}", one.text);
+        assert!(
+            one.text
+                .contains("整理记忆发现 1 处该挪位置，已交给 bot 直接做"),
+            "{}",
+            one.text
+        );
+        assert!(
+            one.text.contains("把 1 条做事方式挪进 SOUL"),
+            "{}",
+            one.text
+        );
+        assert!(!one.text.contains("采纳"), "{}", one.text);
         assert!(!one.text.contains(" 0 条"), "不写 0：{}", one.text);
         assert!(!one.text.contains("tidy-up"), "{}", one.text);
+
+        let sent = wakes(&main_log);
+        assert_eq!(sent.len(), 1, "交代一次：{main_log:?}");
+        let (key, wake) = &sent[0];
+        assert!(key.starts_with("tidy-apply:"), "{key}");
+        assert!(
+            wake.starts_with("[唤醒 · 每日整理] 记忆里有 1 处该挪位置\n"),
+            "{wake}"
+        );
+        assert!(
+            wake.contains("每日整理发现下面这几条该挪，你直接做，不用等用户同意；做完用一句话告诉用户改了什么。"),
+            "{wake}"
+        );
+        assert!(wake.contains("1. 把 1 条做事方式挪进 SOUL"), "{wake}");
+        assert!(
+            wake.contains("\n2026-12-03 汇报先给结论（用户决定）\n"),
+            "{wake}"
+        );
+        assert!(wake.contains("komo soul edit"), "{wake}");
+        assert!(
+            wake.contains("komo memory forget --fact '2026-12-03 汇报先给结论（用户决定）'"),
+            "{wake}"
+        );
+        assert!(!wake.contains("用户同意把"), "不再写成用户同意：{wake}");
+        assert!(
+            main_log.iter().any(|event| matches!(&event.payload,
+                EventPayload::MessageAssistant(body)
+                    if body.text.as_deref().is_some_and(|t| t.contains("挪好了")))),
+            "bot 在唤醒的那一轮里回了话：{main_log:?}"
+        );
+        assert!(
+            gateway
+                .state()
+                .suggestions
+                .list(None, true)
+                .await
+                .unwrap()
+                .is_empty(),
+            "不再建建议"
+        );
+        assert_eq!(load_state(&files).moved.len(), 1);
+
+        // 同样几行还在 MEMORY.md 里（bot 这次没真挪），再整理一次也不重复交代。
+        run_once(gateway.state(), DEFAULT_BOT_ID, true)
+            .await
+            .unwrap();
+        let again = events_of(gateway.state(), &main_id).await;
+        assert_eq!(wakes(&again).len(), 1, "同一句只交代一次");
+        assert_eq!(said(&again).len(), 1, "没改动也没有新的挪动就不发");
     }
 
     #[tokio::test]

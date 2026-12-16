@@ -62,6 +62,14 @@ pub struct PushQuestion {
     pub options: Vec<String>,
 }
 
+/// 这句话出自哪段对话。只给 Telegram 用（浏览器点开走 `url`），不进推送负载。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PushOrigin {
+    pub session: String,
+    /// 给人看的出处：哪个 bot、哪段支线。默认 bot 的主对话不用说，是 `None`。
+    pub label: Option<String>,
+}
+
 /// 发给 service worker 的负载（`packages/protocol/src/push.ts` 的 `PushPayload`）。
 #[derive(Debug, Clone, Serialize)]
 pub struct PushMessage {
@@ -73,6 +81,8 @@ pub struct PushMessage {
     pub tag: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub question: Option<PushQuestion>,
+    #[serde(skip)]
+    pub origin: Option<PushOrigin>,
 }
 
 pub struct PushService {

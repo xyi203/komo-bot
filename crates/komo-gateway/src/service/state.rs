@@ -369,7 +369,10 @@ impl GatewayState {
             Arc::clone(&config),
             Arc::clone(&clock),
         ));
-        let telegram = Arc::new(crate::telegram::Telegram::from_config(&config));
+        let telegram = Arc::new(crate::telegram::Telegram::from_config(
+            &config,
+            &home.join("runtime"),
+        ));
         Ok(Arc::new(GatewayState {
             home,
             shared_home,

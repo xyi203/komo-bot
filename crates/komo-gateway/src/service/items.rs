@@ -605,6 +605,7 @@ pub(crate) fn notify_question(state: &GatewayState, item: &Item, question: &Item
             id: question.id.clone(),
             options: question.options.clone(),
         }),
+        origin: None,
     });
 }
 

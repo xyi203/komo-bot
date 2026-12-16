@@ -17,7 +17,7 @@
 //! `result.calls` 才是留给模型的摘要。
 
 use komo_kernel::durable::{DocumentAddress, DocumentScope, TaskId};
-use komo_kernel::projection::{ProjectionContext, project};
+use komo_kernel::projection::{ProjectionContext, ToolResultFacts, project_body};
 use komo_kernel::types::refs::{AttemptRef, ImageRef, PublishedOutput, ToolResultStatus};
 use komo_kernel::types::resource::{OutputFile, ResourceUri};
 use komo_kernel::types::tool::{ToolError, ToolOutput};
@@ -118,6 +118,7 @@ impl NestedResult {
             Ok(result) => {
                 let text = match result.result.get("text").and_then(Value::as_str) {
                     Some(text) => text.to_owned(),
+                    None if let Some(line) = image_line(&result.result) => line,
                     None if !captured.is_empty() => String::from_utf8_lossy(captured).into_owned(),
                     None => result.preview.clone().unwrap_or_default(),
                 };
@@ -171,6 +172,7 @@ impl NestedResult {
         let text = body
             .and_then(|body| body.result.get("text").and_then(Value::as_str))
             .map(str::to_owned)
+            .or_else(|| body.and_then(|body| image_line(&body.result)))
             .or(preview)
             .unwrap_or_default();
         Self {
@@ -197,10 +199,16 @@ impl NestedResult {
     ) -> Result<Self, TaskError> {
         let mut result = Self::from_published(published, attempt, aborted);
         if let Some(value) = result.value.as_mut() {
-            value["text"] = Value::String(project(
-                &super::tool::result_facts("bash", published, session_root)?,
-                projection,
-            ));
+            let facts = super::tool::result_facts("bash", published, session_root)?;
+            let clean = published
+                .body
+                .as_deref()
+                .and_then(|body| bash_script_text(&body.result));
+            let facts = ToolResultFacts {
+                text: clean.as_deref().or(facts.text),
+                ..facts
+            };
+            value["text"] = Value::String(project_body(&facts, projection));
         }
         Ok(result)
     }
@@ -215,6 +223,55 @@ impl NestedResult {
             output: None,
         }
     }
+}
+
+/// 脚本拿到的 bash 正文（`docs/codemode.md` §5）：stdout；stderr 非空时接在一行 `[stderr]` 后面；
+/// 退出码非零才在开头加一行 `exit=N`，超时加一行说明。退出码本身在 `status` 与 `result.exit_code`
+/// 里，不再给每段输出套 `exit=0 stdout=…B stderr=…B` 那行。不是 bash 的结果形状时返回 `None`。
+fn bash_script_text(result: &Value) -> Option<String> {
+    let stdout = result.get("stdout_excerpt")?.as_str()?;
+    let stderr = result
+        .get("stderr_excerpt")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let mut out = String::new();
+    if result.get("timed_out").and_then(Value::as_bool) == Some(true) {
+        out.push_str("timeout（进程组已终止，下面是到点前的输出）\n");
+    } else if result.get("detached").is_some_and(|id| !id.is_null()) {
+        // 转后台的那一次：正文是工具写的那句「已转后台 #id」，由预览给。
+        return None;
+    } else {
+        match result.get("exit_code").and_then(Value::as_i64) {
+            Some(0) => {}
+            Some(code) => out.push_str(&format!("exit={code}\n")),
+            None => out.push_str("exit=?\n"),
+        }
+    }
+    out.push_str(stdout);
+    if !stderr.is_empty() {
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str("[stderr]\n");
+        out.push_str(stderr);
+    }
+    Some(out)
+}
+
+/// `read` 读到图片时给脚本的那一行字（`docs/codemode.md` §5）：图随外层结果交给模型，脚本里的
+/// `r.text` 只说是哪张、多大，不再是一段 `bytes / mime / path / version` 的 JSON。
+fn image_line(result: &Value) -> Option<String> {
+    let mime = result.get("mime")?.as_str()?;
+    if !mime.starts_with("image/") {
+        return None;
+    }
+    let path = result.get("path").and_then(Value::as_str).unwrap_or("?");
+    let size = match result.get("bytes").and_then(Value::as_u64) {
+        Some(bytes) if bytes >= 1024 => format!("，{} KB", bytes.div_ceil(1024)),
+        Some(bytes) => format!("，{bytes} B"),
+        None => String::new(),
+    };
+    Some(format!("[图片 {path}（{mime}{size}），已附在结果里]"))
 }
 
 fn published_images(published: &PublishedOutput) -> Vec<ImageRef> {
@@ -399,6 +456,56 @@ mod tests {
         );
         assert!(cancelled.uncertain);
         assert_eq!(cancelled.script_result(), Err("工具 read 被取消".into()));
+    }
+
+    #[test]
+    fn the_script_gets_bash_stdout_without_header_or_exit_line() {
+        let projection = ProjectionContext {
+            model_result_bytes: 4096,
+            decay: None,
+        };
+        let ok = body(
+            "exit=0 stdout=9B stderr=0B\n{\"a\": 1}\n",
+            json!({"exit_code": 0, "stdout_excerpt": "{\"a\": 1}\n", "stderr_excerpt": ""}),
+        );
+        let value =
+            NestedResult::from_bash(&published(ok, None), &attempt(), &projection, None, false)
+                .unwrap()
+                .script_result()
+                .unwrap();
+        assert_eq!(value["text"], "{\"a\": 1}\n");
+        let parsed: Value = serde_json::from_str(value["text"].as_str().unwrap()).unwrap();
+        assert_eq!(parsed["a"], 1);
+
+        let mut grep = body(
+            "exit=1 stdout=0B stderr=5B\n",
+            json!({"exit_code": 1, "stdout_excerpt": "", "stderr_excerpt": "oops\n"}),
+        );
+        grep.status = ToolResultStatus::Failed;
+        let value =
+            NestedResult::from_bash(&published(grep, None), &attempt(), &projection, None, false)
+                .unwrap()
+                .script_result()
+                .unwrap();
+        assert_eq!(value["text"], "exit=1\n[stderr]\noops\n");
+        assert_eq!(value["status"], "failed");
+        assert_eq!(value["result"]["exit_code"], 1);
+    }
+
+    #[test]
+    fn an_image_read_gives_the_script_one_short_line() {
+        let image = body(
+            "{\"bytes\": 182000}",
+            json!({"bytes": 182_000, "mime": "image/png", "path": "/tmp/a.png", "version": {"hash": "x"}}),
+        );
+        let value = NestedResult::from_published(&published(image, None), &attempt(), false)
+            .script_result()
+            .unwrap();
+        assert_eq!(
+            value["text"],
+            "[图片 /tmp/a.png（image/png，178 KB），已附在结果里]"
+        );
+        assert_eq!(value["result"]["mime"], "image/png");
     }
 
     #[test]

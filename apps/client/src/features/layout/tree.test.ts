@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { TaskSummary } from "@komo/protocol";
-import { botTree, finishedWorker, visibleWorkers } from "./tree.ts";
+import { botRowLink, botTree, finishedWorker, onMainChat, visibleWorkers } from "./tree.ts";
 
 const w = (session: string, dispatched_by: string | undefined, state: TaskSummary["state"], outcome?: TaskSummary["outcome"], extra: Partial<TaskSummary> = {}) =>
   ({ session, dispatched_by, state, outcome, source: "dispatched", title: session, ...extra }) as TaskSummary;
@@ -24,6 +24,30 @@ test("平铺成一层：主对话的、支线的、没处挂的各归各，做�
   // 一个都不丢
   const all = [...tree.main, ...tree.sides.get("side1")!, ...tree.loose, ...tree.finished];
   assert.equal(all.length, workers.length);
+});
+
+test("主对话没有单独一行：它派出的 worker 和支线、没处挂的同在展开层，全量平铺不丢", () => {
+  const workers = [w("m1", "main", "running"), w("m2", "main", "waiting"), w("s", "side1", "running"), w("l", "other", "running")];
+  const tree = botTree(workers, "main", ["side1"]);
+  // 展开层里的次序：主对话的 worker 在最上面（原来挂在「主对话」行下），再是支线和它的 worker、没处挂的
+  const shown = [...tree.main, ...tree.sides.get("side1")!, ...tree.loose].map((x) => x.session);
+  assert.deepEqual(shown, ["m1", "m2", "s", "l"]);
+});
+
+test("bot 行指向主对话：一律 /bots/$id，不回上次开着的支线", () => {
+  assert.deepEqual(botRowLink("a"), { to: "/bots/$id", params: { id: "a" } });
+});
+
+test("在主对话时 bot 行算选中：/bots/$id 与主会话的 /sessions/$id；支线、worker、设置页、别的 bot 不算", () => {
+  assert.equal(onMainChat("/bots/a", "a", "main-a"), true);
+  assert.equal(onMainChat("/bots/a/", "a", "main-a"), true);
+  assert.equal(onMainChat("/sessions/main-a", "a", "main-a"), true);
+  assert.equal(onMainChat("/sessions/side-1", "a", "main-a"), false);
+  assert.equal(onMainChat("/sessions/worker-1", "a", "main-a"), false);
+  assert.equal(onMainChat("/bots/a/settings", "a", "main-a"), false);
+  assert.equal(onMainChat("/bots/b", "a", "main-a"), false);
+  assert.equal(onMainChat("/bots", "a", "main-a"), false);
+  assert.equal(onMainChat("/automations", "a", "main-a"), false);
 });
 
 test("没做完 / 受阻的不算完成，留在上面看得见", () => {

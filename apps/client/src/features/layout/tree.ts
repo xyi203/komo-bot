@@ -1,10 +1,26 @@
 import type { TaskSummary } from "@komo/protocol";
+import { botKeyOf } from "./paths.ts";
 
 /*
- * 侧栏里一个 bot 展开后的那一层（纯函数，测试在 tree.test.ts）。只有两层：bot 行一层，展开后全部平铺在第二层——
- * 主对话、它派出的 worker（同一缩进，字色更浅表示派生）、支线对话各自跟着它派出的 worker、派它的会话不在侧栏里的 worker，
- * 最底下两个折叠组：「已完成的后台任务 · n」与「已归档（n）」。
+ * 侧栏里一个 bot 展开后的那一层（纯函数，测试在 tree.test.ts）。只有两层：bot 行一层（bot 行本身就是主对话，点它进主对话），
+ * 展开后全部平铺在第二层——主对话派出的 worker（同一缩进，字色更浅表示派生）、支线对话各自跟着它派出的 worker、
+ * 派它的会话不在侧栏里的 worker，最底下两个折叠组：「已完成的后台任务 · n」与「已归档（n）」。
  */
+
+/**
+ * 点 bot 行去哪：一律这个 bot 的主对话（`/bots/$id`）。2026-12-16 用户定：展开层里不再有「主对话」一行，bot 行就是它；
+ * 不再回到上次开着的支线（支线在展开层里有自己的行）。
+ */
+export function botRowLink(bot: string) {
+  return { to: "/bots/$id", params: { id: bot } } as const;
+}
+
+/** 开着的是不是这个 bot 的主对话（`/bots/$id` 或主会话的 `/sessions/$id`）：是的话 bot 行算选中（高亮、aria-current）。设置等子页不算。 */
+export function onMainChat(pathname: string, bot: string, mainSession: string): boolean {
+  const path = pathname.replace(/\/$/, "");
+  if (path === "/sessions/" + mainSession) return true;
+  return botKeyOf(path) === bot && path.split("/").length === 3;
+}
 
 /** 进侧栏的 worker：用户派的任务会话；主动看看、watchdog 与定时会话不进（docs/redesign-product.md §5）。 */
 const HIDDEN_TITLES = new Set(["主动看看", "watchdog"]);

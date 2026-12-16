@@ -7,10 +7,9 @@ import { Logo } from "@/components/logo";
 import { IconButton } from "@/components/ui/icon-button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { BotAvatar } from "@/features/bots/bot-avatar";
-import { readLastChats, resumeChat } from "@/features/bots/last-chat";
 import { NewBotDialog } from "@/features/bots/new-bot-dialog";
 import { useSessionActions } from "@/features/sessions/session-actions";
-import { ChatMark, WorkerMark, workerPreview, workerTitle, workerTone } from "@/features/sessions/worker";
+import { WorkerMark, workerPreview, workerTitle, workerTone } from "@/features/sessions/worker";
 import { needsOwner, statusLabel } from "@/features/bots/model";
 import { openPalette } from "@/features/palette/store";
 import { openSettings, useSettingsState } from "@/features/settings/store";
@@ -20,7 +19,7 @@ import { cn } from "@/lib/utils";
 import { isSilentReply } from "@/lib/silent-reply";
 import { m } from "@/paraglide/messages.js";
 import { ArchivedChats, ownedBy, SideChatRows, useNewChat, useSideChats } from "./bot-chat-list";
-import { botTree, visibleWorkers } from "./tree";
+import { botRowLink, botTree, onMainChat, visibleWorkers } from "./tree";
 import { expandId, useExpanded } from "./expand-memory";
 import { botKeyOf, isAutomationsPath } from "./paths";
 import { useSettingsProblem } from "./settings-problem";
@@ -145,37 +144,30 @@ export function StatusDot({ bot, className }: { bot: BotRow; className?: string 
   return null;
 }
 
-/** 多个 bot 时的一行（点它回到这个 bot 上次开着的对话，`last-chat.ts`）：头像（右下角状态点）、名字、时间、最后一句；「+」新建对话（展开时常显），小箭头展开它的对话与 worker。 */
+/**
+ * 多个 bot 时的一行：它本身就是这个 bot 的主对话（点名字、摘要区域进主对话，在主对话时高亮，同只有一个 bot 时的 `FlatBotRow`）。
+ * 头像（右下角状态点）、名字、时间、最后一句；「+」新建对话（展开时常显），小箭头展开它的支线与 worker，这两个都不跳页。
+ */
 function BotItem({ bot, pathname }: { bot: BotRow; pathname: string }) {
   // 折起时行上只用 bot 行自己的字段，不取它的对话列表；开着的是不是它的支线，用不分 bot 的那一份对话（各 bot 共用一个请求，
-  // 对话页也在用），只在开着某段会话、或要回到它上次那段支线时取
+  // 对话页也在用），只在开着某段会话时取
   const onSession = pathname.startsWith("/sessions/");
-  const last = readLastChats();
-  const every = useAllChats(onSession || !!last[bot.id]).data?.chats;
-  const inSide = onSession && !!every?.some((chat) => pathname === `/sessions/${chat.id}` && !chat.main && ownedBy(chat, bot));
+  const onMain = onMainChat(pathname, bot.id, bot.session);
+  const every = useAllChats(onSession && !onMain).data?.chats;
+  const inSide = onSession && !onMain && !!every?.some((chat) => pathname === `/sessions/${chat.id}` && !chat.main && ownedBy(chat, bot));
   const current = botKeyOf(pathname) === bot.id;
   // 开着的是不是它派出的 worker：看这段会话是谁派的（摘要里的 home），派它的是这个 bot 的主对话或支线就算
-  const parent = useSessionSummary(onSession ? pathname.slice("/sessions/".length) : undefined, onSession && !current && !inSide).data?.home;
+  const parent = useSessionSummary(onSession ? pathname.slice("/sessions/".length) : undefined, onSession && !onMain && !current && !inSide).data?.home;
   const inWorker = !!parent && (parent === bot.session || !!every?.some((chat) => chat.id === parent && ownedBy(chat, bot)));
-  // 展开 / 收起由用户决定（记在 localStorage，按 bot id）；路由落在它下面只会让它展开，不会让它收起（expand-memory.ts）
-  const [open, setOpen] = useExpanded(expandId("bot", bot.id), current || inSide || inWorker ? pathname : null);
+  // 展开 / 收起由用户决定（记在 localStorage，按 bot id）；路由落在它下面（含主对话）只会让它展开，不会让它收起（expand-memory.ts）
+  const [open, setOpen] = useExpanded(expandId("bot", bot.id), onMain || current || inSide || inWorker ? pathname : null);
   const newChat = useNewChat(bot);
-  const resume = resumeChat(bot.id, last, every, pathname);
+  // 在主对话时 bot 行高亮（原来展开层里「主对话」行的选中样式）；在它的设置等子页、又折着时也高亮，好知道在哪个 bot 下
   return (
     <div>
-      <div className={cn("group relative flex items-center rounded-inner transition-colors hover:bg-hover", current && !open && "bg-active")}>
-        <Link
-          {...(resume ? { to: "/sessions/$sessionId", params: { sessionId: resume } } : { to: "/bots/$id", params: { id: bot.id } })}
-          aria-current={current ? "page" : undefined}
-          className="grid min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2.5 py-2 pr-1 pl-2 text-text no-underline"
-        >
-          <span className="relative row-span-2">
-            <BotAvatar bot={bot} />
-            <StatusDot bot={bot} className="absolute -right-0.5 -bottom-0.5" />
-          </span>
-          <span className="truncate text-body font-medium">{bot.name}</span>
-          <span className="text-small text-faint tabular-nums">{bot.last_message ? formatChatTime(bot.last_message_at) : ""}</span>
-          <span className="col-span-2 truncate text-small text-faint">{isSilentReply(bot.last_message) ? m.reply_silent() : bot.last_message || statusLabel(bot.status)}</span>
+      <div className={cn("group relative flex items-center rounded-inner transition-colors hover:bg-hover", (onMain || (current && !open)) && "bg-active")}>
+        <Link {...botRowLink(bot.id)} aria-current={onMain ? "page" : undefined} className={botRowLinkClass}>
+          <BotRowBody bot={bot} />
         </Link>
         <IconButton
           name="plus"
@@ -209,26 +201,20 @@ function BotItem({ bot, pathname }: { bot: BotRow; pathname: string }) {
 }
 
 /**
- * 一个 bot 展开后的那一层（DESIGN.md「对话与 worker」；分组规则在 `tree.ts`）：全部平铺在同一缩进——主对话、它派出的 worker、
+ * 一个 bot 展开后的那一层（DESIGN.md「对话与 worker」；分组规则在 `tree.ts`）：全部平铺在同一缩进——主对话派出的 worker、
  * 支线对话各自跟着它派出的 worker、派它的会话不在这里的 worker（前面一行小字「后台任务」），最底下两个折叠组「已完成的后台任务 · n」
  * 与「已归档（n）」。worker 用 git-fork 图标、字色比对话浅一档表示派生，不再缩一层、不再画第二条竖线。新对话在 bot 行右侧的「+」。
- * `flat` 是只有一个 bot 时：bot 行就是主对话，下面同样一条引导线。
+ * 主对话没有单独一行：bot 行就是主对话（多个 bot 时是 `BotItem`，只有一个 bot 时 `flat` 画 `FlatBotRow`），下面同样一条引导线。
  */
 function BotChats({ bot, pathname, flat }: { bot: BotRow; pathname: string; flat?: boolean }) {
   const activity = useBotActivity(bot.id);
   const sides = useSideChats(bot);
   const tree = botTree(visibleWorkers(activity.data?.workers ?? []), bot.session, sides.map((chat) => chat.id));
-  const mainCurrent = pathname === `/bots/${bot.id}` || pathname === `/sessions/${bot.session}`;
+  const mainCurrent = onMainChat(pathname, bot.id, bot.session);
   const current = (worker: TaskSummary) => pathname === "/sessions/" + worker.session;
   const workerRow = (worker: TaskSummary) => <WorkerRow key={worker.session} bot={bot} worker={worker} current={current(worker)} />;
   const rows = (
     <>
-      {!flat && (
-        <Link to="/bots/$id" params={{ id: bot.id }} aria-current={mainCurrent ? "page" : undefined} className={cn(chatRow, "text-text", mainCurrent && "bg-active")}>
-          <ChatMark running={bot.running} />
-          <span className="min-w-0 flex-1 truncate">{m.sidebar_main_chat()}</span>
-        </Link>
-      )}
       {tree.main.map(workerRow)}
       <SideChatRows bot={bot} sides={sides} pathname={pathname} below={(chat) => tree.sides.get(chat.id)?.map(workerRow)} />
       {tree.loose.length > 0 && (
@@ -262,19 +248,8 @@ function FlatBotRow({ bot, current }: { bot: BotRow; current: boolean }) {
   const newChat = useNewChat(bot);
   return (
     <div className={cn("group relative flex items-center rounded-inner transition-colors hover:bg-hover", current && "bg-active")}>
-      <Link
-        to="/bots/$id"
-        params={{ id: bot.id }}
-        aria-current={current ? "page" : undefined}
-        className="grid min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2.5 py-2 pr-1 pl-2 text-text no-underline"
-      >
-        <span className="relative row-span-2">
-          <BotAvatar bot={bot} />
-          <StatusDot bot={bot} className="absolute -right-0.5 -bottom-0.5" />
-        </span>
-        <span className="truncate text-body font-medium">{bot.name}</span>
-        <span className="text-small text-faint tabular-nums">{bot.last_message ? formatChatTime(bot.last_message_at) : ""}</span>
-        <span className="col-span-2 truncate text-small text-faint">{isSilentReply(bot.last_message) ? m.reply_silent() : bot.last_message || statusLabel(bot.status)}</span>
+      <Link {...botRowLink(bot.id)} aria-current={current ? "page" : undefined} className={botRowLinkClass}>
+        <BotRowBody bot={bot} />
       </Link>
       <IconButton
         name="plus"
@@ -286,6 +261,23 @@ function FlatBotRow({ bot, current }: { bot: BotRow; current: boolean }) {
         className="mt-2 mr-1.5 size-6 self-start rounded-full text-faint hover:bg-active"
       />
     </div>
+  );
+}
+
+const botRowLinkClass = "grid min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2.5 py-2 pr-1 pl-2 text-text no-underline";
+
+/** bot 行（即主对话）链接里的内容：头像带状态点、名字、时间、最后一句。 */
+function BotRowBody({ bot }: { bot: BotRow }) {
+  return (
+    <>
+      <span className="relative row-span-2">
+        <BotAvatar bot={bot} />
+        <StatusDot bot={bot} className="absolute -right-0.5 -bottom-0.5" />
+      </span>
+      <span className="truncate text-body font-medium">{bot.name}</span>
+      <span className="text-small text-faint tabular-nums">{bot.last_message ? formatChatTime(bot.last_message_at) : ""}</span>
+      <span className="col-span-2 truncate text-small text-faint">{isSilentReply(bot.last_message) ? m.reply_silent() : bot.last_message || statusLabel(bot.status)}</span>
+    </>
   );
 }
 

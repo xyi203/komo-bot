@@ -477,21 +477,33 @@ fn format_compile_error(code: &str, err: &djs_core::compiler::CompileError) -> S
         "SyntaxError: {} at codemode.ts:{}:{}",
         err.message, err.line, err.col
     );
-    let looks_python = code.contains("def ")
-        || code.contains("except ")
-        || code.contains("import json")
-        || code.contains("import re")
-        || code.lines().any(|l| {
-            let t = l.trim_start();
-            t.starts_with("for ") && t.ends_with(':')
-        });
-    if looks_python {
+    if looks_like_python(code) {
         format!(
             "{base}\n提示：codemode 使用 TypeScript / JavaScript（非 Python），请改用 `await tools.<name>({{ ... }})`。"
         )
     } else {
         base
     }
+}
+
+/// 整段源码像 Python：有以 `def` / `import` / `from … import` 开头的行，或以冒号结尾的
+/// `for` / `if` / `while` / `try` / `except` 行；而且没有 JS 的痕迹（`await`、`const`、`let`、
+/// `=>`、`$\``、`text(`）。JS 字符串里嵌一段 Python、或者反引号截断了模板，都不算——那时
+/// 「非 Python」的提示只会误导。
+fn looks_like_python(code: &str) -> bool {
+    const JS: [&str; 7] = ["await ", "const ", "let ", "=>", "$`", "text(", "function "];
+    if JS.iter().any(|marker| code.contains(marker)) {
+        return false;
+    }
+    code.lines().map(str::trim_start).any(|line| {
+        line.starts_with("def ")
+            || (line.starts_with("import ") && !line.contains(" from "))
+            || (line.starts_with("from ") && line.contains(" import "))
+            || (["for ", "if ", "while ", "try", "except"]
+                .iter()
+                .any(|head| line.starts_with(head))
+                && line.trim_end().ends_with(':'))
+    })
 }
 
 fn format_exception(vm: &mut Vm, err: JsValue) -> String {
@@ -719,5 +731,38 @@ impl Sink for JsonSink {
         if let Some(OpenContainer::Object { next_key, .. }) = self.stack.last_mut() {
             *next_key = Some(String::from_utf16_lossy(units));
         }
+    }
+}
+
+#[cfg(test)]
+mod python_hint {
+    use super::looks_like_python;
+
+    #[test]
+    fn only_code_that_reads_as_python_gets_the_python_hint() {
+        assert!(looks_like_python(
+            "import json\nfor x in xs:\n    print(x)\n"
+        ));
+        assert!(looks_like_python("def main():\n    return 1\n"));
+        // JS 里嵌着一段 Python、反引号截断了模板：不是 Python。
+        assert!(!looks_like_python(
+            "const py = `import json\nfor x in xs:\n  print(x)`;\nawait $`python3 -c ${py}`;"
+        ));
+        assert!(!looks_like_python(
+            r#"const r = await #[cfg(test)]
+mod python_hint {
+    use super::looks_like_python;
+
+    #[test]
+    fn only_code_that_reads_as_python_gets_the_python_hint() {
+        assert!(looks_like_python("import json\nfor x in xs:\n    print(x)\n"));
+        assert!(looks_like_python("def main():\n    return 1\n"));
+        // JS 里嵌着一段 Python、反引号截断了模板：不是 Python。
+        assert!(!looks_like_python(
+            "const py = `import json\nfor x in xs:\n  print(x)`;\nawait $`python3 -c ${py}`;"
+        ));
+        assert!(!echo \`def x():\``;"#
+        ));
+        assert!(!looks_like_python("import x from \"y\";\nconsole.log(x)"));
     }
 }

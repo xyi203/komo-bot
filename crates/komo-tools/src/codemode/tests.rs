@@ -1285,3 +1285,35 @@ fn current_exe_uses_env_current_exe_off_linux() {
         Some(expected.as_path())
     );
 }
+
+#[tokio::test]
+async fn text_of_a_tool_result_prints_only_its_text_and_marks_a_failure() {
+    let outcome = Worker::in_process()
+        .run(
+            r#"
+const ok = await tools.read({ path: "a" });
+const bad = await tools.read({ path: "b" });
+text(ok);
+text(bad);
+text({ status: "completed", text: "x", result: null, extra: 1 });
+"#,
+            &["read".to_string()],
+            &ScriptCatalog::default(),
+            TIMEOUT,
+            |_, args| async move {
+                Ok(if args["path"] == "a" {
+                    json!({ "status": "completed", "text": "正文", "result": { "text": "正文" } })
+                } else {
+                    json!({ "status": "failed", "text": "b 不存在", "result": null })
+                })
+            },
+        )
+        .await;
+    assert_eq!(outcome.error, None);
+    assert_eq!(outcome.outputs[0], "正文");
+    assert_eq!(outcome.outputs[1], "[失败] b 不存在");
+    assert!(
+        outcome.outputs[2].contains("\"extra\": 1"),
+        "别的对象照旧打 JSON"
+    );
+}

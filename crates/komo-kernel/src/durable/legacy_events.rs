@@ -451,10 +451,16 @@ impl Projection {
             .and_then(|data| data.get("handle"))
             .and_then(Value::as_str)
             .map(str::to_owned);
+        // 等额度的那句说明（runtime `harness/quota.rs`）是这一轮中途说的，挂在那一轮下：网页把它排进
+        // 过程，恢复后的回答才不会显示在它上面。别的投进来的话不属于任何一轮。
+        let run = data
+            .filter(|data| data.get("source").and_then(Value::as_str) == Some("quota"))
+            .and_then(|_| self.current.get(&entry.conversation).copied())
+            .map(run_id);
         frame.emit(
             out,
             0,
-            None,
+            run,
             EventPayload::LineReply(LineReply {
                 text: text.to_owned(),
                 origin,

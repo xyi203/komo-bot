@@ -10,7 +10,7 @@ import {
   type RunPayload,
   type ToolCallPayload,
   type ToolResultPayload,
-} from "./events";
+} from "./events.ts";
 
 // 会话正文 = 事件流的 fold：一轮 = 一条 Run，用户的话在上，过程（召回、过程中的说明、工具调用、插话）
 // 收进"用时"那一行，最终回答在下。纯函数，输入是已按 seq 排好的事件，输出每次重算（刷新即重建）。
@@ -151,7 +151,10 @@ function apply(view: View, event: WireEvent): void {
         receipt?: ReplyReceipt;
         card?: ReplyCard;
       }>(event);
-      if (text.trim()) view.items.push({ kind: "reply", id: event.event_id, text, at: event.at, intervention, reply, from, receipt, card });
+      if (!text.trim()) break;
+      // 挂在某一轮下的（额度用完的说明）按时间排进这一轮的过程，恢复后的回答在它下面
+      if (turn) turn.process.push({ kind: "text", id: event.event_id, text });
+      else view.items.push({ kind: "reply", id: event.event_id, text, at: event.at, intervention, reply, from, receipt, card });
       break;
     }
     case "host.note":

@@ -760,6 +760,10 @@ pub enum AutomationCommand {
         /// 备注（一次性）/ 提示词（重复）；不给就读 stdin。
         #[arg(long)]
         note: Option<String>,
+        /// 重复：到点先跑这条 shell 命令，退出码 0 才触发，别的退出码跳过这一次（原因记在 runs 里）；
+        /// 最多跑 60 秒。手动 run 不问它。
+        #[arg(long, value_name = "命令", conflicts_with_all = ["after", "at"])]
+        precheck: Option<String>,
         /// 同一条命令再登记一个新的（默认重发同一条命令只算一次）。
         #[arg(long)]
         again: bool,
@@ -869,6 +873,7 @@ pub async fn automation(client: &KomoClient, command: AutomationCommand) -> Outc
             item,
             title,
             note,
+            precheck,
             again,
         } => {
             let after_secs = after.as_deref().map(seconds).transpose()?;
@@ -877,6 +882,7 @@ pub async fn automation(client: &KomoClient, command: AutomationCommand) -> Outc
             let body = serde_json::json!({
                 "after": after_secs, "at": at, "every": every, "cron": cron,
                 "timezone": timezone, "item": item, "title": title, "prompt": prompt,
+                "precheck": precheck,
             });
             let request_key = match &who {
                 Some(who) => who.key(&body, again)?,
@@ -894,6 +900,7 @@ pub async fn automation(client: &KomoClient, command: AutomationCommand) -> Outc
                     item,
                     title,
                     prompt,
+                    precheck,
                     command,
                 })
                 .await
@@ -923,6 +930,9 @@ pub async fn automation(client: &KomoClient, command: AutomationCommand) -> Outc
             let mut out = vec![automation_line(&detail.summary)];
             if let Some(origin) = &detail.origin {
                 out.push(origin.clone());
+            }
+            if let Some(precheck) = &detail.precheck {
+                out.push(format!("预检：{precheck}"));
             }
             if !detail.prompt.trim().is_empty() {
                 out.push(detail.prompt.clone());

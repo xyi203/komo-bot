@@ -33,8 +33,8 @@ use std::time::Duration;
 
 use komo_kernel::durable::{ConversationId, Message};
 use komo_kernel::projection::{ToolResultFacts, project_views, select};
-use komo_kernel::protocol::config::ExecutionConfig;
-use komo_kernel::traits::{OutputWriter, ToolOutputStore};
+use komo_kernel::protocol::config::{ConfigSnapshot, ExecutionConfig};
+use komo_kernel::traits::{OutputWriter, StoreError, ToolOutputStore};
 use komo_kernel::types::digest::ContentHash;
 use komo_kernel::types::ids::{AttemptId, RunId, ToolCallId};
 use komo_kernel::types::refs::{AttemptRef, ToolResultBody, ToolResultStatus};
@@ -198,30 +198,27 @@ fn result_body(outcome: &Result<ToolOutput, ToolError>) -> ToolResultBody {
     }
 }
 
-/// 在 `conversation` 的环境里（工作目录、能力面、受保护路径与 `bash` 同一份）直接跑一条命令，
-/// 完整输出落 blob。命令自己失败（退出码非 0、超时、起不来）不是错误——那是 [`ShellRun`] 里的
-/// `status`；这里的 `Err` 只有"这个 Agent 没有 bash 工具"、输出落不了盘这类跑不起来的情形。
-///
-/// `call` 是输出目录里 `call` 一级的名字（不同命令不同）；`cancel` 举起时 `bash` 终止进程组。
-/// `limit` 是这条命令的时限（[`Limit`]）。
-pub async fn run_command(
+/// 直跑一条命令要的几样：`bash` 工具、这段对话的输出目录与工具环境。
+struct ShellEnv {
+    bash: Arc<dyn komo_kernel::traits::Tool>,
+    store: Arc<FileToolOutputStore>,
+    tool_env: komo_runtime::durable::harness::ToolEnv,
+}
+
+async fn shell_env(
     state: &Arc<GatewayState>,
     conversation: ConversationId,
-    command: &str,
-    call: &str,
-    cancel: &CancelToken,
-    limit: Limit,
-) -> Result<ShellRun, SessionError> {
+    config: &ConfigSnapshot,
+) -> Result<ShellEnv, SessionError> {
     let core = state
         .core()
         .map_err(|error| SessionError::Internal(error.to_string()))?;
-    let config = state.snapshot();
-    let resolved = hooks::resolve(state, &*core.storage, conversation, &config)
+    let resolved = hooks::resolve(state, &*core.storage, conversation, config)
         .await
         .map_err(|error| SessionError::Internal(error.to_string()))?;
 
     let catalog = state.tool_executor.tool_names();
-    let surface = tools::surface_for(&config, &resolved, &catalog);
+    let surface = tools::surface_for(config, &resolved, &catalog);
     if !surface.allows("bash") {
         return Err(SessionError::Invalid(format!(
             "这个会话的 Agent（{}）没有 bash 工具，`!` 用不了",
@@ -238,23 +235,29 @@ pub async fn run_command(
     let session_id = resolved.session.clone();
     let store = Arc::new(FileToolOutputStore::new(
         SessionPaths::new(&config.paths.sessions_dir, &session_id),
-        session_id.clone(),
+        session_id,
     ));
     let tool_env = env::build(
         state,
-        &config,
+        config,
         &resolved,
         Arc::clone(&store) as Arc<dyn ToolOutputStore>,
         tools::tool_resources(&state.tool_executor.tools(), &surface),
     );
-    let attempt = AttemptRef {
-        session: session_id.clone(),
-        run: RunId::from_raw(conversation.to_string()),
-        call: ToolCallId::from_raw(call),
-        attempt: AttemptId::from_raw("1"),
-    };
-    let ctx = ToolContext {
-        session: session_id,
+    Ok(ShellEnv {
+        bash,
+        store,
+        tool_env,
+    })
+}
+
+fn tool_context(
+    tool_env: &komo_runtime::durable::harness::ToolEnv,
+    attempt: &AttemptRef,
+    cancel: &CancelToken,
+) -> ToolContext {
+    ToolContext {
+        session: attempt.session.clone(),
         run: attempt.run.clone(),
         input_run: None,
         call: attempt.call.clone(),
@@ -273,7 +276,122 @@ pub async fn run_command(
         conversation: false,
         sandbox: tool_env.sandbox,
         look_around: tool_env.look_around,
+    }
+}
+
+/// [`probe`] 的结果：命令跑完了。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Probe {
+    pub exit_code: i32,
+    /// 输出的最后一行（先 stderr 再 stdout），给人看原因；没有输出是空串。
+    pub last_line: String,
+}
+
+/// 跑一条只看退出码的命令（定时的预检）：环境同 [`run_command`]，`workdir` 给了就换工作目录；输出不落盘、
+/// 不进任何会话。没得出退出码（超时、被信号终止、起不来）是 `Err`。
+pub async fn probe(
+    state: &Arc<GatewayState>,
+    conversation: ConversationId,
+    command: &str,
+    workdir: Option<&std::path::Path>,
+    timeout: Duration,
+) -> Result<Probe, SessionError> {
+    let config = state.snapshot();
+    let ShellEnv { bash, tool_env, .. } = shell_env(state, conversation, &config).await?;
+    let attempt = AttemptRef {
+        session: tool_env.session.clone(),
+        run: RunId::from_raw(conversation.to_string()),
+        call: ToolCallId::from_raw("precheck"),
+        attempt: AttemptId::from_raw("1"),
     };
+    let mut ctx = tool_context(&tool_env, &attempt, &CancelToken::new());
+    if let Some(dir) = workdir {
+        ctx.cwd = dir.to_path_buf();
+    }
+    let args = json!({ "command": command, "timeout_secs": timeout.as_secs() });
+    let mut sink = DiscardSink {
+        attempt,
+        written: 0,
+    };
+    let output = run_tool(&*bash, args, &ctx, &mut sink)
+        .await
+        .map_err(|error| SessionError::Internal(error.to_string()))?;
+    if output.result["timed_out"] == json!(true) {
+        return Err(SessionError::Internal(format!(
+            "超过 {} 秒还没跑完，已终止",
+            timeout.as_secs()
+        )));
+    }
+    let last_line = ["stderr_excerpt", "stdout_excerpt"]
+        .iter()
+        .filter_map(|key| output.result[*key].as_str())
+        .find_map(|text| text.lines().rev().find(|line| !line.trim().is_empty()))
+        .map(|line| line.trim().chars().take(200).collect())
+        .unwrap_or_default();
+    match output.exit_code {
+        Some(exit_code) => Ok(Probe {
+            exit_code,
+            last_line,
+        }),
+        None => Err(SessionError::Internal("命令被信号终止".into())),
+    }
+}
+
+/// 只计数、不留内容的输出：[`probe`] 要的几行在 `bash` 的结果摘录里。
+struct DiscardSink {
+    attempt: AttemptRef,
+    written: u64,
+}
+
+#[async_trait::async_trait]
+impl OutputWriter for DiscardSink {
+    async fn write_stdout(&mut self, chunk: &[u8]) -> Result<(), StoreError> {
+        self.written += chunk.len() as u64;
+        Ok(())
+    }
+
+    async fn write_stderr(&mut self, chunk: &[u8]) -> Result<(), StoreError> {
+        self.written += chunk.len() as u64;
+        Ok(())
+    }
+
+    fn attempt(&self) -> &AttemptRef {
+        &self.attempt
+    }
+
+    fn bytes_written(&self) -> u64 {
+        self.written
+    }
+}
+
+/// 在 `conversation` 的环境里（工作目录、能力面、受保护路径与 `bash` 同一份）直接跑一条命令，
+/// 完整输出落 blob。命令自己失败（退出码非 0、超时、起不来）不是错误——那是 [`ShellRun`] 里的
+/// `status`；这里的 `Err` 只有"这个 Agent 没有 bash 工具"、输出落不了盘这类跑不起来的情形。
+///
+/// `call` 是输出目录里 `call` 一级的名字（不同命令不同）；`cancel` 举起时 `bash` 终止进程组。
+/// `limit` 是这条命令的时限（[`Limit`]）。
+pub async fn run_command(
+    state: &Arc<GatewayState>,
+    conversation: ConversationId,
+    command: &str,
+    call: &str,
+    cancel: &CancelToken,
+    limit: Limit,
+) -> Result<ShellRun, SessionError> {
+    let config = state.snapshot();
+    let ShellEnv {
+        bash,
+        store,
+        tool_env,
+    } = shell_env(state, conversation, &config).await?;
+    let session_id = tool_env.session.clone();
+    let attempt = AttemptRef {
+        session: session_id.clone(),
+        run: RunId::from_raw(conversation.to_string()),
+        call: ToolCallId::from_raw(call),
+        attempt: AttemptId::from_raw("1"),
+    };
+    let ctx = tool_context(&tool_env, &attempt, cancel);
 
     let mut writer = store
         .begin(&attempt)

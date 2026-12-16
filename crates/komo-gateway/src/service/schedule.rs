@@ -123,6 +123,7 @@ pub(crate) fn build_job(
                 trigger: Trigger::At { at: now },
                 prompt: String::new(),
                 command: None,
+                precheck: None,
                 workdir: None,
                 status: JobStatus::Active,
                 overlap: Default::default(),
@@ -170,6 +171,9 @@ pub(crate) fn build_job(
         return Err(OperationError::invalid(
             "到点做什么没有说：给 prompt 或 command，或者先给目标写说明（description）",
         ));
+    }
+    if let Some(precheck) = &spec.precheck {
+        job.precheck = Some(precheck.trim().to_owned()).filter(|command| !command.is_empty());
     }
     if let Some(overlap) = spec.overlap {
         job.overlap = overlap;
@@ -230,6 +234,11 @@ pub(crate) fn build_job(
         if job.status == JobStatus::Done {
             job.status = JobStatus::Active;
         }
+    }
+    if job.precheck.is_some() && matches!(job.trigger, Trigger::At { .. }) {
+        return Err(OperationError::invalid(
+            "precheck 只用在重复的定时上：一次性的跳过了就再也不响",
+        ));
     }
     match spec.enabled {
         Some(false) => job.status = JobStatus::Paused,

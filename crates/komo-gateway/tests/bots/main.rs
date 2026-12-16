@@ -829,6 +829,7 @@ tidy_up = false
                 },
                 prompt: "look around".into(),
                 command: None,
+                precheck: None,
                 workdir: None,
                 overlap: OverlapPolicy::Skip,
                 model: None,

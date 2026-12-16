@@ -146,6 +146,9 @@ pub struct AutomationCreateRequest {
     #[cfg_attr(feature = "ts", ts(as = "Option<String>"))]
     #[serde(default)]
     pub prompt: String,
+    /// 重复：到点先跑这条 shell 命令，退出码 0 才触发。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precheck: Option<String>,
     /// 登记它的命令行（原样写进到点的抬头）。
     #[cfg_attr(feature = "ts", ts(as = "Option<String>"))]
     #[serde(default)]
@@ -213,6 +216,9 @@ pub struct AutomationDetail {
     pub summary: AutomationSummary,
     /// 备注 / 提示词 / 命令。
     pub prompt: String,
+    /// 重复的：到点先跑的预检命令。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precheck: Option<String>,
     /// 一次性的：登记于哪个 Run、哪条命令。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,

@@ -23,7 +23,12 @@ prompt: string,
  * **命令直跑模式**（§10）：不经模型，触发时固定跑这一条 shell 命令，工作目录是
  * `workdir`。`None` = 这是一条 prompt Job。与 `prompt` 二选一。
  */
-command?: string, workdir?: string, status: JobStatus, overlap: OverlapPolicy, 
+command?: string, 
+/**
+ * 计划触发前先跑的 shell 命令：退出码 0 才起这一次，别的退出码跳过这一槽。只有重复的定时有；
+ * 手动触发不问它。
+ */
+precheck?: string, workdir?: string, status: JobStatus, overlap: OverlapPolicy, 
 /**
  * 本 Job 的主模型覆盖。**按完整模型配置解析**，不影响记忆整理或向量模型（§10）。
  */

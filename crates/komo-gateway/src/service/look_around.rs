@@ -62,6 +62,7 @@ fn desired_job(
         },
         prompt: summary_prompt(profile),
         command: None,
+        precheck: None,
         workdir: profile.workspace.clone(),
         status: if profile.look_around.enabled {
             JobStatus::Active

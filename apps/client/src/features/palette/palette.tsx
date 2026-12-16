@@ -1,6 +1,6 @@
 import { useAllChats, useBots, useMatters, useSessionSearch } from "@komo/api";
 import * as Dialog from "@radix-ui/react-dialog";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { BotRow } from "@komo/protocol";
 import { Icon, type IconName } from "@/components/icon";
@@ -8,6 +8,7 @@ import { formatChatTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { isSilentReply } from "@/lib/silent-reply";
+import { readLastChats, resumeChat } from "@/features/bots/last-chat";
 import { firstLine } from "@/features/goals/model";
 import { workerPreview, workerTitle } from "@/features/sessions/worker";
 import { preview, selectedIndex } from "./model";
@@ -79,7 +80,10 @@ function PaletteBody() {
   const settled = useDebounced(q, 200);
   const search = useSessionSearch(settled, CAP);
   // 对话标题（含还没说过话的新对话）在本地按标题配，排在全文检索的命中前面
-  const chats = useAllChats(q !== "").data?.chats;
+  const last = useMemo(readLastChats, []);
+  const several = (bots?.length ?? 0) > 1;
+  const chats = useAllChats(q !== "" || (several && Object.keys(last).length > 0)).data?.chats;
+  const pathname = useRouterState({ select: (state) => state.location.pathname });
   const searchDone = settled === q && (search.isSuccess || search.isError);
   const waiting = q !== "" && !searchDone;
 
@@ -91,7 +95,12 @@ function PaletteBody() {
       title: bot.name,
       detail: isSilentReply(bot.last_message) ? m.reply_silent() : preview(bot.last_message) || m.chats_no_message(),
       stamp: bot.last_message ? formatChatTime(bot.last_message_at) : "",
-      run: openBot(bot.id),
+      // 同侧栏的 bot 行：回到它上次开着的对话；只有一个 bot 时没有切换这回事，就是主对话
+      run: () => {
+        const resume = several ? resumeChat(bot.id, last, chats, pathname) : null;
+        if (resume) void navigate({ to: "/sessions/$sessionId", params: { sessionId: resume } });
+        else openBot(bot.id)();
+      },
     });
     if (!q) {
       const items = (bots ?? []).slice(0, RECENT).map(botItem);
@@ -145,7 +154,7 @@ function PaletteBody() {
       { title: m.palette_sec_chats(), items: chatItems },
       { title: m.palette_sec_goals(), items: goalItems },
     ].filter((section) => section.items.length);
-  }, [q, bots, chats, matters, searchDone, search.data, navigate]);
+  }, [q, bots, chats, last, several, pathname, matters, searchDone, search.data, navigate]);
   const flat = useMemo(() => sections.flatMap((s) => s.items), [sections]);
   const active = selectedIndex(flat, selected);
 

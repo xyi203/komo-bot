@@ -22,6 +22,7 @@ import { IconButton } from "@/components/ui/icon-button";
 import { BotHeader } from "@/features/bots/bot-header";
 import { BotPanel } from "@/features/bots/bot-panel";
 import { closeBotPanel, openBotPanel, toggleBotPanel, useBotPanel } from "@/features/bots/bot-panel-store";
+import { rememberChat } from "@/features/bots/last-chat";
 import { BrowserPane, desktopBrowser, useBrowserOpen } from "@/features/browser/browser-pane";
 import { contextBoundary, contextView } from "@/features/composer/context-usage";
 import { Composer } from "@/features/composer/composer";
@@ -121,6 +122,11 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   const chatOwner = (home ? homeChat : allChats?.find((chat) => chat.id === sessionId))?.bot;
   const parentBotRow = homeBotRow ?? (chatOwner ? bots.data?.bots.find((candidate) => candidate.id === chatOwner) : undefined);
   const parentBot = parentBotRow?.id;
+  // 记下这个 bot 开着哪段对话，切走再回来接着它；归档的不记（回来时也不在清单里）
+  const chatBot = botId ?? (home ? undefined : chatOwner);
+  useEffect(() => {
+    if (chatBot) rememberChat(chatBot, botId ? undefined : sessionId);
+  }, [chatBot, botId, sessionId]);
   const homeSummary = home ? sessions.data?.find((s) => s.session === home) : undefined;
   const homeLabel = homeBotRow
     ? m.sidebar_main_chat()

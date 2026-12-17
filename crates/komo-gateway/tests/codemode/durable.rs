@@ -152,7 +152,7 @@ async fn a_runaway_script_yields_at_its_timeout_s() {
     .await;
     assert!(result.contains("[脚本到点 2s，已转后台 #"), "{result}");
     assert!(result.contains("别改它正在写的文件"), "{result}");
-    assert!(result.contains("komo monitor wait"), "{result}");
+    assert!(result.contains("komo bg wait"), "{result}");
     assert!(
         result.contains("开始"),
         "让出之前的输出要还给模型：{result}"
@@ -169,7 +169,7 @@ async fn a_timeout_beyond_the_home_cap_is_refused_with_the_next_step() {
     )
     .await;
     assert!(result.contains("超过 home 会话的上限 30 秒"), "{result}");
-    assert!(result.contains("komo monitor start --on-exit"), "{result}");
+    assert!(result.contains("komo worker start"), "{result}");
     assert!(!result.contains("不该跑"), "{result}");
 }
 

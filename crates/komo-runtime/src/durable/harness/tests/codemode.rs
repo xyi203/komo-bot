@@ -488,7 +488,7 @@ async fn a_script_timeout_kills_the_in_flight_call_and_hands_back_the_output_so_
     engine.close().await.unwrap();
 }
 
-/// 脚本没写 `timeout_s`：默认值随会话类型，home 120 秒、worker 600 秒（子命令的时限是它加 10 秒）。
+/// 脚本没写 `timeout_s`：默认值随会话类型，home 45 秒、worker 600 秒（子命令的时限是它加 10 秒）。
 #[tokio::test]
 async fn a_script_without_timeout_s_gets_the_session_types_default() {
     for (limits, expected) in [

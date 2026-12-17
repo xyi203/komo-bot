@@ -1,5 +1,5 @@
 //! bot 列表与设置（`docs/lean.md` §9.7：主页 = bot）。一个 bot 就是一个 Agent（`[agents.<id>]`），**没有新的存储**：
-//! 列表读配置、各 bot 的主会话（没有就建）、介入与 `item ask` 的归属、automation 里最近的一次；设置读写 config.toml
+//! 列表读配置、各 bot 的主会话（没有就建）、介入与 `item comment --ask` 的归属、automation 里最近的一次；设置读写 config.toml
 //! 与 `{bot_dir}`（`SOUL.md`、`MEMORY.md`）。
 //!
 //! 归属规则：介入与提问落在哪个 bot 由发起它们的会话定（[`DurableCore::bot_of`]）；事项、重复 automation 属于操作者本人、
@@ -107,7 +107,7 @@ fn next_of(by_bot: &HashMap<String, Vec<AutomationSummary>>) -> HashMap<String, 
         .collect()
 }
 
-/// 各 bot 名下未答的 `item ask` 条数：提问的会话归哪个 bot（读不出会话的算默认 bot）。
+/// 各 bot 名下未答的 `item comment --ask` 条数：提问的会话归哪个 bot（读不出会话的算默认 bot）。
 async fn asks_by_bot(
     state: &GatewayState,
     core: &DurableCore,

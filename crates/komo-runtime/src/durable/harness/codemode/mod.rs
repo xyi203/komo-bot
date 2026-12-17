@@ -98,7 +98,7 @@ pub(super) struct Script {
     outer_call: String,
     state: Mutex<State>,
     /// 脚本里没写 `timeout_secs` 的 shell 命令的时限：略大于脚本自己的上限（超时统一由 `timeout_s`
-    /// 管，不再各有一个 120 秒的默认值）。
+    /// 管，不再各有一个默认值）。
     bash_timeout_secs: u64,
     /// 已经过了准入（建好任务）的最大序号。`tools` 的调用并发跑，但准入一个接一个按序号来：
     /// `komo.nested` 的 `c<n>` 必须连续（读清单时缺一个就到头）。

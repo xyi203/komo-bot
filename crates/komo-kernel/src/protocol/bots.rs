@@ -4,7 +4,7 @@
 
 use super::*;
 
-/// 列表里一个 bot 的状态：一行状态就读它。`needs_you`：有停住的运行在等你（介入）；`asking`：有 `item ask`
+/// 列表里一个 bot 的状态：一行状态就读它。`needs_you`：有停住的运行在等你（介入）；`asking`：有 `item comment --ask`
 /// 的问题等你回答；`running`：有 Run 在跑；其余 `idle`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -41,7 +41,7 @@ pub struct BotRow {
     pub status: BotStatus,
     /// 指向这个 bot 的、还没答复的介入条数。
     pub needs_you: u32,
-    /// 这个 bot 提的、还没答复的 `item ask` 条数。
+    /// 这个 bot 提的、还没答复的 `item comment --ask` 条数。
     pub asks: u32,
     /// 主会话此刻有一条 Run 在跑。
     pub running: bool,
@@ -316,7 +316,7 @@ pub struct MemoryChangesResponse {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct BotActivity {
-    /// Needs you：这个 bot 提的、还没答复的 `item ask`，最早的在前。
+    /// Needs you：这个 bot 提的、还没答复的 `item comment --ask`，最早的在前。
     pub asks: Vec<ItemAsk>,
     /// 停住等你的运行（介入）。
     pub interventions: Vec<InterventionSummary>,

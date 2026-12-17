@@ -50,7 +50,7 @@ pub enum PushError {
     Io(String),
 }
 
-/// 通知里带的问题（`komo item ask`）：service worker 把选项做成通知按钮，点一个就调
+/// 通知里带的问题（`komo item comment --ask`）：service worker 把选项做成通知按钮，点一个就调
 /// `POST /v1/matters/{matter}/answer`，等同于 `komo item answer`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PushQuestion {

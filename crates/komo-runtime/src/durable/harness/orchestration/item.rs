@@ -1,4 +1,4 @@
-//! Item 的评论日志与向用户提问（`komo item note|ask|answer`，`docs/lean.md` §7.2、§7.3、§7.5）。
+//! Item 的评论日志与向用户提问（`komo item comment|answer`，`docs/lean.md` §7.2、§7.3、§7.5）。
 //!
 //! 评论存在 `durable.db` 的 document 里，不在 `aux.db`：两处要求"同一次提交"——`item.answer` 写答复评论的
 //! 同时往提问的会话放唤醒输入；worker 交回时 report 评论与 `task.result` 同在一次提交。`aux.db` 与
@@ -284,7 +284,7 @@ pub struct Answered {
 }
 
 impl Harness {
-    /// `komo item note` / 网页上的备注。`key` 相同不重复写。
+    /// `komo item comment` / 网页上的备注。`key` 相同不重复写。
     pub async fn item_note(
         &self,
         engine: &Engine,
@@ -323,7 +323,7 @@ impl Harness {
             .await
     }
 
-    /// `komo item ask`：记一条问题，登进"等你"。`Err(text)` 是被拒绝的原因（给模型看）。
+    /// `komo item comment --ask`：记一条问题，登进"等你"。`Err(text)` 是被拒绝的原因（给模型看）。
     pub async fn item_ask(
         &self,
         engine: &Engine,
@@ -355,7 +355,7 @@ impl Harness {
                     {
                         if ask.replace.as_deref() != Some(open.as_str()) {
                             return Ok(Err(format!(
-                                "{item} 已有未答的 #{open}，先等答复或 komo item ask {item} --replace {open} …"
+                                "{item} 已有未答的 #{open}，先等答复或 komo item comment {item} --ask … --replace {open}"
                             )));
                         }
                         push(
@@ -377,7 +377,7 @@ impl Harness {
                             .retain(|entry| !(entry.item == item && entry.id == open));
                     } else if let Some(replace) = &ask.replace {
                         return Ok(Err(format!(
-                            "{item} 没有未答的 #{replace}：直接 komo item ask {item} --question …"
+                            "{item} 没有未答的 #{replace}：直接 komo item comment {item} --ask …"
                         )));
                     }
                     let mut stored = blank(Some(key));

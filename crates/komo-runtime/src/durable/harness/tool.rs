@@ -15,7 +15,7 @@
 //! ```
 //!
 //! 被点名的对外工具在无人值守的 Run 里不执行（`call` 里的 `needs_owner`，`docs/confirm.md`）：不挂起、
-//! 不等确认，报错让模型先 `komo item ask`。
+//! 不等确认，报错让模型先 `komo item comment --ask`。
 //!
 //! # effect sandwich
 //!
@@ -560,7 +560,7 @@ impl ToolTask {
             Ok(plan) => plan,
             Err(error) => return self.settle_unrun(rt, &set, &call, error.to_string()).await,
         };
-        // 脚本没写 `timeout_s`：用这个会话类型的默认值（worker 600 秒，home 120 秒）。
+        // 脚本没写 `timeout_s`：用这个会话类型的默认值（worker 600 秒，home 45 秒）。
         if let Operation::Codemode { timeout_secs, .. } = &mut plan.operation
             && call.arguments.get("timeout_s").is_none_or(Value::is_null)
         {

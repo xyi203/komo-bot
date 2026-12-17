@@ -7,8 +7,8 @@
 >
 > **2026-10-25 起跑在新存储上**（`docs/storage-durable.md` §4.7、§13.2）：外层是一个 `komo.tool` 任务，
 > 脚本里每个子调用是它名下一个 `kind: "nested"` 的工具子任务，交付结果记在 task 级 document `komo.nested`
-> 的槽位里，时钟 / 随机数 / 流式并行交付批次与脚本指纹是外层任务的 **memo**；恢复时整段重跑、已记录的原样回放、
-> 越过记录之后照常执行（§7）。双 Safe、unsafe 不重做、分歧即 uncertain 的规则不变。设计权威为 `docs/komo_bot.md`。
+> 的槽位里。恢复**不重放脚本**（lean 阶段 6 起，见下，§7）：先结算嵌套任务，再把已执行的子调用清单交给模型。
+> 设计权威为 `docs/komo_bot.md`。
 >
 > **2026-10-26 已实施**：脚本里可调用 `bash`，嵌套调用有 `komo.live.nestedTools` 槽位并共用 `probe` 恢复；
 > bash 交给脚本的是有上限的尾部视图。方案与验收见 `docs/codemode-bash.md`。
@@ -238,11 +238,11 @@ tools.mcp__git_hub__list_issues(args: { owner: string; repo: string })
 
 ## 7. 计划、嵌套任务与恢复
 
-父计划是 `Operation::Codemode { code }`。`CodemodeTool::replay` 是 Safe（`SafeReread`），表示恢复时可以按 `docs/komo_bot.md` §8.6 的表**重跑整段脚本**（嵌套任务与 memo 把已发生的事原样接回），**不表示整段工具操作可以重做**；`is_read_only()` 为 false，父调用是调度屏障。
+父计划是 `Operation::Codemode { code }`。`CodemodeTool::replay` 是 Unsafe：脚本中断后**不重放**，不会因为它读得多就当成可以重做；`is_read_only()` 为 false，父调用是调度屏障。
 
 外层 `komo.tool` 任务执行 `Operation::Codemode` 时，先写 memo `codemode.start`（指纹版本 4：脚本哈希、引擎构建 ID `djs-<8hex>`、worker 协议版本（`WORKER_PROTOCOL`）、前置代码哈希、能力表、cwd；对不上就是回放分歧），再起 worker。子调用按宿主收到的顺序编号 `c1..c256`：第 `n` 个调用 = 一个 `kind: "nested"` 的工具任务（`callId` 为 `<外层 callId>/c<n>`，输入里带工具名与完整参数）加 `komo.nested` 里 key 为 `c<n>` 的槽位。
 
-重启后外层任务从 checkpoint 回来，**起新 worker 从头重跑脚本**：第 `n` 个调用在 `komo.nested` 里找 `c<n>`，工具名与完整参数都对得上就等它的任务（不另建），对不上是分歧。任务停在哪由引擎按 §8.4 的表恢复：
+重启后外层任务从 checkpoint 回来，**不重放脚本**：先结算名下没有结果的嵌套任务（还没开始、意图都没提交的收掉，其余等它们落下结果），再把已执行的子调用清单写成「脚本已中断」的正文交给模型（有副作用的子调用标 `← 对外`），由模型判断哪些已经做过、要不要再来。让出后的后台脚本同理（`codemode/recover.rs`）。每个嵌套任务自己停在哪，仍由引擎按 §8.4 的表恢复：
 
 | 嵌套任务重启时停在 | 处理 |
 |---|---|
@@ -253,15 +253,9 @@ tools.mcp__git_hub__list_issues(args: { owner: string; repo: string })
 | `execute`，没有完整输出或存活子进程 | 已存与当前 `Tool::replay` 都为 Safe 才用原计划新尝试重跑；否则 uncertain，绝不重做 |
 | 已终结，槽位里有 `result` | 校验引用与完整工具输出，返回已存精确结果；包括 unsafe 成功、普通失败及 uncertain |
 
-### 脚本的恢复边界：完全确定性重跑
+### 脚本的恢复边界：不重放
 
-恢复时起一个新 worker **从头重跑脚本**。在 djs 下脚本没有直接文件读取，所有不确定源全部经宿主记账与回放：
-
-1. **工具调用**（`komo.nested` 的交付结果）：逐次核对工具名与完整 JSON 参数，一致则原样回放，对不上即分歧（uncertain）。
-2. **熵与时钟**（`codemode.nondet.<n>`）：启动时的 8 字节 PRNG 种子（`Nondet::Urandom { size: 8 }`）与每次时间刷新（`Nondet::Clock`）均由宿主回答并按批记成 memo，恢复时原样回放；请求种类或字节数对不上同样是分歧。
-3. **流式并行交付批次**（`Nondet::Deliver { waiting }`）：每次 `wait` 实时运行的交付 id 列表作为 `nondet` 条目落账；恢复时宿主通过 `StateDeliver`（`DeliverOracle`）按录下的批次与顺序交付，确保并发多跳流水线的回调顺序与后续子调用编号逐次一致。
-
-**memo 的增长**：宿主把 `nondet` 条目攒在内存里，**在下一个新子调用建任务之前**（以及收尾前）刷成一条 `codemode.nondet.<n>` memo（先写者赢），数量 ≤ 子调用数 + 1。单次脚本合计最多 10 000 条 `nondet` 记录（含时钟、熵与交付批次），超限则在脚本里抛错。
+lean 阶段 6 起整段重放的那套（`komo.nested` 逐次核对、`codemode.nondet.<n>` 熵与时钟 memo、`Nondet::Deliver` 交付批次、脚本指纹分歧）都已删。脚本被打断就是被打断：模型拿到的是上面那份「已执行的子调用清单」，不是一次悄悄的重跑。`Date.now()` / `Math.random()` 仍由宿主注入，但只为让单次运行可复现，不为恢复。
 
 子调用的图片随嵌套结果存引用（`{mime, path, hash}`），外层收尾时按引用读回、写进外层自己的输出目录；回放的子调用同样带图。
 

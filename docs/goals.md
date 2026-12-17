@@ -1,6 +1,6 @@
 # 目标与领域
 
-> 状态：现行规格，2026-10-29 认可（来自 [`roadmap-muse.md`](roadmap-muse.md) P1 与 §4.2），P1a–P1e 均已实现（2026-10-29）。分片实现：P1a 数据与命令、P1b 注入、P1c 记忆归属与归档、P1d 提取、P1e 挂触发器，各节标明属于哪一片与是否已实现。
+> 状态：**已被 `docs/slim.md` §6 取代**（2026-12）。goal 与 area 合成一种 Item，状态收成 planned / in_progress / waiting / needs_you / done / canceled，去掉 next、due、standard、waiting_for、park / resume / reopen / retire / schedule、触发器与 monitor 关联；定时叫醒归 Automation（`automation create --item`）；CLI 是 `komo item add|set|comment|done|cancel|link|reassign|list|show`（`komo goal` 旧名仍可用，`komo area` 已删）。本文保留是因为代码注释还引用它的章节号，**命令表、状态机、触发器与 area 相关的内容都是历史，别照着实现**。
 > 记忆一侧的改动（归属字段、`archived` 状态、注入分层）写在 [`memory.md`](memory.md) §9.2、§9.4、§9.6，这里只引用。不带文件名的章节号指 [`komo_bot.md`](komo_bot.md)。
 
 ## 1. 为什么单独成对象

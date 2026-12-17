@@ -281,7 +281,7 @@ fn resolve<'a>(agents: &'a AgentConfig, query: &str) -> OperationResult<&'a Agen
         })
 }
 
-/// 调用方这一轮还是不是活着的那一轮（同 `komo item ask`）。
+/// 调用方这一轮还是不是活着的那一轮（同 `komo item comment --ask`）。
 async fn run_is_live(
     tx: &mut Tx,
     conversation: ConversationId,
@@ -825,7 +825,7 @@ pub(crate) async fn assign(
                     text.push_str(note);
                 }
                 text.push_str(&format!(
-                    "\n\n（先 komo item show {item_id} 看来龙去脉；需要用户决定的用 komo item ask。）"
+                    "\n\n（先 komo item show {item_id} 看来龙去脉；需要用户决定的用 komo item comment --ask。）"
                 ));
                 let key = format!("item-handoff:{item_id}:{id}");
                 let draft = SubmissionDraft::Input {

@@ -112,7 +112,7 @@ async fn ask(
     let Some(identity) = run_identity(&request.session, &request.run)? else {
         return Err(ApiFailure::new(
             ErrorCode::Denied,
-            "item ask 是模型向用户提问，只能在 komo 起的那一轮的 shell 里跑（要有 KOMO_SESSION / KOMO_RUN）；\
+            "item comment --ask 是模型向用户提问，只能在 komo 起的那一轮的 shell 里跑（要有 KOMO_SESSION / KOMO_RUN）；\
              你是用户本人的话，直接 komo item comment 记一条",
         ));
     };

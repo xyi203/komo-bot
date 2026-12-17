@@ -12,7 +12,7 @@
 //! - **命令**：`/status`、`/bots`、`/pending`、`/resolve` `/abandon`（可带句柄，只有一条能答时省略）。
 //!
 //! 不做群聊、话题、图片——2026-11-13 删掉的那套渠道里这些都有，备用入口用不上（`docs/redesign.md` P17）。
-//! 唯一的按钮是问题卡（`komo item ask`）的选项：点一个等同于 `komo item answer`。
+//! 唯一的按钮是问题卡（`komo item comment --ask`）的选项：点一个等同于 `komo item answer`。
 
 pub mod api;
 mod routes;

@@ -141,7 +141,7 @@ pub struct ToolEnv {
 /// script_timeout_max_secs` / `worker_script_timeout_max_secs`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScriptLimits {
-    /// `timeout_s` 省略时用的时长（home 120 秒、worker 600 秒，不超过 `max`）。
+    /// `timeout_s` 省略时用的时长（home 45 秒、worker 600 秒，不超过 `max`）。
     pub default: Duration,
     pub max: Duration,
     /// 这个会话是 worker（没人在等，拆小或交回「受阻」），不是 home。

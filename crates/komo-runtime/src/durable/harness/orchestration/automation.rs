@@ -391,19 +391,25 @@ pub(super) async fn find_in_tx(
 }
 
 /// 到点：核对仍是 pending → 标 fired → 往会话放 `wake.fire`。挂它的会话已经在删、或任务已被停下，
-/// 只标 fired、不放输入（同监听的结束消息）。
+/// 只标 fired、不放输入。挂着的 Item 已经结案（`item_closed`）：标 cancelled、不放输入。
 async fn fire_in_tx(
     tx: &mut Tx,
     generation: &GenerationTask,
     modes: QueueModes,
     id: u64,
     brief: Option<&str>,
+    item_closed: bool,
 ) -> Result<(), DurableError> {
     let mut registry = load(tx).await?;
     let Some(record) = registry.find_mut(id) else {
         return Ok(());
     };
     if !record.is_pending() {
+        return Ok(());
+    }
+    if item_closed {
+        record.state = AutomationState::Cancelled { at: tx.now() };
+        store(tx, &registry).await?;
         return Ok(());
     }
     let conversation = record.conversation;
@@ -455,19 +461,20 @@ impl TaskKind for AutomationTask {
             .and_then(Value::as_i64)
             .ok_or_else(|| TaskError::new("komo.wake input has no due"))?;
         rt.sleep_until(due).await?;
-        // 挂着 Item 的，到点时读一次 Item 摘要（读 aux.db 与评论，不能在提交闭包里 await）；
+        // 挂着 Item 的，到点时读一次 Item 是否结案与摘要（读 aux.db 与评论，不能在提交闭包里 await）；
         // 重启后重放同一次也只是再读一遍，`wake:{id}` 的请求键保证只交回一次。
-        let brief = match rt.find_document(&automations_address()).await? {
-            Some(record) => match parse(record.value)?
+        let item = match rt.find_document(&automations_address()).await? {
+            Some(record) => parse(record.value)?
                 .items
                 .into_iter()
                 .find(|record| record.id == id)
-                .and_then(|record| record.item)
-            {
-                Some(item) => self.deps.orchestration.item_brief(&item).await,
-                None => None,
-            },
+                .and_then(|record| record.item),
             None => None,
+        };
+        let (brief, item_closed) = match &item {
+            Some(item) if self.deps.orchestration.item_closed(item).await => (None, true),
+            Some(item) => (self.deps.orchestration.item_brief(item).await, false),
+            None => (None, false),
         };
         let generation = self.generation.clone();
         let settings = self.deps.settings();
@@ -477,7 +484,7 @@ impl TaskKind for AutomationTask {
         };
         rt.commit(move |tx, _| {
             Box::pin(async move {
-                fire_in_tx(tx, &generation, modes, id, brief.as_deref()).await?;
+                fire_in_tx(tx, &generation, modes, id, brief.as_deref(), item_closed).await?;
                 Ok(Some(outcome::completed(json!({}))))
             })
         })

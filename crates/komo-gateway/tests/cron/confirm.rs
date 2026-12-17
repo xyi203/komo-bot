@@ -89,7 +89,9 @@ async fn a_cron_run_is_refused_an_outward_mcp_call_and_told_to_ask_the_owner_fir
         "{results:?}"
     );
     assert!(
-        results.iter().any(|text| text.contains("komo item ask")),
+        results
+            .iter()
+            .any(|text| text.contains("komo item comment")),
         "{results:?}"
     );
     assert!(

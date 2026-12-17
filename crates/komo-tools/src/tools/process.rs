@@ -489,11 +489,18 @@ pub async fn drive(
 
 /// TERM 整个进程组，等直接子进程回收**并且**整组都没了；超时升级 SIGKILL 再等一轮。
 /// 只等 `child.wait()` 不够：直接子进程退了，忽略 TERM 的孙子还会留在组里。
+/// KILL 之后还等不到（不可中断的系统调用等）：记一条 error，不装作已经收场。
 async fn reap(child: &mut tokio::process::Child, pgid: u32) {
     kill_process_group(pgid, "TERM").await;
+    if group_gone(child, pgid, REAP_TIMEOUT).await {
+        return;
+    }
+    kill_process_group(pgid, "KILL").await;
     if !group_gone(child, pgid, REAP_TIMEOUT).await {
-        kill_process_group(pgid, "KILL").await;
-        group_gone(child, pgid, REAP_TIMEOUT).await;
+        tracing::error!(
+            pgid,
+            "进程组 SIGKILL 后 {REAP_TIMEOUT:?} 仍未退出，可能卡在不可中断的系统调用里"
+        );
     }
 }
 

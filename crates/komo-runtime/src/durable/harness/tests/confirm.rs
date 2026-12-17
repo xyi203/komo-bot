@@ -68,7 +68,7 @@ async fn a_cron_run_is_refused_an_outward_call_and_told_to_ask_the_owner_first()
     assert_eq!(data["status"], "failed");
     assert!(view.contains("send 需要用户同意"), "{view}");
     assert!(
-        view.contains(r#"komo item ask <item> --question "…" --option 同意 --option 不同意"#),
+        view.contains(r#"komo item comment <item> --ask "…" --option 同意 --option 不同意"#),
         "{view}"
     );
     assert!(view.contains("答复会唤醒你，那一轮可以直接调用"), "{view}");

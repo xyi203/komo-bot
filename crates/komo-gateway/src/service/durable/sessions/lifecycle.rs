@@ -239,7 +239,10 @@ impl DurableCore {
     }
 
     /// 停掉这些 conversation 名下还在跑的后台作业（删会话与任务"停下"共用）：先停进程并等进程组退出，
-    /// 再登记 `ended{stopped}`；停进程失败只记一笔。`why` 是原因的一句话（进登记与结束消息）。
+    /// 再登记 `ended{stopped}`。`why` 是原因的一句话（进登记与结束消息）。
+    ///
+    /// 某个作业到点进程还没退出（[`Self::stop_job`] 报错）：只记一笔、继续停别的，不挡删会话 / 停任务的
+    /// 后续步骤；它的登记留在 running，`komo bg list` 看得见，重启对账再收。
     ///
     /// 结束消息交不交回由挂它的会话定：删会话时会话已经 `closing`，任务"停下"时 `komo.task` 已标成已停
     /// （[`Harness::mark_stopped`]），两种情况 `finish_in_tx` 都只登记、不交回，所以不会再起 run。
@@ -255,18 +258,38 @@ impl DurableCore {
             .map(|record| record.id)
             .collect();
         for id in live {
-            self.stop_job(id, why).await?;
+            if let Err(message) = self.try_stop_job(id, why).await? {
+                tracing::warn!(job = id, %message, "后台作业没停掉，登记留在 running：{why}");
+            }
         }
         Ok(())
     }
 
     /// 停一个后台作业：先取消并等进程（组）确认退出，再登记 `ended{stopped}`（同一笔提交排上结束消息，
-    /// 挂它的会话还在就交回去起一轮，让模型知道它被停了）；停进程失败只记一笔。
+    /// 挂它的会话还在就交回去起一轮，让模型知道它被停了）。
     /// 顺序不能反：先写 ended 再异步停进程，登记说"已停"时进程组还在跑。已结束的再停一次是空操作。
     /// 操作者的 `POST /v1/bg/{handle}/stop` 与 [`Self::stop_jobs`] 共用。
+    ///
+    /// 进程 TERM / KILL 后到点还没退出（[`JobError::StillRunning`]）：**不登记**，返回 `Conflict`，登记留在
+    /// running，可以再停。其余失败（没装配后台作业等，这时本来就没有进程）照旧只记一笔并登记已停。
+    ///
+    /// [`JobError::StillRunning`]: komo_runtime::durable::harness::JobError::StillRunning
     pub async fn stop_job(&self, id: u64, why: &str) -> Result<(), SessionError> {
-        if let Err(error) = self.harness.deps().orchestration.stop_job(id).await {
-            tracing::warn!(%error, job = id, "停后台作业进程没停掉：{why}");
+        self.try_stop_job(id, why)
+            .await?
+            .map_err(SessionError::Conflict)
+    }
+
+    /// [`Self::stop_job`] 的本体：外层 `Err` 是存储错误；内层 `Err` 是进程到点还没退出（没有登记）。
+    async fn try_stop_job(&self, id: u64, why: &str) -> Result<Result<(), String>, SessionError> {
+        match self.harness.deps().orchestration.stop_job(id).await {
+            Ok(()) => {}
+            Err(komo_runtime::durable::harness::JobError::StillRunning(message)) => {
+                return Ok(Err(message));
+            }
+            Err(error) => {
+                tracing::warn!(%error, job = id, "停后台作业进程没停掉：{why}");
+            }
         }
         self.harness
             .finish_job(
@@ -277,7 +300,7 @@ impl DurableCore {
                 format!("[后台作业 #{} 已停：{why}]", short_handle(id)),
             )
             .await?;
-        Ok(())
+        Ok(Ok(()))
     }
 
     /// 任务的"停下"（`docs/tasks.md` §4.14 F4），分发的 `stop` 用：

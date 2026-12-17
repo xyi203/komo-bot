@@ -154,8 +154,9 @@ fn with_skills(state: &GatewayState, job: &CronJob) -> Result<String, CronError>
     Ok(text)
 }
 
-/// 条件等待叫醒登记会话时的抬头：满足了，或到截止还没满足；后面是登记时写的提示词。
-fn wake_text(job: &CronJob, deadline: bool) -> String {
+/// 条件等待触发的抬头：满足了，还是到截止还没满足。叫醒登记会话与退回普通 Cron 会话都带它——
+/// 「CI 通过了继续发布」这类任务，模型必须分得清是条件满足还是超时兜底。
+fn condition_header(job: &CronJob, deadline: bool) -> String {
     let what = if deadline {
         "到截止时间仍未满足"
     } else {
@@ -168,6 +169,12 @@ fn wake_text(job: &CronJob, deadline: bool) -> String {
     if deadline && let Some(until) = job.until {
         text.push_str(&format!("\n截止：{until}"));
     }
+    text
+}
+
+/// 条件等待叫醒登记会话时的正文：抬头，后面是登记时写的提示词。
+fn wake_text(job: &CronJob, deadline: bool) -> String {
+    let mut text = condition_header(job, deadline);
     if !job.prompt.trim().is_empty() {
         text.push_str(&format!("\n备注：{}", job.prompt.trim()));
     }
@@ -231,6 +238,12 @@ impl DurableCronTarget {
             Some(agent_id) => {
                 crate::service::look_around::build_prompt(&self.state, agent_id).await
             }
+            // 条件等待退回到这里（登记会话不在了，或从终端登记的）：同样带上满足 / 超时的抬头。
+            None if spec.job.once => format!(
+                "{}\n\n{}",
+                condition_header(&spec.job, spec.deadline),
+                with_skills(&self.state, &spec.job)?
+            ),
             None => with_skills(&self.state, &spec.job)?,
         };
         let hash = ContentHash::of_str(&text).to_string();

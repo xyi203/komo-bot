@@ -444,6 +444,58 @@ async fn a_run_started_by_a_wake_is_unattended_and_its_own_wakes_are_capped() {
     engine.close().await.unwrap();
 }
 
+/// 挂着的 Item 到点时已经结案：不叫醒，登记记成 cancelled；没结案的照常叫醒。
+#[tokio::test(start_paused = true)]
+async fn a_wake_on_a_closed_item_does_not_fire() {
+    let world = World::new();
+    world.orch.closed_items.lock().unwrap().insert("i-5".into());
+    world.script.calls(&[("s1", "slow", json!({}))]);
+    world.script.reply("parent done");
+    world.script.reply("woke up");
+    let (engine, who, gate) = parent_in_a_run(&world).await;
+    let mut closed = request(60, "已经结案的那件");
+    closed.item = Some("i-5".into());
+    let mut open = request(60, "还在跟的那件");
+    open.item = Some("i-3".into());
+    for (at, wake) in [closed, open].into_iter().enumerate() {
+        let reply = world
+            .harness
+            .automation_create(&engine, &who, wake, format!("cli:closed:{at}"))
+            .await
+            .unwrap();
+        assert!(!reply.is_error, "{reply:?}");
+    }
+    gate.notify_one();
+    tokio::time::sleep(Duration::from_secs(70)).await;
+    world
+        .until(|| async {
+            records(&world)
+                .await
+                .iter()
+                .all(|record| !record.is_pending())
+        })
+        .await;
+    assert_eq!(fires(&world).await, 1);
+    let states: Vec<_> = records(&world)
+        .await
+        .into_iter()
+        .map(|record| (record.item.clone(), record.state.clone()))
+        .collect();
+    assert!(
+        states
+            .iter()
+            .any(|(item, state)| item.as_deref() == Some("i-5")
+                && matches!(state, automation::AutomationState::Cancelled { .. })),
+        "{states:?}"
+    );
+    let texts = user_texts(&world.messages().await);
+    assert!(
+        !texts.iter().any(|text| text.contains("已经结案的那件")),
+        "{texts:?}"
+    );
+    engine.close().await.unwrap();
+}
+
 /// 挂着 Item 的唤醒：到点时抬头带 Item 摘要（钩子给的那段）；读不到摘要的只写 Item id。
 #[tokio::test(start_paused = true)]
 async fn a_wake_on_an_item_carries_the_items_brief_in_its_header() {

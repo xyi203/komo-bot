@@ -354,8 +354,8 @@ async fn reap_leftover_children(children: &ChildRegistry) {
 
 #[async_trait]
 impl JobRunner for GatewayJobRunner {
-    /// 取消并**等进程组确认退出**（`run_child` 自己 TERM → KILL 各等 5 秒）才返回；到 [`STOP_WAIT`] 还没收场
-    /// 就带着警告返回，不无限挂住操作者。登记由调用方在这之后写成 `ended{stopped}`。
+    /// 取消并**等进程组确认退出**（`run_child` 自己 TERM → KILL 各等 5 秒）才返回。到 [`STOP_WAIT`] 还没收场
+    /// 返回 [`JobError::StillRunning`]（不无限挂住操作者），调用方据此**不**登记 `ended{stopped}`。
     async fn stop(&self, id: u64) -> Result<(), JobError> {
         if let Some(live) = self.running.lock().expect("作业表").get(&id) {
             end_with(&live.ending, &live.cancel, Ending::Stopped);
@@ -364,7 +364,11 @@ impl JobRunner for GatewayJobRunner {
         while self.is_running(id) {
             if Instant::now() >= deadline {
                 tracing::warn!(job = id, "停作业：等了 {STOP_WAIT:?} 进程还没收场");
-                break;
+                return Err(JobError::StillRunning(format!(
+                    "后台作业 #{} 已经 TERM / KILL，等了 {} 秒进程还没退出，没有登记为已停",
+                    komo_kernel::types::handle::short_handle(id),
+                    STOP_WAIT.as_secs()
+                )));
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }

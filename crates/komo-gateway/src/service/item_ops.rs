@@ -86,7 +86,8 @@ pub(crate) async fn act(
     let core = state.core()?;
     // 还有 worker 在为它跑：完成要确认（`item done --force`）。
     if verb == ItemVerb::Done && !request.force {
-        let running = items::running_workers(core, &id).await?;
+        let current = state.items.get(&id).await.map_err(failure)?;
+        let running = items::running_workers(core, &current).await?;
         if !running.is_empty() {
             let handles: Vec<String> = running.iter().map(|handle| format!("#{handle}")).collect();
             return Err(OperationError::new(
@@ -222,7 +223,7 @@ async fn try_settle_blocked_workers(
     verb: ItemVerb,
 ) -> OperationResult<()> {
     let core = state.core()?;
-    let workers = items::blocked_workers(core, &item.id).await?;
+    let workers = items::blocked_workers(core, item).await?;
     if workers.is_empty() {
         return Ok(());
     }
@@ -645,6 +646,82 @@ mod tests {
                 .any(|note| note.body.contains("结案时自动收尾 worker")
                     && note.body.contains("已取消")),
             "{notes:?}"
+        );
+
+        gate.release();
+    }
+
+    /// 先独立派出、后来才 `item link --worker` 挂上的 worker（自己不带这个 Item 的键）：还在跑时
+    /// `item done` 同样要 `--force`，与 Activity 按 links 归属一致。
+    #[tokio::test]
+    async fn a_running_worker_linked_later_still_needs_force_to_close() {
+        use crate::service::durable::submit::InputRequest;
+        use crate::service::test_support::Gate;
+        use crate::service::test_support::harness::{
+            FakeLlm, GatewayBuilder, call_round, config_toml, text_round,
+        };
+        use komo_kernel::protocol::http::TaskState;
+        use komo_kernel::types::item::ItemLink;
+
+        let gate = Gate::new();
+        let gateway = GatewayBuilder::new(&config_toml(""))
+            .fake_llm(FakeLlm::new(vec![vec![
+                call_round(1, "w-1", "gate", serde_json::json!({})),
+                text_round(2, "好"),
+            ]]))
+            .tool(gate.tool())
+            .start()
+            .await;
+        let state = gateway.state();
+        let core = state.core().unwrap();
+        let idempotency = Idempotency::new();
+        let item = state
+            .items
+            .add(&add_request("先派后挂"), &Caller::Operator)
+            .await
+            .unwrap();
+        let worker = worker_for(core, "独立派出的", &[], None).await;
+        core.submit_input(&worker.id, InputRequest::new("开工"))
+            .await
+            .unwrap();
+        gate.wait_entered(1).await;
+        let task = core
+            .task_page_for_goal(true, None, None, None)
+            .await
+            .unwrap()
+            .tasks
+            .into_iter()
+            .find(|task| task.session.as_str() == worker.id)
+            .unwrap();
+        assert_eq!(task.state, TaskState::Running);
+
+        act(
+            state,
+            &idempotency,
+            item.id.clone(),
+            ItemVerb::Link,
+            ItemActionRequest {
+                link: Some(ItemLink::Worker {
+                    handle: task.handle.clone(),
+                }),
+                ..ItemActionRequest::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let refused = act(
+            state,
+            &idempotency,
+            item.id.clone(),
+            ItemVerb::Done,
+            ItemActionRequest::default(),
+        )
+        .await
+        .expect_err("还有 link 上的 worker 在跑，不能直接完成");
+        assert!(
+            format!("{refused:?}").contains(&format!("#{}", task.handle)),
+            "{refused:?}"
         );
 
         gate.release();

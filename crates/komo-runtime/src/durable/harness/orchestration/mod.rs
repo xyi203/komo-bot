@@ -147,6 +147,13 @@ pub trait OrchestrationHooks: Send + Sync {
         None
     }
 
+    /// 挂着的 Item 已经结案（done / canceled）：一次性唤醒到点时问它，结案了就不叫醒，与重复的
+    /// automation 跟着 Item 状态走一致（`docs/slim.md` §4）。读不到（Item 没有了、没装配）算没结案，
+    /// 照旧叫醒——安静地不响比多响一次更糟。
+    async fn item_closed(&self, _item: &str) -> bool {
+        false
+    }
+
     /// 终止后台作业的进程组并**等进程组确认退出**（有上限，超时升级 SIGKILL）。幂等：已经没有的也算成功。
     async fn stop_job(&self, _id: u64) -> Result<(), JobError> {
         Ok(())

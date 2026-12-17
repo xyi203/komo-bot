@@ -18,14 +18,14 @@ use komo_config::ConfigError;
 use komo_kernel::protocol::config::KeyPath;
 use komo_kernel::protocol::http::{ConfigReloadResponse, McpServerStatus};
 
-use crate::http::error::ApiFailure;
+use crate::service::error::OperationError;
 use crate::service::state::GatewayState;
 
 /// 每秒看一眼三个文件的 mtime。
 pub const POLL: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// 走一遍 §3 的四步。
-pub async fn reload(state: &Arc<GatewayState>) -> Result<ConfigReloadResponse, ApiFailure> {
+pub async fn reload(state: &Arc<GatewayState>) -> Result<ConfigReloadResponse, OperationError> {
     match state.config.reload() {
         Ok(report) => {
             tracing::info!(
@@ -94,12 +94,12 @@ fn announce_start_only(start_only: &[KeyPath]) {
 }
 
 /// 校验失败 → 422 `ConfigInvalid`，`keys` 带定位。
-pub(crate) fn config_failure(error: ConfigError) -> ApiFailure {
+pub(crate) fn config_failure(error: ConfigError) -> OperationError {
     let keys = match &error {
         ConfigError::Invalid { issues } => issues.iter().map(|issue| issue.key.clone()).collect(),
         _ => Vec::new(),
     };
-    ApiFailure::config_invalid(error.to_string(), keys)
+    OperationError::config_invalid(error.to_string(), keys)
 }
 
 /// 每秒一次的 mtime 轮询。**这是 §3 三个入口里的第一个。**

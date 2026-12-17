@@ -256,7 +256,7 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
     }
 
     let shutdown = Shutdown::new();
-    // 把 `GatewayState` 交给钩子，然后才开始调度（编排走 harness，监听由 `MonitorRunner` 接）。
+    // 把 `GatewayState` 交给钩子，然后才开始调度（编排走 harness，后台作业由 `JobRunner` 接）。
     durable::assemble::wire(&state_slot, &state, &detach_slot);
     // 重启时的订阅顺序（W4a）：**订阅与看客都在引擎恢复之前就位**，恢复里结算的 run（崩溃时在飞的）
     // 产生的终态帧才不会落在没人听的空档里。顺序有讲究：

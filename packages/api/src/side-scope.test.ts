@@ -15,7 +15,7 @@ test("run.* 按最宽一档：说话、工具两档的并集再加介入", () =>
 
 test("工具做完：失效等待中（定时、监听）、worker、动态、bot 活动、会话列表，不动 bot 列表与对话列表", () => {
   assert.equal(sideScope("tool.result"), SIDE_TOOL);
-  for (const key of [keys.automations, keys.monitors, keys.workers, keys.activity, ["bots", "activity"], keys.sessions.all]) {
+  for (const key of [keys.automations, keys.jobs, keys.workers, keys.activity, ["bots", "activity"], keys.sessions.all]) {
     assert.ok(has(SIDE_TOOL, key), JSON.stringify(key));
   }
   assert.ok(!has(SIDE_TOOL, keys.bots));
@@ -60,12 +60,12 @@ test("子调用新做完才算：已算过的、还在跑的不算", () => {
 test("全局流：Run 帧连带会话、对话、worker、动态、回执，不动监听 / 定时 / 事项；清单帧各管各的；resync 全取；读不懂的不取", () => {
   const run = globalScope({ kind: "run" });
   for (const key of [keys.sessions.all, keys.workers, keys.activity, ["bots", "activity"], ["run-receipts"], ["run-records"]]) assert.ok(has(run, key), JSON.stringify(key));
-  for (const key of [keys.monitors, keys.automations]) assert.ok(!has(run, key), JSON.stringify(key));
-  assert.ok(has(globalScope({ kind: "monitors" }), keys.monitors));
+  for (const key of [keys.jobs, keys.automations]) assert.ok(!has(run, key), JSON.stringify(key));
+  assert.ok(has(globalScope({ kind: "jobs" }), keys.jobs));
   assert.ok(has(globalScope({ kind: "automations" }), keys.automations));
   assert.ok(has(globalScope({ kind: "workers" }), keys.workers));
   assert.equal(globalScope({ kind: "talk" }), SIDE_TALK);
   assert.equal(globalScope({ kind: "resync" }), SIDE_ALL);
-  for (const key of [keys.monitors, keys.automations, keys.workers, keys.activity, keys.sessions.all]) assert.ok(has(SIDE_ALL, key), JSON.stringify(key));
+  for (const key of [keys.jobs, keys.automations, keys.workers, keys.activity, keys.sessions.all]) assert.ok(has(SIDE_ALL, key), JSON.stringify(key));
   assert.equal(globalScope({ kind: "something_new" }), undefined);
 });

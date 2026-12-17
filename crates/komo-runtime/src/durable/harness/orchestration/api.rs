@@ -1,4 +1,4 @@
-//! 编排的命令行入口（`komo worker start|send|status`、`komo monitor start`）：不挂在某个工具任务上，
+//! 编排的命令行入口（`komo worker start|send|status`、`komo automation create`）：不挂在某个工具任务上，
 //! 一次引擎提交完成"校验调用方 → 查请求键 → 效果 → 记请求键"。
 //!
 //! 工具路径靠 checkpoint 推进到 `orchestrate { reply }` 保证效果只发生一次；这里没有任务，所以用
@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use komo_kernel::types::handle::parse_handle;
 
 use super::automation::{self, AutomationRequest, AutomationState, AutomationTask};
-use super::{Caller, Env, Reply, monitor, task};
+use super::{Caller, Env, Reply, task};
 use crate::durable::engine::Engine;
 use crate::durable::error::DurableError;
 use crate::durable::harness::live;
@@ -196,68 +196,6 @@ impl Harness {
     ) -> Result<Reply, DurableError> {
         task::status(&self.orchestration_env(engine), parent, handle).await
     }
-
-    /// `komo monitor start`：登记（`starting`，与请求键记账同一次提交）→ 起进程 → 登记 `running`。
-    /// 登记之后、进程确认之前崩溃，重启对账（`reconcile_monitors`）把它判成中断。
-    pub async fn monitor_start(
-        &self,
-        engine: &Engine,
-        who: &CliCaller,
-        request: monitor::Request,
-        key: String,
-    ) -> Result<Reply, DurableError> {
-        self.monitor_start_checked(engine, who, Some(request), key)
-            .await
-            .map(|(reply, _)| reply)
-    }
-
-    /// 关联事项时，版本过期只允许重放。仅首次启动的调用方可以写事项、失败时停进程。
-    pub async fn monitor_start_checked(
-        &self,
-        engine: &Engine,
-        who: &CliCaller,
-        request: Option<monitor::Request>,
-        key: String,
-    ) -> Result<(Reply, bool), DurableError> {
-        engine.resume();
-        let env = self.orchestration_env(engine);
-        let who = who.clone();
-        let outcome = engine
-            .commit(move |tx| {
-                Box::pin(async move {
-                    if let Some(known) = replay(tx, who.conversation, &key).await? {
-                        return Ok(Started::Replayed(known));
-                    }
-                    if let Some(refused) = check_run(tx, &who).await? {
-                        return Ok(Started::Refused(refused));
-                    }
-                    let Some(request) = request else {
-                        return Ok(Started::Refused(Reply::error("事项状态或版本已变化")));
-                    };
-                    let id = tx.mint_id().await?;
-                    let record = monitor::register(tx, id, who.conversation, request).await?;
-                    remember(
-                        tx,
-                        who.conversation,
-                        &key,
-                        &monitor::started_reply_for(&record),
-                    )
-                    .await?;
-                    Ok(Started::Registered(record))
-                })
-            })
-            .await?;
-        match outcome {
-            Started::Refused(reply) => Ok((reply, false)),
-            Started::Replayed(known) => monitor::replayed(engine, known)
-                .await
-                .map(|reply| (reply, false)),
-            Started::Registered(record) => monitor::start_via_engine(&env, engine, record)
-                .await
-                .map(|reply| (reply, true))
-                .map_err(|error| DurableError::rejected(error.to_string())),
-        }
-    }
 }
 
 impl Harness {
@@ -387,12 +325,6 @@ impl Harness {
         }
         Ok(aborts.len())
     }
-}
-
-enum Started {
-    Refused(Reply),
-    Replayed(Reply),
-    Registered(monitor::MonitorRecord),
 }
 
 /// 回执里的短号对应的数字句柄（给测试与 gateway 用）。

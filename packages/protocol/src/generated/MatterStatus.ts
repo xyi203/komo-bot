@@ -8,7 +8,7 @@ import type { MatterNote } from "./MatterNote";
  */
 export type MatterStatus = { display: MatterDisplay, 
 /**
- * waiting，但挂着的唤醒一个都没有效了（automation 触发或取消了、monitor 结束了、worker 交回了）：
+ * waiting，但挂着的唤醒一个都没有效了（automation 触发或取消了、worker 交回了）：
  * 没有东西会叫醒它（`⚠ 无唤醒`）。
  */
 no_wake?: boolean, 

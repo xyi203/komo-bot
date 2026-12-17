@@ -1,7 +1,7 @@
 //! 长 `bash` 命令自动转后台在 Durable 存储上（`docs/storage-durable-d5.md` W2c；
-//! `docs/monitor.md` §8）：同样 8 个行为，换成新 harness。转后台的进程由 gateway 的
-//! `GatewayMonitorRunner` 接手并在 `komo.monitors` 里登记（`id` = 那次 `bash` 调用的工具任务 ID，
-//! 句柄 `#id`），结束时 `Harness::finish_monitor`：登记 `ended` 与结束消息（请求键 `monitor-end:{id}`
+//! `docs/slim.md` §5）：同样 8 个行为，换成新 harness。转后台的进程由 gateway 的
+//! `GatewayJobRunner` 接手并在 `komo.monitors` 里登记（`id` = 那次 `bash` 调用的工具任务 ID，
+//! 句柄 `#id`），结束时 `Harness::finish_job`：登记 `ended` 与结束消息（请求键 `monitor-end:{id}`
 //! 的内部 steer 输入）同一次提交。测试名与 Legacy 版本（`main.rs`）一一对应，输入直接走
 //! `DurableCore::submit_input`；模型替身是同一批脚本经 `DriverStream` 演成 `ModelStream`。
 //!
@@ -19,7 +19,7 @@ use komo_gateway::service::test_support::harness::{GatewayBuilder, TestGateway};
 use komo_kernel::durable::ConversationId;
 use komo_kernel::durable::storage::EntryQuery;
 use komo_kernel::traits::LlmClient;
-use komo_runtime::durable::harness::orchestration::monitor::{self, MonitorRecord, MonitorState};
+use komo_runtime::durable::harness::orchestration::jobs::{self, BackgroundJob, JobState};
 use komo_runtime::durable::harness::{Harness, SlotStatus, WhenBusy};
 
 use super::{DetachLlm, Script, ScriptDriver, config, last_user_text};
@@ -64,15 +64,15 @@ pub(super) fn handle_of(reply: &str) -> String {
         .unwrap_or_else(|| panic!("回执里没有句柄：{reply}"))
 }
 
-pub(super) async fn registry(gateway: &TestGateway) -> Vec<MonitorRecord> {
-    monitor::list(&*core(gateway).storage)
+pub(super) async fn registry(gateway: &TestGateway) -> Vec<BackgroundJob> {
+    jobs::list(&*core(gateway).storage)
         .await
         .expect("读得出监听登记")
 }
 
-pub(super) fn ended_reason(record: &MonitorRecord) -> Option<&str> {
+pub(super) fn ended_reason(record: &BackgroundJob) -> Option<&str> {
     match &record.state {
-        MonitorState::Ended { reason, .. } => Some(reason),
+        JobState::Ended { reason, .. } => Some(reason),
         _ => None,
     }
 }
@@ -118,79 +118,6 @@ async fn entries_text(gateway: &TestGateway, conversation: ConversationId) -> St
         .join("\n")
 }
 
-#[tokio::test]
-async fn monitor_delivery_only_wakes_for_a_failed_script_when_requested() {
-    use monitor::{
-        LaunchMode,
-        MonitorDelivery::{Failure, Silent},
-        MonitorLaunch,
-    };
-    let llm = DetachLlm::new();
-    let mut gateway = start(&llm, 1, None).await;
-    let session = open_session(&gateway).await;
-    let host = submit(&gateway, &session, "host", "ready").await;
-    wait_keyed(&gateway, "host", Duration::from_secs(10)).await;
-    let core = core(&gateway);
-    for (id, delivery, code) in [(9001, Failure, 0), (9002, Silent, 2), (9003, Failure, 3)] {
-        let now = core.engine.line().now_ms();
-        let record = MonitorRecord {
-            id,
-            conversation: host.conversation,
-            title: format!("test {id}"),
-            command: format!("echo line; sleep 2; exit {code}"),
-            cwd: gateway.home.clone(),
-            timeout_minutes: 1,
-            resume_after_restart: false,
-            detached: false,
-            script: false,
-            delivery,
-            started_at: now,
-            deadline: now + 60_000,
-            state: MonitorState::Running,
-        };
-        core.harness
-            .register_monitor(&core.engine, record.clone())
-            .await
-            .unwrap();
-        core.harness
-            .deps()
-            .orchestration
-            .start_monitor(&MonitorLaunch {
-                record,
-                mode: LaunchMode::Fresh,
-                remaining_ms: 60_000,
-            })
-            .await
-            .unwrap();
-    }
-    tokio::time::timeout(Duration::from_secs(15), async {
-        while registry(&gateway).await.iter().any(MonitorRecord::is_live) {
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .unwrap();
-    for record in registry(&gateway).await {
-        assert_eq!(ended_reason(&record), Some("exit"));
-    }
-    let (_, list) = gateway.get_json("/v1/monitors?all=true").await;
-    let silent = list["monitors"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|m| m["title"] == "test 9002")
-        .unwrap();
-    let detail = silent["detail"].as_str().unwrap();
-    assert!(
-        detail.contains("exit=2") && !detail.contains("line"),
-        "{detail}"
-    );
-    assert!(submissions_keyed(&gateway, "monitor:").await.is_empty());
-    assert_eq!(submissions_keyed(&gateway, "monitor-end:").await.len(), 1);
-    wait_keyed(&gateway, "monitor-end:9003", Duration::from_secs(10)).await;
-    gateway.stop().await;
-}
-
 /// 端到端：跑过阈值的命令这次调用立刻返回「已转后台」，进程接着跑完，结束时交回带退出码、
 /// 输出尾部与完整输出引用的消息；那次调用已经收口（Run 已 Completed），重启也不会再把它
 /// 当没结果的调用。
@@ -227,8 +154,7 @@ async fn a_long_command_detaches_and_its_end_comes_back_as_an_input() {
         "{end}"
     );
     let records = registry(&gateway).await;
-    assert!(records[0].is_detached());
-    assert_eq!(records[0].delivery, monitor::MonitorDelivery::Exit);
+    assert!(records[0].detached);
     assert_eq!(
         ended_reason(&records[0]),
         Some("exit"),
@@ -363,13 +289,13 @@ async fn the_original_timeout_still_applies_in_the_background() {
     gateway.stop().await;
 }
 
-/// 操作者的 `komo monitor stop`（`POST /v1/monitors/{handle}/stop`）停得掉转后台的命令。
+/// 操作者的 `komo bg stop`（`POST /v1/bg/{handle}/stop`）停得掉转后台的命令。
 ///
 /// 先把登记写成 `ended{stopped}`、再停进程；同一笔提交排上一条"已停"的结束消息交回挂它的会话
-/// （`DurableCore::stop_monitor`，让模型知道它被停了）。所以这里断言：登记 `stopped`、进程组没了、
+/// （`DurableCore::stop_job`，让模型知道它被停了）。所以这里断言：登记 `stopped`、进程组没了、
 /// 结束消息交回恰好一条。
 #[tokio::test]
-async fn the_operators_monitor_stop_stops_a_detached_command_and_tells_the_session() {
+async fn the_operators_bg_stop_stops_a_detached_command_and_tells_the_session() {
     let llm = DetachLlm::new();
     let mut gateway = start(&llm, 1, None).await;
     let session = open_session(&gateway).await;
@@ -385,13 +311,13 @@ async fn the_operators_monitor_stop_stops_a_detached_command_and_tells_the_sessi
     let id = handle_of(&reply);
 
     let (code, body) = gateway
-        .post(&format!("/v1/monitors/{id}/stop"), serde_json::json!({}))
+        .post(&format!("/v1/bg/{id}/stop"), serde_json::json!({}))
         .await;
     assert_eq!(code, 200, "{body}");
     let stopped: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert!(stopped["ended_at"].is_string(), "{body}");
-    let (_, all) = gateway.get_json("/v1/monitors?all=true").await;
-    let listed = all["monitors"]
+    let (_, all) = gateway.get_json("/v1/bg?all=true").await;
+    let listed = all["jobs"]
         .as_array()
         .unwrap()
         .iter()
@@ -461,9 +387,9 @@ async fn a_restart_reports_an_unfinished_detached_command_as_unknown() {
     second.stop().await;
 }
 
-/// 对话会话里 10 秒以上的字面量 sleep 在 `prepare` 就被拒绝，提示用 monitor。
+/// 对话会话里 10 秒以上的字面量 sleep 在 `prepare` 就被拒绝，提示用 automation。
 #[tokio::test]
-async fn a_long_sleep_in_a_conversation_is_refused_with_the_monitor_hint() {
+async fn a_long_sleep_in_a_conversation_is_refused_with_the_automation_hint() {
     let llm = DetachLlm::new();
     let mut gateway = start(&llm, 120, None).await;
     let session = open_session(&gateway).await;
@@ -476,11 +402,11 @@ async fn a_long_sleep_in_a_conversation_is_refused_with_the_monitor_hint() {
     )
     .await;
     assert!(
-        reply.contains("monitor") && reply.contains("sleep 20"),
+        reply.contains("automation") && reply.contains("sleep 20"),
         "{reply}"
     );
     let (reply, _) = timed_say(&gateway, &session, "minute", "跑：sleep 1m").await;
-    assert!(reply.contains("monitor"), "{reply}");
+    assert!(reply.contains("automation"), "{reply}");
     let (reply, _) = timed_say(&gateway, &session, "short", "跑：sleep 2 && echo up").await;
     assert!(reply.contains("up"), "短 sleep 放行：{reply}");
 

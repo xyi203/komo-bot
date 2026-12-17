@@ -93,10 +93,10 @@ enum Command {
         #[command(subcommand)]
         action: orchestrate::SuggestCommand,
     },
-    /// 监听（`monitor` 工具挂的、转后台的 bash，docs/monitor.md）：清单与停下。
-    Monitor {
+    /// 后台作业（转后台的 bash 命令与让出的 codemode 脚本，docs/slim.md §5）：清单、等、停。
+    Bg {
         #[command(subcommand)]
-        action: MonitorCommand,
+        action: BgCommand,
     },
     /// 和别的 bot 来往：send 发 question / handoff / status，reply 答复，inbox 看往来，list 看有哪些 bot（docs/redesign-bots.md §3）。
     Bot {
@@ -221,16 +221,16 @@ enum SessionCommand {
 }
 
 #[derive(Subcommand)]
-enum MonitorCommand {
-    /// 列出还在跑的监听：短号、已跑多久、距截止多久、标题、挂它的会话与脚本。
+enum BgCommand {
+    /// 列出还在跑的后台作业：短号、已跑多久、标题、挂它的会话与命令。
     List {
         /// 带上已结束的（登记里留着的最近几十条）。
         #[arg(long)]
         all: bool,
     },
-    /// 停一个监听；结束消息照常交回挂它的会话。
+    /// 停一个后台作业：先停进程并等进程组退出，再登记；不再交回结束消息。
     Stop {
-        /// 短号（`komo monitor list` 里的 `#xxxxxx`，`#` 可省）。
+        /// 短号（`komo bg list` 里的 `#xxxxxx`，`#` 可省）。
         handle: String,
     },
     /// 等一个转到后台的命令或脚本结束：结束了就当场打出结果（之后不再作为消息交回），到时还在跑就说一声。
@@ -242,10 +242,6 @@ enum MonitorCommand {
         #[arg(long)]
         timeout: Option<u64>,
     },
-    /// 挂一个脚本。普通脚本按 stdout 合批唤醒，直接执行的 Cargo 构建、测试和前端 build 默认只在退出时唤醒。
-    ///
-    /// 脚本写在 `--` 后面。只打印要处理的行，先过滤；管道每段逐行刷新（grep --line-buffered）。
-    Start(orchestrate::MonitorStart),
 }
 
 #[derive(Subcommand)]
@@ -644,14 +640,10 @@ async fn dispatch(cli: Cli, home: &Path) -> Result<Option<String>, String> {
     }
 }
 
-/// 只能在 Run 里跑的命令（`worker start|send`、`monitor start`、`context …`）。
+/// 只能在 Run 里跑的命令（`worker start|send`、`context …`）。
 fn runs_in_a_run(command: &Command) -> bool {
     match command {
         Command::Worker { action } => orchestrate::needs_run(action),
-        Command::Monitor { action } => matches!(action, MonitorCommand::Start(_)),
-        Command::Item {
-            action: items::GoalCommand::Wait { script, .. },
-        } => !script.is_empty(),
         Command::Context { .. } => true,
         Command::Bot { action } => bot_mail::needs_run(action),
         Command::Suggest { action } => matches!(action, orchestrate::SuggestCommand::Add { .. }),
@@ -737,13 +729,12 @@ async fn operator(command: Command, client: &komo_client::KomoClient) -> Result<
             } => commands::memory_list(client, query, limit, offset).await,
             MemoryCommand::Migrate { dry_run } => commands::memory_migrate(client, dry_run).await,
         },
-        Command::Monitor { action } => match action {
-            MonitorCommand::List { all } => commands::monitor_list(client, all).await,
-            MonitorCommand::Stop { handle } => commands::monitor_stop(client, &handle).await,
-            MonitorCommand::Wait { handle, timeout } => {
-                commands::monitor_wait(client, &handle, timeout).await
+        Command::Bg { action } => match action {
+            BgCommand::List { all } => commands::bg_list(client, all).await,
+            BgCommand::Stop { handle } => commands::bg_stop(client, &handle).await,
+            BgCommand::Wait { handle, timeout } => {
+                commands::bg_wait(client, &handle, timeout).await
             }
-            MonitorCommand::Start(args) => orchestrate::monitor_start(client, args).await,
         },
         Command::Worker { action } => orchestrate::worker(client, action).await,
         Command::Bot { action } => bot_mail::bot(client, action).await,
@@ -1258,32 +1249,30 @@ mod tests {
         };
     }
 
-    /// `komo goal link|unlink`（docs/goals.md §8）：只挂 monitor；定时不再是挂上去的引用。
+    /// 独立监听删除后（docs/slim.md §5）：`komo monitor` 整组命令没有了，`item link|unlink --monitor` 也没有了；
+    /// 后台作业用 `komo bg`。
     #[test]
-    fn link_commands_take_a_monitor_and_no_longer_a_cron_job() {
+    fn the_monitor_commands_are_gone_and_bg_replaces_them() {
         for args in [
-            &[
-                "goal",
-                "link",
-                "g-1",
-                "--monitor",
-                "sess-1:#3f2a",
-                "--revision",
-                "2",
-            ][..],
+            &["monitor", "list"][..],
+            &["monitor", "start", "--title", "CI", "--", "true"],
+            &["goal", "link", "g-1", "--monitor", "sess-1:#3f2a"],
             &["goal", "unlink", "g-1", "--monitor", "sess-1:#3f2a"],
+            &["bg"],
+            &["bg", "stop"],
+        ] {
+            let argv = std::iter::once("komo").chain(args.iter().copied());
+            assert!(Cli::try_parse_from(argv).is_err(), "{args:?} 不该能解析");
+        }
+        for args in [
+            &["bg", "list"][..],
+            &["bg", "list", "--all"],
+            &["bg", "stop", "#k3x9qa"],
+            &["bg", "wait", "k3x9qa", "--timeout", "5"],
         ] {
             let argv = std::iter::once("komo").chain(args.iter().copied());
             assert!(Cli::try_parse_from(argv).is_ok(), "{args:?}");
         }
-        assert!(
-            Cli::try_parse_from(["komo", "goal", "link", "g-1", "--cron", "job-1"]).is_err(),
-            "定时不再挂在目标上"
-        );
-        assert!(
-            Cli::try_parse_from(["komo", "goal", "link", "g-1"]).is_err(),
-            "没给 monitor"
-        );
         assert!(
             Cli::try_parse_from(["komo", "cron", "list"]).is_err(),
             "独立的 komo cron 已经没有了"
@@ -1408,7 +1397,7 @@ mod tests {
             &["area", "add", "值班轮换", "--schedule", "0 9 * * *"],
             &["area", "show", "a-1"],
             &["area", "retire", "a-1"],
-            &["area", "link", "a-1", "--monitor", "sess-1:3f2a"],
+            &["area", "link", "a-1", "--worker", "3f2a"],
         ] {
             let argv = std::iter::once("komo").chain(args.iter().copied());
             assert!(Cli::try_parse_from(argv).is_err(), "{args:?} 不该能解析");
@@ -1475,9 +1464,9 @@ mod tests {
     }
 
     /// `komo automation`（docs/lean.md §2.2）：创建恰好给一个时间；一次性与重复的写法都能解析；
-    /// `worker` / `monitor start` 的参数也在这里过一遍。
+    /// `worker` 的参数也在这里过一遍。
     #[test]
-    fn automation_worker_and_monitor_start_parse_as_documented() {
+    fn automation_and_worker_parse_as_documented() {
         for args in [
             &["automation", "create", "--after", "20m", "--note", "看 CI"][..],
             &["automation", "create", "--at", "2026-12-06T09:00:00+08:00"],
@@ -1522,9 +1511,6 @@ mod tests {
             &["worker", "unarchive", "k3x9qa"],
             &["worker", "delete", "k3x9qa"],
             &["task", "stop", "k3x9qa"],
-            &[
-                "monitor", "start", "--title", "CI", "--stream", "--", "cargo", "test",
-            ],
             &["context", "working"],
             &["context", "working", "--write"],
             &["context", "working", "--clear"],
@@ -1533,29 +1519,15 @@ mod tests {
             &["context", "drop", "12-30"],
             &["context", "replace", "12"],
             &[
-                "monitor",
-                "start",
-                "--title",
-                "CI",
-                "--timeout",
-                "30m",
-                "--on-exit",
-                "--",
-                "gh",
-                "pr",
-                "checks",
-            ],
-            &[
-                "monitor",
-                "start",
-                "--title",
-                "CI",
-                "--resume-after-restart",
-                "--",
-                "poll.sh",
-            ],
-            &[
-                "monitor", "start", "--title", "CI", "--item", "i-3", "--", "poll.sh",
+                "automation",
+                "create",
+                "--every",
+                "1m",
+                "--precheck",
+                "gh run view 1 --exit-status",
+                "--once",
+                "--until",
+                "2h",
             ],
         ] {
             let argv = std::iter::once("komo").chain(args.iter().copied());
@@ -1563,20 +1535,10 @@ mod tests {
         }
         for args in [
             &["automation", "create"][..],
-            &[
-                "monitor",
-                "start",
-                "--title",
-                "CI",
-                "--on-exit",
-                "--stream",
-                "--",
-                "cargo",
-                "test",
-            ],
             &["automation", "create", "--after", "20m", "--every", "1h"],
             &["automation", "create", "--at", "x", "--cron", "* * * * *"],
-            &["monitor", "start", "--title", "CI"],
+            &["automation", "create", "--every", "1h", "--once"],
+            &["automation", "create", "--after", "20m", "--until", "1h"],
             &["context", "working", "--write", "--clear"],
             &["context", "drop"],
             &["context", "replace"],
@@ -1602,25 +1564,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn monitor_delivery_flags_are_exclusive() {
-        for mode in ["--silent", "--on-failure"] {
-            let base = ["komo", "monitor", "start", "--title", "CI", mode];
-            assert!(Cli::try_parse_from(base.into_iter().chain(["--", "true"])).is_ok());
-            for other in [
-                "--stream",
-                "--on-exit",
-                "--silent",
-                "--on-failure",
-                "--item=i-3",
-            ] {
-                assert!(
-                    Cli::try_parse_from(base.into_iter().chain([other, "--", "true"])).is_err()
-                );
-            }
-        }
-    }
-
     /// `komo item` 的工作模型命令（docs/lean.md §2.2、§7）：add 带完成标准，wait 带 `--for` 与 `--wake`，
     /// ask 带选项与推荐项，answer 是位置参数；note 的正文从 stdin 读，不是参数。
     #[test]
@@ -1642,24 +1585,6 @@ mod tests {
                 "CI 跑完",
                 "--wake",
                 "k3x9qa",
-            ],
-            &[
-                "item",
-                "wait",
-                "i-3",
-                "--for",
-                "CI 跑完",
-                "--wake",
-                "monitor:#3f2a",
-            ],
-            &[
-                "item",
-                "wait",
-                "i-3",
-                "--for",
-                "CI 结束",
-                "--",
-                "./check-ci.sh",
             ],
             &["item", "done", "i-3", "--force"],
             &["item", "edit", "i-3", "--done-means", "新的标准"],

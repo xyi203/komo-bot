@@ -454,7 +454,7 @@ fn script_round_with(world: &World, code: &str, timeout_s: u64) {
 }
 
 /// `docs/lean.md` §2.1：到点杀脚本，在跑的子调用被收掉；结果是失败而不是结果不明，带被杀之前
-/// `text()` 出来的、`[killed after Ns]` 与"用 monitor --on-exit 重跑或交给 worker"的提示；不转后台。
+/// `text()` 出来的、`[killed after Ns]` 与"交给 worker"的提示；不转后台。
 #[tokio::test]
 async fn a_script_timeout_kills_the_in_flight_call_and_hands_back_the_output_so_far() {
     let world = World::new();
@@ -477,7 +477,7 @@ async fn a_script_timeout_kills_the_in_flight_call_and_hands_back_the_output_so_
     assert!(view.contains("到了时限 timeout_s=1"), "{view}");
     // 文案写明这个会话没写 timeout_s 时的默认值（home 会话 45 秒）。
     assert!(view.contains("没写 timeout_s 时默认 45 秒"), "{view}");
-    assert!(view.contains("komo monitor start --on-exit"), "{view}");
+    assert!(view.contains("komo worker start"), "{view}");
     let tasks = world.tasks("komo.tool").await;
     let children = nested(&tasks);
     assert_eq!(children.len(), 1);
@@ -570,7 +570,7 @@ async fn the_cap_a_script_hits_names_the_session_type_and_the_next_step() {
     let (_, view) = only_result(&world).await;
     assert!(view.contains("[killed after 1s]"), "{view}");
     assert!(view.contains("超过 home 会话的上限（1 秒）"), "{view}");
-    assert!(view.contains("komo monitor start --on-exit"), "{view}");
+    assert!(view.contains("komo worker start"), "{view}");
     assert!(view.contains("komo worker start"), "{view}");
 
     world.hooks.set_script_limits(limits(true));
@@ -628,11 +628,7 @@ async fn a_timeout_beyond_the_session_cap_description_and_zero_are_refused_befor
         "{}",
         views[0]
     );
-    assert!(
-        views[0].contains("komo monitor start --on-exit"),
-        "{}",
-        views[0]
-    );
+    assert!(views[0].contains("komo worker start"), "{}", views[0]);
     assert!(views[1].contains("description"), "{}", views[1]);
     assert!(views[2].contains("timeout_s 至少是 1 秒"), "{}", views[2]);
     assert_eq!(read.runs(), 0, "被拒的脚本一个子调用都没有");

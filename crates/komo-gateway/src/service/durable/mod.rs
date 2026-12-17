@@ -10,7 +10,7 @@
 //! | `core` | [`DurableCore`]：`Engine` + `Harness` + `Storage` | W0b |
 //! | `assemble` | 钩子与编排的装配、与 `GatewayState` 的断环 | W0b（W1b 填） |
 //! | `hooks` | `AgentHooks`：setup / 工具表 / 系统段 / 压缩（按当前配置现解析） | W1b |
-//! | `orchestration` | `OrchestrationHooks`：`check_effort`、契约段、监听委托 `MonitorRunner` | W1b |
+//! | `orchestration` | `OrchestrationHooks`：`check_effort`、契约段、后台作业委托 `JobRunner` | W1b |
 //! | **`sessions`** | 会话与树：建会话、列表、`SessionSummary` 映射、主会话与按来源找会话、`SessionError` | W1c |
 //! | `sessions::agent_doc` | `komo.agent` document 的读写与 fork 复制 | W0b |
 //! | `sessions::tree` | 读树（`read_tree`）、导航、label / name、context-edit、分支摘要、compact、忙时守卫 | W1c |
@@ -27,7 +27,7 @@
 //! | **`feed`** | 提交订阅 → SSE 帧（投影、`AssistantDelta`）与事件补读 | W2b |
 //! | `feed::nested_view` | codemode 子调用给界面的视图 | — |
 //! | **`background`** | Durable 模式的后台循环 | W0b（W2b/W3 往里加） |
-//! | `background::monitor_runner` | `MonitorRunner`：监听与转后台命令的进程、泵、合批、时限、遗留进程核对 | W2c |
+//! | `background::jobs` | `JobRunner`：转后台命令与让出脚本的进程、泵、停、遗留进程核对 | W2c |
 //! | `background::watch` | 看客：run 正常完成后起会话标题、重启补挂 | W3a |
 //! | `background::cron` | cron 的 `CronTarget`（一次提交建会话 + 受理）、重启补做、tick 的 spawn | W3b |
 //! | `background::cron_watch` | 按 run 终态帧（`komo.settled`）回写触发状态 | W3b |

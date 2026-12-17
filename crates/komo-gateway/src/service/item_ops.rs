@@ -12,7 +12,7 @@ use komo_kernel::protocol::http::{
 };
 use komo_kernel::types::agent::MemoryMode;
 use komo_kernel::types::ids::{CronJobId, ItemId, SessionId};
-use komo_kernel::types::item::{Item, ItemError, ItemTrigger, ItemVerb};
+use komo_kernel::types::item::{Item, ItemError, ItemVerb};
 
 use super::durable::hooks;
 use super::error::{OperationError, OperationResult};
@@ -129,9 +129,6 @@ pub(crate) async fn act(
         return Ok(detail);
     }
     let core = state.core()?;
-    if let (ItemVerb::Link, Some(ItemTrigger::Monitor { monitor, .. })) = (verb, &request.trigger) {
-        items::check_monitor_link(core, monitor).await?;
-    }
     // 还有 worker 在为它跑：完成要确认（`item done --force`）。
     if verb == ItemVerb::Done && !request.force {
         let running = items::running_workers(core, &id).await?;

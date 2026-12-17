@@ -18,4 +18,4 @@ id: number, } & ({ "kind": "run", session: SessionId, run: RunId, state: RunStat
 /**
  * 事件的 `type`。
  */
-type: string, } | { "kind": "workers", changed: Array<string>, } | { "kind": "monitors", changed: Array<string>, } | { "kind": "automations", changed: Array<string>, } | { "kind": "items", changed: Array<string>, } | { "kind": "resync" });
+type: string, } | { "kind": "workers", changed: Array<string>, } | { "kind": "jobs", changed: Array<string>, } | { "kind": "automations", changed: Array<string>, } | { "kind": "items", changed: Array<string>, } | { "kind": "resync" });

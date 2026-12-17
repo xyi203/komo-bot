@@ -73,7 +73,7 @@ pub struct InputRequest {
     pub when_busy: WhenBusy,
     pub model: Option<ModelOverride>,
     /// 用户在 TUI 里插话（`interject: true`）：输入排在忙着的会话后面时，前台正跑着的长 `bash`
-    /// 提前转后台，别让这句话等它跑完（`docs/monitor.md` §8）。只有 HTTP 的插话带它——监听事件与
+    /// 提前转后台，别让这句话等它跑完（`docs/slim.md` §5）。只有 HTTP 的插话带它——监听事件与
     /// 任务交回不带。
     pub interject: bool,
 }

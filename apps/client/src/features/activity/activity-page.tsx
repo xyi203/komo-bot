@@ -1,5 +1,5 @@
 import { useActivity } from "@komo/api";
-import type { ActivityAttention, ActivityCronRun, ActivityItemRow, ActivityMonitor, ActivityWorker, AutomationSummary } from "@komo/protocol";
+import type { ActivityAttention, ActivityCronRun, ActivityItemRow, ActivityWorker, AutomationSummary } from "@komo/protocol";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { Fragment, useState, type ReactNode } from "react";
 import { Icon, type IconName } from "@/components/icon";
@@ -18,8 +18,6 @@ import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { byTimeDesc, checkNote, workerTime } from "./board";
 import { IssueCard } from "./issue-actions";
-import { extraDetail } from "./monitor";
-import { monitorStatusText } from "./monitor-detail";
 import { shortAgo } from "./time";
 
 type Tab = "tracked" | "done";
@@ -40,7 +38,7 @@ function When({ iso, className }: { iso?: string; className?: string }) {
 /** 一行：状态图标、#编号、标题（单行截断）、行尾小计数 / 状态、相对时间。 */
 const childRow = "-mx-2 flex min-h-10 min-w-0 items-center gap-x-2.5 rounded-inner px-2 py-1.5 text-body leading-5 text-text no-underline transition-colors hover:bg-hover-on-white";
 const Num = ({ n }: { n?: string | number }) => (n ? <span className="shrink-0 text-label text-faint tabular-nums">#{n}</span> : null);
-type RowLink = { worker: string } | { monitor: string } | { automations: true };
+type RowLink = { worker: string } | { automations: true };
 
 /** 子行（单列）：图标、标题（截断，悬停看全）、状态、时间。 */
 function Child({ icon, num, title, place, status, statusTitle, time, to }: { icon: ReactNode; num?: string; title: string; place?: string; status?: string; statusTitle?: string; time?: string; to?: RowLink }) {
@@ -57,7 +55,6 @@ function Child({ icon, num, title, place, status, statusTitle, time, to }: { ico
     </>
   );
   if (to && "worker" in to) return <Link to="/activity/worker/$session" params={{ session: to.worker }} className={childRow}>{body}</Link>;
-  if (to && "monitor" in to) return <Link to="/activity/monitor/$handle" params={{ handle: to.monitor }} className={childRow}>{body}</Link>;
   if (to) return <Link to="/automations" className={childRow}>{body}</Link>;
   return <div className={childRow}>{body}</div>;
 }
@@ -69,16 +66,6 @@ function WorkerChild({ worker: { task, bot_name }, now }: { worker: ActivityWork
   const running = tone === "running";
   const status = [taskLabel(task, tone === "waiting"), (task.ended_at || running) && formatElapsed(task.started_at, task.ended_at ? Date.parse(task.ended_at) : now), bot_name].filter(Boolean).join(" · ");
   return <Child icon={<WorkerMark tone={tone} ring="shadow-[0_0_0_1.5px_var(--color-surface)]" />} num={task.handle} title={task.title || workerTitle(task.title, task.handle)} status={status} time={workerTime({ task })} to={{ worker: task.session }} />;
-}
-
-/** 监听一行：标题、所在会话（淡色，单独一段，不和标题拼成一句）、按界面语言的状态；点进去是监听详情。 */
-function MonitorChild({ item: { monitor, place }, now }: { item: ActivityMonitor; now: number }) {
-  const ended = monitor.state === "ended";
-  const status = monitorStatusText(monitor, now);
-  return (
-    <Child icon={<Glyph name="loop" />} title={monitor.title || monitor.command} place={place ? m.activity_in_chat({ title: place }) : undefined} status={status}
-      statusTitle={[status, extraDetail(status, monitor.detail)].filter(Boolean).join("\n")} time={ended ? (monitor.ended_at ?? monitor.started_at) : monitor.started_at} num={monitor.handle} to={{ monitor: monitor.handle.replace(/^#/, "") }} />
-  );
 }
 
 function WakeChild({ wake }: { wake: AutomationSummary }) {
@@ -192,23 +179,21 @@ export function ActivityPage() {
   const tracked = data?.tracked;
   const trackedItems = tracked?.items ?? [];
   const trackedWorkers = tracked?.workers ?? [];
-  const trackedMonitors = tracked?.monitors ?? [];
   const trackedWakes = tracked?.wakes ?? [];
-  const loose = trackedWorkers.length + trackedMonitors.length + trackedWakes.length;
+  const loose = trackedWorkers.length + trackedWakes.length;
   const trackedCount = attention.length + trackedItems.length + loose;
 
   const done: Entry[] = data && tab === "done"
     ? [
         ...data.done.items.map((row) => ({ id: "item-" + row.matter.id, time: row.time, node: <MatterRow row={row} /> })),
         ...data.done.workers.map((w) => ({ id: w.task.session, time: workerTime(w), node: <WorkerChild worker={w} now={now} /> })),
-        ...data.done.monitors.map((x) => ({ id: "mon-" + x.monitor.handle, time: x.monitor.ended_at ?? x.monitor.started_at, node: <MonitorChild item={x} now={now} /> })),
         ...data.done.cron_runs.map((r) => ({ id: "job-" + r.id, time: r.at, node: <CronRunChild run={r} /> })),
       ].sort(byTimeDesc((e) => e.time))
     : [];
 
   const labels: Record<Tab, string> = { tracked: m.activity_tab_tracked(), done: m.activity_tab_done() };
   const history = data?.done;
-  const total = history ? history.total ?? (history.items.length + history.workers.length + history.monitors.length + history.cron_runs.length) : 0;
+  const total = history ? history.total ?? (history.items.length + history.workers.length + history.cron_runs.length) : 0;
   const counts: Record<Tab, number> = { tracked: trackedCount, done: total };
   const empty = tab === "tracked" ? !trackedCount : !done.length;
 
@@ -260,7 +245,6 @@ export function ActivityPage() {
               <Section title={m.activity_section_loose()} count={loose}>
                 <div className="mt-1 flex flex-col">
                   {trackedWorkers.map((w) => <WorkerChild key={w.task.session} worker={w} now={now} />)}
-                  {trackedMonitors.map((x) => <MonitorChild key={x.monitor.handle} item={x} now={now} />)}
                   {trackedWakes.map((x) => <WakeChild key={x.id} wake={x} />)}
                 </div>
               </Section>

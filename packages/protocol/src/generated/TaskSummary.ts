@@ -31,9 +31,9 @@ ended_at?: string,
  */
 rounds?: number, 
 /**
- * 还活着的监听数。
+ * 还在跑的后台作业数。
  */
-monitors: number, 
+jobs: number, 
 /**
  * 带着的目标（"这件事是为这个目标做的"）；只用于找回与显示。目标已结案仍在列。
  */

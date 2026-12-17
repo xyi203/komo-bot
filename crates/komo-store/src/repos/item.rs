@@ -394,6 +394,15 @@ pub async fn backfill_numbers(db: &Db) -> Result<usize, StoreError> {
     .await
 }
 
+/// 触发器列：逐个读，认不出的（旧的 monitor 触发器，独立监听已删）丢掉，不让一行旧数据读不出来。
+fn decode_triggers(raw: &str) -> Result<Vec<ItemTrigger>, StoreError> {
+    let values: Vec<serde_json::Value> = decode(raw, "事项触发器")?;
+    Ok(values
+        .into_iter()
+        .filter_map(|value| serde_json::from_value::<ItemTrigger>(value).ok())
+        .collect())
+}
+
 fn item_from_row(row: &ItemRow) -> Result<Item, StoreError> {
     let corrupt = |what: String| StoreError::Corrupt(format!("事项 {}：{what}", row.id));
     Ok(Item {
@@ -415,13 +424,13 @@ fn item_from_row(row: &ItemRow) -> Result<Item, StoreError> {
         done_means: row.done_means.clone().filter(|text| !text.is_empty()),
         description: row.description.clone(),
         evidence: decode::<Vec<Evidence>>(&row.evidence, "事项证据")?,
-        triggers: decode::<Vec<ItemTrigger>>(&row.triggers, "事项触发器")?,
+        triggers: decode_triggers(&row.triggers)?,
         waiting_wake: row
             .waiting_wake
             .as_deref()
             .filter(|s| !s.is_empty())
-            .map(|s| decode::<ItemTrigger>(s, "事项等待唤醒"))
-            .transpose()?,
+            // 旧的 monitor 触发器（独立监听已删，`docs/slim.md` §5）读不出来就当没有。
+            .and_then(|s| serde_json::from_str::<ItemTrigger>(s).ok()),
         created_at: from_ts(row.created_at),
         updated_at: from_ts(row.updated_at),
         closed_at: from_ts_opt(row.closed_at),
@@ -514,7 +523,9 @@ mod tests {
         .unwrap();
         let linked = transition(
             &linked,
-            &ItemChange::Link(ItemTrigger::parse_monitor("sess-1:#3f2a").unwrap()),
+            &ItemChange::Link(ItemTrigger::Task {
+                handle: "3f2a".into(),
+            }),
             T0,
         )
         .unwrap()

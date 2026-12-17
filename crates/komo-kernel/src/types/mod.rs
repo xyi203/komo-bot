@@ -14,7 +14,6 @@ pub mod ids;
 pub mod item;
 pub mod memory;
 pub mod model;
-pub mod monitor;
 pub mod plan;
 pub mod refs;
 pub mod reply;

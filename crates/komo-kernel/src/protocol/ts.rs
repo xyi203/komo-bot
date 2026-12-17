@@ -34,11 +34,11 @@ use super::{
     ForkSessionResponse, GlobalFrame, HealthResponse, InterventionAnswerRequest,
     InterventionAnswerResponse, InterventionListResponse, ItemActionRequest, ItemAddRequest,
     ItemAnswerRequest, ItemAskRequest, ItemChatResponse, ItemDetail, ItemListResponse,
-    ItemNoteReply, ItemNoteRequest, ItemRunsResponse, LocalLinkResponse, ManualCronRunResponse,
-    McpReconnectRequest, McpReconnectResponse, McpServersResponse, MemoryMigrateRequest,
-    MemoryMigrateResponse, MemoryRecallHit, MemoryRecallRequest, MemoryRecallResponse,
-    MemoryRetainRequest, MemoryRetainResponse, ModelUpsertRequest, ModelsResponse,
-    MonitorListResponse, NameSessionRequest, ProviderMemoryList, ProviderMemoryQuery,
+    ItemNoteReply, ItemNoteRequest, ItemRunsResponse, JobListResponse, LocalLinkResponse,
+    ManualCronRunResponse, McpReconnectRequest, McpReconnectResponse, McpServersResponse,
+    MemoryMigrateRequest, MemoryMigrateResponse, MemoryRecallHit, MemoryRecallRequest,
+    MemoryRecallResponse, MemoryRetainRequest, MemoryRetainResponse, ModelUpsertRequest,
+    ModelsResponse, NameSessionRequest, ProviderMemoryList, ProviderMemoryQuery,
     ProviderModelsRequest, ProviderModelsResponse, ProviderUpsertRequest, PurgeBlocked,
     PurgeSessionResponse, QueuedInputs, SessionChanges, SessionLifecycleResponse,
     SessionListResponse, SessionModel, SetSessionModelRequest, SettingRequest, SkillsResponse,
@@ -146,7 +146,7 @@ pub fn export_all(dir: &Path) -> Result<(), String> {
     each(MemoryMigrateResponse::export_all(&cfg))?;
     each(ProviderMemoryQuery::export_all(&cfg))?;
     each(ItemListResponse::export_all(&cfg))?;
-    each(MonitorListResponse::export_all(&cfg))?;
+    each(JobListResponse::export_all(&cfg))?;
     each(ItemDetail::export_all(&cfg))?;
     each(ItemAddRequest::export_all(&cfg))?;
     each(ItemActionRequest::export_all(&cfg))?;

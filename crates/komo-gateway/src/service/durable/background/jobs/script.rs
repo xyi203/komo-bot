@@ -1,10 +1,10 @@
 //! 到点让出、转到后台的 codemode 脚本（`docs/codemode.md` §5）在 Gateway 这边：和转后台的 `bash`
-//! 命令同一套登记（`komo.monitors`，`detached` 与 `script` 都为真，`id` 取那次 codemode 调用的
-//! 工具任务 ID），所以 `komo monitor stop`、停机、重启对账、`komo monitor wait` 都认它。
+//! 命令同一套登记（`komo.monitors`，`script` 为真，`id` 取那次 codemode 调用的
+//! 工具任务 ID），所以 `komo bg stop`、停机、重启对账、`komo bg wait` 都认它。
 //!
 //! - 脚本的 JS 与在跑的子调用由 runtime 那边的 future（[`DetachedScript::run`]）接着跑，这里只等它
 //!   交回正文；
-//! - 停（`monitor stop`）：登记已经写成 `ended{stopped}`，这里调 `stop` 让脚本收场，不再交回；
+//! - 停（`komo bg stop`）：登记已经写成 `ended{stopped}`，这里调 `stop` 让脚本收场，不再交回；
 //! - 停机：同样 `stop`，登记留着 `running` 给下一代；
 //! - 重启对账：JS 没法续跑，交回已执行的子调用清单（[`codemode::interrupted_after_yield`]）。
 
@@ -17,17 +17,17 @@ use komo_kernel::types::handle::short_handle;
 use komo_kernel::types::refs::AttemptRef;
 use komo_kernel::types::tool::CancelToken;
 use komo_runtime::durable::harness::codemode;
-use komo_runtime::durable::harness::orchestration::monitor;
-use komo_runtime::durable::harness::{MonitorRecord, MonitorState};
+use komo_runtime::durable::harness::orchestration::jobs;
+use komo_runtime::durable::harness::{BackgroundJob, JobState};
 use komo_tools::tools::detach::{Detached, DetachedScript};
 
 use super::detached::{SYSTEM_NOTE, duration};
-use super::{Ctx, DurableCore, Ending, GatewayMonitorRunner, Live, end_with};
+use super::{Ctx, DurableCore, Ending, GatewayJobRunner, Live, end_with};
 
 /// `CancelToken` 只是个旗子：每隔这么久看一眼有没有被停。
 const TICK: Duration = Duration::from_millis(200);
 
-impl GatewayMonitorRunner {
+impl GatewayJobRunner {
     pub(super) async fn adopt_script_inner(
         &self,
         script: DetachedScript,
@@ -71,7 +71,7 @@ impl GatewayMonitorRunner {
         attempt: &AttemptRef,
         title: &str,
         cwd: std::path::PathBuf,
-    ) -> Result<(Ctx, MonitorRecord), String> {
+    ) -> Result<(Ctx, BackgroundJob), String> {
         if self.is_closing() {
             return Err("Gateway 正在停机".into());
         }
@@ -83,24 +83,20 @@ impl GatewayMonitorRunner {
         let conversation = ConversationId::new(parse(attempt.run.as_str(), "conversation")?);
         let id = parse(attempt.call.as_str(), "工具任务")?;
         let now = ctx.core.engine.line().now_ms();
-        let record = MonitorRecord {
+        let record = BackgroundJob {
             id,
             conversation,
             title: title.to_owned(),
             command: "codemode".into(),
             cwd,
-            timeout_minutes: 0,
-            resume_after_restart: false,
-            detached: true,
             script: true,
-            delivery: monitor::MonitorDelivery::Exit,
+            detached: true,
             started_at: now,
-            deadline: now,
-            state: MonitorState::Running,
+            state: JobState::Running,
         };
         ctx.core
             .harness
-            .register_monitor(&ctx.core.engine, record.clone())
+            .register_job(&ctx.core.engine, record.clone())
             .await
             .map_err(|error| format!("登记写不进去：{error}"))?;
         Ok((ctx, record))
@@ -109,7 +105,7 @@ impl GatewayMonitorRunner {
     async fn drive_script(
         self: Arc<Self>,
         ctx: Ctx,
-        record: MonitorRecord,
+        record: BackgroundJob,
         mut run: BoxFuture<'static, String>,
         stop: Arc<dyn Fn() + Send + Sync>,
         live: Live,
@@ -148,14 +144,14 @@ impl GatewayMonitorRunner {
             _ => {
                 let text = script_text(record.id, &record.title, "结束", elapsed, &body);
                 let reason = if self.hand_over(record.id, &text) {
-                    monitor::MonitorEnd::from(monitor::WAITED)
+                    jobs::JobEnd::from(jobs::WAITED)
                 } else {
-                    monitor::MonitorEnd::Exit(Some(0))
+                    jobs::JobEnd::Exit(Some(0))
                 };
                 let core = &ctx.core;
                 if let Err(error) = core
                     .harness
-                    .finish_monitor(&core.engine, record.id, reason, Some("脚本结束"), text)
+                    .finish_job(&core.engine, record.id, reason, Some("脚本结束"), text)
                     .await
                 {
                     tracing::warn!(%error, script = record.id, "后台脚本结束状态提交失败");
@@ -167,7 +163,7 @@ impl GatewayMonitorRunner {
 }
 
 /// 重启对账：JS 没法续跑，交回已执行的子调用清单。
-pub(super) async fn interrupted(core: &DurableCore, record: MonitorRecord) -> String {
+pub(super) async fn interrupted(core: &DurableCore, record: BackgroundJob) -> String {
     let host = core.engine.detached(record.conversation);
     let body = codemode::interrupted_after_yield(&host, TaskId::new(record.id))
         .await

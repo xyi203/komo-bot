@@ -29,7 +29,7 @@ use komo_runtime::durable::{ConversationOwnership, EntryDraft};
 
 use super::GatewayHooks;
 use crate::service::durable::assemble::{self as assemble_slot, StateSlot};
-use crate::service::durable::orchestration::{GatewayOrchestration, MonitorRunner};
+use crate::service::durable::orchestration::{GatewayOrchestration, JobRunner};
 use crate::service::durable::sessions::agent_doc::{self, AgentDoc};
 use crate::service::test_support::TestGateway;
 use crate::service::test_support::harness::{FakeLlm, call_round, text_round};
@@ -1453,7 +1453,7 @@ async fn check_effort_uses_agent_default_model() {
 }
 
 #[tokio::test]
-async fn the_contract_block_is_komo_agents_and_monitor_fails_cleanly_when_unassembled() {
+async fn the_contract_block_is_komo_agents_and_job_stop_fails_cleanly_when_unassembled() {
     let world = World::new(&config_with("", NO_MEMORY), finisher()).await;
     let orchestration = GatewayOrchestration::new(Arc::clone(&world.slot), None);
     let contract = DelegateContract {
@@ -1465,44 +1465,14 @@ async fn the_contract_block_is_komo_agents_and_monitor_fails_cleanly_when_unasse
         komo_agent::context::task_contract_block(&contract)
     );
 
-    let launch = komo_runtime::durable::harness::MonitorLaunch {
-        record: komo_runtime::durable::harness::MonitorRecord {
-            id: 1,
-            conversation: ConversationId::new(1),
-            title: "t".into(),
-            command: "true".into(),
-            cwd: "/".into(),
-            timeout_minutes: 1,
-            resume_after_restart: false,
-            detached: false,
-            script: false,
-            delivery: Default::default(),
-            started_at: 0,
-            deadline: 60_000,
-            state: komo_runtime::durable::harness::MonitorState::Starting,
-        },
-        mode: komo_runtime::durable::harness::LaunchMode::Fresh,
-        remaining_ms: 60_000,
-    };
-    let error = orchestration.start_monitor(&launch).await.unwrap_err();
-    assert!(error.to_string().contains("没有装配监听"), "{error}");
-    assert!(orchestration.stop_monitor(1).await.is_err());
+    let error = orchestration.stop_job(1).await.unwrap_err();
+    assert!(error.to_string().contains("没有装配后台作业"), "{error}");
 
     // 装配了就委托。
     struct Recorder(std::sync::Mutex<Vec<String>>);
     #[async_trait]
-    impl MonitorRunner for Recorder {
-        async fn start(
-            &self,
-            launch: &komo_runtime::durable::harness::MonitorLaunch,
-        ) -> Result<(), komo_runtime::durable::harness::MonitorError> {
-            self.0
-                .lock()
-                .unwrap()
-                .push(format!("start {}", launch.record.id));
-            Ok(())
-        }
-        async fn stop(&self, id: u64) -> Result<(), komo_runtime::durable::harness::MonitorError> {
+    impl JobRunner for Recorder {
+        async fn stop(&self, id: u64) -> Result<(), komo_runtime::durable::harness::JobError> {
             self.0.lock().unwrap().push(format!("stop {id}"));
             Ok(())
         }
@@ -1510,11 +1480,10 @@ async fn the_contract_block_is_komo_agents_and_monitor_fails_cleanly_when_unasse
     let recorder = Arc::new(Recorder(Default::default()));
     let wired = GatewayOrchestration::new(
         Arc::clone(&world.slot),
-        Some(Arc::clone(&recorder) as Arc<dyn MonitorRunner>),
+        Some(Arc::clone(&recorder) as Arc<dyn JobRunner>),
     );
-    wired.start_monitor(&launch).await.unwrap();
-    wired.stop_monitor(1).await.unwrap();
-    assert_eq!(*recorder.0.lock().unwrap(), ["start 1", "stop 1"]);
+    wired.stop_job(1).await.unwrap();
+    assert_eq!(*recorder.0.lock().unwrap(), ["stop 1"]);
 }
 
 // ---------------------------------------------------------------- 端到端

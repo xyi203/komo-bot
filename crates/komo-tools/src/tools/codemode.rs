@@ -17,7 +17,7 @@ use super::{normalized, parse_args, plan_time};
 
 pub const CODEMODE_TOOL: &str = "codemode";
 
-/// 脚本里调不了的：脚本自己。派 worker、挂监听只走 shell 里的 `komo worker` / `komo monitor`。
+/// 脚本里调不了的：脚本自己。派 worker、登记定时只走 shell 里的 `komo worker` / `komo automation`。
 ///
 /// 执行器用它把这些名字挡在 `TOOLS` 与子调用之外；`prepare` 在脚本跑起来之前拒绝
 /// 字面调用，避免执行到一半才发现不支持、前面的副作用却已经发生。
@@ -72,7 +72,7 @@ impl Tool for CodemodeTool {
                           console.log 附在末尾。ToolError 是工具调用失败或被拒时抛的 Error 子类。\n\
                           - timeout_s 是让出时间：省略时 home 会话 45 秒、worker 会话 600 秒，上限 home 600、worker 7200（以系统提示里的数为准）。\
                           到点脚本不被杀，整段转后台接着跑：这次带着已有输出返回「已转后台 #短号」，跑完唤醒你交回最终输出；\
-                          同一轮要结果用 komo monitor wait 短号（对话会话最多等 9 秒）。慢的就让它转后台，别 sleep 轮询；结果回来之前别改它正在写的文件。\n\
+                          同一轮要结果用 komo bg wait 短号（对话会话最多等 9 秒）。慢的就让它转后台，别 sleep 轮询；结果回来之前别改它正在写的文件。\n\
                           脚本不会在 Gateway 重启后重放：被打断时只告诉你已执行了哪些子调用。\n\
                           完整参考：read(\"tool://codemode/doc\")。"
                 .into(),

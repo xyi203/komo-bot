@@ -7,8 +7,7 @@
 //! - **MCP 有超时地等连上**：能力面里有、目录里还没有的 MCP 工具，先等那几台服务器第一次连上
 //!   （`ToolExecutor::await_mcp`，至多 `STARTUP_WAIT`）；连上的挂进目录，没着落的放桩，桩的
 //!   `prepare` 报原因（"还没连上" / "连接失败" / "要登录"）。
-//! - **fresh 任务会话**去掉 `task`（深度只有一层，runtime 的编排里还有第二道）与 `monitor` /
-//!   `monitor_stop`。**fork 任务保留父的能力面**：工具声明在提示缓存的最前面，去掉一个就整段
+//! - **fresh 任务会话**去掉 `task`（深度只有一层，runtime 的编排里还有第二道）。**fork 任务保留父的能力面**：工具声明在提示缓存的最前面，去掉一个就整段
 //!   缓存作废，而 fork 存在的理由就是共用父的前缀；runtime 照样拒绝任务里再派任务。
 
 use std::collections::BTreeMap;

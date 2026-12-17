@@ -11,7 +11,7 @@ use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
 use crate::cron::{CronFiring, CronJob, FiringStatus, NotifyPolicy, OverlapPolicy};
-use crate::protocol::http::{ManualCronRunResponse, MonitorSummary, TaskSummary};
+use crate::protocol::http::{ManualCronRunResponse, TaskSummary};
 use crate::types::ids::{ItemId, RequestKey, RunId, SessionId};
 use crate::types::item::{Item, ItemKind, ItemTrigger, iso_date};
 use crate::types::model::{Effort, ModelConfig};
@@ -101,7 +101,7 @@ pub enum ItemDisplay {
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct ItemStatus {
     pub display: ItemDisplay,
-    /// waiting，但挂着的唤醒一个都没有效了（automation 触发或取消了、monitor 结束了、worker 交回了）：
+    /// waiting，但挂着的唤醒一个都没有效了（automation 触发或取消了、worker 交回了）：
     /// 没有东西会叫醒它（`⚠ 无唤醒`）。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(feature = "ts", ts(as = "Option<bool>"))]
@@ -382,11 +382,6 @@ pub struct ItemOverview {
     /// 绑定的支线对话；没绑定、或那段支线已归档 / 删除时没有（读取时视为未绑定）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat: Option<ItemChat>,
-    /// 挂着的监听（`matter.triggers` 里的 monitor 对上登记的那些；登记里已经找不到的不在这里，
-    /// 触发器引用仍在 `matter.triggers`）。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<MonitorSummary>>"))]
-    pub monitors: Vec<MonitorSummary>,
     /// 活动时间线，最新的在前，最多 [`MATTER_ACTIVITY_LIMIT`] 条；更早的定时触发看运行历史。
     /// 「近况」取第一条，不另存。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -527,10 +522,10 @@ pub struct ItemAddRequest {
 /// | action | 字段 |
 /// |---|---|
 /// | `next` | `next`（必填；空 = 清空下一步） |
-/// | `wait` | `waiting_for`（必填）、`wake`（必填：本会话待触发的 automation、活着的 monitor 或未交回的 worker） |
+/// | `wait` | `waiting_for`（必填）、`wake`（必填：本会话待触发的 automation 或未交回的 worker） |
 /// | `done` | `force`（还有 worker 带着它时确认）、`checked`（核对说明：Run 里没有用户原话时必填） |
 /// | `resume` | `next`（可选） |
-/// | `link` / `unlink` | `trigger`（必填：Cron Job 或 monitor） |
+/// | `link` / `unlink` | `trigger`（必填：Cron Job、automation 或 worker） |
 /// | `edit` | `title` / `due` / `clear_due`（goal）/ `done_means`（goal）/ `standard`（area；空 = 清空）/ `description`（空 = 清空），至少一样 |
 /// | `schedule` | `schedule`（[`ScheduleSpec`]，给出的字段才改；还没有定时时要给全） |
 /// | `unschedule` / `run` | 无 |
@@ -569,7 +564,7 @@ pub struct ItemActionRequest {
     /// 说明；空串清空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// `wait` 要等的唤醒：本会话待触发的 automation 短号（`a7`）、`monitor:#3f2a`、`worker:#12`。
+    /// `wait` 要等的唤醒：本会话待触发的 automation 短号（`a7`）、`worker:#12`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wake: Option<String>,
     /// `done` 时还有 worker 带着这个 Item：确认仍要完成。
@@ -626,11 +621,13 @@ mod tests {
         assert_eq!(action, ItemActionRequest::default());
         // 挂触发器的请求体与没有触发器的回应：旧客户端读得懂，新字段为空时不出现。
         let link = ItemActionRequest {
-            trigger: Some(ItemTrigger::parse_monitor("sess-1:#3f2a").unwrap()),
+            trigger: Some(ItemTrigger::Task {
+                handle: "3f2a".into(),
+            }),
             ..Default::default()
         };
         let json = serde_json::to_value(&link).unwrap();
-        assert_eq!(json["trigger"]["kind"], "monitor");
+        assert_eq!(json["trigger"]["kind"], "task");
         assert_eq!(
             serde_json::from_value::<ItemActionRequest>(json).unwrap(),
             link

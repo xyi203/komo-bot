@@ -66,8 +66,6 @@ const TOOL_TITLE: Record<string, () => string> = {
   edit: () => m.tool_edit(),
   codemode: () => m.tool_codemode(),
   task: () => m.tool_task(),
-  monitor: () => m.tool_monitor(),
-  monitor_stop: () => m.tool_monitor_stop(),
 };
 
 /** 组标题的文字：结束的按类别次数降序取前三（两类用"并"连、三类用逗号、多于三类末尾加"等"），在跑的写当前在跑的那一类。 */

@@ -46,9 +46,9 @@ pub struct TaskProgress {
     pub title: String,
     /// `None`：任务会话里还没有 Run。
     pub run: Option<RunProgress>,
-    /// 任务会话里挂着、还在跑的监听，每项 `#句柄「标题」`（`docs/background-tasks.md` §2e）。
+    /// 任务会话里还在跑的后台作业，每项 `#句柄「标题」`（`docs/background-tasks.md` §2e）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub monitors: Vec<String>,
+    pub jobs: Vec<String>,
 }
 
 /// 任务会话里最近一条 Run 的进度。
@@ -100,8 +100,8 @@ impl TaskProgress {
     /// 给模型看的中文快照。`now` 由调用方从 [`crate::traits::Clock`] 取。挂着监听时末尾列出它们。
     pub fn render(&self, now: Timestamp) -> String {
         let mut out = self.run_text(now);
-        if !self.monitors.is_empty() {
-            let _ = write!(out, "\n挂着的监听：{}", self.monitors.join("、"));
+        if !self.jobs.is_empty() {
+            let _ = write!(out, "\n在跑的后台作业：{}", self.jobs.join("、"));
         }
         out
     }
@@ -253,18 +253,18 @@ mod tests {
             short_id: "2a9c".into(),
             title: "抓数据".into(),
             run,
-            monitors: Vec::new(),
+            jobs: Vec::new(),
         }
     }
 
-    /// 挂着的监听列在末尾，跑着与跑完都列；没有就不提。
+    /// 在跑的后台作业列在末尾，跑着与跑完都列；没有就不提。
     #[test]
-    fn live_monitors_are_listed_after_the_run() {
+    fn live_jobs_are_listed_after_the_run() {
         let now = Timestamp::UNIX_EPOCH + jiff::SignedDuration::from_secs(100);
         let mut task = snapshot(None);
-        assert!(!task.render(now).contains("监听"));
-        task.monitors = vec!["#7「CI」".into()];
-        assert!(task.render(now).ends_with("\n挂着的监听：#7「CI」"));
+        assert!(!task.render(now).contains("后台作业"));
+        task.jobs = vec!["#7「CI」".into()];
+        assert!(task.render(now).ends_with("\n在跑的后台作业：#7「CI」"));
     }
 
     #[test]

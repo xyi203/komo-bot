@@ -41,7 +41,7 @@ use komo_tools::recovery::{ChildProcess, IdentityProbe, Liveness, ProcessProbe};
 use super::super::hooks::{
     AgentHooks, AgentSetup, HarnessDeps, HookError, PromptSection, RunBudget, ToolEnv, ToolSet,
 };
-use super::super::orchestration::{LaunchMode, MonitorError, MonitorLaunch, OrchestrationHooks};
+use super::super::orchestration::{JobError, OrchestrationHooks};
 use super::super::{CompactionSettings, CompactionSetup, SummaryPrompt};
 use super::super::{Harness, LiveState};
 
@@ -821,22 +821,14 @@ impl ProcessProbe for FakeProbe {
 // ------------------------------------------------------------ 编排钩子替身
 
 /// `OrchestrationHooks` 的替身（D5 由 gateway 实现的那个东西）：记下每次被问到的，答案由测试定；
-/// 监听的"进程"只是 `running` 里的一个 id。
+/// 后台作业的"进程"不在这里：只记下 `stop_job` 被问到的 id。
 #[derive(Default)]
 pub struct TestOrchestration {
     /// `check_effort` 被问到的 `(conversation, 已知的 alias, 档位)`。
     pub effort_checks: Mutex<Vec<(ConversationId, Option<String>, String)>>,
     /// 有值就让 `check_effort` 拒绝，文字是这个。
     pub reject_effort: Mutex<Option<String>>,
-    /// `start_monitor` 收到的每份启动说明（模式、id、剩余时限）。
-    pub launches: Mutex<Vec<(LaunchMode, u64, i64)>>,
     pub stops: Mutex<Vec<u64>>,
-    /// gateway 眼里"还在跑"的监听进程。
-    pub running: Mutex<std::collections::HashSet<u64>>,
-    /// 有值就让 `Fresh` / `Resume` 起不来。
-    pub fail_start: Mutex<Option<String>>,
-    /// 起进程时（进程已经算起来了）停在这里，直到放行：模拟"进程起了、结果还没提交"。
-    pub start_gate: Mutex<Option<Arc<Notify>>>,
     /// 有值就是 `item_brief` 的答案（Item 摘要），按 Item id；没有的 Item 读不到。
     pub item_briefs: Mutex<std::collections::HashMap<String, String>>,
 }
@@ -844,15 +836,6 @@ pub struct TestOrchestration {
 impl TestOrchestration {
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
-    }
-
-    pub fn launches(&self) -> Vec<(LaunchMode, u64, i64)> {
-        self.launches.lock().unwrap().clone()
-    }
-
-    /// gateway 重启了：进程都没了。
-    pub fn forget_processes(&self) {
-        self.running.lock().unwrap().clear();
     }
 }
 
@@ -879,26 +862,8 @@ impl OrchestrationHooks for TestOrchestration {
         self.item_briefs.lock().unwrap().get(item).cloned()
     }
 
-    async fn start_monitor(&self, launch: &MonitorLaunch) -> Result<(), MonitorError> {
-        let id = launch.record.id;
-        self.launches
-            .lock()
-            .unwrap()
-            .push((launch.mode, id, launch.remaining_ms));
-        if let Some(reason) = self.fail_start.lock().unwrap().clone() {
-            return Err(MonitorError::Failed(reason));
-        }
-        self.running.lock().unwrap().insert(id);
-        let gate = self.start_gate.lock().unwrap().clone();
-        if let Some(gate) = gate {
-            gate.notified().await;
-        }
-        Ok(())
-    }
-
-    async fn stop_monitor(&self, id: u64) -> Result<(), MonitorError> {
+    async fn stop_job(&self, id: u64) -> Result<(), JobError> {
         self.stops.lock().unwrap().push(id);
-        self.running.lock().unwrap().remove(&id);
         Ok(())
     }
 }

@@ -1,11 +1,11 @@
-//! 长命令自动转后台（`docs/monitor.md` §8）。
+//! 长命令自动转后台（`docs/slim.md` §5）。
 //!
 //! `bash` 在对话会话里跑过 `detach_after_secs` 还没完，就把还活着的子进程（管道、进程组、
-//! 已收到的输出）交给接手的一方——生产里是 Gateway 的监听运行器——自己带着"已转
+//! 已收到的输出）交给接手的一方——生产里是 Gateway 的后台作业运行器——自己带着"已转
 //! 后台 #id"收尾这次调用。接缝放在 runtime 而不是 kernel：交出去的是一个活的
 //! [`LiveChild`]，kernel 没有 tokio，也不该有。
 //!
-//! 同一个文件里还有对话会话里"别在 bash 里 sleep 等"的判断：等状态是 `monitor` 的事。
+//! 同一个文件里还有对话会话里"别在 bash 里 sleep 等"的判断：等状态是 Automation（precheck）的事。
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -25,7 +25,7 @@ pub struct DetachedCall {
     pub live: LiveChild,
 }
 
-/// 接手之后的句柄：和 `monitor` 同一个 id 空间，`monitor_stop #短号` 停得掉它。
+/// 接手之后的句柄：和后台作业登记同一个 id 空间，`komo bg stop #短号` 停得掉它。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Detached {
     pub id: String,
@@ -66,7 +66,7 @@ pub trait Detacher: Send + Sync {
         Err("这里接不了转后台的脚本".into())
     }
 
-    /// `komo monitor wait`：等转到后台的命令或脚本 `id` 结束，至多 `timeout`。结束时等着的人
+    /// `komo bg wait`：等转到后台的命令或脚本 `id` 结束，至多 `timeout`。结束时等着的人
     /// 当场拿走交回正文，接手方就只登记结束、不再交回消息。
     async fn wait(&self, _id: u64, _timeout: Duration) -> DetachedWait {
         DetachedWait::Gone

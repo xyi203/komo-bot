@@ -199,7 +199,7 @@ pub struct LiveChild {
     /// 从**调用开始**算的截止（转后台不重置时限）。
     pub deadline: tokio::time::Instant,
     output_limit: u64,
-    /// 执行器那一份在册；转后台时销掉，由接手的一方登记自己的（`docs/monitor.md` §8）。
+    /// 执行器那一份在册；转后台时销掉，由接手的一方登记自己的（`docs/slim.md` §5）。
     forget: Option<ForgetOnDrop>,
     build_slot: Option<SemaphorePermit<'static>>,
 }

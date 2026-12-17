@@ -12,10 +12,10 @@ import type { SessionId } from "./SessionId";
  * | action | 字段 |
  * |---|---|
  * | `next` | `next`（必填；空 = 清空下一步） |
- * | `wait` | `waiting_for`（必填）、`wake`（必填：本会话待触发的 automation、活着的 monitor 或未交回的 worker） |
+ * | `wait` | `waiting_for`（必填）、`wake`（必填：本会话待触发的 automation 或未交回的 worker） |
  * | `done` | `force`（还有 worker 带着它时确认）、`checked`（核对说明：Run 里没有用户原话时必填） |
  * | `resume` | `next`（可选） |
- * | `link` / `unlink` | `trigger`（必填：Cron Job 或 monitor） |
+ * | `link` / `unlink` | `trigger`（必填：Cron Job、automation 或 worker） |
  * | `edit` | `title` / `due` / `clear_due`（goal）/ `done_means`（goal）/ `standard`（area；空 = 清空）/ `description`（空 = 清空），至少一样 |
  * | `schedule` | `schedule`（[`ScheduleSpec`]，给出的字段才改；还没有定时时要给全） |
  * | `unschedule` / `run` | 无 |
@@ -40,7 +40,7 @@ done_means?: string,
  */
 description?: string, 
 /**
- * `wait` 要等的唤醒：本会话待触发的 automation 短号（`a7`）、`monitor:#3f2a`、`worker:#12`。
+ * `wait` 要等的唤醒：本会话待触发的 automation 短号（`a7`）、`worker:#12`。
  */
 wake?: string, 
 /**

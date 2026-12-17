@@ -59,9 +59,8 @@ fn the_lean_base_stays_under_650_tokens() {
         "komo item",
         "komo worker start",
         "需并行或独立上下文",
-        "komo item wait ID --for 原因 -- 命令",
         "komo automation create",
-        "komo monitor start",
+        "--precheck 命令 --once",
         "komo memory recall",
         "komo context show / drop / replace",
         "/home/yi/.komo/bots/assistant 下是只读投影",
@@ -106,7 +105,9 @@ fn the_home_base_states_the_script_limits_and_the_sleep_rule() {
         "{base}"
     );
     assert!(
-        base.contains("对话里 bash 不能 sleep 10 秒以上；等状态用 komo monitor"),
+        base.contains(
+            "对话里 bash 不能 sleep 10 秒以上；等状态用 komo automation（--precheck --once）"
+        ),
         "{base}"
     );
     assert!(!base.contains("有上限）"), "旧的含糊写法：{base}");

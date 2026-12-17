@@ -21,7 +21,7 @@ use komo_kernel::durable::{
 use komo_kernel::protocol::http::SessionSearchHit;
 use komo_kernel::types::agent::{AgentConfig, MemoryMode};
 use komo_kernel::types::ids::SessionId;
-use komo_runtime::durable::harness::orchestration::monitor;
+use komo_runtime::durable::harness::orchestration::jobs;
 
 use super::super::DurableCore;
 use super::tasks::handle;
@@ -77,7 +77,7 @@ pub(crate) async fn search_in(
     let limit = limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
     let needles: Vec<String> = terms.iter().map(|term| term.iter().collect()).collect();
     let by_id: HashMap<&str, &SessionRecord> = records.iter().map(|r| (r.id.as_str(), r)).collect();
-    let monitors = monitor::list(storage).await?;
+    let jobs = jobs::list(storage).await?;
 
     let mut hits = Vec::new();
     for record in records {
@@ -116,7 +116,7 @@ pub(crate) async fn search_in(
             matched_at: time_of(found[0].0),
             task: (record.kind == SessionKind::Task).then(|| handle(record.root_conversation)),
             parent_session: record.parent_session.clone().map(SessionId::from_raw),
-            monitors: monitors
+            jobs: jobs
                 .iter()
                 .filter(|m| m.is_live() && ids.contains(&m.conversation))
                 .map(|m| format!("#{}「{}」", m.handle(), m.title))

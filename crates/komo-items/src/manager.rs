@@ -422,7 +422,9 @@ fn change_of(
         ItemVerb::Reopen => ItemChange::Reopen,
         ItemVerb::Link | ItemVerb::Unlink => {
             let trigger = request.trigger.clone().ok_or_else(|| {
-                ItemFailure::Invalid(format!("{verb} 要给 trigger（Cron Job 或 monitor）"))
+                ItemFailure::Invalid(format!(
+                    "{verb} 要给 trigger（Cron Job、automation 或 worker）"
+                ))
             })?;
             trigger.check_shape().map_err(ItemFailure::Invalid)?;
             // 定时不再是挂在目标上的引用，而是目标自己的配置；老数据里残留的 cron 触发器仍可摘掉。
@@ -1023,7 +1025,9 @@ mod tests {
             .add(&add_goal("发布观察"), &Caller::Operator)
             .await
             .unwrap();
-        let monitor = ItemTrigger::parse_monitor("sess-1:#3f2a").unwrap();
+        let monitor = ItemTrigger::Task {
+            handle: "3f2a".into(),
+        };
         // 找不到用户原话的 Run（Events 只有 run-user 那一轮有话）。
         let linked = manager
             .apply(
@@ -1098,9 +1102,8 @@ mod tests {
             .add(&add_goal("发布观察"), &Caller::Operator)
             .await
             .unwrap();
-        let bad_monitor = ItemTrigger::Monitor {
-            session: SessionId::from_raw("sess-1"),
-            monitor: "3f 2a".into(),
+        let bad_monitor = ItemTrigger::Task {
+            handle: "3f 2a".into(),
         };
         let with_next = ItemActionRequest {
             next: Some("x".into()),

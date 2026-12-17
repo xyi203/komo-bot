@@ -2,8 +2,8 @@
 //!
 //! 均为只读查询视图，不新增持久化表：
 //! - `GET /v1/activity` 一次性聚合 `attention`（未答 `Ask`、未答 `Intervention`、待处理 `Suggestion`）、
-//!   `tracked`（排除 `NeedsYou` 的追踪中事项行 + 没挂事项的在跑 worker / 活监听 / 待触发一次性唤醒）、
-//!   `done`（已结案/搁置事项 + 已完成且不在待答复的 worker + 已结束监听 + 未挂事项非内置重复定时最近一次非排队执行）。
+//!   `tracked`（排除 `NeedsYou` 的追踪中事项行 + 没挂事项的在跑 worker / 待触发一次性唤醒）、
+//!   `done`（已结案/搁置事项 + 已完成且不在待答复的 worker + 未挂事项非内置重复定时最近一次非排队执行）。
 //! - `GET /v1/workers/{id}` 支持按 `session` ID 或短号 `handle` 直查任意 dispatched worker
 //!   （包括超出 12/60 条截断的早期 worker 及已归档 `TaskState::Archived` 的 worker）。
 
@@ -17,12 +17,12 @@ use komo_kernel::cron::{FiringStatus, JobStatus};
 use komo_kernel::durable::{ConversationId, SessionKind, SessionLifecycle, SessionRecord};
 use komo_kernel::protocol::config::ConfigSnapshot;
 use komo_kernel::protocol::http::{
-    ActivityAttention, ActivityCronRun, ActivityDone, ActivityItemRow, ActivityMonitor,
-    ActivityQuery, ActivityResponse, ActivityTracked, ActivityWorker, ErrorCode, ItemDisplay,
-    TaskSource, TaskState, TaskSummary, WorkerBotInfo, WorkerDetailResponse,
+    ActivityAttention, ActivityCronRun, ActivityDone, ActivityItemRow, ActivityQuery,
+    ActivityResponse, ActivityTracked, ActivityWorker, ErrorCode, ItemDisplay, TaskSource,
+    TaskState, TaskSummary, WorkerBotInfo, WorkerDetailResponse,
 };
 use komo_kernel::types::handle::parse_handle;
-use komo_kernel::types::item::{Item, ItemState, ItemTrigger};
+use komo_kernel::types::item::{Item, ItemState};
 use komo_kernel::types::suggestion::SuggestionStatus;
 
 use super::bots::{automation_owner, bot_of_session};
@@ -69,32 +69,6 @@ fn worker_time(task: &TaskSummary) -> Timestamp {
     } else {
         task.ended_at.unwrap_or(task.started_at)
     }
-}
-
-async fn session_place(
-    core: &DurableCore,
-    snapshot: &ConfigSnapshot,
-    default: &str,
-    session: Option<&str>,
-    cache: &mut HashMap<String, Option<String>>,
-) -> Option<String> {
-    let session = session?;
-    if let Some(found) = cache.get(session) {
-        return found.clone();
-    }
-    let place = match core.storage.session(session).await.ok().flatten() {
-        Some(record) if record.kind == SessionKind::Main => {
-            let bot = core
-                .bot_of(&record, default)
-                .await
-                .unwrap_or_else(|_| default.to_owned());
-            snapshot.agent.get(&bot).map(|p| p.name.clone())
-        }
-        Some(record) => record.title.filter(|t| !t.trim().is_empty()),
-        None => None,
-    };
-    cache.insert(session.to_owned(), place.clone());
-    place
 }
 
 struct ItemBucket {
@@ -237,7 +211,7 @@ pub(crate) async fn overview(
         .map(|(_, entry)| entry)
         .collect();
 
-    // 2. 分组容器（仅当前筛选可见的事项入桶，再挂载关联的 worker / monitor / wake）
+    // 2. 分组容器（仅当前筛选可见的事项入桶，再挂载关联的 worker / wake）
     let mut buckets: HashMap<String, ItemBucket> = all_items
         .iter()
         .filter(|item| {
@@ -298,56 +272,7 @@ pub(crate) async fn overview(
         }
     }
 
-    // 2b. Monitors（活着的与已结束的）
-    let monitors =
-        crate::http::v2::monitors::summaries_from(core, registries.monitors, true).await?;
-    let mut linked = HashMap::new();
-    for item in &all_items {
-        if buckets.contains_key(item.id.as_str()) {
-            for trigger in &item.triggers {
-                if let ItemTrigger::Monitor { session, monitor } = trigger {
-                    linked
-                        .entry((session.as_str(), monitor.as_str()))
-                        .or_insert(item.id.as_str());
-                }
-            }
-        }
-    }
-    let mut tracked_monitors = Vec::new();
-    let mut done_monitors = Vec::new();
-    for monitor in monitors {
-        let sess_str = monitor.session.as_ref().map(|s| s.as_str());
-        if let Some(want) = filter_bot.as_deref()
-            && bot_of_session(core, sess_str, &default).await != want
-        {
-            continue;
-        }
-        let is_live = monitor.state != "ended";
-        if let Some(session) = sess_str
-            && let Some(id) = linked.get(&(session, monitor.handle.trim_start_matches('#')))
-            && let Some(bucket) = buckets.get_mut(*id)
-        {
-            bucket.attached_count += 1;
-            if is_live {
-                bucket.attached_live = true;
-                if monitor.started_at > bucket.time {
-                    bucket.time = monitor.started_at;
-                }
-            }
-            continue;
-        }
-        let row = ActivityMonitor {
-            monitor,
-            place: None,
-        };
-        if is_live {
-            tracked_monitors.push(row);
-        } else {
-            done_monitors.push(row);
-        }
-    }
-
-    // 2c. 一次性待触发唤醒（kind == "once" && state == "pending"）
+    // 2b. 一次性待触发唤醒（kind == "once" && state == "pending"）
     let mut tracked_wakes = Vec::new();
     for record in registries.wakes.iter().filter(|r| r.is_pending()) {
         let wake = crate::http::v2::automations::wake_summary(state, record)
@@ -441,11 +366,6 @@ pub(crate) async fn overview(
             .cmp(&worker_time(&a.task))
             .then_with(|| a.task.session.as_str().cmp(b.task.session.as_str()))
     });
-    done_monitors.sort_by(|a, b| {
-        monitor_time(b)
-            .cmp(&monitor_time(a))
-            .then_with(|| a.monitor.handle.cmp(&b.monitor.handle))
-    });
     cron_runs.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.id.cmp(&b.id)));
 
     let mut done = ActivityDone {
@@ -453,21 +373,14 @@ pub(crate) async fn overview(
         next_cursor: None,
         items: done_items,
         workers: done_workers,
-        monitors: done_monitors,
         cron_runs,
     };
     page_done(&mut done, &query)?;
-    let mut places = HashMap::new();
-    for row in tracked_monitors.iter_mut().chain(&mut done.monitors) {
-        let session = row.monitor.session.as_ref().map(|s| s.as_str());
-        row.place = session_place(core, &snapshot, &default, session, &mut places).await;
-    }
     Ok(ActivityResponse {
         attention,
         tracked: ActivityTracked {
             items: tracked_items,
             workers: tracked_workers,
-            monitors: tracked_monitors,
             wakes: tracked_wakes,
         },
         done,
@@ -486,7 +399,7 @@ fn page_done(done: &mut ActivityDone, query: &ActivityQuery) -> OperationResult<
     if !(1..=200).contains(&limit) {
         return Err(OperationError::invalid("done_limit 应为 1 到 200"));
     }
-    // 四类各自已按时间、id 排序。只合并键，按同一条时间线切页，避免复制事项正文。
+    // 三类各自已按时间、id 排序。只合并键，按同一条时间线切页，避免复制事项正文。
     let mut keys: Vec<DoneKey<'_>> = done
         .items
         .iter()
@@ -497,14 +410,9 @@ fn page_done(done: &mut ActivityDone, query: &ActivityQuery) -> OperationResult<
                 .map(|r| (Reverse(worker_time(&r.task)), 1, r.task.session.as_str())),
         )
         .chain(
-            done.monitors
-                .iter()
-                .map(|r| (Reverse(monitor_time(r)), 2, r.monitor.handle.as_str())),
-        )
-        .chain(
             done.cron_runs
                 .iter()
-                .map(|r| (Reverse(r.at), 3, r.id.as_str())),
+                .map(|r| (Reverse(r.at), 2, r.id.as_str())),
         )
         .collect();
     keys.sort_unstable();
@@ -514,7 +422,7 @@ fn page_done(done: &mut ActivityDone, query: &ActivityQuery) -> OperationResult<
         let bytes = URL_SAFE_NO_PAD.decode(raw).map_err(|_| invalid())?;
         let (at, kind, id): (Reverse<Timestamp>, usize, String) =
             serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-        if kind > 3 || id.is_empty() {
+        if kind > 2 || id.is_empty() {
             return Err(invalid());
         }
         keys.partition_point(|key| *key <= (at, kind, id.as_str()))
@@ -527,7 +435,7 @@ fn page_done(done: &mut ActivityDone, query: &ActivityQuery) -> OperationResult<
         done.next_cursor = Some(URL_SAFE_NO_PAD.encode(bytes));
     }
     let counts = |slice: &[DoneKey<'_>]| {
-        let mut count = [0; 4];
+        let mut count = [0; 3];
         for &(_, kind, _) in slice {
             count[kind] += 1;
         }
@@ -541,13 +449,8 @@ fn page_done(done: &mut ActivityDone, query: &ActivityQuery) -> OperationResult<
     }
     slice(&mut done.items, skip[0], take[0]);
     slice(&mut done.workers, skip[1], take[1]);
-    slice(&mut done.monitors, skip[2], take[2]);
-    slice(&mut done.cron_runs, skip[3], take[3]);
+    slice(&mut done.cron_runs, skip[2], take[2]);
     Ok(())
-}
-
-fn monitor_time(row: &ActivityMonitor) -> Timestamp {
-    row.monitor.ended_at.unwrap_or(row.monitor.started_at)
 }
 
 async fn find_worker_session(
@@ -606,7 +509,7 @@ pub(crate) async fn worker_detail(
     let Some(record) = find_worker_session(core, id).await? else {
         return Err(OperationError::not_found(format!("worker `{id}`")));
     };
-    let records = komo_runtime::durable::harness::orchestration::monitor::list(&*core.storage)
+    let records = komo_runtime::durable::harness::orchestration::jobs::list(&*core.storage)
         .await
         .map_err(super::durable::sessions::SessionError::from)?;
     let mut task = core.task_summary_for(&record, &records).await?;
@@ -622,15 +525,11 @@ pub(crate) async fn worker_detail(
     let bot_id = bot_of_session(core, Some(&record.id), &default).await;
     let bot = bot_info(&snapshot, &bot_id);
 
-    let monitors = crate::http::v2::monitors::summaries_from(core, records, true)
+    let jobs = crate::http::v2::jobs::summaries_from(core, records, true)
         .await?
         .into_iter()
         .filter(|summary| summary.session.as_ref() == Some(&task.session))
         .collect();
 
-    Ok(WorkerDetailResponse {
-        bot,
-        task,
-        monitors,
-    })
+    Ok(WorkerDetailResponse { bot, task, jobs })
 }

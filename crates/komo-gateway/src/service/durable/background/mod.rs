@@ -1,8 +1,8 @@
 //! 后台循环（`service::start` 在 `core.resume()` 之后调 [`spawn`]）：配置轮询与 SIGHUP、
-//! 启动时对账监听、已结算输入的标题补起、`closing` 删除的补做、cron、记忆领取。
+//! 启动时对账后台作业、已结算输入的标题补起、`closing` 删除的补做、cron、记忆领取。
 //! 没有调度器、审计补写与周期对账（旧存储的东西）。各包往这里加过：
 //!
-//! - W2c：启动时对账监听（上一代遗留的进程核对 + `Harness::reconcile_monitors`），已在这里；
+//! - W2c：启动时对账后台作业（上一代遗留的进程核对 + `Harness::reconcile_jobs`），已在这里；
 //! - W2b：`feed::spawn`（提交订阅 → SSE），由主控合并时补一行；
 //! - W3b：cron tick；W3c：`MEMORY_TICK`；W4a：做完停在 `closing` 的删除（`lifecycle::spawn`）。
 //!
@@ -13,8 +13,8 @@ pub mod cron;
 pub mod cron_watch;
 pub mod hidden_runs;
 mod idle;
+pub mod jobs;
 pub mod memory;
-pub mod monitor_runner;
 pub mod tidy_up;
 pub mod watch;
 pub mod workers;
@@ -38,9 +38,9 @@ pub fn spawn(state: &Arc<GatewayState>, shutdown: &Shutdown) {
     }
     {
         let state = Arc::clone(state);
-        tokio::spawn(async move { reconcile_monitors(&state).await });
+        tokio::spawn(async move { reconcile_jobs(&state).await });
     }
-    // 全局事件流：worker / 监听 / 定时 / 事项清单的指纹比对（有人订阅时每秒一次）。
+    // 全局事件流：worker / 定时 / 事项清单的指纹比对（有人订阅时每秒一次）。
     {
         let state = Arc::clone(state);
         let shutdown = shutdown.clone();
@@ -69,23 +69,22 @@ pub fn spawn(state: &Arc<GatewayState>, shutdown: &Shutdown) {
     idle::spawn(state, shutdown);
 }
 
-/// 启动时收掉上一代留下的监听（`docs/monitor.md` §5）：先让编排钩子核对并终止遗留的进程组
-/// （`boot`），再对账登记里还写着 `running` 的——声明了 `resume_after_restart` 且还剩
-/// ≥ 1 分钟的按原句柄重挂，其余交回"已中断"。调度此刻已经开始（`core.resume()`），`starting` 的
-/// 登记归挂它的工具任务自己判，这里不碰。
-async fn reconcile_monitors(state: &Arc<GatewayState>) {
+/// 启动时收掉上一代留下的后台作业（`docs/slim.md` §5）：先让编排钩子核对并终止遗留的进程组
+/// （`boot`），再对账登记里还写着 `running` 的——一律交回"已中断"，不重挂；旧登记里不是转后台的
+/// 独立监听直接写成 `removed`，不交回消息。调度此刻已经开始（`core.resume()`）。
+async fn reconcile_jobs(state: &Arc<GatewayState>) {
     let Ok(core) = state.core() else { return };
     core.harness.deps().orchestration.boot().await;
     let snapshot = state.snapshot();
     match core
         .harness
-        .reconcile_monitors_with(&core.engine, |record| {
-            monitor_runner::detached::interrupted(core, &snapshot.paths.sessions_dir, record)
+        .reconcile_jobs(&core.engine, |record| {
+            jobs::detached::interrupted(core, &snapshot.paths.sessions_dir, record)
         })
         .await
     {
         Ok(done) if done.is_empty() => {}
-        Ok(done) => tracing::info!(?done, "启动时对账了上一代的监听"),
-        Err(error) => tracing::warn!(%error, "启动时对账监听失败"),
+        Ok(done) => tracing::info!(?done, "启动时对账了上一代的后台作业"),
+        Err(error) => tracing::warn!(%error, "启动时对账后台作业失败"),
     }
 }

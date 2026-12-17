@@ -8,7 +8,7 @@
 //! 命令跑在 Gateway 自己的后台任务里，HTTP 请求只等 `[execution] detach_after_secs`：到点还没完就先回
 //! 一张“已转后台”的回执（[`ShellReceipt::Detached`]），命令接着跑，跑完照常落 blob、提交那条
 //! `shell.command` write——**不起模型 Run**，也不走 `bash` 工具那条“登记监听、结束时交回一条输入”的
-//! 路（`docs/monitor.md` §8）：`!` 的结果本来就是一条只进历史的 write。还没落账的命令只记在内存里
+//! 路（`docs/slim.md` §5）：`!` 的结果本来就是一条只进历史的 write。还没落账的命令只记在内存里
 //! （[`RunningShells`]）：同一请求键重发认得出它；正常停机时终止它的进程组，把到那时为止的输出
 //! 连同一句“Gateway 停机时被终止”落进历史。崩溃（进程被杀、断电）时它就丢了：历史里什么都没有。
 //!

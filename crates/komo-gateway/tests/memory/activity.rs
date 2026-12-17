@@ -1,5 +1,4 @@
-//! P0（事项状态收敛）、P1（`GET /v1/activity` 与 `GET /v1/workers/{id}`）与
-//! P2（`start_monitor_with_item` 等待编排下沉）端到端验收。
+//! P0（事项状态收敛）、P1（`GET /v1/activity` 与 `GET /v1/workers/{id}`）端到端验收。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,16 +17,16 @@ use komo_kernel::durable::{
     SessionLifecycle, StorageExt, StorageWrite, TaskId, TaskOutcome, TaskRecord, TaskState,
 };
 use komo_kernel::protocol::http::{
-    ActivityAttention, ActivityResponse, CallerIdentity, MonitorStartRequest,
-    TaskState as HttpTaskState, WorkerDetailResponse, WorkerStartRequest,
+    ActivityAttention, ActivityResponse, CallerIdentity, TaskState as HttpTaskState,
+    WorkerDetailResponse, WorkerStartRequest,
 };
 use komo_kernel::traits::Tool;
-use komo_kernel::types::ids::{OperationId, RequestKey, RunId, SessionId};
+use komo_kernel::types::ids::{OperationId, RequestKey, SessionId};
 use komo_kernel::types::plan::{ExecutionPlan, Operation, PlanVersions, RecoveryMode};
 use komo_kernel::types::refs::ToolResultStatus;
 use komo_kernel::types::tool::{ToolContext, ToolDefinition, ToolError, ToolOutput};
 use komo_runtime::durable::harness::TOOL_KIND;
-use komo_runtime::durable::harness::orchestration::{automation, monitor};
+use komo_runtime::durable::harness::orchestration::automation;
 use serde_json::{Value, json};
 
 use crate::memory_config;
@@ -153,321 +152,6 @@ async fn create_goal(gateway: &TestGateway, title: &str) -> String {
     )
     .await;
     body["matter"]["id"].as_str().unwrap().to_owned()
-}
-
-fn monitor_req(
-    session: &SessionId,
-    run: &RunId,
-    key: &str,
-    title: &str,
-    command: &str,
-    item: Option<&str>,
-    wait_for: Option<&str>,
-    expected_revision: Option<u32>,
-) -> Value {
-    serde_json::to_value(MonitorStartRequest {
-        caller: CallerIdentity {
-            session: session.clone(),
-            run: run.clone(),
-            call: Some(format!("call-{key}")),
-        },
-        request_key: RequestKey::new(key),
-        title: title.into(),
-        command: command.into(),
-        cwd: None,
-        timeout_minutes: Some(5),
-        resume_after_restart: false,
-        on_exit: true,
-        delivery: None,
-        wait_for: wait_for.map(str::to_owned),
-        expected_revision,
-        item: item.map(str::to_owned),
-    })
-    .unwrap()
-}
-
-/// 1) 事项曾关联活跃 Cron 与历史监听，之后 `wait --wake` 指向新监听；新监听停止且唤醒 Run
-///    结算后，虽然旧 Cron 仍在跑、历史监听也还在 `triggers`，事项必须判定为 `Stale`（`no_wake = true`）。
-#[tokio::test]
-async fn stale_item_checks_only_waiting_wake_and_keeps_ended_monitors_in_triggers() {
-    let gate = Gate::new();
-    let llm = FakeLlm::always(vec![
-        call_round(1, "pc-gate", "gate", json!({})),
-        text_round(2, "好"),
-    ]);
-    let mut gateway = GatewayBuilder::new(&memory_config())
-        .fake_llm(llm)
-        .tool(gate.tool())
-        .start()
-        .await;
-
-    let session_raw = open_session(&gateway).await;
-    let session = SessionId::from_raw(&session_raw);
-    let run = submit(&gateway, &session_raw, "run-stale-1", "跑起来")
-        .await
-        .run;
-    gate.wait_entered(1).await;
-
-    let id = create_goal(&gateway, "观测灰度").await;
-    // 挂一个活跃的重复 Cron。
-    post_ok(
-        &gateway,
-        &format!("/v1/matters/{id}/schedule"),
-        json!({ "schedule": { "schedule": "0 9 * * *", "timezone": "UTC", "command": "true" } }),
-    )
-    .await;
-
-    // 关联一个历史已结束监听（纯 link + stop）。
-    let old_reply = post_ok(
-        &gateway,
-        "/v1/monitors",
-        monitor_req(
-            &session,
-            &run,
-            "mon-old-1",
-            "旧监听",
-            "sleep 30",
-            Some(&id),
-            None,
-            None,
-        ),
-    )
-    .await;
-    let old_handle = old_reply["handle"].as_str().unwrap().to_owned();
-    post_ok(
-        &gateway,
-        &format!("/v1/monitors/{old_handle}/stop"),
-        json!({}),
-    )
-    .await;
-
-    // 启动新监听，然后 wait --wake 指向它。
-    let new_reply = post_ok(
-        &gateway,
-        "/v1/monitors",
-        monitor_req(
-            &session,
-            &run,
-            "mon-new-1",
-            "新监听",
-            "sleep 30",
-            Some(&id),
-            None,
-            None,
-        ),
-    )
-    .await;
-    let new_handle = new_reply["handle"].as_str().unwrap().to_owned();
-
-    post_ok(
-        &gateway,
-        &format!("/v1/matters/{id}/wait"),
-        json!({
-            "waiting_for": "等新监听结束",
-            "wake": format!("monitor:#{new_handle}")
-        }),
-    )
-    .await;
-
-    gate.release();
-    wait_run(gateway.state(), &run).await;
-
-    // 新监听仍在跑：状态是 Waiting，waiting_wake 指向新监听，triggers 保留两个监听，旧 Cron 仍在 schedule 上。
-    let (_, detail) = gateway.get_json(&format!("/v1/matters/{id}")).await;
-    assert_eq!(detail["status"]["display"], "waiting", "{detail}");
-    assert_eq!(detail["schedule"]["job"]["status"], "active", "{detail}");
-    assert_eq!(
-        detail["matter"]["waiting_wake"]["monitor"], new_handle,
-        "{detail}"
-    );
-    assert_eq!(
-        detail["matter"]["triggers"].as_array().unwrap().len(),
-        2,
-        "{detail}"
-    );
-
-    // 停掉新监听并等唤醒 Run 结算：即使旧 Cron 依然 active，也不能掩盖 waiting_wake 已失效。
-    post_ok(
-        &gateway,
-        &format!("/v1/monitors/{new_handle}/stop"),
-        json!({}),
-    )
-    .await;
-    core(&gateway).engine.wait_for_idle(None).await.unwrap();
-
-    let (_, listed) = gateway.get_json("/v1/matters").await;
-    assert_eq!(listed["status"][&id]["display"], "stale", "{listed}");
-    assert_eq!(listed["status"][&id]["no_wake"], true, "{listed}");
-
-    let (_, detail) = gateway.get_json(&format!("/v1/matters/{id}")).await;
-    assert_eq!(detail["status"]["display"], "stale", "{detail}");
-    assert_eq!(detail["status"]["no_wake"], true, "{detail}");
-    assert_eq!(
-        detail["overview"]["monitors"].as_array().unwrap().len(),
-        2,
-        "{detail}"
-    );
-    assert_eq!(
-        detail["matter"]["triggers"].as_array().unwrap().len(),
-        2,
-        "{detail}"
-    );
-
-    let (_, activity_json) = gateway.get_json("/v1/activity").await;
-    let activity: ActivityResponse = serde_json::from_value(activity_json).unwrap();
-    let row = activity
-        .tracked
-        .items
-        .iter()
-        .find(|row| row.matter.id.as_str() == id)
-        .expect("stale 事项仍在 tracked.items");
-    assert_eq!(serde_json::to_value(row.status.display).unwrap(), "stale");
-
-    gateway.stop().await;
-}
-
-/// 2a) 监听结束后的空窗闭合：`monitor-end:` 在收件箱 `Queued` 以及唤醒 Run 在跑 `Placed` 期间
-///     必须保持 `InProgress`，只有唤醒 Run 结算且没 `resume`/`done`/`wait` 后才转 `Stale`。
-#[tokio::test]
-async fn unsettled_monitor_wake_keeps_item_in_progress_until_run_settles() {
-    let gate1 = NamedGate::new("gate_first");
-    let gate2 = NamedGate::new("gate_wake");
-    let llm = FakeLlm::new(vec![
-        vec![
-            call_round(1, "c1", "gate_first", json!({})),
-            text_round(2, "第一轮完"),
-        ],
-        vec![
-            call_round(1, "c2", "gate_wake", json!({})),
-            text_round(2, "唤醒轮完，没改事项"),
-        ],
-    ]);
-    let mut gateway = GatewayBuilder::new(&memory_config())
-        .fake_llm(llm)
-        .tool(Arc::clone(&gate1) as Arc<dyn Tool>)
-        .tool(Arc::clone(&gate2) as Arc<dyn Tool>)
-        .start()
-        .await;
-
-    let session_raw = open_session(&gateway).await;
-    let session = SessionId::from_raw(&session_raw);
-    let run1 = submit(&gateway, &session_raw, "mon-win-1", "先卡住")
-        .await
-        .run;
-    gate1.wait_entered(1).await;
-
-    let id = create_goal(&gateway, "等监听窗口").await;
-    // 命令跑约 250ms：启动时仍在跑所以进 Waiting + waiting_wake，随后迅速结束向 Run1 投 `monitor-end:`。
-    let mon = post_ok(
-        &gateway,
-        "/v1/monitors",
-        monitor_req(
-            &session,
-            &run1,
-            "mon-fast-end",
-            "快退脚本",
-            "sleep 0.25",
-            Some(&id),
-            Some("等脚本退出"),
-            None,
-        ),
-    )
-    .await;
-    let handle = mon["handle"].as_str().unwrap().to_owned();
-
-    // 等监听自己结束、并让 `monitor-end:` 投递进 `komo.inbox`（Queued）。
-    let core_ref = core(&gateway);
-    let conv = core_ref
-        .session(session.as_str())
-        .await
-        .unwrap()
-        .current_branch;
-    until("监听结束且 monitor-end 已入队", || {
-        let storage = core_ref.storage.clone();
-        async move {
-            let live = monitor::list(&*storage)
-                .await
-                .unwrap()
-                .into_iter()
-                .any(|m| m.is_live());
-            if live {
-                return false;
-            }
-            let subs = storage
-                .scan_submissions(
-                    &SubmissionQuery {
-                        conversation: Some(conv),
-                        ..SubmissionQuery::default()
-                    },
-                    64,
-                    None,
-                )
-                .await
-                .unwrap();
-            subs.items.iter().any(|s| {
-                s.request_id
-                    .as_deref()
-                    .is_some_and(|key| key.starts_with("monitor-end:"))
-            })
-        }
-    })
-    .await;
-
-    // 已结束的监听在清单里带退出码、交回的结束消息与交回没有（网页的监听详情看它们）。
-    let (_, listed) = gateway.get_json("/v1/monitors?all=true").await;
-    let ended = listed["monitors"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|m| m["handle"] == handle)
-        .unwrap_or_else(|| panic!("{listed}"));
-    assert_eq!(ended["state"], "ended", "{ended}");
-    assert_eq!(ended["reason"], "exit", "{ended}");
-    assert_eq!(ended["exit_code"], 0, "{ended}");
-    assert_eq!(ended["delivered"], true, "{ended}");
-    assert!(ended["delivery"].is_string(), "{ended}");
-    assert!(
-        ended["output"]
-            .as_str()
-            .is_some_and(|text| text.contains("快退脚本")),
-        "{ended}"
-    );
-
-    // 空窗 1：监听已结束、`monitor-end:` 处于 Queued（Run1 仍卡在 gate1）：必须是 `in_progress`！
-    let (_, detail_queued) = gateway.get_json(&format!("/v1/matters/{id}")).await;
-    assert_eq!(detail_queued["matter"]["state"], "waiting");
-    assert_eq!(detail_queued["matter"]["waiting_wake"]["monitor"], handle);
-    assert_eq!(
-        detail_queued["status"]["display"], "in_progress",
-        "{detail_queued}"
-    );
-
-    // 放行 Run1，紧接着 `monitor-end:` 起飞成为 Run2（Placed）并停在 gate2。
-    gate1.release();
-    gate2.wait_entered(1).await;
-
-    // 空窗 2：唤醒 Run 正在执行（Placed）：必须依然是 `in_progress`！
-    let (_, detail_placed) = gateway.get_json(&format!("/v1/matters/{id}")).await;
-    assert_eq!(
-        detail_placed["status"]["display"], "in_progress",
-        "{detail_placed}"
-    );
-
-    // 放行 Run2 并等会话彻底空闲：Run2 没操作事项，此刻终于转为 `stale`。
-    gate2.release();
-    core_ref.engine.wait_for_idle(Some(conv)).await.unwrap();
-
-    let (_, detail_settled) = gateway.get_json(&format!("/v1/matters/{id}")).await;
-    assert_eq!(
-        detail_settled["status"]["display"], "stale",
-        "{detail_settled}"
-    );
-    assert_eq!(
-        detail_settled["status"]["no_wake"], true,
-        "{detail_settled}"
-    );
-
-    gateway.stop().await;
 }
 
 /// 2b) Worker 交回与一次性唤醒触发后的空窗闭合：在 `Queued` / `Placed` 阶段保持 `InProgress`，
@@ -1035,113 +719,6 @@ async fn activity_aggregates_needs_you_without_duplication_and_workers_bypass_tr
     gw.stop().await;
 }
 
-/// 5) P2 `start_monitor_with_item`：长命令转 `Waiting` + `waiting_wake`、秒退降级 `Link`、
-///    版本冲突拦截、同请求键幂等重试。
-#[tokio::test]
-async fn p2_monitor_start_item_wait_paths_via_service_orchestration() {
-    let gate = Gate::new();
-    let llm = FakeLlm::always(vec![
-        call_round(1, "pc-gate", "gate", json!({})),
-        text_round(2, "好"),
-    ]);
-    let mut gateway = GatewayBuilder::new(&memory_config())
-        .fake_llm(llm)
-        .tool(gate.tool())
-        .start()
-        .await;
-
-    let session_raw = open_session(&gateway).await;
-    let session = SessionId::from_raw(&session_raw);
-    let run = submit(&gateway, &session_raw, "p2-caller", "开始")
-        .await
-        .run;
-    gate.wait_entered(1).await;
-
-    // 1. 长命令（sleep 30）转 Waiting 并写 waiting_wake。
-    let goal_long = create_goal(&gateway, "长监听事项").await;
-    let long_req = monitor_req(
-        &session,
-        &run,
-        "p2-long-1",
-        "长任务",
-        "sleep 30",
-        Some(&goal_long),
-        Some("等 30 秒"),
-        Some(1),
-    );
-    let (code, body) = gateway.post_json("/v1/monitors", long_req.clone()).await;
-    assert_eq!(code, 200, "{body}");
-    let long_handle = body["handle"].as_str().unwrap().to_owned();
-    let (_, d_long) = gateway.get_json(&format!("/v1/matters/{goal_long}")).await;
-    assert_eq!(d_long["matter"]["state"], "waiting", "{d_long}");
-    assert_eq!(d_long["matter"]["waiting_wake"]["monitor"], long_handle);
-
-    // 2. 同请求键幂等重试：返回相同 handle、不报错、不再多建一条监听。
-    let (code_dup, body_dup) = gateway.post_json("/v1/monitors", long_req).await;
-    assert_eq!(code_dup, 200, "{body_dup}");
-    assert_eq!(body_dup["handle"].as_str(), Some(long_handle.as_str()));
-    let (_, all_mons) = gateway.get_json("/v1/monitors?all=true").await;
-    assert_eq!(all_mons["monitors"].as_array().unwrap().len(), 1);
-
-    // 3. 期望版本冲突（expected_revision 过旧）：返回 409 且不新增监听。
-    let (code_conflict, conflict_body) = gateway
-        .post_json(
-            "/v1/monitors",
-            monitor_req(
-                &session,
-                &run,
-                "p2-stale-rev",
-                "版本冲突",
-                "sleep 30",
-                Some(&goal_long),
-                Some("再来"),
-                Some(1),
-            ),
-        )
-        .await;
-    assert_eq!(code_conflict, 409, "{conflict_body}");
-    let (_, all_mons_after_conflict) = gateway.get_json("/v1/monitors?all=true").await;
-    assert_eq!(
-        all_mons_after_conflict["monitors"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-
-    // 4. 秒退命令（true）走完后写入 triggers（具体秒退降级 Link 的确定性边界另在 `service::item_wait::tests` 测，这里验端到端不报错、记进 triggers 并推动 revision）。
-    let goal_fast = create_goal(&gateway, "秒退事项").await;
-    let (code_fast, body_fast) = gateway
-        .post_json(
-            "/v1/monitors",
-            monitor_req(
-                &session,
-                &run,
-                "p2-fast-1",
-                "秒退命令",
-                "true",
-                Some(&goal_fast),
-                Some("等 true"),
-                Some(1),
-            ),
-        )
-        .await;
-    assert_eq!(code_fast, 200, "{body_fast}");
-    let (_, d_fast) = gateway.get_json(&format!("/v1/matters/{goal_fast}")).await;
-    assert_eq!(d_fast["matter"]["revision"], 2, "{d_fast}");
-    assert_eq!(d_fast["matter"]["triggers"].as_array().unwrap().len(), 1);
-
-    post_ok(
-        &gateway,
-        &format!("/v1/monitors/{long_handle}/stop"),
-        json!({}),
-    )
-    .await;
-    gate.release();
-    wait_run(gateway.state(), &run).await;
-    gateway.stop().await;
-}
-
 #[tokio::test]
 async fn activity_filtered_by_bot_keeps_children_of_unassigned_items() {
     let gate = Gate::new();
@@ -1183,43 +760,18 @@ async fn activity_filtered_by_bot_keeps_children_of_unassigned_items() {
     let (_, panel) = gateway
         .get_json(&format!("/v1/bots/{DEFAULT_BOT_ID}/activity"))
         .await;
-    let reply = post_ok(
-        &gateway,
-        "/v1/monitors",
-        monitor_req(
-            &session,
-            &run,
-            "mon",
-            "监听",
-            "sleep 30",
-            Some(&id),
-            None,
-            None,
-        ),
-    )
-    .await;
-    let handle = reply["handle"].as_str().unwrap();
     let (_, all) = gateway.get_json("/v1/activity").await;
     let (_, filtered) = gateway
         .get_json(&format!("/v1/activity?bot={DEFAULT_BOT_ID}"))
         .await;
-    post_ok(&gateway, &format!("/v1/monitors/{handle}/stop"), json!({})).await;
     gate.release();
     wait_run(gateway.state(), &run).await;
     gateway.stop().await;
-    assert_eq!(all["tracked"]["items"][0]["attached_count"], 3, "{all}");
+    assert_eq!(all["tracked"]["items"][0]["attached_count"], 2, "{all}");
     assert_eq!(panel["workers"][0]["handle"], worker["handle"], "{panel}");
     assert_eq!(
         filtered["tracked"]["workers"][0]["task"]["handle"], worker["handle"],
         "{filtered}"
     );
     assert_eq!(filtered["tracked"]["wakes"][0]["item"], id, "{filtered}");
-    assert_eq!(
-        filtered["tracked"]["monitors"][0]["monitor"]["session_kind"], "main",
-        "{filtered}"
-    );
-    assert_eq!(
-        filtered["tracked"]["monitors"][0]["monitor"]["handle"], handle,
-        "{filtered}"
-    );
 }

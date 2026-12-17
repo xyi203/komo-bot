@@ -12,8 +12,8 @@ use komo_kernel::protocol::config::{ConfigIssue, IssueSeverity, SourceFile};
 use komo_kernel::protocol::http::{
     CompactionSummary, ConfigCheckResponse, ConfigReloadResponse, HealthResponse,
     InterventionDetail, InterventionKind, InterventionListResponse, InterventionSummary,
-    InterventionVerdict, ItemSchedule, McpReconnectResponse, McpServerState, McpServerStatus,
-    ModelWindow, MonitorListResponse, RunDetail, SessionListResponse, SessionSearchResponse,
+    InterventionVerdict, ItemSchedule, JobListResponse, McpReconnectResponse, McpServerState,
+    McpServerStatus, ModelWindow, RunDetail, SessionListResponse, SessionSearchResponse,
     SessionSummary, TelemetryHealth, ToolCallSummary, WindowSource,
 };
 use komo_kernel::types::memory::{Provenance, RecallDiagnostics, RetrievalMode};
@@ -102,8 +102,8 @@ pub fn session_search(response: &SessionSearchResponse) -> String {
         if let Some(parent) = &hit.parent_session {
             facts.push(format!("派它的会话 {parent}"));
         }
-        if !hit.monitors.is_empty() {
-            facts.push(format!("监听 {}", hit.monitors.join("、")));
+        if !hit.jobs.is_empty() {
+            facts.push(format!("后台作业 {}", hit.jobs.join("、")));
         }
         out.push(format!("  {}", facts.join(" · ")));
         for snippet in &hit.snippets {
@@ -113,14 +113,14 @@ pub fn session_search(response: &SessionSearchResponse) -> String {
     out.join("\n")
 }
 
-/// `komo monitor list`：一个监听一行——短号、状态、已跑多久、距截止还有多久、标题、挂它的会话；
-/// 脚本缩进在下一行。`now` 由调用方给。
-pub fn monitor_list(response: &MonitorListResponse, now: Timestamp) -> String {
-    if response.monitors.is_empty() {
-        return "没有监听".into();
+/// `komo bg list`：一个后台作业一行——短号、状态、已跑多久、标题、挂它的会话；
+/// 命令缩进在下一行。`now` 由调用方给。
+pub fn job_list(response: &JobListResponse, now: Timestamp) -> String {
+    if response.jobs.is_empty() {
+        return "没有后台作业".into();
     }
     let mut out = Vec::new();
-    for monitor in &response.monitors {
+    for monitor in &response.jobs {
         let state = match (monitor.state.as_str(), &monitor.reason) {
             ("ended", Some(reason)) => format!("已结束（{reason}）"),
             ("ended", None) => "已结束".into(),
@@ -135,12 +135,6 @@ pub fn monitor_list(response: &MonitorListResponse, now: Timestamp) -> String {
             line.push_str(&format!(
                 " · 已跑 {}",
                 komo_kernel::types::task::duration_words(end - monitor.started_at)
-            ));
-        }
-        if monitor.state != "ended" {
-            line.push_str(&format!(
-                " · 距截止 {}",
-                komo_kernel::types::task::duration_words(monitor.deadline - now)
             ));
         }
         line.push_str(&format!(" · 「{}」", monitor.title));

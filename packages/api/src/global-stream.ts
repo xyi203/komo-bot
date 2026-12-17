@@ -12,7 +12,7 @@ import { notifyUnauthorized } from "./unauthorized";
 // 按帧失效重取；断开期间（以及老 Gateway 没有这条流时）退回原来的轮询。
 
 /** `event:` 行的名字，就是 `GlobalChange` 的 `kind`。 */
-const KINDS = ["run", "talk", "workers", "monitors", "automations", "items", "resync"] as const;
+const KINDS = ["run", "talk", "workers", "jobs", "automations", "items", "resync"] as const;
 const RETRY_MIN_MS = 1000;
 const RETRY_MAX_MS = 15000;
 

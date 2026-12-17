@@ -12,8 +12,8 @@ use komo_gateway::config::{LoadOptions, load_config};
 use komo_gateway::skills::{OfferContext, SkillRegistry, one_line};
 use komo_kernel::protocol::http::{
     CancelRunRequest, InterventionAnswerRequest, InterventionListQuery, InterventionVerdict,
-    MemoryEditOp, MemoryEditRequest, MemoryForgetRequest, MemoryMigrateRequest, MemoryReadRequest,
-    MemoryRecallRequest, MemoryRetainRequest, MonitorListQuery, MonitorListResponse,
+    JobListQuery, JobListResponse, MemoryEditOp, MemoryEditRequest, MemoryForgetRequest,
+    MemoryMigrateRequest, MemoryReadRequest, MemoryRecallRequest, MemoryRetainRequest,
     ProviderMemoryQuery, SessionListQuery, SessionSearchQuery, TidyUpSetRequest,
 };
 use komo_kernel::types::ids::{RunId, SessionId};
@@ -69,29 +69,27 @@ pub async fn session_search(client: &KomoClient, query: &str, limit: Option<u32>
     Ok(render::session_search(&response))
 }
 
-/// `komo monitor list`：监听清单（只读，roadmap-muse S4）。
-pub async fn monitor_list(client: &KomoClient, all: bool) -> Outcome {
+/// `komo bg list`：后台作业清单（转后台的命令与让出的脚本，只读）。
+pub async fn bg_list(client: &KomoClient, all: bool) -> Outcome {
     let response = client
-        .list_monitors(&MonitorListQuery { all })
+        .list_jobs(&JobListQuery { all })
         .await
         .map_err(failed)?;
-    Ok(render::monitor_list(&response, jiff::Timestamp::now()))
+    Ok(render::job_list(&response, jiff::Timestamp::now()))
 }
 
-/// `komo monitor stop`：停一个监听，回显停下之后的那一行。
-pub async fn monitor_stop(client: &KomoClient, handle: &str) -> Outcome {
-    let monitor = client.stop_monitor(handle).await.map_err(failed)?;
-    Ok(render::monitor_list(
-        &MonitorListResponse {
-            monitors: vec![monitor],
-        },
+/// `komo bg stop`：停一个后台作业（等进程组退出后才返回），回显停下之后的那一行。
+pub async fn bg_stop(client: &KomoClient, handle: &str) -> Outcome {
+    let job = client.stop_job(handle).await.map_err(failed)?;
+    Ok(render::job_list(
+        &JobListResponse { jobs: vec![job] },
         jiff::Timestamp::now(),
     ))
 }
 
-/// `komo monitor wait`：等转后台的命令或脚本结束，打出服务端答的那段话。
-pub async fn monitor_wait(client: &KomoClient, handle: &str, timeout: Option<u64>) -> Outcome {
-    let reply = client.wait_monitor(handle, timeout).await.map_err(failed)?;
+/// `komo bg wait`：等转后台的命令或脚本结束，打出服务端答的那段话。
+pub async fn bg_wait(client: &KomoClient, handle: &str, timeout: Option<u64>) -> Outcome {
+    let reply = client.wait_job(handle, timeout).await.map_err(failed)?;
     Ok(reply.text)
 }
 

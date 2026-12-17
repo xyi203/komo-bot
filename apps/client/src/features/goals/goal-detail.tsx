@@ -1,5 +1,5 @@
-import { actMatter, addMatterNote, assignMatter, isApiError, keys, stopMonitor, useBots, useInterventions, useMatter, uuid } from "@komo/api";
-import type { ActivityWaiting, Matter, MatterActionRequest, MatterActivity, MatterDetail, MatterTrigger, MonitorSummary } from "@komo/protocol";
+import { actMatter, addMatterNote, assignMatter, isApiError, keys, useBots, useInterventions, useMatter, uuid } from "@komo/api";
+import type { ActivityWaiting, Matter, MatterActionRequest, MatterActivity, MatterDetail, MatterTrigger } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useState, type FormEvent, type ReactNode } from "react";
@@ -12,18 +12,15 @@ import { useDefaultBot } from "@/features/bots/use-default-bot";
 import { presetDraft } from "@/features/composer/draft";
 import { NativeSelect } from "@/features/settings/controls";
 import { errorText } from "@/lib/errors";
-import { formatElapsed, formatRelative } from "@/lib/format";
+import { formatRelative } from "@/lib/format";
 import { showToast } from "@/lib/toast";
 import { m } from "@/paraglide/messages.js";
 import { AskCard } from "./ask-card";
 import { displayLabel, displayTone, dueOf, formatInstantDay, isClosed, isOngoing, isTracked, serverText, statusLabel } from "./model";
-import { ArrowLink, FormError, Hint, Input, ItemBody, itemClass, Kv, Label, linkClass, listClass, Notice, Pill, Section, Textarea, TextButton } from "./parts";
+import { FormError, Hint, Input, ItemBody, itemClass, Kv, Label, linkClass, listClass, Notice, Pill, Section, Textarea, TextButton } from "./parts";
 import { GoalChips, GoalTimeline, useBotIndex } from "./goal-timeline";
 import { ScheduleRow } from "./schedule";
 import { BackLink, Chip } from "./timeline-ui";
-import { matchesMonitor } from "./waits";
-import { monitorEnd } from "@/features/activity/monitor";
-import { monitorEndText } from "@/features/activity/monitor-detail";
 
 // 每个状态能做什么（docs/goals.md §4 的表；「不再追踪」对有终点的目标是搁置 `park`，对没有终点的是 `retire`，docs/redesign.md §1.4）。
 type Verb = "done" | "next" | "wait" | "park" | "edit" | "drop" | "resume" | "reopen" | "retire" | "unlink";
@@ -109,14 +106,13 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
   const due = dueOf(matter, today);
   const chat = overview?.chat;
   const triggers = matter.triggers ?? [];
-  const monitors = overview?.monitors ?? [];
   const activity = overview?.activity ?? [];
   const latest = activity.filter(({ task }) => task.source === "dispatched")
     .sort((a, b) => Date.parse(b.task.ended_at ?? b.task.started_at) - Date.parse(a.task.ended_at ?? a.task.started_at))[0]?.task;
   const waitingForOwner = !!status?.intervention || activity.some((row) => row.waiting);
   const needsOwner = status?.display === "needs_you" || !!status?.question || waitingForOwner;
   const display = status?.display;
-  const review = tracked && !ongoing && !needsOwner && matter.state !== "waiting" && !monitors.some((monitor) => monitor.state !== "ended") && latest?.outcome === "done" && latest.ended_at
+  const review = tracked && !ongoing && !needsOwner && matter.state !== "waiting" && latest?.outcome === "done" && latest.ended_at
     && Date.parse(latest.ended_at) >= Date.parse(matter.updated_at)
     && !activity.some(({ task }) => task.state === "running" || task.state === "waiting");
 
@@ -125,19 +121,6 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
     queryClient.invalidateQueries({ queryKey: keys.bots }),
     queryClient.invalidateQueries({ queryKey: keys.activity }),
   ]);
-
-  const stop = async (handle: string) => {
-    setBusy("stop");
-    setFail("");
-    try {
-      await stopMonitor(handle);
-      await Promise.all([refresh(), queryClient.invalidateQueries({ queryKey: keys.monitors })]);
-    } catch (error) {
-      setFail(errorText(error));
-    } finally {
-      setBusy(null);
-    }
-  };
 
   /** 发一个动作；成功回 true。 */
   const run = async (verb: Verb, fields: MatterActionRequest = {}): Promise<boolean> => {
@@ -321,14 +304,7 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
         {triggers.length > 0 && (
           <div className={listClass + " mt-3"}>
             {triggers.map((trigger) => (
-              <WaitRow
-                key={JSON.stringify(trigger)}
-                trigger={trigger}
-                monitor={monitors.find((monitor) => matchesMonitor(trigger, monitor))}
-                busy={busy !== null}
-                onStop={(handle) => void stop(handle)}
-                onUnlink={!closed && trigger.kind === "monitor" ? () => void run("unlink", { trigger }) : undefined}
-              />
+              <WaitRow key={JSON.stringify(trigger)} trigger={trigger} />
             ))}
           </div>
         )}
@@ -507,54 +483,10 @@ function PendingIssues({ activity, intervention }: { activity: MatterActivity[];
   return issues.map((issue) => <IssueCard key={issue.handle} item={issue} />);
 }
 
-/** 结束原因按界面语言（Gateway 的中文 `detail` 在监听详情里原样给）。 */
-function endText(monitor: MonitorSummary) {
-  const end = monitorEnd(monitor);
-  return end && monitorEndText(end);
-}
-
-function WaitRow({ trigger, monitor, busy, onStop, onUnlink }: {
-  trigger: MatterTrigger;
-  monitor?: MonitorSummary;
-  busy: boolean;
-  onStop: (handle: string) => void;
-  onUnlink?: () => void;
-}) {
-  const [confirm, setConfirm] = useState(false);
-  const title = monitor?.title || monitor?.command || wakeText(trigger);
-  const ended = monitor?.state === "ended";
-  const duration = monitor?.ended_at && formatElapsed(monitor.started_at, Date.parse(monitor.ended_at));
+function WaitRow({ trigger }: { trigger: MatterTrigger }) {
   return (
     <div className={itemClass}>
-      <ItemBody
-        icon={<Icon name="clock" />}
-        title={monitor ? (
-          <Link to="/activity/monitor/$handle" params={{ handle: monitor.handle.replace(/^#/, "") }} className={linkClass}>
-            <ArrowLink>{title}</ArrowLink>
-          </Link>
-        ) : title}
-        end={
-          <>
-            {monitor && (ended ? m.goal_monitor_ended() : m.goal_monitor_running())}
-            {monitor && !ended && (confirm ? (
-              <>
-                <TextButton tone="danger" disabled={busy} onClick={() => { setConfirm(false); onStop(monitor.handle); }}>
-                  {m.goal_monitor_confirm_stop()}
-                </TextButton>
-                <TextButton tone="quiet" disabled={busy} onClick={() => setConfirm(false)}>{m.cancel()}</TextButton>
-              </>
-            ) : (
-              <TextButton tone="quiet" disabled={busy} onClick={() => setConfirm(true)}>{m.goal_monitor_stop()}</TextButton>
-            ))}
-            {onUnlink && (!confirm || ended) && (
-              <TextButton tone="quiet" disabled={busy} onClick={onUnlink} className="ml-2">
-                {m.matter_unlink()}
-              </TextButton>
-            )}
-          </>
-        }
-        desc={ended ? [endText(monitor), duration].filter(Boolean).join(" · ") : confirm && monitor ? m.goal_monitor_stop_hint({ command: monitor.command }) : undefined}
-      />
+      <ItemBody icon={<Icon name="clock" />} title={wakeText(trigger)} />
     </div>
   );
 }
@@ -567,8 +499,6 @@ function wakeText(trigger: MatterTrigger): string {
       return m.goal_wake_cron({ id: trigger.job });
     case "task":
       return m.goal_wake_worker({ id: trigger.handle });
-    case "monitor":
-      return m.goal_wake_monitor({ id: trigger.monitor });
   }
 }
 

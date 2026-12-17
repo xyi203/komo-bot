@@ -103,8 +103,8 @@ pub enum GlobalChange {
     },
     /// worker（任务）清单有变：派出、状态变化、交回、归档。`changed` 是变了的会话 id。
     Workers { changed: Vec<String> },
-    /// 监听清单有变：挂上、结束、停下。`changed` 是变了的短号。
-    Monitors { changed: Vec<String> },
+    /// 后台作业清单有变：转后台、结束、停下。`changed` 是变了的短号。
+    Jobs { changed: Vec<String> },
     /// 定时清单有变：建、删、改、跑过一次。`changed` 是变了的定时 id。
     Automations { changed: Vec<String> },
     /// 事项（目标与领域）有变。`changed` 是变了的事项 id。

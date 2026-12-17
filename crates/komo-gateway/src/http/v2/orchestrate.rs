@@ -1,19 +1,17 @@
-//! 编排命令的服务端：`komo worker start|send|status`、`komo monitor start`（`docs/lean.md` §2.2、§6.5）。
+//! 编排命令的服务端：`komo worker start|send|status`（`docs/lean.md` §2.2、§6.5）。
 //!
-//! 路由挂在 [`super::tasks`] 与 [`super::monitors`]，业务都在这里：把 `KOMO_SESSION` / `KOMO_RUN`
+//! 路由挂在 [`super::tasks`]，业务都在这里：把 `KOMO_SESSION` / `KOMO_RUN`
 //! 解析成调用方，校验参数（与旧工具的 `prepare` 同一套规则），再交给 runtime 的 `Harness`
 //! 做一次提交。被拒时的报错正文写明为什么和下一步（`docs/lean.md` §7.6）。
 
 use komo_kernel::durable::SessionKind;
 use komo_kernel::durable::legacy_ids::submission_of;
 use komo_kernel::protocol::http::{
-    CallerIdentity, CommandReply, ErrorCode, MonitorStartRequest, WorkerSendRequest,
-    WorkerStartRequest,
+    CallerIdentity, CommandReply, ErrorCode, WorkerSendRequest, WorkerStartRequest,
 };
 use komo_kernel::types::delegate::{DelegateContract, SchemaMode};
 use komo_kernel::types::ids::SessionId;
 use komo_kernel::types::model::Effort;
-use komo_kernel::types::monitor::MonitorDelivery;
 use komo_runtime::durable::harness::CliCaller;
 use komo_runtime::durable::harness::orchestration::{Reply, task};
 
@@ -393,42 +391,4 @@ pub(super) async fn worker_status(
         .await
         .map_err(crate::service::durable::SessionError::from)?;
     command_reply(reply)
-}
-
-pub(super) async fn monitor_start(
-    state: &GatewayState,
-    request: MonitorStartRequest,
-) -> ApiResult<CommandReply> {
-    let core = state.core()?;
-    let caller = resolve_caller(core, &request.caller).await?;
-    if request.command.trim().is_empty() {
-        return Err(ApiFailure::invalid(
-            "监听要有一个跑着的脚本：写在 `--` 后面，例如 komo monitor start --title T -- 'tail -f log | grep --line-buffered ERROR'",
-        ));
-    }
-    let title = request.title.trim().to_owned();
-    if title.is_empty() {
-        return Err(ApiFailure::invalid(
-            "监听要给 --title：它是监听在每条事件里的名字",
-        ));
-    }
-    let cwd = request
-        .cwd
-        .as_deref()
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
-    if request.on_exit && request.delivery.is_some() {
-        return Err(ApiFailure::invalid("on_exit 与 delivery 不能同时指定"));
-    }
-    let delivery = request
-        .delivery
-        .unwrap_or(if request.on_exit || request.wait_for.is_some() {
-            MonitorDelivery::Exit
-        } else {
-            MonitorDelivery::Events
-        });
-    Ok(
-        item_wait::start_monitor_with_item(state, core, &caller.who, request, title, cwd, delivery)
-            .await?,
-    )
 }

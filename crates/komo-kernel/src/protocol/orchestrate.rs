@@ -66,35 +66,6 @@ pub struct WorkerSendRequest {
     pub item: Option<String>,
 }
 
-/// `POST /v1/monitors`：挂一个监听。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MonitorStartRequest {
-    pub caller: CallerIdentity,
-    pub request_key: RequestKey,
-    pub title: String,
-    /// 交给 `bash -c` 的脚本。
-    pub command: String,
-    /// 命令行所在的目录；不给就用会话的工作目录。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cwd: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timeout_minutes: Option<u64>,
-    #[serde(default)]
-    pub resume_after_restart: bool,
-    /// 只在进程退出时唤醒一次。
-    #[serde(default)]
-    pub on_exit: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delivery: Option<crate::types::monitor::MonitorDelivery>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wait_for: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expected_revision: Option<u32>,
-    /// `--item`：把这个监听挂到哪个 Item 上（记进 Item 的触发器）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub item: Option<String>,
-}
-
 /// 一次编排命令的回话：第一行给人读，`handle` 是机读的第二行（`handle=…`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -105,11 +76,11 @@ pub struct CommandReply {
     pub handle: Option<String>,
 }
 
-/// `POST /v1/monitors/{handle}/wait`（`komo monitor wait`）：等转后台的命令或脚本结束，至多
+/// `POST /v1/bg/{handle}/wait`（`komo bg wait`）：等转后台的命令或脚本结束，至多
 /// `timeout_secs`。对话会话里上限 9 秒（同 `bash` 的 sleep 限制），worker 会话 600 秒。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct MonitorWaitRequest {
+pub struct JobWaitRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<u64>,
 }

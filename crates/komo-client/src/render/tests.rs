@@ -97,6 +97,7 @@ fn a_monitor_list_shows_age_deadline_title_and_session() {
         handle: "7".into(),
         title: "CI".into(),
         session: Some(SessionId::from_raw("sess-1")),
+        session_kind: None,
         state: "running".into(),
         reason: None,
         detail: None,

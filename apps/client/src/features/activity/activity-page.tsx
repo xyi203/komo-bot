@@ -37,7 +37,7 @@ function When({ iso, className }: { iso?: string; className?: string }) {
   return <time dateTime={iso} title={formatDateTime(iso)} className={cn("shrink-0 text-small text-faint tabular-nums", className)}>{text}</time>;
 }
 
-/** 一行：状态图标、#编号、标题（单行截断）、行尾小计数 / 状态、相对时间。点进去是详情，不进会话。 */
+/** 一行：状态图标、#编号、标题（单行截断）、行尾小计数 / 状态、相对时间。 */
 const childRow = "-mx-2 flex min-h-10 min-w-0 items-center gap-x-2.5 rounded-inner px-2 py-1.5 text-body leading-5 text-text no-underline transition-colors hover:bg-hover-on-white";
 const Num = ({ n }: { n?: string | number }) => (n ? <span className="shrink-0 text-label text-faint tabular-nums">#{n}</span> : null);
 type RowLink = { worker: string } | { monitor: string } | { automations: true };
@@ -183,8 +183,7 @@ export function ActivityPage() {
   const tab: Tab = search.tab === "done" ? "done" : "tracked";
   const setTab = (next: Tab) => void navigate({ to: "/activity", search: next === "done" ? { tab: "done" } : {}, replace: true });
   const [creating, setCreating] = useState(false);
-  const [showAll, setShowAll] = useState(false);
-  const activity = useActivity();
+  const activity = useActivity(undefined, tab === "done" ? DONE_PAGE : 1);
   const now = useNow(true);
   const data = activity.data;
   const loading = activity.isPending;
@@ -198,7 +197,7 @@ export function ActivityPage() {
   const loose = trackedWorkers.length + trackedMonitors.length + trackedWakes.length;
   const trackedCount = attention.length + trackedItems.length + loose;
 
-  const done: Entry[] = data
+  const done: Entry[] = data && tab === "done"
     ? [
         ...data.done.items.map((row) => ({ id: "item-" + row.matter.id, time: row.time, node: <MatterRow row={row} /> })),
         ...data.done.workers.map((w) => ({ id: w.task.session, time: workerTime(w), node: <WorkerChild worker={w} now={now} /> })),
@@ -208,7 +207,9 @@ export function ActivityPage() {
     : [];
 
   const labels: Record<Tab, string> = { tracked: m.activity_tab_tracked(), done: m.activity_tab_done() };
-  const counts: Record<Tab, number> = { tracked: trackedCount, done: done.length };
+  const history = data?.done;
+  const total = history ? history.total ?? (history.items.length + history.workers.length + history.monitors.length + history.cron_runs.length) : 0;
+  const counts: Record<Tab, number> = { tracked: trackedCount, done: total };
   const empty = tab === "tracked" ? !trackedCount : !done.length;
 
   return (
@@ -268,13 +269,13 @@ export function ActivityPage() {
         ) : (
           done.length > 0 && (
             <ul className="m-0 mt-3 list-none p-0">
-              {(showAll ? done : done.slice(0, DONE_PAGE)).map(({ id, node }) => (id.startsWith("item-") ? <Fragment key={id}>{node}</Fragment> : <li key={id} className="py-0.5">{node}</li>))}
+              {done.map(({ id, node }) => (id.startsWith("item-") ? <Fragment key={id}>{node}</Fragment> : <li key={id} className="py-0.5">{node}</li>))}
             </ul>
           )
         )}
-        {tab === "done" && !showAll && done.length > DONE_PAGE && (
-          <button type="button" onClick={() => setShowAll(true)} className="-ml-2 mt-4 inline-flex min-h-10 cursor-pointer items-center gap-1 rounded-control px-2 text-label text-muted hover:bg-hover-on-white hover:text-text">
-            {m.activity_show_more({ count: done.length - DONE_PAGE })}
+        {tab === "done" && activity.hasNextPage && (
+          <button type="button" disabled={activity.isFetching} onClick={() => void activity.fetchNextPage()} className="-ml-2 mt-4 inline-flex min-h-10 cursor-pointer items-center gap-1 rounded-control px-2 text-label text-muted hover:bg-hover-on-white hover:text-text">
+            {m.activity_show_more({ count: Math.min(DONE_PAGE, Math.max(1, counts.done - done.length)) })}
             <Icon name="down" className="size-3.5" />
           </button>
         )}

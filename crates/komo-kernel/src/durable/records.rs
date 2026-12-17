@@ -395,6 +395,8 @@ pub struct SubmissionRecord {
     /// 地方（`legacy_events` 的 `run.accepted` / `run.queued` 时间）退回前一条记录的时间。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<InputMemory>,
     #[serde(flatten)]
     pub kind: SubmissionKind,
 }
@@ -423,6 +425,13 @@ pub enum SubmissionSettlement {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputMemory {
+    pub agent: String,
+    pub mode: crate::types::agent::MemoryMode,
+    pub scope: Option<crate::types::memory::MemoryScope>,
+}
+
 impl SubmissionRecord {
     pub fn queued_input(
         id: SubmissionId,
@@ -434,6 +443,7 @@ impl SubmissionRecord {
             conversation,
             request_id: request_id.map(str::to_owned),
             created_at: None,
+            memory: None,
             kind: SubmissionKind::Input {
                 state: InputState::Queued,
             },
@@ -450,6 +460,7 @@ impl SubmissionRecord {
             conversation,
             request_id: request_id.map(str::to_owned),
             created_at: None,
+            memory: None,
             kind: SubmissionKind::Write {
                 state: WriteState::Queued,
             },
@@ -681,6 +692,7 @@ mod tests {
             conversation: ConversationId::new(1),
             request_id: Some("r".into()),
             created_at: None,
+            memory: None,
             kind: SubmissionKind::Input {
                 state: InputState::Placed {
                     entry: EntryId::new(4),

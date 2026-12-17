@@ -99,11 +99,13 @@ export function MonitorDetailPage({ handle }: { handle: string }) {
   // 同动态列表：主对话叫 bot 名（不是它的标题），别的会话用标题；还在取就先不显示
   const loading = Boolean(monitor.session) && (session.isPending || bots.isPending);
   const place = placeName(monitor.session, bots.data?.bots, summary) ?? (summary?.kind === "main" ? m.monitor_place_main() : loading ? undefined : m.monitor_place_unknown());
-  const target = monitor.session ? placeTarget(monitor.session, summary?.kind) : undefined;
+  const target = monitor.session ? placeTarget(monitor.session, monitor.session_kind ?? summary?.kind) : undefined;
   const placeLink = place && target ? (
     "worker" in target
       ? <Link to="/activity/worker/$session" params={{ session: target.worker }} className="text-text underline decoration-rule underline-offset-2 hover:decoration-text">{place}</Link>
-      : <Link to="/sessions/$sessionId" params={{ sessionId: target.session }} className="text-text underline decoration-rule underline-offset-2 hover:decoration-text">{place}</Link>
+      : "automations" in target
+        ? <Link to="/automations" className="text-text underline decoration-rule underline-offset-2 hover:decoration-text">{place}</Link>
+        : <Link to="/sessions/$sessionId" params={{ sessionId: target.session }} className="text-text underline decoration-rule underline-offset-2 hover:decoration-text">{place}</Link>
   ) : place;
   const mark = <Icon name="loop" className={cn("size-3.5 shrink-0", tone === "running" ? "text-accent" : tone === "failed" ? "text-negative" : "text-muted")} />;
   const delivery = deliveryText(monitor.delivery);
@@ -122,7 +124,7 @@ export function MonitorDetailPage({ handle }: { handle: string }) {
         </div>
         {target && place && (
           <div className="mt-4 flex flex-wrap gap-2">
-            <Chip icon={"worker" in target ? "worker" : "chat"} to={target}>{place}</Chip>
+            <Chip icon={"worker" in target ? "worker" : "automations" in target ? "clock" : "chat"} to={target}>{place}</Chip>
           </div>
         )}
         <Rail>

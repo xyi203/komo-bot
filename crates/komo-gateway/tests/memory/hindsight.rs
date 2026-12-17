@@ -566,3 +566,139 @@ async fn migration_sends_active_and_candidate_with_stable_keys_and_reruns_cleanl
             || s.key.contains("m-arch"))
     );
 }
+
+#[tokio::test]
+async fn retain_preserves_admission_scope_after_reload() {
+    for (id, dir, expected) in [
+        (MUTE_ID, "mute", None),
+        (
+            HELPER_ID,
+            "helper",
+            Some(MemoryScope::Agent {
+                agent_id: HELPER_ID.into(),
+            }),
+        ),
+        (
+            CODER_ID,
+            "coder",
+            Some(MemoryScope::Project {
+                project_id: "acme".into(),
+            }),
+        ),
+    ] {
+        let fake = Arc::new(Fake::default());
+        let config = config_for(id);
+        let home = Home::with_config(&config);
+        prepare_bots(home.path());
+        let gateway = super::gateway(&config)
+            .at(home.path())
+            .scripted(ScriptedLlm::new(vec![vec![text_round(1, "好")]]))
+            .memory_backend(fake.clone())
+            .start()
+            .await;
+        let (_, run) = a_run(&gateway, "a", "你好").await;
+        wait_for_terminal(&gateway, &run).await;
+        komo_gateway::service::test_support::write_bot(home.path(), dir, id, dir, "main", "");
+        gateway.reload().await;
+        gateway
+            .state()
+            .memory_service
+            .retainer()
+            .process_pending(&*fake, jiff::SignedDuration::ZERO, 8)
+            .await
+            .unwrap();
+        assert_eq!(
+            fake.sent
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|s| s.scope.clone())
+                .collect::<Vec<_>>(),
+            expected.into_iter().collect::<Vec<_>>()
+        );
+    }
+}
+
+#[tokio::test]
+async fn retain_rotates_past_failed_sessions_and_backs_off() {
+    let fake = Arc::new(Fake::default());
+    let gateway = start(
+        &config_for(ASSISTANT_ID),
+        &fake,
+        ScriptedLlm::new((0..9).map(|_| vec![text_round(1, "好")]).collect()),
+    )
+    .await;
+    for n in 0..9 {
+        let (_, run) = a_run(&gateway, &format!("r{n}"), "你好").await;
+        wait_for_terminal(&gateway, &run).await;
+    }
+    let pump = || {
+        gateway.state().memory_service.retainer().process_pending(
+            &*fake,
+            jiff::SignedDuration::ZERO,
+            8,
+        )
+    };
+    *fake.down.lock().unwrap() = true;
+    assert_eq!(pump().await.unwrap().failed, 8);
+    *fake.down.lock().unwrap() = false;
+    assert_eq!(pump().await.unwrap().retained, 1);
+    assert!(pump().await.unwrap().is_quiet());
+}
+
+#[tokio::test]
+async fn retain_resumes_pending_suffix_after_restart() {
+    let fake = Arc::new(Fake::default());
+    let config = config_for(HELPER_ID);
+    let home = Home::with_config(&config);
+    prepare_bots(home.path());
+    let mut gateway = super::gateway(&config)
+        .at(home.path())
+        .scripted(ScriptedLlm::new(
+            (0..3).map(|_| vec![text_round(1, "好")]).collect(),
+        ))
+        .memory_backend(fake.clone())
+        .start()
+        .await;
+    let (session, run) = a_run(&gateway, "one", "第一条").await;
+    wait_for_terminal(&gateway, &run).await;
+    for (key, text) in [("two", "第二条"), ("three", "第三条")] {
+        let report = gateway
+            .state()
+            .memory_service
+            .retainer()
+            .process_pending(&*fake, jiff::SignedDuration::ZERO, 8)
+            .await
+            .unwrap();
+        assert_eq!(report.retained, 1);
+        let run = super::run_in(&gateway, &session, key, text).await;
+        wait_for_terminal(&gateway, &run).await;
+    }
+    komo_gateway::service::test_support::write_bot(
+        home.path(),
+        "helper",
+        HELPER_ID,
+        "helper",
+        "main",
+        "",
+    );
+    gateway.restart_with(&config).await;
+    let report = gateway
+        .state()
+        .memory_service
+        .retainer()
+        .process_pending(&*fake, jiff::SignedDuration::ZERO, 8)
+        .await
+        .unwrap();
+    assert_eq!(report.retained, 1);
+    let sent = fake.sent.lock().unwrap();
+    assert_eq!(sent.len(), 3);
+    assert!(sent[2].text.contains("第三条"));
+    assert!(!sent[2].text.contains("第二条"));
+    assert_eq!(
+        sent[2].scope,
+        MemoryScope::Agent {
+            agent_id: HELPER_ID.into()
+        }
+    );
+}

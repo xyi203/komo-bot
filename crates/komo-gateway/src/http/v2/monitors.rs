@@ -4,9 +4,12 @@
 //! `POST /v1/monitors/{handle}/stop`：操作者停一个监听（`komo monitor stop`）。与模型的 `monitor_stop`
 //! 同一套登记（`ended{stopped}`），结束消息照常交回挂它的会话。
 
+use std::collections::{HashMap, hash_map::Entry};
+
 use axum::extract::{Path, Query, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use komo_kernel::durable::{ConversationId, SessionKind};
 use komo_kernel::protocol::http::{
     CommandReply, MonitorListQuery, MonitorListResponse, MonitorStartRequest, MonitorSummary,
 };
@@ -17,7 +20,7 @@ use komo_runtime::durable::harness::orchestration::monitor::{self, MonitorState}
 use crate::http::Api;
 use crate::http::error::ApiResult;
 use crate::service::durable::DurableCore;
-use crate::service::durable::sessions::{SessionError, time_of};
+use crate::service::durable::sessions::{SessionError, kind_name, time_of};
 
 /// 清单里脚本最多留几个字。
 const COMMAND_CHARS: usize = 120;
@@ -94,20 +97,50 @@ pub(crate) async fn summaries(
     core: &DurableCore,
     all: bool,
 ) -> Result<Vec<MonitorSummary>, SessionError> {
-    let mut records = monitor::list(&*core.storage)
+    let records = monitor::list(&*core.storage)
         .await
         .map_err(SessionError::from)?;
+    summaries_from(core, records, all).await
+}
+
+async fn source(
+    core: &DurableCore,
+    conversation: ConversationId,
+) -> Result<(Option<SessionId>, Option<String>), SessionError> {
+    let Some(id) = core
+        .storage
+        .conversation(conversation)
+        .await?
+        .and_then(|c| c.session)
+    else {
+        return Ok((None, None));
+    };
+    let kind = core
+        .storage
+        .session(&id)
+        .await?
+        .map(|record| match record.kind {
+            SessionKind::Cron => "cron".to_owned(),
+            kind => kind_name(kind).to_owned(),
+        });
+    Ok((Some(SessionId::from_raw(id)), kind))
+}
+
+pub(crate) async fn summaries_from(
+    core: &DurableCore,
+    mut records: Vec<monitor::MonitorRecord>,
+    all: bool,
+) -> Result<Vec<MonitorSummary>, SessionError> {
     records.retain(|record| all || record.is_live());
     records.sort_by_key(|record| (!record.is_live(), record.started_at));
     let mut monitors = Vec::with_capacity(records.len());
+    let mut sources = HashMap::new();
     for record in records {
-        let session = core
-            .storage
-            .conversation(record.conversation)
-            .await
-            .map_err(SessionError::from)?
-            .and_then(|conversation| conversation.session)
-            .map(SessionId::from_raw);
+        let (session, session_kind) = match sources.entry(record.conversation) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(source(core, record.conversation).await?),
+        }
+        .clone();
         let (state, reason, detail, ended_at) = match &record.state {
             MonitorState::Starting => ("starting", None, None, None),
             MonitorState::Running => ("running", None, None, None),
@@ -137,6 +170,7 @@ pub(crate) async fn summaries(
             handle: record.handle(),
             title: record.title.clone(),
             session,
+            session_kind,
             state: state.to_owned(),
             reason,
             detail,

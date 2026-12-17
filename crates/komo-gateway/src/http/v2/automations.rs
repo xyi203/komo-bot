@@ -103,7 +103,7 @@ fn cron_summary(job: &CronJob) -> AutomationSummary {
     }
 }
 
-async fn wake_summary(
+pub(crate) async fn wake_summary(
     state: &crate::service::state::GatewayState,
     record: &AutomationRecord,
 ) -> ApiResult<AutomationSummary> {

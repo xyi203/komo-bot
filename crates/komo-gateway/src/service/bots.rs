@@ -9,8 +9,8 @@ use std::collections::HashMap;
 
 use jiff::Timestamp;
 use komo_kernel::protocol::http::{
-    BotActivity, BotDetail, BotListResponse, BotRow, BotStatus, ErrorCode, InterventionListQuery,
-    TaskListResponse, TaskSource, TaskState,
+    BotActivity, BotDetail, BotListResponse, BotRow, BotStatus, ErrorCode, TaskListResponse,
+    TaskState,
 };
 use komo_kernel::protocol::orchestrate::AutomationSummary;
 use komo_kernel::types::agent::{AgentProfile, MemoryMode, SandboxMode};
@@ -118,7 +118,7 @@ async fn asks_by_bot(
         .list(None, false)
         .await
         .map_err(crate::service::item_ops::failure)?;
-    let (_, asks) = super::items::statuses(state, &items).await?;
+    let asks = super::items::asks(core, &items).await?;
     let mut out: HashMap<String, u32> = HashMap::new();
     for ask in asks {
         let bot = bot_of_session(
@@ -285,7 +285,7 @@ pub(crate) async fn activity(state: &GatewayState, id: &str) -> OperationResult<
         .list(None, false)
         .await
         .map_err(crate::service::item_ops::failure)?;
-    let (_, all_asks) = super::items::statuses(state, &items).await?;
+    let all_asks = super::items::asks(core, &items).await?;
     let mut asks = Vec::new();
     for ask in all_asks {
         if bot_of_session(
@@ -300,25 +300,16 @@ pub(crate) async fn activity(state: &GatewayState, id: &str) -> OperationResult<
         }
     }
 
+    let (tasks, all_interventions) = core.worker_tasks(false, None).await?;
     let mut interventions = Vec::new();
-    for summary in core
-        .interventions(&InterventionListQuery::default())
-        .await?
-    {
+    for summary in all_interventions {
         if bot_of_session(core, Some(summary.session.as_str()), &default).await == id {
             interventions.push(summary);
         }
     }
 
     let mut workers = Vec::new();
-    for task in core
-        .task_page_for_goal(false, None, Some(WORKER_SCAN), None)
-        .await?
-        .tasks
-    {
-        if task.source != TaskSource::Dispatched {
-            continue;
-        }
+    for task in tasks {
         if bot_of_session(core, Some(task.session.as_str()), &default).await == id {
             workers.push(task);
         }
@@ -354,7 +345,6 @@ pub(crate) async fn activity(state: &GatewayState, id: &str) -> OperationResult<
     })
 }
 
-/// 往回看多少个任务会话找这个 bot 的 worker、面板里最多放几个。
 /// 这个 bot 名下已归档的 worker（`TaskState::Archived`，删除了的不列），最近的在前，最多
 /// [`ARCHIVED_SHOWN`] 个；每行带最后一句（读不出就缺省）。
 pub(crate) async fn archived_workers(
@@ -365,8 +355,9 @@ pub(crate) async fn archived_workers(
     profile_of(state, id)?;
     let default = state.snapshot().agent.default_bot.clone();
     let mut tasks = Vec::new();
-    for task in core.task_page_for_goal(true, None, None, None).await?.tasks {
-        if task.source != TaskSource::Dispatched || task.state != TaskState::Archived {
+    let (workers, _) = core.worker_tasks(true, None).await?;
+    for task in workers {
+        if task.state != TaskState::Archived {
             continue;
         }
         if bot_of_session(core, Some(task.session.as_str()), &default).await == id {
@@ -392,7 +383,6 @@ pub(crate) async fn archived_workers(
 }
 
 const ARCHIVED_SHOWN: usize = 50;
-const WORKER_SCAN: usize = 60;
 const WORKERS_SHOWN: usize = 12;
 
 /// 一个会话归哪个 bot；没有会话或读不出来的算默认 bot。

@@ -41,7 +41,8 @@ use std::collections::HashMap;
 use komo_kernel::durable::storage::{SessionCursor, SessionQuery};
 use komo_kernel::durable::{ScanOrder, SessionKind, SessionLifecycle, SessionRecord};
 use komo_kernel::protocol::http::{
-    InterventionListQuery, TaskGoal, TaskOutcome, TaskSource, TaskState, TaskSummary,
+    InterventionListQuery, InterventionSummary, TaskGoal, TaskOutcome, TaskSource, TaskState,
+    TaskSummary,
 };
 use komo_kernel::types::handle::short_handle;
 use komo_kernel::types::ids::{ItemId, SessionId};
@@ -99,7 +100,57 @@ impl DurableCore {
         limit: Option<usize>,
         after: Option<&SessionPageCursor>,
     ) -> Result<TaskPage, SessionError> {
-        let query = task_query(all);
+        let (records, next) = self
+            .task_records(task_query(all), goal, limit, after)
+            .await?;
+        let interventions = self
+            .interventions(&InterventionListQuery::default())
+            .await?;
+        let monitors = monitor::list(&*self.storage).await?;
+        let tasks = self
+            .task_summaries(&records, &interventions, &monitors)
+            .await?;
+        Ok(TaskPage { tasks, next })
+    }
+
+    pub(crate) async fn worker_tasks(
+        &self,
+        all: bool,
+        goal: Option<&ItemId>,
+    ) -> Result<(Vec<TaskSummary>, Vec<InterventionSummary>), SessionError> {
+        let mut query = task_query(all);
+        query.kind = Some(SessionKind::Task);
+        let (records, _) = self.task_records(query, goal, None, None).await?;
+        let interventions = self.interventions(&Default::default()).await?;
+        let monitors = monitor::list(&*self.storage).await?;
+        let tasks = self
+            .task_summaries(&records, &interventions, &monitors)
+            .await?;
+        Ok((tasks, interventions))
+    }
+
+    pub(crate) async fn activity_tasks(
+        &self,
+        interventions: &[InterventionSummary],
+        monitors: &[monitor::MonitorRecord],
+    ) -> Result<Vec<TaskSummary>, SessionError> {
+        let mut records = Vec::new();
+        for kind in [SessionKind::Task, SessionKind::Cron] {
+            let mut query = task_query(false);
+            query.kind = Some(kind);
+            records.extend(self.task_records(query, None, None, None).await?.0);
+        }
+        records.sort_unstable_by(|a, b| b.id.cmp(&a.id));
+        self.task_summaries(&records, interventions, monitors).await
+    }
+
+    async fn task_records(
+        &self,
+        query: SessionQuery,
+        goal: Option<&ItemId>,
+        limit: Option<usize>,
+        after: Option<&SessionPageCursor>,
+    ) -> Result<(Vec<SessionRecord>, Option<SessionPageCursor>), SessionError> {
         let mut cursor: Option<SessionCursor> = after.map(|cursor| cursor.0.clone());
         let mut records: Vec<SessionRecord> = Vec::new();
         'scan: loop {
@@ -136,36 +187,43 @@ impl DurableCore {
             });
         }
 
-        // 待处理的介入与监听：整张清单各读一次，按会话 / conversation 归并，比每行各查一遍省。
-        let waiting: std::collections::HashSet<String> = self
-            .interventions(&InterventionListQuery::default())
-            .await?
-            .into_iter()
-            .map(|summary| summary.session.as_str().to_owned())
+        Ok((records, next))
+    }
+
+    async fn task_summaries(
+        &self,
+        records: &[SessionRecord],
+        interventions: &[InterventionSummary],
+        monitor_records: &[monitor::MonitorRecord],
+    ) -> Result<Vec<TaskSummary>, SessionError> {
+        let waiting: std::collections::HashSet<&str> = interventions
+            .iter()
+            .map(|summary| summary.session.as_str())
             .collect();
         let mut monitors: HashMap<u64, u32> = HashMap::new();
-        for record in monitor::list(&*self.storage).await? {
+        for record in monitor_records {
             if record.is_live() {
                 *monitors.entry(record.conversation.get()).or_default() += 1;
             }
         }
 
         let mut tasks = Vec::with_capacity(records.len());
-        for record in &records {
-            let asking = waiting.contains(&record.id);
+        for record in records {
+            let asking = waiting.contains(record.id.as_str());
             let live_monitors = monitors
                 .get(&record.current_branch.get())
                 .copied()
                 .unwrap_or(0);
             tasks.push(self.task_summary(record, asking, live_monitors).await?);
         }
-        Ok(TaskPage { tasks, next })
+        Ok(tasks)
     }
 
     /// 单条任务会话的摘要（含是否停在待答复介入与活监听计数），给 `GET /v1/workers/{id}` 直查详情用。
     pub async fn task_summary_for(
         &self,
         record: &SessionRecord,
+        monitors: &[monitor::MonitorRecord],
     ) -> Result<TaskSummary, SessionError> {
         let asking = !self
             .interventions(&InterventionListQuery {
@@ -174,9 +232,8 @@ impl DurableCore {
             })
             .await?
             .is_empty();
-        let live_monitors = monitor::list(&*self.storage)
-            .await?
-            .into_iter()
+        let live_monitors = monitors
+            .iter()
             .filter(|m| m.is_live() && m.conversation == record.current_branch)
             .count() as u32;
         self.task_summary(record, asking, live_monitors).await
@@ -202,29 +259,49 @@ impl DurableCore {
                 {
                     return Ok(true);
                 }
-                let Some(parent) = record.parent_session.as_deref() else {
-                    return Ok(false);
-                };
                 Ok(self
-                    .storage
-                    .session(parent)
+                    .parent_goal(record.parent_session.as_deref())
                     .await?
-                    .is_some_and(|parent| cron_goal(&parent) == Some(goal.as_str())))
+                    .as_deref()
+                    == Some(goal.as_str()))
             }
             _ => Ok(false),
         }
     }
 
-    /// 此刻有活着的 Run 在做的目标（目标 id）：带着它的键的任务会话、定时触发的会话里，有 Run 在跑或排着队的。
-    /// 展示状态的 in-progress 用它（`docs/lean.md` §7.1）；停在等你上的不算在做。
-    pub async fn running_goals(&self) -> Result<std::collections::HashSet<String>, SessionError> {
-        let page = self.task_page(false, None, None).await?;
-        Ok(page
-            .tasks
-            .into_iter()
-            .filter(|task| task.state == TaskState::Running)
-            .flat_map(|task| task.goals.into_iter().map(|goal| goal.id.to_string()))
-            .collect())
+    pub(crate) async fn parent_goal(
+        &self,
+        parent: Option<&str>,
+    ) -> Result<Option<String>, SessionError> {
+        let Some(parent) = parent else {
+            return Ok(None);
+        };
+        Ok(self
+            .storage
+            .session(parent)
+            .await?
+            .as_ref()
+            .and_then(cron_goal)
+            .map(str::to_owned))
+    }
+
+    pub(crate) async fn intervention_goals(&self, session: &str) -> Vec<String> {
+        let Ok(record) = self.session(session).await else {
+            return Vec::new();
+        };
+        if record.kind != SessionKind::Task {
+            return cron_goal(&record).map(str::to_owned).into_iter().collect();
+        }
+        let mut goals = task_doc(&*self.storage, record.root_conversation)
+            .await
+            .ok()
+            .flatten()
+            .map(|doc| doc.goals)
+            .unwrap_or_default();
+        if let Ok(Some(id)) = self.parent_goal(record.parent_session.as_deref()).await {
+            goals.push(id);
+        }
+        goals
     }
 
     /// 到期自动归档已交回的 worker（`docs/web.md` §21）：派出的任务会话、此刻是「已交回」（不在跑、
@@ -238,11 +315,9 @@ impl DurableCore {
         default_days: u32,
     ) -> Result<Vec<String>, SessionError> {
         let mut archived = Vec::new();
-        for task in self.task_page(false, None, None).await?.tasks {
-            if task.source != TaskSource::Dispatched
-                || task.state != TaskState::Returned
-                || task.monitors > 0
-            {
+        let (workers, _) = self.worker_tasks(false, None).await?;
+        for task in workers {
+            if task.state != TaskState::Returned || task.monitors > 0 {
                 continue;
             }
             let record = self.session(task.session.as_str()).await?;

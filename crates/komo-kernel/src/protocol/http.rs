@@ -687,6 +687,8 @@ pub struct MonitorSummary {
     /// `silent`（不叫）。旧 Gateway 不给。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_kind: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

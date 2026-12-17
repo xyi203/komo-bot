@@ -16,6 +16,7 @@ use komo_kernel::types::turn::LlmError;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
+use super::super::compaction::IdleCompaction;
 use super::super::hooks::HookError;
 use super::super::{COMPACTION_KIND, CompactionSettings, GENERATION_KIND, SummaryPrompt};
 use super::support::*;
@@ -1012,20 +1013,32 @@ async fn idle_history(
 ) {
     readers(world, 4000);
     world.hooks.set_compaction(true, settings(1, 10));
+    let engine = world.open().await;
+    let (conversation, tail) = settled_main(world, &engine, "home").await;
+    (engine, conversation, tail)
+}
+
+async fn settled_main(
+    world: &World,
+    engine: &crate::durable::engine::Engine,
+    name: &'static str,
+) -> (
+    komo_kernel::durable::ConversationId,
+    komo_kernel::durable::EntryId,
+) {
     world.script.push(call(world, "c1", "read"));
     world.script.push(say(world, "first answer"));
-    let engine = world.open().await;
     let conversation = engine
-        .commit(|tx| {
+        .commit(move |tx| {
             Box::pin(async move {
                 let conversation = tx
                     .create_conversation_in(
-                        "home",
+                        name,
                         crate::durable::tx::ConversationOwnership::Ownerless,
                     )
                     .await?
                     .id;
-                let mut session = komo_kernel::durable::SessionRecord::new("home", conversation);
+                let mut session = komo_kernel::durable::SessionRecord::new(name, conversation);
                 session.kind = komo_kernel::durable::SessionKind::Main;
                 tx.put_session(session);
                 Ok(conversation)
@@ -1036,18 +1049,61 @@ async fn idle_history(
     let id = world
         .harness
         .submit(
-            &engine,
+            engine,
             conversation,
             super::super::SubmissionDraft::input("go"),
         )
         .await
         .unwrap();
-    world.harness.wait(&engine, id).await.unwrap();
+    world.harness.wait(engine, id).await.unwrap();
     (
-        engine,
         conversation,
         world.entries_in(conversation).await.last().unwrap().id,
     )
+}
+
+#[tokio::test(start_paused = true)]
+async fn idle_compaction_retries_the_same_tail_when_another_session_releases_the_slot() {
+    let world = World::new();
+    let (engine, first, tail) = idle_history(&world).await;
+    let (second, other_tail) = settled_main(&world, &engine, "other").await;
+    let gate = Arc::new(Notify::new());
+    world
+        .script
+        .push_summary(Step::Gate(gate.clone(), Box::new(say(&world, "first"))));
+    let IdleCompaction::Started(task) = world
+        .harness
+        .compact_idle(&engine, first, tail, 500)
+        .await
+        .unwrap()
+    else {
+        panic!("expected first compaction");
+    };
+    world
+        .until(|| async { world.script.summary_requests().len() == 1 })
+        .await;
+    assert_eq!(
+        world
+            .harness
+            .compact_idle(&engine, second, other_tail, 500)
+            .await
+            .unwrap(),
+        IdleCompaction::Retry
+    );
+    gate.notify_one();
+    engine.wait_for_task(task).await.unwrap();
+    world.script.push_summary(say(&world, "second"));
+    let IdleCompaction::Started(task) = world
+        .harness
+        .compact_idle(&engine, second, other_tail, 500)
+        .await
+        .unwrap()
+    else {
+        panic!("expected second compaction");
+    };
+    engine.wait_for_task(task).await.unwrap();
+    assert_eq!(world.script.summary_requests().len(), 2);
+    engine.close().await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]
@@ -1061,14 +1117,16 @@ async fn idle_compaction_is_background_and_keeps_the_last_answer_after_a_tool_pa
             .compact_idle(&engine, conversation, tail, 100_000)
             .await
             .unwrap(),
-        None
+        IdleCompaction::Skip
     );
-    let task = world
+    let IdleCompaction::Started(task) = world
         .harness
         .compact_idle(&engine, conversation, tail, 500)
         .await
         .unwrap()
-        .unwrap();
+    else {
+        panic!("expected idle compaction");
+    };
     let record = engine.wait_for_task(task).await.unwrap();
     assert!(record.background && record.owner.is_none());
     let summaries = world
@@ -1093,7 +1151,7 @@ async fn idle_compaction_is_background_and_keeps_the_last_answer_after_a_tool_pa
             .compact_idle(&engine, conversation, tail, 500)
             .await
             .unwrap(),
-        None
+        IdleCompaction::Retry
     );
     engine.close().await.unwrap();
 }
@@ -1106,12 +1164,14 @@ async fn idle_summary_never_delays_new_input_or_lands_at_a_changed_tail() {
     world
         .script
         .push_summary(Step::Gate(gate.clone(), Box::new(say(&world, "stale"))));
-    let task = world
+    let IdleCompaction::Started(task) = world
         .harness
         .compact_idle(&engine, conversation, tail, 500)
         .await
         .unwrap()
-        .unwrap();
+    else {
+        panic!("expected idle compaction");
+    };
     world
         .until(|| async { world.script.summary_requests().len() == 1 })
         .await;
@@ -1122,7 +1182,7 @@ async fn idle_summary_never_delays_new_input_or_lands_at_a_changed_tail() {
             .compact_idle(&engine, conversation, tail, 500)
             .await
             .unwrap(),
-        None
+        IdleCompaction::Retry
     );
     world.script.push(say(&world, "second answer"));
     let id = world
@@ -1156,12 +1216,14 @@ async fn failed_idle_compaction_is_not_repeated_on_restart_and_does_not_refuse_w
     let world = World::new();
     let (engine, conversation, tail) = idle_history(&world).await;
     world.script.push_summary(too_long());
-    let task = world
+    let IdleCompaction::Started(task) = world
         .harness
         .compact_idle(&engine, conversation, tail, 500)
         .await
         .unwrap()
-        .unwrap();
+    else {
+        panic!("expected idle compaction");
+    };
     assert!(matches!(
         outcome(&engine.wait_for_task(task).await.unwrap()),
         TaskOutcome::Failed { .. }
@@ -1181,7 +1243,7 @@ async fn failed_idle_compaction_is_not_repeated_on_restart_and_does_not_refuse_w
             .compact_idle(&engine, conversation, tail, 500)
             .await
             .unwrap(),
-        None
+        IdleCompaction::Skip
     );
     assert_eq!(world.script.summary_requests().len(), 1);
     engine.close().await.unwrap();
@@ -1195,12 +1257,14 @@ async fn idle_summary_is_discarded_if_navigation_changes_the_selected_branch() {
     world
         .script
         .push_summary(Step::Gate(gate.clone(), Box::new(say(&world, "stale"))));
-    let task = world
+    let IdleCompaction::Started(task) = world
         .harness
         .compact_idle(&engine, conversation, tail, 500)
         .await
         .unwrap()
-        .unwrap();
+    else {
+        panic!("expected idle compaction");
+    };
     world
         .until(|| async { world.script.summary_requests().len() == 1 })
         .await;

@@ -36,6 +36,7 @@ struct LineState {
 }
 
 struct Shared {
+    memory: std::sync::OnceLock<super::memory::MemoryModes>,
     storage: Arc<dyn Storage>,
     clock: Arc<dyn Clock>,
     /// 线本身：公平的 FIFO 互斥，持有者独占"闭包 + 装配 + 存储结算 + 发布"。
@@ -70,6 +71,7 @@ impl Line {
         let (sealed_tx, _) = watch::channel(false);
         Self {
             shared: Arc::new(Shared {
+                memory: Default::default(),
                 storage,
                 clock,
                 gate: AsyncMutex::new(()),
@@ -84,6 +86,10 @@ impl Line {
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn set_memory_modes(&self, modes: super::memory::MemoryModes) {
+        self.shared.memory.get_or_init(|| modes);
     }
 
     pub fn storage(&self) -> &Arc<dyn Storage> {
@@ -247,6 +253,7 @@ impl Line {
         let _gate = self.shared.gate.lock().await;
         self.admit()?;
         let mut tx = Tx::new(self.shared.storage.clone(), self.now_ms(), scope);
+        tx.memory = self.shared.memory.get().cloned();
         let value = match f(&mut tx).await {
             Ok(value) => value,
             Err(error) => return Err(self.settle_error(error)),

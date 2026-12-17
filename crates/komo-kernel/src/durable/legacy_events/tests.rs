@@ -72,6 +72,7 @@ fn input_sub(id: u64, state: InputState) -> SubmissionRecord {
         conversation: cid(1),
         request_id: Some(format!("req-{id}")),
         created_at: None,
+        memory: None,
         kind: SubmissionKind::Input { state },
     }
 }

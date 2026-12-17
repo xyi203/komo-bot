@@ -362,8 +362,17 @@ impl Retainer {
         limit: usize,
     ) -> Result<Report, StoreError> {
         let mut report = Report::default();
-        for batch in self.work.claim(idle, limit).await? {
-            self.process_batch(backend, &batch, &mut report).await;
+        struct Claims<'a>(&'a dyn MemoryWorkLog, Vec<MemoryBatch>);
+        impl Drop for Claims<'_> {
+            fn drop(&mut self) {
+                for batch in &self.1 {
+                    self.0.release(batch)
+                }
+            }
+        }
+        let claims = Claims(&*self.work, self.work.claim(idle, limit).await?);
+        for batch in &claims.1 {
+            self.process_batch(backend, batch, &mut report).await;
         }
         Ok(report)
     }
@@ -378,25 +387,31 @@ impl Retainer {
     }
 
     async fn process_batch(&self, backend: &dyn Backend, batch: &MemoryBatch, report: &mut Report) {
-        let events = match self.events.events_of(&batch.session).await {
-            Ok(events) => events,
-            Err(error) => {
-                // 日志损坏（引用损坏）重试一万次也读不出来，标 error；别的都会好起来。
-                let permanent = matches!(error, StoreError::Corrupt(_));
-                for item in &batch.items {
-                    if permanent {
-                        report.abandoned += 1;
-                        tracing::warn!(%error, run = %item.run, "证据读不出来，这个 Run 不再重试");
-                        self.settle(&item.run, MemoryWork::Error, item.cursor).await;
-                    } else {
-                        report.failed += 1;
-                        self.failed(&item.run, &error.to_string());
-                        self.settle(&item.run, MemoryWork::Pending, item.cursor)
-                            .await;
+        let loaded;
+        let events = if let Some(events) = &batch.events {
+            events
+        } else {
+            loaded = match self.events.events_of(&batch.session).await {
+                Ok(events) => events,
+                Err(error) => {
+                    // 日志损坏（引用损坏）重试一万次也读不出来，标 error；别的都会好起来。
+                    let permanent = matches!(error, StoreError::Corrupt(_));
+                    for item in &batch.items {
+                        if permanent {
+                            report.abandoned += 1;
+                            tracing::warn!(%error, run = %item.run, "证据读不出来，这个 Run 不再重试");
+                            self.settle(&item.run, MemoryWork::Error, item.cursor).await;
+                        } else {
+                            report.failed += 1;
+                            self.failed(&item.run, &error.to_string());
+                            self.settle(&item.run, MemoryWork::Pending, item.cursor)
+                                .await;
+                        }
                     }
+                    return;
                 }
-                return;
-            }
+            };
+            &loaded
         };
         let end_of = |item: &MemoryWorkItem| {
             events
@@ -410,11 +425,19 @@ impl Retainer {
         // 关了记忆的 Agent、取消的 Run（停在用户的选择上，剩下的半截不是证据）。
         let mut groups: BTreeMap<MemoryScope, Vec<RunWindow>> = BTreeMap::new();
         for item in &batch.items {
-            let (mode, agent_id) = item
-                .frozen
-                .clone()
-                .unwrap_or((MemoryMode::Shared, String::new()));
-            let scope = retain_scope(&self.config, mode, &agent_id);
+            let scope = item.frozen.as_ref().and_then(|memory| {
+                let snapshot = self.config.current();
+                let current = snapshot.agent.get(&memory.agent)?;
+                match (memory.mode, current.memory) {
+                    (MemoryMode::Off, _) | (_, MemoryMode::Off) => None,
+                    (MemoryMode::Private, _) | (_, MemoryMode::Private) => {
+                        Some(MemoryScope::Agent {
+                            agent_id: memory.agent.clone(),
+                        })
+                    }
+                    _ => Some(memory.scope.clone().unwrap_or(MemoryScope::Personal)),
+                }
+            });
             let reason = if batch.kind == SessionKind::Task {
                 Some("后台任务会话")
             } else if scope.is_none() {
@@ -804,7 +827,11 @@ mod tests {
             status,
             source,
             cursor: Seq::ZERO,
-            frozen: Some((mode, agent.to_owned())),
+            frozen: Some(komo_kernel::durable::records::InputMemory {
+                mode,
+                agent: agent.to_owned(),
+                scope: None,
+            }),
         }
     }
 
@@ -823,6 +850,7 @@ mod tests {
         let fixture = komo_config::testing::Fixture::valid();
         let work = Arc::new(Work {
             batch: Mutex::new(Some(MemoryBatch {
+                events: None,
                 session: session(),
                 kind,
                 items,
@@ -875,7 +903,7 @@ mod tests {
                 RunState::Completed,
                 interactive(),
                 MemoryMode::Shared,
-                "assistant",
+                komo_config::testing::TEST_BOT_ID,
             )],
             one_run_events(),
         );
@@ -906,7 +934,7 @@ mod tests {
                     RunState::Completed,
                     cron,
                     MemoryMode::Shared,
-                    "assistant",
+                    komo_config::testing::TEST_BOT_ID,
                 ),
             ),
             (
@@ -916,7 +944,7 @@ mod tests {
                     RunState::Completed,
                     interactive(),
                     MemoryMode::Shared,
-                    "assistant",
+                    komo_config::testing::TEST_BOT_ID,
                 ),
             ),
             (
@@ -926,7 +954,7 @@ mod tests {
                     RunState::Completed,
                     interactive(),
                     MemoryMode::Off,
-                    "assistant",
+                    komo_config::testing::TEST_BOT_ID,
                 ),
             ),
             (
@@ -936,7 +964,7 @@ mod tests {
                     RunState::Cancelled,
                     interactive(),
                     MemoryMode::Shared,
-                    "assistant",
+                    komo_config::testing::TEST_BOT_ID,
                 ),
             ),
         ];
@@ -962,7 +990,7 @@ mod tests {
                 RunState::Completed,
                 interactive(),
                 MemoryMode::Private,
-                "helper",
+                komo_config::testing::TEST_BOT_ID,
             )],
             one_run_events(),
         );
@@ -971,7 +999,7 @@ mod tests {
         assert_eq!(
             sent[0].1,
             MemoryScope::Agent {
-                agent_id: "helper".into()
+                agent_id: komo_config::testing::TEST_BOT_ID.into()
             }
         );
     }
@@ -985,7 +1013,7 @@ mod tests {
                 RunState::Completed,
                 interactive(),
                 MemoryMode::Shared,
-                "assistant",
+                komo_config::testing::TEST_BOT_ID,
             )],
             one_run_events(),
         );
@@ -1000,6 +1028,7 @@ mod tests {
 
         // 下一拍：同一批再被领到，同一个键交出去。
         *rig.work.batch.lock().unwrap() = Some(MemoryBatch {
+            events: None,
             session: session(),
             kind: SessionKind::Normal,
             items: vec![item(
@@ -1007,7 +1036,7 @@ mod tests {
                 RunState::Completed,
                 interactive(),
                 MemoryMode::Shared,
-                "assistant",
+                komo_config::testing::TEST_BOT_ID,
             )],
         });
         rig.backend.down.store(false, Ordering::SeqCst);
@@ -1029,7 +1058,7 @@ mod tests {
                 RunState::Completed,
                 interactive(),
                 MemoryMode::Shared,
-                "assistant",
+                komo_config::testing::TEST_BOT_ID,
             )],
             Events {
                 events: vec![],
@@ -1049,7 +1078,7 @@ mod tests {
                 RunState::Completed,
                 interactive(),
                 MemoryMode::Shared,
-                "assistant",
+                komo_config::testing::TEST_BOT_ID,
             )],
             Events {
                 events: vec![],
@@ -1072,7 +1101,7 @@ mod tests {
                 RunState::Completed,
                 interactive(),
                 MemoryMode::Shared,
-                "assistant",
+                komo_config::testing::TEST_BOT_ID,
             )],
             Events {
                 events: vec![

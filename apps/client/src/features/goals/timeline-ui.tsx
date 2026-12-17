@@ -17,7 +17,7 @@ export function BackLink({ tab }: { tab?: "done" }) {
   );
 }
 
-export type ChipTarget = { session: string } | { worker: string } | { goal: string } | { none: true };
+export type ChipTarget = { session: string } | { worker: string } | { goal: string } | { automations: true } | { none: true };
 
 /** 关联的 worker / 监听 / 会话的小芯片。 */
 export function Chip({ icon, mark, children, title, to }: { icon?: IconName; mark?: ReactNode; children: ReactNode; title?: string; to: ChipTarget }) {
@@ -25,6 +25,7 @@ export function Chip({ icon, mark, children, title, to }: { icon?: IconName; mar
   const body = (<>{mark ?? (icon && <Icon name={icon} className="size-3.5 shrink-0 text-muted" />)}<span className="min-w-0 truncate">{children}</span></>);
   if ("session" in to) return <Link to="/sessions/$sessionId" params={{ sessionId: to.session }} className={cls} title={title}>{body}</Link>;
   if ("worker" in to) return <Link to="/activity/worker/$session" params={{ session: to.worker }} className={cls} title={title}>{body}</Link>;
+  if ("automations" in to) return <Link to="/automations" className={cls} title={title}>{body}</Link>;
   if ("goal" in to) return <Link to="/goals/$id" params={{ id: to.goal }} className={cls} title={title}>{body}</Link>;
   return <span className={cls} title={title}>{body}</span>;
 }

@@ -38,8 +38,15 @@ pub fn seams(
     let events: Arc<dyn SessionEvents> =
         Arc::new(DurableSessionEvents::new(Arc::clone(&core.storage)));
     let config = Arc::clone(config);
-    let modes: MemoryModes =
-        Arc::new(move |agent: Option<&str>| memory_mode_of(&config.current(), agent));
+    let modes: MemoryModes = Arc::new(move |agent: Option<&str>| {
+        let snapshot = config.current();
+        let (mode, agent) = memory_mode_of(&snapshot, agent);
+        let scope = snapshot
+            .agent
+            .get(&agent)
+            .and_then(|profile| profile.memory_scope.clone());
+        komo_kernel::durable::records::InputMemory { agent, mode, scope }
+    });
     let work: Arc<dyn MemoryWorkLog> = Arc::new(DurableMemoryWork::new(
         Arc::clone(&core.storage),
         Arc::clone(&core.engine),

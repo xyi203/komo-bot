@@ -434,7 +434,7 @@ komo.generation（一轮）
 
 **主会话空闲压缩。** 开启 `[compaction] enabled` 后，Gateway 每 30 秒检查一次已正常答复的主会话。默认空闲满 300 秒且上下文达到 100,000 token 时尝试提前压缩，取软阈值与窗口保护阈值中较小的一个。保留最近的完整轮次与工具调用配对。按当前切点估算，压缩后仍达阈值就跳过。等待用户介入、问题答复、运行中的子任务或监听时暂缓。Worker、定时任务和普通支线沿用原策略。
 
-同一时间最多执行一个空闲摘要任务。任务直接复用 `komo.compaction`，不占用 Run，也不发送唤醒。新消息会取消正在等待的摘要，提交前再核对分支、末尾和收件箱。失败后同一末尾不重复发起任务，前台窗口保护仍可执行。用量面板从当前分支最近的压缩记录读取前后估值，后续请求实报用量后更新当前用量。
+同一时间最多执行一个空闲摘要任务。每轮共用一份阻塞信息。其他会话占用摘要名额或提交条件临时改变时，下轮重新判断。只有已启动或确定无需压缩的末尾才记入检查缓存。任务直接复用 `komo.compaction`，不占用 Run，也不发送唤醒。新消息会取消正在等待的摘要，提交前再核对分支、末尾和收件箱。失败后同一末尾不重复发起任务，前台窗口保护仍可执行。用量面板从当前分支最近的压缩记录读取前后估值，后续请求实报用量后更新当前用量。
 
 **在线压缩（`[compaction]`，默认关）。** 判断在 `prepare`（`komo-runtime/src/durable/harness/compaction/plan.rs`）：**前台有两个触发条件**——**窗口保护**：估计的上下文（字节 / 4 的估计与实报用量取大）到了窗口的 `window_ratio`（默认 85%）与 `max_context_tokens`（默认 150k）先到的那个才判，**先衰减**旧的大结果、换完仍贴着窗口或没有可换的才压成摘要；**超长**：provider 报上下文超长，强制压一次（不看 `enabled`）。没有"缓存冷了就改写""后台预备摘要""冷却期""回本账"：平时上下文由模型自己管（`komo context`，见下），这里只兜底。决定压时建一个**阻塞压缩**（`komo.compaction` 任务，生成拥有的子任务）并 `waiting`，压完回到 `prepare` 读一次结局再接着这一轮；摘要请求两条消息、没有工具（pi 的 `serializeConversation` 格式：`<conversation>…</conversation>` + 指令，思考块与 system 消息不进，工具结果截 2000 字符），默认提示是 pi 的结构化检查点格式，gateway 经 `AgentHooks::compaction` 换成 komo-agent 的 `SUMMARY_INSTRUCTIONS`——九节（任务与意图、用户说过的话、关键事实、改动与产出、错误与修复、已完成与验证、待办、当前进行到哪、下一步；2026-11-19 对齐 Claude Code / Grok Build / ZCode 收敛出来的结构，单列用户原话、踩过的坑和正在做的那一步，这三样只写"做完什么、剩什么"时最容易丢）。摘要后面接 `SUMMARY_FOOTER`（压掉的原文没删：工具输出按 `artifact://` 读回，对话原话用 `komo session search` 找回）；短于 `SUMMARY_MIN_CHARS`（200 字）的摘要当退化的回复，按临时失败退避再要，最多要 3 次就以失败收场（`SummaryPrompt::{footer, min_chars}`，runtime 默认不接尾注、不设闸）。模型、提示、尾注、最短字数、`tail`、`firstKept`、时间戳钉在 checkpoint，重启后重发逐字节相同。切点用 pi 的 `selectCut`（以 entry 为单位，候选是以 user / assistant 消息开头的 entry，工具结果与 system entry 从不是候选，调用永远不和结果分开），近期至少留 `keep_recent_tokens`；结果是一条 `komo.compaction` entry，`head` = 第一条保留的 entry，**摘要取代切点之前的一切**（不再单独钉住开头那句任务）。**决定不压时一切原样**：下一次请求与关着压缩时逐字节相同，提示缓存照样命中。在线状态（请求次数、上下文增量、缓存债、冷却）**从 entry 折出来**（`durable::compaction::online_state`：用量读 assistant 消息，压缩 / 衰减欠下的债记在各自 entry 的 `data.debt`，`head` 指自己的 entry 即 `/new` 归零），重启、fork 之后重折一遍就回来，没有第二份真相；唯一不在 entry 里的是"刚压失败过"（`komo.live.compactionFailure`，之后出现一条完成的工具结果就解除）。**worker 的上下文预算（2026-12，产品改版二期）**：任务会话（worker）的窗口保护阈值再与 `[compaction] worker_max_context_tokens`（默认 150k，写 0 = 跟主会话一样）取小者，而且**不看 `enabled`**——10-31 一个 worker 11 小时用掉 68.7M、平均每次请求带 292k 上下文，只压过一次（gateway `hooks/compaction.rs` 的 `settings_for`）。手动压缩（`/compact`）是 `Harness::compact`（conversation 所有、`instructions` 可选）。摘要请求的 token 不进累计用量（`komo.usage` 未做）。
 
@@ -486,6 +486,8 @@ Run 完成仅表示本轮结束。测试是否通过、性能是否改善、设�
 Bot 是长期负责工作的 Agent。普通请求由当前会话直接处理。需要持续跟进的事用 Item 记录目标和完成条件，需要并行或独立上下文时才派 Worker。Worker 是任务会话，底层和主会话共用一套 Run 和收件箱逻辑。等待外部结果时，可以让当前 Run 结束，保留事项和等待条件。
 
 主会话可以用 `komo item wait ID --for "CI 结束" -- ./check-ci.sh` 直接挂起等待。已有监听仍可通过 `--wake monitor:#短号` 关联。命令结束会唤醒挂它的会话，退出结果仍需核对。解除关联只移除事项的引用，单独停止命令用 `komo monitor stop`。已结束命令按登记的结束时间计算耗时。
+
+事项的 `waiting_wake` 指向本次等待的来源。`triggers` 保留关联历史，解除当前等待来源后，历史关联不会再次生效。没有进行中的执行或待答问题时，这种事项显示为「等待失效」。首次给旧库增加 `waiting_wake` 列时，只为仅有一个触发器的等待事项补回来源。
 
 运行时在同一笔提交里判断唤醒目标能否接收输入。已删除、正在删除或已停止的目标不会被迟到的结果重新启动。一次性定时到点、监听结束、Worker 交回和事项答复沿用各自的请求键，统一构造内部输入。前三种在忙碌时按 `steer` 并入，用户答复以 `followUp` 另起一轮，保留用户答复的身份（§7.5）。
 
@@ -863,7 +865,11 @@ Session 不是只能追加的对象。pi-durable 没有删除，komo 保留三�
 
 ## 9. Memory：自动积累、可信来源与混合检索
 
-Memory 的规格在 [`docs/memory.md`](memory.md)（2026-10-19 从本节迁出），小节号不变，本文其他地方的 §9.x 都指那里：
+当前自动记忆交给 Hindsight。受理输入时在 submission 中保存 Bot、记忆模式和作用域。关闭记忆期间的输入、缺少权限快照的旧输入、合并了不同权限输入的 Run 均跳过自动交付。私有输入只写原 Bot 范围，项目输入保留原项目范围。交付时若 Bot 已删除或已关闭记忆则跳过，切换到私有后按私有范围处理。已有的记忆记录不随切换搬迁。
+
+启动后首次领取时补扫活跃会话，之后由 Durable 提交标记变化，按会话轮转领取。只读取处理边界之后的输入和事件，同批复用一次投影。处理进度随 `komo.memory_cursor` 保存。失败会话独立退避，未完成的工作保留到下次领取。
+
+早期内置记忆的规格在 [`docs/memory.md`](memory.md)，本文其他地方的 §9.x 沿用其中的小节号。
 
 | 节 | 内容 |
 |---|---|

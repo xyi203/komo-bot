@@ -966,6 +966,38 @@ async fn activity_aggregates_needs_you_without_duplication_and_workers_bypass_tr
     // 14 条松散里 1 条已归档，剩下 13 条已完成且未挂事项的 worker 全部保留，不被 12 条截断。
     assert_eq!(act.done.workers.len(), 13, "不应被 12 条截断：{act_json}");
 
+    let mut path = "/v1/activity?done_limit=5".to_owned();
+    let mut worker_ids = Vec::new();
+    let mut item_ids = Vec::new();
+    for expected in [5, 5, 4] {
+        let (code, page) = gw.get_json(&path).await;
+        assert_eq!(code, 200);
+        let done = serde_json::from_value::<ActivityResponse>(page)
+            .unwrap()
+            .done;
+        assert_eq!(done.total, Some(14));
+        assert_eq!(done.items.len() + done.workers.len(), expected);
+        worker_ids.extend(done.workers.into_iter().map(|w| w.task.session));
+        item_ids.extend(done.items.into_iter().map(|row| row.matter.id));
+        if expected == 4 {
+            assert_eq!(done.next_cursor, None);
+        } else {
+            path = format!(
+                "/v1/activity?done_limit=5&done_cursor={}",
+                done.next_cursor.unwrap()
+            );
+        }
+    }
+    assert_eq!(item_ids, vec![act.done.items[0].matter.id.clone()]);
+    assert_eq!(
+        worker_ids,
+        act.done
+            .workers
+            .iter()
+            .map(|w| w.task.session.clone())
+            .collect::<Vec<_>>()
+    );
+
     // 按 `?bot=` 过滤：other_bot 名下为空。
     let (s2, other_act_json) = gw.get_json(&format!("/v1/activity?bot={other_bot}")).await;
     assert_eq!(s2, 200, "{other_act_json}");
@@ -1108,4 +1140,86 @@ async fn p2_monitor_start_item_wait_paths_via_service_orchestration() {
     gate.release();
     wait_run(gateway.state(), &run).await;
     gateway.stop().await;
+}
+
+#[tokio::test]
+async fn activity_filtered_by_bot_keeps_children_of_unassigned_items() {
+    let gate = Gate::new();
+    let mut gateway = GatewayBuilder::new(&memory_config())
+        .fake_llm(FakeLlm::always(vec![
+            call_round(1, "pc-gate", "gate", json!({})),
+            text_round(2, "好"),
+        ]))
+        .tool(gate.tool())
+        .start()
+        .await;
+    let session = gateway.home_session().await;
+    let run = submit(&gateway, session.as_str(), "caller", "跑起来")
+        .await
+        .run;
+    gate.wait_entered(1).await;
+    let id = create_goal(&gateway, "未分配事项").await;
+    let caller = json!({"session":session,"run":run});
+    let worker = post_ok(
+        &gateway,
+        "/v1/tasks",
+        json!({
+            "caller": caller, "request_key":"worker", "title":"后台", "prompt":"待命","item":id
+        }),
+    )
+    .await;
+    gate.wait_entered(2).await;
+    post_ok(
+        &gateway,
+        "/v1/automations",
+        json!({
+            "caller":caller,"request_key":"wake","prompt":"时间到","after_secs":300,"item":id
+        }),
+    )
+    .await;
+    for _ in 0..60 {
+        open_session(&gateway).await;
+    }
+    let (_, panel) = gateway
+        .get_json(&format!("/v1/bots/{DEFAULT_BOT_ID}/activity"))
+        .await;
+    let reply = post_ok(
+        &gateway,
+        "/v1/monitors",
+        monitor_req(
+            &session,
+            &run,
+            "mon",
+            "监听",
+            "sleep 30",
+            Some(&id),
+            None,
+            None,
+        ),
+    )
+    .await;
+    let handle = reply["handle"].as_str().unwrap();
+    let (_, all) = gateway.get_json("/v1/activity").await;
+    let (_, filtered) = gateway
+        .get_json(&format!("/v1/activity?bot={DEFAULT_BOT_ID}"))
+        .await;
+    post_ok(&gateway, &format!("/v1/monitors/{handle}/stop"), json!({})).await;
+    gate.release();
+    wait_run(gateway.state(), &run).await;
+    gateway.stop().await;
+    assert_eq!(all["tracked"]["items"][0]["attached_count"], 3, "{all}");
+    assert_eq!(panel["workers"][0]["handle"], worker["handle"], "{panel}");
+    assert_eq!(
+        filtered["tracked"]["workers"][0]["task"]["handle"], worker["handle"],
+        "{filtered}"
+    );
+    assert_eq!(filtered["tracked"]["wakes"][0]["item"], id, "{filtered}");
+    assert_eq!(
+        filtered["tracked"]["monitors"][0]["monitor"]["session_kind"], "main",
+        "{filtered}"
+    );
+    assert_eq!(
+        filtered["tracked"]["monitors"][0]["monitor"]["handle"], handle,
+        "{filtered}"
+    );
 }

@@ -880,6 +880,7 @@ mod tests {
                     conversation,
                     request_id: Some("request".into()),
                     created_at: Some(0),
+                    memory: None,
                     kind: SubmissionKind::Input { state },
                 }],
             };

@@ -23,4 +23,4 @@ monitors: Array<ActivityMonitor>,
 /**
  * 未挂事项的非内置重复定时最近一次非 `queued` 执行记录。
  */
-cron_runs: Array<ActivityCronRun>, };
+cron_runs: Array<ActivityCronRun>, total?: number, next_cursor?: string, };

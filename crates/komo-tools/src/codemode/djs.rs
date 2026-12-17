@@ -491,13 +491,21 @@ fn format_compile_error(code: &str, err: &djs_core::compiler::CompileError) -> S
 /// `=>`、`$\``、`text(`）。JS 字符串里嵌一段 Python、或者反引号截断了模板，都不算——那时
 /// 「非 Python」的提示只会误导。
 fn looks_like_python(code: &str) -> bool {
-    const JS: [&str; 7] = ["await ", "const ", "let ", "=>", "$`", "text(", "function "];
+    // 不拿 `await ` 当 JS 痕迹：照 Python 写、里面带 await 的脚本正该得到提示。
+    const JS: [&str; 6] = ["const ", "let ", "=>", "$`", "text(", "function "];
     if JS.iter().any(|marker| code.contains(marker)) {
         return false;
     }
     code.lines().map(str::trim_start).any(|line| {
+        // JS 注释里的「except when empty:」之类不算。
+        if line.starts_with("//") {
+            return false;
+        }
         line.starts_with("def ")
-            || (line.starts_with("import ") && !line.contains(" from "))
+            // 分号结尾的 `import x from 'y';`、`import 'x';` 是 JS。
+            || (line.starts_with("import ")
+                && !line.contains(" from ")
+                && !line.trim_end().ends_with(';'))
             || (line.starts_with("from ") && line.contains(" import "))
             || (["for ", "if ", "while ", "try", "except"]
                 .iter()
@@ -764,5 +772,31 @@ mod python_hint {
         assert!(!echo \`def x():\``;"#
         ));
         assert!(!looks_like_python("import x from \"y\";\nconsole.log(x)"));
+    }
+
+    /// 照 Python 写、里面带 await：仍然提示「非 Python」。
+    #[test]
+    fn python_with_await_still_gets_the_hint() {
+        assert!(looks_like_python(
+            "import json\nr = await tools.read({'path': 'a'})\nprint(r)"
+        ));
+    }
+
+    /// 分号结尾的 import 是 JS 写法。
+    #[test]
+    fn a_js_import_ending_in_a_semicolon_is_not_python() {
+        assert!(!looks_like_python("import x from 'y';\nconsole.log(x)"));
+        assert!(!looks_like_python("import 'x';\nconsole.log(1)"));
+    }
+
+    /// 注释里写着 `except:` 的 JS 不提示。
+    #[test]
+    fn a_js_comment_ending_in_a_colon_is_not_python() {
+        assert!(!looks_like_python(
+            "// except when empty:\nconst r = await read('a');"
+        ));
+        assert!(!looks_like_python(
+            "// except when empty:\nawait read('a');"
+        ));
     }
 }

@@ -8,12 +8,12 @@
 
 | 名字 | 作用 |
 |---|---|
-| `` $`命令` `` | 跑 bash（含 `komo …`）。`${}` 插进去的值自动按 shell 单词转义（数组逐项转义、空格连接），模板里的反斜杠原样交给 shell。返回 `{ status, text, result }`，非零退出返回 `status: "failed"` 与 `result.exit_code`，不抛错 |
-| `read(path, options?)` | 读文件，能看图；大文件截断并列出没读的行范围。除了本地路径还认资源入口：`skill://`（列 skills）、`skill://<名字>[/文件]`（默认 SKILL.md）、`tool://`（列工具）、`tool://<工具>[/doc\|/schema]`、`artifact://…`（本会话的工具输出与产物） |
+| `` $`命令` `` | 跑 bash（含 `komo …`）。`${}` 插进去的值自动按 shell 单词转义（数组逐项转义、空格连接），模板里的反斜杠原样交给 shell。返回 `{ status, text, result }`：`text` 是 stdout，stderr 非空时接在 `[stderr]` 后，非零退出时开头一行 `exit=N`。非零退出不抛错、不算工具失败：`status: "failed"`，退出码在 `result.exit_code` |
+| `read(path, options?)` | 读文件，能看图；返回 `{ status, text, result }`，文件不存在时 `status: "failed"`、不抛错；读图片时 `text` 是一行说明，图片附在结果里；大文件截断并列出没读的行范围。除了本地路径还认资源入口：`skill://`（列 skills）、`skill://<名字>[/文件]`（默认 SKILL.md）、`tool://`（列工具）、`tool://<工具>[/doc\|/schema]`、`artifact://…`（本会话的工具输出与产物） |
 | `edit({ path, edits: [{ match_text, replace_text }] })` | 改文件。同一文件多处放进一次 edit；**原子**：有一处不匹配就整批不改 |
 | `await tools.<名字>(args)` | 调外部服务（MCP 等）。参数是单个对象；名字里的 `-` 写成 `_`；写错名字立即抛带候选的 `ToolError` |
 | `await api(...)` | 查工具签名，见下节 |
-| `text(value)` | 加一段输出：字符串原样，其他值转缩进 2 的 JSON（支持 Map / Set / BigInt / Error）。没调过 `text()` 时，非 undefined 的顶层 `return` 值当输出 |
+| `text(value)` | 加一段输出：字符串原样；子调用结果 `{ status, text, result }` 只打它的 `text`（失败前加 `[失败] `，bash 非零退出不加）；其他值转缩进 2 的 JSON（支持 Map / Set / BigInt / Error）。没调过 `text()` 时，非 undefined 的顶层 `return` 值当输出 |
 | `console.log / warn / error / info / debug` | 附在输出末尾 |
 | `ToolError` | 工具调用失败或被拒时抛的 Error 子类，可 `try/catch` |
 | `TOOLS` / `ALL_TOOLS` | 能调的工具名列表 / `[{ name, description }]` |
@@ -39,18 +39,21 @@
 
 - MCP 的 `result` 是原生 CallToolResult：数据在 `structuredContent`，或 `JSON.parse(content[i].text)`；外层没有 `data`。
 - `text` 放得下（30 KiB / 2000 行以内）给全文；放不下给头尾各一段并附 `artifact://…/result`，要全文用 `read("artifact://…")` 读回。
-- 参数错、执行失败会 reject 成 `ToolError`；bash 非零退出不算（看 `status` 与 `result.exit_code`）。
+- `text` 是干净正文，不带 `[bash · 完成 · …]` 抬头和 `exit=0 stdout=…B` 那行，可以直接 `JSON.parse(r.text)`。
+- 参数错、执行失败会 reject 成 `ToolError`；bash 非零退出（看 `status` 与 `result.exit_code`）和 `read` 找不到文件不算，`edit` 对不上照旧抛。
 
 ## 并发与上限
 
 - 所有子调用都是异步的：`Promise.all` 并发、任一失败整体 reject（其余照常跑完）；`Promise.allSettled` 逐个看结果。没 await 的调用也已发出，脚本结束后会等它们落下。
 - 一次脚本最多 256 次子调用，超了的调用直接抛 `ToolError`。
 - 脚本里不能再调 `codemode`。
-- `timeout_s` 默认 120 秒，上限：用户开的对话 600 秒、worker 7200 秒。到点杀掉在跑的命令、返回已有输出，不会转后台。更久的用 `komo monitor start --on-exit`（跑完唤醒你）或交给 worker。
+- `timeout_s` 默认：用户开的对话 120 秒、worker 600 秒；上限：对话 600 秒、worker 7200 秒（以系统提示里的数为准）。
+- 到点前 2 秒还在跑的 shell 命令转后台：脚本里拿到「已转后台 #短号」和已有输出，脚本就此结束，命令跑完时退出码和输出尾部作为一条消息唤醒你；不用重跑，也别 sleep 等。其余子调用（外部服务等）到点被杀、返回已有输出。更久的也可以 `komo monitor start --on-exit` 或交给 worker。
 
 ## 结果与失败
 
-- 正常：各段 `text()` 按顺序，`console` 随后，最后一行调用摘要（如「调用了 3 次工具：bash×2、read×1」）。
+- 正常：各段 `text()` 按顺序，`console` 随后。只在失败、结果不明、跑满 10 秒或要截断时有 `[codemode · 状态 · 耗时]` 抬头；末尾调用摘要（如「调用了 3 次工具：bash×2、read×1；bash 非零退出 1 次（exit 1×1）」）只在有 bash 非零退出、调用超过 5 次或正文要截断时给。
+- 有命令转了后台：末尾每个一行「c1 bash 已转后台 #短号 …」。
 - 子调用失败但脚本处理掉了：失败计数放在开头，整体仍算完成。
 - 脚本抛错：先给异常首行和调用摘要，再接已有输出、console 与堆栈（行号即脚本行号）；最多列 8 个子调用的编号、工具名、状态与 `artifact://…/result`。
 
@@ -63,6 +66,7 @@
 
 ## 常见坑
 
+- `read()`、`` $`…` `` 返回的是对象 `{ status, text, result }`，不是字符串：要正文用 `r.text`；`read` 找不到文件不抛错，先看 `r.status`。
 - 用 `` $`cat …` `` 的 `text` 读文件再写回之前，确认 `text` 里只有文件内容；读文件优先用 `read()`。
 - `edit` 是原子的：批量改时一处 `match_text` 对不上就全部没改，改完要核对。
 - 模板字符串里写 shell 时注意反引号与 `${`：要原样给 shell 的 `$` 写成 `\$`。

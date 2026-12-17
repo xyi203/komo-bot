@@ -658,7 +658,7 @@ async fn an_item_shows_on_the_first_run_and_is_not_repeated_in_the_segment() {
     assert!(text.contains("你在做和在管的事"), "{text}");
     assert!(
         text.contains(&format!(
-            "下一步：看 AB 组的 5xx · 完成标准：线上 5xx 低于 0.1% · {}@1〕",
+            "把 owl 发布观察做完〔进行中 · 完成标准：线上 5xx 低于 0.1% · {}@1〕",
             goal.id
         )),
         "{text}"
@@ -821,7 +821,8 @@ async fn items_over_budget_are_cut_and_counted() {
     transcript.input("你好");
     let drafts = transcript.ask(&hooks, 1).await;
     let text = model_text(&drafts[0]);
-    let shown = text.matches("- 目标：").count();
+    // 每个 Item 一行：`- 标题〔状态 · …〕`（slim 之后注入行不再带「目标：」与下一步）。
+    let shown = text.matches("\n- 目标").count();
     assert!((1..16).contains(&shown), "{shown}：{text}");
     assert_eq!(
         drafts[0].data.as_ref().unwrap()["recall"]["matters_over_budget"],

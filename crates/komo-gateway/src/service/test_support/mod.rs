@@ -490,6 +490,11 @@ pub mod cron {
     use crate::service::schedule;
     use crate::service::state::GatewayState;
 
+    /// 内置的定时（主动看看）：Gateway 启动时自己同步进 cron 表，不是测试建的。
+    pub fn is_builtin(id: &CronJobId) -> bool {
+        crate::service::look_around::is_builtin_job(id.as_str())
+    }
+
     /// 造一个定时（`item` 给了就关联那个 Item）。
     pub async fn add_job(
         state: &Arc<GatewayState>,

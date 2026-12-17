@@ -447,3 +447,85 @@ async fn activity_filtered_by_bot_keeps_children_of_unassigned_items() {
         "{filtered}"
     );
 }
+
+/// 提问（在一轮还活着的 Run 里）：Item 进 needs_you，详情与清单里带着问题，Activity 只在「等你处理」里列它；
+/// 用户答复（不带 Run 身份）后回 in_progress，问题消失；带 Run 身份的答复被拒。
+#[tokio::test]
+async fn an_ask_moves_an_item_through_needs_you_and_back() {
+    let gate = Gate::new();
+    let llm = FakeLlm::new(vec![vec![
+        call_round(1, "pc-gate", "gate", json!({})),
+        text_round(2, "好"),
+    ]]);
+    let gw = GatewayBuilder::new(&memory_config())
+        .fake_llm(llm)
+        .tool(gate.tool())
+        .start()
+        .await;
+    let main_sess = gw.home_session().await;
+    let id = create_goal(&gw, "发布观察").await;
+    let run = submit(&gw, main_sess.as_str(), "ask-run", "盯一下 owl 发布")
+        .await
+        .run;
+    gate.wait_entered(1).await;
+
+    let asked = post_ok(
+        &gw,
+        &format!("/v1/matters/{id}/ask"),
+        json!({
+            "question": "要回滚吗？",
+            "options": ["A. 回滚", "B. 再观察"],
+            "session": main_sess,
+            "run": run,
+            "request_key": "cli:ask"
+        }),
+    )
+    .await;
+    let question = asked["note"]["id"].as_str().unwrap().to_owned();
+    let shown = gw.get_json(&format!("/v1/matters/{id}")).await.1;
+    assert_eq!(shown["matter"]["status"], "needs_you", "{shown}");
+    assert_eq!(
+        shown["attention"]["question"]["id"],
+        question.as_str(),
+        "{shown}"
+    );
+    let listed = gw.get_json("/v1/matters").await.1;
+    assert_eq!(listed["asks"].as_array().unwrap().len(), 1, "{listed}");
+    let (_, act) = gw.get_json("/v1/activity").await;
+    let act: ActivityResponse = serde_json::from_value(act).unwrap();
+    assert!(
+        !act.tracked
+            .items
+            .iter()
+            .any(|row| row.matter.id.as_str() == id),
+        "等你处理的事项不在进行中重复列"
+    );
+
+    // 答复只能由用户给（带 Run 身份被拒）。
+    let (status, body) = gw
+        .post_json(
+            &format!("/v1/matters/{id}/answer"),
+            json!({"question": question, "answer": "B. 再观察", "session": main_sess, "run": run}),
+        )
+        .await;
+    assert_eq!(status, 403, "{body}");
+    gate.release();
+    post_ok(
+        &gw,
+        &format!("/v1/matters/{id}/answer"),
+        json!({"question": question, "answer": "B. 再观察"}),
+    )
+    .await;
+    let shown = gw.get_json(&format!("/v1/matters/{id}")).await.1;
+    assert_eq!(shown["matter"]["status"], "in_progress", "{shown}");
+    assert!(shown.get("attention").is_none_or(Value::is_null), "{shown}");
+    let (_, act) = gw.get_json("/v1/activity").await;
+    let act: ActivityResponse = serde_json::from_value(act).unwrap();
+    assert!(
+        act.tracked
+            .items
+            .iter()
+            .any(|row| row.matter.id.as_str() == id),
+        "答复后回到进行中"
+    );
+}

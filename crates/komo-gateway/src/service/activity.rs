@@ -114,7 +114,7 @@ pub(crate) async fn overview(
         .await
         .map_err(super::item_ops::failure)?;
     let data = items::ActivityData::load(state).await?;
-    let (_, asks) = items::attention(state, &all_items, &data).await?;
+    let (waiting_on_you, asks) = items::attention(state, &all_items, &data).await?;
     items::show_open_asks(&mut all_items, &asks);
     let items::ActivityData {
         tasks,
@@ -306,6 +306,11 @@ pub(crate) async fn overview(
         let Some(bucket) = buckets.remove(matter.id.as_str()) else {
             continue;
         };
+        // 在「等你处理」里已经有卡片（未答提问、关联的未答介入）的事项不在「进行中」重复列
+        // （`docs/web.md`）；只按有没有卡片判断，不按 needs_you 状态——没卡片的 needs_you 藏起来就哪儿都看不到了。
+        if !matter.status.is_closed() && waiting_on_you.contains_key(matter.id.as_str()) {
+            continue;
+        }
         if matter.status.is_closed() {
             let time = matter.closed_at.unwrap_or(matter.updated_at);
             done_items.push(ActivityItemRow {

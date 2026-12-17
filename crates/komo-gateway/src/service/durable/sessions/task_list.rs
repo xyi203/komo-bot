@@ -50,7 +50,6 @@ use komo_runtime::durable::harness::orchestration::jobs;
 use komo_runtime::durable::harness::{Harness, task_doc};
 
 use super::super::DurableCore;
-use super::super::chats::cron_goal;
 use super::{SCAN_PAGE, SessionError, SessionPageCursor, time_of};
 
 /// 任务清单的一页。
@@ -242,7 +241,7 @@ impl DurableCore {
 
     /// 这条会话是不是带着这个目标的键：
     ///
-    /// - 定时触发的会话（`kind = cron`）：来源 `cron:{目标 id}` 就是键（[`cron_goal`]），手动触发的同样；
+    /// - 定时触发的会话（`kind = cron`）：定时关联的 Item 就是键（[`DurableCore::cron_item`]），手动触发的同样；
     /// - 任务会话：`komo.task.goals` 里有，或它的派出方是这个目标的定时会话（定时运行里派出的任务算
     ///   这个目标的活动；只看一层，任务再派任务不追）；
     /// - 其余会话没有键。
@@ -252,7 +251,7 @@ impl DurableCore {
         goal: &ItemId,
     ) -> Result<bool, SessionError> {
         match record.kind {
-            SessionKind::Cron => Ok(cron_goal(record) == Some(goal.as_str())),
+            SessionKind::Cron => Ok(self.cron_item(record).await.as_deref() == Some(goal.as_str())),
             SessionKind::Task => {
                 if task_doc(&*self.storage, record.root_conversation)
                     .await?
@@ -277,13 +276,10 @@ impl DurableCore {
         let Some(parent) = parent else {
             return Ok(None);
         };
-        Ok(self
-            .storage
-            .session(parent)
-            .await?
-            .as_ref()
-            .and_then(cron_goal)
-            .map(str::to_owned))
+        Ok(match self.storage.session(parent).await? {
+            Some(record) => self.cron_item(&record).await,
+            None => None,
+        })
     }
 
     pub(crate) async fn intervention_goals(&self, session: &str) -> Vec<String> {
@@ -291,7 +287,7 @@ impl DurableCore {
             return Vec::new();
         };
         if record.kind != SessionKind::Task {
-            return cron_goal(&record).map(str::to_owned).into_iter().collect();
+            return self.cron_item(&record).await.into_iter().collect();
         }
         let mut goals = task_doc(&*self.storage, record.root_conversation)
             .await
@@ -378,8 +374,8 @@ impl DurableCore {
                     .collect()
             })
             .unwrap_or_default();
-        // 定时触发的运行带着它的目标的键（来源 `cron:{目标 id}`，没有 `komo.task`）。
-        if let Some(goal) = cron_goal(record) {
+        // 定时触发的运行带着它的目标的键（来源 `cron:{job id}` → 定时关联的 Item，没有 `komo.task`）。
+        if let Some(goal) = self.cron_item(record).await {
             goals.push(TaskGoal {
                 id: ItemId::from_raw(goal),
                 title: None,

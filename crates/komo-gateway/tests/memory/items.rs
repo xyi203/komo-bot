@@ -289,7 +289,7 @@ async fn a_private_or_off_session_cannot_see_or_change_items() {
 
 /// 评论追加不改；同一个请求键只写一条；Run 里写的作者是 `agent:`。提问进 needs_you，答复回 in_progress。
 #[tokio::test]
-async fn notes_are_logged_and_ask_moves_through_needs_you() {
+async fn notes_are_logged_and_an_ask_from_a_finished_run_is_refused() {
     let gateway = start(1).await;
     let (session, run) = user_run(&gateway, "盯一下 owl 发布").await;
     let id = add_item(&gateway, "发布观察").await;
@@ -325,45 +325,22 @@ async fn notes_are_logged_and_ask_moves_through_needs_you() {
     );
     assert_eq!(shown["matter"]["status"], "in_progress");
 
-    // 提问（只能在 Run 里）：Item 进 needs_you，清单里带着问题。
-    let asked = post(
-        &gateway,
-        &format!("/v1/matters/{id}/ask"),
-        in_run(
-            json!({"question": "要回滚吗？", "options": ["A. 回滚", "B. 再观察"], "request_key": "cli:3"}),
-            &session,
-            &run,
-        ),
-    )
-    .await;
-    assert_eq!(asked["note"]["id"], "q3");
-    let shown = gateway.get_json(&format!("/v1/matters/{id}")).await.1;
-    assert_eq!(shown["matter"]["status"], "needs_you", "{shown}");
-    assert_eq!(shown["attention"]["question"]["id"], "q3", "{shown}");
-    let listed = gateway.get_json("/v1/matters").await.1;
-    assert_eq!(listed["asks"].as_array().unwrap().len(), 1, "{listed}");
-
-    // 答复只能由用户给（带 Run 身份被拒）；答复后回 in_progress。
+    // 提问只能在它所属的、还活着的那一轮里：这一轮已经跑完了，被拒。提问 → needs_you → 答复回 in_progress
+    // 的整条路在 `activity::an_ask_moves_an_item_through_needs_you_and_back`（那里有一轮卡住的 Run）。
     let (status, body) = gateway
         .post_json(
-            &format!("/v1/matters/{id}/answer"),
+            &format!("/v1/matters/{id}/ask"),
             in_run(
-                json!({"question": "q3", "answer": "B. 再观察"}),
+                json!({"question": "要回滚吗？", "options": ["A. 回滚", "B. 再观察"], "request_key": "cli:3"}),
                 &session,
                 &run,
             ),
         )
         .await;
-    assert_eq!(status, 403, "{body}");
-    post(
-        &gateway,
-        &format!("/v1/matters/{id}/answer"),
-        json!({"question": "q3", "answer": "B. 再观察"}),
-    )
-    .await;
+    assert_eq!(status, 409, "{body}");
+    assert!(body.to_string().contains("Run 已结束"), "{body}");
     let shown = gateway.get_json(&format!("/v1/matters/{id}")).await.1;
     assert_eq!(shown["matter"]["status"], "in_progress", "{shown}");
-    assert!(shown.get("attention").is_none_or(Value::is_null), "{shown}");
 }
 
 /// 活动页：没结案的 Item 在「进行中」，结案的在「已完成」；done 分页翻到哪儿 Item 结案也不乱。

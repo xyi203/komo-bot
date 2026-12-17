@@ -1,7 +1,7 @@
 import { useBots } from "@komo/api";
 import { BotAvatar } from "@/features/bots/bot-avatar";
 import { mailKindLabel, oneLine, type BotMail, type SentMail } from "@/features/bots/mail";
-import { Pill } from "@/features/goals/parts";
+import { Pill } from "@/features/items/parts";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 

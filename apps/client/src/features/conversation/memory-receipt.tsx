@@ -4,8 +4,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Icon } from "@/components/icon";
 import { FactText } from "@/features/bots/memory-docs";
-import { serverText } from "@/features/goals/model";
-import { TextButton } from "@/features/goals/parts";
+import { serverText } from "@/features/items/model";
+import { TextButton } from "@/features/items/parts";
 import { m } from "@/paraglide/messages.js";
 
 // 每轮的记忆回执（docs/memory-redesign.md §7）：回复下面折叠一行「记住 2 条 · 改 1 条」，展开逐条，每条可撤销。

@@ -46,7 +46,6 @@ impl NoteKind {
 /// Item 评论日志的一条，只追加。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(rename = "MatterNote"))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct ItemNote {
     /// 句柄：种类首字母 + 这个 Item 里的序号（`q2`）；`komo item answer <item> q2 …` 用它。
@@ -75,7 +74,6 @@ pub struct ItemNote {
 /// 一个事项上「等你」的两件事（读出来的，不存）：未答的问题、关联的未答运行时介入。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(rename = "MatterAttention"))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct ItemAttention {
     /// 未答的问题。
@@ -89,7 +87,6 @@ pub struct ItemAttention {
 /// 「等你」清单里的一条：哪个 Item、问了什么。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(rename = "MatterAsk"))]
 pub struct ItemAsk {
     // 线上与存盘的键不动：代码里叫 `item`，序列化仍是 `matter`。
     #[serde(rename = "matter")]
@@ -101,7 +98,6 @@ pub struct ItemAsk {
 /// `POST /v1/matters/{id}/note`：加一条备注。操作者（网页、终端）与 Run 里的模型都能写。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(rename = "MatterNoteRequest"))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct ItemNoteRequest {
     pub body: String,
@@ -116,7 +112,6 @@ pub struct ItemNoteRequest {
 /// `POST /v1/matters/{id}/ask`：向用户提问，只能在 Run 里（答复唤醒这个会话）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(rename = "MatterAskRequest"))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct ItemAskRequest {
     pub question: String,
@@ -139,7 +134,6 @@ pub struct ItemAskRequest {
 /// `POST /v1/matters/{id}/answer`：答复一个问题。只有人这一侧（网页、终端）能调；带着 `session` / `run`（Run 里）被拒。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(rename = "MatterAnswerRequest"))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct ItemAnswerRequest {
     /// 问题的句柄（`q2`）。
@@ -157,7 +151,6 @@ pub struct ItemAnswerRequest {
 /// note / ask / answer 的回话：一句人读的回执，加落下的那一条。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(rename = "MatterNoteReply"))]
 pub struct ItemNoteReply {
     pub text: String,
     pub note: ItemNote,
@@ -230,7 +223,6 @@ pub struct ItemShowQuery {
 /// 清单。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(rename = "MatterListResponse"))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct ItemListResponse {
     // 线上与存盘的键不动：代码里叫 `items`，序列化仍是 `matters`。
@@ -260,7 +252,6 @@ pub struct ItemListResponse {
 /// 一条事项。所有写接口也回它。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(rename = "MatterDetail"))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct ItemDetail {
     // 线上与存盘的键不动：代码里叫 `item`，序列化仍是 `matter`。
@@ -283,7 +274,6 @@ pub struct ItemDetail {
 /// 目标绑定的支线对话（`docs/redesign.md` P22）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(rename = "MatterChat"))]
 pub struct ItemChat {
     pub session: SessionId,
     pub title: String,
@@ -303,7 +293,6 @@ pub struct ActivityWaiting {
 /// 任务（`goal.attach`，或定时运行派出的任务）。最新的在前。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(rename = "MatterActivity"))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct ItemActivity {
     /// 背后的会话：状态、结局、起止时刻、点进去看过程都用它（同任务清单的一行）。
@@ -316,7 +305,6 @@ pub struct ItemActivity {
 /// 目标详情页要的、不属于目标本身的那几块（`GET /v1/matters/{id}`）。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(rename = "MatterOverview"))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct ItemOverview {
     /// 绑定的支线对话；没绑定、或那段支线已归档 / 删除时没有（读取时视为未绑定）。
@@ -356,7 +344,6 @@ pub const ITEM_ACTIVITY_LIMIT: usize = 20;
 /// `POST /v1/matters/{id}/chat`（新开一段支线并绑定）与 `DELETE /v1/matters/{id}/chat`（解除）的回应。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(rename = "MatterChatResponse"))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct ItemChatResponse {
     /// 现在绑定的支线；解除之后没有。
@@ -370,7 +357,6 @@ pub struct ItemChatResponse {
 /// `POST /v1/matters`：新建。`status` 缺省 `in_progress`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(rename = "MatterAddRequest"))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct ItemAddRequest {
     pub title: String,
@@ -403,7 +389,6 @@ pub struct ItemAddRequest {
 /// | `link` | `link`（必填：worker / url / file）、`remove`（摘掉） |
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(rename = "MatterActionRequest"))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct ItemActionRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]

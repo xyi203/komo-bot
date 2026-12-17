@@ -5,7 +5,7 @@ import type { SessionId } from "./SessionId";
 /**
  * Item 评论日志的一条，只追加。
  */
-export type MatterNote = { 
+export type ItemNote = { 
 /**
  * 句柄：种类首字母 + 这个 Item 里的序号（`q2`）；`komo item answer <item> q2 …` 用它。
  */

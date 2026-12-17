@@ -108,8 +108,7 @@ id_type!(
     MemoryId
 );
 id_type!(
-    /// 一个 Item（原目标与领域，`docs/goals.md` §3）；内容版本另见 `revision`。TS 名字保持 `MatterId`。
-    #[cfg_attr(feature = "ts", ts(rename = "MatterId"))]
+    /// 一个 Item（原目标与领域，`docs/goals.md` §3）；内容版本另见 `revision`。
     ItemId
 );
 id_type!(

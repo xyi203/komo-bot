@@ -3,10 +3,10 @@ import { Icon } from "@/components/icon";
 import { cn } from "@/lib/utils";
 import { weekday } from "@/lib/cron-text";
 import { m } from "@/paraglide/messages.js";
-import { firingLabel, formatWhen, type FiringStatus } from "@/features/goals/model";
-import { Hint, Input, Label, Pill, rowClass, Select } from "@/features/goals/parts";
+import { firingLabel, formatWhen, type FiringStatus } from "@/features/items/model";
+import { Hint, Input, Label, Pill, rowClass, Select } from "@/features/items/parts";
 
-// Automation 页的「新建」弹层与运行记录要用的定时表单件（原来在 features/goals/schedule.tsx，Item 不再自己管定时后只剩这里用）。
+// Automation 页的「新建」弹层与运行记录要用的定时表单件（原来在 features/items/schedule.tsx，Item 不再自己管定时后只剩这里用）。
 
 /** 开关：暂停 / 恢复定时。 */
 export function Switch({ on, busy, label, onToggle }: { on: boolean; busy: boolean; label: string; onToggle: () => void }) {

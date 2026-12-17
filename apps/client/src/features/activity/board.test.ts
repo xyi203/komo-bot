@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { Matter } from "@komo/protocol";
+import type { Item } from "@komo/protocol";
 import { checkNote } from "./board.ts";
 import { humanTime } from "./time.ts";
 
-const matter = (id: string, fields: Partial<Matter> = {}): Matter => ({
+const matter = (id: string, fields: Partial<Item> = {}): Item => ({
   id, revision: 1, title: id, status: "in_progress", created_at: "2026-12-13T08:00:00Z", updated_at: "2026-12-13T08:00:00Z", ...fields,
 });
 test("核对说明取最后一条 check 证据", () => {

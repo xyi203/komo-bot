@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { MatterStatus } from "@komo/protocol";
-import { attentionMatterId, displayTone } from "../goals/status.ts";
+import type { ItemStatus } from "@komo/protocol";
+import { attentionMatterId, displayTone } from "../items/status.ts";
 
 test("displayTone: needs_you 琥珀，结案灰，其余默认", () => {
-  const cases: Array<[MatterStatus | undefined, "wait" | "off" | undefined]> = [
+  const cases: Array<[ItemStatus | undefined, "wait" | "off" | undefined]> = [
     [undefined, undefined],
     ["planned", undefined],
     ["in_progress", undefined],

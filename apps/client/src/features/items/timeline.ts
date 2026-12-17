@@ -1,20 +1,20 @@
-import type { Matter, MatterActivity, MatterEvent, MatterNote, TaskSummary } from "@komo/protocol";
+import type { Item, ItemActivity, ItemEvent, ItemNote, TaskSummary } from "@komo/protocol";
 
 /**
  * 事项详情的时间线（docs/web.md「/goals/$id」）：把事项历史（建出、换状态）、评论（备注、提问、答复、worker 交回）、
  * 结案时的核对说明、为它派的 worker 排成一条线，旧的在上。只做归并与排序，文案由页面给（paraglide），便于测试。
  */
 export type TimelineEntry =
-  | { kind: "event"; key: string; at: string; event: MatterEvent }
-  | { kind: "note"; key: string; at: string; note: MatterNote }
+  | { kind: "event"; key: string; at: string; event: ItemEvent }
+  | { kind: "note"; key: string; at: string; note: ItemNote }
   | { kind: "check"; key: string; at: string; note: string; session?: string }
   | { kind: "worker"; key: string; at: string; task: TaskSummary; phase: "started" | "finished" };
 
 export function buildTimeline({ matter, events = [], notes = [], activity = [] }: {
-  matter: Pick<Matter, "evidence">;
-  events?: readonly MatterEvent[];
-  notes?: readonly MatterNote[];
-  activity?: readonly MatterActivity[];
+  matter: Pick<Item, "evidence">;
+  events?: readonly ItemEvent[];
+  notes?: readonly ItemNote[];
+  activity?: readonly ItemActivity[];
 }): TimelineEntry[] {
   const out: TimelineEntry[] = [];
   events.forEach((event, i) => out.push({ kind: "event", key: "e" + i, at: event.at, event }));
@@ -39,7 +39,7 @@ export function buildTimeline({ matter, events = [], notes = [], activity = [] }
 }
 
 /** 评论作者归哪个 bot：\`agent:<会话>\` 与 report 的 worker 会话查 \`bots\`；用户写的没有。 */
-export function noteBot(note: Pick<MatterNote, "author" | "session">, bots: Readonly<Record<string, string>> = {}): string | undefined {
+export function noteBot(note: Pick<ItemNote, "author" | "session">, bots: Readonly<Record<string, string>> = {}): string | undefined {
   if (note.author === "operator") return undefined;
   if (note.author.startsWith("agent:")) return bots[note.author.slice("agent:".length)];
   return note.session ? bots[note.session] : undefined;

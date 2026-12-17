@@ -1,11 +1,11 @@
 import type {
-  MatterActionRequest,
-  MatterAddRequest,
-  MatterDetail,
-  MatterAnswerRequest,
-  MatterListResponse,
-  MatterNoteReply,
-  MatterNoteRequest,
+  ItemActionRequest,
+  ItemAddRequest,
+  ItemDetail,
+  ItemAnswerRequest,
+  ItemListResponse,
+  ItemNoteReply,
+  ItemNoteRequest,
   ItemAssignRequest,
 } from "@komo/protocol";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
@@ -17,23 +17,23 @@ import { keys } from "./keys";
 
 const enc = encodeURIComponent;
 
-export const fetchMatters = (all = false) => get<MatterListResponse>("/v1/matters", { all: all || undefined });
+export const fetchMatters = (all = false) => get<ItemListResponse>("/v1/matters", { all: all || undefined });
 
 /** 一个 Item 的详情：带绑定的支线、活动、评论（`overview`）与关联的 automation。 */
-export const fetchMatter = (id: string) => get<MatterDetail>(`/v1/matters/${enc(id)}`);
+export const fetchMatter = (id: string) => get<ItemDetail>(`/v1/matters/${enc(id)}`);
 
 /** 新建一个 Item。 */
-export const addMatter = (body: MatterAddRequest) => post<MatterDetail>("/v1/matters", body);
+export const addMatter = (body: ItemAddRequest) => post<ItemDetail>("/v1/matters", body);
 
 /** Item 的动作：`set` / `done` / `cancel` / `link`。 */
-export const actMatter = (id: string, action: string, body: MatterActionRequest) =>
-  post<MatterDetail>(`/v1/matters/${enc(id)}/${action}`, body);
+export const actMatter = (id: string, action: string, body: ItemActionRequest) =>
+  post<ItemDetail>(`/v1/matters/${enc(id)}/${action}`, body);
 
 /** 给目标记一条评论（操作者写的备注）。 */
-export const addMatterNote = (id: string, body: MatterNoteRequest) => post<MatterNoteReply>(`/v1/matters/${enc(id)}/note`, body);
+export const addMatterNote = (id: string, body: ItemNoteRequest) => post<ItemNoteReply>(`/v1/matters/${enc(id)}/note`, body);
 
 /** 答复一个问题（只有人这一侧能调）：选项原文，或另写的一段话；答复会唤醒提问的会话。 */
-export const answerMatter = (id: string, body: MatterAnswerRequest) => post<MatterNoteReply>(`/v1/matters/${enc(id)}/answer`, body);
+export const answerMatter = (id: string, body: ItemAnswerRequest) => post<ItemNoteReply>(`/v1/matters/${enc(id)}/answer`, body);
 
 /** 换负责人（docs/redesign-bots.md §4）：`owner` 收回给用户（不唤醒）；bot 的名字或 id 会给它发一条带事项的交接并唤醒它。 */
 export const assignMatter = (id: string, body: ItemAssignRequest) => post<void>(`/v1/matters/${enc(id)}/assignee`, body);

@@ -1,5 +1,5 @@
 import { useBots } from "@komo/api";
-import type { BotRow, MatterDetail, MatterEvent } from "@komo/protocol";
+import type { BotRow, ItemDetail, ItemEvent } from "@komo/protocol";
 import { Link } from "@tanstack/react-router";
 import { Icon } from "@/components/icon";
 import { Markdown } from "@/components/markdown";
@@ -19,7 +19,7 @@ export function useBotIndex(): (id?: string) => BotRow | undefined {
 const workerLink = "text-text no-underline hover:underline";
 
 /** 历史里的一条：谁建的、谁改了状态；推出来的（存量）不说是谁，悬停说明。 */
-function EventLine({ event, bot }: { event: MatterEvent; bot?: BotRow }) {
+function EventLine({ event, bot }: { event: ItemEvent; bot?: BotRow }) {
   const who = event.derived ? undefined : (bot?.name ?? (event.session ? m.goal_note_author_agent() : m.goal_note_author_operator()));
   const text =
     event.kind === "created"
@@ -38,7 +38,7 @@ function EventLine({ event, bot }: { event: MatterEvent; bot?: BotRow }) {
  * 事项详情的时间线（docs/web.md「/goals/$id」）：建出、换状态是细行；评论、worker 交回、结案核对是卡片；派出 worker
  * 是细行，点进 worker 详情。旧的在上。
  */
-export function GoalTimeline({ detail }: { detail: MatterDetail }) {
+export function GoalTimeline({ detail }: { detail: ItemDetail }) {
   const { matter, overview } = detail;
   const botOf = useBotIndex();
   const owner = botOf(overview?.bot);
@@ -112,7 +112,7 @@ export function GoalTimeline({ detail }: { detail: MatterDetail }) {
 }
 
 /** 详情页芯片：关联的 worker（进 worker 详情）。 */
-export function GoalChips({ detail }: { detail: MatterDetail }) {
+export function GoalChips({ detail }: { detail: ItemDetail }) {
   const workers = (detail.overview?.activity ?? []).filter(({ task }) => task.source === "dispatched");
   return (
     <>

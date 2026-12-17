@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { nextSlot, parseSchedule } from "../src/features/automations/schedule";
-import { exprOf } from "../src/features/goals/schedule";
+import { exprOf } from "../src/features/items/schedule";
 import { automationWhen, cronParse } from "../src/lib/cron-text";
 
 test("中文描述回填可编辑的周五时间和任务", () => {

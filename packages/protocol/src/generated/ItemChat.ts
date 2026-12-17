@@ -4,4 +4,4 @@ import type { SessionId } from "./SessionId";
 /**
  * 目标绑定的支线对话（`docs/redesign.md` P22）。
  */
-export type MatterChat = { session: SessionId, title: string, };
+export type ItemChat = { session: SessionId, title: string, };

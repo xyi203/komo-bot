@@ -1,7 +1,7 @@
-import type { ActivityAttention, MatterStatus } from "@komo/protocol";
+import type { ActivityAttention, ItemStatus } from "@komo/protocol";
 
 /** 药丸的色调：在等你琥珀，结案灰，其余默认。 */
-export function displayTone(status: MatterStatus | undefined): "wait" | "off" | undefined {
+export function displayTone(status: ItemStatus | undefined): "wait" | "off" | undefined {
   if (!status) return undefined;
   if (status === "needs_you") return "wait";
   if (status === "done" || status === "canceled") return "off";

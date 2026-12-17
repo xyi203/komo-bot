@@ -1,7 +1,7 @@
 import { useBotActivity, useSuggestions } from "@komo/api";
 import { SuggestionCard } from "@/features/bots/suggestion-card";
 import { uncarriedPending } from "@/features/conversation/suggestion-cards";
-import { AskCard } from "@/features/goals/ask-card";
+import { AskCard } from "@/features/items/ask-card";
 import { m } from "@/paraglide/messages.js";
 
 /**

@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { isSilentReply } from "@/lib/silent-reply";
 import { readLastChats, resumeChat } from "@/features/bots/last-chat";
-import { firstLine } from "@/features/goals/model";
+import { firstLine } from "@/features/items/model";
 import { workerPreview, workerTitle } from "@/features/sessions/worker";
 import { preview, selectedIndex } from "./model";
 import { closePalette, usePaletteOpen } from "./store";

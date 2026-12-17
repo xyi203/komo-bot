@@ -1,5 +1,5 @@
 import { isApiError } from "@komo/api";
-import type { Matter, MatterNote, MatterStatus, TaskSummary } from "@komo/protocol";
+import type { Item, ItemNote, ItemStatus, TaskSummary } from "@komo/protocol";
 import { errorText } from "@/lib/errors";
 import { formatClock } from "@/lib/format";
 import { m } from "@/paraglide/messages.js";
@@ -7,8 +7,8 @@ import { getLocale } from "@/paraglide/runtime.js";
 
 // Item 页的小算法（docs/slim.md §6）：没结案（planned / in_progress / waiting / needs_you）都算在追踪，done / canceled 是结案。
 
-export const isClosed = (matter: Pick<Matter, "status">) => matter.status === "done" || matter.status === "canceled";
-export const isTracked = (matter: Pick<Matter, "status">) => !isClosed(matter);
+export const isClosed = (matter: Pick<Item, "status">) => matter.status === "done" || matter.status === "canceled";
+export const isTracked = (matter: Pick<Item, "status">) => !isClosed(matter);
 
 /** 一个时刻落在哪一天（本机时区）的短日期。 */
 export function formatInstantDay(iso: string): string {
@@ -24,7 +24,7 @@ export function formatWhen(iso: string, now = new Date()): string {
   return `${prefix} ${formatClock(at)}`;
 }
 
-const STATUS_LABEL: Record<MatterStatus, () => string> = {
+const STATUS_LABEL: Record<ItemStatus, () => string> = {
   planned: m.goal_display_planned,
   in_progress: m.goal_display_in_progress,
   waiting: m.goal_display_waiting,
@@ -32,7 +32,7 @@ const STATUS_LABEL: Record<MatterStatus, () => string> = {
   done: m.goal_display_done,
   canceled: m.goal_display_canceled,
 };
-export const statusLabel = (status: MatterStatus) => STATUS_LABEL[status]();
+export const statusLabel = (status: ItemStatus) => STATUS_LABEL[status]();
 
 /** 说明的第一行（列表里一句话用）。 */
 export const firstLine = (text: string | undefined) => (text ?? "").split("\n").find((line) => line.trim())?.trim() ?? "";
@@ -77,10 +77,10 @@ const NOTE_KIND_LABEL = {
   answer: m.goal_note_kind_answer,
   report: m.goal_note_kind_report,
 } as const;
-export const noteKindLabel = (note: MatterNote) => NOTE_KIND_LABEL[note.kind]();
+export const noteKindLabel = (note: ItemNote) => NOTE_KIND_LABEL[note.kind]();
 
 /** 评论的作者：`operator`、`agent:<会话>`、`task:<短号>`。 */
-export function noteAuthor(note: MatterNote): string {
+export function noteAuthor(note: ItemNote): string {
   if (note.author === "operator") return m.goal_note_author_operator();
   if (note.author.startsWith("task:")) return m.goal_note_author_task({ handle: note.author.slice("task:".length) });
   return m.goal_note_author_agent();

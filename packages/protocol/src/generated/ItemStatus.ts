@@ -3,4 +3,4 @@
 /**
  * Item 的状态（`docs/slim.md` §6.1）。派出 worker 不等于 waiting：worker 在跑时仍是 `in_progress`。
  */
-export type MatterStatus = "planned" | "in_progress" | "waiting" | "needs_you" | "done" | "canceled";
+export type ItemStatus = "planned" | "in_progress" | "waiting" | "needs_you" | "done" | "canceled";

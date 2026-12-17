@@ -62,7 +62,9 @@ text(hits.join("\n"));
     assert!(result.contains("a.log: ERROR disk"), "{result}");
     assert!(result.contains("b.log: ERROR net"), "{result}");
     assert!(!result.contains("ok 1"), "过滤掉的不该回来：{result}");
-    assert!(result.contains("调用了 2 次工具：read×2"), "{result}");
+    // 两次顺利的读：不附调用摘要，也没有外层抬头。
+    assert!(!result.contains("调用了"), "{result}");
+    assert!(!result.contains("[codemode ·"), "{result}");
     assert_eq!(tool_results(&llm).len(), 1, "脚本里的两次读不进模型的消息");
 }
 
@@ -84,8 +86,8 @@ text(e.status);
     assert!(result.contains("true,\n  true"), "{result}");
     assert!(result.contains("completed"), "{result}");
     assert!(
-        result.contains("调用了 3 次工具：bash×2、edit×1"),
-        "{result}"
+        !result.contains("调用了"),
+        "顺利的三次调用不附摘要：{result}"
     );
     let read = |name: &str| std::fs::read_to_string(home.workspace().join(name)).unwrap();
     assert_eq!(read("a.txt"), "ALPHA\n");

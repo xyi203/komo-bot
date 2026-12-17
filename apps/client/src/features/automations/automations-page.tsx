@@ -24,7 +24,7 @@ import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { IconButton } from "@/components/ui/icon-button";
 import { BotAvatar } from "@/features/bots/bot-avatar";
-import { formatWhen, serverText } from "@/features/goals/model";
+import { formatWhen, serverText } from "@/features/items/model";
 import {
   FormError,
   Hint,
@@ -39,7 +39,7 @@ import {
   SubHeading,
   Textarea,
   TextButton,
-} from "@/features/goals/parts";
+} from "@/features/items/parts";
 import { browserZone, CronRunRow, exprOf, ScheduleFields, Switch, type ScheduleFreq } from "./schedule-fields";
 import { scheduleText } from "@/lib/cron-text";
 import { useNow } from "@/lib/hooks";

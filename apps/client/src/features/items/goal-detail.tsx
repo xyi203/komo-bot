@@ -1,5 +1,5 @@
 import { actMatter, addMatterNote, assignMatter, isApiError, keys, useBots, useInterventions, useMatter, uuid } from "@komo/api";
-import type { ActivityWaiting, Matter, MatterActionRequest, MatterActivity, MatterDetail, MatterLink, MatterStatus } from "@komo/protocol";
+import type { ActivityWaiting, Item, ItemActionRequest, ItemActivity, ItemDetail, ItemLink, ItemStatus } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useState, type FormEvent, type ReactNode } from "react";
@@ -31,9 +31,9 @@ interface Choice {
   label: string;
 }
 
-function choicesOf(matter: Matter): Choice[] {
+function choicesOf(matter: Item): Choice[] {
   if (isClosed(matter)) return [{ value: "status:in_progress", label: m.goal_act_retrack() }];
-  const open: MatterStatus[] = ["planned", "in_progress", "waiting"];
+  const open: ItemStatus[] = ["planned", "in_progress", "waiting"];
   return [
     ...open.filter((status) => status !== matter.status).map((status) => ({ value: `status:${status}`, label: statusLabel(status) })),
     { value: "done", label: m.matter_act_done() },
@@ -66,7 +66,7 @@ export function GoalDetailPage({ id }: { id: string }) {
   );
 }
 
-function GoalDetail({ detail }: { detail: MatterDetail }) {
+function GoalDetail({ detail }: { detail: ItemDetail }) {
   const { matter, overview, attention, automations } = detail;
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -95,7 +95,7 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
   ]);
 
   /** 发一个动作；成功回 true。 */
-  const run = async (verb: Verb, fields: MatterActionRequest = {}): Promise<boolean> => {
+  const run = async (verb: Verb, fields: ItemActionRequest = {}): Promise<boolean> => {
     setBusy(verb);
     setFail("");
     try {
@@ -123,7 +123,7 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
       case "waiting":
         return void run("set", { status: "waiting", note: v("note") });
       case "edit": {
-        const fields: MatterActionRequest = { title: v("title") };
+        const fields: ItemActionRequest = { title: v("title") };
         if (v("done_means") && v("done_means") !== matter.done_means) fields.done_means = v("done_means");
         return void run("set", fields);
       }
@@ -134,7 +134,7 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
     if (value === "done") return void run("done");
     if (value === "cancel") return void run("cancel");
     if (value === "edit") return void (setForm("edit"), setFail(""));
-    const status = value.slice("status:".length) as MatterStatus;
+    const status = value.slice("status:".length) as ItemStatus;
     if (status === "waiting") return void (setForm("waiting"), setFail(""));
     void run("set", { status });
   };
@@ -279,7 +279,7 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
  * 负责人（docs/redesign-bots.md §4）：用户或某个 bot。转给 bot 时 Gateway 给它发一条带这件事的交接并唤醒它；
  * 转回自己只改负责人，不唤醒谁。
  */
-function AssigneeMenu({ matter }: { matter: Matter }) {
+function AssigneeMenu({ matter }: { matter: Item }) {
   const queryClient = useQueryClient();
   const bots = useBots().data?.bots ?? [];
   const [busy, setBusy] = useState(false);
@@ -351,7 +351,7 @@ function ActionForm({
   onCancel,
 }: {
   form: Form;
-  matter: Matter;
+  matter: Item;
   busy: boolean;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
   onCancel: () => void;
@@ -385,7 +385,7 @@ function ActionForm({
   );
 }
 
-function LinkRow({ link }: { link: MatterLink }) {
+function LinkRow({ link }: { link: ItemLink }) {
   const title =
     link.kind === "worker" ? (
       <Link to="/activity/worker/$session" params={{ session: link.handle }} className={linkClass}>{m.goal_wake_worker({ id: link.handle })}</Link>
@@ -401,7 +401,7 @@ function LinkRow({ link }: { link: MatterLink }) {
   );
 }
 
-function PendingIssues({ activity, intervention }: { activity: MatterActivity[]; intervention?: ActivityWaiting }) {
+function PendingIssues({ activity, intervention }: { activity: ItemActivity[]; intervention?: ActivityWaiting }) {
   const pending = useInterventions();
   const list = pending.data?.interventions ?? [];
   const matched = itemIssues(activity, list);

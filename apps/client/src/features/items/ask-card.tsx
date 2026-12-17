@@ -1,5 +1,5 @@
 import { answerMatter, keys, uuid } from "@komo/api";
-import type { MatterNote } from "@komo/protocol";
+import type { ItemNote } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { useId, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
@@ -12,7 +12,7 @@ import { FormError, Input } from "./parts";
  * 一个等你答复的问题（docs/lean.md §7.3）：一行问题，选项是按钮，推荐项有标记，也可以另写一句话。
  * 点选就答复，答复会唤醒提问的会话。
  */
-export function AskCard({ matter, question }: { matter: string; question: MatterNote }) {
+export function AskCard({ matter, question }: { matter: string; question: ItemNote }) {
   const queryClient = useQueryClient();
   const hint = useId();
   const [custom, setCustom] = useState(!question.options?.length);

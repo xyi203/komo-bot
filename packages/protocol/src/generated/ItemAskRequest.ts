@@ -6,7 +6,7 @@ import type { SessionId } from "./SessionId";
 /**
  * `POST /v1/matters/{id}/ask`：向用户提问，只能在 Run 里（答复唤醒这个会话）。
  */
-export type MatterAskRequest = { question: string, options?: Array<string>, recommend?: string, 
+export type ItemAskRequest = { question: string, options?: Array<string>, recommend?: string, 
 /**
  * `--replace q1`：撤掉还没答的 q1，换成这一条。
  */

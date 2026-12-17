@@ -1,4 +1,4 @@
-import type { Matter, TaskSummary } from "@komo/protocol";
+import type { Item, TaskSummary } from "@komo/protocol";
 
 // 动态页的取值助手（docs/web.md「/activity」）。
 
@@ -12,7 +12,7 @@ export function workerMatter(task: Pick<TaskSummary, "goals">): string | undefin
 export const workerLive = (task: Pick<TaskSummary, "state">) => task.state === "running" || task.state === "waiting";
 
 /** 结案时写下的核对说明（`item done --checked`）：最后一条。 */
-export function checkNote(matter: Pick<Matter, "evidence">): string | undefined {
+export function checkNote(matter: Pick<Item, "evidence">): string | undefined {
   const notes = (matter.evidence ?? []).flatMap((e) => (e.reference.kind === "check" ? [e.reference.note] : []));
   return notes.at(-1);
 }

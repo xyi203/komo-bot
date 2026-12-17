@@ -1,5 +1,5 @@
 import { addMatter, keys, uuid } from "@komo/api";
-import type { MatterAddRequest } from "@komo/protocol";
+import type { ItemAddRequest } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useState, type FormEvent } from "react";
@@ -33,7 +33,7 @@ function NewForm({ onClose }: { onClose: () => void }) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     const v = (key: string) => String(data.get(key) ?? "").trim();
-    const body: MatterAddRequest = { title: v("title"), request_key: `web:matter-add:${uuid()}` };
+    const body: ItemAddRequest = { title: v("title"), request_key: `web:matter-add:${uuid()}` };
     if (v("done_means")) body.done_means = v("done_means");
     if (v("description")) body.description = v("description");
     setBusy(true);

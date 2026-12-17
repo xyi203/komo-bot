@@ -6,7 +6,7 @@ import type { TaskSummary } from "./TaskSummary";
  * 目标活动里的一条：为这个目标做的一次事——定时触发的运行（含手动触发）、以及带着这个目标的键的
  * 任务（`goal.attach`，或定时运行派出的任务）。最新的在前。
  */
-export type MatterActivity = { 
+export type ItemActivity = { 
 /**
  * 背后的会话：状态、结局、起止时刻、点进去看过程都用它（同任务清单的一行）。
  */

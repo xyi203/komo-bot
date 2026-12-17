@@ -5,8 +5,8 @@ import { useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { IconButton } from "@/components/ui/icon-button";
-import { serverText } from "@/features/goals/model";
-import { FormError, Hint, Input, Label, Radio } from "@/features/goals/parts";
+import { serverText } from "@/features/items/model";
+import { FormError, Hint, Input, Label, Radio } from "@/features/items/parts";
 import { m } from "@/paraglide/messages.js";
 
 /**

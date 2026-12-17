@@ -6,7 +6,7 @@ import type { SessionId } from "./SessionId";
 /**
  * `POST /v1/matters/{id}/answer`：答复一个问题。只有人这一侧（网页、终端）能调；带着 `session` / `run`（Run 里）被拒。
  */
-export type MatterAnswerRequest = { 
+export type ItemAnswerRequest = { 
 /**
  * 问题的句柄（`q2`）。
  */

@@ -1,15 +1,15 @@
 import { useActivity } from "@komo/api";
-import type { ActivityAttention, MatterStatus, ActivityItemRow, ActivityWorker } from "@komo/protocol";
+import type { ActivityAttention, ItemStatus, ActivityItemRow, ActivityWorker } from "@komo/protocol";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { Fragment, useState, type ReactNode } from "react";
 import { Icon, type IconName } from "@/components/icon";
 import { BlockError, EmptyFrame, Page, SkeletonRows } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { SuggestionCard } from "@/features/bots/suggestion-card";
-import { AskCard } from "@/features/goals/ask-card";
-import { GoalNewDialog } from "@/features/goals/goal-new";
-import { displayTone, formatInstantDay, isClosed, statusLabel, taskLabel } from "@/features/goals/model";
-import { Pill, SectionTitle } from "@/features/goals/parts";
+import { AskCard } from "@/features/items/ask-card";
+import { GoalNewDialog } from "@/features/items/goal-new";
+import { displayTone, formatInstantDay, isClosed, statusLabel, taskLabel } from "@/features/items/model";
+import { Pill, SectionTitle } from "@/features/items/parts";
 import { WorkerMark, workerTitle, workerTone } from "@/features/sessions/worker";
 import { errorText } from "@/lib/errors";
 import { formatDateTime, formatElapsed } from "@/lib/format";
@@ -66,7 +66,7 @@ function WorkerChild({ worker: { task, bot_name }, now }: { worker: ActivityWork
 }
 
 /** 事项的状态图标：进行中靶心、等待中黄、做完勾、计划中空心、取消叉。 */
-export function MatterMark({ status }: { status: MatterStatus }) {
+export function MatterMark({ status }: { status: ItemStatus }) {
   const [name, tone]: [IconName, string] =
     status === "done" ? ["check", "text-muted"]
     : status === "waiting" || status === "needs_you" ? ["target", "text-wait-dot"]

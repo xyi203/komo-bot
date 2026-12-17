@@ -6,7 +6,7 @@ import { Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "@/components/icon";
 import { waitingFor } from "@/features/activity/waiting";
-import { formatWhen } from "@/features/goals/model";
+import { formatWhen } from "@/features/items/model";
 import { WorkerMark, workerTitle } from "@/features/sessions/worker";
 import { errorText } from "@/lib/errors";
 import { formatElapsed } from "@/lib/format";

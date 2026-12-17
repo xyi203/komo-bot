@@ -6,4 +6,4 @@ import type { SessionId } from "./SessionId";
 /**
  * `POST /v1/matters/{id}/note`：加一条备注。操作者（网页、终端）与 Run 里的模型都能写。
  */
-export type MatterNoteRequest = { body: string, session?: SessionId, run?: RunId, request_key?: RequestKey, };
+export type ItemNoteRequest = { body: string, session?: SessionId, run?: RunId, request_key?: RequestKey, };

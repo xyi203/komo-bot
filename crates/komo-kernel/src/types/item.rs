@@ -27,7 +27,6 @@ pub const MAX_TITLE_CHARS: usize = 80;
 /// Item 的状态（`docs/slim.md` §6.1）。派出 worker 不等于 waiting：worker 在跑时仍是 `in_progress`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(rename = "MatterStatus"))]
 #[serde(rename_all = "snake_case")]
 pub enum ItemStatus {
     /// 计划做，还没开始。
@@ -88,7 +87,6 @@ impl FromStr for ItemStatus {
 /// Item 的关联资源（`docs/slim.md` §6.1 的 `links`）：worker、网址、文件。只是引用，生命周期不归 Item 管。
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(rename = "MatterLink"))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ItemLink {
     /// 一个 worker：`handle` 是 `komo worker start` 回执里的短号（去掉 `#`）。
@@ -149,7 +147,6 @@ fn is_zero(n: &u32) -> bool {
 /// 只记状态这一维：标题、说明之类的改动不进历史（它们的现值就在事项上）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(rename = "MatterEvent"))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct ItemEvent {
     pub kind: ItemEventKind,
@@ -173,7 +170,6 @@ pub struct ItemEvent {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(rename = "MatterEventKind"))]
 #[serde(rename_all = "snake_case")]
 pub enum ItemEventKind {
     Created,
@@ -203,7 +199,6 @@ impl FromStr for ItemEventKind {
 /// 一个 Item。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(rename = "Matter"))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct Item {
     pub id: ItemId,

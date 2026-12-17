@@ -3,4 +3,4 @@
 /**
  * Item 的关联资源（`docs/slim.md` §6.1 的 `links`）：worker、网址、文件。只是引用，生命周期不归 Item 管。
  */
-export type MatterLink = { "kind": "worker", handle: string, } | { "kind": "url", url: string, } | { "kind": "file", path: string, };
+export type ItemLink = { "kind": "worker", handle: string, } | { "kind": "url", url: string, } | { "kind": "file", path: string, };

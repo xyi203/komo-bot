@@ -582,13 +582,18 @@ async fn recover_one(state: &Arc<GatewayState>, job: &CronJob, firing: CronFirin
 }
 
 /// 起 cron：先补做上一代没做完的，再一分钟一扫。
+///
+/// 按固定节拍扫（`interval`），不是「扫完再睡一分钟」：后者让一轮的耗时（预检最长 60 秒）直接加到周期上，
+/// 每分钟一次的槽每轮都迟到。一轮超过一个节拍时下一轮紧接着开始（`Delay`），不补扫错过的节拍。
 pub fn spawn(state: &Arc<GatewayState>, shutdown: &Shutdown) {
     let state = Arc::clone(state);
     let shutdown = shutdown.clone();
     tokio::spawn(async move {
         recover(&state).await;
+        let mut beat = tokio::time::interval_at(tokio::time::Instant::now() + CRON_TICK, CRON_TICK);
+        beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            tokio::time::sleep(CRON_TICK).await;
+            beat.tick().await;
             if shutdown.is_cancelled() {
                 return;
             }

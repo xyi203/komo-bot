@@ -68,6 +68,7 @@ fn the_lean_base_stays_under_650_tokens() {
         "komo memory write <主题>",
         "komo soul edit",
         "komo memory forget --fact",
+        "开头的「- 日期 」可以不写",
         "NO_REPLY",
         "完整内容在给出的路径里",
         "每轮之后 komo 追加一行用量",

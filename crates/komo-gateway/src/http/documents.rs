@@ -35,7 +35,7 @@ fn failure(error: DocError) -> ApiFailure {
             ErrorCode::Conflict,
             "它刚被改过（可能是 bot 自己改的）：看一下最新的再存",
         ),
-        DocError::NotFound(..) => ApiFailure::new(
+        DocError::NotFound(..) | DocError::Ambiguous(..) => ApiFailure::new(
             ErrorCode::Conflict,
             "MEMORY.md 里已经没有这一行了（可能刚被 bot 自己改过）：刷新再改",
         ),

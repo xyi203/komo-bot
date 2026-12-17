@@ -140,7 +140,8 @@ fn refuse_secret(text: &str, what: &str) -> OperationResult<()> {
     Ok(())
 }
 
-/// `komo memory forget --fact`：`MEMORY.md` 里逐字匹配的行移到 `memory/archive.md`。
+/// `komo memory forget --fact`：`MEMORY.md` 里对上的那一行移到 `memory/archive.md`（可以不带开头的「- 日期 」，
+/// 见 [`crate::bot_files`] 的 `find_line`）。回执写出移走的是哪一行。
 pub(crate) async fn forget(
     state: &GatewayState,
     request: MemoryForgetRequest,
@@ -152,7 +153,7 @@ pub(crate) async fn forget(
         request.agent.as_deref(),
     )
     .await?;
-    target(state, &writer, request.shared)?
+    let gone = target(state, &writer, request.shared)?
         .forget(
             &request.fact,
             tidy_up::today(state),
@@ -161,7 +162,13 @@ pub(crate) async fn forget(
         )
         .await
         .map_err(failure)?;
-    Ok(format!("已移到 {}", where_archive(request.shared)))
+    Ok(describe(
+        &[LineChange {
+            old: Some(gone),
+            new: None,
+        }],
+        request.shared,
+    ))
 }
 
 fn where_archive(shared: bool) -> String {

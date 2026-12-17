@@ -247,8 +247,8 @@ Rakazo 有 Space 级 *Shared memory*（所有 bot 读且维护），OpenBot 有 
 
 ```
 komo memory add [--shared] [--until 2026-12-20] < 一行
-komo memory replace '<原文>' < 新的一行
-komo memory forget '<原文>'                    # 已有，被删的行进 ARCHIVE.md
+komo memory replace '<原文>' < 新的一行          # 原文可以不带「- 日期 」；新行没写日期补今天
+komo memory forget '<原文>'                    # 已有，被删的行进 ARCHIVE.md；原文同上
 komo memory edit <主题文档> < 整份            # 主题文档整份写
 ```
 

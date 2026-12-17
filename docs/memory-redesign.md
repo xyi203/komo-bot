@@ -109,8 +109,10 @@ bot_document_revisions
 
 ```
 komo memory add [--shared] [--until YYYY-MM-DD] < 一行          # 加到 MEMORY.md 顶部（标题后），自动补日期与 from
-komo memory replace '<原文>' [--shared] < 新的一行               # 原行进 memory/archive.md
+komo memory replace '<原文>' [--shared] < 新的一行               # 原行进 memory/archive.md；新行没写日期补今天
 komo memory forget '<原文>' [--shared]                          # 已有；原行进 memory/archive.md
+# 原文可以不带开头的「- 日期 」（add 自动补的那段）：先逐字找，找不到再去掉「- 」与日期比，
+# 还找不到再去掉行尾的 `· until:` / `· from:` 比；宽松比只在恰好一行时生效，几行都对得上就报错列出候选
 komo memory read [<主题>] [--shared] [--archive]                # 不给主题 = 列出主题
 komo memory write <主题> < 整份                                  # 主题文档整份写
 komo memory recall '<一句话>'                                    # 已有，查 Hindsight
@@ -245,7 +247,7 @@ retain 泵与 recall 照旧；作用域沿用 bot 的 `memory = shared / private
 第 1 步的实际做法与上文的出入：
 
 - 归档仍叫 `memory/archive.md`（不改名 `ARCHIVE.md`），journal 仍是文件。
-- 命令写法：`komo memory replace '<原文>' ['<新的一行>']`（新行也可走 stdin）、`komo memory forget --fact '<原文>'`（沿用）、`komo memory read` 不给主题时回 `MEMORY.md` 全文与主题列表、`komo memory write <主题> [正文]`、`komo soul edit [正文]`；终端里用 `--agent` / `--bot` 指定 bot。
+- 命令写法：`komo memory replace '<原文>' ['<新的一行>']`（新行也可走 stdin）、`komo memory forget --fact '<原文>'`（沿用；2026-12-17 起两者的原文都可以不带「- 日期 」，匹配规则见 §5.1）、`komo memory read` 不给主题时回 `MEMORY.md` 全文与主题列表、`komo memory write <主题> [正文]`、`komo soul edit [正文]`；终端里用 `--agent` / `--bot` 指定 bot。
 - 接口：CLI 走 `POST /v1/memory/edit`（`add` / `replace` / `write` / `soul`）、`POST /v1/memory/read`、`POST /v1/memory/forget`；网页仍是 `/v1/bots/{id}/files`、`PUT …/soul`、`POST …/memory`（改为存版本）。§10 的 `documents` 接口留给第 2 步。
 - 权限：「别的 bot 消息唤醒的轮次」还没有（等 bot 消息）；定时、监听、任务交回唤醒的 Run 能写自己的 `MEMORY.md` / 主题，不能写 `SOUL.md`（2026-12-15 起能写，见 §5.2）；主动看看、worker 都不能写；读谁都能读。
 - 未做：`--shared`、`--until`、`apply`、4 KB 上限、`from` 自动补（分别在第 3、4、5 步）。

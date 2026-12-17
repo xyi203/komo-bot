@@ -321,7 +321,7 @@ pub async fn memory_retain(client: &KomoClient, text: Option<String>) -> Outcome
     Ok(render::memory_retained(&response))
 }
 
-/// `komo memory forget`：MEMORY.md 里逐字匹配的一行移到 archive。
+/// `komo memory forget`：MEMORY.md 里对上的一行（可以不带「- 日期 」）移到 archive。
 pub async fn memory_forget(
     client: &KomoClient,
     fact: String,
@@ -422,7 +422,7 @@ fn parse_apply(input: &str) -> Result<Vec<komo_kernel::protocol::http::MemoryLin
     Ok(ops)
 }
 
-/// `komo memory replace`：逐字匹配的旧行换成新行。
+/// `komo memory replace`：对上的旧行（可以不带「- 日期 」）换成新行；新行没写日期由 Gateway 补今天。
 pub async fn memory_replace(
     client: &KomoClient,
     old: String,

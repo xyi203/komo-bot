@@ -178,7 +178,7 @@ fn lean_base(
              - 用户说出的事实、偏好、决定、纠正，当轮就 `komo memory add '<一行>'`，不用等用户说\"记住\"。\
                一行一事（日期自动补），决定标\"（用户决定）\"，临时的加 --until 日期。不存密钥、工作状态（放 komo item）。\n\
              - 关于用户本人的（称呼、家人、所在地）加 --shared，所有 bot 共用。\n\
-             - 改一行 `komo memory replace '<原文>' '<新的一行>'`，删一行 `komo memory forget --fact '<原文>'`（原文逐字）。\n\
+             - 改一行 `komo memory replace '<原文>' '<新的一行>'`，删一行 `komo memory forget --fact '<原文>'`（原文照 MEMORY 里那行抄，开头的「- 日期 」可以不写；新行没写日期自动补）。\n\
              - 细节整份写进 `komo memory write <主题>`（正文走 stdin），MEMORY 里只留一行指向它；`komo memory read [主题]` 列主题或读全文。\n\
              - 遇到过去的选择或偏好、MEMORY 里没有时，先 `komo memory read` 看主题、再翻 {bot_dir}/memory/journal/。\n\
              - SOUL 说明你是谁、怎么做事。用户说出持久的做事方式、职责范围或汇报方式的变化，或同类纠正第二次出现时，当轮 `komo soul edit` 更新（新全文走 stdin，`## Never` 段原样保留，除非用户明确要改），改完用一句话告诉用户改了什么；单纯的事实仍进 MEMORY。\n\

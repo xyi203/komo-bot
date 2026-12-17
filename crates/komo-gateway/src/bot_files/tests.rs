@@ -54,7 +54,7 @@ async fn forget_moves_the_exact_line_to_the_archive_in_one_save() {
         .await
         .unwrap();
 
-    assert_eq!(moved, 1);
+    assert_eq!(moved, "2026-12-01 用 pnpm");
     assert_eq!(files.read_memory(), "2026-11-20 部署在 homelab\n");
     assert_eq!(
         files.read_archive(),
@@ -929,4 +929,255 @@ fn atomic_write_keeps_an_existing_files_permission_bits() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "二\n");
     let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
     assert_eq!(mode, 0o600);
+}
+
+// ---------------------------------------------------------------- forget / replace 按原文找行：可以不带「- 日期 」
+
+#[tokio::test]
+async fn forget_finds_the_line_with_the_full_text_without_the_dash_or_without_the_date() {
+    let (_dir, files) = files().await;
+    write_memory(
+        &files,
+        "# 记忆\n- 2026-12-01 用 pnpm\n- 2026-11-20 部署在 homelab\n- 2026-11-18 喜欢茶\n",
+    )
+    .await;
+    let forget = |fact: &'static str| files.forget(fact, DAY, by(DocAuthor::Model), now());
+
+    assert_eq!(
+        forget("- 2026-12-01 用 pnpm").await.unwrap(),
+        "- 2026-12-01 用 pnpm",
+        "完整一行"
+    );
+    assert_eq!(
+        forget("  部署在 homelab ").await.unwrap(),
+        "- 2026-11-20 部署在 homelab",
+        "不带「- 日期 」，首尾空白不算"
+    );
+    assert_eq!(
+        forget("2026-11-18 喜欢茶").await.unwrap(),
+        "- 2026-11-18 喜欢茶",
+        "只去掉「- 」"
+    );
+    assert_eq!(files.read_memory(), "# 记忆\n");
+    assert_eq!(
+        files.read_archive(),
+        "[2026-12-05 forget] - 2026-12-01 用 pnpm\n\
+         [2026-12-05 forget] - 2026-11-20 部署在 homelab\n\
+         [2026-12-05 forget] - 2026-11-18 喜欢茶\n",
+        "archive 里记的是 MEMORY.md 里的原样"
+    );
+}
+
+#[tokio::test]
+async fn a_wrong_date_still_finds_the_only_line_with_that_text_and_a_miss_reports_first() {
+    let (_dir, files) = files().await;
+    write_memory(&files, "- 2026-12-01 用 pnpm\n").await;
+    assert!(
+        matches!(
+            files
+                .forget("- 2026-11-30 用 pnpm", DAY, by(DocAuthor::Model), now())
+                .await,
+            Ok(_)
+        ),
+        "写了日期但对不上：照样按正文找（同一句只有一行）"
+    );
+    write_memory(&files, "- 2026-12-01 用 pnpm\n").await;
+    let error = files
+        .forget("用 npm", DAY, by(DocAuthor::Model), now())
+        .await
+        .unwrap_err();
+    let text = error.to_string();
+    assert!(
+        text.lines()
+            .next()
+            .unwrap()
+            .starts_with("MEMORY.md 里没有这一行"),
+        "报错在第一行：{text}"
+    );
+    assert!(text.contains("- 2026-12-01 用 pnpm"), "列出最像的：{text}");
+}
+
+#[tokio::test]
+async fn replace_without_the_date_finds_the_line_and_dates_the_new_one_unless_it_has_a_date() {
+    let (_dir, files) = files().await;
+    write_memory(
+        &files,
+        "# 记忆\n- 2026-12-01 喜欢简短的回复\n- 2026-11-20 部署在 homelab\n",
+    )
+    .await;
+
+    let line = files
+        .replace_memory_line(
+            "喜欢简短的回复",
+            "喜欢详细的回复",
+            DAY,
+            by(DocAuthor::Model),
+            now(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(line, "- 2026-12-05 喜欢详细的回复", "新行没写日期补今天");
+
+    let kept = files
+        .replace_memory_line(
+            "2026-11-20 部署在 homelab",
+            "- 2026-11-20 部署在 homelab 的 opengym 栈",
+            DAY,
+            by(DocAuthor::Model),
+            now(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        kept, "- 2026-11-20 部署在 homelab 的 opengym 栈",
+        "写了日期照原样"
+    );
+    assert_eq!(
+        files.read_memory(),
+        "# 记忆\n- 2026-12-05 喜欢详细的回复\n- 2026-11-20 部署在 homelab 的 opengym 栈\n",
+        "换在原位"
+    );
+    assert_eq!(
+        files.read_archive(),
+        "[2026-12-05 replace] - 2026-12-01 喜欢简短的回复\n\
+         [2026-12-05 replace] - 2026-11-20 部署在 homelab\n"
+    );
+}
+
+#[tokio::test]
+async fn the_until_marker_add_appends_can_be_left_out_too() {
+    let (_dir, files) = files().await;
+    write_memory(
+        &files,
+        "- 2026-12-01 这周在上海出差 · until: 2026-12-20\n- 2026-11-29 周报写在 Notion · from: slack-general\n",
+    )
+    .await;
+    assert_eq!(
+        files
+            .forget("这周在上海出差", DAY, by(DocAuthor::Model), now())
+            .await
+            .unwrap(),
+        "- 2026-12-01 这周在上海出差 · until: 2026-12-20"
+    );
+    assert_eq!(
+        files
+            .forget("周报写在 Notion", DAY, by(DocAuthor::Model), now())
+            .await
+            .unwrap(),
+        "- 2026-11-29 周报写在 Notion · from: slack-general"
+    );
+    assert_eq!(files.read_memory(), "");
+}
+
+#[tokio::test]
+async fn a_loose_match_on_several_lines_changes_nothing_and_lists_them_first_line_first() {
+    let (_dir, files) = files().await;
+    let memory = "# 记忆\n- 2026-12-01 用 pnpm\n- 2026-12-03 用 pnpm\n\
+                  - 2026-11-29 周报写表格 · from: alice\n- 2026-11-28 周报写表格 · from: bob\n";
+    write_memory(&files, memory).await;
+
+    let error = files
+        .forget("用 pnpm", DAY, by(DocAuthor::Model), now())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error,
+        DocError::Ambiguous(
+            "用 pnpm".into(),
+            vec!["- 2026-12-01 用 pnpm".into(), "- 2026-12-03 用 pnpm".into()]
+        )
+    );
+    let text = error.to_string();
+    let first = text.lines().next().unwrap();
+    assert!(
+        first.starts_with("MEMORY.md 里有 2 行都对得上「用 pnpm」"),
+        "{text}"
+    );
+    assert_eq!(
+        text.lines().count(),
+        3,
+        "第一行报错，后面每行一个候选：{text}"
+    );
+
+    assert!(matches!(
+        files
+            .replace_memory_line("周报写表格", "周报写文档", DAY, by(DocAuthor::Model), now())
+            .await,
+        Err(DocError::Ambiguous(_, candidates)) if candidates.len() == 2
+    ));
+    assert_eq!(files.read_memory(), memory, "有歧义就都不动");
+    assert_eq!(files.revision(MEMORY), 1);
+    assert_eq!(files.revision(ARCHIVE), 0);
+
+    assert_eq!(
+        files
+            .forget("- 2026-12-03 用 pnpm", DAY, by(DocAuthor::Model), now())
+            .await
+            .unwrap(),
+        "- 2026-12-03 用 pnpm",
+        "写完整一行就没有歧义"
+    );
+    assert_eq!(
+        files
+            .forget("周报写表格 · from: bob", DAY, by(DocAuthor::Model), now())
+            .await
+            .unwrap(),
+        "- 2026-11-28 周报写表格 · from: bob",
+        "带上标记、不带日期也能分开"
+    );
+}
+
+#[tokio::test]
+async fn identical_duplicate_lines_are_one_candidate_not_an_ambiguity() {
+    let (_dir, files) = files().await;
+    write_memory(
+        &files,
+        "- 2026-12-01 用 pnpm\n- 2026-12-01 用 pnpm\n- 2026-11-20 a\n",
+    )
+    .await;
+    assert_eq!(
+        files
+            .forget("用 pnpm", DAY, by(DocAuthor::Model), now())
+            .await
+            .unwrap(),
+        "- 2026-12-01 用 pnpm"
+    );
+    assert_eq!(
+        files.read_memory(),
+        "- 2026-11-20 a\n",
+        "一模一样的几行一起移走"
+    );
+}
+
+#[tokio::test]
+async fn shared_memory_forget_and_replace_match_without_the_date_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let docs = docs().await;
+    let shared = BotFiles::shared(Arc::clone(&docs), shared_dir(dir.path()));
+    shared
+        .add_memory_line("叫我靓仔", DAY, by(DocAuthor::Owner), now())
+        .await
+        .unwrap();
+    shared
+        .add_memory_line("住在深圳", DAY, by(DocAuthor::Owner), now())
+        .await
+        .unwrap();
+
+    let new = shared
+        .replace_memory_line("住在深圳", "住在广州", DAY, by(DocAuthor::Model), now())
+        .await
+        .unwrap();
+    assert_eq!(new, "- 2026-12-05 住在广州");
+    assert_eq!(
+        shared
+            .forget("叫我靓仔", DAY, by(DocAuthor::Model), now())
+            .await
+            .unwrap(),
+        "- 2026-12-05 叫我靓仔"
+    );
+    assert_eq!(shared.read_memory(), "- 2026-12-05 住在广州\n");
+    assert_eq!(
+        shared.read_archive(),
+        "[2026-12-05 replace] - 2026-12-05 住在深圳\n[2026-12-05 forget] - 2026-12-05 叫我靓仔\n"
+    );
 }

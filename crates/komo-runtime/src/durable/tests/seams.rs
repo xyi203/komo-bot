@@ -128,6 +128,13 @@ async fn purge_conversations_deletes_every_row_of_the_listed_conversations_only(
                     );
                     tx.put_document(address(conversation), 1, json!({"c": conversation}))
                         .await?;
+                    // codemode 的 store 也是会话作用域的 document：会话 purge 时一起删。
+                    tx.put_document(
+                        crate::durable::harness::store::address(conversation),
+                        1,
+                        json!({"values": {"n": "1"}}),
+                    )
+                    .await?;
                 }
                 Ok((gone, kept, entries))
             })
@@ -149,6 +156,9 @@ async fn purge_conversations_deletes_every_row_of_the_listed_conversations_only(
     assert_eq!(storage.conversation(gone).await.unwrap(), None);
     assert_eq!(storage.entry(entry[0]).await.unwrap(), None);
     assert_eq!(storage.find_document(&address(gone)).await.unwrap(), None);
+    let store = crate::durable::harness::store::address;
+    assert_eq!(storage.find_document(&store(gone)).await.unwrap(), None);
+    assert!(storage.find_document(&store(kept)).await.unwrap().is_some());
     let left = storage
         .scan_documents(
             &DocumentQuery {

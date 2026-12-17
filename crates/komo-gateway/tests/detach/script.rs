@@ -175,3 +175,83 @@ async fn a_restart_reports_a_yielded_script_with_its_executed_calls() {
     );
     second.stop().await;
 }
+
+/// `store` / `load`（`docs/codemode.md` §7）：跨调用保存；失败的脚本不提交；让出的脚本跑完才提交，
+/// 让出那一刻还看不到；别的会话看不到。
+#[tokio::test]
+async fn store_persists_across_calls_and_commits_only_scripts_that_end_well() {
+    let llm = DetachLlm::new();
+    let mut gateway = start(&llm, 30, None).await;
+    let session = open_session(&gateway).await;
+    let say = |code: &str, timeout_s: u64| script(code, timeout_s);
+
+    let (reply, _) = timed_say(
+        &gateway,
+        &session,
+        "s1",
+        &say("store('n', 1); text('存了')", 30),
+    )
+    .await;
+    assert!(reply.contains("存了"), "{reply}");
+    let (reply, _) = timed_say(
+        &gateway,
+        &session,
+        "s2",
+        &say("store('n', 99); throw new Error('坏了')", 30),
+    )
+    .await;
+    assert!(reply.contains("坏了"), "{reply}");
+    let (reply, _) = timed_say(&gateway, &session, "s3", &say("text('n=' + load('n'))", 30)).await;
+    assert!(reply.contains("n=1"), "失败的脚本不提交：{reply}");
+
+    let slow =
+        "store('y', '让出前写的');\nawait $`sleep 3`;\nstore('y', '跑完写的');\ntext('完了');";
+    let (reply, _) = timed_say(&gateway, &session, "s4", &say(slow, 1)).await;
+    assert!(reply.contains("已转后台 #"), "{reply}");
+    let (reply, _) = timed_say(&gateway, &session, "s5", &say("text('y=' + load('y'))", 30)).await;
+    assert!(
+        reply.contains("y=undefined"),
+        "让出的脚本还没跑完，不提交：{reply}"
+    );
+    wait_keyed(&gateway, "monitor-end:", Duration::from_secs(20)).await;
+    let (reply, _) = timed_say(&gateway, &session, "s6", &say("text('y=' + load('y'))", 30)).await;
+    assert!(reply.contains("y=跑完写的"), "{reply}");
+
+    let other = open_session(&gateway).await;
+    let (reply, _) = timed_say(&gateway, &other, "o1", &say("text('n=' + load('n'))", 30)).await;
+    assert!(reply.contains("n=undefined"), "别的会话看不到：{reply}");
+    gateway.stop().await;
+}
+
+/// 重启：已提交的 store 还在；被重启打断的让出脚本一个写入都不提交。打断的脚本带一个在跑的子调用，
+/// 同一会话下一轮照常跑完（以前会卡在「nested call document … does not exist」，52893c22 后恢复先结算子调用）。
+#[tokio::test]
+async fn a_restart_keeps_the_store_and_drops_an_interrupted_scripts_writes() {
+    let llm = DetachLlm::new();
+    let mut gateway = start(&llm, 30, None).await;
+    let session = open_session(&gateway).await;
+    let (reply, _) = timed_say(
+        &gateway,
+        &session,
+        "s1",
+        &script("store('k', { ids: [1, 2] }); text('存了')", 30),
+    )
+    .await;
+    assert!(reply.contains("存了"), "{reply}");
+    let slow = "store('k', '打断前写的');\nawait $`for i in $(seq 30); do sleep 1; done`;\nstore('k', '打断后写的');\ntext('不该到这');";
+    let (reply, _) = timed_say(&gateway, &session, "s2", &script(slow, 1)).await;
+    assert!(reply.contains("已转后台 #"), "{reply}");
+    gateway.stop().await;
+
+    let mut second = start(&llm, 30, Some(&gateway.home)).await;
+    wait_keyed(&second, "monitor-end:", Duration::from_secs(20)).await;
+    let (reply, _) = timed_say(
+        &second,
+        &session,
+        "s3",
+        &script("text(JSON.stringify(load('k')))", 30),
+    )
+    .await;
+    assert!(reply.contains(r#"{"ids":[1,2]}"#), "{reply}");
+    second.stop().await;
+}

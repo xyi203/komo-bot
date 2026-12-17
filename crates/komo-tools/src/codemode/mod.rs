@@ -107,6 +107,8 @@ pub struct Worker {
     memory_limit: u64,
     /// 脚本的工作目录。
     cwd: Option<PathBuf>,
+    /// 会话里存着的 store（键 → JSON 文本），脚本里 `load()` 读它。
+    store: std::collections::BTreeMap<String, String>,
 }
 
 impl std::fmt::Debug for Worker {
@@ -158,6 +160,8 @@ pub struct ScriptOutcome {
     pub incompatible: Option<String>,
     /// 墙钟到了被杀（`error` 里是说明）；`outputs` 是被杀之前 `text()` 已经交出来的。
     pub timed_out: bool,
+    /// 脚本 `store()` 的写入（键 → JSON 文本，`None` = 删键）。只有脚本正常跑完才有，由调用方提交。
+    pub store_writes: std::collections::BTreeMap<String, Option<String>>,
 }
 
 /// 与 worker 对话中途停下的两种理由。
@@ -210,6 +214,7 @@ impl Worker {
             launch: Launch::Process(PathBuf::new()),
             memory_limit: DEFAULT_MEMORY_LIMIT,
             cwd: None,
+            store: std::collections::BTreeMap::new(),
         }
     }
 
@@ -230,6 +235,12 @@ impl Worker {
     /// 这一次运行的工作目录。
     pub fn in_dir(mut self, cwd: impl Into<PathBuf>) -> Self {
         self.cwd = Some(cwd.into());
+        self
+    }
+
+    /// 这一次运行开始时会话里的 store（键 → JSON 文本）。
+    pub fn with_store(mut self, store: std::collections::BTreeMap<String, String>) -> Self {
+        self.store = store;
         self
     }
 
@@ -290,6 +301,7 @@ impl Worker {
                 "tools": tools,
                 "catalog": catalog,
                 "cwd": self.cwd,
+                "store": self.store,
                 "limits": {
                     "max_memory": self.memory_limit,
                     "max_turn_ms": self.in_process_turn_limit(),
@@ -455,6 +467,11 @@ impl Worker {
                     ..ScriptOutcome::default()
                 },
                 Ok(Ok(done)) => ScriptOutcome {
+                    store_writes: if done.error.is_none() {
+                        done.store_writes
+                    } else {
+                        Default::default()
+                    },
                     outputs: done.outputs,
                     console: done.console,
                     error: done.error,

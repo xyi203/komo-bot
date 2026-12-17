@@ -10,7 +10,7 @@
 //! `wait` 支持流式返回：宿主只需交付已完成的一批（至少 1 个）id，未完成的继续在宿主侧并发执行，
 //! 这样多跳链式并发不被慢调用拖住；宿主侧同时记录交付批次，重启回放时按同序交付。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
@@ -41,6 +41,9 @@ pub struct Request {
     /// 脚本的工作目录（保留用于上下文透传与指纹）。
     #[serde(default)]
     pub cwd: Option<PathBuf>,
+    /// 会话里存着的 store：键 → JSON 文本（`load()` 读它）。
+    #[serde(default)]
+    pub store: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -58,6 +61,10 @@ pub struct Done {
     pub outputs: Vec<String>,
     pub console: String,
     pub error: Option<String>,
+    /// 脚本 `store()` 的写入（键 → JSON 文本，`None` = 删键），同一个键只留最后一次。只有脚本成功
+    /// 结束（`error` 为空）才有。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub store_writes: BTreeMap<String, Option<String>>,
 }
 
 /// 子命令入口（`komo __codemode-worker`）：stdin 读请求，stdout 写协议。返回退出码。
@@ -125,12 +132,20 @@ fn execute(
         outputs: Vec::new(),
         outstanding: Vec::new(),
         settled: HashMap::new(),
+        store_writes: BTreeMap::new(),
     };
     let end = engine.run(&request, &mut host);
+    // 失败的脚本一个写入都不交回。
+    let store_writes = if end.error.is_none() {
+        host.store_writes
+    } else {
+        BTreeMap::new()
+    };
     Done {
         outputs: host.outputs,
         console: end.console,
         error: end.error,
+        store_writes,
     }
 }
 
@@ -147,6 +162,8 @@ struct WorkerHost<'a, I, O> {
     outstanding: Vec<u32>,
     /// 已经有结果、还没交给引擎的异步调用（含本地被拒的）。
     settled: HashMap<u32, Result<Value, String>>,
+    /// `store()` 的写入，结束时随 `done` 交回。
+    store_writes: BTreeMap<String, Option<String>>,
 }
 
 impl<I: BufRead, O: Write> WorkerHost<'_, I, O> {
@@ -251,6 +268,10 @@ impl<I: BufRead, O: Write> EngineHost for WorkerHost<'_, I, O> {
         send(self.output, &json!({ "text": text }));
         self.outputs.push(text);
         Ok(())
+    }
+
+    fn store(&mut self, key: String, json: Option<String>) {
+        self.store_writes.insert(key, json);
     }
 }
 

@@ -73,6 +73,7 @@ impl Tool for CodemodeTool {
                           - timeout_s 是让出时间：省略时 home 会话 45 秒、worker 会话 600 秒，上限 home 600、worker 7200（以系统提示里的数为准）。\
                           到点脚本不被杀，整段转后台接着跑：这次带着已有输出返回「已转后台 #短号」，跑完唤醒你交回最终输出；\
                           同一轮要结果用 komo bg wait 短号（对话会话最多等 9 秒）。慢的就让它转后台，别 sleep 轮询；结果回来之前别改它正在写的文件。\n\
+                          - store(key, value) / load(key)：同一会话跨调用存小状态（JSON；load 给副本，store(key, undefined) 删键），脚本成功结束才提交。\n\
                           脚本不会在 Gateway 重启后重放：被打断时只告诉你已执行了哪些子调用。\n\
                           完整参考：read(\"tool://codemode/doc\")。"
                 .into(),

@@ -29,6 +29,8 @@ pub(super) const PRELUDE: &str = include_str!("prelude.js");
 const FN_ACALL: u32 = 1;
 const FN_TEXT: u32 = 2;
 const FN_CONSOLE: u32 = 3;
+/// `store()` 的一次写入：`__store(key, json)`，删键时没有 `json`。
+const FN_STORE: u32 = 4;
 
 /// 每次 `vm.run_metered` 的 Fuel 切片（约 1ms 紧密循环），切片间检查时间上限。
 const FUEL_SLICE: u64 = 200_000;
@@ -110,6 +112,8 @@ fn build_prelude_snapshot() -> Result<Vec<u8>, String> {
     vm.define_global("__text", text_fn).map_err(oom)?;
     let console_fn = vm.new_host_function(FN_CONSOLE, "__console").map_err(oom)?;
     vm.define_global("__console", console_fn).map_err(oom)?;
+    let store_fn = vm.new_host_function(FN_STORE, "__store").map_err(oom)?;
+    vm.define_global("__store", store_fn).map_err(oom)?;
 
     let prelude_fn = vm
         .compile(PRELUDE.as_bytes(), &CompileOptions::script("<prelude>"))
@@ -377,8 +381,16 @@ fn init_session(vm: &mut Vm, request: &Request) -> Result<(), String> {
     );
     let tools_val = json_to_js(vm, &tools_json)?;
     let catalog_val = json_to_js(vm, &request.catalog)?;
+    let store_json = Value::Object(
+        request
+            .store
+            .iter()
+            .map(|(key, json)| (key.clone(), Value::String(json.clone())))
+            .collect(),
+    );
+    let store_val = json_to_js(vm, &store_json)?;
     let this = JsValue::object(vm.global());
-    vm.call(init_fn, this, &[tools_val, catalog_val])
+    vm.call(init_fn, this, &[tools_val, catalog_val, store_val])
         .map_err(|e| format!("初始化脚本运行时失败：{e:?}"))?;
     match vm.run(SETUP_FUEL) {
         Status::Done(_) => Ok(()),
@@ -414,6 +426,22 @@ fn serve_sync_call(
             } else {
                 return Err("console 输出合计超过 1 MiB".to_owned());
             }
+            Ok(JsValue::UNDEFINED)
+        }
+        FN_STORE => {
+            let key = first
+                .as_string()
+                .map(|s| vm.heap().str_to_string(s))
+                .ok_or_else(|| "__store 的 key 要是字符串".to_owned())?;
+            let json = match info.args.get(1).copied() {
+                Some(v) if !v.is_undefined() => Some(
+                    v.as_string()
+                        .map(|s| vm.heap().str_to_string(s))
+                        .ok_or_else(|| "__store 的值要是 JSON 文本".to_owned())?,
+                ),
+                _ => None,
+            };
+            host.store(key, json);
             Ok(JsValue::UNDEFINED)
         }
         other => Err(format!("未知的同步宿主函数 id={other}")),

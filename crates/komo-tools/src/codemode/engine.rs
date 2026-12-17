@@ -49,6 +49,10 @@ pub trait EngineHost {
 
     /// `text()` 的一段输出；合计超过上限时 `Err`。
     fn text(&mut self, text: String) -> Result<(), String>;
+
+    /// `store()` 的一次写入（`json` 为 `None` = 删键）。上限与序列化在前置代码里查过；宿主只记下，
+    /// 脚本成功结束才交回去提交。
+    fn store(&mut self, key: String, json: Option<String>);
 }
 
 /// 一段脚本跑完之后引擎交回的：控制台输出与失败说明（`None` = 正常跑完）。`text()` 的输出在宿主那边。

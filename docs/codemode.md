@@ -236,6 +236,16 @@ tools.mcp__git_hub__list_issues(args: { owner: string; repo: string })
 脚本异常时先给异常首行（`codemode_text::failure_prefix`）、调用摘要，再接脚本输出、console 与完整 JS 堆栈（行号即用户脚本行号）。
 失败首部最多列 8 个子调用的 `c1..c256`、工具名、状态与原始输出的 `artifact://…/result` 入口。
 
+### store / load
+
+照 pi codemode 的 Store：`store(key, value)` / `load(key)` 在同一会话的多次调用之间保存 JSON 值（模型据此跨调用保存 ID、摘要、函数源码；pi 不内置 batch 之类的辅助，komo 也不加）。
+
+- **数据**：会话（conversation）作用域的 document `komo.codemode.store`，值 `{ "values": { 键: JSON 文本 } }`（`crates/komo-runtime/src/durable/harness/store.rs`）。每个对话会话、每个 worker 各一份；fork 不拷贝；随会话永久删除（purge）一起删，逻辑删除 / 归档能恢复，store 跟着留着。
+- **一次运行**：宿主在脚本开始时读出整份，经 worker 请求的 `store` 交给前置代码；`store()` 在前置代码里查键、序列化与上限，再经同步宿主函数 `__store` 告诉 worker。worker 只在脚本成功结束时把写入（同一个键只留最后一次）放进 `done.store_writes`。
+- **提交**：外层在脚本正常跑完（没出错、没到点被杀）后按键合并进当前值，一笔提交。失败、被 stop、被 Gateway 重启打断（写入只在 worker 内存里）的脚本一个都不提交。到点让出的脚本在后台跑完成功时才提交，让出那一刻别的脚本看不到。同一会话并发的脚本按键后写的赢；合并后超过总量上限时整笔不提交，这次结果标失败并说明。
+- **上限**：单值 JSON ≤ 256Ki 字符、全部键 + 值 ≤ 1Mi 字符（JS 字符串长度）；超限抛 RangeError（提示「store 只放 ID、摘要这类小状态；大数据留在变量里或用工具写进文件」），不可序列化或键不是字符串抛 TypeError。
+- **eval**：djs 把 `eval(x)` 当间接 eval（严格模式、全局作用域，见 djs ARCH.md），`Function` 构造器也可用；pi 的「store 函数源码、`eval(load(..))` 取出调用」照样可行，取出的函数看得到全局（`tools`、`$`），看不到脚本局部变量。
+
 ## 7. 计划、嵌套任务与恢复
 
 父计划是 `Operation::Codemode { code }`。`CodemodeTool::replay` 是 Unsafe：脚本中断后**不重放**，不会因为它读得多就当成可以重做；`is_read_only()` 为 false，父调用是调度屏障。

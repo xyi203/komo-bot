@@ -748,6 +748,7 @@ fn infinite_loop_stops_cleanly_in_process_by_fuel_and_deadline() {
         fn text(&mut self, _: String) -> Result<(), String> {
             Ok(())
         }
+        fn store(&mut self, _: String, _: Option<String>) {}
     }
     let req = Request {
         code: "while (true) {}".into(),
@@ -1318,4 +1319,187 @@ text({ status: "failed", text: "exit=1\n", result: { exit_code: 1, timed_out: fa
         "别的对象照旧打 JSON"
     );
     assert_eq!(outcome.outputs[3], "exit=1\n", "bash 非零退出不标失败");
+}
+
+// ---------------------------------------------------------------- store / load
+
+async fn run_with_store(code: &str, saved: &[(&str, &str)]) -> ScriptOutcome {
+    let saved = saved
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+        .collect();
+    Worker::in_process()
+        .with_store(saved)
+        .run(
+            code,
+            &[],
+            &ScriptCatalog::default(),
+            TIMEOUT,
+            |_, _| async { Err("本测试不调工具".to_string()) },
+        )
+        .await
+}
+
+fn writes(pairs: &[(&str, Option<&str>)]) -> std::collections::BTreeMap<String, Option<String>> {
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), v.map(str::to_string)))
+        .collect()
+}
+
+#[tokio::test]
+async fn store_hands_back_the_last_write_per_key_and_load_sees_saved_values() {
+    let outcome = run_with_store(
+        r#"
+text(load("runs"));
+store("runs", load("runs") + 1);
+store("runs", load("runs") + 1);
+store("ids", [1, 2]);
+store("gone", undefined);
+text(load("runs"));
+text(load("missing") === undefined ? "missing" : "?");
+"#,
+        &[("runs", "1"), ("gone", "\"x\"")],
+    )
+    .await;
+    assert_eq!(outcome.error, None);
+    assert_eq!(outcome.outputs, vec!["1", "3", "missing"]);
+    assert_eq!(
+        outcome.store_writes,
+        writes(&[("runs", Some("3")), ("ids", Some("[1,2]")), ("gone", None)])
+    );
+}
+
+#[tokio::test]
+async fn load_returns_a_copy_that_does_not_change_the_store() {
+    let outcome = run(
+        r#"
+store("o", { a: [1] });
+const o = load("o");
+o.a.push(2);
+text(load("o"));
+"#,
+        &[],
+    )
+    .await;
+    assert_eq!(outcome.error, None);
+    assert_eq!(outcome.outputs, vec!["{\n  \"a\": [\n    1\n  ]\n}"]);
+    assert_eq!(outcome.store_writes, writes(&[("o", Some("{\"a\":[1]}"))]));
+}
+
+#[tokio::test]
+async fn a_failing_script_hands_back_no_writes() {
+    let outcome = run(r#"store("a", 1); throw new Error("boom");"#, &[]).await;
+    assert!(outcome.error.unwrap().contains("boom"));
+    assert!(outcome.store_writes.is_empty());
+}
+
+#[tokio::test]
+async fn store_keys_must_be_strings_and_values_json_serializable() {
+    let outcome = run(
+        r#"
+const seen = [];
+for (const f of [
+  () => store(1, "x"),
+  () => load(1),
+  () => store("f", () => 1),
+  () => store("b", 10n),
+  () => { const o = {}; o.o = o; store("c", o); },
+]) {
+  try { f(); seen.push("ok"); } catch (e) { seen.push(e.name + ": " + e.message); }
+}
+text(seen.join("\n"));
+"#,
+        &[],
+    )
+    .await;
+    assert_eq!(outcome.error, None);
+    let lines: Vec<&str> = outcome.outputs[0].lines().collect();
+    assert_eq!(lines.len(), 5, "{lines:?}");
+    assert_eq!(lines[0], "TypeError: store() 的 key 要是字符串");
+    assert_eq!(lines[1], "TypeError: load() 的 key 要是字符串");
+    for line in &lines[2..] {
+        assert!(line.starts_with("TypeError: store(\""), "{line}");
+        assert!(line.contains("不能序列化成 JSON"), "{line}");
+    }
+    assert!(outcome.store_writes.is_empty());
+}
+
+#[tokio::test]
+async fn oversized_values_and_a_full_store_throw_range_errors_with_the_hint() {
+    let outcome = run(
+        r#"
+const out = [];
+try { store("big", "x".repeat(262144)); } catch (e) { out.push(e.name + ": " + e.message); }
+store("fits", "x".repeat(262142));
+text(out.join("\n"));
+"#,
+        &[],
+    )
+    .await;
+    assert_eq!(outcome.error, None);
+    let message = &outcome.outputs[0];
+    assert!(
+        message.starts_with(
+            "RangeError: store(\"big\") 的值有 262146 个字符的 JSON，超过单值上限 262144。"
+        ),
+        "{message}"
+    );
+    assert!(
+        message.ends_with("store 只放 ID、摘要这类小状态；大数据留在变量里或用工具写进文件"),
+        "{message}"
+    );
+    assert_eq!(outcome.store_writes.len(), 1);
+
+    // 已存的加上新写的超过 1Mi：抛，前面成功的写入照样交回。
+    // 4 个各 1 + 262000 字符：合计 1048004，离 1Mi 还剩 572。
+    let saved = "x".repeat(262000 - 2);
+    let saved = format!("\"{saved}\"");
+    let outcome = run_with_store(
+        r#"
+store("a", 1);
+try { store("e", "y".repeat(1000)); } catch (e) { text(e.name + ": " + e.message); }
+store("b", undefined);
+store("e", "y".repeat(1000));
+"#,
+        &[("b", &saved), ("c", &saved), ("d", &saved), ("f", &saved)],
+    )
+    .await;
+    assert_eq!(outcome.error, None);
+    assert!(
+        outcome.outputs[0].starts_with("RangeError: store 满了"),
+        "{:?}",
+        outcome.outputs
+    );
+    assert!(outcome.outputs[0].contains("store(key, undefined)"));
+    assert_eq!(outcome.store_writes.len(), 3);
+}
+
+#[tokio::test]
+async fn a_stored_function_source_comes_back_through_eval() {
+    // pi 的用法：存一段函数源码，下一段脚本 eval(load(..)) 取出来调用；djs 的 eval 是间接 eval（全局作用域）。
+    let first = run(
+        r#"store("twice", "(async (n) => { const r = await tools.read({ path: String(n) }); return r.text + r.text; })");"#,
+        &[],
+    )
+    .await;
+    assert_eq!(first.error, None);
+    let source = first.store_writes["twice"].clone().unwrap();
+    let outcome = Worker::in_process()
+        .with_store([("twice".to_string(), source)].into())
+        .run(
+            r#"
+const twice = eval(load("twice"));
+text(await twice(7));
+const add = new Function("a", "b", "return a + b");
+text(add(1, 2));
+"#,
+            &["read".to_string()],
+            &ScriptCatalog::default(),
+            TIMEOUT,
+            |_, args| async move { Ok(json!({ "status": "completed", "text": args["path"] })) },
+        )
+        .await;
+    assert_eq!(outcome.error, None);
+    assert_eq!(outcome.outputs, vec!["77", "3"]);
 }

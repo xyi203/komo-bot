@@ -132,6 +132,7 @@ pub(super) async fn after_yield(
         .unwrap_or_default();
     retire_nested(&script.host, script.outer_id).await;
     script.record_unfinished(&docs);
+    let unstored = commit_store(script, outcome).await;
     let (calls, images) = script.sorted();
     let mut text = if outcome.timed_out {
         let mut text = join_outputs(outcome.outputs.get(skip..).unwrap_or_default());
@@ -143,6 +144,9 @@ pub(super) async fn after_yield(
     } else {
         compose(outcome, &calls, names, skip)
     };
+    if let Some(note) = &unstored {
+        text.push_str(note);
+    }
     if !images.is_empty() {
         text.push_str(&format!(
             "\n（让出之后读到 {} 张图，后台交回不附图；要看就再 read 一次）",

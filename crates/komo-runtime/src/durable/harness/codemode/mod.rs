@@ -163,6 +163,11 @@ pub(super) async fn execute(
     // 被接续的 Run 里 MCP 工具可能还没挂上：等它们的服务器是钩子（`AgentHooks::tools`）的事，
     // 这里按工具表现在有的算。
     let catalog = script_catalog(set, &names);
+    // 会话里存着的 store：脚本开始时的快照。成功结束才提交它的写入（`store.rs`）。
+    let saved = match super::store::load(&script.host).await {
+        Ok(saved) => saved,
+        Err(error) => return Err(host_error(&script.stop, error).await),
+    };
     let streamed = Streamed::default();
     let mut handle = {
         let (script, streamed, code, names) = (
@@ -171,7 +176,7 @@ pub(super) async fn execute(
             code.to_owned(),
             names.clone(),
         );
-        let worker = worker.in_dir(ctx.cwd.clone());
+        let worker = worker.in_dir(ctx.cwd.clone()).with_store(saved);
         tokio::spawn(async move {
             let stop = script.stop.clone();
             let run = worker.run_streamed(&code, &names, &catalog, hard, streamed, |name, args| {
@@ -224,12 +229,16 @@ pub(super) async fn execute(
         script.check_end(set, &docs)?;
     }
     guard.disarm();
+    let unstored = commit_store(&script, &outcome).await;
     let (calls, images) = script.sorted();
-    let text = if outcome.timed_out {
+    let mut text = if outcome.timed_out {
         timed_out_text(&outcome.outputs, &calls, ctx.call_timeout, &set.env.script)
     } else {
         compose(&outcome, &calls, &names, 0)
     };
+    if let Some(note) = &unstored {
+        text.push_str(note);
+    }
     let text = text.trim_start();
     let mut tool_images = Vec::new();
     for image in &images {
@@ -244,7 +253,7 @@ pub(super) async fn execute(
         }
     }
     let output = ToolOutput {
-        status: if outcome.error.is_some() {
+        status: if outcome.error.is_some() || unstored.is_some() {
             ToolResultStatus::Failed
         } else {
             ToolResultStatus::Completed
@@ -267,6 +276,23 @@ pub(super) async fn execute(
             message: error.to_string(),
         })?;
     Ok(output)
+}
+
+/// 脚本正常跑完（没出错、没到点被杀）才提交它的 `store()` 写入；失败的脚本 worker 就不交回写入。
+/// 提交不成时返回接在正文后面的说明（这次调用随之算失败）。让出的脚本在 [`after_yield`] 里同样走这里。
+pub(super) async fn commit_store(script: &Script, outcome: &ScriptOutcome) -> Option<String> {
+    if outcome.error.is_some() || outcome.timed_out || outcome.store_writes.is_empty() {
+        return None;
+    }
+    match super::store::commit(&script.host, outcome.store_writes.clone()).await {
+        Ok(()) => None,
+        Err(error) => {
+            tracing::warn!(task = %script.outer_id, %error, "codemode 的 store 写入没提交");
+            Some(format!(
+                "\n[store 写入没提交] {error}；这段脚本的 store() 一个都没生效"
+            ))
+        }
+    }
 }
 
 /// 脚本里发现工具用的说明（`docs/codemode.md` §6）：`names` 里每个工具的说明与 schema，

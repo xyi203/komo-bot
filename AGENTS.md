@@ -37,13 +37,13 @@ komo gateway [--foreground] | gateway status|stop|restart
 komo config check | config reload
 komo session list|delete|purge|export SESSION_ID [-o FILE]   # export = pi v3 树形 JSONL
 komo session search 关键词     # 跨会话找回（标题与正文）
-komo monitor start --title T [--on-exit] -- CMD | monitor list [--all] | monitor stop HANDLE   # 挂监听（在 Run 里）；监听清单；停一个监听
+komo bg list [--all] | bg wait HANDLE [--timeout S] | bg stop HANDLE   # 只管转后台的 bash 与让出的脚本（后台作业）：清单、等结果、停；没有独立的监听，等条件用 automation --precheck --once（docs/slim.md §4、§5）
 komo worker start|send|status|list|stop   # 后台 worker：start / send 在 Run 里跑（KOMO_SESSION/KOMO_RUN/KOMO_CALL，请求键 cli:{run}:{hash}，--again 强制新建）；stop 收短号或会话 id
-komo automation create|list|show|remove|run|runs   # 一次性 --after|--at（定时唤醒 wake.fire）与重复 --every|--cron（Cron，独立的 automations 表，--item 可选）；migrate-areas 只读核对领域
+komo automation create|list|show|remove|run|runs   # 一次性 --after|--at（定时唤醒 wake.fire）与重复 --every|--cron（Cron，独立的 automations 表，--item 可选）；带 --precheck 时可加 --once（预检过一次就叫醒登记的会话并结束）与 --until（截止）
 komo intervention list|show|answer
 komo tidy-up set --on|--off  # MEMORY.md 的每日整理（默认开，也列在 automation list 里）；`komo memory forget --fact "<原文>"` 把 MEMORY.md 的一行移进 archive
 komo memory add|replace|forget|read|write|apply [--shared] · komo soul edit   # bot 与共享记忆（关于用户）的文档存 aux.db，{bot_dir}、<数据目录>/shared 下是只读投影；add --until 到期自动移走；MEMORY 上限 4 KB（共享 2 KB）；权限按调用会话定（docs/memory-redesign.md §5.2）
-komo memory … | komo item …（原 goal，旧名仍可用；`komo area` 已删，area 并进 automation，`automation migrate-areas` 列出还没定时的旧领域）| komo skills … | komo doctor
+komo memory … | komo item add|set|comment [--ask]|done|cancel|link|reassign|list|show（原 goal，`komo goal` 旧名仍可用；`komo area` 已删，没有 next / due / park / wait / schedule，docs/slim.md §6；`answer` 只给用户侧）| komo skills … | komo doctor
 komo update                    # swap the on-disk binary from the GitHub release (§13.6)
 ```
 
@@ -73,7 +73,7 @@ komo-tools     tools/{read,edit,bash,codemode,mcp} (called inside codemode scrip
                `ScriptEngine` seam, djs TS/JS engine) · MCP client + login · child-process
                registry. Depends on kernel + llm; no store, no durable engine (the harness
                drives tool tasks). Orchestration is `komo` commands, not tools.
-komo-items     Items (`ItemManager`, formerly goals / areas, docs/goals.md) · the secret filter and "what the user said
+komo-items     Items (`ItemManager`, formerly goals / areas, docs/slim.md §6) · the secret filter and "what the user said
                in this Run" evidence shared with the retain pump. Depends on kernel only.
                (Memory itself is Hindsight: the retain pump, recall / retain / migrate routes and the
                Hindsight adapter live in gateway `memory/`; the two Durable seams — `SessionEvents`,
@@ -98,7 +98,7 @@ komo (bin)     clap dispatch only (incl. the hidden `__codemode-worker`, whose
 ```
 
 Dependencies point downward only: `kernel ← llm ← config ← tools ← runtime`,
-`kernel ← store ← runtime`, `kernel ← matters`, `runtime ← gateway`,
+`kernel ← store ← runtime`, `kernel ← items`, `runtime ← gateway`,
 `kernel ← agent ← gateway`, and `kernel ← client`, meeting in the bin (which also
 takes `komo-tools` for `__codemode-worker`). Gateway uses llm / config / tools / items
 types directly.
@@ -124,9 +124,9 @@ depends on `store`; `client` knows only protocol types.
 - **There is no Policy and no approval** (§7, removed 2026-10-11). What the
   model asks, komo executes once the tool's own `prepare` and the capability
   surface accept it; `Tool::execute` takes the `ExecutionPlan`. One exception
-  (`docs/confirm.md`): a Run started by a trigger (cron, wake, monitor, task
+  (`docs/confirm.md`): a Run started by a trigger (cron, wake, task
   result, task session) calling a tool declared `outward` is refused with the next
-  step (`komo item ask`); the owner's answer wakes a Run that counts as attended
+  step (`komo item comment --ask`); the owner's answer wakes a Run that counts as attended
   — nothing waits, no confirm card, no rule table. Nothing
   migrates from the old store (§8): old `sessions/*/events.jsonl` and
   `state.db*` stay on disk, unread.
@@ -141,7 +141,7 @@ depends on `store`; `client` knows only protocol types.
   `komo.live` slot + the `execute` checkpoint carrying the full
   `ExecutionPlan`), do the effect, finish the blob (sync → rename → sync dir),
   then commit the result entry. No intent, no effect; no blob before its
-  reference. Effects that are not tools (task spawn, monitor registration, cron
+  reference. Effects that are not tools (task spawn, background-job registration, cron
   firing) do the same: effect and checkpoint advance in one commit, the result
   in the next.
 - **Recovery follows the §5 table of `docs/storage-durable.md` (§8.4, §8.6):**
@@ -159,7 +159,7 @@ depends on `store`; `client` knows only protocol types.
   存进结果 entry 的 `model`**，所以"刚跑完"与"重启后回放"逐字节相同（存下的就是那份）。
   输入只有落盘的事实（完整 `output.json` / stdout / stderr blob）。full 视图放得下
   （30 KiB 且 2000 行以内；30 KiB 也是上限，配置只能往小调——模型后端超过约 25000 token 会把整条
-  结果换掉）就给全文，放不下每个工具都只给开头 2 KiB 预览并写明裁了多少；超限时必须给出可
+  结果换掉）就给全文，放不下给头 12 KiB 与尾 12 KiB 的整行、中间一行写明省了多少；超限时必须给出可
   `read` 的完整 `artifact://<conversation>/<task>/<attempt>/result` 引用。`[execution] model_result_bytes`
   只影响之后落的结果；当前 Session 的 `tool-output/` 与 `artifacts/` 是只读根。衰减写成一条
   `komo.decay` entry，只带 `edits`（`replace` 成 `data.decayed` 的短视图），回放按 edits 选视图；
@@ -216,7 +216,7 @@ implemented, unapproved draft, or superseded.
   `docs/session-tree.md` are implemented records; `docs/storage-durable-perf.md`
   (P1, §3 SSE backfill, §5, §6, §7 implemented; §4 pending — see its §11) and
   `docs/session-optimization.md` (Gateway session read/write path; progress in its §0)
-  are partly implemented. `docs/background-tasks.md`, `docs/monitor.md`,
+  are partly implemented. `docs/background-tasks.md`, `docs/monitor.md` (background jobs; the standalone monitor in it is gone, docs/slim.md §5),
   `docs/codemode.md` and `docs/codemode-bash.md` describe the pieces on top of it
   (including implemented nested bash calls and live slots).
 - Tools: `docs/mcp.md` (MCP servers, codemode exposure) and `docs/confirm.md`
@@ -230,9 +230,12 @@ implemented, unapproved draft, or superseded.
 - Observability: `docs/observability.md` — OpenTelemetry traces/metrics, logs,
   operator views. Telemetry is never a source of truth; nothing reads it back.
   The first version is live; the 2026-10-26 rewrite for the new store is not.
-- Goals and areas: `docs/goals.md` — PARA/GTD-style goals (next action,
-  waiting, parked) and areas, memory belongs-to and archive on close; spec
-  approved 2026-10-29, implemented in slices P1a–P1e.
+- Slimming: `docs/slim.md` — implemented (2026-12): Item / Automation / Worker split, no standalone Monitor
+  (`komo bg` manages background jobs, conditional waits are `automation --precheck --once`), reliability
+  fixes. **Where it conflicts with `docs/goals.md`, `docs/monitor.md`, `docs/lean.md`, `docs/redesign*.md`, it wins.**
+- Items: `docs/slim.md` §6 — one Item kind with six statuses (planned / in_progress / waiting /
+  needs_you / done / canceled), links instead of triggers, schedules owned by Automation. `docs/goals.md`
+  is the superseded goal/area spec (kept because code comments cite it).
 - Channels: **deleted 2026-11-13** (`docs/redesign.md` P17). `docs/archive/channel-plugins.md` is the
   historical record of the removed plugin design; no chat channel, group or proactive delivery exists.
 - Web client: `docs/web.md` — behavior spec of the web client in `apps/client/`
@@ -243,7 +246,7 @@ implemented, unapproved draft, or superseded.
   Start (SPA mode, served by the Gateway) and extend it to macOS (Electron) and
   phones (PWA, then Capacitor); C0–C2 implemented, C3–C4 not; supersedes roadmap-muse §4.4.
 - Redesign: `docs/redesign.md` — approved 2026-11-13, in progress: the operator sees only conversations
-  (one main chat plus optional side chats), goals (schedules are a goal's config) and memory; no Router,
+  (one main chat plus optional side chats), items (schedules belong to Automation, docs/slim.md) and memory; no Router,
   no chat channels (deleted), no groups; komo runs as a remote single-user service with OIDC login and a separately
   deployed web client. **Where it conflicts with the docs below, it wins** until they are rewritten.
 - Tasks: `docs/tasks.md` — make tasks, not sessions, the unit the operator sees

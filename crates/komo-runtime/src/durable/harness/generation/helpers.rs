@@ -28,7 +28,7 @@ pub(super) fn same_args(tool: &str, a: &Value, b: &Value) -> bool {
     if tool != "codemode" {
         return a == b;
     }
-    // 没写 timeout_s 的按「没写」比，不拿 home 会话的 120 秒去补：worker 的默认值是 600 秒，
+    // 没写 timeout_s 的按「没写」比，不拿 home 会话的 45 秒去补：worker 的默认值是 600 秒，
     // 补成 120 会把「没写」和「显式 120」当成同一次调用。
     let timeout = |args: &Value| args.get("timeout_s").and_then(Value::as_u64);
     a.get("code") == b.get("code") && timeout(a) == timeout(b)

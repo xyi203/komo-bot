@@ -267,14 +267,14 @@ impl ItemManager {
         if evidence.is_empty() {
             return Err(ItemFailure::Invalid(format!(
                 "会话 {session} 的 Run {run} 里找不到用户说的话：{verb} 改的是用户要做、要管什么，\
-                 要有用户原话作证据（推进用的 next / wait / resume 不需要；done 可带 --checked 核对说明）"
+                 要有用户原话作证据（改标题、说明、状态与 link 不需要；done 可带 --checked 核对说明）"
             )));
         }
         Ok(evidence)
     }
 
     /// done 要的证据（§4「谁能改什么」）。完成标准是 add 时用户用原话定的，达到标准后结案是推进，
-    /// 不是改承诺，所以不非要用户原话：这个 Run 里有用户说的话照旧引作证据；没有（被监听、定时、
+    /// 不是改承诺，所以不非要用户原话：这个 Run 里有用户说的话照旧引作证据；没有（被定时、
     /// worker 交回叫醒的 Run）就要带一句核对说明（`checked`），记成 Agent 的核对、不冒充用户原话；
     /// 有原话时也可同时带。两样都没有才拒。终端里不要证据（带了核对说明也只核对格式）；
     /// 后台任务会话照旧拒：交回主会话结案。

@@ -75,7 +75,7 @@ fn note_line(note: &ItemNote) -> String {
     line
 }
 
-/// `komo item note|ask|answer` 的回执：一句话，第二行 `handle=…`。
+/// `komo item comment|answer` 的回执：一句话，第二行 `handle=…`。
 pub fn note_reply(reply: &ItemNoteReply) -> String {
     format!("{}\nhandle={}", reply.text, reply.note.id)
 }

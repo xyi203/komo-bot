@@ -320,7 +320,7 @@ fn shared_memory_block(content: Option<&str>) -> Option<String> {
 /// 一半交回）。`report.rs` 按末行的「状态：完成」「状态：受阻：原因」决定交回的标题和是否续跑，
 /// 这两种写法必须留在这里（写法以 kernel 的常量为准）。fork 任务的系统提示是父那份，同样的话写在
 /// 输入开头的 `FORK_NOTICE` 里。
-pub const TASK_MODE_BLOCK: &str = "你是后台 worker，没人能回答你；需要用户决定的事用 komo item ask <事项ID> --question … --option …，\
+pub const TASK_MODE_BLOCK: &str = "你是后台 worker，没人能回答你；需要用户决定的事用 komo item comment <事项ID> --ask \"问题\" --option …，\
                                    答复会唤醒你，问完这一轮就可以结束；\
                                    最后一行写「状态：完成」或「状态：受阻：原因」（带结果契约时只给 JSON，\
                                    不写这一行）。";

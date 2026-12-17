@@ -88,15 +88,14 @@ Gateway 持有模型连接、数据库与提交线、工具环境和运行状态
 | `komo session search 关键词 [--limit N]`         | 跨会话找回：在会话标题与正文里找，给会话、片段与能接着查的 ID（§8.11「跨会话找回」） |
 | `komo context show / drop / replace` | 在 Run 里查看、精简当前上下文（§6） |
 | `komo context working [--write\|--clear]` | 在 Run 里读取当前分支的工作记忆，`--write` 从 stdin 全量覆盖，`--clear` 清空（§6） |
-| `komo monitor list [--all]`                   | 监听清单（`monitor` 挂的与转后台的 bash）：短号、已跑多久、距截止、标题、挂它的会话、脚本；只读（`docs/monitor.md`） |
-| `komo monitor stop HANDLE`                    | 操作者停一个监听（`POST /v1/monitors/{handle}/stop`），结束消息交回挂它的会话（`docs/monitor.md` §2） |
+| `komo bg list [--all]`                        | 后台作业清单（转后台的 bash 与让出的 codemode 脚本；没有独立监听，`docs/slim.md` §5）：短号、已跑多久、标题、所属会话；只读 |
+| `komo bg stop HANDLE` / `komo bg wait HANDLE [--timeout S]` | 停一个后台作业（`POST /v1/bg/{handle}/stop`，先停进程并等进程组退出再登记结束）/ 在同一轮里等它的结果（`POST /v1/bg/{handle}/wait`），结束消息交回所属会话（`docs/monitor.md`） |
 | `komo worker stop ID`（旧名 `komo task stop`） | 停下一个后台 worker（短号或会话 id，`POST /v1/tasks/{id}/stop` → `DurableCore::stop_task`）：撤回排队输入、停名下监听、取消当前一轮、取消名下待触发的 automation。在 Run 里（带 `KOMO_SESSION`）命令行先核对目标：调用方自己所在的会话、对话、定时会话都不停，报「#xx 就是你现在所在的会话 / 是对话 / 是定时会话，不是 worker」；终端里照旧什么都能停（2026-12-10） |
 | `komo worker archive ID [--stop]` | 归档一个 worker（`POST /v1/sessions/{id}/archive`）：逻辑删除，内容不动，收进网页 bot 下的「已归档」，`worker list` 不再列。还在跑（没跑完的 Run 或排着的输入）就拒绝并说明，加 `--stop` 先停下再归档。主对话、对话、定时会话报「是主对话 / 是对话 / 是定时会话，不是 worker」（2026-12-10） |
 | `komo worker unarchive ID` | 取消归档（`POST /v1/sessions/{id}/restore`）：归档或删除了的 worker 回到清单（2026-12-10） |
 | `komo worker delete ID` | 删除一个 worker（`POST /v1/sessions/{id}/remove`）：在跑的立刻停下，逻辑删除并记 `removed`，之后哪个列表都不列，只有 `komo worker list --all`（状态「已删除」）看得到，`unarchive` 能拿回来；不 purge（2026-12-10） |
 | `komo worker start/send/status/list`          | 编排命令（`docs/lean.md` §2.2）：`start --keep 2h|3d|never` 定交回后留多久再自动归档（不给按 `[execution] worker_retention_days`，默认 3 天；`docs/web.md` §21，2026-12-11）；`start` / `send` 只在 Run 里跑，Gateway 核对 `KOMO_RUN` 是当前 Run；请求键 `cli:{run}:{sha256}`，同键重发不再产生效果。`status` / `send` 认不出短号时说清它是什么：调用方自己所在的会话、对话、定时会话、主对话（「不是 worker」），或别的会话派的 worker（「是 #yy（标题）派的 worker，只有派它的会话能查或追问」）；认领规则不变 |
 | `komo worker list [--all]`                    | worker 清单（2026-12-10 起）：读 `GET /v1/tasks`（接口语义不变，仍列对话与定时会话），命令行只留 `source = dispatched` 的行——对话与定时会话不是 worker（DESIGN.md「对话与 worker」：定时运行归「运行记录」）。每行 `#短号 状态 · 「标题」 · 派出方 · N 轮 · M 个监听`；派出方在 Run 里是自己所在会话的标「你派的」，别的标「由 #短号「标题」派」（主对话标「由主对话派」，清单里认不出的逐个查 `GET /v1/sessions/{id}` 补，查不到写会话 id）。终端里没有 `KOMO_SESSION`，不标「你派的」 |
-| `komo monitor start --title T -- 脚本`        | 在 Run 里执行后台命令（`POST /v1/monitors`），可指定 `--stream`、`--on-exit`、`--on-failure` 或 `--silent` |
 | `komo automation create/list/show/remove/run/runs` | 一次性（`--after`/`--at`，`komo.wakes` 与 `wake.fire`）与重复（`--every`/`--cron`，Cron，独立的 `automations` 表，`--item` 可选关联，`--precheck '<命令>'` 到点先跑、退出码 0 才触发：别的退出码记成 `skipped`，找不到命令、超过 60 秒记成 `error`，手动 `run` 不问；环境同默认 bot 的 `bash`）；取代 `komo goal`/`area` 的 `schedule` / `unschedule` / `run` |
 | `komo session delete/purge SESSION_ID`       | 逻辑删除（`closing` → `deleted`）与回收（`purged`）。**删除只有这一条路**：`--now` 把未完成 Run 各写一条明确取消，`purge` 前先算引用（§8.10） |
 | `komo session export SESSION_ID [-o FILE]`   | 导出成 pi v3 树形 JSONL（header + 全部分支 entry，当前位置落在末条；blob 保持引用，`komoBlobRoot` 指向 Session 目录）；默认写 stdout，只读，不导入（`docs/storage-durable.md` §9 D6） |
@@ -106,11 +105,11 @@ Gateway 持有模型连接、数据库与提交线、工具环境和运行状态
 | `komo gateway --foreground`                  | 前台运行 Gateway，供服务管理器及调试使用                                    |
 | `komo gateway status/stop/restart`           | 管理后台进程。在 Gateway 自己的 `bash` 里跑 `stop` / `restart`（模型发起的都算）不当场做，推迟到这条命令结束、结果记进会话之后（见下文"在 Gateway 里重启自己"） |
 | `komo intervention list/show/answer`         | 待处理清单：结果不明、阻塞两类一张表；等价于聊天里的 `/pending` 与 `/answer`（§7.5、§11.3） |
-| （无 `komo cron`）                          | 2026-11-14 起定时并进目标；2026-12 起设置、去掉、立刻触发都是 `komo automation …`（`schedule` / `unschedule` / `run` 已从 item、area 上去掉，`add --schedule` 仍可随事项一起给；`docs/redesign.md` P8、`docs/lean.md`） |
+| （无 `komo cron`）                          | 2026-11-14 起定时并进目标；2026-12 起设置、去掉、立刻触发都是 `komo automation …`（item 上不再有 schedule / unschedule / run / `--schedule`；`docs/redesign.md` P8、`docs/lean.md`） |
 | `komo memory list/search/show`               | 查看自动记忆、来源与确认状态；`--include-archived` 带上随事项结案归档的条目（默认不列，`--state archived` 明确问时不受限）；search 支持 hybrid / keyword / vector，输出同 `list --full` 的列、约定与线索分开列；list --full 一条一行不截断，列为 `id@版本 状态 来源 确认 用量 使用方式 条件 归属 正文`（无条件、无归属写 `-`，旧条目使用方式写「未分类」）；show 同样显示使用方式与条件。在 Run 里（bash 子进程带 `KOMO_SESSION`）跑 list / search 时按该会话 Profile 放行的作用域答（`memory = off` 的会话被拒），输出首行是宿主标记「记忆查询结果：已有记忆，不是新证据」，提取不把它当证据（`docs/memory.md` §9.4）；终端里不带会话，照旧 |
 | `komo memory add`                            | 手动记一条（§9.3）；在 Run 里（带 `KOMO_SESSION` / `KOMO_RUN`）记成未确认、引用户原话，终端里直接记成已确认；`--application convention --applies-when "条件"` 记成长期约定，省略记成线索（`docs/memory.md` §9.2）；`--for <事项 id>` 记明为哪件目标或领域记的（事项要存在且未结案） |
 | `komo memory confirm/forget`                 | 确认具体版本或停用自动记忆；不删除 Memos 原文                               |
-| `komo goal …` / `komo area …`               | 目标与领域（`docs/goals.md`，2026-10-29 认可，P1a–P1e 已实现）：add / list / show / edit，goal 另有 next / wait / resume / park / done / drop / reopen，area 另有 retire / reopen；两者都有 link / unlink 挂 monitor（P1e，结案时提示仍挂着的；定时不再挂在目标上，见下）、`schedule`（设置 / 修改目标的定时：给出的字段才改，`--pause` / `--resume` 暂停恢复）/ `unschedule` / `run`（立刻触发一次）；add / edit 另有 `--description`，add 可直接带定时的全部 flag；done / drop / retire 归档名下线索、列出名下约定问去向，reopen 恢复（P1c）；在 Run 里改承诺类操作要有用户原话，推进类（含 link / unlink）不要，done 没有原话时带 `--checked` 核对说明（2026-12-13，`docs/goals.md` §4）；`memory = private` / `off` 的会话被拒 |
+| `komo item add/set/comment/done/cancel/link/reassign/list/show`（旧名 `komo goal`） | Item（`docs/slim.md` §6；原目标与领域合成一种）：六个状态 planned / in_progress / waiting / needs_you / done / canceled，`set --status waiting` 必须 `--note`，`comment --ask` 向用户提问（Item 进 needs_you），`link` 挂 worker / url / file；没有 next / due / park / schedule，定时叫醒用 `komo automation create --item`；`komo area` 已删 |
 | `komo memory classify`                       | 操作者给指定 revision 定使用方式（约定 / 线索）、条件与归属，升一版；`--for <事项 id\|none>` 改挂 / 清空归属（事项要存在且未结案；带 private / off 会话被拒），`--application` 可省；存量分类用（`docs/memory.md` §9.3、§9.6） |
 | `komo memory consolidate`                    | 离线整理（§9.8）：对已有记忆去重、取代、标冲突，不新增正文；`--scope` `--kind` `--instruction`，默认预演，`--apply` 才写 |
 | `komo memory index status/rebuild`           | 查看索引覆盖率或重建当前向量索引                                            |
@@ -474,7 +473,7 @@ Gateway 设置活动执行时限、输出长度和子进程并发预算。总轮
 
 普通追问可以作为 assistant 回复结束本轮；用户下一条输入开启同一 Session 的新 Run。没有工具审批（§7）；需要人回答的只有 faulted 的任务（§7.5），回答通常来自聊天渠道（§11）。
 
-**主 Agent 的系统提示是一段 lean `base`（lean 阶段 2，`docs/lean.md` §4.2）。** 只有环境描述：身份与工作目录、codemode 是唯一工具（`$` 跑 shell、`read` / `edit`、`tools.*` 调外部服务，先 `await api(...)` 查签名）、脚本默认超时与更久的命令用 `komo monitor start --on-exit`、`komo item / worker / automation / monitor / memory / context` 各一行、唤醒与 `NO_REPLY`、命令被拒时看报错、输出被截时看路径、每轮的用量行、skills 所在的目录与「`read("skill://")` 列出」（只列目录，不列目录行）、"做完了就直接回复"。**`base` 不含任何会变的事实**——不列工具名、不列 skills——所以一个 head 内逐字节不变。脚本能调的外部服务单独成 `services` 段（2026-12-10，`docs/codemode.md` §6）：每个服务一行，head 内钉住，中途变化由 `services_sync` 补 host 提示，同样不改前缀；规则不写在提示里，写进命令的校验与报错。验收：系统提示（带两个 skills 目录）小于 400 token（字节 / 4）。任务会话（`worker` / `task`）的 `base` 末尾多一句 `TASK_MODE_BLOCK`（没人能回答；需要用户决定的事用 `komo item ask`；末行 `状态：完成` / `状态：受阻：原因`，带结果契约时只给 JSON）。`rules()`、MCP 服务器段只留给子代理的提示（`InvocationContext::Delegated`，没有调用方，随阶段 6 清理）；`SELF_BLOCK`、`RESTART_NOTE` 已删。`skills` 段不再有，旧会话里钉着的原样沿用到下一个 head。
+**主 Agent 的系统提示是一段 lean `base`（lean 阶段 2，`docs/lean.md` §4.2）。** 只有环境描述：身份与工作目录、codemode 是唯一工具（`$` 跑 shell、`read` / `edit`、`tools.*` 调外部服务，先 `await api(...)` 查签名）、脚本默认超时（home 45 秒，到点转后台）、`komo item / worker / automation / memory / context / bot` 各一行、唤醒与 `NO_REPLY`、命令被拒时看报错、输出被截时看路径、每轮的用量行、skills 所在的目录与「`read("skill://")` 列出」（只列目录，不列目录行）、"做完了就直接回复"。**`base` 不含任何会变的事实**——不列工具名、不列 skills——所以一个 head 内逐字节不变。脚本能调的外部服务单独成 `services` 段（2026-12-10，`docs/codemode.md` §6）：每个服务一行，head 内钉住，中途变化由 `services_sync` 补 host 提示，同样不改前缀；规则不写在提示里，写进命令的校验与报错。验收：系统提示（带两个 skills 目录）小于 400 token（字节 / 4）。任务会话（`worker` / `task`）的 `base` 末尾多一句 `TASK_MODE_BLOCK`（没人能回答；需要用户决定的事用 `komo item comment --ask`；末行 `状态：完成` / `状态：受阻：原因`，带结果契约时只给 JSON）。`rules()`、MCP 服务器段只留给子代理的提示（`InvocationContext::Delegated`，没有调用方，随阶段 6 清理）；`SELF_BLOCK`、`RESTART_NOTE` 已删。`skills` 段不再有，旧会话里钉着的原样沿用到下一个 head。
 
 （下面一段是被它取代的旧提示的记录。）
 **系统提示告诉模型它就跑在 komo 里（2026-09-24）。** 主 Agent 的提示在工作目录 / 工具 / 行为约束之后、skills 目录之前多一小段：cron、会话与 Run、记忆、待处理的介入、配置、skills、Gateway 都是 komo 自己的状态，问到就用 `komo` 工具（动作清单一句话带过，字段指向 `tool://komo/doc`；2026-11-11 起不再教模型在 `bash` 里跑 `komo <子命令>`，见上文）。这一段是**常量**，提示前缀因此稳定。只在主 Agent 且挂了 `komo` 工具时出现：子代理只拿任务里写的东西；没给 `komo` 的 Profile 说了也调不了。挂了 `bash` 时另有一句重启 Gateway 的提醒（`komo gateway restart|stop` 是给人用的命令，不在工具里）。回归测试：`context::prompt::tests::the_main_prompt_tells_the_model_to_query_komo_with_its_tool`、`the_komo_section_needs_the_komo_tool_and_the_main_agent`，`context::tests::the_self_block_follows_the_komo_tool_not_the_shell`。
@@ -485,9 +484,7 @@ Run 完成仅表示本轮结束。测试是否通过、性能是否改善、设�
 
 Bot 是长期负责工作的 Agent。普通请求由当前会话直接处理。需要持续跟进的事用 Item 记录目标和完成条件，需要并行或独立上下文时才派 Worker。Worker 是任务会话，底层和主会话共用一套 Run 和收件箱逻辑。等待外部结果时，可以让当前 Run 结束，保留事项和等待条件。
 
-主会话可以用 `komo item wait ID --for "CI 结束" -- ./check-ci.sh` 直接挂起等待。已有监听仍可通过 `--wake monitor:#短号` 关联。命令结束会唤醒挂它的会话，退出结果仍需核对。解除关联只移除事项的引用，单独停止命令用 `komo monitor stop`。已结束命令按登记的结束时间计算耗时。
-
-事项的 `waiting_wake` 指向本次等待的来源。`triggers` 保留关联历史，解除当前等待来源后，历史关联不会再次生效。没有进行中的执行或待答问题时，这种事项显示为「等待失效」。首次给旧库增加 `waiting_wake` 列时，只为仅有一个触发器的等待事项补回来源。
+等外部结果时，有两种办法（`docs/slim.md` §4、§5）：自己同一轮里等一个转后台的命令用 `komo bg wait 短号 --timeout S`；要「盯一个条件」就让当前 Run 结束，用 `komo automation create --every 5m --precheck '<命令>' --once` 登记条件等待，预检通过时叫醒这个会话一次；需要时把 Item 设成 `waiting` 并写明在等什么（`--note`）。没有独立的监听，也没有「事项挂监听」。
 
 运行时在同一笔提交里判断唤醒目标能否接收输入。已删除、正在删除或已停止的目标不会被迟到的结果重新启动。一次性定时到点、监听结束、Worker 交回和事项答复沿用各自的请求键，统一构造内部输入。前三种在忙碌时按 `steer` 并入，用户答复以 `followUp` 另起一轮，保留用户答复的身份（§7.5）。
 
@@ -899,21 +896,16 @@ Cron Scheduler 只负责产生 Run，复用 AgentLoop、工具和存储。
  → 更新本次触发状态
 ```
 
-**2026-11-14 起定时是目标（`matters`）的一项配置（`docs/redesign.md` P8），不再是独立的一种东西**：一个目标至多一个定时，`Job` 的 id 就是目标 id、名称就是目标标题；定时配置存在 `matters.schedule`（JSON），启停、下一次时间、上次错误是 `matters` 上的独立列（`next_run_at` 带索引），调度器读它们，更新这几列不升目标的 `revision`；`cron_firings` 的 `job_id` 现在存目标 id。目标不再追踪（搁置、结案）时定时不触发。存量 `cron_jobs` 由启动时的回填迁成目标（可重入，见 `docs/redesign.md` §3）。
-
-每个定时包含五字段 cron 表达式、时区、prompt（不给就取目标的说明）、工作目录、enabled、执行预算、重叠策略、`notify` 与版本（定义改一次 +1，暂停不算）。目标的名称、说明是目标自己的内容、时区、prompt、工作目录、enabled、执行预算、重叠策略、`notify` 与版本。`notify` 三档 `always`（默认）/ `on_error` / `never` **只过滤结果的投递**；prompt Job 的回答整段是 `NO_REPLY` 时触发照记 `ok`、三档都不投（2026-10-31，同命令型 Job 的空 stdout，`docs/background-tasks.md` §2d）；Run 因任务 faulted（§7.5）停下时三档都投 home chat——那是任务在问，不是在报告，一条没人看见的提问等于这个 Job 从此停在那里。每次触发是一条带状态的记录（`queued` / `running` / `ok` / `error` / `waiting` / `skipped`），重叠跳过与错过太久（超过 Job 自己的间隔）都留一条 `skipped`，`@at` 一次性永不过期。可指定该 Job 的主模型与 effort；覆盖按完整模型配置解析，不能影响记忆整理或向量模型。下面示例所需的搜索与 Memos 操作仍须匹配具体的已启用模块版本。
+**定时归 Automation（`docs/slim.md` §4，取代 2026-11-14「定时是目标的一项配置」）**：重复的定时是 `automations` 表里的一行，一条命令建好、改、停、立刻跑；可选关联一个 Item（`--item`），Item 自己没有定时，也没有 `komo area …` / item schedule。每个定时包含五字段 cron（或 `--every` 的间隔）、时区、prompt、工作目录、enabled、执行预算、重叠策略、`notify` 与版本（定义改一次 +1，暂停不算）。`notify` 三档 `always`（默认）/ `on_error` / `never`。
 
 ```bash
-# 新建一个没有终点的目标并给它定时；之后改、暂停、去掉、立刻跑
-komo area add "每天早上看告警" --description "看昨晚的告警，挑要处理的" \
-  --schedule "0 9 * * *" --timezone Asia/Shanghai
-komo area schedule AREA_ID --schedule "0 10 * * *"      # 给出的字段才改
-komo area schedule AREA_ID --pause                      # 暂停；--resume 恢复
-komo area run AREA_ID                                   # 立刻触发一次
-komo area unschedule AREA_ID                            # 去掉定时，目标与历史保留
+komo automation create --cron "0 9 * * *" --tz Asia/Shanghai --title "每天早上看告警" --item ITEM_ID   # prompt 从 stdin 读
+komo automation create --every 5m --precheck 'gh pr checks 123' --once --until 2h          # 条件等待：预检过了叫醒登记它的会话一次
+komo automation run ID                                                                     # 立刻触发一次（不冒充计划触发）
+komo automation remove ID                                                                  # 一次性的取消、重复的去掉
 ```
 
-模型用 `komo` 工具的 `goal.add`（`ongoing` 建没有终点的目标，可带 schedule 等字段）、`goal.schedule` / `goal.unschedule` / `goal.run` / `goal.retire`（§4，与 HTTP 共用目标服务）；HTTP 是 `POST /v1/matters`（带 `schedule`）与 `POST /v1/matters/{id}/{schedule|unschedule|run}`。设置与去掉是承诺类操作（Run 里要有用户原话，任务会话与定时会话被拒），`run` 是推进。CLI 连接 Gateway，不直接访问数据库。修改调度属于持久副作用，执行计划展示完整调度与指令。
+带 `--precheck` 的 `--every` 最短 1 分钟（否则 10 分钟）。`--once` 预检第一次通过就唤醒登记它的会话（会话没了退回普通 Cron 会话）并结束；`--until` 到点还没触发过，就带「到截止时间仍未满足」的抬头触发最后一次。
 
 默认行为：
 
@@ -928,19 +920,10 @@ komo area unschedule AREA_ID                            # 去掉定时，目标�
 
 ### 10.1 命令直跑模式：`command` 与 `prompt` 二选一
 
-定时加一个 `command: Option<String>` 字段，与 `prompt` 二选一——CLI（`--command`）与
-HTTP（`ScheduleSpec.command`）两处都校验：不能同时给；创建时两个都没给则取目标的说明。命令定时的
-`prompt` 写空串。
-
-```bash
-komo area add "每晚备份" --schedule "0 3 * * *" --timezone Asia/Shanghai \
-  --command "tar czf /backups/$(date +%F).tgz /data" --workdir /srv/app
-
-komo area list   # 带定时的目标行尾有「定时 … · 启用 · 下次 …」；show 里命令那一行 `[命令] tar czf ...`（过长截断）
-```
+Cron Job 有一个 `command: Option<String>` 字段，与 `prompt` 二选一（不能同时给；命令定时的 `prompt` 写空串）。`komo automation create` 现在不暴露它（只有 `--precheck`，那是「先判断再决定叫不叫模型」，不是命令直跑），它只留给内部与存量的命令型 Job。
 
 **命令 Job 不建 harness run，也不碰模型。** 触发时一次提交建好 Session（`kind = cron`），之后由 gateway 直接用 `bash` 工具跑那条命令（`service/durable/submit/shell.rs` 的 `run_command`，与 `shell` 提交（原 TUI 的 `!` 命令，TUI 已删，路径还在）共用；工作目录就是 Session 的 `cwd`，已经从 Job 的 `workdir` 落到 Session 上），输出落 `tool-output/` 下的 blob，再提交一条 `shell.command` write entry 落账（RunId = 那条 write submission 的 ID）；**不做崩溃重放**——命令跑到一半崩溃，重启后 `recover` 只补做"queued 的触发记录"：有 Run 重挂看客、有 Session 无 Run 补投、都没有记 error，不会再跑一遍命令。**全程零模型请求**，也不触发记忆提取（没有对话可提取，提取本身还要发一次模型请求，会打破"零模型请求"这条硬约束，§9.3）。命令照样过 `bash` 的 `prepare`（受保护路径等）。
-改命令用 `schedule --command`（定时版本 +1）；`unschedule` 只清目标上的定时列，目标与 `cron_firings` 都留着
+改命令是改 Job 定义（定时版本 +1）；去掉定时只清调度，`cron_firings` 都留着
 （§13.1「移除后续调度，已有执行历史保留」）。
 
 触发输入与 Session 在同一次提交里落地；firing 行（`aux.db`）与它们跨库，靠预分配的 ID 与请求键幂等：启动时 `recover` 补做 queued 的触发记录，重复触发拿回原 Run。

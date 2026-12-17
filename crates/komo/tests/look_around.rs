@@ -161,7 +161,7 @@ impl LookAroundDriver {
         self.step += 1;
         let cmd = match self.step {
             // 白名单命令串联：应放行
-            1 => "komo item list && komo monitor list",
+            1 => "komo item list && komo bg list",
             // 白名单外命令：应拒绝
             2 => "ls -la",
             // 管道：应拒绝

@@ -21,9 +21,9 @@ use crate::types::model::{Effort, ModelConfig};
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum NoteKind {
-    /// 备注：模型（`komo item note`）或操作者（网页）写的。
+    /// 备注：模型（`komo item comment`）或操作者（网页）写的。
     Note,
-    /// 向用户提问（`komo item ask`）：一行问题、2–5 个选项、可带推荐项。
+    /// 向用户提问（`komo item comment --ask`）：一行问题、2–5 个选项、可带推荐项。
     Question,
     /// 用户的答复：`answer_of` 指向那条问题。
     Answer,

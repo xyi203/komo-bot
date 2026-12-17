@@ -1,6 +1,6 @@
 # Komo 精简：Item / Automation / Worker 三分
 
-> 状态：执行中（2026-12-17 起，分支 `feature/slim`）。与 `docs/goals.md`、`docs/monitor.md`、`docs/lean.md`、`docs/redesign-*.md` 冲突处以本文为准；P6 时把那些文档改成与代码一致。
+> 状态：**已落地**（2026-12-17，分支 `feature/slim`；P0–P6 均已提交，执行记录见 §9）。与 `docs/goals.md`、`docs/monitor.md`、`docs/lean.md`、`docs/redesign-*.md` 冲突处以本文为准；P6 时把那些文档改成与代码一致。
 
 ## 0. 定位与原则
 
@@ -180,4 +180,46 @@ P2 已拆 codemode 生命周期与 `generation.rs`。P3、P4 之后重新量一�
 
 ## 9. 执行记录
 
-（执行者在这里按阶段记：做了什么、偏离本文的地方和原因、留下没做的事。）
+**验证范围（全程一致）**：只做了 `cargo check --workspace --all-targets`、`cargo clippy --workspace --all-targets`、`pnpm typecheck` 与前端 `lint`（含 `lint-i18n.mjs`），以及重新生成 TS 绑定那一条测试；**没有运行任何单测或集成测试，没有启动 Gateway，没有在浏览器里点过网页**。测试代码按新行为改到能编译、删了对应已删功能的测试，但它们的断言没有跑过，合并前需要在 CI 上跑一遍 `cargo test --workspace` 与前端 `pnpm test`。`cargo clippy` 剩下的是存量风格警告（`sort_by_key`、needless borrow 等），不是这次引入的，没有顺手清。
+
+### P0 可靠性（`52893c22`）
+
+- 做了：§3 的 5 条全部做完。停止让出的脚本 / 后台作业先停进程、等进程组确认退出（超时升级 SIGKILL）再写 `ended{stopped}`；`install-and-restart.sh` 重启失败不再报成功，版本核对用 `/healthz` 的构建版本与 `started_at`；`interrupted` 与 `interrupted_after_yield` 共用 `settle_nested`；`wait` 只认转后台的记录、超时清 waiter；正常结束只 abort 未完成的子任务。
+- 偏离：无。
+- 没做：没有在真机上复现 CI 失败的 `stopping_a_yielded_script_stops_its_running_command`，只按代码路径修，也没跑它。
+
+### P1 Automation（`60e1643d`）
+
+- 做了：`--once`（要求 `--precheck`）、`--until`、带 `--precheck` 的 `--every` 最短 1 分钟；条件等待叫醒登记它的会话（会话没了退回普通 Cron 会话）；协议、CLI、前端详情都补了字段，TS 绑定重新生成。
+- 偏离：无。
+- 没做：前端 automation 页没有为 `--once` / `--until` 做创建表单，只在详情里展示（§4 允许「只加展示」）。
+
+### P2 删除 Monitor（`0e627230`，以及 `ba236abc` 的纯移动拆分）
+
+- 做了：`komo monitor` 整组、`item wait -- 脚本`、`item link|unlink` 的 monitor、普通监听的 runner / 逐行交回 / 合批 / 背压、前端监听页与 Activity 监听行都删了；运行时类型改名 `BackgroundJob` / `jobs::*` / `JobRunner`，CLI 是 `komo bg list|wait|stop`（无别名），HTTP 是 `/v1/bg*`；存量非 detached 登记启动时写成 `ended{removed}`。codemode 生命周期拆成 `codemode/{mod,background,cancel,recover,deliver,calls}.rs`，`generation.rs` 拆成 `generation/{mod,prepare,request,finish,helpers}.rs`（纯移动）。
+- 偏离：存储名全部保留（`komo.monitors`、`monitor-end:` 请求键、`monitor.end` / `monitor.event` entry 类型、`runtime/monitors/children/`），代码注释里说明了；与 §5 「存储名不改」一致，只是范围比文中举例更宽。
+- 没做：`docs/monitor.md` 没有移到 `docs/archive/`（见 P6）。
+
+### P3 Item 精简（`fdc210fa`）
+
+- 做了：goal / area 合成一种 Item；状态六个，`FromStr` 同时认旧值（active→in_progress、parked→planned、dropped / retired→canceled）；`links`（worker / url / file）取代触发器；CLI 是 `add / set / comment [--ask] / done / cancel / link / reassign / list / show`，`answer` 只给用户侧，`komo goal` 旧名保留，`komo area` 与 `automation migrate-areas`（连同 `/v1/automations/area-migration`）删了；`item wait` 变成 `set --status waiting --note`，提问变成 `comment --ask`（`item ask` 没了）；定时走 `automation create --item`，详情按 `automations.item_id` 展示。存量读取时把 standard / next / waiting_for / due 折进 description、旧 triggers 里只保留 task 转成 worker link，旧列不删、新代码不再写（写入时清空），新增 `links` 列走自动补列。
+- 偏离：旧 `Cron` / `Wake` / `Monitor` 触发器读取时静默丢弃（不报错）；「有未答 ask 的 in_progress 存量项读取时显示 needs_you」只在读取时做，未回写。
+- 没做：没有批量迁移（本机无存量，按 §6.3）；表名 `matters` / `matter_events`、线上键 `matter` / `matters`、路径 `/v1/matters` 都没改。
+
+### P4 Activity、前端、协议（`fdc210fa`、`25e0d26d`）
+
+- 做了：`GET /v1/activity` 只出「等你处理 / 追踪中 / 已完成」，去掉 wakes、cron_runs 与每行状态推导；已 link 的 worker 不单列、在 Item 行尾计数；前端 Item 详情改成新字段 + links + 关联 automations，删 `schedule.tsx`（表单件迁到 `features/automations/schedule-fields.tsx`）与 next / park / due 等 UI；`ts(rename = "Matter…")` 全部去掉，TS 类型是 `Item*`；`features/goals` 改名 `features/items`；旧接口不保留兼容。
+- 偏离：`goal-*.tsx` 等文件名、`/goals` 路由、`@komo/api` 里的 `*Matter*` 函数名、`/v1/matters` 路径与线上键 `matter` 没改（§7 只要求类型名）；`FiringStatus`、`Trigger` 不再由协议导出，前端 `model.ts` / `cron-text.ts` 本地定义。
+- 没做：前端新建 automation 弹层没加 `--once` / `--until`；Item 详情里没有「改负责人」以外的写操作入口（等待要填说明已做）。网页全部没在浏览器里验证。
+
+### P5 大文件拆分（`d996144f`，加 P2 的两处）
+
+- 做了：`komo-kernel/src/protocol/http.rs` 2663 → 1373 行，拆出 `intervention.rs`、`memory.rs`、`config_api.rs`、`bots.rs`（纯移动，经 `http::*` 重导出，路径与 TS 绑定不变）。
+- 偏离：`komo/src/main.rs`（非测试约 955 行）、`types/item.rs`（801 行）重新量后都不到 1,500 行，没拆。
+- 没做：`komo-tools/src/mcp.rs`（2,434）、`komo-llm/src/anthropic.rs`（2,082）、`tools/bash.rs`（1,943）、`komo-client/src/api.rs`（1,875）按 §8.1 优先级最低，没动。
+
+### P6 文档与提示词（本次提交）
+
+- 做了：提示词里所有 `komo item ask --question` / `item note` 改成 `komo item comment --ask`（`TASK_MODE_BLOCK`、确认拒绝文案、提问报错、bot 消息尾注等），skills/komo/SKILL.md 的 Item 行改成新动词；`AGENTS.md` 的命令表、crate 说明、「2 KiB」改成头尾各 12 KiB、Repo docs 加入 slim.md；`docs/codemode.md` §7 改成「不重放」、头部不再说整段重跑；`hooks.rs` 等注释里「home 默认 120 秒」改成 45 秒；`docs/komo_bot.md` 的命令表、系统提示段、等待段、§10 定时段改成现状；`docs/goals.md`、`docs/monitor.md`、`docs/redesign.md` 开头加取代说明，`docs/web.md` §12 / §13 与 `docs/redesign-product.md` 的相关行重写。
+- 偏离：`docs/goals.md`（代码注释引用 20 处）和 `docs/monitor.md`（4 处，且 §8 仍是后台作业的现行说明）**没有**移到 `docs/archive/`，按 AGENTS.md 的「代码还引用路径就留在原处」留在原地加了取代说明。
+- 没做：`docs/lean.md` 在仓库里不存在，但 AGENTS.md 与不少代码注释仍引用它，没处理；`docs/komo_bot.md` 里其余提到目标 / 领域 / 监听的历史段落、`docs/memory.md`、`docs/tasks.md`、`docs/roadmap-muse.md`、`docs/optimization-design.md` 只处理了与命令表直接冲突的部分，没有逐段审；系统提示词的 token 数没有实测（不能运行程序），只改了提问命令那一句，长度基本不变。

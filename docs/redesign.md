@@ -1,5 +1,7 @@
 # 重设计：对话、目标、记忆；komo 当作服务
 
+> **2026-12 更新（`docs/slim.md`）**：本文里「目标的一项配置：定时」（P8）、`goal` / `area` 两种目标、「挂监听」、目标的状态映射（§1.4）已被取代——Item 只有一种、六个状态，定时归 Automation，没有独立监听；与 slim.md 冲突处以 slim 为准，下文对应部分按历史读。
+
 > 状态：**已批准，实施中**（操作者 2026-11-13 逐条拍板，决定见 §0）。本文取代 `docs/tasks.md` 的 §4（Router - Worker）与 §4.13（群聊），
 > 并改写 `docs/web.md`、`docs/goals.md`、`docs/clients.md`、`docs/komo_bot.md` §11 里与之冲突的部分；这些文档在对应的改动落地时逐个写回，
 > 写回之前**以本文为准**。原型在 `.scratch/home-redesign/index.html`（不进仓库）。

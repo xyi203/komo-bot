@@ -870,7 +870,7 @@ impl KomoClient {
             .await
     }
 
-    /// `komo item note|ask|answer`：评论、向用户提问、答复。
+    /// `komo item comment|answer`：评论、向用户提问、答复。
     /// `komo bot send`（`docs/redesign-bots.md` §3）。
     pub async fn bot_send(
         &self,

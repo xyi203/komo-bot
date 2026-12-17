@@ -81,6 +81,9 @@ pub enum DocError {
     Empty,
     #[error("{}", not_found_text(.0, .1))]
     NotFound(String, Vec<String>),
+    /// 宽松匹配（不带日期等）对上了不止一行：哪一行都不动，列出候选。
+    #[error("{}", ambiguous_text(.0, .1))]
+    Ambiguous(String, Vec<String>),
     #[error("{0}")]
     Invalid(String),
     #[error("它刚被改过：重新读一遍再改")]
@@ -91,13 +94,24 @@ pub enum DocError {
 
 fn not_found_text(dir: &str, near: &[String]) -> String {
     let mut text = format!(
-        "MEMORY.md 里没有这一行（要逐字一样）：先 komo memory read（或 cat {dir}/MEMORY.md）复制原文"
+        "MEMORY.md 里没有这一行（开头的「- 日期 」可以不写，其余要一字不差）：先 komo memory read（或 cat {dir}/MEMORY.md）复制原文"
     );
     if !near.is_empty() {
         text.push_str("。最像的几行：");
         for line in near {
             text.push_str(&format!("\n{line}"));
         }
+    }
+    text
+}
+
+fn ambiguous_text(wanted: &str, candidates: &[String]) -> String {
+    let mut text = format!(
+        "MEMORY.md 里有 {} 行都对得上「{wanted}」，没有改：写出完整的一行（带「- 日期 」）再试。候选：",
+        candidates.len()
+    );
+    for line in candidates {
+        text.push_str(&format!("\n{line}"));
     }
     text
 }
@@ -517,22 +531,26 @@ impl BotFiles {
         Ok(changes.into_iter().next().and_then(|c| c.new))
     }
 
-    /// `komo memory forget`：逐字匹配的行移到 `memory/archive.md`。返回移走了几行。
+    /// `komo memory forget`：对上的那一行移到 `memory/archive.md`（怎么算对上见 [`find_line`]）。
+    /// 返回移走的那一行（`MEMORY.md` 里的原样）。
     pub async fn forget(
         &self,
         fact: &str,
         date: Date,
         change: DocChange,
         now: Timestamp,
-    ) -> Result<usize, DocError> {
+    ) -> Result<String, DocError> {
         let changes = self
             .apply_lines(&[LineOp::Forget(fact.to_owned())], date, change, now)
             .await?;
-        Ok(changes.len())
+        changes
+            .into_iter()
+            .find_map(|c| c.old)
+            .ok_or(DocError::Empty)
     }
 
-    /// `komo memory replace`：旧行（逐字匹配）进 `memory/archive.md`（原因 `replace`），新行写在原位。
-    /// 新行没写日期补上 `date`。返回写下的新行。
+    /// `komo memory replace`：旧行（怎么算对上见 [`find_line`]）进 `memory/archive.md`（原因 `replace`），
+    /// 新行写在原位。新行没写日期补上 `date`，写了照原样。返回写下的新行。
     pub async fn replace_memory_line(
         &self,
         old: &str,
@@ -616,10 +634,11 @@ impl BotFiles {
                             });
                         }
                         LineOp::Replace { old, new } => {
+                            let old = &find_line(&lines, old, &dir)?;
                             let at = lines
                                 .iter()
                                 .position(|l| l.trim() == old)
-                                .ok_or_else(|| DocError::NotFound(dir.clone(), nearest(&lines, old)))?;
+                                .expect("find_line 找到的行在");
                             let already = lines.iter().any(|l| l.trim() == new);
                             archived.push(archive_entry(date, "replace", old));
                             if already {
@@ -634,9 +653,7 @@ impl BotFiles {
                             });
                         }
                         LineOp::Forget(old) => {
-                            if !lines.iter().any(|l| l.trim() == old) {
-                                return Err(DocError::NotFound(dir.clone(), nearest(&lines, old)));
-                            }
+                            let old = &find_line(&lines, old, &dir)?;
                             lines.retain(|l| l.trim() != old);
                             archived.push(archive_entry(date, "forget", old));
                             changes.push(LineChange {
@@ -1050,6 +1067,51 @@ pub(crate) fn fact_body(line: &str) -> &str {
     } else {
         line
     }
+}
+
+/// 再去掉行尾的 `· until:` / `· from:` 标记（`--until` 是 add 自动接在行尾的）。
+fn loose_body(line: &str) -> &str {
+    let body = fact_body(line);
+    let cut = [UNTIL_MARKER, FROM_MARKER]
+        .iter()
+        .filter_map(|marker| body.find(marker))
+        .min()
+        .unwrap_or(body.len());
+    body[..cut].trim_end()
+}
+
+/// 行尾的来源标记：`· from: …`。
+const FROM_MARKER: &str = "· from:";
+
+/// forget / replace 按原文找 `MEMORY.md` 里的一行，返回那一行（去掉首尾空白的原样）：
+/// 1. 先逐字（首尾空白不算）：完整的一行，有几行一模一样的都算这一行；
+/// 2. 逐字没有，去掉开头的「- 」与日期再比（`- 2026-12-17 X`、`2026-12-17 X`、`X` 都对得上 `- 2026-12-17 X`）；
+/// 3. 还没有，再去掉行尾的 `· until:` / `· from:` 标记比。
+///
+/// 宽松的两步各自只在恰好对上一行时才算；对上几行就报 [`DocError::Ambiguous`] 列出候选，一行都不动。
+fn find_line(lines: &[String], wanted: &str, dir: &str) -> Result<String, DocError> {
+    if lines.iter().any(|l| l.trim() == wanted) {
+        return Ok(wanted.to_owned());
+    }
+    for key in [fact_body as fn(&str) -> &str, loose_body] {
+        let target = key(wanted);
+        if target.is_empty() {
+            continue;
+        }
+        let mut hits: Vec<String> = Vec::new();
+        for line in lines.iter().filter(|l| is_item(l) && key(l) == target) {
+            let line = line.trim().to_owned();
+            if !hits.contains(&line) {
+                hits.push(line);
+            }
+        }
+        match hits.len() {
+            0 => continue,
+            1 => return Ok(hits.remove(0)),
+            _ => return Err(DocError::Ambiguous(wanted.to_owned(), hits)),
+        }
+    }
+    Err(DocError::NotFound(dir.to_owned(), nearest(lines, wanted)))
 }
 
 /// 去掉列表符号与行首日期后比较：同一句话换了日期也算已经有了。

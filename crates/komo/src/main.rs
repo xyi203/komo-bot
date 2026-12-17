@@ -340,9 +340,9 @@ enum MemoryCommand {
         #[arg(long, alias = "bot")]
         agent: Option<String>,
     },
-    /// 把 MEMORY.md 里逐字匹配的一行换成新的一行，旧行移到 memory/archive.md。
+    /// 把 MEMORY.md 里的一行换成新的一行，旧行移到 memory/archive.md。新行没写日期补今天。
     Replace {
-        /// 旧行的原文（逐字）。
+        /// 旧行的原文：可以不带开头的「- 日期 」；这样对上不止一行时报错列出候选。
         #[arg(allow_hyphen_values = true)]
         old: String,
         /// 新的一行；省略就读 stdin。
@@ -384,7 +384,8 @@ enum MemoryCommand {
         #[arg(long, alias = "bot")]
         agent: Option<String>,
     },
-    /// 忘掉 MEMORY.md 里的一行：--fact 逐字写那一行的原文，它会移到 memory/archive.md 并记日期。
+    /// 忘掉 MEMORY.md 里的一行：--fact 写那一行的原文（可以不带开头的「- 日期 」；这样对上不止一行时报错列出候选），
+    /// 它会移到 memory/archive.md 并记日期。
     /// 在 Run 里按这个会话的 bot；终端里用 --agent / --bot（uuid、uuid 前缀或名字，省略用默认 bot）。
     Forget {
         // MEMORY.md 的行多以 `- ` 开头：不当成参数。

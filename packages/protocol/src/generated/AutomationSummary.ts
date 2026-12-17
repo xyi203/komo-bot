@@ -25,4 +25,8 @@ state: string, item?: string,
 /**
  * 一次性：登记它的会话。
  */
-session?: SessionId, builtin?: boolean, };
+session?: SessionId, builtin?: boolean, 
+/**
+ * 归哪个 bot（bot id）。清单接口算好给出，网页不用再按 bot 去拉活动反推。
+ */
+bot?: string, };

@@ -20,7 +20,6 @@ use komo_runtime::durable::harness::Harness;
 use super::durable::DurableCore;
 use super::durable::sessions::{SessionError, time_of};
 use super::error::{OperationError, OperationResult};
-use super::look_around::agent_of_look_around_job;
 use super::state::GatewayState;
 
 pub(crate) fn sandbox_word(mode: SandboxMode) -> &'static str {
@@ -51,33 +50,9 @@ fn status_of(needs_you: u32, asks: u32, running: bool) -> BotStatus {
     }
 }
 
-/// 一条 automation 归哪个 bot：一次性的看登记它的会话，主动看看与 Tidy-up 按 Agent，其余重复的（挂在事项上的）记在默认 bot 名下。
-pub(crate) async fn automation_owner(
-    core: &DurableCore,
-    summary: &AutomationSummary,
-    default: &str,
-) -> String {
-    if let Some(agent) = summary.id.strip_prefix("tidy-up:") {
-        return agent.to_owned();
-    }
-    if let Some(agent) = agent_of_look_around_job(&summary.id) {
-        return agent.to_owned();
-    }
-    if let Some(session) = &summary.session
-        && let Ok(Some(record)) = core.storage.session(session.as_str()).await
-    {
-        return core
-            .bot_of(&record, default)
-            .await
-            .unwrap_or_else(|_| default.to_owned());
-    }
-    default.to_owned()
-}
-
 /// 还排着的 automation，按 bot 分好（已触发、已取消、暂停、结束的不在里面）。
 async fn automations_by_bot(
     state: &GatewayState,
-    core: &DurableCore,
     default: &str,
 ) -> OperationResult<HashMap<String, Vec<AutomationSummary>>> {
     let mut out: HashMap<String, Vec<AutomationSummary>> = HashMap::new();
@@ -85,7 +60,8 @@ async fn automations_by_bot(
         if !matches!(summary.state.as_str(), "pending" | "active") {
             continue;
         }
-        let bot = automation_owner(core, &summary, default).await;
+        // 归属在清单行里已经算好（`automations::owner`）。
+        let bot = summary.bot.clone().unwrap_or_else(|| default.to_owned());
         out.entry(bot).or_default().push(summary);
     }
     Ok(out)
@@ -183,7 +159,7 @@ pub(crate) async fn list(state: &GatewayState) -> OperationResult<BotListRespons
     let signals = Signals {
         needs_you: core.interventions_by_bot(&default).await?,
         asks: asks_by_bot(state, core, &default).await?,
-        next: next_of(&automations_by_bot(state, core, &default).await?),
+        next: next_of(&automations_by_bot(state, &default).await?),
     };
     let mut bots = Vec::new();
     for profile in snapshot.agent.agents.values() {
@@ -206,7 +182,7 @@ pub(crate) async fn one(state: &GatewayState, id: &str) -> OperationResult<BotRo
     let signals = Signals {
         needs_you: core.interventions_by_bot(&default).await?,
         asks: asks_by_bot(state, core, &default).await?,
-        next: next_of(&automations_by_bot(state, core, &default).await?),
+        next: next_of(&automations_by_bot(state, &default).await?),
     };
     Ok(row(core, &profile, &default, &signals).await?)
 }
@@ -325,7 +301,7 @@ pub(crate) async fn activity(state: &GatewayState, id: &str) -> OperationResult<
         }
     }
 
-    let mut automations = automations_by_bot(state, core, &default)
+    let mut automations = automations_by_bot(state, &default)
         .await?
         .remove(id)
         .unwrap_or_default();

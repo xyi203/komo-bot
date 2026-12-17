@@ -77,6 +77,19 @@ struct Script<'a> {
     /// 已经过了准入（建好任务）的最大序号。`tools` 的调用并发跑，但准入一个接一个按序号来：
     /// `komo.nested` 的 `c<n>` 必须连续（读清单时缺一个就到头）。
     admitted: tokio::sync::watch::Sender<usize>,
+    /// 嵌套 bash 的转后台时刻（Unix 毫秒）：脚本到点前 [`DETACH_MARGIN`]。
+    detach_at: Option<u64>,
+}
+
+/// 脚本到点前留这么久给在跑的 bash 转后台（交出进程组、落下结果），免得它先被当成超时杀掉。
+const DETACH_MARGIN: Duration = Duration::from_secs(2);
+
+fn detach_at(limit: Duration) -> Option<u64> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    let at = (now + limit).checked_sub(DETACH_MARGIN)?;
+    (at > now).then(|| at.as_millis() as u64)
 }
 
 /// 执行 codemode 一次：脚本跑完交回整段结果。任何出口之前，名下还活着的嵌套任务都先收掉
@@ -128,6 +141,7 @@ async fn run_script(
         state: Arc::new(Mutex::new(State::default())),
         bash_timeout_secs: ctx.call_timeout.as_secs() + BASH_SLACK_SECS,
         admitted: tokio::sync::watch::Sender::new(0),
+        detach_at: detach_at(ctx.call_timeout),
     };
 
     // 被接续的 Run 里 MCP 工具可能还没挂上：等它们的服务器是钩子（`AgentHooks::tools`）的事，
@@ -195,6 +209,10 @@ async fn run_script(
         let busy = calls.len() > QUIET_CALLS || text.len() > DEFAULT_MODEL_RESULT_BYTES;
         if outcome.error.is_none() && !child_failed && (nonzero || busy) {
             text.push_str(&format!("\n（{}）", summary(&calls)));
+        }
+        let note = detached_note(&calls, &text);
+        if !note.is_empty() {
+            text.push_str(&format!("\n\n{note}"));
         }
         text
     };
@@ -272,15 +290,31 @@ fn timed_out_text(
             ));
         }
     }
+    let note = detached_note(calls, &text);
+    if !note.is_empty() {
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(&note);
+        // 到点时在跑的只有转了后台的命令：没杀任何东西，不用重跑。
+        if !calls.iter().any(|call| call.uncertain) {
+            text.push_str(&format!(
+                "\n[脚本到点 {}s，已结束] 在跑的命令转到了后台，没有被杀；不用重跑，也别 sleep 等它——跑完会唤醒你。",
+                limit.as_secs()
+            ));
+            return text;
+        }
+    }
     if !text.is_empty() {
         text.push_str("\n\n");
     }
     let secs = limit.as_secs();
     let max = limits.max.as_secs();
+    let default = limits.default.as_secs();
     text.push_str(&format!("[killed after {secs}s] "));
     if secs < max {
         text.push_str(&format!(
-            "到了时限 timeout_s={secs}（没写 timeout_s 时是这个会话类型的默认值），在跑的命令已先 SIGTERM、5 秒后 SIGKILL 整个进程组。\
+            "到了时限 timeout_s={secs}（这个会话没写 timeout_s 时默认 {default} 秒），在跑的命令已先 SIGTERM、5 秒后 SIGKILL 整个进程组。\
              需要更久就调大 timeout_s（上限 {max} 秒）；更久的事用 komo monitor start --on-exit 重跑，或交给 worker。"
         ));
     } else if limits.worker {
@@ -403,6 +437,19 @@ impl Script<'_> {
     ) {
         let (args, arguments) = shown;
         let is_bash = tool == "bash";
+        let detached = result
+            .filter(|_| is_bash)
+            .and_then(|result| result.value.as_ref())
+            .and_then(|value| {
+                let inner = &value["result"];
+                let short = inner["detached_short"]
+                    .as_str()
+                    .or_else(|| inner["detached"].as_str())?;
+                Some((
+                    short.to_owned(),
+                    value["text"].as_str().unwrap_or_default().to_owned(),
+                ))
+            });
         let call = NestedCall {
             id: nested_key(index),
             tool,
@@ -421,6 +468,8 @@ impl Script<'_> {
                 .and_then(|result| result.value.as_ref())
                 .filter(|value| value["result"]["timed_out"] != true)
                 .and_then(|value| value["result"]["exit_code"].as_i64()),
+            detached: detached.as_ref().map(|(short, _)| short.clone()),
+            detached_text: detached.map(|(_, text)| text),
         };
         self.state().calls.push((index, call));
     }
@@ -449,6 +498,8 @@ impl Script<'_> {
                     elapsed_ms: 0,
                     error: result.and_then(|result| result.error.clone()),
                     exit_code: None,
+                    detached: None,
+                    detached_text: None,
                 },
             ));
         }
@@ -529,6 +580,7 @@ impl Script<'_> {
         let key = key.to_owned();
         let call_id = format!("{}/{key}", self.outer.id);
         let name = name.to_owned();
+        let detach_at = self.detach_at;
         let conversation = self.rt.conversation();
         self.rt
             .commit(move |tx, task| {
@@ -541,6 +593,7 @@ impl Script<'_> {
                         "callId": call_id,
                         "name": name,
                         "arguments": args,
+                        "detachAt": detach_at,
                     });
                     let id = tx
                         .create_task(
@@ -609,6 +662,33 @@ impl Script<'_> {
             Some(reason) => Err(uncertain(interruption(&reason, docs, set))),
         }
     }
+}
+
+/// 转到后台的 bash（`docs/codemode.md` §5）：每个一行「c1 bash 已转后台 #短号」，脚本没把那时的
+/// 输出 `text()` 出来的，接着给出那段输出。没有转后台的就是空串。
+fn detached_note(calls: &[NestedCall], shown: &str) -> String {
+    let mut out = String::new();
+    for call in calls {
+        let Some(short) = &call.detached else {
+            continue;
+        };
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&format!(
+            "—— {} {} 已转后台 #{short}：跑完退出码和输出尾部会作为一条消息交回这个会话（komo monitor stop {short} 可停）——",
+            call.id, call.tool
+        ));
+        if let Some(left) = call
+            .detached_text
+            .as_deref()
+            .filter(|left| !left.is_empty() && !shown.contains(*left))
+        {
+            out.push('\n');
+            out.push_str(left.trim_end());
+        }
+    }
+    out
 }
 
 /// `read` 找不到文件：交给脚本一个 `{status: "failed", text: 原因, result: null}`，不抛

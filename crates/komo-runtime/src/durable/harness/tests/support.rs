@@ -534,6 +534,8 @@ pub struct TestTool {
     /// 每次 `prepare` 收到的参数、每次 `execute` 拿到的计划里的参数。
     pub prepared_args: Mutex<Vec<Value>>,
     pub executed_args: Mutex<Vec<Value>>,
+    /// 每次 `execute` 拿到的 `ctx.detach_after`（codemode 嵌套 bash 的转后台时刻）。
+    pub detach_afters: Mutex<Vec<Option<Duration>>>,
     /// 工具声明的 JSON Schema。
     pub parameters: Value,
     /// `Tool::outward`（`docs/confirm.md`）。
@@ -569,6 +571,7 @@ impl TestTool {
             input_runs: Mutex::new(Vec::new()),
             prepared_args: Mutex::new(Vec::new()),
             executed_args: Mutex::new(Vec::new()),
+            detach_afters: Mutex::new(Vec::new()),
             parameters: json!({ "type": "object", "properties": {} }),
             outward: false,
             codemode_only: false,
@@ -707,6 +710,7 @@ impl Tool for TestTool {
     ) -> Result<ToolOutput, ToolError> {
         self.executed_args.lock().unwrap().push(plan.args.clone());
         self.input_runs.lock().unwrap().push(ctx.input_run.clone());
+        self.detach_afters.lock().unwrap().push(ctx.detach_after);
         let run = self.runs.fetch_add(1, Ordering::SeqCst) + 1;
         self.log.push(format!("start {} #{run}", self.name));
         if let Some(stdout) = &self.stdout {

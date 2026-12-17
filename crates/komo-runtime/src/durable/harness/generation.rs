@@ -1694,11 +1694,9 @@ fn same_args(tool: &str, a: &Value, b: &Value) -> bool {
     if tool != "codemode" {
         return a == b;
     }
-    let timeout = |args: &Value| {
-        args.get("timeout_s")
-            .and_then(Value::as_u64)
-            .unwrap_or(komo_kernel::types::plan::DEFAULT_SCRIPT_TIMEOUT_SECS)
-    };
+    // 没写 timeout_s 的按「没写」比，不拿 home 会话的 120 秒去补：worker 的默认值是 600 秒，
+    // 补成 120 会把「没写」和「显式 120」当成同一次调用。
+    let timeout = |args: &Value| args.get("timeout_s").and_then(Value::as_u64);
     a.get("code") == b.get("code") && timeout(a) == timeout(b)
 }
 
@@ -2241,5 +2239,29 @@ async fn append_assistant_with_cost(
                 .await
         }
         None => append_assistant(tx, conversation, message).await,
+    }
+}
+
+/// 重复调用的判定：没写 `timeout_s` 与显式写了 120 不是同一次调用（worker 默认 600 秒）。
+#[cfg(test)]
+mod same_args_tests {
+    use super::same_args;
+    use serde_json::json;
+
+    #[test]
+    fn an_unwritten_timeout_is_not_the_same_as_an_explicit_120() {
+        let bare = json!({ "code": "x" });
+        let explicit = json!({ "code": "x", "timeout_s": 120 });
+        assert!(!same_args("codemode", &bare, &explicit));
+        assert!(same_args(
+            "codemode",
+            &bare,
+            &json!({ "code": "x", "description": "别的" })
+        ));
+        assert!(same_args(
+            "codemode",
+            &explicit,
+            &json!({ "code": "x", "timeout_s": 120 })
+        ));
     }
 }

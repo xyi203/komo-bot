@@ -74,6 +74,9 @@ pub struct BashResult {
     /// 命令转到了后台，值是它的 id（和 `monitor` 同一个 id 空间）。这次调用没有退出码。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detached: Option<String>,
+    /// 转后台时的短号（`komo monitor stop <短号>`），codemode 脚本的正文里用。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detached_short: Option<String>,
 }
 
 /// 一条 shell 命令的执行计划**形状**：工具名、操作、命令正文的版本快照、恢复方式。
@@ -587,6 +590,7 @@ impl Tool for BashTool {
                     stdout_excerpt,
                     stderr_excerpt,
                     detached: Some(handle.id),
+                    detached_short: Some(handle.short_id.clone()),
                 };
                 return Ok(ToolOutput {
                     status: ToolResultStatus::Completed,
@@ -619,6 +623,7 @@ impl Tool for BashTool {
             stdout_excerpt: outcome.stdout_excerpt,
             stderr_excerpt: outcome.stderr_excerpt,
             detached: None,
+            detached_short: None,
         };
         // 非零退出码是**结果**，不是工具失败：模型看得到退出码才改得动命令（§6）。
         let status = if outcome.exit_code == Some(0) && !outcome.timed_out {

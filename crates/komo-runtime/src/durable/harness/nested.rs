@@ -52,6 +52,9 @@ pub fn nested_key(index: usize) -> String {
 pub struct NestedMeta {
     pub parent: TaskId,
     pub key: String,
+    /// 脚本到点前的转后台时刻（Unix 毫秒，`docs/codemode.md` §5）：嵌套 bash 跑到这时还没完，
+    /// 交给现有的转后台逻辑，不随脚本一起被杀。旧任务没有这一格。
+    pub detach_at: Option<u64>,
 }
 
 /// `komo.nested` 的一个成员：一个子调用的槽位与它交付的结果。
@@ -238,8 +241,16 @@ fn bash_script_text(result: &Value) -> Option<String> {
     if result.get("timed_out").and_then(Value::as_bool) == Some(true) {
         out.push_str("timeout（进程组已终止，下面是到点前的输出）\n");
     } else if result.get("detached").is_some_and(|id| !id.is_null()) {
-        // 转后台的那一次：正文是工具写的那句「已转后台 #id」，由预览给。
-        return None;
+        // 脚本到点时还在跑、转到了后台（`docs/codemode.md` §5）。
+        let short = result
+            .get("detached_short")
+            .and_then(Value::as_str)
+            .or_else(|| result.get("detached").and_then(Value::as_str))
+            .unwrap_or("?");
+        out.push_str(&format!(
+            "已转后台 #{short}：脚本到点时命令还没完，仍在运行；结束时退出码和输出尾部会作为一条消息交回这个会话，\
+             要停用 komo monitor stop {short}。到现在的输出：\n"
+        ));
     } else {
         match result.get("exit_code").and_then(Value::as_i64) {
             Some(0) => {}

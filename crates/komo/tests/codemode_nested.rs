@@ -526,7 +526,8 @@ async fn a_real_worker_settles_parallel_calls_like_promise_all_settled() {
     assert_eq!(status, "completed", "{view}");
     assert!(view.contains("==> text 4/4 <=="), "{view}");
     assert!(view.contains("\"text\": \"alpha\""), "{view}");
-    assert_eq!(view.matches("\\nmet\"").count(), 2, "{view}");
+    // r.text 是干净的 stdout（没有 [bash · …] 抬头与 exit=0 那行）。
+    assert_eq!(view.matches("\"text\": \"met\"").count(), 2, "{view}");
     assert!(
         view.contains("missing.log"),
         "the failed read is settled in place: {view}"

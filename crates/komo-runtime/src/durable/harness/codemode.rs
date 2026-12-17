@@ -89,7 +89,7 @@ fn detach_at(limit: Duration) -> Option<u64> {
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?;
     let at = (now + limit).checked_sub(DETACH_MARGIN)?;
-    (at > now).then(|| at.as_millis() as u64)
+    (at > now).then_some(at.as_millis() as u64)
 }
 
 /// 执行 codemode 一次：脚本跑完交回整段结果。任何出口之前，名下还活着的嵌套任务都先收掉

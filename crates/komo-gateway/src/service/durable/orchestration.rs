@@ -103,6 +103,18 @@ impl OrchestrationHooks for GatewayOrchestration {
         Some(crate::service::items::item_brief(&item, last.as_ref()))
     }
 
+    async fn item_closed(&self, raw_id: &str) -> bool {
+        let Ok(state) = state_of(&self.slot) else {
+            return false;
+        };
+        let id = komo_kernel::types::ids::ItemId::from_raw(raw_id);
+        state
+            .items
+            .get(&id)
+            .await
+            .is_ok_and(|item| item.status.is_closed())
+    }
+
     async fn stop_job(&self, id: u64) -> Result<(), JobError> {
         match &self.jobs {
             Some(runner) => runner.stop(id).await,

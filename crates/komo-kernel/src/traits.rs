@@ -446,6 +446,9 @@ pub enum JobError {
     /// 起不来、记不上、停不掉。
     #[error("{0}")]
     Failed(String),
+    /// 停了（TERM → KILL）但到点进程还没收场：登记不能写成已停，否则「已停」时进程组还在跑。
+    #[error("{0}")]
+    StillRunning(String),
 }
 
 #[async_trait]

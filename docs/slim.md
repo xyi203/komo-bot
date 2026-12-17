@@ -223,3 +223,13 @@ P2 已拆 codemode 生命周期与 `generation.rs`。P3、P4 之后重新量一�
 - 做了：提示词里所有 `komo item ask --question` / `item note` 改成 `komo item comment --ask`（`TASK_MODE_BLOCK`、确认拒绝文案、提问报错、bot 消息尾注等），skills/komo/SKILL.md 的 Item 行改成新动词；`AGENTS.md` 的命令表、crate 说明、「2 KiB」改成头尾各 12 KiB、Repo docs 加入 slim.md；`docs/codemode.md` §7 改成「不重放」、头部不再说整段重跑；`hooks.rs` 等注释里「home 默认 120 秒」改成 45 秒；`docs/komo_bot.md` 的命令表、系统提示段、等待段、§10 定时段改成现状；`docs/goals.md`、`docs/monitor.md`、`docs/redesign.md` 开头加取代说明，`docs/web.md` §12 / §13 与 `docs/redesign-product.md` 的相关行重写。
 - 偏离：`docs/goals.md`（代码注释引用 20 处）和 `docs/monitor.md`（4 处，且 §8 仍是后台作业的现行说明）**没有**移到 `docs/archive/`，按 AGENTS.md 的「代码还引用路径就留在原处」留在原地加了取代说明。
 - 没做：`docs/lean.md` 在仓库里不存在，但 AGENTS.md 与不少代码注释仍引用它，没处理；`docs/komo_bot.md` 里其余提到目标 / 领域 / 监听的历史段落、`docs/memory.md`、`docs/tasks.md`、`docs/roadmap-muse.md`、`docs/optimization-design.md` 只处理了与命令表直接冲突的部分，没有逐段审；系统提示词的 token 数没有实测（不能运行程序），只改了提问命令那一句，长度基本不变。
+
+### 审查修复（P0–P6 之后）
+
+- 条件等待：`skip()` 推进槽位时 `once` 一律写 done，第一次预检不通过就结束了等待。改成只有「这一槽触发过」或「这一槽就是截止槽」才结束；预检没过、重叠、投递失败都留着下一槽再查（截止槽除外，否则 `CronJob::advance` 会把槽位钳回 `until` 原地打转）。补了调度器连续预检与截止兜底两条测试。
+- 一次性唤醒（`--after` / `--at`）挂的 Item 到点时已结案：新增编排钩子 `item_closed`，结案了就把登记记成 cancelled、不叫醒，与重复 automation 的语义一致；读不到 Item 照旧叫醒。补了测试。
+- 条件等待退回普通 Cron 会话（登记会话没了 / 终端登记）时，提示词前同样带「条件已满足 / 到截止时间仍未满足」的抬头（`condition_header`）。补了集成测试。
+- worker 归属统一：`items::item_workers` = 自己带着这个 Item 的键 ∪ `item link --worker` 挂上的；`item done` 的 `--force` 检查与结案收尾都用它。Activity 里 Item 已结案但 worker 还在跑的，单列在「进行中」，不再挂到已完成的 Item 下显示成已结束。补了测试。
+- 停后台作业：进程 TERM / KILL 后到 `STOP_WAIT` 还没退出时返回 `JobError::StillRunning`，**不**登记 stopped（操作者 stop 得到 409，删会话 / 停任务只记日志、继续别的步骤，登记留在 running）；`reap` 在 KILL 之后仍等不到时记 error。没有补测试（要造一个杀不掉的进程组）。
+- 四处仍断言旧 `komo item ask` 的测试改成 `komo item comment`。
+- 验证：`cargo check --workspace --all-targets`、`cargo fmt --check` 通过；按约束没有运行任何测试。

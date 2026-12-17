@@ -278,6 +278,44 @@ async fn firing_twice_with_the_same_session_returns_the_same_run() {
     gw.stop().await;
 }
 
+/// 条件等待没有登记会话可叫醒（终端登记的 / 会话删了），退回普通 Cron 会话：截止那次仍要带
+/// 「到截止时间仍未满足」的抬头，不能和条件满足混在一起。
+#[tokio::test]
+async fn a_deadline_firing_without_a_wake_session_still_says_it_timed_out() {
+    use komo_runtime::scheduler::{FireSpec, firing_key};
+
+    let home = Home::new();
+    let gw = home.start(FakeLlm::always(vec![text_round(1, "好")])).await;
+    let mut job = gw.add_job(daily()).await;
+    let slot = jiff::Timestamp::now();
+    job.once = true;
+    job.precheck = Some("ci-finished".into());
+    job.until = Some(slot);
+    job.wake = None;
+    let spec = FireSpec {
+        job: job.clone(),
+        session: komo_kernel::types::ids::SessionId::new_at(slot),
+        request_key: firing_key(&job.id, slot),
+        model: gw.state().snapshot().model.clone(),
+        slot: Some(slot),
+        at: slot,
+        deadline: true,
+    };
+    let fired = gw
+        .state()
+        .durable_cron_target()
+        .fire(spec.clone())
+        .await
+        .expect("投得出");
+    gw.wait_state(&fired.run, |s| s.is_terminal(), "终态").await;
+
+    let (code, text) = gw.get(&format!("/v1/sessions/{}/tree", spec.session)).await;
+    assert_eq!(code, 200, "{text}");
+    assert!(text.contains("到截止时间仍未满足"), "{text}");
+    assert!(text.contains("整理今天的技术动态"), "提示词还在：{text}");
+    gw.stop().await;
+}
+
 /// Job 声明的 `skills`：触发时 SKILL.md 正文预载进首轮输入，排在提示词前面（§5.6）。
 #[tokio::test]
 async fn a_firing_preloads_the_skills_its_job_names() {

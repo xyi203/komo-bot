@@ -1147,7 +1147,7 @@ async fn an_outward_sub_call_in_an_unattended_run_is_refused_without_running() {
     let (status, view) = only_result(&world).await;
     assert_eq!(status, "completed");
     assert!(view.contains("send 需要用户同意"), "{view}");
-    assert!(view.contains("komo item ask"), "{view}");
+    assert!(view.contains("komo item comment"), "{view}");
     assert_eq!(send.runs(), 0);
     engine.close().await.unwrap();
 }

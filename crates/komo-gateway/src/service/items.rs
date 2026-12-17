@@ -3,14 +3,14 @@
 //! 状态就是存着的 `status`，不再从登记里推导；唯一的读时兼容是存量里「有未答 ask 的 in_progress 项」
 //! 显示成 `needs_you`（[`show_open_asks`]，答复后照新规则回 in_progress）。
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use komo_kernel::protocol::http::{
     ActivityWaiting, ErrorCode, InterventionSummary, ItemAsk, ItemAttention, ItemNote, TaskOutcome,
     TaskSource, TaskState, TaskSummary,
 };
 use komo_kernel::types::ids::ItemId;
-use komo_kernel::types::item::{Item, ItemStatus};
+use komo_kernel::types::item::{Item, ItemLink, ItemStatus};
 use komo_runtime::durable::harness::Answered;
 use komo_runtime::durable::harness::orchestration::item;
 use komo_runtime::durable::harness::orchestration::jobs;
@@ -156,13 +156,52 @@ pub(crate) async fn attention(
     Ok((out, asks))
 }
 
-/// 还有 worker 在跑且带着这个 Item：`item done` 要 `--force`。返回它们的短号。
+/// 属于这个 Item 的派出 worker：自己带着这个 Item 的键（派出时 `--item`、或由它的定时会话派出），
+/// 或者被 `item link --worker` 挂上的。Activity 按 links 把 worker 归到 Item 下，结案检查与结案收尾也必须
+/// 认同一套，否则界面上挂着、`item done` 却查不到还在跑的它。按短号去重。
+pub(crate) async fn item_workers(
+    core: &DurableCore,
+    item: &Item,
+) -> OperationResult<Vec<TaskSummary>> {
+    let mut tasks = core
+        .task_page_for_goal(false, Some(&item.id), None, None)
+        .await
+        .map_err(OperationError::from)?
+        .tasks;
+    let linked: HashSet<&str> = item
+        .links
+        .iter()
+        .filter_map(|link| match link {
+            ItemLink::Worker { handle } => Some(handle.as_str()),
+            _ => None,
+        })
+        .collect();
+    if !linked.is_empty() {
+        let mut seen: HashSet<String> = tasks.iter().map(|task| task.handle.clone()).collect();
+        let all = core
+            .task_page_for_goal(false, None, None, None)
+            .await
+            .map_err(OperationError::from)?
+            .tasks;
+        for task in all {
+            if linked.contains(task.handle.as_str()) && seen.insert(task.handle.clone()) {
+                tasks.push(task);
+            }
+        }
+    }
+    Ok(tasks
+        .into_iter()
+        .filter(|task| task.source == TaskSource::Dispatched)
+        .collect())
+}
+
+/// 还有 worker 在跑且属于这个 Item（[`item_workers`]）：`item done` 要 `--force`。返回它们的短号。
 pub(crate) async fn running_workers(
     core: &DurableCore,
-    id: &ItemId,
+    item: &Item,
 ) -> OperationResult<Vec<String>> {
-    let (workers, _) = core.worker_tasks(false, Some(id)).await?;
-    Ok(workers
+    Ok(item_workers(core, item)
+        .await?
         .into_iter()
         .filter(|task| task.state == TaskState::Running)
         .map(|task| task.handle)
@@ -174,18 +213,11 @@ pub(crate) async fn running_workers(
 /// 不替人放弃；在跑的、已交回的也不在这里。
 pub(crate) async fn blocked_workers(
     core: &DurableCore,
-    id: &ItemId,
+    item: &Item,
 ) -> OperationResult<Vec<TaskSummary>> {
-    let page = core
-        .task_page_for_goal(false, Some(id), None, None)
-        .await
-        .map_err(OperationError::from)?;
     let mut out = Vec::new();
-    for task in page.tasks {
-        if task.source != TaskSource::Dispatched
-            || task.state != TaskState::Waiting
-            || task.outcome != Some(TaskOutcome::Blocked)
-        {
+    for task in item_workers(core, item).await? {
+        if task.state != TaskState::Waiting || task.outcome != Some(TaskOutcome::Blocked) {
             continue;
         }
         let pending = core

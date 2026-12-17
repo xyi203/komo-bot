@@ -303,8 +303,8 @@ impl CronScheduler {
         {
             tracing::info!(job = %job.id, scheduled_at = %slot, "这个计划时间已经有触发记录了");
             // 这一条**不重写那行触发记录**：那一槽归别人（或上一次启动）了，把它盖成
-            // "skipped" 会把一条真的跑过的历史抹掉。
-            self.advance(&mut job, now).await?;
+            // "skipped" 会把一条真的跑过的历史抹掉。那一槽已经触发过，条件等待就此结束。
+            self.advance(&mut job, slot, now, true).await?;
             return Ok(Outcome::Skipped(Skipped {
                 job: job.id.clone(),
                 scheduled_at: Some(slot),
@@ -332,7 +332,8 @@ impl CronScheduler {
                         ..CronFiring::claimed(&job, slot)
                     })
                     .await?;
-                self.advance(&mut job, now).await?;
+                // 没投成不算触发过：条件等待下一槽接着查（截止那一槽除外，见 `advance`）。
+                self.advance(&mut job, slot, now, false).await?;
                 return Ok(Outcome::Skipped(Skipped {
                     job: job.id.clone(),
                     scheduled_at: Some(slot),
@@ -355,7 +356,7 @@ impl CronScheduler {
         let _ = self.jobs.update_firing(recorded).await?;
 
         let job_version = job.version;
-        self.advance(&mut job, now).await?;
+        self.advance(&mut job, slot, now, true).await?;
 
         tracing::info!(job = %job.id, run = %run, session = %session, scheduled_at = %slot, "定时任务已入队");
         Ok(Outcome::Fired(Fired {
@@ -389,7 +390,8 @@ impl CronScheduler {
             // 这一槽已经有记录了（重叠判定与 claim 之间还有别人）——那条记录是权威。
             let _ = self.jobs.update_firing(firing).await?;
         }
-        self.advance(&mut job, now).await?;
+        // 跳过不是触发：条件等待（`--once`）预检没过要留着下一槽再查，不能在这里结束。
+        self.advance(&mut job, slot, now, false).await?;
         Ok(Outcome::Skipped(Skipped {
             job: job.id.clone(),
             scheduled_at: Some(slot),
@@ -464,10 +466,21 @@ impl CronScheduler {
     ///
     /// 写回走 [`CronRepo::advance_from`]：`job` 是这一拍开头读到的快照，触发期间（命令型 Job
     /// 要等命令跑完）操作者暂停或改了时间，库里已经是新的状态，不能拿旧快照盖回去。
-    async fn advance(&self, job: &mut CronJob, now: Timestamp) -> Result<(), CronError> {
+    ///
+    /// `fired`：这一槽真的触发过（投出去了，或别人已经占了这一槽）。条件等待只在触发过、
+    /// 或者这一槽就是截止槽时结束；预检没过、重叠、投递失败都留着下一槽再查——否则第一次
+    /// 预检不通过就把整个等待结束了。截止槽不管结果都结束：`CronJob::advance` 会把截止后的
+    /// 槽位再钳回 `until`，不在这里收住就会在截止槽上原地打转。
+    async fn advance(
+        &self,
+        job: &mut CronJob,
+        slot: Timestamp,
+        now: Timestamp,
+        fired: bool,
+    ) -> Result<(), CronError> {
         let seen = job.seen();
-        // 条件等待触发一次就结束，同一次性触发。
-        if matches!(job.trigger, Trigger::At { .. }) || job.once {
+        let once_ends = job.once && (fired || job.is_deadline_slot(slot));
+        if matches!(job.trigger, Trigger::At { .. }) || once_ends {
             job.status = JobStatus::Done;
             job.next_run_at = None;
         } else if let Err(error) = job.advance(now, self.zones.as_ref()) {
@@ -905,6 +918,103 @@ mod tests {
             .unwrap();
         assert_eq!(stored.status, JobStatus::Done);
         assert_eq!(stored.next_run_at, None, "没有下一槽就不会再被找到");
+    }
+
+    /// 每分钟预检一次的条件等待（`--every 1m --precheck … --once`），槽位从 `NOW` 起。
+    fn waiting_job(until: Option<Timestamp>) -> CronJob {
+        let mut waiting = job("job-wait", Some(NOW));
+        waiting.trigger = Trigger::Cron {
+            expr: "* * * * *".into(),
+            tz: TimeZone::new("UTC"),
+        };
+        waiting.precheck = Some("ci-finished".into());
+        waiting.once = true;
+        waiting.until = until;
+        waiting
+    }
+
+    async fn stored(h: &Harness, id: &str) -> CronJob {
+        h.jobs.get(&CronJobId::from_raw(id)).await.unwrap().unwrap()
+    }
+
+    /// 条件等待：预检没过的槽只是跳过，等待继续；第一次过了才触发，触发一次就结束。
+    #[tokio::test]
+    async fn a_condition_wait_keeps_checking_until_the_precheck_passes() {
+        let h = harness();
+        h.jobs.put(waiting_job(None)).await.unwrap();
+        h.target
+            .quiet
+            .lock()
+            .unwrap()
+            .push(CronJobId::from_raw("job-wait"));
+
+        for minute in 0..2 {
+            h.clock.set(NOW + jiff::SignedDuration::from_mins(minute));
+            let tick = h.scheduler.tick().await.unwrap();
+            assert!(tick.fired.is_empty(), "{tick:?}");
+            assert_eq!(tick.skipped.len(), 1, "{tick:?}");
+            let job = stored(&h, "job-wait").await;
+            assert_eq!(job.status, JobStatus::Active, "预检没过不能结束等待");
+            assert_eq!(
+                job.next_run_at,
+                Some(NOW + jiff::SignedDuration::from_mins(minute + 1))
+            );
+        }
+
+        h.target.quiet.lock().unwrap().clear();
+        h.clock.set(NOW + jiff::SignedDuration::from_mins(2));
+        let tick = h.scheduler.tick().await.unwrap();
+        assert_eq!(tick.fired.len(), 1, "{tick:?}");
+        assert!(!h.target.fired.lock().unwrap()[0].deadline);
+        let job = stored(&h, "job-wait").await;
+        assert_eq!(job.status, JobStatus::Done);
+        assert_eq!(job.next_run_at, None);
+
+        h.clock.set(NOW + jiff::SignedDuration::from_mins(3));
+        let again = h.scheduler.tick().await.unwrap();
+        assert!(
+            again.fired.is_empty() && again.skipped.is_empty(),
+            "{again:?}"
+        );
+    }
+
+    /// 条件一直不满足：到截止那一槽带截止标记触发最后一次，然后结束，不在截止槽上打转。
+    #[tokio::test]
+    async fn a_condition_wait_fires_once_at_its_deadline_when_never_satisfied() {
+        let h = harness();
+        let until = NOW + jiff::SignedDuration::from_mins(2);
+        h.jobs.put(waiting_job(Some(until))).await.unwrap();
+        h.target
+            .quiet
+            .lock()
+            .unwrap()
+            .push(CronJobId::from_raw("job-wait"));
+
+        for minute in 0..2 {
+            h.clock.set(NOW + jiff::SignedDuration::from_mins(minute));
+            let tick = h.scheduler.tick().await.unwrap();
+            assert!(tick.fired.is_empty(), "{tick:?}");
+            assert_eq!(stored(&h, "job-wait").await.status, JobStatus::Active);
+        }
+        assert_eq!(stored(&h, "job-wait").await.next_run_at, Some(until));
+
+        h.clock.set(until);
+        let tick = h.scheduler.tick().await.unwrap();
+        assert_eq!(tick.fired.len(), 1, "{tick:?}");
+        assert!(
+            h.target.fired.lock().unwrap()[0].deadline,
+            "截止触发要带截止标记"
+        );
+        let job = stored(&h, "job-wait").await;
+        assert_eq!(job.status, JobStatus::Done);
+        assert_eq!(job.next_run_at, None);
+
+        h.clock.set(until + jiff::SignedDuration::from_mins(1));
+        let again = h.scheduler.tick().await.unwrap();
+        assert!(
+            again.fired.is_empty() && again.skipped.is_empty(),
+            "{again:?}"
+        );
     }
 
     /// 一个区名解析不了的 Job：跳过它，把原因写进 `last_error`，别的 Job 照跑。

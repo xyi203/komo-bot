@@ -831,6 +831,8 @@ pub struct TestOrchestration {
     pub stops: Mutex<Vec<u64>>,
     /// 有值就是 `item_brief` 的答案（Item 摘要），按 Item id；没有的 Item 读不到。
     pub item_briefs: Mutex<std::collections::HashMap<String, String>>,
+    /// `item_closed` 答「已结案」的 Item id。
+    pub closed_items: Mutex<std::collections::HashSet<String>>,
 }
 
 impl TestOrchestration {
@@ -860,6 +862,10 @@ impl OrchestrationHooks for TestOrchestration {
 
     async fn item_brief(&self, item: &str) -> Option<String> {
         self.item_briefs.lock().unwrap().get(item).cloned()
+    }
+
+    async fn item_closed(&self, item: &str) -> bool {
+        self.closed_items.lock().unwrap().contains(item)
     }
 
     async fn stop_job(&self, id: u64) -> Result<(), JobError> {

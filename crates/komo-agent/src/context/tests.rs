@@ -244,7 +244,7 @@ fn the_lean_prompt_is_byte_stable_across_twenty_assemblies() {
 fn the_worker_line_keeps_the_status_endings_and_says_nobody_can_answer() {
     assert!(TASK_MODE_BLOCK.contains("没人能回答"), "{TASK_MODE_BLOCK}");
     assert!(
-        TASK_MODE_BLOCK.contains("komo item ask"),
+        TASK_MODE_BLOCK.contains("komo item comment <事项ID> --ask"),
         "{TASK_MODE_BLOCK}"
     );
 }

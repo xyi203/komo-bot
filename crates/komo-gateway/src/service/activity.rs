@@ -231,6 +231,12 @@ pub(crate) async fn overview(
         })
         .collect();
 
+    let closed_items: HashSet<&str> = all_items
+        .iter()
+        .filter(|item| item.status.is_closed())
+        .map(|item| item.id.as_str())
+        .collect();
+
     // worker 短号 → 挂着它的 Item（按事项的 links，先到先得）。
     let mut linked_item: HashMap<&str, &str> = HashMap::new();
     for item in &all_items {
@@ -265,7 +271,11 @@ pub(crate) async fn overview(
             .get(task.handle.as_str())
             .copied()
             .or_else(|| worker_matter(&task));
-        if let Some(matter_id) = linked
+        // Item 已经结案、worker 却还在跑（`done --force`，或结案后才挂上）：单列在「进行中」，
+        // 不归到已完成的 Item 下——那里看上去工作已经结束，实际还在跑。
+        let closed_but_live = live && linked.is_some_and(|id| closed_items.contains(id));
+        if !closed_but_live
+            && let Some(matter_id) = linked
             && let Some(bucket) = buckets.get_mut(matter_id)
         {
             bucket.attached_count += 1;

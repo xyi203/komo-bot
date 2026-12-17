@@ -239,3 +239,4 @@ P2 已拆 codemode 生命周期与 `generation.rs`。P3、P4 之后重新量一�
 - 第一次 2161 个里 10 个失败，修完后全量 2162 个通过（9 个是原本就 ignore 的）。
 - 真实缺陷 2 个：① 定时触发的会话按来源 `cron:{job id}` 当成 Item id 去找绑定的支线与任务清单的事项键——slim 之后 job id 不再等于 Item id，结果投不到 Item 绑定的支线。改成 `DurableCore::cron_item`：经 job 读它的 `item`；`cron_goal` 改名 `cron_job_of`，注明返回的是 job id。② Activity 重写时丢了「等你处理里已有卡片的事项不在进行中重复列」（`docs/web.md` 的既定规则），按 `items::attention` 的结果补回。
 - 测试本身过时 8 个：cron 测试辅助把内置的主动看看算进列表、拼错的规格在辅助函数里就 panic（应同 HTTP 返回 400）；注入行断言还带「下一步」；在已结束的 Run 里提问（规则本来就拒）。提问 → needs_you → 答复的整条路改在一轮活着的 Run 里重写（`activity::an_ask_moves_an_item_through_needs_you_and_back`）。
+- CI（Linux）上 `stopping_a_yielded_script_stops_its_running_command` 仍然失败：`harness/tool.rs` 用 `race` 让执行与取消旗赛跑，取消先被看到就直接丢掉执行 future，bash 工具自己的「TERM → KILL 整组并回收」没跑完。改成起子进程的调用（`Operation::ShellCommand`）取消时先等执行收场（上限 12 秒）再返回，结果照旧不发布；别的工具仍立即返回。

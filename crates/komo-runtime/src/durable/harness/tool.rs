@@ -745,7 +745,12 @@ impl ToolTask {
                 }
                 tool.execute(plan.clone(), &ctx, &mut sink).await
             };
-            race(&cancel, tokio::time::timeout(limit + REAP_GRACE, execution)).await
+            let execution = tokio::time::timeout(limit + REAP_GRACE, execution);
+            if matches!(plan.operation, Operation::ShellCommand { .. }) {
+                cancel_after_reap(&cancel, execution).await
+            } else {
+                race(&cancel, execution).await
+            }
         };
         let elapsed_ms = started.elapsed().as_millis() as u64;
         stop.cancel();
@@ -1419,3 +1424,29 @@ async fn commit_output(
         }
     }
 }
+
+/// 起子进程的调用（bash）被取消时：同 [`race`]，取消赢了就返回 `None`、结果不发布；但**先等执行收场**
+/// 再返回。工具看到同一个取消旗会 TERM → KILL 整个进程组并回收（`komo_tools::tools::process::reap`，
+/// 最长约 2×5 秒）；`race` 直接丢掉 future 会跳过这段回收，进程组留在外面——Linux 上取消旗常常先被
+/// `race` 看到（CI 的 `stopping_a_yielded_script_stops_its_running_command`）。等的上限
+/// [`CANCEL_REAP_WAIT`] 之后照旧丢掉，不让一个不听取消的执行把 abort 挂住。
+async fn cancel_after_reap<F: std::future::Future>(
+    cancel: &CancelToken,
+    execution: F,
+) -> Option<F::Output> {
+    if cancel.is_cancelled() {
+        return None;
+    }
+    tokio::pin!(execution);
+    tokio::select! {
+        biased;
+        () = komo_tools::cancel::cancelled(cancel) => {
+            let _ = tokio::time::timeout(CANCEL_REAP_WAIT, &mut execution).await;
+            None
+        }
+        value = &mut execution => Some(value),
+    }
+}
+
+/// [`cancel_after_reap`] 最多等多久：比进程组的两段回收（TERM 5 秒、KILL 5 秒）多一点。
+const CANCEL_REAP_WAIT: Duration = Duration::from_secs(12);

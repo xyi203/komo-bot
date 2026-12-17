@@ -630,7 +630,7 @@ async fn progress(
     let entries = env.entries(child).await?;
     let now = env.now();
     let handle = short_handle(child.get());
-    let monitors: Vec<String> = super::monitor::live_in(env, child)
+    let jobs: Vec<String> = super::jobs::live_in(env, child)
         .await?
         .iter()
         .map(|record| format!("#{}「{}」", record.handle(), record.title))
@@ -661,7 +661,7 @@ async fn progress(
             short_id: handle,
             title: doc.title.clone(),
             run: None,
-            monitors,
+            jobs,
         });
     };
     let accepted = message_time(first_user);
@@ -739,7 +739,7 @@ async fn progress(
             reason,
             waiting_on,
         }),
-        monitors,
+        jobs,
     })
 }
 

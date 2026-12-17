@@ -16,7 +16,7 @@ use komo_kernel::protocol::http::{
     ItemListResponse, ItemOverview, ItemRun, ItemRunsQuery, ItemRunsResponse, ItemShowQuery,
 };
 use komo_kernel::types::ids::{CronJobId, ItemId, SessionId};
-use komo_kernel::types::item::{Item, ItemEvent, ItemEventKind, ItemState, ItemTrigger, ItemVerb};
+use komo_kernel::types::item::{Item, ItemEvent, ItemEventKind, ItemState, ItemVerb};
 use komo_kernel::types::memory::EvidenceRef;
 
 use super::Api;
@@ -60,7 +60,7 @@ pub async fn show(
     Ok(Json(detail))
 }
 
-/// 目标页要的其余东西，一次取齐（`docs/redesign.md` §1.4）：绑定的支线、监听、活动、为它记的记忆。
+/// 目标页要的其余东西，一次取齐（`docs/redesign.md` §1.4）：绑定的支线、活动、为它记的记忆。
 /// 定时本身在 [`ItemDetail::schedule`]（含下一次时间、最近错误与最近一次触发）。
 async fn overview_of(api: &Api, item: &Item, data: items::ActivityData) -> ApiResult<ItemOverview> {
     let core = api.state.core()?;
@@ -70,32 +70,6 @@ async fn overview_of(api: &Api, item: &Item, data: items::ActivityData) -> ApiRe
         .bound_chat(item.id.as_str())
         .await?
         .map(|record| chat_of(item, &record));
-
-    // 监听：触发器里的 monitor 对上登记（含已结束的）；登记里找不到的不列。
-    let wanted: Vec<(&SessionId, &str)> = item
-        .triggers
-        .iter()
-        .filter_map(|trigger| match trigger {
-            ItemTrigger::Monitor { session, monitor } => Some((session, monitor.as_str())),
-            ItemTrigger::Cron { .. } | ItemTrigger::Wake { .. } | ItemTrigger::Task { .. } => None,
-        })
-        .collect();
-    let monitors = if wanted.is_empty() {
-        Vec::new()
-    } else {
-        super::v2::monitors::summaries_from(core, data.registries.monitors, true)
-            .await?
-            .into_iter()
-            .filter(|summary| {
-                summary.session.as_ref().is_some_and(|session| {
-                    wanted.iter().any(|(wanted_session, wanted_monitor)| {
-                        *wanted_session == session
-                            && summary.handle.trim_start_matches('#') == *wanted_monitor
-                    })
-                })
-            })
-            .collect()
-    };
 
     // 活动：带着这个目标的键的会话（定时触发的运行、挂了键的任务），最新的在前；在等你的标出来（P16）。
     let mut activity = Vec::new();
@@ -170,7 +144,6 @@ async fn overview_of(api: &Api, item: &Item, data: items::ActivityData) -> ApiRe
 
     Ok(ItemOverview {
         chat,
-        monitors,
         activity,
         notes,
         events,

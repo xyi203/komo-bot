@@ -5,7 +5,7 @@
 //! komo.wake 任务：rt.sleep_until(due) ─▶ 一次提交：核对仍是 pending → 标 fired → 往会话放一条 wake.fire 输入
 //! ```
 //!
-//! - **登记**是 Session 级 document `komo.wakes`（和监听的 `komo.monitors` 同一种，一份）：每条带会话、
+//! - **登记**是 Session 级 document `komo.wakes`（和后台作业的 `komo.monitors` 同一种，一份）：每条带会话、
 //!   到点时刻、备注、谁在哪个 Run 里用哪条命令登记的、状态 `pending → fired | cancelled`。lean.md 写的是
 //!   conversation 级；改成一份是因为 `komo automation list` 要跨会话列，一次读完。
 //! - **到点**由 durable 任务睡过去：重启后任务从 checkpoint 恢复，重新 `sleep_until`，已过期的立刻触发；
@@ -252,8 +252,7 @@ pub(super) async fn create(
                 "--at 不能在过去：现在是 {}，要写一个之后的时刻",
                 clock_text(now)
             ),
-            _ => "最短延迟是 60 秒：更短的事直接在这一轮里等（sleep）或用 komo monitor start"
-                .to_owned(),
+            _ => "最短延迟是 60 秒：更短的事直接在这一轮里等（sleep）".to_owned(),
         }));
     }
     if due > now + MAX_AHEAD_MS {

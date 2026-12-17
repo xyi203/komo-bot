@@ -46,7 +46,7 @@ use komo_kernel::protocol::http::{
 };
 use komo_kernel::types::handle::short_handle;
 use komo_kernel::types::ids::{ItemId, SessionId};
-use komo_runtime::durable::harness::orchestration::monitor;
+use komo_runtime::durable::harness::orchestration::jobs;
 use komo_runtime::durable::harness::{Harness, task_doc};
 
 use super::super::DurableCore;
@@ -106,9 +106,9 @@ impl DurableCore {
         let interventions = self
             .interventions(&InterventionListQuery::default())
             .await?;
-        let monitors = monitor::list(&*self.storage).await?;
+        let background = jobs::list(&*self.storage).await?;
         let tasks = self
-            .task_summaries(&records, &interventions, &monitors)
+            .task_summaries(&records, &interventions, &background)
             .await?;
         Ok(TaskPage { tasks, next })
     }
@@ -122,9 +122,9 @@ impl DurableCore {
         query.kind = Some(SessionKind::Task);
         let (records, _) = self.task_records(query, goal, None, None).await?;
         let interventions = self.interventions(&Default::default()).await?;
-        let monitors = monitor::list(&*self.storage).await?;
+        let background = jobs::list(&*self.storage).await?;
         let tasks = self
-            .task_summaries(&records, &interventions, &monitors)
+            .task_summaries(&records, &interventions, &background)
             .await?;
         Ok((tasks, interventions))
     }
@@ -132,7 +132,7 @@ impl DurableCore {
     pub(crate) async fn activity_tasks(
         &self,
         interventions: &[InterventionSummary],
-        monitors: &[monitor::MonitorRecord],
+        background: &[jobs::BackgroundJob],
     ) -> Result<Vec<TaskSummary>, SessionError> {
         let mut records = Vec::new();
         for kind in [SessionKind::Task, SessionKind::Cron] {
@@ -141,7 +141,8 @@ impl DurableCore {
             records.extend(self.task_records(query, None, None, None).await?.0);
         }
         records.sort_unstable_by(|a, b| b.id.cmp(&a.id));
-        self.task_summaries(&records, interventions, monitors).await
+        self.task_summaries(&records, interventions, background)
+            .await
     }
 
     async fn task_records(
@@ -194,36 +195,36 @@ impl DurableCore {
         &self,
         records: &[SessionRecord],
         interventions: &[InterventionSummary],
-        monitor_records: &[monitor::MonitorRecord],
+        job_records: &[jobs::BackgroundJob],
     ) -> Result<Vec<TaskSummary>, SessionError> {
         let waiting: std::collections::HashSet<&str> = interventions
             .iter()
             .map(|summary| summary.session.as_str())
             .collect();
-        let mut monitors: HashMap<u64, u32> = HashMap::new();
-        for record in monitor_records {
+        let mut running: HashMap<u64, u32> = HashMap::new();
+        for record in job_records {
             if record.is_live() {
-                *monitors.entry(record.conversation.get()).or_default() += 1;
+                *running.entry(record.conversation.get()).or_default() += 1;
             }
         }
 
         let mut tasks = Vec::with_capacity(records.len());
         for record in records {
             let asking = waiting.contains(record.id.as_str());
-            let live_monitors = monitors
+            let live_jobs = running
                 .get(&record.current_branch.get())
                 .copied()
                 .unwrap_or(0);
-            tasks.push(self.task_summary(record, asking, live_monitors).await?);
+            tasks.push(self.task_summary(record, asking, live_jobs).await?);
         }
         Ok(tasks)
     }
 
-    /// 单条任务会话的摘要（含是否停在待答复介入与活监听计数），给 `GET /v1/workers/{id}` 直查详情用。
+    /// 单条任务会话的摘要（含是否停在待答复介入与后台作业计数），给 `GET /v1/workers/{id}` 直查详情用。
     pub async fn task_summary_for(
         &self,
         record: &SessionRecord,
-        monitors: &[monitor::MonitorRecord],
+        background: &[jobs::BackgroundJob],
     ) -> Result<TaskSummary, SessionError> {
         let asking = !self
             .interventions(&InterventionListQuery {
@@ -232,11 +233,11 @@ impl DurableCore {
             })
             .await?
             .is_empty();
-        let live_monitors = monitors
+        let live_jobs = background
             .iter()
             .filter(|m| m.is_live() && m.conversation == record.current_branch)
             .count() as u32;
-        self.task_summary(record, asking, live_monitors).await
+        self.task_summary(record, asking, live_jobs).await
     }
 
     /// 这条会话是不是带着这个目标的键：
@@ -317,7 +318,7 @@ impl DurableCore {
         let mut archived = Vec::new();
         let (workers, _) = self.worker_tasks(false, None).await?;
         for task in workers {
-            if task.state != TaskState::Returned || task.monitors > 0 {
+            if task.state != TaskState::Returned || task.jobs > 0 {
                 continue;
             }
             let record = self.session(task.session.as_str()).await?;
@@ -348,7 +349,7 @@ impl DurableCore {
         &self,
         record: &SessionRecord,
         asking: bool,
-        monitors: u32,
+        jobs: u32,
     ) -> Result<TaskSummary, SessionError> {
         let source = source_of(record.kind).expect("调用方已滤掉 main");
         let live = Harness::live(&*self.storage, record.current_branch).await?;
@@ -438,7 +439,7 @@ impl DurableCore {
                 Some(run) => Some(run.rounds),
                 None => last.as_ref().and_then(|last| last.rounds),
             },
-            monitors,
+            jobs,
             goals,
             // 逐个扫正文太贵：只有 bot 的 activity 给侧栏要预览时才补（`service/bots.rs`）。
             last_message: None,

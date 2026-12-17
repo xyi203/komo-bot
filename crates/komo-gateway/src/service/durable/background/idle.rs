@@ -7,7 +7,7 @@ use komo_kernel::durable::{ConversationId, EntryId, SessionKind, SessionLifecycl
 use komo_kernel::protocol::config::CompactionConfig;
 use komo_kernel::traits::Shutdown;
 use komo_runtime::durable::harness::compaction::IdleCompaction;
-use komo_runtime::durable::harness::orchestration::{item, monitor};
+use komo_runtime::durable::harness::orchestration::{item, jobs};
 use komo_runtime::durable::harness::{Harness, entries};
 
 use super::super::{DurableCore, sessions::SessionError};
@@ -139,7 +139,7 @@ impl Waiting {
                 .into_iter()
                 .filter_map(|(_, q)| q.session.map(|s| s.as_str().to_owned())),
         );
-        let branches = monitor::list(storage)
+        let branches = jobs::list(storage)
             .await?
             .into_iter()
             .filter(|r| r.is_live())

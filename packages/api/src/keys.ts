@@ -32,8 +32,8 @@ export const keys = {
   // 都在 `matters` 前缀下：目标有任何改动，失效一次 `keys.matters` 就连详情与运行历史一起重取
   matter: (id: string) => ["matters", "detail", id] as const,
   matterRuns: (id: string) => ["matters", "runs", id] as const,
-  monitors: ["monitors"] as const,
-  monitorsAll: ["monitors", "all"] as const,
+  jobs: ["jobs"] as const,
+  jobsAll: ["jobs", "all"] as const,
   automations: ["automations"] as const,
   automationsAll: ["automations", "all"] as const,
   automation: (id: string) => ["automations", "detail", id] as const,

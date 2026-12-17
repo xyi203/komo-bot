@@ -41,7 +41,7 @@
 //! 输入再 abort，内部输入仍然保留。单条排队项用 [`withdraw`]。
 //!
 //! **内部输入**（`internal: true`）是系统往 conversation 里递的 steer / followUp：后台任务交回的
-//! 结果（`task.result`）、监听的事件与结束消息（`monitor.event` / `monitor.end`）。它们不是用户
+//! 结果（`task.result`）、后台作业的结束消息（`monitor.end`；旧监听还有 `monitor.event`）。它们不是用户
 //! 说的话，所以 `abort_conversation` 不撤它们——结果丢了就没人转告用户。这是对 pi 的有意偏离，
 //! 见 `docs/storage-durable.md` §13.2。
 //!
@@ -762,7 +762,7 @@ pub async fn admit(
         request_id: Some(key),
         ..
     } = draft
-        && super::orchestration::monitor::is_monitor_key(key)
+        && super::orchestration::jobs::is_job_key(key)
         && super::orchestration::is_stopped(tx, conversation).await?
     {
         let submission = tx

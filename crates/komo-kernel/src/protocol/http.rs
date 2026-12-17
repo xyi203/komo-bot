@@ -533,8 +533,8 @@ pub struct TaskSummary {
     /// 工具轮数：在跑时是当前 Run 的，否则是最近一次交回的（旧数据缺省）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rounds: Option<u32>,
-    /// 还活着的监听数。
-    pub monitors: u32,
+    /// 还在跑的后台作业数。
+    pub jobs: u32,
     /// 带着的目标（"这件事是为这个目标做的"）；只用于找回与显示。目标已结案仍在列。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts", ts(as = "Option<Vec<TaskGoal>>"))]
@@ -620,9 +620,9 @@ pub struct SessionSearchHit {
     pub task: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session: Option<SessionId>,
-    /// 这个会话里还在跑的监听，每项 `#句柄「标题」`。
+    /// 这个会话里还在跑的后台作业，每项 `#句柄「标题」`。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub monitors: Vec<String>,
+    pub jobs: Vec<String>,
     /// 命中的消息条数。
     pub matches: u32,
     /// 最近几条命中的片段（`用户：…` / `助手：…` / `工具 bash：…`），新的在前。
@@ -634,20 +634,20 @@ pub struct SessionSearchResponse {
     pub hits: Vec<SessionSearchHit>,
 }
 
-/// `GET /v1/monitors` 的 query（`komo monitor list`，roadmap-muse S4 看门狗要的只读入口）。
+/// `GET /v1/bg` 的 query（`komo bg list`）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MonitorListQuery {
+pub struct JobListQuery {
     /// 带上已结束的（登记里留着的最近几十条）；默认只列还在跑的。
     #[serde(default)]
     pub all: bool,
 }
 
-/// 一个监听（`monitor` 工具挂的，或转后台的 `bash`）。
+/// 一个后台作业（转后台的 `bash` 命令或让出的 codemode 脚本）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
-pub struct MonitorSummary {
-    /// 短号（`monitor_stop` 用它）。
+pub struct JobSummary {
+    /// 短号（`komo bg stop` 用它）。
     pub handle: String,
     pub title: String,
     /// 挂它的会话；那个 conversation 没登记 Session 时为空。
@@ -660,13 +660,12 @@ pub struct MonitorSummary {
     pub reason: Option<String>,
     #[cfg_attr(feature = "ts", ts(type = "string"))]
     pub started_at: Timestamp,
-    #[cfg_attr(feature = "ts", ts(type = "string"))]
-    pub deadline: Timestamp,
-    /// 脚本的开头一段。
+    /// 命令的开头一段。
     pub command: String,
-    /// 是转到后台的 `bash` 命令（不是 `monitor` 工具挂的监听）；旧 Gateway 不给，读成 `false`。
+    /// 是让出的 codemode 脚本（不是转后台的 `bash` 命令）。
     #[serde(default)]
-    pub detached: bool,
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>"))]
+    pub script: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(type = "string"))]
     pub ended_at: Option<Timestamp>,
@@ -677,24 +676,20 @@ pub struct MonitorSummary {
     /// 脚本自己退出时的退出码（只有 `reason == "exit"` 且不是被信号终止的有；旧登记没有）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
-    /// 结束时交回（或按 `delivery` 本该交回）的那条消息，留末尾约 2000 字；旧登记、被停掉的没有。
+    /// 结束时交回的那条消息，留末尾约 2000 字；旧登记、被停掉的没有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
     /// 结束消息交回挂它的会话了没有；旧登记、没结束的为空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivered: Option<bool>,
-    /// 什么时候叫醒挂它的会话：`events`（每条事件）/ `exit`（结束时）/ `failure`（失败才叫）/
-    /// `silent`（不叫）。旧 Gateway 不给。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delivery: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_kind: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-pub struct MonitorListResponse {
-    pub monitors: Vec<MonitorSummary>,
+pub struct JobListResponse {
+    pub jobs: Vec<JobSummary>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

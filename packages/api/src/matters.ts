@@ -74,8 +74,7 @@ export function useMatter(id: string) {
     refetchInterval: (query) => {
       if (globalLive()) return false;
       const overview = query.state.data?.overview;
-      return overview?.activity?.some((item) => item.task.state === "running" || item.waiting)
-        || overview?.monitors?.some((monitor) => monitor.state !== "ended") ? 5000 : false;
+      return overview?.activity?.some((item) => item.task.state === "running" || item.waiting) ? 5000 : false;
     },
     retry: false,
   });

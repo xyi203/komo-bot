@@ -21,7 +21,6 @@ use komo_kernel::types::ids::{CronJobId, ItemId, SessionId};
 use komo_kernel::types::item::{Item, ItemState, ItemTrigger};
 use komo_runtime::durable::harness::orchestration::automation;
 use komo_runtime::durable::harness::orchestration::item;
-use komo_runtime::durable::harness::orchestration::monitor;
 use komo_runtime::durable::harness::{Answered, Harness, task_doc};
 
 use super::durable::DurableCore;
@@ -39,48 +38,28 @@ pub(crate) async fn notes_of(core: &DurableCore, id: &ItemId) -> OperationResult
     store(item::notes_of(&*core.storage, id.as_str()).await)
 }
 
-pub(crate) fn wakes_on_exit(delivery: komo_kernel::types::monitor::MonitorDelivery) -> bool {
-    use komo_kernel::types::monitor::MonitorDelivery;
-    matches!(delivery, MonitorDelivery::Events | MonitorDelivery::Exit)
-}
-
-pub(crate) async fn check_monitor_link(core: &DurableCore, handle: &str) -> OperationResult<()> {
-    let ids = parse_handle(handle);
-    if store(monitor::list(&*core.storage).await)?
-        .iter()
-        .any(|record| ids.contains(&record.id) && !wakes_on_exit(record.delivery))
-    {
-        return Err(OperationError::invalid(format!(
-            "监听 #{handle} 正常结束时不会唤醒，不能关联事项"
-        )));
-    }
-    Ok(())
-}
-
 /// 登记里的唤醒，一次读完：`waiting` 的事项很少，不为每条各读一遍。
 pub(crate) struct Registries {
     pub(crate) wakes: Vec<automation::AutomationRecord>,
-    pub(crate) monitors: Vec<monitor::MonitorRecord>,
     pub(crate) jobs: Vec<komo_kernel::cron::CronJob>,
+    /// 转后台的作业（任务摘要里数还在跑的）。
+    pub(crate) background: Vec<komo_runtime::durable::harness::BackgroundJob>,
 }
 
 impl Registries {
     async fn load(state: &GatewayState, core: &DurableCore) -> OperationResult<Self> {
         Ok(Registries {
             wakes: store(automation::list(&*core.storage).await)?,
-            monitors: store(monitor::list(&*core.storage).await)?,
             jobs: state.cron.list().await?,
+            background: store(
+                komo_runtime::durable::harness::orchestration::jobs::list(&*core.storage).await,
+            )?,
         })
     }
 
     fn wake(&self, handle: &str) -> Option<&automation::AutomationRecord> {
         let ids = parse_handle(handle);
         self.wakes.iter().find(|record| ids.contains(&record.id))
-    }
-
-    fn monitor(&self, handle: &str) -> Option<&monitor::MonitorRecord> {
-        let ids = parse_handle(handle);
-        self.monitors.iter().find(|record| ids.contains(&record.id))
     }
 }
 
@@ -110,9 +89,6 @@ async fn trigger_alive(
         ItemTrigger::Wake { wake, .. } => registries
             .wake(wake)
             .is_some_and(automation::AutomationRecord::is_pending),
-        ItemTrigger::Monitor { monitor, .. } => registries
-            .monitor(monitor)
-            .is_some_and(|record| record.is_live() && wakes_on_exit(record.delivery)),
         ItemTrigger::Cron { job } => registries
             .jobs
             .iter()
@@ -175,33 +151,6 @@ async fn wake_submission_unsettled(
     trigger: &ItemTrigger,
 ) -> OperationResult<bool> {
     match trigger {
-        ItemTrigger::Monitor { session, monitor } => {
-            if let Some(record) = registries.monitor(monitor) {
-                let key = format!("monitor-end:{}", record.id);
-                if let Some(sub) = store(
-                    core.storage
-                        .submission_by_request(record.conversation, &key)
-                        .await
-                        .map_err(Into::into),
-                )? {
-                    return Ok(submission_is_unsettled(&sub));
-                }
-                return Ok(false);
-            }
-            for id in parse_handle(monitor) {
-                let key = format!("monitor-end:{id}");
-                if let Some(sub) = store(
-                    core.storage
-                        .submission_by_session_request(session.as_str(), &key)
-                        .await
-                        .map_err(Into::into),
-                )? && submission_is_unsettled(&sub)
-                {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        }
         ItemTrigger::Wake { session, wake } => {
             if let Some(record) = registries.wake(wake) {
                 let key = format!("wake:{}", record.id);
@@ -300,7 +249,7 @@ impl ActivityData {
         let registries = Registries::load(state, core).await?;
         let interventions = core.interventions(&Default::default()).await?;
         let tasks = core
-            .activity_tasks(&interventions, &registries.monitors)
+            .activity_tasks(&interventions, &registries.background)
             .await?;
         let pending = core.pending_from(&interventions).await;
         let mut intervention_goals = HashMap::new();
@@ -440,7 +389,7 @@ pub(crate) async fn statuses(
 }
 
 /// `item wait --wake` 的值：本会话待触发的 automation（一次性的短号，或重复的 id）、
-/// `monitor:#句柄`、`worker:#句柄`。`scope` 是调用方所在的 conversation（Run 里），
+/// `worker:#句柄`。`scope` 是调用方所在的 conversation（Run 里），
 /// 终端里的操作者不限会话。
 pub(crate) async fn resolve_wake(
     state: &GatewayState,
@@ -472,26 +421,6 @@ pub(crate) async fn resolve_wake(
         )
     };
 
-    if let Some(handle) = raw.strip_prefix("monitor:") {
-        let handle = handle.trim().trim_start_matches('#');
-        let registries = Registries::load(state, core).await?;
-        let record = registries
-            .monitor(handle)
-            .filter(|record| record.is_live() && scope.is_none_or(|c| record.conversation == c))
-            .ok_or_else(|| not_here("monitor", handle))?;
-        if !wakes_on_exit(record.delivery) {
-            return Err(OperationError::invalid(format!(
-                "监听 #{handle} 正常结束时不会唤醒，不能用作等待条件"
-            )));
-        }
-        let session = session_of(record.conversation)
-            .await?
-            .ok_or_else(|| not_here("monitor", handle))?;
-        return Ok(ItemTrigger::Monitor {
-            session,
-            monitor: record.handle(),
-        });
-    }
     if let Some(handle) = raw.strip_prefix("worker:") {
         let handle = handle.trim().trim_start_matches('#');
         for candidate in parse_handle(handle) {
@@ -511,7 +440,7 @@ pub(crate) async fn resolve_wake(
     if raw.is_empty() || raw.contains(':') {
         return Err(OperationError::invalid(format!(
             "--wake `{raw}` 看不懂：写本会话待触发的 automation 句柄（komo automation list 看）、\
-             monitor:#句柄 或 worker:#句柄"
+             worker:#句柄"
         )));
     }
     let handle = raw.trim_start_matches('#');

@@ -29,7 +29,7 @@ pub struct DurableCore {
     pub(super) fork_files:
         Mutex<HashMap<ConversationId, Arc<komo_kernel::types::resource::InheritedFiles>>>,
     closed: AtomicBool,
-    /// 用户插话的旗子，按 conversation 一面（`bash` 转后台，`docs/monitor.md` §8）。
+    /// 用户插话的旗子，按 conversation 一面（`bash` 转后台，`docs/slim.md` §5）。
     interjections: Mutex<HashMap<ConversationId, InterjectSignal>>,
     /// faulted 任务的索引（W4a，`interventions`）：开库时接上提交订阅。
     pub(super) faults: Arc<super::interventions::FaultIndex>,

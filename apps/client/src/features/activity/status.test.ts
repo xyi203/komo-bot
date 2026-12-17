@@ -96,10 +96,9 @@ test("visibleTrackedItems keeps stale/waiting/in_progress items and excludes nee
     tracked: {
       items: [mkRow("m-stale", "stale"), mkRow("m-wait", "waiting"), mkRow("m-needs", "needs_you")],
       workers: [],
-      monitors: [],
       wakes: [],
     },
-    done: { items: [], workers: [], monitors: [], cron_runs: [] },
+    done: { items: [], workers: [], cron_runs: [] },
   };
   assert.deepEqual(
     visibleTrackedItems(payload).map((r) => r.matter.id),

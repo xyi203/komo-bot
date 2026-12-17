@@ -43,7 +43,7 @@ export type {
 export * from "./config";
 export * from "./matters";
 export * from "./memory";
-export * from "./monitors";
+export * from "./jobs";
 export * from "./config-models";
 export * from "./push";
 export * from "./usage";

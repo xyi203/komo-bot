@@ -63,7 +63,8 @@ fn every_to_cron(raw: &str, precheck: bool) -> Result<String, String> {
         "m" | "min" if n < shortest => Err(if precheck {
             "--every 不短于 1 分钟".into()
         } else {
-            "--every 不短于 10 分钟；要更勤地盯一个条件，加 --precheck（带预检的最短 1 分钟）".into()
+            "--every 不短于 10 分钟；要更勤地盯一个条件，加 --precheck（带预检的最短 1 分钟）"
+                .into()
         }),
         "m" | "min" if n < 60 && 60 % n == 0 => Ok(format!("*/{n} * * * *")),
         "m" | "min" => Err(format!(
@@ -353,7 +354,12 @@ async fn create(
         }
         return create_once(&api, request).await.map(Json);
     }
-    if request.once && request.precheck.as_deref().is_none_or(|c| c.trim().is_empty()) {
+    if request.once
+        && request
+            .precheck
+            .as_deref()
+            .is_none_or(|c| c.trim().is_empty())
+    {
         return Err(ApiFailure::invalid(
             "--once 要配 --precheck：预检第一次通过就触发一次，没有条件就是 --after / --at",
         ));

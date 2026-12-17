@@ -1,4 +1,4 @@
-//! `komo worker …` 与 `komo monitor start`（`docs/lean.md` §2.2）：模型在脚本的 shell 里调的编排命令。
+//! `komo worker …`（`docs/lean.md` §2.2）：模型在脚本的 shell 里调的编排命令。
 //!
 //! 在 Run 里跑时 CLI 读 `KOMO_SESSION` / `KOMO_RUN` / `KOMO_CALL` 表明调用方（Gateway 核对
 //! `KOMO_RUN` 是那个会话此刻的 Run；身份只防误用）。写操作的请求键是
@@ -18,8 +18,8 @@ use komo_client::render::{self, Dispatcher};
 use komo_kernel::durable::context_edit::{EditOp, EditRequest};
 use komo_kernel::protocol::http::{
     AutomationCreateRequest, AutomationSummary, CallerIdentity, CommandReply, ContextEditRequest,
-    LookAroundSetRequest, MonitorStartRequest, SuggestionAddRequest, TaskListResponse,
-    WorkerSendRequest, WorkerStartRequest,
+    LookAroundSetRequest, SuggestionAddRequest, TaskListResponse, WorkerSendRequest,
+    WorkerStartRequest,
 };
 use komo_kernel::types::agent::LookAroundFrequency;
 use komo_kernel::types::digest::ContentHash;
@@ -141,7 +141,7 @@ impl Identity {
         Identity::from_env().ok_or_else(|| {
             format!(
                 "{what} 只能在 komo 起的那一轮的 shell 里跑（要有 KOMO_SESSION / KOMO_RUN）；\
-                 终端里想看状态用 `komo worker list` / `komo monitor list`"
+                 终端里想看状态用 `komo worker list` / `komo bg list`"
             )
         })
     }
@@ -460,149 +460,6 @@ async fn dispatchers(
         }
     }
     known
-}
-
-/// `komo monitor start` 的参数（挂在 main.rs 的 `MonitorCommand::Start` 上）。
-#[derive(clap::Args, Default)]
-pub struct MonitorStart {
-    /// 给人看的标题，建议不超过 30 字。
-    #[arg(long)]
-    pub title: String,
-    /// 最长跑多久：30m、2h（省略 = 30 分钟）。
-    #[arg(long)]
-    pub timeout: Option<String>,
-    /// 脚本只读、重跑无副作用：Gateway 重启后按原句柄自动重挂。
-    #[arg(long)]
-    pub resume_after_restart: bool,
-    /// 只在进程退出时唤醒一次，带退出码和输出末尾。
-    #[arg(long)]
-    pub on_exit: bool,
-    /// 构建也按 stdout 合批唤醒。
-    #[arg(long, conflicts_with = "on_exit")]
-    pub stream: bool,
-    /// 仅在执行失败时唤醒。
-    #[arg(long, conflicts_with_all = ["stream", "on_exit", "silent", "item"])]
-    pub on_failure: bool,
-    /// 只记录执行结果，不唤醒。
-    #[arg(long, conflicts_with_all = ["stream", "on_exit", "item"])]
-    pub silent: bool,
-    /// 把这个监听挂到哪个 Item 上（记进它的触发器，之后 `komo item wait --wake monitor:#…` 用它）。
-    #[arg(long)]
-    pub item: Option<String>,
-    /// 同一条命令再挂一个新的（默认重发同一条命令得到的是同一个监听）。
-    #[arg(long)]
-    pub again: bool,
-    /// 脚本。
-    #[arg(last = true, required = true)]
-    pub script: Vec<String>,
-    #[arg(skip)]
-    pub wait: bool,
-    #[arg(skip)]
-    pub expected_revision: Option<u32>,
-}
-
-/// `30m` / `2h` / `45`（分钟）。
-fn minutes(raw: &str) -> Result<u64, String> {
-    let raw = raw.trim();
-    let (digits, unit) = match raw.char_indices().find(|(_, c)| !c.is_ascii_digit()) {
-        Some((at, _)) => raw.split_at(at),
-        None => (raw, "m"),
-    };
-    let value: u64 = digits
-        .parse()
-        .map_err(|_| format!("--timeout `{raw}` 看不懂：写 30m、2h 这样的"))?;
-    match unit {
-        "m" | "min" => Ok(value),
-        "h" => Ok(value * 60),
-        "d" => Ok(value * 24 * 60),
-        _ => Err(format!("--timeout `{raw}` 看不懂：写 30m、2h 这样的")),
-    }
-}
-
-/// `komo monitor start -- …` 的参数拼成交给 `bash -c` 的一条命令。
-///
-/// 只有一个参数时它本身就是一条 shell 命令（`-- 'tail -f x | grep y'`），原样用；多个参数时
-/// 每个都是 shell 已经拆好的一个词，逐个按单引号转义再拼，引号、空格、`$` 原样到达
-/// （直接 `join(" ")` 会把 `bash -c 'a && b'` 拼成 `bash -c a && b`）。
-fn shell_command(script: &[String]) -> String {
-    match script {
-        [one] => one.clone(),
-        words => words
-            .iter()
-            .map(|word| shell_quote(word))
-            .collect::<Vec<_>>()
-            .join(" "),
-    }
-}
-
-fn shell_quote(word: &str) -> String {
-    let plain = !word.is_empty()
-        && word
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_-./:=@%+,".contains(&b));
-    if plain {
-        word.to_owned()
-    } else {
-        format!("'{}'", word.replace('\'', r"'\''"))
-    }
-}
-
-fn monitor_on_exit(command: &str, on_exit: bool, stream: bool) -> bool {
-    on_exit || (!stream && komo_tools::tools::process::direct_build(command))
-}
-
-pub async fn monitor_start(client: &KomoClient, args: MonitorStart) -> Outcome {
-    use komo_kernel::types::monitor::MonitorDelivery;
-    let who = Identity::require(if args.wait {
-        "komo item wait"
-    } else {
-        "komo monitor start"
-    })?;
-    let command = shell_command(&args.script);
-    let delivery = if args.on_failure {
-        Some(MonitorDelivery::Failure)
-    } else if args.silent {
-        Some(MonitorDelivery::Silent)
-    } else {
-        None
-    };
-    let on_exit = delivery.is_none() && monitor_on_exit(&command, args.on_exit, args.stream);
-    let wait_for = args.wait.then(|| args.title.clone());
-    let timeout_minutes = args.timeout.as_deref().map(minutes).transpose()?;
-    let cwd = std::env::current_dir()
-        .ok()
-        .map(|dir| dir.to_string_lossy().into_owned());
-    let mut body = serde_json::json!({
-        "title": args.title, "command": command, "cwd": cwd,
-        "timeout_minutes": timeout_minutes,
-        "resume_after_restart": args.resume_after_restart, "on_exit": on_exit,
-        "item": args.item,
-    });
-    if let Some(delivery) = delivery {
-        body["delivery"] = serde_json::json!(delivery);
-    }
-    if args.wait {
-        body["wait"] = true.into();
-    }
-    let key = who.key(&body, args.again)?;
-    let reply = client
-        .monitor_start(&MonitorStartRequest {
-            caller: who.caller(),
-            request_key: key,
-            title: args.title,
-            command,
-            cwd,
-            timeout_minutes,
-            resume_after_restart: args.resume_after_restart,
-            on_exit,
-            delivery,
-            wait_for,
-            expected_revision: args.expected_revision,
-            item: args.item,
-        })
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(render(&reply))
 }
 
 // ------------------------------------------------------------------- context
@@ -1222,14 +1079,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn timeouts_read_as_minutes_hours_or_bare_minutes() {
-        assert_eq!(minutes("30m").unwrap(), 30);
-        assert_eq!(minutes("2h").unwrap(), 120);
-        assert_eq!(minutes("45").unwrap(), 45);
-        assert!(minutes("soon").unwrap_err().contains("30m"));
-    }
-
-    #[test]
     fn durations_read_with_a_unit_and_default_to_minutes() {
         assert_eq!(seconds("20m").unwrap(), 1200);
         assert_eq!(seconds("90s").unwrap(), 90);
@@ -1263,57 +1112,5 @@ mod tests {
         assert!(again.as_str().starts_with("cli:42:call-1:"));
         let other = serde_json::json!({ "title": "t", "prompt": "q" });
         assert_ne!(a, who.key(&other, false).unwrap());
-    }
-
-    #[test]
-    fn build_progress_only_wakes_the_model_when_requested() {
-        assert!(monitor_on_exit("cargo test --workspace", false, false));
-        assert!(!monitor_on_exit("cargo test --workspace", false, true));
-        assert!(!monitor_on_exit("tail -f log", false, false));
-        assert!(!monitor_on_exit("cargo test && tail -f log", false, false));
-        assert!(monitor_on_exit("tail -f log", true, false));
-    }
-
-    /// `komo monitor start -- bash -c '…'`：shell 拆好的几个词拼回去之后，交给 `bash -c` 跑的
-    /// 结果与直接执行这几个词一样——引号、空格、`$`、反斜杠和单引号都原样到达。
-    #[test]
-    fn monitor_words_reach_the_shell_unchanged() {
-        let script: Vec<String> = [
-            "bash",
-            "-c",
-            r#"printf '%s|' "$0" "$1" && echo "a  b" && echo '$HOME' && echo it\'s"#,
-            "first arg",
-            "it's $NOT_EXPANDED \\ \"q\"",
-        ]
-        .map(String::from)
-        .to_vec();
-        let joined = shell_command(&script);
-        let via_shell = std::process::Command::new("bash")
-            .arg("-c")
-            .arg(&joined)
-            .output()
-            .expect("bash");
-        let direct = std::process::Command::new(&script[0])
-            .args(&script[1..])
-            .output()
-            .expect("bash");
-        assert!(direct.status.success(), "{direct:?}");
-        assert_eq!(
-            String::from_utf8_lossy(&via_shell.stdout),
-            String::from_utf8_lossy(&direct.stdout),
-            "{joined}"
-        );
-        assert_eq!(via_shell.status.code(), direct.status.code());
-    }
-
-    /// 只有一个参数时它就是一条 shell 命令，原样交出去；普通的词不加引号。
-    #[test]
-    fn a_single_monitor_argument_is_the_command_itself() {
-        let one = vec!["tail -f log | grep 'a b'".to_string()];
-        assert_eq!(shell_command(&one), "tail -f log | grep 'a b'");
-        let plain: Vec<String> = ["make", "-C", "src/a", "X=1"].map(String::from).to_vec();
-        assert_eq!(shell_command(&plain), "make -C src/a X=1");
-        let empty: Vec<String> = ["printf", ""].map(String::from).to_vec();
-        assert_eq!(shell_command(&empty), "printf ''");
     }
 }

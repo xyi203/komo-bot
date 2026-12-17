@@ -442,23 +442,14 @@ pub trait Tool: Send + Sync {
     }
 }
 
-// ---------------------------------------------------------------- 监听
+// ---------------------------------------------------------------- 后台作业
 
-/// `monitor` / `monitor_stop` 编排操作的失败（`docs/monitor.md`）。
+/// 后台作业（`komo bg …`，`docs/slim.md` §5）操作的失败。
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum MonitorError {
-    /// 起不来、记不上。
+pub enum JobError {
+    /// 起不来、记不上、停不掉。
     #[error("{0}")]
     Failed(String),
-    /// 上一世挂的监听随 Gateway 重启没了，没有自动重挂。
-    #[error("{0}")]
-    Interrupted(String),
-    /// 短号对不上这个会话正在跑的监听；正文列出还在跑的那些。
-    #[error("{0}")]
-    Unknown(String),
-    /// 短号在候选里不唯一。
-    #[error("{0}")]
-    Ambiguous(String),
 }
 
 #[async_trait]

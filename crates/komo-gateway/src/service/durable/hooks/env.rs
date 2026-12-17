@@ -170,7 +170,7 @@ pub(crate) fn build(
         mounts,
         projection: config.execution.projection(),
         call_timeout: Duration::from_secs(config.execution.call_timeout_secs),
-        // 只有对话会话转后台：任务会话、cron 没有"这条会话等着用户说话"的问题（`docs/monitor.md` §8）。
+        // 只有对话会话转后台：任务会话、cron 没有"这条会话等着用户说话"的问题（`docs/slim.md` §5）。
         detach_after,
         // 用户插话的旗子：只有对话会话会转后台，也只有它们会被插话顶到。
         interjected: conversation.then(|| state.durable.interjection(resolved.conversation)),

@@ -26,7 +26,7 @@
 //!   [`ToolOutputStore`](komo_kernel::traits::ToolOutputStore)，模型视图由
 //!   `komo_kernel::projection` 在收尾时算一次、存进结果 entry。
 //! - 压缩与衰减（D4c）在 [`compaction`]；子进程 `probe` 阶段在 `tool.rs`（D4c）；codemode 嵌套调用：外层脚本在
-//!   `codemode.rs`，嵌套任务的数据与收尾在 `nested.rs`（D4c）；编排工具 `task` / `monitor`（owned、background
+//!   `codemode.rs`，嵌套任务的数据与收尾在 `nested.rs`（D4c）；编排工具 `task`（owned、background
 //!   的子 conversation，交回结果，监听登记）在 [`orchestration`]（D4c）。
 
 pub mod codemode;
@@ -68,8 +68,8 @@ pub use orchestration::Reply;
 pub use orchestration::api::{CliCaller, handle_of};
 pub use orchestration::item::{Answered, Ask, ITEM_ANSWER_ENTRY};
 pub use orchestration::{
-    ANCHOR_KIND, FORK_NOTICE, LaunchMode, MonitorError, MonitorLaunch, MonitorRecord, MonitorState,
-    NoOrchestration, OrchestrationHooks, TASK_RESULT_ENTRY, TaskDoc, task_doc,
+    ANCHOR_KIND, BackgroundJob, FORK_NOTICE, JobError, JobState, NoOrchestration,
+    OrchestrationHooks, TASK_RESULT_ENTRY, TaskDoc, task_doc,
 };
 pub use submit::{Harness, HarnessHooks, SubmitError, WithdrawResult};
 pub use tool::ToolTask;

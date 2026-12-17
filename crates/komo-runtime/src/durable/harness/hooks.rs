@@ -119,7 +119,7 @@ pub struct ToolEnv {
     pub projection: ProjectionContext,
     pub call_timeout: Duration,
     pub detach_after: Option<Duration>,
-    /// 用户插话的旗子（`docs/monitor.md` §8）：gateway 在用户往忙着的对话会话里插话时举起它，前台
+    /// 用户插话的旗子（`docs/slim.md` §5）：gateway 在用户往忙着的对话会话里插话时举起它，前台
     /// 的长 `bash` 提前转后台。`None` = 没人会举（任务会话、cron、测试替身）；嵌套调用不用它。
     pub interjected: Option<InterjectSignal>,
     /// 对话会话里直接受理的 Run（`bash` 拒绝 10 秒以上的 `sleep`）。不是的（任务会话、cron）
@@ -467,7 +467,7 @@ pub struct HarnessDeps {
     /// codemode 的 worker 怎么起（`docs/codemode.md` §4）；`None` = 这台 Gateway 没有接 codemode，
     /// `codemode` 工具的任务以 Failed 收场。热换：Gateway 重装配时 [`Self::set_codemode`]。
     codemode: arc_swap::ArcSwapOption<komo_tools::codemode::Worker>,
-    /// `task` / `monitor` 要 agent / gateway 侧才有的东西（`orchestration`）；默认什么都没装配。
+    /// `task` 要 agent / gateway 侧才有的东西（`orchestration`）；默认什么都没装配。
     pub orchestration: Arc<dyn OrchestrationHooks>,
     settings: arc_swap::ArcSwap<HarnessSettings>,
 }

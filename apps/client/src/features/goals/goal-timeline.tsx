@@ -111,20 +111,14 @@ export function GoalTimeline({ detail }: { detail: MatterDetail }) {
   );
 }
 
-/** 详情页芯片：关联的 worker（进 worker 详情）、监听。 */
+/** 详情页芯片：关联的 worker（进 worker 详情）。 */
 export function GoalChips({ detail }: { detail: MatterDetail }) {
   const workers = (detail.overview?.activity ?? []).filter(({ task }) => task.source === "dispatched");
-  const monitors = detail.overview?.monitors ?? [];
   return (
     <>
       {workers.map(({ task, waiting }) => (
         <Chip key={task.session} mark={<WorkerMark tone={waiting ? "waiting" : workerTone(task.state, task.outcome)} ring="" />} to={{ worker: task.session }} title={taskLabel(task, waiting !== undefined)}>
           #{task.handle} {task.title || m.session_untitled()}
-        </Chip>
-      ))}
-      {monitors.map((monitor) => (
-        <Chip key={monitor.handle} icon="eye" to={{ none: true }} title={monitor.command}>
-          {monitor.title || monitor.handle}{monitor.state === "ended" ? " · " + m.timeline_monitor_ended() : ""}
         </Chip>
       ))}
     </>

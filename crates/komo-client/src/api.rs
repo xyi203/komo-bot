@@ -327,22 +327,19 @@ impl KomoClient {
         self.get_with("/v1/session-search", &params).await
     }
 
-    /// 监听清单（`komo monitor list`）。默认只列还在跑的。
-    pub async fn list_monitors(
-        &self,
-        query: &MonitorListQuery,
-    ) -> ClientResult<MonitorListResponse> {
+    /// 后台作业清单（`komo bg list`）。默认只列还在跑的。
+    pub async fn list_jobs(&self, query: &JobListQuery) -> ClientResult<JobListResponse> {
         let mut params: Vec<(&str, String)> = Vec::new();
         if query.all {
             params.push(("all", "true".into()));
         }
-        self.get_with("/v1/monitors", &params).await
+        self.get_with("/v1/bg", &params).await
     }
 
-    /// 停一个监听（`komo monitor stop`），短号带不带 `#` 都行。答停下之后的那一行。
-    pub async fn stop_monitor(&self, handle: &str) -> ClientResult<MonitorSummary> {
+    /// 停一个后台作业（`komo bg stop`），短号带不带 `#` 都行。答停下之后的那一行。
+    pub async fn stop_job(&self, handle: &str) -> ClientResult<JobSummary> {
         self.post(
-            &format!("/v1/monitors/{}/stop", path_segment(handle)),
+            &format!("/v1/bg/{}/stop", path_segment(handle)),
             &serde_json::json!({}),
         )
         .await
@@ -389,22 +386,17 @@ impl KomoClient {
         self.get_with("/v1/tasks", &params).await
     }
 
-    /// 等转后台的命令或脚本结束（`komo monitor wait`），至多 `timeout_secs`（服务端按会话类型封顶）。
-    pub async fn wait_monitor(
+    /// 等转后台的命令或脚本结束（`komo bg wait`），至多 `timeout_secs`（服务端按会话类型封顶）。
+    pub async fn wait_job(
         &self,
         handle: &str,
         timeout_secs: Option<u64>,
     ) -> ClientResult<CommandReply> {
         self.post(
-            &format!("/v1/monitors/{}/wait", path_segment(handle)),
-            &MonitorWaitRequest { timeout_secs },
+            &format!("/v1/bg/{}/wait", path_segment(handle)),
+            &JobWaitRequest { timeout_secs },
         )
         .await
-    }
-
-    /// 挂一个监听（`komo monitor start`）。
-    pub async fn monitor_start(&self, request: &MonitorStartRequest) -> ClientResult<CommandReply> {
-        self.post("/v1/monitors", request).await
     }
 
     /// 一个会话当前上下文里的可见条目（`komo context show`）。

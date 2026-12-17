@@ -8,7 +8,7 @@ use super::hooks::ToolEnv;
 use super::live;
 use super::orchestration::TASK_RESULT_ENTRY;
 use super::orchestration::item::ITEM_ANSWER_ENTRY;
-use super::orchestration::monitor::{MONITOR_END_ENTRY, MONITOR_EVENT_ENTRY};
+use super::orchestration::jobs::{JOB_END_ENTRY, LEGACY_EVENT_ENTRY};
 use crate::durable::error::TaskError;
 use crate::durable::runtime::TaskRuntime;
 
@@ -18,8 +18,8 @@ const UNATTENDED_INPUTS: [&str; 8] = [
     "cron.input",
     "tidy.apply",
     super::orchestration::automation::AUTOMATION_FIRE_ENTRY,
-    MONITOR_EVENT_ENTRY,
-    MONITOR_END_ENTRY,
+    LEGACY_EVENT_ENTRY,
+    JOB_END_ENTRY,
     TASK_RESULT_ENTRY,
     komo_kernel::protocol::http::BOT_MESSAGE_ENTRY,
     komo_kernel::protocol::http::BOT_REPLY_ENTRY,

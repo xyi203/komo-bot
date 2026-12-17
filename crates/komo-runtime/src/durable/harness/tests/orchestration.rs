@@ -1,6 +1,6 @@
-//! 编排命令（`komo worker start|send|status`、`komo monitor start`，`docs/lean.md` §2.2、§6.5）派出去的东西
+//! 编排命令（`komo worker start|send|status`，`docs/lean.md` §2.2、§6.5）派出去的东西
 //! 之后怎么走：子会话跑完怎么交回、父忙时怎么排队、取消与重启不丢内部输入、监听的登记与对账
-//! （设计 §4.6、§12.4；`docs/background-tasks.md`、`docs/monitor.md`）。
+//! （设计 §4.6、§12.4；`docs/background-tasks.md`、`docs/slim.md`）。
 //!
 //! 命令入口自己的校验（请求键、`KOMO_RUN`、任务里不许再派、追问归属）在 `commands.rs`。这里父的 Run 靠一个
 //! 卡住的写工具 `slow` 保持在跑，测试在它卡着的时候以那条 Run 的身份调命令；子会话与父共用一个脚本模型：
@@ -18,9 +18,9 @@ use komo_kernel::types::task::{TASK_STATUS_BLOCKED, TASK_STATUS_DONE};
 use serde_json::json;
 use tokio::sync::Notify;
 
-use super::super::orchestration::monitor::{self, Reconciled};
+use super::super::orchestration::jobs;
 use super::super::orchestration::{
-    ANCHOR_KIND, MonitorState, Reply, TASK_CONTINUE_ENTRY, TASK_CONTINUE_PROMPT, TASK_RESULT_ENTRY,
+    ANCHOR_KIND, JobState, Reply, TASK_CONTINUE_ENTRY, TASK_CONTINUE_PROMPT, TASK_RESULT_ENTRY,
     task, task_doc,
 };
 use super::super::{CliCaller, InboxItem, SubmissionDraft, handle_of};
@@ -58,21 +58,6 @@ fn follow_request(task_id: &str, prompt: &str) -> task::Request {
         task_id: Some(task_id.into()),
         title: None,
         ..spawn_request(prompt, "")
-    }
-}
-
-fn monitor_request(title: &str, resumable: bool, minutes: u64, on_exit: bool) -> monitor::Request {
-    monitor::Request {
-        command: "poll-status".into(),
-        title: title.into(),
-        cwd: ".".into(),
-        timeout_minutes: minutes,
-        resume_after_restart: resumable,
-        delivery: if on_exit {
-            monitor::MonitorDelivery::Exit
-        } else {
-            monitor::MonitorDelivery::Events
-        },
     }
 }
 
@@ -1137,286 +1122,37 @@ async fn a_status_query_reads_the_child_without_disturbing_it() {
     engine.close().await.unwrap();
 }
 
-// ------------------------------------------------------------ monitor
+// ------------------------------------------------------------ 后台作业
 
-async fn monitors(world: &World) -> Vec<monitor::MonitorRecord> {
-    monitor::list(&*world.storage_handle()).await.unwrap()
+async fn background_jobs(world: &World) -> Vec<jobs::BackgroundJob> {
+    jobs::list(&*world.storage_handle()).await.unwrap()
 }
 
-async fn start_monitor(
-    world: &World,
-    engine: &Engine,
-    who: &CliCaller,
-    request: monitor::Request,
-    nonce: &str,
-) -> Reply {
-    world
-        .harness
-        .monitor_start(engine, who, request, format!("cli:{}:{nonce}", who.run))
-        .await
-        .unwrap()
-}
-
-/// 登记在新存储里：谁挂的、命令、时限、截止、`resume_after_restart`；重启后照样读得出来。
+/// gateway 接手的转后台进程（`bash` 转后台，`docs/slim.md` §5）：`register_job` 登记之后，结束消息与
+/// 登记同一次提交，只有第一个结束它的人赢；重启对账把没结束的判为中断，不重挂。
 #[tokio::test(start_paused = true)]
-async fn a_monitor_is_registered_started_and_readable_after_a_restart() {
-    let world = World::new();
-    world.script.calls(&slow_call());
-    world.script.reply("watching");
-    let (engine, who, gate) = parent_in_a_run(&world).await;
-    let reply = start_monitor(
-        &world,
-        &engine,
-        &who,
-        monitor_request("盯日志", true, 30, false),
-        "a",
-    )
-    .await;
-    gate.notify_one();
-    world.harness.wait(&engine, who.run).await.unwrap();
-
-    let records = monitors(&world).await;
-    assert_eq!(records.len(), 1);
-    let record = &records[0];
-    assert_eq!(record.state, MonitorState::Running);
-    assert!(record.resume_after_restart);
-    assert_eq!(record.conversation, CONV);
-    assert_eq!(record.command, "poll-status");
-    assert_eq!(record.deadline - record.started_at, 30 * 60_000);
-    assert_eq!(
-        reply.text,
-        format!(
-            "已开始监听 #{}：盯日志（最长 30 分钟）。事件会以 [监听 #{}…] 开头的消息交回。",
-            record.handle(),
-            record.handle()
-        )
-    );
-    assert_eq!(
-        world.orch.launches(),
-        vec![(
-            super::super::orchestration::LaunchMode::Fresh,
-            record.id,
-            30 * 60_000
-        )]
-    );
-
-    let before = records.clone();
-    let engine = world.restart(engine).await;
-    assert_eq!(monitors(&world).await, before);
-    engine.close().await.unwrap();
-}
-
-/// `--on-exit`：登记里记着 `Exit`（gateway 的运行器据此不交回中途的输出），回执说明只在退出时唤醒一次。
-#[tokio::test(start_paused = true)]
-async fn an_on_exit_monitor_is_registered_as_such_and_the_receipt_says_it_wakes_once() {
-    let world = World::new();
-    world.script.calls(&slow_call());
-    world.script.reply("waiting");
-    let (engine, who, gate) = parent_in_a_run(&world).await;
-    let reply = start_monitor(
-        &world,
-        &engine,
-        &who,
-        monitor_request("跑全量测试", false, 30, true),
-        "a",
-    )
-    .await;
-    gate.notify_one();
-    world.harness.wait(&engine, who.run).await.unwrap();
-
-    let records = monitors(&world).await;
-    assert_eq!(records.len(), 1);
-    assert_eq!(records[0].delivery, monitor::MonitorDelivery::Exit);
-    assert!(reply.text.contains("进程退出时会"), "{}", reply.text);
-    assert!(reply.text.contains("唤醒你一次"), "{}", reply.text);
-    assert!(!reply.text.contains("事件会以"), "{}", reply.text);
-    engine.close().await.unwrap();
-}
-
-/// 起不来：登记收成 `ended{start_failed}`，结果是失败。
-#[tokio::test(start_paused = true)]
-async fn a_monitor_that_cannot_start_is_recorded_as_ended() {
-    let world = World::new();
-    *world.orch.fail_start.lock().unwrap() = Some("bwrap 不见了".into());
-    world.script.calls(&slow_call());
-    world.script.reply("sorry");
-    let (engine, who, gate) = parent_in_a_run(&world).await;
-    let reply = start_monitor(
-        &world,
-        &engine,
-        &who,
-        monitor_request("x", false, 5, false),
-        "a",
-    )
-    .await;
-    assert!(reply.is_error);
-    assert_eq!(reply.text, "挂不上监听：bwrap 不见了");
-    assert!(matches!(
-        monitors(&world).await[0].state,
-        MonitorState::Ended { ref reason, .. } if reason == "start_failed"
-    ));
-    gate.notify_one();
-    engine.close().await.unwrap();
-}
-
-/// 结束消息与登记状态同一次提交：只有第一个结束它的人赢；停掉之后再 `finish` 是空操作；事件按
-/// 请求键幂等。
-#[tokio::test(start_paused = true)]
-async fn a_finished_monitor_hands_back_exactly_one_end_message() {
-    let world = World::new();
-    world.script.calls(&slow_call());
-    world.script.reply("watching");
-    world.script.reply("saw the event");
-    world.script.reply("saw the end");
-    let (engine, who, gate) = parent_in_a_run(&world).await;
-    start_monitor(
-        &world,
-        &engine,
-        &who,
-        monitor_request("盯", false, 30, false),
-        "a",
-    )
-    .await;
-    gate.notify_one();
-    world.harness.wait(&engine, who.run).await.unwrap();
-    let monitor_id = monitors(&world).await[0].id;
-
-    // 事件：同一个请求键再来一次拿回原来那条。
-    let draft = || monitor::event_draft(monitor_id, "盯", "1:1", "[监听 #x「盯」]\nline");
-    let event = world.harness.submit(&engine, CONV, draft()).await.unwrap();
-    assert_eq!(
-        world.harness.submit(&engine, CONV, draft()).await.unwrap(),
-        event
-    );
-    world.harness.wait(&engine, event).await.unwrap();
-
-    let message = format!("[监听 #{monitor_id}「盯」已结束]\n\nexit=0");
-    assert!(
-        world
-            .harness
-            .finish_monitor(
-                &engine,
-                monitor_id,
-                "exit",
-                Some("已结束：脚本退出（exit=0）"),
-                message.clone()
-            )
-            .await
-            .unwrap()
-    );
-    assert!(
-        !world
-            .harness
-            .finish_monitor(&engine, monitor_id, "exit", None, message.clone())
-            .await
-            .unwrap(),
-        "the second finish is a no-op"
-    );
-    relayed(&world, "saw the end").await;
-    assert_eq!(
-        submissions_with(&world, CONV, &format!("monitor-end:{monitor_id}"))
-            .await
-            .len(),
-        1
-    );
-    assert!(user_texts(&world.messages().await).contains(&message));
-    engine.close().await.unwrap();
-}
-
-#[tokio::test(start_paused = true)]
-async fn monitor_delivery_filters_wakes_but_always_records_the_outcome() {
-    use monitor::{
-        MonitorDelivery::{Failure, Silent},
-        MonitorEnd,
-    };
-    let world = World::new();
-    world.script.calls(&slow_call());
-    world.script.reply("done");
-    let (engine, who, gate) = parent_in_a_run(&world).await;
-    for (key, delivery, end, wakes) in [
-        ("ok", Failure, MonitorEnd::Exit(Some(0)), false),
-        ("error", Failure, MonitorEnd::Exit(Some(1)), true),
-        ("signal", Failure, MonitorEnd::Exit(None), true),
-        ("timeout", Failure, "timeout".into(), true),
-        ("quiet", Silent, MonitorEnd::Exit(Some(1)), false),
-        ("restart", Silent, "interrupted".into(), false),
-    ] {
-        let mut request = monitor_request(key, false, 30, false);
-        request.delivery = delivery;
-        let reply = start_monitor(&world, &engine, &who, request, key).await;
-        let id = reply.result["id"].as_u64().unwrap();
-        assert!(
-            world
-                .harness
-                .finish_monitor(&engine, id, end, Some(key), key.into())
-                .await
-                .unwrap()
-        );
-        let records = monitors(&world).await;
-        let record = records.iter().find(|record| record.id == id).unwrap();
-        assert!(
-            matches!(&record.state, MonitorState::Ended { detail: Some(detail), .. } if detail == key)
-        );
-        // 结束消息、退出码、交回没有都记在登记里（不交回的也记），界面的监听详情看它。
-        let MonitorState::Ended {
-            code,
-            output,
-            delivered,
-            ..
-        } = &record.state
-        else {
-            unreachable!()
-        };
-        assert_eq!(output.as_deref(), Some(key), "{key}");
-        assert_eq!(*delivered, Some(wakes), "{key}");
-        let want_code = match key {
-            "ok" => Some(0),
-            "error" | "quiet" => Some(1),
-            _ => None,
-        };
-        assert_eq!(*code, want_code, "{key}");
-        assert_eq!(
-            submissions_with(&world, CONV, &format!("monitor-end:{id}"))
-                .await
-                .len(),
-            usize::from(wakes),
-            "{key}"
-        );
-    }
-    gate.notify_one();
-    world.harness.wait(&engine, who.run).await.unwrap();
-    engine.close().await.unwrap();
-}
-
-/// gateway 接手的、不是 `monitor start` 挂的进程（`bash` 转后台，`docs/monitor.md` §8）：`register_monitor`
-/// 登记之后，结束消息与登记同一次提交，重启对账把没结束的判为中断。
-#[tokio::test(start_paused = true)]
-async fn a_registered_foreign_process_is_finishable_and_reconciled() {
+async fn a_registered_background_job_is_finishable_and_reconciled() {
     let world = World::new();
     let engine = world.open().await;
-    let record = |id: u64, title: &str| monitor::MonitorRecord {
+    let record = |id: u64, title: &str| jobs::BackgroundJob {
         id,
         conversation: CONV,
         title: title.into(),
         command: "sleep 600".into(),
         cwd: ".".into(),
-        timeout_minutes: 0,
-        resume_after_restart: true,
-        detached: true,
         script: false,
-        delivery: monitor::MonitorDelivery::Exit,
+        detached: true,
         started_at: 0,
-        deadline: i64::MAX,
-        state: MonitorState::Running,
+        state: JobState::Running,
     };
     for (id, title) in [(9001, "转后台甲"), (9002, "转后台乙")] {
         world
             .harness
-            .register_monitor(&engine, record(id, title))
+            .register_job(&engine, record(id, title))
             .await
             .unwrap();
     }
-    assert_eq!(monitors(&world).await.len(), 2);
+    assert_eq!(background_jobs(&world).await.len(), 2);
 
     // 一条自己结束：结束消息交回一次，再结束是空操作。
     let message = "[后台命令 #9002「转后台乙」结束] 退出码 0".to_owned();
@@ -1424,14 +1160,14 @@ async fn a_registered_foreign_process_is_finishable_and_reconciled() {
     assert!(
         world
             .harness
-            .finish_monitor(&engine, 9002, "exit", Some("退出码 0"), message.clone())
+            .finish_job(&engine, 9002, "exit", Some("退出码 0"), message.clone())
             .await
             .unwrap()
     );
     assert!(
         !world
             .harness
-            .finish_monitor(&engine, 9002, "exit", None, message)
+            .finish_job(&engine, 9002, "exit", None, message)
             .await
             .unwrap()
     );
@@ -1439,101 +1175,22 @@ async fn a_registered_foreign_process_is_finishable_and_reconciled() {
     // 没结束的重启之后判为中断，不重挂。
     world
         .harness
-        .register_monitor(&engine, record(9003, "转后台丙"))
+        .register_job(&engine, record(9003, "转后台丙"))
         .await
         .unwrap();
     world.script.reply("saw the interruption");
     let engine = world.restart(engine).await;
-    let done = world.harness.reconcile_monitors(&engine).await.unwrap();
+    let done = world
+        .harness
+        .reconcile_jobs(&engine, |job| async move { format!("中断 {}", job.id) })
+        .await
+        .unwrap();
     let ended: Vec<u64> = done
         .iter()
-        .filter_map(|item| match item {
-            Reconciled::Ended(id, reason) if reason == "interrupted" => Some(*id),
-            _ => None,
-        })
+        .filter(|item| item.1 == "interrupted")
+        .map(|item| item.0)
         .collect();
     assert!(ended.contains(&9003), "{done:?}");
-    engine.close().await.unwrap();
-}
-
-/// 重启后对账（`docs/monitor.md` §5）：声明了 `resume_after_restart` 且还有 ≥1 分钟的重挂（同一个
-/// id、时限接着算），没声明的交回"已中断"，临近截止的交回"时限已经到了"；再对一次不会重复。
-#[tokio::test(start_paused = true)]
-async fn reconciling_after_a_restart_resumes_the_declared_and_interrupts_the_rest() {
-    let world = World::new();
-    world.script.calls(&slow_call());
-    world.script.reply("three watchers");
-    let (engine, who, gate) = parent_in_a_run(&world).await;
-    for (nonce, title, resumable, minutes) in [
-        ("a", "可重挂", true, 30),
-        ("b", "不可重挂", false, 30),
-        ("c", "快到期", true, 1),
-    ] {
-        start_monitor(
-            &world,
-            &engine,
-            &who,
-            monitor_request(title, resumable, minutes, false),
-            nonce,
-        )
-        .await;
-    }
-    gate.notify_one();
-    world.harness.wait(&engine, who.run).await.unwrap();
-    let ids: Vec<u64> = monitors(&world).await.iter().map(|r| r.id).collect();
-    assert_eq!(ids.len(), 3);
-    // 之后的请求都卡住：这里只看登记与交回，不关心父怎么答。
-    for _ in 0..4 {
-        world.script.push(Step::Hang);
-    }
-    tokio::time::sleep(Duration::from_secs(20)).await;
-
-    let engine = world.restart(engine).await;
-    world.orch.forget_processes();
-    let done = world.harness.reconcile_monitors(&engine).await.unwrap();
-    assert_eq!(
-        done,
-        vec![
-            Reconciled::Resumed(ids[0]),
-            Reconciled::Ended(ids[1], "interrupted".into()),
-            Reconciled::Ended(ids[2], "timeout".into()),
-        ]
-    );
-    let resume = world
-        .orch
-        .launches()
-        .into_iter()
-        .find(|launch| launch.0 == super::super::orchestration::LaunchMode::Resume)
-        .unwrap();
-    assert_eq!(resume.1, ids[0]);
-    assert_eq!(
-        resume.2,
-        30 * 60_000 - 20_000,
-        "the remaining time carries on"
-    );
-    let states: Vec<_> = monitors(&world)
-        .await
-        .into_iter()
-        .map(|r| r.state)
-        .collect();
-    assert_eq!(states[0], MonitorState::Running);
-    assert!(matches!(&states[1], MonitorState::Ended { reason, .. } if reason == "interrupted"));
-    assert!(matches!(&states[2], MonitorState::Ended { reason, .. } if reason == "timeout"));
-    for ended in [ids[1], ids[2]] {
-        assert_eq!(
-            submissions_with(&world, CONV, &format!("monitor-end:{ended}"))
-                .await
-                .len(),
-            1
-        );
-    }
-    // 再对一次：只剩还在跑的那个被再问一遍，已结束的不会再交回。
-    let again = world.harness.reconcile_monitors(&engine).await.unwrap();
-    assert_eq!(again, vec![Reconciled::Resumed(ids[0])]);
-    assert_eq!(
-        submissions_with(&world, CONV, "monitor-end:").await.len(),
-        2
-    );
     engine.close().await.unwrap();
 }
 
@@ -1648,69 +1305,6 @@ async fn a_task_result_queued_for_a_parent_whose_model_fails_runs_right_after() 
     engine.close().await.unwrap();
 }
 
-/// 监听的事件与结束消息同样是内部输入：父被取消后仍送达，父再跑一轮。
-#[tokio::test(start_paused = true)]
-async fn monitor_messages_queued_for_a_busy_parent_survive_cancelling_it() {
-    let world = World::new();
-    world.script.calls(&slow_call());
-    world.script.reply("told the user");
-    world.script.reply("and the rest");
-    let (engine, who, _gate) = parent_in_a_run(&world).await;
-    start_monitor(
-        &world,
-        &engine,
-        &who,
-        monitor_request("盯", false, 30, false),
-        "a",
-    )
-    .await;
-    let monitor_id = monitors(&world).await[0].id;
-
-    let event = world
-        .harness
-        .submit(
-            &engine,
-            CONV,
-            monitor::event_draft(monitor_id, "盯", "1:1", "[监听 #x「盯」]\nline"),
-        )
-        .await
-        .unwrap();
-    let message = format!("[监听 #{monitor_id}「盯」已结束]\n\nexit=0");
-    assert!(
-        world
-            .harness
-            .finish_monitor(&engine, monitor_id, "exit", None, message.clone())
-            .await
-            .unwrap()
-    );
-    let end = submissions_with(&world, CONV, "monitor-end:")
-        .await
-        .remove(0)
-        .id;
-    assert_eq!(world.inbox().await.items.len(), 2);
-
-    world
-        .harness
-        .abort_conversation(&engine, CONV)
-        .await
-        .unwrap();
-    world.harness.wait(&engine, who.run).await.unwrap();
-    for submission in [event, end] {
-        let settled = world.harness.wait(&engine, submission).await.unwrap();
-        assert!(
-            matches!(input_state(&settled), InputState::Done { .. }),
-            "{settled:?}"
-        );
-    }
-    let texts = user_texts(&world.messages().await);
-    assert!(texts.contains(&message), "{texts:?}");
-    assert!(texts.iter().any(|text| text.contains("line")), "{texts:?}");
-    assert_eq!(world.entries_of("monitor.event").await.len(), 1);
-    assert_eq!(world.entries_of("monitor.end").await.len(), 1);
-    assert!(world.inbox().await.items.is_empty());
-    engine.close().await.unwrap();
-}
-
 // ------------------------------------------------------------ Turso 文件库
 
 /// 派出 → 子 run → 交回，全在 Turso 的提交线上：锚任务 / 子 conversation / 第一条输入同一次提交，
@@ -1819,58 +1413,6 @@ async fn a_task_result_kept_through_a_cancel_runs_on_after_reopening_a_turso_dat
         1
     );
     assert!(world.live().await.run.is_none());
-    engine.close().await.unwrap();
-}
-
-/// 监听的登记在 Turso 上：挂上、关库重开仍读得出 `resume_after_restart` 与截止；对账按它决定
-/// 重挂还是交回"已中断"。
-#[tokio::test]
-async fn the_monitor_registry_survives_reopening_a_turso_database() {
-    let dir = tempfile::tempdir().unwrap();
-    let world = World::turso(dir.path());
-    world.script.calls(&slow_call());
-    world.script.reply("two watchers");
-    let (engine, who, gate) = parent_in_a_run(&world).await;
-    start_monitor(
-        &world,
-        &engine,
-        &who,
-        monitor_request("可重挂", true, 30, false),
-        "a",
-    )
-    .await;
-    start_monitor(
-        &world,
-        &engine,
-        &who,
-        monitor_request("不可重挂", false, 30, false),
-        "b",
-    )
-    .await;
-    gate.notify_one();
-    world.harness.wait(&engine, who.run).await.unwrap();
-    let before = monitors(&world).await;
-    assert_eq!(before.len(), 2);
-
-    let engine = world.restart(engine).await;
-    world.orch.forget_processes();
-    assert_eq!(monitors(&world).await, before);
-    // 之后父的请求卡住：只看登记与交回。
-    world.script.push(Step::Hang);
-    let done = world.harness.reconcile_monitors(&engine).await.unwrap();
-    assert_eq!(
-        done,
-        vec![
-            Reconciled::Resumed(before[0].id),
-            Reconciled::Ended(before[1].id, "interrupted".into()),
-        ]
-    );
-    assert_eq!(
-        submissions_with(&world, CONV, &format!("monitor-end:{}", before[1].id))
-            .await
-            .len(),
-        1
-    );
     engine.close().await.unwrap();
 }
 

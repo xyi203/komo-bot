@@ -1,4 +1,4 @@
-//! 编排工具 `task` / `monitor` / `monitor_stop` 在新 harness 上的执行路径（D4c；
+//! 编排 `task`（worker）与后台作业在新 harness 上的执行路径（D4c；
 //! `docs/storage-durable.md` §4.6、§12.4；pi-durable spec §5.4–§5.5、§7.3 的 subagent 两节）。
 //!
 //! 这几个工具和别的工具一样是 `komo.tool` 任务，只是 `call` 阶段
@@ -38,16 +38,15 @@
 //! 交回结果在 [`report`]：子 run 收尾的**同一次提交**里往父 conversation submit
 //! `task-result:{C}:{首个输入}`。
 //!
-//! # `monitor`
+//! # 后台作业
 //!
-//! 进程、stdout 泵、合批与渠道投递属于 gateway（D5）；这里只有它们需要的**持久契约**：
-//! [`monitor`] 里的登记 document、工具任务的"登记 → 起进程 → 落结果"三明治、结束 / 中断消息的
-//! 原子幂等交回，以及重启后的对账（`resume_after_restart`）。边界写在 `monitor.rs` 的模块文档里。
+//! 进程与输出落盘属于 gateway；这里只有它需要的**持久契约**：[`jobs`] 里的登记 document、
+//! 结束 / 中断消息的原子幂等交回，以及重启后的对账。边界写在 `jobs.rs` 的模块文档里。
 
 pub mod api;
 pub mod automation;
 pub mod item;
-pub mod monitor;
+pub mod jobs;
 pub mod report;
 pub mod task;
 
@@ -65,8 +64,8 @@ use komo_kernel::types::model::Effort;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-pub use komo_kernel::traits::MonitorError;
-pub use monitor::{LaunchMode, MonitorLaunch, MonitorRecord, MonitorState};
+pub use jobs::{BackgroundJob, JobState};
+pub use komo_kernel::traits::JobError;
 
 use komo_kernel::durable::{DocumentRecord, EntryRecord};
 
@@ -116,7 +115,7 @@ pub(crate) const FORK_LATER_CALL_RESULT: &str =
 
 /// 编排需要 agent / gateway 侧才有的东西。runtime 不依赖 komo-agent，D5 在 gateway 里实现；
 /// 没装配的默认值（[`NoOrchestration`]）让 `task` 照常工作（校验放过、契约用一份朴素的说明），
-/// `monitor` 干净地失败。
+/// 后台作业干净地不可用。
 #[async_trait]
 pub trait OrchestrationHooks: Send + Sync {
     /// 只给 `effort`（或给了 `effort` 又沿用上一次的模型）时，选定的模型只有 gateway 知道
@@ -148,33 +147,25 @@ pub trait OrchestrationHooks: Send + Sync {
         None
     }
 
-    /// 起（或认回、重挂）一个监听的进程。语义见 [`LaunchMode`]。成功后事件由 gateway 经
-    /// `Harness::submit` 交回，结束时调 `Harness::finish_monitor`。
-    async fn start_monitor(&self, _launch: &MonitorLaunch) -> Result<(), MonitorError> {
-        Err(MonitorError::Failed(
-            "这台 Gateway 没有接监听（OrchestrationHooks 没有装配监听）".into(),
-        ))
-    }
-
-    /// 终止监听的进程组。幂等：已经没有的也算成功。
-    async fn stop_monitor(&self, _id: u64) -> Result<(), MonitorError> {
+    /// 终止后台作业的进程组并**等进程组确认退出**（有上限，超时升级 SIGKILL）。幂等：已经没有的也算成功。
+    async fn stop_job(&self, _id: u64) -> Result<(), JobError> {
         Ok(())
     }
 
-    /// 接手 `bash` 转后台的活子进程的一方（`docs/monitor.md` §8；`BashTool` 的 `DetachSlot` 里装它）。
-    /// 接手之后进程和监听同一套：gateway 用 [`Harness::register_monitor`](super::Harness::register_monitor)
-    /// 登记、结束时 `finish_monitor`。默认没有——`bash` 不转后台。
+    /// 接手 `bash` 转后台的活子进程与让出的 codemode 脚本的一方（`docs/slim.md` §5；`BashTool` 的
+    /// `DetachSlot` 里装它）。gateway 用 [`Harness::register_job`](super::Harness::register_job)
+    /// 登记、结束时 `finish_job`。默认没有——`bash` 不转后台。
     fn detacher(&self) -> Option<Arc<dyn komo_tools::tools::detach::Detacher>> {
         None
     }
 
-    /// Gateway 起来、引擎开始调度之后、调 [`Harness::reconcile_monitors`](super::Harness::reconcile_monitors)
-    /// **之前**调一次：上一代留下的子进程（还活着的监听进程组）要在任何新进程起来之前核对并终止。
+    /// Gateway 起来、引擎开始调度之后、调 [`Harness::reconcile_jobs`](super::Harness::reconcile_jobs)
+    /// **之前**调一次：上一代留下的子进程（还活着的后台作业进程组）要在任何新进程起来之前核对并终止。
     /// 默认什么都不做。
     async fn boot(&self) {}
 
     /// Gateway 停机、引擎关闭之前调一次：终止自己起的全部进程组，**不**登记结束（登记留着，下一代启动时
-    /// 由 `reconcile_monitors` 判重挂还是中断）。默认什么都不做。
+    /// 由 `reconcile_jobs` 交回"已中断"）。默认什么都不做。
     async fn shutdown(&self) {}
 }
 
@@ -219,7 +210,7 @@ pub struct LastRun {
 ///
 /// gateway 的 `AgentHooks::setup` 读它：`model` / `effort` 是 alias 名字，按当前配置解析；
 /// `fork` 的任务沿用 `parent` 的模型与 effort 并用 `parent` 当提示缓存的路由键；有这份
-/// document 的 conversation 能力面里不该有 `monitor`、fresh 任务也不该有 `task`。
+/// document 的 fresh 任务不该有 `task`。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskDoc {
@@ -410,7 +401,7 @@ impl Reply {
 }
 
 /// 编排入口手里的东西：钩子、受理输入用的 generation、读已提交状态的线。HTTP 路径
-/// （`Harness::worker_*`、`Harness::monitor_start`）装配一份。
+/// （`Harness::worker_*`）装配一份。
 #[derive(Clone)]
 pub struct Env {
     deps: Arc<HarnessDeps>,

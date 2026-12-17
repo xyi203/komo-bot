@@ -207,7 +207,7 @@ pub async fn build_prompt(state: &GatewayState, agent_id: &str) -> String {
         "这是一次只读的「主动看看」（Look around）。\n\
          {focus_block}\n\n\
          规则：\n\
-         1. 当前在 read-only 沙箱中，只允许白名单只读命令：komo item list|show、komo worker list|status、komo automation list|show、komo monitor list、git log|show|diff|status、gh pr view|list|checks|diff、gh issue|run view|list，以及 komo suggest add；可用 ; && || 连接，禁用管道、$(...)、重定向。被拒不要重试。\n\
+         1. 当前在 read-only 沙箱中，只允许白名单只读命令：komo item list|show、komo worker list|status、komo automation list|show、komo bg list、git log|show|diff|status、gh pr view|list|checks|diff、gh issue|run view|list，以及 komo suggest add；可用 ; && || 连接，禁用管道、$(...)、重定向。被拒不要重试。\n\
          2. 最多提 {MAX_SUGGESTIONS_PER_RUN} 条建议，每条用：\n\
             komo suggest add --title \"短标题\" --why \"一句话说明为什么是现在\" --ask \"用户会发给你的那句话\" [--link URL] [--item ID]\n\
          3. 没有值得现在提醒用户的事就直接回复 NO_REPLY 结束，不要凑数。"

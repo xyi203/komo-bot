@@ -407,7 +407,7 @@ pub struct NavigateOutcome {
 /// 一个 entry 若是"输入"（用户说的话，不是摘要或 reset 的交接），它的原文。
 ///
 /// 输入 = `komo.user`，或不占 `komo.` 前缀、`model` 里是 user 消息的 entry（`cli.input`、
-/// `chat.input`、`cron.input`、`task.result`、`monitor.*`……），但分支摘要不算。
+/// `chat.input`、`cron.input`、`task.result`、`monitor.end`……），但分支摘要不算。
 pub fn input_text(entry: &EntryRecord) -> Option<String> {
     let kind = entry.kind.as_str();
     let is_input =

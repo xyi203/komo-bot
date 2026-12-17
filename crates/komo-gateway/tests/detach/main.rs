@@ -1,6 +1,6 @@
-//! 长 `bash` 命令自动转后台（`docs/monitor.md` §8）：对话会话里跑过 `detach_after_secs`
+//! 长 `bash` 命令自动转后台（`docs/slim.md` §5）：对话会话里跑过 `detach_after_secs`
 //! 还没完的命令，这次调用立刻带着「已转后台 #id」收尾，进程留在 Gateway 手里，结束时交回一条
-//! `bash-done:` 消息；操作者的 `komo monitor stop`（`POST /v1/monitors/{handle}/stop`）停得掉它；超时在后台照样生效；Gateway 重启时没交回的
+//! `bash-done:` 消息；操作者的 `komo bg stop`（`POST /v1/bg/{handle}/stop`）停得掉它；超时在后台照样生效；Gateway 重启时没交回的
 //! 那条补一句"结果不明"。
 //!
 //! 真数据目录、真 `service::start`、真子进程；模型是按输入分流的脚本。

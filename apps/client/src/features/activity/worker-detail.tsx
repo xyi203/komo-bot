@@ -11,8 +11,7 @@ import { formatElapsed } from "@/lib/format";
 import { useNow } from "@/lib/hooks";
 import { m } from "@/paraglide/messages.js";
 import { isSilentReply } from "@/lib/silent-reply";
-import { workerFallback } from "./monitor";
-import { monitorStatusText, monitorTone } from "./monitor-detail";
+import { jobStatusText, jobTone, workerFallback } from "./job";
 
 const fallbackLink = "inline-flex min-h-9 items-center gap-1.5 rounded-control border border-border bg-surface px-3 text-label text-text no-underline hover:bg-hover-on-white";
 
@@ -60,7 +59,7 @@ export function WorkerDetailPage({ session }: { session: string }) {
       </Page>
     );
   }
-  const { bot, task, monitors } = query.data;
+  const { bot, task, jobs } = query.data;
   const tone = workerTone(task.state, task.outcome);
   const live = tone === "running" || tone === "waiting";
   return (
@@ -78,11 +77,11 @@ export function WorkerDetailPage({ session }: { session: string }) {
         </div>
         <Rail>
           <Line bot={bot} at={task.started_at}>{m.worker_detail_started({ name: bot.name })}</Line>
-          {monitors.length > 0 ? monitors.map((mon) => (
-            <Line key={mon.handle} icon={<WorkerMark tone={monitorTone(mon)} ring="" />} at={mon.started_at}>
-              <Link to="/activity/monitor/$handle" params={{ handle: mon.handle.replace(/^#/, "") }} className="text-text no-underline hover:underline" title={mon.detail}>{mon.title || mon.command}</Link> · {monitorStatusText(mon, now)}
+          {jobs.length > 0 ? jobs.map((job) => (
+            <Line key={job.handle} icon={<WorkerMark tone={jobTone(job)} ring="" />} at={job.started_at}>
+              <span className="text-text" title={job.detail}>{job.title || job.command}</span> · {jobStatusText(job, now)}
             </Line>
-          )) : task.monitors > 0 && <Line icon={<WorkerMark tone="running" ring="" />} at={task.started_at}>{m.worker_detail_monitors({ count: task.monitors })}</Line>}
+          )) : task.jobs > 0 && <Line icon={<WorkerMark tone="running" ring="" />} at={task.started_at}>{m.worker_detail_jobs({ count: task.jobs })}</Line>}
           {live && <Line icon={<WorkerMark tone={tone} ring="" />} at={task.started_at}>{m.worker_detail_running({ elapsed: formatElapsed(task.started_at, now) })}</Line>}
           {task.ended_at && (
             <Card bot={bot} name={bot.name} at={task.ended_at}>

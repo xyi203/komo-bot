@@ -196,7 +196,7 @@ impl FromStr for ItemState {
     }
 }
 
-/// 事项挂着的一个触发器（`docs/goals.md` §8）：Cron Job，或某个会话里的 monitor。
+/// 事项挂着的一个触发器（`docs/goals.md` §8）：Cron Job、一次性 automation 或 worker。
 ///
 /// 只是引用：触发器自己的生命周期不归事项管（结案不删它）。
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -207,13 +207,8 @@ pub enum ItemTrigger {
     Cron {
         job: CronJobId,
     },
-    /// monitor 由「挂它的会话 + 句柄」识别（`docs/monitor.md` §5：句柄 `#id` 只在挂它的会话里
-    /// 找得到）。`monitor` 存去掉 `#` 的那串。
-    Monitor {
-        session: SessionId,
-        monitor: String,
-    },
-    /// 一次性 automation（定时唤醒）：由「登记它的会话 + 句柄」识别，同 monitor。`wake` 存去掉 `#` 的短号。
+    /// 一次性 automation（定时唤醒）：由「登记它的会话 + 句柄」识别（句柄 `#id` 只在登记它的会话里找得到）。
+    /// `wake` 存去掉 `#` 的短号。
     Wake {
         session: SessionId,
         wake: String,
@@ -224,23 +219,12 @@ pub enum ItemTrigger {
     },
 }
 
-/// monitor 句柄的长度上限：实际是个短号，宽一点只为不误伤。
-const MAX_MONITOR_ID_CHARS: usize = 64;
+/// 句柄的长度上限：实际是个短号，宽一点只为不误伤。
+const MAX_HANDLE_CHARS: usize = 64;
 
 impl ItemTrigger {
     pub fn cron(job: CronJobId) -> Self {
         ItemTrigger::Cron { job }
-    }
-
-    /// 解析 `SESSION_ID:MONITOR_ID`（`MONITOR_ID` 可带 `#`）。只查形状，不查它还在不在跑。
-    pub fn parse_monitor(raw: &str) -> Result<Self, String> {
-        let bad = || format!("monitor 要写成 SESSION_ID:MONITOR_ID，收到：{}", raw.trim());
-        let (session, monitor) = raw.trim().split_once(':').ok_or_else(bad)?;
-        let trigger = ItemTrigger::Monitor {
-            session: SessionId::from_raw(session.trim()),
-            monitor: monitor.trim().trim_start_matches('#').to_string(),
-        };
-        trigger.check_shape().map(|()| trigger)
     }
 
     /// 形状合格：id 非空、只含字母数字与 `-` `_`。Cron 的存在性由调用方对着 cron 仓储查。
@@ -259,15 +243,11 @@ impl ItemTrigger {
         }
         match self {
             ItemTrigger::Cron { job } => id_like("Cron Job ID", job.as_str(), 64),
-            ItemTrigger::Monitor { session, monitor } => {
-                id_like("会话 ID", session.as_str(), 64)?;
-                id_like("monitor ID", monitor, MAX_MONITOR_ID_CHARS)
-            }
             ItemTrigger::Wake { session, wake } => {
                 id_like("会话 ID", session.as_str(), 64)?;
-                id_like("automation 句柄", wake, MAX_MONITOR_ID_CHARS)
+                id_like("automation 句柄", wake, MAX_HANDLE_CHARS)
             }
-            ItemTrigger::Task { handle } => id_like("worker 句柄", handle, MAX_MONITOR_ID_CHARS),
+            ItemTrigger::Task { handle } => id_like("worker 句柄", handle, MAX_HANDLE_CHARS),
         }
     }
 }
@@ -276,9 +256,6 @@ impl fmt::Display for ItemTrigger {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ItemTrigger::Cron { job } => write!(f, "cron {job}"),
-            ItemTrigger::Monitor { session, monitor } => {
-                write!(f, "monitor {session}:#{monitor}")
-            }
             ItemTrigger::Wake { wake, .. } => write!(f, "automation #{wake}"),
             ItemTrigger::Task { handle } => write!(f, "worker #{handle}"),
         }
@@ -1070,13 +1047,13 @@ mod tests {
         let old_cron = ItemTrigger::Cron {
             job: crate::types::ids::CronJobId::from_raw("job-1"),
         };
-        let old_mon = ItemTrigger::Monitor {
+        let old_mon = ItemTrigger::Wake {
             session: SessionId::from_raw("s1"),
-            monitor: "m0".into(),
+            wake: "m0".into(),
         };
-        let new_wake = ItemTrigger::Monitor {
+        let new_wake = ItemTrigger::Wake {
             session: SessionId::from_raw("s1"),
-            monitor: "m1".into(),
+            wake: "m1".into(),
         };
         let mut base = goal(ItemState::Active);
         base.triggers = vec![old_cron.clone(), old_mon.clone()];
@@ -1348,7 +1325,9 @@ mod tests {
     /// 挂触发器：先挂的在前，重复挂是空操作（不升版），挂上与摘掉都升一版。
     #[test]
     fn linking_appends_in_order_and_a_repeat_is_a_no_op() {
-        let monitor = ItemTrigger::parse_monitor("sess-1:#3f2a").unwrap();
+        let monitor = ItemTrigger::Task {
+            handle: "3f2a".into(),
+        };
         let first = transition(
             &goal(ItemState::Waiting),
             &ItemChange::Link(monitor.clone()),
@@ -1422,23 +1401,6 @@ mod tests {
     }
 
     #[test]
-    fn a_monitor_reference_is_parsed_and_checked_for_shape() {
-        assert_eq!(
-            ItemTrigger::parse_monitor(" sess-1:3f2a ").unwrap(),
-            ItemTrigger::parse_monitor("sess-1:#3f2a").unwrap()
-        );
-        for bad in ["", "sess-1", "sess-1:", ":3f2a", "sess-1:3f 2a", "sess-1:#"] {
-            assert!(ItemTrigger::parse_monitor(bad).is_err(), "{bad:?}");
-        }
-        assert_eq!(
-            ItemTrigger::parse_monitor("sess-1:#3f2a")
-                .unwrap()
-                .to_string(),
-            "monitor sess-1:#3f2a"
-        );
-    }
-
-    #[test]
     fn triggers_round_trip_through_json_and_an_old_row_without_them_reads_empty() {
         let mut item = goal(ItemState::Active);
         assert!(
@@ -1447,10 +1409,15 @@ mod tests {
                 .get("triggers")
                 .is_none()
         );
-        item.triggers = vec![cron("job-1"), ItemTrigger::parse_monitor("s:1a").unwrap()];
+        item.triggers = vec![
+            cron("job-1"),
+            ItemTrigger::Task {
+                handle: "1a".into(),
+            },
+        ];
         let json = serde_json::to_value(&item).unwrap();
         assert_eq!(json["triggers"][0]["kind"], "cron");
-        assert_eq!(json["triggers"][1]["monitor"], "1a");
+        assert_eq!(json["triggers"][1]["handle"], "1a");
         let back: Item = serde_json::from_value(json).unwrap();
         assert_eq!(back, item);
     }

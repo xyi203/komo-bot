@@ -14,7 +14,7 @@ use komo_kernel::protocol::http::{
     ItemNoteRequest,
 };
 use komo_kernel::types::ids::{ItemId, RunId, SessionId};
-use komo_kernel::types::item::{ItemKind, ItemTrigger, ItemVerb, parse_due};
+use komo_kernel::types::item::{ItemKind, ItemVerb, parse_due};
 
 use crate::commands::Outcome;
 
@@ -26,25 +26,6 @@ pub struct Target {
     /// 预期版本；不符报冲突。不带就按当前版本改。
     #[arg(long)]
     revision: Option<u32>,
-}
-
-/// 要挂 / 摘的触发器：monitor。定时不再是挂在目标上的引用，而是目标自己的配置（`schedule`）。
-#[derive(Args)]
-pub struct TriggerArg {
-    /// monitor：挂它的会话 ID 与 monitor ID，写成 SESSION_ID:MONITOR_ID（`#` 可省）。
-    #[arg(long, value_name = "SESSION_ID:MONITOR_ID")]
-    monitor: String,
-}
-
-impl TriggerArg {
-    fn into_request(self) -> Result<ItemActionRequest, String> {
-        let trigger = ItemTrigger::parse_monitor(&self.monitor)?;
-        trigger.check_shape()?;
-        Ok(ItemActionRequest {
-            trigger: Some(trigger),
-            ..ItemActionRequest::default()
-        })
-    }
 }
 
 #[derive(Subcommand)]
@@ -74,21 +55,18 @@ pub enum GoalCommand {
         /// 下一步，一句话。
         next: String,
     },
-    /// 等待命令退出，或用 --wake 指定已有的唤醒（active / waiting）。
+    /// 等一个已有的唤醒（active / waiting）：先 `komo automation create ... --item ID` 登记一个。
     ///
-    /// 例如 `komo item wait i-3 --for "CI 结束" -- ./check-ci.sh`。命令只在退出时唤醒。
+    /// 等条件满足用 `komo automation create --every 5m --precheck '<命令>' --once --item ID`。
     Wait {
         #[command(flatten)]
         target: Target,
         /// 在等谁、等什么。
         #[arg(long = "for", value_name = "WHAT")]
         waiting_for: String,
-        /// 会叫醒你的那个唤醒：automation 句柄、monitor:#句柄 或 worker:#句柄。
+        /// 会叫醒你的那个唤醒：automation 句柄或 worker:#句柄。
         #[arg(long)]
         wake: Option<String>,
-        /// 在 -- 后给出命令，直接启动并在退出时唤醒。
-        #[arg(last = true, conflicts_with = "wake")]
-        script: Vec<String>,
     },
     /// 回到进行中（waiting / parked）。
     Resume {
@@ -105,7 +83,7 @@ pub enum GoalCommand {
     },
     /// 完成（active / waiting / parked）：对着完成标准核对过再结案。
     ///
-    /// 这一轮里有用户的话就引它作证据；没有（被 monitor、automation、worker 交回叫醒的那一轮）
+    /// 这一轮里有用户的话就引它作证据；没有（被 automation、worker 交回叫醒的那一轮）
     /// 要带 --checked 写清核对了什么。后台 worker 不能结案，交回主会话。
     Done {
         #[command(flatten)]
@@ -180,20 +158,6 @@ pub enum GoalCommand {
         /// 选项原文，或者另写的一段话。
         answer: String,
     },
-    /// 挂一个触发器：monitor（未结案）；已挂着的无变化。
-    Link {
-        #[command(flatten)]
-        target: Target,
-        #[command(flatten)]
-        trigger: TriggerArg,
-    },
-    /// 摘掉一个触发器（未结案）；没挂着的报错。
-    Unlink {
-        #[command(flatten)]
-        target: Target,
-        #[command(flatten)]
-        trigger: TriggerArg,
-    },
     /// 清单：一条一行；默认只列未结案的。
     List {
         /// 带上已完成、已放弃的。
@@ -247,23 +211,7 @@ pub async fn goal(client: &KomoClient, action: GoalCommand) -> Outcome {
             target,
             waiting_for,
             wake,
-            script,
         } => {
-            if !script.is_empty() {
-                return crate::orchestrate::monitor_start(
-                    client,
-                    crate::orchestrate::MonitorStart {
-                        title: waiting_for,
-                        item: Some(target.id),
-                        on_exit: true,
-                        wait: true,
-                        expected_revision: target.revision,
-                        script,
-                        ..Default::default()
-                    },
-                )
-                .await;
-            }
             let request = ItemActionRequest {
                 waiting_for: Some(waiting_for),
                 wake,
@@ -309,26 +257,6 @@ pub async fn goal(client: &KomoClient, action: GoalCommand) -> Outcome {
                 ..blank()
             };
             act(client, kind, target, ItemVerb::Edit, request).await
-        }
-        GoalCommand::Link { target, trigger } => {
-            act(
-                client,
-                kind,
-                target,
-                ItemVerb::Link,
-                trigger.into_request()?,
-            )
-            .await
-        }
-        GoalCommand::Unlink { target, trigger } => {
-            act(
-                client,
-                kind,
-                target,
-                ItemVerb::Unlink,
-                trigger.into_request()?,
-            )
-            .await
         }
         GoalCommand::Note { id } => note(client, &id).await,
         GoalCommand::Ask {
@@ -495,28 +423,4 @@ async fn show(client: &KomoClient, id: &str) -> Outcome {
         .await
         .map_err(|e| e.to_string())?;
     Ok(render::item_show(&detail))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_trigger_argument_becomes_one_monitor_trigger_or_an_error() {
-        let monitor = TriggerArg {
-            monitor: "sess-1:#3f2a".into(),
-        }
-        .into_request()
-        .unwrap();
-        assert_eq!(
-            monitor.trigger,
-            Some(ItemTrigger::parse_monitor("sess-1:3f2a").unwrap())
-        );
-        for bad in ["没有冒号", "", "sess-1:"] {
-            let arg = TriggerArg {
-                monitor: bad.into(),
-            };
-            assert!(arg.into_request().is_err(), "{bad:?}");
-        }
-    }
 }

@@ -3,7 +3,6 @@ import type { MatterActivity } from "./MatterActivity";
 import type { MatterChat } from "./MatterChat";
 import type { MatterEvent } from "./MatterEvent";
 import type { MatterNote } from "./MatterNote";
-import type { MonitorSummary } from "./MonitorSummary";
 
 /**
  * 目标详情页要的、不属于目标本身的那几块（`GET /v1/matters/{id}`）。
@@ -13,11 +12,6 @@ export type MatterOverview = {
  * 绑定的支线对话；没绑定、或那段支线已归档 / 删除时没有（读取时视为未绑定）。
  */
 chat?: MatterChat, 
-/**
- * 挂着的监听（`matter.triggers` 里的 monitor 对上登记的那些；登记里已经找不到的不在这里，
- * 触发器引用仍在 `matter.triggers`）。
- */
-monitors?: Array<MonitorSummary>, 
 /**
  * 活动时间线，最新的在前，最多 [`MATTER_ACTIVITY_LIMIT`] 条；更早的定时触发看运行历史。
  * 「近况」取第一条，不另存。

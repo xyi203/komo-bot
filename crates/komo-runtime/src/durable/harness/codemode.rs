@@ -87,7 +87,7 @@ struct Script {
     admitted: tokio::sync::watch::Sender<usize>,
     /// 嵌套 bash 的转后台时刻（Unix 毫秒）：脚本到点前 [`DETACH_MARGIN`]。脚本能整段让出时没有。
     detach_at: Option<u64>,
-    /// 脚本该收场了：外层在让出前被取消，或让出后被 `komo monitor stop`。
+    /// 脚本该收场了：外层在让出前被取消，或让出后被 `komo bg stop`。
     stop: CancellationToken,
 }
 
@@ -383,7 +383,7 @@ fn yielded_text(shown: &[String], limit: Duration, short: &str) -> String {
     }
     text.push_str(&format!(
         "\n\n[脚本到点 {}s，已转后台 #{short}] 脚本和它在跑的命令都没被杀，会接着跑完；跑完后最终输出作为一条消息交回这个会话。\
-         结果回来之前，别改它正在写的文件，也别重跑它。同一轮里真要等结果：komo monitor wait {short}（带 --timeout）；要停：komo monitor stop {short}。",
+         结果回来之前，别改它正在写的文件，也别重跑它。同一轮里真要等结果：komo bg wait {short}（带 --timeout）；要停：komo bg stop {short}。",
         limit.as_secs()
     ));
     text
@@ -522,7 +522,7 @@ fn timed_out_text(
     if secs < max {
         text.push_str(&format!(
             "到了时限 timeout_s={secs}（这个会话没写 timeout_s 时默认 {default} 秒），在跑的命令已先 SIGTERM、5 秒后 SIGKILL 整个进程组。\
-             需要更久就调大 timeout_s（上限 {max} 秒）；更久的事用 komo monitor start --on-exit 重跑，或交给 worker。"
+             需要更久就调大 timeout_s（上限 {max} 秒）；更久的事交给 worker（komo worker start）。"
         ));
     } else if limits.worker {
         text.push_str(&format!(
@@ -532,7 +532,7 @@ fn timed_out_text(
     } else {
         text.push_str(&format!(
             "这段脚本超过 home 会话的上限（{max} 秒），在跑的命令已先 SIGTERM、5 秒后 SIGKILL 整个进程组。\
-             要跑完：用 komo monitor start --on-exit -- '<同一条命令>' 重跑，退出时会叫醒你；或交给 worker（komo worker start）。"
+             要跑完：交给 worker（komo worker start）。"
         ));
     }
     text
@@ -885,7 +885,7 @@ fn detached_note(calls: &[NestedCall], shown: &str) -> String {
             out.push('\n');
         }
         out.push_str(&format!(
-            "—— {} {} 已转后台 #{short}：跑完退出码和输出尾部会作为一条消息交回这个会话（komo monitor stop {short} 可停）——",
+            "—— {} {} 已转后台 #{short}：跑完退出码和输出尾部会作为一条消息交回这个会话（komo bg stop {short} 可停）——",
             call.id, call.tool
         ));
         if let Some(left) = call

@@ -220,7 +220,7 @@ export function useSessionEvents(session: string) {
     // （onState 又触发渲染，形成每秒几百次的重连循环）。
     const key = keys.session(session).events;
     const side = sharedRefresher(queryClient);
-    // 每个外层调用里已经做完的子调用：子调用一做完（比如脚本里刚 `komo monitor start`）就按工具一档重取
+    // 每个外层调用里已经做完的子调用：子调用一做完（比如脚本里刚有一条 bash 转后台）就按工具一档重取
     const finished = new Map<string, Set<string>>();
     const next = queryClient.getQueryData<{ next: number }>(key)?.next ?? 0;
     // 断开过又连上：可能是 Gateway 重启了。改动记录只活在 Gateway 进程里，重启前那几轮的卡片已经给不出对比，

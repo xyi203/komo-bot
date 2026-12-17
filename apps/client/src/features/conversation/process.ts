@@ -25,8 +25,6 @@ const TOOL_CATEGORY: Record<string, Category> = {
   edit: "edit",
   codemode: "code",
   task: "subagents",
-  monitor: "waiting",
-  monitor_stop: "waiting",
 };
 
 function bashCommandCategory(command: string): Category {
@@ -35,7 +33,7 @@ function bashCommandCategory(command: string): Category {
     .replace(/^(?:cd\s+(?:'[^']*'|"[^"]*"|\S+)\s*&&\s*)+/, "")
     .trimStart();
   if (/^komo\s+worker\s+(?:start|send)(?:\s|$)/.test(stripped)) return "subagents";
-  if (/^komo\s+(?:automation|monitor\s+start)(?:\s|$)/.test(stripped)) return "waiting";
+  if (/^komo\s+(?:automation|bg)(?:\s|$)/.test(stripped)) return "waiting";
   if (/^komo\s+item(?:\s|$)/.test(stripped)) return "items";
   if (/^komo\s+memory\s+(?:recall|retain)(?:\s|$)/.test(stripped)) return "memory";
   return "commands";

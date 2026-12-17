@@ -31,7 +31,7 @@ use super::generation::{self, GenerationTask};
 use super::hooks::HarnessDeps;
 use super::inbox::{self, Admitted, QueueModes, SubmissionDraft, WriteDraft};
 use super::live::{self, LiveState, live_address};
-use super::orchestration::{load_task_doc, monitor, store_task_doc};
+use super::orchestration::{jobs, load_task_doc, store_task_doc};
 use super::outcome::unanswered;
 use super::tool::ToolTask;
 use super::{COMPACTION_KIND, GENERATION_KIND, TOOL_KIND};
@@ -213,14 +213,14 @@ impl Harness {
             .await
     }
 
-    /// 监听结束了（脚本退出 / 超时 / 刷屏 / 事件到上限，gateway 的泵调）：登记 `ended` 与结束消息
-    /// `monitor-end:{id}` 同一次提交。只有第一个结束它的人赢：已经结束的（模型 `monitor_stop` 停掉
-    /// 的、对账判过的）返回 `false`，什么都不写、不重复交回。见 [`orchestration::monitor`]。
-    pub async fn finish_monitor(
+    /// 后台作业结束了（命令退出 / 脚本跑完，gateway 的泵调）：登记 `ended` 与结束消息
+    /// `monitor-end:{id}` 同一次提交。只有第一个结束它的人赢：已经结束的（`komo bg stop` 停掉
+    /// 的、对账判过的）返回 `false`，什么都不写、不重复交回。见 [`orchestration::jobs`]。
+    pub async fn finish_job(
         &self,
         engine: &Engine,
         id: u64,
-        reason: impl Into<monitor::MonitorEnd>,
+        reason: impl Into<jobs::JobEnd>,
         detail: Option<&str>,
         message: String,
     ) -> Result<bool, DurableError> {
@@ -231,7 +231,7 @@ impl Harness {
         engine
             .commit(move |tx| {
                 Box::pin(async move {
-                    monitor::finish_in_tx(
+                    jobs::finish_in_tx(
                         tx,
                         &generation,
                         modes,
@@ -246,95 +246,55 @@ impl Harness {
             .await
     }
 
-    /// 登记一个不是 `monitor` 工具挂的监听（`bash` 转后台的命令，`docs/monitor.md` §8）：gateway 接手
-    /// 进程之后调。之后它和监听同一套：`monitor_stop #id`、[`Harness::finish_monitor`]、重启对账都认它。
-    /// 见 [`monitor::register_in_tx`]。
-    pub async fn register_monitor(
+    /// 登记一个转后台的作业（`bash` 转后台的命令、让出的 codemode 脚本，`docs/slim.md` §5）：gateway
+    /// 接手进程之后调。之后 `komo bg stop`、[`Harness::finish_job`]、重启对账都认它。
+    /// 见 [`jobs::register_in_tx`]。
+    pub async fn register_job(
         &self,
         engine: &Engine,
-        record: monitor::MonitorRecord,
+        record: jobs::BackgroundJob,
     ) -> Result<(), DurableError> {
         engine
-            .commit(move |tx| Box::pin(async move { monitor::register_in_tx(tx, record).await }))
+            .commit(move |tx| Box::pin(async move { jobs::register_in_tx(tx, record).await }))
             .await
     }
 
-    /// 重启后对账（gateway 启动时调一次）：每条 `running` 的登记——声明了 `resume_after_restart`
-    /// 且离截止还有至少 1 分钟的，让 gateway 重挂（同一个 id）；其余登记为结束并交回"已中断"（
-    /// 重挂不上、时限已过同理）。`starting` 的归挂它的工具任务接着判，这里不碰。
-    pub async fn reconcile_monitors(
+    /// 重启后对账（gateway 启动时调一次）：旧登记里不是转后台的独立监听先全部写成 `ended{removed}`；
+    /// 每条还 `running` 的转后台作业登记为结束并交回"已中断"，作业的进程这一代不再管。
+    /// `message` 给每条作业组交回的正文（命令与脚本的说法不同，由 gateway 定）。
+    pub async fn reconcile_jobs<F, Fut>(
         &self,
         engine: &Engine,
-    ) -> Result<Vec<monitor::Reconciled>, DurableError> {
-        self.reconcile_monitors_with(engine, |record| async move {
-            monitor::interrupted_message(
-                &record,
-                "Gateway 重启，后台命令中断，结果不明，不会自动重跑。",
-            )
-        })
-        .await
-    }
-
-    pub async fn reconcile_monitors_with<F, Fut>(
-        &self,
-        engine: &Engine,
-        detached_message: F,
-    ) -> Result<Vec<monitor::Reconciled>, DurableError>
+        message: F,
+    ) -> Result<Vec<jobs::Reconciled>, DurableError>
     where
-        F: Fn(monitor::MonitorRecord) -> Fut,
+        F: Fn(jobs::BackgroundJob) -> Fut,
         Fut: std::future::Future<Output = String>,
     {
-        use monitor::{LaunchMode, MIN_RESUME, MonitorLaunch, MonitorState, Reconciled};
         let line = engine.line();
-        let records = monitor::list(&**line.storage()).await?;
-        let now = line.now_ms();
+        let removed = engine
+            .commit(|tx| Box::pin(async move { jobs::retire_removed_monitors(tx).await }))
+            .await?;
+        if removed > 0 {
+            tracing::info!(removed, "启动对账：旧的独立监听已写成 removed");
+        }
+        let records = jobs::list(&**line.storage()).await?;
         let mut done = Vec::new();
         for record in records {
             match record.state {
-                MonitorState::Running => {}
-                // `starting`：挂它的工具任务还在就归它接着判；命令行登记的（编号不是任何任务）没有
-                // 人接，进程不知道起没起来，按 `running` 一样对账。
-                MonitorState::Starting
+                jobs::JobState::Running => {}
+                // 旧登记的 `starting`：挂它的工具任务还在就归它接着判；没有任务的没人接，按 `running` 对账。
+                jobs::JobState::Starting
                     if line.storage().task(TaskId::new(record.id)).await?.is_none() => {}
                 _ => continue,
             }
-            let resumable = !record.is_detached() && record.resume_after_restart;
-            let remaining = record.deadline - now;
-            let mut why = if record.is_detached() {
-                "Gateway 重启，后台命令中断，结果不明，不会自动重跑。".to_owned()
-            } else if resumable {
-                "时限已经到了（Gateway 重启时已过截止或只剩不到 1 分钟），没有重挂。".to_owned()
-            } else {
-                "已中断：Gateway 重启了，脚本没有在跑，也不会自动重挂。".to_owned()
-            };
-            let mut reason = if resumable { "timeout" } else { "interrupted" };
-            if resumable && remaining >= MIN_RESUME.as_millis() as i64 {
-                let launch = MonitorLaunch {
-                    record: record.clone(),
-                    mode: LaunchMode::Resume,
-                    remaining_ms: remaining,
-                };
-                match self.deps.orchestration.start_monitor(&launch).await {
-                    Ok(()) => {
-                        done.push(Reconciled::Resumed(record.id));
-                        continue;
-                    }
-                    Err(error) => {
-                        why = format!("已中断：Gateway 重启后重挂失败：{error}");
-                        reason = "interrupted";
-                    }
-                }
-            }
-            let message = if record.is_detached() {
-                detached_message(record.clone()).await
-            } else {
-                monitor::interrupted_message(&record, &why)
-            };
+            let why = "Gateway 重启，后台作业中断，结果不明，不会自动重跑。";
+            let text = message(record.clone()).await;
             if self
-                .finish_monitor(engine, record.id, reason, Some(&why), message)
+                .finish_job(engine, record.id, "interrupted", Some(why), text)
                 .await?
             {
-                done.push(Reconciled::Ended(record.id, reason.to_owned()));
+                done.push(jobs::Reconciled(record.id, "interrupted".to_owned()));
             }
         }
         Ok(done)

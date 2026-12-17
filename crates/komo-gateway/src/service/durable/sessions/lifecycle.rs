@@ -45,7 +45,7 @@ use komo_kernel::protocol::http::{PurgeBlocker, ReconcileResponse};
 use komo_kernel::traits::Shutdown;
 use komo_kernel::types::handle::short_handle;
 use komo_kernel::types::ids::{RunId, SessionId};
-use komo_runtime::durable::harness::orchestration::monitor;
+use komo_runtime::durable::harness::orchestration::jobs;
 use komo_runtime::durable::harness::{Harness, InboxItem, TOOL_KIND, WithdrawResult, task_doc};
 use komo_store::SessionPaths;
 use serde_json::Value;
@@ -238,43 +238,43 @@ impl DurableCore {
         Ok(blockers)
     }
 
-    /// 停掉这些 conversation 名下还在跑的监听（删会话与任务"停下"共用）：先登记 `ended{stopped}`，再停
-    /// 进程，同 `monitor_stop`；停进程失败只记一笔。`why` 是原因的一句话（进登记与结束消息）。
+    /// 停掉这些 conversation 名下还在跑的后台作业（删会话与任务"停下"共用）：先停进程并等进程组退出，
+    /// 再登记 `ended{stopped}`；停进程失败只记一笔。`why` 是原因的一句话（进登记与结束消息）。
     ///
     /// 结束消息交不交回由挂它的会话定：删会话时会话已经 `closing`，任务"停下"时 `komo.task` 已标成已停
     /// （[`Harness::mark_stopped`]），两种情况 `finish_in_tx` 都只登记、不交回，所以不会再起 run。
-    pub(in crate::service::durable) async fn stop_monitors(
+    pub(in crate::service::durable) async fn stop_jobs(
         &self,
         conversations: &[ConversationId],
         why: &str,
     ) -> Result<(), SessionError> {
-        let live: Vec<u64> = monitor::list(&*self.storage)
+        let live: Vec<u64> = jobs::list(&*self.storage)
             .await?
             .into_iter()
             .filter(|record| record.is_live() && conversations.contains(&record.conversation))
             .map(|record| record.id)
             .collect();
         for id in live {
-            self.stop_monitor(id, why).await?;
+            self.stop_job(id, why).await?;
         }
         Ok(())
     }
 
-    /// 停一个监听：先取消并等进程（组）确认退出，再登记 `ended{stopped}`（同一笔提交排上结束消息，
+    /// 停一个后台作业：先取消并等进程（组）确认退出，再登记 `ended{stopped}`（同一笔提交排上结束消息，
     /// 挂它的会话还在就交回去起一轮，让模型知道它被停了）；停进程失败只记一笔。
     /// 顺序不能反：先写 ended 再异步停进程，登记说"已停"时进程组还在跑。已结束的再停一次是空操作。
-    /// 操作者的 `POST /v1/monitors/{handle}/stop` 与 [`Self::stop_monitors`] 共用。
-    pub async fn stop_monitor(&self, id: u64, why: &str) -> Result<(), SessionError> {
-        if let Err(error) = self.harness.deps().orchestration.stop_monitor(id).await {
-            tracing::warn!(%error, monitor = id, "停监听进程没停掉：{why}");
+    /// 操作者的 `POST /v1/bg/{handle}/stop` 与 [`Self::stop_jobs`] 共用。
+    pub async fn stop_job(&self, id: u64, why: &str) -> Result<(), SessionError> {
+        if let Err(error) = self.harness.deps().orchestration.stop_job(id).await {
+            tracing::warn!(%error, job = id, "停后台作业进程没停掉：{why}");
         }
         self.harness
-            .finish_monitor(
+            .finish_job(
                 &self.engine,
                 id,
                 "stopped",
                 Some(&format!("已停：{why}")),
-                format!("[监听 #{} 已停：{why}]", short_handle(id)),
+                format!("[后台作业 #{} 已停：{why}]", short_handle(id)),
             )
             .await?;
         Ok(())
@@ -282,9 +282,9 @@ impl DurableCore {
 
     /// 任务的"停下"（`docs/tasks.md` §4.14 F4），分发的 `stop` 用：
     ///
-    /// 1. 标成已停并撤回收件箱里排着的全部输入，包括监听事件与结束消息（[`Harness::mark_stopped`]）；
+    /// 1. 标成已停并撤回收件箱里排着的全部输入，包括后台作业的结束消息（[`Harness::mark_stopped`]）；
     ///    标记先于下面两步，之后晚到的事件在受理处就被丢掉；
-    /// 2. 停掉任务名下还活着的监听，登记为已停、不交回结束消息；
+    /// 2. 停掉任务名下还活着的后台作业，登记为已停、不交回结束消息；
     /// 3. 撤回排队的用户输入并取消当前执行（[`Harness::abort_conversation`]）。
     ///
     /// 每一步幂等，崩在中间重放一遍即可。`task` 是任务会话里的一个 conversation（分发解析出的根）；
@@ -309,7 +309,7 @@ impl DurableCore {
                 .mark_stopped(&self.engine, *conversation)
                 .await?;
         }
-        self.stop_monitors(&conversations, "任务被停下").await?;
+        self.stop_jobs(&conversations, "任务被停下").await?;
         self.harness
             .cancel_automations(&self.engine, &conversations)
             .await?;
@@ -321,20 +321,20 @@ impl DurableCore {
         Ok(())
     }
 
-    /// 这个 Session 名下还在跑的监听（purge 的阻挡项；delete 会先停掉它们，这里兜住停失败的）。
-    async fn live_monitors(
+    /// 这个 Session 名下还在跑的后台作业（purge 的阻挡项；delete 会先停掉它们，这里兜住停失败的）。
+    async fn live_jobs(
         &self,
         conversations: &[ConversationRecord],
     ) -> Result<Vec<PurgeBlocker>, SessionError> {
         let ids: Vec<ConversationId> = conversations.iter().map(|c| c.id).collect();
-        Ok(monitor::list(&*self.storage)
+        Ok(jobs::list(&*self.storage)
             .await?
             .into_iter()
             .filter(|record| record.is_live() && ids.contains(&record.conversation))
             .map(|record| PurgeBlocker {
-                what: "monitor".into(),
+                what: "job".into(),
                 detail: format!(
-                    "监听 #{}「{}」还在跑；先 komo monitor stop {} 或等它结束",
+                    "后台作业 #{}「{}」还在跑；先 komo bg stop {} 或等它结束",
                     record.handle(),
                     record.title,
                     record.handle()
@@ -392,7 +392,7 @@ impl DurableCore {
             .await?;
         let conversations = session_conversations(&*self.storage, id).await?;
         let ids: Vec<ConversationId> = conversations.iter().map(|c| c.id).collect();
-        self.stop_monitors(&ids, "挂它的会话被删除").await?;
+        self.stop_jobs(&ids, "挂它的会话被删除").await?;
         self.harness.cancel_automations(&self.engine, &ids).await?;
         if now {
             for _ in 0..DRAIN_ROUNDS {
@@ -731,7 +731,7 @@ pub async fn purge(
     }
     let conversations = session_conversations(&*core.storage, id).await?;
     let mut blockers = core.work_remaining(id).await?;
-    blockers.extend(core.live_monitors(&conversations).await?);
+    blockers.extend(core.live_jobs(&conversations).await?);
     for parent in &conversations {
         let query = komo_kernel::durable::storage::ConversationQuery {
             parent_conversation: Some(parent.id),

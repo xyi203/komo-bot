@@ -1,13 +1,11 @@
-//! 转到后台的 `bash` 命令（`docs/monitor.md` §8）在 Durable 下：一个不发行事件、只在结束时交回
-//! 一条消息的监听。进程是 `bash` 在对话会话里跑过 `detach_after_secs` 后交过来的活子进程
-//! （[`Detacher`]）；这里把它**交回 Harness**：
+//! 转到后台的 `bash` 命令（`docs/slim.md` §5）在 Durable 下：只在结束时交回一条消息的后台作业。
+//! 进程是 `bash` 在对话会话里跑过 `detach_after_secs` 后交过来的活子进程（[`Detacher`]）；
+//! 这里把它**交回 Harness**：
 //!
-//! - 接手时 `Harness::register_monitor` 登记一条 `komo.monitors`（`id` 取那次 `bash` 调用的工具任务
-//!   ID，`detached` 标记"转后台的命令"），之后 `monitor_stop #id`、停机与重启收尾都与
-//!   监听同一套；
-//! - 结束时 `Harness::finish_monitor`：登记 `ended` 与结束消息（`monitor-end:{id}` 的内部 steer
-//!   输入）同一次提交。`monitor_stop` 停的不再交回消息（它已经把登记写成 `ended{stopped}`，
-//!   模型自己知道）——这与旧实现里"停了也交回一条『已被 monitor_stop 停止』"不同；
+//! - 接手时 `Harness::register_job` 登记一条 `komo.monitors`（`id` 取那次 `bash` 调用的工具任务
+//!   ID），之后 `komo bg stop #id`、停机与重启收尾都认它；
+//! - 结束时 `Harness::finish_job`：登记 `ended` 与结束消息（`monitor-end:{id}` 的内部 steer
+//!   输入）同一次提交。`komo bg stop` 停的不再交回消息（停完才写登记 `ended{stopped}`，模型自己知道）；
 //! - 重启：停机时登记留着 `running`，下一代启动时对账 对每个没结束的转后台命令
 //!   交回一条"结果不明"（带输出末尾与完整输出引用）。
 //!
@@ -25,18 +23,16 @@ use komo_kernel::types::ids::{AttemptId, ExecutorId, RunId, SessionId, ToolCallI
 use komo_kernel::types::refs::AttemptRef;
 use komo_kernel::types::resource::{OutputFile, ResourceUri};
 use komo_kernel::types::tool::CancelToken;
-use komo_runtime::durable::harness::orchestration::monitor;
-use komo_runtime::durable::harness::{MonitorRecord, MonitorState};
+use komo_runtime::durable::harness::{BackgroundJob, JobState};
 use komo_tools::recovery::ChildProcess;
 use komo_tools::tools::detach::{Detached, DetachedCall, DetachedScript, DetachedWait, Detacher};
 use komo_tools::tools::process::{ChildOutcome, Driven, LiveChild, ProcessError, drive};
 
 use super::{
-    Ctx, Ending, GatewayMonitorRunner, HEAD_LINES, MAX_EVENT_LINES, Process, STDERR_TAIL_LINES,
-    session_of,
+    Ctx, Ending, GatewayJobRunner, HEAD_LINES, MAX_EVENT_LINES, STDERR_TAIL_LINES, session_of,
 };
 
-/// 交回消息的末尾（`komo monitor wait` 当场拿走时去掉它）。
+/// 交回消息的末尾（`komo bg wait` 当场拿走时去掉它）。
 pub(crate) const SYSTEM_NOTE: &str =
     "\n\n（这是系统消息，不是用户发来的。需要用户知道的由你转告；不值得转告就整段只回 NO_REPLY。）";
 
@@ -144,7 +140,7 @@ impl Log {
 }
 
 #[async_trait]
-impl Detacher for GatewayMonitorRunner {
+impl Detacher for GatewayJobRunner {
     async fn adopt(&self, call: DetachedCall) -> Result<Detached, String> {
         let DetachedCall {
             attempt,
@@ -159,7 +155,7 @@ impl Detacher for GatewayMonitorRunner {
                     short_id: short_handle(record.id),
                 };
                 let me = self.me.upgrade().expect("刚用过 self");
-                me.supervise(ctx, record, attempt, Process::Adopted(Box::new(live)));
+                me.supervise(ctx, record, attempt, Box::new(live));
                 Ok(handle)
             }
             Err(message) => {
@@ -178,7 +174,7 @@ impl Detacher for GatewayMonitorRunner {
     }
 }
 
-impl GatewayMonitorRunner {
+impl GatewayJobRunner {
     /// 登记、入表；任何一步失败都由调用方终止进程组。
     async fn adopt_inner(
         &self,
@@ -186,7 +182,7 @@ impl GatewayMonitorRunner {
         command: &str,
         cwd: PathBuf,
         live: &LiveChild,
-    ) -> Result<(Ctx, MonitorRecord), String> {
+    ) -> Result<(Ctx, BackgroundJob), String> {
         if self.is_closing() {
             return Err("Gateway 正在停机".into());
         }
@@ -200,24 +196,20 @@ impl GatewayMonitorRunner {
         self.ensure_reaped(&ctx).await;
         let title = command_title(command);
         let now = ctx.core.engine.line().now_ms();
-        let record = MonitorRecord {
+        let record = BackgroundJob {
             id,
             conversation,
             title: title.clone(),
             command: command.to_owned(),
             cwd,
-            timeout_minutes: 0,
-            resume_after_restart: false,
-            detached: true,
             script: false,
-            delivery: monitor::MonitorDelivery::Exit,
+            detached: true,
             started_at: now,
-            deadline: now,
-            state: MonitorState::Running,
+            state: JobState::Running,
         };
         ctx.core
             .harness
-            .register_monitor(&ctx.core.engine, record.clone())
+            .register_job(&ctx.core.engine, record.clone())
             .await
             .map_err(|error| format!("登记写不进去：{error}"))?;
         if let Err(error) = ctx.children.record(
@@ -274,7 +266,7 @@ pub(super) async fn capture(
 pub(in crate::service::durable::background) async fn interrupted(
     core: &super::DurableCore,
     sessions_dir: &Path,
-    record: MonitorRecord,
+    record: BackgroundJob,
 ) -> String {
     if record.script {
         return super::script::interrupted(core, record).await;
@@ -297,7 +289,7 @@ pub(in crate::service::durable::background) async fn interrupted(
 fn leftover_log(
     sessions_dir: &Path,
     session: &SessionId,
-    record: &MonitorRecord,
+    record: &BackgroundJob,
 ) -> (PathBuf, String) {
     let call_dir = komo_store::SessionPaths::new(sessions_dir, session)
         .tool_output()
@@ -443,27 +435,5 @@ mod tests {
         assert_eq!(title.chars().count(), COMMAND_CHARS + 1);
         assert!(title.ends_with('…'));
         assert_eq!(command_title("echo hi\nsecond"), "echo hi");
-    }
-
-    #[test]
-    fn detached_is_independent_of_timeout() {
-        let mut record = MonitorRecord {
-            id: 1,
-            conversation: ConversationId::new(2),
-            title: "t".into(),
-            command: "c".into(),
-            cwd: ".".into(),
-            timeout_minutes: 0,
-            resume_after_restart: false,
-            detached: true,
-            script: false,
-            delivery: monitor::MonitorDelivery::Exit,
-            started_at: 0,
-            deadline: 0,
-            state: MonitorState::Running,
-        };
-        assert!(record.is_detached());
-        record.timeout_minutes = 5;
-        assert!(record.is_detached());
     }
 }

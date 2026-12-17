@@ -1,4 +1,4 @@
-import { deleteAutomation, fetchAutomation, keys, useAutomations, useMatters, useMonitors } from "@komo/api";
+import { deleteAutomation, fetchAutomation, keys, useAutomations, useJobs, useMatters } from "@komo/api";
 import type { SessionSummary } from "@komo/protocol";
 import * as Sheet from "@radix-ui/react-dialog";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
@@ -7,7 +7,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "@/components/icon";
 import { waitingFor } from "@/features/activity/waiting";
 import { formatWhen } from "@/features/goals/model";
-import { matchesMonitor } from "@/features/goals/waits";
 import { WorkerMark, workerTitle } from "@/features/sessions/worker";
 import { errorText } from "@/lib/errors";
 import { formatElapsed } from "@/lib/format";
@@ -16,7 +15,7 @@ import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 
-/** 会话头「等待中」弹层：本会话待触发的一次性 automation、活着的 monitor、还没交回的 worker。 */
+/** 会话头「等待中」弹层：本会话待触发的一次性 automation、在跑的后台作业、还没交回的 worker。 */
 export function WaitingPopover({ sessionId, kids }: { sessionId: string; kids: readonly SessionSummary[] }) {
   const [open, setOpen] = useState(false);
   const [removing, setRemoving] = useState<string | null>(null);
@@ -24,16 +23,16 @@ export function WaitingPopover({ sessionId, kids }: { sessionId: string; kids: r
   const queryClient = useQueryClient();
   const narrow = useNarrow();
 
-  // 角标只算这段对话自己的：一轮中途挂的监听、建的定时随工具调用（含脚本里的子调用）做完失效重取，
+  // 角标只算这段对话自己的：一轮中途转后台的作业、建的定时随工具调用（含脚本里的子调用）做完失效重取，
   // 一轮结束随 `run.*` 再取一次（useSessionEvents，见 @komo/api 的 side-scope.ts）；空闲时不再每 15 秒取
   const automations = useAutomations(false, true, false);
-  const monitorsQuery = useMonitors(false, true, false);
+  const jobsQuery = useJobs(false, true, false);
   // 与动态页「追踪中」同一个筛选（features/activity/waiting.ts）
-  const { wakes, monitors } = useMemo(
-    () => waitingFor({ automations: automations.data, monitors: monitorsQuery.data }, () => false, sessionId),
-    [automations.data, monitorsQuery.data, sessionId],
+  const { wakes, jobs } = useMemo(
+    () => waitingFor({ automations: automations.data, jobs: jobsQuery.data }, () => false, sessionId),
+    [automations.data, jobsQuery.data, sessionId],
   );
-  const matters = useMatters(true, open && (monitors.length > 0 || wakes.some((w) => !!w.item)));
+  const matters = useMatters(true, open && wakes.some((w) => !!w.item));
   const itemTitles = useMemo(
     () => new Map((matters.data ?? []).map((item) => [item.id, item.title])),
     [matters.data],
@@ -56,8 +55,8 @@ export function WaitingPopover({ sessionId, kids }: { sessionId: string; kids: r
     return map;
   }, [wakes, wakeDetails]);
 
-  const total = wakes.length + monitors.length + kids.length;
-  const now = useNow(open && kids.length > 0);
+  const total = wakes.length + jobs.length + kids.length;
+  const now = useNow(open && (kids.length > 0 || jobs.length > 0));
 
   useEffect(() => {
     // 窄屏的底部弹层由 Radix 管遮罩点击和 Esc；弹层在 portal 里，这里的「点外面就关」会把点弹层也当成点外面
@@ -145,30 +144,25 @@ export function WaitingPopover({ sessionId, kids }: { sessionId: string; kids: r
           </ul>
         </section>
       )}
-      {monitors.length > 0 && (
+      {jobs.length > 0 && (
         <section className={cn(wakes.length > 0 && "mt-3 border-t border-rule pt-2.5")}>
           <h3 className="m-0 mb-1.5 text-small font-medium text-faint">
-            {m.waiting_monitors()} · {monitors.length}
+            {m.waiting_jobs()} · {jobs.length}
           </h3>
           <ul className="m-0 divide-y divide-rule list-none p-0">
-            {monitors.map((mon) => (
-              <li key={mon.handle} className="py-2 first:pt-0 last:pb-0">
+            {jobs.map((job) => (
+              <li key={job.handle} className="py-2 first:pt-0 last:pb-0">
                 <div className="flex items-baseline gap-1.5 text-label leading-5 text-text">
-                  <span className="min-w-0 truncate font-medium">{mon.title || mon.command}</span>
+                  <span className="min-w-0 truncate font-medium">{job.title || job.command}</span>
                 </div>
-                {matters.data?.filter((item) => item.triggers?.some((trigger) => matchesMonitor(trigger, mon))).map((item) => (
-                  <Link key={item.id} to="/goals/$id" params={{ id: item.id }} onClick={() => setOpen(false)} className="block truncate text-small text-muted hover:underline">
-                    {item.title}
-                  </Link>
-                ))}
-                <p className="mt-0.5 mb-0 text-small text-faint tabular-nums">{formatWhen(mon.deadline)}</p>
+                <p className="mt-0.5 mb-0 text-small text-faint tabular-nums">{formatElapsed(job.started_at, now)}</p>
               </li>
             ))}
           </ul>
         </section>
       )}
       {kids.length > 0 && (
-        <section className={cn((wakes.length > 0 || monitors.length > 0) && "mt-3 border-t border-rule pt-2.5")}>
+        <section className={cn((wakes.length > 0 || jobs.length > 0) && "mt-3 border-t border-rule pt-2.5")}>
           <h3 className="m-0 mb-1.5 text-small font-medium text-faint">
             {m.waiting_tasks()} · {kids.length}
           </h3>

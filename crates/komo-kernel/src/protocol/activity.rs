@@ -4,9 +4,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::cron::FiringStatus;
-use crate::protocol::http::{
-    InterventionSummary, ItemAsk, ItemStatus, MonitorSummary, TaskSummary,
-};
+use crate::protocol::http::{InterventionSummary, ItemAsk, ItemStatus, JobSummary, TaskSummary};
 use crate::protocol::orchestrate::AutomationSummary;
 use crate::types::ids::ItemId;
 use crate::types::item::Item;
@@ -68,16 +66,6 @@ pub struct ActivityWorker {
     pub task: TaskSummary,
 }
 
-/// 动态列表里的一行未挂事项的监听（附带所属会话显示名）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(optional_fields))]
-pub struct ActivityMonitor {
-    pub monitor: MonitorSummary,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub place: Option<String>,
-}
-
 /// 动态列表「已完成」里未挂事项的非内置重复定时最近一次非 `queued` 执行记录。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -100,8 +88,6 @@ pub struct ActivityTracked {
     pub items: Vec<ActivityItemRow>,
     /// 未挂事项且在跑 / 在等的 worker。
     pub workers: Vec<ActivityWorker>,
-    /// 未挂事项且活着的监听。
-    pub monitors: Vec<ActivityMonitor>,
     /// 未挂事项、待触发的一次性定时。
     pub wakes: Vec<AutomationSummary>,
 }
@@ -114,8 +100,6 @@ pub struct ActivityDone {
     pub items: Vec<ActivityItemRow>,
     /// 已完成且未挂事项（且不在待答复中）的 worker。
     pub workers: Vec<ActivityWorker>,
-    /// 已结束且未挂事项的监听。
-    pub monitors: Vec<ActivityMonitor>,
     /// 未挂事项的非内置重复定时最近一次非 `queued` 执行记录。
     pub cron_runs: Vec<ActivityCronRun>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -152,5 +136,6 @@ pub struct WorkerBotInfo {
 pub struct WorkerDetailResponse {
     pub bot: WorkerBotInfo,
     pub task: TaskSummary,
-    pub monitors: Vec<MonitorSummary>,
+    /// 这个 worker 会话里的后台作业（含已结束的最近几条）。
+    pub jobs: Vec<JobSummary>,
 }

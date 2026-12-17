@@ -71,10 +71,10 @@ pub struct BashResult {
     /// 首尾摘录。完整 stdout / stderr 在这次尝试的输出目录里。
     pub stdout_excerpt: String,
     pub stderr_excerpt: String,
-    /// 命令转到了后台，值是它的 id（和 `monitor` 同一个 id 空间）。这次调用没有退出码。
+    /// 命令转到了后台，值是它的 id（和后台作业登记同一个 id 空间）。这次调用没有退出码。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detached: Option<String>,
-    /// 转后台时的短号（`komo monitor stop <短号>`），codemode 脚本的正文里用。
+    /// 转后台时的短号（`komo bg stop <短号>`），codemode 脚本的正文里用。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detached_short: Option<String>,
 }
@@ -370,7 +370,7 @@ impl BashTool {
         self
     }
 
-    /// 对话会话里跑久了的命令交给这个槽里的接手方（`docs/monitor.md` §8）。
+    /// 对话会话里跑久了的命令交给这个槽里的接手方（`docs/slim.md` §5）。
     pub fn detaching(mut self, slot: Arc<DetachSlot>) -> Self {
         self.detach = Some(slot);
         self
@@ -390,7 +390,7 @@ impl BashTool {
 
     /// 按 `bash` 自己的规矩（bash、Agent 沙箱档位与数据目录只读挂载）起一条命令要的 [`ChildSpec`]。
     ///
-    /// 不登记在册、不限输出：给 `monitor` 用（`docs/monitor.md`），它的进程不属于任何
+    /// 不登记在册、不限输出：给后台作业用（`docs/slim.md` §5），它的进程不属于任何
     /// 一次调用，在册与收尾由它自己管。
     pub fn child_spec(
         &self,
@@ -431,13 +431,12 @@ impl Tool for BashTool {
                 "在自己的进程组里跑一条 bash 命令，返回退出码与输出。默认在会话工作目录里跑，\
                  换目录给 cwd。git、构建、测试、跑程序走它。\n\
                  构建、下载、部署这类慢事照常写成一条命令，timeout_secs 按预计时长给足（省略 = 120）。\
-                 要等一个状态（流水线、工单、部署进度）别在这里 sleep 轮询——挂 monitor，脚本在完成或\
-                 出错时打一行；对话会话里 10 秒以上的 sleep 会被拒绝。\n\
+                 要等一个状态（流水线、工单、部署进度）别在这里 sleep 轮询——用 komo automation create \
+                 --every 5m --precheck '<命令>' --once 登记条件等待；对话会话里 10 秒以上的 sleep 会被拒绝。\n\
                  在跟用户对话的会话里，命令跑过 2 分钟还没完会自动转到后台：这次调用先返回「已转后台 #id」，\
                  跑完时退出码和输出尾部会作为一条消息交回这个会话。拿到「已转后台」就先回复用户、结束这一轮\
-                 ——别 sleep 等它，也别再发命令去查；要停用 komo monitor stop <id>。\n\
-                 要中途每出一件事就知道（每个 job 的结果、日志里的每条报错）挂 monitor；要接着做一串事、\
-                 最后给结论用 komo worker start 派 worker。\n\
+                 ——别 sleep 等它，也别再发命令去查；要停用 komo bg stop <id>。\n\
+                 要接着做一串事、最后给结论用 komo worker start 派 worker。\n\
                  你自己就是后台任务时不会转后台，也可以 sleep 轮询，照常在这里等。"
                     .into(),
             parameters: serde_json::json!({
@@ -470,7 +469,7 @@ impl Tool for BashTool {
             return Err(ToolError::Failed {
                 message: format!(
                     "对话会话里不在 bash 里 sleep 等（命令里有 `{sleep}`）。等一个状态（流水线、工单、\
-                     部署进度）就挂 monitor：脚本在完成或出错时打一行，轮询间隔不短于 15 秒；挂完这一轮先\
+                     部署进度）就用 komo automation create --every 5m --precheck '<命令>' --once 登记条件等待；登记完这一轮先\
                      回复用户。短于 10 秒的 sleep（等服务起来之类）可以留在 bash 里。"
                 ),
             });
@@ -574,7 +573,7 @@ impl Tool for BashTool {
                 let preview = format!(
                     "已转后台 #{short}：命令跑了 {elapsed} 秒还没完（{why}），\
                      仍在运行；结束时退出码和输出尾部会作为一条消息交回这个会话，要停用 \
-                     komo monitor stop {short}。先回复用户、结束这一轮，别 sleep 等它，也别再发命令去查。\n\
+                     komo bg stop {short}。先回复用户、结束这一轮，别 sleep 等它，也别再发命令去查。\n\
                      到现在的输出（stdout={stdout_bytes}B stderr={stderr_bytes}B，只列末尾）：\n{}{stderr_part}",
                     tail_lines(&stdout_excerpt, 40),
                     short = handle.short_id,
@@ -893,7 +892,7 @@ fn is_look_around_whitelisted(words: &[String]) -> bool {
         ["komo", "item", "list" | "show", ..]
         | ["komo", "worker", "list" | "status", ..]
         | ["komo", "automation", "list" | "show", ..]
-        | ["komo", "monitor", "list", ..]
+        | ["komo", "bg", "list", ..]
         | ["komo", "suggest", "add", ..]
         | ["git", "log" | "show" | "diff" | "status", ..]
         | ["gh", "pr", "view" | "list" | "checks" | "diff", ..]
@@ -1235,7 +1234,7 @@ mod tests {
         );
     }
 
-    /// 对话会话里 10 秒以上的字面量 sleep 在 prepare 就被拒，提示用 monitor；短 sleep、
+    /// 对话会话里 10 秒以上的字面量 sleep 在 prepare 就被拒，提示用 automation；短 sleep、
     /// 非字面量放行；任务会话与 Cron 的 Run（`conversation = false`）照常能 sleep。
     #[tokio::test]
     async fn a_long_sleep_is_refused_in_a_conversation_only() {
@@ -1254,7 +1253,7 @@ mod tests {
                 .await
                 .unwrap_err();
             assert!(
-                matches!(&error, ToolError::Failed { message } if message.contains("monitor")),
+                matches!(&error, ToolError::Failed { message } if message.contains("automation")),
                 "{command}: {error:?}"
             );
             tool.prepare(serde_json::json!({ "command": command }), &elsewhere)
@@ -1338,7 +1337,7 @@ mod tests {
         assert_eq!(output.result["detached"], "0199-abcd");
         let preview = output.preview.unwrap();
         assert!(preview.starts_with("已转后台 #abcd"), "{preview}");
-        assert!(preview.contains("komo monitor stop abcd"), "{preview}");
+        assert!(preview.contains("komo bg stop abcd"), "{preview}");
         assert!(preview.contains("before"), "{preview}");
 
         let outcome = done.await.expect("接手方跑完了它");
@@ -1902,7 +1901,7 @@ mod tests {
 
         for allowed in [
             "komo item list",
-            "komo item show i-1 && komo worker list; komo worker status #12 || komo monitor list",
+            "komo item show i-1 && komo worker list; komo worker status #12 || komo bg list",
             "komo automation list && komo automation show a1",
             "git status && git log -n 5 && git show HEAD && git diff HEAD~1",
             "gh pr view 1 && gh pr list && gh pr checks 1 && gh pr diff 1",

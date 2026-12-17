@@ -168,7 +168,7 @@ fn answer_text(entry: &EntryRecord) -> String {
         .unwrap_or_default()
 }
 
-/// 这条 run 的输入全是监听交回的（请求键 `monitor:` / `monitor-end:`）。读 submission 不算表读。
+/// 这条 run 的输入全是后台作业交回的（请求键 `monitor-end:`，旧监听还有 `monitor:`）。读 submission 不算表读。
 async fn events_only(tx: &mut Tx, inputs: &[SubmissionId]) -> Result<bool, DurableError> {
     if inputs.is_empty() {
         return Ok(false);
@@ -178,10 +178,10 @@ async fn events_only(tx: &mut Tx, inputs: &[SubmissionId]) -> Result<bool, Durab
             .submission(*id)
             .await?
             .and_then(|record| record.request_id);
-        let from_monitor = key
+        let from_job = key
             .as_deref()
-            .is_some_and(|key| super::monitor::is_monitor_key(key));
-        if !from_monitor {
+            .is_some_and(|key| super::jobs::is_job_key(key));
+        if !from_job {
             return Ok(false);
         }
     }

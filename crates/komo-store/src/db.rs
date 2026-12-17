@@ -1126,7 +1126,9 @@ mod tests {
             .unwrap();
         assert_eq!(multiple.waiting_wake, None);
 
-        let wake = ItemTrigger::parse_monitor("sess-1:#3f2a").unwrap();
+        let wake = ItemTrigger::Task {
+            handle: "3f2a".into(),
+        };
         let updated = transition(
             &old,
             &ItemChange::Wait {

@@ -1,4 +1,4 @@
-//! 编排的命令行入口（`Harness::worker_start|worker_send|worker_status|monitor_start`，`docs/lean.md`
+//! 编排的命令行入口（`Harness::worker_start|worker_send|worker_status`，`docs/lean.md`
 //! §2.2、§6.5）：同一批效果（派 worker、追问、挂监听），但不挂在工具任务上——请求键账代替 checkpoint
 //! 保证只发生一次，`KOMO_RUN` 核对代替"在工具任务里"。
 //!
@@ -12,8 +12,8 @@ use komo_kernel::types::task::TASK_STATUS_DONE;
 use serde_json::json;
 use tokio::sync::Notify;
 
-use super::super::orchestration::monitor::{self, Reconciled};
-use super::super::orchestration::{MonitorState, Reply, TASK_RESULT_ENTRY, task};
+use super::super::orchestration::jobs::{self, Reconciled};
+use super::super::orchestration::{JobState, Reply, TASK_RESULT_ENTRY, task};
 use super::super::{CliCaller, handle_of};
 use super::support::*;
 
@@ -36,17 +36,6 @@ fn spawn_request(prompt: &str, title: &str) -> task::Request {
         item: None,
         workdir: None,
         keep_secs: None,
-    }
-}
-
-fn monitor_request(title: &str) -> monitor::Request {
-    monitor::Request {
-        command: "poll-status".into(),
-        title: title.into(),
-        cwd: ".".into(),
-        timeout_minutes: 30,
-        resume_after_restart: false,
-        delivery: Default::default(),
     }
 }
 
@@ -149,12 +138,6 @@ async fn a_command_from_a_run_that_is_not_current_is_refused() {
         .unwrap();
     assert!(refused.is_error);
     assert!(refused.text.contains("Run 已结束"), "{}", refused.text);
-    let refused = world
-        .harness
-        .monitor_start(&engine, &stale, monitor_request("m"), "cli:stale:2".into())
-        .await
-        .unwrap();
-    assert!(refused.is_error && refused.text.contains("Run 已结束"));
 
     // Run 自己收尾之后，它留下的进程同样不能再派活。
     gate.notify_one();
@@ -176,12 +159,12 @@ async fn a_command_from_a_run_that_is_not_current_is_refused() {
         "{late:?}"
     );
     assert!(world.children().await.is_empty());
-    assert!(monitors(&world).await.is_empty());
+    assert!(background_jobs(&world).await.is_empty());
     engine.close().await.unwrap();
 }
 
-async fn monitors(world: &World) -> Vec<monitor::MonitorRecord> {
-    monitor::list(&*world.storage_handle()).await.unwrap()
+async fn background_jobs(world: &World) -> Vec<jobs::BackgroundJob> {
+    jobs::list(&*world.storage_handle()).await.unwrap()
 }
 
 /// worker 里不许再派 worker：命令行的入口同样拒绝（调用方 conversation 自己带着 `komo.task`）。
@@ -521,94 +504,43 @@ async fn a_refused_handle_says_what_it_really_is() {
     engine.close().await.unwrap();
 }
 
-/// 命令行挂监听：登记、起进程、落 `running`；同键重发不会再起一个；起不来时重发同键也照实说。
+/// 重启对账：还写着 `running` 的转后台作业交回"已中断"；旧登记里不是转后台的独立监听直接写成 `removed`，
+/// 不交回消息。
 #[tokio::test(start_paused = true)]
-async fn a_command_line_monitor_is_registered_started_once_and_dedupes_on_the_key() {
-    let world = World::new();
-    world.script.calls(&[("s1", "slow", json!({}))]);
-    world.script.reply("parent done");
-    let (engine, who, gate) = parent_in_a_run(&world).await;
-
-    let key = "cli:m:1".to_owned();
-    let first = world
-        .harness
-        .monitor_start(&engine, &who, monitor_request("盯日志"), key.clone())
-        .await
-        .unwrap();
-    assert!(!first.is_error, "{first:?}");
-    assert!(first.text.starts_with("已开始监听 #"), "{}", first.text);
-    let again = world
-        .harness
-        .monitor_start(&engine, &who, monitor_request("盯日志"), key)
-        .await
-        .unwrap();
-    assert_eq!(again, first);
-    let records = monitors(&world).await;
-    assert_eq!(records.len(), 1);
-    assert_eq!(records[0].state, MonitorState::Running);
-    assert_eq!(records[0].conversation, CONV);
-    assert_eq!(records[0].handle(), handle(&first));
-    assert_eq!(world.orch.launches().len(), 1, "进程只起了一次");
-
-    // 起不来：错误回话；同键重发得到同样的错误，不再尝试。
-    *world.orch.fail_start.lock().unwrap() = Some("bwrap 不见了".into());
-    let failed_key = "cli:m:2".to_owned();
-    let failed = world
-        .harness
-        .monitor_start(&engine, &who, monitor_request("坏的"), failed_key.clone())
-        .await
-        .unwrap();
-    assert!(
-        failed.is_error && failed.text.contains("bwrap 不见了"),
-        "{failed:?}"
-    );
-    let launches = world.orch.launches().len();
-    let replayed = world
-        .harness
-        .monitor_start(&engine, &who, monitor_request("坏的"), failed_key)
-        .await
-        .unwrap();
-    assert!(replayed.is_error && replayed.text.contains("bwrap 不见了"));
-    assert_eq!(world.orch.launches().len(), launches);
-
-    gate.notify_one();
-    engine.close().await.unwrap();
-}
-
-/// 命令行登记（`starting`）之后、进程确认之前崩溃：没有工具任务接着判，重启对账把它判成中断并交回。
-#[tokio::test(start_paused = true)]
-async fn a_command_line_registration_that_never_started_is_interrupted_at_reconcile() {
+async fn a_running_background_job_is_interrupted_and_a_legacy_monitor_is_removed_at_reconcile() {
     let world = World::new();
     world.script.calls(&[("s1", "slow", json!({}))]);
     install(&world);
     world.script.reply("saw the interruption");
     let engine = world.open().await;
-    // 登记了，进程没起来（`starting`，编号不是任何任务）。
-    world
+    let record = |id: u64, detached: bool| jobs::BackgroundJob {
+        id,
+        conversation: CONV,
+        title: "半截".into(),
+        command: "x".into(),
+        cwd: ".".into(),
+        script: false,
+        detached,
+        started_at: 0,
+        state: JobState::Running,
+    };
+    for job in [record(8801, true), record(8802, false)] {
+        world.harness.register_job(&engine, job).await.unwrap();
+    }
+    let engine = world.restart(engine).await;
+    let done = world
         .harness
-        .register_monitor(
-            &engine,
-            monitor::MonitorRecord {
-                id: 8801,
-                conversation: CONV,
-                title: "半截".into(),
-                command: "x".into(),
-                cwd: ".".into(),
-                timeout_minutes: 30,
-                resume_after_restart: false,
-                detached: false,
-                script: false,
-                delivery: Default::default(),
-                started_at: 0,
-                deadline: 30 * 60_000,
-                state: MonitorState::Starting,
-            },
-        )
+        .reconcile_jobs(&engine, |job| async move { format!("中断 {}", job.id) })
         .await
         .unwrap();
-    let engine = world.restart(engine).await;
-    let done = world.harness.reconcile_monitors(&engine).await.unwrap();
-    assert_eq!(done, vec![Reconciled::Ended(8801, "interrupted".into())]);
+    assert_eq!(done, vec![Reconciled(8801, "interrupted".into())]);
+    // 独立监听不在清单里，登记已经写成 ended。
+    assert!(
+        background_jobs(&world)
+            .await
+            .iter()
+            .all(|job| job.id != 8802)
+    );
     engine.close().await.unwrap();
 }
 

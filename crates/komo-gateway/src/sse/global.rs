@@ -168,7 +168,7 @@ pub type Prints = BTreeMap<String, u64>;
 #[derive(Debug, Default, Clone)]
 pub struct Snapshot {
     pub workers: Option<Prints>,
-    pub monitors: Option<Prints>,
+    pub jobs: Option<Prints>,
     pub automations: Option<Prints>,
     pub items: Option<Prints>,
 }
@@ -198,8 +198,8 @@ impl Probe {
         step(&mut self.last.workers, now.workers, |changed| {
             GlobalChange::Workers { changed }
         });
-        step(&mut self.last.monitors, now.monitors, |changed| {
-            GlobalChange::Monitors { changed }
+        step(&mut self.last.jobs, now.jobs, |changed| {
+            GlobalChange::Jobs { changed }
         });
         step(&mut self.last.automations, now.automations, |changed| {
             GlobalChange::Automations { changed }
@@ -228,14 +228,14 @@ fn print_of(value: impl Hash) -> u64 {
     hasher.finish()
 }
 
-/// 读一遍各类清单的指纹。worker 与监听只看状态（输出、最后一句这类常变的字段不算变化），定时与事项看整行。
+/// 读一遍各类清单的指纹。worker 与后台作业只看状态（输出、最后一句这类常变的字段不算变化），定时与事项看整行。
 pub async fn snapshot(state: &GatewayState) -> Snapshot {
     let mut now = Snapshot::default();
     if let Ok(core) = state.core() {
         if let Ok(records) =
-            komo_runtime::durable::harness::orchestration::monitor::list(&*core.storage).await
+            komo_runtime::durable::harness::orchestration::jobs::list(&*core.storage).await
         {
-            now.monitors = Some(
+            now.jobs = Some(
                 records
                     .iter()
                     .map(|record| (record.handle(), print_of(format!("{:?}", record.state))))
@@ -361,17 +361,17 @@ mod tests {
     async fn a_published_frame_reaches_a_live_subscriber() {
         let hub = GlobalHub::starting_at(1);
         let (_, mut live) = hub.subscribe(0);
-        let id = hub.publish(GlobalChange::Monitors {
+        let id = hub.publish(GlobalChange::Jobs {
             changed: vec!["ab12".into()],
         });
         let frame = live.recv().await.unwrap();
         assert_eq!(frame.id, id);
         let text = encode(&frame);
         assert!(
-            text.starts_with(&format!("id: {id}\nevent: monitors\n")),
+            text.starts_with(&format!("id: {id}\nevent: jobs\n")),
             "{text}"
         );
-        assert!(text.contains(r#""kind":"monitors""#), "{text}");
+        assert!(text.contains(r#""kind":"jobs""#), "{text}");
     }
 
     fn prints(rows: &[(&str, u64)]) -> Option<Prints> {
@@ -387,7 +387,7 @@ mod tests {
         let mut probe = Probe::default();
         let first = Snapshot {
             workers: prints(&[("w1", 1)]),
-            monitors: prints(&[]),
+            jobs: prints(&[]),
             automations: prints(&[("a1", 1)]),
             items: prints(&[]),
         };
@@ -395,7 +395,7 @@ mod tests {
         // 派出 w2、w1 交回（状态变了）、挂上监听 m1、删掉定时 a1
         let next = Snapshot {
             workers: prints(&[("w1", 2), ("w2", 1)]),
-            monitors: prints(&[("m1", 1)]),
+            jobs: prints(&[("m1", 1)]),
             automations: prints(&[]),
             items: prints(&[]),
         };
@@ -406,7 +406,7 @@ mod tests {
                 GlobalChange::Workers {
                     changed: vec!["w1".into(), "w2".into()]
                 },
-                GlobalChange::Monitors {
+                GlobalChange::Jobs {
                     changed: vec!["m1".into()]
                 },
                 GlobalChange::Automations {
@@ -417,13 +417,13 @@ mod tests {
         // 某一类这次没读出来：不算变，下次照旧拿上次的比
         let partial = Snapshot {
             workers: None,
-            monitors: prints(&[]),
+            jobs: prints(&[]),
             automations: prints(&[]),
             items: prints(&[]),
         };
         assert_eq!(
             probe.compare(partial),
-            vec![GlobalChange::Monitors {
+            vec![GlobalChange::Jobs {
                 changed: vec!["m1".into()]
             }]
         );

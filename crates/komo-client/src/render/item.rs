@@ -269,17 +269,6 @@ pub fn item_show(detail: &ItemDetail) -> String {
             )),
             None => out.push("对话    （没有绑定支线；结果与提问发到主对话）".into()),
         }
-        if !overview.monitors.is_empty() {
-            out.push("监听".into());
-            out.extend(overview.monitors.iter().map(|monitor| {
-                format!(
-                    "  #{} {} · {}",
-                    monitor.handle,
-                    flat(&monitor.title),
-                    monitor.state
-                )
-            }));
-        }
         if !overview.notes.is_empty() {
             out.push("评论（最近 10 条）".into());
             let skip = overview.notes.len().saturating_sub(10);
@@ -411,8 +400,8 @@ pub fn worker_list(
             if let Some(rounds) = task.rounds {
                 line.push_str(&format!(" · {rounds} 轮"));
             }
-            if task.monitors > 0 {
-                line.push_str(&format!(" · {} 个监听", task.monitors));
+            if task.jobs > 0 {
+                line.push_str(&format!(" · {} 个后台作业", task.jobs));
             }
             line
         })
@@ -609,7 +598,9 @@ mod tests {
         let mut item = goal("g-3", ItemState::Done);
         item.triggers = vec![
             ItemTrigger::cron(CronJobId::from_raw("job-1")),
-            ItemTrigger::parse_monitor("sess-1:#3f2a").unwrap(),
+            ItemTrigger::Task {
+                handle: "3f2a".into(),
+            },
         ];
         let today = jiff::civil::date(2026, 11, 2);
         let detail = ItemDetail {
@@ -623,7 +614,7 @@ mod tests {
         };
         let shown = item_show(&detail);
         assert!(
-            shown.contains("触发器\n  cron job-1\n  monitor sess-1:#3f2a"),
+            shown.contains("触发器\n  cron job-1\n  worker #3f2a"),
             "{shown}"
         );
         assert!(item_line(&item, today).ends_with(" · 触发器 2"));
@@ -662,7 +653,7 @@ mod tests {
             started_at: T0,
             ended_at: None,
             rounds: None,
-            monitors: 0,
+            jobs: 0,
             goals: Vec::new(),
             last_message: None,
         }

@@ -11,7 +11,7 @@ use std::sync::{Arc, OnceLock, Weak};
 use komo_runtime::durable::harness::{AgentHooks, OrchestrationHooks};
 use komo_tools::tools::detach::DetachSlot;
 
-use super::background::monitor_runner;
+use super::background::jobs;
 use super::{hooks, orchestration};
 use crate::service::state::GatewayState;
 
@@ -22,9 +22,9 @@ pub fn new_slot() -> StateSlot {
     Arc::new(OnceLock::new())
 }
 
-/// 把 `GatewayState` 填进槽（只能填一次，重复填忽略），并把监听的接手方装进 `bash` 的
-/// `DetachSlot`——接手方（`MonitorRunner`）要等整份状态才造得出来，所以 `bash` 先拿着空槽，
-/// 这里再接上（问编排钩子要，没装监听就没有）。`komo` 工具也在这里接上共享服务。
+/// 把 `GatewayState` 填进槽（只能填一次，重复填忽略），并把后台作业的接手方装进 `bash` 的
+/// `DetachSlot`——接手方（`JobRunner`）要等整份状态才造得出来，所以 `bash` 先拿着空槽，
+/// 这里再接上（问编排钩子要，没装后台作业就没有）。`komo` 工具也在这里接上共享服务。
 pub fn wire(slot: &StateSlot, state: &Arc<GatewayState>, detach: &DetachSlot) {
     if slot.set(Arc::downgrade(state)).is_err() {
         tracing::warn!("Durable 钩子已经接过一次，忽略这次重复设置");
@@ -41,9 +41,9 @@ pub fn build_hooks(slot: &StateSlot) -> Arc<dyn AgentHooks> {
     hooks::GatewayHooks::new(Arc::clone(slot))
 }
 
-/// `OrchestrationHooks` 的装配点：[`orchestration::GatewayOrchestration`]，监听的进程那一半
-/// 是 [`monitor_runner::GatewayMonitorRunner`]。
+/// `OrchestrationHooks` 的装配点：[`orchestration::GatewayOrchestration`]，后台作业的进程那一半
+/// 是 [`jobs::GatewayJobRunner`]。
 pub fn build_orchestration(slot: &StateSlot) -> Arc<dyn OrchestrationHooks> {
-    let runner = monitor_runner::GatewayMonitorRunner::new(Arc::clone(slot));
+    let runner = jobs::GatewayJobRunner::new(Arc::clone(slot));
     orchestration::GatewayOrchestration::new(Arc::clone(slot), Some(runner))
 }

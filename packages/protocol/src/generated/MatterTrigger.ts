@@ -3,8 +3,8 @@ import type { CronJobId } from "./CronJobId";
 import type { SessionId } from "./SessionId";
 
 /**
- * 事项挂着的一个触发器（`docs/goals.md` §8）：Cron Job，或某个会话里的 monitor。
+ * 事项挂着的一个触发器（`docs/goals.md` §8）：Cron Job、一次性 automation 或 worker。
  *
  * 只是引用：触发器自己的生命周期不归事项管（结案不删它）。
  */
-export type MatterTrigger = { "kind": "cron", job: CronJobId, } | { "kind": "monitor", session: SessionId, monitor: string, } | { "kind": "wake", session: SessionId, wake: string, } | { "kind": "task", handle: string, };
+export type MatterTrigger = { "kind": "cron", job: CronJobId, } | { "kind": "wake", session: SessionId, wake: string, } | { "kind": "task", handle: string, };

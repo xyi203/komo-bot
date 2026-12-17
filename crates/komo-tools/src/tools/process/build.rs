@@ -95,7 +95,7 @@ mod tests {
             "cargo fmt",
             "gh run watch",
             "echo 'a; cargo build'",
-            "komo monitor start --title test -- cargo test",
+            "komo bg wait abcd",
             "rg 'cargo test'",
         ] {
             assert!(!includes_build(command), "{command}");

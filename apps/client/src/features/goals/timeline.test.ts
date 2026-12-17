@@ -4,7 +4,7 @@ import type { MatterActivity, MatterEvent, MatterNote, TaskSummary } from "@komo
 import { buildTimeline, noteBot, splitReport } from "./timeline.ts";
 
 const task = (session: string, started: string, ended?: string): TaskSummary =>
-  ({ session, handle: "w" + session, title: "worker " + session, state: ended ? "idle" : "running", source: "dispatched", started_at: started, ended_at: ended, monitors: 0 }) as TaskSummary;
+  ({ session, handle: "w" + session, title: "worker " + session, state: ended ? "idle" : "running", source: "dispatched", started_at: started, ended_at: ended, jobs: 0 }) as TaskSummary;
 const note = (id: string, kind: MatterNote["kind"], at: string, extra: Partial<MatterNote> = {}): MatterNote => ({ id, kind, author: "agent:s-main", body: id, created_at: at, ...extra });
 const event = (kind: MatterEvent["kind"], at: string, to: MatterEvent["to"]): MatterEvent => ({ kind, at, to });
 

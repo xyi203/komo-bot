@@ -85,15 +85,12 @@ mod fixture {
 
 // ---- session list ----
 
-/// 监听清单：跑着的写已跑与距截止，结束的写原因、不写截止；脚本在下一行。
+/// 后台作业清单：跑着的写已跑，结束的写原因；命令在下一行。
 #[test]
-fn a_monitor_list_shows_age_deadline_title_and_session() {
-    use komo_kernel::protocol::http::{MonitorListResponse, MonitorSummary};
-    assert_eq!(
-        monitor_list(&MonitorListResponse::default(), NOW),
-        "没有监听"
-    );
-    let running = MonitorSummary {
+fn a_job_list_shows_age_title_and_session() {
+    use komo_kernel::protocol::http::{JobListResponse, JobSummary};
+    assert_eq!(job_list(&JobListResponse::default(), NOW), "没有后台作业");
+    let running = JobSummary {
         handle: "7".into(),
         title: "CI".into(),
         session: Some(SessionId::from_raw("sess-1")),
@@ -103,15 +100,13 @@ fn a_monitor_list_shows_age_deadline_title_and_session() {
         detail: None,
         started_at: NOW - jiff::SignedDuration::from_mins(90),
         ended_at: None,
-        deadline: NOW + jiff::SignedDuration::from_mins(30),
         command: "gh run watch 1".into(),
-        detached: false,
+        script: false,
         exit_code: None,
         output: None,
         delivered: None,
-        delivery: None,
     };
-    let ended = MonitorSummary {
+    let ended = JobSummary {
         handle: "8".into(),
         state: "ended".into(),
         reason: Some("timeout".into()),
@@ -119,12 +114,12 @@ fn a_monitor_list_shows_age_deadline_title_and_session() {
         session: None,
         ..running.clone()
     };
-    let text = monitor_list(
-        &MonitorListResponse {
-            monitors: vec![
+    let text = job_list(
+        &JobListResponse {
+            jobs: vec![
                 running,
                 ended.clone(),
-                MonitorSummary {
+                JobSummary {
                     reason: Some("exit".into()),
                     detail: Some("退出码 2".into()),
                     ended_at: None,
@@ -137,14 +132,14 @@ fn a_monitor_list_shows_age_deadline_title_and_session() {
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(
         lines[0],
-        "#7 运行中 · 已跑 1 时 30 分 · 距截止 30 分 0 秒 · 「CI」 · 会话 sess-1"
+        "#7 运行中 · 已跑 1 时 30 分 · 「CI」 · 会话 sess-1"
     );
     assert_eq!(lines[1], "  gh run watch 1");
     assert_eq!(lines[2], "#8 已结束（timeout） · 已跑 30 分 0 秒 · 「CI」");
     assert_eq!(lines[4], "#8 已结束（exit） · 「CI」 · 退出码 2");
 }
 
-/// 会话搜索：一个命中一段，会话 ID 在前；任务短号、派它的会话、监听写在第二行；片段逐条列出。
+/// 会话搜索：一个命中一段，会话 ID 在前；任务短号、派它的会话、后台作业写在第二行；片段逐条列出。
 #[test]
 fn a_session_search_names_the_session_the_ids_to_follow_and_the_snippets() {
     use komo_kernel::protocol::http::{SessionSearchHit, SessionSearchResponse};
@@ -160,7 +155,7 @@ fn a_session_search_names_the_session_the_ids_to_follow_and_the_snippets() {
             matched_at: NOW,
             task: Some("#12".into()),
             parent_session: Some(SessionId::from_raw("sess-1")),
-            monitors: vec!["#7「CI」".into()],
+            jobs: vec!["#7「CI」".into()],
             matches: 2,
             snippets: vec!["助手：CI 挂了".into()],
         }],
@@ -172,7 +167,7 @@ fn a_session_search_names_the_session_the_ids_to_follow_and_the_snippets() {
         lines[1].contains("2 处") && lines[1].contains("任务 #12"),
         "{text}"
     );
-    assert!(lines[1].contains("派它的会话 sess-1") && lines[1].contains("监听 #7「CI」"));
+    assert!(lines[1].contains("派它的会话 sess-1") && lines[1].contains("后台作业 #7「CI」"));
     assert_eq!(lines[2], "  - 助手：CI 挂了");
 }
 

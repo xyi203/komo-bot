@@ -251,6 +251,9 @@ fn bash_script_text(result: &Value) -> Option<String> {
             "已转后台 #{short}：脚本到点时命令还没完，仍在运行；结束时退出码和输出尾部会作为一条消息交回这个会话，\
              要停用 komo monitor stop {short}。到现在的输出：\n"
         ));
+        if stdout.is_empty() && stderr.is_empty() {
+            out.push_str("（还没有输出）\n");
+        }
     } else {
         match result.get("exit_code").and_then(Value::as_i64) {
             Some(0) => {}

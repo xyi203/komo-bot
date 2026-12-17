@@ -1334,7 +1334,8 @@ async fn a_nested_bash_still_running_at_the_deadline_is_handed_to_the_background
     assert_eq!(status, "completed", "{view}");
     assert!(view.contains("已转后台 #abc"), "{view}");
     assert!(view.contains("partial"), "{view}");
-    assert!(view.contains("c1 bash 已转后台 #abc"), "{view}");
+    // 脚本自己打出了「已转后台 #abc」，外层不再重复列一遍。
+    assert_eq!(view.matches("已转后台 #abc").count(), 1, "{view}");
     let after = bash.detach_afters.lock().unwrap()[0].expect("嵌套 bash 带转后台时刻");
     // home 会话默认 120 秒，留 2 秒余量给转后台。
     assert!(
@@ -1359,5 +1360,26 @@ async fn a_deadline_too_short_to_detach_gives_no_detach_time() {
     let id = world.submit(&engine, "go").await;
     world.harness.wait(&engine, id).await.unwrap();
     assert_eq!(*bash.detach_afters.lock().unwrap(), vec![None]);
+    engine.close().await.unwrap();
+}
+
+/// 脚本没把转后台的结果打出来：外层结果补一行「c1 bash 已转后台 #短号」和那时的输出。
+#[tokio::test]
+async fn a_detached_bash_the_script_did_not_print_is_listed_in_the_result() {
+    let world = World::new();
+    let bash = Arc::new(detached_bash(&world));
+    setup(&world, vec![bash.clone()]);
+    script_round(
+        &world,
+        "await tools.bash({ command: 'sleep 999' });\ntext('started');",
+    );
+    let engine = world.open().await;
+    let id = world.submit(&engine, "go").await;
+    world.harness.wait(&engine, id).await.unwrap();
+    let (status, view) = only_result(&world).await;
+    assert_eq!(status, "completed", "{view}");
+    assert!(view.contains("started"), "{view}");
+    assert!(view.contains("c1 bash 已转后台 #abc"), "{view}");
+    assert!(view.contains("partial"), "{view}");
     engine.close().await.unwrap();
 }

@@ -70,6 +70,13 @@ async fn follow(state: &Arc<GatewayState>, watched: &Watched) {
     if core.wait_submission(id).await.is_err() {
         return;
     }
+    // 条件等待叫醒的是登记它的会话：预分配的 Session 没有建，结论就在那个会话里，不再往主对话投。
+    if watched.woke
+        && !matches!(core.storage.session(watched.session.as_str()).await, Ok(Some(_)))
+    {
+        settle(state, watched, FiringStatus::Ok, None).await;
+        return;
+    }
     let outcome = if watched.is_command {
         command_outcome(state, &watched.session, id).await
     } else {

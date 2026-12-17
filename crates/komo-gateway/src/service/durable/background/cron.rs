@@ -27,7 +27,7 @@ use async_trait::async_trait;
 use komo_kernel::cron::{CronFiring, CronJob, FiringStatus};
 use komo_kernel::durable::storage::SubmissionQuery;
 use komo_kernel::durable::{
-    Content, ScanOrder, SessionKind, SessionRecord, SubmissionId, SubmissionStatus, legacy_ids,
+    ConversationId, Content, ScanOrder, SessionKind, SessionRecord, SubmissionId, SubmissionStatus, legacy_ids,
 };
 use komo_kernel::protocol::config::ConfigSnapshot;
 use komo_kernel::traits::{CronRepo, Shutdown};
@@ -151,6 +151,27 @@ fn with_skills(state: &GatewayState, job: &CronJob) -> Result<String, CronError>
     text.push_str("\n---\n\n");
     text.push_str(&job.prompt);
     Ok(text)
+}
+
+/// 条件等待叫醒登记会话时的抬头：满足了，或到截止还没满足；后面是登记时写的提示词。
+fn wake_text(job: &CronJob, deadline: bool) -> String {
+    let what = if deadline {
+        "到截止时间仍未满足"
+    } else {
+        "条件已满足"
+    };
+    let mut text = format!("[唤醒 · automation「{}」{what}]", job.name);
+    if let Some(precheck) = &job.precheck {
+        text.push_str(&format!("\n条件（预检）：{precheck}"));
+    }
+    if deadline && let Some(until) = job.until {
+        text.push_str(&format!("\n截止：{until}"));
+    }
+    if !job.prompt.trim().is_empty() {
+        text.push_str(&format!("\n备注：{}", job.prompt.trim()));
+    }
+    text.push_str("\n（不值得转告就整段只回 NO_REPLY）");
+    text
 }
 
 /// 触发放置成的输入 entry：`cron.input`，`data {job, slot}`（手动 run 没有 slot，带 `manual`）。
@@ -282,6 +303,34 @@ impl DurableCronTarget {
         }
     }
 
+    /// 条件等待（`--once`）：叫醒登记它的会话，不另起会话。会话不在了（删了、任务已停下）返回 `None`，
+    /// 退回按普通 Cron 起一个看不见的会话，结论投进主对话。
+    async fn fire_wake(
+        &self,
+        core: &Arc<DurableCore>,
+        conversation: ConversationId,
+        spec: &FireSpec,
+    ) -> Result<Option<FiredRef>, CronError> {
+        let text = wake_text(&spec.job, spec.deadline);
+        let item = spec.job.item.as_ref().map(ToString::to_string);
+        let submission = core
+            .harness
+            .wake_conversation(
+                &core.engine,
+                conversation,
+                spec.job.id.as_str(),
+                item.as_deref(),
+                text,
+                spec.request_key.to_string(),
+            )
+            .await
+            .map_err(target_error)?;
+        Ok(submission.map(|id| FiredRef {
+            run: legacy_ids::run_id(id),
+            deduplicated: false,
+        }))
+    }
+
     async fn fire_command(
         &self,
         core: &Arc<DurableCore>,
@@ -359,6 +408,11 @@ impl CronTarget for DurableCronTarget {
         // 会话已经存在 = 上一次已经建过（重启幂等）：只取回 Run，不再建。
         if let Some(record) = core.storage.session(&id).await.map_err(target_error)? {
             return self.existing(core, &record).await;
+        }
+        if let Some(conversation) = spec.job.wake
+            && let Some(fired) = self.fire_wake(core, conversation, &spec).await?
+        {
+            return Ok(fired);
         }
         let new = new_session(&self.state.snapshot(), &spec)?;
         match spec.job.command.clone() {
@@ -463,6 +517,7 @@ async fn recover_one(state: &Arc<GatewayState>, job: &CronJob, firing: CronFirin
                 model: model_for(job, &state.snapshot().model),
                 slot: Some(firing.scheduled_at),
                 at: state.clock.now(),
+                deadline: job.is_deadline_slot(firing.scheduled_at),
             };
             match state.durable_cron_target().fire(spec).await {
                 Ok(fired) => {

@@ -261,6 +261,36 @@ impl Harness {
 }
 
 impl Harness {
+    /// 条件等待（`komo automation create --once`）满足或到截止：往登记它的会话放一条 `wake.fire` 输入
+    /// （无人值守，同一次性唤醒）。会话已经不在、在删或任务已停下，返回 `None`，由调用方退回别的投递方式。
+    /// 请求键 `request_id` 保证同一槽重发只交回一次。
+    pub async fn wake_conversation(
+        &self,
+        engine: &Engine,
+        conversation: ConversationId,
+        job: &str,
+        item: Option<&str>,
+        text: String,
+        request_id: String,
+    ) -> Result<Option<SubmissionId>, DurableError> {
+        engine.resume();
+        let this = self.clone();
+        let draft = automation::condition_fire_draft(job, item, text, request_id);
+        engine
+            .commit(move |tx| {
+                Box::pin(async move {
+                    if !super::can_wake(tx, conversation).await? {
+                        return Ok(None);
+                    }
+                    match this.admit_in_tx(tx, conversation, &draft).await? {
+                        crate::durable::harness::inbox::Admitted::Id(id) => Ok(Some(id)),
+                        crate::durable::harness::inbox::Admitted::Busy => Ok(None),
+                    }
+                })
+            })
+            .await
+    }
+
     /// `komo automation create --after|--at`：登记一次性定时唤醒（登记与睡到点的任务同一次提交）。
     pub async fn automation_create(
         &self,

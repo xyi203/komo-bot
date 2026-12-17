@@ -742,7 +742,7 @@ pub enum AutomationCommand {
         /// 一次性：绝对时刻（RFC 3339，带时区），例如 2026-12-06T09:00:00+08:00。
         #[arg(long)]
         at: Option<String>,
-        /// 重复：间隔，例如 10m、1h、1d（不短于 10 分钟）。
+        /// 重复：间隔，例如 10m、1h、1d（不短于 10 分钟；带 --precheck 时最短 1 分钟）。
         #[arg(long)]
         every: Option<String>,
         /// 重复：五字段 cron 表达式。
@@ -764,6 +764,13 @@ pub enum AutomationCommand {
         /// 最多跑 60 秒。手动 run 不问它。
         #[arg(long, value_name = "命令", conflicts_with_all = ["after", "at"])]
         precheck: Option<String>,
+        /// 条件等待：配合 --precheck，预检第一次通过就叫醒登记它的会话一次，然后自动结束（「CI 跑完叫我」）。
+        #[arg(long, requires = "precheck", conflicts_with_all = ["after", "at"])]
+        once: bool,
+        /// 重复：截止（RFC 3339 时刻或 2h、1d）。带 --once 的到截止还没触发过，就带「到截止时间仍未满足」
+        /// 的抬头触发最后一次；不带 --once 的到点停止调度，不额外触发。
+        #[arg(long, value_name = "时刻|时长", conflicts_with_all = ["after", "at"])]
+        until: Option<String>,
         /// 同一条命令再登记一个新的（默认重发同一条命令只算一次）。
         #[arg(long)]
         again: bool,
@@ -874,6 +881,8 @@ pub async fn automation(client: &KomoClient, command: AutomationCommand) -> Outc
             title,
             note,
             precheck,
+            once,
+            until,
             again,
         } => {
             let after_secs = after.as_deref().map(seconds).transpose()?;
@@ -882,7 +891,7 @@ pub async fn automation(client: &KomoClient, command: AutomationCommand) -> Outc
             let body = serde_json::json!({
                 "after": after_secs, "at": at, "every": every, "cron": cron,
                 "timezone": timezone, "item": item, "title": title, "prompt": prompt,
-                "precheck": precheck,
+                "precheck": precheck, "once": once, "until": until,
             });
             let request_key = match &who {
                 Some(who) => who.key(&body, again)?,
@@ -901,6 +910,8 @@ pub async fn automation(client: &KomoClient, command: AutomationCommand) -> Outc
                     title,
                     prompt,
                     precheck,
+                    once,
+                    until,
                     command,
                 })
                 .await
@@ -933,6 +944,12 @@ pub async fn automation(client: &KomoClient, command: AutomationCommand) -> Outc
             }
             if let Some(precheck) = &detail.precheck {
                 out.push(format!("预检：{precheck}"));
+            }
+            if detail.trigger_once {
+                out.push("条件等待：预检第一次通过就触发一次，然后结束".into());
+            }
+            if let Some(until) = detail.until {
+                out.push(format!("截止：{until}"));
             }
             if !detail.prompt.trim().is_empty() {
                 out.push(detail.prompt.clone());

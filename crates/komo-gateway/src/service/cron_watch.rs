@@ -41,6 +41,8 @@ pub struct Watched {
     /// 这个 Job 是不是命令直跑模式（§10）：是的话，终态的 ok / error 不看模型
     /// 回复，改读 `shell.command` 落下的那次 `bash` 结果（`durable::background::cron_watch`）。
     pub is_command: bool,
+    /// 这个 Job 登记了要叫醒的会话（条件等待）：触发可能没有建自己的会话。
+    pub woke: bool,
 }
 
 impl Watched {
@@ -54,6 +56,7 @@ impl Watched {
             notify: job.notify,
             scheduled,
             is_command: job.command.is_some(),
+            woke: job.wake.is_some(),
         }
     }
 }

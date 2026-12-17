@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 pub use zone::{FixedOffsetZone, TimeZone, ZoneError, ZoneResolution};
 use zone::{LaterFold, Zoned, assume_offset, later_fold};
 
+use crate::durable::ConversationId;
 use crate::traits::ZoneResolver;
 use crate::types::ids::{CronJobId, ItemId, RunId, SessionId};
 use crate::types::model::{Effort, ModelConfig};
@@ -494,6 +495,19 @@ pub struct CronJob {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(skip))]
     pub item: Option<ItemId>,
+    /// 条件等待（`--once`，`docs/slim.md` §4）：配合 `precheck`，第一次通过就触发一次，然后结束（`done`）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub once: bool,
+    /// 截止时刻（`--until`）。重复的到点停止调度；条件等待到点还没触发过，带「到截止时间仍未满足」的
+    /// 抬头触发一次再结束。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub until: Option<Timestamp>,
+    /// 条件等待触发时叫醒的会话（登记它的那个）；没有就像别的 Cron 一样起一个看不见的会话，结论投进主对话。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub wake: Option<ConversationId>,
 }
 
 /// 调度器读到 Job 那一刻的调度状态，[`CronRepo::advance_from`](crate::traits::CronRepo::advance_from)
@@ -561,6 +575,9 @@ impl CronJob {
 
     /// 重算下一个槽位。算不出来时把 `next_run_at` 清空并把原因写进 `last_error`——一个
     /// 区名解析不了的 Job 应当在清单里看得见，而不是安静地再也不响。
+    ///
+    /// 有 `until` 时：下一槽落在截止之后，条件等待把槽位改成截止时刻（到点带抬头触发最后一次），
+    /// 别的重复 automation 到这里就结束（`done`），不额外触发。
     pub fn advance(
         &mut self,
         after: Timestamp,
@@ -570,6 +587,7 @@ impl CronJob {
             Ok(slot) => {
                 self.next_run_at = slot;
                 self.last_error = None;
+                self.apply_until();
                 Ok(())
             }
             Err(error) => {
@@ -578,6 +596,26 @@ impl CronJob {
                 Err(error)
             }
         }
+    }
+
+    fn apply_until(&mut self) {
+        let Some(until) = self.until else {
+            return;
+        };
+        if self.next_run_at.is_some_and(|slot| slot <= until) {
+            return;
+        }
+        if self.once {
+            self.next_run_at = Some(until);
+        } else {
+            self.next_run_at = None;
+            self.status = JobStatus::Done;
+        }
+    }
+
+    /// 这一槽是不是截止时刻那一次（只有条件等待有）：触发时带「到截止时间仍未满足」的抬头。
+    pub fn is_deadline_slot(&self, slot: Timestamp) -> bool {
+        self.once && self.until.is_some_and(|until| slot >= until)
     }
 }
 
@@ -806,6 +844,9 @@ mod tests {
             next_run_at: None,
             last_error: None,
             item: None,
+            once: false,
+            until: None,
+            wake: None,
         };
         job.advance(NOW, &zone).unwrap();
         let slot = job.next_run_at.unwrap();
@@ -814,6 +855,63 @@ mod tests {
 
         job.status = JobStatus::Paused;
         assert!(!job.is_due(slot));
+    }
+
+    fn hourly_job(once: bool, until: Option<Timestamp>) -> CronJob {
+        let zone = shanghai_zone();
+        CronJob {
+            id: CronJobId::from_raw("job-until"),
+            name: "等 CI".into(),
+            version: 1,
+            trigger: parse_schedule("0 * * * *", &shanghai(), NOW, &zone).unwrap(),
+            prompt: String::new(),
+            command: None,
+            precheck: Some("true".into()),
+            workdir: None,
+            status: JobStatus::Active,
+            overlap: OverlapPolicy::Skip,
+            model: None,
+            effort: None,
+            skills: vec![],
+            max_rounds: None,
+            notify: Default::default(),
+            next_run_at: None,
+            last_error: None,
+            item: None,
+            once,
+            until,
+            wake: None,
+        }
+    }
+
+    #[test]
+    fn a_waiting_job_gets_a_last_slot_at_its_deadline() {
+        let zone = shanghai_zone();
+        let until = NOW + SignedDuration::from_secs(90 * 60);
+        let mut job = hourly_job(true, Some(until));
+        job.advance(NOW, &zone).unwrap();
+        // 下一个整点在截止之前：照常。
+        let first = job.next_run_at.unwrap();
+        assert!(first <= until);
+        assert!(!job.is_deadline_slot(first) || first == until);
+        // 再往后一个整点已过截止：槽位落在截止时刻本身，状态仍是 active。
+        job.advance(first, &zone).unwrap();
+        assert_eq!(job.next_run_at, Some(until));
+        assert!(job.is_deadline_slot(until));
+        assert_eq!(job.status, JobStatus::Active);
+    }
+
+    #[test]
+    fn a_recurring_job_stops_at_its_deadline_without_a_last_firing() {
+        let zone = shanghai_zone();
+        let until = NOW + SignedDuration::from_secs(90 * 60);
+        let mut job = hourly_job(false, Some(until));
+        job.advance(NOW, &zone).unwrap();
+        let first = job.next_run_at.unwrap();
+        job.advance(first, &zone).unwrap();
+        assert_eq!(job.next_run_at, None);
+        assert_eq!(job.status, JobStatus::Done);
+        assert!(!job.is_deadline_slot(until));
     }
 
     #[test]
@@ -855,6 +953,9 @@ mod tests {
             next_run_at: Some(NOW),
             last_error: None,
             item: None,
+            once: false,
+            until: None,
+            wake: None,
         };
         assert!(job.advance(NOW, &NoZones).is_err());
         assert!(job.next_run_at.is_none());
@@ -937,6 +1038,9 @@ mod tests {
             next_run_at: None,
             last_error: None,
             item: None,
+            once: false,
+            until: None,
+            wake: None,
         };
         let slot = "2026-09-15T09:00:00Z".parse::<jiff::Timestamp>().unwrap();
 
@@ -994,6 +1098,9 @@ mod tests {
             next_run_at: None,
             last_error: None,
             item: None,
+            once: false,
+            until: None,
+            wake: None,
         };
         let slot = "2026-09-15T09:00:00Z".parse::<jiff::Timestamp>().unwrap();
 

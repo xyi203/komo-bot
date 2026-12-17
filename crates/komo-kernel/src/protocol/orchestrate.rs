@@ -158,6 +158,14 @@ pub struct AutomationCreateRequest {
     /// 重复：到点先跑这条 shell 命令，退出码 0 才触发。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub precheck: Option<String>,
+    /// 重复 + 预检：预检第一次通过就触发一次，然后结束（条件等待，「CI 跑完叫我」）。触发叫醒登记它的会话。
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>"))]
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub once: bool,
+    /// 重复：截止（RFC 3339 时刻或 `2h` / `1d`）。条件等待到截止还没触发过，带「到截止时间仍未满足」的
+    /// 抬头触发一次再结束；别的重复到点停止调度。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
     /// 登记它的命令行（原样写进到点的抬头）。
     #[cfg_attr(feature = "ts", ts(as = "Option<String>"))]
     #[serde(default)]
@@ -231,6 +239,14 @@ pub struct AutomationDetail {
     /// 一次性的：登记于哪个 Run、哪条命令。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
+    /// 重复的：条件等待（预检第一次通过就触发一次并结束）。
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>"))]
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub trigger_once: bool,
+    /// 重复的：截止时刻。
+    #[cfg_attr(feature = "ts", ts(type = "string"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

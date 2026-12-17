@@ -704,6 +704,9 @@ fn a_cron_list_shows_the_next_slot_and_how_far_off_it_is() {
             next_run_at: Some(NOW + jiff::SignedDuration::from_hours(2)),
             last_error: None,
             item: None,
+            once: false,
+            until: None,
+            wake: None,
         },
         CronJob {
             id: CronJobId::from_raw("job-2"),
@@ -724,6 +727,9 @@ fn a_cron_list_shows_the_next_slot_and_how_far_off_it_is() {
             next_run_at: None,
             last_error: Some("时区 Mars/Olympus 解析不了".into()),
             item: None,
+            once: false,
+            until: None,
+            wake: None,
         },
     ];
     let response = CronListResponse {
@@ -811,6 +817,9 @@ fn a_waiting_firing_says_it_is_waiting_for_a_person() {
         next_run_at: Some(NOW + jiff::SignedDuration::from_hours(5)),
         last_error: None,
         item: None,
+        once: false,
+        until: None,
+        wake: None,
     }];
     let response = CronListResponse {
         status: vec![CronJobStatus {
@@ -861,6 +870,9 @@ fn a_command_job_shows_its_command_truncated() {
         next_run_at: Some(NOW + jiff::SignedDuration::from_hours(1)),
         last_error: None,
         item: None,
+        once: false,
+        until: None,
+        wake: None,
     }];
     let response = CronListResponse {
         status: vec![CronJobStatus {

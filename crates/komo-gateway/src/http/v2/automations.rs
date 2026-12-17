@@ -47,8 +47,8 @@ pub fn routes() -> Router<Api> {
 }
 
 /// `--every 10m|1h|1d` 转成五字段表达式。五字段表达式表达不了的间隔（不能整除的分钟、跨天的小时）拒绝，
-/// 报错说明改用 `--cron`。不短于 10 分钟（`docs/lean.md` §7.6）。
-fn every_to_cron(raw: &str) -> Result<String, String> {
+/// 报错说明改用 `--cron`。不短于 10 分钟；带 `--precheck` 的允许到 1 分钟（预检不通过不叫模型，成本低）。
+fn every_to_cron(raw: &str, precheck: bool) -> Result<String, String> {
     let raw = raw.trim();
     let split = raw
         .char_indices()
@@ -58,13 +58,16 @@ fn every_to_cron(raw: &str) -> Result<String, String> {
     let n: u32 = digits.parse().map_err(|_| {
         format!("--every `{raw}` 看不懂：写 10m、2h、1d 这样的；复杂的节奏用 --cron")
     })?;
+    let shortest = if precheck { 1 } else { 10 };
     match unit {
-        "m" | "min" if n < 10 => {
-            Err("--every 不短于 10 分钟：更勤的盯法用 komo monitor start".into())
-        }
+        "m" | "min" if n < shortest => Err(if precheck {
+            "--every 不短于 1 分钟".into()
+        } else {
+            "--every 不短于 10 分钟；要更勤地盯一个条件，加 --precheck（带预检的最短 1 分钟）".into()
+        }),
         "m" | "min" if n < 60 && 60 % n == 0 => Ok(format!("*/{n} * * * *")),
         "m" | "min" => Err(format!(
-            "--every {raw} 在五字段表达式里不均匀（{n} 分钟不能整除一小时）：用 10m、15m、20m、30m，或者写 --cron"
+            "--every {raw} 在五字段表达式里不均匀（{n} 分钟不能整除一小时）：用 1m、2m、5m、10m、15m、20m、30m，或者写 --cron"
         )),
         "h" if n >= 1 && n < 24 && 24 % n == 0 => Ok(if n == 1 {
             "0 * * * *".into()
@@ -80,6 +83,34 @@ fn every_to_cron(raw: &str) -> Result<String, String> {
             "--every `{raw}` 看不懂：写 10m、2h、1d 这样的；复杂的节奏用 --cron"
         )),
     }
+}
+
+/// `--until`：RFC 3339 时刻，或 `30m` / `2h` / `1d` 这样从现在算起的时长。必须在未来。
+fn parse_until(raw: &str, now: jiff::Timestamp) -> Result<jiff::Timestamp, String> {
+    let raw = raw.trim();
+    let split = raw
+        .char_indices()
+        .find(|(_, c)| !c.is_ascii_digit())
+        .map_or(raw.len(), |(at, _)| at);
+    let (digits, unit) = raw.split_at(split);
+    let relative = match (digits.parse::<i64>(), unit) {
+        (Ok(n), "m" | "min") => Some(n * 60),
+        (Ok(n), "h") => Some(n * 3600),
+        (Ok(n), "d") => Some(n * 86_400),
+        _ => None,
+    };
+    let at = match relative {
+        Some(secs) => now + jiff::SignedDuration::from_secs(secs),
+        None => raw.parse::<jiff::Timestamp>().map_err(|error| {
+            format!(
+                "--until `{raw}` 看不懂（{error}）：写 RFC 3339 时刻（带时区），或 30m、2h、1d 这样的时长"
+            )
+        })?,
+    };
+    if at <= now {
+        return Err(format!("--until `{raw}` 已经过去了"));
+    }
+    Ok(at)
 }
 
 fn schedule_text(trigger: &Trigger) -> String {
@@ -315,7 +346,17 @@ async fn create(
                 "--precheck 只用在重复的 automation 上（--every / --cron）：一次性的到点就该叫醒你",
             ));
         }
+        if request.once || request.until.is_some() {
+            return Err(ApiFailure::invalid(
+                "--once / --until 只用在重复的 automation 上（--every / --cron + --precheck）",
+            ));
+        }
         return create_once(&api, request).await.map(Json);
+    }
+    if request.once && request.precheck.as_deref().is_none_or(|c| c.trim().is_empty()) {
+        return Err(ApiFailure::invalid(
+            "--once 要配 --precheck：预检第一次通过就触发一次，没有条件就是 --after / --at",
+        ));
     }
     create_recurring(&api, request).await.map(Json)
 }
@@ -493,7 +534,14 @@ async fn create_recurring(api: &Api, request: AutomationCreateRequest) -> ApiRes
         return Ok(previous);
     }
     let schedule = match (&request.every, &request.cron) {
-        (Some(every), _) => every_to_cron(every).map_err(ApiFailure::invalid)?,
+        (Some(every), _) => every_to_cron(
+            every,
+            request
+                .precheck
+                .as_deref()
+                .is_some_and(|command| !command.trim().is_empty()),
+        )
+        .map_err(ApiFailure::invalid)?,
         (None, Some(cron)) if cron.trim_start().starts_with("@at") => {
             return Err(ApiFailure::invalid(
                 "--cron 写五字段表达式；只响一次的用 --at <时刻>",
@@ -539,6 +587,12 @@ async fn create_recurring(api: &Api, request: AutomationCreateRequest) -> ApiRes
                 clipped
             }
         });
+    let until = request
+        .until
+        .as_deref()
+        .map(|raw| parse_until(raw, state.clock.now()))
+        .transpose()
+        .map_err(ApiFailure::invalid)?;
     let id =
         CronJobId::from_raw(komo_kernel::types::ids::uuid_v7_at(state.clock.now()).to_string());
     let job = schedule::build_job(
@@ -556,6 +610,22 @@ async fn create_recurring(api: &Api, request: AutomationCreateRequest) -> ApiRes
             ..ScheduleSpec::default()
         },
     )?;
+    let mut job = job;
+    if request.once || until.is_some() {
+        job.once = request.once;
+        job.until = until;
+        // 条件等待叫醒的是登记它的会话；终端里登记（没有调用方）就退回普通 Cron 的投递。
+        if request.once
+            && let Some(identity) = &request.caller
+        {
+            let caller = resolve_caller(state.core()?, identity).await?;
+            job.wake = Some(caller.who.conversation);
+        }
+        // 截止与一次触发会改下一个槽位：重算。
+        let zones = komo_runtime::scheduler::JiffZoneResolver::new();
+        job.advance(state.clock.now(), &zones)
+            .map_err(|error| ApiFailure::invalid(error.to_string()))?;
+    }
     let job = schedule::store_job(state, job, true).await?;
     let summary = cron_summary(&job);
     let reply = CommandReply {
@@ -593,6 +663,8 @@ async fn show(State(api): State<Api>, Path(id): Path<String>) -> ApiResult<Json<
                 prompt: record.note.clone(),
                 precheck: None,
                 origin: Some(origin),
+                trigger_once: false,
+                until: None,
             }
         }
         Found::Cron(job) => AutomationDetail {
@@ -600,6 +672,8 @@ async fn show(State(api): State<Api>, Path(id): Path<String>) -> ApiResult<Json<
             prompt: job.command.clone().unwrap_or_else(|| job.prompt.clone()),
             precheck: job.precheck.clone(),
             origin: None,
+            trigger_once: job.once,
+            until: job.until,
         },
         Found::TidyUp(agent) => {
             let listed = tidy_up::listed(&api.state)
@@ -623,6 +697,8 @@ async fn show(State(api): State<Api>, Path(id): Path<String>) -> ApiResult<Json<
                     .into(),
                 precheck: None,
                 origin: None,
+                trigger_once: false,
+                until: None,
             }
         }
     }))
@@ -803,15 +879,40 @@ mod tests {
 
     #[test]
     fn every_becomes_a_five_field_expression_or_says_to_use_cron() {
-        assert_eq!(every_to_cron("10m").unwrap(), "*/10 * * * *");
-        assert_eq!(every_to_cron("30m").unwrap(), "*/30 * * * *");
-        assert_eq!(every_to_cron("1h").unwrap(), "0 * * * *");
-        assert_eq!(every_to_cron("6h").unwrap(), "0 */6 * * *");
-        assert_eq!(every_to_cron("1d").unwrap(), "0 0 * * *");
-        assert!(every_to_cron("5m").unwrap_err().contains("10 分钟"));
-        assert!(every_to_cron("45m").unwrap_err().contains("--cron"));
-        assert!(every_to_cron("5h").unwrap_err().contains("--cron"));
-        assert!(every_to_cron("2d").unwrap_err().contains("--cron"));
-        assert!(every_to_cron("soon").unwrap_err().contains("--cron"));
+        assert_eq!(every_to_cron("10m", false).unwrap(), "*/10 * * * *");
+        assert_eq!(every_to_cron("30m", false).unwrap(), "*/30 * * * *");
+        assert_eq!(every_to_cron("1h", false).unwrap(), "0 * * * *");
+        assert_eq!(every_to_cron("6h", false).unwrap(), "0 */6 * * *");
+        assert_eq!(every_to_cron("1d", false).unwrap(), "0 0 * * *");
+        assert!(every_to_cron("5m", false).unwrap_err().contains("10 分钟"));
+        assert!(every_to_cron("45m", false).unwrap_err().contains("--cron"));
+        assert!(every_to_cron("5h", false).unwrap_err().contains("--cron"));
+        assert!(every_to_cron("2d", false).unwrap_err().contains("--cron"));
+        assert!(every_to_cron("soon", false).unwrap_err().contains("--cron"));
+    }
+
+    #[test]
+    fn a_precheck_allows_every_down_to_one_minute() {
+        assert_eq!(every_to_cron("1m", true).unwrap(), "*/1 * * * *");
+        assert_eq!(every_to_cron("5m", true).unwrap(), "*/5 * * * *");
+        assert!(every_to_cron("0m", true).is_err());
+        assert!(every_to_cron("7m", true).unwrap_err().contains("--cron"));
+        assert!(!every_to_cron("1m", false).unwrap_err().contains("monitor"));
+    }
+
+    #[test]
+    fn until_takes_a_duration_or_a_future_instant() {
+        let now: jiff::Timestamp = "2026-12-17T00:00:00Z".parse().unwrap();
+        assert_eq!(
+            parse_until("2h", now).unwrap(),
+            "2026-12-17T02:00:00Z".parse().unwrap()
+        );
+        assert_eq!(
+            parse_until("1d", now).unwrap(),
+            "2026-12-18T00:00:00Z".parse().unwrap()
+        );
+        assert!(parse_until("2026-12-17T08:00:00+08:00", now).is_err());
+        assert!(parse_until("2026-12-18T08:00:00+08:00", now).is_ok());
+        assert!(parse_until("later", now).is_err());
     }
 }

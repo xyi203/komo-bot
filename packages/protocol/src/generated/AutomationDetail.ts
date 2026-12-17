@@ -15,6 +15,14 @@ precheck?: string,
  */
 origin?: string, 
 /**
+ * 重复的：条件等待（预检第一次通过就触发一次并结束）。
+ */
+trigger_once?: boolean, 
+/**
+ * 重复的：截止时刻。
+ */
+until?: string, 
+/**
  * 一次性的是短号，重复的是目标 id。
  */
 id: string, 

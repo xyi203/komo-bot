@@ -135,6 +135,9 @@ pub(crate) fn build_job(
                 next_run_at: None,
                 last_error: None,
                 item,
+                once: false,
+                until: None,
+                wake: None,
             }
         }
     };

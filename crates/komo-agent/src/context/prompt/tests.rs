@@ -50,7 +50,7 @@ fn the_lean_base_stays_under_650_tokens() {
     // 650 → 665：命令表加了 `komo bot` 一行（bot 之间来往，docs/redesign-bots.md §3）。
     // 665 → 715：SOUL 从「只在用户要求时改」改成主动更新的规则（docs/memory-redesign.md §5.2）。
     // 715 → 830：写出真实的超时数字、对话里 sleep 的规则、「环境问题」出口与用量行的读法（unhobbling 第一批）。
-    // 830 不变：加了「独立步骤并进同一个脚本」，sleep 那句与超时句同时缩短（codemode 第一批第 9 条）。
+    // 830 不变：加了「独立步骤并进一个脚本」，sleep 那句同时缩短（codemode 第一批第 9 条）。
     assert!(tokens < 830, "{tokens} token：{base}");
     // 段快照：命令表与行为约定都在。
     for needle in [
@@ -236,8 +236,7 @@ fn project_files_render_only_when_non_blank() {
 #[test]
 fn the_base_asks_for_one_script_per_batch_of_independent_steps() {
     let base = build(Path::new("/w"), &[], &[]);
-    assert!(base.contains("互不依赖的几步"), "{base}");
-    assert!(base.contains("并进同一个脚本"), "{base}");
+    assert!(base.contains("互不依赖的几步并进一个脚本"), "{base}");
     assert!(
         base.contains("到点还在跑的 shell 命令自动转后台，跑完叫醒你"),
         "{base}"

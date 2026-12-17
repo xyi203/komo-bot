@@ -597,6 +597,7 @@ async fn a_command_line_registration_that_never_started_is_interrupted_at_reconc
                 timeout_minutes: 30,
                 resume_after_restart: false,
                 detached: false,
+                script: false,
                 delivery: Default::default(),
                 started_at: 0,
                 deadline: 30 * 60_000,

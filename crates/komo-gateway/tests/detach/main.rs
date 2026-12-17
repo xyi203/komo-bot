@@ -13,6 +13,7 @@ use komo_kernel::types::model::TokenUsage;
 use komo_kernel::types::turn::{LlmError, Round, RoundInput, TurnRequest};
 
 mod durable;
+mod script;
 
 fn config(detach_after_secs: u64) -> String {
     komo_gateway::service::test_support::harness::config_toml(&format!(
@@ -54,13 +55,18 @@ fn last_user_text(req: &TurnRequest) -> String {
 impl LlmClient for DetachLlm {
     async fn begin_turn(&self, req: TurnRequest) -> Result<Box<dyn TurnDriver>, LlmError> {
         let input = last_user_text(&req);
-        let script = if input.starts_with("[后台命令") {
+        let script = if input.starts_with("[后台命令") || input.starts_with("[后台脚本") {
             self.inputs.lock().unwrap().push(input);
             Script::Reply("收到".into())
         } else if let Some(command) = input.strip_prefix("限时跑：") {
             Script::Call(
                 "bash",
                 serde_json::json!({ "command": command, "timeout_secs": 3 }),
+            )
+        } else if let Some(arguments) = input.strip_prefix("脚本：") {
+            Script::Call(
+                "codemode",
+                serde_json::from_str(arguments).expect("脚本参数是 JSON"),
             )
         } else if let Some(command) = input.strip_prefix("跑：") {
             Script::Call("bash", serde_json::json!({ "command": command }))

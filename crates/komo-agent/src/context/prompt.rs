@@ -122,13 +122,13 @@ fn lean_base(
     // 超时：写出真实的默认值与上限，模型不用试出来；worker 没人在等，慢的构建、测试直接给足。
     let timeouts = if background_task {
         format!(
-            "脚本默认 {script_default_secs} 秒超时，timeout_s 最多 {script_max_secs} 秒，慢的构建、测试直接给足；\
-             到点还在跑的 shell 命令自动转后台，跑完叫醒你。\n"
+            "脚本默认 {script_default_secs} 秒让出，timeout_s 最多 {script_max_secs} 秒，慢的构建、测试直接给足；\
+             到点整段转后台接着跑，跑完叫醒你。\n"
         )
     } else {
         format!(
-            "脚本默认 {script_default_secs} 秒超时，timeout_s 最多 {script_max_secs} 秒；\
-             到点还在跑的 shell 命令自动转后台，跑完叫醒你。\n"
+            "脚本默认 {script_default_secs} 秒让出，timeout_s 最多 {script_max_secs} 秒；\
+             到点整段转后台接着跑，跑完叫醒你。\n"
         )
     };
     // 对话会话里 bash 的长 sleep 会被拒；慢命令到点会自动转后台，这里只留一句规则。

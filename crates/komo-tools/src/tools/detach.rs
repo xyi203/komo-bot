@@ -32,11 +32,56 @@ pub struct Detached {
     pub short_id: String,
 }
 
+/// 到点让出的 codemode 脚本（`docs/codemode.md` §5）：JS 与在跑的子调用继续跑，跑完的正文作为
+/// 一条消息交回。`run` 跑完给出最终正文；`stop` 让它尽快收场（杀 worker、收掉在跑的子调用），
+/// 之后 `run` 仍会结束。
+pub struct DetachedScript {
+    /// 外层 codemode 调用这次尝试；`attempt.call` 是外层工具任务，也是登记的 id。
+    pub attempt: AttemptRef,
+    /// 登记与结束消息里的标题（脚本的 description）。
+    pub title: String,
+    pub cwd: PathBuf,
+    pub run: futures_util::future::BoxFuture<'static, String>,
+    pub stop: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl std::fmt::Debug for DetachedScript {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DetachedScript")
+            .field("attempt", &self.attempt)
+            .field("title", &self.title)
+            .finish_non_exhaustive()
+    }
+}
+
 #[async_trait]
 pub trait Detacher: Send + Sync {
     /// 接手一个活的子进程，之后它的结束消息交回 `call.attempt.session`。
     /// 失败时接手方**自己终止进程组**，调用方不再碰它。
     async fn adopt(&self, call: DetachedCall) -> Result<Detached, String>;
+
+    /// 接手一段到点让出的脚本。失败时接手方先 `stop` 它，调用方照旧到点收场。
+    async fn adopt_script(&self, script: DetachedScript) -> Result<Detached, String> {
+        (script.stop)();
+        Err("这里接不了转后台的脚本".into())
+    }
+
+    /// `komo monitor wait`：等转到后台的命令或脚本 `id` 结束，至多 `timeout`。结束时等着的人
+    /// 当场拿走交回正文，接手方就只登记结束、不再交回消息。
+    async fn wait(&self, _id: u64, _timeout: Duration) -> DetachedWait {
+        DetachedWait::Gone
+    }
+}
+
+/// [`Detacher::wait`] 的结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DetachedWait {
+    /// 结束了。`earlier`：等之前就已经结束（正文那时已作为消息交回过）。
+    Done { text: String, earlier: bool },
+    /// 到时还在跑；结束时照常交回。
+    Running,
+    /// 这一代 Gateway 不认识它（早就结束了，或者不是转后台的东西）。
+    Gone,
 }
 
 /// `BashTool` 与 Gateway 之间的空槽：工具先造好，接手方等整份状态有了才接上。

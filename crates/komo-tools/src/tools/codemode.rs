@@ -70,8 +70,9 @@ impl Tool for CodemodeTool {
                           或 JSON.parse(content 里的 text)，外层没有 data。名字里的 - 写成 _，写错立即抛带候选的 ToolError。\n\
                           - 互不依赖的几步放进同一个脚本，并发用 Promise.all / allSettled。text(value) 加一段输出（非字符串转成缩进 JSON；子调用结果只打它的 text），也可顶层 return；\
                           console.log 附在末尾。ToolError 是工具调用失败或被拒时抛的 Error 子类。\n\
-                          - timeout_s 省略时 home 会话 120 秒、worker 会话 600 秒，上限 home 600、worker 7200（以系统提示里的数为准）；到点时还在跑的 shell 命令转后台（跑完唤醒你），\
-                          其余子调用被杀，返回已有输出；更久的也可以 komo monitor start --on-exit 或交给 worker。\n\
+                          - timeout_s 是让出时间：省略时 home 会话 45 秒、worker 会话 600 秒，上限 home 600、worker 7200（以系统提示里的数为准）。\
+                          到点脚本不被杀，整段转后台接着跑：这次带着已有输出返回「已转后台 #短号」，跑完唤醒你交回最终输出；\
+                          同一轮要结果用 komo monitor wait 短号（对话会话最多等 9 秒）。慢的就让它转后台，别 sleep 轮询；结果回来之前别改它正在写的文件。\n\
                           脚本不会在 Gateway 重启后重放：被打断时只告诉你已执行了哪些子调用。\n\
                           完整参考：read(\"tool://codemode/doc\")。"
                 .into(),
@@ -89,7 +90,7 @@ impl Tool for CodemodeTool {
                     "timeout_s": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "墙钟上限，秒；省略时 home 会话 120、worker 会话 600，上限按会话类型（home 600、worker 7200）。到点还在跑的 shell 命令转后台，其余被杀，返回已有输出"
+                        "description": "让出时间，秒；省略时 home 会话 45、worker 会话 600，上限按会话类型（home 600、worker 7200）。到点脚本整段转后台接着跑，跑完唤醒你交回最终输出"
                     }
                 },
                 "required": ["description", "code"],
@@ -243,14 +244,14 @@ mod prepare_tests {
     }
 
     #[tokio::test]
-    async fn timeout_defaults_to_120_seconds_and_zero_is_refused() {
+    async fn timeout_defaults_to_45_seconds_and_zero_is_refused() {
         let plan = prepare(serde_json::json!({ "description": "x", "code": "text('x')" }))
             .await
             .unwrap();
         assert!(matches!(
             plan.operation,
             Operation::Codemode {
-                timeout_secs: 120,
+                timeout_secs: 45,
                 ..
             }
         ));

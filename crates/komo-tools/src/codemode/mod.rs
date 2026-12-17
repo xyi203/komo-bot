@@ -144,6 +144,9 @@ pub struct ScriptTool {
     pub namespace: Option<String>,
 }
 
+/// 脚本 `text()` 出来的各段，按到达顺序；宿主与 worker 对话共享一份。
+pub type Streamed = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+
 /// 一段脚本跑完的样子。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScriptOutcome {
@@ -248,6 +251,25 @@ impl Worker {
         tools: &[String],
         catalog: &ScriptCatalog,
         timeout: Duration,
+        on_call: F,
+    ) -> ScriptOutcome
+    where
+        F: FnMut(String, serde_json::Value) -> Fut,
+        Fut: Future<Output = Result<serde_json::Value, String>>,
+    {
+        self.run_streamed(code, tools, catalog, timeout, Streamed::default(), on_call)
+            .await
+    }
+
+    /// 同 [`Worker::run`]，但 `text()` 的输出随到随记进调用方给的 `streamed`：脚本到点让出时
+    /// （`docs/codemode.md` §5），宿主从这里取"到现在为止的输出"，脚本照旧往下跑。
+    pub async fn run_streamed<F, Fut>(
+        &self,
+        code: &str,
+        tools: &[String],
+        catalog: &ScriptCatalog,
+        timeout: Duration,
+        streamed: Streamed,
         mut on_call: F,
     ) -> ScriptOutcome
     where
@@ -261,7 +283,6 @@ impl Worker {
         let pid = link.child.as_ref().and_then(|child| child.id());
         let mut stderr = link.child.as_mut().and_then(|child| child.stderr.take());
         // worker 随即发来的 `text()` 输出：被杀时 `done` 来不了，已有的输出靠它还给模型。
-        let streamed = std::sync::Mutex::new(Vec::<String>::new());
 
         let conversation = async {
             let first = serde_json::json!({
@@ -416,7 +437,7 @@ impl Worker {
             }
         };
 
-        let so_far = || std::mem::take(&mut *streamed.lock().unwrap_or_else(|e| e.into_inner()));
+        let so_far = || streamed.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let outcome = tokio::select! {
             result = tokio::time::timeout(timeout, conversation) => match result {
                 Err(_elapsed) => ScriptOutcome {

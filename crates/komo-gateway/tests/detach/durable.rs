@@ -24,7 +24,11 @@ use komo_runtime::durable::harness::{Harness, SlotStatus, WhenBusy};
 
 use super::{DetachLlm, Script, ScriptDriver, config, last_user_text};
 
-async fn start(llm: &Arc<DetachLlm>, detach_after_secs: u64, at: Option<&Path>) -> TestGateway {
+pub(super) async fn start(
+    llm: &Arc<DetachLlm>,
+    detach_after_secs: u64,
+    at: Option<&Path>,
+) -> TestGateway {
     let mut builder = GatewayBuilder::new(&config(detach_after_secs))
         .llm(Arc::clone(llm) as Arc<dyn LlmClient>)
         .stream(DriverStream::new(Arc::clone(llm) as Arc<dyn LlmClient>));
@@ -35,7 +39,7 @@ async fn start(llm: &Arc<DetachLlm>, detach_after_secs: u64, at: Option<&Path>) 
 }
 
 /// 发一句话，等这一轮收尾，返回模型念出来的工具结果与耗时。
-async fn timed_say(
+pub(super) async fn timed_say(
     gateway: &TestGateway,
     session: &str,
     key: &str,
@@ -47,7 +51,7 @@ async fn timed_say(
 }
 
 /// 回执里的句柄：`已转后台 #<id>：…`。
-fn handle_of(reply: &str) -> String {
+pub(super) fn handle_of(reply: &str) -> String {
     reply
         .split("已转后台 #")
         .nth(1)
@@ -60,13 +64,13 @@ fn handle_of(reply: &str) -> String {
         .unwrap_or_else(|| panic!("回执里没有句柄：{reply}"))
 }
 
-async fn registry(gateway: &TestGateway) -> Vec<MonitorRecord> {
+pub(super) async fn registry(gateway: &TestGateway) -> Vec<MonitorRecord> {
     monitor::list(&*core(gateway).storage)
         .await
         .expect("读得出监听登记")
 }
 
-fn ended_reason(record: &MonitorRecord) -> Option<&str> {
+pub(super) fn ended_reason(record: &MonitorRecord) -> Option<&str> {
     match &record.state {
         MonitorState::Ended { reason, .. } => Some(reason),
         _ => None,
@@ -78,7 +82,7 @@ fn touching(marker: &Path) -> String {
     format!("while true; do touch {}; sleep 0.2; done", marker.display())
 }
 
-async fn assert_stopped(marker: &Path) {
+pub(super) async fn assert_stopped(marker: &Path) {
     tokio::time::sleep(Duration::from_millis(500)).await;
     let _ = std::fs::remove_file(marker);
     tokio::time::sleep(Duration::from_millis(800)).await;
@@ -138,6 +142,7 @@ async fn monitor_delivery_only_wakes_for_a_failed_script_when_requested() {
             timeout_minutes: 1,
             resume_after_restart: false,
             detached: false,
+            script: false,
             delivery,
             started_at: now,
             deadline: now + 60_000,

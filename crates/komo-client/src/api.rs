@@ -389,6 +389,19 @@ impl KomoClient {
         self.get_with("/v1/tasks", &params).await
     }
 
+    /// 等转后台的命令或脚本结束（`komo monitor wait`），至多 `timeout_secs`（服务端按会话类型封顶）。
+    pub async fn wait_monitor(
+        &self,
+        handle: &str,
+        timeout_secs: Option<u64>,
+    ) -> ClientResult<CommandReply> {
+        self.post(
+            &format!("/v1/monitors/{}/wait", path_segment(handle)),
+            &MonitorWaitRequest { timeout_secs },
+        )
+        .await
+    }
+
     /// 挂一个监听（`komo monitor start`）。
     pub async fn monitor_start(&self, request: &MonitorStartRequest) -> ClientResult<CommandReply> {
         self.post("/v1/monitors", request).await

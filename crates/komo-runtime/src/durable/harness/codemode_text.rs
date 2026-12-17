@@ -41,6 +41,10 @@ pub(crate) struct NestedCall {
     /// 转后台那一刻交给脚本的正文（「已转后台 #…」与到那时的输出）；只用来写这次的结果。
     #[serde(skip)]
     pub(crate) detached_text: Option<String>,
+    /// `read` 找不到文件：脚本常拿它探路（`status === 'failed'` 就跳过），是答案不是故障；
+    /// 摘要里单独计「read 找不到 N 次」，不算失败。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) missing: bool,
 }
 
 impl NestedCall {
@@ -51,8 +55,24 @@ impl NestedCall {
 
     /// 真的失败了：宿主没正常返回，或工具报了失败——bash 的非零退出除外。
     pub(crate) fn failed(&self) -> bool {
-        (!self.ok || self.status == Some(ToolResultStatus::Failed)) && self.nonzero_exit().is_none()
+        (!self.ok || self.status == Some(ToolResultStatus::Failed))
+            && self.nonzero_exit().is_none()
+            && !self.missing
     }
+}
+
+/// `read` 报的是「文件不存在」吗（`komo_tools::tools::read` 的 `missing_message`：
+/// `… 不存在` / `… 在本会话里没有对应的文件（… 不存在）`）。
+pub(crate) fn read_missing(
+    tool: &str,
+    status: Option<ToolResultStatus>,
+    error: Option<&str>,
+) -> bool {
+    tool == "read"
+        && status == Some(ToolResultStatus::Failed)
+        && error.is_some_and(|error| {
+            error.trim_end().ends_with("不存在") || error.trim_end().ends_with("不存在）")
+        })
 }
 
 pub(crate) fn summary(calls: &[NestedCall]) -> String {
@@ -71,6 +91,7 @@ pub(crate) fn summary(calls: &[NestedCall]) -> String {
             None => exits.push((code, 1)),
         }
     }
+    let missing = calls.iter().filter(|call| call.missing).count();
     let unknown = calls
         .iter()
         .filter(|call| call.status == Some(ToolResultStatus::Uncertain))
@@ -93,6 +114,9 @@ pub(crate) fn summary(calls: &[NestedCall]) -> String {
             .collect::<Vec<_>>()
             .join("、");
         text.push_str(&format!("；bash 非零退出 {total} 次（{each}）"));
+    }
+    if missing > 0 {
+        text.push_str(&format!("；read 找不到 {missing} 次"));
     }
     if unknown > 0 {
         text.push_str(&format!("；{unknown} 次结果不明"));
@@ -223,7 +247,59 @@ mod tests {
     use komo_kernel::types::refs::ToolResultStatus;
     use serde_json::json;
 
-    use super::{Executed, executed_list, failure_prefix, join_outputs};
+    use super::{
+        Executed, NestedCall, executed_list, failure_prefix, join_outputs, read_missing, summary,
+    };
+
+    fn call(tool: &str, status: ToolResultStatus, error: Option<&str>) -> NestedCall {
+        NestedCall {
+            id: "c1".into(),
+            tool: tool.into(),
+            args: String::new(),
+            arguments: json!({}),
+            uncertain: false,
+            ok: true,
+            status: Some(status),
+            output: None,
+            elapsed_ms: 0,
+            error: None,
+            exit_code: None,
+            detached: None,
+            detached_text: None,
+            missing: read_missing(tool, Some(status), error),
+        }
+    }
+
+    /// read 找不到文件：单独计「read 找不到 N 次」，不算失败；别的失败照常计。
+    #[test]
+    fn a_missing_read_is_counted_on_its_own_not_as_a_failure() {
+        let calls = [
+            call("read", ToolResultStatus::Failed, Some("/w/a.txt 不存在")),
+            call(
+                "read",
+                ToolResultStatus::Failed,
+                Some("artifact://1/2 在本会话里没有对应的文件（/x 不存在）"),
+            ),
+            call(
+                "read",
+                ToolResultStatus::Failed,
+                Some("artifact://1 的父会话文件校验失败"),
+            ),
+            call("bash", ToolResultStatus::Completed, None),
+        ];
+        assert!(calls[0].missing && calls[1].missing && !calls[2].missing);
+        assert!(!calls[0].failed() && calls[2].failed());
+        let text = summary(&calls);
+        assert_eq!(
+            text, "调用了 4 次工具：read×3、bash×1；1 次失败；read 找不到 2 次",
+            "{text}"
+        );
+        assert!(!read_missing(
+            "edit",
+            Some(ToolResultStatus::Failed),
+            Some("/a 不存在")
+        ));
+    }
 
     #[test]
     fn the_executed_list_marks_outward_calls_and_what_is_unknown() {

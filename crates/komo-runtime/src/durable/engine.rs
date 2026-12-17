@@ -97,6 +97,14 @@ impl Engine {
         })
     }
 
+    /// 不绑定 invocation 的提交、等待与 abort，归到 `conversation`（gateway 收转后台脚本的尾用）。
+    pub fn detached(
+        &self,
+        conversation: komo_kernel::durable::ConversationId,
+    ) -> super::runtime::DetachedRuntime {
+        super::runtime::DetachedRuntime::new(self.sched.clone(), conversation)
+    }
+
     pub fn line(&self) -> &Line {
         &self.line
     }

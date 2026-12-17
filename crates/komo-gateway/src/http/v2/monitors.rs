@@ -5,6 +5,7 @@
 //! 同一套登记（`ended{stopped}`），结束消息照常交回挂它的会话。
 
 use std::collections::{HashMap, hash_map::Entry};
+use std::time::Duration;
 
 use axum::extract::{Path, Query, State};
 use axum::routing::{get, post};
@@ -12,10 +13,12 @@ use axum::{Json, Router};
 use komo_kernel::durable::{ConversationId, SessionKind};
 use komo_kernel::protocol::http::{
     CommandReply, MonitorListQuery, MonitorListResponse, MonitorStartRequest, MonitorSummary,
+    MonitorWaitRequest,
 };
 use komo_kernel::types::handle::{parse_handle, short_handle};
 use komo_kernel::types::ids::SessionId;
 use komo_runtime::durable::harness::orchestration::monitor::{self, MonitorState};
+use komo_tools::tools::detach::DetachedWait;
 
 use crate::http::Api;
 use crate::http::error::ApiResult;
@@ -29,6 +32,88 @@ pub fn routes() -> Router<Api> {
     Router::new()
         .route("/v1/monitors", get(list).post(start))
         .route("/v1/monitors/{handle}/stop", post(stop))
+        .route("/v1/monitors/{handle}/wait", post(wait))
+}
+
+/// 对话会话里 `komo monitor wait` 最多等几秒：同 `bash` 拒绝 10 秒以上 sleep 的限制，对话里不长时间阻塞。
+const CONVERSATION_WAIT_SECS: u64 = 9;
+/// worker 会话里最多等几秒（不超过 worker 脚本默认的让出时间）。
+const WORKER_WAIT_SECS: u64 = 600;
+
+/// `POST /v1/monitors/{handle}/wait`：等转后台的命令或脚本结束（`komo monitor wait`）。结束了就把
+/// 交回正文当场答回去，之后不再作为消息交回；到时还在跑就说还在跑，结束时照常交回。
+async fn wait(
+    State(api): State<Api>,
+    Path(handle): Path<String>,
+    Json(request): Json<MonitorWaitRequest>,
+) -> ApiResult<Json<CommandReply>> {
+    let core = api.state.core()?;
+    let records = monitor::list(&*core.storage)
+        .await
+        .map_err(SessionError::from)?;
+    let found: Vec<_> = parse_handle(&handle)
+        .into_iter()
+        .filter_map(|id| records.iter().find(|record| record.id == id))
+        .collect();
+    let [record] = found.as_slice() else {
+        return Err(
+            SessionError::NotFound(format!("监听 #{}", handle.trim_start_matches('#'))).into(),
+        );
+    };
+    let short = short_handle(record.id);
+    let snapshot = api.state.snapshot();
+    let conversation = match crate::service::durable::hooks::resolve(
+        &api.state,
+        &*core.storage,
+        record.conversation,
+        &snapshot,
+    )
+    .await
+    {
+        Ok(resolved) => resolved.is_conversation(),
+        Err(_) => true,
+    };
+    let cap = if conversation {
+        CONVERSATION_WAIT_SECS
+    } else {
+        WORKER_WAIT_SECS
+    };
+    let asked = request.timeout_secs.unwrap_or(cap);
+    let secs = asked.min(cap);
+    let capped = (asked > cap)
+        .then(|| format!("（对话会话里最多等 {cap} 秒）"))
+        .unwrap_or_default();
+    let outcome = match core.harness.deps().orchestration.detacher() {
+        Some(detacher) => detacher.wait(record.id, Duration::from_secs(secs)).await,
+        None => DetachedWait::Gone,
+    };
+    let text = match outcome {
+        DetachedWait::Done {
+            text,
+            earlier: false,
+        } => format!("{text}\n\n（结果已在这里交回，不会再作为消息交回）"),
+        DetachedWait::Done {
+            text,
+            earlier: true,
+        } => {
+            format!("{text}\n\n（等之前它就已经结束，这份结果当时也已作为消息交回）")
+        }
+        DetachedWait::Running => format!(
+            "#{short} 等了 {secs} 秒还在跑{capped}；结束时结果照常作为消息交回。不用反复等，接着做别的或结束这一轮。"
+        ),
+        DetachedWait::Gone => match &record.state {
+            MonitorState::Ended { reason, .. } => {
+                format!("#{short} 已经结束（{reason}），结果当时已交回；这里没留正文。")
+            }
+            _ => format!(
+                "#{short} 不是转到后台的命令或脚本，等不了；要停用 komo monitor stop {short}。"
+            ),
+        },
+    };
+    Ok(Json(CommandReply {
+        text,
+        handle: Some(short),
+    }))
 }
 
 /// `POST /v1/monitors`：Run 里的命令行挂一个监听（`komo monitor start`）。

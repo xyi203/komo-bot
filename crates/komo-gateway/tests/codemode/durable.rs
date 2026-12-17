@@ -140,19 +140,22 @@ async fn a_read_outside_the_workspace_is_allowed_inside_a_script() {
     assert!(result.contains("read: 外面那一行"), "{result}");
 }
 
-/// 死循环跑到 `timeout_s` 被杀：Run 照常收尾，结果带 `[killed after Ns]` 与下一步。
+/// 跑过 `timeout_s` 的脚本不被杀，整段转后台（codemode 第二批）：这次调用带着已有输出和
+/// 「已转后台 #短号」结束，Run 照常收尾。
 #[tokio::test]
-async fn a_runaway_script_is_killed_at_its_timeout_s() {
+async fn a_runaway_script_yields_at_its_timeout_s() {
     let home = Home::new();
     let (_, _, result) = run_script_with(
         &home,
         serde_json::json!({ "description": "死循环", "code": "text('开始');\nwhile (true) {}", "timeout_s": 2 }),
     )
     .await;
-    assert!(result.contains("[killed after 2s]"), "{result}");
+    assert!(result.contains("[脚本到点 2s，已转后台 #"), "{result}");
+    assert!(result.contains("别改它正在写的文件"), "{result}");
+    assert!(result.contains("komo monitor wait"), "{result}");
     assert!(
         result.contains("开始"),
-        "被杀之前的输出要还给模型：{result}"
+        "让出之前的输出要还给模型：{result}"
     );
 }
 

@@ -33,12 +33,14 @@ use crate::durable::runtime::TaskRuntime;
 pub const NESTED_DOC: &str = "komo.nested";
 pub const NESTED_VERSION: u32 = 1;
 
-/// 外层任务名下 `key` 这个调用的 document 地址。
+/// 外层任务名下 `key` 这个调用的 document 地址。作用域是 Session 而不是外层任务：到点让出的脚本
+/// （`docs/codemode.md` §5）在外层结算之后还要建、还要读这些 document，任务作用域的会随外层
+/// terminal 一起退役。脚本收场时由 `codemode.rs` 的 `retire_nested` 显式退役。
 pub fn nested_address(parent: TaskId, key: &str) -> DocumentAddress {
     DocumentAddress {
         kind: NESTED_DOC.to_owned(),
-        scope: DocumentScope::Task { task: parent },
-        key: Some(key.to_owned()),
+        scope: DocumentScope::Session,
+        key: Some(format!("{parent}/{key}")),
     }
 }
 

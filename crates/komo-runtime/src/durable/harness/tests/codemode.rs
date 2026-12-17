@@ -129,7 +129,11 @@ async fn a_script_with_two_sub_calls_returns_only_its_text_and_leaves_one_nested
     let children = nested(&tasks);
     assert_eq!(children.len(), 2);
     for (child, key, name) in [(children[0], "c1", "read"), (children[1], "c2", "grep")] {
-        assert_eq!(child.owner, Some(outer.id), "owned by the codemode task");
+        // 嵌套任务是 conversation 名下的后台任务（脚本让出之后外层已经结算，还要接着建），
+        // 靠 input.parent 与 document 归到外层。
+        assert_eq!(child.owner, None, "not owned by the codemode task");
+        assert!(child.background);
+        assert_eq!(child.input["parent"], outer.id.get());
         assert_eq!(child.input["key"], key);
         assert_eq!(child.input["name"], name);
         assert_eq!(child.input["callId"], format!("m1/{key}"));
@@ -471,8 +475,8 @@ async fn a_script_timeout_kills_the_in_flight_call_and_hands_back_the_output_so_
     assert!(!view.contains("unreachable"), "{view}");
     assert!(view.contains("[killed after 1s]"), "{view}");
     assert!(view.contains("到了时限 timeout_s=1"), "{view}");
-    // 文案写明这个会话没写 timeout_s 时的默认值（home 会话 120 秒）。
-    assert!(view.contains("没写 timeout_s 时默认 120 秒"), "{view}");
+    // 文案写明这个会话没写 timeout_s 时的默认值（home 会话 45 秒）。
+    assert!(view.contains("没写 timeout_s 时默认 45 秒"), "{view}");
     assert!(view.contains("komo monitor start --on-exit"), "{view}");
     let tasks = world.tasks("komo.tool").await;
     let children = nested(&tasks);
@@ -488,7 +492,7 @@ async fn a_script_timeout_kills_the_in_flight_call_and_hands_back_the_output_so_
 #[tokio::test]
 async fn a_script_without_timeout_s_gets_the_session_types_default() {
     for (limits, expected) in [
-        (super::super::hooks::ScriptLimits::home(), 130),
+        (super::super::hooks::ScriptLimits::home(), 55),
         (super::super::hooks::ScriptLimits::worker(), 610),
     ] {
         let world = World::new();
@@ -515,7 +519,7 @@ fn the_default_script_timeout_never_exceeds_the_cap() {
     let limits = super::super::hooks::ScriptLimits::for_session(true, 300);
     assert_eq!(limits.default, Duration::from_secs(300));
     let home = super::super::hooks::ScriptLimits::for_session(false, 600);
-    assert_eq!(home.default, Duration::from_secs(120));
+    assert_eq!(home.default, Duration::from_secs(45));
     assert_eq!(home.max, Duration::from_secs(600));
 }
 
@@ -1337,9 +1341,9 @@ async fn a_nested_bash_still_running_at_the_deadline_is_handed_to_the_background
     // 脚本自己打出了「已转后台 #abc」，外层不再重复列一遍。
     assert_eq!(view.matches("已转后台 #abc").count(), 1, "{view}");
     let after = bash.detach_afters.lock().unwrap()[0].expect("嵌套 bash 带转后台时刻");
-    // home 会话默认 120 秒，留 2 秒余量给转后台。
+    // 没有接手方（测试替身）时照旧：home 会话默认 45 秒，留 2 秒余量给转后台。
     assert!(
-        after <= Duration::from_secs(118) && after > Duration::from_secs(100),
+        after <= Duration::from_secs(43) && after > Duration::from_secs(30),
         "{after:?}"
     );
     engine.close().await.unwrap();

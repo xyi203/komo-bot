@@ -105,6 +105,15 @@ pub struct CommandReply {
     pub handle: Option<String>,
 }
 
+/// `POST /v1/monitors/{handle}/wait`（`komo monitor wait`）：等转后台的命令或脚本结束，至多
+/// `timeout_secs`。对话会话里上限 9 秒（同 `bash` 的 sleep 限制），worker 会话 600 秒。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorWaitRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<u64>,
+}
+
 /// `GET /v1/tasks/{handle}` 的 query：在 Run 里跑的命令带自己的会话，只查自己派出去的；不带是操作者。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkerStatusQuery {

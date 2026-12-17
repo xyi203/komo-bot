@@ -1403,6 +1403,7 @@ async fn a_registered_foreign_process_is_finishable_and_reconciled() {
         timeout_minutes: 0,
         resume_after_restart: true,
         detached: true,
+        script: false,
         delivery: monitor::MonitorDelivery::Exit,
         started_at: 0,
         deadline: i64::MAX,

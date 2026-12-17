@@ -46,6 +46,12 @@ pub struct ReadArgs {
     /// 最多读几行。
     #[serde(default, alias = "limit", skip_serializing_if = "Option::is_none")]
     pub line_count: Option<u64>,
+    /// 图片：交给模型前缩到不宽于这么多像素（默认 [`crate::images::DEFAULT_IMAGE_WIDTH`]，0 = 原图）。
+    #[serde(default, alias = "maxWidth", skip_serializing_if = "Option::is_none")]
+    pub max_width: Option<u32>,
+    /// 图片：只看其中一块（原图像素）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop: Option<crate::images::Crop>,
 }
 
 /// 交回模型的结构化结果。
@@ -104,14 +110,27 @@ impl Tool for ReadTool {
         ToolDefinition {
             name: "read".into(),
             description: "读取一份文本：本地文件，或资源入口 skill:// / tool:// / artifact://。大文件会截断，并列出未读的行范围。\
-                 PNG / JPEG / GIF / WebP 图片整张附在结果里给你看。"
+                 PNG / JPEG / GIF / WebP 图片附在结果里给你看：宽于 1280 像素的默认缩到 1280 宽，看细节用 crop 裁一块，或 max_width: 0 看原图。"
                 .into(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "本地路径（相对路径按工作目录解析）；skill://（列 skills）、skill://<名字>[/文件]、tool://（列工具）、tool://<工具>[/doc|/schema]，或输出被截断时给出的 artifact:// 引用" },
                     "start_line": { "type": "integer", "minimum": 1, "description": "从第几行开始读，1 起" },
-                    "line_count": { "type": "integer", "minimum": 1, "description": "最多读几行" }
+                    "line_count": { "type": "integer", "minimum": 1, "description": "最多读几行" },
+                    "max_width": { "type": "integer", "minimum": 0, "description": "图片：缩到不宽于这么多像素再给你看，默认 1280，0 = 原图" },
+                    "crop": {
+                        "type": "object",
+                        "description": "图片：只看其中一块（原图像素，左上角为原点）",
+                        "properties": {
+                            "x": { "type": "integer", "minimum": 0 },
+                            "y": { "type": "integer", "minimum": 0 },
+                            "width": { "type": "integer", "minimum": 1 },
+                            "height": { "type": "integer", "minimum": 1 }
+                        },
+                        "required": ["x", "y", "width", "height"],
+                        "additionalProperties": false
+                    }
                 },
                 "required": ["path"],
                 "additionalProperties": false
@@ -215,7 +234,8 @@ impl Tool for ReadTool {
             None => args.path.clone(),
         };
         if let Some(mime) = image_mime(&bytes) {
-            return image_output(display, mime, bytes, &version).await;
+            let max_width = args.max_width.unwrap_or(crate::images::DEFAULT_IMAGE_WIDTH);
+            return image_output(display, mime, bytes, &version, max_width, args.crop).await;
         }
         let text = as_text(bytes, path)?;
         let result = slice(&text, &version, &args, self.byte_limit, &display);
@@ -240,19 +260,29 @@ async fn image_output(
     mime: &str,
     bytes: Vec<u8>,
     version: &FileVersion,
+    max_width: u32,
+    crop: Option<crate::images::Crop>,
 ) -> Result<ToolOutput, ToolError> {
     let original = bytes.len();
-    let image = crate::images::fit(ToolImage {
-        mime: mime.to_string(),
-        bytes,
-    })
+    let viewed = crate::images::view(
+        ToolImage {
+            mime: mime.to_string(),
+            bytes,
+        },
+        max_width,
+        crop,
+    )
     .await
     .map_err(|reason| ToolError::Failed {
-        message: format!(
-            "{display} 是一张 {mime} 图片，{original} 字节，超过可以交给模型的上限 {IMAGE_LIMIT_BYTES} 字节，\
-             自动缩小也没成（{reason}）。先裁剪或转换成更小的图再读"
-        ),
+        message: match crop {
+            Some(_) => format!("{display} 裁不出这一块：{reason}"),
+            None => format!(
+                "{display} 是一张 {mime} 图片，{original} 字节，超过可以交给模型的上限 {IMAGE_LIMIT_BYTES} 字节，\
+                 自动缩小也没成（{reason}）。先裁剪或转换成更小的图再读"
+            ),
+        },
     })?;
+    let image = viewed.image;
     let mut preview = format!(
         "{display} 是一张 {mime} 图片，{original} 字节 · 版本 {}",
         version.shown()
@@ -263,7 +293,23 @@ async fn image_output(
         "mime": mime,
         "bytes": original,
     });
-    if image.bytes.len() != original {
+    if let Some((width, height)) = viewed.original {
+        result["width"] = serde_json::json!(width);
+        result["height"] = serde_json::json!(height);
+        preview.push_str(&format!("，{width}×{height}"));
+    }
+    if let Some((width, height)) = viewed.sent {
+        let how = match crop {
+            Some(crop) => format!("裁出 ({}, {}) 起的一块", crop.x, crop.y),
+            None => "缩小".into(),
+        };
+        preview.push_str(&format!(
+            "（{how}，{width}×{height}、{} 字节的 {} 交给模型；看细节用 crop 裁一块，或 max_width: 0 看原图）",
+            image.bytes.len(),
+            image.mime
+        ));
+        result["sent"] = serde_json::json!({ "mime": image.mime, "bytes": image.bytes.len(), "width": width, "height": height });
+    } else if image.bytes.len() != original {
         preview.push_str(&format!(
             "（超过上限，已缩成 {} 字节的 {} 交给模型）",
             image.bytes.len(),
@@ -1125,6 +1171,48 @@ mod tests {
                 reason: "start_line 之前".into()
             }
         );
+    }
+
+    /// 宽截图默认缩到 1280 宽交给模型，正文写原尺寸与交出去的尺寸；crop 只交那一块。
+    #[tokio::test]
+    async fn a_wide_screenshot_is_narrowed_and_a_crop_sends_only_that_region() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = context(dir.path());
+        let shot = image::RgbImage::from_fn(2880, 1800, |x, y| {
+            image::Rgb([(x % 251) as u8, (y % 241) as u8, 7])
+        });
+        shot.save(dir.path().join("shot.png")).unwrap();
+        let tool = ReadTool::new();
+        let read = |args: serde_json::Value| {
+            let (tool, ctx) = (&tool, &ctx);
+            async move {
+                let plan = tool.prepare(args, ctx).await.unwrap();
+                tool.execute(plan, ctx, &mut writer(ctx)).await.unwrap()
+            }
+        };
+        let output = read(serde_json::json!({ "path": "shot.png" })).await;
+        let preview = output.preview.clone().unwrap();
+        assert!(preview.contains("2880×1800（缩小，1280×800、"), "{preview}");
+        assert_eq!(output.result["sent"]["width"], 1280, "{}", output.result);
+        let sent = image::load_from_memory(&output.images[0].bytes).unwrap();
+        assert_eq!((sent.width(), sent.height()), (1280, 800));
+
+        let output = read(serde_json::json!({
+            "path": "shot.png",
+            "crop": { "x": 100, "y": 50, "width": 600, "height": 200 }
+        }))
+        .await;
+        let sent = image::load_from_memory(&output.images[0].bytes).unwrap();
+        assert_eq!((sent.width(), sent.height()), (600, 200));
+        assert!(
+            output
+                .preview
+                .unwrap()
+                .contains("裁出 (100, 50) 起的一块，600×200")
+        );
+
+        let output = read(serde_json::json!({ "path": "shot.png", "maxWidth": 0 })).await;
+        assert!(output.result.get("sent").is_none(), "{}", output.result);
     }
 
     #[tokio::test]

@@ -23,6 +23,44 @@ use super::tx::Tx;
 
 const SCAN_PAGE: usize = 256;
 
+/// [`TaskRuntime::detached`]：没有 invocation 的提交、等待与 abort。
+#[derive(Clone)]
+pub struct DetachedRuntime {
+    sched: Arc<Sched>,
+    conversation: ConversationId,
+}
+
+impl DetachedRuntime {
+    pub(super) fn new(sched: Arc<Sched>, conversation: ConversationId) -> Self {
+        Self {
+            sched,
+            conversation,
+        }
+    }
+
+    pub fn conversation(&self) -> ConversationId {
+        self.conversation
+    }
+
+    /// 一次不绑定任务的提交（同 `Engine::commit`）。
+    pub async fn commit<T: Send>(
+        &self,
+        f: impl for<'a> FnOnce(&'a mut Tx) -> TxFuture<'a, T> + Send,
+    ) -> Result<T, DurableError> {
+        self.sched.line.commit(None, f).await
+    }
+
+    /// 提交 abort 标记并等它终结。
+    pub async fn abort_task(&self, id: TaskId) -> Result<(), DurableError> {
+        self.sched.abort(id, false).await?;
+        self.sched.wait_for_task(id).await.map(|_| ())
+    }
+
+    pub async fn wait_for_task(&self, id: TaskId) -> Result<TaskRecord, DurableError> {
+        self.sched.wait_for_task(id).await
+    }
+}
+
 #[derive(Clone)]
 pub struct TaskRuntime {
     sched: Arc<Sched>,
@@ -55,6 +93,15 @@ impl TaskRuntime {
     /// 提交线（编排的纯函数入口读已提交的状态要用它）。
     pub fn line(&self) -> super::line::Line {
         self.sched.line.clone()
+    }
+
+    /// 不绑这次 invocation 的引擎入口：这个任务结算之后还要接着用的一方（到点让出的 codemode
+    /// 脚本，`harness/codemode.rs`）拿它建任务、等任务、abort 任务。
+    pub fn detached(&self) -> DetachedRuntime {
+        DetachedRuntime {
+            sched: self.sched.clone(),
+            conversation: self.invocation.conversation,
+        }
     }
 
     /// 在线上重读并把关当前任务，调 `change`，再把它返回的状态（若有）与回调的 entry、

@@ -157,8 +157,10 @@ worker → 宿主   {"call": name, "args": {…}, "id", "defer": true}（不等�
 { status: "completed" | "failed", text: string, result: unknown }
 ```
 
-bash 非零退出正常返回 `status: "failed"` 与 `result.exit_code`，脚本可检查后继续。
-它的 `text` 用 kernel full 投影，放得下（30 KiB / 2000 行以内）给全文，放不下给开头 2 KiB 预览加裁剪说明，并附 `artifact://…/result`；
+bash 非零退出不抛错、不算失败：`status: "failed"` 与 `result.exit_code`，脚本可检查后继续；外层摘要单独计「bash 非零退出 k 次」，模型直接调时投影头写 `exit N`。
+`read` 找不到文件也不抛错，返回 `{ status: "failed", text: "… 不存在", result: null }`；`edit` 对不上照旧抛 `ToolError`。
+`text` 是不带抬头的干净正文（`projection::project_body`）：bash 只给 stdout，stderr 非空接在 `[stderr]` 后，非零退出开头一行 `exit=N`，超时开头一行说明；图片 `read` 是一行「[图片 路径（mime，大小），已附在结果里]」。
+它用 kernel full 投影，放得下（30 KiB / 2000 行以内）给全文，放不下给开头 2 KiB 预览加裁剪说明，并附 `artifact://…/result`；
 原始 stdout / stderr 留在 blob，脚本可以再调 `await tools.read(...)`。
 
 普通执行/参数/不支持操作的错误 reject 为真正的 `ToolError`（`err instanceof ToolError && err instanceof Error`），可被 `try/catch` 捕获；这些结果也持久化。
@@ -229,7 +231,7 @@ tools.mcp__git_hub__list_issues(args: { owner: string; repo: string })
 
 发现函数（含 `api()`）在 `prelude.js` 里本地做完（BM25F 字段加权 + 弱动词同义扩展 + CJK 分词），不经宿主、不记账，也不进指纹。
 
-结果正文：正常时 `text()` 各段按顺序，`<console>` 段随后，最后是调用摘要（`调用了 3 次工具：read×2、rg×1`）。
+结果正文：正常时 `text()` 各段按顺序，`<console>` 段随后。外层 `[codemode · 状态 · 耗时]` 抬头只在非完成、跑满 10 秒或要截断时给，不带流大小；末尾调用摘要（`调用了 3 次工具：read×2、rg×1；bash 非零退出 1 次（exit 1×1）`）只在有 bash 非零退出、调用超过 5 次或正文要截断时给。`text(r)` 遇到子调用结果只打 `r.text`，失败前加 `[失败] `（bash 非零退出不加）。
 子调用失败但脚本处理后正常结束时，失败计数放到正文首部，外层状态仍为 completed。
 脚本异常时先给异常首行（`codemode_text::failure_prefix`）、调用摘要，再接脚本输出、console 与完整 JS 堆栈（行号即用户脚本行号）。
 失败首部最多列 8 个子调用的 `c1..c256`、工具名、状态与原始输出的 `artifact://…/result` 入口。
@@ -265,7 +267,7 @@ tools.mcp__git_hub__list_issues(args: { owner: string; repo: string })
 
 ## 8. 限制
 
-- 时限：`[execution] call_timeout_secs`，包含等待工具与恢复后等待 probe 的时间，到点 SIGKILL worker；嵌套 bash 不转后台，长命令可在脚本外调。完整输出落盘，模型视图最多 30 KiB / 2000 行；内层调用最多 256 次。
+- 时限：`[execution] call_timeout_secs`，包含等待工具与恢复后等待 probe 的时间，到点 SIGKILL worker。嵌套 bash 带着「脚本到点前 2 秒」的转后台时刻（`Input::Nested.detachAt`，Unix 毫秒）：那时还没完的交给现有的转后台逻辑（`Detacher::adopt`，同模型直接调的 bash），脚本拿到「已转后台 #短号」与已有输出，后续子调用照常、脚本到点结束时外层结果逐个列出转后台的命令并写明没有被杀、跑完按 bash-done 唤醒；时限短到留不出余量（≤2 秒）或重启后接着跑、已过了那个时刻的，照旧被杀。`timeout_s` 默认 home 120 秒、worker 600 秒（`ScriptLimits`），超时文案写明默认值。完整输出落盘，模型视图最多 30 KiB / 2000 行；内层调用最多 256 次。
 - 内存、输出、燃料与栈深限制见 §4 的表。
 - 脚本之间不共享状态（pi 的 `store/load` 不做）。
 - 不跑模型（pi 的 `models` 不做）。

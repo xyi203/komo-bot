@@ -50,6 +50,7 @@ fn the_lean_base_stays_under_650_tokens() {
     // 650 → 665：命令表加了 `komo bot` 一行（bot 之间来往，docs/redesign-bots.md §3）。
     // 665 → 715：SOUL 从「只在用户要求时改」改成主动更新的规则（docs/memory-redesign.md §5.2）。
     // 715 → 830：写出真实的超时数字、对话里 sleep 的规则、「环境问题」出口与用量行的读法（unhobbling 第一批）。
+    // 830 不变：加了「独立步骤并进同一个脚本」，sleep 那句与超时句同时缩短（codemode 第一批第 9 条）。
     assert!(tokens < 830, "{tokens} token：{base}");
     // 段快照：命令表与行为约定都在。
     for needle in [
@@ -102,9 +103,7 @@ fn the_home_base_states_the_script_limits_and_the_sleep_rule() {
         "{base}"
     );
     assert!(
-        base.contains(
-            "sleep 到 10 秒以上会被拒，因为对话要随时能回复用户；等一个状态用 komo monitor"
-        ),
+        base.contains("对话里 bash 不能 sleep 10 秒以上；等状态用 komo monitor"),
         "{base}"
     );
     assert!(!base.contains("有上限）"), "旧的含糊写法：{base}");
@@ -231,4 +230,16 @@ fn project_files_render_only_when_non_blank() {
     );
     assert_eq!(blank, bare, "空白的规范文件不留空标题");
     assert!(!bare.contains("项目规范"), "{bare}");
+}
+
+/// codemode 第一批第 9 条 / 第 11 条方案 2：引导把独立步骤并进同一个脚本，说清到点的命令会转后台。
+#[test]
+fn the_base_asks_for_one_script_per_batch_of_independent_steps() {
+    let base = build(Path::new("/w"), &[], &[]);
+    assert!(base.contains("互不依赖的几步"), "{base}");
+    assert!(base.contains("并进同一个脚本"), "{base}");
+    assert!(
+        base.contains("到点还在跑的 shell 命令自动转后台，跑完叫醒你"),
+        "{base}"
+    );
 }

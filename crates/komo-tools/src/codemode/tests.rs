@@ -1296,6 +1296,7 @@ const bad = await tools.read({ path: "b" });
 text(ok);
 text(bad);
 text({ status: "completed", text: "x", result: null, extra: 1 });
+text({ status: "failed", text: "exit=1\n", result: { exit_code: 1, timed_out: false } });
 "#,
             &["read".to_string()],
             &ScriptCatalog::default(),
@@ -1316,4 +1317,5 @@ text({ status: "completed", text: "x", result: null, extra: 1 });
         outcome.outputs[2].contains("\"extra\": 1"),
         "别的对象照旧打 JSON"
     );
+    assert_eq!(outcome.outputs[3], "exit=1\n", "bash 非零退出不标失败");
 }

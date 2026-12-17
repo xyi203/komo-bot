@@ -37,7 +37,10 @@
     const keys = Object.keys(value);
     if (keys.length !== 3 || !("status" in value) || !("result" in value)) return undefined;
     if (typeof value.text !== "string" || typeof value.status !== "string") return undefined;
-    if (value.status === "failed") return "[失败] " + value.text;
+    // bash 非零退出不算失败：正文开头已有 exit=N。
+    const r = value.result;
+    const nonzero = r && typeof r === "object" && typeof r.exit_code === "number" && r.exit_code !== 0 && !r.timed_out;
+    if (value.status === "failed" && !nonzero) return "[失败] " + value.text;
     if (value.status === "uncertain") return "[结果不明] " + value.text;
     return value.text;
   }

@@ -61,16 +61,17 @@ impl Tool for CodemodeTool {
                           text(r.text);\n\
                           脚本跑在纯内存 djs（严格模式 JS + TS 类型擦除）沙箱里，没有文件、网络、子进程、环境变量，都经下面的入口：\n\
                           - $`命令`：跑 bash（含 komo …），${} 插值自动按 shell 单词转义。返回 { status, text, result }；\
-                          非零退出也正常返回 status='failed' 与 result.exit_code，不抛错。\n\
-                          - read(path) 读文件，能看图；edit({ path, edits: [{ match_text, replace_text }] }) 改文件，同一文件多处一次改完。\
+                          text 是 stdout（stderr 接在 [stderr] 后，非零退出时开头一行 exit=N）。非零退出不抛错、不算工具失败：\
+                          status='failed'，退出码在 result.exit_code。\n\
+                          - read(path) 读文件，能看图，也返回 { status, text, result }，文件不存在时 status='failed'、不抛错；edit({ path, edits: [{ match_text, replace_text }] }) 改文件，同一文件多处一次改完。\
                           搜索用 $`rg …`（没装 rg 的机器用 grep -rn），新建或整体覆盖文件用 shell。\n\
                           - tools.<名字>(args)：外部服务，先 await api(\"服务名或要找的功能\") 查签名。参数是单个对象，\
                           返回 { status, text, result }，先查 status；MCP 的 result 是原生 CallToolResult，数据在 structuredContent \
                           或 JSON.parse(content 里的 text)，外层没有 data。名字里的 - 写成 _，写错立即抛带候选的 ToolError。\n\
-                          - 并发用 Promise.all / allSettled。text(value) 加一段输出（非字符串转成缩进 JSON），也可顶层 return；\
+                          - 互不依赖的几步放进同一个脚本，并发用 Promise.all / allSettled。text(value) 加一段输出（非字符串转成缩进 JSON；子调用结果只打它的 text），也可顶层 return；\
                           console.log 附在末尾。ToolError 是工具调用失败或被拒时抛的 Error 子类。\n\
-                          - timeout_s 省略时 home 会话 120 秒、worker 会话 600 秒，上限 home 600、worker 7200（以系统提示里的数为准）；到点杀掉在跑的命令并返回已有输出，不转后台，\
-                          更久用 komo monitor start --on-exit 或交给 worker。\n\
+                          - timeout_s 省略时 home 会话 120 秒、worker 会话 600 秒，上限 home 600、worker 7200（以系统提示里的数为准）；到点时还在跑的 shell 命令转后台（跑完唤醒你），\
+                          其余子调用被杀，返回已有输出；更久的也可以 komo monitor start --on-exit 或交给 worker。\n\
                           脚本不会在 Gateway 重启后重放：被打断时只告诉你已执行了哪些子调用。\n\
                           完整参考：read(\"tool://codemode/doc\")。"
                 .into(),
@@ -88,7 +89,7 @@ impl Tool for CodemodeTool {
                     "timeout_s": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "墙钟上限，秒；省略时 home 会话 120、worker 会话 600，上限按会话类型（home 600、worker 7200）。到点杀进程组并返回已有输出"
+                        "description": "墙钟上限，秒；省略时 home 会话 120、worker 会话 600，上限按会话类型（home 600、worker 7200）。到点还在跑的 shell 命令转后台，其余被杀，返回已有输出"
                     }
                 },
                 "required": ["description", "code"],

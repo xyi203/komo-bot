@@ -1,7 +1,6 @@
 import {
   createAutomation,
   deleteAutomation,
-  fetchBotActivity,
   keys,
   runAutomation,
   setLookAround,
@@ -14,7 +13,7 @@ import {
   uuid,
 } from "@komo/api";
 import type { AutomationSummary, BotRow, LookAroundFrequency } from "@komo/protocol";
-import { useQueries, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { Icon, type IconName } from "@/components/icon";
@@ -164,20 +163,14 @@ export function AutomationsPage() {
     () => new Map((matters.data ?? []).map((item) => [item.id, item.title])),
     [matters.data],
   );
-  // 按 bot 分组：内置的从 id 认出 bot；用户建的列表里不带 bot，用每个 bot 的 activity 里的定时认领；只有一个 bot 时全归它。
+  // 按 bot 分组：归属由 Gateway 在清单行里给出（`bot`），不再按 bot 逐个拉活动反推。
   const bots = useBots().data?.bots ?? [];
-  const activities = useQueries({
-    queries: bots.map((bot) => ({ queryKey: keys.botActivity(bot.id), queryFn: () => fetchBotActivity(bot.id), retry: false })),
-  });
-  const owners = new Map<string, string>();
-  activities.forEach((activity, index) => activity.data?.automations.forEach((automation) => owners.set(automation.id, bots[index]!.id)));
-  const botOf = (item: AutomationSummary) =>
-    lookAroundAgent(item.id) ?? tidyUpAgent(item.id) ?? owners.get(item.id) ?? (bots.length === 1 ? bots[0]!.id : null);
+  const botOf = (item: AutomationSummary) => item.bot ?? (bots.length === 1 ? bots[0]!.id : null);
   const groups = bots.map((bot) => {
     const mine = items.filter((item) => botOf(item) === bot.id);
     // Gateway 只列开启的整理，关掉后仍要能为同一个助手重新开启。
     if (!mine.some((item) => tidyUpAgent(item.id))) {
-      mine.push({ id: `tidy-up:${bot.id}`, title: m.au_tidy(), kind: "built-in", builtin: true, state: "paused", schedule: "" });
+      mine.push({ id: `tidy-up:${bot.id}`, title: m.au_tidy(), kind: "built-in", builtin: true, state: "paused", schedule: "", bot: bot.id });
     }
     return { bot, rows: [...mine.filter((item) => !item.builtin), ...mine.filter((item) => item.builtin)] };
   });

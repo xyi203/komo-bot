@@ -172,6 +172,9 @@ pub struct AutomationSummary {
     #[cfg_attr(feature = "ts", ts(as = "Option<bool>"))]
     #[serde(default, skip_serializing_if = "is_false")]
     pub builtin: bool,
+    /// 归哪个 bot（bot id）。清单接口算好给出，网页不用再按 bot 去拉活动反推。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

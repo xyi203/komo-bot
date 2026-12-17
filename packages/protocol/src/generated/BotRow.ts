@@ -39,7 +39,7 @@ session: SessionId, status: BotStatus,
  */
 needs_you: number, 
 /**
- * 这个 bot 提的、还没答复的 `item ask` 条数。
+ * 这个 bot 提的、还没答复的 `item comment --ask` 条数。
  */
 asks: number, 
 /**

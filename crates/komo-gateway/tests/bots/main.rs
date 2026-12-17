@@ -558,6 +558,26 @@ async fn the_activity_of_a_bot_holds_only_what_belongs_to_it() {
         !ids(&theirs).contains(&format!("tidy-up:{DEFAULT_BOT_ID}")),
         "{theirs}"
     );
+    // 清单接口本身就带归属（`bot`），网页按它分组，不用再按 bot 逐个拉活动。
+    let (status, list) = gateway.get_json("/v1/automations").await;
+    assert_eq!(status, 200, "{list}");
+    let owner_of = |id: &str| {
+        list["automations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["id"] == id)
+            .unwrap_or_else(|| panic!("清单里没有 {id}：{list}"))["bot"]
+            .clone()
+    };
+    assert_eq!(
+        owner_of(&format!("tidy-up:{DEFAULT_BOT_ID}")),
+        DEFAULT_BOT_ID
+    );
+    assert_eq!(
+        owner_of(&format!("tidy-up:{ledger_id}")),
+        ledger_id.as_str()
+    );
     assert!(
         !ids(&theirs)
             .iter()

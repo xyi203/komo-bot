@@ -10,7 +10,7 @@ import type { TaskSummary } from "./TaskSummary";
  */
 export type BotActivity = { 
 /**
- * Needs you：这个 bot 提的、还没答复的 `item ask`，最早的在前。
+ * Needs you：这个 bot 提的、还没答复的 `item comment --ask`，最早的在前。
  */
 asks: Array<ItemAsk>, 
 /**

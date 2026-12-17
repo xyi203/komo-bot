@@ -83,9 +83,12 @@ async fn wait(
     let capped = (asked > cap)
         .then(|| format!("（对话会话里最多等 {cap} 秒）"))
         .unwrap_or_default();
+    // 普通监听的结束通知不能被 wait 拿走：只认转后台的命令与脚本。
     let outcome = match core.harness.deps().orchestration.detacher() {
-        Some(detacher) => detacher.wait(record.id, Duration::from_secs(secs)).await,
-        None => DetachedWait::Gone,
+        Some(detacher) if record.is_detached() => {
+            detacher.wait(record.id, Duration::from_secs(secs)).await
+        }
+        _ => DetachedWait::Gone,
     };
     let text = match outcome {
         DetachedWait::Done {

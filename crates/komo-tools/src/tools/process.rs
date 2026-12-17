@@ -487,15 +487,31 @@ pub async fn drive(
     Ok(Driven::Done(outcome))
 }
 
+/// TERM 整个进程组，等直接子进程回收**并且**整组都没了；超时升级 SIGKILL 再等一轮。
+/// 只等 `child.wait()` 不够：直接子进程退了，忽略 TERM 的孙子还会留在组里。
 async fn reap(child: &mut tokio::process::Child, pgid: u32) {
     kill_process_group(pgid, "TERM").await;
-    if tokio::time::timeout(REAP_TIMEOUT, child.wait())
-        .await
-        .is_err()
-    {
+    if !group_gone(child, pgid, REAP_TIMEOUT).await {
         kill_process_group(pgid, "KILL").await;
-        let _ = tokio::time::timeout(REAP_TIMEOUT, child.wait()).await;
+        group_gone(child, pgid, REAP_TIMEOUT).await;
     }
+}
+
+async fn group_gone(child: &mut tokio::process::Child, pgid: u32, limit: Duration) -> bool {
+    let waited = async {
+        let _ = child.wait().await;
+        while group_exists(pgid) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(limit, waited).await.is_ok()
+}
+
+/// `kill(-pgid, 0)`：组里还有进程（含僵尸，等它被收走）就是真。
+fn group_exists(pgid: u32) -> bool {
+    // SAFETY: 信号 0 只做存在性检查，不发信号。
+    let rc = unsafe { libc::kill(-(pgid as i32), 0) };
+    rc == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
 }
 
 async fn forward(

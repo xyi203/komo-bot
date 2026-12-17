@@ -79,6 +79,8 @@ pub(crate) const STDERR_TAIL_LINES: usize = 20;
 const RECENT_RESULTS: usize = 32;
 /// 停机时等泵收尾的上限（`run_child` 自己 TERM → KILL 各等 5 秒）。
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(12);
+/// 停一个监听时等它收场的上限：TERM 与 KILL 各等 5 秒，再留一点余量。
+const STOP_WAIT: Duration = Duration::from_secs(12);
 
 /// 监听为什么结束了。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -265,7 +267,18 @@ impl GatewayMonitorRunner {
             },
             // 发送端没交就没了：停机或被停。
             Ok(Err(_)) => DetachedWait::Gone,
-            Err(_) => DetachedWait::Running,
+            Err(_) => {
+                // 超时：接收端随这次返回被丢掉，把它留在表里的发送端清掉，
+                // 否则 `hand_over` 会把结束正文交给一个没人听的 waiter，真正的消息也就不发了。
+                let mut waiters = self.waiters.lock().expect("等待表");
+                if let Some(senders) = waiters.get_mut(&id) {
+                    senders.retain(|sender| !sender.is_closed());
+                    if senders.is_empty() {
+                        waiters.remove(&id);
+                    }
+                }
+                DetachedWait::Running
+            }
         }
     }
 
@@ -612,9 +625,19 @@ impl MonitorRunner for GatewayMonitorRunner {
         }
     }
 
+    /// 取消并**等进程组确认退出**（`run_child` 自己 TERM → KILL 各等 5 秒）才返回；到 [`STOP_WAIT`] 还没收场
+    /// 就带着警告返回，不无限挂住操作者。登记由调用方在这之后写成 `ended{stopped}`。
     async fn stop(&self, id: u64) -> Result<(), MonitorError> {
         if let Some(live) = self.running.lock().expect("监听表").get(&id) {
             end_with(&live.ending, &live.cancel, Ending::Stopped);
+        }
+        let deadline = Instant::now() + STOP_WAIT;
+        while self.is_running(id) {
+            if Instant::now() >= deadline {
+                tracing::warn!(monitor = id, "停监听：等了 {STOP_WAIT:?} 进程还没收场");
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
         Ok(())
     }

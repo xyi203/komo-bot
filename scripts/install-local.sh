@@ -18,7 +18,7 @@
 #      清掉被换下的那一代。Gateway 每次请求都读文件，换网页不用重启；--web-only 只做这一步。
 #      找不到 pnpm 时跳过并提示（--web-only 时报错）。
 #   4. komo gateway restart。在 komo 的 bash 工具里跑时，Gateway 会等这条命令的结果记进
-#      会话之后再重启；声明了 resume_after_restart 的监听重启后自动重挂（docs/monitor.md §5）。
+#      会话之后再重启；转后台的作业在重启后由 Gateway 对账交回「已中断」。
 set -euo pipefail
 
 prefix="${KOMO_PREFIX:-${HOME}/.local/bin}"

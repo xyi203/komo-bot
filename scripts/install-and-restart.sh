@@ -28,7 +28,7 @@
 #   5. 调用方等结果：不在 komo 里跑（没有 KOMO_RUN）时前台直接等 result 并打印（--no-wait 不等）。
 #      在 komo 的 bash 里跑时，这条命令就在要被重启的 Gateway 里，打印等结果的命令后立刻返回（约 5 秒后
 #      才重启，结果先落进会话）；重启后跑打印出来的 --wait（没出结果会等，最多 5 分钟，KOMO_INSTALL_WAIT_SECS
-#      可改），或者用 komo monitor start --on-exit 挂着它。
+#      可改），或者建一个带 precheck 的 `komo automation create --once` 等 result 出来。
 #
 # 安装锁：flock 只护住「看谁占着、写上自己」这一小段；占用记在 install.owner（pid、临时单元名、备份目录）。
 # 前台阶段由本进程占着，交给临时单元时把单元名一起写上，单元跑完删掉 owner。pid 不在、单元也不在跑的
@@ -98,6 +98,9 @@ journal() {
 }
 
 http_code() { curl -s -o /dev/null -w '%{http_code}' --max-time 3 "${url}" 2>/dev/null || true; }
+# Gateway 自己报的构建信息（/healthz）：核对「在跑的是不是新进程」要看它，不是磁盘上的二进制。
+health_json() { curl -s --max-time 3 "${url%/}/healthz" 2>/dev/null || true; }
+health_field() { printf '%s' "$1" | sed -n "s/.*\"$2\":\"\([^\"]*\)\".*/\1/p"; }
 
 latest_backup() {
   local found
@@ -241,6 +244,26 @@ verify() {
     else echo "check：二进制里没有「${KB_CHECK}」"; problems+=("--check 的文字不在二进制里"); fi
   fi
   since="${KB_STARTED:-5 min ago}"
+  local health running disk started_at restart_at started_epoch
+  health="$(health_json)"
+  running="$(health_field "${health}" version)"
+  disk="$("${prefix}/komo" --version 2>/dev/null | awk '{print $NF}' || true)"
+  if [ -z "${running}" ]; then
+    echo "Gateway 版本：/healthz 没给出 version"; problems+=("/healthz 读不到 Gateway 版本")
+  elif [ -n "${disk}" ] && [ "${running}" != "${disk}" ]; then
+    echo "Gateway 版本：在跑 ${running}，磁盘上是 ${disk}"; problems+=("在跑的 Gateway（${running}）不是磁盘上装的版本（${disk}）")
+  else
+    echo "Gateway 版本：${running}（/healthz）"
+  fi
+  # 重启失败时旧进程还在答 200：新进程的启动时刻必须晚于我们发出重启的时刻。
+  restart_at="$(cat "${backup}/restart-at" 2>/dev/null || true)"
+  started_at="$(health_field "${health}" started_at)"
+  if [ -n "${restart_at}" ] && [ -n "${started_at}" ]; then
+    started_epoch="$(date -d "${started_at}" +%s 2>/dev/null || true)"
+    if [ -n "${started_epoch}" ] && [ "${started_epoch}" -lt "${restart_at}" ]; then
+      echo "启动时刻：${started_at}，早于这次重启"; problems+=("Gateway 的启动时刻早于这次重启，仍是旧进程")
+    fi
+  fi
   local bad
   bad="$(journal --since "${since}" | grep -E 'panic|ERROR' || true)"
   if [ -n "${bad}" ]; then
@@ -250,7 +273,7 @@ verify() {
     echo "journalctl（${since} 起）：没有 panic / ERROR"
   fi
   if [ ${#problems[@]} -eq 0 ]; then
-    echo "结论：OK —— $("${prefix}/komo" --version 2>/dev/null || echo komo) 在跑。"
+    echo "结论：OK —— komo ${running:-?}（Gateway 自己报的版本）在跑。"
   else
     local joined
     joined="$(printf '%s；' "${problems[@]}")"
@@ -293,26 +316,33 @@ poll() {
 
 finish() {
   exec >>"${backup}/restart.log" 2>&1
-  local outcome
+  local outcome restart_ok=1
   if [ "${finish_what}" = rollback ]; then
     echo "$(date -Is) 按要求回滚到 ${backup}"
     restore_backup
-    sudo -n systemctl restart "${unit}"
-    if poll; then outcome=ROLLBACK_OK; else outcome=ROLLBACK_FAILED; fi
+    date +%s > "${backup}/restart-at"
+    if sudo -n systemctl restart "${unit}" && poll; then outcome=ROLLBACK_OK; else outcome=ROLLBACK_FAILED; fi
     echo "${outcome} $(date -Is)"
   else
     echo "$(date -Is) ${KB_DELAY:-2} 秒后重启 ${unit}"
     sleep "${KB_DELAY:-2}"
     echo "$(date -Is) systemctl restart ${unit}"
-    if ! sudo -n systemctl restart "${unit}"; then echo "$(date -Is) systemctl restart 失败"; fi
-    if poll; then
+    date +%s > "${backup}/restart-at"
+    # 重启命令本身失败：旧进程多半还在答 200，poll 会误判成功，所以失败直接走回滚。
+    restart_ok=1
+    if ! sudo -n systemctl restart "${unit}"; then
+      echo "$(date -Is) systemctl restart 失败"
+      restart_ok=0
+    fi
+    if [ "${restart_ok}" = 1 ] && poll; then
       outcome=RESTART_OK
       echo "RESTART_OK $(date -Is)"
     else
       echo "$(date -Is) 新版本没起来，回滚"
       journal -n 30 || true
       restore_backup
-      sudo -n systemctl restart "${unit}" || true
+      date +%s > "${backup}/restart-at"
+      sudo -n systemctl restart "${unit}" || echo "$(date -Is) 回滚时 systemctl restart 也失败了"
       outcome=ROLLED_BACK
       if poll; then echo "ROLLED_BACK $(date -Is)（旧版本已起来）"; else echo "ROLLED_BACK $(date -Is)（回滚后网页仍不是 200，要人看）"; fi
     fi
@@ -356,7 +386,7 @@ launch() {
 
 after_launch() {
   if [ -n "${KOMO_RUN:-}" ] || [ "${nowait}" = 1 ]; then
-    [ -n "${KOMO_RUN:-}" ] && echo "    本命令所在的 Gateway 也会重启：等重启之后再跑下面这条（没出结果会等，最多 5 分钟），或用 komo monitor start --on-exit 挂着它。"
+    [ -n "${KOMO_RUN:-}" ] && echo "    本命令所在的 Gateway 也会重启：等重启之后再跑下面这条（没出结果会等，最多 5 分钟），或用 komo automation create 挂一个 precheck 等它。"
     echo "等结果：bash ${backup}/install-and-restart.sh --wait ${backup}"
     echo "回滚：bash ${backup}/install-and-restart.sh --rollback ${backup}"
     exit 0

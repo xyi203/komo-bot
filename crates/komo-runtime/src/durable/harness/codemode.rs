@@ -1030,29 +1030,40 @@ async fn read_doc(
 
 /// abort 外层名下所有还活着的嵌套任务并等它们终结。它们是 conversation 名下的后台任务，不随外层
 /// 级联，按 document 里的任务 ID 一个个收。失败不挡路。
+/// 终结那笔提交会把结果写进 document，所以 `result` 已有的不再 abort（正常结束时绝大多数都是这样）。
 pub(super) async fn abort_nested(host: &DetachedRuntime, outer: TaskId) {
     let Ok(docs) = load_docs(host, outer).await else {
         return;
     };
-    let live = docs.iter().map(|doc| doc.task_id).map(|id| {
-        let host = host.clone();
-        async move {
-            if let Err(error) = host.abort_task(id).await {
-                tracing::debug!(task = %id, %error, "abort 嵌套任务没成功");
+    let live = docs
+        .iter()
+        .filter(|doc| doc.result.is_none())
+        .map(|doc| doc.task_id)
+        .map(|id| {
+            let host = host.clone();
+            async move {
+                if let Err(error) = host.abort_task(id).await {
+                    tracing::debug!(task = %id, %error, "abort 嵌套任务没成功");
+                }
             }
-        }
-    });
+        });
     futures_util::future::join_all(live).await;
 }
 
-/// 外层任务在重启后停在 `execute`：脚本不重放。名下还没开始的嵌套任务（意图都没提交）收掉，
-/// 其余的等它们落下结果——子进程还活着的由它们自己的 `probe` 等到结束——再把已执行的子调用
-/// 清单写成"已中断"的正文。
-pub(super) async fn interrupted(rt: &TaskRuntime, set: &ToolSet) -> Result<String, TaskError> {
-    let host = rt.detached();
-    let outer = rt.task_id();
-    for doc in load_docs(&host, outer).await? {
-        let begun = match rt.get_task(doc.task_id).await? {
+/// 重启后结算外层名下没有结果的嵌套任务：还没开始的（意图都没提交）收掉，其余的等它们落下结果——
+/// 子进程还活着的由它们自己的 `probe` 等到结束。前台恢复（[`interrupted`]）与让出之后的恢复
+/// （[`interrupted_after_yield`]）共用，先结算、再退役记录。`cancelled` 给了就在等的时候听它：外层被
+/// abort 时 run 要能停下来，abort handler 再收子调用。
+async fn settle_nested(
+    host: &DetachedRuntime,
+    outer: TaskId,
+    cancelled: Option<&CancellationToken>,
+) -> Result<(), DurableError> {
+    for doc in load_docs(host, outer).await? {
+        if doc.result.is_some() {
+            continue;
+        }
+        let begun = match host.get_task(doc.task_id).await? {
             Some(record) => match &record.state {
                 TaskState::Pending { checkpoint }
                 | TaskState::Running { checkpoint }
@@ -1061,19 +1072,30 @@ pub(super) async fn interrupted(rt: &TaskRuntime, set: &ToolSet) -> Result<Strin
             },
             None => true,
         };
-        // 等待都要听外层自己的取消信号：外层被 abort 时 run 要能停下来，abort handler 再收子调用。
-        if begun {
-            rt.wait_for_task(doc.task_id).await?;
-        } else {
-            let cancelled = rt.cancelled();
-            tokio::select! {
-                aborted = host.abort_task(doc.task_id) => aborted?,
-                _ = cancelled.cancelled() => {
-                    return Err(DurableError::InvocationEnded(outer).into());
-                }
+        let settle = async {
+            if begun {
+                host.wait_for_task(doc.task_id).await.map(|_| ())
+            } else {
+                host.abort_task(doc.task_id).await
             }
+        };
+        match cancelled {
+            Some(token) => tokio::select! {
+                settled = settle => settled?,
+                _ = token.cancelled() => return Err(DurableError::InvocationEnded(outer)),
+            },
+            None => settle.await?,
         }
     }
+    Ok(())
+}
+
+/// 外层任务在重启后停在 `execute`：脚本不重放。结算名下的嵌套任务（[`settle_nested`]）后，把已执行的
+/// 子调用清单写成"已中断"的正文。
+pub(super) async fn interrupted(rt: &TaskRuntime, set: &ToolSet) -> Result<String, TaskError> {
+    let host = rt.detached();
+    let outer = rt.task_id();
+    settle_nested(&host, outer, Some(&rt.cancelled())).await?;
     let docs = load_docs(&host, outer).await?;
     retire_nested(&host, outer).await;
     Ok(interruption(
@@ -1084,11 +1106,13 @@ pub(super) async fn interrupted(rt: &TaskRuntime, set: &ToolSet) -> Result<Strin
 }
 
 /// 让出后被 Gateway 重启打断的脚本（`docs/codemode.md` §5）：JS 没法续跑，交回已执行的子调用清单。
+/// 与前台恢复同一套结算：先等或取消没结束的子调用，再退役记录，否则退役之后它们的结果无处可落。
 /// 这时没有工具表，除读写文件与 bash 之外的调用一律按对外标 `← 对外`（宁可多标）。
 pub async fn interrupted_after_yield(
     host: &DetachedRuntime,
     outer: TaskId,
 ) -> Result<String, DurableError> {
+    settle_nested(host, outer, None).await?;
     let docs = load_docs(host, outer).await?;
     retire_nested(host, outer).await;
     Ok(interruption(

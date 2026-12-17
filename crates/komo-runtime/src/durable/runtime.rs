@@ -59,6 +59,15 @@ impl DetachedRuntime {
     pub async fn wait_for_task(&self, id: TaskId) -> Result<TaskRecord, DurableError> {
         self.sched.wait_for_task(id).await
     }
+
+    /// 已提交的任务记录。
+    pub async fn get_task(&self, id: TaskId) -> Result<Option<TaskRecord>, DurableError> {
+        let sched = self.sched.clone();
+        self.sched
+            .line
+            .read_on_line(move || Box::pin(async move { Ok(sched.storage.task(id).await?) }))
+            .await
+    }
 }
 
 #[derive(Clone)]

@@ -260,10 +260,14 @@ impl DurableCore {
         Ok(())
     }
 
-    /// 停一个监听：先登记 `ended{stopped}`（同一笔提交排上结束消息，挂它的会话还在就交回去起一轮，
-    /// 让模型知道它被停了），再停进程；停进程失败只记一笔。已结束的再停一次是空操作。
+    /// 停一个监听：先取消并等进程（组）确认退出，再登记 `ended{stopped}`（同一笔提交排上结束消息，
+    /// 挂它的会话还在就交回去起一轮，让模型知道它被停了）；停进程失败只记一笔。
+    /// 顺序不能反：先写 ended 再异步停进程，登记说"已停"时进程组还在跑。已结束的再停一次是空操作。
     /// 操作者的 `POST /v1/monitors/{handle}/stop` 与 [`Self::stop_monitors`] 共用。
     pub async fn stop_monitor(&self, id: u64, why: &str) -> Result<(), SessionError> {
+        if let Err(error) = self.harness.deps().orchestration.stop_monitor(id).await {
+            tracing::warn!(%error, monitor = id, "停监听进程没停掉：{why}");
+        }
         self.harness
             .finish_monitor(
                 &self.engine,
@@ -273,9 +277,6 @@ impl DurableCore {
                 format!("[监听 #{} 已停：{why}]", short_handle(id)),
             )
             .await?;
-        if let Err(error) = self.harness.deps().orchestration.stop_monitor(id).await {
-            tracing::warn!(%error, monitor = id, "停监听进程没停掉：{why}");
-        }
         Ok(())
     }
 

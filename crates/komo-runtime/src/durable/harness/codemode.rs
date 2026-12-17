@@ -672,6 +672,10 @@ fn detached_note(calls: &[NestedCall], shown: &str) -> String {
         let Some(short) = &call.detached else {
             continue;
         };
+        // 脚本已经把那句「已转后台 #短号」text() 出来了，不再重复。
+        if shown.contains(&format!("已转后台 #{short}")) {
+            continue;
+        }
         if !out.is_empty() {
             out.push('\n');
         }

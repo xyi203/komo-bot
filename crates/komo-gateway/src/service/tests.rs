@@ -46,7 +46,7 @@ listen = "这不是一个地址"
         error.code(),
         komo_kernel::protocol::http::ErrorCode::ConfigInvalid
     );
-    assert!(!error.error.keys.is_empty(), "错误要带键名定位");
+    assert!(!error.api_error().keys.is_empty(), "错误要带键名定位");
 
     // 旧快照原样保留。
     assert_eq!(gateway.state().snapshot().model.model, before);

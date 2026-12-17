@@ -105,6 +105,10 @@ types directly.
 `gateway` never sees toasty; `runtime` and the four crates under it never
 see axum and never depend on `agent`; only `runtime` (besides gateway)
 depends on `store`; `client` knows only protocol types.
+Inside `komo-gateway`, `http/` depends on `service/`, never the other way: a service
+that needs something an HTTP handler builds (summaries, aggregations) takes it from a
+`service/` module both share, and service functions return `OperationError`, not
+`ApiFailure`. The one exception is `service::start` wiring the router at boot.
 
 ## Rules that are structural, not stylistic
 

@@ -6,10 +6,20 @@ use komo_kernel::traits::{GatewayError, RepoError, StoreError};
 
 pub(crate) type OperationResult<T> = Result<T, OperationError>;
 
+/// 公开只为 `reload::reload` 这类对外函数的返回类型能写出来（集成测试要读 `code()`）；字段仍在 crate 内。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct OperationError(pub(crate) ApiError);
+pub struct OperationError(pub(crate) ApiError);
 
 impl OperationError {
+    pub fn code(&self) -> ErrorCode {
+        self.0.code
+    }
+
+    /// 线上形态的错误（含 `keys` 定位）。
+    pub fn api_error(&self) -> &ApiError {
+        &self.0
+    }
+
     pub(crate) fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         Self(ApiError::new(code, message))
     }

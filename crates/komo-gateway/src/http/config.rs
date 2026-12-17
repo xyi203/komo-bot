@@ -406,7 +406,7 @@ where
             if let Err(error) = holder.write_texts(Some(&config), restore_env) {
                 tracing::error!(%error, "改配置后重载失败，写回原文也失败了");
             }
-            return Err(failure);
+            return Err(failure.into());
         }
     };
     Ok((config_after.to_string(), env_after.to_string(), reload))

@@ -81,10 +81,7 @@ async fn automations_by_bot(
     default: &str,
 ) -> OperationResult<HashMap<String, Vec<AutomationSummary>>> {
     let mut out: HashMap<String, Vec<AutomationSummary>> = HashMap::new();
-    for summary in crate::http::v2::automations::summaries(state, false)
-        .await
-        .map_err(|failure| OperationError(failure.error))?
-    {
+    for summary in super::automations::summaries(state, false).await? {
         if !matches!(summary.state.as_str(), "pending" | "active") {
             continue;
         }

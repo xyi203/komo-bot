@@ -287,7 +287,24 @@ fn image_line(result: &Value) -> Option<String> {
         Some(bytes) => format!("，{bytes} B"),
         None => String::new(),
     };
-    Some(format!("[图片 {path}（{mime}{size}），已附在结果里]"))
+    let dims = |value: &Value| {
+        Some((
+            value.get("width")?.as_u64()?,
+            value.get("height")?.as_u64()?,
+        ))
+    };
+    let size = match dims(result) {
+        Some((width, height)) => format!("{size}，{width}×{height}"),
+        None => size,
+    };
+    // 交出去的是缩小 / 裁出来的那张：说清尺寸和看细节的办法（read 的 crop / maxWidth）。
+    let sent = match result.get("sent").and_then(|sent| dims(sent)) {
+        Some((width, height)) => format!(
+            "，交给你的是 {width}×{height} 的一张；看细节用 read(p, {{ crop: {{ x, y, width, height }} }}) 或 {{ maxWidth: 0 }}"
+        ),
+        None => String::new(),
+    };
+    Some(format!("[图片 {path}（{mime}{size}），已附在结果里{sent}]"))
 }
 
 fn published_images(published: &PublishedOutput) -> Vec<ImageRef> {
@@ -522,6 +539,21 @@ mod tests {
             "[图片 /tmp/a.png（image/png，178 KB），已附在结果里]"
         );
         assert_eq!(value["result"]["mime"], "image/png");
+
+        // 默认缩小过的截图：原尺寸、交出去的尺寸与看细节的办法。
+        let image = body(
+            "{}",
+            json!({"bytes": 324_000, "mime": "image/png", "path": "/tmp/s.png", "width": 2880, "height": 1800,
+                   "sent": {"mime": "image/png", "bytes": 251_000, "width": 1280, "height": 800}}),
+        );
+        let value = NestedResult::from_published(&published(image, None), &attempt(), false)
+            .script_result()
+            .unwrap();
+        let line = value["text"].as_str().unwrap();
+        assert!(
+            line.starts_with("[图片 /tmp/s.png（image/png，317 KB，2880×1800），已附在结果里，交给你的是 1280×800 的一张；看细节用 read(p, { crop:"),
+            "{line}"
+        );
     }
 
     #[test]

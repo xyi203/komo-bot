@@ -471,6 +471,8 @@ async fn a_script_timeout_kills_the_in_flight_call_and_hands_back_the_output_so_
     assert!(!view.contains("unreachable"), "{view}");
     assert!(view.contains("[killed after 1s]"), "{view}");
     assert!(view.contains("到了时限 timeout_s=1"), "{view}");
+    // 文案写明这个会话没写 timeout_s 时的默认值（home 会话 120 秒）。
+    assert!(view.contains("没写 timeout_s 时默认 120 秒"), "{view}");
     assert!(view.contains("komo monitor start --on-exit"), "{view}");
     let tasks = world.tasks("komo.tool").await;
     let children = nested(&tasks);
@@ -1294,5 +1296,68 @@ async fn a_busy_script_still_ends_with_the_call_summary() {
     world.harness.wait(&engine, id).await.unwrap();
     let (_status, view) = only_result(&world).await;
     assert!(view.contains("调用了 6 次工具：read×6"), "{view}");
+    engine.close().await.unwrap();
+}
+
+fn detached_bash(world: &World) -> TestTool {
+    use komo_kernel::types::refs::ToolResultStatus;
+    use komo_kernel::types::tool::ToolOutput;
+    TestTool {
+        output: Some(ToolOutput {
+            status: ToolResultStatus::Completed,
+            result: json!({"detached": "mon-1", "detached_short": "abc", "stdout_excerpt": "partial\n",
+                "stderr_excerpt": "", "timed_out": false, "stdout_bytes": 8, "stderr_bytes": 0}),
+            exit_code: None,
+            artifacts: vec![],
+            images: vec![],
+            preview: Some("已转后台 #abc\npartial\n".into()),
+        }),
+        ..TestTool::writer("bash", &world.log)
+    }
+}
+
+/// `docs/codemode.md` §5（REPORT 第 11 条方案 2）：嵌套 bash 带着「脚本到点前」的转后台时刻；
+/// 转了后台的命令在脚本里是「已转后台 #短号」加已有输出，外层结果写明它在后台、跑完会唤醒。
+#[tokio::test]
+async fn a_nested_bash_still_running_at_the_deadline_is_handed_to_the_background() {
+    let world = World::new();
+    let bash = Arc::new(detached_bash(&world));
+    setup(&world, vec![bash.clone()]);
+    script_round(
+        &world,
+        "const r = await tools.bash({ command: 'sleep 999' });\ntext(r.text);",
+    );
+    let engine = world.open().await;
+    let id = world.submit(&engine, "go").await;
+    world.harness.wait(&engine, id).await.unwrap();
+    let (status, view) = only_result(&world).await;
+    assert_eq!(status, "completed", "{view}");
+    assert!(view.contains("已转后台 #abc"), "{view}");
+    assert!(view.contains("partial"), "{view}");
+    assert!(view.contains("c1 bash 已转后台 #abc"), "{view}");
+    let after = bash.detach_afters.lock().unwrap()[0].expect("嵌套 bash 带转后台时刻");
+    // home 会话默认 120 秒，留 2 秒余量给转后台。
+    assert!(
+        after <= Duration::from_secs(118) && after > Duration::from_secs(100),
+        "{after:?}"
+    );
+    engine.close().await.unwrap();
+}
+
+/// 时限短到留不出转后台的余量（timeout_s=1）：不带转后台时刻，到点照旧杀。
+#[tokio::test]
+async fn a_deadline_too_short_to_detach_gives_no_detach_time() {
+    let world = World::new();
+    let bash = Arc::new(TestTool::writer("bash", &world.log));
+    setup(&world, vec![bash.clone()]);
+    script_round_with(
+        &world,
+        "await tools.bash({ command: 'true' });\ntext('ok');",
+        1,
+    );
+    let engine = world.open().await;
+    let id = world.submit(&engine, "go").await;
+    world.harness.wait(&engine, id).await.unwrap();
+    assert_eq!(*bash.detach_afters.lock().unwrap(), vec![None]);
     engine.close().await.unwrap();
 }

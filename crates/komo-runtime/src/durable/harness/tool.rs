@@ -94,6 +94,15 @@ use komo_tools::recovery::{ChildProcess, Liveness};
 /// 脚本里的调用比脚本的墙钟上限多给的时间（见 `context`）。
 const NESTED_CALL_SLACK: Duration = Duration::from_secs(30);
 
+/// 从现在到 Unix 毫秒 `at` 还有多久；已经过了就是 `None`。
+fn until(at: u64) -> Option<std::time::Duration> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_millis() as u64;
+    (at > now).then(|| std::time::Duration::from_millis(at - now))
+}
+
 /// 输入：模型发起的调用，或 codemode 脚本里的嵌套调用。
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(
@@ -113,6 +122,8 @@ enum Input {
         call_id: String,
         name: String,
         arguments: Value,
+        #[serde(default)]
+        detach_at: Option<u64>,
     },
 }
 
@@ -391,6 +402,7 @@ impl ToolTask {
                 call_id,
                 name,
                 arguments,
+                detach_at,
             } => {
                 return Ok(Call {
                     id: call_id.clone(),
@@ -399,6 +411,7 @@ impl ToolTask {
                     nested: Some(NestedMeta {
                         parent: *parent,
                         key: key.clone(),
+                        detach_at: *detach_at,
                     }),
                 });
             }
@@ -442,6 +455,7 @@ impl ToolTask {
         resumed: Option<ResumedCall>,
         cancel: CancelToken,
         nested: bool,
+        detach_at: Option<u64>,
     ) -> Result<ToolContext, TaskError> {
         let conversation = rt.conversation();
         // 生成任务等待所有工具（包括脚本子调用）收尾后才结算 Run。恢复仍读这份持久状态；
@@ -477,8 +491,13 @@ impl ToolTask {
             } else {
                 env.call_timeout
             },
-            // 脚本等着嵌套调用的结果往下走：转后台只对模型直接发的调用有意义。
-            detach_after: if nested { None } else { env.detach_after },
+            // 嵌套 bash 跑到脚本到点前（`detach_at`）还没完就转后台，不随脚本一起被杀
+            // （`docs/codemode.md` §5）；已经过了那个时刻的（重启后接着跑的）照旧被杀。
+            detach_after: if nested {
+                detach_at.and_then(until)
+            } else {
+                env.detach_after
+            },
             // 嵌套调用等着脚本往下走，不看插话；顶层调用用 gateway 给的那面旗。
             interjected: if nested {
                 InterjectSignal::new()
@@ -520,7 +539,15 @@ impl ToolTask {
         call.arguments = coerce_arguments(call.arguments, &tool.definition().parameters);
         let cancel = CancelToken::new();
         let ctx = self
-            .context(&set.env, rt, 1, None, cancel, call.nested.is_some())
+            .context(
+                &set.env,
+                rt,
+                1,
+                None,
+                cancel,
+                call.nested.is_some(),
+                call.nested.as_ref().and_then(|meta| meta.detach_at),
+            )
             .await?;
         // `prepare` 不产生副作用，但可能慢（MCP）：取消赢了就停，意图还没提交，重来一遍无妨。
         let cancelled = rt.cancelled();
@@ -660,7 +687,15 @@ impl ToolTask {
         let nested = call.nested.is_some();
         let cancel = CancelToken::new();
         let mut ctx = self
-            .context(env, rt, attempt, resumed, cancel.clone(), nested)
+            .context(
+                env,
+                rt,
+                attempt,
+                resumed,
+                cancel.clone(),
+                nested,
+                call.nested.as_ref().and_then(|meta| meta.detach_at),
+            )
             .await?;
         // 脚本的墙钟是它自己的 `timeout_s`；脚本里的命令与别的调用用 `context` 算好的那份。
         if let Operation::Codemode { timeout_secs, .. } = &plan.operation {

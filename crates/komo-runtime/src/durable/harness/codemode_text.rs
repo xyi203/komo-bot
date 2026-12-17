@@ -35,6 +35,12 @@ pub(crate) struct NestedCall {
     /// bash 正常跑完的退出码（超时、转后台、起不来的没有）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) exit_code: Option<i64>,
+    /// 脚本到点时还在跑、转到了后台的 bash：短号（`komo monitor stop <短号>`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) detached: Option<String>,
+    /// 转后台那一刻交给脚本的正文（「已转后台 #…」与到那时的输出）；只用来写这次的结果。
+    #[serde(skip)]
+    pub(crate) detached_text: Option<String>,
 }
 
 impl NestedCall {

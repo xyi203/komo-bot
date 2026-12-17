@@ -197,12 +197,23 @@ impl CronScheduler {
     }
 
     /// 到期的都过一遍。
+    ///
+    /// 判定（迟到、重叠、预检）只读，按 [`DECIDE_CONCURRENCY`] 有限并发：预检是外部命令，最长要跑到
+    /// 超时，串行时一个慢预检会拖住同一拍里所有别的 Job，并让下一拍整体推迟（每分钟一次的条件等待因此
+    /// 一直迟到、一直被跳过）。落库与触发（claim、投递、推进槽位）仍然一个一个来，谁先判定完谁先做。
     pub async fn tick(&self) -> Result<CronTick, CronError> {
+        use futures_util::StreamExt;
+
         let now = self.clock.now();
         let mut tick = CronTick::default();
-
-        for job in self.jobs.due(now).await? {
-            match self.fire(job, now).await? {
+        let mut decided = futures_util::stream::iter(self.jobs.due(now).await?)
+            .map(|job| async move {
+                let verdict = self.decide(&job, now).await;
+                (job, verdict)
+            })
+            .buffer_unordered(DECIDE_CONCURRENCY);
+        while let Some((job, verdict)) = decided.next().await {
+            match self.act(job, verdict?, now).await? {
                 Outcome::Fired(fired) => tick.fired.push(fired),
                 Outcome::Skipped(skipped) => tick.skipped.push(skipped),
             }
@@ -235,23 +246,22 @@ impl CronScheduler {
         }))
     }
 
-    async fn fire(&self, mut job: CronJob, now: Timestamp) -> Result<Outcome, CronError> {
+    /// 这一槽跑不跑：只读（迟到、重叠、预检），不落库，所以能并发。
+    async fn decide(&self, job: &CronJob, now: Timestamp) -> Result<Verdict, CronError> {
         let Some(slot) = job.next_run_at else {
-            return Ok(Outcome::Skipped(Skipped {
-                job: job.id.clone(),
-                scheduled_at: None,
-                reason: SkipReason::Schedule("没有下一个槽位".into()),
-            }));
+            return Ok(Verdict::NoSlot);
         };
+        let skip = |reason| Ok(Verdict::Skip { slot, reason });
 
         // 「停机期间错过的触发不集中补跑」（§10）。**超过这个 Job 自己的间隔**就不补跑：
         // 每分钟的 Job 迟到两分钟已经没有意义，每月一次的 Job 迟到一天照跑，一个全局的
         // 宽限期对两端一定有一端是错的。
-        // 条件等待的截止那一槽是调度器自己排的（`CronJob::advance`），不按触发器的间隔判迟到。
+        // 条件等待（`--once`）不按迟到跳：它每一槽只是查一次条件，晚查没有副作用，跳了反而一直查不到；
+        // 它的截止那一槽是调度器自己排的（`CronJob::advance`），更不能跳。
         let deadline = job.is_deadline_slot(slot);
-        if !deadline && job.slot_missed_by_too_much(slot, now, self.zones.as_ref()) {
+        if !job.once && job.slot_missed_by_too_much(slot, now, self.zones.as_ref()) {
             tracing::info!(job = %job.id, scheduled_at = %slot, "这一槽错过太久了，不补跑");
-            return self.skip(job, slot, now, SkipReason::TooLate).await;
+            return skip(SkipReason::TooLate);
         }
 
         // 「同一 Job 上一次仍未结束（含等待重试或结果核对）时，跳过本次并记录
@@ -263,30 +273,50 @@ impl CronScheduler {
                 .await?
         {
             tracing::info!(job = %job.id, scheduled_at = %slot, "上一次触发还没结束，跳过本次");
-            return self.skip(job, slot, now, SkipReason::Overlap).await;
+            return skip(SkipReason::Overlap);
         }
 
         // 截止那一槽：预检这时通过了就当条件满足；没通过、或没跑成，都带抬头触发这最后一次，
         // 不再记成跳过（到截止还没动静本身就是要告诉人的事）。
-        let mut deadline = deadline;
-        match self.target.precheck(&job, now).await {
-            Ok(None) => deadline = false,
-            Ok(Some(_)) | Err(CronError::Target(_)) if deadline => {}
+        match self.target.precheck(job, now).await {
+            Ok(None) => Ok(Verdict::Fire {
+                slot,
+                deadline: false,
+            }),
+            Ok(Some(_)) | Err(CronError::Target(_)) if deadline => {
+                Ok(Verdict::Fire { slot, deadline })
+            }
             Ok(Some(reason)) => {
                 tracing::info!(job = %job.id, scheduled_at = %slot, %reason, "预检说这一槽不必跑");
-                return self
-                    .skip(job, slot, now, SkipReason::Precheck(reason))
-                    .await;
+                skip(SkipReason::Precheck(reason))
             }
             // 预检自己没跑成（命令不存在、超时）：记成 error，不装作「不必跑」，也不拖住别的 Job。
             Err(CronError::Target(reason)) => {
                 tracing::warn!(job = %job.id, scheduled_at = %slot, %reason, "预检没跑成");
-                return self
-                    .skip(job, slot, now, SkipReason::PrecheckFailed(reason))
-                    .await;
+                skip(SkipReason::PrecheckFailed(reason))
             }
-            Err(other) => return Err(other),
+            Err(other) => Err(other),
         }
+    }
+
+    /// 按判定落库、触发（串行）。
+    async fn act(
+        &self,
+        mut job: CronJob,
+        verdict: Verdict,
+        now: Timestamp,
+    ) -> Result<Outcome, CronError> {
+        let (slot, deadline) = match verdict {
+            Verdict::NoSlot => {
+                return Ok(Outcome::Skipped(Skipped {
+                    job: job.id.clone(),
+                    scheduled_at: None,
+                    reason: SkipReason::Schedule("没有下一个槽位".into()),
+                }));
+            }
+            Verdict::Skip { slot, reason } => return self.skip(job, slot, now, reason).await,
+            Verdict::Fire { slot, deadline } => (slot, deadline),
+        };
 
         // Session ID 先分配、随占位一起写进触发记录：目标（Durable）据它做到重启幂等，
         // 崩在"占位之后、建会话之前 / 之后、回写 Run 之前"都能按同一个 ID 补上。
@@ -509,6 +539,16 @@ enum Outcome {
     Skipped(Skipped),
 }
 
+/// [`CronScheduler::decide`] 的结论。
+enum Verdict {
+    NoSlot,
+    Skip { slot: Timestamp, reason: SkipReason },
+    Fire { slot: Timestamp, deadline: bool },
+}
+
+/// 一拍里同时判定（主要是跑预检命令）的 Job 数：个人电脑上够用，又不至于一下起一堆子进程。
+const DECIDE_CONCURRENCY: usize = 4;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -560,6 +600,9 @@ mod tests {
         unfinished: std::sync::Mutex<Vec<CronJobId>>,
         /// 预检说"没有新东西"的 Job。
         quiet: std::sync::Mutex<Vec<CronJobId>>,
+        /// 预检卡住、等 `release` 才放行（通过）的 Job：模拟一个慢的外部命令。
+        blocked: std::sync::Mutex<Vec<CronJobId>>,
+        release: tokio::sync::Notify,
     }
 
     #[async_trait]
@@ -586,6 +629,10 @@ mod tests {
             job: &CronJob,
             _now: Timestamp,
         ) -> Result<Option<String>, CronError> {
+            if self.blocked.lock().unwrap().contains(&job.id) {
+                self.release.notified().await;
+                return Ok(None);
+            }
             Ok(self
                 .quiet
                 .lock()
@@ -1015,6 +1062,60 @@ mod tests {
             again.fired.is_empty() && again.skipped.is_empty(),
             "{again:?}"
         );
+    }
+
+    /// 一个 Job 的预检卡住（慢的外部命令），同一拍里别的到期 Job 照样判定、触发，不等它。
+    /// `job-a` 排在前面（内存仓库按 id 有序）：串行判定时这里会一直卡住。
+    #[tokio::test]
+    async fn a_slow_precheck_does_not_hold_back_other_due_jobs() {
+        let h = harness();
+        let mut slow = job("job-a", Some(NOW - jiff::SignedDuration::from_mins(1)));
+        slow.precheck = Some("sleep 60".into());
+        h.jobs.put(slow).await.unwrap();
+        h.jobs
+            .put(job("job-b", Some(NOW - jiff::SignedDuration::from_mins(1))))
+            .await
+            .unwrap();
+        h.target
+            .blocked
+            .lock()
+            .unwrap()
+            .push(CronJobId::from_raw("job-a"));
+
+        let watch = async {
+            for _ in 0..1000 {
+                if !h.target.fired.lock().unwrap().is_empty() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            let fired: Vec<String> = h
+                .target
+                .fired
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|spec| spec.job.id.to_string())
+                .collect();
+            h.target.release.notify_one();
+            fired
+        };
+        let (tick, fired_first) = tokio::join!(h.scheduler.tick(), watch);
+        assert_eq!(fired_first, ["job-b"], "慢预检还没放行时，job-b 已经触发");
+        assert_eq!(tick.unwrap().fired.len(), 2);
+    }
+
+    /// 条件等待不按「迟到超过自身间隔」跳：停了几分钟回来，照样查这一次条件。
+    #[tokio::test]
+    async fn a_late_condition_wait_still_checks_instead_of_skipping_as_too_late() {
+        let h = harness();
+        let mut late = waiting_job(None);
+        late.next_run_at = Some(NOW - jiff::SignedDuration::from_mins(5));
+        h.jobs.put(late).await.unwrap();
+
+        let tick = h.scheduler.tick().await.unwrap();
+        assert_eq!(tick.fired.len(), 1, "{tick:?}");
+        assert_eq!(stored(&h, "job-wait").await.status, JobStatus::Done);
     }
 
     /// 一个区名解析不了的 Job：跳过它，把原因写进 `last_error`，别的 Job 照跑。

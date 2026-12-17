@@ -1,28 +1,25 @@
-//! `/v1/matters`：目标与领域（`docs/goals.md` §4）。
+//! `/v1/matters`：Item（`docs/slim.md` §6；路径里的 `matters` 是历史名）。
 //!
-//! 事项属于操作者本人，不按渠道或会话归属（§2）；带会话来的调用先过一道闸：这个会话的
+//! 事项属于操作者本人，不按渠道或会话归属；带会话来的调用先过一道闸：这个会话的
 //! Agent 若是 `memory = private` 或 `off`（给别人用的 Agent），读写一律拒——别人的话不进
 //! 操作者的清单，操作者的清单也不成为别人的注入通道。后台任务会话能推进、不能改承诺，
 //! 那一条在 [`komo_items`]。
-//!
-//! 每个响应都带 Gateway 本地时区的今天：超期是读出来的（`Item::is_overdue`），读的人不拿
-//! 自己的时区再算一遍。
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use komo_kernel::protocol::http::{
-    ActivityWaiting, ErrorCode, ITEM_ACTIVITY_LIMIT, ITEM_NOTES_LIMIT, ItemActionRequest,
+    AutomationSummary, ErrorCode, ITEM_ACTIVITY_LIMIT, ITEM_NOTES_LIMIT, ItemActionRequest,
     ItemActivity, ItemAddRequest, ItemChat, ItemChatResponse, ItemDetail, ItemListQuery,
-    ItemListResponse, ItemOverview, ItemRun, ItemRunsQuery, ItemRunsResponse, ItemShowQuery,
+    ItemListResponse, ItemOverview, ItemShowQuery,
 };
-use komo_kernel::types::ids::{CronJobId, ItemId, SessionId};
-use komo_kernel::types::item::{Item, ItemEvent, ItemEventKind, ItemState, ItemVerb};
+use komo_kernel::types::ids::{ItemId, SessionId};
+use komo_kernel::types::item::{Item, ItemEvent, ItemEventKind, ItemStatus, ItemVerb};
 use komo_kernel::types::memory::EvidenceRef;
 
 use super::Api;
 use super::error::{ApiFailure, ApiResult};
 use crate::service::durable::chats::WEB_SOURCE;
-use crate::service::durable::sessions::{NewSession, time_of};
+use crate::service::durable::sessions::NewSession;
 use crate::service::item_ops::{self, detail_of, failure, gate};
 use crate::service::items;
 
@@ -43,25 +40,37 @@ pub async fn show(
     if let Some(session) = &query.session {
         gate(&api.state, session).await?;
     }
-    let item = api
+    let mut item = api
         .state
         .items
         .get(&ItemId::from_raw(id))
         .await
         .map_err(failure)?;
     let data = items::ActivityData::load(&api.state).await?;
-    let (mut status, _) = items::statuses(&api.state, std::slice::from_ref(&item), &data).await?;
+    let (mut attention, asks) =
+        items::attention(&api.state, std::slice::from_ref(&item), &data).await?;
+    items::show_open_asks(std::slice::from_mut(&mut item), &asks);
     let overview = overview_of(&api, &item, data).await?;
+    let automations = automations_of(&api, &item).await?;
     let detail = ItemDetail {
         overview: Some(overview),
-        status: status.remove(item.id.as_str()),
-        ..detail_of(&api.state, item, None).await?
+        attention: attention.remove(item.id.as_str()),
+        automations,
+        ..detail_of(&api.state, item).await?
     };
     Ok(Json(detail))
 }
 
-/// 目标页要的其余东西，一次取齐（`docs/redesign.md` §1.4）：绑定的支线、活动、为它记的记忆。
-/// 定时本身在 [`ItemDetail::schedule`]（含下一次时间、最近错误与最近一次触发）。
+/// 关联到这个事项的 automation（`automations.item_id`）：只展示，定时归 Automation 管。
+async fn automations_of(api: &Api, item: &Item) -> ApiResult<Vec<AutomationSummary>> {
+    let all = super::v2::automations::summaries(&api.state, true).await?;
+    Ok(all
+        .into_iter()
+        .filter(|automation| automation.item.as_deref() == Some(item.id.as_str()))
+        .collect())
+}
+
+/// 详情页要的其余东西，一次取齐：绑定的支线、活动、评论、历史。
 async fn overview_of(api: &Api, item: &Item, data: items::ActivityData) -> ApiResult<ItemOverview> {
     let core = api.state.core()?;
 
@@ -174,7 +183,7 @@ pub(crate) fn history_of(item: &Item, mut events: Vec<ItemEvent>) -> Vec<ItemEve
                 kind: ItemEventKind::Created,
                 at: item.created_at,
                 from: None,
-                to: ItemState::Active,
+                to: ItemStatus::InProgress,
                 session: first_session(item).cloned(),
                 bot: None,
                 derived: true,
@@ -184,7 +193,7 @@ pub(crate) fn history_of(item: &Item, mut events: Vec<ItemEvent>) -> Vec<ItemEve
     if let Some(closed) = item.closed_at
         && !events
             .iter()
-            .any(|e| e.kind == ItemEventKind::State && e.to == item.state)
+            .any(|e| e.kind == ItemEventKind::State && e.to == item.status)
     {
         let session = item
             .evidence
@@ -200,7 +209,7 @@ pub(crate) fn history_of(item: &Item, mut events: Vec<ItemEvent>) -> Vec<ItemEve
             kind: ItemEventKind::State,
             at: closed,
             from: None,
-            to: item.state,
+            to: item.status,
             session,
             bot: None,
             derived: true,
@@ -221,64 +230,6 @@ fn chat_of(item: &Item, record: &komo_kernel::durable::SessionRecord) -> ItemCha
     }
 }
 
-/// `GET /v1/matters/{id}/runs`：定时触发的运行历史（`cron_firings`，键是目标 id），新的在前，翻页用
-/// `before`。每条带计划时间、实际时间、结果状态、错误，以及点进去看过程的会话与 Run；此刻在等你的标出来。
-pub async fn runs(
-    State(api): State<Api>,
-    Path(id): Path<String>,
-    Query(query): Query<ItemRunsQuery>,
-) -> ApiResult<Json<ItemRunsResponse>> {
-    let id = ItemId::from_raw(id);
-    api.state.items.get(&id).await.map_err(failure)?;
-    let limit = query.limit.unwrap_or(RUNS_PAGE).clamp(1, RUNS_PAGE_MAX);
-    let mut firings = api
-        .state
-        .cron
-        .firings_page(&CronJobId::from_raw(id.as_str()), query.before, limit + 1)
-        .await?;
-    let next_before = if firings.len() > limit as usize {
-        firings.truncate(limit as usize);
-        firings.last().map(|firing| firing.scheduled_at)
-    } else {
-        None
-    };
-    let core = api.state.core()?;
-    let asks = core.pending_asks().await?;
-    let mut runs = Vec::with_capacity(firings.len());
-    for firing in firings {
-        // 实际触发的时刻 = 建出来的会话的创建时刻；读不出来不让整页失败。
-        let fired_at = match &firing.session {
-            Some(session) => core
-                .storage
-                .session(session.as_str())
-                .await
-                .ok()
-                .flatten()
-                .map(|record| time_of(record.created_at)),
-            None => None,
-        };
-        let waiting: Option<ActivityWaiting> = firing
-            .session
-            .as_ref()
-            .and_then(|session| asks.get(session.as_str()).cloned());
-        runs.push(ItemRun {
-            scheduled_at: firing.scheduled_at,
-            fired_at,
-            status: firing.status,
-            error: firing.error,
-            job_version: firing.job_version,
-            session: firing.session,
-            run: firing.run,
-            waiting,
-        });
-    }
-    Ok(Json(ItemRunsResponse { runs, next_before }))
-}
-
-/// 运行历史一页默认 / 最多几条。
-const RUNS_PAGE: u32 = 20;
-const RUNS_PAGE_MAX: u32 = 100;
-
 /// `POST /v1/matters/{id}/chat`：给目标新开一段支线对话并绑定（P22）。标题取目标的标题。已经绑着一段
 /// **活着的**支线就原样返回它（`created = false`），不再开第二段；不再追踪（结案）的目标不给绑。
 /// 只有网页调：模型侧的 `komo` 工具没有这个动作。
@@ -298,14 +249,10 @@ pub async fn bind_chat(
             created: false,
         }));
     }
-    if item.state.is_closed() {
+    if item.status.is_closed() {
         return Err(ApiFailure::new(
             ErrorCode::Conflict,
-            format!(
-                "{} {id} 已经是 {}，不再追踪：先 reopen 再绑定对话",
-                item.kind.label(),
-                item.state
-            ),
+            format!("Item {id} 已经是 {}：先重开再绑定对话", item.status),
         ));
     }
     let spec = NewSession::new(api.state.snapshot().agent.default_bot.clone())
@@ -338,7 +285,7 @@ pub async fn unbind_chat(
     }))
 }
 
-/// `POST /v1/matters`：新建，`active`；带 `schedule` 就同时给它一个定时。
+/// `POST /v1/matters`：新建，缺省 `in_progress`。
 pub async fn add(
     State(api): State<Api>,
     Json(request): Json<ItemAddRequest>,
@@ -365,19 +312,18 @@ pub async fn act(
 mod tests {
     use super::*;
     use komo_kernel::types::ids::RunId;
-    use komo_kernel::types::item::{ItemKind, NewItem};
+    use komo_kernel::types::item::NewItem;
     use komo_kernel::types::memory::{Evidence, Provenance};
 
     const T0: jiff::Timestamp = jiff::Timestamp::constant(1_793_260_800, 0);
 
-    fn goal() -> Item {
+    fn item() -> Item {
         NewItem {
-            kind: ItemKind::Goal,
             title: "把图标换掉".into(),
-            next: None,
-            due: None,
-            standard: None,
             done_means: None,
+            description: None,
+            status: ItemStatus::InProgress,
+            assignee: None,
         }
         .build(ItemId::from_raw("g-1"), T0)
         .unwrap()
@@ -386,9 +332,9 @@ mod tests {
     /// 加历史之前的存量：建出、结案都由事项本身补，标 derived；结案归最后一条核对的会话。
     #[test]
     fn old_items_get_derived_created_and_closed() {
-        let mut item = goal();
+        let mut item = item();
         let closed = T0 + jiff::SignedDuration::from_hours(2);
-        item.state = ItemState::Done;
+        item.status = ItemStatus::Done;
         item.closed_at = Some(closed);
         item.evidence.push(Evidence {
             reference: EvidenceRef::Check {
@@ -404,7 +350,7 @@ mod tests {
         assert_eq!(history.len(), 2);
         assert_eq!(history[0].kind, ItemEventKind::Created);
         assert!(history.iter().all(|e| e.derived));
-        assert_eq!(history[1].to, ItemState::Done);
+        assert_eq!(history[1].to, ItemStatus::Done);
         assert_eq!(history[1].at, closed);
         assert_eq!(history[1].session, Some(SessionId::from_raw("sess-9")));
     }
@@ -412,15 +358,15 @@ mod tests {
     /// 记下了的不重复补。
     #[test]
     fn recorded_history_is_kept_as_is() {
-        let mut item = goal();
-        item.state = ItemState::Done;
+        let mut item = item();
+        item.status = ItemStatus::Done;
         item.closed_at = Some(T0 + jiff::SignedDuration::from_hours(1));
         let recorded = vec![
             ItemEvent {
                 kind: ItemEventKind::Created,
                 at: T0,
                 from: None,
-                to: ItemState::Active,
+                to: ItemStatus::InProgress,
                 session: None,
                 bot: None,
                 derived: false,
@@ -428,8 +374,8 @@ mod tests {
             ItemEvent {
                 kind: ItemEventKind::State,
                 at: item.closed_at.unwrap(),
-                from: Some(ItemState::Active),
-                to: ItemState::Done,
+                from: Some(ItemStatus::InProgress),
+                to: ItemStatus::Done,
                 session: None,
                 bot: None,
                 derived: false,

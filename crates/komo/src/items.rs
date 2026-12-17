@@ -1,9 +1,9 @@
-//! `komo item …`（旧名 `goal`，`docs/goals.md` §4）：clap 定义与分发。`komo area` 已删（`docs/lean.md` §2.2）。
+//! `komo item …`（旧名 `goal`，`docs/slim.md` §6.2）：clap 定义与分发。
 //!
 //! 谁在调由环境说：bash 工具的子进程带着 `KOMO_SESSION` 与 `KOMO_RUN`，CLI 原样带上，
-//! Gateway 据此要求改承诺的操作有这个 Run 里用户的原话（Agent 在 Run 里替用户改用户的东西，凭的只能是用户原话）；
-//! `done` 按完成标准结案，没有原话时带 `--checked` 核对说明即可；`list` / `show`
-//! 带上会话，给别人用的 Agent 的会话被拒。
+//! Gateway 据此要求改承诺的操作（add、改完成标准、cancel）有这个 Run 里用户的原话（Agent 在 Run 里替用户
+//! 改用户的东西，凭的只能是用户原话）；`done` 按完成标准结案，没有原话时带 `--checked` 核对说明即可；
+//! `list` / `show` 带上会话，给别人用的 Agent 的会话被拒。
 
 use clap::{Args, Subcommand};
 use komo_client::KomoClient;
@@ -14,7 +14,7 @@ use komo_kernel::protocol::http::{
     ItemNoteRequest,
 };
 use komo_kernel::types::ids::{ItemId, RunId, SessionId};
-use komo_kernel::types::item::{ItemKind, ItemVerb, parse_due};
+use komo_kernel::types::item::{ItemLink, ItemStatus, ItemVerb};
 
 use crate::commands::Outcome;
 
@@ -28,60 +28,102 @@ pub struct Target {
     revision: Option<u32>,
 }
 
+/// 要挂 / 摘的关联资源：worker、网址、文件，三选一。
+#[derive(Args)]
+pub struct LinkArg {
+    /// worker 的短号（`komo worker start` 回执里的 `#xxxxxx`，`#` 可省）。
+    #[arg(long, conflicts_with_all = ["url", "file"])]
+    worker: Option<String>,
+    /// 网址（PR、工单、看板……）。
+    #[arg(long, conflicts_with_all = ["worker", "file"])]
+    url: Option<String>,
+    /// 文件路径（文档、日志……）。
+    #[arg(long, conflicts_with_all = ["worker", "url"])]
+    file: Option<String>,
+}
+
+impl LinkArg {
+    fn into_link(self) -> Result<ItemLink, String> {
+        let link = match (self.worker, self.url, self.file) {
+            (Some(handle), None, None) => ItemLink::Worker {
+                handle: handle.trim().trim_start_matches('#').to_owned(),
+            },
+            (None, Some(url), None) => ItemLink::Url { url },
+            (None, None, Some(path)) => ItemLink::File { path },
+            _ => return Err("要给 --worker / --url / --file 之一".into()),
+        };
+        link.check_shape()?;
+        Ok(link)
+    }
+}
+
+fn parse_status(raw: &str) -> Result<ItemStatus, String> {
+    raw.parse()
+}
+
 #[derive(Subcommand)]
 pub enum GoalCommand {
-    /// 新建一个 Item（active）。到点、定时叫醒用 `komo automation create --item ID`，不在这里。
+    /// 新建一个 Item（缺省 in_progress）。到点、定时叫醒用 `komo automation create --item ID`，不在这里。
     Add {
         /// 一句能独立看懂的话，≤ 80 字。
         #[arg(long)]
         title: String,
-        /// 完成标准：怎样算做完。必填。
+        /// 完成标准：怎样算做完（可选）。
         #[arg(long)]
-        done_means: String,
-        /// 下一步。
-        #[arg(long)]
-        next: Option<String>,
-        /// 截止日期，YYYY-MM-DD。
-        #[arg(long)]
-        due: Option<String>,
+        done_means: Option<String>,
         /// 说明：这件事是什么。
         #[arg(long)]
         description: Option<String>,
+        /// 起始状态：planned / in_progress / waiting。
+        #[arg(long, value_parser = parse_status)]
+        status: Option<ItemStatus>,
+        /// 负责人：bot 的名字或 id；缺省是用户。
+        #[arg(long)]
+        assignee: Option<String>,
     },
-    /// 改下一步（active / waiting）；给空串清空。
-    Next {
-        #[command(flatten)]
-        target: Target,
-        /// 下一步，一句话。
-        next: String,
-    },
-    /// 等一个已有的唤醒（active / waiting）：先 `komo automation create ... --item ID` 登记一个。
+    /// 改标题、说明、完成标准、状态。
     ///
-    /// 等条件满足用 `komo automation create --every 5m --precheck '<命令>' --once --item ID`。
-    Wait {
+    /// 状态：planned 计划做、in_progress 在做（派了 worker 也是它）、waiting 等外部条件（要带 --note 写等什么，
+    /// 记成一条评论）。needs_you 由 `comment --ask` 自动进入；done / canceled 用 `done` / `cancel`。
+    /// 对已结案的 Item 给 --status 就是重开。
+    Set {
         #[command(flatten)]
         target: Target,
-        /// 在等谁、等什么。
-        #[arg(long = "for", value_name = "WHAT")]
-        waiting_for: String,
-        /// 会叫醒你的那个唤醒：automation 句柄或 worker:#句柄。
         #[arg(long)]
-        wake: Option<String>,
-    },
-    /// 回到进行中（waiting / parked）。
-    Resume {
-        #[command(flatten)]
-        target: Target,
-        /// 顺带改下一步。
+        title: Option<String>,
+        /// 说明；给空串清空。
         #[arg(long)]
-        next: Option<String>,
+        description: Option<String>,
+        /// 完成标准（不能清空）。
+        #[arg(long)]
+        done_means: Option<String>,
+        #[arg(long, value_parser = parse_status)]
+        status: Option<ItemStatus>,
+        /// --status waiting 时必填：在等什么。
+        #[arg(long)]
+        note: Option<String>,
     },
-    /// 搁置（active / waiting）。
-    Park {
-        #[command(flatten)]
-        target: Target,
+    /// 记一条评论（正文从 stdin 读）；或用 --ask 向用户提问：一行问题加 2–5 个选项（可标推荐项），
+    /// Item 进入 needs_you，答复会唤醒你，问完这一轮就可以结束。
+    ///
+    /// 只能在 komo 起的那一轮的 shell 里问；同一个 Item 同时只有一个未答的问题。
+    Comment {
+        /// 事项 ID。
+        id: String,
+        /// 向用户提问的问题，一行。给了它就不读 stdin。
+        #[arg(long, value_name = "问题")]
+        ask: Option<String>,
+        /// 选项，可重复，2–5 个（--ask 时必填）。
+        #[arg(long = "option", requires = "ask")]
+        options: Vec<String>,
+        /// 推荐项：写某个选项的原文。
+        #[arg(long, requires = "ask")]
+        recommend: Option<String>,
+        /// 撤掉这条还没答的问题（如 q1），换成这一条。
+        #[arg(long, value_name = "QUESTION", requires = "ask")]
+        replace: Option<String>,
     },
-    /// 完成（active / waiting / parked）：对着完成标准核对过再结案。
+    /// 完成：对着完成标准核对过再结案。
     ///
     /// 这一轮里有用户的话就引它作证据；没有（被 automation、worker 交回叫醒的那一轮）
     /// 要带 --checked 写清核对了什么。后台 worker 不能结案，交回主会话。
@@ -96,58 +138,27 @@ pub enum GoalCommand {
         #[arg(long, value_name = "说明")]
         checked: Option<String>,
     },
-    /// 放弃（active / waiting / parked）。
-    Drop {
+    /// 取消。
+    Cancel {
         #[command(flatten)]
         target: Target,
     },
-    /// 重开回进行中（done / dropped）。
-    Reopen {
+    /// 挂（或用 --remove 摘）一个关联资源：worker、网址、文件。已结案的不能挂。
+    Link {
         #[command(flatten)]
         target: Target,
-    },
-    /// 改标题、截止日期、说明（未结案）。
-    Edit {
         #[command(flatten)]
-        target: Target,
+        link: LinkArg,
+        /// 摘掉而不是挂上。
         #[arg(long)]
-        title: Option<String>,
-        /// 截止日期，YYYY-MM-DD。
-        #[arg(long, conflicts_with = "no_due")]
-        due: Option<String>,
-        /// 去掉截止日期。
-        #[arg(long)]
-        no_due: bool,
-        /// 完成标准（不能清空）。
-        #[arg(long)]
-        done_means: Option<String>,
-        /// 说明；给空串清空。
-        #[arg(long)]
-        description: Option<String>,
+        remove: bool,
     },
-    /// 记一条评论；正文从 stdin 读。
-    Note {
+    /// 换负责人：bot 的名字或 id，或 user（转给 bot 会给它发一条 handoff 唤醒它）。
+    Reassign {
         /// 事项 ID。
         id: String,
-    },
-    /// 向用户提问：一行问题加 2–5 个选项（可标推荐项）。答复会唤醒你，问完这一轮就可以结束。
-    ///
-    /// 只能在 komo 起的那一轮的 shell 里问；同一个 Item 同时只有一个未答的问题。
-    Ask {
-        /// 事项 ID。
-        id: String,
-        /// 问题，一行。
-        #[arg(long)]
-        question: String,
-        /// 选项，可重复，2–5 个。
-        #[arg(long = "option", required = true)]
-        options: Vec<String>,
-        /// 推荐项：写某个选项的原文。
-        #[arg(long)]
-        recommend: Option<String>,
-        /// 撤掉这条还没答的问题（如 q1），换成这一条。
-        #[arg(long, value_name = "QUESTION")]
-        replace: Option<String>,
+        /// bot 的名字或 id，或 user。
+        assignee: String,
     },
     /// 答复一个问题（只有用户这一侧能调，komo 起的那一轮里被拒）；唤醒提问的会话。
     Answer {
@@ -160,7 +171,7 @@ pub enum GoalCommand {
     },
     /// 清单：一条一行；默认只列未结案的。
     List {
-        /// 带上已完成、已放弃的。
+        /// 带上已完成、已取消的。
         #[arg(long)]
         all: bool,
     },
@@ -172,27 +183,23 @@ pub enum GoalCommand {
 }
 
 pub async fn goal(client: &KomoClient, action: GoalCommand) -> Outcome {
-    let kind = ItemKind::Goal;
     let blank = ItemActionRequest::default;
     match action {
         GoalCommand::Add {
             title,
             done_means,
-            next,
-            due,
             description,
+            status,
+            assignee,
         } => {
             add(
                 client,
                 ItemAddRequest {
-                    kind,
                     title,
-                    next,
-                    due: due.as_deref().map(parse_due).transpose()?,
-                    standard: None,
-                    done_means: Some(done_means),
+                    done_means,
                     description,
-                    schedule: None,
+                    status,
+                    assignee,
                     session: None,
                     run: None,
                     request_key: None,
@@ -200,30 +207,32 @@ pub async fn goal(client: &KomoClient, action: GoalCommand) -> Outcome {
             )
             .await
         }
-        GoalCommand::Next { target, next } => {
-            let request = ItemActionRequest {
-                next: Some(next),
-                ..blank()
-            };
-            act(client, kind, target, ItemVerb::Next, request).await
-        }
-        GoalCommand::Wait {
+        GoalCommand::Set {
             target,
-            waiting_for,
-            wake,
+            title,
+            description,
+            done_means,
+            status,
+            note,
         } => {
             let request = ItemActionRequest {
-                waiting_for: Some(waiting_for),
-                wake,
+                title,
+                description,
+                done_means,
+                status,
+                note,
                 ..blank()
             };
-            act(client, kind, target, ItemVerb::Wait, request).await
+            act(client, target, ItemVerb::Set, request).await
         }
-        GoalCommand::Resume { target, next } => {
-            let request = ItemActionRequest { next, ..blank() };
-            act(client, kind, target, ItemVerb::Resume, request).await
-        }
-        GoalCommand::Park { target } => act(client, kind, target, ItemVerb::Park, blank()).await,
+        GoalCommand::Comment {
+            id,
+            ask: Some(question),
+            options,
+            recommend,
+            replace,
+        } => ask(client, &id, question, options, recommend, replace).await,
+        GoalCommand::Comment { id, .. } => note(client, &id).await,
         GoalCommand::Done {
             target,
             force,
@@ -234,44 +243,28 @@ pub async fn goal(client: &KomoClient, action: GoalCommand) -> Outcome {
                 checked,
                 ..blank()
             };
-            act(client, kind, target, ItemVerb::Done, request).await
+            act(client, target, ItemVerb::Done, request).await
         }
-        GoalCommand::Drop { target } => act(client, kind, target, ItemVerb::Drop, blank()).await,
-        GoalCommand::Reopen { target } => {
-            act(client, kind, target, ItemVerb::Reopen, blank()).await
-        }
-        GoalCommand::Edit {
+        GoalCommand::Cancel { target } => act(client, target, ItemVerb::Cancel, blank()).await,
+        GoalCommand::Link {
             target,
-            title,
-            due,
-            no_due,
-            done_means,
-            description,
+            link,
+            remove,
         } => {
             let request = ItemActionRequest {
-                title,
-                due: due.as_deref().map(parse_due).transpose()?,
-                clear_due: no_due,
-                done_means,
-                description,
+                link: Some(link.into_link()?),
+                remove,
                 ..blank()
             };
-            act(client, kind, target, ItemVerb::Edit, request).await
+            act(client, target, ItemVerb::Link, request).await
         }
-        GoalCommand::Note { id } => note(client, &id).await,
-        GoalCommand::Ask {
-            id,
-            question,
-            options,
-            recommend,
-            replace,
-        } => ask(client, &id, question, options, recommend, replace).await,
+        GoalCommand::Reassign { id, assignee } => reassign(client, &id, assignee).await,
         GoalCommand::Answer {
             id,
             question,
             answer,
         } => answer_question(client, &id, question, answer).await,
-        GoalCommand::List { all } => list(client, kind, all).await,
+        GoalCommand::List { all } => list(client, all).await,
         GoalCommand::Show { id } => show(client, &id).await,
     }
 }
@@ -308,7 +301,7 @@ fn read_body(what: &str) -> Result<String, String> {
     let mut stdin = std::io::stdin();
     if stdin.is_terminal() {
         return Err(format!(
-            "{what} 的内容从 stdin 读：例如 `komo item note ID <<'EOF'` 后面接文字再写 EOF"
+            "{what} 的内容从 stdin 读：例如 `komo item comment ID <<'EOF'` 后面接文字再写 EOF"
         ));
     }
     let mut text = String::new();
@@ -319,7 +312,7 @@ fn read_body(what: &str) -> Result<String, String> {
 }
 
 async fn note(client: &KomoClient, id: &str) -> Outcome {
-    let body = read_body("item note")?;
+    let body = read_body("item comment")?;
     let request = ItemNoteRequest {
         request_key: command_key(&(id, &body))?,
         body,
@@ -388,12 +381,10 @@ async fn add(client: &KomoClient, mut request: ItemAddRequest) -> Outcome {
 
 async fn act(
     client: &KomoClient,
-    kind: ItemKind,
     target: Target,
     verb: ItemVerb,
     mut request: ItemActionRequest,
 ) -> Outcome {
-    request.kind = Some(kind);
     request.expected_revision = target.revision;
     request.session = session();
     request.run = run();
@@ -405,10 +396,28 @@ async fn act(
     Ok(render::item_changed(&detail))
 }
 
-async fn list(client: &KomoClient, kind: ItemKind, all: bool) -> Outcome {
+async fn reassign(client: &KomoClient, id: &str, assignee: String) -> Outcome {
+    let who = if assignee.trim().eq_ignore_ascii_case("user") {
+        "owner".to_owned()
+    } else {
+        assignee
+    };
+    client
+        .item_assign(
+            &ItemId::from_raw(id),
+            &komo_kernel::protocol::http::ItemAssignRequest {
+                assignee: who,
+                note: None,
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    show(client, id).await
+}
+
+async fn list(client: &KomoClient, all: bool) -> Outcome {
     let response = client
         .items(&ItemListQuery {
-            kind: Some(kind),
             all,
             session: session(),
         })

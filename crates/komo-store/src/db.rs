@@ -393,16 +393,6 @@ impl Db {
                 )
                 .await
                 .map_err(|error| StoreError::Other(error.to_string()))?;
-                // 仅在旧表首次补列时恢复唯一候选。已有列的 NULL 可能是用户主动解绑。
-                if table.name == "matters" && column.name == "waiting_wake" {
-                    conn.execute(
-                        "UPDATE matters SET waiting_wake = json_extract(triggers, '$[0]') \
-                         WHERE state = 'waiting' AND json_array_length(triggers) = 1",
-                        (),
-                    )
-                    .await
-                    .map_err(|error| StoreError::Other(error.to_string()))?;
-                }
             }
         }
         for index in models::INDEXES {
@@ -1029,32 +1019,33 @@ mod tests {
         assert_eq!(old.description, None);
     }
 
-    /// `triggers`（P1e）在旧形状的 matters 表上补得回来，旧行读出来是没有触发器。
+    /// `links` 在旧形状的 matters 表上补得回来，旧行读出来是没有关联资源。
     #[tokio::test]
-    async fn the_triggers_column_is_added_to_an_existing_items_table() {
+    async fn the_links_column_is_added_to_an_existing_items_table() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("aux.db");
 
-        // 旧形状 = 没有 `triggers`，也没有它之后加的列（说明与定时那几列）。
-        let legacy = old_items_ddl(r#""triggers" TEXT NOT NULL, "#);
-        assert!(!legacy.contains("triggers"), "旧形状里不该有这一列");
+        // 旧形状 = 没有 `links`。
+        let legacy = old_items_ddl(r#""links" TEXT NOT NULL, "#);
+        assert!(!legacy.contains("links"), "旧形状里不该有这一列");
         plain_build_old(&path, Some(("matters", legacy))).await;
         plain_exec(
             &path,
             "INSERT INTO matters (id, revision, kind, title, state, evidence, created_at, \
-             updated_at, closed_at) VALUES ('g-old', 1, 'goal', '旧事项', 'active', '[]', 0, 0, 0)",
+             updated_at, closed_at, triggers, schedule_status, next_run_at, number) \
+             VALUES ('g-old', 1, 'goal', '旧事项', 'active', '[]', 0, 0, 0, '[]', 'active', 0, 1)",
         )
         .await;
         let before = plain_columns(&path, "matters").await;
         assert!(
-            !before.iter().any(|name| name == "triggers"),
+            !before.iter().any(|name| name == "links"),
             "旧形状没落盘：{before:?}"
         );
 
         let db = Db::connect(&path).await.unwrap();
         let after = plain_columns(&path, "matters").await;
         assert!(
-            after.iter().any(|name| name == "triggers"),
+            after.iter().any(|name| name == "links"),
             "补回来了，而且落盘：{after:?}"
         );
         use komo_kernel::traits::ItemRepo;
@@ -1063,89 +1054,12 @@ mod tests {
             .await
             .unwrap()
             .expect("旧行还在");
-        assert!(old.triggers.is_empty());
-    }
-
-    /// `waiting_wake` 在旧形状的 matters 表上补得回来，只恢复唯一的旧触发器。
-    #[tokio::test]
-    async fn the_waiting_wake_column_is_added_to_an_existing_items_table() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("aux.db");
-
-        let legacy = old_items_ddl(r#""waiting_wake" TEXT, "#);
-        assert!(!legacy.contains("waiting_wake"), "旧形状里不该有这一列");
-        plain_build_old(&path, Some(("matters", legacy))).await;
-        plain_exec(
-            &path,
-            "INSERT INTO matters (id, revision, kind, title, state, evidence, created_at, \
-             updated_at, closed_at, triggers, schedule_status, next_run_at, number) \
-             VALUES ('g-old', 1, 'goal', '旧事项', 'waiting', '[]', 0, 0, 0, '[]', 'active', 0, 1)",
-        )
-        .await;
-        plain_exec(
-            &path,
-            r#"INSERT INTO matters (id, revision, kind, title, state, evidence, created_at,
-                updated_at, closed_at, triggers, schedule_status, next_run_at, number) VALUES
-                ('single', 1, 'goal', '旧事项', 'waiting', '[]', 0, 0, 0,
-                 '[{"kind":"cron","job":"old"}]', 'active', 0, 2),
-                ('multiple', 1, 'goal', '旧事项', 'waiting', '[]', 0, 0, 0,
-                 '[{"kind":"cron","job":"a"},{"kind":"cron","job":"b"}]', 'active', 0, 3)"#,
-        )
-        .await;
-        let before = plain_columns(&path, "matters").await;
-        assert!(
-            !before.iter().any(|name| name == "waiting_wake"),
-            "旧形状没落盘：{before:?}"
+        assert!(old.links.is_empty());
+        assert_eq!(
+            old.status,
+            komo_kernel::types::item::ItemStatus::InProgress,
+            "旧的 active 读成 in_progress"
         );
-
-        let db = Db::connect(&path).await.unwrap();
-        let after = plain_columns(&path, "matters").await;
-        assert!(
-            after.iter().any(|name| name == "waiting_wake"),
-            "补回来了，而且落盘：{after:?}"
-        );
-        use komo_kernel::traits::ItemRepo;
-        use komo_kernel::types::item::{ItemChange, ItemTrigger, transition};
-        let repo = crate::repos::item::TursoItemRepo::new(db);
-        let old = repo
-            .get(&komo_kernel::types::ids::ItemId::from_raw("g-old"))
-            .await
-            .unwrap()
-            .expect("旧行还在");
-        assert_eq!(old.waiting_wake, None);
-
-        let rows = repo.list(None, true).await.unwrap();
-        let single = rows
-            .iter()
-            .find(|item| item.id.as_str() == "single")
-            .unwrap();
-        assert_eq!(single.waiting_wake.as_ref(), single.triggers.first());
-        let multiple = rows
-            .iter()
-            .find(|item| item.id.as_str() == "multiple")
-            .unwrap();
-        assert_eq!(multiple.waiting_wake, None);
-
-        let wake = ItemTrigger::Task {
-            handle: "3f2a".into(),
-        };
-        let updated = transition(
-            &old,
-            &ItemChange::Wait {
-                waiting_for: "CI".into(),
-                wake: Some(wake.clone()),
-            },
-            Timestamp::UNIX_EPOCH,
-        )
-        .unwrap()
-        .unwrap();
-        repo.put(updated, Some(old.revision)).await.unwrap();
-        let reread = repo
-            .get(&komo_kernel::types::ids::ItemId::from_raw("g-old"))
-            .await
-            .unwrap()
-            .expect("更新后读得回");
-        assert_eq!(reread.waiting_wake, Some(wake));
     }
 
     /// `superseded_by` 在旧形状的 memory_items 表上补得回来（§9.8 的加列规则）。

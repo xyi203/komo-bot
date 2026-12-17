@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { IssueCard } from "@/features/activity/issue-actions";
 import { pendingSessions } from "@/features/activity/attention";
-import { displayLabel, displayTone, formatWhen, isTracked, serverText, taskLabel } from "@/features/goals/model";
+import { displayTone, formatWhen, isTracked, serverText, statusLabel, taskLabel } from "@/features/goals/model";
 import { Pill } from "@/features/goals/parts";
 import { visibleWorkers } from "@/features/layout/sidebar";
 import { ChatMark, WorkerMark, workerTitle, workerTone } from "@/features/sessions/worker";
@@ -125,12 +125,11 @@ function Overview({ bot }: { bot: BotRow }) {
   const data = activity.data;
   if (!data) return <p className="mt-2 text-label text-faint">{activity.isError ? m.activity_error({ message: errorText(activity.error) }) : m.sessions_loading()}</p>;
 
-  const status = matters?.status ?? {};
-  const rank = (id: string) => (status[id]?.display === "needs_you" ? 0 : (status[id]?.display === "stale" || status[id]?.no_wake) ? 1 : 2);
+  const rank = (item: { status: string }) => (item.status === "needs_you" ? 0 : 1);
   // 只列这个 bot 负责的（docs/redesign-bots.md §4）；没有负责人的归用户，不进任何 bot 的面板。
   const tracked = (matters?.matters ?? [])
     .filter((item) => isTracked(item) && item.assignee === bot.id)
-    .sort((a, b) => rank(a.id) - rank(b.id));
+    .sort((a, b) => rank(a) - rank(b));
   const pending = pendingSessions(data);
   const live = visibleWorkers(data.workers).filter((worker) => !pending.has(worker.session) && (worker.state === "running" || worker.state === "waiting"));
   const builtins = data.automations.filter((automation) => automation.builtin);
@@ -177,11 +176,10 @@ function Overview({ bot }: { bot: BotRow }) {
           </Link>
         ))}
         {tracked.map((item) => {
-          const state = status[item.id];
           return (
             <Link key={item.id} to="/goals/$id" params={{ id: item.id }} className={rowLink} onClick={follow}>
               <span className="min-w-0 flex-1 truncate">{item.title}</span>
-              {state && <Pill tone={displayTone(state)}>{state.display !== "stale" && state.no_wake ? m.goal_no_wake() : displayLabel(state.display)}</Pill>}
+              {item.status !== "in_progress" && <Pill tone={displayTone(item.status)}>{statusLabel(item.status)}</Pill>}
             </Link>
           );
         })}

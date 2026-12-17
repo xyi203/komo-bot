@@ -477,3 +477,63 @@ impl komo_kernel::traits::Tool for GateTool {
         })
     }
 }
+
+/// 集成测试造 / 改 / 触发定时用的入口（定时已并进 Automation，没有 HTTP 的 schedule 动词了；这三个直接走
+/// 与 `automation create` 同一套 `schedule::build_job` / `store_job`，好让 Cron 的验收测试照旧摆各种 Job 形状）。
+pub mod cron {
+    use std::sync::Arc;
+
+    use komo_kernel::cron::CronJob;
+    use komo_kernel::protocol::http::{ManualCronRunResponse, ScheduleSpec};
+    use komo_kernel::types::ids::{CronJobId, ItemId, uuid_v7_at};
+
+    use crate::service::schedule;
+    use crate::service::state::GatewayState;
+
+    /// 造一个定时（`item` 给了就关联那个 Item）。
+    pub async fn add_job(
+        state: &Arc<GatewayState>,
+        title: &str,
+        item: Option<ItemId>,
+        spec: &ScheduleSpec,
+    ) -> Result<CronJob, String> {
+        let id = CronJobId::from_raw(uuid_v7_at(state.clock.now()).to_string());
+        let job = schedule::build_job(state, id, item, title, None, None, spec)
+            .map_err(|error| error.0.message)?;
+        schedule::store_job(state, job, true)
+            .await
+            .map_err(|error| error.0.message)
+    }
+
+    /// 改一个定时：给出的字段才改；只改 `enabled` 不算改定义（版本不动）。
+    pub async fn update_job(
+        state: &Arc<GatewayState>,
+        id: &CronJobId,
+        spec: &ScheduleSpec,
+    ) -> Result<CronJob, String> {
+        let existing = state
+            .cron
+            .get(id)
+            .await
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("没有这个定时：{id}"))?;
+        let title = existing.name.clone();
+        let item = existing.item.clone();
+        let changed = schedule::changes_definition(spec);
+        let job = schedule::build_job(state, id.clone(), item, &title, None, Some(existing), spec)
+            .map_err(|error| error.0.message)?;
+        schedule::store_job(state, job, changed)
+            .await
+            .map_err(|error| error.0.message)
+    }
+
+    /// 手动触发一次（不冒充计划触发）。
+    pub async fn run_job(
+        state: &Arc<GatewayState>,
+        id: &CronJobId,
+    ) -> Result<ManualCronRunResponse, String> {
+        schedule::run_now(state, id)
+            .await
+            .map_err(|error| error.0.message)
+    }
+}

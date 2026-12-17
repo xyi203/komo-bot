@@ -6,7 +6,6 @@ import {
   runAutomation,
   setLookAround,
   setTidyUp,
-  useAreaMigration,
   useAutomation,
   useAutomationRuns,
   useAutomations,
@@ -41,7 +40,7 @@ import {
   Textarea,
   TextButton,
 } from "@/features/goals/parts";
-import { browserZone, CronRunRow, exprOf, ScheduleFields, Switch, type ScheduleFreq } from "@/features/goals/schedule";
+import { browserZone, CronRunRow, exprOf, ScheduleFields, Switch, type ScheduleFreq } from "./schedule-fields";
 import { scheduleText } from "@/lib/cron-text";
 import { useNow } from "@/lib/hooks";
 import { nextSlot, parseSchedule, slotLabel } from "./schedule";
@@ -126,14 +125,6 @@ function tidyUpAgent(id: string): string | null {
   return id.startsWith("tidy-up:") ? id.slice("tidy-up:".length) : null;
 }
 
-function parseAreaEntry(raw: string): { id: string; title: string } {
-  const space = raw.indexOf(" ");
-  const head = space >= 0 ? raw.slice(0, space) : raw;
-  const title = space >= 0 ? raw.slice(space + 1).trim() : raw;
-  const id = head.split("@")[0] ?? head;
-  return { id, title: title || id };
-}
-
 function parseLookAround(schedule: string, prompt: string): { every: LookAroundFrequency; weekdaysOnly: boolean; focus: string } {
   const parsed = splitCronSchedule(schedule);
   const expr = parsed?.expr ?? schedule.trim();
@@ -168,7 +159,6 @@ export function AutomationsPage() {
 
   const query = useAutomations(showAll);
   const matters = useMatters(true);
-  const areaMigration = useAreaMigration();
   const items = query.data ?? [];
   const itemTitles = useMemo(
     () => new Map((matters.data ?? []).map((item) => [item.id, item.title])),
@@ -192,10 +182,6 @@ export function AutomationsPage() {
     return { bot, rows: [...mine.filter((item) => !item.builtin), ...mine.filter((item) => item.builtin)] };
   });
   const others = items.filter((item) => !groups.some((group) => group.bot.id === botOf(item)));
-  const unscheduledAreas = useMemo(
-    () => (areaMigration.data?.unscheduled ?? []).map(parseAreaEntry),
-    [areaMigration.data],
-  );
 
   const refresh = () =>
     Promise.all([
@@ -293,28 +279,6 @@ export function AutomationsPage() {
                 </BotGroup>
               )}
             </section>
-
-            {unscheduledAreas.length > 0 && (
-              <section aria-label={m.automation_unscheduled_areas()} className="mt-9">
-                <SectionTitle count={unscheduledAreas.length}>{m.automation_unscheduled_areas()}</SectionTitle>
-                <Hint className="mt-1">{m.automation_unscheduled_areas_hint()}</Hint>
-                <ul className={cn(listClass, "mt-2")}>
-                  {unscheduledAreas.map((area) => (
-                    <li key={area.id} className={cn(rowClass, ROW)}>
-                      <span className="mt-0.5 grid size-5 place-items-center text-faint">
-                        <Icon name="loop" className="size-4" />
-                      </span>
-                      <Link to="/goals/$id" params={{ id: area.id }} className="flex min-w-0 items-center gap-2 text-text no-underline hover:underline hover:underline-offset-3">
-                        <span className="[overflow-wrap:anywhere]">{area.title}</span>
-                      </Link>
-                      <span className="flex items-center gap-1 text-small text-faint">
-                        <Icon name="right" className="size-3.5" />
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            )}
           </>
         )}
       </div>

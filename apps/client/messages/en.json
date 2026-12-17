@@ -11,8 +11,6 @@
   "activity_idle": "No tasks in progress.",
   "activity_empty": "No completed tasks yet.",
   "activity_waiting": "Activity, {count} awaiting a reply",
-  "activity_failed": "Schedule failed",
-  "activity_skipped": "Skipped",
   "activity_queued": "Queued",
   "activity_group_progress": "Recent tasks · {running} running · {ended} ended",
   "activity_done": "Finished tasks · {count}",
@@ -281,7 +279,6 @@
   "gateway_version": "Version",
   "gateway_version_value": "{version} · protocol {protocol}",
   "goal_act_retrack": "Track again",
-  "goal_act_untrack": "Stop tracking",
   "goal_activity": "Activity",
   "goal_activity_empty": "Nothing has been done for it yet.",
   "goal_chat": "Chat",
@@ -311,36 +308,17 @@
   "goal_new_description_hint": "What this is and what to do when it's time",
   "goal_new_placeholder": "e.g. Finish the owl release watch this week",
   "goal_new_title": "New item",
-  "goal_notify_always": "Tell me every time",
-  "goal_notify_never": "Don't tell me",
-  "goal_notify_on_error": "Tell me only on errors",
-  "goal_ongoing": "No end point; keeps going",
   "goal_run_session": "See its chat",
-  "goal_run_started": "Started.",
   "goal_runs": "Run history",
   "goal_runs_error": "Couldn't load the run history: {message}",
-  "goal_runs_loading": "Loading…",
-  "goal_runs_more": "Show more",
   "goal_schedule": "Schedule",
-  "goal_schedule_add": "Add a schedule",
-  "goal_schedule_add_hint": "Right now it only happens when you bring it up; with a schedule it runs by itself",
-  "goal_schedule_closed": "A item that is no longer tracked can't have a schedule; track it again first.",
-  "goal_schedule_command": "Command (runs without the model)",
-  "goal_schedule_create": "Set schedule",
-  "goal_schedule_last": "Last run: {status}, {when}",
   "goal_schedule_next": "Next {when}",
-  "goal_schedule_notify": "When it's done",
-  "goal_schedule_pause": "Pause",
   "automation_precheck_label": "Runs first; fires only on exit code 0",
   "automation_trigger_once": "Fires once when the condition is met",
   "automation_until": "Until {at}",
   "goal_schedule_prompt": "What to do",
-  "goal_schedule_prompt_hint": "Leave empty to follow the item's description",
-  "goal_schedule_remove": "Remove schedule",
   "goal_schedule_remove_sure": "Sure?",
-  "goal_schedule_resume": "Resume",
   "goal_schedule_saving": "Saving",
-  "goal_schedule_title": "Schedule",
   "goal_schedule_when": "When",
   "goal_schedule_zone": "Time zone",
   "goal_task_blocked": "Blocked",
@@ -349,79 +327,15 @@
   "goal_task_not_completed": "Not finished",
   "goal_task_running": "In progress",
   "goal_task_waiting": "Needs you",
-  "goal_tracking": "Tracking",
   "language_en": "English",
   "language_label": "Language",
   "language_zh_cn": "中文",
   "matter_act_done": "Done",
   "matter_act_drop": "Drop",
   "matter_act_edit": "Edit title or due date",
-  "matter_act_edit_area": "Edit name or standard",
-  "matter_act_next_edit": "Edit next step",
-  "matter_act_next_write": "Write next step",
-  "matter_act_resume_wait": "Got it, continue",
   "matter_busy_edit": "Saving…",
-  "matter_closure_linked": [
-    {
-      "declarations": [
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
-      "match": {
-        "countPlural=one": "{count} trigger is still attached and was not deleted; detach it below if you no longer need it.",
-        "countPlural=other": "{count} triggers are still attached and were not deleted; detach them below if you no longer need them."
-      }
-    }
-  ],
-  "matter_due_in": [
-    {
-      "declarations": [
-        "input days",
-        "local daysPlural = days: plural"
-      ],
-      "selectors": [
-        "daysPlural"
-      ],
-      "match": {
-        "daysPlural=one": "{days} day left",
-        "daysPlural=other": "{days} days left"
-      }
-    }
-  ],
-  "matter_due_overdue": [
-    {
-      "declarations": [
-        "input days",
-        "local daysPlural = days: plural"
-      ],
-      "selectors": [
-        "daysPlural"
-      ],
-      "match": {
-        "daysPlural=one": "{days} day overdue",
-        "daysPlural=other": "{days} days overdue"
-      }
-    }
-  ],
-  "matter_due_today": "Due today",
-  "matter_due_tomorrow": "Due tomorrow",
   "matter_error_create": "Could not create: {message}",
   "matter_error_edit": "Could not apply: {message}",
-  "matter_field_due": "Due",
-  "matter_field_next": "Next step",
-  "matter_field_standard": "Standard",
-  "matter_field_waiting": "Waiting for",
-  "matter_form_due": "Due date",
-  "matter_form_due_hint": "Clear the date to remove the deadline.",
-  "matter_form_next": "Next step",
-  "matter_form_next_hint": "One sentence; leave empty to clear",
-  "matter_form_resume_next": "What to do next (optional)",
-  "matter_form_standard": "Standard to maintain",
-  "matter_form_standard_hint": "Leave empty to clear",
-  "matter_form_title_area": "Name",
   "matter_form_title_goal": "Title",
   "matter_form_waiting": "Who or what are you waiting for",
   "matter_kv_closed": "Closed",
@@ -429,18 +343,10 @@
   "matter_kv_updated": "Updated",
   "matter_new_busy": "Creating…",
   "matter_new_button": "New",
-  "matter_new_due": "Due date (optional)",
   "matter_new_one_line": "One line",
   "matter_new_submit": "Create",
   "matter_not_set": "Not set",
   "matter_save": "Save",
-  "matter_status_active": "In progress",
-  "matter_status_done": "Done",
-  "matter_status_dropped": "Dropped",
-  "matter_status_parked": "Parked",
-  "matter_status_retired": "Retired",
-  "matter_status_waiting": "Waiting",
-  "matter_submit_resume": "Resume",
   "matter_submit_wait": "Mark as waiting",
   "matter_unlink": "Unlink",
   "mcp_col_server": "Server",
@@ -938,14 +844,9 @@
   "goal_display_planned": "Planned",
   "goal_display_in_progress": "In progress",
   "goal_display_waiting": "Waiting",
-  "goal_display_stale": "Stale",
   "goal_display_needs_you": "Needs you",
-  "goal_display_parked": "Parked",
   "goal_display_done": "Done",
   "goal_display_canceled": "Canceled",
-  "goal_display_retired": "Retired",
-  "goal_no_wake": "No follow-up",
-  "goal_no_wake_hint": "Nothing is set to resume this item. Resume it and add a next step.",
   "matter_field_done_means": "Done means",
   "matter_form_done_means": "Done means",
   "matter_form_done_means_hint": "How will we know it's done? One line.",
@@ -971,8 +872,8 @@
   "goal_ask_busy": "Sending…",
   "goal_ask_error": "Could not send the answer: {message}",
   "goal_wakes": "Waiting on",
-  "goal_wake_automation": "Automation #{id}",
-  "goal_wake_cron": "Recurring automation {id}",
+  "goal_automations": "Automations",
+  "goal_automations_empty": "No automation is tied to this item.",
   "goal_wake_worker": "Background task #{id}",
   "suggestions_accept": "Accept",
   "suggestions_dismiss": "No thanks",
@@ -1022,8 +923,6 @@
   "automation_look_weekdays": "Weekdays only",
   "automation_look_focus": "Focus",
   "automation_look_focus_hint": "Optional; leave blank for default checks",
-  "automation_unscheduled_areas": "Unscheduled areas",
-  "automation_unscheduled_areas_hint": "Areas without a schedule are listed here so you can move them to an Item, schedule them, or retire them.",
   "nav_bots": "Assistants",
   "nav_back_bots": "Back to assistants",
   "nav_back_bot": "Back to the assistant",
@@ -1334,7 +1233,6 @@
   "worker_detail_opening_chat": "This is a conversation, opening it…",
   "worker_detail_to_activity": "Back to activity",
   "worker_detail_to_chats": "Go to chats",
-  "activity_wake_at": "Fires {when}",
   "activity_checked": "Checked: {text}",
   "activity_done_means": "Done means: {text}",
   "activity_tracked_empty": "Nothing is being tracked and no background tasks are running.",

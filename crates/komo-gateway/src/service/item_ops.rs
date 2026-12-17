@@ -1,24 +1,20 @@
-//! 目标和领域操作，由 HTTP 与内置工具共用。
+//! Item 操作，由 HTTP 与内置工具共用（`docs/slim.md` §6）。
 
 use std::sync::Arc;
 
-use jiff::Timestamp;
-use jiff::civil::Date;
 use komo_items::{Caller, ItemFailure};
 use komo_kernel::durable::SessionKind;
 use komo_kernel::protocol::http::{
     ErrorCode, ItemActionRequest, ItemAddRequest, ItemDetail, ItemListQuery, ItemListResponse,
-    ManualCronRunResponse,
 };
 use komo_kernel::types::agent::MemoryMode;
-use komo_kernel::types::ids::{CronJobId, ItemId, SessionId};
-use komo_kernel::types::item::{Item, ItemError, ItemVerb};
+use komo_kernel::types::ids::{ItemId, SessionId};
+use komo_kernel::types::item::{Item, ItemChange, ItemError, ItemStatus, ItemVerb};
 
 use super::durable::hooks;
 use super::error::{OperationError, OperationResult};
 use super::idempotency::{Idempotency, body_hash};
 use super::items;
-use super::schedule;
 use super::state::GatewayState;
 
 pub(crate) async fn list(
@@ -28,43 +24,29 @@ pub(crate) async fn list(
     if let Some(session) = &query.session {
         gate(state, session).await?;
     }
-    let items = state
-        .items
-        .list(query.kind, query.all)
-        .await
-        .map_err(failure)?;
-    let schedules = schedule::schedules_of(state, &items).await?;
-    let (status, asks) =
-        items::statuses(state, &items, &items::ActivityData::load(state).await?).await?;
-    let waiting = status
+    let mut items = state.items.list(query.all).await.map_err(failure)?;
+    let (attention, asks) =
+        items::attention(state, &items, &items::ActivityData::load(state).await?).await?;
+    items::show_open_asks(&mut items, &asks);
+    let waiting = attention
         .iter()
-        .filter_map(|(id, s)| s.intervention.as_ref().map(|w| (id.clone(), w.clone())))
+        .filter_map(|(id, a)| a.intervention.as_ref().map(|w| (id.clone(), w.clone())))
         .collect();
     Ok(ItemListResponse {
         items,
-        schedules,
         waiting,
-        status,
+        attention,
         asks,
-        today: today(state),
     })
 }
 
-/// 一条事项的详情：目标本身加它的定时（`fired` 只有 `run` 动词带）。
-pub(crate) async fn detail_of(
-    state: &GatewayState,
-    item: Item,
-    fired: Option<ManualCronRunResponse>,
-) -> OperationResult<ItemDetail> {
-    let schedule = schedule::schedule_of(state, &item.id).await?;
+/// 一条事项的详情（写接口的回应；读详情页要的其余东西由 `GET /v1/matters/{id}` 补）。
+pub(crate) async fn detail_of(_state: &GatewayState, item: Item) -> OperationResult<ItemDetail> {
     Ok(ItemDetail {
         item,
-        schedule,
-        fired,
         overview: None,
-        status: None,
-        today: today(state),
-        still_linked: Vec::new(),
+        attention: None,
+        automations: Vec::new(),
     })
 }
 
@@ -80,30 +62,8 @@ pub(crate) async fn add(
         return Ok(previous);
     }
     let caller = caller(state, &request.session, &request.run).await?;
-    // 定时先校验（时区、表达式、effort、工作目录……），过了再建目标：不留一个建了一半的目标。
-    let job = match &request.schedule {
-        Some(spec) => {
-            let title = request.title.trim();
-            Some(schedule::build_job(
-                state,
-                CronJobId::from_raw("pending"),
-                None,
-                title,
-                request.description.as_deref(),
-                None,
-                spec,
-            )?)
-        }
-        None => None,
-    };
     let item = state.items.add(&request, &caller).await.map_err(failure)?;
-    if let Some(mut job) = job {
-        job.id = CronJobId::from_raw(item.id.as_str());
-        job.item = Some(item.id.clone());
-        job.name = item.title.clone();
-        state.cron.put(job).await?;
-    }
-    let detail = detail_of(state, item, None).await?;
+    let detail = detail_of(state, item).await?;
     idempotency.remember(request.request_key.as_ref(), &hash, &detail);
     Ok(detail)
 }
@@ -123,11 +83,6 @@ pub(crate) async fn act(
         return Ok(previous);
     }
     let caller = caller(state, &request.session, &request.run).await?;
-    if verb.is_schedule() {
-        let detail = act_on_schedule(state, &id, verb, &request, &caller).await?;
-        idempotency.remember(request.request_key.as_ref(), &hash, &detail);
-        return Ok(detail);
-    }
     let core = state.core()?;
     // 还有 worker 在为它跑：完成要确认（`item done --force`）。
     if verb == ItemVerb::Done && !request.force {
@@ -143,34 +98,75 @@ pub(crate) async fn act(
             ));
         }
     }
-    let item = if verb == ItemVerb::Wait {
-        super::item_wait::act_wait(state, core, &id, &request, &caller).await?
-    } else {
-        state
-            .items
-            .apply(&id, verb, &request, &caller)
-            .await
-            .map_err(failure)?
-    };
-    if matches!(verb, ItemVerb::Done | ItemVerb::Drop) {
+    let item = state
+        .items
+        .apply(&id, verb, &request, &caller)
+        .await
+        .map_err(failure)?;
+    // 进 waiting 带的说明记成一条评论（`docs/slim.md` §6.1：进入时要带一句说明）。
+    if verb == ItemVerb::Set
+        && request.status == Some(ItemStatus::Waiting)
+        && let Some(note) = request.note.as_deref()
+    {
+        write_wait_note(state, &caller, &item, note).await?;
+    }
+    if matches!(verb, ItemVerb::Done | ItemVerb::Cancel) {
         journal_close(state, &caller, &item, verb).await;
         settle_blocked_workers(state, &caller, &item, verb).await;
     }
-    // 结案时提醒还挂着的触发器：不自动删，触发器可能另有用途（§8）。
-    let still_linked = if matches!(verb, ItemVerb::Done | ItemVerb::Drop | ItemVerb::Retire) {
-        item.triggers.clone()
-    } else {
-        Vec::new()
-    };
-    let detail = ItemDetail {
-        still_linked,
-        ..detail_of(state, item, None).await?
-    };
+    let detail = detail_of(state, item).await?;
     idempotency.remember(request.request_key.as_ref(), &hash, &detail);
     Ok(detail)
 }
 
-/// Item 结案（done / canceled）时在当月 journal 记一行（`docs/lean.md` §7.9）。记在动手的那个会话的
+/// 评论的作者：终端里是操作者；Run 里是那个会话（worker 会话记成 `task:<短号>`）。
+async fn author_of(state: &GatewayState, caller: &Caller) -> OperationResult<String> {
+    Ok(match caller {
+        Caller::Operator => "operator".to_owned(),
+        Caller::Run { session, .. } => {
+            let record = state.core()?.session(session.as_str()).await?;
+            if record.kind == SessionKind::Task {
+                format!(
+                    "task:{}",
+                    komo_kernel::types::handle::short_handle(record.root_conversation.get())
+                )
+            } else {
+                format!("agent:{session}")
+            }
+        }
+    })
+}
+
+async fn write_wait_note(
+    state: &GatewayState,
+    caller: &Caller,
+    item: &Item,
+    note: &str,
+) -> OperationResult<()> {
+    let core = state.core()?;
+    let body = items::clean_text("等待说明", note, 2000)?;
+    let author = author_of(state, caller).await?;
+    core.harness
+        .item_note(
+            &core.engine,
+            item.id.as_str(),
+            author,
+            format!("等待：{body}"),
+            Some(format!("wait-note:{}:{}", item.id, item.revision)),
+        )
+        .await
+        .map_err(super::durable::sessions::SessionError::from)?;
+    Ok(())
+}
+
+/// 提问后推 `needs_you`（`ask` 成功之后调；已经在 needs_you 是空操作）。失败只记日志：问题已经记下了。
+pub(crate) async fn mark_asked(state: &GatewayState, id: &ItemId) {
+    if let Err(error) = state.items.apply_internal(id, ItemChange::Asked).await {
+        tracing::warn!(?error, item = %id, "提问之后推 needs_you 没成功");
+    }
+}
+
+/// Item 结案（done / canceled）时在当月 journal 记一行。记在动手的那个会话的
 /// Agent 名下，终端里动手的记在默认 Agent 名下。写不进去只记日志：不挡结案。
 async fn journal_close(state: &GatewayState, caller: &Caller, item: &Item, verb: ItemVerb) {
     let config = state.snapshot();
@@ -198,7 +194,7 @@ async fn journal_close(state: &GatewayState, caller: &Caller, item: &Item, verb:
     }
 }
 
-/// 结案（done / drop）时收尾名下「等你」的 worker：受阻交回后在等派它的会话回话的，事项都结了就不会
+/// 结案（done / cancel）时收尾名下「等你」的 worker：受阻交回后在等派它的会话回话的，事项都结了就不会
 /// 再有人回，留着只会让事项一直挂在「追踪中」。对每个走一遍 `komo worker stop` 的同一条路
 /// （[`DurableCore::stop_task`]：标成已停、撤回排着的输入、停名下监听与定时，之后晚到的事件不再起
 /// 轮次），worker 清单里就是「已交回」（结局「没有完成」），不另造状态；再在事项时间线记一条备注，
@@ -230,24 +226,11 @@ async fn try_settle_blocked_workers(
     if workers.is_empty() {
         return Ok(());
     }
-    let author = match caller {
-        Caller::Operator => "operator".to_owned(),
-        Caller::Run { session, .. } => {
-            let record = core.session(session.as_str()).await?;
-            if record.kind == SessionKind::Task {
-                format!(
-                    "task:{}",
-                    komo_kernel::types::handle::short_handle(record.root_conversation.get())
-                )
-            } else {
-                format!("agent:{session}")
-            }
-        }
-    };
+    let author = author_of(state, caller).await?;
     let closed = if verb == ItemVerb::Done {
         "完成"
     } else {
-        "放弃"
+        "取消"
     };
     'workers: for worker in workers {
         for goal in &worker.goals {
@@ -255,7 +238,7 @@ async fn try_settle_blocked_workers(
                 continue;
             }
             match state.items.get(&goal.id).await {
-                Ok(other) if !other.state.is_closed() => {
+                Ok(other) if !other.status.is_closed() => {
                     tracing::info!(item = %item.id, worker = %worker.handle, other = %other.id,
                         "worker 还带着未结案的事项，结案时不收尾它");
                     continue 'workers;
@@ -285,116 +268,6 @@ async fn try_settle_blocked_workers(
             .map_err(super::durable::sessions::SessionError::from)?;
     }
     Ok(())
-}
-
-/// `schedule` / `unschedule` / `run`：定时是目标上的另一块，不经状态机、不升目标的版本。
-///
-/// 设置与去掉改的是用户要它什么时候做什么，是承诺类操作（Run 里要有用户原话，任务会话与定时会话被拒，
-/// 同 `goal.add`）；`run` 是推进，不要原话。定时只给还在追踪（未结案）的目标设、触发；去掉随时可以。
-async fn act_on_schedule(
-    state: &Arc<GatewayState>,
-    id: &ItemId,
-    verb: ItemVerb,
-    request: &ItemActionRequest,
-    caller: &Caller,
-) -> OperationResult<ItemDetail> {
-    let item = state.items.get(id).await.map_err(failure)?;
-    if let Some(kind) = request.kind
-        && kind != item.kind
-    {
-        return Err(OperationError::invalid(format!(
-            "{id} 是{}，不是{}：用 `komo {}`",
-            item.kind.label(),
-            kind.label(),
-            item.kind
-        )));
-    }
-    if let Some(expected) = request.expected_revision
-        && expected != item.revision
-    {
-        return Err(komo_kernel::traits::RepoError::VersionConflict {
-            expected,
-            actual: item.revision,
-        }
-        .into());
-    }
-    // 只有 schedule 认 `schedule` 字段；别的动词带了别的字段报错，同其余动词。
-    if verb != ItemVerb::Schedule && request.schedule.is_some() {
-        return Err(OperationError::invalid(format!(
-            "{verb} 不认 `schedule` 这个字段"
-        )));
-    }
-    let other_fields = request.title.is_some()
-        || request.next.is_some()
-        || request.waiting_for.is_some()
-        || request.due.is_some()
-        || request.clear_due
-        || request.standard.is_some()
-        || request.description.is_some()
-        || request.trigger.is_some()
-        || request.checked.is_some();
-    if other_fields {
-        return Err(OperationError::invalid(format!(
-            "{verb} 只认定时的字段，不改目标的内容：改内容用 edit"
-        )));
-    }
-    if verb.is_commitment() {
-        state
-            .items
-            .commitment_evidence(caller, verb.as_str())
-            .await
-            .map_err(failure)?;
-    }
-    if verb != ItemVerb::Unschedule && item.state.is_closed() {
-        return Err(OperationError::new(
-            ErrorCode::Conflict,
-            format!(
-                "{} {id} 已经是 {}，不再追踪：定时不给结案的{}设置或触发（先 reopen）",
-                item.kind.label(),
-                item.state,
-                item.kind.label()
-            ),
-        ));
-    }
-
-    // 事项的定时是 automations 里关联到它的那一个：`automation create --item` 建的也算。
-    let existing = schedule::job_of(state, id).await?;
-    let job_id = existing
-        .as_ref()
-        .map_or_else(|| CronJobId::from_raw(id.as_str()), |job| job.id.clone());
-    match verb {
-        ItemVerb::Schedule => {
-            let spec = request.schedule.as_ref().ok_or_else(|| {
-                OperationError::invalid("schedule 要给定时的字段（schedule、timezone、prompt …）")
-            })?;
-            let definition_changed = existing.is_none() || schedule::changes_definition(spec);
-            let job = schedule::build_job(
-                state,
-                job_id.clone(),
-                Some(id.clone()),
-                &item.title,
-                item.description.as_deref(),
-                existing,
-                spec,
-            )?;
-            schedule::store_job(state, job, definition_changed).await?;
-            detail_of(state, item, None).await
-        }
-        ItemVerb::Unschedule => {
-            if !state.cron.remove(&job_id).await? {
-                return Err(OperationError::invalid(format!(
-                    "{} {id} 没有定时",
-                    item.kind.label()
-                )));
-            }
-            detail_of(state, item, None).await
-        }
-        ItemVerb::Run => {
-            let fired = schedule::run_now(state, &job_id).await?;
-            detail_of(state, item, Some(fired)).await
-        }
-        _ => unreachable!("is_schedule 只有这三个"),
-    }
 }
 
 /// 带会话的写：先过闸，再看它是不是后台任务会话。
@@ -447,40 +320,22 @@ pub(crate) fn failure(error: ItemFailure) -> OperationError {
     }
 }
 
-/// 用户时区的今天（§3「超期」；`[owner] timezone`，没写是系统时区）。
-fn today(state: &GatewayState) -> Date {
-    local_date(
-        state.clock.now(),
-        &crate::service::owner_time::owner_zone(&state.snapshot()),
-    )
-}
-
-fn local_date(now: Timestamp, zone: &jiff::tz::TimeZone) -> Date {
-    now.to_zoned_datetime(zone.clone()).date()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use komo_kernel::protocol::item::ItemAddRequest;
 
-    /// UTC 的 10-31 16:30 在上海已经是 11-01：超期按 Gateway 本地的日期读。
-    #[test]
-    fn today_is_the_local_calendar_date() {
-        let shanghai = jiff::tz::TimeZone::get("Asia/Shanghai").unwrap();
-        assert_eq!(
-            local_date(
-                "2026-10-31T16:30:00Z".parse::<jiff::Timestamp>().unwrap(),
-                &shanghai
-            ),
-            jiff::civil::date(2026, 11, 1)
-        );
-        assert_eq!(
-            local_date(
-                "2026-10-31T16:30:00Z".parse::<jiff::Timestamp>().unwrap(),
-                &jiff::tz::TimeZone::UTC
-            ),
-            jiff::civil::date(2026, 10, 31)
-        );
+    fn add_request(title: &str) -> ItemAddRequest {
+        ItemAddRequest {
+            title: title.into(),
+            done_means: Some("做完".into()),
+            description: None,
+            status: None,
+            assignee: None,
+            session: None,
+            run: None,
+            request_key: None,
+        }
     }
 
     /// Item 关闭（done / canceled）自动在当月 journal 记一行；记在默认 Agent 名下（终端里动手）。
@@ -488,33 +343,18 @@ mod tests {
     async fn closing_an_item_appends_a_line_to_the_journal() {
         use crate::service::test_support::harness::FakeLlm;
         use crate::service::test_support::{TestGateway, config_toml};
-        use komo_kernel::protocol::item::{ItemActionRequest, ItemAddRequest};
-        use komo_kernel::types::item::ItemKind;
 
         let gateway = TestGateway::with(&config_toml(""), FakeLlm::new(vec![])).await;
         let state = gateway.state();
         let idempotency = Idempotency::new();
-        let add = |title: &str| ItemAddRequest {
-            kind: ItemKind::Goal,
-            title: title.into(),
-            next: Some("开始".into()),
-            due: None,
-            standard: None,
-            description: None,
-            schedule: None,
-            session: None,
-            run: None,
-            request_key: None,
-            done_means: Some("做完".into()),
-        };
         let shipped = state
             .items
-            .add(&add("盯 owl 发布"), &Caller::Operator)
+            .add(&add_request("盯 owl 发布"), &Caller::Operator)
             .await
             .unwrap();
-        let dropped = state
+        let canceled = state
             .items
-            .add(&add("换域名"), &Caller::Operator)
+            .add(&add_request("换域名"), &Caller::Operator)
             .await
             .unwrap();
 
@@ -530,8 +370,8 @@ mod tests {
         act(
             state,
             &idempotency,
-            dropped.id.clone(),
-            ItemVerb::Drop,
+            canceled.id.clone(),
+            ItemVerb::Cancel,
             ItemActionRequest::default(),
         )
         .await
@@ -554,10 +394,62 @@ mod tests {
             "{journal}"
         );
         assert!(
-            journal.contains(&format!("{} canceled 换域名", dropped.id)),
+            journal.contains(&format!("{} canceled 换域名", canceled.id)),
             "{journal}"
         );
         assert_eq!(journal.lines().count(), 2);
+    }
+
+    /// 进 waiting 带的说明记成一条评论；不带说明被拒。
+    #[tokio::test]
+    async fn waiting_records_its_note_as_a_comment() {
+        use crate::service::test_support::harness::FakeLlm;
+        use crate::service::test_support::{TestGateway, config_toml};
+
+        let gateway = TestGateway::with(&config_toml(""), FakeLlm::new(vec![])).await;
+        let state = gateway.state();
+        let core = state.core().unwrap();
+        let idempotency = Idempotency::new();
+        let item = state
+            .items
+            .add(&add_request("等 CI"), &Caller::Operator)
+            .await
+            .unwrap();
+        assert!(
+            act(
+                state,
+                &idempotency,
+                item.id.clone(),
+                ItemVerb::Set,
+                ItemActionRequest {
+                    status: Some(ItemStatus::Waiting),
+                    ..ItemActionRequest::default()
+                },
+            )
+            .await
+            .is_err()
+        );
+        let detail = act(
+            state,
+            &idempotency,
+            item.id.clone(),
+            ItemVerb::Set,
+            ItemActionRequest {
+                status: Some(ItemStatus::Waiting),
+                note: Some("CI run 49083338527 跑完".into()),
+                ..ItemActionRequest::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(detail.item.status, ItemStatus::Waiting);
+        let notes = super::super::items::notes_of(core, &item.id).await.unwrap();
+        assert!(
+            notes
+                .iter()
+                .any(|note| note.body.contains("等待：CI run 49083338527 跑完")),
+            "{notes:?}"
+        );
     }
 
     /// 派出的 worker 会话，`komo.task` 带着这些事项和这条 lastRun。
@@ -611,7 +503,7 @@ mod tests {
     }
 
     /// 结案时，名下受阻交回、停在「等你」的 worker 按 worker stop 收尾成「已交回」，时间线记一条
-    /// 备注；在跑的不动；还带着别的未结案事项的不动。drop 同样收尾。
+    /// 备注；在跑的不动；还带着别的未结案事项的不动。cancel 同样收尾。
     #[tokio::test]
     async fn closing_an_item_settles_its_blocked_workers_and_notes_it() {
         use crate::service::durable::submit::InputRequest;
@@ -620,8 +512,6 @@ mod tests {
             FakeLlm, GatewayBuilder, call_round, config_toml, text_round,
         };
         use komo_kernel::protocol::http::{TaskOutcome, TaskState};
-        use komo_kernel::protocol::item::ItemAddRequest;
-        use komo_kernel::types::item::ItemKind;
 
         let gate = Gate::new();
         let gateway = GatewayBuilder::new(&config_toml(""))
@@ -635,32 +525,19 @@ mod tests {
         let state = gateway.state();
         let core = state.core().unwrap();
         let idempotency = Idempotency::new();
-        let add = |title: &str| ItemAddRequest {
-            kind: ItemKind::Goal,
-            title: title.into(),
-            next: None,
-            due: None,
-            standard: None,
-            description: None,
-            schedule: None,
-            session: None,
-            run: None,
-            request_key: None,
-            done_means: Some("做完".into()),
-        };
         let goal = state
             .items
-            .add(&add("修 owl"), &Caller::Operator)
+            .add(&add_request("修 owl"), &Caller::Operator)
             .await
             .unwrap();
         let other = state
             .items
-            .add(&add("还开着的"), &Caller::Operator)
+            .add(&add_request("还开着的"), &Caller::Operator)
             .await
             .unwrap();
-        let dropped = state
+        let canceled = state
             .items
-            .add(&add("换域名"), &Caller::Operator)
+            .add(&add_request("换域名"), &Caller::Operator)
             .await
             .unwrap();
 
@@ -673,7 +550,7 @@ mod tests {
         )
         .await;
         let running = worker_for(core, "在跑的", &[&goal.id], None).await;
-        let on_drop = worker_for(core, "放弃前受阻", &[&dropped.id], Some(blocked_run())).await;
+        let on_cancel = worker_for(core, "取消前受阻", &[&canceled.id], Some(blocked_run())).await;
         core.submit_input(&running.id, InputRequest::new("开工"))
             .await
             .unwrap();
@@ -752,21 +629,21 @@ mod tests {
         act(
             state,
             &idempotency,
-            dropped.id.clone(),
-            ItemVerb::Drop,
+            canceled.id.clone(),
+            ItemVerb::Cancel,
             ItemActionRequest::default(),
         )
         .await
         .unwrap();
-        assert_eq!(row(&on_drop.id).await.state, TaskState::Returned);
-        let notes = super::super::items::notes_of(core, &dropped.id)
+        assert_eq!(row(&on_cancel.id).await.state, TaskState::Returned);
+        let notes = super::super::items::notes_of(core, &canceled.id)
             .await
             .unwrap();
         assert!(
             notes
                 .iter()
                 .any(|note| note.body.contains("结案时自动收尾 worker")
-                    && note.body.contains("已放弃")),
+                    && note.body.contains("已取消")),
             "{notes:?}"
         );
 

@@ -1,5 +1,5 @@
 import { useActivity } from "@komo/api";
-import type { ActivityAttention, ActivityCronRun, ActivityItemRow, ActivityWorker, AutomationSummary } from "@komo/protocol";
+import type { ActivityAttention, MatterStatus, ActivityItemRow, ActivityWorker } from "@komo/protocol";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { Fragment, useState, type ReactNode } from "react";
 import { Icon, type IconName } from "@/components/icon";
@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { SuggestionCard } from "@/features/bots/suggestion-card";
 import { AskCard } from "@/features/goals/ask-card";
 import { GoalNewDialog } from "@/features/goals/goal-new";
-import { displayLabel, displayTone, formatInstantDay, formatWhen, statusLabel, taskLabel } from "@/features/goals/model";
+import { displayTone, formatInstantDay, isClosed, statusLabel, taskLabel } from "@/features/goals/model";
 import { Pill, SectionTitle } from "@/features/goals/parts";
 import { WorkerMark, workerTitle, workerTone } from "@/features/sessions/worker";
 import { errorText } from "@/lib/errors";
@@ -38,7 +38,7 @@ function When({ iso, className }: { iso?: string; className?: string }) {
 /** 一行：状态图标、#编号、标题（单行截断）、行尾小计数 / 状态、相对时间。 */
 const childRow = "-mx-2 flex min-h-10 min-w-0 items-center gap-x-2.5 rounded-inner px-2 py-1.5 text-body leading-5 text-text no-underline transition-colors hover:bg-hover-on-white";
 const Num = ({ n }: { n?: string | number }) => (n ? <span className="shrink-0 text-label text-faint tabular-nums">#{n}</span> : null);
-type RowLink = { worker: string } | { automations: true };
+type RowLink = { worker: string };
 
 /** 子行（单列）：图标、标题（截断，悬停看全）、状态、时间。 */
 function Child({ icon, num, title, place, status, statusTitle, time, to }: { icon: ReactNode; num?: string; title: string; place?: string; status?: string; statusTitle?: string; time?: string; to?: RowLink }) {
@@ -54,12 +54,9 @@ function Child({ icon, num, title, place, status, statusTitle, time, to }: { ico
       <When iso={time} />
     </>
   );
-  if (to && "worker" in to) return <Link to="/activity/worker/$session" params={{ session: to.worker }} className={childRow}>{body}</Link>;
-  if (to) return <Link to="/automations" className={childRow}>{body}</Link>;
+  if (to) return <Link to="/activity/worker/$session" params={{ session: to.worker }} className={childRow}>{body}</Link>;
   return <div className={childRow}>{body}</div>;
 }
-
-const Glyph = ({ name }: { name: IconName }) => <span className="grid size-4 shrink-0 place-items-center text-muted"><Icon name={name} className="size-3.5" /></span>;
 
 function WorkerChild({ worker: { task, bot_name }, now }: { worker: ActivityWorker; now: number }) {
   const tone = workerTone(task.state, task.outcome);
@@ -68,33 +65,29 @@ function WorkerChild({ worker: { task, bot_name }, now }: { worker: ActivityWork
   return <Child icon={<WorkerMark tone={tone} ring="shadow-[0_0_0_1.5px_var(--color-surface)]" />} num={task.handle} title={task.title || workerTitle(task.title, task.handle)} status={status} time={workerTime({ task })} to={{ worker: task.session }} />;
 }
 
-function WakeChild({ wake }: { wake: AutomationSummary }) {
-  return <Child icon={<Glyph name="clock" />} title={wake.title} status={m.activity_wake_at({ when: formatWhen(wake.next ?? wake.schedule) })} to={{ automations: true }} />;
-}
-
-function CronRunChild({ run }: { run: ActivityCronRun }) {
-  const status = run.status === "waiting" ? m.goal_task_waiting() : run.status === "skipped" ? m.activity_skipped() : run.status === "ok" ? m.bg_outcome_done() : m.activity_failed();
-  return <Child icon={<Glyph name="clock" />} title={run.title} status={[status, run.error].filter(Boolean).join(" · ")} time={run.at} to={{ automations: true }} />;
-}
-
-/** 事项的状态图标：进行中靶心、等待中黄、做完勾、搁置 / 放弃 / 不再追踪叉。 */
-export function MatterMark({ state }: { state: string }) {
-  const [name, tone]: [IconName, string] = state === "done" ? ["check", "text-muted"] : state === "waiting" ? ["target", "text-wait-dot"] : state === "active" ? ["target", "text-accent"] : ["x", "text-faint"];
-  return <span role="img" aria-label={statusLabel(state as never)} className={cn("grid size-4 shrink-0 place-items-center", tone)}><Icon name={name} className="size-3.5" /></span>;
+/** 事项的状态图标：进行中靶心、等待中黄、做完勾、计划中空心、取消叉。 */
+export function MatterMark({ status }: { status: MatterStatus }) {
+  const [name, tone]: [IconName, string] =
+    status === "done" ? ["check", "text-muted"]
+    : status === "waiting" || status === "needs_you" ? ["target", "text-wait-dot"]
+    : status === "in_progress" ? ["target", "text-accent"]
+    : status === "planned" ? ["target", "text-faint"]
+    : ["x", "text-faint"];
+  return <span role="img" aria-label={statusLabel(status)} className={cn("grid size-4 shrink-0 place-items-center", tone)}><Icon name={name} className="size-3.5" /></span>;
 }
 
 /** 事项一行：状态图标、#编号、标题、药丸、挂着的计数（在跑的带点）、时间。不展开子行。 */
 function MatterRow({ row }: { row: ActivityItemRow }) {
-  const { matter, status, attached_count: count, attached_live: live, time } = row;
-  const closed = matter.state !== "active" && matter.state !== "waiting";
-  const sub = closed ? checkNote(matter) : matter.done_means || matter.standard;
+  const { matter, attached_count: count, attached_live: live, time } = row;
+  const closed = isClosed(matter);
+  const sub = closed ? checkNote(matter) : matter.done_means;
   return (
     <li className="py-0.5">
       <Link to="/goals/$id" params={{ id: matter.id }} className={childRow}>
-        <MatterMark state={matter.state} />
+        <MatterMark status={matter.status} />
         <Num n={matter.number} />
         <span className="min-w-0 flex-1 truncate" title={[matter.title, sub].filter(Boolean).join("\n")}>{matter.title}</span>
-        {!closed && status.display !== "in_progress" && <Pill tone={displayTone(status)}>{displayLabel(status.display)}</Pill>}
+        {!closed && matter.status !== "in_progress" && <Pill tone={displayTone(matter.status)}>{statusLabel(matter.status)}</Pill>}
         {count > 0 && (
           <span title={m.activity_row_attached({ count })} className="inline-flex shrink-0 items-center gap-1 text-small text-muted tabular-nums">
             {live ? <span aria-hidden="true" className="size-1.5 rounded-full bg-accent" /> : <Icon name="worker" className="size-3.5 text-faint" />}
@@ -179,21 +172,19 @@ export function ActivityPage() {
   const tracked = data?.tracked;
   const trackedItems = tracked?.items ?? [];
   const trackedWorkers = tracked?.workers ?? [];
-  const trackedWakes = tracked?.wakes ?? [];
-  const loose = trackedWorkers.length + trackedWakes.length;
+  const loose = trackedWorkers.length;
   const trackedCount = attention.length + trackedItems.length + loose;
 
   const done: Entry[] = data && tab === "done"
     ? [
         ...data.done.items.map((row) => ({ id: "item-" + row.matter.id, time: row.time, node: <MatterRow row={row} /> })),
         ...data.done.workers.map((w) => ({ id: w.task.session, time: workerTime(w), node: <WorkerChild worker={w} now={now} /> })),
-        ...data.done.cron_runs.map((r) => ({ id: "job-" + r.id, time: r.at, node: <CronRunChild run={r} /> })),
       ].sort(byTimeDesc((e) => e.time))
     : [];
 
   const labels: Record<Tab, string> = { tracked: m.activity_tab_tracked(), done: m.activity_tab_done() };
   const history = data?.done;
-  const total = history ? history.total ?? (history.items.length + history.workers.length + history.cron_runs.length) : 0;
+  const total = history ? history.total ?? (history.items.length + history.workers.length) : 0;
   const counts: Record<Tab, number> = { tracked: trackedCount, done: total };
   const empty = tab === "tracked" ? !trackedCount : !done.length;
 
@@ -245,7 +236,6 @@ export function ActivityPage() {
               <Section title={m.activity_section_loose()} count={loose}>
                 <div className="mt-1 flex flex-col">
                   {trackedWorkers.map((w) => <WorkerChild key={w.task.session} worker={w} now={now} />)}
-                  {trackedWakes.map((x) => <WakeChild key={x.id} wake={x} />)}
                 </div>
               </Section>
             )}

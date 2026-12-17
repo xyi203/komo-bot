@@ -17,13 +17,12 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use komo_kernel::cron::{CronJob, Trigger};
 use komo_kernel::protocol::http::{
-    AreaMigrationResponse, AutomationCreateRequest, AutomationDetail, AutomationListQuery,
-    AutomationListResponse, AutomationRun, AutomationRunsResponse, AutomationSummary, CommandReply,
-    ScheduleSpec, TidyUpSetRequest,
+    AutomationCreateRequest, AutomationDetail, AutomationListQuery, AutomationListResponse,
+    AutomationRun, AutomationRunsResponse, AutomationSummary, CommandReply, ScheduleSpec,
+    TidyUpSetRequest,
 };
 use komo_kernel::types::handle::parse_handle;
 use komo_kernel::types::ids::{CronJobId, ItemId, SessionId};
-use komo_kernel::types::item::ItemKind;
 use komo_runtime::durable::harness::orchestration::automation::{
     self, AutomationRecord, AutomationRequest, AutomationState, AutomationWhen,
 };
@@ -40,7 +39,6 @@ pub fn routes() -> Router<Api> {
     Router::new()
         .route("/v1/automations", get(list).post(create))
         .route("/v1/tidy-up", post(tidy_up_set))
-        .route("/v1/automations/area-migration", get(migrate_areas))
         .route("/v1/automations/{id}", get(show).delete(remove))
         .route("/v1/automations/{id}/run", post(run))
         .route("/v1/automations/{id}/runs", get(runs))
@@ -840,33 +838,6 @@ async fn runs(
             .collect(),
     };
     Ok(Json(AutomationRunsResponse { runs }))
-}
-
-/// 领域并进 automation 的一次性核对（只读）：有定时的领域已经是重复的 automation（定时存在它那一行），
-/// 没有定时的列出来，转 Item 还是丢弃由用户定。
-async fn migrate_areas(State(api): State<Api>) -> ApiResult<Json<AreaMigrationResponse>> {
-    let state = &api.state;
-    let areas = state
-        .items
-        .list(Some(ItemKind::Area), false)
-        .await
-        .map_err(|error| internal(error.to_string()))?;
-    let mut response = AreaMigrationResponse::default();
-    for area in areas {
-        let jobs = state
-            .cron
-            .for_item(&ItemId::from_raw(area.id.as_str()))
-            .await
-            .map_err(internal)?;
-        if jobs.is_empty() {
-            response
-                .unscheduled
-                .push(format!("{}@{} {}", area.id, area.revision, area.title));
-        } else {
-            response.scheduled.extend(jobs.iter().map(cron_summary));
-        }
-    }
-    Ok(Json(response))
 }
 
 #[cfg(test)]

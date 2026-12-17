@@ -29,7 +29,7 @@ use komo_kernel::durable::ConversationId;
 use komo_kernel::traits::{CronRepo, RepoError, StoreError};
 use komo_kernel::types::digest::ContentHash;
 use komo_kernel::types::ids::{CronJobId, ItemId, RunId, SessionId};
-use komo_kernel::types::item::ItemState;
+use komo_kernel::types::item::ItemStatus;
 use komo_kernel::types::model::{Effort, ModelConfig};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -115,13 +115,12 @@ pub fn firing_id(job: &CronJobId, scheduled_at: Timestamp) -> String {
         .to_string()
 }
 
-/// 目标此刻还在追踪：进行中 / 等待中。搁置与结案的目标，定时不触发（`docs/redesign.md`
-/// §2.2「状态映射」：搁置 / 完成 / 放弃 → 不再追踪）。
+/// Item 此刻还没结案：planned / in_progress / waiting / needs_you 照常响，done / canceled 不再响
+/// （`docs/slim.md` §4）。读不出的状态不响。
 pub(crate) fn tracked(state: &str) -> bool {
-    matches!(
-        state.parse::<ItemState>(),
-        Ok(ItemState::Active | ItemState::Waiting)
-    )
+    state
+        .parse::<ItemStatus>()
+        .is_ok_and(|status| !status.is_closed())
 }
 
 pub(crate) fn not_a_goal(id: &str) -> StoreError {
@@ -760,7 +759,7 @@ mod tests {
     use crate::repos::item::TursoItemRepo;
     use komo_kernel::cron::{OverlapPolicy, TimeZone, Trigger};
     use komo_kernel::traits::ItemRepo;
-    use komo_kernel::types::item::{ItemChange, ItemKind, NewItem, transition};
+    use komo_kernel::types::item::{ItemChange, ItemStatus, NewItem, transition};
 
     const NOW: Timestamp = jiff::Timestamp::constant(1789459200, 0) /* 2026-09-15T08:00:00Z */;
 
@@ -774,14 +773,13 @@ mod tests {
         (db, dir)
     }
 
-    async fn item(db: &Db, id: &str, kind: ItemKind) {
+    async fn item(db: &Db, id: &str) {
         let item = NewItem {
-            kind,
             title: "晨间摘要".into(),
-            next: None,
-            due: None,
-            standard: (kind == ItemKind::Area).then(|| "每天都要有摘要".to_owned()),
             done_means: None,
+            description: None,
+            status: ItemStatus::InProgress,
+            assignee: None,
         }
         .build(ItemId::from_raw(id), NOW)
         .unwrap();
@@ -846,7 +844,7 @@ mod tests {
     #[tokio::test]
     async fn an_item_link_must_exist_and_one_item_can_have_several_automations() {
         let (db, _dir) = temp().await;
-        item(&db, "g-1", ItemKind::Goal).await;
+        item(&db, "g-1").await;
         let repo = TursoAutomationRepo::new(db);
         assert!(matches!(
             repo.put(job("auto-x", Some("nope"))).await,
@@ -901,7 +899,7 @@ mod tests {
     async fn due_skips_paused_future_and_untracked_item_automations() {
         let (db, _dir) = temp().await;
         for id in ["g-1", "g-4"] {
-            item(&db, id, ItemKind::Area).await;
+            item(&db, id).await;
         }
         let repo = TursoAutomationRepo::new(db.clone());
         repo.put(job("a-1", Some("g-1"))).await.unwrap();
@@ -914,10 +912,10 @@ mod tests {
         repo.put(job("a-4", Some("g-4"))).await.unwrap();
         repo.put(job("a-5", None)).await.unwrap();
 
-        // g-4 不再管了：它名下的 automation 不响。
+        // g-4 取消了：它名下的 automation 不响。
         let items = TursoItemRepo::new(db);
         let read = items.get(&ItemId::from_raw("g-4")).await.unwrap().unwrap();
-        let retired = transition(&read, &ItemChange::Retire, NOW)
+        let retired = transition(&read, &ItemChange::Cancel, NOW)
             .unwrap()
             .unwrap();
         items.put(retired, Some(1)).await.unwrap();
@@ -936,7 +934,7 @@ mod tests {
     #[tokio::test]
     async fn removing_keeps_the_item_and_the_firings() {
         let (db, _dir) = temp().await;
-        item(&db, "g-1", ItemKind::Goal).await;
+        item(&db, "g-1").await;
         let repo = TursoAutomationRepo::new(db.clone());
         repo.put(job("a-1", Some("g-1"))).await.unwrap();
         let id = CronJobId::from_raw("a-1");
@@ -963,6 +961,31 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    /// 旧数据里的领域：直接改行（新代码不再造领域）。
+    async fn mark_area(db: &Db, id: &str) {
+        let id = id.to_owned();
+        db.with_write_retry(move |ex| {
+            let id = id.clone();
+            Box::pin(async move {
+                let mut row = ItemRow::filter_by_id(id.as_str())
+                    .first()
+                    .exec(&mut *ex)
+                    .await
+                    .map_err(map_toasty)?
+                    .expect("事项在");
+                row.update()
+                    .kind("area")
+                    .standard(Some("每天都要有摘要".to_owned()))
+                    .exec(&mut *ex)
+                    .await
+                    .map_err(map_toasty)?;
+                Ok(())
+            }) as BoxFuture<'_, Result<(), StoreError>>
+        })
+        .await
+        .unwrap();
     }
 
     /// 老办法：把定时写在目标行的定时列上（迁移要读它）。
@@ -998,12 +1021,12 @@ mod tests {
     #[tokio::test]
     async fn the_migration_moves_item_schedules_into_the_table_once() {
         let (db, _dir) = temp().await;
-        for (id, kind) in [
-            ("g-1", ItemKind::Goal),
-            ("a-1", ItemKind::Area),
-            ("a-2", ItemKind::Area),
-        ] {
-            item(&db, id, kind).await;
+        for id in ["g-1", "a-1", "a-2"] {
+            item(&db, id).await;
+        }
+        // 旧数据里的领域：行上 `kind = area`、带标准。
+        for id in ["a-1", "a-2"] {
+            mark_area(&db, id).await;
         }
         // 老办法：定时写在目标行上。
         legacy_schedule(&db, job("g-1", None)).await;

@@ -1,4 +1,4 @@
-import type { ScheduleFreq } from "@/features/goals/schedule";
+import type { ScheduleFreq } from "./schedule-fields";
 import { cronParse } from "@/lib/cron-text";
 import { getLocale } from "@/paraglide/runtime.js";
 

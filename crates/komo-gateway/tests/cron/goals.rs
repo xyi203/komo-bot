@@ -1,18 +1,11 @@
-//! 目标上的定时、详情、运行历史、绑定支线（`docs/redesign.md` §2.2、§2.3、P22），走真 Gateway、真 aux.db：
-//! schedule / unschedule / run 三个动词的规矩、调度器只触发还在追踪的目标且不动目标的版本、
-//! `GET /v1/matters/{id}` 的 overview、`/runs` 分页、`/chat` 绑定与解除、定时结果与停住的提问投到
-//! 绑定的支线（没绑定投主对话）、`GET /v1/chats` 的 `goal` 与 `GET /v1/matters` 的 `waiting`。
+//! Item 绑定支线（`docs/redesign.md` P22），走真 Gateway、真 aux.db：`/chat` 绑定与解除、定时结果投到
+//! 绑定的支线（没绑定投主对话）、`GET /v1/chats` 的 `goal`。定时本身归 Automation，在别的测试文件里。
 
-use komo_kernel::cron::{CronFiring, FiringStatus};
 use komo_kernel::events::EventPayload;
 use komo_kernel::types::ids::{CronJobId, SessionId};
 use serde_json::{Value, json};
 
 use crate::harness::*;
-
-fn command_schedule() -> Value {
-    json!({ "schedule": "0 9 * * *", "timezone": "UTC", "command": "true" })
-}
 
 fn prompt_schedule(notify: &str) -> Value {
     json!({ "schedule": "0 9 * * *", "timezone": "UTC", "prompt": "整理今天的技术动态",
@@ -25,12 +18,9 @@ async fn ok(gw: &Gw, path: &str, body: Value) -> Value {
     body
 }
 
-/// 新建一个目标；`schedule` 给了就同时设定时。返回 id。
-async fn goal(gw: &Gw, title: &str, schedule: Option<Value>) -> String {
-    let mut body = json!({ "kind": "goal", "title": title, "done_means": "做完了就算" });
-    if let Some(schedule) = schedule {
-        body["schedule"] = schedule;
-    }
+/// 新建一个 Item，返回 id。
+async fn goal(gw: &Gw, title: &str) -> String {
+    let body = json!({ "title": title, "done_means": "做完了就算" });
     let created = ok(gw, "/v1/matters", body).await;
     created["matter"]["id"].as_str().unwrap().to_string()
 }
@@ -83,261 +73,10 @@ async fn fire(gw: &Gw, id: &str) -> komo_kernel::types::ids::RunId {
     run
 }
 
-// ---------------------------------------------------------------- 动词
-
-/// schedule / unschedule / run：定时是目标的配置，不升目标的版本；结案的目标不给设、不给触发，去掉随时可以；
-/// 没有定时的目标 run / unschedule 都是 400。
-#[tokio::test]
-async fn the_schedule_verbs_follow_the_goals_state() {
-    let gw = Home::new().start(FakeLlm::finisher("好")).await;
-    let id = goal(&gw, "每日巡检", None).await;
-    let post = |verb: &'static str, body: Value| {
-        let (gw, id) = (&gw, id.clone());
-        async move {
-            gw.post_json(&format!("/v1/matters/{id}/{verb}"), body)
-                .await
-        }
-    };
-
-    for verb in ["run", "unschedule"] {
-        let (status, body) = post(verb, json!({})).await;
-        assert_eq!(status, 400, "没有定时：{verb} {body}");
-    }
-    // 设定时至少要给一个字段；设了以后可以只改一个。
-    let (status, body) = post("schedule", json!({})).await;
-    assert_eq!(status, 400, "{body}");
-    let set = ok(
-        &gw,
-        &format!("/v1/matters/{id}/schedule"),
-        json!({ "schedule": command_schedule() }),
-    )
-    .await;
-    assert_eq!(set["schedule"]["job"]["id"], id.as_str());
-    assert_eq!(set["matter"]["revision"], 1, "定时不升目标的版本");
-
-    let run = ok(&gw, &format!("/v1/matters/{id}/run"), json!({})).await;
-    assert_eq!(run["fired"]["job"], id.as_str(), "{run}");
-    assert_eq!(run["matter"]["revision"], 1);
-
-    // 搁置的目标还能设、还能手动跑（只是调度器不触发，见下一条）。
-    ok(&gw, &format!("/v1/matters/{id}/park"), json!({})).await;
-    ok(&gw, &format!("/v1/matters/{id}/run"), json!({})).await;
-
-    // 结案：不给设、不给触发（409）；去掉随时可以，且只能去一次。
-    ok(&gw, &format!("/v1/matters/{id}/drop"), json!({})).await;
-    for verb in ["schedule", "run"] {
-        let body = if verb == "schedule" {
-            json!({ "schedule": command_schedule() })
-        } else {
-            json!({})
-        };
-        let (status, body) = post(verb, body).await;
-        assert_eq!(status, 409, "结案的目标 {verb}：{body}");
-        assert_eq!(body["error"]["code"], "conflict", "{body}");
-    }
-    let gone = ok(&gw, &format!("/v1/matters/{id}/unschedule"), json!({})).await;
-    assert!(gone.get("schedule").is_none(), "{gone}");
-    let (status, _) = post("unschedule", json!({})).await;
-    assert_eq!(status, 400);
-    // 别的动词不认 schedule 字段，schedule 动词也不改目标的内容。
-    let other = goal(&gw, "另一个", None).await;
-    let (status, body) = gw
-        .post_json(
-            &format!("/v1/matters/{other}/next"),
-            json!({ "next": "x", "schedule": command_schedule() }),
-        )
-        .await;
-    assert_eq!(status, 400, "{body}");
-    let (status, body) = gw
-        .post_json(
-            &format!("/v1/matters/{other}/schedule"),
-            json!({ "title": "改名", "schedule": command_schedule() }),
-        )
-        .await;
-    assert_eq!(status, 400, "{body}");
-    gw.stop().await;
-}
-
-// ---------------------------------------------------------------- 调度器
-
-/// 调度器读目标：只触发还在追踪（进行中 / 等待中）的；搁置与结案的到了点也不响。
-/// 触发之后槽位推进、定时版本与**目标的 revision** 都不动。
-#[tokio::test]
-async fn the_scheduler_fires_tracked_goals_only_and_leaves_the_goals_revision_alone() {
-    let gw = Home::new().start(FakeLlm::finisher("好")).await;
-    let id = goal(&gw, "每日巡检", Some(command_schedule())).await;
-    let job_id = CronJobId::from_raw(&id);
-    let before = detail(&gw, &id).await;
-    let revision = before["matter"]["revision"].clone();
-    let version = before["schedule"]["job"]["version"].clone();
-
-    // 搁置：到点也不触发。
-    ok(&gw, &format!("/v1/matters/{id}/park"), json!({})).await;
-    let parked_revision = detail(&gw, &id).await["matter"]["revision"].clone();
-    gw.make_due(&job_id).await;
-    assert!(gw.tick().await.fired.is_empty(), "搁置的目标不响");
-    assert!(gw.firings(&job_id).await.is_empty());
-
-    // 恢复：同一个到期的槽位这就触发。
-    ok(
-        &gw,
-        &format!("/v1/matters/{id}/resume"),
-        json!({ "next": "看告警" }),
-    )
-    .await;
-    let resumed = detail(&gw, &id).await["matter"]["revision"].clone();
-    let tick = gw.tick().await;
-    assert_eq!(tick.fired.len(), 1, "恢复后触发");
-    gw.wait_state(&tick.fired[0].run.clone(), |s| s.is_terminal(), "终态")
-        .await;
-    let after = detail(&gw, &id).await;
-    assert_eq!(after["matter"]["revision"], resumed, "触发不升目标的版本");
-    assert_ne!(resumed, parked_revision);
-    assert_ne!(resumed, revision, "（状态变更各升了版）");
-    assert_eq!(
-        after["schedule"]["job"]["version"], version,
-        "也不升定时的版本"
-    );
-    let next = after["schedule"]["job"]["next_run_at"].as_str().unwrap();
-    let next = next.parse::<jiff::Timestamp>().unwrap();
-    assert!(next > jiff::Timestamp::now(), "槽位推进到未来：{after}");
-    assert!(after["schedule"]["job"]["last_error"].is_null(), "{after}");
-
-    // 等待中的目标仍在追踪：照样触发（跨过 1 秒，免得与上一槽同一计划时间被判重）。
-    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
-    ok(
-        &gw,
-        &format!("/v1/matters/{id}/wait"),
-        json!({ "waiting_for": "SRE 回复", "wake": id }),
-    )
-    .await;
-    gw.make_due(&job_id).await;
-    assert_eq!(gw.tick().await.fired.len(), 1, "waiting 仍触发");
-
-    // 结案：不响；去掉定时之后目标与历史都在。
-    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
-    ok(&gw, &format!("/v1/matters/{id}/drop"), json!({})).await;
-    gw.make_due(&job_id).await;
-    assert!(gw.tick().await.fired.is_empty(), "结案的目标不响");
-    assert_eq!(gw.firings(&job_id).await.len(), 2);
-    gw.stop().await;
-}
-
-// ---------------------------------------------------------------- 详情与历史
-
-/// overview：没绑定、没触发时是空的；触发之后活动里有这次运行，带目标的标题；`/runs` 分页新的在前，
-/// 游标接得上，limit 被夹在 1..=100，没有这个目标是 404。
-#[tokio::test]
-async fn the_detail_overview_and_the_run_history_page() {
-    let gw = Home::new()
-        .start(FakeLlm::always(vec![text_round(1, "整理好了")]))
-        .await;
-    let id = goal(&gw, "每日巡检", Some(prompt_schedule("never"))).await;
-    let shown = detail(&gw, &id).await;
-    let overview = &shown["overview"];
-    assert!(overview.get("chat").is_none_or(Value::is_null), "{shown}");
-    for key in ["monitors", "activity", "memories"] {
-        assert!(overview.get(key).is_none(), "空的不带：{key} {shown}");
-    }
-
-    let run = fire(&gw, &id).await;
-    let shown = detail(&gw, &id).await;
-    let activity = shown["overview"]["activity"].as_array().unwrap();
-    assert_eq!(activity.len(), 1, "{shown}");
-    let task = &activity[0]["task"];
-    assert!(task["session"].is_string(), "{shown}");
-    assert_eq!(task["goals"][0]["id"], id.as_str());
-    assert_eq!(task["goals"][0]["title"], "每日巡检");
-    assert!(activity[0].get("waiting").is_none_or(Value::is_null));
-
-    // 再塞四条更早的历史（跳过 / 出错 / 排队），共五条。
-    let job = gw
-        .state()
-        .cron
-        .get(&CronJobId::from_raw(&id))
-        .await
-        .unwrap()
-        .unwrap();
-    let now = jiff::Timestamp::now();
-    for (days, status, error) in [
-        (1, FiringStatus::Skipped, Some("上一次还没结束")),
-        (2, FiringStatus::Error, Some("模型后端坏了")),
-        (3, FiringStatus::Ok, None),
-        (4, FiringStatus::Queued, None),
-    ] {
-        let at = now - jiff::SignedDuration::from_hours(24 * days);
-        let mut firing = CronFiring::claimed(&job, at);
-        assert!(gw.state().cron.claim_firing(firing.clone()).await.unwrap());
-        firing.status = status;
-        firing.error = error.map(str::to_string);
-        assert!(gw.state().cron.update_firing(firing).await.unwrap());
-    }
-    let runs = |query: &str| {
-        let gw = &gw;
-        let path = format!("/v1/matters/{id}/runs{query}");
-        async move {
-            let (status, body) = gw.get_json(&path).await;
-            assert_eq!(status, 200, "{path}：{body}");
-            body
-        }
-    };
-    let first = runs("?limit=2").await;
-    let page = first["runs"].as_array().unwrap();
-    assert_eq!(page.len(), 2);
-    assert_eq!(page[0]["run"], run.as_str(), "最新的在前：{first}");
-    assert!(page[0]["fired_at"].is_string(), "触发过的有实际时刻");
-    assert_eq!(page[0]["status"], "ok");
-    assert_eq!(page[1]["status"], "skipped");
-    assert_eq!(page[1]["error"], "上一次还没结束");
-    assert!(
-        page[1].get("fired_at").is_none_or(Value::is_null),
-        "跳过的没有"
-    );
-    let cursor = first["next_before"].as_str().unwrap().to_string();
-    assert_eq!(cursor, page[1]["scheduled_at"].as_str().unwrap());
-
-    let second = runs(&format!("?limit=2&before={}", cursor.replace('+', "%2B"))).await;
-    let page = second["runs"].as_array().unwrap();
-    assert_eq!(page.len(), 2);
-    assert_eq!(page[0]["status"], "error");
-    assert_eq!(page[1]["status"], "ok");
-    let last = runs(&format!(
-        "?limit=2&before={}",
-        second["next_before"].as_str().unwrap().replace('+', "%2B")
-    ))
-    .await;
-    assert_eq!(last["runs"].as_array().unwrap().len(), 1, "{last}");
-    assert!(
-        last.get("next_before").is_none_or(Value::is_null),
-        "到头了：{last}"
-    );
-
-    assert_eq!(
-        runs("?limit=0").await["runs"].as_array().unwrap().len(),
-        1,
-        "下限 1"
-    );
-    assert_eq!(
-        runs("?limit=500").await["runs"].as_array().unwrap().len(),
-        5
-    );
-    assert_eq!(runs("").await["runs"].as_array().unwrap().len(), 5);
-
-    for path in ["/v1/matters/nope/runs", "/v1/matters/nope"] {
-        let (status, body) = gw.get_json(path).await;
-        assert_eq!(status, 404, "{path}：{body}");
-    }
-    gw.stop().await;
-}
-
-// ---------------------------------------------------------------- 绑定支线
-
-/// 绑定：新开一段支线、重复不再开、解除幂等、`GET /v1/chats` 的行带 `goal`；结案的目标不给新绑；
-/// 支线归档之后读成没绑定，可以再绑一段新的。
 #[tokio::test]
 async fn binding_a_side_chat_to_a_goal() {
     let gw = Home::new().start(FakeLlm::finisher("好")).await;
-    let id = goal(&gw, "发布观察", None).await;
+    let id = goal(&gw, "发布观察").await;
     let url = format!("/v1/matters/{id}/chat");
 
     let first = ok(&gw, &url, json!({})).await;
@@ -397,7 +136,7 @@ async fn binding_a_side_chat_to_a_goal() {
     assert_ne!(third["chat"]["session"], second.as_str());
 
     // 结案的目标：没绑定时不给新绑（409）；解除照常。
-    let closed = goal(&gw, "已办完", None).await;
+    let closed = goal(&gw, "已办完").await;
     ok(&gw, &format!("/v1/matters/{closed}/done"), json!({})).await;
     let (status, body) = gw
         .post_json(&format!("/v1/matters/{closed}/chat"), json!({}))
@@ -424,11 +163,20 @@ async fn a_scheduled_result_lands_in_the_bound_chat_or_else_the_main_chat() {
     let gw = Home::new()
         .start(FakeLlm::always(vec![text_round(1, "整理好了")]))
         .await;
-    let id = goal(&gw, "每日巡检", Some(prompt_schedule("always"))).await;
+    let id = goal(&gw, "每日巡检").await;
+    // 定时关联这个 Item（`automations.item_id`）：结果跟着 Item 绑定的支线走。
+    let job = komo_gateway::service::test_support::cron::add_job(
+        gw.state(),
+        "每日巡检",
+        Some(komo_kernel::types::ids::ItemId::from_raw(id.as_str())),
+        &serde_json::from_value(prompt_schedule("always")).unwrap(),
+    )
+    .await
+    .unwrap();
     let bound = ok(&gw, &format!("/v1/matters/{id}/chat"), json!({})).await;
     let side = bound["chat"]["session"].as_str().unwrap().to_string();
 
-    fire(&gw, &id).await;
+    fire(&gw, job.id.as_str()).await;
     let line = wait_line_in(&gw, &side, |line| line.contains("整理好了")).await;
     assert!(line.starts_with("定时任务「每日巡检」"), "{line}");
     let main = crate::notify::main_lines(&gw).await;
@@ -444,7 +192,7 @@ async fn a_scheduled_result_lands_in_the_bound_chat_or_else_the_main_chat() {
         .await;
     assert_eq!(status, 200);
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
-    fire(&gw, &id).await;
+    fire(&gw, job.id.as_str()).await;
     crate::notify::wait_line(&gw, "回到主对话", |line| line.contains("整理好了")).await;
     gw.stop().await;
 }

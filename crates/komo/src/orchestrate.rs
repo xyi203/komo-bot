@@ -649,8 +649,6 @@ pub enum AutomationCommand {
     Run { id: String },
     /// 触发历史。
     Runs { id: String },
-    /// 领域并进 automation 的核对（只读）：有定时的领域已经是 automation，没有定时的列出来让你决定。
-    MigrateAreas,
 }
 
 /// `20m` / `2h` / `90s` / `1d` 换成秒；不带单位按分钟。
@@ -850,20 +848,6 @@ pub async fn automation(client: &KomoClient, command: AutomationCommand) -> Outc
                 })
                 .collect::<Vec<_>>()
                 .join("\n"))
-        }
-        AutomationCommand::MigrateAreas => {
-            let response = client.area_migration().await.map_err(|e| e.to_string())?;
-            let mut out = Vec::new();
-            for automation in &response.scheduled {
-                out.push(format!("已是 automation：{}", automation_line(automation)));
-            }
-            for area in &response.unscheduled {
-                out.push(format!("没有定时，要转成 Item 还是丢弃由你定：{area}"));
-            }
-            if out.is_empty() {
-                out.push("没有领域".into());
-            }
-            Ok(out.join("\n"))
         }
     }
 }

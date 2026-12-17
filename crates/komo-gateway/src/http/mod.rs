@@ -185,7 +185,6 @@ fn shared_routes() -> Router<Api> {
         .route("/v1/memory/migrate", post(memory::migrate))
         .route("/v1/matters", get(items::list).post(items::add))
         .route("/v1/matters/{id}", get(items::show))
-        .route("/v1/matters/{id}/runs", get(items::runs))
         .route(
             "/v1/matters/{id}/chat",
             post(items::bind_chat).delete(items::unbind_chat),

@@ -11,7 +11,7 @@ const event = (kind: MatterEvent["kind"], at: string, to: MatterEvent["to"]): Ma
 test("按时间排：建出在最前，同一刻先评论再换状态", () => {
   const entries = buildTimeline({
     matter: { evidence: [{ reference: { kind: "check", session: "s-main", run: "r", note: "核对过" }, provenance: "user_statement", observed_at: "2026-12-10T12:00:00Z" } as never] },
-    events: [event("created", "2026-12-10T10:00:00Z", "active"), event("state", "2026-12-10T12:00:00Z", "done")],
+    events: [event("created", "2026-12-10T10:00:00Z", "in_progress"), event("state", "2026-12-10T12:00:00Z", "done")],
     notes: [note("n1", "note", "2026-12-10T11:00:00Z"), note("r2", "report", "2026-12-10T12:00:00Z", { session: "s-w" })],
     activity: [{ task: task("s-w", "2026-12-10T10:30:00Z", "2026-12-10T12:00:00Z") }] as MatterActivity[],
   });

@@ -31,14 +31,12 @@ export const keys = {
   mattersAll: ["matters", "all"] as const,
   // 都在 `matters` 前缀下：目标有任何改动，失效一次 `keys.matters` 就连详情与运行历史一起重取
   matter: (id: string) => ["matters", "detail", id] as const,
-  matterRuns: (id: string) => ["matters", "runs", id] as const,
   jobs: ["jobs"] as const,
   jobsAll: ["jobs", "all"] as const,
   automations: ["automations"] as const,
   automationsAll: ["automations", "all"] as const,
   automation: (id: string) => ["automations", "detail", id] as const,
   automationRuns: (id: string) => ["automations", "runs", id] as const,
-  areaMigration: ["automations", "area-migration"] as const,
   suggestions: ["suggestions"] as const,
   sessionSearch: (query: string, limit: number) => ["session-search", query, limit] as const,
   sessions: {

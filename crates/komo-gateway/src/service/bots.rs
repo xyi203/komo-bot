@@ -115,7 +115,7 @@ async fn asks_by_bot(
 ) -> OperationResult<HashMap<String, u32>> {
     let items = state
         .items
-        .list(None, false)
+        .list(false)
         .await
         .map_err(crate::service::item_ops::failure)?;
     let asks = super::items::asks(core, &items).await?;
@@ -282,7 +282,7 @@ pub(crate) async fn activity(state: &GatewayState, id: &str) -> OperationResult<
     // Needs you：提问的会话归这个 bot（读不出会话的算默认 bot）。
     let items = state
         .items
-        .list(None, false)
+        .list(false)
         .await
         .map_err(crate::service::item_ops::failure)?;
     let all_asks = super::items::asks(core, &items).await?;

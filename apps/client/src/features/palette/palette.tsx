@@ -144,7 +144,7 @@ function PaletteBody() {
           key: `g:${x.id}`,
           icon: "target",
           title: x.title,
-          detail: firstLine(x.description) || (x.next ?? x.standard ?? ""),
+          detail: firstLine(x.description) || (x.done_means ?? ""),
           stamp: "",
           run: () => void navigate({ to: "/goals/$id", params: { id: x.id } }),
         }),

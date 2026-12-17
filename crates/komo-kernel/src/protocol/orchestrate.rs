@@ -234,13 +234,3 @@ pub struct AutomationListQuery {
     #[serde(default)]
     pub all: bool,
 }
-
-/// `komo automation migrate-areas`：每个领域一行——有定时的已经是 automation，没有的列给用户决定。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(optional_fields))]
-pub struct AreaMigrationResponse {
-    pub scheduled: Vec<AutomationSummary>,
-    /// 没有定时的领域：`id@版本 标题`。
-    pub unscheduled: Vec<String>,
-}

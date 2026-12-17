@@ -27,7 +27,6 @@ export function useActivity(bot?: string, pageSize = 8) {
         next_cursor: pages.at(-1)?.done.next_cursor,
         items: pages.flatMap((page) => page.done.items),
         workers: pages.flatMap((page) => page.done.workers),
-        cron_runs: pages.flatMap((page) => page.done.cron_runs),
       },
     }),
     staleTime: LIVE_POLL_MS,
@@ -38,7 +37,7 @@ export function useActivity(bot?: string, pageSize = 8) {
       const data = query.state.data?.pages[0];
       const live = data
         && (data.tracked.workers.length > 0
-          || data.tracked.items.some((row) => row.attached_live || row.status.display === "in_progress"));
+          || data.tracked.items.some((row) => row.attached_live || row.matter.status === "in_progress"));
       return live ? LIVE_POLL_MS : IDLE_POLL_MS;
     },
     retry: false,

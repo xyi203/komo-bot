@@ -508,11 +508,6 @@ impl KomoClient {
             .await
     }
 
-    /// 领域并进 automation 的核对（只读）。
-    pub async fn area_migration(&self) -> ClientResult<AreaMigrationResponse> {
-        self.get("/v1/automations/area-migration").await
-    }
-
     pub async fn set_look_around(
         &self,
         request: &LookAroundSetRequest,
@@ -837,12 +832,9 @@ impl KomoClient {
 
     // ---- /v1/matters ----
 
-    /// 目标与领域的清单（`docs/goals.md` §4）。默认只列未结案的。
+    /// Item 清单（`docs/slim.md` §6）。默认只列未结案的。
     pub async fn items(&self, query: &ItemListQuery) -> ClientResult<ItemListResponse> {
         let mut params: Vec<(&str, String)> = Vec::new();
-        if let Some(kind) = &query.kind {
-            params.push(("kind", kind.as_str().to_string()));
-        }
         if query.all {
             params.push(("all", "true".into()));
         }
@@ -950,6 +942,23 @@ impl KomoClient {
     ) -> ClientResult<ItemNoteReply> {
         self.post(&format!("/v1/matters/{item}/answer"), request)
             .await
+    }
+
+    /// `komo item reassign`：换负责人（用户做的，不带 Run 身份）。
+    pub async fn item_assign(
+        &self,
+        item: &ItemId,
+        request: &ItemAssignRequest,
+    ) -> ClientResult<()> {
+        let _: serde_json::Value = self
+            .post(&format!("/v1/matters/{item}/assignee"), request)
+            .await
+            .or_else(|error| match error {
+                // 204 没有正文。
+                ClientError::Decode(_) => Ok(serde_json::Value::Null),
+                other => Err(other),
+            })?;
+        Ok(())
     }
 
     // ---- /v1/models、/v1/config ----

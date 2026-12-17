@@ -7,14 +7,13 @@
 //! 发生未知，不能在这里假装失败）。
 
 use jiff::Timestamp;
-use komo_kernel::cron::{CronJob, FiringStatus, JobStatus, NotifyPolicy, OverlapPolicy, Trigger};
 use komo_kernel::protocol::config::{ConfigIssue, IssueSeverity, SourceFile};
 use komo_kernel::protocol::http::{
     CompactionSummary, ConfigCheckResponse, ConfigReloadResponse, HealthResponse,
     InterventionDetail, InterventionKind, InterventionListResponse, InterventionSummary,
-    InterventionVerdict, ItemSchedule, JobListResponse, McpReconnectResponse, McpServerState,
-    McpServerStatus, ModelWindow, RunDetail, SessionListResponse, SessionSearchResponse,
-    SessionSummary, TelemetryHealth, ToolCallSummary, WindowSource,
+    InterventionVerdict, JobListResponse, McpReconnectResponse, McpServerState, McpServerStatus,
+    ModelWindow, RunDetail, SessionListResponse, SessionSearchResponse, SessionSummary,
+    TelemetryHealth, ToolCallSummary, WindowSource,
 };
 use komo_kernel::types::memory::{Provenance, RecallDiagnostics, RetrievalMode};
 use komo_kernel::types::status::{RetryCause, RunState, SessionState, ToolCallState, WaitReason};
@@ -463,132 +462,6 @@ fn intervention_head(summary: &InterventionSummary) -> Vec<String> {
     out
 }
 
-/// 带定时的目标的定时清单（表头 + 每个目标两三行）。
-///
-/// 每一行是"这个定时是什么"，下一行是"它上一次怎么样了"——§10 的
-/// 「Cron 的结果去原 Session 查看」需要先知道有没有结果、是哪一个 Session。
-pub fn schedule_list(schedules: &[ItemSchedule], now: Timestamp) -> String {
-    if schedules.is_empty() {
-        return "没有定时".into();
-    }
-    let mut out = vec![format!(
-        "{:<38} {:<10} {:<8} {:<8} {:<36} {}",
-        "目标", "状态", "重叠", "投递", "下次", "标题 / 触发"
-    )];
-    for schedule in schedules {
-        out.extend(schedule_lines(schedule, now));
-    }
-    out.join("\n")
-}
-
-/// 一个目标的定时：第一行是配置与下一次，往下是命令、上一次触发、触发层面的问题。
-pub fn schedule_lines(schedule: &ItemSchedule, now: Timestamp) -> Vec<String> {
-    let job = &schedule.job;
-    let mut out = vec![format!(
-        "{:<38} {:<10} {:<8} {:<8} {:<36} {} · {}",
-        job.id,
-        job_status(job.status),
-        overlap(job.overlap),
-        notify(job.notify),
-        match job.next_run_at {
-            Some(next) => format!("{} ({})", stamp(next), relative(next, now)),
-            None => "—".into(),
-        },
-        job.name,
-        trigger(&job.trigger)
-    )];
-    // 命令直跑模式（§10）：这是判断"这个定时会不会经过模型"的第一眼，命令本身
-    // 也要看得见——过长截断，不然一行把整张表拉宽。
-    if let Some(command) = &job.command {
-        out.push(format!("  [命令] {}", truncate(command, 80)));
-    }
-    if let Some(last) = &schedule.last {
-        // 「更新本次触发状态」（§10）：ok / error / waiting / skipped 都要看得见，
-        // 否则一个天天被跳过的定时和一个天天跑成的长得一样。
-        let mut line = format!(
-            "  上次 {} · {}",
-            stamp(last.scheduled_at),
-            firing_status(last.status)
-        );
-        if let Some(session) = &last.session {
-            line.push_str(&format!(" · 会话 {session}"));
-        }
-        if let Some(error) = &last.error {
-            line.push_str(&format!(" · {error}"));
-        }
-        out.push(line);
-    }
-    if let Some(error) = &job.last_error {
-        // 一个再也不响的定时应当在清单里看得见。
-        out.push(format!("  ⚠ {error}"));
-    }
-    out
-}
-
-/// 目标清单行尾的一小段：有定时就说一句节奏、启停与下一次。
-pub fn schedule_brief(job: &CronJob) -> String {
-    let next = match job.next_run_at {
-        Some(next) => stamp(next),
-        None => "—".into(),
-    };
-    format!(
-        "定时 {} · {} · 下次 {next}",
-        trigger(&job.trigger),
-        job_status(job.status)
-    )
-}
-
-/// 过长截断，按字符数（不是字节数）算，免得在多字节字符中间切断。
-fn truncate(text: &str, max_chars: usize) -> String {
-    let mut chars = text.chars();
-    let head: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() {
-        format!("{head}…")
-    } else {
-        head
-    }
-}
-
-fn notify(policy: NotifyPolicy) -> &'static str {
-    match policy {
-        NotifyPolicy::Always => "总是",
-        NotifyPolicy::OnError => "仅出错",
-        NotifyPolicy::Never => "不投",
-    }
-}
-
-fn firing_status(status: FiringStatus) -> &'static str {
-    match status {
-        FiringStatus::Queued => "排队中",
-        FiringStatus::Ok => "ok",
-        FiringStatus::Error => "error",
-        FiringStatus::Waiting => "waiting（在等人）",
-        FiringStatus::Skipped => "skipped",
-    }
-}
-
-fn job_status(status: JobStatus) -> &'static str {
-    match status {
-        JobStatus::Active => "启用",
-        JobStatus::Paused => "暂停",
-        JobStatus::Done => "已完成",
-    }
-}
-
-fn overlap(policy: OverlapPolicy) -> &'static str {
-    match policy {
-        OverlapPolicy::Skip => "跳过",
-        OverlapPolicy::Allow => "并行",
-    }
-}
-
-fn trigger(trigger: &Trigger) -> String {
-    match trigger {
-        Trigger::Cron { expr, tz } => format!("{expr} @{}", tz.name()),
-        Trigger::At { at } => format!("@at {}", stamp(*at)),
-    }
-}
-
 /// `komo memory recall`：一行一条、制表符分隔、正文压成一行：`hindsight:<id>  分数  分类  事实日期  正文`
 /// （没有的写 `-`）。没有相关的，说没有——不是故障；连不上走报错，不走这里。
 pub fn memory_recall(response: &komo_kernel::protocol::http::MemoryRecallResponse) -> String {
@@ -959,15 +832,6 @@ fn stamp_in(at: Timestamp, zone: &jiff::tz::TimeZone) -> String {
     at.to_zoned_datetime(zone.clone())
         .strftime("%Y-%m-%d %H:%M:%S %:z")
         .to_string()
-}
-
-fn relative(at: Timestamp, now: Timestamp) -> String {
-    let delta = at - now;
-    let seconds = delta.as_secs();
-    if seconds < 0 {
-        return format!("已过 {}", human_span(-seconds));
-    }
-    format!("还有 {}", human_span(seconds))
 }
 
 fn human_span(seconds: i64) -> String {

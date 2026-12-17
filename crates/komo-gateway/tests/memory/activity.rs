@@ -1,18 +1,12 @@
-//! P0（事项状态收敛）、P1（`GET /v1/activity` 与 `GET /v1/workers/{id}`）端到端验收。
+//! `GET /v1/activity` 与 `GET /v1/workers/{id}` 端到端验收（`docs/slim.md` §7）。
 
-use std::sync::Arc;
-use std::time::Duration;
-
-use async_trait::async_trait;
 use jiff::Timestamp;
-use komo_gateway::service::durable::submit::InputRequest;
 use komo_gateway::service::test_support::driver_stream::{core, open_session, submit};
 use komo_gateway::service::test_support::harness::{
     FakeLlm, GatewayBuilder, TestGateway, call_round, text_round, wait_run,
 };
 use komo_gateway::service::test_support::{DEFAULT_BOT_ID, Gate, write_bot};
 use komo_kernel::durable::records::TaskOutcomeError;
-use komo_kernel::durable::storage::SubmissionQuery;
 use komo_kernel::durable::{
     SessionLifecycle, StorageExt, StorageWrite, TaskId, TaskOutcome, TaskRecord, TaskState,
 };
@@ -20,123 +14,11 @@ use komo_kernel::protocol::http::{
     ActivityAttention, ActivityResponse, CallerIdentity, TaskState as HttpTaskState,
     WorkerDetailResponse, WorkerStartRequest,
 };
-use komo_kernel::traits::Tool;
-use komo_kernel::types::ids::{OperationId, RequestKey, SessionId};
-use komo_kernel::types::plan::{ExecutionPlan, Operation, PlanVersions, RecoveryMode};
-use komo_kernel::types::refs::ToolResultStatus;
-use komo_kernel::types::tool::{ToolContext, ToolDefinition, ToolError, ToolOutput};
+use komo_kernel::types::ids::RequestKey;
 use komo_runtime::durable::harness::TOOL_KIND;
-use komo_runtime::durable::harness::orchestration::automation;
 use serde_json::{Value, json};
 
 use crate::memory_config;
-
-/// 用指定名字包一层测试门，让测试可同时卡住"首轮占位"与"唤醒 Run"。
-struct NamedGate {
-    name: &'static str,
-    open: tokio::sync::watch::Sender<bool>,
-    entered: tokio::sync::watch::Sender<usize>,
-}
-
-impl NamedGate {
-    fn new(name: &'static str) -> Arc<Self> {
-        Arc::new(Self {
-            name,
-            open: tokio::sync::watch::Sender::new(false),
-            entered: tokio::sync::watch::Sender::new(0),
-        })
-    }
-
-    fn release(&self) {
-        self.open.send_replace(true);
-    }
-
-    async fn wait_entered(&self, n: usize) {
-        let mut sub = self.entered.subscribe();
-        tokio::time::timeout(Duration::from_secs(20), sub.wait_for(|count| *count >= n))
-            .await
-            .unwrap_or_else(|_| panic!("等了 20 秒 {} 也没有第 {n} 次进门", self.name))
-            .expect("gate watch");
-    }
-}
-
-#[async_trait]
-impl Tool for NamedGate {
-    fn definition(&self) -> ToolDefinition {
-        ToolDefinition {
-            name: self.name.into(),
-            description: "测试用：等测试放行再返回".into(),
-            parameters: json!({ "type": "object" }),
-        }
-    }
-
-    async fn prepare(&self, args: Value, ctx: &ToolContext) -> Result<ExecutionPlan, ToolError> {
-        Ok(ExecutionPlan {
-            operation_id: OperationId::from_raw(format!("op-{}-{}", self.name, ctx.call)),
-            source: ctx.source.clone(),
-            tool: self.name.into(),
-            operation: Operation::McpCall {
-                server: "test".into(),
-                tool: self.name.into(),
-                read_only: false,
-            },
-            run: Some(ctx.run.clone()),
-            tool_call: Some(ctx.call.clone()),
-            args,
-            cwd: Some(ctx.cwd.clone()),
-            targets: vec![],
-            versions: PlanVersions::default(),
-            recovery: RecoveryMode::NoSafeRecovery,
-        })
-    }
-
-    async fn execute(
-        &self,
-        _plan: ExecutionPlan,
-        ctx: &ToolContext,
-        _sink: &mut dyn komo_kernel::traits::OutputWriter,
-    ) -> Result<ToolOutput, ToolError> {
-        self.entered.send_modify(|c| *c += 1);
-        let mut open = self.open.subscribe();
-        loop {
-            if ctx.cancel.is_cancelled() {
-                return Err(ToolError::Cancelled);
-            }
-            if tokio::time::timeout(Duration::from_millis(20), open.wait_for(|ready| *ready))
-                .await
-                .is_ok()
-            {
-                break;
-            }
-        }
-        Ok(ToolOutput {
-            status: ToolResultStatus::Completed,
-            result: json!({ "gate": self.name }),
-            exit_code: Some(0),
-            artifacts: vec![],
-            images: vec![],
-            preview: Some("门开了".into()),
-        })
-    }
-}
-
-async fn until<F, Fut>(what: &str, mut cond: F)
-where
-    F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = bool>,
-{
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-    loop {
-        if cond().await {
-            return;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "等了 20 秒也没等到：{what}"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-}
 
 async fn post_ok(gateway: &TestGateway, path: &str, body: Value) -> Value {
     let (status, value) = gateway.post_json(path, body).await;
@@ -152,215 +34,6 @@ async fn create_goal(gateway: &TestGateway, title: &str) -> String {
     )
     .await;
     body["matter"]["id"].as_str().unwrap().to_owned()
-}
-
-/// 2b) Worker 交回与一次性唤醒触发后的空窗闭合：在 `Queued` / `Placed` 阶段保持 `InProgress`，
-///     Run 结算后若事项仍是 `Waiting` 且无存活唤醒则转 `Stale`。
-#[tokio::test]
-async fn unsettled_worker_and_once_wake_keep_item_in_progress_until_settled() {
-    // --- A. Worker `task-result:` ---
-    let gate_parent = NamedGate::new("gate_parent");
-    let gate_child = NamedGate::new("gate_child");
-    let gate_parent_wake = NamedGate::new("gate_parent_wake");
-    let llm_a = FakeLlm::new(vec![
-        vec![
-            call_round(1, "p1", "gate_parent", json!({})),
-            text_round(2, "父第一轮完"),
-        ],
-        vec![
-            call_round(1, "ch1", "gate_child", json!({})),
-            text_round(2, "子任务已交回\n状态：完成"),
-        ],
-        vec![
-            call_round(1, "pw1", "gate_parent_wake", json!({})),
-            text_round(2, "父唤醒轮结束"),
-        ],
-    ]);
-    let mut gw_a = GatewayBuilder::new(&memory_config())
-        .fake_llm(llm_a)
-        .tool(Arc::clone(&gate_parent) as Arc<dyn Tool>)
-        .tool(Arc::clone(&gate_child) as Arc<dyn Tool>)
-        .tool(Arc::clone(&gate_parent_wake) as Arc<dyn Tool>)
-        .start()
-        .await;
-
-    let parent_sess_raw = open_session(&gw_a).await;
-    let parent_sess = SessionId::from_raw(&parent_sess_raw);
-    let parent_run1 = submit(&gw_a, &parent_sess_raw, "w-p1", "卡住父").await.run;
-    gate_parent.wait_entered(1).await;
-
-    let g_worker = create_goal(&gw_a, "等 worker 交回").await;
-    let worker_body = serde_json::to_value(WorkerStartRequest {
-        caller: CallerIdentity {
-            session: parent_sess.clone(),
-            run: parent_run1.clone(),
-            call: Some("c-w".into()),
-        },
-        request_key: RequestKey::new("spawn-w1"),
-        title: "干活 worker".into(),
-        prompt: "先卡住再交回".into(),
-        model: None,
-        effort: None,
-        fork: false,
-        contract: None,
-        item: Some(g_worker.clone()),
-        worktree: false,
-        keep_secs: None,
-    })
-    .unwrap();
-    let w_resp = post_ok(&gw_a, "/v1/tasks", worker_body).await;
-    let w_handle = w_resp["handle"].as_str().unwrap().to_owned();
-    gate_child.wait_entered(1).await;
-
-    // 趁子 worker 还在跑，让事项等待它；放行后子 worker 交回 `task-result:` 到仍忙着的父信箱。
-    post_ok(
-        &gw_a,
-        &format!("/v1/matters/{g_worker}/wait"),
-        json!({ "waiting_for": "等 worker 交回", "wake": format!("worker:#{w_handle}") }),
-    )
-    .await;
-    gate_child.release();
-
-    // 等子 worker 结束并把 `task-result:` 投到父会话信箱。
-    let core_a = core(&gw_a);
-    let parent_conv = core_a
-        .session(parent_sess.as_str())
-        .await
-        .unwrap()
-        .current_branch;
-    until("task-result 已入队父信箱", || {
-        let storage = core_a.storage.clone();
-        async move {
-            let subs = storage
-                .scan_submissions(
-                    &SubmissionQuery {
-                        conversation: Some(parent_conv),
-                        ..SubmissionQuery::default()
-                    },
-                    64,
-                    None,
-                )
-                .await
-                .unwrap();
-            subs.items.iter().any(|s| {
-                s.request_id
-                    .as_deref()
-                    .is_some_and(|key| key.starts_with("task-result:"))
-            })
-        }
-    })
-    .await;
-
-    let (_, d1) = gw_a.get_json(&format!("/v1/matters/{g_worker}")).await;
-    assert_eq!(
-        d1["status"]["display"], "in_progress",
-        "task-result Queued: {d1}"
-    );
-
-    gate_parent.release();
-    gate_parent_wake.wait_entered(1).await;
-
-    let (_, d2) = gw_a.get_json(&format!("/v1/matters/{g_worker}")).await;
-    assert_eq!(
-        d2["status"]["display"], "in_progress",
-        "task-result Placed: {d2}"
-    );
-
-    gate_parent_wake.release();
-    core_a
-        .engine
-        .wait_for_idle(Some(parent_conv))
-        .await
-        .unwrap();
-
-    let (_, d3) = gw_a.get_json(&format!("/v1/matters/{g_worker}")).await;
-    assert_eq!(d3["status"]["display"], "stale", "settled: {d3}");
-    gw_a.stop().await;
-
-    // --- B. 一次性唤醒 `wake:` ---
-    let gate_o1 = NamedGate::new("gate_once1");
-    let gate_o2 = NamedGate::new("gate_once2");
-    let llm_b = FakeLlm::new(vec![
-        vec![
-            call_round(1, "o1", "gate_once1", json!({})),
-            text_round(2, "占用轮完"),
-        ],
-        vec![
-            call_round(1, "o2", "gate_once2", json!({})),
-            text_round(2, "唤醒轮完"),
-        ],
-    ]);
-    let mut gw_b = GatewayBuilder::new(&memory_config())
-        .fake_llm(llm_b)
-        .tool(Arc::clone(&gate_o1) as Arc<dyn Tool>)
-        .tool(Arc::clone(&gate_o2) as Arc<dyn Tool>)
-        .start()
-        .await;
-
-    let s_b_raw = open_session(&gw_b).await;
-    let s_b = SessionId::from_raw(&s_b_raw);
-    let r_b = submit(&gw_b, &s_b_raw, "once-hold", "卡住").await.run;
-    gate_o1.wait_entered(1).await;
-
-    let g_once = create_goal(&gw_b, "等一次性唤醒").await;
-    let once_resp = post_ok(
-        &gw_b,
-        "/v1/automations",
-        json!({
-            "after_secs": 60,
-            "prompt": "时间到",
-            "item": g_once,
-            "caller": { "session": s_b, "run": r_b, "call": "c-o" },
-            "request_key": "once-wake-1"
-        }),
-    )
-    .await;
-    let wake_handle = once_resp["handle"].as_str().unwrap().to_owned();
-    post_ok(
-        &gw_b,
-        &format!("/v1/matters/{g_once}/wait"),
-        json!({ "waiting_for": "等闹钟", "wake": wake_handle }),
-    )
-    .await;
-
-    // 取消挂起的 60s 定时器并投递 `wake:{id}`（此时 r_b 仍占着 gate_o1，进 Queued）。
-    let core_b = core(&gw_b);
-    let conv_b = core_b.session(s_b.as_str()).await.unwrap().current_branch;
-    let wake_id = automation::list(&*core_b.storage)
-        .await
-        .unwrap()
-        .into_iter()
-        .find(|rec| rec.handle() == wake_handle)
-        .expect("刚登记的 once wake")
-        .id;
-    let (del_code, del_body) = gw_b
-        .request(
-            reqwest::Method::DELETE,
-            &format!("/v1/automations/{wake_handle}"),
-            None,
-        )
-        .await;
-    assert_eq!(del_code, 200, "{del_body}");
-
-    let mut wake_input = InputRequest::new("时间到");
-    wake_input.request_id = Some(format!("wake:{wake_id}"));
-    core_b.submit_input(s_b.as_str(), wake_input).await.unwrap();
-
-    let (_, b1) = gw_b.get_json(&format!("/v1/matters/{g_once}")).await;
-    assert_eq!(b1["status"]["display"], "in_progress", "wake Queued: {b1}");
-
-    gate_o1.release();
-    gate_o2.wait_entered(1).await;
-
-    let (_, b2) = gw_b.get_json(&format!("/v1/matters/{g_once}")).await;
-    assert_eq!(b2["status"]["display"], "in_progress", "wake Placed: {b2}");
-
-    gate_o2.release();
-    core_b.engine.wait_for_idle(Some(conv_b)).await.unwrap();
-
-    let (_, b3) = gw_b.get_json(&format!("/v1/matters/{g_once}")).await;
-    assert_eq!(b3["status"]["display"], "stale", "settled: {b3}");
-    gw_b.stop().await;
 }
 
 /// 3 & 4) `Intervention` 纳入 `NeedsYou`、`GET /v1/activity` 去重 + 完整包含 Ask / Intervention / Suggestion
@@ -559,19 +232,18 @@ async fn activity_aggregates_needs_you_without_duplication_and_workers_bypass_tr
         .await
         .unwrap();
 
-    // P0：关联 worker 有未答 Intervention 时，事项列表与详情页均判为 `NeedsYou`。
+    // 关联 worker 有未答 Intervention 时，事项列表与详情页都带着它（`attention.intervention`）；
+    // 状态本身是存着的，不再推导。
     let (_, list_json) = gw.get_json("/v1/matters").await;
-    assert_eq!(
-        list_json["status"][&goal_a]["display"], "needs_you",
-        "{list_json}"
-    );
     assert!(
-        list_json["status"][&goal_a]["intervention"].is_object(),
+        list_json["attention"][&goal_a]["intervention"].is_object(),
         "{list_json}"
     );
     let (_, detail_a) = gw.get_json(&format!("/v1/matters/{goal_a}")).await;
-    assert_eq!(detail_a["status"]["display"], "needs_you", "{detail_a}");
-    assert!(detail_a["status"]["intervention"].is_object(), "{detail_a}");
+    assert!(
+        detail_a["attention"]["intervention"].is_object(),
+        "{detail_a}"
+    );
 
     // P1 GET /v1/activity
     let (status, act_json) = gw.get_json("/v1/activity").await;
@@ -767,11 +439,11 @@ async fn activity_filtered_by_bot_keeps_children_of_unassigned_items() {
     gate.release();
     wait_run(gateway.state(), &run).await;
     gateway.stop().await;
-    assert_eq!(all["tracked"]["items"][0]["attached_count"], 2, "{all}");
+    // 只有 worker 计数；Automation 不进 Activity（走自己的页面）。
+    assert_eq!(all["tracked"]["items"][0]["attached_count"], 1, "{all}");
     assert_eq!(panel["workers"][0]["handle"], worker["handle"], "{panel}");
     assert_eq!(
         filtered["tracked"]["workers"][0]["task"]["handle"], worker["handle"],
         "{filtered}"
     );
-    assert_eq!(filtered["tracked"]["wakes"][0]["item"], id, "{filtered}");
 }

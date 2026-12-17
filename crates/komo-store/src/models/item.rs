@@ -1,8 +1,9 @@
-//! `matters`：目标与领域（`docs/goals.md` §3）。耐久表。
+//! `matters`：Item（`docs/slim.md` §6）。耐久表。表名与旧列都不改、不删（Turso 删列不可靠）：旧列新代码
+//! 不再读写（读取时折进说明 / 关联资源，写回时清空），只新增 `links`。
 
 use super::{ColumnSpec, TableSpec};
 
-/// 一个目标或领域。两种一张表，`kind` 区分；种类专属的列在另一种上恒为 NULL。
+/// 一个 Item。`kind` 是旧时目标 / 领域的区分，新代码不再读写（写入给默认值 `goal`）。
 #[derive(Debug, toasty::Model)]
 #[table = "matters"]
 pub struct ItemRow {
@@ -12,7 +13,8 @@ pub struct ItemRow {
     /// `ItemKind`：goal / area。
     pub kind: String,
     pub title: String,
-    /// `ItemState`：active / waiting / parked / done / dropped / retired。
+    /// `ItemStatus`：planned / in_progress / waiting / needs_you / done / canceled；读取时也认旧值
+    /// （active / parked / dropped / retired），写回落成新值。
     pub state: String,
     /// 只给 goal：下一步。
     pub next: Option<String>,
@@ -54,8 +56,10 @@ pub struct ItemRow {
     pub assignee: Option<String>,
     /// 短号（附加列）：全部事项一个序列，新建时取当前最大值加一；`0` = 还没回填（`repos::item::backfill_numbers`）。
     pub number: i64,
-    /// 本次 `wait` 实际等待的唤醒源（JSON，可空，附加列）。
+    /// 旧的「本次 wait 等的唤醒源」：新代码不再读写。
     pub waiting_wake: Option<String>,
+    /// `Vec<ItemLink>` 的 JSON（worker / url / file，附加列）。
+    pub links: String,
 }
 
 pub const SPEC: TableSpec = TableSpec {
@@ -64,7 +68,7 @@ pub const SPEC: TableSpec = TableSpec {
     columns: COLUMNS,
 };
 
-pub const DDL: &str = r#"CREATE TABLE "matters" ("id" TEXT NOT NULL, "revision" INTEGER NOT NULL, "kind" TEXT NOT NULL, "title" TEXT NOT NULL, "state" TEXT NOT NULL, "next" TEXT, "waiting_for" TEXT, "due" TEXT, "standard" TEXT, "evidence" TEXT NOT NULL, "created_at" INTEGER NOT NULL, "updated_at" INTEGER NOT NULL, "closed_at" INTEGER NOT NULL, "triggers" TEXT NOT NULL, "description" TEXT, "schedule" TEXT, "schedule_status" TEXT NOT NULL, "next_run_at" INTEGER NOT NULL, "last_error" TEXT, "migrated_from" TEXT, "chat_session" TEXT, "done_means" TEXT, "assignee" TEXT, "number" INTEGER NOT NULL, "waiting_wake" TEXT, PRIMARY KEY ("id"))"#;
+pub const DDL: &str = r#"CREATE TABLE "matters" ("id" TEXT NOT NULL, "revision" INTEGER NOT NULL, "kind" TEXT NOT NULL, "title" TEXT NOT NULL, "state" TEXT NOT NULL, "next" TEXT, "waiting_for" TEXT, "due" TEXT, "standard" TEXT, "evidence" TEXT NOT NULL, "created_at" INTEGER NOT NULL, "updated_at" INTEGER NOT NULL, "closed_at" INTEGER NOT NULL, "triggers" TEXT NOT NULL, "description" TEXT, "schedule" TEXT, "schedule_status" TEXT NOT NULL, "next_run_at" INTEGER NOT NULL, "last_error" TEXT, "migrated_from" TEXT, "chat_session" TEXT, "done_means" TEXT, "assignee" TEXT, "number" INTEGER NOT NULL, "waiting_wake" TEXT, "links" TEXT NOT NULL, PRIMARY KEY ("id"))"#;
 
 pub const COLUMNS: &[ColumnSpec] = &[
     ColumnSpec::new("id", "TEXT NOT NULL DEFAULT ''"),
@@ -92,4 +96,5 @@ pub const COLUMNS: &[ColumnSpec] = &[
     ColumnSpec::new("assignee", "TEXT"),
     ColumnSpec::new("number", "INTEGER NOT NULL DEFAULT 0"),
     ColumnSpec::new("waiting_wake", "TEXT"),
+    ColumnSpec::new("links", "TEXT NOT NULL DEFAULT '[]'"),
 ];

@@ -20,7 +20,7 @@ use crate::cron::{
 };
 use crate::events::Event;
 use crate::types::ids::{CronJobId, ItemId, SessionId};
-use crate::types::item::{Item, ItemEvent, ItemKind};
+use crate::types::item::{Item, ItemEvent};
 use crate::types::model::TokenUsage;
 use crate::types::plan::{ExecutionPlan, Replay};
 use crate::types::refs::{
@@ -311,18 +311,14 @@ pub trait SessionEvents: Send + Sync {
 
 // ---------------------------------------------------------------- 目标与领域
 
-/// 事项（目标与领域，`docs/goals.md` §3）的读写。状态怎么走在
+/// Item（`docs/slim.md` §6）的读写。状态怎么走在
 /// [`crate::types::item::transition`]，这里只管存取与版本。
 #[async_trait]
 pub trait ItemRepo: Send + Sync {
     async fn get(&self, id: &ItemId) -> Result<Option<Item>, RepoError>;
 
     /// 按创建先后（id）列出。`include_closed = false` 只给未结案的。
-    async fn list(
-        &self,
-        kind: Option<ItemKind>,
-        include_closed: bool,
-    ) -> Result<Vec<Item>, RepoError>;
+    async fn list(&self, include_closed: bool) -> Result<Vec<Item>, RepoError>;
 
     /// `expected_revision = None`：新建（id 已在就报错）。`Some(n)`：库里那一行的
     /// revision 必须是 `n`，否则 [`RepoError::VersionConflict`]，什么都不写；对上了就

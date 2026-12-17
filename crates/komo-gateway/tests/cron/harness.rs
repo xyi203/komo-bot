@@ -66,7 +66,10 @@ pub struct CronJobStatus {
 
 /// 旧 `POST /v1/cron` 的请求体 → 定时的标题与 [`komo_kernel::protocol::ScheduleSpec`]：`name` 是标题，其余是
 /// 规格的字段。空的 `prompt`（命令任务那时写的空串）不给。
-pub fn create_body(old: serde_json::Value) -> (String, komo_kernel::protocol::ScheduleSpec) {
+/// 规格本身解析不了（拼错的枚举值等）返回 `Err(说明)`，同 HTTP 那条路当场 400。
+pub fn create_body(
+    old: serde_json::Value,
+) -> Result<(String, komo_kernel::protocol::ScheduleSpec), String> {
     let mut spec = old;
     let name = spec
         .as_object_mut()
@@ -76,7 +79,9 @@ pub fn create_body(old: serde_json::Value) -> (String, komo_kernel::protocol::Sc
     if spec.get("prompt").and_then(|p| p.as_str()) == Some("") {
         spec.as_object_mut().unwrap().remove("prompt");
     }
-    (name, serde_json::from_value(spec).expect("合法的定时规格"))
+    serde_json::from_value(spec)
+        .map(|spec| (name, spec))
+        .map_err(|error| error.to_string())
 }
 
 /// 旧 `PATCH /v1/cron/{id}` 的请求体 → 规格（`status` 是 `enabled`）。
@@ -115,7 +120,10 @@ impl CronOps for Gw {
     }
 
     async fn post_cron(&self, body: serde_json::Value) -> (u16, String) {
-        let (title, spec) = create_body(body);
+        let (title, spec) = match create_body(body) {
+            Ok(parsed) => parsed,
+            Err(message) => return (400, message),
+        };
         match komo_gateway::service::test_support::cron::add_job(self.state(), &title, None, &spec)
             .await
         {
@@ -145,7 +153,16 @@ impl CronOps for Gw {
     }
 
     async fn cron_list(&self) -> CronList {
-        let jobs = self.state().cron.list().await.expect("读得出");
+        // 只列测试自己建的：内置的主动看看（启动时同步进 cron 表）不算。
+        let jobs: Vec<CronJob> = self
+            .state()
+            .cron
+            .list()
+            .await
+            .expect("读得出")
+            .into_iter()
+            .filter(|job| !komo_gateway::service::test_support::cron::is_builtin(&job.id))
+            .collect();
         let mut status = Vec::new();
         for job in &jobs {
             let last = self

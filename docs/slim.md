@@ -233,3 +233,9 @@ P2 已拆 codemode 生命周期与 `generation.rs`。P3、P4 之后重新量一�
 - 停后台作业：进程 TERM / KILL 后到 `STOP_WAIT` 还没退出时返回 `JobError::StillRunning`，**不**登记 stopped（操作者 stop 得到 409，删会话 / 停任务只记日志、继续别的步骤，登记留在 running）；`reap` 在 KILL 之后仍等不到时记 error。没有补测试（要造一个杀不掉的进程组）。
 - 四处仍断言旧 `komo item ask` 的测试改成 `komo item comment`。
 - 验证：`cargo check --workspace --all-targets`、`cargo fmt --check` 通过；按约束没有运行任何测试。
+
+### 首次跑测试（`cargo nextest run --workspace`）
+
+- 第一次 2161 个里 10 个失败，修完后全量 2162 个通过（9 个是原本就 ignore 的）。
+- 真实缺陷 2 个：① 定时触发的会话按来源 `cron:{job id}` 当成 Item id 去找绑定的支线与任务清单的事项键——slim 之后 job id 不再等于 Item id，结果投不到 Item 绑定的支线。改成 `DurableCore::cron_item`：经 job 读它的 `item`；`cron_goal` 改名 `cron_job_of`，注明返回的是 job id。② Activity 重写时丢了「等你处理里已有卡片的事项不在进行中重复列」（`docs/web.md` 的既定规则），按 `items::attention` 的结果补回。
+- 测试本身过时 8 个：cron 测试辅助把内置的主动看看算进列表、拼错的规格在辅助函数里就 panic（应同 HTTP 返回 400）；注入行断言还带「下一步」；在已结束的 Run 里提问（规则本来就拒）。提问 → needs_you → 答复的整条路改在一轮活着的 Run 里重写（`activity::an_ask_moves_an_item_through_needs_you_and_back`）。

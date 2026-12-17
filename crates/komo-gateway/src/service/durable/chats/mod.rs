@@ -49,10 +49,12 @@ pub enum Route {
     Main,
 }
 
-/// 定时触发的会话（`kind = cron`）属于哪个目标：建会话时写的来源 `cron:{目标 id}`（目标 id 就是定时的
-/// job id，见 `background::cron::new_session`）。这也是「定时触发的运行带着目标的键」的那个键：任务清单按它
-/// 认出这条运行（`sessions::task_list`），目标的活动里才有它。不是定时会话、或来源写得不对是 `None`。
-pub fn cron_goal(session: &SessionRecord) -> Option<&str> {
+/// 定时触发的会话（`kind = cron`）是哪个定时跑出来的：建会话时写的来源 `cron:{job id}`
+/// （`background::cron::new_session`）。不是定时会话、或来源写得不对是 `None`。
+///
+/// 注意这是 **job id，不是 Item id**：slim 之前定时就挂在目标上、job id 等于目标 id；现在定时是独立的
+/// automation，关联的 Item 在 `job.item`，要用 [`DurableCore::cron_item`] 去读。
+pub fn cron_job_of(session: &SessionRecord) -> Option<&str> {
     if session.kind != SessionKind::Cron {
         return None;
     }
@@ -103,13 +105,28 @@ impl DurableCore {
     /// 定时触发的会话的结果与提问投到哪（P16、P22）：它的目标绑定了一段**活着的**支线就是那段支线，
     /// 否则（没绑定、支线已归档 / 删除、目标读不到）主对话。
     pub async fn cron_route(&self, cron_session: &SessionRecord) -> Result<Route, SessionError> {
-        let Some(goal) = cron_goal(cron_session) else {
+        let Some(goal) = self.cron_item(cron_session).await else {
             return Ok(Route::Main);
         };
-        Ok(match self.bound_chat(goal).await? {
+        Ok(match self.bound_chat(&goal).await? {
             Some(chat) => Route::Chat(Box::new(chat)),
             None => Route::Main,
         })
+    }
+
+    /// 定时触发的会话关联的 Item（`cron:{job id}` → 那个定时的 `item`）。这也是「定时触发的运行带着 Item
+    /// 的键」的那个键：任务清单按它认出这条运行（`sessions::task_list`），结果按它投到 Item 绑定的支线。
+    /// 不是定时会话、定时已经删了、没关联 Item、没装配 Gateway 都是 `None`。
+    pub async fn cron_item(&self, session: &SessionRecord) -> Option<String> {
+        let job = cron_job_of(session)?;
+        let state = self.gateway()?;
+        let job = state
+            .cron
+            .get(&komo_kernel::types::ids::CronJobId::from_raw(job))
+            .await
+            .ok()
+            .flatten()?;
+        job.item.map(|item| item.to_string())
     }
 
     /// 目标绑定的支线对话的会话行；没绑定、或那段会话已不是活着的支线（归档 / 删除 / 清除）是 `None`

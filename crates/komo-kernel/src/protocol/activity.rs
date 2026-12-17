@@ -3,9 +3,7 @@
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::cron::FiringStatus;
-use crate::protocol::http::{InterventionSummary, ItemAsk, ItemStatus, JobSummary, TaskSummary};
-use crate::protocol::orchestrate::AutomationSummary;
+use crate::protocol::http::{InterventionSummary, ItemAsk, JobSummary, TaskSummary};
 use crate::types::ids::ItemId;
 use crate::types::item::Item;
 use crate::types::suggestion::Suggestion;
@@ -45,12 +43,11 @@ pub enum ActivityAttention {
     },
 }
 
-/// 动态列表里的一行事项（含统一计算的 `status` 与挂载计数）。
+/// 动态列表里的一行事项（带挂载的 worker 计数）。状态就是事项存着的 `status`，不另算。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ActivityItemRow {
     pub matter: Item,
-    pub status: ItemStatus,
     pub attached_count: u32,
     pub attached_live: bool,
     #[cfg_attr(feature = "ts", ts(type = "string"))]
@@ -66,42 +63,24 @@ pub struct ActivityWorker {
     pub task: TaskSummary,
 }
 
-/// 动态列表「已完成」里未挂事项的非内置重复定时最近一次非 `queued` 执行记录。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(optional_fields))]
-pub struct ActivityCronRun {
-    pub id: String,
-    pub title: String,
-    pub status: FiringStatus,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    #[cfg_attr(feature = "ts", ts(type = "string"))]
-    pub at: Timestamp,
-}
-
-/// 「追踪中」标签内容。
+/// 「进行中」标签内容。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ActivityTracked {
-    /// 追踪中的事项行（排除已进入 `attention` 的 `NeedsYou` 事项）。
+    /// 没结案的事项行（排除已进入 `attention` 的 `needs_you` 事项）。
     pub items: Vec<ActivityItemRow>,
-    /// 未挂事项且在跑 / 在等的 worker。
+    /// 没挂事项且在跑 / 在等的 worker。
     pub workers: Vec<ActivityWorker>,
-    /// 未挂事项、待触发的一次性定时。
-    pub wakes: Vec<AutomationSummary>,
 }
 
 /// 「已完成」标签内容。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ActivityDone {
-    /// 已结案 / 搁置且无存活后台工作的事项。
+    /// 已结案（done / canceled）的事项。
     pub items: Vec<ActivityItemRow>,
     /// 已完成且未挂事项（且不在待答复中）的 worker。
     pub workers: Vec<ActivityWorker>,
-    /// 未挂事项的非内置重复定时最近一次非 `queued` 执行记录。
-    pub cron_runs: Vec<ActivityCronRun>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub total: Option<u32>,

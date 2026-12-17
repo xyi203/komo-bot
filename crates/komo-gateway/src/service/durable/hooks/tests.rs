@@ -17,7 +17,7 @@ use komo_kernel::durable::{
 use komo_kernel::protocol::item::{ItemActionRequest, ItemAddRequest};
 use komo_kernel::traits::{OutputWriter, Tool};
 use komo_kernel::types::delegate::DelegateContract;
-use komo_kernel::types::item::{Item, ItemKind, ItemVerb};
+use komo_kernel::types::item::{Item, ItemVerb};
 use komo_kernel::types::model::Effort;
 use komo_kernel::types::plan::ExecutionPlan;
 use komo_kernel::types::tool::{ToolContext, ToolDefinition, ToolError, ToolOutput};
@@ -600,20 +600,17 @@ fn joined(view: &ContextView) -> String {
     format!("{:?}", view.messages)
 }
 
-// ---------------------------------------------------------------- 事项组（`docs/goals.md` §5）
+// ---------------------------------------------------------------- 事项组（`docs/slim.md` §6.3）
 
 async fn add_goal(state: &crate::service::state::GatewayState, title: &str, next: &str) -> Item {
     state
         .items
         .add(
             &ItemAddRequest {
-                kind: ItemKind::Goal,
                 title: title.into(),
-                next: Some(next.into()),
-                due: None,
-                standard: None,
-                description: None,
-                schedule: None,
+                description: Some(next.into()),
+                status: None,
+                assignee: None,
                 session: None,
                 run: None,
                 request_key: None,
@@ -679,7 +676,7 @@ async fn an_item_shows_on_the_first_run_and_is_not_repeated_in_the_segment() {
 }
 
 /// 事项变了不改旧块（原来的 `komo.memory.revoke` 删了）：旧块原样留在上下文里，下一个 Run 的块只带
-/// 变过版本的事项；搁置、结案的不带。
+/// 变过版本的事项；取消、结案的不带。
 #[tokio::test]
 async fn a_changed_item_arrives_on_the_next_run_and_the_old_block_is_left_alone() {
     let world = World::new(&config_with("", NO_MEMORY_SECTION), finisher()).await;
@@ -693,15 +690,15 @@ async fn a_changed_item_arrives_on_the_next_run_and_the_old_block_is_left_alone(
     let drafts = transcript.ask(&hooks, 1).await;
     transcript.push(drafts.into_iter().next().unwrap());
 
-    // 搁置第二个、结案第三个、改第一个的下一步。
-    act(state, &second, ItemVerb::Park, Default::default()).await;
+    // 取消第二个、结案第三个、改第一个的标题。
+    act(state, &second, ItemVerb::Cancel, Default::default()).await;
     act(state, &third, ItemVerb::Done, Default::default()).await;
     let moved = act(
         state,
         &first,
-        ItemVerb::Next,
+        ItemVerb::Set,
         ItemActionRequest {
-            next: Some("对一下 CI 的耗时".into()),
+            title: Some("把 owl 发布观察做完（对一下 CI 的耗时）".into()),
             ..Default::default()
         },
     )
@@ -723,13 +720,13 @@ async fn a_changed_item_arrives_on_the_next_run_and_the_old_block_is_left_alone(
     );
     assert!(
         !text.contains("整理周报模板") && !text.contains("补 homelab 备份"),
-        "搁置与结案的不带：{text}"
+        "取消与结案的不带：{text}"
     );
     transcript.push(drafts.into_iter().next().unwrap());
     // 旧块还在，逐字没动。
     let view = joined(&transcript.view());
     assert!(
-        view.contains("看 AB 组的 5xx") && view.contains("整理周报模板"),
+        view.contains("把 owl 发布观察做完〔") && view.contains("整理周报模板"),
         "{view}"
     );
 }
@@ -756,46 +753,27 @@ async fn a_run_with_no_items_gets_no_block_text_and_nothing_about_memory() {
     );
 }
 
-/// 等待中的目标带"在等"；领域带"标准"；进行中的领域也带。
+/// 每个事项一行，带状态与完成标准：等待中的写「等待中」，等你的写「等用户决定」。
 #[tokio::test]
-async fn waiting_goals_and_areas_are_injected_with_their_own_fields() {
+async fn items_are_injected_with_their_status_and_done_means() {
     let world = World::new(&config_with("", NO_MEMORY_SECTION), finisher()).await;
     let state = world.gateway.state();
-    let goal = add_goal(state, "owl 发布工单", "催审批").await;
+    let waiting = add_goal(state, "owl 发布工单", "催审批").await;
+    act(
+        state,
+        &waiting,
+        ItemVerb::Set,
+        ItemActionRequest {
+            status: Some(komo_kernel::types::item::ItemStatus::Waiting),
+            note: Some("SRE 审批".into()),
+            ..Default::default()
+        },
+    )
+    .await;
+    let asking = add_goal(state, "回滚吗", "等用户拍板").await;
     state
         .items
-        .apply_with_wake(
-            &goal.id,
-            ItemVerb::Wait,
-            &ItemActionRequest {
-                waiting_for: Some("SRE 审批".into()),
-                ..Default::default()
-            },
-            &Caller::Operator,
-            Some(komo_kernel::types::item::ItemTrigger::Task {
-                handle: "k3x9qa".into(),
-            }),
-        )
-        .await
-        .unwrap();
-    state
-        .items
-        .add(
-            &ItemAddRequest {
-                kind: ItemKind::Area,
-                title: "告警值班轮换".into(),
-                next: None,
-                due: None,
-                standard: Some("每周一前完成".into()),
-                description: None,
-                schedule: None,
-                session: None,
-                run: None,
-                request_key: None,
-                done_means: None,
-            },
-            &Caller::Operator,
-        )
+        .apply_internal(&asking.id, komo_kernel::types::item::ItemChange::Asked)
         .await
         .unwrap();
     let hooks = world.hooks();
@@ -803,13 +781,10 @@ async fn waiting_goals_and_areas_are_injected_with_their_own_fields() {
     transcript.input("你好");
     let text = model_text(&transcript.ask(&hooks, 1).await[0]);
     assert!(
-        text.contains("目标（等待中）：owl 发布工单〔在等：SRE 审批"),
+        text.contains("- owl 发布工单〔等待中 · 完成标准：线上 5xx 低于 0.1%"),
         "{text}"
     );
-    assert!(
-        text.contains("领域：告警值班轮换〔标准：每周一前完成"),
-        "{text}"
-    );
+    assert!(text.contains("- 回滚吗〔等用户决定 · "), "{text}");
 }
 
 /// `memory = private` 与 `off` 的会话不带事项；共享的会话带。

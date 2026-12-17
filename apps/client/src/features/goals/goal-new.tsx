@@ -11,8 +11,7 @@ import { serverText } from "./model";
 import { FormError, Hint, Input, Label, Textarea } from "./parts";
 
 /**
- * 新建目标的弹窗：标题、说明、完成标准、可选的截止日期。没有终点的「领域」已并进 automation，不能再从这里建。
- * 建好直接进它的详情页，定时、绑定支线都在那里加。
+ * 新建 Item 的弹窗：标题、说明、可选的完成标准。建好直接进它的详情页；定时叫醒归 Automation，不在这里。
  */
 export function GoalNewDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   return (
@@ -34,9 +33,9 @@ function NewForm({ onClose }: { onClose: () => void }) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     const v = (key: string) => String(data.get(key) ?? "").trim();
-    const body: MatterAddRequest = { kind: "goal", title: v("title"), done_means: v("done_means"), request_key: `web:matter-add:${uuid()}` };
+    const body: MatterAddRequest = { title: v("title"), request_key: `web:matter-add:${uuid()}` };
+    if (v("done_means")) body.done_means = v("done_means");
     if (v("description")) body.description = v("description");
-    if (v("due")) body.due = v("due");
     setBusy(true);
     setFail("");
     try {
@@ -66,10 +65,8 @@ function NewForm({ onClose }: { onClose: () => void }) {
       <Label htmlFor="gn-desc">{m.goal_new_description()}</Label>
       <Textarea id="gn-desc" name="description" maxLength={8000} placeholder={m.goal_new_description_hint()} />
       <Label htmlFor="gn-done">{m.matter_form_done_means()}</Label>
-      <Input id="gn-done" name="done_means" required maxLength={300} placeholder={m.matter_form_done_means_placeholder()} />
+      <Input id="gn-done" name="done_means" maxLength={300} placeholder={m.matter_form_done_means_placeholder()} />
       <Hint>{m.matter_form_done_means_hint()}</Hint>
-      <Label htmlFor="gn-due">{m.matter_new_due()}</Label>
-      <Input id="gn-due" name="due" type="date" />
       {fail && <FormError>{fail}</FormError>}
       <div className="mt-5 flex flex-wrap gap-2">
         <Button type="submit" variant="primary" disabled={busy}>

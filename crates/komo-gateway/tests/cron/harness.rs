@@ -51,7 +51,7 @@ pub fn lines(path: &Path) -> usize {
         .unwrap_or(0)
 }
 
-/// 目标清单里带定时的那些，按旧 `GET /v1/cron` 的形状摆：`jobs` 与按 `job` 对齐的运行面。
+/// 定时清单，按旧 `GET /v1/cron` 的形状摆：`jobs` 与按 `job` 对齐的运行面。
 pub struct CronList {
     pub jobs: Vec<CronJob>,
     pub status: Vec<CronJobStatus>,
@@ -64,29 +64,28 @@ pub struct CronJobStatus {
     pub last: Option<komo_kernel::cron::CronFiring>,
 }
 
-/// 旧 `POST /v1/cron` 的请求体 → `POST /v1/matters`（没有终点的目标 = 领域，带定时）。
-///
-/// 定时并进目标之后，「建一个定时任务」就是「建一个带定时的目标」：`name` 是目标标题，其余是
-/// [`komo_kernel::protocol::ScheduleSpec`] 的字段。空的 `prompt`（命令任务那时写的空串）不给。
-pub fn create_body(old: serde_json::Value) -> serde_json::Value {
+/// 旧 `POST /v1/cron` 的请求体 → 定时的标题与 [`komo_kernel::protocol::ScheduleSpec`]：`name` 是标题，其余是
+/// 规格的字段。空的 `prompt`（命令任务那时写的空串）不给。
+pub fn create_body(old: serde_json::Value) -> (String, komo_kernel::protocol::ScheduleSpec) {
     let mut spec = old;
     let name = spec
         .as_object_mut()
         .and_then(|map| map.remove("name"))
-        .unwrap_or(serde_json::json!("定时"));
+        .and_then(|name| name.as_str().map(str::to_owned))
+        .unwrap_or_else(|| "定时".to_owned());
     if spec.get("prompt").and_then(|p| p.as_str()) == Some("") {
         spec.as_object_mut().unwrap().remove("prompt");
     }
-    serde_json::json!({ "kind": "area", "title": name, "schedule": spec })
+    (name, serde_json::from_value(spec).expect("合法的定时规格"))
 }
 
-/// 旧 `PATCH /v1/cron/{id}` 的请求体 → `schedule` 动词（`status` 是 `enabled`）。
-pub fn schedule_body(old: serde_json::Value) -> serde_json::Value {
+/// 旧 `PATCH /v1/cron/{id}` 的请求体 → 规格（`status` 是 `enabled`）。
+pub fn schedule_body(old: serde_json::Value) -> komo_kernel::protocol::ScheduleSpec {
     let mut spec = old;
     if let Some(status) = spec.as_object_mut().and_then(|map| map.remove("status")) {
         spec["enabled"] = serde_json::json!(status == "active");
     }
-    serde_json::json!({ "schedule": spec })
+    serde_json::from_value(spec).expect("合法的定时规格")
 }
 
 /// Cron 特有的那几个动作。挂在共用的 [`Gw`] 上，测试照旧写 `gw.tick()`。
@@ -108,7 +107,7 @@ pub trait CronOps {
 
 #[async_trait]
 impl CronOps for Gw {
-    /// 造一个带定时的目标，`schedule` 按 UTC。
+    /// 造一个定时，`schedule` 按 UTC。
     async fn add_job(&self, body: serde_json::Value) -> CronJob {
         let (status, text) = self.post_cron(body).await;
         assert_eq!(status, 200, "{text}");
@@ -116,63 +115,54 @@ impl CronOps for Gw {
     }
 
     async fn post_cron(&self, body: serde_json::Value) -> (u16, String) {
-        let (status, text) = self.post("/v1/matters", create_body(body)).await;
-        if status != 200 {
-            return (status, text);
+        let (title, spec) = create_body(body);
+        match komo_gateway::service::test_support::cron::add_job(self.state(), &title, None, &spec)
+            .await
+        {
+            Ok(job) => (200, serde_json::to_string(&job).unwrap()),
+            Err(message) => (400, message),
         }
-        let detail: komo_kernel::protocol::ItemDetail =
-            serde_json::from_str(&text).expect("matter detail");
-        let job = detail.schedule.expect("带定时").job;
-        (200, serde_json::to_string(&job).unwrap())
     }
 
     async fn patch_cron(&self, id: &CronJobId, body: serde_json::Value) -> (u16, String) {
-        let (status, text) = self
-            .post(&format!("/v1/matters/{id}/schedule"), schedule_body(body))
-            .await;
-        if status != 200 {
-            return (status, text);
-        }
-        let detail: komo_kernel::protocol::ItemDetail =
-            serde_json::from_str(&text).expect("matter detail");
-        (
-            200,
-            serde_json::to_string(&detail.schedule.expect("带定时").job).unwrap(),
+        match komo_gateway::service::test_support::cron::update_job(
+            self.state(),
+            id,
+            &schedule_body(body),
         )
+        .await
+        {
+            Ok(job) => (200, serde_json::to_string(&job).unwrap()),
+            Err(message) => (400, message),
+        }
     }
 
     async fn run_cron(&self, id: &CronJobId) -> (u16, String) {
-        let (status, text) = self
-            .post(&format!("/v1/matters/{id}/run"), serde_json::json!({}))
-            .await;
-        if status != 200 {
-            return (status, text);
+        match komo_gateway::service::test_support::cron::run_job(self.state(), id).await {
+            Ok(fired) => (200, serde_json::to_string(&fired).unwrap()),
+            Err(message) => (400, message),
         }
-        let detail: komo_kernel::protocol::ItemDetail =
-            serde_json::from_str(&text).expect("matter detail");
-        (
-            200,
-            serde_json::to_string(&detail.fired.expect("带 fired")).unwrap(),
-        )
     }
 
     async fn cron_list(&self) -> CronList {
-        let (status, text) = self.get("/v1/matters?all=true").await;
-        assert_eq!(status, 200, "{text}");
-        let list: komo_kernel::protocol::ItemListResponse =
-            serde_json::from_str(&text).expect("matter list");
-        CronList {
-            status: list
-                .schedules
-                .iter()
-                .map(|schedule| CronJobStatus {
-                    job: schedule.job.id.clone(),
-                    next_run_at: schedule.job.next_run_at,
-                    last: schedule.last.clone(),
-                })
-                .collect(),
-            jobs: list.schedules.into_iter().map(|s| s.job).collect(),
+        let jobs = self.state().cron.list().await.expect("读得出");
+        let mut status = Vec::new();
+        for job in &jobs {
+            let last = self
+                .state()
+                .cron
+                .firings(&job.id, 1)
+                .await
+                .expect("读得出")
+                .into_iter()
+                .next();
+            status.push(CronJobStatus {
+                job: job.id.clone(),
+                next_run_at: job.next_run_at,
+                last,
+            });
         }
+        CronList { jobs, status }
     }
 
     async fn job(&self, id: &CronJobId) -> CronJob {

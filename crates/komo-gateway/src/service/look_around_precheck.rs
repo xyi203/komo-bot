@@ -138,7 +138,7 @@ async fn announce_throttle(state: &GatewayState, agent: &str, runs: u32) {
 async fn fingerprint(state: &GatewayState, agent: &str, today: jiff::civil::Date) -> String {
     let mut parts: Vec<String> = vec![format!("date:{today}")];
 
-    if let Ok(items) = state.items.list(None, false).await {
+    if let Ok(items) = state.items.list(false).await {
         parts.push(format!(
             "items:{}",
             serde_json::to_string(&items).unwrap_or_default()

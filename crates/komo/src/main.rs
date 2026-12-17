@@ -1202,45 +1202,19 @@ mod tests {
                 "发布观察",
                 "--done-means",
                 "做完",
-                "--next",
-                "看 5xx",
-                "--due",
-                "2026-11-01",
+                "--status",
+                "planned",
             ][..],
-            &["goal", "next", "g-1", "提工单", "--revision", "3"],
-            &[
-                "goal",
-                "wait",
-                "g-1",
-                "--for",
-                "SRE 审批",
-                "--wake",
-                "k3x9qa",
-            ],
-            &["goal", "resume", "g-1", "--next", "看意见"],
-            &["goal", "park", "g-1"],
+            &["goal", "set", "g-1", "--title", "新标题", "--revision", "3"],
+            &["goal", "set", "g-1", "--status", "in_progress"],
             &["goal", "done", "g-1"],
-            &["goal", "drop", "g-1"],
-            &["goal", "reopen", "g-1"],
-            &["goal", "edit", "g-1", "--title", "新标题", "--no-due"],
+            &["goal", "cancel", "g-1"],
             &["goal", "list", "--all"],
             &["goal", "show", "g-1"],
         ] {
             let argv = std::iter::once("komo").chain(args.iter().copied());
             assert!(Cli::try_parse_from(argv).is_ok(), "{args:?}");
         }
-        assert!(
-            Cli::try_parse_from([
-                "komo",
-                "goal",
-                "edit",
-                "g-1",
-                "--due",
-                "2026-11-01",
-                "--no-due"
-            ])
-            .is_err()
-        );
         let Some(Command::Item {
             action: items::GoalCommand::Done { .. },
         }) = Cli::parse_from(["komo", "goal", "done", "g-1", "--revision", "2"]).command
@@ -1279,11 +1253,11 @@ mod tests {
         );
     }
 
-    /// `komo item add` 照 docs/lean.md §2.2：`--title T` 与必填的 `--done-means`，不接受位置参数的标题，
-    /// 也没有定时的选项（定时归 `komo automation create --item`）；改定时、去掉、立即触发的旧动词同样不在
-    /// item 上；`komo area` 这一组命令整体删了（area 并进 automation，docs/lean.md §2.2）。
+    /// `komo item add`（docs/slim.md §6.2）：`--title T`，完成标准、说明、状态、负责人都可选；不接受位置参数的标题，
+    /// 也没有定时的选项（定时归 `komo automation create --item`）；下一步 / 截止 / 标准这些旧字段删了，
+    /// 旧动词（next / wait / park / drop / edit / retire …）同样不在了。
     #[test]
-    fn item_add_takes_a_title_flag_and_done_means_and_no_schedule_options() {
+    fn item_add_takes_a_title_flag_and_optional_fields_only() {
         for kind in ["goal", "item"] {
             let parsed = Cli::parse_from([
                 "komo",
@@ -1293,17 +1267,18 @@ mod tests {
                 "发布观察",
                 "--done-means",
                 "线上 5xx 低于 0.1%",
-                "--next",
+                "--description",
                 "看 AB 组",
-                "--due",
-                "2026-12-31",
+                "--assignee",
+                "ops",
             ]);
             let Some(Command::Item {
                 action:
                     items::GoalCommand::Add {
                         title,
                         done_means,
-                        next,
+                        description,
+                        assignee,
                         ..
                     },
             }) = parsed.command
@@ -1311,86 +1286,44 @@ mod tests {
                 panic!("解析不出 {kind} add");
             };
             assert_eq!(title, "发布观察");
-            assert_eq!(done_means, "线上 5xx 低于 0.1%");
-            assert_eq!(next.as_deref(), Some("看 AB 组"));
+            assert_eq!(done_means.as_deref(), Some("线上 5xx 低于 0.1%"));
+            assert_eq!(description.as_deref(), Some("看 AB 组"));
+            assert_eq!(assignee.as_deref(), Some("ops"));
         }
+        assert!(Cli::try_parse_from(["komo", "item", "add", "--title", "只有标题"]).is_ok());
         for args in [
             // 位置参数的标题不再接受。
-            &["item", "add", "发布观察", "--done-means", "做完"][..],
-            // 完成标准必填。
-            &["item", "add", "--title", "发布观察"],
+            &["item", "add", "发布观察"][..],
             // 标题必填。
             &["item", "add", "--done-means", "做完"],
-            // 定时的选项已经并进 `komo automation`。
-            &[
-                "item",
-                "add",
-                "--title",
-                "t",
-                "--done-means",
-                "d",
-                "--schedule",
-                "0 9 * * *",
-            ],
-            &[
-                "item",
-                "add",
-                "--title",
-                "t",
-                "--done-means",
-                "d",
-                "--prompt",
-                "整理",
-            ],
-            &[
-                "item",
-                "add",
-                "--title",
-                "t",
-                "--done-means",
-                "d",
-                "--command",
-                "ls",
-            ],
-            &[
-                "item",
-                "add",
-                "--title",
-                "t",
-                "--done-means",
-                "d",
-                "--timezone",
-                "UTC",
-            ],
-            &[
-                "item",
-                "add",
-                "--title",
-                "t",
-                "--done-means",
-                "d",
-                "--pause",
-            ],
+            // 旧字段与定时的选项已经没有了。
+            &["item", "add", "--title", "t", "--next", "x"],
+            &["item", "add", "--title", "t", "--due", "2026-12-31"],
+            &["item", "add", "--title", "t", "--standard", "x"],
+            &["item", "add", "--title", "t", "--schedule", "0 9 * * *"],
+            &["item", "add", "--title", "t", "--prompt", "整理"],
+            // 旧动词没有了。
+            &["item", "next", "i-1", "x"],
+            &["item", "wait", "i-1", "--for", "x"],
+            &["item", "resume", "i-1"],
+            &["item", "park", "i-1"],
+            &["item", "drop", "i-1"],
+            &["item", "reopen", "i-1"],
+            &["item", "edit", "i-1", "--title", "x"],
+            &["item", "note", "i-1"],
+            &["item", "ask", "i-1", "--question", "x"],
+            &["item", "unlink", "i-1", "--worker", "3f2a"],
+            &["item", "schedule", "i-1"],
         ] {
             let argv = std::iter::once("komo").chain(args.iter().copied());
             assert!(Cli::try_parse_from(argv).is_err(), "{args:?} 不该能解析");
         }
-        for cmd in [
-            &["goal", "schedule", "g-1"][..],
-            &["item", "unschedule", "g-1"],
-        ] {
-            let argv = std::iter::once("komo").chain(cmd.iter().copied());
-            assert!(
-                Cli::try_parse_from(argv).is_err(),
-                "{cmd:?} 已并进 automation"
-            );
-        }
     }
 
-    /// `komo area` 这一组命令已经没有了（lean §2.2：area 并进 automation）；留下的只有迁移用的
-    /// `komo automation migrate-areas`。
+    /// `komo area` 这一组命令已经没有了（lean §2.2：area 并进 automation）；迁移用的
+    /// `komo automation migrate-areas` 也随 Item 精简删了。
     #[test]
-    fn the_area_command_group_is_gone_but_the_migration_command_stays() {
+    fn the_area_command_group_and_its_migration_are_gone() {
         for args in [
             &["area", "list"][..],
             &["area", "add", "值班轮换"],
@@ -1402,7 +1335,7 @@ mod tests {
             let argv = std::iter::once("komo").chain(args.iter().copied());
             assert!(Cli::try_parse_from(argv).is_err(), "{args:?} 不该能解析");
         }
-        assert!(Cli::try_parse_from(["komo", "automation", "migrate-areas"]).is_ok());
+        assert!(Cli::try_parse_from(["komo", "automation", "migrate-areas"]).is_err());
         let help = <Cli as clap::CommandFactory>::command()
             .render_help()
             .to_string();
@@ -1486,7 +1419,6 @@ mod tests {
             &["automation", "remove", "a7"],
             &["automation", "run", "g-1"],
             &["automation", "runs", "g-1"],
-            &["automation", "migrate-areas"],
             &["worker", "start", "--title", "排查", "--fork"],
             &[
                 "worker", "start", "--title", "排查", "--model", "fast", "--effort", "low",
@@ -1564,36 +1496,25 @@ mod tests {
         );
     }
 
-    /// `komo item` 的工作模型命令（docs/lean.md §2.2、§7）：add 带完成标准，wait 带 `--for` 与 `--wake`，
-    /// ask 带选项与推荐项，answer 是位置参数；note 的正文从 stdin 读，不是参数。
+    /// `komo item` 的工作模型命令（docs/slim.md §6.2）：set 带状态与说明，comment 的正文从 stdin 读、
+    /// `--ask` 才带选项，link 三选一，answer 是位置参数。
     #[test]
     fn item_work_model_commands_parse_as_documented() {
         for args in [
             &[
-                "item",
-                "add",
-                "--title",
-                "发布观察",
-                "--done-means",
-                "线上 5xx 低于 0.1%",
+                "item", "set", "i-3", "--status", "waiting", "--note", "等 CI",
             ][..],
-            &[
-                "item",
-                "wait",
-                "i-3",
-                "--for",
-                "CI 跑完",
-                "--wake",
-                "k3x9qa",
-            ],
+            &["item", "set", "i-3", "--done-means", "新的标准"],
+            &["item", "set", "i-3", "--description", ""],
             &["item", "done", "i-3", "--force"],
-            &["item", "edit", "i-3", "--done-means", "新的标准"],
-            &["item", "note", "i-3"],
+            &["item", "done", "i-3", "--checked", "CI 通过"],
+            &["item", "cancel", "i-3"],
+            &["item", "comment", "i-3"],
             &[
                 "item",
-                "ask",
+                "comment",
                 "i-3",
-                "--question",
+                "--ask",
                 "要不要现在回滚？",
                 "--option",
                 "A. 立即回滚",
@@ -1604,9 +1525,9 @@ mod tests {
             ],
             &[
                 "item",
-                "ask",
+                "comment",
                 "i-3",
-                "--question",
+                "--ask",
                 "换个问法",
                 "--option",
                 "A",
@@ -1615,23 +1536,40 @@ mod tests {
                 "--replace",
                 "q1",
             ],
+            &["item", "link", "i-3", "--worker", "#3f2a"],
+            &["item", "link", "i-3", "--url", "https://example.com/pr/1"],
+            &["item", "link", "i-3", "--file", "docs/slim.md", "--remove"],
+            &["item", "reassign", "i-3", "ops"],
             &["item", "answer", "i-3", "q2", "B. 先观察 30 分钟"],
+            &["item", "list", "--all"],
+            &["item", "show", "i-3"],
         ] {
             let argv = std::iter::once("komo").chain(args.iter().copied());
             assert!(Cli::try_parse_from(argv).is_ok(), "{args:?}");
         }
-        // add 没写完成标准、问题没有选项、wait 少了 --for、answer 少了答复：clap 就拒。
+        // 非法状态、选项没有 --ask、link 给了两个资源、没给资源、answer 少了答复：clap 就拒。
         for args in [
-            &["item", "add", "--title", "发布观察"][..],
-            &["item", "ask", "i-3", "--question", "回滚吗？"],
-            &["item", "wait", "i-3"],
+            &["item", "set", "i-3", "--status", "nonsense"][..],
+            &["item", "comment", "i-3", "--option", "A"],
             &[
-                "item", "wait", "i-3", "--for", "CI", "--wake", "k3x9qa", "--", "true",
+                "item",
+                "link",
+                "i-3",
+                "--worker",
+                "3f2a",
+                "--url",
+                "https://x",
             ],
+            &["item", "link", "i-3"][..],
             &["item", "answer", "i-3", "q2"],
         ] {
             let argv = std::iter::once("komo").chain(args.iter().copied());
-            assert!(Cli::try_parse_from(argv).is_err(), "{args:?}");
+            // `link` 不给资源是运行时报错，不是 clap 拒；这里只验 clap 层的几条。
+            if args == ["item", "link", "i-3"] {
+                assert!(Cli::try_parse_from(argv).is_ok());
+            } else {
+                assert!(Cli::try_parse_from(argv).is_err(), "{args:?}");
+            }
         }
     }
 }

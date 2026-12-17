@@ -1,15 +1,14 @@
-//! 目标与领域的操作（`docs/goals.md` §4）：`komo goal` / `komo area` 经 Gateway 落到这里。
+//! Item 的操作（`docs/slim.md` §6）：`komo item` 经 Gateway 落到这里。
 //!
 //! 状态机在 kernel（[`transition`]），这一层只做三件事：把请求的文字规整成一次
 //! [`ItemChange`]（长度、凭证、哪个动词认哪些字段），按调用方决定要不要用户原话作证据，
 //! 再带着预期版本读改写。
 //!
-//! **谁能改什么**按改的是不是"承诺"分（[`ItemVerb::is_commitment`]）：add / drop /
-//! park / retire / reopen / edit 改的是用户要做、要管什么，Agent 在 Run 里改要有这个 Run 里
-//! 用户说的话（`docs/goals.md` §4），后台任务会话一律不行；next / wait / resume 是推进，
-//! Agent 自己的工作。done 是按用户定下的完成标准结案：有用户原话就引原话，没有就要一句核对说明
-//! （[`ItemManager::done_evidence`]），后台任务会话同样不行。这不是安全边界（bash 去掉两个变量就走终端那条路，
-//! §7 没有 Policy），分的是常态下谁在说话。
+//! **谁能改什么**按改的是不是"承诺"分（[`ItemChange::is_commitment`]）：add、改完成标准、cancel
+//! 改的是用户要做什么，Agent 在 Run 里改要有这个 Run 里用户说的话，后台任务会话一律不行；
+//! 改标题 / 说明 / 状态与 link 是推进，Agent 自己的工作。done 是按用户定下的完成标准结案：有用户原话
+//! 就引原话，没有就要一句核对说明（[`ItemManager::done_evidence`]），后台任务会话同样不行。这不是
+//! 安全边界（bash 去掉两个变量就走终端那条路，没有 Policy），分的是常态下谁在说话。
 
 use std::sync::Arc;
 
@@ -17,8 +16,7 @@ use komo_kernel::protocol::http::{ItemActionRequest, ItemAddRequest};
 use komo_kernel::traits::{Clock, ItemRepo, RepoError, SessionEvents, StoreError};
 use komo_kernel::types::ids::{ItemId, RunId, SessionId};
 use komo_kernel::types::item::{
-    Item, ItemChange, ItemError, ItemKind, ItemTrigger, ItemVerb, MAX_TITLE_CHARS, NewItem,
-    transition,
+    Item, ItemChange, ItemError, ItemStatus, ItemVerb, MAX_TITLE_CHARS, NewItem, transition,
 };
 use komo_kernel::types::memory::{Evidence, EvidenceRef, Provenance};
 
@@ -94,8 +92,9 @@ impl std::fmt::Debug for ItemManager {
 }
 
 impl ItemManager {
-    pub fn validate_waiting_for(raw: &str) -> Result<String, ItemFailure> {
-        line("在等什么", raw, MAX_CONTENT_CHARS)
+    /// `set --status waiting` 的说明（等什么）：一行、不空、不像凭证。
+    pub fn validate_wait_note(raw: &str) -> Result<String, ItemFailure> {
+        line("等待说明（--note）", raw, MAX_CONTENT_CHARS)
     }
 
     pub fn new(
@@ -110,12 +109,8 @@ impl ItemManager {
         }
     }
 
-    pub async fn list(
-        &self,
-        kind: Option<ItemKind>,
-        include_closed: bool,
-    ) -> Result<Vec<Item>, ItemFailure> {
-        Ok(self.repo.list(kind, include_closed).await?)
+    pub async fn list(&self, include_closed: bool) -> Result<Vec<Item>, ItemFailure> {
+        Ok(self.repo.list(include_closed).await?)
     }
 
     /// 目标绑定的支线对话（会话 id，P22）；没绑定是 `None`，事项不存在报 NotFound。
@@ -158,38 +153,31 @@ impl ItemManager {
         })
     }
 
-    /// 新建一条，`active`、revision 1。新建是承诺类操作。
+    /// 新建一条，revision 1，缺省 `in_progress`。新建是承诺类操作。
     pub async fn add(
         &self,
         request: &ItemAddRequest,
         caller: &Caller,
     ) -> Result<Item, ItemFailure> {
-        // 目标要写完成标准：没有它，"做完"没有判据，模型也没法对着它收尾（`docs/lean.md` §7.6）。
-        let done_means = match (request.kind, request.done_means.as_deref()) {
-            (ItemKind::Goal, None) => return Err(missing_done_means()),
-            (ItemKind::Goal, Some(raw)) => match optional_line("完成标准", Some(raw))?.flatten()
-            {
-                Some(text) => Some(text),
-                None => return Err(missing_done_means()),
-            },
-            (ItemKind::Area, _) => None,
-        };
         let draft = NewItem {
-            kind: request.kind,
             title: line("标题", &request.title, MAX_TITLE_CHARS)?,
-            next: optional_line("下一步", request.next.as_deref())?.flatten(),
-            due: request.due,
-            standard: optional_line("标准", request.standard.as_deref())?.flatten(),
-            done_means,
+            done_means: optional_line("完成标准", request.done_means.as_deref())?.flatten(),
+            description: optional_text("说明", request.description.as_deref())?.flatten(),
+            status: request.status.unwrap_or(ItemStatus::InProgress),
+            assignee: request
+                .assignee
+                .as_deref()
+                .map(str::trim)
+                .filter(|bot| !bot.is_empty())
+                .map(str::to_owned),
         };
         let now = self.clock.now();
         let mut item = draft.build(ItemId::new_at(now), now)?;
-        item.description = optional_text("说明", request.description.as_deref())?.flatten();
         item.evidence = self.commitment_evidence(caller, "add").await?;
         Ok(self.repo.put(item, None).await?)
     }
 
-    /// 一次 `POST /v1/matters/{id}/{action}`，不带唤醒（`wait` 要等的唤醒见 [`Self::apply_with_wake`]）。
+    /// 一次 `POST /v1/matters/{id}/{action}`。状态没变返回原样，不升版、不追加证据。
     pub async fn apply(
         &self,
         id: &ItemId,
@@ -197,32 +185,30 @@ impl ItemManager {
         request: &ItemActionRequest,
         caller: &Caller,
     ) -> Result<Item, ItemFailure> {
-        self.apply_with_wake(id, verb, request, caller, None).await
+        let change = change_of(verb, request)?;
+        self.apply_change(id, change, request, caller).await
     }
 
-    /// 一次 `POST /v1/matters/{id}/{action}`。状态没变返回原样，不升版、不追加证据。
-    ///
-    /// `wake` 是 `wait` 要等的那个唤醒：调用方（Gateway）已经对着登记核对过它还有效；`wait` 不带它被拒。
-    pub async fn apply_with_wake(
+    /// Gateway 在 `ask` / 答复之后推 `needs_you` 的进出（不是用户或模型能直接说的动词）。
+    pub async fn apply_internal(
         &self,
         id: &ItemId,
-        verb: ItemVerb,
+        change: ItemChange,
+    ) -> Result<Item, ItemFailure> {
+        let request = ItemActionRequest::default();
+        self.apply_change(id, change, &request, &Caller::Operator)
+            .await
+    }
+
+    async fn apply_change(
+        &self,
+        id: &ItemId,
+        change: ItemChange,
         request: &ItemActionRequest,
         caller: &Caller,
-        wake: Option<ItemTrigger>,
     ) -> Result<Item, ItemFailure> {
-        let change = change_of(id, verb, request, wake)?;
+        let verb = change.verb();
         let existing = self.get(id).await?;
-        if let Some(kind) = request.kind
-            && kind != existing.kind
-        {
-            return Err(ItemFailure::Invalid(format!(
-                "{id} 是{}，不是{}：用 `komo {}`",
-                existing.kind.label(),
-                kind.label(),
-                existing.kind
-            )));
-        }
         if let Some(expected) = request.expected_revision
             && expected != existing.revision
         {
@@ -235,10 +221,10 @@ impl ItemManager {
         let now = self.clock.now();
         // 状态不允许的先报：比"缺原话"更说明问题。
         let changed = transition(&existing, &change, now)?;
-        let evidence = if verb == ItemVerb::Done {
+        let evidence = if matches!(change, ItemChange::Done) {
             self.done_evidence(caller, request.checked.as_deref())
                 .await?
-        } else if verb.is_commitment() {
+        } else if change.is_commitment() {
             self.commitment_evidence(caller, verb.as_str()).await?
         } else {
             Vec::new()
@@ -343,24 +329,15 @@ fn background_task_refused(session: &SessionId, verb: &str) -> ItemFailure {
 }
 
 /// 一个动词认哪些字段（[`ItemActionRequest`] 的表），带了别的报错。
-fn change_of(
-    id: &ItemId,
-    verb: ItemVerb,
-    request: &ItemActionRequest,
-    wake: Option<ItemTrigger>,
-) -> Result<ItemChange, ItemFailure> {
+fn change_of(verb: ItemVerb, request: &ItemActionRequest) -> Result<ItemChange, ItemFailure> {
     let given: Vec<&str> = [
         ("title", request.title.is_some()),
-        ("next", request.next.is_some()),
-        ("waiting_for", request.waiting_for.is_some()),
-        ("due", request.due.is_some()),
-        ("clear_due", request.clear_due),
-        ("standard", request.standard.is_some()),
-        ("done_means", request.done_means.is_some()),
         ("description", request.description.is_some()),
-        ("schedule", request.schedule.is_some()),
-        ("trigger", request.trigger.is_some()),
-        ("wake", request.wake.is_some()),
+        ("done_means", request.done_means.is_some()),
+        ("status", request.status.is_some()),
+        ("note", request.note.is_some()),
+        ("link", request.link.is_some()),
+        ("remove", request.remove),
         ("force", request.force),
         ("checked", request.checked.is_some()),
     ]
@@ -368,19 +345,10 @@ fn change_of(
     .filter_map(|(name, present)| present.then_some(name))
     .collect();
     let accepted: &[&str] = match verb {
-        ItemVerb::Next | ItemVerb::Resume => &["next"],
-        ItemVerb::Wait => &["waiting_for", "wake"],
+        ItemVerb::Set => &["title", "description", "done_means", "status", "note"],
         ItemVerb::Done => &["force", "checked"],
-        ItemVerb::Edit => &[
-            "title",
-            "due",
-            "clear_due",
-            "standard",
-            "done_means",
-            "description",
-        ],
-        ItemVerb::Link | ItemVerb::Unlink => &["trigger"],
-        _ => &[],
+        ItemVerb::Cancel => &[],
+        ItemVerb::Link => &["link", "remove"],
     };
     if let Some(extra) = given.iter().find(|name| !accepted.contains(name)) {
         return Err(ItemFailure::Invalid(format!(
@@ -388,97 +356,55 @@ fn change_of(
         )));
     }
     Ok(match verb {
-        ItemVerb::Next => {
-            let next = optional_line("下一步", request.next.as_deref())?
-                .ok_or_else(|| ItemFailure::Invalid("next 要给下一步（空 = 清空）".into()))?;
-            ItemChange::Next(next)
-        }
-        ItemVerb::Wait => {
-            let waiting_for = ItemManager::validate_waiting_for(
-                request.waiting_for.as_deref().unwrap_or_default(),
-            )?;
-            // waiting 必须挂一个会叫醒你的东西（`docs/lean.md` §7.4）。
-            let Some(wake) = wake else {
-                return Err(ItemFailure::Invalid(no_wake_text(id)));
-            };
-            ItemChange::Wait {
-                waiting_for,
-                wake: Some(wake),
-            }
-        }
-        ItemVerb::Resume => ItemChange::Resume {
-            next: optional_line("下一步", request.next.as_deref())?.flatten(),
-        },
-        // 定时三个动词不走状态机：Gateway 对着定时仓储做（`http::matters`），到不了这里。
-        ItemVerb::Schedule | ItemVerb::Unschedule | ItemVerb::Run => {
-            return Err(ItemFailure::Invalid(format!(
-                "{verb} 是定时的操作，不改目标的内容"
-            )));
-        }
-        ItemVerb::Park => ItemChange::Park,
-        ItemVerb::Done => ItemChange::Done,
-        ItemVerb::Drop => ItemChange::Drop,
-        ItemVerb::Retire => ItemChange::Retire,
-        ItemVerb::Reopen => ItemChange::Reopen,
-        ItemVerb::Link | ItemVerb::Unlink => {
-            let trigger = request.trigger.clone().ok_or_else(|| {
-                ItemFailure::Invalid(format!(
-                    "{verb} 要给 trigger（Cron Job、automation 或 worker）"
-                ))
-            })?;
-            trigger.check_shape().map_err(ItemFailure::Invalid)?;
-            // 定时不再是挂在目标上的引用，而是目标自己的配置；老数据里残留的 cron 触发器仍可摘掉。
-            if verb == ItemVerb::Link && matches!(trigger, ItemTrigger::Cron { .. }) {
+        ItemVerb::Set => {
+            // 进 waiting 要带一句说明（等什么），Gateway 记成一条评论。
+            if request.status == Some(ItemStatus::Waiting) {
+                match request.note.as_deref() {
+                    Some(raw) => {
+                        ItemManager::validate_wait_note(raw)?;
+                    }
+                    None => {
+                        return Err(ItemFailure::Invalid(
+                            "status=waiting 要带 --note \"在等什么\"：它会记成一条评论".into(),
+                        ));
+                    }
+                }
+            } else if request.note.is_some() {
                 return Err(ItemFailure::Invalid(
-                    "定时现在是目标自己的配置，不再挂 Cron Job：用 schedule 给目标设定时".into(),
+                    "--note 只在 --status waiting 时用；要记别的用 `komo item comment`".into(),
                 ));
             }
-            if verb == ItemVerb::Link {
-                ItemChange::Link(trigger)
-            } else {
-                ItemChange::Unlink(trigger)
-            }
-        }
-        ItemVerb::Edit => {
-            if request.due.is_some() && request.clear_due {
-                return Err(ItemFailure::Invalid("--due 与 --no-due 只能给一个".into()));
-            }
-            ItemChange::Edit {
+            ItemChange::Set {
                 title: request
                     .title
                     .as_deref()
                     .map(|title| line("标题", title, MAX_TITLE_CHARS))
                     .transpose()?,
-                due: if request.clear_due {
-                    Some(None)
-                } else {
-                    request.due.map(Some)
-                },
-                standard: optional_line("标准", request.standard.as_deref())?,
+                description: optional_text("说明", request.description.as_deref())?,
                 done_means: match request.done_means.as_deref() {
                     None => None,
                     Some(raw) => Some(
                         optional_line("完成标准", Some(raw))?
                             .flatten()
-                            .ok_or_else(missing_done_means)?,
+                            .ok_or_else(|| ItemFailure::Invalid("完成标准不能清空".into()))?,
                     ),
                 },
-                description: optional_text("说明", request.description.as_deref())?,
+                status: request.status,
+            }
+        }
+        ItemVerb::Done => ItemChange::Done,
+        ItemVerb::Cancel => ItemChange::Cancel,
+        ItemVerb::Link => {
+            let link = request.link.clone().ok_or_else(|| {
+                ItemFailure::Invalid("link 要给 --worker / --url / --file 之一".into())
+            })?;
+            link.check_shape().map_err(ItemFailure::Invalid)?;
+            ItemChange::Link {
+                link,
+                remove: request.remove,
             }
         }
     })
-}
-
-fn missing_done_means() -> ItemFailure {
-    ItemFailure::Invalid("Item 要写完成标准：--done-means \"怎样算做完\"".into())
-}
-
-/// `item wait` 没带有效唤醒时的拒绝（`docs/lean.md` §7.4）。
-pub fn no_wake_text(id: &ItemId) -> String {
-    format!(
-        "不能只标 waiting 而不挂唤醒：有命令就用 komo item wait {id} --for \"CI 结束\" -- ./check-ci.sh。\
-         也可以先 komo automation create --after 30m --item {id}，再用返回的句柄重试：komo item wait {id} --for \"…\" --wake <句柄>。"
-    )
 }
 
 /// 一行必填文字：去首尾空白、不空、不换行、不超长、不像凭证（同记忆的闸，§9.3）。
@@ -542,7 +468,7 @@ mod tests {
     use jiff::Timestamp;
     use komo_kernel::events::{Event, EventPayload, MessageUser};
     use komo_kernel::types::ids::{EventId, Seq};
-    use komo_kernel::types::item::ItemState;
+    use komo_kernel::types::item::{ItemLink, ItemStatus};
     use komo_kernel::types::memory::EvidenceRef;
     use komo_store::{Db, TursoItemRepo};
 
@@ -604,16 +530,13 @@ mod tests {
         .unwrap()
     }
 
-    fn add_goal(title: &str) -> ItemAddRequest {
+    fn add_item(title: &str) -> ItemAddRequest {
         ItemAddRequest {
-            kind: ItemKind::Goal,
             title: title.into(),
-            next: Some("看 AB 组的 5xx".into()),
-            due: None,
-            standard: None,
             done_means: Some("线上 5xx 低于 0.1%".into()),
             description: None,
-            schedule: None,
+            status: None,
+            assignee: None,
             session: None,
             run: None,
             request_key: None,
@@ -638,41 +561,49 @@ mod tests {
         }
     }
 
-    /// 被监听、定时叫醒的 Run 里没有用户原话：done 带核对说明就能结案，证据记成 Agent 的核对；
+    fn status(status: ItemStatus, note: Option<&str>) -> ItemActionRequest {
+        ItemActionRequest {
+            status: Some(status),
+            note: note.map(str::to_owned),
+            ..ItemActionRequest::default()
+        }
+    }
+
+    /// 被自动化、worker 叫醒的 Run 里没有用户原话：done 带核对说明就能结案，证据记成 Agent 的核对；
     /// 不带核对说明被拒，报错说清要带 --checked。
     #[tokio::test]
     async fn a_done_without_user_words_needs_and_records_the_agents_check() {
         let (manager, _dir) = manager().await;
         let silent = in_run("run-silent");
-        let goal = manager
-            .add(&add_goal("发布观察"), &Caller::Operator)
+        let item = manager
+            .add(&add_item("发布观察"), &Caller::Operator)
             .await
             .unwrap();
         assert!(matches!(
             manager
-                .apply(&goal.id, ItemVerb::Done, &ItemActionRequest::default(), &silent)
+                .apply(&item.id, ItemVerb::Done, &ItemActionRequest::default(), &silent)
                 .await,
             Err(ItemFailure::Invalid(message)) if message.contains("--checked")
         ));
         // 空白的核对说明不算。
         assert!(matches!(
             manager
-                .apply(&goal.id, ItemVerb::Done, &checked("  "), &silent)
+                .apply(&item.id, ItemVerb::Done, &checked("  "), &silent)
                 .await,
             Err(ItemFailure::Invalid(_))
         ));
-        assert_eq!(manager.get(&goal.id).await.unwrap(), goal, "被拒的不落库");
+        assert_eq!(manager.get(&item.id).await.unwrap(), item, "被拒的不落库");
 
         let done = manager
             .apply(
-                &goal.id,
+                &item.id,
                 ItemVerb::Done,
                 &checked("推到 main，CI run 49083338527 通过"),
                 &silent,
             )
             .await
             .unwrap();
-        assert_eq!(done.state, ItemState::Done);
+        assert_eq!(done.status, ItemStatus::Done);
         assert_eq!(cited(&done), ["推到 main，CI run 49083338527 通过"]);
         let evidence = &done.evidence[0];
         assert_eq!(
@@ -688,150 +619,114 @@ mod tests {
                 note: "推到 main，CI run 49083338527 通过".into(),
             }
         );
-        assert_eq!(
-            evidence.extracted_from_run,
-            Some(RunId::from_raw("run-silent"))
-        );
     }
 
     /// 有用户原话的 Run 里 done 也可带核对说明：两样都记下，原话在前。
     #[tokio::test]
     async fn a_done_with_user_words_can_also_carry_a_check() {
         let (manager, _dir) = manager().await;
-        let goal = manager
-            .add(&add_goal("发布观察"), &Caller::Operator)
+        let item = manager
+            .add(&add_item("发布观察"), &Caller::Operator)
             .await
             .unwrap();
         let done = manager
             .apply(
-                &goal.id,
+                &item.id,
                 ItemVerb::Done,
-                &checked("5xx 0.02%"),
+                &checked("对过了"),
                 &in_run("run-user"),
             )
             .await
             .unwrap();
-        assert_eq!(cited(&done), ["evt-1", "5xx 0.02%"]);
-        assert_eq!(done.evidence[0].provenance, Provenance::UserStatement);
-        // 终端里不要证据，带了核对说明也不记。
-        let other = manager
-            .add(&add_goal("周报"), &Caller::Operator)
-            .await
-            .unwrap();
-        let done = manager
-            .apply(
-                &other.id,
-                ItemVerb::Done,
-                &checked("发了"),
-                &Caller::Operator,
-            )
-            .await
-            .unwrap();
-        assert_eq!(done.state, ItemState::Done);
-        assert!(done.evidence.is_empty());
+        assert_eq!(cited(&done), ["evt-1", "对过了"]);
     }
 
-    /// 核对说明只给 done：drop / park 等改用户要什么的，没有原话照旧被拒，带核对说明也不认。
-    #[tokio::test]
-    async fn only_done_takes_a_check_the_rest_still_need_user_words() {
-        let (manager, _dir) = manager().await;
-        let silent = in_run("run-silent");
-        let goal = manager
-            .add(&add_goal("发布观察"), &Caller::Operator)
-            .await
-            .unwrap();
-        assert!(matches!(
-            manager
-                .apply(&goal.id, ItemVerb::Drop, &ItemActionRequest::default(), &silent)
-                .await,
-            Err(ItemFailure::Invalid(message)) if message.contains("找不到用户说的话")
-        ));
-        for verb in [ItemVerb::Drop, ItemVerb::Park] {
-            assert!(
-                matches!(
-                    manager.apply(&goal.id, verb, &checked("看过了"), &silent).await,
-                    Err(ItemFailure::Invalid(message)) if message.contains("checked")
-                ),
-                "{verb}"
-            );
-        }
-        assert_eq!(manager.get(&goal.id).await.unwrap(), goal);
-    }
-
-    /// Run 里新建：引这个 Run 里用户说的话作证据；终端里新建不带证据。
+    /// 新建在 Run 里引用户原话；终端里不要证据。
     #[tokio::test]
     async fn an_add_inside_a_run_cites_the_users_words() {
         let (manager, _dir) = manager().await;
         let item = manager
-            .add(&add_goal("这周把 owl 的发布观察做完"), &in_run("run-user"))
+            .add(&add_item("这周把 owl 的发布观察做完"), &in_run("run-user"))
             .await
             .unwrap();
-        assert_eq!(item.state, ItemState::Active);
+        assert_eq!(item.status, ItemStatus::InProgress);
         assert_eq!(cited(&item), ["evt-1"]);
         let operator = manager
-            .add(&add_goal("把周报模板改好"), &Caller::Operator)
+            .add(&add_item("把周报模板改好"), &Caller::Operator)
             .await
             .unwrap();
         assert!(operator.evidence.is_empty());
+        // 完成标准可以不写；起点可以是 planned。
+        let planned = manager
+            .add(
+                &ItemAddRequest {
+                    done_means: None,
+                    status: Some(ItemStatus::Planned),
+                    ..add_item("下个月再看")
+                },
+                &Caller::Operator,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            (planned.status, planned.done_means),
+            (ItemStatus::Planned, None)
+        );
     }
 
-    /// Run 里一句用户原话都没有：承诺类操作被拒，推进类照常。
+    /// Run 里一句用户原话都没有：add / cancel / 改完成标准被拒，改状态、标题、link 照常。
     #[tokio::test]
     async fn a_commitment_without_user_words_is_refused_but_progress_is_not() {
         let (manager, _dir) = manager().await;
         let silent = in_run("run-silent");
         assert!(matches!(
-            manager.add(&add_goal("发布观察"), &silent).await,
+            manager.add(&add_item("发布观察"), &silent).await,
             Err(ItemFailure::Invalid(message)) if message.contains("找不到用户说的话")
         ));
-        let goal = manager
-            .add(&add_goal("发布观察"), &Caller::Operator)
+        let item = manager
+            .add(&add_item("发布观察"), &Caller::Operator)
             .await
             .unwrap();
 
-        // 推进：next / wait / resume 不要原话。
-        let request = |next: Option<&str>, waiting_for: Option<&str>| ItemActionRequest {
-            next: next.map(str::to_string),
-            waiting_for: waiting_for.map(str::to_string),
+        // 推进：状态、标题、link 不要原话；waiting 带说明。
+        let waiting = manager
+            .apply(
+                &item.id,
+                ItemVerb::Set,
+                &status(ItemStatus::Waiting, Some("等 SRE 审批")),
+                &silent,
+            )
+            .await
+            .unwrap();
+        assert_eq!(waiting.status, ItemStatus::Waiting);
+        let renamed = manager
+            .apply(
+                &item.id,
+                ItemVerb::Set,
+                &ItemActionRequest {
+                    title: Some("发布观察（灰度）".into()),
+                    ..ItemActionRequest::default()
+                },
+                &silent,
+            )
+            .await
+            .unwrap();
+        assert_eq!(renamed.revision, 3);
+        assert!(renamed.evidence.is_empty(), "推进不追加证据");
+
+        // 承诺：cancel、改完成标准要原话；done 没有原话时要核对说明。
+        let new_standard = ItemActionRequest {
+            done_means: Some("新标准".into()),
             ..ItemActionRequest::default()
         };
-        let next = manager
-            .apply(
-                &goal.id,
-                ItemVerb::Next,
-                &request(Some("提工单"), None),
-                &silent,
-            )
-            .await
-            .unwrap();
-        assert_eq!(next.revision, 2);
-        let waiting = manager
-            .apply_with_wake(
-                &goal.id,
-                ItemVerb::Wait,
-                &request(None, Some("SRE 审批")),
-                &silent,
-                Some(ItemTrigger::Task {
-                    handle: "k3x9qa".into(),
-                }),
-            )
-            .await
-            .unwrap();
-        assert_eq!(waiting.state, ItemState::Waiting);
-        let resumed = manager
-            .apply(&goal.id, ItemVerb::Resume, &request(None, None), &silent)
-            .await
-            .unwrap();
-        assert_eq!(resumed.state, ItemState::Active);
-        assert!(resumed.evidence.is_empty(), "推进不追加证据");
-
-        // 承诺：park / drop 要原话；done 没有原话时要核对说明，两样都没有也被拒。
-        for verb in [ItemVerb::Park, ItemVerb::Done, ItemVerb::Drop] {
+        for (verb, request) in [
+            (ItemVerb::Cancel, ItemActionRequest::default()),
+            (ItemVerb::Set, new_standard),
+            (ItemVerb::Done, ItemActionRequest::default()),
+        ] {
             assert!(
                 matches!(
-                    manager
-                        .apply(&goal.id, verb, &ItemActionRequest::default(), &silent)
-                        .await,
+                    manager.apply(&item.id, verb, &request, &silent).await,
                     Err(ItemFailure::Invalid(_))
                 ),
                 "{verb}"
@@ -840,16 +735,16 @@ mod tests {
         // 有原话的 Run：done 落库，证据追加。
         let done = manager
             .apply(
-                &goal.id,
+                &item.id,
                 ItemVerb::Done,
                 &ItemActionRequest::default(),
                 &in_run("run-user"),
             )
             .await
             .unwrap();
-        assert_eq!(done.state, ItemState::Done);
+        assert_eq!(done.status, ItemStatus::Done);
         assert_eq!(cited(&done), ["evt-1"]);
-        assert_eq!(manager.get(&goal.id).await.unwrap(), done);
+        assert_eq!(manager.get(&item.id).await.unwrap(), done);
     }
 
     /// 后台任务会话：承诺类操作直接拒（哪怕有"用户输入"——那是主 Agent 写的任务正文），推进照常。
@@ -863,18 +758,18 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            manager.add(&add_goal("发布观察"), &task).await,
+            manager.add(&add_item("发布观察"), &task).await,
             Err(ItemFailure::Invalid(message)) if message.contains("后台任务")
         ));
-        let goal = manager
-            .add(&add_goal("发布观察"), &Caller::Operator)
+        let item = manager
+            .add(&add_item("发布观察"), &Caller::Operator)
             .await
             .unwrap();
         assert!(
             manager
                 .apply(
-                    &goal.id,
-                    ItemVerb::Park,
+                    &item.id,
+                    ItemVerb::Cancel,
                     &ItemActionRequest::default(),
                     &task
                 )
@@ -884,29 +779,23 @@ mod tests {
         // done 带了核对说明也不行：worker 交回主会话结案。
         assert!(matches!(
             manager
-                .apply(&goal.id, ItemVerb::Done, &checked("都做完了"), &task)
+                .apply(&item.id, ItemVerb::Done, &checked("都做完了"), &task)
                 .await,
             Err(ItemFailure::Invalid(message)) if message.contains("后台任务")
         ));
         let waiting = manager
-            .apply_with_wake(
-                &goal.id,
-                ItemVerb::Wait,
-                &ItemActionRequest {
-                    waiting_for: Some("审批".into()),
-                    ..ItemActionRequest::default()
-                },
+            .apply(
+                &item.id,
+                ItemVerb::Set,
+                &status(ItemStatus::Waiting, Some("审批")),
                 &task,
-                Some(ItemTrigger::Task {
-                    handle: "k3x9qa".into(),
-                }),
             )
             .await
             .unwrap();
-        assert_eq!(waiting.state, ItemState::Waiting);
+        assert_eq!(waiting.status, ItemStatus::Waiting);
     }
 
-    /// session / run 只给一个、文字不合格、动词带了别人的字段、预期版本不符、种类对不上：都拒。
+    /// session / run 只给一个、文字不合格、动词带了别人的字段、waiting 没说明、预期版本不符：都拒。
     #[tokio::test]
     async fn malformed_requests_are_refused() {
         let (manager, _dir) = manager().await;
@@ -921,28 +810,28 @@ mod tests {
         ] {
             assert!(
                 manager
-                    .add(&add_goal(title), &Caller::Operator)
+                    .add(&add_item(title), &Caller::Operator)
                     .await
                     .is_err(),
                 "{title:?}"
             );
         }
-        assert!(manager.list(None, true).await.unwrap().is_empty());
+        assert!(manager.list(true).await.unwrap().is_empty());
 
-        let goal = manager
-            .add(&add_goal("发布观察"), &Caller::Operator)
+        let item = manager
+            .add(&add_item("发布观察"), &Caller::Operator)
             .await
             .unwrap();
-        let park_with_title = ItemActionRequest {
+        let cancel_with_title = ItemActionRequest {
             title: Some("x".into()),
             ..ItemActionRequest::default()
         };
         assert!(
             manager
                 .apply(
-                    &goal.id,
-                    ItemVerb::Park,
-                    &park_with_title,
+                    &item.id,
+                    ItemVerb::Cancel,
+                    &cancel_with_title,
                     &Caller::Operator
                 )
                 .await
@@ -950,102 +839,104 @@ mod tests {
         );
         let stale = ItemActionRequest {
             expected_revision: Some(9),
+            title: Some("新标题".into()),
             ..ItemActionRequest::default()
         };
         assert!(matches!(
             manager
-                .apply(&goal.id, ItemVerb::Park, &stale, &Caller::Operator)
+                .apply(&item.id, ItemVerb::Set, &stale, &Caller::Operator)
                 .await,
             Err(ItemFailure::Repo(RepoError::VersionConflict {
                 expected: 9,
                 actual: 1
             }))
         ));
-        let as_area = ItemActionRequest {
-            kind: Some(ItemKind::Area),
-            title: Some("新标题".into()),
-            ..ItemActionRequest::default()
-        };
-        assert!(
-            manager
-                .apply(&goal.id, ItemVerb::Edit, &as_area, &Caller::Operator)
-                .await
-                .is_err()
-        );
-        let wait_without_what = ItemActionRequest::default();
-        assert!(
-            manager
-                .apply(
-                    &goal.id,
-                    ItemVerb::Wait,
-                    &wait_without_what,
-                    &Caller::Operator
-                )
-                .await
-                .is_err()
-        );
-        assert_eq!(manager.get(&goal.id).await.unwrap().revision, 1);
+        // waiting 不带说明、说明带了却不是 waiting、结案用 set、手设 needs_you：都拒。
+        for request in [
+            status(ItemStatus::Waiting, None),
+            status(ItemStatus::InProgress, Some("多余")),
+            status(ItemStatus::Done, None),
+            status(ItemStatus::NeedsYou, None),
+            ItemActionRequest::default(),
+        ] {
+            assert!(
+                manager
+                    .apply(&item.id, ItemVerb::Set, &request, &Caller::Operator)
+                    .await
+                    .is_err(),
+                "{request:?}"
+            );
+        }
+        assert_eq!(manager.get(&item.id).await.unwrap().revision, 1);
     }
 
-    /// 对 parked 再 park：原样返回、不升版，Run 里也不追加证据。
+    /// 状态没变：原样返回、不升版，Run 里也不追加证据。
     #[tokio::test]
     async fn an_unchanged_state_returns_the_item_as_is() {
         let (manager, _dir) = manager().await;
-        let goal = manager
-            .add(&add_goal("发布观察"), &Caller::Operator)
+        let item = manager
+            .add(&add_item("发布观察"), &Caller::Operator)
             .await
             .unwrap();
-        let park = ItemActionRequest::default();
-        let parked = manager
-            .apply(&goal.id, ItemVerb::Park, &park, &Caller::Operator)
+        let planned = manager
+            .apply(
+                &item.id,
+                ItemVerb::Set,
+                &status(ItemStatus::Planned, None),
+                &Caller::Operator,
+            )
             .await
             .unwrap();
-        assert_eq!(parked.revision, 2);
+        assert_eq!(planned.revision, 2);
         let again = manager
-            .apply(&goal.id, ItemVerb::Park, &park, &in_run("run-user"))
+            .apply(
+                &item.id,
+                ItemVerb::Set,
+                &status(ItemStatus::Planned, None),
+                &in_run("run-user"),
+            )
             .await
             .unwrap();
-        assert_eq!(again, parked);
+        assert_eq!(again, planned);
         assert!(again.evidence.is_empty());
     }
 
-    fn link_request(trigger: Option<ItemTrigger>) -> ItemActionRequest {
+    fn link_request(link: Option<ItemLink>, remove: bool) -> ItemActionRequest {
         ItemActionRequest {
-            trigger,
+            link,
+            remove,
             ..ItemActionRequest::default()
         }
     }
 
-    /// link / unlink 是推进：Run 里没有用户原话也行，终端里更行；已挂着的再挂不升版，摘掉
-    /// 没挂着的报错，结案后都拒。
+    /// link 是推进：Run 里没有用户原话也行，终端里更行；已挂着的再挂不升版，摘掉没挂着的报错，结案后都拒。
     #[tokio::test]
     async fn linking_is_progress_and_needs_no_user_words() {
         let (manager, _dir) = manager().await;
-        let goal = manager
-            .add(&add_goal("发布观察"), &Caller::Operator)
+        let item = manager
+            .add(&add_item("发布观察"), &Caller::Operator)
             .await
             .unwrap();
-        let monitor = ItemTrigger::Task {
+        let worker = ItemLink::Worker {
             handle: "3f2a".into(),
         };
-        // 找不到用户原话的 Run（Events 只有 run-user 那一轮有话）。
         let linked = manager
             .apply(
-                &goal.id,
+                &item.id,
                 ItemVerb::Link,
-                &link_request(Some(monitor.clone())),
+                &link_request(Some(worker.clone()), false),
                 &in_run("run-silent"),
             )
             .await
             .unwrap();
-        assert_eq!(linked.triggers, vec![monitor.clone()]);
+        assert_eq!(linked.links, vec![worker.clone()]);
         assert_eq!(linked.revision, 2);
         assert!(linked.evidence.is_empty());
         let again = manager
             .apply(
-                &goal.id,
+                &item.id,
                 ItemVerb::Link,
-                &link_request(Some(monitor.clone())),
+                &link_request(Some(worker.clone()), false),
                 &Caller::Operator,
             )
             .await
@@ -1053,20 +944,20 @@ mod tests {
         assert_eq!(again, linked);
         let gone = manager
             .apply(
-                &goal.id,
-                ItemVerb::Unlink,
-                &link_request(Some(monitor.clone())),
+                &item.id,
+                ItemVerb::Link,
+                &link_request(Some(worker.clone()), true),
                 &Caller::Operator,
             )
             .await
             .unwrap();
-        assert!(gone.triggers.is_empty());
+        assert!(gone.links.is_empty());
         assert!(
             manager
                 .apply(
-                    &goal.id,
-                    ItemVerb::Unlink,
-                    &link_request(Some(monitor.clone())),
+                    &item.id,
+                    ItemVerb::Link,
+                    &link_request(Some(worker.clone()), true),
                     &Caller::Operator,
                 )
                 .await
@@ -1074,7 +965,7 @@ mod tests {
         );
         manager
             .apply(
-                &goal.id,
+                &item.id,
                 ItemVerb::Done,
                 &ItemActionRequest::default(),
                 &Caller::Operator,
@@ -1084,129 +975,51 @@ mod tests {
         assert!(matches!(
             manager
                 .apply(
-                    &goal.id,
+                    &item.id,
                     ItemVerb::Link,
-                    &link_request(Some(monitor)),
+                    &link_request(Some(worker), false),
                     &Caller::Operator,
                 )
                 .await,
             Err(ItemFailure::Rule(ItemError::NotAllowed { .. }))
         ));
-    }
-
-    /// 没给 trigger、形状不对、带了别的字段，都在读写之前就被拒。
-    #[tokio::test]
-    async fn a_link_without_a_well_formed_trigger_is_refused() {
-        let (manager, _dir) = manager().await;
-        let goal = manager
-            .add(&add_goal("发布观察"), &Caller::Operator)
-            .await
-            .unwrap();
-        let bad_monitor = ItemTrigger::Task {
-            handle: "3f 2a".into(),
-        };
-        let with_next = ItemActionRequest {
-            next: Some("x".into()),
-            trigger: Some(ItemTrigger::cron(
-                komo_kernel::types::ids::CronJobId::from_raw("job-1"),
-            )),
-            ..ItemActionRequest::default()
-        };
+        // 没给资源、形状不对：拒。
         for request in [
-            link_request(None),
-            link_request(Some(bad_monitor)),
-            with_next,
+            link_request(None, false),
+            link_request(
+                Some(ItemLink::Worker {
+                    handle: "3f 2a".into(),
+                }),
+                false,
+            ),
         ] {
             assert!(
-                matches!(
-                    manager
-                        .apply(&goal.id, ItemVerb::Link, &request, &Caller::Operator)
-                        .await,
-                    Err(ItemFailure::Invalid(_))
-                ),
+                manager
+                    .apply(&item.id, ItemVerb::Link, &request, &Caller::Operator)
+                    .await
+                    .is_err(),
                 "{request:?}"
             );
         }
-        assert_eq!(manager.get(&goal.id).await.unwrap().revision, 1);
     }
 
-    /// `item add` 必须有完成标准；空串也不行；报错写明怎么补。
+    /// 提问进 needs_you、答复回 in_progress（Gateway 经 `apply_internal` 推）。
     #[tokio::test]
-    async fn adding_a_goal_without_done_means_is_refused_with_the_flag_to_add() {
+    async fn ask_and_answer_move_through_needs_you() {
         let (manager, _dir) = manager().await;
-        for done_means in [None, Some("   ".to_string())] {
-            let request = ItemAddRequest {
-                done_means,
-                ..add_goal("发布观察")
-            };
-            let error = manager.add(&request, &Caller::Operator).await.unwrap_err();
-            assert!(
-                matches!(&error, ItemFailure::Invalid(message)
-                    if message.contains("--done-means")),
-                "{error}"
-            );
-        }
-        let goal = manager
-            .add(&add_goal("发布观察"), &Caller::Operator)
+        let item = manager
+            .add(&add_item("发布观察"), &Caller::Operator)
             .await
             .unwrap();
-        assert_eq!(goal.done_means.as_deref(), Some("线上 5xx 低于 0.1%"));
-    }
-
-    /// `item wait` 没有有效唤醒被拒，报错里带着下一步的命令；挂上之后进 waiting，唤醒进触发器。
-    #[tokio::test]
-    async fn waiting_without_a_wake_is_refused_and_with_one_it_is_linked() {
-        let (manager, _dir) = manager().await;
-        let goal = manager
-            .add(&add_goal("发布观察"), &Caller::Operator)
+        let asked = manager
+            .apply_internal(&item.id, ItemChange::Asked)
             .await
             .unwrap();
-        let wait = ItemActionRequest {
-            waiting_for: Some("CI 跑完".into()),
-            ..ItemActionRequest::default()
-        };
-        let error = manager
-            .apply(&goal.id, ItemVerb::Wait, &wait, &Caller::Operator)
-            .await
-            .unwrap_err();
-        let ItemFailure::Invalid(message) = &error else {
-            panic!("{error}");
-        };
-        assert!(message.contains("不能只标 waiting 而不挂唤醒"), "{message}");
-        assert!(
-            message.contains(&format!(
-                "komo automation create --after 30m --item {}",
-                goal.id
-            )),
-            "{message}"
-        );
-        assert!(
-            message.contains(&format!(
-                "komo item wait {} --for \"CI 结束\" -- ./check-ci.sh",
-                goal.id
-            )),
-            "{message}"
-        );
-        assert_eq!(
-            manager.get(&goal.id).await.unwrap().state,
-            ItemState::Active
-        );
-
-        let wake = ItemTrigger::Wake {
-            session: SessionId::from_raw("sess-1"),
-            wake: "a7".into(),
-        };
-        let waiting = manager
-            .apply_with_wake(
-                &goal.id,
-                ItemVerb::Wait,
-                &wait,
-                &Caller::Operator,
-                Some(wake.clone()),
-            )
+        assert_eq!(asked.status, ItemStatus::NeedsYou);
+        let answered = manager
+            .apply_internal(&item.id, ItemChange::Answered)
             .await
             .unwrap();
-        assert_eq!(waiting.state, ItemState::Waiting);
-        assert_eq!(waiting.triggers, [wake]);
+        assert_eq!(answered.status, ItemStatus::InProgress);
     }
 }

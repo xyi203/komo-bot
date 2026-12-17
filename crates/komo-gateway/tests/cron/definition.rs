@@ -319,9 +319,9 @@ async fn a_manual_run_writes_no_firing_and_does_not_advance_the_slot() {
     gw.stop().await;
 }
 
-/// 去掉定时：后续调度没了，**目标与已有执行历史都保留**（§13.1）。
+/// 去掉定时：后续调度没了，**已有执行历史保留**（§13.1）。
 #[tokio::test]
-async fn removing_a_schedule_keeps_the_goal_and_its_firings() {
+async fn removing_a_schedule_keeps_its_firings() {
     let home = Home::new();
     let gw = home
         .start(FakeLlm::always(vec![text_round(1, "做完了")]))
@@ -331,27 +331,27 @@ async fn removing_a_schedule_keeps_the_goal_and_its_firings() {
     gw.tick().await;
     assert_eq!(gw.firings(&job.id).await.len(), 1);
 
+    // 去掉：`DELETE /v1/automations/{id}`（终端里没有调用方，不要用户原话）。
     let (status, body) = gw
-        .post(
-            &format!("/v1/matters/{}/unschedule", job.id),
-            serde_json::json!({}),
+        .request(
+            reqwest::Method::DELETE,
+            &format!("/v1/automations/{}", job.id),
+            None,
         )
         .await;
     assert_eq!(status, 200, "{body}");
-    let detail: komo_kernel::protocol::ItemDetail = serde_json::from_str(&body).unwrap();
-    assert!(detail.schedule.is_none(), "定时没了");
-    assert_eq!(detail.item.id.as_str(), job.id.as_str(), "目标还在");
 
     assert!(gw.cron_list().await.jobs.is_empty());
     assert_eq!(gw.firings(&job.id).await.len(), 1, "历史保留");
     // 再去掉一次：本来就没有。
     let (status, body) = gw
-        .post(
-            &format!("/v1/matters/{}/unschedule", job.id),
-            serde_json::json!({}),
+        .request(
+            reqwest::Method::DELETE,
+            &format!("/v1/automations/{}", job.id),
+            None,
         )
         .await;
-    assert_eq!(status, 400, "{body}");
+    assert_eq!(status, 404, "{body}");
 
     gw.stop().await;
 }

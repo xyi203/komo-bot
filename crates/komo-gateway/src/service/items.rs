@@ -1,27 +1,19 @@
-//! Item 的工作模型（`docs/lean.md` §7）：展示状态、"等你"清单、waiting 的唤醒核对、评论日志。
+//! Item 的工作模型（`docs/slim.md` §6）：「等你」清单、评论日志、worker 与结案的核对。
 //!
-//! 存储状态不加新值：展示状态（planned / in-progress / waiting / needs-you / …）都是从登记里读出来的——
-//! 有没有未答的问题（`komo.item_asks`）、有没有活着的 worker 或 Run 带着它、waiting 挂着的唤醒还
-//! 有没有效。这里只读，不写。
+//! 状态就是存着的 `status`，不再从登记里推导；唯一的读时兼容是存量里「有未答 ask 的 in_progress 项」
+//! 显示成 `needs_you`（[`show_open_asks`]，答复后照新规则回 in_progress）。
 
 use std::collections::{BTreeMap, HashMap};
 
-use komo_kernel::cron::JobStatus;
-use komo_kernel::durable::storage::SubmissionQuery;
-use komo_kernel::durable::{
-    ConversationId, InputState, SessionLifecycle, SubmissionKind, SubmissionRecord,
-    SubmissionStatus,
-};
 use komo_kernel::protocol::http::{
-    ActivityWaiting, ErrorCode, InterventionSummary, ItemAsk, ItemDisplay, ItemNote, ItemStatus,
-    TaskOutcome, TaskSource, TaskState, TaskSummary,
+    ActivityWaiting, ErrorCode, InterventionSummary, ItemAsk, ItemAttention, ItemNote, TaskOutcome,
+    TaskSource, TaskState, TaskSummary,
 };
-use komo_kernel::types::handle::{parse_handle, short_handle};
-use komo_kernel::types::ids::{CronJobId, ItemId, SessionId};
-use komo_kernel::types::item::{Item, ItemState, ItemTrigger};
-use komo_runtime::durable::harness::orchestration::automation;
+use komo_kernel::types::ids::ItemId;
+use komo_kernel::types::item::{Item, ItemStatus};
+use komo_runtime::durable::harness::Answered;
 use komo_runtime::durable::harness::orchestration::item;
-use komo_runtime::durable::harness::{Answered, Harness, task_doc};
+use komo_runtime::durable::harness::orchestration::jobs;
 
 use super::durable::DurableCore;
 use super::durable::sessions::SessionError;
@@ -38,187 +30,31 @@ pub(crate) async fn notes_of(core: &DurableCore, id: &ItemId) -> OperationResult
     store(item::notes_of(&*core.storage, id.as_str()).await)
 }
 
-/// 登记里的唤醒，一次读完：`waiting` 的事项很少，不为每条各读一遍。
-pub(crate) struct Registries {
-    pub(crate) wakes: Vec<automation::AutomationRecord>,
-    pub(crate) jobs: Vec<komo_kernel::cron::CronJob>,
-    /// 转后台的作业（任务摘要里数还在跑的）。
-    pub(crate) background: Vec<komo_runtime::durable::harness::BackgroundJob>,
-}
-
-impl Registries {
-    async fn load(state: &GatewayState, core: &DurableCore) -> OperationResult<Self> {
-        Ok(Registries {
-            wakes: store(automation::list(&*core.storage).await)?,
-            jobs: state.cron.list().await?,
-            background: store(
-                komo_runtime::durable::harness::orchestration::jobs::list(&*core.storage).await,
-            )?,
-        })
+/// `--item` 要是一个未结案的 Item（`komo worker start --item`）。
+pub(crate) async fn open_item(state: &GatewayState, raw: &str) -> OperationResult<Item> {
+    let id = ItemId::from_raw(raw.trim());
+    let item = state
+        .items
+        .get(&id)
+        .await
+        .map_err(super::item_ops::failure)?;
+    if item.status.is_closed() {
+        return Err(OperationError::new(
+            ErrorCode::Conflict,
+            format!(
+                "--item {id} 现在是 {}，已经结案：先 komo item set {id} --status in_progress 重开，或者去掉 --item",
+                item.status
+            ),
+        ));
     }
-
-    fn wake(&self, handle: &str) -> Option<&automation::AutomationRecord> {
-        let ids = parse_handle(handle);
-        self.wakes.iter().find(|record| ids.contains(&record.id))
-    }
-}
-
-/// 一个 worker 还没交回：派出了、没有交回过，或者交回之后又在跑（追问、续跑）。停下的不算。
-async fn worker_alive(core: &DurableCore, handle: &str) -> OperationResult<bool> {
-    for id in parse_handle(handle) {
-        let child = ConversationId::new(id);
-        let Some(doc) = store(task_doc(&*core.storage, child).await)? else {
-            continue;
-        };
-        if doc.stopped {
-            return Ok(false);
-        }
-        let live =
-            store(komo_runtime::durable::harness::Harness::live(&*core.storage, child).await)?;
-        return Ok(live.run.is_some() || doc.last_run.is_none());
-    }
-    Ok(false)
-}
-
-async fn trigger_alive(
-    core: &DurableCore,
-    registries: &Registries,
-    trigger: &ItemTrigger,
-) -> OperationResult<bool> {
-    Ok(match trigger {
-        ItemTrigger::Wake { wake, .. } => registries
-            .wake(wake)
-            .is_some_and(automation::AutomationRecord::is_pending),
-        ItemTrigger::Cron { job } => registries
-            .jobs
-            .iter()
-            .any(|have| have.id == *job && have.status == JobStatus::Active),
-        ItemTrigger::Task { handle } => worker_alive(core, handle).await?,
-    })
-}
-
-fn submission_is_unsettled(sub: &SubmissionRecord) -> bool {
-    matches!(
-        sub.kind,
-        SubmissionKind::Input {
-            state: InputState::Queued | InputState::Placed { .. }
-        }
-    )
-}
-
-async fn has_unsettled_task_result(
-    core: &DurableCore,
-    parent: ConversationId,
-    child: ConversationId,
-) -> OperationResult<bool> {
-    let prefix = format!("task-result:{child}:");
-    for status in [SubmissionStatus::Queued, SubmissionStatus::Placed] {
-        let mut cursor = None;
-        loop {
-            let query = SubmissionQuery {
-                conversation: Some(parent),
-                status: Some(status),
-                order: None,
-            };
-            let page = store(
-                core.storage
-                    .scan_submissions(&query, 64, cursor.as_ref())
-                    .await
-                    .map_err(Into::into),
-            )?;
-            if page.items.iter().any(|sub| {
-                submission_is_unsettled(sub)
-                    && sub
-                        .request_id
-                        .as_deref()
-                        .is_some_and(|key| key.starts_with(&prefix))
-            }) {
-                return Ok(true);
-            }
-            match page.next {
-                Some(next) => cursor = Some(next),
-                None => break,
-            }
-        }
-    }
-    Ok(false)
-}
-
-/// 等待触发器对应的唤醒 submission 是否仍在目标会话中排队（`Queued`）或正在运行（`Placed`）。
-async fn wake_submission_unsettled(
-    core: &DurableCore,
-    registries: &Registries,
-    trigger: &ItemTrigger,
-) -> OperationResult<bool> {
-    match trigger {
-        ItemTrigger::Wake { session, wake } => {
-            if let Some(record) = registries.wake(wake) {
-                let key = format!("wake:{}", record.id);
-                if let Some(sub) = store(
-                    core.storage
-                        .submission_by_request(record.conversation, &key)
-                        .await
-                        .map_err(Into::into),
-                )? {
-                    return Ok(submission_is_unsettled(&sub));
-                }
-                return Ok(false);
-            }
-            for id in parse_handle(wake) {
-                let key = format!("wake:{id}");
-                if let Some(sub) = store(
-                    core.storage
-                        .submission_by_session_request(session.as_str(), &key)
-                        .await
-                        .map_err(Into::into),
-                )? && submission_is_unsettled(&sub)
-                {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        }
-        ItemTrigger::Task { handle } => {
-            for id in parse_handle(handle) {
-                let child = ConversationId::new(id);
-                let Some(doc) = store(task_doc(&*core.storage, child).await)? else {
-                    continue;
-                };
-                if has_unsettled_task_result(core, doc.parent, child).await? {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        }
-        ItemTrigger::Cron { .. } => Ok(false),
-    }
-}
-
-fn display_of(
-    item: &Item,
-    asking: bool,
-    has_intervention: bool,
-    working: bool,
-    wake_alive: bool,
-) -> ItemDisplay {
-    match item.state {
-        ItemState::Done => ItemDisplay::Done,
-        ItemState::Dropped => ItemDisplay::Canceled,
-        ItemState::Retired => ItemDisplay::Retired,
-        ItemState::Parked => ItemDisplay::Parked,
-        _ if asking || has_intervention => ItemDisplay::NeedsYou,
-        _ if working => ItemDisplay::InProgress,
-        ItemState::Waiting if wake_alive => ItemDisplay::Waiting,
-        ItemState::Waiting => ItemDisplay::Stale,
-        ItemState::Active => ItemDisplay::Planned,
-    }
+    Ok(item)
 }
 
 pub(crate) async fn asks(core: &DurableCore, items: &[Item]) -> OperationResult<Vec<ItemAsk>> {
     let ordered = store(item::open_asks(&*core.storage).await)?;
     let tracked: HashMap<&str, &Item> = items
         .iter()
-        .filter(|item| !item.state.is_closed())
+        .filter(|item| !item.status.is_closed())
         .map(|item| (item.id.as_str(), item))
         .collect();
     let asks = ordered
@@ -235,8 +71,18 @@ pub(crate) async fn asks(core: &DurableCore, items: &[Item]) -> OperationResult<
     Ok(asks)
 }
 
+/// 读时兼容：存量里有未答 ask 的 `in_progress` 项显示成 `needs_you`（不落库；新规则下 ask 自己会进
+/// `needs_you`，答复后回 `in_progress`）。
+pub(crate) fn show_open_asks(items: &mut [Item], asks: &[ItemAsk]) {
+    for item in items {
+        if item.status == ItemStatus::InProgress && asks.iter().any(|ask| ask.item == item.id) {
+            item.status = ItemStatus::NeedsYou;
+        }
+    }
+}
+
+/// 活动页与事项读出来要用的运行面数据：worker 摘要、未答介入与转后台的作业。
 pub(crate) struct ActivityData {
-    pub registries: Registries,
     pub tasks: Vec<TaskSummary>,
     pub interventions: Vec<InterventionSummary>,
     pub pending: HashMap<String, ActivityWaiting>,
@@ -246,11 +92,9 @@ pub(crate) struct ActivityData {
 impl ActivityData {
     pub(crate) async fn load(state: &GatewayState) -> OperationResult<Self> {
         let core = state.core()?;
-        let registries = Registries::load(state, core).await?;
+        let background = store(jobs::list(&*core.storage).await)?;
         let interventions = core.interventions(&Default::default()).await?;
-        let tasks = core
-            .activity_tasks(&interventions, &registries.background)
-            .await?;
+        let tasks = core.activity_tasks(&interventions, &background).await?;
         let pending = core.pending_from(&interventions).await;
         let mut intervention_goals = HashMap::new();
         for summary in &interventions {
@@ -261,7 +105,6 @@ impl ActivityData {
             }
         }
         Ok(Self {
-            registries,
             tasks,
             interventions,
             pending,
@@ -270,25 +113,19 @@ impl ActivityData {
     }
 }
 
-/// 一批事项读出来的状态，和这批事项里在等你的问题（最早的在前）。
-pub(crate) async fn statuses(
+/// 一批事项上等你的东西（未答的问题、关联的未答介入），和这批事项里在等你的问题（最早的在前）。
+pub(crate) async fn attention(
     state: &GatewayState,
     items: &[Item],
     data: &ActivityData,
-) -> OperationResult<(BTreeMap<String, ItemStatus>, Vec<ItemAsk>)> {
+) -> OperationResult<(BTreeMap<String, ItemAttention>, Vec<ItemAsk>)> {
     let core = state.core()?;
     let asks = asks(core, items).await?;
     let open: HashMap<_, _> = asks
         .iter()
         .map(|ask| (ask.item.as_str(), &ask.question))
         .collect();
-    let mut working: std::collections::HashSet<_> = data
-        .tasks
-        .iter()
-        .filter(|task| task.state == TaskState::Running)
-        .flat_map(|task| task.goals.iter().map(|goal| goal.id.to_string()))
-        .collect();
-    let mut waiting_interventions = HashMap::new();
+    let mut waiting_interventions: HashMap<&str, ActivityWaiting> = HashMap::new();
     for summary in &data.interventions {
         let session = summary.session.as_str();
         if let Some(waiting) = data.pending.get(session) {
@@ -299,174 +136,24 @@ pub(crate) async fn statuses(
             }
         }
     }
-
-    // 绑定支线会话有活着的 Run 或排队输入时，对应事项也视为 working。
-    for (item_id, session_id) in state
-        .items
-        .chats()
-        .await
-        .map_err(super::item_ops::failure)?
-    {
-        let Ok(Some(record)) = core.storage.session(&session_id).await else {
-            continue;
-        };
-        if record.lifecycle != SessionLifecycle::Active {
-            continue;
-        }
-        let live = store(
-            Harness::live(&*core.storage, record.current_branch)
-                .await
-                .map_err(Into::into),
-        )?;
-        let has_input = live.run.is_some()
-            || !store(
-                Harness::inbox(&*core.storage, record.current_branch)
-                    .await
-                    .map_err(Into::into),
-            )?
-            .items
-            .is_empty();
-        if has_input {
-            working.insert(item_id.as_str().to_owned());
-        }
-    }
-
-    let registries = &data.registries;
-    for job in &registries.jobs {
-        if let Some(item_id) = &job.item
-            && working.contains(job.id.as_str())
-        {
-            working.insert(item_id.as_str().to_owned());
-        }
-    }
-
     let mut out = BTreeMap::new();
     for item in items {
-        let closed = item.state.is_closed();
-        let question = open
-            .get(item.id.as_str())
-            .copied()
-            .cloned()
-            .filter(|_| !closed);
-        let intervention = waiting_interventions
-            .remove(item.id.as_str())
-            .filter(|_| !closed);
-        let mut is_working = !closed && working.contains(item.id.as_str());
-        let mut wake_alive = false;
-
-        if !is_working
-            && question.is_none()
-            && intervention.is_none()
-            && item.state == ItemState::Waiting
-            && let Some(trigger) = &item.waiting_wake
-        {
-            is_working = wake_submission_unsettled(core, registries, trigger).await?;
-            if !is_working {
-                wake_alive = trigger_alive(core, registries, trigger).await?;
-            }
+        if item.status.is_closed() {
+            continue;
         }
-
-        let display = display_of(
-            item,
-            question.is_some(),
-            intervention.is_some(),
-            is_working,
-            wake_alive,
-        );
-        let no_wake = display == ItemDisplay::Stale;
-        out.insert(
-            item.id.as_str().to_owned(),
-            ItemStatus {
-                display,
-                no_wake,
-                question,
-                intervention,
-            },
-        );
+        let question = open.get(item.id.as_str()).copied().cloned();
+        let intervention = waiting_interventions.remove(item.id.as_str());
+        if question.is_some() || intervention.is_some() {
+            out.insert(
+                item.id.as_str().to_owned(),
+                ItemAttention {
+                    question,
+                    intervention,
+                },
+            );
+        }
     }
-
     Ok((out, asks))
-}
-
-/// `item wait --wake` 的值：本会话待触发的 automation（一次性的短号，或重复的 id）、
-/// `worker:#句柄`。`scope` 是调用方所在的 conversation（Run 里），
-/// 终端里的操作者不限会话。
-pub(crate) async fn resolve_wake(
-    state: &GatewayState,
-    scope: Option<ConversationId>,
-    raw: &str,
-    id: &ItemId,
-) -> OperationResult<ItemTrigger> {
-    let core = state.core()?;
-    let raw = raw.trim();
-    let session_of = |conversation: ConversationId| async move {
-        Ok::<_, OperationError>(
-            store(
-                core.storage
-                    .conversation(conversation)
-                    .await
-                    .map_err(Into::into),
-            )?
-            .and_then(|row| row.session)
-            .map(SessionId::from_raw),
-        )
-    };
-    let not_here = |what: &str, handle: &str| {
-        OperationError::new(
-            ErrorCode::Conflict,
-            format!(
-                "{what} #{handle} 现在叫不醒 {id}：它已经触发、结束、交回，或者不是这个会话登记的。\
-                 重新登记一个：komo automation create --after 30m --item {id}"
-            ),
-        )
-    };
-
-    if let Some(handle) = raw.strip_prefix("worker:") {
-        let handle = handle.trim().trim_start_matches('#');
-        for candidate in parse_handle(handle) {
-            let child = ConversationId::new(candidate);
-            let Some(doc) = store(task_doc(&*core.storage, child).await)? else {
-                continue;
-            };
-            if scope.is_some_and(|c| doc.parent != c) || !worker_alive(core, handle).await? {
-                break;
-            }
-            return Ok(ItemTrigger::Task {
-                handle: short_handle(child.get()),
-            });
-        }
-        return Err(not_here("worker", handle));
-    }
-    if raw.is_empty() || raw.contains(':') {
-        return Err(OperationError::invalid(format!(
-            "--wake `{raw}` 看不懂：写本会话待触发的 automation 句柄（komo automation list 看）、\
-             worker:#句柄"
-        )));
-    }
-    let handle = raw.trim_start_matches('#');
-    let registries = Registries::load(state, core).await?;
-    if let Some(record) = registries
-        .wake(handle)
-        .filter(|record| record.is_pending() && scope.is_none_or(|c| record.conversation == c))
-    {
-        let session = session_of(record.conversation)
-            .await?
-            .ok_or_else(|| not_here("automation", handle))?;
-        return Ok(ItemTrigger::Wake {
-            session,
-            wake: record.handle(),
-        });
-    }
-    if let Some(job) = registries
-        .jobs
-        .iter()
-        .find(|job| job.id.as_str() == handle && job.status == JobStatus::Active)
-    {
-        return Ok(ItemTrigger::Cron {
-            job: CronJobId::from_raw(job.id.as_str()),
-        });
-    }
-    Err(not_here("automation", handle))
 }
 
 /// 还有 worker 在跑且带着这个 Item：`item done` 要 `--force`。返回它们的短号。
@@ -512,23 +199,24 @@ pub(crate) async fn blocked_workers(
     Ok(out)
 }
 
-/// 一次性唤醒抬头里的 Item 摘要（`docs/lean.md` §6.3）：标题、状态、等什么、完成标准、最近一条评论。
+/// 一次性唤醒抬头里的 Item 摘要：标题、状态、完成标准、最近一条评论。
 /// 被唤醒时可能已隔多轮甚至压缩过，模型要靠它想起当初为什么登记。
 pub(crate) fn item_brief(item: &Item, last: Option<&ItemNote>) -> String {
     let flat = |text: &str| text.replace(['\r', '\n'], " ");
-    // §6.3 的样式：「标题」后面直接跟 `·`，不留空格。
+    // 「标题」后面直接跟 `·`，不留空格。
     let head = format!("Item {}「{}」", item.id, flat(&item.title));
-    let mut parts = vec![item.state.to_string()];
-    if let Some(waiting) = &item.waiting_for {
-        parts.push(format!("等：{}", flat(waiting)));
-    }
+    let mut parts = vec![item.status.to_string()];
     if let Some(done) = &item.done_means {
         parts.push(format!("完成标准：{}", flat(done)));
     }
     let mut text = format!("{head}· {}", parts.join(" · "));
     if let Some(note) = last {
         let body: String = flat(&note.body).chars().take(120).collect();
-        text.push_str(&format!("\n最近评论 #{}：{body}", note.id));
+        text.push_str(&format!(
+            "
+最近评论 #{}：{body}",
+            note.id
+        ));
     }
     text
 }
@@ -582,7 +270,17 @@ pub(crate) async fn answer_question(
             )
             .await,
     )?;
-    answered.map_err(|reason| OperationError::new(ErrorCode::Conflict, reason))
+    let answered = answered.map_err(|reason| OperationError::new(ErrorCode::Conflict, reason))?;
+    // 答复了：needs_you 回 in_progress（不在 needs_you 的是空操作）。重复答复不再推。
+    if !answered.repeated
+        && let Err(error) = state
+            .items
+            .apply_internal(id, komo_kernel::types::item::ItemChange::Answered)
+            .await
+    {
+        tracing::warn!(?error, item = %id, "答复之后推 in_progress 没成功");
+    }
+    Ok(answered)
 }
 
 /// 问了用户一个问题：推到浏览器（带选项按钮）和 Telegram（带内联按钮）。点一个按钮等同于 `item answer`。
@@ -606,43 +304,63 @@ mod tests {
     use super::*;
     use jiff::Timestamp;
     use komo_kernel::protocol::http::NoteKind;
-    use komo_kernel::types::item::{ItemKind, NewItem};
+    use komo_kernel::types::item::NewItem;
 
-    fn goal() -> Item {
+    fn item(status: ItemStatus) -> Item {
         let mut item = NewItem {
-            kind: ItemKind::Goal,
             title: "owl 发布观察".into(),
-            next: None,
-            due: None,
-            standard: None,
             done_means: Some("线上 5xx 低于 0.1% 持续 1h".into()),
+            description: None,
+            status: ItemStatus::InProgress,
+            assignee: None,
         }
         .build(ItemId::from_raw("i-3"), Timestamp::UNIX_EPOCH)
         .unwrap();
-        item.state = ItemState::Waiting;
-        item.waiting_for = Some("CI 跑完".into());
+        item.status = status;
         item
     }
 
-    /// 唤醒抬头里的 Item 摘要：标题、状态、等什么、完成标准、最近一条评论；没有评论就只有第一行。
-    #[test]
-    fn the_wake_brief_has_title_state_waiting_done_means_and_the_last_note() {
-        let note = ItemNote {
-            id: "n2".into(),
-            kind: NoteKind::Note,
+    fn note(id: &str, body: &str, kind: NoteKind) -> ItemNote {
+        ItemNote {
+            id: id.into(),
+            kind,
             author: "operator".into(),
-            body: "已经提了工单\n等审批".into(),
+            body: body.into(),
             options: Vec::new(),
             recommend: None,
             answer_of: None,
             session: None,
             created_at: Timestamp::UNIX_EPOCH,
-        };
+        }
+    }
+
+    /// 唤醒抬头里的 Item 摘要：标题、状态、完成标准、最近一条评论；没有评论就只有第一行。
+    #[test]
+    fn the_wake_brief_has_title_status_done_means_and_the_last_note() {
+        let last = note("n2", "已经提了工单\n等审批", NoteKind::Note);
         assert_eq!(
-            item_brief(&goal(), Some(&note)),
-            "Item i-3「owl 发布观察」· waiting · 等：CI 跑完 · 完成标准：线上 5xx 低于 0.1% 持续 1h\n\
+            item_brief(&item(ItemStatus::Waiting), Some(&last)),
+            "Item i-3「owl 发布观察」· waiting · 完成标准：线上 5xx 低于 0.1% 持续 1h\n\
              最近评论 #n2：已经提了工单 等审批"
         );
-        assert!(!item_brief(&goal(), None).contains('\n'));
+        assert!(!item_brief(&item(ItemStatus::Waiting), None).contains('\n'));
+    }
+
+    /// 存量里有未答 ask 的 in_progress 项读成 needs_you；别的状态、没有 ask 的不动。
+    #[test]
+    fn a_legacy_open_ask_shows_an_in_progress_item_as_needs_you() {
+        let ask = |id: &str| ItemAsk {
+            item: ItemId::from_raw(id),
+            title: "t".into(),
+            question: note("q1", "回滚吗", NoteKind::Question),
+        };
+        let mut items = vec![item(ItemStatus::InProgress), item(ItemStatus::Waiting)];
+        items[1].id = ItemId::from_raw("i-4");
+        show_open_asks(&mut items, &[ask("i-3"), ask("i-4")]);
+        assert_eq!(items[0].status, ItemStatus::NeedsYou);
+        assert_eq!(items[1].status, ItemStatus::Waiting);
+        let mut quiet = vec![item(ItemStatus::InProgress)];
+        show_open_asks(&mut quiet, &[]);
+        assert_eq!(quiet[0].status, ItemStatus::InProgress);
     }
 }

@@ -1,4 +1,4 @@
-import type { AutomationSummary, Trigger } from "@komo/protocol";
+import type { AutomationSummary } from "@komo/protocol";
 import { m } from "@/paraglide/messages.js";
 import { getLocale } from "@/paraglide/runtime.js";
 import { formatClock } from "./format";
@@ -45,6 +45,9 @@ export function cronParse(expression: string): { sets: Set<number>[]; raw: strin
 
 export const weekday = (d: number) =>
   [m.cron_dow_sun, m.cron_dow_mon, m.cron_dow_tue, m.cron_dow_wed, m.cron_dow_thu, m.cron_dow_fri, m.cron_dow_sat][d]();
+
+/** 定时触发：cron 表达式（带时区）或一次性时刻。 */
+export type Trigger = { kind: "cron"; expr: string; tz: string } | { kind: "at"; at: string };
 
 export function scheduleText(trigger: Trigger): string {
   if (trigger.kind === "at") {

@@ -2,28 +2,22 @@
 import type { ActivityWaiting } from "./ActivityWaiting";
 import type { Matter } from "./Matter";
 import type { MatterAsk } from "./MatterAsk";
-import type { MatterSchedule } from "./MatterSchedule";
-import type { MatterStatus } from "./MatterStatus";
+import type { MatterAttention } from "./MatterAttention";
 
 /**
- * 清单。`today` 是 Gateway 本地时区的今天：超期按它读（[`Item::is_overdue`]），客户端
- * 不拿自己的时区再算一遍。
+ * 清单。
  */
 export type MatterListResponse = { matters: Array<Matter>, 
-/**
- * 带定时的目标的定时（`job.id` 对得上 `matters[].id`）；没有定时的目标不在里面。
- */
-schedules?: Array<MatterSchedule>, 
 /**
  * 此刻在等你的目标：目标 id → 问话所在的对话与介入句柄（形状同目标活动的 `waiting`）。没有在等的
  * 目标不出现；整张表为空时省略这个字段。
  */
 waiting?: { [key in string]: ActivityWaiting }, 
 /**
- * 每个目标读出来的状态（展示状态、`⚠ 无唤醒`、未答的问题），键是目标 id。
+ * 每个事项上等你的东西（未答的问题、未答的介入），键是事项 id；没有的不出现。
  */
-status?: { [key in string]: MatterStatus }, 
+attention?: { [key in string]: MatterAttention }, 
 /**
- * 「等你」清单：全部未答的问题，最早的在前（`docs/lean.md` §7.3）。
+ * 「等你」清单：全部未答的问题，最早的在前。
  */
-asks?: Array<MatterAsk>, today: string, };
+asks?: Array<MatterAsk>, };

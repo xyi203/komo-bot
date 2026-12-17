@@ -22,7 +22,6 @@ pub(crate) mod error;
 pub(crate) mod idempotency;
 pub(crate) mod interventions;
 pub(crate) mod item_ops;
-pub(crate) mod item_wait;
 pub(crate) mod items;
 pub(crate) mod look_around;
 pub(crate) mod look_around_precheck;

@@ -22,8 +22,8 @@ use ts_rs::{Config, TS};
 
 use super::nested::NestedCallView;
 use super::orchestrate::{
-    AreaMigrationResponse, AutomationCreateRequest, AutomationDetail, AutomationListResponse,
-    AutomationRun, AutomationRunsResponse, AutomationSummary, CommandReply,
+    AutomationCreateRequest, AutomationDetail, AutomationListResponse, AutomationRun,
+    AutomationRunsResponse, AutomationSummary, CommandReply,
 };
 use super::{
     ArchiveSessionRequest, AuthMeResponse, AuthRevokeResponse, AuthSessionsResponse,
@@ -34,16 +34,16 @@ use super::{
     ForkSessionResponse, GlobalFrame, HealthResponse, InterventionAnswerRequest,
     InterventionAnswerResponse, InterventionListResponse, ItemActionRequest, ItemAddRequest,
     ItemAnswerRequest, ItemAskRequest, ItemChatResponse, ItemDetail, ItemListResponse,
-    ItemNoteReply, ItemNoteRequest, ItemRunsResponse, JobListResponse, LocalLinkResponse,
-    ManualCronRunResponse, McpReconnectRequest, McpReconnectResponse, McpServersResponse,
-    MemoryMigrateRequest, MemoryMigrateResponse, MemoryRecallHit, MemoryRecallRequest,
-    MemoryRecallResponse, MemoryRetainRequest, MemoryRetainResponse, ModelUpsertRequest,
-    ModelsResponse, NameSessionRequest, ProviderMemoryList, ProviderMemoryQuery,
-    ProviderModelsRequest, ProviderModelsResponse, ProviderUpsertRequest, PurgeBlocked,
-    PurgeSessionResponse, QueuedInputs, SessionChanges, SessionLifecycleResponse,
-    SessionListResponse, SessionModel, SetSessionModelRequest, SettingRequest, SkillsResponse,
-    SseFrame, SubmitRunRequest, SubmitRunResponse, SuggestionActReply, SuggestionListResponse,
-    TaskListResponse, UploadAttachmentResponse,
+    ItemNoteReply, ItemNoteRequest, JobListResponse, LocalLinkResponse, ManualCronRunResponse,
+    McpReconnectRequest, McpReconnectResponse, McpServersResponse, MemoryMigrateRequest,
+    MemoryMigrateResponse, MemoryRecallHit, MemoryRecallRequest, MemoryRecallResponse,
+    MemoryRetainRequest, MemoryRetainResponse, ModelUpsertRequest, ModelsResponse,
+    NameSessionRequest, ProviderMemoryList, ProviderMemoryQuery, ProviderModelsRequest,
+    ProviderModelsResponse, ProviderUpsertRequest, PurgeBlocked, PurgeSessionResponse,
+    QueuedInputs, SessionChanges, SessionLifecycleResponse, SessionListResponse, SessionModel,
+    SetSessionModelRequest, SettingRequest, SkillsResponse, SseFrame, SubmitRunRequest,
+    SubmitRunResponse, SuggestionActReply, SuggestionListResponse, TaskListResponse,
+    UploadAttachmentResponse,
 };
 use super::{
     BotActivity, BotCreateRequest, BotDetail, BotListResponse, BotMemoryEdit, BotUpdateRequest,
@@ -155,7 +155,6 @@ pub fn export_all(dir: &Path) -> Result<(), String> {
     each(ItemAnswerRequest::export_all(&cfg))?;
     each(ItemNoteReply::export_all(&cfg))?;
     each(ItemChatResponse::export_all(&cfg))?;
-    each(ItemRunsResponse::export_all(&cfg))?;
     each(ManualCronRunResponse::export_all(&cfg))?;
     each(ConfigCheckResponse::export_all(&cfg))?;
     each(ConfigReloadResponse::export_all(&cfg))?;
@@ -186,7 +185,6 @@ pub fn export_all(dir: &Path) -> Result<(), String> {
     each(AutomationRun::export_all(&cfg))?;
     each(AutomationRunsResponse::export_all(&cfg))?;
     each(AutomationCreateRequest::export_all(&cfg))?;
-    each(AreaMigrationResponse::export_all(&cfg))?;
     each(TidyUpSetRequest::export_all(&cfg))?;
     each(LookAroundSetRequest::export_all(&cfg))?;
     // 产品改版二期：bot 面板「用量」。

@@ -1,4 +1,4 @@
-//! Item 的评论、提问与答复（`komo item note|ask|answer`，`docs/lean.md` §7.2、§7.3、§7.6）。
+//! Item 的评论、提问与答复（`komo item comment [--ask]` / `answer`，`docs/slim.md` §6）。
 //!
 //! 评论日志存在 `durable.db` 的 document 里（`komo_runtime` 的 `orchestration::item`）：答复写评论与
 //! 唤醒提问的会话要同一次提交。这里做校验、解析调用方、给出带下一步的报错。
@@ -17,7 +17,6 @@ use komo_kernel::protocol::http::{
 };
 use komo_kernel::types::handle::short_handle;
 use komo_kernel::types::ids::ItemId;
-use komo_kernel::types::item::ItemKind;
 use komo_runtime::durable::harness::Ask;
 
 use super::orchestrate::resolve_caller;
@@ -114,17 +113,17 @@ async fn ask(
         return Err(ApiFailure::new(
             ErrorCode::Denied,
             "item ask 是模型向用户提问，只能在 komo 起的那一轮的 shell 里跑（要有 KOMO_SESSION / KOMO_RUN）；\
-             你是用户本人的话，直接 komo item note 记一条",
+             你是用户本人的话，直接 komo item comment 记一条",
         ));
     };
     gate(&api.state, &identity.session).await?;
     let item = api.state.items.get(&id).await.map_err(failure)?;
-    if item.kind != ItemKind::Goal || item.state.is_closed() {
+    if item.status.is_closed() {
         return Err(ApiFailure::new(
             ErrorCode::Conflict,
             format!(
-                "{id} 现在是 {}，不再追踪：问不了。需要的话先 komo item reopen {id}",
-                item.state
+                "{id} 现在是 {}，已经结案：问不了。需要的话先 komo item set {id} --status in_progress",
+                item.status
             ),
         ));
     }
@@ -187,6 +186,8 @@ async fn ask(
         .map_err(SessionError::from)?;
     match asked {
         Ok(note) => {
+            // 提问自动进 needs_you；答复后回 in_progress（`items::answer_question`）。
+            crate::service::item_ops::mark_asked(&api.state, &id).await;
             items::notify_question(&api.state, &item, &note);
             Ok(Json(ItemNoteReply {
                 text: format!(

@@ -17,7 +17,7 @@ use komo_runtime::durable::harness::orchestration::{Reply, task};
 
 use crate::http::error::{ApiFailure, ApiResult};
 use crate::service::durable::DurableCore;
-use crate::service::item_wait;
+use crate::service::items;
 use crate::service::state::GatewayState;
 
 /// 调用方 Run 的身份，加上它所在的会话是什么种类。
@@ -247,7 +247,7 @@ pub(super) async fn worker_start(
         .as_deref()
         .filter(|item| !item.trim().is_empty())
     {
-        Some(raw) => Some(item_wait::open_item(state, raw).await?.id.to_string()),
+        Some(raw) => Some(items::open_item(state, raw).await?.id.to_string()),
         None => None,
     };
     let worktree = if request.worktree {
@@ -347,7 +347,7 @@ pub(super) async fn worker_send(
         .as_deref()
         .filter(|item| !item.trim().is_empty())
     {
-        Some(raw) => Some(item_wait::open_item(state, raw).await?.id.to_string()),
+        Some(raw) => Some(items::open_item(state, raw).await?.id.to_string()),
         None => None,
     };
     let reply = core

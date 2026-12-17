@@ -57,7 +57,7 @@ pub(super) async fn entries(
     let shown = shown_item_uses(records, &request);
     let open: Vec<_> = state
         .items
-        .list(None, false)
+        .list(false)
         .await
         .unwrap_or_else(|error| {
             // 读不出来不拦这一轮：少一块目标不该让 Run 失败。
@@ -67,7 +67,7 @@ pub(super) async fn entries(
         .into_iter()
         .filter(|item| item.is_injectable() && !shown.contains(&item.as_use()))
         .collect();
-    let injection = render_items(&open, items_today(state), ITEM_TOKENS);
+    let injection = render_items(&open, ITEM_TOKENS);
 
     let data = RecallData {
         submission: run,
@@ -144,10 +144,6 @@ async fn cron_run(
             Ok(Some(stored)) if stored.entry.kind == CRON_INPUT
         ),
     }
-}
-
-fn items_today(state: &GatewayState) -> komo_kernel::types::item::Date {
-    crate::service::owner_time::owner_today(&state.snapshot(), state.clock.now())
 }
 
 fn content_text(content: &Content) -> String {

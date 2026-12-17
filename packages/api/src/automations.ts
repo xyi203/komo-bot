@@ -3,7 +3,6 @@ import { globalLive } from "./global-stream";
 import { del, get, post, put } from "./http";
 import { keys } from "./keys";
 import type {
-  AreaMigrationResponse,
   AutomationCreateRequest,
   AutomationDetail,
   AutomationListResponse,
@@ -32,9 +31,6 @@ export const runAutomation = (id: string) =>
 
 export const fetchAutomationRuns = (id: string) =>
   get<AutomationRunsResponse>(`/v1/automations/${enc(id)}/runs`);
-
-export const fetchAreaMigration = () =>
-  get<AreaMigrationResponse>("/v1/automations/area-migration");
 
 export const setTidyUp = (body: TidyUpSetRequest) =>
   post<CommandReply>("/v1/tidy-up", body);
@@ -69,15 +65,6 @@ export function useAutomationRuns(id: string | undefined, enabled = true) {
     queryFn: () => fetchAutomationRuns(id!),
     select: (data) => data.runs,
     enabled: !!id && enabled,
-    retry: false,
-  });
-}
-
-export function useAreaMigration(enabled = true) {
-  return useQuery({
-    queryKey: keys.areaMigration,
-    queryFn: fetchAreaMigration,
-    enabled,
     retry: false,
   });
 }

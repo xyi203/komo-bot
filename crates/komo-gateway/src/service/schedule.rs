@@ -20,9 +20,8 @@
 use std::sync::Arc;
 
 use komo_kernel::cron::{CronJob, JobStatus, TimeZone, Trigger, parse_schedule};
-use komo_kernel::protocol::http::{ItemSchedule, ManualCronRunResponse, ScheduleSpec};
+use komo_kernel::protocol::http::{ManualCronRunResponse, ScheduleSpec};
 use komo_kernel::types::ids::{CronJobId, ItemId, RequestKey};
-use komo_kernel::types::item::Item;
 use komo_kernel::types::model::{Effort, ModelConfig};
 use komo_llm::EffortCapabilities;
 
@@ -31,68 +30,6 @@ use super::state::GatewayState;
 
 /// 没给时区时用的：与 CLI 一直以来的默认一致。
 const DEFAULT_TIMEZONE: &str = "UTC";
-
-/// 这个目标的定时：`automations` 表里关联到它（`item`）的那一个——关联不止一个时，先取 id 就是目标
-/// id 的（目标上直接设的那个），否则取 id 最小的。没有就是 `None`。
-pub(super) async fn job_of(state: &GatewayState, id: &ItemId) -> OperationResult<Option<CronJob>> {
-    let mut jobs = state.cron.for_item(id).await?;
-    jobs.sort_by(|a, b| {
-        (a.id.as_str() != id.as_str(), &a.id).cmp(&(b.id.as_str() != id.as_str(), &b.id))
-    });
-    Ok(jobs.into_iter().next())
-}
-
-/// 目标上的定时（没有就是 `None`），带最近一次触发。读不出最近一次触发不让整次读取失败：这是
-/// 个运行面，不是权威。
-pub(super) async fn schedule_of(
-    state: &GatewayState,
-    id: &ItemId,
-) -> OperationResult<Option<ItemSchedule>> {
-    let Some(job) = job_of(state, id).await? else {
-        return Ok(None);
-    };
-    let last = state
-        .cron
-        .firings(&job.id, 1)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .next();
-    Ok(Some(ItemSchedule { job, last }))
-}
-
-/// 清单里带定时的目标的定时：每个目标取它关联的那一个（同 [`job_of`]）。
-pub(super) async fn schedules_of(
-    state: &GatewayState,
-    items: &[Item],
-) -> OperationResult<Vec<ItemSchedule>> {
-    let ids: std::collections::BTreeSet<&str> = items.iter().map(|m| m.id.as_str()).collect();
-    let mut chosen: std::collections::BTreeMap<String, CronJob> = std::collections::BTreeMap::new();
-    for job in state.cron.list().await? {
-        let Some(item) = job.item.as_ref().filter(|item| ids.contains(item.as_str())) else {
-            continue;
-        };
-        let better = chosen.get(item.as_str()).is_none_or(|known| {
-            (job.id.as_str() != item.as_str(), &job.id)
-                < (known.id.as_str() != item.as_str(), &known.id)
-        });
-        if better {
-            chosen.insert(item.as_str().to_owned(), job);
-        }
-    }
-    let mut out = Vec::new();
-    for job in chosen.into_values() {
-        let last = state
-            .cron
-            .firings(&job.id, 1)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .next();
-        out.push(ItemSchedule { job, last });
-    }
-    Ok(out)
-}
 
 /// 照 `spec` 造出（`existing` 为 `None`）或改出（给出的字段才改）这个目标的定时，并算好下一次。
 /// **只校验、不落库**：创建目标时先过这一关，再建目标。
@@ -281,8 +218,9 @@ pub(crate) async fn store_job(
     Ok(job)
 }
 
-/// 这次 `schedule` 动词改的是**定义**吗：除了 `enabled` 之外还给了别的字段。
-pub(super) fn changes_definition(spec: &ScheduleSpec) -> bool {
+/// 这次改的是**定义**吗：除了 `enabled` 之外还给了别的字段。（测试入口 `test_support::cron::update_job` 用。）
+#[allow(dead_code)]
+pub(crate) fn changes_definition(spec: &ScheduleSpec) -> bool {
     ScheduleSpec {
         enabled: None,
         ..spec.clone()

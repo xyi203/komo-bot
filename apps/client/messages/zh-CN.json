@@ -11,8 +11,6 @@
   "activity_idle": "当前没有正在进行的任务。",
   "activity_empty": "还没有完成的任务。",
   "activity_waiting": "动态，{count} 件待答复",
-  "activity_failed": "定时执行失败",
-  "activity_skipped": "本次未执行",
   "activity_queued": "已排队",
   "activity_group_progress": "近期后台任务 · {running} 个进行中 · {ended} 个已结束",
   "activity_done": "已完成的后台任务 · {count}",
@@ -281,7 +279,6 @@
   "gateway_version": "版本",
   "gateway_version_value": "{version} · 协议 {protocol}",
   "goal_act_retrack": "重新追踪",
-  "goal_act_untrack": "不再追踪",
   "goal_activity": "活动",
   "goal_activity_empty": "还没有为它做过事。",
   "goal_chat": "对话",
@@ -311,36 +308,17 @@
   "goal_new_description_hint": "这件事是什么、到点要做什么",
   "goal_new_placeholder": "例：这周把 owl 的发布观察做完",
   "goal_new_title": "新建事项",
-  "goal_notify_always": "每次都告诉我",
-  "goal_notify_never": "不告诉我",
-  "goal_notify_on_error": "只在出错时告诉我",
-  "goal_ongoing": "没有终点，一直做下去",
   "goal_run_session": "看它的会话",
-  "goal_run_started": "已触发。",
   "goal_runs": "运行历史",
   "goal_runs_error": "运行历史没取到：{message}",
-  "goal_runs_loading": "正在取…",
-  "goal_runs_more": "显示更多",
   "goal_schedule": "定时",
-  "goal_schedule_add": "加上定时",
-  "goal_schedule_add_hint": "现在只在你提起它的时候做；加上之后到点自己做",
-  "goal_schedule_closed": "不再追踪的事项不能设定时；重新追踪后再设。",
-  "goal_schedule_command": "命令（不经模型直接跑）",
-  "goal_schedule_create": "设置定时",
-  "goal_schedule_last": "上次{status}，{when}",
   "goal_schedule_next": "下一次 {when}",
-  "goal_schedule_notify": "做完之后",
-  "goal_schedule_pause": "暂停",
   "automation_precheck_label": "先跑这条命令，退出码 0 才触发",
   "automation_trigger_once": "条件满足后只触发一次",
   "automation_until": "截止 {at}",
   "goal_schedule_prompt": "到点做什么",
-  "goal_schedule_prompt_hint": "留空就照这个事项的说明做",
-  "goal_schedule_remove": "去掉定时",
   "goal_schedule_remove_sure": "确定吗？",
-  "goal_schedule_resume": "恢复",
   "goal_schedule_saving": "正在保存",
-  "goal_schedule_title": "定时",
   "goal_schedule_when": "什么时候",
   "goal_schedule_zone": "时区",
   "goal_task_blocked": "被卡住了",
@@ -349,76 +327,15 @@
   "goal_task_not_completed": "没做完",
   "goal_task_running": "正在做",
   "goal_task_waiting": "等你处理",
-  "goal_tracking": "追踪中",
   "language_en": "English",
   "language_label": "语言",
   "language_zh_cn": "中文",
   "matter_act_done": "完成",
   "matter_act_drop": "放弃",
   "matter_act_edit": "改标题或截止",
-  "matter_act_edit_area": "改名称或标准",
-  "matter_act_next_edit": "改下一步",
-  "matter_act_next_write": "写下一步",
-  "matter_act_resume_wait": "等到了，继续",
   "matter_busy_edit": "正在改",
-  "matter_closure_linked": [
-    {
-      "declarations": [
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
-      "match": {
-        "countPlural=other": "还挂着 {count} 个触发器，没删；不用了就在下面摘下。"
-      }
-    }
-  ],
-  "matter_due_in": [
-    {
-      "declarations": [
-        "input days",
-        "local daysPlural = days: plural"
-      ],
-      "selectors": [
-        "daysPlural"
-      ],
-      "match": {
-        "daysPlural=other": "还有 {days} 天"
-      }
-    }
-  ],
-  "matter_due_overdue": [
-    {
-      "declarations": [
-        "input days",
-        "local daysPlural = days: plural"
-      ],
-      "selectors": [
-        "daysPlural"
-      ],
-      "match": {
-        "daysPlural=other": "超期 {days} 天"
-      }
-    }
-  ],
-  "matter_due_today": "今天到期",
-  "matter_due_tomorrow": "明天到期",
   "matter_error_create": "没建成：{message}",
   "matter_error_edit": "没改成：{message}",
-  "matter_field_due": "截止",
-  "matter_field_next": "下一步",
-  "matter_field_standard": "标准",
-  "matter_field_waiting": "在等",
-  "matter_form_due": "截止日期",
-  "matter_form_due_hint": "清空日期就是不再设截止。",
-  "matter_form_next": "下一步",
-  "matter_form_next_hint": "一句话；留空就是清掉",
-  "matter_form_resume_next": "接下来做什么（可不填）",
-  "matter_form_standard": "要维持的标准",
-  "matter_form_standard_hint": "留空就是清掉",
-  "matter_form_title_area": "名称",
   "matter_form_title_goal": "标题",
   "matter_form_waiting": "在等谁、等什么",
   "matter_kv_closed": "结案",
@@ -426,18 +343,10 @@
   "matter_kv_updated": "更新",
   "matter_new_busy": "正在建",
   "matter_new_button": "新建",
-  "matter_new_due": "截止日期（可不填）",
   "matter_new_one_line": "一句话",
   "matter_new_submit": "建好",
   "matter_not_set": "没设",
   "matter_save": "保存",
-  "matter_status_active": "在做",
-  "matter_status_done": "完成",
-  "matter_status_dropped": "放弃",
-  "matter_status_parked": "搁置",
-  "matter_status_retired": "不再管",
-  "matter_status_waiting": "在等",
-  "matter_submit_resume": "继续",
   "matter_submit_wait": "转为在等",
   "matter_unlink": "解除关联",
   "mcp_col_server": "服务器",
@@ -935,14 +844,9 @@
   "goal_display_planned": "待开始",
   "goal_display_in_progress": "进行中",
   "goal_display_waiting": "在等",
-  "goal_display_stale": "等待失效",
   "goal_display_needs_you": "等你处理",
-  "goal_display_parked": "搁置",
   "goal_display_done": "已完成",
   "goal_display_canceled": "已放弃",
-  "goal_display_retired": "不再管",
-  "goal_no_wake": "没有后续安排",
-  "goal_no_wake_hint": "当前没有任务或定时安排会自动继续这件事。可以恢复事项并写下下一步。",
   "matter_field_done_means": "完成标准",
   "matter_form_done_means": "完成标准",
   "matter_form_done_means_hint": "怎样算做完？写一句。",
@@ -968,8 +872,8 @@
   "goal_ask_busy": "发送中……",
   "goal_ask_error": "没能发出答复：{message}",
   "goal_wakes": "等待条件",
-  "goal_wake_automation": "定时 #{id}",
-  "goal_wake_cron": "重复的定时 {id}",
+  "goal_automations": "相关定时",
+  "goal_automations_empty": "没有定时与这件事关联。",
   "goal_wake_worker": "后台任务 #{id}",
   "suggestions_accept": "采纳",
   "suggestions_dismiss": "不用了",
@@ -1019,8 +923,6 @@
   "automation_look_weekdays": "仅工作日",
   "automation_look_focus": "关注重点",
   "automation_look_focus_hint": "可选；留空按默认项检查",
-  "automation_unscheduled_areas": "还没定时的领域",
-  "automation_unscheduled_areas_hint": "这些旧领域还没有定时，打开后可以决定转成事项、设定时或不再管。",
   "nav_bots": "助手",
   "nav_back_bots": "返回助手",
   "nav_back_bot": "返回这个助手",
@@ -1331,7 +1233,6 @@
   "worker_detail_opening_chat": "这是一段对话，正在打开…",
   "worker_detail_to_activity": "回到动态",
   "worker_detail_to_chats": "去对话列表",
-  "activity_wake_at": "{when} 触发",
   "activity_checked": "核对：{text}",
   "activity_done_means": "完成标准：{text}",
   "activity_tracked_empty": "现在没有在追踪的事项，也没有在跑的后台任务。",

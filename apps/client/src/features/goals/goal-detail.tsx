@@ -1,5 +1,5 @@
 import { actMatter, addMatterNote, assignMatter, isApiError, keys, useBots, useInterventions, useMatter, uuid } from "@komo/api";
-import type { ActivityWaiting, Matter, MatterActionRequest, MatterActivity, MatterDetail, MatterTrigger } from "@komo/protocol";
+import type { ActivityWaiting, Matter, MatterActionRequest, MatterActivity, MatterDetail, MatterLink, MatterStatus } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useState, type FormEvent, type ReactNode } from "react";
@@ -16,53 +16,30 @@ import { formatRelative } from "@/lib/format";
 import { showToast } from "@/lib/toast";
 import { m } from "@/paraglide/messages.js";
 import { AskCard } from "./ask-card";
-import { displayLabel, displayTone, dueOf, formatInstantDay, isClosed, isOngoing, isTracked, serverText, statusLabel } from "./model";
+import { displayTone, formatInstantDay, isClosed, serverText, statusLabel } from "./model";
 import { FormError, Hint, Input, ItemBody, itemClass, Kv, Label, linkClass, listClass, Notice, Pill, Section, Textarea, TextButton } from "./parts";
 import { GoalChips, GoalTimeline, useBotIndex } from "./goal-timeline";
-import { ScheduleRow } from "./schedule";
 import { BackLink, Chip } from "./timeline-ui";
 
-// 每个状态能做什么（docs/goals.md §4 的表；「不再追踪」对有终点的目标是搁置 `park`，对没有终点的是 `retire`，docs/redesign.md §1.4）。
-type Verb = "done" | "next" | "wait" | "park" | "edit" | "drop" | "resume" | "reopen" | "retire" | "unlink";
-interface Action {
-  verb: Verb;
+// 状态菜单（docs/slim.md §6）：没结案的可以改成计划中 / 进行中 / 等待中（要说明）、完成、取消；结案的只能重开。
+type Verb = "set" | "done" | "cancel";
+type Form = "waiting" | "edit";
+
+interface Choice {
+  /** 选项的值：`status:xxx` 是 `set --status`，`done` / `cancel` 是结案，`edit` 打开标题与完成标准的表单。 */
+  value: string;
   label: string;
-  /** 要先填字的动作：展开一张小表单，不直接发。 */
-  form?: boolean;
-  primary?: boolean;
-  /** 次要的文字动作。 */
-  text?: boolean;
 }
 
-function actionsOf(matter: Matter): Action[] {
-  const retrack: Action = { verb: matter.state === "parked" ? "resume" : "reopen", label: m.goal_act_retrack(), primary: true };
-  if (isClosed(matter)) return [retrack];
-  const edit: Action = { verb: "edit", label: isOngoing(matter) ? m.matter_act_edit_area() : m.matter_act_edit(), form: true, text: true };
-  if (isOngoing(matter)) return [edit, { verb: "retire", label: m.goal_act_untrack(), text: true }];
-  const drop: Action = { verb: "drop", label: m.matter_act_drop(), text: true };
-  const untrack: Action = { verb: "park", label: m.goal_act_untrack(), text: true };
-  if (matter.state === "active")
-    return [
-      { verb: "done", label: m.matter_act_done(), primary: true },
-      { verb: "next", label: matter.next ? m.matter_act_next_edit() : m.matter_act_next_write(), form: true },
-      edit,
-      untrack,
-      drop,
-    ];
-  if (matter.state === "waiting")
-    return [
-      { verb: "resume", label: m.matter_act_resume_wait(), form: true, primary: true },
-      { verb: "done", label: m.matter_act_done() },
-      edit,
-      untrack,
-      drop,
-    ];
-  // 搁置着的目标
-  return [retrack, { verb: "done", label: m.matter_act_done() }, edit, drop];
-}
-
-interface Receipt {
-  stillLinked: number;
+function choicesOf(matter: Matter): Choice[] {
+  if (isClosed(matter)) return [{ value: "status:in_progress", label: m.goal_act_retrack() }];
+  const open: MatterStatus[] = ["planned", "in_progress", "waiting"];
+  return [
+    ...open.filter((status) => status !== matter.status).map((status) => ({ value: `status:${status}`, label: statusLabel(status) })),
+    { value: "done", label: m.matter_act_done() },
+    { value: "edit", label: m.matter_act_edit() },
+    { value: "cancel", label: m.matter_act_drop() },
+  ];
 }
 
 /** 目标详情页（docs/web.md §12）：`/goals/$id`。 */
@@ -90,29 +67,24 @@ export function GoalDetailPage({ id }: { id: string }) {
 }
 
 function GoalDetail({ detail }: { detail: MatterDetail }) {
-  const { matter, schedule, overview, today, status } = detail;
+  const { matter, overview, attention, automations } = detail;
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const bot = useDefaultBot();
-  const [form, setForm] = useState<Verb | null>(null);
+  const [form, setForm] = useState<Form | null>(null);
   const [editingDescription, setEditingDescription] = useState(false);
-  const [busy, setBusy] = useState<Verb | "stop" | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
   const [fail, setFail] = useState("");
-  const [receipt, setReceipt] = useState<Receipt | null>(null);
 
   const closed = isClosed(matter);
-  const tracked = isTracked(matter);
-  const ongoing = isOngoing(matter);
-  const due = dueOf(matter, today);
   const chat = overview?.chat;
-  const triggers = matter.triggers ?? [];
+  const links = matter.links ?? [];
   const activity = overview?.activity ?? [];
   const latest = activity.filter(({ task }) => task.source === "dispatched")
     .sort((a, b) => Date.parse(b.task.ended_at ?? b.task.started_at) - Date.parse(a.task.ended_at ?? a.task.started_at))[0]?.task;
-  const waitingForOwner = !!status?.intervention || activity.some((row) => row.waiting);
-  const needsOwner = status?.display === "needs_you" || !!status?.question || waitingForOwner;
-  const display = status?.display;
-  const review = tracked && !ongoing && !needsOwner && matter.state !== "waiting" && latest?.outcome === "done" && latest.ended_at
+  const waitingForOwner = !!attention?.intervention || activity.some((row) => row.waiting);
+  const needsOwner = matter.status === "needs_you" || !!attention?.question || waitingForOwner;
+  const review = !closed && !needsOwner && matter.status !== "waiting" && latest?.outcome === "done" && latest.ended_at
     && Date.parse(latest.ended_at) >= Date.parse(matter.updated_at)
     && !activity.some(({ task }) => task.state === "running" || task.state === "waiting");
 
@@ -127,14 +99,11 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
     setBusy(verb);
     setFail("");
     try {
-      const response = await actMatter(matter.id, verb, {
-        kind: matter.kind,
+      await actMatter(matter.id, verb, {
         expected_revision: matter.revision,
         request_key: `web:matter:${matter.id}:${verb}:${uuid()}`,
         ...fields,
       });
-      const stillLinked = response.still_linked?.length ?? 0;
-      setReceipt(stillLinked ? { stillLinked } : null);
       setForm(null);
       await refresh();
       setBusy(null);
@@ -151,21 +120,23 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
     const data = new FormData(event.currentTarget);
     const v = (key: string) => String(data.get(key) ?? "").trim();
     switch (form) {
-      case "next":
-        return void run("next", { next: v("next") });
-      case "wait":
-        return void run("wait", { waiting_for: v("waiting_for") });
-      case "resume":
-        return void run("resume", v("next") ? { next: v("next") } : {});
+      case "waiting":
+        return void run("set", { status: "waiting", note: v("note") });
       case "edit": {
         const fields: MatterActionRequest = { title: v("title") };
-        if (!ongoing) {
-          if (v("due")) fields.due = v("due");
-          else if (matter.due) fields.clear_due = true;
-        } else fields.standard = v("standard");
-        return void run("edit", fields);
+        if (v("done_means") && v("done_means") !== matter.done_means) fields.done_means = v("done_means");
+        return void run("set", fields);
       }
     }
+  };
+
+  const choose = (value: string) => {
+    if (value === "done") return void run("done");
+    if (value === "cancel") return void run("cancel");
+    if (value === "edit") return void (setForm("edit"), setFail(""));
+    const status = value.slice("status:".length) as MatterStatus;
+    if (status === "waiting") return void (setForm("waiting"), setFail(""));
+    void run("set", { status });
   };
 
   const openChat = () => {
@@ -176,30 +147,10 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
     void navigate({ to: "/bots/$id", params: { id: bot.id } });
   };
 
-  const actions = actionsOf(matter);
-  const kv: ([string, ReactNode] | false)[] = ongoing
-    ? [matter.standard ? [m.matter_field_standard(), matter.standard] : false]
-    : [
-        [m.matter_field_done_means(), matter.done_means ?? <span className="text-muted">{m.matter_not_set()}</span>],
-        matter.state === "waiting" && !!matter.waiting_for && [m.matter_field_waiting(), matter.waiting_for],
-        [m.matter_field_next(), matter.next ?? <span className="text-muted">—</span>],
-        [
-          m.matter_field_due(),
-          due ? (
-            <>
-              {due.text}
-              {due.sub && (
-                <>
-                  {" · "}
-                  <span className={due.bad ? "text-negative" : undefined}>{due.sub}</span>
-                </>
-              )}
-            </>
-          ) : (
-            <span className="text-muted">{m.matter_not_set()}</span>
-          ),
-        ],
-      ];
+  const choices = choicesOf(matter);
+  const kv: ([string, ReactNode] | false)[] = [
+    [m.matter_field_done_means(), matter.done_means ?? <span className="text-muted">{m.matter_not_set()}</span>],
+  ];
 
   const botOf = useBotIndex();
   const owner = botOf(overview?.bot);
@@ -217,28 +168,22 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
         {matter.title}
       </h1>
       <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-label text-muted">
-        <Pill tone={display === "needs_you" ? "wait" : status ? displayTone(status) : matter.state === "waiting" ? "wait" : tracked ? undefined : "off"}>
-          {display ? displayLabel(display) : tracked ? m.goal_tracking() : statusLabel(matter.state)}
-        </Pill>
-        {status?.no_wake && status.display !== "stale" && <Pill tone="bad">{m.goal_no_wake()}</Pill>}
+        <Pill tone={displayTone(matter.status)}>{statusLabel(matter.status)}</Pill>
         <NativeSelect
           aria-label={m.detail_status_change()}
           value=""
           disabled={busy !== null}
           onChange={(event) => {
-            const action = actions.find((a) => a.verb === event.target.value);
-            if (!action) return;
-            if (action.form) return void (setForm(action.verb), setFail(""));
-            void run(action.verb);
+            if (event.target.value) choose(event.target.value);
           }}
           className="w-auto min-w-0"
         >
           <option value="">{m.detail_status_change()}</option>
-          {actions.map((a) => (
-            <option key={a.verb} value={a.verb}>{a.label}</option>
+          {choices.map((choice) => (
+            <option key={choice.value} value={choice.value}>{choice.label}</option>
           ))}
         </NativeSelect>
-        <span>{meta}{ongoing ? " · " + m.goal_ongoing() : ""}</span>
+        <span>{meta}</span>
       </div>
 
       <div className="mt-4 flex flex-wrap gap-2">
@@ -252,22 +197,21 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
 
       {needsOwner && (
         <section aria-label={m.activity_attention()} className="mt-4 grid gap-3">
-          {status?.question && <AskCard matter={matter.id} question={status.question} />}
-          {waitingForOwner && <PendingIssues activity={activity} intervention={status?.intervention} />}
+          {attention?.question && <AskCard matter={matter.id} question={attention.question} />}
+          {waitingForOwner && <PendingIssues activity={activity} intervention={attention?.intervention} />}
         </section>
       )}
 
       {fail && <FormError>{fail}</FormError>}
-      {receipt && <ReceiptView receipt={receipt} />}
-      {form && <ActionForm key={form} verb={form} matter={matter} busy={busy !== null} onSubmit={submit} onCancel={() => (setForm(null), setFail(""))} />}
+      {form && <ActionForm key={form} form={form} matter={matter} busy={busy !== null} onSubmit={submit} onCancel={() => (setForm(null), setFail(""))} />}
 
       {editingDescription ? (
         <DescriptionForm
           initial={matter.description ?? ""}
-          busy={busy === "edit"}
+          busy={busy === "set"}
           onCancel={() => setEditingDescription(false)}
           onSave={async (text) => {
-            if (await run("edit", { description: text })) setEditingDescription(false);
+            if (await run("set", { description: text })) setEditingDescription(false);
           }}
         />
       ) : (
@@ -280,14 +224,10 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
       )}
 
       <Kv rows={kv} />
-      {review && latest ? (
+      {review && latest && (
         <Notice>
           <p>{m.activity_review()}</p>
           <Link to="/activity/worker/$session" params={{ session: latest.session }} className={linkClass}>{m.activity_review_link()}</Link>
-        </Notice>
-      ) : (status?.display === "stale" || status?.no_wake) && (
-        <Notice>
-          <p>{m.goal_no_wake_hint()}</p>
         </Notice>
       )}
 
@@ -298,16 +238,31 @@ function GoalDetail({ detail }: { detail: MatterDetail }) {
 
       <Section title={m.detail_more()}>
         {!closed && <AssigneeMenu matter={matter} />}
-        <div className="mt-3">
-          <ScheduleRow matter={matter} schedule={schedule} />
-        </div>
-        {triggers.length > 0 && (
+        {links.length > 0 && (
           <div className={listClass + " mt-3"}>
-            {triggers.map((trigger) => (
-              <WaitRow key={JSON.stringify(trigger)} trigger={trigger} />
+            {links.map((link) => (
+              <LinkRow key={JSON.stringify(link)} link={link} />
             ))}
           </div>
         )}
+        <div className="mt-3">
+          <h3 className="m-0 mb-1.5 text-small font-medium text-faint">{m.goal_automations()}</h3>
+          {automations && automations.length > 0 ? (
+            <div className={listClass}>
+              {automations.map((automation) => (
+                <div key={automation.id} className={itemClass}>
+                  <ItemBody
+                    icon={<Icon name="clock" />}
+                    title={<Link to="/automations" className={linkClass}>{automation.title}</Link>}
+                    desc={`${automation.schedule} · ${automation.state}`}
+                  />
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="m-0 text-label text-muted">{m.goal_automations_empty()}</p>
+          )}
+        </div>
         <Kv
           rows={[
             [m.matter_kv_created(), <span className="tabular-nums">{formatInstantDay(matter.created_at)}</span>],
@@ -388,24 +343,14 @@ function DescriptionForm({ initial, busy, onSave, onCancel }: { initial: string;
   );
 }
 
-/** 结案的回执：还挂着几个触发器（不自动删，去留由你定）。 */
-function ReceiptView({ receipt }: { receipt: Receipt }) {
-  if (!receipt.stillLinked) return null;
-  return (
-    <Notice>
-      <p>{m.matter_closure_linked({ count: receipt.stillLinked })}</p>
-    </Notice>
-  );
-}
-
 function ActionForm({
-  verb,
+  form,
   matter,
   busy,
   onSubmit,
   onCancel,
 }: {
-  verb: Verb;
+  form: Form;
   matter: Matter;
   busy: boolean;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
@@ -419,56 +364,41 @@ function ActionForm({
       <Button onClick={onCancel}>{m.cancel()}</Button>
     </div>
   );
-  const wrap = (children: ReactNode) => (
+  return (
     <form onSubmit={onSubmit} className="mt-4 border-t border-rule pt-1">
-      {children}
+      {form === "waiting" ? (
+        <>
+          <Label htmlFor="mf-wait">{m.matter_form_waiting()}</Label>
+          <Input id="mf-wait" name="note" maxLength={300} required />
+          {buttons(m.matter_submit_wait())}
+        </>
+      ) : (
+        <>
+          <Label htmlFor="mf-title">{m.matter_form_title_goal()}</Label>
+          <Input id="mf-title" name="title" defaultValue={matter.title} maxLength={80} required />
+          <Label htmlFor="mf-done">{m.matter_form_done_means()}</Label>
+          <Input id="mf-done" name="done_means" defaultValue={matter.done_means ?? ""} maxLength={300} placeholder={m.matter_form_done_means_placeholder()} />
+          {buttons(m.matter_save())}
+        </>
+      )}
     </form>
   );
-  if (verb === "next")
-    return wrap(
-      <>
-        <Label htmlFor="mf-next">{m.matter_form_next()}</Label>
-        <Input id="mf-next" name="next" defaultValue={matter.next ?? ""} maxLength={300} placeholder={m.matter_form_next_hint()} />
-        {buttons(m.matter_save())}
-      </>,
+}
+
+function LinkRow({ link }: { link: MatterLink }) {
+  const title =
+    link.kind === "worker" ? (
+      <Link to="/activity/worker/$session" params={{ session: link.handle }} className={linkClass}>{m.goal_wake_worker({ id: link.handle })}</Link>
+    ) : link.kind === "url" ? (
+      <a href={link.url} target="_blank" rel="noreferrer" className={linkClass}>{link.url}</a>
+    ) : (
+      link.path
     );
-  if (verb === "wait")
-    return wrap(
-      <>
-        <Label htmlFor="mf-wait">{m.matter_form_waiting()}</Label>
-        <Input id="mf-wait" name="waiting_for" defaultValue={matter.waiting_for ?? ""} maxLength={300} required />
-        {buttons(m.matter_submit_wait())}
-      </>,
-    );
-  if (verb === "resume")
-    return wrap(
-      <>
-        <Label htmlFor="mf-resume">{m.matter_form_resume_next()}</Label>
-        <Input id="mf-resume" name="next" defaultValue={matter.next ?? ""} maxLength={300} />
-        {buttons(m.matter_submit_resume())}
-      </>,
-    );
-  if (verb === "edit")
-    return wrap(
-      <>
-        <Label htmlFor="mf-title">{isOngoing(matter) ? m.matter_form_title_area() : m.matter_form_title_goal()}</Label>
-        <Input id="mf-title" name="title" defaultValue={matter.title} maxLength={80} required />
-        {isOngoing(matter) ? (
-          <>
-            <Label htmlFor="mf-standard">{m.matter_form_standard()}</Label>
-            <Input id="mf-standard" name="standard" defaultValue={matter.standard ?? ""} maxLength={300} placeholder={m.matter_form_standard_hint()} />
-          </>
-        ) : (
-          <>
-            <Label htmlFor="mf-due">{m.matter_form_due()}</Label>
-            <Input id="mf-due" name="due" type="date" defaultValue={matter.due ?? ""} />
-            <Hint>{m.matter_form_due_hint()}</Hint>
-          </>
-        )}
-        {buttons(m.matter_save())}
-      </>,
-    );
-  return null;
+  return (
+    <div className={itemClass}>
+      <ItemBody icon={<Icon name={link.kind === "worker" ? "worker" : link.kind === "url" ? "globe" : "file"} />} title={title} />
+    </div>
+  );
 }
 
 function PendingIssues({ activity, intervention }: { activity: MatterActivity[]; intervention?: ActivityWaiting }) {
@@ -481,25 +411,6 @@ function PendingIssues({ activity, intervention }: { activity: MatterActivity[];
     return target && <Link to="/sessions/$sessionId" params={{ sessionId: target }} className={linkClass}>{m.issue_details()}</Link>;
   }
   return issues.map((issue) => <IssueCard key={issue.handle} item={issue} />);
-}
-
-function WaitRow({ trigger }: { trigger: MatterTrigger }) {
-  return (
-    <div className={itemClass}>
-      <ItemBody icon={<Icon name="clock" />} title={wakeText(trigger)} />
-    </div>
-  );
-}
-
-function wakeText(trigger: MatterTrigger): string {
-  switch (trigger.kind) {
-    case "wake":
-      return m.goal_wake_automation({ id: trigger.wake });
-    case "cron":
-      return m.goal_wake_cron({ id: trigger.job });
-    case "task":
-      return m.goal_wake_worker({ id: trigger.handle });
-  }
 }
 
 /** 操作者加评论的输入框。 */

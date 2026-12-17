@@ -1,9 +1,11 @@
 //! 动态页聚合（`GET /v1/activity`）与 Worker 直查详情（`GET /v1/workers/{id}`）。
 //!
 //! 均为只读查询视图，不新增持久化表：
-//! - `GET /v1/activity` 一次性聚合 `attention`（未答 `Ask`、未答 `Intervention`、待处理 `Suggestion`）、
-//!   `tracked`（排除 `NeedsYou` 的追踪中事项行 + 没挂事项的在跑 worker / 待触发一次性唤醒）、
-//!   `done`（已结案/搁置事项 + 已完成且不在待答复的 worker + 未挂事项非内置重复定时最近一次非排队执行）。
+//! - `GET /v1/activity` 一次性聚合，只做展示，不推导业务状态（`docs/slim.md` §7）：
+//!   `attention`（等你处理：未答 `Ask`、未答 `Intervention`、待处理 `Suggestion`）、
+//!   `tracked`（进行中：没结案的 Item 行 + 没挂 Item 的在跑 worker）、
+//!   `done`（已完成：done / canceled 的 Item + 已完成且不在待答复的 worker）。
+//!   已经 link 到某个 Item 的 worker 不再单列，只在 Item 行尾计数；Automation 走自己的页面。
 //! - `GET /v1/workers/{id}` 支持按 `session` ID 或短号 `handle` 直查任意 dispatched worker
 //!   （包括超出 12/60 条截断的早期 worker 及已归档 `TaskState::Archived` 的 worker）。
 
@@ -13,22 +15,20 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
 use jiff::Timestamp;
-use komo_kernel::cron::{FiringStatus, JobStatus};
 use komo_kernel::durable::{ConversationId, SessionKind, SessionLifecycle, SessionRecord};
 use komo_kernel::protocol::config::ConfigSnapshot;
 use komo_kernel::protocol::http::{
-    ActivityAttention, ActivityCronRun, ActivityDone, ActivityItemRow, ActivityQuery,
-    ActivityResponse, ActivityTracked, ActivityWorker, ErrorCode, ItemDisplay, TaskSource,
-    TaskState, TaskSummary, WorkerBotInfo, WorkerDetailResponse,
+    ActivityAttention, ActivityDone, ActivityItemRow, ActivityQuery, ActivityResponse,
+    ActivityTracked, ActivityWorker, ErrorCode, TaskSource, TaskState, TaskSummary, WorkerBotInfo,
+    WorkerDetailResponse,
 };
 use komo_kernel::types::handle::parse_handle;
-use komo_kernel::types::item::{Item, ItemState};
+use komo_kernel::types::item::{Item, ItemLink};
 use komo_kernel::types::suggestion::SuggestionStatus;
 
-use super::bots::{automation_owner, bot_of_session};
+use super::bots::bot_of_session;
 use super::durable::DurableCore;
 use super::error::{OperationError, OperationResult};
-use super::look_around::is_builtin_job;
 use super::state::GatewayState;
 use super::{items, sessions};
 
@@ -108,15 +108,15 @@ pub(crate) async fn overview(
         None => None,
     };
 
-    let all_items = state
+    let mut all_items = state
         .items
-        .list(None, true)
+        .list(true)
         .await
         .map_err(super::item_ops::failure)?;
     let data = items::ActivityData::load(state).await?;
-    let (mut status_map, asks) = items::statuses(state, &all_items, &data).await?;
+    let (_, asks) = items::attention(state, &all_items, &data).await?;
+    items::show_open_asks(&mut all_items, &asks);
     let items::ActivityData {
-        registries,
         tasks,
         interventions,
         intervention_goals,
@@ -163,7 +163,7 @@ pub(crate) async fn overview(
 
     let open_items: Vec<&Item> = all_items
         .iter()
-        .filter(|item| !item.state.is_closed())
+        .filter(|item| !item.status.is_closed())
         .collect();
     for summary in interventions {
         let bot_id = bot_of_session(core, Some(summary.session.as_str()), &default).await;
@@ -231,6 +231,18 @@ pub(crate) async fn overview(
         })
         .collect();
 
+    // worker 短号 → 挂着它的 Item（按事项的 links，先到先得）。
+    let mut linked_item: HashMap<&str, &str> = HashMap::new();
+    for item in &all_items {
+        for link in &item.links {
+            if let ItemLink::Worker { handle } = link {
+                linked_item
+                    .entry(handle.as_str())
+                    .or_insert(item.id.as_str());
+            }
+        }
+    }
+
     // 2a. Workers（全量扫描活着的 dispatched worker，不受 12/60 截断）
     let mut tracked_workers = Vec::new();
     let mut done_workers = Vec::new();
@@ -248,7 +260,12 @@ pub(crate) async fn overview(
             continue;
         }
         let live = worker_live(&task);
-        if let Some(matter_id) = worker_matter(&task)
+        // 已经 link 到某个 Item 的 worker 不再单列，只在那个 Item 行尾计数；没 link 的，看它自己带的事项键。
+        let linked = linked_item
+            .get(task.handle.as_str())
+            .copied()
+            .or_else(|| worker_matter(&task));
+        if let Some(matter_id) = linked
             && let Some(bucket) = buckets.get_mut(matter_id)
         {
             bucket.attached_count += 1;
@@ -272,86 +289,29 @@ pub(crate) async fn overview(
         }
     }
 
-    // 2b. 一次性待触发唤醒（kind == "once" && state == "pending"）
-    let mut tracked_wakes = Vec::new();
-    for record in registries.wakes.iter().filter(|r| r.is_pending()) {
-        let wake = crate::http::v2::automations::wake_summary(state, record)
-            .await
-            .map_err(|failure| OperationError(failure.error))?;
-        if let Some(want) = filter_bot.as_deref()
-            && automation_owner(core, &wake, &default).await != want
-        {
-            continue;
-        }
-        if let Some(item_id) = wake.item.as_deref()
-            && let Some(bucket) = buckets.get_mut(item_id)
-        {
-            bucket.attached_count += 1;
-            bucket.attached_live = true;
-            continue;
-        }
-        tracked_wakes.push(wake);
-    }
-
-    // 3. 事项分栏：NeedsYou 已进 attention，不重复列进 tracked.items；其余按 live || active/waiting 分到 tracked / done
+    // 3. 事项分栏：没结案的进「进行中」，done / canceled 进「已完成」。
     let mut tracked_items = Vec::new();
     let mut done_items = Vec::new();
     for matter in all_items {
-        let Some(status) = status_map.remove(matter.id.as_str()) else {
-            continue;
-        };
-        if status.display == ItemDisplay::NeedsYou {
-            continue;
-        }
         let Some(bucket) = buckets.remove(matter.id.as_str()) else {
             continue;
         };
-        let is_tracked =
-            bucket.attached_live || matches!(matter.state, ItemState::Active | ItemState::Waiting);
-        if is_tracked {
-            tracked_items.push(ActivityItemRow {
-                matter,
-                status,
-                attached_count: bucket.attached_count,
-                attached_live: bucket.attached_live,
-                time: bucket.time,
-            });
-        } else {
+        if matter.status.is_closed() {
             let time = matter.closed_at.unwrap_or(matter.updated_at);
             done_items.push(ActivityItemRow {
                 matter,
-                status,
                 attached_count: bucket.attached_count,
                 attached_live: false,
                 time,
             });
+        } else {
+            tracked_items.push(ActivityItemRow {
+                matter,
+                attached_count: bucket.attached_count,
+                attached_live: bucket.attached_live,
+                time: bucket.time,
+            });
         }
-    }
-
-    // 4. done.cron_runs：未挂事项的非内置重复定时最近一次非 queued 执行记录
-    let mut cron_runs = Vec::new();
-    for job in registries.jobs {
-        if is_builtin_job(job.id.as_str()) || job.status != JobStatus::Active || job.item.is_some()
-        {
-            continue;
-        }
-        if filter_bot.as_deref().is_some_and(|want| want != default) {
-            continue;
-        }
-        let firings = state.cron.firings(&job.id, 1).await?;
-        let Some(last) = firings.into_iter().next() else {
-            continue;
-        };
-        if last.status == FiringStatus::Queued {
-            continue;
-        }
-        cron_runs.push(ActivityCronRun {
-            id: job.id.to_string(),
-            title: job.name,
-            status: last.status,
-            error: last.error,
-            at: last.scheduled_at,
-        });
     }
 
     tracked_items.sort_by(|a, b| b.time.cmp(&a.time));
@@ -366,14 +326,12 @@ pub(crate) async fn overview(
             .cmp(&worker_time(&a.task))
             .then_with(|| a.task.session.as_str().cmp(b.task.session.as_str()))
     });
-    cron_runs.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.id.cmp(&b.id)));
 
     let mut done = ActivityDone {
         total: None,
         next_cursor: None,
         items: done_items,
         workers: done_workers,
-        cron_runs,
     };
     page_done(&mut done, &query)?;
     Ok(ActivityResponse {
@@ -381,7 +339,6 @@ pub(crate) async fn overview(
         tracked: ActivityTracked {
             items: tracked_items,
             workers: tracked_workers,
-            wakes: tracked_wakes,
         },
         done,
     })
@@ -399,7 +356,7 @@ fn page_done(done: &mut ActivityDone, query: &ActivityQuery) -> OperationResult<
     if !(1..=200).contains(&limit) {
         return Err(OperationError::invalid("done_limit 应为 1 到 200"));
     }
-    // 三类各自已按时间、id 排序。只合并键，按同一条时间线切页，避免复制事项正文。
+    // 两类各自已按时间、id 排序。只合并键，按同一条时间线切页，避免复制事项正文。
     let mut keys: Vec<DoneKey<'_>> = done
         .items
         .iter()
@@ -409,11 +366,6 @@ fn page_done(done: &mut ActivityDone, query: &ActivityQuery) -> OperationResult<
                 .iter()
                 .map(|r| (Reverse(worker_time(&r.task)), 1, r.task.session.as_str())),
         )
-        .chain(
-            done.cron_runs
-                .iter()
-                .map(|r| (Reverse(r.at), 2, r.id.as_str())),
-        )
         .collect();
     keys.sort_unstable();
     done.total = Some(keys.len() as u32);
@@ -422,7 +374,7 @@ fn page_done(done: &mut ActivityDone, query: &ActivityQuery) -> OperationResult<
         let bytes = URL_SAFE_NO_PAD.decode(raw).map_err(|_| invalid())?;
         let (at, kind, id): (Reverse<Timestamp>, usize, String) =
             serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-        if kind > 2 || id.is_empty() {
+        if kind > 1 || id.is_empty() {
             return Err(invalid());
         }
         keys.partition_point(|key| *key <= (at, kind, id.as_str()))
@@ -435,7 +387,7 @@ fn page_done(done: &mut ActivityDone, query: &ActivityQuery) -> OperationResult<
         done.next_cursor = Some(URL_SAFE_NO_PAD.encode(bytes));
     }
     let counts = |slice: &[DoneKey<'_>]| {
-        let mut count = [0; 3];
+        let mut count = [0; 2];
         for &(_, kind, _) in slice {
             count[kind] += 1;
         }
@@ -449,7 +401,6 @@ fn page_done(done: &mut ActivityDone, query: &ActivityQuery) -> OperationResult<
     }
     slice(&mut done.items, skip[0], take[0]);
     slice(&mut done.workers, skip[1], take[1]);
-    slice(&mut done.cron_runs, skip[2], take[2]);
     Ok(())
 }
 

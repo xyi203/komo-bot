@@ -1,19 +1,19 @@
-//! 目标与领域的线格式（`docs/goals.md` §4）：`GET/POST /v1/matters`、`GET /v1/matters/{id}`、
-//! `POST /v1/matters/{id}/{action}`，以及目标页要的 `GET /v1/matters/{id}/runs`（定时的运行历史）、
-//! `POST|DELETE /v1/matters/{id}/chat`（新开一段支线并绑定 / 解除，`docs/redesign.md` P22）。
+//! Item 的线格式（`docs/slim.md` §6、§7）：`GET/POST /v1/matters`、`GET /v1/matters/{id}`、
+//! `POST /v1/matters/{id}/{action}`、`POST /v1/matters/{id}/{note|ask|answer}`，以及
+//! `POST|DELETE /v1/matters/{id}/chat`（新开一段支线并绑定 / 解除）。路径里的 `matters` 是历史名。
 //!
 //! 带 `session` + `run` 的写 = Agent 在 Run 里推进（bash 子进程带着 `KOMO_SESSION` /
 //! `KOMO_RUN`）：改承诺的操作要这个 Run 里有用户原话；都不带 = 操作者在终端。只给一个报错，
 //! Agent 在 Run 里替用户改用户的东西，凭的只能是用户原话。
 
 use jiff::Timestamp;
-use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
-use crate::cron::{CronFiring, CronJob, FiringStatus, NotifyPolicy, OverlapPolicy};
-use crate::protocol::http::{ManualCronRunResponse, TaskSummary};
+use crate::cron::{NotifyPolicy, OverlapPolicy};
+use crate::protocol::http::TaskSummary;
+use crate::protocol::orchestrate::AutomationSummary;
 use crate::types::ids::{ItemId, RequestKey, RunId, SessionId};
-use crate::types::item::{Item, ItemKind, ItemTrigger, iso_date};
+use crate::types::item::{Item, ItemLink, ItemStatus};
 use crate::types::model::{Effort, ModelConfig};
 
 /// Item 评论日志里一条的种类（`docs/lean.md` §7.2）。
@@ -72,40 +72,12 @@ pub struct ItemNote {
     pub created_at: Timestamp,
 }
 
-/// 展示状态（`docs/lean.md` §7.1）：存储状态不加新值，这里是读出来的。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// 一个事项上「等你」的两件事（读出来的，不存）：未答的问题、关联的未答运行时介入。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(rename = "MatterDisplay"))]
-#[serde(rename_all = "snake_case")]
-pub enum ItemDisplay {
-    /// 进行中的目标，但此刻没有活着的 worker 或 Run 带着它。
-    Planned,
-    InProgress,
-    Waiting,
-    /// 等待中，但本次等待的唤醒已经失效且没有在跑的唤醒 Run。
-    Stale,
-    /// 有未答的问题或关联的未答介入。
-    NeedsYou,
-    Parked,
-    Done,
-    /// 放弃（`dropped`）。
-    Canceled,
-    /// 领域不再管。
-    Retired,
-}
-
-/// 一个事项读出来的状态。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(rename = "MatterStatus"))]
+#[cfg_attr(feature = "ts", ts(rename = "MatterAttention"))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
-pub struct ItemStatus {
-    pub display: ItemDisplay,
-    /// waiting，但挂着的唤醒一个都没有效了（automation 触发或取消了、worker 交回了）：
-    /// 没有东西会叫醒它（`⚠ 无唤醒`）。
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[cfg_attr(feature = "ts", ts(as = "Option<bool>"))]
-    pub no_wake: bool,
+pub struct ItemAttention {
     /// 未答的问题。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<ItemNote>,
@@ -191,20 +163,7 @@ pub struct ItemNoteReply {
     pub note: ItemNote,
 }
 
-/// 一个目标上的定时：配置与运行面（`docs/redesign.md` P8）。`job.id` 就是目标 id。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(rename = "MatterSchedule"))]
-#[cfg_attr(feature = "ts", ts(optional_fields))]
-pub struct ItemSchedule {
-    pub job: CronJob,
-    /// 最近一次触发（跳过也算）；没有就是还没响过。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last: Option<CronFiring>,
-}
-
-/// 设置或修改一个目标的定时：创建目标时随 [`ItemAddRequest::schedule`] 给全，之后用
-/// `schedule` 动词，**给出的字段才改**。
+/// 一个定时的配置（`komo automation create` 重复型登记时造 Cron Job 用）：**给出的字段才改**。
 ///
 /// `prompt` 与 `command` 二选一（命令直跑，不经模型）；都不给时到点做的事取目标的说明。
 /// 时区与 effort 在请求前校验，并指出支持值。
@@ -253,8 +212,6 @@ pub struct ScheduleSpec {
 /// `GET /v1/matters`。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemListQuery {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<ItemKind>,
     /// 带上结案的；默认只列未结案的。
     #[serde(default)]
     pub all: bool,
@@ -270,8 +227,7 @@ pub struct ItemShowQuery {
     pub session: Option<SessionId>,
 }
 
-/// 清单。`today` 是 Gateway 本地时区的今天：超期按它读（[`Item::is_overdue`]），客户端
-/// 不拿自己的时区再算一遍。
+/// 清单。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(rename = "MatterListResponse"))]
@@ -280,10 +236,6 @@ pub struct ItemListResponse {
     // 线上与存盘的键不动：代码里叫 `items`，序列化仍是 `matters`。
     #[serde(rename = "matters")]
     pub items: Vec<Item>,
-    /// 带定时的目标的定时（`job.id` 对得上 `matters[].id`）；没有定时的目标不在里面。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<ItemSchedule>>"))]
-    pub schedules: Vec<ItemSchedule>,
     /// 此刻在等你的目标：目标 id → 问话所在的对话与介入句柄（形状同目标活动的 `waiting`）。没有在等的
     /// 目标不出现；整张表为空时省略这个字段。
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -292,23 +244,20 @@ pub struct ItemListResponse {
         ts(as = "Option<std::collections::BTreeMap<String, ActivityWaiting>>")
     )]
     pub waiting: std::collections::BTreeMap<String, ActivityWaiting>,
-    /// 每个目标读出来的状态（展示状态、`⚠ 无唤醒`、未答的问题），键是目标 id。
+    /// 每个事项上等你的东西（未答的问题、未答的介入），键是事项 id；没有的不出现。
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     #[cfg_attr(
         feature = "ts",
-        ts(as = "Option<std::collections::BTreeMap<String, ItemStatus>>")
+        ts(as = "Option<std::collections::BTreeMap<String, ItemAttention>>")
     )]
-    pub status: std::collections::BTreeMap<String, ItemStatus>,
-    /// 「等你」清单：全部未答的问题，最早的在前（`docs/lean.md` §7.3）。
+    pub attention: std::collections::BTreeMap<String, ItemAttention>,
+    /// 「等你」清单：全部未答的问题，最早的在前。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts", ts(as = "Option<Vec<ItemAsk>>"))]
     pub asks: Vec<ItemAsk>,
-    #[serde(with = "iso_date")]
-    #[cfg_attr(feature = "ts", ts(type = "string"))]
-    pub today: Date,
 }
 
-/// 一条事项，以及读它时的今天（同 [`ItemListResponse::today`]）。所有写接口也回它。
+/// 一条事项。所有写接口也回它。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(rename = "MatterDetail"))]
@@ -317,27 +266,18 @@ pub struct ItemDetail {
     // 线上与存盘的键不动：代码里叫 `item`，序列化仍是 `matter`。
     #[serde(rename = "matter")]
     pub item: Item,
-    /// 这个目标的定时（没有就不带）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub schedule: Option<ItemSchedule>,
-    /// 只在 `run` 动词的回应里带：这次手动触发建出的会话与 Run。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fired: Option<ManualCronRunResponse>,
-    /// 目标页要的其余东西（绑定的支线、监听、活动）：只有 `GET /v1/matters/{id}` 带；
+    /// 详情页要的其余东西（绑定的支线、活动、评论）：只有 `GET /v1/matters/{id}` 带；
     /// 写接口的回应不带（要的话再读一次）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overview: Option<ItemOverview>,
-    /// 读出来的状态；写接口的回应不带。
+    /// 等你的东西；写接口的回应不带。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<ItemStatus>,
-    #[serde(with = "iso_date")]
-    #[cfg_attr(feature = "ts", ts(type = "string"))]
-    pub today: Date,
-    /// done / drop / retire 的回应带：这条结案的事项还挂着的触发器，提醒操作者去留（不自动删，
-    /// §8）。其余操作与没有挂着的时候为空。
+    pub attention: Option<ItemAttention>,
+    /// 关联到这个事项的 automation（`automations.item_id`）：定时 / 条件等待归 Automation 管，这里只展示。
+    /// 只有 `GET /v1/matters/{id}` 带。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<ItemTrigger>>"))]
-    pub still_linked: Vec<ItemTrigger>,
+    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<AutomationSummary>>"))]
+    pub automations: Vec<AutomationSummary>,
 }
 
 /// 目标绑定的支线对话（`docs/redesign.md` P22）。
@@ -427,88 +367,24 @@ pub struct ItemChatResponse {
     pub created: bool,
 }
 
-/// `GET /v1/matters/{id}/runs` 的 query：翻页用 `before`（上一页的 `next_before`）。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ItemRunsQuery {
-    /// 一页几条；不给 20，上限 100。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub limit: Option<u32>,
-    /// 只要计划时间早于它的（RFC 3339）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub before: Option<Timestamp>,
-}
-
-/// 定时触发的一条记录（`cron_firings` 的一行，加上读出来的实际时间与「在等你」）。
+/// `POST /v1/matters`：新建。`status` 缺省 `in_progress`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(rename = "MatterRun"))]
-#[cfg_attr(feature = "ts", ts(optional_fields))]
-pub struct ItemRun {
-    /// 计划时间。
-    #[cfg_attr(feature = "ts", ts(type = "string"))]
-    pub scheduled_at: Timestamp,
-    /// 实际触发的时刻（建出来的会话的创建时刻）；跳过的、没投成的没有。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(type = "string"))]
-    pub fired_at: Option<Timestamp>,
-    /// 记录里的状态：`queued` / `ok` / `error` / `waiting` / `skipped`。
-    pub status: FiringStatus,
-    /// `skipped` 的原因或 `error` 的错误。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    /// 触发时定时的版本。
-    pub job_version: u64,
-    /// 点进去看过程的句柄：会话与 Run。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session: Option<SessionId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub run: Option<RunId>,
-    /// 此刻停在等你上（同 [`ItemActivity::waiting`]）；`status` 不会变成 `waiting`，这一格是现读的。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub waiting: Option<ActivityWaiting>,
-}
-
-/// `GET /v1/matters/{id}/runs`：新的在前。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(rename = "MatterRunsResponse"))]
-#[cfg_attr(feature = "ts", ts(optional_fields))]
-pub struct ItemRunsResponse {
-    pub runs: Vec<ItemRun>,
-    /// 还有更早的：下一页的 `before`（这一页最后一条的计划时间）；没有更多就缺省。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(type = "string"))]
-    pub next_before: Option<Timestamp>,
-}
-
-/// `POST /v1/matters`：新建，`active`。`next` / `due` 只给 goal，`standard` 只给 area。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(rename = "MatterAddRequest"))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct ItemAddRequest {
-    pub kind: ItemKind,
     pub title: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub next: Option<String>,
-    #[serde(
-        default,
-        with = "iso_date::option",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[cfg_attr(feature = "ts", ts(type = "string"))]
-    pub due: Option<Date>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub standard: Option<String>,
-    /// 完成标准：怎样算做完。目标必填（`komo item add --done-means`）。
+    /// 完成标准：怎样算做完（可选）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub done_means: Option<String>,
     /// 说明。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// 同时给它一个定时：要给全（表达式、时区）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub schedule: Option<ScheduleSpec>,
+    pub status: Option<ItemStatus>,
+    /// 负责人：bot id；缺省 = 用户。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -521,52 +397,35 @@ pub struct ItemAddRequest {
 ///
 /// | action | 字段 |
 /// |---|---|
-/// | `next` | `next`（必填；空 = 清空下一步） |
-/// | `wait` | `waiting_for`（必填）、`wake`（必填：本会话待触发的 automation 或未交回的 worker） |
+/// | `set` | `title` / `description`（空 = 清空）/ `done_means` / `status`，至少一样；`status = waiting` 时 `note` 必填；对已结案项给 `status` 即重开 |
 /// | `done` | `force`（还有 worker 带着它时确认）、`checked`（核对说明：Run 里没有用户原话时必填） |
-/// | `resume` | `next`（可选） |
-/// | `link` / `unlink` | `trigger`（必填：Cron Job、automation 或 worker） |
-/// | `edit` | `title` / `due` / `clear_due`（goal）/ `done_means`（goal）/ `standard`（area；空 = 清空）/ `description`（空 = 清空），至少一样 |
-/// | `schedule` | `schedule`（[`ScheduleSpec`]，给出的字段才改；还没有定时时要给全） |
-/// | `unschedule` / `run` | 无 |
-/// | 其余 | 无 |
+/// | `cancel` | 无 |
+/// | `link` | `link`（必填：worker / url / file）、`remove`（摘掉） |
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(rename = "MatterActionRequest"))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct ItemActionRequest {
-    /// CLI 知道自己是 `komo goal` 还是 `komo area`：给了就核对，对不上报错（拿领域的 id 跑
-    /// `komo goal edit` 不该悄悄改了领域）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<ItemKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub next: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub waiting_for: Option<String>,
-    #[serde(
-        default,
-        with = "iso_date::option",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[cfg_attr(feature = "ts", ts(type = "string"))]
-    pub due: Option<Date>,
-    /// `--no-due`。
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[cfg_attr(feature = "ts", ts(as = "Option<bool>"))]
-    pub clear_due: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub standard: Option<String>,
-    /// `edit` 改完成标准（目标；不能清空）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub done_means: Option<String>,
     /// 说明；空串清空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// `wait` 要等的唤醒：本会话待触发的 automation 短号（`a7`）、`worker:#12`。
+    /// 完成标准（不能清空）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wake: Option<String>,
+    pub done_means: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<ItemStatus>,
+    /// `set --status waiting` 的说明（等什么），记成一条评论。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// `link` 要挂 / 摘的关联资源。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<ItemLink>,
+    /// `link --remove`。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>"))]
+    pub remove: bool,
     /// `done` 时还有 worker 带着这个 Item：确认仍要完成。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(feature = "ts", ts(as = "Option<bool>"))]
@@ -575,13 +434,7 @@ pub struct ItemActionRequest {
     /// 记成 Agent 的核对证据（不冒充用户原话）；有原话时可同时带。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked: Option<String>,
-    /// `schedule` 动词的内容。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub schedule: Option<ScheduleSpec>,
-    /// `link` / `unlink` 要挂 / 摘的触发器。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trigger: Option<ItemTrigger>,
-    /// 预期版本（`--revision N`）；不符报版本冲突。不带就按当前版本改（§4）。
+    /// 预期版本（`--revision N`）；不符报版本冲突。不带就按当前版本改。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_revision: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -597,37 +450,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_add_request_carries_the_due_date_as_iso_text() {
+    fn requests_round_trip_and_leave_unset_fields_out() {
         let request = ItemAddRequest {
-            kind: ItemKind::Goal,
             title: "发布观察".into(),
-            next: None,
-            due: Some(jiff::civil::date(2026, 11, 1)),
-            standard: None,
             done_means: Some("线上 5xx 低于 0.1%".into()),
             description: None,
-            schedule: None,
+            status: None,
+            assignee: None,
             session: None,
             run: None,
             request_key: None,
         };
         let json = serde_json::to_value(&request).unwrap();
-        assert_eq!(json["due"], "2026-11-01");
-        assert!(json.get("next").is_none());
+        assert!(json.get("description").is_none());
         let back: ItemAddRequest = serde_json::from_value(json).unwrap();
         assert_eq!(back, request);
-        // 只给必填字段也读得出来。
         let action: ItemActionRequest = serde_json::from_str("{}").unwrap();
         assert_eq!(action, ItemActionRequest::default());
-        // 挂触发器的请求体与没有触发器的回应：旧客户端读得懂，新字段为空时不出现。
         let link = ItemActionRequest {
-            trigger: Some(ItemTrigger::Task {
+            link: Some(ItemLink::Worker {
                 handle: "3f2a".into(),
             }),
             ..Default::default()
         };
         let json = serde_json::to_value(&link).unwrap();
-        assert_eq!(json["trigger"]["kind"], "task");
+        assert_eq!(json["link"]["kind"], "worker");
         assert_eq!(
             serde_json::from_value::<ItemActionRequest>(json).unwrap(),
             link

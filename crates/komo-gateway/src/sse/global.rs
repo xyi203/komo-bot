@@ -264,7 +264,7 @@ pub async fn snapshot(state: &GatewayState) -> Snapshot {
                 .collect(),
         );
     }
-    if let Ok(items) = state.items.list(None, false).await {
+    if let Ok(items) = state.items.list(false).await {
         now.items = Some(
             items
                 .iter()

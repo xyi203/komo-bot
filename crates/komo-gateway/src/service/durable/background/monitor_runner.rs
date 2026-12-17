@@ -42,7 +42,7 @@ use komo_runtime::durable::harness::{
 };
 use komo_tools::recovery::{ChildRegistry, Liveness, ProcessProbe, SysProcessProbe};
 use komo_tools::tools::BashTool;
-use komo_tools::tools::detach::Detacher;
+use komo_tools::tools::detach::{DetachedWait, Detacher};
 use komo_tools::tools::process::LiveChild;
 use komo_tools::tools::process::{
     ChildOutcome, ChildRegistration, ChildSpec, ProcessError, kill_process_group, run_child,
@@ -56,6 +56,7 @@ use super::super::orchestration::MonitorRunner;
 use crate::service::state::{GatewayState, protected_paths};
 
 pub mod detached;
+mod script;
 
 /// 第一行出来之后再等这么久，把连着出的行合进同一条事件。
 const BATCH_QUIET: Duration = Duration::from_secs(1);
@@ -74,6 +75,8 @@ const MAX_EVENTS: u64 = 200;
 const IN_FLIGHT_PATIENCE: Duration = Duration::from_secs(600);
 /// 结束消息里带 stderr 的最后几行。
 pub(crate) const STDERR_TAIL_LINES: usize = 20;
+/// `komo monitor wait` 晚到时还拿得到的最近结果条数。
+const RECENT_RESULTS: usize = 32;
 /// 停机时等泵收尾的上限（`run_child` 自己 TERM → KILL 各等 5 秒）。
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(12);
 
@@ -164,6 +167,10 @@ pub struct GatewayMonitorRunner {
     slot: StateSlot,
     pub(crate) me: Weak<GatewayMonitorRunner>,
     running: Mutex<HashMap<u64, Live>>,
+    /// `komo monitor wait` 在等的（[`Self::hand_over`]）。锁序：先它，再 `recent`。
+    waiters: Mutex<HashMap<u64, Vec<tokio::sync::oneshot::Sender<String>>>>,
+    /// 最近结束的交回正文：wait 晚到时直接给。至多 [`RECENT_RESULTS`] 条。
+    recent: Mutex<std::collections::VecDeque<(u64, String)>>,
     closing: AtomicBool,
     /// 上一代遗留进程的核对只做一次，而且在任何新进程起来之前（它会清掉在册文件）。
     reaped: tokio::sync::OnceCell<()>,
@@ -175,6 +182,8 @@ impl GatewayMonitorRunner {
             slot,
             me: me.clone(),
             running: Mutex::new(HashMap::new()),
+            waiters: Mutex::new(HashMap::new()),
+            recent: Mutex::new(std::collections::VecDeque::new()),
             closing: AtomicBool::new(false),
             reaped: tokio::sync::OnceCell::new(),
         })
@@ -201,6 +210,63 @@ impl GatewayMonitorRunner {
 
     pub(crate) fn is_running(&self, id: u64) -> bool {
         self.running.lock().expect("监听表").contains_key(&id)
+    }
+
+    /// 结束了：交回正文先给正在 `wait` 的人。有人当场拿走就返回 `true`，调用方只登记结束、
+    /// 不再交回消息。正文同时留进 `recent`，晚到的 wait 也拿得到。
+    pub(crate) fn hand_over(&self, id: u64, text: &str) -> bool {
+        let text = text
+            .strip_suffix(detached::SYSTEM_NOTE)
+            .unwrap_or(text)
+            .trim_end()
+            .to_owned();
+        let mut waiters = self.waiters.lock().expect("等待表");
+        let mut recent = self.recent.lock().expect("最近结果");
+        recent.retain(|(seen, _)| *seen != id);
+        recent.push_back((id, text.clone()));
+        while recent.len() > RECENT_RESULTS {
+            recent.pop_front();
+        }
+        drop(recent);
+        let mut taken = false;
+        for waiter in waiters.remove(&id).unwrap_or_default() {
+            taken |= waiter.send(text.clone()).is_ok();
+        }
+        taken
+    }
+
+    /// `komo monitor wait`：见 [`Detacher::wait`]。
+    pub(crate) async fn wait_for(&self, id: u64, timeout: Duration) -> DetachedWait {
+        let receiver = {
+            let mut waiters = self.waiters.lock().expect("等待表");
+            if let Some((_, text)) = self
+                .recent
+                .lock()
+                .expect("最近结果")
+                .iter()
+                .find(|(seen, _)| *seen == id)
+            {
+                return DetachedWait::Done {
+                    text: text.clone(),
+                    earlier: true,
+                };
+            }
+            if !self.is_running(id) {
+                return DetachedWait::Gone;
+            }
+            let (sender, receiver) = tokio::sync::oneshot::channel();
+            waiters.entry(id).or_default().push(sender);
+            receiver
+        };
+        match tokio::time::timeout(timeout, receiver).await {
+            Ok(Ok(text)) => DetachedWait::Done {
+                text,
+                earlier: false,
+            },
+            // 发送端没交就没了：停机或被停。
+            Ok(Err(_)) => DetachedWait::Gone,
+            Err(_) => DetachedWait::Running,
+        }
     }
 
     fn supervise(
@@ -455,9 +521,13 @@ impl GatewayMonitorRunner {
                     &last_lines(&outcome.stderr_excerpt, STDERR_TAIL_LINES),
                 ),
             };
-            let reason = match end {
-                Ending::Exited(code) => monitor::MonitorEnd::Exit(code),
-                _ => end.reason().into(),
+            let reason = if self.hand_over(id, &text) {
+                monitor::MonitorEnd::from(monitor::WAITED)
+            } else {
+                match end {
+                    Ending::Exited(code) => monitor::MonitorEnd::Exit(code),
+                    _ => end.reason().into(),
+                }
             };
             if let Err(error) = core
                 .harness

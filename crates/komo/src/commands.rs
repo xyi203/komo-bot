@@ -89,6 +89,12 @@ pub async fn monitor_stop(client: &KomoClient, handle: &str) -> Outcome {
     ))
 }
 
+/// `komo monitor wait`：等转后台的命令或脚本结束，打出服务端答的那段话。
+pub async fn monitor_wait(client: &KomoClient, handle: &str, timeout: Option<u64>) -> Outcome {
+    let reply = client.wait_monitor(handle, timeout).await.map_err(failed)?;
+    Ok(reply.text)
+}
+
 /// `komo task stop`：停下一个任务（会话 id 或短号）。
 pub async fn task_stop(client: &KomoClient, id: &str) -> Outcome {
     let task = client.stop_task(id).await.map_err(failed)?;

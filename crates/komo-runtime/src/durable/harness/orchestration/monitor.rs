@@ -136,6 +136,10 @@ pub struct MonitorRecord {
     #[serde(default)]
     pub resume_after_restart: bool,
     pub detached: bool,
+    /// 到点让出、转到后台的 codemode 脚本（`docs/codemode.md` §5）；`detached` 也为真。重启时 JS
+    /// 没法续跑，对账交回已执行的子调用清单。
+    #[serde(default)]
+    pub script: bool,
     pub delivery: MonitorDelivery,
     /// 登记时刻与截止时刻（`Line` 时钟，毫秒）。
     pub started_at: i64,
@@ -303,8 +307,14 @@ impl From<&str> for MonitorEnd {
     }
 }
 
+/// `komo monitor wait` 当场拿走了结果的结束原因：只登记，不再交回消息。
+pub const WAITED: &str = "waited";
+
 impl MonitorEnd {
     fn wakes(&self, delivery: MonitorDelivery) -> bool {
+        if matches!(self, Self::Other(reason) if reason == WAITED) {
+            return false;
+        }
         match delivery {
             MonitorDelivery::Events | MonitorDelivery::Exit => true,
             MonitorDelivery::Failure => !matches!(self, Self::Exit(Some(0))),
@@ -416,6 +426,7 @@ pub(super) async fn register(
         timeout_minutes: request.timeout_minutes,
         resume_after_restart: request.resume_after_restart,
         detached: false,
+        script: false,
         delivery: request.delivery,
         started_at: now,
         deadline: now + request.timeout_minutes as i64 * 60_000,
@@ -574,6 +585,7 @@ mod tests {
             panic!()
         };
         assert!(bash.is_detached());
+        assert!(!bash.script, "老登记没有 script 字段：默认不是转后台的脚本");
         assert_eq!(bash.delivery, MonitorDelivery::Exit);
         assert!(!exit.is_detached());
         assert_eq!(exit.delivery, MonitorDelivery::Exit);

@@ -51,6 +51,7 @@ fn the_lean_base_stays_under_650_tokens() {
     // 665 → 715：SOUL 从「只在用户要求时改」改成主动更新的规则（docs/memory-redesign.md §5.2）。
     // 715 → 830：写出真实的超时数字、对话里 sleep 的规则、「环境问题」出口与用量行的读法（unhobbling 第一批）。
     // 830 不变：加了「独立步骤并进一个脚本」，sleep 那句同时缩短（codemode 第一批第 9 条）。
+    // 830 不变：超时改成让出语义（codemode 第二批），句子等长替换。
     assert!(tokens < 830, "{tokens} token：{base}");
     // 段快照：命令表与行为约定都在。
     for needle in [
@@ -94,12 +95,14 @@ fn base_with(background_task: bool, look_around: bool, facts: PromptFacts) -> St
     )
 }
 
-/// 对话会话：写出默认 120 秒、最多 600 秒，并提前说明 bash 里 10 秒以上的 sleep 会被拒和原因。
+/// 对话会话：写出默认 45 秒让出、最多 600 秒，并提前说明 bash 里 10 秒以上的 sleep 会被拒和原因。
 #[test]
 fn the_home_base_states_the_script_limits_and_the_sleep_rule() {
     let base = base_with(false, false, PromptFacts::default());
     assert!(
-        base.contains("脚本默认 120 秒超时，timeout_s 最多 600 秒；"),
+        base.contains(
+            "脚本默认 45 秒让出，timeout_s 最多 600 秒；到点整段转后台接着跑，跑完叫醒你。"
+        ),
         "{base}"
     );
     assert!(
@@ -124,7 +127,7 @@ fn the_worker_base_states_its_limits_and_compaction_threshold() {
     };
     let base = base_with(true, false, facts);
     assert!(
-        base.contains("脚本默认 600 秒超时，timeout_s 最多 7200 秒，慢的构建、测试直接给足"),
+        base.contains("脚本默认 600 秒让出，timeout_s 最多 7200 秒，慢的构建、测试直接给足"),
         "{base}"
     );
     assert!(
@@ -237,8 +240,5 @@ fn project_files_render_only_when_non_blank() {
 fn the_base_asks_for_one_script_per_batch_of_independent_steps() {
     let base = build(Path::new("/w"), &[], &[]);
     assert!(base.contains("互不依赖的几步并进一个脚本"), "{base}");
-    assert!(
-        base.contains("到点还在跑的 shell 命令自动转后台，跑完叫醒你"),
-        "{base}"
-    );
+    assert!(base.contains("到点整段转后台接着跑，跑完叫醒你"), "{base}");
 }

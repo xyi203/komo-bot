@@ -14,7 +14,6 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use komo_kernel::durable::task::NextTaskState;
 use komo_kernel::durable::{TaskId, TaskOutcome, TaskState};
 use komo_kernel::projection::DEFAULT_MODEL_RESULT_BYTES;
 use komo_kernel::protocol::nested::bounded_args;
@@ -30,12 +29,17 @@ use super::nested::{NESTED_VERSION, NestedDoc, NestedResult, nested_address, nes
 use super::tool::{Call, ToolTask};
 use crate::durable::error::{DurableError, TaskError};
 use crate::durable::harness::codemode_text::{
-    ARGS_PREVIEW, Executed, NestedCall, executed_list, failure_prefix, join_outputs, summary,
-    truncate,
+    ARGS_PREVIEW, Executed, NestedCall, executed_list, failure_prefix, join_outputs, read_missing,
+    summary, truncate,
 };
 use crate::durable::runtime::TaskRuntime;
 use crate::durable::tx::{Ownership, TaskOptions};
-use komo_tools::codemode::{ScriptCatalog, ScriptTool};
+use futures_util::FutureExt;
+use komo_tools::codemode::{ScriptCatalog, ScriptOutcome, ScriptTool, Streamed};
+use komo_tools::tools::detach::{DetachedScript, Detacher};
+use tokio_util::sync::CancellationToken;
+
+use crate::durable::runtime::DetachedRuntime;
 use komo_tools::tools::codemode::NOT_IN_SCRIPTS;
 
 /// 正常结束的脚本调了不超过这么多次工具、也没有 bash 非零退出时，末尾不附调用摘要。
@@ -65,20 +69,26 @@ fn uncertain(message: impl Into<String>) -> ToolError {
     }
 }
 
-/// 一次执行里的全部东西。
-struct Script<'a> {
-    task: &'a ToolTask,
-    rt: &'a TaskRuntime,
-    outer: &'a Call,
-    state: Arc<Mutex<State>>,
+/// 一次执行里的全部东西。自己拥有，不借外层任务的：脚本到点让出后（`docs/codemode.md` §5）
+/// 外层任务已经结算，脚本还在用它建子调用。
+struct Script {
+    kind: ToolTask,
+    /// 不绑外层 invocation 的引擎入口：子调用是 conversation 名下的后台任务（外层结算之后还要建、
+    /// 还要等），按 document 里记的任务 ID 收。
+    host: DetachedRuntime,
+    outer_id: TaskId,
+    outer_call: String,
+    state: Mutex<State>,
     /// 脚本里没写 `timeout_secs` 的 shell 命令的时限：略大于脚本自己的上限（超时统一由 `timeout_s`
     /// 管，不再各有一个 120 秒的默认值）。
     bash_timeout_secs: u64,
     /// 已经过了准入（建好任务）的最大序号。`tools` 的调用并发跑，但准入一个接一个按序号来：
     /// `komo.nested` 的 `c<n>` 必须连续（读清单时缺一个就到头）。
     admitted: tokio::sync::watch::Sender<usize>,
-    /// 嵌套 bash 的转后台时刻（Unix 毫秒）：脚本到点前 [`DETACH_MARGIN`]。
+    /// 嵌套 bash 的转后台时刻（Unix 毫秒）：脚本到点前 [`DETACH_MARGIN`]。脚本能整段让出时没有。
     detach_at: Option<u64>,
+    /// 脚本该收场了：外层在让出前被取消，或让出后被 `komo monitor stop`。
+    stop: CancellationToken,
 }
 
 /// 脚本到点前留这么久给在跑的 bash 转后台（交出进程组、落下结果），免得它先被当成超时杀掉。
@@ -92,26 +102,36 @@ fn detach_at(limit: Duration) -> Option<u64> {
     (at > now).then_some(at.as_millis() as u64)
 }
 
-/// 执行 codemode 一次：脚本跑完交回整段结果。任何出口之前，名下还活着的嵌套任务都先收掉
-/// （spec §7.3：caller 终结之前总是先 abort 自己的嵌套调用）；被取消时这个 future 直接被丢掉，
-/// 由引擎自底向上收。
-pub(super) async fn execute(
-    task: &ToolTask,
-    rt: &TaskRuntime,
-    set: &ToolSet,
-    outer: &Call,
-    code: &str,
-    ctx: &ToolContext,
-    sink: &mut dyn OutputWriter,
-) -> Result<ToolOutput, ToolError> {
-    let result = run_script(task, rt, set, outer, code, ctx, sink).await;
-    if result.is_err() {
-        abort_nested(rt).await;
+/// 让出之后脚本最多还能跑多久（home；worker 取它自己的上限，取大的）：到了照旧杀。
+const BACKGROUND_LIMIT: Duration = Duration::from_secs(1800);
+
+/// 脚本还没让出就被丢掉（外层被取消、出错返回）：让它收场，名下的子调用一并收掉。让出、或正常
+/// 结束之后解除。
+struct StopOnDrop(Option<Arc<Script>>);
+
+impl StopOnDrop {
+    fn disarm(&mut self) {
+        self.0 = None;
     }
-    result
 }
 
-async fn run_script(
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        let Some(script) = self.0.take() else {
+            return;
+        };
+        script.stop.cancel();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move { abort_nested(&script.host, script.outer_id).await });
+        }
+    }
+}
+
+/// 执行 codemode 一次（`docs/codemode.md` §5）：脚本在 `timeout_s` 之内跑完就交回整段结果；
+/// 到点还没完、且有接手方时**让出**——这次调用带着已有输出和「已转后台 #短号」结算，JS 与在跑的
+/// 子调用继续跑，跑完由接手方把最终正文作为一条消息交回。没有接手方（测试、没装配监听的
+/// Gateway）照旧到点杀。被取消时这个 future 直接被丢掉，[`StopOnDrop`] 收场。
+pub(super) async fn execute(
     task: &ToolTask,
     rt: &TaskRuntime,
     set: &ToolSet,
@@ -134,87 +154,99 @@ async fn run_script(
         .collect();
     names.sort();
 
-    let script = Script {
-        task,
-        rt,
-        outer,
-        state: Arc::new(Mutex::new(State::default())),
-        bash_timeout_secs: ctx.call_timeout.as_secs() + BASH_SLACK_SECS,
-        admitted: tokio::sync::watch::Sender::new(0),
-        detach_at: detach_at(ctx.call_timeout),
+    let detacher = task.deps.orchestration.detacher();
+    let yield_after = ctx.call_timeout;
+    let hard = match &detacher {
+        Some(_) => set.env.script.max.max(BACKGROUND_LIMIT),
+        None => yield_after,
     };
+    let script = Arc::new(Script {
+        kind: task.clone(),
+        host: rt.detached(),
+        outer_id: rt.task_id(),
+        outer_call: outer.id.clone(),
+        state: Mutex::new(State::default()),
+        // 脚本里没写 `timeout_secs` 的 shell 命令：略大于脚本自己的硬上限。
+        bash_timeout_secs: hard.as_secs() + BASH_SLACK_SECS,
+        admitted: tokio::sync::watch::Sender::new(0),
+        // 整段能让出时，嵌套 bash 不再自己转后台：脚本要拿到它真正的结果。
+        detach_at: match &detacher {
+            Some(_) => None,
+            None => detach_at(yield_after),
+        },
+        stop: CancellationToken::new(),
+    });
+    let mut guard = StopOnDrop(Some(script.clone()));
 
     // 被接续的 Run 里 MCP 工具可能还没挂上：等它们的服务器是钩子（`AgentHooks::tools`）的事，
     // 这里按工具表现在有的算。
     let catalog = script_catalog(set, &names);
-    let script = &script;
-    let outcome = worker
-        .in_dir(ctx.cwd.clone())
-        .run(code, &names, &catalog, ctx.call_timeout, |name, args| {
-            // 序号按 worker 发来的顺序定，不等 future 被轮询。
-            let index = script.reserve();
-            script.nested_call(index, name, args)
+    let streamed = Streamed::default();
+    let mut handle = {
+        let (script, streamed, code, names) = (
+            script.clone(),
+            streamed.clone(),
+            code.to_owned(),
+            names.clone(),
+        );
+        let worker = worker.in_dir(ctx.cwd.clone());
+        tokio::spawn(async move {
+            let stop = script.stop.clone();
+            let run = worker.run_streamed(&code, &names, &catalog, hard, streamed, |name, args| {
+                // 序号按 worker 发来的顺序定，不等 future 被轮询。
+                let index = script.reserve();
+                let script = script.clone();
+                async move { script.nested_call(index, name, args).await }
+            });
+            tokio::select! {
+                outcome = run => Some(outcome),
+                _ = stop.cancelled() => None,
+            }
         })
+    };
+    let finished = tokio::select! {
+        joined = &mut handle => Some(joined),
+        _ = tokio::time::sleep(yield_after), if detacher.is_some() => None,
+    };
+    let Some(joined) = finished else {
+        let detacher = detacher.expect("只有有接手方时才让出");
+        let result = yield_script(
+            &script, handle, &streamed, &names, outer, ctx, sink, &*detacher, set,
+        )
         .await;
-
+        guard.disarm();
+        return result;
+    };
+    let outcome = match joined {
+        Ok(Some(outcome)) => outcome,
+        Ok(None) => return Err(uncertain("脚本被叫停了")),
+        Err(error) => {
+            return Err(ToolError::Failed {
+                message: format!("脚本的宿主任务崩了：{error}"),
+            });
+        }
+    };
     if let Some(message) = outcome.incompatible {
         return Err(ToolError::Failed { message });
     }
 
     // 不论脚本怎么结束（超时、被杀、崩了），名下还活着的嵌套任务都先收掉，等它们落下结果。
-    abort_nested(rt).await;
-    let docs = match load_docs(rt).await {
+    abort_nested(&script.host, script.outer_id).await;
+    let docs = match load_docs(&script.host, script.outer_id).await {
         Ok(docs) => docs,
-        Err(error) => return Err(host_error(rt, error).await),
+        Err(error) => return Err(host_error(&script.stop, error).await),
     };
+    retire_nested(&script.host, script.outer_id).await;
     script.record_unfinished(&docs);
     if !outcome.timed_out {
         script.check_end(set, &docs)?;
     }
-
-    let (calls, images) = {
-        let mut state = script.state();
-        let mut calls = std::mem::take(&mut state.calls);
-        calls.sort_by_key(|(index, _)| *index);
-        let mut images = state.images.clone();
-        images.sort_by_key(|(index, _)| *index);
-        (
-            calls.into_iter().map(|(_, call)| call).collect::<Vec<_>>(),
-            images
-                .into_iter()
-                .map(|(_, image)| image)
-                .collect::<Vec<_>>(),
-        )
-    };
-    // 非 bash 结果的模型视图保留头部：失败原因与已交付调用必须先于大段脚本输出。
-    let child_failed = calls.iter().any(NestedCall::failed);
-    // 正常结束时末尾的调用摘要只在有信息时给：有 bash 非零退出、调用多（模型未必记得调了什么）、
-    // 或正文要被截断。两三个顺利的调用，模型自己知道调了什么。
-    let nonzero = calls.iter().any(|call| call.nonzero_exit().is_some());
+    guard.disarm();
+    let (calls, images) = script.sorted();
     let text = if outcome.timed_out {
         timed_out_text(&outcome.outputs, &calls, ctx.call_timeout, &set.env.script)
     } else {
-        let mut text = match &outcome.error {
-            Some(error) => failure_prefix(error, &calls, &names),
-            None if child_failed => format!("（{}；脚本已正常结束）\n", summary(&calls)),
-            None => String::new(),
-        };
-        text.push_str(&join_outputs(&outcome.outputs));
-        if !outcome.console.is_empty() {
-            text.push_str(&format!("\n<console>\n{}</console>", outcome.console));
-        }
-        if let Some(error) = &outcome.error {
-            text.push_str(&format!("\n<traceback>\n{error}\n</traceback>"));
-        }
-        let busy = calls.len() > QUIET_CALLS || text.len() > DEFAULT_MODEL_RESULT_BYTES;
-        if outcome.error.is_none() && !child_failed && (nonzero || busy) {
-            text.push_str(&format!("\n（{}）", summary(&calls)));
-        }
-        let note = detached_note(&calls, &text);
-        if !note.is_empty() {
-            text.push_str(&format!("\n\n{note}"));
-        }
-        text
+        compose(&outcome, &calls, &names, 0)
     };
     let text = text.trim_start();
     let mut tool_images = Vec::new();
@@ -229,21 +261,6 @@ async fn run_script(
             }
         }
     }
-    // bash 的 text 投影含每次不同的耗时和路径，result 已有退出码与输出摘录。
-    let nested_progress = docs
-        .iter()
-        .map(|doc| {
-            let value = doc.result.as_ref()?.value.as_ref()?;
-            let stable = if doc.name == "bash" {
-                &value["result"]
-            } else {
-                value
-            };
-            Some(komo_kernel::types::digest::ContentHash::of_bytes(
-                &serde_json::to_vec(stable).expect("工具结果可序列化"),
-            ))
-        })
-        .collect::<Vec<_>>();
     let output = ToolOutput {
         status: if outcome.error.is_some() {
             ToolResultStatus::Failed
@@ -252,7 +269,7 @@ async fn run_script(
         },
         result: json!({
             "calls": calls,
-            "nestedProgress":nested_progress,
+            "nestedProgress": nested_progress(&docs),
             "error": outcome.error,
             "killed_after_secs": outcome.timed_out.then(|| ctx.call_timeout.as_secs()),
         }),
@@ -268,6 +285,196 @@ async fn run_script(
             message: error.to_string(),
         })?;
     Ok(output)
+}
+
+/// 到点让出：把还在跑的脚本交给接手方，这次调用带着已有输出结算。接手方不收（停机中、写不进
+/// 登记）就按到点被杀收场。
+#[allow(clippy::too_many_arguments)]
+async fn yield_script(
+    script: &Arc<Script>,
+    handle: tokio::task::JoinHandle<Option<ScriptOutcome>>,
+    streamed: &Streamed,
+    names: &[String],
+    outer: &Call,
+    ctx: &ToolContext,
+    sink: &mut dyn OutputWriter,
+    detacher: &dyn Detacher,
+    set: &ToolSet,
+) -> Result<ToolOutput, ToolError> {
+    let shown = streamed.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let title = outer.arguments["description"]
+        .as_str()
+        .filter(|title| !title.trim().is_empty())
+        .unwrap_or("codemode 脚本")
+        .to_owned();
+    let run = {
+        let (script, names, skip) = (script.clone(), names.to_vec(), shown.len());
+        async move {
+            let joined = handle.await;
+            abort_nested(&script.host, script.outer_id).await;
+            let outcome = match joined {
+                Ok(Some(outcome)) => outcome,
+                Ok(None) => ScriptOutcome {
+                    error: Some("脚本被停止".into()),
+                    ..ScriptOutcome::default()
+                },
+                Err(error) => ScriptOutcome {
+                    error: Some(format!("脚本的宿主任务崩了：{error}")),
+                    ..ScriptOutcome::default()
+                },
+            };
+            after_yield(&script, &outcome, &names, skip).await
+        }
+        .boxed()
+    };
+    let stop: Arc<dyn Fn() + Send + Sync> = {
+        let token = script.stop.clone();
+        Arc::new(move || token.cancel())
+    };
+    let adopted = detacher
+        .adopt_script(DetachedScript {
+            attempt: sink.attempt().clone(),
+            title,
+            cwd: ctx.cwd.clone(),
+            run,
+            stop,
+        })
+        .await;
+    let (text, result) = match adopted {
+        Ok(handle) => (
+            yielded_text(&shown, ctx.call_timeout, &handle.short_id),
+            json!({ "yielded": handle.id, "yielded_short": handle.short_id }),
+        ),
+        Err(message) => {
+            tracing::warn!(%message, "脚本转不了后台，按到点收场");
+            script.stop.cancel();
+            abort_nested(&script.host, script.outer_id).await;
+            if let Ok(docs) = load_docs(&script.host, script.outer_id).await {
+                script.record_unfinished(&docs);
+            }
+            retire_nested(&script.host, script.outer_id).await;
+            let (calls, _) = script.sorted();
+            (
+                timed_out_text(&shown, &calls, ctx.call_timeout, &set.env.script),
+                json!({ "calls": calls, "killed_after_secs": ctx.call_timeout.as_secs() }),
+            )
+        }
+    };
+    sink.write_stdout(text.as_bytes())
+        .await
+        .map_err(|error| ToolError::Failed {
+            message: error.to_string(),
+        })?;
+    Ok(ToolOutput {
+        status: ToolResultStatus::Completed,
+        result,
+        exit_code: None,
+        artifacts: vec![],
+        images: vec![],
+        preview: Some(text),
+    })
+}
+
+/// 让出那一刻交给模型的正文：已有输出，然后一句话说明去向与注意事项。
+fn yielded_text(shown: &[String], limit: Duration, short: &str) -> String {
+    let mut text = join_outputs(shown);
+    if text.trim().is_empty() {
+        text = "（还没有输出）".into();
+    }
+    text.push_str(&format!(
+        "\n\n[脚本到点 {}s，已转后台 #{short}] 脚本和它在跑的命令都没被杀，会接着跑完；跑完后最终输出作为一条消息交回这个会话。\
+         结果回来之前，别改它正在写的文件，也别重跑它。同一轮里真要等结果：komo monitor wait {short}（带 --timeout）；要停：komo monitor stop {short}。",
+        limit.as_secs()
+    ));
+    text
+}
+
+/// 让出之后脚本跑完的正文（接手方在前面加「[后台脚本 #短号…结束]」）：让出之后新的输出、
+/// 出错与调用摘要；让出前已经交给模型的 `skip` 段输出不再重复。图不附。
+async fn after_yield(
+    script: &Script,
+    outcome: &ScriptOutcome,
+    names: &[String],
+    skip: usize,
+) -> String {
+    let docs = load_docs(&script.host, script.outer_id)
+        .await
+        .unwrap_or_default();
+    retire_nested(&script.host, script.outer_id).await;
+    script.record_unfinished(&docs);
+    let (calls, images) = script.sorted();
+    let mut text = if outcome.timed_out {
+        let mut text = join_outputs(outcome.outputs.get(skip..).unwrap_or_default());
+        text.push_str(&format!(
+            "\n\n[killed after {}s] 转到后台后跑满了上限，在跑的命令已先 SIGTERM、5 秒后 SIGKILL 整个进程组。",
+            script.bash_timeout_secs.saturating_sub(BASH_SLACK_SECS)
+        ));
+        text
+    } else {
+        compose(outcome, &calls, names, skip)
+    };
+    if !images.is_empty() {
+        text.push_str(&format!(
+            "\n（让出之后读到 {} 张图，后台交回不附图；要看就再 read 一次）",
+            images.len()
+        ));
+    }
+    let text = text.trim();
+    if text.is_empty() {
+        "（让出之后没有新的输出）".into()
+    } else {
+        text.to_owned()
+    }
+}
+
+/// 正常结束（或出错）的脚本正文：失败首部、各段输出（跳过前 `skip` 段）、console、traceback、
+/// 有信息时的调用摘要、转后台的命令。
+fn compose(outcome: &ScriptOutcome, calls: &[NestedCall], names: &[String], skip: usize) -> String {
+    // 非 bash 结果的模型视图保留头部：失败原因与已交付调用必须先于大段脚本输出。
+    let child_failed = calls.iter().any(NestedCall::failed);
+    // 正常结束时末尾的调用摘要只在有信息时给：有 bash 非零退出、调用多（模型未必记得调了什么）、
+    // 或正文要被截断。两三个顺利的调用，模型自己知道调了什么。
+    let nonzero = calls.iter().any(|call| call.nonzero_exit().is_some());
+    let mut text = match &outcome.error {
+        Some(error) => failure_prefix(error, calls, names),
+        None if child_failed => format!("（{}；脚本已正常结束）\n", summary(calls)),
+        None => String::new(),
+    };
+    text.push_str(&join_outputs(
+        outcome.outputs.get(skip..).unwrap_or_default(),
+    ));
+    if !outcome.console.is_empty() {
+        text.push_str(&format!("\n<console>\n{}</console>", outcome.console));
+    }
+    if let Some(error) = &outcome.error {
+        text.push_str(&format!("\n<traceback>\n{error}\n</traceback>"));
+    }
+    let busy = calls.len() > QUIET_CALLS || text.len() > DEFAULT_MODEL_RESULT_BYTES;
+    if outcome.error.is_none() && !child_failed && (nonzero || busy) {
+        text.push_str(&format!("\n（{}）", summary(calls)));
+    }
+    let note = detached_note(calls, &text);
+    if !note.is_empty() {
+        text.push_str(&format!("\n\n{note}"));
+    }
+    text
+}
+
+/// bash 的 text 投影含每次不同的耗时和路径，result 已有退出码与输出摘录。
+fn nested_progress(docs: &[NestedDoc]) -> Vec<Option<komo_kernel::types::digest::ContentHash>> {
+    docs.iter()
+        .map(|doc| {
+            let value = doc.result.as_ref()?.value.as_ref()?;
+            let stable = if doc.name == "bash" {
+                &value["result"]
+            } else {
+                value
+            };
+            Some(komo_kernel::types::digest::ContentHash::of_bytes(
+                &serde_json::to_vec(stable).expect("工具结果可序列化"),
+            ))
+        })
+        .collect()
 }
 
 /// 到点被杀的结果正文：脚本已经 `text()` 出来的、被终止的子调用的已有输出，然后是
@@ -331,32 +538,7 @@ fn timed_out_text(
     text
 }
 
-/// 外层任务在重启后停在 `execute`：脚本不重放。名下还没开始的嵌套任务（意图都没提交）收掉，
-/// 其余的等它们落下结果——子进程还活着的由它们自己的 `probe` 等到结束——再把已执行的子调用
-/// 清单写成"已中断"的正文。
-pub(super) async fn interrupted(rt: &TaskRuntime, set: &ToolSet) -> Result<String, TaskError> {
-    for record in rt.owned_tasks().await? {
-        let begun = match &record.state {
-            TaskState::Pending { checkpoint }
-            | TaskState::Running { checkpoint }
-            | TaskState::Waiting { checkpoint, .. } => checkpoint["phase"] != "call",
-            _ => true,
-        };
-        if begun {
-            rt.wait_for_task(record.id).await?;
-        } else {
-            rt.abort_owned(record.id).await?;
-        }
-    }
-    let docs = load_docs(rt).await?;
-    Ok(interruption(
-        "Gateway 重启打断了它，不会自动重跑",
-        &docs,
-        set,
-    ))
-}
-
-impl Script<'_> {
+impl Script {
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -364,6 +546,19 @@ impl Script<'_> {
     /// 锁住宿主的致命错误：之后任何子调用都不再执行。
     fn lock_fatal(&self, error: ToolError) {
         self.state().fatal.get_or_insert(error);
+    }
+
+    /// 已记下的调用与图，按序号排好（不取走：让出之后还会接着记）。
+    fn sorted(&self) -> (Vec<NestedCall>, Vec<ImageRef>) {
+        let state = self.state();
+        let mut calls = state.calls.clone();
+        calls.sort_by_key(|(index, _)| *index);
+        let mut images = state.images.clone();
+        images.sort_by_key(|(index, _)| *index);
+        (
+            calls.into_iter().map(|(_, call)| call).collect(),
+            images.into_iter().map(|(_, image)| image).collect(),
+        )
     }
 
     /// 给下一次调用分序号。在 worker 发来调用的那一刻做。
@@ -470,6 +665,15 @@ impl Script<'_> {
                 .and_then(|value| value["result"]["exit_code"].as_i64()),
             detached: detached.as_ref().map(|(short, _)| short.clone()),
             detached_text: detached.map(|(_, text)| text),
+            missing: false,
+        };
+        let call = NestedCall {
+            missing: read_missing(
+                &call.tool,
+                call.status,
+                result.and_then(|result| result.error.as_deref()),
+            ),
+            ..call
         };
         self.state().calls.push((index, call));
     }
@@ -500,6 +704,7 @@ impl Script<'_> {
                     exit_code: None,
                     detached: None,
                     detached_text: None,
+                    missing: false,
                 },
             ));
         }
@@ -542,19 +747,19 @@ impl Script<'_> {
         let key = nested_key(index);
         match self.admit(&key, name, args).await {
             Ok(id) => Ok((key, id)),
-            Err(error) => Err(host_error(self.rt, error).await),
+            Err(error) => Err(host_error(&self.stop, error).await),
         }
     }
 
     /// 等嵌套任务终结，读它交付的结果。
     async fn wait_nested(&self, key: &str, id: TaskId) -> Result<NestedResult, ToolError> {
-        let record = match self.rt.wait_for_task(id).await {
+        let record = match self.host.wait_for_task(id).await {
             Ok(record) => record,
-            Err(error) => return Err(host_error(self.rt, error).await),
+            Err(error) => return Err(host_error(&self.stop, error).await),
         };
-        let doc = match read_doc(self.rt, key).await {
+        let doc = match read_doc(&self.host, self.outer_id, key).await {
             Ok(doc) => doc,
-            Err(error) => return Err(host_error(self.rt, error).await),
+            Err(error) => return Err(host_error(&self.stop, error).await),
         };
         if let Some(result) = doc.and_then(|doc| doc.result) {
             return Ok(result);
@@ -572,23 +777,24 @@ impl Script<'_> {
         }))
     }
 
-    /// 同一次提交里建嵌套任务与它的 document 成员。
+    /// 同一次提交里建嵌套任务与它的 document 成员。嵌套任务是 conversation 名下的后台任务，
+    /// 不是外层的子任务：外层让出、结算之后脚本还要建（结算了的任务不能再拥有新任务），外层也不该
+    /// 因为名下还有活的调用而结算不了。收它们靠 document 里的任务 ID（[`abort_nested`]）。
     async fn admit(&self, key: &str, name: &str, args: Value) -> Result<TaskId, DurableError> {
-        let kind = self.task.clone();
-        let created = Arc::new(Mutex::new(None));
-        let out = created.clone();
+        let kind = self.kind.clone();
         let key = key.to_owned();
-        let call_id = format!("{}/{key}", self.outer.id);
+        let call_id = format!("{}/{key}", self.outer_call);
         let name = name.to_owned();
         let detach_at = self.detach_at;
-        let conversation = self.rt.conversation();
-        self.rt
-            .commit(move |tx, task| {
+        let conversation = self.host.conversation();
+        let parent = self.outer_id;
+        self.host
+            .commit(move |tx| {
                 Box::pin(async move {
                     let mut live = progress::load(tx, conversation).await?;
                     let input = json!({
                         "kind": "nested",
-                        "parent": task.id(),
+                        "parent": parent,
                         "key": key,
                         "callId": call_id,
                         "name": name,
@@ -599,8 +805,12 @@ impl Script<'_> {
                         .create_task(
                             &kind,
                             input,
-                            Ownership::Task(task.id()),
-                            TaskOptions::default(),
+                            Ownership::Conversation,
+                            TaskOptions {
+                                conversation: Some(conversation),
+                                background: true,
+                                ..TaskOptions::default()
+                            },
                         )
                         .await?;
                     let mut slot = ToolSlot::pending(call_id, name.clone());
@@ -608,7 +818,7 @@ impl Script<'_> {
                     live.nested_tools
                         .get_or_insert_with(Vec::new)
                         .push(NestedToolSlot {
-                            parent_task_id: task.id(),
+                            parent_task_id: parent,
                             slot,
                         });
                     progress::store(tx, conversation, &live).await?;
@@ -619,22 +829,15 @@ impl Script<'_> {
                         result: None,
                     };
                     tx.put_document(
-                        nested_address(task.id(), &key),
+                        nested_address(parent, &key),
                         NESTED_VERSION,
                         serde_json::to_value(&doc).expect("NestedDoc 可序列化"),
                     )
                     .await?;
-                    *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(id);
-                    Ok(None::<NextTaskState>)
+                    Ok(id)
                 })
             })
-            .await?;
-        let id = created
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-            .expect("提交成功就建了任务");
-        Ok(id)
+            .await
     }
 
     /// 脚本结束后的核对：宿主的致命错误、没交付结果的调用、结果不明的调用。
@@ -659,7 +862,9 @@ impl Script<'_> {
         };
         match reason {
             None => Ok(()),
-            Some(reason) => Err(uncertain(interruption(&reason, docs, set))),
+            Some(reason) => Err(uncertain(interruption(&reason, docs, |name| {
+                is_outward(set, name)
+            }))),
         }
     }
 }
@@ -715,7 +920,7 @@ fn missing_file_as_value(name: &str, mut result: NestedResult) -> NestedResult {
 
 /// "已中断"的正文：为什么中断，加已执行的子调用清单（有副作用的标 `← 对外`）。
 /// 脚本不重放，所以这是模型判断"哪些已经做过"的全部依据。
-fn interruption(reason: &str, docs: &[NestedDoc], set: &ToolSet) -> String {
+fn interruption(reason: &str, docs: &[NestedDoc], outward: impl Fn(&str) -> bool) -> String {
     let executed: Vec<Executed> = docs
         .iter()
         .enumerate()
@@ -729,7 +934,7 @@ fn interruption(reason: &str, docs: &[NestedDoc], set: &ToolSet) -> String {
                 Some(result) if result.error.is_some() => Some(ToolResultStatus::Failed),
                 Some(result) => result.status().or(Some(ToolResultStatus::Completed)),
             },
-            outward: is_outward(set, &doc.name),
+            outward: outward(&doc.name),
         })
         .collect();
     format!("脚本已中断：{reason}。\n{}", executed_list(&executed))
@@ -743,27 +948,27 @@ fn is_outward(set: &ToolSet, name: &str) -> bool {
     })
 }
 
-/// 提交被拒：几乎总是因为 invocation 结束了（取消、关闭）。那就等外层的取消信号到，让
-/// `race` 把这次执行丢掉——不能把"提交被拒"当成脚本的结果发布出去（重启后会被当成完整输出复用）。
-/// 等不到取消的才是真的存储错误，按结果不明处理。
-async fn host_error(rt: &TaskRuntime, error: DurableError) -> ToolError {
-    let cancelled = rt.cancelled();
-    let _ = tokio::time::timeout(CANCEL_GRACE, cancelled.cancelled()).await;
-    if cancelled.is_cancelled() {
+/// 提交被拒：几乎总是因为脚本该收场了（外层被取消、关闭、让出后被停）。那就等收场信号到，
+/// 让这个调用的 future 随脚本一起被丢掉——不能把"提交被拒"当成脚本的结果发布出去。
+/// 等不到的才是真的存储错误，按结果不明处理。
+async fn host_error(stop: &CancellationToken, error: DurableError) -> ToolError {
+    let _ = tokio::time::timeout(CANCEL_GRACE, stop.cancelled()).await;
+    if stop.is_cancelled() {
         std::future::pending::<()>().await;
     }
     uncertain(format!("codemode 的状态提交失败：{error}；停止脚本"))
 }
 
-/// 外层名下所有嵌套调用的 document，按序号（`c1`、`c2`……连续，缺一个就到头）。
-async fn load_docs(rt: &TaskRuntime) -> Result<Vec<NestedDoc>, DurableError> {
-    let found = Arc::new(Mutex::new(Vec::new()));
-    let out = found.clone();
-    rt.commit(move |tx, task| {
+/// 外层 `outer` 名下所有嵌套调用的 document，按序号（`c1`、`c2`……连续，缺一个就到头）。
+pub(crate) async fn load_docs(
+    host: &DetachedRuntime,
+    outer: TaskId,
+) -> Result<Vec<NestedDoc>, DurableError> {
+    host.commit(move |tx| {
         Box::pin(async move {
             let mut docs = Vec::new();
             for index in 1..=MAX_CALLS {
-                let address = nested_address(task.id(), &nested_key(index));
+                let address = nested_address(outer, &nested_key(index));
                 let Some((_, value)) = tx.document(&address).await? else {
                     break;
                 };
@@ -772,49 +977,125 @@ async fn load_docs(rt: &TaskRuntime) -> Result<Vec<NestedDoc>, DurableError> {
                 })?;
                 docs.push(doc);
             }
-            *out.lock().unwrap_or_else(|e| e.into_inner()) = docs;
-            Ok(None::<NextTaskState>)
+            Ok(docs)
         })
     })
-    .await?;
-    let docs = std::mem::take(&mut *found.lock().unwrap_or_else(|e| e.into_inner()));
-    Ok(docs)
+    .await
 }
 
-async fn read_doc(rt: &TaskRuntime, key: &str) -> Result<Option<NestedDoc>, DurableError> {
-    let found = Arc::new(Mutex::new(None));
-    let out = found.clone();
-    let key = key.to_owned();
-    rt.commit(move |tx, task| {
-        Box::pin(async move {
-            let doc = match tx.document(&nested_address(task.id(), &key)).await? {
-                Some((_, value)) => {
-                    Some(serde_json::from_value::<NestedDoc>(value).map_err(|e| {
-                        DurableError::rejected(format!("komo.nested is malformed: {e}"))
-                    })?)
+/// 脚本收场：退役它的子调用 document，清掉进度里挂在外层下面的子调用槽。外层结算时引擎不会替它
+/// 做（document 不在外层任务的作用域里，让出之后的槽外层也管不到）。失败只记日志。
+async fn retire_nested(host: &DetachedRuntime, outer: TaskId) {
+    let conversation = host.conversation();
+    let retired = host
+        .commit(move |tx| {
+            Box::pin(async move {
+                for index in 1..=MAX_CALLS {
+                    let address = nested_address(outer, &nested_key(index));
+                    if !tx.retire_document(&address).await? {
+                        break;
+                    }
                 }
-                None => None,
-            };
-            *out.lock().unwrap_or_else(|e| e.into_inner()) = doc;
-            Ok(None::<NextTaskState>)
+                let mut live = progress::load(tx, conversation).await?;
+                if live.remove_nested(outer) {
+                    progress::store(tx, conversation, &live).await?;
+                }
+                Ok(())
+            })
         })
-    })
-    .await?;
-    let doc = found.lock().unwrap_or_else(|e| e.into_inner()).take();
-    Ok(doc)
+        .await;
+    if let Err(error) = retired {
+        tracing::warn!(task = %outer, %error, "退役脚本的子调用记录没成功");
+    }
 }
 
-/// abort 名下所有还活着的嵌套任务并等它们终结（自底向上由引擎做；这里是外层还活着、脚本
-/// 已经结束时的收拾）。失败不挡路：外层自己被取消时引擎会接手。
-async fn abort_nested(rt: &TaskRuntime) {
-    let Ok(owned) = rt.owned_tasks().await else {
+async fn read_doc(
+    host: &DetachedRuntime,
+    outer: TaskId,
+    key: &str,
+) -> Result<Option<NestedDoc>, DurableError> {
+    let key = key.to_owned();
+    host.commit(move |tx| {
+        Box::pin(async move {
+            match tx.document(&nested_address(outer, &key)).await? {
+                Some((_, value)) => Ok(Some(serde_json::from_value::<NestedDoc>(value).map_err(
+                    |e| DurableError::rejected(format!("komo.nested is malformed: {e}")),
+                )?)),
+                None => Ok(None),
+            }
+        })
+    })
+    .await
+}
+
+/// abort 外层名下所有还活着的嵌套任务并等它们终结。它们是 conversation 名下的后台任务，不随外层
+/// 级联，按 document 里的任务 ID 一个个收。失败不挡路。
+pub(super) async fn abort_nested(host: &DetachedRuntime, outer: TaskId) {
+    let Ok(docs) = load_docs(host, outer).await else {
         return;
     };
-    for record in owned {
-        if let Err(error) = rt.abort_owned(record.id).await {
-            tracing::debug!(task = %record.id, %error, "abort 嵌套任务没成功");
+    let live = docs.iter().map(|doc| doc.task_id).map(|id| {
+        let host = host.clone();
+        async move {
+            if let Err(error) = host.abort_task(id).await {
+                tracing::debug!(task = %id, %error, "abort 嵌套任务没成功");
+            }
+        }
+    });
+    futures_util::future::join_all(live).await;
+}
+
+/// 外层任务在重启后停在 `execute`：脚本不重放。名下还没开始的嵌套任务（意图都没提交）收掉，
+/// 其余的等它们落下结果——子进程还活着的由它们自己的 `probe` 等到结束——再把已执行的子调用
+/// 清单写成"已中断"的正文。
+pub(super) async fn interrupted(rt: &TaskRuntime, set: &ToolSet) -> Result<String, TaskError> {
+    let host = rt.detached();
+    let outer = rt.task_id();
+    for doc in load_docs(&host, outer).await? {
+        let begun = match rt.get_task(doc.task_id).await? {
+            Some(record) => match &record.state {
+                TaskState::Pending { checkpoint }
+                | TaskState::Running { checkpoint }
+                | TaskState::Waiting { checkpoint, .. } => checkpoint["phase"] != "call",
+                _ => true,
+            },
+            None => true,
+        };
+        // 等待都要听外层自己的取消信号：外层被 abort 时 run 要能停下来，abort handler 再收子调用。
+        if begun {
+            rt.wait_for_task(doc.task_id).await?;
+        } else {
+            let cancelled = rt.cancelled();
+            tokio::select! {
+                aborted = host.abort_task(doc.task_id) => aborted?,
+                _ = cancelled.cancelled() => {
+                    return Err(DurableError::InvocationEnded(outer).into());
+                }
+            }
         }
     }
+    let docs = load_docs(&host, outer).await?;
+    retire_nested(&host, outer).await;
+    Ok(interruption(
+        "Gateway 重启打断了它，不会自动重跑",
+        &docs,
+        |name| is_outward(set, name),
+    ))
+}
+
+/// 让出后被 Gateway 重启打断的脚本（`docs/codemode.md` §5）：JS 没法续跑，交回已执行的子调用清单。
+/// 这时没有工具表，除读写文件与 bash 之外的调用一律按对外标 `← 对外`（宁可多标）。
+pub async fn interrupted_after_yield(
+    host: &DetachedRuntime,
+    outer: TaskId,
+) -> Result<String, DurableError> {
+    let docs = load_docs(host, outer).await?;
+    retire_nested(host, outer).await;
+    Ok(interruption(
+        "Gateway 重启打断了这段转到后台的脚本，JS 不会续跑，也不会自动重跑",
+        &docs,
+        |name| !matches!(name, "read" | "edit" | "bash"),
+    ))
 }
 
 /// 脚本里发现工具用的说明（`docs/codemode.md` §6）：`names` 里每个工具的说明与 schema，

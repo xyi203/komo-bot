@@ -1475,6 +1475,7 @@ async fn the_contract_block_is_komo_agents_and_monitor_fails_cleanly_when_unasse
             timeout_minutes: 1,
             resume_after_restart: false,
             detached: false,
+            script: false,
             delivery: Default::default(),
             started_at: 0,
             deadline: 60_000,

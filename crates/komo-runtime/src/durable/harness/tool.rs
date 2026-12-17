@@ -1165,6 +1165,11 @@ impl TaskKind for ToolTask {
         let input = parse_input(task)?;
         let call = self.read_call(rt, &input).await?;
         let conversation = rt.conversation();
+        // 脚本的子调用是 conversation 名下的后台任务，不随外层级联 abort：先自底向上收掉，
+        // 外层再收尾（设计 §12.4「取消」）。让出之后外层已经结算，走不到这里。
+        if call.nested.is_none() && call.name == komo_tools::tools::codemode::CODEMODE_TOOL {
+            super::codemode::abort_nested(&rt.detached(), rt.task_id()).await;
+        }
         let (attempt, probing) = match serde_json::from_value::<Checkpoint>(task.checkpoint.clone())
         {
             Ok(Checkpoint::Execute { attempt, .. }) => (Some(attempt), None),

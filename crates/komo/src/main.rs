@@ -233,6 +233,15 @@ enum MonitorCommand {
         /// 短号（`komo monitor list` 里的 `#xxxxxx`，`#` 可省）。
         handle: String,
     },
+    /// 等一个转到后台的命令或脚本结束：结束了就当场打出结果（之后不再作为消息交回），到时还在跑就说一声。
+    /// 对话会话里最多等 9 秒，worker 会话 600 秒；不要循环反复等。
+    Wait {
+        /// 短号（转后台时给的 `#xxxxxx`，`#` 可省）。
+        handle: String,
+        /// 最多等几秒（省略时用会话类型的上限）。
+        #[arg(long)]
+        timeout: Option<u64>,
+    },
     /// 挂一个脚本。普通脚本按 stdout 合批唤醒，直接执行的 Cargo 构建、测试和前端 build 默认只在退出时唤醒。
     ///
     /// 脚本写在 `--` 后面。只打印要处理的行，先过滤；管道每段逐行刷新（grep --line-buffered）。
@@ -731,6 +740,9 @@ async fn operator(command: Command, client: &komo_client::KomoClient) -> Result<
         Command::Monitor { action } => match action {
             MonitorCommand::List { all } => commands::monitor_list(client, all).await,
             MonitorCommand::Stop { handle } => commands::monitor_stop(client, &handle).await,
+            MonitorCommand::Wait { handle, timeout } => {
+                commands::monitor_wait(client, &handle, timeout).await
+            }
             MonitorCommand::Start(args) => orchestrate::monitor_start(client, args).await,
         },
         Command::Worker { action } => orchestrate::worker(client, action).await,

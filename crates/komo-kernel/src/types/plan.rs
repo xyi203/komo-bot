@@ -118,7 +118,9 @@ pub enum Operation {
 }
 
 /// `codemode` 的 `timeout_s` 省略时的默认值（home 会话；worker 见 [`DEFAULT_WORKER_SCRIPT_TIMEOUT_SECS`]）。
-pub const DEFAULT_SCRIPT_TIMEOUT_SECS: u64 = 120;
+/// 是让出时间：到点脚本整段转后台接着跑（`docs/codemode.md` §8）。45 秒：历史 p90 是 25 秒、超过 60 秒的
+/// 约 6.6%，绝大多数当场跑完，慢的让出后用户不用干等一分钟以上。
+pub const DEFAULT_SCRIPT_TIMEOUT_SECS: u64 = 45;
 
 /// worker 会话里 `timeout_s` 省略时的默认值：没人在等，构建、测试这类慢事给足，不用模型每次自己记得写。
 pub const DEFAULT_WORKER_SCRIPT_TIMEOUT_SECS: u64 = 600;

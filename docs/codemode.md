@@ -123,7 +123,7 @@ worker → 宿主   {"call": name, "args": {…}, "id", "defer": true}（不等�
 
 | 限制 | 由谁管 | 到限的样子 |
 |---|---|---|
-| 墙钟：`[execution] call_timeout_secs`（含等工具返回的时间） | 宿主 | SIGKILL，`脚本超时（Ns），已终止` |
+| 让出：`timeout_s`（默认 home 45 秒、worker 600 秒，含等工具返回的时间） | 宿主 | 不杀，整段转后台（§8）；转后台后再跑满 30 分钟（且不短于 `timeout_s` 上限）才 SIGKILL |
 | 单段计算燃料与墙钟 | djs（每片 `200_000` 燃料 + `max_turn_ms` 检查） | 脚本报错退出（进程内测试 worker 与真实 worker 均生效） |
 | 内存：默认 1 GiB（测试可调小） | djs 硬堆上限（`max_heap_bytes` + `fatal_out_of_memory = true`，不可被脚本 `try/catch`）+ 宿主每 100 ms 读 worker RSS 看门狗兜底 | `OutOfMemory` / `脚本内存超限（…），已终止` |
 | 取消 | 宿主：丢掉执行 future，`kill_on_drop` SIGKILL worker | 在途子调用沿用 §7 的恢复规则 |
@@ -267,7 +267,8 @@ tools.mcp__git_hub__list_issues(args: { owner: string; repo: string })
 
 ## 8. 限制
 
-- 时限：`[execution] call_timeout_secs`，包含等待工具与恢复后等待 probe 的时间，到点 SIGKILL worker。嵌套 bash 带着「脚本到点前 2 秒」的转后台时刻（`Input::Nested.detachAt`，Unix 毫秒）：那时还没完的交给现有的转后台逻辑（`Detacher::adopt`，同模型直接调的 bash），脚本拿到「已转后台 #短号」与已有输出，后续子调用照常、脚本到点结束时外层结果逐个列出转后台的命令并写明没有被杀、跑完按 bash-done 唤醒；时限短到留不出余量（≤2 秒）或重启后接着跑、已过了那个时刻的，照旧被杀。`timeout_s` 默认 home 120 秒、worker 600 秒（`ScriptLimits`），超时文案写明默认值。完整输出落盘，模型视图最多 30 KiB / 2000 行；内层调用最多 256 次。
+- 让出（第二批，借鉴 Codex code mode 的「到点让出不杀」）：`timeout_s` 是让出时间，默认 home 45 秒（历史 p90 25 秒、超过 60 秒约 6.6%）、worker 600 秒，上限照旧。到点外层调用带着已有输出和「[脚本到点 Ns，已转后台 #短号]」结算，JS 与在跑的子调用继续跑：脚本交给 `Detacher::adopt_script`，gateway 登记一条 `komo.monitors`（`detached` 与 `script` 为真，id 是外层工具任务），和转后台的 bash 同一套停止、停机、重启对账；跑完以 `[后台脚本 #短号「标题」结束]` 唤醒，正文是让出之后的输出与调用摘要（让出后读到的图不附）。`komo monitor wait 短号 [--timeout S]`（`POST /v1/monitors/{handle}/wait`，对话会话最多 9 秒、worker 600 秒）同一轮等结果，等到了只登记结束（`waited`）、不再唤醒。为了让外层结算后还能建、读子调用，嵌套任务改为 conversation 名下的后台任务（`input.parent` 指向外层），`komo.nested` document 改为 Session 作用域、key `{外层}/{cN}`，脚本收场时显式退役；外层在让出前被 abort 时先收子调用。Gateway 重启时 JS 没法续跑，对账交回已执行的子调用清单。没有接手方（测试替身）时照旧到点杀。
+- 旧时限说明（没有接手方时仍适用）：包含等待工具与恢复后等待 probe 的时间，到点 SIGKILL worker。嵌套 bash 带着「脚本到点前 2 秒」的转后台时刻（`Input::Nested.detachAt`，Unix 毫秒）：那时还没完的交给现有的转后台逻辑（`Detacher::adopt`，同模型直接调的 bash），脚本拿到「已转后台 #短号」与已有输出，后续子调用照常、脚本到点结束时外层结果逐个列出转后台的命令并写明没有被杀、跑完按 bash-done 唤醒；时限短到留不出余量（≤2 秒）或重启后接着跑、已过了那个时刻的，照旧被杀。`timeout_s` 默认 home 120 秒、worker 600 秒（`ScriptLimits`），超时文案写明默认值。完整输出落盘，模型视图最多 30 KiB / 2000 行；内层调用最多 256 次。
 - 内存、输出、燃料与栈深限制见 §4 的表。
 - 脚本之间不共享状态（pi 的 `store/load` 不做）。
 - 不跑模型（pi 的 `models` 不做）。

@@ -28,13 +28,17 @@ use komo_kernel::types::tool::CancelToken;
 use komo_runtime::durable::harness::orchestration::monitor;
 use komo_runtime::durable::harness::{MonitorRecord, MonitorState};
 use komo_tools::recovery::ChildProcess;
-use komo_tools::tools::detach::{Detached, DetachedCall, Detacher};
+use komo_tools::tools::detach::{Detached, DetachedCall, DetachedScript, DetachedWait, Detacher};
 use komo_tools::tools::process::{ChildOutcome, Driven, LiveChild, ProcessError, drive};
 
 use super::{
     Ctx, Ending, GatewayMonitorRunner, HEAD_LINES, MAX_EVENT_LINES, Process, STDERR_TAIL_LINES,
     session_of,
 };
+
+/// 交回消息的末尾（`komo monitor wait` 当场拿走时去掉它）。
+pub(crate) const SYSTEM_NOTE: &str =
+    "\n\n（这是系统消息，不是用户发来的。需要用户知道的由你转告；不值得转告就整段只回 NO_REPLY。）";
 
 /// 结束消息里命令那一行最多留多少字符。
 const COMMAND_CHARS: usize = 60;
@@ -164,6 +168,14 @@ impl Detacher for GatewayMonitorRunner {
             }
         }
     }
+
+    async fn adopt_script(&self, script: DetachedScript) -> Result<Detached, String> {
+        self.adopt_script_inner(script).await
+    }
+
+    async fn wait(&self, id: u64, timeout: std::time::Duration) -> DetachedWait {
+        self.wait_for(id, timeout).await
+    }
 }
 
 impl GatewayMonitorRunner {
@@ -197,6 +209,7 @@ impl GatewayMonitorRunner {
             timeout_minutes: 0,
             resume_after_restart: false,
             detached: true,
+            script: false,
             delivery: monitor::MonitorDelivery::Exit,
             started_at: now,
             deadline: now,
@@ -263,6 +276,9 @@ pub(in crate::service::durable::background) async fn interrupted(
     sessions_dir: &Path,
     record: MonitorRecord,
 ) -> String {
+    if record.script {
+        return super::script::interrupted(core, record).await;
+    }
     let session = session_of(&*core.storage, record.conversation).await;
     let (log, reference) = leftover_log(sessions_dir, &session, &record);
     let tail = read_tail(&log, MAX_EVENT_LINES);
@@ -344,13 +360,13 @@ fn done_text(
         text.push_str(tail.trim_end());
     }
     text.push_str(&format!(
-        "\n\n转到后台之后的完整输出：{reference}（转后台之前的输出在那次 bash 调用的结果里）\n\n\
-         （这是系统消息，不是用户发来的。需要用户知道的由你转告；不值得转告就整段只回 NO_REPLY。）"
+        "\n\n转到后台之后的完整输出：{reference}（转后台之前的输出在那次 bash 调用的结果里）"
     ));
+    text.push_str(SYSTEM_NOTE);
     text
 }
 
-fn duration(secs: u64) -> String {
+pub(super) fn duration(secs: u64) -> String {
     match (secs / 3600, secs % 3600 / 60, secs % 60) {
         (0, 0, s) => format!("{s} 秒"),
         (0, m, s) => format!("{m} 分 {s} 秒"),
@@ -440,6 +456,7 @@ mod tests {
             timeout_minutes: 0,
             resume_after_restart: false,
             detached: true,
+            script: false,
             delivery: monitor::MonitorDelivery::Exit,
             started_at: 0,
             deadline: 0,

@@ -18,6 +18,9 @@ pub struct ActivityQuery {
     /// 只看某个 bot（id、前缀或名字）；不传默认聚合全局。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot: Option<String>,
+    /// 已完成的混合列表每页条数。未传时保持旧客户端的全量响应。
+    pub done_limit: Option<u32>,
+    pub done_cursor: Option<String>,
 }
 
 /// 顶部「等你处理」的一张卡片。
@@ -115,6 +118,12 @@ pub struct ActivityDone {
     pub monitors: Vec<ActivityMonitor>,
     /// 未挂事项的非内置重复定时最近一次非 `queued` 执行记录。
     pub cron_runs: Vec<ActivityCronRun>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub total: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub next_cursor: Option<String>,
 }
 
 /// `GET /v1/activity`。

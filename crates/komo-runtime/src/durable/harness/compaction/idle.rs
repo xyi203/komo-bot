@@ -39,6 +39,13 @@ impl Drop for TailWatch {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum IdleCompaction {
+    Started(TaskId),
+    Skip,
+    Retry,
+}
+
 impl Harness {
     /// 只为仍停在同一条末尾的空闲会话启动后台摘要。估价和选切点都在线外。
     pub async fn compact_idle(
@@ -47,7 +54,7 @@ impl Harness {
         conversation: ConversationId,
         expected_tail: EntryId,
         threshold: u64,
-    ) -> Result<Option<TaskId>, DurableError> {
+    ) -> Result<IdleCompaction, DurableError> {
         let setup = self
             .deps()
             .hooks
@@ -55,7 +62,7 @@ impl Harness {
             .await
             .map_err(|error| DurableError::rejected(error.to_string()))?;
         if !setup.enabled || threshold == 0 {
-            return Ok(None);
+            return Ok(IdleCompaction::Skip);
         }
         let threshold = threshold.min(setup.settings.threshold(&setup.model));
         let (entries, view) = engine.context_range(conversation, expected_tail).await?;
@@ -72,7 +79,7 @@ impl Harness {
             },
             threshold,
         ) else {
-            return Ok(None);
+            return Ok(IdleCompaction::Skip);
         };
         let mut input = Input::new(Reason::Idle, Some(decision));
         input.expected_tail = Some(expected_tail);
@@ -83,7 +90,7 @@ impl Harness {
             .commit(move |tx| {
                 Box::pin(async move {
                     if !current(tx, storage.as_ref(), conversation, expected_tail, None).await? {
-                        return Ok(None);
+                        return Ok(IdleCompaction::Retry);
                     }
                     // 后台压缩全局串行，重启后恢复的任务也占这个名额。同一尾部失败后不反复发请求。
                     let mut query = TaskQuery {
@@ -99,7 +106,7 @@ impl Harness {
                         .first()
                         .is_some_and(|task| task.state.status() != TaskStatus::Terminal)
                     {
-                        return Ok(None);
+                        return Ok(IdleCompaction::Retry);
                     }
                     query.conversation = Some(conversation);
                     if tx
@@ -109,13 +116,13 @@ impl Harness {
                         .first()
                         .is_some_and(|task| task.input["expectedTail"] == expected_tail.get())
                     {
-                        return Ok(None);
+                        return Ok(IdleCompaction::Skip);
                     }
                     let mut state = live::load(tx, conversation).await?;
                     let id = task::create(tx, &compaction, conversation, &mut state, &input, None)
                         .await?;
                     live::store(tx, conversation, &state).await?;
-                    Ok(Some(id))
+                    Ok(IdleCompaction::Started(id))
                 })
             })
             .await

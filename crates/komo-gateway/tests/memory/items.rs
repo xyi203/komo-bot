@@ -717,3 +717,85 @@ async fn notes_are_logged_and_a_waiting_item_loses_its_wake_flag() {
     let listed = gateway.get_json("/v1/matters").await.1;
     assert_eq!(listed["status"][&id]["no_wake"], true, "{listed}");
 }
+
+#[tokio::test]
+async fn unlink_current_wake_does_not_reactivate_the_previous_schedule() {
+    let gw = start(1).await;
+    let mut ids = Vec::new();
+    for title in ["旧计划", "等 CI"] {
+        let goal = post(
+            &gw,
+            "/v1/matters",
+            json!({
+                "kind":"goal", "title":title, "done_means":"核对结果",
+                "schedule":{"schedule":"0 9 * * *", "timezone":"UTC", "command":"true"}
+            }),
+        )
+        .await;
+        ids.push(goal["matter"]["id"].as_str().unwrap().to_owned());
+    }
+    let id = &ids[1];
+    for wake in &ids {
+        post(
+            &gw,
+            &format!("/v1/matters/{id}/wait"),
+            json!({"waiting_for":"等 CI", "wake":wake}),
+        )
+        .await;
+    }
+    post(
+        &gw,
+        &format!("/v1/matters/{id}/unlink"),
+        json!({"trigger":{"kind":"cron","job":id}}),
+    )
+    .await;
+    let (_, detail) = gw.get_json(&format!("/v1/matters/{id}")).await;
+    assert_eq!(
+        detail["matter"]["triggers"],
+        json!([{"kind":"cron","job":ids[0]}])
+    );
+    assert_eq!(detail["status"]["display"], "stale");
+    let (_, list) = gw.get_json("/v1/matters").await;
+    assert_eq!(list["status"][id]["no_wake"], true);
+}
+
+#[tokio::test]
+async fn activity_done_pages_keep_their_place_when_an_item_closes() {
+    let gw = start(1).await;
+    let mut ids = Vec::new();
+    for title in ["一", "二", "三", "四"] {
+        let goal = post(
+            &gw,
+            "/v1/matters",
+            json!({
+                "kind":"goal","title":title,"done_means":"验完"
+            }),
+        )
+        .await;
+        ids.push(goal["matter"]["id"].as_str().unwrap().to_owned());
+    }
+    for id in &ids[..3] {
+        post(&gw, &format!("/v1/matters/{id}/done"), json!({})).await;
+    }
+    let (_, full) = gw.get_json("/v1/activity").await;
+    let (_, page) = gw.get_json("/v1/activity?done_limit=2").await;
+    assert_eq!(full["done"]["items"].as_array().unwrap().len(), 3);
+    assert_eq!(page["done"]["items"].as_array().unwrap().len(), 2);
+    assert_eq!(page["done"]["total"], 3);
+    assert_eq!(page["tracked"], full["tracked"]);
+    let cursor = page["done"]["next_cursor"].as_str().unwrap();
+    post(&gw, &format!("/v1/matters/{}/done", ids[3]), json!({})).await;
+    let (status, more) = gw
+        .get_json(&format!("/v1/activity?done_limit=2&done_cursor={cursor}"))
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(more["done"]["items"], json!([full["done"]["items"][2]]));
+    assert!(more["done"]["next_cursor"].is_null());
+    for query in [
+        "done_limit=0",
+        "done_limit=1&done_cursor=invalid",
+        "done_cursor=abc",
+    ] {
+        assert_eq!(gw.get_json(&format!("/v1/activity?{query}")).await.0, 400);
+    }
+}

@@ -393,6 +393,16 @@ impl Db {
                 )
                 .await
                 .map_err(|error| StoreError::Other(error.to_string()))?;
+                // 仅在旧表首次补列时恢复唯一候选。已有列的 NULL 可能是用户主动解绑。
+                if table.name == "matters" && column.name == "waiting_wake" {
+                    conn.execute(
+                        "UPDATE matters SET waiting_wake = json_extract(triggers, '$[0]') \
+                         WHERE state = 'waiting' AND json_array_length(triggers) = 1",
+                        (),
+                    )
+                    .await
+                    .map_err(|error| StoreError::Other(error.to_string()))?;
+                }
             }
         }
         for index in models::INDEXES {
@@ -1056,7 +1066,7 @@ mod tests {
         assert!(old.triggers.is_empty());
     }
 
-    /// `waiting_wake` 在旧形状的 matters 表上补得回来，旧行读出来是 `None`，新行能写入并读回。
+    /// `waiting_wake` 在旧形状的 matters 表上补得回来，只恢复唯一的旧触发器。
     #[tokio::test]
     async fn the_waiting_wake_column_is_added_to_an_existing_items_table() {
         let dir = tempfile::tempdir().unwrap();
@@ -1070,6 +1080,16 @@ mod tests {
             "INSERT INTO matters (id, revision, kind, title, state, evidence, created_at, \
              updated_at, closed_at, triggers, schedule_status, next_run_at, number) \
              VALUES ('g-old', 1, 'goal', '旧事项', 'waiting', '[]', 0, 0, 0, '[]', 'active', 0, 1)",
+        )
+        .await;
+        plain_exec(
+            &path,
+            r#"INSERT INTO matters (id, revision, kind, title, state, evidence, created_at,
+                updated_at, closed_at, triggers, schedule_status, next_run_at, number) VALUES
+                ('single', 1, 'goal', '旧事项', 'waiting', '[]', 0, 0, 0,
+                 '[{"kind":"cron","job":"old"}]', 'active', 0, 2),
+                ('multiple', 1, 'goal', '旧事项', 'waiting', '[]', 0, 0, 0,
+                 '[{"kind":"cron","job":"a"},{"kind":"cron","job":"b"}]', 'active', 0, 3)"#,
         )
         .await;
         let before = plain_columns(&path, "matters").await;
@@ -1093,6 +1113,18 @@ mod tests {
             .unwrap()
             .expect("旧行还在");
         assert_eq!(old.waiting_wake, None);
+
+        let rows = repo.list(None, true).await.unwrap();
+        let single = rows
+            .iter()
+            .find(|item| item.id.as_str() == "single")
+            .unwrap();
+        assert_eq!(single.waiting_wake.as_ref(), single.triggers.first());
+        let multiple = rows
+            .iter()
+            .find(|item| item.id.as_str() == "multiple")
+            .unwrap();
+        assert_eq!(multiple.waiting_wake, None);
 
         let wake = ItemTrigger::parse_monitor("sess-1:#3f2a").unwrap();
         let updated = transition(

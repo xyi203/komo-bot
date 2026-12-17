@@ -64,9 +64,8 @@ pub(crate) async fn receipts(
         let core = state
             .core()
             .map_err(|error| SessionError::Internal(error.to_string()))?;
-        core.task_page(true, None, None)
-            .await?
-            .tasks
+        let (workers, _) = core.worker_tasks(true, None).await?;
+        workers
             .into_iter()
             .filter(|task| {
                 task.dispatched_by

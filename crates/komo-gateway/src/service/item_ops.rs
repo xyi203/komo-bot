@@ -34,7 +34,8 @@ pub(crate) async fn list(
         .await
         .map_err(failure)?;
     let schedules = schedule::schedules_of(state, &items).await?;
-    let (status, asks) = items::statuses(state, &items).await?;
+    let (status, asks) =
+        items::statuses(state, &items, &items::ActivityData::load(state).await?).await?;
     let waiting = status
         .iter()
         .filter_map(|(id, s)| s.intervention.as_ref().map(|w| (id.clone(), w.clone())))

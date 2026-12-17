@@ -49,8 +49,9 @@ pub async fn show(
         .get(&ItemId::from_raw(id))
         .await
         .map_err(failure)?;
-    let overview = overview_of(&api, &item).await?;
-    let (mut status, _) = items::statuses(&api.state, std::slice::from_ref(&item)).await?;
+    let data = items::ActivityData::load(&api.state).await?;
+    let (mut status, _) = items::statuses(&api.state, std::slice::from_ref(&item), &data).await?;
+    let overview = overview_of(&api, &item, data).await?;
     let detail = ItemDetail {
         overview: Some(overview),
         status: status.remove(item.id.as_str()),
@@ -61,7 +62,7 @@ pub async fn show(
 
 /// 目标页要的其余东西，一次取齐（`docs/redesign.md` §1.4）：绑定的支线、监听、活动、为它记的记忆。
 /// 定时本身在 [`ItemDetail::schedule`]（含下一次时间、最近错误与最近一次触发）。
-async fn overview_of(api: &Api, item: &Item) -> ApiResult<ItemOverview> {
+async fn overview_of(api: &Api, item: &Item, data: items::ActivityData) -> ApiResult<ItemOverview> {
     let core = api.state.core()?;
 
     // 绑定的支线：归档 / 删除了的读成没绑定（`DurableCore::bound_chat`）。
@@ -82,7 +83,7 @@ async fn overview_of(api: &Api, item: &Item) -> ApiResult<ItemOverview> {
     let monitors = if wanted.is_empty() {
         Vec::new()
     } else {
-        super::v2::monitors::summaries(core, true)
+        super::v2::monitors::summaries_from(core, data.registries.monitors, true)
             .await?
             .into_iter()
             .filter(|summary| {
@@ -97,23 +98,28 @@ async fn overview_of(api: &Api, item: &Item) -> ApiResult<ItemOverview> {
     };
 
     // 活动：带着这个目标的键的会话（定时触发的运行、挂了键的任务），最新的在前；在等你的标出来（P16）。
-    let asks = core.pending_asks().await?;
-    let page = core
-        .task_page_for_goal(false, Some(&item.id), Some(ITEM_ACTIVITY_LIMIT), None)
-        .await?;
-    let activity = page
-        .tasks
-        .into_iter()
-        .map(|mut task| {
-            for goal in &mut task.goals {
-                if goal.id == item.id {
-                    goal.title = Some(item.title.clone());
-                }
+    let mut activity = Vec::new();
+    for mut task in data.tasks {
+        if !task.goals.iter().any(|goal| goal.id == item.id)
+            && core
+                .parent_goal(task.dispatched_by.as_ref().map(SessionId::as_str))
+                .await?
+                .as_deref()
+                != Some(item.id.as_str())
+        {
+            continue;
+        }
+        for goal in &mut task.goals {
+            if goal.id == item.id {
+                goal.title = Some(item.title.clone());
             }
-            let waiting = asks.get(task.session.as_str()).cloned();
-            ItemActivity { task, waiting }
-        })
-        .collect();
+        }
+        let waiting = data.pending.get(task.session.as_str()).cloned();
+        activity.push(ItemActivity { task, waiting });
+        if activity.len() >= ITEM_ACTIVITY_LIMIT {
+            break;
+        }
+    }
 
     let mut notes = items::notes_of(core, &item.id).await?;
     let skip = notes.len().saturating_sub(ITEM_NOTES_LIMIT);

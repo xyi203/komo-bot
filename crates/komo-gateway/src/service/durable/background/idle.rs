@@ -1,11 +1,12 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use komo_kernel::durable::storage::{EntryQuery, SessionQuery};
-use komo_kernel::durable::{EntryId, SessionKind, SessionLifecycle, SessionRecord};
+use komo_kernel::durable::{ConversationId, EntryId, SessionKind, SessionLifecycle};
 use komo_kernel::protocol::config::CompactionConfig;
 use komo_kernel::traits::Shutdown;
+use komo_runtime::durable::harness::compaction::IdleCompaction;
 use komo_runtime::durable::harness::orchestration::{item, monitor};
 use komo_runtime::durable::harness::{Harness, entries};
 
@@ -47,13 +48,14 @@ async fn sweep(
         lifecycle: Some(SessionLifecycle::Active),
         ..Default::default()
     };
+    let mut waiting = None;
     let mut cursor = None;
     loop {
         let page = core
             .storage
             .scan_sessions(&query, 64, cursor.as_ref())
             .await?;
-        for session in page.items {
+        'candidate: for session in page.items {
             let last = session.last_message_ms();
             if session.hidden
                 || session.removed
@@ -80,17 +82,32 @@ async fn sweep(
                 || checked
                     .get(&session.id)
                     .is_some_and(|(id, cfg)| *id == tail.id && cfg == config)
-                || waiting(core, &session).await?
             {
                 continue;
             }
-            // 用量未上报时也统一按 runtime 的估算判断。相同末尾只展开一次历史。
+            let blockers = match &waiting {
+                Some(value) => value,
+                None => waiting.insert(Waiting::load(core).await?),
+            };
+            if blockers.sessions.contains(&session.id) || blockers.branches.contains(&branch) {
+                continue;
+            }
+            if let Some(children) = blockers.workers.get(&session.id) {
+                for &child in children {
+                    if Harness::live(&*core.storage, child).await?.is_busy() {
+                        continue 'candidate;
+                    }
+                }
+            }
             let task = core
                 .harness
                 .compact_idle(&core.engine, branch, tail.id, threshold)
                 .await?;
+            if task == IdleCompaction::Retry {
+                continue;
+            }
             checked.insert(session.id.clone(), (tail.id, config.clone()));
-            if let Some(task) = task {
+            if let IdleCompaction::Started(task) = task {
                 tracing::info!(session = %session.id, task = task.get(), threshold, "已开始空闲压缩");
                 core.engine.wait_for_task(task).await?;
                 return Ok(());
@@ -101,39 +118,56 @@ async fn sweep(
     }
 }
 
-async fn waiting(core: &DurableCore, session: &SessionRecord) -> Result<bool, SessionError> {
-    let storage = &*core.storage;
-    if !core.pending_of(&session.id).await?.is_empty()
-        || item::open_asks(storage)
+struct Waiting {
+    sessions: HashSet<String>,
+    branches: HashSet<ConversationId>,
+    workers: HashMap<String, Vec<ConversationId>>,
+}
+
+impl Waiting {
+    async fn load(core: &DurableCore) -> Result<Self, SessionError> {
+        let storage = &*core.storage;
+        let mut sessions: HashSet<_> = core
+            .interventions(&Default::default())
             .await?
-            .iter()
-            .any(|(_, q)| q.session.as_ref().is_some_and(|s| s.as_str() == session.id))
-        || monitor::list(storage)
+            .into_iter()
+            .map(|i| i.session.as_str().to_owned())
+            .collect();
+        sessions.extend(
+            item::open_asks(storage)
+                .await?
+                .into_iter()
+                .filter_map(|(_, q)| q.session.map(|s| s.as_str().to_owned())),
+        );
+        let branches = monitor::list(storage)
             .await?
-            .iter()
-            .any(|r| r.conversation == session.current_branch && r.is_live())
-    {
-        return Ok(true);
-    }
-    let query = SessionQuery {
-        kind: Some(SessionKind::Task),
-        lifecycle: Some(SessionLifecycle::Active),
-        ..Default::default()
-    };
-    let mut cursor = None;
-    loop {
-        let page = storage.scan_sessions(&query, 64, cursor.as_ref()).await?;
-        for task in page.items {
-            if task.parent_session.as_deref() == Some(&session.id)
-                && Harness::live(storage, task.current_branch).await?.is_busy()
-            {
-                return Ok(true);
-            }
-        }
-        let Some(next) = page.next else {
-            return Ok(false);
+            .into_iter()
+            .filter(|r| r.is_live())
+            .map(|r| r.conversation)
+            .collect();
+        let query = SessionQuery {
+            kind: Some(SessionKind::Task),
+            lifecycle: Some(SessionLifecycle::Active),
+            ..Default::default()
         };
-        cursor = Some(next);
+        let mut workers: HashMap<String, Vec<ConversationId>> = HashMap::new();
+        let mut cursor = None;
+        loop {
+            let page = storage.scan_sessions(&query, 64, cursor.as_ref()).await?;
+            for task in page.items {
+                if let Some(parent) = task.parent_session {
+                    workers.entry(parent).or_default().push(task.current_branch);
+                }
+            }
+            let Some(next) = page.next else {
+                return Ok(Self {
+                    sessions,
+                    branches,
+                    workers,
+                });
+            };
+            cursor = Some(next);
+        }
     }
 }
 

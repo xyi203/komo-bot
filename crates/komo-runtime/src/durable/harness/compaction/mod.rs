@@ -20,6 +20,7 @@ pub mod plan;
 pub mod setup;
 pub mod task;
 
+pub use idle::IdleCompaction;
 pub use plan::{Plan, PlanInput, plan, plan_overflow};
 pub use setup::{CompactionSettings, CompactionSetup, SummaryPrompt};
 pub use task::{CompactionTask, Input, Reason, Settled};

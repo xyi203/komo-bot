@@ -101,6 +101,7 @@ struct DocState {
 }
 
 pub struct Tx {
+    pub(super) memory: Option<super::memory::MemoryModes>,
     storage: Arc<dyn Storage>,
     now: i64,
     scope: Option<TaskScope>,
@@ -124,6 +125,7 @@ impl Tx {
             now,
             scope,
             has_table_write: false,
+            memory: None,
             conversations: Vec::new(),
             entries: Vec::new(),
             tasks: BTreeMap::new(),
@@ -619,13 +621,23 @@ impl Tx {
         kind: SubmissionKind,
     ) -> Result<SubmissionRecord, DurableError> {
         self.mark_table_write();
-        self.require_conversation(conversation).await?;
+        let owner = self.conversation_record(conversation).await?;
+        let memory = if matches!(kind, komo_kernel::durable::SubmissionKind::Input { .. })
+            && let Some(resolve) = self.memory.clone()
+            && let Some(session) = owner.session
+            && let Some(record) = self.session(&session).await?
+        {
+            Some(resolve(record.agent.as_deref()))
+        } else {
+            None
+        };
         let id: SubmissionId = self.storage.mint().await?;
         let record = SubmissionRecord {
             id,
             conversation,
             request_id: request_id.map(str::to_owned),
             created_at: Some(self.now),
+            memory,
             kind,
         };
         self.submissions.insert(id, record.clone());

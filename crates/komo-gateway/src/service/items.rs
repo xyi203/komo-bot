@@ -13,8 +13,8 @@ use komo_kernel::durable::{
     SubmissionStatus,
 };
 use komo_kernel::protocol::http::{
-    ErrorCode, ItemAsk, ItemDisplay, ItemNote, ItemStatus, TaskOutcome, TaskSource, TaskState,
-    TaskSummary,
+    ActivityWaiting, ErrorCode, InterventionSummary, ItemAsk, ItemDisplay, ItemNote, ItemStatus,
+    TaskOutcome, TaskSource, TaskState, TaskSummary,
 };
 use komo_kernel::types::handle::{parse_handle, short_handle};
 use komo_kernel::types::ids::{CronJobId, ItemId, SessionId};
@@ -58,10 +58,10 @@ pub(crate) async fn check_monitor_link(core: &DurableCore, handle: &str) -> Oper
 }
 
 /// 登记里的唤醒，一次读完：`waiting` 的事项很少，不为每条各读一遍。
-struct Registries {
-    wakes: Vec<automation::AutomationRecord>,
-    monitors: Vec<monitor::MonitorRecord>,
-    jobs: Vec<komo_kernel::cron::CronJob>,
+pub(crate) struct Registries {
+    pub(crate) wakes: Vec<automation::AutomationRecord>,
+    pub(crate) monitors: Vec<monitor::MonitorRecord>,
+    pub(crate) jobs: Vec<komo_kernel::cron::CronJob>,
 }
 
 impl Registries {
@@ -265,20 +265,91 @@ fn display_of(
     }
 }
 
+pub(crate) async fn asks(core: &DurableCore, items: &[Item]) -> OperationResult<Vec<ItemAsk>> {
+    let ordered = store(item::open_asks(&*core.storage).await)?;
+    let tracked: HashMap<&str, &Item> = items
+        .iter()
+        .filter(|item| !item.state.is_closed())
+        .map(|item| (item.id.as_str(), item))
+        .collect();
+    let asks = ordered
+        .into_iter()
+        .filter_map(|(item, question)| {
+            let item = tracked.get(item.as_str())?;
+            Some(ItemAsk {
+                item: item.id.clone(),
+                title: item.title.clone(),
+                question,
+            })
+        })
+        .collect();
+    Ok(asks)
+}
+
+pub(crate) struct ActivityData {
+    pub registries: Registries,
+    pub tasks: Vec<TaskSummary>,
+    pub interventions: Vec<InterventionSummary>,
+    pub pending: HashMap<String, ActivityWaiting>,
+    pub intervention_goals: HashMap<String, Vec<String>>,
+}
+
+impl ActivityData {
+    pub(crate) async fn load(state: &GatewayState) -> OperationResult<Self> {
+        let core = state.core()?;
+        let registries = Registries::load(state, core).await?;
+        let interventions = core.interventions(&Default::default()).await?;
+        let tasks = core
+            .activity_tasks(&interventions, &registries.monitors)
+            .await?;
+        let pending = core.pending_from(&interventions).await;
+        let mut intervention_goals = HashMap::new();
+        for summary in &interventions {
+            let session = summary.session.as_str();
+            if !intervention_goals.contains_key(session) {
+                intervention_goals
+                    .insert(session.to_owned(), core.intervention_goals(session).await);
+            }
+        }
+        Ok(Self {
+            registries,
+            tasks,
+            interventions,
+            pending,
+            intervention_goals,
+        })
+    }
+}
+
 /// 一批事项读出来的状态，和这批事项里在等你的问题（最早的在前）。
 pub(crate) async fn statuses(
     state: &GatewayState,
     items: &[Item],
+    data: &ActivityData,
 ) -> OperationResult<(BTreeMap<String, ItemStatus>, Vec<ItemAsk>)> {
     let core = state.core()?;
-    let mut open: HashMap<String, ItemNote> = HashMap::new();
-    let mut ordered = Vec::new();
-    for (item, note) in store(item::open_asks(&*core.storage).await)? {
-        ordered.push((item.clone(), note.clone()));
-        open.insert(item, note);
+    let asks = asks(core, items).await?;
+    let open: HashMap<_, _> = asks
+        .iter()
+        .map(|ask| (ask.item.as_str(), &ask.question))
+        .collect();
+    let mut working: std::collections::HashSet<_> = data
+        .tasks
+        .iter()
+        .filter(|task| task.state == TaskState::Running)
+        .flat_map(|task| task.goals.iter().map(|goal| goal.id.to_string()))
+        .collect();
+    let mut waiting_interventions = HashMap::new();
+    for summary in &data.interventions {
+        let session = summary.session.as_str();
+        if let Some(waiting) = data.pending.get(session) {
+            for goal in &data.intervention_goals[session] {
+                waiting_interventions
+                    .entry(goal.as_str())
+                    .or_insert_with(|| waiting.clone());
+            }
+        }
     }
-    let mut working = core.running_goals().await?;
-    let mut waiting_interventions = core.waiting_by_goal(items).await?;
 
     // 绑定支线会话有活着的 Run 或排队输入时，对应事项也视为 working。
     for (item_id, session_id) in state
@@ -311,57 +382,38 @@ pub(crate) async fn statuses(
         }
     }
 
-    let has_open = items.iter().any(|item| !item.state.is_closed());
-    let registries = if has_open {
-        let reg = Registries::load(state, core).await?;
-        for job in &reg.jobs {
-            if let Some(item_id) = &job.item
-                && working.contains(job.id.as_str())
-            {
-                working.insert(item_id.as_str().to_owned());
-            }
+    let registries = &data.registries;
+    for job in &registries.jobs {
+        if let Some(item_id) = &job.item
+            && working.contains(job.id.as_str())
+        {
+            working.insert(item_id.as_str().to_owned());
         }
-        Some(reg)
-    } else {
-        None
-    };
+    }
 
     let mut out = BTreeMap::new();
     for item in items {
         let closed = item.state.is_closed();
-        let question = open.get(item.id.as_str()).cloned().filter(|_| !closed);
+        let question = open
+            .get(item.id.as_str())
+            .copied()
+            .cloned()
+            .filter(|_| !closed);
         let intervention = waiting_interventions
             .remove(item.id.as_str())
             .filter(|_| !closed);
         let mut is_working = !closed && working.contains(item.id.as_str());
         let mut wake_alive = false;
 
-        if let (ItemState::Waiting, Some(registries)) = (item.state, &registries) {
+        if !is_working
+            && question.is_none()
+            && intervention.is_none()
+            && item.state == ItemState::Waiting
+            && let Some(trigger) = &item.waiting_wake
+        {
+            is_working = wake_submission_unsettled(core, registries, trigger).await?;
             if !is_working {
-                if let Some(trigger) = &item.waiting_wake {
-                    if wake_submission_unsettled(core, registries, trigger).await? {
-                        is_working = true;
-                    }
-                } else {
-                    for trigger in &item.triggers {
-                        if wake_submission_unsettled(core, registries, trigger).await? {
-                            is_working = true;
-                            break;
-                        }
-                    }
-                }
-            }
-            if !is_working && question.is_none() && intervention.is_none() {
-                if let Some(trigger) = &item.waiting_wake {
-                    wake_alive = trigger_alive(core, registries, trigger).await?;
-                } else {
-                    for trigger in &item.triggers {
-                        if trigger_alive(core, registries, trigger).await? {
-                            wake_alive = true;
-                            break;
-                        }
-                    }
-                }
+                wake_alive = trigger_alive(core, registries, trigger).await?;
             }
         }
 
@@ -384,22 +436,6 @@ pub(crate) async fn statuses(
         );
     }
 
-    let tracked: HashMap<&str, &Item> = items
-        .iter()
-        .filter(|item| !item.state.is_closed())
-        .map(|item| (item.id.as_str(), item))
-        .collect();
-    let asks = ordered
-        .into_iter()
-        .filter_map(|(item, question)| {
-            let item = tracked.get(item.as_str())?;
-            Some(ItemAsk {
-                item: item.id.clone(),
-                title: item.title.clone(),
-                question,
-            })
-        })
-        .collect();
     Ok((out, asks))
 }
 
@@ -509,14 +545,10 @@ pub(crate) async fn running_workers(
     core: &DurableCore,
     id: &ItemId,
 ) -> OperationResult<Vec<String>> {
-    let page = core
-        .task_page_for_goal(false, Some(id), None, None)
-        .await
-        .map_err(OperationError::from)?;
-    Ok(page
-        .tasks
+    let (workers, _) = core.worker_tasks(false, Some(id)).await?;
+    Ok(workers
         .into_iter()
-        .filter(|task| task.source == TaskSource::Dispatched && task.state == TaskState::Running)
+        .filter(|task| task.state == TaskState::Running)
         .map(|task| task.handle)
         .collect())
 }

@@ -62,8 +62,10 @@ test("handles match with or without # and in any case", () => {
   assert.equal(findMonitor(undefined, "abc"), undefined);
 });
 
-test("the place links to a worker for task sessions and to the chat otherwise", () => {
+test("the place links to the worker, automation or chat that started the monitor", () => {
   assert.deepEqual(placeTarget("s1", "task"), { worker: "s1" });
+  assert.deepEqual(placeTarget("s1", "cron"), { automations: true });
+  assert.deepEqual(placeTarget("s1", "normal"), { session: "s1" });
   assert.deepEqual(placeTarget("s1", "main"), { session: "s1" });
   assert.deepEqual(placeTarget("s1"), { session: "s1" });
 });

@@ -45,4 +45,4 @@ delivered?: boolean,
  * 什么时候叫醒挂它的会话：`events`（每条事件）/ `exit`（结束时）/ `failure`（失败才叫）/
  * `silent`（不叫）。旧 Gateway 不给。
  */
-delivery?: string, };
+delivery?: string, session_kind?: string, };

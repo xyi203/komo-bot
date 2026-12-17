@@ -1,6 +1,6 @@
 // djs codemode 前置引导脚本（独立编译并固化进进程级 Snapshot，不占用户脚本行号）。
-// 宿主预注入了 `__acall`、`__text`、`__console`；每次运行调用 `__initRuntime(toolsList, catalog)`
-// 绑定本次能力面里的工具表与发现目录。
+// 宿主预注入了 `__acall`、`__text`、`__console`、`__store`；每次运行调用 `__initRuntime(toolsList, catalog, store)`
+// 绑定本次能力面里的工具表、发现目录与会话里存着的 store。
 (() => {
   class ToolError extends Error {
     constructor(message) {
@@ -823,8 +823,74 @@
     return args.map(_apiOne).join("\n\n");
   }
 
+  // ---------------------------------------------------------------- store / load
+  // 同一会话跨脚本保存的小状态（照 pi codemode）：键 → JSON 文本。store / load 同步；写入经 __store
+  // 交给宿主记下，脚本成功结束时宿主才提交，失败、被停、被打断的一个都不提交。字数按 JS 字符串长度
+  // （UTF-16）算，键也算进合计。
+  const STORE_VALUE_MAX = 262144;
+  const STORE_TOTAL_MAX = 1048576;
+  const STORE_HINT = "store 只放 ID、摘要这类小状态；大数据留在变量里或用工具写进文件";
+  const _stored = new Map();
+  let _storedChars = 0;
+
+  function _storeKey(name, key) {
+    if (typeof key !== "string") throw new TypeError(name + "() 的 key 要是字符串");
+  }
+
+  function store(key, value) {
+    _storeKey("store", key);
+    const previous = _stored.has(key) ? key.length + _stored.get(key).length : 0;
+    if (value === undefined) {
+      __store(key);
+      _stored.delete(key);
+      _storedChars -= previous;
+      return;
+    }
+    let json;
+    try {
+      json = JSON.stringify(value);
+    } catch (e) {
+      throw new TypeError("store(" + JSON.stringify(key) + ") 的值不能序列化成 JSON：" + (e && e.message ? e.message : String(e)));
+    }
+    if (json === undefined) {
+      throw new TypeError("store(" + JSON.stringify(key) + ") 的值不能序列化成 JSON（函数、Symbol 之类）；函数请存源码字符串，取出来用 eval");
+    }
+    if (json.length > STORE_VALUE_MAX) {
+      throw new RangeError(
+        "store(" + JSON.stringify(key) + ") 的值有 " + json.length + " 个字符的 JSON，超过单值上限 " + STORE_VALUE_MAX + "。" + STORE_HINT,
+      );
+    }
+    const next = _storedChars - previous + key.length + json.length;
+    if (next > STORE_TOTAL_MAX) {
+      throw new RangeError(
+        "store 满了：写入后键和值合计会超过 " + STORE_TOTAL_MAX + " 个字符；用 store(key, undefined) 删掉不要的键。" + STORE_HINT,
+      );
+    }
+    __store(key, json);
+    _stored.set(key, json);
+    _storedChars = next;
+  }
+
+  // 返回副本：改它不动 store。
+  function load(key) {
+    _storeKey("load", key);
+    const json = _stored.get(key);
+    return json === undefined ? undefined : JSON.parse(json);
+  }
+
+  function _initStore(initial) {
+    if (!initial || typeof initial !== "object") return;
+    for (const key of Object.keys(initial)) {
+      const json = initial[key];
+      if (typeof json !== "string") continue;
+      _stored.set(key, json);
+      _storedChars += key.length + json.length;
+    }
+  }
+
   // 每次运行由宿主调用一次：按本次能力面绑定 `TOOLS`、`tools` 与 `ALL_TOOLS`，随后抹掉自身。
-  function __initRuntime(toolList, catalog) {
+  function __initRuntime(toolList, catalog, storeInit) {
+    _initStore(storeInit);
     const names = Array.isArray(toolList) ? toolList : [];
     const target = Object.create(null);
     const aliases = Object.create(null);
@@ -924,6 +990,8 @@
     describeTool: { value: describeTool, enumerable: false, writable: false, configurable: false },
     describeNamespace: { value: describeNamespace, enumerable: false, writable: false, configurable: false },
     api: { value: api, enumerable: false, writable: false, configurable: false },
+    store: { value: store, enumerable: false, writable: false, configurable: false },
+    load: { value: load, enumerable: false, writable: false, configurable: false },
     search_tools: { value: searchTools, enumerable: false, writable: false, configurable: false },
     describe_tool: { value: describeTool, enumerable: false, writable: false, configurable: false },
     describe_namespace: { value: describeNamespace, enumerable: false, writable: false, configurable: false },

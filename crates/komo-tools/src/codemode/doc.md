@@ -60,6 +60,21 @@
 - 子调用失败但脚本处理掉了：失败计数放在开头，整体仍算完成。
 - 脚本抛错：先给异常首行和调用摘要，再接已有输出、console 与堆栈（行号即脚本行号）；最多列 8 个子调用的编号、工具名、状态与 `artifact://…/result`。
 
+## store / load：跨调用的小状态
+
+- `store(key, value)` / `load(key)` 同步，在同一会话的多次 codemode 调用之间保存 JSON 值；每个对话会话、每个 worker 各一份，Gateway 重启后仍在。`key` 必须是字符串。
+- `load` 返回副本（改它不动 store）；没有这个键时是 `undefined`。`store(key, undefined)` 删键。
+- 写入只在脚本**成功结束**时提交：抛错、被 stop、被 Gateway 重启打断的脚本一个都不提交。到点让出的脚本跑完成功才提交，让出那一刻别的脚本还看不到。同一会话并发的脚本按键后写的赢。
+- 上限：单值 JSON ≤ 262144 字符，全部键 + 值 ≤ 1048576 字符；超了在脚本里抛 RangeError；不可序列化（函数、BigInt、循环引用）抛 TypeError。store 只放 ID、摘要这类小状态；大数据留在变量里或用工具写进文件。
+- 存函数：存源码字符串，下次 `eval(load("f"))` 取出来调用。djs 的 `eval` 是间接 eval（严格模式、全局作用域）：取出的函数能用 `tools`、`$`、`read`，看不到脚本里的局部变量。
+
+```ts
+store("helper", "(async (p) => (await read(p)).text.length)");
+// 下一次调用：
+const size = eval(load("helper"));
+text(await size("README.md"));
+```
+
 ## 被打断（Gateway 重启、超时）之后
 
 脚本**不会重放**：只告诉你已经执行了哪些子调用、各自的原始输出在哪。

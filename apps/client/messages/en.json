@@ -337,6 +337,8 @@
   "goal_schedule_notify": "When it's done",
   "goal_schedule_pause": "Pause",
   "automation_precheck_label": "Runs first; fires only on exit code 0",
+  "automation_trigger_once": "Fires once when the condition is met",
+  "automation_until": "Until {at}",
   "goal_schedule_prompt": "What to do",
   "goal_schedule_prompt_hint": "Leave empty to follow the item's description",
   "goal_schedule_remove": "Remove schedule",

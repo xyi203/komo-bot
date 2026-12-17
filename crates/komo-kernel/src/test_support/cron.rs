@@ -203,6 +203,9 @@ mod tests {
                 next_run_at: Some(now),
                 last_error: None,
                 item: None,
+                once: false,
+                until: None,
+                wake: None,
             };
             let stored = repo.put(job.clone()).await.unwrap();
             assert_eq!(stored.version, 1, "第一次写就是第一版");

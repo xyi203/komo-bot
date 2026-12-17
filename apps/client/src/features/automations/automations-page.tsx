@@ -655,6 +655,14 @@ function DetailBody({ id, onClose }: { id: string; onClose: () => void }) {
             </div>
           )}
 
+          {(detail.trigger_once || detail.until) && (
+            <p className="m-0 mt-3 text-small text-muted">
+              {detail.trigger_once ? m.automation_trigger_once() : ""}
+              {detail.trigger_once && detail.until ? " · " : ""}
+              {detail.until ? m.automation_until({ at: formatWhen(detail.until) }) : ""}
+            </p>
+          )}
+
           {laAgent && (
             <LookAroundSettingsForm
               key={`${detail.schedule}:${detail.prompt}`}

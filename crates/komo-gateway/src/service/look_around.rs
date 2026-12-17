@@ -78,6 +78,9 @@ fn desired_job(
         next_run_at: None,
         last_error: None,
         item: None,
+        once: false,
+        until: None,
+        wake: None,
     }
 }
 

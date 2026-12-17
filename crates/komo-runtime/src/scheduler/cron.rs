@@ -45,6 +45,8 @@ pub struct FireSpec {
     /// 计划时间；手动 run 没有。
     pub slot: Option<Timestamp>,
     pub at: Timestamp,
+    /// 条件等待到了截止时刻、预检仍没通过：触发时带「到截止时间仍未满足」的抬头。
+    pub deadline: bool,
 }
 
 /// 目标受理了触发之后给回的指代。
@@ -221,7 +223,7 @@ impl CronScheduler {
         let key = RequestKey::new(format!("cron-manual:{}:{now}", job.id));
         let fired = self
             .target
-            .run_now(self.spec(&job, session.clone(), key, None, now))
+            .run_now(self.spec(&job, session.clone(), key, None, now, false))
             .await?;
         Ok(Some(Fired {
             job: job.id.clone(),
@@ -245,7 +247,9 @@ impl CronScheduler {
         // 「停机期间错过的触发不集中补跑」（§10）。**超过这个 Job 自己的间隔**就不补跑：
         // 每分钟的 Job 迟到两分钟已经没有意义，每月一次的 Job 迟到一天照跑，一个全局的
         // 宽限期对两端一定有一端是错的。
-        if job.slot_missed_by_too_much(slot, now, self.zones.as_ref()) {
+        // 条件等待的截止那一槽是调度器自己排的（`CronJob::advance`），不按触发器的间隔判迟到。
+        let deadline = job.is_deadline_slot(slot);
+        if !deadline && job.slot_missed_by_too_much(slot, now, self.zones.as_ref()) {
             tracing::info!(job = %job.id, scheduled_at = %slot, "这一槽错过太久了，不补跑");
             return self.skip(job, slot, now, SkipReason::TooLate).await;
         }
@@ -262,8 +266,12 @@ impl CronScheduler {
             return self.skip(job, slot, now, SkipReason::Overlap).await;
         }
 
+        // 截止那一槽：预检这时通过了就当条件满足；没通过、或没跑成，都带抬头触发这最后一次，
+        // 不再记成跳过（到截止还没动静本身就是要告诉人的事）。
+        let mut deadline = deadline;
         match self.target.precheck(&job, now).await {
-            Ok(None) => {}
+            Ok(None) => deadline = false,
+            Ok(Some(_)) | Err(CronError::Target(_)) if deadline => {}
             Ok(Some(reason)) => {
                 tracing::info!(job = %job.id, scheduled_at = %slot, %reason, "预检说这一槽不必跑");
                 return self
@@ -307,7 +315,7 @@ impl CronScheduler {
         let key = firing_key(&job.id, slot);
         let fired = match self
             .target
-            .fire(self.spec(&job, session.clone(), key, Some(slot), now))
+            .fire(self.spec(&job, session.clone(), key, Some(slot), now, deadline))
             .await
         {
             Ok(fired) => fired,
@@ -431,6 +439,7 @@ impl CronScheduler {
         request_key: RequestKey,
         slot: Option<Timestamp>,
         now: Timestamp,
+        deadline: bool,
     ) -> FireSpec {
         FireSpec {
             job: job.clone(),
@@ -441,6 +450,7 @@ impl CronScheduler {
             model: model_for(job, &self.model),
             slot,
             at: now,
+            deadline,
         }
     }
 
@@ -456,7 +466,8 @@ impl CronScheduler {
     /// 要等命令跑完）操作者暂停或改了时间，库里已经是新的状态，不能拿旧快照盖回去。
     async fn advance(&self, job: &mut CronJob, now: Timestamp) -> Result<(), CronError> {
         let seen = job.seen();
-        if matches!(job.trigger, Trigger::At { .. }) {
+        // 条件等待触发一次就结束，同一次性触发。
+        if matches!(job.trigger, Trigger::At { .. }) || job.once {
             job.status = JobStatus::Done;
             job.next_run_at = None;
         } else if let Err(error) = job.advance(now, self.zones.as_ref()) {
@@ -523,6 +534,9 @@ mod tests {
             next_run_at,
             last_error: None,
             item: None,
+            once: false,
+            until: None,
+            wake: None,
         }
     }
 

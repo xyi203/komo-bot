@@ -267,6 +267,7 @@ async fn firing_twice_with_the_same_session_returns_the_same_run() {
         model: gw.state().snapshot().model.clone(),
         slot: Some(slot),
         at: slot,
+        deadline: false,
     };
     let target = gw.state().durable_cron_target();
     let first = target.fire(spec.clone()).await.expect("投得出");

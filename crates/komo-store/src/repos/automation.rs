@@ -21,6 +21,7 @@
 
 use async_trait::async_trait;
 use jiff::Timestamp;
+use komo_kernel::durable::ConversationId;
 use komo_kernel::cron::{
     CronFiring, CronJob, FiringStatus, JobStatus, NotifyPolicy, OverlapPolicy, ScheduleSeen,
     Trigger,
@@ -76,6 +77,13 @@ pub struct ScheduleDef {
     pub max_rounds: Option<u32>,
     #[serde(default)]
     pub notify: NotifyPolicy,
+    /// 以下三个是 `docs/slim.md` §4 加的，缺省就是旧行为，不写迁移。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub once: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake: Option<ConversationId>,
 }
 
 impl ScheduleDef {
@@ -93,6 +101,9 @@ impl ScheduleDef {
             skills: job.skills.clone(),
             max_rounds: job.max_rounds,
             notify: job.notify,
+            once: job.once,
+            until: job.until,
+            wake: job.wake,
         }
     }
 }
@@ -147,6 +158,9 @@ fn job_from_row(row: &AutomationRow, item: Option<&ItemRow>) -> Result<CronJob, 
         next_run_at: from_ts_opt(row.next_run_at),
         last_error: row.last_error.clone(),
         item: row.item_id.clone().map(ItemId::from_raw),
+        once: def.once,
+        until: def.until,
+        wake: def.wake,
     })
 }
 
@@ -800,6 +814,9 @@ mod tests {
             next_run_at: Some(NOW - jiff::SignedDuration::from_mins(1)),
             last_error: None,
             item: item.map(ItemId::from_raw),
+            once: false,
+            until: None,
+            wake: None,
         }
     }
 

@@ -32,7 +32,7 @@ use super::Reply;
 use crate::durable::error::{DurableError, TaskError};
 use crate::durable::harness::generation::GenerationTask;
 use crate::durable::harness::hooks::HarnessDeps;
-use crate::durable::harness::inbox::{self, QueueModes};
+use crate::durable::harness::inbox::{self, QueueModes, SubmissionDraft};
 use crate::durable::harness::outcome;
 use crate::durable::kind::TaskKind;
 use crate::durable::runtime::TaskRuntime;
@@ -215,6 +215,22 @@ pub fn fire_text(record: &AutomationRecord, brief: Option<&str>) -> String {
     }
     text.push_str("\n（不值得转告就整段只回 NO_REPLY）");
     text
+}
+
+/// 条件等待（Cron 的 `--once`）触发时放进登记会话的输入：同 [`fire_in_tx`] 的 `wake.fire`，`data.wake`
+/// 记 Cron job 而不是睡眠任务的 id。
+pub fn condition_fire_draft(
+    job: &str,
+    item: Option<&str>,
+    text: String,
+    request_id: String,
+) -> SubmissionDraft {
+    super::wake_input(
+        AUTOMATION_FIRE_ENTRY,
+        json!({ "wake": { "cron": job, "item": item } }),
+        text,
+        request_id,
+    )
 }
 
 /// 登记：校验限额、写登记、建睡到点的任务，同一次提交。调用方已经核对过 Run 与请求键。

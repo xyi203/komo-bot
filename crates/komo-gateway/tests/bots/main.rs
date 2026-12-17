@@ -822,6 +822,9 @@ tidy_up = false
                 id: CronJobId::from_raw("look-around:assistant"),
                 name: "主动看看".into(),
                 item: None,
+                once: false,
+                until: None,
+                wake: None,
                 version: 1,
                 trigger: Trigger::Cron {
                     expr: "0 9,18 * * *".into(),

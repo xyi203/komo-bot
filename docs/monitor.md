@@ -41,7 +41,7 @@
 - **清单（2026-10-31，roadmap-muse S4）。** `komo monitor list [--all]`（`GET /v1/monitors`，gateway
   `http/v2/monitors.rs`）只读列出登记：还在跑的按开始时刻在前，`--all` 带上已结束的与原因；每项带短号、
   挂它的会话、开始与截止时刻、脚本开头 120 字；`detached` 标出转到后台的 `bash` 命令（2026-11-03，网页右栏"在后台"用它）。
-- **操作者停监听（2026-11-23，`docs/optimization-design.md` §2.2）。** `komo monitor stop <短号>`（`POST /v1/monitors/{handle}/stop`）
+- **操作者停监听（2026-11-23）。** `komo monitor stop <短号>`（`POST /v1/monitors/{handle}/stop`）
   按短号在全部登记里认（不限会话），与 `monitor_stop` 同一套登记 `ended{stopped}` 后停进程；不同的是结束消息
   `[监听 #… 已停：操作者停下]` 照常交回挂它的会话（模型自己停的不交回），让模型知道它被停了。已结束的再停是空操作。
 - **任务会话里也能挂（2026-10-31，roadmap-muse S2）。** 事件进任务会话，那一轮的回答照常交回派它的会话；
@@ -200,7 +200,7 @@
   另在 `runtime/monitors/children/` 在册，崩溃遗留的进程组按监听同一套核对身份后终止。下一代启动给会话
   交回「Gateway 重启，后台命令中断，结果不明」+ `background.log` 里已有的末尾，登记删掉。不重跑。
 - **记忆。** `monitor:` / `monitor-end:` / `bash-done:` 与 `task-result:` 一样渲染为「任务交回」，不能引为
-  `user_statement`（`docs/memory.md` §9.10）。
+  `user_statement`。
 - **TUI 的 `!` 命令（2026-11-01）。** 用同一个阈值 `detach_after_secs`，但**不走上面这条路**：不登记
   `komo.monitors`、没有 `#短号`、`monitor_stop` 停不掉、结束时不交回 `bash-done:` 输入、不起模型 Run。
   整条命令本来就跑在 Gateway 的后台任务里（`service/durable/submit/shell.rs`），HTTP 请求到点先回一张

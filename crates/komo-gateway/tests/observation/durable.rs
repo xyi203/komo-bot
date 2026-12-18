@@ -1,4 +1,4 @@
-//! §8.3 的「工具结果正文」与 `docs/komo_observation.md` 的 M1–M3，Durable 存储版（`docs/storage-durable-d5.md`
+//! §8.3 的「工具结果正文」（原 Observation 设计的 M1–M3），Durable 存储版（`docs/storage-durable-d5.md`
 //! W4b）。
 //!
 //! 新存储里**结果的模型视图只算一次、存进 entry**（`tool.rs`：收尾时 `project_views` + `select`，结果 entry 的

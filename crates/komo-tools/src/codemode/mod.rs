@@ -62,7 +62,7 @@ impl Hello {
 
     /// 能不能把脚本交给这个 worker：只看协议号与引擎构建标识。`komo` 版本不同（`komo update`
     /// 换了磁盘上的二进制、Gateway 还没重启）只要协议与引擎没变就照常跑——会改 worker 行为的变化
-    /// 都要升 [`WORKER_PROTOCOL`]（`docs/optimization-design.md` §5.4）。
+    /// 都要升 [`WORKER_PROTOCOL`]。
     pub fn compatible_with(&self, ours: &Hello) -> bool {
         self.protocol == ours.protocol && self.engine == ours.engine
     }

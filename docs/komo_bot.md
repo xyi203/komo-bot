@@ -106,11 +106,11 @@ Gateway 持有模型连接、数据库与提交线、工具环境和运行状态
 | `komo gateway status/stop/restart`           | 管理后台进程。在 Gateway 自己的 `bash` 里跑 `stop` / `restart`（模型发起的都算）不当场做，推迟到这条命令结束、结果记进会话之后（见下文"在 Gateway 里重启自己"） |
 | `komo intervention list/show/answer`         | 待处理清单：结果不明、阻塞两类一张表；等价于聊天里的 `/pending` 与 `/answer`（§7.5、§11.3） |
 | （无 `komo cron`）                          | 2026-11-14 起定时并进目标；2026-12 起设置、去掉、立刻触发都是 `komo automation …`（item 上不再有 schedule / unschedule / run / `--schedule`；`docs/redesign.md` P8、`docs/lean.md`） |
-| `komo memory list/search/show`               | 查看自动记忆、来源与确认状态；`--include-archived` 带上随事项结案归档的条目（默认不列，`--state archived` 明确问时不受限）；search 支持 hybrid / keyword / vector，输出同 `list --full` 的列、约定与线索分开列；list --full 一条一行不截断，列为 `id@版本 状态 来源 确认 用量 使用方式 条件 归属 正文`（无条件、无归属写 `-`，旧条目使用方式写「未分类」）；show 同样显示使用方式与条件。在 Run 里（bash 子进程带 `KOMO_SESSION`）跑 list / search 时按该会话 Profile 放行的作用域答（`memory = off` 的会话被拒），输出首行是宿主标记「记忆查询结果：已有记忆，不是新证据」，提取不把它当证据（`docs/memory.md` §9.4）；终端里不带会话，照旧 |
-| `komo memory add`                            | 手动记一条（§9.3）；在 Run 里（带 `KOMO_SESSION` / `KOMO_RUN`）记成未确认、引用户原话，终端里直接记成已确认；`--application convention --applies-when "条件"` 记成长期约定，省略记成线索（`docs/memory.md` §9.2）；`--for <事项 id>` 记明为哪件目标或领域记的（事项要存在且未结案） |
+| `komo memory list/search/show`               | 查看自动记忆、来源与确认状态；`--include-archived` 带上随事项结案归档的条目（默认不列，`--state archived` 明确问时不受限）；search 支持 hybrid / keyword / vector，输出同 `list --full` 的列、约定与线索分开列；list --full 一条一行不截断，列为 `id@版本 状态 来源 确认 用量 使用方式 条件 归属 正文`（无条件、无归属写 `-`，旧条目使用方式写「未分类」）；show 同样显示使用方式与条件。在 Run 里（bash 子进程带 `KOMO_SESSION`）跑 list / search 时按该会话 Profile 放行的作用域答（`memory = off` 的会话被拒），输出首行是宿主标记「记忆查询结果：已有记忆，不是新证据」，提取不把它当证据；终端里不带会话，照旧 |
+| `komo memory add`                            | 手动记一条（§9.3）；在 Run 里（带 `KOMO_SESSION` / `KOMO_RUN`）记成未确认、引用户原话，终端里直接记成已确认；`--application convention --applies-when "条件"` 记成长期约定，省略记成线索；`--for <事项 id>` 记明为哪件目标或领域记的（事项要存在且未结案） |
 | `komo memory confirm/forget`                 | 确认具体版本或停用自动记忆；不删除 Memos 原文                               |
 | `komo item add/set/comment/done/cancel/link/reassign/list/show`（旧名 `komo goal`） | Item（`docs/slim.md` §6；原目标与领域合成一种）：六个状态 planned / in_progress / waiting / needs_you / done / canceled，`set --status waiting` 必须 `--note`，`comment --ask` 向用户提问（Item 进 needs_you），`link` 挂 worker / url / file；没有 next / due / park / schedule，定时叫醒用 `komo automation create --item`；`komo area` 已删 |
-| `komo memory classify`                       | 操作者给指定 revision 定使用方式（约定 / 线索）、条件与归属，升一版；`--for <事项 id\|none>` 改挂 / 清空归属（事项要存在且未结案；带 private / off 会话被拒），`--application` 可省；存量分类用（`docs/memory.md` §9.3、§9.6） |
+| `komo memory classify`                       | 操作者给指定 revision 定使用方式（约定 / 线索）、条件与归属，升一版；`--for <事项 id\|none>` 改挂 / 清空归属（事项要存在且未结案；带 private / off 会话被拒），`--application` 可省；存量分类用 |
 | `komo memory consolidate`                    | 离线整理（§9.8）：对已有记忆去重、取代、标冲突，不新增正文；`--scope` `--kind` `--instruction`，默认预演，`--apply` 才写 |
 | `komo memory index status/rebuild`           | 查看索引覆盖率或重建当前向量索引                                            |
 | `komo init`                                  | 在数据目录（`KOMO_HOME`，默认 `~/.komo`）生成带注释的最小 `config.toml`（`default_agent` 与 `[agents.assistant]` 在最前面、一个 `[model_providers.default]` 占位、一个 completion 模型、`[models] default`、`[memory.retrieval] mode = "keyword"`——没有 embedding 时默认的 hybrid 校验不过）和权限 600 的 `.env` 模板；已有 `config.toml` **拒绝覆盖**，已有 `.env` 不碰。打印下一步：填 API key、`komo config check`。不经 Gateway |
@@ -195,7 +195,7 @@ Gateway 对数据目录持有进程锁。多个 CLI 同时启动时，只允许�
 
 Fedora 使用 systemd 管理，Mac 使用 launchd；服务管理器运行前台形式的 Gateway。**单元名是全局的（`komo-gateway.service` / `dev.komo.gateway`），只有默认数据目录 `~/.komo` 拥有它。** 别的 `KOMO_HOME` 走 `komo gateway` / `stop` / `restart` 会被**拒绝**并告诉你去前台跑 `KOMO_HOME=… komo gateway --foreground`：那条路会把单元文件改写成指向这个数据目录，现役服务随即被换掉——2026-09-21 实测过一次，`KOMO_HOME=/tmp/… komo config check` 经 `connect_or_start` 起服务，把现役单元换成了一份 debug 构建 + 沙箱数据目录。`komo gateway status` 会印出单元实际在服务哪个数据目录，与当前 `KOMO_HOME` 不一致时明说。**单元文件只设 `KOMO_HOME`（与可选的 `KOMO_LISTEN`）和 `PATH`，不加载 `.env`、不含任何凭证**。`PATH` 取自写单元的那个进程（操作者的 CLI），单元在每次 start / restart 时重写，`PATH` 随之刷新；写单元的进程没有 `PATH` 或为空就不写这一项，不编默认值。写它的原因（2026-09-24）：`bash` 工具的子进程继承 Gateway 的环境，而 launchd / systemd 默认只给 `/usr/bin:/bin:/usr/sbin:/sbin`——实测一次会话里 `komo`（`~/.cargo/bin`）与 `rg`（`/opt/homebrew/bin`）都是 `command not found`，白白耗掉几轮。`PATH` 不是凭证，下面几条理由都不适用于它。凭证不进单元的理由：launchd 没有 `EnvironmentFile` 的等价物，只能把值抄进 plist，那是把密钥复制到第二个文件；走进程环境还会让 `.env` 的热重载失效，并让每个子进程与日志都可能看到它。`.env` 由 Gateway 自己读成 `Secrets`（§3 热重载覆盖它），需要凭证的 Python 模块按**变量名**声明（§5.3），Gateway 在起子进程时按名注入。Mac 若后续需要操作用户桌面应用，应按登录用户的执行环境配置。后台服务不会让睡眠中的电脑继续执行任务。[Fedora systemd](https://fedoraproject.org/wiki/Packaging:Systemd) · [Apple launchd](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html)
 
-**在 Gateway 里重启自己**（2026-10-13）。`bash` 工具的子进程带着 `KOMO_RUN`，`komo gateway stop` / `restart` 见到它就不当场做：同步做等于让 Gateway 停掉正在跑这条命令的自己——停机要等手上的调用收尾，那个调用正等着 Gateway 停下，互相等到服务管理器动手杀，这次调用的结果永远落不了盘；新 Gateway 起来时这条命令还在等它就绪，恢复扫描看见"上一代的子进程还活着"，把这条 Run 停在等人上（实测：TUI 里 `!komo gateway restart` 转了两分钟，事件订阅报 `error decoding response body`）。现在交给这条命令之外的人在它结束之后做：launchd 下起一个**自己进程组**的 `komo gateway <stop|restart> --after-pid <pid>`（`bootout` 不连它一起带走），等发起的命令退出再留 1.5 秒让结果落盘、Run 收尾，输出写 `logs/gateway-restart.log`；systemd 下后台进程躲不过 `stop`（同一个 cgroup），所以先按当前环境重写单元，再用 `systemd-run --user --on-active=2` 挂一次 `systemctl --user <verb>`。命令本身立刻返回一句"等它结束之后再重启"。`--after-pid` 是隐藏参数，只给那个后台进程用。只认 `bash`：`python` 的子进程没有 `KOMO_RUN`。TUI 的 `!` 命令也经 `bash` 工具跑，子进程同样带 `KOMO_RUN`（值是 conversation ID，不是输入 Run，所以 `komo memory add` 在 `!` 里照旧拒绝而不是记成 Agent 的，`docs/memory.md` §9）与 `KOMO_SESSION`，所以 `!scripts/install-local.sh` 末尾的 `komo gateway restart` 也走推迟；`!` 跑过 `detach_after_secs` 会转后台（`docs/storage-durable-d5.md` 决定 9），推迟的重启在它结束、结果落账之后才到——systemd 那 2 秒内没落完的，停机时被终止并在历史里留说明。systemd 这一支没有在真机上跑过（§14）。
+**在 Gateway 里重启自己**（2026-10-13）。`bash` 工具的子进程带着 `KOMO_RUN`，`komo gateway stop` / `restart` 见到它就不当场做：同步做等于让 Gateway 停掉正在跑这条命令的自己——停机要等手上的调用收尾，那个调用正等着 Gateway 停下，互相等到服务管理器动手杀，这次调用的结果永远落不了盘；新 Gateway 起来时这条命令还在等它就绪，恢复扫描看见"上一代的子进程还活着"，把这条 Run 停在等人上（实测：TUI 里 `!komo gateway restart` 转了两分钟，事件订阅报 `error decoding response body`）。现在交给这条命令之外的人在它结束之后做：launchd 下起一个**自己进程组**的 `komo gateway <stop|restart> --after-pid <pid>`（`bootout` 不连它一起带走），等发起的命令退出再留 1.5 秒让结果落盘、Run 收尾，输出写 `logs/gateway-restart.log`；systemd 下后台进程躲不过 `stop`（同一个 cgroup），所以先按当前环境重写单元，再用 `systemd-run --user --on-active=2` 挂一次 `systemctl --user <verb>`。命令本身立刻返回一句"等它结束之后再重启"。`--after-pid` 是隐藏参数，只给那个后台进程用。只认 `bash`：`python` 的子进程没有 `KOMO_RUN`。TUI 的 `!` 命令也经 `bash` 工具跑，子进程同样带 `KOMO_RUN`（值是 conversation ID，不是输入 Run，所以 `komo memory add` 在 `!` 里照旧拒绝而不是记成 Agent 的）与 `KOMO_SESSION`，所以 `!scripts/install-local.sh` 末尾的 `komo gateway restart` 也走推迟；`!` 跑过 `detach_after_secs` 会转后台（`docs/storage-durable-d5.md` 决定 9），推迟的重启在它结束、结果落账之后才到——systemd 那 2 秒内没落完的，停机时被终止并在历史里留说明。systemd 这一支没有在真机上跑过（§14）。
 
 默认监听回环地址。首版远程访问可通过 SSH 转发连接；直接开放网络监听时需要 HTTPS 和认证。选择远程实例时，不因连接失败而启动一个本机替代实例。`status` 与 `stop` 不隐式启动服务。
 
@@ -255,9 +255,9 @@ task(prompt, title, task_id?, model?, effort?, contract?, context?)
 
 **MCP 工具也不是第七个工具，是操作者接进来的外部能力。** `[mcp.servers.<name>]` 里配的服务器在 Gateway 启动时连上（要登录的，登录后下一条 Run 受理时连上，不用重启；`docs/mcp.md` §2.2），每个工具注册成 `mcp__<server>__<tool>`，与内置工具走同一条 `prepare` / 落账的路；只读与否由操作者声明，不信服务器自报——它决定恢复时能不能直接重读（§8.6）。codemode 脚本里 MCP 工具都能调，只读声明只决定中断后能不能重做（2026-10-13 之前它还决定 codemode 能不能调）。**默认不声明给模型**（2026-10-14，照 pi 的 `exposure`）：`exposure = "codemode"` 的 MCP 工具不进 schema、只在 codemode 脚本里调，脚本用 `api("<服务>")` / `api({ query })` 查精简签名（旧的 `searchTools` / `describeTool` / `describeNamespace` 及 snake_case 别名照旧）；系统提示的 `services` 段每台服务器一行摘要（配置的 `description`，没写就是服务器 instructions 的第一行），instructions 全文只在脚本里读。`direct` 照常声明，`hidden` 不挂。见 `docs/mcp.md` §3。
 
-**`komo` 工具也不是第七个基础工具，是"自己的状态"这一层（2026-11-11 定，理由见 `docs/tasks.md` §4.4）。** 它不做事——读写文件、搜索、跑命令仍是上面那六个——只让模型操作 komo 自己的状态：记忆、目标（含它们的定时）、找会话、任务清单。此前这些由系统提示教模型在 `bash` 里跑 `komo <子命令>`，而命令执行的地方不一定有 `komo` 二进制、也不一定连得到 Gateway。参数只有 `action`（"领域.动作"，enum：`memory.add` / `memory.search` / `memory.forget`、`goal.add` / `goal.next` / `goal.wait` / `goal.resume` / `goal.done` / `goal.link` / `goal.list` / `goal.attach` / `goal.detach`、`goal.retire` / `goal.schedule` / `goal.unschedule` / `goal.run`、`session.search` / `session.list`、`task.list`，共 17 个）与 `params`（对象）；`goal.attach` / `goal.detach` 是任务把自己挂到目标上 / 摘下（见 `docs/goals.md` §10），只有任务会话里能用、不要用户原话；`task.list` 认 `goal` 过滤，`goal.list` 每项带 `tasks` 计数；各动作的字段不进 schema，写在 `tool://komo/doc`，`params` 填错时 `prepare` 的报错列出该动作认的字段。
+**`komo` 工具也不是第七个基础工具，是"自己的状态"这一层（2026-11-11 定）。** 它不做事——读写文件、搜索、跑命令仍是上面那六个——只让模型操作 komo 自己的状态：记忆、目标（含它们的定时）、找会话、任务清单。此前这些由系统提示教模型在 `bash` 里跑 `komo <子命令>`，而命令执行的地方不一定有 `komo` 二进制、也不一定连得到 Gateway。参数只有 `action`（"领域.动作"，enum：`memory.add` / `memory.search` / `memory.forget`、`goal.add` / `goal.next` / `goal.wait` / `goal.resume` / `goal.done` / `goal.link` / `goal.list` / `goal.attach` / `goal.detach`、`goal.retire` / `goal.schedule` / `goal.unschedule` / `goal.run`、`session.search` / `session.list`、`task.list`，共 17 个）与 `params`（对象）；`goal.attach` / `goal.detach` 是任务把自己挂到目标上 / 摘下，只有任务会话里能用、不要用户原话；`task.list` 认 `goal` 过滤，`goal.list` 每项带 `tasks` 计数；各动作的字段不进 schema，写在 `tool://komo/doc`，`params` 填错时 `prepare` 的报错列出该动作认的字段。
 
-- **在 Gateway 进程里执行，不经 shell，不走 HTTP 回环。** 工具本体在 `komo-tools`（它不能依赖 gateway）：`prepare` 把 `params` 反序列化成 kernel 里现成的请求类型（`MemoryAddRequest`、`MatterAddRequest`、`MatterActionRequest`、`ScheduleSpec` …），`execute` 经 `KomoService` 这个接缝交给 Gateway——接缝是个空槽（同 `bash` 的 `DetachSlot`：服务要等整份 `GatewayState` 才造得出来，装配完再接上），Gateway 的实现与 HTTP handler 直接调用 `komo-gateway::service` 下的共享服务，规则只有一份：`docs/goals.md` §4 的"改承诺类操作要有这个 Run 里的用户原话、任务会话与 Cron 被拒"、`memory = off` / `private` 的会话被拒、版本冲突，工具与路由自然一致。
+- **在 Gateway 进程里执行，不经 shell，不走 HTTP 回环。** 工具本体在 `komo-tools`（它不能依赖 gateway）：`prepare` 把 `params` 反序列化成 kernel 里现成的请求类型（`MemoryAddRequest`、`MatterAddRequest`、`MatterActionRequest`、`ScheduleSpec` …），`execute` 经 `KomoService` 这个接缝交给 Gateway——接缝是个空槽（同 `bash` 的 `DetachSlot`：服务要等整份 `GatewayState` 才造得出来，装配完再接上），Gateway 的实现与 HTTP handler 直接调用 `komo-gateway::service` 下的共享服务，规则只有一份："改承诺类操作要有这个 Run 里的用户原话、任务会话与 Cron 被拒"、`memory = off` / `private` 的会话被拒、版本冲突，工具与路由自然一致。
 - **身份取自 `ToolContext`**，不读 `KOMO_SESSION` / `KOMO_RUN`：会话是这个会话，Run 是输入 Run（与 `bash` 子进程的 `KOMO_RUN` 同一个口径）；`params` 里给 `session` / `run` 会被当成未知字段拒绝。请求键取这次工具调用的 id。
 - **只读动作**（`*.search`、`*.list`）：计划是 `Operation::Komo` + `SafeReread`，可与相邻的只读调用并发、中断后可直接重跑；写动作是 `NoSafeRecovery`，顺序执行、中断后不重跑，交给模型判断。同一个工具里读写混着，所以 `Tool::replay` 声明 `Safe`（只否决不放行：两边都 `Safe` 才重跑），并发分组按动作判断（`Tool::parallel_for`，分组在 `prepare` 之前，只看工具名与原始参数）。`memory.search` 的输出首行带 `MEMORY_QUERY_MARKER`，记忆提取据此不把查到的已有记忆当新证据（§9.4）。
 - **不含** `memory.confirm`（那是用户的动作）、`area.*`（领域并进约定）、Gateway 的重启与停止。所有会话都挂（主会话、任务会话、定时任务会话）；codemode 脚本里只放行它的只读动作（memory.search、goal.list、session.search / list、task.list、intervention.list；2026-11-20 起，此前跟随"只放行读写文件、bash、MCP"一律被拒），写动作到顶层调。现有的 `komo memory|goal|area|session|cron …` 子命令并存一个版本，之后 Agent 用的那几组再删。
@@ -520,7 +520,7 @@ memory = "private"                 # shared（省略）/ private / off
 project_files = false              # 省略 = true
 ```
 
-**记忆模式与项目文件。** `memory`：`shared`（省略）= 召回 `memory_scope` + Personal，没写 `memory_scope` 就是全部作用域——**但不含任何 `agent:*`**；`private` = 这个 Agent 自己的 `agent:<id>` 作用域，召回只看它、不并 Personal，提取前的候选召回也只看它，提取结果不管模型选了什么都由 Rust 改写成 `agent:<id>`，别的 Agent 的召回与提取候选都看不见它（双向隔离，判断只有 `memory::scope_allowed` 一处）；`off` = 不召回，提取当场结案、不调模型。`private` 与 `memory_scope` 不能同写，任何 Profile 的 `memory_scope` 都不能写 `agent:...`——那一格只属于 `private`。**召回按当前 Profile（每段第一次钉住时）；提取按提取那一刻的配置**——新存储没有受理快照，也不把模式冻进 `komo.agent`：提取要等会话空闲之后，这段空窗里把记忆关掉应立即生效，而不是让已说过的话在关掉之后又入库（`docs/memory.md` §9.10）；沿用的注入每次请求前按现在放行的作用域重新过一遍。`project_files = false` 不做项目文件的发现（发现会从工作目录一路往上到 `/`）。操作者看某个 Agent 的私有记忆要显式 `komo memory list --scope agent:<id>`。
+**记忆模式与项目文件。** `memory`：`shared`（省略）= 召回 `memory_scope` + Personal，没写 `memory_scope` 就是全部作用域——**但不含任何 `agent:*`**；`private` = 这个 Agent 自己的 `agent:<id>` 作用域，召回只看它、不并 Personal，提取前的候选召回也只看它，提取结果不管模型选了什么都由 Rust 改写成 `agent:<id>`，别的 Agent 的召回与提取候选都看不见它（双向隔离，判断只有 `memory::scope_allowed` 一处）；`off` = 不召回，提取当场结案、不调模型。`private` 与 `memory_scope` 不能同写，任何 Profile 的 `memory_scope` 都不能写 `agent:...`——那一格只属于 `private`。**召回按当前 Profile（每段第一次钉住时）；提取按提取那一刻的配置**——新存储没有受理快照，也不把模式冻进 `komo.agent`：提取要等会话空闲之后，这段空窗里把记忆关掉应立即生效，而不是让已说过的话在关掉之后又入库；沿用的注入每次请求前按现在放行的作用域重新过一遍。`project_files = false` 不做项目文件的发现（发现会从工作目录一路往上到 `/`）。操作者看某个 Agent 的私有记忆要显式 `komo memory list --scope agent:<id>`。
 
 两个字段各带一次"省略 ≠ 空"的区分，写在类型里（§4 的能力面）：`tools` 省略 = 目录里全部，`[]` = 一个都不给；写了目录里没有的工具名**不算数**，装配时 warn 出来，模型看到的 schema 里也不会出现它（`AgentProfile::surface` 把不认识的名字单独返回，就是为了不静默采纳一份写错的配置）。
 
@@ -810,7 +810,7 @@ Session 不是只能追加的对象。pi-durable 没有删除，komo 保留三�
 
 #### 会话模型与用户行为
 
-> **2026-11-12：会话树的用户入口已删除**（`docs/tasks.md` §5，D5）：`/tree` 导航、编辑历史输入重发、分支摘要、`/label`、`/context-edit`、`/fork`、`/clone`、`/compact`，随 TUI 一起；`navigate` / `label` / `context-edit` / `compact` / `resume` / `boundary` 路由与 `fork` 路由的 `target_id` / `clone` 字段也已删（调用方只有 TUI）。存储层不动：`fork_conversation`、`pi_tree`、导出、`GET …/tree`（网页右栏读它）。`sessions.record.leaf` 没有写入方了，只在更早的会话行里可能有值，提交与改名对它的落点逻辑照旧。要带着上下文另起一件事，用 `task` 的 `context: "fork"`（`docs/background-tasks.md` §2b）。下面保留仍然成立的部分。
+> **2026-11-12：会话树的用户入口已删除**：`/tree` 导航、编辑历史输入重发、分支摘要、`/label`、`/context-edit`、`/fork`、`/clone`、`/compact`，随 TUI 一起；`navigate` / `label` / `context-edit` / `compact` / `resume` / `boundary` 路由与 `fork` 路由的 `target_id` / `clone` 字段也已删（调用方只有 TUI）。存储层不动：`fork_conversation`、`pi_tree`、导出、`GET …/tree`（网页右栏读它）。`sessions.record.leaf` 没有写入方了，只在更早的会话行里可能有值，提交与改名对它的落点逻辑照旧。要带着上下文另起一件事，用 `task` 的 `context: "fork"`（`docs/background-tasks.md` §2b）。下面保留仍然成立的部分。
 
 - `GET /v1/sessions/{id}/tree`：从根 conversation 出发，把各 fork 挂在各自的 `parent.at` 上拼出 pi 的树；网页右栏沿 `leafId` 读它算上下文构成。
 - 网页会话菜单的"分叉"（`POST /v1/sessions/{id}/fork`，无请求体）建立独立 Session：**复制**当前路径的 entry（`head` / `edits` / label / 分支摘要的引用按 ID 映射重写）与 blob（先复制并同步、核对后提交）；末条是用户输入时复制到它的上一条。
@@ -866,7 +866,7 @@ Session 不是只能追加的对象。pi-durable 没有删除，komo 保留三�
 
 启动后首次领取时补扫活跃会话，之后由 Durable 提交标记变化，按会话轮转领取。只读取处理边界之后的输入和事件，同批复用一次投影。处理进度随 `komo.memory_cursor` 保存。失败会话独立退避，未完成的工作保留到下次领取。
 
-早期内置记忆的规格在 [`docs/memory.md`](memory.md)，本文其他地方的 §9.x 沿用其中的小节号。
+早期内置记忆的规格原在 `docs/memory.md`（2026-12-18 删除，见 git 历史），本文其他地方的 §9.x 指那份文档的小节号。
 
 | 节 | 内容 |
 |---|---|
@@ -914,7 +914,7 @@ komo automation remove ID                                                       
 - Gateway 停机期间错过的触发不集中补跑；停机前已经持久创建、尚未完成的 Cron Run 则按原 Run 自动恢复，这是两种不同情况。
 - 时区明确保存（IANA 名，`TimeZone` 只存名字）；同一日历时间因夏令时出现两次时，两次不同 UTC 时刻分别视为计划时间；不存在的本地时间跳过。**这两条与 croner 的内建策略相反**（它把缺口里的固定时刻抬到缺口之后、把重复的只算较早一次），所以由 kernel 的 `cron::search_from`（跳缺口）和 `cron::repeated_twin`（补后一半）自己实现，换 croner 版本时要一起看。时区解析走 `ZoneResolver` port（§13.5）：kernel 不带 tzdb，真 tzdb 实现在 runtime；没有 tzdb 时 `FixedOffsetZone` 是**明确的降级**（答不出重复与缺口，等于当这个区没有夏令时），不是默认。
 - 手动 run 使用独立请求幂等键，不冒充定时触发。
-- cron 触发的 Run（含手动 run）不做自动记忆召回，不注入「[已知记忆]」块（线索、约定、事项都不带）；要用记忆就在 prompt 里让 Agent 跑 `komo memory search`。同一个 cron 会话里用户自己发的消息照常召回（`docs/memory.md` §9.4「cron 触发的 Run 不召回」）。
+- cron 触发的 Run（含手动 run）不做自动记忆召回，不注入「[已知记忆]」块（线索、约定、事项都不带）；要用记忆就在 prompt 里让 Agent 跑 `komo memory search`。同一个 cron 会话里用户自己发的消息照常召回。
 - 无人值守不改变执行规则：Cron Run 与交互 Run 一样，没有 Policy 与审批（§7）；需要人判断的只有阻塞，照常投 home chat；结果不明交给模型。
 - Cron 的结果去原 Session 查看，也可以用 resume 接手。
 
@@ -930,7 +930,7 @@ Cron Job 有一个 `command: Option<String>` 字段，与 `prompt` 二选一（�
 
 ## 11. 聊天入口与介入
 
-**聊天渠道（飞书、Telegram、WeChat）已于 2026-11-13 删除**（决定见 `docs/redesign.md` P17，做法见其 §2.6；渠道插件的原设计在 `docs/archive/channel-plugins.md`）。直接删代码，没有停用的版本：`komo-channel` crate、发布包里的三个 `komo-channel-*` 插件、Gateway 的渠道进程宿主与 Dispatcher、渠道命令（`/new` `/cancel` `/status` `/pending` `/answer` 等）、`/v1/channels` 接口、`komo channel` 子命令、群聊与话题会话、主动投递（`Notifier`、`deliveries` 的读写、`home_chat`）、渠道篇幅附注都不在了。
+**聊天渠道（飞书、Telegram、WeChat）已于 2026-11-13 删除**（决定见 `docs/redesign.md` P17，做法见其 §2.6）。直接删代码，没有停用的版本：`komo-channel` crate、发布包里的三个 `komo-channel-*` 插件、Gateway 的渠道进程宿主与 Dispatcher、渠道命令（`/new` `/cancel` `/status` `/pending` `/answer` 等）、`/v1/channels` 接口、`komo channel` 子命令、群聊与话题会话、主动投递（`Notifier`、`deliveries` 的读写、`home_chat`）、渠道篇幅附注都不在了。
 
 现在没有任何聊天入口：对话与介入的回答都在网页（`komo web`，`docs/web.md`）里，介入走 `GET /v1/interventions` 与 `POST /v1/interventions/{handle}/answer`（§7.5）。定时的结果与要人判断的提问，后续步骤会投到网页的主对话里（`docs/redesign.md` §2.7 末项，还没做）；在那之前它们只在任务清单、介入清单和原会话里看得到，**Komo 不会主动找你**。
 
@@ -1006,7 +1006,7 @@ CLI 通过 HTTP 发命令，通过 SSE 观察运行。Gateway 内部采用函数
 | POST /v1/memories/{id}/forget    | 停用指定 revision 并失效索引                   |
 | GET /v1/memory-index             | 当前空间、进度、覆盖率和错误                   |
 | POST /v1/memory-index/rebuild    | 幂等提交重建任务                               |
-| GET /v1/matters                  | 目标与领域清单（`docs/goals.md` §4）：默认未结案，`all=true` 带结案，`kind` 筛种类；带 `session` 时 private / off 的会话 403 |
+| GET /v1/matters                  | 目标与领域清单：默认未结案，`all=true` 带结案，`kind` 筛种类；带 `session` 时 private / off 的会话 403 |
 | POST /v1/matters                 | 新建目标或领域；Run 里要有用户原话、后台任务会话被拒 |
 | GET /v1/matters/{id}             | 详情（含证据）；响应带 Gateway 本地的今天，超期按它读 |
 | POST /v1/matters/{id}/{action}   | next / wait / resume / park / done / drop / retire / reopen / edit；可带预期 revision，状态不允许 409 |
@@ -1180,11 +1180,11 @@ top_k = 8
 max_tokens = 1500
 # 约定组（active + convention）不过门槛、不占 top_k，另有一份 token 预算；超出的按创建先后截掉，回到门槛那条路。
 convention_tokens = 800
-# 事项组（进行中 / 等待中的目标与在管的领域，docs/goals.md §5）同样不过门槛，另有一份预算；超出的从最久没更新的截掉。
+# 事项组（进行中 / 等待中的目标与在管的领域）同样不过门槛，另有一份预算；超出的从最久没更新的截掉。
 matter_tokens = 600
-# 没有归属的线索要不要推（docs/memory.md §9.4 分层）；false 时它们只能 komo memory search 查到。存量挂好归属之前保持 true。
+# 没有归属的线索要不要推；false 时它们只能 komo memory search 查到。存量挂好归属之前保持 true。
 push_unattached = true
-# 相关度门槛（docs/memory.md §9.4）：过任一道才留下；0 = 不启用（默认）。
+# 相关度门槛：过任一道才留下；0 = 不启用（默认）。
 # 分数随 embedding 模型与前缀变，按自己的向量空间校准后再填（`komo memory search --mode keyword|vector|hybrid` 逐条显示对应的分数），
 # 例如 qwen3-embedding:0.6b 无前缀：
 # min_similarity = 0.56
@@ -1334,36 +1334,39 @@ komo-store     `durable/`：`Line`（一条提交线，唯一写连接）、Turs
                唯一依赖 toasty/turso 的 crate。deps: kernel, toasty(turso only), turso, tokio(fs, sync)
 
 komo-llm       模型这一层：生成协议适配器（无状态 `ModelStream` + `RoutingStream`、ChatGPT OAuth 的 `codex_auth`）、
-               向量（`embedding`）与判断（`typesafe`）后端、模型调用的埋点（`telemetry`）、effort 声明表、
-               凭证的值（`Secrets`）、从模型回复取 JSON 的帮手。只依赖 kernel，不碰 store，冷编时与 turso 并行。
+               模型调用的埋点（`telemetry`）、effort 声明表、凭证的值（`Secrets`）、从模型回复取 JSON 的帮手
+               （`json_repair`）。只依赖 kernel，不碰 store，冷编时与 turso 并行。（向量与 TypeSafe 判断后端已随
+               内置记忆删除。）
                deps: kernel, reqwest, tokio, grep（上下文超长的报错匹配）, base64, tempfile, futures-util
 
 komo-config    config.toml / .env 的解析与校验、`ConfigHolder`（§3 热重载）、在原文上改配置（`edit`）。
                deps: kernel, komo-llm（生成协议名、effort 声明表、`Secrets`）, toml, toml_edit, serde_ignored,
                dotenvy, arc-swap, reqwest（只用 `Url`）
 
-komo-tools     tools/{read,write,edit,rg,bash,task,monitor,…}、工具目录（`executor::ToolExecutor`）、
-               codemode（djs worker 与协议，`komo __codemode-worker` 的函数体也在这里）、MCP 客户端与登录
-               （`mcp` / `mcp_auth`）、子进程登记（`recovery`）、`limits` / `spawn` / `cancel` 小件。
-               不碰 store，也不认识 durable 引擎：工具任务由 runtime 的 harness 驱动。
-               deps: kernel, komo-llm, komo-config, reqwest, tokio, grep + ignore（`rg` 工具）, rmcp,
+komo-tools     tools/{read,edit,bash,codemode,mcp,…}（都在 codemode 脚本里调用，模型只看到 `codemode`）、
+               工具目录（`executor::ToolExecutor`）、codemode（djs worker 与协议，`komo __codemode-worker`
+               的函数体也在这里）、MCP 客户端与登录（`mcp` / `mcp_auth`）、子进程登记（`recovery`）、
+               `images` / `limits` / `spawn` / `cancel` 小件。编排（worker、automation）是 `komo` 命令，不是工具。
+               不碰 store，也不认识 durable 引擎：工具任务由 runtime 的 harness 驱动；不依赖 config。
+               deps: kernel, komo-llm, reqwest, tokio, rmcp, image, tempfile,
                djs-core + djs-prelude（codemode 的纯 Rust JS/TS 脚本引擎）, libc（unix）
 
-komo-memory    记忆（MemoryManager、提取与合并、索引、代次，§9）与事项（goals / areas 的操作，`matter`）。
-               仓储在 store 的 aux.db；Durable 上的两个接缝（`SessionEvents` / `MemoryWorkLog` 的实现）要
-               durable 引擎，留在 runtime 的 `durable::memory`。deps: kernel, store, komo-llm, jiff
+komo-items     事项（`ItemManager`，原 goals / areas，`docs/slim.md` §6），以及和 retain 泵共用的凭证识别与遮挡
+               （`looks_like_secret` / `redact_secrets`）、"这个 Run 里用户说过的话"证据（`run_user_evidence`）。
+               仓储在 store 的 aux.db，经 kernel 的 trait 注入。deps: kernel, async-trait, jiff, thiserror
 
 komo-runtime   `durable/`：Task 引擎（`engine` / `scheduler` / `runtime` / `tx` / `line`）与 harness
                （`harness/{generation,tool,inbox,live,system,compaction,orchestration,codemode,nested,landing,…}`，
                按 pi 的钩子组织的 agent loop，§6；`landing` 是工具结果落地的小函数，`orchestration::report`
-               里有 `task` 交回前的 `check_contract` 复验）、记忆的 durable 接缝（`durable::memory`）、
-               cron scheduler。日常改动落在这里；它从不重新展开 toasty 宏。
-               deps: kernel, store, komo-llm, komo-tools, komo-memory, tokio, arc-swap, jiff。
+               里有 `task` 交回前的 `check_contract` 复验）、记忆的 durable 接缝（`durable::memory`：
+               `SessionEvents` / `MemoryWorkLog`）、cron scheduler。日常改动落在这里；它从不重新展开 toasty 宏。
+               deps: kernel, store, komo-llm, komo-tools, tokio, tokio-util, arc-swap, jiff。
+               生产代码对 store 只剩 `durable/memory.rs` 一处 `models::SessionKind`，其余经 kernel 的 `Storage`。
                不依赖 komo-agent。
 
 komo-agent     Agent 的身份、能力与上下文装配（`docs/bot.md` 批次 1，2026-09-22 抽出）：
                Profile → 能力面选择（`surface_of`，目录里没有的名字不算数）、skills 发现与
-               目录行（`SkillRegistry`，§5.6）、编排操作名（`DELEGATE_TOOL`）、系统段装配
+               目录行（`SkillRegistry`，§5.6）、系统段装配
                （`context`：`system_sections`、`task_contract_block`、`project_update_block`，压缩摘要提示）。
                只描述"要做什么"，
                不执行；值类型（`AgentProfile` / `AgentSurface`）留在
@@ -1371,10 +1374,13 @@ komo-agent     Agent 的身份、能力与上下文装配（`docs/bot.md` 批次
                deps: kernel, serde_json, tracing。
 
 komo-gateway   axum 路由（§13.1）、SSE、认证、进程锁与发现文件、launchd/systemd 集成、
-               `service/durable/`（`DurableCore`：引擎 + harness + 钩子装配、会话与树服务、feed / watch / lifecycle / interventions / cron / memory 接线）、`http/v2/`、网页附件收件箱；聊天渠道进程宿主、Notifier、deliveries 已随渠道删除（§11）。
+               `service/durable/`（`DurableCore`：引擎 + harness + 钩子装配、会话与树服务、feed / watch / lifecycle / interventions / cron 接线）、
+               `service/` 的产品逻辑（items / automations / activity / bots …）、`http/v2/`、网页附件收件箱、
+               Web Push（`push`）、Telegram 兜底入口（`telegram`）、记忆（`memory`：Hindsight 后端 + retain 泵）；
+               聊天渠道进程宿主、Notifier、deliveries 已随渠道删除（§11）。
                组装 runtime 与 agent（两者互不依赖）。
                登录（OIDC 客户端、网页会话、设备令牌，`auth` / `oidc` / `http/auth`，§13.1「登录」）也在这里。
-               deps: kernel, runtime, llm, config, tools, memory, agent, axum, tower-http, reqwest, ring, base64
+               deps: kernel, runtime, llm, config, tools, items, agent, store, axum, tokio, reqwest, ring, base64, flate2
 
 
 komo-client    HTTP + SSE 客户端、发现文件读取、`komo login` 存的远程登录记录（`remote`）、操作子命令的输出渲染（2026-11-12 删除 ratatui TUI）。
@@ -1382,23 +1388,27 @@ komo-client    HTTP + SSE 客户端、发现文件读取、`komo login` 存的�
                deps: kernel, reqwest, tokio
 
 komo (bin)     clap 分发：`komo` / `komo web` → 打开 Gateway 地址；`komo login` / `logout` → 远程设备登录（`remote.json`）；操作子命令 → client；`komo gateway` → gateway；
-               `komo update`（§13.6）是 bin 里唯一自己发 HTTP 的地方。
-               deps: client, gateway, komo-tools（`__codemode-worker` 与 `spawn`）, clap, reqwest, flate2, tar
+               `komo update`（§13.6）是 bin 里唯一自己发 HTTP 的地方。遥测 SDK 也只在这里初始化。
+               deps: kernel, client, gateway, komo-tools（`__codemode-worker` 与 `spawn`）, clap, reqwest, rustls, flate2, tar,
+               opentelemetry 一族, tracing-subscriber, tracing-appender
 ```
 
-依赖只向下，三条支线在 bin 汇合：
+依赖只向下，三条支线在 bin 汇合（2026-12-18 按各 crate 的 `[dependencies]` 校准）：
 
 ```text
-kernel ← llm ← config ← tools ──┐
-kernel ← store ← memory (← llm) ┴─ runtime ← gateway ─┐
-kernel ← agent ←───────────────────────────── gateway ─┤
-kernel ← client ───────────────────────────────────────┴─ komo (bin)
+kernel ← llm ← config ─────────────────────────┐
+kernel ← llm ← tools ──┐                       │
+kernel ← store ────────┴─ runtime ← gateway ───┤
+kernel ← store ←──────────────────── gateway   │
+kernel ← items ←──────────────────── gateway   │
+kernel ← agent ←──────────────────── gateway ──┤
+kernel ← client ───────────────────────────────┴─ komo (bin，另直接依赖 tools)
 ```
 
-gateway 除了 runtime 也直接用 llm / config / tools / memory 的类型（装配是它的事）；bin 只为
+gateway 除了 runtime 也直接用 llm / config / tools / items / store 的类型（装配是它的事）；bin 只为
 `__codemode-worker` 多依赖一条 komo-tools。
 
-`gateway` 看不到 toasty 类型（store 只通过 runtime 的构造函数暴露）；`runtime` 看不到 axum，也**不依赖 agent**（装配是 gateway 的事）；`client` 只认协议类型。改服务端不重编 client；冷编时三条支线并行。2026-11-10 把 runtime 拆成五块（llm、config、tools、memory 抽出，runtime 留 durable 引擎与 harness）：
+`gateway` 直接依赖 store，但只用它的构造函数与仓储类型（`Db` / `Coordinator` / `Turso*Repo` / `RecoveryStore`），看不到 toasty 类型；`runtime` 看不到 axum，也**不依赖 agent**（装配是 gateway 的事）；`client` 只认协议类型。改服务端不重编 client；冷编时三条支线并行。2026-11-10 把 runtime 拆成五块（llm、config、tools、memory 抽出，runtime 留 durable 引擎与 harness；`komo-memory` 后于 2026-12-06 随内置记忆删除，记忆改由 gateway 接 Hindsight，同日 `komo-items` 独立成 crate）：
 先实测模块间引用，只拆没有环、不需要新 trait、几乎不用放宽可见性的部分（全程只有
 `ToolExecutor::codemode_fingerprint` 一处改成 `pub`）。llm 与 config 原本互相引用，靠把 effort 声明表与 `Secrets`
 挪进 llm 断开；工具结果落地的小函数与契约复验只有 harness 用，挪回 harness，tools 因此不认识 durable。
@@ -1415,11 +1425,11 @@ durable 引擎（约 1.5 万行生产代码）与 harness 是汇聚点，没有�
 | `base64` | `0.22`；komo-llm（JWT）与 komo-tools（图片、codemode 的字节） | ChatGPT OAuth 的 access_token / id_token 是 JWT：只 base64url 解 payload，不验签（§13.3）。0.22.1 已经是依赖树里被拉得最多的一份（reqwest 等间接拉入），钉住它不再添一份重复版本；reqwest 自己另拉一份 0.23.1，是既有的重复，与本次改动无关 |
 | `tempfile` | 已在工作区（此前只在各 crate 的 `[dev-dependencies]` 里）；komo-llm、komo-config、komo-tools 的 `[dependencies]` | 凭证与配置文件的原子写（临时文件 + rename，§13.3、§3）——不引新包，只是把已有的测试依赖也用到生产代码里 |
 | `tokio` | 按需特性，不用 `full` | kernel 不依赖 tokio |
-| `axum` | 默认 + `tower-http/cors` | 仅 gateway；gateway 自己直接声明 `tokio`（`rt-multi-thread`, `signal`, `fs`），不靠 axum 传递 |
-| `tower-http` | `0.6`，`default-features = false, features = ["cors"]` | 与 reqwest 对齐（两个大版本都要 `^0.6`）；选 0.7 只会多一条自找的重复版本 |
+| `axum` | 默认（2026-12-06 起不再带 `tower-http/cors`） | 仅 gateway；gateway 自己直接声明 `tokio`（`rt-multi-thread`, `signal`, `fs`），不靠 axum 传递 |
+| `tower-http` | **已删除（2026-12-06，`a951e8c4`）**；删除前为 `0.7.1`，`default-features = false, features = ["cors"]` | 删除前只给 gateway 提供 CORS 层 |
 | `sha2` | `0.11` | 工作区自己用的版本（2026-11-24 移除 Monty 后依赖树里不再有它拉入的 `sha1` / 旧版摘要包） |
 | `croner` | `default-features = false`（W2 确认无 chrono 时的时刻表达） | 工作区只有 jiff 一套日期时间库；croner 4 默认特性拉进 chrono + derive_builder / darling / strum |
-| `grep` + `ignore` | `0.4`，`default-features = false`；komo-tools（`rg` 工具），`grep` 另有 komo-llm（上下文超长的报错匹配） | 内嵌 ripgrep 的搜索与遍历，不起子进程：外部 `rg` 要么没装、要么各家版本不同，而遍历规则（隐藏文件、`.gitignore`、覆盖 glob）本来就该用这套实现。默认特性集是空的，写出来是钉住两件事：**不开 `pcre2`**（"正则语法 = Rust regex"是对模型可见的契约）与不引 SIMD 的 `avx-accel`。带进来的 13 个包（`globset`、`walkdir`、`termcolor`、`crossbeam-deque`、`encoding_rs_io`、`memmap2`、`bstr` 等）全是纯 Rust、无 C 工具链，且没有新的重复版本（2026-09-21 对 `cargo tree -d` 核过） |
+| `grep`（原 `grep` + `ignore`） | `0.4`，`default-features = false`；现只剩 komo-llm（上下文超长的报错匹配）。`rg` 工具与 `ignore` 已于 2026-12-06（`a951e8c4`）随旧工具删除，下面是当时引入的理由 | 内嵌 ripgrep 的搜索与遍历，不起子进程：外部 `rg` 要么没装、要么各家版本不同，而遍历规则（隐藏文件、`.gitignore`、覆盖 glob）本来就该用这套实现。默认特性集是空的，写出来是钉住两件事：**不开 `pcre2`**（"正则语法 = Rust regex"是对模型可见的契约）与不引 SIMD 的 `avx-accel`。带进来的 13 个包（`globset`、`walkdir`、`termcolor`、`crossbeam-deque`、`encoding_rs_io`、`memmap2`、`bstr` 等）全是纯 Rust、无 C 工具链，且没有新的重复版本（2026-09-21 对 `cargo tree -d` 核过） |
 | `jiff` | `1.0`，默认特性（系统 tzdb + 系统时区）+ `serde`；除 komo-agent 外的全部 crate | **工作区唯一的日期时间库**（2026-11-20 起取代 `time` 0.3）：时刻 `Timestamp`、时长 `SignedDuration`、民用日期 `civil::Date`。`Timestamp` 自带的 serde 输出 RFC 3339，与原先 `time::serde::rfc3339` 逐字节相同（UTC、小数秒去尾零），旧 durable.db / 协议数据照读；截止日期仍只认 `YYYY-MM-DD`（`types::matter::iso_date`）。时区：runtime 的 cron `ZoneResolver`（IANA 区名 → 偏移，§10）；memory、gateway：Gateway 本地的今天；client：CLI 的时刻一律印成本机墙钟 + 偏移（`2026-09-25 14:00:00 +08:00`），偏移按每个时刻各自取。kernel 只用时刻、民用时间与固定偏移，不查 tzdb。2026-11-24 移除 `monty-types` 后 `jiff 0.2` 重复版本彻底消失；`time` 0.3 经 `tracing-appender`（bin 与 turso）间接留在树里，工作区代码不直接用 |
 | `ring` | `0.17.14`，`default-features = false, features = ["alloc"]`；仅 komo-gateway | **Web Push（2026-11-14）也手写在它上面，不引 web-push crate**：RFC 8291 的 ECDH P-256（`agreement`）、HKDF-SHA256（`hkdf`）、AES-128-GCM（`aead`），RFC 8292 的 ES256 JWT（`ECDSA_P256_SHA256_FIXED_SIGNING`，签名正好是 JWT 要的 r‖s），无新依赖。OIDC ID token 的验签（RS256 `RSA_PKCS1_2048_8192_SHA256` / ES256 / EdDSA），`ring::signature` 直接验 JWK 里的公钥，不引 JWT / OIDC 库（`jsonwebtoken`、`openidconnect` 都要另选密码后端或再拉一串依赖）。**已在依赖树里**：rustls 的 ring provider 拉进来的同一个包，Cargo.lock 只在 komo-gateway 的依赖列表里多一行，不新增包也不新增重复版本 |
 | `base64` | `0.23.1`（工作区那份）；komo-gateway 新增直接依赖 | 解 JWT 的三段与 JWKS 的 `n` / `e` / `x` / `y`（base64url）；不新增包 |
@@ -1427,8 +1437,8 @@ durable 引擎（约 1.5 万行生产代码）与 harness 是汇聚点，没有�
 | `arc-swap` | 默认；komo-config（`ConfigHolder`）与 komo-runtime（harness 钩子） | §3 热重载的唯一 `Arc<ConfigSnapshot>` 原子替换 |
 | `toml_edit` | `0.25`，默认特性；仅 komo-config（`edit`） | §3「从 Web 改模型配置」：在 `config.toml` 原文上改并保留注释与键序。与 `toml 1.1` 共用 `toml_parser` / `toml_datetime` / `toml_writer`，不多出重复版本 |
 | `serde_ignored` | `0.1`，默认；仅 komo-config | §3 的「不认识的键只警告」：包住 `toml::Deserializer`，把每个被忽略的键路径交给回调。只依赖 `serde`，不进别的 crate 的图 |
-| 判断后端（TypeSafe「System One」） | **不新增依赖**：走已有的 `reqwest`（`rustls-no-provider`）+ 同一个 ring provider；凭证只从 `.env` 的 `TYPESAFE_API_KEY` 读 | §9.4 的可选重排用它。默认关；开着时才会发请求，且会把候选记忆的正文（截到 200 字符）发给第三方端点 |
-| `tracing-subscriber` / `rustls`（**dev-only**） | komo-llm / komo-memory 的 `[dev-dependencies]`；`tracing-subscriber` 另在 komo-llm 的 `test-support` 后面（`telemetry::capture`） | 前者用来抓 §47/§48 的行内指标做断言，后者让真机验收测试自己装一次 crypto provider（装 provider 是进程的事，见上面 `reqwest` 行）。**不进发布构建** |
+| 判断后端（TypeSafe「System One」，**已删除**：2026-12-06 `a951e8c4` 随内置记忆移除） | **不新增依赖**：走已有的 `reqwest`（`rustls-no-provider`）+ 同一个 ring provider；凭证只从 `.env` 的 `TYPESAFE_API_KEY` 读 | §9.4 的可选重排用它。默认关；开着时才会发请求，且会把候选记忆的正文（截到 200 字符）发给第三方端点 |
+| `tracing-subscriber` / `rustls`（**dev-only**） | komo-llm 的 `[dev-dependencies]`（komo-memory 已删除）；`tracing-subscriber` 另在 komo-llm 的 `test-support` 后面（`telemetry::capture`） | 前者用来抓 §47/§48 的行内指标做断言，后者让真机验收测试自己装一次 crypto provider（装 provider 是进程的事，见上面 `reqwest` 行）。**不进发布构建** |
 | `proptest`（**dev-only**） | `1`，`default-features = false, features = ["std"]`；kernel / store / llm / items / runtime / gateway / client 的 `[dev-dependencies]` | 不变量的随机化验证（`docs/invariants.md`）：纯函数与小状态机用随机输入、随机操作序列对照模型。**不进发布构建** |
 | `opentelemetry` / `opentelemetry_sdk` | `0.33`；sdk `default-features = false, features = ["trace", "metrics"]`；仅 bin | 遥测（`docs/observability.md` §4）。SDK 只在 bin 初始化，runtime / gateway 只写 `tracing`。实测编译（2026-10-19，`cargo clean -p` 这几个包后 `--timings`，与别的构建并发、含等锁）：opentelemetry 12.7s、opentelemetry_sdk 13.1s |
 | `opentelemetry-otlp` | `0.33`，`default-features = false, features = ["http-proto", "reqwest-blocking-client", "trace", "metrics"]`；仅 bin | OTLP/HTTP + protobuf，走工作区同一份 reqwest 0.13（多开其 `blocking` 特性）；不开 `grpc-tonic` / `logs`。**blocking 而非 async 客户端**：SDK 在无 tokio reactor 的线程上 `block_on` 导出。`opentelemetry-otlp` 12.7s、`opentelemetry-http` 25.9s、`opentelemetry-proto` 6.9s；`cargo tree -d` 重复项与加之前逐条相同（95 个根），无新重复 |
@@ -1512,6 +1522,13 @@ load average 11–40，绝对数只能看相对。拆分前用 `git archive 1f36
 **2026-11-30 Gateway 共享服务提取**：本机 macOS 执行 `cargo build --locked --offline --timings` 成功，Cargo 报 **2m 16s**（复用依赖缓存，同一 target 的 workspace 测试也在执行）。报告位于 `target/cargo-timings/cargo-timing-20261130T122610706Z-14e82b29dd00db58.html`。
 
 **2026-12-13 生成恢复和工作记忆。** 本机 macOS 复用依赖缓存，`cargo build --locked --timings` 耗时 37.92 秒。报告在 `target/cargo-timings/cargo-timing-20261212T235630780Z-fb1376ab185a3c22.html`。
+
+**2026-12-18 架构调整前的基线**（`f515ce9d`，本机 macOS Apple M5 10 核，rustc 1.100.0；独立的空 target 目录冷编 `cargo build --workspace --timings`；测量时机器 load average 约 13，别的进程在跑，绝对数偏大，只作前后对照用）：
+
+- 冷编墙钟 **109.1s**（CPU 合计 user 368.7s + sys 41.3s），534 个编译单元，`Cargo.lock` 488 个包。
+- 关键路径：`turso_core` 36.8s → `turso_sdk_kit` / `turso_sync_sdk_kit` → `toasty-driver-turso` 4.7s → `toasty` 2.9s → `komo-store` 8.8s → `komo-runtime` 5.2s → `komo-gateway` 23.5s → `komo`（bin）9.1s。gateway 是 komo 自己最贵的单元，也是关键路径上最后一个库。
+- komo 各 crate 单元耗时：kernel 27.2s（与 `turso_core` 并行，不在关键路径上）、gateway 23.5s、bin 9.1s、store 8.8s、llm 5.9s、tools 5.5s、runtime 5.2s、config 3.7s、client 2.9s、agent 1.7s、items 1.2s。第三方最贵的是 `turso_core` 36.8s、`djs-core` 26.3s、`rmcp` 14.3s。
+- 增量 `cargo check --workspace`（同一 target，`touch` 后）：runtime `lib.rs` 2.6s、gateway `lib.rs` 1.7s、kernel `lib.rs` 4.2s。
 
 ### 13.5 trait 边界
 

@@ -647,7 +647,7 @@ finalize     → blob 收尾同步 → 提交结果 entry（projection.rs 的 fu
   - 实现 `OrchestrationHooks`：`check_effort`（只给 `effort` 时按 Agent 默认模型 / 任务上一次的模型校验）、`contract_block`（直接调 komo-agent 的 `task_contract_block`，免得两处文字漂移；runtime 里的默认值是一份拷贝）、`start_monitor` / `stop_monitor`（起脚本、泵、合批、时限、进程组、崩溃遗留进程的核对——全在 gateway；事件经 `Harness::submit(monitor::event_draft(..))`，结束时调 `Harness::finish_monitor`，启动时调一次 `Harness::reconcile_monitors`）。
   - `AgentHooks::setup` 读子 conversation 的 `komo.task`（`orchestration::task_doc`）：`model` / `effort` 是 alias 名字，按当前配置解析；`fork` 的任务沿用父的模型与 effort、提示缓存的路由键用 `parent`；能力面——fresh 任务没有 `task`（runtime 在执行时也拦一道，schema 要与执行同源）；任务会话里的 `monitor` 2026-10-31 起放开（`docs/background-tasks.md` §2e）。
   - 任务会话在 `sessions` 里的行（`kind = task`、标题、`komo session list` 里的短号）：runtime 只有子 conversation，句柄是它的数字 ID；gateway 要给任务会话 UUIDv7 与四位短号的话，需要自己的映射。
-  - 把交回的输入（`task.result` entry，`data.task` 带子 conversation / 标题 / 结局）、监听事件与结束消息（`monitor.event` / `monitor.end`）渲染成"任务交回"、不能引为 `user_statement`（`docs/memory.md` §9.10）；旧实现里"投给挂它那条 Run 的来源对端"在新存储里还没有对应物（来源对端要记在哪条 entry 的 `data` 上，D5 定）。
+  - 把交回的输入（`task.result` entry，`data.task` 带子 conversation / 标题 / 结局）、监听事件与结束消息（`monitor.event` / `monitor.end`）渲染成"任务交回"、不能引为 `user_statement`；旧实现里"投给挂它那条 Run 的来源对端"在新存储里还没有对应物（来源对端要记在哪条 entry 的 `data` 上，D5 定）。
   - 删掉 `GatewayTaskSpawner` / `GatewayMonitors` 里属于状态的那部分（`runtime/monitors/<id>.json`）；进程身份（pid、起来的时刻）仍是 gateway 自己的。
 - **编排 · 已知缺口**：
   - 模型没有取消子任务的工具（旧实现也没有）；显式取消是 `Harness::abort_conversation(engine, 子 conversation)`，gateway 路由要接。

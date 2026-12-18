@@ -195,7 +195,7 @@
 | cron | W3b；`cron_firings` repo 不变（换到 `aux.db`）；`cron_jobs` 2026-11-14 起退役，定时读写 `matters` 上的列（`docs/redesign.md` P8） |
 | intervention | faulted 任务列表 → `Blocked`、问题 = fault 原因、可答 `abandon`；`WaitReason` 不再产生 |
 | 生命周期 | W4a |
-| memory | 条目 / 证据 / 索引仍在 `aux.db`；提取输入经 `DurableSessionEvents`；注入是系统段 `memory`，uses 记在 `komo.memory` document（2026-10-28 起改为每个 Run 一条 `komo.memory.recall` entry，`docs/memory.md` §9.4）；证据引用仍是 `Seq` / `RunId`（新编码） |
+| memory | 条目 / 证据 / 索引仍在 `aux.db`；提取输入经 `DurableSessionEvents`；注入是系统段 `memory`，uses 记在 `komo.memory` document（2026-10-28 起改为每个 Run 一条 `komo.memory.recall` entry）；证据引用仍是 `Seq` / `RunId`（新编码） |
 | 标题 | `titles.rs` 逻辑不变，读写 sessions 行的 `title` / `title_provisional` |
 
 ## 9. 已拍板的决定（2026-10-25）
@@ -208,7 +208,7 @@
 | 4 | cron / 投递 / memory 的表 | 新 toasty 库 `aux.db`，从空开始；跨库靠预分配 ID 与请求键幂等；"同库同提交"推迟到 D7 之后 |
 | 5 | 任务会话 sessions 行与短号 | runtime 在派出提交里原子写 sessions 行；短号统一 `#<conversation ID>`（2026-10-31 起改成由 ID 算出的 6 位字母数字，见下面 W2c 一行末尾） |
 | 6 | 交回输入的来源对端 | 当前路径上最近一条带 peer 的用户输入的 peer，没有就退回 home chat |
-| 7 | memory 注入形态 | 系统段 `memory`，uses 记在 `komo.memory` document（2026-10-28 起改为每个 Run 一条 `komo.memory.recall` entry 追加在输入之后，`docs/memory.md` §9.4） |
+| 7 | memory 注入形态 | 系统段 `memory`，uses 记在 `komo.memory` document（2026-10-28 起改为每个 Run 一条 `komo.memory.recall` entry 追加在输入之后） |
 | 8 | `/cancel` / Esc | **只停当前一轮**（用户确认）：`Harness::abort_run` 不撤回收件箱；任何非正常收尾后，排队的输入（write、内部、用户）都接着放置开跑——恢复旧 komo 行为。排队中的单条用 `Harness::withdraw` |
 | 9 | `!` 命令与命令型 cron | gateway 直接用 bash 工具跑，不建 harness run；输出落 blob，提交一条 `shell.command` write；不做崩溃重放。**`!` 转后台（2026-11-01）**：命令跑在 Gateway 自己的后台任务里，HTTP 只等 `[execution] detach_after_secs`（0 = 一直等），到点还没完就回 `detached: true` 的回执（`run` = 临时身份 `shell-…`，`state = running`，`/v1/runs` 查不到），命令接着跑，跑完照常提交 `shell.command`、不起模型 Run；还没落账的命令只在内存表 `RunningShells` 里（同一请求键重发回同一张回执，内容不同 409）。正常停机先终止它们的进程组，把到那时为止的输出连同「Gateway 停机时被终止」落进历史（`data.interrupted = true`），最多等 5 秒；崩溃时丢了就是丢了，历史里什么都没有。时限：`!` 给 `bash` 传 `timeout_secs = [execution] call_timeout_secs`（默认 1800，热生效），到点终止进程组、以超时结果落账；不再是 `bash` 默认的 120 秒。命令型 cron 不转后台、仍是 120 秒，行为不变。**对账与显示**：`!` 的 entry `data` 带 `requestKey`（有请求键时），`legacy_events` 投影的 `message.user` 追加 `shell` 一格（命令、请求键、退出码、`interrupted`、输出视图），TUI 按请求键撤掉待确认的行、只画 `!命令` 与输出预览（`docs/komo_bot.md` TUI 一节） |
 | 10 | fork 时 document | 会话内分支复制 `komo.agent`，其余不带；`/fork` `/clone` 复制 `komo.agent`，不复制 live / inbox / task |

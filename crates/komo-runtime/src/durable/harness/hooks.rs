@@ -386,7 +386,7 @@ pub trait AgentHooks: Send + Sync {
         context: &[Message],
     ) -> Result<AgentSetup, HookError>;
 
-    /// 系统段之外、这一轮请求之前要追加的 entry（`docs/memory.md` §9.4：Run 的记忆召回块，以及
+    /// 系统段之外、这一轮请求之前要追加的 entry（Run 的记忆召回块，以及
     /// 遗忘之后改写旧块的 write entry）。生成的 `prepare` 每轮问一次，交回的 entry 排在系统段补丁
     /// 之后、与它们同一次提交；带 `edits` 的会让缓存断点补在第一条被改的消息之前。默认什么都不加。
     async fn context_entries(

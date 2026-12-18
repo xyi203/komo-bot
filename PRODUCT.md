@@ -18,7 +18,7 @@ komo 是一个 Rust 个人 agent 框架：一个二进制提供 Gateway 与 CLI�
 
 ## Positioning
 
-以「记忆随时间积累」为核心机制的个人 agent：按会话自动提取记忆（候选 → 生效 → 有争议 / 遗忘 / 归档的生命周期），约定每段都带、线索按关键词与向量混合召回过门槛才带，离线整理合并重复，采纳计数记下哪些记忆真的被用上，记忆可归属到目标或领域、结案即归档（`docs/memory.md`、`docs/goals.md`）；配合本地优先（一切数据在 `~/.komo`）、单二进制、always-on gateway。邻近产品（通用 chatbot、无状态 agent 框架）无法如实复制这一「越用越懂你」的主张。
+以「记忆随时间积累」为核心机制的个人 agent：按会话自动提取记忆（候选 → 生效 → 有争议 / 遗忘 / 归档的生命周期），约定每段都带、线索按关键词与向量混合召回过门槛才带，离线整理合并重复，采纳计数记下哪些记忆真的被用上，记忆可归属到目标或领域、结案即归档；配合本地优先（一切数据在 `~/.komo`）、单二进制、always-on gateway。邻近产品（通用 chatbot、无状态 agent 框架）无法如实复制这一「越用越懂你」的主张。
 
 ## Operating Context
 
@@ -31,7 +31,7 @@ komo 是一个 Rust 个人 agent 框架：一个二进制提供 Gateway 与 CLI�
 
 - 前端：`apps/client` 是 TanStack Start（SPA 模式）+ Tailwind v4 + Radix，由 Gateway 同源托管，只走 gateway 的 HTTP / SSE；颜色只引用 `src/styles.css` `@theme` 里的语义 token。C1 起 W0 原型 `apps/web` 已删除。之后包成 Electron 与 PWA（`docs/clients.md`）。
 - 多 LLM provider（OpenAI / Anthropic 协议及兼容端点，如 DeepSeek、Codex），在设置里按 provider 管理对话与向量模型，模型菜单按会话切换；无 key 也能启动（回复配置指引）。
-- 领域术语以 `docs/komo_bot.md`、`docs/memory.md`、`docs/goals.md` 为准（Session、Run、约定、线索、目标、领域、任务会话、插话、待处理等），界面文案应与之一致。
+- 领域术语以 `docs/komo_bot.md`、`docs/slim.md` 为准（Session、Run、约定、线索、目标、领域、任务会话、插话、待处理等），界面文案应与之一致。
 - 平台判定为 web：电脑上用 Web 客户端（以后 macOS 用 Electron 包同一套网页），手机先用 PWA、再按需上 Capacitor（`docs/clients.md`）；在那之前手机上没有入口。
 
 ## Brand Commitments

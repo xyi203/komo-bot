@@ -4,8 +4,7 @@ Guidance for coding agents working in this repository. `CLAUDE.md` is a
 symlink to this file — edit `AGENTS.md` only.
 
 komo v0.8 is a **from-scratch** Rust personal-agent framework. The design is
-`docs/komo_bot.md` (its §9 Memory lives in `docs/memory.md`, same section
-numbers) and it is the single source of truth: when this file and
+`docs/komo_bot.md` and it is the single source of truth: when this file and
 the design disagree, the design wins and this file is wrong. Nothing here
 carries over from the implementation on `main`; do not read that branch for
 patterns.
@@ -59,8 +58,8 @@ komo-kernel    value types, `durable/` (entry · conversation · task · submiss
                lib.rs is module declarations only.
 komo-store     `durable/`: `Line` (the single commit line), Turso `Storage`, DDL,
                blob writes, id high-water mark — raw `turso`, no toasty.
-               Plus `aux.db`: toasty models + *_TABLE_DDL · repositories (cron,
-               memory; the retired `deliveries` table keeps its DDL, nothing reads or writes it) · tool_output · session_dir / purge (Session directory
+               Plus `aux.db`: toasty models + *_TABLE_DDL · repositories (automation,
+               item, auth, push, bot_document, run_receipt, suggestion, legacy_memory; the retired `deliveries` table keeps its DDL, nothing reads or writes it) · tool_output · session_dir / purge (Session directory
                paths, pre-purge reference check). The only crate that sees
                toasty/turso.
 komo-llm       Model layer: protocol adapters (stateless `ModelStream`, `RoutingStream`,
@@ -81,7 +80,7 @@ komo-items     Items (`ItemManager`, formerly goals / areas, docs/slim.md §6) �
 komo-runtime   `durable/`: Task engine + harness (generation / tool / inbox /
                compaction / orchestration / codemode / landing, the agent loop organised
                by pi's hooks) · `durable::memory` · cron scheduler.
-komo-agent     AgentProfile → 能力面选择 · skills 发现与目录 · 编排操作名 ·
+komo-agent     AgentProfile → 能力面选择 · skills 发现与目录 ·
                系统段装配（context：system_sections、task_contract_block、project_update_block，压缩摘要提示）。
                只依赖 kernel，不执行；runtime 不依赖它，Gateway 组装两边。
                值类型（AgentProfile/AgentSurface）留在 kernel。
@@ -93,17 +92,18 @@ komo-gateway   axum routes (`http/v2`) · `service/durable` (DurableCore + hooks
                intervention rendering · config reload.
 komo-client    HTTP + SSE client · discovery · command output (CLI subcommands).
                Depends on kernel only.
-komo (bin)     clap dispatch only (incl. the hidden `__codemode-worker`, whose
-               body is `komo_tools::codemode::worker::run`).
+komo (bin)     clap dispatch (incl. the hidden `__codemode-worker`, whose
+               body is `komo_tools::codemode::worker::run`), plus `komo update` and
+               telemetry init — nothing else.
 ```
 
-Dependencies point downward only: `kernel ← llm ← config ← tools ← runtime`,
-`kernel ← store ← runtime`, `kernel ← items`, `runtime ← gateway`,
-`kernel ← agent ← gateway`, and `kernel ← client`, meeting in the bin (which also
-takes `komo-tools` for `__codemode-worker`). Gateway uses llm / config / tools / items
-types directly.
-`gateway` never sees toasty; `runtime` and the four crates under it never
-see axum and never depend on `agent`; only `runtime` (besides gateway)
+Dependencies point downward only: `kernel ← llm ← tools ← runtime`, `kernel ← llm ← config`
+(tools does not depend on config), `kernel ← store ← runtime`, `kernel ← items`,
+`runtime ← gateway`, `kernel ← agent ← gateway`, and `kernel ← client`, meeting in the bin
+(which also takes `komo-tools` for `__codemode-worker`). Gateway uses llm / config / tools /
+items / store types directly (store: constructors and repo types only).
+`gateway` never sees toasty; `runtime` and the crates under it (kernel / llm / tools / store)
+never see axum and never depend on `agent`; only `runtime` (besides gateway)
 depends on `store`; `client` knows only protocol types.
 Inside `komo-gateway`, `http/` depends on `service/`, never the other way: a service
 that needs something an HTTP handler builds (summaries, aggregations) takes it from a
@@ -228,20 +228,18 @@ implemented, unapproved draft, or superseded.
 - Agent layer: `docs/bot.md` and `docs/agent.md` record the implemented
   `komo-agent` refactor; code comments cite their sections, but their
   descriptions of the old Gateway code (`segment.rs`, `prepare_segment`) are stale.
-- Memory: `docs/memory.md` — **superseded for the built-in store** (removed in lean stage 5; Hindsight is the
-  only backend, `docs/lean.md` §5); kept for the history and for the Hindsight appendix G.
+- Memory: the built-in store was removed in lean stage 5; Hindsight is the only backend (gateway `memory/`).
+  The old spec `docs/memory.md` was deleted 2026-12-18; §9.x numbers left in code and docs refer to it (git history).
   Items (formerly goals/areas) live in `komo-items`.
 - Observability: `docs/observability.md` — OpenTelemetry traces/metrics, logs,
   operator views. Telemetry is never a source of truth; nothing reads it back.
   The first version is live; the 2026-10-26 rewrite for the new store is not.
 - Slimming: `docs/slim.md` — implemented (2026-12): Item / Automation / Worker split, no standalone Monitor
   (`komo bg` manages background jobs, conditional waits are `automation --precheck --once`), reliability
-  fixes. **Where it conflicts with `docs/goals.md`, `docs/monitor.md`, `docs/lean.md`, `docs/redesign*.md`, it wins.**
+  fixes. **Where it conflicts with `docs/monitor.md`, `docs/redesign*.md`, it wins.**
 - Items: `docs/slim.md` §6 — one Item kind with six statuses (planned / in_progress / waiting /
-  needs_you / done / canceled), links instead of triggers, schedules owned by Automation. `docs/goals.md`
-  is the superseded goal/area spec (kept because code comments cite it).
-- Channels: **deleted 2026-11-13** (`docs/redesign.md` P17). `docs/archive/channel-plugins.md` is the
-  historical record of the removed plugin design; no chat channel, group or proactive delivery exists.
+  needs_you / done / canceled), links instead of triggers, schedules owned by Automation.
+- Channels: **deleted 2026-11-13** (`docs/redesign.md` P17); no chat channel, group or proactive delivery exists.
 - Web client: `docs/web.md` — behavior spec of the web client in `apps/client/`
   (TanStack Start SPA served by the Gateway; dev: `pnpm --filter @komo/client dev`),
   what it reads from the Gateway, and the Gateway gaps found. The W0 prototype
@@ -253,16 +251,7 @@ implemented, unapproved draft, or superseded.
   (one main chat plus optional side chats), items (schedules belong to Automation, docs/slim.md) and memory; no Router,
   no chat channels (deleted), no groups; komo runs as a remote single-user service with OIDC login and a separately
   deployed web client. **Where it conflicts with the docs below, it wins** until they are rewritten.
-- Tasks: `docs/tasks.md` — make tasks, not sessions, the unit the operator sees
-  (one home conversation plus a task list; trims the session-tree surface);
-  draft, not approved. Its §4 (Router - Worker) is superseded by `docs/redesign.md`; the Router
-  was deleted 2026-11-13 — the main session is an ordinary session that runs the model.
-- Direction: `docs/roadmap-muse.md` — gaps and phases toward a Muse-style
-  proactive personal agent (PARA-style goals and areas, proactivity,
-  outward-action confirmation);
-  draft, not approved. Approved pieces move into the specs above.
-- Superseded: `docs/komo_observation.md` (stays in place because tests cite it)
-  and `docs/archive/` (`mcp-codemode.md`; `handoff.md`, a model-initiated reset that keeps
-  the run going — never implemented, in a task model it is just dispatching a new task). Move a superseded design into
-  `docs/archive/` unless code still cites its path.
+- Superseded or abandoned designs are deleted, not archived (git history keeps them), unless code
+  still cites their path. Deleted 2026-12-18: `komo_observation.md`, `roadmap-muse.md`,
+  `optimization-design.md`, `goals.md`, `tasks.md`, `memory.md` and the old `docs/archive/` (`channel-plugins.md`, `handoff.md`, `mcp-codemode.md`).
 - Work plan: `.scratch/komo-v08-rewrite/PLAN.md`, progress in `STATUS.md`.

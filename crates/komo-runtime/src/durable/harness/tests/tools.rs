@@ -287,7 +287,7 @@ fn limit_schema() -> serde_json::Value {
     })
 }
 
-/// P3（`docs/tasks.md` §4.10）：数字写成字符串、可选字段给 null，工具照常执行——`prepare` 收到
+/// 工具参数宽松转换：数字写成字符串、可选字段给 null，工具照常执行——`prepare` 收到
 /// 的已经是按 schema 转换后的参数。
 #[tokio::test(start_paused = true)]
 async fn string_numbers_and_optional_nulls_are_coerced_before_prepare() {

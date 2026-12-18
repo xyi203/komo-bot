@@ -556,7 +556,7 @@ fn a_memory_recall_block_is_an_injection_on_its_run_not_a_user_message() {
     assert!(body.text.is_none());
 }
 
-/// 外部提供方的条目不在记忆库里（`docs/memory.md` 附录 G），召回块记下的注入时正文随 `memory.injected`
+/// 外部提供方的条目不在记忆库里，召回块记下的注入时正文随 `memory.injected`
 /// 一起出去，界面靠它显示；提供方之后删了它、旧块被改写，显示的仍是当时注入的那句。
 #[test]
 fn a_recall_block_carries_external_texts_onto_its_injection() {

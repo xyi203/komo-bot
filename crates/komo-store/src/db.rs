@@ -1151,7 +1151,7 @@ mod tests {
         }
     }
 
-    /// 归属一列（`docs/goals.md` §6）在旧形状的 memory_items 表上补得回来，旧行读出来是 NULL。
+    /// 归属一列在旧形状的 memory_items 表上补得回来，旧行读出来是 NULL。
     #[tokio::test]
     async fn the_belongs_to_column_is_added_to_an_existing_memory_items_table() {
         let dir = tempfile::tempdir().unwrap();

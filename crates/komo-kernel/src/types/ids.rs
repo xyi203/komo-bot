@@ -108,7 +108,7 @@ id_type!(
     MemoryId
 );
 id_type!(
-    /// 一个 Item（原目标与领域，`docs/goals.md` §3）；内容版本另见 `revision`。
+    /// 一个 Item（原目标与领域，`docs/slim.md` §6）；内容版本另见 `revision`。
     ItemId
 );
 id_type!(

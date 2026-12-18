@@ -55,8 +55,8 @@ pub struct MemoryItemRow {
     pub application: Option<String>,
     /// 条件文本；`NULL` = 没有。进索引输入，所以 `content_hash` 是索引输入的哈希（§9.5）。
     pub applies_when: Option<String>,
-    /// 归属的事项（`ItemId` 字符串）；`NULL` = 不属于任何事，加列之前的旧条目都是它
-    /// （`docs/goals.md` §6）。改它升 revision，所以不进索引输入。
+    /// 归属的事项（`ItemId` 字符串）；`NULL` = 不属于任何事，加列之前的旧条目都是它。
+    /// 改它升 revision，所以不进索引输入。
     pub belongs_to: Option<String>,
 }
 

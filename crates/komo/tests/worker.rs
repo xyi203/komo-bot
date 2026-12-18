@@ -199,7 +199,7 @@ async fn a_command_from_a_run_that_is_not_current_is_refused_over_http() {
         .await;
     assert_eq!(status, 403, "{body}");
     assert!(body.to_string().contains("Run 已结束"), "{body}");
-    // `/v1/tasks` 列出所有会话（`docs/tasks.md` §3.1）：这里只有派它的那个普通会话，没有派出的任务。
+    // `/v1/tasks` 列出所有会话：这里只有派它的那个普通会话，没有派出的任务。
     let (_, tasks) = gateway.get_json("/v1/tasks").await;
     let listed = tasks["tasks"].as_array().unwrap();
     assert!(

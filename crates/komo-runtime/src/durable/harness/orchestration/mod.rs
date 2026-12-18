@@ -245,7 +245,7 @@ pub struct TaskDoc {
     /// 附加字段：旧 document 没有，读成 `false`。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stopped: bool,
-    /// 这个任务带着的目标 id（`docs/tasks.md` §4.7、`docs/goals.md` 的"任务与目标的关联"）：表示"这件事是为这些目标做的"，
+    /// 这个任务带着的目标 id：表示"这件事是为这些目标做的"，
     /// 只用来找回与显示（任务清单、`task.list` 的过滤、`goal.list` 的计数）。由任务自己用 `komo` 的 `goal.attach` / `goal.detach` 增减，按挂上的先后、
     /// 不重复。目标完成或放弃时这里的键**原样留着**：历史关联仍有意义，所以不做级联清理，目标被删了也不回头改。
     /// 附加字段：旧 document 没有，读成空。

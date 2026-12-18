@@ -129,7 +129,7 @@ pub struct GatewayState {
     pub bot_docs: Arc<crate::bot_files::BotDocs>,
     /// Hindsight 后端与 retain 泵（`docs/lean.md` §5）。
     pub memory_service: Arc<crate::memory::MemoryService>,
-    /// 目标与领域（`docs/goals.md` §4）：`/v1/matters`。
+    /// 目标与领域（现在的 Item）：`/v1/matters`。
     pub items: Arc<ItemManager>,
     pub llm: Arc<SwappableLlm>,
     /// provider 报的上下文窗口（配置没写 `context_window` 的模型）。
@@ -307,7 +307,7 @@ impl GatewayState {
 
         // 事件与工作队列走新存储（W3c）。
         let (events, work) = super::durable::background::memory::seams(&durable, &config, &clock);
-        // 事项的承诺类操作读同一份事件找用户原话（`docs/goals.md` §4）；retain 泵也读它。
+        // 事项的承诺类操作读同一份事件找用户原话；retain 泵也读它。
         let item_repo: Arc<dyn komo_kernel::traits::ItemRepo> =
             Arc::new(TursoItemRepo::new(db.clone()));
         let items = Arc::new(ItemManager::new(

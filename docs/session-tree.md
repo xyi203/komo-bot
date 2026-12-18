@@ -1,6 +1,6 @@
 # Session 树（pi 对齐）：用 fork 表达，实现说明与待验证项
 
-> 状态：已实施的方案记录（2026-10-25 换成 fork 后的实现、验证与待验证项）；用户行为的规格在 `docs/komo_bot.md` §8.11。**2026-11-12：会话树的用户入口已删除**（导航、`--summarize` 分支摘要、`/label`、`/context-edit`、`/fork`、`/clone`、`/compact`，随 TUI 一起；见 `docs/tasks.md` §5、D5）。下文凡描述这些功能的段落都带"已删除"标记，保留作为存储层（`fork_conversation`、`pi_tree`、导出）的由来记录。
+> 状态：已实施的方案记录（2026-10-25 换成 fork 后的实现、验证与待验证项）；用户行为的规格在 `docs/komo_bot.md` §8.11。**2026-11-12：会话树的用户入口已删除**（导航、`--summarize` 分支摘要、`/label`、`/context-edit`、`/fork`、`/clone`、`/compact`，随 TUI 一起）。下文凡描述这些功能的段落都带"已删除"标记，保留作为存储层（`fork_conversation`、`pi_tree`、导出）的由来记录。
 
 用户行为的设计决策在 `docs/komo_bot.md` §8.11；本文记录**新存储（pi-durable 提交模型，`docs/storage-durable.md`）下已经实现了什么、怎么验证、还差什么**。对照基线是 pi coding-agent 1.4.0（`core/session-manager`、`AgentSession.navigateTree`）。状态截至 2026-10-25。
 

@@ -1,4 +1,4 @@
-//! 工具参数按 JSON Schema 做宽松转换（`docs/tasks.md` §4.10 P3），在 `Tool::prepare` 之前。
+//! 工具参数按 JSON Schema 做宽松转换，在 `Tool::prepare` 之前。
 //!
 //! 轻量模型常把数字写成 `"3"`、布尔写成 `"true"`，或给可选字段填 `null`。这里只做无歧义的
 //! 几种，其余原样交给 `prepare` 报错：

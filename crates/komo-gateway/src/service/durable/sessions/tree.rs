@@ -1,6 +1,6 @@
 //! 会话树服务层：读树、name、忙时守卫、落点（`docs/storage-durable-d5.md` §7；旧实现的行为参照是
-//! `http/session_tree.rs`）。导航、label、context-edit、分支摘要与 compact 的用户入口已在 2026-11-12 删除
-//! （`docs/tasks.md` §5，D5）；没有了写入方，`record.leaf` 只会留在更早的会话行里。
+//! `http/session_tree.rs`）。导航、label、context-edit、分支摘要与 compact 的用户入口已在 2026-11-12 删除；
+//! 没有了写入方，`record.leaf` 只会留在更早的会话行里。
 //!
 //! # 树长什么样
 //!

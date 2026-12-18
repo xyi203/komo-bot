@@ -1,4 +1,4 @@
-//! 记忆召回块在 entry 上的形状（`docs/memory.md` §9.4「按 Run 召回」）。
+//! 记忆召回块在 entry 上的形状（按 Run 召回）。
 //!
 //! 每个 Run 在当前段里召回一次，落成一条 [`MEMORY_RECALL_ENTRY_KIND`] entry，追加在它的输入之后：
 //! `model` 是一条带 [`HOST_ORIGIN_KEY`](super::message::HOST_ORIGIN_KEY) 的 user 消息（筛空时没有
@@ -27,7 +27,7 @@ pub struct RecallData {
     /// 块里展示的条目与版本；筛空时为空。
     #[serde(default)]
     pub uses: Vec<MemoryUse>,
-    /// 块里的事项组展示着哪些事项的哪一版（`docs/goals.md` §5）。旧 entry 没有这一项，读作空。
+    /// 块里的事项组展示着哪些事项的哪一版。旧 entry 没有这一项，读作空。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     // 线上与存盘的键不动：代码里叫 `items`，序列化仍是 `matters`。
     #[serde(rename = "matters")]
@@ -37,7 +37,7 @@ pub struct RecallData {
     /// 召回时刻（毫秒）。
     #[serde(default)]
     pub at: i64,
-    /// `uses` 里外部提供方条目注入时的正文（`docs/memory.md` 附录 G）：它们不在记忆库里，界面靠这份显示。
+    /// `uses` 里外部提供方条目注入时的正文：它们不在记忆库里，界面靠这份显示。
     /// 旧 entry 没有这一项，读作空。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub external: Vec<ExternalText>,

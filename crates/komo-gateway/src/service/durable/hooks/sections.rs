@@ -10,8 +10,7 @@
 //! `project`（`AGENTS.md` 等）→ `shared_memory`（共享记忆「关于用户」，所有 bot 共用）→
 //! `memory_file`（`{bot_dir}/MEMORY.md` 的正文，`docs/lean.md` §7.9）。
 //!
-//! 召回的记忆不在系统提示里：每个 Run 一条召回块追加在输入之后（`recall.rs`，`docs/memory.md`
-//! §9.4）。升级前的会话里钉着的 `memory` 段，下一次请求时由补丁去掉。
+//! 召回的记忆不在系统提示里：每个 Run 一条召回块追加在输入之后（`recall.rs`）。升级前的会话里钉着的 `memory` 段，下一次请求时由补丁去掉。
 //!
 //! # 一个 head 内钉住已展示的段，能力变化时只更新相关提示
 //!

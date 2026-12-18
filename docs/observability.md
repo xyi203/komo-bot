@@ -7,7 +7,7 @@
 > `embeddings` span 与 LLM 指标；`run inspect` 与召回诊断（§5）。**主链路（Run、模型请求、工具）的 span 与指标随 D7b 删旧代码
 > 一起没了**，见 §1。与 [`komo_bot.md`](komo_bot.md) 冲突时，涉及本文范围（遥测、日志、运维视图）的以本文为准；落地后把对应规格
 > 写回这里，不再另起文件。
-> 文中不带文件名的章节号（§3、§8.3、§13.3 …）指 `komo_bot.md`，记忆的 §9.x 指 [`memory.md`](memory.md)。
+> 文中不带文件名的章节号（§3、§8.3、§13.3 …）指 `komo_bot.md`，记忆的 §9.x 指已删除的 `memory.md`（见 git 历史）。
 > 对照：本机 `../pi` 提交 `d5b3de22d` 的 `packages/durable`（README "Telemetry"、`src/harness/telemetry.ts` 的
 > `DURABLE_TELEMETRY_SCHEMA`，来自 `48909d987` / `2ec55d808`）与 `packages/ai/src/telemetry.ts`（`AI_TELEMETRY_SCHEMA`）。
 
@@ -81,7 +81,7 @@ komo.submit                    一次受理（一条输入 / write）：受理�
  │   ├─ execute_tool           工具任务 execute 阶段里真正执行的那次尝试
  │   └─ 事件（提交之后）：komo.entry（id、kind）· komo.submission（结算：done / unanswered + reason）
  │        komo.checkpoint（阶段在调用中途前进）· komo.replay（嵌套调用从 komo.nested 回放）
- │        komo.report（type）· komo.handoff（字数，docs/archive/handoff.md）
+ │        komo.report（type）· komo.handoff（字数）
  └─ komo.phase …               下一个 generation、它的工具任务……都挂在同一个 trace 下
 后台（各自一棵树，不变）：
  komo.memory.extract · komo.memory.consolidate · komo.cron.firing · komo.delivery · komo.mcp.connect
@@ -118,7 +118,7 @@ komo.submit                    一次受理（一条输入 / write）：受理�
 | `komo.reports` | counter | `komo.report.type` | **新增**（pi `pi.durable.reports`） |
 | `komo.durable.commit.duration`（秒） | histogram | `komo.commit.kind`（structural / progress）、`komo.commit.outcome`（ok / rejected / failed） | **新增**：存储层 |
 | `komo.durable.gate.wait`（秒） | histogram | `komo.gate.op`（commit / read） | **新增**：等提交线的时间 |
-| `komo.handoffs` | counter | `komo.session.kind` | **新增**（`docs/archive/handoff.md`） |
+| `komo.handoffs` | counter | `komo.session.kind` | **新增** |
 | `komo.memory.injected` · `.used` · `komo.memory.extract.skipped` | counter | 同第一版 | 在 |
 | `komo.delivery.failures` · `komo.cron.failures` · `komo.mcp.connect.failures` | counter | 同第一版 | 在 |
 

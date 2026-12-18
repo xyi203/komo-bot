@@ -1,6 +1,6 @@
 //! Durable 模式的会话树路由（`docs/storage-durable-d5.md` §7）：tree / fork / name。
 //! navigate / context-edit / label / compact 已在 2026-11-12 随会话树的用户入口一起删除
-//! （`docs/tasks.md` §5，D5）。
+//! （2026-11-12）。
 //!
 //! 服务层在 `service::durable::sessions::{tree, copy}`；这里只做协议翻译：
 //!

@@ -1,4 +1,4 @@
-//! §8.3 的「工具结果正文」与 `docs/komo_observation.md` 的 M1–M3，端到端两个测试：
+//! §8.3 的「工具结果正文」（原 Observation 设计的 M1–M3），端到端两个测试：
 //!
 //! - **投影**：超预算时头尾都留着、写明省了多少，并给出**可直接 `read` 的资源入口**
 //!   （`artifact://<run>/<call>/<attempt>/result`，§4.7）；

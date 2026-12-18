@@ -670,7 +670,7 @@ fn truncated_calls(calls: &[(&str, &str, serde_json::Value)]) -> Step {
     Step::Reply(message)
 }
 
-/// P1（`docs/tasks.md` §4.10）：带工具调用的截断不让任务失败——保留 assistant entry，给每个
+/// 模型调用容错：带工具调用的截断不让任务失败——保留 assistant entry，给每个
 /// 调用落一条错误结果，下一轮请求让模型重发；截断的调用一个也不执行。
 #[tokio::test(start_paused = true)]
 async fn a_truncated_reply_with_calls_gets_error_results_and_the_model_resends() {

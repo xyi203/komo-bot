@@ -1,4 +1,4 @@
-//! 目标与领域（`docs/goals.md`）的操作层，从 komo-memory 拆出（`docs/lean.md` §5.7）。
+//! Item（原目标与领域，`docs/slim.md` §6）的操作层，从 komo-memory 拆出（`docs/lean.md` §5.7）。
 //!
 //! [`manager::ItemManager`] 把请求规整成一次 `ItemChange`、按调用方决定要不要用户原话作证据，
 //! 再带着预期版本读改写。仓储在 kernel 的 `ItemRepo`（实现在 komo-store），状态机在 kernel 的
@@ -115,7 +115,7 @@ pub fn redact_secrets(text: &str) -> String {
 pub const REDACTED: &str = "［已遮掉］";
 
 /// 这个 Run 里用户说的话，一条一份证据（[`user_inputs`] 的口径）；一句都没有是空表，由调用方决定怎么拒。
-/// 事项的承诺类操作（`docs/goals.md` §4）用它：Agent 在 Run 里替用户改用户的东西，凭的只能是用户原话。
+/// 事项的承诺类操作用它：Agent 在 Run 里替用户改用户的东西，凭的只能是用户原话。
 pub async fn run_user_evidence(
     events: &dyn SessionEvents,
     session: &SessionId,

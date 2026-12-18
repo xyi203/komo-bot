@@ -1,4 +1,4 @@
-//! `GET /v1/tasks`：任务清单（`docs/tasks.md` §3.3）。只读投影，把会话翻成面向人的任务行；
+//! `GET /v1/tasks`：任务清单。只读投影，把会话翻成面向人的任务行；
 //! 哪些会话算任务、状态怎么读出来见 `service::durable::sessions::task_list`。
 //!
 //! 参数同会话列表：`?all` 带上已归档的；`limit` / `cursor` 分页，不带 `limit` 就是全部。

@@ -193,7 +193,7 @@ fn the_services_update_block_lists_the_current_services() {
     assert_eq!(services_section(&[]), None);
 }
 
-/// 召回的记忆不进系统提示：它按 Run 追加在输入之后（`docs/memory.md` §9.4）。
+/// 召回的记忆不进系统提示：它按 Run 追加在输入之后。
 #[test]
 fn the_system_prompt_never_carries_recalled_memories() {
     let prompt = prompt_of(&input());

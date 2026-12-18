@@ -456,7 +456,7 @@ pub struct ChatListResponse {
 
 // ---- /v1/tasks ----
 
-/// `GET /v1/tasks` 的 query（`docs/tasks.md` §3）。分页同 [`SessionListQuery`]：不带 `limit` 就是全部。
+/// `GET /v1/tasks` 的 query。分页同 [`SessionListQuery`]：不带 `limit` 就是全部。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskListQuery {
     /// 把已归档的（会话 `closing` / `deleted`）也列出来。
@@ -467,7 +467,7 @@ pub struct TaskListQuery {
     /// 上一页的 `next_cursor`，不透明。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
-    /// 只要带着这个目标的键的任务（`docs/goals.md` 的"任务与目标的关联"）。目标不必还存在：
+    /// 只要带着这个目标的键的任务。目标不必还存在：
     /// 键是任务上记下的，目标被删了照样找得回来。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<ItemId>,
@@ -483,7 +483,7 @@ pub struct TaskGoal {
     pub title: Option<String>,
 }
 
-/// 任务现在的状态（读出来的，不落库；`docs/tasks.md` §3.2）。
+/// 任务现在的状态（读出来的，不落库）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
@@ -515,7 +515,7 @@ pub enum TaskOutcome {
     NotCompleted,
 }
 
-/// 任务从哪来：区分三种会话（`docs/tasks.md` §3.1，cron 以任务说明为准算任务）。
+/// 任务从哪来：区分三种会话（cron 以任务说明为准算任务）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]

@@ -129,7 +129,7 @@ enum Command {
         #[command(subcommand)]
         action: TidyUpCommand,
     },
-    /// Item（原目标）：有结果、会结束的事；下一步、等待、搁置、完成 / 放弃（docs/goals.md §4）。
+    /// Item（原目标）：有结果、会结束的事；下一步、等待、搁置、完成 / 放弃（`docs/slim.md` §6）。
     /// 什么时候自动醒来归 `komo automation`。
     #[command(alias = "goal")]
     Item {
@@ -1190,7 +1190,7 @@ mod tests {
         }
     }
 
-    /// `komo goal` / `komo item`（docs/goals.md §4）：每个动词都解析得出，`--due` 与
+    /// `komo goal` / `komo item`：每个动词都解析得出，`--due` 与
     /// `--no-due` 只能给一个，`--revision` 跟在任何改动后面。
     #[test]
     fn goal_commands_parse() {

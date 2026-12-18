@@ -102,7 +102,7 @@ pub enum EvidenceRef {
         content_hash: Option<super::digest::ContentHash>,
     },
     /// Agent 在某个 Run 里写下的核对说明：事项按完成标准结案（`done --checked`）时，Run 里没有用户
-    /// 原话就记这一句（`docs/goals.md` §4）。是 Agent 自己的核对，不是用户原话，也不指向一条事件。
+    /// 原话就记这一句。是 Agent 自己的核对，不是用户原话，也不指向一条事件。
     Check {
         session: SessionId,
         run: RunId,
@@ -189,7 +189,7 @@ pub struct RecallDiagnostics {
     /// 回到门槛那条路，过了门槛仍会渲染在约定组里。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conventions_over_budget: Option<u32>,
-    /// 事项组因 `matter_tokens` 预算放不下、被截掉的条数（`docs/goals.md` §5）。截掉的不回落
+    /// 事项组因 `matter_tokens` 预算放不下、被截掉的条数。截掉的不回落
     /// 到任何检索路。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     // 线上与存盘的键不动：代码里叫 `items_over_budget`，序列化仍是 `matters_over_budget`。
@@ -204,8 +204,8 @@ pub struct RecallDiagnostics {
     /// 这一块是沿用这一段之前钉下的那一块，没有重新召回。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reused_pin: bool,
-    /// 外部提供方影子模式下它这一次召回了什么（`docs/memory.md` 附录 G）：只记录、不注入，事后按附录 D
-    /// 的方法与注入的那一份比。
+    /// 外部提供方影子模式下它这一次召回了什么：只记录、不注入，事后拿它
+    /// 与注入的那一份比。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadow: Option<ShadowRecall>,
 }
@@ -251,7 +251,7 @@ pub struct Injection {
     pub text: Option<String>,
     /// 注入了哪些条目的哪个版本——**审计证据**，resume 时重新核对（§9.7）。
     pub uses: Vec<super::turn::MemoryUse>,
-    /// 事项组展示了哪些事项的哪一版（`docs/goals.md` §5）；与 `uses` 分开记。
+    /// 事项组展示了哪些事项的哪一版；与 `uses` 分开记。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     // 存盘的键不动：序列化仍是 `matter_uses`。
     #[serde(rename = "matter_uses")]
@@ -264,7 +264,7 @@ pub struct Injection {
     pub external: Vec<ExternalText>,
 }
 
-/// 外部提供方的一条注入时的正文（`docs/memory.md` 附录 G）。内置条目能在记忆库里按 id 查到正文，外部的不在库里，
+/// 外部提供方的一条注入时的正文。内置条目能在记忆库里按 id 查到正文，外部的不在库里，
 /// 不在注入时记下来，界面上就只剩一个 id；提供方之后删了、改了，也仍显示当时注入的那句。只供展示，不参与核对。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalText {

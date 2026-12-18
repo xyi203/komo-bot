@@ -4,9 +4,9 @@
 //! `/v1/bots/{id}/…` 是这个 bot 的，`/v1/shared/…` 是共享记忆（「关于用户」）。路径里的文档名带 `/`
 //! （`memory/x.md`），所以用通配段，`…/revisions`、`…/restore` 由这里拆。
 
+use crate::secrets::looks_like_secret;
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use komo_items::looks_like_secret;
 use komo_kernel::protocol::http::{
     BotMemoryEdit, DocumentListResponse, DocumentPutRequest, DocumentRestoreRequest,
     DocumentRevisionView, DocumentRevisionsResponse, DocumentSummary, DocumentView, ErrorCode,

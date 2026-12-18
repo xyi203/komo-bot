@@ -7,8 +7,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::item::Caller;
 use async_trait::async_trait;
-use komo_items::Caller;
 use komo_kernel::durable::recall::MEMORY_RECALL_ENTRY_KIND;
 use komo_kernel::durable::{
     Content, ContextView, ConversationId, EntryId, EntryRecord, Message, Sections, SubmissionId,

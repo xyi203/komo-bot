@@ -3,7 +3,7 @@
 //! 事项属于操作者本人，不按渠道或会话归属；带会话来的调用先过一道闸：这个会话的
 //! Agent 若是 `memory = private` 或 `off`（给别人用的 Agent），读写一律拒——别人的话不进
 //! 操作者的清单，操作者的清单也不成为别人的注入通道。后台任务会话能推进、不能改承诺，
-//! 那一条在 [`komo_items`]。
+//! 那一条在 [`crate::item`]。
 
 use axum::Json;
 use axum::extract::{Path, Query, State};

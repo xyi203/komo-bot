@@ -265,7 +265,7 @@ pub(crate) fn clean_text(what: &str, raw: &str, max: usize) -> OperationResult<S
             "{what} {chars} 字，超过 {max}：写短一点"
         )));
     }
-    if komo_items::looks_like_secret(text) {
+    if crate::secrets::looks_like_secret(text) {
         return Err(OperationError::invalid(format!(
             "{what}里像是有密钥、令牌或密码，不记：去掉后再写"
         )));

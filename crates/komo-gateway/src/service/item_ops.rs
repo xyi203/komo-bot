@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use komo_items::{Caller, ItemFailure};
+use crate::item::{Caller, ItemFailure};
 use komo_kernel::durable::SessionKind;
 use komo_kernel::protocol::http::{
     ErrorCode, ItemActionRequest, ItemAddRequest, ItemDetail, ItemListQuery, ItemListResponse,

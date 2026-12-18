@@ -2,14 +2,17 @@
 
 pub mod auth;
 pub mod bot_files;
+pub mod evidence;
 pub mod http;
 pub mod inbox;
+pub mod item;
 pub mod lock;
 pub mod memory;
 pub mod migrate_bots;
 pub mod oidc;
 pub mod push;
 pub mod reload;
+pub mod secrets;
 pub mod service;
 pub mod sse;
 pub mod telegram;

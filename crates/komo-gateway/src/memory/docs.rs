@@ -11,7 +11,7 @@
 //!
 //! 和 `ops` 里的作用域一样，这只防误用，不是安全边界：身份来自环境变量。
 
-use komo_items::looks_like_secret;
+use crate::secrets::looks_like_secret;
 use komo_kernel::protocol::http::{
     MemoryEditOp, MemoryEditRequest, MemoryForgetRequest, MemoryLineOp, MemoryReadRequest,
 };

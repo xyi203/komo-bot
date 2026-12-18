@@ -1351,10 +1351,6 @@ komo-tools     tools/{read,edit,bash,codemode,mcp,…}（都在 codemode 脚本�
                deps: kernel, komo-llm, reqwest, tokio, rmcp, image, tempfile,
                djs-core + djs-prelude（codemode 的纯 Rust JS/TS 脚本引擎）, libc（unix）
 
-komo-items     事项（`ItemManager`，原 goals / areas，`docs/slim.md` §6），以及和 retain 泵共用的凭证识别与遮挡
-               （`looks_like_secret` / `redact_secrets`）、"这个 Run 里用户说过的话"证据（`run_user_evidence`）。
-               仓储在 store 的 aux.db，经 kernel 的 trait 注入。deps: kernel, async-trait, jiff, thiserror
-
 komo-runtime   `durable/`：Task 引擎（`engine` / `scheduler` / `runtime` / `tx` / `line`）与 harness
                （`harness/{generation,tool,inbox,live,system,compaction,orchestration,codemode,nested,landing,…}`，
                按 pi 的钩子组织的 agent loop，§6；`landing` 是工具结果落地的小函数，`orchestration::report`
@@ -1375,12 +1371,13 @@ komo-agent     Agent 的身份、能力与上下文装配（`docs/bot.md` 批次
 
 komo-gateway   axum 路由（§13.1）、SSE、认证、进程锁与发现文件、launchd/systemd 集成、
                `service/durable/`（`DurableCore`：引擎 + harness + 钩子装配、会话与树服务、feed / watch / lifecycle / interventions / cron 接线）、
-               `service/` 的产品逻辑（items / automations / activity / bots …）、`http/v2/`、网页附件收件箱、
+               `service/` 的产品逻辑（items / automations / activity / bots …）、事项本体（`item/`：`ItemManager`，原 goals / areas，
+               `docs/slim.md` §6；仓储经 kernel 的 `ItemRepo`）、凭证识别与遮挡（`secrets`）、"这个 Run 里用户说过的话"证据（`evidence`）、`http/v2/`、网页附件收件箱、
                Web Push（`push`）、Telegram 兜底入口（`telegram`）、记忆（`memory`：Hindsight 后端 + retain 泵）；
                聊天渠道进程宿主、Notifier、deliveries 已随渠道删除（§11）。
                组装 runtime 与 agent（两者互不依赖）。
                登录（OIDC 客户端、网页会话、设备令牌，`auth` / `oidc` / `http/auth`，§13.1「登录」）也在这里。
-               deps: kernel, runtime, llm, config, tools, items, agent, store, axum, tokio, reqwest, ring, base64, flate2
+               deps: kernel, runtime, llm, config, tools, agent, store, axum, tokio, reqwest, ring, base64, flate2
 
 
 komo-client    HTTP + SSE 客户端、发现文件读取、`komo login` 存的远程登录记录（`remote`）、操作子命令的输出渲染（2026-11-12 删除 ratatui TUI）。
@@ -1393,19 +1390,18 @@ komo (bin)     clap 分发：`komo` / `komo web` → 打开 Gateway 地址；`ko
                opentelemetry 一族, tracing-subscriber, tracing-appender
 ```
 
-依赖只向下，三条支线在 bin 汇合（2026-12-18 按各 crate 的 `[dependencies]` 校准）：
+依赖只向下，三条支线在 bin 汇合（2026-12-18 按各 crate 的 `[dependencies]` 校准；同日 `komo-items` 并入 gateway 的 `item/`、`secrets`、`evidence`，工作区剩十个 crate）：
 
 ```text
 kernel ← llm ← config ─────────────────────────┐
 kernel ← llm ← tools ──┐                       │
 kernel ← store ────────┴─ runtime ← gateway ───┤
 kernel ← store ←──────────────────── gateway   │
-kernel ← items ←──────────────────── gateway   │
 kernel ← agent ←──────────────────── gateway ──┤
 kernel ← client ───────────────────────────────┴─ komo (bin，另直接依赖 tools)
 ```
 
-gateway 除了 runtime 也直接用 llm / config / tools / items / store 的类型（装配是它的事）；bin 只为
+gateway 除了 runtime 也直接用 llm / config / tools / store 的类型（装配是它的事）；bin 只为
 `__codemode-worker` 多依赖一条 komo-tools。
 
 `gateway` 直接依赖 store，但只用它的构造函数与仓储类型（`Db` / `Coordinator` / `Turso*Repo` / `RecoveryStore`），看不到 toasty 类型；`runtime` 看不到 axum，也**不依赖 agent**（装配是 gateway 的事）；`client` 只认协议类型。改服务端不重编 client；冷编时三条支线并行。2026-11-10 把 runtime 拆成五块（llm、config、tools、memory 抽出，runtime 留 durable 引擎与 harness；`komo-memory` 后于 2026-12-06 随内置记忆删除，记忆改由 gateway 接 Hindsight，同日 `komo-items` 独立成 crate）：
@@ -1439,7 +1435,7 @@ durable 引擎（约 1.5 万行生产代码）与 harness 是汇聚点，没有�
 | `serde_ignored` | `0.1`，默认；仅 komo-config | §3 的「不认识的键只警告」：包住 `toml::Deserializer`，把每个被忽略的键路径交给回调。只依赖 `serde`，不进别的 crate 的图 |
 | 判断后端（TypeSafe「System One」，**已删除**：2026-12-06 `a951e8c4` 随内置记忆移除） | **不新增依赖**：走已有的 `reqwest`（`rustls-no-provider`）+ 同一个 ring provider；凭证只从 `.env` 的 `TYPESAFE_API_KEY` 读 | §9.4 的可选重排用它。默认关；开着时才会发请求，且会把候选记忆的正文（截到 200 字符）发给第三方端点 |
 | `tracing-subscriber` / `rustls`（**dev-only**） | komo-llm 的 `[dev-dependencies]`（komo-memory 已删除）；`tracing-subscriber` 另在 komo-llm 的 `test-support` 后面（`telemetry::capture`） | 前者用来抓 §47/§48 的行内指标做断言，后者让真机验收测试自己装一次 crypto provider（装 provider 是进程的事，见上面 `reqwest` 行）。**不进发布构建** |
-| `proptest`（**dev-only**） | `1`，`default-features = false, features = ["std"]`；kernel / store / llm / items / runtime / gateway / client 的 `[dev-dependencies]` | 不变量的随机化验证（`docs/invariants.md`）：纯函数与小状态机用随机输入、随机操作序列对照模型。**不进发布构建** |
+| `proptest`（**dev-only**） | `1`，`default-features = false, features = ["std"]`；kernel / store / llm / runtime / gateway / client 的 `[dev-dependencies]` | 不变量的随机化验证（`docs/invariants.md`）：纯函数与小状态机用随机输入、随机操作序列对照模型。**不进发布构建** |
 | `opentelemetry` / `opentelemetry_sdk` | `0.33`；sdk `default-features = false, features = ["trace", "metrics"]`；仅 bin | 遥测（`docs/observability.md` §4）。SDK 只在 bin 初始化，runtime / gateway 只写 `tracing`。实测编译（2026-10-19，`cargo clean -p` 这几个包后 `--timings`，与别的构建并发、含等锁）：opentelemetry 12.7s、opentelemetry_sdk 13.1s |
 | `opentelemetry-otlp` | `0.33`，`default-features = false, features = ["http-proto", "reqwest-blocking-client", "trace", "metrics"]`；仅 bin | OTLP/HTTP + protobuf，走工作区同一份 reqwest 0.13（多开其 `blocking` 特性）；不开 `grpc-tonic` / `logs`。**blocking 而非 async 客户端**：SDK 在无 tokio reactor 的线程上 `block_on` 导出。`opentelemetry-otlp` 12.7s、`opentelemetry-http` 25.9s、`opentelemetry-proto` 6.9s；`cargo tree -d` 重复项与加之前逐条相同（95 个根），无新重复 |
 | `tracing-opentelemetry` | `0.34`，默认特性（含 `metrics`）；仅 bin | `OpenTelemetryLayer` + `MetricsLayer`（6.1s） |

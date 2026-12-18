@@ -391,7 +391,7 @@ impl ItemChange {
 
     /// 改的是"用户要做什么"（`docs/slim.md` §6.2）：add、改完成标准、cancel。Agent 在 Run 里这样改要有这个
     /// Run 里的用户原话；改标题、说明、状态与 link 是推进，Agent 自己的工作；done 另有口径
-    /// （`komo_items::ItemManager::done_evidence`）。
+    /// （gateway 的 `item::ItemManager::done_evidence`）。
     pub fn is_commitment(&self) -> bool {
         match self {
             ItemChange::Cancel => true,

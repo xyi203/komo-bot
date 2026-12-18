@@ -20,7 +20,9 @@ use komo_kernel::types::item::{
 };
 use komo_kernel::types::memory::{Evidence, EvidenceRef, Provenance};
 
-use crate::{MAX_CONTENT_CHARS, looks_like_secret, run_user_evidence};
+use super::MAX_CONTENT_CHARS;
+use crate::evidence::run_user_evidence;
+use crate::secrets::looks_like_secret;
 
 /// 事项操作的失败。
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

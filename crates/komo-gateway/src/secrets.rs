@@ -1,36 +1,5 @@
-//! Item（原目标与领域，`docs/slim.md` §6）的操作层，从 komo-memory 拆出（`docs/lean.md` §5.7）。
-//!
-//! [`manager::ItemManager`] 把请求规整成一次 `ItemChange`、按调用方决定要不要用户原话作证据，
-//! 再带着预期版本读改写。仓储在 kernel 的 `ItemRepo`（实现在 komo-store），状态机在 kernel 的
-//! `types::item`。这里还放着两样与记忆共用的小东西：凭证粗筛（[`looks_like_secret`]、
-//! [`redact_secrets`]）与"这个 Run 里用户说的话"（[`run_user_evidence`]）。
-
-mod manager;
-
-use std::collections::BTreeSet;
-
-use jiff::Timestamp;
-use komo_kernel::events::{Event, EventPayload};
-use komo_kernel::traits::{SessionEvents, StoreError};
-use komo_kernel::types::ids::{RunId, SessionId};
-use komo_kernel::types::memory::{Evidence, EvidenceRef, Provenance};
-use komo_kernel::types::plan::PlanSource;
-
-pub use manager::{Caller, ItemFailure, ItemManager};
-
-/// 事项文字的长度上限（字符）。
-pub const MAX_CONTENT_CHARS: usize = 300;
-
-/// 系统交回会话的内容在 `run.accepted` 里的请求键前缀（`service/tasks.rs`、
-/// `background/tidy_up.rs`）：任务结果、旧监听事件与后台作业结束、转后台命令的结束、每日整理交代 bot 挪记忆的唤醒。
-/// 这些**不是用户说的话**。
-pub const HANDBACK_KEY_PREFIXES: [&str; 5] = [
-    "task-result:",
-    "monitor:",
-    "monitor-end:",
-    "bash-done:",
-    "tidy-apply:",
-];
+//! 凭证粗筛与遮挡：事项、记忆（retain 泵、Tidy-up、bot 文档）、网页文档写入前都过一遍。
+//! 2026-12-18 随 komo-items 并入 gateway 从那个 crate 的 lib.rs 搬来。
 
 const SECRET_MARKERS: [&str; 6] = [
     "sk-",
@@ -113,65 +82,6 @@ pub fn redact_secrets(text: &str) -> String {
 
 /// 被遮掉的片段的占位。
 pub const REDACTED: &str = "［已遮掉］";
-
-/// 这个 Run 里用户说的话，一条一份证据（[`user_inputs`] 的口径）；一句都没有是空表，由调用方决定怎么拒。
-/// 事项的承诺类操作用它：Agent 在 Run 里替用户改用户的东西，凭的只能是用户原话。
-pub async fn run_user_evidence(
-    events: &dyn SessionEvents,
-    session: &SessionId,
-    run: &RunId,
-    now: Timestamp,
-) -> Result<Vec<Evidence>, StoreError> {
-    let events = events.events_of(session).await?;
-    Ok(user_inputs(&events, run)
-        .into_iter()
-        .map(|event| Evidence {
-            reference: EvidenceRef::Event {
-                session: session.clone(),
-                event: event.event_id.clone(),
-                seq: event.seq,
-            },
-            provenance: Provenance::UserStatement,
-            observed_at: now,
-            extracted_from_run: Some(run.clone()),
-        })
-        .collect())
-}
-
-/// 这个 Run 里用户说的话：它自己受理的那句、并进它的插话（插话带着自己的 Run id，由 `run.absorbed`
-/// 指向宿主），以及 `message.user`。任务 / 监听 / 后台命令交回的内容、Cron 的提示词、子 Run 的委派正文
-/// 都不是用户说的。
-pub fn user_inputs<'a>(events: &'a [Event], run: &RunId) -> Vec<&'a Event> {
-    let absorbed: BTreeSet<&RunId> = events
-        .iter()
-        .filter_map(|event| match &event.payload {
-            EventPayload::RunAbsorbed(body) if &body.into == run => event.run.as_ref(),
-            _ => None,
-        })
-        .collect();
-    events
-        .iter()
-        .filter(|event| {
-            let Some(owner) = event.run.as_ref() else {
-                return false;
-            };
-            if owner != run && !absorbed.contains(owner) {
-                return false;
-            }
-            match &event.payload {
-                EventPayload::RunAccepted(body) => {
-                    !HANDBACK_KEY_PREFIXES
-                        .iter()
-                        .any(|prefix| body.request_key.as_str().starts_with(prefix))
-                        && !matches!(body.source, PlanSource::Cron { .. })
-                        && body.delegate.is_none()
-                }
-                EventPayload::MessageUser(_) => true,
-                _ => false,
-            }
-        })
-        .collect()
-}
 
 #[cfg(test)]
 mod tests {

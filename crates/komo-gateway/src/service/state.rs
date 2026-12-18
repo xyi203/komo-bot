@@ -6,10 +6,10 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use crate::item::ItemManager;
 use async_trait::async_trait;
 use jiff::Timestamp;
 use komo_config::ConfigHolder;
-use komo_items::ItemManager;
 use komo_kernel::protocol::config::ConfigSnapshot;
 use komo_kernel::traits::{Clock, CronRepo, GatewayError, LlmClient, SuggestionRepo};
 use komo_kernel::types::ids::{ExecutorId, RunId};

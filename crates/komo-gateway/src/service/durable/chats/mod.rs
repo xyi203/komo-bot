@@ -20,7 +20,7 @@ mod tests;
 
 use std::collections::HashMap;
 
-use komo_items::ItemFailure;
+use crate::item::ItemFailure;
 use komo_kernel::durable::{SessionKind, SessionLifecycle, SessionRecord};
 use komo_kernel::protocol::http::ChatGoal;
 use komo_kernel::traits::RepoError;

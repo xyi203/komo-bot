@@ -11,7 +11,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use komo_items::{HANDBACK_KEY_PREFIXES, redact_secrets};
+use crate::evidence::HANDBACK_KEY_PREFIXES;
+use crate::secrets::redact_secrets;
 use komo_kernel::durable::storage::SessionQuery;
 use komo_kernel::durable::{ScanOrder, SessionKind, SessionLifecycle};
 use komo_kernel::events::{Event, EventPayload};
@@ -205,7 +206,7 @@ struct Move {
 
 /// 唤醒输入的 entry kind：无人值守（runtime `confirm::UNATTENDED_INPUTS` 认这个名字）。
 pub const TIDY_APPLY_ENTRY: &str = "tidy.apply";
-/// 唤醒的请求键前缀：`komo_items::HANDBACK_KEY_PREFIXES` 里有它，下次整理与记忆抽取不把它当用户说的话。
+/// 唤醒的请求键前缀：`crate::evidence::HANDBACK_KEY_PREFIXES` 里有它，下次整理与记忆抽取不把它当用户说的话。
 const TIDY_APPLY_KEY: &str = "tidy-apply:";
 /// 唤醒抬头：网页按 `[唤醒 · …]` 折成一行可展开的小卡。
 const WAKE_HEADER: &str = "[唤醒 · 每日整理]";

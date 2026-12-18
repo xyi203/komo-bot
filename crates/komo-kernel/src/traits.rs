@@ -301,7 +301,7 @@ pub trait CronRepo: Send + Sync {
 
 /// 一个 Session 的事件从哪里来。
 ///
-/// 目标的承诺类操作要这个会话里的用户原话作证据（`komo-items`），记忆的 retain 泵要它渲染窗口：
+/// 目标的承诺类操作要这个会话里的用户原话作证据（gateway 的 `item`），记忆的 retain 泵要它渲染窗口：
 /// 都只**读**。生产实现是 runtime 的 `DurableSessionEvents`（按 conversation 读 entry 再投影成旧事件
 /// 词汇），测试给一个装好事件的表。
 #[async_trait]

@@ -15,9 +15,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::evidence::HANDBACK_KEY_PREFIXES;
+use crate::secrets::redact_secrets;
 use jiff::SignedDuration;
 use komo_config::ConfigHolder;
-use komo_items::{HANDBACK_KEY_PREFIXES, redact_secrets};
 use komo_kernel::events::{Event, EventPayload};
 use komo_kernel::traits::{Clock, SessionEvents, StoreError};
 use komo_kernel::types::agent::MemoryMode;

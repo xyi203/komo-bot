@@ -72,11 +72,6 @@ komo-tools     tools/{read,edit,bash,codemode,mcp} (called inside codemode scrip
                `ScriptEngine` seam, djs TS/JS engine) · MCP client + login · child-process
                registry. Depends on kernel + llm; no store, no durable engine (the harness
                drives tool tasks). Orchestration is `komo` commands, not tools.
-komo-items     Items (`ItemManager`, formerly goals / areas, docs/slim.md §6) · the secret filter and "what the user said
-               in this Run" evidence shared with the retain pump. Depends on kernel only.
-               (Memory itself is Hindsight: the retain pump, recall / retain / migrate routes and the
-               Hindsight adapter live in gateway `memory/`; the two Durable seams — `SessionEvents`,
-               `MemoryWorkLog` — in runtime `durable::memory`. See docs/lean.md §5.)
 komo-runtime   `durable/`: Task engine + harness (generation / tool / inbox /
                compaction / orchestration / codemode / landing, the agent loop organised
                by pi's hooks) · `durable::memory` · cron scheduler.
@@ -89,7 +84,11 @@ komo-gateway   axum routes (`http/v2`) · `service/durable` (DurableCore + hooks
                web (Host guard · static shell, switchable) · push (Web Push: VAPID + subscriptions) ·
                telegram (fallback entry: operator-only long poll, text in/out, notices) ·
                memory (Hindsight backend + retain pump + recall / retain / migrate, docs/lean.md §5) · launchd/systemd · web attachment inbox ·
-               intervention rendering · config reload.
+               intervention rendering · config reload · items (`item/`: `ItemManager`, formerly
+               goals / areas, docs/slim.md §6; the komo-items crate was merged here 2026-12-18) ·
+               `secrets` (secret filter) and `evidence` ("what the user said in this Run"), shared by
+               items and the retain pump. Memory is Hindsight (`memory/`); the two Durable seams —
+               `SessionEvents`, `MemoryWorkLog` — live in runtime `durable::memory`.
 komo-client    HTTP + SSE client · discovery · command output (CLI subcommands).
                Depends on kernel only.
 komo (bin)     clap dispatch (incl. the hidden `__codemode-worker`, whose
@@ -98,10 +97,10 @@ komo (bin)     clap dispatch (incl. the hidden `__codemode-worker`, whose
 ```
 
 Dependencies point downward only: `kernel ← llm ← tools ← runtime`, `kernel ← llm ← config`
-(tools does not depend on config), `kernel ← store ← runtime`, `kernel ← items`,
+(tools does not depend on config), `kernel ← store ← runtime`,
 `runtime ← gateway`, `kernel ← agent ← gateway`, and `kernel ← client`, meeting in the bin
 (which also takes `komo-tools` for `__codemode-worker`). Gateway uses llm / config / tools /
-items / store types directly (store: constructors and repo types only).
+store types directly (store: constructors and repo types only).
 `gateway` never sees toasty; `runtime` and the crates under it (kernel / llm / tools / store)
 never see axum and never depend on `agent`; only `runtime` (besides gateway)
 depends on `store`; `client` knows only protocol types.
@@ -230,7 +229,7 @@ implemented, unapproved draft, or superseded.
   descriptions of the old Gateway code (`segment.rs`, `prepare_segment`) are stale.
 - Memory: the built-in store was removed in lean stage 5; Hindsight is the only backend (gateway `memory/`).
   The old spec `docs/memory.md` was deleted 2026-12-18; §9.x numbers left in code and docs refer to it (git history).
-  Items (formerly goals/areas) live in `komo-items`.
+  Items (formerly goals/areas) live in gateway `item/`.
 - Observability: `docs/observability.md` — OpenTelemetry traces/metrics, logs,
   operator views. Telemetry is never a source of truth; nothing reads it back.
   The first version is live; the 2026-10-26 rewrite for the new store is not.

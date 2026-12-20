@@ -268,10 +268,10 @@ pub async fn bot_put(
     let from = files.revision(SOUL);
     let view = put_doc(&api, &files, &path, request).await?;
     if soul && view.revision != from {
-        crate::memory::receipts::say_soul_changed(
+        crate::app::memory::receipts::say_soul_changed(
             &api.state,
             files.bot(),
-            crate::memory::receipts::SoulEditVia::Web,
+            crate::app::memory::receipts::SoulEditVia::Web,
             from,
             view.revision,
         )
@@ -363,6 +363,6 @@ pub async fn session_changes(
             .collect()
     });
     Ok(Json(
-        crate::memory::receipts::session_changes(&api.state, &id, runs.as_deref()).await?,
+        crate::app::memory::receipts::session_changes(&api.state, &id, runs.as_deref()).await?,
     ))
 }

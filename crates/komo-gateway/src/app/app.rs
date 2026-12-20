@@ -128,7 +128,7 @@ pub struct App {
     /// bot 的文档（`SOUL.md`、`MEMORY.md`…，`docs/memory-redesign.md` §4）：库为准，缓存同步读。
     pub bot_docs: Arc<crate::bot_files::BotDocs>,
     /// Hindsight 后端与 retain 泵（`docs/lean.md` §5）。
-    pub memory_service: Arc<crate::memory::MemoryService>,
+    pub memory_service: Arc<crate::app::memory::MemoryService>,
     /// 目标与领域（现在的 Item）：`/v1/matters`。
     pub items: Arc<ItemManager>,
     pub llm: Arc<SwappableLlm>,
@@ -185,7 +185,7 @@ pub struct AppAssembly {
     /// 测试注入的模型后端；`None` = 按配置造。
     pub llm: Option<Arc<dyn LlmClient>>,
     /// 测试注入的记忆后端；`None` = 按 `[memory.hindsight]` 造（没配就没有）。
-    pub memory_backend: Option<Arc<dyn crate::memory::Backend>>,
+    pub memory_backend: Option<Arc<dyn crate::app::memory::Backend>>,
     /// 共享 agent 目录（`~/.agents/skills`）按哪个家目录算；`None` = 当前用户的家目录。
     pub shared_home: Option<PathBuf>,
     pub tools: Vec<Arc<dyn komo_kernel::traits::Tool>>,
@@ -264,8 +264,7 @@ impl App {
         }
 
         // 事件与工作队列走新存储（W3c）。
-        let (events, work) =
-            crate::service::durable::background::memory::seams(&durable, &config, &clock);
+        let (events, work) = crate::app::memory::tick::seams(&durable, &config, &clock);
         // 事项的承诺类操作读同一份事件找用户原话；retain 泵也读它。
         let item_repo: Arc<dyn komo_kernel::traits::ItemRepo> =
             Arc::new(TursoItemRepo::new(db.clone()));
@@ -274,16 +273,17 @@ impl App {
             Arc::clone(&events),
             Arc::clone(&clock),
         ));
-        let backend: Option<Arc<dyn crate::memory::Backend>> = injected_backend.or_else(|| {
-            snapshot.start_only.hindsight.as_ref().map(|hindsight| {
-                tracing::info!(url = %hindsight.url, bank = %hindsight.bank, "记忆接了 Hindsight");
-                Arc::new(crate::memory::hindsight::Hindsight::new(hindsight))
-                    as Arc<dyn crate::memory::Backend>
-            })
-        });
-        let memory_service = Arc::new(crate::memory::MemoryService::new(
+        let backend: Option<Arc<dyn crate::app::memory::Backend>> =
+            injected_backend.or_else(|| {
+                snapshot.start_only.hindsight.as_ref().map(|hindsight| {
+                    tracing::info!(url = %hindsight.url, bank = %hindsight.bank, "记忆接了 Hindsight");
+                    Arc::new(crate::app::memory::hindsight::Hindsight::new(hindsight))
+                        as Arc<dyn crate::app::memory::Backend>
+                })
+            });
+        let memory_service = Arc::new(crate::app::memory::MemoryService::new(
             backend,
-            crate::memory::Retainer::new(
+            crate::app::memory::Retainer::new(
                 Arc::clone(&work),
                 Arc::clone(&events),
                 Arc::clone(&clock),

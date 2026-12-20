@@ -13,7 +13,7 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use komo_gateway::memory::{Backend, BackendError, Fact, Page, Retain, Scopes};
+use komo_gateway::service::test_support::{Backend, BackendError, Fact, Page, Retain, Scopes};
 use komo_kernel::test_support::ScriptedLlm;
 use komo_kernel::types::memory::MemoryScope;
 use serde_json::json;

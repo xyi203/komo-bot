@@ -10,7 +10,6 @@ pub mod cron_watch;
 pub mod hidden_runs;
 mod idle;
 pub mod jobs;
-pub mod memory;
 pub mod tidy_up;
 pub mod watch;
 pub mod workers;
@@ -53,7 +52,7 @@ pub fn spawn(app: &Arc<App>, shutdown: &Shutdown) {
     // W3b：cron——启动补做上一代没做完的触发，再一分钟一扫。
     cron::spawn(app, shutdown);
     // W3c：记忆的后台领取（`MEMORY_TICK`）。
-    memory::spawn_tick(app, shutdown);
+    crate::app::memory::tick::spawn_tick(app, shutdown);
     // MEMORY.md 的每日整理（`docs/lean.md` §7.9）。
     tidy_up::spawn(app, shutdown);
     // 看不见的后台会话：存量迁移一次，之后按保留期逻辑删除（`docs/redesign-product.md` §5）。

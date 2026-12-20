@@ -88,7 +88,7 @@ pub struct ServiceOptions {
     /// [`RoutingStream`](komo_llm::RoutingStream)。
     pub stream: Option<Arc<dyn komo_llm::ModelStream>>,
     /// 测试注入的记忆后端；`None` = 按 `[memory.hindsight]` 造。
-    pub memory_backend: Option<Arc<dyn crate::memory::Backend>>,
+    pub memory_backend: Option<Arc<dyn crate::app::memory::Backend>>,
     /// 共享 agent 目录（`~/.agents/skills`）按**哪个家目录**算；
     /// `None` = 当前用户的家目录（§5.6）。
     ///

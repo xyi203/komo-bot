@@ -31,7 +31,7 @@
 //! | `background::watch` | 看客：run 正常完成后起会话标题、重启补挂 | W3a |
 //! | `background::cron` | cron 的 `CronTarget`（一次提交建会话 + 受理）、重启补做、tick 的 spawn | W3b |
 //! | `background::cron_watch` | 按 run 终态帧（`komo.settled`）回写触发状态 | W3b |
-//! | `background::memory` | 记忆的装配（`DurableSessionEvents` / `DurableMemoryWork`）与 `MEMORY_TICK` | W3c |
+//! | `app::memory::tick` | 记忆的装配（`DurableSessionEvents` / `DurableMemoryWork`）与 `MEMORY_TICK` | W3c |
 
 pub mod assemble;
 pub mod background;

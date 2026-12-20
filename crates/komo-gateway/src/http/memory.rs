@@ -1,5 +1,5 @@
 //! `/v1/memory/*` 与 `/v1/memory-provider`（`docs/lean.md` §5）：Hindsight 的召回、手动记、清单与一次性迁移。
-//! 作用域只由会话决定，规则在 [`crate::memory::ops`]。
+//! 作用域只由会话决定，规则在 [`crate::app::memory::ops`]。
 
 use axum::Json;
 use axum::extract::{Query, State};
@@ -10,7 +10,7 @@ use komo_kernel::protocol::http::{
 
 use super::Api;
 use super::error::ApiResult;
-use crate::memory::ops;
+use crate::app::memory::ops;
 
 /// `POST /v1/memory/recall`
 pub async fn recall(
@@ -33,7 +33,7 @@ pub async fn forget(
     State(api): State<Api>,
     Json(request): Json<komo_kernel::protocol::http::MemoryForgetRequest>,
 ) -> ApiResult<Json<komo_kernel::protocol::http::CommandReply>> {
-    let text = crate::memory::docs::forget(&api.state, request).await?;
+    let text = crate::app::memory::docs::forget(&api.state, request).await?;
     Ok(Json(komo_kernel::protocol::http::CommandReply {
         handle: None,
         text,
@@ -45,7 +45,7 @@ pub async fn edit(
     State(api): State<Api>,
     Json(request): Json<komo_kernel::protocol::http::MemoryEditRequest>,
 ) -> ApiResult<Json<komo_kernel::protocol::http::CommandReply>> {
-    let text = crate::memory::docs::edit(&api.state, request).await?;
+    let text = crate::app::memory::docs::edit(&api.state, request).await?;
     Ok(Json(komo_kernel::protocol::http::CommandReply {
         handle: None,
         text,
@@ -57,7 +57,7 @@ pub async fn read(
     State(api): State<Api>,
     Json(request): Json<komo_kernel::protocol::http::MemoryReadRequest>,
 ) -> ApiResult<Json<komo_kernel::protocol::http::CommandReply>> {
-    let text = crate::memory::docs::read(&api.state, request).await?;
+    let text = crate::app::memory::docs::read(&api.state, request).await?;
     Ok(Json(komo_kernel::protocol::http::CommandReply {
         handle: None,
         text,

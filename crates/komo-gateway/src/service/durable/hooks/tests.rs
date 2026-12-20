@@ -1021,11 +1021,11 @@ async fn forget_is_refused_in_a_worker_session() {
     let parent = world.conversation(Some(agent("assistant"))).await;
     let worker = world.task_conversation(parent, None, |doc| doc).await;
 
-    let agent_id = crate::memory::ops::writing_agent(state, &*core.storage, parent, &snapshot)
+    let agent_id = crate::app::memory::ops::writing_agent(state, &*core.storage, parent, &snapshot)
         .await
         .expect("主会话可以");
     assert_eq!(agent_id, snapshot.agent.default_bot);
-    let error = crate::memory::ops::writing_agent(state, &*core.storage, worker, &snapshot)
+    let error = crate::app::memory::ops::writing_agent(state, &*core.storage, worker, &snapshot)
         .await
         .expect_err("worker 不行");
     assert_eq!(
@@ -1293,7 +1293,7 @@ async fn worker_and_look_around_cannot_write_bot_dir_and_look_around_omits_rules
     assert!(!base.contains("komo memory forget"), "{base}");
     assert!(!base.contains("只有用户要求时才改"), "{base}");
 
-    let la_err = crate::memory::ops::writing_agent(
+    let la_err = crate::app::memory::ops::writing_agent(
         world.gateway.state(),
         &*world.core().storage,
         look_around,

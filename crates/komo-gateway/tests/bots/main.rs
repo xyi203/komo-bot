@@ -693,7 +693,7 @@ async fn an_open_question_makes_the_asking_bot_wait_for_you_and_sorts_it_first()
 async fn startup_migration_rewrites_config_files_dbs_and_hindsight_idempotently() {
     use async_trait::async_trait;
     use jiff::Timestamp;
-    use komo_gateway::memory::{Backend, BackendError, Fact, Page, Retain, Scopes};
+    use komo_gateway::service::test_support::{Backend, BackendError, Fact, Page, Retain, Scopes};
     use komo_kernel::cron::{
         CronFiring, CronJob, FiringStatus, JobStatus, NotifyPolicy, OverlapPolicy, TimeZone,
         Trigger,

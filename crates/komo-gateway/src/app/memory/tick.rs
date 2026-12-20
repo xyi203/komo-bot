@@ -1,7 +1,7 @@
 //! Durable 模式下记忆要的两个接缝与后台那一拍。
 //!
 //! 读事件走 [`DurableSessionEvents`]（kernel 的 `legacy_events` 投影），工作队列走 [`DurableMemoryWork`]
-//! （游标在 conversation 级 document `komo.memory_cursor`）；泵本身在 `crate::memory::retain`。
+//! （游标在 conversation 级 document `komo.memory_cursor`）；泵本身在 [`super::retain`]。
 
 use std::sync::Arc;
 
@@ -12,8 +12,8 @@ use komo_runtime::durable::memory::{
     DurableMemoryWork, DurableSessionEvents, MemoryModes, MemoryWorkLog,
 };
 
-use super::super::DurableCore;
 use crate::app::App;
+use crate::service::durable::DurableCore;
 use komo_kernel::traits::Shutdown;
 
 /// 会话的 Agent 的记忆模式；没写 Agent 的按默认 bot。
@@ -30,7 +30,7 @@ fn memory_mode_of(
 }
 
 /// 记忆在 Durable 下要的两个接缝。`config` 供按会话的 Agent 取记忆模式。
-pub fn seams(
+pub(crate) fn seams(
     core: &Arc<DurableCore>,
     config: &Arc<komo_config::ConfigHolder>,
     clock: &Arc<dyn Clock>,
@@ -58,12 +58,12 @@ pub fn seams(
 
 /// 后台领取循环（`background::spawn` 末尾调用）：把空闲够久的会话的窗口交给 Hindsight。失败的 run 放回
 /// pending 下一拍重试；这一拍什么都没领到是常态，不记日志。没配记忆服务时什么都不领。
-pub fn spawn_tick(state: &Arc<App>, shutdown: &Shutdown) {
+pub(crate) fn spawn_tick(state: &Arc<App>, shutdown: &Shutdown) {
     let state = Arc::clone(state);
     let shutdown = shutdown.clone();
     tokio::spawn(async move {
         loop {
-            tokio::time::sleep(crate::memory::retain::TICK).await;
+            tokio::time::sleep(super::retain::TICK).await;
             if shutdown.is_cancelled() {
                 return;
             }
@@ -76,7 +76,7 @@ pub fn spawn_tick(state: &Arc<App>, shutdown: &Shutdown) {
             match state
                 .memory_service
                 .retainer()
-                .process_pending(backend, idle, crate::memory::retain::BATCH)
+                .process_pending(backend, idle, super::retain::BATCH)
                 .await
             {
                 Ok(report) if !report.is_quiet() => tracing::info!(

@@ -30,7 +30,7 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(15);
 /// 召回给它的 token 预算：只取前几条，不必让它多拼。
 const RECALL_TOKENS: u32 = 2048;
 
-pub struct Hindsight {
+pub(crate) struct Hindsight {
     http: reqwest::Client,
     /// `{url}/v1/default/banks/{bank}`。
     base: String,
@@ -49,7 +49,7 @@ impl std::fmt::Debug for Hindsight {
 }
 
 impl Hindsight {
-    pub fn new(config: &HindsightConfig) -> Self {
+    pub(crate) fn new(config: &HindsightConfig) -> Self {
         Hindsight {
             http: reqwest::Client::new(),
             base: format!(
@@ -163,7 +163,7 @@ impl Wire {
     }
 }
 
-pub fn scope_tag(scope: &MemoryScope) -> String {
+pub(crate) fn scope_tag(scope: &MemoryScope) -> String {
     format!("scope:{scope}")
 }
 
@@ -328,16 +328,15 @@ impl Backend for Hindsight {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
-    use axum::Json;
-    use axum::Router;
-    use axum::extract::{Query, State};
-    use axum::routing::{get, patch, post, put};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
 
     use super::*;
 
-    /// 假的 Hindsight：记下请求体，按固定数据回话。
+    /// 假的 Hindsight：记下请求体，按固定数据回话。纯 `tokio::net::TcpListener`。
     #[derive(Clone, Default)]
     struct Fake {
         seen: Arc<Mutex<Vec<(String, Value)>>>,
@@ -346,18 +345,17 @@ mod tests {
     async fn start() -> (Fake, Hindsight) {
         crate::service::test_support::harness::install_crypto();
         let fake = Fake::default();
-        let base = "/v1/default/banks/komo";
-        let app = Router::new()
-            .route(base, put(bank))
-            .route(&format!("{base}/memories"), post(retain))
-            .route(&format!("{base}/memories/recall"), post(recall))
-            .route(&format!("{base}/memories/list"), get(list))
-            .route(&format!("{base}/documents"), get(list_docs))
-            .route(&format!("{base}/documents/{{id}}"), patch(patch_doc))
-            .with_state(fake.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let server_fake = fake.clone();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let fake = server_fake.clone();
+                tokio::spawn(async move {
+                    let _ = handle_connection(stream, fake).await;
+                });
+            }
+        });
         let hindsight = Hindsight::new(&HindsightConfig {
             url,
             bank: "komo".into(),
@@ -366,40 +364,155 @@ mod tests {
         (fake, hindsight)
     }
 
-    async fn bank(State(fake): State<Fake>, Json(body): Json<Value>) -> Json<Value> {
+    async fn handle_connection(mut stream: TcpStream, fake: Fake) -> std::io::Result<()> {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let header_end = loop {
+            let n = stream.read(&mut chunk).await?;
+            if n == 0 {
+                return Ok(());
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos + 4;
+            }
+        };
+        let header_text = String::from_utf8_lossy(&buf[..header_end]);
+        let mut lines = header_text.split("\r\n");
+        let request_line = lines.next().unwrap_or_default();
+        let mut parts = request_line.split_whitespace();
+        let method = parts.next().unwrap_or_default();
+        let target = parts.next().unwrap_or_default();
+        let mut content_length = 0usize;
+        for line in lines {
+            if let Some((name, value)) = line.split_once(':')
+                && name.trim().eq_ignore_ascii_case("content-length")
+            {
+                content_length = value.trim().parse().unwrap_or(0);
+            }
+        }
+        let mut body = buf[header_end..].to_vec();
+        while body.len() < content_length {
+            let n = stream.read(&mut chunk).await?;
+            if n == 0 {
+                break;
+            }
+            body.extend_from_slice(&chunk[..n]);
+        }
+        body.truncate(content_length);
+
+        let (path, query) = target.split_once('?').unwrap_or((target, ""));
+        let base = "/v1/default/banks/komo";
+        let response = match (method, path) {
+            ("PUT", p) if p == base => {
+                let json_body: Value = serde_json::from_slice(&body).unwrap();
+                Some(bank(&fake, json_body))
+            }
+            ("POST", p) if p == format!("{base}/memories") => {
+                let json_body: Value = serde_json::from_slice(&body).unwrap();
+                Some(retain(&fake, json_body))
+            }
+            ("POST", p) if p == format!("{base}/memories/recall") => {
+                let json_body: Value = serde_json::from_slice(&body).unwrap();
+                Some(recall(&fake, json_body))
+            }
+            ("GET", p) if p == format!("{base}/memories/list") => {
+                Some(list(&fake, parse_query(query)))
+            }
+            ("GET", p) if p == format!("{base}/documents") => {
+                Some(list_docs(&fake, parse_query(query)))
+            }
+            ("PATCH", p) => p
+                .strip_prefix(&format!("{base}/documents/"))
+                .filter(|id| !id.is_empty() && !id.contains('/'))
+                .map(|id| {
+                    let json_body: Value = serde_json::from_slice(&body).unwrap();
+                    patch_doc(&fake, id.to_owned(), json_body)
+                }),
+            _ => None,
+        };
+        let (status, payload) = match response {
+            Some(value) => ("200 OK", serde_json::to_vec(&value).unwrap()),
+            None => ("404 Not Found", b"{}".to_vec()),
+        };
+        let head = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            payload.len()
+        );
+        stream.write_all(head.as_bytes()).await?;
+        stream.write_all(&payload).await?;
+        stream.flush().await
+    }
+
+    fn parse_query(query: &str) -> HashMap<String, String> {
+        let mut out = HashMap::new();
+        for pair in query.split('&').filter(|p| !p.is_empty()) {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            out.insert(percent_decode(key), percent_decode(value));
+        }
+        out
+    }
+
+    fn percent_decode(raw: &str) -> String {
+        let bytes = raw.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'+' => {
+                    out.push(b' ');
+                    i += 1;
+                }
+                b'%' if i + 2 < bytes.len() => {
+                    let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
+                    if let Some(byte) = hex.and_then(|s| u8::from_str_radix(s, 16).ok()) {
+                        out.push(byte);
+                        i += 3;
+                    } else {
+                        out.push(bytes[i]);
+                        i += 1;
+                    }
+                }
+                byte => {
+                    out.push(byte);
+                    i += 1;
+                }
+            }
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    fn bank(fake: &Fake, body: Value) -> Value {
         fake.seen.lock().unwrap().push(("bank".into(), body));
-        Json(json!({ "bank_id": "komo" }))
+        json!({ "bank_id": "komo" })
     }
 
-    async fn retain(State(fake): State<Fake>, Json(body): Json<Value>) -> Json<Value> {
+    fn retain(fake: &Fake, body: Value) -> Value {
         fake.seen.lock().unwrap().push(("retain".into(), body));
-        Json(json!({ "success": true, "bank_id": "komo", "items_count": 1, "async": true }))
+        json!({ "success": true, "bank_id": "komo", "items_count": 1, "async": true })
     }
 
-    async fn recall(State(fake): State<Fake>, Json(body): Json<Value>) -> Json<Value> {
+    fn recall(fake: &Fake, body: Value) -> Value {
         fake.seen.lock().unwrap().push(("recall".into(), body));
-        Json(json!({ "results": [
+        json!({ "results": [
             { "id": "a", "text": "发布工单 Platform 选 saas", "type": "world",
               "tags": ["scope:personal"], "scores": { "final": 1.2 }, "brand_new": 1 },
             { "id": "b", "text": "私有的", "tags": ["scope:agent:helper"] },
             { "id": "c", "text": "第三条" },
-        ]}))
+        ]})
     }
 
-    async fn list(
-        State(fake): State<Fake>,
-        Query(params): Query<std::collections::HashMap<String, String>>,
-    ) -> Json<Value> {
+    fn list(fake: &Fake, params: HashMap<String, String>) -> Value {
         fake.seen
             .lock()
             .unwrap()
             .push(("list".into(), json!(params)));
-        Json(json!({ "items": [
+        json!({ "items": [
             { "id": "a", "text": "发布工单 Platform 选 saas", "fact_type": "world",
               "date": "2026-11-18T08:08:00.030000+00:00", "tags": ["scope:personal"], "state": "valid" },
             { "id": "b", "text": "助手的私事", "fact_type": "observation", "date": "不是时间",
               "tags": ["scope:agent:helper"] },
-        ], "total": 42, "limit": 2, "offset": 10 }))
+        ], "total": 42, "limit": 2, "offset": 10 })
     }
 
     fn helper() -> MemoryScope {
@@ -509,10 +622,7 @@ mod tests {
         assert!(error.0.contains("连不上"), "{error}");
     }
 
-    async fn list_docs(
-        State(fake): State<Fake>,
-        Query(params): Query<std::collections::HashMap<String, String>>,
-    ) -> Json<Value> {
+    fn list_docs(fake: &Fake, params: HashMap<String, String>) -> Value {
         let count = fake
             .seen
             .lock()
@@ -525,22 +635,18 @@ mod tests {
             .unwrap()
             .push(("list_docs".into(), json!(params)));
         if count == 0 {
-            Json(json!({ "items": [{ "id": "doc-1" }, { "id": "doc-2" }], "total": 2 }))
+            json!({ "items": [{ "id": "doc-1" }, { "id": "doc-2" }], "total": 2 })
         } else {
-            Json(json!({ "items": [], "total": 0 }))
+            json!({ "items": [], "total": 0 })
         }
     }
 
-    async fn patch_doc(
-        State(fake): State<Fake>,
-        axum::extract::Path(id): axum::extract::Path<String>,
-        Json(body): Json<Value>,
-    ) -> Json<Value> {
+    fn patch_doc(fake: &Fake, id: String, body: Value) -> Value {
         fake.seen
             .lock()
             .unwrap()
             .push(("patch_doc".into(), json!({ "id": id, "body": body })));
-        Json(json!({ "success": true, "document_id": id, "tags": body["add_tags"] }))
+        json!({ "success": true, "document_id": id, "tags": body["add_tags"] })
     }
 
     #[tokio::test]

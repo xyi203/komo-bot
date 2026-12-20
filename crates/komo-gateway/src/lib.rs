@@ -8,7 +8,6 @@ pub mod http;
 pub mod inbox;
 pub mod item;
 pub mod lock;
-pub mod memory;
 pub mod migrate_bots;
 pub mod oidc;
 pub mod push;

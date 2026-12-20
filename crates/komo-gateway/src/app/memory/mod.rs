@@ -9,17 +9,19 @@
 //! | `docs` | `komo memory add / replace / forget / read / write / apply`、`komo soul edit`：bot 与共享的文档（不经 Hindsight），按调用会话定权限 |
 //! | `receipts` | 每轮的记忆回执：一个会话里每条 Run 改了哪些文档、哪几行 |
 //! | `migrate` | 内置记忆 → Hindsight 的一次性迁移 |
+//! | `tick` | Durable 下的事件/工作队列接缝与后台领取那一拍 |
 //!
 //! 没配 `[memory.hindsight]` 时记忆功能关闭：`komo memory *` 报「没配记忆服务」，泵不领工作。
 //! 后端连不上只让这几个命令报错，**不拦 Run**；泵失败不推进游标，下一拍重试。
 
-pub mod backend;
+pub(crate) mod backend;
 pub(crate) mod docs;
-pub mod hindsight;
+pub(crate) mod hindsight;
 pub(crate) mod migrate;
 pub(crate) mod ops;
 pub(crate) mod receipts;
-pub mod retain;
+pub(crate) mod retain;
+pub(crate) mod tick;
 
 use std::sync::Arc;
 

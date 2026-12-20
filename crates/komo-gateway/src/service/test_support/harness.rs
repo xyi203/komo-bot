@@ -542,7 +542,7 @@ pub struct GatewayBuilder {
     config: String,
     env: String,
     llm: Option<Arc<dyn LlmClient>>,
-    memory_backend: Option<Arc<dyn crate::memory::Backend>>,
+    memory_backend: Option<Arc<dyn crate::app::memory::Backend>>,
     home: Option<PathBuf>,
     tools: Vec<Arc<dyn Tool>>,
     stream: Option<Arc<dyn ModelStream>>,
@@ -600,7 +600,7 @@ impl GatewayBuilder {
     }
 
     /// 注入记忆后端（替身）；不注入就按配置里的 `[memory.hindsight]` 造。
-    pub fn memory_backend(mut self, backend: Arc<dyn crate::memory::Backend>) -> Self {
+    pub fn memory_backend(mut self, backend: Arc<dyn crate::app::memory::Backend>) -> Self {
         self.memory_backend = Some(backend);
         self
     }

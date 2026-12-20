@@ -134,7 +134,7 @@ pub struct Assembly {
     /// 测试注入的模型后端；`None` = 按配置造。
     pub llm: Option<Arc<dyn LlmClient>>,
     /// 测试注入的记忆后端；`None` = 按 `[memory.hindsight]` 造（没配就没有）。
-    pub memory_backend: Option<Arc<dyn crate::memory::Backend>>,
+    pub memory_backend: Option<Arc<dyn crate::app::memory::Backend>>,
     /// 共享 agent 目录（`~/.agents/skills`）按哪个家目录算；`None` = 当前用户的家目录。
     pub shared_home: Option<PathBuf>,
     pub tools: Vec<Arc<dyn komo_kernel::traits::Tool>>,

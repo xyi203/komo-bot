@@ -11,6 +11,8 @@
 pub mod driver_stream;
 pub mod harness;
 
+pub use crate::app::memory::{Backend, BackendError, Fact, Page, Retain, Scopes};
+
 pub(crate) fn scripted_stream(stream: &dyn komo_llm::ModelStream) -> bool {
     use std::any::TypeId;
     [

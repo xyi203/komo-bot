@@ -1,4 +1,4 @@
-//! HTTP SSE 协议编码与游标解析；纯内存广播已迁入 `crate::app::events`。
+//! HTTP SSE 协议编码与游标解析；纯内存广播已迁入 `komo_app::events`。
 //!
 //! 心跳 15 秒一次，只为让代理不掐连接。
 
@@ -6,7 +6,7 @@ use komo_kernel::protocol::sse::{SseEvent, SseFrame};
 use komo_kernel::types::ids::Seq;
 
 /// 过渡期重导纯内存广播类型，减少非目标调用点改动。
-pub use crate::app::events::{EventHub, SharedHub, Viewer};
+pub use komo_app::events::{EventHub, SharedHub, Viewer};
 
 /// 心跳间隔。
 pub const HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(15);

@@ -1,0 +1,59 @@
+[package]
+name = "komo-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# §13.4 / docs/crate.md：Komo 应用层（并入原 komo-config 与 komo-agent）。
+# 绝不依赖 axum、ring、flate2 或 komo-gateway（含 dev-dependencies）。
+[features]
+default = []
+# 跨 crate 的纯测试替身（config::testing、test_support::FakeLlm / Gate / sample_snapshot 等）。
+test-support = [
+    "komo-kernel/test-support",
+    "komo-llm/test-support",
+    "komo-runtime/test-support",
+    "komo-tools/test-support",
+    "komo-store/test-support",
+]
+
+[dependencies]
+# 内部 crate（只向下依赖，不碰 komo-gateway）。
+komo-kernel = { workspace = true }
+komo-runtime = { workspace = true }
+# 只用 store 的构造函数与 repo 类型（Db / Turso*Repo），不碰 toasty 类型。
+komo-store = { workspace = true }
+komo-llm = { workspace = true }
+komo-tools = { workspace = true }
+
+# 来自原 komo-config（解析、校验、热重载、在原文上改配置与原子写）。
+reqwest = { workspace = true }
+arc-swap = { workspace = true }
+toml = { workspace = true }
+toml_edit = { workspace = true }
+serde_ignored = { workspace = true }
+dotenvy = { workspace = true }
+tempfile = { workspace = true }
+
+# 业务层通用依赖。
+tokio = { workspace = true, features = ["rt-multi-thread", "fs", "sync", "signal"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+jiff = { workspace = true }
+thiserror = { workspace = true }
+async-trait = { workspace = true }
+tracing = { workspace = true }
+futures-util = { workspace = true }
+base64 = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+# 仅 memory::hindsight 单测给 reqwest（rustls-no-provider）装 crypto provider，不进生产依赖。
+rustls = { workspace = true }
+komo-kernel = { workspace = true, features = ["test-support"] }
+komo-llm = { workspace = true, features = ["test-support"] }
+komo-runtime = { workspace = true, features = ["test-support"] }
+komo-tools = { workspace = true, features = ["test-support"] }
+komo-store = { workspace = true, features = ["test-support"] }

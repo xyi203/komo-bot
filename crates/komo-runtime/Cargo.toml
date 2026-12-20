@@ -35,8 +35,6 @@ proptest = { workspace = true }
 komo-kernel = { workspace = true, features = ["test-support"] }
 # 测试要 `telemetry::capture` 抓 span 与指标事件。
 komo-llm = { workspace = true, features = ["test-support"] }
-# 配置夹具（`komo_config::testing`）。
-komo-config = { workspace = true, features = ["test-support"] }
 # codemode 的测试替身。
 komo-tools = { workspace = true, features = ["test-support"] }
 tempfile = { workspace = true }

@@ -64,7 +64,7 @@ pub async fn set_server(
 ) -> ApiResult<Json<McpServersResponse>> {
     write_config(&api, None, |config, _| {
         Ok((
-            Some(komo_config::set_mcp_server_enabled(
+            Some(komo_app::config::set_mcp_server_enabled(
                 config,
                 &name,
                 request.enabled,
@@ -99,7 +99,7 @@ pub async fn set_tool(
     }
     write_config(&api, None, |config, _| {
         Ok((
-            Some(komo_config::set_mcp_tool_enabled(
+            Some(komo_app::config::set_mcp_tool_enabled(
                 config,
                 &name,
                 &tool,

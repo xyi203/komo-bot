@@ -21,7 +21,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use komo_config::ConfigHolder;
+use komo_app::config::ConfigHolder;
 use komo_kernel::protocol::http::{
     InterventionListQuery, InterventionSummary, InterventionVerdict,
 };
@@ -30,11 +30,11 @@ use komo_kernel::types::agent::{AgentConfig, AgentProfile};
 use komo_runtime::durable::harness::InputEntry;
 use serde_json::json;
 
-use crate::app::chat::chats::say::origin_of;
-use crate::app::chat::submit::{DEFAULT_INPUT_KIND, InputRequest};
-use crate::app::notify::{ChatKind, ChatOrigin, NotifyEvent};
 use crate::service::state::GatewayState;
 use api::{BotApi, CallbackQuery, DEFAULT_ENDPOINT, Keyboard, Message, Update};
+use komo_app::chat::chats::say::origin_of;
+use komo_app::chat::submit::{DEFAULT_INPUT_KIND, InputRequest};
+use komo_app::notify::{ChatKind, ChatOrigin, NotifyEvent};
 use routes::{Route, Routes};
 
 /// 一次长轮询挂多久（秒）。
@@ -454,7 +454,7 @@ async fn answer_card(
     text: &str,
 ) -> String {
     let id = komo_kernel::types::ids::ItemId::from_raw(item);
-    match crate::app::item::answer_question(
+    match komo_app::item::answer_question(
         state,
         &id,
         question,
@@ -488,7 +488,7 @@ async fn handle_callback(state: &Arc<GatewayState>, operator: i64, callback: Cal
             .ok_or_else(|| "看不懂这个按钮".to_owned())?;
         let id = komo_kernel::types::ids::ItemId::from_raw(item);
         let core = state.core().map_err(|error| error.to_string())?;
-        let notes = crate::app::item::notes_of(core, &id)
+        let notes = komo_app::item::notes_of(core, &id)
             .await
             .map_err(|error| error.0.message)?;
         let picked = notes
@@ -497,7 +497,7 @@ async fn handle_callback(state: &Arc<GatewayState>, operator: i64, callback: Cal
             .and_then(|note| note.options.get(option))
             .cloned()
             .ok_or_else(|| "这个问题或选项已经不在了".to_owned())?;
-        crate::app::item::answer_question(
+        komo_app::item::answer_question(
             state,
             &id,
             question,
@@ -593,13 +593,11 @@ async fn submit(
     tokio::spawn(async move {
         let reply = match state.core() {
             Ok(core) => match core.wait_submission(accepted.submission).await {
-                Ok(record) => {
-                    crate::app::runtime::background::watch::completed_text(&core, &record)
-                        .await
-                        .unwrap_or_else(|| {
-                            "这一轮没有完成（被停下或出错了），回网页看看过程。".to_owned()
-                        })
-                }
+                Ok(record) => komo_app::runtime::background::watch::completed_text(&core, &record)
+                    .await
+                    .unwrap_or_else(|| {
+                        "这一轮没有完成（被停下或出错了），回网页看看过程。".to_owned()
+                    }),
                 Err(error) => format!("等回复时出错了：{error}"),
             },
             Err(error) => format!("等回复时出错了：{error}"),

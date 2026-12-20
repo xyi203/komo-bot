@@ -18,13 +18,13 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use komo_config::ConfigHolder;
+use komo_app::config::ConfigHolder;
 use komo_kernel::traits::{Clock, StoreError};
 use komo_store::{Db, NewPushSubscription, PushSubscription, TursoPushRepo};
 use serde::Serialize;
 use tokio::sync::OnceCell;
 
-use crate::app::notify::{ChatKind, NotifyEvent};
+use komo_app::notify::{ChatKind, NotifyEvent};
 use webpush::{Vapid, WebPushError};
 
 /// 一次发送最多等多久。
@@ -430,7 +430,7 @@ fn load_or_create(path: &std::path::Path) -> Result<Vapid, PushError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::notify::ChatOrigin;
+    use komo_app::notify::ChatOrigin;
     use komo_kernel::types::ids::{ItemId, RunId, SessionId};
 
     #[test]

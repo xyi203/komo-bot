@@ -36,12 +36,12 @@ use komo_kernel::types::ids::{RunId, Seq, SessionId};
 use komo_kernel::types::refs::ToolResultBody;
 use serde_json::Value;
 
-use crate::app::chat::feed::{self, nested_view};
-use crate::app::runtime::{DurableCore, SessionError};
 use crate::http::Api;
 use crate::http::error::{ApiFailure, ApiResult};
 use crate::sse::{HEARTBEAT, already_sent, cursor_from, encode_frame, heartbeat};
 use crate::web::accepts_gzip;
+use komo_app::chat::feed::{self, nested_view};
+use komo_app::runtime::{DurableCore, SessionError};
 
 /// 一页最多多少条（`limit` 不给时）。
 const PAGE: usize = 500;

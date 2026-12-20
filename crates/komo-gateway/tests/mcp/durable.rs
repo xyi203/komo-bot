@@ -753,7 +753,7 @@ command = "python3"
 /// 同一份只补一次。
 #[tokio::test]
 async fn a_mid_session_service_change_is_appended_without_touching_the_system_prompt() {
-    use komo_agent::context::SERVICES_UPDATE_HEAD;
+    use komo_app::agent::context::SERVICES_UPDATE_HEAD;
     use komo_kernel::durable::{Content, Message};
 
     let (home, _) = home_with_demo("");

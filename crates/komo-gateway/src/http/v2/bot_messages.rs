@@ -12,9 +12,9 @@ use komo_kernel::protocol::http::{
 use komo_kernel::types::ids::{RunId, SessionId};
 use serde::Deserialize;
 
-use crate::app::bot::bot_messages::{self, Sent};
 use crate::http::Api;
 use crate::http::error::{ApiFailure, ApiResult};
+use komo_app::bot::bot_messages::{self, Sent};
 
 pub fn routes() -> Router<Api> {
     Router::new()

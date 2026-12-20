@@ -11,12 +11,17 @@
 pub mod driver_stream;
 pub mod harness;
 
-pub use crate::app::bot::bot_files::{BotFiles, PROJECTION_HEADER};
-pub use crate::app::chat::sessions::NewSession;
-pub use crate::app::chat::sessions::agent_doc;
-pub use crate::app::chat::sessions::runs::state_of_submission;
-pub use crate::app::chat::submit::InputRequest;
-pub use crate::app::memory::{Backend, BackendError, Fact, Page, Retain, Scopes};
+pub use komo_app::bot::bot_files::{BotFiles, PROJECTION_HEADER};
+pub use komo_app::chat::sessions::NewSession;
+pub use komo_app::chat::sessions::agent_doc;
+pub use komo_app::chat::sessions::runs::state_of_submission;
+pub use komo_app::chat::submit::InputRequest;
+pub use komo_app::memory::{Backend, BackendError, Fact, Page, Retain, Scopes};
+
+pub use komo_app::test_support::{
+    DEFAULT_BOT_ID, Gate, enable_auto_title, install_test_tools, sample_snapshot, test_tools,
+    write_bot,
+};
 
 pub(crate) fn scripted_stream(stream: &dyn komo_llm::ModelStream) -> bool {
     use std::any::TypeId;
@@ -28,27 +33,18 @@ pub(crate) fn scripted_stream(stream: &dyn komo_llm::ModelStream) -> bool {
     .contains(&stream.type_id())
 }
 
+#[cfg(test)]
 use std::path::Path;
 #[cfg(test)]
 use std::sync::Arc;
 
 #[cfg(test)]
-use komo_kernel::protocol::config::{ConfigSnapshot, MemoryConfig, PathsConfig, StartOnly};
-#[cfg(test)]
 use komo_kernel::traits::LlmClient;
-#[cfg(test)]
-use komo_kernel::types::agent::{AgentConfig, AgentProfile};
-#[cfg(test)]
-use komo_kernel::types::model::{CatalogModel, ModelCatalog, ModelConfig};
-
 #[cfg(test)]
 use komo_llm::ModelStream;
 
 #[cfg(test)]
 use super::{Running, ServiceOptions, start};
-
-/// 测试夹具默认 bot 的固定 UUIDv7。
-pub const DEFAULT_BOT_ID: &str = "019a0000-0000-7000-8000-000000000001";
 
 #[cfg(test)]
 pub fn config_toml(extra: &str) -> String {
@@ -68,76 +64,6 @@ extract_idle = "10m"
 {extra}
 "#
     )
-}
-
-/// 一份手搭的快照（纯函数的测试用它，不落文件）。
-#[cfg(test)]
-pub fn sample_snapshot() -> ConfigSnapshot {
-    let model = ModelConfig {
-        provider: "responses".into(),
-        base_url: "https://llm.example.com/v1".into(),
-        model: "gpt-test".into(),
-        api_key_env: "KOMO_LLM_API_KEY".into(),
-        auth: None,
-        effort: None,
-        efforts: None,
-        timeout_secs: 120,
-        context_window: None,
-        price: None,
-    };
-    ConfigSnapshot {
-        execution: Default::default(),
-        compaction: Default::default(),
-        owner: Default::default(),
-        start_only: StartOnly {
-            data_dir: "/tmp/komo".into(),
-            listen: "127.0.0.1:7777".into(),
-            db_path: "/tmp/komo/state.db".into(),
-            otlp_endpoint: None,
-            web_dir: None,
-            trusted_hosts: vec![],
-            oidc: None,
-            web_serve: true,
-            push: Default::default(),
-            telegram: None,
-            hindsight: None,
-        },
-        model_catalog: ModelCatalog {
-            entries: std::collections::BTreeMap::from([(
-                "main".into(),
-                CatalogModel::Completion {
-                    name: "main".into(),
-                    model_provider: None,
-                    config: model.clone(),
-                },
-            )]),
-        },
-        model: model.clone(),
-        memory: MemoryConfig {
-            extract_idle_secs: 600,
-        },
-        agent: AgentConfig {
-            default_bot: "assistant".into(),
-            agents: std::collections::BTreeMap::from([(
-                "assistant".into(),
-                AgentProfile {
-                    model: "main".into(),
-                    ..AgentProfile::new("assistant")
-                },
-            )]),
-        },
-        mcp: Default::default(),
-        paths: PathsConfig {
-            sessions_dir: "/tmp/komo/sessions".into(),
-            skill_dirs: vec![],
-            runtime_dir: "/tmp/komo/runtime".into(),
-            logs_dir: "/tmp/komo/logs".into(),
-            workspaces_dir: "/tmp/komo/workspaces".into(),
-        },
-        credentials: Default::default(),
-        loaded_at: "2026-09-16T08:00:00Z".parse::<jiff::Timestamp>().unwrap(),
-        sources: vec![],
-    }
 }
 
 /// 一台起着的 Gateway。
@@ -269,13 +195,6 @@ fn write_home(home: &Path, config: &str) {
     }
 }
 
-pub fn write_bot(home: &Path, dir: &str, id: &str, name: &str, model: &str, extra: &str) {
-    let dir_path = home.join("bots").join(dir);
-    std::fs::create_dir_all(&dir_path).expect("bot 目录");
-    let text = format!("id = \"{id}\"\nname = \"{name}\"\nmodel = \"{model}\"\n{extra}");
-    std::fs::write(dir_path.join("bot.toml"), text).expect("写 bot.toml");
-}
-
 /// reqwest 用 `rustls-no-provider`：provider 由 `komo` 的 `main` 装（§13.4）。测试进程
 /// 里没有那个 `main`，所以这里装一次——**只装一次**，装第二次会失败。
 #[cfg(test)]
@@ -284,182 +203,6 @@ pub fn install_crypto() {
     ONCE.call_once(|| {
         let _ = rustls::crypto::ring::default_provider().install_default();
     });
-}
-
-// ---------------------------------------------------------------- 测试工具注入口
-//
-// 审批删掉之后（§7，2026-10-11），测试没有"默认 strict → shell 要问"这条路把一个 Run
-// 停住。停法是一件测试专用的工具——按数据目录索引的一张表，装配时 `build_tools` 查一次，
-// **表是空的时候什么都不挂**，生产路径上的工具目录一个不多：
-//
-// - [`Gate`]（工具名 `gate`）：进去之后**一直等**，直到测试放行——一个 Run 停在 `running`
-//   上占着名额（次序、取消、并发的测试要的就是它）。
-
-type ToolTable = std::sync::Mutex<
-    Vec<(
-        std::path::PathBuf,
-        Vec<std::sync::Arc<dyn komo_kernel::traits::Tool>>,
-    )>,
->;
-
-fn tool_table() -> &'static ToolTable {
-    static TABLE: std::sync::OnceLock<ToolTable> = std::sync::OnceLock::new();
-    TABLE.get_or_init(|| std::sync::Mutex::new(Vec::new()))
-}
-
-/// 下一次在 `home` 起 Gateway 时，多挂这几个工具。同一个 `home` 再装一次覆盖前一次。
-pub fn install_test_tools(
-    home: &std::path::Path,
-    tools: Vec<std::sync::Arc<dyn komo_kernel::traits::Tool>>,
-) {
-    let mut table = tool_table().lock().expect("测试工具表");
-    table.retain(|(path, _)| path != home);
-    table.push((home.to_path_buf(), tools));
-}
-
-pub use crate::app::enable_auto_title;
-
-/// 装配时的那一次查表。**没装过就是空的**。
-pub(crate) fn test_tools(
-    home: &std::path::Path,
-) -> Vec<std::sync::Arc<dyn komo_kernel::traits::Tool>> {
-    tool_table()
-        .lock()
-        .expect("测试工具表")
-        .iter()
-        .find(|(path, _)| path == home)
-        .map(|(_, tools)| tools.clone())
-        .unwrap_or_default()
-}
-
-/// 测试工具的计划：一条"没有安全恢复办法"的调用——重启之后 `started` 而无结果
-/// 的它只能停下来问人（§8.6），与一次真的外部写入同一个待遇。
-fn test_plan(
-    name: &str,
-    args: serde_json::Value,
-    ctx: &komo_kernel::types::tool::ToolContext,
-) -> komo_kernel::types::plan::ExecutionPlan {
-    use komo_kernel::types::plan::{ExecutionPlan, Operation, PlanVersions, RecoveryMode};
-    ExecutionPlan {
-        operation_id: komo_kernel::types::ids::OperationId::from_raw(format!(
-            "op-{name}-{}",
-            ctx.call
-        )),
-        source: ctx.source.clone(),
-        tool: name.into(),
-        operation: Operation::McpCall {
-            server: "test".into(),
-            tool: name.into(),
-            read_only: false,
-        },
-        run: Some(ctx.run.clone()),
-        tool_call: Some(ctx.call.clone()),
-        args,
-        cwd: Some(ctx.cwd.clone()),
-        targets: vec![],
-        versions: PlanVersions::default(),
-        recovery: RecoveryMode::NoSafeRecovery,
-    }
-}
-
-fn test_definition(name: &str, description: &str) -> komo_kernel::types::tool::ToolDefinition {
-    komo_kernel::types::tool::ToolDefinition {
-        name: name.into(),
-        description: description.into(),
-        parameters: serde_json::json!({ "type": "object" }),
-    }
-}
-
-/// 一道门：`gate` 调用进去就等，直到 [`Gate::release`]。放行之后一直开着。
-///
-/// 等的时候认取消（`/cancel`、停机）：那时答 `Cancelled`，不让一次取消卡在测试的门上。
-pub struct Gate {
-    open: tokio::sync::watch::Sender<bool>,
-    entered: tokio::sync::watch::Sender<usize>,
-}
-
-impl Gate {
-    pub fn new() -> std::sync::Arc<Gate> {
-        std::sync::Arc::new(Gate {
-            open: tokio::sync::watch::Sender::new(false),
-            entered: tokio::sync::watch::Sender::new(0),
-        })
-    }
-
-    /// 当成工具挂上去（[`install_test_tools`]）。
-    pub fn tool(self: &std::sync::Arc<Self>) -> std::sync::Arc<dyn komo_kernel::traits::Tool> {
-        std::sync::Arc::new(GateTool(std::sync::Arc::clone(self)))
-    }
-
-    /// 放行：等着的、以后来的，都直接过去。
-    pub fn release(&self) {
-        self.open.send_replace(true);
-    }
-
-    /// 进过门几次（= `gate` 真的开始执行了几次）。
-    pub fn entered(&self) -> usize {
-        *self.entered.borrow()
-    }
-
-    /// 等到至少有 `n` 次进门（最多 20 秒）。
-    pub async fn wait_entered(&self, n: usize) {
-        let mut entered = self.entered.subscribe();
-        tokio::time::timeout(
-            std::time::Duration::from_secs(20),
-            entered.wait_for(|count| *count >= n),
-        )
-        .await
-        .unwrap_or_else(|_| panic!("等了 20 秒也没有第 {n} 次进门"))
-        .expect("门还在");
-    }
-}
-
-struct GateTool(std::sync::Arc<Gate>);
-
-#[async_trait::async_trait]
-impl komo_kernel::traits::Tool for GateTool {
-    fn definition(&self) -> komo_kernel::types::tool::ToolDefinition {
-        test_definition("gate", "测试用：等测试放行再返回")
-    }
-
-    async fn prepare(
-        &self,
-        args: serde_json::Value,
-        ctx: &komo_kernel::types::tool::ToolContext,
-    ) -> Result<komo_kernel::types::plan::ExecutionPlan, komo_kernel::types::tool::ToolError> {
-        Ok(test_plan("gate", args, ctx))
-    }
-
-    async fn execute(
-        &self,
-        _plan: komo_kernel::types::plan::ExecutionPlan,
-        ctx: &komo_kernel::types::tool::ToolContext,
-        _sink: &mut dyn komo_kernel::traits::OutputWriter,
-    ) -> Result<komo_kernel::types::tool::ToolOutput, komo_kernel::types::tool::ToolError> {
-        self.0.entered.send_modify(|count| *count += 1);
-        let mut open = self.0.open.subscribe();
-        // `CancelToken` 只能问不能等：一小拍一小拍地看。
-        loop {
-            if ctx.cancel.is_cancelled() {
-                return Err(komo_kernel::types::tool::ToolError::Cancelled);
-            }
-            let tick = std::time::Duration::from_millis(20);
-            if tokio::time::timeout(tick, open.wait_for(|open| *open))
-                .await
-                .is_ok()
-            {
-                break;
-            }
-        }
-        Ok(komo_kernel::types::tool::ToolOutput {
-            status: komo_kernel::types::refs::ToolResultStatus::Completed,
-            result: serde_json::json!({ "gate": "open" }),
-            exit_code: Some(0),
-            artifacts: vec![],
-            images: vec![],
-            preview: Some("门开了".into()),
-        })
-    }
 }
 
 /// 集成测试造 / 改 / 触发定时用的入口（定时已并进 Automation，没有 HTTP 的 schedule 动词了；这三个直接走
@@ -471,12 +214,12 @@ pub mod cron {
     use komo_kernel::protocol::http::{ManualCronRunResponse, ScheduleSpec};
     use komo_kernel::types::ids::{CronJobId, ItemId, uuid_v7_at};
 
-    use crate::app::automation::schedule;
     use crate::service::state::GatewayState;
+    use komo_app::automation::schedule;
 
     /// 内置的定时（主动看看）：Gateway 启动时自己同步进 cron 表，不是测试建的。
     pub fn is_builtin(id: &CronJobId) -> bool {
-        crate::app::bot::look_around::is_builtin_job(id.as_str())
+        komo_app::bot::look_around::is_builtin_job(id.as_str())
     }
 
     /// 造一个定时（`item` 给了就关联那个 Item）。

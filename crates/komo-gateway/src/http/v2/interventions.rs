@@ -14,10 +14,10 @@ use komo_kernel::protocol::http::{
 };
 use komo_kernel::traits::GatewayError;
 
-use crate::app::chat::Chats;
 use crate::http::Api;
 use crate::http::error::{ApiFailure, ApiResult};
 use crate::http::idempotency::body_hash;
+use komo_app::chat::Chats;
 
 pub fn routes() -> Router<Api> {
     Router::new()
@@ -64,7 +64,7 @@ async fn answer(
     let hash = body_hash(&request);
     if let Some(previous) = api
         .idempotency
-        .lookup::<InterventionAnswerResponse>(request.request_key.as_ref(), &hash)?
+        .lookup_operation::<InterventionAnswerResponse>(request.request_key.as_ref(), &hash)?
     {
         return Ok(Json(previous));
     }

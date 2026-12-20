@@ -4,7 +4,7 @@
 
 use axum::Json;
 use axum::extract::{Path, State};
-use komo_config::{CatalogRow, EditError, ModelFields, ProviderFields};
+use komo_app::config::{CatalogRow, EditError, ModelFields, ProviderFields};
 use komo_kernel::protocol::config::{ConfigIssue, IssueSeverity, KeyPath};
 use komo_kernel::protocol::http::{
     ConfigCheckResponse, ConfigEditResponse, ConfigEnvResponse, ConfigModelsResponse,
@@ -59,13 +59,14 @@ fn entry(api: &Api, alias: &str, model: &CatalogModel, default: bool) -> ModelMe
 /// `GET /v1/config/check`：只读，**不改变运行中的 Gateway**（§3 的命令表）。
 pub async fn check(State(api): State<Api>) -> Json<ConfigCheckResponse> {
     let snapshot = api.state.snapshot();
-    let mut issues = komo_config::validate_with(&snapshot, &api.state.caps);
+    let mut issues = komo_app::config::validate_with(&snapshot, &api.state.caps);
     // 加载时的警告也要看得见（被忽略的键、还留着的 `policy.toml`，§3 / §7）：它们不在快照
     // 上，校验那一步看不到。`policy.toml` 那一条按文件**此刻**在不在：删掉之后不必等一次
     // 重载才不报。
-    let retired = api.state.home.join(komo_config::RETIRED_POLICY_FILE);
+    let retired = api.state.home.join(komo_app::config::RETIRED_POLICY_FILE);
     for warning in api.state.config.warnings() {
-        let stale = warning.key.as_str() == komo_config::RETIRED_POLICY_FILE && !retired.exists();
+        let stale =
+            warning.key.as_str() == komo_app::config::RETIRED_POLICY_FILE && !retired.exists();
         if !stale && !issues.contains(&warning) {
             issues.push(warning);
         }
@@ -128,10 +129,10 @@ pub async fn put_provider(
             api_key: request.api_key.as_deref(),
         };
         let (config, id) = match request.rename.as_deref().filter(|to| *to != id) {
-            Some(to) => (komo_config::rename_provider(config, &id, to)?, to),
+            Some(to) => (komo_app::config::rename_provider(config, &id, to)?, to),
             None => (config.to_string(), id.as_str()),
         };
-        let (mut config, env) = komo_config::upsert_provider(&config, env, id, &fields)?;
+        let (mut config, env) = komo_app::config::upsert_provider(&config, env, id, &fields)?;
         if let Some(models) = &request.models {
             let rows: Vec<CatalogRow<'_>> = models
                 .iter()
@@ -146,7 +147,7 @@ pub async fn put_provider(
                 })
                 .collect();
             let agents = api.state.snapshot().agent.clone();
-            config = komo_config::set_provider_models(&config, &agents, id, &rows)?;
+            config = komo_app::config::set_provider_models(&config, &agents, id, &rows)?;
         }
         Ok((Some(config), env))
     })
@@ -241,7 +242,7 @@ pub async fn delete_provider(
     Json(request): Json<ConfigVersionRequest>,
 ) -> ApiResult<Json<ConfigEditResponse>> {
     edit(&api, &request.version, |config, _| {
-        Ok((Some(komo_config::remove_provider(config, &id)?), None))
+        Ok((Some(komo_app::config::remove_provider(config, &id)?), None))
     })
     .await
 }
@@ -263,7 +264,7 @@ pub async fn put_model(
             price: request.price,
         };
         Ok((
-            Some(komo_config::upsert_model(config, &alias, &fields)?),
+            Some(komo_app::config::upsert_model(config, &alias, &fields)?),
             None,
         ))
     })
@@ -279,7 +280,7 @@ pub async fn delete_model(
     let agents = api.state.snapshot().agent.clone();
     edit(&api, &request.version, |config, _| {
         Ok((
-            Some(komo_config::remove_model(config, &agents, &alias)?),
+            Some(komo_app::config::remove_model(config, &agents, &alias)?),
             None,
         ))
     })
@@ -301,7 +302,7 @@ pub async fn put_setting(
     let snapshot = api.state.snapshot();
     edit(&api, &request.version, |config, _| {
         Ok((
-            Some(komo_config::set_setting(
+            Some(komo_app::config::set_setting(
                 config,
                 &snapshot,
                 &key,
@@ -329,7 +330,7 @@ pub async fn put_env(
             .vars
             .iter()
             .map(|v| (v.name.as_str(), v.value.as_str()));
-        Ok((None, Some(komo_config::set_env_values(env, vars)?)))
+        Ok((None, Some(komo_app::config::set_env_values(env, vars)?)))
     })
     .await
 }
@@ -343,7 +344,7 @@ pub async fn delete_env(
     edit(&api, &request.version, |config, env| {
         Ok((
             None,
-            Some(komo_config::remove_env_value(config, env, &name)?),
+            Some(komo_app::config::remove_env_value(config, env, &name)?),
         ))
     })
     .await
@@ -383,7 +384,7 @@ where
     let _writing = holder.edit_lock().lock().await;
     let (config, env) = holder.read_texts().map_err(io_failure)?;
     if let Some(version) = version
-        && komo_config::config_version(&config, &env) != version
+        && komo_app::config::config_version(&config, &env) != version
     {
         return Err(ApiFailure::new(
             ErrorCode::VersionConflict,
@@ -395,7 +396,7 @@ where
     let env_after = next_env.as_deref().unwrap_or(&env);
     holder
         .check_texts(config_after, env_after)
-        .map_err(crate::app::reload::config_failure)?;
+        .map_err(komo_app::reload::config_failure)?;
     holder
         .write_texts(next_config.as_deref(), next_env.as_deref())
         .map_err(io_failure)?;
@@ -413,24 +414,25 @@ where
 }
 
 fn secrets(api: &Api, env: &str) -> ApiResult<komo_llm::Secrets> {
-    komo_config::secrets_from_text(Some(env), &api.state.config.sources().env).map_err(io_failure)
+    komo_app::config::secrets_from_text(Some(env), &api.state.config.sources().env)
+        .map_err(io_failure)
 }
 
 fn settings_view(api: &Api, config: &str, env: &str) -> ApiResult<ConfigSettingsResponse> {
-    komo_config::settings_view(
+    komo_app::config::settings_view(
         config,
         &api.state.config.current(),
-        komo_config::config_version(config, env),
+        komo_app::config::config_version(config, env),
     )
     .map_err(edit_failure)
 }
 
 fn env_view(api: &Api, config: &str, env: &str) -> ApiResult<ConfigEnvResponse> {
-    komo_config::env_view(
+    komo_app::config::env_view(
         config,
         env,
         &secrets(api, env)?,
-        komo_config::config_version(config, env),
+        komo_app::config::config_version(config, env),
     )
     .map_err(edit_failure)
 }
@@ -438,10 +440,10 @@ fn env_view(api: &Api, config: &str, env: &str) -> ApiResult<ConfigEnvResponse> 
 fn view(api: &Api, config: &str, env: &str) -> ApiResult<ConfigModelsResponse> {
     let sources = api.state.config.sources();
     let secrets = secrets(api, env)?;
-    komo_config::models_view(
+    komo_app::config::models_view(
         config,
         &secrets,
-        komo_config::config_version(config, env),
+        komo_app::config::config_version(config, env),
         sources.config.display().to_string(),
         sources.env.display().to_string(),
     )

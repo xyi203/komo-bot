@@ -1979,13 +1979,33 @@ dependencies = [
 ]
 
 [[package]]
-name = "komo-agent"
+name = "komo-app"
 version = "0.8.1"
 dependencies = [
+ "arc-swap",
+ "async-trait",
+ "base64 0.23.1",
+ "dotenvy",
+ "futures-util",
+ "jiff",
  "komo-kernel",
+ "komo-llm",
+ "komo-runtime",
+ "komo-store",
+ "komo-tools",
+ "proptest",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_ignored",
  "serde_json",
  "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml",
+ "toml_edit",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -2007,26 +2027,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "komo-config"
-version = "0.8.1"
-dependencies = [
- "arc-swap",
- "dotenvy",
- "jiff",
- "komo-kernel",
- "komo-llm",
- "reqwest",
- "serde",
- "serde_ignored",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "toml",
- "toml_edit",
-]
-
-[[package]]
 name = "komo-gateway"
 version = "0.8.1"
 dependencies = [
@@ -2037,9 +2037,8 @@ dependencies = [
  "flate2",
  "futures-util",
  "jiff",
- "komo-agent",
+ "komo-app",
  "komo-client",
- "komo-config",
  "komo-gateway",
  "komo-kernel",
  "komo-llm",
@@ -2105,7 +2104,6 @@ dependencies = [
  "async-trait",
  "futures-util",
  "jiff",
- "komo-config",
  "komo-kernel",
  "komo-llm",
  "komo-store",

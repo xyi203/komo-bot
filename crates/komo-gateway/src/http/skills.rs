@@ -7,7 +7,7 @@ use std::path::Path as FsPath;
 
 use axum::Json;
 use axum::extract::{Path, State};
-use komo_agent::skills::{OfferContext, Skill, SkillRegistry, one_line};
+use komo_app::agent::skills::{OfferContext, Skill, SkillRegistry, one_line};
 use komo_kernel::protocol::http::{EnabledRequest, SkillSource, SkillView, SkillsResponse};
 
 use super::Api;
@@ -57,7 +57,7 @@ fn view(api: &Api) -> SkillsResponse {
         .state
         .shared_home
         .clone()
-        .or_else(|| komo_config::user_home().ok())
+        .or_else(|| komo_app::config::user_home().ok())
         .map(|home| home.join(".agents").join("skills"));
     let skills = registry
         .list()

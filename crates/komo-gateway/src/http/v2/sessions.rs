@@ -25,17 +25,17 @@ use komo_kernel::types::model::ModelConfig;
 use komo_kernel::types::status::{RunState, SessionState};
 use komo_runtime::durable::harness::WhenBusy;
 
-use crate::app::chat::Chats;
-use crate::app::chat::sessions::NewSession;
-use crate::app::chat::sessions::agent_doc;
-use crate::app::chat::sessions::lifecycle;
-use crate::app::chat::submit::shell;
-use crate::app::chat::submit::{Accepted, InputRequest, ModelOverride};
-use crate::app::runtime::DurableCore;
-use crate::app::runtime::hooks;
 use crate::http::Api;
 use crate::http::error::{ApiFailure, ApiResult};
 use crate::http::idempotency::body_hash;
+use komo_app::chat::Chats;
+use komo_app::chat::sessions::NewSession;
+use komo_app::chat::sessions::agent_doc;
+use komo_app::chat::sessions::lifecycle;
+use komo_app::chat::submit::shell;
+use komo_app::chat::submit::{Accepted, InputRequest, ModelOverride};
+use komo_app::runtime::DurableCore;
+use komo_app::runtime::hooks;
 
 pub fn routes() -> Router<Api> {
     Router::new()
@@ -122,7 +122,7 @@ async fn create(
         Some(wanted) => bot_id(&api, wanted)?,
         None => api.state.snapshot().agent.default_bot.clone(),
     };
-    let mut spec = NewSession::new(agent).source(crate::app::chat::chats::WEB_SOURCE);
+    let mut spec = NewSession::new(agent).source(komo_app::chat::chats::WEB_SOURCE);
     if let Some(title) = &request.title {
         spec = spec.title(title);
     }
@@ -278,7 +278,7 @@ async fn next_model(
             record.agent.as_deref().unwrap_or_default(),
         )
         .await
-        .map_err(crate::app::chat::sessions::SessionError::from)?;
+        .map_err(komo_app::chat::sessions::SessionError::from)?;
         doc.set_pick(edit.model.as_deref(), edit.effort.as_deref(), None);
         resolved.doc = Some(doc);
         resolved.own_doc = true;
@@ -406,7 +406,7 @@ async fn submit(
         input = input.model(model);
     }
     // W3a：先挂看客再提交（标题、聊天来源的内部输入回复都靠它）。
-    crate::app::runtime::background::watch::ensure(&api.state.app, &id);
+    komo_app::runtime::background::watch::ensure(&api.state.app, &id);
     let accepted = core.submit_input(&id, input).await?;
     receipt(core, accepted).await
 }
@@ -445,7 +445,7 @@ async fn context_edit(
     let hash = body_hash(&request);
     if let Some(previous) = api
         .idempotency
-        .lookup::<ContextEditResponse>(request.request_key.as_ref(), &hash)?
+        .lookup_operation::<ContextEditResponse>(request.request_key.as_ref(), &hash)?
     {
         return Ok(Json(previous));
     }
@@ -469,7 +469,7 @@ async fn delete(
     let hash = body_hash(&request);
     if let Some(previous) = api
         .idempotency
-        .lookup::<SessionLifecycleResponse>(request.request_key.as_ref(), &hash)?
+        .lookup_operation::<SessionLifecycleResponse>(request.request_key.as_ref(), &hash)?
     {
         return Ok(Json(previous));
     }
@@ -478,8 +478,8 @@ async fn delete(
     let notices = core.worktree_notices(&id).await?;
     let response = SessionLifecycleResponse {
         session: SessionId::from_raw(id),
-        state: crate::app::chat::sessions::state_of(outcome.lifecycle),
-        changed_at: crate::app::chat::sessions::time_of(outcome.changed_at),
+        state: komo_app::chat::sessions::state_of(outcome.lifecycle),
+        changed_at: komo_app::chat::sessions::time_of(outcome.changed_at),
         cancelled: outcome.cancelled,
         notices,
     };
@@ -497,8 +497,8 @@ async fn restore(
     let record = api.state.core()?.restore_session(&id).await?;
     Ok(Json(SessionLifecycleResponse {
         session: SessionId::from_raw(id),
-        state: crate::app::chat::sessions::state_of(record.lifecycle),
-        changed_at: crate::app::chat::sessions::time_of(record.changed_at),
+        state: komo_app::chat::sessions::state_of(record.lifecycle),
+        changed_at: komo_app::chat::sessions::time_of(record.changed_at),
         cancelled: Vec::new(),
         notices: Vec::new(),
     }))
@@ -536,8 +536,8 @@ async fn lifecycle_response(
     let notices = core.worktree_notices(&id).await?;
     Ok(Json(SessionLifecycleResponse {
         session: SessionId::from_raw(id),
-        state: crate::app::chat::sessions::state_of(outcome.lifecycle),
-        changed_at: crate::app::chat::sessions::time_of(outcome.changed_at),
+        state: komo_app::chat::sessions::state_of(outcome.lifecycle),
+        changed_at: komo_app::chat::sessions::time_of(outcome.changed_at),
         cancelled: outcome.cancelled,
         notices,
     }))
@@ -554,7 +554,7 @@ async fn purge(
     let hash = body_hash(&request);
     if let Some(previous) = api
         .idempotency
-        .lookup::<PurgeSessionResponse>(request.request_key.as_ref(), &hash)?
+        .lookup_operation::<PurgeSessionResponse>(request.request_key.as_ref(), &hash)?
     {
         return Ok(Json(previous));
     }

@@ -30,7 +30,7 @@ use axum::http::{HeaderMap, HeaderValue, Method, header};
 use axum::middleware::Next;
 use axum::response::Response;
 use jiff::{SignedDuration, Timestamp};
-use komo_config::ConfigHolder;
+use komo_app::config::ConfigHolder;
 use komo_kernel::pkce::{random_token, s256_challenge};
 use komo_kernel::protocol::config::OidcConfig;
 use komo_kernel::protocol::http::{
@@ -868,7 +868,7 @@ mod tests {
     // ------------------------------------------------------------ AuthService（库是真的，时钟可拨）
 
     use crate::service::test_support::harness::{DEFAULT_ENV, config_toml, write_home};
-    use komo_config::LoadOptions;
+    use komo_app::config::LoadOptions;
     use komo_kernel::test_support::TestClock;
 
     struct Fixture {

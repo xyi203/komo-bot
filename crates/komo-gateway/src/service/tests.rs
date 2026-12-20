@@ -623,7 +623,7 @@ async fn an_empty_bang_command_is_refused() {
 /// `/v1/config/check` 按 alias 列出窗口来源：配置写了的是 config，探到的是 provider，其余 unknown。
 #[tokio::test]
 async fn config_check_lists_window_sources_per_alias() {
-    use crate::app::runtime::windows::{WindowState, key_of};
+    use komo_app::runtime::windows::{WindowState, key_of};
     use komo_kernel::protocol::http::{ConfigCheckResponse, WindowSource};
 
     let gateway = TestGateway::with(
@@ -821,7 +821,7 @@ mod retired {
             serde_json::from_str(&body).unwrap();
         let record = gateway.wait_run(&receipt.run).await;
         assert_eq!(
-            crate::app::chat::sessions::runs::state_of_submission(&record),
+            komo_app::chat::sessions::runs::state_of_submission(&record),
             RunState::Completed,
             "它跑了一轮模型：{record:?}"
         );
@@ -837,7 +837,7 @@ async fn gateway_with_feed(
     let gateway = TestGateway::with(&config_toml(""), llm).await;
     let shutdown = komo_kernel::traits::Shutdown::new();
     let state = gateway.state();
-    let _ = crate::app::chat::feed::spawn(state.core().unwrap(), &state.hub, &shutdown).await;
+    let _ = komo_app::chat::feed::spawn(state.core().unwrap(), &state.hub, &shutdown).await;
     (gateway, shutdown)
 }
 
@@ -846,10 +846,10 @@ async fn gateway_with_feed(
 /// 会话与输入直接走 `DurableCore`（HTTP 的会话路由是 W2a 的）；事件路由是 W2b 的，照旧走 HTTP。
 #[tokio::test]
 async fn sse_replays_history_from_a_cursor_then_goes_live() {
-    use crate::app::chat::sessions::NewSession;
-    use crate::app::chat::submit::InputRequest;
     use crate::service::test_support::harness::{FakeLlm, text_round};
     use futures_util::StreamExt;
+    use komo_app::chat::sessions::NewSession;
+    use komo_app::chat::submit::InputRequest;
 
     let (gateway, shutdown) =
         gateway_with_feed(FakeLlm::new(vec![vec![text_round(1, "收到")]])).await;
@@ -951,9 +951,9 @@ async fn sse_replays_history_from_a_cursor_then_goes_live() {
 /// ⑨ 提交输入 → Run 完成 → 事件流上有最终消息。
 #[tokio::test]
 async fn an_end_to_end_turn_completes_and_reaches_the_event_stream() {
-    use crate::app::chat::sessions::NewSession;
-    use crate::app::chat::submit::InputRequest;
     use crate::service::test_support::harness::{FakeLlm, text_round};
+    use komo_app::chat::sessions::NewSession;
+    use komo_app::chat::submit::InputRequest;
 
     let (gateway, shutdown) = gateway_with_feed(FakeLlm::new(vec![vec![text_round(
         1,
@@ -1311,16 +1311,16 @@ async fn settings_and_env_vars_are_edited_through_the_gateway_without_values_lea
 /// 全局事件流：订阅之后，**别的会话**里 Run 的状态变化推得到（游标续传、帧里带会话），定时建、删由指纹比对推出来。
 #[tokio::test]
 async fn the_global_stream_carries_other_sessions_runs_and_list_changes() {
-    use crate::app::chat::sessions::NewSession;
-    use crate::app::chat::submit::InputRequest;
     use crate::service::test_support::harness::{FakeLlm, text_round};
     use futures_util::StreamExt;
+    use komo_app::chat::sessions::NewSession;
+    use komo_app::chat::submit::InputRequest;
     let (gateway, _shutdown) =
         gateway_with_feed(FakeLlm::new(vec![vec![text_round(1, "收到")]])).await;
     let state = gateway.state();
     let core = state.core().unwrap();
-    let mut probe = crate::app::events::global::Probe::default();
-    crate::app::events::global::probe_once(&state, &mut probe).await;
+    let mut probe = komo_app::events::global::Probe::default();
+    komo_app::events::global::probe_once(&state, &mut probe).await;
 
     let stream = reqwest::Client::new()
         .get(format!("{}/v1/events/stream", gateway.base_url()))
@@ -1403,7 +1403,7 @@ async fn the_global_stream_carries_other_sessions_runs_and_list_changes() {
     assert!(head.contains("\"head\""), "{head}");
 
     // 上面那个会话也算一行任务：先比一次把它吸收掉
-    crate::app::events::global::probe_once(&state, &mut probe).await;
+    komo_app::events::global::probe_once(&state, &mut probe).await;
     let jobs_before: Vec<String> = state
         .cron
         .list()
@@ -1421,7 +1421,7 @@ async fn the_global_stream_carries_other_sessions_runs_and_list_changes() {
         .await;
     assert_eq!(status, 200, "{reply}");
     assert_eq!(
-        crate::app::events::global::probe_once(&state, &mut probe).await,
+        komo_app::events::global::probe_once(&state, &mut probe).await,
         1
     );
     read_until(&mut seen, r#""kind":"automations""#).await;
@@ -1444,7 +1444,7 @@ async fn the_global_stream_carries_other_sessions_runs_and_list_changes() {
     assert!(removed.status().is_success(), "{}", removed.status());
     let before = seen.matches(r#""kind":"automations""#).count();
     assert_eq!(
-        crate::app::events::global::probe_once(&state, &mut probe).await,
+        komo_app::events::global::probe_once(&state, &mut probe).await,
         1
     );
     let mut more = String::new();
@@ -1453,7 +1453,7 @@ async fn the_global_stream_carries_other_sessions_runs_and_list_changes() {
     assert!(more.contains(&job.id.to_string()), "{more}");
     // 没再变：不推
     assert_eq!(
-        crate::app::events::global::probe_once(&state, &mut probe).await,
+        komo_app::events::global::probe_once(&state, &mut probe).await,
         0
     );
 }
@@ -1470,9 +1470,9 @@ async fn concurrent_backfills_do_not_stall_commits() {
     let gateway = TestGateway::with(&config_toml(""), llm).await;
     let shutdown = Shutdown::new();
     let core = gateway.state().core().unwrap();
-    let _ = crate::app::chat::feed::spawn(core, &gateway.state().hub, &shutdown).await;
+    let _ = komo_app::chat::feed::spawn(core, &gateway.state().hub, &shutdown).await;
     let id = core
-        .create_session(crate::app::chat::sessions::NewSession::new("assistant"))
+        .create_session(komo_app::chat::sessions::NewSession::new("assistant"))
         .await
         .expect("建会话")
         .id;
@@ -1499,7 +1499,7 @@ async fn concurrent_backfills_do_not_stall_commits() {
     }
 
     async fn commits(
-        core: &crate::app::runtime::DurableCore,
+        core: &komo_app::runtime::DurableCore,
         conversation: ConversationId,
         n: usize,
     ) -> Duration {

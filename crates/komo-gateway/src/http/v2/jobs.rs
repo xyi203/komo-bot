@@ -1,4 +1,4 @@
-//! `/v1/bg` HTTP 路由：协议转换层，业务都在 `crate::app::worker::Jobs`。
+//! `/v1/bg` HTTP 路由：协议转换层，业务都在 `komo_app::worker::Jobs`。
 
 use axum::extract::{Path, Query, State};
 use axum::routing::{get, post};

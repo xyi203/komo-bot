@@ -10,7 +10,7 @@ use axum::Json;
 use axum::Router;
 use axum::extract::State;
 use axum::routing::post;
-use komo_gateway::app::notify::{ChatKind, ChatOrigin, NotifyEvent};
+use komo_app::notify::{ChatKind, ChatOrigin, NotifyEvent};
 use komo_gateway::service::test_support::Gate;
 use komo_gateway::service::test_support::harness::{
     DEFAULT_ENV, FakeLlm, Gw, Home, call_round, config_toml, text_round,

@@ -1,6 +1,6 @@
 //! `/v1/matters`：Item（`docs/slim.md` §6；路径里的 `matters` 是历史名）。
 //!
-//! 只做协议转换：解析请求 → 调 [`crate::app::item::Items`] → 写响应。
+//! 只做协议转换：解析请求 → 调 [`komo_app::item::Items`] → 写响应。
 
 use axum::Json;
 use axum::extract::{Path, Query, State};

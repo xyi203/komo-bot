@@ -1,5 +1,5 @@
 //! bot 文档与共享文档的网页接口（`docs/memory-redesign.md` §10）。
-//! 业务在 [`crate::app::bot::documents`]；这里只做协议转换。
+//! 业务在 [`komo_app::bot::documents`]；这里只做协议转换。
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -11,7 +11,7 @@ use serde::Deserialize;
 
 use super::Api;
 use super::error::ApiResult;
-use crate::app::bot::DocTarget;
+use komo_app::bot::DocTarget;
 
 #[derive(Debug, Default, Deserialize)]
 pub struct DocQuery {
@@ -170,6 +170,6 @@ pub async fn session_changes(
             .collect()
     });
     Ok(Json(
-        crate::app::memory::receipts::session_changes(&api.state, &id, runs.as_deref()).await?,
+        komo_app::memory::receipts::session_changes(&api.state, &id, runs.as_deref()).await?,
     ))
 }

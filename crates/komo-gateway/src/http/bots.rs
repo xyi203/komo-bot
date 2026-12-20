@@ -1,6 +1,6 @@
 //! `/v1/bots`（`docs/lean.md` §9.7、§9.8：主页 = bot）：bot 列表与状态、新建、设置。
 //! 每个 bot 的文档（`SOUL.md`、`MEMORY.md`、主题）在 [`super::documents`]。
-//! 业务在 [`crate::app::bot`]；这里只做协议转换。
+//! 业务在 [`komo_app::bot`]；这里只做协议转换。
 
 use axum::Json;
 use axum::extract::{Path, State};

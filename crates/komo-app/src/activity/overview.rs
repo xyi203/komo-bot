@@ -1,0 +1,450 @@
+//! 动态页聚合（`GET /v1/activity`）与 Worker 直查详情（`GET /v1/workers/{id}`）。
+//!
+//! 均为只读查询视图，不新增持久化表：
+//! - `GET /v1/activity` 一次性聚合，只做展示，不推导业务状态（`docs/slim.md` §7）：
+//!   `attention`（等你处理：未答 `Ask`、未答 `Intervention`、待处理 `Suggestion`）、
+//!   `tracked`（进行中：没结案的 Item 行 + 没挂 Item 的在跑 worker）、
+//!   `done`（已完成：done / canceled 的 Item + 已完成且不在待答复的 worker）。
+//!   已经 link 到某个 Item 的 worker 不再单列，只在 Item 行尾计数；Automation 走自己的页面。
+//! - `GET /v1/workers/{id}` 支持按 `session` ID 或短号 `handle` 直查任意 dispatched worker
+//!   （包括超出 12/60 条截断的早期 worker 及已归档 `TaskState::Archived` 的 worker）。
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
+
+use jiff::Timestamp;
+use komo_kernel::durable::SessionRecord;
+use komo_kernel::protocol::config::ConfigSnapshot;
+use komo_kernel::protocol::http::{
+    ActivityAttention, ActivityDone, ActivityItemRow, ActivityQuery, ActivityResponse,
+    ActivityTracked, ActivityWorker, ErrorCode, TaskSource, TaskState, TaskSummary, WorkerBotInfo,
+    WorkerDetailResponse,
+};
+use komo_kernel::types::item::{Item, ItemLink};
+use komo_kernel::types::suggestion::SuggestionStatus;
+
+use crate::App;
+use crate::bot::bots::bot_of_session;
+use crate::chat::session_ops as sessions;
+use crate::error::{OperationError, OperationResult};
+use crate::item as items;
+
+fn bot_info(snapshot: &ConfigSnapshot, bot_id: &str) -> WorkerBotInfo {
+    match snapshot.agent.get(bot_id) {
+        Some(profile) => WorkerBotInfo {
+            id: profile.id.clone(),
+            name: profile.name.clone(),
+            avatar: profile.avatar.clone(),
+        },
+        None => WorkerBotInfo {
+            id: bot_id.to_owned(),
+            name: bot_id.to_owned(),
+            avatar: None,
+        },
+    }
+}
+
+fn worker_matter(task: &TaskSummary) -> Option<&str> {
+    let mut only: Option<&str> = None;
+    for goal in &task.goals {
+        match only {
+            None => only = Some(goal.id.as_str()),
+            Some(prev) if prev == goal.id.as_str() => {}
+            Some(_) => return None,
+        }
+    }
+    only
+}
+
+fn worker_live(task: &TaskSummary) -> bool {
+    matches!(task.state, TaskState::Running | TaskState::Waiting)
+}
+
+fn worker_time(task: &TaskSummary) -> Timestamp {
+    if task.state == TaskState::Running {
+        task.started_at
+    } else {
+        task.ended_at.unwrap_or(task.started_at)
+    }
+}
+
+struct ItemBucket {
+    attached_count: u32,
+    attached_live: bool,
+    time: Timestamp,
+}
+
+/// `GET /v1/activity`。
+pub(crate) async fn overview(app: &App, query: ActivityQuery) -> OperationResult<ActivityResponse> {
+    let core = app.core()?;
+    let snapshot = app.snapshot();
+    let default = snapshot.agent.default_bot.clone();
+
+    let filter_bot = match query
+        .bot
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => Some(
+            snapshot
+                .agent
+                .resolve_ref(raw)
+                .map_err(|err| match err {
+                    komo_kernel::types::agent::ResolveBotError::NotFound { .. } => {
+                        OperationError::not_found(err.to_string())
+                    }
+                    _ => OperationError::invalid(err.to_string()),
+                })?
+                .id
+                .clone(),
+        ),
+        None => None,
+    };
+
+    let mut all_items = app.items.list(true).await.map_err(items::failure)?;
+    let data = items::ActivityData::load(app).await?;
+    let (waiting_on_you, asks) = items::attention(app, &all_items, &data).await?;
+    items::show_open_asks(&mut all_items, &asks);
+    let items::ActivityData {
+        tasks,
+        interventions,
+        intervention_goals,
+        ..
+    } = data;
+    let item_titles: HashMap<&str, &str> = all_items
+        .iter()
+        .map(|item| (item.id.as_str(), item.title.as_str()))
+        .collect();
+
+    let mut needs_reply: HashSet<String> = HashSet::new();
+    for summary in &interventions {
+        needs_reply.insert(summary.session.as_str().to_owned());
+    }
+    for ask in &asks {
+        if let Some(session) = &ask.question.session {
+            needs_reply.insert(session.as_str().to_owned());
+        }
+    }
+
+    // 1. attention（Ask、Intervention、pending Suggestion）按时间倒序
+    let mut attention_entries: Vec<(Timestamp, ActivityAttention)> = Vec::new();
+    for ask in asks {
+        let bot_id = bot_of_session(
+            core,
+            ask.question.session.as_ref().map(|s| s.as_str()),
+            &default,
+        )
+        .await;
+        if filter_bot.as_deref().is_some_and(|want| want != bot_id) {
+            continue;
+        }
+        let info = bot_info(&snapshot, &bot_id);
+        let at = ask.question.created_at;
+        attention_entries.push((
+            at,
+            ActivityAttention::Ask {
+                bot_id: info.id,
+                bot_name: info.name,
+                ask,
+            },
+        ));
+    }
+
+    let open_items: Vec<&Item> = all_items
+        .iter()
+        .filter(|item| !item.status.is_closed())
+        .collect();
+    for summary in interventions {
+        let bot_id = bot_of_session(core, Some(summary.session.as_str()), &default).await;
+        if filter_bot.as_deref().is_some_and(|want| want != bot_id) {
+            continue;
+        }
+        let goals = &intervention_goals[summary.session.as_str()];
+        let linked_matter = open_items
+            .iter()
+            .find(|item| goals.iter().any(|id| id == item.id.as_str()))
+            .map(|item| (item.id.clone(), item.title.clone()));
+        let at = summary.created_at;
+        let (matter, matter_title) = match linked_matter {
+            Some((id, title)) => (Some(id), Some(title)),
+            None => (None, None),
+        };
+        attention_entries.push((
+            at,
+            ActivityAttention::Intervention {
+                intervention: summary,
+                matter,
+                matter_title,
+            },
+        ));
+    }
+
+    let suggestions = app
+        .suggestions
+        .list(filter_bot.as_deref(), false)
+        .await
+        .map_err(|err| OperationError::new(ErrorCode::Internal, err.to_string()))?;
+    for suggestion in suggestions {
+        if suggestion.status != SuggestionStatus::Pending {
+            continue;
+        }
+        if snapshot.agent.get(&suggestion.agent).is_none() {
+            continue;
+        }
+        let at = suggestion.created_at;
+        attention_entries.push((at, ActivityAttention::Suggestion { suggestion }));
+    }
+    attention_entries.sort_by(|a, b| b.0.cmp(&a.0));
+    let attention: Vec<ActivityAttention> = attention_entries
+        .into_iter()
+        .map(|(_, entry)| entry)
+        .collect();
+
+    // 2. 分组容器（仅当前筛选可见的事项入桶，再挂载关联的 worker / wake）
+    let mut buckets: HashMap<String, ItemBucket> = all_items
+        .iter()
+        .filter(|item| {
+            filter_bot
+                .as_deref()
+                .is_none_or(|bot| item.assignee.as_deref() == Some(bot))
+        })
+        .map(|item| {
+            (
+                item.id.as_str().to_owned(),
+                ItemBucket {
+                    attached_count: 0,
+                    attached_live: false,
+                    time: item.updated_at,
+                },
+            )
+        })
+        .collect();
+
+    let closed_items: HashSet<&str> = all_items
+        .iter()
+        .filter(|item| item.status.is_closed())
+        .map(|item| item.id.as_str())
+        .collect();
+
+    // worker 短号 → 挂着它的 Item（按事项的 links，先到先得）。
+    let mut linked_item: HashMap<&str, &str> = HashMap::new();
+    for item in &all_items {
+        for link in &item.links {
+            if let ItemLink::Worker { handle } = link {
+                linked_item
+                    .entry(handle.as_str())
+                    .or_insert(item.id.as_str());
+            }
+        }
+    }
+
+    // 2a. Workers（全量扫描活着的 dispatched worker，不受 12/60 截断）
+    let mut tracked_workers = Vec::new();
+    let mut done_workers = Vec::new();
+    for mut task in tasks {
+        if task.source != TaskSource::Dispatched {
+            continue;
+        }
+        for goal in &mut task.goals {
+            if let Some(title) = item_titles.get(goal.id.as_str()) {
+                goal.title = Some((*title).to_owned());
+            }
+        }
+        let bot_id = bot_of_session(core, Some(task.session.as_str()), &default).await;
+        if filter_bot.as_deref().is_some_and(|want| want != bot_id) {
+            continue;
+        }
+        let live = worker_live(&task);
+        // 归属优先级与 runtime（`report.rs` / `task.rs`）、Item 详情和结案检查一致：
+        // 先看 worker 自己带的事项键（`komo.task.goals`），再看父定时继承的事项，
+        // 都没有才回退到手动 `Item.links`。
+        let parent_owner = if task.goals.is_empty() {
+            core.parent_goal(task.dispatched_by.as_ref().map(|s| s.as_str()))
+                .await?
+        } else {
+            None
+        };
+        let linked = worker_matter(&task)
+            .or(parent_owner.as_deref())
+            .or_else(|| linked_item.get(task.handle.as_str()).copied());
+        // Item 已经结案、worker 却还在跑（`done --force`，或结案后才挂上）：单列在「进行中」，
+        // 不归到已完成的 Item 下——那里看上去工作已经结束，实际还在跑。
+        let closed_but_live = live && linked.is_some_and(|id| closed_items.contains(id));
+        if !closed_but_live
+            && let Some(matter_id) = linked
+            && let Some(bucket) = buckets.get_mut(matter_id)
+        {
+            bucket.attached_count += 1;
+            bucket.attached_live |= live;
+            let wt = worker_time(&task);
+            if wt > bucket.time {
+                bucket.time = wt;
+            }
+            continue;
+        }
+        let info = bot_info(&snapshot, &bot_id);
+        let row = ActivityWorker {
+            bot_id: info.id,
+            bot_name: info.name,
+            task,
+        };
+        if live {
+            tracked_workers.push(row);
+        } else if !needs_reply.contains(row.task.session.as_str()) {
+            done_workers.push(row);
+        }
+    }
+
+    // 3. 事项分栏：没结案的进「进行中」，done / canceled 进「已完成」。
+    let mut tracked_items = Vec::new();
+    let mut done_items = Vec::new();
+    for matter in all_items {
+        let Some(bucket) = buckets.remove(matter.id.as_str()) else {
+            continue;
+        };
+        // 在「等你处理」里已经有卡片（未答提问、关联的未答介入）的事项不在「进行中」重复列
+        // （`docs/web.md`）；只按有没有卡片判断，不按 needs_you 状态——没卡片的 needs_you 藏起来就哪儿都看不到了。
+        if !matter.status.is_closed() && waiting_on_you.contains_key(matter.id.as_str()) {
+            continue;
+        }
+        if matter.status.is_closed() {
+            let time = matter.closed_at.unwrap_or(matter.updated_at);
+            done_items.push(ActivityItemRow {
+                matter,
+                attached_count: bucket.attached_count,
+                attached_live: false,
+                time,
+            });
+        } else {
+            tracked_items.push(ActivityItemRow {
+                matter,
+                attached_count: bucket.attached_count,
+                attached_live: bucket.attached_live,
+                time: bucket.time,
+            });
+        }
+    }
+
+    tracked_items.sort_by(|a, b| b.time.cmp(&a.time));
+    done_items.sort_by(|a, b| {
+        b.time
+            .cmp(&a.time)
+            .then_with(|| a.matter.id.as_str().cmp(b.matter.id.as_str()))
+    });
+    tracked_workers.sort_by(|a, b| worker_time(&b.task).cmp(&worker_time(&a.task)));
+    done_workers.sort_by(|a, b| {
+        worker_time(&b.task)
+            .cmp(&worker_time(&a.task))
+            .then_with(|| a.task.session.as_str().cmp(b.task.session.as_str()))
+    });
+
+    let mut done = ActivityDone {
+        total: None,
+        next_cursor: None,
+        items: done_items,
+        workers: done_workers,
+    };
+    page_done(&mut done, &query)?;
+    Ok(ActivityResponse {
+        attention,
+        tracked: ActivityTracked {
+            items: tracked_items,
+            workers: tracked_workers,
+        },
+        done,
+    })
+}
+
+type DoneKey<'a> = (Reverse<Timestamp>, usize, &'a str);
+
+fn page_done(done: &mut ActivityDone, query: &ActivityQuery) -> OperationResult<()> {
+    let Some(limit) = query.done_limit else {
+        if query.done_cursor.is_some() {
+            return Err(OperationError::invalid("done_cursor 需要 done_limit"));
+        }
+        return Ok(());
+    };
+    if !(1..=200).contains(&limit) {
+        return Err(OperationError::invalid("done_limit 应为 1 到 200"));
+    }
+    // 两类各自已按时间、id 排序。只合并键，按同一条时间线切页，避免复制事项正文。
+    let mut keys: Vec<DoneKey<'_>> = done
+        .items
+        .iter()
+        .map(|r| (Reverse(r.time), 0, r.matter.id.as_str()))
+        .chain(
+            done.workers
+                .iter()
+                .map(|r| (Reverse(worker_time(&r.task)), 1, r.task.session.as_str())),
+        )
+        .collect();
+    keys.sort_unstable();
+    done.total = Some(keys.len() as u32);
+    let start = if let Some(raw) = &query.done_cursor {
+        let invalid = || OperationError::invalid("done_cursor 无效");
+        let bytes = URL_SAFE_NO_PAD.decode(raw).map_err(|_| invalid())?;
+        let (at, kind, id): (Reverse<Timestamp>, usize, String) =
+            serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        if kind > 1 || id.is_empty() {
+            return Err(invalid());
+        }
+        keys.partition_point(|key| *key <= (at, kind, id.as_str()))
+    } else {
+        0
+    };
+    let end = (start + limit as usize).min(keys.len());
+    if end < keys.len() {
+        let bytes = serde_json::to_vec(&keys[end - 1]).expect("时间和 id 可序列化");
+        done.next_cursor = Some(URL_SAFE_NO_PAD.encode(bytes));
+    }
+    let counts = |slice: &[DoneKey<'_>]| {
+        let mut count = [0; 2];
+        for &(_, kind, _) in slice {
+            count[kind] += 1;
+        }
+        count
+    };
+    let skip = counts(&keys[..start]);
+    let take = counts(&keys[start..end]);
+    fn slice<T>(rows: &mut Vec<T>, skip: usize, take: usize) {
+        rows.truncate(skip + take);
+        rows.drain(..skip);
+    }
+    slice(&mut done.items, skip[0], take[0]);
+    slice(&mut done.workers, skip[1], take[1]);
+    Ok(())
+}
+
+/// `GET /v1/workers/{id}`：按 session ID 或短号直查单个 dispatched worker（含已自动归档的）。
+pub(crate) async fn worker_detail(app: &App, id: &str) -> OperationResult<WorkerDetailResponse> {
+    let core = app.core()?;
+    let Some(record): Option<SessionRecord> = items::find_worker_session(core, id).await? else {
+        return Err(OperationError::not_found(format!("worker `{id}`")));
+    };
+    let records = komo_runtime::durable::harness::orchestration::jobs::list(&*core.storage)
+        .await
+        .map_err(crate::chat::sessions::SessionError::from)?;
+    let mut task = core.task_summary_for(&record, &records).await?;
+    sessions::fill_goal_titles(app, std::slice::from_mut(&mut task)).await?;
+    task.last_message = core
+        .last_words(&record)
+        .await
+        .ok()
+        .filter(|words| !words.is_empty());
+
+    let snapshot = app.snapshot();
+    let default = snapshot.agent.default_bot.clone();
+    let bot_id = bot_of_session(core, Some(&record.id), &default).await;
+    let bot = bot_info(&snapshot, &bot_id);
+
+    let jobs = crate::worker::jobs::summaries_from(core, records, true)
+        .await?
+        .into_iter()
+        .filter(|summary| summary.session.as_ref() == Some(&task.session))
+        .collect();
+
+    Ok(WorkerDetailResponse { bot, task, jobs })
+}

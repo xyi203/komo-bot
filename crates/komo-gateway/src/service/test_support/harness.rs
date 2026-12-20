@@ -18,522 +18,22 @@
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use async_trait::async_trait;
-use komo_kernel::durable::{
-    AssistantMessage, Content, ContentBlock, Message, StopReason, ToolResultMessage,
-};
 use komo_kernel::protocol::http::{InterventionSummary, RunDetail, SubmitRunResponse};
-use komo_kernel::traits::{LlmClient, Tool, TurnDriver};
-use komo_kernel::types::ids::{RunId, Seq, SessionId, ToolCallId};
-use komo_kernel::types::model::TokenUsage;
+use komo_kernel::traits::{LlmClient, Tool};
+use komo_kernel::types::ids::{RunId, Seq, SessionId};
 use komo_kernel::types::status::RunState;
-use komo_kernel::types::turn::{
-    LlmError, ProviderToolCall, ReplayMessage, Role, Round, RoundInput, ToolCallRequest,
-    ToolResultForModel, TurnRequest,
-};
-use komo_llm::{ModelRequest, ModelStream, replay_system};
+use komo_llm::ModelStream;
 
 use crate::service::state::GatewayState;
 use crate::service::{Running, ServiceOptions, start};
 
-// ---------------------------------------------------------------- 配置文本
-
-/// 测试夹具默认 bot 的固定 UUIDv7。
-pub const DEFAULT_BOT_ID: &str = super::DEFAULT_BOT_ID;
-
-/// 一份能通过校验的最小 config.toml，`extra` 追加在后面。
-pub fn config_toml(extra: &str) -> String {
-    format!(
-        r#"
-default_bot = "{DEFAULT_BOT_ID}"
-
-[model.main]
-type = "completion"
-api_backend = "responses"
-base_url = "https://llm.example.com/v1"
-model = "gpt-test"
-api_key_env = "KOMO_LLM_API_KEY"
-
-[model.job]
-type = "completion"
-api_backend = "responses"
-base_url = "https://jobs.example.com/v1"
-model = "job-model"
-api_key_env = "KOMO_LLM_API_KEY"
-
-[memory]
-enabled = false
-{extra}
-"#
-    )
-}
-
-/// [`Home`] 的默认配置：没有额外的段。
-pub fn home_config() -> String {
-    config_toml("")
-}
-
-pub const DEFAULT_ENV: &str = "KOMO_LLM_API_KEY=test-key\n";
-
-/// 写出一个数据目录。不写 `policy.toml`：它已经不再被读（§7，2026-10-11）。
-pub fn write_home(home: &Path, config: &str, env: &str) {
-    std::fs::create_dir_all(home).expect("数据目录");
-    std::fs::write(home.join("config.toml"), config).expect("写 config.toml");
-    std::fs::write(home.join(".env"), env).expect("写 .env");
-    if config.contains("default_bot =") && !home.join("bots/assistant/bot.toml").exists() {
-        super::write_bot(home, "assistant", DEFAULT_BOT_ID, "assistant", "main", "");
-    }
-    // **故意不建 `workspaces/`**：它是数据目录骨架的一部分，该由 Gateway 自己在启动时
-    // 建（§12）。这里替它建过，于是生产路径上少了那一步也一直看不出来——每一个 bash
-    // 调用都在报"程序起不来"，而真正不在的是会话 cwd。
-}
-
-// ---------------------------------------------------------------- 脚本化模型
-
-pub fn text_round(n: u32, text: &str) -> Result<Round, LlmError> {
-    Ok(Round {
-        round: n,
-        text: Some(text.to_string()),
-        tool_calls: Vec::new(),
-        provider_blocks: None,
-        usage: TokenUsage::default(),
-        truncated: false,
-    })
-}
-
-pub fn call_round(
-    n: u32,
-    provider_id: &str,
-    tool: &str,
-    args: serde_json::Value,
-) -> Result<Round, LlmError> {
-    Ok(Round {
-        round: n,
-        text: None,
-        tool_calls: vec![ProviderToolCall {
-            provider_call_id: provider_id.to_string(),
-            name: tool.to_string(),
-            arguments: args,
-        }],
-        provider_blocks: None,
-        usage: TokenUsage::default(),
-        truncated: false,
-    })
-}
-
-/// 一轮里**多个**调用（`provider_id` / 工具名 / 参数各一份）。
-///
-/// 一轮多调用是一种独立形状：第一个调用停下时，后面的连 `tool.planned` 都还没有，
-/// 恢复要照样把它们跑完。
-pub fn multi_call_round(
-    n: u32,
-    calls: &[(&str, &str, serde_json::Value)],
-) -> Result<Round, LlmError> {
-    Ok(Round {
-        round: n,
-        text: None,
-        tool_calls: calls
-            .iter()
-            .map(|(provider_id, tool, args)| ProviderToolCall {
-                provider_call_id: provider_id.to_string(),
-                name: tool.to_string(),
-                arguments: args.clone(),
-            })
-            .collect(),
-        provider_blocks: None,
-        usage: TokenUsage::default(),
-        truncated: false,
-    })
-}
-
-/// 脚本化的 `LlmClient`：每次 `begin_turn` 取一段脚本。
-///
-/// 脚本用完之后给的是**一句收尾**，不是一个错误，也不是把上一段重放一遍。两边都踩过：
-/// 报错会让故障注入之后的重领变成一个终态失败，把要测的东西盖掉；重放会让续跑的那一轮
-/// 把同一个工具调用**又要一次**，于是"只跑一次"根本无从断言。
-pub struct FakeLlm {
-    scripts: Mutex<std::collections::VecDeque<Vec<Result<Round, LlmError>>>>,
-    /// 脚本用完之后每一段都用它。
-    fallback: Mutex<Vec<Result<Round, LlmError>>>,
-    turns: AtomicUsize,
-    pub requests: Mutex<Vec<TurnRequest>>,
-    /// 每次 `TurnDriver::next` 拿到的**轮输入**。
-    ///
-    /// `requests` 只说明"模型被问了什么"，这一条才说明"它拿到手的是什么"——工具结果是通过
-    /// 轮输入回去的（不是回放窗口里的消息），"父到底收没收到子代理的结果"（§4）只有这里
-    /// 答得出来。
-    pub inputs: Arc<Mutex<Vec<RoundInput>>>,
-    /// `ModelStream` 那一侧：每个"回合"（一条用户输入起、到下一条用户输入止）手上还剩的脚本，
-    /// 按 [`stream_key`] 记。无状态的 `stream` 没有 driver 可握，续轮只能从这里取。
-    running: Mutex<
-        std::collections::BTreeMap<String, std::collections::VecDeque<Result<Round, LlmError>>>,
-    >,
-}
-
-impl FakeLlm {
-    pub fn new(scripts: Vec<Vec<Result<Round, LlmError>>>) -> Arc<FakeLlm> {
-        Arc::new(FakeLlm {
-            scripts: Mutex::new(scripts.into_iter().collect()),
-            fallback: Mutex::new(vec![text_round(99, "（没有别的要做了）")]),
-            turns: AtomicUsize::new(0),
-            requests: Mutex::new(Vec::new()),
-            inputs: Arc::new(Mutex::new(Vec::new())),
-            running: Mutex::new(std::collections::BTreeMap::new()),
-        })
-    }
-
-    /// **每一段**都是这个脚本（模型一直给同一个答复的情形，比如一直"回复未收齐"）。
-    pub fn always(rounds: Vec<Result<Round, LlmError>>) -> Arc<FakeLlm> {
-        let llm = FakeLlm::new(vec![]);
-        *llm.fallback.lock().expect("脚本模型") = rounds;
-        llm
-    }
-
-    /// 一段"什么都不做，直接收尾"的脚本——续跑的测试用它：这一段里**模型不该再要求
-    /// 任何调用**，跑起来的调用只能来自日志里那份原计划。
-    pub fn finisher(text: &str) -> Arc<FakeLlm> {
-        FakeLlm::always(vec![text_round(1, text)])
-    }
-
-    /// 到目前为止开了几个 turn（= 向模型请求了几次）。
-    pub fn turns(&self) -> usize {
-        self.turns.load(Ordering::SeqCst)
-    }
-
-    /// 这些回合各自用的是哪个模型（§13.3：不串用模型配置，断言的就是它）。
-    pub fn models(&self) -> Vec<String> {
-        self.requests
-            .lock()
-            .expect("脚本模型")
-            .iter()
-            .map(|request| request.model.model.clone())
-            .collect()
-    }
-}
-
-#[async_trait]
-impl LlmClient for FakeLlm {
-    async fn begin_turn(&self, req: TurnRequest) -> Result<Box<dyn TurnDriver>, LlmError> {
-        self.turns.fetch_add(1, Ordering::SeqCst);
-        self.requests.lock().expect("脚本模型").push(req);
-        let rounds = {
-            let mut scripts = self.scripts.lock().expect("脚本模型");
-            match scripts.pop_front() {
-                Some(rounds) => rounds,
-                None => self.fallback.lock().expect("脚本模型").clone(),
-            }
-        };
-        Ok(Box::new(FakeDriver {
-            rounds: rounds.into_iter().collect(),
-            usage: TokenUsage::default(),
-            inputs: Arc::clone(&self.inputs),
-        }))
-    }
-}
-
-// ---------------------------------------------------------------- ModelStream
-
-/// Durable 模式的 harness 走 [`ModelStream`]：每次请求给完整消息序列、返回一条 assistant
-/// 消息，没有 driver。`FakeLlm` 用同一份脚本、同一组观察口把它演出来，所以现有测试对
-/// `requests` / `turns()` / `inputs` 的断言在 Durable 下**不用改**：
-///
-/// - 最后一条非 system 消息是**用户输入**（或没有可续的脚本）：开一段新脚本，`turns += 1`，
-///   `requests` 记一份 [`TurnRequest`] 形状的请求，`inputs` 记 `RoundInput::First`；
-/// - 最后一条是**工具结果**：取当前这段脚本的下一轮，`inputs` 记 `ToolResults`（`revised`
-///   恒为空：衰减在 Durable 下就是下一次请求里那条消息换了视图）。
-///
-/// 局限：请求里没有 session / run，`TurnRequest.session` 取缓存键（= 会话 ID，没有就空），
-/// `run` 恒为空；`memories` / `covers` / `cache_session` 恒为空。
-#[async_trait]
-impl ModelStream for FakeLlm {
-    async fn stream(
-        &self,
-        request: &ModelRequest<'_>,
-        _progress: &mut (dyn for<'m> FnMut(&'m AssistantMessage) + Send),
-    ) -> Result<AssistantMessage, LlmError> {
-        let key = stream_key(request);
-        let continuing = matches!(
-            request
-                .messages
-                .iter()
-                .rev()
-                .find(|message| !message.is_system() && !is_host_note(message)),
-            Some(Message::ToolResult(_))
-        ) && self.running.lock().expect("脚本模型").contains_key(&key);
-
-        let round = if continuing {
-            let results = trailing_tool_results(request.messages);
-            self.inputs
-                .lock()
-                .expect("脚本模型")
-                .push(RoundInput::ToolResults {
-                    results,
-                    revised: Vec::new(),
-                });
-            self.running
-                .lock()
-                .expect("脚本模型")
-                .get_mut(&key)
-                .and_then(std::collections::VecDeque::pop_front)
-        } else {
-            self.turns.fetch_add(1, Ordering::SeqCst);
-            self.requests
-                .lock()
-                .expect("脚本模型")
-                .push(turn_request(request));
-            self.inputs
-                .lock()
-                .expect("脚本模型")
-                .push(RoundInput::First);
-            let rounds = {
-                let mut scripts = self.scripts.lock().expect("脚本模型");
-                match scripts.pop_front() {
-                    Some(rounds) => rounds,
-                    None => self.fallback.lock().expect("脚本模型").clone(),
-                }
-            };
-            let mut rounds: std::collections::VecDeque<_> = rounds.into_iter().collect();
-            let first = rounds.pop_front();
-            self.running.lock().expect("脚本模型").insert(key, rounds);
-            first
-        };
-        // 脚本演完：给一句收尾，而不是一个错误（理由见 `FakeLlm` 的注释）。
-        let round = round.unwrap_or_else(|| text_round(99, "（脚本演完了，收尾）"))?;
-        Ok(assistant_of(request.model, &round))
-    }
-}
-
-/// 一个回合的身份：缓存键 + 最后一条非宿主用户消息的位置与正文。续轮请求与开头那一条请求同键。
-pub(super) fn stream_key(request: &ModelRequest<'_>) -> String {
-    let (index, text) = request
-        .messages
-        .iter()
-        .enumerate()
-        .rev()
-        .find_map(|(index, message)| match message {
-            Message::User(user) if user.host_origin() != Some("host") => {
-                Some((index, content_text(&user.content)))
-            }
-            _ => None,
-        })
-        .unwrap_or((0, String::new()));
-    format!("{}|{index}|{text}", request.options.cache_key.unwrap_or(""))
-}
-
-pub(super) fn is_host_note(message: &Message) -> bool {
-    matches!(message, Message::User(user) if user.host_origin() == Some("host"))
-}
-
-fn content_text(content: &Content) -> String {
-    match content {
-        Content::Text(text) => text.clone(),
-        Content::Blocks(blocks) => blocks
-            .iter()
-            .filter_map(|block| match block {
-                ContentBlock::Text { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-    }
-}
-
-fn tool_result_of(result: &ToolResultMessage) -> ToolResultForModel {
-    ToolResultForModel {
-        provider_call_id: result.tool_call_id.clone(),
-        call_id: ToolCallId::from_raw(result.tool_call_id.clone()),
-        content: result
-            .content
-            .iter()
-            .filter_map(|block| match block {
-                ContentBlock::Text { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-        is_error: result.is_error,
-        images: Vec::new(),
-    }
-}
-
-/// 消息序列末尾那一串连续的工具结果（一轮的全部结果）。
-pub(super) fn trailing_tool_results(messages: &[Message]) -> Vec<ToolResultForModel> {
-    let mut results: Vec<_> = messages
-        .iter()
-        .rev()
-        .skip_while(|message| is_host_note(message))
-        .take_while(|message| matches!(message, Message::ToolResult(_)))
-        .filter_map(|message| match message {
-            Message::ToolResult(result) => Some(tool_result_of(result)),
-            _ => None,
-        })
-        .collect();
-    results.reverse();
-    results
-}
-
-/// 把请求投成旧 `TurnRequest` 的形状：系统提示与工具表是 system 消息回放的结果，user /
-/// assistant 各一条，紧挨着的工具结果并成一条 `Role::Tool`。
-pub(super) fn turn_request(request: &ModelRequest<'_>) -> TurnRequest {
-    let system = replay_system(request.messages);
-    let mut messages: Vec<ReplayMessage> = Vec::new();
-    let mut index = 0;
-    let body: Vec<&Message> = request
-        .messages
-        .iter()
-        .filter(|message| !message.is_system() && !is_host_note(message))
-        .collect();
-    while let Some(message) = body.get(index) {
-        let seq = Seq(index as u64);
-        match message {
-            Message::User(user) => messages.push(ReplayMessage {
-                role: Role::User,
-                seq,
-                text: Some(content_text(&user.content)),
-                tool_calls: Vec::new(),
-                tool_results: Vec::new(),
-                provider_blocks: None,
-            }),
-            Message::Assistant(assistant) => {
-                let text: String = assistant
-                    .content
-                    .iter()
-                    .filter_map(|block| match block {
-                        ContentBlock::Text { text, .. } => Some(text.as_str()),
-                        _ => None,
-                    })
-                    .collect();
-                messages.push(ReplayMessage {
-                    role: Role::Assistant,
-                    seq,
-                    text: (!text.is_empty()).then_some(text),
-                    tool_calls: assistant
-                        .content
-                        .iter()
-                        .filter_map(|block| match block {
-                            ContentBlock::ToolCall {
-                                id,
-                                name,
-                                arguments,
-                                ..
-                            } => Some(ToolCallRequest {
-                                call_id: ToolCallId::from_raw(id.clone()),
-                                provider_call_id: id.clone(),
-                                name: name.clone(),
-                                arguments: arguments.clone(),
-                                arguments_ref: None,
-                            }),
-                            _ => None,
-                        })
-                        .collect(),
-                    tool_results: Vec::new(),
-                    provider_blocks: None,
-                });
-            }
-            Message::ToolResult(_) => {
-                let mut results = Vec::new();
-                while let Some(Message::ToolResult(result)) = body.get(index) {
-                    results.push(tool_result_of(result));
-                    index += 1;
-                }
-                messages.push(ReplayMessage {
-                    role: Role::Tool,
-                    seq,
-                    text: None,
-                    tool_calls: Vec::new(),
-                    tool_results: results,
-                    provider_blocks: None,
-                });
-                continue;
-            }
-            Message::System(_) => {}
-        }
-        index += 1;
-    }
-    TurnRequest {
-        session: SessionId::from_raw(request.options.cache_key.unwrap_or("")),
-        run: RunId::from_raw(""),
-        model: request.model.clone(),
-        system_prompt: system.prompt,
-        messages,
-        tools: system.tools,
-        memories: Vec::new(),
-        covers: None,
-        cache_session: None,
-    }
-}
-
-/// 脚本里的一轮 → 一条 assistant 消息（`extra` 同真 provider：api / provider / model / usage）。
-pub(super) fn assistant_of(
-    model: &komo_kernel::types::model::ModelConfig,
-    round: &Round,
-) -> AssistantMessage {
-    let mut content = Vec::new();
-    if let Some(text) = round.text.as_deref().filter(|text| !text.is_empty()) {
-        content.push(ContentBlock::text(text));
-    }
-    // 被截断的一轮不含任何工具调用（`ModelStream` 的契约）。
-    if !round.truncated {
-        for call in &round.tool_calls {
-            content.push(ContentBlock::tool_call(
-                call.provider_call_id.clone(),
-                call.name.clone(),
-                call.arguments.clone(),
-            ));
-        }
-    }
-    let stop_reason = if round.truncated {
-        StopReason::Length
-    } else if !round.tool_calls.is_empty() {
-        StopReason::ToolUse
-    } else {
-        StopReason::Stop
-    };
-    let mut extra = serde_json::Map::new();
-    extra.insert("api".into(), serde_json::json!("openai-responses"));
-    extra.insert("provider".into(), serde_json::json!(model.provider));
-    extra.insert("model".into(), serde_json::json!(model.model));
-    extra.insert("usage".into(), komo_llm::usage_json(&round.usage));
-    if let Some(blocks) = &round.provider_blocks {
-        extra.insert(komo_llm::PROVIDER_BLOCKS.into(), blocks.clone());
-    }
-    // 回复的时间戳取现在：缓存冷不冷看的是上一条回复离现在多久（0 = 1970 年，等于"缓存早就冷了"，
-    // 压缩 / 衰减会因此误判成 `cache_cold`）。
-    let timestamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_millis() as i64);
-    AssistantMessage {
-        content,
-        stop_reason,
-        timestamp,
-        extra,
-    }
-}
-
-struct FakeDriver {
-    rounds: std::collections::VecDeque<Result<Round, LlmError>>,
-    usage: TokenUsage,
-    inputs: Arc<Mutex<Vec<RoundInput>>>,
-}
-
-#[async_trait]
-impl TurnDriver for FakeDriver {
-    async fn next(&mut self, input: RoundInput) -> Result<Round, LlmError> {
-        self.inputs.lock().expect("脚本模型").push(input);
-        match self.rounds.pop_front() {
-            Some(round) => round,
-            // 脚本演完：给一句收尾，而不是一个错误（理由见 `FakeLlm` 的注释）。
-            None => text_round(99, "（脚本演完了，收尾）"),
-        }
-    }
-
-    fn usage(&self) -> TokenUsage {
-        self.usage
-    }
-}
+pub use komo_app::test_support::{
+    DEFAULT_BOT_ID, DEFAULT_ENV, FakeLlm, assistant_of, call_round, config_toml, home_config,
+    is_host_note, multi_call_round, stream_key, text_round, trailing_tool_results, turn_request,
+    write_home,
+};
 
 // ---------------------------------------------------------------- 起一台
 
@@ -542,7 +42,7 @@ pub struct GatewayBuilder {
     config: String,
     env: String,
     llm: Option<Arc<dyn LlmClient>>,
-    memory_backend: Option<Arc<dyn crate::app::memory::Backend>>,
+    memory_backend: Option<Arc<dyn komo_app::memory::Backend>>,
     home: Option<PathBuf>,
     tools: Vec<Arc<dyn Tool>>,
     stream: Option<Arc<dyn ModelStream>>,
@@ -600,7 +100,7 @@ impl GatewayBuilder {
     }
 
     /// 注入记忆后端（替身）；不注入就按配置里的 `[memory.hindsight]` 造。
-    pub fn memory_backend(mut self, backend: Arc<dyn crate::app::memory::Backend>) -> Self {
+    pub fn memory_backend(mut self, backend: Arc<dyn komo_app::memory::Backend>) -> Self {
         self.memory_backend = Some(backend);
         self
     }
@@ -737,7 +237,7 @@ impl TestGateway {
     }
 
     pub async fn reload(&self) {
-        crate::app::reload::reload(&self.state().app)
+        komo_app::reload::reload(&self.state().app)
             .await
             .expect("新配置装得上");
     }
@@ -877,7 +377,7 @@ impl TestGateway {
         session: &SessionId,
     ) -> Vec<komo_kernel::events::Event> {
         let core = state.core().expect("Durable 模式");
-        crate::app::chat::feed::backfill(&*core.storage, session.as_str(), Seq(0))
+        komo_app::chat::feed::backfill(&*core.storage, session.as_str(), Seq(0))
             .await
             .expect("读得出事件")
     }
@@ -1172,7 +672,7 @@ pub async fn events_of(
     session: &SessionId,
 ) -> Vec<komo_kernel::events::Event> {
     let core = state.core().expect("Durable 模式");
-    crate::app::chat::feed::backfill(&*core.storage, session.as_str(), Seq(0))
+    komo_app::chat::feed::backfill(&*core.storage, session.as_str(), Seq(0))
         .await
         .expect("读得出事件")
 }

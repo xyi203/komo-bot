@@ -9,12 +9,14 @@
 //!
 //! 存储只有一套（`docs/storage-durable.md`）：`durable.db`（harness 的 entry / task / submission）与
 //! `aux.db`（cron / memory / 幂等键等辅助表；`deliveries` 表还在库里，不再读写）。恢复由引擎开库时的 reconciliation 与
-//! [`crate::app::chat::sessions::lifecycle::boot`] 负责，后台循环在 [`durable::background`]。
+//! [`komo_app::chat::sessions::lifecycle::boot`] 负责，后台循环在 [`durable::background`]。
 
 pub mod state;
 pub mod units;
 
 // W5 恢复故障注入验收（§14）要在集成测试里包一层故障账本，所以它也在 feature 后面。
+#[cfg(test)]
+mod app_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 #[cfg(test)]
@@ -24,7 +26,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use komo_config::{ConfigHolder, LoadOptions};
+use komo_app::config::{ConfigHolder, LoadOptions};
 use komo_kernel::traits::{Clock, LlmClient, Shutdown, Tool};
 use komo_llm::EffortCapabilities;
 use komo_store::Db;
@@ -40,7 +42,7 @@ const DRAIN: std::time::Duration = std::time::Duration::from_secs(10);
 #[derive(Debug, thiserror::Error)]
 pub enum ServiceError {
     #[error(transparent)]
-    Config(#[from] komo_config::ConfigError),
+    Config(#[from] komo_app::config::ConfigError),
     #[error(transparent)]
     Lock(#[from] LockError),
     #[error("打不开数据库：{0}")]
@@ -64,7 +66,7 @@ pub struct ServiceOptions {
     /// [`RoutingStream`](komo_llm::RoutingStream)。
     pub stream: Option<Arc<dyn komo_llm::ModelStream>>,
     /// 测试注入的记忆后端；`None` = 按 `[memory.hindsight]` 造。
-    pub memory_backend: Option<Arc<dyn crate::app::memory::Backend>>,
+    pub memory_backend: Option<Arc<dyn komo_app::memory::Backend>>,
     /// 共享 agent 目录（`~/.agents/skills`）按**哪个家目录**算；
     /// `None` = 当前用户的家目录（§5.6）。
     ///
@@ -125,8 +127,8 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let instance_id = komo_kernel::types::ids::uuid_v7_at(clock.now()).to_string();
     let token = random_token();
-    let home = komo_config::resolve_home(options.home.as_deref()).map_err(|e| {
-        komo_config::ConfigError::Io {
+    let home = komo_app::config::resolve_home(options.home.as_deref()).map_err(|e| {
+        komo_app::config::ConfigError::Io {
             path: options.home.clone().unwrap_or_default(),
             message: e.to_string(),
         }
@@ -139,7 +141,7 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
     } else {
         None
     };
-    let prepared_migration = komo_config::prepare_bot_migration(&home, clock.now())?;
+    let prepared_migration = komo_app::config::prepare_bot_migration(&home, clock.now())?;
 
     // 1. 读配置。**校验不过一个快照都不装**（§3 第 1 步）。
     let load = LoadOptions::at(&home);
@@ -181,17 +183,17 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
     let (tools, codemode, mcp) = build_tools(&config, &instance_id, &detach_slot).await;
 
     // 钩子要等 `GatewayState` 造好才找得到它，环用槽断开（`app::runtime::assemble`）。
-    let state_slot = crate::app::runtime::assemble::new_slot();
+    let state_slot = komo_app::runtime::assemble::new_slot();
     let stream = options
         .stream
         .clone()
         .unwrap_or_else(|| state::build_stream(&snapshot, &config, &EffortCapabilities::builtin()));
-    let core = crate::app::runtime::DurableCore::open(
+    let core = komo_app::runtime::DurableCore::open(
         &home,
         Arc::clone(&clock),
         stream,
-        crate::app::runtime::assemble::build_hooks(&state_slot),
-        crate::app::runtime::assemble::build_orchestration(&state_slot),
+        komo_app::runtime::assemble::build_hooks(&state_slot),
+        komo_app::runtime::assemble::build_orchestration(&state_slot),
         codemode.clone(),
     )
     .await
@@ -232,7 +234,7 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
     }
 
     // Phase 2：在任何恢复或同步定时前把 durable.db / aux.db / Hindsight 里的旧 agent id 迁成 UUID。
-    if let Err(error) = crate::app::bot::migrate::finish(&state.app, prepared_migration)
+    if let Err(error) = komo_app::bot::migrate::finish(&state.app, prepared_migration)
         .await
         .map_err(ServiceError::Store)
     {
@@ -242,7 +244,7 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
 
     let shutdown = Shutdown::new();
     // 把 `App` 交给钩子，然后才开始调度（编排走 harness，后台作业由 `JobRunner` 接）。
-    crate::app::runtime::assemble::wire(&state_slot, &state.app, &detach_slot);
+    komo_app::runtime::assemble::wire(&state_slot, &state.app, &detach_slot);
     // 重启时的订阅顺序（W4a）：**订阅与看客都在引擎恢复之前就位**，恢复里结算的 run（崩溃时在飞的）
     // 产生的终态帧才不会落在没人听的空档里。顺序有讲究：
     //   1. feed——提交 → SSE 帧（看客读的就是它推进 hub 的帧）；
@@ -250,10 +252,10 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
     //   3. blob 引用检查——恢复一开始 `execute` 阶段的任务会把读不到的输出当成"没有结果"重判，
     //      所以要先让这些任务 `faulted`；
     //   4. 看客与未结算输入的小任务（`wait_submission` 内部会 `resume`，所以排在 3 之后）。
-    crate::app::chat::feed::spawn(&core, &state.app.hub, &shutdown).await;
-    crate::app::chat::chats::attention::spawn(&state.app, &shutdown);
-    crate::app::chat::sessions::lifecycle::boot(&state.app).await;
-    crate::app::runtime::background::watch::reattach(&state.app).await;
+    komo_app::chat::feed::spawn(&core, &state.app.hub, &shutdown).await;
+    komo_app::chat::chats::attention::spawn(&state.app, &shutdown);
+    komo_app::chat::sessions::lifecycle::boot(&state.app).await;
+    komo_app::runtime::background::watch::reattach(&state.app).await;
     core.resume();
     // 窗口探测放后台，不挡 `Gateway 就绪`。
     state.spawn_window_probes();
@@ -297,10 +299,10 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
     if let Err(error) = state.warm_aux_db().await {
         tracing::warn!(%error, "aux.db 的首次写没做成");
     }
-    crate::app::bot::look_around::sync_jobs(&state.app).await;
+    komo_app::bot::look_around::sync_jobs(&state.app).await;
 
     // 8. 后台循环：feed 与看客已在 `core.resume()` 之前起好（上面），这里只起 resume 之后的。
-    crate::app::runtime::background::spawn(&state.app, &shutdown);
+    komo_app::runtime::background::spawn(&state.app, &shutdown);
     // Telegram 备用入口的长轮询（接入层任务，没配就不起，`docs/telegram.md`）。
     crate::telegram::spawn(&state, &shutdown);
 

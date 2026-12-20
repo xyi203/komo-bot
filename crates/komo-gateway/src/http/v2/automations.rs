@@ -1,4 +1,4 @@
-//! `komo automation …`（`docs/lean.md` §2.2）：HTTP 路由适配层，产品逻辑在 `crate::app::automation`。
+//! `komo automation …`（`docs/lean.md` §2.2）：HTTP 路由适配层，产品逻辑在 `komo_app::automation`。
 
 use axum::extract::{Path, Query, State};
 use axum::routing::{get, post};

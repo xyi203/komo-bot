@@ -134,7 +134,7 @@ pub fn file_note(path: &Path) -> String {
     )
 }
 
-pub use crate::app::attachment::attachment_label;
+pub use komo_app::attachment::attachment_label;
 
 #[cfg(test)]
 mod tests {

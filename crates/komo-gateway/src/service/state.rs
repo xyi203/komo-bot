@@ -7,14 +7,14 @@ use std::ops::Deref;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use komo_config::ConfigHolder;
+use komo_app::config::ConfigHolder;
 use komo_kernel::traits::{Clock, GatewayError, LlmClient};
 use komo_llm::EffortCapabilities;
 use komo_store::Db;
 
-pub(crate) use crate::app::build_stream;
-use crate::app::notify::{Notifier, NotifyEvent};
-pub use crate::app::{
+pub(crate) use komo_app::build_stream;
+use komo_app::notify::{Notifier, NotifyEvent};
+pub use komo_app::{
     AUX_DB_FILE, App, AppAssembly, SwappableLlm, SystemClock, UnconfiguredLlm, protected_paths,
 };
 
@@ -110,12 +110,12 @@ impl GatewayState {
         self.app.spawn_window_probes();
     }
 
-    /// 热重载配置（委托给 [`crate::app::reload::reload`]）。
+    /// 热重载配置（委托给 [`komo_app::reload::reload`]）。
     pub async fn reload(
         &self,
-    ) -> Result<komo_kernel::protocol::http::ConfigReloadResponse, crate::app::error::OperationError>
+    ) -> Result<komo_kernel::protocol::http::ConfigReloadResponse, komo_app::error::OperationError>
     {
-        crate::app::reload::reload(&self.app).await
+        komo_app::reload::reload(&self.app).await
     }
 }
 
@@ -135,14 +135,14 @@ pub struct Assembly {
     pub caps: EffortCapabilities,
     pub db: Db,
     /// 新存储的核心。
-    pub durable: Arc<crate::app::runtime::DurableCore>,
+    pub durable: Arc<komo_app::runtime::DurableCore>,
     pub clock: Arc<dyn Clock>,
     pub instance_id: String,
     pub token: String,
     /// 测试注入的模型后端；`None` = 按配置造。
     pub llm: Option<Arc<dyn LlmClient>>,
     /// 测试注入的记忆后端；`None` = 按 `[memory.hindsight]` 造（没配就没有）。
-    pub memory_backend: Option<Arc<dyn crate::app::memory::Backend>>,
+    pub memory_backend: Option<Arc<dyn komo_app::memory::Backend>>,
     /// 共享 agent 目录（`~/.agents/skills`）按哪个家目录算；`None` = 当前用户的家目录。
     pub shared_home: Option<PathBuf>,
     pub tools: Vec<Arc<dyn komo_kernel::traits::Tool>>,

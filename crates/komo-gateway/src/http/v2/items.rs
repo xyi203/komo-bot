@@ -1,6 +1,6 @@
 //! Item 的评论、提问与答复（`komo item comment [--ask]` / `answer`，`docs/slim.md` §6）。
 //!
-//! 只做协议转换：解析请求 → 调 [`crate::app::item::Items`] → 写响应。
+//! 只做协议转换：解析请求 → 调 [`komo_app::item::Items`] → 写响应。
 
 use axum::extract::{Path, State};
 use axum::routing::post;

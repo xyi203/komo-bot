@@ -19,7 +19,7 @@
 
 use std::sync::Arc;
 
-use komo_agent::context::compaction::SUMMARY_FOOTER;
+use komo_app::agent::context::compaction::SUMMARY_FOOTER;
 use komo_gateway::service::test_support::harness::{
     FakeLlm, Home, call_round, config_toml, text_round,
 };

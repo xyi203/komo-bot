@@ -65,8 +65,6 @@ komo-store     `durable/`: `Line` (the single commit line), Turso `Storage`, DDL
 komo-llm       Model layer: protocol adapters (stateless `ModelStream`, `RoutingStream`,
                `codex_auth`) · telemetry (model-call spans) · effort table · `Secrets`
                (credential values). Depends on kernel only.
-komo-config    config.toml / .env parse + validate · `ConfigHolder` (hot reload) · `edit`.
-               Depends on kernel + llm.
 komo-tools     tools/{read,edit,bash,codemode,mcp} (called inside codemode scripts; the model sees
                only `codemode`) · tool catalog (`executor::ToolExecutor`) · codemode (worker +
                `ScriptEngine` seam, djs TS/JS engine) · MCP client + login · child-process
@@ -74,21 +72,28 @@ komo-tools     tools/{read,edit,bash,codemode,mcp} (called inside codemode scrip
                drives tool tasks). Orchestration is `komo` commands, not tools.
 komo-runtime   `durable/`: Task engine + harness (generation / tool / inbox /
                compaction / orchestration / codemode / landing, the agent loop organised
-               by pi's hooks) · `durable::memory` · cron scheduler.
-komo-agent     AgentProfile → 能力面选择 · skills 发现与目录 ·
-               系统段装配（context：system_sections、task_contract_block、project_update_block，压缩摘要提示）。
-               只依赖 kernel，不执行；runtime 不依赖它，Gateway 组装两边。
-               值类型（AgentProfile/AgentSurface）留在 kernel。
-komo-gateway   axum routes (`http/v2`) · `service/durable` (DurableCore + hooks; chats/ ·
-               sessions/ · submit/ · interventions/ · feed/ · background/) · SSE · auth · lock/discovery ·
-               web (Host guard · static shell, switchable) · push (Web Push: VAPID + subscriptions) ·
-               telegram (fallback entry: operator-only long poll, text in/out, notices) ·
-               memory (Hindsight backend + retain pump + recall / retain / migrate, docs/lean.md §5) · launchd/systemd · web attachment inbox ·
-               intervention rendering · config reload · items (`item/`: `ItemManager`, formerly
-               goals / areas, docs/slim.md §6; the komo-items crate was merged here 2026-12-18) ·
-               `secrets` (secret filter) and `evidence` ("what the user said in this Run"), shared by
-               items and the retain pump. Memory is Hindsight (`memory/`); the two Durable seams —
-               `SessionEvents`, `MemoryWorkLog` — live in runtime `durable::memory`.
+               by pi's hooks) · `durable::memory` · `cron` scheduler (renamed from
+               `scheduler/`). Production code has no `komo-store` dependency (dev-only for
+               conformance/recovery tests) and never depends on `komo-app`.
+komo-app       Product layer (merged `komo-config` and `komo-agent` plus the 8 product
+               subsystems): `config/` (config.toml / .env parse + validate, `ConfigHolder`
+               hot reload, `edit`, `reload`) · `agent/` (`AgentProfile` → capability surface,
+               skills discovery/catalog, system section assembly `context`) · `bot/` · `chat/` ·
+               `item/` (`ItemManager`, formerly goals/areas, docs/slim.md §6) · `worker/` ·
+               `automation/` · `memory/` (Hindsight backend + retain pump, docs/lean.md §5) ·
+               `activity/` · `events/` (`SharedHub`) · `notify/` (channel-agnostic business
+               notices) · `runtime/` (DurableCore, hooks, background loops) · `attachment` ·
+               `idempotency` · `secrets` · `evidence` · `error`. Depends on kernel, runtime,
+               store (constructors & repo types only), llm, tools; never sees `axum`, `ring`,
+               `flate2`, or `komo-gateway`.
+komo-gateway   Access layer only: axum routes (`http/v2`), `sse/` (writes `events` as HTTP SSE),
+               `web` (Host guard · static shell, switchable), `auth` / `oidc` (OIDC login, web
+               sessions, device tokens), `inbox` (web attachment inbox), `push` (Web Push: VAPID +
+               subscriptions, renders `notify`), `telegram` (fallback entry: operator-only long
+               poll, text in/out, renders `notify`), `lock` / discovery, `service/units`
+               (launchd/systemd), `telemetry`, `service/state` (`GatewayState = App + access
+               layer`), `service/test_support` facade. Re-exports `config` / `skills`
+               (`komo-app`), `codex_auth` (`komo-llm`), `mcp_auth` (`komo-tools`) for the bin.
 komo-client    HTTP + SSE client · discovery · command output (CLI subcommands).
                Depends on kernel only.
 komo (bin)     clap dispatch (incl. the hidden `__codemode-worker`, whose
@@ -96,18 +101,17 @@ komo (bin)     clap dispatch (incl. the hidden `__codemode-worker`, whose
                telemetry init — nothing else.
 ```
 
-Dependencies point downward only: `kernel ← llm ← tools ← runtime`, `kernel ← llm ← config`
-(tools does not depend on config), `kernel ← store ← runtime`,
-`runtime ← gateway`, `kernel ← agent ← gateway`, and `kernel ← client`, meeting in the bin
-(which also takes `komo-tools` for `__codemode-worker`). Gateway uses llm / config / tools /
-store types directly (store: constructors and repo types only).
-`gateway` never sees toasty; `runtime` and the crates under it (kernel / llm / tools / store)
-never see axum and never depend on `agent`; only `runtime` (besides gateway)
-depends on `store`; `client` knows only protocol types.
-Inside `komo-gateway`, `http/` depends on `service/`, never the other way: a service
-that needs something an HTTP handler builds (summaries, aggregations) takes it from a
-`service/` module both share, and service functions return `OperationError`, not
-`ApiFailure`. The one exception is `service::start` wiring the router at boot.
+Dependencies point downward only (9 crates): `kernel ← llm ← tools ← runtime ← app ← gateway`,
+`kernel ← store ← app`, `kernel ← store/llm/tools/runtime ← gateway`, and `kernel ← client`,
+meeting in the bin (which also takes `komo-tools` for `__codemode-worker`).
+`komo-runtime` has no `komo-store` production dependency (only dev-dependency for
+conformance/recovery tests) and never depends on `komo-app`. `komo-app` never sees `axum`,
+`ring`, `flate2`, or `komo-gateway` (enforced at compile time). `gateway` never sees `toasty`;
+`runtime` and the crates under it (kernel / llm / tools / store) never see `axum`; `client`
+knows only protocol types.
+Inside `komo-gateway`, `http/` does protocol conversion and delegates to `komo-app` methods
+(returning `OperationError`, not `ApiFailure`, across the app boundary), never the other way.
+The one exception is `service::start` wiring the router at boot.
 
 ## Rules that are structural, not stylistic
 
@@ -225,11 +229,11 @@ implemented, unapproved draft, or superseded.
 - Tools: `docs/mcp.md` (MCP servers, codemode exposure) and `docs/confirm.md`
   (trigger-started Runs are refused `outward` tools until the owner answers) are current specs.
 - Agent layer: `docs/bot.md` and `docs/agent.md` record the implemented
-  `komo-agent` refactor; code comments cite their sections, but their
+  `komo-agent` refactor (merged into `komo-app::agent` in 2026-12-20); code comments cite their sections, but their
   descriptions of the old Gateway code (`segment.rs`, `prepare_segment`) are stale.
-- Memory: the built-in store was removed in lean stage 5; Hindsight is the only backend (gateway `memory/`).
+- Memory: the built-in store was removed in lean stage 5; Hindsight is the only backend (`komo-app` `memory/`).
   The old spec `docs/memory.md` was deleted 2026-12-18; §9.x numbers left in code and docs refer to it (git history).
-  Items (formerly goals/areas) live in gateway `item/`.
+  Items (formerly goals/areas) live in `komo-app` `item/`.
 - Observability: `docs/observability.md` — OpenTelemetry traces/metrics, logs,
   operator views. Telemetry is never a source of truth; nothing reads it back.
   The first version is live; the 2026-10-26 rewrite for the new store is not.

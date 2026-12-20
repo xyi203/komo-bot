@@ -4,7 +4,7 @@
 
 本文定义一个全新项目。Komo 是程序名称；架构只依据本文的需求与约束。
 
-v0.8 相对 v0.7 的变化：状态数据库改为 Turso + toasty（§8.2；2026-10-25 起会话存储整个换成 pi-durable 的提交模型，见下）；工程结构曾为十二个 crate，渠道删除后是十一个（2026-09-22 抽出 `komo-agent`，2026-10-30 抽出 `komo-channel`（2026-11-13 随渠道删除），2026-11-10 从 runtime 抽出 `komo-llm` / `komo-config` / `komo-tools` / `komo-memory`），编译预算列为验收项（§13.4）；聊天渠道（飞书 / Telegram / WeChat）曾进入首版，已于 2026-11-13 删除（§11），TUI 已于 2026-11-12 删除，对话在网页里；新增 Skills（§5.6）；补齐 trait 清单（§13.5）；配置热重载，改 config.toml / .env 不重启 Gateway（§3）。全新实现，不迁移旧代码与旧数据。
+v0.8 相对 v0.7 的变化：状态数据库改为 Turso + toasty（§8.2；2026-10-25 起会话存储整个换成 pi-durable 的提交模型，见下）；工程结构曾为十二个 crate，渠道删除后是十一个（2026-09-22 抽出 `komo-agent`，2026-10-30 抽出 `komo-channel`（2026-11-13 随渠道删除），2026-11-10 从 runtime 抽出 `komo-llm` / `komo-config` / `komo-tools` / `komo-memory`），2026-12-18–20 按 `docs/crate.md` 收敛为 9 个 crate（`komo-items` / `komo-config` / `komo-agent` 及产品子系统并入新增的 `komo-app`，`komo-runtime` 去掉对 `komo-store` 的生产依赖），编译预算列为验收项（§13.4）；聊天渠道（飞书 / Telegram / WeChat）曾进入首版，已于 2026-11-13 删除（§11），TUI 已于 2026-11-12 删除，对话在网页里；新增 Skills（§5.6）；补齐 trait 清单（§13.5）；配置热重载，改 config.toml / .env 不重启 Gateway（§3）。全新实现，不迁移旧代码与旧数据。
 
 2026-10-25：存储与 agent loop 整套采用 pi-durable 的提交模型（`docs/storage-durable.md`）：`durable.db` 是唯一权威（entry 不可变、task / submission / document、一条提交线、effect sandwich），events.jsonl 退成导出格式，会话树用 fork 表达，loop 按 pi 的钩子组织、跑在 Task 引擎上（§6、§8）。不迁移旧数据：旧 `sessions/*/events.jsonl` 与 `state.db*` 原地留着，新版本不读。§6、§8 与下文凡写到存储的地方都按新存储；被替换的旧机制已在 v0.8 存储重写中移除。
 
@@ -1339,10 +1339,6 @@ komo-llm       模型这一层：生成协议适配器（无状态 `ModelStream`
                内置记忆删除。）
                deps: kernel, reqwest, tokio, grep（上下文超长的报错匹配）, base64, tempfile, futures-util
 
-komo-config    config.toml / .env 的解析与校验、`ConfigHolder`（§3 热重载）、在原文上改配置（`edit`）。
-               deps: kernel, komo-llm（生成协议名、effort 声明表、`Secrets`）, toml, toml_edit, serde_ignored,
-               dotenvy, arc-swap, reqwest（只用 `Url`）
-
 komo-tools     tools/{read,edit,bash,codemode,mcp,…}（都在 codemode 脚本里调用，模型只看到 `codemode`）、
                工具目录（`executor::ToolExecutor`）、codemode（djs worker 与协议，`komo __codemode-worker`
                的函数体也在这里）、MCP 客户端与登录（`mcp` / `mcp_auth`）、子进程登记（`recovery`）、
@@ -1355,29 +1351,35 @@ komo-runtime   `durable/`：Task 引擎（`engine` / `scheduler` / `runtime` / `
                （`harness/{generation,tool,inbox,live,system,compaction,orchestration,codemode,nested,landing,…}`，
                按 pi 的钩子组织的 agent loop，§6；`landing` 是工具结果落地的小函数，`orchestration::report`
                里有 `task` 交回前的 `check_contract` 复验）、记忆的 durable 接缝（`durable::memory`：
-               `SessionEvents` / `MemoryWorkLog`）、cron scheduler。日常改动落在这里；它从不重新展开 toasty 宏。
-               deps: kernel, store, komo-llm, komo-tools, tokio, tokio-util, arc-swap, jiff。
-               生产代码对 store 只剩 `durable/memory.rs` 一处 `models::SessionKind`，其余经 kernel 的 `Storage`。
-               不依赖 komo-agent。
+               `SessionEvents` / `MemoryWorkLog`）、`cron` 调度（原 `scheduler/`）。日常改动落在这里；
+               它从不重新展开 toasty 宏。
+               deps: kernel, komo-llm, komo-tools, tokio, tokio-util, arc-swap, jiff, futures-util。
+               **无 `komo-store` 生产依赖**（仅 dev-dependency 跑一致性与恢复测试）。不依赖 komo-app。
 
-komo-agent     Agent 的身份、能力与上下文装配（`docs/bot.md` 批次 1，2026-09-22 抽出）：
-               Profile → 能力面选择（`surface_of`，目录里没有的名字不算数）、skills 发现与
-               目录行（`SkillRegistry`，§5.6）、系统段装配
-               （`context`：`system_sections`、`task_contract_block`、`project_update_block`，压缩摘要提示）。
-               只描述"要做什么"，
-               不执行；值类型（`AgentProfile` / `AgentSurface`）留在
-               kernel（协议与记录类型按它们定形，搬出来会把依赖指反）。
-               deps: kernel, serde_json, tracing。
+komo-app       Komo 应用层（`docs/crate.md`；2026-12-20 抽出，并入原 `komo-config` 与 `komo-agent` 及
+               8 个产品子系统）：`config/`（config.toml / .env 解析与校验、`ConfigHolder` 热重载、`edit` 与 `reload`）、
+               `agent/`（`surface_of`、skills 发现与目录 `SkillRegistry`、系统段装配 `context`；值类型留在 kernel）、
+               `bot/`（bot 设置与文档、bot 间消息、开局模板、主动看看）、`chat/`（会话、提交、订阅、介入）、
+               `item/`（`ItemManager`，原 goals / areas，`docs/slim.md` §6；仓储经 kernel 的 `ItemRepo`）、
+               `worker/`（后台 Agent）、`automation/`（一次性唤醒、重复定时、触发收尾）、
+               `memory/`（Hindsight 后端 + retain 泵）、`activity/`（动态页、用量聚合）、
+               `events/`（`SharedHub`）、`notify/`（不含 URL / 按钮的业务通知）、
+               `runtime/`（`DurableCore`、hooks 装配、后台循环）、`attachment`、`idempotency`、
+               `secrets`（凭证识别与遮挡）、`evidence`（"这个 Run 里用户说过的话"）、`error`。
+               绝不依赖 `axum`、`ring`、`flate2` 或 `komo-gateway`（含 dev-dependencies）。
+               deps: kernel, runtime, store（仅构造函数与 repo 类型）, komo-llm, komo-tools, reqwest,
+               arc-swap, toml, toml_edit, serde_ignored, dotenvy, tempfile, tokio, uuid, jiff,
+               futures-util, base64
 
-komo-gateway   axum 路由（§13.1）、SSE、认证、进程锁与发现文件、launchd/systemd 集成、
-               `service/durable/`（`DurableCore`：引擎 + harness + 钩子装配、会话与树服务、feed / watch / lifecycle / interventions / cron 接线）、
-               `service/` 的产品逻辑（items / automations / activity / bots …）、事项本体（`item/`：`ItemManager`，原 goals / areas，
-               `docs/slim.md` §6；仓储经 kernel 的 `ItemRepo`）、凭证识别与遮挡（`secrets`）、"这个 Run 里用户说过的话"证据（`evidence`）、`http/v2/`、网页附件收件箱、
-               Web Push（`push`）、Telegram 兜底入口（`telegram`）、记忆（`memory`：Hindsight 后端 + retain 泵）；
+komo-gateway   接入层（§13.1）：axum 路由（`http/v2/`）、`sse/`（把 `events` 写成 HTTP SSE）、
+               `web`（Host 校验与静态壳，可关）、登录（OIDC 客户端、网页会话、设备令牌，`auth` / `oidc` / `http/auth`）、
+               网页附件收件箱（`inbox`）、Web Push（`push`，渲染 `notify`）、Telegram 兜底入口（`telegram`，渲染 `notify`）、
+               进程锁与发现文件（`lock`）、launchd/systemd（`service/units`）、遥测（`telemetry`）、
+               `service/state`（`GatewayState = App + 接入层资源`）与 `service/test_support` 门面。
+               为保持 bin 薄，转导 `komo_app::config`、`komo_app::agent::skills`、`komo_llm::codex_auth`、`komo_tools::mcp_auth`。
                聊天渠道进程宿主、Notifier、deliveries 已随渠道删除（§11）。
-               组装 runtime 与 agent（两者互不依赖）。
-               登录（OIDC 客户端、网页会话、设备令牌，`auth` / `oidc` / `http/auth`，§13.1「登录」）也在这里。
-               deps: kernel, runtime, llm, config, tools, agent, store, axum, tokio, reqwest, ring, base64, flate2
+               deps: kernel, app, runtime, llm, tools, store（仅构造函数与 repo 类型）, axum, tokio,
+               reqwest, ring, base64, flate2, jiff, arc-swap, futures-util（`tempfile` / `rustls` 仅 `test-support`）
 
 
 komo-client    HTTP + SSE 客户端、发现文件读取、`komo login` 存的远程登录记录（`remote`）、操作子命令的输出渲染（2026-11-12 删除 ratatui TUI）。
@@ -1390,25 +1392,18 @@ komo (bin)     clap 分发：`komo` / `komo web` → 打开 Gateway 地址；`ko
                opentelemetry 一族, tracing-subscriber, tracing-appender
 ```
 
-依赖只向下，三条支线在 bin 汇合（2026-12-18 按各 crate 的 `[dependencies]` 校准；同日 `komo-items` 并入 gateway 的 `item/`、`secrets`、`evidence`，工作区剩十个 crate）：
+依赖只向下，三条支线在 bin 汇合（2026-12-20 按各 crate 的 `[dependencies]` 校准：`komo-items`、`komo-config`、`komo-agent` 与产品子系统并入 `komo-app`，`komo-runtime` 去掉 `komo-store` 生产依赖，工作区剩九个 crate）：
 
 ```text
-kernel ← llm ← config ─────────────────────────┐
-kernel ← llm ← tools ──┐                       │
-kernel ← store ────────┴─ runtime ← gateway ───┤
-kernel ← store ←──────────────────── gateway   │
-kernel ← agent ←──────────────────── gateway ──┤
-kernel ← client ───────────────────────────────┴─ komo (bin，另直接依赖 tools)
+kernel ← llm ← tools ← runtime ─┐
+kernel ← store ─────────────────┴─ app ← gateway ──┐
+kernel ← store / llm / tools / runtime ← gateway   │
+kernel ← client ───────────────────────────────────┴─ komo (bin，另直接依赖 tools)
 ```
 
-gateway 除了 runtime 也直接用 llm / config / tools / store 的类型（装配是它的事）；bin 只为
-`__codemode-worker` 多依赖一条 komo-tools。
+gateway 除了 app 也仍直接引用少量下层类型（`auth` / `push` 的 repo、`http/config` 的 `llm`、`lock` / `http/mcp` / `http/v2/jobs` 的 `tools`、`telegram` / `sse` 的 `runtime`）；bin 只为 `__codemode-worker` 多依赖一条 komo-tools，并经 gateway 转导拿 `config` / `skills` / `codex_auth` / `mcp_auth`。
 
-`gateway` 直接依赖 store，但只用它的构造函数与仓储类型（`Db` / `Coordinator` / `Turso*Repo` / `RecoveryStore`），看不到 toasty 类型；`runtime` 看不到 axum，也**不依赖 agent**（装配是 gateway 的事）；`client` 只认协议类型。改服务端不重编 client；冷编时三条支线并行。2026-11-10 把 runtime 拆成五块（llm、config、tools、memory 抽出，runtime 留 durable 引擎与 harness；`komo-memory` 后于 2026-12-06 随内置记忆删除，记忆改由 gateway 接 Hindsight，同日 `komo-items` 独立成 crate）：
-先实测模块间引用，只拆没有环、不需要新 trait、几乎不用放宽可见性的部分（全程只有
-`ToolExecutor::codemode_fingerprint` 一处改成 `pub`）。llm 与 config 原本互相引用，靠把 effort 声明表与 `Secrets`
-挪进 llm 断开；工具结果落地的小函数与契约复验只有 harness 用，挪回 harness，tools 因此不认识 durable。
-durable 引擎（约 1.5 万行生产代码）与 harness 是汇聚点，没有再拆。前后实测见编译预算表下的记录。
+`gateway` 与 `app` 直接依赖 store，但只用它的构造函数与仓储类型（`Db` / `Coordinator` / `Turso*Repo` / `RecoveryStore`），看不到 toasty 类型；`app` 看不到 `axum` / `ring` / `flate2` / `gateway`（编译期强约束）；`runtime` 看不到 `axum`、不依赖 `app`、生产代码也不再依赖 `store`（冷编时可与 `turso` / `toasty` 并行编完）；`client` 只认协议类型。改服务端不重编 client；冷编时多条支线并行。2026-11-10 曾把 runtime 拆成五块（llm、config、tools、memory 抽出，`komo-memory` 后于 2026-12-06 随内置记忆删除），2026-12-18–20 再按 `docs/crate.md` 收敛到 9 个 crate 并补上 `komo-app` 应用层。前后实测见编译预算表下的记录。
 
 依赖清单与禁用项：
 
@@ -1419,20 +1414,20 @@ durable 引擎（约 1.5 万行生产代码）与 harness 是汇聚点，没有�
 | `reqwest` | `default-features = false, features = ["rustls-no-provider", "json", "stream", "charset", "form"]` | `rustls` 特性 = `__rustls-aws-lc-rs`；`no-provider` 后由 komo 在 `main` 里 `rustls::crypto::ring::default_provider().install_default()`，且必须在飞书 ws 线程启动之前。`form` 是 ChatGPT OAuth 的 token 端点要的 `application/x-www-form-urlencoded`（§13.3），只多拉 `serde_urlencoded` 一个纯 Rust 包 |
 | `rustls` | `default-features = false, features = ["ring"]` | 同上 |
 | `base64` | `0.22`；komo-llm（JWT）与 komo-tools（图片、codemode 的字节） | ChatGPT OAuth 的 access_token / id_token 是 JWT：只 base64url 解 payload，不验签（§13.3）。0.22.1 已经是依赖树里被拉得最多的一份（reqwest 等间接拉入），钉住它不再添一份重复版本；reqwest 自己另拉一份 0.23.1，是既有的重复，与本次改动无关 |
-| `tempfile` | 已在工作区（此前只在各 crate 的 `[dev-dependencies]` 里）；komo-llm、komo-config、komo-tools 的 `[dependencies]` | 凭证与配置文件的原子写（临时文件 + rename，§13.3、§3）——不引新包，只是把已有的测试依赖也用到生产代码里 |
+| `tempfile` | 已在工作区（此前只在各 crate 的 `[dev-dependencies]` 里）；komo-llm、komo-app（`config`）、komo-tools 的 `[dependencies]`（komo-gateway 仅 `test-support`） | 凭证与配置文件的原子写（临时文件 + rename，§13.3、§3）——不引新包，只是把已有的测试依赖也用到生产代码里 |
 | `tokio` | 按需特性，不用 `full` | kernel 不依赖 tokio |
 | `axum` | 默认（2026-12-06 起不再带 `tower-http/cors`） | 仅 gateway；gateway 自己直接声明 `tokio`（`rt-multi-thread`, `signal`, `fs`），不靠 axum 传递 |
 | `tower-http` | **已删除（2026-12-06，`a951e8c4`）**；删除前为 `0.7.1`，`default-features = false, features = ["cors"]` | 删除前只给 gateway 提供 CORS 层 |
 | `sha2` | `0.11` | 工作区自己用的版本（2026-11-24 移除 Monty 后依赖树里不再有它拉入的 `sha1` / 旧版摘要包） |
 | `croner` | `default-features = false`（W2 确认无 chrono 时的时刻表达） | 工作区只有 jiff 一套日期时间库；croner 4 默认特性拉进 chrono + derive_builder / darling / strum |
 | `grep`（原 `grep` + `ignore`） | `0.4`，`default-features = false`；现只剩 komo-llm（上下文超长的报错匹配）。`rg` 工具与 `ignore` 已于 2026-12-06（`a951e8c4`）随旧工具删除，下面是当时引入的理由 | 内嵌 ripgrep 的搜索与遍历，不起子进程：外部 `rg` 要么没装、要么各家版本不同，而遍历规则（隐藏文件、`.gitignore`、覆盖 glob）本来就该用这套实现。默认特性集是空的，写出来是钉住两件事：**不开 `pcre2`**（"正则语法 = Rust regex"是对模型可见的契约）与不引 SIMD 的 `avx-accel`。带进来的 13 个包（`globset`、`walkdir`、`termcolor`、`crossbeam-deque`、`encoding_rs_io`、`memmap2`、`bstr` 等）全是纯 Rust、无 C 工具链，且没有新的重复版本（2026-09-21 对 `cargo tree -d` 核过） |
-| `jiff` | `1.0`，默认特性（系统 tzdb + 系统时区）+ `serde`；除 komo-agent 外的全部 crate | **工作区唯一的日期时间库**（2026-11-20 起取代 `time` 0.3）：时刻 `Timestamp`、时长 `SignedDuration`、民用日期 `civil::Date`。`Timestamp` 自带的 serde 输出 RFC 3339，与原先 `time::serde::rfc3339` 逐字节相同（UTC、小数秒去尾零），旧 durable.db / 协议数据照读；截止日期仍只认 `YYYY-MM-DD`（`types::matter::iso_date`）。时区：runtime 的 cron `ZoneResolver`（IANA 区名 → 偏移，§10）；memory、gateway：Gateway 本地的今天；client：CLI 的时刻一律印成本机墙钟 + 偏移（`2026-09-25 14:00:00 +08:00`），偏移按每个时刻各自取。kernel 只用时刻、民用时间与固定偏移，不查 tzdb。2026-11-24 移除 `monty-types` 后 `jiff 0.2` 重复版本彻底消失；`time` 0.3 经 `tracing-appender`（bin 与 turso）间接留在树里，工作区代码不直接用 |
+| `jiff` | `1.0`，默认特性（系统 tzdb + 系统时区）+ `serde`；全部 crate（含 `komo-app`） | **工作区唯一的日期时间库**（2026-11-20 起取代 `time` 0.3）：时刻 `Timestamp`、时长 `SignedDuration`、民用日期 `civil::Date`。`Timestamp` 自带的 serde 输出 RFC 3339，与原先 `time::serde::rfc3339` 逐字节相同（UTC、小数秒去尾零），旧 durable.db / 协议数据照读；截止日期仍只认 `YYYY-MM-DD`（`types::matter::iso_date`）。时区：runtime 的 cron `ZoneResolver`（IANA 区名 → 偏移，§10）；memory、gateway：Gateway 本地的今天；client：CLI 的时刻一律印成本机墙钟 + 偏移（`2026-09-25 14:00:00 +08:00`），偏移按每个时刻各自取。kernel 只用时刻、民用时间与固定偏移，不查 tzdb。2026-11-24 移除 `monty-types` 后 `jiff 0.2` 重复版本彻底消失；`time` 0.3 经 `tracing-appender`（bin 与 turso）间接留在树里，工作区代码不直接用 |
 | `ring` | `0.17.14`，`default-features = false, features = ["alloc"]`；仅 komo-gateway | **Web Push（2026-11-14）也手写在它上面，不引 web-push crate**：RFC 8291 的 ECDH P-256（`agreement`）、HKDF-SHA256（`hkdf`）、AES-128-GCM（`aead`），RFC 8292 的 ES256 JWT（`ECDSA_P256_SHA256_FIXED_SIGNING`，签名正好是 JWT 要的 r‖s），无新依赖。OIDC ID token 的验签（RS256 `RSA_PKCS1_2048_8192_SHA256` / ES256 / EdDSA），`ring::signature` 直接验 JWK 里的公钥，不引 JWT / OIDC 库（`jsonwebtoken`、`openidconnect` 都要另选密码后端或再拉一串依赖）。**已在依赖树里**：rustls 的 ring provider 拉进来的同一个包，Cargo.lock 只在 komo-gateway 的依赖列表里多一行，不新增包也不新增重复版本 |
-| `base64` | `0.23.1`（工作区那份）；komo-gateway 新增直接依赖 | 解 JWT 的三段与 JWKS 的 `n` / `e` / `x` / `y`（base64url）；不新增包 |
+| `base64` | `0.23.1`（工作区那份）；komo-app（`activity`）与 komo-gateway 直接依赖 | 解 JWT 的三段与 JWKS 的 `n` / `e` / `x` / `y` 以及分页游标（base64url）；不新增包 |
 | `uuid` | 工作区特性加 `v4`（原有 `v7`、`serde`） | `komo-kernel::pkce::random_token` 用 `Uuid::new_v4` 取操作系统随机数拼 32 字节令牌（Gateway 的 `lock::random_token` 早就这么用，只是靠别的 crate 把 `v4` 带进来；kernel 单独编译时要自己声明）。不新增包 |
-| `arc-swap` | 默认；komo-config（`ConfigHolder`）与 komo-runtime（harness 钩子） | §3 热重载的唯一 `Arc<ConfigSnapshot>` 原子替换 |
-| `toml_edit` | `0.25`，默认特性；仅 komo-config（`edit`） | §3「从 Web 改模型配置」：在 `config.toml` 原文上改并保留注释与键序。与 `toml 1.1` 共用 `toml_parser` / `toml_datetime` / `toml_writer`，不多出重复版本 |
-| `serde_ignored` | `0.1`，默认；仅 komo-config | §3 的「不认识的键只警告」：包住 `toml::Deserializer`，把每个被忽略的键路径交给回调。只依赖 `serde`，不进别的 crate 的图 |
+| `arc-swap` | 默认；komo-app（`ConfigHolder` / `SwappableLlm`）、komo-runtime（harness 钩子）与 komo-gateway | §3 热重载的唯一 `Arc<ConfigSnapshot>` 原子替换 |
+| `toml_edit` | `0.25`，默认特性；仅 komo-app（`config::edit`） | §3「从 Web 改模型配置」：在 `config.toml` 原文上改并保留注释与键序。与 `toml 1.1` 共用 `toml_parser` / `toml_datetime` / `toml_writer`，不多出重复版本 |
+| `serde_ignored` | `0.1`，默认；仅 komo-app（`config`） | §3 的「不认识的键只警告」：包住 `toml::Deserializer`，把每个被忽略的键路径交给回调。只依赖 `serde`，不进别的 crate 的图 |
 | 判断后端（TypeSafe「System One」，**已删除**：2026-12-06 `a951e8c4` 随内置记忆移除） | **不新增依赖**：走已有的 `reqwest`（`rustls-no-provider`）+ 同一个 ring provider；凭证只从 `.env` 的 `TYPESAFE_API_KEY` 读 | §9.4 的可选重排用它。默认关；开着时才会发请求，且会把候选记忆的正文（截到 200 字符）发给第三方端点 |
 | `tracing-subscriber` / `rustls`（**dev-only**） | komo-llm 的 `[dev-dependencies]`（komo-memory 已删除）；`tracing-subscriber` 另在 komo-llm 的 `test-support` 后面（`telemetry::capture`） | 前者用来抓 §47/§48 的行内指标做断言，后者让真机验收测试自己装一次 crypto provider（装 provider 是进程的事，见上面 `reqwest` 行）。**不进发布构建** |
 | `proptest`（**dev-only**） | `1`，`default-features = false, features = ["std"]`；kernel / store / llm / runtime / gateway / client 的 `[dev-dependencies]` | 不变量的随机化验证（`docs/invariants.md`）：纯函数与小状态机用随机输入、随机操作序列对照模型。**不进发布构建** |
@@ -1525,6 +1520,13 @@ load average 11–40，绝对数只能看相对。拆分前用 `git archive 1f36
 - 关键路径：`turso_core` 36.8s → `turso_sdk_kit` / `turso_sync_sdk_kit` → `toasty-driver-turso` 4.7s → `toasty` 2.9s → `komo-store` 8.8s → `komo-runtime` 5.2s → `komo-gateway` 23.5s → `komo`（bin）9.1s。gateway 是 komo 自己最贵的单元，也是关键路径上最后一个库。
 - komo 各 crate 单元耗时：kernel 27.2s（与 `turso_core` 并行，不在关键路径上）、gateway 23.5s、bin 9.1s、store 8.8s、llm 5.9s、tools 5.5s、runtime 5.2s、config 3.7s、client 2.9s、agent 1.7s、items 1.2s。第三方最贵的是 `turso_core` 36.8s、`djs-core` 26.3s、`rmcp` 14.3s。
 - 增量 `cargo check --workspace`（同一 target，`touch` 后）：runtime `lib.rs` 2.6s、gateway `lib.rs` 1.7s、kernel `lib.rs` 4.2s。
+
+**2026-12-20 9-crate 收敛后重测**（`7a11606d`，`docs/crate.md` 步骤 1–6 全部完成后；本机 macOS Apple M5 Pro 15 核，rustc 1.100.0；独立空 target `/tmp/komo-bench-target` 冷编 `cargo build --workspace --timings`；测量时机器 load average 2.0–2.8，负载与核心数低于/多于 2026-12-18 基线，**绝对墙钟不可直接等比比较**，重在看关键路径结构与各 crate 占比）：
+
+- 冷编墙钟 **53.31s**，532 个编译单元，`Cargo.lock` 486 个包（均较基线少 2）。
+- 关键路径：`turso_core` 14.07s → `turso_sdk_kit` 0.97s → `turso_sync_sdk_kit` 0.91s → `turso` 0.24s → `toasty-driver-turso` 3.82s → `toasty` 2.15s → `komo-store` 7.13s → `komo-app` 9.58s → `komo-gateway` 7.64s → `komo`（bin）1.86s。**结构变化**：步骤 6 去掉 `komo-runtime` → `komo-store` 生产依赖后，`komo-runtime`（4.62s）不再卡在 `turso` / `toasty` 后面，改为与 `turso_core` 并行编完（18.37s–22.99s，先于 `toasty-driver-turso` 结束）。
+- komo 各 crate 单元耗时：app 9.58s、kernel 7.64s（并行）、gateway 7.64s、store 7.13s、runtime 4.62s（并行）、tools 2.99s（并行）、bin 1.86s、llm 1.39s（并行）、client 0.73s（并行）。第三方最贵的是 `turso_core` 14.07s、`djs-core` 8.00s / 7.76s、`rmcp` 3.91s、`toasty-driver-turso` 3.82s。
+- 增量 `cargo check --workspace`（同一 target，`touch` 后）：`komo-runtime` `lib.rs` **1.43s**（重检 runtime / app / gateway / bin）、`komo-app` `lib.rs` **1.09s**（重检 app / gateway / bin）、`komo-gateway` `lib.rs` **0.55s**（仅重检 gateway / bin）、`komo-kernel` `lib.rs` **2.78s**（全量 9 个 crate）。只改接入层 handler 时增量 check 最快。
 
 ### 13.5 trait 边界
 

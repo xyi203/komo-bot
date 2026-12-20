@@ -1,6 +1,6 @@
 # 应用层 komo-app 与 crate 收敛（定稿）
 
-2026-12-18 定稿。11 个 crate 收敛到 **9 个**，并补上缺失的应用层：
+2026-12-18 定稿，**2026-12-20 步骤 1–6 全部完成**（`7a11606d`）。11 个 crate 收敛到 **9 个**，并补上缺失的应用层：
 
 ```text
 Gateway   如何访问 Komo（HTTP / SSE / 网页 / 登录 / Telegram / Web Push / 进程）
@@ -111,14 +111,14 @@ komo-gateway/src/
 
 | 步 | 内容 | crate 数 |
 |---|---|---|
-| 1 | **提交 items 并入 gateway**：`item/`、`secrets.rs`、`evidence.rs` 与文档同步。已完成待提交：workspace check、fmt 通过，gateway 测试 604 过 0 败 | 10 |
-| 2 | **`docs/architecture-review.md` 行为修复**，各自带测试：手动关联 Worker 时校验目标；Automation 创建幂等改为持久化（现在只有进程内缓存）；Item 状态更新失败不再只打 warn | 10 |
-| 3 | **在 gateway 内建 `app/` 模块并解开接入层耦合**：`SharedHub` 移入 `app/events`；通知改为业务通知，URL / 按钮由 push、telegram 各自渲染；拆 `GatewayState` 为 App（业务资源）与 GatewayState（App + 接入层资源），hooks 直接持有所需资源 | 10 |
-| 4 | **子系统逐个搬进 `app/`**：item → worker → automation → chat → bot → memory → activity → runtime，一个子系统一个提交，同时收接口到 `pub(crate)`、把 handler 里的产品逻辑收进 app 方法；补一套 **app 级测试驱动**（现在的 `test_support/harness.rs` 起真 TcpListener，全走 HTTP） | 10 |
-| 5 | **提取 `komo-app` crate，并入 config 与 agent**：前提是 `app/` 里对 `axum`、`crate::http`、`sse`、`telegram`、`push` 的引用为零（grep 可查）；整体搬成 crate，`crates/komo-config/src` → `config/`，`crates/komo-agent/src` → `agent/`；gateway 转导 bin 要的 `config` / `skills`；删 runtime 的死 dev 依赖 | 11 → 9 |
-| 6 | **runtime 去掉对 store 的生产依赖**：生产代码只有 `durable/memory.rs` 用 `komo_store::models::SessionKind`，改由 kernel 提供或在接缝处传入；runtime `src/scheduler/`（实为 cron 调度）改名 `cron/` | 9 |
+| 1 | **提交 items 并入 gateway**：`item/`、`secrets.rs`、`evidence.rs` 与文档同步（已完成，`5893505c`） | 10 |
+| 2 | **`docs/architecture-review.md` 行为修复**，各自带测试：手动关联 Worker 时校验目标；Automation 创建幂等改为持久化；Item 状态更新失败不再只打 warn（已完成，`8bc433af`） | 10 |
+| 3 | **在 gateway 内建 `app/` 模块并解开接入层耦合**：`SharedHub` 移入 `app/events`；通知改为业务通知，URL / 按钮由 push、telegram 各自渲染；拆 `GatewayState` 为 App 与 GatewayState（已完成，`f8c27fe9`） | 10 |
+| 4 | **子系统逐个搬进 `app/`**：memory → item → automation → activity → worker → bot → chat → runtime，同时收接口、收回 handler 里的产品逻辑并补上 app 级无端口测试驱动（已完成，`5fd32b96`..`db7c3d95`） | 10 |
+| 5 | **提取 `komo-app` crate，并入 config 与 agent**：`app/` 对接入层引用为零；整体搬成 crate，`crates/komo-config/src` → `config/`，`crates/komo-agent/src` → `agent/`；gateway 转导 `config` / `skills`；删 runtime 死 dev 依赖（已完成，`49fd1e65`） | 11 → 9 |
+| 6 | **runtime 去掉对 store 的生产依赖**：生产代码不再依赖 `komo-store`（仅留 dev-dependency 跑一致性/恢复测试）；runtime `src/scheduler/` 改名 `cron/`（已完成，`7a11606d`） | 9 |
 
-步骤 5 完成后同步 AGENTS.md 与 `komo_bot.md` §13.4，并按 §7 条件重测编译。
+步骤 5–6 完成后已同步 `AGENTS.md` 与 `docs/komo_bot.md` §13.4，并按 §7 条件重测编译（见下）。
 
 ### 已知约束
 
@@ -140,7 +140,12 @@ komo-gateway/src/
 
 2026-12-18、`f515ce9d`、独立空 target 冷编：109.1s，关键路径 turso_core 36.8s → store 8.8s → runtime 5.2s →
 gateway 23.5s → bin 9.1s；items 1.2s、config 3.7s、agent 不在关键路径上。增量 check：runtime 2.6s、gateway 1.7s、kernel 4.2s。
-步骤 5 后同条件重测，记进 `komo_bot.md` §13.4。
+
+**2026-12-20 步骤 1–6 完成后重测**（`7a11606d`，macOS Apple M5 Pro 15 核，rustc 1.100.0，load average 2.0–2.8；基线为 10 核、load ~13，绝对墙钟不可直接等比比较，详见 `docs/komo_bot.md` §13.4）：
+
+- 独立空 target 冷编：**53.31s**（532 编译单元，`Cargo.lock` 486 包）。
+- 关键路径：`turso_core` 14.07s → `turso_sdk_kit` 0.97s → `turso_sync_sdk_kit` 0.91s → `turso` 0.24s → `toasty-driver-turso` 3.82s → `toasty` 2.15s → `komo-store` 7.13s → `komo-app` 9.58s → `komo-gateway` 7.64s → `komo`（bin）1.86s。`komo-runtime`（4.62s）不再依赖 `komo-store`，已移出关键路径并与 `turso_core` 并行编完。
+- 增量 `cargo check --workspace`：`komo-runtime` **1.43s**、`komo-app` **1.09s**、`komo-gateway` **0.55s**、`komo-kernel` **2.78s**。
 
 ## 8. 不做
 

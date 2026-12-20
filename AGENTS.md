@@ -1,260 +1,108 @@
 # AGENTS.md
 
-Guidance for coding agents working in this repository. `CLAUDE.md` is a
-symlink to this file — edit `AGENTS.md` only.
+Komo 是 Rust 个人 Agent 框架。`CLAUDE.md` 是本文件的符号链接，只编辑 `AGENTS.md`。
+现行规格是 `docs/komo_bot.md`，与本文件冲突时以规格为准。分层依据见 §13.4 和 `docs/crate.md`。
 
-komo v0.8 is a **from-scratch** Rust personal-agent framework. The design is
-`docs/komo_bot.md` and it is the single source of truth: when this file and
-the design disagree, the design wins and this file is wrong. Nothing here
-carries over from the implementation on `main`; do not read that branch for
-patterns.
+## 先决定改哪一层
 
-## Commands
+**产品逻辑默认写在 `komo-app`，保持 `komo-kernel` 和 `komo-runtime` 稳定。**
 
-```bash
-cargo build                    # cold build budget ≤ 60s (§13.4)
-cargo test --workspace         # ALWAYS --workspace; ~10 min cold — from komo's
-                               # bash tool pass timeout_secs ≥ 900
-scripts/install-local.sh       # release build → ~/.local/bin/komo (atomic) + web shell → ~/.local/bin/web → gateway restart;
-                               # --web-only rebuilds/swaps just the web (no restart needed), --no-web skips it;
-                               # worktrees share the main checkout's target/
+1. 找到负责这条业务规则的 App 模块，检查入口、调用方、持久化和已有测试。同一条规则只在一处实现。
+2. 优先复用现有方法和 hook。产品需求涉及核心层时，动手前简要说明 App 为什么做不到、哪条共享契约或执行保证必须改变。
+3. 只改必要的边界。已有业务类型放在 Kernel 中，不代表新业务规则也该放进去。不要为绕开核心改动在 App 复制状态机、拆开事务或另存一份事实。
 
-cargo fmt --check
-cargo tree -d                  # duplicate versions must be attributed to the dependency that brings them
-cargo build --timings          # rerun at the end of every phase, record in docs
+| 需求 | 修改位置 |
+| --- | --- |
+| Bot、对话、事项、Worker、自动化、记忆、活动、配置、Agent 策略 | `komo-app/src/` 下对应模块。通过 `komo-app/src/runtime/` 的 hook 和装配代码接入执行引擎 |
+| HTTP、SSE、鉴权、静态资源、Telegram、推送 | `komo-gateway`。handler 解析请求、调用 App、转换响应。App 返回 `OperationError`，Gateway 映射为 `ApiFailure` |
+| 模型适配、工具执行、存储实现 | 分别在 `komo-llm`、`komo-tools`、`komo-store` |
+| CLI 与界面 | `komo` 做命令分发，`komo-client` 负责 HTTP/SSE 与命令输出。网页和桌面壳在 `apps/client/`、`apps/desktop/` |
+| Task 调度、Agent Loop、检查点、重试与恢复 | `komo-runtime`。保持执行、提交和恢复语义一致 |
+| 共享值类型、Task 状态机、上下文推导、存储契约、跨端协议 | `komo-kernel`。协议在 `src/protocol/`，只改展示时先检查客户端能否用已有字段完成 |
 
-pnpm install                   # root pnpm workspace (docs/clients.md): apps/client + packages/{protocol,api}
-pnpm build | lint | typecheck  # build → apps/client/dist/client (static shell, SPA mode); `pnpm dev` proxies to the local Gateway
-cargo test -p komo-kernel --features ts   # protocol → TS bindings are current (KOMO_UPDATE_TS=1 regenerates packages/protocol)
+例如，App 决定用户答复 Item 后如何处理事项。Runtime 保证写入答复和唤醒提问会话在同一次提交中完成。
+给自动化列表增加 Bot 归属时，由 App 判断归属。若现有响应缺少该字段，再更新共享协议和客户端，无须改 Task 状态机。
 
-pnpm desktop:dev               # macOS Electron 壳（apps/desktop，docs/clients.md §6.3）：先建 SPA 再起 Electron
-pnpm desktop:build             # 未签名的 .app（release/mac-arm64/），本机冒烟；pnpm desktop:dist 出 dmg/zip
+### 依赖方向
 
-komo init                      # write a minimal commented config.toml + 0600 .env (never overwrites)
-komo web [--no-open]           # start Gateway if needed → open its URL; the web client logs in via OIDC → cookie session (Gateway serves [web] dir unless `[web] serve = false`); bare `komo` does the same
-komo gateway [--foreground] | gateway status|stop|restart
-komo config check | config reload
-komo session list|delete|purge|export SESSION_ID [-o FILE]   # export = pi v3 树形 JSONL
-komo session search 关键词     # 跨会话找回（标题与正文）
-komo bg list [--all] | bg wait HANDLE [--timeout S] | bg stop HANDLE   # 只管转后台的 bash 与让出的脚本（后台作业）：清单、等结果、停；没有独立的监听，等条件用 automation --precheck --once（docs/slim.md §4、§5）
-komo worker start|send|status|list|stop   # 后台 worker：start / send 在 Run 里跑（KOMO_SESSION/KOMO_RUN/KOMO_CALL，请求键 cli:{run}:{hash}，--again 强制新建）；stop 收短号或会话 id
-komo automation create|list|show|remove|run|runs   # 一次性 --after|--at（定时唤醒 wake.fire）与重复 --every|--cron（Cron，独立的 automations 表，--item 可选）；带 --precheck 时可加 --once（预检过一次就叫醒登记的会话并结束）与 --until（截止）
-komo intervention list|show|answer
-komo tidy-up set --on|--off  # MEMORY.md 的每日整理（默认开，也列在 automation list 里）；`komo memory forget --fact "<原文>"` 把 MEMORY.md 的一行移进 archive
-komo memory add|replace|forget|read|write|apply [--shared] · komo soul edit   # bot 与共享记忆（关于用户）的文档存 aux.db，{bot_dir}、<数据目录>/shared 下是只读投影；add --until 到期自动移走；MEMORY 上限 4 KB（共享 2 KB）；权限按调用会话定（docs/memory-redesign.md §5.2）
-komo memory … | komo item add|set|comment [--ask]|done|cancel|link|reassign|list|show（原 goal，`komo goal` 旧名仍可用；`komo area` 已删，没有 next / due / park / wait / schedule，docs/slim.md §6；`answer` 只给用户侧）| komo skills … | komo doctor
-komo update                    # swap the on-disk binary from the GitHub release (§13.6)
-```
+箭头表示左侧依赖右侧。完整依赖见各 crate 的 `Cargo.toml`。
 
-The full command table is §3 of the design.
+- `gateway → app → runtime → tools → llm → kernel`，另有 `app → store → kernel` 和 `client → kernel`。
+- Kernel 无 I/O、无 tokio，`lib.rs` 只声明模块。Runtime 不依赖 App，仅在测试中依赖 Store。
+- 只有 Store 接触 toasty / turso。App 不依赖 Gateway、axum、ring 或 flate2。接入层负责把业务通知渲染成渠道消息。
+- 子系统只取所需资源，默认用 `pub(crate)`。有独立依赖、编译或复用需求时才新增 crate。
 
-## Crate layout (§13.4)
+## 不可破坏的约束
 
-```text
-komo-kernel    value types, `durable/` (entry · conversation · task · submission ·
-               document records, context derivation, fork, Task state machine,
-               compaction logic, `Storage` trait + in-memory impl + conformance,
-               `pi_tree` / `legacy_events` projections), cron math, wire protocol, core traits. No tokio, no I/O.
-               lib.rs is module declarations only.
-komo-store     `durable/`: `Line` (the single commit line), Turso `Storage`, DDL,
-               blob writes, id high-water mark — raw `turso`, no toasty.
-               Plus `aux.db`: toasty models + *_TABLE_DDL · repositories (automation,
-               item, auth, push, bot_document, run_receipt, suggestion, legacy_memory; the retired `deliveries` table keeps its DDL, nothing reads or writes it) · tool_output · session_dir / purge (Session directory
-               paths, pre-purge reference check). The only crate that sees
-               toasty/turso.
-komo-llm       Model layer: protocol adapters (stateless `ModelStream`, `RoutingStream`,
-               `codex_auth`) · telemetry (model-call spans) · effort table · `Secrets`
-               (credential values). Depends on kernel only.
-komo-tools     tools/{read,edit,bash,codemode,mcp} (called inside codemode scripts; the model sees
-               only `codemode`) · tool catalog (`executor::ToolExecutor`) · codemode (worker +
-               `ScriptEngine` seam, djs TS/JS engine) · MCP client + login · child-process
-               registry. Depends on kernel + llm; no store, no durable engine (the harness
-               drives tool tasks). Orchestration is `komo` commands, not tools.
-komo-runtime   `durable/`: Task engine + harness (generation / tool / inbox /
-               compaction / orchestration / codemode / landing, the agent loop organised
-               by pi's hooks) · `durable::memory` · `cron` scheduler (renamed from
-               `scheduler/`). Production code has no `komo-store` dependency (dev-only for
-               conformance/recovery tests) and never depends on `komo-app`.
-komo-app       Product layer (merged `komo-config` and `komo-agent` plus the 8 product
-               subsystems): `config/` (config.toml / .env parse + validate, `ConfigHolder`
-               hot reload, `edit`, `reload`) · `agent/` (`AgentProfile` → capability surface,
-               skills discovery/catalog, system section assembly `context`) · `bot/` · `chat/` ·
-               `item/` (`ItemManager`, formerly goals/areas, docs/slim.md §6) · `worker/` ·
-               `automation/` · `memory/` (Hindsight backend + retain pump, docs/lean.md §5) ·
-               `activity/` · `events/` (`SharedHub`) · `notify/` (channel-agnostic business
-               notices) · `runtime/` (DurableCore, hooks, background loops) · `attachment` ·
-               `idempotency` · `secrets` · `evidence` · `error`. Depends on kernel, runtime,
-               store (constructors & repo types only), llm, tools; never sees `axum`, `ring`,
-               `flate2`, or `komo-gateway`.
-komo-gateway   Access layer only: axum routes (`http/v2`), `sse/` (writes `events` as HTTP SSE),
-               `web` (Host guard · static shell, switchable), `auth` / `oidc` (OIDC login, web
-               sessions, device tokens), `inbox` (web attachment inbox), `push` (Web Push: VAPID +
-               subscriptions, renders `notify`), `telegram` (fallback entry: operator-only long
-               poll, text in/out, renders `notify`), `lock` / discovery, `service/units`
-               (launchd/systemd), `telemetry`, `service/state` (`GatewayState = App + access
-               layer`), `service/test_support` facade. Re-exports `config` / `skills`
-               (`komo-app`), `codex_auth` (`komo-llm`), `mcp_auth` (`komo-tools`) for the bin.
-komo-client    HTTP + SSE client · discovery · command output (CLI subcommands).
-               Depends on kernel only.
-komo (bin)     clap dispatch (incl. the hidden `__codemode-worker`, whose
-               body is `komo_tools::codemode::worker::run`), plus `komo update` and
-               telemetry init — nothing else.
-```
+### 状态与恢复（§6、§8，`docs/storage-durable.md` §5）
 
-Dependencies point downward only (9 crates): `kernel ← llm ← tools ← runtime ← app ← gateway`,
-`kernel ← store ← app`, `kernel ← store/llm/tools/runtime ← gateway`, and `kernel ← client`,
-meeting in the bin (which also takes `komo-tools` for `__codemode-worker`).
-`komo-runtime` has no `komo-store` production dependency (only dev-dependency for
-conformance/recovery tests) and never depends on `komo-app`. `komo-app` never sees `axum`,
-`ring`, `flate2`, or `komo-gateway` (enforced at compile time). `gateway` never sees `toasty`;
-`runtime` and the crates under it (kernel / llm / tools / store) never see `axum`; `client`
-knows only protocol types.
-Inside `komo-gateway`, `http/` does protocol conversion and delegates to `komo-app` methods
-(returning `OperationError`, not `ApiFailure`, across the app boundary), never the other way.
-The one exception is `service::start` wiring the router at boot.
+- 生产环境只有 Gateway 进程打开状态。CLI 和网页走 HTTP/SSE。会话内容、执行状态和生命周期以 `durable.db` 为准。
+  `events.jsonl` 只用于导出。不读取旧 `state.db*`、旧会话日志或遥测来恢复状态。
+- Entry 不可变。取消、插话、压缩、衰减都追加记录。用 `edits` 改模型视图，用 `head` 改上下文起点。
+- 一条提交线，一次提交一个事务，提交前不可见。提交闭包内不等待模型、子进程、文件或用户。存储错误使整条提交线失败。
+- 工具先提交意图（`komo.live` 和含完整 `ExecutionPlan` 的 `execute` 检查点），再执行。
+  大正文先同步文件、改名、同步目录，再提交引用它的结果。任务派生、后台登记、定时触发和检查点推进在同一次提交内完成。
+- 重启后 `running` 回到 `pending`，从检查点继续。连续 5 次异常重启后阻塞，等操作者 `resolve` 或 `abandon`。
+  启动对账检查引用的 blob 是否可读，缺失时让对应任务报错。
+- 工具恢复先探测已登记的子进程，`Unknown` 按仍存活处理。优先复用完整且通过哈希校验的 `output.json`。
+  只有落盘和当前的 replay 策略均为 `Safe` 才允许重跑，否则按 `uncertain` 交回模型并附上 `.partial` 尾部。
+- `durable.db` 使用 Turso WAL。裸 SQL 限于 `komo-store/src/durable/{schema,write,line,storage}.rs`。
+  结构提交用 `FULL`，显式进度提交用 `OFF`，`data_sync_retry=1`。ID 按持久化高水位单调分配，禁止复用。
+  每张表维护 `*_TABLE_DDL` 与逐字节一致性测试，首次发布后只做增量变更。
+- `aux.db` 使用 toasty + Turso MVCC。建池前用普通连接执行 DDL，写事务放在 `with_write_retry` 内。
+  主键用 UUIDv7 字符串，退役列继续写空值。
 
-## Rules that are structural, not stylistic
+### 工具、模型与配置（§3、§4、§7、§8.3）
 
-- **Gateway is the only process that opens state.** The CLI goes over
-  HTTP/SSE (as do the web clients); there is no direct-db path (§3).
-- **`durable.db` is the single authority** (§8.2): conversation content
-  (entries), Run/call state (tasks, submissions), mutable state (documents),
-  lifecycle — one commit line, one transaction per commit, nothing observable
-  before it commits. Big bodies (tool output, images, artifacts) live in the
-  Session directory as *side-effect products*: write the file and sync it
-  first, then commit the entry that references it. There is no second
-  authority and no events.jsonl (that is only the export format).
-- **Entries are immutable.** Cancellation, interjection, compaction, decay are
-  appended entries; rewriting is a write entry's `edits` (replace/omit a
-  target's model view) or `head` (where context starts), never an update
-  (§8.1, §8.3).
-- **There is no Policy and no approval** (§7, removed 2026-10-11). What the
-  model asks, komo executes once the tool's own `prepare` and the capability
-  surface accept it; `Tool::execute` takes the `ExecutionPlan`. One exception
-  (`docs/confirm.md`): a Run started by a trigger (cron, wake, task
-  result, task session) calling a tool declared `outward` is refused with the next
-  step (`komo item comment --ask`); the owner's answer wakes a Run that counts as attended
-  — nothing waits, no confirm card, no rule table. Nothing
-  migrates from the old store (§8): old `sessions/*/events.jsonl` and
-  `state.db*` stay on disk, unread.
-- **The only hard limit lives in the tools:** `edit` refuses komo's own
-  state (`sessions/`, `durable.db*`, `aux.db*`, `runtime/`, `.env` under the data dir; the
-  list also keeps the old `state.db*`).
-  bash cannot be stopped; real boundaries come only from an execution
-  environment (codemode's djs engine: pure `no_std` JS/TS VM with no direct
-  filesystem, network, env, or subprocess access — all external I/O goes through
-  `tools.*`; it runs in a `komo __codemode-worker` child the host can kill).
-- **Side effects are an effect sandwich** (§8.5): commit the intent (the
-  `komo.live` slot + the `execute` checkpoint carrying the full
-  `ExecutionPlan`), do the effect, finish the blob (sync → rename → sync dir),
-  then commit the result entry. No intent, no effect; no blob before its
-  reference. Effects that are not tools (task spawn, background-job registration, cron
-  firing) do the same: effect and checkpoint advance in one commit, the result
-  in the next.
-- **Recovery follows the §5 table of `docs/storage-durable.md` (§8.4, §8.6):**
-  `running` tasks go back to `pending` and resume at their checkpoint phase (after an unclean
-  shutdown — no `closed: true` in the `komo.engine` document — each also counts a restart; at 5 in a
-  row it is blocked until an operator answers `resolve` / `abandon`);
-  a tool task at `execute` first reuses a complete, hash-checked `output.json`,
-  then reruns only when both the stored replay policy and the tool's current
-  `Tool::replay` are `Safe` (default `Unsafe`), otherwise it settles as
-  `uncertain` with the `.partial` tail and goes to the model — the engine never
-  silently re-runs it. A recorded live child process is `probe`d every beat
-  (`Unknown` counts as alive) before that decision. Startup reconcile only
-  checks that referenced blobs are readable; one that is not faults that task.
-- **Tool result 的模型视图只有一处投影**（`komo-kernel/src/projection.rs`），**收尾时算一次、
-  存进结果 entry 的 `model`**，所以"刚跑完"与"重启后回放"逐字节相同（存下的就是那份）。
-  输入只有落盘的事实（完整 `output.json` / stdout / stderr blob）。full 视图放得下
-  （30 KiB 且 2000 行以内；30 KiB 也是上限，配置只能往小调——模型后端超过约 25000 token 会把整条
-  结果换掉）就给全文，放不下给头 12 KiB 与尾 12 KiB 的整行、中间一行写明省了多少；超限时必须给出可
-  `read` 的完整 `artifact://<conversation>/<task>/<attempt>/result` 引用。`[execution] model_result_bytes`
-  只影响之后落的结果；当前 Session 的 `tool-output/` 与 `artifacts/` 是只读根。衰减写成一条
-  `komo.decay` entry，只带 `edits`（`replace` 成 `data.decayed` 的短视图），回放按 edits 选视图；
-  decay 只改模型视图，不改完整 blob，换不换由缓存账决定（`compaction::decide`），前缀默认只追加。
-- **The release convention is one string in three places** (§13.6; the macOS desktop packages `Komo-*` + `latest-mac.yml` ride the same tag but never match `komo-*.tar.gz`): the repo
-  name, `komo-<os>-<arch>.tar.gz`, and `SHA256SUMS` appear in
-  `.github/workflows/release.yml`, `scripts/install.sh`, and
-  `crates/komo/src/update.rs` — change one, change all three. The archive contains only `komo` and the web shell directory `web/`. The tag must
-  equal `[workspace.package].version`, or `komo update` refuses the package.
-- **Config hot-reloads** (§3): one `Arc<ConfigSnapshot>` swapped atomically;
-  readers read the current snapshot per use (every phase resolves Agent/model by
-  name; an already-started `request` keeps the model/effort frozen in its checkpoint). An invalid file is never installed. A short list of keys
-  is start-only and is *reported* as such, never ignored.
-- **Two databases, two regimes.** `durable.db` (new file, Turso **WAL**, single
-  write line): bare `turso` SQL only in `komo-store/src/durable/{schema,write,line,storage}.rs`,
-  `PRAGMA synchronous=FULL` per structural commit and `OFF` for explicit progress commits,
-  `data_sync_retry=1`, ids are global monotonic numbers minted on the line with a
-  persisted high-water mark (never reused; not AUTOINCREMENT), closures never `await`
-  models/subprocesses/files/users, a storage error fails the whole line. Schema is a
-  `*_TABLE_DDL` constant per table with a byte-parity test; additive after the first
-  version. `aux.db` (cron, memory; `deliveries` is a retired table) is still toasty + Turso MVCC: DDL
-  before the pool on a plain connection (MVCC DDL persists nothing), writes in a
-  transaction inside `with_write_retry`, string UUIDv7 keys, retired columns keep
-  being written empty.
+- 模型只看到 `codemode`。djs 在可终止的 `komo __codemode-worker` 子进程中执行，外部 I/O 走 `tools.*`。
+  编排走 `komo` 子命令。`edit` 禁写数据目录下的会话、数据库、运行时状态和 `.env`。此限制不隔离 bash。
+- 工具通过能力检查和 `prepare` 后按 `ExecutionPlan` 执行。保留 `docs/confirm.md` 的无人值守规则：
+  触发器启动的 Run 拒绝 `outward` 工具，引导使用 `komo item comment --ask`。用户答复唤醒新的有人值守 Run。
+  不新增通用审批表、确认卡或阻塞等待。
+- 工具结果只在 `komo-kernel/src/projection.rs` 投影一次，收尾时把 `model` 存入结果 Entry，回放直接读取。
+  全文上限 30 KiB、2000 行，超限时默认保留头尾各 12 KiB，标明省略量和可读回原文的路径或 `artifact://` 引用。
+  `model_result_bytes` 只能调小，且只影响新结果。衰减只改视图，完整 blob 保留。
+- 热重载原子替换 `Arc<ConfigSnapshot>`。拒绝无效配置，明确报告需重启的键。每阶段按名称解析 Agent 和模型，
+  已开始的请求沿用检查点中冻结的模型与 effort。
 
-## Coding style
+## 开发与验证
 
-- `dyn` at seams (`Arc<dyn Storage>`, `Arc<dyn ModelStream>`, `Vec<Box<dyn Tool>>`), no generic
-  executors. `async_trait` for async traits.
-- Derive macros: `serde`, `thiserror::Error`, `toasty::Model` (store only),
-  `clap::Parser` (bin only). No `strum`, `derive_more`, `bon`.
-- Tests beside code in `#[cfg(test)] mod tests`, named by behavior.
-  Cross-crate test doubles live behind `komo-kernel`'s `test-support` feature,
-  enabled only as a dev-dependency.
-- No new dependencies without updating §13.4's dependency table (features
-  pinned; `reqwest` rustls-no-provider, `toasty` turso-only, `tokio` per-need).
-- `cargo fmt` defaults; small modules, one responsibility; short verb-based
-  CLI subcommands.
+- 修复前先复现，行为变更先定义可验证结果。业务测试优先通过 App 直接运行，无需监听端口。
+  修改核心时补相应的不变量测试，涉及持久化时覆盖旧数据、回放或重启恢复。参见 `docs/invariants.md`、`docs/regression-properties.md`。
+- 使用小模块和 `cargo fmt` 默认格式。跨模块接口用 `dyn`，异步 trait 用 `async_trait`。测试放在代码旁的
+  `#[cfg(test)] mod tests`，按行为命名。跨 crate 测试替身通过开发依赖开启 `test-support`。
+- 使用 serde、thiserror、Store 的 toasty 和 bin 的 clap 派生宏。不要引入 strum、derive_more、bon。
+  新依赖及 feature 同步到 §13.4 的依赖表。运行 `cargo tree -d`，说明重复版本由谁引入。
 
-## Commit & PR style
+| 改动 | 验证 |
+| --- | --- |
+| Rust | `cargo fmt --check`、`cargo check --workspace`、`cargo test --workspace`。单包测试不能代替全工作区测试。通过 Komo 的 bash 工具跑全量测试时设 `timeout_secs ≥ 900` |
+| 共享协议 | `cargo test -p komo-kernel --features ts`。需要更新时加 `KOMO_UPDATE_TS=1` 生成 `packages/protocol/src/generated/`，再去掉变量复验并提交生成物 |
+| 网页与共享包 | 根目录用 `pnpm install` 安装依赖，运行 `pnpm lint`、`pnpm typecheck`、`pnpm build`。`pnpm dev` 代理到本地 Gateway |
+| 桌面端 | `pnpm desktop:dev` 开发，`pnpm desktop:build` 生成未签名应用做本机冒烟测试，`pnpm desktop:dist` 打包 |
+| 阶段验收 | `cargo build --timings`，冷编预算 ≤ 60 秒。将结果记入 §13.4，已核实的验收结论写回 §14 |
+| 纯文档 | 检查引用路径、命令与实现是否一致，运行 `git diff --check` |
 
-Short imperative commits (`add ledger coordinator`). PRs: what changed,
-commands run, terminal output when CLI behavior changes.
+提交信息用简洁的中文动词短句，不加 `Co-Authored-By`。PR 写明改动和验证命令，CLI 行为变化时附终端输出。
+报告时分清已验证、未验证和失败项。
 
-## Repo docs
+## 安装与发布（§13.6）
 
-Each doc opens with its status: current spec, implemented record, partly
-implemented, unapproved draft, or superseded.
+- `scripts/install-local.sh` 构建并替换本机二进制、网页，默认重启 Gateway。`--web-only` 仅更新网页，`--no-web` 跳过网页。
+- 发布标签必须匹配 `[workspace.package].version`。仓库名、`komo-<os>-<arch>.tar.gz` 和 `SHA256SUMS` 在
+  `.github/workflows/release.yml`、`scripts/install.sh`、`crates/komo/src/update.rs` 三处保持一致。
+  压缩包只含 `komo` 和 `web/`。桌面产物 `Komo-*`、`latest-mac.yml` 共用标签，单独分发。
 
-- Design: `docs/komo_bot.md` (§14 has the acceptance table and the
-  "pending verification" list — write verified facts back there).
-- Storage and agent loop (the pi-durable commit model): `docs/storage-durable.md`
-  (derivation, deviations, progress), `docs/storage-durable-d5.md` (gateway wiring) and
-  `docs/session-tree.md` are implemented records; `docs/storage-durable-perf.md`
-  (P1, §3 SSE backfill, §5, §6, §7 implemented; §4 pending — see its §11) and
-  `docs/session-optimization.md` (Gateway session read/write path; progress in its §0)
-  are partly implemented. `docs/background-tasks.md`, `docs/monitor.md` (background jobs; the standalone monitor in it is gone, docs/slim.md §5),
-  `docs/codemode.md` and `docs/codemode-bash.md` describe the pieces on top of it
-  (including implemented nested bash calls and live slots).
-- Tools: `docs/mcp.md` (MCP servers, codemode exposure) and `docs/confirm.md`
-  (trigger-started Runs are refused `outward` tools until the owner answers) are current specs.
-- Agent layer: `docs/bot.md` and `docs/agent.md` record the implemented
-  `komo-agent` refactor (merged into `komo-app::agent` in 2026-12-20); code comments cite their sections, but their
-  descriptions of the old Gateway code (`segment.rs`, `prepare_segment`) are stale.
-- Memory: the built-in store was removed in lean stage 5; Hindsight is the only backend (`komo-app` `memory/`).
-  The old spec `docs/memory.md` was deleted 2026-12-18; §9.x numbers left in code and docs refer to it (git history).
-  Items (formerly goals/areas) live in `komo-app` `item/`.
-- Observability: `docs/observability.md` — OpenTelemetry traces/metrics, logs,
-  operator views. Telemetry is never a source of truth; nothing reads it back.
-  The first version is live; the 2026-10-26 rewrite for the new store is not.
-- Slimming: `docs/slim.md` — implemented (2026-12): Item / Automation / Worker split, no standalone Monitor
-  (`komo bg` manages background jobs, conditional waits are `automation --precheck --once`), reliability
-  fixes. **Where it conflicts with `docs/monitor.md`, `docs/redesign*.md`, it wins.**
-- Items: `docs/slim.md` §6 — one Item kind with six statuses (planned / in_progress / waiting /
-  needs_you / done / canceled), links instead of triggers, schedules owned by Automation.
-- Channels: **deleted 2026-11-13** (`docs/redesign.md` P17); no chat channel, group or proactive delivery exists.
-- Web client: `docs/web.md` — behavior spec of the web client in `apps/client/`
-  (TanStack Start SPA served by the Gateway; dev: `pnpm --filter @komo/client dev`),
-  what it reads from the Gateway, and the Gateway gaps found. The W0 prototype
-  (`apps/web`, `serve.mjs`) was deleted in C1. Visual tokens are summarized in `DESIGN.md`.
-- Clients: `docs/clients.md` — plan to rebuild the web client on TanStack
-  Start (SPA mode, served by the Gateway) and extend it to macOS (Electron) and
-  phones (PWA, then Capacitor); C0–C2 implemented, C3–C4 not; supersedes roadmap-muse §4.4.
-- Redesign: `docs/redesign.md` — approved 2026-11-13, in progress: the operator sees only conversations
-  (one main chat plus optional side chats), items (schedules belong to Automation, docs/slim.md) and memory; no Router,
-  no chat channels (deleted), no groups; komo runs as a remote single-user service with OIDC login and a separately
-  deployed web client. **Where it conflicts with the docs below, it wins** until they are rewritten.
-- Superseded or abandoned designs are deleted, not archived (git history keeps them), unless code
-  still cites their path. Deleted 2026-12-18: `komo_observation.md`, `roadmap-muse.md`,
-  `optimization-design.md`, `goals.md`, `tasks.md`, `memory.md` and the old `docs/archive/` (`channel-plugins.md`, `handoff.md`, `mcp-codemode.md`).
-- Work plan: `.scratch/komo-v08-rewrite/PLAN.md`, progress in `STATUS.md`.
+## 按需查阅
+
+文档开头注明状态。区分现行规格、实施记录和草案。已废弃的设计由 Git 历史保留，代码仍引用的路径除外。
+
+- 命令与生命周期见 `docs/komo_bot.md` §3 和 `komo <子命令> --help`。架构和 App 验收见 `docs/crate.md` §4、§6。
+- 事项、自动化、Worker 和后台作业以 `docs/slim.md` 为准，优先于 `docs/monitor.md`、`docs/redesign*.md` 中的旧方案。
+- 会话树和读写优化见 `docs/session-tree.md`、`docs/session-optimization.md`。工具见 `docs/codemode.md`、`docs/codemode-bash.md`、`docs/mcp.md`。
+- Agent 装配见 `komo-app/src/agent/`，记忆后端见 `komo-app/src/memory/`。旧文档中的 Gateway 路径可能已迁入 App。
+- 网页、桌面与视觉规范见 `docs/web.md`、`docs/clients.md`、`DESIGN.md`。Telegram 备用入口见 `docs/telegram.md`。
+- 可观测性见 `docs/observability.md`。部署见 `docs/deploy.md`。
+- Lean 设计见 `docs/lean.md`，调研见 `docs/lean-research/`。涵盖常驻个人助手的命令编排、同一 Gateway 上的 Bot 协作、
+  Hindsight 与 MEMORY.md / SOUL.md。后台会话用 Worker，承诺用 Item，定时和一次性唤醒用 Automation。未落地的设想不视为已批准的任务。
+- 多机方案 `docs/nodes.md` 是未批准草案，依赖 Lean 的命令编排。节点主动连接 NAS 上的 Gateway，在本机执行完整任务会话并回传结果，进度同步留待后续。

@@ -12,13 +12,23 @@ pub mod attachment;
 pub mod automation;
 pub mod bot;
 pub mod chat;
+pub mod error;
 pub mod events;
+pub mod evidence;
+pub mod idempotency;
 pub mod item;
 pub mod memory;
 pub mod notify;
+pub mod reload;
+pub mod runtime;
+pub mod secrets;
+#[cfg(test)]
+mod test_driver;
 pub mod worker;
 
 pub(crate) use app::build_stream;
+#[cfg(any(test, feature = "test-support"))]
+pub use app::enable_auto_title;
 pub use app::{
     AUX_DB_FILE, App, AppAssembly, SwappableLlm, SystemClock, UnconfiguredLlm, protected_paths,
 };

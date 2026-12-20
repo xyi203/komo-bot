@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use super::super::sessions::NewSession;
 use super::say::{Said, Say, SaySource};
 use super::{Route, WEB_SOURCE};
-use crate::service::durable::DurableCore;
+use crate::app::runtime::DurableCore;
 use crate::service::test_support::Gate;
 use crate::service::test_support::harness::{FakeLlm, Gw, Home, call_round, text_round};
 

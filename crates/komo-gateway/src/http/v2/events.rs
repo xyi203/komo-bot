@@ -37,9 +37,9 @@ use komo_kernel::types::refs::ToolResultBody;
 use serde_json::Value;
 
 use crate::app::chat::feed::{self, nested_view};
+use crate::app::runtime::{DurableCore, SessionError};
 use crate::http::Api;
 use crate::http::error::{ApiFailure, ApiResult};
-use crate::service::durable::{DurableCore, SessionError};
 use crate::sse::{HEARTBEAT, already_sent, cursor_from, encode_frame, heartbeat};
 use crate::web::accepts_gzip;
 

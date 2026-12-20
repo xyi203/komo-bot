@@ -737,7 +737,7 @@ impl TestGateway {
     }
 
     pub async fn reload(&self) {
-        crate::reload::reload(self.state())
+        crate::app::reload::reload(&self.state().app)
             .await
             .expect("新配置装得上");
     }

@@ -263,7 +263,7 @@ pub(super) async fn capture(
     }
 }
 
-pub(in crate::service::durable::background) async fn interrupted(
+pub(in crate::app::runtime::background) async fn interrupted(
     core: &super::DurableCore,
     sessions_dir: &Path,
     record: BackgroundJob,

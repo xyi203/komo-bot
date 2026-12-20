@@ -4,7 +4,10 @@
 //! 会话的 Agent 定放行哪些作用域，不带的是操作者、查全部。这只防误用，不是安全边界——身份来自环境变量，
 //! 脚本里的 shell 可以去掉它（`docs/lean.md` 相对原方案的更正 3）。
 
-use crate::secrets::looks_like_secret;
+use crate::app::App;
+use crate::app::error::{OperationError, OperationResult};
+use crate::app::runtime::hooks;
+use crate::app::secrets::looks_like_secret;
 use komo_kernel::protocol::http::{
     ErrorCode, MemoryMigrateRequest, MemoryMigrateResponse, MemoryRecallHit, MemoryRecallRequest,
     MemoryRecallResponse, MemoryRetainRequest, MemoryRetainResponse, ProviderMemory,
@@ -18,9 +21,6 @@ use komo_kernel::types::memory::MemoryScope;
 use super::MemoryService;
 use super::backend::{Backend, BackendError, Fact, Retain, Scopes};
 use super::retain::retain_scope;
-use crate::service::durable::hooks;
-use crate::service::error::{OperationError, OperationResult};
-use crate::service::state::GatewayState;
 
 /// 召回默认几条、最多几条。
 const RECALL_DEFAULT: u32 = 8;
@@ -66,10 +66,7 @@ fn caller(
 }
 
 /// 一个会话的 Agent：记忆模式、id。`memory = off` 的会话不能用记忆。
-async fn session_agent(
-    state: &GatewayState,
-    session: &SessionId,
-) -> OperationResult<(MemoryMode, String)> {
+async fn session_agent(state: &App, session: &SessionId) -> OperationResult<(MemoryMode, String)> {
     let core = state.core()?;
     let record = core.session(session.as_str()).await?;
     let snapshot = state.snapshot();
@@ -86,7 +83,7 @@ async fn session_agent(
 }
 
 pub(crate) async fn recall(
-    state: &GatewayState,
+    state: &App,
     request: MemoryRecallRequest,
 ) -> OperationResult<MemoryRecallResponse> {
     let backend = state.memory_service.require()?;
@@ -154,7 +151,7 @@ fn hit(fact: Fact) -> MemoryRecallHit {
 }
 
 pub(crate) async fn retain(
-    state: &GatewayState,
+    state: &App,
     request: MemoryRetainRequest,
 ) -> OperationResult<MemoryRetainResponse> {
     let backend = state.memory_service.require()?;
@@ -217,7 +214,7 @@ pub(crate) const WORKER_FORGET_DENIED: &str = "记忆归 bot，worker 不能改�
 /// 在 Run 里改 bot 文档（`komo memory add / forget …`、`komo soul edit`）的会话归哪个 Agent；
 /// worker（任务会话，含 fork）与主动看看一律拒绝（`docs/memory-redesign.md` §5.2）。
 pub(crate) async fn writing_agent(
-    state: &GatewayState,
+    state: &App,
     storage: &dyn komo_kernel::durable::Storage,
     conversation: komo_kernel::durable::ConversationId,
     snapshot: &komo_kernel::protocol::config::ConfigSnapshot,
@@ -232,7 +229,7 @@ pub(crate) async fn writing_agent(
 }
 
 /// 记忆页的清单：没配记忆服务回一个空的，问不通也是 200、原因写在 `error`。
-pub(crate) async fn list(state: &GatewayState, query: ProviderMemoryQuery) -> ProviderMemoryList {
+pub(crate) async fn list(state: &App, query: ProviderMemoryQuery) -> ProviderMemoryList {
     let Some(backend) = state.memory_service.backend() else {
         return ProviderMemoryList::default();
     };
@@ -284,7 +281,7 @@ fn console_url(api_url: &str) -> Option<String> {
 const CONSOLE_PORT: u16 = 9999;
 
 pub(crate) async fn migrate(
-    state: &GatewayState,
+    state: &App,
     request: MemoryMigrateRequest,
 ) -> OperationResult<MemoryMigrateResponse> {
     let backend = state.memory_service.require()?;

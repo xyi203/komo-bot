@@ -9,8 +9,8 @@ use komo_kernel::protocol::config::KeyPath;
 use komo_kernel::protocol::http::{ApiError, ErrorBody, ErrorCode};
 use komo_kernel::traits::{GatewayError, RepoError, StoreError};
 
-use crate::service::durable::SessionError;
-use crate::service::error::OperationError;
+use crate::app::error::OperationError;
+use crate::app::runtime::SessionError;
 
 /// 一次失败的响应。
 #[derive(Debug, Clone, PartialEq, Eq)]

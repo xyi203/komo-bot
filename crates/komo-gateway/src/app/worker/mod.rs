@@ -33,9 +33,9 @@ use komo_tools::tools::detach::DetachedWait;
 
 use crate::app::App;
 use crate::app::chat::sessions::{SessionError, SessionPageCursor};
+use crate::app::error::{OperationError, OperationResult};
 use crate::app::item as items;
-use crate::service::durable::{DurableCore, hooks};
-use crate::service::error::{OperationError, OperationResult};
+use crate::app::runtime::{DurableCore, hooks};
 
 /// 任务清单单页上限：再大就按它给。
 const MAX_PAGE: u32 = 500;
@@ -690,8 +690,8 @@ mod tests {
     use crate::app::AppAssembly;
     use crate::app::chat::sessions::NewSession;
     use crate::app::notify::NoopNotifier;
-    use crate::service::durable::DurableCore;
-    use crate::service::durable::assemble::{build_hooks, build_orchestration, new_slot, wire};
+    use crate::app::runtime::DurableCore;
+    use crate::app::runtime::assemble::{build_hooks, build_orchestration, new_slot, wire};
     use crate::service::test_support::harness::{DEFAULT_ENV, FakeLlm, home_config, write_home};
 
     #[derive(Debug)]

@@ -18,9 +18,7 @@ async fn a_reloaded_extract_idle_reaches_the_retain_pump() {
 
     gateway
         .write_config(&config_toml("").replace("extract_idle = \"10m\"", "extract_idle = \"30m\""));
-    crate::reload::reload(gateway.state())
-        .await
-        .expect("装得上");
+    gateway.state().reload().await.expect("装得上");
 
     assert_eq!(gateway.state().snapshot().memory.extract_idle_secs, 1800);
 }
@@ -39,9 +37,7 @@ listen = "这不是一个地址"
 "#,
     ));
 
-    let error = crate::reload::reload(gateway.state())
-        .await
-        .expect_err("装不上");
+    let error = gateway.state().reload().await.expect_err("装不上");
     assert_eq!(
         error.code(),
         komo_kernel::protocol::http::ErrorCode::ConfigInvalid
@@ -627,7 +623,7 @@ async fn an_empty_bang_command_is_refused() {
 /// `/v1/config/check` 按 alias 列出窗口来源：配置写了的是 config，探到的是 provider，其余 unknown。
 #[tokio::test]
 async fn config_check_lists_window_sources_per_alias() {
-    use crate::service::windows::{WindowState, key_of};
+    use crate::app::runtime::windows::{WindowState, key_of};
     use komo_kernel::protocol::http::{ConfigCheckResponse, WindowSource};
 
     let gateway = TestGateway::with(
@@ -1503,7 +1499,7 @@ async fn concurrent_backfills_do_not_stall_commits() {
     }
 
     async fn commits(
-        core: &crate::service::durable::DurableCore,
+        core: &crate::app::runtime::DurableCore,
         conversation: ConversationId,
         n: usize,
     ) -> Duration {

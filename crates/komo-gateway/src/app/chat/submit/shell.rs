@@ -46,8 +46,8 @@ use serde_json::{Value, json};
 use super::super::sessions::SessionError;
 use super::{Accepted, Landing};
 use crate::app::App;
-use crate::service::durable::DurableCore;
-use crate::service::durable::hooks::{self, env, tools};
+use crate::app::runtime::DurableCore;
+use crate::app::runtime::hooks::{self, env, tools};
 
 /// `!` 命令放进会话的 entry 的 kind（`docs/storage-durable-d5.md` §2：gateway 写的 `shell.command`）。
 pub const SHELL_ENTRY: &str = komo_kernel::durable::legacy_events::SHELL_ENTRY_KIND;

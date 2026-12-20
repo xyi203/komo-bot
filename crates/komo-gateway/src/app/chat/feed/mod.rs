@@ -71,7 +71,7 @@ use tokio::sync::mpsc;
 use super::sessions::SessionError;
 use super::sessions::tree::load_tree;
 use crate::app::events::SharedHub;
-use crate::service::durable::DurableCore;
+use crate::app::runtime::DurableCore;
 use nested_view::LiveNested;
 
 /// 内存里同时留多少个 Session 的投影；超出就丢最久没动的（下次碰到时重新补读，不丢帧）。

@@ -21,7 +21,7 @@ use komo_kernel::types::model::{Effort, ModelConfig};
 use komo_llm::EffortCapabilities;
 
 use crate::app::App;
-use crate::service::error::{OperationError, OperationResult};
+use crate::app::error::{OperationError, OperationResult};
 
 /// 没给时区时用的：与 CLI 一直以来的默认一致。
 const DEFAULT_TIMEZONE: &str = "UTC";

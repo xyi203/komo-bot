@@ -35,9 +35,12 @@
 
 pub mod assemble;
 pub mod background;
+pub mod changes;
 pub mod core;
 pub mod hooks;
 pub mod orchestration;
+pub(crate) mod project_files;
+pub(crate) mod windows;
 
 pub use self::core::DurableCore;
 pub use crate::app::chat::SessionError;

@@ -11,14 +11,8 @@
 //! `aux.db`（cron / memory / 幂等键等辅助表；`deliveries` 表还在库里，不再读写）。恢复由引擎开库时的 reconciliation 与
 //! [`crate::app::chat::sessions::lifecycle::boot`] 负责，后台循环在 [`durable::background`]。
 
-pub mod changes;
-pub mod durable;
-pub mod error;
-pub(crate) mod idempotency;
-pub(crate) mod project_files;
 pub mod state;
 pub mod units;
-pub(crate) mod windows;
 
 // W5 恢复故障注入验收（§14）要在集成测试里包一层故障账本，所以它也在 feature 后面。
 #[cfg(any(test, feature = "test-support"))]
@@ -186,18 +180,18 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
     let detach_slot = Arc::new(komo_tools::tools::detach::DetachSlot::default());
     let (tools, codemode, mcp) = build_tools(&config, &instance_id, &detach_slot).await;
 
-    // 钩子要等 `GatewayState` 造好才找得到它，环用槽断开（`durable::assemble`）。
-    let state_slot = durable::assemble::new_slot();
+    // 钩子要等 `GatewayState` 造好才找得到它，环用槽断开（`app::runtime::assemble`）。
+    let state_slot = crate::app::runtime::assemble::new_slot();
     let stream = options
         .stream
         .clone()
         .unwrap_or_else(|| state::build_stream(&snapshot, &config, &EffortCapabilities::builtin()));
-    let core = durable::DurableCore::open(
+    let core = crate::app::runtime::DurableCore::open(
         &home,
         Arc::clone(&clock),
         stream,
-        durable::assemble::build_hooks(&state_slot),
-        durable::assemble::build_orchestration(&state_slot),
+        crate::app::runtime::assemble::build_hooks(&state_slot),
+        crate::app::runtime::assemble::build_orchestration(&state_slot),
         codemode.clone(),
     )
     .await
@@ -232,15 +226,23 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
         let _ = state.telemetry.set(telemetry);
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    if test_support::scripted_stream(core.harness.deps().stream.as_ref()) {
+        state.app.enable_scripted_tools();
+    }
+
     // Phase 2：在任何恢复或同步定时前把 durable.db / aux.db / Hindsight 里的旧 agent id 迁成 UUID。
-    if let Err(error) = crate::app::bot::migrate::finish(&state.app, prepared_migration).await {
+    if let Err(error) = crate::app::bot::migrate::finish(&state.app, prepared_migration)
+        .await
+        .map_err(ServiceError::Store)
+    {
         let _ = core.close().await;
         return Err(error);
     }
 
     let shutdown = Shutdown::new();
     // 把 `App` 交给钩子，然后才开始调度（编排走 harness，后台作业由 `JobRunner` 接）。
-    durable::assemble::wire(&state_slot, &state.app, &detach_slot);
+    crate::app::runtime::assemble::wire(&state_slot, &state.app, &detach_slot);
     // 重启时的订阅顺序（W4a）：**订阅与看客都在引擎恢复之前就位**，恢复里结算的 run（崩溃时在飞的）
     // 产生的终态帧才不会落在没人听的空档里。顺序有讲究：
     //   1. feed——提交 → SSE 帧（看客读的就是它推进 hub 的帧）；
@@ -251,7 +253,7 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
     crate::app::chat::feed::spawn(&core, &state.app.hub, &shutdown).await;
     crate::app::chat::chats::attention::spawn(&state.app, &shutdown);
     crate::app::chat::sessions::lifecycle::boot(&state.app).await;
-    durable::background::watch::reattach(&state.app).await;
+    crate::app::runtime::background::watch::reattach(&state.app).await;
     core.resume();
     // 窗口探测放后台，不挡 `Gateway 就绪`。
     state.spawn_window_probes();
@@ -298,7 +300,7 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
     crate::app::bot::look_around::sync_jobs(&state.app).await;
 
     // 8. 后台循环：feed 与看客已在 `core.resume()` 之前起好（上面），这里只起 resume 之后的。
-    durable::background::spawn(&state.app, &shutdown);
+    crate::app::runtime::background::spawn(&state.app, &shutdown);
     // Telegram 备用入口的长轮询（接入层任务，没配就不起，`docs/telegram.md`）。
     crate::telegram::spawn(&state, &shutdown);
 

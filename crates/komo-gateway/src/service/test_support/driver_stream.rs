@@ -33,7 +33,7 @@ use super::harness::{
 };
 use crate::app::chat::sessions::NewSession;
 use crate::app::chat::submit::{Accepted, InputRequest};
-use crate::service::durable::DurableCore;
+use crate::app::runtime::DurableCore;
 
 pub struct DriverStream {
     llm: Arc<dyn LlmClient>,

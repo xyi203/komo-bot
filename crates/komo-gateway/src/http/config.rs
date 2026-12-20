@@ -100,7 +100,7 @@ pub async fn check(State(api): State<Api>) -> Json<ConfigCheckResponse> {
 ///
 /// **校验不过走 `ErrorBody` 的 `config_invalid`，旧快照原样保留**（§3 第 1 步）。
 pub async fn reload(State(api): State<Api>) -> ApiResult<Json<ConfigReloadResponse>> {
-    Ok(Json(crate::reload::reload(&api.state).await?))
+    Ok(Json(api.state.reload().await?))
 }
 
 // ---------------------------------------------------------------- 从 Web 改模型配置
@@ -395,11 +395,11 @@ where
     let env_after = next_env.as_deref().unwrap_or(&env);
     holder
         .check_texts(config_after, env_after)
-        .map_err(crate::reload::config_failure)?;
+        .map_err(crate::app::reload::config_failure)?;
     holder
         .write_texts(next_config.as_deref(), next_env.as_deref())
         .map_err(io_failure)?;
-    let reload = match crate::reload::reload(&api.state).await {
+    let reload = match api.state.reload().await {
         Ok(report) => report,
         Err(failure) => {
             let restore_env = next_env.is_some().then_some(env.as_str());

@@ -594,7 +594,7 @@ async fn submit(
         let reply = match state.core() {
             Ok(core) => match core.wait_submission(accepted.submission).await {
                 Ok(record) => {
-                    crate::service::durable::background::watch::completed_text(&core, &record)
+                    crate::app::runtime::background::watch::completed_text(&core, &record)
                         .await
                         .unwrap_or_else(|| {
                             "这一轮没有完成（被停下或出错了），回网页看看过程。".to_owned()

@@ -11,8 +11,8 @@ use komo_runtime::durable::harness::orchestration::automation::{
 use crate::app::App;
 use crate::app::bot::tidy_up;
 use crate::app::chat::sessions::time_of;
-use crate::service::durable::{DurableCore, SessionError};
-use crate::service::error::OperationResult;
+use crate::app::error::OperationResult;
+use crate::app::runtime::{DurableCore, SessionError};
 
 fn schedule_text(trigger: &Trigger) -> String {
     match trigger {

@@ -20,9 +20,9 @@ use komo_runtime::scheduler::JiffZoneResolver;
 use crate::app::App;
 use crate::app::chat::sessions::SessionError;
 use crate::app::chat::submit::InputRequest;
-use crate::secrets::looks_like_secret;
-use crate::service::durable::DurableCore;
-use crate::service::error::{OperationError, OperationResult};
+use crate::app::error::{OperationError, OperationResult};
+use crate::app::runtime::DurableCore;
+use crate::app::secrets::looks_like_secret;
 
 pub const LOOK_AROUND_JOB_PREFIX: &str = "look-around:";
 pub const MAX_SUGGESTIONS_PER_RUN: usize = 3;
@@ -543,7 +543,7 @@ pub(crate) async fn accept_suggestion(
 
     let core = app.core()?;
     let (main, _) = core.main_session(&suggestion.agent).await?;
-    crate::service::durable::background::watch::ensure(app, &main.id);
+    crate::app::runtime::background::watch::ensure(app, &main.id);
     let accepted = core
         .submit_input(
             &main.id,

@@ -10,8 +10,8 @@ use komo_kernel::types::bot_doc::{BotDoc, DocAuthor, DocChange, DocRevision};
 use super::bot_files::{BotFiles, DocError, LineOp, MEMORY, SOUL};
 use super::{bots, tidy_up};
 use crate::app::App;
-use crate::secrets::looks_like_secret;
-use crate::service::error::{OperationError, OperationResult};
+use crate::app::error::{OperationError, OperationResult};
+use crate::app::secrets::looks_like_secret;
 
 const REVISIONS_LIMIT: usize = 100;
 

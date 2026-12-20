@@ -12,7 +12,7 @@ use komo_store::{NewRunReceipt, TursoRunReceiptRepo};
 use crate::app::App;
 use crate::app::bot::look_around::LOOK_AROUND_JOB_PREFIX;
 use crate::app::chat::sessions::{SessionError, state_of, time_of};
-use crate::service::durable::background::hidden_runs;
+use crate::app::runtime::background::hidden_runs;
 
 const DEFAULT_RECORDS: u32 = 50;
 const MAX_RECORDS: u32 = 500;

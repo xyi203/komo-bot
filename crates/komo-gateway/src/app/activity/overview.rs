@@ -28,8 +28,8 @@ use komo_kernel::types::suggestion::SuggestionStatus;
 use crate::app::App;
 use crate::app::bot::bots::bot_of_session;
 use crate::app::chat::session_ops as sessions;
+use crate::app::error::{OperationError, OperationResult};
 use crate::app::item as items;
-use crate::service::error::{OperationError, OperationResult};
 
 fn bot_info(snapshot: &ConfigSnapshot, bot_id: &str) -> WorkerBotInfo {
     match snapshot.agent.get(bot_id) {

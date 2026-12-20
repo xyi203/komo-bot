@@ -8,12 +8,11 @@ use komo_kernel::types::bot_doc::{DocKey, SessionDocRevision};
 
 use crate::app::App;
 use crate::app::bot::bot_files::{ARCHIVE, MEMORY, SOUL, is_item};
-use crate::service::error::OperationResult;
-use crate::service::state::GatewayState;
+use crate::app::error::OperationResult;
 
 /// `GET /v1/sessions/{id}/memory-changes`；给了 `runs` 就只回这几轮的（网页首屏只要窗口里的那些轮，一轮结束只要那一轮）。
 pub(crate) async fn session_changes(
-    state: &GatewayState,
+    state: &App,
     session: &str,
     runs: Option<&[&str]>,
 ) -> OperationResult<MemoryChangesResponse> {
@@ -23,7 +22,7 @@ pub(crate) async fn session_changes(
         .session_revisions(session)
         .await
         .map_err(|error| {
-            crate::service::error::OperationError::new(
+            crate::app::error::OperationError::new(
                 komo_kernel::protocol::http::ErrorCode::Internal,
                 format!("读修订失败：{error}"),
             )

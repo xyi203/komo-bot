@@ -8,7 +8,7 @@ use komo_kernel::durable::{
 use komo_kernel::types::turn::{Role, RoundInput};
 use komo_llm::{ModelRequest, ModelStream};
 
-use crate::service::state::protected_paths;
+use crate::app::protected_paths;
 use crate::service::test_support::harness::{FakeLlm, GatewayBuilder, call_round, text_round};
 use crate::service::test_support::{TestGateway, config_toml, sample_snapshot};
 

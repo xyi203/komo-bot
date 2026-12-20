@@ -20,12 +20,12 @@ pub fn spawn(app: &Arc<App>, shutdown: &Shutdown) {
     {
         let app = Arc::clone(app);
         let shutdown = shutdown.clone();
-        tokio::spawn(async move { crate::reload::watch(app, shutdown).await });
+        tokio::spawn(async move { crate::app::reload::watch(app, shutdown).await });
     }
     {
         let app = Arc::clone(app);
         let shutdown = shutdown.clone();
-        tokio::spawn(async move { crate::reload::on_sighup(app, shutdown).await });
+        tokio::spawn(async move { crate::app::reload::on_sighup(app, shutdown).await });
     }
     {
         let app = Arc::clone(app);

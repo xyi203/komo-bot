@@ -50,7 +50,7 @@ use komo_runtime::durable::harness::orchestration::jobs;
 use komo_runtime::durable::harness::{Harness, task_doc};
 
 use crate::app::chat::sessions::{SCAN_PAGE, SessionError, SessionPageCursor, time_of};
-use crate::service::durable::DurableCore;
+use crate::app::runtime::DurableCore;
 
 /// 任务清单的一页。
 pub(crate) struct TaskPage {

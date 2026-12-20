@@ -7,7 +7,7 @@ use komo_kernel::protocol::http::{
 
 use super::sessions::{SessionError, SessionPageCursor};
 use crate::app::App;
-use crate::service::error::OperationResult;
+use crate::app::error::OperationResult;
 
 pub(crate) use crate::app::worker::fill_goal_titles;
 

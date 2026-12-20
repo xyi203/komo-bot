@@ -29,8 +29,8 @@ use komo_runtime::durable::{ConversationOwnership, EntryDraft};
 
 use super::GatewayHooks;
 use crate::app::chat::sessions::agent_doc::{self, AgentDoc};
-use crate::service::durable::assemble::{self as assemble_slot, AppSlot};
-use crate::service::durable::orchestration::{GatewayOrchestration, JobRunner};
+use crate::app::runtime::assemble::{self as assemble_slot, AppSlot};
+use crate::app::runtime::orchestration::{GatewayOrchestration, JobRunner};
 use crate::service::test_support::TestGateway;
 use crate::service::test_support::harness::{FakeLlm, call_round, text_round};
 
@@ -88,7 +88,7 @@ impl World {
         GatewayHooks::new(Arc::clone(&self.slot))
     }
 
-    fn core(&self) -> &Arc<crate::service::durable::DurableCore> {
+    fn core(&self) -> &Arc<crate::app::runtime::DurableCore> {
         self.gateway.state().core().expect("Durable")
     }
 
@@ -357,7 +357,7 @@ async fn setup_falls_back_to_the_default_agent_and_honours_the_agent_doc() {
 /// （旧的"受理时补进快照"在新存储里就是每次 `setup` 现读 `windows`。）
 #[tokio::test]
 async fn the_probed_window_is_filled_into_the_model_only_when_config_has_none() {
-    use crate::service::windows::{WindowState, key_of};
+    use crate::app::runtime::windows::{WindowState, key_of};
 
     let world = World::new(&config_with("", NO_MEMORY), finisher()).await;
     let hooks = world.hooks();

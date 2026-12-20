@@ -176,7 +176,7 @@ pub(super) async fn build(
                 .map(|(name, tool)| {
                     (
                         name.clone(),
-                        crate::service::changes::Recording::wrap(tool.clone(), state),
+                        crate::app::runtime::changes::Recording::wrap(tool.clone(), state),
                     )
                 })
                 .collect();

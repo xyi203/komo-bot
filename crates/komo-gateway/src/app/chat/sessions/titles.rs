@@ -51,7 +51,7 @@ async fn retitle(app: &App, session: &str, run: &RunId, reply: &str) -> Result<(
         return Ok(());
     }
     let first = legacy_ids::submission_of(run).ok_or("不是 Durable 的 RunId")?;
-    let entry = crate::service::durable::background::watch::input_entry(core, first).await;
+    let entry = crate::app::runtime::background::watch::input_entry(core, first).await;
     let entry = entry.ok_or("输入没有放置过")?;
     let stored = core
         .storage
@@ -115,7 +115,7 @@ async fn retitle(app: &App, session: &str, run: &RunId, reply: &str) -> Result<(
 
 /// 标题还是 `expected`（且仍是临时值）才换：在一次提交里读改写。
 async fn replace_title_if(
-    core: &crate::service::durable::DurableCore,
+    core: &crate::app::runtime::DurableCore,
     session: &str,
     expected: &str,
     title: &str,

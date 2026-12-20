@@ -15,8 +15,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::evidence::HANDBACK_KEY_PREFIXES;
-use crate::secrets::redact_secrets;
+use crate::app::evidence::HANDBACK_KEY_PREFIXES;
+use crate::app::secrets::redact_secrets;
 use jiff::SignedDuration;
 use komo_config::ConfigHolder;
 use komo_kernel::events::{Event, EventPayload};

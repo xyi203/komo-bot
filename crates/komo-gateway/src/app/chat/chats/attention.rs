@@ -37,7 +37,7 @@ use super::super::sessions::SessionError;
 use super::Route;
 use super::say::{Said, Say, SaySource};
 use crate::app::App;
-use crate::service::durable::DurableCore;
+use crate::app::runtime::DurableCore;
 
 /// 轮询停机旗子的间隔（`Shutdown` 只是个标志，不能 await）。
 const SHUTDOWN_POLL: std::time::Duration = std::time::Duration::from_millis(250);
@@ -316,7 +316,7 @@ pub fn spawn(app: &Arc<App>, shutdown: &Shutdown) {
 }
 
 /// 启动时回放：全部仍未答复的介入各过一遍。
-async fn replay(core: &crate::service::durable::DurableCore, seen: &mut HashSet<u64>) {
+async fn replay(core: &crate::app::runtime::DurableCore, seen: &mut HashSet<u64>) {
     let mut handles: Vec<String> = Vec::new();
     match core.faulted(None).await {
         Ok(all) => handles.extend(all.iter().map(|found| found.handle())),

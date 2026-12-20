@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
-use crate::secrets::looks_like_secret;
+use crate::app::secrets::looks_like_secret;
 use jiff::civil::Date;
 
 use super::{archive_entry, is_item};

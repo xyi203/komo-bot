@@ -21,9 +21,9 @@ use komo_runtime::durable::harness::task_doc;
 use super::ItemManager;
 use crate::app::App;
 use crate::app::chat::sessions::SessionError;
+use crate::app::error::{OperationError, OperationResult};
 use crate::app::notify::NotifyEvent;
-use crate::service::durable::DurableCore;
-use crate::service::error::{OperationError, OperationResult};
+use crate::app::runtime::DurableCore;
 
 fn store<T>(result: Result<T, komo_runtime::durable::error::DurableError>) -> OperationResult<T> {
     result.map_err(|error| OperationError::from(SessionError::from(error)))
@@ -475,7 +475,7 @@ pub(crate) fn clean_text(what: &str, raw: &str, max: usize) -> OperationResult<S
             "{what} {chars} 字，超过 {max}：写短一点"
         )));
     }
-    if crate::secrets::looks_like_secret(text) {
+    if crate::app::secrets::looks_like_secret(text) {
         return Err(OperationError::invalid(format!(
             "{what}里像是有密钥、令牌或密码，不记：去掉后再写"
         )));

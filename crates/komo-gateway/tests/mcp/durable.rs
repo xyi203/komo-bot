@@ -611,9 +611,7 @@ async fn a_server_added_by_reload_is_seen_by_the_next_run() {
         demo_config(&home, r#"exposure = "direct""#),
     )
     .unwrap();
-    let response = komo_gateway::reload::reload(gw.state())
-        .await
-        .expect("新配置装得上");
+    let response = gw.state().reload().await.expect("新配置装得上");
     assert!(response.start_only.is_empty(), "{response:?}");
     assert_eq!(
         response
@@ -655,9 +653,7 @@ async fn a_server_removed_by_reload_is_gone_for_the_next_run() {
     assert!(has_demo(&mounted(&gw).await));
 
     std::fs::write(home.path().join("config.toml"), config_toml("")).unwrap();
-    let response = komo_gateway::reload::reload(gw.state())
-        .await
-        .expect("新配置装得上");
+    let response = gw.state().reload().await.expect("新配置装得上");
     assert!(response.start_only.is_empty(), "{response:?}");
     assert!(response.mcp.is_empty(), "{response:?}");
     assert!(!has_demo(&gw.state().tool_names()));
@@ -704,9 +700,7 @@ async fn a_running_run_is_told_the_server_was_removed() {
     gate.wait_entered(1).await;
 
     std::fs::write(home.path().join("config.toml"), config_toml("")).unwrap();
-    komo_gateway::reload::reload(gw.state())
-        .await
-        .expect("新配置装得上");
+    gw.state().reload().await.expect("新配置装得上");
     gate.release();
 
     let detail = gw.wait_terminal(&run).await;
@@ -740,7 +734,9 @@ command = "python3"
         ),
     )
     .unwrap();
-    let error = komo_gateway::reload::reload(gw.state())
+    let error = gw
+        .state()
+        .reload()
         .await
         .expect_err("名字放不进工具名，装不上");
     assert_eq!(

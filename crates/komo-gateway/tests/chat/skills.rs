@@ -86,9 +86,7 @@ async fn a_resumed_segment_keeps_the_system_prompt_it_was_accepted_with() {
         "name: log-diagnosis\ndescription: 查日志\n",
         "……\n",
     );
-    komo_gateway::reload::reload(gw.state())
-        .await
-        .expect("新配置装得上");
+    gw.state().reload().await.expect("新配置装得上");
     gw.wait_terminal(&run).await;
 
     let (first, resumed) = {

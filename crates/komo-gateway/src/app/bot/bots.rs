@@ -26,8 +26,8 @@ use komo_runtime::durable::harness::Harness;
 
 use crate::app::App;
 use crate::app::chat::sessions::{SessionError, time_of};
-use crate::service::durable::DurableCore;
-use crate::service::error::{OperationError, OperationResult};
+use crate::app::error::{OperationError, OperationResult};
+use crate::app::runtime::DurableCore;
 
 pub(crate) fn sandbox_word(mode: SandboxMode) -> &'static str {
     match mode {
@@ -212,7 +212,7 @@ pub(crate) async fn run_bot_edit<T>(
     let snapshot = holder.current();
     let result =
         action(&snapshot.start_only.data_dir.to_string_lossy(), &snapshot).map_err(edit_failure)?;
-    let _ = crate::reload::reload_app(app).await?;
+    let _ = crate::app::reload::reload(app).await?;
     Ok(result)
 }
 

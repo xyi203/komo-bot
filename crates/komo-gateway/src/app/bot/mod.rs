@@ -24,7 +24,7 @@ use komo_kernel::protocol::http::{
 };
 
 use crate::app::App;
-use crate::service::error::OperationResult;
+use crate::app::error::OperationResult;
 
 pub use documents::DocTarget;
 

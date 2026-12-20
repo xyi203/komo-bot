@@ -11,7 +11,6 @@ use serde_json::json;
 
 use crate::app::App;
 use crate::app::chat::sessions::agent_doc;
-use crate::service::ServiceError;
 
 const RETIRED_AGENT_COST_KIND: &str = "komo.agent_cost";
 const COMMIT_CHUNK: usize = 100;
@@ -39,7 +38,7 @@ pub struct MigrationReport {
 pub(crate) async fn finish(
     app: &App,
     prepared: Option<BotMigrationState>,
-) -> Result<Option<MigrationReport>, ServiceError> {
+) -> Result<Option<MigrationReport>, String> {
     let mut report = MigrationReport::default();
 
     let Some(mut mig) = prepared else {
@@ -72,7 +71,7 @@ pub(crate) async fn finish(
         rewrite_agent_docs(&app.durable.storage, &pending_db_mapping, &mut report).await?;
         let aux = rewrite_bot_ids_in_aux_db(&app.db, &pending_db_mapping)
             .await
-            .map_err(|e| ServiceError::Store(format!("改写 aux.db bot 引用失败：{e}")))?;
+            .map_err(|e| format!("改写 aux.db bot 引用失败：{e}"))?;
         report.automations_rewritten = aux.automations;
         report.cron_firings_rewritten = aux.cron_firings;
         report.suggestions_rewritten = aux.suggestions;
@@ -143,9 +142,9 @@ pub(crate) async fn finish(
     );
 
     if mig.is_complete() {
-        clear_migration_state(&mig)?;
+        clear_migration_state(&mig).map_err(|e| format!("清理迁移状态失败：{e}"))?;
     } else {
-        save_migration_state(&mig)?;
+        save_migration_state(&mig).map_err(|e| format!("保存迁移状态失败：{e}"))?;
     }
 
     Ok(Some(report))
@@ -155,7 +154,7 @@ async fn rewrite_sessions(
     storage: &std::sync::Arc<dyn komo_kernel::durable::Storage>,
     mapping: &BTreeMap<String, String>,
     report: &mut MigrationReport,
-) -> Result<(), ServiceError> {
+) -> Result<(), String> {
     let query = SessionQuery {
         order: Some(ScanOrder::Ascending),
         ..SessionQuery::default()
@@ -166,7 +165,7 @@ async fn rewrite_sessions(
         let page = storage
             .scan_sessions(&query, 256, cursor.as_ref())
             .await
-            .map_err(|e| ServiceError::Store(format!("扫描 durable.db sessions 失败：{e}")))?;
+            .map_err(|e| format!("扫描 durable.db sessions 失败：{e}"))?;
         for mut record in page.items {
             let mut changed = false;
             if let Some(old_agent) = record.agent.as_deref()
@@ -202,7 +201,7 @@ async fn rewrite_agent_docs(
     storage: &std::sync::Arc<dyn komo_kernel::durable::Storage>,
     mapping: &BTreeMap<String, String>,
     report: &mut MigrationReport,
-) -> Result<(), ServiceError> {
+) -> Result<(), String> {
     let query = ConversationQuery::default();
     let mut cursor = None;
     let mut writes = Vec::new();
@@ -210,12 +209,12 @@ async fn rewrite_agent_docs(
         let page = storage
             .scan_conversations(&query, 256, cursor.as_ref())
             .await
-            .map_err(|e| ServiceError::Store(format!("扫描 durable.db conversations 失败：{e}")))?;
+            .map_err(|e| format!("扫描 durable.db conversations 失败：{e}"))?;
         for conv in page.items {
             let Some(mut doc) = storage
                 .find_document(&agent_doc::address(conv.id))
                 .await
-                .map_err(|e| ServiceError::Store(format!("读取 komo.agent 失败：{e}")))?
+                .map_err(|e| format!("读取 komo.agent 失败：{e}"))?
             else {
                 continue;
             };
@@ -248,7 +247,7 @@ async fn rewrite_agent_docs(
 
 async fn retire_agent_cost_docs(
     storage: &std::sync::Arc<dyn komo_kernel::durable::Storage>,
-) -> Result<usize, ServiceError> {
+) -> Result<usize, String> {
     let query = DocumentQuery {
         scope: DocumentScope::Session,
         kind: Some(RETIRED_AGENT_COST_KIND.to_owned()),
@@ -260,7 +259,7 @@ async fn retire_agent_cost_docs(
         let page = storage
             .scan_documents(&query, 256, cursor.as_ref())
             .await
-            .map_err(|e| ServiceError::Store(format!("扫描 komo.agent_cost 失败：{e}")))?;
+            .map_err(|e| format!("扫描 komo.agent_cost 失败：{e}"))?;
         for doc in page.items {
             writes.push(StorageWrite::DocumentRetire { id: doc.id });
             retired += 1;
@@ -277,12 +276,12 @@ async fn retire_agent_cost_docs(
 async fn commit_chunks(
     storage: &std::sync::Arc<dyn komo_kernel::durable::Storage>,
     writes: Vec<StorageWrite>,
-) -> Result<(), ServiceError> {
+) -> Result<(), String> {
     for chunk in writes.chunks(COMMIT_CHUNK) {
         storage
             .commit(chunk)
             .await
-            .map_err(|e| ServiceError::Store(format!("提交迁移写入失败：{e}")))?;
+            .map_err(|e| format!("提交迁移写入失败：{e}"))?;
     }
     Ok(())
 }

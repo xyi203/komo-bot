@@ -11,8 +11,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::evidence::HANDBACK_KEY_PREFIXES;
-use crate::secrets::redact_secrets;
+use crate::app::evidence::HANDBACK_KEY_PREFIXES;
+use crate::app::secrets::redact_secrets;
 use komo_kernel::durable::storage::SessionQuery;
 use komo_kernel::durable::{ScanOrder, SessionKind, SessionLifecycle};
 use komo_kernel::events::{Event, EventPayload};
@@ -32,7 +32,7 @@ use crate::app::App;
 use crate::app::chat::chats::say::{Say, SaySource};
 use crate::app::chat::sessions::tree::busy_reason;
 use crate::app::chat::submit::InputRequest;
-use crate::service::durable::DurableCore;
+use crate::app::runtime::DurableCore;
 
 const TICK: Duration = Duration::from_secs(600);
 const INTERVAL_MS: i64 = 24 * 3600 * 1000;
@@ -206,7 +206,7 @@ struct Move {
 
 /// 唤醒输入的 entry kind：无人值守（runtime `confirm::UNATTENDED_INPUTS` 认这个名字）。
 pub const TIDY_APPLY_ENTRY: &str = "tidy.apply";
-/// 唤醒的请求键前缀：`crate::evidence::HANDBACK_KEY_PREFIXES` 里有它，下次整理与记忆抽取不把它当用户说的话。
+/// 唤醒的请求键前缀：`crate::app::evidence::HANDBACK_KEY_PREFIXES` 里有它，下次整理与记忆抽取不把它当用户说的话。
 const TIDY_APPLY_KEY: &str = "tidy-apply:";
 /// 唤醒抬头：网页按 `[唤醒 · …]` 折成一行可展开的小卡。
 const WAKE_HEADER: &str = "[唤醒 · 每日整理]";
@@ -324,7 +324,7 @@ async fn wake_to_move(
     let sent = async {
         let core = state.core()?;
         let (main, _) = core.main_session(agent).await?;
-        crate::service::durable::background::watch::ensure(state, &main.id);
+        crate::app::runtime::background::watch::ensure(state, &main.id);
         let request = InputRequest::new(wake_text(&fresh))
             .request_id(format!(
                 "{TIDY_APPLY_KEY}{agent}:{}",
@@ -336,7 +336,7 @@ async fn wake_to_move(
             ));
         core.submit_input(&main.id, request)
             .await
-            .map_err(crate::service::error::OperationError::from)
+            .map_err(crate::app::error::OperationError::from)
     }
     .await;
     match sent {
@@ -732,7 +732,7 @@ pub(crate) async fn set_enabled(
     let current = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
     let next = komo_config::set_bot_tidy_up_text(&current, enabled).map_err(|e| e.to_string())?;
     std::fs::write(&path, &next).map_err(|e| e.to_string())?;
-    if let Err(failure) = crate::reload::reload_app(state).await {
+    if let Err(failure) = crate::app::reload::reload(state).await {
         if let Err(error) = std::fs::write(&path, &current) {
             tracing::error!(%error, "改 tidy_up 后重载失败，写回原文也失败了");
         }

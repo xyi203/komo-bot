@@ -9,7 +9,7 @@ use komo_kernel::durable::SessionRecord;
 
 use super::super::sessions::SessionError;
 use super::Route;
-use crate::service::durable::DurableCore;
+use crate::app::runtime::DurableCore;
 
 impl DurableCore {
     /// 这个会话上的话落在哪个 bot 名下。

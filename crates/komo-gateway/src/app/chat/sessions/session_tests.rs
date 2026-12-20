@@ -37,8 +37,8 @@ use super::tree::{
     input_text,
 };
 use super::{NewSession, SessionError};
-use crate::service::durable::DurableCore;
-use crate::service::state::SystemClock;
+use crate::app::SystemClock;
+use crate::app::runtime::DurableCore;
 use crate::service::test_support::harness::FakeLlm;
 use crate::service::test_support::sample_snapshot;
 

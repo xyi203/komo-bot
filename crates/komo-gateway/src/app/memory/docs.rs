@@ -11,7 +11,7 @@
 //!
 //! 和 `ops` 里的作用域一样，这只防误用，不是安全边界：身份来自环境变量。
 
-use crate::secrets::looks_like_secret;
+use crate::app::secrets::looks_like_secret;
 use komo_kernel::protocol::http::{
     MemoryEditOp, MemoryEditRequest, MemoryForgetRequest, MemoryLineOp, MemoryReadRequest,
 };
@@ -19,12 +19,12 @@ use komo_kernel::types::bot_doc::{DocAuthor, DocChange};
 use komo_kernel::types::ids::{RunId, SessionId};
 
 use super::ops::writing_agent;
+use crate::app::App;
 use crate::app::bot::bot_files::{
     ARCHIVE, BotFiles, DocError, LineChange, LineOp, MEMORY, SOUL, fact_body, valid_topic,
 };
 use crate::app::bot::tidy_up;
-use crate::service::error::{OperationError, OperationResult};
-use crate::service::state::GatewayState;
+use crate::app::error::{OperationError, OperationResult};
 
 /// 一次写入的调用方：改哪个 bot、算谁改的。
 struct Writer {
@@ -47,7 +47,7 @@ impl Writer {
 
 /// 按调用会话定 bot：在 Run 里由会话决定（再给 `--agent` 是 400），终端里用 `agent`，不给是默认 bot。
 async fn agent_of(
-    state: &GatewayState,
+    state: &App,
     session: Option<&SessionId>,
     run: Option<&RunId>,
     agent: Option<&str>,
@@ -66,7 +66,7 @@ async fn agent_of(
             let agent = if for_write {
                 writing_agent(state, &*core.storage, record.current_branch, &snapshot).await?
             } else {
-                crate::service::durable::hooks::resolve(
+                crate::app::runtime::hooks::resolve(
                     state,
                     &*core.storage,
                     record.current_branch,
@@ -97,7 +97,7 @@ async fn agent_of(
 }
 
 async fn writer(
-    state: &GatewayState,
+    state: &App,
     session: Option<&SessionId>,
     run: Option<&RunId>,
     agent: Option<&str>,
@@ -144,10 +144,7 @@ fn refuse_secret(text: &str, what: &str) -> OperationResult<()> {
 
 /// `komo memory forget --fact`：`MEMORY.md` 里对上的那一行移到 `memory/archive.md`（可以不带开头的「- 日期 」，
 /// 见 [`crate::app::bot::bot_files`] 的 `find_line`）。回执写出移走的是哪一行。
-pub(crate) async fn forget(
-    state: &GatewayState,
-    request: MemoryForgetRequest,
-) -> OperationResult<String> {
+pub(crate) async fn forget(state: &App, request: MemoryForgetRequest) -> OperationResult<String> {
     let writer = writer(
         state,
         request.session.as_ref(),
@@ -182,7 +179,7 @@ fn where_archive(shared: bool) -> String {
 }
 
 /// 行操作改哪份：这个 bot 的，或共享的。
-fn target(state: &GatewayState, writer: &Writer, shared: bool) -> OperationResult<BotFiles> {
+fn target(state: &App, writer: &Writer, shared: bool) -> OperationResult<BotFiles> {
     if shared {
         Ok(state.shared_files())
     } else {
@@ -214,10 +211,7 @@ fn describe(changes: &[LineChange], shared: bool) -> String {
 }
 
 /// `komo memory add / replace / write`、`komo soul edit`。
-pub(crate) async fn edit(
-    state: &GatewayState,
-    request: MemoryEditRequest,
-) -> OperationResult<String> {
+pub(crate) async fn edit(state: &App, request: MemoryEditRequest) -> OperationResult<String> {
     let writer = writer(
         state,
         request.session.as_ref(),
@@ -264,11 +258,7 @@ pub(crate) async fn edit(
 }
 
 /// `komo memory write <主题>`、`komo soul edit`：整份写这个 bot 的一份文档。
-async fn edit_whole(
-    state: &GatewayState,
-    writer: &Writer,
-    op: MemoryEditOp,
-) -> OperationResult<String> {
+async fn edit_whole(state: &App, writer: &Writer, op: MemoryEditOp) -> OperationResult<String> {
     let files = state.bot_files(&writer.agent);
     let now = state.clock.now();
     match op {
@@ -299,7 +289,7 @@ async fn edit_whole(
             let to = files.revision(SOUL);
             if writer.session.is_none() && to != from {
                 super::receipts::say_soul_changed(
-                    &state.app,
+                    state,
                     &writer.agent,
                     super::receipts::SoulEditVia::Terminal,
                     from,
@@ -316,10 +306,7 @@ async fn edit_whole(
 }
 
 /// `komo memory read`：谁都能读（worker 也能），读的是调用会话那个 bot 的。
-pub(crate) async fn read(
-    state: &GatewayState,
-    request: MemoryReadRequest,
-) -> OperationResult<String> {
+pub(crate) async fn read(state: &App, request: MemoryReadRequest) -> OperationResult<String> {
     let (agent, _) = agent_of(
         state,
         request.session.as_ref(),

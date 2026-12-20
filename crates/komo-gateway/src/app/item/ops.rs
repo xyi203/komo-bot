@@ -25,9 +25,9 @@ use super::{Caller, ItemFailure};
 use crate::app::App;
 use crate::app::chat::chats::WEB_SOURCE;
 use crate::app::chat::sessions::{NewSession, SessionError};
-use crate::service::durable::{DurableCore, hooks};
-use crate::service::error::{OperationError, OperationResult};
-use crate::service::idempotency::{Idempotency, body_hash};
+use crate::app::error::{OperationError, OperationResult};
+use crate::app::idempotency::{Idempotency, body_hash};
+use crate::app::runtime::{DurableCore, hooks};
 
 const MAX_NOTE_CHARS: usize = 2000;
 const MAX_QUESTION_CHARS: usize = 200;

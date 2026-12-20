@@ -53,7 +53,7 @@ use serde_json::Value;
 use super::SessionError;
 use super::runs::session_conversations;
 use crate::app::App;
-use crate::service::durable::DurableCore;
+use crate::app::runtime::DurableCore;
 
 /// 补做 `closing → deleted` 的间隔。
 const CLOSING_TICK: Duration = Duration::from_secs(5);

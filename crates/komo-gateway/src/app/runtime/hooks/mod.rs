@@ -238,9 +238,7 @@ impl AgentHooks for GatewayHooks {
         let resolved = resolve(&state, &*core.storage, conversation, &config).await?;
         let set = self.resolve_tools(&state, &resolved, &config).await?;
         #[cfg(any(test, feature = "test-support"))]
-        if crate::service::test_support::scripted_stream(
-            state.durable.harness.deps().stream.as_ref(),
-        ) {
+        if state.scripted_tools() {
             return Ok(set.scripted());
         }
         Ok(set)

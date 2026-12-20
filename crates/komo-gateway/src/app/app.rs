@@ -19,10 +19,10 @@ use komo_runtime::durable::harness::RetryPolicy;
 use komo_store::{Db, TursoAutomationRepo, TursoBotDocRepo, TursoItemRepo, TursoSuggestionRepo};
 use komo_tools::executor::ToolExecutor;
 
+use crate::app::error::{OperationError, OperationResult};
 use crate::app::events::{EventHub, SharedHub};
 use crate::app::item::ItemManager;
 use crate::app::notify::{Notifier, NotifyEvent};
-use crate::service::error::{OperationError, OperationResult};
 
 /// 系统时钟。**进程里唯一读墙上时间的地方**（其余一切经 `Clock`）。
 #[derive(Debug, Clone, Copy, Default)]
@@ -120,7 +120,7 @@ pub struct App {
     /// `docs/storage-durable-d5.md` §1）。
     pub db: Db,
     /// 新存储与 harness（`durable.db`）。
-    pub durable: Arc<crate::service::durable::DurableCore>,
+    pub durable: Arc<crate::app::runtime::DurableCore>,
     /// 纯内存广播（每个 Session 一路 + 全局事件环）。
     pub hub: SharedHub,
     pub cron: Arc<dyn CronRepo>,
@@ -133,7 +133,7 @@ pub struct App {
     pub items: Arc<ItemManager>,
     pub llm: Arc<SwappableLlm>,
     /// provider 报的上下文窗口（配置没写 `context_window` 的模型）。
-    pub windows: crate::service::windows::WindowCache,
+    pub windows: crate::app::runtime::windows::WindowCache,
     /// 注入了模型后端（测试）就不探：探测要走真网络。
     probe_windows: bool,
     /// 首轮跑完后用记忆模型起会话标题。注入模型后端的测试里关着。
@@ -158,9 +158,12 @@ pub struct App {
     /// 一段最多跑几轮模型（§6）；`None` = 不设。
     pub max_rounds: Option<u32>,
     /// 每轮改了哪些文件：只活在进程里，不是事实来源。
-    pub changes: crate::service::changes::ChangeRecorder,
+    pub changes: crate::app::runtime::changes::ChangeRecorder,
     /// 纯业务通知出口（不含 URL、按钮、HTTP、Telegram、Push）。
     pub notifier: Arc<dyn Notifier>,
+    /// 测试用：注入了脚本模型替身时打开（跳过工具过滤的额外约束）。
+    #[cfg(any(test, feature = "test-support"))]
+    scripted_tools: std::sync::atomic::AtomicBool,
 }
 
 impl std::fmt::Debug for App {
@@ -179,7 +182,7 @@ pub struct AppAssembly {
     pub caps: EffortCapabilities,
     pub db: Db,
     /// 新存储的核心。
-    pub durable: Arc<crate::service::durable::DurableCore>,
+    pub durable: Arc<crate::app::runtime::DurableCore>,
     pub clock: Arc<dyn Clock>,
     pub instance_id: String,
     /// 测试注入的模型后端；`None` = 按配置造。
@@ -291,9 +294,9 @@ impl App {
             ),
         ));
         // 注入了模型后端（测试）就不起标题：多出来的那次请求会吃掉脚本里下一段的答复。
-        // 测的就是起标题的测试按数据目录单独打开（`test_support::enable_auto_title`）。
+        // 测的就是起标题的测试按数据目录单独打开（`enable_auto_title`）。
         #[cfg(any(test, feature = "test-support"))]
-        let titles_under_test = crate::service::test_support::auto_title_enabled(&home);
+        let titles_under_test = auto_title_enabled(&home);
         #[cfg(not(any(test, feature = "test-support")))]
         let titles_under_test = false;
         let auto_title = llm.is_none() || titles_under_test;
@@ -320,7 +323,7 @@ impl App {
         let max_retries = RetryPolicy::default().max_attempts;
 
         let changes =
-            crate::service::changes::ChangeRecorder::new(home.join("runtime").join("changes"));
+            crate::app::runtime::changes::ChangeRecorder::new(home.join("runtime").join("changes"));
         Ok(Arc::new(App {
             home,
             shared_home,
@@ -339,7 +342,7 @@ impl App {
             memory_service,
             items,
             llm,
-            windows: crate::service::windows::WindowCache::default(),
+            windows: crate::app::runtime::windows::WindowCache::default(),
             probe_windows,
             auto_title,
             watching: Mutex::new(std::collections::BTreeSet::new()),
@@ -350,6 +353,8 @@ impl App {
             max_rounds,
             changes,
             notifier,
+            #[cfg(any(test, feature = "test-support"))]
+            scripted_tools: std::sync::atomic::AtomicBool::new(false),
         }))
     }
 
@@ -376,8 +381,20 @@ impl App {
     }
 
     /// 新存储的核心（`durable.db` 上的 harness）。保留 `Result` 是为了不改全部调用点的 `?`。
-    pub fn core(&self) -> Result<&Arc<crate::service::durable::DurableCore>, GatewayError> {
+    pub fn core(&self) -> Result<&Arc<crate::app::runtime::DurableCore>, GatewayError> {
         Ok(&self.durable)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn enable_scripted_tools(&self) {
+        self.scripted_tools
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn scripted_tools(&self) -> bool {
+        self.scripted_tools
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// 把外部提交的 completion alias 解析成一份完整配置。Session 与 Cron 共用这一条路。
@@ -549,7 +566,7 @@ impl App {
             if config.context_window.is_some() {
                 continue;
             }
-            let key = crate::service::windows::key_of(config);
+            let key = crate::app::runtime::windows::key_of(config);
             if !self.windows.begin(&key) {
                 continue;
             }
@@ -560,11 +577,11 @@ impl App {
             tokio::spawn(async move {
                 let result = komo_llm::probe_context_window(&factory, &config).await;
                 let outcome = match result {
-                    Ok(Some(window)) => crate::service::windows::WindowState::Found(window),
-                    Ok(None) => crate::service::windows::WindowState::Missing,
+                    Ok(Some(window)) => crate::app::runtime::windows::WindowState::Found(window),
+                    Ok(None) => crate::app::runtime::windows::WindowState::Missing,
                     Err(error) => {
                         tracing::warn!(alias, %error, "探测模型上下文窗口失败；可在 model.<alias>.context_window 里写明");
-                        crate::service::windows::WindowState::Failed(error.to_string())
+                        crate::app::runtime::windows::WindowState::Failed(error.to_string())
                     }
                 };
                 app.windows.finish(key, outcome);
@@ -658,4 +675,32 @@ pub(crate) fn build_stream(
             )))
         }
     }
+}
+
+/// 注入了模型替身的 Gateway 默认不起会话标题（多出来的那次请求会吃掉脚本里下一段）；
+/// 测起标题本身的测试按数据目录打开它。装配时查一次，**没开过就是 false**，生产路径不受影响。
+#[cfg(any(test, feature = "test-support"))]
+fn auto_title_homes() -> &'static std::sync::Mutex<Vec<std::path::PathBuf>> {
+    static HOMES: std::sync::OnceLock<std::sync::Mutex<Vec<std::path::PathBuf>>> =
+        std::sync::OnceLock::new();
+    HOMES.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+/// 下一次在 `home` 起 App/Gateway 时打开 / 关闭自动起标题。
+#[cfg(any(test, feature = "test-support"))]
+pub fn enable_auto_title(home: &std::path::Path, on: bool) {
+    let mut homes = auto_title_homes().lock().expect("起标题开关表");
+    homes.retain(|path| path != home);
+    if on {
+        homes.push(home.to_path_buf());
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn auto_title_enabled(home: &std::path::Path) -> bool {
+    auto_title_homes()
+        .lock()
+        .expect("起标题开关表")
+        .iter()
+        .any(|path| path == home)
 }

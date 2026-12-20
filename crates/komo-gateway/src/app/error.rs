@@ -100,9 +100,9 @@ impl From<GatewayError> for OperationError {
     }
 }
 
-impl From<crate::service::durable::SessionError> for OperationError {
-    fn from(error: crate::service::durable::SessionError) -> Self {
-        use crate::service::durable::SessionError;
+impl From<crate::app::chat::SessionError> for OperationError {
+    fn from(error: crate::app::chat::SessionError) -> Self {
+        use crate::app::chat::SessionError;
         match error {
             SessionError::NotFound(what) => OperationError::not_found(what),
             SessionError::Invalid(message) => OperationError::invalid(message),

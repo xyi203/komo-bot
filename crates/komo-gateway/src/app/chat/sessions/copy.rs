@@ -29,7 +29,7 @@ use super::tree::{
     BRANCH_SUMMARY_ENTRY, Expect, LABEL_ENTRY, entry_id_text, input_text, parse_entry_id, verify,
 };
 use super::{NewSession, SessionError, create_in};
-use crate::service::durable::DurableCore;
+use crate::app::runtime::DurableCore;
 
 /// 整份复制的 blob 子目录。
 const BLOB_DIRS: [&str; 3] = ["tool-output", "artifacts", "payloads"];

@@ -2,7 +2,7 @@
 //!
 //! 新存储里它是**派生视图**：一条 Intervention = 一个 faulted 的终态任务，只有 `abandon` 一个结论
 //! （`app::chat::interventions`，`docs/storage-durable-d5.md` W4a）。这里是应用层入口，只把
-//! [`DurableCore`](crate::service::durable::DurableCore) 的错误换成 [`GatewayError`]。
+//! [`DurableCore`](crate::app::runtime::DurableCore) 的错误换成 [`GatewayError`]。
 
 use komo_kernel::protocol::http::{
     InterventionAnswerResponse, InterventionListQuery, InterventionSummary, InterventionVerdict,

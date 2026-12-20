@@ -117,7 +117,7 @@ fn fresh(
     let files = state.bot_files(&resolved.agent_id);
     let shared = state.shared_files();
     let project_files = if resolved.profile.project_files {
-        crate::service::project_files::discover(&resolved.workspace)
+        crate::app::runtime::project_files::discover(&resolved.workspace)
     } else {
         Vec::new()
     };

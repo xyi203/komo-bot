@@ -16,7 +16,7 @@ use komo_runtime::durable::{
 };
 
 use super::SessionError;
-use crate::service::durable::DurableCore;
+use crate::app::runtime::DurableCore;
 
 impl DurableCore {
     async fn context_conversation(&self, session: &str) -> Result<ConversationId, SessionError> {

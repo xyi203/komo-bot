@@ -109,6 +109,14 @@ impl GatewayState {
     pub fn spawn_window_probes(&self) {
         self.app.spawn_window_probes();
     }
+
+    /// 热重载配置（委托给 [`crate::app::reload::reload`]）。
+    pub async fn reload(
+        &self,
+    ) -> Result<komo_kernel::protocol::http::ConfigReloadResponse, crate::app::error::OperationError>
+    {
+        crate::app::reload::reload(&self.app).await
+    }
 }
 
 impl std::fmt::Debug for GatewayState {
@@ -127,7 +135,7 @@ pub struct Assembly {
     pub caps: EffortCapabilities,
     pub db: Db,
     /// 新存储的核心。
-    pub durable: Arc<super::durable::DurableCore>,
+    pub durable: Arc<crate::app::runtime::DurableCore>,
     pub clock: Arc<dyn Clock>,
     pub instance_id: String,
     pub token: String,

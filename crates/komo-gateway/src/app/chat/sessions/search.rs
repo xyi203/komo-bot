@@ -26,8 +26,8 @@ use komo_runtime::durable::harness::orchestration::jobs;
 use super::tree::content_text;
 use super::{SessionError, time_of};
 use crate::app::activity::read_cache::{Lookup, ReadCache, Weigh, scan_session_conversations};
+use crate::app::runtime::DurableCore;
 use crate::app::worker::tasks::handle;
-use crate::service::durable::DurableCore;
 
 /// 没给 `limit` 时给几个会话。
 pub const DEFAULT_LIMIT: usize = 10;

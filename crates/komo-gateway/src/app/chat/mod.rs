@@ -20,7 +20,7 @@ use komo_kernel::protocol::http::{
 use komo_kernel::traits::GatewayError;
 
 use crate::app::App;
-use crate::service::error::OperationResult;
+use crate::app::error::OperationResult;
 
 pub use sessions::SessionError;
 

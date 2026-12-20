@@ -1,4 +1,4 @@
-pub use crate::service::idempotency::{Idempotency, body_hash};
+pub use crate::app::idempotency::{Idempotency, body_hash};
 
 use komo_kernel::types::digest::ContentHash;
 use komo_kernel::types::ids::RequestKey;

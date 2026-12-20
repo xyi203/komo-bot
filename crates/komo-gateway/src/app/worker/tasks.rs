@@ -19,7 +19,7 @@
 use komo_kernel::durable::{ConversationId, SessionKind, SessionLifecycle};
 use komo_kernel::types::handle::{self as short, short_handle};
 
-use crate::service::durable::DurableCore;
+use crate::app::runtime::DurableCore;
 
 /// 任务短号：`#` 加子 conversation 的 6 位短号。
 pub(crate) fn handle(conversation: ConversationId) -> String {

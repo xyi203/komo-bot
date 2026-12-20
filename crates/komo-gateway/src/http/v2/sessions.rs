@@ -31,11 +31,11 @@ use crate::app::chat::sessions::agent_doc;
 use crate::app::chat::sessions::lifecycle;
 use crate::app::chat::submit::shell;
 use crate::app::chat::submit::{Accepted, InputRequest, ModelOverride};
+use crate::app::runtime::DurableCore;
+use crate::app::runtime::hooks;
 use crate::http::Api;
 use crate::http::error::{ApiFailure, ApiResult};
 use crate::http::idempotency::body_hash;
-use crate::service::durable::DurableCore;
-use crate::service::durable::hooks;
 
 pub fn routes() -> Router<Api> {
     Router::new()
@@ -406,7 +406,7 @@ async fn submit(
         input = input.model(model);
     }
     // W3a：先挂看客再提交（标题、聊天来源的内部输入回复都靠它）。
-    crate::service::durable::background::watch::ensure(&api.state.app, &id);
+    crate::app::runtime::background::watch::ensure(&api.state.app, &id);
     let accepted = core.submit_input(&id, input).await?;
     receipt(core, accepted).await
 }

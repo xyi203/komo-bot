@@ -43,7 +43,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::app::App;
-use crate::service::error::{OperationError, OperationResult};
+use crate::app::error::{OperationError, OperationResult};
 
 pub const MAIL_KIND: &str = "komo.bot_mail";
 /// 发件方对话里那一行「已问 X：…」（只展示）。

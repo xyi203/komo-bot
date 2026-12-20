@@ -21,7 +21,7 @@ use komo_runtime::scheduler::Fired;
 
 use crate::app::App;
 use crate::app::chat::chats::Route;
-use crate::service::durable::{DurableCore, SessionError};
+use crate::app::runtime::{DurableCore, SessionError};
 
 /// 这一次触发要盯的东西。`scheduled_at` 是触发记录的一半主键——用它回写状态，不必再
 /// 按 Run 反查一遍。

@@ -26,7 +26,7 @@ use serde_json::{Map, Value, json};
 
 use super::super::sessions::{SessionError, ensure_open};
 use crate::app::notify::{ChatKind, ChatOrigin, NotifyEvent};
-use crate::service::durable::DurableCore;
+use crate::app::runtime::DurableCore;
 
 pub use komo_kernel::durable::legacy_events::MAIN_REPLY_ENTRY;
 

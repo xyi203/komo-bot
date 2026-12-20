@@ -13,7 +13,7 @@ use komo_runtime::durable::memory::{
 };
 
 use crate::app::App;
-use crate::service::durable::DurableCore;
+use crate::app::runtime::DurableCore;
 use komo_kernel::traits::Shutdown;
 
 /// 会话的 Agent 的记忆模式；没写 Agent 的按默认 bot。

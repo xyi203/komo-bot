@@ -56,7 +56,7 @@ use komo_runtime::durable::harness::{COMPACTION_KIND, GENERATION_KIND, TOOL_KIND
 use serde_json::{Value, json};
 
 use super::sessions::{SessionError, time_of};
-use crate::service::durable::DurableCore;
+use crate::app::runtime::DurableCore;
 
 /// Session 级 document 的种类：key 是 komo Session ID，值 `{ abandoned: [任务 ID] }`。
 pub const ACK_KIND: &str = "komo.interventions.ack";

@@ -31,7 +31,7 @@ use komo_runtime::durable::harness::{Harness, is_trigger_input};
 use super::super::sessions::tree::content_text;
 use super::super::sessions::{SessionError, time_of};
 use super::{Route, is_channel_session};
-use crate::service::durable::DurableCore;
+use crate::app::runtime::DurableCore;
 
 /// 最后一句话最多留这么多字（按字符，超出补 `…`）。
 pub const PREVIEW_CHARS: usize = 80;

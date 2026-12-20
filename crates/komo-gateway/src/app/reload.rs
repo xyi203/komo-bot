@@ -19,19 +19,13 @@ use komo_kernel::protocol::config::KeyPath;
 use komo_kernel::protocol::http::{ConfigReloadResponse, McpServerStatus};
 
 use crate::app::App;
-use crate::service::error::OperationError;
-use crate::service::state::GatewayState;
+use crate::app::error::OperationError;
 
 /// 每秒看一眼三个文件的 mtime。
 pub const POLL: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// 走一遍 §3 的四步（Gateway 门面，兼容既有调用方与集成测试）。
-pub async fn reload(state: &Arc<GatewayState>) -> Result<ConfigReloadResponse, OperationError> {
-    reload_app(&state.app).await
-}
-
 /// 走一遍 §3 的四步（应用层入口）。
-pub async fn reload_app(app: &Arc<App>) -> Result<ConfigReloadResponse, OperationError> {
+pub async fn reload(app: &Arc<App>) -> Result<ConfigReloadResponse, OperationError> {
     match app.config.reload() {
         Ok(report) => {
             tracing::info!(
@@ -115,7 +109,7 @@ pub async fn watch(app: Arc<App>, shutdown: komo_kernel::traits::Shutdown) {
             continue;
         }
         tracing::info!("配置文件变了，重新解析");
-        let _ = reload_app(&app).await;
+        let _ = reload(&app).await;
     }
 }
 
@@ -135,7 +129,7 @@ pub async fn on_sighup(app: Arc<App>, shutdown: komo_kernel::traits::Shutdown) {
             return;
         }
         tracing::info!("收到 SIGHUP，重载配置");
-        let _ = reload_app(&app).await;
+        let _ = reload(&app).await;
     }
 }
 

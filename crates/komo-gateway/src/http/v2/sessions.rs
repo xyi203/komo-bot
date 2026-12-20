@@ -370,7 +370,7 @@ async fn submit(
     }
     if request.shell {
         let receipt_of = shell::submit_shell(
-            &api.state,
+            &api.state.app,
             &id,
             Some(request.request_key.as_str().to_owned()),
             &request.text,
@@ -406,7 +406,7 @@ async fn submit(
         input = input.model(model);
     }
     // W3a：先挂看客再提交（标题、聊天来源的内部输入回复都靠它）。
-    crate::service::durable::background::watch::ensure(&api.state, &id);
+    crate::service::durable::background::watch::ensure(&api.state.app, &id);
     let accepted = core.submit_input(&id, input).await?;
     receipt(core, accepted).await
 }

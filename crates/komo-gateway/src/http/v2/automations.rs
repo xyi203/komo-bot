@@ -147,7 +147,7 @@ async fn tidy_up_set(
             .clone(),
         None => snapshot.agent.default_profile().clone(),
     };
-    tidy_up::set_enabled(state, &profile.id, request.enabled)
+    tidy_up::set_enabled(&state.app, &profile.id, request.enabled)
         .await
         .map_err(ApiFailure::invalid)?;
     Ok(Json(CommandReply {
@@ -710,7 +710,7 @@ async fn run(State(api): State<Api>, Path(id): Path<String>) -> ApiResult<Json<C
     let job = match find(&api, &id).await? {
         Found::Cron(job) => job,
         Found::TidyUp(agent) => {
-            let text = tidy_up::run_once(&api.state, &agent, true)
+            let text = tidy_up::run_once(&api.state.app, &agent, true)
                 .await
                 .map_err(ApiFailure::invalid)?;
             return Ok(Json(CommandReply {

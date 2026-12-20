@@ -30,8 +30,8 @@ use komo_kernel::types::model::{Effort, ModelConfig};
 use komo_runtime::durable::harness::{HookError, RetryPolicy, RunBudget, TaskDoc, task_doc};
 use komo_tools::tools::paths;
 
+use crate::app::App;
 use crate::service::durable::sessions::agent_doc::{self, AgentDoc};
-use crate::service::state::GatewayState;
 
 /// 任务链最多往上找几层（`komo.task.parent`；任务里不能再派任务，所以正常只有一层）。
 const MAX_DEPTH: usize = 8;
@@ -64,7 +64,7 @@ pub(crate) struct Resolved {
 impl Resolved {
     pub(crate) fn model(
         &self,
-        state: &GatewayState,
+        state: &App,
         config: &ConfigSnapshot,
     ) -> Result<ModelConfig, HookError> {
         // 用户对这个会话的显式选择（自己的 `komo.agent`；正在跑的那条 Run 用换之前的）。
@@ -124,7 +124,7 @@ impl Resolved {
     /// 没有会话级模型选择（或对话会话有）时原来的那条路。
     fn default_model(
         &self,
-        state: &GatewayState,
+        state: &App,
         config: &ConfigSnapshot,
         task: Option<&TaskDoc>,
         pick_model: Option<&str>,
@@ -188,7 +188,7 @@ type Boxed<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// 解析 `conversation`。**只读已提交状态**（读不经过提交线）。
 pub(crate) fn resolve<'a>(
-    state: &'a GatewayState,
+    state: &'a App,
     storage: &'a dyn Storage,
     conversation: ConversationId,
     config: &'a ConfigSnapshot,
@@ -197,7 +197,7 @@ pub(crate) fn resolve<'a>(
 }
 
 fn resolve_at<'a>(
-    state: &'a GatewayState,
+    state: &'a App,
     storage: &'a dyn Storage,
     conversation: ConversationId,
     config: &'a ConfigSnapshot,
@@ -375,7 +375,7 @@ pub(crate) fn catalog_model(
 /// **不因为一个写错的 alias 让输入失败**：那会把一次配置笔误变成一条丢掉的输入。解析不出来时
 /// 说清楚是哪个 alias，然后按主模型跑。
 pub(crate) fn profile_model(
-    _state: &GatewayState,
+    _state: &App,
     config: &ConfigSnapshot,
     profile: &AgentProfile,
 ) -> ModelConfig {

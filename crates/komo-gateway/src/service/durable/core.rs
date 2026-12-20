@@ -33,9 +33,9 @@ pub struct DurableCore {
     interjections: Mutex<HashMap<ConversationId, InterjectSignal>>,
     /// faulted 任务的索引（W4a，`interventions`）：开库时接上提交订阅。
     pub(super) faults: Arc<super::interventions::FaultIndex>,
-    /// `GatewayState` 的槽（`assemble::wire` 填）：提交输入时核对规范文件是不是改过要读配置与工作目录，
-    /// 这些在 `GatewayState` 上，而 `DurableCore` 先于它造出来。
-    state: OnceLock<super::assemble::StateSlot>,
+    /// [`App`] 的槽（`assemble::wire` 填）：提交输入时核对规范文件是不是改过、以及推送通知都要读
+    /// `App`，而 `DurableCore` 先于它造出来。
+    app: OnceLock<super::assemble::AppSlot>,
     /// 还没落账的 `!` 命令（只在内存里，`shell`）：停机时先终止它们、等它们落账，再关提交线。
     pub(super) shells: super::submit::shell::RunningShells,
     /// feed 推过的最近事件：重连补读先看它（`feed::backfill_recent`）。
@@ -58,8 +58,8 @@ impl std::fmt::Debug for DurableCore {
 }
 
 impl DurableCore {
-    /// 打开 `<home>/durable.db` 并起引擎。**调度此刻是暂停的**：`GatewayState` 接好之后由
-    /// `service::start` 调 [`Self::resume`]（钩子要先能找到 `GatewayState`，见 `assemble`）。
+    /// 打开 `<home>/durable.db` 并起引擎。**调度此刻是暂停的**：[`App`] 接好之后由
+    /// `service::start` 调 [`Self::resume`]（钩子要先能找到 `App`，见 `assemble`）。
     pub async fn open(
         home: &Path,
         clock: Arc<dyn Clock>,
@@ -122,7 +122,7 @@ impl DurableCore {
             fork_files: Mutex::default(),
             interjections: Mutex::new(HashMap::new()),
             faults,
-            state: OnceLock::new(),
+            app: OnceLock::new(),
             shells: super::submit::shell::RunningShells::default(),
             recent: Arc::default(),
             usage,
@@ -132,22 +132,22 @@ impl DurableCore {
         }))
     }
 
-    /// `assemble::wire` 接上 `GatewayState` 的槽（只接一次）。
-    pub(super) fn attach_state(&self, slot: &super::assemble::StateSlot) {
-        let _ = self.state.set(Arc::clone(slot));
+    /// `assemble::wire` 接上 [`App`] 的槽（只接一次）。
+    pub(super) fn attach_app(&self, slot: &super::assemble::AppSlot) {
+        let _ = self.app.set(Arc::clone(slot));
     }
 
-    /// 接上之后的 `GatewayState`；还没接或已经释放是 `None`。
-    pub(super) fn gateway(&self) -> Option<Arc<crate::service::state::GatewayState>> {
-        self.state
+    /// 接上之后的 [`App`]；还没接或已经释放是 `None`。
+    pub(super) fn app(&self) -> Option<Arc<crate::app::App>> {
+        self.app
             .get()
-            .and_then(|slot| super::hooks::state_of(slot).ok())
+            .and_then(|slot| super::hooks::app_of(slot).ok())
     }
 
-    /// Session 目录的根（当前配置的 `paths.sessions_dir`）；还没接上 `GatewayState` 是 `None`。
+    /// Session 目录的根（当前配置的 `paths.sessions_dir`）；还没接上 [`App`] 是 `None`。
     pub fn sessions_dir(&self) -> Option<PathBuf> {
-        self.gateway()
-            .map(|state| state.snapshot().paths.sessions_dir.clone())
+        self.app()
+            .map(|app| app.snapshot().paths.sessions_dir.clone())
     }
 
     /// 开始（或继续）调度。幂等。

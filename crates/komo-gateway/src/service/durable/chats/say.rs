@@ -26,7 +26,7 @@ use serde_json::{Map, Value, json};
 
 use super::super::DurableCore;
 use super::super::sessions::{SessionError, ensure_open};
-use crate::push::{PushMessage, PushOrigin};
+use crate::app::notify::{ChatKind, ChatOrigin, NotifyEvent};
 
 pub use komo_kernel::durable::legacy_events::MAIN_REPLY_ENTRY;
 
@@ -159,35 +159,42 @@ impl DurableCore {
         Ok(said)
     }
 
-    /// 这句话是要操作者看的（停住的提问、定时结果）：往订阅的设备推一条系统通知。后台发，失败不影响投递。
+    /// 这句话是要操作者看的（停住的提问、定时结果）：发出纯业务通知，由注入的 `Notifier` 渲染。
+    /// 后台发，失败不影响投递。
     async fn push_say(&self, session: &str, (source, text, key): (SaySource, String, String)) {
         if source == SaySource::Quiet {
             return;
         }
-        let Some(state) = self.gateway() else { return };
+        let Some(app) = self.app() else { return };
         let Ok(record) = self.session(session).await else {
             return;
         };
-        state.notify_operator(PushMessage {
-            title: match source {
-                SaySource::Intervention => "Komo 在等你".to_owned(),
-                SaySource::Cron => "Komo 的定时任务".to_owned(),
-                SaySource::Quiet => return,
+        let origin = origin_of(&app.snapshot(), &record);
+        let chat_kind = chat_kind(&record);
+        let event = match source {
+            SaySource::Intervention => NotifyEvent::InterventionPosted {
+                key,
+                text,
+                origin,
+                chat_kind,
             },
-            body: text,
-            url: chat_url(&record),
-            tag: Some(key),
-            question: None,
-            origin: Some(origin_of(&state.snapshot(), &record)),
-        });
+            SaySource::Cron => NotifyEvent::CronPosted {
+                key,
+                text,
+                origin,
+                chat_kind,
+            },
+            SaySource::Quiet => return,
+        };
+        app.notify(event);
     }
 }
 
-/// 一段对话的出处，Telegram 据它标出是谁说的、回复时回到哪（`docs/telegram.md` §3）。
+/// 一段对话的业务出处，接入层据此标出是谁说的、回复时回到哪（`docs/telegram.md` §3）。
 pub(crate) fn origin_of(
     config: &komo_kernel::protocol::config::ConfigSnapshot,
     record: &komo_kernel::durable::SessionRecord,
-) -> PushOrigin {
+) -> ChatOrigin {
     let default = config.agent.default_profile();
     let bot = record
         .agent
@@ -200,19 +207,19 @@ pub(crate) fn origin_of(
     let bot = (config.agent.agents.len() > 1 && (chat.is_some() || bot.id != default.id))
         .then_some(bot.name.as_str());
     let parts: Vec<&str> = [bot, chat].into_iter().flatten().collect();
-    PushOrigin {
-        session: record.id.clone(),
+    ChatOrigin {
+        session: komo_kernel::types::ids::SessionId::from_raw(record.id.clone()),
         label: (!parts.is_empty()).then(|| parts.join(" · ")),
     }
 }
 
-/// 一段对话在网页里的站内路径：主对话 `/`，支线 `/chats/<会话 id>`（`apps/client` 的路由）。
-pub(in crate::service::durable) fn chat_url(
+/// 一段对话的形态：主对话 / 支线。由接入层决定对应的 URL 路径。
+pub(in crate::service::durable) fn chat_kind(
     record: &komo_kernel::durable::SessionRecord,
-) -> String {
+) -> ChatKind {
     if record.kind == SessionKind::Main {
-        "/".to_owned()
+        ChatKind::Main
     } else {
-        format!("/chats/{}", record.id)
+        ChatKind::Side
     }
 }

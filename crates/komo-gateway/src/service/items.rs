@@ -22,8 +22,8 @@ use super::durable::DurableCore;
 use super::durable::sessions::SessionError;
 use super::error::{OperationError, OperationResult};
 use super::state::GatewayState;
+use crate::app::notify::NotifyEvent;
 use crate::item::ItemManager;
-use crate::push::{PushMessage, PushQuestion};
 
 fn store<T>(result: Result<T, komo_runtime::durable::error::DurableError>) -> OperationResult<T> {
     result.map_err(|error| OperationError::from(SessionError::from(error)))
@@ -558,19 +558,14 @@ pub(crate) async fn answer_question_with(
     Ok(answered)
 }
 
-/// 问了用户一个问题：推到浏览器（带选项按钮）和 Telegram（带内联按钮）。点一个按钮等同于 `item answer`。
-pub(crate) fn notify_question(state: &GatewayState, item: &Item, question: &ItemNote) {
-    state.notify_operator(PushMessage {
-        title: "Komo 在等你".to_owned(),
-        body: format!("{}：{}", item.title, question.body),
-        url: format!("/goals/{}", item.id),
-        tag: Some(format!("item-ask:{}:{}", item.id, question.id)),
-        question: Some(PushQuestion {
-            item: item.id.to_string(),
-            id: question.id.clone(),
-            options: question.options.clone(),
-        }),
-        origin: None,
+/// 问了用户一个问题：发出纯业务通知，由注入的 `Notifier` 渲染到浏览器（带选项按钮）与 Telegram（带内联按钮）。
+pub(crate) fn notify_question(state: &crate::app::App, item: &Item, question: &ItemNote) {
+    state.notify(NotifyEvent::ItemAsked {
+        item_id: item.id.clone(),
+        item_title: item.title.clone(),
+        question_id: question.id.clone(),
+        question: question.body.clone(),
+        options: question.options.clone(),
     });
 }
 

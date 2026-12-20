@@ -543,13 +543,8 @@ pub(crate) async fn send(
         }
         Err(refusal) => {
             if let Refusal::TooDeep { notice, .. } = &refusal {
-                state.notify_operator(crate::push::PushMessage {
-                    title: "bot 之间来回太多次".to_owned(),
-                    body: notice.clone(),
-                    url: "/".to_owned(),
-                    tag: Some("bot-messages-depth".to_owned()),
-                    question: None,
-                    origin: None,
+                state.notify(crate::app::notify::NotifyEvent::BotLoopExceeded {
+                    notice: notice.clone(),
                 });
             }
             Ok(Err(refusal.text().to_owned()))

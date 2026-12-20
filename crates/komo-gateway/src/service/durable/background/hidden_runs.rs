@@ -11,8 +11,8 @@ use std::time::Duration;
 use komo_kernel::durable::{SessionKind, SessionLifecycle, SessionRecord};
 use komo_kernel::traits::Shutdown;
 
+use crate::app::App;
 use crate::service::look_around::LOOK_AROUND_JOB_PREFIX;
-use crate::service::state::GatewayState;
 
 const SWEEP_EVERY: Duration = Duration::from_secs(3600);
 const DAY_MS: i64 = 86_400_000;
@@ -20,7 +20,7 @@ const DAY_MS: i64 = 86_400_000;
 /// 旧版侧栏按标题藏起来的那两种（`sidebar.tsx` 的 `HIDDEN_TITLES`）。
 const LEGACY_TITLES: [&str; 2] = ["主动看看", "watchdog"];
 
-pub fn spawn(state: &Arc<GatewayState>, shutdown: &Shutdown) {
+pub fn spawn(state: &Arc<App>, shutdown: &Shutdown) {
     let state = Arc::clone(state);
     let shutdown = shutdown.clone();
     tokio::spawn(async move {
@@ -52,7 +52,7 @@ pub(crate) fn is_legacy_background(record: &SessionRecord) -> bool {
             .is_some_and(|title| LEGACY_TITLES.contains(&title))
 }
 
-async fn migrate(state: &Arc<GatewayState>) {
+async fn migrate(state: &Arc<App>) {
     let Ok(core) = state.core() else { return };
     let records = match core.list_sessions(true).await {
         Ok(records) => records,
@@ -102,7 +102,7 @@ pub(crate) fn delete_after(record: &SessionRecord, days: u32) -> Option<i64> {
         .then(|| record.created_at + i64::from(days) * DAY_MS)
 }
 
-async fn sweep(state: &Arc<GatewayState>) {
+async fn sweep(state: &Arc<App>) {
     let Ok(core) = state.core() else { return };
     let days = state.snapshot().execution.hidden_run_retention_days;
     if days == 0 {

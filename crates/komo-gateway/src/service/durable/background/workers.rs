@@ -8,11 +8,11 @@ use std::time::Duration;
 
 use komo_kernel::traits::Shutdown;
 
-use crate::service::state::GatewayState;
+use crate::app::App;
 
 const SWEEP_EVERY: Duration = Duration::from_secs(3600);
 
-pub fn spawn(state: &Arc<GatewayState>, shutdown: &Shutdown) {
+pub fn spawn(state: &Arc<App>, shutdown: &Shutdown) {
     let state = Arc::clone(state);
     let shutdown = shutdown.clone();
     tokio::spawn(async move {
@@ -26,7 +26,7 @@ pub fn spawn(state: &Arc<GatewayState>, shutdown: &Shutdown) {
     });
 }
 
-async fn sweep(state: &Arc<GatewayState>) {
+async fn sweep(state: &Arc<App>) {
     let Ok(core) = state.core() else { return };
     let days = state.snapshot().execution.worker_retention_days;
     let now = state.clock.now().as_millisecond();

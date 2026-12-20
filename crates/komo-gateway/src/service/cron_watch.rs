@@ -24,7 +24,7 @@ use komo_kernel::types::reply::{ReplyFrom, ReplyKind};
 
 use super::durable::chats::Route;
 use super::durable::{DurableCore, SessionError};
-use super::state::GatewayState;
+use crate::app::App;
 
 /// 这一次触发要盯的东西。`scheduled_at` 是触发记录的一半主键——用它回写状态，不必再
 /// 按 Run 反查一遍。
@@ -63,7 +63,7 @@ impl Watched {
 
 /// 更新本次触发状态（§10）。
 pub(crate) async fn settle(
-    state: &Arc<GatewayState>,
+    state: &Arc<App>,
     watched: &Watched,
     status: FiringStatus,
     error: Option<String>,
@@ -85,12 +85,7 @@ pub(crate) async fn settle(
 /// 关联键 = 这一次触发的 id（`{job}@{计划时刻}`，手动 run 没有触发记录就用 Run）：同一次触发只投一次，
 /// 重启后看客重挂再走到这里也不会重复。`on_error` 只在出错时投；一次**等待**（停住的运行在问你）不看
 /// `notify`，它由 `durable::chats::attention` 投。
-pub(crate) async fn notify(
-    state: &Arc<GatewayState>,
-    watched: &Watched,
-    status: FiringStatus,
-    text: &str,
-) {
+pub(crate) async fn notify(state: &Arc<App>, watched: &Watched, status: FiringStatus, text: &str) {
     if !watched.notify.delivers(status) {
         tracing::debug!(job = %watched.job, notify = watched.notify.as_str(), "这一次不投");
         return;

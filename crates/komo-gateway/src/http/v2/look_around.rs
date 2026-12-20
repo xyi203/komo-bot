@@ -261,7 +261,7 @@ async fn accept(
 
     let core = api.state.core()?;
     let (main, _) = core.main_session(&suggestion.agent).await?;
-    crate::service::durable::background::watch::ensure(&api.state, &main.id);
+    crate::service::durable::background::watch::ensure(&api.state.app, &main.id);
     let accepted = core
         .submit_input(
             &main.id,

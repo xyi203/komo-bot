@@ -27,7 +27,7 @@ use komo_kernel::types::chat::is_silent_reply;
 use komo_kernel::types::ids::{RunId, SessionId};
 
 use super::super::DurableCore;
-use crate::service::state::GatewayState;
+use crate::app::App;
 
 /// 重启时回头再收尾的、最近结算的输入个数。
 const REPLAY_RECENT: usize = 64;
@@ -57,13 +57,13 @@ pub async fn input_entry(core: &DurableCore, first: SubmissionId) -> Option<Entr
 
 /// 给这个 Session 挂上看客（幂等：已经有就什么都不做）。**要在提交输入之前调**：订阅之后才发生的
 /// 帧才收得到，先提交后订阅会错过跑得快的那条 run 的终态。
-pub fn ensure(state: &Arc<GatewayState>, session: &str) {
+pub fn ensure(state: &Arc<App>, session: &str) {
     let marker = RunId::from_raw(format!("session-watch:{session}"));
     if !state.start_watching(&marker) {
         return;
     }
     let mut events = state.hub.subscribe(&SessionId::from_raw(session));
-    let weak: Weak<GatewayState> = Arc::downgrade(state);
+    let weak: Weak<App> = Arc::downgrade(state);
     let session = session.to_owned();
     tokio::spawn(async move {
         loop {
@@ -100,12 +100,7 @@ pub fn ensure(state: &Arc<GatewayState>, session: &str) {
 /// 对话里**不是操作者发起的**一轮（监听事件、任务交回之类触发的 Run）说完了话：推给订阅的设备。
 /// 操作者自己发消息开始的那一轮他正看着，不推；不说话的记号与空回复不推；任务会话、定时会话、存量
 /// 渠道会话不是对话（定时结果与提问走 `say_in`，那边已经推过）。
-async fn push_unprompted(
-    state: &Arc<GatewayState>,
-    session: &str,
-    run: &RunId,
-    reply: Option<&str>,
-) {
+async fn push_unprompted(state: &Arc<App>, session: &str, run: &RunId, reply: Option<&str>) {
     let Some(text) = reply
         .map(str::trim)
         .filter(|text| !text.is_empty() && !is_silent_reply(text))
@@ -122,21 +117,16 @@ async fn push_unprompted(
     {
         return;
     }
-    state.notify_operator(crate::push::PushMessage {
-        title: "Komo".to_owned(),
-        body: text.to_owned(),
-        url: super::super::chats::say::chat_url(&record),
-        tag: Some(format!("reply:{}", run.as_str())),
-        question: None,
-        origin: Some(super::super::chats::say::origin_of(
-            &state.snapshot(),
-            &record,
-        )),
+    state.notify(crate::app::notify::NotifyEvent::UnpromptedReply {
+        run: run.clone(),
+        text: text.to_owned(),
+        origin: super::super::chats::say::origin_of(&state.snapshot(), &record),
+        chat_kind: super::super::chats::say::chat_kind(&record),
     });
 }
 
 /// 一条 run 正常完成：起标题。不说话的记号（`NO_REPLY`）不拿来起标题。
-fn title(state: &Arc<GatewayState>, session: &str, run: &RunId, reply: &str) {
+fn title(state: &Arc<App>, session: &str, run: &RunId, reply: &str) {
     if !is_silent_reply(reply) {
         super::super::sessions::titles::spawn(state, session, run, reply);
     }
@@ -240,7 +230,7 @@ async fn is_absorbed(core: &DurableCore, record: &SubmissionRecord) -> bool {
 
 /// 启动时重挂看客（`service::start` 调，**在 `core.resume()` 之前、feed 订阅之后**）：每个非任务的
 /// 会话一个看客；每个未结算的输入 submission 一个"等它结算再收尾"的小任务。
-pub async fn reattach(state: &Arc<GatewayState>) {
+pub async fn reattach(state: &Arc<App>) {
     let Ok(core) = state.core() else { return };
     let core = Arc::clone(core);
     let sessions = match core.list_sessions(false).await {
@@ -328,7 +318,7 @@ pub async fn reattach(state: &Arc<GatewayState>) {
 ///
 /// 兜的是一种窗口：结算提交已经落盘、标题还没起就崩了。只取最近 [`REPLAY_RECENT`] 条：标题紧跟在
 /// 结算后面，丢的只可能是崩溃前最后几条；`titles` 只在标题还是首行时才换，重复调用无害。
-pub async fn replay_recent(state: &Arc<GatewayState>) {
+pub async fn replay_recent(state: &Arc<App>) {
     let Ok(core) = state.core() else { return };
     let core = Arc::clone(core);
     let sessions = match core.list_sessions(false).await {
@@ -392,7 +382,7 @@ mod tests {
     /// 没有该发生的事时留给"它不该发生"的那一小段时间。
     const GRACE: Duration = Duration::from_millis(500);
 
-    async fn record(state: &Arc<GatewayState>, session: &str) -> SessionRecord {
+    async fn record(state: &Arc<App>, session: &str) -> SessionRecord {
         state
             .core()
             .expect("Durable 核心")
@@ -401,7 +391,7 @@ mod tests {
             .expect("会话")
     }
 
-    async fn wait_title(state: &Arc<GatewayState>, session: &str, want: &str) {
+    async fn wait_title(state: &Arc<App>, session: &str, want: &str) {
         for _ in 0..400 {
             let row = record(state, session).await;
             if row.title.as_deref() == Some(want) && !row.title_provisional {
@@ -453,7 +443,7 @@ mod tests {
             .await;
         gw.wait_run(&receipt.run).await;
 
-        wait_title(gw.state(), &session, "排查 shell 报错").await;
+        wait_title(&gw.state().app, &session, "排查 shell 报错").await;
         assert_eq!(llm.turns(), 2, "一次主回复、一次起标题");
     }
 
@@ -469,7 +459,7 @@ mod tests {
         let bot: serde_json::Value = serde_json::from_str(&bot).expect("bot");
         let session = side_session(&gw, json!({ "bot": bot["id"] })).await;
         assert_eq!(
-            record(gw.state(), &session).await.agent.as_deref(),
+            record(&gw.state().app, &session).await.agent.as_deref(),
             bot["id"].as_str()
         );
 
@@ -478,7 +468,7 @@ mod tests {
             .await;
         gw.wait_run(&receipt.run).await;
 
-        wait_title(gw.state(), &session, "换季收纳").await;
+        wait_title(&gw.state().app, &session, "换季收纳").await;
         assert_eq!(llm.turns(), 2, "一次主回复、一次起标题");
     }
 
@@ -499,7 +489,7 @@ mod tests {
         gw.wait_run(&receipt.run).await;
         tokio::time::sleep(GRACE).await;
 
-        let row = record(gw.state(), &session).await;
+        let row = record(&gw.state().app, &session).await;
         assert_eq!(row.title.as_deref(), Some("我自己起的名字"));
         assert!(!row.title_provisional);
         assert_eq!(llm.turns(), 1, "只有主回复，没有起标题那一次");
@@ -518,13 +508,13 @@ mod tests {
 
         let first = gw.say_in(&id, "第一件事", "k1", false).await;
         gw.wait_run(&first.run).await;
-        wait_title(gw.state(), &session, "头一个标题").await;
+        wait_title(&gw.state().app, &session, "头一个标题").await;
 
         let second = gw.say_in(&id, "第二件事", "k2", false).await;
         gw.wait_run(&second.run).await;
         tokio::time::sleep(GRACE).await;
 
-        let row = record(gw.state(), &session).await;
+        let row = record(&gw.state().app, &session).await;
         assert_eq!(row.title.as_deref(), Some("头一个标题"));
         assert_eq!(llm.turns(), 3, "两次主回复加一次起标题，第二轮不再起");
     }
@@ -534,14 +524,14 @@ mod tests {
         let llm = FakeLlm::always(vec![text_round(1, "好的")]);
         let gw = gateway(&llm).await;
         let main = gw.home_session().await;
-        let before = record(gw.state(), main.as_str()).await;
+        let before = record(&gw.state().app, main.as_str()).await;
         assert_eq!(before.kind, SessionKind::Main);
 
         let receipt = gw.say_in(&main, "随便聊聊", "k1", false).await;
         gw.wait_run(&receipt.run).await;
         tokio::time::sleep(GRACE).await;
 
-        let row = record(gw.state(), main.as_str()).await;
+        let row = record(&gw.state().app, main.as_str()).await;
         assert_ne!(row.title.as_deref(), Some("好的"));
         assert!(row.title_provisional, "主对话的临时标题不会被换成正式的");
         assert_eq!(llm.turns(), 1, "只有主回复，没有起标题那一次");
@@ -561,7 +551,7 @@ mod tests {
             .session;
         let receipt = gw.submit(&session, "k1", "帮我看看这个报错").await;
         gw.wait_terminal(&receipt.run).await;
-        let before = record(gw.state(), session.as_str()).await;
+        let before = record(&gw.state().app, session.as_str()).await;
         assert_eq!(before.title.as_deref(), Some("帮我看看这个报错"));
         assert!(before.title_provisional);
         gw.stop().await;
@@ -570,9 +560,9 @@ mod tests {
         home.auto_title(true);
         let second = FakeLlm::new(vec![vec![text_round(1, "排查报错")]]);
         let gw = home.start(Arc::clone(&second)).await;
-        wait_title(gw.state(), session.as_str(), "排查报错").await;
+        wait_title(&gw.state().app, session.as_str(), "排查报错").await;
 
-        replay_recent(gw.state()).await;
+        replay_recent(&gw.state().app).await;
         tokio::time::sleep(GRACE).await;
         assert_eq!(second.turns(), 1, "补起一次，再回放也不重复");
         gw.stop().await;

@@ -14,7 +14,7 @@ use komo_kernel::types::digest::ContentHash;
 use serde::{Deserialize, Serialize};
 
 use super::durable::chats::say::{Say, SaySource};
-use super::state::GatewayState;
+use crate::app::App;
 
 /// 连续这么多次真跑都没有产出就降频。
 pub const QUIET_STREAK: u32 = 10;
@@ -57,7 +57,7 @@ fn save_state(dir: &Path, state: &PrecheckState) {
 }
 
 /// 这一槽要不要跑：`Some(原因)` = 不跑（调度器记成 skipped 并留痕）。
-pub async fn precheck(state: &GatewayState, agent: &str, now: Timestamp) -> Option<String> {
+pub async fn precheck(state: &App, agent: &str, now: Timestamp) -> Option<String> {
     let dir = state.bot_files(agent).dir().to_path_buf();
     let mut st = load_state(&dir);
     let snapshot = state.snapshot();
@@ -111,7 +111,7 @@ pub async fn precheck(state: &GatewayState, agent: &str, now: Timestamp) -> Opti
 }
 
 /// 在这个 bot 的主对话里说一句降频了（同一天同一个 bot 只说一次）。
-async fn announce_throttle(state: &GatewayState, agent: &str, runs: u32) {
+async fn announce_throttle(state: &App, agent: &str, runs: u32) {
     let Ok(core) = state.core() else { return };
     let Ok((record, _)) = core.main_session(agent).await else {
         return;
@@ -135,7 +135,7 @@ async fn announce_throttle(state: &GatewayState, agent: &str, runs: u32) {
 
 /// 不调模型的指纹：事项、这个 bot 的 worker、用户建的定时、工作目录的 git 状态，再加上用户时区的
 /// 日期（闲置事项靠时间流逝才算出来，同一天没变化才跳过）。
-async fn fingerprint(state: &GatewayState, agent: &str, today: jiff::civil::Date) -> String {
+async fn fingerprint(state: &App, agent: &str, today: jiff::civil::Date) -> String {
     let mut parts: Vec<String> = vec![format!("date:{today}")];
 
     if let Ok(items) = state.items.list(false).await {

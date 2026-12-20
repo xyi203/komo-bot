@@ -7,7 +7,7 @@ use komo_kernel::types::ids::CronJobId;
 use komo_kernel::types::suggestion::SuggestionStatus;
 use komo_runtime::scheduler::JiffZoneResolver;
 
-use super::state::GatewayState;
+use crate::app::App;
 
 pub const LOOK_AROUND_JOB_PREFIX: &str = "look-around:";
 pub const MAX_SUGGESTIONS_PER_RUN: usize = 3;
@@ -84,7 +84,7 @@ fn desired_job(
     }
 }
 
-pub async fn sync_jobs(state: &GatewayState) {
+pub async fn sync_jobs(state: &crate::app::App) {
     let snapshot = state.snapshot();
     let tz = local_timezone(&snapshot);
     let zones = JiffZoneResolver::new();
@@ -162,7 +162,7 @@ fn next_at(trigger: &Trigger, now: Timestamp, zones: &JiffZoneResolver) -> Optio
     }
 }
 
-pub async fn build_prompt(state: &GatewayState, agent_id: &str) -> String {
+pub async fn build_prompt(state: &App, agent_id: &str) -> String {
     let snapshot = state.snapshot();
     let focus = snapshot
         .agent
@@ -232,10 +232,7 @@ pub async fn build_prompt(state: &GatewayState, agent_id: &str) -> String {
 /// 主动看看一次运行收尾：这一次提的、还待处理的建议合成**一张**建议卡，投进这个 bot 主会话的末尾
 /// （`docs/redesign-product.md` §5、D3）。没提建议（回了 NO_REPLY）什么都不投；关联键是这次 Run，
 /// 重启后看客重挂也只投一次。采纳 / 忽略沿用 `komo suggest` 的接口，卡里只带建议 id。
-pub(crate) async fn post_card(
-    state: &std::sync::Arc<GatewayState>,
-    watched: &super::cron_watch::Watched,
-) {
+pub(crate) async fn post_card(state: &std::sync::Arc<App>, watched: &super::cron_watch::Watched) {
     let Some(agent) = agent_of_look_around_job(watched.job.as_str()) else {
         return;
     };

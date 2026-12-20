@@ -16,8 +16,8 @@ use komo_kernel::types::model::Effort;
 use komo_runtime::durable::harness::{JobError, OrchestrationHooks};
 use komo_tools::tools::detach::Detacher;
 
-use super::assemble::StateSlot;
-use super::hooks::{self, state_of};
+use super::assemble::AppSlot;
+use super::hooks::{self, app_of};
 
 /// 后台作业的进程那一半（`docs/slim.md` §5）：runtime 只管登记，进程归这里。
 ///
@@ -40,13 +40,13 @@ pub trait JobRunner: Send + Sync {
 }
 
 pub struct GatewayOrchestration {
-    slot: StateSlot,
+    slot: AppSlot,
     jobs: Option<Arc<dyn JobRunner>>,
 }
 
 impl GatewayOrchestration {
-    /// `jobs = None`：这台 Gateway 没有装配后台作业。
-    pub fn new(slot: StateSlot, jobs: Option<Arc<dyn JobRunner>>) -> Arc<Self> {
+    /// `jobs = None`：这台应用没有装配后台作业。
+    pub fn new(slot: AppSlot, jobs: Option<Arc<dyn JobRunner>>) -> Arc<Self> {
         Arc::new(GatewayOrchestration { slot, jobs })
     }
 
@@ -63,26 +63,25 @@ impl OrchestrationHooks for GatewayOrchestration {
         model: Option<&str>,
         effort: &Effort,
     ) -> Result<(), String> {
-        let state = state_of(&self.slot).map_err(|e| e.to_string())?;
-        let config = state.snapshot();
-        let core = state.core().map_err(|e| e.to_string())?;
+        let app = app_of(&self.slot).map_err(|e| e.to_string())?;
+        let config = app.snapshot();
+        let core = app.core().map_err(|e| e.to_string())?;
         let mut chosen = match model {
             Some(alias) => hooks::catalog_model(&config, alias).map_err(|e| e.to_string())?,
             None => {
-                let resolved = hooks::resolve(&state, &*core.storage, conversation, &config)
+                let resolved = hooks::resolve(&app, &*core.storage, conversation, &config)
                     .await
                     .map_err(|e| e.to_string())?;
                 // 接着做的任务：它上一次用的模型；新派的：调用方 Agent 的默认模型。
                 if resolved.is_task() {
-                    resolved.model(&state, &config).map_err(|e| e.to_string())?
+                    resolved.model(&app, &config).map_err(|e| e.to_string())?
                 } else {
-                    hooks::profile_model(&state, &config, &resolved.profile)
+                    hooks::profile_model(&app, &config, &resolved.profile)
                 }
             }
         };
         chosen.effort = Some(effort.clone());
-        state
-            .caps
+        app.caps
             .check(&chosen)
             .map_err(|problem| problem.to_string())
     }
@@ -92,10 +91,10 @@ impl OrchestrationHooks for GatewayOrchestration {
     }
 
     async fn item_brief(&self, raw_id: &str) -> Option<String> {
-        let state = state_of(&self.slot).ok()?;
+        let app = app_of(&self.slot).ok()?;
         let id = komo_kernel::types::ids::ItemId::from_raw(raw_id);
-        let item = state.items.get(&id).await.ok()?;
-        let core = state.core().ok()?;
+        let item = app.items.get(&id).await.ok()?;
+        let core = app.core().ok()?;
         let last = crate::service::items::notes_of(core, &id)
             .await
             .ok()
@@ -104,12 +103,11 @@ impl OrchestrationHooks for GatewayOrchestration {
     }
 
     async fn item_closed(&self, raw_id: &str) -> bool {
-        let Ok(state) = state_of(&self.slot) else {
+        let Ok(app) = app_of(&self.slot) else {
             return false;
         };
         let id = komo_kernel::types::ids::ItemId::from_raw(raw_id);
-        state
-            .items
+        app.items
             .get(&id)
             .await
             .is_ok_and(|item| item.status.is_closed())

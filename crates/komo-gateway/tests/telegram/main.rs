@@ -10,7 +10,7 @@ use axum::Json;
 use axum::Router;
 use axum::extract::State;
 use axum::routing::post;
-use komo_gateway::push::{PushMessage, PushOrigin};
+use komo_gateway::app::notify::{ChatKind, ChatOrigin, NotifyEvent};
 use komo_gateway::service::test_support::Gate;
 use komo_gateway::service::test_support::harness::{
     DEFAULT_ENV, FakeLlm, Gw, Home, call_round, config_toml, text_round,
@@ -246,13 +246,14 @@ async fn commands_answer_without_touching_the_conversation() {
 async fn what_the_browser_is_told_also_reaches_telegram_in_full() {
     let (_home, gw, bot) = start(FakeLlm::finisher("好")).await;
     let body = "定时任务跑完了：".to_owned() + &"很长的结果。".repeat(40);
-    gw.state().notify_operator(PushMessage {
-        title: "Komo 的定时任务".into(),
-        body: body.clone(),
-        url: "/".into(),
-        tag: None,
-        question: None,
-        origin: None,
+    gw.state().notify_operator(NotifyEvent::CronPosted {
+        key: "cron:test".into(),
+        text: body.clone(),
+        origin: ChatOrigin {
+            session: komo_kernel::types::ids::SessionId::from_raw("s-main"),
+            label: None,
+        },
+        chat_kind: ChatKind::Main,
     });
     let (chat, text) = bot
         .wait_sent(|(_, text)| text.contains("Komo 的定时任务"))
@@ -267,17 +268,12 @@ async fn what_the_browser_is_told_also_reaches_telegram_in_full() {
 #[tokio::test]
 async fn a_question_card_reaches_telegram_with_one_button_per_option() {
     let (_home, gw, bot) = start(FakeLlm::finisher("好")).await;
-    gw.state().notify_operator(PushMessage {
-        title: "Komo 在等你".into(),
-        body: "发布观察：要不要现在回滚？".into(),
-        url: "/goals/m-1".into(),
-        tag: None,
-        question: Some(komo_gateway::push::PushQuestion {
-            item: "m-1".into(),
-            id: "q2".into(),
-            options: vec!["A. 立即回滚".into(), "B. 先观察 30 分钟".into()],
-        }),
-        origin: None,
+    gw.state().notify_operator(NotifyEvent::ItemAsked {
+        item_id: komo_kernel::types::ids::ItemId::from_raw("m-1"),
+        item_title: "发布观察".into(),
+        question_id: "q2".into(),
+        question: "要不要现在回滚？".into(),
+        options: vec!["A. 立即回滚".into(), "B. 先观察 30 分钟".into()],
     });
     bot.wait_sent(|(_, text)| text.contains("要不要现在回滚"))
         .await;
@@ -378,16 +374,14 @@ async fn replying_to_a_notification_returns_to_its_chat_even_after_a_restart() {
     assert_eq!(status, 200, "{side}");
     let side: Value = serde_json::from_str(&side).unwrap();
     let side = side["session"].as_str().unwrap().to_owned();
-    gw.state().notify_operator(PushMessage {
-        title: "Komo".into(),
-        body: "构建红了".into(),
-        url: "/".into(),
-        tag: None,
-        question: None,
-        origin: Some(PushOrigin {
-            session: side.clone(),
+    gw.state().notify_operator(NotifyEvent::UnpromptedReply {
+        run: komo_kernel::types::ids::RunId::from_raw("run-1"),
+        text: "构建红了".into(),
+        origin: ChatOrigin {
+            session: komo_kernel::types::ids::SessionId::from_raw(side.clone()),
             label: Some("看构建".into()),
-        }),
+        },
+        chat_kind: ChatKind::Side,
     });
     let notice = bot.sent_id("Komo · 看构建\n\n构建红了").await;
     gw.stop().await;

@@ -34,9 +34,9 @@ use komo_kernel::types::memory::MemoryScope;
 use komo_runtime::durable::harness::{PromptSection, ToolSet};
 
 use super::setup::Resolved;
-use crate::service::state::GatewayState;
+use crate::app::App;
 
-pub(super) fn project(state: &GatewayState, resolved: &Resolved) {
+pub(super) fn project(state: &App, resolved: &Resolved) {
     let files = state.bot_files(&resolved.agent_id);
     let shared = state.shared_files();
     if !resolved.is_fork() {
@@ -48,7 +48,7 @@ pub(super) fn project(state: &GatewayState, resolved: &Resolved) {
 }
 
 pub(super) fn build(
-    state: &GatewayState,
+    state: &App,
     resolved: &Resolved,
     mut shown: Vec<(String, String)>,
     tools: &ToolSet,
@@ -109,7 +109,7 @@ pub(super) fn build(
 }
 
 fn fresh(
-    state: &GatewayState,
+    state: &App,
     resolved: &Resolved,
     tools: &ToolSet,
     compact_at: Option<u64>,

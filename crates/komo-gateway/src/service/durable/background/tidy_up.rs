@@ -30,9 +30,9 @@ use super::super::DurableCore;
 use super::super::chats::say::{Say, SaySource};
 use super::super::sessions::tree::busy_reason;
 use super::super::submit::InputRequest;
+use crate::app::App;
 use crate::bot_files::BotFiles;
 use crate::bot_files::tidy::{self, Material};
-use crate::service::state::GatewayState;
 
 const TICK: Duration = Duration::from_secs(600);
 const INTERVAL_MS: i64 = 24 * 3600 * 1000;
@@ -78,16 +78,16 @@ fn save_state(files: &BotFiles, state: &TidyState) {
     }
 }
 
-fn now_ms(state: &GatewayState) -> i64 {
+fn now_ms(state: &App) -> i64 {
     state.clock.now().as_millisecond()
 }
 
 /// 用户时区里的今天（`[owner] timezone`，没写是系统时区）：整理的日切与 journal 日期。
-pub(crate) fn today(state: &GatewayState) -> jiff::civil::Date {
+pub(crate) fn today(state: &App) -> jiff::civil::Date {
     crate::service::owner_time::owner_today(&state.snapshot(), state.clock.now())
 }
 
-fn files_of(state: &GatewayState, agent: &str) -> BotFiles {
+fn files_of(state: &App, agent: &str) -> BotFiles {
     state.bot_files(agent)
 }
 
@@ -101,7 +101,7 @@ pub(crate) struct Listed {
     pub next_ms: Option<i64>,
 }
 
-pub(crate) fn listed(state: &GatewayState) -> Vec<Listed> {
+pub(crate) fn listed(state: &App) -> Vec<Listed> {
     let config = state.snapshot();
     config
         .agent
@@ -125,7 +125,7 @@ fn earliest_next(last_ms: i64, now_ms: i64) -> Option<i64> {
     (last_ms > 0 && due > now_ms).then_some(due)
 }
 
-pub fn spawn(state: &Arc<GatewayState>, shutdown: &Shutdown) {
+pub fn spawn(state: &Arc<App>, shutdown: &Shutdown) {
     let state = Arc::clone(state);
     let shutdown = shutdown.clone();
     tokio::spawn(async move {
@@ -139,7 +139,7 @@ pub fn spawn(state: &Arc<GatewayState>, shutdown: &Shutdown) {
     });
 }
 
-async fn tick(state: &Arc<GatewayState>) {
+async fn tick(state: &Arc<App>) {
     let config = state.snapshot();
     expire_all(state).await;
     for profile in config.agent.agents.values().filter(|p| p.tidy_up) {
@@ -165,7 +165,7 @@ async fn tick(state: &Arc<GatewayState>) {
 
 /// 到期的行（`· until:` 早于今天）移进 archive：确定性的一步，不交给模型，Tidy-up 关着也做
 /// （`docs/memory-redesign.md` §5.3）。每个 bot 与共享记忆各一次。
-pub(crate) async fn expire_all(state: &GatewayState) {
+pub(crate) async fn expire_all(state: &App) {
     let date = today(state);
     let now = state.clock.now();
     let config = state.snapshot();
@@ -218,7 +218,7 @@ fn shell_quote(text: &str) -> String {
 }
 
 /// 「提升到共享」（§5.3）：这个 bot 的 `MEMORY.md` 里有、别的 bot 也有、共享记忆里还没有的事实，各一处。
-fn promotion_moves(state: &GatewayState, agent: &str) -> Vec<Move> {
+fn promotion_moves(state: &App, agent: &str) -> Vec<Move> {
     let mut moves = Vec::new();
     let memories = state.bot_docs.bot_memories();
     let Some((_, mine)) = memories.iter().find(|(bot, _)| bot == agent) else {
@@ -306,7 +306,7 @@ fn wake_text(moves: &[Move]) -> String {
 /// 去掉做过的（`moved` 里有键的），剩下的合成一次唤醒送进主会话；送进去了才把键记进 `moved`。
 /// 返回这次真送出去的。
 async fn wake_to_move(
-    state: &Arc<GatewayState>,
+    state: &Arc<App>,
     agent: &str,
     moves: Vec<Move>,
     saved: &mut TidyState,
@@ -358,7 +358,7 @@ async fn wake_to_move(
 }
 
 /// 这个 Agent 没有在跑的 Run（所有活着的会话都不忙）。
-async fn agent_idle(state: &GatewayState, agent: &str) -> Result<bool, String> {
+async fn agent_idle(state: &App, agent: &str) -> Result<bool, String> {
     let core = state.core().map_err(|e| e.to_string())?;
     let query = SessionQuery {
         agent: Some(agent.to_owned()),
@@ -387,7 +387,7 @@ pub(crate) type Outcome = String;
 
 /// 跑一次整理。`force` 跳过"开着吗、没有变化就不问"的检查（`komo automation run`）。
 pub(crate) async fn run_once(
-    state: &Arc<GatewayState>,
+    state: &Arc<App>,
     agent: &str,
     force: bool,
 ) -> Result<Outcome, String> {
@@ -530,7 +530,7 @@ pub(crate) async fn run_once(
 }
 
 async fn ask_model(
-    state: &GatewayState,
+    state: &App,
     profile: &komo_kernel::types::agent::AgentProfile,
     agent: &str,
     system_prompt: String,
@@ -575,7 +575,7 @@ async fn ask_model(
 }
 
 async fn record_failure(
-    state: &Arc<GatewayState>,
+    state: &Arc<App>,
     agent: &str,
     files: &BotFiles,
     mut saved: TidyState,
@@ -617,7 +617,7 @@ fn touched_docs(applied: &tidy::Applied) -> Vec<String> {
 /// 这次整理投进主会话的**一条**：有改动是回执（一行计数 + 详情 / 撤销）；这次认出了该挪的几处，就在同一条里
 /// 列出来、写明已交给 bot 直接做（没有采纳 / 忽略按钮，bot 做完会自己说改了什么）。两样都没有就不发。
 async fn say_result(
-    state: &Arc<GatewayState>,
+    state: &Arc<App>,
     agent: &str,
     change: Option<(String, ReplyReceipt)>,
     moves: &[Move],
@@ -690,7 +690,7 @@ async fn say_result(
     }
 }
 
-async fn say_off(state: &Arc<GatewayState>, agent: &str) {
+async fn say_off(state: &Arc<App>, agent: &str) {
     let Ok(core) = state.core() else { return };
     let Ok((main, _)) = core.main_session(agent).await else {
         return;
@@ -717,7 +717,7 @@ async fn say_off(state: &Arc<GatewayState>, agent: &str) {
 
 /// `komo tidy-up set --on|--off`：改 `bot.toml` 里的 `tidy_up`，热重载生效。
 pub(crate) async fn set_enabled(
-    state: &Arc<GatewayState>,
+    state: &Arc<App>,
     agent: &str,
     enabled: bool,
 ) -> Result<(), String> {
@@ -732,7 +732,7 @@ pub(crate) async fn set_enabled(
     let current = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
     let next = komo_config::set_bot_tidy_up_text(&current, enabled).map_err(|e| e.to_string())?;
     std::fs::write(&path, &next).map_err(|e| e.to_string())?;
-    if let Err(failure) = crate::reload::reload(state).await {
+    if let Err(failure) = crate::reload::reload_app(state).await {
         if let Err(error) = std::fs::write(&path, &current) {
             tracing::error!(%error, "改 tidy_up 后重载失败，写回原文也失败了");
         }
@@ -749,7 +749,7 @@ pub(crate) async fn set_enabled(
 
 /// 上次整理以来这个 Agent 的对话：按会话（最近说话的在前）、会话内最新在前，总字数有上限。
 /// 只取用户说的话和 bot 的文字回复；唤醒、worker 交回这类系统输入不算。
-async fn talk_since(state: &GatewayState, agent: &str, since_ms: i64) -> Result<String, String> {
+async fn talk_since(state: &App, agent: &str, since_ms: i64) -> Result<String, String> {
     let core: &Arc<DurableCore> = state.core().map_err(|e| e.to_string())?;
     let query = SessionQuery {
         agent: Some(agent.to_owned()),
@@ -907,7 +907,7 @@ mod tests {
         let files = files(&gateway);
         files.put(crate::bot_files::MEMORY, &text).await;
 
-        let outcome = run_once(gateway.state(), DEFAULT_BOT_ID, true)
+        let outcome = run_once(&gateway.state().app, DEFAULT_BOT_ID, true)
             .await
             .unwrap();
 
@@ -998,7 +998,7 @@ mod tests {
             .unwrap();
         let main_id = SessionId::from_raw(main.id);
 
-        run_once(gateway.state(), DEFAULT_BOT_ID, true)
+        run_once(&gateway.state().app, DEFAULT_BOT_ID, true)
             .await
             .unwrap();
 
@@ -1123,7 +1123,7 @@ mod tests {
         assert_eq!(load_state(&files).moved.len(), 1);
 
         // 同样几行还在 MEMORY.md 里（bot 这次没真挪），再整理一次也不重复交代。
-        run_once(gateway.state(), DEFAULT_BOT_ID, true)
+        run_once(&gateway.state().app, DEFAULT_BOT_ID, true)
             .await
             .unwrap();
         let again = events_of(gateway.state(), &main_id).await;
@@ -1146,7 +1146,9 @@ mod tests {
         assert!(state.snapshot().agent.get(DEFAULT_BOT_ID).unwrap().tidy_up);
 
         for round in 1..MAX_FAILURES {
-            let error = run_once(state, DEFAULT_BOT_ID, true).await.unwrap_err();
+            let error = run_once(&state.app, DEFAULT_BOT_ID, true)
+                .await
+                .unwrap_err();
             assert!(error.contains("用不了"), "{error}");
             assert_eq!(load_state(&files).failures, round);
             assert!(
@@ -1154,7 +1156,9 @@ mod tests {
                 "第 {round} 次还开着"
             );
         }
-        run_once(state, DEFAULT_BOT_ID, true).await.unwrap_err();
+        run_once(&state.app, DEFAULT_BOT_ID, true)
+            .await
+            .unwrap_err();
 
         assert!(!state.snapshot().agent.get(DEFAULT_BOT_ID).unwrap().tidy_up);
         let (main, _) = state
@@ -1191,13 +1195,13 @@ mod tests {
         let files = files(&gateway);
         files.put(crate::bot_files::MEMORY, &text).await;
 
-        let err = run_once(gateway.state(), DEFAULT_BOT_ID, true)
+        let err = run_once(&gateway.state().app, DEFAULT_BOT_ID, true)
             .await
             .unwrap_err();
         assert!(err.contains("1/5"), "{err}");
         assert_eq!(load_state(&files).failures, 1);
 
-        let outcome = run_once(gateway.state(), DEFAULT_BOT_ID, true)
+        let outcome = run_once(&gateway.state().app, DEFAULT_BOT_ID, true)
             .await
             .unwrap();
         assert!(outcome.contains("没有要改的"), "{outcome}");
@@ -1229,7 +1233,7 @@ mod tests {
             .unwrap();
         core.wait_submission(receipt.submission).await.unwrap();
 
-        let outcome = run_once(gateway.state(), DEFAULT_BOT_ID, false)
+        let outcome = run_once(&gateway.state().app, DEFAULT_BOT_ID, false)
             .await
             .unwrap();
         assert!(outcome.contains("记下了 1 条"), "{outcome}");
@@ -1253,12 +1257,14 @@ mod tests {
             "没整理过：什么时候跑看 Agent 何时空闲，不编时刻"
         );
 
-        set_enabled(state, DEFAULT_BOT_ID, false).await.unwrap();
+        set_enabled(&state.app, DEFAULT_BOT_ID, false)
+            .await
+            .unwrap();
         assert!(self::listed(state).is_empty());
-        set_enabled(state, DEFAULT_BOT_ID, true).await.unwrap();
+        set_enabled(&state.app, DEFAULT_BOT_ID, true).await.unwrap();
         assert_eq!(self::listed(state).len(), 1);
         assert!(
-            set_enabled(state, "ghost", false)
+            set_enabled(&state.app, "ghost", false)
                 .await
                 .unwrap_err()
                 .contains("ghost")

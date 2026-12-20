@@ -25,7 +25,7 @@ use komo_runtime::durable::harness::{HookError, ToolSet};
 
 use super::env;
 use super::setup::Resolved;
-use crate::service::state::GatewayState;
+use crate::app::App;
 
 /// 撤掉 / 没连上的工具的桩：名字还在能力面里，模型调它就拿到原因。不进模型的 schema（声明里
 /// 本来就没有它：撤掉之后的下一次系统段规划把它从已展示的工具里删掉）。
@@ -138,7 +138,7 @@ pub(crate) fn tool_resources(present: &Registry, surface: &AgentSurface) -> Reso
 
 /// 组 `ToolSet`：能力面、工具实现（含桩）与执行环境。
 pub(super) async fn build(
-    state: &Arc<GatewayState>,
+    state: &Arc<App>,
     config: &ConfigSnapshot,
     resolved: &Resolved,
     outputs: Arc<dyn ToolOutputStore>,

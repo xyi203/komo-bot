@@ -26,8 +26,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::setup::Resolved;
+use crate::app::App;
 use crate::service::durable::background::watch;
-use crate::service::state::GatewayState;
 
 pub(crate) const BOT_FILES_SYNC_ENTRY_KIND: &str = "komo.bot-files.sync";
 pub(crate) const FIRST_RUN_ENTRY_KIND: &str = "komo.first-run";
@@ -117,7 +117,7 @@ fn update_notice(
 }
 
 pub(super) async fn entries(
-    state: &GatewayState,
+    state: &App,
     resolved: &Resolved,
     request: &ContextRequest<'_>,
     records: &HashMap<EntryId, &EntryRecord>,

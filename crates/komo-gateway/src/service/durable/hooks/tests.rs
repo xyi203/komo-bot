@@ -1,6 +1,6 @@
 //! 钩子的验收（`docs/storage-durable-d5.md` §4 W1b）。
 //!
-//! 直接对一台 Durable Gateway 的 `GatewayState` 问钩子（它们的输入只有已提交的 document 与当前
+//! 直接对一台 Durable Gateway 的 `App` 问钩子（它们的输入只有已提交的 document 与当前
 //! 配置），再加一个端到端用例：经 `DurableCore.harness.submit` 跑一整轮，看真 harness 上钩子给的
 //! 系统段、工具表与模型。
 
@@ -28,7 +28,7 @@ use komo_runtime::durable::harness::{
 use komo_runtime::durable::{ConversationOwnership, EntryDraft};
 
 use super::GatewayHooks;
-use crate::service::durable::assemble::{self as assemble_slot, StateSlot};
+use crate::service::durable::assemble::{self as assemble_slot, AppSlot};
 use crate::service::durable::orchestration::{GatewayOrchestration, JobRunner};
 use crate::service::durable::sessions::agent_doc::{self, AgentDoc};
 use crate::service::test_support::TestGateway;
@@ -72,7 +72,7 @@ const NO_MEMORY_SECTION: &str =
 
 struct World {
     gateway: TestGateway,
-    slot: StateSlot,
+    slot: AppSlot,
 }
 
 impl World {
@@ -80,7 +80,7 @@ impl World {
         let gateway = TestGateway::with(config, llm).await;
         let slot = assemble_slot::new_slot();
         // 这个世界只测钩子，不装转后台：给一个用不上的空槽。
-        assemble_slot::wire(&slot, gateway.state(), &Default::default());
+        assemble_slot::wire(&slot, &gateway.state().app, &Default::default());
         World { gateway, slot }
     }
 
@@ -602,7 +602,7 @@ fn joined(view: &ContextView) -> String {
 
 // ---------------------------------------------------------------- 事项组（`docs/slim.md` §6.3）
 
-async fn add_goal(state: &crate::service::state::GatewayState, title: &str, next: &str) -> Item {
+async fn add_goal(state: &crate::app::App, title: &str, next: &str) -> Item {
     state
         .items
         .add(
@@ -623,7 +623,7 @@ async fn add_goal(state: &crate::service::state::GatewayState, title: &str, next
 }
 
 async fn act(
-    state: &crate::service::state::GatewayState,
+    state: &crate::app::App,
     item: &Item,
     verb: ItemVerb,
     request: ItemActionRequest,
@@ -1797,7 +1797,7 @@ async fn external_bot_file_edits_notify_next_turn_without_busting_prefix_and_do_
 }
 
 /// 主会话里 bot 用的 `{bot_dir}` 文档入口（按名字找到 bot 的 id）。
-fn assistant_files(state: &crate::service::state::GatewayState) -> crate::bot_files::BotFiles {
+fn assistant_files(state: &crate::app::App) -> crate::bot_files::BotFiles {
     let id = state
         .snapshot()
         .agent

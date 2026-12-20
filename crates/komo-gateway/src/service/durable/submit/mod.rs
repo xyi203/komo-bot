@@ -293,7 +293,7 @@ impl DurableCore {
         use komo_agent::context::{
             PROJECT_UPDATE_HEAD, SECTION_PROJECT, project_section, project_update_block,
         };
-        let state = self.gateway()?;
+        let state = self.app()?;
         let config = state.snapshot();
         let resolved = super::hooks::resolve(&state, &*self.storage, conversation, &config)
             .await

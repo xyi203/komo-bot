@@ -45,7 +45,7 @@ pub mod sessions;
 pub mod submit;
 
 pub use self::core::DurableCore;
-pub use assemble::StateSlot;
+pub use assemble::AppSlot;
 pub use sessions::SessionError;
 
 #[cfg(test)]

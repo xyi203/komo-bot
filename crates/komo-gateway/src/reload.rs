@@ -18,22 +18,28 @@ use komo_config::ConfigError;
 use komo_kernel::protocol::config::KeyPath;
 use komo_kernel::protocol::http::{ConfigReloadResponse, McpServerStatus};
 
+use crate::app::App;
 use crate::service::error::OperationError;
 use crate::service::state::GatewayState;
 
 /// 每秒看一眼三个文件的 mtime。
 pub const POLL: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// 走一遍 §3 的四步。
+/// 走一遍 §3 的四步（Gateway 门面，兼容既有调用方与集成测试）。
 pub async fn reload(state: &Arc<GatewayState>) -> Result<ConfigReloadResponse, OperationError> {
-    match state.config.reload() {
+    reload_app(&state.app).await
+}
+
+/// 走一遍 §3 的四步（应用层入口）。
+pub async fn reload_app(app: &Arc<App>) -> Result<ConfigReloadResponse, OperationError> {
+    match app.config.reload() {
         Ok(report) => {
             tracing::info!(
                 changed = report.changed.len(),
                 start_only = report.start_only.len(),
                 "配置已重载"
             );
-            let mcp = apply(state, &report.changed).await;
+            let mcp = apply(app, &report.changed).await;
             announce_start_only(&report.start_only);
             Ok(ConfigReloadResponse {
                 changed: report.changed,
@@ -50,14 +56,12 @@ pub async fn reload(state: &Arc<GatewayState>) -> Result<ConfigReloadResponse, O
 }
 
 /// 第 3 步：按变化的键前缀重建。`mcp.*` 变了交回每台 MCP 服务器此刻的状态，否则是空的。
-async fn apply(state: &Arc<GatewayState>, changed: &[KeyPath]) -> Vec<McpServerStatus> {
-    // MCP 服务器先增删（`docs/mcp.md` §2.2）：下面重渲 skills 目录行时，`requires_tools`
-    // 按撤完之后的工具名门控。从无到有、从有到无时差异键就是 `mcp` 本身。
+async fn apply(app: &Arc<App>, changed: &[KeyPath]) -> Vec<McpServerStatus> {
     let mcp = if changed
         .iter()
         .any(|key| key.as_str() == "mcp" || key.as_str().starts_with("mcp."))
     {
-        state.reconcile_mcp()
+        app.reconcile_mcp()
     } else {
         Vec::new()
     };
@@ -67,13 +71,11 @@ async fn apply(state: &Arc<GatewayState>, changed: &[KeyPath]) -> Vec<McpServerS
             || key.starts_with("model.")
             || key.starts_with("credentials.")
     }) {
-        state.rebuild_llm();
-        state.spawn_window_probes();
+        app.rebuild_llm();
+        app.spawn_window_probes();
     }
-    // §5.6 的目录行是启动快照，重载是唯一会动它的时刻：`paths.skill_dirs` 改了、
-    // 或者人刚 `komo skills disable` 过，新的一段系统提示就该按新的来。
-    state.refresh_skills_prompt();
-    crate::service::look_around::sync_jobs(state).await;
+    app.refresh_skills_prompt();
+    crate::service::look_around::sync_jobs(app).await;
     mcp
 }
 
@@ -103,23 +105,23 @@ pub(crate) fn config_failure(error: ConfigError) -> OperationError {
 }
 
 /// 每秒一次的 mtime 轮询。**这是 §3 三个入口里的第一个。**
-pub async fn watch(state: Arc<GatewayState>, shutdown: komo_kernel::traits::Shutdown) {
+pub async fn watch(app: Arc<App>, shutdown: komo_kernel::traits::Shutdown) {
     loop {
         tokio::time::sleep(POLL).await;
         if shutdown.is_cancelled() {
             return;
         }
-        if !state.config.changed_since() {
+        if !app.config.changed_since() {
             continue;
         }
         tracing::info!("配置文件变了，重新解析");
-        let _ = reload(&state).await;
+        let _ = reload_app(&app).await;
     }
 }
 
 /// `SIGHUP`——三个入口里的第二个（第三个是 `POST /v1/config/reload`）。
 #[cfg(unix)]
-pub async fn on_sighup(state: Arc<GatewayState>, shutdown: komo_kernel::traits::Shutdown) {
+pub async fn on_sighup(app: Arc<App>, shutdown: komo_kernel::traits::Shutdown) {
     let mut hup = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()) {
         Ok(hup) => hup,
         Err(error) => {
@@ -133,9 +135,9 @@ pub async fn on_sighup(state: Arc<GatewayState>, shutdown: komo_kernel::traits::
             return;
         }
         tracing::info!("收到 SIGHUP，重载配置");
-        let _ = reload(&state).await;
+        let _ = reload_app(&app).await;
     }
 }
 
 #[cfg(not(unix))]
-pub async fn on_sighup(_state: Arc<GatewayState>, _shutdown: komo_kernel::traits::Shutdown) {}
+pub async fn on_sighup(_app: Arc<App>, _shutdown: komo_kernel::traits::Shutdown) {}

@@ -24,6 +24,7 @@ use komo_store::{Db, NewPushSubscription, PushSubscription, TursoPushRepo};
 use serde::Serialize;
 use tokio::sync::OnceCell;
 
+use crate::app::notify::{ChatKind, NotifyEvent};
 use webpush::{Vapid, WebPushError};
 
 /// 一次发送最多等多久。
@@ -62,14 +63,6 @@ pub struct PushQuestion {
     pub options: Vec<String>,
 }
 
-/// 这句话出自哪段对话。只给 Telegram 用（浏览器点开走 `url`），不进推送负载。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PushOrigin {
-    pub session: String,
-    /// 给人看的出处：哪个 bot、哪段支线。默认 bot 的主对话不用说，是 `None`。
-    pub label: Option<String>,
-}
-
 /// 发给 service worker 的负载（`packages/protocol/src/push.ts` 的 `PushPayload`）。
 #[derive(Debug, Clone, Serialize)]
 pub struct PushMessage {
@@ -81,8 +74,76 @@ pub struct PushMessage {
     pub tag: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub question: Option<PushQuestion>,
-    #[serde(skip)]
-    pub origin: Option<PushOrigin>,
+}
+
+/// 把纯业务通知渲染成浏览器推送的线缆负载（URL、标题截断前原文、问题按钮）。
+pub fn render_push(event: &NotifyEvent) -> PushMessage {
+    let chat_url = |session: &komo_kernel::types::ids::SessionId, kind: ChatKind| match kind {
+        ChatKind::Main => "/".to_owned(),
+        ChatKind::Side => format!("/chats/{session}"),
+    };
+    match event {
+        NotifyEvent::ItemAsked {
+            item_id,
+            item_title,
+            question_id,
+            question,
+            options,
+        } => PushMessage {
+            title: "Komo 在等你".to_owned(),
+            body: format!("{item_title}：{question}"),
+            url: format!("/goals/{item_id}"),
+            tag: Some(format!("item-ask:{item_id}:{question_id}")),
+            question: Some(PushQuestion {
+                item: item_id.to_string(),
+                id: question_id.clone(),
+                options: options.clone(),
+            }),
+        },
+        NotifyEvent::InterventionPosted {
+            key,
+            text,
+            origin,
+            chat_kind,
+        } => PushMessage {
+            title: "Komo 在等你".to_owned(),
+            body: text.clone(),
+            url: chat_url(&origin.session, *chat_kind),
+            tag: Some(key.clone()),
+            question: None,
+        },
+        NotifyEvent::CronPosted {
+            key,
+            text,
+            origin,
+            chat_kind,
+        } => PushMessage {
+            title: "Komo 的定时任务".to_owned(),
+            body: text.clone(),
+            url: chat_url(&origin.session, *chat_kind),
+            tag: Some(key.clone()),
+            question: None,
+        },
+        NotifyEvent::UnpromptedReply {
+            run,
+            text,
+            origin,
+            chat_kind,
+        } => PushMessage {
+            title: "Komo".to_owned(),
+            body: text.clone(),
+            url: chat_url(&origin.session, *chat_kind),
+            tag: Some(format!("reply:{}", run.as_str())),
+            question: None,
+        },
+        NotifyEvent::BotLoopExceeded { notice } => PushMessage {
+            title: "bot 之间来回太多次".to_owned(),
+            body: notice.clone(),
+            url: "/".to_owned(),
+            tag: Some("bot-messages-depth".to_owned()),
+            question: None,
+        },
+    }
 }
 
 pub struct PushService {
@@ -196,6 +257,11 @@ impl PushService {
     pub async fn unsubscribe(&self, endpoint: &str) -> Result<(), PushError> {
         self.repo.remove(endpoint).await?;
         Ok(())
+    }
+
+    /// 把纯业务通知渲染成浏览器推送并后台发给所有订阅设备。**立即返回**。
+    pub fn notify_event(self: &Arc<Self>, event: &NotifyEvent) {
+        self.notify(render_push(event));
     }
 
     /// 往所有订阅的设备推一条。**立即返回**，发送在后台；任何失败只记日志。
@@ -358,5 +424,62 @@ fn load_or_create(path: &std::path::Path) -> Result<Vapid, PushError> {
             read()?.ok_or_else(|| PushError::Io(format!("{} 写到一半", path.display())))
         }
         Err(error) => Err(io(error)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::notify::ChatOrigin;
+    use komo_kernel::types::ids::{ItemId, RunId, SessionId};
+
+    #[test]
+    fn render_push_keeps_item_question_wire_format() {
+        let msg = render_push(&NotifyEvent::ItemAsked {
+            item_id: ItemId::from_raw("m-1"),
+            item_title: "发布观察".into(),
+            question_id: "q2".into(),
+            question: "要不要现在回滚？".into(),
+            options: vec!["A. 立即回滚".into(), "B. 再观察".into()],
+        });
+        let value = serde_json::to_value(&msg).expect("serialize");
+        assert_eq!(value["title"], "Komo 在等你");
+        assert_eq!(value["body"], "发布观察：要不要现在回滚？");
+        assert_eq!(value["url"], "/goals/m-1");
+        assert_eq!(value["tag"], "item-ask:m-1:q2");
+        assert_eq!(value["question"]["matter"], "m-1");
+        assert_eq!(value["question"]["id"], "q2");
+        assert_eq!(
+            value["question"]["options"],
+            serde_json::json!(["A. 立即回滚", "B. 再观察"])
+        );
+    }
+
+    #[test]
+    fn render_push_maps_chat_kind_to_expected_url() {
+        let main = render_push(&NotifyEvent::UnpromptedReply {
+            run: RunId::from_raw("run-1"),
+            text: "好了".into(),
+            origin: ChatOrigin {
+                session: SessionId::from_raw("s-main"),
+                label: None,
+            },
+            chat_kind: ChatKind::Main,
+        });
+        assert_eq!(main.url, "/");
+        assert_eq!(main.tag.as_deref(), Some("reply:run-1"));
+
+        let side = render_push(&NotifyEvent::CronPosted {
+            key: "cron:1".into(),
+            text: "日报".into(),
+            origin: ChatOrigin {
+                session: SessionId::from_raw("s-side"),
+                label: Some("研究".into()),
+            },
+            chat_kind: ChatKind::Side,
+        });
+        assert_eq!(side.url, "/chats/s-side");
+        assert_eq!(side.title, "Komo 的定时任务");
+        assert_eq!(side.tag.as_deref(), Some("cron:1"));
     }
 }

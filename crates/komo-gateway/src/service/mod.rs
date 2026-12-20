@@ -257,8 +257,8 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
     }
 
     let shutdown = Shutdown::new();
-    // 把 `GatewayState` 交给钩子，然后才开始调度（编排走 harness，后台作业由 `JobRunner` 接）。
-    durable::assemble::wire(&state_slot, &state, &detach_slot);
+    // 把 `App` 交给钩子，然后才开始调度（编排走 harness，后台作业由 `JobRunner` 接）。
+    durable::assemble::wire(&state_slot, &state.app, &detach_slot);
     // 重启时的订阅顺序（W4a）：**订阅与看客都在引擎恢复之前就位**，恢复里结算的 run（崩溃时在飞的）
     // 产生的终态帧才不会落在没人听的空档里。顺序有讲究：
     //   1. feed——提交 → SSE 帧（看客读的就是它推进 hub 的帧）；
@@ -266,10 +266,10 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
     //   3. blob 引用检查——恢复一开始 `execute` 阶段的任务会把读不到的输出当成"没有结果"重判，
     //      所以要先让这些任务 `faulted`；
     //   4. 看客与未结算输入的小任务（`wait_submission` 内部会 `resume`，所以排在 3 之后）。
-    durable::feed::spawn(&core, &state.hub, &shutdown).await;
+    durable::feed::spawn(&core, &state.app.hub, &shutdown).await;
     durable::chats::attention::spawn(&state, &shutdown);
     durable::sessions::lifecycle::boot(&state).await;
-    durable::background::watch::reattach(&state).await;
+    durable::background::watch::reattach(&state.app).await;
     core.resume();
     // 窗口探测放后台，不挡 `Gateway 就绪`。
     state.spawn_window_probes();
@@ -316,7 +316,9 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
     look_around::sync_jobs(&state).await;
 
     // 8. 后台循环：feed 与看客已在 `core.resume()` 之前起好（上面），这里只起 resume 之后的。
-    durable::background::spawn(&state, &shutdown);
+    durable::background::spawn(&state.app, &shutdown);
+    // Telegram 备用入口的长轮询（接入层任务，没配就不起，`docs/telegram.md`）。
+    crate::telegram::spawn(&state, &shutdown);
 
     // 9. HTTP。
     if snapshot.start_only.oidc.is_none() {

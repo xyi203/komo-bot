@@ -1324,8 +1324,8 @@ async fn the_global_stream_carries_other_sessions_runs_and_list_changes() {
         gateway_with_feed(FakeLlm::new(vec![vec![text_round(1, "收到")]])).await;
     let state = gateway.state();
     let core = state.core().unwrap();
-    let mut probe = crate::sse::global::Probe::default();
-    crate::sse::global::probe_once(&state, &mut probe).await;
+    let mut probe = crate::app::events::global::Probe::default();
+    crate::app::events::global::probe_once(&state, &mut probe).await;
 
     let stream = reqwest::Client::new()
         .get(format!("{}/v1/events/stream", gateway.base_url()))
@@ -1408,7 +1408,7 @@ async fn the_global_stream_carries_other_sessions_runs_and_list_changes() {
     assert!(head.contains("\"head\""), "{head}");
 
     // 上面那个会话也算一行任务：先比一次把它吸收掉
-    crate::sse::global::probe_once(&state, &mut probe).await;
+    crate::app::events::global::probe_once(&state, &mut probe).await;
     let jobs_before: Vec<String> = state
         .cron
         .list()
@@ -1425,7 +1425,10 @@ async fn the_global_stream_carries_other_sessions_runs_and_list_changes() {
         )
         .await;
     assert_eq!(status, 200, "{reply}");
-    assert_eq!(crate::sse::global::probe_once(&state, &mut probe).await, 1);
+    assert_eq!(
+        crate::app::events::global::probe_once(&state, &mut probe).await,
+        1
+    );
     read_until(&mut seen, r#""kind":"automations""#).await;
     assert!(seen.contains("event: automations\n"), "{seen}");
     // 删掉它：再推一帧
@@ -1445,11 +1448,17 @@ async fn the_global_stream_carries_other_sessions_runs_and_list_changes() {
         .unwrap();
     assert!(removed.status().is_success(), "{}", removed.status());
     let before = seen.matches(r#""kind":"automations""#).count();
-    assert_eq!(crate::sse::global::probe_once(&state, &mut probe).await, 1);
+    assert_eq!(
+        crate::app::events::global::probe_once(&state, &mut probe).await,
+        1
+    );
     let mut more = String::new();
     read_until(&mut more, r#""kind":"automations""#).await;
     assert_eq!(before, 1);
     assert!(more.contains(&job.id.to_string()), "{more}");
     // 没再变：不推
-    assert_eq!(crate::sse::global::probe_once(&state, &mut probe).await, 0);
+    assert_eq!(
+        crate::app::events::global::probe_once(&state, &mut probe).await,
+        0
+    );
 }

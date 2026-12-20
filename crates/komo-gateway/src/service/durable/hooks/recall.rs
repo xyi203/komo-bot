@@ -29,15 +29,15 @@ use komo_runtime::durable::harness::ContextRequest;
 use serde_json::Value;
 
 use super::setup::Resolved;
+use crate::app::App;
 use crate::service::durable::background::cron::CRON_INPUT;
 use crate::service::durable::background::watch;
-use crate::service::state::GatewayState;
 
 /// 目标块的 token 预算（按字符估，`render_items`）。
 const ITEM_TOKENS: u32 = 600;
 
 pub(super) async fn entries(
-    state: &Arc<GatewayState>,
+    state: &Arc<App>,
     resolved: &Resolved,
     request: ContextRequest<'_>,
     records: &HashMap<EntryId, &EntryRecord>,
@@ -126,7 +126,7 @@ fn recalled(
 
 /// 这个 Run 是 cron 触发的：首个输入放置成了 `cron.input`。读不出来按不是（照常带）。
 async fn cron_run(
-    state: &GatewayState,
+    state: &App,
     records: &HashMap<EntryId, &EntryRecord>,
     run: komo_kernel::durable::SubmissionId,
 ) -> bool {

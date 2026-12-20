@@ -871,18 +871,18 @@ impl ReconcileReport {
 }
 
 /// 后台：启动一次、之后每 [`CLOSING_TICK`] 把停在 `closing` 的会话推进到 `deleted`（W4a）。
-pub fn spawn(state: &Arc<GatewayState>, shutdown: &Shutdown) {
-    let weak = Arc::downgrade(state);
+pub fn spawn(app: &Arc<crate::app::App>, shutdown: &Shutdown) {
+    let weak = Arc::downgrade(app);
     let shutdown = shutdown.clone();
     tokio::spawn(async move {
         loop {
-            let Some(state) = weak.upgrade() else { return };
-            if let Ok(core) = state.core()
+            let Some(app) = weak.upgrade() else { return };
+            if let Ok(core) = app.core()
                 && let Err(error) = core.finish_closing().await
             {
                 tracing::warn!(%error, "补做 closing → deleted 没做成");
             }
-            drop(state);
+            drop(app);
             let deadline = tokio::time::Instant::now() + CLOSING_TICK;
             while tokio::time::Instant::now() < deadline {
                 if shutdown.is_cancelled() {

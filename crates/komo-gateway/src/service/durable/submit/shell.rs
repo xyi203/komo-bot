@@ -47,7 +47,7 @@ use super::super::DurableCore;
 use super::super::hooks::{self, env, tools};
 use super::super::sessions::SessionError;
 use super::{Accepted, Landing};
-use crate::service::state::GatewayState;
+use crate::app::App;
 
 /// `!` 命令放进会话的 entry 的 kind（`docs/storage-durable-d5.md` §2：gateway 写的 `shell.command`）。
 pub const SHELL_ENTRY: &str = komo_kernel::durable::legacy_events::SHELL_ENTRY_KIND;
@@ -206,7 +206,7 @@ struct ShellEnv {
 }
 
 async fn shell_env(
-    state: &Arc<GatewayState>,
+    state: &Arc<App>,
     conversation: ConversationId,
     config: &ConfigSnapshot,
 ) -> Result<ShellEnv, SessionError> {
@@ -290,7 +290,7 @@ pub struct Probe {
 /// 跑一条只看退出码的命令（定时的预检）：环境同 [`run_command`]，`workdir` 给了就换工作目录；输出不落盘、
 /// 不进任何会话。没得出退出码（超时、被信号终止、起不来）是 `Err`。
 pub async fn probe(
-    state: &Arc<GatewayState>,
+    state: &Arc<App>,
     conversation: ConversationId,
     command: &str,
     workdir: Option<&std::path::Path>,
@@ -371,7 +371,7 @@ impl OutputWriter for DiscardSink {
 /// `call` 是输出目录里 `call` 一级的名字（不同命令不同）；`cancel` 举起时 `bash` 终止进程组。
 /// `limit` 是这条命令的时限（[`Limit`]）。
 pub async fn run_command(
-    state: &Arc<GatewayState>,
+    state: &Arc<App>,
     conversation: ConversationId,
     command: &str,
     call: &str,
@@ -516,7 +516,7 @@ pub fn view_of(model_text: &str) -> &str {
 /// 还在后台跑的返回那张“已转后台”回执），内容不同是请求键冲突。跑过
 /// `[execution] detach_after_secs`（0 = 不转）还没完就是 [`ShellReceipt::Detached`]。
 pub async fn submit_shell(
-    state: &Arc<GatewayState>,
+    state: &Arc<App>,
     session: &str,
     request_id: Option<String>,
     command: &str,
@@ -608,7 +608,7 @@ pub async fn submit_shell(
 
 /// 跑命令、提交 `shell.command` write（遇忙排进收件箱）。
 async fn run_and_land(
-    state: &Arc<GatewayState>,
+    state: &Arc<App>,
     session: &str,
     conversation: ConversationId,
     command: &str,

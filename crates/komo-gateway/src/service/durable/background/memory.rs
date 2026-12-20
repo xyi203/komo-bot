@@ -13,7 +13,7 @@ use komo_runtime::durable::memory::{
 };
 
 use super::super::DurableCore;
-use crate::service::state::GatewayState;
+use crate::app::App;
 use komo_kernel::traits::Shutdown;
 
 /// 会话的 Agent 的记忆模式；没写 Agent 的按默认 bot。
@@ -58,7 +58,7 @@ pub fn seams(
 
 /// 后台领取循环（`background::spawn` 末尾调用）：把空闲够久的会话的窗口交给 Hindsight。失败的 run 放回
 /// pending 下一拍重试；这一拍什么都没领到是常态，不记日志。没配记忆服务时什么都不领。
-pub fn spawn_tick(state: &Arc<GatewayState>, shutdown: &Shutdown) {
+pub fn spawn_tick(state: &Arc<App>, shutdown: &Shutdown) {
     let state = Arc::clone(state);
     let shutdown = shutdown.clone();
     tokio::spawn(async move {

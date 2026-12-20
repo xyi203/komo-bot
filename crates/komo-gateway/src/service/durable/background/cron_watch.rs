@@ -26,11 +26,11 @@ use komo_store::{FileToolOutputStore, SessionPaths};
 use tracing::Instrument;
 
 use super::super::feed;
+use crate::app::App;
 use crate::service::cron_watch::{Watched, notify, settle};
-use crate::service::state::GatewayState;
 
 /// 盯一次触发，直到它有结论。同一个 Run 只盯一次。
-pub fn watch(state: Arc<GatewayState>, watched: Watched) {
+pub fn watch(state: Arc<App>, watched: Watched) {
     let run = watched.run.clone();
     if !state.start_watching(&run) {
         tracing::debug!(%run, "这个 Run 已经有人在看了");
@@ -60,7 +60,7 @@ struct Outcome {
     deliver: bool,
 }
 
-async fn follow(state: &Arc<GatewayState>, watched: &Watched) {
+async fn follow(state: &Arc<App>, watched: &Watched) {
     let Ok(core) = state.core() else { return };
     let Some(id) = legacy_ids::submission_of(&watched.run) else {
         tracing::warn!(run = %watched.run, "不是 Durable 的 RunId，cron 看客挂不上");
@@ -89,7 +89,7 @@ async fn follow(state: &Arc<GatewayState>, watched: &Watched) {
 }
 
 /// 模型 run：读 Session 的终态帧。
-async fn run_outcome(state: &Arc<GatewayState>, session: &SessionId, run: &RunId) -> Outcome {
+async fn run_outcome(state: &Arc<App>, session: &SessionId, run: &RunId) -> Outcome {
     let Ok(core) = state.core() else {
         return unreadable("没有 DurableCore");
     };
@@ -160,7 +160,7 @@ fn unreadable(why: &str) -> Outcome {
 /// - 非 0 退出：`Error`，正文是退出码 + stderr 末尾若干行，受 `notify` 过滤；
 /// - 结果读不出来：留一句说得清出处的话，仍然投。
 async fn command_outcome(
-    state: &Arc<GatewayState>,
+    state: &Arc<App>,
     session: &SessionId,
     submission: komo_kernel::durable::SubmissionId,
 ) -> Outcome {
@@ -198,7 +198,7 @@ async fn command_outcome(
 
 /// `shell.command` entry 的 `data.output` 引用 → `output.json` 里的 `BashResult`。
 async fn shell_result(
-    state: &Arc<GatewayState>,
+    state: &Arc<App>,
     session: &SessionId,
     submission: komo_kernel::durable::SubmissionId,
 ) -> Option<komo_tools::tools::bash::BashResult> {
@@ -229,7 +229,7 @@ fn tail_lines(text: &str, n: usize) -> String {
 }
 
 /// 收场：回写触发状态，按 `notify` 往对话里投。
-async fn finish(state: &Arc<GatewayState>, watched: &Watched, outcome: Outcome) {
+async fn finish(state: &Arc<App>, watched: &Watched, outcome: Outcome) {
     let Outcome {
         status,
         error,

@@ -11,9 +11,9 @@ use komo_runtime::durable::harness::orchestration::{item, jobs};
 use komo_runtime::durable::harness::{Harness, entries};
 
 use super::super::{DurableCore, sessions::SessionError};
-use crate::service::state::GatewayState;
+use crate::app::App;
 
-pub(super) fn spawn(state: &Arc<GatewayState>, shutdown: &Shutdown) {
+pub(super) fn spawn(state: &Arc<App>, shutdown: &Shutdown) {
     let state = Arc::clone(state);
     let shutdown = shutdown.clone();
     tokio::spawn(async move {

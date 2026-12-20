@@ -34,10 +34,10 @@ use komo_tools::tools::process::{ChildOutcome, ProcessError, kill_process_group}
 use tokio::time::Instant;
 
 use super::super::DurableCore;
-use super::super::assemble::StateSlot;
-use super::super::hooks::state_of;
+use super::super::assemble::AppSlot;
+use super::super::hooks::app_of;
 use super::super::orchestration::JobRunner;
-use crate::service::state::GatewayState;
+use crate::app::App;
 
 pub mod detached;
 mod script;
@@ -109,16 +109,16 @@ pub(crate) fn end_with(ending: &Mutex<Option<Ending>>, cancel: &CancelToken, why
     cancel.cancel();
 }
 
-/// 一次调用要用的东西（从 `GatewayState` 现取，不在构造时抓：构造时它还不存在）。
+/// 一次调用要用的东西（从 `App` 现取，不在构造时抓：构造时它还不存在）。
 pub(crate) struct Ctx {
-    pub state: Arc<GatewayState>,
+    pub state: Arc<App>,
     pub core: Arc<DurableCore>,
     /// `runtime/monitors/children`：每个作业一份在册（executor 位上写作业 id）。
     pub children: ChildRegistry,
 }
 
 pub struct GatewayJobRunner {
-    slot: StateSlot,
+    slot: AppSlot,
     pub(crate) me: Weak<GatewayJobRunner>,
     running: Mutex<HashMap<u64, Live>>,
     /// `komo bg wait` 在等的（[`Self::hand_over`]）。锁序：先它，再 `recent`。
@@ -131,7 +131,7 @@ pub struct GatewayJobRunner {
 }
 
 impl GatewayJobRunner {
-    pub fn new(slot: StateSlot) -> Arc<Self> {
+    pub fn new(slot: AppSlot) -> Arc<Self> {
         Arc::new_cyclic(|me| Self {
             slot,
             me: me.clone(),
@@ -144,7 +144,7 @@ impl GatewayJobRunner {
     }
 
     pub(crate) fn ctx(&self) -> Result<Ctx, JobError> {
-        let state = state_of(&self.slot).map_err(|e| JobError::Failed(e.to_string()))?;
+        let state = app_of(&self.slot).map_err(|e| JobError::Failed(e.to_string()))?;
         let core = Arc::clone(state.core().map_err(|e| JobError::Failed(e.to_string()))?);
         let dir = state.snapshot().paths.runtime_dir.join("monitors");
         Ok(Ctx {

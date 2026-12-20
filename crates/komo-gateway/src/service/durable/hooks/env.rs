@@ -19,7 +19,7 @@ use komo_store::SessionPaths;
 use komo_tools::tools::paths;
 
 use super::setup::Resolved;
-use crate::service::state::GatewayState;
+use crate::app::App;
 
 /// 一条 Run 能用哪些根。
 ///
@@ -112,7 +112,7 @@ impl ImageResolver for SessionImages {
 }
 
 pub(crate) fn build(
-    state: &GatewayState,
+    state: &App,
     config: &ConfigSnapshot,
     resolved: &Resolved,
     outputs: Arc<dyn ToolOutputStore>,
@@ -194,7 +194,7 @@ pub(crate) fn build(
 }
 
 pub(super) async fn inherit(
-    state: &GatewayState,
+    state: &App,
     resolved: &Resolved,
     env: &mut ToolEnv,
 ) -> Result<(), komo_runtime::durable::harness::HookError> {

@@ -134,17 +134,7 @@ pub fn file_note(path: &Path) -> String {
     )
 }
 
-/// 正文里的一行如果是附件说明（[`image_note`]、[`file_note`]），给它一个短名字：
-/// `图片` / `文件 {文件名}`。不是说明就是 `None`。起临时标题时用它跳过这些行（整段路径当标题没法看）。
-pub fn attachment_label(line: &str) -> Option<String> {
-    let line = line.trim();
-    if line.starts_with("[用户发来一张图片") && line.ends_with(']') {
-        return Some("图片".into());
-    }
-    let rest = line.strip_prefix("[用户发来一个文件 ")?;
-    let (name, _) = rest.split_once("，已存到 ")?;
-    line.ends_with(']').then(|| format!("文件 {name}"))
-}
+pub use crate::app::attachment::attachment_label;
 
 #[cfg(test)]
 mod tests {

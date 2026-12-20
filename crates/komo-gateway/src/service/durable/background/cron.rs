@@ -46,7 +46,7 @@ use super::super::DurableCore;
 use super::super::sessions::{NewSession, create_in};
 use super::super::submit::Landing;
 use super::super::submit::shell::{self, SHELL_ENTRY};
-use crate::service::state::GatewayState;
+use crate::app::App;
 
 /// cron 触发放置成的 entry 的 kind（`docs/storage-durable-d5.md` §2）。
 pub const CRON_INPUT: &str = "cron.input";
@@ -59,11 +59,11 @@ const PRECHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60)
 
 /// Durable 的触发目标。
 pub struct DurableCronTarget {
-    state: Arc<GatewayState>,
+    state: Arc<App>,
 }
 
 impl DurableCronTarget {
-    pub fn new(state: Arc<GatewayState>) -> Self {
+    pub fn new(state: Arc<App>) -> Self {
         DurableCronTarget { state }
     }
 }
@@ -125,7 +125,7 @@ fn new_session(config: &ConfigSnapshot, spec: &FireSpec) -> Result<NewSession, C
 ///
 /// 找不到或停用了的报错，这一槽记成 `error`：配置写了却悄悄不带，跑出来的结果跟预期不一样还看不出
 /// 原因。停用按"不可被调用"算（`skill://` 也读不到它）。
-fn with_skills(state: &GatewayState, job: &CronJob) -> Result<String, CronError> {
+fn with_skills(state: &App, job: &CronJob) -> Result<String, CronError> {
     if job.skills.is_empty() {
         return Ok(job.prompt.clone());
     }
@@ -487,7 +487,7 @@ async fn settled(core: &DurableCore, id: SubmissionId) -> bool {
     )
 }
 
-impl GatewayState {
+impl App {
     /// 按**当前**快照造 Durable 的触发目标。
     pub fn durable_cron_target(self: &Arc<Self>) -> Arc<dyn CronTarget> {
         Arc::new(DurableCronTarget::new(Arc::clone(self)))
@@ -496,7 +496,7 @@ impl GatewayState {
 
 /// 启动补做：触发记录还在 `queued` / `waiting` 的——有 Run 的重挂看客；有 Session 没有 Run 的按
 /// 预分配的 Session ID 再投一次；连 Session 都没有的记成 `error`。
-pub async fn recover(state: &Arc<GatewayState>) {
+pub async fn recover(state: &Arc<App>) {
     let jobs = match state.cron.list().await {
         Ok(jobs) => jobs,
         Err(error) => {
@@ -520,7 +520,7 @@ pub async fn recover(state: &Arc<GatewayState>) {
     }
 }
 
-async fn recover_one(state: &Arc<GatewayState>, job: &CronJob, firing: CronFiring) {
+async fn recover_one(state: &Arc<App>, job: &CronJob, firing: CronFiring) {
     let (session, run) = match (firing.session.clone(), firing.run.clone()) {
         (Some(session), Some(run)) => (session, run),
         (Some(session), None) => {
@@ -585,7 +585,7 @@ async fn recover_one(state: &Arc<GatewayState>, job: &CronJob, firing: CronFirin
 ///
 /// 按固定节拍扫（`interval`），不是「扫完再睡一分钟」：后者让一轮的耗时（预检最长 60 秒）直接加到周期上，
 /// 每分钟一次的槽每轮都迟到。一轮超过一个节拍时下一轮紧接着开始（`Delay`），不补扫错过的节拍。
-pub fn spawn(state: &Arc<GatewayState>, shutdown: &Shutdown) {
+pub fn spawn(state: &Arc<App>, shutdown: &Shutdown) {
     let state = Arc::clone(state);
     let shutdown = shutdown.clone();
     tokio::spawn(async move {

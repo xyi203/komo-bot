@@ -1,0 +1,17 @@
+//! 应用层骨架（`docs/crate.md` §3–§5）：Komo 能做什么，与 HTTP / SSE / Telegram / Web Push 无关。
+//!
+//! 步骤 3 先立起 `App`、`events`、`notify` 与纯文本辅助；后续步骤 4 把 8 个业务子系统逐个迁入，
+//! 步骤 5 再把本模块整体抽成独立的 `komo-app` crate。本目录下禁止依赖 `axum`、`crate::http`、
+//! `crate::sse`、`crate::telegram`、`crate::push`、`crate::web`、`crate::auth`、`crate::oidc`、
+//! `crate::inbox`。
+
+#[allow(clippy::module_inception)]
+pub mod app;
+pub mod attachment;
+pub mod events;
+pub mod notify;
+
+pub(crate) use app::build_stream;
+pub use app::{
+    AUX_DB_FILE, App, AppAssembly, SwappableLlm, SystemClock, UnconfiguredLlm, protected_paths,
+};

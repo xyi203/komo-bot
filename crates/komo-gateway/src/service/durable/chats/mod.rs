@@ -119,7 +119,7 @@ impl DurableCore {
     /// 不是定时会话、定时已经删了、没关联 Item、没装配 Gateway 都是 `None`。
     pub async fn cron_item(&self, session: &SessionRecord) -> Option<String> {
         let job = cron_job_of(session)?;
-        let state = self.gateway()?;
+        let state = self.app()?;
         let job = state
             .cron
             .get(&komo_kernel::types::ids::CronJobId::from_raw(job))
@@ -132,7 +132,7 @@ impl DurableCore {
     /// 目标绑定的支线对话的会话行；没绑定、或那段会话已不是活着的支线（归档 / 删除 / 清除）是 `None`
     /// ——**读取时视为未绑定**，不去改目标上记的 id（重新绑定时会被新的覆盖）。
     pub async fn bound_chat(&self, goal: &str) -> Result<Option<SessionRecord>, SessionError> {
-        let Some(state) = self.gateway() else {
+        let Some(state) = self.app() else {
             return Ok(None);
         };
         let session = match state.items.chat_of(&ItemId::from_raw(goal)).await {
@@ -151,7 +151,7 @@ impl DurableCore {
 
     /// 绑了目标的支线：会话 id → 目标（`GET /v1/chats` 给每段支线画小旗用）。目标读不到的跳过。
     pub(super) async fn bound_goals(&self) -> Result<HashMap<String, ChatGoal>, SessionError> {
-        let Some(state) = self.gateway() else {
+        let Some(state) = self.app() else {
             return Ok(HashMap::new());
         };
         let pairs = state
@@ -176,7 +176,7 @@ impl DurableCore {
 
     /// 默认 bot 的 UUID（配置里的 `default_bot`）；Gateway 还没接上（只有测试里的裸核心）是 `None`。
     pub(super) fn default_agent(&self) -> Option<String> {
-        self.gateway()
+        self.app()
             .map(|state| state.snapshot().agent.default_bot.clone())
     }
 

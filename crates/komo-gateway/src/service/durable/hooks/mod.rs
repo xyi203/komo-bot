@@ -11,7 +11,7 @@
 //! | `recall` | 每个 Run 的目标块（记忆不再自动注入，`docs/lean.md` §5.5） |
 //! | `compaction` | `[compaction]` 的旋钮、摘要提示与摘要用的模型 |
 //!
-//! 钩子拿 `GatewayState` 的路径是 `StateSlot`（`assemble` 的断环）：槽没填之前被问到就干净地
+//! 钩子拿 `App` 的路径是 `AppSlot`（`assemble` 的断环）：槽没填之前被问到就干净地
 //! 失败（调度此刻也还是暂停的，不会被问到）。
 
 mod bot_files_sync;
@@ -38,15 +38,15 @@ use komo_runtime::durable::harness::{
 };
 use komo_store::{FileToolOutputStore, SessionPaths};
 
-use super::assemble::StateSlot;
-use crate::service::state::GatewayState;
+use super::assemble::AppSlot;
+use crate::app::App;
 
 pub(crate) use sections::{profile_recall_scopes, recall_scopes};
 pub(crate) use setup::{Resolved, catalog_model, profile_model, resolve};
 
 /// `AgentHooks` 的 Gateway 实现。
 pub struct GatewayHooks {
-    slot: StateSlot,
+    slot: AppSlot,
     catalog: Mutex<Option<tools::Catalog>>,
     /// 每个 Session 一个输出存储：`begin` 开出来的流要由同一个实例 `publish`，所以不能每次
     /// 解析工具表都新造一个（同 `RoutedOutputs`）。造它不碰磁盘，只算路径。
@@ -54,7 +54,7 @@ pub struct GatewayHooks {
 }
 
 impl GatewayHooks {
-    pub fn new(slot: StateSlot) -> Arc<Self> {
+    pub fn new(slot: AppSlot) -> Arc<Self> {
         Arc::new(GatewayHooks {
             slot,
             catalog: Mutex::default(),
@@ -62,8 +62,8 @@ impl GatewayHooks {
         })
     }
 
-    fn state(&self) -> Result<Arc<GatewayState>, HookError> {
-        state_of(&self.slot)
+    fn state(&self) -> Result<Arc<App>, HookError> {
+        app_of(&self.slot)
     }
 
     fn output_store(
@@ -133,7 +133,7 @@ impl GatewayHooks {
     /// 解析 conversation 并组好工具表（`setup` 与 `tools` 共用）。
     async fn resolve_tools(
         &self,
-        state: &Arc<GatewayState>,
+        state: &Arc<App>,
         resolved: &Resolved,
         config: &ConfigSnapshot,
     ) -> Result<ToolSet, HookError> {
@@ -143,7 +143,7 @@ impl GatewayHooks {
 }
 
 async fn additions(
-    state: &Arc<GatewayState>,
+    state: &Arc<App>,
     resolved: &Resolved,
     request: ContextRequest<'_>,
     shown: &[(String, String)],
@@ -171,8 +171,8 @@ async fn additions(
     drafts
 }
 
-/// 从槽里取 `GatewayState`；还没接上或已经释放就失败。
-pub(crate) fn state_of(slot: &StateSlot) -> Result<Arc<GatewayState>, HookError> {
+/// 从槽里取 `App`；还没接上或已经释放就失败。
+pub(crate) fn app_of(slot: &AppSlot) -> Result<Arc<App>, HookError> {
     slot.get()
         .and_then(std::sync::Weak::upgrade)
         .ok_or_else(|| {

@@ -14,8 +14,8 @@ use komo_kernel::types::ids::{RunId, SessionId};
 use komo_kernel::types::turn::{ReplayMessage, Role, RoundInput, TurnRequest};
 
 use super::tree::input_text;
-use crate::inbox::attachment_label;
-use crate::service::state::GatewayState;
+use crate::app::App;
+use crate::app::attachment::attachment_label;
 
 /// 生成的标题最多这么多个字符。
 const TITLE_MAX_CHARS: usize = 24;
@@ -27,30 +27,25 @@ const SYSTEM_PROMPT: &str = "给下面这段对话起一个简短的标题，让
 只输出标题本身，不加引号、书名号、句号，也不要\"标题：\"这类前缀。";
 
 /// Run 正常完成之后调：不等它，后台去起标题。
-pub fn spawn(state: &Arc<GatewayState>, session: &str, run: &RunId, reply: &str) {
-    if !state.auto_title {
+pub fn spawn(app: &Arc<App>, session: &str, run: &RunId, reply: &str) {
+    if !app.auto_title {
         return;
     }
-    let (state, session, run, reply) = (
-        Arc::clone(state),
+    let (app, session, run, reply) = (
+        Arc::clone(app),
         session.to_owned(),
         run.clone(),
         reply.to_owned(),
     );
     tokio::spawn(async move {
-        if let Err(error) = retitle(&state, &session, &run, &reply).await {
+        if let Err(error) = retitle(&app, &session, &run, &reply).await {
             tracing::debug!(%error, %session, "会话标题没换成，留着首行");
         }
     });
 }
 
-async fn retitle(
-    state: &GatewayState,
-    session: &str,
-    run: &RunId,
-    reply: &str,
-) -> Result<(), String> {
-    let core = state.core().map_err(|error| error.to_string())?;
+async fn retitle(app: &App, session: &str, run: &RunId, reply: &str) -> Result<(), String> {
+    let core = app.core().map_err(|error| error.to_string())?;
     let record = core.session(session).await.map_err(|e| e.to_string())?;
     if record.kind != SessionKind::Normal || !record.title_provisional {
         return Ok(());
@@ -75,7 +70,7 @@ async fn retitle(
         return Ok(());
     }
 
-    let model = state.snapshot().model.clone();
+    let model = app.snapshot().model.clone();
     let request = TurnRequest {
         session: SessionId::from_raw(session),
         run: run.clone(),
@@ -98,7 +93,7 @@ async fn retitle(
         covers: None,
         cache_session: None,
     };
-    let mut driver = state
+    let mut driver = app
         .llm
         .begin_turn(request)
         .await

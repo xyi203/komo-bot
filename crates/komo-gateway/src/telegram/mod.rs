@@ -30,7 +30,7 @@ use komo_kernel::types::agent::{AgentConfig, AgentProfile};
 use komo_runtime::durable::harness::InputEntry;
 use serde_json::json;
 
-use crate::push::{PushMessage, PushOrigin};
+use crate::app::notify::{ChatKind, ChatOrigin, NotifyEvent};
 use crate::service::durable::chats::say::origin_of;
 use crate::service::durable::submit::{DEFAULT_INPUT_KIND, InputRequest};
 use crate::service::state::GatewayState;
@@ -134,50 +134,109 @@ impl Telegram {
         }
     }
 
-    /// 与浏览器推送同一条消息：标题、正文，配了公开地址再带一个回网页的链接。问题卡再带选项按钮。
+    /// 按纯业务通知自行渲染标题、正文（全文不截断）、出处标签、回网页链接、选项按钮与回复路由。
     /// **立即返回**，后台发。
-    pub fn notify(self: &Arc<Self>, message: &PushMessage, public_url: Option<&str>) {
+    pub fn notify_event(self: &Arc<Self>, event: &NotifyEvent, public_url: Option<&str>) {
         if self.bot.is_none() {
             return;
         }
-        let label = message
-            .origin
-            .as_ref()
-            .and_then(|origin| origin.label.as_deref())
-            .map(|label| format!(" · {label}"))
-            .unwrap_or_default();
-        let mut text = format!("{}{label}\n\n{}", message.title, message.body.trim());
-        if let Some(base) = public_url.filter(|base| !base.is_empty()) {
-            text.push_str(&format!(
-                "\n\n{}{}",
-                base.trim_end_matches('/'),
-                message.url
-            ));
-        }
-        let keyboard: Option<Keyboard> = message.question.as_ref().map(|question| {
-            question
-                .options
-                .iter()
-                .enumerate()
-                .map(|(at, option)| {
-                    (
-                        option.clone(),
-                        callback_data(&question.item, &question.id, at),
-                    )
-                })
-                .collect()
-        });
-        let route = match (&message.question, &message.origin) {
-            (Some(question), _) => Some(Route::Question {
-                item: question.item.clone(),
-                id: question.id.clone(),
-            }),
-            (None, Some(origin)) => Some(Route::Session(origin.session.clone())),
-            (None, None) => None,
-        };
+        let (text, route, keyboard) = render_telegram(event, public_url);
         let this = Arc::clone(self);
         tokio::spawn(async move { this.send_routed(&text, route, keyboard.as_ref()).await });
     }
+}
+
+fn chat_url(session: &komo_kernel::types::ids::SessionId, kind: ChatKind) -> String {
+    match kind {
+        ChatKind::Main => "/".to_owned(),
+        ChatKind::Side => format!("/chats/{session}"),
+    }
+}
+
+/// 把纯业务通知渲染成 Telegram 文本、回复路由和可选的内联按钮。
+fn render_telegram(
+    event: &NotifyEvent,
+    public_url: Option<&str>,
+) -> (String, Option<Route>, Option<Keyboard>) {
+    let (title, body, url, origin, question) = match event {
+        NotifyEvent::ItemAsked {
+            item_id,
+            item_title,
+            question_id,
+            question,
+            options,
+        } => (
+            "Komo 在等你",
+            format!("{item_title}：{question}"),
+            format!("/goals/{item_id}"),
+            None,
+            Some((item_id.to_string(), question_id.clone(), options.clone())),
+        ),
+        NotifyEvent::InterventionPosted {
+            text,
+            origin,
+            chat_kind,
+            ..
+        } => (
+            "Komo 在等你",
+            text.clone(),
+            chat_url(&origin.session, *chat_kind),
+            Some(origin),
+            None,
+        ),
+        NotifyEvent::CronPosted {
+            text,
+            origin,
+            chat_kind,
+            ..
+        } => (
+            "Komo 的定时任务",
+            text.clone(),
+            chat_url(&origin.session, *chat_kind),
+            Some(origin),
+            None,
+        ),
+        NotifyEvent::UnpromptedReply {
+            text,
+            origin,
+            chat_kind,
+            ..
+        } => (
+            "Komo",
+            text.clone(),
+            chat_url(&origin.session, *chat_kind),
+            Some(origin),
+            None,
+        ),
+        NotifyEvent::BotLoopExceeded { notice } => (
+            "bot 之间来回太多次",
+            notice.clone(),
+            "/".to_owned(),
+            None,
+            None,
+        ),
+    };
+    let label = origin
+        .and_then(|origin| origin.label.as_deref())
+        .map(|label| format!(" · {label}"))
+        .unwrap_or_default();
+    let mut text = format!("{title}{label}\n\n{}", body.trim());
+    if let Some(base) = public_url.filter(|base| !base.is_empty()) {
+        text.push_str(&format!("\n\n{}{url}", base.trim_end_matches('/')));
+    }
+    let keyboard: Option<Keyboard> = question.as_ref().map(|(item, id, options)| {
+        options
+            .iter()
+            .enumerate()
+            .map(|(at, option)| (option.clone(), callback_data(item, id, at)))
+            .collect()
+    });
+    let route = match (question, origin) {
+        (Some((item, id, _)), _) => Some(Route::Question { item, id }),
+        (None, Some(origin)) => Some(Route::Session(origin.session.to_string())),
+        (None, None) => None,
+    };
+    (text, route, keyboard)
 }
 
 /// 问题卡按钮的 `callback_data`：`ia:<Item id>:<问题句柄>:<第几个选项>`。选项原文不放进去（64 字节放不下），
@@ -510,7 +569,7 @@ async fn submit(
         Ok::<_, String>((accepted, origin_of(&config, &record)))
     }
     .await;
-    let (accepted, PushOrigin { session, label }) = match accepted {
+    let (accepted, ChatOrigin { session, label }) = match accepted {
         Ok(accepted) => accepted,
         Err(error) => {
             tracing::warn!(%error, "Telegram 的消息没进对话");
@@ -522,7 +581,7 @@ async fn submit(
     if accepted.deduplicated {
         return;
     }
-    let route = Route::Session(session);
+    let route = Route::Session(session.to_string());
     bot.routes.put(message.message_id, route.clone());
     if lost {
         state

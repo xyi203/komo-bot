@@ -79,7 +79,7 @@ pub(crate) async fn search(
 
 /// 列出任务并补上关联目标的标题。
 pub(crate) async fn list_tasks(
-    state: &GatewayState,
+    state: &crate::app::App,
     query: TaskListQuery,
 ) -> OperationResult<TaskListResponse> {
     let core = state.core()?;
@@ -113,7 +113,7 @@ pub(crate) async fn list_tasks(
 
 /// 行里的目标只有 id；标题从目标清单补（含已结案的）。目标已不存在的保持只有 id。
 pub(crate) async fn fill_goal_titles(
-    state: &GatewayState,
+    state: &crate::app::App,
     tasks: &mut [TaskSummary],
 ) -> Result<(), SessionError> {
     if tasks.iter().all(|task| task.goals.is_empty()) {

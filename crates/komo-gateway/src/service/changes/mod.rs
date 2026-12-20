@@ -107,7 +107,7 @@ struct SessionLog {
     settled: Notify,
 }
 
-/// 记录器：`GatewayState::changes`。
+/// 记录器：`App::changes`。
 pub struct ChangeRecorder {
     root: PathBuf,
     sessions: Mutex<HashMap<SessionId, Arc<SessionLog>>>,
@@ -514,14 +514,11 @@ fn labels(abs: &Path, cwd: &Path, repo: Option<&Repo>, home: Option<&Path>) -> (
 /// 再交给原工具。记录器出什么事都不影响工具本身。
 pub struct Recording {
     inner: Arc<dyn Tool>,
-    state: Weak<crate::service::state::GatewayState>,
+    state: Weak<crate::app::App>,
 }
 
 impl Recording {
-    pub fn wrap(
-        inner: Arc<dyn Tool>,
-        state: &Arc<crate::service::state::GatewayState>,
-    ) -> Arc<dyn Tool> {
+    pub fn wrap(inner: Arc<dyn Tool>, state: &Arc<crate::app::App>) -> Arc<dyn Tool> {
         Arc::new(Recording {
             inner,
             state: Arc::downgrade(state),
@@ -596,7 +593,7 @@ impl Tool for Recording {
 
 /// 一个会话一个看客（第一次有 Run 开始记录时挂上）：Run 的终态帧来了就收尾。落后丢了帧就把
 /// 还开着的、已经结算的 Run 都收一遍。
-fn watch(state: &Arc<crate::service::state::GatewayState>, session: &SessionId) {
+fn watch(state: &Arc<crate::app::App>, session: &SessionId) {
     use komo_kernel::durable::legacy_ids;
     use komo_kernel::events::EventPayload;
     use komo_kernel::protocol::sse::SseEvent;

@@ -1,5 +1,6 @@
 //! Gateway：HTTP/SSE 接口、进程锁与发现文件（docs/komo_bot.md §13.1、§13.4）。
 
+pub mod app;
 pub mod auth;
 pub mod bot_files;
 pub mod evidence;

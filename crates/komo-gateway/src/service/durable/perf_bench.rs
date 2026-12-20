@@ -154,21 +154,23 @@ async fn perf_bench_read_paths() {
     timed("usage 7d (session_usage x N)", || async {
         let mut n = 0;
         for record in &recent {
-            n += crate::service::usage_report::session_usage(storage, None, record, cutoff, &zone)
-                .await
-                .unwrap()
-                .len();
+            n += crate::app::activity::usage_report::session_usage(
+                storage, None, record, cutoff, &zone,
+            )
+            .await
+            .unwrap()
+            .len();
         }
         n
     })
     .await;
-    let cache = crate::service::usage_report::UsageCache::new(
-        crate::service::usage_report::USAGE_CACHE_BUDGET,
+    let cache = crate::app::activity::usage_report::UsageCache::new(
+        crate::app::activity::usage_report::USAGE_CACHE_BUDGET,
     );
     timed("usage 7d cached (1st = fill)", || async {
         let mut n = 0;
         for record in &recent {
-            n += crate::service::usage_report::session_usage(
+            n += crate::app::activity::usage_report::session_usage(
                 storage,
                 Some(&cache),
                 record,

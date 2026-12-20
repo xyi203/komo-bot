@@ -18,22 +18,22 @@ use komo_kernel::durable::{ConversationId, ScanOrder, Storage};
 const PAGE: usize = 256;
 
 /// 缓存值的大约字节数（只用来卡预算）。
-pub trait Weigh {
+pub(crate) trait Weigh {
     fn weight(&self) -> usize;
 }
 
 /// 查一个 conversation 的结果：命中，或者没命中时的版本（填回去时要带上）。
-pub enum Lookup<T> {
+pub(crate) enum Lookup<T> {
     Hit(T),
     Miss(Version),
 }
 
 /// 一个键在读存储之前的版本。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Version(u64, u64);
+pub(crate) struct Version(u64, u64);
 
 #[derive(Debug)]
-pub struct ReadCache<T> {
+pub(crate) struct ReadCache<T> {
     state: Mutex<State<T>>,
     budget: usize,
 }
@@ -92,7 +92,7 @@ impl<T: Weigh> State<T> {
 
 impl<T: Clone + Weigh> ReadCache<T> {
     /// `budget`：conversation 那一层值的合计重量上限（字节，大约）。
-    pub fn new(budget: usize) -> Self {
+    pub(crate) fn new(budget: usize) -> Self {
         ReadCache {
             state: Mutex::new(State::default()),
             budget,
@@ -104,7 +104,7 @@ impl<T: Clone + Weigh> ReadCache<T> {
     }
 
     /// 一次提交写了什么：作废受影响的那几份。只看 entry、conversation 与 purge。
-    pub fn observe(&self, writes: &[StorageWrite]) {
+    pub(crate) fn observe(&self, writes: &[StorageWrite]) {
         let relevant = writes.iter().any(|write| {
             matches!(
                 write,
@@ -139,7 +139,7 @@ impl<T: Clone + Weigh> ReadCache<T> {
     }
 
     /// 一个 conversation 的缓存值；`usable` 说命中的这份能不能用（比如扫得够不够早）。
-    pub fn conversation(
+    pub(crate) fn conversation(
         &self,
         conversation: ConversationId,
         usable: impl Fn(&T) -> bool,
@@ -152,7 +152,12 @@ impl<T: Clone + Weigh> ReadCache<T> {
     }
 
     /// 放回读到的值：读之前的版本没变才放（见模块文档）。
-    pub fn put_conversation(&self, conversation: ConversationId, version: Version, value: T) {
+    pub(crate) fn put_conversation(
+        &self,
+        conversation: ConversationId,
+        version: Version,
+        value: T,
+    ) {
         let mut state = self.lock();
         if state.conversation_version(conversation) != version {
             return;
@@ -172,7 +177,7 @@ impl<T: Clone + Weigh> ReadCache<T> {
     }
 
     /// 一个会话的 conversation（升序）。命中缓存就不读存储。
-    pub async fn session_conversations(
+    pub(crate) async fn session_conversations(
         &self,
         storage: &dyn Storage,
         session: &str,
@@ -194,7 +199,7 @@ impl<T: Clone + Weigh> ReadCache<T> {
 }
 
 /// 不经缓存：一个会话的 conversation（升序）。
-pub async fn scan_session_conversations(
+pub(crate) async fn scan_session_conversations(
     storage: &dyn Storage,
     session: &str,
 ) -> StorageResult<Vec<ConversationId>> {

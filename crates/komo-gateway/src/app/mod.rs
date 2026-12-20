@@ -6,6 +6,7 @@
 //! `crate::inbox`。
 
 #[allow(clippy::module_inception)]
+pub mod activity;
 pub mod app;
 pub mod attachment;
 pub mod automation;

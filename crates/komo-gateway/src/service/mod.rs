@@ -11,7 +11,6 @@
 //! `aux.db`（cron / memory / 幂等键等辅助表；`deliveries` 表还在库里，不再读写）。恢复由引擎开库时的 reconciliation 与
 //! [`durable::sessions::lifecycle::boot`] 负责，后台循环在 [`durable::background`]。
 
-pub(crate) mod activity;
 pub(crate) mod background_runs;
 pub(crate) mod bot_messages;
 pub(crate) mod bots;
@@ -25,12 +24,10 @@ pub(crate) mod look_around;
 pub(crate) mod look_around_precheck;
 pub(crate) mod owner_time;
 pub(crate) mod project_files;
-pub(crate) mod read_cache;
 pub(crate) mod sessions;
 pub mod starter;
 pub mod state;
 pub mod units;
-pub(crate) mod usage_report;
 pub(crate) mod windows;
 
 // W5 恢复故障注入验收（§14）要在集成测试里包一层故障账本，所以它也在 feature 后面。

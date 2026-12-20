@@ -1,4 +1,4 @@
-//! `GET /v1/usage`：用量聚合（bot 面板「用量」标签），业务在 `service::usage_report`。
+//! `GET /v1/usage`：用量聚合（bot 面板「用量」标签），业务在 `app::activity::usage_report`。
 
 use axum::extract::{Query, State};
 use axum::routing::get;
@@ -38,11 +38,14 @@ async fn report(
         ),
         None => None,
     };
-    let report =
-        crate::service::usage_report::report(&api.state, bot.as_deref(), query.days.unwrap_or(7))
-            .await
-            .map_err(|error| {
-                ApiFailure::new(komo_kernel::protocol::http::ErrorCode::Internal, error)
-            })?;
+    let report = api
+        .state
+        .app
+        .activity()
+        .usage_report(bot.as_deref(), query.days.unwrap_or(7))
+        .await
+        .map_err(|error| {
+            ApiFailure::new(komo_kernel::protocol::http::ErrorCode::Internal, error)
+        })?;
     Ok(Json(report))
 }

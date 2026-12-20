@@ -27,7 +27,7 @@ use super::super::DurableCore;
 use super::tasks::handle;
 use super::tree::content_text;
 use super::{SessionError, time_of};
-use crate::service::read_cache::{Lookup, ReadCache, Weigh, scan_session_conversations};
+use crate::app::activity::read_cache::{Lookup, ReadCache, Weigh, scan_session_conversations};
 
 /// 没给 `limit` 时给几个会话。
 pub const DEFAULT_LIMIT: usize = 10;
@@ -252,8 +252,8 @@ impl Weigh for ConversationTexts {
     }
 }
 
-/// 搜索的读缓存（见 [`crate::service::read_cache`]）。
-pub type SearchCache = ReadCache<ConversationTexts>;
+/// 搜索的读缓存（见 [`crate::app::activity::read_cache`]）。
+pub(crate) type SearchCache = ReadCache<ConversationTexts>;
 
 /// 搜索缓存的预算：存原文与小写副本，64 MB 大约是 30 MB 的正文。
 pub const SEARCH_CACHE_BUDGET: usize = 64 << 20;

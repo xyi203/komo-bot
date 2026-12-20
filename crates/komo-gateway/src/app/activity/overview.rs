@@ -25,11 +25,11 @@ use komo_kernel::protocol::http::{
 use komo_kernel::types::item::{Item, ItemLink};
 use komo_kernel::types::suggestion::SuggestionStatus;
 
-use super::bots::bot_of_session;
-use super::error::{OperationError, OperationResult};
-use super::sessions;
-use super::state::GatewayState;
+use crate::app::App;
 use crate::app::item as items;
+use crate::service::bots::bot_of_session;
+use crate::service::error::{OperationError, OperationResult};
+use crate::service::sessions;
 
 fn bot_info(snapshot: &ConfigSnapshot, bot_id: &str) -> WorkerBotInfo {
     match snapshot.agent.get(bot_id) {
@@ -77,12 +77,9 @@ struct ItemBucket {
 }
 
 /// `GET /v1/activity`。
-pub(crate) async fn overview(
-    state: &GatewayState,
-    query: ActivityQuery,
-) -> OperationResult<ActivityResponse> {
-    let core = state.core()?;
-    let snapshot = state.snapshot();
+pub(crate) async fn overview(app: &App, query: ActivityQuery) -> OperationResult<ActivityResponse> {
+    let core = app.core()?;
+    let snapshot = app.snapshot();
     let default = snapshot.agent.default_bot.clone();
 
     let filter_bot = match query
@@ -107,9 +104,9 @@ pub(crate) async fn overview(
         None => None,
     };
 
-    let mut all_items = state.items.list(true).await.map_err(items::failure)?;
-    let data = items::ActivityData::load(state).await?;
-    let (waiting_on_you, asks) = items::attention(state, &all_items, &data).await?;
+    let mut all_items = app.items.list(true).await.map_err(items::failure)?;
+    let data = items::ActivityData::load(app).await?;
+    let (waiting_on_you, asks) = items::attention(app, &all_items, &data).await?;
     items::show_open_asks(&mut all_items, &asks);
     let items::ActivityData {
         tasks,
@@ -185,7 +182,7 @@ pub(crate) async fn overview(
         ));
     }
 
-    let suggestions = state
+    let suggestions = app
         .suggestions
         .list(filter_bot.as_deref(), false)
         .await
@@ -422,31 +419,28 @@ fn page_done(done: &mut ActivityDone, query: &ActivityQuery) -> OperationResult<
 }
 
 /// `GET /v1/workers/{id}`：按 session ID 或短号直查单个 dispatched worker（含已自动归档的）。
-pub(crate) async fn worker_detail(
-    state: &GatewayState,
-    id: &str,
-) -> OperationResult<WorkerDetailResponse> {
-    let core = state.core()?;
+pub(crate) async fn worker_detail(app: &App, id: &str) -> OperationResult<WorkerDetailResponse> {
+    let core = app.core()?;
     let Some(record): Option<SessionRecord> = items::find_worker_session(core, id).await? else {
         return Err(OperationError::not_found(format!("worker `{id}`")));
     };
     let records = komo_runtime::durable::harness::orchestration::jobs::list(&*core.storage)
         .await
-        .map_err(super::durable::sessions::SessionError::from)?;
+        .map_err(crate::service::durable::sessions::SessionError::from)?;
     let mut task = core.task_summary_for(&record, &records).await?;
-    sessions::fill_goal_titles(state, std::slice::from_mut(&mut task)).await?;
+    sessions::fill_goal_titles(app, std::slice::from_mut(&mut task)).await?;
     task.last_message = core
         .last_words(&record)
         .await
         .ok()
         .filter(|words| !words.is_empty());
 
-    let snapshot = state.snapshot();
+    let snapshot = app.snapshot();
     let default = snapshot.agent.default_bot.clone();
     let bot_id = bot_of_session(core, Some(&record.id), &default).await;
     let bot = bot_info(&snapshot, &bot_id);
 
-    let jobs = super::jobs::summaries_from(core, records, true)
+    let jobs = crate::service::jobs::summaries_from(core, records, true)
         .await?
         .into_iter()
         .filter(|summary| summary.session.as_ref() == Some(&task.session))

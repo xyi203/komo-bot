@@ -15,7 +15,7 @@ use komo_kernel::protocol::http::{
 use serde_json::Value;
 
 use super::read_cache::{Lookup, ReadCache, Weigh, scan_session_conversations};
-use super::state::GatewayState;
+use crate::app::App;
 
 const PAGE: usize = 256;
 
@@ -105,22 +105,18 @@ fn kind_name(kind: SessionKind) -> &'static str {
 }
 
 /// 最近 `days` 天（含今天，用户时区）的用量；`bot` 是已解析的 bot id。
-pub async fn report(
-    state: &GatewayState,
-    bot: Option<&str>,
-    days: u32,
-) -> Result<UsageReport, String> {
+pub(crate) async fn report(app: &App, bot: Option<&str>, days: u32) -> Result<UsageReport, String> {
     let days = days.clamp(1, 31);
-    let snapshot = state.snapshot();
-    let zone = super::owner_time::owner_zone(&snapshot);
-    let today = state.clock.now().to_zoned_datetime(zone.clone()).date();
+    let snapshot = app.snapshot();
+    let zone = crate::service::owner_time::owner_zone(&snapshot);
+    let today = app.clock.now().to_zoned_datetime(zone.clone()).date();
     let since = today.saturating_sub(jiff::Span::new().days(i64::from(days - 1)));
     let cutoff_ms = since
         .to_zoned_datetime(zone.clone())
         .map_err(|error| error.to_string())?
         .timestamp()
         .as_millisecond();
-    let core = state.core().map_err(|error| error.to_string())?;
+    let core = app.core().map_err(|error| error.to_string())?;
     let default_bot = snapshot.agent.default_bot.clone();
 
     let mut per_bot: BTreeMap<String, BotAcc> = BTreeMap::new();
@@ -216,7 +212,7 @@ struct Spent {
 /// 一个 conversation 链上的 assistant 消息，按扫描次序（entry 降序、entry 内消息升序），一直到第一条
 /// 早于 `floor` 的为止（不含）或扫到开头。`cutoff >= floor` 的请求都能只看这一份。
 #[derive(Debug, Clone)]
-pub struct ConversationSpent {
+pub(crate) struct ConversationSpent {
     floor: i64,
     spent: Arc<Vec<Spent>>,
 }
@@ -228,11 +224,11 @@ impl Weigh for ConversationSpent {
     }
 }
 
-/// 用量的读缓存（见 [`crate::service::read_cache`]）。
-pub type UsageCache = ReadCache<ConversationSpent>;
+/// 用量的读缓存（见 [`super::read_cache`]）。
+pub(crate) type UsageCache = ReadCache<ConversationSpent>;
 
 /// 缓存预算：一条约 160 字节，16 MB 够十万条消息。
-pub const USAGE_CACHE_BUDGET: usize = 16 << 20;
+pub(crate) const USAGE_CACHE_BUDGET: usize = 16 << 20;
 
 /// 一个 conversation 链上的 assistant 消息（倒着扫），扫到第一条早于 `cutoff_ms` 的为止。祖先那段的
 /// 标成 `own: false`：只算自己的（祖先那段算在祖先头上，不重复算），但停的位置与逐条扫一样。

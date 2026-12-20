@@ -1540,7 +1540,10 @@ mod tests {
             "存量冲突 link 不能让 B 接管 A 的 worker：{b_workers:?}"
         );
 
-        let activity = crate::service::activity::overview(state, ActivityQuery::default())
+        let activity = state
+            .app
+            .activity()
+            .overview(ActivityQuery::default())
             .await
             .unwrap();
         let row_a = activity

@@ -19,15 +19,16 @@ import { cn } from "@/lib/utils";
 import { isSilentReply } from "@/lib/silent-reply";
 import { m } from "@/paraglide/messages.js";
 import { ArchivedChats, ownedBy, SideChatRows, useNewChat, useSideChats } from "./bot-chat-list";
-import { botRowLink, botTree, onMainChat, visibleWorkers } from "./tree";
+import { botRowLink, botTree, flatSingleWorkers, onMainChat, shouldExpandSingleWorkers, SINGLE_WORKER_LIMIT, visibleWorkers } from "./tree";
 import { expandId, useExpanded } from "./expand-memory";
 import { botKeyOf, isAutomationsPath } from "./paths";
 import { useSettingsProblem } from "./settings-problem";
 
 const item =
-  "relative flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-full px-3 text-left text-body text-muted no-underline transition-colors hover:bg-hover hover:text-text";
+  "relative flex h-[34px] w-full cursor-pointer items-center gap-2.5 rounded-control px-2.5 text-left text-body text-muted no-underline transition-colors hover:bg-hover hover:text-text";
 const on = "bg-active font-medium text-text";
-const chatRow = "flex min-w-0 cursor-pointer items-center gap-2 rounded-inner px-2.5 py-1.5 text-label leading-5 text-muted no-underline transition-colors hover:bg-hover hover:text-text";
+const chatRow =
+  "flex min-h-[34px] min-w-0 cursor-pointer items-center gap-2 rounded-control px-2.5 py-1.5 text-label leading-5 text-muted no-underline transition-colors hover:bg-hover hover:text-text";
 
 export { visibleWorkers };
 
@@ -47,47 +48,83 @@ export function Sidebar({ full = false, onCollapse }: { full?: boolean; onCollap
   const { problem, label } = useSettingsProblem();
   const [creating, setCreating] = useState(false);
   const single = list.length === 1 ? list[0] : undefined;
+  const waiting = bots.data?.waiting_count ?? 0;
   return (
-    <nav aria-label={m.nav_label()} className={cn("flex min-h-0 flex-col bg-ground px-3 pt-3 pb-3", full && "flex-1 pt-[max(0.75rem,env(safe-area-inset-top))]")}>
+    <nav
+      aria-label={m.nav_label()}
+      className={cn(
+        "flex min-h-0 flex-col bg-ground px-2.5 pt-2.5 pb-2.5",
+        !full && "border-r border-rule",
+        full && "flex-1 pt-[max(0.75rem,env(safe-area-inset-top))]",
+      )}
+    >
       <div className="rail-logo flex h-9 items-center gap-2 px-2">
-        <Logo className="size-6" />
+        <Logo className="size-5.5" />
         <span className="text-section-title font-semibold tracking-tight">komo</span>
-        {onCollapse && (
-          <IconButton name="sidebar" label={m.nav_sidebar_hide()} onClick={onCollapse} className={cn(toggle, "-mr-1 ml-auto")} />
-        )}
-        {full && (
-          <IconButton label={label} aria-pressed={settingsOpen} onClick={() => openSettings()} className={cn(toggle, "relative ml-auto size-11")}>
-            <Icon name="gear" />
-            {problem && <span aria-hidden="true" className={cn("absolute top-2 right-2 size-2 rounded-full", problem === "down" ? "bg-negative" : "bg-wait-dot")} />}
-          </IconButton>
-        )}
-      </div>
-      <button
-        type="button"
-        onClick={openPalette}
-        className="mt-3 flex h-9 w-full shrink-0 cursor-pointer items-center gap-2.5 rounded-full bg-surface px-3 text-body text-faint shadow-[0_0_0_1px_var(--color-border)] transition-colors hover:text-text"
-      >
-        <Icon name="search" className="size-4" />
-        <span className="flex-1 text-left">{m.nav_search()}</span>
-        <kbd className="font-sans text-small text-faint narrow:hidden">⌘K</kbd>
-      </button>
-
-      {!full && <Destinations waiting={bots.data?.waiting_count ?? 0} pathname={pathname} />}
-      <div className="mt-4 flex items-center justify-between px-3 pb-1 text-small font-medium text-faint">
-        <span>{single ? m.sidebar_chats() : m.nav_bots()}</span>
-        <IconButton name="plus" size="sm" label={m.bots_new()} onClick={() => setCreating(true)} className="-mr-1.5 size-6 rounded-full text-faint hover:bg-hover" />
-      </div>
-      <div className="-mx-1 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-1">
-        {single ? <BotChats bot={single} pathname={pathname} flat /> : list.map((bot) => <BotItem key={bot.id} bot={bot} pathname={pathname} />)}
+        <div className="ml-auto flex items-center gap-0.5">
+          <IconButton
+            name="search"
+            size="sm"
+            label={m.nav_search()}
+            title={`${m.nav_search()} (⌘K)`}
+            onClick={openPalette}
+            className={cn(toggle, "size-8 text-muted hover:text-text", full && "size-11")}
+          />
+          {onCollapse && (
+            <IconButton name="sidebar" size="sm" label={m.nav_sidebar_hide()} onClick={onCollapse} className={cn(toggle, "size-8 text-muted hover:text-text")} />
+          )}
+          {full && (
+            <IconButton label={label} aria-pressed={settingsOpen} onClick={() => openSettings()} className={cn(toggle, "relative size-11")}>
+              <Icon name="gear" />
+              {problem && <span aria-hidden="true" className={cn("absolute top-2 right-2 size-2 rounded-full", problem === "down" ? "bg-negative" : "bg-wait-dot")} />}
+            </IconButton>
+          )}
+        </div>
       </div>
 
-      <div className={cn("flex flex-col gap-0.5 pt-3", full && "hidden")}>
-        <button type="button" aria-label={label} title={label} aria-pressed={settingsOpen} onClick={() => openSettings()} className={cn(item, settingsOpen && on)}>
-          <Icon name="gear" className="size-4.5" />
-          <span>{m.nav_settings()}</span>
-          {problem && <span aria-hidden="true" className={cn("ml-auto size-2 rounded-full", problem === "down" ? "bg-negative" : "bg-wait-dot")} />}
-        </button>
-      </div>
+      {single ? (
+        <SingleBotBody bot={single} full={full} pathname={pathname} waiting={waiting} />
+      ) : (
+        <>
+          {!full && <Destinations waiting={waiting} pathname={pathname} />}
+          <div className="mt-4 flex items-center justify-between px-2.5 pb-1 text-small font-medium text-faint">
+            <span>{m.nav_bots()}</span>
+            <IconButton name="plus" size="sm" label={m.bots_new()} onClick={() => setCreating(true)} className="-mr-1 size-6 rounded-control text-faint hover:bg-hover hover:text-text" />
+          </div>
+          <div className="-mx-1 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain px-1">
+            {list.map((bot) => (
+              <BotItem key={bot.id} bot={bot} pathname={pathname} />
+            ))}
+          </div>
+        </>
+      )}
+
+      {!full && (
+        <div className="flex items-center gap-1 pt-2">
+          <button
+            type="button"
+            aria-label={label}
+            title={label}
+            aria-pressed={settingsOpen}
+            onClick={() => openSettings()}
+            className={cn(item, "min-w-0 flex-1", settingsOpen && on)}
+          >
+            <Icon name="gear" className="size-4.5 shrink-0" />
+            <span className="truncate">{m.nav_settings()}</span>
+            {problem && <span aria-hidden="true" className={cn("ml-auto size-2 shrink-0 rounded-full", problem === "down" ? "bg-negative" : "bg-wait-dot")} />}
+          </button>
+          {single && (
+            <IconButton
+              name="plus"
+              size="sm"
+              label={m.bots_new()}
+              title={m.bots_new()}
+              onClick={() => setCreating(true)}
+              className={cn(toggle, "size-[34px] shrink-0 rounded-control text-faint hover:text-text")}
+            />
+          )}
+        </div>
+      )}
       <NewBotDialog open={creating} onOpenChange={setCreating} />
     </nav>
   );
@@ -117,12 +154,96 @@ export function useSidebarCollapsed(): [boolean, (collapsed: boolean) => void] {
 
 function Destinations({ waiting, pathname }: { waiting: number; pathname: string }) {
   return (
-    <div className="mt-3 flex flex-col gap-0.5">
+    <div className="mt-2 flex flex-col gap-0.5">
       <NavLink to="/activity" icon="inbox" label={m.nav_activity()} ariaLabel={waiting > 0 ? m.activity_waiting({ count: waiting }) : undefined} active={pathname.startsWith("/activity") || pathname.startsWith("/goals")}>
-        {waiting > 0 && <span aria-hidden="true" className="ml-auto rounded-full bg-wait-dot px-1.5 text-small font-semibold text-white tabular-nums">{waiting}</span>}
+        {waiting > 0 && <span aria-hidden="true" className="ml-auto text-small font-medium text-muted tabular-nums">{waiting}</span>}
       </NavLink>
       <NavLink to="/automations" icon="clock" label={m.nav_automations()} active={isAutomationsPath(pathname)} />
     </div>
+  );
+}
+
+/**
+ * 单 Bot 模式（Duet 风格彻底扁平化）：
+ * 1. 顶层 3 个 34px 单行主入口（主对话 / 动态 / 定时）
+ * 2. 对话（Channels 风格）：节标题右侧「+」直接新建支线对话，平铺无缩进、无竖线
+ * 3. 后台执行（Sessions 风格）：全量未归档 worker 按关注度平铺，默认 5 条 + 「显示全部 / 收起」
+ */
+function SingleBotBody({ bot, full, pathname, waiting }: { bot: BotRow; full: boolean; pathname: string; waiting: number }) {
+  const activity = useBotActivity(bot.id);
+  const sides = useSideChats(bot);
+  const newChat = useNewChat(bot, sides);
+  const mainCurrent = onMainChat(pathname, bot.id, bot.session);
+  const activeSession = pathname.startsWith("/sessions/") ? pathname.slice("/sessions/".length) : undefined;
+  const workers = flatSingleWorkers(activity.data?.workers ?? []);
+  const [showAll, setShowAll] = useState(false);
+  const autoExpand = shouldExpandSingleWorkers(workers, activeSession, SINGLE_WORKER_LIMIT);
+  const expanded = showAll || autoExpand;
+  const shownWorkers = expanded ? workers : workers.slice(0, SINGLE_WORKER_LIMIT);
+  const hasMore = workers.length > SINGLE_WORKER_LIMIT;
+  const current = (worker: TaskSummary) => pathname === "/sessions/" + worker.session;
+
+  return (
+    <>
+      <div className="mt-2 flex flex-col gap-0.5">
+        <Link {...botRowLink(bot.id)} aria-current={mainCurrent ? "page" : undefined} className={cn(item, mainCurrent && on)}>
+          <BotAvatar bot={bot} className="size-4.5 text-[10px]" />
+          <span className="min-w-0 flex-1 truncate">{bot.name}</span>
+          <StatusDot bot={bot} inline className="ml-auto shrink-0" />
+        </Link>
+        {!full && (
+          <>
+            <NavLink to="/activity" icon="inbox" label={m.nav_activity()} ariaLabel={waiting > 0 ? m.activity_waiting({ count: waiting }) : undefined} active={pathname.startsWith("/activity") || pathname.startsWith("/goals")}>
+              {waiting > 0 && <span aria-hidden="true" className="ml-auto text-small font-medium text-muted tabular-nums">{waiting}</span>}
+            </NavLink>
+            <NavLink to="/automations" icon="clock" label={m.nav_automations()} active={isAutomationsPath(pathname)} />
+          </>
+        )}
+      </div>
+
+      <div className="-mx-1 mt-4 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain px-1">
+        <div className="flex items-center justify-between px-2.5 pb-1 text-small font-medium text-faint">
+          <span>{m.sidebar_chats()}</span>
+          <IconButton
+            name="plus"
+            size="sm"
+            label={m.chat_new_for({ name: bot.name })}
+            title={m.chat_new_for({ name: bot.name })}
+            disabled={newChat.busy}
+            onClick={() => void newChat.start()}
+            className="-mr-1 size-6 rounded-control text-faint hover:bg-hover hover:text-text"
+          />
+        </div>
+        <SideChatRows bot={bot} sides={sides} pathname={pathname} />
+
+        {workers.length > 0 && (
+          <div className="mt-4 flex flex-col gap-0.5">
+            <div className="px-2.5 pb-1 text-small font-medium text-faint">{m.sidebar_sessions()}</div>
+            {shownWorkers.map((worker) => (
+              <WorkerRow key={worker.session} bot={bot} worker={worker} current={current(worker)} compact />
+            ))}
+            {hasMore && (
+              <button
+                type="button"
+                aria-expanded={expanded}
+                onClick={() => setShowAll((prev) => !prev)}
+                className={cn(chatRow, "w-full justify-start text-left text-faint hover:text-text")}
+              >
+                <span>{expanded ? m.sidebar_show_less() : m.sidebar_show_all()}</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        <div className="mt-2 flex flex-col gap-0.5">
+          <ArchivedChats
+            bot={bot}
+            pathname={pathname}
+            workerRow={(worker) => <WorkerRow key={worker.session} bot={bot} worker={worker} archived compact current={current(worker)} />}
+          />
+        </div>
+      </div>
+    </>
   );
 }
 
@@ -137,10 +258,24 @@ function NavLink({ to, icon, label, ariaLabel, active, children }: { to: Compone
 }
 
 /** 一个 bot 的状态点：等你是黄圈，在跑是陶土橙（在场），空闲不画。 */
-export function StatusDot({ bot, className }: { bot: BotRow; className?: string }) {
+export function StatusDot({ bot, inline = false, className }: { bot: BotRow; inline?: boolean; className?: string }) {
   const status = statusLabel(bot.status);
-  if (needsOwner(bot.status)) return <span role="img" aria-label={status} className={cn("size-2.5 rounded-full border-2 border-wait-dot bg-surface", className)} />;
-  if (bot.running) return <span role="img" aria-label={status} className={cn("size-2.5 animate-breathe rounded-full bg-accent shadow-[0_0_0_2px_var(--color-ground)]", className)} />;
+  if (needsOwner(bot.status)) {
+    return <span role="img" aria-label={status} className={cn(inline ? "size-2" : "size-2.5", "rounded-full border-2 border-wait-dot bg-surface", className)} />;
+  }
+  if (bot.running) {
+    return (
+      <span
+        role="img"
+        aria-label={status}
+        className={cn(
+          inline ? "size-2" : "size-2.5 shadow-[0_0_0_2px_var(--color-ground)]",
+          "animate-breathe rounded-full bg-accent",
+          className,
+        )}
+      />
+    );
+  }
   return null;
 }
 
@@ -165,7 +300,7 @@ function BotItem({ bot, pathname }: { bot: BotRow; pathname: string }) {
   // 在主对话时 bot 行高亮（原来展开层里「主对话」行的选中样式）；在它的设置等子页、又折着时也高亮，好知道在哪个 bot 下
   return (
     <div>
-      <div className={cn("group relative flex items-center rounded-inner transition-colors hover:bg-hover", (onMain || (current && !open)) && "bg-active")}>
+      <div className={cn("group relative flex items-center rounded-control transition-colors hover:bg-hover", (onMain || (current && !open)) && "bg-active")}>
         <Link {...botRowLink(bot.id)} aria-current={onMain ? "page" : undefined} className={botRowLinkClass}>
           <BotRowBody bot={bot} />
         </Link>
@@ -206,14 +341,13 @@ function BotItem({ bot, pathname }: { bot: BotRow; pathname: string }) {
  * 与「已归档（n）」。worker 用 git-fork 图标、字色比对话浅一档表示派生，不再缩一层、不再画第二条竖线。新对话在 bot 行右侧的「+」。
  * 主对话没有单独一行：bot 行就是主对话（多个 bot 时是 `BotItem`，只有一个 bot 时 `flat` 画 `FlatBotRow`），下面同样一条引导线。
  */
-function BotChats({ bot, pathname, flat }: { bot: BotRow; pathname: string; flat?: boolean }) {
+function BotChats({ bot, pathname }: { bot: BotRow; pathname: string }) {
   const activity = useBotActivity(bot.id);
   const sides = useSideChats(bot);
   const tree = botTree(visibleWorkers(activity.data?.workers ?? []), bot.session, sides.map((chat) => chat.id));
-  const mainCurrent = onMainChat(pathname, bot.id, bot.session);
   const current = (worker: TaskSummary) => pathname === "/sessions/" + worker.session;
   const workerRow = (worker: TaskSummary) => <WorkerRow key={worker.session} bot={bot} worker={worker} current={current(worker)} />;
-  const rows = (
+  return (
     <>
       {tree.main.map(workerRow)}
       <SideChatRows bot={bot} sides={sides} pathname={pathname} below={(chat) => tree.sides.get(chat.id)?.map(workerRow)} />
@@ -231,38 +365,10 @@ function BotChats({ bot, pathname, flat }: { bot: BotRow; pathname: string; flat
       />
     </>
   );
-  if (!flat) return rows;
-  return (
-    <div className="flex flex-col gap-0.5 py-0.5">
-      <FlatBotRow bot={bot} current={mainCurrent} />
-      <div className={guide}>{rows}</div>
-    </div>
-  );
 }
 
-/** 展开后的那一层：一条细竖线对着 bot 头像的中线（头像 32 宽、行左内边距 8，中线在 24），这是侧栏里唯一的引导线。 */
+/** 展开后的那一层：一条细竖线对着 bot 头像的中线（头像 32 宽、行左内边距 8，中线在 24），这是多 bot 侧栏里唯一的引导线。 */
 const guide = "mt-0.5 ml-6 flex flex-col gap-0.5 border-l border-control pl-2";
-
-/** 只有一个 bot 时的 bot 行：它就是主对话；右侧「+」新建对话。 */
-function FlatBotRow({ bot, current }: { bot: BotRow; current: boolean }) {
-  const newChat = useNewChat(bot);
-  return (
-    <div className={cn("group relative flex items-center rounded-inner transition-colors hover:bg-hover", current && "bg-active")}>
-      <Link {...botRowLink(bot.id)} aria-current={current ? "page" : undefined} className={botRowLinkClass}>
-        <BotRowBody bot={bot} />
-      </Link>
-      <IconButton
-        name="plus"
-        size="sm"
-        label={m.chat_new_for({ name: bot.name })}
-        title={m.chat_new_for({ name: bot.name })}
-        disabled={newChat.busy}
-        onClick={() => void newChat.start()}
-        className="mt-2 mr-1.5 size-6 self-start rounded-full text-faint hover:bg-active"
-      />
-    </div>
-  );
-}
 
 const botRowLinkClass = "grid min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2.5 py-2 pr-1 pl-2 text-text no-underline";
 
@@ -299,13 +405,21 @@ function FinishedWorkers({ bot, workers, current, row }: { bot: string; workers:
   );
 }
 
-function WorkerRow({ bot, worker, current, archived = false }: { bot: BotRow; worker: TaskSummary; current: boolean; archived?: boolean }) {
+function WorkerRow({ bot, worker, current, archived = false, compact = false }: { bot: BotRow; worker: TaskSummary; current: boolean; archived?: boolean; compact?: boolean }) {
   const navigate = useNavigate();
   const [menu, setMenu] = useState(false);
   const when = worker.ended_at ?? worker.started_at;
   const tone = archived ? undefined : workerTone(worker.state, worker.outcome);
-  const preview = workerPreview(worker.last_message);
+  const preview = compact ? "" : workerPreview(worker.last_message);
   const title = workerTitle(worker.title, worker.handle);
+  const compactStatus =
+    compact && !archived && tone && tone !== "done"
+      ? tone === "waiting"
+        ? { text: m.worker_status_needs_input(), cls: "text-negative" }
+        : tone === "running"
+          ? { text: m.worker_status_running(), cls: "text-accent" }
+          : { text: m.worker_status_failed(), cls: "text-negative" }
+      : null;
   // 正开着它时归档 / 删除了：回派它的那段对话，没有就回 bot
   const actions = useSessionActions({ id: worker.session, title, worker: true, archived, running: worker.state === "running" }, () => {
     if (!current) return;
@@ -324,14 +438,23 @@ function WorkerRow({ bot, worker, current, archived = false }: { bot: BotRow; wo
         to="/sessions/$sessionId"
         params={{ sessionId: worker.session }}
         aria-current={current ? "page" : undefined}
-        className={cn(chatRow, "items-start [@media(hover:none)]:pr-8", archived && "text-faint", current && "bg-active text-text")}
+        className={cn(
+          chatRow,
+          compact ? (compactStatus ? "items-start" : "items-center") : "items-start",
+          "pr-8 [@media(hover:none)]:pr-8",
+          archived ? "text-faint" : compact && "text-text",
+          current && "bg-active text-text",
+        )}
       >
-        <WorkerMark tone={tone} className={cn("mt-0.5", archived && "text-faint")} />
+        <WorkerMark tone={tone} className={cn(compact ? (compactStatus ? "mt-0.5" : "") : "mt-0.5", archived && "text-faint")} />
         <span className="min-w-0 flex-1">
           <span className="block truncate">{title}</span>
+          {compactStatus && <span className={cn("block truncate text-small leading-4", compactStatus.cls)}>{compactStatus.text}</span>}
           {preview && <span className="block truncate text-small leading-4.5 text-faint">{preview}</span>}
         </span>
-        <span className="shrink-0 text-small text-faint tabular-nums narrow:hidden group-focus-within/worker:invisible group-hover/worker:invisible">{formatChatTime(when)}</span>
+        {!compact && (
+          <span className="shrink-0 text-small text-faint tabular-nums narrow:hidden group-focus-within/worker:invisible group-hover/worker:invisible">{formatChatTime(when)}</span>
+        )}
       </Link>
       <DropdownMenu open={menu} onOpenChange={setMenu}>
         <DropdownMenuTrigger asChild>
@@ -339,7 +462,10 @@ function WorkerRow({ bot, worker, current, archived = false }: { bot: BotRow; wo
             name="more"
             size="sm"
             label={m.worker_menu({ title })}
-            className="absolute top-1.5 right-1 size-6 rounded-full text-faint opacity-0 transition-opacity group-hover/worker:opacity-100 hover:bg-active focus-visible:opacity-100 data-[state=open]:opacity-100 narrow:absolute [@media(hover:none)]:opacity-100"
+            className={cn(
+              "absolute right-1 size-6 rounded-full text-faint opacity-0 transition-opacity group-hover/worker:opacity-100 group-focus-within/worker:opacity-100 hover:bg-active focus-visible:opacity-100 data-[state=open]:opacity-100 narrow:absolute [@media(hover:none)]:opacity-100",
+              compact && !compactStatus ? "top-1/2 -translate-y-1/2" : "top-1.5",
+            )}
           />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" size="compact" onCloseAutoFocus={(event) => event.preventDefault()}>

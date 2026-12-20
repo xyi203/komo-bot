@@ -123,11 +123,7 @@ function AttentionCard({ item }: { item: ActivityAttention }) {
         </>
       );
     case "suggestion":
-      return (
-        <ul className="m-0 list-none p-0">
-          <SuggestionCard suggestion={item.suggestion} />
-        </ul>
-      );
+      return <SuggestionCard suggestion={item.suggestion} />;
   }
 }
 

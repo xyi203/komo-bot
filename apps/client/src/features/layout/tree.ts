@@ -55,3 +55,42 @@ export function botTree(workers: readonly TaskSummary[], mainSession: string, si
   }
   return tree;
 }
+
+/** 单 Bot 平铺后台执行区默认显示的条数；超过时折叠并显示「显示全部 / 收起」。 */
+export const SINGLE_WORKER_LIMIT = 5;
+
+function workerRank(worker: Pick<TaskSummary, "state" | "outcome">): number {
+  if (worker.state === "waiting") return 0;
+  if (worker.state === "running") return 1;
+  if (worker.outcome === "not_completed" || worker.outcome === "blocked") return 2;
+  return 3;
+}
+
+function workerTime(worker: Pick<TaskSummary, "started_at" | "ended_at">): number {
+  const raw = worker.ended_at ?? worker.started_at;
+  if (!raw) return 0;
+  const parsed = Date.parse(raw);
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+/**
+ * 单 Bot 模式平铺的后台执行列表：过滤掉隐藏/非派出会话，不再按主/支线分组，也不拆成折叠的「已完成」。
+ * 顺序：等你输入 → 运行中 → 未完成/受阻 → 已完成/空闲；同档按最近时间倒序。
+ */
+export function flatSingleWorkers(workers: readonly TaskSummary[]): TaskSummary[] {
+  return visibleWorkers(workers)
+    .map((worker, index) => ({ worker, index, rank: workerRank(worker), time: workerTime(worker) }))
+    .sort((a, b) => a.rank - b.rank || b.time - a.time || a.index - b.index)
+    .map((item) => item.worker);
+}
+
+/** 当前打开的会话如果落在默认折叠线（第 6 条及以后）之内，则自动展开列表。 */
+export function shouldExpandSingleWorkers(
+  workers: readonly Pick<TaskSummary, "session">[],
+  activeSession: string | undefined,
+  limit = SINGLE_WORKER_LIMIT,
+): boolean {
+  if (!activeSession || workers.length <= limit) return false;
+  const index = workers.findIndex((worker) => worker.session === activeSession);
+  return index >= limit;
+}

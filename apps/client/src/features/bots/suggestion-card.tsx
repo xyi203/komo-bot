@@ -56,31 +56,31 @@ export function SuggestionCard({ suggestion }: { suggestion: Suggestion }) {
   };
 
   return (
-    <li className="rounded-inner bg-surface px-2.5 py-2 shadow-ring">
-      <p className="m-0 text-label font-medium text-text [overflow-wrap:anywhere]">{suggestion.title}</p>
-      <p className="mt-1 mb-0 text-small leading-4.5 text-muted [overflow-wrap:anywhere]">{suggestion.why}</p>
+    <article className="rounded-[16px] bg-surface px-5 py-4 shadow-lift">
+      <p className="m-0 text-body font-semibold text-text [overflow-wrap:anywhere]">{suggestion.title}</p>
+      <p className="mt-1 mb-0 text-label leading-5 text-muted [overflow-wrap:anywhere]">{suggestion.why}</p>
       {(suggestion.link || suggestion.item) && (
-        <div className="mt-1.5 flex flex-wrap gap-x-2.5 gap-y-1 text-small">
+        <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-small">
           {suggestion.item && (
-            <Link to="/goals/$id" params={{ id: suggestion.item }} className="text-muted underline underline-offset-2 hover:text-text">
+            <Link to="/goals/$id" params={{ id: suggestion.item }} className="text-muted underline underline-offset-3 hover:text-text">
               {m.suggestions_item({ title: suggestion.item_title || suggestion.item })}
             </Link>
           )}
           {suggestion.link && (
-            <a href={suggestion.link} target="_blank" rel="noreferrer" className="text-muted underline underline-offset-2 hover:text-text">
+            <a href={suggestion.link} target="_blank" rel="noreferrer" className="text-muted underline underline-offset-3 hover:text-text">
               {m.suggestions_link()}
             </a>
           )}
         </div>
       )}
-      <div className="mt-2 flex items-center gap-1.5">
-        <Button size="sm" variant="primary" disabled={busy} onClick={() => void accept()}>
-          {busy ? m.suggestions_busy() : m.suggestions_accept()}
-        </Button>
-        <Button size="sm" variant="default" disabled={busy} onClick={() => void dismiss()}>
+      <footer className="mt-4 flex items-center justify-between gap-2">
+        <Button size="sm" variant="default" disabled={busy} className="h-8 px-3.5 shadow-ring" onClick={() => void dismiss()}>
           {m.suggestions_dismiss()}
         </Button>
-      </div>
-    </li>
+        <Button size="sm" variant="primary" disabled={busy} className="h-8 px-4" onClick={() => void accept()}>
+          {busy ? m.suggestions_busy() : m.suggestions_accept()}
+        </Button>
+      </footer>
+    </article>
   );
 }

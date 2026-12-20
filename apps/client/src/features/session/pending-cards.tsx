@@ -23,12 +23,12 @@ export function PendingCards({ bot, carried }: { bot: string; carried: ReadonlyS
       ))}
       {suggestions.length > 0 && (
         <div>
-          <p className="mt-0 mb-1.5 text-small text-muted">{m.chat_pending_suggestion()}</p>
-          <ul className="m-0 flex list-none flex-col gap-2 p-0">
+          <p className="mt-0 mb-2 text-small text-muted">{m.chat_pending_suggestion()}</p>
+          <div className="flex flex-col gap-2.5">
             {suggestions.map((suggestion) => (
               <SuggestionCard key={suggestion.id} suggestion={suggestion} />
             ))}
-          </ul>
+          </div>
         </div>
       )}
     </section>

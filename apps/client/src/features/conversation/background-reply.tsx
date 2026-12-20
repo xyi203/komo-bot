@@ -53,17 +53,15 @@ export function SuggestionsCardView({ card, titled = false }: { card: Extract<Re
   return (
     <div className="mt-2">
       {pending.length > 0 && (
-        <section className="rounded-card bg-raised p-3 shadow-ring">
-          {titled && <p className="m-0 mb-2 text-label font-medium text-text">{m.bg_card_title()}</p>}
-          <ul className="m-0 flex list-none flex-col gap-2 p-0">
-            {pending.map((suggestion) => (
-              <SuggestionCard key={suggestion.id} suggestion={suggestion} />
-            ))}
-          </ul>
-        </section>
+        <div className="flex flex-col gap-2.5">
+          {titled && <p className="m-0 text-label font-medium text-muted">{m.bg_card_title()}</p>}
+          {pending.map((suggestion) => (
+            <SuggestionCard key={suggestion.id} suggestion={suggestion} />
+          ))}
+        </div>
       )}
       {handled.length > 0 && (
-        <ul className={cn("m-0 flex list-none flex-col gap-0.5 p-0 text-label text-muted", pending.length > 0 && "mt-2")}>
+        <ul className={cn("m-0 flex list-none flex-col gap-0.5 p-0 text-label text-muted", pending.length > 0 && "mt-2.5")}>
           {handled.map((s) => (
             <li key={s.id} className="[overflow-wrap:anywhere]">
               {s.status === "accepted" ? m.bg_suggestion_accepted({ title: s.title }) : m.bg_suggestion_dismissed({ title: s.title })}

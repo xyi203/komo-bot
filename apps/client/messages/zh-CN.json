@@ -1277,5 +1277,16 @@
   "waiting_jobs": "后台命令",
   "activity_job_ended": "已结束 · {reason}",
   "activity_job_running": "已跑 {elapsed}",
-  "worker_detail_jobs": "{count} 个后台作业在跑"
+  "worker_detail_jobs": "{count} 个后台作业在跑",
+  "sidebar_sessions": "后台执行",
+  "sidebar_show_all": "显示全部",
+  "sidebar_show_less": "收起",
+  "worker_status_needs_input": "等你输入",
+  "worker_status_running": "运行中",
+  "worker_status_failed": "未完成",
+  "automation_show_instructions": "查看指令",
+  "automation_hide_instructions": "隐藏指令",
+  "automation_pause": "暂停",
+  "automation_resume": "恢复",
+  "automation_pause_busy": "正在切换…"
 }

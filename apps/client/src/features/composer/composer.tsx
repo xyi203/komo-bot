@@ -143,7 +143,7 @@ export function Composer({
         onDragOver={(event) => event.dataTransfer.types.includes("Files") && event.preventDefault()}
         onDrop={onDrop}
         className={cn(
-          "mx-auto max-w-180 shadow-[0_0_0_1px_var(--color-border),0_4px_16px_rgb(0_0_0/0.04)] transition-[box-shadow,border-radius] focus-within:shadow-[0_0_0_1px_var(--color-control),0_4px_16px_rgb(0_0_0/0.06)]",
+          "mx-auto max-w-180 shadow-[0_0_0_1px_rgb(0_0_0/0.09),0_2px_10px_rgb(0_0_0/0.03)] transition-[box-shadow,border-radius] focus-within:shadow-[0_0_0_1px_rgb(0_0_0/0.18),0_2px_12px_rgb(0_0_0/0.05)]",
           expanded ? "rounded-[24px] p-2" : "rounded-[28px] p-1",
           disabled ? "bg-raised" : "bg-white",
         )}

@@ -17,13 +17,13 @@ const LABEL: Record<InterventionVerdict, () => string> = {
 
 export function IssueCard({ item, onFollow }: { item: InterventionSummary; onFollow?: () => void }) {
   return (
-    <section className="rounded-card bg-raised px-4 py-3 shadow-ring">
-      <Link to="/sessions/$sessionId" params={{ sessionId: item.session }} className="text-label text-muted underline-offset-2 hover:underline" onClick={onFollow}>
+    <article className="rounded-[16px] bg-surface px-5 py-4 shadow-lift">
+      <p className="m-0 text-body font-semibold text-text [overflow-wrap:anywhere]">{item.question}</p>
+      <Link to="/sessions/$sessionId" params={{ sessionId: item.session }} className="mt-1.5 inline-block text-small text-muted underline-offset-3 hover:text-text hover:underline" onClick={onFollow}>
         {m.issue_details()}
       </Link>
-      <p className="mt-1 text-read leading-6 font-medium [overflow-wrap:anywhere]">{item.question}</p>
       <IssueActions key={item.handle} item={item} />
-    </section>
+    </article>
   );
 }
 
@@ -51,23 +51,38 @@ export function IssueActions({ item }: { item: InterventionSummary }) {
       setBusy(false);
     }
   };
+  const primaryVerdict = item.verdicts[0] && item.verdicts[0] !== "abandon" ? item.verdicts[0] : undefined;
+  const secondary = primaryVerdict ? item.verdicts.slice(1) : item.verdicts;
   return (
-    <div className="mt-3 flex flex-wrap gap-2">
-      {item.verdicts.map((verdict, i) => (
+    <footer className={cn("mt-4 flex flex-wrap items-center gap-2", primaryVerdict && secondary.length > 0 ? "justify-between" : primaryVerdict || secondary.length === 1 ? "justify-end" : "justify-between")}>
+      {secondary.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          {secondary.map((verdict) => (
+            <button
+              key={verdict}
+              type="button"
+              disabled={busy}
+              onClick={() => void answer(verdict)}
+              className={cn(
+                "h-8 cursor-pointer rounded-full bg-surface px-3.5 text-label font-medium text-text shadow-ring transition-[background-color,transform] hover:bg-hover-on-white active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 narrow:min-h-11",
+                verdict === "abandon" && sure && "text-negative shadow-[0_0_0_1px_var(--color-negative-ring)] hover:bg-negative-pale",
+              )}
+            >
+              {acknowledge ? m.issue_acknowledge() : verdict === "abandon" && sure ? m.verdict_abandon_sure() : LABEL[verdict]()}
+            </button>
+          ))}
+        </div>
+      )}
+      {primaryVerdict && (
         <button
-          key={verdict}
           type="button"
           disabled={busy}
-          onClick={() => void answer(verdict)}
-          className={cn(
-            "min-h-9 narrow:min-h-11 cursor-pointer rounded-full px-3 text-label transition-colors disabled:cursor-not-allowed disabled:opacity-50",
-            i === 0 && verdict !== "abandon" ? "bg-primary text-white hover:bg-primary-hover" : "shadow-ring hover:bg-hover-on-white",
-            verdict === "abandon" && sure && "text-negative shadow-[0_0_0_1px_var(--color-negative-ring)]",
-          )}
+          onClick={() => void answer(primaryVerdict)}
+          className="h-8 cursor-pointer rounded-full bg-primary px-4 text-label font-medium text-white transition-[background-color,transform] hover:bg-primary-hover active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 narrow:min-h-11"
         >
-          {acknowledge ? m.issue_acknowledge() : verdict === "abandon" && sure ? m.verdict_abandon_sure() : LABEL[verdict]()}
+          {LABEL[primaryVerdict]()}
         </button>
-      ))}
-    </div>
+      )}
+    </footer>
   );
 }

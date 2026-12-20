@@ -489,7 +489,8 @@ function DetailBody({ id, onClose }: { id: string; onClose: () => void }) {
   const detailQuery = useAutomation(id);
   const runsQuery = useAutomationRuns(id, !tidyUpAgent(id));
   const matters = useMatters(true);
-  const [busy, setBusy] = useState<"run" | "remove" | "look" | null>(null);
+  const [busy, setBusy] = useState<"run" | "remove" | "toggle" | "look" | null>(null);
+  const [showInstructions, setShowInstructions] = useState(false);
   const [sure, setSure] = useState(false);
   const [fail, setFail] = useState("");
   const [receipt, setReceipt] = useState("");
@@ -500,6 +501,8 @@ function DetailBody({ id, onClose }: { id: string; onClose: () => void }) {
   const itemTitle = detail?.item ? matters.data?.find((x) => x.id === detail.item)?.title : undefined;
   const laAgent = lookAroundAgent(id);
   const tuAgent = tidyUpAgent(id);
+  const hasInstructions = !!(detail?.prompt || detail?.precheck);
+  const isActive = detail?.state === "active";
 
   const refresh = () =>
     Promise.all([
@@ -509,6 +512,20 @@ function DetailBody({ id, onClose }: { id: string; onClose: () => void }) {
       queryClient.invalidateQueries({ queryKey: keys.bots }),
       queryClient.invalidateQueries({ queryKey: keys.activity }),
     ]);
+
+  const toggleState = async () => {
+    if (!detail || (!laAgent && !tuAgent)) return;
+    setBusy("toggle");
+    setFail("");
+    try {
+      if (laAgent) await setLookAround({ agent: laAgent, enabled: !isActive });
+      else if (tuAgent) await setTidyUp({ agent: tuAgent, enabled: !isActive });
+      await refresh();
+    } catch (error) {
+      setFail(serverText(error));
+    }
+    setBusy(null);
+  };
 
   const runNow = async () => {
     setBusy("run");
@@ -592,23 +609,38 @@ function DetailBody({ id, onClose }: { id: string; onClose: () => void }) {
             </div>
           )}
 
-          {detail.prompt && (
+          {hasInstructions && (
             <div className="mt-3">
-              <p className="m-0 mb-1 text-small font-medium text-muted">
-                {detail.kind === "once" ? m.automation_note_label() : m.goal_schedule_prompt()}
-              </p>
-              <p className="m-0 rounded-control bg-raised px-3 py-2 text-label leading-5 whitespace-pre-wrap [overflow-wrap:anywhere]">
-                {detail.prompt}
-              </p>
-            </div>
-          )}
-
-          {detail.precheck && (
-            <div className="mt-3">
-              <p className="m-0 mb-1 text-small font-medium text-muted">{m.automation_precheck_label()}</p>
-              <p className="m-0 rounded-control bg-raised px-3 py-2 font-mono text-label leading-5 whitespace-pre-wrap [overflow-wrap:anywhere]">
-                {detail.precheck}
-              </p>
+              <button
+                type="button"
+                aria-expanded={showInstructions}
+                onClick={() => setShowInstructions((prev) => !prev)}
+                className="inline-flex cursor-pointer items-center rounded-full bg-raised px-3 py-1 text-label font-medium text-muted transition-colors hover:bg-hover hover:text-text"
+              >
+                {showInstructions ? m.automation_hide_instructions() : m.automation_show_instructions()}
+              </button>
+              {showInstructions && (
+                <div className="mt-2.5 flex flex-col gap-3">
+                  {detail.prompt && (
+                    <div>
+                      <p className="m-0 mb-1 text-small font-medium text-muted">
+                        {detail.kind === "once" ? m.automation_note_label() : m.goal_schedule_prompt()}
+                      </p>
+                      <p className="m-0 rounded-control bg-raised px-3 py-2 text-label leading-5 whitespace-pre-wrap [overflow-wrap:anywhere]">
+                        {detail.prompt}
+                      </p>
+                    </div>
+                  )}
+                  {detail.precheck && (
+                    <div>
+                      <p className="m-0 mb-1 text-small font-medium text-muted">{m.automation_precheck_label()}</p>
+                      <p className="m-0 rounded-control bg-raised px-3 py-2 font-mono text-label leading-5 whitespace-pre-wrap [overflow-wrap:anywhere]">
+                        {detail.precheck}
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -619,6 +651,33 @@ function DetailBody({ id, onClose }: { id: string; onClose: () => void }) {
               {detail.until ? m.automation_until({ at: formatWhen(detail.until) }) : ""}
             </p>
           )}
+
+          <div className="mt-4 flex flex-wrap items-center gap-2">
+            {(detail.kind === "every" || tuAgent) && (
+              <Button disabled={busy !== null} className="h-8 px-3.5 text-label shadow-ring" onClick={() => void runNow()}>
+                {busy === "run" ? m.cron_run_busy() : m.cron_run_now()}
+              </Button>
+            )}
+            {(laAgent || tuAgent) && (
+              <Button
+                disabled={busy !== null}
+                className={cn(
+                  "h-8 px-3.5 text-label shadow-ring",
+                  isActive && "text-negative hover:bg-negative-pale",
+                )}
+                onClick={() => void toggleState()}
+              >
+                {busy === "toggle" ? m.automation_pause_busy() : isActive ? m.automation_pause() : m.automation_resume()}
+              </Button>
+            )}
+            {!detail.builtin && (
+              <span className="ml-auto">
+                <TextButton tone="danger" disabled={busy !== null} onClick={() => void remove()}>
+                  {sure ? m.goal_schedule_remove_sure() : m.automation_delete()}
+                </TextButton>
+              </span>
+            )}
+          </div>
 
           {laAgent && (
             <LookAroundSettingsForm
@@ -632,21 +691,6 @@ function DetailBody({ id, onClose }: { id: string; onClose: () => void }) {
               onError={setFail}
             />
           )}
-
-          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-rule pt-4">
-            {(detail.kind === "every" || tuAgent) && (
-              <Button disabled={busy !== null} onClick={() => void runNow()}>
-                {busy === "run" ? m.cron_run_busy() : m.cron_run_now()}
-              </Button>
-            )}
-            {!detail.builtin && (
-              <span className="ml-auto">
-                <TextButton tone="danger" disabled={busy !== null} onClick={() => void remove()}>
-                  {sure ? m.goal_schedule_remove_sure() : m.automation_delete()}
-                </TextButton>
-              </span>
-            )}
-          </div>
 
           {fail && <FormError>{fail}</FormError>}
           {receipt && <Notice>{receipt}</Notice>}

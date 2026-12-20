@@ -187,6 +187,7 @@ export function CronRunRow({
   onNavigate?: () => void;
 }) {
   const isWaiting = waiting || status === "waiting";
+  const prominent = isWaiting || status === "fired" || status === "error" || status === "queued";
   const label = isWaiting
     ? m.goal_task_waiting()
     : FIRING_STATUSES.has(status)
@@ -198,7 +199,7 @@ export function CronRunRow({
     <>
       <RunDot status={status} waiting={isWaiting} />
       <span className="min-w-0">
-        <span className="flex flex-wrap items-center gap-x-2 leading-6">
+        <span className={cn("flex flex-wrap items-center gap-x-2 leading-6", prominent ? "font-semibold text-text" : "font-normal text-muted")}>
           {label}
           {isWaiting && <Pill tone="wait">{m.goal_task_waiting()}</Pill>}
         </span>

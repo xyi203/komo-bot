@@ -1277,5 +1277,16 @@
   "activity_job_ended": "Ended · {reason}",
   "activity_job_running": "Running {elapsed}",
   "worker_detail_jobs": "{count} background jobs running",
-  "waiting_jobs": "Background jobs"
+  "waiting_jobs": "Background jobs",
+  "sidebar_sessions": "Sessions",
+  "sidebar_show_all": "Show all",
+  "sidebar_show_less": "Show less",
+  "worker_status_needs_input": "Needs input",
+  "worker_status_running": "Running",
+  "worker_status_failed": "Not finished",
+  "automation_show_instructions": "Show instructions",
+  "automation_hide_instructions": "Hide instructions",
+  "automation_pause": "Pause",
+  "automation_resume": "Resume",
+  "automation_pause_busy": "Updating…"
 }

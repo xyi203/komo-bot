@@ -23,7 +23,7 @@ import { m } from "@/paraglide/messages.js";
  */
 
 const row =
-  "flex min-w-0 cursor-pointer items-center gap-2 rounded-inner px-2.5 py-1.5 text-label leading-5 text-muted no-underline transition-colors hover:bg-hover hover:text-text";
+  "flex min-h-[34px] min-w-0 cursor-pointer items-center gap-2 rounded-control px-2.5 py-1.5 text-label leading-5 text-muted no-underline transition-colors hover:bg-hover hover:text-text";
 
 /** 这一行归不归这个 bot：老 Gateway 的行上没有 `bot`，那时只算给默认 bot。 */
 export const ownedBy = (chat: ChatRow, bot: BotRow) => (chat.bot ? chat.bot === bot.id : bot.default);
@@ -146,7 +146,7 @@ function SideChatRow({ bot, chat, current, archived = false }: { bot: BotRow; ch
             name="more"
             size="sm"
             label={m.chat_menu({ title })}
-            className="absolute top-1/2 right-1 size-6 -translate-y-1/2 rounded-full text-faint opacity-0 transition-opacity group-hover/chat:opacity-100 hover:bg-active focus-visible:opacity-100 data-[state=open]:opacity-100 narrow:absolute [@media(hover:none)]:opacity-100"
+            className="absolute top-1/2 right-1 size-6 -translate-y-1/2 rounded-full text-faint opacity-0 transition-opacity group-hover/chat:opacity-100 group-focus-within/chat:opacity-100 hover:bg-active focus-visible:opacity-100 data-[state=open]:opacity-100 narrow:absolute [@media(hover:none)]:opacity-100"
           />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" size="compact" onCloseAutoFocus={(event) => event.preventDefault()}>
@@ -200,7 +200,7 @@ function RenameField({ chat, title, onDone }: { chat: ChatRow; title: string; on
       onKeyDown={onKeyDown}
       onBlur={() => void save()}
       onFocus={(event) => event.target.select()}
-      className="h-8 w-full min-w-0 rounded-inner bg-surface px-2.5 text-label text-text shadow-[0_0_0_1px_var(--color-border)] outline-none"
+      className="h-8 w-full min-w-0 rounded-control bg-surface px-2.5 text-label text-text shadow-[0_0_0_1px_var(--color-border)] outline-none"
     />
   );
 }

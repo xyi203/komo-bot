@@ -42,7 +42,7 @@ function usePaletteShortcut() {
 }
 
 /**
- * 外壳（docs/web.md §2）：260 宽的灰底侧栏（标志、搜索、Bots、定时、目标、设置）+ 圆角的近白主区，各页都一样；侧栏可收起（记在本机）。
+ * 外壳（docs/web.md §2）：248 宽的灰底侧栏（标志、搜索图标、导航、对话、后台执行、设置）+ 1px 细线 + 全幅白底主区，各页都一样；侧栏可收起（记在本机）。
  * 主区放当前路由的页面（没登录时根路由的 `AuthGate` 已经换成登录页，走不到这里）。
  * 窄屏（≤900，docs/web.md「手机与 PWA」）一次只显示一栏：`/bots` 是铺满的 bot 列表，其余是主区；
  * 图标栏换成底部标签栏（bot 的会话与详情页不画，让出整屏）。外壳按可见区域（visualViewport）定高，软键盘弹出时输入框不被遮。
@@ -69,9 +69,9 @@ export function AppShell() {
           {!hidesTabBar(pathname) && <TabBar />}
         </div>
       ) : (
-        <div className={cn("grid h-svh overflow-hidden bg-ground", collapsed ? "sidebar-collapsed grid-cols-[minmax(0,1fr)]" : "grid-cols-[260px_minmax(0,1fr)]")}>
+        <div className={cn("grid h-svh overflow-hidden bg-surface", collapsed ? "sidebar-collapsed grid-cols-[minmax(0,1fr)]" : "grid-cols-[248px_minmax(0,1fr)]")}>
           {collapsed ? <SidebarExpand onExpand={() => setCollapsed(false)} /> : <Sidebar onCollapse={() => setCollapsed(true)} />}
-          <main className="my-2 mr-2 flex min-h-0 min-w-0 flex-col overflow-y-auto rounded-[20px] bg-surface shadow-[0_0_0_1px_var(--color-border)] in-[.sidebar-collapsed]:ml-2">{page}</main>
+          <main className="flex min-h-0 min-w-0 flex-col overflow-y-auto bg-surface">{page}</main>
         </div>
       )}
       <Palette />

@@ -13,16 +13,18 @@ export interface WorkerHeader {
 }
 
 /**
- * 对话顶栏左边的胶囊（docs/redesign-product.md §4.2）：bot 名、状态点、对话名。主对话里只有 bot 名（「Main / 主对话」是重复的，2026-12-15）；worker 等会话里点 bot 名回它的主对话。
- * 状态点与侧栏一致：在等你的琥珀空心圈，在跑的橙点呼吸；空闲不画，状态文字给读屏与悬停提示。
- * worker 页（DESIGN.md「对话与 worker」）：名字前是 worker 图标，后面 `--faint` 的「worker · #短号」；胶囊右边一个安静的「← 派它的对话名」链接。
+ * 对话顶栏左边的极简标题（无灰胶囊）：纯白顶栏直接排布文字与图标。
+ * 主对话只显示 bot 名 + 状态点；支线在多 bot 下显示「bot 名 / 对话名」，单 bot 下直接显示干净的对话名；
+ * worker 页显示 worker 图标 + 标题 + 淡色 `#短号` + 安静的「← 派它的对话名」链接。
  */
-export function BotHeader({ bot, chat, main, worker }: { bot?: BotRow; chat: string; main: boolean; worker?: WorkerHeader }) {
+export function BotHeader({ bot, chat, main, single = false, worker }: { bot?: BotRow; chat: string; main: boolean; single?: boolean; worker?: WorkerHeader }) {
   const waiting = !!bot && needsOwner(bot.status);
   const status = bot ? statusLabel(bot.status) : "";
+  const showBotPrefix = !!bot && (main || (!single && !worker) || (!single && !!worker));
+  const showDivider = !!bot && !main && !single;
   const back = worker?.back;
   const backClass =
-    "flex h-8 min-w-0 shrink items-center gap-1 rounded-full px-2.5 text-label text-muted no-underline transition-colors hover:bg-hover hover:text-text narrow:hidden";
+    "flex h-8 min-w-0 shrink items-center gap-1 rounded-control px-2 text-label text-muted no-underline transition-colors hover:bg-hover-on-white hover:text-text narrow:hidden";
   const backInner = (
     <>
       <Icon name="arrow-left" className="size-3.5" />
@@ -30,30 +32,32 @@ export function BotHeader({ bot, chat, main, worker }: { bot?: BotRow; chat: str
     </>
   );
   return (
-    <span className="flex min-w-0 items-center gap-1">
-      <span className="flex h-8 max-w-full min-w-0 items-center gap-2 rounded-full bg-raised px-3.5" title={status || undefined}>
-        {bot &&
+    <span className="flex min-w-0 items-center gap-2">
+      <span className="flex h-8 max-w-full min-w-0 items-center gap-2 px-1" title={status || undefined}>
+        {showBotPrefix &&
+          bot &&
           (main ? (
-            <span className="shrink-0 text-text">{bot.name}</span>
+            <span className="shrink-0 font-semibold text-text">{bot.name}</span>
           ) : (
-            <Link to="/bots/$id" params={{ id: bot.id }} className={cn("shrink-0 text-text no-underline hover:underline hover:underline-offset-3", worker && "narrow:hidden")}>
+            <Link to="/bots/$id" params={{ id: bot.id }} className={cn("shrink-0 text-muted no-underline hover:text-text hover:underline hover:underline-offset-3", worker && "narrow:hidden")}>
               {bot.name}
             </Link>
           ))}
-        {waiting ? (
-          <span role="img" aria-label={status} className="size-2 shrink-0 rounded-full border-2 border-wait-dot" />
-        ) : bot?.running ? (
-          <span role="img" aria-label={status} className="size-2 shrink-0 animate-breathe rounded-full bg-accent" />
-        ) : null}
-        {bot && !main && (
+        {main &&
+          (waiting ? (
+            <span role="img" aria-label={status} className="size-2 shrink-0 rounded-full border-2 border-wait-dot" />
+          ) : bot?.running ? (
+            <span role="img" aria-label={status} className="size-2 shrink-0 animate-breathe rounded-full bg-accent" />
+          ) : null)}
+        {showDivider && (
           <span aria-hidden="true" className={cn("text-faint", worker && "narrow:hidden")}>
             /
           </span>
         )}
-        {worker && <WorkerMark className="-mr-1" />}
-        {(!main || !bot) && <span className={cn("truncate font-normal", bot ? "text-muted" : "text-text")}>{chat}</span>}
+        {worker && <WorkerMark ring="shadow-[0_0_0_1.5px_var(--color-surface)]" className="-mr-0.5" />}
+        {(!main || !bot) && <span className={cn("truncate", worker || single ? "font-semibold text-text" : "font-medium text-text")}>{chat}</span>}
         {worker && (
-          <span className="shrink-0 text-small font-normal text-faint narrow:hidden">{m.worker_header_tag({ handle: worker.handle })}</span>
+          <span className="shrink-0 font-mono text-small font-normal text-faint narrow:hidden">#{worker.handle}</span>
         )}
       </span>
       {back &&

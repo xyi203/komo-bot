@@ -307,7 +307,7 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
     <ConversationProvider value={conversation}>
       <ChatLayout
         name={name}
-        title={<BotHeader bot={panelBot} chat={main ? m.sidebar_main_chat() : name} main={main} worker={worker ? { handle, back } : undefined} />}
+        title={<BotHeader bot={panelBot} chat={main ? m.sidebar_main_chat() : name} main={main} single={bots.data?.bots.length === 1} worker={worker ? { handle, back } : undefined} />}
         backBot={bot ? undefined : parentBot}
         backTo={back?.session}
         backLabel={back ? m.worker_back_to({ title: back.label }) : undefined}

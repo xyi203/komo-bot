@@ -448,19 +448,6 @@ fn view(api: &Api, config: &str, env: &str) -> ApiResult<ConfigModelsResponse> {
     .map_err(edit_failure)
 }
 
-pub(super) async fn run_bot_edit<T>(
-    api: &Api,
-    action: impl FnOnce(&str, &komo_kernel::protocol::config::ConfigSnapshot) -> Result<T, EditError>,
-) -> ApiResult<T> {
-    let holder = &api.state.config;
-    let _writing = holder.edit_lock().lock().await;
-    let snapshot = holder.current();
-    let result =
-        action(&snapshot.start_only.data_dir.to_string_lossy(), &snapshot).map_err(edit_failure)?;
-    let _ = crate::reload::reload(&api.state).await?;
-    Ok(result)
-}
-
 pub(super) fn edit_failure(error: EditError) -> ApiFailure {
     match &error {
         EditError::Invalid(message) => ApiFailure::invalid(message.clone()),

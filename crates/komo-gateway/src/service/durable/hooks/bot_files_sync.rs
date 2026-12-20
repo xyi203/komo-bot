@@ -245,7 +245,7 @@ pub(super) async fn entries(
             soul_hash: soul_hash.clone(),
         };
         let text = serde_json::to_string_pretty(&record).expect("SoulFillInState 可序列化");
-        match crate::bot_files::atomic_write(&soul_fill_in_path(files.dir()), &text) {
+        match crate::app::bot::bot_files::atomic_write(&soul_fill_in_path(files.dir()), &text) {
             Ok(()) => {
                 let mut extra = serde_json::Map::new();
                 extra.insert(HOST_ORIGIN_KEY.into(), Value::from("host"));

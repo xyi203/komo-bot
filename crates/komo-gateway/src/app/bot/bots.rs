@@ -6,21 +6,28 @@
 //! 不分 bot（`http::items` 开头），它们的触发会话记在默认 bot 名下，所以"下一次 automation"里重复的那类只算默认 bot。
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use jiff::Timestamp;
+use komo_config::{
+    BotPatch, EditError, bot_toml_path, create_bot_toml, edit_bot_toml_file, patch_bot_toml_text,
+};
+use komo_kernel::protocol::config::ConfigSnapshot;
 use komo_kernel::protocol::http::{
-    BotActivity, BotDetail, BotListResponse, BotRow, BotStatus, ErrorCode, TaskListResponse,
-    TaskState,
+    BotActivity, BotCreateRequest, BotDetail, BotListResponse, BotRow, BotStatus, BotUpdateRequest,
+    ErrorCode, TaskListResponse, TaskState,
 };
 use komo_kernel::protocol::orchestrate::AutomationSummary;
 use komo_kernel::types::agent::{AgentProfile, MemoryMode, SandboxMode};
+use komo_kernel::types::bot_doc::{DocAuthor, DocChange};
 use komo_kernel::types::ids::SessionId;
+use komo_kernel::types::model::Effort;
 use komo_runtime::durable::harness::Harness;
 
-use super::durable::DurableCore;
-use super::durable::sessions::{SessionError, time_of};
-use super::error::{OperationError, OperationResult};
-use super::state::GatewayState;
+use crate::app::App;
+use crate::service::durable::DurableCore;
+use crate::service::durable::sessions::{SessionError, time_of};
+use crate::service::error::{OperationError, OperationResult};
 
 pub(crate) fn sandbox_word(mode: SandboxMode) -> &'static str {
     match mode {
@@ -52,11 +59,11 @@ fn status_of(needs_you: u32, asks: u32, running: bool) -> BotStatus {
 
 /// 还排着的 automation，按 bot 分好（已触发、已取消、暂停、结束的不在里面）。
 async fn automations_by_bot(
-    state: &GatewayState,
+    app: &App,
     default: &str,
 ) -> OperationResult<HashMap<String, Vec<AutomationSummary>>> {
     let mut out: HashMap<String, Vec<AutomationSummary>> = HashMap::new();
-    for summary in crate::app::automation::summaries(state, false).await? {
+    for summary in crate::app::automation::summaries(app, false).await? {
         if !matches!(summary.state.as_str(), "pending" | "active") {
             continue;
         }
@@ -82,11 +89,11 @@ fn next_of(by_bot: &HashMap<String, Vec<AutomationSummary>>) -> HashMap<String, 
 
 /// 各 bot 名下未答的 `item comment --ask` 条数：提问的会话归哪个 bot（读不出会话的算默认 bot）。
 async fn asks_by_bot(
-    state: &GatewayState,
+    app: &App,
     core: &DurableCore,
     default: &str,
 ) -> OperationResult<HashMap<String, u32>> {
-    let items = state
+    let items = app
         .items
         .list(false)
         .await
@@ -152,14 +159,14 @@ fn order(a: &BotRow, b: &BotRow) -> std::cmp::Ordering {
         .then(a.id.cmp(&b.id))
 }
 
-pub(crate) async fn list(state: &GatewayState) -> OperationResult<BotListResponse> {
-    let core = state.core()?;
-    let snapshot = state.snapshot();
+pub(crate) async fn list(app: &App) -> OperationResult<BotListResponse> {
+    let core = app.core()?;
+    let snapshot = app.snapshot();
     let default = snapshot.agent.default_bot.clone();
     let signals = Signals {
         needs_you: core.interventions_by_bot(&default).await?,
-        asks: asks_by_bot(state, core, &default).await?,
-        next: next_of(&automations_by_bot(state, &default).await?),
+        asks: asks_by_bot(app, core, &default).await?,
+        next: next_of(&automations_by_bot(app, &default).await?),
     };
     let mut bots = Vec::new();
     for profile in snapshot.agent.agents.values() {
@@ -174,39 +181,218 @@ pub(crate) async fn list(state: &GatewayState) -> OperationResult<BotListRespons
 }
 
 /// 一个 bot 的一行（新建后回给网页，它直接跳进去）。
-pub(crate) async fn one(state: &GatewayState, id: &str) -> OperationResult<BotRow> {
-    let core = state.core()?;
-    let snapshot = state.snapshot();
+pub(crate) async fn one(app: &App, id: &str) -> OperationResult<BotRow> {
+    let core = app.core()?;
+    let snapshot = app.snapshot();
     let default = snapshot.agent.default_bot.clone();
-    let profile = profile_of(state, id)?;
+    let profile = profile_of(app, id)?;
     let signals = Signals {
         needs_you: core.interventions_by_bot(&default).await?,
-        asks: asks_by_bot(state, core, &default).await?,
-        next: next_of(&automations_by_bot(state, &default).await?),
+        asks: asks_by_bot(app, core, &default).await?,
+        next: next_of(&automations_by_bot(app, &default).await?),
     };
     Ok(row(core, &profile, &default, &signals).await?)
 }
 
-pub(crate) fn profile_of(state: &GatewayState, id: &str) -> OperationResult<AgentProfile> {
-    state
-        .snapshot()
+pub(crate) fn profile_of(app: &App, id: &str) -> OperationResult<AgentProfile> {
+    app.snapshot()
         .agent
         .get(id)
         .cloned()
         .ok_or_else(|| OperationError::not_found(format!("bot `{id}`")))
 }
 
+/// 持 config 编辑锁执行 bot 配置改写并触发热重载。
+pub(crate) async fn run_bot_edit<T>(
+    app: &Arc<App>,
+    action: impl FnOnce(&str, &ConfigSnapshot) -> Result<T, EditError>,
+) -> OperationResult<T> {
+    let holder = &app.config;
+    let _writing = holder.edit_lock().lock().await;
+    let snapshot = holder.current();
+    let result =
+        action(&snapshot.start_only.data_dir.to_string_lossy(), &snapshot).map_err(edit_failure)?;
+    let _ = crate::reload::reload_app(app).await?;
+    Ok(result)
+}
+
+fn edit_failure(error: EditError) -> OperationError {
+    match &error {
+        EditError::Invalid(message) => OperationError::invalid(message.clone()),
+        EditError::NotFound(what) => OperationError::not_found(what),
+        EditError::InUse(message) => OperationError::new(ErrorCode::Conflict, message.clone()),
+        EditError::Unreadable(_) => OperationError::config_invalid(error.to_string(), Vec::new()),
+    }
+}
+
+fn check_model(app: &App, model: Option<&str>) -> OperationResult<Option<String>> {
+    let Some(alias) = model.map(str::trim).filter(|alias| !alias.is_empty()) else {
+        return Ok(None);
+    };
+    app.completion_model(alias)?;
+    Ok(Some(alias.to_owned()))
+}
+
+fn check_effort(app: &App, model_alias: &str, effort: Option<&str>) -> OperationResult<()> {
+    let Some(raw) = effort.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(());
+    };
+    let mut model = app.completion_model(model_alias)?;
+    model.effort = Some(Effort::new(raw));
+    app.caps
+        .check(&model)
+        .map_err(|problem| OperationError::invalid(problem.to_string()))
+}
+
+/// 新建 bot：只填名字即可（省略 model 时继承 default_bot 的 model），建 `bots/<slug>/bot.toml` 并分配 uuid。
+/// 带 `template` 时同一次编辑里把主动看看关掉，建好再写模板的 `SOUL.md`；模板不存在报错。
+pub(crate) async fn create(app: &Arc<App>, request: BotCreateRequest) -> OperationResult<BotRow> {
+    let template = match request.template.as_deref().map(str::trim) {
+        Some(id) if !id.is_empty() => Some(
+            super::starter::template(id)
+                .ok_or_else(|| OperationError::invalid(format!("没有叫 `{id}` 的模板")))?,
+        ),
+        _ => None,
+    };
+    let model = match check_model(app, request.model.as_deref())? {
+        Some(alias) => alias,
+        None => {
+            let snapshot = app.snapshot();
+            let candidate = snapshot.agent.default_profile().model.clone();
+            if snapshot.model_catalog.completion(&candidate).is_some() {
+                candidate
+            } else {
+                snapshot
+                    .model_catalog
+                    .completions()
+                    .next()
+                    .map(|(alias, _)| alias.to_owned())
+                    .ok_or_else(|| OperationError::invalid("请先至少配置一个可用模型"))?
+            }
+        }
+    };
+    check_effort(app, &model, request.effort.as_deref())?;
+    let patch = BotPatch {
+        name: Some(request.name),
+        avatar: request.avatar,
+        model: Some(model.clone()),
+        effort: request.effort,
+        sandbox: request.sandbox,
+        ..BotPatch::default()
+    };
+    let now = app.clock.now();
+    let quiet = template.is_some();
+    let created = run_bot_edit(app, |data_dir, _| {
+        let bots_dir = std::path::Path::new(data_dir).join("bots");
+        let created = create_bot_toml(&bots_dir, now, &patch, &model)?;
+        if quiet {
+            let path = bots_dir.join(&created.dir_name).join("bot.toml");
+            edit_bot_toml_file(&path, |text| {
+                komo_config::set_bot_look_around_text(
+                    text,
+                    &komo_config::LookAroundPatch {
+                        enabled: Some(false),
+                        ..Default::default()
+                    },
+                )
+            })?;
+        }
+        Ok(created)
+    })
+    .await?;
+    if let Some(template) = template {
+        app.bot_files(&created.id)
+            .write_soul(
+                &template.soul,
+                None,
+                DocChange::new(DocAuthor::Owner, format!("从模板「{}」开始", template.name)),
+                now,
+            )
+            .await
+            .map_err(|error| OperationError::invalid(format!("写模板的 SOUL.md 失败：{error}")))?;
+    }
+    one(app, &created.id).await
+}
+
+/// 改名字、头像、用途、模型、effort、沙箱档位。改名不改 uuid 也不改目录。
+pub(crate) async fn update(
+    app: &Arc<App>,
+    id: &str,
+    request: BotUpdateRequest,
+) -> OperationResult<BotDetail> {
+    let profile = profile_of(app, id)?;
+    if let Some(model) = request.model.as_deref() {
+        if model.trim().is_empty() {
+            return Err(OperationError::invalid("bot 的模型不能为空"));
+        }
+        check_model(app, Some(model))?;
+    }
+    let effective_model = request
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .unwrap_or(&profile.model);
+    check_effort(app, effective_model, request.effort.as_deref())?;
+
+    let patch = BotPatch {
+        name: request.name,
+        avatar: request.avatar,
+        model: request.model,
+        effort: request.effort,
+        sandbox: request.sandbox,
+        card: request.card,
+        accept_bot_messages: request.accept_bot_messages,
+        bot_messages_per_day: request.bot_messages_per_day,
+    };
+    let id_owned = id.to_owned();
+    run_bot_edit(app, |_, snapshot| {
+        let current = snapshot
+            .agent
+            .get(&id_owned)
+            .ok_or_else(|| EditError::NotFound(format!("bot `{id_owned}`")))?;
+        let path = bot_toml_path(&snapshot.start_only.data_dir, current);
+        edit_bot_toml_file(&path, |text| patch_bot_toml_text(text, &patch))
+    })
+    .await?;
+    detail(app, id).await
+}
+
+/// 软删。默认 bot、名下还有在跑工作的 bot 回 Conflict。
+pub(crate) async fn delete(app: &Arc<App>, id: &str) -> OperationResult<()> {
+    let sessions = sessions_to_close(app, id).await?;
+    let now = app.clock.now();
+    let id_owned = id.to_owned();
+    run_bot_edit(app, |_, snapshot| {
+        if snapshot.agent.default_bot == id_owned {
+            return Err(EditError::InUse("默认 bot 不能删".into()));
+        }
+        let current = snapshot
+            .agent
+            .get(&id_owned)
+            .ok_or_else(|| EditError::NotFound(format!("bot `{id_owned}`")))?;
+        let dir = current.bot_dir(&snapshot.start_only.data_dir);
+        let slug = dir.file_name().unwrap_or_default().to_string_lossy();
+        let target = dir.with_file_name(format!(".deleted-{slug}-{}", now.as_second()));
+        std::fs::rename(&dir, &target)
+            .map_err(|e| EditError::Invalid(format!("移走 bot 目录失败：{e}")))
+    })
+    .await?;
+    let core = app.core()?;
+    for session in sessions {
+        core.delete_session(&session, false).await?;
+    }
+    Ok(())
+}
+
 /// 删 bot 前的检查：存在、不是默认 bot、名下活着的会话都没有还在跑的工作。返回这些会话的 id，
 /// 目录移走之后逐个逻辑删除。
-pub(crate) async fn sessions_to_close(
-    state: &GatewayState,
-    id: &str,
-) -> OperationResult<Vec<String>> {
-    profile_of(state, id)?;
-    if state.snapshot().agent.default_bot == id {
+pub(crate) async fn sessions_to_close(app: &App, id: &str) -> OperationResult<Vec<String>> {
+    profile_of(app, id)?;
+    if app.snapshot().agent.default_bot == id {
         return Err(OperationError::new(ErrorCode::Conflict, "默认 bot 不能删"));
     }
-    let core = state.core()?;
+    let core = app.core()?;
     let sessions = core.live_sessions_of(id).await?;
     for session in &sessions {
         if !core.work_remaining(&session.id).await?.is_empty() {
@@ -220,10 +406,10 @@ pub(crate) async fn sessions_to_close(
     Ok(sessions.into_iter().map(|session| session.id).collect())
 }
 
-pub(crate) async fn detail(state: &GatewayState, id: &str) -> OperationResult<BotDetail> {
-    let core = state.core()?;
-    let profile = profile_of(state, id)?;
-    let default = state.snapshot().agent.default_bot.clone();
+pub(crate) async fn detail(app: &App, id: &str) -> OperationResult<BotDetail> {
+    let core = app.core()?;
+    let profile = profile_of(app, id)?;
+    let default = app.snapshot().agent.default_bot.clone();
     let (main, _) = core.main_session(&profile.id).await?;
     Ok(BotDetail {
         id: profile.id.clone(),
@@ -247,13 +433,13 @@ pub(crate) async fn detail(state: &GatewayState, id: &str) -> OperationResult<Bo
 }
 
 /// 一个 bot 的活动：它提的问题、停住的运行、派出的 worker、还排着的 automation。
-pub(crate) async fn activity(state: &GatewayState, id: &str) -> OperationResult<BotActivity> {
-    let core = state.core()?;
-    profile_of(state, id)?;
-    let default = state.snapshot().agent.default_bot.clone();
+pub(crate) async fn activity(app: &App, id: &str) -> OperationResult<BotActivity> {
+    let core = app.core()?;
+    profile_of(app, id)?;
+    let default = app.snapshot().agent.default_bot.clone();
 
     // Needs you：提问的会话归这个 bot（读不出会话的算默认 bot）。
-    let items = state
+    let items = app
         .items
         .list(false)
         .await
@@ -301,7 +487,7 @@ pub(crate) async fn activity(state: &GatewayState, id: &str) -> OperationResult<
         }
     }
 
-    let mut automations = automations_by_bot(state, &default)
+    let mut automations = automations_by_bot(app, &default)
         .await?
         .remove(id)
         .unwrap_or_default();
@@ -320,13 +506,10 @@ pub(crate) async fn activity(state: &GatewayState, id: &str) -> OperationResult<
 
 /// 这个 bot 名下已归档的 worker（`TaskState::Archived`，删除了的不列），最近的在前，最多
 /// [`ARCHIVED_SHOWN`] 个；每行带最后一句（读不出就缺省）。
-pub(crate) async fn archived_workers(
-    state: &GatewayState,
-    id: &str,
-) -> OperationResult<TaskListResponse> {
-    let core = state.core()?;
-    profile_of(state, id)?;
-    let default = state.snapshot().agent.default_bot.clone();
+pub(crate) async fn archived_workers(app: &App, id: &str) -> OperationResult<TaskListResponse> {
+    let core = app.core()?;
+    profile_of(app, id)?;
+    let default = app.snapshot().agent.default_bot.clone();
     let mut tasks = Vec::new();
     let (workers, _) = core.worker_tasks(true, None).await?;
     for task in workers {

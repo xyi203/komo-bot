@@ -71,7 +71,7 @@ impl Routes {
         }
         let written = serde_json::to_string(&*saved)
             .map_err(std::io::Error::other)
-            .and_then(|text| crate::bot_files::atomic_write(&self.path, &text));
+            .and_then(|text| crate::app::bot::bot_files::atomic_write(&self.path, &text));
         if let Err(error) = written {
             tracing::warn!(%error, "Telegram：消息属于哪段对话没记下来");
         }

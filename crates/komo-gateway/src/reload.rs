@@ -75,7 +75,7 @@ async fn apply(app: &Arc<App>, changed: &[KeyPath]) -> Vec<McpServerStatus> {
         app.spawn_window_probes();
     }
     app.refresh_skills_prompt();
-    crate::service::look_around::sync_jobs(app).await;
+    crate::app::bot::look_around::sync_jobs(app).await;
     mcp
 }
 

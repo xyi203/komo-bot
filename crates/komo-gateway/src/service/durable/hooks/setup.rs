@@ -166,7 +166,7 @@ impl Resolved {
         self.doc
             .as_ref()
             .and_then(|doc| doc.source.as_deref())
-            .is_some_and(crate::service::look_around::is_look_around_source)
+            .is_some_and(crate::app::bot::look_around::is_look_around_source)
     }
 
     /// 对话会话里直接受理的输入（不是任务会话、也不是 cron）：`bash` 才转后台、禁长 sleep。
@@ -383,7 +383,7 @@ pub(crate) fn profile_model(
         Some(model) => model.clone(),
         None => {
             tracing::warn!(
-                file = %crate::bot_files::bot_dir_of(config, &profile.id).join("bot.toml").display(),
+                file = %crate::app::bot::bot_files::bot_dir_of(config, &profile.id).join("bot.toml").display(),
                 agent = %profile.id,
                 alias = %profile.model,
                 "`bot.toml` 指的模型 alias 不在 model_catalog 里，这一次用默认 bot 的模型"

@@ -35,8 +35,8 @@ use komo_runtime::durable::harness::orchestration::automation::{
 use komo_store::{NewRunReceipt, TursoRunReceiptRepo};
 
 use crate::app::App;
+use crate::app::bot::tidy_up;
 use crate::app::item::{Caller as ItemCaller, ItemFailure};
-use crate::service::durable::background::tidy_up;
 use crate::service::durable::sessions::time_of;
 use crate::service::durable::{DurableCore, SessionError, hooks};
 use crate::service::error::{OperationError, OperationResult};
@@ -447,7 +447,7 @@ impl Automations {
                 "这是内置项，不能删：komo tidy-up set --agent {agent} --off 关掉它"
             ))),
             Found::Cron(job) => {
-                if crate::service::look_around::is_builtin_job(job.id.as_str()) {
+                if crate::app::bot::look_around::is_builtin_job(job.id.as_str()) {
                     return Err(OperationError::new(
                         ErrorCode::Denied,
                         "内置 automation 不能删：停用主动看看用 `komo look-around set --off`",

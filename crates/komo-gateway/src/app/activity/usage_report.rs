@@ -108,7 +108,7 @@ fn kind_name(kind: SessionKind) -> &'static str {
 pub(crate) async fn report(app: &App, bot: Option<&str>, days: u32) -> Result<UsageReport, String> {
     let days = days.clamp(1, 31);
     let snapshot = app.snapshot();
-    let zone = crate::service::owner_time::owner_zone(&snapshot);
+    let zone = crate::app::bot::owner_time::owner_zone(&snapshot);
     let today = app.clock.now().to_zoned_datetime(zone.clone()).date();
     let since = today.saturating_sub(jiff::Span::new().days(i64::from(days - 1)));
     let cutoff_ms = since

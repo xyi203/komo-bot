@@ -9,9 +9,9 @@ use komo_kernel::durable::{DocumentScope, ScanOrder, StorageWrite};
 use komo_store::rewrite_bot_ids_in_aux_db;
 use serde_json::json;
 
+use crate::app::App;
 use crate::service::ServiceError;
 use crate::service::durable::sessions::agent_doc;
-use crate::service::state::GatewayState;
 
 const RETIRED_AGENT_COST_KIND: &str = "komo.agent_cost";
 const COMMIT_CHUNK: usize = 100;
@@ -36,15 +36,15 @@ pub struct MigrationReport {
 ///
 /// 即使上一次崩溃在 Phase 1 与 Phase 2 之间，这里也会按 `runtime/bot-migration.json` 幂等补完
 /// 引用改写。
-pub async fn finish(
-    state: &GatewayState,
+pub(crate) async fn finish(
+    app: &App,
     prepared: Option<BotMigrationState>,
 ) -> Result<Option<MigrationReport>, ServiceError> {
     let mut report = MigrationReport::default();
 
     let Some(mut mig) = prepared else {
         // 没有新 bot 迁移，仍顺手清掉遗留的 `komo.agent_cost` 文档（不改别的任何状态）。
-        let retired = retire_agent_cost_docs(&state.durable.storage).await?;
+        let retired = retire_agent_cost_docs(&app.durable.storage).await?;
         if retired > 0 {
             tracing::info!(
                 retired_cost_docs = retired,
@@ -68,9 +68,9 @@ pub async fn finish(
         .collect();
 
     if !pending_db_mapping.is_empty() {
-        rewrite_sessions(&state.durable.storage, &pending_db_mapping, &mut report).await?;
-        rewrite_agent_docs(&state.durable.storage, &pending_db_mapping, &mut report).await?;
-        let aux = rewrite_bot_ids_in_aux_db(&state.db, &pending_db_mapping)
+        rewrite_sessions(&app.durable.storage, &pending_db_mapping, &mut report).await?;
+        rewrite_agent_docs(&app.durable.storage, &pending_db_mapping, &mut report).await?;
+        let aux = rewrite_bot_ids_in_aux_db(&app.db, &pending_db_mapping)
             .await
             .map_err(|e| ServiceError::Store(format!("改写 aux.db bot 引用失败：{e}")))?;
         report.automations_rewritten = aux.automations;
@@ -78,13 +78,13 @@ pub async fn finish(
         report.suggestions_rewritten = aux.suggestions;
     }
 
-    report.retired_cost_docs = retire_agent_cost_docs(&state.durable.storage).await?;
+    report.retired_cost_docs = retire_agent_cost_docs(&app.durable.storage).await?;
 
     for entry in &mut mig.bots {
         entry.db_done = true;
     }
 
-    let backend = state.memory_service.backend();
+    let backend = app.memory_service.backend();
     for entry in &mut mig.bots {
         if entry.hindsight_done {
             continue;

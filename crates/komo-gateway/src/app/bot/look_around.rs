@@ -1,13 +1,28 @@
+use std::sync::Arc;
+
 use jiff::Timestamp;
+use komo_config::LookAroundPatch;
 use komo_kernel::cron::{
     CronJob, JobStatus, NotifyPolicy, OverlapPolicy, TimeZone, Trigger, next_occurrence,
 };
-use komo_kernel::types::agent::AgentProfile;
-use komo_kernel::types::ids::CronJobId;
+use komo_kernel::durable::legacy_ids::submission_of;
+use komo_kernel::protocol::http::{
+    CallerIdentity, CommandReply, ErrorCode, LookAroundSetRequest, SuggestionActReply,
+    SuggestionAddRequest, SuggestionListResponse,
+};
+use komo_kernel::traits::SuggestionAddOutcome;
+use komo_kernel::types::agent::{AgentProfile, ResolveBotError};
+use komo_kernel::types::ids::{CronJobId, RunId, SessionId};
 use komo_kernel::types::suggestion::SuggestionStatus;
+use komo_runtime::durable::harness::{CliCaller, Harness};
 use komo_runtime::scheduler::JiffZoneResolver;
 
 use crate::app::App;
+use crate::secrets::looks_like_secret;
+use crate::service::durable::DurableCore;
+use crate::service::durable::sessions::SessionError;
+use crate::service::durable::submit::InputRequest;
+use crate::service::error::{OperationError, OperationResult};
 
 pub const LOOK_AROUND_JOB_PREFIX: &str = "look-around:";
 pub const MAX_SUGGESTIONS_PER_RUN: usize = 3;
@@ -260,12 +275,12 @@ pub(crate) async fn post_card(
         let (main, _) = core.main_session(agent).await?;
         core.say_in(
             &main.id,
-            super::durable::chats::say::Say {
+            crate::service::durable::chats::say::Say {
                 text,
                 model_note: Some(
                     "（这是主动看看提的建议；用户采纳时会把建议里的那句话发给你）".to_owned(),
                 ),
-                source: super::durable::chats::say::SaySource::Cron,
+                source: crate::service::durable::chats::say::SaySource::Cron,
                 key: format!("look-around-card:{}", watched.run),
                 data: serde_json::json!({
                     "job": watched.job,
@@ -295,4 +310,267 @@ fn card_text(suggestions: &[komo_kernel::types::suggestion::Suggestion]) -> Stri
         out.push_str(&format!("\n- {}：{}", s.title, s.why));
     }
     out
+}
+
+/// 改主动看看的设置（写进 `bot.toml` 并热重载）。
+pub(crate) async fn set(
+    app: &Arc<App>,
+    request: LookAroundSetRequest,
+) -> OperationResult<CommandReply> {
+    super::bot_messages::refuse_if_bot_turn(app, request.caller.as_ref(), "改主动看看的设置")
+        .await?;
+    let snapshot = app.snapshot();
+    let profile = match request
+        .agent
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        Some(wanted) => snapshot
+            .agent
+            .resolve_ref(wanted)
+            .map_err(|err| match err {
+                ResolveBotError::NotFound { .. } => OperationError::not_found(err.to_string()),
+                _ => OperationError::invalid(err.to_string()),
+            })?
+            .clone(),
+        None => snapshot.agent.default_profile().clone(),
+    };
+    let agent_id = profile.id.clone();
+
+    let patch = LookAroundPatch {
+        enabled: request.enabled,
+        every: request.every,
+        weekdays_only: request.weekdays_only,
+        focus: request.focus,
+    };
+    super::bots::run_bot_edit(app, |_, snap| {
+        let current = snap
+            .agent
+            .get(&agent_id)
+            .ok_or_else(|| komo_config::EditError::NotFound(format!("bot `{agent_id}`")))?;
+        let path = komo_config::bot_toml_path(&snap.start_only.data_dir, current);
+        komo_config::edit_bot_toml_file(&path, |text| {
+            komo_config::set_bot_look_around_text(text, &patch)
+        })
+    })
+    .await?;
+
+    let updated_profile = app
+        .snapshot()
+        .agent
+        .get(&agent_id)
+        .cloned()
+        .unwrap_or(profile);
+    let updated = updated_profile.look_around;
+    let status = if updated.enabled {
+        "已开启"
+    } else {
+        "已关闭"
+    };
+    let days = if updated.weekdays_only {
+        "仅工作日"
+    } else {
+        "每天"
+    };
+    let focus = updated
+        .focus
+        .as_deref()
+        .map(|f| format!(" · focus={f}"))
+        .unwrap_or_default();
+    let job_id = look_around_job_id(&agent_id).to_string();
+    Ok(CommandReply {
+        text: format!(
+            "{} 的主动看看{status}（{}，{days}{focus}）",
+            updated_profile.name,
+            updated.every.as_str()
+        ),
+        handle: Some(job_id),
+    })
+}
+
+fn non_empty(what: &str, raw: &str, max: usize) -> OperationResult<String> {
+    let text = raw.trim();
+    if text.is_empty() {
+        return Err(OperationError::invalid(format!("{what}是空的")));
+    }
+    let chars = text.chars().count();
+    if chars > max {
+        return Err(OperationError::invalid(format!(
+            "{what} {chars} 字，超过 {max}：写短一点"
+        )));
+    }
+    if looks_like_secret(text) {
+        return Err(OperationError::invalid(format!(
+            "{what}里像是有密钥或令牌，不记：去掉后再写"
+        )));
+    }
+    Ok(text.to_owned())
+}
+
+async fn resolve_caller(
+    core: &DurableCore,
+    identity: &CallerIdentity,
+) -> OperationResult<CliCaller> {
+    let session = core.session(identity.session.as_str()).await?;
+    let run = submission_of(&identity.run).ok_or_else(|| {
+        OperationError::invalid(format!(
+            "KOMO_RUN `{}` 不是一个 Run 身份：这个命令只能在 komo 起的那一轮的 shell 里跑",
+            identity.run
+        ))
+    })?;
+    Ok(CliCaller {
+        conversation: session.current_branch,
+        run,
+    })
+}
+
+/// 在正在跑的「主动看看」Run 里提交一条建议。
+pub(crate) async fn add_suggestion(
+    app: &App,
+    request: SuggestionAddRequest,
+) -> OperationResult<CommandReply> {
+    let core = app.core()?;
+    let caller = resolve_caller(core, &request.caller).await?;
+    let session = core.session(request.caller.session.as_str()).await?;
+    if !session.source.as_deref().is_some_and(is_look_around_source) {
+        return Err(OperationError::new(
+            ErrorCode::Denied,
+            "komo suggest add 只能在「主动看看」的 Run 里调用",
+        ));
+    }
+    let live = Harness::live(&*core.storage, caller.conversation)
+        .await
+        .map_err(SessionError::from)?;
+    if live.run.and_then(|run| run.inputs.first().copied()) != Some(caller.run) {
+        return Err(OperationError::new(
+            ErrorCode::Denied,
+            "调用方 Run 已结束：komo suggest add 只能在正在跑的「主动看看」Run 里调用",
+        ));
+    }
+
+    let title = non_empty("标题", &request.title, 120)?;
+    let why = non_empty("原因", &request.why, 400)?;
+    let ask = non_empty("请求语", &request.ask, 1000)?;
+    let link = request
+        .link
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    let item = request
+        .item
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    let agent = session
+        .agent
+        .clone()
+        .unwrap_or_else(|| app.snapshot().agent.default_bot.clone());
+
+    let outcome = app
+        .suggestions
+        .add(
+            request.request_key.as_str(),
+            &agent,
+            request.caller.run.as_str(),
+            &title,
+            &why,
+            &ask,
+            link,
+            item,
+            MAX_SUGGESTIONS_PER_RUN,
+            app.clock.now(),
+        )
+        .await
+        .map_err(OperationError::from)?;
+
+    match outcome {
+        SuggestionAddOutcome::Created(s) | SuggestionAddOutcome::Deduplicated(s) => {
+            Ok(CommandReply {
+                text: format!("已提建议 #{}「{}」", s.handle, s.title),
+                handle: Some(s.handle),
+            })
+        }
+        SuggestionAddOutcome::RunLimitReached { count } => Err(OperationError::new(
+            ErrorCode::Conflict,
+            format!("这一次主动看看最多提 {MAX_SUGGESTIONS_PER_RUN} 条建议（已经提了 {count} 条）"),
+        )),
+    }
+}
+
+/// 列出建议。
+pub(crate) async fn list_suggestions(
+    app: &App,
+    agent: Option<&str>,
+    all: bool,
+) -> OperationResult<SuggestionListResponse> {
+    let snapshot = app.snapshot();
+    let agent = match agent.map(str::trim).filter(|id| !id.is_empty()) {
+        Some(wanted) => Some(
+            snapshot
+                .agent
+                .resolve_ref(wanted)
+                .map_err(|err| OperationError::invalid(err.to_string()))?
+                .id
+                .clone(),
+        ),
+        None => None,
+    };
+    let suggestions = app
+        .suggestions
+        .list(agent.as_deref(), all)
+        .await
+        .map_err(OperationError::from)?;
+    Ok(SuggestionListResponse { suggestions })
+}
+
+/// 采纳一条建议，并把请求语送进对应 bot 的主会话。
+pub(crate) async fn accept_suggestion(
+    app: &Arc<App>,
+    id: &str,
+) -> OperationResult<SuggestionActReply> {
+    let existing = app
+        .suggestions
+        .get(id)
+        .await
+        .map_err(OperationError::from)?
+        .ok_or_else(|| OperationError::not_found(format!("建议 {id}")))?;
+    let suggestion = app
+        .suggestions
+        .decide(&existing.id, SuggestionStatus::Accepted, app.clock.now())
+        .await
+        .map_err(OperationError::from)?;
+
+    let core = app.core()?;
+    let (main, _) = core.main_session(&suggestion.agent).await?;
+    crate::service::durable::background::watch::ensure(app, &main.id);
+    let accepted = core
+        .submit_input(
+            &main.id,
+            InputRequest::new(suggestion.ask.clone())
+                .request_id(format!("suggestion-accept:{}", suggestion.id)),
+        )
+        .await?;
+
+    Ok(SuggestionActReply {
+        text: format!("已采纳 #{}，已送进主会话", suggestion.handle),
+        suggestion,
+        session: Some(SessionId::from_raw(main.id)),
+        run: Some(RunId::from_raw(accepted.run.as_str())),
+    })
+}
+
+/// 忽略一条建议。
+pub(crate) async fn dismiss_suggestion(app: &App, id: &str) -> OperationResult<SuggestionActReply> {
+    let suggestion = app
+        .suggestions
+        .decide(id, SuggestionStatus::Dismissed, app.clock.now())
+        .await
+        .map_err(OperationError::from)?;
+    Ok(SuggestionActReply {
+        text: format!("已忽略 #{}，以后不再提类似建议", suggestion.handle),
+        suggestion,
+        session: None,
+        run: None,
+    })
 }

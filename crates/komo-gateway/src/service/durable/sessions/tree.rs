@@ -254,7 +254,7 @@ pub async fn load_tree(storage: &dyn Storage, id: &str) -> Result<TreeData, Sess
 // ------------------------------------------------------------------- 忙时守卫
 
 /// 这个 conversation 为什么忙；空闲是 `None`。忙 = 有 run、收件箱非空、压缩进行中。
-pub(in crate::service::durable) async fn busy_reason(
+pub(crate) async fn busy_reason(
     storage: &dyn Storage,
     conversation: ConversationId,
 ) -> Result<Option<&'static str>, SessionError> {

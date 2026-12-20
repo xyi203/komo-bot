@@ -13,8 +13,8 @@ use komo_kernel::durable::records::SessionKind;
 use komo_kernel::types::digest::ContentHash;
 use serde::{Deserialize, Serialize};
 
-use super::durable::chats::say::{Say, SaySource};
 use crate::app::App;
+use crate::service::durable::chats::say::{Say, SaySource};
 
 /// 连续这么多次真跑都没有产出就降频。
 pub const QUIET_STREAK: u32 = 10;
@@ -51,7 +51,7 @@ fn load_state(dir: &Path) -> PrecheckState {
 
 fn save_state(dir: &Path, state: &PrecheckState) {
     let text = serde_json::to_string_pretty(state).expect("PrecheckState 可序列化");
-    if let Err(error) = crate::bot_files::atomic_write(&state_path(dir), &text) {
+    if let Err(error) = super::bot_files::atomic_write(&state_path(dir), &text) {
         tracing::warn!(%error, "主动看看的预检状态没写下来");
     }
 }

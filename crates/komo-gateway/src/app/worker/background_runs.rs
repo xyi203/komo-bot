@@ -10,9 +10,9 @@ use komo_kernel::types::ids::{RunId, SessionId};
 use komo_store::{NewRunReceipt, TursoRunReceiptRepo};
 
 use crate::app::App;
+use crate::app::bot::look_around::LOOK_AROUND_JOB_PREFIX;
 use crate::service::durable::background::hidden_runs;
 use crate::service::durable::sessions::{SessionError, state_of, time_of};
-use crate::service::look_around::LOOK_AROUND_JOB_PREFIX;
 
 const DEFAULT_RECORDS: u32 = 50;
 const MAX_RECORDS: u32 = 500;

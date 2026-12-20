@@ -9,7 +9,7 @@ use komo_runtime::durable::harness::orchestration::automation::{
 };
 
 use crate::app::App;
-use crate::service::durable::background::tidy_up;
+use crate::app::bot::tidy_up;
 use crate::service::durable::sessions::time_of;
 use crate::service::durable::{DurableCore, SessionError};
 use crate::service::error::OperationResult;
@@ -31,7 +31,7 @@ pub(crate) fn cron_summary(job: &CronJob) -> AutomationSummary {
         state: job.status.as_str().to_owned(),
         item: job.item.as_ref().map(ToString::to_string),
         session: None,
-        builtin: crate::service::look_around::is_builtin_job(job.id.as_str()),
+        builtin: crate::app::bot::look_around::is_builtin_job(job.id.as_str()),
         bot: None,
     }
 }
@@ -127,7 +127,7 @@ pub(crate) async fn owner(
     if let Some(agent) = summary.id.strip_prefix("tidy-up:") {
         return agent.to_owned();
     }
-    if let Some(agent) = crate::service::look_around::agent_of_look_around_job(&summary.id) {
+    if let Some(agent) = crate::app::bot::look_around::agent_of_look_around_job(&summary.id) {
         return agent.to_owned();
     }
     if let Some(session) = &summary.session

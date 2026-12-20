@@ -11,19 +11,13 @@
 //! `aux.db`（cron / memory / 幂等键等辅助表；`deliveries` 表还在库里，不再读写）。恢复由引擎开库时的 reconciliation 与
 //! [`durable::sessions::lifecycle::boot`] 负责，后台循环在 [`durable::background`]。
 
-pub(crate) mod bot_messages;
-pub(crate) mod bots;
 pub mod changes;
 pub mod durable;
 pub mod error;
 pub(crate) mod idempotency;
 pub(crate) mod interventions;
-pub(crate) mod look_around;
-pub(crate) mod look_around_precheck;
-pub(crate) mod owner_time;
 pub(crate) mod project_files;
 pub(crate) mod sessions;
-pub mod starter;
 pub mod state;
 pub mod units;
 pub(crate) mod windows;
@@ -241,7 +235,7 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
     }
 
     // Phase 2：在任何恢复或同步定时前把 durable.db / aux.db / Hindsight 里的旧 agent id 迁成 UUID。
-    if let Err(error) = crate::migrate_bots::finish(&state, prepared_migration).await {
+    if let Err(error) = crate::app::bot::migrate::finish(&state.app, prepared_migration).await {
         let _ = core.close().await;
         return Err(error);
     }
@@ -303,7 +297,7 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
     if let Err(error) = state.warm_aux_db().await {
         tracing::warn!(%error, "aux.db 的首次写没做成");
     }
-    look_around::sync_jobs(&state).await;
+    crate::app::bot::look_around::sync_jobs(&state.app).await;
 
     // 8. 后台循环：feed 与看客已在 `core.resume()` 之前起好（上面），这里只起 resume 之后的。
     durable::background::spawn(&state.app, &shutdown);

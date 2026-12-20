@@ -235,7 +235,7 @@ async fn overview_of(
     sessions.dedup();
     let mut bots = BTreeMap::new();
     for session in sessions {
-        let bot = crate::service::bots::bot_of_session(core, Some(&session), &default).await;
+        let bot = crate::app::bot::bots::bot_of_session(core, Some(&session), &default).await;
         bots.insert(session, bot);
     }
     for event in &mut events {
@@ -251,7 +251,7 @@ async fn overview_of(
     let bot = match &item.assignee {
         Some(bot) => bot.clone(),
         None => {
-            crate::service::bots::bot_of_session(core, owner_session.as_deref(), &default).await
+            crate::app::bot::bots::bot_of_session(core, owner_session.as_deref(), &default).await
         }
     };
 
@@ -740,12 +740,12 @@ async fn journal_close(app: &App, caller: &Caller, item: &Item, verb: ItemVerb) 
     } else {
         "canceled"
     };
-    let files = crate::bot_files::BotFiles::new(
+    let files = crate::app::bot::bot_files::BotFiles::new(
         Arc::clone(&app.bot_docs),
         &agent,
-        crate::bot_files::bot_dir_of(&config, &agent),
+        crate::app::bot::bot_files::bot_dir_of(&config, &agent),
     );
-    let date = crate::service::owner_time::owner_today(&config, app.clock.now());
+    let date = crate::app::bot::owner_time::owner_today(&config, app.clock.now());
     if let Err(error) = files.journal(date, &format!("{} {outcome} {}", item.id, item.title)) {
         tracing::warn!(%error, agent, item = %item.id, "Item 结案的 journal 没记下来");
     }
@@ -947,10 +947,9 @@ mod tests {
             .id
             .clone();
         let files = state.bot_files(&assistant);
-        let journal = std::fs::read_to_string(
-            files.journal_path(crate::service::durable::background::tidy_up::today(state)),
-        )
-        .unwrap();
+        let journal =
+            std::fs::read_to_string(files.journal_path(crate::app::bot::tidy_up::today(state)))
+                .unwrap();
         assert!(
             journal.contains(&format!("{} done 盯 owl 发布", shipped.id)),
             "{journal}"

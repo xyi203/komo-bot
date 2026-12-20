@@ -11,6 +11,7 @@
 pub mod driver_stream;
 pub mod harness;
 
+pub use crate::app::bot::bot_files::{BotFiles, PROJECTION_HEADER};
 pub use crate::app::memory::{Backend, BackendError, Fact, Page, Retain, Scopes};
 
 pub(crate) fn scripted_stream(stream: &dyn komo_llm::ModelStream) -> bool {
@@ -494,7 +495,7 @@ pub mod cron {
 
     /// 内置的定时（主动看看）：Gateway 启动时自己同步进 cron 表，不是测试建的。
     pub fn is_builtin(id: &CronJobId) -> bool {
-        crate::service::look_around::is_builtin_job(id.as_str())
+        crate::app::bot::look_around::is_builtin_job(id.as_str())
     }
 
     /// 造一个定时（`item` 给了就关联那个 Item）。

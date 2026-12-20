@@ -143,7 +143,7 @@ pub(crate) async fn routine_chat(
 
 /// 这一次运行的来源行（哪个定时、哪次运行、几点）。
 pub(crate) fn routine_from(watched: &Watched) -> ReplyFrom {
-    let builtin = crate::service::look_around::agent_of_look_around_job(watched.job.as_str())
+    let builtin = crate::app::bot::look_around::agent_of_look_around_job(watched.job.as_str())
         .map(|_| "look_around".to_owned());
     ReplyFrom {
         name: if builtin.is_some() {

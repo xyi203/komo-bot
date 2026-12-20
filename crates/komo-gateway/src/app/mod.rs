@@ -10,6 +10,7 @@ pub mod activity;
 pub mod app;
 pub mod attachment;
 pub mod automation;
+pub mod bot;
 pub mod events;
 pub mod item;
 pub mod memory;

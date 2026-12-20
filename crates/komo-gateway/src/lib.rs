@@ -2,12 +2,10 @@
 
 pub mod app;
 pub mod auth;
-pub mod bot_files;
 pub mod evidence;
 pub mod http;
 pub mod inbox;
 pub mod lock;
-pub mod migrate_bots;
 pub mod oidc;
 pub mod push;
 pub mod reload;

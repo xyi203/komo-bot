@@ -8,7 +8,6 @@
 pub mod hidden_runs;
 mod idle;
 pub mod jobs;
-pub mod tidy_up;
 pub mod watch;
 
 use std::sync::Arc;
@@ -51,7 +50,7 @@ pub fn spawn(app: &Arc<App>, shutdown: &Shutdown) {
     // W3c：记忆的后台领取（`MEMORY_TICK`）。
     crate::app::memory::tick::spawn_tick(app, shutdown);
     // MEMORY.md 的每日整理（`docs/lean.md` §7.9）。
-    tidy_up::spawn(app, shutdown);
+    crate::app::bot::tidy_up::spawn(app, shutdown);
     // 看不见的后台会话：存量迁移一次，之后按保留期逻辑删除（`docs/redesign-product.md` §5）。
     hidden_runs::spawn(app, shutdown);
     // 已交回的 worker 到期自动归档（`docs/web.md` §21）。

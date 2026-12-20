@@ -126,7 +126,7 @@ pub struct App {
     pub cron: Arc<dyn CronRepo>,
     pub suggestions: Arc<dyn SuggestionRepo>,
     /// bot 的文档（`SOUL.md`、`MEMORY.md`…，`docs/memory-redesign.md` §4）：库为准，缓存同步读。
-    pub bot_docs: Arc<crate::bot_files::BotDocs>,
+    pub bot_docs: Arc<crate::app::bot::bot_files::BotDocs>,
     /// Hindsight 后端与 retain 泵（`docs/lean.md` §5）。
     pub memory_service: Arc<crate::app::memory::MemoryService>,
     /// 目标与领域（现在的 Item）：`/v1/matters`。
@@ -239,7 +239,7 @@ impl App {
         let cron: Arc<dyn CronRepo> = Arc::new(TursoAutomationRepo::new(db.clone()));
         let suggestions: Arc<dyn SuggestionRepo> = Arc::new(TursoSuggestionRepo::new(db.clone()));
         let bot_docs = Arc::new(
-            crate::bot_files::BotDocs::load(Arc::new(TursoBotDocRepo::new(db.clone())))
+            crate::app::bot::bot_files::BotDocs::load(Arc::new(TursoBotDocRepo::new(db.clone())))
                 .await
                 .map_err(GatewayError::from)?,
         );
@@ -249,7 +249,7 @@ impl App {
             .to_zoned_datetime(jiff::tz::TimeZone::system())
             .date();
         for profile in snapshot.agent.agents.values() {
-            let dir = crate::bot_files::bot_dir_of(&snapshot, &profile.id);
+            let dir = crate::app::bot::bot_files::bot_dir_of(&snapshot, &profile.id);
             match bot_docs
                 .import_legacy(&profile.id, &dir, today, clock.now())
                 .await
@@ -354,19 +354,19 @@ impl App {
     }
 
     /// 一个 bot 的文档（读缓存、写库、写投影到它的 `{bot_dir}`）。
-    pub fn bot_files(&self, bot: &str) -> crate::bot_files::BotFiles {
-        crate::bot_files::BotFiles::new(
+    pub fn bot_files(&self, bot: &str) -> crate::app::bot::bot_files::BotFiles {
+        crate::app::bot::bot_files::BotFiles::new(
             Arc::clone(&self.bot_docs),
             bot,
-            crate::bot_files::bot_dir_of(&self.snapshot(), bot),
+            crate::app::bot::bot_files::bot_dir_of(&self.snapshot(), bot),
         )
     }
 
     /// 共享记忆（「关于用户」，所有 bot 共用，`docs/memory-redesign.md` §3）。
-    pub fn shared_files(&self) -> crate::bot_files::BotFiles {
-        crate::bot_files::BotFiles::shared(
+    pub fn shared_files(&self) -> crate::app::bot::bot_files::BotFiles {
+        crate::app::bot::bot_files::BotFiles::shared(
             Arc::clone(&self.bot_docs),
-            crate::bot_files::shared_dir(&self.snapshot().start_only.data_dir),
+            crate::app::bot::bot_files::shared_dir(&self.snapshot().start_only.data_dir),
         )
     }
 

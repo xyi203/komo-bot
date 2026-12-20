@@ -26,8 +26,8 @@ use komo_kernel::types::item::{Item, ItemLink};
 use komo_kernel::types::suggestion::SuggestionStatus;
 
 use crate::app::App;
+use crate::app::bot::bots::bot_of_session;
 use crate::app::item as items;
-use crate::service::bots::bot_of_session;
 use crate::service::error::{OperationError, OperationResult};
 use crate::service::sessions;
 

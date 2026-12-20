@@ -1,12 +1,11 @@
 //! 主页 = bot（`docs/lean.md` §9.7、§9.8）：`/v1/bots` 的列表与状态、新建（只填名字、中文与空格、英文 slug）、
 //! 改名（uuid 与目录不变）、设置（稀疏 `bot.toml`），以及每个 bot 的 `SOUL.md` / `MEMORY.md`。
 
-use komo_gateway::bot_files::{BotFiles, PROJECTION_HEADER};
 use komo_gateway::service::test_support::harness::{
     DEFAULT_BOT_ID, FakeLlm, GatewayBuilder, Home, TestGateway, call_round, config_toml,
     text_round, wait_run,
 };
-use komo_gateway::service::test_support::{Gate, write_bot};
+use komo_gateway::service::test_support::{BotFiles, Gate, PROJECTION_HEADER, write_bot};
 use komo_kernel::types::ids::SessionId;
 use serde_json::{Value, json};
 

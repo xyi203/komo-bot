@@ -26,13 +26,13 @@ use komo_runtime::durable::memory::DurableSessionEvents;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::super::DurableCore;
-use super::super::chats::say::{Say, SaySource};
-use super::super::sessions::tree::busy_reason;
-use super::super::submit::InputRequest;
+use super::bot_files::BotFiles;
+use super::bot_files::tidy::{self, Material};
 use crate::app::App;
-use crate::bot_files::BotFiles;
-use crate::bot_files::tidy::{self, Material};
+use crate::service::durable::DurableCore;
+use crate::service::durable::chats::say::{Say, SaySource};
+use crate::service::durable::sessions::tree::busy_reason;
+use crate::service::durable::submit::InputRequest;
 
 const TICK: Duration = Duration::from_secs(600);
 const INTERVAL_MS: i64 = 24 * 3600 * 1000;
@@ -73,7 +73,7 @@ fn load_state(files: &BotFiles) -> TidyState {
 
 fn save_state(files: &BotFiles, state: &TidyState) {
     let text = serde_json::to_string_pretty(state).expect("TidyState 可序列化");
-    if let Err(error) = crate::bot_files::atomic_write(&state_path(files), &text) {
+    if let Err(error) = super::bot_files::atomic_write(&state_path(files), &text) {
         tracing::warn!(%error, "Tidy-up 的状态没写下来");
     }
 }
@@ -84,7 +84,7 @@ fn now_ms(state: &App) -> i64 {
 
 /// 用户时区里的今天（`[owner] timezone`，没写是系统时区）：整理的日切与 journal 日期。
 pub(crate) fn today(state: &App) -> jiff::civil::Date {
-    crate::service::owner_time::owner_today(&state.snapshot(), state.clock.now())
+    super::owner_time::owner_today(&state.snapshot(), state.clock.now())
 }
 
 fn files_of(state: &App, agent: &str) -> BotFiles {
@@ -227,11 +227,11 @@ fn promotion_moves(state: &App, agent: &str) -> Vec<Move> {
     let shared = state.shared_files().read_memory();
     let in_shared: std::collections::BTreeSet<&str> = shared
         .lines()
-        .filter(|line| crate::bot_files::is_item(line))
-        .map(crate::bot_files::fact_body)
+        .filter(|line| super::bot_files::is_item(line))
+        .map(super::bot_files::fact_body)
         .collect();
-    for line in mine.lines().filter(|line| crate::bot_files::is_item(line)) {
-        let body = crate::bot_files::fact_body(line);
+    for line in mine.lines().filter(|line| super::bot_files::is_item(line)) {
+        let body = super::bot_files::fact_body(line);
         if body.is_empty() || in_shared.contains(body) {
             continue;
         }
@@ -241,7 +241,7 @@ fn promotion_moves(state: &App, agent: &str) -> Vec<Move> {
                 bot != agent
                     && text
                         .lines()
-                        .any(|other| crate::bot_files::fact_body(other) == body)
+                        .any(|other| super::bot_files::fact_body(other) == body)
             })
             .count();
         if others == 0 {
@@ -324,7 +324,7 @@ async fn wake_to_move(
     let sent = async {
         let core = state.core()?;
         let (main, _) = core.main_session(agent).await?;
-        super::watch::ensure(state, &main.id);
+        crate::service::durable::background::watch::ensure(state, &main.id);
         let request = InputRequest::new(wake_text(&fresh))
             .request_id(format!(
                 "{TIDY_APPLY_KEY}{agent}:{}",
@@ -406,7 +406,7 @@ pub(crate) async fn run_once(
     let memory = files.read_memory();
     let hash = ContentHash::of_str(&memory).to_string();
     let talk = talk_since(state, agent, saved.last_run_ms).await?;
-    let has_items = memory.lines().any(crate::bot_files::is_item);
+    let has_items = memory.lines().any(super::bot_files::is_item);
     if !force
         && talk.is_empty()
         && (!has_items || saved.memory_hash.as_deref() == Some(hash.as_str()))
@@ -602,7 +602,7 @@ async fn record_failure(
 fn touched_docs(applied: &tidy::Applied) -> Vec<String> {
     let mut out = Vec::new();
     if !applied.archive.is_empty() {
-        out.push(crate::bot_files::ARCHIVE.to_owned());
+        out.push(super::bot_files::ARCHIVE.to_owned());
     }
     out.extend(
         applied
@@ -610,7 +610,7 @@ fn touched_docs(applied: &tidy::Applied) -> Vec<String> {
             .keys()
             .map(|topic| format!("memory/{topic}.md")),
     );
-    out.push(crate::bot_files::MEMORY.to_owned());
+    out.push(super::bot_files::MEMORY.to_owned());
     out
 }
 
@@ -905,7 +905,7 @@ mod tests {
         let llm = FakeLlm::new(vec![vec![text_round(1, &reply)]]);
         let gateway = gateway(Arc::clone(&llm)).await;
         let files = files(&gateway);
-        files.put(crate::bot_files::MEMORY, &text).await;
+        files.put(crate::app::bot::bot_files::MEMORY, &text).await;
 
         let outcome = run_once(&gateway.state().app, DEFAULT_BOT_ID, true)
             .await
@@ -988,7 +988,7 @@ mod tests {
         ]);
         let gateway = gateway(llm).await;
         let files = files(&gateway);
-        files.put(crate::bot_files::MEMORY, &text).await;
+        files.put(crate::app::bot::bot_files::MEMORY, &text).await;
         let (main, _) = gateway
             .state()
             .core()
@@ -1138,7 +1138,7 @@ mod tests {
         let files = files(&gateway);
         files
             .put(
-                crate::bot_files::MEMORY,
+                crate::app::bot::bot_files::MEMORY,
                 &memory(&["2026-12-05 a", "2026-12-04 b"]),
             )
             .await;
@@ -1193,7 +1193,7 @@ mod tests {
         ]);
         let gateway = gateway(llm).await;
         let files = files(&gateway);
-        files.put(crate::bot_files::MEMORY, &text).await;
+        files.put(crate::app::bot::bot_files::MEMORY, &text).await;
 
         let err = run_once(&gateway.state().app, DEFAULT_BOT_ID, true)
             .await

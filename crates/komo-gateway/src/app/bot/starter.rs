@@ -16,7 +16,7 @@ use komo_kernel::traits::LlmClient as _;
 use komo_kernel::types::ids::{RunId, SessionId};
 use komo_kernel::types::turn::{ReplayMessage, Role, RoundInput, TurnRequest};
 
-use crate::service::state::GatewayState;
+use crate::app::App;
 
 /// 内置模板：`(id, 名字, 一句简介, SOUL.md 开头)`。
 const TEMPLATES: &[(&str, &str, &str, &str)] = &[
@@ -134,8 +134,8 @@ fn empty() -> BotGreeting {
 }
 
 /// `bot` 的开场白（见模块文档）。`bot` 必须是已解析的 UUID。
-pub async fn greeting(state: &GatewayState, bot: &str) -> BotGreeting {
-    let soul = state.bot_files(bot).read_soul();
+pub(crate) async fn greeting(app: &App, bot: &str) -> BotGreeting {
+    let soul = app.bot_files(bot).read_soul();
     if soul.trim().is_empty() {
         return empty();
     }
@@ -151,7 +151,7 @@ pub async fn greeting(state: &GatewayState, bot: &str) -> BotGreeting {
         }
         _ => {}
     }
-    match ask(state, bot, &soul).await.and_then(|text| parse(&text)) {
+    match ask(app, bot, &soul).await.and_then(|text| parse(&text)) {
         Ok(greeting) => {
             *cached = Some(Cached::Ready {
                 soul,
@@ -170,19 +170,19 @@ pub async fn greeting(state: &GatewayState, bot: &str) -> BotGreeting {
     }
 }
 
-async fn ask(state: &GatewayState, bot: &str, soul: &str) -> Result<String, String> {
-    let snapshot = state.snapshot();
+async fn ask(app: &App, bot: &str, soul: &str) -> Result<String, String> {
+    let snapshot = app.snapshot();
     let model = snapshot
         .agent
         .get(bot)
-        .and_then(|profile| state.completion_model(&profile.model).ok())
+        .and_then(|profile| app.completion_model(&profile.model).ok())
         .unwrap_or_else(|| snapshot.model.clone());
     let excerpt: String = soul.chars().take(SOUL_EXCERPT_CHARS).collect();
     let request = TurnRequest {
         session: SessionId::from_raw(format!("greeting:{bot}")),
         run: RunId::from_raw(format!(
             "greeting:{bot}:{}",
-            state.clock.now().as_millisecond()
+            app.clock.now().as_millisecond()
         )),
         model: model.clone(),
         system_prompt: SYSTEM_PROMPT.to_owned(),
@@ -199,7 +199,7 @@ async fn ask(state: &GatewayState, bot: &str, soul: &str) -> Result<String, Stri
         covers: None,
         cache_session: None,
     };
-    let mut driver = state
+    let mut driver = app
         .llm
         .begin_turn(request)
         .await

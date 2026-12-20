@@ -12,7 +12,7 @@ use komo_kernel::durable::{SessionKind, SessionLifecycle, SessionRecord};
 use komo_kernel::traits::Shutdown;
 
 use crate::app::App;
-use crate::service::look_around::LOOK_AROUND_JOB_PREFIX;
+use crate::app::bot::look_around::LOOK_AROUND_JOB_PREFIX;
 
 const SWEEP_EVERY: Duration = Duration::from_secs(3600);
 const DAY_MS: i64 = 86_400_000;

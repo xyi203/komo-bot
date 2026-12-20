@@ -42,8 +42,8 @@ use komo_runtime::durable::tx::Tx;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::error::{OperationError, OperationResult};
-use super::state::GatewayState;
+use crate::app::App;
+use crate::service::error::{OperationError, OperationResult};
 
 pub const MAIL_KIND: &str = "komo.bot_mail";
 /// 发件方对话里那一行「已问 X：…」（只展示）。
@@ -197,8 +197,8 @@ async fn origin_in(
 }
 
 /// 这一轮是不是别的 bot 的消息或答复起的（权限更低，§3.3）。读已提交的事实；读不出算不是。
-pub(crate) async fn started_by_bot(state: &GatewayState, run: &RunId) -> bool {
-    let Ok(core) = state.core() else {
+pub(crate) async fn started_by_bot(app: &App, run: &RunId) -> bool {
+    let Ok(core) = app.core() else {
         return false;
     };
     let Some(first) = legacy_ids::submission_of(run) else {
@@ -223,7 +223,7 @@ pub(crate) async fn started_by_bot(state: &GatewayState, run: &RunId) -> bool {
 
 /// 设置、automation 这类命令带着 Run 身份来时：别的 bot 起的轮次一律拒（§3.3）。
 pub(crate) async fn refuse_if_bot_turn(
-    state: &GatewayState,
+    state: &App,
     caller: Option<&CallerIdentity>,
     what: &str,
 ) -> OperationResult<()> {
@@ -243,7 +243,7 @@ struct Caller {
     bot: String,
 }
 
-async fn caller_of(state: &GatewayState, identity: &CallerIdentity) -> OperationResult<Caller> {
+async fn caller_of(state: &App, identity: &CallerIdentity) -> OperationResult<Caller> {
     let core = state.core()?;
     let session: SessionRecord = core
         .storage
@@ -338,7 +338,7 @@ pub(crate) struct Sent {
 
 /// `komo bot send`。外层 `Err` 是请求本身的问题；内层 `Err` 是护栏拒绝（回给模型看）。
 pub(crate) async fn send(
-    state: &Arc<GatewayState>,
+    state: &Arc<App>,
     request: BotSendRequest,
 ) -> OperationResult<Result<Sent, String>> {
     let BotSendRequest {
@@ -593,7 +593,7 @@ fn wake_text(from_name: &str, mail: &Mail, item: Option<&(String, String)>) -> S
 
 /// `komo bot reply`：答复发给自己的 question / handoff，唤醒发件方。
 pub(crate) async fn reply(
-    state: &Arc<GatewayState>,
+    state: &Arc<App>,
     identity: &CallerIdentity,
     key: String,
     id: &str,
@@ -696,7 +696,7 @@ pub(crate) async fn reply(
 
 /// 一个 bot 的往来（发的和收的），新的在前。
 pub(crate) async fn of_bot(
-    state: &GatewayState,
+    state: &App,
     bot: &str,
     limit: usize,
 ) -> OperationResult<Vec<BotMessageView>> {
@@ -724,14 +724,14 @@ pub(crate) async fn of_bot(
 
 /// CLI 的调用方是哪个 bot。
 pub(crate) async fn bot_of_caller(
-    state: &GatewayState,
+    state: &App,
     identity: &CallerIdentity,
 ) -> OperationResult<String> {
     Ok(caller_of(state, identity).await?.bot)
 }
 
 /// `komo bot list`：所有 bot 与「别的 bot 怎么看它」（没填取 `SOUL.md` 第一句）。
-pub(crate) fn peers(state: &GatewayState, me: Option<&str>) -> Vec<BotPeer> {
+pub(crate) fn peers(state: &App, me: Option<&str>) -> Vec<BotPeer> {
     let agents = state.snapshot().agent.clone();
     agents
         .agents
@@ -768,7 +768,7 @@ pub(crate) fn first_sentence(soul: &str) -> String {
 /// 用户在事项详情里换负责人（§4）：转给 bot 记一条 handoff 并唤醒它（`item.handoff`，用户做的），转给用户不唤醒。
 /// 负责人没变就什么都不做。返回新的负责人（`None` = 用户）。
 pub(crate) async fn assign(
-    state: &Arc<GatewayState>,
+    state: &Arc<App>,
     item: &str,
     assignee: &str,
     note: Option<String>,

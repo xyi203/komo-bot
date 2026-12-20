@@ -93,7 +93,7 @@ pub(crate) fn alias_of(config: &ConfigSnapshot, model: &ModelConfig) -> Option<S
 /// 触发建出来的会话：`kind = cron`，`komo.agent` 带这个 Job 的覆盖。
 fn new_session(config: &ConfigSnapshot, spec: &FireSpec) -> Result<NewSession, CronError> {
     let job = &spec.job;
-    let agent = crate::service::look_around::agent_of_look_around_job(job.id.as_str())
+    let agent = crate::app::bot::look_around::agent_of_look_around_job(job.id.as_str())
         .filter(|id| config.agent.get(id).is_some())
         .map(str::to_owned)
         .unwrap_or_else(|| config.agent.default_bot.clone());
@@ -233,10 +233,10 @@ impl DurableCronTarget {
         spec: &FireSpec,
     ) -> Result<FiredRef, CronError> {
         let is_look_around =
-            crate::service::look_around::agent_of_look_around_job(spec.job.id.as_str());
+            crate::app::bot::look_around::agent_of_look_around_job(spec.job.id.as_str());
         let text = match is_look_around {
             Some(agent_id) => {
-                crate::service::look_around::build_prompt(&self.state, agent_id).await
+                crate::app::bot::look_around::build_prompt(&self.state, agent_id).await
             }
             // 条件等待退回到这里（登记会话不在了，或从终端登记的）：同样带上满足 / 超时的抬头。
             None if spec.job.once => format!(
@@ -442,9 +442,9 @@ impl CronTarget for DurableCronTarget {
         job: &CronJob,
         now: jiff::Timestamp,
     ) -> Result<Option<String>, CronError> {
-        match crate::service::look_around::agent_of_look_around_job(job.id.as_str()) {
+        match crate::app::bot::look_around::agent_of_look_around_job(job.id.as_str()) {
             Some(agent) => {
-                Ok(crate::service::look_around_precheck::precheck(&self.state, agent, now).await)
+                Ok(crate::app::bot::look_around_precheck::precheck(&self.state, agent, now).await)
             }
             None => match &job.precheck {
                 Some(command) => self.run_precheck(job, command).await,

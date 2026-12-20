@@ -1,5 +1,5 @@
 //! `komo memory add / replace / forget / read / write` 与 `komo soul edit`（`docs/memory-redesign.md` §5.1）：
-//! 改的是 bot 的文档（[`crate::bot_files`]，库为准），不经 Hindsight，所以没配记忆服务、`memory = off` 的 bot 也能用。
+//! 改的是 bot 的文档（[`crate::app::bot::bot_files`]，库为准），不经 Hindsight，所以没配记忆服务、`memory = off` 的 bot 也能用。
 //!
 //! 谁能改什么（§5.2）由这里按调用会话定，不靠提示词也不靠沙箱：
 //!
@@ -19,8 +19,10 @@ use komo_kernel::types::bot_doc::{DocAuthor, DocChange};
 use komo_kernel::types::ids::{RunId, SessionId};
 
 use super::ops::writing_agent;
-use crate::bot_files::{ARCHIVE, BotFiles, DocError, LineChange, LineOp, MEMORY, SOUL};
-use crate::service::durable::background::tidy_up;
+use crate::app::bot::bot_files::{
+    ARCHIVE, BotFiles, DocError, LineChange, LineOp, MEMORY, SOUL, fact_body, valid_topic,
+};
+use crate::app::bot::tidy_up;
 use crate::service::error::{OperationError, OperationResult};
 use crate::service::state::GatewayState;
 
@@ -141,7 +143,7 @@ fn refuse_secret(text: &str, what: &str) -> OperationResult<()> {
 }
 
 /// `komo memory forget --fact`：`MEMORY.md` 里对上的那一行移到 `memory/archive.md`（可以不带开头的「- 日期 」，
-/// 见 [`crate::bot_files`] 的 `find_line`）。回执写出移走的是哪一行。
+/// 见 [`crate::app::bot::bot_files`] 的 `find_line`）。回执写出移走的是哪一行。
 pub(crate) async fn forget(
     state: &GatewayState,
     request: MemoryForgetRequest,
@@ -198,9 +200,7 @@ fn describe(changes: &[LineChange], shared: bool) -> String {
     for change in changes {
         out.push(match (&change.old, &change.new) {
             (None, Some(new)) => format!("已记进 {doc}：{new}"),
-            (Some(old), Some(new))
-                if crate::bot_files::fact_body(old) == crate::bot_files::fact_body(new) =>
-            {
+            (Some(old), Some(new)) if fact_body(old) == fact_body(new) => {
                 format!("{doc} 里已经有这一句了，日期刷新为：{new}")
             }
             (Some(old), Some(new)) => {
@@ -277,7 +277,7 @@ async fn edit_whole(
         }
         MemoryEditOp::Write { topic, text } => {
             refuse_secret(&text, "这份主题")?;
-            let topic = crate::bot_files::valid_topic(&topic).map_err(failure)?;
+            let topic = valid_topic(&topic).map_err(failure)?;
             files
                 .write_topic(&topic, &text, writer.change(format!("写主题 {topic}")), now)
                 .await
@@ -299,7 +299,7 @@ async fn edit_whole(
             let to = files.revision(SOUL);
             if writer.session.is_none() && to != from {
                 super::receipts::say_soul_changed(
-                    state,
+                    &state.app,
                     &writer.agent,
                     super::receipts::SoulEditVia::Terminal,
                     from,
@@ -348,7 +348,7 @@ pub(crate) async fn read(
         .filter(|t| !t.is_empty())
     {
         Some(topic) => {
-            let topic = crate::bot_files::valid_topic(topic).map_err(failure)?;
+            let topic = valid_topic(topic).map_err(failure)?;
             files.topic(&topic).ok_or_else(|| {
                 OperationError::invalid(format!("没有主题「{topic}」。{}", listing(&files)))
             })

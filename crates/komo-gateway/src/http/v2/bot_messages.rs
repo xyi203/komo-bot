@@ -1,5 +1,5 @@
 //! bot 之间发消息（`komo bot send|reply|inbox|list`，`docs/redesign-bots.md` §3）与用户换事项负责人（§4）。
-//! 业务在 `service::bot_messages`；这里只做解析与回话。
+//! 业务在 `app::bot::bot_messages`；这里只做解析与回话。
 
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -12,9 +12,9 @@ use komo_kernel::protocol::http::{
 use komo_kernel::types::ids::{RunId, SessionId};
 use serde::Deserialize;
 
+use crate::app::bot::bot_messages::{self, Sent};
 use crate::http::Api;
 use crate::http::error::{ApiFailure, ApiResult};
-use crate::service::bot_messages::{self, Sent};
 
 pub fn routes() -> Router<Api> {
     Router::new()
@@ -80,7 +80,7 @@ async fn send(
     State(api): State<Api>,
     Json(request): Json<BotSendRequest>,
 ) -> ApiResult<Json<CommandReply>> {
-    let sent = bot_messages::send(&api.state, request).await?;
+    let sent = bot_messages::send(&api.state.app, request).await?;
     Ok(Json(answer(sent, "已发给")?))
 }
 
@@ -91,7 +91,7 @@ async fn reply(
     Json(request): Json<BotReplyRequest>,
 ) -> ApiResult<Json<CommandReply>> {
     let sent = bot_messages::reply(
-        &api.state,
+        &api.state.app,
         &request.caller,
         request.request_key.to_string(),
         &id,
@@ -111,9 +111,9 @@ async fn inbox(
             "komo bot inbox 只能在 komo 起的那一轮的 shell 里跑（要有 KOMO_SESSION / KOMO_RUN）",
         )
     })?;
-    let bot = bot_messages::bot_of_caller(&api.state, &identity).await?;
+    let bot = bot_messages::bot_of_caller(&api.state.app, &identity).await?;
     let messages =
-        bot_messages::of_bot(&api.state, &bot, query.limit.unwrap_or(20).min(200)).await?;
+        bot_messages::of_bot(&api.state.app, &bot, query.limit.unwrap_or(20).min(200)).await?;
     Ok(Json(BotMessagesResponse { messages }))
 }
 
@@ -123,11 +123,11 @@ async fn peers(
     Query(query): Query<WhoQuery>,
 ) -> ApiResult<Json<BotPeersResponse>> {
     let me = match query.identity() {
-        Some(identity) => Some(bot_messages::bot_of_caller(&api.state, &identity).await?),
+        Some(identity) => Some(bot_messages::bot_of_caller(&api.state.app, &identity).await?),
         None => None,
     };
     Ok(Json(BotPeersResponse {
-        bots: bot_messages::peers(&api.state, me.as_deref()),
+        bots: bot_messages::peers(&api.state.app, me.as_deref()),
     }))
 }
 
@@ -138,7 +138,7 @@ async fn of_bot(
     Query(query): Query<WhoQuery>,
 ) -> ApiResult<Json<BotMessagesResponse>> {
     let messages =
-        bot_messages::of_bot(&api.state, &id, query.limit.unwrap_or(30).min(200)).await?;
+        bot_messages::of_bot(&api.state.app, &id, query.limit.unwrap_or(30).min(200)).await?;
     Ok(Json(BotMessagesResponse { messages }))
 }
 
@@ -148,6 +148,6 @@ async fn assign(
     Path(id): Path<String>,
     Json(request): Json<ItemAssignRequest>,
 ) -> ApiResult<StatusCode> {
-    bot_messages::assign(&api.state, &id, &request.assignee, request.note).await?;
+    bot_messages::assign(&api.state.app, &id, &request.assignee, request.note).await?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -126,7 +126,7 @@ pub(crate) fn build(
     let look_around = resolved.is_look_around();
     // `{bot_dir}` 对谁都是只读根：文档存在库里，目录里是投影（`docs/memory-redesign.md` §4），
     // 改走 `komo memory` / `komo soul`，权限由 Gateway 按会话判断。bwrap 只绑存在的目录，先建出来。
-    let bot_dir_path = crate::bot_files::bot_dir_of(&config, &resolved.agent_id);
+    let bot_dir_path = crate::app::bot::bot_files::bot_dir_of(&config, &resolved.agent_id);
     if let Err(error) = std::fs::create_dir_all(&bot_dir_path) {
         tracing::warn!(%error, dir = %bot_dir_path.display(), "建不了 {{bot_dir}}");
     }

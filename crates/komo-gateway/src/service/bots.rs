@@ -90,8 +90,8 @@ async fn asks_by_bot(
         .items
         .list(false)
         .await
-        .map_err(crate::service::item_ops::failure)?;
-    let asks = super::items::asks(core, &items).await?;
+        .map_err(crate::app::item::failure)?;
+    let asks = crate::app::item::asks(core, &items).await?;
     let mut out: HashMap<String, u32> = HashMap::new();
     for ask in asks {
         let bot = bot_of_session(
@@ -257,8 +257,8 @@ pub(crate) async fn activity(state: &GatewayState, id: &str) -> OperationResult<
         .items
         .list(false)
         .await
-        .map_err(crate::service::item_ops::failure)?;
-    let all_asks = super::items::asks(core, &items).await?;
+        .map_err(crate::app::item::failure)?;
+    let all_asks = crate::app::item::asks(core, &items).await?;
     let mut asks = Vec::new();
     for ask in all_asks {
         if bot_of_session(

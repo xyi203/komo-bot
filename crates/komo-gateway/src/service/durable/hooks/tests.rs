@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::item::Caller;
+use crate::app::item::Caller;
 use async_trait::async_trait;
 use komo_kernel::durable::recall::MEMORY_RECALL_ENTRY_KIND;
 use komo_kernel::durable::{

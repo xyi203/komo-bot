@@ -18,12 +18,12 @@ use komo_runtime::durable::harness::orchestration::item;
 use komo_runtime::durable::harness::orchestration::jobs;
 use komo_runtime::durable::harness::task_doc;
 
-use super::durable::DurableCore;
-use super::durable::sessions::SessionError;
-use super::error::{OperationError, OperationResult};
-use super::state::GatewayState;
+use super::ItemManager;
+use crate::app::App;
 use crate::app::notify::NotifyEvent;
-use crate::item::ItemManager;
+use crate::service::durable::DurableCore;
+use crate::service::durable::sessions::SessionError;
+use crate::service::error::{OperationError, OperationResult};
 
 fn store<T>(result: Result<T, komo_runtime::durable::error::DurableError>) -> OperationResult<T> {
     result.map_err(|error| OperationError::from(SessionError::from(error)))
@@ -35,13 +35,9 @@ pub(crate) async fn notes_of(core: &DurableCore, id: &ItemId) -> OperationResult
 }
 
 /// `--item` 要是一个未结案的 Item（`komo worker start --item`）。
-pub(crate) async fn open_item(state: &GatewayState, raw: &str) -> OperationResult<Item> {
+pub(crate) async fn open_item(app: &App, raw: &str) -> OperationResult<Item> {
     let id = ItemId::from_raw(raw.trim());
-    let item = state
-        .items
-        .get(&id)
-        .await
-        .map_err(super::item_ops::failure)?;
+    let item = app.items.get(&id).await.map_err(super::ops::failure)?;
     if item.status.is_closed() {
         return Err(OperationError::new(
             ErrorCode::Conflict,
@@ -94,8 +90,8 @@ pub(crate) struct ActivityData {
 }
 
 impl ActivityData {
-    pub(crate) async fn load(state: &GatewayState) -> OperationResult<Self> {
-        let core = state.core()?;
+    pub(crate) async fn load(app: &App) -> OperationResult<Self> {
+        let core = app.core()?;
         let background = store(jobs::list(&*core.storage).await)?;
         let interventions = core.interventions(&Default::default()).await?;
         let tasks = core.activity_tasks(&interventions, &background).await?;
@@ -119,11 +115,11 @@ impl ActivityData {
 
 /// 一批事项上等你的东西（未答的问题、关联的未答介入），和这批事项里在等你的问题（最早的在前）。
 pub(crate) async fn attention(
-    state: &GatewayState,
+    app: &App,
     items: &[Item],
     data: &ActivityData,
 ) -> OperationResult<(BTreeMap<String, ItemAttention>, Vec<ItemAsk>)> {
-    let core = state.core()?;
+    let core = app.core()?;
     let asks = asks(core, items).await?;
     let open: HashMap<_, _> = asks
         .iter()
@@ -236,11 +232,11 @@ fn kind_label(kind: SessionKind) -> &'static str {
 /// （派出时 `komo.task.goals`、父定时继承或已有 `Item.links`）。同 Item 归属放行（幂等）。
 /// 返回规范化的短号句柄。
 pub(crate) async fn resolve_worker_for_link(
-    state: &GatewayState,
+    app: &App,
     item_id: &ItemId,
     raw_handle: &str,
 ) -> OperationResult<String> {
-    let core = state.core()?;
+    let core = app.core()?;
     let trimmed = raw_handle.trim().trim_start_matches('#');
     let matches = find_sessions(core, trimmed).await?;
     let record = match matches.as_slice() {
@@ -287,11 +283,7 @@ pub(crate) async fn resolve_worker_for_link(
             ),
         ));
     }
-    let all_items = state
-        .items
-        .list(true)
-        .await
-        .map_err(super::item_ops::failure)?;
+    let all_items = app.items.list(true).await.map_err(super::ops::failure)?;
     for other in all_items {
         if other.id == *item_id {
             continue;
@@ -316,12 +308,12 @@ pub(crate) async fn resolve_worker_for_link(
 /// `worker send --item` 时补充核对：目标若是当前会话派出的 worker，不能覆盖它已有的父定时继承
 /// 或手动 `Item.links` 归属。不是这个会话派出的放行给 runtime 的 `not_yours` 报错。
 pub(crate) async fn check_worker_send_item(
-    state: &GatewayState,
+    app: &App,
     caller_conv: ConversationId,
     raw_handle: &str,
     item_id: &str,
 ) -> OperationResult<()> {
-    let core = state.core()?;
+    let core = app.core()?;
     let Some(record) = find_worker_session(core, raw_handle).await? else {
         return Ok(());
     };
@@ -343,11 +335,7 @@ pub(crate) async fn check_worker_send_item(
             format!("worker #{canonical} 继承自定时会话的事项 {other}，不能再派 {item_id} 的活"),
         ));
     }
-    let all_items = state
-        .items
-        .list(true)
-        .await
-        .map_err(super::item_ops::failure)?;
+    let all_items = app.items.list(true).await.map_err(super::ops::failure)?;
     for other in all_items {
         if other.id.as_str() == item_id {
             continue;
@@ -431,7 +419,7 @@ pub(crate) async fn running_workers(
 }
 
 /// 带着这个 Item、受阻交回后停在「等你」（等派它的会话回话）的派出 worker：结案时由
-/// [`super::item_ops`] 当作已交回收尾。还有待处理介入（faulted、崩溃保护停住）的不算——那要人看，
+/// [`super::ops`] 当作已交回收尾。还有待处理介入（faulted、崩溃保护停住）的不算——那要人看，
 /// 不替人放弃；在跑的、已交回的也不在这里。
 pub(crate) async fn blocked_workers(
     core: &DurableCore,
@@ -499,14 +487,14 @@ pub(crate) const MAX_ANSWER_CHARS: usize = 500;
 
 /// 用户答复一个问题（网页、终端、推送通知与 Telegram 按钮都走这里）：写答复评论并唤醒提问的会话。
 pub(crate) async fn answer_question(
-    state: &GatewayState,
+    app: &App,
     id: &ItemId,
     question: &str,
     answer: &str,
     key: Option<String>,
 ) -> OperationResult<Answered> {
-    let core = state.core()?;
-    answer_question_with(core, &state.items, id, question, answer, key).await
+    let core = app.core()?;
+    answer_question_with(core, &app.items, id, question, answer, key).await
 }
 
 /// [`answer_question`] 的可测内核：写答复并唤醒后，只要该 Item 没有其余未答提问，就把 `needs_you`
@@ -520,7 +508,7 @@ pub(crate) async fn answer_question_with(
     answer: &str,
     key: Option<String>,
 ) -> OperationResult<Answered> {
-    let item = items.get(id).await.map_err(super::item_ops::failure)?;
+    let item = items.get(id).await.map_err(super::ops::failure)?;
     let answer = clean_text("答复", answer, MAX_ANSWER_CHARS)?;
     let answered = store(
         core.harness
@@ -544,7 +532,7 @@ pub(crate) async fn answer_question_with(
         items
             .apply_internal(id, komo_kernel::types::item::ItemChange::Answered)
             .await
-            .map_err(super::item_ops::failure)
+            .map_err(super::ops::failure)
             .map_err(|error| {
                 OperationError::new(
                     error.0.code,
@@ -740,14 +728,14 @@ mod tests {
                     run: None,
                     request_key: None,
                 },
-                &crate::item::Caller::Operator,
+                &super::super::Caller::Operator,
             )
             .await
             .unwrap();
         let run = core
             .submit_input(
                 &home.id,
-                super::super::durable::submit::InputRequest::new("先问一下"),
+                crate::service::durable::submit::InputRequest::new("先问一下"),
             )
             .await
             .unwrap();

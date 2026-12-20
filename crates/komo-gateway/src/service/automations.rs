@@ -12,7 +12,7 @@ use super::durable::background::tidy_up;
 use super::durable::sessions::time_of;
 use super::durable::{DurableCore, SessionError};
 use super::error::OperationResult;
-use super::state::GatewayState;
+use crate::app::App;
 
 fn schedule_text(trigger: &Trigger) -> String {
     match trigger {
@@ -37,7 +37,7 @@ pub(crate) fn cron_summary(job: &CronJob) -> AutomationSummary {
 }
 
 pub(crate) async fn wake_summary(
-    state: &GatewayState,
+    state: &App,
     record: &AutomationRecord,
 ) -> OperationResult<AutomationSummary> {
     let core = state.core()?;
@@ -81,10 +81,7 @@ pub(crate) async fn wake_summary(
 
 /// 全部 automation 的清单行：一次性的、重复的、内置的（Tidy-up），每行带上归属的 bot（[`owner`]）。
 /// `all` 带上已触发、已取消、已结束的。HTTP 的 `GET /v1/automations` 与 bot 活动面板（[`super::bots`]）共用。
-pub(crate) async fn summaries(
-    state: &GatewayState,
-    all: bool,
-) -> OperationResult<Vec<AutomationSummary>> {
+pub(crate) async fn summaries(state: &App, all: bool) -> OperationResult<Vec<AutomationSummary>> {
     let core = state.core()?;
     let mut automations = Vec::new();
     for record in automation::list(&*core.storage)

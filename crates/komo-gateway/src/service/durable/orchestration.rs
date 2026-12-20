@@ -95,11 +95,11 @@ impl OrchestrationHooks for GatewayOrchestration {
         let id = komo_kernel::types::ids::ItemId::from_raw(raw_id);
         let item = app.items.get(&id).await.ok()?;
         let core = app.core().ok()?;
-        let last = crate::service::items::notes_of(core, &id)
+        let last = crate::app::item::notes_of(core, &id)
             .await
             .ok()
             .and_then(|notes| notes.into_iter().next_back());
-        Some(crate::service::items::item_brief(&item, last.as_ref()))
+        Some(crate::app::item::item_brief(&item, last.as_ref()))
     }
 
     async fn item_closed(&self, raw_id: &str) -> bool {

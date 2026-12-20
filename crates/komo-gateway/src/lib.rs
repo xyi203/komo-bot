@@ -6,7 +6,6 @@ pub mod bot_files;
 pub mod evidence;
 pub mod http;
 pub mod inbox;
-pub mod item;
 pub mod lock;
 pub mod migrate_bots;
 pub mod oidc;

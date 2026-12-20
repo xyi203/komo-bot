@@ -9,6 +9,7 @@
 pub mod app;
 pub mod attachment;
 pub mod events;
+pub mod item;
 pub mod memory;
 pub mod notify;
 

@@ -20,7 +20,7 @@ use komo_kernel::types::item::{
 };
 use komo_kernel::types::memory::{Evidence, EvidenceRef, Provenance};
 
-use super::MAX_CONTENT_CHARS;
+use super::{MAX_CONTENT_CHARS, MAX_DESCRIPTION_CHARS};
 use crate::evidence::run_user_evidence;
 use crate::secrets::looks_like_secret;
 
@@ -455,9 +455,6 @@ fn optional_line(what: &str, raw: Option<&str>) -> Result<Option<Option<String>>
         Some(raw) => Ok(Some(Some(line(what, raw, MAX_CONTENT_CHARS)?))),
     }
 }
-
-/// 说明的字数上限。说明不进注入行，可以写成几行；到点（定时）做的事就取它。
-pub const MAX_DESCRIPTION_CHARS: usize = 8000;
 
 /// 可空的多行文字（说明）：`None` = 没给；`Some(None)` = 给了空串（清空）。
 fn optional_text(what: &str, raw: Option<&str>) -> Result<Option<Option<String>>, ItemFailure> {

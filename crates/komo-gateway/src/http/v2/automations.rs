@@ -27,13 +27,14 @@ use komo_runtime::durable::harness::orchestration::automation::{
 };
 
 use super::orchestrate::resolve_caller;
+use crate::app::item as item_ops;
 use crate::http::Api;
 use crate::http::error::{ApiFailure, ApiResult};
 use crate::service::automations::{cron_summary, summaries, tidy_summary, wake_summary};
 use crate::service::durable::SessionError;
 use crate::service::durable::background::tidy_up;
 use crate::service::durable::sessions::time_of;
-use crate::service::{item_ops, schedule};
+use crate::service::schedule;
 
 pub fn routes() -> Router<Api> {
     Router::new()

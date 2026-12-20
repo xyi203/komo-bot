@@ -383,7 +383,7 @@ pub(crate) async fn send(
                 .items
                 .get(&id)
                 .await
-                .map_err(super::item_ops::failure)?;
+                .map_err(crate::app::item::failure)?;
             Some((found.id.to_string(), found.title.clone()))
         }
     };
@@ -534,7 +534,7 @@ pub(crate) async fn send(
                     .items
                     .set_assignee(&ItemId::from_raw(item), Some(mail.to.clone()))
                     .await
-                    .map_err(super::item_ops::failure)?;
+                    .map_err(crate::app::item::failure)?;
             }
             Ok(Ok(Sent {
                 view: view(&agents, &mail),
@@ -778,14 +778,14 @@ pub(crate) async fn assign(
         .items
         .get(&id)
         .await
-        .map_err(super::item_ops::failure)?;
+        .map_err(crate::app::item::failure)?;
     let wanted = assignee.trim();
     if means_owner(wanted) {
         state
             .items
             .set_assignee(&id, None)
             .await
-            .map_err(super::item_ops::failure)?;
+            .map_err(crate::app::item::failure)?;
         return Ok(None);
     }
     let agents = state.snapshot().agent.clone();
@@ -868,7 +868,7 @@ pub(crate) async fn assign(
         .items
         .set_assignee(&id, Some(target.id.clone()))
         .await
-        .map_err(super::item_ops::failure)?;
+        .map_err(crate::app::item::failure)?;
     Ok(Some(target.id))
 }
 

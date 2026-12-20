@@ -27,8 +27,9 @@ use komo_kernel::types::suggestion::SuggestionStatus;
 
 use super::bots::bot_of_session;
 use super::error::{OperationError, OperationResult};
+use super::sessions;
 use super::state::GatewayState;
-use super::{items, sessions};
+use crate::app::item as items;
 
 fn bot_info(snapshot: &ConfigSnapshot, bot_id: &str) -> WorkerBotInfo {
     match snapshot.agent.get(bot_id) {
@@ -106,11 +107,7 @@ pub(crate) async fn overview(
         None => None,
     };
 
-    let mut all_items = state
-        .items
-        .list(true)
-        .await
-        .map_err(super::item_ops::failure)?;
+    let mut all_items = state.items.list(true).await.map_err(items::failure)?;
     let data = items::ActivityData::load(state).await?;
     let (waiting_on_you, asks) = items::attention(state, &all_items, &data).await?;
     items::show_open_asks(&mut all_items, &asks);

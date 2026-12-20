@@ -454,7 +454,7 @@ async fn answer_card(
     text: &str,
 ) -> String {
     let id = komo_kernel::types::ids::ItemId::from_raw(item);
-    match crate::service::items::answer_question(
+    match crate::app::item::answer_question(
         state,
         &id,
         question,
@@ -488,7 +488,7 @@ async fn handle_callback(state: &Arc<GatewayState>, operator: i64, callback: Cal
             .ok_or_else(|| "看不懂这个按钮".to_owned())?;
         let id = komo_kernel::types::ids::ItemId::from_raw(item);
         let core = state.core().map_err(|error| error.to_string())?;
-        let notes = crate::service::items::notes_of(core, &id)
+        let notes = crate::app::item::notes_of(core, &id)
             .await
             .map_err(|error| error.0.message)?;
         let picked = notes
@@ -497,7 +497,7 @@ async fn handle_callback(state: &Arc<GatewayState>, operator: i64, callback: Cal
             .and_then(|note| note.options.get(option))
             .cloned()
             .ok_or_else(|| "这个问题或选项已经不在了".to_owned())?;
-        crate::service::items::answer_question(
+        crate::app::item::answer_question(
             state,
             &id,
             question,

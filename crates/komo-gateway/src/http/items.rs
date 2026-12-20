@@ -10,10 +10,10 @@ use axum::extract::{Path, Query, State};
 use komo_kernel::protocol::http::{
     AutomationSummary, ErrorCode, ITEM_ACTIVITY_LIMIT, ITEM_NOTES_LIMIT, ItemActionRequest,
     ItemActivity, ItemAddRequest, ItemChat, ItemChatResponse, ItemDetail, ItemListQuery,
-    ItemListResponse, ItemOverview, ItemShowQuery,
+    ItemListResponse, ItemOverview, ItemShowQuery, TaskSource,
 };
 use komo_kernel::types::ids::{ItemId, SessionId};
-use komo_kernel::types::item::{Item, ItemEvent, ItemEventKind, ItemStatus, ItemVerb};
+use komo_kernel::types::item::{Item, ItemEvent, ItemEventKind, ItemLink, ItemStatus, ItemVerb};
 use komo_kernel::types::memory::EvidenceRef;
 
 use super::Api;
@@ -80,16 +80,28 @@ async fn overview_of(api: &Api, item: &Item, data: items::ActivityData) -> ApiRe
         .await?
         .map(|record| chat_of(item, &record));
 
-    // 活动：带着这个目标的键的会话（定时触发的运行、挂了键的任务），最新的在前；在等你的标出来（P16）。
+    // 活动：带着这个目标的键的会话（定时触发的运行、挂了键的任务），或本身无主归属、被手动
+    // `item link --worker` 挂到这个事项的 worker；最新的在前，在等你的标出来（P16）。
+    let linked_handles: std::collections::HashSet<&str> = item
+        .links
+        .iter()
+        .filter_map(|link| match link {
+            ItemLink::Worker { handle } => Some(handle.as_str()),
+            _ => None,
+        })
+        .collect();
     let mut activity = Vec::new();
     for mut task in data.tasks {
-        if !task.goals.iter().any(|goal| goal.id == item.id)
-            && core
-                .parent_goal(task.dispatched_by.as_ref().map(SessionId::as_str))
-                .await?
-                .as_deref()
-                != Some(item.id.as_str())
-        {
+        let parent_owner = core
+            .parent_goal(task.dispatched_by.as_ref().map(SessionId::as_str))
+            .await?;
+        let primary_match = task.goals.iter().any(|goal| goal.id == item.id)
+            || parent_owner.as_deref() == Some(item.id.as_str());
+        let manual_match = task.source == TaskSource::Dispatched
+            && task.goals.is_empty()
+            && parent_owner.is_none()
+            && linked_handles.contains(task.handle.as_str());
+        if !primary_match && !manual_match {
             continue;
         }
         for goal in &mut task.goals {

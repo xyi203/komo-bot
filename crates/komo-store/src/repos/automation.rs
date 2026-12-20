@@ -26,7 +26,7 @@ use komo_kernel::cron::{
     Trigger,
 };
 use komo_kernel::durable::ConversationId;
-use komo_kernel::traits::{CronRepo, RepoError, StoreError};
+use komo_kernel::traits::{CronCreateOutcome, CronRepo, RepoError, StoreError};
 use komo_kernel::types::digest::ContentHash;
 use komo_kernel::types::ids::{CronJobId, ItemId, RunId, SessionId};
 use komo_kernel::types::item::ItemStatus;
@@ -306,6 +306,8 @@ impl CronRepo for TursoAutomationRepo {
                                 last_error: job.last_error.clone(),
                                 created_at: now,
                                 updated_at: now,
+                                request_key: None::<String>,
+                                request_hash: None::<String>,
                             })
                             .exec(ex)
                             .await
@@ -314,6 +316,138 @@ impl CronRepo for TursoAutomationRepo {
                     }
                     Ok(job)
                 }) as BoxFuture<'_, Result<CronJob, StoreError>>
+            })
+            .await
+            .map_err(RepoError::from)
+    }
+
+    async fn lookup_request_key(
+        &self,
+        request_key: &str,
+        request_hash: &str,
+    ) -> Result<Option<CronCreateOutcome>, RepoError> {
+        let request_key = request_key.to_owned();
+        let request_hash = request_hash.to_owned();
+        self.db
+            .read(move |ex| {
+                let (request_key, request_hash) = (request_key.clone(), request_hash.clone());
+                Box::pin(async move {
+                    let Some(row) = AutomationRow::filter(
+                        AutomationRow::fields()
+                            .request_key()
+                            .eq(Some(request_key.clone())),
+                    )
+                    .first()
+                    .exec(&mut *ex)
+                    .await
+                    .map_err(map_toasty)?
+                    else {
+                        return Ok(None);
+                    };
+                    if row.request_hash.as_deref() != Some(request_hash.as_str()) {
+                        return Ok(Some(CronCreateOutcome::Conflict));
+                    }
+                    let item = match &row.item_id {
+                        Some(item) => ItemRow::filter_by_id(item.as_str())
+                            .first()
+                            .exec(ex)
+                            .await
+                            .map_err(map_toasty)?,
+                        None => None,
+                    };
+                    Ok(Some(CronCreateOutcome::Deduplicated(job_from_row(
+                        &row,
+                        item.as_ref(),
+                    )?)))
+                }) as BoxFuture<'_, Result<Option<CronCreateOutcome>, StoreError>>
+            })
+            .await
+            .map_err(RepoError::from)
+    }
+
+    async fn create_idempotent(
+        &self,
+        job: CronJob,
+        request_key: &str,
+        request_hash: &str,
+    ) -> Result<CronCreateOutcome, RepoError> {
+        let request_key = request_key.to_owned();
+        let request_hash = request_hash.to_owned();
+        self.db
+            .with_write_retry(move |ex| {
+                let (job, request_key, request_hash) =
+                    (job.clone(), request_key.clone(), request_hash.clone());
+                Box::pin(async move {
+                    if let Some(existing) = AutomationRow::filter(
+                        AutomationRow::fields()
+                            .request_key()
+                            .eq(Some(request_key.clone())),
+                    )
+                    .first()
+                    .exec(&mut *ex)
+                    .await
+                    .map_err(map_toasty)?
+                    {
+                        if existing.request_hash.as_deref() != Some(request_hash.as_str()) {
+                            return Ok(CronCreateOutcome::Conflict);
+                        }
+                        let item = match &existing.item_id {
+                            Some(item) => ItemRow::filter_by_id(item.as_str())
+                                .first()
+                                .exec(ex)
+                                .await
+                                .map_err(map_toasty)?,
+                            None => None,
+                        };
+                        return Ok(CronCreateOutcome::Deduplicated(job_from_row(
+                            &existing,
+                            item.as_ref(),
+                        )?));
+                    }
+                    let item = match &job.item {
+                        Some(item) => {
+                            let Some(row) = ItemRow::filter_by_id(item.as_str())
+                                .first()
+                                .exec(&mut *ex)
+                                .await
+                                .map_err(map_toasty)?
+                            else {
+                                return Err(not_a_goal(item.as_str()));
+                            };
+                            Some(row)
+                        }
+                        None => None,
+                    };
+                    let mut job = job;
+                    job.version = job.version.max(1);
+                    let mut def = ScheduleDef::of(&job);
+                    if job.command.is_none()
+                        && item
+                            .as_ref()
+                            .is_some_and(|m| m.description.as_deref() == Some(job.prompt.as_str()))
+                    {
+                        def.prompt = String::new();
+                    }
+                    let now = to_ts(Timestamp::now());
+                    let item_id = job.item.as_ref().map(ToString::to_string);
+                    toasty::create!(AutomationRow {
+                        id: job.id.as_str(),
+                        name: job.name.clone(),
+                        item_id,
+                        def: encode(&def)?,
+                        status: job.status.as_str(),
+                        next_run_at: to_ts_opt(job.next_run_at),
+                        last_error: job.last_error.clone(),
+                        created_at: now,
+                        updated_at: now,
+                        request_key: Some(request_key),
+                        request_hash: Some(request_hash),
+                    })
+                    .exec(ex)
+                    .await
+                    .map_err(map_toasty)?;
+                    Ok(CronCreateOutcome::Created(job))
+                }) as BoxFuture<'_, Result<CronCreateOutcome, StoreError>>
             })
             .await
             .map_err(RepoError::from)
@@ -624,6 +758,8 @@ pub async fn migrate_schedules_into_automations(db: &Db) -> Result<usize, StoreE
                         last_error: item.last_error.clone(),
                         created_at: now,
                         updated_at: now,
+                        request_key: None::<String>,
+                        request_hash: None::<String>,
                     })
                     .exec(&mut *ex)
                     .await
@@ -697,6 +833,8 @@ pub async fn rewrite_bot_ids_in_aux_db(
                             last_error: old_row.last_error.clone(),
                             created_at: old_row.created_at,
                             updated_at: old_row.updated_at,
+                            request_key: old_row.request_key.clone(),
+                            request_hash: old_row.request_hash.clone(),
                         })
                         .exec(&mut *ex)
                         .await
@@ -1078,5 +1216,123 @@ mod tests {
                 .is_empty(),
             "没有定时的领域不动"
         );
+    }
+
+    /// 跨重启（关闭并重新打开 aux.db）重复提交同一 request_key 返回同一条 automation，不产生重复行；
+    /// 同一 request_key 换了内容哈希返回 Conflict；删掉后可再用该键；旧表 `put` 多条 NULL key 不冲突。
+    #[tokio::test]
+    async fn create_idempotent_deduplicates_across_reopen_and_rejects_hash_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("aux.db");
+
+        let db = Db::connect(&path).await.unwrap();
+        let repo = TursoAutomationRepo::new(db.clone());
+        // 多条无 request_key（NULL）的行可以共存。
+        repo.put(job("null-1", None)).await.unwrap();
+        repo.put(job("null-2", None)).await.unwrap();
+
+        let created = repo
+            .create_idempotent(job("auto-1", None), "req-1", "hash-a")
+            .await
+            .unwrap();
+        assert!(matches!(&created, CronCreateOutcome::Created(j) if j.id.as_str() == "auto-1"));
+        drop(repo);
+        drop(db);
+
+        // 模拟重启：全新打开同一个文件库。
+        let db = Db::connect(&path).await.unwrap();
+        let repo = TursoAutomationRepo::new(db);
+        assert!(matches!(
+            repo.lookup_request_key("req-1", "hash-a").await.unwrap(),
+            Some(CronCreateOutcome::Deduplicated(j)) if j.id.as_str() == "auto-1"
+        ));
+        assert!(matches!(
+            repo.create_idempotent(job("auto-2", None), "req-1", "hash-a")
+                .await
+                .unwrap(),
+            CronCreateOutcome::Deduplicated(j) if j.id.as_str() == "auto-1"
+        ));
+        assert_eq!(
+            repo.lookup_request_key("req-1", "hash-b").await.unwrap(),
+            Some(CronCreateOutcome::Conflict)
+        );
+        assert_eq!(
+            repo.create_idempotent(job("auto-3", None), "req-1", "hash-b")
+                .await
+                .unwrap(),
+            CronCreateOutcome::Conflict
+        );
+        assert_eq!(repo.list().await.unwrap().len(), 3, "没有多建行");
+
+        // 更新已有行不抹掉 request_key / request_hash。
+        let mut updated = repo
+            .get(&CronJobId::from_raw("auto-1"))
+            .await
+            .unwrap()
+            .unwrap();
+        updated.name = "改过名".into();
+        repo.put(updated).await.unwrap();
+        assert!(matches!(
+            repo.lookup_request_key("req-1", "hash-a").await.unwrap(),
+            Some(CronCreateOutcome::Deduplicated(j)) if j.name == "改过名"
+        ));
+
+        // 删掉后不再命中旧键。
+        assert!(repo.remove(&CronJobId::from_raw("auto-1")).await.unwrap());
+        assert_eq!(
+            repo.lookup_request_key("req-1", "hash-a").await.unwrap(),
+            None
+        );
+    }
+
+    /// 旧库（automations 表没有 request_key / request_hash 两列且已有数据）打开时自动补列兼容。
+    #[tokio::test]
+    async fn migrates_legacy_automations_table_without_request_key_columns() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("aux.db");
+        {
+            let database = turso::Builder::new_local(&path.to_string_lossy())
+                .build()
+                .await
+                .unwrap();
+            let conn = database.connect().unwrap();
+            conn.execute(
+                r#"CREATE TABLE "automations" ("id" TEXT NOT NULL, "name" TEXT NOT NULL, "item_id" TEXT, "def" TEXT NOT NULL, "status" TEXT NOT NULL, "next_run_at" INTEGER NOT NULL, "last_error" TEXT, "created_at" INTEGER NOT NULL, "updated_at" INTEGER NOT NULL, PRIMARY KEY ("id"))"#,
+                (),
+            )
+            .await
+            .unwrap();
+            let def = encode(&ScheduleDef::of(&job("legacy-1", None))).unwrap();
+            conn.execute(
+                "INSERT INTO automations (id, name, item_id, def, status, next_run_at, last_error, created_at, updated_at) VALUES (?, ?, NULL, ?, 'active', 0, NULL, 1, 1)",
+                turso::params!["legacy-1", "老定时", def],
+            )
+            .await
+            .unwrap();
+            drop(conn);
+            drop(database);
+        }
+
+        let db = Db::connect(&path).await.unwrap();
+        let repo = TursoAutomationRepo::new(db);
+        assert!(
+            repo.get(&CronJobId::from_raw("legacy-1"))
+                .await
+                .unwrap()
+                .is_some(),
+            "旧行保留"
+        );
+        assert!(matches!(
+            repo.create_idempotent(job("new-1", None), "rk-legacy", "h1")
+                .await
+                .unwrap(),
+            CronCreateOutcome::Created(j) if j.id.as_str() == "new-1"
+        ));
+        assert!(matches!(
+            repo.create_idempotent(job("new-2", None), "rk-legacy", "h1")
+                .await
+                .unwrap(),
+            CronCreateOutcome::Deduplicated(j) if j.id.as_str() == "new-1"
+        ));
     }
 }

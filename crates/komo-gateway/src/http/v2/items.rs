@@ -187,7 +187,17 @@ async fn ask(
     match asked {
         Ok(note) => {
             // 提问自动进 needs_you；答复后回 in_progress（`items::answer_question`）。
-            crate::service::item_ops::mark_asked(&api.state, &id).await;
+            crate::service::item_ops::mark_asked(&api.state, &id)
+                .await
+                .map_err(|error| {
+                    ApiFailure::new(
+                        error.0.code,
+                        format!(
+                            "问题 #{} 已记下，但更新事项状态为 needs_you 失败（可原样重试修复）：{}",
+                            note.id, error.0.message
+                        ),
+                    )
+                })?;
             items::notify_question(&api.state, &item, &note);
             Ok(Json(ItemNoteReply {
                 text: format!(

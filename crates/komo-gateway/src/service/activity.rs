@@ -15,19 +15,17 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
 use jiff::Timestamp;
-use komo_kernel::durable::{ConversationId, SessionKind, SessionLifecycle, SessionRecord};
+use komo_kernel::durable::SessionRecord;
 use komo_kernel::protocol::config::ConfigSnapshot;
 use komo_kernel::protocol::http::{
     ActivityAttention, ActivityDone, ActivityItemRow, ActivityQuery, ActivityResponse,
     ActivityTracked, ActivityWorker, ErrorCode, TaskSource, TaskState, TaskSummary, WorkerBotInfo,
     WorkerDetailResponse,
 };
-use komo_kernel::types::handle::parse_handle;
 use komo_kernel::types::item::{Item, ItemLink};
 use komo_kernel::types::suggestion::SuggestionStatus;
 
 use super::bots::bot_of_session;
-use super::durable::DurableCore;
 use super::error::{OperationError, OperationResult};
 use super::state::GatewayState;
 use super::{items, sessions};
@@ -266,11 +264,18 @@ pub(crate) async fn overview(
             continue;
         }
         let live = worker_live(&task);
-        // 已经 link 到某个 Item 的 worker 不再单列，只在那个 Item 行尾计数；没 link 的，看它自己带的事项键。
-        let linked = linked_item
-            .get(task.handle.as_str())
-            .copied()
-            .or_else(|| worker_matter(&task));
+        // 归属优先级与 runtime（`report.rs` / `task.rs`）、Item 详情和结案检查一致：
+        // 先看 worker 自己带的事项键（`komo.task.goals`），再看父定时继承的事项，
+        // 都没有才回退到手动 `Item.links`。
+        let parent_owner = if task.goals.is_empty() {
+            core.parent_goal(task.dispatched_by.as_ref().map(|s| s.as_str()))
+                .await?
+        } else {
+            None
+        };
+        let linked = worker_matter(&task)
+            .or(parent_owner.as_deref())
+            .or_else(|| linked_item.get(task.handle.as_str()).copied());
         // Item 已经结案、worker 却还在跑（`done --force`，或结案后才挂上）：单列在「进行中」，
         // 不归到已完成的 Item 下——那里看上去工作已经结束，实际还在跑。
         let closed_but_live = live && linked.is_some_and(|id| closed_items.contains(id));
@@ -419,60 +424,13 @@ fn page_done(done: &mut ActivityDone, query: &ActivityQuery) -> OperationResult<
     Ok(())
 }
 
-async fn find_worker_session(
-    core: &DurableCore,
-    id: &str,
-) -> OperationResult<Option<SessionRecord>> {
-    let trimmed = id.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    let valid_worker = |record: &SessionRecord| {
-        record.kind == SessionKind::Task
-            && record.lifecycle != SessionLifecycle::Purged
-            && !record.removed
-    };
-    if let Some(record) = core
-        .storage
-        .session(trimmed)
-        .await
-        .map_err(super::durable::sessions::SessionError::from)?
-        && valid_worker(&record)
-    {
-        return Ok(Some(record));
-    }
-    for conv in parse_handle(trimmed) {
-        let Some(conv_row) = core
-            .storage
-            .conversation(ConversationId::new(conv))
-            .await
-            .map_err(super::durable::sessions::SessionError::from)?
-        else {
-            continue;
-        };
-        let Some(sess_id) = conv_row.session else {
-            continue;
-        };
-        if let Some(record) = core
-            .storage
-            .session(&sess_id)
-            .await
-            .map_err(super::durable::sessions::SessionError::from)?
-            && valid_worker(&record)
-        {
-            return Ok(Some(record));
-        }
-    }
-    Ok(None)
-}
-
 /// `GET /v1/workers/{id}`：按 session ID 或短号直查单个 dispatched worker（含已自动归档的）。
 pub(crate) async fn worker_detail(
     state: &GatewayState,
     id: &str,
 ) -> OperationResult<WorkerDetailResponse> {
     let core = state.core()?;
-    let Some(record) = find_worker_session(core, id).await? else {
+    let Some(record): Option<SessionRecord> = items::find_worker_session(core, id).await? else {
         return Err(OperationError::not_found(format!("worker `{id}`")));
     };
     let records = komo_runtime::durable::harness::orchestration::jobs::list(&*core.storage)

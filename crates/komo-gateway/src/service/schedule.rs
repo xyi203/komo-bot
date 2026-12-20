@@ -203,6 +203,8 @@ pub(crate) fn build_job(
 }
 
 /// 落库一个造好 / 改好的定时。只改了启停（`enabled`）不算改定义：走 `advance`，版本不动。
+/// （测试入口 `test_support::cron` 用；`automation create` 走 `create_idempotent`。）
+#[allow(dead_code)]
 pub(crate) async fn store_job(
     state: &GatewayState,
     job: CronJob,

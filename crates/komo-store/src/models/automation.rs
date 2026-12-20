@@ -30,6 +30,10 @@ pub struct AutomationRow {
     pub last_error: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+    /// 创建这次 automation 时的幂等请求键；`NULL` = 没有（旧行、内置行、迁移行）。
+    pub request_key: Option<String>,
+    /// 创建请求的规范化内容哈希；与 `request_key` 成对，用于拦截同键不同内容。
+    pub request_hash: Option<String>,
 }
 
 pub const SPEC: TableSpec = TableSpec {
@@ -38,7 +42,7 @@ pub const SPEC: TableSpec = TableSpec {
     columns: COLUMNS,
 };
 
-pub const DDL: &str = r#"CREATE TABLE "automations" ("id" TEXT NOT NULL, "name" TEXT NOT NULL, "item_id" TEXT, "def" TEXT NOT NULL, "status" TEXT NOT NULL, "next_run_at" INTEGER NOT NULL, "last_error" TEXT, "created_at" INTEGER NOT NULL, "updated_at" INTEGER NOT NULL, PRIMARY KEY ("id"))"#;
+pub const DDL: &str = r#"CREATE TABLE "automations" ("id" TEXT NOT NULL, "name" TEXT NOT NULL, "item_id" TEXT, "def" TEXT NOT NULL, "status" TEXT NOT NULL, "next_run_at" INTEGER NOT NULL, "last_error" TEXT, "created_at" INTEGER NOT NULL, "updated_at" INTEGER NOT NULL, "request_key" TEXT, "request_hash" TEXT, PRIMARY KEY ("id"))"#;
 
 pub const COLUMNS: &[ColumnSpec] = &[
     ColumnSpec::new("id", "TEXT NOT NULL DEFAULT ''"),
@@ -50,4 +54,6 @@ pub const COLUMNS: &[ColumnSpec] = &[
     ColumnSpec::new("last_error", "TEXT"),
     ColumnSpec::new("created_at", "INTEGER NOT NULL DEFAULT 0"),
     ColumnSpec::new("updated_at", "INTEGER NOT NULL DEFAULT 0"),
+    ColumnSpec::new("request_key", "TEXT"),
+    ColumnSpec::new("request_hash", "TEXT"),
 ];

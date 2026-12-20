@@ -99,9 +99,20 @@ pub(crate) async fn act(
             ));
         }
     }
+    let mut effective_request = request.clone();
+    // 手动关联 worker：校验目标存在、确实是 worker、且没有归属其他 Item；删除允许清理失效旧链接。
+    if verb == ItemVerb::Link
+        && !effective_request.remove
+        && let Some(komo_kernel::types::item::ItemLink::Worker { handle }) =
+            effective_request.link.clone()
+    {
+        let canonical = items::resolve_worker_for_link(state, &id, &handle).await?;
+        effective_request.link =
+            Some(komo_kernel::types::item::ItemLink::Worker { handle: canonical });
+    }
     let item = state
         .items
-        .apply(&id, verb, &request, &caller)
+        .apply(&id, verb, &effective_request, &caller)
         .await
         .map_err(failure)?;
     // 进 waiting 带的说明记成一条评论（`docs/slim.md` §6.1：进入时要带一句说明）。
@@ -160,11 +171,14 @@ async fn write_wait_note(
     Ok(())
 }
 
-/// 提问后推 `needs_you`（`ask` 成功之后调；已经在 needs_you 是空操作）。失败只记日志：问题已经记下了。
-pub(crate) async fn mark_asked(state: &GatewayState, id: &ItemId) {
-    if let Err(error) = state.items.apply_internal(id, ItemChange::Asked).await {
-        tracing::warn!(?error, item = %id, "提问之后推 needs_you 没成功");
-    }
+/// 提问后推 `needs_you`（`ask` 成功之后调；已经在 needs_you 是空操作）。失败直接向上传播，不静默吞错。
+pub(crate) async fn mark_asked(state: &GatewayState, id: &ItemId) -> OperationResult<()> {
+    state
+        .items
+        .apply_internal(id, ItemChange::Asked)
+        .await
+        .map(|_| ())
+        .map_err(failure)
 }
 
 /// Item 结案（done / canceled）时在当月 journal 记一行。记在动手的那个会话的
@@ -234,11 +248,23 @@ async fn try_settle_blocked_workers(
         "取消"
     };
     'workers: for worker in workers {
-        for goal in &worker.goals {
-            if goal.id == item.id {
+        let mut related: Vec<String> = worker
+            .goals
+            .iter()
+            .map(|goal| goal.id.as_str().to_owned())
+            .collect();
+        if let Some(parent) = core
+            .parent_goal(worker.dispatched_by.as_ref().map(SessionId::as_str))
+            .await?
+            && !related.iter().any(|existing| existing == &parent)
+        {
+            related.push(parent);
+        }
+        for other_id in related {
+            if other_id == item.id.as_str() {
                 continue;
             }
-            match state.items.get(&goal.id).await {
+            match state.items.get(&ItemId::from_raw(other_id)).await {
                 Ok(other) if !other.status.is_closed() => {
                     tracing::info!(item = %item.id, worker = %worker.handle, other = %other.id,
                         "worker 还带着未结案的事项，结案时不收尾它");
@@ -725,5 +751,337 @@ mod tests {
         );
 
         gate.release();
+    }
+
+    /// 手动关联 worker：
+    /// - 不存在、非 worker（主对话/普通对话/定时会话）明确拒绝；
+    /// - 已被其他 Item 归属（派出时 goals、父定时继承、已有手动 links）明确拒绝；
+    /// - 同 Item 重复关联幂等（不报错、不升版）；
+    /// - 归属展示与结案查询在存量冲突数据下保持一致（goals / 父定时 优先于手动 links）；
+    /// - `worker send --item` 不能抢走已手动关联到其他 Item 的 worker；
+    /// - `--remove` 允许清理已失效的旧链接。
+    #[tokio::test]
+    async fn linking_a_worker_validates_target_ownership_and_keeps_views_consistent() {
+        use super::super::durable::sessions::NewSession;
+        use crate::service::test_support::harness::{FakeLlm, GatewayBuilder, config_toml};
+        use komo_kernel::cron::{CronJob, JobStatus, TimeZone, Trigger};
+        use komo_kernel::protocol::http::ActivityQuery;
+        use komo_kernel::types::ids::CronJobId;
+        use komo_kernel::types::item::ItemLink;
+
+        let gateway = GatewayBuilder::new(&config_toml(""))
+            .fake_llm(FakeLlm::new(vec![]))
+            .start()
+            .await;
+        let state = gateway.state();
+        let core = state.core().unwrap();
+        let idempotency = Idempotency::new();
+
+        let item_a = state
+            .items
+            .add(&add_request("事项 A"), &Caller::Operator)
+            .await
+            .unwrap();
+        let item_b = state
+            .items
+            .add(&add_request("事项 B"), &Caller::Operator)
+            .await
+            .unwrap();
+
+        let (home, _) = core.main_session("assistant").await.unwrap();
+        let normal = core
+            .create_session(NewSession::new("assistant").title("普通对话"))
+            .await
+            .unwrap();
+        let job_id = CronJobId::from_raw("cron-job-a");
+        state
+            .cron
+            .put(CronJob {
+                id: job_id.clone(),
+                name: "A 的定时".into(),
+                version: 1,
+                trigger: Trigger::Cron {
+                    expr: "0 * * * *".into(),
+                    tz: TimeZone::utc(),
+                },
+                prompt: "检查".into(),
+                command: None,
+                precheck: None,
+                workdir: None,
+                status: JobStatus::Active,
+                overlap: Default::default(),
+                model: None,
+                effort: None,
+                skills: Vec::new(),
+                notify: Default::default(),
+                max_rounds: None,
+                next_run_at: None,
+                last_error: None,
+                item: Some(item_a.id.clone()),
+                once: false,
+                until: None,
+                wake: None,
+            })
+            .await
+            .unwrap();
+        let cron_session = core
+            .create_session(
+                NewSession::new("assistant")
+                    .kind(SessionKind::Cron)
+                    .source(format!("cron:{job_id}"))
+                    .title("定时运行"),
+            )
+            .await
+            .unwrap();
+
+        let handle_of = |record: &komo_kernel::durable::SessionRecord| {
+            komo_kernel::types::handle::short_handle(record.root_conversation.get())
+        };
+        let link_req = |handle: &str, remove: bool| ItemActionRequest {
+            link: Some(ItemLink::Worker {
+                handle: handle.to_owned(),
+            }),
+            remove,
+            ..ItemActionRequest::default()
+        };
+
+        // 1. 不存在的目标被拒。
+        let err = act(
+            state,
+            &idempotency,
+            item_a.id.clone(),
+            ItemVerb::Link,
+            link_req("no-such-worker", false),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.0.code, ErrorCode::NotFound, "{err:?}");
+
+        // 2. 非 worker（主对话 / 普通对话 / 定时会话）被拒。
+        for (sess, expect_word) in [
+            (&home, "主对话"),
+            (&normal, "对话"),
+            (&cron_session, "定时会话"),
+        ] {
+            let err = act(
+                state,
+                &idempotency,
+                item_a.id.clone(),
+                ItemVerb::Link,
+                link_req(&handle_of(sess), false),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.0.code, ErrorCode::InvalidRequest, "{err:?}");
+            assert!(err.0.message.contains(expect_word), "{err:?}");
+        }
+
+        // 3. 合法关联无归属 worker -> 成功；同 Item 重复关联幂等（不升版）。
+        let free_worker = worker_for(core, "自由的", &[], None).await;
+        let free_handle = handle_of(&free_worker);
+        let linked = act(
+            state,
+            &idempotency,
+            item_a.id.clone(),
+            ItemVerb::Link,
+            link_req(&free_handle, false),
+        )
+        .await
+        .unwrap();
+        assert_eq!(linked.item.revision, 2);
+        let again = act(
+            state,
+            &idempotency,
+            item_a.id.clone(),
+            ItemVerb::Link,
+            link_req(&free_handle, false),
+        )
+        .await
+        .unwrap();
+        assert_eq!(again.item.revision, 2);
+
+        // 4. 已被手动关联到 A 的 worker，再关联到 B 被拒；`worker send --item B` 同样被拒。
+        let conflict = act(
+            state,
+            &idempotency,
+            item_b.id.clone(),
+            ItemVerb::Link,
+            link_req(&free_handle, false),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(conflict.0.code, ErrorCode::Conflict, "{conflict:?}");
+        assert!(
+            conflict.0.message.contains(item_a.id.as_str()),
+            "{conflict:?}"
+        );
+
+        let send_conflict = items::check_worker_send_item(
+            state,
+            home.root_conversation,
+            &free_handle,
+            item_b.id.as_str(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            send_conflict.0.code,
+            ErrorCode::Conflict,
+            "{send_conflict:?}"
+        );
+
+        // 5. 派出时已归属 A 的 worker，关联到 B 被拒，关联到 A 幂等成功。
+        let owned_worker = worker_for(core, "A 派出的", &[&item_a.id], None).await;
+        let owned_handle = handle_of(&owned_worker);
+        let err = act(
+            state,
+            &idempotency,
+            item_b.id.clone(),
+            ItemVerb::Link,
+            link_req(&owned_handle, false),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.0.code, ErrorCode::Conflict, "{err:?}");
+        assert!(
+            act(
+                state,
+                &idempotency,
+                item_a.id.clone(),
+                ItemVerb::Link,
+                link_req(&owned_handle, false),
+            )
+            .await
+            .is_ok()
+        );
+
+        // 6. 父定时继承 A 的 worker，关联到 B 被拒，关联到 A 幂等成功。
+        let mut cron_worker_spec = NewSession::new("assistant")
+            .kind(SessionKind::Task)
+            .title("定时派出的");
+        cron_worker_spec.parent_session = Some(cron_session.id.clone());
+        let cron_worker = core.create_session(cron_worker_spec).await.unwrap();
+        let cron_worker_handle = handle_of(&cron_worker);
+        let err = act(
+            state,
+            &idempotency,
+            item_b.id.clone(),
+            ItemVerb::Link,
+            link_req(&cron_worker_handle, false),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.0.code, ErrorCode::Conflict, "{err:?}");
+        assert!(
+            act(
+                state,
+                &idempotency,
+                item_a.id.clone(),
+                ItemVerb::Link,
+                link_req(&cron_worker_handle, false),
+            )
+            .await
+            .is_ok()
+        );
+
+        // 7. 存量冲突数据一致性：绕过校验强行在 B 上写一条指向 owned_worker 的旧 link，
+        // `item_workers` 与 `activity::overview` 都应仍把 owned_worker 归给 A。
+        state
+            .items
+            .apply(
+                &item_b.id,
+                ItemVerb::Link,
+                &link_req(&owned_handle, false),
+                &Caller::Operator,
+            )
+            .await
+            .unwrap();
+        let item_a_now = state.items.get(&item_a.id).await.unwrap();
+        let item_b_now = state.items.get(&item_b.id).await.unwrap();
+        let a_workers = items::item_workers(core, &item_a_now).await.unwrap();
+        let b_workers = items::item_workers(core, &item_b_now).await.unwrap();
+        assert!(
+            a_workers.iter().any(|w| w.handle == owned_handle),
+            "owned_worker 归 A：{a_workers:?}"
+        );
+        assert!(
+            !b_workers.iter().any(|w| w.handle == owned_handle),
+            "存量冲突 link 不能让 B 接管 A 的 worker：{b_workers:?}"
+        );
+
+        let activity = super::super::activity::overview(state, ActivityQuery::default())
+            .await
+            .unwrap();
+        let row_a = activity
+            .tracked
+            .items
+            .iter()
+            .find(|r| r.matter.id == item_a.id)
+            .unwrap();
+        let row_b = activity
+            .tracked
+            .items
+            .iter()
+            .find(|r| r.matter.id == item_b.id)
+            .unwrap();
+        assert_eq!(row_a.attached_count, 3, "free + owned + cron_worker 都归 A");
+        assert_eq!(
+            row_b.attached_count, 0,
+            "存量冲突 link 不能让 B 显示 A 的 worker"
+        );
+
+        // 8. 详情页与 Activity 一致：A 详情能看到手动挂上的 free_worker，B 详情看不到 owned_worker。
+        let (status_a, detail_a) = gateway
+            .get_json(&format!("/v1/matters/{}", item_a.id))
+            .await;
+        assert_eq!(status_a, 200, "{detail_a}");
+        let acts_a = detail_a["overview"]["activity"].as_array().unwrap();
+        assert!(
+            acts_a
+                .iter()
+                .any(|entry| entry["task"]["handle"].as_str() == Some(free_handle.as_str())),
+            "手动关联的无主 worker 应出现在 A 详情里：{acts_a:?}"
+        );
+        let (status_b, detail_b) = gateway
+            .get_json(&format!("/v1/matters/{}", item_b.id))
+            .await;
+        assert_eq!(status_b, 200, "{detail_b}");
+        let acts_b = detail_b["overview"]["activity"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        assert!(
+            !acts_b
+                .iter()
+                .any(|entry| entry["task"]["handle"].as_str() == Some(owned_handle.as_str())),
+            "A 的 worker 不应出现在 B 详情里：{acts_b:?}"
+        );
+
+        // 9. `--remove` 可以摘掉存量失效/冲突链接。
+        let removed = act(
+            state,
+            &idempotency,
+            item_b.id.clone(),
+            ItemVerb::Link,
+            link_req(&owned_handle, true),
+        )
+        .await
+        .unwrap();
+        assert!(removed.item.links.is_empty());
+
+        // 10. `mark_asked` 遇到已结案事项直接报错，不静默吞掉。
+        act(
+            state,
+            &idempotency,
+            item_b.id.clone(),
+            ItemVerb::Done,
+            ItemActionRequest::default(),
+        )
+        .await
+        .unwrap();
+        let err = mark_asked(state, &item_b.id)
+            .await
+            .expect_err("已结案事项 mark_asked 必须报错");
+        assert_eq!(err.0.code, ErrorCode::Conflict, "{err:?}");
     }
 }

@@ -20,6 +20,7 @@ pub struct MemCronRepo {
 #[derive(Debug, Default)]
 struct CronState {
     jobs: BTreeMap<CronJobId, CronJob>,
+    keys: BTreeMap<String, (String, CronJobId)>,
     firings: Vec<CronFiring>,
 }
 
@@ -53,6 +54,49 @@ impl CronRepo for MemCronRepo {
         }
         state.jobs.insert(job.id.clone(), job.clone());
         Ok(job)
+    }
+
+    async fn lookup_request_key(
+        &self,
+        request_key: &str,
+        request_hash: &str,
+    ) -> Result<Option<CronCreateOutcome>, RepoError> {
+        let state = self.state.lock().expect("cron");
+        let Some((stored_hash, id)) = state.keys.get(request_key) else {
+            return Ok(None);
+        };
+        let Some(job) = state.jobs.get(id) else {
+            return Ok(None);
+        };
+        if stored_hash != request_hash {
+            return Ok(Some(CronCreateOutcome::Conflict));
+        }
+        Ok(Some(CronCreateOutcome::Deduplicated(job.clone())))
+    }
+
+    async fn create_idempotent(
+        &self,
+        mut job: CronJob,
+        request_key: &str,
+        request_hash: &str,
+    ) -> Result<CronCreateOutcome, RepoError> {
+        let mut state = self.state.lock().expect("cron");
+        if let Some((stored_hash, id)) = state.keys.get(request_key)
+            && let Some(existing) = state.jobs.get(id)
+        {
+            return Ok(if stored_hash != request_hash {
+                CronCreateOutcome::Conflict
+            } else {
+                CronCreateOutcome::Deduplicated(existing.clone())
+            });
+        }
+        job.version = job.version.max(1);
+        state.keys.insert(
+            request_key.to_owned(),
+            (request_hash.to_owned(), job.id.clone()),
+        );
+        state.jobs.insert(job.id.clone(), job.clone());
+        Ok(CronCreateOutcome::Created(job))
     }
 
     async fn advance(
@@ -95,7 +139,12 @@ impl CronRepo for MemCronRepo {
     }
 
     async fn remove(&self, id: &CronJobId) -> Result<bool, RepoError> {
-        Ok(self.state.lock().expect("cron").jobs.remove(id).is_some())
+        let mut state = self.state.lock().expect("cron");
+        let removed = state.jobs.remove(id).is_some();
+        if removed {
+            state.keys.retain(|_, (_, job_id)| job_id != id);
+        }
+        Ok(removed)
     }
 
     async fn due(&self, now: Timestamp) -> Result<Vec<CronJob>, RepoError> {

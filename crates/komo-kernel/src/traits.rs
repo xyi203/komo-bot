@@ -196,6 +196,17 @@ pub trait OutputWriter: Send + Sync {
 /// 一个 [`CronJob`] 就是一个带定时的目标：`id` 是目标 id，`name` 是目标标题。生产实现
 /// （`komo-store`）读写 `matters` 表里的定时列；改它们不升目标的 `revision`（版本号只管
 /// 内容修改，网页编辑目标才不会因为一次定时运行而冲突）。
+/// 幂等创建一条重复 automation 的结果。
+#[derive(Debug, Clone, PartialEq)]
+pub enum CronCreateOutcome {
+    /// 新建的。
+    Created(CronJob),
+    /// 同 `request_key` 同内容：返回已有的那条，没有再建。
+    Deduplicated(CronJob),
+    /// 同 `request_key` 但内容不同（调用方应拒绝为 `RequestKeyConflict`）。
+    Conflict,
+}
+
 #[async_trait]
 pub trait CronRepo: Send + Sync {
     async fn list(&self) -> Result<Vec<CronJob>, RepoError>;
@@ -204,6 +215,22 @@ pub trait CronRepo: Send + Sync {
 
     /// 设置或整体替换一个目标的定时。**定时版本递增**（目标必须已存在）。
     async fn put(&self, job: CronJob) -> Result<CronJob, RepoError>;
+
+    /// 按持久化幂等请求键查已有 automation：没见过答 `None`；哈希一致答
+    /// `Some(CronCreateOutcome::Deduplicated(..))`；哈希不同答 `Some(CronCreateOutcome::Conflict)`。
+    async fn lookup_request_key(
+        &self,
+        request_key: &str,
+        request_hash: &str,
+    ) -> Result<Option<CronCreateOutcome>, RepoError>;
+
+    /// 在单个写事务里按 `request_key` 幂等创建一条重复 automation。
+    async fn create_idempotent(
+        &self,
+        job: CronJob,
+        request_key: &str,
+        request_hash: &str,
+    ) -> Result<CronCreateOutcome, RepoError>;
 
     /// 只写调度状态：下一个槽位、生命周期、触发层面的错误。
     ///

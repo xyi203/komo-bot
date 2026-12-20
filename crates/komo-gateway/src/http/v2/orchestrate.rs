@@ -350,6 +350,9 @@ pub(super) async fn worker_send(
         Some(raw) => Some(items::open_item(state, raw).await?.id.to_string()),
         None => None,
     };
+    if let Some(item_id) = item.as_deref() {
+        items::check_worker_send_item(state, caller.who.conversation, handle, item_id).await?;
+    }
     let reply = core
         .harness
         .worker_send(

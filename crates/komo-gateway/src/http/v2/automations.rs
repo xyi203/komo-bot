@@ -424,14 +424,42 @@ fn leaves_sandbox(
     bot != default_bot && sandbox != komo_kernel::types::agent::SandboxMode::Full
 }
 
+fn request_key_conflict(key: &str) -> ApiFailure {
+    ApiFailure::new(
+        komo_kernel::protocol::http::ErrorCode::RequestKeyConflict,
+        format!("请求键 {key} 上一次对应的是另一份内容"),
+    )
+}
+
+fn recurring_reply(job: &CronJob) -> CommandReply {
+    let summary = cron_summary(job);
+    CommandReply {
+        text: format!(
+            "已登记 #{}「{}」（{}）",
+            summary.id, job.name, summary.schedule
+        ),
+        handle: Some(summary.id),
+    }
+}
+
 async fn create_recurring(api: &Api, request: AutomationCreateRequest) -> ApiResult<CommandReply> {
     let state = &api.state;
     let hash = komo_kernel::types::digest::ContentHash::of_json(&request).map_err(internal)?;
-    if let Some(previous) = api
-        .idempotency
-        .lookup_operation::<CommandReply>(Some(&request.request_key), &hash)?
+    if let Some(found) = state
+        .cron
+        .lookup_request_key(request.request_key.as_str(), hash.as_str())
+        .await
+        .map_err(internal)?
     {
-        return Ok(previous);
+        return match found {
+            komo_kernel::traits::CronCreateOutcome::Created(job)
+            | komo_kernel::traits::CronCreateOutcome::Deduplicated(job) => {
+                Ok(recurring_reply(&job))
+            }
+            komo_kernel::traits::CronCreateOutcome::Conflict => {
+                Err(request_key_conflict(request.request_key.as_str()))
+            }
+        };
     }
     let schedule = match (&request.every, &request.cron) {
         (Some(every), _) => every_to_cron(
@@ -526,28 +554,33 @@ async fn create_recurring(api: &Api, request: AutomationCreateRequest) -> ApiRes
         job.advance(state.clock.now(), &zones)
             .map_err(|error| ApiFailure::invalid(error.to_string()))?;
     }
-    let job = schedule::store_job(state, job, true).await?;
-    let summary = cron_summary(&job);
-    let reply = CommandReply {
-        text: format!(
-            "已登记 #{}「{}」（{}）",
-            summary.id, job.name, summary.schedule
-        ),
-        handle: Some(summary.id.clone()),
+    let (job, created) = match state
+        .cron
+        .create_idempotent(job, request.request_key.as_str(), hash.as_str())
+        .await
+        .map_err(|error| ApiFailure::from(crate::service::error::OperationError::from(error)))?
+    {
+        komo_kernel::traits::CronCreateOutcome::Created(job) => (job, true),
+        komo_kernel::traits::CronCreateOutcome::Deduplicated(job) => (job, false),
+        komo_kernel::traits::CronCreateOutcome::Conflict => {
+            return Err(request_key_conflict(request.request_key.as_str()));
+        }
     };
-    api.idempotency
-        .remember(Some(&request.request_key), &hash, &reply);
-    // 这一轮回复下面出一行「建了定时：…」（`docs/redesign-product.md` §4.2）。
-    crate::service::background_runs::remember(
-        state,
-        request.caller.as_ref(),
-        request.request_key.as_str(),
-        komo_kernel::protocol::background::RunReceiptKind::Automation,
-        &summary.id,
-        &job.name,
-        &summary.schedule,
-    )
-    .await;
+    let summary = cron_summary(&job);
+    let reply = recurring_reply(&job);
+    if created {
+        // 这一轮回复下面出一行「建了定时：…」（`docs/redesign-product.md` §4.2）。
+        crate::service::background_runs::remember(
+            state,
+            request.caller.as_ref(),
+            request.request_key.as_str(),
+            komo_kernel::protocol::background::RunReceiptKind::Automation,
+            &summary.id,
+            &job.name,
+            &summary.schedule,
+        )
+        .await;
+    }
     Ok(reply)
 }
 
@@ -787,5 +820,73 @@ mod tests {
         assert!(parse_until("2026-12-17T08:00:00+08:00", now).is_err());
         assert!(parse_until("2026-12-18T08:00:00+08:00", now).is_ok());
         assert!(parse_until("later", now).is_err());
+    }
+
+    /// 跨重启（全新 Gateway 实例、空内存幂等缓存）重复提交同一 request_key 返回同一条 Automation，
+    /// 不产生重复记录；同一键换内容返回 409。覆盖周期与条件等待两类。
+    #[tokio::test]
+    async fn recurring_and_precheck_creation_is_idempotent_across_gateway_restart() {
+        use crate::service::test_support::harness::{FakeLlm, GatewayBuilder, config_toml};
+
+        let mut gateway = GatewayBuilder::new(&config_toml(""))
+            .fake_llm(FakeLlm::new(vec![]))
+            .start()
+            .await;
+
+        let recurring = serde_json::json!({
+            "request_key": "auto-req-recurring-1",
+            "every": "1h",
+            "title": "每小时巡检",
+            "prompt": "检查线上 5xx"
+        });
+        let (status, body) = gateway
+            .post_json("/v1/automations", recurring.clone())
+            .await;
+        assert_eq!(status, 200, "{body}");
+        let first_id = body["handle"].as_str().unwrap().to_owned();
+
+        let precheck = serde_json::json!({
+            "request_key": "auto-req-precheck-1",
+            "every": "5m",
+            "title": "等 CI 通过",
+            "prompt": "汇报 CI 结果",
+            "precheck": "true",
+            "once": true
+        });
+        let (status, body) = gateway.post_json("/v1/automations", precheck.clone()).await;
+        assert_eq!(status, 200, "{body}");
+        let first_precheck_id = body["handle"].as_str().unwrap().to_owned();
+
+        // 重启 Gateway：全新的进程内 Idempotency 缓存，同一个 aux.db。
+        gateway.restart_with(&config_toml("")).await;
+
+        let (status, body) = gateway.post_json("/v1/automations", recurring).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["handle"].as_str(), Some(first_id.as_str()));
+
+        let (status, body) = gateway.post_json("/v1/automations", precheck).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["handle"].as_str(), Some(first_precheck_id.as_str()));
+
+        // 同键不同内容：409 冲突。
+        let conflict = serde_json::json!({
+            "request_key": "auto-req-recurring-1",
+            "every": "1h",
+            "title": "改成别的内容",
+            "prompt": "另一个提示词"
+        });
+        let (status, body) = gateway.post_json("/v1/automations", conflict).await;
+        assert_eq!(status, 409, "{body}");
+
+        let (_, list) = gateway.get_json("/v1/automations?all=true").await;
+        let recurring_rows: Vec<&serde_json::Value> = list["automations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| {
+                row["kind"].as_str() == Some("every") && !row["builtin"].as_bool().unwrap_or(false)
+            })
+            .collect();
+        assert_eq!(recurring_rows.len(), 2, "{recurring_rows:?}");
     }
 }

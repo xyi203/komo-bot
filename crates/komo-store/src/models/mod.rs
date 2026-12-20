@@ -115,6 +115,7 @@ pub const INDEXES: &[&str] = &[
     r#"CREATE INDEX IF NOT EXISTS "matter_events_item" ON "matter_events" ("item_id", "at")"#,
     r#"CREATE INDEX IF NOT EXISTS "automations_next_run" ON "automations" ("next_run_at")"#,
     r#"CREATE INDEX IF NOT EXISTS "automations_item" ON "automations" ("item_id")"#,
+    r#"CREATE UNIQUE INDEX IF NOT EXISTS "automations_request_key" ON "automations" ("request_key")"#,
     r#"CREATE INDEX IF NOT EXISTS "memory_evidence_memory" ON "memory_evidence" ("memory_id")"#,
     r#"CREATE INDEX IF NOT EXISTS "memory_vectors_memory" ON "memory_vectors" ("memory_id", "generation")"#,
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "suggestions_request_key" ON "suggestions" ("request_key")"#,

@@ -192,14 +192,28 @@ impl ItemManager {
     }
 
     /// Gateway 在 `ask` / 答复之后推 `needs_you` 的进出（不是用户或模型能直接说的动词）。
+    /// 两者都是幂等的状态推进，遇并发 `VersionConflict` 自动重试数次；其余错误原样返回。
     pub async fn apply_internal(
         &self,
         id: &ItemId,
         change: ItemChange,
     ) -> Result<Item, ItemFailure> {
+        const MAX_ATTEMPTS: usize = 4;
         let request = ItemActionRequest::default();
-        self.apply_change(id, change, &request, &Caller::Operator)
-            .await
+        let mut attempt = 0;
+        loop {
+            match self
+                .apply_change(id, change.clone(), &request, &Caller::Operator)
+                .await
+            {
+                Err(ItemFailure::Repo(RepoError::VersionConflict { .. }))
+                    if attempt + 1 < MAX_ATTEMPTS =>
+                {
+                    attempt += 1;
+                }
+                other => return other,
+            }
+        }
     }
 
     async fn apply_change(
@@ -1023,5 +1037,94 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(answered.status, ItemStatus::InProgress);
+    }
+
+    /// 包装一个 ItemRepo，可按需让 `put` 返回一次或多次错误。
+    struct FlakyPutRepo {
+        inner: Arc<dyn ItemRepo>,
+        failures: std::sync::Mutex<std::collections::VecDeque<RepoError>>,
+    }
+
+    #[async_trait]
+    impl ItemRepo for FlakyPutRepo {
+        async fn get(&self, id: &ItemId) -> Result<Option<Item>, RepoError> {
+            self.inner.get(id).await
+        }
+        async fn list(&self, include_closed: bool) -> Result<Vec<Item>, RepoError> {
+            self.inner.list(include_closed).await
+        }
+        async fn put(&self, item: Item, expected_revision: Option<u32>) -> Result<Item, RepoError> {
+            if let Some(error) = self.failures.lock().unwrap().pop_front() {
+                return Err(error);
+            }
+            self.inner.put(item, expected_revision).await
+        }
+        async fn chat(&self, id: &ItemId) -> Result<Option<String>, RepoError> {
+            self.inner.chat(id).await
+        }
+        async fn chats(&self) -> Result<Vec<(ItemId, String)>, RepoError> {
+            self.inner.chats().await
+        }
+        async fn set_chat(&self, id: &ItemId, chat: Option<String>) -> Result<(), RepoError> {
+            self.inner.set_chat(id, chat).await
+        }
+        async fn set_assignee(
+            &self,
+            id: &ItemId,
+            assignee: Option<String>,
+        ) -> Result<(), RepoError> {
+            self.inner.set_assignee(id, assignee).await
+        }
+        async fn events(
+            &self,
+            id: &ItemId,
+        ) -> Result<Vec<komo_kernel::types::item::ItemEvent>, RepoError> {
+            self.inner.events(id).await
+        }
+    }
+
+    /// `apply_internal` 遇并发 `VersionConflict` 会重试并成功；遇到非冲突存储错误直接向上传播。
+    #[tokio::test]
+    async fn apply_internal_retries_version_conflict_and_propagates_storage_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::connect(dir.path().join("aux.db")).await.unwrap();
+        let flaky = Arc::new(FlakyPutRepo {
+            inner: Arc::new(TursoItemRepo::new(db)),
+            failures: std::sync::Mutex::new(std::collections::VecDeque::new()),
+        });
+        let manager = ItemManager::new(flaky.clone(), Arc::new(Events), Arc::new(FixedClock));
+        let item = manager
+            .add(&add_item("发布观察"), &Caller::Operator)
+            .await
+            .unwrap();
+
+        flaky
+            .failures
+            .lock()
+            .unwrap()
+            .push_back(RepoError::VersionConflict {
+                expected: 1,
+                actual: 2,
+            });
+        let asked = manager
+            .apply_internal(&item.id, ItemChange::Asked)
+            .await
+            .expect("一次版本冲突应重试成功");
+        assert_eq!(asked.status, ItemStatus::NeedsYou);
+
+        flaky
+            .failures
+            .lock()
+            .unwrap()
+            .push_back(RepoError::Other("disk full".into()));
+        let error = manager
+            .apply_internal(&item.id, ItemChange::Answered)
+            .await
+            .expect_err("存储错误不能静默吞掉");
+        assert!(error.to_string().contains("disk full"), "{error}");
+        assert_eq!(
+            manager.get(&item.id).await.unwrap().status,
+            ItemStatus::NeedsYou
+        );
     }
 }

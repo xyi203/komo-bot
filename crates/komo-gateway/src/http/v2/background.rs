@@ -7,7 +7,6 @@ use komo_kernel::protocol::background::{RunReceiptsResponse, RunRecordsQuery, Ru
 
 use crate::http::Api;
 use crate::http::error::ApiResult;
-use crate::service::background_runs;
 
 pub fn routes() -> Router<Api> {
     Router::new()
@@ -20,7 +19,7 @@ async fn run_records(
     State(api): State<Api>,
     Query(query): Query<RunRecordsQuery>,
 ) -> ApiResult<Json<RunRecordsResponse>> {
-    Ok(Json(background_runs::run_records(&api.state, query).await?))
+    Ok(Json(api.state.app.workers().run_records(query).await?))
 }
 
 /// 这个会话各轮的回执（派出 worker、建定时），按时间先后。
@@ -28,6 +27,5 @@ async fn receipts(
     State(api): State<Api>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<RunReceiptsResponse>> {
-    api.state.core()?.session(&id).await?;
-    Ok(Json(background_runs::receipts(&api.state, &id).await?))
+    Ok(Json(api.state.app.workers().receipts(&id).await?))
 }

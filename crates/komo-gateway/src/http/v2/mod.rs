@@ -15,7 +15,6 @@
 //! | `jobs` | `/v1/bg`（后台作业清单、停、等） | S4 |
 //! | `tasks` | `GET /v1/tasks`（任务清单，只读投影）、`POST /v1/tasks`（派 worker）、`POST /v1/tasks/{h}/inputs`、`GET /v1/tasks/{h}`（进度） | T1、S4b |
 //! | `automations` | `komo automation`：一次性（定时唤醒）与重复（Cron）的 create / list / show / remove / run / runs | S4c |
-//! | `orchestrate` | worker 命令的业务（路由在 `tasks`、`jobs`） | S4b |
 //! | `items` | `komo item comment|answer`（Item 的评论日志、向用户提问与答复） | 5c |
 //! | `changes` | 每轮改了哪些文件与逐文件对比（只活在进程里） | — |
 //! | `bot_messages` | `komo bot send|reply|inbox|list`、bot 面板的往来、事项换负责人（`docs/redesign-bots.md` §3、§4） | — |
@@ -30,7 +29,6 @@ pub mod interventions;
 pub mod items;
 pub mod jobs;
 pub mod look_around;
-mod orchestrate;
 pub mod runs;
 pub mod sessions;
 pub mod tasks;

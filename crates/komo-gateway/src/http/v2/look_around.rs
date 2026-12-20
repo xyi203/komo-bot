@@ -12,8 +12,8 @@ use komo_kernel::types::ids::{RunId, SessionId};
 use komo_kernel::types::suggestion::SuggestionStatus;
 use komo_runtime::durable::harness::Harness;
 
-use super::orchestrate::resolve_caller;
 use super::sessions::flag;
+use crate::app::worker::resolve_caller;
 use crate::http::Api;
 use crate::http::error::{ApiFailure, ApiResult};
 use crate::service::durable::sessions::SessionError;

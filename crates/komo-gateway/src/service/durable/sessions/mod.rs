@@ -20,8 +20,6 @@ pub mod runs;
 pub mod search;
 #[cfg(test)]
 mod session_tests;
-pub mod task_list;
-pub mod tasks;
 pub mod titles;
 pub mod tree;
 
@@ -44,7 +42,7 @@ use agent_doc::AgentDoc;
 /// 来源 `home`：主会话的 `source`（旧 komo 的 `HOME_ORIGIN`）。
 pub const HOME_SOURCE: &str = "home";
 
-const SCAN_PAGE: usize = 256;
+pub(crate) const SCAN_PAGE: usize = 256;
 
 /// 会话服务层的错误。
 #[derive(Debug, thiserror::Error)]
@@ -293,7 +291,7 @@ pub struct SessionListPage {
 /// 更大，只会出现在第一页之前，不会挤进后面的页造成重复或漏项；翻页期间被删的只是不再出现。
 /// 编码成十六进制，客户端只原样带回，不解读。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionPageCursor(SessionCursor);
+pub struct SessionPageCursor(pub(crate) SessionCursor);
 
 impl SessionPageCursor {
     pub fn encode(&self) -> String {

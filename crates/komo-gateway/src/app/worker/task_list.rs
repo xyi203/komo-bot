@@ -49,13 +49,13 @@ use komo_kernel::types::ids::{ItemId, SessionId};
 use komo_runtime::durable::harness::orchestration::jobs;
 use komo_runtime::durable::harness::{Harness, task_doc};
 
-use super::super::DurableCore;
-use super::{SCAN_PAGE, SessionError, SessionPageCursor, time_of};
+use crate::service::durable::DurableCore;
+use crate::service::durable::sessions::{SCAN_PAGE, SessionError, SessionPageCursor, time_of};
 
 /// 任务清单的一页。
-pub struct TaskPage {
-    pub tasks: Vec<TaskSummary>,
-    pub next: Option<SessionPageCursor>,
+pub(crate) struct TaskPage {
+    pub(crate) tasks: Vec<TaskSummary>,
+    pub(crate) next: Option<SessionPageCursor>,
 }
 
 /// 默认只要活着的；`all` 把归档的（`closing` / `deleted`）带上。`purged` 都不列。
@@ -82,7 +82,8 @@ fn source_of(kind: SessionKind) -> Option<TaskSource> {
 
 impl DurableCore {
     /// 任务清单的一页（最新的在前）。`limit` 为空 = 全部。
-    pub async fn task_page(
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) async fn task_page(
         &self,
         all: bool,
         limit: Option<usize>,
@@ -92,7 +93,7 @@ impl DurableCore {
     }
 
     /// [`task_page`](Self::task_page)，可只要带着某个目标的键的任务。
-    pub async fn task_page_for_goal(
+    pub(crate) async fn task_page_for_goal(
         &self,
         all: bool,
         goal: Option<&ItemId>,
@@ -220,7 +221,7 @@ impl DurableCore {
     }
 
     /// 单条任务会话的摘要（含是否停在待答复介入与后台作业计数），给 `GET /v1/workers/{id}` 直查详情用。
-    pub async fn task_summary_for(
+    pub(crate) async fn task_summary_for(
         &self,
         record: &SessionRecord,
         background: &[jobs::BackgroundJob],
@@ -306,7 +307,7 @@ impl DurableCore {
     /// [`archive_session`](Self::archive_session)（不带 `stop`，扫完到归档之间又跑起来的被拒、跳过）。
     /// 保留期是派出时的 `--keep`（`komo.task.keepSecs`），没给就是 `default_days` 天；为 0 不归档。
     /// 返回归档了的会话 id。
-    pub async fn archive_expired_workers(
+    pub(crate) async fn archive_expired_workers(
         &self,
         now_ms: i64,
         default_days: u32,

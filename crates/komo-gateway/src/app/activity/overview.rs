@@ -440,7 +440,7 @@ pub(crate) async fn worker_detail(app: &App, id: &str) -> OperationResult<Worker
     let bot_id = bot_of_session(core, Some(&record.id), &default).await;
     let bot = bot_info(&snapshot, &bot_id);
 
-    let jobs = crate::service::jobs::summaries_from(core, records, true)
+    let jobs = crate::app::worker::jobs::summaries_from(core, records, true)
         .await?
         .into_iter()
         .filter(|summary| summary.session.as_ref() == Some(&task.session))

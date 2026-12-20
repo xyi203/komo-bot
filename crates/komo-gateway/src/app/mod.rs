@@ -14,6 +14,7 @@ pub mod events;
 pub mod item;
 pub mod memory;
 pub mod notify;
+pub mod worker;
 
 pub(crate) use app::build_stream;
 pub use app::{

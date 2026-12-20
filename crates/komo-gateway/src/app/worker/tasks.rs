@@ -19,16 +19,17 @@
 use komo_kernel::durable::{ConversationId, SessionKind, SessionLifecycle};
 use komo_kernel::types::handle::{self as short, short_handle};
 
-use super::super::DurableCore;
+use crate::service::durable::DurableCore;
 
 /// 任务短号：`#` 加子 conversation 的 6 位短号。
-pub fn handle(conversation: ConversationId) -> String {
+pub(crate) fn handle(conversation: ConversationId) -> String {
     format!("#{}", short_handle(conversation.get()))
 }
 
 /// 模型 / 操作者写的任务短号可能指的子 conversation（`k3x9qa`、`#K3X9QA`，老的 `#12` 也收）。
 /// 不止一个候选时由调用方在自己的范围里认。
-pub fn parse_handle(raw: &str) -> Vec<ConversationId> {
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn parse_handle(raw: &str) -> Vec<ConversationId> {
     short::parse_handle(raw)
         .into_iter()
         .map(ConversationId::new)
@@ -37,7 +38,8 @@ pub fn parse_handle(raw: &str) -> Vec<ConversationId> {
 
 /// 一个任务现在跑到哪了（一句话的口径）。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TaskPhase {
+#[allow(dead_code)]
+pub(crate) enum TaskPhase {
     /// 有一条 run 在跑，已经跑了这么多轮。
     Running { rounds: u32 },
     /// 没有在跑的 run，收件箱里排着输入。
@@ -49,26 +51,28 @@ pub enum TaskPhase {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TaskLine {
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct TaskLine {
     /// 子 conversation，句柄见 [`handle`]。
-    pub conversation: ConversationId,
+    pub(crate) conversation: ConversationId,
     /// 任务会话的 Session ID。
-    pub session: String,
-    pub title: String,
+    pub(crate) session: String,
+    pub(crate) title: String,
     /// 派它的会话。
-    pub parent_session: Option<String>,
+    pub(crate) parent_session: Option<String>,
     /// 会话已被删除 / 正在关闭。
-    pub lifecycle: SessionLifecycle,
-    pub phase: TaskPhase,
+    pub(crate) lifecycle: SessionLifecycle,
+    pub(crate) phase: TaskPhase,
 }
 
 impl TaskLine {
-    pub fn handle(&self) -> String {
+    pub(crate) fn handle(&self) -> String {
         handle(self.conversation)
     }
 
     /// `#1lxxbx「查空调」· 运行中（第 2 轮）`。
-    pub fn render(&self) -> String {
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn render(&self) -> String {
         let phase = match &self.phase {
             TaskPhase::Running { rounds } => format!("运行中（已 {rounds} 轮）"),
             TaskPhase::Queued => "排队中".to_owned(),
@@ -92,7 +96,7 @@ impl TaskLine {
 impl DurableCore {
     /// 任务会话里那些"需要你判断"的消息前面挂的标签：`后台任务 #12「查空调」`。不是任务会话
     /// （或不存在）就是 `None`。
-    pub async fn task_label(&self, session: &str) -> Option<String> {
+    pub(crate) async fn task_label(&self, session: &str) -> Option<String> {
         let record = self.storage.session(session).await.ok()??;
         if record.kind != SessionKind::Task {
             return None;

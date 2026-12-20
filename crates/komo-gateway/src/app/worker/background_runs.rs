@@ -9,21 +9,21 @@ use komo_kernel::protocol::http::CallerIdentity;
 use komo_kernel::types::ids::{RunId, SessionId};
 use komo_store::{NewRunReceipt, TursoRunReceiptRepo};
 
-use super::durable::background::hidden_runs;
-use super::durable::sessions::{SessionError, state_of, time_of};
-use super::look_around::LOOK_AROUND_JOB_PREFIX;
-use super::state::GatewayState;
+use crate::app::App;
+use crate::service::durable::background::hidden_runs;
+use crate::service::durable::sessions::{SessionError, state_of, time_of};
+use crate::service::look_around::LOOK_AROUND_JOB_PREFIX;
 
 const DEFAULT_RECORDS: u32 = 50;
 const MAX_RECORDS: u32 = 500;
 
-fn repo(state: &GatewayState) -> TursoRunReceiptRepo {
-    TursoRunReceiptRepo::new(state.db.clone())
+fn repo(app: &App) -> TursoRunReceiptRepo {
+    TursoRunReceiptRepo::new(app.db.clone())
 }
 
 /// 在 Run 里做成了一件要出回执的事：记一行（终端里没有调用方就不记）。记不上只写日志——命令本身已经成了。
 pub(crate) async fn remember(
-    state: &GatewayState,
+    app: &App,
     caller: Option<&CallerIdentity>,
     request_key: &str,
     kind: RunReceiptKind,
@@ -45,23 +45,23 @@ pub(crate) async fn remember(
         title: title.to_owned(),
         detail: detail.to_owned(),
     };
-    if let Err(error) = repo(state).add(receipt, state.clock.now()).await {
+    if let Err(error) = repo(app).add(receipt, app.clock.now()).await {
         tracing::warn!(%error, kind, "回执没记上");
     }
 }
 
 /// `GET /v1/sessions/{id}/receipts`。
 pub(crate) async fn receipts(
-    state: &GatewayState,
+    app: &App,
     session: &str,
 ) -> Result<RunReceiptsResponse, SessionError> {
-    let rows = repo(state)
+    let rows = repo(app)
         .of_session(session)
         .await
         .map_err(|error| SessionError::Internal(error.to_string()))?;
     // 派出的 worker：按短号对上任务清单里这段对话派出的那条，交回后前端把回执行画成交回卡。
     let tasks = if rows.iter().any(|row| row.kind == "worker") {
-        let core = state
+        let core = app
             .core()
             .map_err(|error| SessionError::Internal(error.to_string()))?;
         let (workers, _) = core.worker_tasks(true, None).await?;
@@ -120,13 +120,13 @@ fn kind_of(source: Option<&str>, title: Option<&str>) -> (&'static str, Option<S
 
 /// `GET /v1/run-records`：看不见的后台会话，最新的在前。
 pub(crate) async fn run_records(
-    state: &GatewayState,
+    app: &App,
     query: RunRecordsQuery,
 ) -> Result<RunRecordsResponse, SessionError> {
-    let core = state
+    let core = app
         .core()
         .map_err(|error| SessionError::Internal(error.to_string()))?;
-    let days = state.snapshot().execution.hidden_run_retention_days;
+    let days = app.snapshot().execution.hidden_run_retention_days;
     let limit = query.limit.unwrap_or(DEFAULT_RECORDS).clamp(1, MAX_RECORDS) as usize;
     let mut records: Vec<_> = core
         .list_sessions(false)

@@ -12,7 +12,7 @@ use crate::app::App;
 
 const SWEEP_EVERY: Duration = Duration::from_secs(3600);
 
-pub fn spawn(state: &Arc<App>, shutdown: &Shutdown) {
+pub(crate) fn spawn(state: &Arc<App>, shutdown: &Shutdown) {
     let state = Arc::clone(state);
     let shutdown = shutdown.clone();
     tokio::spawn(async move {

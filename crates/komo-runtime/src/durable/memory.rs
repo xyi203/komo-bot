@@ -16,8 +16,8 @@ use komo_kernel::durable::legacy_events::legacy_events;
 use komo_kernel::durable::storage::{ConversationQuery, EntryQuery, SessionQuery, SubmissionQuery};
 use komo_kernel::durable::{
     ConversationId, ConversationRecord, Cursor, DocumentAddress, DocumentScope, EntryRecord,
-    InputState, ScanOrder, SessionKind as DurableSessionKind, SessionLifecycle, Storage,
-    StorageError, SubmissionKind, SubmissionRecord, legacy_ids,
+    InputState, ScanOrder, SessionKind, SessionLifecycle, Storage, StorageError, SubmissionKind,
+    SubmissionRecord, legacy_ids,
 };
 use komo_kernel::durable::{StorageWrite, records::InputMemory};
 use komo_kernel::events::{Event, EventPayload};
@@ -27,7 +27,6 @@ use komo_kernel::types::ids::{CronJobId, RunId, Seq, SessionId};
 use komo_kernel::types::memory::MemoryWork;
 use komo_kernel::types::plan::PlanSource;
 use komo_kernel::types::status::RunState;
-use komo_store::models::SessionKind;
 use serde::{Deserialize, Serialize};
 
 use crate::durable::{Engine, Subscription};
@@ -505,15 +504,6 @@ fn terminal_state(payload: &EventPayload) -> Option<RunState> {
     }
 }
 
-fn store_kind(kind: DurableSessionKind) -> SessionKind {
-    match kind {
-        DurableSessionKind::Main => SessionKind::Main,
-        DurableSessionKind::Task => SessionKind::Task,
-        // cron 会话在记忆这一层与普通会话一样；它的 run 靠来源（`PlanSource::Cron`）跳过。
-        DurableSessionKind::Normal | DurableSessionKind::Cron => SessionKind::Normal,
-    }
-}
-
 #[async_trait]
 impl MemoryWorkLog for DurableMemoryWork {
     async fn claim(
@@ -763,7 +753,7 @@ impl DurableMemoryWork {
                 continue;
             }
 
-            let from_cron = session.kind == DurableSessionKind::Cron
+            let from_cron = session.kind == SessionKind::Cron
                 || input_entry_kind(log, submission).is_some_and(|kind| kind == "cron.input");
             items.push(MemoryWorkItem {
                 run: run.clone(),
@@ -797,7 +787,7 @@ impl DurableMemoryWork {
         Ok(Some((
             MemoryBatch {
                 session: SessionId::from_raw(id),
-                kind: store_kind(session.kind),
+                kind: session.kind,
                 items,
                 events: Some(events),
             },

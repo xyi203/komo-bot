@@ -86,19 +86,19 @@ impl GatewayState {
     }
 
     /// 按**当前**快照造一个 Cron 调度器。
-    pub fn cron_scheduler(&self) -> komo_runtime::scheduler::CronScheduler {
+    pub fn cron_scheduler(&self) -> komo_runtime::cron::CronScheduler {
         self.app.cron_scheduler()
     }
 
     /// 这一轮扫描投出去的每一次触发都找个人盯着。
-    pub async fn watch_fired(&self, fired: &[komo_runtime::scheduler::Fired]) {
+    pub async fn watch_fired(&self, fired: &[komo_runtime::cron::Fired]) {
         self.app.watch_fired(fired).await;
     }
 
     /// 盯一次触发。
     pub fn watch_cron_run(
         &self,
-        fired: &komo_runtime::scheduler::Fired,
+        fired: &komo_runtime::cron::Fired,
         job: &komo_kernel::cron::CronJob,
         scheduled: bool,
     ) {

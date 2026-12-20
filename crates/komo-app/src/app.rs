@@ -502,19 +502,19 @@ impl App {
     }
 
     /// 按**当前**快照造一个 Cron 调度器。
-    pub fn cron_scheduler(self: &Arc<Self>) -> komo_runtime::scheduler::CronScheduler {
+    pub fn cron_scheduler(self: &Arc<Self>) -> komo_runtime::cron::CronScheduler {
         let target = self.durable_cron_target();
-        komo_runtime::scheduler::CronScheduler::new(
+        komo_runtime::cron::CronScheduler::new(
             Arc::clone(&self.cron),
             target,
             Arc::clone(&self.clock),
-            Arc::new(komo_runtime::scheduler::JiffZoneResolver::new()),
+            Arc::new(komo_runtime::cron::JiffZoneResolver::new()),
             self.snapshot().model.clone(),
         )
     }
 
     /// 这一轮扫描投出去的每一次触发都找个人盯着。
-    pub async fn watch_fired(self: &Arc<Self>, fired: &[komo_runtime::scheduler::Fired]) {
+    pub async fn watch_fired(self: &Arc<Self>, fired: &[komo_runtime::cron::Fired]) {
         for one in fired {
             let job = self.cron.get(&one.job).await.ok().flatten();
             match job {
@@ -536,7 +536,7 @@ impl App {
     /// 盯一次触发。`scheduled = false` 是手动 run：它没有触发记录，不回写状态。
     pub fn watch_cron_run(
         self: &Arc<Self>,
-        fired: &komo_runtime::scheduler::Fired,
+        fired: &komo_runtime::cron::Fired,
         job: &komo_kernel::cron::CronJob,
         scheduled: bool,
     ) {

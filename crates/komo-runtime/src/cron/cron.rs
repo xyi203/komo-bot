@@ -556,7 +556,7 @@ mod tests {
     use komo_kernel::test_support::{MemCronRepo, TestClock};
     use komo_kernel::types::ids::CronJobId;
 
-    use crate::scheduler::JiffZoneResolver;
+    use crate::cron::JiffZoneResolver;
 
     const NOW: Timestamp = jiff::Timestamp::constant(1789459200, 0) /* 2026-09-15T08:00:00Z */;
 

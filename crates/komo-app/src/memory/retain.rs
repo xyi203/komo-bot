@@ -19,6 +19,7 @@ use crate::config::ConfigHolder;
 use crate::evidence::HANDBACK_KEY_PREFIXES;
 use crate::secrets::redact_secrets;
 use jiff::SignedDuration;
+use komo_kernel::durable::SessionKind;
 use komo_kernel::events::{Event, EventPayload};
 use komo_kernel::traits::{Clock, SessionEvents, StoreError};
 use komo_kernel::types::agent::MemoryMode;
@@ -28,7 +29,6 @@ use komo_kernel::types::plan::PlanSource;
 use komo_kernel::types::status::RunState;
 use komo_kernel::types::turn::ToolCallRequest;
 use komo_runtime::durable::memory::{MemoryBatch, MemoryWorkItem, MemoryWorkLog};
-use komo_store::models::SessionKind;
 
 use super::backend::{Backend, Retain};
 

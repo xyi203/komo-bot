@@ -1,6 +1,6 @@
 //! Durable 模式的 cron（`docs/storage-durable-d5.md` §4 W3b、决定 4 / 9）。
 //!
-//! 调度器（`komo_runtime::scheduler::CronScheduler`）只管「到期 → 重叠判定 → 占位 → 投出」；
+//! 调度器（`komo_runtime::cron::CronScheduler`）只管「到期 → 重叠判定 → 占位 → 投出」；
 //! 这里是 Durable 的**投出**：[`DurableCronTarget`] 实现 `CronTarget`。
 //!
 //! # 跨库幂等
@@ -36,10 +36,10 @@ use komo_kernel::types::digest::ContentHash;
 use komo_kernel::types::ids::CronJobId;
 use komo_kernel::types::model::ModelConfig;
 use komo_kernel::types::tool::CancelToken;
+use komo_runtime::cron::{CronError, CronTarget, FireSpec, FiredRef, firing_key, model_for};
 use komo_runtime::durable::DurableError;
 use komo_runtime::durable::harness::inbox::Admitted;
 use komo_runtime::durable::harness::{InputEntry, SubmissionDraft, WhenBusy, WriteDraft};
-use komo_runtime::scheduler::{CronError, CronTarget, FireSpec, FiredRef, firing_key, model_for};
 use serde_json::{Value, json};
 
 use crate::App;
@@ -568,7 +568,7 @@ async fn recover_one(state: &Arc<App>, job: &CronJob, firing: CronFiring) {
             return;
         }
     };
-    let fired = komo_runtime::scheduler::Fired {
+    let fired = komo_runtime::cron::Fired {
         job: job.id.clone(),
         job_version: firing.job_version,
         run,

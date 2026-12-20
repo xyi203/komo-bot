@@ -188,7 +188,7 @@ pub fn build_job(
         None => {}
     }
 
-    let zones = komo_runtime::scheduler::JiffZoneResolver::new();
+    let zones = komo_runtime::cron::JiffZoneResolver::new();
     if job.status == JobStatus::Active
         && let Err(error) = job.advance(now, &zones)
     {
@@ -329,7 +329,7 @@ fn trigger_of(
     zone: &TimeZone,
     now: jiff::Timestamp,
 ) -> Result<Trigger, OperationError> {
-    let zones = komo_runtime::scheduler::JiffZoneResolver::new();
+    let zones = komo_runtime::cron::JiffZoneResolver::new();
     parse_schedule(schedule, zone, now, &zones).map_err(|error| {
         // 时区不认识时把"该写什么"一起说出来：IANA 名字不是一个人能猜的形状。
         if matches!(

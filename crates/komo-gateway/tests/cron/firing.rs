@@ -65,7 +65,7 @@ async fn a_restart_does_not_create_the_same_firing_twice() {
     assert!(second.fired.is_empty(), "同一计划时间不再投：{second:?}");
     assert_eq!(
         second.skipped[0].reason,
-        komo_runtime::scheduler::SkipReason::AlreadyFired
+        komo_runtime::cron::SkipReason::AlreadyFired
     );
 
     let firings = gw.firings(&job.id).await;
@@ -107,7 +107,7 @@ async fn an_overlapping_slot_is_skipped_and_leaves_a_trace() {
     assert!(second.fired.is_empty(), "{second:?}");
     assert_eq!(
         second.skipped[0].reason,
-        komo_runtime::scheduler::SkipReason::Overlap
+        komo_runtime::cron::SkipReason::Overlap
     );
 
     let firings = gw.firings(&job.id).await;
@@ -254,7 +254,7 @@ async fn a_firing_creates_a_cron_session_carrying_the_job_overrides() {
 /// 重启幂等：同一个预分配的 Session ID 再投一次，只取回原来的 Run，不再建会话。
 #[tokio::test]
 async fn firing_twice_with_the_same_session_returns_the_same_run() {
-    use komo_runtime::scheduler::{FireSpec, firing_key};
+    use komo_runtime::cron::{FireSpec, firing_key};
 
     let home = Home::new();
     let gw = home.start(FakeLlm::always(vec![text_round(1, "好")])).await;
@@ -282,7 +282,7 @@ async fn firing_twice_with_the_same_session_returns_the_same_run() {
 /// 「到截止时间仍未满足」的抬头，不能和条件满足混在一起。
 #[tokio::test]
 async fn a_deadline_firing_without_a_wake_session_still_says_it_timed_out() {
-    use komo_runtime::scheduler::{FireSpec, firing_key};
+    use komo_runtime::cron::{FireSpec, firing_key};
 
     let home = Home::new();
     let gw = home.start(FakeLlm::always(vec![text_round(1, "好")])).await;

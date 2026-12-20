@@ -14,8 +14,8 @@ use komo_kernel::traits::SuggestionAddOutcome;
 use komo_kernel::types::agent::{AgentProfile, ResolveBotError};
 use komo_kernel::types::ids::{CronJobId, RunId, SessionId};
 use komo_kernel::types::suggestion::SuggestionStatus;
+use komo_runtime::cron::JiffZoneResolver;
 use komo_runtime::durable::harness::{CliCaller, Harness};
-use komo_runtime::scheduler::JiffZoneResolver;
 
 use crate::App;
 use crate::chat::sessions::SessionError;

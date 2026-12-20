@@ -327,7 +327,7 @@ impl Automations {
                 job.wake = Some(caller.conversation);
             }
             // 截止与一次触发会改下一个槽位：重算。
-            let zones = komo_runtime::scheduler::JiffZoneResolver::new();
+            let zones = komo_runtime::cron::JiffZoneResolver::new();
             job.advance(self.app.clock.now(), &zones)
                 .map_err(|error| OperationError::invalid(error.to_string()))?;
         }

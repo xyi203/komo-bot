@@ -17,7 +17,7 @@ use komo_kernel::cron::{CronJob, FiringStatus, NotifyPolicy};
 use komo_kernel::durable::SessionRecord;
 use komo_kernel::types::ids::{CronJobId, RunId, SessionId};
 use komo_kernel::types::reply::{ReplyFrom, ReplyKind};
-use komo_runtime::scheduler::Fired;
+use komo_runtime::cron::Fired;
 
 use crate::App;
 use crate::chat::chats::Route;

@@ -107,7 +107,7 @@ pub trait CronOps {
     async fn job(&self, id: &CronJobId) -> CronJob;
     async fn firings(&self, id: &CronJobId) -> Vec<komo_kernel::cron::CronFiring>;
     async fn make_due(&self, id: &CronJobId);
-    async fn tick(&self) -> komo_runtime::scheduler::CronTick;
+    async fn tick(&self) -> komo_runtime::cron::CronTick;
 }
 
 #[async_trait]
@@ -214,7 +214,7 @@ impl CronOps for Gw {
 
     /// 扫一轮 Cron，并**像生产那样**给投出去的每一次触发挂上盯梢
     /// （`service::spawn_background` 里那两行）。
-    async fn tick(&self) -> komo_runtime::scheduler::CronTick {
+    async fn tick(&self) -> komo_runtime::cron::CronTick {
         let tick = self.state().cron_scheduler().tick().await.expect("扫得动");
         self.state().watch_fired(&tick.fired).await;
         tick

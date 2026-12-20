@@ -26,8 +26,8 @@ use komo_kernel::protocol::http::ChatGoal;
 use komo_kernel::traits::RepoError;
 use komo_kernel::types::ids::ItemId;
 
-use super::DurableCore;
 use super::sessions::SessionError;
+use crate::service::durable::DurableCore;
 
 /// 来源是渠道 / 群（`chat:{peer}`）的存量会话：不是对话。
 pub fn is_channel_session(record: &SessionRecord) -> bool {

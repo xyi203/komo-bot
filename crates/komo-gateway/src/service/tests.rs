@@ -825,7 +825,7 @@ mod retired {
             serde_json::from_str(&body).unwrap();
         let record = gateway.wait_run(&receipt.run).await;
         assert_eq!(
-            crate::service::durable::sessions::runs::state_of_submission(&record),
+            crate::app::chat::sessions::runs::state_of_submission(&record),
             RunState::Completed,
             "它跑了一轮模型：{record:?}"
         );
@@ -841,8 +841,7 @@ async fn gateway_with_feed(
     let gateway = TestGateway::with(&config_toml(""), llm).await;
     let shutdown = komo_kernel::traits::Shutdown::new();
     let state = gateway.state();
-    let _ =
-        crate::service::durable::feed::spawn(state.core().unwrap(), &state.hub, &shutdown).await;
+    let _ = crate::app::chat::feed::spawn(state.core().unwrap(), &state.hub, &shutdown).await;
     (gateway, shutdown)
 }
 
@@ -851,8 +850,8 @@ async fn gateway_with_feed(
 /// 会话与输入直接走 `DurableCore`（HTTP 的会话路由是 W2a 的）；事件路由是 W2b 的，照旧走 HTTP。
 #[tokio::test]
 async fn sse_replays_history_from_a_cursor_then_goes_live() {
-    use crate::service::durable::sessions::NewSession;
-    use crate::service::durable::submit::InputRequest;
+    use crate::app::chat::sessions::NewSession;
+    use crate::app::chat::submit::InputRequest;
     use crate::service::test_support::harness::{FakeLlm, text_round};
     use futures_util::StreamExt;
 
@@ -956,8 +955,8 @@ async fn sse_replays_history_from_a_cursor_then_goes_live() {
 /// ⑨ 提交输入 → Run 完成 → 事件流上有最终消息。
 #[tokio::test]
 async fn an_end_to_end_turn_completes_and_reaches_the_event_stream() {
-    use crate::service::durable::sessions::NewSession;
-    use crate::service::durable::submit::InputRequest;
+    use crate::app::chat::sessions::NewSession;
+    use crate::app::chat::submit::InputRequest;
     use crate::service::test_support::harness::{FakeLlm, text_round};
 
     let (gateway, shutdown) = gateway_with_feed(FakeLlm::new(vec![vec![text_round(
@@ -1316,8 +1315,8 @@ async fn settings_and_env_vars_are_edited_through_the_gateway_without_values_lea
 /// 全局事件流：订阅之后，**别的会话**里 Run 的状态变化推得到（游标续传、帧里带会话），定时建、删由指纹比对推出来。
 #[tokio::test]
 async fn the_global_stream_carries_other_sessions_runs_and_list_changes() {
-    use crate::service::durable::sessions::NewSession;
-    use crate::service::durable::submit::InputRequest;
+    use crate::app::chat::sessions::NewSession;
+    use crate::app::chat::submit::InputRequest;
     use crate::service::test_support::harness::{FakeLlm, text_round};
     use futures_util::StreamExt;
     let (gateway, _shutdown) =
@@ -1461,4 +1460,112 @@ async fn the_global_stream_carries_other_sessions_runs_and_list_changes() {
         crate::app::events::global::probe_once(&state, &mut probe).await,
         0
     );
+}
+
+/// 冒烟：20 个并发补读不拖慢提交（`docs/storage-durable-d5.md` §9 的风险：`TursoStorage` 读只有一条连接）。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_backfills_do_not_stall_commits() {
+    use crate::service::test_support::harness::FakeLlm;
+    use komo_kernel::durable::ConversationId;
+    use komo_kernel::traits::Shutdown;
+    use std::time::{Duration, Instant};
+
+    let llm = FakeLlm::finisher("好");
+    let gateway = TestGateway::with(&config_toml(""), llm).await;
+    let shutdown = Shutdown::new();
+    let core = gateway.state().core().unwrap();
+    let _ = crate::app::chat::feed::spawn(core, &gateway.state().hub, &shutdown).await;
+    let id = core
+        .create_session(crate::app::chat::sessions::NewSession::new("assistant"))
+        .await
+        .expect("建会话")
+        .id;
+    let conversation = core.session(&id).await.unwrap().root_conversation;
+    // 一段不短的历史：300 条 entry。
+    for _ in 0..3 {
+        core.engine
+            .commit(move |tx| {
+                Box::pin(async move {
+                    for n in 0..100 {
+                        tx.append_entry(
+                            conversation,
+                            komo_runtime::durable::EntryDraft::new("label").with_data(
+                                serde_json::json!({"targetId": "x", "label": format!("{n}")}),
+                            ),
+                        )
+                        .await?;
+                    }
+                    Ok(())
+                })
+            })
+            .await
+            .unwrap();
+    }
+
+    async fn commits(
+        core: &crate::service::durable::DurableCore,
+        conversation: ConversationId,
+        n: usize,
+    ) -> Duration {
+        let started = Instant::now();
+        for _ in 0..n {
+            core.engine
+                .commit(move |tx| {
+                    Box::pin(async move {
+                        tx.append_entry(
+                            conversation,
+                            komo_runtime::durable::EntryDraft::new("label")
+                                .with_data(serde_json::json!({"targetId": "x", "label": "y"})),
+                        )
+                        .await?;
+                        Ok(())
+                    })
+                })
+                .await
+                .unwrap();
+        }
+        started.elapsed()
+    }
+
+    const N: usize = 40;
+    let quiet = commits(core, conversation, N).await;
+
+    let url = format!(
+        "{}/v1/sessions/{id}/events?from=0&limit=5",
+        gateway.base_url()
+    );
+    let token = gateway.token().to_owned();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut readers = Vec::new();
+    for _ in 0..20 {
+        let (url, token, stop, reads) = (url.clone(), token.clone(), stop.clone(), reads.clone());
+        readers.push(tokio::spawn(async move {
+            let client = reqwest::Client::new();
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let response = client.get(&url).bearer_auth(&token).send().await.unwrap();
+                assert_eq!(response.status(), 200);
+                response.bytes().await.unwrap();
+                reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }));
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let busy = commits(core, conversation, N).await;
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    for reader in readers {
+        reader.await.unwrap();
+    }
+    let total = reads.load(std::sync::atomic::Ordering::Relaxed);
+    println!(
+        "并发补读冒烟：{N} 次提交，无读 {quiet:?}（{:?}/次）；20 路并发补读时 {busy:?}（{:?}/次），期间共完成 {total} 次补读",
+        quiet / N as u32,
+        busy / N as u32
+    );
+    assert!(total >= 20, "补读没有真正并发起来：{total}");
+    assert!(
+        busy < quiet * 10 + Duration::from_secs(2),
+        "并发补读把提交拖慢太多：无读 {quiet:?}，并发 {busy:?}"
+    );
+    shutdown.cancel();
 }

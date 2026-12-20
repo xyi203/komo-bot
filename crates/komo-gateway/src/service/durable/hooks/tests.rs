@@ -28,9 +28,9 @@ use komo_runtime::durable::harness::{
 use komo_runtime::durable::{ConversationOwnership, EntryDraft};
 
 use super::GatewayHooks;
+use crate::app::chat::sessions::agent_doc::{self, AgentDoc};
 use crate::service::durable::assemble::{self as assemble_slot, AppSlot};
 use crate::service::durable::orchestration::{GatewayOrchestration, JobRunner};
-use crate::service::durable::sessions::agent_doc::{self, AgentDoc};
 use crate::service::test_support::TestGateway;
 use crate::service::test_support::harness::{FakeLlm, call_round, text_round};
 
@@ -258,7 +258,7 @@ async fn setup_resolves_task_doc_model_names_against_current_config() {
 /// bot 配置里的模型按当前配置解析（主对话、支线、任务统一认 bot 的模型）；sticky 的 `komo.agent.model` 比它优先。
 #[tokio::test]
 async fn the_bot_model_applies_and_a_sticky_model_beats_it() {
-    use crate::service::durable::sessions::NewSession;
+    use crate::app::chat::sessions::NewSession;
     use komo_kernel::durable::SessionKind;
 
     let world = World::new(&config_with("model = \"fast\"", NO_MEMORY), finisher()).await;
@@ -1936,9 +1936,7 @@ async fn bot_self_edits_merge_at_turn_end_and_do_not_trigger_external_notice() {
 
     let core = gateway.state().core().unwrap();
     let session = core
-        .create_session(crate::service::durable::sessions::NewSession::new(
-            "assistant",
-        ))
+        .create_session(crate::app::chat::sessions::NewSession::new("assistant"))
         .await
         .unwrap();
     let conv = session.root_conversation;
@@ -1947,7 +1945,7 @@ async fn bot_self_edits_merge_at_turn_end_and_do_not_trigger_external_notice() {
     let r1 = core
         .submit_input(
             &session.id,
-            crate::service::durable::submit::InputRequest::new("记住并更新"),
+            crate::app::chat::submit::InputRequest::new("记住并更新"),
         )
         .await
         .unwrap();
@@ -1959,7 +1957,7 @@ async fn bot_self_edits_merge_at_turn_end_and_do_not_trigger_external_notice() {
     let r2 = core
         .submit_input(
             &session.id,
-            crate::service::durable::submit::InputRequest::new("继续聊"),
+            crate::app::chat::submit::InputRequest::new("继续聊"),
         )
         .await
         .unwrap();
@@ -1975,7 +1973,7 @@ async fn bot_self_edits_merge_at_turn_end_and_do_not_trigger_external_notice() {
     let r3 = core
         .submit_input(
             &session.id,
-            crate::service::durable::submit::InputRequest::new("你记得什么"),
+            crate::app::chat::submit::InputRequest::new("你记得什么"),
         )
         .await
         .unwrap();
@@ -2061,7 +2059,7 @@ async fn first_run_rules_appear_only_on_first_owner_turn_for_empty_or_template_s
     let r1 = core
         .submit_input(
             &main_empty.id,
-            crate::service::durable::submit::InputRequest::new("你好"),
+            crate::app::chat::submit::InputRequest::new("你好"),
         )
         .await
         .unwrap();
@@ -2070,7 +2068,7 @@ async fn first_run_rules_appear_only_on_first_owner_turn_for_empty_or_template_s
     let r2 = core
         .submit_input(
             &main_empty.id,
-            crate::service::durable::submit::InputRequest::new("继续下一件事"),
+            crate::app::chat::submit::InputRequest::new("继续下一件事"),
         )
         .await
         .unwrap();
@@ -2112,7 +2110,7 @@ async fn first_run_rules_appear_only_on_first_owner_turn_for_empty_or_template_s
     let rt = core
         .submit_input(
             &main_tpl.id,
-            crate::service::durable::submit::InputRequest::new("第一句话"),
+            crate::app::chat::submit::InputRequest::new("第一句话"),
         )
         .await
         .unwrap();
@@ -2138,7 +2136,7 @@ async fn first_run_rules_appear_only_on_first_owner_turn_for_empty_or_template_s
     let rc = core
         .submit_input(
             &main_custom.id,
-            crate::service::durable::submit::InputRequest::new("hello"),
+            crate::app::chat::submit::InputRequest::new("hello"),
         )
         .await
         .unwrap();
@@ -2220,10 +2218,7 @@ async fn a_short_soul_gets_one_fill_in_hint_and_never_again() {
         .unwrap();
     for text in ["先看看这个仓库", "再看看测试"] {
         let r = core
-            .submit_input(
-                &short.id,
-                crate::service::durable::submit::InputRequest::new(text),
-            )
+            .submit_input(&short.id, crate::app::chat::submit::InputRequest::new(text))
             .await
             .unwrap();
         core.wait_submission(r.submission).await.unwrap();
@@ -2247,7 +2242,7 @@ async fn a_short_soul_gets_one_fill_in_hint_and_never_again() {
     let r = core
         .submit_input(
             &full.id,
-            crate::service::durable::submit::InputRequest::new("hello"),
+            crate::app::chat::submit::InputRequest::new("hello"),
         )
         .await
         .unwrap();
@@ -2477,8 +2472,8 @@ async fn script_permissions_follow_reload_and_reuse_only_matching_catalogs() {
 /// worker（任务会话）里用户选的盖过派它时 `komo.task` 给的模型，且不改它的 Agent。
 #[tokio::test]
 async fn a_session_pick_applies_next_turn_and_beats_the_task_model() {
-    use crate::service::durable::sessions::NewSession;
-    use crate::service::durable::submit::ModelOverride;
+    use crate::app::chat::sessions::NewSession;
+    use crate::app::chat::submit::ModelOverride;
     use komo_kernel::durable::SessionKind;
 
     let world = World::new(&config_with("", NO_MEMORY), finisher()).await;

@@ -9,15 +9,13 @@
 //!
 //! 存储只有一套（`docs/storage-durable.md`）：`durable.db`（harness 的 entry / task / submission）与
 //! `aux.db`（cron / memory / 幂等键等辅助表；`deliveries` 表还在库里，不再读写）。恢复由引擎开库时的 reconciliation 与
-//! [`durable::sessions::lifecycle::boot`] 负责，后台循环在 [`durable::background`]。
+//! [`crate::app::chat::sessions::lifecycle::boot`] 负责，后台循环在 [`durable::background`]。
 
 pub mod changes;
 pub mod durable;
 pub mod error;
 pub(crate) mod idempotency;
-pub(crate) mod interventions;
 pub(crate) mod project_files;
-pub(crate) mod sessions;
 pub mod state;
 pub mod units;
 pub(crate) mod windows;
@@ -250,9 +248,9 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
     //   3. blob 引用检查——恢复一开始 `execute` 阶段的任务会把读不到的输出当成"没有结果"重判，
     //      所以要先让这些任务 `faulted`；
     //   4. 看客与未结算输入的小任务（`wait_submission` 内部会 `resume`，所以排在 3 之后）。
-    durable::feed::spawn(&core, &state.app.hub, &shutdown).await;
-    durable::chats::attention::spawn(&state, &shutdown);
-    durable::sessions::lifecycle::boot(&state).await;
+    crate::app::chat::feed::spawn(&core, &state.app.hub, &shutdown).await;
+    crate::app::chat::chats::attention::spawn(&state.app, &shutdown);
+    crate::app::chat::sessions::lifecycle::boot(&state.app).await;
     durable::background::watch::reattach(&state.app).await;
     core.resume();
     // 窗口探测放后台，不挡 `Gateway 就绪`。

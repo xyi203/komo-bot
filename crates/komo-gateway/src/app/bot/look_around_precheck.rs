@@ -14,7 +14,7 @@ use komo_kernel::types::digest::ContentHash;
 use serde::{Deserialize, Serialize};
 
 use crate::app::App;
-use crate::service::durable::chats::say::{Say, SaySource};
+use crate::app::chat::chats::say::{Say, SaySource};
 
 /// 连续这么多次真跑都没有产出就降频。
 pub const QUIET_STREAK: u32 = 10;

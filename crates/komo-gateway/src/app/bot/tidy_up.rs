@@ -29,10 +29,10 @@ use serde_json::json;
 use super::bot_files::BotFiles;
 use super::bot_files::tidy::{self, Material};
 use crate::app::App;
+use crate::app::chat::chats::say::{Say, SaySource};
+use crate::app::chat::sessions::tree::busy_reason;
+use crate::app::chat::submit::InputRequest;
 use crate::service::durable::DurableCore;
-use crate::service::durable::chats::say::{Say, SaySource};
-use crate::service::durable::sessions::tree::busy_reason;
-use crate::service::durable::submit::InputRequest;
 
 const TICK: Duration = Duration::from_secs(600);
 const INTERVAL_MS: i64 = 24 * 3600 * 1000;
@@ -1227,7 +1227,7 @@ mod tests {
         let receipt = core
             .submit_input(
                 &main.id,
-                crate::service::durable::submit::InputRequest::new("以后周报都用表格"),
+                crate::app::chat::submit::InputRequest::new("以后周报都用表格"),
             )
             .await
             .unwrap();

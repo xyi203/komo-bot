@@ -36,8 +36,8 @@ use komo_store::{NewRunReceipt, TursoRunReceiptRepo};
 
 use crate::app::App;
 use crate::app::bot::tidy_up;
+use crate::app::chat::sessions::time_of;
 use crate::app::item::{Caller as ItemCaller, ItemFailure};
-use crate::service::durable::sessions::time_of;
 use crate::service::durable::{DurableCore, SessionError, hooks};
 use crate::service::error::{OperationError, OperationResult};
 

@@ -23,11 +23,11 @@ use komo_kernel::types::agent::{AgentConfig, MemoryMode};
 use komo_kernel::types::ids::SessionId;
 use komo_runtime::durable::harness::orchestration::jobs;
 
-use super::super::DurableCore;
 use super::tree::content_text;
 use super::{SessionError, time_of};
 use crate::app::activity::read_cache::{Lookup, ReadCache, Weigh, scan_session_conversations};
 use crate::app::worker::tasks::handle;
+use crate::service::durable::DurableCore;
 
 /// 没给 `limit` 时给几个会话。
 pub const DEFAULT_LIMIT: usize = 10;
@@ -364,8 +364,8 @@ fn kind_word(kind: SessionKind) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::durable::sessions::NewSession;
-    use crate::service::durable::submit::InputRequest;
+    use crate::app::chat::sessions::NewSession;
+    use crate::app::chat::submit::InputRequest;
     use crate::service::test_support::harness::{
         DEFAULT_BOT_ID, FakeLlm, GatewayBuilder, Home, config_toml,
     };

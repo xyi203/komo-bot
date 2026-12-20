@@ -31,7 +31,7 @@ use komo_runtime::durable::harness::{HookError, RetryPolicy, RunBudget, TaskDoc,
 use komo_tools::tools::paths;
 
 use crate::app::App;
-use crate::service::durable::sessions::agent_doc::{self, AgentDoc};
+use crate::app::chat::sessions::agent_doc::{self, AgentDoc};
 
 /// 任务链最多往上找几层（`komo.task.parent`；任务里不能再派任务，所以正常只有一层）。
 const MAX_DEPTH: usize = 8;

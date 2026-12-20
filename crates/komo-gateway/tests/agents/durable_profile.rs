@@ -532,7 +532,7 @@ async fn a_session_without_an_owner_runs_as_the_default_agent() {
 
     // ② 绑着一个配置里没有的 Agent：按当前默认 Agent 用它，而且不改写那一行。
     let orphan = core
-        .create_session(komo_gateway::service::durable::sessions::NewSession::new(
+        .create_session(komo_gateway::service::test_support::NewSession::new(
             "ghost",
         ))
         .await

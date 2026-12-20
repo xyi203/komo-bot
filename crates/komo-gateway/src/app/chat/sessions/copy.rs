@@ -24,12 +24,12 @@ use komo_kernel::types::refs::ContentRef;
 use komo_runtime::durable::{DraftHead, EntryDraft};
 use serde_json::{Value, json};
 
-use super::super::DurableCore;
 use super::agent_doc::{self, AgentDoc};
 use super::tree::{
     BRANCH_SUMMARY_ENTRY, Expect, LABEL_ENTRY, entry_id_text, input_text, parse_entry_id, verify,
 };
 use super::{NewSession, SessionError, create_in};
+use crate::service::durable::DurableCore;
 
 /// 整份复制的 blob 子目录。
 const BLOB_DIRS: [&str; 3] = ["tool-output", "artifacts", "payloads"];
@@ -230,7 +230,7 @@ fn redraft(entry: &EntryRecord, map: &HashMap<EntryId, EntryId>) -> EntryDraft {
 }
 
 #[cfg(test)]
-pub(in crate::service::durable) type CopyHook =
+pub(crate) type CopyHook =
     Box<dyn FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send>;
 
 impl DurableCore {
@@ -245,7 +245,7 @@ impl DurableCore {
     }
 
     #[cfg(test)]
-    pub(in crate::service::durable) async fn fork_session_with_hook(
+    pub(crate) async fn fork_session_with_hook(
         &self,
         source: &str,
         before_copy: bool,

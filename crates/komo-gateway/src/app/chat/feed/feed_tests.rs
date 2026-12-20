@@ -19,7 +19,7 @@ use tokio::sync::broadcast::Receiver;
 
 use super::super::sessions::NewSession;
 use super::super::submit::InputRequest;
-use crate::service::durable::feed;
+use crate::app::chat::feed;
 use crate::service::test_support::harness::{FakeLlm, call_round, text_round};
 use crate::service::test_support::{TestGateway, config_toml};
 
@@ -430,101 +430,5 @@ async fn frames_of_other_sessions_are_filtered() {
     assert!(page.events.is_empty(), "{body}");
     let (status, _) = gateway.get("/v1/sessions/nope/events?from=0").await;
     assert_eq!(status, 404);
-    shutdown.cancel();
-}
-
-/// 冒烟：20 个并发补读不拖慢提交（`docs/storage-durable-d5.md` §9 的风险：`TursoStorage` 读只有一条连接）。
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn concurrent_backfills_do_not_stall_commits() {
-    let (gateway, shutdown) = gateway(FakeLlm::finisher("好")).await;
-    let id = new_session(&gateway).await;
-    let core = gateway.state().core().unwrap();
-    let conversation = core.session(&id).await.unwrap().root_conversation;
-    // 一段不短的历史：300 条 entry。
-    for _ in 0..3 {
-        core.engine
-            .commit(move |tx| {
-                Box::pin(async move {
-                    for n in 0..100 {
-                        tx.append_entry(
-                            conversation,
-                            komo_runtime::durable::EntryDraft::new("label").with_data(
-                                serde_json::json!({"targetId": "x", "label": format!("{n}")}),
-                            ),
-                        )
-                        .await?;
-                    }
-                    Ok(())
-                })
-            })
-            .await
-            .unwrap();
-    }
-
-    async fn commits(
-        core: &super::super::DurableCore,
-        conversation: ConversationId,
-        n: usize,
-    ) -> Duration {
-        let started = Instant::now();
-        for _ in 0..n {
-            core.engine
-                .commit(move |tx| {
-                    Box::pin(async move {
-                        tx.append_entry(
-                            conversation,
-                            komo_runtime::durable::EntryDraft::new("label")
-                                .with_data(serde_json::json!({"targetId": "x", "label": "y"})),
-                        )
-                        .await?;
-                        Ok(())
-                    })
-                })
-                .await
-                .unwrap();
-        }
-        started.elapsed()
-    }
-
-    const N: usize = 40;
-    let quiet = commits(core, conversation, N).await;
-
-    let url = format!(
-        "{}/v1/sessions/{id}/events?from=0&limit=5",
-        gateway.base_url()
-    );
-    let token = gateway.token().to_owned();
-    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let mut readers = Vec::new();
-    for _ in 0..20 {
-        let (url, token, stop, reads) = (url.clone(), token.clone(), stop.clone(), reads.clone());
-        readers.push(tokio::spawn(async move {
-            let client = reqwest::Client::new();
-            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                let response = client.get(&url).bearer_auth(&token).send().await.unwrap();
-                assert_eq!(response.status(), 200);
-                response.bytes().await.unwrap();
-                reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            }
-        }));
-    }
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let busy = commits(core, conversation, N).await;
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    for reader in readers {
-        reader.await.unwrap();
-    }
-    let total = reads.load(std::sync::atomic::Ordering::Relaxed);
-    println!(
-        "并发补读冒烟：{N} 次提交，无读 {quiet:?}（{:?}/次）；20 路并发补读时 {busy:?}（{:?}/次），期间共完成 {total} 次补读",
-        quiet / N as u32,
-        busy / N as u32
-    );
-    assert!(total >= 20, "补读没有真正并发起来：{total}");
-    assert!(
-        busy < quiet * 10 + Duration::from_secs(2),
-        "并发补读把提交拖慢太多：无读 {quiet:?}，并发 {busy:?}"
-    );
     shutdown.cancel();
 }

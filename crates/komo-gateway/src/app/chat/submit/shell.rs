@@ -43,11 +43,11 @@ use komo_runtime::durable::harness::{SubmissionDraft, WriteDraft};
 use komo_store::{FileToolOutputStore, SessionPaths};
 use serde_json::{Value, json};
 
-use super::super::DurableCore;
-use super::super::hooks::{self, env, tools};
 use super::super::sessions::SessionError;
 use super::{Accepted, Landing};
 use crate::app::App;
+use crate::service::durable::DurableCore;
+use crate::service::durable::hooks::{self, env, tools};
 
 /// `!` 命令放进会话的 entry 的 kind（`docs/storage-durable-d5.md` §2：gateway 写的 `shell.command`）。
 pub const SHELL_ENTRY: &str = komo_kernel::durable::legacy_events::SHELL_ENTRY_KIND;
@@ -158,7 +158,8 @@ pub enum ShellReceipt {
 
 /// 一条直跑命令的结果。
 #[derive(Debug, Clone)]
-pub struct ShellRun {
+#[allow(dead_code)]
+pub(crate) struct ShellRun {
     pub command: String,
     pub status: ToolResultStatus,
     pub exit_code: Option<i32>,
@@ -669,9 +670,7 @@ async fn run_and_land(
 
 impl DurableCore {
     /// 一条 `shell.command` write 的 entry → 它的输出（`run_detail` 用）。
-    pub(in crate::service::durable) fn shell_view(
-        entry: &komo_kernel::durable::EntryRecord,
-    ) -> Option<String> {
+    pub(crate) fn shell_view(entry: &komo_kernel::durable::EntryRecord) -> Option<String> {
         let text = entry
             .model
             .as_ref()?

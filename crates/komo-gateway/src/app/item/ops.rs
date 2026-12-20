@@ -23,8 +23,8 @@ use komo_runtime::durable::harness::{Ask, CliCaller};
 use super::items;
 use super::{Caller, ItemFailure};
 use crate::app::App;
-use crate::service::durable::chats::WEB_SOURCE;
-use crate::service::durable::sessions::{NewSession, SessionError};
+use crate::app::chat::chats::WEB_SOURCE;
+use crate::app::chat::sessions::{NewSession, SessionError};
 use crate::service::durable::{DurableCore, hooks};
 use crate::service::error::{OperationError, OperationResult};
 use crate::service::idempotency::{Idempotency, body_hash};
@@ -1066,7 +1066,7 @@ mod tests {
     /// 备注；在跑的不动；还带着别的未结案事项的不动。cancel 同样收尾。
     #[tokio::test]
     async fn closing_an_item_settles_its_blocked_workers_and_notes_it() {
-        use crate::service::durable::submit::InputRequest;
+        use crate::app::chat::submit::InputRequest;
         use crate::service::test_support::Gate;
         use crate::service::test_support::harness::{
             FakeLlm, GatewayBuilder, call_round, config_toml, text_round,
@@ -1212,7 +1212,7 @@ mod tests {
     /// `item done` 同样要 `--force`，与 Activity 按 links 归属一致。
     #[tokio::test]
     async fn a_running_worker_linked_later_still_needs_force_to_close() {
-        use crate::service::durable::submit::InputRequest;
+        use crate::app::chat::submit::InputRequest;
         use crate::service::test_support::Gate;
         use crate::service::test_support::harness::{
             FakeLlm, GatewayBuilder, call_round, config_toml, text_round,

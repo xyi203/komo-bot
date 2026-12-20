@@ -36,7 +36,7 @@ use komo_kernel::types::status::{RunState, SessionState};
 use komo_runtime::durable::harness::{InboxItem, SubmitError};
 use komo_runtime::durable::{ConversationOwnership, DurableError, Tx};
 
-use super::DurableCore;
+use crate::service::durable::DurableCore;
 use agent_doc::AgentDoc;
 
 /// 来源 `home`：主会话的 `source`（旧 komo 的 `HOME_ORIGIN`）。

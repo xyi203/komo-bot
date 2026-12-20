@@ -32,12 +32,12 @@ use komo_runtime::durable::harness::is_trigger_input;
 use serde_json::json;
 use tokio::sync::mpsc;
 
-use super::super::DurableCore;
 use super::super::interventions::fault_message;
 use super::super::sessions::SessionError;
 use super::Route;
 use super::say::{Said, Say, SaySource};
-use crate::service::state::GatewayState;
+use crate::app::App;
+use crate::service::durable::DurableCore;
 
 /// 轮询停机旗子的间隔（`Shutdown` 只是个标志，不能 await）。
 const SHUTDOWN_POLL: std::time::Duration = std::time::Duration::from_millis(250);
@@ -268,8 +268,8 @@ impl DurableCore {
 
 /// 起介入的投递（`service::start` 调，**在 `core.resume()` 之前**）：订阅是同步建好的，之后出现的任务一个
 /// 不漏；任务里先回放仍未答复的，再等新的。
-pub fn spawn(state: &Arc<GatewayState>, shutdown: &Shutdown) {
-    let Ok(core) = state.core() else { return };
+pub fn spawn(app: &Arc<App>, shutdown: &Shutdown) {
+    let Ok(core) = app.core() else { return };
     let (sender, mut receiver) = mpsc::unbounded_channel::<u64>();
     let _ = core.engine.line().subscribe_commits(move |publication| {
         // 回调在提交线上同步执行：只把任务号送出去。
@@ -281,12 +281,12 @@ pub fn spawn(state: &Arc<GatewayState>, shutdown: &Shutdown) {
             }
         }
     });
-    let weak = Arc::downgrade(state);
+    let weak = Arc::downgrade(app);
     let shutdown = shutdown.clone();
     tokio::spawn(async move {
         let mut seen: HashSet<u64> = HashSet::new();
-        if let Some(state) = weak.upgrade()
-            && let Ok(core) = state.core()
+        if let Some(app) = weak.upgrade()
+            && let Ok(core) = app.core()
         {
             replay(core, &mut seen).await;
         }
@@ -304,8 +304,8 @@ pub fn spawn(state: &Arc<GatewayState>, shutdown: &Shutdown) {
             if !seen.insert(id) {
                 continue;
             }
-            let Some(state) = weak.upgrade() else { return };
-            let Ok(core) = state.core() else { return };
+            let Some(app) = weak.upgrade() else { return };
+            let Ok(core) = app.core() else { return };
             if let Err(error) = core.announce_intervention(&id.to_string()).await {
                 // 没投成：下次这个任务再写时重试。
                 seen.remove(&id);

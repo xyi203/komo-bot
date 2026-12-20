@@ -44,7 +44,7 @@ pub fn spawn(app: &Arc<App>, shutdown: &Shutdown) {
         tokio::spawn(async move { watch::replay_recent(&app).await });
     }
     // W4a：把停在 `closing` 的删除做完（启动一次，之后每几秒）。
-    super::sessions::lifecycle::spawn(app, shutdown);
+    crate::app::chat::sessions::lifecycle::spawn(app, shutdown);
     // W3b：cron——启动补做上一代没做完的触发，再一分钟一扫。
     crate::app::automation::cron::spawn(app, shutdown);
     // W3c：记忆的后台领取（`MEMORY_TICK`）。

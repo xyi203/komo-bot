@@ -24,9 +24,9 @@ use komo_runtime::durable::harness::inbox::Admitted;
 use komo_runtime::durable::harness::{SubmissionDraft, WriteDraft};
 use serde_json::{Map, Value, json};
 
-use super::super::DurableCore;
 use super::super::sessions::{SessionError, ensure_open};
 use crate::app::notify::{ChatKind, ChatOrigin, NotifyEvent};
+use crate::service::durable::DurableCore;
 
 pub use komo_kernel::durable::legacy_events::MAIN_REPLY_ENTRY;
 
@@ -214,9 +214,7 @@ pub(crate) fn origin_of(
 }
 
 /// 一段对话的形态：主对话 / 支线。由接入层决定对应的 URL 路径。
-pub(in crate::service::durable) fn chat_kind(
-    record: &komo_kernel::durable::SessionRecord,
-) -> ChatKind {
+pub(crate) fn chat_kind(record: &komo_kernel::durable::SessionRecord) -> ChatKind {
     if record.kind == SessionKind::Main {
         ChatKind::Main
     } else {

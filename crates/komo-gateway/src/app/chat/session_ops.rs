@@ -5,11 +5,11 @@ use komo_kernel::protocol::http::{
     SessionListQuery, SessionListResponse, SessionSearchQuery, SessionSearchResponse,
 };
 
-use super::durable::sessions::{SessionError, SessionPageCursor};
-use super::error::OperationResult;
-use super::state::GatewayState;
+use super::sessions::{SessionError, SessionPageCursor};
+use crate::app::App;
+use crate::service::error::OperationResult;
 
-pub(crate) use crate::app::worker::{fill_goal_titles, list_tasks};
+pub(crate) use crate::app::worker::fill_goal_titles;
 
 /// 会话列表并发读概览的上限。
 const SUMMARY_READS: usize = 2;
@@ -19,10 +19,10 @@ const MAX_PAGE: u32 = 500;
 
 /// 概览只读当页，按列表次序返回。
 pub(crate) async fn list(
-    state: &GatewayState,
+    app: &App,
     query: SessionListQuery,
 ) -> OperationResult<SessionListResponse> {
-    let core = state.core()?;
+    let core = app.core()?;
     let (records, next_cursor) = match query.limit {
         None => (core.list_sessions(query.all).await?, None),
         Some(0) => return Err(SessionError::Invalid("limit 至少是 1".into()).into()),
@@ -45,7 +45,7 @@ pub(crate) async fn list(
         .collect();
     // 每条概览是几次点查（live / inbox / 末条 entry）：有界并发、保持次序。上限取读连接池
     // （`TursoStorage` 4 条）的一半，与 feed 补读同一个口径，给提交线留出空连接。
-    let snapshot = state.snapshot();
+    let snapshot = app.snapshot();
     let sessions = futures_util::stream::iter(records)
         .map(|record| {
             let core = core.clone();
@@ -63,11 +63,11 @@ pub(crate) async fn list(
 
 /// 会话标题和正文的跨会话搜索。
 pub(crate) async fn search(
-    state: &GatewayState,
+    app: &App,
     query: SessionSearchQuery,
 ) -> OperationResult<SessionSearchResponse> {
-    let core = state.core()?;
-    let config = state.snapshot();
+    let core = app.core()?;
+    let config = app.snapshot();
     let hits = core
         .search_sessions(
             &query.q,

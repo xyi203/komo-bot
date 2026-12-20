@@ -221,7 +221,7 @@ async fn an_interjection_moves_the_foreground_command_to_the_background() {
     let aside = core(&gateway)
         .submit_input(
             &session,
-            komo_gateway::service::durable::submit::InputRequest::new("顺便说一句")
+            komo_gateway::service::test_support::InputRequest::new("顺便说一句")
                 .request_id("aside")
                 .when_busy(WhenBusy::Steer)
                 .interject(true),

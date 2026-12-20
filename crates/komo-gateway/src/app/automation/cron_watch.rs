@@ -27,7 +27,7 @@ use tracing::Instrument;
 
 use super::watch::{Watched, notify, settle};
 use crate::app::App;
-use crate::service::durable::feed;
+use crate::app::chat::feed;
 
 /// 盯一次触发，直到它有结论。同一个 Run 只盯一次。
 pub(crate) fn watch(state: Arc<App>, watched: Watched) {

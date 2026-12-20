@@ -2,7 +2,7 @@
 //! navigate / context-edit / label / compact 已在 2026-11-12 随会话树的用户入口一起删除
 //! （2026-11-12）。
 //!
-//! 服务层在 `service::durable::sessions::{tree, copy}`；这里只做协议翻译：
+//! 服务层在 `app::chat::sessions::{tree, copy}`；这里只做协议翻译：
 //!
 //! - `/tree` = `pi_tree(各 conversation 自己的 entry, current_branch, session.leaf)`——传**原始的**
 //!   `session.leaf`（`None` 跟末端，`Some(BEFORE_FIRST)` 在第一条之前），不传解出来的 `TreeData.leaf`。

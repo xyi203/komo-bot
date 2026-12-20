@@ -112,7 +112,7 @@ async fn push_unprompted(state: &Arc<App>, session: &str, run: &RunId, reply: Op
         return;
     };
     if !matches!(record.kind, SessionKind::Main | SessionKind::Normal)
-        || super::super::chats::is_channel_session(&record)
+        || crate::app::chat::chats::is_channel_session(&record)
         || core.run_started_by_operator(run).await
     {
         return;
@@ -120,15 +120,15 @@ async fn push_unprompted(state: &Arc<App>, session: &str, run: &RunId, reply: Op
     state.notify(crate::app::notify::NotifyEvent::UnpromptedReply {
         run: run.clone(),
         text: text.to_owned(),
-        origin: super::super::chats::say::origin_of(&state.snapshot(), &record),
-        chat_kind: super::super::chats::say::chat_kind(&record),
+        origin: crate::app::chat::chats::say::origin_of(&state.snapshot(), &record),
+        chat_kind: crate::app::chat::chats::say::chat_kind(&record),
     });
 }
 
 /// 一条 run 正常完成：起标题。不说话的记号（`NO_REPLY`）不拿来起标题。
 fn title(state: &Arc<App>, session: &str, run: &RunId, reply: &str) {
     if !is_silent_reply(reply) {
-        super::super::sessions::titles::spawn(state, session, run, reply);
+        crate::app::chat::sessions::titles::spawn(state, session, run, reply);
     }
 }
 

@@ -15,8 +15,8 @@ use komo_kernel::durable::{ScanOrder, SessionLifecycle, SessionRecord};
 use komo_kernel::types::ids::Seq;
 use komo_store::durable::TursoStorage;
 
-use super::feed;
-use super::sessions::search;
+use crate::app::chat::feed;
+use crate::app::chat::sessions::search;
 
 const RUNS: usize = 5;
 

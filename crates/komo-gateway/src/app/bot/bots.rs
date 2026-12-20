@@ -25,8 +25,8 @@ use komo_kernel::types::model::Effort;
 use komo_runtime::durable::harness::Harness;
 
 use crate::app::App;
+use crate::app::chat::sessions::{SessionError, time_of};
 use crate::service::durable::DurableCore;
-use crate::service::durable::sessions::{SessionError, time_of};
 use crate::service::error::{OperationError, OperationResult};
 
 pub(crate) fn sandbox_word(mode: SandboxMode) -> &'static str {

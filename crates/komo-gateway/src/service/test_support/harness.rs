@@ -877,7 +877,7 @@ impl TestGateway {
         session: &SessionId,
     ) -> Vec<komo_kernel::events::Event> {
         let core = state.core().expect("Durable 模式");
-        crate::service::durable::feed::backfill(&*core.storage, session.as_str(), Seq(0))
+        crate::app::chat::feed::backfill(&*core.storage, session.as_str(), Seq(0))
             .await
             .expect("读得出事件")
     }
@@ -1172,7 +1172,7 @@ pub async fn events_of(
     session: &SessionId,
 ) -> Vec<komo_kernel::events::Event> {
     let core = state.core().expect("Durable 模式");
-    crate::service::durable::feed::backfill(&*core.storage, session.as_str(), Seq(0))
+    crate::app::chat::feed::backfill(&*core.storage, session.as_str(), Seq(0))
         .await
         .expect("读得出事件")
 }

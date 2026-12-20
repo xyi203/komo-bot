@@ -35,18 +35,13 @@
 
 pub mod assemble;
 pub mod background;
-pub mod chats;
 pub mod core;
-pub mod feed;
 pub mod hooks;
-pub mod interventions;
 pub mod orchestration;
-pub mod sessions;
-pub mod submit;
 
 pub use self::core::DurableCore;
+pub use crate::app::chat::SessionError;
 pub use assemble::AppSlot;
-pub use sessions::SessionError;
 
 #[cfg(test)]
 mod perf_bench;

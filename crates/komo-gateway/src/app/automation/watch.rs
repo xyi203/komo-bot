@@ -20,7 +20,7 @@ use komo_kernel::types::reply::{ReplyFrom, ReplyKind};
 use komo_runtime::scheduler::Fired;
 
 use crate::app::App;
-use crate::service::durable::chats::Route;
+use crate::app::chat::chats::Route;
 use crate::service::durable::{DurableCore, SessionError};
 
 /// 这一次触发要盯的东西。`scheduled_at` 是触发记录的一半主键——用它回写状态，不必再
@@ -102,11 +102,11 @@ pub(crate) async fn notify(app: &Arc<App>, watched: &Watched, status: FiringStat
         let chat = routine_chat(core, &session).await?;
         core.say_in(
             &chat.id,
-            crate::service::durable::chats::say::Say {
+            crate::app::chat::chats::say::Say {
                 // 正文照旧带「定时任务「名」：」（Telegram、CLI 与模型只看正文）；网页按 `from` 画来源行时去掉它
                 text: format!("定时任务「{}」：{text}", watched.name),
                 model_note: None,
-                source: crate::service::durable::chats::say::SaySource::Cron,
+                source: crate::app::chat::chats::say::SaySource::Cron,
                 key: format!("cron:{firing}"),
                 data: serde_json::json!({
                     "job": watched.job,

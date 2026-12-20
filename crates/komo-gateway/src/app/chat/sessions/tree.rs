@@ -38,9 +38,9 @@ use komo_runtime::durable::harness::Harness;
 use komo_runtime::durable::{ConversationOwnership, DurableError, EntryDraft, Tx};
 use serde_json::json;
 
-use super::super::DurableCore;
 use super::agent_doc;
 use super::{SessionError, ensure_open};
+use crate::service::durable::DurableCore;
 
 /// gateway 写的展示 entry 的 kind（`docs/storage-durable-d5.md` §2）。
 // entry kind 只有一份定义：kernel 的 `pi_tree` 按它们投影，这里写入用同一组常量。
@@ -276,7 +276,7 @@ pub(crate) async fn busy_reason(
 }
 
 /// 任一分支忙就是 [`SessionError::Busy`]（409）。
-pub(in crate::service::durable) async fn ensure_idle(
+pub(crate) async fn ensure_idle(
     storage: &dyn Storage,
     tree: &TreeData,
 ) -> Result<(), SessionError> {
@@ -328,7 +328,7 @@ pub fn placement(tree: &TreeData, pos: LeafPos) -> Placement {
 
 /// 在提交里造出落点（表写：新 conversation；document 写：`komo.agent` 复制）。必须排在这次提交
 /// 的任何表读之前。返回要追加到的 conversation。
-pub(in crate::service::durable) async fn realize(
+pub(crate) async fn realize(
     tx: &mut Tx,
     session: &str,
     current: ConversationId,
@@ -355,7 +355,7 @@ pub(in crate::service::durable) async fn realize(
 
 /// 提交开始前的校验：会话还开着、结构没被别处改过（`current_branch` 与 `leaf` 和操作开始时读到的
 /// 一致）、所有分支空闲。在提交闭包里用——线上串行，读到的就是提交那一刻的状态。
-pub(in crate::service::durable) async fn verify(
+pub(crate) async fn verify(
     storage: &dyn Storage,
     id: &str,
     expect: &Expect,
@@ -373,13 +373,13 @@ pub(in crate::service::durable) async fn verify(
 
 /// 操作开始时读到的结构，提交时核对。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::service::durable) struct Expect {
+pub(crate) struct Expect {
     pub current_branch: ConversationId,
     pub leaf: Option<EntryId>,
 }
 
 impl Expect {
-    pub(in crate::service::durable) fn of(tree: &TreeData) -> Self {
+    pub(crate) fn of(tree: &TreeData) -> Self {
         Expect {
             current_branch: tree.session.current_branch,
             leaf: tree.session.leaf,
@@ -389,8 +389,9 @@ impl Expect {
 
 /// 追加的结果。
 #[derive(Debug, Clone)]
-pub struct Appended {
+pub(crate) struct Appended {
     /// 追加落到的 conversation（现在的 `current_branch`）。
+    #[allow(dead_code)]
     pub conversation: ConversationId,
     pub entries: Vec<EntryRecord>,
 }
@@ -421,7 +422,7 @@ pub fn input_text(entry: &EntryRecord) -> Option<String> {
     }
 }
 
-pub(in crate::service::durable) fn content_text(content: &Content) -> String {
+pub(crate) fn content_text(content: &Content) -> String {
     match content {
         Content::Text(text) => text.clone(),
         Content::Blocks(blocks) => blocks
@@ -461,17 +462,14 @@ impl DurableCore {
     }
 
     /// 读树并要求会话开着、所有分支空闲（树操作的前置）。
-    pub(in crate::service::durable) async fn editable_tree(
-        &self,
-        session: &str,
-    ) -> Result<TreeData, SessionError> {
+    pub(crate) async fn editable_tree(&self, session: &str) -> Result<TreeData, SessionError> {
         let tree = load_tree(&*self.storage, session).await?;
         ensure_open(&tree.session)?;
         ensure_idle(&*self.storage, &tree).await?;
         Ok(tree)
     }
 
-    pub(in crate::service::durable) fn entry_in<'a>(
+    pub(crate) fn entry_in<'a>(
         &self,
         tree: &'a TreeData,
         id: EntryId,
@@ -482,7 +480,7 @@ impl DurableCore {
 
     /// 在当前位置追加展示 entry（name 用）：leaf 不在末端先落分支，
     /// `current_branch` 改到落点、`leaf` 清掉；`rename` 同提交更新 `sessions.title`。
-    pub(in crate::service::durable) async fn append_at_leaf(
+    pub(crate) async fn append_at_leaf(
         &self,
         session: &str,
         expect: Expect,

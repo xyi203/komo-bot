@@ -10,8 +10,9 @@ use komo_runtime::durable::harness::compaction::IdleCompaction;
 use komo_runtime::durable::harness::orchestration::{item, jobs};
 use komo_runtime::durable::harness::{Harness, entries};
 
-use super::super::{DurableCore, sessions::SessionError};
+use super::super::DurableCore;
 use crate::app::App;
+use crate::app::chat::SessionError;
 
 pub(super) fn spawn(state: &Arc<App>, shutdown: &Shutdown) {
     let state = Arc::clone(state);

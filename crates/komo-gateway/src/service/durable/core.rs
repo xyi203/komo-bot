@@ -32,21 +32,21 @@ pub struct DurableCore {
     /// 用户插话的旗子，按 conversation 一面（`bash` 转后台，`docs/slim.md` §5）。
     interjections: Mutex<HashMap<ConversationId, InterjectSignal>>,
     /// faulted 任务的索引（W4a，`interventions`）：开库时接上提交订阅。
-    pub(super) faults: Arc<super::interventions::FaultIndex>,
+    pub(crate) faults: Arc<crate::app::chat::interventions::FaultIndex>,
     /// [`App`] 的槽（`assemble::wire` 填）：提交输入时核对规范文件是不是改过、以及推送通知都要读
     /// `App`，而 `DurableCore` 先于它造出来。
-    app: OnceLock<super::assemble::AppSlot>,
+    pub(crate) app: OnceLock<super::assemble::AppSlot>,
     /// 还没落账的 `!` 命令（只在内存里，`shell`）：停机时先终止它们、等它们落账，再关提交线。
-    pub(super) shells: super::submit::shell::RunningShells,
+    pub(crate) shells: crate::app::chat::submit::shell::RunningShells,
     /// feed 推过的最近事件：重连补读先看它（`feed::backfill_recent`）。
-    pub(super) recent: Arc<super::feed::RecentEvents>,
+    pub(crate) recent: Arc<crate::app::chat::feed::RecentEvents>,
     /// `GET /v1/usage` 的读缓存：开库时接上提交订阅，写了 entry 的 conversation 随提交作废。
     pub(crate) usage: Arc<crate::app::activity::usage_report::UsageCache>,
     /// `GET /v1/session-search` 的读缓存，同上。
-    pub(crate) search: Arc<super::sessions::search::SearchCache>,
+    pub(crate) search: Arc<crate::app::chat::sessions::search::SearchCache>,
     /// 测试用：受理一律走读整棵树的落点路径，好与快速路径比对（`submit::land`）。
     #[cfg(test)]
-    pub(super) full_tree_landing: AtomicBool,
+    pub(crate) full_tree_landing: AtomicBool,
 }
 
 impl std::fmt::Debug for DurableCore {
@@ -85,7 +85,7 @@ impl DurableCore {
             },
         )
         .await?;
-        let faults = Arc::new(super::interventions::FaultIndex::default());
+        let faults = Arc::new(crate::app::chat::interventions::FaultIndex::default());
         {
             // 订阅在引擎调度开始之前接上：之后出现的 faulted 任务一个不漏（Drop 不退订，随线一起清）。
             let faults = Arc::clone(&faults);
@@ -103,8 +103,8 @@ impl DurableCore {
                 .line()
                 .subscribe_commits(move |publication| usage.observe(&publication.writes));
         }
-        let search = Arc::new(super::sessions::search::SearchCache::new(
-            super::sessions::search::SEARCH_CACHE_BUDGET,
+        let search = Arc::new(crate::app::chat::sessions::search::SearchCache::new(
+            crate::app::chat::sessions::search::SEARCH_CACHE_BUDGET,
         ));
         {
             let search = Arc::clone(&search);
@@ -123,7 +123,7 @@ impl DurableCore {
             interjections: Mutex::new(HashMap::new()),
             faults,
             app: OnceLock::new(),
-            shells: super::submit::shell::RunningShells::default(),
+            shells: crate::app::chat::submit::shell::RunningShells::default(),
             recent: Arc::default(),
             usage,
             search,
@@ -138,7 +138,7 @@ impl DurableCore {
     }
 
     /// 接上之后的 [`App`]；还没接或已经释放是 `None`。
-    pub(super) fn app(&self) -> Option<Arc<crate::app::App>> {
+    pub(crate) fn app(&self) -> Option<Arc<crate::app::App>> {
         self.app
             .get()
             .and_then(|slot| super::hooks::app_of(slot).ok())

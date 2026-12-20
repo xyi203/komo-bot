@@ -27,9 +27,9 @@ use komo_kernel::types::suggestion::SuggestionStatus;
 
 use crate::app::App;
 use crate::app::bot::bots::bot_of_session;
+use crate::app::chat::session_ops as sessions;
 use crate::app::item as items;
 use crate::service::error::{OperationError, OperationResult};
-use crate::service::sessions;
 
 fn bot_info(snapshot: &ConfigSnapshot, bot_id: &str) -> WorkerBotInfo {
     match snapshot.agent.get(bot_id) {
@@ -426,7 +426,7 @@ pub(crate) async fn worker_detail(app: &App, id: &str) -> OperationResult<Worker
     };
     let records = komo_runtime::durable::harness::orchestration::jobs::list(&*core.storage)
         .await
-        .map_err(crate::service::durable::sessions::SessionError::from)?;
+        .map_err(crate::app::chat::sessions::SessionError::from)?;
     let mut task = core.task_summary_for(&record, &records).await?;
     sessions::fill_goal_titles(app, std::slice::from_mut(&mut task)).await?;
     task.last_message = core

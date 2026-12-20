@@ -243,7 +243,7 @@ pub async fn snapshot(app: &App) -> Snapshot {
             );
         }
     }
-    if let Ok(tasks) = crate::service::sessions::list_tasks(app, TaskListQuery::default()).await {
+    if let Ok(tasks) = crate::app::worker::list_tasks(app, TaskListQuery::default()).await {
         now.workers = Some(
             tasks
                 .tasks

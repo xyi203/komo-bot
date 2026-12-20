@@ -30,9 +30,9 @@ use komo_kernel::types::agent::{AgentConfig, AgentProfile};
 use komo_runtime::durable::harness::InputEntry;
 use serde_json::json;
 
+use crate::app::chat::chats::say::origin_of;
+use crate::app::chat::submit::{DEFAULT_INPUT_KIND, InputRequest};
 use crate::app::notify::{ChatKind, ChatOrigin, NotifyEvent};
-use crate::service::durable::chats::say::origin_of;
-use crate::service::durable::submit::{DEFAULT_INPUT_KIND, InputRequest};
 use crate::service::state::GatewayState;
 use api::{BotApi, CallbackQuery, DEFAULT_ENDPOINT, Keyboard, Message, Update};
 use routes::{Route, Routes};

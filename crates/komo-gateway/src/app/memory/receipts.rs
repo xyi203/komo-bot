@@ -46,7 +46,7 @@ fn only(mut changes: Vec<RunMemoryChanges>, runs: Option<&[&str]>) -> Vec<RunMem
 pub(crate) async fn say_soul_changed(state: &App, bot: &str, via: SoulEditVia, from: u32, to: u32) {
     use komo_kernel::types::reply::{ReceiptDocument, ReplyFrom, ReplyKind, ReplyReceipt};
 
-    use crate::service::durable::chats::say::{Say, SaySource};
+    use crate::app::chat::chats::say::{Say, SaySource};
     let Ok(core) = state.core() else { return };
     let (main, _) = match core.main_session(bot).await {
         Ok(found) => found,

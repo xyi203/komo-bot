@@ -18,10 +18,10 @@ use komo_runtime::durable::harness::{CliCaller, Harness};
 use komo_runtime::scheduler::JiffZoneResolver;
 
 use crate::app::App;
+use crate::app::chat::sessions::SessionError;
+use crate::app::chat::submit::InputRequest;
 use crate::secrets::looks_like_secret;
 use crate::service::durable::DurableCore;
-use crate::service::durable::sessions::SessionError;
-use crate::service::durable::submit::InputRequest;
 use crate::service::error::{OperationError, OperationResult};
 
 pub const LOOK_AROUND_JOB_PREFIX: &str = "look-around:";
@@ -275,12 +275,12 @@ pub(crate) async fn post_card(
         let (main, _) = core.main_session(agent).await?;
         core.say_in(
             &main.id,
-            crate::service::durable::chats::say::Say {
+            crate::app::chat::chats::say::Say {
                 text,
                 model_note: Some(
                     "（这是主动看看提的建议；用户采纳时会把建议里的那句话发给你）".to_owned(),
                 ),
-                source: crate::service::durable::chats::say::SaySource::Cron,
+                source: crate::app::chat::chats::say::SaySource::Cron,
                 key: format!("look-around-card:{}", watched.run),
                 data: serde_json::json!({
                     "job": watched.job,

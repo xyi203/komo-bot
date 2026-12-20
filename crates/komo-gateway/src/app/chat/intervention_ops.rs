@@ -1,18 +1,17 @@
 //! §7.5 的 Intervention：待处理清单、详情、答复。
 //!
 //! 新存储里它是**派生视图**：一条 Intervention = 一个 faulted 的终态任务，只有 `abandon` 一个结论
-//! （`service::durable::interventions`，`docs/storage-durable-d5.md` W4a）。这里是 HTTP 的入口，只把 [`DurableCore`](super::durable::DurableCore) 的错误换成 [`GatewayError`]。
-
-use std::sync::Arc;
+//! （`app::chat::interventions`，`docs/storage-durable-d5.md` W4a）。这里是应用层入口，只把
+//! [`DurableCore`](crate::service::durable::DurableCore) 的错误换成 [`GatewayError`]。
 
 use komo_kernel::protocol::http::{
     InterventionAnswerResponse, InterventionListQuery, InterventionSummary, InterventionVerdict,
 };
 use komo_kernel::traits::GatewayError;
 
-use super::state::GatewayState;
+use crate::app::App;
 
-impl GatewayState {
+impl App {
     /// 待处理清单（§7.5）：faulted 的任务。
     pub async fn interventions(
         &self,
@@ -28,7 +27,7 @@ impl GatewayState {
     /// （[`GatewayError::InvalidRequest`]，HTTP 那一层映射成 422），**已经答过**则回原结论、
     /// 不报错（§11.3）。
     pub async fn answer_intervention(
-        self: &Arc<Self>,
+        &self,
         handle: &str,
         verdict: InterventionVerdict,
     ) -> Result<InterventionAnswerResponse, GatewayError> {

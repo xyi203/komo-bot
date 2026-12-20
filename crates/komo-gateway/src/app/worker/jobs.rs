@@ -8,8 +8,8 @@ use komo_kernel::protocol::http::JobSummary;
 use komo_kernel::types::ids::SessionId;
 use komo_runtime::durable::harness::orchestration::jobs::{self, JobState};
 
+use crate::app::chat::sessions::{SessionError, kind_name, time_of};
 use crate::service::durable::DurableCore;
-use crate::service::durable::sessions::{SessionError, kind_name, time_of};
 
 /// 清单里脚本最多留几个字。
 const COMMAND_CHARS: usize = 120;

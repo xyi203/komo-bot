@@ -15,7 +15,8 @@ use komo_runtime::durable::{
     harness::{InboxItem, InboxState, context_edit, inbox, live, working},
 };
 
-use super::{DurableCore, SessionError};
+use super::SessionError;
+use crate::service::durable::DurableCore;
 
 impl DurableCore {
     async fn context_conversation(&self, session: &str) -> Result<ConversationId, SessionError> {

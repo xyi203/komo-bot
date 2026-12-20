@@ -32,8 +32,8 @@ use komo_runtime::durable::harness::orchestration::{Reply, task};
 use komo_tools::tools::detach::DetachedWait;
 
 use crate::app::App;
+use crate::app::chat::sessions::{SessionError, SessionPageCursor};
 use crate::app::item as items;
-use crate::service::durable::sessions::{SessionError, SessionPageCursor};
 use crate::service::durable::{DurableCore, hooks};
 use crate::service::error::{OperationError, OperationResult};
 
@@ -688,10 +688,10 @@ mod tests {
     use komo_tools::mcp::McpHub;
 
     use crate::app::AppAssembly;
+    use crate::app::chat::sessions::NewSession;
     use crate::app::notify::NoopNotifier;
     use crate::service::durable::DurableCore;
     use crate::service::durable::assemble::{build_hooks, build_orchestration, new_slot, wire};
-    use crate::service::durable::sessions::NewSession;
     use crate::service::test_support::harness::{DEFAULT_ENV, FakeLlm, home_config, write_home};
 
     #[derive(Debug)]

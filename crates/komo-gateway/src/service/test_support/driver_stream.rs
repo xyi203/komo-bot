@@ -31,9 +31,9 @@ use komo_llm::{ModelRequest, ModelStream};
 use super::harness::{
     TestGateway, assistant_of, is_host_note, stream_key, trailing_tool_results, turn_request,
 };
+use crate::app::chat::sessions::NewSession;
+use crate::app::chat::submit::{Accepted, InputRequest};
 use crate::service::durable::DurableCore;
-use crate::service::durable::sessions::NewSession;
-use crate::service::durable::submit::{Accepted, InputRequest};
 
 pub struct DriverStream {
     llm: Arc<dyn LlmClient>,

@@ -30,7 +30,6 @@ use komo_runtime::durable::harness::{
 use serde_json::json;
 use tokio::sync::Semaphore;
 
-use super::super::DurableCore;
 use super::super::submit::{InputRequest, ModelOverride};
 use super::agent_doc;
 use super::tree::{
@@ -38,6 +37,7 @@ use super::tree::{
     input_text,
 };
 use super::{NewSession, SessionError};
+use crate::service::durable::DurableCore;
 use crate::service::state::SystemClock;
 use crate::service::test_support::harness::FakeLlm;
 use crate::service::test_support::sample_snapshot;
@@ -1427,7 +1427,7 @@ mod task_list {
     use komo_runtime::durable::harness::orchestration::{LastRun, TaskDoc, store_task_doc};
 
     use super::*;
-    use crate::service::durable::sessions::SessionPageCursor;
+    use crate::app::chat::sessions::SessionPageCursor;
 
     fn last_run(state: &str, status: Option<&str>) -> LastRun {
         LastRun {
@@ -1843,7 +1843,7 @@ mod task_list {
         let chat = plain(
             &core,
             NewSession::new("assistant")
-                .source(crate::service::durable::chats::WEB_SOURCE)
+                .source(crate::app::chat::chats::WEB_SOURCE)
                 .title("支线"),
         )
         .await;
@@ -1981,14 +1981,14 @@ mod task_list {
         let chat = plain(
             core,
             NewSession::new("assistant")
-                .source(crate::service::durable::chats::WEB_SOURCE)
+                .source(crate::app::chat::chats::WEB_SOURCE)
                 .title("删掉的对话"),
         )
         .await;
         let archived_chat = plain(
             core,
             NewSession::new("assistant")
-                .source(crate::service::durable::chats::WEB_SOURCE)
+                .source(crate::app::chat::chats::WEB_SOURCE)
                 .title("归档的对话"),
         )
         .await;

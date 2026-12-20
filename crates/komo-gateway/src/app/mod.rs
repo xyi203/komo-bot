@@ -11,6 +11,7 @@ pub mod app;
 pub mod attachment;
 pub mod automation;
 pub mod bot;
+pub mod chat;
 pub mod events;
 pub mod item;
 pub mod memory;

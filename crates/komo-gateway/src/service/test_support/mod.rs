@@ -12,6 +12,10 @@ pub mod driver_stream;
 pub mod harness;
 
 pub use crate::app::bot::bot_files::{BotFiles, PROJECTION_HEADER};
+pub use crate::app::chat::sessions::NewSession;
+pub use crate::app::chat::sessions::agent_doc;
+pub use crate::app::chat::sessions::runs::state_of_submission;
+pub use crate::app::chat::submit::InputRequest;
 pub use crate::app::memory::{Backend, BackendError, Fact, Page, Retain, Scopes};
 
 pub(crate) fn scripted_stream(stream: &dyn komo_llm::ModelStream) -> bool {

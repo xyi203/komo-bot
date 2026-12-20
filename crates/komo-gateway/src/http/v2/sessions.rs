@@ -2,7 +2,7 @@
 //! submit，加 `/v1/home-session`。`resume` 与 `boundary` 两条路由只有 TUI 调，2026-11-12 随 TUI 删除
 //! （`DurableCore::boundary` 现在没有生产调用方）。
 //!
-//! delete / purge（W4a，`service::durable::lifecycle`）；`/v1/reconcile` 在 `interventions`；事件流是 W2b 的。
+//! delete / purge（W4a，`app::chat::sessions::lifecycle`）；`/v1/reconcile` 在 `interventions`；事件流是 W2b 的。
 //!
 //! 状态码映射在 `http::error`（`SessionError`）：`NotFound` 404、`Invalid` 400、`NotOpen` /
 //! `Busy` / `Conflict` 409（`NotOpen` 说清是哪种状态）、请求键冲突 409、`Internal` 500。
@@ -25,17 +25,17 @@ use komo_kernel::types::model::ModelConfig;
 use komo_kernel::types::status::{RunState, SessionState};
 use komo_runtime::durable::harness::WhenBusy;
 
+use crate::app::chat::Chats;
+use crate::app::chat::sessions::NewSession;
+use crate::app::chat::sessions::agent_doc;
+use crate::app::chat::sessions::lifecycle;
+use crate::app::chat::submit::shell;
+use crate::app::chat::submit::{Accepted, InputRequest, ModelOverride};
 use crate::http::Api;
 use crate::http::error::{ApiFailure, ApiResult};
 use crate::http::idempotency::body_hash;
 use crate::service::durable::DurableCore;
 use crate::service::durable::hooks;
-use crate::service::durable::sessions::NewSession;
-use crate::service::durable::sessions::agent_doc;
-use crate::service::durable::sessions::lifecycle;
-use crate::service::durable::submit::shell;
-use crate::service::durable::submit::{Accepted, InputRequest, ModelOverride};
-use crate::service::sessions;
 
 pub fn routes() -> Router<Api> {
     Router::new()
@@ -97,7 +97,7 @@ async fn list(
         limit: paging.limit,
         cursor: paging.cursor,
     };
-    Ok(Json(sessions::list(&api.state, query).await?))
+    Ok(Json(api.state.app.chats().list_sessions(query).await?))
 }
 
 /// `GET /v1/session-search?q=…&limit=…`：跨会话找回（`komo session search`，roadmap-muse S3）。
@@ -106,7 +106,7 @@ async fn search(
     State(api): State<Api>,
     Query(query): Query<SessionSearchQuery>,
 ) -> ApiResult<Json<SessionSearchResponse>> {
-    Ok(Json(sessions::search(&api.state, query).await?))
+    Ok(Json(api.state.app.chats().search_sessions(query).await?))
 }
 
 /// `POST /v1/sessions`：建会话（sessions 行 + 根 conversation + `komo.agent`，一次提交），落在 `bot`
@@ -122,7 +122,7 @@ async fn create(
         Some(wanted) => bot_id(&api, wanted)?,
         None => api.state.snapshot().agent.default_bot.clone(),
     };
-    let mut spec = NewSession::new(agent).source(crate::service::durable::chats::WEB_SOURCE);
+    let mut spec = NewSession::new(agent).source(crate::app::chat::chats::WEB_SOURCE);
     if let Some(title) = &request.title {
         spec = spec.title(title);
     }
@@ -278,7 +278,7 @@ async fn next_model(
             record.agent.as_deref().unwrap_or_default(),
         )
         .await
-        .map_err(crate::service::durable::sessions::SessionError::from)?;
+        .map_err(crate::app::chat::sessions::SessionError::from)?;
         doc.set_pick(edit.model.as_deref(), edit.effort.as_deref(), None);
         resolved.doc = Some(doc);
         resolved.own_doc = true;
@@ -478,8 +478,8 @@ async fn delete(
     let notices = core.worktree_notices(&id).await?;
     let response = SessionLifecycleResponse {
         session: SessionId::from_raw(id),
-        state: crate::service::durable::sessions::state_of(outcome.lifecycle),
-        changed_at: crate::service::durable::sessions::time_of(outcome.changed_at),
+        state: crate::app::chat::sessions::state_of(outcome.lifecycle),
+        changed_at: crate::app::chat::sessions::time_of(outcome.changed_at),
         cancelled: outcome.cancelled,
         notices,
     };
@@ -497,8 +497,8 @@ async fn restore(
     let record = api.state.core()?.restore_session(&id).await?;
     Ok(Json(SessionLifecycleResponse {
         session: SessionId::from_raw(id),
-        state: crate::service::durable::sessions::state_of(record.lifecycle),
-        changed_at: crate::service::durable::sessions::time_of(record.changed_at),
+        state: crate::app::chat::sessions::state_of(record.lifecycle),
+        changed_at: crate::app::chat::sessions::time_of(record.changed_at),
         cancelled: Vec::new(),
         notices: Vec::new(),
     }))
@@ -536,8 +536,8 @@ async fn lifecycle_response(
     let notices = core.worktree_notices(&id).await?;
     Ok(Json(SessionLifecycleResponse {
         session: SessionId::from_raw(id),
-        state: crate::service::durable::sessions::state_of(outcome.lifecycle),
-        changed_at: crate::service::durable::sessions::time_of(outcome.changed_at),
+        state: crate::app::chat::sessions::state_of(outcome.lifecycle),
+        changed_at: crate::app::chat::sessions::time_of(outcome.changed_at),
         cancelled: outcome.cancelled,
         notices,
     }))
@@ -559,7 +559,7 @@ async fn purge(
         return Ok(Json(previous));
     }
     let session = SessionId::from_raw(id.clone());
-    match lifecycle::purge(&api.state, &id).await? {
+    match Chats::purge_session(&api.state.app, &id).await? {
         Ok(purged) => {
             let response = PurgeSessionResponse {
                 session,

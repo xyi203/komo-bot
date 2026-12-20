@@ -20,9 +20,9 @@ use komo_runtime::durable::harness::task_doc;
 
 use super::ItemManager;
 use crate::app::App;
+use crate::app::chat::sessions::SessionError;
 use crate::app::notify::NotifyEvent;
 use crate::service::durable::DurableCore;
-use crate::service::durable::sessions::SessionError;
 use crate::service::error::{OperationError, OperationResult};
 
 fn store<T>(result: Result<T, komo_runtime::durable::error::DurableError>) -> OperationResult<T> {
@@ -735,7 +735,7 @@ mod tests {
         let run = core
             .submit_input(
                 &home.id,
-                crate::service::durable::submit::InputRequest::new("先问一下"),
+                crate::app::chat::submit::InputRequest::new("先问一下"),
             )
             .await
             .unwrap();

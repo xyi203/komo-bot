@@ -40,12 +40,12 @@ use komo_runtime::durable::harness::inbox::Admitted;
 use komo_runtime::durable::harness::{Harness, InboxItem, InputEntry, SubmissionDraft, WhenBusy};
 use serde_json::{Value, json};
 
-use super::DurableCore;
 use super::sessions::agent_doc::{self, AgentDoc};
 use super::sessions::tree::{
     MODEL_CHANGE_ENTRY, Placement, busy_reason, load_tree, placement, realize,
 };
 use super::sessions::{SessionError, ensure_open};
+use crate::service::durable::DurableCore;
 
 /// 输入没指明来源时放置成的 entry kind（§2：gateway 写的 `cli.input`）。
 pub const DEFAULT_INPUT_KIND: &str = "cli.input";
@@ -295,9 +295,10 @@ impl DurableCore {
         };
         let state = self.app()?;
         let config = state.snapshot();
-        let resolved = super::hooks::resolve(&state, &*self.storage, conversation, &config)
-            .await
-            .ok()?;
+        let resolved =
+            crate::service::durable::hooks::resolve(&state, &*self.storage, conversation, &config)
+                .await
+                .ok()?;
         if resolved.is_task() || !resolved.profile.project_files {
             return None;
         }

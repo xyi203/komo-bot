@@ -12,10 +12,10 @@ use komo_kernel::types::ids::SessionId;
 use komo_runtime::durable::harness::Harness;
 use serde_json::{Value, json};
 
-use super::super::DurableCore;
 use super::super::sessions::NewSession;
 use super::say::{Said, Say, SaySource};
 use super::{Route, WEB_SOURCE};
+use crate::service::durable::DurableCore;
 use crate::service::test_support::Gate;
 use crate::service::test_support::harness::{FakeLlm, Gw, Home, call_round, text_round};
 

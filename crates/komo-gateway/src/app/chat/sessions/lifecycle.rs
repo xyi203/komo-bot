@@ -50,10 +50,10 @@ use komo_runtime::durable::harness::{Harness, InboxItem, TOOL_KIND, WithdrawResu
 use komo_store::SessionPaths;
 use serde_json::Value;
 
-use super::super::DurableCore;
 use super::SessionError;
 use super::runs::session_conversations;
-use crate::service::state::GatewayState;
+use crate::app::App;
+use crate::service::durable::DurableCore;
 
 /// 补做 `closing → deleted` 的间隔。
 const CLOSING_TICK: Duration = Duration::from_secs(5);
@@ -246,7 +246,7 @@ impl DurableCore {
     ///
     /// 结束消息交不交回由挂它的会话定：删会话时会话已经 `closing`，任务"停下"时 `komo.task` 已标成已停
     /// （[`Harness::mark_stopped`]），两种情况 `finish_in_tx` 都只登记、不交回，所以不会再起 run。
-    pub(in crate::service::durable) async fn stop_jobs(
+    pub(crate) async fn stop_jobs(
         &self,
         conversations: &[ConversationId],
         why: &str,
@@ -729,14 +729,14 @@ async fn finish_purged(core: &DurableCore, sessions_dir: &Path) -> Result<u32, S
 
 /// purge（§8.10 第 3 条）。`Err(blockers)` 是引用检查没过（HTTP 409，列出要先处置什么）。
 pub async fn purge(
-    state: &Arc<GatewayState>,
+    app: &Arc<App>,
     id: &str,
 ) -> Result<Result<Purged, Vec<PurgeBlocker>>, SessionError> {
-    let core = state
+    let core = app
         .core()
         .map_err(|error| SessionError::Internal(error.to_string()))?;
     let record = core.session(id).await?;
-    let sessions_dir = state.snapshot().paths.sessions_dir.clone();
+    let sessions_dir = app.snapshot().paths.sessions_dir.clone();
     let paths = SessionPaths::new(&sessions_dir, &SessionId::from_raw(id));
     match record.lifecycle {
         SessionLifecycle::Active | SessionLifecycle::Closing => {
@@ -783,7 +783,7 @@ pub async fn purge(
         }
     }
     blockers.extend(
-        komo_store::purge::purge_blockers(&state.db, &SessionId::from_raw(id))
+        komo_store::purge::purge_blockers(&app.db, &SessionId::from_raw(id))
             .await
             .map_err(|error| SessionError::Internal(error.to_string()))?,
     );
@@ -829,18 +829,18 @@ async fn remove_content(paths: &SessionPaths) -> Result<u64, SessionError> {
 
 /// 引擎恢复**之前**做的事（`service::start`）：工具任务的 blob 引用、收掉墓碑已落的目录。
 /// 必须在 `core.resume()` 之前——恢复一开始，`execute` 阶段的任务就会把读不到的输出当成"没有结果"重判。
-pub async fn boot(state: &Arc<GatewayState>) {
-    if let Err(error) = reconcile(state).await {
+pub async fn boot(app: &Arc<App>) {
+    if let Err(error) = reconcile(app).await {
         tracing::warn!(%error, "启动时的 reconcile 没做成");
     }
 }
 
 /// 一次 reconcile（`POST /v1/reconcile` 与启动共用）。幂等。
-pub async fn reconcile(state: &Arc<GatewayState>) -> Result<ReconcileReport, SessionError> {
-    let core = state
+pub async fn reconcile(app: &Arc<App>) -> Result<ReconcileReport, SessionError> {
+    let core = app
         .core()
         .map_err(|error| SessionError::Internal(error.to_string()))?;
-    let sessions_dir = state.snapshot().paths.sessions_dir.clone();
+    let sessions_dir = app.snapshot().paths.sessions_dir.clone();
     let (checked, blocked) = core.check_blobs(&sessions_dir).await?;
     let closed = core.finish_closing().await?;
     let purged = finish_purged(core, &sessions_dir).await?;

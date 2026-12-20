@@ -10,8 +10,8 @@ use komo_store::rewrite_bot_ids_in_aux_db;
 use serde_json::json;
 
 use crate::app::App;
+use crate::app::chat::sessions::agent_doc;
 use crate::service::ServiceError;
-use crate::service::durable::sessions::agent_doc;
 
 const RETIRED_AGENT_COST_KIND: &str = "komo.agent_cost";
 const COMMIT_CHUNK: usize = 100;

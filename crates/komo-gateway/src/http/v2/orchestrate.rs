@@ -120,7 +120,7 @@ async fn model_note(
     if let Some(effort) = effort {
         chosen.effort = Some(effort.clone());
     }
-    let name = crate::service::durable::background::cron::alias_of(&config, &chosen)
+    let name = crate::app::automation::cron::alias_of(&config, &chosen)
         .unwrap_or_else(|| chosen.model.clone());
     let effort = chosen
         .effort

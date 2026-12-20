@@ -151,7 +151,7 @@ pub(crate) async fn show(
 
 /// 关联到这个事项的 automation（`automations.item_id`）：只展示，定时归 Automation 管。
 async fn automations_of(app: &App, item: &Item) -> OperationResult<Vec<AutomationSummary>> {
-    let all = crate::service::automations::summaries(app, true).await?;
+    let all = crate::app::automation::summary::summaries(app, true).await?;
     Ok(all
         .into_iter()
         .filter(|automation| automation.item.as_deref() == Some(item.id.as_str()))

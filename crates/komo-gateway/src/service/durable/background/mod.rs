@@ -5,8 +5,6 @@
 //! **次序**：`feed::spawn`、`lifecycle::boot`、`watch::reattach` 都在 `service::start` 里排在
 //! `core.resume()` **之前**；本文件的 `spawn` 在 resume 之后。
 
-pub mod cron;
-pub mod cron_watch;
 pub mod hidden_runs;
 mod idle;
 pub mod jobs;
@@ -50,7 +48,7 @@ pub fn spawn(app: &Arc<App>, shutdown: &Shutdown) {
     // W4a：把停在 `closing` 的删除做完（启动一次，之后每几秒）。
     super::sessions::lifecycle::spawn(app, shutdown);
     // W3b：cron——启动补做上一代没做完的触发，再一分钟一扫。
-    cron::spawn(app, shutdown);
+    crate::app::automation::cron::spawn(app, shutdown);
     // W3c：记忆的后台领取（`MEMORY_TICK`）。
     crate::app::memory::tick::spawn_tick(app, shutdown);
     // MEMORY.md 的每日整理（`docs/lean.md` §7.9）。

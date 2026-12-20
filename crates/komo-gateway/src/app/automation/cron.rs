@@ -42,14 +42,14 @@ use komo_runtime::durable::harness::{InputEntry, SubmissionDraft, WhenBusy, Writ
 use komo_runtime::scheduler::{CronError, CronTarget, FireSpec, FiredRef, firing_key, model_for};
 use serde_json::{Value, json};
 
-use super::super::DurableCore;
-use super::super::sessions::{NewSession, create_in};
-use super::super::submit::Landing;
-use super::super::submit::shell::{self, SHELL_ENTRY};
 use crate::app::App;
+use crate::service::durable::DurableCore;
+use crate::service::durable::sessions::{NewSession, create_in};
+use crate::service::durable::submit::Landing;
+use crate::service::durable::submit::shell::{self, SHELL_ENTRY};
 
 /// cron 触发放置成的 entry 的 kind（`docs/storage-durable-d5.md` §2）。
-pub const CRON_INPUT: &str = "cron.input";
+pub(crate) const CRON_INPUT: &str = "cron.input";
 
 /// 一分钟一扫（五字段表达式的精度就是分钟）。
 const CRON_TICK: std::time::Duration = std::time::Duration::from_secs(60);
@@ -58,7 +58,7 @@ const CRON_TICK: std::time::Duration = std::time::Duration::from_secs(60);
 const PRECHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Durable 的触发目标。
-pub struct DurableCronTarget {
+pub(crate) struct DurableCronTarget {
     state: Arc<App>,
 }
 
@@ -496,7 +496,7 @@ impl App {
 
 /// 启动补做：触发记录还在 `queued` / `waiting` 的——有 Run 的重挂看客；有 Session 没有 Run 的按
 /// 预分配的 Session ID 再投一次；连 Session 都没有的记成 `error`。
-pub async fn recover(state: &Arc<App>) {
+pub(crate) async fn recover(state: &Arc<App>) {
     let jobs = match state.cron.list().await {
         Ok(jobs) => jobs,
         Err(error) => {
@@ -585,7 +585,7 @@ async fn recover_one(state: &Arc<App>, job: &CronJob, firing: CronFiring) {
 ///
 /// 按固定节拍扫（`interval`），不是「扫完再睡一分钟」：后者让一轮的耗时（预检最长 60 秒）直接加到周期上，
 /// 每分钟一次的槽每轮都迟到。一轮超过一个节拍时下一轮紧接着开始（`Delay`），不补扫错过的节拍。
-pub fn spawn(state: &Arc<App>, shutdown: &Shutdown) {
+pub(crate) fn spawn(state: &Arc<App>, shutdown: &Shutdown) {
     let state = Arc::clone(state);
     let shutdown = shutdown.clone();
     tokio::spawn(async move {

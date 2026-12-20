@@ -12,12 +12,10 @@
 //! [`durable::sessions::lifecycle::boot`] 负责，后台循环在 [`durable::background`]。
 
 pub(crate) mod activity;
-pub(crate) mod automations;
 pub(crate) mod background_runs;
 pub(crate) mod bot_messages;
 pub(crate) mod bots;
 pub mod changes;
-pub mod cron_watch;
 pub mod durable;
 pub mod error;
 pub(crate) mod idempotency;
@@ -28,7 +26,6 @@ pub(crate) mod look_around_precheck;
 pub(crate) mod owner_time;
 pub(crate) mod project_files;
 pub(crate) mod read_cache;
-pub(crate) mod schedule;
 pub(crate) mod sessions;
 pub mod starter;
 pub mod state;

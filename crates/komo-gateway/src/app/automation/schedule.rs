@@ -1,10 +1,5 @@
 //! 目标上的定时（`docs/redesign.md` P8）：设置 / 修改 / 去掉 / 立即触发，以及目标详情里带的定时。
 //!
-//! 原先独立的 `/v1/cron*` 并进了目标的接口：`POST /v1/matters`（创建时带 `schedule`）与
-//! `POST /v1/matters/{id}/{schedule|unschedule|run}`（[`super::matters`] 分派到这里）。「模型需要
-//! 管理定时时调 `komo` 工具的 `goal.schedule` 等动作，CLI 连接 Gateway，不直接访问数据库」——
-//! 调度器和目标操作在这里接线。
-//!
 //! 两条 §10 的语句在这个文件里各只有一处实现：
 //!
 //! - **改定义与改状态分开**：改**定义**走 [`CronRepo::put`]（定时版本 +1），只暂停 / 恢复
@@ -25,8 +20,8 @@ use komo_kernel::types::ids::{CronJobId, ItemId, RequestKey};
 use komo_kernel::types::model::{Effort, ModelConfig};
 use komo_llm::EffortCapabilities;
 
-use super::error::{OperationError, OperationResult};
-use super::state::GatewayState;
+use crate::app::App;
+use crate::service::error::{OperationError, OperationResult};
 
 /// 没给时区时用的：与 CLI 一直以来的默认一致。
 const DEFAULT_TIMEZONE: &str = "UTC";
@@ -34,7 +29,7 @@ const DEFAULT_TIMEZONE: &str = "UTC";
 /// 照 `spec` 造出（`existing` 为 `None`）或改出（给出的字段才改）这个目标的定时，并算好下一次。
 /// **只校验、不落库**：创建目标时先过这一关，再建目标。
 pub(crate) fn build_job(
-    state: &GatewayState,
+    app: &App,
     id: CronJobId,
     item: Option<ItemId>,
     title: &str,
@@ -42,7 +37,7 @@ pub(crate) fn build_job(
     existing: Option<CronJob>,
     spec: &ScheduleSpec,
 ) -> OperationResult<CronJob> {
-    let now = state.clock.now();
+    let now = app.clock.now();
     let creating = existing.is_none();
     let mut job = match existing {
         Some(job) => job,
@@ -135,7 +130,7 @@ pub(crate) fn build_job(
     }
     if spec.model_config.is_some() || spec.model.is_some() {
         job.model = resolve_model(
-            state,
+            app,
             spec.model_config.clone(),
             spec.model.as_deref(),
             job.effort.as_ref(),
@@ -144,12 +139,12 @@ pub(crate) fn build_job(
         // effort 改了而模型没改：那份完整配置上的 effort 也要跟着改，否则它会带着旧的那一档跑。
         model.effort = job.effort.clone();
         let model = model.clone();
-        check_effort(state, &model)?;
+        check_effort(app, &model)?;
     } else if let Some(effort) = &job.effort {
         // 没有模型覆盖，但单给了 effort：那一档也得立得住，否则它会在凌晨三点变成一个 400。
-        let mut probe = state.snapshot().model.clone();
+        let mut probe = app.snapshot().model.clone();
         probe.effort = Some(effort.clone());
-        check_effort(state, &probe)?;
+        check_effort(app, &probe)?;
     }
 
     let rescheduled = spec.schedule.is_some() || spec.timezone.is_some();
@@ -157,7 +152,7 @@ pub(crate) fn build_job(
         let zone = match (&spec.timezone, creating) {
             (Some(name), _) => TimeZone::new(name.trim()),
             // 不给时区：用户时区；没设用户时区时照旧是 UTC。
-            (None, true) => state
+            (None, true) => app
                 .snapshot()
                 .owner
                 .timezone
@@ -206,15 +201,14 @@ pub(crate) fn build_job(
 /// （测试入口 `test_support::cron` 用；`automation create` 走 `create_idempotent`。）
 #[allow(dead_code)]
 pub(crate) async fn store_job(
-    state: &GatewayState,
+    app: &App,
     job: CronJob,
     definition_changed: bool,
 ) -> OperationResult<CronJob> {
     if definition_changed {
-        return Ok(state.cron.put(job).await?);
+        return Ok(app.cron.put(job).await?);
     }
-    state
-        .cron
+    app.cron
         .advance(&job.id, job.next_run_at, job.status, job.last_error.clone())
         .await?;
     Ok(job)
@@ -232,13 +226,13 @@ pub(crate) fn changes_definition(spec: &ScheduleSpec) -> bool {
 /// 手动触发：**使用独立请求幂等键，不冒充定时触发**（§10）——键由 `CronScheduler::run_now`
 /// 自己铸，它既不写 `cron_firings` 也不推进槽位。
 pub(crate) async fn run_now(
-    state: &Arc<GatewayState>,
+    app: &Arc<App>,
     job_id: &CronJobId,
 ) -> OperationResult<ManualCronRunResponse> {
     let id = job_id;
     let job_id = job_id.clone();
     // 一次性定时跑完就是 `done`，`run` 不再受理它（§10：行留着当可查询的记录，不是一个还能按的按钮）。
-    let job = state
+    let job = app
         .cron
         .get(&job_id)
         .await?
@@ -249,13 +243,13 @@ pub(crate) async fn run_now(
             job.name
         )));
     }
-    let fired = state
+    let fired = app
         .cron_scheduler()
         .run_now(&job_id)
         .await
         .map_err(|error| OperationError::invalid(error.to_string()))?
         .ok_or_else(|| OperationError::invalid(format!("目标 {id} 没有定时")))?;
-    state.watch_cron_run(&fired, &job, false);
+    app.watch_cron_run(&fired, &job, false);
     Ok(ManualCronRunResponse {
         job: fired.job,
         session: fired.session,
@@ -275,21 +269,21 @@ pub(crate) async fn run_now(
 /// 无论哪条，**记忆整理与向量模型一个字都不动**——它们是另外两个角色，在快照里各自
 /// 解析（§13.3），这个函数从头到尾没读过它们。
 fn resolve_model(
-    state: &GatewayState,
+    app: &App,
     full: Option<ModelConfig>,
     name: Option<&str>,
     effort: Option<&Effort>,
 ) -> Result<Option<ModelConfig>, OperationError> {
     let mut model = match (full, name) {
         (Some(full), _) => full,
-        (None, Some(name)) if !name.trim().is_empty() => state.completion_model(name)?,
+        (None, Some(name)) if !name.trim().is_empty() => app.completion_model(name)?,
         _ => {
             // 没有模型覆盖，但可能单给了 effort：那一档也得立得住，否则它会在凌晨三点
             // 变成一个 400。
             if let Some(effort) = effort {
-                let mut probe = state.snapshot().model.clone();
+                let mut probe = app.snapshot().model.clone();
                 probe.effort = Some(effort.clone());
-                check_effort(state, &probe)?;
+                check_effort(app, &probe)?;
             }
             return Ok(None);
         }
@@ -298,10 +292,10 @@ fn resolve_model(
         return Err(OperationError::invalid("模型覆盖里没有写 model"));
     }
     model.effort = effort.cloned().or(model.effort);
-    check_effort(state, &model)?;
+    check_effort(app, &model)?;
     // `komo.agent.model` 只认目录里的 alias，整份配置对不上任何 alias 就当场拒绝，
     // 不留到凌晨触发时才失败。
-    if crate::service::durable::background::cron::alias_of(&state.snapshot(), &model).is_none() {
+    if super::cron::alias_of(&app.snapshot(), &model).is_none() {
         return Err(OperationError::invalid(format!(
             "模型覆盖（{}）不在 model_catalog 里：只能用目录里的模型 alias",
             model.model
@@ -312,8 +306,7 @@ fn resolve_model(
 
 /// effort **在请求前**校验，并指出支持值（§13.3：「不支持：返回具体错误，指出模型、
 /// 配置位置及支持值；不静默忽略或强行映射为另一档」）。
-fn check_effort(state: &GatewayState, model: &ModelConfig) -> Result<(), OperationError> {
-    let _ = state;
+fn check_effort(_app: &App, model: &ModelConfig) -> Result<(), OperationError> {
     EffortCapabilities::builtin()
         .check(model)
         .map_err(|problem| OperationError::invalid(format!("effort 立不住：{problem}")))

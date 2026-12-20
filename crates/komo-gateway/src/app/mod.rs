@@ -8,6 +8,7 @@
 #[allow(clippy::module_inception)]
 pub mod app;
 pub mod attachment;
+pub mod automation;
 pub mod events;
 pub mod item;
 pub mod memory;

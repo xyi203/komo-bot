@@ -132,7 +132,7 @@ pub struct Accepted {
 }
 
 /// [`DurableCore::land`] 要的、与 submission 本身无关的那几样。
-pub(super) struct Landing {
+pub(crate) struct Landing {
     /// 内容哈希（请求键重发时比内容）。
     pub hash: String,
     /// 标题为空时取它的首行。
@@ -361,7 +361,7 @@ impl DurableCore {
     /// 受理一个 submission 的共用一步（输入与 `!` 命令的 write 都走它）：路由到 `current_branch`
     /// （`leaf` 不在末端时同一提交先 fork / 建新根）、请求键去重、sticky 的 model / effort 覆盖、
     /// 受理、更新会话行。
-    pub(super) async fn land(
+    pub(crate) async fn land(
         &self,
         session: &str,
         draft: SubmissionDraft,

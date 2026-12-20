@@ -232,7 +232,10 @@ pub async fn build_prompt(state: &App, agent_id: &str) -> String {
 /// 主动看看一次运行收尾：这一次提的、还待处理的建议合成**一张**建议卡，投进这个 bot 主会话的末尾
 /// （`docs/redesign-product.md` §5、D3）。没提建议（回了 NO_REPLY）什么都不投；关联键是这次 Run，
 /// 重启后看客重挂也只投一次。采纳 / 忽略沿用 `komo suggest` 的接口，卡里只带建议 id。
-pub(crate) async fn post_card(state: &std::sync::Arc<App>, watched: &super::cron_watch::Watched) {
+pub(crate) async fn post_card(
+    state: &std::sync::Arc<App>,
+    watched: &crate::app::automation::watch::Watched,
+) {
     let Some(agent) = agent_of_look_around_job(watched.job.as_str()) else {
         return;
     };
@@ -269,7 +272,7 @@ pub(crate) async fn post_card(state: &std::sync::Arc<App>, watched: &super::cron
                     "run": watched.run,
                     "session": watched.session,
                     "kind": komo_kernel::types::reply::ReplyKind::Card,
-                    "from": super::cron_watch::routine_from(watched),
+                    "from": crate::app::automation::watch::routine_from(watched),
                     "card": komo_kernel::types::reply::ReplyCard::Suggestions {
                         bot: agent.to_owned(),
                         ids,

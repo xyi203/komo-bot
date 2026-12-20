@@ -524,8 +524,8 @@ impl App {
         job: &komo_kernel::cron::CronJob,
         scheduled: bool,
     ) {
-        let watched = crate::service::cron_watch::Watched::of(fired, job, scheduled);
-        crate::service::durable::background::cron_watch::watch(Arc::clone(self), watched);
+        let watched = crate::app::automation::watch::Watched::of(fired, job, scheduled);
+        crate::app::automation::cron_watch::watch(Arc::clone(self), watched);
     }
 
     /// 模型 / 凭证变了：换掉实例。**正在跑的 Run 不换**——它握着自己那一个 driver。

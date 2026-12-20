@@ -1,7 +1,7 @@
 //! Durable 的 cron 看客（`docs/storage-durable-d5.md` §4 W3b）：一次触发投出去之后，等它的输入
 //! submission 结算，按 **run 终态帧**（`komo.settled` 经 `legacy_events` 投影出的
 //! `RunCompleted` / `RunFailed` / `RunCancelled`）决定回写什么触发状态、往对话里投不投。规则同
-//! [`crate::service::cron_watch`]：`notify` 的 `always` / `on_error` / `never` 过滤**结果**；手动 run 没有
+//! [`super::watch`]：`notify` 的 `always` / `on_error` / `never` 过滤**结果**；手动 run 没有
 //! 触发记录，不回写。
 //!
 //! 要点：
@@ -25,12 +25,12 @@ use komo_kernel::types::refs::OutputRef;
 use komo_store::{FileToolOutputStore, SessionPaths};
 use tracing::Instrument;
 
-use super::super::feed;
+use super::watch::{Watched, notify, settle};
 use crate::app::App;
-use crate::service::cron_watch::{Watched, notify, settle};
+use crate::service::durable::feed;
 
 /// 盯一次触发，直到它有结论。同一个 Run 只盯一次。
-pub fn watch(state: Arc<App>, watched: Watched) {
+pub(crate) fn watch(state: Arc<App>, watched: Watched) {
     let run = watched.run.clone();
     if !state.start_watching(&run) {
         tracing::debug!(%run, "这个 Run 已经有人在看了");

@@ -489,7 +489,7 @@ pub mod cron {
     use komo_kernel::protocol::http::{ManualCronRunResponse, ScheduleSpec};
     use komo_kernel::types::ids::{CronJobId, ItemId, uuid_v7_at};
 
-    use crate::service::schedule;
+    use crate::app::automation::schedule;
     use crate::service::state::GatewayState;
 
     /// 内置的定时（主动看看）：Gateway 启动时自己同步进 cron 表，不是测试建的。
@@ -539,7 +539,7 @@ pub mod cron {
         state: &Arc<GatewayState>,
         id: &CronJobId,
     ) -> Result<ManualCronRunResponse, String> {
-        schedule::run_now(state, id)
+        schedule::run_now(&state.app, id)
             .await
             .map_err(|error| error.0.message)
     }

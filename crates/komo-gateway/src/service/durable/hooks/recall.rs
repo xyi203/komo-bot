@@ -30,7 +30,7 @@ use serde_json::Value;
 
 use super::setup::Resolved;
 use crate::app::App;
-use crate::service::durable::background::cron::CRON_INPUT;
+use crate::app::automation::cron::CRON_INPUT;
 use crate::service::durable::background::watch;
 
 /// 目标块的 token 预算（按字符估，`render_items`）。

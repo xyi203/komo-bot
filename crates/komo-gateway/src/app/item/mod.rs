@@ -14,7 +14,7 @@ pub(crate) use items::{
     ActivityData, answer_question, asks, attention, check_worker_send_item, find_worker_session,
     item_brief, notes_of, open_item, show_open_asks,
 };
-pub(crate) use ops::{Items, caller, failure};
+pub(crate) use ops::{Items, failure};
 
 /// 事项文字的长度上限（字符）。
 pub(crate) const MAX_CONTENT_CHARS: usize = 300;

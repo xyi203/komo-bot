@@ -13,7 +13,7 @@ MCP 服务器是**操作者接进来的工具来源**，不是第七个基础工
 config.toml [mcp.servers.<name>]
    │  Gateway 启动时（build_tools）每台后台连，不等握手（§2.4）；30s 连不上算失败，后台隔一阵再连（§2.2）
    ▼
-rmcp 客户端（stdio 子进程 / Streamable HTTP）── initialize（取 instructions）+ tools/list
+rmcp 客户端（stdio 子进程 / Streamable HTTP）── 握手（§2.9，取 instructions）+ tools/list
    ▼
 McpTool × N，名字 mcp__<server>__<tool>，挂进工具目录（exposure = hidden 的不挂）
    ▼
@@ -78,6 +78,8 @@ oauth = true                           # 与 bearer_token_env 只能写一个
   挡不住任何登录用户自己完成回调（凭证整台 Gateway 共用），却把桌面端到浏览器的交接挡死了，所以去掉。要有公开地址（`public_url`），没有就 400；服务器名只认字母、数字、`-`、`_`、`.`。
   网页的「连接」里「登录」按钮调 start、跳到返回的地址即可；没有公开地址的本机用法仍是 `komo auth mcp login`。
   授权服务器那边登记的回调是动态注册时带上的 `<public_url>/v1/mcp/{name}/oauth/callback`，无需操作者手填。
+  注册时的 `application_type` 看回调（2026-12-22）：本机回调报 `native`，公开地址报 `web`；按 OIDC 核对的授权服务器
+  会拒掉两者对不上的注册，以前网页登录也报 `native`。
 - `komo auth mcp status`：每个 `oauth = true` 的服务器一行——登录与否、过期时间、能否自动刷新；
   不打印 token。
 - Gateway 连接时用这份文件装 rmcp 的 `AuthorizationManager`（`FileCredentialStore`，
@@ -234,6 +236,17 @@ Web 设置页要一张服务器表，而不是"点重连才看得到状态"。`G
 - 被接续的 Run（Gateway 重启后）调到整台关着或单个关着的工具：`await_tools` 给"已在设置里关闭"的原因，不是一句
   "没有这个工具"。
 
+### 2.9 协议版本（2026-12-22）
+
+MCP 2026-07-28 去掉了 `initialize` 握手与会话：版本随每个请求的 `_meta` 走，另有 `server/discover` 报能力与
+instructions。只认新协议的服务器会拒掉握手，两种都要会说：
+
+- **HTTP**：先发 `server/discover`（2026-07-28），服务器不认、或 10 秒没回，再退回 `initialize`（请求 2025-11-25）。
+  探测算在 30 秒的连接时限里。
+- **stdio**：仍只用 `initialize`。旧服务器可能对不认识的方法一声不吭，每次连接都白等 10 秒，正好耗尽 §2.4 的启动等待。
+- 注册客户端仍用动态注册。新协议已弃用它、改推 Client ID Metadata Documents，但最早 2027-07-28 之后的版本才移除；
+  后者要在公开的 https 地址上托管一份客户端说明，暂不做。
+
 ## 3. 暴露方式（2026-10-14，照 pi）
 
 MCP 工具默认**不声明给模型**，只在 codemode 脚本里调：一台服务器几十个工具的 schema 每次请求都带，
@@ -322,6 +335,10 @@ journal，已交付的写结果原样接回，不会重做（`docs/codemode.md` 
   Gateway 的下一条 Run 调得到，服务器执行一次）、
   `a_rejected_token_asks_for_login_and_the_next_login_reconnects`（服务器换 token 后调用记 `failed`、
   正文指名 `komo auth mcp login secure`、服务器没执行；重新登录后下一条 Run 调通）。
+- `komo-tools`：`mcp::tests` 的 `an_http_server_without_the_handshake_connects`（只认 2026-07-28 的服务器）、
+  `an_http_server_with_only_the_handshake_still_connects`（只认旧握手的，探测后退回）（§2.9）；
+  `mcp_auth::tests::a_local_callback_registers_as_native_and_a_public_one_as_web`（§2.1）。`oauth_server.py` 的注册端点
+  也按这条规矩拒。
 - `komo-gateway/tests/mcp` 的热重载四条（§2.3）：`a_server_added_by_reload_is_seen_by_the_next_run`、
   `a_server_removed_by_reload_is_gone_for_the_next_run`、`a_running_run_is_told_the_server_was_removed`
   （在跑的 Run 停在 `gate` 上时删掉服务器，之后再调拿到"已从配置移除"、Run 照常完成）、

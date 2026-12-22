@@ -32,14 +32,14 @@ use komo_kernel::protocol::http::{
     McpServerState, McpServerStatus, McpServerView, McpToolView, McpTransportKind,
 };
 use komo_kernel::types::tool::{ToolExposure, ToolNamespace};
-use rmcp::ServiceExt;
-use rmcp::model::{CallToolRequestParams, CallToolResult, JsonObject};
+use rmcp::model::{CallToolRequestParams, CallToolResult, JsonObject, ProtocolVersion};
 use rmcp::service::{RoleClient, RunningService, ServiceError};
 use rmcp::transport::auth::{AuthClient, AuthError};
 use rmcp::transport::streamable_http_client::{
     AuthRequiredError, StreamableHttpClientTransportConfig,
 };
 use rmcp::transport::{StreamableHttpClientTransport, TokioChildProcess};
+use rmcp::{ClientLifecycleMode, ClientServiceExt, ServiceExt};
 
 use crate::tools::McpTool;
 use komo_llm::Secrets;
@@ -178,10 +178,10 @@ async fn connect_inner(
                 .ok_or_else(|| McpError::NotLoggedIn(name.to_string()))?;
             let client = AuthClient::new(reqwest::Client::new(), manager);
             let transport_config = StreamableHttpClientTransportConfig::with_uri(url.clone());
-            ().serve(StreamableHttpClientTransport::with_client(
-                client,
-                transport_config,
-            ))
+            ().serve_with_lifecycle(
+                StreamableHttpClientTransport::with_client(client, transport_config),
+                http_lifecycle(),
+            )
             .await
             .map_err(handshake_error)?
         }
@@ -197,9 +197,12 @@ async fn connect_inner(
                     .ok_or_else(|| McpError::MissingSecret(key.clone()))?;
                 transport_config = transport_config.auth_header(token);
             }
-            ().serve(StreamableHttpClientTransport::from_config(transport_config))
-                .await
-                .map_err(handshake_error)?
+            ().serve_with_lifecycle(
+                StreamableHttpClientTransport::from_config(transport_config),
+                http_lifecycle(),
+            )
+            .await
+            .map_err(handshake_error)?
         }
     };
     let tools = service.list_all_tools().await.map_err(|error| {
@@ -219,6 +222,15 @@ async fn connect_inner(
         tools,
         instructions,
     })
+}
+
+/// HTTP 先用 `server/discover` 试没有握手的新协议，服务器不认再退回 `initialize`。stdio 不这样：
+/// 旧服务器可能对不认识的方法一声不吭，每次连接都要白等 rmcp 的 10 秒（`docs/mcp.md` §2.9）。
+fn http_lifecycle() -> ClientLifecycleMode {
+    ClientLifecycleMode::Auto {
+        preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+        legacy_version: Some(ProtocolVersion::LATEST_WITH_INITIALIZE),
+    }
 }
 
 fn handshake_error(error: rmcp::service::ClientInitializeError) -> McpError {
@@ -1559,6 +1571,127 @@ for line in sys.stdin:
                                      "error": {"code": -32601, "message": "no"}}) + "\n")
         sys.stdout.flush()
 "#;
+
+    /// 只会说一个时代协议的 HTTP 服务器，收到的方法名逐行记进 argv[2]。`modern` 只认 2026-07-28
+    /// （没有握手，版本在每个请求的 `_meta` 里）；`legacy` 只认旧握手，且不认识没有握手的版本。
+    const HTTP_SERVER: &str = r#"
+import json, sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+MODERN, LOG = sys.argv[1] == "modern", sys.argv[2]
+VERSION = "io.modelcontextprotocol/protocolVersion"
+NEW = "2026-07-28"
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+    def answer(self, status, body=None):
+        data = json.dumps(body).encode() if body else b""
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+    def do_GET(self):
+        self.answer(405)
+    def do_DELETE(self):
+        self.answer(405)
+    def do_POST(self):
+        msg = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        method, params = msg["method"], msg.get("params") or {}
+        with open(LOG, "a") as f:
+            f.write(method + "\n")
+        if "id" not in msg:
+            return self.answer(202)
+        def fail(code, text):
+            self.answer(400, {"jsonrpc": "2.0", "id": msg["id"], "error": {"code": code, "message": text}})
+        if MODERN and (method == "initialize" or params.get("_meta", {}).get(VERSION) != NEW):
+            return fail(-32022, "no handshake here")
+        if not MODERN and method == "initialize" and params["protocolVersion"] >= NEW:
+            return fail(-32602, "unknown version")
+        about = {"capabilities": {"tools": {}}, "instructions": "hello"}
+        cache = {"ttlMs": 0, "cacheScope": "private"}
+        if method == "server/discover" and MODERN:
+            result = {**about, **cache, "supportedVersions": [NEW]}
+        elif method == "initialize":
+            result = {**about, "protocolVersion": params["protocolVersion"],
+                      "serverInfo": {"name": "t", "version": "0"}}
+        elif method == "tools/list":
+            result = {**cache, "tools": [{"name": "echo", "inputSchema": {"type": "object"}}]}
+        elif method == "tools/call":
+            result = {"content": [{"type": "text", "text": "echoed"}]}
+        else:
+            return fail(-32601, "no")
+        if MODERN:
+            result["resultType"] = "complete"
+        self.answer(200, {"jsonrpc": "2.0", "id": msg["id"], "result": result})
+server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+print(server.server_port, flush=True)
+server.serve_forever()
+"#;
+
+    /// 连一台 [`HTTP_SERVER`]、调一次 `echo`，交回 instructions 与服务器依次收到的方法。
+    async fn call_over_http(era: &str) -> (Option<String>, Vec<String>) {
+        use tokio::io::AsyncBufReadExt;
+
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("methods");
+        let mut server = tokio::process::Command::new("python3")
+            .args(["-c", HTTP_SERVER, era])
+            .arg(&log)
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut port = String::new();
+        tokio::io::BufReader::new(server.stdout.take().unwrap())
+            .read_line(&mut port)
+            .await
+            .unwrap();
+        let mut config = Fixture::new().server("http", &[]);
+        config.transport = McpTransport::Http {
+            url: format!("http://127.0.0.1:{}/mcp", port.trim()),
+            bearer_token_env: None,
+            oauth: false,
+        };
+        let connected = connect("http", &config, &Secrets::new(), dir.path())
+            .await
+            .unwrap_or_else(|error| panic!("{era} 服务器没连上：{error}"));
+        let result = connected
+            .server
+            .call("echo", JsonObject::new())
+            .await
+            .unwrap();
+        assert_eq!(text_of(&result), "echoed");
+        let methods = std::fs::read_to_string(&log).unwrap();
+        (
+            connected.instructions,
+            methods.lines().map(str::to_string).collect(),
+        )
+    }
+
+    #[tokio::test]
+    async fn an_http_server_without_the_handshake_connects() {
+        let (instructions, methods) = call_over_http("modern").await;
+        assert_eq!(instructions.as_deref(), Some("hello"));
+        assert_eq!(methods, ["server/discover", "tools/list", "tools/call"]);
+    }
+
+    #[tokio::test]
+    async fn an_http_server_with_only_the_handshake_still_connects() {
+        let (instructions, methods) = call_over_http("legacy").await;
+        assert_eq!(instructions.as_deref(), Some("hello"));
+        assert_eq!(
+            methods,
+            [
+                "server/discover",
+                "initialize",
+                "notifications/initialized",
+                "tools/list",
+                "tools/call"
+            ]
+        );
+    }
 
     struct Fixture {
         dir: tempfile::TempDir,

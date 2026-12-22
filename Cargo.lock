@@ -2078,6 +2078,7 @@ dependencies = [
  "proptest",
  "reqwest",
  "rmcp",
+ "rustls",
  "serde",
  "serde_json",
  "tempfile",

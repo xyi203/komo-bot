@@ -49,3 +49,5 @@ komo-kernel = { workspace = true, features = ["test-support"] }
 # MCP 的测试要 `telemetry::capture` 抓 span。
 komo-llm = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
+# 连 HTTP MCP 服务器的测试要装 rustls 的加密实现（生产里 `komo` 的 main 装）。
+rustls = { workspace = true }

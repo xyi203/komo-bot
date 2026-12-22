@@ -136,10 +136,20 @@ pub async fn begin_session(
     manager.set_metadata(resolution.metadata);
     AuthorizationSession::new(
         manager,
-        AuthorizationRequest::new(redirect_uri).with_client_name("komo"),
+        AuthorizationRequest::new(redirect_uri)
+            .with_client_name("komo")
+            .with_application_type(application_type(redirect_uri)),
     )
     .await
     .map_err(|(_manager, error)| McpAuthError::from(error))
+}
+
+/// 动态注册时报的应用类型：回调在本机是 `native`，在公开地址是 `web`。按 OIDC 核对的授权服务器会拒掉
+/// 类型与回调对不上的注册。
+fn application_type(redirect_uri: &str) -> &'static str {
+    let local = reqwest::Url::parse(redirect_uri)
+        .is_ok_and(|url| matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")));
+    if local { "native" } else { "web" }
 }
 
 /// 拿浏览器带回来的完整回调地址（含 `code` 与 `state`）换 token，经凭证文件落盘。
@@ -318,6 +328,19 @@ pub fn status(path: &Path) -> Result<Option<McpAuthStatus>, McpAuthError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_local_callback_registers_as_native_and_a_public_one_as_web() {
+        for (redirect_uri, expected) in [
+            ("http://127.0.0.1:4321/callback", "native"),
+            ("http://localhost:4321/callback", "native"),
+            ("http://[::1]:4321/callback", "native"),
+            ("https://komo.example.com/v1/mcp/x/oauth/callback", "web"),
+            ("https://localhost.example.com/callback", "web"),
+        ] {
+            assert_eq!(application_type(redirect_uri), expected, "{redirect_uri}");
+        }
+    }
 
     #[test]
     fn the_request_target_is_the_path_of_a_get_line() {

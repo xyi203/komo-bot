@@ -60,6 +60,11 @@ class Handler(BaseHTTPRequestHandler):
         # token 就是服务器此刻认的那个，所以授权完成后 Gateway 能连上。
         if self.path == "/register":
             request = json.loads(body or b"{}")
+            # OIDC 的规矩：公网 https 回调只能登记成 web 应用，本机回调只能是 native。
+            remote = any(uri.startswith("https://") for uri in request["redirect_uris"])
+            if request.get("application_type", "web") != ("web" if remote else "native"):
+                self.send_json(400, {"error": "invalid_redirect_uri"})
+                return
             self.send_json(201, {
                 "client_id": "komo-web-test",
                 "redirect_uris": request.get("redirect_uris", []),

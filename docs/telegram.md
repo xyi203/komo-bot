@@ -45,6 +45,6 @@ Telegram 长轮询是 Gateway **主动往外连**，不需要公开地址，这�
   `@types/node …` 这样的话照常当普通消息。出自别的 bot 或支线的回答与通知会标出是谁、哪段（`chats/say.rs` 的 `origin_of`）。
 - 哪条消息属于哪段对话记在 `<数据目录>/runtime/telegram-routes.json`（`telegram/routes.rs`，最近 1000 条，重启后还在；
   换了 bot token 或操作者作废）。认不出的旧消息进默认 bot 的主对话，并回一句说明。
-- 主动通知：`GatewayState::notify_operator` 同时走浏览器推送和 Telegram，两个触发点（`chats/say.rs`、`background/watch.rs`）都改成调它。
+- 主动通知：`GatewayState::notify_operator` 同时走浏览器推送和 Telegram，两个触发点（`chat/chats/say.rs`、`chat/watch.rs`）都改成调它（经 `Base::notify`）。
 - 测试：`crates/komo-gateway/tests/telegram/`（假 Bot API：进主对话并回复、点名、回复回到原对话（含重启后）、回复问题卡、别人的消息不理、重投去重、命令、通知全文），
   `telegram` 模块里的命令解析与切段单测，`komo-config` 的配置读取与校验。

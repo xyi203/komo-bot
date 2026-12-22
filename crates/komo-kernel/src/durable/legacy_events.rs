@@ -125,7 +125,7 @@ fn line_millis(entry: &EntryRecord) -> Option<i64> {
     }
     entry.data.as_ref()?.get("at")?.as_i64()
 }
-/// `!` 命令与命令型 cron 落下的 write entry（gateway `service/durable/shell.rs`）。
+/// `!` 命令与命令型 cron 落下的 write entry（`komo-app` 的 `chat/submit/shell.rs`）。
 pub const SHELL_ENTRY_KIND: &str = "shell.command";
 const ASSISTANT_ENTRY_KIND: &str = "komo.assistant";
 const TOOL_RESULT_ENTRY_KIND: &str = "komo.tool-result";

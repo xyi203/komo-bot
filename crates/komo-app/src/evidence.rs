@@ -10,8 +10,8 @@ use komo_kernel::types::ids::{RunId, SessionId};
 use komo_kernel::types::memory::{Evidence, EvidenceRef, Provenance};
 use komo_kernel::types::plan::PlanSource;
 
-/// 系统交回会话的内容在 `run.accepted` 里的请求键前缀（`service/tasks.rs`、
-/// `background/tidy_up.rs`）：任务结果、旧监听事件与后台作业结束、转后台命令的结束、每日整理交代 bot 挪记忆的唤醒。
+/// 系统交回会话的内容在 `run.accepted` 里的请求键前缀（`komo-runtime` 的 orchestration、`automation/tidy_up.rs`）：
+/// 任务结果、旧监听事件与后台作业结束、转后台命令的结束、每日整理交代 bot 挪记忆的唤醒。
 /// 这些**不是用户说的话**。
 pub const HANDBACK_KEY_PREFIXES: [&str; 5] = [
     "task-result:",

@@ -1,50 +1,35 @@
-//! 新存储（`durable.db`）与新 harness 接进 Gateway 的那一半（`docs/storage-durable-d5.md`）。
+//! 装配层：把 `AgentHooks` / `OrchestrationHooks` 接进 harness、起后台循环（`docs/storage-durable-d5.md`）。
 //!
 //! Gateway 只有这一套存储（D7a 删掉了旧的 `state.db` 路径）：`GatewayState.durable` 恒在，启动不打开
 //! `state.db`，没有 scheduler / reconcile / audit outbox / `reattach_unfinished`。
+//!
+//! 本模块在 komo-app 的依赖顺序里是最上层（见 `lib.rs` 的分层表），可以用下面所有的业务模块；
+//! 业务模块不许反过来依赖它。会话解析、执行环境、看客这些被业务共用的东西在 `chat`
+//! （`chat::agent_env`、`chat::watch`），`DurableCore` 在顶层 `durable`。
 //!
 //! 按职责分子模块；表里的"包"是 `docs/storage-durable-d5.md` §4 的工作包：
 //!
 //! | 模块 | 内容 | 包 |
 //! |---|---|---|
-//! | `core` | [`DurableCore`]：`Engine` + `Harness` + `Storage` | W0b |
-//! | `assemble` | 钩子与编排的装配、与 `GatewayState` 的断环 | W0b（W1b 填） |
-//! | `hooks` | `AgentHooks`：setup / 工具表 / 系统段 / 压缩（按当前配置现解析） | W1b |
+//! | `assemble` | 钩子与编排的装配、与 `App` 的断环（槽类型 `AppSlot`） | W0b（W1b 填） |
+//! | `hooks` | `AgentHooks`：系统段 / 召回 / 压缩 / 工具表（按当前配置现解析，解析本身在 `chat::agent_env`） | W1b |
 //! | `orchestration` | `OrchestrationHooks`：`check_effort`、契约段、后台作业委托 `JobRunner` | W1b |
-//! | **`sessions`** | 会话与树：建会话、列表、`SessionSummary` 映射、主会话与按来源找会话、`SessionError` | W1c |
-//! | `sessions::agent_doc` | `komo.agent` document 的读写与 fork 复制 | W0b |
-//! | `sessions::tree` | 读树（`read_tree`）、导航、label / name、context-edit、分支摘要、compact、忙时守卫 | W1c |
-//! | `sessions::copy` | 分叉（网页会话菜单）：复制 entry 与 blob | W1c |
-//! | `sessions::runs` | `RunSummary` / `RunDetail` / `RunState` 映射、按 RunId 取消 | W2a |
-//! | `sessions::tasks` | 任务会话的展示：短号 `#<conversation>`、列表一行、标签 | W2c |
-//! | `sessions::titles` | 首轮跑完后起标题（读写 sessions 行） | W3a |
-//! | `sessions::search` | 跨会话找回（标题与正文） | S3 |
-//! | `sessions::lifecycle` | delete / purge / 启动补做 `closing` / reconcile（只查 blob 引用） | W4a |
-//! | **`submit`** | 提交受理：路由到当前分支、惰性 fork、model / effort 覆盖、`/new`、`/cancel` | W1c |
-//! | `submit::shell` | `!` 命令直跑（不建 run），落 `shell.command` write | W2a |
-//! | **`interventions`** | faulted 任务清单、`abandon` 确认 | W4a |
-//! | **`chats`** | 对话列表（`/v1/chats`）、往对话里投一句话、停住的运行在对话里开口（`docs/redesign.md` §2.1） | — |
-//! | **`feed`** | 提交订阅 → SSE 帧（投影、`AssistantDelta`）与事件补读 | W2b |
-//! | `feed::nested_view` | codemode 子调用给界面的视图 | — |
+//! | `changes` | 一轮改了哪些文件（工具包装与 `App::changes`） | — |
 //! | **`background`** | Durable 模式的后台循环 | W0b（W2b/W3 往里加） |
 //! | `background::jobs` | `JobRunner`：转后台命令与让出脚本的进程、泵、停、遗留进程核对 | W2c |
-//! | `background::watch` | 看客：run 正常完成后起会话标题、重启补挂 | W3a |
-//! | `background::cron` | cron 的 `CronTarget`（一次提交建会话 + 受理）、重启补做、tick 的 spawn | W3b |
-//! | `background::cron_watch` | 按 run 终态帧（`komo.settled`）回写触发状态 | W3b |
-//! | `app::memory::tick` | 记忆的装配（`DurableSessionEvents` / `DurableMemoryWork`）与 `MEMORY_TICK` | W3c |
+//! | `background::global_watch` | 全局事件流的清单指纹比对（worker / 作业 / 定时 / 事项） | — |
+//! | `background::hidden_runs` | 看不见的后台会话：存量迁移与保留期清理 | — |
+//! | `background::idle` | 闲置压缩 | — |
+//!
+//! 会话与树（`sessions`）、提交受理（`submit`）、介入（`interventions`）、对话列表（`chats`）、
+//! 事件帧投影（`feed`）、看客（`watch`）在 `chat`；cron 的 `CronTarget` 与终态回写在 `automation`；
+//! 记忆的装配（`MEMORY_TICK`）在 `memory::tick`。
 
 pub mod assemble;
 pub mod background;
 pub mod changes;
-pub mod core;
 pub mod hooks;
 pub mod orchestration;
-pub(crate) mod project_files;
-pub mod windows;
-
-pub use self::core::DurableCore;
-pub use crate::chat::SessionError;
-pub use assemble::AppSlot;
 
 #[cfg(test)]
 mod perf_bench;

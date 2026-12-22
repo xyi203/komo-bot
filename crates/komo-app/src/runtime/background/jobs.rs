@@ -33,11 +33,11 @@ use komo_tools::tools::process::LiveChild;
 use komo_tools::tools::process::{ChildOutcome, ProcessError, kill_process_group};
 use tokio::time::Instant;
 
-use super::super::DurableCore;
-use super::super::assemble::AppSlot;
 use super::super::hooks::app_of;
 use super::super::orchestration::JobRunner;
 use crate::App;
+use crate::durable::DurableCore;
+use crate::runtime::assemble::AppSlot;
 
 pub mod detached;
 mod script;

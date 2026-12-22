@@ -25,8 +25,8 @@ use komo_runtime::durable::harness::{SubmissionDraft, WriteDraft};
 use serde_json::{Map, Value, json};
 
 use super::super::sessions::{SessionError, ensure_open};
+use crate::durable::DurableCore;
 use crate::notify::{ChatKind, ChatOrigin, NotifyEvent};
-use crate::runtime::DurableCore;
 
 pub use komo_kernel::durable::legacy_events::MAIN_REPLY_ENTRY;
 
@@ -165,11 +165,11 @@ impl DurableCore {
         if source == SaySource::Quiet {
             return;
         }
-        let Some(app) = self.app() else { return };
+        let Some(base) = self.base() else { return };
         let Ok(record) = self.session(session).await else {
             return;
         };
-        let origin = origin_of(&app.snapshot(), &record);
+        let origin = origin_of(&base.snapshot(), &record);
         let chat_kind = chat_kind(&record);
         let event = match source {
             SaySource::Intervention => NotifyEvent::InterventionPosted {
@@ -186,7 +186,7 @@ impl DurableCore {
             },
             SaySource::Quiet => return,
         };
-        app.notify(event);
+        base.notify(event);
     }
 }
 

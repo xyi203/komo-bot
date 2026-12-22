@@ -1,5 +1,6 @@
 //! 工具执行环境（`ToolEnv`）：根与挂载、投影、时限、Session 目录上的输出存储与图片读回。
 //!
+//! 钩子的 `ToolEnv` 与 `!` 命令直跑（`chat::submit::shell`）共用这一份。
 //! 这些在旧路径里散在 `GatewaySegments::segment`（`run_roots`、`ResourceMounts`、`call_timeout`、
 //! `detach_after`）；这里按同一个口径复制一份——**不能由模型参数提升**（§4）。
 
@@ -18,8 +19,8 @@ use komo_runtime::durable::harness::{ScriptLimits, ToolEnv};
 use komo_store::SessionPaths;
 use komo_tools::tools::paths;
 
-use super::setup::Resolved;
-use crate::App;
+use super::Resolved;
+use crate::chat::Chats;
 
 /// 一条 Run 能用哪些根。
 ///
@@ -112,21 +113,21 @@ impl ImageResolver for SessionImages {
 }
 
 pub(crate) fn build(
-    state: &App,
+    chats: &Chats,
     config: &ConfigSnapshot,
     resolved: &Resolved,
     outputs: Arc<dyn ToolOutputStore>,
-    tools: super::tools::Resources,
+    tools: super::surface::Resources,
 ) -> ToolEnv {
     let session: &SessionId = &resolved.session;
     let sessions_dir = &config.paths.sessions_dir;
     let cwd = resolved.workspace.clone();
-    let skills = state.skills.read().expect("skills 注册表");
+    let skills = chats.skills.read().expect("skills 注册表");
     let skill_dirs = skills.dirs().to_vec();
     let look_around = resolved.is_look_around();
     // `{bot_dir}` 对谁都是只读根：文档存在库里，目录里是投影（`docs/memory-redesign.md` §4），
     // 改走 `komo memory` / `komo soul`，权限由 Gateway 按会话判断。bwrap 只绑存在的目录，先建出来。
-    let bot_dir_path = crate::bot::bot_files::bot_dir_of(&config, &resolved.agent_id);
+    let bot_dir_path = crate::bot_files::bot_dir_of(&config, &resolved.agent_id);
     if let Err(error) = std::fs::create_dir_all(&bot_dir_path) {
         tracing::warn!(%error, dir = %bot_dir_path.display(), "建不了 {{bot_dir}}");
     }
@@ -173,7 +174,7 @@ pub(crate) fn build(
         // 只有对话会话转后台：任务会话、cron 没有"这条会话等着用户说话"的问题（`docs/slim.md` §5）。
         detach_after,
         // 用户插话的旗子：只有对话会话会转后台，也只有它们会被插话顶到。
-        interjected: conversation.then(|| state.durable.interjection(resolved.conversation)),
+        interjected: conversation.then(|| chats.base.durable.interjection(resolved.conversation)),
         conversation,
         outputs,
         images: Some(Arc::new(SessionImages {
@@ -193,8 +194,8 @@ pub(crate) fn build(
     }
 }
 
-pub(super) async fn inherit(
-    state: &App,
+pub(crate) async fn inherit(
+    chats: &Chats,
     resolved: &Resolved,
     env: &mut ToolEnv,
 ) -> Result<(), komo_runtime::durable::harness::HookError> {
@@ -206,7 +207,7 @@ pub(super) async fn inherit(
     let Some(root) = env.mounts.session_root.as_ref() else {
         return Ok(());
     };
-    let core = &state.durable;
+    let core = &chats.base.durable;
     let cached = core
         .fork_files
         .lock()

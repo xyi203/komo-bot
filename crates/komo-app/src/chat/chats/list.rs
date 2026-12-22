@@ -28,10 +28,11 @@ use komo_kernel::protocol::http::{ChatListResponse, ChatRow};
 use komo_kernel::types::ids::SessionId;
 use komo_runtime::durable::harness::{Harness, is_trigger_input};
 
+use super::super::interventions::FaultIndex;
 use super::super::sessions::tree::content_text;
 use super::super::sessions::{SessionError, time_of};
 use super::{Route, is_channel_session};
-use crate::runtime::DurableCore;
+use crate::durable::DurableCore;
 
 /// 最后一句话最多留这么多字（按字符，超出补 `…`）。
 pub const PREVIEW_CHARS: usize = 80;
@@ -135,20 +136,25 @@ impl DurableCore {
     }
 
     /// 对话列表（见模块文档）。主对话没有就建（同 `/v1/home-session`）。
-    pub async fn chats(&self) -> Result<ChatListResponse, SessionError> {
+    pub async fn chats(&self, faults: &FaultIndex) -> Result<ChatListResponse, SessionError> {
         let main = self.resolve_route(Route::Main).await?;
-        self.chats_with(main, None).await
+        self.chats_with(faults, main, None).await
     }
 
     /// 一个 bot 的对话：它的主对话在前（没有就建），再是它名下的支线（排序同 [`Self::chats`]）。
-    pub async fn bot_chats(&self, bot: &str) -> Result<ChatListResponse, SessionError> {
+    pub async fn bot_chats(
+        &self,
+        faults: &FaultIndex,
+        bot: &str,
+    ) -> Result<ChatListResponse, SessionError> {
         let (main, _) = self.main_session(bot).await?;
-        self.chats_with(main, Some(bot)).await
+        self.chats_with(faults, main, Some(bot)).await
     }
 
     /// `main` 打头、`bot` 给了就只要它名下支线的对话列表。
     async fn chats_with(
         &self,
+        faults: &FaultIndex,
         main: SessionRecord,
         bot: Option<&str>,
     ) -> Result<ChatListResponse, SessionError> {
@@ -159,7 +165,7 @@ impl DurableCore {
 
         // 等你的事：每条介入归到它落话的那段对话。
         let mut waiting: HashMap<String, u32> = HashMap::new();
-        for session in self.pending_intervention_sessions().await? {
+        for session in self.pending_intervention_sessions(faults).await? {
             let chat = match self.route_of(&session).await? {
                 Route::Chat(record) => record.id,
                 Route::Main => default_main.clone(),

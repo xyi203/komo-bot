@@ -67,10 +67,10 @@ pub use live::{
 };
 pub use orchestration::Reply;
 pub use orchestration::api::{CliCaller, handle_of};
-pub use orchestration::item::{Answered, Ask, ITEM_ANSWER_ENTRY};
+pub use orchestration::item::ITEM_ANSWER_ENTRY;
 pub use orchestration::{
     ANCHOR_KIND, BackgroundJob, FORK_NOTICE, JobError, JobState, NoOrchestration,
-    OrchestrationHooks, TASK_RESULT_ENTRY, TaskDoc, task_doc,
+    OrchestrationHooks, TASK_RESULT_ENTRY, TaskDoc, WorkerReport, task_doc,
 };
 pub use submit::{Harness, HarnessHooks, SubmitError, WithdrawResult};
 pub use tool::ToolTask;

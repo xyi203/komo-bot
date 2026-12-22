@@ -20,7 +20,7 @@ Komo 是 Rust 个人 Agent 框架。`CLAUDE.md` 是本文件的符号链接，�
 | Task 调度、Agent Loop、检查点、重试与恢复 | `komo-runtime`。保持执行、提交和恢复语义一致 |
 | 共享值类型、Task 状态机、上下文推导、存储契约、跨端协议 | `komo-kernel`。协议在 `src/protocol/`，只改展示时先检查客户端能否用已有字段完成 |
 
-例如，App 决定用户答复 Item 后如何处理事项。Runtime 保证写入答复和唤醒提问会话在同一次提交中完成。
+例如，App（`item/notes.rs`）决定用户答复 Item 后如何处理事项，Runtime 只留 `wake_with_user_answer` 与 `OrchestrationHooks::worker_reported` 两个入口。Runtime 保证写入答复和唤醒提问会话在同一次提交中完成。
 给自动化列表增加 Bot 归属时，由 App 判断归属。若现有响应缺少该字段，再更新共享协议和客户端，无须改 Task 状态机。
 
 ### 依赖方向
@@ -31,6 +31,9 @@ Komo 是 Rust 个人 Agent 框架。`CLAUDE.md` 是本文件的符号链接，�
 - Kernel 无 I/O、无 tokio，`lib.rs` 只声明模块。Runtime 不依赖 App，仅在测试中依赖 Store。
 - 只有 Store 接触 toasty / turso。App 不依赖 Gateway、axum、ring 或 flate2。接入层负责把业务通知渲染成渠道消息。
 - 子系统只取所需资源，默认用 `pub(crate)`。有独立依赖、编译或复用需求时才新增 crate。
+- `komo-app` 内部是线性分层：`chat → worker → automation → memory → item → bot → activity → 装配层`，叶子（`Base`、`config`、`durable` 等）在最下面，
+  依赖只能指向更低的层，`layering.rs` 单测守着，新增顶层模块要先在那里登记。各子系统结构体（`Chats`、`Workers` …）只持有下层，
+  只有装配层（`app`、`boot`、`reload`、`config_ops`、`runtime/`）能引用 `App`。业务启动序列在 `boot.rs`，Gateway 与 App 测试共用。
 
 ## 不可破坏的约束
 
@@ -67,7 +70,7 @@ Komo 是 Rust 个人 Agent 框架。`CLAUDE.md` 是本文件的符号链接，�
 
 ## 开发与验证
 
-- 修复前先复现，行为变更先定义可验证结果。业务测试优先通过 App 直接运行，无需监听端口。
+- 修复前先复现，行为变更先定义可验证结果。业务测试优先通过 App 直接运行（`komo-app` 的 `test_support/harness.rs`，与 Gateway 走同一份 `boot`），无需监听端口；gateway 只留 HTTP 级测试。
   修改核心时补相应的不变量测试，涉及持久化时覆盖旧数据、回放或重启恢复。参见 `docs/invariants.md`、`docs/regression-properties.md`。
 - 使用小模块和 `cargo fmt` 默认格式。跨模块接口用 `dyn`，异步 trait 用 `async_trait`。测试放在代码旁的
   `#[cfg(test)] mod tests`，按行为命名。跨 crate 测试替身通过开发依赖开启 `test-support`。

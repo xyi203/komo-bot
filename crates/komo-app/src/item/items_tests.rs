@@ -1,6 +1,6 @@
-use komo_app::item::Caller;
-use komo_app::item::ItemManager;
-use komo_app::item::items::*;
+use crate::item::items::*;
+use crate::item_manager::Caller;
+use crate::item_manager::ItemManager;
 use komo_kernel::types::ids::{ItemId, SessionId};
 use komo_kernel::types::item::{Item, ItemStatus};
 
@@ -62,13 +62,14 @@ impl komo_kernel::traits::ItemRepo for ToggleFailRepo {
 /// `needs_you` 修回 `in_progress`；若已有新问题未答，重放旧答复不会误清 `needs_you`。
 #[tokio::test]
 async fn answer_propagates_status_error_and_repeated_answer_heals_only_when_no_ask_is_open() {
-    use crate::service::test_support::Gate;
-    use crate::service::test_support::harness::{
+    use crate::item::notes::{Ask, item_ask};
+    use crate::test_support::Gate;
+    use crate::test_support::harness::{
         FakeLlm, GatewayBuilder, call_round, config_toml, text_round,
     };
     use komo_kernel::protocol::http::ItemAddRequest;
     use komo_kernel::types::item::ItemChange;
-    use komo_runtime::durable::harness::{Ask, CliCaller};
+    use komo_runtime::durable::harness::CliCaller;
 
     let gate = Gate::new();
     let gateway = GatewayBuilder::new(&config_toml(""))
@@ -111,10 +112,7 @@ async fn answer_propagates_status_error_and_repeated_answer_heals_only_when_no_a
         .await
         .unwrap();
     let run = core
-        .submit_input(
-            &home.id,
-            komo_app::chat::submit::InputRequest::new("先问一下"),
-        )
+        .submit_input(&home.id, crate::chat::submit::InputRequest::new("先问一下"))
         .await
         .unwrap();
     gate.wait_entered(1).await;
@@ -123,25 +121,23 @@ async fn answer_propagates_status_error_and_repeated_answer_heals_only_when_no_a
         run: komo_kernel::durable::SubmissionId::new(run.run.as_str().parse().unwrap_or(1)),
     };
 
-    let q1 = core
-        .harness
-        .item_ask(
-            &core.engine,
-            &who,
-            created.id.as_str(),
-            Ask {
-                author: format!("agent:{}", home.id),
-                session: SessionId::from_raw(home.id.clone()),
-                question: "回滚吗？".into(),
-                options: vec!["回滚".into(), "观察".into()],
-                recommend: Some("观察".into()),
-                replace: None,
-            },
-            "ask-q1".into(),
-        )
-        .await
-        .unwrap()
-        .unwrap();
+    let q1 = item_ask(
+        core,
+        &who,
+        created.id.as_str(),
+        Ask {
+            author: format!("agent:{}", home.id),
+            session: SessionId::from_raw(home.id.clone()),
+            question: "回滚吗？".into(),
+            options: vec!["回滚".into(), "观察".into()],
+            recommend: Some("观察".into()),
+            replace: None,
+        },
+        "ask-q1".into(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     items
         .apply_internal(&created.id, ItemChange::Asked)
         .await
@@ -190,25 +186,23 @@ async fn answer_propagates_status_error_and_repeated_answer_heals_only_when_no_a
     );
 
     // 再问一个新问题 q2 并推进 needs_you；重放旧答复 q1 不得误清 needs_you。
-    let q2 = core
-        .harness
-        .item_ask(
-            &core.engine,
-            &who,
-            created.id.as_str(),
-            Ask {
-                author: format!("agent:{}", home.id),
-                session: SessionId::from_raw(home.id.clone()),
-                question: "再确认一次？".into(),
-                options: vec!["好".into(), "不行".into()],
-                recommend: None,
-                replace: None,
-            },
-            "ask-q2".into(),
-        )
-        .await
-        .unwrap()
-        .unwrap();
+    let q2 = item_ask(
+        core,
+        &who,
+        created.id.as_str(),
+        Ask {
+            author: format!("agent:{}", home.id),
+            session: SessionId::from_raw(home.id.clone()),
+            question: "再确认一次？".into(),
+            options: vec!["好".into(), "不行".into()],
+            recommend: None,
+            replace: None,
+        },
+        "ask-q2".into(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     items
         .apply_internal(&created.id, ItemChange::Asked)
         .await
@@ -246,4 +240,122 @@ async fn answer_propagates_status_error_and_repeated_answer_heals_only_when_no_a
         ItemStatus::InProgress
     );
     gate.release();
+}
+
+/// 提问 → 答复唤醒提问的会话：模型收到的那条输入**逐字**是唤醒抬头（`wake_text`）——
+/// 问的是哪个 Item、哪个问题、问了什么、答了什么、答的是不是推荐项。
+/// （原 runtime `an_answer_wakes_the_asking_session_…` 用 `text_of(..).contains(..)` 断言收到的文字；
+/// 搬离 runtime 时退成只看状态，这里补回来，且比 contains 更严：整段相等。）
+#[tokio::test]
+async fn an_answer_wakes_the_asking_session_with_the_wake_text_as_model_input() {
+    use crate::chat::submit::InputRequest;
+    use crate::test_support::Gate;
+    use crate::test_support::harness::{
+        DEFAULT_BOT_ID, FakeLlm, GatewayBuilder, call_round, config_toml, text_round,
+    };
+    use komo_kernel::protocol::http::{ItemAddRequest, ItemAnswerRequest, ItemAskRequest};
+    use komo_kernel::types::ids::RequestKey;
+    use komo_kernel::types::turn::Role;
+
+    let gate = Gate::new();
+    let llm = FakeLlm::new(vec![vec![
+        call_round(1, "w-1", "gate", serde_json::json!({})),
+        text_round(2, "好"),
+    ]]);
+    let gateway = GatewayBuilder::new(&config_toml(""))
+        .fake_llm(std::sync::Arc::clone(&llm))
+        .tool(gate.tool())
+        .start()
+        .await;
+    let state = gateway.state();
+    let core = state.core().unwrap();
+    let (home, _) = core.main_session(DEFAULT_BOT_ID).await.unwrap();
+    let item = state
+        .items
+        .add(
+            &ItemAddRequest {
+                title: "owl 发布观察".into(),
+                done_means: Some("确认方案".into()),
+                description: None,
+                status: None,
+                assignee: None,
+                session: None,
+                run: None,
+                request_key: None,
+            },
+            &Caller::Operator,
+        )
+        .await
+        .unwrap();
+
+    // 提问必须发生在一轮真实在跑的 Run 里：先让那一轮停在 `gate` 工具上。
+    let accepted = core
+        .submit_input(&home.id, InputRequest::new("先问一下").request_id("wake-1"))
+        .await
+        .unwrap();
+    gate.wait_entered(1).await;
+    let asked = state
+        .item_ops()
+        .ask(
+            item.id.clone(),
+            ItemAskRequest {
+                question: "是否现在放量？".into(),
+                options: vec!["放量".into(), "先等".into()],
+                recommend: Some("放量".into()),
+                replace: None,
+                session: Some(SessionId::from_raw(home.id.clone())),
+                run: Some(accepted.run.clone()),
+                request_key: Some(RequestKey::new("wake-ask-1")),
+            },
+        )
+        .await
+        .expect("提问得了");
+    gate.release();
+    crate::test_support::harness::wait_run(core, &accepted.run).await;
+    assert_eq!(
+        llm.requests.lock().unwrap().len(),
+        1,
+        "答复之前只有提问那一轮"
+    );
+
+    let answered = state
+        .item_ops()
+        .answer(
+            item.id.clone(),
+            ItemAnswerRequest {
+                question: asked.note.id.clone(),
+                answer: "放量".into(),
+                session: None,
+                run: None,
+                request_key: Some(RequestKey::new("wake-ans-1")),
+            },
+        )
+        .await
+        .expect("答得了");
+    assert!(answered.text.contains("已唤醒"), "{}", answered.text);
+
+    // 唤醒的那一轮是第二次模型请求；它的最后一条用户消息就是唤醒抬头。
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while llm.requests.lock().unwrap().len() < 2 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "等了 20 秒没有唤醒那一轮"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let expected = super::notes::wake_text(
+        &format!("{}「{}」", item.id, item.title),
+        asked.note.id.as_str(),
+        &asked.note.body,
+        "放量",
+        true,
+    );
+    let received = llm.requests.lock().unwrap()[1]
+        .messages
+        .iter()
+        .rev()
+        .find(|message| message.role == Role::User)
+        .and_then(|message| message.text.clone())
+        .expect("唤醒那一轮有用户消息");
+    assert_eq!(received, expected);
 }

@@ -25,14 +25,15 @@ use komo_kernel::types::refs::OutputRef;
 use komo_store::{FileToolOutputStore, SessionPaths};
 use tracing::Instrument;
 
+use super::Automations;
+use super::look_around;
 use super::watch::{Watched, notify, settle};
-use crate::App;
 use crate::chat::feed;
 
 /// 盯一次触发，直到它有结论。同一个 Run 只盯一次。
-pub(crate) fn watch(state: Arc<App>, watched: Watched) {
+pub(crate) fn watch(automations: Arc<Automations>, watched: Watched) {
     let run = watched.run.clone();
-    if !state.start_watching(&run) {
+    if !automations.chats.start_watching(&run) {
         tracing::debug!(%run, "这个 Run 已经有人在看了");
         return;
     }
@@ -45,8 +46,8 @@ pub(crate) fn watch(state: Arc<App>, watched: Watched) {
     );
     tokio::spawn(
         async move {
-            follow(&state, &watched).await;
-            state.stop_watching(&run);
+            follow(&automations, &watched).await;
+            automations.chats.stop_watching(&run);
         }
         .instrument(span),
     );
@@ -60,8 +61,10 @@ struct Outcome {
     deliver: bool,
 }
 
-async fn follow(state: &Arc<App>, watched: &Watched) {
-    let Ok(core) = state.core() else { return };
+async fn follow(automations: &Arc<Automations>, watched: &Watched) {
+    let Ok(core) = automations.base.core() else {
+        return;
+    };
     let Some(id) = legacy_ids::submission_of(&watched.run) else {
         tracing::warn!(run = %watched.run, "不是 Durable 的 RunId，cron 看客挂不上");
         return;
@@ -77,20 +80,20 @@ async fn follow(state: &Arc<App>, watched: &Watched) {
             Ok(Some(_))
         )
     {
-        settle(state, watched, FiringStatus::Ok, None).await;
+        settle(automations, watched, FiringStatus::Ok, None).await;
         return;
     }
     let outcome = if watched.is_command {
-        command_outcome(state, &watched.session, id).await
+        command_outcome(automations, &watched.session, id).await
     } else {
-        run_outcome(state, &watched.session, &watched.run).await
+        run_outcome(automations, &watched.session, &watched.run).await
     };
-    finish(state, watched, outcome).await;
+    finish(automations, watched, outcome).await;
 }
 
 /// 模型 run：读 Session 的终态帧。
-async fn run_outcome(state: &Arc<App>, session: &SessionId, run: &RunId) -> Outcome {
-    let Ok(core) = state.core() else {
+async fn run_outcome(automations: &Arc<Automations>, session: &SessionId, run: &RunId) -> Outcome {
+    let Ok(core) = automations.base.core() else {
         return unreadable("没有 DurableCore");
     };
     let events = match feed::backfill(
@@ -160,11 +163,11 @@ fn unreadable(why: &str) -> Outcome {
 /// - 非 0 退出：`Error`，正文是退出码 + stderr 末尾若干行，受 `notify` 过滤；
 /// - 结果读不出来：留一句说得清出处的话，仍然投。
 async fn command_outcome(
-    state: &Arc<App>,
+    automations: &Arc<Automations>,
     session: &SessionId,
     submission: komo_kernel::durable::SubmissionId,
 ) -> Outcome {
-    match shell_result(state, session, submission).await {
+    match shell_result(automations, session, submission).await {
         Some(result) if result.exit_code == Some(0) => {
             let stdout = result.stdout_excerpt.trim();
             Outcome {
@@ -198,11 +201,11 @@ async fn command_outcome(
 
 /// `shell.command` entry 的 `data.output` 引用 → `output.json` 里的 `BashResult`。
 async fn shell_result(
-    state: &Arc<App>,
+    automations: &Arc<Automations>,
     session: &SessionId,
     submission: komo_kernel::durable::SubmissionId,
 ) -> Option<komo_tools::tools::bash::BashResult> {
-    let core = state.core().ok()?;
+    let core = automations.base.core().ok()?;
     let record = core.storage.submission(submission).await.ok()??;
     let komo_kernel::durable::SubmissionKind::Write {
         state: WriteState::Done { entry },
@@ -213,7 +216,7 @@ async fn shell_result(
     let entry = core.storage.entry(entry).await.ok()??;
     let output: OutputRef =
         serde_json::from_value(entry.entry.data.as_ref()?.get("output")?.clone()).ok()?;
-    let config = state.snapshot();
+    let config = automations.base.snapshot();
     let store = FileToolOutputStore::new(
         SessionPaths::new(&config.paths.sessions_dir, session),
         session.clone(),
@@ -229,7 +232,7 @@ fn tail_lines(text: &str, n: usize) -> String {
 }
 
 /// 收场：回写触发状态，按 `notify` 往对话里投。
-async fn finish(state: &Arc<App>, watched: &Watched, outcome: Outcome) {
+async fn finish(automations: &Arc<Automations>, watched: &Watched, outcome: Outcome) {
     let Outcome {
         status,
         error,
@@ -247,10 +250,10 @@ async fn finish(state: &Arc<App>, watched: &Watched, outcome: Outcome) {
             }
         );
     }
-    settle(state, watched, status, error).await;
+    settle(automations, watched, status, error).await;
     if deliver {
-        notify(state, watched, status, &text).await;
+        notify(automations, watched, status, &text).await;
     }
     // 主动看看（notify = never）：这一次提的建议合成一张卡进主会话。
-    crate::bot::look_around::post_card(state, watched).await;
+    look_around::post_card(automations, watched).await;
 }

@@ -11,7 +11,7 @@
 pub mod driver_stream;
 pub mod harness;
 
-pub use komo_app::bot::bot_files::{BotFiles, PROJECTION_HEADER};
+pub use komo_app::bot_files::{BotFiles, PROJECTION_HEADER};
 pub use komo_app::chat::sessions::NewSession;
 pub use komo_app::chat::sessions::agent_doc;
 pub use komo_app::chat::sessions::runs::state_of_submission;
@@ -22,16 +22,6 @@ pub use komo_app::test_support::{
     DEFAULT_BOT_ID, Gate, enable_auto_title, install_test_tools, sample_snapshot, test_tools,
     write_bot,
 };
-
-pub(crate) fn scripted_stream(stream: &dyn komo_llm::ModelStream) -> bool {
-    use std::any::TypeId;
-    [
-        TypeId::of::<harness::FakeLlm>(),
-        TypeId::of::<driver_stream::DriverStream>(),
-        TypeId::of::<driver_stream::RecordingStream>(),
-    ]
-    .contains(&stream.type_id())
-}
 
 #[cfg(test)]
 use std::path::Path;
@@ -144,14 +134,7 @@ impl TestGateway {
 
     /// 改 config.toml（热重载的测试用）。
     pub fn write_config(&self, config: &str) {
-        let path = self.home.path().join("config.toml");
-        std::fs::write(&path, config).expect("写 config.toml");
-        // mtime 的粒度可能是秒；把时间推一下，`changed_since` 才看得出来。
-        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
-        let _ = std::fs::File::options()
-            .write(true)
-            .open(&path)
-            .and_then(|file| file.set_times(std::fs::FileTimes::new().set_modified(later)));
+        komo_app::test_support::harness::write_config_at(self.home.path(), config);
     }
 
     /// 带上 Bearer 的一个 HTTP 客户端调用。
@@ -219,7 +202,7 @@ pub mod cron {
 
     /// 内置的定时（主动看看）：Gateway 启动时自己同步进 cron 表，不是测试建的。
     pub fn is_builtin(id: &CronJobId) -> bool {
-        komo_app::bot::look_around::is_builtin_job(id.as_str())
+        komo_app::builtin_jobs::is_builtin_job(id.as_str())
     }
 
     /// 造一个定时（`item` 给了就关联那个 Item）。
@@ -230,9 +213,9 @@ pub mod cron {
         spec: &ScheduleSpec,
     ) -> Result<CronJob, String> {
         let id = CronJobId::from_raw(uuid_v7_at(state.clock.now()).to_string());
-        let job = schedule::build_job(state, id, item, title, None, None, spec)
+        let job = schedule::build_job(state.automations(), id, item, title, None, None, spec)
             .map_err(|error| error.0.message)?;
-        schedule::store_job(state, job, true)
+        schedule::store_job(state.automations(), job, true)
             .await
             .map_err(|error| error.0.message)
     }
@@ -252,9 +235,17 @@ pub mod cron {
         let title = existing.name.clone();
         let item = existing.item.clone();
         let changed = schedule::changes_definition(spec);
-        let job = schedule::build_job(state, id.clone(), item, &title, None, Some(existing), spec)
-            .map_err(|error| error.0.message)?;
-        schedule::store_job(state, job, changed)
+        let job = schedule::build_job(
+            state.automations(),
+            id.clone(),
+            item,
+            &title,
+            None,
+            Some(existing),
+            spec,
+        )
+        .map_err(|error| error.0.message)?;
+        schedule::store_job(state.automations(), job, changed)
             .await
             .map_err(|error| error.0.message)
     }
@@ -264,7 +255,7 @@ pub mod cron {
         state: &Arc<GatewayState>,
         id: &CronJobId,
     ) -> Result<ManualCronRunResponse, String> {
-        schedule::run_now(&state.app, id)
+        schedule::run_now(state.automations(), id)
             .await
             .map_err(|error| error.0.message)
     }

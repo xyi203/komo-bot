@@ -12,8 +12,8 @@ use komo_runtime::durable::memory::{
     DurableMemoryWork, DurableSessionEvents, MemoryModes, MemoryWorkLog,
 };
 
-use crate::App;
-use crate::runtime::DurableCore;
+use super::Memories;
+use crate::durable::DurableCore;
 use komo_kernel::traits::Shutdown;
 
 /// 会话的 Agent 的记忆模式；没写 Agent 的按默认 bot。
@@ -58,8 +58,8 @@ pub(crate) fn seams(
 
 /// 后台领取循环（`background::spawn` 末尾调用）：把空闲够久的会话的窗口交给 Hindsight。失败的 run 放回
 /// pending 下一拍重试；这一拍什么都没领到是常态，不记日志。没配记忆服务时什么都不领。
-pub(crate) fn spawn_tick(state: &Arc<App>, shutdown: &Shutdown) {
-    let state = Arc::clone(state);
+pub(crate) fn spawn_tick(memories: &Arc<Memories>, shutdown: &Shutdown) {
+    let memories = Arc::clone(memories);
     let shutdown = shutdown.clone();
     tokio::spawn(async move {
         loop {
@@ -67,14 +67,15 @@ pub(crate) fn spawn_tick(state: &Arc<App>, shutdown: &Shutdown) {
             if shutdown.is_cancelled() {
                 return;
             }
-            let Some(backend) = state.memory_service.backend() else {
+            let Some(backend) = memories.service.backend() else {
                 continue;
             };
             let idle = jiff::SignedDuration::from_secs(
-                i64::try_from(state.snapshot().memory.extract_idle_secs).unwrap_or(i64::MAX),
+                i64::try_from(memories.base.snapshot().memory.extract_idle_secs)
+                    .unwrap_or(i64::MAX),
             );
-            match state
-                .memory_service
+            match memories
+                .service
                 .retainer()
                 .process_pending(backend, idle, super::retain::BATCH)
                 .await

@@ -1,4 +1,4 @@
-//! Tidy-up：每天一次整理 `MEMORY.md`（`docs/lean.md` §7.9）。
+//! Tidy-up：每天一次整理 `MEMORY.md`（`docs/lean.md` §7.9）。内置自动化，同主动看看一样归 `automation`。
 //!
 //! 一分钟的节拍太密，十分钟扫一次：Agent 开着 `tidy_up`、距上次整理满一天、没有会话在忙（没有在跑的 Run、
 //! 收件箱空、不在压缩）才跑。**这个 Run 没有工具**：一次不带工具的模型请求（同起标题那一条路），输入由
@@ -26,13 +26,13 @@ use komo_runtime::durable::memory::DurableSessionEvents;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::bot_files::BotFiles;
-use super::bot_files::tidy::{self, Material};
-use crate::App;
+use super::Automations;
+use crate::bot_files::BotFiles;
+use crate::bot_files::tidy::{self, Material};
 use crate::chat::chats::say::{Say, SaySource};
 use crate::chat::sessions::tree::busy_reason;
 use crate::chat::submit::InputRequest;
-use crate::runtime::DurableCore;
+use crate::durable::DurableCore;
 
 const TICK: Duration = Duration::from_secs(600);
 pub const INTERVAL_MS: i64 = 24 * 3600 * 1000;
@@ -73,22 +73,22 @@ pub fn load_state(files: &BotFiles) -> TidyState {
 
 pub fn save_state(files: &BotFiles, state: &TidyState) {
     let text = serde_json::to_string_pretty(state).expect("TidyState 可序列化");
-    if let Err(error) = super::bot_files::atomic_write(&state_path(files), &text) {
+    if let Err(error) = crate::bot_files::atomic_write(&state_path(files), &text) {
         tracing::warn!(%error, "Tidy-up 的状态没写下来");
     }
 }
 
-pub fn now_ms(state: &App) -> i64 {
-    state.clock.now().as_millisecond()
+pub fn now_ms(automations: &Automations) -> i64 {
+    automations.base.clock.now().as_millisecond()
 }
 
 /// 用户时区里的今天（`[owner] timezone`，没写是系统时区）：整理的日切与 journal 日期。
-pub fn today(state: &App) -> jiff::civil::Date {
-    super::owner_time::owner_today(&state.snapshot(), state.clock.now())
+pub fn today(automations: &Automations) -> jiff::civil::Date {
+    crate::owner_time::owner_today(&automations.base.snapshot(), automations.base.clock.now())
 }
 
-pub fn files_of(state: &App, agent: &str) -> BotFiles {
-    state.bot_files(agent)
+pub fn files_of(automations: &Automations, agent: &str) -> BotFiles {
+    automations.base.bot_files(agent)
 }
 
 /// 内置项在 `automation list` 里的样子：每个开着 Tidy-up 的 bot 一行。
@@ -101,19 +101,19 @@ pub struct Listed {
     pub next_ms: Option<i64>,
 }
 
-pub fn listed(state: &App) -> Vec<Listed> {
-    let config = state.snapshot();
+pub fn listed(automations: &Automations) -> Vec<Listed> {
+    let config = automations.base.snapshot();
     config
         .agent
         .agents
         .values()
         .filter(|profile| profile.tidy_up)
         .map(|profile| {
-            let last = load_state(&files_of(state, &profile.id)).last_run_ms;
+            let last = load_state(&files_of(automations, &profile.id)).last_run_ms;
             Listed {
                 agent: profile.id.clone(),
                 name: profile.name.clone(),
-                next_ms: earliest_next(last, now_ms(state)),
+                next_ms: earliest_next(last, now_ms(automations)),
             }
         })
         .collect()
@@ -125,8 +125,8 @@ pub fn earliest_next(last_ms: i64, now_ms: i64) -> Option<i64> {
     (last_ms > 0 && due > now_ms).then_some(due)
 }
 
-pub fn spawn(state: &Arc<App>, shutdown: &Shutdown) {
-    let state = Arc::clone(state);
+pub fn spawn(automations: &Arc<Automations>, shutdown: &Shutdown) {
+    let automations = Arc::clone(automations);
     let shutdown = shutdown.clone();
     tokio::spawn(async move {
         loop {
@@ -134,21 +134,21 @@ pub fn spawn(state: &Arc<App>, shutdown: &Shutdown) {
             if shutdown.is_cancelled() {
                 return;
             }
-            tick(&state).await;
+            tick(&automations).await;
         }
     });
 }
 
-async fn tick(state: &Arc<App>) {
-    let config = state.snapshot();
-    expire_all(state).await;
+async fn tick(automations: &Arc<Automations>) {
+    let config = automations.base.snapshot();
+    expire_all(automations).await;
     for profile in config.agent.agents.values().filter(|p| p.tidy_up) {
-        let files = files_of(state, &profile.id);
+        let files = files_of(automations, &profile.id);
         let saved = load_state(&files);
-        if now_ms(state) - saved.last_run_ms < INTERVAL_MS {
+        if now_ms(automations) - saved.last_run_ms < INTERVAL_MS {
             continue;
         }
-        match agent_idle(state, &profile.id).await {
+        match agent_idle(automations, &profile.id).await {
             Ok(true) => {}
             Ok(false) => continue,
             Err(error) => {
@@ -156,7 +156,7 @@ async fn tick(state: &Arc<App>) {
                 continue;
             }
         }
-        match run_once(state, &profile.id, false).await {
+        match run_once(automations, &profile.id, false).await {
             Ok(outcome) => tracing::info!(agent = %profile.id, %outcome, "Tidy-up"),
             Err(error) => tracing::warn!(agent = %profile.id, %error, "Tidy-up 失败"),
         }
@@ -165,17 +165,17 @@ async fn tick(state: &Arc<App>) {
 
 /// 到期的行（`· until:` 早于今天）移进 archive：确定性的一步，不交给模型，Tidy-up 关着也做
 /// （`docs/memory-redesign.md` §5.3）。每个 bot 与共享记忆各一次。
-pub(crate) async fn expire_all(state: &App) {
-    let date = today(state);
-    let now = state.clock.now();
-    let config = state.snapshot();
+pub(crate) async fn expire_all(automations: &Automations) {
+    let date = today(automations);
+    let now = automations.base.clock.now();
+    let config = automations.base.snapshot();
     let mut all: Vec<BotFiles> = config
         .agent
         .agents
         .values()
-        .map(|profile| files_of(state, &profile.id))
+        .map(|profile| files_of(automations, &profile.id))
         .collect();
-    all.push(state.shared_files());
+    all.push(automations.base.shared_files());
     for files in all {
         match files.expire(date, now).await {
             Ok(gone) if !gone.is_empty() => {
@@ -218,20 +218,20 @@ fn shell_quote(text: &str) -> String {
 }
 
 /// 「提升到共享」（§5.3）：这个 bot 的 `MEMORY.md` 里有、别的 bot 也有、共享记忆里还没有的事实，各一处。
-fn promotion_moves(state: &App, agent: &str) -> Vec<Move> {
+fn promotion_moves(automations: &Automations, agent: &str) -> Vec<Move> {
     let mut moves = Vec::new();
-    let memories = state.bot_docs.bot_memories();
+    let memories = automations.base.bot_docs.bot_memories();
     let Some((_, mine)) = memories.iter().find(|(bot, _)| bot == agent) else {
         return moves;
     };
-    let shared = state.shared_files().read_memory();
+    let shared = automations.base.shared_files().read_memory();
     let in_shared: std::collections::BTreeSet<&str> = shared
         .lines()
-        .filter(|line| super::bot_files::is_item(line))
-        .map(super::bot_files::fact_body)
+        .filter(|line| crate::bot_files::is_item(line))
+        .map(crate::bot_files::fact_body)
         .collect();
-    for line in mine.lines().filter(|line| super::bot_files::is_item(line)) {
-        let body = super::bot_files::fact_body(line);
+    for line in mine.lines().filter(|line| crate::bot_files::is_item(line)) {
+        let body = crate::bot_files::fact_body(line);
         if body.is_empty() || in_shared.contains(body) {
             continue;
         }
@@ -241,7 +241,7 @@ fn promotion_moves(state: &App, agent: &str) -> Vec<Move> {
                 bot != agent
                     && text
                         .lines()
-                        .any(|other| super::bot_files::fact_body(other) == body)
+                        .any(|other| crate::bot_files::fact_body(other) == body)
             })
             .count();
         if others == 0 {
@@ -306,7 +306,7 @@ fn wake_text(moves: &[Move]) -> String {
 /// 去掉做过的（`moved` 里有键的），剩下的合成一次唤醒送进主会话；送进去了才把键记进 `moved`。
 /// 返回这次真送出去的。
 async fn wake_to_move(
-    state: &Arc<App>,
+    automations: &Arc<Automations>,
     agent: &str,
     moves: Vec<Move>,
     saved: &mut TidyState,
@@ -322,9 +322,9 @@ async fn wake_to_move(
     }
     let keys: Vec<String> = fresh.iter().map(|one| one.key.clone()).collect();
     let sent = async {
-        let core = state.core()?;
+        let core = automations.base.core()?;
         let (main, _) = core.main_session(agent).await?;
-        crate::runtime::background::watch::ensure(state, &main.id);
+        crate::chat::watch::ensure(&automations.chats, &main.id);
         let request = InputRequest::new(wake_text(&fresh))
             .request_id(format!(
                 "{TIDY_APPLY_KEY}{agent}:{}",
@@ -358,8 +358,8 @@ async fn wake_to_move(
 }
 
 /// 这个 Agent 没有在跑的 Run（所有活着的会话都不忙）。
-async fn agent_idle(state: &App, agent: &str) -> Result<bool, String> {
-    let core = state.core().map_err(|e| e.to_string())?;
+async fn agent_idle(automations: &Automations, agent: &str) -> Result<bool, String> {
+    let core = automations.base.core().map_err(|e| e.to_string())?;
     let query = SessionQuery {
         agent: Some(agent.to_owned()),
         lifecycle: Some(SessionLifecycle::Active),
@@ -386,8 +386,12 @@ async fn agent_idle(state: &App, agent: &str) -> Result<bool, String> {
 pub(crate) type Outcome = String;
 
 /// 跑一次整理。`force` 跳过"开着吗、没有变化就不问"的检查（`komo automation run`）。
-pub async fn run_once(state: &Arc<App>, agent: &str, force: bool) -> Result<Outcome, String> {
-    let config = state.snapshot();
+pub async fn run_once(
+    automations: &Arc<Automations>,
+    agent: &str,
+    force: bool,
+) -> Result<Outcome, String> {
+    let config = automations.base.snapshot();
     let profile = config
         .agent
         .get(agent)
@@ -395,14 +399,14 @@ pub async fn run_once(state: &Arc<App>, agent: &str, force: bool) -> Result<Outc
     if !profile.tidy_up && !force {
         return Ok("没开".into());
     }
-    let files = files_of(state, agent);
+    let files = files_of(automations, agent);
     let mut saved = load_state(&files);
-    let now = now_ms(state);
+    let now = now_ms(automations);
 
     let memory = files.read_memory();
     let hash = ContentHash::of_str(&memory).to_string();
-    let talk = talk_since(state, agent, saved.last_run_ms).await?;
-    let has_items = memory.lines().any(super::bot_files::is_item);
+    let talk = talk_since(automations, agent, saved.last_run_ms).await?;
+    let has_items = memory.lines().any(crate::bot_files::is_item);
     if !force
         && talk.is_empty()
         && (!has_items || saved.memory_hash.as_deref() == Some(hash.as_str()))
@@ -421,7 +425,7 @@ pub async fn run_once(state: &Arc<App>, agent: &str, force: bool) -> Result<Outc
         return Ok("MEMORY.md 里没有内容，也没有新对话，没什么可整理".into());
     }
 
-    let date = today(state);
+    let date = today(automations);
     let topics = files.topics();
     let archive = files.read_archive();
     let soul = files.read_soul();
@@ -433,7 +437,15 @@ pub async fn run_once(state: &Arc<App>, agent: &str, force: bool) -> Result<Outc
         archive: &archive,
         talk: &talk,
     });
-    let reply = match ask_model(state, profile, agent, tidy::system_prompt(date), input).await {
+    let reply = match ask_model(
+        automations,
+        profile,
+        agent,
+        tidy::system_prompt(date),
+        input,
+    )
+    .await
+    {
         Ok(reply) => reply,
         Err(error) => {
             saved.last_run_ms = now - INTERVAL_MS + RETRY_AFTER_ERROR_MS;
@@ -447,7 +459,7 @@ pub async fn run_once(state: &Arc<App>, agent: &str, force: bool) -> Result<Outc
     let plan = match tidy::plan(&current, &reply, date) {
         Ok(plan) => plan,
         Err(error) => {
-            record_failure(state, agent, &files, saved, now).await;
+            record_failure(automations, agent, &files, saved, now).await;
             return Err(format!("整理的回答用不了（{error}）"));
         }
     };
@@ -476,7 +488,7 @@ pub async fn run_once(state: &Arc<App>, agent: &str, force: bool) -> Result<Outc
             &applied,
             date,
             &applied.summary(),
-            state.clock.now(),
+            automations.base.clock.now(),
         )
         .await
         .map_err(|e| e.to_string())?
@@ -506,14 +518,14 @@ pub async fn run_once(state: &Arc<App>, agent: &str, force: bool) -> Result<Outc
         Some((applied.summary(), receipt))
     };
     let mut moves: Vec<Move> = soul_move(agent, &files, &reply).into_iter().collect();
-    moves.extend(promotion_moves(state, agent));
+    moves.extend(promotion_moves(automations, agent));
     let moves: Vec<Move> = moves
         .into_iter()
         .filter(|one| !saved.moved.contains(&one.key))
         .collect();
     // 先在主会话留下这次整理做了什么（含交给 bot 去挪的几处），再送唤醒：对话里记录在前、bot 那一轮在后。
-    say_result(state, agent, change, &moves, now).await;
-    wake_to_move(state, agent, moves, &mut saved).await;
+    say_result(automations, agent, change, &moves, now).await;
+    wake_to_move(automations, agent, moves, &mut saved).await;
     saved.last_run_ms = now;
     saved.failures = 0;
     saved.memory_hash = Some(if applied.is_empty() {
@@ -526,18 +538,19 @@ pub async fn run_once(state: &Arc<App>, agent: &str, force: bool) -> Result<Outc
 }
 
 async fn ask_model(
-    state: &App,
+    automations: &Automations,
     profile: &komo_kernel::types::agent::AgentProfile,
     agent: &str,
     system_prompt: String,
     input: String,
 ) -> Result<String, String> {
-    let model = state
+    let model = automations
+        .base
         .completion_model(&profile.model)
-        .unwrap_or_else(|_| state.snapshot().model.clone());
+        .unwrap_or_else(|_| automations.base.snapshot().model.clone());
     let request = TurnRequest {
         session: SessionId::from_raw(format!("tidy-up:{agent}")),
-        run: RunId::from_raw(format!("tidy-up:{agent}:{}", now_ms(state))),
+        run: RunId::from_raw(format!("tidy-up:{agent}:{}", now_ms(automations))),
         model: model.clone(),
         system_prompt,
         messages: vec![ReplayMessage {
@@ -553,7 +566,8 @@ async fn ask_model(
         covers: None,
         cache_session: None,
     };
-    let mut driver = state
+    let mut driver = automations
+        .base
         .llm
         .begin_turn(request)
         .await
@@ -571,7 +585,7 @@ async fn ask_model(
 }
 
 async fn record_failure(
-    state: &Arc<App>,
+    automations: &Arc<Automations>,
     agent: &str,
     files: &BotFiles,
     mut saved: TidyState,
@@ -583,10 +597,10 @@ async fn record_failure(
     if saved.failures < MAX_FAILURES {
         return;
     }
-    match set_enabled(state, agent, false).await {
+    match set_enabled(automations, agent, false).await {
         Ok(()) => {
             tracing::warn!(agent, "Tidy-up 连续失败 {MAX_FAILURES} 次，已自动关掉");
-            say_off(state, agent).await;
+            say_off(automations, agent).await;
         }
         Err(error) => {
             tracing::error!(agent, %error, "Tidy-up 连续失败，想自动关掉却没写成配置")
@@ -598,7 +612,7 @@ async fn record_failure(
 fn touched_docs(applied: &tidy::Applied) -> Vec<String> {
     let mut out = Vec::new();
     if !applied.archive.is_empty() {
-        out.push(super::bot_files::ARCHIVE.to_owned());
+        out.push(crate::bot_files::ARCHIVE.to_owned());
     }
     out.extend(
         applied
@@ -606,14 +620,14 @@ fn touched_docs(applied: &tidy::Applied) -> Vec<String> {
             .keys()
             .map(|topic| format!("memory/{topic}.md")),
     );
-    out.push(super::bot_files::MEMORY.to_owned());
+    out.push(crate::bot_files::MEMORY.to_owned());
     out
 }
 
 /// 这次整理投进主会话的**一条**：有改动是回执（一行计数 + 详情 / 撤销）；这次认出了该挪的几处，就在同一条里
 /// 列出来、写明已交给 bot 直接做（没有采纳 / 忽略按钮，bot 做完会自己说改了什么）。两样都没有就不发。
 async fn say_result(
-    state: &Arc<App>,
+    automations: &Arc<Automations>,
     agent: &str,
     change: Option<(String, ReplyReceipt)>,
     moves: &[Move],
@@ -622,7 +636,9 @@ async fn say_result(
     if change.is_none() && moves.is_empty() {
         return;
     }
-    let Ok(core) = state.core() else { return };
+    let Ok(core) = automations.base.core() else {
+        return;
+    };
     let mut parts = Vec::new();
     if let Some((summary, _)) = &change {
         parts.push(format!(
@@ -686,8 +702,10 @@ async fn say_result(
     }
 }
 
-async fn say_off(state: &Arc<App>, agent: &str) {
-    let Ok(core) = state.core() else { return };
+async fn say_off(automations: &Arc<Automations>, agent: &str) {
+    let Ok(core) = automations.base.core() else {
+        return;
+    };
     let Ok((main, _)) = core.main_session(agent).await else {
         return;
     };
@@ -701,7 +719,7 @@ async fn say_off(state: &Arc<App>, agent: &str) {
                 ),
                 model_note: None,
                 source: SaySource::Cron,
-                key: format!("tidy-up-off:{agent}:{}", now_ms(state)),
+                key: format!("tidy-up-off:{agent}:{}", now_ms(automations)),
                 data: json!({ "tidyUp": true }),
             },
         )
@@ -712,8 +730,12 @@ async fn say_off(state: &Arc<App>, agent: &str) {
 }
 
 /// `komo tidy-up set --on|--off`：改 `bot.toml` 里的 `tidy_up`，热重载生效。
-pub async fn set_enabled(state: &Arc<App>, agent: &str, enabled: bool) -> Result<(), String> {
-    let holder = &state.config;
+pub async fn set_enabled(
+    automations: &Arc<Automations>,
+    agent: &str,
+    enabled: bool,
+) -> Result<(), String> {
+    let holder = &automations.base.config;
     let _writing = holder.edit_lock().lock().await;
     let snapshot = holder.current();
     let profile = snapshot
@@ -724,14 +746,14 @@ pub async fn set_enabled(state: &Arc<App>, agent: &str, enabled: bool) -> Result
     let current = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
     let next = crate::config::set_bot_tidy_up_text(&current, enabled).map_err(|e| e.to_string())?;
     std::fs::write(&path, &next).map_err(|e| e.to_string())?;
-    if let Err(failure) = crate::reload::reload(state).await {
+    if let Err(failure) = automations.base.reloader.reload().await {
         if let Err(error) = std::fs::write(&path, &current) {
             tracing::error!(%error, "改 tidy_up 后重载失败，写回原文也失败了");
         }
         return Err(format!("{failure:?}"));
     }
     if enabled {
-        let files = files_of(state, agent);
+        let files = files_of(automations, agent);
         let mut saved = load_state(&files);
         saved.failures = 0;
         save_state(&files, &saved);
@@ -741,8 +763,12 @@ pub async fn set_enabled(state: &Arc<App>, agent: &str, enabled: bool) -> Result
 
 /// 上次整理以来这个 Agent 的对话：按会话（最近说话的在前）、会话内最新在前，总字数有上限。
 /// 只取用户说的话和 bot 的文字回复；唤醒、worker 交回这类系统输入不算。
-async fn talk_since(state: &App, agent: &str, since_ms: i64) -> Result<String, String> {
-    let core: &Arc<DurableCore> = state.core().map_err(|e| e.to_string())?;
+async fn talk_since(
+    automations: &Automations,
+    agent: &str,
+    since_ms: i64,
+) -> Result<String, String> {
+    let core: &Arc<DurableCore> = automations.base.core().map_err(|e| e.to_string())?;
     let query = SessionQuery {
         agent: Some(agent.to_owned()),
         lifecycle: Some(SessionLifecycle::Active),

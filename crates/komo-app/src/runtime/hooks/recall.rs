@@ -28,10 +28,10 @@ use komo_runtime::durable::EntryDraft;
 use komo_runtime::durable::harness::ContextRequest;
 use serde_json::Value;
 
-use super::setup::Resolved;
 use crate::App;
 use crate::automation::cron::CRON_INPUT;
-use crate::runtime::background::watch;
+use crate::chat::agent_env::Resolved;
+use crate::chat::watch;
 
 /// 目标块的 token 预算（按字符估，`render_items`）。
 const ITEM_TOKENS: u32 = 600;

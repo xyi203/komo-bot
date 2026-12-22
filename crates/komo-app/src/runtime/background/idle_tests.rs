@@ -1,7 +1,5 @@
-use crate::service::test_support::harness::{
-    DEFAULT_BOT_ID, FakeLlm, Home, config_toml, text_round,
-};
-use komo_app::runtime::background::idle::*;
+use crate::runtime::background::idle::*;
+use crate::test_support::harness::{DEFAULT_BOT_ID, FakeLlm, Home, config_toml, text_round};
 use komo_kernel::durable::storage::EntryQuery;
 use komo_kernel::types::ids::SessionId;
 use std::collections::HashMap;
@@ -29,33 +27,69 @@ async fn settled_main_is_compacted_only_after_the_idle_deadline() {
     let mut config = gw.state().snapshot().compaction.clone();
     let before = llm.turns();
     let mut checked = HashMap::new();
-    sweep(core, &config, last + 299_999, &mut checked)
-        .await
-        .unwrap();
+    sweep(
+        core,
+        &gw.state().chats().state.faults,
+        &config,
+        last + 299_999,
+        &mut checked,
+    )
+    .await
+    .unwrap();
     config.idle_secs = 0;
-    sweep(core, &config, last + 300_000, &mut checked)
-        .await
-        .unwrap();
+    sweep(
+        core,
+        &gw.state().chats().state.faults,
+        &config,
+        last + 300_000,
+        &mut checked,
+    )
+    .await
+    .unwrap();
     config.idle_secs = 300;
     config.enabled = false;
-    sweep(core, &config, last + 300_000, &mut checked)
-        .await
-        .unwrap();
+    sweep(
+        core,
+        &gw.state().chats().state.faults,
+        &config,
+        last + 300_000,
+        &mut checked,
+    )
+    .await
+    .unwrap();
     assert_eq!(llm.turns(), before);
     config.enabled = true;
     config.idle_context_tokens = 100_000;
-    sweep(core, &config, last + 300_000, &mut checked)
-        .await
-        .unwrap();
+    sweep(
+        core,
+        &gw.state().chats().state.faults,
+        &config,
+        last + 300_000,
+        &mut checked,
+    )
+    .await
+    .unwrap();
     assert_eq!(llm.turns(), before);
     assert!(checked.contains_key(&main.id));
     config.idle_context_tokens = 3000;
-    sweep(core, &config, last + 300_000, &mut checked)
-        .await
-        .unwrap();
-    sweep(core, &config, last + 400_000, &mut checked)
-        .await
-        .unwrap();
+    sweep(
+        core,
+        &gw.state().chats().state.faults,
+        &config,
+        last + 300_000,
+        &mut checked,
+    )
+    .await
+    .unwrap();
+    sweep(
+        core,
+        &gw.state().chats().state.faults,
+        &config,
+        last + 400_000,
+        &mut checked,
+    )
+    .await
+    .unwrap();
     assert_eq!(llm.turns(), before + 1);
     let tail = core
         .storage

@@ -32,12 +32,12 @@ use komo_runtime::durable::harness::is_trigger_input;
 use serde_json::json;
 use tokio::sync::mpsc;
 
-use super::super::interventions::fault_message;
+use super::super::interventions::{FaultIndex, fault_message};
 use super::super::sessions::SessionError;
 use super::Route;
 use super::say::{Said, Say, SaySource};
-use crate::App;
-use crate::runtime::DurableCore;
+use crate::chat::Chats;
+use crate::durable::DurableCore;
 
 /// 轮询停机旗子的间隔（`Shutdown` 只是个标志，不能 await）。
 const SHUTDOWN_POLL: std::time::Duration = std::time::Duration::from_millis(250);
@@ -128,10 +128,11 @@ impl DurableCore {
     /// 还没答复的介入所在的会话（每条一个，同一会话可重复）：faulted、崩溃停住。
     pub(super) async fn pending_intervention_sessions(
         &self,
+        faults: &FaultIndex,
     ) -> Result<Vec<SessionRecord>, SessionError> {
         let mut sessions: Vec<SessionRecord> = Vec::new();
         sessions.extend(
-            self.faulted(None)
+            self.faulted(faults, None)
                 .await?
                 .into_iter()
                 .map(|found| found.session),
@@ -173,8 +174,12 @@ impl DurableCore {
     }
 
     /// 把这条介入投到它所在的对话。已经答复（清单里没有了）返回 `None`；已经投过返回 [`Said::Duplicate`]。
-    pub async fn announce_intervention(&self, handle: &str) -> Result<Option<Said>, SessionError> {
-        let Some(detail) = self.intervention(handle).await? else {
+    pub async fn announce_intervention(
+        &self,
+        faults: &FaultIndex,
+        handle: &str,
+    ) -> Result<Option<Said>, SessionError> {
+        let Some(detail) = self.intervention(faults, handle).await? else {
             return Ok(None);
         };
         let summary = summary_of(&detail);
@@ -211,8 +216,9 @@ impl DurableCore {
     /// （P16）；同一会话有几条时留第一条。
     pub async fn pending_asks(
         &self,
+        faults: &FaultIndex,
     ) -> Result<std::collections::HashMap<String, ActivityWaiting>, SessionError> {
-        let interventions = self.interventions(&Default::default()).await?;
+        let interventions = self.interventions(faults, &Default::default()).await?;
         Ok(self.pending_from(&interventions).await)
     }
 
@@ -266,10 +272,10 @@ impl DurableCore {
 
 // ------------------------------------------------------------------- 订阅
 
-/// 起介入的投递（`service::start` 调，**在 `core.resume()` 之前**）：订阅是同步建好的，之后出现的任务一个
+/// 起介入的投递（`boot::Booted::recover` 调，**在 `core.resume()` 之前**）：订阅是同步建好的，之后出现的任务一个
 /// 不漏；任务里先回放仍未答复的，再等新的。
-pub fn spawn(app: &Arc<App>, shutdown: &Shutdown) {
-    let Ok(core) = app.core() else { return };
+pub fn spawn(chats: &Arc<Chats>, shutdown: &Shutdown) {
+    let Ok(core) = chats.base.core() else { return };
     let (sender, mut receiver) = mpsc::unbounded_channel::<u64>();
     let _ = core.engine.line().subscribe_commits(move |publication| {
         // 回调在提交线上同步执行：只把任务号送出去。
@@ -281,14 +287,14 @@ pub fn spawn(app: &Arc<App>, shutdown: &Shutdown) {
             }
         }
     });
-    let weak = Arc::downgrade(app);
+    let weak = Arc::downgrade(chats);
     let shutdown = shutdown.clone();
     tokio::spawn(async move {
         let mut seen: HashSet<u64> = HashSet::new();
-        if let Some(app) = weak.upgrade()
-            && let Ok(core) = app.core()
+        if let Some(chats) = weak.upgrade()
+            && let Ok(core) = chats.base.core()
         {
-            replay(core, &mut seen).await;
+            replay(core, &chats.state.faults, &mut seen).await;
         }
         loop {
             let received = tokio::time::timeout(SHUTDOWN_POLL, receiver.recv()).await;
@@ -304,9 +310,12 @@ pub fn spawn(app: &Arc<App>, shutdown: &Shutdown) {
             if !seen.insert(id) {
                 continue;
             }
-            let Some(app) = weak.upgrade() else { return };
-            let Ok(core) = app.core() else { return };
-            if let Err(error) = core.announce_intervention(&id.to_string()).await {
+            let Some(chats) = weak.upgrade() else { return };
+            let Ok(core) = chats.base.core() else { return };
+            if let Err(error) = core
+                .announce_intervention(&chats.state.faults, &id.to_string())
+                .await
+            {
                 // 没投成：下次这个任务再写时重试。
                 seen.remove(&id);
                 tracing::warn!(%error, handle = id, "停住的运行没能投到对话里");
@@ -316,9 +325,9 @@ pub fn spawn(app: &Arc<App>, shutdown: &Shutdown) {
 }
 
 /// 启动时回放：全部仍未答复的介入各过一遍。
-async fn replay(core: &crate::runtime::DurableCore, seen: &mut HashSet<u64>) {
+async fn replay(core: &crate::durable::DurableCore, faults: &FaultIndex, seen: &mut HashSet<u64>) {
     let mut handles: Vec<String> = Vec::new();
-    match core.faulted(None).await {
+    match core.faulted(faults, None).await {
         Ok(all) => handles.extend(all.iter().map(|found| found.handle())),
         Err(error) => tracing::warn!(%error, "读不出 faulted 任务，启动时的补投没做成"),
     }
@@ -327,7 +336,7 @@ async fn replay(core: &crate::runtime::DurableCore, seen: &mut HashSet<u64>) {
         Err(error) => tracing::warn!(%error, "读不出停住的任务，启动时的补投没做成"),
     }
     for handle in handles {
-        match core.announce_intervention(&handle).await {
+        match core.announce_intervention(faults, &handle).await {
             Ok(_) => {
                 if let Ok(id) = handle.parse() {
                     seen.insert(id);

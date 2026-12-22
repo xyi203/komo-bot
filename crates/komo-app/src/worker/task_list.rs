@@ -49,8 +49,9 @@ use komo_kernel::types::ids::{ItemId, SessionId};
 use komo_runtime::durable::harness::orchestration::jobs;
 use komo_runtime::durable::harness::{Harness, task_doc};
 
+use crate::chat::interventions::FaultIndex;
 use crate::chat::sessions::{SCAN_PAGE, SessionError, SessionPageCursor, time_of};
-use crate::runtime::DurableCore;
+use crate::durable::DurableCore;
 
 /// 任务清单的一页。
 pub struct TaskPage {
@@ -85,16 +86,19 @@ impl DurableCore {
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) async fn task_page(
         &self,
+        faults: &FaultIndex,
         all: bool,
         limit: Option<usize>,
         after: Option<&SessionPageCursor>,
     ) -> Result<TaskPage, SessionError> {
-        self.task_page_for_goal(all, None, limit, after).await
+        self.task_page_for_goal(faults, all, None, limit, after)
+            .await
     }
 
     /// [`task_page`](Self::task_page)，可只要带着某个目标的键的任务。
     pub async fn task_page_for_goal(
         &self,
+        faults: &FaultIndex,
         all: bool,
         goal: Option<&ItemId>,
         limit: Option<usize>,
@@ -104,7 +108,7 @@ impl DurableCore {
             .task_records(task_query(all), goal, limit, after)
             .await?;
         let interventions = self
-            .interventions(&InterventionListQuery::default())
+            .interventions(faults, &InterventionListQuery::default())
             .await?;
         let background = jobs::list(&*self.storage).await?;
         let tasks = self
@@ -115,13 +119,14 @@ impl DurableCore {
 
     pub(crate) async fn worker_tasks(
         &self,
+        faults: &FaultIndex,
         all: bool,
         goal: Option<&ItemId>,
     ) -> Result<(Vec<TaskSummary>, Vec<InterventionSummary>), SessionError> {
         let mut query = task_query(all);
         query.kind = Some(SessionKind::Task);
         let (records, _) = self.task_records(query, goal, None, None).await?;
-        let interventions = self.interventions(&Default::default()).await?;
+        let interventions = self.interventions(faults, &Default::default()).await?;
         let background = jobs::list(&*self.storage).await?;
         let tasks = self
             .task_summaries(&records, &interventions, &background)
@@ -223,14 +228,18 @@ impl DurableCore {
     /// 单条任务会话的摘要（含是否停在待答复介入与后台作业计数），给 `GET /v1/workers/{id}` 直查详情用。
     pub(crate) async fn task_summary_for(
         &self,
+        faults: &FaultIndex,
         record: &SessionRecord,
         background: &[jobs::BackgroundJob],
     ) -> Result<TaskSummary, SessionError> {
         let asking = !self
-            .interventions(&InterventionListQuery {
-                session: Some(SessionId::from_raw(record.id.clone())),
-                ..InterventionListQuery::default()
-            })
+            .interventions(
+                faults,
+                &InterventionListQuery {
+                    session: Some(SessionId::from_raw(record.id.clone())),
+                    ..InterventionListQuery::default()
+                },
+            )
             .await?
             .is_empty();
         let live_jobs = background
@@ -309,11 +318,12 @@ impl DurableCore {
     /// 返回归档了的会话 id。
     pub(crate) async fn archive_expired_workers(
         &self,
+        faults: &FaultIndex,
         now_ms: i64,
         default_days: u32,
     ) -> Result<Vec<String>, SessionError> {
         let mut archived = Vec::new();
-        let (workers, _) = self.worker_tasks(false, None).await?;
+        let (workers, _) = self.worker_tasks(faults, false, None).await?;
         for task in workers {
             if task.state != TaskState::Returned || task.jobs > 0 {
                 continue;
@@ -438,7 +448,7 @@ impl DurableCore {
             },
             jobs,
             goals,
-            // 逐个扫正文太贵：只有 bot 的 activity 给侧栏要预览时才补（`service/bots.rs`）。
+            // 逐个扫正文太贵：只有 bot 的 activity 给侧栏要预览时才补（`bot/bots.rs`）。
             last_message: None,
         })
     }

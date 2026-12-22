@@ -43,7 +43,7 @@ use serde_json::Value;
 
 use super::super::submit::shell::SHELL_ENTRY;
 use super::{SessionError, time_of};
-use crate::runtime::DurableCore;
+use crate::durable::DurableCore;
 
 const SCAN_PAGE: usize = 512;
 

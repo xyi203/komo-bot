@@ -13,19 +13,21 @@
 
 pub mod attention;
 pub mod bots;
+#[cfg(test)]
+mod chats_tests;
 pub mod list;
 pub mod say;
 
 use std::collections::HashMap;
 
-use crate::item::ItemFailure;
+use crate::item_manager::ItemFailure;
 use komo_kernel::durable::{SessionKind, SessionLifecycle, SessionRecord};
 use komo_kernel::protocol::http::ChatGoal;
 use komo_kernel::traits::RepoError;
 use komo_kernel::types::ids::ItemId;
 
 use super::sessions::SessionError;
-use crate::runtime::DurableCore;
+use crate::durable::DurableCore;
 
 /// 来源是渠道 / 群（`chat:{peer}`）的存量会话：不是对话。
 pub fn is_channel_session(record: &SessionRecord) -> bool {
@@ -117,8 +119,8 @@ impl DurableCore {
     /// 不是定时会话、定时已经删了、没关联 Item、没装配 Gateway 都是 `None`。
     pub async fn cron_item(&self, session: &SessionRecord) -> Option<String> {
         let job = cron_job_of(session)?;
-        let state = self.app()?;
-        let job = state
+        let base = self.base()?;
+        let job = base
             .cron
             .get(&komo_kernel::types::ids::CronJobId::from_raw(job))
             .await
@@ -130,10 +132,10 @@ impl DurableCore {
     /// 目标绑定的支线对话的会话行；没绑定、或那段会话已不是活着的支线（归档 / 删除 / 清除）是 `None`
     /// ——**读取时视为未绑定**，不去改目标上记的 id（重新绑定时会被新的覆盖）。
     pub async fn bound_chat(&self, goal: &str) -> Result<Option<SessionRecord>, SessionError> {
-        let Some(state) = self.app() else {
+        let Some(base) = self.base() else {
             return Ok(None);
         };
-        let session = match state.items.chat_of(&ItemId::from_raw(goal)).await {
+        let session = match base.items.chat_of(&ItemId::from_raw(goal)).await {
             Ok(Some(session)) => session,
             Ok(None) | Err(ItemFailure::Repo(RepoError::NotFound { .. })) => return Ok(None),
             Err(error) => return Err(SessionError::Internal(error.to_string())),
@@ -149,17 +151,17 @@ impl DurableCore {
 
     /// 绑了目标的支线：会话 id → 目标（`GET /v1/chats` 给每段支线画小旗用）。目标读不到的跳过。
     pub(super) async fn bound_goals(&self) -> Result<HashMap<String, ChatGoal>, SessionError> {
-        let Some(state) = self.app() else {
+        let Some(base) = self.base() else {
             return Ok(HashMap::new());
         };
-        let pairs = state
+        let pairs = base
             .items
             .chats()
             .await
             .map_err(|error| SessionError::Internal(error.to_string()))?;
         let mut out = HashMap::new();
         for (id, session) in pairs {
-            if let Ok(item) = state.items.get(&id).await {
+            if let Ok(item) = base.items.get(&id).await {
                 out.insert(
                     session,
                     ChatGoal {
@@ -174,8 +176,8 @@ impl DurableCore {
 
     /// 默认 bot 的 UUID（配置里的 `default_bot`）；Gateway 还没接上（只有测试里的裸核心）是 `None`。
     pub(super) fn default_agent(&self) -> Option<String> {
-        self.app()
-            .map(|state| state.snapshot().agent.default_bot.clone())
+        self.base()
+            .map(|base| base.snapshot().agent.default_bot.clone())
     }
 
     /// 把 [`Route`] 解成要落话的那段对话的会话行（主对话没有就建，同 `/v1/home-session`）。

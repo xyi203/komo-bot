@@ -600,7 +600,7 @@ fn watch(state: &Arc<crate::App>, session: &SessionId) {
     use tokio::sync::broadcast::error::RecvError;
 
     let marker = RunId::from_raw(format!("changes-watch:{session}"));
-    if !state.start_watching(&marker) {
+    if !state.chats().start_watching(&marker) {
         return;
     }
     let mut events = state.hub.subscribe(session);
@@ -644,7 +644,9 @@ fn watch(state: &Arc<crate::App>, session: &SessionId) {
             }
         }
         if let Some(state) = weak.upgrade() {
-            state.stop_watching(&RunId::from_raw(format!("changes-watch:{session}")));
+            state
+                .chats()
+                .stop_watching(&RunId::from_raw(format!("changes-watch:{session}")));
         }
     });
 }

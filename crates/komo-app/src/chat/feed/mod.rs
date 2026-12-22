@@ -41,10 +41,13 @@
 //! `TursoStorage` 的读口目前只有一条连接（`docs/storage-durable-d5.md` §9 的风险），
 //! 并发补读的开销由 `concurrent_backfills_do_not_stall_commits` 量。
 
+#[cfg(test)]
+mod feed_tests;
 pub mod nested_view;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
@@ -66,10 +69,11 @@ use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
+use super::ChatState;
 use super::sessions::SessionError;
 use super::sessions::tree::load_tree;
+use crate::durable::DurableCore;
 use crate::events::SharedHub;
-use crate::runtime::DurableCore;
 use nested_view::LiveNested;
 
 /// 内存里同时留多少个 Session 的投影；超出就丢最久没动的（下次碰到时重新补读，不丢帧）。
@@ -286,11 +290,12 @@ impl RecentEvents {
 /// 补读：内存里那段覆盖得到就用它，否则从存储（[`backfill_with`]）。
 pub async fn backfill_recent(
     core: &DurableCore,
+    recent: &RecentEvents,
     sessions_dir: Option<&Path>,
     session: &str,
     after: Seq,
 ) -> Result<Vec<Event>, SessionError> {
-    if let Some(events) = core.recent.since(session, after) {
+    if let Some(events) = recent.since(session, after) {
         return Ok(events);
     }
     backfill_with(&*core.storage, sessions_dir, session, after).await
@@ -298,24 +303,19 @@ pub async fn backfill_recent(
 
 // ------------------------------------------------------------------- 启动
 
-/// 已经起了 feed 的 `DurableCore`（弱引用）。重复 `spawn` 同一个 core 不再起第二份，否则每一帧推两遍。
-static RUNNING: Mutex<Vec<Weak<DurableCore>>> = Mutex::new(Vec::new());
-
-/// 起 feed：订阅提交线、开一个任务把批次投影成 SSE 帧。返回 `false` 表示这个 core 已经有一份在跑。
+/// 起 feed：订阅提交线、开一个任务把批次投影成 SSE 帧。返回 `false` 表示这份 [`ChatState`] 已经有一份在跑
+/// （重复 `spawn` 不再起第二份，否则每一帧推两遍）。最近事件写进 `chat.recent`。
 ///
-/// 在 `service::start` 里 `durable::background::spawn` 之后 `.await` 它（见 W2b 报告）。返回时订阅已经
+/// 在 `boot::Booted::recover` 里、`core.resume()` 之前 `.await` 它。返回时订阅已经
 /// 生效，之后的提交一定会被推出去。任务在线封口（关闭或失败）或 `shutdown` 举起时退出。
-pub async fn spawn(core: &Arc<DurableCore>, hub: &SharedHub, shutdown: &Shutdown) -> bool {
-    {
-        let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
-        running.retain(|weak| weak.strong_count() > 0);
-        if running
-            .iter()
-            .any(|weak| std::ptr::eq(weak.as_ptr(), Arc::as_ptr(core)))
-        {
-            return false;
-        }
-        running.push(Arc::downgrade(core));
+pub async fn spawn(
+    core: &Arc<DurableCore>,
+    chat: &ChatState,
+    hub: &SharedHub,
+    shutdown: &Shutdown,
+) -> bool {
+    if chat.feed_started.swap(true, Ordering::SeqCst) {
+        return false;
     }
     let storage = Arc::clone(&core.storage);
     // 先铸初值再订阅：铸出来的 ID 比此前的一切都大。夹在两步之间的提交（实际不存在：feed 在
@@ -350,7 +350,7 @@ pub async fn spawn(core: &Arc<DurableCore>, hub: &SharedHub, shutdown: &Shutdown
         Arc::downgrade(core),
         Arc::clone(hub),
         floor,
-        Arc::clone(&core.recent),
+        Arc::clone(&chat.recent),
     );
     let shutdown = shutdown.clone();
     tokio::spawn(async move {

@@ -22,13 +22,14 @@ use std::sync::Arc;
 
 use komo_kernel::protocol::http::{InterventionSummary, RunDetail, SubmitRunResponse};
 use komo_kernel::traits::{LlmClient, Tool};
-use komo_kernel::types::ids::{RunId, Seq, SessionId};
+use komo_kernel::types::ids::{RunId, SessionId};
 use komo_kernel::types::status::RunState;
 use komo_llm::ModelStream;
 
 use crate::service::state::GatewayState;
 use crate::service::{Running, ServiceOptions, start};
 
+use komo_app::test_support::harness::wait_intervention_in;
 pub use komo_app::test_support::{
     DEFAULT_BOT_ID, DEFAULT_ENV, FakeLlm, assistant_of, call_round, config_toml, home_config,
     is_host_note, multi_call_round, stream_key, text_round, trailing_tool_results, turn_request,
@@ -226,14 +227,7 @@ impl TestGateway {
 
     /// 改 config.toml（热重载的测试用）。
     pub fn write_config(&self, config: &str) {
-        let path = self.home.join("config.toml");
-        std::fs::write(&path, config).expect("写 config.toml");
-        // mtime 的粒度可能是秒；把时间推一下，`changed_since` 才看得出来。
-        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
-        let _ = std::fs::File::options()
-            .write(true)
-            .open(&path)
-            .and_then(|file| file.set_times(std::fs::FileTimes::new().set_modified(later)));
+        komo_app::test_support::harness::write_config_at(&self.home, config);
     }
 
     pub async fn reload(&self) {
@@ -369,17 +363,6 @@ impl TestGateway {
             .await;
         assert_eq!(code, 200, "{body}");
         assert_eq!(body["state"], "deleted", "{body}");
-    }
-
-    /// 一个 Session 的全部合成事件（`Gw` 与 `TestGateway` 共用）。
-    pub async fn events_of(
-        state: &GatewayState,
-        session: &SessionId,
-    ) -> Vec<komo_kernel::events::Event> {
-        let core = state.core().expect("Durable 模式");
-        komo_app::chat::feed::backfill(&*core.storage, session.as_str(), Seq(0))
-            .await
-            .expect("读得出事件")
     }
 
     /// 一个会话里受理过的输入 submission 数（排队的、并进别人 run 的都算一条）。
@@ -656,88 +639,26 @@ impl Gw {
 
 // ---------------------------------------------------------------- 零碎
 
-/// `RunId`（首个输入 submission 的十进制 ID）→ submission。
-// W1a/W0a：`komo_kernel::durable::legacy_ids::submission_of` 合进来后换成它。
-fn submission_of(run: &RunId) -> komo_kernel::durable::SubmissionId {
-    let raw: u64 = run
-        .as_str()
-        .parse()
-        .unwrap_or_else(|_| panic!("{run} 不是 Durable 的 RunId（十进制 submission ID）"));
-    komo_kernel::durable::SubmissionId::new(raw)
-}
-
 /// 一个 Session 的全部合成事件（`Gw` 与 `TestGateway` 共用）。
 pub async fn events_of(
     state: &GatewayState,
     session: &SessionId,
 ) -> Vec<komo_kernel::events::Event> {
-    let core = state.core().expect("Durable 模式");
-    komo_app::chat::feed::backfill(&*core.storage, session.as_str(), Seq(0))
-        .await
-        .expect("读得出事件")
+    komo_app::test_support::harness::events_of(&state.app, session).await
 }
 
 /// 一个会话里受理过的输入 submission 数（排队的、并进别人 run 的都算一条）。
 pub async fn inputs_of(state: &GatewayState, session: &str) -> usize {
-    use komo_kernel::durable::SubmissionKind;
-    use komo_kernel::durable::storage::{ConversationQuery, SubmissionQuery};
-    let core = state.core().expect("Durable 模式");
-    let conversations = core
-        .storage
-        .scan_conversations(
-            &ConversationQuery {
-                session: Some(session.to_owned()),
-                ..ConversationQuery::default()
-            },
-            10_000,
-            None,
-        )
-        .await
-        .expect("读得出")
-        .items;
-    let mut count = 0;
-    for conversation in conversations {
-        let page = core
-            .storage
-            .scan_submissions(
-                &SubmissionQuery {
-                    conversation: Some(conversation.id),
-                    ..SubmissionQuery::default()
-                },
-                10_000,
-                None,
-            )
-            .await
-            .expect("读得出");
-        count += page
-            .items
-            .iter()
-            .filter(|record| matches!(record.kind, SubmissionKind::Input { .. }))
-            .count();
-    }
-    count
+    komo_app::test_support::harness::inputs_of(&state.app, session).await
 }
 
 /// 轮询 submission 状态直到结算（最多 20 秒）。`TestGateway::wait_run` 两份共用。
 pub async fn wait_run(state: &GatewayState, run: &RunId) -> komo_kernel::durable::SubmissionRecord {
-    use komo_kernel::durable::SubmissionStatus;
-    let core = state.core().expect("wait_run 只用在 Durable 模式下");
-    let id = submission_of(run);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    loop {
-        if let Some(record) = core.storage.submission(id).await.expect("读得出")
-            && matches!(
-                record.status(),
-                SubmissionStatus::Done | SubmissionStatus::Unanswered
-            )
-        {
-            return record;
-        }
-        if std::time::Instant::now() >= deadline {
-            panic!("等了 20 秒 run {run} 的输入还没有结算");
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
+    komo_app::test_support::harness::wait_run(
+        state.core().expect("wait_run 只用在 Durable 模式下"),
+        run,
+    )
+    .await
 }
 
 async fn request(
@@ -760,28 +681,6 @@ async fn request(
 
 fn as_json(body: String) -> serde_json::Value {
     serde_json::from_str(&body).unwrap_or(serde_json::Value::String(body))
-}
-
-/// 等某条 Run 的介入出现在清单里（最多 20 秒）。
-async fn wait_intervention_in<F, Fut>(list: F, run: &RunId) -> InterventionSummary
-where
-    F: Fn() -> Fut,
-    Fut: std::future::Future<Output = Vec<InterventionSummary>>,
-{
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    loop {
-        if let Some(found) = list()
-            .await
-            .into_iter()
-            .find(|one| one.run.as_ref() == Some(run))
-        {
-            return found;
-        }
-        if std::time::Instant::now() >= deadline {
-            panic!("等了 20 秒 run {run} 也没有出现在待处理清单里");
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
 }
 
 /// reqwest 用 `rustls-no-provider`：provider 由 `komo` 的 `main` 装（§13.4）。测试进程里

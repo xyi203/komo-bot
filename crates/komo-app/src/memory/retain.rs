@@ -308,7 +308,7 @@ impl Report {
 }
 
 /// 窗口归哪个作用域：`memory = private` 的 Agent 是 `agent:<id>`；共享的写了 `memory_scope` 就是它，
-/// 否则 personal（召回时共享会话放行 `memory_scope` 与 personal，`hooks::scopes_for`）。
+/// 否则 personal（召回时共享会话放行 `memory_scope` 与 personal，`scopes::scopes_for`）。
 pub(crate) fn retain_scope(
     config: &ConfigHolder,
     mode: MemoryMode,

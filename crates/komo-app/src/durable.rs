@@ -7,8 +7,9 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
+use futures_util::future::BoxFuture;
 use komo_kernel::durable::{ConversationId, Storage, SubmissionId, SubmissionRecord};
 use komo_kernel::traits::Clock;
 use komo_kernel::types::tool::InterjectSignal;
@@ -18,6 +19,11 @@ use komo_runtime::durable::{DurableError, Engine, EngineOptions, Registry};
 use komo_store::durable::TursoStorage;
 use komo_tools::codemode::Worker;
 
+use crate::base::Base;
+
+/// 关闭前的收尾回调：只许捕获自己要用的那一份状态，别握着 `DurableCore`（否则成环）。
+type CloseHook = Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>;
+
 pub struct DurableCore {
     pub engine: Arc<Engine>,
     pub harness: Harness,
@@ -26,24 +32,16 @@ pub struct DurableCore {
     pub clock: Arc<dyn Clock>,
     /// 数据目录：`durable.db` 在这里，blob 在 `sessions/{uuid}/`。
     pub home: PathBuf,
-    pub(super) fork_files:
+    pub(crate) fork_files:
         Mutex<HashMap<ConversationId, Arc<komo_kernel::types::resource::InheritedFiles>>>,
     closed: AtomicBool,
     /// 用户插话的旗子，按 conversation 一面（`bash` 转后台，`docs/slim.md` §5）。
     interjections: Mutex<HashMap<ConversationId, InterjectSignal>>,
-    /// faulted 任务的索引（W4a，`interventions`）：开库时接上提交订阅。
-    pub(crate) faults: Arc<crate::chat::interventions::FaultIndex>,
-    /// [`App`] 的槽（`assemble::wire` 填）：提交输入时核对规范文件是不是改过、以及推送通知都要读
-    /// `App`，而 `DurableCore` 先于它造出来。
-    pub(crate) app: OnceLock<super::assemble::AppSlot>,
-    /// 还没落账的 `!` 命令（只在内存里，`shell`）：停机时先终止它们、等它们落账，再关提交线。
-    pub(crate) shells: crate::chat::submit::shell::RunningShells,
-    /// feed 推过的最近事件：重连补读先看它（`feed::backfill_recent`）。
-    pub recent: Arc<crate::chat::feed::RecentEvents>,
-    /// `GET /v1/usage` 的读缓存：开库时接上提交订阅，写了 entry 的 conversation 随提交作废。
-    pub usage: Arc<crate::activity::usage_report::UsageCache>,
-    /// `GET /v1/session-search` 的读缓存，同上。
-    pub(crate) search: Arc<crate::chat::sessions::search::SearchCache>,
+    /// [`Base`] 的槽（`runtime::assemble::wire` 填）：提交输入时核对规范文件是不是改过、以及推送通知都要读
+    /// 配置与仓储，而 `DurableCore` 先于 `Base` 造出来；`Base` 又握着 `DurableCore`，环用 `Weak` 断开。
+    pub(crate) base: OnceLock<Weak<Base>>,
+    /// 停机时、封住提交线之前要先做的收尾（`before_close` 登记，`close` 按登记顺序各跑一次）。
+    before_close: Mutex<Vec<CloseHook>>,
     /// 测试用：受理一律走读整棵树的落点路径，好与快速路径比对（`submit::land`）。
     #[cfg(test)]
     pub(crate) full_tree_landing: AtomicBool,
@@ -58,8 +56,8 @@ impl std::fmt::Debug for DurableCore {
 }
 
 impl DurableCore {
-    /// 打开 `<home>/durable.db` 并起引擎。**调度此刻是暂停的**：[`App`] 接好之后由
-    /// `service::start` 调 [`Self::resume`]（钩子要先能找到 `App`，见 `assemble`）。
+    /// 打开 `<home>/durable.db` 并起引擎。**调度此刻是暂停的**：[`crate::App`] 接好之后由
+    /// `boot` 调 [`Self::resume`]（钩子要先能找到 `App`，见 `runtime::assemble`）。
     pub async fn open(
         home: &Path,
         clock: Arc<dyn Clock>,
@@ -85,33 +83,6 @@ impl DurableCore {
             },
         )
         .await?;
-        let faults = Arc::new(crate::chat::interventions::FaultIndex::default());
-        {
-            // 订阅在引擎调度开始之前接上：之后出现的 faulted 任务一个不漏（Drop 不退订，随线一起清）。
-            let faults = Arc::clone(&faults);
-            let _ = engine
-                .line()
-                .subscribe_commits(move |publication| faults.observe(&publication.writes));
-        }
-        let usage = Arc::new(crate::activity::usage_report::UsageCache::new(
-            crate::activity::usage_report::USAGE_CACHE_BUDGET,
-        ));
-        {
-            // 同上：在调度开始之前接上，之后的 entry 写入一条不漏地作废缓存。
-            let usage = Arc::clone(&usage);
-            let _ = engine
-                .line()
-                .subscribe_commits(move |publication| usage.observe(&publication.writes));
-        }
-        let search = Arc::new(crate::chat::sessions::search::SearchCache::new(
-            crate::chat::sessions::search::SEARCH_CACHE_BUDGET,
-        ));
-        {
-            let search = Arc::clone(&search);
-            let _ = engine
-                .line()
-                .subscribe_commits(move |publication| search.observe(&publication.writes));
-        }
         Ok(Arc::new(DurableCore {
             engine: Arc::new(engine),
             harness,
@@ -121,33 +92,27 @@ impl DurableCore {
             closed: AtomicBool::new(false),
             fork_files: Mutex::default(),
             interjections: Mutex::new(HashMap::new()),
-            faults,
-            app: OnceLock::new(),
-            shells: crate::chat::submit::shell::RunningShells::default(),
-            recent: Arc::default(),
-            usage,
-            search,
+            base: OnceLock::new(),
+            before_close: Mutex::new(Vec::new()),
             #[cfg(test)]
             full_tree_landing: AtomicBool::new(false),
         }))
     }
 
-    /// `assemble::wire` 接上 [`App`] 的槽（只接一次）。
-    pub(super) fn attach_app(&self, slot: &super::assemble::AppSlot) {
-        let _ = self.app.set(Arc::clone(slot));
+    /// `runtime::assemble::wire` 接上 [`Base`]（只接一次）。
+    pub(crate) fn attach_base(&self, base: &Arc<Base>) {
+        let _ = self.base.set(Arc::downgrade(base));
     }
 
-    /// 接上之后的 [`App`]；还没接或已经释放是 `None`。
-    pub(crate) fn app(&self) -> Option<Arc<crate::App>> {
-        self.app
-            .get()
-            .and_then(|slot| super::hooks::app_of(slot).ok())
+    /// 接上之后的 [`Base`]；还没接或已经释放是 `None`。
+    pub(crate) fn base(&self) -> Option<Arc<Base>> {
+        self.base.get().and_then(Weak::upgrade)
     }
 
-    /// Session 目录的根（当前配置的 `paths.sessions_dir`）；还没接上 [`App`] 是 `None`。
+    /// Session 目录的根（当前配置的 `paths.sessions_dir`）；还没接上 [`Base`] 是 `None`。
     pub fn sessions_dir(&self) -> Option<PathBuf> {
-        self.app()
-            .map(|app| app.snapshot().paths.sessions_dir.clone())
+        self.base()
+            .map(|base| base.snapshot().paths.sessions_dir.clone())
     }
 
     /// 开始（或继续）调度。幂等。
@@ -191,14 +156,26 @@ impl DurableCore {
         self.interjection(conversation).raise();
     }
 
-    /// 关闭：先终止还没落账的 `!` 命令（各自把"停机时被终止"落进历史）、让编排钩子终止自己起的进程
-    /// （登记留给下一代对账），再封住受理、等已受理的提交结算与 invocation 走完、关库（放掉 Turso 的
-    /// 文件锁）。幂等：第二次调用什么都不做。
+    /// 登记一个关闭前的收尾：`close` 在编排钩子收尾、封住受理之前，按登记顺序各跑一次并等它做完。
+    /// 上层状态（比如还没落账的 `!` 命令）靠它在提交线关闭之前把自己的事落账。
+    pub fn before_close(&self, hook: impl FnOnce() -> BoxFuture<'static, ()> + Send + 'static) {
+        self.before_close
+            .lock()
+            .expect("关闭前回调表")
+            .push(Box::new(hook));
+    }
+
+    /// 关闭：先跑登记的关闭前收尾（对话层：终止还没落账的 `!` 命令，各自把"停机时被终止"落进历史）、
+    /// 让编排钩子终止自己起的进程（登记留给下一代对账），再封住受理、等已受理的提交结算与 invocation
+    /// 走完、关库（放掉 Turso 的文件锁）。幂等：第二次调用什么都不做。
     pub async fn close(&self) -> Result<(), DurableError> {
         if self.closed.swap(true, Ordering::SeqCst) {
             return Ok(());
         }
-        self.shells.shutdown().await;
+        let hooks = std::mem::take(&mut *self.before_close.lock().expect("关闭前回调表"));
+        for hook in hooks {
+            hook().await;
+        }
         self.harness.deps().orchestration.shutdown().await;
         self.engine.close().await
     }

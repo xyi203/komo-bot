@@ -2,7 +2,7 @@
 //! 给会话列表、跨会话搜索、用量聚合、历史补读计时。
 //!
 //! ```text
-//! KOMO_BENCH_HOME=/tmp/copy cargo test -p komo-gateway --release perf_bench -- --ignored --nocapture
+//! KOMO_BENCH_HOME=/tmp/copy cargo test -p komo-app --release perf_bench -- --ignored --nocapture
 //! ```
 //!
 //! `KOMO_BENCH_HOME` 是放着 `durable.db`（连同 `-wal`）的目录；不给就跳过。会写这份副本（开库时的

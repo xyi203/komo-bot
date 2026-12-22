@@ -677,7 +677,7 @@ async fn a_server_removed_by_reload_is_gone_for_the_next_run() {
 ///
 /// 改写：Legacy 靠"能力面受理时冻结"——名字还在冻结的面里，调用落到执行器上才被告知"已移除"。新存储每次
 /// 请求按当前目录重算：被撤的名字留在能力面里（`ToolExecutor::withdrawn`）、换成桩，桩的 `prepare` 报原因
-/// （`hooks/tests.rs::a_withdrawn_mcp_tool_fails_with_its_reason` 是单元版，这里是端到端）；同一句话
+/// （komo-app 的 `hooks_tests::a_withdrawn_mcp_tool_fails_with_its_reason` 是单元版，这里是端到端）；同一句话
 /// 对模型可见，只是不再有"冻结的面"。
 #[tokio::test]
 async fn a_running_run_is_told_the_server_was_removed() {

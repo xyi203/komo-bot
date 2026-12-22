@@ -45,7 +45,7 @@ async fn a_silent_hindsight_never_holds_up_readiness() {
     assert_eq!(status, 200, "{body}");
 
     let state = started.state();
-    assert!(state.memory_service.backend().is_some(), "配了就接上");
+    assert!(state.memories().service.backend().is_some(), "配了就接上");
 
     started.stop().await;
 }

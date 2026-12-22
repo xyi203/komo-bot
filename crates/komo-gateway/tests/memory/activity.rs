@@ -166,7 +166,11 @@ async fn activity_aggregates_needs_you_without_duplication_and_workers_bypass_tr
         .commit(&[StorageWrite::Task(fault_task.clone())])
         .await
         .unwrap();
-    core_ref.faults().observe(&[StorageWrite::Task(fault_task)]);
+    gw.state()
+        .chats()
+        .state
+        .faults
+        .observe(&[StorageWrite::Task(fault_task)]);
 
     // 无关联事项的松散 Intervention，验证 attention 里照常保留。
     let loose_session = open_session(&gw).await;
@@ -191,8 +195,10 @@ async fn activity_aggregates_needs_you_without_duplication_and_workers_bypass_tr
         .commit(&[StorageWrite::Task(loose_fault.clone())])
         .await
         .unwrap();
-    core_ref
-        .faults()
+    gw.state()
+        .chats()
+        .state
+        .faults
         .observe(&[StorageWrite::Task(loose_fault)]);
 
     // 写一条 Pending Suggestion。

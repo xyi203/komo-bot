@@ -36,7 +36,7 @@
 //! 照投 home，**不看 `notify: never`**——旧语义"faulted 不能静默"（W3b 的 `cron_watch` 只管 run 的终态）。
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 
 use komo_kernel::durable::storage::TaskQuery;
 use komo_kernel::durable::task::BlockedReason;
@@ -56,7 +56,7 @@ use komo_runtime::durable::harness::{COMPACTION_KIND, GENERATION_KIND, TOOL_KIND
 use serde_json::{Value, json};
 
 use super::sessions::{SessionError, time_of};
-use crate::runtime::DurableCore;
+use crate::durable::DurableCore;
 
 /// Session 级 document 的种类：key 是 komo Session ID，值 `{ abandoned: [任务 ID] }`。
 pub const ACK_KIND: &str = "komo.interventions.ack";
@@ -244,19 +244,20 @@ fn decode_ack(value: &Value) -> BTreeSet<u64> {
 }
 
 impl DurableCore {
-    /// 新出现的 faulted 任务的索引（订阅在 `DurableCore::open` 里接上）。
-    pub fn faults(&self) -> &Arc<FaultIndex> {
-        &self.faults
-    }
-
     /// 未确认的 faulted 任务（升序）。`only` 给了就只取那个 Session 的。`deleted` / `purged` 的会话
     /// 不列：没有人能再对它们做什么。
-    pub async fn faulted(&self, only: Option<&str>) -> Result<Vec<Faulted>, SessionError> {
-        self.faults.ensure_loaded(&*self.storage).await?;
+    ///
+    /// `faults` 是 [`ChatState::faults`](crate::chat::ChatState::faults)（订阅在 `ChatState::new` 里接上）。
+    pub async fn faulted(
+        &self,
+        faults: &FaultIndex,
+        only: Option<&str>,
+    ) -> Result<Vec<Faulted>, SessionError> {
+        faults.ensure_loaded(&*self.storage).await?;
         let mut sessions: HashMap<ConversationId, Option<SessionRecord>> = HashMap::new();
         let mut acks: HashMap<String, BTreeSet<u64>> = HashMap::new();
         let mut out = Vec::new();
-        for task in self.faults.all() {
+        for task in faults.all() {
             let session = match sessions.get(&task.conversation) {
                 Some(found) => found.clone(),
                 None => {
@@ -382,6 +383,7 @@ impl DurableCore {
     /// 的停等，那类走模型（uncertain 结果）。
     pub async fn interventions(
         &self,
+        faults: &FaultIndex,
         query: &InterventionListQuery,
     ) -> Result<Vec<InterventionSummary>, SessionError> {
         if query.kind == Some(InterventionKind::Verify) {
@@ -390,7 +392,7 @@ impl DurableCore {
         let only = query.session.as_ref().map(SessionId::as_str);
         let mut runs = RunLookup::default();
         let mut all = Vec::new();
-        for faulted in self.faulted(only).await? {
+        for faulted in self.faulted(faults, only).await? {
             all.push(self.summary_of(&faulted, &mut runs).await);
         }
         for stopped in self.stopped(only).await? {
@@ -410,18 +412,23 @@ impl DurableCore {
     /// 一个 Session 的待处理清单（会话详情与 resume 的 `pending`）。
     pub async fn pending_of(
         &self,
+        faults: &FaultIndex,
         session: &str,
     ) -> Result<Vec<InterventionSummary>, SessionError> {
-        self.interventions(&InterventionListQuery {
-            session: Some(SessionId::from_raw(session)),
-            ..InterventionListQuery::default()
-        })
+        self.interventions(
+            faults,
+            &InterventionListQuery {
+                session: Some(SessionId::from_raw(session)),
+                ..InterventionListQuery::default()
+            },
+        )
         .await
     }
 
     /// 按句柄取详情；不在清单里（没有这个任务、不是 faulted、已确认）是 `None`。
     pub async fn intervention(
         &self,
+        faults: &FaultIndex,
         handle: &str,
     ) -> Result<Option<InterventionDetail>, SessionError> {
         if let Some(stopped) = self.find_stopped(handle).await? {
@@ -431,7 +438,7 @@ impl DurableCore {
                 summary,
             }));
         }
-        let Some(faulted) = self.find_faulted(handle).await? else {
+        let Some(faulted) = self.find_faulted(faults, handle).await? else {
             return Ok(None);
         };
         let acks = acked(&*self.storage, &faulted.session.id).await?;
@@ -446,12 +453,16 @@ impl DurableCore {
     }
 
     /// 句柄 → faulted 任务（含已确认的）。
-    async fn find_faulted(&self, handle: &str) -> Result<Option<Faulted>, SessionError> {
+    async fn find_faulted(
+        &self,
+        faults: &FaultIndex,
+        handle: &str,
+    ) -> Result<Option<Faulted>, SessionError> {
         let Ok(id) = handle.trim().parse::<u64>() else {
             return Ok(None);
         };
-        self.faults.ensure_loaded(&*self.storage).await?;
-        let task = match self.faults.get(id) {
+        faults.ensure_loaded(&*self.storage).await?;
+        let task = match faults.get(id) {
             Some(task) => task,
             None => match self.storage.task(TaskId::new(id)).await? {
                 Some(task) if fault_message(&task).is_some() => task,
@@ -579,6 +590,7 @@ impl DurableCore {
     /// 422）。
     pub async fn answer_intervention(
         &self,
+        faults: &FaultIndex,
         handle: &str,
         verdict: InterventionVerdict,
     ) -> Result<InterventionAnswerResponse, GatewayError> {
@@ -586,7 +598,7 @@ impl DurableCore {
         if let Some(stopped) = self.find_stopped(handle).await.map_err(gateway)? {
             return self.answer_stopped(handle, &stopped, verdict).await;
         }
-        let Some(faulted) = self.find_faulted(handle).await.map_err(gateway)? else {
+        let Some(faulted) = self.find_faulted(faults, handle).await.map_err(gateway)? else {
             return Err(GatewayError::NotFound {
                 what: format!("Intervention {handle}"),
             });

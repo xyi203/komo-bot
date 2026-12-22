@@ -455,7 +455,7 @@ async fn answer_card(
 ) -> String {
     let id = komo_kernel::types::ids::ItemId::from_raw(item);
     match komo_app::item::answer_question(
-        state,
+        state.item_ops(),
         &id,
         question,
         text,
@@ -498,7 +498,7 @@ async fn handle_callback(state: &Arc<GatewayState>, operator: i64, callback: Cal
             .cloned()
             .ok_or_else(|| "这个问题或选项已经不在了".to_owned())?;
         komo_app::item::answer_question(
-            state,
+            state.item_ops(),
             &id,
             question,
             &picked,
@@ -593,7 +593,7 @@ async fn submit(
     tokio::spawn(async move {
         let reply = match state.core() {
             Ok(core) => match core.wait_submission(accepted.submission).await {
-                Ok(record) => komo_app::runtime::background::watch::completed_text(&core, &record)
+                Ok(record) => komo_app::chat::watch::completed_text(&core, &record)
                     .await
                     .unwrap_or_else(|| {
                         "这一轮没有完成（被停下或出错了），回网页看看过程。".to_owned()
@@ -688,6 +688,7 @@ async fn status(state: &Arc<GatewayState>) -> String {
 
 async fn pending(state: &Arc<GatewayState>) -> Result<Vec<InterventionSummary>, String> {
     state
+        .chats()
         .interventions(&InterventionListQuery::default())
         .await
         .map_err(|error| error.to_string())
@@ -739,7 +740,7 @@ async fn answer(
             }
         }
     };
-    match state.answer_intervention(&handle, verdict).await {
+    match state.chats().answer_intervention(&handle, verdict).await {
         Ok(answered) => answered.note,
         Err(error) => format!("没答上：{error}"),
     }

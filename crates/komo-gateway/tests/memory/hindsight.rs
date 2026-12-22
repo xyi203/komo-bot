@@ -437,9 +437,10 @@ async fn an_idle_session_is_handed_over_once() {
 
     let pump = || async {
         let state = gateway.state();
-        let backend = state.memory_service.backend().expect("注入了后端");
+        let backend = state.memories().service.backend().expect("注入了后端");
         state
-            .memory_service
+            .memories()
+            .service
             .retainer()
             .process_pending(backend, jiff::SignedDuration::from_secs(1), 8)
             .await
@@ -602,7 +603,8 @@ async fn retain_preserves_admission_scope_after_reload() {
         gateway.reload().await;
         gateway
             .state()
-            .memory_service
+            .memories()
+            .service
             .retainer()
             .process_pending(&*fake, jiff::SignedDuration::ZERO, 8)
             .await
@@ -633,11 +635,12 @@ async fn retain_rotates_past_failed_sessions_and_backs_off() {
         wait_for_terminal(&gateway, &run).await;
     }
     let pump = || {
-        gateway.state().memory_service.retainer().process_pending(
-            &*fake,
-            jiff::SignedDuration::ZERO,
-            8,
-        )
+        gateway
+            .state()
+            .memories()
+            .service
+            .retainer()
+            .process_pending(&*fake, jiff::SignedDuration::ZERO, 8)
     };
     *fake.down.lock().unwrap() = true;
     assert_eq!(pump().await.unwrap().failed, 8);
@@ -665,7 +668,8 @@ async fn retain_resumes_pending_suffix_after_restart() {
     for (key, text) in [("two", "第二条"), ("three", "第三条")] {
         let report = gateway
             .state()
-            .memory_service
+            .memories()
+            .service
             .retainer()
             .process_pending(&*fake, jiff::SignedDuration::ZERO, 8)
             .await
@@ -685,7 +689,8 @@ async fn retain_resumes_pending_suffix_after_restart() {
     gateway.restart_with(&config).await;
     let report = gateway
         .state()
-        .memory_service
+        .memories()
+        .service
         .retainer()
         .process_pending(&*fake, jiff::SignedDuration::ZERO, 8)
         .await

@@ -22,8 +22,6 @@
 //! 最多发 `bot_messages_per_day` 条。`bot.message` / `bot.reply` 起的轮次算无人值守（runtime 的
 //! `UNATTENDED_INPUTS`）：不能改 `SOUL.md`、设置，不能建 / 删 automation（[`started_by_bot`]）。
 
-use std::sync::Arc;
-
 use komo_kernel::durable::{
     Content, ConversationId, DocumentAddress, DocumentScope, InputState, Message, SessionLifecycle,
     SessionRecord, SubmissionId, SubmissionKind, legacy_ids,
@@ -42,7 +40,8 @@ use komo_runtime::durable::tx::Tx;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::App;
+use super::Bots;
+use crate::base::Base;
 use crate::error::{OperationError, OperationResult};
 
 pub const MAIL_KIND: &str = "komo.bot_mail";
@@ -197,8 +196,8 @@ async fn origin_in(
 }
 
 /// 这一轮是不是别的 bot 的消息或答复起的（权限更低，§3.3）。读已提交的事实；读不出算不是。
-pub(crate) async fn started_by_bot(app: &App, run: &RunId) -> bool {
-    let Ok(core) = app.core() else {
+pub(crate) async fn started_by_bot(base: &Base, run: &RunId) -> bool {
+    let Ok(core) = base.core() else {
         return false;
     };
     let Some(first) = legacy_ids::submission_of(run) else {
@@ -223,12 +222,12 @@ pub(crate) async fn started_by_bot(app: &App, run: &RunId) -> bool {
 
 /// 设置、automation 这类命令带着 Run 身份来时：别的 bot 起的轮次一律拒（§3.3）。
 pub(crate) async fn refuse_if_bot_turn(
-    state: &App,
+    base: &Base,
     caller: Option<&CallerIdentity>,
     what: &str,
 ) -> OperationResult<()> {
     match caller {
-        Some(identity) if started_by_bot(state, &identity.run).await => Err(OperationError::new(
+        Some(identity) if started_by_bot(base, &identity.run).await => Err(OperationError::new(
             ErrorCode::Denied,
             format!("这一轮是别的 bot 的消息起的，不能{what}；需要的话在答复里说明，由用户来改"),
         )),
@@ -243,8 +242,8 @@ struct Caller {
     bot: String,
 }
 
-async fn caller_of(state: &App, identity: &CallerIdentity) -> OperationResult<Caller> {
-    let core = state.core()?;
+async fn caller_of(base: &Base, identity: &CallerIdentity) -> OperationResult<Caller> {
+    let core = base.core()?;
     let session: SessionRecord = core
         .storage
         .session(identity.session.as_str())
@@ -257,7 +256,7 @@ async fn caller_of(state: &App, identity: &CallerIdentity) -> OperationResult<Ca
             identity.run
         ))
     })?;
-    let default = state.snapshot().agent.default_bot.clone();
+    let default = base.snapshot().agent.default_bot.clone();
     let bot = core
         .bot_of(&session, &default)
         .await
@@ -337,10 +336,7 @@ pub struct Sent {
 }
 
 /// `komo bot send`。外层 `Err` 是请求本身的问题；内层 `Err` 是护栏拒绝（回给模型看）。
-pub async fn send(
-    state: &Arc<App>,
-    request: BotSendRequest,
-) -> OperationResult<Result<Sent, String>> {
+pub async fn send(bots: &Bots, request: BotSendRequest) -> OperationResult<Result<Sent, String>> {
     let BotSendRequest {
         caller: identity,
         request_key,
@@ -357,9 +353,9 @@ pub async fn send(
         return Err(OperationError::invalid("答复用 komo bot reply <消息 id>"));
     }
     let (body, subject) = check_text(&body, subject.as_deref())?;
-    let core = state.core()?.clone();
-    let me = caller_of(state, identity).await?;
-    let snapshot = state.snapshot();
+    let core = bots.base.core()?.clone();
+    let me = caller_of(&bots.base, identity).await?;
+    let snapshot = bots.base.snapshot();
     let agents = snapshot.agent.clone();
     let target = resolve(&agents, to)?.clone();
     if target.id == me.bot {
@@ -379,7 +375,12 @@ pub async fn send(
         None => None,
         Some(raw) => {
             let id = ItemId::from_raw(raw.trim().trim_start_matches('#'));
-            let found = state.items.get(&id).await.map_err(crate::item::failure)?;
+            let found = bots
+                .base
+                .items
+                .get(&id)
+                .await
+                .map_err(crate::item_manager::failure)?;
             Some((found.id.to_string(), found.title.clone()))
         }
     };
@@ -526,11 +527,11 @@ pub async fn send(
                 && kind == BotMessageKind::Handoff
                 && let Some(item) = &mail.item
             {
-                state
+                bots.base
                     .items
                     .set_assignee(&ItemId::from_raw(item), Some(mail.to.clone()))
                     .await
-                    .map_err(crate::item::failure)?;
+                    .map_err(crate::item_manager::failure)?;
             }
             Ok(Ok(Sent {
                 view: view(&agents, &mail),
@@ -539,9 +540,10 @@ pub async fn send(
         }
         Err(refusal) => {
             if let Refusal::TooDeep { notice, .. } = &refusal {
-                state.notify(crate::notify::NotifyEvent::BotLoopExceeded {
-                    notice: notice.clone(),
-                });
+                bots.base
+                    .notify(crate::notify::NotifyEvent::BotLoopExceeded {
+                        notice: notice.clone(),
+                    });
             }
             Ok(Err(refusal.text().to_owned()))
         }
@@ -589,16 +591,16 @@ fn wake_text(from_name: &str, mail: &Mail, item: Option<&(String, String)>) -> S
 
 /// `komo bot reply`：答复发给自己的 question / handoff，唤醒发件方。
 pub async fn reply(
-    state: &Arc<App>,
+    bots: &Bots,
     identity: &CallerIdentity,
     key: String,
     id: &str,
     body: String,
 ) -> OperationResult<Result<Sent, String>> {
     let (body, _) = check_text(&body, None)?;
-    let core = state.core()?.clone();
-    let me = caller_of(state, identity).await?;
-    let agents = state.snapshot().agent.clone();
+    let core = bots.base.core()?.clone();
+    let me = caller_of(&bots.base, identity).await?;
+    let agents = bots.base.snapshot().agent.clone();
     let my_name = name_of(&agents, &me.bot);
     let id = id.trim().trim_start_matches('#').to_owned();
     let harness = core.harness.clone();
@@ -691,8 +693,8 @@ pub async fn reply(
 }
 
 /// 一个 bot 的往来（发的和收的），新的在前。
-pub async fn of_bot(state: &App, bot: &str, limit: usize) -> OperationResult<Vec<BotMessageView>> {
-    let core = state.core()?;
+pub async fn of_bot(bots: &Bots, bot: &str, limit: usize) -> OperationResult<Vec<BotMessageView>> {
+    let core = bots.base.core()?;
     let mailbox: Mailbox = match core
         .storage
         .find_document(&address())
@@ -703,7 +705,7 @@ pub async fn of_bot(state: &App, bot: &str, limit: usize) -> OperationResult<Vec
         Some(record) => serde_json::from_value(record.value)
             .map_err(|e| OperationError::new(ErrorCode::Corrupt, e.to_string()))?,
     };
-    let agents = state.snapshot().agent.clone();
+    let agents = bots.base.snapshot().agent.clone();
     Ok(mailbox
         .messages
         .iter()
@@ -715,13 +717,13 @@ pub async fn of_bot(state: &App, bot: &str, limit: usize) -> OperationResult<Vec
 }
 
 /// CLI 的调用方是哪个 bot。
-pub async fn bot_of_caller(state: &App, identity: &CallerIdentity) -> OperationResult<String> {
-    Ok(caller_of(state, identity).await?.bot)
+pub async fn bot_of_caller(bots: &Bots, identity: &CallerIdentity) -> OperationResult<String> {
+    Ok(caller_of(&bots.base, identity).await?.bot)
 }
 
 /// `komo bot list`：所有 bot 与「别的 bot 怎么看它」（没填取 `SOUL.md` 第一句）。
-pub fn peers(state: &App, me: Option<&str>) -> Vec<BotPeer> {
-    let agents = state.snapshot().agent.clone();
+pub fn peers(bots: &Bots, me: Option<&str>) -> Vec<BotPeer> {
+    let agents = bots.base.snapshot().agent.clone();
     agents
         .agents
         .values()
@@ -732,7 +734,7 @@ pub fn peers(state: &App, me: Option<&str>) -> Vec<BotPeer> {
                 .peers
                 .card
                 .clone()
-                .unwrap_or_else(|| first_sentence(&state.bot_files(&profile.id).read_soul())),
+                .unwrap_or_else(|| first_sentence(&bots.base.bot_files(&profile.id).read_soul())),
             accepts: profile.peers.accept,
             me: me == Some(profile.id.as_str()),
         })
@@ -757,29 +759,34 @@ pub(crate) fn first_sentence(soul: &str) -> String {
 /// 用户在事项详情里换负责人（§4）：转给 bot 记一条 handoff 并唤醒它（`item.handoff`，用户做的），转给用户不唤醒。
 /// 负责人没变就什么都不做。返回新的负责人（`None` = 用户）。
 pub async fn assign(
-    state: &Arc<App>,
+    bots: &Bots,
     item: &str,
     assignee: &str,
     note: Option<String>,
 ) -> OperationResult<Option<String>> {
     let id = ItemId::from_raw(item);
-    let found = state.items.get(&id).await.map_err(crate::item::failure)?;
+    let found = bots
+        .base
+        .items
+        .get(&id)
+        .await
+        .map_err(crate::item_manager::failure)?;
     let wanted = assignee.trim();
     if means_owner(wanted) {
-        state
+        bots.base
             .items
             .set_assignee(&id, None)
             .await
-            .map_err(crate::item::failure)?;
+            .map_err(crate::item_manager::failure)?;
         return Ok(None);
     }
-    let agents = state.snapshot().agent.clone();
+    let agents = bots.base.snapshot().agent.clone();
     let target = resolve(&agents, wanted)?.clone();
     if found.assignee.as_deref() == Some(target.id.as_str()) {
         return Ok(Some(target.id));
     }
     let note = note.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
-    let core = state.core()?.clone();
+    let core = bots.base.core()?.clone();
     let (main, _) = core
         .main_session(&target.id)
         .await
@@ -849,11 +856,11 @@ pub async fn assign(
         })
         .await
         .map_err(|e| OperationError::new(ErrorCode::Internal, e.to_string()))?;
-    state
+    bots.base
         .items
         .set_assignee(&id, Some(target.id.clone()))
         .await
-        .map_err(crate::item::failure)?;
+        .map_err(crate::item_manager::failure)?;
     Ok(Some(target.id))
 }
 

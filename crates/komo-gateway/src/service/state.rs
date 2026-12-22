@@ -4,15 +4,9 @@
 //! 并实现 `Deref<Target = App>` 减少过渡期非目标文件的改动。
 
 use std::ops::Deref;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use komo_app::config::ConfigHolder;
-use komo_kernel::traits::{Clock, GatewayError, LlmClient};
-use komo_llm::EffortCapabilities;
-use komo_store::Db;
-
-pub(crate) use komo_app::build_stream;
 use komo_app::notify::{Notifier, NotifyEvent};
 pub use komo_app::{
     AUX_DB_FILE, App, AppAssembly, SwappableLlm, SystemClock, UnconfiguredLlm, protected_paths,
@@ -87,12 +81,12 @@ impl GatewayState {
 
     /// 按**当前**快照造一个 Cron 调度器。
     pub fn cron_scheduler(&self) -> komo_runtime::cron::CronScheduler {
-        self.app.cron_scheduler()
+        self.app.automations().cron_scheduler()
     }
 
     /// 这一轮扫描投出去的每一次触发都找个人盯着。
     pub async fn watch_fired(&self, fired: &[komo_runtime::cron::Fired]) {
-        self.app.watch_fired(fired).await;
+        self.app.automations().watch_fired(fired).await;
     }
 
     /// 盯一次触发。
@@ -102,7 +96,7 @@ impl GatewayState {
         job: &komo_kernel::cron::CronJob,
         scheduled: bool,
     ) {
-        self.app.watch_cron_run(fired, job, scheduled);
+        self.app.automations().watch_cron_run(fired, job, scheduled);
     }
 
     /// 给配置里没写 `context_window` 的 completion 模型各起一次后台探测。
@@ -128,90 +122,32 @@ impl std::fmt::Debug for GatewayState {
     }
 }
 
-/// 装配 Gateway 要的那几样外部东西。
+/// 装配好的 [`App`]（`komo_app::boot` 的产出）加接入层资源。
 pub struct Assembly {
-    pub home: PathBuf,
-    pub config: Arc<ConfigHolder>,
-    pub caps: EffortCapabilities,
-    pub db: Db,
-    /// 新存储的核心。
-    pub durable: Arc<komo_app::runtime::DurableCore>,
-    pub clock: Arc<dyn Clock>,
-    pub instance_id: String,
+    pub app: Arc<App>,
     pub token: String,
-    /// 测试注入的模型后端；`None` = 按配置造。
-    pub llm: Option<Arc<dyn LlmClient>>,
-    /// 测试注入的记忆后端；`None` = 按 `[memory.hindsight]` 造（没配就没有）。
-    pub memory_backend: Option<Arc<dyn komo_app::memory::Backend>>,
-    /// 共享 agent 目录（`~/.agents/skills`）按哪个家目录算；`None` = 当前用户的家目录。
-    pub shared_home: Option<PathBuf>,
-    pub tools: Vec<Arc<dyn komo_kernel::traits::Tool>>,
-    /// codemode 的 worker（`docs/codemode.md`）；`None` = 没装配，`codemode` 也不在 `tools` 里。
-    pub codemode: Option<komo_tools::codemode::Worker>,
-    /// MCP 连接，后台连着；`tools` 里没有 MCP 工具，受理 Run 时才挂进来。
-    pub mcp: Arc<komo_tools::mcp::McpHub>,
+    pub push: Arc<crate::push::PushService>,
+    pub telegram: Arc<crate::telegram::Telegram>,
 }
 
 impl GatewayState {
-    /// 先造接入层通知出口，再装配 [`App`]，最后组出 [`GatewayState`]。
-    pub async fn assemble(parts: Assembly) -> Result<Arc<GatewayState>, GatewayError> {
+    /// 把 [`App`] 与接入层资源组成 [`GatewayState`]。
+    ///
+    /// `push` / `telegram` 要先于 `App` 造好（它们组成注入给 `App` 的 [`OperatorNotifier`]），
+    /// 所以这里只收成品。
+    pub fn assemble(parts: Assembly) -> Arc<GatewayState> {
         let Assembly {
-            home,
-            config,
-            caps,
-            db,
-            durable,
-            clock,
-            instance_id,
+            app,
             token,
-            llm,
-            memory_backend,
-            shared_home,
-            tools,
-            codemode,
-            mcp,
+            push,
+            telegram,
         } = parts;
-
-        let push = Arc::new(crate::push::PushService::new(
-            &home,
-            db.clone(),
-            Arc::clone(&config),
-            Arc::clone(&clock),
-        ));
-        let telegram = Arc::new(crate::telegram::Telegram::from_config(
-            &config,
-            &home.join("runtime"),
-        ));
-        let notifier: Arc<dyn Notifier> = Arc::new(OperatorNotifier::new(
-            Arc::clone(&push),
-            Arc::clone(&telegram),
-            Arc::clone(&config),
-        ));
-
-        let app = App::assemble(AppAssembly {
-            home,
-            config,
-            caps,
-            db,
-            durable,
-            clock,
-            instance_id,
-            llm,
-            memory_backend,
-            shared_home,
-            tools,
-            codemode,
-            mcp,
-            notifier,
-        })
-        .await?;
-
-        Ok(Arc::new(GatewayState {
+        Arc::new(GatewayState {
             app,
             token,
             telemetry: std::sync::OnceLock::new(),
             push,
             telegram,
-        }))
+        })
     }
 }

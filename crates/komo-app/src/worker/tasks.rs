@@ -4,7 +4,7 @@
 //! `sessions` 里的行（`kind = task`、UUIDv7、`parent_session`、标题）也是 runtime 派出那次提交里
 //! 写的。这里只给 gateway 要**说给人听**的那几句：
 //!
-//! - **短号是 6 位小写字母加数字**（2026-10-31，[`handle`] / [`parse_handle`]，算法在
+//! - **短号是 6 位小写字母加数字**（2026-10-31，[`task_handle`] / [`parse_handle`]，算法在
 //!   `komo_kernel::types::handle`）：子 conversation ID 经固定密钥的可逆置换再转 base36，模型在回执里
 //!   看到的 `已派出 #k3x9qa`、`task_id: "k3x9qa"`、监听的 `#短号` 同一种写法。老的纯数字（`#12`）解析
 //!   时还收，不再往外给。任务会话的根 conversation 就是那个子 conversation（`SessionRecord::root_conversation`）。
@@ -17,14 +17,10 @@
 //! 老 Gateway 不带这一格时客户端仍按会话 ID 后四位算。
 
 use komo_kernel::durable::{ConversationId, SessionKind, SessionLifecycle};
-use komo_kernel::types::handle::{self as short, short_handle};
+use komo_kernel::types::handle as short;
 
-use crate::runtime::DurableCore;
-
-/// 任务短号：`#` 加子 conversation 的 6 位短号。
-pub(crate) fn handle(conversation: ConversationId) -> String {
-    format!("#{}", short_handle(conversation.get()))
-}
+use crate::chat::sessions::task_handle;
+use crate::durable::DurableCore;
 
 /// 模型 / 操作者写的任务短号可能指的子 conversation（`k3x9qa`、`#K3X9QA`，老的 `#12` 也收）。
 /// 不止一个候选时由调用方在自己的范围里认。
@@ -53,7 +49,7 @@ pub(crate) enum TaskPhase {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct TaskLine {
-    /// 子 conversation，句柄见 [`handle`]。
+    /// 子 conversation，句柄见 [`task_handle`]。
     pub(crate) conversation: ConversationId,
     /// 任务会话的 Session ID。
     pub(crate) session: String,
@@ -67,7 +63,7 @@ pub(crate) struct TaskLine {
 
 impl TaskLine {
     pub(crate) fn handle(&self) -> String {
-        handle(self.conversation)
+        task_handle(self.conversation)
     }
 
     /// `#1lxxbx「查空调」· 运行中（第 2 轮）`。
@@ -103,7 +99,7 @@ impl DurableCore {
         }
         Some(format!(
             "后台任务 {}「{}」",
-            handle(record.root_conversation),
+            task_handle(record.root_conversation),
             record.title.unwrap_or_default()
         ))
     }
@@ -116,7 +112,7 @@ mod tests {
     #[test]
     fn a_handle_is_six_letters_and_digits_and_parses_back_loosely() {
         let conversation = ConversationId::new(12);
-        assert_eq!(handle(conversation), "#1lxxbx");
+        assert_eq!(task_handle(conversation), "#1lxxbx");
         for raw in ["1lxxbx", "#1lxxbx", "  #1LXXBX ", "12", "#12"] {
             assert_eq!(parse_handle(raw), vec![conversation], "{raw}");
         }

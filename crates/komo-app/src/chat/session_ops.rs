@@ -2,14 +2,12 @@
 
 use futures_util::{StreamExt, TryStreamExt};
 use komo_kernel::protocol::http::{
-    SessionListQuery, SessionListResponse, SessionSearchQuery, SessionSearchResponse,
+    SessionListQuery, SessionListResponse, SessionSearchQuery, SessionSearchResponse, TaskSummary,
 };
 
 use super::sessions::{SessionError, SessionPageCursor};
-use crate::App;
+use crate::chat::Chats;
 use crate::error::OperationResult;
-
-pub(crate) use crate::worker::fill_goal_titles;
 
 /// 会话列表并发读概览的上限。
 const SUMMARY_READS: usize = 2;
@@ -19,10 +17,10 @@ const MAX_PAGE: u32 = 500;
 
 /// 概览只读当页，按列表次序返回。
 pub(crate) async fn list(
-    app: &App,
+    chats: &Chats,
     query: SessionListQuery,
 ) -> OperationResult<SessionListResponse> {
-    let core = app.core()?;
+    let core = chats.base.core()?;
     let (records, next_cursor) = match query.limit {
         None => (core.list_sessions(query.all).await?, None),
         Some(0) => return Err(SessionError::Invalid("limit 至少是 1".into()).into()),
@@ -45,7 +43,7 @@ pub(crate) async fn list(
         .collect();
     // 每条概览是几次点查（live / inbox / 末条 entry）：有界并发、保持次序。上限取读连接池
     // （`TursoStorage` 4 条）的一半，与 feed 补读同一个口径，给提交线留出空连接。
-    let snapshot = app.snapshot();
+    let snapshot = chats.base.snapshot();
     let sessions = futures_util::stream::iter(records)
         .map(|record| {
             let core = core.clone();
@@ -63,17 +61,41 @@ pub(crate) async fn list(
 
 /// 会话标题和正文的跨会话搜索。
 pub(crate) async fn search(
-    app: &App,
+    chats: &Chats,
     query: SessionSearchQuery,
 ) -> OperationResult<SessionSearchResponse> {
-    let core = app.core()?;
-    let config = app.snapshot();
+    let core = chats.base.core()?;
+    let config = chats.base.snapshot();
     let hits = core
         .search_sessions(
+            &chats.state.search,
             &query.q,
             query.limit.map(|limit| limit as usize),
             &config.agent,
         )
         .await?;
     Ok(SessionSearchResponse { hits })
+}
+
+/// 行里的目标只有 id；标题从目标清单补（含已结案的）。目标已不存在的保持只有 id。
+pub(crate) async fn fill_goal_titles(
+    chats: &Chats,
+    tasks: &mut [TaskSummary],
+) -> Result<(), SessionError> {
+    if tasks.iter().all(|task| task.goals.is_empty()) {
+        return Ok(());
+    }
+    let titles: std::collections::HashMap<String, String> = chats
+        .base
+        .items
+        .list(true)
+        .await
+        .map_err(|error| SessionError::Internal(format!("读不了目标清单：{error}")))?
+        .into_iter()
+        .map(|item| (item.id.as_str().to_owned(), item.title))
+        .collect();
+    for goal in tasks.iter_mut().flat_map(|task| task.goals.iter_mut()) {
+        goal.title = titles.get(goal.id.as_str()).cloned();
+    }
+    Ok(())
 }

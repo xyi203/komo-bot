@@ -45,9 +45,9 @@ use serde_json::{Value, json};
 
 use super::super::sessions::SessionError;
 use super::{Accepted, Landing};
-use crate::App;
-use crate::runtime::DurableCore;
-use crate::runtime::hooks::{self, env, tools};
+use crate::chat::Chats;
+use crate::chat::agent_env::{self, env, surface};
+use crate::durable::DurableCore;
 
 /// `!` 命令放进会话的 entry 的 kind（`docs/storage-durable-d5.md` §2：gateway 写的 `shell.command`）。
 pub const SHELL_ENTRY: &str = komo_kernel::durable::legacy_events::SHELL_ENTRY_KIND;
@@ -135,14 +135,14 @@ impl RunningShells {
 
 /// 从表里销号：落账之后（或者跑不下去）。放在 Drop 里，任务怎么出去都销。
 struct Release {
-    core: Arc<DurableCore>,
+    shells: Arc<RunningShells>,
     session: String,
     key: String,
 }
 
 impl Drop for Release {
     fn drop(&mut self) {
-        self.core.shells.release(&self.session, &self.key);
+        self.shells.release(&self.session, &self.key);
     }
 }
 
@@ -207,26 +207,27 @@ struct ShellEnv {
 }
 
 async fn shell_env(
-    state: &Arc<App>,
+    chats: &Arc<Chats>,
     conversation: ConversationId,
     config: &ConfigSnapshot,
 ) -> Result<ShellEnv, SessionError> {
-    let core = state
+    let core = chats
+        .base
         .core()
         .map_err(|error| SessionError::Internal(error.to_string()))?;
-    let resolved = hooks::resolve(state, &*core.storage, conversation, config)
+    let resolved = agent_env::resolve(&chats.base, &*core.storage, conversation, config)
         .await
         .map_err(|error| SessionError::Internal(error.to_string()))?;
 
-    let catalog = state.tool_executor.tool_names();
-    let surface = tools::surface_for(config, &resolved, &catalog);
+    let catalog = chats.tool_executor.tool_names();
+    let surface = surface::surface_for(config, &resolved, &catalog);
     if !surface.allows("bash") {
         return Err(SessionError::Invalid(format!(
             "这个会话的 Agent（{}）没有 bash 工具，`!` 用不了",
             resolved.agent_id
         )));
     }
-    let bash = state
+    let bash = chats
         .tool_executor
         .tools()
         .get("bash")
@@ -239,11 +240,11 @@ async fn shell_env(
         session_id,
     ));
     let tool_env = env::build(
-        state,
+        chats,
         config,
         &resolved,
         Arc::clone(&store) as Arc<dyn ToolOutputStore>,
-        tools::tool_resources(&state.tool_executor.tools(), &surface),
+        surface::tool_resources(&chats.tool_executor.tools(), &surface),
     );
     Ok(ShellEnv {
         bash,
@@ -291,14 +292,14 @@ pub struct Probe {
 /// 跑一条只看退出码的命令（定时的预检）：环境同 [`run_command`]，`workdir` 给了就换工作目录；输出不落盘、
 /// 不进任何会话。没得出退出码（超时、被信号终止、起不来）是 `Err`。
 pub async fn probe(
-    state: &Arc<App>,
+    chats: &Arc<Chats>,
     conversation: ConversationId,
     command: &str,
     workdir: Option<&std::path::Path>,
     timeout: Duration,
 ) -> Result<Probe, SessionError> {
-    let config = state.snapshot();
-    let ShellEnv { bash, tool_env, .. } = shell_env(state, conversation, &config).await?;
+    let config = chats.base.snapshot();
+    let ShellEnv { bash, tool_env, .. } = shell_env(chats, conversation, &config).await?;
     let attempt = AttemptRef {
         session: tool_env.session.clone(),
         run: RunId::from_raw(conversation.to_string()),
@@ -372,19 +373,19 @@ impl OutputWriter for DiscardSink {
 /// `call` 是输出目录里 `call` 一级的名字（不同命令不同）；`cancel` 举起时 `bash` 终止进程组。
 /// `limit` 是这条命令的时限（[`Limit`]）。
 pub async fn run_command(
-    state: &Arc<App>,
+    chats: &Arc<Chats>,
     conversation: ConversationId,
     command: &str,
     call: &str,
     cancel: &CancelToken,
     limit: Limit,
 ) -> Result<ShellRun, SessionError> {
-    let config = state.snapshot();
+    let config = chats.base.snapshot();
     let ShellEnv {
         bash,
         store,
         tool_env,
-    } = shell_env(state, conversation, &config).await?;
+    } = shell_env(chats, conversation, &config).await?;
     let session_id = tool_env.session.clone();
     let attempt = AttemptRef {
         session: session_id.clone(),
@@ -517,12 +518,13 @@ pub fn view_of(model_text: &str) -> &str {
 /// 还在后台跑的返回那张“已转后台”回执），内容不同是请求键冲突。跑过
 /// `[execution] detach_after_secs`（0 = 不转）还没完就是 [`ShellReceipt::Detached`]。
 pub async fn submit_shell(
-    state: &Arc<App>,
+    chats: &Arc<Chats>,
     session: &str,
     request_id: Option<String>,
     command: &str,
 ) -> Result<ShellReceipt, SessionError> {
-    let core = state
+    let core = chats
+        .base
         .core()
         .map_err(|error| SessionError::Internal(error.to_string()))?;
     let command = command.trim();
@@ -542,7 +544,7 @@ pub async fn submit_shell(
         cancel: CancelToken::new(),
     };
     // 先占位再查落没落账：后台任务落账之后才销号，这个顺序下重发不会两头都落空、把命令再跑一遍。
-    if let Claim::Running(existing) = core.shells.claim(session, &key, &shell)? {
+    if let Claim::Running(existing) = chats.state.shells.claim(session, &key, &shell)? {
         if existing.hash != hash {
             return Err(SessionError::RequestKeyConflict(key));
         }
@@ -552,7 +554,7 @@ pub async fn submit_shell(
         });
     }
     let release = Release {
-        core: Arc::clone(core),
+        shells: Arc::clone(&chats.state.shells),
         session: session.to_owned(),
         key: key.clone(),
     };
@@ -564,15 +566,15 @@ pub async fn submit_shell(
     let record = core.session(session).await?;
     super::super::sessions::ensure_open(&record)?;
 
-    let detach_after = state.snapshot().execution.detach_after_secs;
+    let detach_after = chats.base.snapshot().execution.detach_after_secs;
     let job = {
-        let state = Arc::clone(state);
+        let chats = Arc::clone(chats);
         let session = session.to_owned();
         let command = command.to_owned();
         async move {
             let _release = release;
             let landed = run_and_land(
-                &state,
+                &chats,
                 &session,
                 record.current_branch,
                 &command,
@@ -609,7 +611,7 @@ pub async fn submit_shell(
 
 /// 跑命令、提交 `shell.command` write（遇忙排进收件箱）。
 async fn run_and_land(
-    state: &Arc<App>,
+    chats: &Arc<Chats>,
     session: &str,
     conversation: ConversationId,
     command: &str,
@@ -618,7 +620,7 @@ async fn run_and_land(
     request_id: Option<String>,
 ) -> Result<Accepted, SessionError> {
     let ran = run_command(
-        state,
+        chats,
         conversation,
         command,
         &shell.call,
@@ -626,7 +628,8 @@ async fn run_and_land(
         Limit::CallTimeout,
     )
     .await?;
-    let core = state
+    let core = chats
+        .base
         .core()
         .map_err(|error| SessionError::Internal(error.to_string()))?;
     // 只有停机会举这面旗（[`RunningShells::shutdown`]）。

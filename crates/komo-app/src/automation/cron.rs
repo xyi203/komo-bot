@@ -34,7 +34,6 @@ use komo_kernel::protocol::config::ConfigSnapshot;
 use komo_kernel::traits::{CronRepo, Shutdown};
 use komo_kernel::types::digest::ContentHash;
 use komo_kernel::types::ids::CronJobId;
-use komo_kernel::types::model::ModelConfig;
 use komo_kernel::types::tool::CancelToken;
 use komo_runtime::cron::{CronError, CronTarget, FireSpec, FiredRef, firing_key, model_for};
 use komo_runtime::durable::DurableError;
@@ -42,11 +41,12 @@ use komo_runtime::durable::harness::inbox::Admitted;
 use komo_runtime::durable::harness::{InputEntry, SubmissionDraft, WhenBusy, WriteDraft};
 use serde_json::{Value, json};
 
-use crate::App;
+use super::{Automations, look_around, look_around_precheck};
+use crate::chat::agent_env;
 use crate::chat::sessions::{NewSession, create_in};
 use crate::chat::submit::Landing;
 use crate::chat::submit::shell::{self, SHELL_ENTRY};
-use crate::runtime::DurableCore;
+use crate::durable::DurableCore;
 
 /// cron 触发放置成的 entry 的 kind（`docs/storage-durable-d5.md` §2）。
 pub(crate) const CRON_INPUT: &str = "cron.input";
@@ -59,12 +59,12 @@ const PRECHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60)
 
 /// Durable 的触发目标。
 pub(crate) struct DurableCronTarget {
-    state: Arc<App>,
+    automations: Arc<Automations>,
 }
 
 impl DurableCronTarget {
-    pub fn new(state: Arc<App>) -> Self {
-        DurableCronTarget { state }
+    pub fn new(automations: Arc<Automations>) -> Self {
+        DurableCronTarget { automations }
     }
 }
 
@@ -72,28 +72,10 @@ fn target_error(error: impl std::fmt::Display) -> CronError {
     CronError::Target(error.to_string())
 }
 
-/// 这个 Job 的完整模型配置在当前 `model_catalog` 里叫什么（`komo.agent.model` 只认 alias）。
-///
-/// 按 provider / base_url / model / 凭证来源比，不比 effort 与窗口（那两样是 alias 之外的覆盖 / 探测值）。
-pub(crate) fn alias_of(config: &ConfigSnapshot, model: &ModelConfig) -> Option<String> {
-    config
-        .model_catalog
-        .completions()
-        .find_map(|(alias, entry)| {
-            let candidate = entry.completion()?;
-            (candidate.provider == model.provider
-                && candidate.base_url == model.base_url
-                && candidate.model == model.model
-                && candidate.api_key_env == model.api_key_env
-                && candidate.auth == model.auth)
-                .then(|| alias.to_string())
-        })
-}
-
 /// 触发建出来的会话：`kind = cron`，`komo.agent` 带这个 Job 的覆盖。
 fn new_session(config: &ConfigSnapshot, spec: &FireSpec) -> Result<NewSession, CronError> {
     let job = &spec.job;
-    let agent = crate::bot::look_around::agent_of_look_around_job(job.id.as_str())
+    let agent = crate::builtin_jobs::agent_of_look_around_job(job.id.as_str())
         .filter(|id| config.agent.get(id).is_some())
         .map(str::to_owned)
         .unwrap_or_else(|| config.agent.default_bot.clone());
@@ -107,7 +89,7 @@ fn new_session(config: &ConfigSnapshot, spec: &FireSpec) -> Result<NewSession, C
         new = new.workdir(dir.display().to_string());
     }
     if let Some(model) = &job.model {
-        let alias = alias_of(config, model).ok_or_else(|| {
+        let alias = agent_env::alias_of(config, model).ok_or_else(|| {
             CronError::Target(format!(
                 "这个 Job 的模型覆盖（{}）不在当前 model_catalog 里，Durable 下只认目录里的 alias",
                 model.model
@@ -125,11 +107,11 @@ fn new_session(config: &ConfigSnapshot, spec: &FireSpec) -> Result<NewSession, C
 ///
 /// 找不到或停用了的报错，这一槽记成 `error`：配置写了却悄悄不带，跑出来的结果跟预期不一样还看不出
 /// 原因。停用按"不可被调用"算（`skill://` 也读不到它）。
-fn with_skills(state: &App, job: &CronJob) -> Result<String, CronError> {
+fn with_skills(automations: &Automations, job: &CronJob) -> Result<String, CronError> {
     if job.skills.is_empty() {
         return Ok(job.prompt.clone());
     }
-    let registry = state.skills.read().expect("skills 注册表");
+    let registry = automations.chats.skills.read().expect("skills 注册表");
     let mut text =
         String::from("这个定时任务预载了下面的 skill（SKILL.md 正文），做事时照它们来：\n");
     for name in &job.skills {
@@ -194,7 +176,7 @@ fn input_data(spec: &FireSpec, hash: &str) -> Value {
 
 impl DurableCronTarget {
     fn core(&self) -> Result<&Arc<DurableCore>, CronError> {
-        self.state.core().map_err(target_error)
+        self.automations.base.core().map_err(target_error)
     }
 
     /// 会话已经建过（重启后补投）：取回它的 Run。命令型 Job 崩在跑命令那一步时没有 submission——
@@ -232,17 +214,16 @@ impl DurableCronTarget {
         new: NewSession,
         spec: &FireSpec,
     ) -> Result<FiredRef, CronError> {
-        let is_look_around =
-            crate::bot::look_around::agent_of_look_around_job(spec.job.id.as_str());
+        let is_look_around = crate::builtin_jobs::agent_of_look_around_job(spec.job.id.as_str());
         let text = match is_look_around {
-            Some(agent_id) => crate::bot::look_around::build_prompt(&self.state, agent_id).await,
+            Some(agent_id) => look_around::build_prompt(&self.automations, agent_id).await,
             // 条件等待退回到这里（登记会话不在了，或从终端登记的）：同样带上满足 / 超时的抬头。
             None if spec.job.once => format!(
                 "{}\n\n{}",
                 condition_header(&spec.job, spec.deadline),
-                with_skills(&self.state, &spec.job)?
+                with_skills(&self.automations, &spec.job)?
             ),
-            None => with_skills(&self.state, &spec.job)?,
+            None => with_skills(&self.automations, &spec.job)?,
         };
         let hash = ContentHash::of_str(&text).to_string();
         let mut data = input_data(spec, &hash);
@@ -291,10 +272,10 @@ impl DurableCronTarget {
         command: &str,
     ) -> Result<Option<String>, CronError> {
         let core = self.core()?;
-        let agent = self.state.snapshot().agent.default_bot.clone();
+        let agent = self.automations.base.snapshot().agent.default_bot.clone();
         let (main, _) = core.main_session(&agent).await.map_err(target_error)?;
         let probe = shell::probe(
-            &self.state,
+            &self.automations.chats,
             main.current_branch,
             command,
             job.workdir.as_deref(),
@@ -360,7 +341,7 @@ impl DurableCronTarget {
 
         let call = format!("shell-{}", uuid::Uuid::now_v7());
         let ran = shell::run_command(
-            &self.state,
+            &self.automations.chats,
             record.current_branch,
             command,
             &call,
@@ -426,7 +407,7 @@ impl CronTarget for DurableCronTarget {
         {
             return Ok(fired);
         }
-        let new = new_session(&self.state.snapshot(), &spec)?;
+        let new = new_session(&self.automations.base.snapshot(), &spec)?;
         match spec.job.command.clone() {
             Some(command) => self.fire_command(core, new, &spec, &command).await,
             None => self.fire_prompt(core, new, &spec).await,
@@ -440,10 +421,8 @@ impl CronTarget for DurableCronTarget {
         job: &CronJob,
         now: jiff::Timestamp,
     ) -> Result<Option<String>, CronError> {
-        match crate::bot::look_around::agent_of_look_around_job(job.id.as_str()) {
-            Some(agent) => {
-                Ok(crate::bot::look_around_precheck::precheck(&self.state, agent, now).await)
-            }
+        match crate::builtin_jobs::agent_of_look_around_job(job.id.as_str()) {
+            Some(agent) => Ok(look_around_precheck::precheck(&self.automations, agent, now).await),
             None => match &job.precheck {
                 Some(command) => self.run_precheck(job, command).await,
                 None => Ok(None),
@@ -485,17 +464,51 @@ async fn settled(core: &DurableCore, id: SubmissionId) -> bool {
     )
 }
 
-impl App {
+impl Automations {
     /// 按**当前**快照造 Durable 的触发目标。
     pub fn durable_cron_target(self: &Arc<Self>) -> Arc<dyn CronTarget> {
         Arc::new(DurableCronTarget::new(Arc::clone(self)))
+    }
+
+    /// 按**当前**快照造一个 Cron 调度器。
+    pub fn cron_scheduler(self: &Arc<Self>) -> komo_runtime::cron::CronScheduler {
+        let target = self.durable_cron_target();
+        komo_runtime::cron::CronScheduler::new(
+            Arc::clone(&self.base.cron),
+            target,
+            Arc::clone(&self.base.clock),
+            Arc::new(komo_runtime::cron::JiffZoneResolver::new()),
+            self.base.snapshot().model.clone(),
+        )
+    }
+
+    /// 这一轮扫描投出去的每一次触发都找个人盯着。
+    pub async fn watch_fired(self: &Arc<Self>, fired: &[komo_runtime::cron::Fired]) {
+        for one in fired {
+            let job = self.base.cron.get(&one.job).await.ok().flatten();
+            match job {
+                Some(job) => self.watch_cron_run(one, &job, true),
+                None => tracing::debug!(job = %one.job, "触发之后这个 Job 不在了，不盯了"),
+            }
+        }
+    }
+
+    /// 盯一次触发。`scheduled = false` 是手动 run：它没有触发记录，不回写状态。
+    pub fn watch_cron_run(
+        self: &Arc<Self>,
+        fired: &komo_runtime::cron::Fired,
+        job: &CronJob,
+        scheduled: bool,
+    ) {
+        let watched = super::watch::Watched::of(fired, job, scheduled);
+        super::cron_watch::watch(Arc::clone(self), watched);
     }
 }
 
 /// 启动补做：触发记录还在 `queued` / `waiting` 的——有 Run 的重挂看客；有 Session 没有 Run 的按
 /// 预分配的 Session ID 再投一次；连 Session 都没有的记成 `error`。
-pub(crate) async fn recover(state: &Arc<App>) {
-    let jobs = match state.cron.list().await {
+pub(crate) async fn recover(automations: &Arc<Automations>) {
+    let jobs = match automations.base.cron.list().await {
         Ok(jobs) => jobs,
         Err(error) => {
             tracing::warn!(%error, "读不出 cron 清单，重启后的触发补做没做成");
@@ -503,7 +516,7 @@ pub(crate) async fn recover(state: &Arc<App>) {
         }
     };
     for job in jobs {
-        let firings = match state.cron.firings(&job.id, 20).await {
+        let firings = match automations.base.cron.firings(&job.id, 20).await {
             Ok(firings) => firings,
             Err(error) => {
                 tracing::warn!(%error, job = %job.id, "读不出触发记录");
@@ -512,13 +525,13 @@ pub(crate) async fn recover(state: &Arc<App>) {
         };
         for firing in firings {
             if matches!(firing.status, FiringStatus::Queued | FiringStatus::Waiting) {
-                recover_one(state, &job, firing).await;
+                recover_one(automations, &job, firing).await;
             }
         }
     }
 }
 
-async fn recover_one(state: &Arc<App>, job: &CronJob, firing: CronFiring) {
+async fn recover_one(automations: &Arc<Automations>, job: &CronJob, firing: CronFiring) {
     let (session, run) = match (firing.session.clone(), firing.run.clone()) {
         (Some(session), Some(run)) => (session, run),
         (Some(session), None) => {
@@ -526,14 +539,15 @@ async fn recover_one(state: &Arc<App>, job: &CronJob, firing: CronFiring) {
                 job: job.clone(),
                 session: session.clone(),
                 request_key: firing_key(&job.id, firing.scheduled_at),
-                model: model_for(job, &state.snapshot().model),
+                model: model_for(job, &automations.base.snapshot().model),
                 slot: Some(firing.scheduled_at),
-                at: state.clock.now(),
+                at: automations.base.clock.now(),
                 deadline: job.is_deadline_slot(firing.scheduled_at),
             };
-            match state.durable_cron_target().fire(spec).await {
+            match automations.durable_cron_target().fire(spec).await {
                 Ok(fired) => {
-                    let _ = state
+                    let _ = automations
+                        .base
                         .cron
                         .update_firing(CronFiring {
                             run: Some(fired.run.clone()),
@@ -544,7 +558,8 @@ async fn recover_one(state: &Arc<App>, job: &CronJob, firing: CronFiring) {
                     (session, fired.run)
                 }
                 Err(error) => {
-                    let _ = state
+                    let _ = automations
+                        .base
                         .cron
                         .update_firing(CronFiring {
                             status: FiringStatus::Error,
@@ -557,7 +572,8 @@ async fn recover_one(state: &Arc<App>, job: &CronJob, firing: CronFiring) {
             }
         }
         (None, _) => {
-            let _ = state
+            let _ = automations
+                .base
                 .cron
                 .update_firing(CronFiring {
                     status: FiringStatus::Error,
@@ -576,18 +592,18 @@ async fn recover_one(state: &Arc<App>, job: &CronJob, firing: CronFiring) {
         scheduled_at: firing.scheduled_at,
         deduplicated: true,
     };
-    state.watch_cron_run(&fired, job, true);
+    automations.watch_cron_run(&fired, job, true);
 }
 
 /// 起 cron：先补做上一代没做完的，再一分钟一扫。
 ///
 /// 按固定节拍扫（`interval`），不是「扫完再睡一分钟」：后者让一轮的耗时（预检最长 60 秒）直接加到周期上，
 /// 每分钟一次的槽每轮都迟到。一轮超过一个节拍时下一轮紧接着开始（`Delay`），不补扫错过的节拍。
-pub(crate) fn spawn(state: &Arc<App>, shutdown: &Shutdown) {
-    let state = Arc::clone(state);
+pub(crate) fn spawn(automations: &Arc<Automations>, shutdown: &Shutdown) {
+    let automations = Arc::clone(automations);
     let shutdown = shutdown.clone();
     tokio::spawn(async move {
-        recover(&state).await;
+        recover(&automations).await;
         let mut beat = tokio::time::interval_at(tokio::time::Instant::now() + CRON_TICK, CRON_TICK);
         beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -595,12 +611,12 @@ pub(crate) fn spawn(state: &Arc<App>, shutdown: &Shutdown) {
             if shutdown.is_cancelled() {
                 return;
             }
-            match state.cron_scheduler().tick().await {
+            match automations.cron_scheduler().tick().await {
                 Ok(tick) => {
                     if !tick.fired.is_empty() {
                         tracing::info!(fired = tick.fired.len(), "定时任务已入队");
                     }
-                    state.watch_fired(&tick.fired).await;
+                    automations.watch_fired(&tick.fired).await;
                 }
                 Err(error) => tracing::warn!(%error, "Cron 这一轮扫描失败"),
             }

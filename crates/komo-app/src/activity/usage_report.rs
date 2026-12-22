@@ -14,8 +14,9 @@ use komo_kernel::protocol::http::{
 };
 use serde_json::Value;
 
-use super::read_cache::{Lookup, ReadCache, Weigh, scan_session_conversations};
-use crate::App;
+use super::Activity;
+use crate::durable::DurableCore;
+use crate::read_cache::{Lookup, ReadCache, Weigh, scan_session_conversations};
 
 const PAGE: usize = 256;
 
@@ -105,18 +106,27 @@ fn kind_name(kind: SessionKind) -> &'static str {
 }
 
 /// 最近 `days` 天（含今天，用户时区）的用量；`bot` 是已解析的 bot id。
-pub(crate) async fn report(app: &App, bot: Option<&str>, days: u32) -> Result<UsageReport, String> {
+pub(crate) async fn report(
+    activity: &Activity,
+    bot: Option<&str>,
+    days: u32,
+) -> Result<UsageReport, String> {
     let days = days.clamp(1, 31);
-    let snapshot = app.snapshot();
-    let zone = crate::bot::owner_time::owner_zone(&snapshot);
-    let today = app.clock.now().to_zoned_datetime(zone.clone()).date();
+    let snapshot = activity.base.snapshot();
+    let zone = crate::owner_time::owner_zone(&snapshot);
+    let today = activity
+        .base
+        .clock
+        .now()
+        .to_zoned_datetime(zone.clone())
+        .date();
     let since = today.saturating_sub(jiff::Span::new().days(i64::from(days - 1)));
     let cutoff_ms = since
         .to_zoned_datetime(zone.clone())
         .map_err(|error| error.to_string())?
         .timestamp()
         .as_millisecond();
-    let core = app.core().map_err(|error| error.to_string())?;
+    let core = activity.base.core().map_err(|error| error.to_string())?;
     let default_bot = snapshot.agent.default_bot.clone();
 
     let mut per_bot: BTreeMap<String, BotAcc> = BTreeMap::new();
@@ -135,8 +145,14 @@ pub(crate) async fn report(app: &App, bot: Option<&str>, days: u32) -> Result<Us
         if bot.is_some_and(|wanted| wanted != owner) {
             continue;
         }
-        let by_day =
-            session_usage(&*core.storage, Some(&core.usage), &record, cutoff_ms, &zone).await?;
+        let by_day = session_usage(
+            &*core.storage,
+            Some(&activity.usage),
+            &record,
+            cutoff_ms,
+            &zone,
+        )
+        .await?;
         if by_day.is_empty() {
             continue;
         }
@@ -224,11 +240,27 @@ impl Weigh for ConversationSpent {
     }
 }
 
-/// 用量的读缓存（见 [`super::read_cache`]）。
+/// 用量的读缓存（见 [`crate::read_cache`]）。
 pub(crate) type UsageCache = ReadCache<ConversationSpent>;
 
 /// 缓存预算：一条约 160 字节，16 MB 够十万条消息。
 pub(crate) const USAGE_CACHE_BUDGET: usize = 16 << 20;
+
+/// 造用量缓存并接上提交订阅：写了 entry 的 conversation 随提交作废。
+///
+/// 订阅要在引擎调度开始之前接上（`core.resume()` 之前），之后的 entry 写入才一条不漏地作废缓存
+/// （Drop 不退订，随线一起清）；`App::assemble` 调它，一定早于 `resume`。
+pub(crate) fn new_usage_cache(core: &DurableCore) -> Arc<UsageCache> {
+    let usage = Arc::new(UsageCache::new(USAGE_CACHE_BUDGET));
+    {
+        let usage = Arc::clone(&usage);
+        let _ = core
+            .engine
+            .line()
+            .subscribe_commits(move |publication| usage.observe(&publication.writes));
+    }
+    usage
+}
 
 /// 一个 conversation 链上的 assistant 消息（倒着扫），扫到第一条早于 `cutoff_ms` 的为止。祖先那段的
 /// 标成 `own: false`：只算自己的（祖先那段算在祖先头上，不重复算），但停的位置与逐条扫一样。

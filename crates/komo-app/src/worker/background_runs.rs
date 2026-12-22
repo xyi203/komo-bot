@@ -1,7 +1,7 @@
 //! 后台工作进对话（`docs/redesign-product.md` §4.2、§5）：每轮的回执（派出 worker、建定时）与
 //! 运行记录（看不见的后台会话）。
 
-use komo_kernel::durable::SessionKind;
+use komo_kernel::durable::{SessionKind, SessionRecord};
 use komo_kernel::protocol::background::{
     RunReceipt, RunReceiptKind, RunReceiptsResponse, RunRecord, RunRecordsQuery, RunRecordsResponse,
 };
@@ -9,21 +9,21 @@ use komo_kernel::protocol::http::CallerIdentity;
 use komo_kernel::types::ids::{RunId, SessionId};
 use komo_store::{NewRunReceipt, TursoRunReceiptRepo};
 
-use crate::App;
-use crate::bot::look_around::LOOK_AROUND_JOB_PREFIX;
+use crate::builtin_jobs::LOOK_AROUND_JOB_PREFIX;
 use crate::chat::sessions::{SessionError, state_of, time_of};
-use crate::runtime::background::hidden_runs;
+use crate::worker::Workers;
 
+const DAY_MS: i64 = 86_400_000;
 const DEFAULT_RECORDS: u32 = 50;
 const MAX_RECORDS: u32 = 500;
 
-fn repo(app: &App) -> TursoRunReceiptRepo {
-    TursoRunReceiptRepo::new(app.db.clone())
+fn repo(workers: &Workers) -> TursoRunReceiptRepo {
+    TursoRunReceiptRepo::new(workers.base.db.clone())
 }
 
 /// 在 Run 里做成了一件要出回执的事：记一行（终端里没有调用方就不记）。记不上只写日志——命令本身已经成了。
 pub(crate) async fn remember(
-    app: &App,
+    workers: &Workers,
     caller: Option<&CallerIdentity>,
     request_key: &str,
     kind: RunReceiptKind,
@@ -45,26 +45,29 @@ pub(crate) async fn remember(
         title: title.to_owned(),
         detail: detail.to_owned(),
     };
-    if let Err(error) = repo(app).add(receipt, app.clock.now()).await {
+    if let Err(error) = repo(workers).add(receipt, workers.base.clock.now()).await {
         tracing::warn!(%error, kind, "回执没记上");
     }
 }
 
 /// `GET /v1/sessions/{id}/receipts`。
 pub(crate) async fn receipts(
-    app: &App,
+    workers: &Workers,
     session: &str,
 ) -> Result<RunReceiptsResponse, SessionError> {
-    let rows = repo(app)
+    let rows = repo(workers)
         .of_session(session)
         .await
         .map_err(|error| SessionError::Internal(error.to_string()))?;
     // 派出的 worker：按短号对上任务清单里这段对话派出的那条，交回后前端把回执行画成交回卡。
     let tasks = if rows.iter().any(|row| row.kind == "worker") {
-        let core = app
+        let core = workers
+            .base
             .core()
             .map_err(|error| SessionError::Internal(error.to_string()))?;
-        let (workers, _) = core.worker_tasks(true, None).await?;
+        let (workers, _) = core
+            .worker_tasks(&workers.chats.state.faults, true, None)
+            .await?;
         workers
             .into_iter()
             .filter(|task| {
@@ -101,6 +104,12 @@ pub(crate) async fn receipts(
     Ok(RunReceiptsResponse { receipts })
 }
 
+/// 到保留期了吗（`days` 为 0 = 永不）。
+pub(crate) fn delete_after(record: &SessionRecord, days: u32) -> Option<i64> {
+    (record.hidden && record.auto_delete && days > 0)
+        .then(|| record.created_at + i64::from(days) * DAY_MS)
+}
+
 /// 运行记录里这一行是哪种。
 fn kind_of(source: Option<&str>, title: Option<&str>) -> (&'static str, Option<String>) {
     let routine = source.and_then(|source| source.strip_prefix("cron:"));
@@ -120,13 +129,14 @@ fn kind_of(source: Option<&str>, title: Option<&str>) -> (&'static str, Option<S
 
 /// `GET /v1/run-records`：看不见的后台会话，最新的在前。
 pub(crate) async fn run_records(
-    app: &App,
+    workers: &Workers,
     query: RunRecordsQuery,
 ) -> Result<RunRecordsResponse, SessionError> {
-    let core = app
+    let core = workers
+        .base
         .core()
         .map_err(|error| SessionError::Internal(error.to_string()))?;
-    let days = app.snapshot().execution.hidden_run_retention_days;
+    let days = workers.base.snapshot().execution.hidden_run_retention_days;
     let limit = query.limit.unwrap_or(DEFAULT_RECORDS).clamp(1, MAX_RECORDS) as usize;
     let mut records: Vec<_> = core
         .list_sessions(false)
@@ -155,7 +165,7 @@ pub(crate) async fn run_records(
             state: state_of(record.lifecycle),
             running,
             created_at: time_of(record.created_at),
-            delete_after: hidden_runs::delete_after(&record, days).map(time_of),
+            delete_after: delete_after(&record, days).map(time_of),
         });
     }
     Ok(RunRecordsResponse {
@@ -166,7 +176,33 @@ pub(crate) async fn run_records(
 
 #[cfg(test)]
 mod tests {
-    use super::kind_of;
+    use komo_kernel::durable::{ConversationId, SessionKind, SessionRecord};
+
+    use super::{DAY_MS, delete_after, kind_of};
+
+    fn record(kind: SessionKind, title: &str, source: &str) -> SessionRecord {
+        let mut record = SessionRecord::new("s", ConversationId::new(1));
+        record.kind = kind;
+        record.title = Some(title.into());
+        record.source = Some(source.into());
+        record
+    }
+
+    #[test]
+    fn only_new_hidden_runs_expire() {
+        let mut new = record(SessionKind::Cron, "x", "cron:j");
+        new.created_at = 1_000;
+        assert_eq!(delete_after(&new, 14), None);
+        new.hidden = true;
+        assert_eq!(
+            delete_after(&new, 14),
+            None,
+            "存量迁移来的不带 auto_delete，不删"
+        );
+        new.auto_delete = true;
+        assert_eq!(delete_after(&new, 14), Some(1_000 + 14 * DAY_MS));
+        assert_eq!(delete_after(&new, 0), None);
+    }
 
     #[test]
     fn run_records_are_classified_by_source_then_title() {

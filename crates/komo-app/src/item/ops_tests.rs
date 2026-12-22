@@ -1,12 +1,13 @@
-use komo_app::chat::sessions::NewSession;
-use komo_app::idempotency::Idempotency;
-use komo_app::item::Caller;
-use komo_app::item::items;
-use komo_app::item::ops::*;
-use komo_app::runtime::DurableCore;
+use crate::chat::sessions::NewSession;
+use crate::durable::DurableCore;
+use crate::idempotency::Idempotency;
+use crate::item::items;
+use crate::item::ops::*;
+use crate::item_manager::Caller;
 use komo_kernel::durable::SessionKind;
 use komo_kernel::protocol::http::{ErrorCode, ItemActionRequest};
 use komo_kernel::protocol::item::ItemAddRequest;
+use komo_kernel::protocol::item::ItemShowQuery;
 use komo_kernel::types::ids::{ItemId, RunId, SessionId};
 use komo_kernel::types::item::{ItemEvent, ItemEventKind, ItemStatus, ItemVerb};
 use komo_kernel::types::memory::EvidenceRef;
@@ -27,10 +28,9 @@ fn add_request(title: &str) -> ItemAddRequest {
 /// Item 关闭（done / canceled）自动在当月 journal 记一行；记在默认 Agent 名下（终端里动手）。
 #[tokio::test]
 async fn closing_an_item_appends_a_line_to_the_journal() {
-    use crate::service::test_support::harness::FakeLlm;
-    use crate::service::test_support::{TestGateway, config_toml};
+    use crate::test_support::harness::{FakeLlm, TestGateway, bare_config_toml};
 
-    let gateway = TestGateway::with(&config_toml(""), FakeLlm::new(vec![])).await;
+    let gateway = TestGateway::with(&bare_config_toml(""), FakeLlm::new(vec![])).await;
     let state = gateway.state();
     let idempotency = Idempotency::new();
     let shipped = state
@@ -45,7 +45,7 @@ async fn closing_an_item_appends_a_line_to_the_journal() {
         .unwrap();
 
     act(
-        state,
+        state.item_ops(),
         &idempotency,
         shipped.id.clone(),
         ItemVerb::Done,
@@ -54,7 +54,7 @@ async fn closing_an_item_appends_a_line_to_the_journal() {
     .await
     .unwrap();
     act(
-        state,
+        state.item_ops(),
         &idempotency,
         canceled.id.clone(),
         ItemVerb::Cancel,
@@ -71,8 +71,10 @@ async fn closing_an_item_appends_a_line_to_the_journal() {
         .id
         .clone();
     let files = state.bot_files(&assistant);
-    let journal =
-        std::fs::read_to_string(files.journal_path(komo_app::bot::tidy_up::today(state))).unwrap();
+    let journal = std::fs::read_to_string(
+        files.journal_path(crate::automation::tidy_up::today(state.automations())),
+    )
+    .unwrap();
     assert!(
         journal.contains(&format!("{} done 盯 owl 发布", shipped.id)),
         "{journal}"
@@ -87,10 +89,9 @@ async fn closing_an_item_appends_a_line_to_the_journal() {
 /// 进 waiting 带的说明记成一条评论；不带说明被拒。
 #[tokio::test]
 async fn waiting_records_its_note_as_a_comment() {
-    use crate::service::test_support::harness::FakeLlm;
-    use crate::service::test_support::{TestGateway, config_toml};
+    use crate::test_support::harness::{FakeLlm, TestGateway, bare_config_toml};
 
-    let gateway = TestGateway::with(&config_toml(""), FakeLlm::new(vec![])).await;
+    let gateway = TestGateway::with(&bare_config_toml(""), FakeLlm::new(vec![])).await;
     let state = gateway.state();
     let core = state.core().unwrap();
     let idempotency = Idempotency::new();
@@ -101,7 +102,7 @@ async fn waiting_records_its_note_as_a_comment() {
         .unwrap();
     assert!(
         act(
-            state,
+            state.item_ops(),
             &idempotency,
             item.id.clone(),
             ItemVerb::Set,
@@ -114,7 +115,7 @@ async fn waiting_records_its_note_as_a_comment() {
         .is_err()
     );
     let detail = act(
-        state,
+        state.item_ops(),
         &idempotency,
         item.id.clone(),
         ItemVerb::Set,
@@ -189,11 +190,11 @@ fn blocked_run() -> komo_runtime::durable::harness::orchestration::LastRun {
 /// 备注；在跑的不动；还带着别的未结案事项的不动。cancel 同样收尾。
 #[tokio::test]
 async fn closing_an_item_settles_its_blocked_workers_and_notes_it() {
-    use crate::service::test_support::Gate;
-    use crate::service::test_support::harness::{
+    use crate::chat::submit::InputRequest;
+    use crate::test_support::Gate;
+    use crate::test_support::harness::{
         FakeLlm, GatewayBuilder, call_round, config_toml, text_round,
     };
-    use komo_app::chat::submit::InputRequest;
     use komo_kernel::protocol::http::{TaskOutcome, TaskState};
 
     let gate = Gate::new();
@@ -239,10 +240,11 @@ async fn closing_an_item_settles_its_blocked_workers_and_notes_it() {
         .unwrap();
     gate.wait_entered(1).await;
 
+    let faults = &state.chats().state.faults;
     let row = |id: &str| {
         let id = id.to_owned();
         async move {
-            core.task_page_for_goal(true, None, None, None)
+            core.task_page_for_goal(faults, true, None, None, None)
                 .await
                 .unwrap()
                 .tasks
@@ -255,7 +257,7 @@ async fn closing_an_item_settles_its_blocked_workers_and_notes_it() {
     assert_eq!(row(&running.id).await.state, TaskState::Running);
 
     act(
-        state,
+        state.item_ops(),
         &idempotency,
         goal.id.clone(),
         ItemVerb::Done,
@@ -309,7 +311,7 @@ async fn closing_an_item_settles_its_blocked_workers_and_notes_it() {
     assert_eq!(settled[0].author, "operator");
 
     act(
-        state,
+        state.item_ops(),
         &idempotency,
         canceled.id.clone(),
         ItemVerb::Cancel,
@@ -334,11 +336,11 @@ async fn closing_an_item_settles_its_blocked_workers_and_notes_it() {
 /// `item done` 同样要 `--force`，与 Activity 按 links 归属一致。
 #[tokio::test]
 async fn a_running_worker_linked_later_still_needs_force_to_close() {
-    use crate::service::test_support::Gate;
-    use crate::service::test_support::harness::{
+    use crate::chat::submit::InputRequest;
+    use crate::test_support::Gate;
+    use crate::test_support::harness::{
         FakeLlm, GatewayBuilder, call_round, config_toml, text_round,
     };
-    use komo_app::chat::submit::InputRequest;
     use komo_kernel::protocol::http::TaskState;
     use komo_kernel::types::item::ItemLink;
 
@@ -365,7 +367,7 @@ async fn a_running_worker_linked_later_still_needs_force_to_close() {
         .unwrap();
     gate.wait_entered(1).await;
     let task = core
-        .task_page_for_goal(true, None, None, None)
+        .task_page_for_goal(&state.chats().state.faults, true, None, None, None)
         .await
         .unwrap()
         .tasks
@@ -375,7 +377,7 @@ async fn a_running_worker_linked_later_still_needs_force_to_close() {
     assert_eq!(task.state, TaskState::Running);
 
     act(
-        state,
+        state.item_ops(),
         &idempotency,
         item.id.clone(),
         ItemVerb::Link,
@@ -390,7 +392,7 @@ async fn a_running_worker_linked_later_still_needs_force_to_close() {
     .unwrap();
 
     let refused = act(
-        state,
+        state.item_ops(),
         &idempotency,
         item.id.clone(),
         ItemVerb::Done,
@@ -415,7 +417,7 @@ async fn a_running_worker_linked_later_still_needs_force_to_close() {
 /// - `--remove` 允许清理已失效的旧链接。
 #[tokio::test]
 async fn linking_a_worker_validates_target_ownership_and_keeps_views_consistent() {
-    use crate::service::test_support::harness::{FakeLlm, GatewayBuilder, config_toml};
+    use crate::test_support::harness::{FakeLlm, GatewayBuilder, config_toml};
     use komo_kernel::cron::{CronJob, JobStatus, TimeZone, Trigger};
     use komo_kernel::protocol::http::ActivityQuery;
     use komo_kernel::types::ids::CronJobId;
@@ -499,7 +501,7 @@ async fn linking_a_worker_validates_target_ownership_and_keeps_views_consistent(
 
     // 1. 不存在的目标被拒。
     let err = act(
-        state,
+        state.item_ops(),
         &idempotency,
         item_a.id.clone(),
         ItemVerb::Link,
@@ -516,7 +518,7 @@ async fn linking_a_worker_validates_target_ownership_and_keeps_views_consistent(
         (&cron_session, "定时会话"),
     ] {
         let err = act(
-            state,
+            state.item_ops(),
             &idempotency,
             item_a.id.clone(),
             ItemVerb::Link,
@@ -532,7 +534,7 @@ async fn linking_a_worker_validates_target_ownership_and_keeps_views_consistent(
     let free_worker = worker_for(core, "自由的", &[], None).await;
     let free_handle = handle_of(&free_worker);
     let linked = act(
-        state,
+        state.item_ops(),
         &idempotency,
         item_a.id.clone(),
         ItemVerb::Link,
@@ -542,7 +544,7 @@ async fn linking_a_worker_validates_target_ownership_and_keeps_views_consistent(
     .unwrap();
     assert_eq!(linked.item.revision, 2);
     let again = act(
-        state,
+        state.item_ops(),
         &idempotency,
         item_a.id.clone(),
         ItemVerb::Link,
@@ -554,7 +556,7 @@ async fn linking_a_worker_validates_target_ownership_and_keeps_views_consistent(
 
     // 4. 已被手动关联到 A 的 worker，再关联到 B 被拒；`worker send --item B` 同样被拒。
     let conflict = act(
-        state,
+        state.item_ops(),
         &idempotency,
         item_b.id.clone(),
         ItemVerb::Link,
@@ -568,8 +570,8 @@ async fn linking_a_worker_validates_target_ownership_and_keeps_views_consistent(
         "{conflict:?}"
     );
 
-    let send_conflict = items::check_worker_send_item(
-        state,
+    let send_conflict = crate::worker::item_check::check_worker_send_item(
+        state.workers(),
         home.root_conversation,
         &free_handle,
         item_b.id.as_str(),
@@ -586,7 +588,7 @@ async fn linking_a_worker_validates_target_ownership_and_keeps_views_consistent(
     let owned_worker = worker_for(core, "A 派出的", &[&item_a.id], None).await;
     let owned_handle = handle_of(&owned_worker);
     let err = act(
-        state,
+        state.item_ops(),
         &idempotency,
         item_b.id.clone(),
         ItemVerb::Link,
@@ -597,7 +599,7 @@ async fn linking_a_worker_validates_target_ownership_and_keeps_views_consistent(
     assert_eq!(err.0.code, ErrorCode::Conflict, "{err:?}");
     assert!(
         act(
-            state,
+            state.item_ops(),
             &idempotency,
             item_a.id.clone(),
             ItemVerb::Link,
@@ -615,7 +617,7 @@ async fn linking_a_worker_validates_target_ownership_and_keeps_views_consistent(
     let cron_worker = core.create_session(cron_worker_spec).await.unwrap();
     let cron_worker_handle = handle_of(&cron_worker);
     let err = act(
-        state,
+        state.item_ops(),
         &idempotency,
         item_b.id.clone(),
         ItemVerb::Link,
@@ -626,7 +628,7 @@ async fn linking_a_worker_validates_target_ownership_and_keeps_views_consistent(
     assert_eq!(err.0.code, ErrorCode::Conflict, "{err:?}");
     assert!(
         act(
-            state,
+            state.item_ops(),
             &idempotency,
             item_a.id.clone(),
             ItemVerb::Link,
@@ -650,8 +652,12 @@ async fn linking_a_worker_validates_target_ownership_and_keeps_views_consistent(
         .unwrap();
     let item_a_now = state.items.get(&item_a.id).await.unwrap();
     let item_b_now = state.items.get(&item_b.id).await.unwrap();
-    let a_workers = items::item_workers(core, &item_a_now).await.unwrap();
-    let b_workers = items::item_workers(core, &item_b_now).await.unwrap();
+    let a_workers = items::item_workers(core, &state.chats().state.faults, &item_a_now)
+        .await
+        .unwrap();
+    let b_workers = items::item_workers(core, &state.chats().state.faults, &item_b_now)
+        .await
+        .unwrap();
     assert!(
         a_workers.iter().any(|w| w.handle == owned_handle),
         "owned_worker 归 A：{a_workers:?}"
@@ -662,7 +668,6 @@ async fn linking_a_worker_validates_target_ownership_and_keeps_views_consistent(
     );
 
     let activity = state
-        .app
         .activity()
         .overview(ActivityQuery::default())
         .await
@@ -686,35 +691,34 @@ async fn linking_a_worker_validates_target_ownership_and_keeps_views_consistent(
     );
 
     // 8. 详情页与 Activity 一致：A 详情能看到手动挂上的 free_worker，B 详情看不到 owned_worker。
-    let (status_a, detail_a) = gateway
-        .get_json(&format!("/v1/matters/{}", item_a.id))
-        .await;
-    assert_eq!(status_a, 200, "{detail_a}");
-    let acts_a = detail_a["overview"]["activity"].as_array().unwrap();
+    let detail_a = state
+        .item_ops()
+        .show(item_a.id.clone(), ItemShowQuery::default())
+        .await
+        .expect("A 详情读得出");
+    let acts_a = detail_a.overview.map(|o| o.activity).unwrap_or_default();
     assert!(
         acts_a
             .iter()
-            .any(|entry| entry["task"]["handle"].as_str() == Some(free_handle.as_str())),
+            .any(|entry| entry.task.handle == free_handle.as_str()),
         "手动关联的无主 worker 应出现在 A 详情里：{acts_a:?}"
     );
-    let (status_b, detail_b) = gateway
-        .get_json(&format!("/v1/matters/{}", item_b.id))
-        .await;
-    assert_eq!(status_b, 200, "{detail_b}");
-    let acts_b = detail_b["overview"]["activity"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
+    let detail_b = state
+        .item_ops()
+        .show(item_b.id.clone(), ItemShowQuery::default())
+        .await
+        .expect("B 详情读得出");
+    let acts_b = detail_b.overview.map(|o| o.activity).unwrap_or_default();
     assert!(
         !acts_b
             .iter()
-            .any(|entry| entry["task"]["handle"].as_str() == Some(owned_handle.as_str())),
+            .any(|entry| entry.task.handle == owned_handle.as_str()),
         "A 的 worker 不应出现在 B 详情里：{acts_b:?}"
     );
 
     // 9. `--remove` 可以摘掉存量失效/冲突链接。
     let removed = act(
-        state,
+        state.item_ops(),
         &idempotency,
         item_b.id.clone(),
         ItemVerb::Link,
@@ -726,7 +730,7 @@ async fn linking_a_worker_validates_target_ownership_and_keeps_views_consistent(
 
     // 10. `mark_asked` 遇到已结案事项直接报错，不静默吞掉。
     act(
-        state,
+        state.item_ops(),
         &idempotency,
         item_b.id.clone(),
         ItemVerb::Done,
@@ -734,7 +738,7 @@ async fn linking_a_worker_validates_target_ownership_and_keeps_views_consistent(
     )
     .await
     .unwrap();
-    let err = mark_asked(state, &item_b.id)
+    let err = mark_asked(state.item_ops(), &item_b.id)
         .await
         .expect_err("已结案事项 mark_asked 必须报错");
     assert_eq!(err.0.code, ErrorCode::Conflict, "{err:?}");

@@ -170,6 +170,7 @@ pub async fn session_changes(
             .collect()
     });
     Ok(Json(
-        komo_app::memory::receipts::session_changes(&api.state, &id, runs.as_deref()).await?,
+        komo_app::memory::receipts::session_changes(api.state.memories(), &id, runs.as_deref())
+            .await?,
     ))
 }

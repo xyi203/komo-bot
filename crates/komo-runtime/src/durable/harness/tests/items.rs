@@ -1,16 +1,17 @@
-//! Item 的评论日志、向用户提问与答复、worker 与 Item 的绑定（`docs/lean.md` §7.2、§7.3、§7.5、§7.6）。
+//! Item 相关的执行保证（`docs/lean.md` §7.2、§7.3、§7.5、§7.6）：答复唤醒、worker 交回的提交内钩子、
+//! worker 与 Item 的绑定。评论日志、提问与答复的规则（去重、一个未答、撤回、过期 Run 被拒、重复答复）在
+//! komo-app 的 `item::notes`，这里只用 [`TestOrchestration`] 替身验证 runtime 给它的原语。
 //!
 //! 父的 Run 靠一个卡住的写工具 `slow` 保持在跑，测试在它卡着的时候以那条 Run 的身份调命令（同 `commands.rs`）。
 
 use std::sync::Arc;
+use std::time::Duration;
 
-use komo_kernel::protocol::item::NoteKind;
-use komo_kernel::types::ids::SessionId;
+use komo_kernel::durable::{ConversationId, Storage};
 use komo_kernel::types::task::TASK_STATUS_DONE;
 use serde_json::json;
 use tokio::sync::Notify;
 
-use super::super::orchestration::item::{self, Ask};
 use super::super::orchestration::{Reply, TASK_RESULT_ENTRY, task};
 use super::super::{CliCaller, ITEM_ANSWER_ENTRY, InboxItem, handle_of};
 use super::support::*;
@@ -27,17 +28,6 @@ fn spawn_request(prompt: &str, title: &str, item: Option<&str>) -> task::Request
         item: item.map(str::to_owned),
         workdir: None,
         keep_secs: None,
-    }
-}
-
-fn ask(question: &str, replace: Option<&str>) -> Ask {
-    Ask {
-        author: "agent:sess-1".into(),
-        session: SessionId::from_raw("sess-1"),
-        question: question.into(),
-        options: vec!["A. 立即回滚".into(), "B. 先观察 30 分钟".into()],
-        recommend: Some("B. 先观察 30 分钟".into()),
-        replace: replace.map(str::to_owned),
     }
 }
 
@@ -74,142 +64,13 @@ fn handle(reply: &Reply) -> String {
     handle_of(reply).unwrap_or_else(|| panic!("回话里没有句柄：{reply:?}"))
 }
 
-/// 问题落进评论日志、进"等你"清单；同一个请求键重发得到同一条；同一个 Item 已有未答的就拒，
-/// 报错写明怎么换（`--replace`）；换掉之后旧的那条有一条撤回的答复，清单里只剩新的。
-#[tokio::test(start_paused = true)]
-async fn a_question_is_logged_listed_deduplicated_and_only_one_may_be_open() {
-    let world = World::new();
-    let (engine, who, gate, _send) = parent_in_a_run(&world).await;
-    let first = world
-        .harness
-        .item_ask(
-            &engine,
-            &who,
-            "i-3",
-            ask("要不要现在回滚？", None),
-            "cli:run:1".into(),
-        )
-        .await
-        .unwrap()
-        .expect("问得出去");
-    assert_eq!(first.id, "q1");
-    assert_eq!(first.kind, NoteKind::Question);
-    assert_eq!(first.recommend.as_deref(), Some("B. 先观察 30 分钟"));
-    let again = world
-        .harness
-        .item_ask(
-            &engine,
-            &who,
-            "i-3",
-            ask("要不要现在回滚？", None),
-            "cli:run:1".into(),
-        )
-        .await
-        .unwrap()
-        .expect("同键重发");
-    assert_eq!(again, first, "同一个请求键得到同一条");
-
-    let refused = world
-        .harness
-        .item_ask(
-            &engine,
-            &who,
-            "i-3",
-            ask("换个问法", None),
-            "cli:run:2".into(),
-        )
-        .await
-        .unwrap()
-        .expect_err("同一个 Item 同时只有一个未答的问题");
-    assert!(refused.contains("i-3 已有未答的 #q1"), "{refused}");
-    assert!(refused.contains("--replace q1"), "{refused}");
-
-    let open = item::open_asks(&*world.storage_handle()).await.unwrap();
-    assert_eq!(open.len(), 1);
-    assert_eq!(open[0].0, "i-3");
-
-    let replaced = world
-        .harness
-        .item_ask(
-            &engine,
-            &who,
-            "i-3",
-            ask("换个问法", Some("q1")),
-            "cli:run:3".into(),
-        )
-        .await
-        .unwrap()
-        .expect("--replace 换掉未答的");
-    assert_eq!(replaced.id, "q3", "撤回也占一个序号");
-    let open = item::open_asks(&*world.storage_handle()).await.unwrap();
-    assert_eq!(open.len(), 1);
-    assert_eq!(open[0].1.id, "q3");
-    let log = item::notes_of(&*world.storage_handle(), "i-3")
-        .await
-        .unwrap();
-    assert_eq!(
-        log.iter().map(|note| note.id.as_str()).collect::<Vec<_>>(),
-        ["q1", "a2", "q3"]
-    );
-    gate.notify_one();
-    engine.close().await.unwrap();
-}
-
-/// 不在当前 Run 里不能问（后台留下的进程、已结束的 Run）。
-#[tokio::test(start_paused = true)]
-async fn asking_from_a_run_that_is_not_current_is_refused() {
-    let world = World::new();
-    let (engine, who, gate, _send) = parent_in_a_run(&world).await;
-    let stale = CliCaller {
-        conversation: CONV,
-        run: komo_kernel::durable::SubmissionId::new(who.run.get() + 1000),
-    };
-    let refused = world
-        .harness
-        .item_ask(
-            &engine,
-            &stale,
-            "i-3",
-            ask("回滚吗？", None),
-            "cli:stale:1".into(),
-        )
-        .await
-        .unwrap()
-        .expect_err("Run 已结束");
-    assert!(refused.contains("Run 已结束"), "{refused}");
-    gate.notify_one();
-    engine.close().await.unwrap();
-}
-
+/// 答复唤醒：在调用方的提交里往提问的会话放一条 `item.answer` 输入；会话正忙时排成内部 FollowUp，
+/// 不并进当前 Run（那一轮可能是无人值守的），等它收尾后单独起一轮。
 #[tokio::test(start_paused = true)]
 async fn an_answer_during_a_busy_run_starts_its_own_run() {
     let world = World::new();
-    let (engine, who, gate, _) = parent_in_a_run(&world).await;
-    let asked = world
-        .harness
-        .item_ask(
-            &engine,
-            &who,
-            "i-3",
-            ask("要现在回滚吗？", None),
-            "ask:1".into(),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-    world
-        .harness
-        .item_answer(
-            &engine,
-            "i-3",
-            "发布观察".into(),
-            &asked.id,
-            "先观察".into(),
-            None,
-        )
-        .await
-        .unwrap()
-        .unwrap();
+    let (engine, _who, gate, _) = parent_in_a_run(&world).await;
+    assert!(wake(&world, &engine, CONV, "[唤醒] 先观察", "item-answer:i-3:q1").await);
     assert!(matches!(
         world.inbox().await.items.as_slice(),
         [InboxItem::FollowUp { internal: true, entry: Some(entry), .. }] if entry.kind == ITEM_ANSWER_ENTRY
@@ -224,24 +85,12 @@ async fn an_answer_during_a_busy_run_starts_its_own_run() {
     engine.close().await.unwrap();
 }
 
-/// 答复写评论、把问题从清单里划掉，并唤醒提问的会话：唤醒的输入是 `item.answer`，那一轮按有人值守处理，
-/// 被点名的对外工具直接放行；再答一次不再唤醒。
+/// 答复唤醒的输入是 `item.answer`，那一轮按有人值守处理：会话空闲时自己起一轮，被点名的对外工具直接放行；
+/// 文字原样进模型的上下文；同一个 `request_id` 不重复放。
 #[tokio::test(start_paused = true)]
 async fn an_answer_wakes_the_asking_session_and_that_run_may_call_the_outward_tool() {
     let world = World::new();
-    let (engine, who, gate, send) = parent_in_a_run(&world).await;
-    let asked = world
-        .harness
-        .item_ask(
-            &engine,
-            &who,
-            "i-3",
-            ask("要不要现在回滚？", None),
-            "cli:run:1".into(),
-        )
-        .await
-        .unwrap()
-        .unwrap();
+    let (engine, _who, gate, send) = parent_in_a_run(&world).await;
     // 提问的这一轮结束。
     gate.notify_one();
     world
@@ -252,85 +101,113 @@ async fn an_answer_wakes_the_asking_session_and_that_run_may_call_the_outward_to
     // 唤醒的那一轮要调对外工具。
     world.script.calls(&[("c1", "send", json!({}))]);
     world.script.reply("已回滚");
-    let answered = world
-        .harness
-        .item_answer(
-            &engine,
-            "i-3",
-            "i-3「owl 发布观察」".into(),
-            "q1",
-            "B. 先观察 30 分钟".into(),
-            None,
-        )
-        .await
-        .unwrap()
-        .expect("答得出去");
-    assert!(answered.woke);
-    assert_eq!(answered.note.kind, NoteKind::Answer);
-    assert_eq!(answered.note.answer_of.as_deref(), Some(asked.id.as_str()));
+    let text =
+        "[唤醒 · 用户答复 i-3「owl 发布观察」 #q1] 问：要不要现在回滚？\n答：B. 先观察 30 分钟";
+    assert!(wake(&world, &engine, CONV, text, "item-answer:i-3:q1").await);
     world.until(|| async { send.runs() == 1 }).await;
     let woken = world.entries_of(ITEM_ANSWER_ENTRY).await;
     assert_eq!(woken.len(), 1);
     let messages = world.messages().await;
     assert!(
-        messages.iter().any(|message| {
-            message.is_user()
-                && text_of(message).contains("[唤醒 · 用户答复 i-3「owl 发布观察」 #q1]")
-                && text_of(message).contains("答：B. 先观察 30 分钟（推荐项）")
-        }),
+        messages
+            .iter()
+            .any(|message| message.is_user() && text_of(message).contains(text)),
         "{:?}",
         outline(&messages)
     );
-    assert!(
-        item::open_asks(&*world.storage_handle())
-            .await
-            .unwrap()
-            .is_empty()
-    );
 
-    // 再答：同样的话是同一条（不再唤醒）；不一样的话被拒。
-    let repeat = world
-        .harness
-        .item_answer(
-            &engine,
-            "i-3",
-            "i-3「owl 发布观察」".into(),
-            "q1",
-            "B. 先观察 30 分钟".into(),
-            None,
-        )
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(repeat.repeated && !repeat.woke);
-    let changed = world
-        .harness
-        .item_answer(
-            &engine,
-            "i-3",
-            "i-3「owl 发布观察」".into(),
-            "q1",
-            "A. 立即回滚".into(),
-            None,
-        )
-        .await
-        .unwrap()
-        .expect_err("答过的不改口");
-    assert!(changed.contains("#q1 已经答过了"), "{changed}");
+    // 同一个 request_id 再放：不会再起一轮。
+    assert!(wake(&world, &engine, CONV, text, "item-answer:i-3:q1").await);
+    world
+        .until(|| async { world.live().await.run.is_none() })
+        .await;
     assert_eq!(world.entries_of(ITEM_ANSWER_ENTRY).await.len(), 1);
-    let unknown = world
-        .harness
-        .item_answer(&engine, "i-3", "i-3".into(), "q9", "A".into(), None)
-        .await
-        .unwrap()
-        .expect_err("没有这个问题");
-    assert!(unknown.contains("没有问题 #q9"), "{unknown}");
     engine.close().await.unwrap();
 }
 
-/// worker 为 Item 工作：交回时 report 评论与 `task.result` 同一次提交写下（请求键同源），父照常被唤醒。
+/// 提问的会话已经不在了：不放输入，返回 `false`（调用方只记答复）。
 #[tokio::test(start_paused = true)]
-async fn a_worker_bound_to_an_item_writes_a_report_note_with_its_result() {
+async fn waking_a_conversation_that_is_gone_puts_nothing() {
+    let world = World::new();
+    let engine = world.open().await;
+    let gone = ConversationId::new(999);
+    assert!(!wake(&world, &engine, gone, "[唤醒]", "item-answer:i-3:q1").await);
+    assert!(world.entries_of(ITEM_ANSWER_ENTRY).await.is_empty());
+    engine.close().await.unwrap();
+}
+
+/// 在调用方的提交里放唤醒输入：同一次提交里的其他写入与输入一起落下或一起回滚。
+#[tokio::test(start_paused = true)]
+async fn the_wake_input_is_committed_with_the_callers_own_writes() {
+    let world = World::new();
+    let (engine, _who, gate, _) = parent_in_a_run(&world).await;
+    let harness = world.harness.clone();
+    let failed = engine
+        .commit(move |tx| {
+            Box::pin(async move {
+                tx.put_document(report_doc_address("i-3"), 1, json!({ "answered": true }))
+                    .await?;
+                harness
+                    .wake_with_user_answer(
+                        tx,
+                        CONV,
+                        json!({}),
+                        "[唤醒]".into(),
+                        "item-answer:i-3:q1".into(),
+                    )
+                    .await?;
+                Err::<(), _>(crate::durable::DurableError::rejected("回滚这一笔"))
+            })
+        })
+        .await;
+    assert!(failed.is_err());
+    assert!(world.inbox().await.items.is_empty(), "输入跟着提交回滚");
+    assert!(
+        world
+            .storage_handle()
+            .find_document(&report_doc_address("i-3"))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    gate.notify_one();
+    engine.close().await.unwrap();
+}
+
+/// 在 `conversation` 里以调用方提交的身份放一条答复唤醒输入，返回有没有放。
+async fn wake(
+    world: &World,
+    engine: &crate::durable::Engine,
+    conversation: ConversationId,
+    text: &str,
+    request_id: &str,
+) -> bool {
+    let harness = world.harness.clone();
+    let text = text.to_owned();
+    let request_id = request_id.to_owned();
+    engine
+        .commit(move |tx| {
+            Box::pin(async move {
+                harness
+                    .wake_with_user_answer(
+                        tx,
+                        conversation,
+                        json!({ "item": "i-3", "question": "q1", "answer": "先观察" }),
+                        text,
+                        request_id,
+                    )
+                    .await
+            })
+        })
+        .await
+        .expect("提交")
+}
+
+/// worker 为 Item 工作：交回时提交内钩子 `worker_reported` 在 `task.result` 同一次提交里被调，
+/// 带着 Item、短号、会话、正文与去重键（与 `task.result` 的请求键同源）；钩子写的 document 与交回的输入
+/// 一起可见，中间没有可观察的空档。父照常被唤醒。
+#[tokio::test(start_paused = true)]
+async fn a_worker_bound_to_an_item_runs_the_report_hook_with_its_result() {
     let world = World::new();
     world
         .script
@@ -349,28 +226,82 @@ async fn a_worker_bound_to_an_item_writes_a_report_note_with_its_result() {
         .unwrap();
     assert!(!started.is_error, "{started:?}");
     gate.notify_one();
-    // 交回的输入一出现，report 评论就已经在：两样在同一次提交里写下，中间没有可观察的空档。
+    // 交回的输入一出现，钩子写的 document 就已经在：两样在同一次提交里写下。
     world
         .until(|| async { world.entries_of(TASK_RESULT_ENTRY).await.len() == 1 })
         .await;
+    assert!(
+        world
+            .storage_handle()
+            .find_document(&report_doc_address("i-3"))
+            .await
+            .unwrap()
+            .is_some(),
+        "钩子在提交里写的 document 与 task.result 同时可见"
+    );
 
-    let log = item::notes_of(&*world.storage_handle(), "i-3")
-        .await
-        .unwrap();
-    assert_eq!(log.len(), 1, "{log:?}");
-    let report = &log[0];
-    assert_eq!(report.kind, NoteKind::Report);
-    assert_eq!(report.author, format!("task:{}", handle(&started)));
+    let reports = world.orch.reports.lock().unwrap().clone();
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    let report = &reports[0];
+    assert_eq!(report.item, "i-3");
+    assert_eq!(report.handle, handle(&started));
+    assert!(report.session.is_some());
     assert!(report.body.contains("「查空调」已完成"), "{}", report.body);
     assert!(report.body.contains("AC is on"), "{}", report.body);
-    assert!(report.session.is_some());
+    let child = world.child().await;
+    assert!(
+        report.key.starts_with(&format!("task-result:{child}:")),
+        "{}",
+        report.key
+    );
 
     engine.close().await.unwrap();
 }
 
-/// 不绑 Item 的 worker 交回不写评论。
+/// 钩子报错：整次收尾提交回滚，钩子写的 document 与 `task.result` 都不落（不会出现只有一边的状态）。
 #[tokio::test(start_paused = true)]
-async fn a_worker_without_an_item_writes_no_note() {
+async fn a_failing_report_hook_rolls_back_the_result_with_it() {
+    let world = World::new();
+    *world.orch.fail_report.lock().unwrap() = Some("记评论失败".into());
+    world
+        .script
+        .push_for("CHILD", Step::Reply(text_reply(&finished("AC is on"))));
+    let (engine, who, gate, _send) = parent_in_a_run(&world).await;
+    world
+        .harness
+        .worker_start(
+            &engine,
+            &who,
+            spawn_request("CHILD check the AC", "查空调", Some("i-3")),
+            "cli:run:w6".into(),
+        )
+        .await
+        .unwrap();
+    gate.notify_one();
+    world
+        .until(|| async { !world.orch.reports.lock().unwrap().is_empty() })
+        .await;
+    // 留出时间让失败的收尾提交与它之后的处理都走完。
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(
+        world.entries_of(TASK_RESULT_ENTRY).await.is_empty(),
+        "钩子报错时 task.result 不落"
+    );
+    assert!(
+        world
+            .storage_handle()
+            .find_document(&report_doc_address("i-3"))
+            .await
+            .unwrap()
+            .is_none(),
+        "钩子报错时它写的 document 不落"
+    );
+    engine.close().await.unwrap();
+}
+
+/// 不绑 Item 的 worker 交回不触发钩子。
+#[tokio::test(start_paused = true)]
+async fn a_worker_without_an_item_does_not_run_the_report_hook() {
     let world = World::new();
     world
         .script
@@ -390,11 +321,14 @@ async fn a_worker_without_an_item_writes_no_note() {
     world
         .until(|| async { world.entries_of(TASK_RESULT_ENTRY).await.len() == 1 })
         .await;
+    assert!(world.orch.reports.lock().unwrap().is_empty());
     assert!(
-        item::notes_of(&*world.storage_handle(), "i-3")
+        world
+            .storage_handle()
+            .find_document(&report_doc_address("i-3"))
             .await
             .unwrap()
-            .is_empty()
+            .is_none()
     );
     engine.close().await.unwrap();
 }

@@ -38,7 +38,9 @@ use super::tree::{
 };
 use super::{NewSession, SessionError};
 use crate::SystemClock;
-use crate::runtime::DurableCore;
+use crate::chat::ChatState;
+use crate::chat::interventions::FaultIndex;
+use crate::durable::DurableCore;
 use crate::test_support::FakeLlm;
 use crate::test_support::sample_snapshot;
 
@@ -151,6 +153,17 @@ impl ModelStream for Gate {
 }
 
 async fn open_at(home: &Path, stream: Arc<dyn ModelStream>) -> (Arc<DurableCore>, Arc<TestHooks>) {
+    let (core, hooks, _) = open_with_chat(home, stream).await;
+    (core, hooks)
+}
+
+/// 同 [`open_at`]，另外照 `App::assemble` 的次序在 `resume` 之前造 `ChatState`（订阅提交，
+/// faulted 索引才看得到之后每一次提交）。要读 `task_page` / `archive_expired_workers` 的测试用它，
+/// 把 `chat.faults` 传进去，而不是一个从不订阅的空索引。
+async fn open_with_chat(
+    home: &Path,
+    stream: Arc<dyn ModelStream>,
+) -> (Arc<DurableCore>, Arc<TestHooks>, Arc<ChatState>) {
     let hooks = TestHooks::new();
     let core = DurableCore::open(
         home,
@@ -163,25 +176,28 @@ async fn open_at(home: &Path, stream: Arc<dyn ModelStream>) -> (Arc<DurableCore>
     .await
     .expect("打开 DurableCore");
     hooks.storage.set(core.storage.clone()).ok();
+    let chat = ChatState::new(&core);
     core.resume();
-    (core, hooks)
+    (core, hooks, chat)
 }
 
 struct Fixture {
     dir: tempfile::TempDir,
     core: Arc<DurableCore>,
     hooks: Arc<TestHooks>,
+    chat: Arc<ChatState>,
     llm: Arc<FakeLlm>,
 }
 
 impl Fixture {
     async fn new(llm: Arc<FakeLlm>) -> Fixture {
         let dir = tempfile::tempdir().unwrap();
-        let (core, hooks) = open_at(dir.path(), llm.clone()).await;
+        let (core, hooks, chat) = open_with_chat(dir.path(), llm.clone()).await;
         Fixture {
             dir,
             core,
             hooks,
+            chat,
             llm,
         }
     }
@@ -1498,8 +1514,8 @@ mod task_list {
         core.create_session(spec).await.unwrap()
     }
 
-    async fn all(core: &DurableCore, all: bool) -> Vec<TaskSummary> {
-        core.task_page(all, None, None).await.unwrap().tasks
+    async fn all(core: &DurableCore, faults: &FaultIndex, all: bool) -> Vec<TaskSummary> {
+        core.task_page(faults, all, None, None).await.unwrap().tasks
     }
 
     fn row<'a>(tasks: &'a [TaskSummary], record: &SessionRecord) -> &'a TaskSummary {
@@ -1562,7 +1578,7 @@ mod task_list {
     async fn each_kind_of_task_session_shows_its_own_state_and_source() {
         let permits = Arc::new(Semaphore::new(0));
         let dir = tempfile::tempdir().unwrap();
-        let (core, _) = open_at(
+        let (core, _, chat) = open_with_chat(
             dir.path(),
             Arc::new(Gate {
                 inner: FakeLlm::finisher("好"),
@@ -1624,7 +1640,7 @@ mod task_list {
             .await
             .unwrap();
 
-        let tasks = all(&core, false).await;
+        let tasks = all(&core, &chat.faults, false).await;
         assert!(
             tasks.iter().all(|task| task.session.as_str() != home.id),
             "主会话不算任务"
@@ -1700,7 +1716,7 @@ mod task_list {
     async fn a_new_run_outranks_the_previous_blocked_hand_back() {
         let permits = Arc::new(Semaphore::new(0));
         let dir = tempfile::tempdir().unwrap();
-        let (core, _) = open_at(
+        let (core, _, chat) = open_with_chat(
             dir.path(),
             Arc::new(Gate {
                 inner: FakeLlm::finisher("好"),
@@ -1718,14 +1734,14 @@ mod task_list {
         )
         .await;
         assert_eq!(
-            row(&all(&core, false).await, &task).state,
+            row(&all(&core, &chat.faults, false).await, &task).state,
             TaskState::Waiting
         );
 
         core.submit_input(&task.id, InputRequest::new("接着做"))
             .await
             .unwrap();
-        let tasks = all(&core, false).await;
+        let tasks = all(&core, &chat.faults, false).await;
         let line = row(&tasks, &task);
         assert_eq!((line.state, line.outcome), (TaskState::Running, None));
     }
@@ -1736,7 +1752,7 @@ mod task_list {
     async fn archiving_a_running_worker_is_refused_unless_it_is_stopped_first() {
         let permits = Arc::new(Semaphore::new(0));
         let dir = tempfile::tempdir().unwrap();
-        let (core, _) = open_at(
+        let (core, _, chat) = open_with_chat(
             dir.path(),
             Arc::new(Gate {
                 inner: FakeLlm::finisher("好"),
@@ -1750,7 +1766,7 @@ mod task_list {
             .await
             .unwrap();
         assert_eq!(
-            row(&all(&core, false).await, &task).state,
+            row(&all(&core, &chat.faults, false).await, &task).state,
             TaskState::Running
         );
 
@@ -1773,13 +1789,13 @@ mod task_list {
         assert!(!archived.cancelled.is_empty(), "在跑的那一轮被取消");
         assert!(!core.is_busy(&task.id).await.unwrap());
         assert!(
-            all(&core, false)
+            all(&core, &chat.faults, false)
                 .await
                 .iter()
                 .all(|line| line.session.as_str() != task.id)
         );
         assert_eq!(
-            row(&all(&core, true).await, &task).state,
+            row(&all(&core, &chat.faults, true).await, &task).state,
             TaskState::Archived
         );
         // 幂等：再归档一次原样返回。
@@ -1795,7 +1811,7 @@ mod task_list {
         const DAY_MS: i64 = 86_400_000;
         let permits = Arc::new(Semaphore::new(0));
         let dir = tempfile::tempdir().unwrap();
-        let (core, _) = open_at(
+        let (core, _, chat) = open_with_chat(
             dir.path(),
             Arc::new(Gate {
                 inner: FakeLlm::finisher("好"),
@@ -1853,7 +1869,7 @@ mod task_list {
             first = first.min(core.session(&record.id).await.unwrap().last_message_ms());
         }
         assert!(
-            core.archive_expired_workers(first + 3 * DAY_MS - 1, 3)
+            core.archive_expired_workers(&chat.faults, first + 3 * DAY_MS - 1, 3)
                 .await
                 .unwrap()
                 .is_empty(),
@@ -1861,20 +1877,23 @@ mod task_list {
         );
         let due = i64::MAX / 2;
         assert!(
-            core.archive_expired_workers(due, 0)
+            core.archive_expired_workers(&chat.faults, due, 0)
                 .await
                 .unwrap()
                 .is_empty(),
             "保留期 0 = 不自动归档"
         );
 
-        let mut archived = core.archive_expired_workers(due, 3).await.unwrap();
+        let mut archived = core
+            .archive_expired_workers(&chat.faults, due, 3)
+            .await
+            .unwrap();
         archived.sort();
         let mut expected = vec![done.id.clone(), failed.id.clone()];
         expected.sort();
         assert_eq!(archived, expected);
 
-        let everything = all(&core, true).await;
+        let everything = all(&core, &chat.faults, true).await;
         assert_eq!(row(&everything, &done).state, TaskState::Archived);
         assert_eq!(row(&everything, &failed).state, TaskState::Archived);
         assert_eq!(row(&everything, &blocked).state, TaskState::Waiting);
@@ -1927,14 +1946,16 @@ mod task_list {
         }
 
         assert_eq!(
-            core.archive_expired_workers(latest + HOUR_MS, 0)
+            core.archive_expired_workers(&fixture.chat.faults, latest + HOUR_MS, 0)
                 .await
                 .unwrap(),
             vec![hourly.id.clone()],
             "给了 --keep 的照它，配置 0 只管没给的"
         );
         assert_eq!(
-            core.archive_expired_workers(i64::MAX / 2, 3).await.unwrap(),
+            core.archive_expired_workers(&fixture.chat.faults, i64::MAX / 2, 3)
+                .await
+                .unwrap(),
             vec![default.id.clone()],
             "--keep never 的永不自动归档"
         );
@@ -1954,19 +1975,25 @@ mod task_list {
 
         core.archive_session(&task.id, false).await.unwrap();
         assert_eq!(
-            row(&all(core, true).await, &task).state,
+            row(&all(core, &fixture.chat.faults, true).await, &task).state,
             TaskState::Archived
         );
         let back = core.restore_session(&task.id).await.unwrap();
         assert_eq!(back.lifecycle, SessionLifecycle::Active);
-        assert_eq!(row(&all(core, false).await, &task).state, TaskState::Idle);
+        assert_eq!(
+            row(&all(core, &fixture.chat.faults, false).await, &task).state,
+            TaskState::Idle
+        );
 
         core.remove_session(&task.id).await.unwrap();
         assert!(core.session(&task.id).await.unwrap().removed);
         let back = core.restore_session(&task.id).await.unwrap();
         assert_eq!(back.lifecycle, SessionLifecycle::Active);
         assert!(!back.removed, "拿回来的不再算删除");
-        assert_eq!(row(&all(core, false).await, &task).state, TaskState::Idle);
+        assert_eq!(
+            row(&all(core, &fixture.chat.faults, false).await, &task).state,
+            TaskState::Idle
+        );
     }
 
     /// 删除：逻辑删除（内容不动）并记 `removed`——默认清单不见、已归档的对话里也不见，只有 `all`
@@ -2001,9 +2028,9 @@ mod task_list {
             .await
             .unwrap();
 
-        let default = all(core, false).await;
+        let default = all(core, &fixture.chat.faults, false).await;
         assert!(default.iter().all(|line| line.session.as_str() != task.id));
-        let everything = all(core, true).await;
+        let everything = all(core, &fixture.chat.faults, true).await;
         assert_eq!(row(&everything, &task).state, TaskState::Deleted);
         assert_eq!(row(&everything, &kept).state, TaskState::Archived);
         assert_eq!(row(&everything, &chat).state, TaskState::Deleted);
@@ -2057,11 +2084,11 @@ mod task_list {
         let gone = plain(&fixture.core, NewSession::new("assistant").title("删了")).await;
         fixture.core.delete_session(&gone.id, true).await.unwrap();
 
-        let default = all(&fixture.core, false).await;
+        let default = all(&fixture.core, &fixture.chat.faults, false).await;
         assert_eq!(default.len(), 1);
         assert_eq!(default[0].session.as_str(), kept.id);
 
-        let everything = all(&fixture.core, true).await;
+        let everything = all(&fixture.core, &fixture.chat.faults, true).await;
         assert_eq!(everything.len(), 2);
         assert_eq!(row(&everything, &gone).state, TaskState::Archived);
         assert_eq!(row(&everything, &kept).state, TaskState::Idle);
@@ -2087,7 +2114,7 @@ mod task_list {
                 .await;
             }
         }
-        let full: Vec<String> = all(core, false)
+        let full: Vec<String> = all(core, &fixture.chat.faults, false)
             .await
             .into_iter()
             .map(|task| task.session.as_str().to_owned())
@@ -2099,7 +2126,7 @@ mod task_list {
         let mut pages = 0;
         loop {
             let page = core
-                .task_page(false, Some(2), cursor.as_ref())
+                .task_page(&fixture.chat.faults, false, Some(2), cursor.as_ref())
                 .await
                 .unwrap();
             assert!(page.tasks.len() <= 2);
@@ -2125,7 +2152,10 @@ mod task_list {
         assert_eq!(seen, sorted, "最新的在前");
 
         // 刚好一页装得下：没有下一页。
-        let page = core.task_page(false, Some(5), None).await.unwrap();
+        let page = core
+            .task_page(&fixture.chat.faults, false, Some(5), None)
+            .await
+            .unwrap();
         assert_eq!(page.tasks.len(), 5);
         assert!(page.next.is_none());
     }

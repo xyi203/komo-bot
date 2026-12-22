@@ -682,7 +682,7 @@ mod tests {
         );
     }
 
-    /// 对一台真的 Hindsight 走一遍：`KOMO_TEST_HINDSIGHT_URL=http://localhost:8888 cargo test -p komo-gateway
+    /// 对一台真的 Hindsight 走一遍：`KOMO_TEST_HINDSIGHT_URL=http://localhost:8888 cargo test -p komo-app
     /// --lib hindsight -- --ignored`。用一个临时 bank，跑完删掉。写入是排队提取的，召回最多等一分钟。
     #[tokio::test]
     #[ignore = "要一台在跑的 Hindsight"]

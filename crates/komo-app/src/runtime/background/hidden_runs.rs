@@ -12,10 +12,10 @@ use komo_kernel::durable::{SessionKind, SessionLifecycle, SessionRecord};
 use komo_kernel::traits::Shutdown;
 
 use crate::App;
-use crate::bot::look_around::LOOK_AROUND_JOB_PREFIX;
+use crate::builtin_jobs::LOOK_AROUND_JOB_PREFIX;
+use crate::worker::background_runs::delete_after;
 
 const SWEEP_EVERY: Duration = Duration::from_secs(3600);
-const DAY_MS: i64 = 86_400_000;
 
 /// 旧版侧栏按标题藏起来的那两种（`sidebar.tsx` 的 `HIDDEN_TITLES`）。
 const LEGACY_TITLES: [&str; 2] = ["主动看看", "watchdog"];
@@ -96,12 +96,6 @@ async fn migrate(state: &Arc<App>) {
     }
 }
 
-/// 到保留期了吗（`days` 为 0 = 永不）。
-pub(crate) fn delete_after(record: &SessionRecord, days: u32) -> Option<i64> {
-    (record.hidden && record.auto_delete && days > 0)
-        .then(|| record.created_at + i64::from(days) * DAY_MS)
-}
-
 async fn sweep(state: &Arc<App>) {
     let Ok(core) = state.core() else { return };
     let days = state.snapshot().execution.hidden_run_retention_days;
@@ -176,21 +170,5 @@ mod tests {
             "watchdog",
             "home"
         )));
-    }
-
-    #[test]
-    fn only_new_hidden_runs_expire() {
-        let mut new = record(SessionKind::Cron, "x", "cron:j");
-        new.created_at = 1_000;
-        assert_eq!(delete_after(&new, 14), None);
-        new.hidden = true;
-        assert_eq!(
-            delete_after(&new, 14),
-            None,
-            "存量迁移来的不带 auto_delete，不删"
-        );
-        new.auto_delete = true;
-        assert_eq!(delete_after(&new, 14), Some(1_000 + 14 * DAY_MS));
-        assert_eq!(delete_after(&new, 0), None);
     }
 }

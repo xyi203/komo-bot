@@ -25,9 +25,9 @@ use komo_kernel::protocol::http::{
 use komo_kernel::types::item::{Item, ItemLink};
 use komo_kernel::types::suggestion::SuggestionStatus;
 
-use crate::App;
-use crate::bot::bots::bot_of_session;
+use super::Activity;
 use crate::chat::session_ops as sessions;
+use crate::chat::sessions::bot_of_session;
 use crate::error::{OperationError, OperationResult};
 use crate::item as items;
 
@@ -77,9 +77,12 @@ struct ItemBucket {
 }
 
 /// `GET /v1/activity`。
-pub(crate) async fn overview(app: &App, query: ActivityQuery) -> OperationResult<ActivityResponse> {
-    let core = app.core()?;
-    let snapshot = app.snapshot();
+pub(crate) async fn overview(
+    activity: &Activity,
+    query: ActivityQuery,
+) -> OperationResult<ActivityResponse> {
+    let core = activity.base.core()?;
+    let snapshot = activity.base.snapshot();
     let default = snapshot.agent.default_bot.clone();
 
     let filter_bot = match query
@@ -104,9 +107,14 @@ pub(crate) async fn overview(app: &App, query: ActivityQuery) -> OperationResult
         None => None,
     };
 
-    let mut all_items = app.items.list(true).await.map_err(items::failure)?;
-    let data = items::ActivityData::load(app).await?;
-    let (waiting_on_you, asks) = items::attention(app, &all_items, &data).await?;
+    let mut all_items = activity
+        .base
+        .items
+        .list(true)
+        .await
+        .map_err(crate::item_manager::failure)?;
+    let data = items::ActivityData::load(&activity.items).await?;
+    let (waiting_on_you, asks) = items::attention(&activity.items, &all_items, &data).await?;
     items::show_open_asks(&mut all_items, &asks);
     let items::ActivityData {
         tasks,
@@ -182,7 +190,8 @@ pub(crate) async fn overview(app: &App, query: ActivityQuery) -> OperationResult
         ));
     }
 
-    let suggestions = app
+    let suggestions = activity
+        .base
         .suggestions
         .list(filter_bot.as_deref(), false)
         .await
@@ -419,23 +428,30 @@ fn page_done(done: &mut ActivityDone, query: &ActivityQuery) -> OperationResult<
 }
 
 /// `GET /v1/workers/{id}`：按 session ID 或短号直查单个 dispatched worker（含已自动归档的）。
-pub(crate) async fn worker_detail(app: &App, id: &str) -> OperationResult<WorkerDetailResponse> {
-    let core = app.core()?;
-    let Some(record): Option<SessionRecord> = items::find_worker_session(core, id).await? else {
+pub(crate) async fn worker_detail(
+    activity: &Activity,
+    id: &str,
+) -> OperationResult<WorkerDetailResponse> {
+    let core = activity.base.core()?;
+    let Some(record): Option<SessionRecord> =
+        crate::worker::item_check::find_worker_session(core, id).await?
+    else {
         return Err(OperationError::not_found(format!("worker `{id}`")));
     };
     let records = komo_runtime::durable::harness::orchestration::jobs::list(&*core.storage)
         .await
         .map_err(crate::chat::sessions::SessionError::from)?;
-    let mut task = core.task_summary_for(&record, &records).await?;
-    sessions::fill_goal_titles(app, std::slice::from_mut(&mut task)).await?;
+    let mut task = core
+        .task_summary_for(&activity.chats.state.faults, &record, &records)
+        .await?;
+    sessions::fill_goal_titles(&activity.chats, std::slice::from_mut(&mut task)).await?;
     task.last_message = core
         .last_words(&record)
         .await
         .ok()
         .filter(|words| !words.is_empty());
 
-    let snapshot = app.snapshot();
+    let snapshot = activity.base.snapshot();
     let default = snapshot.agent.default_bot.clone();
     let bot_id = bot_of_session(core, Some(&record.id), &default).await;
     let bot = bot_info(&snapshot, &bot_id);

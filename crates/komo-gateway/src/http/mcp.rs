@@ -18,7 +18,6 @@ use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use super::Api;
-use super::config::write_config;
 use super::error::{ApiFailure, ApiResult};
 
 /// 每台服务器此刻的样子：不等握手、不重连，给设置页的服务器表。
@@ -62,20 +61,13 @@ pub async fn set_server(
     Path(name): Path<String>,
     Json(request): Json<EnabledRequest>,
 ) -> ApiResult<Json<McpServersResponse>> {
-    write_config(&api, None, |config, _| {
-        Ok((
-            Some(komo_app::config::set_mcp_server_enabled(
-                config,
-                &name,
-                request.enabled,
-            )?),
-            None,
-        ))
-    })
-    .await?;
-    Ok(Json(McpServersResponse {
-        servers: api.state.mcp.views(),
-    }))
+    Ok(Json(
+        api.state
+            .app
+            .config_ops()
+            .set_mcp_server_enabled(&name, request.enabled)
+            .await?,
+    ))
 }
 
 /// 逐个工具开 / 关（持久，写 `disabled_tools`，不重连服务器）。关一个工具要求服务器列出过它（`GET /v1/mcp`
@@ -85,33 +77,13 @@ pub async fn set_tool(
     Path((name, tool)): Path<(String, String)>,
     Json(request): Json<EnabledRequest>,
 ) -> ApiResult<Json<McpServersResponse>> {
-    if !request.enabled {
-        let views = api.state.mcp.views();
-        let server = views
-            .iter()
-            .find(|server| server.name == name)
-            .ok_or_else(|| ApiFailure::not_found(format!("MCP 服务器 `{name}`")))?;
-        if !server.tools.iter().any(|listed| listed.name == tool) {
-            return Err(ApiFailure::invalid(format!(
-                "MCP 服务器 `{name}` 没有列出过工具 `{tool}`（还没连上，或名字不对）"
-            )));
-        }
-    }
-    write_config(&api, None, |config, _| {
-        Ok((
-            Some(komo_app::config::set_mcp_tool_enabled(
-                config,
-                &name,
-                &tool,
-                request.enabled,
-            )?),
-            None,
-        ))
-    })
-    .await?;
-    Ok(Json(McpServersResponse {
-        servers: api.state.mcp.views(),
-    }))
+    Ok(Json(
+        api.state
+            .app
+            .config_ops()
+            .set_mcp_tool_enabled(&name, &tool, request.enabled)
+            .await?,
+    ))
 }
 
 // ------------------------------------------------------------------ 网页里的 MCP 登录（OAuth）

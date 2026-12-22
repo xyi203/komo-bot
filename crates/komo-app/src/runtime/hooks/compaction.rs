@@ -9,7 +9,7 @@ use crate::agent::context::compaction::{SUMMARY_FOOTER, SUMMARY_INSTRUCTIONS, SU
 use komo_kernel::protocol::config::{CompactionConfig, ConfigSnapshot};
 use komo_runtime::durable::harness::{CompactionSettings, CompactionSetup, SummaryPrompt};
 
-use super::setup::Resolved;
+use crate::chat::agent_env::Resolved;
 
 /// 跟在 `<conversation>…</conversation>` 后面的指令（系统提示是 [`SUMMARY_INSTRUCTIONS`]）。
 const SUMMARY_REQUEST: &str = "上面是要压缩的工作记录，按系统提示的要求写摘要。只输出摘要正文。";

@@ -9,7 +9,7 @@ use komo_kernel::types::ids::SessionId;
 use komo_runtime::durable::harness::orchestration::jobs::{self, JobState};
 
 use crate::chat::sessions::{SessionError, kind_name, time_of};
-use crate::runtime::DurableCore;
+use crate::durable::DurableCore;
 
 /// 清单里脚本最多留几个字。
 const COMMAND_CHARS: usize = 120;

@@ -1,9 +1,11 @@
-//! `OrchestrationHooks` 的 Gateway 实现（`task` 要 agent / gateway 侧才有的东西；后台作业的进程）。
+//! `OrchestrationHooks` 的 App 实现（worker 交回要 agent / App 侧才有的东西；后台作业的进程）。
 //!
-//! - `check_effort`：只给 `effort` 时选定的模型只有 gateway 知道（Agent 的默认，或任务上一次的），
+//! - `check_effort`：只给 `effort` 时选定的模型只有 App 知道（Agent 的默认，或任务上一次的），
 //!   按它的档位校验（`EffortCapabilities`）。
 //! - `contract_block`：直接调 `komo_agent` 的 `task_contract_block`，免得两处文字漂移。
 //! - `stop_job`：委托给 [`JobRunner`]（进程、进程组、遗留进程核对都是它的事，`background/jobs.rs` 实现）。
+//! - `worker_reported`：worker 交回时在 runtime 的收尾提交闭包内写 Item 的 report 评论
+//!   （`item::notes::append_report`），与 `task.result` 同一次提交。
 //! - `boot` / `shutdown` / `detacher`：同样委托给它——启动时核对上一代遗留的进程、停机时终止进程组、
 //!   `bash` 转后台与 codemode 让出的接手方。
 
@@ -13,11 +15,13 @@ use async_trait::async_trait;
 use komo_kernel::durable::ConversationId;
 use komo_kernel::types::delegate::DelegateContract;
 use komo_kernel::types::model::Effort;
-use komo_runtime::durable::harness::{JobError, OrchestrationHooks};
+use komo_runtime::durable::harness::{JobError, OrchestrationHooks, WorkerReport};
+use komo_runtime::durable::{DurableError, Tx};
 use komo_tools::tools::detach::Detacher;
 
 use super::assemble::AppSlot;
-use super::hooks::{self, app_of};
+use super::hooks::app_of;
+use crate::chat::agent_env;
 
 /// 后台作业的进程那一半（`docs/slim.md` §5）：runtime 只管登记，进程归这里。
 ///
@@ -67,16 +71,18 @@ impl OrchestrationHooks for GatewayOrchestration {
         let config = app.snapshot();
         let core = app.core().map_err(|e| e.to_string())?;
         let mut chosen = match model {
-            Some(alias) => hooks::catalog_model(&config, alias).map_err(|e| e.to_string())?,
+            Some(alias) => agent_env::catalog_model(&config, alias).map_err(|e| e.to_string())?,
             None => {
-                let resolved = hooks::resolve(&app, &*core.storage, conversation, &config)
+                let resolved = agent_env::resolve(&app.base, &*core.storage, conversation, &config)
                     .await
                     .map_err(|e| e.to_string())?;
                 // 接着做的任务：它上一次用的模型；新派的：调用方 Agent 的默认模型。
                 if resolved.is_task() {
-                    resolved.model(&app, &config).map_err(|e| e.to_string())?
+                    resolved
+                        .model(&app.chats().windows, &config)
+                        .map_err(|e| e.to_string())?
                 } else {
-                    hooks::profile_model(&app, &config, &resolved.profile)
+                    agent_env::profile_model(&config, &resolved.profile)
                 }
             }
         };
@@ -111,6 +117,23 @@ impl OrchestrationHooks for GatewayOrchestration {
             .get(&id)
             .await
             .is_ok_and(|item| item.status.is_closed())
+    }
+
+    /// 在 runtime 的收尾提交里执行：只读写 document（`append_report`），不等 I/O、不做表读。
+    async fn worker_reported(
+        &self,
+        tx: &mut Tx,
+        report: WorkerReport<'_>,
+    ) -> Result<(), DurableError> {
+        crate::item::notes::append_report(
+            tx,
+            report.item,
+            report.handle,
+            report.session,
+            report.body,
+            report.key,
+        )
+        .await
     }
 
     async fn stop_job(&self, id: u64) -> Result<(), JobError> {

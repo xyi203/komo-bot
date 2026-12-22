@@ -6,17 +6,18 @@ use komo_kernel::protocol::http::{
 };
 use komo_kernel::types::bot_doc::{DocKey, SessionDocRevision};
 
-use crate::App;
-use crate::bot::bot_files::{ARCHIVE, MEMORY, SOUL, is_item};
+use super::Memories;
+use crate::bot_files::{ARCHIVE, MEMORY, SOUL, is_item};
 use crate::error::OperationResult;
 
 /// `GET /v1/sessions/{id}/memory-changes`；给了 `runs` 就只回这几轮的（网页首屏只要窗口里的那些轮，一轮结束只要那一轮）。
 pub async fn session_changes(
-    state: &App,
+    memories: &Memories,
     session: &str,
     runs: Option<&[&str]>,
 ) -> OperationResult<MemoryChangesResponse> {
-    let revisions = state
+    let revisions = memories
+        .base
         .bot_docs
         .repo()
         .session_revisions(session)
@@ -42,11 +43,19 @@ fn only(mut changes: Vec<RunMemoryChanges>, runs: Option<&[&str]>) -> Vec<RunMem
 
 /// 用户在对话之外改了 `SOUL.md`（网页编辑或终端 `komo soul edit`，不在任何一轮里）：在这个 bot 的主会话里放一行「改了身份说明」回执，
 /// 带对比与撤销（`ReplyReceipt::Soul`）。只给人看、不推送；投不进去只记日志。
-pub(crate) async fn say_soul_changed(state: &App, bot: &str, via: SoulEditVia, from: u32, to: u32) {
+pub(crate) async fn say_soul_changed(
+    memories: &Memories,
+    bot: &str,
+    via: SoulEditVia,
+    from: u32,
+    to: u32,
+) {
     use komo_kernel::types::reply::{ReceiptDocument, ReplyFrom, ReplyKind, ReplyReceipt};
 
     use crate::chat::chats::say::{Say, SaySource};
-    let Ok(core) = state.core() else { return };
+    let Ok(core) = memories.base.core() else {
+        return;
+    };
     let (main, _) = match core.main_session(bot).await {
         Ok(found) => found,
         Err(error) => {
@@ -76,7 +85,7 @@ pub(crate) async fn say_soul_changed(state: &App, bot: &str, via: SoulEditVia, f
                     "from": ReplyFrom {
                         builtin: Some("owner_edit".to_owned()),
                         name: format!("你{}改的", via.place()),
-                        at: Some(state.clock.now()),
+                        at: Some(memories.base.clock.now()),
                         ..ReplyFrom::default()
                     },
                     "receipt": receipt,
@@ -177,7 +186,7 @@ fn group(revisions: Vec<SessionDocRevision>) -> Vec<RunMemoryChanges> {
 /// 两行事实正文（去掉列表符号与日期）有多像：相邻字对的 Dice 系数，0 到 1。
 fn similarity(a: &str, b: &str) -> f64 {
     fn pairs(text: &str) -> std::collections::BTreeSet<(char, char)> {
-        let chars: Vec<char> = crate::bot::bot_files::fact_body(text)
+        let chars: Vec<char> = crate::bot_files::fact_body(text)
             .chars()
             .filter(|c| !c.is_whitespace())
             .collect();

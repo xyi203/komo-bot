@@ -2,13 +2,24 @@
 //! 一次性唤醒（`--after|--at`）、重复定时（`--every|--cron`、含条件等待 `--precheck --once --until`）、
 //! 内置 Tidy-up 清单与开关、Cron 触发与终态看客。
 //!
-//! 对外提供 [`Automations`] 门面；内部模块（`summary`、`schedule`、`watch`、`cron`、`cron_watch`）
-//! 只在 crate 内可见（除集成测试需要的 `App::durable_cron_target`）。
+//! 内置自动化的业务也在这里：主动看看（`look_around`、`look_around_precheck`）与每日整理（`tidy_up`）。
+//! 它们要改 bot 配置的那一小块（`bot::look_around::set`）归 `bot`，作业标识的纯判定在
+//! `crate::builtin_jobs`。
+//!
+//! 对外提供 [`Automations`]（`App::automations()`）；内部模块（`summary`、`schedule`、`watch`、`cron`、`cron_watch`）
+//! 只在 crate 内可见（除集成测试需要的 `Automations::durable_cron_target`）。
 
 pub(crate) mod cron;
 pub(crate) mod cron_watch;
+pub mod look_around;
+pub mod look_around_precheck;
+#[cfg(test)]
+mod look_around_precheck_tests;
 pub mod schedule;
 pub(crate) mod summary;
+pub mod tidy_up;
+#[cfg(test)]
+mod tidy_up_tests;
 pub(crate) mod watch;
 
 use std::sync::Arc;
@@ -34,36 +45,40 @@ use komo_runtime::durable::harness::orchestration::automation::{
 };
 use komo_store::{NewRunReceipt, TursoRunReceiptRepo};
 
-use crate::App;
-use crate::bot::tidy_up;
+use crate::base::Base;
+use crate::chat::Chats;
 use crate::chat::sessions::time_of;
+use crate::chat::{SessionError, agent_env};
+use crate::durable::DurableCore;
 use crate::error::{OperationError, OperationResult};
-use crate::item::{Caller as ItemCaller, ItemFailure};
-use crate::runtime::{DurableCore, SessionError, hooks};
+use crate::item_manager::{Caller as ItemCaller, ItemFailure};
 
 pub(crate) use summary::{cron_summary, summaries, tidy_summary, wake_summary};
 
 /// Automation 子系统的操作门面。
-#[derive(Clone)]
 pub struct Automations {
-    app: Arc<App>,
+    pub(crate) base: Arc<Base>,
+    pub(crate) chats: Arc<Chats>,
 }
 
 impl Automations {
-    pub fn new(app: Arc<App>) -> Self {
-        Self { app }
+    pub fn new(base: Arc<Base>, chats: Arc<Chats>) -> Self {
+        Self { base, chats }
     }
 
     pub async fn list(&self, all: bool) -> OperationResult<AutomationListResponse> {
         Ok(AutomationListResponse {
-            automations: summary::summaries(&self.app, all).await?,
+            automations: summary::summaries(self, all).await?,
         })
     }
 
     /// `komo tidy-up set --on|--off`：改 `[agents.<id>] tidy_up`，热重载生效。
-    pub async fn set_tidy_up(&self, request: TidyUpSetRequest) -> OperationResult<CommandReply> {
-        refuse_if_bot_turn(&self.app, request.caller.as_ref(), "改整理的设置").await?;
-        let snapshot = self.app.snapshot();
+    pub async fn set_tidy_up(
+        self: &Arc<Self>,
+        request: TidyUpSetRequest,
+    ) -> OperationResult<CommandReply> {
+        refuse_if_bot_turn(&self.base, request.caller.as_ref(), "改整理的设置").await?;
+        let snapshot = self.base.snapshot();
         let profile = match request
             .agent
             .as_deref()
@@ -77,7 +92,7 @@ impl Automations {
                 .clone(),
             None => snapshot.agent.default_profile().clone(),
         };
-        tidy_up::set_enabled(&self.app, &profile.id, request.enabled)
+        tidy_up::set_enabled(self, &profile.id, request.enabled)
             .await
             .map_err(OperationError::invalid)?;
         Ok(CommandReply {
@@ -132,7 +147,7 @@ impl Automations {
     }
 
     async fn create_once(&self, request: AutomationCreateRequest) -> OperationResult<CommandReply> {
-        let core = self.app.core()?;
+        let core = self.base.core()?;
         let Some(identity) = &request.caller else {
             return Err(OperationError::invalid(
                 "一次性 automation 要在 komo 起的那一轮的 shell 里登记（到点叫醒的就是那个会话）；\
@@ -205,7 +220,7 @@ impl Automations {
                         .collect()
                 });
             remember_receipt(
-                &self.app,
+                &self.base,
                 Some(identity),
                 request.request_key.as_str(),
                 RunReceiptKind::Automation,
@@ -227,7 +242,7 @@ impl Automations {
     ) -> OperationResult<CommandReply> {
         let hash = ContentHash::of_json(&request).map_err(internal)?;
         if let Some(found) = self
-            .app
+            .base
             .cron
             .lookup_request_key(request.request_key.as_str(), hash.as_str())
             .await
@@ -266,16 +281,16 @@ impl Automations {
         }
         let item = request.item.as_deref().map(ItemId::from_raw);
         if let Some(item) = &item {
-            self.app.items.get(item).await.map_err(item_failure)?;
+            self.base.items.get(item).await.map_err(item_failure)?;
         }
-        require_evidence(&self.app, request.caller.as_ref(), "automation.create").await?;
+        require_evidence(&self.base, request.caller.as_ref(), "automation.create").await?;
         let precheck = request
             .precheck
             .as_deref()
             .map(str::trim)
             .filter(|command| !command.is_empty());
         if precheck.is_some() {
-            precheck_stays_in_sandbox(&self.app, request.caller.as_ref()).await?;
+            precheck_stays_in_sandbox(&self.base, request.caller.as_ref()).await?;
         }
         let title = request
             .title
@@ -295,14 +310,14 @@ impl Automations {
         let until = request
             .until
             .as_deref()
-            .map(|raw| parse_until(raw, self.app.clock.now()))
+            .map(|raw| parse_until(raw, self.base.clock.now()))
             .transpose()
             .map_err(OperationError::invalid)?;
         let id = CronJobId::from_raw(
-            komo_kernel::types::ids::uuid_v7_at(self.app.clock.now()).to_string(),
+            komo_kernel::types::ids::uuid_v7_at(self.base.clock.now()).to_string(),
         );
         let mut job = schedule::build_job(
-            &self.app,
+            self,
             id,
             item,
             &title,
@@ -323,16 +338,16 @@ impl Automations {
             if request.once
                 && let Some(identity) = &request.caller
             {
-                let caller = resolve_caller(self.app.core()?, identity).await?;
+                let caller = resolve_caller(self.base.core()?, identity).await?;
                 job.wake = Some(caller.conversation);
             }
             // 截止与一次触发会改下一个槽位：重算。
             let zones = komo_runtime::cron::JiffZoneResolver::new();
-            job.advance(self.app.clock.now(), &zones)
+            job.advance(self.base.clock.now(), &zones)
                 .map_err(|error| OperationError::invalid(error.to_string()))?;
         }
         let (job, created) = match self
-            .app
+            .base
             .cron
             .create_idempotent(job, request.request_key.as_str(), hash.as_str())
             .await
@@ -349,7 +364,7 @@ impl Automations {
         if created {
             // 这一轮回复下面出一行「建了定时：…」（`docs/redesign-product.md` §4.2）。
             remember_receipt(
-                &self.app,
+                &self.base,
                 request.caller.as_ref(),
                 request.request_key.as_str(),
                 RunReceiptKind::Automation,
@@ -370,7 +385,7 @@ impl Automations {
                     record.origin.run, record.origin.command
                 );
                 AutomationDetail {
-                    summary: wake_summary(&self.app, &record).await?,
+                    summary: wake_summary(self, &record).await?,
                     prompt: record.note.clone(),
                     precheck: None,
                     origin: Some(origin),
@@ -387,12 +402,12 @@ impl Automations {
                 until: job.until,
             },
             Found::TidyUp(agent) => {
-                let listed = tidy_up::listed(&self.app)
+                let listed = tidy_up::listed(self)
                     .into_iter()
                     .find(|listed| listed.agent == agent)
                     .unwrap_or(tidy_up::Listed {
                         name: self
-                            .app
+                            .base
                             .snapshot()
                             .agent
                             .get(&agent)
@@ -422,7 +437,7 @@ impl Automations {
         session: Option<&SessionId>,
         run: Option<&RunId>,
     ) -> OperationResult<CommandReply> {
-        let core = self.app.core()?;
+        let core = self.base.core()?;
         let found = self.find(id).await?;
         match found {
             Found::Wake(record) => {
@@ -447,7 +462,7 @@ impl Automations {
                 "这是内置项，不能删：komo tidy-up set --agent {agent} --off 关掉它"
             ))),
             Found::Cron(job) => {
-                if crate::bot::look_around::is_builtin_job(job.id.as_str()) {
+                if crate::builtin_jobs::is_builtin_job(job.id.as_str()) {
                     return Err(OperationError::new(
                         ErrorCode::Denied,
                         "内置 automation 不能删：停用主动看看用 `komo look-around set --off`",
@@ -462,8 +477,8 @@ impl Automations {
                             run,
                             call: None,
                         });
-                require_evidence(&self.app, caller.as_ref(), "automation.remove").await?;
-                self.app.cron.remove(&job.id).await.map_err(internal)?;
+                require_evidence(&self.base, caller.as_ref(), "automation.remove").await?;
+                self.base.cron.remove(&job.id).await.map_err(internal)?;
                 Ok(CommandReply {
                     handle: Some(job.id.to_string()),
                     text: format!("已去掉 #{}「{}」", job.id, job.name),
@@ -472,11 +487,11 @@ impl Automations {
         }
     }
 
-    pub async fn run(&self, id: &str) -> OperationResult<CommandReply> {
+    pub async fn run(self: &Arc<Self>, id: &str) -> OperationResult<CommandReply> {
         let job = match self.find(id).await? {
             Found::Cron(job) => job,
             Found::TidyUp(agent) => {
-                let text = tidy_up::run_once(&self.app, &agent, true)
+                let text = tidy_up::run_once(self, &agent, true)
                     .await
                     .map_err(OperationError::invalid)?;
                 return Ok(CommandReply {
@@ -490,7 +505,7 @@ impl Automations {
                 ));
             }
         };
-        let fired = schedule::run_now(&self.app, &job.id).await?;
+        let fired = schedule::run_now(self, &job.id).await?;
         Ok(CommandReply {
             handle: Some(job.id.to_string()),
             text: format!(
@@ -506,7 +521,7 @@ impl Automations {
                 AutomationState::Fired { at } => vec![AutomationRun {
                     at: time_of(at),
                     status: "fired".into(),
-                    session: wake_summary(&self.app, &record).await?.session,
+                    session: wake_summary(self, &record).await?.session,
                     run: None,
                     error: None,
                 }],
@@ -514,7 +529,7 @@ impl Automations {
             },
             Found::TidyUp(_) => Vec::new(),
             Found::Cron(job) => self
-                .app
+                .base
                 .cron
                 .firings(&job.id, 20)
                 .await
@@ -533,11 +548,11 @@ impl Automations {
     }
 
     async fn find(&self, raw: &str) -> OperationResult<Found> {
-        let core = self.app.core()?;
+        let core = self.base.core()?;
         let wanted = raw.trim().trim_start_matches('#');
         if let Some(agent_ref) = wanted.strip_prefix("tidy-up:") {
             let profile = self
-                .app
+                .base
                 .snapshot()
                 .agent
                 .resolve_ref(agent_ref)
@@ -556,7 +571,7 @@ impl Automations {
         if hit.len() == 1 {
             return Ok(Found::Wake(hit.remove(0).clone()));
         }
-        let jobs = self.app.cron.list().await.map_err(internal)?;
+        let jobs = self.base.cron.list().await.map_err(internal)?;
         let mut matched: Vec<&CronJob> = jobs
             .iter()
             .filter(|job| job.id.as_str() == wanted)
@@ -573,12 +588,6 @@ impl Automations {
         Err(OperationError::not_found(format!(
             "automation #{wanted}（`komo automation list` 看现有的）"
         )))
-    }
-}
-
-impl App {
-    pub fn automations(self: &Arc<Self>) -> Automations {
-        Automations::new(Arc::clone(self))
     }
 }
 
@@ -682,20 +691,20 @@ pub(crate) fn parse_until(raw: &str, now: jiff::Timestamp) -> Result<jiff::Times
 /// 预检命令在默认 bot 的环境里原样执行，不经模型。登记它的是另一个受限沙箱里的 bot 时拒绝：
 /// 否则它借一条预检就能跑出自己的沙箱。
 async fn precheck_stays_in_sandbox(
-    app: &App,
+    base: &Base,
     caller: Option<&CallerIdentity>,
 ) -> OperationResult<()> {
     let Some(identity) = caller else {
         return Ok(());
     };
-    let agent = app
+    let agent = base
         .core()?
         .storage
         .session(identity.session.as_str())
         .await
         .map_err(internal)?
         .and_then(|session| session.agent);
-    let snapshot = app.snapshot();
+    let snapshot = base.snapshot();
     let profile = agent.as_deref().and_then(|id| snapshot.agent.get(id));
     match profile {
         Some(profile)
@@ -740,14 +749,14 @@ async fn resolve_caller(
 }
 
 async fn refuse_if_bot_turn(
-    app: &App,
+    base: &Base,
     caller: Option<&CallerIdentity>,
     what: &str,
 ) -> OperationResult<()> {
     let Some(identity) = caller else {
         return Ok(());
     };
-    if started_by_bot(app, &identity.run).await {
+    if started_by_bot(base, &identity.run).await {
         return Err(OperationError::new(
             ErrorCode::Denied,
             format!("这一轮是别的 bot 的消息起的，不能{what}；需要的话在答复里说明，由用户来改"),
@@ -756,8 +765,8 @@ async fn refuse_if_bot_turn(
     Ok(())
 }
 
-async fn started_by_bot(app: &App, run: &RunId) -> bool {
-    let Ok(core) = app.core() else {
+async fn started_by_bot(base: &Base, run: &RunId) -> bool {
+    let Ok(core) = base.core() else {
         return false;
     };
     let Some(first) = legacy_ids::submission_of(run) else {
@@ -782,7 +791,7 @@ async fn started_by_bot(app: &App, run: &RunId) -> bool {
 
 /// 改 automation 要有用户原话作证据（同事项的承诺类动词）：终端里（没有调用方）不要。
 async fn require_evidence(
-    app: &App,
+    base: &Base,
     caller: Option<&CallerIdentity>,
     verb: &str,
 ) -> OperationResult<()> {
@@ -791,28 +800,28 @@ async fn require_evidence(
     } else {
         "建 automation"
     };
-    refuse_if_bot_turn(app, caller, what).await?;
+    refuse_if_bot_turn(base, caller, what).await?;
     let (session, run) = match caller {
         Some(identity) => (Some(identity.session.clone()), Some(identity.run.clone())),
         None => (None, None),
     };
     let background_task = match &session {
-        Some(session) => item_gate(app, session).await?,
+        Some(session) => item_gate(base, session).await?,
         None => false,
     };
     let caller = ItemCaller::new(session, run, background_task).map_err(item_failure)?;
-    app.items
+    base.items
         .commitment_evidence(&caller, verb)
         .await
         .map_err(item_failure)?;
     Ok(())
 }
 
-async fn item_gate(app: &App, session: &SessionId) -> OperationResult<bool> {
-    let core = app.core()?;
+async fn item_gate(base: &Base, session: &SessionId) -> OperationResult<bool> {
+    let core = base.core()?;
     let record = core.session(session.as_str()).await?;
-    let snapshot = app.snapshot();
-    let resolved = hooks::resolve(app, &*core.storage, record.current_branch, &snapshot)
+    let snapshot = base.snapshot();
+    let resolved = agent_env::resolve(base, &*core.storage, record.current_branch, &snapshot)
         .await
         .map_err(|error| OperationError::invalid(error.to_string()))?;
     let mode = match resolved.profile.memory {
@@ -843,7 +852,7 @@ fn item_failure(error: ItemFailure) -> OperationError {
 }
 
 async fn remember_receipt(
-    app: &App,
+    base: &Base,
     caller: Option<&CallerIdentity>,
     request_key: &str,
     kind: RunReceiptKind,
@@ -865,8 +874,8 @@ async fn remember_receipt(
         title: title.to_owned(),
         detail: detail.to_owned(),
     };
-    if let Err(error) = TursoRunReceiptRepo::new(app.db.clone())
-        .add(receipt, app.clock.now())
+    if let Err(error) = TursoRunReceiptRepo::new(base.db.clone())
+        .add(receipt, base.clock.now())
         .await
     {
         tracing::warn!(%error, kind, "回执没记上");

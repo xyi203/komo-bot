@@ -13,7 +13,7 @@ use komo_kernel::durable::storage::{
 };
 use komo_kernel::durable::{
     AssistantMessage, ContentBlock, ConversationId, ConversationRecord, Cursor, DocumentAddress,
-    DocumentId, DocumentRecord, EntryId, EntryRecord, MemoryStorage, Message, Page,
+    DocumentId, DocumentRecord, DocumentScope, EntryId, EntryRecord, MemoryStorage, Message, Page,
     ROOT_CONVERSATION_ID, ScanOrder, Seq, SessionRecord, StopReason, Storage, StorageError,
     StorageWrite, SubmissionId, SubmissionRecord, TaskId, TaskRecord, derive_context,
 };
@@ -33,7 +33,9 @@ use komo_kernel::types::turn::LlmError;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
+use crate::durable::error::DurableError;
 use crate::durable::tests::support::{Log, TokioClock};
+use crate::durable::tx::Tx;
 use crate::durable::{Engine, EngineOptions, Registry};
 use komo_llm::{ModelRequest, ModelStream};
 use komo_tools::recovery::{ChildProcess, IdentityProbe, Liveness, ProcessProbe};
@@ -41,7 +43,7 @@ use komo_tools::recovery::{ChildProcess, IdentityProbe, Liveness, ProcessProbe};
 use super::super::hooks::{
     AgentHooks, AgentSetup, HarnessDeps, HookError, PromptSection, RunBudget, ToolEnv, ToolSet,
 };
-use super::super::orchestration::{JobError, OrchestrationHooks};
+use super::super::orchestration::{JobError, OrchestrationHooks, WorkerReport};
 use super::super::{CompactionSettings, CompactionSetup, SummaryPrompt};
 use super::super::{Harness, LiveState};
 
@@ -833,6 +835,31 @@ pub struct TestOrchestration {
     pub item_briefs: Mutex<std::collections::HashMap<String, String>>,
     /// `item_closed` 答「已结案」的 Item id。
     pub closed_items: Mutex<std::collections::HashSet<String>>,
+    /// `worker_reported` 被问到的，按先后。
+    pub reports: Mutex<Vec<RecordedReport>>,
+    /// 有值就让 `worker_reported` 在写完 document 之后返回这个错误（整次提交应当回滚）。
+    pub fail_report: Mutex<Option<String>>,
+}
+
+/// 一次 `worker_reported` 收到的 [`WorkerReport`]（拥有的副本）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecordedReport {
+    pub item: String,
+    pub handle: String,
+    pub session: Option<SessionId>,
+    pub body: String,
+    pub key: String,
+}
+
+/// `worker_reported` 替身在提交里写的 document 的 kind：测试读它判断"钩子的写入有没有跟着提交落下"。
+pub const REPORT_DOC_KIND: &str = "test.worker_report";
+
+pub fn report_doc_address(item: &str) -> DocumentAddress {
+    DocumentAddress {
+        kind: REPORT_DOC_KIND.to_owned(),
+        scope: DocumentScope::Session,
+        key: Some(item.to_owned()),
+    }
 }
 
 impl TestOrchestration {
@@ -866,6 +893,32 @@ impl OrchestrationHooks for TestOrchestration {
 
     async fn item_closed(&self, item: &str) -> bool {
         self.closed_items.lock().unwrap().contains(item)
+    }
+
+    async fn worker_reported(
+        &self,
+        tx: &mut Tx,
+        report: WorkerReport<'_>,
+    ) -> Result<(), DurableError> {
+        self.reports.lock().unwrap().push(RecordedReport {
+            item: report.item.to_owned(),
+            handle: report.handle.to_owned(),
+            session: report.session.clone(),
+            body: report.body.to_owned(),
+            key: report.key.to_owned(),
+        });
+        // 钩子在提交闭包里写 document：和 `task.result` 同落或同不落。
+        tx.put_document(
+            report_doc_address(report.item),
+            1,
+            json!({ "key": report.key, "handle": report.handle }),
+        )
+        .await?;
+        let failure = self.fail_report.lock().unwrap().clone();
+        match failure {
+            Some(message) => Err(DurableError::rejected(message)),
+            None => Ok(()),
+        }
     }
 
     async fn stop_job(&self, id: u64) -> Result<(), JobError> {

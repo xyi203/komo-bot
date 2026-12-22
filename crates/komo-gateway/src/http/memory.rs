@@ -17,7 +17,7 @@ pub async fn recall(
     State(api): State<Api>,
     Json(request): Json<MemoryRecallRequest>,
 ) -> ApiResult<Json<MemoryRecallResponse>> {
-    Ok(Json(ops::recall(&api.state, request).await?))
+    Ok(Json(ops::recall(api.state.memories(), request).await?))
 }
 
 /// `POST /v1/memory/retain`
@@ -25,7 +25,7 @@ pub async fn retain(
     State(api): State<Api>,
     Json(request): Json<MemoryRetainRequest>,
 ) -> ApiResult<Json<MemoryRetainResponse>> {
-    Ok(Json(ops::retain(&api.state, request).await?))
+    Ok(Json(ops::retain(api.state.memories(), request).await?))
 }
 
 /// `POST /v1/memory/forget`
@@ -33,7 +33,7 @@ pub async fn forget(
     State(api): State<Api>,
     Json(request): Json<komo_kernel::protocol::http::MemoryForgetRequest>,
 ) -> ApiResult<Json<komo_kernel::protocol::http::CommandReply>> {
-    let text = komo_app::memory::docs::forget(&api.state, request).await?;
+    let text = komo_app::memory::docs::forget(api.state.memories(), request).await?;
     Ok(Json(komo_kernel::protocol::http::CommandReply {
         handle: None,
         text,
@@ -45,7 +45,7 @@ pub async fn edit(
     State(api): State<Api>,
     Json(request): Json<komo_kernel::protocol::http::MemoryEditRequest>,
 ) -> ApiResult<Json<komo_kernel::protocol::http::CommandReply>> {
-    let text = komo_app::memory::docs::edit(&api.state, request).await?;
+    let text = komo_app::memory::docs::edit(api.state.memories(), request).await?;
     Ok(Json(komo_kernel::protocol::http::CommandReply {
         handle: None,
         text,
@@ -57,7 +57,7 @@ pub async fn read(
     State(api): State<Api>,
     Json(request): Json<komo_kernel::protocol::http::MemoryReadRequest>,
 ) -> ApiResult<Json<komo_kernel::protocol::http::CommandReply>> {
-    let text = komo_app::memory::docs::read(&api.state, request).await?;
+    let text = komo_app::memory::docs::read(api.state.memories(), request).await?;
     Ok(Json(komo_kernel::protocol::http::CommandReply {
         handle: None,
         text,
@@ -70,7 +70,7 @@ pub async fn provider(
     State(api): State<Api>,
     Query(query): Query<ProviderMemoryQuery>,
 ) -> ApiResult<Json<ProviderMemoryList>> {
-    Ok(Json(ops::list(&api.state, query).await))
+    Ok(Json(ops::list(api.state.memories(), query).await))
 }
 
 /// `POST /v1/memory/migrate`：内置记忆 → Hindsight，一次性、可重跑。
@@ -78,5 +78,5 @@ pub async fn migrate(
     State(api): State<Api>,
     Json(request): Json<MemoryMigrateRequest>,
 ) -> ApiResult<Json<MemoryMigrateResponse>> {
-    Ok(Json(ops::migrate(&api.state, request).await?))
+    Ok(Json(ops::migrate(api.state.memories(), request).await?))
 }

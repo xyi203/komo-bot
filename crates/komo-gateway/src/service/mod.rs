@@ -8,8 +8,9 @@
 //! ```
 //!
 //! 存储只有一套（`docs/storage-durable.md`）：`durable.db`（harness 的 entry / task / submission）与
-//! `aux.db`（cron / memory / 幂等键等辅助表；`deliveries` 表还在库里，不再读写）。恢复由引擎开库时的 reconciliation 与
-//! [`komo_app::chat::sessions::lifecycle::boot`] 负责，后台循环在 [`durable::background`]。
+//! `aux.db`（cron / memory / 幂等键等辅助表；`deliveries` 表还在库里，不再读写）。业务那半（开库、装配、
+//! 恢复、后台循环）在 [`komo_app::boot`]，次序的理由写在那里；这里只管接入层：实例锁、监听、发现文件、
+//! Telegram 与 HTTP。
 
 pub mod state;
 pub mod units;
@@ -26,15 +27,15 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use komo_app::boot::{Boot, BootError, BootOptions};
 use komo_app::config::{ConfigHolder, LoadOptions};
-use komo_kernel::traits::{Clock, LlmClient, Shutdown, Tool};
-use komo_llm::EffortCapabilities;
-use komo_store::Db;
+use komo_app::notify::Notifier;
+use komo_kernel::traits::{Clock, LlmClient, Shutdown};
 
 use crate::http::Api;
 use crate::lock::{DiscoveryFile, GatewayDiscovery, InstanceLock, LockError, random_token};
 
-use state::{Assembly, GatewayState, SystemClock};
+use state::{Assembly, GatewayState, OperatorNotifier, SystemClock};
 
 /// 停机时给手上的任务多少时间收尾（§8.7「给正在完成的工具短暂收尾时间」）。
 const DRAIN: std::time::Duration = std::time::Duration::from_secs(10);
@@ -51,6 +52,15 @@ pub enum ServiceError {
     Listen { addr: String, message: String },
     #[error("装配失败：{0}")]
     Assemble(String),
+}
+
+impl From<BootError> for ServiceError {
+    fn from(error: BootError) -> Self {
+        match error {
+            BootError::Store(message) => ServiceError::Store(message),
+            BootError::Assemble(message) => ServiceError::Assemble(message),
+        }
+    }
 }
 
 /// 起一台 Gateway 要的东西。
@@ -109,13 +119,8 @@ impl Running {
     /// 正常停机（§8.7）：**先停止接收新执行**，给手上的收尾时间，再删发现文件、放锁。
     pub async fn stop(self) {
         self.shutdown.cancel();
-        // 引擎收尾：先终止监听的进程组（登记留给下一代启动时收）、封住受理、等 invocation 走完、
-        // 关库（放掉 Turso 的文件锁）。
-        match tokio::time::timeout(DRAIN, self.state.durable.close()).await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => tracing::warn!(%error, "durable.db 没有干净地关掉"),
-            Err(_) => tracing::warn!("durable.db 收尾超时，下次启动从 checkpoint 继续"),
-        }
+        // 引擎收尾（先停监听进程组、封住受理、等 invocation 走完、关库）在 app 那边。
+        komo_app::boot::close_durable(&self.state.durable, DRAIN).await;
         self.discovery.remove();
         self.lock.release();
         tracing::info!("Gateway 已停止");
@@ -158,107 +163,56 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
         None => InstanceLock::acquire(&home, &instance_id, clock.now())?,
     };
 
-    // 2b. 数据目录的骨架。**`workspaces/` 必须真的存在**：它是会话默认的 cwd（§12），
-    //     少了它每一次 shell 的 spawn 都以 ENOENT 失败，而报错只会说是程序
-    //     起不来——一个把人引偏的结论。建不出来不让整台 Gateway 起来：别的工具照常，
-    //     这一条报在日志里（与向量端点的处理同一个取舍）。
-    if let Err(error) = std::fs::create_dir_all(&snapshot.paths.workspaces_dir) {
-        tracing::warn!(
-            dir = %snapshot.paths.workspaces_dir.display(),
-            %error,
-            "工作目录建不出来，shell 会在这一步上失败"
-        );
-    }
-
-    // 3. 打开 aux.db（cron / 投递 / memory / 幂等键这些辅助表，toasty + Turso MVCC；Turso 对 db 文件持进程
-    //    独占锁，所以这一步也再证一次只有一个实例）；`durable.db` 在下面随工具一起打开。
-    let db_path = home.join(state::AUX_DB_FILE);
-    let db = Db::connect(&db_path)
-        .await
-        .map_err(|error| ServiceError::Store(format!("{}：{error}", db_path.display())))?;
-
-    // 4. 装配。
-    // 转后台的接手方要等整份状态才造得出来：`bash` 先拿着空槽，`wire` 再接上。
-    let detach_slot = Arc::new(komo_tools::tools::detach::DetachSlot::default());
-    let (tools, codemode, mcp) = build_tools(&config, &instance_id, &detach_slot).await;
-
-    // 钩子要等 `GatewayState` 造好才找得到它，环用槽断开（`app::runtime::assemble`）。
-    let state_slot = komo_app::runtime::assemble::new_slot();
-    let stream = options
-        .stream
-        .clone()
-        .unwrap_or_else(|| state::build_stream(&snapshot, &config, &EffortCapabilities::builtin()));
-    let core = komo_app::runtime::DurableCore::open(
-        &home,
-        Arc::clone(&clock),
-        stream,
-        komo_app::runtime::assemble::build_hooks(&state_slot),
-        komo_app::runtime::assemble::build_orchestration(&state_slot),
-        codemode.clone(),
-    )
-    .await
-    .map_err(|error| ServiceError::Store(format!("durable.db：{error}")))?;
-
-    let state = match GatewayState::assemble(Assembly {
+    // 3. 开库、造工具、开 `DurableCore`（`workspaces/` 目录、aux.db、durable.db 都在这一段）。
+    let boot = Boot::open(BootOptions {
         home: home.clone(),
         config: Arc::clone(&config),
-        caps: EffortCapabilities::builtin(),
-        db: db.clone(),
-        durable: core.clone(),
         clock: Arc::clone(&clock),
         instance_id: instance_id.clone(),
-        token: token.clone(),
+        #[cfg(any(test, feature = "test-support"))]
+        scripted_tools: match options.stream.as_deref() {
+            Some(stream) => komo_app::test_support::scripted_stream(stream),
+            None => false,
+        },
+        stream: options.stream,
         llm: options.llm,
         memory_backend: options.memory_backend,
-        shared_home: options.shared_home.clone(),
-        tools,
-        codemode,
-        mcp,
+        shared_home: options.shared_home,
+        prepared_migration,
     })
-    .await
-    {
-        Ok(state) => state,
-        Err(error) => {
-            let _ = core.close().await;
-            return Err(ServiceError::Assemble(error.to_string()));
-        }
-    };
+    .await?;
+
+    // 4. 接入层的通知出口（要 `aux.db` 句柄，所以排在开库之后、装配 `App` 之前），再装配并做迁移收尾。
+    let push = Arc::new(crate::push::PushService::new(
+        &home,
+        boot.db().clone(),
+        Arc::clone(&config),
+        Arc::clone(&clock),
+    ));
+    let telegram = Arc::new(crate::telegram::Telegram::from_config(
+        &config,
+        &home.join("runtime"),
+    ));
+    let notifier: Arc<dyn Notifier> = Arc::new(OperatorNotifier::new(
+        Arc::clone(&push),
+        Arc::clone(&telegram),
+        Arc::clone(&config),
+    ));
+    let booted = boot.assemble(notifier).await?;
+    let state = GatewayState::assemble(Assembly {
+        app: Arc::clone(&booted.app),
+        token: token.clone(),
+        push,
+        telegram,
+    });
 
     if let Some(telemetry) = options.telemetry {
         let _ = state.telemetry.set(telemetry);
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    if test_support::scripted_stream(core.harness.deps().stream.as_ref()) {
-        state.app.enable_scripted_tools();
-    }
-
-    // Phase 2：在任何恢复或同步定时前把 durable.db / aux.db / Hindsight 里的旧 agent id 迁成 UUID。
-    if let Err(error) = komo_app::bot::migrate::finish(&state.app, prepared_migration)
-        .await
-        .map_err(ServiceError::Store)
-    {
-        let _ = core.close().await;
-        return Err(error);
-    }
-
+    // 引擎恢复：订阅与看客先就位，再 `core.resume()`（次序见 `Booted::recover`）。
     let shutdown = Shutdown::new();
-    // 把 `App` 交给钩子，然后才开始调度（编排走 harness，后台作业由 `JobRunner` 接）。
-    komo_app::runtime::assemble::wire(&state_slot, &state.app, &detach_slot);
-    // 重启时的订阅顺序（W4a）：**订阅与看客都在引擎恢复之前就位**，恢复里结算的 run（崩溃时在飞的）
-    // 产生的终态帧才不会落在没人听的空档里。顺序有讲究：
-    //   1. feed——提交 → SSE 帧（看客读的就是它推进 hub 的帧）；
-    //   2. faulted 任务的提醒订阅（回放放后台任务里做）；
-    //   3. blob 引用检查——恢复一开始 `execute` 阶段的任务会把读不到的输出当成"没有结果"重判，
-    //      所以要先让这些任务 `faulted`；
-    //   4. 看客与未结算输入的小任务（`wait_submission` 内部会 `resume`，所以排在 3 之后）。
-    komo_app::chat::feed::spawn(&core, &state.app.hub, &shutdown).await;
-    komo_app::chat::chats::attention::spawn(&state.app, &shutdown);
-    komo_app::chat::sessions::lifecycle::boot(&state.app).await;
-    komo_app::runtime::background::watch::reattach(&state.app).await;
-    core.resume();
-    // 窗口探测放后台，不挡 `Gateway 就绪`。
-    state.spawn_window_probes();
+    let _ = booted.recover(&shutdown).await;
 
     // 5. 绑监听——发现文件里要写真实地址，所以端口必须先定下来。
     let listen = options
@@ -293,16 +247,8 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
         },
     )?;
 
-    // 7. aux.db 的**第一次写**：只建不写的新文件，Turso 在同一进程里重开会报
-    //    `database is locked`（实测；写过一次就好）。生产里重启是新进程，不受影响；测试里
-    //    `stop` 后同一数据目录重起要靠这一下。
-    if let Err(error) = state.warm_aux_db().await {
-        tracing::warn!(%error, "aux.db 的首次写没做成");
-    }
-    komo_app::bot::look_around::sync_jobs(&state.app).await;
-
-    // 8. 后台循环：feed 与看客已在 `core.resume()` 之前起好（上面），这里只起 resume 之后的。
-    komo_app::runtime::background::spawn(&state.app, &shutdown);
+    // 7–8. aux.db 的首次写、主动看看定时同步、后台循环（`Booted::start_background`）。
+    booted.start_background(&shutdown).await;
     // Telegram 备用入口的长轮询（接入层任务，没配就不起，`docs/telegram.md`）。
     crate::telegram::spawn(&state, &shutdown);
 
@@ -335,81 +281,6 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
         discovery,
         lock,
     })
-}
-
-/// codemode 的 worker：当前这个可执行文件的 `__codemode-worker` 子命令，启动时解析一次
-/// （`docs/codemode.md` §3）。测试进程自己不是 `komo`，用进程内 worker。
-#[cfg(not(any(test, feature = "test-support")))]
-fn codemode_worker() -> Option<komo_tools::codemode::Worker> {
-    match komo_tools::codemode::Worker::current_exe() {
-        Ok(worker) => Some(worker),
-        Err(error) => {
-            tracing::warn!(%error, "找不到自己的可执行文件：这台 Gateway 不挂 codemode");
-            None
-        }
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn codemode_worker() -> Option<komo_tools::codemode::Worker> {
-    Some(komo_tools::codemode::Worker::in_process())
-}
-
-/// 脚本里调的内置工具（read / edit / bash）。`codemode` 随 worker 一起装配（`docs/codemode.md` §3），worker 交给执行器。
-/// MCP 的连接留在 [`komo_tools::mcp::McpHub`] 里，后台连：连上的服务器受理 Run 时再把工具挂进来。
-async fn build_tools(
-    config: &Arc<ConfigHolder>,
-    instance_id: &str,
-    detach_slot: &Arc<komo_tools::tools::detach::DetachSlot>,
-) -> (
-    Vec<Arc<dyn Tool>>,
-    Option<komo_tools::codemode::Worker>,
-    Arc<komo_tools::mcp::McpHub>,
-) {
-    use komo_tools::tools::{BashTool, EditTool, ReadTool};
-
-    let snapshot = config.current();
-    let registry = Arc::new(komo_tools::recovery::ChildRegistry::new(
-        snapshot.paths.runtime_dir.join("children"),
-    ));
-    let registration = komo_tools::tools::process::ChildRegistration {
-        registry: Arc::clone(&registry),
-        executor: komo_kernel::types::ids::ExecutorId::from_raw(instance_id.to_string()),
-    };
-
-    // §7 唯一的硬限制：komo 自己的状态不许被 edit 改，shell 里只读挂载（§8.10）。名单只依赖数据
-    // 目录与 start-only 的路径，启动时算一次就够——热重载换不动它们。
-    let protected = state::protected_paths(&snapshot, config.home());
-    let mut tools: Vec<Arc<dyn Tool>> = vec![
-        Arc::new(ReadTool::new()),
-        Arc::new(EditTool::new().protecting(protected.clone())),
-        Arc::new(
-            BashTool::new()
-                .registered(registration.clone())
-                .protecting(protected.clone())
-                .with_komo_home(config.home().to_path_buf())
-                .detaching(Arc::clone(detach_slot)),
-        ),
-    ];
-    // MCP（`docs/mcp.md` §2.2）：启动时每台服务器后台连，**不等握手**，这里一个 MCP 工具也不挂。
-    // 连上的工具在受理 Run 时挂进同一份目录（`GatewayState::refresh_mcp`），之后与内置工具走
-    // 同一条落账的路；被接续的 Run 调到时执行器自己等（`ToolExecutor::await_mcp`）。
-    let mcp = Arc::new(komo_tools::mcp::McpHub::start(
-        &snapshot.mcp,
-        &config.secrets(),
-        config.home(),
-    ));
-    // 测试专用的工具（`gate` / `unsure`，见 `test_support`）：只在测试为这个数据目录装过
-    // 时才有，生产构建里这一行不存在。
-    #[cfg(any(test, feature = "test-support"))]
-    tools.extend(test_support::test_tools(config.home()));
-
-    // djs 引擎纯内存零 I/O，没有直接文件访问；文件读写一律走工具（由 edit / read 各自把关）。
-    let codemode = codemode_worker();
-    if codemode.is_some() {
-        tools.push(Arc::new(komo_tools::tools::CodemodeTool::new()));
-    }
-    (tools, codemode, mcp)
 }
 
 /// `komo gateway --foreground` 的主流程：起来，等停机信号，收尾。

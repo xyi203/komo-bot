@@ -12,20 +12,43 @@
 //! 4. 只在启动时生效的那一组键：照常完成其余部分，然后**明确报告**它们需要
 //!    `komo gateway restart`。
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
-use crate::config::ConfigError;
+use async_trait::async_trait;
 use komo_kernel::protocol::config::KeyPath;
-use komo_kernel::protocol::http::{ConfigReloadResponse, McpServerStatus};
+use komo_kernel::protocol::http::{ConfigReloadResponse, ErrorCode, McpServerStatus};
 
 use crate::App;
-use crate::error::OperationError;
+use crate::config::{ConfigError, ConfigReload};
+use crate::error::{OperationError, OperationResult};
+
+/// [`ConfigReload`] 的实现：握着 `Weak<App>`（`App` 自己持有它，不能握强引用成环）。
+/// `App::assemble` 用 `Arc::new_cyclic` 接上；`App` 已经释放（停机中）时 [`ConfigReload::reload`] 报明确的错。
+pub(crate) struct AppReloader {
+    app: Weak<App>,
+}
+
+impl AppReloader {
+    pub(crate) fn new(app: Weak<App>) -> Self {
+        AppReloader { app }
+    }
+}
+
+#[async_trait]
+impl ConfigReload for AppReloader {
+    async fn reload(&self) -> OperationResult<ConfigReloadResponse> {
+        let app = self.app.upgrade().ok_or_else(|| {
+            OperationError::new(ErrorCode::Internal, "Gateway 正在停止，配置没有重载")
+        })?;
+        reload(&app).await
+    }
+}
 
 /// 每秒看一眼三个文件的 mtime。
 pub const POLL: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// 走一遍 §3 的四步（应用层入口）。
-pub async fn reload(app: &Arc<App>) -> Result<ConfigReloadResponse, OperationError> {
+pub async fn reload(app: &Arc<App>) -> OperationResult<ConfigReloadResponse> {
     match app.config.reload() {
         Ok(report) => {
             tracing::info!(
@@ -69,7 +92,7 @@ async fn apply(app: &Arc<App>, changed: &[KeyPath]) -> Vec<McpServerStatus> {
         app.spawn_window_probes();
     }
     app.refresh_skills_prompt();
-    crate::bot::look_around::sync_jobs(app).await;
+    crate::automation::look_around::sync_jobs(app.automations()).await;
     mcp
 }
 

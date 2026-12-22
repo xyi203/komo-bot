@@ -12,7 +12,7 @@
 
 use std::sync::Arc;
 
-use komo_kernel::protocol::http::{ItemActionRequest, ItemAddRequest};
+use komo_kernel::protocol::http::{ErrorCode, ItemActionRequest, ItemAddRequest};
 use komo_kernel::traits::{Clock, ItemRepo, RepoError, SessionEvents, StoreError};
 use komo_kernel::types::ids::{ItemId, RunId, SessionId};
 use komo_kernel::types::item::{
@@ -20,9 +20,14 @@ use komo_kernel::types::item::{
 };
 use komo_kernel::types::memory::{Evidence, EvidenceRef, Provenance};
 
-use super::{MAX_CONTENT_CHARS, MAX_DESCRIPTION_CHARS};
+use crate::error::OperationError;
 use crate::evidence::run_user_evidence;
 use crate::secrets::looks_like_secret;
+
+/// 事项文字的长度上限（字符）。
+pub(crate) const MAX_CONTENT_CHARS: usize = 300;
+/// 说明的字数上限（字符）。说明不进注入行，可以写成几行；到点（定时）做的事就取它。
+pub(crate) const MAX_DESCRIPTION_CHARS: usize = 8000;
 
 /// 事项操作的失败。
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -42,6 +47,20 @@ pub enum ItemFailure {
 impl From<StoreError> for ItemFailure {
     fn from(error: StoreError) -> Self {
         ItemFailure::Ledger(error.to_string())
+    }
+}
+
+/// 事项失败对应的操作错误（HTTP 与 CLI 共用）。
+pub(crate) fn failure(error: ItemFailure) -> OperationError {
+    match error {
+        // 起点不对：请求读得懂，是它与此刻的状态对不上。
+        ItemFailure::Rule(error @ ItemError::NotAllowed { .. }) => {
+            OperationError::new(ErrorCode::Conflict, error.to_string())
+        }
+        ItemFailure::Rule(error) => OperationError::invalid(error.to_string()),
+        ItemFailure::Invalid(message) => OperationError::invalid(message),
+        ItemFailure::Repo(error) => error.into(),
+        ItemFailure::Ledger(message) => OperationError::new(ErrorCode::Internal, message),
     }
 }
 

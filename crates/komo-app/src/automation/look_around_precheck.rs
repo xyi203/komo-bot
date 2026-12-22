@@ -13,7 +13,8 @@ use komo_kernel::durable::records::SessionKind;
 use komo_kernel::types::digest::ContentHash;
 use serde::{Deserialize, Serialize};
 
-use crate::App;
+use super::Automations;
+use crate::base::Base;
 use crate::chat::chats::say::{Say, SaySource};
 
 /// 连续这么多次真跑都没有产出就降频。
@@ -51,23 +52,24 @@ pub fn load_state(dir: &Path) -> PrecheckState {
 
 pub fn save_state(dir: &Path, state: &PrecheckState) {
     let text = serde_json::to_string_pretty(state).expect("PrecheckState 可序列化");
-    if let Err(error) = super::bot_files::atomic_write(&state_path(dir), &text) {
+    if let Err(error) = crate::bot_files::atomic_write(&state_path(dir), &text) {
         tracing::warn!(%error, "主动看看的预检状态没写下来");
     }
 }
 
 /// 这一槽要不要跑：`Some(原因)` = 不跑（调度器记成 skipped 并留痕）。
-pub async fn precheck(state: &App, agent: &str, now: Timestamp) -> Option<String> {
-    let dir = state.bot_files(agent).dir().to_path_buf();
+pub async fn precheck(automations: &Automations, agent: &str, now: Timestamp) -> Option<String> {
+    let base = &automations.base;
+    let dir = base.bot_files(agent).dir().to_path_buf();
     let mut st = load_state(&dir);
-    let snapshot = state.snapshot();
-    let zone = super::owner_time::owner_zone(&snapshot);
+    let snapshot = base.snapshot();
+    let zone = crate::owner_time::owner_zone(&snapshot);
     let today = now.to_zoned_datetime(zone.clone()).date();
 
     // 上一次真跑有没有产出：之后有没有新建议。
     if st.pending {
         let since = Timestamp::from_millisecond(st.last_run_ms).unwrap_or(Timestamp::UNIX_EPOCH);
-        let produced = state
+        let produced = base
             .suggestions
             .list(Some(agent), true)
             .await
@@ -82,12 +84,12 @@ pub async fn precheck(state: &App, agent: &str, now: Timestamp) -> Option<String
             st.quiet_runs = st.quiet_runs.saturating_add(1);
             if st.quiet_runs >= QUIET_STREAK && !st.throttled {
                 st.throttled = true;
-                announce_throttle(state, agent, st.quiet_runs).await;
+                announce_throttle(base, agent, st.quiet_runs).await;
             }
         }
     }
 
-    let fingerprint = fingerprint(state, agent, today).await;
+    let fingerprint = fingerprint(base, agent, today).await;
     let decision = if st.fingerprint.as_deref() == Some(fingerprint.as_str()) {
         Some("自上次以来事项、worker、定时与 git 都没有变化".to_owned())
     } else if st.throttled
@@ -111,8 +113,8 @@ pub async fn precheck(state: &App, agent: &str, now: Timestamp) -> Option<String
 }
 
 /// 在这个 bot 的主对话里说一句降频了（同一天同一个 bot 只说一次）。
-async fn announce_throttle(state: &App, agent: &str, runs: u32) {
-    let Ok(core) = state.core() else { return };
+async fn announce_throttle(base: &Base, agent: &str, runs: u32) {
+    let Ok(core) = base.core() else { return };
     let Ok((record, _)) = core.main_session(agent).await else {
         return;
     };
@@ -124,7 +126,7 @@ async fn announce_throttle(state: &App, agent: &str, runs: u32) {
         source: SaySource::Cron,
         key: format!(
             "look-around-throttle:{agent}:{}",
-            state.clock.now().as_millisecond()
+            base.clock.now().as_millisecond()
         ),
         data: serde_json::json!({ "lookAround": true, "throttled": true }),
     };
@@ -135,17 +137,17 @@ async fn announce_throttle(state: &App, agent: &str, runs: u32) {
 
 /// 不调模型的指纹：事项、这个 bot 的 worker、用户建的定时、工作目录的 git 状态，再加上用户时区的
 /// 日期（闲置事项靠时间流逝才算出来，同一天没变化才跳过）。
-async fn fingerprint(state: &App, agent: &str, today: jiff::civil::Date) -> String {
+async fn fingerprint(base: &Base, agent: &str, today: jiff::civil::Date) -> String {
     let mut parts: Vec<String> = vec![format!("date:{today}")];
 
-    if let Ok(items) = state.items.list(false).await {
+    if let Ok(items) = base.items.list(false).await {
         parts.push(format!(
             "items:{}",
             serde_json::to_string(&items).unwrap_or_default()
         ));
     }
 
-    if let Ok(core) = state.core()
+    if let Ok(core) = base.core()
         && let Ok(sessions) = core.list_sessions(false).await
     {
         let mut workers: Vec<String> = sessions
@@ -163,10 +165,10 @@ async fn fingerprint(state: &App, agent: &str, today: jiff::civil::Date) -> Stri
         parts.push(format!("workers:{}", workers.join(",")));
     }
 
-    if let Ok(jobs) = state.cron.list().await {
+    if let Ok(jobs) = base.cron.list().await {
         let mut rows: Vec<String> = jobs
             .iter()
-            .filter(|job| !super::look_around::is_builtin_job(job.id.as_str()))
+            .filter(|job| !crate::builtin_jobs::is_builtin_job(job.id.as_str()))
             .map(|job| {
                 format!(
                     "{}:{}:{:?}:{:?}",
@@ -178,7 +180,7 @@ async fn fingerprint(state: &App, agent: &str, today: jiff::civil::Date) -> Stri
         parts.push(format!("cron:{}", rows.join(",")));
     }
 
-    let workspace = state
+    let workspace = base
         .snapshot()
         .agent
         .get(agent)

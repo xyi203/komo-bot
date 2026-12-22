@@ -415,15 +415,21 @@ async fn report(
             .as_deref()
             .map(komo_kernel::types::ids::SessionId::from_raw);
         let body = report_text(&doc.title, outcome, &text, run, tx.now(), continued);
-        super::item::append_report(
-            tx,
-            item,
-            &short_handle(conversation.get()),
-            session,
-            body,
-            format!("task-result:{conversation}:{first}"),
-        )
-        .await?;
+        let key = format!("task-result:{conversation}:{first}");
+        generation
+            .deps()
+            .orchestration
+            .worker_reported(
+                tx,
+                super::WorkerReport {
+                    item,
+                    handle: &short_handle(conversation.get()),
+                    session,
+                    body: &body,
+                    key: &key,
+                },
+            )
+            .await?;
     }
 
     // 父不在了就没有可交回的对象；不能因此让这次收尾失败（失败路径会再走一遍这里）。

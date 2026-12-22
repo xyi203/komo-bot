@@ -15,6 +15,8 @@ pub mod lifecycle;
 pub mod runs;
 pub mod search;
 #[cfg(test)]
+mod search_tests;
+#[cfg(test)]
 mod session_tests;
 pub mod titles;
 pub mod tree;
@@ -32,7 +34,7 @@ use komo_kernel::types::status::{RunState, SessionState};
 use komo_runtime::durable::harness::{InboxItem, SubmitError};
 use komo_runtime::durable::{ConversationOwnership, DurableError, Tx};
 
-use crate::runtime::DurableCore;
+use crate::durable::DurableCore;
 use agent_doc::AgentDoc;
 
 /// 来源 `home`：主会话的 `source`（旧 komo 的 `HOME_ORIGIN`）。
@@ -102,6 +104,26 @@ impl From<std::io::Error> for SessionError {
     }
 }
 
+impl From<SessionError> for crate::error::OperationError {
+    fn from(error: SessionError) -> Self {
+        use crate::error::OperationError;
+        use komo_kernel::protocol::http::ErrorCode;
+        match error {
+            SessionError::NotFound(what) => OperationError::not_found(what),
+            SessionError::Invalid(message) => OperationError::invalid(message),
+            SessionError::NotOpen(state) => OperationError::session_not_open(state),
+            SessionError::Busy(message) | SessionError::Conflict(message) => {
+                OperationError::new(ErrorCode::Conflict, message)
+            }
+            SessionError::RequestKeyConflict(key) => OperationError::new(
+                ErrorCode::RequestKeyConflict,
+                format!("请求键 {key} 已经用于另一条内容不同的输入"),
+            ),
+            SessionError::Internal(message) => OperationError::new(ErrorCode::Internal, message),
+        }
+    }
+}
+
 /// `sessions.lifecycle` → 协议里的 [`SessionState`]。
 pub fn state_of(lifecycle: SessionLifecycle) -> SessionState {
     match lifecycle {
@@ -119,6 +141,32 @@ pub(super) fn ensure_open(record: &SessionRecord) -> Result<(), SessionError> {
         Ok(())
     } else {
         Err(SessionError::NotOpen(state))
+    }
+}
+
+/// 任务会话的短号：`#` 加子 conversation 的 6 位短号（worker 清单、会话搜索与任务标签共用）。
+pub(crate) fn task_handle(conversation: ConversationId) -> String {
+    format!(
+        "#{}",
+        komo_kernel::types::handle::short_handle(conversation.get())
+    )
+}
+
+/// 一个会话归哪个 bot；没有会话或读不出来的算默认 bot。
+pub(crate) async fn bot_of_session(
+    core: &DurableCore,
+    session: Option<&str>,
+    default: &str,
+) -> String {
+    let Some(session) = session else {
+        return default.to_owned();
+    };
+    match core.storage.session(session).await {
+        Ok(Some(record)) => core
+            .bot_of(&record, default)
+            .await
+            .unwrap_or_else(|_| default.to_owned()),
+        _ => default.to_owned(),
     }
 }
 

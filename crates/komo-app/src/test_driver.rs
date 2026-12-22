@@ -1,6 +1,6 @@
 //! 无端口进程内全链路验收测试驱动（`docs/crate.md` §6）。
 //!
-//! 不启动 gateway、不绑定任何端口（不调 `TcpListener::bind` / `axum::serve` / `service::start`）、
+//! 不启动 gateway、不绑定任何端口（不调 `TcpListener::bind` / `axum::serve` / `service::start`），走 `boot` 同一条业务启动序列、
 //! 不需要 Telegram 与 OIDC，在进程内用临时目录上的真实 `TursoStorage`（`durable.db`）+ `Db`（`aux.db`）、
 //! 自包含假模型 [`ScriptedStream`]、[`RecordingNotifier`] 与现有真实 Durable runtime 走完完整产品闭环：
 //!
@@ -31,26 +31,20 @@ use komo_kernel::protocol::http::{
     TaskSummary, WorkerStartRequest,
 };
 use komo_kernel::protocol::sse::{SseEvent, SseFrame};
-use komo_kernel::traits::{Clock, LlmClient, Shutdown, Tool, TurnDriver};
+use komo_kernel::traits::{Clock, LlmClient, Shutdown, TurnDriver};
 use komo_kernel::types::ids::{ItemId, RequestKey, RunId, SessionId};
 use komo_kernel::types::item::{ItemStatus, ItemVerb};
 use komo_kernel::types::model::{ModelConfig, TokenUsage};
 use komo_kernel::types::turn::{LlmError, TurnRequest};
-use komo_llm::{EffortCapabilities, ModelRequest, ModelStream};
+use komo_llm::{ModelRequest, ModelStream};
 use komo_runtime::durable::harness::Harness;
-use komo_store::Db;
-use komo_tools::mcp::McpHub;
-use komo_tools::tools::{BashTool, EditTool, ReadTool};
 use tokio::sync::{Notify, broadcast};
 
-use crate::chat::feed;
+use crate::App;
+use crate::boot::{Boot, BootOptions};
 use crate::chat::submit::InputRequest;
 use crate::idempotency::Idempotency;
 use crate::notify::RecordingNotifier;
-use crate::runtime::DurableCore;
-use crate::runtime::assemble::{build_hooks, build_orchestration, new_slot, wire};
-use crate::runtime::background;
-use crate::{AUX_DB_FILE, App, AppAssembly, protected_paths};
 
 const DEFAULT_BOT_ID: &str = "01950000-0000-7000-8000-000000000001";
 const TEST_TIMEOUT: Duration = Duration::from_secs(15);
@@ -287,7 +281,7 @@ impl ModelStream for ScriptedStream {
     }
 }
 
-/// 进程内无端口测试驱动：复用真实 [`App::assemble`] 与真实 [`DurableCore`]。
+/// 进程内无端口测试驱动：复用真实的 [`crate::boot`] 启动序列（`App::assemble` + `DurableCore`）。
 struct AppTestDriver {
     _dir: tempfile::TempDir,
     app: Arc<App>,
@@ -304,67 +298,35 @@ impl AppTestDriver {
         write_minimal_home(home);
 
         let config = Arc::new(ConfigHolder::load(&LoadOptions::at(home)).expect("load config"));
-        let snapshot = config.current();
-        let db = Db::connect(&home.join(AUX_DB_FILE))
-            .await
-            .expect("open aux.db");
-        let clock: Arc<dyn Clock> = Arc::new(RealClock);
-        let detach_slot = Arc::new(komo_tools::tools::detach::DetachSlot::default());
-        let protected = protected_paths(&snapshot, home);
-        let tools: Vec<Arc<dyn Tool>> = vec![
-            Arc::new(ReadTool::new()),
-            Arc::new(EditTool::new().protecting(protected.clone())),
-            Arc::new(
-                BashTool::new()
-                    .protecting(protected)
-                    .with_komo_home(home.to_path_buf())
-                    .detaching(Arc::clone(&detach_slot)),
-            ),
-        ];
-        let mcp = Arc::new(McpHub::start(&snapshot.mcp, &config.secrets(), home));
-
-        let slot = new_slot();
         let stream = ScriptedStream::new();
         let notifier = Arc::new(RecordingNotifier::default());
-        let core = DurableCore::open(
-            home,
-            Arc::clone(&clock),
-            Arc::clone(&stream) as Arc<dyn ModelStream>,
-            build_hooks(&slot),
-            build_orchestration(&slot),
-            None,
-        )
-        .await
-        .expect("open durable.db");
 
-        let app = App::assemble(AppAssembly {
+        // 与 Gateway 同一条启动序列（`boot`）：工具、codemode、迁移收尾、attention、lifecycle、
+        // look_around 都由它负责，这里只注入模型、通知与共享目录。
+        let boot = Boot::open(BootOptions {
             home: home.to_path_buf(),
             config,
-            caps: EffortCapabilities::builtin(),
-            db,
-            durable: Arc::clone(&core),
-            clock,
+            clock: Arc::new(RealClock),
             instance_id: "in-process-acceptance".into(),
+            stream: Some(Arc::clone(&stream) as Arc<dyn ModelStream>),
             llm: Some(Arc::new(UnusedLlmClient)),
             memory_backend: None,
             shared_home: Some(home.join("shared-home")),
-            tools,
-            codemode: None,
-            mcp,
-            notifier: Arc::clone(&notifier) as Arc<dyn crate::notify::Notifier>,
+            prepared_migration: None,
+            scripted_tools: false,
         })
         .await
-        .expect("assemble app");
-
-        wire(&slot, &app, &detach_slot);
+        .expect("open boot");
+        let booted = boot
+            .assemble(Arc::clone(&notifier) as Arc<dyn crate::notify::Notifier>)
+            .await
+            .expect("assemble app");
 
         let shutdown = Shutdown::new();
-        let feed_started = feed::spawn(&core, &app.hub, &shutdown).await;
+        let feed_started = booted.recover(&shutdown).await;
         assert!(feed_started, "feed should subscribe before resume");
-        background::watch::reattach(&app).await;
-        core.resume();
-        app.warm_aux_db().await.expect("warm aux.db");
-        background::spawn(&app, &shutdown);
+        booted.start_background(&shutdown).await;
+        let app = Arc::clone(&booted.app);
 
         Self {
             _dir: dir,

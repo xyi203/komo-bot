@@ -40,8 +40,9 @@ use crate::http::Api;
 use crate::http::error::{ApiFailure, ApiResult};
 use crate::sse::{HEARTBEAT, already_sent, cursor_from, encode_frame, heartbeat};
 use crate::web::accepts_gzip;
+use komo_app::chat::SessionError;
 use komo_app::chat::feed::{self, nested_view};
-use komo_app::runtime::{DurableCore, SessionError};
+use komo_app::durable::DurableCore;
 
 /// 一页最多多少条（`limit` 不给时）。
 const PAGE: usize = 500;
@@ -277,9 +278,15 @@ async fn one(
         parse_seq(&event).ok_or_else(|| ApiFailure::invalid(format!("事件号不对：{event}")))?;
     let core = api.state.core()?;
     let sessions_dir = api.state.snapshot().paths.sessions_dir.clone();
-    let events = feed::backfill_recent(core, Some(&sessions_dir), &id, Seq(seq.0 - 1))
-        .await
-        .map_err(failure)?;
+    let events = feed::backfill_recent(
+        core,
+        &api.state.chats().state.recent,
+        Some(&sessions_dir),
+        &id,
+        Seq(seq.0 - 1),
+    )
+    .await
+    .map_err(failure)?;
     events
         .into_iter()
         .find(|candidate| candidate.seq == seq)
@@ -396,9 +403,15 @@ async fn stream(
     );
 
     if !wants_stream && let Some(last) = query.last {
-        let all = feed::backfill_recent(core, Some(&sessions_dir), &id, Seq(0))
-            .await
-            .map_err(failure)?;
+        let all = feed::backfill_recent(
+            core,
+            &api.state.chats().state.recent,
+            Some(&sessions_dir),
+            &id,
+            Seq(0),
+        )
+        .await
+        .map_err(failure)?;
         let Tail {
             events,
             older,
@@ -422,9 +435,15 @@ async fn stream(
             .limit
             .filter(|limit| *limit > 0)
             .map_or(PAGE, |limit| limit as usize);
-        let mut events = feed::backfill_recent(core, Some(&sessions_dir), &id, from)
-            .await
-            .map_err(failure)?;
+        let mut events = feed::backfill_recent(
+            core,
+            &api.state.chats().state.recent,
+            Some(&sessions_dir),
+            &id,
+            from,
+        )
+        .await
+        .map_err(failure)?;
         let more = events.len() > limit;
         events.truncate(limit);
         let next = events.last().map_or(from, |event| event.seq);
@@ -445,17 +464,30 @@ async fn stream(
     let live = api.state.hub.subscribe(&session);
     // 记一笔"有人在看"（介入的周期兜底靠它）；守卫跟着响应体走，连接断了自动减一。
     let watching = api.state.hub.watch(&session);
-    let mut history: VecDeque<SseFrame> =
-        feed::backfill_recent(core, Some(&sessions_dir), &id, from)
-            .await
-            .map_err(failure)?
-            .into_iter()
-            .map(frame_of)
-            .collect();
+    let mut history: VecDeque<SseFrame> = feed::backfill_recent(
+        core,
+        &api.state.chats().state.recent,
+        Some(&sessions_dir),
+        &id,
+        from,
+    )
+    .await
+    .map_err(failure)?
+    .into_iter()
+    .map(frame_of)
+    .collect();
     let last = history.back().map_or(from, |frame| frame.id);
     history.extend(nested_frames(&*storage, &id, last).await);
 
-    let stream = frames(Arc::clone(core), sessions_dir, id, history, live, from);
+    let stream = frames(
+        Arc::clone(core),
+        Arc::clone(&api.state.chats().state.recent),
+        sessions_dir,
+        id,
+        history,
+        live,
+        from,
+    );
     let body = Body::from_stream(stream.map(move |item| {
         let _ = &watching;
         item
@@ -533,6 +565,7 @@ async fn global_stream(
 
 struct State_ {
     core: Arc<DurableCore>,
+    recent: Arc<komo_app::chat::feed::RecentEvents>,
     sessions_dir: std::path::PathBuf,
     session: String,
     live: tokio::sync::broadcast::Receiver<SseFrame>,
@@ -545,6 +578,7 @@ struct State_ {
 /// 历史 → 直播 → 心跳。
 fn frames(
     core: Arc<DurableCore>,
+    recent: Arc<komo_app::chat::feed::RecentEvents>,
     sessions_dir: std::path::PathBuf,
     session: String,
     history: VecDeque<SseFrame>,
@@ -553,6 +587,7 @@ fn frames(
 ) -> impl Stream<Item = Result<String, Infallible>> {
     let state = State_ {
         core,
+        recent,
         sessions_dir,
         session,
         live,
@@ -579,7 +614,13 @@ fn frames(
                     // 落后了：当场把落下的原始事件从存储补上，再接着直播。
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                         let dir = Some(state.sessions_dir.as_path());
-                        match feed::backfill_recent(&state.core, dir, &state.session, state.last)
+                        match feed::backfill_recent(
+                            &state.core,
+                            &state.recent,
+                            dir,
+                            &state.session,
+                            state.last,
+                        )
                             .await
                         {
                             Ok(events) => {

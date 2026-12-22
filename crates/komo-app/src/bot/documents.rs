@@ -7,9 +7,10 @@ use komo_kernel::protocol::http::{
 };
 use komo_kernel::types::bot_doc::{BotDoc, DocAuthor, DocChange, DocRevision};
 
-use super::bot_files::{BotFiles, DocError, LineOp, MEMORY, SOUL};
-use super::{bots, tidy_up};
-use crate::App;
+use super::Bots;
+use super::bots;
+use crate::automation::tidy_up;
+use crate::bot_files::{BotFiles, DocError, LineOp, MEMORY, SOUL};
 use crate::error::{OperationError, OperationResult};
 use crate::secrets::looks_like_secret;
 
@@ -22,13 +23,13 @@ pub enum DocTarget<'a> {
     Shared,
 }
 
-fn resolve_files(app: &App, target: DocTarget<'_>) -> OperationResult<BotFiles> {
+fn resolve_files(bots: &Bots, target: DocTarget<'_>) -> OperationResult<BotFiles> {
     match target {
         DocTarget::Bot(id) => {
-            bots::profile_of(app, id)?;
-            Ok(app.bot_files(id))
+            bots::profile_of(bots, id)?;
+            Ok(bots.base.bot_files(id))
         }
-        DocTarget::Shared => Ok(app.shared_files()),
+        DocTarget::Shared => Ok(bots.base.shared_files()),
     }
 }
 
@@ -104,20 +105,23 @@ fn revision_view(revision: DocRevision) -> DocumentRevisionView {
     }
 }
 
-pub(crate) fn list_docs(app: &App, target: DocTarget<'_>) -> OperationResult<DocumentListResponse> {
-    let files = resolve_files(app, target)?;
+pub(crate) fn list_docs(
+    bots: &Bots,
+    target: DocTarget<'_>,
+) -> OperationResult<DocumentListResponse> {
+    let files = resolve_files(bots, target)?;
     Ok(DocumentListResponse {
         documents: files.documents().iter().map(summary).collect(),
     })
 }
 
 pub(crate) async fn get_doc(
-    app: &App,
+    bots: &Bots,
     target: DocTarget<'_>,
     path: &str,
     revision: Option<u32>,
 ) -> OperationResult<serde_json::Value> {
-    let files = resolve_files(app, target)?;
+    let files = resolve_files(bots, target)?;
     let value = if let Some(path) = path.strip_suffix("/revisions") {
         let revisions = files
             .repo()
@@ -148,12 +152,12 @@ pub(crate) async fn get_doc(
 }
 
 pub(crate) async fn put_doc(
-    app: &App,
+    bots: &Bots,
     target: DocTarget<'_>,
     path: &str,
     request: DocumentPutRequest,
 ) -> OperationResult<DocumentView> {
-    let files = resolve_files(app, target)?;
+    let files = resolve_files(bots, target)?;
     let is_bot_soul = matches!(target, DocTarget::Bot(_)) && path.trim_start_matches('/') == SOUL;
     let from = if is_bot_soul { files.revision(SOUL) } else { 0 };
     refuse_secret(&request.text)?;
@@ -163,14 +167,14 @@ pub(crate) async fn put_doc(
             &request.text,
             request.expected,
             owner(format!("用户改 {path}")),
-            app.clock.now(),
+            bots.base.clock.now(),
         )
         .await
         .map_err(failure)?;
     let result = view(&files, path.trim_start_matches('/'));
     if is_bot_soul && result.revision != from {
         crate::memory::receipts::say_soul_changed(
-            app,
+            &bots.memories,
             files.bot(),
             crate::memory::receipts::SoulEditVia::Web,
             from,
@@ -182,12 +186,12 @@ pub(crate) async fn put_doc(
 }
 
 pub(crate) async fn restore_doc(
-    app: &App,
+    bots: &Bots,
     target: DocTarget<'_>,
     path: &str,
     request: DocumentRestoreRequest,
 ) -> OperationResult<DocumentView> {
-    let files = resolve_files(app, target)?;
+    let files = resolve_files(bots, target)?;
     let Some(path) = path.strip_suffix("/restore") else {
         return Err(OperationError::not_found(path));
     };
@@ -197,7 +201,7 @@ pub(crate) async fn restore_doc(
             request.revision,
             request.expected,
             owner(format!("恢复第 {} 版", request.revision)),
-            app.clock.now(),
+            bots.base.clock.now(),
         )
         .await
         .map_err(failure)?;
@@ -205,13 +209,13 @@ pub(crate) async fn restore_doc(
 }
 
 pub(crate) async fn edit_memory(
-    app: &App,
+    bots: &Bots,
     target: DocTarget<'_>,
     edit: BotMemoryEdit,
 ) -> OperationResult<DocumentView> {
-    let files = resolve_files(app, target)?;
-    let date = tidy_up::today(app);
-    let now = app.clock.now();
+    let files = resolve_files(bots, target)?;
+    let date = tidy_up::today(&bots.automations);
+    let now = bots.base.clock.now();
     let done = match edit {
         BotMemoryEdit::Add { text } => {
             refuse_secret(&text)?;

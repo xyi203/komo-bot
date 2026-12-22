@@ -1,7 +1,7 @@
 //! 钩子与编排的装配，以及它们与 [`App`] 的断环。
 //!
 //! 钩子要读配置、技能、记忆——都在 [`App`] 上；而 [`App`] 要握着 `DurableCore`，
-//! `DurableCore` 又握着钩子。环用 `OnceLock<Weak<App>>` 断开：`service::start` 先建空槽、
+//! `DurableCore` 又握着钩子。环用 `OnceLock<Weak<App>>`（[`AppSlot`]）断开：`boot` 先建空槽、
 //! 造钩子与 `DurableCore`、装配 [`App`]，**之后**才 [`wire`] 把弱引用填进去。填之前钩子被问到
 //! 就干净地失败（调度此刻也还是暂停的，不会被问到）。
 
@@ -14,7 +14,8 @@ use super::background::jobs;
 use super::{hooks, orchestration};
 use crate::App;
 
-/// 钩子拿到 [`App`] 的槽。
+/// 钩子拿到 [`App`] 的槽：[`App`] 要握着 `DurableCore`，`DurableCore` 又握着钩子，环用
+/// `OnceLock<Weak<App>>` 断开。`DurableCore` 自己要的只是 `Base`，由 [`wire`] 另外接（`attach_base`）。
 pub type AppSlot = Arc<OnceLock<Weak<App>>>;
 
 pub fn new_slot() -> AppSlot {
@@ -27,7 +28,7 @@ pub fn wire(slot: &AppSlot, app: &Arc<App>, detach: &DetachSlot) {
         tracing::warn!("Durable 钩子已经接过一次，忽略这次重复设置");
     }
     let core = &app.durable;
-    core.attach_app(slot);
+    core.attach_base(&app.base);
     if let Some(detacher) = core.harness.deps().orchestration.detacher() {
         detach.set(detacher);
     }

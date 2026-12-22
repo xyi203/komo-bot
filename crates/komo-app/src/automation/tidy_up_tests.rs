@@ -1,20 +1,21 @@
 use komo_kernel::types::ids::SessionId;
 
-use crate::service::test_support::harness::{FakeLlm, events_of, text_round};
-use crate::service::test_support::{DEFAULT_BOT_ID, TestGateway, config_toml};
-use komo_app::bot::bot_files::BotFiles;
-use komo_app::bot::tidy_up::*;
+use crate::automation::tidy_up::*;
+use crate::bot_files::BotFiles;
+use crate::test_support::harness::{
+    DEFAULT_BOT_ID, FakeLlm, TestGateway, bare_config_toml, events_of, text_round,
+};
 use komo_kernel::events::{Event, EventPayload};
 use komo_kernel::types::reply::{ReplyKind, ReplyReceipt};
 use std::sync::Arc;
 use std::time::Duration;
 
 async fn gateway(llm: Arc<FakeLlm>) -> TestGateway {
-    TestGateway::with(&config_toml(""), llm).await
+    TestGateway::with(&bare_config_toml(""), llm).await
 }
 
 fn files(gateway: &TestGateway) -> BotFiles {
-    files_of(gateway.state(), DEFAULT_BOT_ID)
+    files_of(gateway.state().automations(), DEFAULT_BOT_ID)
 }
 
 fn memory(lines: &[&str]) -> String {
@@ -49,9 +50,9 @@ async fn a_valid_reply_is_applied_in_one_commit_with_journal_and_main_summary_an
     let llm = FakeLlm::new(vec![vec![text_round(1, &reply)]]);
     let gateway = gateway(Arc::clone(&llm)).await;
     let files = files(&gateway);
-    files.put(komo_app::bot::bot_files::MEMORY, &text).await;
+    files.put(crate::bot_files::MEMORY, &text).await;
 
-    let outcome = run_once(&gateway.state().app, DEFAULT_BOT_ID, true)
+    let outcome = run_once(gateway.state().automations(), DEFAULT_BOT_ID, true)
         .await
         .unwrap();
 
@@ -132,7 +133,7 @@ async fn moves_found_by_tidy_up_wake_the_bot_directly_once_without_suggestions()
     ]);
     let gateway = gateway(llm).await;
     let files = files(&gateway);
-    files.put(komo_app::bot::bot_files::MEMORY, &text).await;
+    files.put(crate::bot_files::MEMORY, &text).await;
     let (main, _) = gateway
         .state()
         .core()
@@ -142,7 +143,7 @@ async fn moves_found_by_tidy_up_wake_the_bot_directly_once_without_suggestions()
         .unwrap();
     let main_id = SessionId::from_raw(main.id);
 
-    run_once(&gateway.state().app, DEFAULT_BOT_ID, true)
+    run_once(gateway.state().automations(), DEFAULT_BOT_ID, true)
         .await
         .unwrap();
 
@@ -269,7 +270,7 @@ async fn moves_found_by_tidy_up_wake_the_bot_directly_once_without_suggestions()
     assert_eq!(load_state(&files).moved.len(), 1);
 
     // 同样几行还在 MEMORY.md 里（bot 这次没真挪），再整理一次也不重复交代。
-    run_once(&gateway.state().app, DEFAULT_BOT_ID, true)
+    run_once(gateway.state().automations(), DEFAULT_BOT_ID, true)
         .await
         .unwrap();
     let again = events_of(gateway.state(), &main_id).await;
@@ -284,7 +285,7 @@ async fn ten_failures_in_a_row_turn_tidy_up_off_and_say_so_in_the_main_session()
     let files = files(&gateway);
     files
         .put(
-            komo_app::bot::bot_files::MEMORY,
+            crate::bot_files::MEMORY,
             &memory(&["2026-12-05 a", "2026-12-04 b"]),
         )
         .await;
@@ -292,7 +293,7 @@ async fn ten_failures_in_a_row_turn_tidy_up_off_and_say_so_in_the_main_session()
     assert!(state.snapshot().agent.get(DEFAULT_BOT_ID).unwrap().tidy_up);
 
     for round in 1..MAX_FAILURES {
-        let error = run_once(&state.app, DEFAULT_BOT_ID, true)
+        let error = run_once(state.automations(), DEFAULT_BOT_ID, true)
             .await
             .unwrap_err();
         assert!(error.contains("用不了"), "{error}");
@@ -302,7 +303,7 @@ async fn ten_failures_in_a_row_turn_tidy_up_off_and_say_so_in_the_main_session()
             "第 {round} 次还开着"
         );
     }
-    run_once(&state.app, DEFAULT_BOT_ID, true)
+    run_once(state.automations(), DEFAULT_BOT_ID, true)
         .await
         .unwrap_err();
 
@@ -339,15 +340,15 @@ async fn over_one_fifth_removed_counts_as_a_failure_but_unchanged_block_resets_f
     ]);
     let gateway = gateway(llm).await;
     let files = files(&gateway);
-    files.put(komo_app::bot::bot_files::MEMORY, &text).await;
+    files.put(crate::bot_files::MEMORY, &text).await;
 
-    let err = run_once(&gateway.state().app, DEFAULT_BOT_ID, true)
+    let err = run_once(gateway.state().automations(), DEFAULT_BOT_ID, true)
         .await
         .unwrap_err();
     assert!(err.contains("1/5"), "{err}");
     assert_eq!(load_state(&files).failures, 1);
 
-    let outcome = run_once(&gateway.state().app, DEFAULT_BOT_ID, true)
+    let outcome = run_once(gateway.state().automations(), DEFAULT_BOT_ID, true)
         .await
         .unwrap();
     assert!(outcome.contains("没有要改的"), "{outcome}");
@@ -373,13 +374,13 @@ async fn empty_memory_with_new_talk_still_runs_and_learns_facts() {
     let receipt = core
         .submit_input(
             &main.id,
-            komo_app::chat::submit::InputRequest::new("以后周报都用表格"),
+            crate::chat::submit::InputRequest::new("以后周报都用表格"),
         )
         .await
         .unwrap();
     core.wait_submission(receipt.submission).await.unwrap();
 
-    let outcome = run_once(&gateway.state().app, DEFAULT_BOT_ID, false)
+    let outcome = run_once(gateway.state().automations(), DEFAULT_BOT_ID, false)
         .await
         .unwrap();
     assert!(outcome.contains("记下了 1 条"), "{outcome}");
@@ -395,7 +396,7 @@ async fn the_built_in_item_is_listed_only_while_tidy_up_is_on() {
     let gateway = gateway(FakeLlm::new(vec![])).await;
     let state = gateway.state();
 
-    let listed = listed(state);
+    let listed = listed(state.automations());
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].agent, DEFAULT_BOT_ID);
     assert_eq!(
@@ -403,14 +404,16 @@ async fn the_built_in_item_is_listed_only_while_tidy_up_is_on() {
         "没整理过：什么时候跑看 Agent 何时空闲，不编时刻"
     );
 
-    set_enabled(&state.app, DEFAULT_BOT_ID, false)
+    set_enabled(state.automations(), DEFAULT_BOT_ID, false)
         .await
         .unwrap();
-    assert!(self::listed(state).is_empty());
-    set_enabled(&state.app, DEFAULT_BOT_ID, true).await.unwrap();
-    assert_eq!(self::listed(state).len(), 1);
+    assert!(self::listed(state.automations()).is_empty());
+    set_enabled(state.automations(), DEFAULT_BOT_ID, true)
+        .await
+        .unwrap();
+    assert_eq!(self::listed(state.automations()).len(), 1);
     assert!(
-        set_enabled(&state.app, "ghost", false)
+        set_enabled(state.automations(), "ghost", false)
             .await
             .unwrap_err()
             .contains("ghost")
@@ -442,8 +445,8 @@ fn the_next_run_is_only_known_while_the_day_since_the_last_run_is_still_ahead() 
 async fn a_listed_built_in_after_a_run_shows_the_time_a_day_later() {
     let gateway = gateway(FakeLlm::new(vec![])).await;
     let state = gateway.state();
-    let files = files_of(state, "assistant");
-    let last = now_ms(state) - 3_600_000;
+    let files = files_of(state.automations(), "assistant");
+    let last = now_ms(state.automations()) - 3_600_000;
     save_state(
         &files,
         &TidyState {
@@ -451,6 +454,6 @@ async fn a_listed_built_in_after_a_run_shows_the_time_a_day_later() {
             ..TidyState::default()
         },
     );
-    let listed = listed(state);
+    let listed = listed(state.automations());
     assert_eq!(listed[0].next_ms, Some(last + INTERVAL_MS));
 }

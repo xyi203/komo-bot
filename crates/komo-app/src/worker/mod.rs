@@ -2,15 +2,17 @@
 //! 派出 worker、续话、查进度、停止（只认 Worker，不混入普通对话 / Cron）、
 //! 任务清单投影、每轮回执与运行记录、后台作业清单 / 等待 / 停止、到期自动归档。
 //!
-//! 对外提供 [`Workers`] 与 [`Jobs`] 门面（`App::workers()` / `App::jobs()`）；
+//! 对外提供 [`Workers`] 与 [`Jobs`]（`App::workers()` / `App::jobs()`，装配在 `App::assemble`）；
 //! 内部模块只在 crate 内可见。
 
 pub(crate) mod background_runs;
+pub mod item_check;
 pub(crate) mod jobs;
 pub(crate) mod task_list;
 pub(crate) mod tasks;
 pub(crate) mod workers;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use komo_kernel::durable::legacy_ids::submission_of;
@@ -31,11 +33,13 @@ use komo_runtime::durable::harness::orchestration::jobs::{self as job_store, Job
 use komo_runtime::durable::harness::orchestration::{Reply, task};
 use komo_tools::tools::detach::DetachedWait;
 
-use crate::App;
+use crate::base::Base;
+use crate::chat::Chats;
+use crate::chat::agent_env;
+use crate::chat::session_ops::fill_goal_titles;
 use crate::chat::sessions::{SessionError, SessionPageCursor};
+use crate::durable::DurableCore;
 use crate::error::{OperationError, OperationResult};
-use crate::item as items;
-use crate::runtime::{DurableCore, hooks};
 
 /// 任务清单单页上限：再大就按它给。
 const MAX_PAGE: u32 = 500;
@@ -73,13 +77,14 @@ pub(crate) async fn resolve_caller(
 }
 
 /// Worker 子系统的操作门面。
-pub struct Workers<'a> {
-    app: &'a App,
+pub struct Workers {
+    pub(crate) base: Arc<Base>,
+    pub(crate) chats: Arc<Chats>,
 }
 
-impl<'a> Workers<'a> {
-    pub fn new(app: &'a App) -> Self {
-        Self { app }
+impl Workers {
+    pub fn new(base: Arc<Base>, chats: Arc<Chats>) -> Self {
+        Self { base, chats }
     }
 
     /// 仅返回 Worker（`SessionKind::Task`）清单，并补上关联目标的标题。
@@ -88,20 +93,22 @@ impl<'a> Workers<'a> {
         all: bool,
         goal: Option<&ItemId>,
     ) -> OperationResult<Vec<TaskSummary>> {
-        let core = self.app.core()?;
-        let (mut tasks, _) = core.worker_tasks(all, goal).await?;
-        fill_goal_titles(self.app, &mut tasks).await?;
+        let core = self.base.core()?;
+        let (mut tasks, _) = core
+            .worker_tasks(&self.chats.state.faults, all, goal)
+            .await?;
+        fill_goal_titles(&self.chats, &mut tasks).await?;
         Ok(tasks)
     }
 
     /// `GET /v1/tasks` 任务清单投影（含分页与目标过滤），并补上关联目标的标题。
     pub async fn list_tasks(&self, query: TaskListQuery) -> OperationResult<TaskListResponse> {
-        list_tasks(self.app, query).await
+        list_tasks(self, query).await
     }
 
     /// `POST /v1/tasks`：Run 里的命令行派一个 worker（`komo worker start`）。
     pub async fn start(&self, request: WorkerStartRequest) -> OperationResult<CommandReply> {
-        let core = self.app.core()?;
+        let core = self.base.core()?;
         let caller = resolve_caller(core, &request.caller).await?;
         // Cron 触发的 Run 没有对端也没有看客：交回 Cron 会话的那条结果，回复投不到任何人。
         if caller.kind == SessionKind::Cron {
@@ -133,7 +140,7 @@ impl<'a> Workers<'a> {
             .map(str::to_owned)
             .filter(|model| !model.is_empty());
         if let Some(model) = &model {
-            check_model(self.app, model, request.effort.as_ref())?;
+            check_model(&self.base, model, request.effort.as_ref())?;
         }
         let contract = contract_of(request.contract)?;
         let item = match request
@@ -141,13 +148,13 @@ impl<'a> Workers<'a> {
             .as_deref()
             .filter(|item| !item.trim().is_empty())
         {
-            Some(raw) => Some(items::open_item(self.app, raw).await?.id.to_string()),
+            Some(raw) => Some(item_check::open_item(self, raw).await?.id.to_string()),
             None => None,
         };
         let worktree = if request.worktree {
             Some(
                 create_worktree(
-                    self.app,
+                    &self.base,
                     core,
                     caller.who.conversation,
                     request.request_key.as_str(),
@@ -158,7 +165,7 @@ impl<'a> Workers<'a> {
             None
         };
         let note = model_note(
-            self.app,
+            &self.chats,
             core,
             caller.who.conversation,
             model.as_deref(),
@@ -201,7 +208,7 @@ impl<'a> Workers<'a> {
         // 这一轮回复下面出一行「派出 worker：…」，交回后原地变交回卡（`docs/redesign-product.md` §4.2）。
         if let Some(handle) = &reply.handle {
             background_runs::remember(
-                self.app,
+                self,
                 Some(&request.caller),
                 request.request_key.as_str(),
                 RunReceiptKind::Worker,
@@ -220,7 +227,7 @@ impl<'a> Workers<'a> {
         handle: &str,
         request: WorkerSendRequest,
     ) -> OperationResult<CommandReply> {
-        let core = self.app.core()?;
+        let core = self.base.core()?;
         let caller = resolve_caller(core, &request.caller).await?;
         if request.prompt.trim().is_empty() {
             return Err(OperationError::invalid(
@@ -234,7 +241,7 @@ impl<'a> Workers<'a> {
             .map(str::to_owned)
             .filter(|model| !model.is_empty());
         if let Some(model) = &model {
-            check_model(self.app, model, request.effort.as_ref())?;
+            check_model(&self.base, model, request.effort.as_ref())?;
         }
         let contract = contract_of(request.contract)?;
         let item = match request
@@ -242,11 +249,11 @@ impl<'a> Workers<'a> {
             .as_deref()
             .filter(|item| !item.trim().is_empty())
         {
-            Some(raw) => Some(items::open_item(self.app, raw).await?.id.to_string()),
+            Some(raw) => Some(item_check::open_item(self, raw).await?.id.to_string()),
             None => None,
         };
         if let Some(item_id) = item.as_deref() {
-            items::check_worker_send_item(self.app, caller.who.conversation, handle, item_id)
+            item_check::check_worker_send_item(self, caller.who.conversation, handle, item_id)
                 .await?;
         }
         let reply = core
@@ -280,7 +287,7 @@ impl<'a> Workers<'a> {
         handle: &str,
         session: Option<&SessionId>,
     ) -> OperationResult<CommandReply> {
-        let core = self.app.core()?;
+        let core = self.base.core()?;
         let parent = match session {
             Some(session) => Some(core.session(session.as_str()).await?.current_branch),
             None => None,
@@ -298,10 +305,12 @@ impl<'a> Workers<'a> {
     /// `id` 是 Worker 的会话 id 或短号（`k3x9qa` / `#k3x9qa`）。撤回排队的输入、停掉名下的
     /// 后台作业、取消当前一轮，之后晚到的事件不再起轮次。幂等：已停的再停一次照样返回它现在的摘要。
     pub async fn stop(&self, id: &str) -> OperationResult<TaskSummary> {
-        let core = self.app.core()?;
+        let core = self.base.core()?;
         let find = || async {
             let wanted = id.trim().trim_start_matches('#').to_ascii_lowercase();
-            let (workers, _) = core.worker_tasks(true, None).await?;
+            let (workers, _) = core
+                .worker_tasks(&self.chats.state.faults, true, None)
+                .await?;
             Ok::<_, SessionError>(
                 workers
                     .into_iter()
@@ -314,7 +323,7 @@ impl<'a> Workers<'a> {
         let session = core.session(task.session.as_str()).await?;
         core.stop_task(session.root_conversation).await?;
         let mut tasks: Vec<TaskSummary> = find().await?.into_iter().collect();
-        fill_goal_titles(self.app, &mut tasks).await?;
+        fill_goal_titles(&self.chats, &mut tasks).await?;
         tasks
             .pop()
             .ok_or_else(|| SessionError::NotFound(format!("worker {id}")).into())
@@ -322,29 +331,29 @@ impl<'a> Workers<'a> {
 
     /// `GET /v1/run-records`：看不见的后台会话，最新的在前。
     pub async fn run_records(&self, query: RunRecordsQuery) -> OperationResult<RunRecordsResponse> {
-        Ok(background_runs::run_records(self.app, query).await?)
+        Ok(background_runs::run_records(self, query).await?)
     }
 
     /// `GET /v1/sessions/{id}/receipts`：这个会话各轮的回执（派出 worker、建定时），按时间先后。
     pub async fn receipts(&self, session: &str) -> OperationResult<RunReceiptsResponse> {
-        self.app.core()?.session(session).await?;
-        Ok(background_runs::receipts(self.app, session).await?)
+        self.base.core()?.session(session).await?;
+        Ok(background_runs::receipts(self, session).await?)
     }
 }
 
 /// 后台作业（`komo bg`，`docs/slim.md` §5）的操作门面。
-pub struct Jobs<'a> {
-    app: &'a App,
+pub struct Jobs {
+    pub(crate) base: Arc<Base>,
 }
 
-impl<'a> Jobs<'a> {
-    pub fn new(app: &'a App) -> Self {
-        Self { app }
+impl Jobs {
+    pub fn new(base: Arc<Base>) -> Self {
+        Self { base }
     }
 
     /// 还在跑的在前（按开始时刻），`all` 时已结束的接在后面。
     pub async fn list(&self, all: bool) -> OperationResult<JobListResponse> {
-        let core = self.app.core()?;
+        let core = self.base.core()?;
         Ok(JobListResponse {
             jobs: jobs::summaries(core, all).await?,
         })
@@ -357,7 +366,7 @@ impl<'a> Jobs<'a> {
         handle: &str,
         request: JobWaitRequest,
     ) -> OperationResult<CommandReply> {
-        let core = self.app.core()?;
+        let core = self.base.core()?;
         let records = job_store::list(&*core.storage)
             .await
             .map_err(SessionError::from)?;
@@ -373,9 +382,11 @@ impl<'a> Jobs<'a> {
             .into());
         };
         let short = short_handle(record.id);
-        let snapshot = self.app.snapshot();
+        let snapshot = self.base.snapshot();
         let conversation =
-            match hooks::resolve(self.app, &*core.storage, record.conversation, &snapshot).await {
+            match agent_env::resolve(&self.base, &*core.storage, record.conversation, &snapshot)
+                .await
+            {
                 Ok(resolved) => resolved.is_conversation(),
                 Err(_) => true,
             };
@@ -425,7 +436,7 @@ impl<'a> Jobs<'a> {
     /// `POST /v1/bg/{handle}/stop`：停一个后台作业（短号，带不带 `#` 都行）。
     /// 已结束的再停是空操作，照样答它现在的样子。
     pub async fn stop(&self, handle: &str) -> OperationResult<JobSummary> {
-        let core = self.app.core()?;
+        let core = self.base.core()?;
         let records = job_store::list(&*core.storage)
             .await
             .map_err(SessionError::from)?;
@@ -451,24 +462,12 @@ impl<'a> Jobs<'a> {
     }
 }
 
-impl App {
-    /// Worker 子系统的门面（`docs/crate.md` §4.2）。
-    pub fn workers(&self) -> Workers<'_> {
-        Workers::new(self)
-    }
-
-    /// 后台作业子系统的门面（`docs/crate.md` §4.2）。
-    pub fn jobs(&self) -> Jobs<'_> {
-        Jobs::new(self)
-    }
-}
-
 /// 列出任务并补上关联目标的标题。
 pub(crate) async fn list_tasks(
-    app: &App,
+    workers: &Workers,
     query: TaskListQuery,
 ) -> OperationResult<TaskListResponse> {
-    let core = app.core()?;
+    let core = workers.base.core()?;
     let limit = match query.limit {
         Some(0) => return Err(SessionError::Invalid("limit 至少是 1".into()).into()),
         limit => limit.map(|limit| limit.min(MAX_PAGE) as usize),
@@ -487,36 +486,20 @@ pub(crate) async fn list_tasks(
         return Err(SessionError::Invalid("goal 不能是空的".into()).into());
     }
     let page = core
-        .task_page_for_goal(query.all, query.goal.as_ref(), limit, after.as_ref())
+        .task_page_for_goal(
+            &workers.chats.state.faults,
+            query.all,
+            query.goal.as_ref(),
+            limit,
+            after.as_ref(),
+        )
         .await?;
     let mut tasks = page.tasks;
-    fill_goal_titles(app, &mut tasks).await?;
+    fill_goal_titles(&workers.chats, &mut tasks).await?;
     Ok(TaskListResponse {
         tasks,
         next_cursor: page.next.map(|next| next.encode()),
     })
-}
-
-/// 行里的目标只有 id；标题从目标清单补（含已结案的）。目标已不存在的保持只有 id。
-pub(crate) async fn fill_goal_titles(
-    app: &App,
-    tasks: &mut [TaskSummary],
-) -> Result<(), SessionError> {
-    if tasks.iter().all(|task| task.goals.is_empty()) {
-        return Ok(());
-    }
-    let titles: std::collections::HashMap<String, String> = app
-        .items
-        .list(true)
-        .await
-        .map_err(|error| SessionError::Internal(format!("读不了目标清单：{error}")))?
-        .into_iter()
-        .map(|item| (item.id.as_str().to_owned(), item.title))
-        .collect();
-    for goal in tasks.iter_mut().flat_map(|task| task.goals.iter_mut()) {
-        goal.title = titles.get(goal.id.as_str()).cloned();
-    }
-    Ok(())
 }
 
 /// runtime 给的拒绝变成操作失败；成功变成回话（第一行文字、第二行句柄）。
@@ -546,8 +529,8 @@ fn contract_of(schema: Option<serde_json::Value>) -> OperationResult<Option<Dele
 
 /// `model` 认不认识、`effort` 在那个模型上立不立得住。只给 `effort` 时放过：选定的模型要到派出时
 /// 才知道，由 `OrchestrationHooks::check_effort` 接着查。
-fn check_model(app: &App, model: &str, effort: Option<&Effort>) -> OperationResult<()> {
-    let config = app.snapshot();
+fn check_model(base: &Base, model: &str, effort: Option<&Effort>) -> OperationResult<()> {
+    let config = base.snapshot();
     let Some(resolved) = config.model_catalog.completion(model) else {
         let aliases: Vec<String> = config
             .model_catalog
@@ -562,7 +545,7 @@ fn check_model(app: &App, model: &str, effort: Option<&Effort>) -> OperationResu
     if let Some(effort) = effort {
         let mut probe = resolved.clone();
         probe.effort = Some(effort.clone());
-        app.caps
+        base.caps
             .check(&probe)
             .map_err(|problem| OperationError::invalid(format!("effort 立不住：{problem}")))?;
     }
@@ -571,29 +554,28 @@ fn check_model(app: &App, model: &str, effort: Option<&Effort>) -> OperationResu
 
 /// 回执里写明实际用的模型与 effort：`--model` / `--effort` 按次指定；不给就是发起派工的这个 Agent 自己的
 /// 模型与 effort（配置里的，不另设 worker 默认）；`--fork` 沿用派它的会话此刻的。解析的规则与 worker 真正
-/// 起跑时 `hooks::setup` 用的是同一套（`resolve` / `profile_model` / `catalog_model`）。
+/// 起跑时 `agent_env::resolve` 用的是同一套（`resolve` / `profile_model` / `catalog_model`）。
 async fn model_note(
-    app: &App,
+    chats: &Chats,
     core: &DurableCore,
     conversation: ConversationId,
     model: Option<&str>,
     effort: Option<&Effort>,
     fork: bool,
 ) -> Option<String> {
-    let config = app.snapshot();
-    let parent = hooks::resolve(app, &*core.storage, conversation, &config)
+    let config = chats.base.snapshot();
+    let parent = agent_env::resolve(&chats.base, &*core.storage, conversation, &config)
         .await
         .ok()?;
     let mut chosen = match (fork, model) {
-        (true, _) => parent.model(app, &config).ok()?,
-        (false, Some(alias)) => hooks::catalog_model(&config, alias).ok()?,
-        (false, None) => hooks::profile_model(app, &config, &parent.profile),
+        (true, _) => parent.model(&chats.windows, &config).ok()?,
+        (false, Some(alias)) => agent_env::catalog_model(&config, alias).ok()?,
+        (false, None) => agent_env::profile_model(&config, &parent.profile),
     };
     if let Some(effort) = effort {
         chosen.effort = Some(effort.clone());
     }
-    let name =
-        crate::automation::cron::alias_of(&config, &chosen).unwrap_or_else(|| chosen.model.clone());
+    let name = agent_env::alias_of(&config, &chosen).unwrap_or_else(|| chosen.model.clone());
     let effort = chosen
         .effort
         .as_ref()
@@ -605,13 +587,13 @@ async fn model_note(
 /// 名字取请求键的摘要，重发同一条命令得到同一个目录（已经建好就沿用，不再 `git worktree add`）。
 /// worker 会话删除时不自动清理：目录与分支留给用户处理（`docs/lean.md` §7.5）。
 async fn create_worktree(
-    app: &App,
+    base: &Base,
     core: &DurableCore,
     conversation: ConversationId,
     key: &str,
 ) -> OperationResult<(std::path::PathBuf, String)> {
-    let config = app.snapshot();
-    let workspace = hooks::resolve(app, &*core.storage, conversation, &config)
+    let config = base.snapshot();
+    let workspace = agent_env::resolve(base, &*core.storage, conversation, &config)
         .await
         .map_err(|error| OperationError::invalid(error.to_string()))?
         .workspace;
@@ -687,10 +669,11 @@ mod tests {
     use komo_store::Db;
     use komo_tools::mcp::McpHub;
 
+    use crate::App;
     use crate::AppAssembly;
     use crate::chat::sessions::NewSession;
+    use crate::durable::DurableCore;
     use crate::notify::NoopNotifier;
-    use crate::runtime::DurableCore;
     use crate::runtime::assemble::{build_hooks, build_orchestration, new_slot, wire};
     use crate::test_support::{DEFAULT_ENV, FakeLlm, home_config, write_home};
 

@@ -20,6 +20,7 @@ mod file;
 mod holder;
 mod init;
 mod migrate;
+mod reloader;
 mod settings;
 mod validate;
 
@@ -51,6 +52,7 @@ pub use migrate::{
     BotMigrationEntry, BotMigrationState, clear_migration_state, prepare_bot_migration,
     save_migration_state,
 };
+pub use reloader::ConfigReload;
 pub use settings::{set_setting, settings_view};
 pub use validate::{has_errors, validate, validate_with};
 

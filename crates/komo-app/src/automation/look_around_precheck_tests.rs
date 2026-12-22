@@ -1,5 +1,5 @@
-use crate::service::test_support::{DEFAULT_BOT_ID, TestGateway};
-use komo_app::bot::look_around_precheck::*;
+use crate::automation::look_around_precheck::*;
+use crate::test_support::harness::{DEFAULT_BOT_ID, TestGateway};
 
 /// 什么都没变：第一次真跑，第二次跳过并说出理由。
 #[tokio::test]
@@ -7,8 +7,11 @@ async fn nothing_new_since_the_last_run_skips_the_slot() {
     let gateway = TestGateway::start().await;
     let state = gateway.state();
     let now = state.clock.now();
-    assert_eq!(precheck(state, DEFAULT_BOT_ID, now).await, None);
-    let second = precheck(state, DEFAULT_BOT_ID, now).await;
+    assert_eq!(
+        precheck(state.automations(), DEFAULT_BOT_ID, now).await,
+        None
+    );
+    let second = precheck(state.automations(), DEFAULT_BOT_ID, now).await;
     assert!(
         second.as_deref().unwrap_or("").contains("没有变化"),
         "{second:?}"
@@ -32,7 +35,7 @@ async fn ten_quiet_runs_throttle_to_once_a_day() {
             throttled: false,
         },
     );
-    let skipped = precheck(state, DEFAULT_BOT_ID, now).await;
+    let skipped = precheck(state.automations(), DEFAULT_BOT_ID, now).await;
     assert!(
         skipped.as_deref().unwrap_or("").contains("每天最多一次"),
         "{skipped:?}"

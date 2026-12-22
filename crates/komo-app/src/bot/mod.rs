@@ -1,18 +1,17 @@
-//! Bot 子系统（`docs/crate.md` §3–§5）：bot 列表与设置、文档与投影（`SOUL.md` / `MEMORY.md` / 主题）、
-//! bot 间消息、开局模板与开场白、主动看看及其预检与建议、每日整理（Tidy-up）、用户时区与启动期 UUID 迁移。
+//! Bot 子系统（`docs/crate.md` §3–§5）：bot 列表与设置、文档的读写入口（`SOUL.md` / `MEMORY.md` / 主题）、
+//! bot 间消息、开局模板与开场白、主动看看的设置，以及启动期 UUID 迁移。
 //!
-//! 对外提供 [`Bots`] 门面（[`App::bots`]）；内部子模块收窄为 `pub(crate)`。
+//! 文档与投影本身（`bot_files`）、用户时区（`owner_time`）是更下层的叶子；主动看看的业务与每日整理
+//! 是内置自动化，在 `automation`。这里只留要改 bot 配置的那一小块（`look_around::set`）。
+//!
+//! 对外提供 [`Bots`]（`App::bots()`）；内部子模块收窄为 `pub(crate)`。
 
-pub mod bot_files;
 pub mod bot_messages;
 pub(crate) mod bots;
 pub(crate) mod documents;
-pub mod look_around;
-pub mod look_around_precheck;
+pub(crate) mod look_around;
 pub mod migrate;
-pub(crate) mod owner_time;
 pub(crate) mod starter;
-pub mod tidy_up;
 
 use std::sync::Arc;
 
@@ -23,48 +22,63 @@ use komo_kernel::protocol::http::{
     SuggestionActReply, SuggestionAddRequest, SuggestionListResponse, TaskListResponse,
 };
 
-use crate::App;
+use crate::automation::Automations;
+use crate::base::Base;
+use crate::chat::Chats;
 use crate::error::OperationResult;
+use crate::memory::Memories;
 
 pub use documents::DocTarget;
 
 /// Bot 子系统的操作门面。
-#[derive(Clone)]
 pub struct Bots {
-    app: Arc<App>,
+    pub(crate) base: Arc<Base>,
+    pub(crate) chats: Arc<Chats>,
+    pub(crate) automations: Arc<Automations>,
+    pub(crate) memories: Arc<Memories>,
 }
 
 impl Bots {
-    pub fn new(app: Arc<App>) -> Self {
-        Self { app }
+    pub fn new(
+        base: Arc<Base>,
+        chats: Arc<Chats>,
+        automations: Arc<Automations>,
+        memories: Arc<Memories>,
+    ) -> Self {
+        Self {
+            base,
+            chats,
+            automations,
+            memories,
+        }
     }
 
     pub async fn list(&self) -> OperationResult<BotListResponse> {
-        bots::list(&self.app).await
+        bots::list(self).await
     }
 
     pub async fn detail(&self, id: &str) -> OperationResult<BotDetail> {
-        bots::detail(&self.app, id).await
+        bots::detail(self, id).await
     }
 
     pub async fn create(&self, request: BotCreateRequest) -> OperationResult<BotRow> {
-        bots::create(&self.app, request).await
+        bots::create(self, request).await
     }
 
     pub async fn update(&self, id: &str, request: BotUpdateRequest) -> OperationResult<BotDetail> {
-        bots::update(&self.app, id, request).await
+        bots::update(self, id, request).await
     }
 
     pub async fn delete(&self, id: &str) -> OperationResult<()> {
-        bots::delete(&self.app, id).await
+        bots::delete(self, id).await
     }
 
     pub async fn activity(&self, id: &str) -> OperationResult<BotActivity> {
-        bots::activity(&self.app, id).await
+        bots::activity(self, id).await
     }
 
     pub async fn archived_workers(&self, id: &str) -> OperationResult<TaskListResponse> {
-        bots::archived_workers(&self.app, id).await
+        bots::archived_workers(self, id).await
     }
 
     pub fn templates(&self) -> BotTemplateListResponse {
@@ -74,12 +88,12 @@ impl Bots {
     }
 
     pub async fn greeting(&self, id: &str) -> OperationResult<BotGreeting> {
-        let profile = bots::profile_of(&self.app, id)?;
-        Ok(starter::greeting(&self.app, &profile.id).await)
+        let profile = bots::profile_of(self, id)?;
+        Ok(starter::greeting(self, &profile.id).await)
     }
 
     pub fn list_docs(&self, target: DocTarget<'_>) -> OperationResult<DocumentListResponse> {
-        documents::list_docs(&self.app, target)
+        documents::list_docs(self, target)
     }
 
     pub async fn get_doc(
@@ -88,7 +102,7 @@ impl Bots {
         path: &str,
         revision: Option<u32>,
     ) -> OperationResult<serde_json::Value> {
-        documents::get_doc(&self.app, target, path, revision).await
+        documents::get_doc(self, target, path, revision).await
     }
 
     pub async fn put_doc(
@@ -97,7 +111,7 @@ impl Bots {
         path: &str,
         request: DocumentPutRequest,
     ) -> OperationResult<DocumentView> {
-        documents::put_doc(&self.app, target, path, request).await
+        documents::put_doc(self, target, path, request).await
     }
 
     pub async fn restore_doc(
@@ -106,7 +120,7 @@ impl Bots {
         path: &str,
         request: DocumentRestoreRequest,
     ) -> OperationResult<DocumentView> {
-        documents::restore_doc(&self.app, target, path, request).await
+        documents::restore_doc(self, target, path, request).await
     }
 
     pub async fn edit_memory(
@@ -114,14 +128,14 @@ impl Bots {
         target: DocTarget<'_>,
         edit: BotMemoryEdit,
     ) -> OperationResult<DocumentView> {
-        documents::edit_memory(&self.app, target, edit).await
+        documents::edit_memory(self, target, edit).await
     }
 
     pub async fn set_look_around(
         &self,
         request: LookAroundSetRequest,
     ) -> OperationResult<CommandReply> {
-        look_around::set(&self.app, request).await
+        look_around::set(self, request).await
     }
 
     pub async fn list_suggestions(
@@ -129,28 +143,21 @@ impl Bots {
         agent: Option<&str>,
         all: bool,
     ) -> OperationResult<SuggestionListResponse> {
-        look_around::list_suggestions(&self.app, agent, all).await
+        crate::automation::look_around::list_suggestions(&self.automations, agent, all).await
     }
 
     pub async fn add_suggestion(
         &self,
         request: SuggestionAddRequest,
     ) -> OperationResult<CommandReply> {
-        look_around::add_suggestion(&self.app, request).await
+        crate::automation::look_around::add_suggestion(&self.automations, request).await
     }
 
     pub async fn accept_suggestion(&self, id: &str) -> OperationResult<SuggestionActReply> {
-        look_around::accept_suggestion(&self.app, id).await
+        crate::automation::look_around::accept_suggestion(&self.automations, id).await
     }
 
     pub async fn dismiss_suggestion(&self, id: &str) -> OperationResult<SuggestionActReply> {
-        look_around::dismiss_suggestion(&self.app, id).await
-    }
-}
-
-impl App {
-    /// Bot 子系统的门面（`docs/crate.md` §4.2）。
-    pub fn bots(self: &Arc<Self>) -> Bots {
-        Bots::new(Arc::clone(self))
+        crate::automation::look_around::dismiss_suggestion(&self.automations, id).await
     }
 }

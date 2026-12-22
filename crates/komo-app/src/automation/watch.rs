@@ -19,9 +19,10 @@ use komo_kernel::types::ids::{CronJobId, RunId, SessionId};
 use komo_kernel::types::reply::{ReplyFrom, ReplyKind};
 use komo_runtime::cron::Fired;
 
-use crate::App;
+use super::Automations;
+use crate::chat::SessionError;
 use crate::chat::chats::Route;
-use crate::runtime::{DurableCore, SessionError};
+use crate::durable::DurableCore;
 
 /// 这一次触发要盯的东西。`scheduled_at` 是触发记录的一半主键——用它回写状态，不必再
 /// 按 Run 反查一遍。
@@ -60,7 +61,7 @@ impl Watched {
 
 /// 更新本次触发状态（§10）。
 pub(crate) async fn settle(
-    app: &Arc<App>,
+    automations: &Arc<Automations>,
     watched: &Watched,
     status: FiringStatus,
     error: Option<String>,
@@ -68,7 +69,7 @@ pub(crate) async fn settle(
     if !watched.scheduled {
         return; // 手动 run 没有触发记录。
     }
-    if let Err(problem) = app
+    if let Err(problem) = automations
         .cron_scheduler()
         .settle(&watched.job, watched.scheduled_at, status, error)
         .await
@@ -82,12 +83,19 @@ pub(crate) async fn settle(
 /// 关联键 = 这一次触发的 id（`{job}@{计划时刻}`，手动 run 没有触发记录就用 Run）：同一次触发只投一次，
 /// 重启后看客重挂再走到这里也不会重复。`on_error` 只在出错时投；一次**等待**（停住的运行在问你）不看
 /// `notify`，它由 `durable::chats::attention` 投。
-pub(crate) async fn notify(app: &Arc<App>, watched: &Watched, status: FiringStatus, text: &str) {
+pub(crate) async fn notify(
+    automations: &Arc<Automations>,
+    watched: &Watched,
+    status: FiringStatus,
+    text: &str,
+) {
     if !watched.notify.delivers(status) {
         tracing::debug!(job = %watched.job, notify = watched.notify.as_str(), "这一次不投");
         return;
     }
-    let Ok(core) = app.core() else { return };
+    let Ok(core) = automations.base.core() else {
+        return;
+    };
     let firing = if watched.scheduled {
         format!(
             "{}@{}",
@@ -143,7 +151,7 @@ pub(crate) async fn routine_chat(
 
 /// 这一次运行的来源行（哪个定时、哪次运行、几点）。
 pub(crate) fn routine_from(watched: &Watched) -> ReplyFrom {
-    let builtin = crate::bot::look_around::agent_of_look_around_job(watched.job.as_str())
+    let builtin = crate::builtin_jobs::agent_of_look_around_job(watched.job.as_str())
         .map(|_| "look_around".to_owned());
     ReplyFrom {
         name: if builtin.is_some() {

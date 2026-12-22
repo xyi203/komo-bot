@@ -28,14 +28,13 @@ use komo_runtime::durable::harness::WhenBusy;
 use crate::http::Api;
 use crate::http::error::{ApiFailure, ApiResult};
 use crate::http::idempotency::body_hash;
-use komo_app::chat::Chats;
+use komo_app::chat::agent_env;
 use komo_app::chat::sessions::NewSession;
 use komo_app::chat::sessions::agent_doc;
 use komo_app::chat::sessions::lifecycle;
 use komo_app::chat::submit::shell;
 use komo_app::chat::submit::{Accepted, InputRequest, ModelOverride};
-use komo_app::runtime::DurableCore;
-use komo_app::runtime::hooks;
+use komo_app::durable::DurableCore;
 
 pub fn routes() -> Router<Api> {
     Router::new()
@@ -179,8 +178,11 @@ async fn chats(
     };
     Ok(Json(match (query.archived, bot) {
         (true, bot) => core.archived_chats_of(bot.as_deref()).await?,
-        (false, Some(bot)) => core.bot_chats(&bot).await?,
-        (false, None) => core.chats().await?,
+        (false, Some(bot)) => {
+            core.bot_chats(&api.state.chats().state.faults, &bot)
+                .await?
+        }
+        (false, None) => core.chats(&api.state.chats().state.faults).await?,
     }))
 }
 
@@ -208,7 +210,9 @@ async fn detail(State(api): State<Api>, Path(id): Path<String>) -> ApiResult<Jso
     Ok(Json(SessionDetail {
         summary,
         unfinished,
-        pending: core.pending_of(&id).await?,
+        pending: core
+            .pending_of(&api.state.chats().state.faults, &id)
+            .await?,
     }))
 }
 
@@ -231,11 +235,16 @@ async fn model_override(
         None => {
             let record = core.session(session).await?;
             let snapshot = api.state.snapshot();
-            hooks::resolve(&api.state, &*core.storage, record.current_branch, &snapshot)
-                .await
-                .map_err(|error| ApiFailure::invalid(error.to_string()))?
-                .model(&api.state, &snapshot)
-                .map_err(|error| ApiFailure::invalid(error.to_string()))?
+            agent_env::resolve(
+                &api.state.app.base,
+                &*core.storage,
+                record.current_branch,
+                &snapshot,
+            )
+            .await
+            .map_err(|error| ApiFailure::invalid(error.to_string()))?
+            .model(&api.state.chats().windows, &snapshot)
+            .map_err(|error| ApiFailure::invalid(error.to_string()))?
         }
     };
     if let Some(effort) = effort {
@@ -261,9 +270,14 @@ async fn next_model(
 ) -> Result<(SessionModel, ModelConfig), ApiFailure> {
     let record = core.session(id).await?;
     let snapshot = api.state.snapshot();
-    let mut resolved = hooks::resolve(&api.state, &*core.storage, record.current_branch, &snapshot)
-        .await
-        .map_err(|error| ApiFailure::invalid(error.to_string()))?;
+    let mut resolved = agent_env::resolve(
+        &api.state.app.base,
+        &*core.storage,
+        record.current_branch,
+        &snapshot,
+    )
+    .await
+    .map_err(|error| ApiFailure::invalid(error.to_string()))?;
     let pending = resolved.own_doc
         && resolved
             .doc
@@ -285,7 +299,7 @@ async fn next_model(
     }
     resolved.run_first = None;
     let config = resolved
-        .model(&api.state, &snapshot)
+        .model(&api.state.chats().windows, &snapshot)
         .map_err(|error| ApiFailure::invalid(error.to_string()))?;
     let custom = resolved.own_doc
         && resolved
@@ -370,7 +384,7 @@ async fn submit(
     }
     if request.shell {
         let receipt_of = shell::submit_shell(
-            &api.state.app,
+            api.state.chats(),
             &id,
             Some(request.request_key.as_str().to_owned()),
             &request.text,
@@ -406,7 +420,7 @@ async fn submit(
         input = input.model(model);
     }
     // W3a：先挂看客再提交（标题、聊天来源的内部输入回复都靠它）。
-    komo_app::runtime::background::watch::ensure(&api.state.app, &id);
+    komo_app::chat::watch::ensure(api.state.chats(), &id);
     let accepted = core.submit_input(&id, input).await?;
     receipt(core, accepted).await
 }
@@ -559,7 +573,7 @@ async fn purge(
         return Ok(Json(previous));
     }
     let session = SessionId::from_raw(id.clone());
-    match Chats::purge_session(&api.state.app, &id).await? {
+    match api.state.chats().purge_session(&id).await? {
         Ok(purged) => {
             let response = PurgeSessionResponse {
                 session,

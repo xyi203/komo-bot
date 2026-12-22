@@ -1,7 +1,7 @@
 //! W2b 验收：提交订阅 → SSE 帧（`feed`）与事件补读。
 //!
-//! 起一台真的 Durable Gateway（真钩子、`FakeLlm` 当 `ModelStream`），自己 `feed::spawn`
-//! （`start()` 里的接线由主控合并时补；`spawn` 对同一个 core 幂等，补上之后这里再调不会推两遍）。
+//! 起一台真的 Durable app（真钩子、`FakeLlm` 当 `ModelStream`），自己 `feed::spawn`
+//! （`boot` 里已经接好；`spawn` 对同一个 core 幂等，这里再调不会推两遍）。
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -17,19 +17,20 @@ use komo_kernel::types::status::RunState;
 use komo_runtime::durable::harness::live::{self, GenerationLive, LiveState, RunControl};
 use tokio::sync::broadcast::Receiver;
 
-use crate::service::test_support::harness::{FakeLlm, call_round, text_round};
-use crate::service::test_support::{TestGateway, config_toml};
-use komo_app::chat::feed;
-use komo_app::chat::sessions::NewSession;
-use komo_app::chat::submit::InputRequest;
+use crate::chat::feed;
+use crate::chat::sessions::NewSession;
+use crate::chat::submit::InputRequest;
+use crate::test_support::harness::{
+    FakeLlm, TestGateway, bare_config_toml, call_round, text_round,
+};
 
 async fn gateway(llm: Arc<FakeLlm>) -> (TestGateway, Shutdown) {
-    let gateway = TestGateway::with(&config_toml(""), llm).await;
+    let gateway = TestGateway::with(&bare_config_toml(""), llm).await;
     let shutdown = Shutdown::new();
     let state = gateway.state();
     let core = state.core().expect("Durable");
     // 已由 `start()` 接好时返回 `false`（幂等），不当错误。
-    let _ = feed::spawn(core, &state.hub, &shutdown).await;
+    let _ = feed::spawn(core, &state.chats().state, &state.hub, &shutdown).await;
     (gateway, shutdown)
 }
 
@@ -159,14 +160,29 @@ async fn live_frames_equal_backfill_frames() {
             serde_json::to_value(expected).unwrap()
         );
         // feed 在内存里留的那段与存储补读逐帧相同：重连时不读存储。
-        let recent = core.recent.since(&session, after).expect("内存里有这段");
+        let recent = gateway
+            .state()
+            .chats()
+            .state
+            .recent
+            .since(&session, after)
+            .expect("内存里有这段");
         assert_eq!(
             serde_json::to_value(recent).unwrap(),
             serde_json::to_value(&suffix).unwrap()
         );
     }
     assert_eq!(
-        serde_json::to_value(core.recent.since(&session, Seq::ZERO).unwrap()).unwrap(),
+        serde_json::to_value(
+            gateway
+                .state()
+                .chats()
+                .state
+                .recent
+                .since(&session, Seq::ZERO)
+                .unwrap()
+        )
+        .unwrap(),
         serde_json::to_value(&backfill).unwrap()
     );
     let seqs: Vec<u64> = live.iter().map(|event| event.seq.0).collect();
@@ -421,14 +437,10 @@ async fn frames_of_other_sessions_are_filtered() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(rx_b.try_recv().is_err(), "乙的订阅里没有任何帧");
 
-    // HTTP 补读同样只有自己的会话。
-    let (status, body) = gateway
-        .get(&format!("/v1/sessions/{b}/events?from=0"))
-        .await;
-    assert_eq!(status, 200, "{body}");
-    let page: komo_kernel::protocol::http::EventPage = serde_json::from_str(&body).unwrap();
-    assert!(page.events.is_empty(), "{body}");
-    let (status, _) = gateway.get("/v1/sessions/nope/events?from=0").await;
-    assert_eq!(status, 404);
+    // 补读（`GET /v1/sessions/{id}/events` 读的那份）同样只有自己的会话。
+    let backfill = feed::backfill(&*core.storage, &b, Seq::ZERO)
+        .await
+        .expect("补读乙");
+    assert!(backfill.is_empty(), "{backfill:?}");
     shutdown.cancel();
 }

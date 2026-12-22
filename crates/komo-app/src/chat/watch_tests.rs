@@ -1,18 +1,19 @@
-//! 首轮跑完起标题的规则（真 Gateway、脚本化模型）。模型替身默认不起标题，这里用
+//! 首轮跑完起标题的规则（真 app、脚本化模型）。模型替身默认不起标题，这里用
 //! `auto_title(true)` 打开；起标题的那次调用是脚本里紧跟在首轮回复之后的一段。
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use komo_kernel::durable::SessionRecord;
-use komo_kernel::protocol::http::SessionSummary;
-use serde_json::json;
+use komo_kernel::protocol::http::BotCreateRequest;
 
-use crate::service::test_support::harness::{
+use crate::App;
+use crate::chat::chats::WEB_SOURCE;
+use crate::chat::sessions::NewSession;
+use crate::chat::watch::*;
+use crate::test_support::harness::{
     FakeLlm, GatewayBuilder, Home, TestGateway, home_config, text_round,
 };
-use komo_app::App;
-use komo_app::runtime::background::watch::*;
 use komo_kernel::durable::SessionKind;
 use komo_kernel::types::ids::SessionId;
 
@@ -43,14 +44,23 @@ async fn wait_title(state: &Arc<App>, session: &str, want: &str) {
     );
 }
 
-/// 网页开一条支线会话（`POST /v1/sessions`）。
-async fn side_session(gw: &TestGateway, body: serde_json::Value) -> String {
-    let (code, body) = gw.post("/v1/sessions", body).await;
-    assert_eq!(code, 200, "{body}");
-    serde_json::from_str::<SessionSummary>(&body)
-        .expect("会话摘要")
-        .session
-        .to_string()
+/// 网页开一条支线会话（`POST /v1/sessions` 做的事：落在 `bot`（没给是默认 bot）名下、来源 `web`，
+/// 可带标题）。
+async fn side_session(gw: &TestGateway, bot: Option<&str>, title: Option<&str>) -> String {
+    let agent = match bot {
+        Some(bot) => bot.to_owned(),
+        None => gw.state().snapshot().agent.default_bot.clone(),
+    };
+    let mut spec = NewSession::new(agent).source(WEB_SOURCE);
+    if let Some(title) = title {
+        spec = spec.title(title);
+    }
+    gw.state()
+        .durable
+        .create_session(spec)
+        .await
+        .expect("建得了会话")
+        .id
 }
 
 async fn gateway(llm: &Arc<FakeLlm>) -> TestGateway {
@@ -68,7 +78,7 @@ async fn a_side_session_gets_a_model_title_after_its_first_run() {
         vec![text_round(1, "标题：《排查 shell 报错》。")],
     ]);
     let gw = gateway(&llm).await;
-    let session = side_session(&gw, json!({})).await;
+    let session = side_session(&gw, None, None).await;
 
     let receipt = gw
         .say_in(
@@ -80,7 +90,7 @@ async fn a_side_session_gets_a_model_title_after_its_first_run() {
         .await;
     gw.wait_run(&receipt.run).await;
 
-    wait_title(&gw.state().app, &session, "排查 shell 报错").await;
+    wait_title(gw.state(), &session, "排查 shell 报错").await;
     assert_eq!(llm.turns(), 2, "一次主回复、一次起标题");
 }
 
@@ -91,13 +101,23 @@ async fn a_new_chat_of_another_bot_gets_a_model_title_too() {
         vec![text_round(1, "换季收纳")],
     ]);
     let gw = gateway(&llm).await;
-    let (code, bot) = gw.post("/v1/bots", json!({ "name": "家务" })).await;
-    assert_eq!(code, 200, "{bot}");
-    let bot: serde_json::Value = serde_json::from_str(&bot).expect("bot");
-    let session = side_session(&gw, json!({ "bot": bot["id"] })).await;
+    let bot = gw
+        .state()
+        .bots()
+        .create(BotCreateRequest {
+            name: "家务".into(),
+            avatar: None,
+            model: None,
+            effort: None,
+            sandbox: None,
+            template: None,
+        })
+        .await
+        .expect("建得了 bot");
+    let session = side_session(&gw, Some(&bot.id), None).await;
     assert_eq!(
-        record(&gw.state().app, &session).await.agent.as_deref(),
-        bot["id"].as_str()
+        record(gw.state(), &session).await.agent.as_deref(),
+        Some(bot.id.as_str())
     );
 
     let receipt = gw
@@ -105,7 +125,7 @@ async fn a_new_chat_of_another_bot_gets_a_model_title_too() {
         .await;
     gw.wait_run(&receipt.run).await;
 
-    wait_title(&gw.state().app, &session, "换季收纳").await;
+    wait_title(gw.state(), &session, "换季收纳").await;
     assert_eq!(llm.turns(), 2, "一次主回复、一次起标题");
 }
 
@@ -113,7 +133,7 @@ async fn a_new_chat_of_another_bot_gets_a_model_title_too() {
 async fn a_session_with_a_real_title_keeps_it() {
     let llm = FakeLlm::always(vec![text_round(1, "好的")]);
     let gw = gateway(&llm).await;
-    let session = side_session(&gw, json!({ "title": "我自己起的名字" })).await;
+    let session = side_session(&gw, None, Some("我自己起的名字")).await;
 
     let receipt = gw
         .say_in(
@@ -126,7 +146,7 @@ async fn a_session_with_a_real_title_keeps_it() {
     gw.wait_run(&receipt.run).await;
     tokio::time::sleep(GRACE).await;
 
-    let row = record(&gw.state().app, &session).await;
+    let row = record(gw.state(), &session).await;
     assert_eq!(row.title.as_deref(), Some("我自己起的名字"));
     assert!(!row.title_provisional);
     assert_eq!(llm.turns(), 1, "只有主回复，没有起标题那一次");
@@ -140,18 +160,18 @@ async fn the_title_is_set_once_and_later_runs_leave_it_alone() {
         vec![text_round(1, "第二轮回复")],
     ]);
     let gw = gateway(&llm).await;
-    let session = side_session(&gw, json!({})).await;
+    let session = side_session(&gw, None, None).await;
     let id = SessionId::from_raw(&session);
 
     let first = gw.say_in(&id, "第一件事", "k1", false).await;
     gw.wait_run(&first.run).await;
-    wait_title(&gw.state().app, &session, "头一个标题").await;
+    wait_title(gw.state(), &session, "头一个标题").await;
 
     let second = gw.say_in(&id, "第二件事", "k2", false).await;
     gw.wait_run(&second.run).await;
     tokio::time::sleep(GRACE).await;
 
-    let row = record(&gw.state().app, &session).await;
+    let row = record(gw.state(), &session).await;
     assert_eq!(row.title.as_deref(), Some("头一个标题"));
     assert_eq!(llm.turns(), 3, "两次主回复加一次起标题，第二轮不再起");
 }
@@ -161,14 +181,14 @@ async fn the_main_conversation_is_never_titled() {
     let llm = FakeLlm::always(vec![text_round(1, "好的")]);
     let gw = gateway(&llm).await;
     let main = gw.home_session().await;
-    let before = record(&gw.state().app, main.as_str()).await;
+    let before = record(gw.state(), main.as_str()).await;
     assert_eq!(before.kind, SessionKind::Main);
 
     let receipt = gw.say_in(&main, "随便聊聊", "k1", false).await;
     gw.wait_run(&receipt.run).await;
     tokio::time::sleep(GRACE).await;
 
-    let row = record(&gw.state().app, main.as_str()).await;
+    let row = record(gw.state(), main.as_str()).await;
     assert_ne!(row.title.as_deref(), Some("好的"));
     assert!(row.title_provisional, "主对话的临时标题不会被换成正式的");
     assert_eq!(llm.turns(), 1, "只有主回复，没有起标题那一次");
@@ -181,14 +201,10 @@ async fn a_run_settled_before_a_restart_is_titled_once_after_it() {
     // 上一代进程：标题没开，首轮结算了、标题还是临时的首行。
     let first = FakeLlm::finisher("已经修好了");
     let gw = home.start(Arc::clone(&first)).await;
-    let (code, body) = gw.post("/v1/sessions", json!({})).await;
-    assert_eq!(code, 200, "{body}");
-    let session = serde_json::from_str::<SessionSummary>(&body)
-        .expect("会话摘要")
-        .session;
+    let session = gw.open_session().await;
     let receipt = gw.submit(&session, "k1", "帮我看看这个报错").await;
     gw.wait_terminal(&receipt.run).await;
-    let before = record(&gw.state().app, session.as_str()).await;
+    let before = record(gw.state(), session.as_str()).await;
     assert_eq!(before.title.as_deref(), Some("帮我看看这个报错"));
     assert!(before.title_provisional);
     gw.stop().await;
@@ -197,9 +213,9 @@ async fn a_run_settled_before_a_restart_is_titled_once_after_it() {
     home.auto_title(true);
     let second = FakeLlm::new(vec![vec![text_round(1, "排查报错")]]);
     let gw = home.start(Arc::clone(&second)).await;
-    wait_title(&gw.state().app, session.as_str(), "排查报错").await;
+    wait_title(gw.state(), session.as_str(), "排查报错").await;
 
-    replay_recent(&gw.state().app).await;
+    replay_recent(gw.state().chats()).await;
     tokio::time::sleep(GRACE).await;
     assert_eq!(second.turns(), 1, "补起一次，再回放也不重复");
     gw.stop().await;

@@ -1,14 +1,16 @@
-//! 后台循环（`service::start` 在 `core.resume()` 之后调 [`spawn`]）：配置轮询与 SIGHUP、
+//! 后台循环（`boot::Booted::start_background` 在 `core.resume()` 之后调 [`spawn`]）：配置轮询与 SIGHUP、
 //! 启动时对账后台作业、已结算输入的标题补起、`closing` 删除的补做、cron、记忆领取。
 //!
 //! 接入层后台任务（例如 Telegram 长轮询）不在本模块内起，由 Gateway 的 `service::start` 单独起。
-//! **次序**：`feed::spawn`、`lifecycle::boot`、`watch::reattach` 都在 `service::start` 里排在
+//! **次序**：`feed::spawn`、`lifecycle::boot`、`chat::watch::reattach` 都在 `boot::Booted::recover` 里排在
 //! `core.resume()` **之前**；本文件的 `spawn` 在 resume 之后。
 
+pub mod global_watch;
 pub mod hidden_runs;
 pub mod idle;
+#[cfg(test)]
+mod idle_tests;
 pub mod jobs;
-pub mod watch;
 
 use std::sync::Arc;
 
@@ -35,26 +37,26 @@ pub fn spawn(app: &Arc<App>, shutdown: &Shutdown) {
     {
         let app = Arc::clone(app);
         let shutdown = shutdown.clone();
-        tokio::spawn(async move { crate::events::global::watch(app, shutdown).await });
+        tokio::spawn(async move { global_watch::watch(app, shutdown).await });
     }
-    // W3a / W4a：看客与未结算输入的小任务已在 `core.resume()` 之前挂好（`watch::reattach`）；
-    // 这里只补"已结算、标题还没起"的那一窗（`watch::replay_recent`）。
+    // W3a / W4a：看客与未结算输入的小任务已在 `core.resume()` 之前挂好（`chat::watch::reattach`）；
+    // 这里只补"已结算、标题还没起"的那一窗（`chat::watch::replay_recent`）。
     {
         let app = Arc::clone(app);
-        tokio::spawn(async move { watch::replay_recent(&app).await });
+        tokio::spawn(async move { crate::chat::watch::replay_recent(app.chats()).await });
     }
     // W4a：把停在 `closing` 的删除做完（启动一次，之后每几秒）。
-    crate::chat::sessions::lifecycle::spawn(app, shutdown);
+    crate::chat::sessions::lifecycle::spawn(app.chats(), shutdown);
     // W3b：cron——启动补做上一代没做完的触发，再一分钟一扫。
-    crate::automation::cron::spawn(app, shutdown);
+    crate::automation::cron::spawn(app.automations(), shutdown);
     // W3c：记忆的后台领取（`MEMORY_TICK`）。
-    crate::memory::tick::spawn_tick(app, shutdown);
+    crate::memory::tick::spawn_tick(app.memories(), shutdown);
     // MEMORY.md 的每日整理（`docs/lean.md` §7.9）。
-    crate::bot::tidy_up::spawn(app, shutdown);
+    crate::automation::tidy_up::spawn(app.automations(), shutdown);
     // 看不见的后台会话：存量迁移一次，之后按保留期逻辑删除（`docs/redesign-product.md` §5）。
     hidden_runs::spawn(app, shutdown);
     // 已交回的 worker 到期自动归档（`docs/web.md` §21）。
-    crate::worker::workers::spawn(app, shutdown);
+    crate::worker::workers::spawn(app.workers(), shutdown);
     idle::spawn(app, shutdown);
 }
 

@@ -1,23 +1,24 @@
-//! 对话（`docs/redesign.md` §2.1）：列表、投一句话、停住的运行在对话里开口。走真 Gateway（真数据目录、
+//! 对话（`docs/redesign.md` §2.1）：列表、投一句话、停住的运行在对话里开口。走真 app（真数据目录、
 //! 真 durable.db）与脚本化模型。
 
 use std::sync::Arc;
 
 use komo_kernel::durable::legacy_events::MAIN_REPLY_ENTRY;
 use komo_kernel::durable::storage::EntryQuery;
-use komo_kernel::durable::{ScanOrder, SessionKind, SessionRecord};
+use komo_kernel::durable::{ScanOrder, SessionKind, SessionLifecycle, SessionRecord};
 use komo_kernel::events::EventPayload;
-use komo_kernel::protocol::http::{ChatListResponse, SessionSummary};
+use komo_kernel::protocol::http::ChatListResponse;
 use komo_kernel::types::ids::SessionId;
 use komo_runtime::durable::harness::Harness;
 use serde_json::{Value, json};
 
-use crate::service::test_support::Gate;
-use crate::service::test_support::harness::{FakeLlm, Gw, Home, call_round, text_round};
-use komo_app::chat::chats::say::{Said, Say, SaySource};
-use komo_app::chat::chats::{Route, WEB_SOURCE};
-use komo_app::chat::sessions::NewSession;
-use komo_app::runtime::DurableCore;
+use crate::chat::SessionError;
+use crate::chat::chats::say::{Said, Say, SaySource};
+use crate::chat::chats::{Route, WEB_SOURCE};
+use crate::chat::sessions::NewSession;
+use crate::durable::DurableCore;
+use crate::test_support::Gate;
+use crate::test_support::harness::{FakeLlm, Gw, Home, call_round, home_session_of, text_round};
 
 fn core_of(gw: &Gw) -> Arc<DurableCore> {
     Arc::clone(gw.state().core().expect("Durable 核心"))
@@ -53,22 +54,26 @@ async fn says(core: &DurableCore, session: &str) -> Vec<Value> {
         .collect()
 }
 
+/// `GET /v1/chats?archived=true` 读的那份。
 async fn archived(gw: &Gw) -> ChatListResponse {
-    let (code, body) = gw.get("/v1/chats?archived=true").await;
-    assert_eq!(code, 200, "{body}");
-    serde_json::from_str(&body).expect("已归档列表")
+    core_of(gw)
+        .archived_chats_of(None)
+        .await
+        .expect("已归档列表")
 }
 
+/// `GET /v1/chats` 读的那份。
 async fn chats(gw: &Gw) -> ChatListResponse {
-    let (code, body) = gw.get("/v1/chats").await;
-    assert_eq!(code, 200, "{body}");
-    serde_json::from_str(&body).expect("对话列表")
+    core_of(gw)
+        .chats(&gw.state().chats().state.faults)
+        .await
+        .expect("对话列表")
 }
 
 /// 让这个 Session 当前分支的下一条输入 fault（`komo.agent` 写成读不出来的值，钩子 `setup` 失败 →
 /// 生成任务 faulted），它就成了清单里一条 `blocked` 的介入。
 async fn poison(core: &DurableCore, session: &str) {
-    use komo_app::chat::sessions::agent_doc::{AGENT_DOC_VERSION, address};
+    use crate::chat::sessions::agent_doc::{AGENT_DOC_VERSION, address};
     let branch = core.session(session).await.expect("会话").current_branch;
     core.engine
         .commit(move |tx| {
@@ -85,7 +90,7 @@ async fn poison(core: &DurableCore, session: &str) {
         .expect("写坏 komo.agent");
 }
 
-/// 开一段支线对话（`POST /v1/sessions`），说一句话，等这一轮收尾。
+/// 开一段支线对话，说一句话，等这一轮收尾。
 async fn side_chat(gw: &Gw, key: &str, text: &str) -> SessionId {
     let session = gw.open_session().await;
     let run = gw.submit(&session, key, text).await.run;
@@ -102,7 +107,7 @@ async fn stall(gw: &Gw, session: &SessionId, key: &str) -> String {
 
 // ------------------------------------------------------------------ 支线对话
 
-/// 支线对话就是 `POST /v1/sessions` 建的普通会话：`kind = normal`、`source = web`，第一句话成为标题，
+/// 支线对话就是网页开的普通会话：`kind = normal`、`source = web`，第一句话成为标题，
 /// 消息直通（一条输入一个 Run，没有别的分发）。
 #[tokio::test]
 async fn a_side_chat_is_a_normal_session_from_the_web_titled_by_its_first_words() {
@@ -202,14 +207,11 @@ async fn an_archived_chat_can_be_restored_and_only_a_deleted_one_is_gone_for_goo
     let gone = side_chat(&gw, "b", "要删掉的那段").await;
     let ids = |list: &ChatListResponse| list.chats.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
 
+    let core = core_of(&gw);
     for session in [&kept, &gone] {
-        let (code, body) = gw
-            .post(
-                &format!("/v1/sessions/{session}/delete"),
-                json!({ "now": true }),
-            )
-            .await;
-        assert_eq!(code, 200, "{body}");
+        core.delete_session(session.as_str(), true)
+            .await
+            .expect("归档得了");
     }
     assert!(!ids(&chats(&gw).await).contains(&kept));
     let list = archived(&gw).await;
@@ -228,11 +230,8 @@ async fn an_archived_chat_can_be_restored_and_only_a_deleted_one_is_gone_for_goo
 
     // 恢复：回到对话列，能接着说话；再恢复一次是幂等的。
     for _ in 0..2 {
-        let (code, body) = gw
-            .post(&format!("/v1/sessions/{kept}/restore"), json!({}))
-            .await;
-        assert_eq!(code, 200, "{body}");
-        assert!(body.contains("\"active\""), "{body}");
+        let restored = core.restore_session(kept.as_str()).await.expect("恢复得了");
+        assert_eq!(restored.lifecycle, SessionLifecycle::Active);
     }
     assert!(ids(&chats(&gw).await).contains(&kept));
     assert!(!ids(&archived(&gw).await).contains(&kept));
@@ -240,16 +239,22 @@ async fn an_archived_chat_can_be_restored_and_only_a_deleted_one_is_gone_for_goo
     gw.wait_terminal(&run).await;
 
     // 删除：purge 之后哪儿都没有，也恢复不了。
-    let (code, body) = gw
-        .post(&format!("/v1/sessions/{gone}/purge"), json!({}))
-        .await;
-    assert_eq!(code, 200, "{body}");
+    gw.state()
+        .chats()
+        .purge_session(gone.as_str())
+        .await
+        .expect("purge 做得了")
+        .expect("没有挡着 purge 的事");
     assert!(!ids(&chats(&gw).await).contains(&gone));
     assert!(!ids(&archived(&gw).await).contains(&gone));
-    let (code, body) = gw
-        .post(&format!("/v1/sessions/{gone}/restore"), json!({}))
-        .await;
-    assert_eq!(code, 409, "{body}");
+    let refused = core
+        .restore_session(gone.as_str())
+        .await
+        .expect_err("永久删除的恢复不了");
+    assert!(
+        matches!(refused, SessionError::Conflict(_)),
+        "HTTP 把 Conflict 映射成 409：{refused:?}"
+    );
     gw.stop().await;
 }
 
@@ -272,7 +277,7 @@ async fn a_long_last_line_is_cut_and_a_chat_with_a_live_run_is_running() {
     let row = list.chats.iter().find(|row| row.id == session).unwrap();
     assert_eq!(
         row.last_message.chars().count(),
-        komo_app::chat::chats::list::PREVIEW_CHARS + 1
+        crate::chat::chats::list::PREVIEW_CHARS + 1
     );
     assert!(row.last_message.ends_with('…'));
     assert!(!row.running);
@@ -599,10 +604,7 @@ async fn a_stalled_run_speaks_in_its_own_chat_once_even_across_a_restart() {
     assert!(text.contains("你可以回复：「放弃」"), "{text}");
 
     // 主对话里停住的投主对话（不是支线）。
-    let home_session = gw.get("/v1/home-session").await.1;
-    let main = serde_json::from_str::<SessionSummary>(&home_session)
-        .unwrap()
-        .session;
+    let main = home_session_of(gw.state()).await;
     let main_handle = stall(&gw, &main, "m-1").await;
     let posted_main = wait_for("停住的话投进主对话", || async {
         let posted = says(&core, main.as_str()).await;
@@ -620,7 +622,9 @@ async fn a_stalled_run_speaks_in_its_own_chat_once_even_across_a_restart() {
     assert_eq!(says(&core, side.as_str()).await.len(), 1);
     assert_eq!(says(&core, main.as_str()).await.len(), 1);
     assert_eq!(
-        core.announce_intervention(&handle).await.unwrap(),
+        core.announce_intervention(&gw.state().chats().state.faults, &handle)
+            .await
+            .unwrap(),
         Some(Said::Duplicate)
     );
     gw.stop().await;

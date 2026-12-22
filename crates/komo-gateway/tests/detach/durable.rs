@@ -12,8 +12,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use komo_app::test_support::driver_stream::DriverStream;
 use komo_gateway::service::test_support::driver_stream::{
-    DriverStream, core, open_session, reply_of, say, submissions_keyed, submit, wait_keyed,
+    core, open_session, reply_of, say, submissions_keyed, submit, wait_keyed,
 };
 use komo_gateway::service::test_support::harness::{GatewayBuilder, TestGateway};
 use komo_kernel::durable::ConversationId;

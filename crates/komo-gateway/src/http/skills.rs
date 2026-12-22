@@ -43,7 +43,12 @@ pub async fn set(
 }
 
 fn registry(api: &Api) -> SkillRegistry {
-    api.state.skills.read().expect("skills 注册表").clone()
+    api.state
+        .chats()
+        .skills
+        .read()
+        .expect("skills 注册表")
+        .clone()
 }
 
 fn view(api: &Api) -> SkillsResponse {

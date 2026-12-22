@@ -7,9 +7,9 @@
 //!
 //! # 重启之后
 //!
-//! 看客只活在内存里。[`reattach`]（`service::start` 调）给每个非任务的会话挂上看客，对每个
+//! 看客只活在内存里。[`reattach`]（`boot::Booted::recover` 调）给每个非任务的会话挂上看客，对每个
 //! **未结算**的输入 submission 起一个等它结算的小任务，结算后按落盘的结局起标题；
-//! [`replay_recent`]（`background::spawn` 调）再把**最近结算**的输入起一遍标题——终态帧在
+//! [`replay_recent`]（`runtime::background::spawn` 调）再把**最近结算**的输入起一遍标题——终态帧在
 //! Gateway 起来之前就发出去的、或者在 feed 订阅生效之前落下的，不靠帧也补得上。`titles` 只在
 //! 标题还是首行时才换，所以重复调用无害。任务会话（`kind = task`）不挂：它们的标题不起。
 
@@ -26,8 +26,8 @@ use komo_kernel::protocol::sse::SseEvent;
 use komo_kernel::types::chat::is_silent_reply;
 use komo_kernel::types::ids::{RunId, SessionId};
 
-use super::super::DurableCore;
-use crate::App;
+use crate::chat::Chats;
+use crate::durable::DurableCore;
 
 /// 重启时回头再收尾的、最近结算的输入个数。
 const REPLAY_RECENT: usize = 64;
@@ -57,18 +57,18 @@ pub async fn input_entry(core: &DurableCore, first: SubmissionId) -> Option<Entr
 
 /// 给这个 Session 挂上看客（幂等：已经有就什么都不做）。**要在提交输入之前调**：订阅之后才发生的
 /// 帧才收得到，先提交后订阅会错过跑得快的那条 run 的终态。
-pub fn ensure(state: &Arc<App>, session: &str) {
+pub fn ensure(chats: &Arc<Chats>, session: &str) {
     let marker = RunId::from_raw(format!("session-watch:{session}"));
-    if !state.start_watching(&marker) {
+    if !chats.start_watching(&marker) {
         return;
     }
-    let mut events = state.hub.subscribe(&SessionId::from_raw(session));
-    let weak: Weak<App> = Arc::downgrade(state);
+    let mut events = chats.base.hub.subscribe(&SessionId::from_raw(session));
+    let weak: Weak<Chats> = Arc::downgrade(chats);
     let session = session.to_owned();
     tokio::spawn(async move {
         loop {
             let received = tokio::time::timeout(POLL, events.recv()).await;
-            let Some(state) = weak.upgrade() else { break };
+            let Some(chats) = weak.upgrade() else { break };
             let frame = match received {
                 Err(_) => continue,
                 Ok(Ok(frame)) => frame,
@@ -87,12 +87,12 @@ pub fn ensure(state: &Arc<App>, session: &str) {
                     .final_message
                     .clone()
                     .unwrap_or_else(|| "（这一轮没有文字回复）".to_owned());
-                title(&state, &session, &run, &text);
-                push_unprompted(&state, &session, &run, body.final_message.as_deref()).await;
+                title(&chats, &session, &run, &text);
+                push_unprompted(&chats, &session, &run, body.final_message.as_deref()).await;
             }
         }
-        if let Some(state) = weak.upgrade() {
-            state.stop_watching(&RunId::from_raw(format!("session-watch:{session}")));
+        if let Some(chats) = weak.upgrade() {
+            chats.stop_watching(&RunId::from_raw(format!("session-watch:{session}")));
         }
     });
 }
@@ -100,14 +100,14 @@ pub fn ensure(state: &Arc<App>, session: &str) {
 /// 对话里**不是操作者发起的**一轮（监听事件、任务交回之类触发的 Run）说完了话：推给订阅的设备。
 /// 操作者自己发消息开始的那一轮他正看着，不推；不说话的记号与空回复不推；任务会话、定时会话、存量
 /// 渠道会话不是对话（定时结果与提问走 `say_in`，那边已经推过）。
-async fn push_unprompted(state: &Arc<App>, session: &str, run: &RunId, reply: Option<&str>) {
+async fn push_unprompted(chats: &Arc<Chats>, session: &str, run: &RunId, reply: Option<&str>) {
     let Some(text) = reply
         .map(str::trim)
         .filter(|text| !text.is_empty() && !is_silent_reply(text))
     else {
         return;
     };
-    let Ok(core) = state.core() else { return };
+    let Ok(core) = chats.base.core() else { return };
     let Ok(record) = core.session(session).await else {
         return;
     };
@@ -117,18 +117,20 @@ async fn push_unprompted(state: &Arc<App>, session: &str, run: &RunId, reply: Op
     {
         return;
     }
-    state.notify(crate::notify::NotifyEvent::UnpromptedReply {
-        run: run.clone(),
-        text: text.to_owned(),
-        origin: crate::chat::chats::say::origin_of(&state.snapshot(), &record),
-        chat_kind: crate::chat::chats::say::chat_kind(&record),
-    });
+    chats
+        .base
+        .notify(crate::notify::NotifyEvent::UnpromptedReply {
+            run: run.clone(),
+            text: text.to_owned(),
+            origin: crate::chat::chats::say::origin_of(&chats.base.snapshot(), &record),
+            chat_kind: crate::chat::chats::say::chat_kind(&record),
+        });
 }
 
 /// 一条 run 正常完成：起标题。不说话的记号（`NO_REPLY`）不拿来起标题。
-fn title(state: &Arc<App>, session: &str, run: &RunId, reply: &str) {
+fn title(chats: &Arc<Chats>, session: &str, run: &RunId, reply: &str) {
     if !is_silent_reply(reply) {
-        crate::chat::sessions::titles::spawn(state, session, run, reply);
+        crate::chat::sessions::titles::spawn(chats, session, run, reply);
     }
 }
 
@@ -225,10 +227,10 @@ async fn is_absorbed(core: &DurableCore, record: &SubmissionRecord) -> bool {
     }
 }
 
-/// 启动时重挂看客（`service::start` 调，**在 `core.resume()` 之前、feed 订阅之后**）：每个非任务的
+/// 启动时重挂看客（`boot::Booted::recover` 调，**在 `core.resume()` 之前、feed 订阅之后**）：每个非任务的
 /// 会话一个看客；每个未结算的输入 submission 一个"等它结算再收尾"的小任务。
-pub async fn reattach(state: &Arc<App>) {
-    let Ok(core) = state.core() else { return };
+pub async fn reattach(chats: &Arc<Chats>) {
+    let Ok(core) = chats.base.core() else { return };
     let core = Arc::clone(core);
     let sessions = match core.list_sessions(false).await {
         Ok(sessions) => sessions,
@@ -239,7 +241,7 @@ pub async fn reattach(state: &Arc<App>) {
     };
     for record in &sessions {
         if record.kind != SessionKind::Task {
-            ensure(state, &record.id);
+            ensure(chats, &record.id);
         }
     }
     let mut unsettled = Vec::new();
@@ -287,22 +289,22 @@ pub async fn reattach(state: &Arc<App>) {
             continue;
         }
         reattached += 1;
-        let weak = Arc::downgrade(state);
+        let weak = Arc::downgrade(chats);
         tokio::spawn(async move {
             let Some(strong) = weak.upgrade() else { return };
-            let Ok(core) = strong.core().cloned() else {
+            let Ok(core) = strong.base.core().cloned() else {
                 return;
             };
             drop(strong);
             let Ok(settled) = core.wait_submission(record.id).await else {
                 return;
             };
-            let Some(state) = weak.upgrade() else { return };
+            let Some(chats) = weak.upgrade() else { return };
             if is_absorbed(&core, &settled).await {
                 return;
             }
             if let Some(text) = completed_text(&core, &settled).await {
-                title(&state, &session, &legacy_ids::run_id(settled.id), &text);
+                title(&chats, &session, &legacy_ids::run_id(settled.id), &text);
             }
         });
     }
@@ -311,12 +313,12 @@ pub async fn reattach(state: &Arc<App>) {
     }
 }
 
-/// 启动时把**最近结算**的输入再起一遍标题（`background::spawn` 调，引擎恢复之后）。
+/// 启动时把**最近结算**的输入再起一遍标题（`runtime::background::spawn` 调，引擎恢复之后）。
 ///
 /// 兜的是一种窗口：结算提交已经落盘、标题还没起就崩了。只取最近 [`REPLAY_RECENT`] 条：标题紧跟在
 /// 结算后面，丢的只可能是崩溃前最后几条；`titles` 只在标题还是首行时才换，重复调用无害。
-pub async fn replay_recent(state: &Arc<App>) {
-    let Ok(core) = state.core() else { return };
+pub async fn replay_recent(chats: &Arc<Chats>) {
+    let Ok(core) = chats.base.core() else { return };
     let core = Arc::clone(core);
     let sessions = match core.list_sessions(false).await {
         Ok(sessions) => sessions,
@@ -354,7 +356,7 @@ pub async fn replay_recent(state: &Arc<App>) {
             continue;
         }
         if let Some(text) = completed_text(&core, &record).await {
-            title(state, &session, &legacy_ids::run_id(record.id), &text);
+            title(chats, &session, &legacy_ids::run_id(record.id), &text);
         }
     }
 }

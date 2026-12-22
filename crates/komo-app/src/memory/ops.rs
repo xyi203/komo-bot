@@ -4,9 +4,10 @@
 //! 会话的 Agent 定放行哪些作用域，不带的是操作者、查全部。这只防误用，不是安全边界——身份来自环境变量，
 //! 脚本里的 shell 可以去掉它（`docs/lean.md` 相对原方案的更正 3）。
 
-use crate::App;
+use super::Memories;
+use super::scopes;
+use crate::chat::agent_env;
 use crate::error::{OperationError, OperationResult};
-use crate::runtime::hooks;
 use crate::secrets::looks_like_secret;
 use komo_kernel::protocol::http::{
     ErrorCode, MemoryMigrateRequest, MemoryMigrateResponse, MemoryRecallHit, MemoryRecallRequest,
@@ -66,13 +67,21 @@ fn caller(
 }
 
 /// 一个会话的 Agent：记忆模式、id。`memory = off` 的会话不能用记忆。
-async fn session_agent(state: &App, session: &SessionId) -> OperationResult<(MemoryMode, String)> {
-    let core = state.core()?;
+async fn session_agent(
+    memories: &Memories,
+    session: &SessionId,
+) -> OperationResult<(MemoryMode, String)> {
+    let core = memories.base.core()?;
     let record = core.session(session.as_str()).await?;
-    let snapshot = state.snapshot();
-    let resolved = hooks::resolve(state, &*core.storage, record.current_branch, &snapshot)
-        .await
-        .map_err(|error| OperationError::invalid(error.to_string()))?;
+    let snapshot = memories.base.snapshot();
+    let resolved = agent_env::resolve(
+        &memories.base,
+        &*core.storage,
+        record.current_branch,
+        &snapshot,
+    )
+    .await
+    .map_err(|error| OperationError::invalid(error.to_string()))?;
     if resolved.profile.memory == MemoryMode::Off {
         return Err(OperationError::invalid(format!(
             "这个会话的 Agent（{}）的记忆是关着的（memory = off），不能用记忆",
@@ -83,10 +92,10 @@ async fn session_agent(state: &App, session: &SessionId) -> OperationResult<(Mem
 }
 
 pub async fn recall(
-    state: &App,
+    memories: &Memories,
     request: MemoryRecallRequest,
 ) -> OperationResult<MemoryRecallResponse> {
-    let backend = state.memory_service.require()?;
+    let backend = memories.service.require()?;
     let query = request.query.trim();
     if query.is_empty() {
         return Err(OperationError::invalid("要查什么：写一句话"));
@@ -96,12 +105,12 @@ pub async fn recall(
             None => Scopes::All,
             // 网页上按 bot 搜：只看这个 bot 自己召回得到的作用域
             Some(agent) => {
-                let snapshot = state.snapshot();
+                let snapshot = memories.base.snapshot();
                 let profile = snapshot
                     .agent
                     .resolve_ref(agent)
                     .map_err(|err| OperationError::invalid(err.to_string()))?;
-                Scopes::Only(hooks::profile_recall_scopes(profile).ok_or_else(|| {
+                Scopes::Only(scopes::profile_recall_scopes(profile).ok_or_else(|| {
                     OperationError::invalid(format!(
                         "这个 bot（{}）的记忆是关着的（memory = off），不能用记忆",
                         profile.name
@@ -115,13 +124,18 @@ pub async fn recall(
             ));
         }
         Caller::Run { session } => {
-            let core = state.core()?;
+            let core = memories.base.core()?;
             let record = core.session(session.as_str()).await?;
-            let snapshot = state.snapshot();
-            let resolved = hooks::resolve(state, &*core.storage, record.current_branch, &snapshot)
-                .await
-                .map_err(|error| OperationError::invalid(error.to_string()))?;
-            Scopes::Only(hooks::recall_scopes(&resolved).ok_or_else(|| {
+            let snapshot = memories.base.snapshot();
+            let resolved = agent_env::resolve(
+                &memories.base,
+                &*core.storage,
+                record.current_branch,
+                &snapshot,
+            )
+            .await
+            .map_err(|error| OperationError::invalid(error.to_string()))?;
+            Scopes::Only(scopes::recall_scopes(&resolved).ok_or_else(|| {
                 OperationError::invalid(format!(
                     "这个会话的 Agent（{}）的记忆是关着的（memory = off），不能用记忆",
                     resolved.agent_id
@@ -151,10 +165,10 @@ fn hit(fact: Fact) -> MemoryRecallHit {
 }
 
 pub async fn retain(
-    state: &App,
+    memories: &Memories,
     request: MemoryRetainRequest,
 ) -> OperationResult<MemoryRetainResponse> {
-    let backend = state.memory_service.require()?;
+    let backend = memories.service.require()?;
     let text = request.text.trim();
     if text.is_empty() {
         return Err(OperationError::invalid("要记什么：写一句话或一段话"));
@@ -178,14 +192,15 @@ pub async fn retain(
                 Vec::new(),
             ),
             Caller::Run { session } => {
-                let (mode, agent_id) = session_agent(state, &session).await?;
+                let (mode, agent_id) = session_agent(memories, &session).await?;
                 let run = request
                     .run
                     .as_ref()
                     .map(ToString::to_string)
                     .unwrap_or_default();
                 (
-                    retain_scope(&state.config, mode, &agent_id).unwrap_or(MemoryScope::Personal),
+                    retain_scope(&memories.base.config, mode, &agent_id)
+                        .unwrap_or(MemoryScope::Personal),
                     run.clone(),
                     format!("由 Agent 在 Run {run} 主动记下"),
                     vec![("session".to_owned(), session.to_string())],
@@ -200,7 +215,7 @@ pub async fn retain(
             scope,
             tags: Vec::new(),
             context,
-            at: state.clock.now(),
+            at: memories.base.clock.now(),
             metadata,
         })
         .await
@@ -214,12 +229,12 @@ pub(crate) const WORKER_FORGET_DENIED: &str = "记忆归 bot，worker 不能改�
 /// 在 Run 里改 bot 文档（`komo memory add / forget …`、`komo soul edit`）的会话归哪个 Agent；
 /// worker（任务会话，含 fork）与主动看看一律拒绝（`docs/memory-redesign.md` §5.2）。
 pub async fn writing_agent(
-    state: &App,
+    memories: &Memories,
     storage: &dyn komo_kernel::durable::Storage,
     conversation: komo_kernel::durable::ConversationId,
     snapshot: &komo_kernel::protocol::config::ConfigSnapshot,
 ) -> OperationResult<String> {
-    let resolved = hooks::resolve(state, storage, conversation, snapshot)
+    let resolved = agent_env::resolve(&memories.base, storage, conversation, snapshot)
         .await
         .map_err(|error| OperationError::invalid(error.to_string()))?;
     if resolved.is_task() || resolved.is_look_around() {
@@ -229,12 +244,12 @@ pub async fn writing_agent(
 }
 
 /// 记忆页的清单：没配记忆服务回一个空的，问不通也是 200、原因写在 `error`。
-pub async fn list(state: &App, query: ProviderMemoryQuery) -> ProviderMemoryList {
-    let Some(backend) = state.memory_service.backend() else {
+pub async fn list(memories: &Memories, query: ProviderMemoryQuery) -> ProviderMemoryList {
+    let Some(backend) = memories.service.backend() else {
         return ProviderMemoryList::default();
     };
     let limit = query.limit.unwrap_or(LIST_DEFAULT).clamp(1, LIST_MAX);
-    let configured = state.snapshot().start_only.hindsight.clone();
+    let configured = memories.base.snapshot().start_only.hindsight.clone();
     let mut out = ProviderMemoryList {
         provider: Some(backend.name().to_owned()),
         url: configured.as_ref().map(|config| config.url.clone()),
@@ -281,11 +296,11 @@ fn console_url(api_url: &str) -> Option<String> {
 const CONSOLE_PORT: u16 = 9999;
 
 pub async fn migrate(
-    state: &App,
+    memories: &Memories,
     request: MemoryMigrateRequest,
 ) -> OperationResult<MemoryMigrateResponse> {
-    let backend = state.memory_service.require()?;
-    super::migrate::run(&state.db, backend, request.dry_run)
+    let backend = memories.service.require()?;
+    super::migrate::run(&memories.base.db, backend, request.dry_run)
         .await
         .map_err(OperationError::from)
 }

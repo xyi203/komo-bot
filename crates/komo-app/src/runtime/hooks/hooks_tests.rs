@@ -7,8 +7,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::item_manager::Caller;
 use async_trait::async_trait;
-use komo_app::item::Caller;
 use komo_kernel::durable::recall::MEMORY_RECALL_ENTRY_KIND;
 use komo_kernel::durable::{
     Content, ContextView, ConversationId, EntryId, EntryRecord, Message, Sections, SubmissionId,
@@ -27,12 +27,12 @@ use komo_runtime::durable::harness::{
 };
 use komo_runtime::durable::{ConversationOwnership, EntryDraft};
 
-use crate::service::test_support::TestGateway;
-use crate::service::test_support::harness::{FakeLlm, call_round, text_round};
-use komo_app::chat::sessions::agent_doc::{self, AgentDoc};
-use komo_app::runtime::assemble::{self as assemble_slot, AppSlot};
-use komo_app::runtime::hooks::GatewayHooks;
-use komo_app::runtime::orchestration::{GatewayOrchestration, JobRunner};
+use crate::chat::sessions::agent_doc::{self, AgentDoc};
+use crate::runtime::assemble as assemble_slot;
+use crate::runtime::assemble::AppSlot;
+use crate::runtime::hooks::GatewayHooks;
+use crate::runtime::orchestration::{GatewayOrchestration, JobRunner};
+use crate::test_support::harness::{FakeLlm, TestGateway, call_round, text_round};
 
 /// 带两个模型 alias 的配置；`extra` 接在 `[models]` 之后。
 fn config_with(agent: &str, memory: &str) -> String {
@@ -80,7 +80,7 @@ impl World {
         let gateway = TestGateway::with(config, llm).await;
         let slot = assemble_slot::new_slot();
         // 这个世界只测钩子，不装转后台：给一个用不上的空槽。
-        assemble_slot::wire(&slot, &gateway.state().app, &Default::default());
+        assemble_slot::wire(&slot, gateway.state(), &Default::default());
         World { gateway, slot }
     }
 
@@ -88,7 +88,7 @@ impl World {
         GatewayHooks::new(Arc::clone(&self.slot))
     }
 
-    fn core(&self) -> &Arc<komo_app::runtime::DurableCore> {
+    fn core(&self) -> &Arc<crate::durable::DurableCore> {
         self.gateway.state().core().expect("Durable")
     }
 
@@ -258,7 +258,7 @@ async fn setup_resolves_task_doc_model_names_against_current_config() {
 /// bot 配置里的模型按当前配置解析（主对话、支线、任务统一认 bot 的模型）；sticky 的 `komo.agent.model` 比它优先。
 #[tokio::test]
 async fn the_bot_model_applies_and_a_sticky_model_beats_it() {
-    use komo_app::chat::sessions::NewSession;
+    use crate::chat::sessions::NewSession;
     use komo_kernel::durable::SessionKind;
 
     let world = World::new(&config_with("model = \"fast\"", NO_MEMORY), finisher()).await;
@@ -357,7 +357,7 @@ async fn setup_falls_back_to_the_default_agent_and_honours_the_agent_doc() {
 /// （旧的"受理时补进快照"在新存储里就是每次 `setup` 现读 `windows`。）
 #[tokio::test]
 async fn the_probed_window_is_filled_into_the_model_only_when_config_has_none() {
-    use komo_app::runtime::windows::{WindowState, key_of};
+    use crate::chat::agent_env::windows::{WindowState, key_of};
 
     let world = World::new(&config_with("", NO_MEMORY), finisher()).await;
     let hooks = world.hooks();
@@ -370,6 +370,7 @@ async fn the_probed_window_is_filled_into_the_model_only_when_config_has_none() 
     let setup = hooks.setup(conversation, &[]).await.unwrap();
     assert_eq!(setup.model.context_window, None);
     state
+        .chats()
         .windows
         .finish(key_of(&configured), WindowState::Missing);
     let setup = hooks.setup(conversation, &[]).await.unwrap();
@@ -377,6 +378,7 @@ async fn the_probed_window_is_filled_into_the_model_only_when_config_has_none() 
 
     // 探到了：补进模型。
     state
+        .chats()
         .windows
         .finish(key_of(&configured), WindowState::Found(500_000));
     let setup = hooks.setup(conversation, &[]).await.unwrap();
@@ -441,12 +443,12 @@ async fn a_fresh_task_session_gets_the_task_mode_in_its_base() {
 
     let base = base_of(&hooks.setup(task, &[]).await.unwrap().sections);
     assert!(
-        base.ends_with(komo_app::agent::context::TASK_MODE_BLOCK),
+        base.ends_with(crate::agent::context::TASK_MODE_BLOCK),
         "{base}"
     );
     let base = base_of(&hooks.setup(parent, &[]).await.unwrap().sections);
     assert!(
-        !base.contains(komo_app::agent::context::TASK_MODE_BLOCK),
+        !base.contains(crate::agent::context::TASK_MODE_BLOCK),
         "{base}"
     );
 }
@@ -602,7 +604,7 @@ fn joined(view: &ContextView) -> String {
 
 // ---------------------------------------------------------------- 事项组（`docs/slim.md` §6.3）
 
-async fn add_goal(state: &komo_app::App, title: &str, next: &str) -> Item {
+async fn add_goal(state: &crate::App, title: &str, next: &str) -> Item {
     state
         .items
         .add(
@@ -622,12 +624,7 @@ async fn add_goal(state: &komo_app::App, title: &str, next: &str) -> Item {
         .unwrap()
 }
 
-async fn act(
-    state: &komo_app::App,
-    item: &Item,
-    verb: ItemVerb,
-    request: ItemActionRequest,
-) -> Item {
+async fn act(state: &crate::App, item: &Item, verb: ItemVerb, request: ItemActionRequest) -> Item {
     state
         .items
         .apply(&item.id, verb, &request, &Caller::Operator)
@@ -894,7 +891,7 @@ async fn the_memory_file_is_pinned_until_the_next_head() {
     std::fs::create_dir_all(files.dir()).unwrap();
     files
         .put(
-            komo_app::bot::bot_files::MEMORY,
+            crate::bot_files::MEMORY,
             "2026-12-01 用 pnpm\n2026-11-20 部署在 homelab\n",
         )
         .await;
@@ -915,7 +912,7 @@ async fn the_memory_file_is_pinned_until_the_next_head() {
     // 之后文档被改：删了一行、加了一行。已展示的原样不动。
     files
         .put(
-            komo_app::bot::bot_files::MEMORY,
+            crate::bot_files::MEMORY,
             "2026-12-05 新的一行\n2026-11-20 部署在 homelab\n",
         )
         .await;
@@ -962,13 +959,10 @@ async fn the_main_session_carries_the_soul_and_a_worker_does_not() {
     assert_eq!(section(&none, "soul"), None, "{none:?}");
 
     files
-        .put(
-            komo_app::bot::bot_files::SOUL,
-            "# 灵魂\n说话简短，不寒暄。\n",
-        )
+        .put(crate::bot_files::SOUL, "# 灵魂\n说话简短，不寒暄。\n")
         .await;
     files
-        .put(komo_app::bot::bot_files::MEMORY, "2026-12-01 用 pnpm\n")
+        .put(crate::bot_files::MEMORY, "2026-12-01 用 pnpm\n")
         .await;
     let main = texts(&hooks.setup(parent, &ask).await.unwrap().sections);
     let keys: Vec<&str> = main.iter().map(|(key, _)| key.as_str()).collect();
@@ -977,9 +971,7 @@ async fn the_main_session_carries_the_soul_and_a_worker_does_not() {
     assert!(soul.ends_with("# 灵魂\n说话简短，不寒暄。"), "{soul}");
 
     // 同一个 head 内文件改了，段不变；下一个 head 才换。
-    files
-        .put(komo_app::bot::bot_files::SOUL, "换了一个性格\n")
-        .await;
+    files.put(crate::bot_files::SOUL, "换了一个性格\n").await;
     let shown = system_message(
         &main
             .iter()
@@ -1026,13 +1018,15 @@ async fn forget_is_refused_in_a_worker_session() {
     let parent = world.conversation(Some(agent("assistant"))).await;
     let worker = world.task_conversation(parent, None, |doc| doc).await;
 
-    let agent_id = komo_app::memory::ops::writing_agent(state, &*core.storage, parent, &snapshot)
-        .await
-        .expect("主会话可以");
+    let agent_id =
+        crate::memory::ops::writing_agent(state.memories(), &*core.storage, parent, &snapshot)
+            .await
+            .expect("主会话可以");
     assert_eq!(agent_id, snapshot.agent.default_bot);
-    let error = komo_app::memory::ops::writing_agent(state, &*core.storage, worker, &snapshot)
-        .await
-        .expect_err("worker 不行");
+    let error =
+        crate::memory::ops::writing_agent(state.memories(), &*core.storage, worker, &snapshot)
+            .await
+            .expect_err("worker 不行");
     assert_eq!(
         error.0.message,
         "记忆归 bot，worker 不能改；要记的写进交回结果。"
@@ -1120,7 +1114,7 @@ async fn a_withdrawn_mcp_tool_fails_with_its_reason() {
         }
     }
     let world = World::new(&config_with("", NO_MEMORY), finisher()).await;
-    let executor = &world.gateway.state().tool_executor;
+    let executor = &world.gateway.state().chats().tool_executor;
     executor.install(vec![Arc::new(Echo)]);
     let hooks = world.hooks();
     let conversation = world.conversation(None).await;
@@ -1183,7 +1177,7 @@ async fn the_bot_dir_is_a_read_only_root_in_every_sandbox() {
         .await;
         let conversation = world.conversation(Some(agent("assistant"))).await;
         let setup = world.hooks().setup(conversation, &[]).await.unwrap();
-        let bot_dir = komo_tools::tools::paths::real_root(&komo_app::bot::bot_files::bot_dir(
+        let bot_dir = komo_tools::tools::paths::real_root(&crate::bot_files::bot_dir(
             &world.gateway.state().snapshot().start_only.data_dir,
             "assistant",
         ));
@@ -1214,7 +1208,7 @@ async fn a_worker_has_no_writable_bot_dir_root() {
         let parent = world.conversation(Some(agent("assistant"))).await;
         let worker = world.task_conversation(parent, None, |doc| doc).await;
         let setup = world.hooks().setup(worker, &[]).await.unwrap();
-        let bot_dir = komo_tools::tools::paths::real_root(&komo_app::bot::bot_files::bot_dir(
+        let bot_dir = komo_tools::tools::paths::real_root(&crate::bot_files::bot_dir(
             &world.gateway.state().snapshot().start_only.data_dir,
             "assistant",
         ));
@@ -1243,7 +1237,7 @@ async fn a_worker_has_no_writable_bot_dir_root() {
 #[tokio::test]
 async fn worker_and_look_around_cannot_write_bot_dir_and_look_around_omits_rules() {
     let world = World::new(&config_with("", NO_MEMORY), finisher()).await;
-    let bot_dir = komo_app::bot::bot_files::bot_dir(
+    let bot_dir = crate::bot_files::bot_dir(
         &world.gateway.state().snapshot().start_only.data_dir,
         "assistant",
     );
@@ -1298,8 +1292,8 @@ async fn worker_and_look_around_cannot_write_bot_dir_and_look_around_omits_rules
     assert!(!base.contains("komo memory forget"), "{base}");
     assert!(!base.contains("只有用户要求时才改"), "{base}");
 
-    let la_err = komo_app::memory::ops::writing_agent(
-        world.gateway.state(),
+    let la_err = crate::memory::ops::writing_agent(
+        world.gateway.state().memories(),
         &*world.core().storage,
         look_around,
         &world.gateway.state().snapshot(),
@@ -1363,7 +1357,7 @@ async fn compaction_setup_maps_config_and_komo_agent_prompt() {
     assert_eq!(setup.model.model, "fast-test", "摘要用这一轮的模型");
     assert_eq!(
         setup.prompt.system,
-        komo_app::agent::context::compaction::SUMMARY_INSTRUCTIONS
+        crate::agent::context::compaction::SUMMARY_INSTRUCTIONS
     );
     assert_eq!(
         setup.cache_key.as_deref(),
@@ -1443,7 +1437,7 @@ async fn the_contract_block_is_komo_agents_and_job_stop_fails_cleanly_when_unass
     };
     assert_eq!(
         orchestration.contract_block(&contract),
-        komo_app::agent::context::task_contract_block(&contract)
+        crate::agent::context::task_contract_block(&contract)
     );
 
     let error = orchestration.stop_job(1).await.unwrap_err();
@@ -1652,8 +1646,7 @@ enabled = false
     );
 
     // 热重载改 bot.toml 档位立即对下次 tools 解析生效。
-    let coder_toml_path =
-        komo_app::config::bot_toml_path(&world.gateway.home.path(), &coder_profile);
+    let coder_toml_path = crate::config::bot_toml_path(&world.gateway.home, &coder_profile);
     let prev_toml = std::fs::read_to_string(&coder_toml_path).unwrap();
     let next_toml = prev_toml.replace("workspace-write", "read-only");
     std::fs::write(&coder_toml_path, next_toml).unwrap();
@@ -1680,12 +1673,10 @@ async fn external_bot_file_edits_notify_next_turn_without_busting_prefix_and_do_
     let conversation = world.conversation(Some(agent("assistant"))).await;
     let files = assistant_files(world.gateway.state());
     std::fs::create_dir_all(files.dir()).unwrap();
-    files
-        .put(komo_app::bot::bot_files::SOUL, "旧的身份\n")
-        .await;
+    files.put(crate::bot_files::SOUL, "旧的身份\n").await;
     files
         .put(
-            komo_app::bot::bot_files::MEMORY,
+            crate::bot_files::MEMORY,
             "2026-12-01 旧记忆\n2026-12-02 不可丢的规则\n",
         )
         .await;
@@ -1704,11 +1695,11 @@ async fn external_bot_file_edits_notify_next_turn_without_busting_prefix_and_do_
 
     // 外部修改 SOUL.md，MEMORY.md 删了一行又加了一行。
     files
-        .put(komo_app::bot::bot_files::SOUL, "新的身份：先给结论\n")
+        .put(crate::bot_files::SOUL, "新的身份：先给结论\n")
         .await;
     files
         .put(
-            komo_app::bot::bot_files::MEMORY,
+            crate::bot_files::MEMORY,
             "2026-12-09 喜欢乌龙茶\n2026-12-01 旧记忆\n",
         )
         .await;
@@ -1805,7 +1796,7 @@ async fn external_bot_file_edits_notify_next_turn_without_busting_prefix_and_do_
 }
 
 /// 主会话里 bot 用的 `{bot_dir}` 文档入口（按名字找到 bot 的 id）。
-fn assistant_files(state: &komo_app::App) -> komo_app::bot::bot_files::BotFiles {
+fn assistant_files(state: &crate::App) -> crate::bot_files::BotFiles {
     let id = state
         .snapshot()
         .agent
@@ -1822,12 +1813,12 @@ fn assistant_files(state: &komo_app::App) -> komo_app::bot::bot_files::BotFiles 
 async fn bot_self_edits_merge_at_turn_end_and_do_not_trigger_external_notice() {
     use std::sync::{Mutex, OnceLock};
 
-    use crate::service::test_support::harness::GatewayBuilder;
+    use crate::test_support::harness::GatewayBuilder;
 
     struct SeenCapture {
         requests: Mutex<Vec<Vec<Message>>>,
         bot_dir: OnceLock<std::path::PathBuf>,
-        files: OnceLock<komo_app::bot::bot_files::BotFiles>,
+        files: OnceLock<crate::bot_files::BotFiles>,
     }
     #[async_trait]
     impl komo_llm::ModelStream for SeenCapture {
@@ -1921,21 +1912,19 @@ async fn bot_self_edits_merge_at_turn_end_and_do_not_trigger_external_notice() {
         .stream(Arc::clone(&capture) as Arc<dyn komo_llm::ModelStream>)
         .start()
         .await;
-    let bot_dir = komo_app::bot::bot_files::bot_dir(
-        &gateway.state().snapshot().start_only.data_dir,
-        "assistant",
-    );
+    let bot_dir =
+        crate::bot_files::bot_dir(&gateway.state().snapshot().start_only.data_dir, "assistant");
     capture.bot_dir.set(bot_dir.clone()).unwrap();
     let files = assistant_files(gateway.state());
-    files.put(komo_app::bot::bot_files::SOUL, "旧身份\n").await;
+    files.put(crate::bot_files::SOUL, "旧身份\n").await;
     files
-        .put(komo_app::bot::bot_files::MEMORY, "2026-12-01 用 pnpm\n")
+        .put(crate::bot_files::MEMORY, "2026-12-01 用 pnpm\n")
         .await;
     assert!(capture.files.set(files.clone()).is_ok());
 
     let core = gateway.state().core().unwrap();
     let session = core
-        .create_session(komo_app::chat::sessions::NewSession::new("assistant"))
+        .create_session(crate::chat::sessions::NewSession::new("assistant"))
         .await
         .unwrap();
     let conv = session.root_conversation;
@@ -1944,7 +1933,7 @@ async fn bot_self_edits_merge_at_turn_end_and_do_not_trigger_external_notice() {
     let r1 = core
         .submit_input(
             &session.id,
-            komo_app::chat::submit::InputRequest::new("记住并更新"),
+            crate::chat::submit::InputRequest::new("记住并更新"),
         )
         .await
         .unwrap();
@@ -1956,7 +1945,7 @@ async fn bot_self_edits_merge_at_turn_end_and_do_not_trigger_external_notice() {
     let r2 = core
         .submit_input(
             &session.id,
-            komo_app::chat::submit::InputRequest::new("继续聊"),
+            crate::chat::submit::InputRequest::new("继续聊"),
         )
         .await
         .unwrap();
@@ -1965,14 +1954,14 @@ async fn bot_self_edits_merge_at_turn_end_and_do_not_trigger_external_notice() {
     // 第三轮前：从外部改 MEMORY.md。
     files
         .put(
-            komo_app::bot::bot_files::MEMORY,
+            crate::bot_files::MEMORY,
             "2026-12-09 喜欢喝茶\n2026-12-09 喜欢简短回复\n2026-12-01 用 pnpm\n",
         )
         .await;
     let r3 = core
         .submit_input(
             &session.id,
-            komo_app::chat::submit::InputRequest::new("你记得什么"),
+            crate::chat::submit::InputRequest::new("你记得什么"),
         )
         .await
         .unwrap();
@@ -2015,11 +2004,11 @@ async fn bot_self_edits_merge_at_turn_end_and_do_not_trigger_external_notice() {
 /// 也不改写 `komo.system` 前缀；已有定制 `SOUL.md` 的 bot 从不触发首次运行。
 #[tokio::test]
 async fn first_run_rules_appear_only_on_first_owner_turn_for_empty_or_template_soul() {
-    use crate::service::test_support::{DEFAULT_BOT_ID, write_bot};
-    use komo_app::agent::context::DEFAULT_SOUL_TEMPLATE;
+    use crate::agent::context::DEFAULT_SOUL_TEMPLATE;
+    use crate::test_support::harness::DEFAULT_BOT_ID;
+    use crate::test_support::write_bot;
 
-    let home =
-        crate::service::test_support::harness::Home::with_config(&config_with("", NO_MEMORY));
+    let home = crate::test_support::harness::Home::with_config(&config_with("", NO_MEMORY));
     write_bot(
         home.path(),
         "custom",
@@ -2058,7 +2047,7 @@ async fn first_run_rules_appear_only_on_first_owner_turn_for_empty_or_template_s
     let r1 = core
         .submit_input(
             &main_empty.id,
-            komo_app::chat::submit::InputRequest::new("你好"),
+            crate::chat::submit::InputRequest::new("你好"),
         )
         .await
         .unwrap();
@@ -2067,7 +2056,7 @@ async fn first_run_rules_appear_only_on_first_owner_turn_for_empty_or_template_s
     let r2 = core
         .submit_input(
             &main_empty.id,
-            komo_app::chat::submit::InputRequest::new("继续下一件事"),
+            crate::chat::submit::InputRequest::new("继续下一件事"),
         )
         .await
         .unwrap();
@@ -2109,7 +2098,7 @@ async fn first_run_rules_appear_only_on_first_owner_turn_for_empty_or_template_s
     let rt = core
         .submit_input(
             &main_tpl.id,
-            komo_app::chat::submit::InputRequest::new("第一句话"),
+            crate::chat::submit::InputRequest::new("第一句话"),
         )
         .await
         .unwrap();
@@ -2135,7 +2124,7 @@ async fn first_run_rules_appear_only_on_first_owner_turn_for_empty_or_template_s
     let rc = core
         .submit_input(
             &main_custom.id,
-            komo_app::chat::submit::InputRequest::new("hello"),
+            crate::chat::submit::InputRequest::new("hello"),
         )
         .await
         .unwrap();
@@ -2160,10 +2149,9 @@ async fn first_run_rules_appear_only_on_first_owner_turn_for_empty_or_template_s
 /// `memory/.soul-fill-in.json`，第二轮不再带；有 `## How I work` 的 bot 从不带。
 #[tokio::test]
 async fn a_short_soul_gets_one_fill_in_hint_and_never_again() {
-    use crate::service::test_support::write_bot;
+    use crate::test_support::write_bot;
 
-    let home =
-        crate::service::test_support::harness::Home::with_config(&config_with("", NO_MEMORY));
+    let home = crate::test_support::harness::Home::with_config(&config_with("", NO_MEMORY));
     write_bot(
         home.path(),
         "short",
@@ -2217,7 +2205,7 @@ async fn a_short_soul_gets_one_fill_in_hint_and_never_again() {
         .unwrap();
     for text in ["先看看这个仓库", "再看看测试"] {
         let r = core
-            .submit_input(&short.id, komo_app::chat::submit::InputRequest::new(text))
+            .submit_input(&short.id, crate::chat::submit::InputRequest::new(text))
             .await
             .unwrap();
         core.wait_submission(r.submission).await.unwrap();
@@ -2239,7 +2227,7 @@ async fn a_short_soul_gets_one_fill_in_hint_and_never_again() {
         .await
         .unwrap();
     let r = core
-        .submit_input(&full.id, komo_app::chat::submit::InputRequest::new("hello"))
+        .submit_input(&full.id, crate::chat::submit::InputRequest::new("hello"))
         .await
         .unwrap();
     core.wait_submission(r.submission).await.unwrap();
@@ -2439,7 +2427,7 @@ async fn script_permissions_follow_reload_and_reuse_only_matching_catalogs() {
     let state = world.gateway.state();
     let config = state.snapshot();
     let bot = &config.agent.default_bot;
-    let path = komo_app::bot::bot_files::bot_dir_of(&config, bot).join("bot.toml");
+    let path = crate::bot_files::bot_dir_of(&config, bot).join("bot.toml");
     std::fs::write(
         path,
         format!("id = \"{bot}\"\nname = \"assistant\"\nmodel = \"main\"\ntools = []\n"),
@@ -2468,8 +2456,8 @@ async fn script_permissions_follow_reload_and_reuse_only_matching_catalogs() {
 /// worker（任务会话）里用户选的盖过派它时 `komo.task` 给的模型，且不改它的 Agent。
 #[tokio::test]
 async fn a_session_pick_applies_next_turn_and_beats_the_task_model() {
-    use komo_app::chat::sessions::NewSession;
-    use komo_app::chat::submit::ModelOverride;
+    use crate::chat::sessions::NewSession;
+    use crate::chat::submit::ModelOverride;
     use komo_kernel::durable::SessionKind;
 
     let world = World::new(&config_with("", NO_MEMORY), finisher()).await;

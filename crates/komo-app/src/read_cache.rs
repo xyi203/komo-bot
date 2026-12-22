@@ -1,7 +1,7 @@
 //! 按 conversation 的读缓存（`GET /v1/usage`、`GET /v1/session-search` 用）。
 //!
 //! entry 不可变：一个 conversation 读过、算过一次，在它再写进 entry 之前结果不变。提交线每次提交后
-//! 同步调 [`ReadCache::observe`]（订阅在 `DurableCore::open` 接上，调度开始之前）：写了 entry 的
+//! 同步调 [`ReadCache::observe`]（订阅在 `App::assemble` 里接上，`resume` 之前）：写了 entry 的
 //! conversation、建了 conversation 的 Session、被 purge 的，作废它们那一份。
 //!
 //! 填缓存与作废之间的竞争靠版本号：读存储之前记下键的版本（[`Lookup::Miss`]），读完版本没变才放进去。

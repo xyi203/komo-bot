@@ -3,26 +3,26 @@
 //!
 //! | 文件 | 回答什么 |
 //! |---|---|
-//! | `setup` | 这个 conversation 是谁（`komo.agent` → `komo.task` → 默认 Agent）、用哪个模型、工作目录、预算、缓存键 |
-//! | `tools` | 能力面与工具表：MCP 有超时地等连上，撤掉的工具放桩，任务会话去掉 `task` |
-//! | `env` | 工具执行环境：根与挂载、投影、时限、Session 目录上的输出存储 |
+//! | `tools` | 工具表：MCP 有超时地等连上，撤掉的工具放桩，任务会话去掉 `task` |
 //! | `sections` | 系统段（key 与"已展示的段钉住"的规则见该文件） |
 //! | `services_sync` | 服务清单在会话中途变了时补的提示（系统段里的清单钉住不换） |
 //! | `recall` | 每个 Run 的目标块（记忆不再自动注入，`docs/lean.md` §5.5） |
 //! | `compaction` | `[compaction]` 的旋钮、摘要提示与摘要用的模型 |
+//!
+//! conversation 是谁、用哪个模型、工作目录、预算（`resolve`），工具执行环境（`env`）与能力面（`surface`）
+//! 不是钩子独有的，放在 `chat::agent_env`，这里只调它们。
 //!
 //! 钩子拿 `App` 的路径是 `AppSlot`（`assemble` 的断环）：槽没填之前被问到就干净地
 //! 失败（调度此刻也还是暂停的，不会被问到）。
 
 mod bot_files_sync;
 mod compaction;
-/// `!` 命令直跑（`shell.rs`）也要同一份执行环境与能力面。
-pub(crate) mod env;
+#[cfg(test)]
+mod hooks_tests;
 mod recall;
 mod sections;
 mod services_sync;
-mod setup;
-pub(crate) mod tools;
+mod tools;
 
 use komo_kernel::protocol::config::ConfigSnapshot;
 use komo_runtime::durable::harness::system::replay_sections;
@@ -38,12 +38,9 @@ use komo_runtime::durable::harness::{
 };
 use komo_store::{FileToolOutputStore, SessionPaths};
 
-use super::assemble::AppSlot;
 use crate::App;
-
-pub(crate) use sections::{profile_recall_scopes, recall_scopes};
-pub use setup::{Resolved, resolve};
-pub(crate) use setup::{catalog_model, profile_model};
+use crate::chat::agent_env::{self, Resolved, resolve};
+use crate::runtime::assemble::AppSlot;
 
 /// `AgentHooks` 的 Gateway 实现。
 pub struct GatewayHooks {
@@ -91,8 +88,8 @@ impl GatewayHooks {
         let state = self.state()?;
         let config = state.snapshot();
         let core = &state.durable;
-        let resolved = resolve(&state, &*core.storage, conversation, &config).await?;
-        let model = resolved.model(&state, &config)?;
+        let resolved = resolve(&state.base, &*core.storage, conversation, &config).await?;
+        let model = resolved.model(&state.chats().windows, &config)?;
         let compaction = compaction::build(&config, &resolved, model.clone());
         core.lower_interjection(conversation);
         state.refresh_mcp().await;
@@ -189,10 +186,16 @@ impl AgentHooks for GatewayHooks {
     ) -> Result<Option<Arc<dyn komo_llm::ImageResolver>>, HookError> {
         let state = self.state()?;
         let config = state.snapshot();
-        let resolved = resolve(&state, &*state.durable.storage, conversation, &config).await?;
+        let resolved = resolve(&state.base, &*state.durable.storage, conversation, &config).await?;
         let outputs = self.output_store(&config.paths.sessions_dir, &resolved.session);
-        let mut env = env::build(&state, &config, &resolved, outputs, Default::default());
-        env::inherit(&state, &resolved, &mut env).await?;
+        let mut env = agent_env::env::build(
+            state.chats(),
+            &config,
+            &resolved,
+            outputs,
+            Default::default(),
+        );
+        agent_env::env::inherit(state.chats(), &resolved, &mut env).await?;
         Ok(env.images)
     }
 
@@ -219,7 +222,7 @@ impl AgentHooks for GatewayHooks {
         let state = self.state()?;
         let config = state.snapshot();
         let resolved = resolve(
-            &state,
+            &state.base,
             &*state.durable.storage,
             request.conversation,
             &config,
@@ -236,7 +239,7 @@ impl AgentHooks for GatewayHooks {
         let state = self.state()?;
         let config = state.snapshot();
         let core = state.core().map_err(|e| HookError::Failed(e.to_string()))?;
-        let resolved = resolve(&state, &*core.storage, conversation, &config).await?;
+        let resolved = resolve(&state.base, &*core.storage, conversation, &config).await?;
         let set = self.resolve_tools(&state, &resolved, &config).await?;
         #[cfg(any(test, feature = "test-support"))]
         if state.scripted_tools() {
@@ -249,11 +252,11 @@ impl AgentHooks for GatewayHooks {
         let state = self.state()?;
         let config = state.snapshot();
         let core = state.core().map_err(|e| HookError::Failed(e.to_string()))?;
-        let resolved = resolve(&state, &*core.storage, conversation, &config).await?;
+        let resolved = resolve(&state.base, &*core.storage, conversation, &config).await?;
         Ok(compaction::build(
             &config,
             &resolved,
-            resolved.model(&state, &config)?,
+            resolved.model(&state.chats().windows, &config)?,
         ))
     }
 }

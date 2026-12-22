@@ -26,7 +26,8 @@ use komo_kernel::types::ids::{RunId, SessionId};
 use komo_kernel::types::turn::Round;
 use komo_runtime::durable::memory::{RunCursor, read_cursor_doc};
 
-use komo_gateway::service::test_support::driver_stream::{DriverStream, core};
+use komo_app::test_support::driver_stream::DriverStream;
+use komo_gateway::service::test_support::driver_stream::core;
 
 use harness::*;
 

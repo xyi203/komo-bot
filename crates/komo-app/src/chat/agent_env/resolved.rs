@@ -30,7 +30,8 @@ use komo_kernel::types::model::{Effort, ModelConfig};
 use komo_runtime::durable::harness::{HookError, RetryPolicy, RunBudget, TaskDoc, task_doc};
 use komo_tools::tools::paths;
 
-use crate::App;
+use super::windows::WindowCache;
+use crate::base::Base;
 use crate::chat::sessions::agent_doc::{self, AgentDoc};
 
 /// 任务链最多往上找几层（`komo.task.parent`；任务里不能再派任务，所以正常只有一层）。
@@ -62,7 +63,11 @@ pub struct Resolved {
 }
 
 impl Resolved {
-    pub fn model(&self, state: &App, config: &ConfigSnapshot) -> Result<ModelConfig, HookError> {
+    pub fn model(
+        &self,
+        windows: &WindowCache,
+        config: &ConfigSnapshot,
+    ) -> Result<ModelConfig, HookError> {
         // 用户对这个会话的显式选择（自己的 `komo.agent`；正在跑的那条 Run 用换之前的）。
         let (pick_model, pick_effort) = match &self.doc {
             Some(doc) if self.own_doc => doc.pick_for(self.run_first),
@@ -70,7 +75,7 @@ impl Resolved {
         };
         let mut model = match (&self.task, pick_model) {
             (Some(_), Some(alias)) => catalog_model(config, alias)?,
-            (task, _) => self.default_model(state, config, task.as_ref(), pick_model)?,
+            (task, _) => self.default_model(windows, config, task.as_ref(), pick_model)?,
         };
         if let Some(effort) = self.task.as_ref().and_then(|task| task.effort.as_ref()) {
             model.effort = Some(effort.clone());
@@ -79,7 +84,7 @@ impl Resolved {
             model.effort = effort_of(effort);
         }
         // 配置没写窗口时用探到的；探测还没回来就是 None。
-        model.context_window = state.windows.effective(&model);
+        model.context_window = windows.effective(&model);
 
         Ok(model)
     }
@@ -120,7 +125,7 @@ impl Resolved {
     /// 没有会话级模型选择（或对话会话有）时原来的那条路。
     fn default_model(
         &self,
-        state: &App,
+        windows: &WindowCache,
         config: &ConfigSnapshot,
         task: Option<&TaskDoc>,
         pick_model: Option<&str>,
@@ -133,9 +138,9 @@ impl Resolved {
                 .parent
                 .as_ref()
                 .expect("fork parent")
-                .model(state, config)?,
+                .model(windows, config)?,
             // fresh 任务：Agent 的默认模型。
-            Some(_) => profile_model(state, config, &self.profile),
+            Some(_) => profile_model(config, &self.profile),
             // 对话：sticky 的 `komo.agent.model`，没有就 Profile 的。
             None => match pick_model {
                 Some(alias) => {
@@ -145,7 +150,7 @@ impl Resolved {
                     }
                     m
                 }
-                None => profile_model(state, config, &self.profile),
+                None => profile_model(config, &self.profile),
             },
         })
     }
@@ -162,7 +167,7 @@ impl Resolved {
         self.doc
             .as_ref()
             .and_then(|doc| doc.source.as_deref())
-            .is_some_and(crate::bot::look_around::is_look_around_source)
+            .is_some_and(crate::builtin_jobs::is_look_around_source)
     }
 
     /// 对话会话里直接受理的输入（不是任务会话、也不是 cron）：`bash` 才转后台、禁长 sleep。
@@ -184,16 +189,16 @@ type Boxed<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// 解析 `conversation`。**只读已提交状态**（读不经过提交线）。
 pub fn resolve<'a>(
-    state: &'a App,
+    base: &'a Base,
     storage: &'a dyn Storage,
     conversation: ConversationId,
     config: &'a ConfigSnapshot,
 ) -> Boxed<'a, Result<Resolved, HookError>> {
-    Box::pin(resolve_at(state, storage, conversation, config, 0))
+    Box::pin(resolve_at(base, storage, conversation, config, 0))
 }
 
 fn resolve_at<'a>(
-    state: &'a App,
+    base: &'a Base,
     storage: &'a dyn Storage,
     conversation: ConversationId,
     config: &'a ConfigSnapshot,
@@ -213,7 +218,7 @@ fn resolve_at<'a>(
             .map_err(|e| HookError::Failed(format!("读 komo.task 失败：{e}")))?;
         let parent = match &task {
             Some(task) => Some(Box::new(
-                resolve_at(state, storage, task.parent, config, depth + 1).await?,
+                resolve_at(base, storage, task.parent, config, depth + 1).await?,
             )),
             None => None,
         };
@@ -265,17 +270,17 @@ fn resolve_at<'a>(
 
         // 总轮数：cron 会话的 `maxRounds` 在 `komo.agent` 里；任务会话按全局。
         let max_rounds = match &task {
-            Some(_) => state.max_rounds,
+            Some(_) => base.max_rounds,
             None => doc
                 .as_ref()
                 .and_then(|doc| doc.max_rounds)
-                .or(state.max_rounds),
+                .or(base.max_rounds),
         };
         let budget = RunBudget {
             max_rounds,
             max_tokens: None,
             retry: RetryPolicy {
-                max_attempts: state.max_retries,
+                max_attempts: base.max_retries,
                 ..RetryPolicy::default()
             },
         };
@@ -370,16 +375,12 @@ pub(crate) fn catalog_model(
 ///
 /// **不因为一个写错的 alias 让输入失败**：那会把一次配置笔误变成一条丢掉的输入。解析不出来时
 /// 说清楚是哪个 alias，然后按主模型跑。
-pub(crate) fn profile_model(
-    _state: &App,
-    config: &ConfigSnapshot,
-    profile: &AgentProfile,
-) -> ModelConfig {
+pub(crate) fn profile_model(config: &ConfigSnapshot, profile: &AgentProfile) -> ModelConfig {
     let mut model = match config.model_catalog.completion(&profile.model) {
         Some(model) => model.clone(),
         None => {
             tracing::warn!(
-                file = %crate::bot::bot_files::bot_dir_of(config, &profile.id).join("bot.toml").display(),
+                file = %crate::bot_files::bot_dir_of(config, &profile.id).join("bot.toml").display(),
                 agent = %profile.id,
                 alias = %profile.model,
                 "`bot.toml` 指的模型 alias 不在 model_catalog 里，这一次用默认 bot 的模型"
@@ -391,4 +392,22 @@ pub(crate) fn profile_model(
         model.effort = Some(effort.clone());
     }
     model
+}
+
+/// 这个 Job 的完整模型配置在当前 `model_catalog` 里叫什么（`komo.agent.model` 只认 alias）。
+///
+/// 按 provider / base_url / model / 凭证来源比，不比 effort 与窗口（那两样是 alias 之外的覆盖 / 探测值）。
+pub(crate) fn alias_of(config: &ConfigSnapshot, model: &ModelConfig) -> Option<String> {
+    config
+        .model_catalog
+        .completions()
+        .find_map(|(alias, entry)| {
+            let candidate = entry.completion()?;
+            (candidate.provider == model.provider
+                && candidate.base_url == model.base_url
+                && candidate.model == model.model
+                && candidate.api_key_env == model.api_key_env
+                && candidate.auth == model.auth)
+                .then(|| alias.to_string())
+        })
 }

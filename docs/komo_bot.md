@@ -341,7 +341,7 @@ artifact://<conversation>/<task>/<attempt>/<stdout|stderr|result>      （三段
   tool://<tool>[/doc|/schema] → 虚拟：`Tool::doc()`（没有就是 description）/ 参数 JSON Schema；默认 doc
   ```
 
-  挂载点仍是装配给的：`ResourceMounts { session_root, skill_dirs, tools }` 在 `hooks/env.rs` 里由这次的 Session、`paths.skill_dirs` 与 `hooks/tools.rs::tool_resources`（能力面 ∩ 装着的工具）组成。`tool://<tool>/doc` 现在只返回长说明本身（不再拼简短说明）；有 `doc` 的工具目前只有 `codemode`。面外的工具、不存在的 skill、`tool://x/<doc|schema 以外>` 在 `prepare` 就拒，报错指向 `read("tool://")` / `read("skill://")`。
+  挂载点仍是装配给的：`ResourceMounts { session_root, skill_dirs, tools }` 在 `chat/agent_env/env.rs` 里由这次的 Session、`paths.skill_dirs` 与 `chat/agent_env/surface.rs::tool_resources`（能力面 ∩ 装着的工具）组成。`tool://<tool>/doc` 现在只返回长说明本身（不再拼简短说明）；有 `doc` 的工具目前只有 `codemode`。面外的工具、不存在的 skill、`tool://x/<doc|schema 以外>` 在 `prepare` 就拒，报错指向 `read("tool://")` / `read("skill://")`。
 
 产物（2026-10-15 python 工具删除后没有新的写入方，下面是历史记录的形状）由运行时登记：工具结果的 `artifacts` 引用记的是 `<会话内容目录>/artifacts/<run>` 里的文件（**相对会话目录的路径**，落在 `output.json` 的 `body.artifacts` 里），投影那一处把它映射成 `artifact://files/<相对 artifacts 的那一段>`（映射函数在 kernel，落盘与投影共用同一个，§8.3）。工具输出那一条的引用直接由 §8.3 的投影给出（`artifact://<conversation>/<task>/<attempt>/stdout`），重启之后照样读得回来——它是**按引用回放**，不是把正文再抄一遍。
 
@@ -524,7 +524,7 @@ project_files = false              # 省略 = true
 
 两个字段各带一次"省略 ≠ 空"的区分，写在类型里（§4 的能力面）：`tools` 省略 = 目录里全部，`[]` = 一个都不给；写了目录里没有的工具名**不算数**，装配时 warn 出来，模型看到的 schema 里也不会出现它（`AgentProfile::surface` 把不认识的名字单独返回，就是为了不静默采纳一份写错的配置）。
 
-**Session 的归属创建后不变。** 换助手 = 路由到另一个 Session，而不是给已有会话换人格、同时留着原来是另一个助手的上下文。每个 Agent 的主会话（`kind = main`）唯一：两个入口并发地要它，只落一条。归属的 Agent 后来从 `[agents]` 里删掉了，解析时退回默认 Agent（一条配置改动不该让输入失败，`hooks/setup.rs`）；会话里存的模型 alias 在当前配置里找不到则这一轮的输入以 `no_model` 结案并说清是哪个 alias，只有 Profile 指的 alias 写错时退回主模型。
+**Session 的归属创建后不变。** 换助手 = 路由到另一个 Session，而不是给已有会话换人格、同时留着原来是另一个助手的上下文。每个 Agent 的主会话（`kind = main`）唯一：两个入口并发地要它，只落一条。归属的 Agent 后来从 `[agents]` 里删掉了，解析时退回默认 Agent（一条配置改动不该让输入失败，`chat/agent_env/resolved.rs`）；会话里存的模型 alias 在当前配置里找不到则这一轮的输入以 `no_model` 结案并说清是哪个 alias，只有 Profile 指的 alias 写错时退回主模型。
 
 **后台任务。** home session 用它自己的 Agent 跑，不另设分发器身份；要跑很久的事由模型调 `task` 派进一条独立的任务会话（同一个 Agent，一个 owned、background 的子 conversation），结果收尾时在**同一次提交**里作为一条内部输入交回派它的会话、由它转告，见 `docs/background-tasks.md`。
 
@@ -752,13 +752,15 @@ Runtime 无法对任意 shell 和外部服务共同提交一个原子事务。�
 
 ### 8.7 Gateway 启动与进程回收
 
+业务启动序列在 `komo-app/src/boot.rs`（`Boot::open → assemble → recover → start_background`，停机是 `close_durable`），Gateway 的 `service::start` 与 App 的进程内测试驱动共用它；实例锁、配置、监听与发现文件归接入层。
+
 ```text
 取得实例锁，打开 durable.db（校验 durable_meta 格式版本）与 aux.db（不打开旧 state.db，不跑旧 scheduler / audit outbox）
   → feed 订阅（提交订阅，SSE 与看客）与 NeedsAttention 订阅先建好（引擎恢复之前，免得丢终态帧）
   → blob 引用检查（对账只剩这一件事，§8.9）：还没终结的工具任务的 output.json / stdout / stderr 读不到或对不上 → 该任务 faulted
   → 对未结算的输入挂看客 / 等结算的小任务（watch::reattach）
   → core.resume()：引擎对账 + 恢复（§8.4 表）；running 一律回 pending；并行调度各 conversation
-  → 后台（background::spawn，resume 之后）：监听对账（boot 核对并终止遗留进程组 + reconcile_monitors，docs/monitor.md §5）、
+  → 后台（start_background：warm_aux_db → automation::look_around::sync_jobs → background::spawn，resume 之后）：监听对账（boot 核对并终止遗留进程组 + reconcile_monitors，docs/monitor.md §5）、
     停在 closing 的删除、投递补发、记忆 / cron 循环
 ```
 
@@ -799,7 +801,7 @@ Session 不是只能追加的对象。pi-durable 没有删除，komo 保留三�
 
 规则：
 
-1. **状态权威是 `sessions` 行的生命周期字段**（`lifecycle`），`closing → deleted` 的推进是 CAS。删除（`service/durable/sessions/lifecycle.rs`）：`closing` → 撤回全部 conversation 里排队的 steer / followUp（**含内部输入**，否则 abort 之后仍会起后继 run）→（`--now`）`engine.abort_conversation(.., background = true)` → 循环到没有 run / 排队 / 活任务 → `deleted`。不带 `--now` 只撤回排队的，在跑的跑完，后台补做（启动 + 每 5 秒）推进；`cancelled` = 删除时没结束的 run（含排队的）。
+1. **状态权威是 `sessions` 行的生命周期字段**（`lifecycle`），`closing → deleted` 的推进是 CAS。删除（`komo-app/src/chat/sessions/lifecycle.rs`）：`closing` → 撤回全部 conversation 里排队的 steer / followUp（**含内部输入**，否则 abort 之后仍会起后继 run）→（`--now`）`engine.abort_conversation(.., background = true)` → 循环到没有 run / 排队 / 活任务 → `deleted`。不带 `--now` 只撤回排队的，在跑的跑完，后台补做（启动 + 每 5 秒）推进；`cancelled` = 删除时没结束的 run（含排队的）。
 2. **`purge` 要求已 `deleted`**（否则 409，不自动先删）。阻挡项 = 未结束工作（run / 排队输入 / 活任务 / 监听）+ `aux.db` 的记忆证据 / 投递 / cron 触发（先处置：停用无法再验证的记忆条目、把投递标成终止）；引用检查不过就 409 并列出要先处置什么。**一次提交 `PurgeConversations`**（删该 Session 所有 conversation 的 entry / task / submission / document 行与 conversation 行）+ 退役 ack document + 墓碑 `purged`，**之后**删 Session 目录；已 `purged` 再来只收残留目录（幂等：删一半被杀也不会留下说不清的状态）。**删不掉就说清楚，不假装成功**。`purged` 之后任何试图往该 Session 写内容的路径都是 bug，不是"重新开始"。purge 不级联任务子会话。
 3. **跨 Session 永远没有共享**：被别的 conversation 用 `parent.at` 引用的不许 purge，所以 fork（网页的"分叉"）**复制** entry 与 blob，只有同一 Session 内的分支用 `parent.at`（§8.11）——purge 的判据只有一条。
 4. **禁止直接 `rm`。** 命令层——删除只有一条路（`komo session delete` / `purge`）；工具层——`write` / `edit` 拒绝写数据目录下的 `sessions/`、`durable.db*`、`aux.db*`、`runtime/`、`.env`（§7.2），bash 拦不住；对账层——blob 被删了会被 §8.9 报成 faulted 任务，而不是等下一轮模型对着空上下文说话。
@@ -850,7 +852,7 @@ Session 不是只能追加的对象。pi-durable 没有删除，komo 保留三�
 
 #### 跨会话找回（`komo session search`，2026-10-31，roadmap-muse S3）
 
-飞书一个话题一个 Session、私聊进 home，彼此看不到；记忆提取不保证带上链接、ID 这类细节。`GET /v1/session-search?q=…&limit=…`（`komo-gateway` `service/durable/sessions/search.rs`）只读：在 `active` / `closing` 会话的标题与 entry 正文（用户的话、助手的回答、工具结果；宿主附上的召回块、渠道附注与 system 消息不看）里按关键词找，空白分开的几个词要在同一条消息里都出现（不分大小写），空关键词 400。每个 conversation 只看它自己的 entry（fork 祖先的算在祖先所在的会话里）。按最近一条命中的时刻倒序，默认 10 个会话、上限 50，每个会话给命中条数与最近 3 个片段（`用户：…` / `助手：…` / `工具 bash：…` / `标题：…`），带能接着查的 ID：会话 ID、任务会话的短号与派它的会话、还在跑的监听。可见性同 `komo memory search`：会话的 Agent 是 `memory = private` / `off` 的不出现（任务会话没记 Agent 时看父会话）。实现是逐会话扫 entry，个人用的量够了；慢了再加索引。系统提示「komo 自查」那段教模型在用户提到别的会话、别的渠道里的事时用它，不再 export 整个会话去 grep。要看全文仍用 `komo session export`。
+飞书一个话题一个 Session、私聊进 home，彼此看不到；记忆提取不保证带上链接、ID 这类细节。`GET /v1/session-search?q=…&limit=…`（`komo-app` `chat/sessions/search.rs`）只读：在 `active` / `closing` 会话的标题与 entry 正文（用户的话、助手的回答、工具结果；宿主附上的召回块、渠道附注与 system 消息不看）里按关键词找，空白分开的几个词要在同一条消息里都出现（不分大小写），空关键词 400。每个 conversation 只看它自己的 entry（fork 祖先的算在祖先所在的会话里）。按最近一条命中的时刻倒序，默认 10 个会话、上限 50，每个会话给命中条数与最近 3 个片段（`用户：…` / `助手：…` / `工具 bash：…` / `标题：…`），带能接着查的 ID：会话 ID、任务会话的短号与派它的会话、还在跑的监听。可见性同 `komo memory search`：会话的 Agent 是 `memory = private` / `off` 的不出现（任务会话没记 Agent 时看父会话）。实现是逐会话扫 entry，个人用的量够了；慢了再加索引。系统提示「komo 自查」那段教模型在用户提到别的会话、别的渠道里的事时用它，不再 export 整个会话去 grep。要看全文仍用 `komo session export`。
 
 #### 导出（`komo session export`）
 
@@ -922,7 +924,7 @@ komo automation remove ID                                                       
 
 Cron Job 有一个 `command: Option<String>` 字段，与 `prompt` 二选一（不能同时给；命令定时的 `prompt` 写空串）。`komo automation create` 现在不暴露它（只有 `--precheck`，那是「先判断再决定叫不叫模型」，不是命令直跑），它只留给内部与存量的命令型 Job。
 
-**命令 Job 不建 harness run，也不碰模型。** 触发时一次提交建好 Session（`kind = cron`），之后由 gateway 直接用 `bash` 工具跑那条命令（`service/durable/submit/shell.rs` 的 `run_command`，与 `shell` 提交（原 TUI 的 `!` 命令，TUI 已删，路径还在）共用；工作目录就是 Session 的 `cwd`，已经从 Job 的 `workdir` 落到 Session 上），输出落 `tool-output/` 下的 blob，再提交一条 `shell.command` write entry 落账（RunId = 那条 write submission 的 ID）；**不做崩溃重放**——命令跑到一半崩溃，重启后 `recover` 只补做"queued 的触发记录"：有 Run 重挂看客、有 Session 无 Run 补投、都没有记 error，不会再跑一遍命令。**全程零模型请求**，也不触发记忆提取（没有对话可提取，提取本身还要发一次模型请求，会打破"零模型请求"这条硬约束，§9.3）。命令照样过 `bash` 的 `prepare`（受保护路径等）。
+**命令 Job 不建 harness run，也不碰模型。** 触发时一次提交建好 Session（`kind = cron`），之后由 gateway 直接用 `bash` 工具跑那条命令（`komo-app` `chat/submit/shell.rs` 的 `run_command`，与 `shell` 提交（原 TUI 的 `!` 命令，TUI 已删，路径还在）共用；工作目录就是 Session 的 `cwd`，已经从 Job 的 `workdir` 落到 Session 上），输出落 `tool-output/` 下的 blob，再提交一条 `shell.command` write entry 落账（RunId = 那条 write submission 的 ID）；**不做崩溃重放**——命令跑到一半崩溃，重启后 `recover` 只补做"queued 的触发记录"：有 Run 重挂看客、有 Session 无 Run 补投、都没有记 error，不会再跑一遍命令。**全程零模型请求**，也不触发记忆提取（没有对话可提取，提取本身还要发一次模型请求，会打破"零模型请求"这条硬约束，§9.3）。命令照样过 `bash` 的 `prepare`（受保护路径等）。
 改命令是改 Job 定义（定时版本 +1）；去掉定时只清调度，`cron_firings` 都留着
 （§13.1「移除后续调度，已有执行历史保留」）。
 
@@ -1357,15 +1359,20 @@ komo-runtime   `durable/`：Task 引擎（`engine` / `scheduler` / `runtime` / `
                **无 `komo-store` 生产依赖**（仅 dev-dependency 跑一致性与恢复测试）。不依赖 komo-app。
 
 komo-app       Komo 应用层（`docs/crate.md`；2026-12-20 抽出，并入原 `komo-config` 与 `komo-agent` 及
-               8 个产品子系统）：`config/`（config.toml / .env 解析与校验、`ConfigHolder` 热重载、`edit` 与 `reload`）、
+               8 个产品子系统）：`config/`（config.toml / .env 解析与校验、`ConfigHolder` 热重载、`edit`、`reloader`）、
                `agent/`（`surface_of`、skills 发现与目录 `SkillRegistry`、系统段装配 `context`；值类型留在 kernel）、
-               `bot/`（bot 设置与文档、bot 间消息、开局模板、主动看看）、`chat/`（会话、提交、订阅、介入）、
-               `item/`（`ItemManager`，原 goals / areas，`docs/slim.md` §6；仓储经 kernel 的 `ItemRepo`）、
-               `worker/`（后台 Agent）、`automation/`（一次性唤醒、重复定时、触发收尾）、
+               `bot/`（bot 设置与文档、bot 间消息、开局模板、主动看看的设置）、`chat/`（会话、提交、订阅、介入、conversation 的 Agent 解析 `agent_env`、看客 `watch`）、
+               `item/`（事项的业务操作；`ItemManager` 在叶子 `item_manager`，原 goals / areas，`docs/slim.md` §6；仓储经 kernel 的 `ItemRepo`）、
+               `worker/`（后台 Agent）、`automation/`（一次性唤醒、重复定时、触发收尾、内置的主动看看与每日整理）、
                `memory/`（Hindsight 后端 + retain 泵）、`activity/`（动态页、用量聚合）、
                `events/`（`SharedHub`）、`notify/`（不含 URL / 按钮的业务通知）、
-               `runtime/`（`DurableCore`、hooks 装配、后台循环）、`attachment`、`idempotency`、
+               `base`（无业务规则的共用资源 `Base`）、`durable`（`DurableCore`）、`bot_files`、`owner_time`、`builtin_jobs`、`read_cache`、`llm` 等叶子，
+               `app` / `boot`（启动序列，§8.7）/ `reload` / `config_ops` / `runtime/`（hooks 装配、后台循环、编排；Item 产品规则不在这里，只留
+               `wake_with_user_answer` 与 `OrchestrationHooks::worker_reported`）组成装配层，`attachment`、`idempotency`、
                `secrets`（凭证识别与遮挡）、`evidence`（"这个 Run 里用户说过的话"）、`error`。
+               结构：`Base` 之上是 `Chats / Workers / Jobs / Automations / Memories / Items / Bots / Activity`，各自只持有更下层的子系统；
+               `App` 只做装配并 `Deref<Target = Base>`，只有装配层能引用 `App`。顶层模块线性分层
+               `chat → worker → automation → memory → item → bot → activity → 装配层`，由 `layering.rs` 单测守着，新增顶层模块要在那里登记。
                绝不依赖 `axum`、`ring`、`flate2` 或 `komo-gateway`（含 dev-dependencies）。
                deps: kernel, runtime, store（仅构造函数与 repo 类型）, komo-llm, komo-tools, reqwest,
                arc-swap, toml, toml_edit, serde_ignored, dotenvy, tempfile, tokio, uuid, jiff,
@@ -1375,7 +1382,8 @@ komo-gateway   接入层（§13.1）：axum 路由（`http/v2/`）、`sse/`（�
                `web`（Host 校验与静态壳，可关）、登录（OIDC 客户端、网页会话、设备令牌，`auth` / `oidc` / `http/auth`）、
                网页附件收件箱（`inbox`）、Web Push（`push`，渲染 `notify`）、Telegram 兜底入口（`telegram`，渲染 `notify`）、
                进程锁与发现文件（`lock`）、launchd/systemd（`service/units`）、遥测（`telemetry`）、
-               `service/state`（`GatewayState = App + 接入层资源`）与 `service/test_support` 门面。
+               `service/state`（`GatewayState = App + 接入层资源`，`Deref<Target = App>`）与 `service/test_support` 门面；
+               `http/config.rs`、`http/mcp.rs` 等 handler 只做协议转换，App 行为测试在 komo-app，gateway 只留 HTTP 级测试。
                为保持 bin 薄，转导 `komo_app::config`、`komo_app::agent::skills`、`komo_llm::codex_auth`、`komo_tools::mcp_auth`。
                聊天渠道进程宿主、Notifier、deliveries 已随渠道删除（§11）。
                deps: kernel, app, runtime, llm, tools, store（仅构造函数与 repo 类型）, axum, tokio,

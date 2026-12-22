@@ -1,6 +1,6 @@
 //! 能力面与工具表（`AgentHooks::tools` / `setup` 的工具部分）。
 //!
-//! - **能力面**：Profile 在**当前**工具目录里挑出来的那份（`crate::agent::surface_of`）。目录 =
+//! - **能力面**：Profile 在**当前**工具目录里挑出来的那份（`chat::agent_env::surface`）。目录 =
 //!   执行器此刻装着的工具，加上撤掉的名字（热重载删掉的 MCP 服务器：名字留在能力面里，模型
 //!   再调时拿到"为什么没了"，而不是一句"没有这个工具"）与 Profile 点名、但服务器还没连上的
 //!   MCP 工具。
@@ -23,9 +23,9 @@ use komo_kernel::types::tool::{
 };
 use komo_runtime::durable::harness::{HookError, ToolSet};
 
-use super::env;
-use super::setup::Resolved;
 use crate::App;
+use crate::chat::agent_env::surface::{Registry, Resources, surface_for, tool_resources};
+use crate::chat::agent_env::{Resolved, env};
 
 /// 撤掉 / 没连上的工具的桩：名字还在能力面里，模型调它就拿到原因。不进模型的 schema（声明里
 /// 本来就没有它：撤掉之后的下一次系统段规划把它从已展示的工具里删掉）。
@@ -70,19 +70,6 @@ impl Tool for WithdrawnTool {
     }
 }
 
-/// 按当前目录与配置算这个 conversation 的能力面。
-pub(crate) fn surface_for(
-    config: &ConfigSnapshot,
-    resolved: &Resolved,
-    catalog: &[String],
-) -> AgentSurface {
-    crate::agent::surface_of(
-        &resolved.profile,
-        catalog,
-        &crate::bot::bot_files::bot_dir_of(config, &resolved.agent_id).join("bot.toml"),
-    )
-}
-
 /// 这个 conversation 此刻能调的外部服务：能力面里、执行器此刻装着的工具所属的组（一台 MCP 服务器
 /// 一个），按名字排、去重。系统提示的 `services` 段与会话中途的服务变更提示都用它，两边口径一致。
 /// 撤掉 / 还没连上的服务器不算（桩没有组）。
@@ -99,41 +86,11 @@ pub(super) fn services(tools: &ToolSet) -> Vec<ToolNamespace> {
     found.into_values().collect()
 }
 
-type Registry = Arc<BTreeMap<String, Arc<dyn Tool>>>;
-pub(crate) type Resources = Arc<BTreeMap<String, komo_kernel::types::resource::ToolResource>>;
-
 pub(super) struct Catalog {
     source: Registry,
     surface: AgentSurface,
     tools: Registry,
     resources: Resources,
-}
-
-pub(crate) fn tool_resources(present: &Registry, surface: &AgentSurface) -> Resources {
-    let mut found = BTreeMap::new();
-    for name in surface.names() {
-        let Some(tool) = present.get(name) else {
-            continue;
-        };
-        let definition = tool.definition();
-        let summary = definition
-            .description
-            .lines()
-            .next()
-            .unwrap_or_default()
-            .chars()
-            .take(160)
-            .collect();
-        found.insert(
-            name.clone(),
-            komo_kernel::types::resource::ToolResource {
-                summary,
-                doc: tool.doc().unwrap_or(definition.description),
-                schema: definition.parameters,
-            },
-        );
-    }
-    Arc::new(found)
 }
 
 /// 组 `ToolSet`：能力面、工具实现（含桩）与执行环境。
@@ -144,7 +101,7 @@ pub(super) async fn build(
     outputs: Arc<dyn ToolOutputStore>,
     cache: &std::sync::Mutex<Option<Catalog>>,
 ) -> Result<ToolSet, HookError> {
-    let executor = &state.tool_executor;
+    let executor = &state.chats().tool_executor;
     let mut catalog = executor.tool_names();
     let withdrawn = executor.withdrawn();
     catalog.extend(withdrawn.keys().cloned());
@@ -215,7 +172,7 @@ pub(super) async fn build(
         }
     }
 
-    let mut env = env::build(state, config, resolved, outputs, resources);
-    env::inherit(state, resolved, &mut env).await?;
+    let mut env = env::build(state.chats(), config, resolved, outputs, resources);
+    env::inherit(state.chats(), resolved, &mut env).await?;
     Ok(ToolSet::from_catalog(tools, surface, env))
 }

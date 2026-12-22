@@ -22,7 +22,7 @@
 
 use std::sync::Arc;
 
-use komo_gateway::service::test_support::driver_stream::RecordingStream;
+use komo_app::test_support::driver_stream::RecordingStream;
 use komo_gateway::service::test_support::harness::{
     FakeLlm, GatewayBuilder, Home, TestGateway, call_round, config_toml, text_round,
 };

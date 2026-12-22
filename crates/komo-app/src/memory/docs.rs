@@ -1,5 +1,5 @@
 //! `komo memory add / replace / forget / read / write` 与 `komo soul edit`（`docs/memory-redesign.md` §5.1）：
-//! 改的是 bot 的文档（[`crate::bot::bot_files`]，库为准），不经 Hindsight，所以没配记忆服务、`memory = off` 的 bot 也能用。
+//! 改的是 bot 的文档（[`crate::bot_files`]，库为准），不经 Hindsight，所以没配记忆服务、`memory = off` 的 bot 也能用。
 //!
 //! 谁能改什么（§5.2）由这里按调用会话定，不靠提示词也不靠沙箱：
 //!
@@ -18,12 +18,12 @@ use komo_kernel::protocol::http::{
 use komo_kernel::types::bot_doc::{DocAuthor, DocChange};
 use komo_kernel::types::ids::{RunId, SessionId};
 
+use super::Memories;
 use super::ops::writing_agent;
-use crate::App;
-use crate::bot::bot_files::{
+use crate::automation::tidy_up;
+use crate::bot_files::{
     ARCHIVE, BotFiles, DocError, LineChange, LineOp, MEMORY, SOUL, fact_body, valid_topic,
 };
-use crate::bot::tidy_up;
 use crate::error::{OperationError, OperationResult};
 
 /// 一次写入的调用方：改哪个 bot、算谁改的。
@@ -47,13 +47,13 @@ impl Writer {
 
 /// 按调用会话定 bot：在 Run 里由会话决定（再给 `--agent` 是 400），终端里用 `agent`，不给是默认 bot。
 async fn agent_of(
-    state: &App,
+    memories: &Memories,
     session: Option<&SessionId>,
     run: Option<&RunId>,
     agent: Option<&str>,
     for_write: bool,
 ) -> OperationResult<(String, Option<(SessionId, RunId)>)> {
-    let snapshot = state.snapshot();
+    let snapshot = memories.base.snapshot();
     match (session, run) {
         (Some(session), Some(run)) => {
             if agent.is_some() {
@@ -61,13 +61,13 @@ async fn agent_of(
                     "在 Run 里调用时 bot 由会话决定，不要再给 --agent",
                 ));
             }
-            let core = state.core()?;
+            let core = memories.base.core()?;
             let record = core.session(session.as_str()).await?;
             let agent = if for_write {
-                writing_agent(state, &*core.storage, record.current_branch, &snapshot).await?
+                writing_agent(memories, &*core.storage, record.current_branch, &snapshot).await?
             } else {
-                crate::runtime::hooks::resolve(
-                    state,
+                crate::chat::agent_env::resolve(
+                    &memories.base,
                     &*core.storage,
                     record.current_branch,
                     &snapshot,
@@ -97,12 +97,12 @@ async fn agent_of(
 }
 
 async fn writer(
-    state: &App,
+    memories: &Memories,
     session: Option<&SessionId>,
     run: Option<&RunId>,
     agent: Option<&str>,
 ) -> OperationResult<Writer> {
-    let (agent, in_run) = agent_of(state, session, run, agent, true).await?;
+    let (agent, in_run) = agent_of(memories, session, run, agent, true).await?;
     Ok(match in_run {
         None => Writer {
             agent,
@@ -143,21 +143,21 @@ fn refuse_secret(text: &str, what: &str) -> OperationResult<()> {
 }
 
 /// `komo memory forget --fact`：`MEMORY.md` 里对上的那一行移到 `memory/archive.md`（可以不带开头的「- 日期 」，
-/// 见 [`crate::bot::bot_files`] 的 `find_line`）。回执写出移走的是哪一行。
-pub async fn forget(state: &App, request: MemoryForgetRequest) -> OperationResult<String> {
+/// 见 [`crate::bot_files`] 的 `find_line`）。回执写出移走的是哪一行。
+pub async fn forget(memories: &Memories, request: MemoryForgetRequest) -> OperationResult<String> {
     let writer = writer(
-        state,
+        memories,
         request.session.as_ref(),
         request.run.as_ref(),
         request.agent.as_deref(),
     )
     .await?;
-    let gone = target(state, &writer, request.shared)?
+    let gone = target(memories, &writer, request.shared)?
         .forget(
             &request.fact,
-            tidy_up::today(state),
+            tidy_up::today(&memories.automations),
             writer.change("忘掉一行"),
-            state.clock.now(),
+            memories.base.clock.now(),
         )
         .await
         .map_err(failure)?;
@@ -179,11 +179,11 @@ fn where_archive(shared: bool) -> String {
 }
 
 /// 行操作改哪份：这个 bot 的，或共享的。
-fn target(state: &App, writer: &Writer, shared: bool) -> OperationResult<BotFiles> {
+fn target(memories: &Memories, writer: &Writer, shared: bool) -> OperationResult<BotFiles> {
     if shared {
-        Ok(state.shared_files())
+        Ok(memories.base.shared_files())
     } else {
-        Ok(state.bot_files(&writer.agent))
+        Ok(memories.base.bot_files(&writer.agent))
     }
 }
 
@@ -211,17 +211,17 @@ fn describe(changes: &[LineChange], shared: bool) -> String {
 }
 
 /// `komo memory add / replace / write`、`komo soul edit`。
-pub async fn edit(state: &App, request: MemoryEditRequest) -> OperationResult<String> {
+pub async fn edit(memories: &Memories, request: MemoryEditRequest) -> OperationResult<String> {
     let writer = writer(
-        state,
+        memories,
         request.session.as_ref(),
         request.run.as_ref(),
         request.agent.as_deref(),
     )
     .await?;
     let shared = request.shared;
-    let date = tidy_up::today(state);
-    let now = state.clock.now();
+    let date = tidy_up::today(&memories.automations);
+    let now = memories.base.clock.now();
     let (ops, reason) = match request.op {
         MemoryEditOp::Add { text } => (vec![LineOp::Add(text)], "记一行"),
         MemoryEditOp::Replace { old, new } => (vec![LineOp::Replace { old, new }], "换一行"),
@@ -241,7 +241,7 @@ pub async fn edit(state: &App, request: MemoryEditRequest) -> OperationResult<St
                     "共享记忆只有 MEMORY.md：只能 add / replace / forget / apply",
                 ));
             }
-            return edit_whole(state, &writer, other).await;
+            return edit_whole(memories, &writer, other).await;
         }
     };
     for op in &ops {
@@ -249,7 +249,7 @@ pub async fn edit(state: &App, request: MemoryEditRequest) -> OperationResult<St
             refuse_secret(text, "这一行")?;
         }
     }
-    let files = target(state, &writer, shared)?;
+    let files = target(memories, &writer, shared)?;
     let changes = files
         .apply_lines(&ops, date, writer.change(reason), now)
         .await
@@ -258,9 +258,13 @@ pub async fn edit(state: &App, request: MemoryEditRequest) -> OperationResult<St
 }
 
 /// `komo memory write <主题>`、`komo soul edit`：整份写这个 bot 的一份文档。
-async fn edit_whole(state: &App, writer: &Writer, op: MemoryEditOp) -> OperationResult<String> {
-    let files = state.bot_files(&writer.agent);
-    let now = state.clock.now();
+async fn edit_whole(
+    memories: &Memories,
+    writer: &Writer,
+    op: MemoryEditOp,
+) -> OperationResult<String> {
+    let files = memories.base.bot_files(&writer.agent);
+    let now = memories.base.clock.now();
     match op {
         MemoryEditOp::Add { .. } | MemoryEditOp::Replace { .. } | MemoryEditOp::Apply { .. } => {
             unreachable!("行操作在 edit 里处理")
@@ -289,7 +293,7 @@ async fn edit_whole(state: &App, writer: &Writer, op: MemoryEditOp) -> Operation
             let to = files.revision(SOUL);
             if writer.session.is_none() && to != from {
                 super::receipts::say_soul_changed(
-                    state,
+                    memories,
                     &writer.agent,
                     super::receipts::SoulEditVia::Terminal,
                     from,
@@ -306,9 +310,9 @@ async fn edit_whole(state: &App, writer: &Writer, op: MemoryEditOp) -> Operation
 }
 
 /// `komo memory read`：谁都能读（worker 也能），读的是调用会话那个 bot 的。
-pub async fn read(state: &App, request: MemoryReadRequest) -> OperationResult<String> {
+pub async fn read(memories: &Memories, request: MemoryReadRequest) -> OperationResult<String> {
     let (agent, _) = agent_of(
-        state,
+        memories,
         request.session.as_ref(),
         request.run.as_ref(),
         request.agent.as_deref(),
@@ -316,9 +320,9 @@ pub async fn read(state: &App, request: MemoryReadRequest) -> OperationResult<St
     )
     .await?;
     let files = if request.shared {
-        state.shared_files()
+        memories.base.shared_files()
     } else {
-        state.bot_files(&agent)
+        memories.base.bot_files(&agent)
     };
     if request.archive {
         let archive = files.read_archive();

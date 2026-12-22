@@ -269,7 +269,7 @@ async fn firing_twice_with_the_same_session_returns_the_same_run() {
         at: slot,
         deadline: false,
     };
-    let target = gw.state().app.durable_cron_target();
+    let target = gw.state().automations().durable_cron_target();
     let first = target.fire(spec.clone()).await.expect("投得出");
     assert!(!first.deduplicated);
     let second = target.fire(spec).await.expect("补投得出");
@@ -304,6 +304,7 @@ async fn a_deadline_firing_without_a_wake_session_still_says_it_timed_out() {
     let fired = gw
         .state()
         .app
+        .automations()
         .durable_cron_target()
         .fire(spec.clone())
         .await

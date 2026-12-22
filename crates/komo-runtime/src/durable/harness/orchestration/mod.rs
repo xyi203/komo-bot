@@ -60,6 +60,7 @@ use komo_kernel::durable::{
     SubmissionId,
 };
 use komo_kernel::types::delegate::DelegateContract;
+use komo_kernel::types::ids::SessionId;
 use komo_kernel::types::model::Effort;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -154,6 +155,21 @@ pub trait OrchestrationHooks: Send + Sync {
         false
     }
 
+    /// 为某个 Item 工作的 worker 交回时（`task.result` 往父会话放之前），由应用写这一次交回在 Item 上的
+    /// 记录（komo-app 写 report 评论）。**在 worker 收尾的那次提交闭包内执行**，与 `task.result`、
+    /// `komo.task` 的更新同一次提交：返回 `Err` 整次提交回滚，两边都不落。
+    ///
+    /// 因此实现只许读写 document（`tx.document` / `tx.put_document`），不许等待 I/O，也不许做表读
+    /// （这笔提交已经写过 conversation 等表，之后再读会 `ReadAfterWrite`）。需要的会话 ID 等已由
+    /// [`WorkerReport`] 带来。幂等靠 `report.key`：同一个键重放不再写第二条。默认什么都不做。
+    async fn worker_reported(
+        &self,
+        _tx: &mut Tx,
+        _report: WorkerReport<'_>,
+    ) -> Result<(), DurableError> {
+        Ok(())
+    }
+
     /// 终止后台作业的进程组并**等进程组确认退出**（有上限，超时升级 SIGKILL）。幂等：已经没有的也算成功。
     async fn stop_job(&self, _id: u64) -> Result<(), JobError> {
         Ok(())
@@ -174,6 +190,21 @@ pub trait OrchestrationHooks: Send + Sync {
     /// Gateway 停机、引擎关闭之前调一次：终止自己起的全部进程组，**不**登记结束（登记留着，下一代启动时
     /// 由 `reconcile_jobs` 交回"已中断"）。默认什么都不做。
     async fn shutdown(&self) {}
+}
+
+/// 一次 worker 交回要写到 Item 上的东西（[`OrchestrationHooks::worker_reported`]）。
+#[derive(Debug, Clone)]
+pub struct WorkerReport<'a> {
+    /// worker 为之工作的 Item（`komo.task.goals` 的第一个）。
+    pub item: &'a str,
+    /// worker 的短号（`task:{handle}` 作评论作者）。
+    pub handle: &'a str,
+    /// worker 自己的 komo Session（评论链到它；旧 `komo.task` 没有则为 `None`）。
+    pub session: Option<SessionId>,
+    /// 交回的正文（标题、结局、回答与用时）。
+    pub body: &'a str,
+    /// 去重键：`task-result:{worker conversation}:{首个输入}`，与 `task.result` 的请求键同源。
+    pub key: &'a str,
 }
 
 /// 什么都没装配。

@@ -7,12 +7,14 @@ use komo_kernel::durable::{ConversationId, EntryId, SessionKind, SessionLifecycl
 use komo_kernel::protocol::config::CompactionConfig;
 use komo_kernel::traits::Shutdown;
 use komo_runtime::durable::harness::compaction::IdleCompaction;
-use komo_runtime::durable::harness::orchestration::{item, jobs};
+use komo_runtime::durable::harness::orchestration::jobs;
 use komo_runtime::durable::harness::{Harness, entries};
 
-use super::super::DurableCore;
 use crate::App;
 use crate::chat::SessionError;
+use crate::chat::interventions::FaultIndex;
+use crate::durable::DurableCore;
+use crate::item::notes;
 
 pub(super) fn spawn(state: &Arc<App>, shutdown: &Shutdown) {
     let state = Arc::clone(state);
@@ -26,7 +28,15 @@ pub(super) fn spawn(state: &Arc<App>, shutdown: &Shutdown) {
             }
             let Ok(core) = state.core() else { return };
             let now = state.clock.now().as_millisecond();
-            if let Err(error) = sweep(core, &state.snapshot().compaction, now, &mut checked).await {
+            if let Err(error) = sweep(
+                core,
+                &state.chats().state.faults,
+                &state.snapshot().compaction,
+                now,
+                &mut checked,
+            )
+            .await
+            {
                 tracing::warn!(%error, "空闲压缩检查失败");
             }
         }
@@ -35,6 +45,7 @@ pub(super) fn spawn(state: &Arc<App>, shutdown: &Shutdown) {
 
 pub async fn sweep(
     core: &DurableCore,
+    faults: &FaultIndex,
     config: &CompactionConfig,
     now: i64,
     checked: &mut HashMap<String, (EntryId, CompactionConfig)>,
@@ -88,7 +99,7 @@ pub async fn sweep(
             }
             let blockers = match &waiting {
                 Some(value) => value,
-                None => waiting.insert(Waiting::load(core).await?),
+                None => waiting.insert(Waiting::load(core, faults).await?),
             };
             if blockers.sessions.contains(&session.id) || blockers.branches.contains(&branch) {
                 continue;
@@ -126,16 +137,16 @@ struct Waiting {
 }
 
 impl Waiting {
-    async fn load(core: &DurableCore) -> Result<Self, SessionError> {
+    async fn load(core: &DurableCore, faults: &FaultIndex) -> Result<Self, SessionError> {
         let storage = &*core.storage;
         let mut sessions: HashSet<_> = core
-            .interventions(&Default::default())
+            .interventions(faults, &Default::default())
             .await?
             .into_iter()
             .map(|i| i.session.as_str().to_owned())
             .collect();
         sessions.extend(
-            item::open_asks(storage)
+            notes::open_asks(storage)
                 .await?
                 .into_iter()
                 .filter_map(|(_, q)| q.session.map(|s| s.as_str().to_owned())),

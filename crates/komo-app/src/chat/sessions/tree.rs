@@ -40,7 +40,7 @@ use serde_json::json;
 
 use super::agent_doc;
 use super::{SessionError, ensure_open};
-use crate::runtime::DurableCore;
+use crate::durable::DurableCore;
 
 /// gateway 写的展示 entry 的 kind（`docs/storage-durable-d5.md` §2）。
 // entry kind 只有一份定义：kernel 的 `pi_tree` 按它们投影，这里写入用同一组常量。

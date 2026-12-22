@@ -8,11 +8,12 @@ use komo_runtime::durable::harness::orchestration::automation::{
     self, AutomationRecord, AutomationState,
 };
 
-use crate::App;
-use crate::bot::tidy_up;
+use super::Automations;
+use super::tidy_up;
+use crate::chat::SessionError;
 use crate::chat::sessions::time_of;
+use crate::durable::DurableCore;
 use crate::error::OperationResult;
-use crate::runtime::{DurableCore, SessionError};
 
 fn schedule_text(trigger: &Trigger) -> String {
     match trigger {
@@ -31,16 +32,16 @@ pub(crate) fn cron_summary(job: &CronJob) -> AutomationSummary {
         state: job.status.as_str().to_owned(),
         item: job.item.as_ref().map(ToString::to_string),
         session: None,
-        builtin: crate::bot::look_around::is_builtin_job(job.id.as_str()),
+        builtin: crate::builtin_jobs::is_builtin_job(job.id.as_str()),
         bot: None,
     }
 }
 
 pub(crate) async fn wake_summary(
-    state: &App,
+    automations: &Automations,
     record: &AutomationRecord,
 ) -> OperationResult<AutomationSummary> {
-    let core = state.core()?;
+    let core = automations.base.core()?;
     let session = core
         .storage
         .conversation(record.conversation)
@@ -81,18 +82,21 @@ pub(crate) async fn wake_summary(
 
 /// 全部 automation 的清单行：一次性的、重复的、内置的（Tidy-up），每行带上归属的 bot（[`owner`]）。
 /// `all` 带上已触发、已取消、已结束的。HTTP 的 `GET /v1/automations` 与 bot 活动面板（[`super::bots`]）共用。
-pub(crate) async fn summaries(app: &App, all: bool) -> OperationResult<Vec<AutomationSummary>> {
-    let core = app.core()?;
-    let mut automations = Vec::new();
+pub(crate) async fn summaries(
+    automations: &Automations,
+    all: bool,
+) -> OperationResult<Vec<AutomationSummary>> {
+    let core = automations.base.core()?;
+    let mut summaries = Vec::new();
     for record in automation::list(&*core.storage)
         .await
         .map_err(SessionError::from)?
     {
         if all || record.is_pending() {
-            automations.push(wake_summary(app, &record).await?);
+            summaries.push(wake_summary(automations, &record).await?);
         }
     }
-    for job in app.cron.list().await? {
+    for job in automations.base.cron.list().await? {
         if all || job.status != komo_kernel::cron::JobStatus::Done {
             let mut summary = cron_summary(&job);
             // 条件等待（`--once`）叫醒的是登记它的会话：按那段会话认 bot，同一次性唤醒。
@@ -105,15 +109,15 @@ pub(crate) async fn summaries(app: &App, all: bool) -> OperationResult<Vec<Autom
                     .and_then(|conversation| conversation.session)
                     .map(SessionId::from_raw);
             }
-            automations.push(summary);
+            summaries.push(summary);
         }
     }
-    automations.extend(tidy_up::listed(app).into_iter().map(tidy_summary));
-    let default = app.snapshot().agent.default_bot.clone();
-    for summary in &mut automations {
+    summaries.extend(tidy_up::listed(automations).into_iter().map(tidy_summary));
+    let default = automations.base.snapshot().agent.default_bot.clone();
+    for summary in &mut summaries {
         summary.bot = Some(owner(core, summary, &default).await);
     }
-    Ok(automations)
+    Ok(summaries)
 }
 
 /// 一条 automation 归哪个 bot：Tidy-up 与主动看看按 id 里的 Agent；有登记会话的（一次性唤醒、条件等待）看那段
@@ -127,7 +131,7 @@ pub(crate) async fn owner(
     if let Some(agent) = summary.id.strip_prefix("tidy-up:") {
         return agent.to_owned();
     }
-    if let Some(agent) = crate::bot::look_around::agent_of_look_around_job(&summary.id) {
+    if let Some(agent) = crate::builtin_jobs::agent_of_look_around_job(&summary.id) {
         return agent.to_owned();
     }
     if let Some(session) = &summary.session

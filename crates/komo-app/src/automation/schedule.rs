@@ -20,7 +20,8 @@ use komo_kernel::types::ids::{CronJobId, ItemId, RequestKey};
 use komo_kernel::types::model::{Effort, ModelConfig};
 use komo_llm::EffortCapabilities;
 
-use crate::App;
+use super::Automations;
+use crate::base::Base;
 use crate::error::{OperationError, OperationResult};
 
 /// 没给时区时用的：与 CLI 一直以来的默认一致。
@@ -29,7 +30,7 @@ const DEFAULT_TIMEZONE: &str = "UTC";
 /// 照 `spec` 造出（`existing` 为 `None`）或改出（给出的字段才改）这个目标的定时，并算好下一次。
 /// **只校验、不落库**：创建目标时先过这一关，再建目标。
 pub fn build_job(
-    app: &App,
+    automations: &Automations,
     id: CronJobId,
     item: Option<ItemId>,
     title: &str,
@@ -37,7 +38,7 @@ pub fn build_job(
     existing: Option<CronJob>,
     spec: &ScheduleSpec,
 ) -> OperationResult<CronJob> {
-    let now = app.clock.now();
+    let now = automations.base.clock.now();
     let creating = existing.is_none();
     let mut job = match existing {
         Some(job) => job,
@@ -130,7 +131,7 @@ pub fn build_job(
     }
     if spec.model_config.is_some() || spec.model.is_some() {
         job.model = resolve_model(
-            app,
+            &automations.base,
             spec.model_config.clone(),
             spec.model.as_deref(),
             job.effort.as_ref(),
@@ -139,12 +140,12 @@ pub fn build_job(
         // effort 改了而模型没改：那份完整配置上的 effort 也要跟着改，否则它会带着旧的那一档跑。
         model.effort = job.effort.clone();
         let model = model.clone();
-        check_effort(app, &model)?;
+        check_effort(&model)?;
     } else if let Some(effort) = &job.effort {
         // 没有模型覆盖，但单给了 effort：那一档也得立得住，否则它会在凌晨三点变成一个 400。
-        let mut probe = app.snapshot().model.clone();
+        let mut probe = automations.base.snapshot().model.clone();
         probe.effort = Some(effort.clone());
-        check_effort(app, &probe)?;
+        check_effort(&probe)?;
     }
 
     let rescheduled = spec.schedule.is_some() || spec.timezone.is_some();
@@ -152,7 +153,8 @@ pub fn build_job(
         let zone = match (&spec.timezone, creating) {
             (Some(name), _) => TimeZone::new(name.trim()),
             // 不给时区：用户时区；没设用户时区时照旧是 UTC。
-            (None, true) => app
+            (None, true) => automations
+                .base
                 .snapshot()
                 .owner
                 .timezone
@@ -201,14 +203,16 @@ pub fn build_job(
 /// （测试入口 `test_support::cron` 用；`automation create` 走 `create_idempotent`。）
 #[allow(dead_code)]
 pub async fn store_job(
-    app: &App,
+    automations: &Automations,
     job: CronJob,
     definition_changed: bool,
 ) -> OperationResult<CronJob> {
     if definition_changed {
-        return Ok(app.cron.put(job).await?);
+        return Ok(automations.base.cron.put(job).await?);
     }
-    app.cron
+    automations
+        .base
+        .cron
         .advance(&job.id, job.next_run_at, job.status, job.last_error.clone())
         .await?;
     Ok(job)
@@ -225,11 +229,15 @@ pub fn changes_definition(spec: &ScheduleSpec) -> bool {
 
 /// 手动触发：**使用独立请求幂等键，不冒充定时触发**（§10）——键由 `CronScheduler::run_now`
 /// 自己铸，它既不写 `cron_firings` 也不推进槽位。
-pub async fn run_now(app: &Arc<App>, job_id: &CronJobId) -> OperationResult<ManualCronRunResponse> {
+pub async fn run_now(
+    automations: &Arc<Automations>,
+    job_id: &CronJobId,
+) -> OperationResult<ManualCronRunResponse> {
     let id = job_id;
     let job_id = job_id.clone();
     // 一次性定时跑完就是 `done`，`run` 不再受理它（§10：行留着当可查询的记录，不是一个还能按的按钮）。
-    let job = app
+    let job = automations
+        .base
         .cron
         .get(&job_id)
         .await?
@@ -240,13 +248,13 @@ pub async fn run_now(app: &Arc<App>, job_id: &CronJobId) -> OperationResult<Manu
             job.name
         )));
     }
-    let fired = app
+    let fired = automations
         .cron_scheduler()
         .run_now(&job_id)
         .await
         .map_err(|error| OperationError::invalid(error.to_string()))?
         .ok_or_else(|| OperationError::invalid(format!("目标 {id} 没有定时")))?;
-    app.watch_cron_run(&fired, &job, false);
+    automations.watch_cron_run(&fired, &job, false);
     Ok(ManualCronRunResponse {
         job: fired.job,
         session: fired.session,
@@ -266,21 +274,21 @@ pub async fn run_now(app: &Arc<App>, job_id: &CronJobId) -> OperationResult<Manu
 /// 无论哪条，**记忆整理与向量模型一个字都不动**——它们是另外两个角色，在快照里各自
 /// 解析（§13.3），这个函数从头到尾没读过它们。
 fn resolve_model(
-    app: &App,
+    base: &Base,
     full: Option<ModelConfig>,
     name: Option<&str>,
     effort: Option<&Effort>,
 ) -> Result<Option<ModelConfig>, OperationError> {
     let mut model = match (full, name) {
         (Some(full), _) => full,
-        (None, Some(name)) if !name.trim().is_empty() => app.completion_model(name)?,
+        (None, Some(name)) if !name.trim().is_empty() => base.completion_model(name)?,
         _ => {
             // 没有模型覆盖，但可能单给了 effort：那一档也得立得住，否则它会在凌晨三点
             // 变成一个 400。
             if let Some(effort) = effort {
-                let mut probe = app.snapshot().model.clone();
+                let mut probe = base.snapshot().model.clone();
                 probe.effort = Some(effort.clone());
-                check_effort(app, &probe)?;
+                check_effort(&probe)?;
             }
             return Ok(None);
         }
@@ -289,10 +297,10 @@ fn resolve_model(
         return Err(OperationError::invalid("模型覆盖里没有写 model"));
     }
     model.effort = effort.cloned().or(model.effort);
-    check_effort(app, &model)?;
+    check_effort(&model)?;
     // `komo.agent.model` 只认目录里的 alias，整份配置对不上任何 alias 就当场拒绝，
     // 不留到凌晨触发时才失败。
-    if super::cron::alias_of(&app.snapshot(), &model).is_none() {
+    if crate::chat::agent_env::alias_of(&base.snapshot(), &model).is_none() {
         return Err(OperationError::invalid(format!(
             "模型覆盖（{}）不在 model_catalog 里：只能用目录里的模型 alias",
             model.model
@@ -303,7 +311,7 @@ fn resolve_model(
 
 /// effort **在请求前**校验，并指出支持值（§13.3：「不支持：返回具体错误，指出模型、
 /// 配置位置及支持值；不静默忽略或强行映射为另一档」）。
-fn check_effort(_app: &App, model: &ModelConfig) -> Result<(), OperationError> {
+fn check_effort(model: &ModelConfig) -> Result<(), OperationError> {
     EffortCapabilities::builtin()
         .check(model)
         .map_err(|problem| OperationError::invalid(format!("effort 立不住：{problem}")))

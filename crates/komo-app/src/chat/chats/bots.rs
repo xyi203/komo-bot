@@ -7,9 +7,10 @@ use std::collections::HashMap;
 
 use komo_kernel::durable::SessionRecord;
 
+use super::super::interventions::FaultIndex;
 use super::super::sessions::SessionError;
 use super::Route;
-use crate::runtime::DurableCore;
+use crate::durable::DurableCore;
 
 impl DurableCore {
     /// 这个会话上的话落在哪个 bot 名下。
@@ -27,10 +28,11 @@ impl DurableCore {
     /// 各 bot 名下还没答复的介入（停住的运行在等你）条数；没有的 bot 不在表里。
     pub async fn interventions_by_bot(
         &self,
+        faults: &FaultIndex,
         default: &str,
     ) -> Result<HashMap<String, u32>, SessionError> {
         let mut out: HashMap<String, u32> = HashMap::new();
-        for session in self.pending_intervention_sessions().await? {
+        for session in self.pending_intervention_sessions(faults).await? {
             let bot = self.bot_of(&session, default).await?;
             *out.entry(bot).or_default() += 1;
         }

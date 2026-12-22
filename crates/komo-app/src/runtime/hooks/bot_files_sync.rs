@@ -25,9 +25,9 @@ use komo_runtime::durable::harness::entries::{SETTLED, TOOL_RESULT};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::setup::Resolved;
 use crate::App;
-use crate::runtime::background::watch;
+use crate::chat::agent_env::Resolved;
+use crate::chat::watch;
 
 pub(crate) const BOT_FILES_SYNC_ENTRY_KIND: &str = "komo.bot-files.sync";
 pub(crate) const FIRST_RUN_ENTRY_KIND: &str = "komo.first-run";
@@ -245,7 +245,7 @@ pub(super) async fn entries(
             soul_hash: soul_hash.clone(),
         };
         let text = serde_json::to_string_pretty(&record).expect("SoulFillInState 可序列化");
-        match crate::bot::bot_files::atomic_write(&soul_fill_in_path(files.dir()), &text) {
+        match crate::bot_files::atomic_write(&soul_fill_in_path(files.dir()), &text) {
             Ok(()) => {
                 let mut extra = serde_json::Map::new();
                 extra.insert(HOST_ORIGIN_KEY.into(), Value::from("host"));

@@ -24,10 +24,9 @@ use komo_kernel::types::ids::SessionId;
 use komo_runtime::durable::harness::orchestration::jobs;
 
 use super::tree::content_text;
-use super::{SessionError, time_of};
-use crate::activity::read_cache::{Lookup, ReadCache, Weigh, scan_session_conversations};
-use crate::runtime::DurableCore;
-use crate::worker::tasks::handle;
+use super::{SessionError, task_handle, time_of};
+use crate::durable::DurableCore;
+use crate::read_cache::{Lookup, ReadCache, Weigh, scan_session_conversations};
 
 /// 没给 `limit` 时给几个会话。
 pub const DEFAULT_LIMIT: usize = 10;
@@ -44,6 +43,7 @@ impl DurableCore {
     /// 在会话标题与正文里找 `query`（见模块文档）。`agents` 是当前配置里的 Agent，用来判可见性。
     pub async fn search_sessions(
         &self,
+        cache: &SearchCache,
         query: &str,
         limit: Option<usize>,
         agents: &AgentConfig,
@@ -53,15 +53,7 @@ impl DurableCore {
             return Err(SessionError::Invalid("要给关键词".into()));
         }
         let records = self.list_sessions(false).await?;
-        search_in(
-            &*self.storage,
-            Some(&self.search),
-            &records,
-            &terms,
-            limit,
-            agents,
-        )
-        .await
+        search_in(&*self.storage, Some(cache), &records, &terms, limit, agents).await
     }
 }
 
@@ -114,7 +106,7 @@ pub(crate) async fn search_in(
             title: record.title.clone().unwrap_or_default(),
             kind: kind_word(record.kind).to_owned(),
             matched_at: time_of(found[0].0),
-            task: (record.kind == SessionKind::Task).then(|| handle(record.root_conversation)),
+            task: (record.kind == SessionKind::Task).then(|| task_handle(record.root_conversation)),
             parent_session: record.parent_session.clone().map(SessionId::from_raw),
             jobs: jobs
                 .iter()
@@ -252,7 +244,7 @@ impl Weigh for ConversationTexts {
     }
 }
 
-/// 搜索的读缓存（见 [`crate::activity::read_cache`]）。
+/// 搜索的读缓存（见 [`crate::read_cache`]）。
 pub(crate) type SearchCache = ReadCache<ConversationTexts>;
 
 /// 搜索缓存的预算：存原文与小写副本，64 MB 大约是 30 MB 的正文。

@@ -14,8 +14,8 @@ use komo_kernel::types::ids::{RunId, SessionId};
 use komo_kernel::types::turn::{ReplayMessage, Role, RoundInput, TurnRequest};
 
 use super::tree::input_text;
-use crate::App;
 use crate::attachment::attachment_label;
+use crate::chat::Chats;
 
 /// 生成的标题最多这么多个字符。
 const TITLE_MAX_CHARS: usize = 24;
@@ -27,31 +27,31 @@ const SYSTEM_PROMPT: &str = "给下面这段对话起一个简短的标题，让
 只输出标题本身，不加引号、书名号、句号，也不要\"标题：\"这类前缀。";
 
 /// Run 正常完成之后调：不等它，后台去起标题。
-pub fn spawn(app: &Arc<App>, session: &str, run: &RunId, reply: &str) {
-    if !app.auto_title {
+pub fn spawn(chats: &Arc<Chats>, session: &str, run: &RunId, reply: &str) {
+    if !chats.auto_title {
         return;
     }
-    let (app, session, run, reply) = (
-        Arc::clone(app),
+    let (chats, session, run, reply) = (
+        Arc::clone(chats),
         session.to_owned(),
         run.clone(),
         reply.to_owned(),
     );
     tokio::spawn(async move {
-        if let Err(error) = retitle(&app, &session, &run, &reply).await {
+        if let Err(error) = retitle(&chats, &session, &run, &reply).await {
             tracing::debug!(%error, %session, "会话标题没换成，留着首行");
         }
     });
 }
 
-async fn retitle(app: &App, session: &str, run: &RunId, reply: &str) -> Result<(), String> {
-    let core = app.core().map_err(|error| error.to_string())?;
+async fn retitle(chats: &Chats, session: &str, run: &RunId, reply: &str) -> Result<(), String> {
+    let core = chats.base.core().map_err(|error| error.to_string())?;
     let record = core.session(session).await.map_err(|e| e.to_string())?;
     if record.kind != SessionKind::Normal || !record.title_provisional {
         return Ok(());
     }
     let first = legacy_ids::submission_of(run).ok_or("不是 Durable 的 RunId")?;
-    let entry = crate::runtime::background::watch::input_entry(core, first).await;
+    let entry = crate::chat::watch::input_entry(core, first).await;
     let entry = entry.ok_or("输入没有放置过")?;
     let stored = core
         .storage
@@ -70,7 +70,7 @@ async fn retitle(app: &App, session: &str, run: &RunId, reply: &str) -> Result<(
         return Ok(());
     }
 
-    let model = app.snapshot().model.clone();
+    let model = chats.base.snapshot().model.clone();
     let request = TurnRequest {
         session: SessionId::from_raw(session),
         run: run.clone(),
@@ -93,7 +93,8 @@ async fn retitle(app: &App, session: &str, run: &RunId, reply: &str) -> Result<(
         covers: None,
         cache_session: None,
     };
-    let mut driver = app
+    let mut driver = chats
+        .base
         .llm
         .begin_turn(request)
         .await
@@ -115,7 +116,7 @@ async fn retitle(app: &App, session: &str, run: &RunId, reply: &str) -> Result<(
 
 /// 标题还是 `expected`（且仍是临时值）才换：在一次提交里读改写。
 async fn replace_title_if(
-    core: &crate::runtime::DurableCore,
+    core: &crate::durable::DurableCore,
     session: &str,
     expected: &str,
     title: &str,

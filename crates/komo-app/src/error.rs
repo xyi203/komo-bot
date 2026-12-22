@@ -99,22 +99,3 @@ impl From<GatewayError> for OperationError {
         }
     }
 }
-
-impl From<crate::chat::SessionError> for OperationError {
-    fn from(error: crate::chat::SessionError) -> Self {
-        use crate::chat::SessionError;
-        match error {
-            SessionError::NotFound(what) => OperationError::not_found(what),
-            SessionError::Invalid(message) => OperationError::invalid(message),
-            SessionError::NotOpen(state) => OperationError::session_not_open(state),
-            SessionError::Busy(message) | SessionError::Conflict(message) => {
-                OperationError::new(ErrorCode::Conflict, message)
-            }
-            SessionError::RequestKeyConflict(key) => OperationError::new(
-                ErrorCode::RequestKeyConflict,
-                format!("请求键 {key} 已经用于另一条内容不同的输入"),
-            ),
-            SessionError::Internal(message) => OperationError::new(ErrorCode::Internal, message),
-        }
-    }
-}

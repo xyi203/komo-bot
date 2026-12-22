@@ -8,16 +8,16 @@ use std::time::Duration;
 
 use komo_kernel::traits::Shutdown;
 
-use crate::App;
+use crate::worker::Workers;
 
 const SWEEP_EVERY: Duration = Duration::from_secs(3600);
 
-pub(crate) fn spawn(state: &Arc<App>, shutdown: &Shutdown) {
-    let state = Arc::clone(state);
+pub(crate) fn spawn(workers: &Arc<Workers>, shutdown: &Shutdown) {
+    let workers = Arc::clone(workers);
     let shutdown = shutdown.clone();
     tokio::spawn(async move {
         loop {
-            sweep(&state).await;
+            sweep(&workers).await;
             tokio::time::sleep(SWEEP_EVERY).await;
             if shutdown.is_cancelled() {
                 return;
@@ -26,11 +26,16 @@ pub(crate) fn spawn(state: &Arc<App>, shutdown: &Shutdown) {
     });
 }
 
-async fn sweep(state: &Arc<App>) {
-    let Ok(core) = state.core() else { return };
-    let days = state.snapshot().execution.worker_retention_days;
-    let now = state.clock.now().as_millisecond();
-    match core.archive_expired_workers(now, days).await {
+async fn sweep(workers: &Workers) {
+    let Ok(core) = workers.base.core() else {
+        return;
+    };
+    let days = workers.base.snapshot().execution.worker_retention_days;
+    let now = workers.base.clock.now().as_millisecond();
+    match core
+        .archive_expired_workers(&workers.chats.state.faults, now, days)
+        .await
+    {
         Ok(archived) if archived.is_empty() => {}
         Ok(archived) => tracing::info!(
             count = archived.len(),

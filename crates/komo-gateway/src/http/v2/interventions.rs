@@ -17,7 +17,6 @@ use komo_kernel::traits::GatewayError;
 use crate::http::Api;
 use crate::http::error::{ApiFailure, ApiResult};
 use crate::http::idempotency::body_hash;
-use komo_app::chat::Chats;
 
 pub fn routes() -> Router<Api> {
     Router::new()
@@ -33,7 +32,9 @@ async fn list(
 ) -> ApiResult<Json<InterventionListResponse>> {
     let core = api.state.core()?;
     Ok(Json(InterventionListResponse {
-        interventions: core.interventions(&query).await?,
+        interventions: core
+            .interventions(&api.state.chats().state.faults, &query)
+            .await?,
     }))
 }
 
@@ -42,7 +43,7 @@ async fn show(
     Path(handle): Path<String>,
 ) -> ApiResult<Json<InterventionDetail>> {
     let core = api.state.core()?;
-    core.intervention(&handle)
+    core.intervention(&api.state.chats().state.faults, &handle)
         .await?
         .map(Json)
         .ok_or_else(|| ApiFailure::not_found(format!("待处理的 Intervention {handle}")))
@@ -70,7 +71,7 @@ async fn answer(
     }
     let core = api.state.core()?;
     let response = core
-        .answer_intervention(&handle, request.verdict)
+        .answer_intervention(&api.state.chats().state.faults, &handle, request.verdict)
         .await
         .map_err(|error| match error {
             // 结论与这条对不上：请求读得懂，但和此刻这条对不上 → 422。
@@ -84,6 +85,6 @@ async fn answer(
 
 /// `POST /v1/reconcile`：只查 blob 引用、推进 `closing → deleted`、收掉墓碑已落的目录。幂等。
 async fn reconcile(State(api): State<Api>) -> ApiResult<Json<ReconcileResponse>> {
-    let report = Chats::reconcile(&api.state.app).await?;
+    let report = api.state.chats().reconcile().await?;
     Ok(Json(report.response(api.state.clock.now())))
 }

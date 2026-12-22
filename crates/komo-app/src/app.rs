@@ -4,25 +4,30 @@
 //! 遥测状态、Web Push、Telegram）。
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use crate::config::ConfigHolder;
-use async_trait::async_trait;
 use jiff::Timestamp;
 use komo_kernel::protocol::config::ConfigSnapshot;
 use komo_kernel::traits::{Clock, CronRepo, GatewayError, LlmClient, SuggestionRepo};
-use komo_kernel::types::ids::{ExecutorId, RunId};
-use komo_kernel::types::model::ModelConfig;
-use komo_kernel::types::turn::{LlmError, TurnRequest};
+use komo_kernel::types::ids::ExecutorId;
 use komo_llm::EffortCapabilities;
 use komo_runtime::durable::harness::RetryPolicy;
 use komo_store::{Db, TursoAutomationRepo, TursoBotDocRepo, TursoItemRepo, TursoSuggestionRepo};
 use komo_tools::executor::ToolExecutor;
 
-use crate::error::{OperationError, OperationResult};
+use crate::activity::Activity;
+use crate::automation::Automations;
+use crate::base::Base;
+use crate::bot::Bots;
+use crate::chat::Chats;
 use crate::events::{EventHub, SharedHub};
-use crate::item::ItemManager;
-use crate::notify::{Notifier, NotifyEvent};
+use crate::item::Items;
+use crate::item_manager::ItemManager;
+use crate::llm::{SwappableLlm, UnconfiguredLlm};
+use crate::memory::Memories;
+use crate::notify::Notifier;
+use crate::worker::{Jobs, Workers};
 
 /// 系统时钟。**进程里唯一读墙上时间的地方**（其余一切经 `Clock`）。
 #[derive(Debug, Clone, Copy, Default)]
@@ -34,143 +39,51 @@ impl Clock for SystemClock {
     }
 }
 
-/// 可以在热重载时换掉的模型后端。
-///
-/// 「模型改完，下一个 Run 用新模型，**正在跑的 Run 继续用它开始时抓的快照**」
-/// （§3 第 2 步）——`begin_turn` 时读一次当前实例，读到之后那个 driver 就属于那个
-/// Run，中途不会被换走。
-pub struct SwappableLlm {
-    inner: arc_swap::ArcSwap<ArcLlm>,
-}
-
-struct ArcLlm(Arc<dyn LlmClient>);
-
-impl std::fmt::Debug for SwappableLlm {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SwappableLlm").finish_non_exhaustive()
-    }
-}
-
-impl SwappableLlm {
-    pub fn new(client: Arc<dyn LlmClient>) -> Self {
-        SwappableLlm {
-            inner: arc_swap::ArcSwap::from_pointee(ArcLlm(client)),
-        }
-    }
-
-    /// 换成新造的那一个。**只影响之后开始的 Run。**
-    pub fn swap(&self, client: Arc<dyn LlmClient>) {
-        self.inner.store(Arc::new(ArcLlm(client)));
-    }
-}
-
-#[async_trait]
-impl LlmClient for SwappableLlm {
-    async fn begin_turn(
-        &self,
-        req: TurnRequest,
-    ) -> Result<Box<dyn komo_kernel::traits::TurnDriver>, LlmError> {
-        let current = self.inner.load();
-        current.0.begin_turn(req).await
-    }
-}
-
-/// 没有配置模型 / 配置不可用时的后端：每次调用都报同一个明确的错误。
-///
-/// 它存在只是为了让应用**起得来**——介入、恢复扫描与操作命令都不依赖模型，
-/// 而一个连 `komo doctor` 都跑不起来的进程什么都诊断不了。
-#[derive(Debug)]
-pub struct UnconfiguredLlm {
-    reason: String,
-}
-
-impl UnconfiguredLlm {
-    pub fn new(reason: impl Into<String>) -> Self {
-        UnconfiguredLlm {
-            reason: reason.into(),
-        }
-    }
-}
-
-#[async_trait]
-impl LlmClient for UnconfiguredLlm {
-    async fn begin_turn(
-        &self,
-        _req: TurnRequest,
-    ) -> Result<Box<dyn komo_kernel::traits::TurnDriver>, LlmError> {
-        Err(LlmError::Rejected {
-            status: 503,
-            message: format!("模型后端不可用：{}", self.reason),
-        })
-    }
-}
-
 /// 一次装配出来的应用层业务状态（不含任何 HTTP / SSE 编码 / Telegram / Push 字段）。
+///
+/// 只剩装配：[`Base`]（`Deref` 目标，所以 `app.clock`、`app.snapshot()`、`app.items` 照旧能用）、
+/// 各业务子系统（经同名取法拿 `&Arc<_>`）和只有装配层才碰的几样（MCP、改动记录、实例标识）。
 pub struct App {
-    pub home: PathBuf,
+    /// 共用资源；gateway 里要 `&Arc<Base>`（如 `agent_env::resolve`）的地方直接取它。
+    pub base: Arc<Base>,
+    chats: Arc<Chats>,
+    workers: Arc<Workers>,
+    jobs: Arc<Jobs>,
+    automations: Arc<Automations>,
+    memories: Arc<Memories>,
+    item_ops: Arc<Items>,
+    bots: Arc<Bots>,
+    activity: Arc<Activity>,
     /// 共享 agent 目录按哪个家目录算（§5.6）。见 [`AppAssembly::shared_home`]。
     pub shared_home: Option<PathBuf>,
     pub instance_id: String,
     pub started_at: Timestamp,
     pub executor: ExecutorId,
-    pub clock: Arc<dyn Clock>,
-    pub config: Arc<ConfigHolder>,
-    pub caps: EffortCapabilities,
-    /// `aux.db`（toasty 模型，只装 cron / memory / 幂等键这类辅助表，
-    /// `docs/storage-durable-d5.md` §1）。
-    pub db: Db,
-    /// 新存储与 harness（`durable.db`）。
-    pub durable: Arc<crate::runtime::DurableCore>,
-    /// 纯内存广播（每个 Session 一路 + 全局事件环）。
-    pub hub: SharedHub,
-    pub cron: Arc<dyn CronRepo>,
-    pub suggestions: Arc<dyn SuggestionRepo>,
-    /// bot 的文档（`SOUL.md`、`MEMORY.md`…，`docs/memory-redesign.md` §4）：库为准，缓存同步读。
-    pub bot_docs: Arc<crate::bot::bot_files::BotDocs>,
-    /// Hindsight 后端与 retain 泵（`docs/lean.md` §5）。
-    pub memory_service: Arc<crate::memory::MemoryService>,
-    /// 目标与领域（现在的 Item）：`/v1/matters`。
-    pub items: Arc<ItemManager>,
-    pub llm: Arc<SwappableLlm>,
-    /// provider 报的上下文窗口（配置没写 `context_window` 的模型）。
-    pub windows: crate::runtime::windows::WindowCache,
     /// 注入了模型后端（测试）就不探：探测要走真网络。
     probe_windows: bool,
-    /// 首轮跑完后用记忆模型起会话标题。注入模型后端的测试里关着。
-    pub auto_title: bool,
     /// MCP 服务器的连接（`docs/mcp.md` §2.2）：受理 Run 前问它一次，登录后才连上的服务器的
     /// 工具从这里挂进执行器。
     pub mcp: Arc<komo_tools::mcp::McpHub>,
-    /// 工具目录本身：MCP 工具的挂上 / 撤下与工具名清单都经它。
-    pub tool_executor: Arc<ToolExecutor>,
-    /// §5.6 那份**活的** skill 注册表。
-    ///
-    /// 存的是注册表而不是渲染好的那一段文本：文本按用途现渲染（系统提示一处、`skill://`
-    /// 的挂载点一处），**事实只有这一份**。注册表每次查询重扫目录（§5.6），所以"人改了
-    /// SKILL.md"不必重启。
-    pub skills: Arc<std::sync::RwLock<crate::agent::skills::SkillRegistry>>,
-    /// 正在被人看着的 Run。
-    ///
-    /// **一个 Run 只有一个看的人**：Cron 的看客与交互的看客都登记在这里。
-    pub watching: Mutex<std::collections::BTreeSet<RunId>>,
-    /// 模型请求的有界退避预算上限（§8.5）。
-    pub max_retries: u32,
-    /// 一段最多跑几轮模型（§6）；`None` = 不设。
-    pub max_rounds: Option<u32>,
     /// 每轮改了哪些文件：只活在进程里，不是事实来源。
     pub changes: crate::runtime::changes::ChangeRecorder,
-    /// 纯业务通知出口（不含 URL、按钮、HTTP、Telegram、Push）。
-    pub notifier: Arc<dyn Notifier>,
     /// 测试用：注入了脚本模型替身时打开（跳过工具过滤的额外约束）。
     #[cfg(any(test, feature = "test-support"))]
     scripted_tools: std::sync::atomic::AtomicBool,
+}
+
+impl std::ops::Deref for App {
+    type Target = Base;
+
+    fn deref(&self) -> &Base {
+        &self.base
+    }
 }
 
 impl std::fmt::Debug for App {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("App")
             .field("instance_id", &self.instance_id)
-            .field("home", &self.home)
+            .field("home", &self.base.home)
             .finish_non_exhaustive()
     }
 }
@@ -182,7 +95,7 @@ pub struct AppAssembly {
     pub caps: EffortCapabilities,
     pub db: Db,
     /// 新存储的核心。
-    pub durable: Arc<crate::runtime::DurableCore>,
+    pub durable: Arc<crate::durable::DurableCore>,
     pub clock: Arc<dyn Clock>,
     pub instance_id: String,
     /// 测试注入的模型后端；`None` = 按配置造。
@@ -220,6 +133,10 @@ impl App {
             notifier,
         } = parts;
 
+        // 提交订阅（faulted 索引、读缓存）与关闭前收尾要在引擎调度开始之前接上：`DurableCore::open`
+        // 之后调度是暂停的，`resume` 在 `assemble` 返回之后才调，所以这里一定赶得上。
+        let chat_state = crate::chat::ChatState::new(&durable);
+        let usage = crate::activity::usage_report::new_usage_cache(&durable);
         let snapshot = config.current();
         let executor = ExecutorId::from_raw(instance_id.clone());
         let hub: SharedHub = Arc::new(EventHub::new());
@@ -242,7 +159,7 @@ impl App {
         let cron: Arc<dyn CronRepo> = Arc::new(TursoAutomationRepo::new(db.clone()));
         let suggestions: Arc<dyn SuggestionRepo> = Arc::new(TursoSuggestionRepo::new(db.clone()));
         let bot_docs = Arc::new(
-            crate::bot::bot_files::BotDocs::load(Arc::new(TursoBotDocRepo::new(db.clone())))
+            crate::bot_files::BotDocs::load(Arc::new(TursoBotDocRepo::new(db.clone())))
                 .await
                 .map_err(GatewayError::from)?,
         );
@@ -252,7 +169,7 @@ impl App {
             .to_zoned_datetime(jiff::tz::TimeZone::system())
             .date();
         for profile in snapshot.agent.agents.values() {
-            let dir = crate::bot::bot_files::bot_dir_of(&snapshot, &profile.id);
+            let dir = crate::bot_files::bot_dir_of(&snapshot, &profile.id);
             match bot_docs
                 .import_legacy(&profile.id, &dir, today, clock.now())
                 .await
@@ -323,65 +240,121 @@ impl App {
 
         let changes =
             crate::runtime::changes::ChangeRecorder::new(home.join("runtime").join("changes"));
-        Ok(Arc::new(App {
-            home,
-            shared_home,
-            instance_id,
-            started_at: clock.now(),
-            executor,
-            clock,
-            config,
-            caps,
-            db,
-            durable,
-            hub,
-            cron,
-            suggestions,
-            bot_docs,
-            memory_service,
-            items,
-            llm,
-            windows: crate::runtime::windows::WindowCache::default(),
-            probe_windows,
-            auto_title,
-            watching: Mutex::new(std::collections::BTreeSet::new()),
-            mcp,
-            tool_executor: executor_tools,
-            skills,
-            max_retries,
-            max_rounds,
-            changes,
-            notifier,
-            #[cfg(any(test, feature = "test-support"))]
-            scripted_tools: std::sync::atomic::AtomicBool::new(false),
+        let started_at = clock.now();
+        // `reloader` 要弱引用回 `App` 自己：`new_cyclic` 的闭包里只存 `Weak`，不升级，所以不会 panic。
+        // 闭包里只做同步的构造（不能 `?` / `.await`）：`Base` 先于各子系统，子系统由低层到高层。
+        Ok(Arc::new_cyclic(|this| {
+            let base = Arc::new(Base {
+                home,
+                clock,
+                config,
+                caps,
+                db,
+                durable,
+                hub,
+                cron,
+                suggestions,
+                bot_docs,
+                items,
+                llm,
+                notifier,
+                reloader: Arc::new(crate::reload::AppReloader::new(this.clone())),
+                max_retries,
+                max_rounds,
+            });
+            let chats = Arc::new(Chats::new(
+                Arc::clone(&base),
+                chat_state,
+                skills,
+                executor_tools,
+                auto_title,
+            ));
+            let workers = Arc::new(Workers::new(Arc::clone(&base), Arc::clone(&chats)));
+            let jobs = Arc::new(Jobs::new(Arc::clone(&base)));
+            let automations = Arc::new(Automations::new(Arc::clone(&base), Arc::clone(&chats)));
+            let memories = Arc::new(Memories::new(
+                Arc::clone(&base),
+                Arc::clone(&automations),
+                memory_service,
+            ));
+            let item_ops = Arc::new(Items::new(
+                Arc::clone(&base),
+                Arc::clone(&chats),
+                Arc::clone(&automations),
+            ));
+            let bots = Arc::new(Bots::new(
+                Arc::clone(&base),
+                Arc::clone(&chats),
+                Arc::clone(&automations),
+                Arc::clone(&memories),
+            ));
+            let activity = Arc::new(Activity::new(
+                Arc::clone(&base),
+                Arc::clone(&chats),
+                Arc::clone(&item_ops),
+                usage,
+            ));
+            App {
+                base,
+                chats,
+                workers,
+                jobs,
+                automations,
+                memories,
+                item_ops,
+                bots,
+                activity,
+                shared_home,
+                instance_id,
+                started_at,
+                executor,
+                probe_windows,
+                mcp,
+                changes,
+                #[cfg(any(test, feature = "test-support"))]
+                scripted_tools: std::sync::atomic::AtomicBool::new(false),
+            }
         }))
     }
 
-    /// 一个 bot 的文档（读缓存、写库、写投影到它的 `{bot_dir}`）。
-    pub fn bot_files(&self, bot: &str) -> crate::bot::bot_files::BotFiles {
-        crate::bot::bot_files::BotFiles::new(
-            Arc::clone(&self.bot_docs),
-            bot,
-            crate::bot::bot_files::bot_dir_of(&self.snapshot(), bot),
-        )
+    /// 对话子系统（`docs/crate.md` §4.2）。
+    pub fn chats(&self) -> &Arc<Chats> {
+        &self.chats
     }
 
-    /// 共享记忆（「关于用户」，所有 bot 共用，`docs/memory-redesign.md` §3）。
-    pub fn shared_files(&self) -> crate::bot::bot_files::BotFiles {
-        crate::bot::bot_files::BotFiles::shared(
-            Arc::clone(&self.bot_docs),
-            crate::bot::bot_files::shared_dir(&self.snapshot().start_only.data_dir),
-        )
+    /// Worker 子系统。
+    pub fn workers(&self) -> &Arc<Workers> {
+        &self.workers
     }
 
-    /// 发出一条纯业务通知（立即返回，渠道渲染与后台投递由注入的 [`Notifier`] 负责）。
-    pub fn notify(&self, event: NotifyEvent) {
-        self.notifier.notify(event);
+    /// 后台作业子系统。
+    pub fn jobs(&self) -> &Arc<Jobs> {
+        &self.jobs
     }
 
-    /// 新存储的核心（`durable.db` 上的 harness）。保留 `Result` 是为了不改全部调用点的 `?`。
-    pub fn core(&self) -> Result<&Arc<crate::runtime::DurableCore>, GatewayError> {
-        Ok(&self.durable)
+    /// Automation 子系统。
+    pub fn automations(&self) -> &Arc<Automations> {
+        &self.automations
+    }
+
+    /// 记忆子系统。
+    pub fn memories(&self) -> &Arc<Memories> {
+        &self.memories
+    }
+
+    /// 事项子系统。
+    pub fn item_ops(&self) -> &Arc<Items> {
+        &self.item_ops
+    }
+
+    /// Bot 子系统。
+    pub fn bots(&self) -> &Arc<Bots> {
+        &self.bots
+    }
+
+    /// 动态与用量只读聚合视图。
+    pub fn activity(&self) -> &Arc<Activity> {
+        &self.activity
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -396,41 +369,15 @@ impl App {
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
-    /// 把外部提交的 completion alias 解析成一份完整配置。Session 与 Cron 共用这一条路。
-    pub fn completion_model(&self, alias: &str) -> OperationResult<ModelConfig> {
-        let snapshot = self.snapshot();
-        snapshot
-            .model_catalog
-            .completion(alias.trim())
-            .cloned()
-            .ok_or_else(|| {
-                let configured = snapshot
-                    .model_catalog
-                    .completions()
-                    .map(|(alias, _)| alias)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                OperationError::invalid(format!(
-                    "未知 completion 模型 alias `{}`；可选值：{}",
-                    alias.trim(),
-                    configured
-                ))
-            })
-    }
-
-    pub fn snapshot(&self) -> Arc<ConfigSnapshot> {
-        self.config.current()
-    }
-
     /// 执行器此刻挂着的工具名。提示里的 skills 目录行按它门控（§5.6 的 `requires_tools:`）。
     pub fn tool_names(&self) -> Vec<String> {
-        self.tool_executor.tool_names()
+        self.chats.tool_executor.tool_names()
     }
 
     /// 等登录的 MCP 服务器凭证变了就连上，把它的工具挂进执行器（`docs/mcp.md` §2.2）。
     pub async fn refresh_mcp(&self) {
         self.mcp.wait_for_startup().await;
-        let added = self.tool_executor.install(self.mcp.refresh().await);
+        let added = self.chats.tool_executor.install(self.mcp.refresh().await);
         if !added.is_empty() {
             tracing::info!(
                 tools = added.len(),
@@ -444,8 +391,8 @@ impl App {
     pub fn reconcile_mcp(&self) -> Vec<komo_kernel::protocol::http::McpServerStatus> {
         let snapshot = self.snapshot();
         let change = self.mcp.reconcile(&snapshot.mcp, &self.config.secrets());
-        let withdrawn = self.tool_executor.withdraw(change.withdrawn);
-        let added = self.tool_executor.install(self.mcp.new_tools());
+        let withdrawn = self.chats.tool_executor.withdraw(change.withdrawn);
+        let added = self.chats.tool_executor.install(self.mcp.new_tools());
         tracing::info!(
             added = %change.added.join("、"),
             removed = %change.removed.join("、"),
@@ -470,7 +417,7 @@ impl App {
         servers: &[String],
     ) -> Result<Vec<komo_kernel::protocol::http::McpServerStatus>, String> {
         let statuses = self.mcp.reconnect(servers).await?;
-        let added = self.tool_executor.install(self.mcp.new_tools());
+        let added = self.chats.tool_executor.install(self.mcp.new_tools());
         if !added.is_empty() {
             tracing::info!(
                 tools = added.len(),
@@ -486,7 +433,7 @@ impl App {
         let snapshot = self.snapshot();
         let tool_names = self.tool_names();
         let fresh = skills_registry(&snapshot, self.shared_home.as_deref());
-        let mut current = self.skills.write().expect("skills 注册表");
+        let mut current = self.chats.skills.write().expect("skills 注册表");
         let before = skills_block(&current, &tool_names);
         let after = skills_block(&fresh, &tool_names);
         *current = fresh;
@@ -499,49 +446,6 @@ impl App {
                 .map_or(0, |block| block.lines().count().saturating_sub(2)),
             "系统提示里的 skills 目录行变了"
         );
-    }
-
-    /// 按**当前**快照造一个 Cron 调度器。
-    pub fn cron_scheduler(self: &Arc<Self>) -> komo_runtime::cron::CronScheduler {
-        let target = self.durable_cron_target();
-        komo_runtime::cron::CronScheduler::new(
-            Arc::clone(&self.cron),
-            target,
-            Arc::clone(&self.clock),
-            Arc::new(komo_runtime::cron::JiffZoneResolver::new()),
-            self.snapshot().model.clone(),
-        )
-    }
-
-    /// 这一轮扫描投出去的每一次触发都找个人盯着。
-    pub async fn watch_fired(self: &Arc<Self>, fired: &[komo_runtime::cron::Fired]) {
-        for one in fired {
-            let job = self.cron.get(&one.job).await.ok().flatten();
-            match job {
-                Some(job) => self.watch_cron_run(one, &job, true),
-                None => tracing::debug!(job = %one.job, "触发之后这个 Job 不在了，不盯了"),
-            }
-        }
-    }
-
-    /// 开始盯这个 Run。答 `false` = 已经有人在看了，别再起一个。
-    pub fn start_watching(&self, run: &RunId) -> bool {
-        self.watching.lock().expect("看客表").insert(run.clone())
-    }
-
-    pub fn stop_watching(&self, run: &RunId) {
-        self.watching.lock().expect("看客表").remove(run);
-    }
-
-    /// 盯一次触发。`scheduled = false` 是手动 run：它没有触发记录，不回写状态。
-    pub fn watch_cron_run(
-        self: &Arc<Self>,
-        fired: &komo_runtime::cron::Fired,
-        job: &komo_kernel::cron::CronJob,
-        scheduled: bool,
-    ) {
-        let watched = crate::automation::watch::Watched::of(fired, job, scheduled);
-        crate::automation::cron_watch::watch(Arc::clone(self), watched);
     }
 
     /// 模型 / 凭证变了：换掉实例。**正在跑的 Run 不换**——它握着自己那一个 driver。
@@ -565,25 +469,25 @@ impl App {
             if config.context_window.is_some() {
                 continue;
             }
-            let key = crate::runtime::windows::key_of(config);
-            if !self.windows.begin(&key) {
+            let key = crate::chat::agent_env::windows::key_of(config);
+            if !self.chats.windows.begin(&key) {
                 continue;
             }
-            let app = Arc::clone(self);
+            let chats = Arc::clone(&self.chats);
             let config = config.clone();
             let alias = alias.to_string();
             let factory = llm_factory(&snapshot, &self.config, &self.caps);
             tokio::spawn(async move {
                 let result = komo_llm::probe_context_window(&factory, &config).await;
                 let outcome = match result {
-                    Ok(Some(window)) => crate::runtime::windows::WindowState::Found(window),
-                    Ok(None) => crate::runtime::windows::WindowState::Missing,
+                    Ok(Some(window)) => crate::chat::agent_env::windows::WindowState::Found(window),
+                    Ok(None) => crate::chat::agent_env::windows::WindowState::Missing,
                     Err(error) => {
                         tracing::warn!(alias, %error, "探测模型上下文窗口失败；可在 model.<alias>.context_window 里写明");
-                        crate::runtime::windows::WindowState::Failed(error.to_string())
+                        crate::chat::agent_env::windows::WindowState::Failed(error.to_string())
                     }
                 };
-                app.windows.finish(key, outcome);
+                chats.windows.finish(key, outcome);
             });
         }
     }

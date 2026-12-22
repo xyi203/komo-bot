@@ -2,6 +2,14 @@
 //!
 //! 只在 `#[cfg(any(test, feature = "test-support"))]` 下编译，供 `komo-app` 自身单测与
 //! `komo-gateway::service::test_support` 复用。
+//!
+//! - 本文件：脚本化模型（[`FakeLlm`]）、测试工具注入口（[`Gate`]）、数据目录夹具；
+//! - [`harness`]：一台不带 HTTP 的真 app（走 `boot` 同一条启动序列），测 app 行为的单测用；
+//! - [`driver_stream`]：把 `LlmClient` 演成 `ModelStream` 的适配器、逐次请求的记录与只依赖
+//!   `DurableCore` 的提交 / 取回答助手。
+
+pub mod driver_stream;
+pub mod harness;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -23,6 +31,18 @@ use komo_kernel::types::turn::{
 use komo_llm::{ModelRequest, ModelStream, replay_system};
 
 pub use crate::enable_auto_title;
+
+/// 注入的模型是不是脚本替身。`Boot` 据此打开 `App` 的脚本化工具开关；判定靠具体类型（`TypeId`），
+/// 所以 gateway 与 komo-app 的测试脚手架共用这一份，替身类型都在这个模块里。
+pub fn scripted_stream(stream: &dyn ModelStream) -> bool {
+    use std::any::TypeId;
+    [
+        TypeId::of::<FakeLlm>(),
+        TypeId::of::<driver_stream::DriverStream>(),
+        TypeId::of::<driver_stream::RecordingStream>(),
+    ]
+    .contains(&stream.type_id())
+}
 
 /// 测试夹具默认 bot 的固定 UUIDv7。
 pub const DEFAULT_BOT_ID: &str = "019a0000-0000-7000-8000-000000000001";

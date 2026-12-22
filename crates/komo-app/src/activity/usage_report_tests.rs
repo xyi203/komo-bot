@@ -1,10 +1,11 @@
-use komo_app::activity::usage_report::session_usage;
+use crate::activity::usage_report::session_usage;
 use komo_kernel::protocol::http::UsageReport;
 
-/// `GET /v1/usage`：一轮报了用量的对话，按 bot、天、会话加总；没人报的缓存写入是未知。
+/// `GET /v1/usage` 背后的 `Activity::usage_report`：一轮报了用量的对话，按 bot、天、会话加总；
+/// 没人报的缓存写入是未知。（HTTP 的 200 + JSON 形态与 `bot=nope` → 404 在 gateway 的 `usage_http_tests`。）
 #[tokio::test]
 async fn the_usage_endpoint_sums_a_reported_round() {
-    use crate::service::test_support::harness::{FakeLlm, Home, text_round};
+    use crate::test_support::harness::{FakeLlm, Home, text_round};
     use komo_kernel::types::model::TokenUsage;
     use komo_kernel::types::status::RunState;
 
@@ -25,12 +26,15 @@ async fn the_usage_endpoint_sums_a_reported_round() {
         .wait_db_state(&run, RunState::is_terminal, "终态")
         .await;
 
-    let (status, body) = gateway.get("/v1/usage?days=7").await;
-    assert_eq!(status, 200, "{body}");
-    let report: UsageReport = serde_json::from_str(&body).unwrap();
-    assert_eq!(report.bots.len(), 1, "{body}");
+    let report = gateway
+        .state()
+        .activity()
+        .usage_report(None, 7)
+        .await
+        .expect("用量报得出");
+    assert_eq!(report.bots.len(), 1, "{report:?}");
     let bot = &report.bots[0];
-    assert_eq!(bot.totals.requests, 1, "{body}");
+    assert_eq!(bot.totals.requests, 1, "{report:?}");
     assert_eq!(bot.totals.input, 50);
     assert_eq!(bot.totals.cache_read, Some(30));
     assert_eq!(bot.totals.cache_write, None);
@@ -40,16 +44,13 @@ async fn the_usage_endpoint_sums_a_reported_round() {
     assert_eq!(bot.days.last().unwrap().totals.requests, 1);
     assert_eq!(bot.sessions.len(), 1);
     assert_eq!(bot.sessions[0].session, session.to_string());
-
-    let (status, body) = gateway.get("/v1/usage?bot=nope").await;
-    assert_eq!(status, 404, "{body}");
 }
 
 /// 读缓存（`UsageCache`）：读过一次之后同一会话再说一轮、再开一个会话，第二次读都看得到，
 /// 且与不带缓存直接扫存储的结果相同。
 #[tokio::test]
 async fn the_usage_cache_follows_new_rounds_and_sessions() {
-    use crate::service::test_support::harness::{FakeLlm, Home, text_round};
+    use crate::test_support::harness::{FakeLlm, Home, text_round};
     use komo_kernel::types::model::TokenUsage;
     use komo_kernel::types::status::RunState;
 
@@ -69,28 +70,35 @@ async fn the_usage_cache_follows_new_rounds_and_sessions() {
             vec![Ok(round(40))],
         ]))
         .await;
-    let inputs = |body: &str| -> (u64, u64, usize) {
-        let report: UsageReport = serde_json::from_str(body).unwrap();
+    let inputs = |report: &UsageReport| -> (u64, u64, usize) {
         let bot = &report.bots[0];
         (bot.totals.requests, bot.totals.input, bot.sessions.len())
+    };
+    let usage = || async {
+        gateway
+            .state()
+            .activity()
+            .usage_report(None, 7)
+            .await
+            .expect("用量报得出")
     };
     let session = gateway.open_session().await;
     let run = gateway.submit(&session, "ins-1", "一").await.run;
     gateway
         .wait_db_state(&run, RunState::is_terminal, "终态")
         .await;
-    let (_, body) = gateway.get("/v1/usage?days=7").await;
-    assert_eq!(inputs(&body), (1, 10, 1), "{body}");
+    let report = usage().await;
+    assert_eq!(inputs(&report), (1, 10, 1), "{report:?}");
 
     let run = gateway.submit(&session, "ins-2", "二").await.run;
     gateway
         .wait_db_state(&run, RunState::is_terminal, "终态")
         .await;
-    let (_, body) = gateway.get("/v1/usage?days=7").await;
+    let report = usage().await;
     assert_eq!(
-        inputs(&body),
+        inputs(&report),
         (2, 30, 1),
-        "同一会话的新一轮要作废缓存：{body}"
+        "同一会话的新一轮要作废缓存：{report:?}"
     );
 
     let other = gateway.open_session().await;
@@ -98,8 +106,8 @@ async fn the_usage_cache_follows_new_rounds_and_sessions() {
     gateway
         .wait_db_state(&run, RunState::is_terminal, "终态")
         .await;
-    let (_, body) = gateway.get("/v1/usage?days=7").await;
-    assert_eq!(inputs(&body), (3, 70, 2), "新会话要算进来：{body}");
+    let report = usage().await;
+    assert_eq!(inputs(&report), (3, 70, 2), "新会话要算进来：{report:?}");
 
     // 与不带缓存逐个会话直接扫存储的结果一致。
     let core = gateway.state().core().unwrap();
@@ -112,9 +120,15 @@ async fn the_usage_cache_follows_new_rounds_and_sessions() {
             .await
             .unwrap()
             .expect("会话在");
-        let cached = session_usage(&*core.storage, Some(&core.usage), &record, cutoff, &zone)
-            .await
-            .unwrap();
+        let cached = session_usage(
+            &*core.storage,
+            Some(&gateway.state().activity().usage),
+            &record,
+            cutoff,
+            &zone,
+        )
+        .await
+        .unwrap();
         let plain = session_usage(&*core.storage, None, &record, cutoff, &zone)
             .await
             .unwrap();

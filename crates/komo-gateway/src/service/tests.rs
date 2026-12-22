@@ -623,7 +623,7 @@ async fn an_empty_bang_command_is_refused() {
 /// `/v1/config/check` 按 alias 列出窗口来源：配置写了的是 config，探到的是 provider，其余 unknown。
 #[tokio::test]
 async fn config_check_lists_window_sources_per_alias() {
-    use komo_app::runtime::windows::{WindowState, key_of};
+    use komo_app::chat::agent_env::windows::{WindowState, key_of};
     use komo_kernel::protocol::http::{ConfigCheckResponse, WindowSource};
 
     let gateway = TestGateway::with(
@@ -658,6 +658,7 @@ context_window = 64000
 
     gateway
         .state()
+        .chats()
         .windows
         .finish(key_of(&main), WindowState::Found(500_000));
     let (_, body) = gateway.get("/v1/config/check").await;
@@ -837,7 +838,13 @@ async fn gateway_with_feed(
     let gateway = TestGateway::with(&config_toml(""), llm).await;
     let shutdown = komo_kernel::traits::Shutdown::new();
     let state = gateway.state();
-    let _ = komo_app::chat::feed::spawn(state.core().unwrap(), &state.hub, &shutdown).await;
+    let _ = komo_app::chat::feed::spawn(
+        state.core().unwrap(),
+        &state.chats().state,
+        &state.hub,
+        &shutdown,
+    )
+    .await;
     (gateway, shutdown)
 }
 
@@ -1319,8 +1326,8 @@ async fn the_global_stream_carries_other_sessions_runs_and_list_changes() {
         gateway_with_feed(FakeLlm::new(vec![vec![text_round(1, "收到")]])).await;
     let state = gateway.state();
     let core = state.core().unwrap();
-    let mut probe = komo_app::events::global::Probe::default();
-    komo_app::events::global::probe_once(&state, &mut probe).await;
+    let mut probe = komo_app::runtime::background::global_watch::Probe::default();
+    komo_app::runtime::background::global_watch::probe_once(&state, &mut probe).await;
 
     let stream = reqwest::Client::new()
         .get(format!("{}/v1/events/stream", gateway.base_url()))
@@ -1403,7 +1410,7 @@ async fn the_global_stream_carries_other_sessions_runs_and_list_changes() {
     assert!(head.contains("\"head\""), "{head}");
 
     // 上面那个会话也算一行任务：先比一次把它吸收掉
-    komo_app::events::global::probe_once(&state, &mut probe).await;
+    komo_app::runtime::background::global_watch::probe_once(&state, &mut probe).await;
     let jobs_before: Vec<String> = state
         .cron
         .list()
@@ -1421,7 +1428,7 @@ async fn the_global_stream_carries_other_sessions_runs_and_list_changes() {
         .await;
     assert_eq!(status, 200, "{reply}");
     assert_eq!(
-        komo_app::events::global::probe_once(&state, &mut probe).await,
+        komo_app::runtime::background::global_watch::probe_once(&state, &mut probe).await,
         1
     );
     read_until(&mut seen, r#""kind":"automations""#).await;
@@ -1444,7 +1451,7 @@ async fn the_global_stream_carries_other_sessions_runs_and_list_changes() {
     assert!(removed.status().is_success(), "{}", removed.status());
     let before = seen.matches(r#""kind":"automations""#).count();
     assert_eq!(
-        komo_app::events::global::probe_once(&state, &mut probe).await,
+        komo_app::runtime::background::global_watch::probe_once(&state, &mut probe).await,
         1
     );
     let mut more = String::new();
@@ -1453,7 +1460,7 @@ async fn the_global_stream_carries_other_sessions_runs_and_list_changes() {
     assert!(more.contains(&job.id.to_string()), "{more}");
     // 没再变：不推
     assert_eq!(
-        komo_app::events::global::probe_once(&state, &mut probe).await,
+        komo_app::runtime::background::global_watch::probe_once(&state, &mut probe).await,
         0
     );
 }
@@ -1470,7 +1477,13 @@ async fn concurrent_backfills_do_not_stall_commits() {
     let gateway = TestGateway::with(&config_toml(""), llm).await;
     let shutdown = Shutdown::new();
     let core = gateway.state().core().unwrap();
-    let _ = komo_app::chat::feed::spawn(core, &gateway.state().hub, &shutdown).await;
+    let _ = komo_app::chat::feed::spawn(
+        core,
+        &gateway.state().chats().state,
+        &gateway.state().hub,
+        &shutdown,
+    )
+    .await;
     let id = core
         .create_session(komo_app::chat::sessions::NewSession::new("assistant"))
         .await
@@ -1499,7 +1512,7 @@ async fn concurrent_backfills_do_not_stall_commits() {
     }
 
     async fn commits(
-        core: &komo_app::runtime::DurableCore,
+        core: &komo_app::durable::DurableCore,
         conversation: ConversationId,
         n: usize,
     ) -> Duration {

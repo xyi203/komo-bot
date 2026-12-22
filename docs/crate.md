@@ -56,20 +56,22 @@ gateway 里分目录的原因。**编译上不图收益**：app → gateway 串�
 
 ```text
 komo-app/src/
-├── lib.rs  app.rs（App：业务资源，子系统各取所需）  error.rs
-├── config/       原 komo-config + 热重载
+├── lib.rs  app.rs（App：只做装配，Deref<Target = Base>）  boot.rs（业务启动序列）  reload.rs  config_ops.rs  layering.rs（分层单测）
+├── base.rs       Base：无业务规则的共用资源（home、clock、config、db、durable、hub、notifier、llm …）
+├── config/       原 komo-config + 热重载（`reloader.rs` 的 ConfigReload）
 ├── agent/        原 komo-agent（context/ skills/ surface.rs）
-├── bot/          bot 设置与文档、bot 间消息、开局模板、主动看看
-├── chat/         对话：会话、提交、订阅、介入
-├── item/         事项
-├── worker/       后台 Agent
-├── automation/   一次性唤醒、重复定时、触发后的收尾
-├── memory/       Hindsight 记忆
-├── activity/     只读聚合（动态页、用量）
+├── chat/         对话：Chats；会话、提交、订阅、介入、agent_env（conversation 的 Agent 解析与执行环境）、watch（看客）、state
+├── worker/       Workers / Jobs：后台 Agent
+├── automation/   Automations：一次性唤醒、重复定时、触发后的收尾、内置的 look_around / tidy_up
+├── memory/       Memories：Hindsight 记忆
+├── item/         Items：事项的业务操作（含 notes）
+├── bot/          Bots：bot 设置与文档、bot 间消息、开局模板
+├── activity/     Activity：只读聚合（动态页、用量）
 ├── events/       原 SharedHub：每个会话一个广播、游标是 seq
 ├── notify/       业务通知（哪个 Item 问了什么、有哪些选项），不含 URL 和按钮
-├── runtime/      Durable 胶水：DurableCore、AgentHooks / Orchestration 实现、后台循环
-└── secrets.rs  evidence.rs
+├── runtime/      装配层：AgentHooks / Orchestration 实现、后台循环（含 global_watch）、changes
+└── 叶子          durable.rs（DurableCore）  llm.rs  bot_files/  owner_time.rs  item_manager.rs  builtin_jobs.rs  read_cache.rs
+                  secrets.rs  evidence.rs  idempotency.rs  attachment.rs  error.rs
 
 komo-gateway/src/
 ├── lib.rs  server.rs（GatewayState = App + 接入层资源）
@@ -98,10 +100,11 @@ komo-gateway/src/
 ## 4. 规则
 
 1. **一个事实只归一个子系统**：Item 状态只由 `item/` 改，Worker 归属只由 `worker/` 定，别处要改就调它的接口。
-2. **子系统接口是带方法的结构体**（如 `Items { repo, events, clock }`），各取所需，不拿整个 `App` 或 `GatewayState`；
-   接口 `pub(crate)`，实现私有；`pub` 只给 gateway 和测试要的东西。
-3. **依赖单向**：gateway 持有 app，app 不知道 gateway；app 内 item → worker / automation → chat。
-   `runtime/` 是装配层，可以回调各子系统；确有双向生命周期的执行机制可暂留局部 `Weak`，不为消灭 `Weak` 破坏初始化与恢复。
+2. **子系统接口是带方法的结构体**（`Chats / Workers / Jobs / Automations / Memories / Items / Bots / Activity`，各持有 `Base` 与更下层的子系统），
+   各取所需，不拿整个 `App` 或 `GatewayState`；接口 `pub(crate)`，实现私有；`pub` 只给 gateway 和测试要的东西。
+3. **依赖单向**：gateway 持有 app，app 不知道 gateway；app 内线性分层 chat → worker → automation → memory → item → bot → activity → 装配层，
+   依赖只指向更低的层，叶子清单与检查在 `layering.rs`，新增顶层模块要登记。只有装配层（`app`、`boot`、`reload`、`config_ops`、`runtime/`）能引用 `App`，
+   可以回调各子系统；`DurableCore` 只持有 `Weak<Base>`；确有双向生命周期的执行机制可暂留局部 `Weak`，不为消灭 `Weak` 破坏初始化与恢复。
 4. **handler 只做协议转换**：解析请求 → 调 app 一个方法 → 写响应。业务校验、调度选择、幂等都在 app。
    app 方法可以用 kernel `protocol` 里的请求 / 响应类型，那是共享契约，不算知道 HTTP。
 
@@ -131,6 +134,7 @@ komo-gateway/src/
 
 - 不启动 gateway，在进程内用测试存储、假模型和现有 runtime 走完：建 bot → 对话 → 建 Item → 派 Worker → 建 Automation
   → 收 Worker 结果 → 回答 Item 的提问 → 结案。全程不监听端口、不需要 Telegram 和 OIDC。
+  测试驱动（`test_driver.rs`、`test_support/harness.rs`）与 Gateway 的 `service::start` 共用 `boot.rs` 的业务启动序列；app 行为测试在 komo-app，gateway 只留 HTTP 级测试。
 - 生产仍只有 gateway 进程打开状态，不增加新的本地数据库访问入口。
 - 不改数据库结构、不改 HTTP 协议、不重写 Agent Loop、不拆散 Durable 原子提交。
 

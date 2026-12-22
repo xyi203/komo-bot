@@ -5,7 +5,7 @@
 //! [`shown_items`] 靠这个认行，改格式要连它一起改。
 //!
 //! 抬头不是客套：块以 user 角色发给模型，所以第一句先说清它是宿主附上的、不是用户说的话，是数据、不授权任何
-//! 操作。渲染在这里、追加在 gateway（`hooks/recall.rs`，`docs/agent.md` §13.2）。
+//! 操作。渲染在这里、追加在 app 的装配层（`runtime/hooks/recall.rs`，`docs/agent.md` §13.2）。
 
 use komo_kernel::types::item::{Item, ItemStatus, ItemUse};
 use komo_kernel::types::memory::{Injection, RecallDiagnostics};

@@ -1,10 +1,11 @@
-//! 全局事件流的 HTTP SSE 编码；纯内存广播与探测循环已迁入 `komo_app::events::global`。
+//! 全局事件流的 HTTP SSE 编码；纯内存广播在 `komo_app::events::global`，清单探测循环在
+//! `komo_app::runtime::background::global_watch`。
 
 use komo_kernel::protocol::sse::GlobalFrame;
 
-pub use komo_app::events::global::{
-    GlobalHub, PROBE_EVERY, Probe, RING, Snapshot, change_of, diff, probe_once, resync, snapshot,
-    watch,
+pub use komo_app::events::global::{GlobalHub, RING, change_of, resync};
+pub use komo_app::runtime::background::global_watch::{
+    PROBE_EVERY, Probe, Snapshot, diff, probe_once, snapshot, watch,
 };
 
 /// 一帧渲染成 SSE（`event:` 是 `kind`）。

@@ -45,7 +45,7 @@ use super::sessions::tree::{
     MODEL_CHANGE_ENTRY, Placement, busy_reason, load_tree, placement, realize,
 };
 use super::sessions::{SessionError, ensure_open};
-use crate::runtime::DurableCore;
+use crate::durable::DurableCore;
 
 /// 输入没指明来源时放置成的 entry kind（§2：gateway 写的 `cli.input`）。
 pub const DEFAULT_INPUT_KIND: &str = "cli.input";
@@ -293,10 +293,10 @@ impl DurableCore {
         use crate::agent::context::{
             PROJECT_UPDATE_HEAD, SECTION_PROJECT, project_section, project_update_block,
         };
-        let state = self.app()?;
-        let config = state.snapshot();
+        let base = self.base()?;
+        let config = base.snapshot();
         let resolved =
-            crate::runtime::hooks::resolve(&state, &*self.storage, conversation, &config)
+            crate::chat::agent_env::resolve(&base, &*self.storage, conversation, &config)
                 .await
                 .ok()?;
         if resolved.is_task() || !resolved.profile.project_files {
@@ -311,7 +311,7 @@ impl DurableCore {
             .iter()
             .find(|(key, _)| key == SECTION_PROJECT)
             .map(|(_, text)| text.clone());
-        let found = crate::runtime::project_files::discover(&resolved.workspace);
+        let found = crate::chat::agent_env::project_files::discover(&resolved.workspace);
         let current = project_update_block(&found);
         let attached = view
             .messages

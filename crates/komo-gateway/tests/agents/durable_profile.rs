@@ -26,10 +26,9 @@
 
 use std::sync::Arc;
 
+use komo_app::test_support::driver_stream::RecordingStream;
 use komo_gateway::service::test_support::Gate;
-use komo_gateway::service::test_support::driver_stream::{
-    RecordingStream, core, open_session, submit,
-};
+use komo_gateway::service::test_support::driver_stream::{core, open_session, submit};
 use komo_gateway::service::test_support::harness::{
     FakeLlm, GatewayBuilder, Home, call_round, text_round,
 };
@@ -506,7 +505,7 @@ async fn a_restart_resumes_an_in_flight_request_on_its_frozen_model_and_prompt()
 /// 名下**（§4.2）；归属的 Agent 后来不在配置里了（旧行 / 配置删改）也按当前默认 Agent 用。
 ///
 /// 改了做法：Legacy 的"升级前还没有归属的行"在新存储里不存在（§8 不迁移），换成等价的另一半——会话
-/// 绑的 Agent 名在配置里找不到，钩子退回默认 Agent（`hooks/setup.rs`），而且**不改写那一行**。
+/// 绑的 Agent 名在配置里找不到，钩子退回默认 Agent（`chat/agent_env/resolved.rs`），而且**不改写那一行**。
 #[tokio::test]
 async fn a_session_without_an_owner_runs_as_the_default_agent() {
     let home = Home::with_config(&two_agents_config());

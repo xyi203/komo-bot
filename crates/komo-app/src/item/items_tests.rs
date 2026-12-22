@@ -334,7 +334,7 @@ async fn an_answer_wakes_the_asking_session_with_the_wake_text_as_model_input() 
         .expect("答得了");
     assert!(answered.text.contains("已唤醒"), "{}", answered.text);
 
-    // 唤醒的那一轮是第二次模型请求；它的最后一条用户消息就是唤醒抬头。
+    // 唤醒的那一轮是第二次模型请求；除去宿主追加在输入之后的 [Item] 块，最后一条用户消息就是唤醒抬头。
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while llm.requests.lock().unwrap().len() < 2 {
         assert!(
@@ -354,8 +354,9 @@ async fn an_answer_wakes_the_asking_session_with_the_wake_text_as_model_input() 
         .messages
         .iter()
         .rev()
-        .find(|message| message.role == Role::User)
-        .and_then(|message| message.text.clone())
+        .filter(|message| message.role == Role::User)
+        .filter_map(|message| message.text.clone())
+        .find(|text| !text.starts_with("[Item]"))
         .expect("唤醒那一轮有用户消息");
     assert_eq!(received, expected);
 }

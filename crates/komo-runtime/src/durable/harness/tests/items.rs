@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use komo_kernel::durable::{ConversationId, Storage};
+use komo_kernel::durable::ConversationId;
 use komo_kernel::types::task::TASK_STATUS_DONE;
 use serde_json::json;
 use tokio::sync::Notify;

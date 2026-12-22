@@ -1856,7 +1856,7 @@ mod task_list {
         core.submit_input(&running.id, InputRequest::new("接着做"))
             .await
             .unwrap();
-        let chat = plain(
+        let side = plain(
             &core,
             NewSession::new("assistant")
                 .source(crate::chat::chats::WEB_SOURCE)
@@ -1899,7 +1899,7 @@ mod task_list {
         assert_eq!(row(&everything, &blocked).state, TaskState::Waiting);
         assert_eq!(row(&everything, &fresh).state, TaskState::Idle);
         assert_eq!(row(&everything, &running).state, TaskState::Running);
-        for record in [&home, &chat, &blocked, &fresh, &running] {
+        for record in [&home, &side, &blocked, &fresh, &running] {
             assert_eq!(
                 core.session(&record.id).await.unwrap().lifecycle,
                 SessionLifecycle::Active

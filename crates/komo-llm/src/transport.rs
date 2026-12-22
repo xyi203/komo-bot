@@ -298,6 +298,7 @@ mod socket_tests {
     }
 
     fn transport() -> ReqwestTransport {
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         ReqwestTransport::new()
     }

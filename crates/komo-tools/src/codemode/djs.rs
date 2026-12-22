@@ -168,7 +168,7 @@ fn run_inner(request: &Request, host: &mut dyn EngineHost) -> RunEnd {
             return end;
         }
     };
-    vm.set_math_random_seed(seed);
+    vm.set_random_seed(seed);
     vm.set_now(initial_now_ms);
 
     // 2. 绑定本次能力面的工具表与发现目录。
@@ -212,7 +212,7 @@ fn run_inner(request: &Request, host: &mut dyn EngineHost) -> RunEnd {
         }
 
         let slice_start = Instant::now();
-        let (status, _used) = vm.run_metered(FUEL_SLICE);
+        let status = vm.run(FUEL_SLICE);
         compute_elapsed += slice_start.elapsed();
 
         match status {

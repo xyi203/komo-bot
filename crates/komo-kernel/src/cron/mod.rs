@@ -8,7 +8,7 @@
 //! 这个 port 的形状就是 §10 那两条夏令时规则要求的形状：一个本地民用时间在一个区里
 //! 可能对应**一个**瞬时、**两个**瞬时（时钟往回拨，同一日历时间出现两次，两次分别
 //! 视为计划时间），或者**一个都没有**（时钟往前拨，这个本地时间不存在，跳过）。
-//! [`ZoneResolution`] 把这三种分开，croner 4 的 `CronDateTime::resolve_civil` 正好也
+//! [`ZoneResolution`] 把这三种分开，croner 的 `CronDateTime::resolve_civil` 正好也
 //! 分这三种，中间不丢信息。
 //!
 //! croner 用 `default-features = false`：默认特性会拉进 chrono，而 kernel 只允许一套

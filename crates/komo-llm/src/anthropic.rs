@@ -1991,6 +1991,7 @@ mod live {
         };
         // `reqwest` 是 rustls-no-provider：装 provider 是进程的事（§13.4）。测试进程
         // 自己装一次，装过就算了。
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
 
         let config = ModelConfig {

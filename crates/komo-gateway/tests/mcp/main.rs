@@ -139,6 +139,7 @@ exposure = "direct"
             "token_response": { "access_token": token, "token_type": "Bearer" },
             "granted_scopes": [],
             "token_received_at": null,
+            "issuer": format!("http://127.0.0.1:{}", self.port),
         });
         std::fs::write(path, serde_json::to_vec(&body).unwrap()).unwrap();
     }

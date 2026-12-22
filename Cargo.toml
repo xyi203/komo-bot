@@ -34,17 +34,15 @@ komo-gateway = { path = "crates/komo-gateway", default-features = false }
 komo-client = { path = "crates/komo-client" }
 
 # §13.4：去掉 `sqlite` 特性拉进来的 rusqlite / libsqlite3-sys。
-# 暂钉 toasty main 的 c6532549（2026-11-18，CI 全绿）：crates.io 上的 0.11.0 依赖 turso ^0.7，
-# main 已升到 ^0.8，但 0.12 的发版 PR（tokio-rs/toasty#1263）一直没合。0.12 发版后换回 crates.io。
-# toasty 与 toasty-driver-turso 必须钉同一个 rev，否则会链进两份 toasty-core / turso。
-toasty = { git = "https://github.com/tokio-rs/toasty", rev = "c6532549afb0ed1ab6791daed10258f473a81022", default-features = false, features = ["turso"] }
-# §13.4：与 toasty-driver-turso 同 major（上面那个 rev 依赖 turso ^0.8），工作区唯一；两个 major 并存会链进两份 turso、C 符号重名。
+# toasty 与 toasty-driver-turso 必须同版本，否则会链进两份 toasty-core / turso。
+toasty = { version = "0.12.0", default-features = false, features = ["turso"] }
+# §13.4：与 toasty-driver-turso 同 major（toasty 0.12 依赖 turso ^0.8），工作区唯一；两个 major 并存会链进两份 turso、C 符号重名。
 # spikes/store.md：关掉 turso 默认特性 `fts`（MVCC 下本来就被拒绝），tantivy / zstd-sys / lz4 与
 # 一条 C 工具链随之消失，少 62 个编译单元；toasty-driver-turso 上游已对 turso 关默认特性，不再 vendor。
 # mimalloc 由这里显式打开：上游 #1234 起驱动不再替用户选分配器。
-turso = { version = "0.8.3", default-features = false, features = ["mimalloc"] }
+turso = { version = "0.8.4", default-features = false, features = ["mimalloc"] }
 # toasty 0.10 起不再导出驱动类型（`Turso::file(..).concurrent_writes()` 只在驱动里），store 直接依赖它。
-toasty-driver-turso = { git = "https://github.com/tokio-rs/toasty", rev = "c6532549afb0ed1ab6791daed10258f473a81022", default-features = false }
+toasty-driver-turso = { version = "0.12.0", default-features = false }
 
 # §13.4：`rustls` 特性 = `__rustls-aws-lc-rs`；`no-provider` 后由 komo 在 main 里
 # 安装 ring provider，且必须在飞书 ws 线程启动之前。
@@ -56,11 +54,11 @@ reqwest = { version = "0.13.5", default-features = false, features = [
     # ChatGPT OAuth 的 token 端点要 `application/x-www-form-urlencoded`（§13.3、komo_bot.md）。
     "form",
 ] }
-rustls = { version = "0.23.45", default-features = false, features = ["ring"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring"] }
 # §13.4：MCP 客户端（docs/mcp.md）。只开客户端与两种传输；HTTP 走工作区同一个
 # reqwest 0.13（rustls-no-provider），不带 server 宏。`auth`：OAuth 授权码 + PKCE
 # 与 token 刷新（docs/mcp.md §2.1，2026-10-14），带进 oauth2（不开默认特性）与 url。
-rmcp = { version = "3.3.0", default-features = false, features = [
+rmcp = { version = "3.16.0", default-features = false, features = [
     "client",
     "auth",
     "transport-child-process",
@@ -69,7 +67,7 @@ rmcp = { version = "3.3.0", default-features = false, features = [
 ] }
 
 # §13.4：按需特性，不用 `full`；kernel 不依赖 tokio。
-tokio = { version = "1.53.2", default-features = false, features = [
+tokio = { version = "1.55.0", default-features = false, features = [
     "rt",
     "macros",
     "sync",
@@ -80,7 +78,7 @@ tokio = { version = "1.53.2", default-features = false, features = [
 axum = "0.8.9"
 
 # §13.4：仅 bin。
-clap = { version = "4.6.7", features = ["derive"] }
+clap = { version = "4.6.10", features = ["derive"] }
 
 # §13.4：仅 komo-gateway（OIDC ID token 的签名校验：RS256 / ES256 / EdDSA）。**已在依赖树里**
 # （rustls 的 ring provider 拉进来的同一个 0.17.14），不新增包也不新增重复版本；只开 `alloc`
@@ -108,19 +106,19 @@ grep = { version = "0.4", default-features = false }
 ts-rs = { version = "12.0.1", default-features = false, features = ["serde-compat", "no-serde-warnings"] }
 
 # §3 配置热重载：进程内唯一的 Arc<ConfigSnapshot> 原子替换。
-arc-swap = "1.9.2"
+arc-swap = "1.9.5"
 
-croner = { version = "4.0.1", default-features = false }
+croner = { version = "5.1.0", default-features = false }
 async-trait = "0.1.92"
 thiserror = "2.0.21"
-uuid = { version = "1.28.0", features = ["v4", "v7", "serde"] }
+uuid = { version = "1.29.3", features = ["v4", "v7", "serde"] }
 # 全工作区唯一的日期时间库（时刻 `Timestamp`、时长 `SignedDuration`、民用日期与 IANA 时区）。
 # `serde` 输出的 RFC 3339 与原先 `time::serde::rfc3339` 逐字节相同，旧数据照读。
 # `time` 仍经 tracing-appender（turso、bin）间接留在依赖树里，工作区代码不直接用它。
-jiff = { version = "1.0.1", features = ["serde"] }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
-sha2 = "0.11.0"
+jiff = { version = "1.1.1", features = ["serde"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
 # 给模型的图片超过上限时缩小（komo_tools::images）。只开四种格式的解码与 JPEG 编码，
 # 不开 rayon / avif / exr / tiff（§13.4）。
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
@@ -156,8 +154,8 @@ tempfile = "3"
 libc = "0.2.190"
 # codemode 的脚本引擎（docs/codemode.md §2）：earendil-works/djs（纯 Rust JS/TS 引擎，零第三方依赖），
 # 未发 crates.io，按精确 commit 钉死；升级必须重跑全套 codemode 测试。
-djs-core = { git = "https://github.com/earendil-works/djs.git", rev = "dd9480ebcf7193afdf6569bab7826fd187599f3d", default-features = false, features = ["embed", "unicode"] }
-djs-prelude = { git = "https://github.com/earendil-works/djs.git", rev = "dd9480ebcf7193afdf6569bab7826fd187599f3d", default-features = false, features = ["raw", "embed", "unicode"] }
+djs-core = { git = "https://github.com/earendil-works/djs.git", rev = "21eda41a0258f8a9501971e0ecf0936f5e5fecdc", default-features = false, features = ["embed", "unicode"] }
+djs-prelude = { git = "https://github.com/earendil-works/djs.git", rev = "21eda41a0258f8a9501971e0ecf0936f5e5fecdc", default-features = false, features = ["raw", "embed", "unicode"] }
 
 # §13.4 profile：逐字照抄。
 [profile.dev.package."*"]

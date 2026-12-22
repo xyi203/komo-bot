@@ -515,6 +515,7 @@ mod tests {
     /// 建客户端要 rustls 的加密实现：生产里 `main` 启动时装，测试里自己装——
     /// 不能指望同一个测试程序里别的测试先装过（单跑一条、或 nextest 一条一个进程都会失败）。
     fn client() -> Result<reqwest::Client, String> {
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         super::client()
     }

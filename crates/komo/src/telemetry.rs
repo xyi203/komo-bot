@@ -168,6 +168,7 @@ mod tests {
     async fn an_unreachable_endpoint_never_blocks_the_emitter() {
         // 导出器建 HTTP 客户端要 rustls 的加密实现：生产里 `main` 启动时装（`install_default`），
         // 测试里自己装，不能指望同一个测试程序里别的测试先装过（单跑这一个会失败）。
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let endpoint = "http://127.0.0.1:9";
         let status = Arc::new(TelemetryStatus::new(Some(endpoint.into())));

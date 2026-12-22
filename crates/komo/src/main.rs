@@ -510,6 +510,8 @@ async fn main() {
     // §13.4 reqwest 行：reqwest 用 `rustls-no-provider`，进程里必须由我们自己装上
     // ring provider。这一步必须发生在任何网络线程之前——特别是飞书 ws 线程启动之前，
     // 否则第一次握手会因为没有默认 provider 而 panic。
+    // rustls 0.23.48 起因 ring 没有后量子算法把它标为弃用；换 aws-lc-rs 要带进 C 工具链，继续用 ring。
+    #[allow(deprecated)]
     rustls::crypto::ring::default_provider()
         .install_default()
         .expect("安装 rustls ring provider");
@@ -983,6 +985,7 @@ mod tests {
         use komo_kernel::protocol::PROTOCOL_VERSION;
         use komo_kernel::protocol::http::{HealthResponse, LocalLinkResponse};
 
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
 
         async fn run(with_link: bool) -> (String, String) {

@@ -7,11 +7,6 @@ packages:
 allowBuilds:
   electron: true
   electron-winstaller: false
-# pnpm 11 的"发布满一定天数才装"策略：这几个版本比阈值新，按 pnpm 的提示加进了排除名单。
-minimumReleaseAgeExclude:
-  - '@tanstack/query-core@5.105.2'
-  - '@tanstack/react-query@5.105.2'
-  - '@vitejs/plugin-react@6.2.1'
 # pnpm 12 起依赖可以附带 agent skills，要逐个批准；这里不装，和 pnpm 11 时一样。
 permissions:
   '@tanstack/react-router':

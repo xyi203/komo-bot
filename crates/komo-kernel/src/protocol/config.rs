@@ -424,7 +424,7 @@ pub struct ExecutionConfig {
     #[serde(default = "default_worker_retention_days")]
     pub worker_retention_days: u32,
     /// 定时任务每次运行最多跑几轮模型，到了就停下并报告；任务自己写了轮数以它为准。没人看着的一轮
-    /// 转圈会一直花钱。0 = 不限。对话与 worker（包括定时任务派的）不受它管。
+    /// 转圈会一直花钱。0 = 不限。对话与 worker 不受它管。
     #[serde(default = "default_cron_max_rounds")]
     pub cron_max_rounds: u32,
 }

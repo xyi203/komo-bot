@@ -292,7 +292,7 @@ fn resolve_at<'a>(
         };
 
         // 总轮数：cron 会话的 `maxRounds` 在 `komo.agent` 里，没写用 `[execution] cron_max_rounds`；
-        // 任务会话（包括 cron 派的）按全局。
+        // 任务会话按全局。
         let max_rounds = match &task {
             Some(_) => base.max_rounds,
             None => doc

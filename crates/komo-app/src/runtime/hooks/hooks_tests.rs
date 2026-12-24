@@ -351,7 +351,7 @@ async fn a_run_marked_as_switched_gets_the_configured_fallback_model() {
     assert_eq!(setup.fallback, None);
 }
 
-/// 默认轮数上限只管定时任务自己的会话：任务自己写的数优先，它派的 worker 与普通对话都不限。
+/// 默认轮数上限只管定时任务自己的会话：任务自己写的数优先，worker 与普通对话都不限。
 #[tokio::test]
 async fn only_cron_sessions_get_the_default_round_cap() {
     use crate::chat::sessions::NewSession;

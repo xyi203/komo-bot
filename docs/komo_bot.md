@@ -463,7 +463,7 @@ komo context working
 
 **插话 = steer 输入。** 顺序执行的代价是"在跑的时候说一句话要等它跑完"，所以收件箱里的 steer 在**一轮的调用全部收尾之后、下一次请求模型之前**（postTools boundary）并进当前 run，followUp 在 final boundary 才放（`docs/storage-durable.md` §4.3）。谁带 steer：HTTP（网页）的 `interject: true`（`!` 命令不带）、聊天渠道同一 peer 的普通消息（`WhenBusy::Steer`，宿主 run 是别的 peer 起的就排在后面——回复要投回各自的对端）、无契约的任务追问、`task` 交回的结果、监听的事件与结束消息。后两类是**内部输入**（`internal` 标记，entry kind `task.result` / `monitor.event` / `monitor.end`）：取消或失败不撤它们（结果丢了就没人转告用户），这是对 pi 的有意偏离（`docs/storage-durable.md` §13.2）。**取消只停当前一轮**（`/cancel`、Esc = `Harness::abort_run`）：run 任何非正常收尾（取消、模型失败、预算、faulted、orphan）时，**同一次提交**里结束 run 并按 final boundary 放置收件箱里排着的全部项（先 write，再内部与用户输入按 ID 序，各按队列模式；`OneAtATime` 时每种取第一项，余下留给后继 run 自己的 boundary），有输入就起后继 run——"前一轮怎么结束都不挡后面的消息"，没有"run 结束了、后继没起"的崩溃窗口。排队中的单条用 `Harness::withdraw`；删除会话用 `abort_conversation`（先撤用户输入，§8.10）。被并进来的输入在回放里**就在并入的那一刻**：上一轮的结果之后、下一轮回复之前，前缀只追加，提示缓存照样命中。多个操作者在同一个话题里同时说话会并进同一条 run（并入只比较 peer，不比较发送者）：`allow_tenant = true`（§11.3）时同事在别人正在跑的话题里补一句，这句并进当前回答；权限上没有差别，要分开时并入条件加上发送者即可。被并走的聊天消息，回复卡片要收尾：看客收到 `RunAbsorbed`，飞书把"处理中"卡片 PATCH 成灰色的"已并入正在进行的回答"，找不到卡片就什么都不发；Telegram / 微信直接视为已处理。
 
-Gateway 设置活动执行时限、输出长度和子进程并发预算。对话与 worker 的总轮数默认不设上限：任何一个数在真活上都会撞到，撞上就是一次失败的 Run；停一条 Run 靠取消。定时任务自己的会话没人看着，默认最多 100 轮（2026-12-24，`[execution] cron_max_rounds`，0 = 不限），单个 Job 写了 `max_rounds`（§10）以它为准，它派出的 worker 不受限；预算（轮数、token）记在 `komo.live.run`，重启不重置，撞上预算的未答原因是 `budget`。**打转只提醒、不停**（2026-11-19）：`prepare` 从上下文末尾往前数同一个调用（名字与参数都相同）连了几次（工具结果、system 跳过；没有调用的 assistant 回复或任何 user 消息截断这一串），到 6 次就在这次请求末尾补一条 `komo.nudge`（user 消息：结果不会变，等事情发生用 `monitor`，否则换办法或停下说明；`data.count`）。提醒本身截断这一串，所以重试再进 `prepare` 不会重复补，模型不理会就每再连 6 次提醒一次。无人值守的 Cron / monitor Run 靠它少烧一些 token，真停仍靠取消或 `max_rounds`。
+Gateway 设置活动执行时限、输出长度和子进程并发预算。对话与 worker 的总轮数默认不设上限：任何一个数在真活上都会撞到，撞上就是一次失败的 Run；停一条 Run 靠取消。定时任务自己的会话没人看着，默认最多 100 轮（2026-12-24，`[execution] cron_max_rounds`，0 = 不限），单个 Job 写了 `max_rounds`（§10）以它为准；预算（轮数、token）记在 `komo.live.run`，重启不重置，撞上预算的未答原因是 `budget`。**打转只提醒、不停**（2026-11-19）：`prepare` 从上下文末尾往前数同一个调用（名字与参数都相同）连了几次（工具结果、system 跳过；没有调用的 assistant 回复或任何 user 消息截断这一串），到 6 次就在这次请求末尾补一条 `komo.nudge`（user 消息：结果不会变，等事情发生用 `monitor`，否则换办法或停下说明；`data.count`）。提醒本身截断这一串，所以重试再进 `prepare` 不会重复补，模型不理会就每再连 6 次提醒一次。无人值守的 Cron / monitor Run 靠它少烧一些 token，真停仍靠取消或 `max_rounds`。
 
 普通工具失败作为结果交给模型修正；模型回复截断或调用参数未收齐时不能开始执行。远端写入结果不明时停止自动重试，结果连同判断方法交给模型，由它核对目标后决定重做还是往下走（§8.6）。
 
@@ -1212,7 +1212,7 @@ model_result_bytes = 30720
 # 热生效，对下一轮调用立即生效。省略 = 1800。
 call_timeout_secs = 1800
 # 定时任务每次运行最多跑几轮模型，到了就停下并按失败报告。任务自己写了 max_rounds 以它为准；
-# 对话与 worker（包括定时任务派的）不受它管。热生效。0 = 不限。省略 = 100。
+# 对话与 worker 不受它管。热生效。0 = 不限。省略 = 100。
 cron_max_rounds = 100
 # 对话会话里的 bash 跑过这么久还没完，就自动转到后台：这次调用先返回「已转后台 #id」，跑完时
 # 退出码与输出尾部作为一条消息交回会话（docs/monitor.md §8）。任务会话与 Cron 的 Run 不转。

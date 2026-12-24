@@ -107,6 +107,8 @@ impl Effort {
     pub const LOW: &'static str = "low";
     pub const MEDIUM: &'static str = "medium";
     pub const HIGH: &'static str = "high";
+    /// 在 `high` 与 `max` 之间；Claude Opus 4.7 起的模型有。
+    pub const XHIGH: &'static str = "xhigh";
     pub const MAX: &'static str = "max";
 
     /// 规范化：去空白、小写。

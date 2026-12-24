@@ -10,21 +10,22 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use komo_kernel::durable::{AssistantMessage, ContentBlock, Message, StopReason};
-use komo_kernel::types::model::{EffortSetting, ModelConfig};
+use komo_kernel::types::model::ModelConfig;
 use komo_kernel::types::turn::{LlmError, Round};
 use serde_json::{Map, Value, json};
 
 use super::{
-    ANTHROPIC_VERSION, ANTHROPIC_VERSION_HEADER, AnthropicMessagesLlm, Assembled,
-    DEFAULT_MAX_TOKENS, PartialBlock, RESPONSE_HEADROOM, append_message, assistant_message,
-    check_effort, request_body, thinking_budget, tool_results_message, user_message,
+    ANTHROPIC_VERSION, ANTHROPIC_VERSION_HEADER, AnthropicMessagesLlm, Assembled, BINDING_BETA,
+    PartialBlock, append_message, assistant_message, bind_thinking, binding_refused,
+    carries_thinking, check_effort, checks_history, output_budget, request_body, thinking_refused,
+    tool_results_message, user_message, without_thinking,
 };
 use crate::model_stream::{
     API_ANTHROPIC, ImageResolver, ModelRequest, ModelStream, RoundAssembler, UserPart,
     assistant_replay, final_message, lenient_arguments, plain_text, replay_system, stop_reason,
     stream_round_trip, thinking_block, tool_result_run, user_parts,
 };
-use crate::transport::HttpRequest;
+use crate::transport::{HttpRequest, RequestBody};
 
 /// 安全分类器拒答：HTTP 200，`stop_reason` 是这个值（Claude Opus 5.5 起类别含 cyber / bio /
 /// reasoning_extraction）。
@@ -108,44 +109,68 @@ impl ModelStream for AnthropicMessagesLlm {
         check_effort(model, &self.caps)?;
 
         let system = replay_system(request.messages);
-        let (messages, revised_from) = build_messages(
+        let (mut messages, mut revised_from) = build_messages(
             request.messages,
             request.options.images,
             request.options.revised_from,
         );
-        let effort = EffortSetting::from_option(model.effort.clone());
-        let thinking_tokens = effort.as_option().and_then(thinking_budget);
-        let max_tokens = request.options.max_output_tokens.unwrap_or_else(|| {
-            thinking_tokens.map_or(DEFAULT_MAX_TOKENS, |budget| budget + RESPONSE_HEADROOM)
-        });
-        let body = request_body(
-            model,
-            &system.prompt,
-            &messages,
-            &system.tools,
-            revised_from,
-            thinking_tokens,
-            max_tokens,
-        );
+        let max_tokens = request
+            .options
+            .max_output_tokens
+            .unwrap_or_else(|| output_budget(model));
+        // 只有带着旧 thinking 块的请求才会被核对历史。
+        let mut thinking = checks_history(&model.model) && carries_thinking(&messages);
+        let mut bound = thinking;
 
-        let mut http = HttpRequest::new(self.endpoint(model), body)
-            .with_header(ANTHROPIC_VERSION_HEADER, ANTHROPIC_VERSION)
-            .with_timeout(Duration::from_secs(model.timeout_secs.max(1)));
-        if let Some(key) = &self.api_key {
-            http = http.with_header("x-api-key", key.clone());
-        }
         let started = Instant::now();
         let mut stats = (None, 0usize);
-        let outcome = stream_round_trip::<Assembled, _>(
-            &*self.transport,
-            model,
-            http,
-            progress,
-            request.options.progress_interval,
-            started,
-            &mut stats,
-        )
-        .await;
+        // 至多发三次：中转不认 beta 就不带它再发；签名还是对不上就去掉 thinking 块再发。拒收都发生
+        // 在出字之前，不会重复展示。
+        let outcome = loop {
+            let mut body = request_body(
+                model,
+                &system.prompt,
+                &messages,
+                &system.tools,
+                revised_from,
+                max_tokens,
+            );
+            let mut http = HttpRequest::new(self.endpoint(model), Value::Null)
+                .with_header(ANTHROPIC_VERSION_HEADER, ANTHROPIC_VERSION)
+                .with_timeout(Duration::from_secs(model.timeout_secs.max(1)));
+            if bound {
+                bind_thinking(&mut body);
+                http = http.with_header(BINDING_BETA.0, BINDING_BETA.1);
+            }
+            http.body = RequestBody::Json(body);
+            if let Some(key) = &self.api_key {
+                http = http.with_header("x-api-key", key.clone());
+            }
+            let outcome = stream_round_trip::<Assembled, _>(
+                &*self.transport,
+                model,
+                http,
+                progress,
+                request.options.progress_interval,
+                started,
+                &mut stats,
+            )
+            .await;
+            match &outcome {
+                Err(error) if bound && binding_refused(error) => {
+                    tracing::warn!(%error, "接口不认 thinking 核对设置，不带它重发");
+                    bound = false;
+                }
+                Err(error) if thinking && thinking_refused(error) => {
+                    tracing::warn!(%error, "thinking 块与历史对不上，去掉后重发");
+                    messages = without_thinking(&messages);
+                    revised_from = None;
+                    bound = false;
+                    thinking = false;
+                }
+                _ => break outcome,
+            }
+        };
         let elapsed_ms = started.elapsed().as_millis() as u64;
         match &outcome {
             Ok(message) => tracing::info!(

@@ -1294,10 +1294,14 @@ effort = "medium"
   | `low` | `{"type":"enabled"}` | 4096 | 36096 |
   | `medium` | `{"type":"enabled"}` | 10000 | 42000 |
   | `high` | `{"type":"enabled"}` | 24000 | 56000 |
+  | `xhigh` | `{"type":"enabled"}` | 28000 | 60000 |
   | `max` | `{"type":"enabled"}` | 32000 | 64000 |
+
+  只收 effort 的模型（`anthropic.rs` 的两张名单，Opus 4.7 起）改发 `thinking: {"type":"adaptive"}` 与 `output_config.effort`，档位原样，`max_tokens` 仍按上表；内建档位比旧模型多一个 `xhigh`，旧模型要用得在 `efforts` 里声明。声明了、但上表换算不出的档位在请求前拒绝，不会悄悄不发。
 
   开着 thinking 时不发自定义 `temperature`（本来就不发）。同一次请求可能没有 `thinking` 块（模型判断不需要）——这不是错误，正常收尾。
 - **回放**：assistant 这一轮的全部 content 块（`text` / `tool_use` / `thinking` / `redacted_thinking`）原样存进 `Round::provider_blocks`，下一轮原样放回同一条 assistant 消息；`thinking` 块的签名有两种到达形态都要接：中转在 `content_block_start` 里就给出完整签名，官方 API 则留空、末尾用 `signature_delta` 补上。没有存过块的历史（跨协议来的，或 §8.3 只发布用户正文与最终答复的历史 Run）从文字与调用记录重建，重建出的块里不会有 `thinking`。
+- **历史核对**：Opus / Sonnet 5.5 与 5.6、Haiku 5.5、Fable 5.1 与 5.2 的 `thinking` 块绑定它之前的系统提示、工具表和消息，改过再回放就可能 400（5.6 与 Fable 5.2 默认必报），而衰减、压缩、系统段更新都会改。带着旧块的请求因此附 `anthropic-beta: thinking-binding-controls-2026-08-01` 与 `thinking.block_binding.prefix_mismatch_behavior: "drop_block"`，由服务端丢掉对不上的块，丢了几块记日志。中转不认这个 beta 时不带它重发一次；仍因签名被拒，去掉全部 thinking 块再发一次。这两次重发只针对这两种拒收，不动 effort。
 - **提示缓存**：`system` 最后一块、`tools` 最后一个、当前请求最后一条 user 消息的最后一块各打一个 `cache_control: {"type":"ephemeral"}`（3 个断点，协议上限 4 个）；只加在**这一次要发**的请求体副本上，`self.messages` 自己保存的历史不带这个标记，避免它被当成正文的一部分存进 `provider_blocks`。
 
 effort 的行为统一，取值按协议和具体模型校验：

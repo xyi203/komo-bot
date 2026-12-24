@@ -61,43 +61,86 @@ const DEFAULT_MAX_TOKENS: u32 = 32_000;
 /// 是当前几代 Claude 的输出上限。
 const RESPONSE_HEADROOM: u32 = 32_000;
 
-/// effort → thinking 预算（§13.3）。四档之外的取值（含 `none`）不开 thinking；这张表
-/// 与 [`EffortCapabilities::builtin`] 给 `anthropic_messages` 声明的档位逐一对应——校验
-/// 已经在请求前把没声明过的档位拦下，这里只管把立得住的那几档换算成 `budget_tokens`。
+/// effort → thinking 预算（§13.3），只在模型用 `budget_tokens` 控制思考时换算得出；`none` 与
+/// 表外的档位没有预算。
 fn thinking_budget(effort: &Effort) -> Option<u32> {
     match effort.as_str() {
         Effort::LOW => Some(4096),
         Effort::MEDIUM => Some(10_000),
         Effort::HIGH => Some(24_000),
+        Effort::XHIGH => Some(28_000),
         Effort::MAX => Some(32_000),
         _ => None,
+    }
+}
+
+/// [`thinking_budget`] 换算得出的档位（外加 `none`），给错误消息用。
+pub(super) const BUDGET_LEVELS: [&str; 6] = [
+    Effort::NONE,
+    Effort::LOW,
+    Effort::MEDIUM,
+    Effort::HIGH,
+    Effort::XHIGH,
+    Effort::MAX,
+];
+
+/// 这一档发得出去吗：直接收 effort 的模型原样发，其余的要在 [`BUDGET_LEVELS`] 里。
+pub(super) fn can_send(model: &str, effort: &Effort) -> bool {
+    adaptive_only(model) || BUDGET_LEVELS.contains(&effort.as_str())
+}
+
+/// 输出预算：思考预算 + 余量。直接收 effort 的模型没有预算可言，表外的档位按 `max` 留。
+fn output_budget(model: &ModelConfig) -> u32 {
+    let Some(effort) = &model.effort else {
+        return DEFAULT_MAX_TOKENS;
+    };
+    match thinking_budget(effort) {
+        Some(budget) => budget + RESPONSE_HEADROOM,
+        None if effort.as_str() == Effort::NONE => DEFAULT_MAX_TOKENS,
+        None => 32_000 + RESPONSE_HEADROOM,
     }
 }
 
 /// 拒收 `{"type":"enabled","budget_tokens":N}`（400 invalid_request_error）的模型：思考深度
 /// 只能用 `output_config.effort` 控制，thinking 发 `adaptive`。Claude Opus 5.5 还拒收
 /// `disabled`，所以 `none` 在这些模型上也关不掉思考。新模型上线时按其迁移说明往这里补。
-const ADAPTIVE_ONLY_MODELS: [&str; 9] = [
-    "claude-opus-5-5",
+const ADAPTIVE_ONLY_MODELS: [&str; 5] = [
     "claude-opus-5",
     "claude-opus-4-8",
     "claude-opus-4-7",
-    "claude-sonnet-5-5",
     "claude-sonnet-5",
     "claude-fable-5",
+];
+
+/// 同样只收 effort，而且会核对历史：`thinking` 块之前的系统提示、工具表或消息变过，带着旧块的
+/// 请求就 400（[`bind_thinking`]）。
+const HISTORY_CHECKED_MODELS: [&str; 7] = [
+    "claude-opus-5-6",
+    "claude-opus-5-5",
+    "claude-sonnet-5-6",
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5",
     "claude-fable-5-1",
     "claude-fable-5-2",
 ];
 
 /// 按完整模型名比：先去掉中转的 `xxx/` 前缀和 Bedrock 的 `…anthropic.` 前缀，中转写法里的
 /// `.` 当作 `-`（`claude-sonnet-4.6`）。只比前缀会把 `claude-opus-5-5` 误当成 `claude-opus-5`。
-fn adaptive_only(model: &str) -> bool {
+fn bare_name(model: &str) -> String {
     let bare = model.rsplit('/').next().unwrap_or(model);
     let bare = bare
         .rsplit_once("anthropic.")
         .map_or(bare, |(_, rest)| rest);
-    let bare = bare.replace('.', "-");
-    ADAPTIVE_ONLY_MODELS.contains(&bare.as_str())
+    bare.replace('.', "-")
+}
+
+pub(super) fn adaptive_only(model: &str) -> bool {
+    let bare = bare_name(model);
+    ADAPTIVE_ONLY_MODELS.contains(&bare.as_str()) || HISTORY_CHECKED_MODELS.contains(&bare.as_str())
+}
+
+fn checks_history(model: &str) -> bool {
+    HISTORY_CHECKED_MODELS.contains(&bare_name(model).as_str())
 }
 
 /// 一个讲 Anthropic Messages API 的后端。
@@ -327,7 +370,6 @@ fn request_body(
     messages: &[Value],
     tools: &[ToolDefinition],
     revised_from: Option<usize>,
-    thinking_tokens: Option<u32>,
     max_tokens: u32,
 ) -> Value {
     let mut body = serde_json::Map::new();
@@ -351,15 +393,16 @@ fn request_body(
     body.insert("stream".into(), json!(true));
     // §13.3：未配置 / 显式 `none` = **不发送这个字段**。开着 thinking 时 API 不允许自定义
     // temperature——我们本来就不发。
-    if let Some(budget_tokens) = thinking_tokens {
+    if let Some(effort) = config
+        .effort
+        .as_ref()
+        .filter(|e| e.as_str() != Effort::NONE)
+    {
         if adaptive_only(&config.model) {
-            // 这一档原样作为 effort 发出（low / medium / high / max 在这些模型上都有效）；
-            // `max_tokens` 不动，仍按旧表算（预算 + 余量）。
+            // 这一档原样作为 effort 发出。
             body.insert("thinking".into(), json!({ "type": "adaptive" }));
-            if let Some(effort) = &config.effort {
-                body.insert("output_config".into(), json!({ "effort": effort.as_str() }));
-            }
-        } else {
+            body.insert("output_config".into(), json!({ "effort": effort.as_str() }));
+        } else if let Some(budget_tokens) = thinking_budget(effort) {
             body.insert(
                 "thinking".into(),
                 json!({ "type": "enabled", "budget_tokens": budget_tokens }),
@@ -415,6 +458,66 @@ fn messages_with_cache(messages: &[Value], revised_from: Option<usize>) -> Vec<V
     out
 }
 
+// ---------------------------------------------------------------- 历史核对
+
+/// 打开 `thinking.block_binding` 的 beta。
+const BINDING_BETA: (&str, &str) = ("anthropic-beta", "thinking-binding-controls-2026-08-01");
+
+fn is_thinking(block: &Value) -> bool {
+    matches!(
+        block["type"].as_str(),
+        Some("thinking" | "redacted_thinking")
+    )
+}
+
+fn carries_thinking(messages: &[Value]) -> bool {
+    messages
+        .iter()
+        .filter_map(|message| message["content"].as_array())
+        .flatten()
+        .any(is_thinking)
+}
+
+/// 衰减、压缩（保留最近几轮）、系统段更新都会改 thinking 块**之前**的历史。让服务端丢掉对不上的
+/// 块继续答，而不是整个请求 400（每次重发都一样，会话就卡死了）。只对 [`HISTORY_CHECKED_MODELS`]。
+fn bind_thinking(body: &mut Value) {
+    // 这些模型默认就是 adaptive：没配 effort 时补上它不改变行为，而 `block_binding` 要求写明。
+    body["thinking"] = json!({
+        "type": "adaptive",
+        "block_binding": { "prefix_mismatch_behavior": "drop_block" },
+    });
+}
+
+/// 去掉全部 thinking 块，正文与工具调用留下。只剩 thinking 的消息整条去掉。
+fn without_thinking(messages: &[Value]) -> Vec<Value> {
+    let mut out = Vec::new();
+    for message in messages {
+        let mut message = message.clone();
+        if let Some(content) = message["content"].as_array_mut() {
+            content.retain(|block| !is_thinking(block));
+            if content.is_empty() {
+                continue;
+            }
+        }
+        append_message(&mut out, message);
+    }
+    out
+}
+
+/// 中转不认 [`BINDING_BETA`] 或 `block_binding`。
+fn binding_refused(error: &LlmError) -> bool {
+    matches!(error, LlmError::Rejected { message, .. }
+        if message.contains("block_binding")
+            || message.contains("anthropic-beta")
+            || message.contains(BINDING_BETA.1))
+}
+
+/// thinking 块的签名没通过核对。
+fn thinking_refused(error: &LlmError) -> bool {
+    matches!(error, LlmError::Rejected { message, .. }
+        if message.contains("signature") && message.contains("thinking"))
+}
+
 // ---------------------------------------------------------------- driver
 
 struct AnthropicDriver {
@@ -442,17 +545,13 @@ impl TurnDriver for AnthropicDriver {
         self.round += 1;
 
         let effort = EffortSetting::from_option(self.model.effort.clone());
-        let thinking_tokens = effort.as_option().and_then(thinking_budget);
-        let max_tokens =
-            thinking_tokens.map_or(DEFAULT_MAX_TOKENS, |budget| budget + RESPONSE_HEADROOM);
         let body = request_body(
             &self.model,
             &self.system,
             &self.messages,
             &self.tools,
             revised_from,
-            thinking_tokens,
-            max_tokens,
+            output_budget(&self.model),
         );
 
         let started = Instant::now();
@@ -660,6 +759,17 @@ impl Assembled {
                 );
                 if let Some(usage) = payload.pointer("/message/usage") {
                     self.absorb_input_usage(usage);
+                }
+                let dropped = payload
+                    .pointer("/message/input_transformations")
+                    .and_then(Value::as_array)
+                    .map_or(0, |all| {
+                        all.iter()
+                            .filter(|one| one["type"] == "thinking_dropped")
+                            .count()
+                    });
+                if dropped > 0 {
+                    tracing::info!(dropped, "历史改过，服务端丢掉了对不上的 thinking 块");
                 }
             }
             CONTENT_BLOCK_START => {
@@ -1450,6 +1560,7 @@ mod tests {
             ("low", 4096u32),
             ("medium", 10_000),
             ("high", 24_000),
+            ("xhigh", 28_000),
             ("max", 32_000),
         ] {
             let transport = ScriptedTransport::new(vec![Reply::raw(
@@ -1459,7 +1570,9 @@ mod tests {
                     event(MESSAGE_STOP, r#"{}"#),
                 ],
             )]);
-            let config = model(Some(level));
+            let mut config = model(Some(level));
+            // `xhigh` 不在这类模型的内建档位里，要声明。
+            config.efforts = Some(vec![Effort::new(level)]);
             let llm = factory(&transport).build(&config, ModelRole::Main).unwrap();
             let mut driver = llm.begin_turn(request(&config)).await.unwrap();
             driver.next(RoundInput::First).await.unwrap();
@@ -1479,10 +1592,13 @@ mod tests {
 
     #[tokio::test]
     async fn an_adaptive_only_model_gets_adaptive_thinking_and_the_level_as_effort() {
-        for name in [
-            "claude-opus-5-5",
-            "claude/claude-opus-5-5",
-            "us.anthropic.claude-opus-5-5",
+        for (name, level, max_tokens) in [
+            ("claude-opus-5-5", "high", 56_000),
+            ("claude/claude-opus-5-5", "high", 56_000),
+            ("us.anthropic.claude-opus-5-5", "high", 56_000),
+            ("claude-opus-5-6", "xhigh", 60_000),
+            ("claude-sonnet-5-6", "low", 36_096),
+            ("claude-haiku-5.5", "max", 64_000),
         ] {
             let transport = ScriptedTransport::new(vec![Reply::raw(
                 200,
@@ -1491,19 +1607,15 @@ mod tests {
                     event(MESSAGE_STOP, r#"{}"#),
                 ],
             )]);
-            let mut config = model(Some("high"));
+            let mut config = model(Some(level));
             config.model = name.into();
             let llm = factory(&transport).build(&config, ModelRole::Main).unwrap();
             let mut driver = llm.begin_turn(request(&config)).await.unwrap();
             driver.next(RoundInput::First).await.unwrap();
             let body = &transport.bodies()[0];
             assert_eq!(body["thinking"], json!({ "type": "adaptive" }), "{name}");
-            assert_eq!(body["output_config"], json!({ "effort": "high" }), "{name}");
-            assert_eq!(
-                body["max_tokens"],
-                json!(24_000 + RESPONSE_HEADROOM),
-                "{name}"
-            );
+            assert_eq!(body["output_config"], json!({ "effort": level }), "{name}");
+            assert_eq!(body["max_tokens"], json!(max_tokens), "{name}");
         }
     }
 

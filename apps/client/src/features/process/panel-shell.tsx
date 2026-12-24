@@ -2,7 +2,7 @@ import { useRef, type CSSProperties, type ReactNode } from "react";
 import { ResizeEdge, usePanelWidth } from "./resize";
 
 /**
- * 对话右侧那一栏的外壳：过程面板和面板入口共用，宽度同一个（拖左边缘调、记在本机）。
+ * 对话右侧那一栏的外壳：过程面板和 bot 面板共用，宽度可拖左边缘调、记在本机。
  * >1180 占网格一列；≤1180 浮在对话上面；窄屏 ≤900 盖满整屏、从右滑入。
  */
 export function PanelShell({ label, children }: { label: string; children: ReactNode }) {

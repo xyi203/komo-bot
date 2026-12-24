@@ -64,7 +64,7 @@ test("主动看看、watchdog 与非派出的会话不进侧栏", () => {
   assert.deepEqual(visibleWorkers(list).map((x) => x.session), ["a"]);
 });
 
-test("单 Bot 平铺 worker：过滤隐藏项，按等你输入 → 运行中 → 未完成 → 已完成排序，同档按最近时间倒序", () => {
+test("单 Bot 平铺 worker：过滤隐藏项，按等你处理 → 运行中 → 没做完 → 已完成排序，同档按最近时间倒序", () => {
   const list = [
     w("done-old", "main", "returned", "done", { ended_at: "2026-12-20T08:00:00Z" }),
     w("run-old", "side1", "running", undefined, { started_at: "2026-12-20T09:00:00Z" }),

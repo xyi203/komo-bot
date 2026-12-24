@@ -1,4 +1,4 @@
-import { useConfigCheck, useConfigModels, useHealth, useMcp } from "@komo/api";
+import { actionableIssues, memoryProblem, useConfigCheck, useConfigModels, useHealth, useMcp, useMemoryStatus } from "@komo/api";
 import { useState, type ReactNode } from "react";
 import { Icon, type IconName } from "@/components/icon";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -78,18 +78,19 @@ export function SettingsDialog() {
   );
 }
 
-/** 哪几节有一项要处理：模型里有提供商缺密钥、连接里有服务器要登录或连不上、关于里配置有提醒或连不上 Gateway。 */
+/** 哪几节有一项要处理：通用里记忆服务没配或连不上、模型里有提供商缺密钥、连接里有服务器要登录或连不上、关于里配置有提醒或连不上 Gateway。 */
 function useSectionWarnings(): Record<SettingsSection, boolean> {
   const check = useConfigCheck();
   const models = useConfigModels();
   const mcp = useMcp();
   const health = useHealth();
+  const memory = useMemoryStatus();
   return {
-    general: false,
+    general: memoryProblem(memory.data) !== null,
     memory: false,
     models: !!models.data?.providers.some((p) => !p.key_set && !p.auth),
     connect: !!mcp.data?.servers.some((s) => s.enabled && (s.state === "needs_auth" || s.state === "failed")),
-    about: (check.data?.issues.length ?? 0) > 0 || health.isError,
+    about: actionableIssues(check.data?.issues ?? []).length > 0 || health.isError,
   };
 }
 

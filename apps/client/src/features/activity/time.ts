@@ -16,7 +16,7 @@ export function humanTime(iso: string, now = new Date()): HumanTime | null {
   return { kind: "earlier", date };
 }
 
-/** 列表行尾的相对时间（「3 天」「5h」）：一分钟内「刚刚」，一小时内按分钟，一天内按小时，30 天内按天，更早写日期。 */
+/** 列表行尾的相对时间（「3 天前」「5h ago」；只写「3 天」会被看成耗时）：一分钟内「刚刚」，一小时内按分钟，一天内按小时，30 天内按天，更早写日期。 */
 export type ShortAgo = { unit: "now" } | { unit: "min" | "hour" | "day"; n: number } | { unit: "date" };
 
 export function shortAgo(iso: string, now = Date.now()): ShortAgo | null {

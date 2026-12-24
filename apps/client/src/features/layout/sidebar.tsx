@@ -9,7 +9,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/compon
 import { BotAvatar } from "@/features/bots/bot-avatar";
 import { NewBotDialog } from "@/features/bots/new-bot-dialog";
 import { useSessionActions } from "@/features/sessions/session-actions";
-import { WorkerMark, workerPreview, workerTitle, workerTone } from "@/features/sessions/worker";
+import { WorkerMark, workerTitle, workerTone, workerToneLabel, workerToneText } from "@/features/sessions/worker";
 import { needsOwner, statusLabel } from "@/features/bots/model";
 import { openPalette } from "@/features/palette/store";
 import { openSettings, useSettingsState } from "@/features/settings/store";
@@ -18,7 +18,7 @@ import { readStored, writeStored } from "@/lib/storage";
 import { cn } from "@/lib/utils";
 import { isSilentReply } from "@/lib/silent-reply";
 import { m } from "@/paraglide/messages.js";
-import { ArchivedChats, ownedBy, SideChatRows, useNewChat, useSideChats } from "./bot-chat-list";
+import { ArchivedChats, chatRow, menuRoom, ownedBy, SideChatRows, useNewChat, useSideChats } from "./bot-chat-list";
 import { botRowLink, botTree, flatSingleWorkers, onMainChat, shouldExpandSingleWorkers, SINGLE_WORKER_LIMIT, visibleWorkers } from "./tree";
 import { expandId, useExpanded } from "./expand-memory";
 import { botKeyOf, isAutomationsPath } from "./paths";
@@ -27,8 +27,6 @@ import { useSettingsProblem } from "./settings-problem";
 const item =
   "relative flex h-[34px] w-full cursor-pointer items-center gap-2.5 rounded-control px-2.5 text-left text-body text-muted no-underline transition-colors hover:bg-hover hover:text-text";
 const on = "bg-active font-medium text-text";
-const chatRow =
-  "flex min-h-[34px] min-w-0 cursor-pointer items-center gap-2 rounded-control px-2.5 py-1.5 text-label leading-5 text-muted no-underline transition-colors hover:bg-hover hover:text-text";
 
 export { visibleWorkers };
 
@@ -220,7 +218,7 @@ function SingleBotBody({ bot, full, pathname, waiting }: { bot: BotRow; full: bo
           <div className="mt-4 flex flex-col gap-0.5">
             <div className="px-2.5 pb-1 text-small font-medium text-faint">{m.sidebar_sessions()}</div>
             {shownWorkers.map((worker) => (
-              <WorkerRow key={worker.session} bot={bot} worker={worker} current={current(worker)} compact />
+              <WorkerRow key={worker.session} bot={bot} worker={worker} current={current(worker)} />
             ))}
             {hasMore && (
               <button
@@ -239,7 +237,7 @@ function SingleBotBody({ bot, full, pathname, waiting }: { bot: BotRow; full: bo
           <ArchivedChats
             bot={bot}
             pathname={pathname}
-            workerRow={(worker) => <WorkerRow key={worker.session} bot={bot} worker={worker} archived compact current={current(worker)} />}
+            workerRow={(worker) => <WorkerRow key={worker.session} bot={bot} worker={worker} archived current={current(worker)} />}
           />
         </div>
       </div>
@@ -346,7 +344,7 @@ function BotChats({ bot, pathname }: { bot: BotRow; pathname: string }) {
   const sides = useSideChats(bot);
   const tree = botTree(visibleWorkers(activity.data?.workers ?? []), bot.session, sides.map((chat) => chat.id));
   const current = (worker: TaskSummary) => pathname === "/sessions/" + worker.session;
-  const workerRow = (worker: TaskSummary) => <WorkerRow key={worker.session} bot={bot} worker={worker} current={current(worker)} />;
+  const workerRow = (worker: TaskSummary) => <WorkerRow key={worker.session} bot={bot} worker={worker} derived current={current(worker)} />;
   return (
     <>
       {tree.main.map(workerRow)}
@@ -368,7 +366,7 @@ function BotChats({ bot, pathname }: { bot: BotRow; pathname: string }) {
 }
 
 /** 展开后的那一层：一条细竖线对着 bot 头像的中线（头像 32 宽、行左内边距 8，中线在 24），这是多 bot 侧栏里唯一的引导线。 */
-const guide = "mt-0.5 ml-6 flex flex-col gap-0.5 border-l border-control pl-2";
+const guide = "mt-0.5 ml-6 flex flex-col gap-0.5 border-l border-control pl-1";
 
 const botRowLinkClass = "grid min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2.5 py-2 pr-1 pl-2 text-text no-underline";
 
@@ -394,7 +392,7 @@ function FinishedWorkers({ bot, workers, current, row }: { bot: string; workers:
   if (!workers.length) return null;
   return (
     <>
-      <button type="button" aria-expanded={open} onClick={() => setExpanded(!open)} className={cn(chatRow, "w-full text-left text-faint narrow:min-h-10")}>
+      <button type="button" aria-expanded={open} onClick={() => setExpanded(!open)} className={cn(chatRow, "w-full text-left text-faint")}>
         <span className="grid size-4 shrink-0 place-items-center">
           <Icon name="right" className={cn("size-3 transition-transform", open && "rotate-90")} />
         </span>
@@ -405,21 +403,17 @@ function FinishedWorkers({ bot, workers, current, row }: { bot: string; workers:
   );
 }
 
-function WorkerRow({ bot, worker, current, archived = false, compact = false }: { bot: BotRow; worker: TaskSummary; current: boolean; archived?: boolean; compact?: boolean }) {
+/**
+ * worker 一行：图标带状态点、标题；要你管的（等你处理、没做完）行尾再写状态词，运行中只看状态点，把宽度留给标题。
+ * 时间不占行，和完整标题一起放在悬停说明里；「⋯」出现时才让出位置。
+ * `derived`：多个 bot 时挂在对话树里，字色比对话浅一档表示派生。
+ */
+function WorkerRow({ bot, worker, current, archived = false, derived = false }: { bot: BotRow; worker: TaskSummary; current: boolean; archived?: boolean; derived?: boolean }) {
   const navigate = useNavigate();
   const [menu, setMenu] = useState(false);
-  const when = worker.ended_at ?? worker.started_at;
   const tone = archived ? undefined : workerTone(worker.state, worker.outcome);
-  const preview = compact ? "" : workerPreview(worker.last_message);
   const title = workerTitle(worker.title, worker.handle);
-  const compactStatus =
-    compact && !archived && tone && tone !== "done"
-      ? tone === "waiting"
-        ? { text: m.worker_status_needs_input(), cls: "text-negative" }
-        : tone === "running"
-          ? { text: m.worker_status_running(), cls: "text-accent" }
-          : { text: m.worker_status_failed(), cls: "text-negative" }
-      : null;
+  const status = tone === "waiting" || tone === "failed" ? workerToneLabel(tone) : undefined;
   // 正开着它时归档 / 删除了：回派它的那段对话，没有就回 bot
   const actions = useSessionActions({ id: worker.session, title, worker: true, archived, running: worker.state === "running" }, () => {
     if (!current) return;
@@ -438,23 +432,12 @@ function WorkerRow({ bot, worker, current, archived = false, compact = false }: 
         to="/sessions/$sessionId"
         params={{ sessionId: worker.session }}
         aria-current={current ? "page" : undefined}
-        className={cn(
-          chatRow,
-          compact ? (compactStatus ? "items-start" : "items-center") : "items-start",
-          "pr-8 [@media(hover:none)]:pr-8",
-          archived ? "text-faint" : compact && "text-text",
-          current && "bg-active text-text",
-        )}
+        title={`${title}\n${formatChatTime(worker.ended_at ?? worker.started_at)}`}
+        className={cn(chatRow, menuRoom("worker", menu), archived ? "text-faint" : !derived && "text-text", current && "bg-active text-text")}
       >
-        <WorkerMark tone={tone} className={cn(compact ? (compactStatus ? "mt-0.5" : "") : "mt-0.5", archived && "text-faint")} />
-        <span className="min-w-0 flex-1">
-          <span className="block truncate">{title}</span>
-          {compactStatus && <span className={cn("block truncate text-small leading-4", compactStatus.cls)}>{compactStatus.text}</span>}
-          {preview && <span className="block truncate text-small leading-4.5 text-faint">{preview}</span>}
-        </span>
-        {!compact && (
-          <span className="shrink-0 text-small text-faint tabular-nums narrow:hidden group-focus-within/worker:invisible group-hover/worker:invisible">{formatChatTime(when)}</span>
-        )}
+        <WorkerMark tone={tone} className={cn(archived && "text-faint")} />
+        <span className="min-w-0 flex-1 truncate">{title}</span>
+        {status && <span className={`shrink-0 text-small ${workerToneText(tone)}`}>{status}</span>}
       </Link>
       <DropdownMenu open={menu} onOpenChange={setMenu}>
         <DropdownMenuTrigger asChild>
@@ -462,10 +445,7 @@ function WorkerRow({ bot, worker, current, archived = false, compact = false }: 
             name="more"
             size="sm"
             label={m.worker_menu({ title })}
-            className={cn(
-              "absolute right-1 size-6 rounded-full text-faint opacity-0 transition-opacity group-hover/worker:opacity-100 group-focus-within/worker:opacity-100 hover:bg-active focus-visible:opacity-100 data-[state=open]:opacity-100 narrow:absolute [@media(hover:none)]:opacity-100",
-              compact && !compactStatus ? "top-1/2 -translate-y-1/2" : "top-1.5",
-            )}
+            className="absolute top-1/2 right-1 size-6 -translate-y-1/2 rounded-full text-faint opacity-0 transition-opacity group-hover/worker:opacity-100 group-has-focus-visible/worker:opacity-100 hover:bg-active data-[state=open]:opacity-100 narrow:absolute [@media(hover:none)]:opacity-100"
           />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" size="compact" onCloseAutoFocus={(event) => event.preventDefault()}>

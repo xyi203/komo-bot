@@ -41,6 +41,10 @@ export function workerPreview(text: string | undefined): string {
 export const workerToneLabel = (tone: WorkerTone) =>
   tone === "running" ? m.goal_task_running() : tone === "waiting" ? m.goal_task_waiting() : tone === "failed" ? m.goal_task_not_completed() : m.worker_tone_done();
 
+/** 状态词的字色，和状态点一套：在等你琥珀、运行中陶土橙、没做完红；交回了的不强调。琥珀点做字对比度不够，字用深一档的 `pill-wait-ink`。 */
+export const workerToneText = (tone: WorkerTone | undefined) =>
+  tone === "waiting" ? "text-pill-wait-ink" : tone === "running" ? "text-accent" : tone === "failed" ? "text-negative" : "text-muted";
+
 /** 叠在图标右下角的小状态点；`ring` 是点外圈的底色（落在什么底上）。 */
 function Dot({ tone, ring }: { tone: WorkerTone | "idle"; ring: string }) {
   if (tone === "idle") return null;

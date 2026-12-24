@@ -49,7 +49,7 @@
   --radius-dialog: 16px;
 
   --font-sans: "Noto Sans", "Noto Sans SC", "PingFang SC", system-ui, sans-serif;
-  --font-mono: "Geist Mono", "Noto Sans Mono", ui-monospace, monospace;
+  --font-mono: "Noto Sans Mono", ui-monospace, monospace;
 
   --text-page-title: 24px;
   --text-page-title--line-height: 32px;

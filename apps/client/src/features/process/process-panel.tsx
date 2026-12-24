@@ -64,6 +64,8 @@ export function ProcessPanel({
   const now = useNow(live);
   const numbers = new Map(turns.map((t, i) => [t.run, i + 1]));
   const mine = changes.get(run);
+  // 这一轮没改文件时给一个去处：最近改过文件的那一轮
+  const changed = mine?.total ? undefined : turns.findLast((t) => (changes.get(t.run)?.total ?? 0) > 0)?.run;
 
   const firstUser = turn?.users[0]?.text ?? "";
   const report = workerReport(firstUser);
@@ -120,7 +122,13 @@ export function ProcessPanel({
             {turn ? <StepsTab turn={turn} parts={parts} streaming={delta} kids={kids} /> : null}
           </TabsContent>
           <TabsContent value="changes" className="outline-none">
-            <ChangesPage runs={mine ? [mine] : []} turnNumbers={numbers} ui={changesUi} />
+            {changed ? (
+              <button type="button" onClick={() => onRun(changed)} className="min-h-9 cursor-pointer text-label underline underline-offset-4 narrow:min-h-11">
+                {m.proc_latest_changes()}
+              </button>
+            ) : (
+              <ChangesPage runs={mine ? [mine] : []} turnNumbers={numbers} ui={changesUi} />
+            )}
           </TabsContent>
           <TabsContent value="trace" className="outline-none">
             <TraceView events={events} liveRuns={view.runs} tree={tree} ui={trace} focusRun={run} compact />

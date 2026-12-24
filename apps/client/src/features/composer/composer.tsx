@@ -47,9 +47,6 @@ export function Composer({
   const [text, setText] = useDraftText(sessionId);
   const area = useRef<HTMLTextAreaElement>(null);
   const form = useRef<HTMLFormElement>(null);
-  useLayoutEffect(() => {
-    if (!disabled && window.location.hash === "#composer-input") area.current?.focus();
-  }, [disabled]);
   const picker = useRef<HTMLInputElement>(null);
   const { drafts, add, remove, clear } = useAttachments(sessionId);
   // 带着草稿挂上来时按内容撑开高度（平时在 onChange 里撑）

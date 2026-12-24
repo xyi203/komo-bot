@@ -138,10 +138,13 @@ function attentionKey(item: ActivityAttention): string {
   }
 }
 
-function Section({ title, count, children, className }: { title: string; count?: number; children: ReactNode; className?: string }) {
+function Section({ title, count, dot, children }: { title: string; count?: number; dot?: boolean; children: ReactNode }) {
   return (
-    <section aria-label={title} className={cn("mt-8 first:mt-6", className)}>
-      <SectionTitle count={count}>{title}</SectionTitle>
+    <section aria-label={title} className="mt-8">
+      <SectionTitle count={count}>
+        {dot && <span aria-hidden="true" className="mr-2 inline-block size-2 rounded-full bg-wait-dot align-middle" />}
+        {title}
+      </SectionTitle>
       {children}
     </section>
   );
@@ -198,7 +201,7 @@ export function ActivityPage() {
         <div role="tablist" aria-label={m.nav_activity()} className="flex gap-x-6 border-b border-rule">
           {(["tracked", "done"] as const).map((key) => (
             <button key={key} type="button" role="tab" aria-selected={tab === key} onClick={() => setTab(key)}
-              className={cn("-mb-px flex min-h-11 cursor-pointer items-center gap-1.5 border-b-2 text-body", tab === key ? "border-accent font-medium text-text" : "border-transparent text-muted hover:text-text")}>
+              className={cn("-mb-px flex min-h-11 cursor-pointer items-center gap-1.5 border-b-2 text-body", tab === key ? "border-text font-medium text-text" : "border-transparent text-muted hover:text-text")}>
               {labels[key]}
               {counts[key] > 0 && <span className="text-small font-normal text-muted tabular-nums">{counts[key]}</span>}
             </button>
@@ -210,16 +213,12 @@ export function ActivityPage() {
           <>
             {!loading && attention.length === 0 && trackedCount > 0 && <p className="m-0 mt-6 text-body text-muted">{m.activity_nothing_needs_you()}</p>}
             {attention.length > 0 && (
-              <section aria-label={m.activity_attention()} className="mt-6 rounded-card bg-pill-wait-bg/45 p-4 shadow-[0_0_0_1px_var(--color-wait-dot)] narrow:-mx-1 narrow:p-3">
-                <h2 className="m-0 flex items-center gap-2 text-section-title font-semibold">
-                  <span aria-hidden="true" className="size-2.5 rounded-full bg-wait-dot" />
-                  {m.activity_attention()}
-                  <span className="text-body font-normal text-muted tabular-nums">{attention.length}</span>
-                </h2>
-                <ul className="m-0 mt-3 flex list-none flex-col gap-3 p-0">
+              // 不加底色和外框：里面的建议、介入本身就是卡，再套一层就是卡套卡；琥珀只留在标题前的点上
+              <Section title={m.activity_attention()} count={attention.length} dot>
+                <ul className="m-0 mt-3 flex list-none flex-col gap-5 p-0">
                   {attention.map((item) => <li key={attentionKey(item)}><AttentionCard item={item} /></li>)}
                 </ul>
-              </section>
+              </Section>
             )}
             {trackedItems.length > 0 && (
               <Section title={m.activity_section_items()} count={trackedItems.length}>

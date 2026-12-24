@@ -6,6 +6,7 @@ import type {
   ConfigCheckResponse,
   ConfigEditResponse,
   ConfigEnvResponse,
+  ConfigIssue,
   ConfigModelsResponse,
   ConfigReloadResponse,
   ConfigSettingsResponse,
@@ -108,12 +109,18 @@ export function useSkills() {
   return useQuery({ queryKey: configKeys.skills, queryFn: fetchSkills, ...fresh });
 }
 
+/**
+ * 要用户去处理的配置提醒。没配登录（`auth.oidc` 整节没写）不算：本机用本来就不需要登录，算进去黄点会一直亮着；
+ * 它仍列在「关于」的配置检查里。写了一半或写错的是 `auth.oidc.*` 各键，照算。
+ */
+export const actionableIssues = (issues: readonly ConfigIssue[]) => issues.filter((issue) => issue.key !== "auth.oidc");
+
 /** 配置检查的提醒条数（图标栏设置图标上的点用）：不像设置里那样每次都重读，几分钟取一次；取不到当没有。 */
 export function useConfigIssueCount(): number {
   const query = useQuery({
     queryKey: configKeys.check,
     queryFn: fetchConfigCheck,
-    select: (data) => data.issues.length,
+    select: (data) => actionableIssues(data.issues).length,
     retry: false,
     staleTime: 60_000,
     refetchInterval: 300_000,

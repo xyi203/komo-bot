@@ -2,6 +2,7 @@ import { useBotActivity, useSuggestions } from "@komo/api";
 import { SuggestionCard } from "@/features/bots/suggestion-card";
 import { uncarriedPending } from "@/features/conversation/suggestion-cards";
 import { AskCard } from "@/features/items/ask-card";
+import { workerToneText } from "@/features/sessions/worker";
 import { m } from "@/paraglide/messages.js";
 
 /**
@@ -17,7 +18,7 @@ export function PendingCards({ bot, carried }: { bot: string; carried: ReadonlyS
     <section aria-label={m.bot_panel_needs_you()} className="mt-6 flex flex-col gap-4">
       {asks.map((ask) => (
         <div key={`${ask.matter}:${ask.question.id}`}>
-          <p className="mt-0 mb-1.5 truncate text-small text-muted">{m.chat_pending_ask({ title: ask.title })}</p>
+          <p className={`mt-0 mb-1 truncate text-small ${workerToneText("waiting")}`}>{m.chat_pending_ask({ title: ask.title })}</p>
           <AskCard matter={ask.matter} question={ask.question} />
         </div>
       ))}

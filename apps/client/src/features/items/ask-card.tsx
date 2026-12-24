@@ -10,7 +10,7 @@ import { serverText } from "./model";
 import { FormError, Input } from "./parts";
 
 /**
- * 第二档动作卡（Duet 图 3 风格）：轻灰圆角问句块 + 无框纯白细边快捷胶囊行。
+ * 第二档动作卡：问句直接写在底上（不加灰底，免得和用户气泡、回执混成一片），下面紧跟白底细边的快捷胶囊行。
  * 点选就答复，答复会唤醒提问的会话。
  */
 export function AskCard({ matter, question }: { matter: string; question: ItemNote }) {
@@ -45,9 +45,7 @@ export function AskCard({ matter, question }: { matter: string; question: ItemNo
 
   return (
     <section aria-label={question.body} aria-busy={busy} className="min-w-0">
-      <div className="rounded-[16px] bg-raised/75 px-4 py-3 text-read leading-6 text-text [overflow-wrap:anywhere]">
-        {question.body}
-      </div>
+      <p className="m-0 text-read leading-6 font-medium text-text [overflow-wrap:anywhere]">{question.body}</p>
       {!!question.options?.length && (
         <div className="mt-2.5 flex flex-wrap items-center gap-2">
           {question.options.map((option) => {

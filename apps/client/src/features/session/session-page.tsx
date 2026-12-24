@@ -31,7 +31,6 @@ import { foldEvents, type Turn } from "@/features/conversation/model";
 import { carriedSuggestionIds } from "@/features/conversation/suggestion-cards";
 import { queuedRuns } from "@/features/conversation/queue";
 import { Thread } from "@/features/conversation/thread";
-import { PanelLauncher, type PanelEntry } from "@/features/process/panel-launcher";
 import { ProcessPanel } from "@/features/process/process-panel";
 import { waitingFor } from "@/features/activity/waiting";
 import { isArchived, isLive } from "@/features/sessions/model";
@@ -164,16 +163,11 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
 
   // 过程面板：开着、看哪一轮、哪个标签。换对话整页重挂，状态跟着清掉
   const [panel, setPanel] = useState<{ run: string; tab: ProcessTab } | null>(null);
-  // 面板入口（右上角侧栏开关）：右栏还没选面板时显示；选了就换成那个面板
-  const [launcher, setLauncher] = useState(false);
   const changes = useMemo(() => new Map((changesQuery.data?.runs ?? []).map((r): [string, RunChanges] => [r.run, r])), [changesQuery.data]);
   const memoryChanges = useMemo(() => new Map((memoryQuery.data?.runs ?? []).map((r): [string, RunMemoryChanges] => [r.run, r])), [memoryQuery.data]);
   const [openFiles, setOpenFiles] = useState<Record<string, boolean>>({});
   const [reviewAt, setReviewAt] = useState<string | null>(null);
-  const openProcess = useCallback((run: string, tab: ProcessTab = "steps") => {
-    setLauncher(false);
-    setPanel({ run, tab });
-  }, []);
+  const openProcess = useCallback((run: string, tab: ProcessTab = "steps") => setPanel({ run, tab }), []);
   const inspect = useCallback(
     (resultEvent: string) => {
       setPanel((prev) => prev && { ...prev, tab: "trace" });
@@ -187,44 +181,10 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
     (run: string, index: number) => {
       setOpenFiles((previous) => ({ ...previous, [`${run}:${index}`]: true }));
       setReviewAt(`cg-${run}-${index}`);
-      setLauncher(false);
       setPanel({ run, tab: "changes" });
     },
     [],
   );
-
-  // 入口里的几项：过程与轨迹定位到最近一轮，改动定位到最近改过文件的那一轮；浏览器只在桌面壳里有
-  const closeLauncher = useCallback(() => setLauncher(false), []);
-  const entries = useMemo<PanelEntry[]>(() => {
-    const turns = (view?.items ?? []).filter((item): item is Turn => item.kind === "turn");
-    const last = turns.at(-1)?.run;
-    const changed = turns.findLast((t) => (changes.get(t.run)?.total ?? 0) > 0)?.run;
-    const list: PanelEntry[] = [
-      { key: "p", icon: "steps", label: m.proc_title(), hint: last ? m.panel_process_hint() : m.panel_none_yet(), disabled: !last, onOpen: () => last && openProcess(last, "steps") },
-      {
-        key: "c",
-        icon: "diff",
-        label: m.proc_tab_changes(),
-        hint: changed ? m.panel_changes_hint() : last ? m.panel_no_changes() : m.panel_none_yet(),
-        disabled: !changed,
-        onOpen: () => changed && openProcess(changed, "changes"),
-      },
-      { key: "t", icon: "clock", label: m.proc_tab_trace(), hint: last ? m.panel_trace_hint() : m.panel_none_yet(), disabled: !last, onOpen: () => last && openProcess(last, "trace") },
-    ];
-    if (browserApi)
-      list.push({
-        key: "b",
-        icon: "globe",
-        label: m.browser_title(),
-        hint: showBrowser ? m.browser_close() : m.panel_browser_hint(),
-        active: showBrowser,
-        onOpen: () => {
-          setBrowserOpen(!showBrowser);
-          setLauncher(false);
-        },
-      });
-    return list;
-  }, [view, changes, browserApi, showBrowser, setBrowserOpen, openProcess]);
 
   // 全部未答复的介入：投进对话的提问按句柄认领自己那条（`ReplyView`）
   const interventions = pendingInterventions.data?.interventions ?? NO_INTERVENTIONS;
@@ -279,14 +239,16 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   // 还没说过一句话的会话：标题、输入框、常用操作一起居中（Grok 式空状态），发出第一句话后回到输入框在底部的样子
   const empty = status === "ready" && !!view && !view.items.length && !pending.length && !view.runs.size;
   const closePanel = () => setPanel(null);
-  const sideOpen = !!panel || launcher;
+  const sideOpen = !!panel;
+  // 右上角的开关直接打开执行记录，改动与轨迹在面板自己的标签里。落在最近在跑或有步骤的一轮（交回结果、闲聊的轮次没有步骤，
+  // 打开是空的），都没有就最后一轮；还没说过话时没有可看的，置灰
+  const turns = (view?.items ?? []).filter((item): item is Turn => item.kind === "turn");
+  const lastRun = (turns.findLast((t) => t.status === "running" || t.status === "queued" || t.process.length > 0) ?? turns.at(-1))?.run;
   const toggleSide = () => {
-    if (sideOpen) {
-      setPanel(null);
-      setLauncher(false);
-    } else setLauncher(true);
+    if (sideOpen) setPanel(null);
+    else if (lastRun) openProcess(lastRun);
   };
-  // bot 面板与过程面板、面板入口共用右栏：默认收起；过程面板或入口开着时让位，关掉它们又回来。worker 等会话给派它的那个 bot 的面板
+  // bot 面板与过程面板共用右栏：默认收起；过程面板开着时让位，关掉它又回来。worker 等会话给派它的那个 bot 的面板
   const panelBot = bot ?? parentBotRow;
   // 已加载的消息里建议卡带着的建议：末尾的待处理卡片不再重复列它们
   const panelBotId = panelBot?.id;
@@ -298,7 +260,6 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   const onBotPanelButton = () => {
     if (sideOpen) {
       setPanel(null);
-      setLauncher(false);
       openBotPanel();
     } else toggleBotPanel();
   };
@@ -331,9 +292,19 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
                 {needsYou && <span aria-hidden="true" className="absolute top-1 right-1 size-2 rounded-full bg-wait-dot shadow-[0_0_0_2px_var(--color-surface)]" />}
               </IconButton>
             )}
+            {browserApi && (
+              <IconButton
+                name="globe"
+                label={showBrowser ? m.browser_close() : m.browser_title()}
+                aria-pressed={showBrowser}
+                onClick={() => setBrowserOpen(!showBrowser)}
+                className={cn("narrow:size-11 narrow:after:inset-0", showBrowser && "bg-active text-text")}
+              />
+            )}
             <IconButton
               name="panel-right"
-              label={sideOpen ? m.panel_close() : m.panel_open()}
+              label={sideOpen ? m.panel_close() : lastRun ? m.panel_open() : m.panel_none_yet()}
+              disabled={!sideOpen && !lastRun}
               aria-expanded={sideOpen}
               onClick={toggleSide}
               className={cn("narrow:size-11 narrow:after:inset-0", sideOpen && "bg-active text-text")}
@@ -363,8 +334,6 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
               onRun={(run) => setPanel({ ...panel, run })}
               onClose={closePanel}
             />
-          ) : launcher ? (
-            <PanelLauncher entries={entries} onClose={closeLauncher} />
           ) : botPanelShown && panelBot ? (
             <BotPanel bot={panelBot} usage={{ spentUsd, priced: !!summary?.cost?.priced }} onClose={closeBotPanel} />
           ) : undefined

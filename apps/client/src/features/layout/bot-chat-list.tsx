@@ -9,7 +9,7 @@ import { IconButton } from "@/components/ui/icon-button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { errorText } from "@/lib/errors";
 import { useSessionActions } from "@/features/sessions/session-actions";
-import { ChatMark } from "@/features/sessions/worker";
+import { ChatMark, workerToneLabel, workerToneText } from "@/features/sessions/worker";
 import { formatChatTime } from "@/lib/format";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -22,8 +22,19 @@ import { m } from "@/paraglide/messages.js";
  * 标题在第一轮之后由 Gateway 按内容自动起（会话的临时标题换成模型起的）。
  */
 
-const row =
-  "flex min-h-[34px] min-w-0 cursor-pointer items-center gap-2 rounded-control px-2.5 py-1.5 text-label leading-5 text-muted no-underline transition-colors hover:bg-hover hover:text-text";
+export const chatRow =
+  "flex min-h-[34px] min-w-0 cursor-pointer items-center gap-2 rounded-control px-2.5 py-1.5 text-label leading-5 text-muted no-underline transition-colors hover:bg-hover hover:text-text narrow:min-h-10";
+
+/**
+ * 行尾「⋯」的位置：平时不占，标题用满整行；悬停、键盘聚焦、菜单开着、触屏（一直显示）时才让出来。
+ * 类名要整串写出来，Tailwind 才扫得到。
+ */
+export const menuRoom = (group: "chat" | "worker", open: boolean) =>
+  cn(
+    "[@media(hover:none)]:pr-8",
+    group === "chat" ? "group-hover/chat:pr-8 group-has-focus-visible/chat:pr-8" : "group-hover/worker:pr-8 group-has-focus-visible/worker:pr-8",
+    open && "pr-8",
+  );
 
 /** 这一行归不归这个 bot：老 Gateway 的行上没有 `bot`，那时只算给默认 bot。 */
 export const ownedBy = (chat: ChatRow, bot: BotRow) => (chat.bot ? chat.bot === bot.id : bot.default);
@@ -103,7 +114,7 @@ export function ArchivedChats({ bot, pathname, workerRow }: { bot: BotRow; pathn
   if (!count) return null;
   return (
     <>
-      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className={cn(row, "w-full text-left text-faint")}>
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className={cn(chatRow, "w-full text-left text-faint")}>
         <span className="grid size-4 shrink-0 place-items-center">
           <Icon name="right" className={cn("size-3 transition-transform", open && "rotate-90")} />
         </span>
@@ -133,11 +144,14 @@ function SideChatRow({ bot, chat, current, archived = false }: { bot: BotRow; ch
         setMenu(true);
       }}
     >
-      <Link to="/sessions/$sessionId" params={{ sessionId: chat.id }} aria-current={current ? "page" : undefined} className={cn(row, "pr-8", archived ? "text-faint" : "text-text", current && "bg-active text-text")}>
+      <Link to="/sessions/$sessionId" params={{ sessionId: chat.id }} aria-current={current ? "page" : undefined} title={chat.lastMessage ? `${title}\n${formatChatTime(chat.lastMessageAt)}` : title} className={cn(chatRow, menuRoom("chat", menu), archived ? "text-faint" : "text-text", current && "bg-active text-text")}>
         <ChatMark running={chat.running} waiting={chat.waiting} className={cn(archived && "text-faint")} />
         <span className="min-w-0 flex-1 truncate">{title}</span>
-        {chat.lastMessage && (
-          <span className="shrink-0 text-small text-faint tabular-nums group-focus-within/chat:invisible group-hover/chat:invisible">{formatChatTime(chat.lastMessageAt)}</span>
+        {chat.waiting ? (
+          <span className={`shrink-0 text-small ${workerToneText("waiting")}`}>{workerToneLabel("waiting")}</span>
+        ) : (
+          // 宽屏的侧栏窄，时间只在悬停说明里；手机上铺满一屏，放得下
+          chat.lastMessage && <span className="hidden shrink-0 text-small text-faint tabular-nums narrow:inline">{formatChatTime(chat.lastMessageAt)}</span>
         )}
       </Link>
       <DropdownMenu open={menu} onOpenChange={setMenu}>
@@ -146,7 +160,7 @@ function SideChatRow({ bot, chat, current, archived = false }: { bot: BotRow; ch
             name="more"
             size="sm"
             label={m.chat_menu({ title })}
-            className="absolute top-1/2 right-1 size-6 -translate-y-1/2 rounded-full text-faint opacity-0 transition-opacity group-hover/chat:opacity-100 group-focus-within/chat:opacity-100 hover:bg-active focus-visible:opacity-100 data-[state=open]:opacity-100 narrow:absolute [@media(hover:none)]:opacity-100"
+            className="absolute top-1/2 right-1 size-6 -translate-y-1/2 rounded-full text-faint opacity-0 transition-opacity group-hover/chat:opacity-100 group-has-focus-visible/chat:opacity-100 hover:bg-active data-[state=open]:opacity-100 narrow:absolute [@media(hover:none)]:opacity-100"
           />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" size="compact" onCloseAutoFocus={(event) => event.preventDefault()}>

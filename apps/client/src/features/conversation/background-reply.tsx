@@ -5,11 +5,12 @@ import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { Markdown } from "@/components/markdown";
 import { CopyButton } from "@/components/copy-button";
+import { Icon } from "@/components/icon";
 import type { ChatReceipt } from "./receipts";
 import { SuggestionCard } from "@/features/bots/suggestion-card";
 import { serverText } from "@/features/items/model";
 import { TextButton } from "@/features/items/parts";
-import { WorkerMark, workerTitle, workerTone } from "@/features/sessions/worker";
+import { WorkerMark, workerTitle, workerTone, workerToneText } from "@/features/sessions/worker";
 import { formatStamp } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
@@ -181,20 +182,26 @@ const OUTCOME: Record<TaskOutcome, () => string> = {
 /** 一轮回复下面的派出 / 定时回执（`GET /v1/sessions/{id}/receipts`）。 */
 export function RunReceipts({ receipts, kids }: { receipts: ChatReceipt[]; kids: readonly SessionSummary[] }) {
   const { session } = useConversation();
+  const workers = receipts.filter((receipt) => receipt.kind === "worker");
+  const others = receipts.filter((receipt) => receipt.kind !== "worker");
   return (
     <div className="mt-3 flex flex-col gap-2">
-      {receipts.map((receipt) =>
-        receipt.kind === "worker" ? (
-          <WorkerReceipt key={receipt.target} receipt={receipt} run={kids.find((kid) => kid.session === receipt.task?.session)?.current_run} />
-        ) : (
-          <AutomationReceipt key={receipt.target} receipt={receipt} session={session} />
-        ),
+      {/* 同一轮派出的 worker 合成一组，一个一行：回执只是索引，不该把下面等你回答的问题挤出屏幕 */}
+      {workers.length > 0 && (
+        <div className="divide-y divide-rule overflow-hidden rounded-card bg-surface shadow-ring">
+          {workers.map((receipt) => (
+            <WorkerReceipt key={receipt.target} receipt={receipt} run={kids.find((kid) => kid.session === receipt.task?.session)?.current_run} />
+          ))}
+        </div>
       )}
+      {others.map((receipt) => (
+        <AutomationReceipt key={receipt.target} receipt={receipt} session={session} />
+      ))}
     </div>
   );
 }
 
-const action = "inline-flex min-h-8 cursor-pointer items-center text-label text-muted no-underline hover:text-text hover:underline hover:underline-offset-3 narrow:min-h-11";
+const action = "inline-flex min-h-8 shrink-0 cursor-pointer items-center text-label text-muted no-underline hover:text-text hover:underline hover:underline-offset-3 narrow:min-h-11";
 
 function WorkerReceipt({ receipt, run }: { receipt: ChatReceipt; run?: string }) {
   const { session } = useConversation();
@@ -207,8 +214,16 @@ function WorkerReceipt({ receipt, run }: { receipt: ChatReceipt; run?: string })
   const title = workerTitle(task?.title || receipt.title);
   const unavailable = !task || task.state === "deleted";
   const running = task?.state === "running";
-  const state = unavailable ? m.worker_unavailable() : running ? m.goal_task_running() : task.state === "archived" ? m.session_archived_tag()
-    : task.outcome ? OUTCOME[task.outcome]() : task.state === "waiting" ? m.goal_task_waiting() : m.goal_task_ended();
+  const archived = task?.state === "archived";
+  const tone = task && workerTone(task.state, task.outcome);
+  // 在等你排在结局前面：上一次交回的结局还留着，但此刻要紧的是它在等你（和状态点同一个次序）
+  const state = unavailable ? m.worker_unavailable() : running ? m.goal_task_running() : archived ? m.session_archived_tag()
+    : task.state === "waiting" ? m.goal_task_waiting() : task.outcome ? OUTCOME[task.outcome]() : m.goal_task_ended();
+  // 轮数：在跑时是这一次到目前为止的，交回后是交回那次的（TaskSummary.rounds）；只有跑完才说「完成」。放在状态的悬停说明里
+  const rounds = task?.rounds;
+  const detail = unavailable ? undefined
+    : running ? [formatStamp(task.started_at), rounds !== undefined && m.worker_rounds({ count: rounds })].filter(Boolean).join(" · ")
+    : rounds !== undefined ? m.worker_rounds_done({ count: rounds }) : undefined;
   const stop = async () => {
     if (!task || stopping) return;
     setStopping(true);
@@ -224,33 +239,40 @@ function WorkerReceipt({ receipt, run }: { receipt: ChatReceipt; run?: string })
       setStopping(false);
     }
   };
+  const head = (
+    <>
+      <WorkerMark tone={tone} ring="shadow-[0_0_0_1.5px_var(--color-surface)]" />
+      <span className="line-clamp-2 min-w-0 flex-1 font-medium [overflow-wrap:anywhere]">{title}</span>
+      <span role="status" title={detail} className={`shrink-0 text-label ${unavailable || archived ? "text-muted" : workerToneText(tone)}`}>{state}</span>
+    </>
+  );
+  const row = "flex min-h-11 min-w-0 flex-1 items-center gap-2 py-2 pl-3.5 text-body leading-5 text-text";
   return (
-    <section aria-label={title} className="min-w-0 rounded-card bg-raised px-4 pt-3 pb-1 shadow-ring">
-      <div className="flex items-start gap-2 text-body leading-5">
-        <WorkerMark className="mt-0.5" tone={task && workerTone(task.state, task.outcome)} ring="shadow-[0_0_0_1.5px_var(--color-raised)]" />
-        <strong className="min-w-0 flex-1 font-medium [overflow-wrap:anywhere]">{title}</strong>
-        <span role="status" className="shrink-0 text-label text-muted">{state}</span>
-      </div>
-      {/* 轮数：在跑时是这一次到目前为止的，交回后是交回那次的（TaskSummary.rounds）；只有跑完才说「完成」 */}
-      {running && <p className="mt-2 text-label text-muted">{formatStamp(task.started_at)}{task.rounds !== undefined && ` · ${m.worker_rounds({ count: task.rounds })}`}</p>}
-      {!running && !unavailable && task.rounds !== undefined && <p className="mt-2 text-label text-muted">{m.worker_rounds_done({ count: task.rounds })}</p>}
-      {result && !collapsed && <Markdown text={result} className="compact mt-2 [overflow-wrap:anywhere]" />}
-      <div className="mt-1 flex flex-wrap items-center gap-x-4">
-        {/* 进 worker 自己的会话（它的对话和执行步骤）。派它的这一轮主对话的执行步骤在卡片下面那行「查看执行步骤」，
-            卡片里不再放一个同样打开 openProcess(receipt.run) 的「执行步骤」 */}
-        {!unavailable && <Link to="/sessions/$sessionId" params={{ sessionId: task.session }} className={action}>{m.worker_details()}</Link>}
-        {running && <button type="button" className={action} disabled={stopping} onClick={() => void stop()}>{stopping ? m.worker_stopping() : m.worker_stop()}</button>}
-        {!unavailable && !running && task.state !== "archived" && (
-          <Link to="/sessions/$sessionId" params={{ sessionId: task.session }} hash="composer-input" className={action}>{m.worker_followup()}</Link>
+    <section aria-label={title} className="min-w-0">
+      <div className={cn("flex items-center gap-x-3 pr-3.5", !unavailable && "transition-colors hover:bg-hover-on-white")}>
+        {/* 停止、展开结果是单独的按钮，不能套在链接里，所以链接只铺满它们左边 */}
+        {unavailable ? (
+          <div className={row}>{head}</div>
+        ) : (
+          <Link to="/sessions/$sessionId" params={{ sessionId: task.session }} title={m.worker_details()} className={`${row} no-underline focus-visible:-outline-offset-2`}>
+            {head}
+            {!running && !result && <Icon name="right" className="size-3.5 text-faint" />}
+          </Link>
         )}
-        {result && !collapsed && <CopyButton text={result} label={m.copy_answer()} />}
+        {running && <button type="button" className={action} disabled={stopping} onClick={() => void stop()}>{stopping ? m.worker_stopping() : m.worker_stop()}</button>}
         {result && (
-          <button type="button" className={`${action} ml-auto`} aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}>
+          <button type="button" className={action} aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}>
             {collapsed ? m.worker_expand() : m.bg_hide()}
           </button>
         )}
       </div>
-      {error && <p role="alert" className="pb-2 text-label text-negative">{error}</p>}
+      {result && !collapsed && (
+        <div className="pr-3.5 pb-1.5 pl-9.5 max-[600px]:pl-3.5">
+          <Markdown text={result} className="compact [overflow-wrap:anywhere]" />
+          <CopyButton text={result} label={m.copy_answer()} className="-ml-1.5" />
+        </div>
+      )}
+      {error && <p role="alert" className="m-0 px-3.5 pb-2 text-label text-negative">{error}</p>}
     </section>
   );
 }

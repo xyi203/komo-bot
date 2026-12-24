@@ -136,7 +136,7 @@ function MemoryServiceRow() {
   ) : !first ? (
     " "
   ) : !first.provider ? (
-    m.memory_service_none()
+    <span className="text-pill-wait-ink">{m.memory_service_none()}</span>
   ) : first.error ? (
     <span className="text-negative">{m.memory_service_down({ url: first.url ?? "", message: first.error })}</span>
   ) : (

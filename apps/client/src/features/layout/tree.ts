@@ -75,7 +75,7 @@ function workerTime(worker: Pick<TaskSummary, "started_at" | "ended_at">): numbe
 
 /**
  * 单 Bot 模式平铺的后台执行列表：过滤掉隐藏/非派出会话，不再按主/支线分组，也不拆成折叠的「已完成」。
- * 顺序：等你输入 → 运行中 → 未完成/受阻 → 已完成/空闲；同档按最近时间倒序。
+ * 顺序：等你处理 → 运行中 → 没做完/受阻 → 已完成/空闲；同档按最近时间倒序。
  */
 export function flatSingleWorkers(workers: readonly TaskSummary[]): TaskSummary[] {
   return visibleWorkers(workers)

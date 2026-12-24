@@ -5,7 +5,7 @@
 //! 没有它，钩子沿 `komo.task.parent` 回退到父的。
 
 use komo_kernel::durable::{ConversationId, DocumentAddress, DocumentScope, Storage, SubmissionId};
-use komo_runtime::durable::harness::{Harness, task_doc};
+use komo_runtime::durable::harness::{Harness, RunControl, task_doc};
 use komo_runtime::durable::{DurableError, Tx};
 use serde::{Deserialize, Serialize};
 
@@ -132,10 +132,17 @@ pub async fn running(
     storage: &dyn Storage,
     conversation: ConversationId,
 ) -> Result<Option<SubmissionId>, DurableError> {
-    Ok(Harness::live(storage, conversation)
+    Ok(live_run(storage, conversation)
         .await?
-        .run
         .and_then(|run| run.inputs.first().copied()))
+}
+
+/// `conversation` 此刻在跑的 Run。
+pub async fn live_run(
+    storage: &dyn Storage,
+    conversation: ConversationId,
+) -> Result<Option<RunControl>, DurableError> {
+    Ok(Harness::live(storage, conversation).await?.run)
 }
 
 pub fn address(conversation: ConversationId) -> DocumentAddress {

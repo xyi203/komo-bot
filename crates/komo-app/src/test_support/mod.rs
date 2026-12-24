@@ -137,6 +137,7 @@ pub fn sample_snapshot() -> ConfigSnapshot {
                 CatalogModel::Completion {
                     name: "main".into(),
                     model_provider: None,
+                    fallback: None,
                     config: model.clone(),
                 },
             )]),

@@ -972,6 +972,19 @@ model = "qwen3-embedding:0.6b"
         .unwrap();
         assert!(config.contains("[model.opus]"), "{config}");
         assert!(config.contains("name = \"Sol 新\""), "{config}");
+        // 表单里没有的键（备用模型）改别的键时留着。
+        let config = config.replace(
+            "[model.\"magpie-sol\"]\n",
+            "[model.\"magpie-sol\"]\nfallback = \"opus\"\n",
+        );
+        let kept = set_provider_models(
+            &config,
+            &agents,
+            "magpie",
+            &[row("magpie-sol", "codex/gpt-7"), row("opus", "claude/opus")],
+        )
+        .unwrap();
+        assert!(kept.contains("fallback = \"opus\""), "{kept}");
         let config = set_provider_models(
             &config,
             &agents,

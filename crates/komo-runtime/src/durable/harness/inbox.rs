@@ -692,6 +692,7 @@ pub async fn start_run(
         started_at: tx.now(),
         truncations: 0,
         continued: Vec::new(),
+        fallback: false,
     });
     Ok(task)
 }

@@ -229,6 +229,8 @@ pub(super) struct ModelSection {
     pub efforts: Option<Vec<String>>,
     pub timeout_secs: Option<u64>,
     pub context_window: Option<u64>,
+    /// 额度用完或连着失败时换用的另一个 `[model.<alias>]`。
+    pub fallback: Option<String>,
     pub price: Option<ModelPriceSection>,
 }
 
@@ -301,6 +303,7 @@ pub(super) struct ExecutionSection {
     pub worker_script_timeout_max_secs: Option<u64>,
     pub hidden_run_retention_days: Option<u32>,
     pub worker_retention_days: Option<u32>,
+    pub cron_max_rounds: Option<u32>,
 }
 
 impl ExecutionSection {
@@ -328,6 +331,7 @@ impl ExecutionSection {
             worker_retention_days: self
                 .worker_retention_days
                 .unwrap_or(base.worker_retention_days),
+            cron_max_rounds: self.cron_max_rounds.unwrap_or(base.cron_max_rounds),
         }
     }
 }
@@ -845,6 +849,7 @@ fn assemble_catalog(
         let entry = CatalogModel::Completion {
             name,
             model_provider,
+            fallback: section.fallback.map(|alias| alias.trim().to_string()),
             config: ModelConfig {
                 context_window: section.context_window,
                 price: section.price.map(|p| ModelPrice {

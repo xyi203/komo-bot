@@ -188,6 +188,7 @@ impl AgentHooks for Hooks {
                 context_window: None,
                 price: None,
             },
+            fallback: None,
             budget: RunBudget::default(),
             cache_key: None,
             max_output_tokens: None,

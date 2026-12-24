@@ -859,7 +859,7 @@ fn line_messages_project_in_entry_order_and_backfill_equals_live() {
 /// 等额度的那句说明是一轮中途说的，挂在那一轮下；别的来源的话在同一个位置照旧不挂。
 #[test]
 fn the_quota_notice_belongs_to_its_run() {
-    for (source, owned) in [("quota", true), ("cron", false)] {
+    for (source, owned) in [("quota", true), ("fallback", true), ("cron", false)] {
         let entries = [
             user(2, "q1"),
             entry(4, "main.reply").with_data(json!({"text": "说明", "source": source})),

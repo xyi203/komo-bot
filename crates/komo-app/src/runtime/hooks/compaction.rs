@@ -18,12 +18,14 @@ pub(super) fn build(
     config: &ConfigSnapshot,
     resolved: &Resolved,
     model: komo_kernel::types::model::ModelConfig,
+    fallback: Option<String>,
 ) -> CompactionSetup {
     let (enabled, settings) = settings_for(&config.compaction, resolved.is_task());
     CompactionSetup {
         enabled,
         settings,
         model,
+        fallback,
         prompt: SummaryPrompt {
             system: SUMMARY_INSTRUCTIONS.to_owned(),
             instructions: SUMMARY_REQUEST.to_owned(),

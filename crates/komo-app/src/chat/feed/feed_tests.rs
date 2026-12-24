@@ -249,6 +249,7 @@ async fn write_live(
                         started_at: 0,
                         truncations: 0,
                         continued: Vec::new(),
+                        fallback: false,
                     }),
                     generation: Some(GenerationLive {
                         attempt: 1,

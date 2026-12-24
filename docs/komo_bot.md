@@ -463,13 +463,15 @@ komo context working
 
 **插话 = steer 输入。** 顺序执行的代价是"在跑的时候说一句话要等它跑完"，所以收件箱里的 steer 在**一轮的调用全部收尾之后、下一次请求模型之前**（postTools boundary）并进当前 run，followUp 在 final boundary 才放（`docs/storage-durable.md` §4.3）。谁带 steer：HTTP（网页）的 `interject: true`（`!` 命令不带）、聊天渠道同一 peer 的普通消息（`WhenBusy::Steer`，宿主 run 是别的 peer 起的就排在后面——回复要投回各自的对端）、无契约的任务追问、`task` 交回的结果、监听的事件与结束消息。后两类是**内部输入**（`internal` 标记，entry kind `task.result` / `monitor.event` / `monitor.end`）：取消或失败不撤它们（结果丢了就没人转告用户），这是对 pi 的有意偏离（`docs/storage-durable.md` §13.2）。**取消只停当前一轮**（`/cancel`、Esc = `Harness::abort_run`）：run 任何非正常收尾（取消、模型失败、预算、faulted、orphan）时，**同一次提交**里结束 run 并按 final boundary 放置收件箱里排着的全部项（先 write，再内部与用户输入按 ID 序，各按队列模式；`OneAtATime` 时每种取第一项，余下留给后继 run 自己的 boundary），有输入就起后继 run——"前一轮怎么结束都不挡后面的消息"，没有"run 结束了、后继没起"的崩溃窗口。排队中的单条用 `Harness::withdraw`；删除会话用 `abort_conversation`（先撤用户输入，§8.10）。被并进来的输入在回放里**就在并入的那一刻**：上一轮的结果之后、下一轮回复之前，前缀只追加，提示缓存照样命中。多个操作者在同一个话题里同时说话会并进同一条 run（并入只比较 peer，不比较发送者）：`allow_tenant = true`（§11.3）时同事在别人正在跑的话题里补一句，这句并进当前回答；权限上没有差别，要分开时并入条件加上发送者即可。被并走的聊天消息，回复卡片要收尾：看客收到 `RunAbsorbed`，飞书把"处理中"卡片 PATCH 成灰色的"已并入正在进行的回答"，找不到卡片就什么都不发；Telegram / 微信直接视为已处理。
 
-Gateway 设置活动执行时限、输出长度和子进程并发预算。总轮数默认不设上限：任何一个数在真活上都会撞到，撞上就是一次失败的 Run；停一条 Run 靠取消，单个 Cron Job 要上限用自己的 `max_rounds`（§10）；预算（轮数、token）记在 `komo.live.run`，重启不重置，撞上预算的未答原因是 `budget`。**打转只提醒、不停**（2026-11-19）：`prepare` 从上下文末尾往前数同一个调用（名字与参数都相同）连了几次（工具结果、system 跳过；没有调用的 assistant 回复或任何 user 消息截断这一串），到 6 次就在这次请求末尾补一条 `komo.nudge`（user 消息：结果不会变，等事情发生用 `monitor`，否则换办法或停下说明；`data.count`）。提醒本身截断这一串，所以重试再进 `prepare` 不会重复补，模型不理会就每再连 6 次提醒一次。无人值守的 Cron / monitor Run 靠它少烧一些 token，真停仍靠取消或 `max_rounds`。
+Gateway 设置活动执行时限、输出长度和子进程并发预算。对话与 worker 的总轮数默认不设上限：任何一个数在真活上都会撞到，撞上就是一次失败的 Run；停一条 Run 靠取消。定时任务自己的会话没人看着，默认最多 100 轮（2026-12-24，`[execution] cron_max_rounds`，0 = 不限），单个 Job 写了 `max_rounds`（§10）以它为准，它派出的 worker 不受限；预算（轮数、token）记在 `komo.live.run`，重启不重置，撞上预算的未答原因是 `budget`。**打转只提醒、不停**（2026-11-19）：`prepare` 从上下文末尾往前数同一个调用（名字与参数都相同）连了几次（工具结果、system 跳过；没有调用的 assistant 回复或任何 user 消息截断这一串），到 6 次就在这次请求末尾补一条 `komo.nudge`（user 消息：结果不会变，等事情发生用 `monitor`，否则换办法或停下说明；`data.count`）。提醒本身截断这一串，所以重试再进 `prepare` 不会重复补，模型不理会就每再连 6 次提醒一次。无人值守的 Cron / monitor Run 靠它少烧一些 token，真停仍靠取消或 `max_rounds`。
 
 普通工具失败作为结果交给模型修正；模型回复截断或调用参数未收齐时不能开始执行。远端写入结果不明时停止自动重试，结果连同判断方法交给模型，由它核对目标后决定重做还是往下走（§8.6）。
 
 **退避只用于可以安全重试的失败**：限流、连不上、5xx（`retry_cause` 分得开）。`retry` 阶段把次数与到点时刻持久化在 checkpoint（`until`）：2 s 起步指数退避、单次封顶 60 s、第 10 次失败才 `failed`，连续退避约 5 分钟；等退避时不占着 run 之外的任何东西；模型成功回了一轮就清零（下一个 generation 从 attempt 1 起）；重启不重置预算。429 带了 `Retry-After`（`retry-after-ms` 优先，其次 `retry-after` 的秒数；HTTP 日期形式不认）时，三家无状态适配器报 `LlmError::Throttled { retry_after_ms }`，这一次退避取 `max(指数退避, Retry-After)`；没带照指数退避。不加抖动：单操作者实例没有多客户端齐射的问题，且退避表被测试钉成精确值。工具那一侧"结果不明"**不能**用退避：那是副作用有没有发生都不知道，交给模型判断（§8.6）。
 
 **额度用完单独走一路，挂着等恢复**（2026-12-16，`harness/quota.rs`；取代原先 Retry-After 封顶 10 分钟、仍吃重试次数的做法）：429 的 `Retry-After` 超过 10 分钟就当成套餐额度用完（magpie 默认把到用量窗口重置为止的整段时间告诉 agent）。不吃重试次数，每 10 分钟探一次而不是一觉睡到重置，所以中途换模型、加账号、提前重置都在下一次探测生效；从第一次撞上算起最多等 24 小时，恢复时刻超出的马上以 `model_error` 失败并写明何时恢复。等待状态在 checkpoint（`quotaSince`）里，重启接着等；可以照常停止这一轮。开头在对话里说一句（`main.reply` 展示条目，没有 `model`，不进上下文），之后的探测不再添条目。压缩的摘要请求同样处理，空闲压缩除外（撞上就照旧退避、放弃）。只认 `Retry-After`：额度用完却不带它的 provider 仍按次数退避。
+
+**备用模型**（2026-12-24，`harness/fallback.rs`；默认不开）：`[model.<alias>] fallback` 指定另一个 alias 之后，这个模型额度用完（不论要等多久）就马上换，不再挂着等；能重试的失败连着 3 次（限流、连不上、5xx、超时）也换。请求本身被拒（401、403、参数错误）和模型拒答不换，免得把配置错误盖住。换了之后重试从头数，用备用模型自己的 effort 与窗口，压缩阈值与摘要跟着它；对话里说一句（`main.reply`，不进上下文）。每条 Run 只换一次，备用的也用不了就照上面两条等或失败；下一条 Run 先试原来的模型。"已换"记在 `komo.live.run.fallback`，和失败记录、下一个 checkpoint 同一次提交，重启后接着用备用的。有一轮在等的压缩同样会换，手动与空闲压缩不属于任何 Run，不换。换到哪个由 App 在每次 `prepare` 解析，Runtime 只决定时机。注意：换到别家的模型，这段对话的内容就会发给那一家。
 
 普通追问可以作为 assistant 回复结束本轮；用户下一条输入开启同一 Session 的新 Run。没有工具审批（§7）；需要人回答的只有 faulted 的任务（§7.5），回答通常来自聊天渠道（§11）。
 
@@ -1122,6 +1124,7 @@ Axum 已提供 SSE 响应；toasty 的 turso 驱动提供连接与事务，MVCC 
 | `model_providers.<name>` | 一组可复用的 `base_url`、`api_backend`、`env_key` 与超时默认值 |
 | `model_providers.<name>.name` | 可选，设置页显示的名字；运行时不读，没写就显示 id |
 | `model.<alias>`          | 一项模型；`type = "completion"` 或 `"embedding"`，可覆盖 provider 的任一连接字段 |
+| `model.<alias>.fallback` | 可选，这个模型用不了时换用的另一个 alias（§8.5）；不能是自己，指的 alias 不存在则配置无效 |
 | `auth`                   | 凭证不走 `.env` 变量，走另一种机制；目前只有 `"chatgpt"`（ChatGPT 账号 OAuth，给 Codex 模型用）。与 `env_key` 互斥，只允许 `api_backend = "responses"`（下方单独一段） |
 | `models.default`         | 默认对话模型 alias；Session / Cron 的 `model` 参数也使用 alias |
 | `models.main`            | 主对话这一段会话用的 completion alias（2026-11-14，`docs/redesign.md` §2.3）；省略时使用 `models.default`。优先级：会话里 sticky 的模型 > `models.main`（只对主对话）> Agent 的 `model` > `models.default`；支线、任务、定时会话不看它。写了不存在或非 completion 的 alias 配置判无效；设置白名单里 `models.main` 可改可清 |
@@ -1148,6 +1151,8 @@ name = "union-alpha"
 # 省略 = 问 provider 的 /models；provider 不报（比如只回 id 的代理）就得写上。
 context_window = 200000
 effort = "medium"
+# 可选：额度用完或连着失败时，这一轮换用这个 alias（§8.5）。不写就不换。
+# fallback = "memory"
 
 [model.memory]
 type = "completion"
@@ -1206,6 +1211,9 @@ model_result_bytes = 30720
 # 到这里才终止进程组）。命令型 Cron Job 仍是 bash 默认的 120 秒。
 # 热生效，对下一轮调用立即生效。省略 = 1800。
 call_timeout_secs = 1800
+# 定时任务每次运行最多跑几轮模型，到了就停下并按失败报告。任务自己写了 max_rounds 以它为准；
+# 对话与 worker（包括定时任务派的）不受它管。热生效。0 = 不限。省略 = 100。
+cron_max_rounds = 100
 # 对话会话里的 bash 跑过这么久还没完，就自动转到后台：这次调用先返回「已转后台 #id」，跑完时
 # 退出码与输出尾部作为一条消息交回会话（docs/monitor.md §8）。任务会话与 Cron 的 Run 不转。
 # `shell` 提交（原 TUI 的 `!` 命令）用同一个阈值转后台，跑完以一条 shell.command 进历史（不交回、不起模型 Run）。

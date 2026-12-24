@@ -254,6 +254,7 @@ impl GenerationTask {
             },
             cache_key: setup.cache_key.clone(),
             max_output_tokens: setup.max_output_tokens,
+            fallback: setup.fallback,
             quota_since,
         };
         let budget = setup.budget;

@@ -3,11 +3,12 @@ import type { ReactNode } from "react";
 import { Icon, type IconName } from "@/components/icon";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { IconButton } from "@/components/ui/icon-button";
+import { usePhone } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { AdvancedSection } from "./sections/advanced-section";
 import { ConnectSection } from "./sections/connect-section";
-import { GeneralSection } from "./sections/general-section";
+import { GeneralSection, PhoneHome } from "./sections/general-section";
 import { MemorySection } from "./sections/memory-section";
 import { ModelsSection } from "./sections/models-section";
 import { closeSettings, SETTINGS_SECTIONS, selectSettingsSection, useSettingsState, type SettingsSection } from "./store";
@@ -39,10 +40,12 @@ const BODIES: Record<SettingsSection, () => ReactNode> = {
 /**
  * 设置（docs/web.md §15）：居中的弹窗，左边几个大类，右边大标题和一组一组的卡片，一行一项。常用的在前四类，
  * 平时用不到的（Gateway 地址、配置检查、环境变量……）都在「高级」。单个 bot 的设置不在这里，从它的资料页进。
- * 弹窗关着时不挂载内容，所以每次打开都重读、没提交的表单随关闭丢掉。手机上铺满全屏，分类变成顶上一条横滑的药丸。
+ * 弹窗关着时不挂载内容，所以每次打开都重读、没提交的表单随关闭丢掉。手机上从底部升起，先是一张列表（账号、几个大类的入口、通用的几项），点进去一类一屏，左上角返回。
  */
 export function SettingsDialog() {
   const { open, section } = useSettingsState();
+  const phone = usePhone();
+  const home = phone && section === "general";
   return (
     <Dialog open={open} onOpenChange={(next) => !next && closeSettings()}>
       {open && (
@@ -53,20 +56,39 @@ export function SettingsDialog() {
             event.preventDefault();
             (event.currentTarget as HTMLElement).focus();
           }}
-          className="grid h-[min(720px,calc(100dvh-48px))] w-[min(940px,calc(100vw-48px))] grid-cols-[224px_minmax(0,1fr)] bg-surface max-[900px]:grid-cols-[176px_minmax(0,1fr)] max-[600px]:h-dvh max-[600px]:w-screen max-[600px]:grid-cols-1 max-[600px]:grid-rows-[auto_minmax(0,1fr)] max-[600px]:rounded-none max-[600px]:shadow-none"
+          className="grid h-[min(720px,calc(100dvh-48px))] w-[min(940px,calc(100vw-48px))] grid-cols-[224px_minmax(0,1fr)] bg-surface max-[900px]:grid-cols-[176px_minmax(0,1fr)] max-[600px]:top-auto max-[600px]:bottom-0 max-[600px]:left-0 max-[600px]:h-[calc(100dvh-max(0.75rem,env(safe-area-inset-top)))] max-[600px]:w-screen max-[600px]:translate-none max-[600px]:grid-cols-1 max-[600px]:grid-rows-[auto_minmax(0,1fr)] max-[600px]:rounded-b-none max-[600px]:data-[state=open]:animate-[sheet-up_280ms_var(--ease-out-expo)]"
         >
           <DialogTitle className="sr-only">{m.settings_title()}</DialogTitle>
           <DialogDescription className="sr-only">{m.settings_title()}</DialogDescription>
-          <div className="absolute top-5 right-5 z-10 max-[600px]:top-[max(0.375rem,env(safe-area-inset-top))] max-[600px]:right-2">
-            <IconButton name="x" label={m.settings_close()} onClick={closeSettings} className="size-9 bg-surface max-[600px]:size-11" />
-          </div>
-          <Side section={section} />
+          {phone ? (
+            <header className="grid h-17 grid-cols-[2.75rem_minmax(0,1fr)_2.75rem] items-center px-4">
+              {home ? (
+                <IconButton name="x" label={m.settings_close()} onClick={closeSettings} className={sheetButton} />
+              ) : (
+                <IconButton name="left" label={m.settings_back()} onClick={() => selectSettingsSection("general")} className={sheetButton} />
+              )}
+              <span aria-hidden="true" className="truncate text-center text-body font-semibold">{home ? m.settings_title() : LABELS[section]()}</span>
+            </header>
+          ) : (
+            <>
+              <div className="absolute top-5 right-5 z-10">
+                <IconButton name="x" label={m.settings_close()} onClick={closeSettings} className="size-9 bg-surface" />
+              </div>
+              <Side section={section} />
+            </>
+          )}
           <div
             id="settings-main"
             key={section}
             className="min-h-0 min-w-0 overflow-y-auto overscroll-contain px-10 pb-10 max-[900px]:px-6 max-[600px]:px-4 max-[600px]:pb-[calc(1.5rem+var(--safe-bottom))]"
           >
-            {BODIES[section]()}
+            {home ? (
+              <PhoneHome>
+                <SectionRows />
+              </PhoneHome>
+            ) : (
+              BODIES[section]()
+            )}
           </div>
         </DialogContent>
       )}
@@ -90,12 +112,29 @@ function useSectionWarnings(): Record<SettingsSection, boolean> {
   };
 }
 
+const sheetButton = "size-11 bg-card text-text shadow-ring narrow:after:inset-0";
+
+const WarningDot = () => <span role="img" aria-label={m.settings_needs_attention()} title={m.settings_needs_attention()} className="ml-auto size-2 shrink-0 rounded-full bg-wait-dot" />;
+
+/** 手机设置首页里几个大类的入口，一行一个。 */
+function SectionRows() {
+  const warnings = useSectionWarnings();
+  return SETTINGS_SECTIONS.filter((key) => key !== "general").map((key) => (
+    <button key={key} type="button" onClick={() => selectSettingsSection(key)} className="flex min-h-14 w-full cursor-pointer items-center gap-3 border-b border-rule text-left text-read last:border-b-0">
+      <Icon name={ICONS[key]} className="size-4.5 shrink-0" />
+      <span className="min-w-0 flex-1 truncate">{LABELS[key]()}</span>
+      {warnings[key] && <WarningDot />}
+      <Icon name="right" className="size-4 shrink-0 text-faint" />
+    </button>
+  ));
+}
+
 function Side({ section }: { section: SettingsSection }) {
   const warnings = useSectionWarnings();
   return (
     <nav
       aria-label={m.settings_nav()}
-      className="flex min-h-0 flex-col gap-1 border-r border-rule p-3 max-[600px]:flex-row max-[600px]:overflow-x-auto max-[600px]:border-r-0 max-[600px]:py-2 max-[600px]:pt-[max(0.5rem,env(safe-area-inset-top))] max-[600px]:pr-14 max-[600px]:[scrollbar-width:none]"
+      className="flex min-h-0 flex-col gap-1 border-r border-rule p-3"
     >
       {SETTINGS_SECTIONS.map((key) => (
         <button
@@ -108,9 +147,9 @@ function Side({ section }: { section: SettingsSection }) {
             key === section && "bg-active hover:bg-active",
           )}
         >
-          <Icon name={ICONS[key]} className="size-4.5 shrink-0 max-[600px]:hidden" />
+          <Icon name={ICONS[key]} className="size-4.5 shrink-0" />
           <span className="truncate">{LABELS[key]()}</span>
-          {warnings[key] && <span role="img" aria-label={m.settings_needs_attention()} title={m.settings_needs_attention()} className="ml-auto size-2 shrink-0 rounded-full bg-wait-dot" />}
+          {warnings[key] && <WarningDot />}
         </button>
       ))}
     </nav>

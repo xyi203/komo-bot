@@ -252,5 +252,7 @@ else
 fi
 
 if [[ ":$PATH:" != *":${INSTALL_DIR}:"* ]]; then
-    warn "${INSTALL_DIR} 不在 PATH 里，先把它加进 shell 配置，才好在哪儿都用 komo。"
+    warn "${INSTALL_DIR} 不在 PATH 里，先把下面这行加进 shell 配置（~/.zshrc 或 ~/.bashrc），再开一个新终端："
+    printf '  export PATH="%s:$PATH"\n' "$INSTALL_DIR"
 fi
+info "下一步：运行 komo，会打开网页，选模型服务、填 API key 就能开始聊。"

@@ -58,7 +58,7 @@ const APP_REEXPORTS: &[&str] = &[
     "AppAssembly",
     "AUX_DB_FILE",
     "SystemClock",
-    "build_stream",
+    "ConfiguredStream",
     "enable_auto_title",
     "protected_paths",
 ];

@@ -255,6 +255,7 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
         backBot={bot ? undefined : parentBot}
         backTo={back?.session}
         backLabel={back ? m.worker_back_to({ title: back.label }) : undefined}
+        tall={main}
         hero={empty && !worker && !bot?.asks && !bot?.needs_you && !archived ? <SessionHero bot={panelBot} session={sessionId} /> : undefined}
         scroller={scroller}
         onScroll={(el) => {
@@ -263,6 +264,9 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
         corner={
           <>
             <WaitingPopover sessionId={sessionId} kids={kids} />
+            {main && panelBot && (
+              <IconButton name="more" label={m.bot_panel_open()} aria-expanded={botPanelShown} onClick={onBotName} className="hidden bg-card text-text shadow-ring narrow:grid narrow:size-11 narrow:after:inset-0" />
+            )}
             {menuTarget && <SessionMenu target={menuTarget} onGone={leave} onSteps={lastRun ? showSteps : undefined} />}
             {browserApi && (
               <IconButton

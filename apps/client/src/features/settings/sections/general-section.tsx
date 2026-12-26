@@ -1,6 +1,6 @@
 import { putSetting, useConfigSettings } from "@komo/api";
 import type { ConfigSetting } from "@komo/protocol";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { BlockError } from "@/components/page";
 import { errorText } from "@/lib/errors";
 import { useLocale } from "@/lib/i18n";
@@ -18,6 +18,35 @@ const THEME_NAMES: Record<Theme, () => string> = { dark: m.theme_dark, light: m.
 
 /** 通用：外观与语言、通知（都只管这台设备），时区，账号与登录过的设备。 */
 export function GeneralSection() {
+  return (
+    <>
+      <SectionHead title={m.settings_sec_general()} />
+      <GeneralGroups />
+      <Group title={m.account_title()}>
+        <AccountRow />
+        <DevicesRow />
+      </Group>
+    </>
+  );
+}
+
+/** 手机上的设置首页：账号，几个大类的入口（`children`），再是通用里的几组。 */
+export function PhoneHome({ children }: { children: ReactNode }) {
+  return (
+    <>
+      <Group>
+        <AccountRow />
+      </Group>
+      <Group>{children}</Group>
+      <GeneralGroups />
+      <Group>
+        <DevicesRow />
+      </Group>
+    </>
+  );
+}
+
+function GeneralGroups() {
   const { locale, locales, select } = useLocale();
   const [theme, selectTheme] = useTheme();
   const settings = useConfigSettings();
@@ -25,7 +54,6 @@ export function GeneralSection() {
   const timezone = settings.data?.settings.find((setting) => setting.key === TIMEZONE_KEY);
   return (
     <>
-      <SectionHead title={m.settings_sec_general()} />
       <Group title={m.settings_group_look()}>
         <SettingsCard>
           <CardRow inline title={<label htmlFor="set-theme">{m.theme_name()}</label>} control={<Pick id="set-theme" value={theme} options={THEMES.map((value) => ({ value, label: THEME_NAMES[value]() }))} onChange={selectTheme} />} />
@@ -46,10 +74,6 @@ export function GeneralSection() {
           )}
         </Group>
       )}
-      <Group title={m.account_title()}>
-        <AccountRow />
-        <DevicesRow />
-      </Group>
     </>
   );
 }
@@ -57,7 +81,7 @@ export function GeneralSection() {
 /** 靠右的窄下拉：选项短，一改就生效。 */
 function Pick<T extends string>({ id, value, options, onChange }: { id: string; value: T; options: { value: T; label: string }[]; onChange: (next: T) => void }) {
   return (
-    <NativeSelect id={id} value={value} onChange={(event) => onChange(event.target.value as T)} className="min-w-32">
+    <NativeSelect id={id} value={value} onChange={(event) => onChange(event.target.value as T)} className="min-w-32 max-[600px]:min-w-0 max-[600px]:border-0 max-[600px]:bg-transparent max-[600px]:pr-0 max-[600px]:text-right max-[600px]:text-muted max-[600px]:shadow-none">
       {options.map((option) => (
         <option key={option.value} value={option.value}>
           {option.label}

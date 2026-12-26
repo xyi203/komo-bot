@@ -255,18 +255,57 @@ fn a_bad_effort_refuses_the_whole_load_and_points_at_the_key() {
 }
 
 #[test]
-fn a_missing_credential_variable_refuses_the_load() {
+fn a_missing_credential_variable_is_a_warning_so_the_gateway_can_start() {
     let fixture = Fixture::valid();
     write(
         &fixture.sources().env,
         "FEISHU_APP_ID=cli_x\nFEISHU_APP_SECRET=y\n",
     );
-    let error = load_config(&fixture.options()).unwrap_err();
-    let keys: Vec<&str> = error.issues().iter().map(|i| i.key.as_str()).collect();
+    let loaded = load_config(&fixture.options()).unwrap();
+    assert!(
+        loaded
+            .issues
+            .iter()
+            .all(|i| i.severity == IssueSeverity::Warning)
+    );
+    let keys: Vec<&str> = loaded.issues.iter().map(|i| i.key.as_str()).collect();
     assert_eq!(
         keys,
         vec!["model.chat.api_key_env", "model.memory.api_key_env"]
     );
+}
+
+/// 正在用的密钥被删掉：重载拒绝，旧快照与旧凭证原样保留；补回来就能装上。
+#[test]
+fn a_reload_that_loses_a_credential_in_use_keeps_the_old_snapshot() {
+    let fixture = Fixture::valid();
+    let holder = fixture.holder();
+    write(&fixture.sources().env, "");
+    let error = holder.reload().unwrap_err();
+    assert_eq!(error.issues()[0].key.as_str(), "model.chat.api_key_env");
+    assert!(
+        holder
+            .current()
+            .credentials
+            .contains_key("KOMO_LLM_API_KEY")
+    );
+
+    write(&fixture.sources().env, &Fixture::env_text());
+    holder.reload().unwrap();
+}
+
+/// 从没填过密钥的，别的改动照样能装上。
+#[test]
+fn a_reload_without_any_credential_yet_is_accepted() {
+    let fixture = Fixture::valid();
+    write(&fixture.sources().env, "");
+    let holder = fixture.holder();
+    write(
+        &fixture.sources().config,
+        &Fixture::config_text("chat-b", "medium"),
+    );
+    holder.reload().unwrap();
+    assert_eq!(holder.current().model.model, "chat-b");
 }
 
 /// 不认识的键**不让加载失败**，但每一个都作为警告列出来（§3）：升级前后多一个、少一个键

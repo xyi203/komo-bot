@@ -57,7 +57,7 @@ mod test_driver;
 pub mod test_support;
 pub mod worker;
 
-pub use app::build_stream;
+pub use app::ConfiguredStream;
 #[cfg(any(test, feature = "test-support"))]
 pub use app::enable_auto_title;
 pub use app::{AUX_DB_FILE, App, AppAssembly, SystemClock, protected_paths};

@@ -47,7 +47,10 @@ pub use env::{HomeError, KOMO_HOME, KOMO_LISTEN, resolve_home, secrets_from_text
 pub use error::ConfigError;
 pub use file::{DEFAULT_LISTEN, Sources};
 pub use holder::{ConfigHolder, ReloadReport};
-pub use init::{API_KEY_VARIABLE, InitError, InitReport, config_template, env_template, init_home};
+pub use init::{
+    API_KEY_VARIABLE, InitError, InitReport, config_template, env_template, init_home,
+    init_if_fresh,
+};
 pub use migrate::{
     BotMigrationEntry, BotMigrationState, clear_migration_state, prepare_bot_migration,
     save_migration_state,

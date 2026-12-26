@@ -1,10 +1,12 @@
 import { Navigate, createFileRoute } from "@tanstack/react-router";
-import { useNarrow } from "@/lib/hooks";
+import { useEffect } from "react";
+import { openDrawer } from "@/features/layout/drawer";
 
-// `/bots` 只在窄屏上有意义：外壳（app-shell）直接把 bot 列表铺满一屏，这个路由本身不画东西。
-// 宽屏上 bot 列表常驻左边，这个地址没有内容，跳到默认 bot。
+// `/bots` 只是个入口：跳到默认 bot；窄屏上顺带拉开 bot 列表（宽屏上列表常驻左边，抽屉开关不起作用）。
 export const Route = createFileRoute("/_app/bots/")({ component: BotsIndex });
 
 function BotsIndex() {
-  return useNarrow() ? null : <Navigate to="/" replace />;
+  // 换地址会收起抽屉，等跳转落定再打开
+  useEffect(() => () => void setTimeout(openDrawer, 50), []);
+  return <Navigate to="/" replace />;
 }

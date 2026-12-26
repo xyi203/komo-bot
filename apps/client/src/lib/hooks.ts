@@ -18,6 +18,9 @@ export const NARROW_QUERY = "(max-width: 900px)";
 /** 现在是不是窄屏布局。 */
 export const useNarrow = () => useMediaQuery(NARROW_QUERY);
 
+/** 手机宽度：设置从底部升起，先是一张列表再点进各类。和各处的 `max-[600px]:` 同一个值。 */
+export const usePhone = () => useMediaQuery("(max-width: 600px)");
+
 /** 媒体查询是否命中（窄屏布局用）。服务端预渲染壳时当作宽屏。 */
 export function useMediaQuery(query: string): boolean {
   return useSyncExternalStore(

@@ -18,6 +18,7 @@ const PATHS = {
   "chev-up": <><path d="m18 15-6-6-6 6"/></>, // lucide: chevron-up
   "down": <><path d="m6 9 6 6 6-6"/></>, // lucide: chevron-down
   "right": <><path d="m9 18 6-6-6-6"/></>, // lucide: chevron-right
+  "menu": <><path d="M4 9h16"/><path d="M4 15h16"/></>, // 两道横线：打开 bot 列表
   "left": <><path d="m15 18-6-6 6-6"/></>, // lucide: chevron-left
   // 发送
   "arrow-up": <><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></>, // lucide: arrow-up

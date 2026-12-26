@@ -27,14 +27,16 @@ export interface Preset {
   base_url: string;
   api_backend: string;
   env_key: string;
+  /** 第一次连上时默认选哪个模型：按顺序试，每条里取版本最高的；都没有就取列表第一个。 */
+  prefer: RegExp[];
 }
 
 // 品牌名与地址都是机器的名字，不翻。
 export const PRESETS: Preset[] = [
-  { key: "openai", label: "OpenAI", id: "openai", base_url: "https://api.openai.com/v1", api_backend: "responses", env_key: "OPENAI_API_KEY" },
-  { key: "anthropic", label: "Anthropic", id: "anthropic", base_url: "https://api.anthropic.com/v1", api_backend: "anthropic_messages", env_key: "ANTHROPIC_API_KEY" },
-  { key: "openrouter", label: "OpenRouter", id: "openrouter", base_url: "https://openrouter.ai/api/v1", api_backend: "chat_completions", env_key: "OPENROUTER_API_KEY" },
-  { key: "gemini", label: "Google Gemini", id: "gemini", base_url: "https://generativelanguage.googleapis.com/v1beta/openai", api_backend: "chat_completions", env_key: "GEMINI_API_KEY" },
+  { key: "openai", label: "OpenAI", id: "openai", base_url: "https://api.openai.com/v1", api_backend: "responses", env_key: "OPENAI_API_KEY", prefer: [/^gpt-[\d.]+$/, /^gpt-/] },
+  { key: "anthropic", label: "Anthropic", id: "anthropic", base_url: "https://api.anthropic.com/v1", api_backend: "anthropic_messages", env_key: "ANTHROPIC_API_KEY", prefer: [/^claude-sonnet-/, /^claude-/] },
+  { key: "openrouter", label: "OpenRouter", id: "openrouter", base_url: "https://openrouter.ai/api/v1", api_backend: "chat_completions", env_key: "OPENROUTER_API_KEY", prefer: [/^anthropic\/claude-sonnet-[\d.]+$/, /^openai\/gpt-[\d.]+$/] },
+  { key: "gemini", label: "Google Gemini", id: "gemini", base_url: "https://generativelanguage.googleapis.com/v1beta/openai", api_backend: "chat_completions", env_key: "GEMINI_API_KEY", prefer: [/^(models\/)?gemini-[\d.]+-pro$/, /gemini-.*(pro|flash)/] },
 ];
 
 export const isCustomProvider = (baseUrl: string | undefined) => !PRESETS.some((preset) => preset.base_url === baseUrl);

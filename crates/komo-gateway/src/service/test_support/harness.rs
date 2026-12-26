@@ -48,6 +48,7 @@ pub struct GatewayBuilder {
     tools: Vec<Arc<dyn Tool>>,
     stream: Option<Arc<dyn ModelStream>>,
     auto_title: bool,
+    tailscale_cli: Option<PathBuf>,
 }
 
 impl GatewayBuilder {
@@ -61,6 +62,7 @@ impl GatewayBuilder {
             tools: Vec::new(),
             stream: None,
             auto_title: false,
+            tailscale_cli: None,
         }
     }
 
@@ -106,6 +108,12 @@ impl GatewayBuilder {
         self
     }
 
+    /// 用这个程序当 `tailscale` 命令（替身脚本）。
+    pub fn tailscale_cli(mut self, path: &Path) -> Self {
+        self.tailscale_cli = Some(path.to_path_buf());
+        self
+    }
+
     /// 复用一个已有的数据目录（"停机再起来"的测试用）。
     pub fn at(mut self, home: &Path) -> Self {
         self.home = Some(home.to_path_buf());
@@ -137,6 +145,7 @@ impl GatewayBuilder {
             // `~/.agents/skills` 里有什么，别的测试的断言就跟着变。
             shared_home: Some(home.clone()),
             telemetry: None,
+            tailscale_cli: self.tailscale_cli,
         })
         .await
         .expect("Gateway 起得来");
@@ -433,6 +442,7 @@ impl Home {
             memory_backend: None,
             shared_home: Some(self.dir.path().to_path_buf()),
             telemetry: None,
+            tailscale_cli: None,
         })
         .await
         .expect("Gateway 起得来");

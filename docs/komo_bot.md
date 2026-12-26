@@ -1050,10 +1050,11 @@ CLI 通过 HTTP 发命令，通过 SSE 观察运行。Gateway 内部采用函数
 | GET /auth/login[?next=/路径]     | 不要登录。发起 OIDC 登录：记下 state / nonce / PKCE verifier（内存，10 分钟），种绑定浏览器的短命 cookie `komo_oidc`，303 跳去提供方授权端点；`next` 只认本站相对路径 |
 | GET /auth/callback               | 不要登录。提供方回调：核对 state（含 `komo_oidc` cookie）、用 code + verifier 换令牌、校验 ID token（签名 / iss / aud / exp / nonce）、核对允许名单，建登录会话并种 `komo_session`（HttpOnly + SameSite=Lax，公开地址是 https 时带 Secure），303 跳回 `next`。失败回一张 HTML 页 |
 | POST /auth/logout                | 不要登录。吊销当前 cookie 对应的会话并清 cookie；带 cookie 时核对 Origin |
-| GET /auth/me                     | 不要登录，永远 200：`AuthMeResponse`（`authenticated`、`oidc_configured`、`credential` = `web` / `device` / `local`、`subject`、`email`、`session_id`）。网页据此决定要不要跳 `/auth/login` |
+| GET /auth/me                     | 不要登录，永远 200：`AuthMeResponse`（`authenticated`、`oidc_configured`、`credential` = `web` / `device` / `local` / `tailscale`、`subject`、`email`、`session_id`）。网页据此决定要不要跳 `/auth/login` |
 | GET /auth/device/authorize       | 不要登录。桌面端 / CLI 在系统浏览器里打开：`code_challenge`（S256）、`redirect_uri`（只认 `komo://auth/callback` 与本机回环 `http://127.0.0.1:端口/…`、`localhost`、`[::1]`）、可选 `state`、`name`。浏览器已登录就直接发码，否则走一遍 OIDC；最后 303 到 `redirect_uri?code=…&state=…`（码两分钟、用一次） |
 | POST /auth/device/token          | 不要登录（一次性码即凭据）。`DeviceTokenRequest {code, code_verifier, redirect_uri}` → `DeviceTokenResponse {token, token_type: "Bearer", session_id, subject, email}`；令牌只出现这一次，库里只存哈希 |
 | POST /v1/auth/local-link         | **只认本机令牌**（设备令牌、网页会话 403）。→ `LocalLinkResponse {path: "/auth/local?code=…"}`，码两分钟、用一次，只在内存里。给 `komo web` 用 |
+| GET / PUT /v1/tailscale          | 设置里的 Tailscale 开关。PUT 收 `{enabled}`；两个都回 `TailscaleStatus`（`app` = `missing` / `stopped` / `signed_out` / `ready`、`enabled`、`url`、`login`、`consent_url`、`problem`）。打不开时 409 带原因；tailnet 没开 HTTPS 时 200、`enabled: false`、带 `consent_url` |
 | GET /auth/local?code=…[&next=/路径] | 不要登录（码即凭据）。核销码，建一条网页会话（账号记为 `local`）并种 `komo_session`，303 跳回 `next`（只认站内路径）；码不对 / 用过 / 过期回 401 页 |
 | GET /v1/auth/sessions            | 没过期的登录状态（网页会话与设备令牌）：`AuthSessionsResponse`，每条 `id` / `kind` / `label` / `subject` / `email` / `created_at` / `last_used_at` / `expires_at`（设备令牌为 null）/ `current`（设置页「通用」或「关于」的设备清单） |
 | DELETE /v1/auth/sessions/{id}    | 吊销一条（`AuthRevokeResponse`），该 cookie / 令牌立刻失效；id 不存在 404 |
@@ -1081,6 +1082,11 @@ allowed_emails = []                                 # 小写比较；提供方�
 - **设备令牌**：桌面端 / CLI 走「跳系统浏览器登录再跳回」——`GET /auth/device/authorize` → OIDC → 带一次性码 303 回 `redirect_uri` → `POST /auth/device/token` 换令牌。回跳白名单：`komo://auth/callback`（桌面端深链）与本机回环地址的任意端口；其余一律不发码。PKCE 保证码被别人截获也换不出令牌。令牌形如 `komodev_…`，Gateway 只存哈希。
 - **浏览器推送（Web Push，`docs/redesign.md` §1.8）**：`[push] enabled`（默认开）与 `subject`（VAPID `sub`，`mailto:` 或 `https:`；省略用 `[auth.oidc] public_url`，两个都没有就不发）。只推需要操作者看的：停住的运行往对话里问你、定时结果按 `notify` 投进对话（这两处都在 `say_in` 落下之后，判重挡掉的不推）、对话里不是操作者发起的那一轮（监听事件、任务交回触发）说的话；操作者自己发起的那一轮不推。负载 `{ title, body, url, tag? }`，`url` 是站内路径（主对话 `/`，支线 `/chats/<会话 id>`）。发送按 RFC 8291（`aes128gcm`）+ RFC 8292（VAPID，ES256），后台发、失败只记日志；推送服务回 404 / 410 删订阅。推送要求页面是 https。
 - **本机登录链接（2026-11-17）**：只在这台机器上用时不必搭身份提供方——`komo web` 拿本机令牌换一次性链接，浏览器打开就有网页会话（30 天滑动，与 OIDC 签发的同一种，可在设备清单里吊销）。**不按「请求来自回环地址」放行**：Cloudflare 隧道 / 反向代理转进来的请求也来自回环地址；凭据是本机令牌（`runtime/gateway.json`，0600），拿得到它就是人在这台机器上。与删掉的配对码的区别：没有页面、没有人工抄码，链接由命令行直接打开。
+- **Tailscale 开关（2026-12-26，`komo-gateway/src/tailscale/`）**：设置 › 通用 › 用手机访问。电脑上装着 Tailscale 应用，Komo 调它的命令行 `tailscale serve --bg`，得到只有自己 tailnet 能到的 `https://<电脑名>.<tailnet>.ts.net`（443 被别的服务占着就用 8443、10000），登录了同一个账号的设备直接打开，不用登录链接，也不用改 `trusted_hosts`。
+  - **单独一个回环监听**，主监听不认 `Tailscale-User-Login`。请求要同时满足：路径以随机密钥开头（只写在 serve 的转发目标里，本机别的程序伪造账号头也进不来，回 404）、`Host` 是这台电脑的 tailnet 名字、账号等于打开开关时电脑登录的那个、没有 `Tailscale-Funnel-Request`。不满足一律 403，静态文件也不给，所以有人把这个地址放到 Funnel 上，公网也进不来。
+  - **每个请求现认**，不签发登录状态：`credential` 是 `tailscale`，关掉开关立刻失效，开着的事件流也断。和 cookie 一样是浏览器自动带上的身份，所以修改请求核对 `Origin`，浏览器标明跨站的请求只放行整页跳转，响应带 `X-Frame-Options: DENY`。
+  - 状态在 `runtime/tailscale.json`（0600），不进 `config.toml`。Gateway 重启后接着开，并核对 serve 那一条还在不在，不在就补上。电脑换了 Tailscale 账号不会跟着换，要重新打开一次。带标签（tag）的设备不属于某个账号，不能打开。
+  - 限制：Linux 上本机的其他用户能读到 serve 配置（也就读得到密钥），多人共用的 Linux 主机不要打开；还要先 `sudo tailscale set --operator=$USER`。
 - **上游已删**：配对码（`komo web` 的配对链接、`POST /v1/web/pair-code`、`POST /v1/web/session`）整套删除，不留兼容；`state.db` 时代没有落盘的会话，所以存量的内存 cookie 在升级重启时本来就会失效，没有需要迁移的登录状态。
 
 创建会话、提交输入、介入答复、Cron 与 Memory 变更都支持幂等请求键；同一键对应不同内容则拒绝。创建会话的请求键与正文哈希持久保存，同键同内容重发返回原会话，同键不同内容返回 409 `request_key_conflict`，重启后仍有效。

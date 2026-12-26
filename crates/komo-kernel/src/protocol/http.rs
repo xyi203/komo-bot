@@ -190,6 +190,8 @@ pub enum AuthCredentialKind {
     Device,
     /// 本机令牌（`runtime/gateway.json`，机器上的命令行用）。
     Local,
+    /// 经 `tailscale serve` 进来、账号与开关打开时记下的那个一致（没有登录状态可退）。
+    Tailscale,
 }
 
 /// `GET /auth/me`（不需要登录，网页据此判断要不要跳去 `/auth/login`）：当前登录状态。永远是 200。
@@ -293,6 +295,55 @@ pub struct DeviceTokenResponse {
 pub struct LocalLinkResponse {
     /// `/auth/local?code=…`：一次性，两分钟内有效。
     pub path: String,
+}
+
+// ---- /v1/tailscale：手机经 Tailscale 访问（docs/komo_bot.md §13.1） ----
+
+/// 这台电脑上的 Tailscale 应用是什么状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum TailscaleApp {
+    /// 找不到 `tailscale` 命令：没装。
+    Missing,
+    /// 装了但没在运行，或者断开着。
+    Stopped,
+    /// 在运行但没登录账号。
+    SignedOut,
+    Ready,
+}
+
+/// 开着却不能正常用的原因。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum TailscaleProblem {
+    /// 电脑换了 Tailscale 账号或改了名字，与打开时记下的不一致。
+    AccountChanged,
+    /// Tailscale 里没有转到这台 Gateway 的那一条（被清掉了，或还没配上）。
+    NotServing,
+    /// 这个地址被人用 `tailscale funnel` 放到了公网；公网来的请求 Komo 一律拒绝。
+    Public,
+}
+
+/// `GET /v1/tailscale`、`PUT /v1/tailscale`（请求体是 [`EnabledRequest`]）的响应。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
+pub struct TailscaleStatus {
+    pub app: TailscaleApp,
+    pub enabled: bool,
+    /// 开着时别的设备打开的地址。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// 开着时是允许访问的那个账号，关着时是电脑当前登录的账号。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<String>,
+    /// 要先在这个页面上给 tailnet 开启 HTTPS，才能打开开关。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consent_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<TailscaleProblem>,
 }
 
 // ---- /v1/sessions ----

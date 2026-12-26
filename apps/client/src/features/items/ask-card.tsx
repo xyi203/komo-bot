@@ -2,6 +2,7 @@ import { answerMatter, keys, uuid } from "@komo/api";
 import type { ItemNote } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
+import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -9,10 +10,7 @@ import { m } from "@/paraglide/messages.js";
 import { serverText } from "./model";
 import { FormError, Input } from "./parts";
 
-/**
- * 第二档动作卡：问句直接写在底上（不加灰底，免得和用户气泡、回执混成一片），下面紧跟白底细边的快捷胶囊行。
- * 点选就答复，答复会唤醒提问的会话。
- */
+/** bot 问你的一句：和它说的话同样的气泡，选项一行一个，前面标 A、B、C、D，最后一行自己填写。点选就答复，答复会唤醒提问的会话。 */
 export function AskCard({ matter, question }: { matter: string; question: ItemNote }) {
   const queryClient = useQueryClient();
   const [custom, setCustom] = useState(!question.options?.length);
@@ -43,38 +41,22 @@ export function AskCard({ matter, question }: { matter: string; question: ItemNo
     if (text.trim()) void send(text.trim());
   };
 
+  const row = "flex w-full cursor-pointer items-center gap-3 rounded-control px-1.5 py-1.5 text-left text-read leading-6 transition-colors hover:bg-hover-on-white disabled:cursor-not-allowed disabled:opacity-50 narrow:min-h-11";
+  const box = "grid size-7 shrink-0 place-items-center rounded-control bg-raised text-label text-muted shadow-ring";
   return (
-    <section aria-label={question.body} aria-busy={busy} className="min-w-0">
-      <p className="m-0 text-read leading-6 font-medium text-text [overflow-wrap:anywhere]">{question.body}</p>
+    <section aria-label={question.body} aria-busy={busy} className="min-w-0 rounded-[22px] bg-card px-4 py-3.5 shadow-ring">
+      <p className="m-0 text-read leading-6 text-text [overflow-wrap:anywhere]">{question.body}</p>
       {!!question.options?.length && (
-        <div className="mt-2.5 flex flex-wrap items-center gap-2">
-          {question.options.map((option) => {
-            const recommended = question.recommend === option;
-            return (
-              <button
-                key={option}
-                type="button"
-                disabled={busy}
-                title={recommended ? m.goal_ask_recommended() : undefined}
-                onClick={() => void send(option)}
-                className={cn(
-                  "inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full bg-card px-3.5 py-1.5 text-label font-medium text-text shadow-ring transition-[background-color,transform] hover:bg-hover-on-white active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 narrow:min-h-11",
-                  recommended && "shadow-[0_0_0_1px_var(--color-control)]",
-                )}
-              >
-                {recommended && <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-text" />}
-                <span className="[overflow-wrap:anywhere]">{option}</span>
-                {recommended && <span className="sr-only">{m.goal_ask_recommended()}</span>}
-              </button>
-            );
-          })}
-          <button
-            type="button"
-            aria-expanded={custom}
-            disabled={busy}
-            className="inline-flex cursor-pointer items-center rounded-full px-3 py-1.5 text-label text-muted transition-colors hover:bg-hover-on-white hover:text-text disabled:cursor-not-allowed disabled:opacity-50 narrow:min-h-11"
-            onClick={() => setCustom(!custom)}
-          >
+        <div className="-mx-1.5 mt-2.5 flex flex-col gap-0.5">
+          {question.options.map((option, i) => (
+            <button key={option} type="button" disabled={busy} onClick={() => void send(option)} className={cn(row, "text-text")}>
+              <span aria-hidden="true" className={box}>{String.fromCharCode(65 + i)}</span>
+              <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{option}</span>
+              {question.recommend === option && <span className="shrink-0 text-small text-muted">{m.goal_ask_recommended()}</span>}
+            </button>
+          ))}
+          <button type="button" aria-expanded={custom} disabled={busy} className={cn(row, "text-muted hover:text-text")} onClick={() => setCustom(!custom)}>
+            <span aria-hidden="true" className={box}><Icon name="edit" className="size-3.5" /></span>
             {custom ? m.bg_hide() : m.ask_custom()}
           </button>
         </div>

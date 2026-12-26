@@ -41,18 +41,20 @@ export function WakeNotice({ header, text, className }: { header: string; text: 
   );
 }
 
+/** 用户的话：靠右的气泡。时间写在居中的那一行（bubble.tsx 的 `TimeDivider`），这里悬停看准确的；复制在气泡左边，悬停才出来。 */
 export function UserBubble({ text, at, standalone = false }: { text: string; at?: string; standalone?: boolean }) {
   const { attachments, text: words } = splitAttachments(text);
   return (
-    <div className={cn("flex flex-col items-end gap-1", standalone && "mt-6 mb-2")}>
+    <div className={cn("group/user flex flex-col items-end gap-1", standalone && "mt-6 mb-2")}>
       <AttachmentList attachments={attachments} />
-      {words.trim() && (
-        <div className="max-w-[80%] rounded-[22px] bg-bubble px-4 py-2.5 text-read text-on-bubble leading-6 break-words whitespace-pre-wrap max-[600px]:max-w-[88%]">{words}</div>
-      )}
-      <div className="mt-0.5 flex items-center gap-1.5 text-small text-muted">
-        <span className="tabular-nums">{at ? formatStamp(at) : ""}</span>
+      <div className="flex w-full items-center justify-end gap-1">
         {/* 复制的是用户写的话；只有附件时复制整段（含存放路径） */}
-        <CopyButton text={words.trim() ? words : text} />
+        <CopyButton text={words.trim() ? words : text} className="shrink-0 text-faint opacity-0 transition-opacity group-hover/user:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:hidden" />
+        {words.trim() && (
+          <div title={at ? formatStamp(at) : undefined} className="bot-width rounded-[22px] bg-bubble px-4 py-2.5 text-read text-on-bubble leading-6 break-words whitespace-pre-wrap">
+            {words}
+          </div>
+        )}
       </div>
     </div>
   );

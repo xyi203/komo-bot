@@ -1,4 +1,4 @@
-import { Markdown } from "@/components/markdown";
+import { BotBubble } from "./bubble";
 import { m } from "@/paraglide/messages.js";
 import type { Turn } from "./model";
 import { segments } from "./process";
@@ -36,7 +36,7 @@ export function InlineProcess({ turn, streaming, thinking = "" }: { turn: Turn; 
             <StepsFold seg={part} live={live && i === lastIndex && !streaming && !thinkingLive} />
           </div>
         ) : part.kind === "text" ? (
-          <Markdown key={part.id} text={part.text} className="process-in my-3" />
+          <BotBubble key={part.id} text={part.text} className="process-in my-3" />
         ) : part.kind === "steer" ? (
           (() => {
             const mail = botMailOf(part.text);

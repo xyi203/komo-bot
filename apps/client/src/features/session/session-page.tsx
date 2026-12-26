@@ -188,9 +188,11 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
 
   // 全部未答复的介入：投进对话的提问按句柄认领自己那条（`ReplyView`）
   const interventions = pendingInterventions.data?.interventions ?? NO_INTERVENTIONS;
+  // 主对话的介入在末尾的待处理卡片里定，正文里那句话不再重复给按钮
+  const threadInterventions = main ? NO_INTERVENTIONS : interventions;
   const conversation = useMemo<ConversationContext>(
-    () => ({ changes, memoryChanges, processRun: panel?.run ?? null, openProcess, inspect, review, interventions, session: sessionId }),
-    [changes, memoryChanges, panel?.run, openProcess, inspect, review, interventions, sessionId],
+    () => ({ changes, memoryChanges, processRun: panel?.run ?? null, openProcess, inspect, review, interventions: threadInterventions, session: sessionId }),
+    [changes, memoryChanges, panel?.run, openProcess, inspect, review, threadInterventions, sessionId],
   );
 
   // 滚动：对话在底部时跟着长；第一次出内容落到底
@@ -273,7 +275,7 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
         backBot={bot ? undefined : parentBot}
         backTo={back?.session}
         backLabel={back ? m.worker_back_to({ title: back.label }) : undefined}
-        hero={empty && !worker && !bot?.asks && !archived ? <SessionHero bot={panelBot} session={sessionId} /> : undefined}
+        hero={empty && !worker && !bot?.asks && !bot?.needs_you && !archived ? <SessionHero bot={panelBot} session={sessionId} /> : undefined}
         scroller={scroller}
         onScroll={(el) => {
           atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
@@ -362,7 +364,7 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
               {hasOlder && <OlderHistory scroller={scroller} loading={olderLoading} error={olderError} onLoad={showOlder} />}
               <Thread receipts={receipts?.receipts ?? []} view={view} delta={delta} pending={pending} known={queuedInputs} kids={kids} isHome={main} busy={busy} onRetry={retry} />
               <Tail scroller={scroller} atBottom={atBottom}>
-                {main && panelBot && <PendingCards bot={panelBot.id} carried={carried} />}
+                {main && panelBot && <PendingCards bot={panelBot} carried={carried} />}
               </Tail>
             </>
           )

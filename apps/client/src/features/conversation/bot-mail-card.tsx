@@ -1,4 +1,4 @@
-import { useBots } from "@komo/api";
+import { isBotNamed, useBots } from "@komo/api";
 import { BotAvatar } from "@/features/bots/bot-avatar";
 import { mailKindLabel, oneLine, type BotMail, type SentMail } from "@/features/bots/mail";
 import { Pill } from "@/features/items/parts";
@@ -10,12 +10,12 @@ import { m } from "@/paraglide/messages.js";
  * 注明不是用户说的，下面是正文。不用陶土橙。
  */
 export function BotMailCard({ mail, className }: { mail: BotMail; className?: string }) {
-  const bot = useBots().data?.bots.find((row) => row.name === mail.from);
+  const bot = useBots().data?.bots.find((row) => isBotNamed(row, mail.from));
   return (
     <div className={cn("mb-3.5 min-w-0 rounded-[16px] border border-border bg-card px-4 py-3", className)}>
       <div className="flex min-w-0 items-center gap-2.5">
         <BotAvatar bot={bot ?? { name: mail.from }} />
-        <span className="min-w-0 truncate text-label font-semibold">{mail.from}</span>
+        <span className="min-w-0 truncate text-label font-semibold">{bot?.name ?? mail.from}</span>
         <Pill tone="off">{mailKindLabel(mail.kind)}</Pill>
         <span className="num ml-auto shrink-0 text-small text-faint">{mail.id}</span>
       </div>

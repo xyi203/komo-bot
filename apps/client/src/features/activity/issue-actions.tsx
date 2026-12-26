@@ -15,13 +15,16 @@ const LABEL: Record<InterventionVerdict, () => string> = {
   not_performed: () => m.verdict_not_performed(),
 };
 
-export function IssueCard({ item, onFollow }: { item: InterventionSummary; onFollow?: () => void }) {
+/** `here`：停住的就是这段对话，不用再给去那段对话的链接。 */
+export function IssueCard({ item, here = false }: { item: InterventionSummary; here?: boolean }) {
   return (
     <article className="rounded-[16px] bg-card px-5 py-4 shadow-lift">
       <p className="m-0 text-body font-semibold text-text [overflow-wrap:anywhere]">{item.question}</p>
-      <Link to="/sessions/$sessionId" params={{ sessionId: item.session }} className="mt-1.5 inline-block text-small text-muted underline-offset-3 hover:text-text hover:underline" onClick={onFollow}>
-        {m.issue_details()}
-      </Link>
+      {!here && (
+        <Link to="/sessions/$sessionId" params={{ sessionId: item.session }} className="mt-1.5 inline-block text-small text-muted underline-offset-3 hover:text-text hover:underline">
+          {m.issue_details()}
+        </Link>
+      )}
       <IssueActions key={item.handle} item={item} />
     </article>
   );

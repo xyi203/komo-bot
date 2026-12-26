@@ -1,6 +1,6 @@
-import { Markdown } from "@/components/markdown";
 import { IssueActions } from "@/features/activity/issue-actions";
 import { ReplySource, SuggestionsCardView, TidyReceiptView } from "./background-reply";
+import { BotBubble } from "./bubble";
 import { useConversation } from "./context";
 import type { Item } from "./model";
 import { suggestionsCardOf } from "./suggestion-cards";
@@ -51,7 +51,7 @@ export function ReplyView({
     return (
       <section className="group/msg mb-5">
         <ReplySource from={item.from} />
-        <Markdown text={body} className="mt-1" />
+        <BotBubble text={body} className="mt-1" />
         <ReplyTools text={text} always={always} />
         {open && <IssueActions key={open.handle} item={open} />}
       </section>
@@ -59,7 +59,7 @@ export function ReplyView({
   }
   return (
     <section className="group/msg mb-5">
-      <Markdown text={text} className="mt-4" />
+      <BotBubble text={text} className="mt-4" />
       {/* 投进来的话没有"过程"，也不挂记忆：只有复制 */}
       <ReplyTools text={text} always={always} />
       {open && <IssueActions key={open.handle} item={open} />}

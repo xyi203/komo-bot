@@ -5,6 +5,7 @@ export { notifyUnauthorized, setUnauthorizedHandler } from "./unauthorized";
 export { ApiError, isApiError } from "./errors";
 export { del, get, post, put, request } from "./http";
 export * from "./automations";
+export { isBotNamed } from "./bot-name";
 export * from "./bots";
 export { keys } from "./keys";
 export { uuid } from "./uuid";

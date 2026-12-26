@@ -23,15 +23,19 @@ import { del, get, post, put } from "./http";
 import { globalLive } from "./global-stream";
 import { keys } from "./keys";
 import { mergeMemoryChanges } from "./memory-merge";
+import { withDisplayName } from "./bot-name";
 
 // bot = Agent（docs/lean.md §9.7）：列表与状态、新建、设置，每个 bot 的文档（SOUL.md / MEMORY.md / 主题，
 // docs/memory-redesign.md §10）、共享记忆（「关于用户」），以及按 bot 搜 Hindsight。
 
 const enc = encodeURIComponent;
 
-export const fetchBots = () => get<BotListResponse>("/v1/bots");
+export const fetchBots = async (): Promise<BotListResponse> => {
+  const list = await get<BotListResponse>("/v1/bots");
+  return { ...list, bots: list.bots.map(withDisplayName) };
+};
 export const createBot = (body: BotCreateRequest) => post<BotRow>("/v1/bots", body);
-export const fetchBot = (id: string) => get<BotDetail>(`/v1/bots/${enc(id)}`);
+export const fetchBot = async (id: string) => withDisplayName(await get<BotDetail>(`/v1/bots/${enc(id)}`));
 export const updateBot = (id: string, body: BotUpdateRequest) => put<BotDetail>(`/v1/bots/${enc(id)}`, body);
 /** 软删：目录移走、名下会话逻辑删除；默认 bot 与还有在跑工作的 bot 回 409。 */
 export const deleteBot = (id: string) => del<void>(`/v1/bots/${enc(id)}`);

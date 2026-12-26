@@ -1,4 +1,4 @@
-import { useAllChats, useBots, useMatters, useSessionSearch } from "@komo/api";
+import { useAllChats, useBots, useSessionSearch } from "@komo/api";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
@@ -9,7 +9,6 @@ import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { isSilentReply } from "@/lib/silent-reply";
 import { readLastChats, resumeChat } from "@/features/bots/last-chat";
-import { firstLine } from "@/features/items/model";
 import { workerPreview, workerTitle } from "@/features/sessions/worker";
 import { preview, selectedIndex } from "./model";
 import { closePalette, usePaletteOpen } from "./store";
@@ -76,7 +75,6 @@ function PaletteBody() {
   const q = text.trim();
 
   const bots = useBots().data?.bots;
-  const matters = useMatters(true).data;
   const settled = useDebounced(q, 200);
   const search = useSessionSearch(settled, CAP);
   // 对话标题（含还没说过话的新对话）在本地按标题配，排在全文检索的命中前面
@@ -136,25 +134,11 @@ function PaletteBody() {
       };
     });
     const chatItems = [...titleItems, ...hitItems].slice(0, CAP);
-    const goalItems = (matters ?? [])
-      .filter((x) => has(x.title, q))
-      .slice(0, CAP)
-      .map(
-        (x): Item => ({
-          key: `g:${x.id}`,
-          icon: "target",
-          title: x.title,
-          detail: firstLine(x.description) || (x.done_means ?? ""),
-          stamp: "",
-          run: () => void navigate({ to: "/goals/$id", params: { id: x.id } }),
-        }),
-      );
     return [
       { title: m.nav_bots(), items: botItems },
       { title: m.palette_sec_chats(), items: chatItems },
-      { title: m.palette_sec_goals(), items: goalItems },
     ].filter((section) => section.items.length);
-  }, [q, bots, chats, last, several, pathname, matters, searchDone, search.data, navigate]);
+  }, [q, bots, chats, last, several, pathname, searchDone, search.data, navigate]);
   const flat = useMemo(() => sections.flatMap((s) => s.items), [sections]);
   const active = selectedIndex(flat, selected);
 

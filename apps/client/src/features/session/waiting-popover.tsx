@@ -1,4 +1,4 @@
-import { deleteAutomation, fetchAutomation, keys, useAutomations, useJobs, useMatters } from "@komo/api";
+import { deleteAutomation, fetchAutomation, keys, useAutomations, useJobs } from "@komo/api";
 import type { SessionSummary } from "@komo/protocol";
 import * as Sheet from "@radix-ui/react-dialog";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
@@ -27,15 +27,10 @@ export function WaitingPopover({ sessionId, kids }: { sessionId: string; kids: r
   // 一轮结束随 `run.*` 再取一次（useSessionEvents，见 @komo/api 的 side-scope.ts）；空闲时不再每 15 秒取
   const automations = useAutomations(false, true, false);
   const jobsQuery = useJobs(false, true, false);
-  // 与动态页「追踪中」同一个筛选（features/activity/waiting.ts）
+  // 筛选在 features/activity/waiting.ts
   const { wakes, jobs } = useMemo(
     () => waitingFor({ automations: automations.data, jobs: jobsQuery.data }, () => false, sessionId),
     [automations.data, jobsQuery.data, sessionId],
-  );
-  const matters = useMatters(true, open && wakes.some((w) => !!w.item));
-  const itemTitles = useMemo(
-    () => new Map((matters.data ?? []).map((item) => [item.id, item.title])),
-    [matters.data],
   );
   const wakeDetails = useQueries({
     queries: wakes.map((wake) => ({
@@ -115,17 +110,6 @@ export function WaitingPopover({ sessionId, kids }: { sessionId: string; kids: r
                     {showNote && <p className="mt-0.5 mb-0 line-clamp-2 text-small leading-4.5 text-muted [overflow-wrap:anywhere]">{note}</p>}
                     <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-small text-faint tabular-nums">
                       <span>{formatWhen(wake.next ?? wake.schedule)}</span>
-                      {wake.item && (
-                        <Link
-                          to="/goals/$id"
-                          params={{ id: wake.item }}
-                          onClick={() => setOpen(false)}
-                          className="inline-flex items-center gap-0.5 text-muted no-underline hover:text-text hover:underline"
-                        >
-                          <Icon name="target" className="size-3" />
-                          <span className="max-w-44 truncate">{itemTitles.get(wake.item) ?? wake.item}</span>
-                        </Link>
-                      )}
                     </div>
                   </div>
                   <button

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { useFullEvent } from "@komo/api";
 import { Markdown } from "@/components/markdown";
 import { useConversation } from "./context";
@@ -22,6 +22,8 @@ import { botMailOf, sentMailOf } from "@/features/bots/mail";
 import { BotMailCard, SentMailLine } from "./bot-mail-card";
 import { ReplyView } from "./reply";
 import { TurnView } from "./turn";
+import { TimeDivider } from "./bubble";
+import { timeDividers } from "./time-gap";
 import { UserBubble, WakeNotice } from "./user-bubble";
 import { liveLayout, type KnownQueued } from "./queue";
 
@@ -67,36 +69,42 @@ export function Thread({
   const { items, byRun, workers } = useMemo(() => chatItems(view, receipts), [view, receipts]);
   const otherKids = kids.filter((kid) => !kid.task || !workers.has(kid.task));
   const lastSpoken = items.findLast((item) => (item.kind === "turn" && item.answer && !isSilentReply(item.answer.text)) || item.kind === "reply");
+  const layout = useMemo(() => liveLayout(view.items.filter((item): item is Turn => item.kind === "turn"), pending, busy, known), [view, pending, busy, known]);
+  const times = useMemo(() => timeDividers(items.filter((item) => item.kind !== "turn" || !layout.hiddenRuns.has(item.run))), [items, layout]);
   const empty = !view.items.length && !pending.length && !view.runs.size;
   const now = useNow(otherKids.length > 0);
-  const layout = useMemo(() => liveLayout(view.items.filter((item): item is Turn => item.kind === "turn"), pending, busy, known), [view, pending, busy, known]);
+  const row = (item: (typeof items)[number]) => {
+    if (item.kind === "turn") {
+      if (layout.hiddenRuns.has(item.run)) return null;
+      return <TurnView turn={item} receipts={byRun.get(item.run)} kids={kids} delta={delta} always={item === lastSpoken && !busy} liveMark={item.run === layout.liveRun} />;
+    }
+    if (item.kind === "user") {
+      const mail = botMailOf(item.text);
+      if (mail) return <BotMailCard mail={mail} className="mt-4" />;
+      const wake = wakeHeaderOf(item.text);
+      return wake ? <WakeNotice header={wake} text={item.text} className="mt-4" /> : <UserBubble text={item.text} at={item.at} standalone />;
+    }
+    if (item.kind === "reply") {
+      const sent = sentMailOf(item.text);
+      return sent ? <SentMailLine sent={sent} /> : <ReplyView text={item.text} always={item === lastSpoken && !busy} intervention={item.intervention} item={item} />;
+    }
+    return <CompactedNote id={item.id} summary={item.summary} cut={item.summaryCut} />;
+  };
   return (
     <>
-      {empty && (
+      {/* 主对话还空着却走到这里，是有事在等你：下面就是那些卡片，不再写空状态 */}
+      {empty && !isHome && (
         <div className="mx-auto mt-[30vh] max-w-130 text-center text-read leading-6">
-          <p className="mb-1.5">{isHome ? m.thread_empty_home() : m.thread_empty()}</p>
-          <p className="mb-1.5 text-muted">{isHome ? m.thread_empty_hint_home() : m.thread_empty_hint()}</p>
+          <p className="mb-1.5">{m.thread_empty()}</p>
+          <p className="mb-1.5 text-muted">{m.thread_empty_hint()}</p>
         </div>
       )}
-      {items.map((item) => {
-        if (item.kind === "turn") {
-          if (layout.hiddenRuns.has(item.run)) return null;
-          return <TurnView key={item.id} turn={item} receipts={byRun.get(item.run)} kids={kids} delta={delta} always={item === lastSpoken && !busy} liveMark={item.run === layout.liveRun} />;
-        }
-        if (item.kind === "user") {
-          const mail = botMailOf(item.text);
-          if (mail) return <BotMailCard key={item.id} mail={mail} className="mt-4" />;
-          const wake = wakeHeaderOf(item.text);
-          return wake ? (
-            <WakeNotice key={item.id} header={wake} text={item.text} className="mt-4" />
-          ) : (
-            <UserBubble key={item.id} text={item.text} at={item.at} standalone />
-          );
-        }
-        if (item.kind === "reply" && sentMailOf(item.text)) return <SentMailLine key={item.id} sent={sentMailOf(item.text)!} />;
-        if (item.kind === "reply") return <ReplyView key={item.id} text={item.text} always={item === lastSpoken && !busy} intervention={item.intervention} item={item} />;
-        return <CompactedNote key={item.id} id={item.id} summary={item.summary} cut={item.summaryCut} />;
-      })}
+      {items.map((item) => (
+        <Fragment key={item.id}>
+          {times.has(item.id) && <TimeDivider at={times.get(item.id)!} />}
+          {row(item)}
+        </Fragment>
+      ))}
       {layout.tailMark && <LiveMark />}
       {pending.map((p) => {
         const { attachments, text } = splitAttachments(p.text);
@@ -106,7 +114,7 @@ export function Thread({
             <div className={cn("flex w-full flex-col items-end gap-1", p.state !== "failed" && !queued && "opacity-60")}>
               <AttachmentList attachments={attachments} />
               {text.trim() && (
-                <div className={cn("max-w-[80%] rounded-[16px] bg-raised px-3.5 py-2 text-read leading-6 break-words whitespace-pre-wrap max-[600px]:max-w-[88%]", p.state === "failed" && "outline outline-negative -outline-offset-1")}>
+                <div className={cn("bot-width rounded-[22px] bg-bubble px-4 py-2.5 text-read text-on-bubble leading-6 break-words whitespace-pre-wrap", p.state === "failed" && "outline outline-negative -outline-offset-1")}>
                   {text}
                 </div>
               )}
@@ -135,7 +143,7 @@ export function Thread({
           <div key={`queued-${q.run}`} className="mt-6 mb-2 flex flex-col items-end gap-1">
             <AttachmentList attachments={attachments} />
             {text.trim() && (
-              <div className="max-w-[80%] rounded-[16px] bg-raised px-3.5 py-2 text-read leading-6 break-words whitespace-pre-wrap max-[600px]:max-w-[88%]">{text}</div>
+              <div className="bot-width rounded-[22px] bg-bubble px-4 py-2.5 text-read text-on-bubble leading-6 break-words whitespace-pre-wrap">{text}</div>
             )}
             {!!q.images && !attachments.length && <span className="text-small text-muted">{m.thread_queued_images({ count: q.images })}</span>}
             <span role="status" className="text-small text-muted">

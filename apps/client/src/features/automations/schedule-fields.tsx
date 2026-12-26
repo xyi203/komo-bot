@@ -5,6 +5,7 @@ import { weekday } from "@/lib/cron-text";
 import { m } from "@/paraglide/messages.js";
 import { firingLabel, formatWhen, type FiringStatus } from "@/features/items/model";
 import { Hint, Input, Label, Pill, rowClass, Select } from "@/features/items/parts";
+import type { ScheduleFreq, ScheduleMode } from "./schedule";
 
 // Automation 页的「新建」弹层与运行记录要用的定时表单件（原来在 features/items/schedule.tsx，Item 不再自己管定时后只剩这里用）。
 
@@ -29,37 +30,7 @@ export function Switch({ on, busy, label, onToggle }: { on: boolean; busy: boole
   );
 }
 
-export type ScheduleMode = "minutes" | "hours" | "daily" | "weekly" | "weekdays" | "custom";
-export interface ScheduleFreq {
-  mode: ScheduleMode;
-  n: string;
-  time: string;
-  days?: number[];
-  expr: string;
-}
-
 export const browserZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-
-/** 表单现在写的是哪条表达式；写得不成样（空、越界）是 null。 */
-export function exprOf(f: ScheduleFreq): string | null {
-  const n = Number(f.n);
-  switch (f.mode) {
-    case "minutes":
-      return Number.isInteger(n) && n >= 1 && n <= 59 ? `*/${n} * * * *` : null;
-    case "hours":
-      return Number.isInteger(n) && n >= 1 && n <= 23 ? `0 */${n} * * *` : null;
-    case "weekly":
-    case "weekdays":
-    case "daily": {
-      const hit = /^(\d{1,2}):(\d{2})$/.exec(f.time);
-      if (!hit || Number(hit[1]) > 23 || Number(hit[2]) > 59) return null;
-      const days = f.mode === "weekly" ? f.days?.join(",") : f.mode === "weekdays" ? "1-5" : "*";
-      return days ? `${Number(hit[2])} ${Number(hit[1])} * * ${days}` : null;
-    }
-    case "custom":
-      return f.expr.trim() || null;
-  }
-}
 
 function timeZones(): string[] {
   try {

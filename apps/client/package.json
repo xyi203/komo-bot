@@ -6,9 +6,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite dev",
-    "build": "paraglide-js compile --project ./project.inlang --outdir ./src/paraglide && vite build",
-    "typecheck": "paraglide-js compile --project ./project.inlang --outdir ./src/paraglide && tsc --noEmit",
-    "lint": "node scripts/lint-i18n.mjs && oxlint"
+    "build": "node scripts/compile-i18n.mjs && vite build",
+    "typecheck": "node scripts/compile-i18n.mjs && tsc --noEmit",
+    "lint": "node scripts/lint-i18n.mjs && oxlint",
+    "test": "node scripts/compile-i18n.mjs && node --import ./scripts/test-resolve.mjs --test 'src/**/*.test.ts'"
   },
   "dependencies": {
     "@komo/api": "workspace:*",
@@ -26,6 +27,7 @@
   },
   "devDependencies": {
     "@inlang/paraglide-js": "3.5.1",
+    "@inlang/plugin-message-format": "4.6.4",
     "@tailwindcss/vite": "4.3.5",
     "@types/node": "26.6.12",
     "@types/react": "19.3.4",

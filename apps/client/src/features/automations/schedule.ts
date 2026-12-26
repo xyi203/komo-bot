@@ -1,6 +1,35 @@
-import type { ScheduleFreq } from "./schedule-fields";
 import { cronParse } from "@/lib/cron-text";
 import { getLocale } from "@/paraglide/runtime.js";
+
+export type ScheduleMode = "minutes" | "hours" | "daily" | "weekly" | "weekdays" | "custom";
+export interface ScheduleFreq {
+  mode: ScheduleMode;
+  n: string;
+  time: string;
+  days?: number[];
+  expr: string;
+}
+
+/** 表单现在写的是哪条表达式；写得不成样（空、越界）是 null。 */
+export function exprOf(f: ScheduleFreq): string | null {
+  const n = Number(f.n);
+  switch (f.mode) {
+    case "minutes":
+      return Number.isInteger(n) && n >= 1 && n <= 59 ? `*/${n} * * * *` : null;
+    case "hours":
+      return Number.isInteger(n) && n >= 1 && n <= 23 ? `0 */${n} * * *` : null;
+    case "weekly":
+    case "weekdays":
+    case "daily": {
+      const hit = /^(\d{1,2}):(\d{2})$/.exec(f.time);
+      if (!hit || Number(hit[1]) > 23 || Number(hit[2]) > 59) return null;
+      const days = f.mode === "weekly" ? f.days?.join(",") : f.mode === "weekdays" ? "1-5" : "*";
+      return days ? `${Number(hit[2])} ${Number(hit[1])} * * ${days}` : null;
+    }
+    case "custom":
+      return f.expr.trim() || null;
+  }
+}
 
 function numberOf(value: string) {
   if (/^\d+$/.test(value)) return Number(value);

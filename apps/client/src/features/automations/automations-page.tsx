@@ -39,10 +39,10 @@ import {
   Textarea,
   TextButton,
 } from "@/features/items/parts";
-import { browserZone, CronRunRow, exprOf, ScheduleFields, Switch, type ScheduleFreq } from "./schedule-fields";
+import { browserZone, CronRunRow, ScheduleFields, Switch } from "./schedule-fields";
 import { scheduleText } from "@/lib/cron-text";
 import { useNow } from "@/lib/hooks";
-import { nextSlot, parseSchedule, slotLabel } from "./schedule";
+import { exprOf, nextSlot, parseSchedule, slotLabel, type ScheduleFreq } from "./schedule";
 import { errorText } from "@/lib/errors";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";

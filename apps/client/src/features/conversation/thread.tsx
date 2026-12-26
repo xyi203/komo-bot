@@ -1,6 +1,4 @@
-import { Fragment, useMemo, useState } from "react";
-import { useFullEvent } from "@komo/api";
-import { Markdown } from "@/components/markdown";
+import { Fragment, useMemo } from "react";
 import { useConversation } from "./context";
 import { chatItems } from "./receipts";
 import type { Delta } from "@komo/api";
@@ -17,15 +15,19 @@ import { m } from "@/paraglide/messages.js";
 import { isSilentReply } from "@/lib/silent-reply";
 import type { Turn, View } from "./model";
 import { AttachmentList, splitAttachments } from "./attachments";
-import { payload, wakeHeaderOf } from "./events";
+import { answeredQuestion, wakeHeaderOf } from "./events";
 import { botMailOf, sentMailOf } from "@/features/bots/mail";
-import { BotMailCard, SentMailLine } from "./bot-mail-card";
+import { SentMailLine } from "./bot-mail-card";
 import { ReplyView } from "./reply";
 import { TurnView } from "./turn";
 import { TimeDivider } from "./bubble";
 import { timeDividers } from "./time-gap";
-import { UserBubble, WakeNotice } from "./user-bubble";
+import { Said } from "./said";
+import { hasSomethingToShow } from "./visible";
 import { liveLayout, type KnownQueued } from "./queue";
+
+/** 给模型看的唤醒提示：对话里不画。用户对提问的答复、别的 bot 的来信也从唤醒来，那是要画的。 */
+const isPrompt = (text: string) => !!wakeHeaderOf(text) && !answeredQuestion(text) && !botMailOf(text);
 
 export interface PendingSend {
   id: string;
@@ -66,7 +68,16 @@ export function Thread({
   onRetry: (id: string) => void;
 }) {
   // 最后一条 Komo 的话（一轮的回复或投进来的话）：它下面的工具常显
-  const { items, byRun, workers } = useMemo(() => chatItems(view, receipts), [view, receipts]);
+  const { memoryChanges } = useConversation();
+  const { items: all, byRun, workers } = useMemo(() => chatItems(view, receipts), [view, receipts]);
+  // 没有东西可画的（唤醒提示、没话要说的一轮、上下文压缩）先去掉，时间也就不会孤零零地留着
+  const items = useMemo(
+    () =>
+      all.filter((item) =>
+        item.kind === "turn" ? hasSomethingToShow(item, byRun.has(item.run) || memoryChanges.has(item.run), isPrompt) : item.kind === "user" ? !isPrompt(item.text) : item.kind !== "note",
+      ),
+    [all, byRun, memoryChanges],
+  );
   const otherKids = kids.filter((kid) => !kid.task || !workers.has(kid.task));
   const lastSpoken = items.findLast((item) => (item.kind === "turn" && item.answer && !isSilentReply(item.answer.text)) || item.kind === "reply");
   const layout = useMemo(() => liveLayout(view.items.filter((item): item is Turn => item.kind === "turn"), pending, busy, known), [view, pending, busy, known]);
@@ -79,16 +90,13 @@ export function Thread({
       return <TurnView turn={item} receipts={byRun.get(item.run)} kids={kids} delta={delta} always={item === lastSpoken && !busy} liveMark={item.run === layout.liveRun} />;
     }
     if (item.kind === "user") {
-      const mail = botMailOf(item.text);
-      if (mail) return <BotMailCard mail={mail} className="mt-4" />;
-      const wake = wakeHeaderOf(item.text);
-      return wake ? <WakeNotice header={wake} text={item.text} className="mt-4" /> : <UserBubble text={item.text} at={item.at} standalone />;
+      return <Said text={item.text} at={item.at} className="mt-6 mb-2" />;
     }
     if (item.kind === "reply") {
       const sent = sentMailOf(item.text);
       return sent ? <SentMailLine sent={sent} /> : <ReplyView text={item.text} always={item === lastSpoken && !busy} intervention={item.intervention} item={item} />;
     }
-    return <CompactedNote id={item.id} summary={item.summary} cut={item.summaryCut} />;
+    return null;
   };
   return (
     <>
@@ -171,33 +179,5 @@ export function Thread({
         </Link>
       ))}
     </>
-  );
-}
-
-/**
- * 「上下文已压缩」分隔行；有摘要就给「查看摘要」。lean 页里摘要正文去掉了（`cut`），展开时才按这条事件取全文。
- */
-function CompactedNote({ id, summary, cut }: { id: string; summary?: string; cut?: boolean }) {
-  const [open, setOpen] = useState(false);
-  const { session } = useConversation();
-  const full = useFullEvent(session, open && cut && !summary ? id : undefined);
-  const text = summary ?? (full.data ? payload<{ summary?: string }>(full.data).summary : undefined);
-  return (
-    <div className="mb-3.5">
-      <p className="m-0 flex flex-wrap items-center gap-x-2 text-label text-muted">
-        <span>{m.thread_compacted()}</span>
-        {(summary || cut) && (
-          <button type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)} className="cursor-pointer text-small text-faint underline-offset-2 hover:text-text hover:underline">
-            {open ? m.thread_compacted_hide() : m.thread_compacted_show()}
-          </button>
-        )}
-      </p>
-      {open &&
-        (text ? (
-          <Markdown text={text} className="compact mt-1.5 rounded-control bg-raised px-3 py-2 text-muted" />
-        ) : (
-          <p className="m-0 mt-1 text-small text-faint">{full.isError ? m.lean_full_failed() : m.lean_loading_full()}</p>
-        ))}
-    </div>
   );
 }

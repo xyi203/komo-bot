@@ -1,7 +1,5 @@
 import { ApiError, useRunDiff } from "@komo/api";
 import type { ChangedFile, RunChanges } from "@komo/protocol";
-import { useIsFetching } from "@tanstack/react-query";
-import { useEffect } from "react";
 import { Icon } from "@/components/icon";
 import { errorText } from "@/lib/errors";
 import { formatNumber } from "@/lib/format";
@@ -16,9 +14,6 @@ export interface ChangesUi {
   /** 展开 / 收起的显式选择（`<run>:<index>`）；没选过的文件，最近一轮默认展开、较早的收起。 */
   open: Readonly<Record<string, boolean>>;
   toggle: (key: string, current: boolean) => void;
-  /** 从卡片点进来要滚到的那个文件（`cg-<run>-<index>`）。 */
-  reviewAt: string | null;
-  clearReviewAt: () => void;
 }
 
 /**
@@ -35,16 +30,6 @@ export function ChangesPage({
   turnNumbers: ReadonlyMap<string, number>;
   ui: ChangesUi;
 }) {
-  const fetching = useIsFetching({ queryKey: ["runs"] });
-  const { reviewAt, clearReviewAt } = ui;
-  // 从卡片点进来的那个文件：上面的对比陆续取回、高度在变，取完之前每次重画都再对一次位置
-  useEffect(() => {
-    if (!reviewAt) return;
-    const frame = requestAnimationFrame(() => document.getElementById(reviewAt)?.scrollIntoView({ block: "start" }));
-    if (fetching === 0) clearReviewAt();
-    return () => cancelAnimationFrame(frame);
-  });
-
   if (!runs.length) {
     return (
       <div className="mx-auto mt-[30vh] max-w-130 text-center text-read leading-6">

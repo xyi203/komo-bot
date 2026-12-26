@@ -133,7 +133,7 @@ export function useSessionActions(target: SessionTarget, onGone?: () => void): {
 }
 
 /** 会话页顶栏的「⋯」（worker 与支线对话；主对话不给）：桌面与手机共用顶栏右侧这一格。 */
-export function SessionMenu({ target, onGone }: { target: SessionTarget; onGone?: () => void }) {
+export function SessionMenu({ target, onGone, onSteps }: { target: SessionTarget; onGone?: () => void; /** 打开这段对话的执行记录；还没有可看的就不给。 */ onSteps?: () => void }) {
   const actions = useSessionActions(target, onGone);
   return (
     <>
@@ -144,6 +144,11 @@ export function SessionMenu({ target, onGone }: { target: SessionTarget; onGone?
           </IconButton>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" size="compact" onCloseAutoFocus={(event) => event.preventDefault()}>
+          {onSteps && (
+            <DropdownMenuItem size="compact" onSelect={onSteps}>
+              {m.proc_title()}
+            </DropdownMenuItem>
+          )}
           {actions.items}
         </DropdownMenuContent>
       </DropdownMenu>

@@ -1,4 +1,5 @@
 import { keys, putSessionModel, useModels, useSessionModel } from "@komo/api";
+import { useNavigate } from "@tanstack/react-router";
 import type { SessionModel } from "@komo/protocol";
 import * as Sheet from "@radix-ui/react-dialog";
 import { useQueryClient } from "@tanstack/react-query";
@@ -14,7 +15,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { openBotPanel } from "@/features/bots/bot-panel-store";
 import { effortLabel, modelLabel } from "@/features/composer/effort";
 import { useNarrow } from "@/lib/hooks";
 import { showToast } from "@/lib/toast";
@@ -30,7 +30,8 @@ const chip =
  * 点开**原地**选这个会话的模型与 effort（桌面下拉、窄屏底部弹层），`PUT /v1/sessions/{id}/model`：
  * 只影响这个会话，下一轮起生效（正在跑的那一轮不变）。底部留一个次要入口去改 bot 的默认模型。
  */
-export function ModelChip({ sessionId, busy }: { sessionId: string; busy: boolean }) {
+export function ModelChip({ sessionId, busy, bot }: { sessionId: string; busy: boolean; /** 这段对话归哪个 bot：去它的设置改默认模型。 */ bot?: string }) {
+  const navigate = useNavigate();
   const models = useModels().data;
   const query = useSessionModel(sessionId);
   const queryClient = useQueryClient();
@@ -69,7 +70,7 @@ export function ModelChip({ sessionId, busy }: { sessionId: string; busy: boolea
   };
   const toBot = () => {
     setOpen(false);
-    openBotPanel("settings");
+    if (bot) void navigate({ to: "/bots/$id/settings", params: { id: bot } });
   };
   const note = current.pending ? m.model_pending() : m.model_next_turn();
 
@@ -120,9 +121,11 @@ export function ModelChip({ sessionId, busy }: { sessionId: string; busy: boolea
                   {m.model_reset()}
                 </button>
               )}
-              <button type="button" onClick={toBot} className="min-h-11 cursor-pointer rounded-inner px-3 text-left text-read text-muted hover:bg-hover">
-                {m.model_bot_default()}
-              </button>
+              {bot && (
+                <button type="button" onClick={toBot} className="min-h-11 cursor-pointer rounded-inner px-3 text-left text-read text-muted hover:bg-hover">
+                  {m.model_bot_default()}
+                </button>
+              )}
             </div>
           </Sheet.Content>
         </Sheet.Portal>
@@ -157,9 +160,11 @@ export function ModelChip({ sessionId, busy }: { sessionId: string; busy: boolea
         <DropdownMenuSeparator />
         <DropdownMenuLabel className="max-w-64 text-small font-normal text-muted">{note}</DropdownMenuLabel>
         {current.custom && <DropdownMenuItem onSelect={() => void choose({ model: "", effort: "" })}>{m.model_reset()}</DropdownMenuItem>}
-        <DropdownMenuItem onSelect={toBot} className="text-muted">
-          {m.model_bot_default()}
-        </DropdownMenuItem>
+        {bot && (
+          <DropdownMenuItem onSelect={toBot} className="text-muted">
+            {m.model_bot_default()}
+          </DropdownMenuItem>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );

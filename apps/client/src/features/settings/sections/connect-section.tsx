@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { errorText } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
-import { FormError, Hint, KState, Panel, Pill, Segmented, Switch, Tag } from "../controls";
+import { FormError, Group, Hint, KState, Panel, Pill, Segmented, Switch, Tag } from "../controls";
 import { withCode } from "../rich";
 import { SectionHead } from "../section-head";
 
@@ -65,7 +65,7 @@ export function ConnectSection() {
   return (
     <>
       <SectionHead title={m.settings_sec_connect()} description={tab === "tools" ? m.mcp_desc() : m.connect_skills_desc()} right={tabs} />
-      {tab === "tools" ? <ToolsTable /> : <SkillsTable />}
+      <Group>{tab === "tools" ? <ToolsTable /> : <SkillsTable />}</Group>
     </>
   );
 }
@@ -158,7 +158,7 @@ function ToolsTable() {
   return (
     <>
       {failure?.key === "*" && <FormError className="mt-0 mb-3">{failure.text}</FormError>}
-      <div className="-mx-3">
+      <div className="-mx-3 max-[600px]:-mx-2">
         <div aria-hidden="true" className={cn(TOOL_GRID, "h-9 border-b border-border px-3 text-small text-muted max-[600px]:hidden")}>
           <span>{m.mcp_col_server()}</span>
           <span>{m.mcp_col_way()}</span>
@@ -184,7 +184,7 @@ function ToolsTable() {
         ))}
       </div>
       {live && (
-        <div className="mt-3 flex justify-end">
+        <div className="flex justify-end border-t border-rule py-3">
           <Button size="sm" disabled={reconnecting !== ""} onClick={() => void reconnect([])}>
             {reconnecting === "*" ? m.mcp_reconnecting() : m.mcp_reconnect_all()}
           </Button>
@@ -366,7 +366,7 @@ function SkillsTable() {
     );
   }
   return (
-    <div className="-mx-3">
+    <div className="-mx-3 max-[600px]:-mx-2">
       <div aria-hidden="true" className={cn(SKILL_GRID, "h-9 border-b border-border px-3 text-small text-muted max-[600px]:hidden")}>
         <span>{m.connect_tab_skills()}</span>
         <span>{m.connect_col_source()}</span>

@@ -4,7 +4,23 @@ import { cn } from "@/lib/utils";
 // 设置各节共用的表单控件与行（原型 styles.css 的 .switch / .input / .select / .tag / .kstate / .notice）。
 // 模型节与其余六节都从这里取，样式只在这一处。
 
-/** 一项设置的一行（照 Claude 桌面设置页，不是卡片）：左边名字与说明，右边控件；行间一条细线。 */
+/** 一组设置：灰色小标题（右边可带一个小动作），下面一张卡，卡里一行一项，最下面可带一句说明。 */
+export function Group({ title, action, hint, children }: { title?: ReactNode; action?: ReactNode; hint?: ReactNode; children: ReactNode }) {
+  return (
+    <section className="mt-8 first:mt-0">
+      {title && (
+        <div className="mb-2 flex items-baseline gap-3 px-5 text-label text-muted max-[600px]:px-4">
+          <h4 className="m-0 min-w-0 flex-1 font-medium">{title}</h4>
+          {action}
+        </div>
+      )}
+      <div className="overflow-hidden rounded-card bg-card px-5 shadow-ring max-[600px]:px-4">{children}</div>
+      {hint && <p className="mt-2 mb-0 px-5 text-small text-faint max-[600px]:px-4">{hint}</p>}
+    </section>
+  );
+}
+
+/** 一项设置的一行，放在 [`Group`] 的卡片里：左边名字与说明，右边控件；行间一条细线。 */
 export function SettingsCard({ children, className }: { children: ReactNode; className?: string }) {
   return <section className={cn("min-w-0 border-b border-rule py-4 last:border-b-0 max-[600px]:py-3.5", className)}>{children}</section>;
 }
@@ -143,7 +159,7 @@ export function KState({ tone = "idle", children }: { tone?: "ok" | "warn" | "ba
       <i
         className={cn(
           "size-1.75 rounded-full bg-faint",
-          tone === "ok" && "bg-accent",
+          tone === "ok" && "bg-diff-add-ink",
           tone === "warn" && "bg-wait-dot",
           tone === "bad" && "bg-negative",
         )}

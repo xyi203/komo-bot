@@ -4,8 +4,8 @@ import { Link } from "@tanstack/react-router";
 import { formatDateTime, formatStamp } from "@/lib/format";
 import { m } from "@/paraglide/messages.js";
 
-// bot 面板的「运行记录」（docs/redesign-product.md §5、§9）：每次定时运行、主动看看、watchdog 的会话是看不见的后台对话，
-// 不进会话列表与侧栏，在这里按时间倒序列出，点开看那次运行的过程。新建的到保留期自动逻辑删除，存量迁移来的不删。
+// bot 设置页「排查问题」里的运行记录（docs/redesign-product.md §5、§9）：每次定时运行、主动看看、watchdog 的会话是看不见的后台对话，
+// 不进会话列表与侧栏，在这里按时间倒序列出，点开是那次运行的对话和执行步骤。新建的到保留期自动逻辑删除，存量迁移来的不删。
 
 const KIND: Record<string, () => string> = {
   look_around: () => m.bg_runs_kind_look_around(),
@@ -14,13 +14,13 @@ const KIND: Record<string, () => string> = {
   other: () => m.bg_runs_kind_other(),
 };
 
-export function RunRecordsTab({ id }: { id: string }) {
+export function RunRecords({ id }: { id: string }) {
   const records = useRunRecords(id);
   if (records.isLoading) return null;
   const runs = records.data?.runs ?? [];
   const days = records.data?.retention_days ?? 0;
   return (
-    <section className="mt-2">
+    <section className="px-2">
       <p className="m-0 text-label text-muted">{days > 0 ? m.bg_runs_retention({ days }) : m.bg_runs_keep_forever()}</p>
       {runs.length === 0 ? (
         <p className="m-0 mt-3 text-label text-faint">{m.bg_runs_empty()}</p>
@@ -41,7 +41,8 @@ function RunRow({ run }: { run: RunRecord }) {
       <Link
         to="/sessions/$sessionId"
         params={{ sessionId: run.session }}
-        className="flex items-baseline gap-2 rounded-inner px-2 py-1.5 text-label text-text no-underline transition-colors hover:bg-hover"
+        hash="steps"
+        className="-mx-2 flex items-baseline gap-2 rounded-inner px-2 py-1.5 text-label text-text no-underline transition-colors hover:bg-hover"
       >
         <span className="shrink-0 text-muted">{(KIND[run.kind] ?? KIND.other)()}</span>
         <span className="min-w-0 flex-1 truncate">{run.title}</span>

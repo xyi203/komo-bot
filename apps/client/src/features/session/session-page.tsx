@@ -65,7 +65,7 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   // 它派出的 worker（kids）的进展由回执（有在跑的 5 秒一次）带回来，回执里 worker 的状态一变就重取一次
   const sessions = useSessions(true, { poll: false });
   const pendingInterventions = useInterventions();
-  const { events, hasOlder, olderCost, olderLoading, olderError, loadOlder, status, error, delta, nestedCalls, stream, reload } = useSessionEvents(sessionId);
+  const { events, hasOlder, olderLoading, olderError, loadOlder, status, error, delta, nestedCalls, stream, reload } = useSessionEvents(sessionId);
   const changesQuery = useSessionChanges(sessionId);
   // 记忆回执只取正文窗口里的那几轮（往上翻出来的再补取）
   const runKey = useMemo(() => [...new Set((events ?? []).flatMap((event) => (event.run_id ? [event.run_id] : [])))].join(","), [events]);
@@ -138,20 +138,6 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
           ? sessionTitle(homeSummary)
           : m.worker_home_fallback();
   const back = worker && home ? { session: homeBotRow ? undefined : home, bot: homeBotRow?.id, label: homeLabel } : undefined;
-  const spentUsd = useMemo(() => {
-    if (!events?.length) return summary?.cost?.run_usd;
-    // 只取了尾部时，前面没取的那部分由 Gateway 算好给（`older_cost_usd`）
-    let total = olderCost ?? 0;
-    let any = olderCost !== undefined;
-    for (const ev of events) {
-      const data = ev.data as { cost_usd?: unknown } | undefined;
-      if (data && typeof data.cost_usd === "number" && Number.isFinite(data.cost_usd)) {
-        total += data.cost_usd;
-        any = true;
-      }
-    }
-    return any ? total : summary?.cost?.run_usd;
-  }, [events, olderCost, summary?.cost?.run_usd]);
   // 连接状态给侧栏的设置按钮看；名字给浏览器标签
   useEffect(() => {
     setStreamStatus(stream);
@@ -166,8 +152,6 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   const changes = useMemo(() => new Map((changesQuery.data?.runs ?? []).map((r): [string, RunChanges] => [r.run, r])), [changesQuery.data]);
   const memoryChanges = useMemo(() => new Map((memoryQuery.data?.runs ?? []).map((r): [string, RunMemoryChanges] => [r.run, r])), [memoryQuery.data]);
   const [openFiles, setOpenFiles] = useState<Record<string, boolean>>({});
-  const [reviewAt, setReviewAt] = useState<string | null>(null);
-  const openProcess = useCallback((run: string, tab: ProcessTab = "steps") => setPanel({ run, tab }), []);
   const inspect = useCallback(
     (resultEvent: string) => {
       setPanel((prev) => prev && { ...prev, tab: "trace" });
@@ -177,22 +161,14 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
     },
     [trace],
   );
-  const review = useCallback(
-    (run: string, index: number) => {
-      setOpenFiles((previous) => ({ ...previous, [`${run}:${index}`]: true }));
-      setReviewAt(`cg-${run}-${index}`);
-      setPanel({ run, tab: "changes" });
-    },
-    [],
-  );
 
   // 全部未答复的介入：投进对话的提问按句柄认领自己那条（`ReplyView`）
   const interventions = pendingInterventions.data?.interventions ?? NO_INTERVENTIONS;
   // 主对话的介入在末尾的待处理卡片里定，正文里那句话不再重复给按钮
   const threadInterventions = main ? NO_INTERVENTIONS : interventions;
   const conversation = useMemo<ConversationContext>(
-    () => ({ changes, memoryChanges, processRun: panel?.run ?? null, openProcess, inspect, review, interventions: threadInterventions, session: sessionId }),
-    [changes, memoryChanges, panel?.run, openProcess, inspect, review, threadInterventions, sessionId],
+    () => ({ memoryChanges, inspect, interventions: threadInterventions, session: sessionId }),
+    [memoryChanges, inspect, threadInterventions, sessionId],
   );
 
   // 滚动：对话在底部时跟着长；第一次出内容落到底
@@ -242,14 +218,18 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   const empty = status === "ready" && !!view && !view.items.length && !pending.length && !view.runs.size;
   const closePanel = () => setPanel(null);
   const sideOpen = !!panel;
-  // 右上角的开关直接打开执行记录，改动与轨迹在面板自己的标签里。落在最近在跑或有步骤的一轮（交回结果、闲聊的轮次没有步骤，
-  // 打开是空的），都没有就最后一轮；还没说过话时没有可看的，置灰
+  // 执行记录（步骤、改动、轨迹）不在对话里露面，从任务的「⋯」和 bot 设置的「排查问题」打开。落在最近在跑或有步骤的一轮（交回结果、闲聊的轮次没有步骤，
+  // 打开是空的），都没有就最后一轮
   const turns = (view?.items ?? []).filter((item): item is Turn => item.kind === "turn");
   const lastRun = (turns.findLast((t) => t.status === "running" || t.status === "queued" || t.process.length > 0) ?? turns.at(-1))?.run;
-  const toggleSide = () => {
-    if (sideOpen) setPanel(null);
-    else if (lastRun) openProcess(lastRun);
-  };
+  const showSteps = () => lastRun && setPanel({ run: lastRun, tab: "steps" });
+  // `#steps`：从 bot 设置的「排查问题」点进来的，正文到了就打开执行记录；用过就从地址里去掉，关掉后再点同一个链接还能打开
+  const wantsSteps = useRouterState({ select: (state) => state.location.hash === "steps" });
+  useEffect(() => {
+    if (!wantsSteps || !lastRun) return;
+    setPanel({ run: lastRun, tab: "steps" });
+    void navigate({ to: ".", hash: "", replace: true });
+  }, [wantsSteps, lastRun, navigate]);
   // bot 面板与过程面板共用右栏：默认收起；过程面板开着时让位，关掉它又回来。worker 等会话给派它的那个 bot 的面板
   const panelBot = bot ?? parentBotRow;
   // 已加载的消息里建议卡带着的建议：末尾的待处理卡片不再重复列它们
@@ -283,7 +263,7 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
         corner={
           <>
             <WaitingPopover sessionId={sessionId} kids={kids} />
-            {menuTarget && <SessionMenu target={menuTarget} onGone={leave} />}
+            {menuTarget && <SessionMenu target={menuTarget} onGone={leave} onSteps={lastRun ? showSteps : undefined} />}
             {browserApi && (
               <IconButton
                 name="globe"
@@ -293,14 +273,6 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
                 className={cn("narrow:size-11 narrow:after:inset-0", showBrowser && "bg-active text-text")}
               />
             )}
-            <IconButton
-              name="panel-right"
-              label={sideOpen ? m.panel_close() : lastRun ? m.panel_open() : m.panel_none_yet()}
-              disabled={!sideOpen && !lastRun}
-              aria-expanded={sideOpen}
-              onClick={toggleSide}
-              className={cn("narrow:size-11 narrow:after:inset-0", sideOpen && "bg-active text-text")}
-            />
           </>
         }
         aside={showBrowser && browserApi ? <BrowserPane api={browserApi} sessionId={sessionId} onClose={() => setBrowserOpen(false)} /> : undefined}
@@ -316,8 +288,6 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
               changesUi={{
                 open: openFiles,
                 toggle: (key, current) => setOpenFiles((previous) => ({ ...previous, [key]: !current })),
-                reviewAt,
-                clearReviewAt: () => setReviewAt(null),
               }}
               trace={trace}
               kids={kids.filter((kid) => receipts?.receipts.some((row) => row.run === panel.run && row.task?.session === kid.session))}
@@ -327,7 +297,7 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
               onClose={closePanel}
             />
           ) : botPanelShown && panelBot ? (
-            <BotPanel bot={panelBot} usage={{ spentUsd, priced: !!summary?.cost?.priced }} onClose={closeBotPanel} />
+            <BotPanel bot={panelBot} onClose={closeBotPanel} />
           ) : undefined
         }
         composer={
@@ -336,7 +306,7 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
             <Composer
               sessionId={sessionId}
               to={main ? name : undefined}
-              model={<ModelChip sessionId={sessionId} busy={busy} />}
+              model={<ModelChip sessionId={sessionId} busy={busy} bot={panelBotId} />}
               disabled={!ready}
               archived={archived}
               busy={busy}

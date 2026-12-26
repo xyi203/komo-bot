@@ -12,7 +12,7 @@ import { BlockError, SkeletonRows } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { errorText } from "@/lib/errors";
 import { m } from "@/paraglide/messages.js";
-import { AddCard, KState, Notice, TextButton, Tag } from "../controls";
+import { AddCard, Group, KState, Notice, TextButton, Tag } from "../controls";
 import { isCustomProvider } from "../models/defs";
 import { ProviderForm, type ProviderSubmit } from "../models/provider-form";
 import { SectionHead } from "../section-head";
@@ -90,7 +90,7 @@ export function ModelsSection() {
   // ---- 编辑视图：整块换页 ----
   if (editing) {
     const back = (
-      <TextButton quiet onClick={() => { edit.setFailure(null); idle(); }} className="mt-4 -mb-1 inline-flex items-center gap-1">
+      <TextButton quiet onClick={() => { edit.setFailure(null); idle(); }} className="mt-8 -mb-6 ml-5 inline-flex items-center gap-1 max-[600px]:mt-2 max-[600px]:mb-1 max-[600px]:ml-4">
         <Icon name="left" />
         {m.settings_sec_models()}
       </TextButton>
@@ -101,7 +101,9 @@ export function ModelsSection() {
           {back}
           <SectionHead title={m.models_add_provider()} />
           {notice}
+          <FormCard>
           <ProviderForm config={config} provider={null} busy={busy} failure={formFailure} onSubmit={(s) => void submitProvider(s)} onCancel={idle} />
+          </FormCard>
         </>
       );
     }
@@ -114,7 +116,9 @@ export function ModelsSection() {
             {back}
             <SectionHead title={provider.name || provider.id} description={provider.name ? provider.id : undefined} />
             {notice}
+            <FormCard>
             <ProviderForm key={provider.id} config={config} provider={provider} busy={busy} failure={formFailure} onSubmit={(s) => void submitProvider(s)} onCancel={idle} />
+            </FormCard>
             <DeleteArea
               open={confirm}
               onOpen={() => { edit.setFailure(null); setConfirm(true); }}
@@ -165,7 +169,8 @@ export function ModelsSection() {
     <>
       <SectionHead title={m.settings_sec_models()} description={m.models_desc()} />
       {notice}
-      <h4 className="mt-4 mb-1 text-label font-semibold">{m.models_providers()}</h4>
+      {(config.providers.length > 0 || completions.some((model) => model.standalone)) && (
+      <Group title={m.models_providers()}>
       {config.providers.map(providerRow)}
       {completions
         .filter((model) => model.standalone)
@@ -181,6 +186,8 @@ export function ModelsSection() {
             actions={<span className="text-small text-muted">{m.models_standalone_only()}</span>}
           />
         ))}
+      </Group>
+      )}
       <AddCard
         onClick={() => {
           edit.setFailure(null);
@@ -201,10 +208,13 @@ function providerDotTitle(provider: ProviderEntry): string {
   return provider.env_key ? m.models_key_missing({ name: provider.env_key }) : m.models_key_unnamed();
 }
 
+/** 编辑视图的表单放在一张卡里。 */
+const FormCard = ({ children }: { children: ReactNode }) => <div className="rounded-card bg-card px-5 pt-1 pb-5 shadow-ring max-[600px]:px-4">{children}</div>;
+
 /** 提供商的一行，和其余设置行同一套尺寸：上一行名称与标签，下一行凭证状态与模型数，操作在右。 */
 function Card({ title, desc, actions }: { title: ReactNode; desc?: ReactNode; actions?: ReactNode }) {
   return (
-    <section className="border-b border-rule py-4 max-[600px]:py-3.5">
+    <section className="border-b border-rule py-4 last:border-b-0 max-[600px]:py-3.5">
       <header className="flex items-center gap-6 max-[600px]:gap-3">
         <div className="min-w-0 flex-1">
           <div className="flex min-h-5.5 flex-wrap items-center gap-x-2 gap-y-1 text-read leading-5.5">{title}</div>

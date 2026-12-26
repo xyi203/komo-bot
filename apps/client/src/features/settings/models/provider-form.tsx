@@ -300,7 +300,7 @@ export function ProviderForm({
                 onClick={() => pick(id)}
                 className={cn(
                   "inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 font-mono text-small shadow-ring",
-                  have.has(id) ? "bg-active" : "bg-surface",
+                  have.has(id) ? "bg-active" : "bg-card",
                 )}
               >
                 {have.has(id) && <Icon name="check" className="size-3" />}

@@ -1,17 +1,28 @@
+import { useBots } from "@komo/api";
 import type { BotRow } from "@komo/protocol";
+import { useMemo } from "react";
 import { cn } from "@/lib/utils";
+import { assignFaces } from "./face";
+import { FaceSvg } from "./face-svg";
+
+const SIZE = { sm: "size-6", md: "size-9", lg: "size-14", xl: "size-22" } as const;
 
 /**
- * bot 头像：名字的第一个字放在灰底圆里（`avatar` 是图片地址时用图片）。不用 emoji，不用陶土橙——橙色只留给在场 / 运行中。
+ * bot 头像：`avatar` 是图片地址就用图片，否则每个 bot 一张脸（face.ts）。
+ * 只有名字、没有 id 的地方（bot 之间的来信）按名字认；认不出来的（已删的 bot）用中性的首字圆。
  */
-export function BotAvatar({ bot, size = "md", className }: { bot: Pick<BotRow, "name" | "avatar">; size?: "md" | "lg"; className?: string }) {
+export function BotAvatar({ bot, size = "md", className }: { bot: Pick<BotRow, "name" | "avatar"> & { id?: string }; size?: keyof typeof SIZE; className?: string }) {
+  const bots = useBots().data?.bots;
+  const faces = useMemo(() => assignFaces(bots ?? []), [bots]);
   const url = bot.avatar && /^(https?:|data:image\/|\/)/.test(bot.avatar) ? bot.avatar : undefined;
-  const box = size === "lg" ? "size-14 text-[22px]" : "size-8 text-label";
-  if (url) return <img src={url} alt="" className={cn("shrink-0 rounded-full object-cover", box, className)} />;
-  const initial = Array.from(bot.name.trim())[0]?.toUpperCase() ?? "?";
+  const box = cn("shrink-0", SIZE[size], className);
+  if (url) return <img src={url} alt="" className={cn("rounded-full object-cover", box)} />;
+  const id = bot.id ?? bots?.find((row) => row.name === bot.name)?.id;
+  const face = id ? faces.get(id) : undefined;
+  if (face) return <FaceSvg face={face} className={box} />;
   return (
-    <span aria-hidden="true" className={cn("grid shrink-0 place-items-center rounded-full bg-active font-semibold text-pill-ink", box, className)}>
-      {initial}
+    <span aria-hidden="true" className={cn("grid place-items-center rounded-full bg-active text-small font-semibold text-pill-ink", box)}>
+      {Array.from(bot.name.trim())[0]?.toUpperCase() ?? "?"}
     </span>
   );
 }

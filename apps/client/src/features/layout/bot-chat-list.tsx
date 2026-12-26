@@ -16,8 +16,8 @@ import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 
 /*
- * 侧栏里一个 bot 的支线对话（docs/redesign-product.md §4.1，D2 允许随手新建，入口是 bot 行右侧的「+」）：主对话之下，各自派出的
- * worker 跟在后面（同一缩进），最底下是折起来的「已归档」（对话与 worker 共用一组）。行上右键或「⋯」出菜单：改名（就地改）、归档、删除（二次确认）；
+ * bot 资料页「对话」里的支线对话（docs/redesign-product.md §4.1，D2 允许随手新建），
+ * 最底下是折起来的「已归档」（对话与任务共用一组）。行上右键或「⋯」出菜单：改名（就地改）、归档、删除（二次确认）；
  * 归档的行菜单里是取消归档。归档 / 删除的规则见 session-actions.tsx。
  * 标题在第一轮之后由 Gateway 按内容自动起（会话的临时标题换成模型起的）。
  */

@@ -89,7 +89,7 @@ export function ChangesPage({
 
 function FileCard({ run, index, file, open, onToggle }: { run: string; index: number; file: ChangedFile; open: boolean; onToggle: () => void }) {
   return (
-    <section id={`cg-${run}-${index}`} className="mb-2 overflow-hidden rounded-card bg-surface shadow-ring">
+    <section id={`cg-${run}-${index}`} className="mb-2 overflow-hidden rounded-card bg-card shadow-ring">
       <button
         type="button"
         aria-expanded={open}

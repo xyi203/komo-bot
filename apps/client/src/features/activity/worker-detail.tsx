@@ -13,7 +13,7 @@ import { m } from "@/paraglide/messages.js";
 import { isSilentReply } from "@/lib/silent-reply";
 import { jobStatusText, jobTone, workerFallback } from "./job";
 
-const fallbackLink = "inline-flex min-h-9 items-center gap-1.5 rounded-control border border-border bg-surface px-3 text-label text-text no-underline hover:bg-hover-on-white";
+const fallbackLink = "inline-flex min-h-9 items-center gap-1.5 rounded-control border border-border bg-card px-3 text-label text-text no-underline hover:bg-hover-on-white";
 
 /**
  * worker 详情查不到时：这个 id 其实是一段对话（老链接、别处传错了）就直接转去对话；否则说明可能已删除，
@@ -46,7 +46,7 @@ export function WorkerDetailPage({ session }: { session: string }) {
   if (!query.data) {
     return (
       <Page title={m.worker_label()} bare>
-        <div className="max-w-190">
+        <div className="mx-auto max-w-190">
           <BackLink />
           {query.isPending ? (
             <SkeletonRows count={3} />
@@ -64,8 +64,8 @@ export function WorkerDetailPage({ session }: { session: string }) {
   const live = tone === "running" || tone === "waiting";
   return (
     <Page title={task.title} bare>
-      <div className="max-w-190">
-        <BackLink tab={live ? undefined : "done"} />
+      <div className="mx-auto max-w-190">
+        <BackLink />
         <h1 className="m-0 mt-2 text-page-title font-semibold"><span className="font-normal text-faint tabular-nums">#{task.handle}</span> {task.title}</h1>
         <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-label text-muted">
           <span className="inline-flex items-center gap-1.5 font-medium text-text"><WorkerMark tone={tone} ring="" />{taskLabel(task, tone === "waiting")}</span>

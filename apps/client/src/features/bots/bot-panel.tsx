@@ -1,31 +1,33 @@
-import { keys, runAutomation, useBot, useBotActivity, useBotMessages, useMatterList, useRevisions, useSuggestions, useUsage } from "@komo/api";
-import type { AutomationSummary, BotDetail, BotRow, LookAroundFrequency, UsageSession, UsageTotals } from "@komo/protocol";
+import { keys, runAutomation, useBot, useBotActivity, useBotMessages, useMatterList, useRevisions, useUsage } from "@komo/api";
+import type { AutomationSummary, BotDetail, BotRow, LookAroundFrequency, TaskSummary, UsageSession, UsageTotals } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useRouterState } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
-import { Icon } from "@/components/icon";
+import { Icon, type IconName } from "@/components/icon";
 import { IconButton } from "@/components/ui/icon-button";
 import { Spinner } from "@/components/spinner";
 import { Button } from "@/components/ui/button";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { IssueCard } from "@/features/activity/issue-actions";
-import { pendingSessions } from "@/features/activity/attention";
-import { displayTone, formatWhen, isTracked, serverText, statusLabel, taskLabel } from "@/features/items/model";
+import { displayTone, formatWhen, isTracked, serverText, statusLabel } from "@/features/items/model";
 import { Pill } from "@/features/items/parts";
-import { visibleWorkers } from "@/features/layout/sidebar";
-import { ChatMark, WorkerMark, workerTitle, workerTone } from "@/features/sessions/worker";
+import { ArchivedChats, SideChatRows, useNewChat, useSideChats } from "@/features/layout/bot-chat-list";
+import { expandId } from "@/features/layout/expand-memory";
+import { finishedWorker, flatSingleWorkers, visibleWorkers } from "@/features/layout/tree";
+import { ChatMark, WorkerMark, workerTitle } from "@/features/sessions/worker";
 import { PanelShell, panelNavClass } from "@/features/process/panel-shell";
 import { automationWhen } from "@/lib/cron-text";
 import { errorText } from "@/lib/errors";
 import { formatRelative, formatTokens, formatUsd } from "@/lib/format";
 import { useNarrow } from "@/lib/hooks";
 import { showToast } from "@/lib/toast";
+import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { BotAvatar } from "./bot-avatar";
-import { closeBotPanel, isBotPanelTab, setBotPanelTab, useBotPanel } from "./bot-panel-store";
+import { closeBotPanel, setBotPanelTab, useBotPanel, type BotPanelTab } from "./bot-panel-store";
 import { mailKindLabel, oneLine } from "./mail";
+import { statusLabel as botStatusLabel } from "./model";
 import { BotMemoryTab, BotSettingsTab } from "./bot-settings-page";
 import { RunRecordsTab } from "./run-records";
+import { Fold, TaskRow } from "./task-row";
 
 /** 用量标签里能显示的当前对话费用（没有按 bot 聚合的接口）。 */
 export interface PanelUsage {
@@ -33,76 +35,118 @@ export interface PanelUsage {
   priced: boolean;
 }
 
-const tabClass =
-  "h-8 rounded-full px-3.5 narrow:h-11 narrow:px-2 text-label text-muted transition-colors hover:text-text data-[state=active]:bg-surface data-[state=active]:text-text data-[state=active]:shadow-[0_0_0_1px_var(--color-border)]";
+const VIEW_TITLE: Record<BotPanelTab, () => string> = {
+  overview: m.bot_panel_tab_overview,
+  tasks: m.bot_panel_tasks,
+  chats: m.sidebar_chats,
+  automations: m.bot_panel_automations,
+  memory: m.bot_panel_tab_memory,
+  mail: m.bot_mail_recent,
+  usage: m.bot_panel_tab_usage,
+  runs: m.bg_runs_tab,
+  settings: m.bot_panel_tab_settings,
+};
 
 /**
- * bot 面板（docs/redesign-product.md §4.3）��对话右侧，默认收起，由顶栏按钮开关；手机上盖满整屏。
- * 四个标签：概况（需要你 → 在做的事 → 定时 → 最近整理，空块不画）、记忆、设置（原 bot 设置页搬进来，接口不变）、用量。
- * 取代原来的活动面板与 `/bots/$id/settings` 页。
+ * bot 资料页（docs/web.md §20）：点对话顶上的名字打开，在对话右侧，手机上盖满整屏。
+ * 先是一张菜单（大头像、名字、任务 / 对话 / 定时 / 记忆……），点进去才是那一屏的内容。
  */
 export function BotPanel({ bot, usage, onClose }: { bot: BotRow; usage?: PanelUsage; onClose: () => void }) {
   const { tab } = useBotPanel();
   return (
     <PanelShell label={m.bot_panel_title({ name: bot.name })}>
-      <header className="flex h-14 shrink-0 items-center gap-2.5 pr-3 pl-4 max-[900px]:pr-1.5">
-        <BotAvatar bot={bot} />
-        <h2 className="m-0 min-w-0 flex-1 truncate text-section-title font-semibold">{bot.name}</h2>
-        <IconButton name="x" label={m.bot_panel_close()} onClick={onClose} className={panelNavClass} />
+      <header className="grid h-14 shrink-0 grid-cols-[2.75rem_minmax(0,1fr)_2.75rem] items-center px-2">
+        {tab === "overview" ? <span /> : <IconButton name="left" label={m.bot_panel_back()} onClick={() => setBotPanelTab("overview")} className={panelNavClass} />}
+        <h2 className="m-0 truncate text-center text-read font-semibold">{tab === "overview" ? "" : VIEW_TITLE[tab]()}</h2>
+        <IconButton name="x" label={m.bot_panel_close()} onClick={onClose} className={cn(panelNavClass, "justify-self-end")} />
       </header>
-      <Tabs value={tab} onValueChange={(value) => isBotPanelTab(value) && setBotPanelTab(value)} className="flex min-h-0 flex-1 flex-col">
-        <TabsList aria-label={m.bot_panel_title({ name: bot.name })} className="mx-4 mb-2 gap-0.5 self-start rounded-full bg-raised p-1">
-          <TabsTrigger value="overview" className={tabClass}>
-            {m.bot_panel_tab_overview()}
-          </TabsTrigger>
-          <TabsTrigger value="memory" className={tabClass}>
-            {m.bot_panel_tab_memory()}
-          </TabsTrigger>
-          <TabsTrigger value="settings" className={tabClass}>
-            {m.bot_panel_tab_settings()}
-          </TabsTrigger>
-          <TabsTrigger value="usage" className={tabClass}>
-            {m.bot_panel_tab_usage()}
-          </TabsTrigger>
-          <TabsTrigger value="runs" className={tabClass}>
-            {m.bg_runs_tab()}
-          </TabsTrigger>
-        </TabsList>
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-8">
-          <TabsContent value="overview">
-            <Overview bot={bot} />
-          </TabsContent>
-          <TabsContent value="memory" className="[&>section:first-child]:mt-2">
-            <BotMemoryTab id={bot.id} />
-          </TabsContent>
-          <TabsContent value="settings" className="mt-3">
-            <BotSettingsTab id={bot.id} />
-          </TabsContent>
-          <TabsContent value="usage">
-            <UsageTab usage={usage} botId={bot.id} />
-          </TabsContent>
-          <TabsContent value="runs">
-            <RunRecordsTab id={bot.id} />
-          </TabsContent>
-        </div>
-      </Tabs>
+      <div key={tab} className="min-h-0 flex-1 overflow-y-auto px-4 pb-[max(2rem,var(--safe-bottom))]">
+        <PanelView tab={tab} bot={bot} usage={usage} />
+      </div>
     </PanelShell>
   );
 }
 
-function Block({ title, all, children }: { title: string; all?: ReactNode; children: ReactNode }) {
+function PanelView({ tab, bot, usage }: { tab: BotPanelTab; bot: BotRow; usage?: PanelUsage }) {
+  switch (tab) {
+    case "overview":
+      return <Menu bot={bot} />;
+    case "tasks":
+      return <BotTasks bot={bot} />;
+    case "chats":
+      return <BotChats bot={bot} />;
+    case "automations":
+      return <Automations bot={bot} />;
+    case "memory":
+      return (
+        <div className="[&>section:first-child]:mt-0">
+          <BotMemoryTab id={bot.id} />
+        </div>
+      );
+    case "mail":
+      return <RecentMail bot={bot} />;
+    case "usage":
+      return <UsageTab usage={usage} botId={bot.id} />;
+    case "runs":
+      return <RunRecordsTab id={bot.id} />;
+    case "settings":
+      return <BotSettingsTab id={bot.id} />;
+  }
+}
+
+/** 菜单：头像、名字、编辑，下面两张卡，一行一屏。 */
+function Menu({ bot }: { bot: BotRow }) {
+  const activity = useBotActivity(bot.id).data;
+  const running = visibleWorkers(activity?.workers ?? []).filter((worker) => worker.state === "running" || worker.state === "waiting").length;
+  const automations = activity?.automations.length ?? 0;
   return (
-    <section aria-label={title} className="mt-5 first:mt-2">
-      <div className="mb-1.5 flex items-baseline gap-2">
-        <h3 className="m-0 text-label font-semibold">{title}</h3>
-        {all && <span className="ml-auto text-small">{all}</span>}
+    <>
+      <div className="flex flex-col items-center pt-1 pb-6 text-center">
+        <BotAvatar bot={bot} size="xl" />
+        <p className="mt-3 mb-0 max-w-full truncate text-dialog-title font-semibold">{bot.name}</p>
+        <p className="mt-0.5 mb-0 text-label text-muted">{botStatusLabel(bot.status)}</p>
+        <Button size="sm" className="mt-3 narrow:h-10" onClick={() => setBotPanelTab("settings")}>
+          {m.bot_panel_edit()}
+        </Button>
       </div>
+      <MenuCard>
+        <MenuRow icon="worker" tab="tasks" hint={running ? m.bot_panel_tasks_running({ count: running }) : undefined} />
+        <MenuRow icon="chat" tab="chats" />
+        <MenuRow icon="clock" tab="automations" hint={automations ? String(automations) : undefined} />
+        <MenuRow icon="memory" tab="memory" />
+      </MenuCard>
+      <MenuCard>
+        <MenuRow icon="arrow-right" tab="mail" />
+        <MenuRow icon="layers" tab="usage" />
+        <MenuRow icon="list" tab="runs" />
+      </MenuCard>
+    </>
+  );
+}
+
+const MenuCard = ({ children }: { children: ReactNode }) => <div className="mb-3 overflow-hidden rounded-card bg-card shadow-ring">{children}</div>;
+
+function MenuRow({ icon, tab, hint }: { icon: IconName; tab: BotPanelTab; hint?: string }) {
+  return (
+    <button type="button" onClick={() => setBotPanelTab(tab)} className="flex min-h-12 w-full cursor-pointer items-center gap-3 border-b border-rule px-4 text-left text-read text-text transition-colors last:border-b-0 hover:bg-hover-on-white">
+      <Icon name={icon} className="size-4.5 text-muted" />
+      <span className="min-w-0 flex-1 truncate">{VIEW_TITLE[tab]()}</span>
+      {hint && <span className="text-label text-muted tabular-nums">{hint}</span>}
+      <Icon name="right" className="size-3.5 text-faint" />
+    </button>
+  );
+}
+
+function Block({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section aria-label={title} className="mt-5 first:mt-0">
+      <h3 className="m-0 mb-1 px-2 text-small font-medium text-faint">{title}</h3>
       {children}
     </section>
   );
 }
 
-const allLink = "inline-flex min-h-8 items-center narrow:min-h-11 text-muted no-underline hover:text-text hover:underline hover:underline-offset-3";
+const allLink = "mt-4 inline-flex min-h-8 items-center px-2 text-label text-muted no-underline hover:text-text hover:underline hover:underline-offset-3 narrow:min-h-11";
 const rowLink = "flex min-w-0 narrow:min-h-11 items-center gap-2 rounded-inner px-2 py-1.5 text-label leading-5 text-text no-underline transition-colors hover:bg-hover";
 const hint = "shrink-0 text-small text-muted";
 
@@ -114,143 +158,133 @@ const LOOK_EVERY: Record<LookAroundFrequency, () => string> = {
   "work-hours": m.automation_look_work_hours,
 };
 
-function Overview({ bot }: { bot: BotRow }) {
+function Loading({ activity }: { activity: ReturnType<typeof useBotActivity> }) {
+  return <p className="m-0 px-2 text-label text-faint">{activity.isError ? m.activity_error({ message: errorText(activity.error) }) : m.sessions_loading()}</p>;
+}
+
+/** 任务：还没做完的（等你、运行中、没做成）在上，做完的折起来；最后是它负责的事项。 */
+function BotTasks({ bot }: { bot: BotRow }) {
   const activity = useBotActivity(bot.id);
-  const narrow = useNarrow();
-  const follow = narrow ? closeBotPanel : undefined;
-  const detail = useBot(bot.id).data;
   const matters = useMatterList().data;
-  const suggestions = (useSuggestions(bot.id).data?.suggestions ?? []).filter((suggestion) => suggestion.status === "pending");
-  const revisions = useRevisions({ bot: bot.id }, "MEMORY.md", true).data?.revisions ?? [];
-  const data = activity.data;
-  if (!data) return <p className="mt-2 text-label text-faint">{activity.isError ? m.activity_error({ message: errorText(activity.error) }) : m.sessions_loading()}</p>;
-
-  const rank = (item: { status: string }) => (item.status === "needs_you" ? 0 : 1);
-  // 只列这个 bot 负责的（docs/redesign-bots.md §4）；没有负责人的归用户，不进任何 bot 的面板。
-  const tracked = (matters?.matters ?? [])
-    .filter((item) => isTracked(item) && item.assignee === bot.id)
-    .sort((a, b) => rank(a) - rank(b));
-  const pending = pendingSessions(data);
-  const live = visibleWorkers(data.workers).filter((worker) => !pending.has(worker.session) && (worker.state === "running" || worker.state === "waiting"));
-  const builtins = data.automations.filter((automation) => automation.builtin);
-  const own = data.automations.filter((automation) => !automation.builtin);
-  const tidied = revisions.find((revision) => revision.author === "tidy_up");
-  const needs = data.asks.length + data.interventions.length + suggestions.length;
-  const quiet = needs === 0 && tracked.length === 0 && live.length === 0 && own.length === 0 && builtins.length === 0 && !detail && !tidied;
-
+  const session = useRouterState({ select: (s) => s.location.pathname });
+  const follow = useNarrow() ? closeBotPanel : undefined;
+  if (!activity.data) return <Loading activity={activity} />;
+  const workers = flatSingleWorkers(activity.data.workers);
+  const open = workers.filter((worker) => !finishedWorker(worker));
+  const finished = workers.filter(finishedWorker);
+  const items = (matters?.matters ?? []).filter((item) => isTracked(item) && item.assignee === bot.id);
+  const taskRow = (worker: TaskSummary) => <TaskRow key={worker.session} bot={bot} worker={worker} current={session === "/sessions/" + worker.session} onOpen={follow} />;
   return (
     <>
-      {needs > 0 && (
-        <Block title={m.bot_panel_needs_you()}>
-          {data.asks.map((ask) => (
-            <Link key={`${ask.matter}:${ask.question.id}`} to="/goals/$id" params={{ id: ask.matter }} className={rowLink} onClick={follow}>
-              <span className="min-w-0 flex-1 truncate">{ask.title}</span>
-              <span className={hint}>{m.issue_answer()}</span>
-            </Link>
-          ))}
-          {data.interventions.map((intervention) => (
-            <IssueCard key={intervention.handle} item={intervention} onFollow={follow} />
-          ))}
-          {suggestions.map((suggestion) => (
-            <Link key={suggestion.id} to="/bots/$id" params={{ id: bot.id }} className={rowLink} onClick={follow}>
-              <span className="min-w-0 flex-1 truncate">{suggestion.title}</span>
-              <span className={hint}>{m.bot_panel_suggestion_in_chat()}</span>
-            </Link>
-          ))}
-        </Block>
-      )}
-      <Block
-        title={m.bot_panel_doing()}
-        all={
-          <Link to="/goals" className={allLink} onClick={follow}>
-            {m.overview_all_items()}
-          </Link>
-        }
-      >
-        {!tracked.length && !live.length && matters && <p className="px-2 text-label text-muted">{m.overview_no_items()}</p>}
-        {live.map((worker) => (
-          <Link key={worker.session} to="/sessions/$sessionId" params={{ sessionId: worker.session }} className={rowLink} onClick={follow}>
-            <WorkerMark tone={workerTone(worker.state, worker.outcome)} ring="shadow-[0_0_0_1.5px_var(--color-surface)]" />
-            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{workerTitle(worker.title, worker.handle)}</span>
-            <span className={hint}>{taskLabel(worker, worker.state === "waiting")}</span>
-          </Link>
-        ))}
-        {tracked.map((item) => {
-          return (
+      {!open.length && !finished.length && <p className="m-0 px-2 text-label text-muted">{m.bot_panel_tasks_empty()}</p>}
+      <div className="flex flex-col gap-0.5">
+        {open.map(taskRow)}
+        <Fold id={expandId("finished", bot.id)} title={m.activity_done({ count: finished.length })} inside={finished.some((worker) => session === "/sessions/" + worker.session)}>
+          {finished.map(taskRow)}
+        </Fold>
+      </div>
+      {items.length > 0 && (
+        <Block title={m.bot_panel_items()}>
+          {items.map((item) => (
             <Link key={item.id} to="/goals/$id" params={{ id: item.id }} className={rowLink} onClick={follow}>
               <span className="min-w-0 flex-1 truncate">{item.title}</span>
               {item.status !== "in_progress" && <Pill tone={displayTone(item.status)}>{statusLabel(item.status)}</Pill>}
             </Link>
-          );
-        })}
-      </Block>
-      {(own.length > 0 || builtins.length > 0 || detail) && (
-        <Block
-          title={m.bot_panel_automations()}
-          all={
-            <Link to="/automations" className={allLink} onClick={follow}>
-              {m.activity_all()}
-            </Link>
-          }
-        >
-          {own.map((automation) => (
-            <AutomationRow key={automation.id} automation={automation} title={automation.title} sub={automationWhen(automation)} />
           ))}
-          {detail && <BuiltinRows detail={detail} builtins={builtins} />}
         </Block>
       )}
-      {tidied && (
-        <Block title={m.bot_panel_tidied()}>
-          <p className="m-0 px-2 text-label leading-5">{m.bot_panel_tidied_line({ reason: tidied.reason })}</p>
-          <p className="m-0 px-2 text-small text-muted">{formatRelative(tidied.created_at)}</p>
-        </Block>
-      )}
-      {quiet && <p className="mt-2 text-label text-faint">{m.bot_panel_quiet()}</p>}
-      <RecentMail bot={bot} />
     </>
   );
 }
 
-/** 「最近往来」：和别的 bot 的提问、交接、告知（含用户转来的），默认收起，展开才取。 */
-function RecentMail({ bot }: { bot: BotRow }) {
-  const [open, setOpen] = useState(false);
-  const mail = useBotMessages(bot.id, open);
-  const list = mail.data?.messages ?? [];
+/** 对话：主对话之外随手开的几段，和归档了的。 */
+function BotChats({ bot }: { bot: BotRow }) {
+  const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const sides = useSideChats(bot);
+  const newChat = useNewChat(bot, sides);
+  const narrow = useNarrow();
   return (
-    <section aria-label={m.bot_mail_recent()} className="mt-5">
-      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="flex items-center gap-1.5 text-label font-semibold text-text">
-        <Icon name={open ? "down" : "right"} className="size-3.5 text-muted" />
-        {m.bot_mail_recent()}
-      </button>
-      {open &&
-        (mail.isError ? (
-          <p className="mt-1.5 mb-0 px-2 text-label text-faint">{m.activity_error({ message: errorText(mail.error) })}</p>
-        ) : !mail.data ? (
-          <p className="mt-1.5 mb-0 px-2 text-label text-faint">{m.sessions_loading()}</p>
-        ) : list.length === 0 ? (
-          <p className="mt-1.5 mb-0 px-2 text-label text-faint">{m.bot_mail_none()}</p>
-        ) : (
-          <div className="mt-1.5">
-            {list.map((item) => (
-              <div key={item.id} className="rounded-inner px-2 py-1.5 text-label leading-5">
-                <div className="flex min-w-0 items-center gap-2">
-                  <Pill tone="off">{mailKindLabel(item.kind)}</Pill>
-                  <span className="min-w-0 flex-1 truncate">{item.subject || oneLine(item.body)}</span>
-                  <span className={hint}>{formatRelative(item.at)}</span>
-                </div>
-                <p className="m-0 truncate text-small text-muted">
-                  {item.from === bot.id ? m.bot_mail_to({ name: item.to_name }) : m.bot_mail_from({ name: item.from_name })}
-                  {item.reply
-                    ? ` · ${m.bot_mail_reply_line({ text: oneLine(item.reply.body, 60) })}`
-                    : item.kind !== "status"
-                      ? ` · ${m.bot_mail_waiting()}`
-                      : ""}
-                </p>
-              </div>
-            ))}
+    // 手机上点进一段对话就收起资料页；菜单、改名不是链接，不受影响
+    <div className="flex flex-col gap-0.5" onClick={(event) => narrow && (event.target as Element).closest("a") && closeBotPanel()}>
+      <Button
+        className="mb-3 self-start"
+        disabled={newChat.busy}
+        onClick={() => {
+          if (narrow) closeBotPanel();
+          void newChat.start();
+        }}
+      >
+        <Icon name="plus" />
+        {m.chat_new()}
+      </Button>
+      <SideChatRows bot={bot} sides={sides} pathname={pathname} />
+      <ArchivedChats
+        bot={bot}
+        pathname={pathname}
+        workerRow={(worker) => <TaskRow key={worker.session} bot={bot} worker={worker} archived current={pathname === "/sessions/" + worker.session} />}
+      />
+    </div>
+  );
+}
+
+function Automations({ bot }: { bot: BotRow }) {
+  const activity = useBotActivity(bot.id);
+  const detail = useBot(bot.id).data;
+  const tidied = (useRevisions({ bot: bot.id }, "MEMORY.md", true).data?.revisions ?? []).find((revision) => revision.author === "tidy_up");
+  const follow = useNarrow() ? closeBotPanel : undefined;
+  if (!activity.data) return <Loading activity={activity} />;
+  const builtins = activity.data.automations.filter((automation) => automation.builtin);
+  const own = activity.data.automations.filter((automation) => !automation.builtin);
+  return (
+    <>
+      {own.map((automation) => (
+        <AutomationRow key={automation.id} automation={automation} title={automation.title} sub={automationWhen(automation)} />
+      ))}
+      {detail && (
+        <Block title={m.bot_panel_builtin()}>
+          <BuiltinRows detail={detail} builtins={builtins} />
+          {tidied && (
+            <p className="m-0 px-2 text-small leading-5 text-muted">
+              {m.bot_panel_tidied_line({ reason: tidied.reason })} · {formatRelative(tidied.created_at)}
+            </p>
+          )}
+        </Block>
+      )}
+      <Link to="/automations" className={allLink} onClick={follow}>
+        {m.bot_panel_automations_all()}
+      </Link>
+    </>
+  );
+}
+
+/** 「最近往来」：和别的 bot 的提问、交接、告知（含用户转来的），点进来才取。 */
+function RecentMail({ bot }: { bot: BotRow }) {
+  const mail = useBotMessages(bot.id, true);
+  const list = mail.data?.messages ?? [];
+  const note = "m-0 px-2 text-label text-faint";
+  if (mail.isError) return <p className={note}>{m.activity_error({ message: errorText(mail.error) })}</p>;
+  if (!mail.data) return <p className={note}>{m.sessions_loading()}</p>;
+  if (!list.length) return <p className={note}>{m.bot_mail_none()}</p>;
+  return (
+    <div>
+      {list.map((item) => (
+        <div key={item.id} className="rounded-inner px-2 py-1.5 text-label leading-5">
+          <div className="flex min-w-0 items-center gap-2">
+            <Pill tone="off">{mailKindLabel(item.kind)}</Pill>
+            <span className="min-w-0 flex-1 truncate">{item.subject || oneLine(item.body)}</span>
+            <span className={hint}>{formatRelative(item.at)}</span>
           </div>
-        ))}
-    </section>
+          <p className="m-0 truncate text-small text-muted">
+            {item.from === bot.id ? m.bot_mail_to({ name: item.to_name }) : m.bot_mail_from({ name: item.from_name })}
+            {item.reply
+              ? ` · ${m.bot_mail_reply_line({ text: oneLine(item.reply.body, 60) })}`
+              : item.kind !== "status"
+                ? ` · ${m.bot_mail_waiting()}`
+                : ""}
+          </p>
+        </div>
+      ))}
+    </div>
   );
 }
 

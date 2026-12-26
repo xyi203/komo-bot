@@ -267,7 +267,7 @@ function AddForm({ busy, failure, onCancel, onSave }: { busy: boolean; failure: 
       }}
     >
       {pairs.map((pair) => (
-        <div key={pair.id} className="mb-3 grid grid-cols-[auto_minmax(0,1fr)_44px] overflow-hidden rounded-inner bg-surface shadow-ring">
+        <div key={pair.id} className="mb-3 grid grid-cols-[auto_minmax(0,1fr)_44px] overflow-hidden rounded-inner bg-card shadow-ring">
           <label htmlFor={`env-n-${pair.id}`} className="grid min-w-16 place-items-center-safe px-3 text-label text-muted">
             {m.env_name()}
           </label>

@@ -11,7 +11,7 @@ export function ProtocolBanner() {
   const version = (useHealth().data as { protocol_version?: number | string | null } | undefined)?.protocol_version;
   if (version === undefined || version === null || String(version) === String(EXPECTED_PROTOCOL_VERSION)) return null;
   return (
-    <div role="alert" className="fixed inset-x-0 top-0 z-50 flex items-center justify-center gap-3 bg-pill-wait-bg px-4 py-1.5 text-label text-pill-wait-ink shadow-[0_1px_0_rgb(0_0_0/0.08)]">
+    <div role="alert" className="fixed inset-x-0 top-0 z-50 flex items-center justify-center gap-3 bg-pill-wait-bg px-4 py-1.5 text-label text-pill-wait-ink shadow-[0_1px_0_var(--color-ring)]">
       <span className="min-w-0 [overflow-wrap:anywhere]">{m.protocol_mismatch()}</span>
       <Button size="sm" onClick={() => location.reload()}>
         {m.protocol_refresh()}

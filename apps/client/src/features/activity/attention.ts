@@ -1,10 +1,4 @@
-import type { BotActivity, ItemActivity, InterventionSummary } from "@komo/protocol";
-
-export function pendingSessions({ asks, interventions }: Pick<BotActivity, "asks" | "interventions">) {
-  const sessions = new Set(interventions.map((item) => item.session));
-  for (const { question } of asks) if (question.session) sessions.add(question.session);
-  return sessions;
-}
+import type { ItemActivity, InterventionSummary } from "@komo/protocol";
 
 export function itemIssues(activity: readonly ItemActivity[], pending: readonly InterventionSummary[]) {
   const sessions = new Set(activity.filter((row) => row.waiting).map((row) => row.task.session));

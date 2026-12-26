@@ -107,7 +107,7 @@ export function ProcessPanel({
               <TabsTrigger
                 key={key}
                 value={key}
-                className="h-7 rounded-sm px-3 text-label text-muted hover:text-text max-[900px]:h-11 data-[state=active]:bg-surface data-[state=active]:text-text data-[state=active]:shadow-ring"
+                className="h-7 rounded-sm px-3 text-label text-muted hover:text-text max-[900px]:h-11 data-[state=active]:bg-thumb data-[state=active]:text-text data-[state=active]:shadow-ring"
               >
                 {key === "steps" ? m.proc_tab_steps() : key === "changes" ? m.proc_tab_changes() : m.proc_tab_trace()}
               </TabsTrigger>

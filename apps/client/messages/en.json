@@ -874,7 +874,7 @@
   "bots_memory_forget_sure": "Forget it?",
   "bots_recall_title": "Search Hindsight",
   "bots_delete_title": "Delete assistant",
-  "bots_delete_hint": "It disappears from the list and its chats move to deleted; its memory documents and Hindsight memories are kept. The default assistant can't be deleted.",
+  "bots_delete_hint": "It disappears from the list and its chats move to deleted; its memory documents and Hindsight memories are kept.",
   "bots_delete": "Delete this assistant",
   "bots_delete_confirm": "Confirm delete",
   "bots_recall_hint": "Searches what this assistant can recall ({mode} memory). Deleting and editing happen in Hindsight itself.",

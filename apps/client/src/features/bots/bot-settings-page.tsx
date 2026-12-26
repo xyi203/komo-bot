@@ -18,6 +18,7 @@ import { m } from "@/paraglide/messages.js";
 import { kindName, scopeName } from "./memory";
 import { MemoryDoc, OnDemandSection, SharedSummary, WholeDocEditor } from "./memory-docs";
 import { isSandbox, SANDBOXES, sandboxHint, sandboxLabel, type Sandbox } from "./model";
+import { closeBotPanel } from "./bot-panel-store";
 
 function useDebounced<T>(value: T, ms: number): T {
   const [settled, setSettled] = useState(value);
@@ -478,9 +479,11 @@ function DeleteSection({ id }: { id: string }) {
     setFail("");
     try {
       await deleteBot(id);
-      queryClient.removeQueries({ queryKey: keys.bot(id) });
+      // 先收起资料页：不收的话回到默认 bot 后，开着的是它的编辑页
+      closeBotPanel();
       await queryClient.invalidateQueries({ queryKey: keys.bots });
-      void navigate({ to: "/" });
+      await navigate({ to: "/" });
+      queryClient.removeQueries({ queryKey: keys.bot(id) });
     } catch (failure) {
       setFail(errorText(failure));
       setBusy(false);

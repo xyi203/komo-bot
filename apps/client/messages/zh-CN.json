@@ -874,7 +874,7 @@
   "bots_memory_forget_sure": "确定忘掉？",
   "bots_recall_title": "搜索 Hindsight",
   "bots_delete_title": "删除助手",
-  "bots_delete_hint": "删除后它不再出现在列表里，名下会话移进已删除；它的记忆文档与 Hindsight 里的记忆保留。默认助手不能删。",
+  "bots_delete_hint": "删除后它不再出现在列表里，名下会话移进已删除；它的记忆文档与 Hindsight 里的记忆保留。",
   "bots_delete": "删除这个助手",
   "bots_delete_confirm": "确认删除",
   "bots_recall_hint": "搜这个助手能召回的内容（{mode}记忆）。删除与编辑去 Hindsight 自己的控制台。",

@@ -36,7 +36,7 @@
 //! `limit` 条、续扫位置照旧，不会因为滤掉的而变短或重复。这是找回与显示用的键，不参与消息路由。
 //! 每行的 `goals` 只带 id 与（目标还在时的）标题：标题由共享查询服务用目标清单补上。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use komo_kernel::durable::storage::{SessionCursor, SessionQuery};
 use komo_kernel::durable::{ScanOrder, SessionKind, SessionLifecycle, SessionRecord};
@@ -132,6 +132,32 @@ impl DurableCore {
             .task_summaries(&records, &interventions, &background)
             .await?;
         Ok((tasks, interventions))
+    }
+
+    /// `parent` 派出的 worker 里短号在 `handles` 中的那几条（连归档的）。
+    ///
+    /// 派出方与短号都在会话行上，先按它们挑，再去读挑中的那几条的 document：每条摘要要读三份，
+    /// 不能给全部历史 worker 都算一遍。
+    pub(crate) async fn dispatched_tasks(
+        &self,
+        faults: &FaultIndex,
+        parent: &str,
+        handles: &HashSet<&str>,
+    ) -> Result<Vec<TaskSummary>, SessionError> {
+        let mut query = task_query(true);
+        query.kind = Some(SessionKind::Task);
+        let (mut records, _) = self.task_records(query, None, None, None).await?;
+        records.retain(|record| {
+            record.parent_session.as_deref() == Some(parent)
+                && handles.contains(short_handle(record.root_conversation.get()).as_str())
+        });
+        if records.is_empty() {
+            return Ok(Vec::new());
+        }
+        let interventions = self.interventions(faults, &Default::default()).await?;
+        let background = jobs::list(&*self.storage).await?;
+        self.task_summaries(&records, &interventions, &background)
+            .await
     }
 
     pub(crate) async fn activity_tasks(

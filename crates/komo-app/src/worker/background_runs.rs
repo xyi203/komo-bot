@@ -1,6 +1,8 @@
 //! 后台工作进对话（`docs/redesign-product.md` §4.2、§5）：每轮的回执（派出 worker、建定时）与
 //! 运行记录（看不见的后台会话）。
 
+use std::collections::HashSet;
+
 use komo_kernel::durable::{SessionKind, SessionRecord};
 use komo_kernel::protocol::background::{
     RunReceipt, RunReceiptKind, RunReceiptsResponse, RunRecord, RunRecordsQuery, RunRecordsResponse,
@@ -59,25 +61,21 @@ pub(crate) async fn receipts(
         .of_session(session)
         .await
         .map_err(|error| SessionError::Internal(error.to_string()))?;
-    // 派出的 worker：按短号对上任务清单里这段对话派出的那条，交回后前端把回执行画成交回卡。
-    let tasks = if rows.iter().any(|row| row.kind == "worker") {
-        let core = workers
+    // 派出的 worker：按短号对上这段对话派出的那条，交回后前端把回执行画成交回卡。
+    let handles: HashSet<&str> = rows
+        .iter()
+        .filter(|row| row.kind == "worker")
+        .map(|row| row.target.as_str())
+        .collect();
+    let tasks = if handles.is_empty() {
+        Vec::new()
+    } else {
+        workers
             .base
             .core()
-            .map_err(|error| SessionError::Internal(error.to_string()))?;
-        let (workers, _) = core
-            .worker_tasks(&workers.chats.state.faults, true, None)
-            .await?;
-        workers
-            .into_iter()
-            .filter(|task| {
-                task.dispatched_by
-                    .as_ref()
-                    .is_some_and(|by| by.as_str() == session)
-            })
-            .collect()
-    } else {
-        Vec::new()
+            .map_err(|error| SessionError::Internal(error.to_string()))?
+            .dispatched_tasks(&workers.chats.state.faults, session, &handles)
+            .await?
     };
     let receipts = rows
         .into_iter()

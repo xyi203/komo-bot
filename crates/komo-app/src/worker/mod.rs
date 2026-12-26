@@ -662,10 +662,13 @@ mod tests {
     use std::sync::Arc;
 
     use crate::config::{ConfigHolder, LoadOptions};
+    use komo_kernel::durable::SessionRecord;
     use komo_kernel::protocol::http::TaskState;
     use komo_kernel::traits::{Clock, LlmClient, TurnDriver};
+    use komo_kernel::types::ids::RunId;
     use komo_kernel::types::turn::{LlmError, TurnRequest};
     use komo_llm::EffortCapabilities;
+    use komo_runtime::durable::harness::live_address;
     use komo_store::Db;
     use komo_tools::mcp::McpHub;
 
@@ -812,5 +815,61 @@ mod tests {
             stopped.outcome,
             Some(komo_kernel::protocol::http::TaskOutcome::NotCompleted)
         );
+    }
+
+    /// 回执只算这段对话派出、又有回执行的那几条 worker：别的 worker 哪怕 document 坏了也碰不到。
+    #[tokio::test]
+    async fn receipts_only_read_the_workers_this_session_has_receipts_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = test_app(dir.path()).await;
+        let core = app.core().unwrap();
+
+        let session = async |kind, parent: Option<&str>| {
+            let mut req = NewSession::new("assistant");
+            req.kind = kind;
+            req.parent_session = parent.map(str::to_owned);
+            core.create_session(req).await.unwrap()
+        };
+        let mine = session(SessionKind::Normal, None).await;
+        let other = session(SessionKind::Normal, None).await;
+        let worker = session(SessionKind::Task, Some(&mine.id)).await;
+        let unlisted = session(SessionKind::Task, Some(&mine.id)).await;
+        let foreign = session(SessionKind::Task, Some(&other.id)).await;
+        let handle = |record: &SessionRecord| short_handle(record.root_conversation.get());
+
+        let broken = [unlisted.current_branch, foreign.current_branch];
+        core.engine
+            .commit(move |tx| {
+                Box::pin(async move {
+                    for conversation in broken {
+                        tx.put_document(live_address(conversation), 1, serde_json::json!("坏的"))
+                            .await?;
+                    }
+                    Ok(())
+                })
+            })
+            .await
+            .unwrap();
+        assert!(app.workers().list(true, None).await.is_err());
+
+        let caller = CallerIdentity {
+            session: SessionId::from_raw(mine.id.clone()),
+            run: RunId::from_raw("run-1".to_owned()),
+            call: None,
+        };
+        for (key, target) in [("k1", handle(&worker)), ("k2", handle(&foreign))] {
+            let kind = RunReceiptKind::Worker;
+            background_runs::remember(app.workers(), Some(&caller), key, kind, &target, "活", "")
+                .await;
+        }
+
+        let receipts = app.workers().receipts(&mine.id).await.unwrap().receipts;
+        let tasks: Vec<_> = receipts
+            .iter()
+            .map(|row| row.task.as_ref().map(|task| task.session.as_str()))
+            .collect();
+        assert_eq!(tasks.len(), 2);
+        // 别人派出的短号对不上，只留文字。
+        assert!(tasks.contains(&Some(worker.id.as_str())) && tasks.contains(&None));
     }
 }

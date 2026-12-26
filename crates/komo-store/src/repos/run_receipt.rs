@@ -47,13 +47,17 @@ impl TursoRunReceiptRepo {
             .with_write_retry(move |ex| {
                 let receipt = receipt.clone();
                 Box::pin(async move {
-                    let seen = RunReceiptRow::all()
-                        .exec(&mut *ex)
-                        .await
-                        .map_err(map_toasty)?
-                        .into_iter()
-                        .any(|row| row.request_key == receipt.request_key);
-                    if seen {
+                    // 走 `run_receipts_request_key` 索引。
+                    let seen = RunReceiptRow::filter(
+                        RunReceiptRow::fields()
+                            .request_key()
+                            .eq(receipt.request_key.clone()),
+                    )
+                    .first()
+                    .exec(&mut *ex)
+                    .await
+                    .map_err(map_toasty)?;
+                    if seen.is_some() {
                         return Ok(());
                     }
                     toasty::create!(RunReceiptRow {
@@ -84,14 +88,14 @@ impl TursoRunReceiptRepo {
             .read(move |ex| {
                 let session = session.clone();
                 Box::pin(async move {
-                    let mut rows: Vec<RunReceiptRow> = RunReceiptRow::all()
-                        .exec(&mut *ex)
-                        .await
-                        .map_err(map_toasty)?
-                        .into_iter()
-                        .filter(|row| row.session_id == session)
-                        .collect();
-                    rows.sort_by_key(|row| row.created_at);
+                    // 走 `run_receipts_session` 索引。
+                    let mut rows =
+                        RunReceiptRow::filter(RunReceiptRow::fields().session_id().eq(session))
+                            .exec(&mut *ex)
+                            .await
+                            .map_err(map_toasty)?;
+                    // 同一刻记的按 id（UUIDv7）排，先后固定。
+                    rows.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
                     Ok(rows
                         .into_iter()
                         .map(|row| StoredRunReceipt {
@@ -134,6 +138,8 @@ mod tests {
         repo.add(receipt("k1", "s1"), now).await.unwrap();
         repo.add(receipt("k1", "s1"), now).await.unwrap();
         repo.add(receipt("k2", "s2"), now).await.unwrap();
+        // 去重只看请求键，不看会话。
+        repo.add(receipt("k1", "s2"), now).await.unwrap();
         let rows = repo.of_session("s1").await.unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].title, "开热水器");

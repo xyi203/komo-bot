@@ -1,4 +1,4 @@
-import type { Item, TaskSummary } from "@komo/protocol";
+import type { ActivityAttention, Item, TaskSummary } from "@komo/protocol";
 
 // 动态页的取值助手（docs/web.md「/activity」）。
 
@@ -6,6 +6,12 @@ import type { Item, TaskSummary } from "@komo/protocol";
 export function workerMatter(task: Pick<TaskSummary, "goals">): string | undefined {
   const ids = new Set(task.goals?.map((goal) => goal.id));
   return ids.size === 1 ? task.goals?.[0].id : undefined;
+}
+
+/** 「等你」的一条点进去的那段对话：提问的会话、停住的那段、提建议的 bot 的主对话（由调用方处理）。没记会话的提问没有。 */
+export function attentionSession(item: ActivityAttention): string | undefined {
+  if (item.kind === "ask") return item.ask.question.session;
+  return item.kind === "intervention" ? item.intervention.session : undefined;
 }
 
 /** 后台任务还算「在做」：在跑、在等。 */

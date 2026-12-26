@@ -24,7 +24,7 @@ export function Switch({ on, busy, label, onToggle }: { on: boolean; busy: boole
         on ? "bg-primary" : "bg-control",
       )}
     >
-      <span className={cn("absolute top-0.5 left-0.5 size-4 rounded-full bg-white shadow-sm transition-transform", on && "translate-x-4")} />
+      <span className={cn("absolute top-0.5 left-0.5 size-4 rounded-full shadow-sm transition-transform", on ? "translate-x-4 bg-on-primary" : "bg-white")} />
     </button>
   );
 }
@@ -102,7 +102,7 @@ export function ScheduleFields({
                 type="button"
                 aria-pressed={selected}
                 onClick={() => onFreqChange({ days: selected ? days.filter((d) => d !== day) : [...days, day].sort() })}
-                className={cn("min-h-9 cursor-pointer rounded-control text-label narrow:min-h-11", selected ? "bg-primary text-white" : "bg-raised hover:bg-hover")}
+                className={cn("min-h-9 cursor-pointer rounded-control text-label narrow:min-h-11", selected ? "bg-primary text-on-primary" : "bg-raised hover:bg-hover")}
               >
                 {weekday(day)}
               </button>

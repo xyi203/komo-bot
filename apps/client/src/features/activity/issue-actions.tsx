@@ -17,7 +17,7 @@ const LABEL: Record<InterventionVerdict, () => string> = {
 
 export function IssueCard({ item, onFollow }: { item: InterventionSummary; onFollow?: () => void }) {
   return (
-    <article className="rounded-[16px] bg-surface px-5 py-4 shadow-lift">
+    <article className="rounded-[16px] bg-card px-5 py-4 shadow-lift">
       <p className="m-0 text-body font-semibold text-text [overflow-wrap:anywhere]">{item.question}</p>
       <Link to="/sessions/$sessionId" params={{ sessionId: item.session }} className="mt-1.5 inline-block text-small text-muted underline-offset-3 hover:text-text hover:underline" onClick={onFollow}>
         {m.issue_details()}
@@ -64,7 +64,7 @@ export function IssueActions({ item }: { item: InterventionSummary }) {
               disabled={busy}
               onClick={() => void answer(verdict)}
               className={cn(
-                "h-8 cursor-pointer rounded-full bg-surface px-3.5 text-label font-medium text-text shadow-ring transition-[background-color,transform] hover:bg-hover-on-white active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 narrow:min-h-11",
+                "h-8 cursor-pointer rounded-full bg-card px-3.5 text-label font-medium text-text shadow-ring transition-[background-color,transform] hover:bg-hover-on-white active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 narrow:min-h-11",
                 verdict === "abandon" && sure && "text-negative shadow-[0_0_0_1px_var(--color-negative-ring)] hover:bg-negative-pale",
               )}
             >
@@ -78,7 +78,7 @@ export function IssueActions({ item }: { item: InterventionSummary }) {
           type="button"
           disabled={busy}
           onClick={() => void answer(primaryVerdict)}
-          className="h-8 cursor-pointer rounded-full bg-primary px-4 text-label font-medium text-white transition-[background-color,transform] hover:bg-primary-hover active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 narrow:min-h-11"
+          className="h-8 cursor-pointer rounded-full bg-primary px-4 text-label font-medium text-on-primary transition-[background-color,transform] hover:bg-primary-hover active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 narrow:min-h-11"
         >
           {LABEL[primaryVerdict]()}
         </button>

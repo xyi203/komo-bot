@@ -24,7 +24,7 @@ export function SessionHero({ bot, session }: { bot?: BotRow; session: string })
   };
   return (
     <div className="flex flex-col items-center gap-4">
-      {bot && <BotAvatar bot={bot} size="lg" />}
+      {bot && <BotAvatar bot={bot} size="xl" />}
       <h2 className="m-0 max-w-[32em] text-center text-[24px] leading-8 font-medium tracking-[-0.01em] text-balance text-text max-[600px]:text-[20px] max-[600px]:leading-7">{line}</h2>
       {starters.length > 0 && (
         <ul aria-label={m.hero_starters()} className="m-0 flex max-w-[36em] list-none flex-wrap justify-center gap-2 p-0">
@@ -33,7 +33,7 @@ export function SessionHero({ bot, session }: { bot?: BotRow; session: string })
               <button
                 type="button"
                 onClick={() => pick(starter)}
-                className="cursor-pointer rounded-full narrow:min-h-11 bg-surface px-3.5 py-1.5 text-label leading-5 text-muted shadow-[0_0_0_1px_var(--color-border)] transition-colors hover:bg-hover hover:text-text"
+                className="cursor-pointer rounded-full narrow:min-h-11 bg-card px-3.5 py-1.5 text-label leading-5 text-muted shadow-[0_0_0_1px_var(--color-border)] transition-colors hover:bg-hover hover:text-text"
               >
                 {starter}
               </button>

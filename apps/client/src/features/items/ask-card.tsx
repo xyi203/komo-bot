@@ -58,8 +58,8 @@ export function AskCard({ matter, question }: { matter: string; question: ItemNo
                 title={recommended ? m.goal_ask_recommended() : undefined}
                 onClick={() => void send(option)}
                 className={cn(
-                  "inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full bg-surface px-3.5 py-1.5 text-label font-medium text-text shadow-ring transition-[background-color,transform] hover:bg-hover-on-white active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 narrow:min-h-11",
-                  recommended && "shadow-[0_0_0_1px_rgb(0_0_0/0.16)]",
+                  "inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full bg-card px-3.5 py-1.5 text-label font-medium text-text shadow-ring transition-[background-color,transform] hover:bg-hover-on-white active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 narrow:min-h-11",
+                  recommended && "shadow-[0_0_0_1px_var(--color-control)]",
                 )}
               >
                 {recommended && <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-text" />}

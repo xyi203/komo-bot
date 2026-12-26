@@ -69,8 +69,8 @@ export function Switch({ checked, onChange, label, disabled }: { checked: boolea
     >
       <i
         className={cn(
-          "absolute top-0.75 left-0.75 size-4.5 rounded-full bg-white shadow-[0_1px_2px_rgb(0_0_0/0.2)] transition-transform duration-150 ease-out-expo",
-          checked && "translate-x-4",
+          "absolute top-0.75 left-0.75 size-4.5 rounded-full shadow-[0_1px_2px_rgb(0_0_0/0.2)] transition-transform duration-150 ease-out-expo",
+          checked ? "translate-x-4 bg-on-primary" : "bg-white",
         )}
       />
     </button>
@@ -103,7 +103,7 @@ export function Segmented<T extends string>({
           onClick={() => onChange(option.value)}
           className={cn(
             "h-7 cursor-pointer rounded-sm px-3 text-label whitespace-nowrap text-muted transition-colors disabled:cursor-not-allowed disabled:opacity-60",
-            option.value === value ? "bg-surface font-medium text-text shadow-ring" : "hover:text-text",
+            option.value === value ? "bg-thumb font-medium text-text shadow-ring" : "hover:text-text",
           )}
         >
           {option.label}

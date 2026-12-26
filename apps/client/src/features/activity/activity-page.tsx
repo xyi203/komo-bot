@@ -1,255 +1,159 @@
-import { useActivity } from "@komo/api";
-import type { ActivityAttention, ItemStatus, ActivityItemRow, ActivityWorker } from "@komo/protocol";
-import { Link, useNavigate, useSearch } from "@tanstack/react-router";
-import { Fragment, useState, type ReactNode } from "react";
-import { Icon, type IconName } from "@/components/icon";
+import { useActivity, useBots } from "@komo/api";
+import type { ActivityAttention, ActivityItemRow, ActivityWorker, BotRow } from "@komo/protocol";
+import { Link, useSearch } from "@tanstack/react-router";
+import type { ReactNode } from "react";
+import { Icon } from "@/components/icon";
 import { BlockError, EmptyFrame, Page, SkeletonRows } from "@/components/page";
-import { Button } from "@/components/ui/button";
-import { SuggestionCard } from "@/features/bots/suggestion-card";
-import { AskCard } from "@/features/items/ask-card";
-import { GoalNewDialog } from "@/features/items/goal-new";
-import { displayTone, formatInstantDay, isClosed, statusLabel, taskLabel } from "@/features/items/model";
-import { Pill, SectionTitle } from "@/features/items/parts";
-import { WorkerMark, workerTitle, workerTone } from "@/features/sessions/worker";
+import { BotAvatar } from "@/features/bots/bot-avatar";
+import { statusLabel } from "@/features/items/model";
+import { Count } from "@/features/layout/sidebar";
+import { workerPreview, workerTitle, workerTone, workerToneLabel, workerToneText } from "@/features/sessions/worker";
 import { errorText } from "@/lib/errors";
-import { formatDateTime, formatElapsed } from "@/lib/format";
+import { formatElapsed } from "@/lib/format";
 import { useNow } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
-import { byTimeDesc, checkNote, workerTime } from "./board";
-import { IssueCard } from "./issue-actions";
-import { shortAgo } from "./time";
+import { attentionSession, byTimeDesc, checkNote, workerTime } from "./board";
+import { When } from "./when";
 
-type Tab = "tracked" | "done";
-type Entry = { id: string; time: string; node: ReactNode };
+/** 「做完的」先列这么多条，其余点「再显示 N 条」原地展开。 */
+const DONE_PAGE = 12;
 
-/** 「已完成」先列这么多条，其余点「再显示 N 条」原地展开。 */
-const DONE_PAGE = 8;
+type Target = { session: string } | { goal: string } | { bot: string };
 
-/** 时间写人话；悬停看完整时刻。 */
-function When({ iso, className }: { iso?: string; className?: string }) {
-  if (!iso) return null;
-  const t = shortAgo(iso);
-  if (!t) return null;
-  const text = t.unit === "now" ? m.activity_just_now() : t.unit === "min" ? m.activity_ago_min({ n: t.n }) : t.unit === "hour" ? m.activity_ago_hour({ n: t.n }) : t.unit === "day" ? m.activity_ago_day({ n: t.n }) : formatInstantDay(iso);
-  return <time dateTime={iso} title={formatDateTime(iso)} className={cn("shrink-0 text-small text-faint tabular-nums", className)}>{text}</time>;
-}
-
-/** 一行：状态图标、#编号、标题（单行截断）、行尾小计数 / 状态、相对时间。 */
-const childRow = "-mx-2 flex min-h-10 min-w-0 items-center gap-x-2.5 rounded-inner px-2 py-1.5 text-body leading-5 text-text no-underline transition-colors hover:bg-hover-on-white";
-const Num = ({ n }: { n?: string | number }) => (n ? <span className="shrink-0 text-label text-faint tabular-nums">#{n}</span> : null);
-type RowLink = { worker: string };
-
-/** 子行（单列）：图标、标题（截断，悬停看全）、状态、时间。 */
-function Child({ icon, num, title, place, status, statusTitle, time, to }: { icon: ReactNode; num?: string; title: string; place?: string; status?: string; statusTitle?: string; time?: string; to?: RowLink }) {
+/** 一行：谁、什么事、一句话、多久前。点进去就是那件事本身（任务的对话、事项、bot 的主对话）。 */
+function Row({ bot, title, line, tone = "text-muted", time, to }: { bot?: BotRow; title: string; line?: string; tone?: string; time?: string; to: Target }) {
   const body = (
     <>
-      {icon}
-      <Num n={num} />
-      <span className="flex min-w-0 flex-1 items-baseline gap-x-2" title={[title, place].filter(Boolean).join("\n")}>
-        <span className="min-w-0 truncate">{title}</span>
-        {place && <span className="max-w-[45%] shrink-0 truncate text-small text-faint">{place}</span>}
+      {bot ? <BotAvatar bot={bot} /> : <span className="grid size-9 shrink-0 place-items-center rounded-full bg-active text-muted"><Icon name="worker" /></span>}
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-read leading-5.5 text-text">{title}</span>
+        {line && <span className={cn("block truncate text-label", tone)}>{line}</span>}
       </span>
-      {status && <span className="max-w-[40%] shrink-0 truncate text-small text-muted narrow:hidden" title={statusTitle ?? status}>{status}</span>}
-      <When iso={time} />
+      <When iso={time} className="self-start pt-0.5" />
     </>
   );
-  if (to) return <Link to="/activity/worker/$session" params={{ session: to.worker }} className={childRow}>{body}</Link>;
-  return <div className={childRow}>{body}</div>;
+  const cls = "flex min-h-16 min-w-0 items-center gap-3 border-b border-rule px-4 py-2.5 no-underline transition-colors last:border-b-0 hover:bg-hover-on-white";
+  if ("session" in to) return <Link to="/sessions/$sessionId" params={{ sessionId: to.session }} className={cls}>{body}</Link>;
+  if ("goal" in to) return <Link to="/goals/$id" params={{ id: to.goal }} className={cls}>{body}</Link>;
+  return <Link to="/bots/$id" params={{ id: to.bot }} className={cls}>{body}</Link>;
 }
 
-function WorkerChild({ worker: { task, bot_name }, now }: { worker: ActivityWorker; now: number }) {
-  const tone = workerTone(task.state, task.outcome);
-  const running = tone === "running";
-  const status = [taskLabel(task, tone === "waiting"), (task.ended_at || running) && formatElapsed(task.started_at, task.ended_at ? Date.parse(task.ended_at) : now), bot_name].filter(Boolean).join(" · ");
-  return <Child icon={<WorkerMark tone={tone} ring="shadow-[0_0_0_1.5px_var(--color-surface)]" />} num={task.handle} title={task.title || workerTitle(task.title, task.handle)} status={status} time={workerTime({ task })} to={{ worker: task.session }} />;
-}
-
-/** 事项的状态图标：进行中靶心、等待中黄、做完勾、计划中空心、取消叉。 */
-export function MatterMark({ status }: { status: ItemStatus }) {
-  const [name, tone]: [IconName, string] =
-    status === "done" ? ["check", "text-muted"]
-    : status === "waiting" || status === "needs_you" ? ["target", "text-wait-dot"]
-    : status === "in_progress" ? ["target", "text-accent"]
-    : status === "planned" ? ["target", "text-faint"]
-    : ["x", "text-faint"];
-  return <span role="img" aria-label={statusLabel(status)} className={cn("grid size-4 shrink-0 place-items-center", tone)}><Icon name={name} className="size-3.5" /></span>;
-}
-
-/** 事项一行：状态图标、#编号、标题、药丸、挂着的计数（在跑的带点）、时间。不展开子行。 */
-function MatterRow({ row }: { row: ActivityItemRow }) {
-  const { matter, attached_count: count, attached_live: live, time } = row;
-  const closed = isClosed(matter);
-  const sub = closed ? checkNote(matter) : matter.done_means;
+function Section({ title, count, children }: { title: string; count?: ReactNode; children: ReactNode }) {
   return (
-    <li className="py-0.5">
-      <Link to="/goals/$id" params={{ id: matter.id }} className={childRow}>
-        <MatterMark status={matter.status} />
-        <Num n={matter.number} />
-        <span className="min-w-0 flex-1 truncate" title={[matter.title, sub].filter(Boolean).join("\n")}>{matter.title}</span>
-        {!closed && matter.status !== "in_progress" && <Pill tone={displayTone(matter.status)}>{statusLabel(matter.status)}</Pill>}
-        {count > 0 && (
-          <span title={m.activity_row_attached({ count })} className="inline-flex shrink-0 items-center gap-1 text-small text-muted tabular-nums">
-            {live ? <span aria-hidden="true" className="size-1.5 rounded-full bg-accent" /> : <Icon name="worker" className="size-3.5 text-faint" />}
-            {count}
-          </span>
-        )}
-        <When iso={time} />
-      </Link>
-    </li>
-  );
-}
-
-function AttentionCard({ item }: { item: ActivityAttention }) {
-  switch (item.kind) {
-    case "ask":
-      return (
-        <>
-          <Link to="/goals/$id" params={{ id: item.ask.matter }} className="mb-1.5 block truncate text-label text-muted no-underline hover:text-text" title={item.ask.title}>
-            {item.bot_name} · {item.ask.title}
-          </Link>
-          <AskCard matter={item.ask.matter} question={item.ask.question} />
-        </>
-      );
-    case "intervention":
-      return (
-        <>
-          {item.matter && (
-            <Link to="/goals/$id" params={{ id: item.matter }} className="mb-1.5 block truncate text-label text-muted no-underline hover:text-text" title={item.matter_title || item.matter}>
-              {item.matter_title || item.matter}
-            </Link>
-          )}
-          <IssueCard item={item.intervention} />
-        </>
-      );
-    case "suggestion":
-      return <SuggestionCard suggestion={item.suggestion} />;
-  }
-}
-
-function attentionKey(item: ActivityAttention): string {
-  switch (item.kind) {
-    case "ask":
-      return `ask-${item.ask.matter}-${item.ask.question.id}`;
-    case "intervention":
-      return `help-${item.intervention.handle}`;
-    case "suggestion":
-      return item.suggestion.id;
-  }
-}
-
-function Section({ title, count, dot, children }: { title: string; count?: number; dot?: boolean; children: ReactNode }) {
-  return (
-    <section aria-label={title} className="mt-8">
-      <SectionTitle count={count}>
-        {dot && <span aria-hidden="true" className="mr-2 inline-block size-2 rounded-full bg-wait-dot align-middle" />}
+    <section aria-label={title} className="mt-7 first:mt-0">
+      <h2 className="m-0 mb-2 flex items-center gap-2 px-1 text-label font-medium text-muted">
         {title}
-      </SectionTitle>
-      {children}
+        {count}
+      </h2>
+      <div className="overflow-hidden rounded-card bg-card shadow-ring">{children}</div>
     </section>
   );
 }
 
 /**
- * 动态页（docs/web.md「/activity」）：单个 `GET /v1/activity` 聚合，两个标签。
- * 「追踪中」最上面是等你处理（提问、介入、建议），下面是其余追踪中的事项（NeedsYou 事项已进等你处理，
- * 不在此重复），再是没挂事项的后台任务、监听、一次性定时；「已完成」按时间倒序列结了的事项、
- * 做完的后台任务、结束的监听与非内置重复定时的最近一次执行。
+ * 收件箱（docs/web.md「/activity」）：单个 `GET /v1/activity` 聚合。「等你」是提问和停住的运行，和侧栏的数一致；
+ * 下面是 bot 提的建议、正在做的任务。做完的收在右上角的按钮里（`?tab=done`），没做成的标红。事项本身在看板上（/goals）。
  */
 export function ActivityPage() {
-  const search = useSearch({ from: "/_app/activity/" });
-  const navigate = useNavigate();
-  const tab: Tab = search.tab === "done" ? "done" : "tracked";
-  const setTab = (next: Tab) => void navigate({ to: "/activity", search: next === "done" ? { tab: "done" } : {}, replace: true });
-  const [creating, setCreating] = useState(false);
-  const activity = useActivity(undefined, tab === "done" ? DONE_PAGE : 1);
+  const showDone = useSearch({ from: "/_app/activity/" }).tab === "done";
+  const activity = useActivity(undefined, showDone ? DONE_PAGE : 1);
+  const bots = useBots().data?.bots ?? [];
   const now = useNow(true);
   const data = activity.data;
-  const loading = activity.isPending;
+  const total = data ? (data.done.total ?? data.done.items.length + data.done.workers.length) : 0;
+  const botOf = (id?: string) => bots.find((bot) => bot.id === id);
 
-  const attention = data?.attention ?? [];
-  const tracked = data?.tracked;
-  const trackedItems = tracked?.items ?? [];
-  const trackedWorkers = tracked?.workers ?? [];
-  const loose = trackedWorkers.length;
-  const trackedCount = attention.length + trackedItems.length + loose;
+  const attentionRow = (item: ActivityAttention) => {
+    const session = attentionSession(item);
+    const main = bots.find((bot) => bot.session === session);
+    if (item.kind === "ask") {
+      const to: Target = main ? { bot: main.id } : session ? { session } : { goal: item.ask.matter };
+      return <Row key={`${item.ask.matter}:${item.ask.question.id}`} bot={botOf(item.bot_id)} title={item.ask.title} line={item.ask.question.body} tone={workerToneText("waiting")} time={item.ask.question.created_at} to={to} />;
+    }
+    if (item.kind === "intervention") {
+      const { intervention, matter_title } = item;
+      return <Row key={intervention.handle} bot={main} title={matter_title || m.inbox_stuck()} line={intervention.question} tone={workerToneText("waiting")} time={intervention.created_at} to={main ? { bot: main.id } : { session: intervention.session }} />;
+    }
+    const { suggestion } = item;
+    return <Row key={suggestion.id} bot={botOf(suggestion.agent)} title={suggestion.title} line={suggestion.why} time={suggestion.created_at} to={{ bot: suggestion.agent }} />;
+  };
 
-  const done: Entry[] = data && tab === "done"
+  const workerRow = (row: ActivityWorker) => {
+    const { task, bot_id } = row;
+    const tone = workerTone(task.state, task.outcome);
+    const label = tone === "done" ? undefined : workerToneLabel(tone);
+    const elapsed = tone === "running" ? formatElapsed(task.started_at, now) : undefined;
+    const line = [label, elapsed, workerPreview(task.last_message)].filter(Boolean).join(" · ");
+    return <Row key={task.session} bot={botOf(bot_id)} title={workerTitle(task.title, task.handle)} line={line || m.worker_tone_done()} tone={tone === "failed" ? workerToneText(tone) : undefined} time={workerTime(row)} to={{ session: task.session }} />;
+  };
+
+  const itemRow = ({ matter, attached_count: count, time }: ActivityItemRow, live: boolean) => (
+    <Row
+      key={matter.id}
+      bot={botOf(matter.assignee) ?? bots.find((bot) => bot.default)}
+      title={matter.title}
+      line={live ? m.board_live({ count }) : [statusLabel(matter.status), checkNote(matter)].filter(Boolean).join(" · ")}
+      time={time}
+      to={{ goal: matter.id }}
+    />
+  );
+
+  const waiting = data?.attention.filter((item) => item.kind !== "suggestion") ?? [];
+  const suggestions = data?.attention.filter((item) => item.kind === "suggestion") ?? [];
+  const live = data?.tracked.items.filter((row) => row.attached_live) ?? [];
+  const working = live.length + (data?.tracked.workers.length ?? 0);
+  const done = data && showDone
     ? [
-        ...data.done.items.map((row) => ({ id: "item-" + row.matter.id, time: row.time, node: <MatterRow row={row} /> })),
-        ...data.done.workers.map((w) => ({ id: w.task.session, time: workerTime(w), node: <WorkerChild worker={w} now={now} /> })),
-      ].sort(byTimeDesc((e) => e.time))
+        ...data.done.items.map((row) => ({ time: row.time, node: itemRow(row, false) })),
+        ...data.done.workers.map((row) => ({ time: workerTime(row), node: workerRow(row) })),
+      ].sort(byTimeDesc((entry) => entry.time))
     : [];
-
-  const labels: Record<Tab, string> = { tracked: m.activity_tab_tracked(), done: m.activity_tab_done() };
-  const history = data?.done;
-  const total = history ? history.total ?? (history.items.length + history.workers.length) : 0;
-  const counts: Record<Tab, number> = { tracked: trackedCount, done: total };
-  const empty = tab === "tracked" ? !trackedCount : !done.length;
+  const empty = !!data && (showDone ? !done.length : !waiting.length && !suggestions.length && !working);
 
   return (
     <Page
       title={m.nav_activity()}
       actions={
-        <Button onClick={() => setCreating(true)}>
-          <Icon name="plus" className="size-4" />
-          {m.activity_new_item()}
-        </Button>
+        <Link
+          to="/activity"
+          search={showDone ? {} : { tab: "done" }}
+          replace
+          aria-current={showDone ? "page" : undefined}
+          className={cn("inline-flex h-9 items-center gap-1.5 rounded-full px-4 text-label font-medium no-underline shadow-ring transition-colors narrow:h-11", showDone ? "bg-active text-text" : "bg-card text-muted hover:bg-hover-on-white hover:text-text")}
+        >
+          {m.activity_tab_done()}
+          {total > 0 && <span className="tabular-nums">{total}</span>}
+        </Link>
       }
     >
-      <div className="max-w-190">
-        <div role="tablist" aria-label={m.nav_activity()} className="flex gap-x-6 border-b border-rule">
-          {(["tracked", "done"] as const).map((key) => (
-            <button key={key} type="button" role="tab" aria-selected={tab === key} onClick={() => setTab(key)}
-              className={cn("-mb-px flex min-h-11 cursor-pointer items-center gap-1.5 border-b-2 text-body", tab === key ? "border-text font-medium text-text" : "border-transparent text-muted hover:text-text")}>
-              {labels[key]}
-              {counts[key] > 0 && <span className="text-small font-normal text-muted tabular-nums">{counts[key]}</span>}
-            </button>
-          ))}
-        </div>
+      <div className="mx-auto max-w-190">
         {activity.isError && <BlockError message={m.activity_error({ message: errorText(activity.error) })} onRetry={() => void activity.refetch()} />}
-        {empty && (loading ? <SkeletonRows count={3} /> : !activity.isError && <EmptyFrame className="mt-6">{tab === "tracked" ? m.activity_tracked_empty() : m.activity_done_empty()}</EmptyFrame>)}
-        {tab === "tracked" ? (
+        {activity.isPending && <SkeletonRows count={3} />}
+        {empty && !activity.isError && <EmptyFrame>{showDone ? m.activity_done_empty() : m.inbox_empty()}</EmptyFrame>}
+        {showDone ? (
           <>
-            {!loading && attention.length === 0 && trackedCount > 0 && <p className="m-0 mt-6 text-body text-muted">{m.activity_nothing_needs_you()}</p>}
-            {attention.length > 0 && (
-              // 不加底色和外框：里面的建议、介入本身就是卡，再套一层就是卡套卡；琥珀只留在标题前的点上
-              <Section title={m.activity_attention()} count={attention.length} dot>
-                <ul className="m-0 mt-3 flex list-none flex-col gap-5 p-0">
-                  {attention.map((item) => <li key={attentionKey(item)}><AttentionCard item={item} /></li>)}
-                </ul>
-              </Section>
-            )}
-            {trackedItems.length > 0 && (
-              <Section title={m.activity_section_items()} count={trackedItems.length}>
-                <ul className="m-0 mt-1 list-none p-0">
-                  {trackedItems.map((row) => <MatterRow key={row.matter.id} row={row} />)}
-                </ul>
-              </Section>
-            )}
-            {loose > 0 && (
-              <Section title={m.activity_section_loose()} count={loose}>
-                <div className="mt-1 flex flex-col">
-                  {trackedWorkers.map((w) => <WorkerChild key={w.task.session} worker={w} now={now} />)}
-                </div>
-              </Section>
+            {done.length > 0 && <Section title={m.activity_tab_done()}>{done.map((entry) => entry.node)}</Section>}
+            {activity.hasNextPage && (
+              <button type="button" disabled={activity.isFetching} onClick={() => void activity.fetchNextPage()} className="mt-3 inline-flex min-h-10 cursor-pointer items-center gap-1 rounded-full px-3 text-label text-muted hover:bg-hover-on-white hover:text-text">
+                {m.activity_show_more({ count: Math.min(DONE_PAGE, Math.max(1, total - done.length)) })}
+                <Icon name="down" className="size-3.5" />
+              </button>
             )}
           </>
         ) : (
-          done.length > 0 && (
-            <ul className="m-0 mt-3 list-none p-0">
-              {done.map(({ id, node }) => (id.startsWith("item-") ? <Fragment key={id}>{node}</Fragment> : <li key={id} className="py-0.5">{node}</li>))}
-            </ul>
-          )
-        )}
-        {tab === "done" && activity.hasNextPage && (
-          <button type="button" disabled={activity.isFetching} onClick={() => void activity.fetchNextPage()} className="-ml-2 mt-4 inline-flex min-h-10 cursor-pointer items-center gap-1 rounded-control px-2 text-label text-muted hover:bg-hover-on-white hover:text-text">
-            {m.activity_show_more({ count: Math.min(DONE_PAGE, Math.max(1, counts.done - done.length)) })}
-            <Icon name="down" className="size-3.5" />
-          </button>
+          <>
+            {waiting.length > 0 && <Section title={m.inbox_section_waiting()} count={<Count n={waiting.length} />}>{waiting.map(attentionRow)}</Section>}
+            {suggestions.length > 0 && <Section title={m.inbox_section_suggestions()} count={<span className="tabular-nums">{suggestions.length}</span>}>{suggestions.map(attentionRow)}</Section>}
+            {working > 0 && (
+              <Section title={m.inbox_section_working()} count={<span className="tabular-nums">{working}</span>}>
+                {live.map((row) => itemRow(row, true))}
+                {data?.tracked.workers.map(workerRow)}
+              </Section>
+            )}
+          </>
         )}
       </div>
-      <GoalNewDialog open={creating} onOpenChange={setCreating} />
     </Page>
   );
 }

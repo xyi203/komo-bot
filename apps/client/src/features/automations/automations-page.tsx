@@ -229,7 +229,7 @@ export function AutomationsPage() {
 
   return (
     <Page title={m.nav_automations()} finding={finding} actions={actions}>
-      <div className="max-w-190">
+      <div className="mx-auto max-w-190">
         {query.isError ? (
           <BlockError message={m.automation_list_error({ message: errorText(query.error) })} onRetry={() => void query.refetch()} />
         ) : !query.isSuccess ? (
@@ -463,7 +463,7 @@ function CreateBody({ onClose }: { onClose: () => void }) {
         <Textarea id="au-prompt" required value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder={m.automation_field_prompt_hint()} />
 
         {fail && <FormError>{fail}</FormError>}
-        <div className="sticky -bottom-5 -mx-5 mt-4 flex flex-wrap gap-2 border-t border-rule bg-surface px-5 py-3">
+        <div className="sticky -bottom-5 -mx-5 mt-4 flex flex-wrap gap-2 border-t border-rule bg-card px-5 py-3">
           <Button className="narrow:min-h-11" type="submit" variant="primary" disabled={!ready || busy}>
             {busy ? m.goal_schedule_saving() : m.automation_create_submit()}
           </Button>

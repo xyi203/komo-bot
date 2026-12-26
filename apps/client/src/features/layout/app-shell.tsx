@@ -5,14 +5,12 @@ import { Palette } from "@/features/palette/palette";
 import { togglePalette } from "@/features/palette/store";
 import { useNarrow } from "@/lib/hooks";
 import { useServiceWorker } from "@/lib/pwa";
-import { cn } from "@/lib/utils";
 import { useViewportVars } from "@/lib/viewport";
 import { ViewportDebug } from "@/lib/viewport-debug";
 import { SettingsDialog } from "@/features/settings/settings-dialog";
 import { openSettings, settingsSectionOf } from "@/features/settings/store";
-import { hidesTabBar, isBotListPath } from "./paths";
-import { Sidebar, SidebarExpand, useSidebarCollapsed } from "./sidebar";
-import { TabBar } from "./tab-bar";
+import { isBotListPath } from "./paths";
+import { Sidebar, useSidebarCollapsed } from "./sidebar";
 
 // C2（Electron 壳）给界面的约定见 `komo-desktop.d.ts`：`window.komoDesktop?.onCommandPalette(fn)` 返回取消函数；也会在 window 上派发
 // DOM 事件 `komo-desktop:command-palette`。没有桌面壳（`komoDesktop` 不存在）时什么也不做。
@@ -42,10 +40,9 @@ function usePaletteShortcut() {
 }
 
 /**
- * 外壳（docs/web.md §2）：248 宽的灰底侧栏（标志、搜索图标、导航、对话、后台执行、设置）+ 1px 细线 + 全幅白底主区，各页都一样；侧栏可收起（记在本机）。
+ * 外壳（docs/web.md §2）：288 宽的侧栏加主区，各页都一样；侧栏可收成只有图标与头像的窄栏（记在本机）。
  * 主区放当前路由的页面（没登录时根路由的 `AuthGate` 已经换成登录页，走不到这里）。
- * 窄屏（≤900，docs/web.md「手机与 PWA」）一次只显示一栏：`/bots` 是铺满的 bot 列表，其余是主区；
- * 图标栏换成底部标签栏（bot 的会话与详情页不画，让出整屏）。外壳按可见区域（visualViewport）定高，软键盘弹出时输入框不被遮。
+ * 窄屏（≤900，docs/web.md「手机与 PWA」）一次只显示一栏：`/bots` 是首页（铺满的侧栏），其余是主区，页头左边一个返回。没有底部标签栏。外壳按可见区域（visualViewport）定高，软键盘弹出时输入框不被遮。
  */
 export function AppShell() {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
@@ -66,11 +63,13 @@ export function AppShell() {
           ) : (
             <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain bg-surface">{page}</main>
           )}
-          {!hidesTabBar(pathname) && <TabBar />}
         </div>
       ) : (
-        <div className={cn("grid h-svh overflow-hidden bg-surface", collapsed ? "sidebar-collapsed grid-cols-[minmax(0,1fr)]" : "grid-cols-[248px_minmax(0,1fr)]")}>
-          {collapsed ? <SidebarExpand onExpand={() => setCollapsed(false)} /> : <Sidebar onCollapse={() => setCollapsed(true)} />}
+        <div className="grid h-svh grid-cols-[auto_minmax(0,1fr)] overflow-hidden bg-surface">
+          {/* 收起后剩一条窄栏；macOS 桌面壳里红绿灯排到 78，窄栏要更宽才装得下 */}
+          <div className={collapsed ? "grid min-h-0 w-16 mac:w-[92px]" : "grid min-h-0 w-72"}>
+            <Sidebar collapsed={collapsed} onCollapse={setCollapsed} />
+          </div>
           <main className="flex min-h-0 min-w-0 flex-col overflow-y-auto bg-surface">{page}</main>
         </div>
       )}

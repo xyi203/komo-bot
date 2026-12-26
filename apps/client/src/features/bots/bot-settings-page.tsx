@@ -47,7 +47,7 @@ export function BotSettingsTab({ id }: { id: string }) {
 }
 
 const docTab =
-  "h-8 rounded-full px-3.5 text-label text-muted transition-colors hover:text-text data-[state=active]:bg-surface data-[state=active]:text-text data-[state=active]:shadow-[0_0_0_1px_var(--color-border)]";
+  "h-8 rounded-full px-3.5 text-label text-muted transition-colors hover:text-text data-[state=active]:bg-thumb data-[state=active]:text-text data-[state=active]:shadow-[0_0_0_1px_var(--color-border)]";
 
 /**
  * bot 面板的「记忆」标签：**记忆归 bot**（docs/memory-redesign.md §9）。`SOUL.md` 与 `MEMORY.md` 用标签页切换（MEMORY.md 上面是每次都带的

@@ -36,7 +36,7 @@ function EventLine({ event, bot }: { event: ItemEvent; bot?: BotRow }) {
 
 /**
  * 事项详情的时间线（docs/web.md「/goals/$id」）：建出、换状态是细行；评论、worker 交回、结案核对是卡片；派出 worker
- * 是细行，点进 worker 详情。旧的在上。
+ * 是细行，点进这个任务的对话。旧的在上。
  */
 export function GoalTimeline({ detail }: { detail: ItemDetail }) {
   const { matter, overview } = detail;
@@ -60,7 +60,7 @@ export function GoalTimeline({ detail }: { detail: ItemDetail }) {
                 <Card key={entry.key} bot={bot ?? owner} name={bot?.name ?? noteAuthor(note)} at={note.created_at}>
                   <p className="m-0 text-muted">
                     {m.worker_detail_finished()}{" "}
-                    {note.session ? <Link to="/activity/worker/$session" params={{ session: note.session }} className={workerLink}>{head}</Link> : <span className="text-text">{head}</span>}
+                    {note.session ? <Link to="/sessions/$sessionId" params={{ sessionId: note.session }} className={workerLink}>{head}</Link> : <span className="text-text">{head}</span>}
                   </p>
                   {rest && <Markdown text={rest} className="mt-2" />}
                 </Card>
@@ -92,13 +92,13 @@ export function GoalTimeline({ detail }: { detail: ItemDetail }) {
             if (entry.phase === "started")
               return (
                 <Line key={entry.key} bot={owner} at={entry.at}>
-                  {m.timeline_worker_started()} <Link to="/activity/worker/$session" params={{ session: task.session }} className={workerLink}>{title}</Link>
+                  {m.timeline_worker_started()} <Link to="/sessions/$sessionId" params={{ sessionId: task.session }} className={workerLink}>{title}</Link>
                 </Line>
               );
             return (
               <Card key={entry.key} bot={owner} name={owner?.name ?? m.goal_note_author_agent()} at={entry.at}>
                 <p className="m-0 flex flex-wrap items-center gap-1.5 text-muted">
-                  {m.worker_detail_finished()} <Link to="/activity/worker/$session" params={{ session: task.session }} className={workerLink}>{title}</Link>
+                  {m.worker_detail_finished()} <Link to="/sessions/$sessionId" params={{ sessionId: task.session }} className={workerLink}>{title}</Link>
                   <span className="inline-flex items-center gap-1 text-small"><WorkerMark tone={tone} ring="" />{taskLabel(task, false)}</span>
                 </p>
                 {task.last_message && (isSilentReply(task.last_message) ? <p className="mt-2 text-small text-faint">{m.reply_silent()}</p> : <Markdown text={task.last_message} className="mt-2" />)}
@@ -111,13 +111,13 @@ export function GoalTimeline({ detail }: { detail: ItemDetail }) {
   );
 }
 
-/** 详情页芯片：关联的 worker（进 worker 详情）。 */
+/** 详情页芯片：关联的任务（点进它的对话）。 */
 export function GoalChips({ detail }: { detail: ItemDetail }) {
   const workers = (detail.overview?.activity ?? []).filter(({ task }) => task.source === "dispatched");
   return (
     <>
       {workers.map(({ task, waiting }) => (
-        <Chip key={task.session} mark={<WorkerMark tone={waiting ? "waiting" : workerTone(task.state, task.outcome)} ring="" />} to={{ worker: task.session }} title={taskLabel(task, waiting !== undefined)}>
+        <Chip key={task.session} mark={<WorkerMark tone={waiting ? "waiting" : workerTone(task.state, task.outcome)} ring="" />} to={{ session: task.session }} title={taskLabel(task, waiting !== undefined)}>
           #{task.handle} {task.title || m.session_untitled()}
         </Chip>
       ))}

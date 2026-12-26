@@ -25,6 +25,7 @@ const MORPH_MS = 180;
  */
 export function Composer({
   sessionId,
+  to,
   model,
   disabled,
   archived,
@@ -33,8 +34,8 @@ export function Composer({
   onSend,
 }: {
   sessionId: string;
-  /** 主对话（目前输入框里两者一样：模型都按会话在胶囊里选）。 */
-  main?: boolean;
+  /** 主对话里在跟谁说话，写进占位；支线、任务不写。 */
+  to?: string;
   /** 工具行里的模型胶囊（`ModelChip`）。 */
   model?: ReactNode;
   disabled: boolean;
@@ -126,7 +127,7 @@ export function Composer({
     }
   };
   const sendClass =
-    "relative grid size-8 shrink-0 cursor-pointer place-items-center justify-self-end rounded-full bg-primary text-white transition-[transform,opacity] hover:opacity-90 active:scale-95 max-[600px]:m-1.5 narrow:after:absolute narrow:after:-inset-1.5";
+    "relative grid size-8 shrink-0 cursor-pointer place-items-center justify-self-end rounded-full bg-primary text-on-primary transition-[transform,opacity] hover:opacity-90 active:scale-95 max-[600px]:m-1.5 narrow:after:absolute narrow:after:-inset-1.5";
   const fadeIn = "animate-[fade-in_180ms_cubic-bezier(0.16,1,0.3,1)]";
 
   return (
@@ -140,9 +141,9 @@ export function Composer({
         onDragOver={(event) => event.dataTransfer.types.includes("Files") && event.preventDefault()}
         onDrop={onDrop}
         className={cn(
-          "mx-auto max-w-180 shadow-[0_0_0_1px_rgb(0_0_0/0.09),0_2px_10px_rgb(0_0_0/0.03)] transition-[box-shadow,border-radius] focus-within:shadow-[0_0_0_1px_rgb(0_0_0/0.18),0_2px_12px_rgb(0_0_0/0.05)]",
+          "mx-auto max-w-180 shadow-[0_0_0_1px_var(--color-ring),0_2px_10px_rgb(0_0_0/0.03)] transition-[box-shadow,border-radius] focus-within:shadow-[0_0_0_1px_var(--color-ring-strong),0_2px_12px_rgb(0_0_0/0.05)]",
           expanded ? "rounded-[24px] p-2" : "rounded-[28px] p-1",
-          disabled ? "bg-raised" : "bg-white",
+          disabled ? "bg-raised" : "bg-card",
         )}
       >
         {drafts.length > 0 && <DraftList drafts={drafts} onRemove={remove} />}
@@ -181,7 +182,7 @@ export function Composer({
             rows={1}
             value={text}
             disabled={disabled}
-            placeholder={archived ? m.composer_archived() : m.chat_message()}
+            placeholder={archived ? m.composer_archived() : to ? m.composer_talk_to({ name: to }) : m.chat_message()}
             onChange={(event) => {
               setText(event.target.value);
               event.target.style.height = "auto";
@@ -259,7 +260,7 @@ function DraftList({ drafts, onRemove }: { drafts: readonly Draft[]; onRemove: (
               type="button"
               aria-label={m.composer_attach_remove({ name: d.name })}
               onClick={() => onRemove(d.id)}
-              className="absolute -top-1.5 -right-1.5 grid size-5 cursor-pointer place-items-center rounded-full bg-primary text-white shadow-ring [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:transition-opacity group-hover/draft:opacity-100 focus-visible:opacity-100"
+              className="absolute -top-1.5 -right-1.5 grid size-5 cursor-pointer place-items-center rounded-full bg-primary text-on-primary shadow-ring [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:transition-opacity group-hover/draft:opacity-100 focus-visible:opacity-100"
             >
               <Icon name="x" className="size-3" />
             </button>

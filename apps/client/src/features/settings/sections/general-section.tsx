@@ -5,6 +5,7 @@ import { BlockError, SkeletonRows } from "@/components/page";
 import { errorText } from "@/lib/errors";
 import { formatNumber } from "@/lib/format";
 import { useLocale } from "@/lib/i18n";
+import { THEMES, useTheme, type Theme } from "@/lib/theme";
 import { m } from "@/paraglide/messages.js";
 import { CardRow, FormError, Segmented, SettingsCard, Switch, TextButton, TextInput } from "../controls";
 import { EditNoticeView } from "../rich";
@@ -14,17 +15,20 @@ import { PushRow } from "./push-row";
 
 const NAMES = { "zh-CN": () => m.language_zh_cn(), en: () => m.language_en() } as const;
 
+const THEME_NAMES: Record<Theme, () => string> = { dark: m.theme_dark, light: m.theme_light, system: m.theme_system };
+
 // 通用里的开关：键由 Gateway 给（GET /v1/config/settings），名字与说明是界面自己的文字
 const TOGGLES = [
   { key: "compaction.enabled", label: () => m.config_compaction(), desc: () => m.config_compaction_desc() },
 ] as const;
 
 /**
- * 通用：语言（只存在这台设备）、自动压缩开关（一改就写）、记忆服务的连接状态（只读）。
+ * 通用：语言与外观（只存在这台设备）、自动压缩开关（一改就写）、记忆服务的连接状态（只读）。
  * 工具结果上限、各种时限不在界面里（原型已精简，仍可在配置文件里改）。
  */
 export function GeneralSection() {
   const { locale, locales, select } = useLocale();
+  const [theme, selectTheme] = useTheme();
   const settings = useConfigSettings();
   const edit = useConfigEdit();
 
@@ -36,6 +40,13 @@ export function GeneralSection() {
           title={m.language_label()}
           desc={m.general_language_desc()}
           control={<Segmented label={m.language_label()} value={locale} onChange={select} options={locales.map((code) => ({ value: code, label: NAMES[code]() }))} />}
+        />
+      </SettingsCard>
+      <SettingsCard>
+        <CardRow
+          title={m.theme_label()}
+          desc={m.theme_desc()}
+          control={<Segmented label={m.theme_label()} value={theme} onChange={selectTheme} options={THEMES.map((value) => ({ value, label: THEME_NAMES[value]() }))} />}
         />
       </SettingsCard>
       <PushRow />

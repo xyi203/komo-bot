@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use axum::Extension;
 use axum::Json;
 use axum::extract::{OriginalUri, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
@@ -19,6 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use super::Api;
 use super::error::{ApiFailure, ApiResult};
+use crate::tailscale::TailscaleCaller;
 
 /// 每台服务器此刻的样子：不等握手、不重连，给设置页的服务器表。
 pub async fn list(State(api): State<Api>) -> Json<McpServersResponse> {
@@ -243,8 +245,10 @@ pub async fn oauth_callback(
     OriginalUri(uri): OriginalUri,
     method: Method,
     headers: HeaderMap,
+    caller: Option<Extension<TailscaleCaller>>,
 ) -> Response {
-    match api.auth.authenticate(&headers, &method).await {
+    let caller = caller.as_deref();
+    match api.auth.identify(&headers, &method, caller).await {
         Ok(Some(_)) => {}
         // 登录完回到同一个回调地址；state 还在等着，没被取走。
         Ok(None) => return login_first(&uri),
@@ -325,7 +329,7 @@ fn login_first(uri: &Uri) -> Response {
 }
 
 /// 只有标题与一句话的 HTML 页（内容转义）。
-fn result_page(status: StatusCode, title: &str, detail: &str) -> Response {
+pub(crate) fn result_page(status: StatusCode, title: &str, detail: &str) -> Response {
     let escape = |text: &str| {
         text.replace('&', "&amp;")
             .replace('<', "&lt;")

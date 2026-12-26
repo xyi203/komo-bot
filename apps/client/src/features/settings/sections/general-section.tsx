@@ -11,12 +11,13 @@ import { SectionHead } from "../section-head";
 import { useConfigEdit } from "../use-config-edit";
 import { AccountRow, DevicesRow } from "./account-section";
 import { PushRow } from "./push-row";
+import { TailscaleGroup } from "./tailscale-group";
 
 const NAMES = { "zh-CN": () => m.language_zh_cn(), en: () => m.language_en() } as const;
 
 const THEME_NAMES: Record<Theme, () => string> = { dark: m.theme_dark, light: m.theme_light, system: m.theme_system };
 
-/** 通用：外观与语言、通知（都只管这台设备），时区，账号与登录过的设备。 */
+/** 通用：外观与语言、通知（都只管这台设备），用手机访问，时区，账号与登录过的设备。 */
 export function GeneralSection() {
   return (
     <>
@@ -65,6 +66,7 @@ function GeneralGroups() {
       <Group title={m.push_title()}>
         <PushRow />
       </Group>
+      <TailscaleGroup />
       {(timezone || settings.isError) && (
         <Group title={m.settings_group_time()}>
           {settings.isError ? (

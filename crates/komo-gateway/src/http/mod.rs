@@ -20,6 +20,7 @@ pub mod mcp;
 pub mod memory;
 pub mod push;
 pub mod skills;
+pub mod tailscale;
 pub mod v2;
 
 use std::net::SocketAddr;
@@ -48,6 +49,8 @@ pub struct Api {
     pub auth: Arc<AuthService>,
     /// 等回调的网页 MCP 登录（`mcp::oauth_start` / `oauth_callback`）。
     pub mcp_logins: Arc<mcp::McpLogins>,
+    /// 设置里的 Tailscale 开关（`crate::tailscale`）。
+    pub tailscale: Arc<crate::tailscale::Tailscale>,
 }
 
 impl std::fmt::Debug for Api {
@@ -91,12 +94,18 @@ impl Api {
             Arc::clone(&state.clock),
             state.token.clone(),
         ));
+        let tailscale = Arc::new(crate::tailscale::Tailscale::new(
+            &state.home,
+            state.tailscale_cli.get().cloned(),
+            listen,
+        ));
         Api {
             state,
             idempotency: Arc::new(Idempotency::new()),
             web,
             auth,
             mcp_logins: Arc::new(mcp::McpLogins::default()),
+            tailscale,
         }
     }
 }
@@ -220,6 +229,7 @@ fn shared_routes() -> Router<Api> {
         .route("/v1/mcp/{name}", put(mcp::set_server))
         .route("/v1/mcp/{name}/oauth/start", post(mcp::oauth_start))
         .route("/v1/mcp/{name}/tools/{tool}", put(mcp::set_tool))
+        .route("/v1/tailscale", get(tailscale::status).put(tailscale::set))
         .route("/v1/push/key", get(push::key))
         .route(
             "/v1/push/subscriptions",

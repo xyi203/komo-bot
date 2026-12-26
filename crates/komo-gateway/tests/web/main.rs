@@ -6,6 +6,8 @@
 //! 写一条会话再带 cookie 请求」重写。
 
 mod oidc;
+#[cfg(unix)]
+mod tailscale;
 
 use komo_gateway::service::test_support::harness::{
     FakeLlm, GatewayBuilder, TestGateway, config_toml,

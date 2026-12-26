@@ -119,7 +119,7 @@ ingress:
 
 ## 2. Tailscale
 
-虚拟机与你的电脑都装 Tailscale，ssh 与调试走 tailnet 名字，不开公网端口。
+虚拟机与你的电脑都装 Tailscale，ssh 与调试走 tailnet 名字，不开公网端口。Komo 跑在自己电脑上、只想用手机打开的，用设置里的 Tailscale 开关就行（`docs/komo_bot.md` §13.1），不用看这一节。
 
 - 直连 Gateway 调试：Gateway 默认只听回环；要经 tailnet 访问，最省事的是 `ssh -L 7777:127.0.0.1:7777 <虚拟机>` 端口转发，浏览器开 `http://127.0.0.1:7777`（回环地址 Host 校验放行）。要让 Gateway 直接听 tailnet 地址，把 `[gateway] listen` 改成 tailnet IP 并把 tailnet 主机名加进 `trusted_hosts`，但这样 `http` 明文、cookie 无 `Secure`——**不推荐**，只在你确认 tailnet 可信时用。
 - 虚拟机上的命令行（`komo session list` 等）永远用本机令牌，不需要登录；别的机器上的命令行用 `komo login <地址>`（设备令牌，存 `remote.json`）。**Pocket ID 不可用时的唯一后路：ssh 到虚拟机处理。**

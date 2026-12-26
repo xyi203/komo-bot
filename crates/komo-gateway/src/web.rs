@@ -17,6 +17,7 @@ use komo_kernel::protocol::http::ErrorCode;
 
 use crate::http::Api;
 use crate::http::error::ApiFailure;
+use crate::tailscale::TailscaleCaller;
 
 /// 哪些 `Host` 放行。
 #[derive(Debug, Clone)]
@@ -47,7 +48,7 @@ impl HostPolicy {
 }
 
 /// `Host` / 配置值 → 小写主机名（去端口、去 IPv6 方括号、去结尾的点）。
-fn hostname(raw: &str) -> String {
+pub(crate) fn hostname(raw: &str) -> String {
     let raw = raw.trim();
     let name = if let Some(rest) = raw.strip_prefix('[') {
         rest.split(']').next().unwrap_or("")
@@ -142,6 +143,10 @@ pub async fn host_guard(
     request: Request,
     next: Next,
 ) -> Result<Response, ApiFailure> {
+    // 经 `tailscale serve` 进来的：Host 已经在 `crate::tailscale` 的入口核对过。
+    if request.extensions().get::<TailscaleCaller>().is_some() {
+        return Ok(next.run(request).await);
+    }
     let host = request
         .headers()
         .get(header::HOST)

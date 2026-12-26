@@ -1,6 +1,6 @@
 //! 登录与鉴权（`docs/redesign.md` §2.9、`docs/clients.md` D6）。
 //!
-//! 三种凭据，**所有 `/v1/**` 只认这三种**，`/healthz` 与 `/auth/*` 不要求登录：
+//! 三种凭据，**主监听上的 `/v1/**` 只认这三种**，`/healthz` 与 `/auth/*` 不要求登录：
 //!
 //! - **本机令牌**（`Authorization: Bearer <token>`，令牌在 `runtime/gateway.json`，每次启动重生成）：
 //!   机器上的命令行用，不经 OIDC——这也是身份提供方不可用时的后路；
@@ -14,6 +14,9 @@
 //! 浏览器打开 `/auth/local?code=…`），给 `komo web` 用，没配 `[auth.oidc]` 的本机也能用网页。
 //! 不按「请求来自回环地址」放行：隧道 / 反向代理转进来的请求也是回环地址，靠的是拿得到本机令牌
 //! （`runtime/gateway.json`，0600）＝人在这台机器上。
+//!
+//! 还有一种来路不带凭据：**设置里的 Tailscale 开关**（`crate::tailscale`）。它有自己的监听，入口核对过
+//! 请求确实由 `tailscale serve` 转来、来人是打开开关的那个账号，再把 [`TailscaleCaller`] 放进请求扩展。
 //!
 //! 设备令牌与会话 cookie 都落在 `aux.db` 的 `auth_sessions`，**只存令牌的 SHA-256**，重启后仍有效；
 //! 网页会话 30 天滑动续期（用一次、距上次记录超过 10 分钟就续，并重发 cookie 把浏览器那一侧也续上）。
@@ -42,6 +45,7 @@ use komo_store::{AuthKind, AuthSessionRecord, Db, NewAuthSession, TursoAuthRepo}
 
 use crate::http::error::ApiFailure;
 use crate::oidc::{IdentityClaims, OidcClient, OidcError};
+use crate::tailscale::TailscaleCaller;
 use crate::web::{cookie_value, same_origin};
 
 /// 网页会话 cookie 的名字。
@@ -75,6 +79,8 @@ pub enum Credential {
     Web {
         id: String,
     },
+    /// 经 `tailscale serve` 进来的本人（`crate::tailscale`）；每个请求现认，没有存下来的登录状态。
+    Tailscale,
 }
 
 impl Credential {
@@ -83,12 +89,13 @@ impl Credential {
             Credential::Local => AuthCredentialKind::Local,
             Credential::Device { .. } => AuthCredentialKind::Device,
             Credential::Web { .. } => AuthCredentialKind::Web,
+            Credential::Tailscale => AuthCredentialKind::Tailscale,
         }
     }
 
     pub fn session_id(&self) -> Option<&str> {
         match self {
-            Credential::Local => None,
+            Credential::Local | Credential::Tailscale => None,
             Credential::Device { id } | Credential::Web { id } => Some(id),
         }
     }
@@ -362,6 +369,39 @@ impl AuthService {
             }
         }
         Ok(None)
+    }
+
+    /// [`Self::authenticate`] 之外再认 `tailscale serve` 核对过的来人（只能由 `crate::tailscale` 的
+    /// 入口放进请求扩展，请求头伪造不出来）。
+    ///
+    /// 它和 cookie 一样是浏览器自动带上的身份，所以别的网站借这台设备发来的请求要挡：修改请求核对
+    /// `Origin`，浏览器标明跨站的只放行整页跳转（MCP 授权回调就是这种）。
+    pub async fn identify(
+        &self,
+        headers: &HeaderMap,
+        method: &Method,
+        caller: Option<&TailscaleCaller>,
+    ) -> Result<Option<Authed>, ApiFailure> {
+        let found = self.authenticate(headers, method).await?;
+        let (None, Some(caller)) = (&found, caller) else {
+            return Ok(found);
+        };
+        let hint = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
+        let foreign = matches!(hint("sec-fetch-site"), Some("cross-site" | "same-site"))
+            && hint("sec-fetch-mode") != Some("navigate");
+        let writes = !matches!(*method, Method::GET | Method::HEAD);
+        if foreign || (writes && !same_origin(headers, &[])) {
+            return Err(ApiFailure::new(
+                ErrorCode::Denied,
+                "经 Tailscale 访问时，只接受 Komo 自己的网页发来的请求",
+            ));
+        }
+        Ok(Some(Authed {
+            credential: Credential::Tailscale,
+            subject: Some(caller.login.clone()),
+            email: None,
+            reissue_cookie: None,
+        }))
     }
 
     /// 超过 [`TOUCH_AFTER`] 才写库；返回是否写了。写失败不挡请求（登录状态本身是读到了的）。
@@ -671,7 +711,7 @@ fn insert_bounded<V>(
 }
 
 /// 不因第一个不同的字节就提前返回（令牌比较）。
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -761,8 +801,9 @@ pub async fn check(
     mut request: Request,
     next: Next,
 ) -> Result<Response, ApiFailure> {
+    let caller = request.extensions().get::<TailscaleCaller>().cloned();
     let authed = auth
-        .authenticate(request.headers(), request.method())
+        .identify(request.headers(), request.method(), caller.as_ref())
         .await?;
     let Some(authed) = authed else {
         return Err(ApiFailure::new(

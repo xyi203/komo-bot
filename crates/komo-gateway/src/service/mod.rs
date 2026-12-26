@@ -86,6 +86,8 @@ pub struct ServiceOptions {
     pub shared_home: Option<PathBuf>,
     /// bin 里 OTLP 导出层记结果的地方；`/healthz` 读它。`None` = 没接遥测。
     pub telemetry: Option<Arc<crate::telemetry::TelemetryStatus>>,
+    /// 测试注入的 `tailscale` 命令；`None` = 按常见安装位置找。
+    pub tailscale_cli: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for ServiceOptions {
@@ -209,6 +211,9 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
     if let Some(telemetry) = options.telemetry {
         let _ = state.telemetry.set(telemetry);
     }
+    if let Some(cli) = options.tailscale_cli {
+        let _ = state.tailscale_cli.set(cli);
+    }
 
     // 引擎恢复：订阅与看客先就位，再 `core.resume()`（次序见 `Booted::recover`）。
     let shutdown = Shutdown::new();
@@ -258,13 +263,18 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
             "未配置登录（config.toml 的 [auth.oidc]）：网页没法登录，桌面端 / CLI 也换不到设备令牌；机器上的命令行仍用本机令牌"
         );
     }
-    let app = crate::http::router(Api::new(Arc::clone(&state), addr));
+    let api = Api::new(Arc::clone(&state), addr);
+    let tailscale = Arc::clone(&api.tailscale);
+    let app = crate::http::router(api);
+    // 设置里的 Tailscale 开关上次开着就接着开（单独一个监听，同一张路由表）。
+    tailscale.start(app.clone()).await;
     let serving = shutdown.clone();
     tokio::spawn(async move {
         let graceful = axum::serve(listener, app).with_graceful_shutdown(async move {
             while !serving.is_cancelled() {
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             }
+            tailscale.stop().await;
         });
         if let Err(error) = graceful.await {
             tracing::error!(%error, "HTTP 监听退出");

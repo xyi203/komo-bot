@@ -232,7 +232,7 @@ komo 照搬的：Host 校验（D6）、`public_url` / `trusted_hosts`（§5）�
 - 包管理器用 pnpm；Node 版本跟 Electron 内置的版本对齐。
 - Apple Developer 账号与签名证书（C2 前）。
 - ~~设备清单与令牌放在哪（C3 前）~~：已定，`aux.db` 的 `auth_sessions`（§9）。
-- ~~远程访问先用 Tailscale 还是 Cloudflare Tunnel + Access（C3 前）~~：两个都用（2026-12-11）。Tunnel 域名是主地址；Tailscale 用 `tailscale serve` 挂 HTTPS 转到 Gateway，不加监听配置，登录靠 `extra_public_urls`（§9）。
+- ~~远程访问先用 Tailscale 还是 Cloudflare Tunnel + Access（C3 前）~~：两个都用（2026-12-11）。Tunnel 域名是主地址；Tailscale 用 `tailscale serve` 挂 HTTPS 转到 Gateway，不加监听配置，登录靠 `extra_public_urls`（§9）。只在自己的设备上用时不必配这些：设置里有 Tailscale 开关（2026-12-26，`docs/komo_bot.md` §13.1）。
 
 ## 9. 登录：OIDC、设备令牌、操作者怎么实测（2026-11-14）
 

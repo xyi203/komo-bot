@@ -30,6 +30,9 @@ pub enum CatalogModel {
         name: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model_provider: Option<String>,
+        /// 这个模型用不了时换哪个（另一个 alias，`docs/komo_bot.md` §8.5）；不写就不换。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fallback: Option<String>,
         config: ModelConfig,
     },
 }
@@ -43,6 +46,11 @@ impl CatalogModel {
     pub fn model_provider(&self) -> Option<&str> {
         let CatalogModel::Completion { model_provider, .. } = self;
         model_provider.as_deref()
+    }
+
+    pub fn fallback(&self) -> Option<&str> {
+        let CatalogModel::Completion { fallback, .. } = self;
+        fallback.as_deref()
     }
 
     pub fn common(&self) -> &ModelConfig {
@@ -107,6 +115,8 @@ impl Effort {
     pub const LOW: &'static str = "low";
     pub const MEDIUM: &'static str = "medium";
     pub const HIGH: &'static str = "high";
+    /// 在 `high` 与 `max` 之间；Claude Opus 4.7 起的模型有。
+    pub const XHIGH: &'static str = "xhigh";
     pub const MAX: &'static str = "max";
 
     /// 规范化：去空白、小写。

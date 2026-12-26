@@ -1295,3 +1295,34 @@ async fn idle_summary_is_discarded_if_navigation_changes_the_selected_branch() {
     assert!(world.live_of(conversation).await.compactions.is_none());
     engine.close().await.unwrap();
 }
+
+/// 一轮在等的压缩也撞上额度：换备用模型写摘要，这一轮接着用它。
+#[tokio::test(start_paused = true)]
+async fn a_blocking_compaction_out_of_quota_switches_the_run_to_the_fallback_model() {
+    let world = World::new();
+    readers(&world, 2000);
+    world.hooks.set_compaction(false, settings(1, 50));
+    world.hooks.set_fallback(Some(ModelConfig {
+        model: "backup".into(),
+        ..model_config()
+    }));
+    world.script.push(call(&world, "c1", "read"));
+    world.script.push(call(&world, "c2", "rg"));
+    world.script.push(too_long());
+    world.script.push_summary(Step::Error(LlmError::Throttled {
+        message: "usage limit reached".into(),
+        retry_after_ms: Some(3 * 3_600_000),
+    }));
+    world.script.push_summary(Step::Reply(text_reply("S")));
+    world.script.reply("done");
+    let engine = world.open().await;
+    let id = world.submit(&engine, "go").await;
+    let settled = world.harness.wait(&engine, id).await.unwrap();
+    assert!(matches!(input_state(&settled), InputState::Done { .. }));
+    assert_eq!(world.script.summary_requests().len(), 2);
+    assert_eq!(world.entries_of(COMPACTION_ENTRY_KIND).await.len(), 1);
+    assert_eq!(world.entries_of("main.reply").await.len(), 1);
+    let used = world.script.models();
+    assert_eq!(used.last().unwrap().model, "backup");
+    engine.close().await.unwrap();
+}

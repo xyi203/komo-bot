@@ -393,6 +393,27 @@ impl GenerationTask {
         } else {
             0
         };
+        let cause = retry_cause(&error);
+        let retryable = cause.is_some();
+        let quota = match retryable {
+            true => quota::classify(&error, rt.now()?, request.quota_since),
+            false => Quota::No,
+        };
+        if retryable
+            && let Some(name) = &request.fallback
+            && let Some(why) = match quota {
+                Quota::Wait { .. } | Quota::TooLong { .. } => Some("模型额度用完了".to_owned()),
+                Quota::No if fallback::due(request.attempt, &request.limits.retry) => {
+                    Some(format!("模型连续 {} 次请求失败", request.attempt))
+                }
+                Quota::No => None,
+            }
+            && self
+                .switch_to_fallback(rt, request, &message, &text, name, why)
+                .await?
+        {
+            return Ok(());
+        }
         if empty_timeouts >= 3 {
             return self
                 .fail_with_message(
@@ -405,27 +426,23 @@ impl GenerationTask {
                 )
                 .await;
         }
-        let cause = retry_cause(&error);
-        let retryable = cause.is_some();
-        if retryable {
-            match quota::classify(&error, rt.now()?, request.quota_since) {
-                Quota::No => {}
-                Quota::Wait {
-                    since,
-                    resumes_at,
-                    until,
-                } => {
-                    return self
-                        .wait_for_quota(rt, request, message, text, since, resumes_at, until)
-                        .await;
-                }
-                Quota::TooLong { resumes_at } => {
-                    let reason = format!(
-                        "模型额度用完，要到 {}才恢复，等得太久，不再自动续跑：{text}",
-                        quota::clock_text(resumes_at)
-                    );
-                    return self.fail_with_message(rt, message, reason).await;
-                }
+        match quota {
+            Quota::No => {}
+            Quota::Wait {
+                since,
+                resumes_at,
+                until,
+            } => {
+                return self
+                    .wait_for_quota(rt, request, message, text, since, resumes_at, until)
+                    .await;
+            }
+            Quota::TooLong { resumes_at } => {
+                let reason = format!(
+                    "模型额度用完，要到 {}才恢复，等得太久，不再自动续跑：{text}",
+                    quota::clock_text(resumes_at)
+                );
+                return self.fail_with_message(rt, message, reason).await;
             }
         }
         if retryable && request.limits.retry.allows_another(request.attempt) {
@@ -474,6 +491,42 @@ impl GenerationTask {
             text
         };
         self.fail_with_message(rt, message, reason).await
+    }
+
+    /// 主模型用不了：记下这条 run 改用备用模型，从头数重试，回到 `prepare`——窗口、压缩阈值都按
+    /// 备用模型重算，所以这一轮压过也允许再压。返回 `false` = 不在 run 里，没换。
+    async fn switch_to_fallback(
+        &self,
+        rt: &TaskRuntime,
+        request: &RequestCheckpoint,
+        message: &AssistantMessage,
+        error: &str,
+        name: &str,
+        why: String,
+    ) -> Result<bool, TaskError> {
+        let conversation = rt.conversation();
+        if compaction::read_live(rt, conversation).await?.run.is_none() {
+            return Ok(false);
+        }
+        tracing::warn!(attempt = request.attempt, fallback = name, %error, "{why}，换备用模型");
+        let now = rt.now()?;
+        // 等额度的那次已经写过失败的 entry。
+        let message = request.quota_since.is_none().then(|| message.clone());
+        let name = name.to_owned();
+        rt.commit(move |tx, _| {
+            Box::pin(async move {
+                let mut live = live::load(tx, conversation).await?;
+                if let Some(message) = message {
+                    append_assistant(tx, conversation, message).await?;
+                }
+                fallback::switch(tx, conversation, &mut live, &name, &why, now).await?;
+                live.generation = None;
+                live::store(tx, conversation, &live).await?;
+                Ok(Some(running(encode(&Checkpoint::prepare(1, None, 0)))))
+            })
+        })
+        .await?;
+        Ok(true)
     }
 
     /// 额度用完：写下恢复时刻挂着，到点探一次。失败的 assistant entry 与给用户看的那句话只在这次

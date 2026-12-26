@@ -72,6 +72,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::compaction::{self, CompactionTask, Plan, PlanInput, Reason, Settled};
 use super::entries::{append_assistant, append_assistant_with_data};
+use super::fallback;
 use super::hooks::{ContextRequest, HarnessDeps, HookError, RetryPolicy, ToolSet};
 use super::inbox::{self, At, QueueModes};
 use super::live::{self, GenerationLive, RetryLive, ToolSlot};
@@ -166,6 +167,9 @@ pub enum Checkpoint {
         cache_key: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_output_tokens: Option<u32>,
+        /// 主模型用不了时可换的备用模型的名字（`AgentSetup::fallback`）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fallback: Option<String>,
         /// 在等额度时，这次等待的起点（毫秒，`quota`）：等额度不吃重试次数。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         quota_since: Option<i64>,
@@ -303,6 +307,7 @@ pub(super) struct RequestCheckpoint {
     limits: Limits,
     cache_key: Option<String>,
     max_output_tokens: Option<u32>,
+    fallback: Option<String>,
     quota_since: Option<i64>,
 }
 
@@ -345,6 +350,7 @@ impl TaskKind for GenerationTask {
                 limits,
                 cache_key,
                 max_output_tokens,
+                fallback,
                 quota_since,
             } => {
                 self.request(
@@ -359,6 +365,7 @@ impl TaskKind for GenerationTask {
                         limits,
                         cache_key,
                         max_output_tokens,
+                        fallback,
                         quota_since,
                     },
                 )

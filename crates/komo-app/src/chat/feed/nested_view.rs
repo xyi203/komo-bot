@@ -263,6 +263,7 @@ mod tests {
                 started_at: 0,
                 truncations: 0,
                 continued: Vec::new(),
+                fallback: false,
             }),
             tools: Some(vec![slot("m1", "codemode", 9, SlotStatus::Running)]),
             nested_tools: Some(nested),

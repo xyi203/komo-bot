@@ -36,6 +36,7 @@ pub mod confirm;
 pub mod context_edit;
 pub mod cost;
 pub mod entries;
+mod fallback;
 pub mod generation;
 pub mod hooks;
 pub mod inbox;

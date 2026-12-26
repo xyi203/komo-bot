@@ -13,6 +13,8 @@ use std::collections::BTreeMap;
 
 use komo_kernel::types::model::{Effort, ModelConfig};
 
+use crate::anthropic;
+
 /// 一个后端的档位声明。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EffortSupport {
@@ -59,6 +61,8 @@ pub struct EffortCapabilities {
     providers: BTreeMap<String, EffortSupport>,
     /// 模型名**前缀** → 档位。同一 provider 下不同模型家族的档位确实不同（§13.3）。
     model_prefixes: Vec<(String, EffortSupport)>,
+    /// `anthropic_messages` 下直接收 `output_config.effort` 的模型（`anthropic::adaptive_only`）。
+    anthropic_adaptive: Option<EffortSupport>,
 }
 
 impl Default for EffortCapabilities {
@@ -73,6 +77,7 @@ impl EffortCapabilities {
         EffortCapabilities {
             providers: BTreeMap::new(),
             model_prefixes: Vec::new(),
+            anthropic_adaptive: None,
         }
     }
 
@@ -81,7 +86,8 @@ impl EffortCapabilities {
     /// - `responses` 与 `chat_completions` 都支持常见 effort 档位；具体模型可用
     ///   `efforts` 进一步收窄。
     /// - `anthropic_messages`：`none / low / medium / high / max`，换算成 thinking 的
-    ///   `budget_tokens`（`llm::anthropic::thinking_budget`，§13.3）。
+    ///   `budget_tokens`（`llm::anthropic::thinking_budget`，§13.3）；直接收 effort 的新模型
+    ///   （`llm::anthropic::adaptive_only`）另有 `xhigh`。
     /// - `deepseek-*` 模型：`none / low / high / max`，没有 `medium`。
     pub fn builtin() -> Self {
         EffortCapabilities {
@@ -107,6 +113,9 @@ impl EffortCapabilities {
                 "deepseek".to_string(),
                 EffortSupport::new(["none", "low", "high", "max"]),
             )],
+            anthropic_adaptive: Some(EffortSupport::new([
+                "none", "low", "medium", "high", "xhigh", "max",
+            ])),
         }
     }
 
@@ -127,6 +136,12 @@ impl EffortCapabilities {
             .iter()
             .find(|(prefix, _)| config.model.starts_with(prefix.as_str()))
             .map(|(_, support)| support)
+            .or_else(|| {
+                self.anthropic_adaptive.as_ref().filter(|_| {
+                    config.provider == crate::ANTHROPIC_MESSAGES
+                        && anthropic::adaptive_only(&config.model)
+                })
+            })
             .or_else(|| self.providers.get(config.provider.as_str()))
     }
 
@@ -146,6 +161,17 @@ impl EffortCapabilities {
         // §13.3 的"显式能力声明"：配置里写了 `efforts` 就以它为准，内建表只是没人说过
         // 时的回答。
         match config.declares_effort(effort) {
+            // 声明只说"模型有这一档"；适配器不会换算的档位放过去就是什么都不发，还是要拒绝。
+            Some(true)
+                if config.provider == crate::ANTHROPIC_MESSAGES
+                    && !anthropic::can_send(&config.model, effort) =>
+            {
+                return Err(EffortProblem::Unsupported {
+                    model: config.model.clone(),
+                    effort: effort.clone(),
+                    supported: EffortSupport::new(anthropic::BUDGET_LEVELS).describe(),
+                });
+            }
             Some(true) => return Ok(()),
             Some(false) => {
                 return Err(EffortProblem::Unsupported {
@@ -259,6 +285,36 @@ mod tests {
             .check(&model("brand_new", "m", Some("low")))
             .unwrap_err();
         assert!(matches!(error, EffortProblem::UnknownCapability { .. }));
+    }
+
+    #[test]
+    fn claude_models_that_take_effort_directly_also_have_xhigh() {
+        let caps = EffortCapabilities::builtin();
+        let check = |name| caps.check(&model(crate::ANTHROPIC_MESSAGES, name, Some("xhigh")));
+        for name in ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"] {
+            assert!(check(name).is_ok(), "{name}");
+        }
+        assert!(check("claude-sonnet-4-6").is_err());
+    }
+
+    /// 声明了、但适配器换算不出参数的档位：请求前拒绝，而不是悄悄不发。
+    #[test]
+    fn a_declared_level_the_anthropic_adapter_cannot_send_is_refused() {
+        let caps = EffortCapabilities::builtin();
+        let declared = |name, level| {
+            let mut config = model(crate::ANTHROPIC_MESSAGES, name, Some(level));
+            config.efforts = Some(vec![Effort::new(level)]);
+            caps.check(&config)
+        };
+        let error = declared("claude-sonnet-4-6", "ultra").unwrap_err();
+        assert!(error.to_string().contains("medium"), "{error}");
+        for level in ["none", "xhigh"] {
+            assert!(declared("claude-sonnet-4-6", level).is_ok(), "{level}");
+        }
+        assert!(
+            declared("claude-opus-5-6", "ultra").is_ok(),
+            "原样作为 effort 发出"
+        );
     }
 
     /// 配置里写了 `efforts` 就以它为准——§13.3 的"显式能力声明"。

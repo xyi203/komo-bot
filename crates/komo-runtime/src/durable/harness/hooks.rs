@@ -341,6 +341,9 @@ pub struct AgentSetup {
     pub tools: ToolSet,
     /// 这一轮用的模型（含 effort）。
     pub model: ModelConfig,
+    /// 有备用模型可换时，给人看的名字（`fallback`）。已经换到备用的（`komo.live.run.fallback`）
+    /// 是 `None`：只换一次。
+    pub fallback: Option<String>,
     pub budget: RunBudget,
     /// 提示缓存的路由键（通常是会话 id，fork 任务给派它的会话）。
     pub cache_key: Option<String>,
@@ -411,6 +414,7 @@ pub trait AgentHooks: Send + Sync {
             enabled: false,
             settings: Default::default(),
             model: setup.model,
+            fallback: setup.fallback,
             prompt: SummaryPrompt::default(),
             retry: setup.budget.retry,
             cache_key: setup.cache_key,

@@ -83,6 +83,9 @@ pub struct RunControl {
     /// 接在前面（渠道投递、任务交回只读回答那一条 entry）；中间有一轮工具调用就清空。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub continued: Vec<EntryId>,
+    /// 主模型用不了，这条 run 已经换到备用模型（`fallback`）。旧文档没有它。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fallback: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -387,6 +390,16 @@ mod tests {
                 .get("nestedTools")
                 .is_none()
         );
+    }
+
+    /// 升级前写下的 run 没有 `fallback`：读成没换过；没换过的也不写这个键。
+    #[test]
+    fn a_run_written_before_fallback_existed_reads_as_not_switched() {
+        let old = serde_json::json!({"run": {"task": 7, "inputs": [3]}});
+        let live: LiveState = serde_json::from_value(old).unwrap();
+        assert!(!live.run.as_ref().unwrap().fallback);
+        let written = serde_json::to_value(live).unwrap();
+        assert!(written["run"].get("fallback").is_none());
     }
 
     #[test]

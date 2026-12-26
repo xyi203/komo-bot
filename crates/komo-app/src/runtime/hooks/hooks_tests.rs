@@ -309,6 +309,84 @@ async fn the_bot_model_applies_and_a_sticky_model_beats_it() {
 
 /// `komo.agent` → 默认 Agent：没有 document 的 conversation 用 `default_agent`；document 指向已经
 /// 删掉的 Agent 时退回默认 Agent，不让输入失败；`komo.agent.model` / `effort` / `workdir` 生效。
+/// `[model.<alias>] fallback`：平时只报名字；这条 run 换过之后交回备用模型，压缩也跟着，不再往下换。
+#[tokio::test]
+async fn a_run_marked_as_switched_gets_the_configured_fallback_model() {
+    let base = config_with("effort = \"high\"", NO_MEMORY);
+    let config = base.replace("[model.main]\n", "[model.main]\nfallback = \"fast\"\n");
+    let world = World::new(&config, finisher()).await;
+    let hooks = world.hooks();
+    let conversation = world.conversation(None).await;
+    let setup = hooks.setup(conversation, &[]).await.unwrap();
+    assert_eq!(setup.model.model, "gpt-test");
+    assert_eq!(setup.fallback.as_deref(), Some("fast"));
+
+    world
+        .core()
+        .engine
+        .commit(move |tx| {
+            Box::pin(async move {
+                tx.put_document(
+                    komo_runtime::durable::harness::live_address(conversation),
+                    1,
+                    serde_json::json!({"run": {"task": 1, "inputs": [], "fallback": true}}),
+                )
+                .await
+            })
+        })
+        .await
+        .unwrap();
+    let setup = hooks.setup(conversation, &[]).await.unwrap();
+    assert_eq!(setup.model.model, "fast-test");
+    assert_eq!(setup.model.effort, None, "用备用模型自己的 effort");
+    assert_eq!(setup.fallback, None);
+    let compaction = hooks.compaction(conversation).await.unwrap();
+    assert_eq!(compaction.model.model, "fast-test");
+    assert_eq!(compaction.fallback, None);
+
+    // 中途把备用删了：回到原来的模型。
+    world.write_config_and_reload(&base);
+    let setup = hooks.setup(conversation, &[]).await.unwrap();
+    assert_eq!(setup.model.model, "gpt-test");
+    assert_eq!(setup.fallback, None);
+}
+
+/// 默认轮数上限只管定时任务自己的会话：任务自己写的数优先，worker 与普通对话都不限。
+#[tokio::test]
+async fn only_cron_sessions_get_the_default_round_cap() {
+    use crate::chat::sessions::NewSession;
+    use komo_kernel::durable::SessionKind;
+
+    let world = World::new(&config_with("", NO_MEMORY), finisher()).await;
+    let hooks = world.hooks();
+    let bot = world.gateway.state().snapshot().agent.default_bot.clone();
+    let open = async |kind, max_rounds| {
+        let mut new = NewSession::new(&bot).kind(kind);
+        new.doc.max_rounds = max_rounds;
+        let session = world.core().create_session(new).await.unwrap();
+        session.root_conversation
+    };
+    let cap = async |conversation| {
+        let setup = hooks.setup(conversation, &[]).await.unwrap();
+        setup.budget.max_rounds
+    };
+    let cron = open(SessionKind::Cron, None).await;
+    let own = open(SessionKind::Cron, Some(250)).await;
+    let chat = open(SessionKind::Normal, None).await;
+    let worker = world.task_conversation(cron, None, |doc| doc).await;
+    assert_eq!(cap(cron).await, Some(100));
+    assert_eq!(cap(own).await, Some(250));
+    assert_eq!(cap(chat).await, None);
+    assert_eq!(cap(worker).await, None);
+
+    let off = format!(
+        "{}\n[execution]\ncron_max_rounds = 0\n",
+        config_with("", NO_MEMORY)
+    );
+    world.write_config_and_reload(&off);
+    assert_eq!(cap(cron).await, None);
+}
+
 #[tokio::test]
 async fn setup_falls_back_to_the_default_agent_and_honours_the_agent_doc() {
     let dir = tempfile::tempdir().unwrap();

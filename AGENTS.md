@@ -81,7 +81,7 @@ Komo 是 Rust 个人 Agent 框架。`CLAUDE.md` 是本文件的符号链接，�
 | --- | --- |
 | Rust | `cargo fmt --check`、`cargo check --workspace`、`cargo test --workspace`。单包测试不能代替全工作区测试。通过 Komo 的 bash 工具跑全量测试时设 `timeout_secs ≥ 900` |
 | 共享协议 | `cargo test -p komo-kernel --features ts`。需要更新时加 `KOMO_UPDATE_TS=1` 生成 `packages/protocol/src/generated/`，再去掉变量复验并提交生成物 |
-| 网页与共享包 | 根目录用 `pnpm install` 安装依赖，运行 `pnpm lint`、`pnpm typecheck`、`pnpm build`。`pnpm dev` 代理到本地 Gateway |
+| 网页与共享包 | 根目录用 `pnpm install` 安装依赖，运行 `pnpm lint`、`pnpm typecheck`、`pnpm test`、`pnpm build`。`pnpm dev` 代理到本地 Gateway |
 | 桌面端 | `pnpm desktop:dev` 开发，`pnpm desktop:build` 生成未签名应用做本机冒烟测试，`pnpm desktop:dist` 打包 |
 | 阶段验收 | `cargo build --timings`，冷编预算 ≤ 60 秒。将结果记入 §13.4，已核实的验收结论写回 §14 |
 | 纯文档 | 检查引用路径、命令与实现是否一致，运行 `git diff --check` |

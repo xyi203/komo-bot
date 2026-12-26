@@ -1,6 +1,7 @@
 //! `komo.generation`：prepare / request / retry / 预算 / 截断 / 失败（设计 §4.5；pi spec §8.3）。
 //! 对应 pi 的 `harness-generation` / `harness-generation-recovery`。
 
+use komo_kernel::types::model::ModelConfig;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -1374,5 +1375,104 @@ async fn frozen_request_does_not_ask_for_a_current_tool_model() {
     let settled = world.harness.wait(&engine, id).await.unwrap();
     assert!(matches!(input_state(&settled), InputState::Done { .. }));
     assert_eq!(world.script.request_count(), 1);
+    engine.close().await.unwrap();
+}
+
+fn backup() -> ModelConfig {
+    ModelConfig {
+        model: "backup".into(),
+        ..model_config()
+    }
+}
+
+fn models_used(world: &World) -> Vec<String> {
+    let used = world.script.models();
+    used.into_iter().map(|model| model.model).collect()
+}
+
+/// 额度用完、又配了备用模型：不挂着等，马上换；说一句；下一条 run 先回主模型。
+#[tokio::test(start_paused = true)]
+async fn an_exhausted_quota_switches_to_the_fallback_model_for_this_run_only() {
+    for hours in [3, 72] {
+        let world = World::new();
+        world.hooks.set_fallback(Some(backup()));
+        world.script.push(out_of_quota(hours));
+        world.script.reply("备用答的");
+        world.script.reply("主模型答的");
+        let engine = world.open().await;
+        let id = world.submit(&engine, "hi").await;
+        let settled = world.harness.wait(&engine, id).await.unwrap();
+        assert!(matches!(input_state(&settled), InputState::Done { .. }));
+        let times = world.script.request_times();
+        assert_eq!(times[0], times[1], "no waiting");
+
+        let notices = world.entries_of("main.reply").await;
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].model.is_none(), "the model never sees it");
+        let text = notices[0].data.as_ref().unwrap()["text"].as_str().unwrap();
+        assert!(
+            text.contains("额度用完") && text.contains("backup"),
+            "{text}"
+        );
+
+        let id = world.submit(&engine, "再来").await;
+        world.harness.wait(&engine, id).await.unwrap();
+        assert_eq!(
+            models_used(&world),
+            ["test-model", "backup", "test-model"],
+            "the next run tries the primary again"
+        );
+        engine.close().await.unwrap();
+    }
+}
+
+/// 连着失败三次才换；换过之后重启仍用备用的，重试从头数，而且不再换回去。
+#[tokio::test(start_paused = true)]
+async fn repeated_failures_switch_once_and_a_restart_keeps_the_fallback() {
+    let world = World::new();
+    world.hooks.set_fallback(Some(backup()));
+    for _ in 0..3 {
+        world.script.push(Step::Error(rejected(503)));
+    }
+    world.script.push(out_of_quota(3));
+    world.script.reply("ok");
+    let engine = world.open().await;
+    let id = world.submit(&engine, "hi").await;
+    world
+        .until(|| async {
+            let live = world.live().await;
+            live.run.is_some_and(|run| run.fallback)
+                && live.generation.is_some_and(|g| g.retry.is_some())
+        })
+        .await;
+    engine.close().await.unwrap();
+
+    let engine = world.open().await;
+    let settled = world.harness.wait(&engine, id).await.unwrap();
+    assert!(matches!(input_state(&settled), InputState::Done { .. }));
+    assert_eq!(
+        models_used(&world),
+        ["test-model", "test-model", "test-model", "backup", "backup"]
+    );
+    let notices = world.entries_of("main.reply").await;
+    assert_eq!(
+        notices.len(),
+        2,
+        "switched once, then the fallback waits for its quota"
+    );
+    engine.close().await.unwrap();
+}
+
+/// 请求本身有问题（4xx）不换：换个模型只会把配置错误盖住。
+#[tokio::test(start_paused = true)]
+async fn a_rejected_request_does_not_switch_models() {
+    let world = World::new();
+    world.hooks.set_fallback(Some(backup()));
+    world.script.push(Step::Error(rejected(401)));
+    let engine = world.open().await;
+    let id = world.submit(&engine, "hi").await;
+    let settled = world.harness.wait(&engine, id).await.unwrap();
+    assert_eq!(unanswered(&settled).0, "model_error");
+    assert_eq!(models_used(&world), ["test-model"]);
     engine.close().await.unwrap();
 }

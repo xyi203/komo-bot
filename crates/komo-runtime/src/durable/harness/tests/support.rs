@@ -961,6 +961,8 @@ struct HookState {
     summary_prompt: Option<SummaryPrompt>,
     /// `komo.task` 里的 alias → 模型配置（gateway 的 `setup` 按名字解析的替身）。
     aliases: std::collections::HashMap<String, ModelConfig>,
+    /// 备用模型：`komo.live.run.fallback` 之后交回它。
+    fallback: Option<ModelConfig>,
     storage: Option<Arc<dyn Storage>>,
     /// `setup` 被问过的 conversation 与它给的缓存键。
     setups: Vec<(ConversationId, Option<String>)>,
@@ -1009,6 +1011,7 @@ impl TestHooks {
                 compaction_failure: None,
                 summary_prompt: None,
                 aliases: std::collections::HashMap::new(),
+                fallback: None,
                 storage: None,
                 setups: Vec::new(),
             }),
@@ -1049,6 +1052,10 @@ impl TestHooks {
 
     pub fn set_model(&self, model: Option<ModelConfig>) {
         self.state.lock().unwrap().model = model;
+    }
+
+    pub fn set_fallback(&self, model: Option<ModelConfig>) {
+        self.state.lock().unwrap().fallback = model;
     }
 
     pub fn set_budget(&self, budget: RunBudget) {
@@ -1105,6 +1112,14 @@ impl AgentHooks for TestHooks {
     ) -> Result<AgentSetup, HookError> {
         // 后台任务的 conversation：`komo.task` 说它用哪个模型、fork 的缓存键用父的。
         let storage = self.state.lock().unwrap().storage.clone();
+        let on_fallback = match &storage {
+            Some(storage) => Harness::live(&**storage, conversation)
+                .await
+                .unwrap()
+                .run
+                .is_some_and(|run| run.fallback),
+            None => false,
+        };
         let doc = match storage {
             Some(storage) => super::super::orchestration::task_doc(&*storage, conversation)
                 .await
@@ -1136,11 +1151,16 @@ impl AgentHooks for TestHooks {
                 }
             }
         }
+        let mut fallback = state.fallback.clone();
+        if on_fallback && let Some(other) = fallback.take() {
+            model = other;
+        }
         state.setups.push((conversation, cache_key.clone()));
         Ok(AgentSetup {
             sections: state.sections.clone(),
             tools: Self::tool_set(&state),
             model,
+            fallback: fallback.map(|model| model.model),
             budget: state.budget,
             cache_key,
             max_output_tokens: None,
@@ -1159,6 +1179,7 @@ impl AgentHooks for TestHooks {
             enabled: state.compaction_enabled,
             settings: state.compaction.clone().unwrap_or_default(),
             model: setup.model,
+            fallback: setup.fallback,
             prompt: state.summary_prompt.clone().unwrap_or_default(),
             retry: setup.budget.retry,
             cache_key: setup.cache_key,

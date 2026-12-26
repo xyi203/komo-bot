@@ -52,6 +52,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::super::COMPACTION_KIND;
+use super::super::fallback;
 use super::super::generation::GenerationDefinition;
 use super::super::hooks::{HarnessDeps, HookError, RetryPolicy};
 use super::super::inbox::{self, Admitted, QueueModes, SubmissionDraft, WriteDraft, WriteHead};
@@ -145,6 +146,9 @@ pub struct SummaryRequest {
     /// 在等额度时，这次等待的起点（毫秒，`quota`）：等额度不吃重试次数。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_since: Option<i64>,
+    /// 主模型用不了时可换的备用模型的名字（`CompactionSetup::fallback`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -250,6 +254,7 @@ impl CompactionTask {
             first_kept: cut.first_kept,
             decision,
             quota_since: None,
+            fallback: setup.fallback.clone(),
         };
         rt.commit_next(running(encode(&Checkpoint::Summarize { request })))
             .await?;
@@ -352,6 +357,23 @@ impl CompactionTask {
             },
             Err(error) => {
                 let cause = retry_cause(&error);
+                // 有一轮在等这份摘要：和生成一样换备用模型，回到 `select` 重来。
+                if cause.is_some()
+                    && let Some(name) = &request.fallback
+                    && let Some(why) = match quota::classify(&error, rt.now()?, request.quota_since)
+                    {
+                        Quota::Wait { .. } | Quota::TooLong { .. } => {
+                            Some("压缩上下文时模型额度用完了".to_owned())
+                        }
+                        Quota::No if fallback::due(request.attempt, &request.retry) => Some(
+                            format!("压缩上下文时模型连续 {} 次请求失败", request.attempt),
+                        ),
+                        Quota::No => None,
+                    }
+                    && self.switch_to_fallback(rt, task, name, why, &error).await?
+                {
+                    return Ok(());
+                }
                 // 空闲压缩是顺手做的，撞上额度就算了，不挂着等；别的压缩有人（或一轮）在等它。
                 if cause.is_some() && input.reason != Reason::Idle {
                     match quota::classify(&error, rt.now()?, request.quota_since) {
@@ -393,6 +415,38 @@ impl CompactionTask {
                 .await
             }
         }
+    }
+
+    /// 同生成那一侧（`GenerationTask::switch_to_fallback`）。只有生成拥有的压缩才换：标记记在 run 上，
+    /// 手动与空闲压缩不属于任何 run。返回 `false` = 没换。
+    async fn switch_to_fallback(
+        &self,
+        rt: &TaskRuntime,
+        task: &RunningTask,
+        name: &str,
+        why: String,
+        error: &komo_kernel::types::turn::LlmError,
+    ) -> Result<bool, TaskError> {
+        let conversation = rt.conversation();
+        if task.record.owner.is_none() || super::read_live(rt, conversation).await?.run.is_none() {
+            return Ok(false);
+        }
+        tracing::warn!(fallback = name, %error, "{why}，换备用模型");
+        let now = rt.now()?;
+        let name = name.to_owned();
+        rt.commit(move |tx, task| {
+            Box::pin(async move {
+                let mut live = live::load(tx, conversation).await?;
+                fallback::switch(tx, conversation, &mut live, &name, &why, now).await?;
+                if let Some(status) = live.compaction_status_mut(task.id()) {
+                    status.retry = None;
+                }
+                live::store(tx, conversation, &live).await?;
+                Ok(Some(running(encode(&Checkpoint::Select))))
+            })
+        })
+        .await?;
+        Ok(true)
     }
 
     /// 写下到点时刻回到 `retry`。

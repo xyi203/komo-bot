@@ -13,6 +13,7 @@
     "build:ts": "node scripts/build-info.mjs && tsc -p tsconfig.json && tsc -p tsconfig.pages.json && node scripts/copy-pages.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.pages.json --noEmit",
     "lint": "oxlint",
+    "test": "node --test 'scripts/**/*.test.mjs'",
     "pack": "pnpm --filter @komo/client build && pnpm build:ts && node scripts/package.mjs --dir",
     "dist": "pnpm --filter @komo/client build && pnpm build:ts && node scripts/package.mjs"
   },

@@ -1646,3 +1646,130 @@ fn usage_round_trips_through_the_message_and_unknown_stays_unknown() {
         "未知不写成 0"
     );
 }
+
+// ---------------------------------------------------------------- 历史核对（Anthropic 5.5 / 5.6）
+
+const BOUND: &str = "messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation";
+
+/// 带一条有 thinking 块的历史，发给 `name`；第二次起的回复按 `replies` 演。返回结局与历史之后的
+/// 那些请求。
+async fn replay_thinking_to(
+    name: &str,
+    replies: Vec<Reply>,
+) -> (
+    Result<AssistantMessage, LlmError>,
+    Vec<crate::transport::HttpRequest>,
+) {
+    let p = P::Anthropic;
+    let mut config = p.config(None);
+    config.model = name.into();
+    let first = Say {
+        thinking: Some("想"),
+        text: Some("第一句"),
+        calls: vec![],
+    };
+    let transport =
+        ScriptedTransport::new(std::iter::once(p.reply(&first, 0)).chain(replies).collect());
+    let stream = factory(&transport)
+        .build_stream(&config, ModelRole::Main)
+        .unwrap();
+    let mut messages = vec![Message::user("一", 0)];
+    let answer = stream
+        .stream(&ModelRequest::new(&config, &messages), &mut |_| {})
+        .await
+        .unwrap();
+    messages.push(Message::Assistant(answer));
+    messages.push(Message::user("二", 0));
+    let outcome = stream
+        .stream(&ModelRequest::new(&config, &messages), &mut |_| {})
+        .await;
+    let mut requests = transport.requests();
+    let opening = requests.remove(0);
+    assert!(binding(&opening).is_none(), "没有旧块就不用声明");
+    (outcome, requests)
+}
+
+fn sent_body(request: &crate::transport::HttpRequest) -> &Value {
+    match &request.body {
+        crate::transport::RequestBody::Json(body) => body,
+        crate::transport::RequestBody::Form(_) => panic!("JSON 请求体"),
+    }
+}
+
+/// 请求头与请求体要么都带核对设置，要么都不带。
+fn binding(request: &crate::transport::HttpRequest) -> Option<&str> {
+    let header = request
+        .headers
+        .iter()
+        .any(|(name, value)| name == "anthropic-beta" && value.contains("binding-controls"));
+    let setting = sent_body(request)
+        .pointer("/thinking/block_binding/prefix_mismatch_behavior")
+        .and_then(Value::as_str);
+    assert_eq!(header, setting.is_some());
+    setting
+}
+
+fn has_thinking(request: &crate::transport::HttpRequest) -> bool {
+    sent_body(request)["messages"]
+        .to_string()
+        .contains("\"signature\"")
+}
+
+fn rejected(message: &str) -> Reply {
+    let body = json!({ "type": "error", "error": { "type": "invalid_request_error", "message": message } });
+    Reply::json(400, &body.to_string())
+}
+
+fn second_reply() -> Reply {
+    P::Anthropic.reply(&say_text("好"), 1)
+}
+
+#[tokio::test]
+async fn replayed_thinking_asks_the_api_to_drop_blocks_whose_history_changed() {
+    for name in ["claude-opus-5-6", "claude-haiku-5-5", "claude-fable-5-2"] {
+        let (outcome, requests) = replay_thinking_to(name, vec![second_reply()]).await;
+        outcome.unwrap();
+        assert_eq!(requests.len(), 1, "{name}");
+        assert_eq!(binding(&requests[0]), Some("drop_block"), "{name}");
+        assert_eq!(sent_body(&requests[0])["thinking"]["type"], "adaptive");
+        assert!(has_thinking(&requests[0]), "块原样带着，由服务端决定丢不丢");
+    }
+    let (outcome, requests) = replay_thinking_to("claude-opus-5", vec![second_reply()]).await;
+    outcome.unwrap();
+    assert!(binding(&requests[0]).is_none(), "不核对历史的模型照旧");
+}
+
+#[tokio::test]
+async fn an_endpoint_without_the_binding_beta_is_retried_without_it() {
+    let refused = rejected("thinking.adaptive.block_binding: Extra inputs are not permitted");
+    let (outcome, requests) =
+        replay_thinking_to("claude-opus-5-6", vec![refused, second_reply()]).await;
+    outcome.unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(binding(&requests[1]).is_none());
+    assert!(has_thinking(&requests[1]));
+}
+
+#[tokio::test]
+async fn thinking_that_still_mismatches_is_stripped_once() {
+    let replies = vec![
+        rejected("unknown anthropic-beta value"),
+        rejected(BOUND),
+        second_reply(),
+    ];
+    let (outcome, requests) = replay_thinking_to("claude-opus-5-6", replies).await;
+    outcome.unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(!has_thinking(&requests[2]));
+    let sent = sent_body(&requests[2])["messages"].to_string();
+    assert!(sent.contains("第一句") && sent.contains("二"), "{sent}");
+
+    // 去掉之后还拒收：照常报错，不转圈。
+    let replies = vec![rejected(BOUND), rejected(BOUND)];
+    let (outcome, requests) = replay_thinking_to("claude-opus-5-6", replies).await;
+    assert!(matches!(
+        outcome,
+        Err(LlmError::Rejected { status: 400, .. })
+    ));
+    assert_eq!(requests.len(), 2);
+}

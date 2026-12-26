@@ -110,6 +110,7 @@ impl AgentHooks for TestHooks {
                 TestHooks::env(),
             ),
             model: sample_snapshot().model,
+            fallback: None,
             budget: RunBudget::default(),
             cache_key: None,
             max_output_tokens: None,
@@ -127,6 +128,7 @@ impl AgentHooks for TestHooks {
                 ..CompactionSettings::default()
             },
             model: sample_snapshot().model,
+            fallback: None,
             prompt: SummaryPrompt::default(),
             retry: RetryPolicy::default(),
             cache_key: None,

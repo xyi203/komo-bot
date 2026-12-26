@@ -88,6 +88,8 @@ pub struct CompactionSetup {
     pub settings: CompactionSettings,
     /// 摘要请求用的模型（含 effort）。
     pub model: ModelConfig,
+    /// 同 `AgentSetup::fallback`。
+    pub fallback: Option<String>,
     pub prompt: SummaryPrompt,
     /// 摘要请求失败的有界退避（同生成的）。
     pub retry: RetryPolicy,

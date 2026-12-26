@@ -423,6 +423,10 @@ pub struct ExecutionConfig {
     /// 交回或说话算起；还在跑、在等你、挂着监听、从没交回过的不动。0 = 不自动归档。
     #[serde(default = "default_worker_retention_days")]
     pub worker_retention_days: u32,
+    /// 定时任务每次运行最多跑几轮模型，到了就停下并报告；任务自己写了轮数以它为准。没人看着的一轮
+    /// 转圈会一直花钱。0 = 不限。对话与 worker 不受它管。
+    #[serde(default = "default_cron_max_rounds")]
+    pub cron_max_rounds: u32,
 }
 
 impl ExecutionConfig {
@@ -495,6 +499,12 @@ fn default_worker_retention_days() -> u32 {
     DEFAULT_WORKER_RETENTION_DAYS
 }
 
+pub const DEFAULT_CRON_MAX_ROUNDS: u32 = 100;
+
+fn default_cron_max_rounds() -> u32 {
+    DEFAULT_CRON_MAX_ROUNDS
+}
+
 fn default_detach_after_secs() -> u64 {
     DEFAULT_DETACH_AFTER_SECS
 }
@@ -522,6 +532,7 @@ impl Default for ExecutionConfig {
             worker_script_timeout_max_secs: DEFAULT_WORKER_SCRIPT_TIMEOUT_MAX_SECS,
             hidden_run_retention_days: DEFAULT_HIDDEN_RUN_RETENTION_DAYS,
             worker_retention_days: DEFAULT_WORKER_RETENTION_DAYS,
+            cron_max_rounds: DEFAULT_CRON_MAX_ROUNDS,
         }
     }
 }

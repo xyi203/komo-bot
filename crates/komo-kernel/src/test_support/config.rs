@@ -38,6 +38,7 @@ pub fn snapshot_fixture() -> ConfigSnapshot {
                 CatalogModel::Completion {
                     name: "chat".into(),
                     model_provider: Some("openrouter".into()),
+                    fallback: None,
                     config: main.clone(),
                 },
             ),
@@ -46,6 +47,7 @@ pub fn snapshot_fixture() -> ConfigSnapshot {
                 CatalogModel::Completion {
                     name: "memory".into(),
                     model_provider: None,
+                    fallback: None,
                     config: memory_model.clone(),
                 },
             ),

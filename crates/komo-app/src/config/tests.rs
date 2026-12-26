@@ -424,6 +424,25 @@ fn worker_retention_defaults_to_three_days_and_is_read_from_execution() {
 }
 
 #[test]
+fn a_fallback_model_must_be_another_configured_alias() {
+    let fixture = Fixture::valid();
+    let text = Fixture::config_text("chat-a", "medium");
+    let alias = text
+        .split("[model.")
+        .nth(1)
+        .and_then(|rest| rest.split(']').next())
+        .unwrap()
+        .to_owned();
+    for (fallback, expected) in [("nope", "没有 [model.nope]"), (&alias, "不能是它自己")] {
+        let header = format!("[model.{alias}]\n");
+        let text = text.replace(&header, &format!("{header}fallback = \"{fallback}\"\n"));
+        write(&fixture.sources().config, &text);
+        let error = load_config(&fixture.options()).unwrap_err().to_string();
+        assert!(error.contains(expected), "{error}");
+    }
+}
+
+#[test]
 fn the_script_timeout_caps_default_to_ten_minutes_and_two_hours_and_are_read_from_execution() {
     let fixture = Fixture::valid();
     write(

@@ -40,6 +40,14 @@ pub fn validate_with(snapshot: &ConfigSnapshot, caps: &EffortCapabilities) -> Ve
         match model {
             CatalogModel::Completion { config, .. } => {
                 check_model(config, &key, snapshot, caps, &mut issues);
+                if let Some(fallback) = model.fallback() {
+                    let key = format!("{key}.fallback");
+                    if fallback == alias {
+                        issues.push(error(&key, "备用模型不能是它自己"));
+                    } else if snapshot.model_catalog.get(fallback).is_none() {
+                        issues.push(error(&key, format!("没有 [model.{fallback}]")));
+                    }
+                }
                 if config.context_window == Some(0) {
                     issues.push(error(
                         &format!("{key}.context_window"),

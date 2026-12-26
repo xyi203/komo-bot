@@ -89,8 +89,8 @@ impl GatewayHooks {
         let config = state.snapshot();
         let core = &state.durable;
         let resolved = resolve(&state.base, &*core.storage, conversation, &config).await?;
-        let model = resolved.model(&state.chats().windows, &config)?;
-        let compaction = compaction::build(&config, &resolved, model.clone());
+        let (model, fallback) = resolved.running_model(&state.chats().windows, &config)?;
+        let compaction = compaction::build(&config, &resolved, model.clone(), fallback.clone());
         core.lower_interjection(conversation);
         state.refresh_mcp().await;
         let tools = self.resolve_tools(&state, &resolved, &config).await?;
@@ -119,6 +119,7 @@ impl GatewayHooks {
                 sections,
                 tools,
                 model,
+                fallback,
                 budget: resolved.budget,
                 cache_key: Some(resolved.cache_key),
                 max_output_tokens: None,
@@ -253,10 +254,7 @@ impl AgentHooks for GatewayHooks {
         let config = state.snapshot();
         let core = state.core().map_err(|e| HookError::Failed(e.to_string()))?;
         let resolved = resolve(&state.base, &*core.storage, conversation, &config).await?;
-        Ok(compaction::build(
-            &config,
-            &resolved,
-            resolved.model(&state.chats().windows, &config)?,
-        ))
+        let (model, fallback) = resolved.running_model(&state.chats().windows, &config)?;
+        Ok(compaction::build(&config, &resolved, model, fallback))
     }
 }

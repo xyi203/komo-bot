@@ -12,19 +12,11 @@ import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readBuildInfo } from "./build-info.mjs";
+import { signingEnv } from "./signing-env.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const dirOnly = process.argv.includes("--dir");
-const env = { ...process.env };
-
-const signing = Boolean(env.CSC_LINK || env.CSC_NAME);
-if (!signing) env.CSC_IDENTITY_AUTO_DISCOVERY = "false";
-const notarize =
-  signing &&
-  Boolean(
-    (env.APPLE_ID && env.APPLE_APP_SPECIFIC_PASSWORD && env.APPLE_TEAM_ID) ||
-      (env.APPLE_API_KEY && env.APPLE_API_KEY_ID && env.APPLE_API_ISSUER),
-  );
+const { env, signing, notarize } = signingEnv(process.env);
 console.log(`签名：${signing ? "是" : "否（未设 CSC_LINK / CSC_NAME，出未签名包）"}；公证：${notarize ? "是" : "否"}`);
 
 const { komoVersion } = readBuildInfo();

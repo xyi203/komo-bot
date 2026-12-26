@@ -26,7 +26,7 @@ use komo_kernel::durable::{ConversationId, SessionKind, Storage, SubmissionId};
 use komo_kernel::protocol::config::ConfigSnapshot;
 use komo_kernel::types::agent::AgentProfile;
 use komo_kernel::types::ids::SessionId;
-use komo_kernel::types::model::{Effort, ModelConfig};
+use komo_kernel::types::model::{CatalogModel, Effort, ModelConfig};
 use komo_runtime::durable::harness::{HookError, RetryPolicy, RunBudget, TaskDoc, task_doc};
 use komo_tools::tools::paths;
 
@@ -53,6 +53,8 @@ pub struct Resolved {
     pub own_doc: bool,
     /// 此刻在跑的 Run 的首个输入（只在 `doc.before` 有值时才读）：认它是不是换模型时那条。
     pub run_first: Option<SubmissionId>,
+    /// 此刻在跑的 Run 已经换到备用模型。
+    pub on_fallback: bool,
     /// 有 = 任务会话。
     pub task: Option<TaskDoc>,
     pub(super) parent: Option<Box<Resolved>>,
@@ -87,6 +89,25 @@ impl Resolved {
         model.context_window = windows.effective(&model);
 
         Ok(model)
+    }
+
+    /// 这一轮此刻用的模型，和还能换到的备用模型的名字（`[model.<alias>] fallback`）。这条 Run 已经
+    /// 换过（`on_fallback`，`komo.live.run.fallback`）就是备用模型本身、按它自己的 effort 与窗口，
+    /// 不再往下换。备用的配置中途删掉了就回到原来的模型。
+    pub fn running_model(
+        &self,
+        windows: &WindowCache,
+        config: &ConfigSnapshot,
+    ) -> Result<(ModelConfig, Option<String>), HookError> {
+        let primary = self.model(windows, config)?;
+        let Some((name, mut fallback)) = fallback_of(config, &primary) else {
+            return Ok((primary, None));
+        };
+        if !self.on_fallback {
+            return Ok((primary, Some(name)));
+        }
+        fallback.context_window = windows.effective(&fallback);
+        Ok((fallback, None))
     }
 
     /// 下一轮用的模型 alias（网页模型胶囊显示的）：会话自己的选择 → 任务给的 → fork 父的 →
@@ -223,12 +244,14 @@ fn resolve_at<'a>(
             None => None,
         };
         let own_doc = own.is_some();
-        let run_first = match own.as_ref().and_then(|doc| doc.before.as_ref()) {
-            Some(_) => agent_doc::running(storage, conversation)
-                .await
-                .map_err(|e| HookError::Failed(format!("读 komo.live 失败：{e}")))?,
-            None => None,
-        };
+        let run = agent_doc::live_run(storage, conversation)
+            .await
+            .map_err(|e| HookError::Failed(format!("读 komo.live 失败：{e}")))?;
+        let on_fallback = run.as_ref().is_some_and(|run| run.fallback);
+        let run_first = own
+            .as_ref()
+            .and_then(|doc| doc.before.as_ref())
+            .and_then(|_| run?.inputs.first().copied());
         let doc = own.or_else(|| parent.as_ref().and_then(|parent| parent.doc.clone()));
 
         let default_agent = config.agent.default_bot.as_str();
@@ -268,13 +291,18 @@ fn resolve_at<'a>(
             _ => session.to_string(),
         };
 
-        // 总轮数：cron 会话的 `maxRounds` 在 `komo.agent` 里；任务会话按全局。
+        // 总轮数：cron 会话的 `maxRounds` 在 `komo.agent` 里，没写用 `[execution] cron_max_rounds`；
+        // 任务会话按全局。
         let max_rounds = match &task {
             Some(_) => base.max_rounds,
             None => doc
                 .as_ref()
                 .and_then(|doc| doc.max_rounds)
-                .or(base.max_rounds),
+                .or(base.max_rounds)
+                .or_else(|| {
+                    let cap = config.execution.cron_max_rounds;
+                    (kind == Some(SessionKind::Cron) && cap > 0).then_some(cap)
+                }),
         };
         let budget = RunBudget {
             max_rounds,
@@ -294,6 +322,7 @@ fn resolve_at<'a>(
             doc,
             own_doc,
             run_first,
+            on_fallback,
             task,
             parent,
             workspace,
@@ -398,16 +427,29 @@ pub(crate) fn profile_model(config: &ConfigSnapshot, profile: &AgentProfile) -> 
 ///
 /// 按 provider / base_url / model / 凭证来源比，不比 effort 与窗口（那两样是 alias 之外的覆盖 / 探测值）。
 pub(crate) fn alias_of(config: &ConfigSnapshot, model: &ModelConfig) -> Option<String> {
-    config
-        .model_catalog
-        .completions()
-        .find_map(|(alias, entry)| {
-            let candidate = entry.completion()?;
-            (candidate.provider == model.provider
-                && candidate.base_url == model.base_url
-                && candidate.model == model.model
-                && candidate.api_key_env == model.api_key_env
-                && candidate.auth == model.auth)
-                .then(|| alias.to_string())
-        })
+    same_model(config, model)
+        .next()
+        .map(|(alias, _)| alias.to_string())
+}
+
+fn same_model<'a>(
+    config: &'a ConfigSnapshot,
+    model: &'a ModelConfig,
+) -> impl Iterator<Item = (&'a str, &'a CatalogModel)> {
+    config.model_catalog.completions().filter(|(_, entry)| {
+        let candidate = entry.common();
+        candidate.provider == model.provider
+            && candidate.base_url == model.base_url
+            && candidate.model == model.model
+            && candidate.api_key_env == model.api_key_env
+            && candidate.auth == model.auth
+    })
+}
+
+/// `model` 在目录里配的备用模型：显示名与完整配置。同一个上游模型有几个 alias 时，认写了
+/// `fallback` 的那个。
+fn fallback_of(config: &ConfigSnapshot, model: &ModelConfig) -> Option<(String, ModelConfig)> {
+    let alias = same_model(config, model).find_map(|(_, entry)| entry.fallback())?;
+    let entry = config.model_catalog.get(alias)?;
+    Some((entry.name().to_string(), entry.completion()?.clone()))
 }

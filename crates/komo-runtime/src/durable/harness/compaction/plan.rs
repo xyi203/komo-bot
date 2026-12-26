@@ -166,6 +166,7 @@ mod tests {
             enabled,
             settings: settings(),
             model: model(1000),
+            fallback: None,
             prompt: Default::default(),
             retry: Default::default(),
             cache_key: None,

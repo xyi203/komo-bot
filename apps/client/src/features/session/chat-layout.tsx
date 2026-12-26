@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { useState, type ReactNode, type RefObject } from "react";
+import { type ReactNode, type RefObject } from "react";
 import { Icon } from "@/components/icon";
 import { useConnection } from "@/lib/connection";
 import { cn } from "@/lib/utils";
@@ -8,7 +8,7 @@ import { m } from "@/paraglide/messages.js";
 /**
  * 对话页的外框：顶上居中的名字，正文区，下面的输入框；`aside` 是桌面壳的内置浏览器（有才出现）。
  * 顶栏浮在正文上：左边返回、中间名字（`title` 给了就用它代替纯文字，见 bot-header.tsx）、右边几个按钮；
- * 它是 `--surface` 实底（2026-12-15 起；原来的渐隐让手机上滚过的字透出来、被压住半行），正文滚到它下面后底边出一条 1px 的线。
+ * 名字胶囊那一带是实底，再往下才渐隐，滚过的字不会从胶囊后面透出来。
  * 给了 `hero`（还没说过话的新对话）就不画正文，标题与输入框一起居中，发出第一句话后由调用方去掉它，回到输入框在底部的样子。
  */
 export function ChatLayout({
@@ -46,7 +46,6 @@ export function ChatLayout({
   hero?: ReactNode;
   children?: ReactNode;
 }) {
-  const [scrolled, setScrolled] = useState(false);
   return (
     <div
       className={cn(
@@ -62,10 +61,7 @@ export function ChatLayout({
     >
       <div className="relative flex min-h-0 min-w-0 flex-col">
         <div
-          className={cn(
-            "absolute inset-x-0 top-0 z-20 grid h-16 grid-cols-[minmax(max-content,1fr)_minmax(0,auto)_minmax(max-content,1fr)] items-center gap-2 bg-surface px-4 transition-shadow narrow:px-1.5",
-            scrolled && !hero && "shadow-[0_1px_0_var(--color-rule)]",
-          )}
+          className="pointer-events-none absolute inset-x-0 top-0 z-20 grid h-20 grid-cols-[minmax(max-content,1fr)_minmax(0,auto)_minmax(max-content,1fr)] items-center gap-2 bg-linear-to-b from-surface from-60% to-transparent px-4 pb-4 *:pointer-events-auto narrow:px-1.5"
         >
           {/* 任务、支线对话总有返回；主对话只在窄屏上有（回首页） */}
           <BackButton backTo={backTo} backBot={backBot} label={backLabel} />
@@ -86,7 +82,6 @@ export function ChatLayout({
               ref={scroller}
               onScroll={(event) => {
                 const el = event.currentTarget;
-                setScrolled(el.scrollTop > 4);
                 onScroll?.(el);
               }}
               className="min-h-0 flex-1 overflow-auto px-8 pt-20 pb-6 max-[600px]:px-4 max-[600px]:pb-4"

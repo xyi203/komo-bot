@@ -1,10 +1,9 @@
-import { createFileRoute } from "@tanstack/react-router";
-import { WorkerDetailPage } from "@/features/activity/worker-detail";
+import { Navigate, createFileRoute } from "@tanstack/react-router";
 
-// 没挂事项的 worker 的详情：动态里点这一行到这里，不直接进会话。
+// 任务只有它的对话这一页；存下来的老地址转过去。
 export const Route = createFileRoute("/_app/activity/worker/$session")({
   component: function Page() {
     const { session } = Route.useParams();
-    return <WorkerDetailPage session={session} />;
+    return <Navigate to="/sessions/$sessionId" params={{ sessionId: session }} replace />;
   },
 });

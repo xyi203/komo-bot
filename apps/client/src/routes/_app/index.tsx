@@ -4,7 +4,7 @@ import { errorText } from "@/lib/errors";
 import { useNarrow } from "@/lib/hooks";
 import { m } from "@/paraglide/messages.js";
 
-// 根路径跳到默认 bot（配置里的 `default_agent`）的主会话；窄屏上是首页（铺满的侧栏，看得到收件箱有几件）。
+// 根路径跳到默认 bot（配置里的 `default_agent`）的主会话；窄屏上是首页（铺满的侧栏，看得到谁在等你）。
 export const Route = createFileRoute("/_app/")({ component: Home });
 
 function Home() {

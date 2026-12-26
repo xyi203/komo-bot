@@ -1,7 +1,7 @@
 import { acceptSuggestion, dismissSuggestion, keys } from "@komo/api";
 import type { Suggestion } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { errorText } from "@/lib/errors";
@@ -62,9 +62,7 @@ export function SuggestionCard({ suggestion }: { suggestion: Suggestion }) {
       {(suggestion.link || suggestion.item) && (
         <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-small">
           {suggestion.item && (
-            <Link to="/goals/$id" params={{ id: suggestion.item }} className="text-muted underline underline-offset-3 hover:text-text">
-              {m.suggestions_item({ title: suggestion.item_title || suggestion.item })}
-            </Link>
+            <span className="text-muted">{m.suggestions_item({ title: suggestion.item_title || suggestion.item })}</span>
           )}
           {suggestion.link && (
             <a href={suggestion.link} target="_blank" rel="noreferrer" className="text-muted underline underline-offset-3 hover:text-text">

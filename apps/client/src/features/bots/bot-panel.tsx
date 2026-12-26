@@ -1,4 +1,4 @@
-import { keys, runAutomation, useBot, useBotActivity, useBotMessages, useMatterList, useRevisions, useUsage } from "@komo/api";
+import { keys, runAutomation, useBot, useBotActivity, useBotMessages, useRevisions, useUsage } from "@komo/api";
 import type { AutomationSummary, BotDetail, BotRow, LookAroundFrequency, TaskSummary, UsageSession, UsageTotals } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useRouterState } from "@tanstack/react-router";
@@ -7,7 +7,7 @@ import { Icon, type IconName } from "@/components/icon";
 import { IconButton } from "@/components/ui/icon-button";
 import { Spinner } from "@/components/spinner";
 import { Button } from "@/components/ui/button";
-import { displayTone, formatWhen, isTracked, serverText, statusLabel } from "@/features/items/model";
+import { formatWhen, serverText } from "@/features/items/model";
 import { Pill } from "@/features/items/parts";
 import { ArchivedChats, SideChatRows, useNewChat, useSideChats } from "@/features/layout/bot-chat-list";
 import { expandId } from "@/features/layout/expand-memory";
@@ -162,17 +162,15 @@ function Loading({ activity }: { activity: ReturnType<typeof useBotActivity> }) 
   return <p className="m-0 px-2 text-label text-faint">{activity.isError ? m.activity_error({ message: errorText(activity.error) }) : m.sessions_loading()}</p>;
 }
 
-/** 任务：还没做完的（等你、运行中、没做成）在上，做完的折起来；最后是它负责的事项。 */
+/** 任务：还没做完的（等你、运行中、没做成）在上，做完的折起来。 */
 function BotTasks({ bot }: { bot: BotRow }) {
   const activity = useBotActivity(bot.id);
-  const matters = useMatterList().data;
   const session = useRouterState({ select: (s) => s.location.pathname });
   const follow = useNarrow() ? closeBotPanel : undefined;
   if (!activity.data) return <Loading activity={activity} />;
   const workers = flatSingleWorkers(activity.data.workers);
   const open = workers.filter((worker) => !finishedWorker(worker));
   const finished = workers.filter(finishedWorker);
-  const items = (matters?.matters ?? []).filter((item) => isTracked(item) && item.assignee === bot.id);
   const taskRow = (worker: TaskSummary) => <TaskRow key={worker.session} bot={bot} worker={worker} current={session === "/sessions/" + worker.session} onOpen={follow} />;
   return (
     <>
@@ -183,16 +181,6 @@ function BotTasks({ bot }: { bot: BotRow }) {
           {finished.map(taskRow)}
         </Fold>
       </div>
-      {items.length > 0 && (
-        <Block title={m.bot_panel_items()}>
-          {items.map((item) => (
-            <Link key={item.id} to="/goals/$id" params={{ id: item.id }} className={rowLink} onClick={follow}>
-              <span className="min-w-0 flex-1 truncate">{item.title}</span>
-              {item.status !== "in_progress" && <Pill tone={displayTone(item.status)}>{statusLabel(item.status)}</Pill>}
-            </Link>
-          ))}
-        </Block>
-      )}
     </>
   );
 }

@@ -4,7 +4,7 @@ import { SessionPage } from "@/features/session/session-page";
 import { errorText } from "@/lib/errors";
 import { m } from "@/paraglide/messages.js";
 
-// 会话的地址：存量链接、事项 / 定时页里的会话链接、活动面板里的 worker 都落在这里。某个 bot 的主会话跳到 `/bots/$id`，
+// 会话的地址：存量链接、定时页里的会话链接、bot 资料页里的任务 都落在这里。某个 bot 的主会话跳到 `/bots/$id`，
 // 其余（worker、定时触发的、事项绑定的）直接在这里打开，左边仍是 bot 列表。
 export const Route = createFileRoute("/_app/sessions/$sessionId")({ component: Page });
 

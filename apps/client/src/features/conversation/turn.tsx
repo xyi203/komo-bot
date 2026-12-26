@@ -1,11 +1,10 @@
-import { Markdown } from "@/components/markdown";
+import { BotBubble } from "./bubble";
 import { ChangesCard } from "@/features/changes/changes-card";
 import { RunReceipts } from "./background-reply";
 import { MemoryReceipt } from "./memory-receipt";
 import { m } from "@/paraglide/messages.js";
 import type { SessionSummary } from "@komo/protocol";
 import type { ChatReceipt } from "./receipts";
-import { formatStamp } from "@/lib/format";
 import { answeredQuestion, wakeHeaderOf } from "./events";
 import { botMailOf } from "@/features/bots/mail";
 import { BotMailCard } from "./bot-mail-card";
@@ -59,12 +58,9 @@ export function TurnView({
       {turn.users.map((u, i) => {
         const answer = answeredQuestion(u.text);
         if (answer) return (
-          <div key={i} className="mt-4 rounded-card bg-raised px-4 py-3 shadow-ring [overflow-wrap:anywhere]">
-            <p className="text-label whitespace-pre-wrap text-muted">{answer.question}</p>
-            <div className="mt-1 flex flex-wrap items-baseline justify-between gap-x-2">
-              <p className="text-read font-medium whitespace-pre-wrap">{m.ask_saved({ answer: answer.answer })}</p>
-              <time dateTime={u.at} className="text-small text-muted tabular-nums">{formatStamp(u.at)}</time>
-            </div>
+          <div key={i} className="bot-width mt-4 ml-auto w-fit rounded-[22px] bg-bubble px-4 py-2.5 text-on-bubble [overflow-wrap:anywhere]">
+            <p className="text-label whitespace-pre-wrap opacity-65">{answer.question}</p>
+            <p className="mt-0.5 text-read leading-6 whitespace-pre-wrap">{answer.answer}</p>
           </div>
         );
         const mail = botMailOf(u.text);
@@ -74,10 +70,10 @@ export function TurnView({
       })}
       {silent ? <SilentReply turn={turn} /> : <InlineProcess turn={turn} streaming={streaming} thinking={mine?.thinking} />}
       {turn.answer ? (
-        !silent && <Markdown text={turn.answer.text} className="mt-4" />
+        !silent && !!turn.answer.text.trim() && <BotBubble text={turn.answer.text} className="mt-3" />
       ) : (
         // 流到一半像是记号的开头（N、NO_RE…）先不显示，免得闪一下 NO_REPLY
-        streaming && !maybeSilentReply(mine?.text) && <Markdown text={mine?.text ?? ""} className="streaming mt-4" />
+        streaming && !maybeSilentReply(mine?.text) && <BotBubble text={mine?.text ?? ""} streaming className="mt-3" />
       )}
       {liveMark && <LiveMark />}
       {card}

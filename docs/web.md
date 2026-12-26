@@ -14,11 +14,13 @@ TUI 与聊天渠道之外的第三个入口，给电脑上的长会话用，之�
 
 **2026-12-26 当前界面**（下面各节凡与这里冲突的，以这里为准）
 
-- **侧栏**（`features/layout/sidebar.tsx`）只放：默认 bot 的大头像卡、收件箱（带「等你」条数）、事项、其他 bot、「新建助手」；顶上一行是收起、搜索、设置。可收成只剩头像的窄栏。对话和任务不再列成树，`tree.ts` 只剩排序与状态判断。
-- **收件箱**（`/activity`，`features/activity/`）：等你（提问、介入）、建议、正在做，右上角「已完成 N」切到 `?tab=done`。点一条直接打开那件事的对话：提问开它的任务会话，没有任务会话的开事项；数据仍是 `GET /v1/activity`。
-- **事项看板**（`/goals`，`features/items/board-page.tsx`，分列在 `columns.ts`）：等你、进行中、在等、没开始四列，不能拖，已完成收在右上角。`/goals/$id` 在看板右边打开详情，窄屏是整页。`/matters` 跳到这里。
+- **侧栏**（`features/layout/sidebar.tsx`）只有 bot：顶上靠右是收起、搜索、新建 bot；居中一张小卡是默认 bot，下面是其他 bot（名字、最后一句话或状态）；底下是设置和「连接应用」（设置 › 连接）。可收成只剩头像的窄栏。
+- **没有收件箱和事项页**。要用户处理的都在对应 bot 的主对话末尾（`features/session/pending-cards.tsx`）：它和它派出去的任务问的问题（选项标 A、B、C、D，点标题进那个任务）、停住等定夺的运行、建议。侧栏头像上的琥珀点告诉你是哪个 bot 在等。后端的事项照旧，由 bot 用 `komo item` 管，要看要改直接跟它说。
+- **老地址**：`/goals/$id`（推送和 Telegram 里提问的链接）转到提问的那段对话，没有在问的转到负责它的 bot；`/chats/$id` 转到 `/sessions/$id`；`/goals`、`/activity` 回首页，`/activity/worker/$session` 转到任务的对话。
+- **对话**（`features/conversation/`）：两边都是气泡（`bubble.tsx`、`user-bubble.tsx`），隔了 15 分钟以上才在中间写一次时间（`time-gap.ts`）。输入框平时一行，写长了变两行卡片（`composer/expanded.ts`）。
+- **默认 bot 的名字**：没起过名字（配置里是 `assistant` 或 `Komo`）时显示 Komo Bot（`packages/api/src/bot-name.ts`），只管显示；用户起过的照用。
 - **bot 资料页**（`features/bots/bot-panel.tsx`）：点对话顶上的名字打开。先是菜单，点进去才是任务、对话、定时、记忆、最近往来、用量、运行记录；「编辑」进设置。
-- **任务页**（`/sessions/$id`）：标题居中，左上返回；要用户答复的提问与介入固定在输入框上方（`features/session/pinned-actions.tsx`）。主对话的仍在正文末尾。
+- **任务页**（`/sessions/$id`）：标题居中，左上返回；要用户答复的提问与介入固定在输入框上方（`features/session/pinned-actions.tsx`）。
 - **窄屏**（≤900）：没有底部标签栏。`/` 去 `/bots`，也就是铺满一屏的侧栏，其余页面左上角返回。
 - **外观**：默认深色，设置 › 通用可换浅色或跟随系统（`lib/theme.ts`，存在本机 `komo.theme`）。
 - **叫法**：worker 在界面上统一叫「任务」，状态写「等你」「运行中」「没做成」。
@@ -240,7 +242,7 @@ TUI 与聊天渠道之外的第三个入口，给电脑上的长会话用，之�
 
 ## 12. 事项页（原目标页）
 
-> **2026-12-26 起**：`/goals` 又有了自己的页面，是四列看板，详情在右侧打开（§2）；下文「列表并进动态、`/goals` 只剩跳转」作废。
+> **2026-12-26 起**：网页没有事项页，本节是历史记录；事项由 bot 用 `komo item` 管，提问在对话里答（§2）。
 
 > **2026-12 起按 `docs/slim.md` §6、§7 重写**：goal 与 area 合成一种 Item，没有「没有终点的目标」、下一步 / 截止 / 搁置 / 定时 / 监听这些东西；定时归 Automation 页（§13）。代码在 `features/items/`（原 `features/goals/`，路由仍是 `/goals`，接口路径仍是 `/v1/matters`，线上键 `matter`，TS 类型名是 `Item*`）。列表并进动态（`/activity`，下文），`/goals` 只剩跳转。
 

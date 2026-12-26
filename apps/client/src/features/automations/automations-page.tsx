@@ -9,7 +9,6 @@ import {
   useAutomationRuns,
   useAutomations,
   useBots,
-  useMatters,
   uuid,
 } from "@komo/api";
 import type { AutomationSummary, BotRow, LookAroundFrequency } from "@komo/protocol";
@@ -157,12 +156,7 @@ export function AutomationsPage() {
   const [toggling, setToggling] = useState<string | null>(null);
 
   const query = useAutomations(showAll);
-  const matters = useMatters(true);
   const items = query.data ?? [];
-  const itemTitles = useMemo(
-    () => new Map((matters.data ?? []).map((item) => [item.id, item.title])),
-    [matters.data],
-  );
   // 按 bot 分组：归属由 Gateway 在清单行里给出（`bot`），不再按 bot 逐个拉活动反推。
   const bots = useBots().data?.bots ?? [];
   const botOf = (item: AutomationSummary) => item.bot ?? (bots.length === 1 ? bots[0]!.id : null);
@@ -249,7 +243,6 @@ export function AutomationsPage() {
                     <AutomationRow
                       key={item.id}
                       item={item}
-                      itemTitle={item.item ? itemTitles.get(item.item) : undefined}
                       toggling={toggling !== null}
                       onOpen={() => setSelectedId(item.id)}
                       onToggle={() => void toggleBuiltin(item)}
@@ -263,7 +256,6 @@ export function AutomationsPage() {
                     <AutomationRow
                       key={item.id}
                       item={item}
-                      itemTitle={item.item ? itemTitles.get(item.item) : undefined}
                       toggling={toggling !== null}
                       onOpen={() => setSelectedId(item.id)}
                       onToggle={() => void toggleBuiltin(item)}
@@ -298,13 +290,11 @@ function BotGroup({ bot, count, children }: { bot?: BotRow; count: number; child
 
 function AutomationRow({
   item,
-  itemTitle,
   toggling,
   onOpen,
   onToggle,
 }: {
   item: AutomationSummary;
-  itemTitle?: string;
   toggling: boolean;
   onOpen: () => void;
   onToggle: () => void;
@@ -332,7 +322,6 @@ function AutomationRow({
         <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-small text-muted">
           <span>{formatAutomationSchedule(item)}</span>
           {next && <span className="tabular-nums">· {next}</span>}
-          {item.item && <span>· {itemTitle ?? item.item}</span>}
         </span>
       </button>
       <span className="flex items-center justify-end gap-2 narrow:min-h-11">
@@ -363,11 +352,9 @@ function AutomationCreateDialog({ open, onOpenChange }: { open: boolean; onOpenC
 
 function CreateBody({ onClose }: { onClose: () => void }) {
   const queryClient = useQueryClient();
-  const matters = useMatters(false);
   const [freq, setFreq] = useState<ScheduleFreq>({ mode: "daily", n: "30", time: "09:00", expr: "" });
   const [zone, setZone] = useState(browserZone());
   const [title, setTitle] = useState("");
-  const [item, setItem] = useState("");
   const [prompt, setPrompt] = useState("");
   const [busy, setBusy] = useState(false);
   const [fail, setFail] = useState("");
@@ -407,7 +394,6 @@ function CreateBody({ onClose }: { onClose: () => void }) {
         cron: expr,
         timezone: zoneText,
         title: title.trim() || undefined,
-        item: item || undefined,
         prompt: prompt.trim(),
       });
       await Promise.all([
@@ -449,16 +435,6 @@ function CreateBody({ onClose }: { onClose: () => void }) {
 
         <p role="status" className="mt-2 text-label text-muted">{preview?.label}</p>
 
-        <Label htmlFor="au-item">{m.automation_field_item()}</Label>
-        <Select id="au-item" value={item} onChange={(e) => setItem(e.target.value)}>
-          <option value="">{m.automation_field_item_none()}</option>
-          {(matters.data ?? []).map((goal) => (
-            <option key={goal.id} value={goal.id}>
-              {goal.title}
-            </option>
-          ))}
-        </Select>
-
         <Label htmlFor="au-prompt">{m.goal_schedule_prompt()}</Label>
         <Textarea id="au-prompt" required value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder={m.automation_field_prompt_hint()} />
 
@@ -488,7 +464,6 @@ function DetailBody({ id, onClose }: { id: string; onClose: () => void }) {
   const queryClient = useQueryClient();
   const detailQuery = useAutomation(id);
   const runsQuery = useAutomationRuns(id, !tidyUpAgent(id));
-  const matters = useMatters(true);
   const [busy, setBusy] = useState<"run" | "remove" | "toggle" | "look" | null>(null);
   const [showInstructions, setShowInstructions] = useState(false);
   const [sure, setSure] = useState(false);
@@ -498,7 +473,6 @@ function DetailBody({ id, onClose }: { id: string; onClose: () => void }) {
   const detail = detailQuery.data;
   const next = detail && nextLabel(detail);
   const runs = runsQuery.data ?? [];
-  const itemTitle = detail?.item ? matters.data?.find((x) => x.id === detail.item)?.title : undefined;
   const laAgent = lookAroundAgent(id);
   const tuAgent = tidyUpAgent(id);
   const hasInstructions = !!(detail?.prompt || detail?.precheck);
@@ -592,20 +566,12 @@ function DetailBody({ id, onClose }: { id: string; onClose: () => void }) {
 
           {detail.origin && <p className="mt-2 mb-0 text-small text-faint [overflow-wrap:anywhere]">{detail.origin}</p>}
 
-          {(detail.item || detail.session) && (
+          {detail.session && (
             <div className="mt-2.5 flex flex-wrap gap-3 text-label">
-              {detail.item && (
-                <Link to="/goals/$id" params={{ id: detail.item }} onClick={onClose} className="inline-flex items-center gap-1 text-text underline underline-offset-3">
-                  <Icon name="target" className="size-3.5 text-faint" />
-                  {itemTitle ?? detail.item}
-                </Link>
-              )}
-              {detail.session && (
-                <Link to="/sessions/$sessionId" params={{ sessionId: detail.session }} onClick={onClose} className="inline-flex items-center gap-1 text-text underline underline-offset-3">
-                  <Icon name="chat" className="size-3.5 text-faint" />
-                  {m.goal_run_session()}
-                </Link>
-              )}
+              <Link to="/sessions/$sessionId" params={{ sessionId: detail.session }} onClick={onClose} className="inline-flex items-center gap-1 text-text underline underline-offset-3">
+                <Icon name="chat" className="size-3.5 text-faint" />
+                {m.goal_run_session()}
+              </Link>
             </div>
           )}
 

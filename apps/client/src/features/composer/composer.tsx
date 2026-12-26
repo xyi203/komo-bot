@@ -11,6 +11,9 @@ import { composerExpanded } from "./expanded";
 import { useAttachments, type Draft } from "./use-attachments";
 import type { SendOptions } from "./use-send";
 
+/** 一行字时文字框最高这么多（行高加内边距，窄屏 44），再高就是换行了。 */
+const ONE_LINE = 46;
+
 /** 两态切换的高度过渡（DESIGN.md 动效：指数缓出；`prefers-reduced-motion` 下不动）。 */
 const MORPH_MS = 180;
 
@@ -56,10 +59,12 @@ export function Composer({
     if (!el || !el.value) return;
     el.style.height = "auto";
     el.style.height = `${el.scrollHeight}px`;
+    setWraps(el.scrollHeight > ONE_LINE);
   }, []);
   const narrow = useNarrow();
   const [focused, setFocused] = useState(false);
-  const expanded = composerExpanded({ narrow, focused, text, attachments: drafts.length });
+  const [wraps, setWraps] = useState(false);
+  const expanded = composerExpanded({ narrow, focused, text, wraps, attachments: drafts.length });
   const canSend = !disabled && (!!text.trim() || drafts.length > 0);
 
   // 两态切换：量出前后高度，用一段短过渡接上，别跳
@@ -142,14 +147,14 @@ export function Composer({
         onDrop={onDrop}
         className={cn(
           "mx-auto max-w-180 shadow-[0_0_0_1px_var(--color-ring),0_2px_10px_rgb(0_0_0/0.03)] transition-[box-shadow,border-radius] focus-within:shadow-[0_0_0_1px_var(--color-ring-strong),0_2px_12px_rgb(0_0_0/0.05)]",
-          expanded ? "rounded-[24px] p-2" : "rounded-[28px] p-1",
+          expanded ? "rounded-[24px] p-2" : "rounded-[28px] p-2 max-[600px]:p-1",
           disabled ? "bg-raised" : "bg-card",
         )}
       >
         {drafts.length > 0 && <DraftList drafts={drafts} onRemove={remove} />}
         <div
-          className={cn("grid items-center", expanded ? "grid-cols-[auto_minmax(0,1fr)_auto_auto]" : "grid-cols-[auto_minmax(0,1fr)_auto]")}
-          style={{ gridTemplateAreas: expanded ? '"text text text text" "plus gap model send"' : '"plus text send"' }}
+          className={cn("grid items-center", expanded ? "grid-cols-[auto_minmax(0,1fr)_auto_auto]" : narrow ? "grid-cols-[auto_minmax(0,1fr)_auto]" : "grid-cols-[auto_minmax(0,1fr)_auto_auto] gap-x-1")}
+          style={{ gridTemplateAreas: expanded ? '"text text text text" "plus gap model send"' : narrow ? '"plus text send"' : '"plus text model send"' }}
         >
           <input
             ref={picker}
@@ -187,16 +192,19 @@ export function Composer({
               setText(event.target.value);
               event.target.style.height = "auto";
               event.target.style.height = `${event.target.scrollHeight}px`;
+              // 只往上变：卡片里一行更宽，按那时的高度收回会来回跳；清空时自然收回
+              if (!event.target.value) setWraps(false);
+              else if (event.target.scrollHeight > ONE_LINE) setWraps(true);
             }}
             onKeyDown={onKeyDown}
             onPaste={onPaste}
             style={{ gridArea: "text" }}
             className={cn(
               "max-h-60 min-h-8 min-w-0 resize-none bg-transparent text-read leading-5 text-text outline-none placeholder:text-faint narrow:max-h-[calc(var(--app-height,100dvh)*0.35)] narrow:text-[16px]",
-              expanded ? "px-2.5 pt-1.5 pb-2 max-[600px]:pt-2.5" : "px-1 py-1.5 text-center max-[600px]:min-h-11 max-[600px]:py-3",
+              expanded ? "px-2.5 pt-1.5 pb-2 max-[600px]:pt-2.5" : "px-1.5 py-1.5 max-[600px]:min-h-11 max-[600px]:py-3",
             )}
           />
-          {expanded && model && (
+          {(expanded || !narrow) && model && (
             <div className={cn("flex min-w-0 items-center justify-end pr-1", narrow && fadeIn)} style={{ gridArea: "model" }}>
               {model}
             </div>

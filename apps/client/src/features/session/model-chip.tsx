@@ -90,7 +90,7 @@ export function ModelChip({ sessionId, busy }: { sessionId: string; busy: boolea
           <Sheet.Overlay className="fixed inset-0 z-40 bg-[rgb(0_0_0/0.32)] data-[state=open]:animate-[fade-in_180ms_ease]" />
           <Sheet.Content
             aria-describedby={undefined}
-            className="fixed inset-x-0 bottom-0 z-45 max-h-[80dvh] overflow-y-auto rounded-t-dialog bg-surface pb-[max(0.75rem,var(--safe-bottom))] text-text shadow-[var(--shadow-ring),0_-12px_40px_rgb(0_0_0/0.14)] outline-none data-[state=open]:animate-[sheet-up_220ms_var(--ease-out-expo)]"
+            className="fixed inset-x-0 bottom-0 z-45 max-h-[80dvh] overflow-y-auto rounded-t-dialog bg-card pb-[max(0.75rem,var(--safe-bottom))] text-text shadow-[var(--shadow-ring),0_-12px_40px_rgb(0_0_0/0.14)] outline-none data-[state=open]:animate-[sheet-up_220ms_var(--ease-out-expo)]"
           >
             <div aria-hidden="true" className="mx-auto mt-2 h-1 w-9 rounded-full bg-active" />
             <Sheet.Title className="px-5 pt-3 pb-1 text-label font-medium text-muted">{m.composer_model()}</Sheet.Title>

@@ -1,13 +1,16 @@
+import { Link } from "@tanstack/react-router";
 import { useEffect, type ReactNode } from "react";
+import { Icon } from "@/components/icon";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 
-/** 整页的外框与页头（动态、定时共用）。页头和两页的列表一样最宽 760，按钮才和列表右缘对齐。 */
+/** 整页的外框与页头（动态、定时共用）。页头和列表一样最宽 760，按钮才和列表右缘对齐；`wide` 是看板，铺满。窄屏左边有返回（回首页）。 */
 export function Page({
   title,
   finding,
   actions,
   bare,
+  wide,
   children,
 }: {
   title: string;
@@ -15,15 +18,17 @@ export function Page({
   actions?: ReactNode;
   /** 不画页头（窄屏详情盖住整页时）。 */
   bare?: boolean;
+  wide?: boolean;
   children: ReactNode;
 }) {
   useEffect(() => {
     document.title = title + " · " + m.app_name();
   }, [title]);
   return (
-    <section aria-label={title} className="ml-[var(--shell-left,0px)] px-8 pt-7 pb-10 max-[600px]:px-4 max-[600px]:pt-4 narrow:pb-[calc(2rem+var(--safe-bottom))]">
-      <header hidden={bare} className="mb-5 grid max-w-190 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3">
-        <div className="min-w-0">
+    <section aria-label={title} className="px-8 pt-7 pb-10 max-[600px]:px-4 max-[600px]:pt-4 narrow:pb-[calc(2rem+var(--safe-bottom))]">
+      <header hidden={bare} className={cn("mb-6 grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3", !wide && "mx-auto max-w-190")}>
+        <HomeLink />
+        <div className="col-start-2 min-w-0">
           <h1 className="text-page-title font-semibold tracking-tight">{title}</h1>
           {finding && <p className="mt-0.5 text-read text-muted">{finding}</p>}
         </div>
@@ -31,6 +36,15 @@ export function Page({
       </header>
       {children}
     </section>
+  );
+}
+
+/** 窄屏页头左边的返回：回首页（铺满的侧栏）。宽屏侧栏常在，不画。 */
+export function HomeLink() {
+  return (
+    <Link to="/bots" aria-label={m.nav_back_home()} title={m.nav_back_home()} className="hidden size-11 place-items-center rounded-full bg-card text-text no-underline shadow-ring narrow:grid">
+      <Icon name="left" className="size-5" />
+    </Link>
   );
 }
 

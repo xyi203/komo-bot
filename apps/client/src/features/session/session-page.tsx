@@ -16,8 +16,7 @@ import {
 import type { BotRow, InterventionSummary, RunChanges, RunMemoryChanges } from "@komo/protocol";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { Icon } from "@/components/icon";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { IconButton } from "@/components/ui/icon-button";
 import { BotHeader } from "@/features/bots/bot-header";
 import { BotPanel } from "@/features/bots/bot-panel";
@@ -36,7 +35,7 @@ import { waitingFor } from "@/features/activity/waiting";
 import { isArchived, isLive } from "@/features/sessions/model";
 import { SessionMenu } from "@/features/sessions/session-actions";
 import { sessionTitle } from "@/features/sessions/title";
-import { workerTitle } from "@/features/sessions/worker";
+import { workerTitle, type WorkerTone } from "@/features/sessions/worker";
 import { useTraceUi } from "@/features/trace/state";
 import { errorText } from "@/lib/errors";
 import { setStreamStatus } from "@/lib/stream-status";
@@ -46,6 +45,7 @@ import { ChatLayout, SkeletonThread } from "./chat-layout";
 import { SessionHero } from "./session-hero";
 import { ModelChip } from "./model-chip";
 import { PendingCards } from "./pending-cards";
+import { PinnedActions } from "./pinned-actions";
 import { WaitingPopover } from "./waiting-popover";
 
 const NO_INTERVENTIONS: readonly InterventionSummary[] = [];
@@ -108,7 +108,7 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   const { pending, send, retry, stop } = useSend(sessionId, events, view?.runs ?? new Map());
   const kids = useMemo(() => waitingFor({ sessions: sessions.data }, isLive, sessionId).kids, [sessions.data, sessionId]);
 
-  // worker（bot 派出去干活的后台会话，kind = task；DESIGN.md「对话与 worker」）：顶栏标「worker · #短号」，带回到派它那段对话的链接，没有开场白
+  // 任务（bot 派出去干活的后台会话，kind = task；代码里叫 worker）：顶栏标短号与状态，返回到派它那段对话，没有开场白
   const worker = !bot && summary?.kind === "task";
   const handle = summary?.task ?? sessionId.slice(-4);
   const name = bot ? bot.name : worker ? workerTitle(summary?.title, handle) : sessionTitle(summary);
@@ -152,7 +152,7 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
     }
     return any ? total : summary?.cost?.run_usd;
   }, [events, olderCost, summary?.cost?.run_usd]);
-  // 连接状态给图标栏看；名字给浏览器标签
+  // 连接状态给侧栏的设置按钮看；名字给浏览器标签
   useEffect(() => {
     setStreamStatus(stream);
     return () => setStreamStatus("idle");
@@ -257,18 +257,19 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   const botPanelShown = !!panelBot && botPanel.open && !sideOpen;
   // 会话树很大，首屏不取：只在过程面板打开时取（轨迹里的系统提示要它）。
   const tree = useSessionTree(sessionId, !!panel);
-  const onBotPanelButton = () => {
+  const onBotName = () => {
     if (sideOpen) {
       setPanel(null);
       openBotPanel();
     } else toggleBotPanel();
   };
-  const needsYou = !!panelBot && panelBot.needs_you + panelBot.asks > 0;
+  // 任务此刻的状态：在跑看事件，停住等你看 bot 列表带回来的介入；做完没做完由摘要给不出，不写
+  const taskTone: WorkerTone | undefined = interventions.some((item) => item.session === sessionId) ? "waiting" : busy ? "running" : undefined;
   return (
     <ConversationProvider value={conversation}>
       <ChatLayout
         name={name}
-        title={<BotHeader bot={panelBot} chat={main ? m.sidebar_main_chat() : name} main={main} single={bots.data?.bots.length === 1} worker={worker ? { handle, back } : undefined} />}
+        title={<BotHeader bot={panelBot} title={name} main={main} task={worker ? { handle, tone: taskTone } : undefined} open={botPanelShown} onOpen={onBotName} />}
         backBot={bot ? undefined : parentBot}
         backTo={back?.session}
         backLabel={back ? m.worker_back_to({ title: back.label }) : undefined}
@@ -281,17 +282,6 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
           <>
             <WaitingPopover sessionId={sessionId} kids={kids} />
             {menuTarget && <SessionMenu target={menuTarget} onGone={leave} />}
-            {panelBot && (
-              <IconButton
-                label={botPanelShown ? m.bot_panel_close() : needsYou ? m.bot_panel_open_waiting() : m.bot_panel_open()}
-                aria-pressed={botPanelShown}
-                onClick={onBotPanelButton}
-                className={cn("relative narrow:size-11 narrow:after:inset-0", botPanelShown && "bg-active text-text")}
-              >
-                <Icon name="bot" />
-                {needsYou && <span aria-hidden="true" className="absolute top-1 right-1 size-2 rounded-full bg-wait-dot shadow-[0_0_0_2px_var(--color-surface)]" />}
-              </IconButton>
-            )}
             {browserApi && (
               <IconButton
                 name="globe"
@@ -339,19 +329,22 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
           ) : undefined
         }
         composer={
-          <Composer
-            sessionId={sessionId}
-            main={main}
-            model={<ModelChip sessionId={sessionId} busy={busy} />}
-            disabled={!ready}
-            archived={archived}
-            busy={busy}
-            onStop={stop}
-            onSend={(text, options) => {
-              atBottom.current = true;
-              send(text, options);
-            }}
-          />
+          <>
+            {!main && <PinnedActions session={sessionId} />}
+            <Composer
+              sessionId={sessionId}
+              to={main ? name : undefined}
+              model={<ModelChip sessionId={sessionId} busy={busy} />}
+              disabled={!ready}
+              archived={archived}
+              busy={busy}
+              onStop={stop}
+              onSend={(text, options) => {
+                atBottom.current = true;
+                send(text, options);
+              }}
+            />
+          </>
         }
       >
         {status === "loading" ? (
@@ -368,13 +361,31 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
             <>
               {hasOlder && <OlderHistory scroller={scroller} loading={olderLoading} error={olderError} onLoad={showOlder} />}
               <Thread receipts={receipts?.receipts ?? []} view={view} delta={delta} pending={pending} known={queuedInputs} kids={kids} isHome={main} busy={busy} onRetry={retry} />
-              {main && panelBot && <PendingCards bot={panelBot.id} carried={carried} />}
+              <Tail scroller={scroller} atBottom={atBottom}>
+                {main && panelBot && <PendingCards bot={panelBot.id} carried={carried} />}
+              </Tail>
             </>
           )
         )}
       </ChatLayout>
     </ConversationProvider>
   );
+}
+
+/** 正文后面的卡片与输入框上的提问比正文晚到：它们长高或把正文压矮时，原本在底部的还留在底部 */
+function Tail({ scroller, atBottom, children }: { scroller: RefObject<HTMLDivElement | null>; atBottom: RefObject<boolean>; children: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || !box.current) return;
+    const observer = new ResizeObserver(() => {
+      if (atBottom.current) el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(box.current);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [scroller, atBottom]);
+  return <div ref={box}>{children}</div>;
 }
 
 /**

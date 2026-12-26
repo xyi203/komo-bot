@@ -6,6 +6,7 @@ import { AuthGate } from "@/features/auth/auth-gate";
 import { ProtocolBanner } from "@/features/auth/protocol-banner";
 import { UpdateBanner } from "@/features/update/update-banner";
 import { LocaleProvider } from "@/lib/i18n";
+import { initTheme } from "@/lib/theme";
 import appCss from "@/styles.css?url";
 
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
@@ -15,7 +16,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       // viewport-fit=cover：env(safe-area-inset-*) 才有值（iPhone 的主屏幕横条）；
       // interactive-widget=resizes-content：Android Chrome 的软键盘缩小布局视口，输入框不被遮（iOS 靠 app-shell 的 visualViewport 定高）
       { name: "viewport", content: "width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" },
-      { name: "theme-color", content: "#f4f4f5" },
+      { name: "theme-color", content: "#1b1b1d" },
       // 添加到 iOS 主屏幕后以独立窗口打开；状态栏用 default（内容在状态栏下面，不用处理顶部安全区）
       { name: "apple-mobile-web-app-capable", content: "yes" },
       { name: "mobile-web-app-capable", content: "yes" },
@@ -40,6 +41,8 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
 // macOS 桌面壳去掉了系统标题栏（apps/desktop 的 window.ts）：在 <html> 上标出平台，styles.css 据此留出红绿灯的位置、
 // 把顶上一条当标题栏拖窗口。预渲染时没有 window，网页里没有 komoDesktop，都不标。
 if (typeof window !== "undefined" && window.komoDesktop?.platform) document.documentElement.dataset.desktop = window.komoDesktop.platform;
+
+if (typeof window !== "undefined") initTheme();
 
 // 壳（构建时预渲染的 `_shell.html`）里没有任何带语言的文字：语言是浏览器里的事。
 function RootDocument({ children }: { children: ReactNode }) {

@@ -19,7 +19,7 @@ import { AskCard } from "./ask-card";
 import { displayTone, formatInstantDay, isClosed, serverText, statusLabel } from "./model";
 import { FormError, Hint, Input, ItemBody, itemClass, Kv, Label, linkClass, listClass, Notice, Pill, Section, Textarea, TextButton } from "./parts";
 import { GoalChips, GoalTimeline, useBotIndex } from "./goal-timeline";
-import { BackLink, Chip } from "./timeline-ui";
+import { Chip } from "./timeline-ui";
 
 // 状态菜单（docs/slim.md §6）：没结案的可以改成计划中 / 进行中 / 等待中（要说明）、完成、取消；结案的只能重开。
 type Verb = "set" | "done" | "cancel";
@@ -42,14 +42,17 @@ function choicesOf(matter: Item): Choice[] {
   ];
 }
 
-/** 目标详情页（docs/web.md §12）：`/goals/$id`。 */
+/** 事项详情（docs/web.md §12）：`/goals/$id`，宽屏在看板右侧，窄屏占整屏。 */
 export function GoalDetailPage({ id }: { id: string }) {
   const query = useMatter(id);
   const gone = query.isError && isApiError(query.error) && query.error.code === "not_found";
   return (
     <Page title={query.data?.matter.title || m.nav_goals()} bare>
       <article className="max-w-190">
-        <BackLink tab={query.data && isClosed(query.data.matter) ? "done" : undefined} />
+        <Link to="/goals" aria-label={m.goal_close()} title={m.goal_close()} className="-ml-1 grid size-9 place-items-center rounded-full text-muted no-underline hover:bg-hover-on-white hover:text-text narrow:size-11 narrow:bg-card narrow:text-text narrow:shadow-ring">
+          <Icon name="x" className="narrow:hidden" />
+          <Icon name="left" className="hidden size-5 narrow:block" />
+        </Link>
         {query.data ? (
           <GoalDetail key={query.data.matter.id} detail={query.data} />
         ) : gone ? (
@@ -190,7 +193,7 @@ function GoalDetail({ detail }: { detail: ItemDetail }) {
         {chat ? (
           <Chip icon="chat" to={{ session: chat.session }} title={m.goal_chat_bound_hint()}>{m.detail_open_session()}</Chip>
         ) : (
-          !closed && <button type="button" onClick={openChat} className="inline-flex min-h-8 items-center gap-1.5 rounded-control border border-border bg-surface px-2.5 text-label text-text hover:bg-hover-on-white"><Icon name="chat" className="size-3.5 text-muted" />{m.goal_chat_talk()}</button>
+          !closed && <button type="button" onClick={openChat} className="inline-flex min-h-8 items-center gap-1.5 rounded-control border border-border bg-card px-2.5 text-label text-text hover:bg-hover-on-white"><Icon name="chat" className="size-3.5 text-muted" />{m.goal_chat_talk()}</button>
         )}
         <GoalChips detail={detail} />
       </div>
@@ -227,7 +230,7 @@ function GoalDetail({ detail }: { detail: ItemDetail }) {
       {review && latest && (
         <Notice>
           <p>{m.activity_review()}</p>
-          <Link to="/activity/worker/$session" params={{ session: latest.session }} className={linkClass}>{m.activity_review_link()}</Link>
+          <Link to="/sessions/$sessionId" params={{ sessionId: latest.session }} className={linkClass}>{m.activity_review_link()}</Link>
         </Notice>
       )}
 

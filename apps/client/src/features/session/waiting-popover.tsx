@@ -197,7 +197,7 @@ export function WaitingPopover({ sessionId, kids }: { sessionId: string; kids: r
         aria-haspopup="dialog"
         onClick={() => setOpen((v) => !v)}
         className={cn(
-          "inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full bg-surface px-2.5 text-label text-muted shadow-[0_0_0_1px_rgb(0_0_0/0.1)] transition-colors hover:bg-hover-on-white hover:text-text",
+          "inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full bg-card px-2.5 text-label text-muted shadow-[0_0_0_1px_var(--color-ring-strong)] transition-colors hover:bg-hover-on-white hover:text-text",
           open && "bg-hover-on-white text-text",
         )}
       >
@@ -208,7 +208,7 @@ export function WaitingPopover({ sessionId, kids }: { sessionId: string; kids: r
         <div
           role="dialog"
           aria-label={m.session_waiting_title()}
-          className="absolute top-full right-0 z-30 mt-1.5 max-h-[min(420px,70vh)] w-[min(360px,calc(100vw-32px))] overflow-y-auto rounded-card bg-surface p-3 shadow-[0_0_0_1px_rgb(0_0_0/0.12),0_8px_24px_rgb(0_0_0/0.12)]"
+          className="absolute top-full right-0 z-30 mt-1.5 max-h-[min(420px,70vh)] w-[min(360px,calc(100vw-32px))] overflow-y-auto rounded-card bg-card p-3 shadow-[0_0_0_1px_var(--color-ring-strong),0_8px_24px_rgb(0_0_0/0.12)]"
         >
           {sections}
         </div>
@@ -220,7 +220,7 @@ export function WaitingPopover({ sessionId, kids }: { sessionId: string; kids: r
             <Sheet.Overlay className="fixed inset-0 z-40 bg-[rgb(0_0_0/0.32)] data-[state=open]:animate-[fade-in_180ms_ease]" />
             <Sheet.Content
               aria-describedby={undefined}
-              className="fixed inset-x-0 bottom-0 z-45 max-h-[80dvh] overflow-y-auto rounded-t-dialog bg-surface px-5 pb-[max(1rem,var(--safe-bottom))] text-text shadow-[var(--shadow-ring),0_-12px_40px_rgb(0_0_0/0.14)] outline-none data-[state=open]:animate-[sheet-up_220ms_var(--ease-out-expo)]"
+              className="fixed inset-x-0 bottom-0 z-45 max-h-[80dvh] overflow-y-auto rounded-t-dialog bg-card px-5 pb-[max(1rem,var(--safe-bottom))] text-text shadow-[var(--shadow-ring),0_-12px_40px_rgb(0_0_0/0.14)] outline-none data-[state=open]:animate-[sheet-up_220ms_var(--ease-out-expo)]"
             >
               <div aria-hidden="true" className="mx-auto mt-2 h-1 w-9 rounded-full bg-active" />
               <Sheet.Title className="m-0 pt-3 pb-2 text-label font-medium text-muted">{m.session_waiting_title()}</Sheet.Title>

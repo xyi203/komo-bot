@@ -10,6 +10,7 @@ const PATHS = {
   "plus": <><path d="M5 12h14"/><path d="M12 5v14"/></>, // lucide: plus
   "search": <><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></>, // lucide: search
   // 事项
+  "board": <><rect x="3" y="3" width="7" height="11" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="18" width="7" height="3" rx="1.5"/></>, // 看板，自绘
   "target": <><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></>, // lucide: target
   // 一次性定时、等待
   "clock": <><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></>, // lucide: clock

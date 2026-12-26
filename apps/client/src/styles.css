@@ -6,6 +6,10 @@
   /* 2026-12 改版参考 Claude Duet：灰底侧栏 + 1px 细线 + 全幅白底主区，边线极淡 */
   --color-ground: #f5f5f5;
   --color-surface: #ffffff;
+  /* 浮在底上的一块：卡片、按钮、菜单、弹窗。浅色里和底同色靠描边分，深色里亮一档 */
+  --color-card: #ffffff;
+  /* 分段切换里选中的那一块 */
+  --color-thumb: #ffffff;
   --color-raised: #f0f0f0;
   --color-active: #e9e9e9;
   --color-hover: #ececec;
@@ -18,6 +22,10 @@
   --color-faint: #6b6b70;
   --color-primary: #1a1a1a;
   --color-primary-hover: #36363a;
+  --color-on-primary: #ffffff;
+  /* 用户自己的话 */
+  --color-bubble: #f0f0f0;
+  --color-on-bubble: #1a1a1a;
   --color-accent: #b95736;
   --color-accent-pale: #f6e4dc;
   --color-negative: #b3261e;
@@ -39,14 +47,15 @@
   --color-pill-bad-bg: #fdecea;
   --color-pill-bad-ink: #8a1c15;
   --color-wait-dot: #c98a12;
+  --color-on-wait: #ffffff;
   --color-focus: hsl(212 100% 48%);
 
   --radius-xs: 4px;
   --radius-sm: 6px;
   --radius-control: 8px;
   --radius-inner: 10px;
-  --radius-card: 12px;
-  --radius-dialog: 16px;
+  --radius-card: 16px;
+  --radius-dialog: 20px;
 
   --font-sans: "Noto Sans", "Noto Sans SC", "PingFang SC", system-ui, sans-serif;
   --font-mono: "Noto Sans Mono", ui-monospace, monospace;
@@ -67,16 +76,70 @@
   --text-small--line-height: 18px;
 
   /* 边线画在阴影层：1px 零模糊的环，透明度随底色走（原型的 --ring / --lift） */
-  --shadow-ring: 0 0 0 1px rgb(0 0 0 / 0.08);
-  --shadow-ring-control: 0 0 0 1px rgb(0 0 0 / 0.13);
-  --shadow-lift: 0 0 0 1px rgb(0 0 0 / 0.07), 0 1px 3px rgb(0 0 0 / 0.03);
+  --color-ring: rgb(0 0 0 / 0.08);
+  --color-ring-strong: rgb(0 0 0 / 0.13);
+  --shadow-ring: 0 0 0 1px var(--color-ring);
+  --shadow-ring-control: 0 0 0 1px var(--color-ring-strong);
+  --shadow-lift: 0 0 0 1px var(--color-ring), 0 1px 3px rgb(0 0 0 / 0.03);
 
   --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-/* 窄屏（单栏、底部标签栏）的断点，用法 `narrow:hidden`。和 `src/lib/hooks.ts` 的 NARROW_QUERY 是同一个值，要改两处一起改。 */
+/* 深色（默认）：上面那份是浅色，这里只换颜色。`data-theme` 由 `lib/theme.ts` 按设置写在 <html> 上，没写就是深色。
+   只有"等你"用亮的琥珀，其余都压在灰阶里。 */
+:root:not([data-theme="light"]) {
+  color-scheme: dark;
+  --color-ground: #1b1b1d;
+  --color-surface: #131314;
+  --color-card: #1f1f22;
+  --color-thumb: #3a3a3f;
+  --color-raised: #252528;
+  --color-active: #333338;
+  --color-hover: #28282b;
+  --color-hover-on-white: #2a2a2e;
+  --color-border: #2e2e32;
+  --color-rule: #262629;
+  --color-control: #4a4a50;
+  --color-text: #f4f3f0;
+  --color-muted: #a8a8ad;
+  --color-faint: #8e8e94;
+  --color-primary: #f4f3f0;
+  --color-primary-hover: #dcdbd7;
+  --color-on-primary: #161617;
+  --color-bubble: #f4f3f0;
+  --color-on-bubble: #161617;
+  --color-accent: #f0825f;
+  --color-accent-pale: #3b2720;
+  --color-negative: #ff8f85;
+  --color-negative-pale: #36211f;
+  --color-negative-ring: #6e3a35;
+  --color-diff-add-bg: #1b2a1a;
+  --color-diff-add-gutter: #223522;
+  --color-diff-add-hl: #35562f;
+  --color-diff-add-ink: #9fd08a;
+  --color-diff-del-bg: #2f1d1c;
+  --color-diff-del-gutter: #3c2422;
+  --color-diff-del-hl: #66332f;
+  --color-diff-del-ink: #ff9d94;
+  --color-pill-bg: #2c2c30;
+  --color-pill-ink: #d2d2d6;
+  --color-pill-wait-bg: #3a301a;
+  --color-pill-wait-ink: #f5cf6b;
+  --color-pill-bad-bg: #3a2321;
+  --color-pill-bad-ink: #ffa79f;
+  --color-wait-dot: #f5cf6b;
+  --color-on-wait: #201a08;
+  --color-focus: hsl(212 100% 65%);
+  --color-ring: rgb(255 255 255 / 0.07);
+  --color-ring-strong: rgb(255 255 255 / 0.13);
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+/* 窄屏（单栏）的断点，用法 `narrow:hidden`。和 `src/lib/hooks.ts` 的 NARROW_QUERY 是同一个值，要改两处一起改。 */
 @custom-variant narrow (@media (max-width: 900px));
-/* macOS 桌面壳（data-desktop="darwin"）：图标栏在那里更宽，带文字标签 */
+/* macOS 桌面壳（data-desktop="darwin"）：侧栏顶上要给红绿灯让位置 */
 @custom-variant mac ([data-desktop="darwin"] &);
 /* 手机软键盘弹起（src/lib/viewport.ts 在 <html> 上标 data-keyboard），用法 `keyboard:pb-2`。 */
 @custom-variant keyboard ([data-keyboard] &);
@@ -133,25 +196,9 @@
   -webkit-app-region: no-drag;
   app-region: no-drag;
 }
-/* 红绿灯从 x=18 排到 78 左右，落在 248 宽的侧栏左上角：顶上 48px 仍是标题栏带，侧栏的 komo 标志与窄屏 bot 列表的标题
-   都挪到红绿灯下面（下移 36px）。 */
-[data-desktop="darwin"] :is(.rail-logo, .chats-header) {
+/* 红绿灯从 x=18 排到 78 左右，落在侧栏左上角：顶上 48px 仍是标题栏带，侧栏的头一行挪到红绿灯下面。 */
+[data-desktop="darwin"] .rail-logo {
   margin-top: 36px;
-}
-/* 侧栏收起后（app-shell 的 `.sidebar-collapsed`）：展开按钮落在主区左上角、对齐 56px 顶栏中线，
-   对话顶栏与页头按 --shell-left 让开它；桌面壳里再让开红绿灯。 */
-.sidebar-expand {
-  top: 12px;
-  left: 12px;
-}
-.sidebar-collapsed {
-  --shell-left: 36px;
-}
-[data-desktop="darwin"] .sidebar-expand {
-  left: 84px;
-}
-[data-desktop="darwin"] .sidebar-collapsed {
-  --shell-left: 112px;
 }
 
 /* ---------- 动效与正文 ---------- */

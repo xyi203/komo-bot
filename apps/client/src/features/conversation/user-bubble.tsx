@@ -24,7 +24,7 @@ export function WakeNotice({ header, text, className }: { header: string; text: 
           aria-label={`${header} · ${label}`}
           title={label}
           onClick={() => setOpen((v) => !v)}
-          className="flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1 text-label text-muted transition-colors hover:bg-hover-on-white hover:text-text"
+          className="flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1 text-label text-muted transition-colors hover:bg-hover-on-white hover:text-text"
         >
           <span className="truncate">{header}</span>
           <Icon name={open ? "chev-up" : "down"} className="size-3.5 shrink-0" />
@@ -47,7 +47,7 @@ export function UserBubble({ text, at, standalone = false }: { text: string; at?
     <div className={cn("flex flex-col items-end gap-1", standalone && "mt-6 mb-2")}>
       <AttachmentList attachments={attachments} />
       {words.trim() && (
-        <div className="max-w-[80%] rounded-[22px] bg-raised px-4 py-2.5 text-read leading-6 break-words whitespace-pre-wrap max-[600px]:max-w-[88%]">{words}</div>
+        <div className="max-w-[80%] rounded-[22px] bg-bubble px-4 py-2.5 text-read text-on-bubble leading-6 break-words whitespace-pre-wrap max-[600px]:max-w-[88%]">{words}</div>
       )}
       <div className="mt-0.5 flex items-center gap-1.5 text-small text-muted">
         <span className="tabular-nums">{at ? formatStamp(at) : ""}</span>

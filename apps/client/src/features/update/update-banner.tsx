@@ -87,7 +87,7 @@ export function UpdateBanner() {
         type="button"
         role="status"
         onClick={() => location.reload()}
-        className="process-in pointer-events-auto flex max-w-full cursor-pointer items-center gap-1.5 rounded-full bg-surface px-3.5 py-1.5 text-label text-text shadow-[0_0_0_1px_rgb(0_0_0/0.08),0_4px_16px_rgb(0_0_0/0.12)] hover:bg-hover-on-white"
+        className="process-in pointer-events-auto flex max-w-full cursor-pointer items-center gap-1.5 rounded-full bg-card px-3.5 py-1.5 text-label text-text shadow-[0_0_0_1px_var(--color-ring),0_4px_16px_rgb(0_0_0/0.12)] hover:bg-hover-on-white"
       >
         <span className="truncate">{m.update_available()}</span>
         <span className="text-faint">·</span>

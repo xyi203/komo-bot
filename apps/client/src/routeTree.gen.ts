@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as AppRouteImport } from './routes/_app'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
+import { Route as AppGoalsRouteRouteImport } from './routes/_app/goals/route'
 import { Route as AppActivityIndexRouteImport } from './routes/_app/activity/index'
 import { Route as AppAutomationsIndexRouteImport } from './routes/_app/automations/index'
 import { Route as AppBotsIndexRouteImport } from './routes/_app/bots/index'
@@ -34,6 +35,11 @@ const AppIndexRoute = AppIndexRouteImport.update({
   path: '/',
   getParentRoute: () => AppRoute,
 } as any)
+const AppGoalsRouteRoute = AppGoalsRouteRouteImport.update({
+  id: '/goals',
+  path: '/goals',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppActivityIndexRoute = AppActivityIndexRouteImport.update({
   id: '/activity/',
   path: '/activity/',
@@ -50,14 +56,14 @@ const AppBotsIndexRoute = AppBotsIndexRouteImport.update({
   getParentRoute: () => AppRoute,
 } as any)
 const AppGoalsIndexRoute = AppGoalsIndexRouteImport.update({
-  id: '/goals/',
-  path: '/goals/',
-  getParentRoute: () => AppRoute,
+  id: '/',
+  path: '/',
+  getParentRoute: () => AppGoalsRouteRoute,
 } as any)
 const AppGoalsIdRoute = AppGoalsIdRouteImport.update({
-  id: '/goals/$id',
-  path: '/goals/$id',
-  getParentRoute: () => AppRoute,
+  id: '/$id',
+  path: '/$id',
+  getParentRoute: () => AppGoalsRouteRoute,
 } as any)
 const AppMattersIndexRoute = AppMattersIndexRouteImport.update({
   id: '/matters/',
@@ -103,6 +109,7 @@ const AppBotsIdSettingsRoute = AppBotsIdSettingsRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
+  '/goals': typeof AppGoalsRouteRouteWithChildren
   '/goals/$id': typeof AppGoalsIdRoute
   '/matters/$id': typeof AppMattersIdRoute
   '/sessions/$sessionId': typeof AppSessionsSessionIdRoute
@@ -136,6 +143,7 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_app': typeof AppRouteWithChildren
+  '/_app/goals': typeof AppGoalsRouteRouteWithChildren
   '/_app/': typeof AppIndexRoute
   '/_app/goals/$id': typeof AppGoalsIdRoute
   '/_app/matters/$id': typeof AppMattersIdRoute
@@ -155,6 +163,7 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/goals'
     | '/goals/$id'
     | '/matters/$id'
     | '/sessions/$sessionId'
@@ -187,6 +196,7 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/_app'
+    | '/_app/goals'
     | '/_app/'
     | '/_app/goals/$id'
     | '/_app/matters/$id'
@@ -223,6 +233,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppIndexRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/goals': {
+      id: '/_app/goals'
+      path: '/goals'
+      fullPath: '/goals'
+      preLoaderRoute: typeof AppGoalsRouteRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/activity/': {
       id: '/_app/activity/'
       path: '/activity'
@@ -246,17 +263,17 @@ declare module '@tanstack/react-router' {
     }
     '/_app/goals/': {
       id: '/_app/goals/'
-      path: '/goals'
+      path: '/'
       fullPath: '/goals/'
       preLoaderRoute: typeof AppGoalsIndexRouteImport
-      parentRoute: typeof AppRoute
+      parentRoute: typeof AppGoalsRouteRoute
     }
     '/_app/goals/$id': {
       id: '/_app/goals/$id'
-      path: '/goals/$id'
+      path: '/$id'
       fullPath: '/goals/$id'
       preLoaderRoute: typeof AppGoalsIdRouteImport
-      parentRoute: typeof AppRoute
+      parentRoute: typeof AppGoalsRouteRoute
     }
     '/_app/matters/': {
       id: '/_app/matters/'
@@ -317,16 +334,29 @@ declare module '@tanstack/react-router' {
   }
 }
 
-interface AppRouteChildren {
-  AppIndexRoute: typeof AppIndexRoute
+interface AppGoalsRouteRouteChildren {
   AppGoalsIdRoute: typeof AppGoalsIdRoute
+  AppGoalsIndexRoute: typeof AppGoalsIndexRoute
+}
+
+const AppGoalsRouteRouteChildren: AppGoalsRouteRouteChildren = {
+  AppGoalsIdRoute: AppGoalsIdRoute,
+  AppGoalsIndexRoute: AppGoalsIndexRoute,
+}
+
+const AppGoalsRouteRouteWithChildren = AppGoalsRouteRoute._addFileChildren(
+  AppGoalsRouteRouteChildren,
+)
+
+interface AppRouteChildren {
+  AppGoalsRouteRoute: typeof AppGoalsRouteRouteWithChildren
+  AppIndexRoute: typeof AppIndexRoute
   AppMattersIdRoute: typeof AppMattersIdRoute
   AppSessionsSessionIdRoute: typeof AppSessionsSessionIdRoute
   AppSettingsSectionRoute: typeof AppSettingsSectionRoute
   AppActivityIndexRoute: typeof AppActivityIndexRoute
   AppAutomationsIndexRoute: typeof AppAutomationsIndexRoute
   AppBotsIndexRoute: typeof AppBotsIndexRoute
-  AppGoalsIndexRoute: typeof AppGoalsIndexRoute
   AppMattersIndexRoute: typeof AppMattersIndexRoute
   AppSettingsIndexRoute: typeof AppSettingsIndexRoute
   AppActivityWorkerSessionRoute: typeof AppActivityWorkerSessionRoute
@@ -335,15 +365,14 @@ interface AppRouteChildren {
 }
 
 const AppRouteChildren: AppRouteChildren = {
+  AppGoalsRouteRoute: AppGoalsRouteRouteWithChildren,
   AppIndexRoute: AppIndexRoute,
-  AppGoalsIdRoute: AppGoalsIdRoute,
   AppMattersIdRoute: AppMattersIdRoute,
   AppSessionsSessionIdRoute: AppSessionsSessionIdRoute,
   AppSettingsSectionRoute: AppSettingsSectionRoute,
   AppActivityIndexRoute: AppActivityIndexRoute,
   AppAutomationsIndexRoute: AppAutomationsIndexRoute,
   AppBotsIndexRoute: AppBotsIndexRoute,
-  AppGoalsIndexRoute: AppGoalsIndexRoute,
   AppMattersIndexRoute: AppMattersIndexRoute,
   AppSettingsIndexRoute: AppSettingsIndexRoute,
   AppActivityWorkerSessionRoute: AppActivityWorkerSessionRoute,

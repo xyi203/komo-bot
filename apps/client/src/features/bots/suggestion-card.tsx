@@ -56,7 +56,7 @@ export function SuggestionCard({ suggestion }: { suggestion: Suggestion }) {
   };
 
   return (
-    <article className="rounded-[16px] bg-surface px-5 py-4 shadow-lift">
+    <article className="rounded-[16px] bg-card px-5 py-4 shadow-lift">
       <p className="m-0 text-body font-semibold text-text [overflow-wrap:anywhere]">{suggestion.title}</p>
       <p className="mt-1 mb-0 text-label leading-5 text-muted [overflow-wrap:anywhere]">{suggestion.why}</p>
       {(suggestion.link || suggestion.item) && (

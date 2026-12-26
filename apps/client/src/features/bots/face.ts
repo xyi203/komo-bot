@@ -1,6 +1,9 @@
 /** 没设头像图片的 bot 用的脸（图形在 face-svg.tsx）。 */
 export type Face = "bubble" | "bug" | "star" | "books" | "boat" | "egg";
 
+/** 每张脸的颜色（face-svg.tsx 里画的那个），设置页顶上那条底色用。 */
+export const FACE_COLOR: Record<Face, string> = { bubble: "#ff7a5c", bug: "#4d9bff", star: "#a57bff", books: "#e0a13a", boat: "#2fbf7f", egg: "#f3ecdd" };
+
 const REST: readonly Face[] = ["bug", "star", "boat", "books", "egg"];
 
 /** FNV-1a：同一个 id 每次、每台设备都落在同一张脸上。 */

@@ -1,87 +1,69 @@
-import { putSetting, useConfigSettings, useMemoryStatus } from "@komo/api";
+import { putSetting, useConfigSettings } from "@komo/api";
 import type { ConfigSetting } from "@komo/protocol";
 import { useState } from "react";
-import { BlockError, SkeletonRows } from "@/components/page";
+import { BlockError } from "@/components/page";
 import { errorText } from "@/lib/errors";
-import { formatNumber } from "@/lib/format";
 import { useLocale } from "@/lib/i18n";
 import { THEMES, useTheme, type Theme } from "@/lib/theme";
 import { m } from "@/paraglide/messages.js";
-import { CardRow, FormError, Segmented, SettingsCard, Switch, TextButton, TextInput } from "../controls";
-import { EditNoticeView } from "../rich";
+import { CardRow, FormError, Group, NativeSelect, SettingsCard, TextButton, TextInput } from "../controls";
 import { SectionHead } from "../section-head";
 import { useConfigEdit } from "../use-config-edit";
+import { AccountRow, DevicesRow } from "./account-section";
 import { PushRow } from "./push-row";
 
 const NAMES = { "zh-CN": () => m.language_zh_cn(), en: () => m.language_en() } as const;
 
 const THEME_NAMES: Record<Theme, () => string> = { dark: m.theme_dark, light: m.theme_light, system: m.theme_system };
 
-// 通用里的开关：键由 Gateway 给（GET /v1/config/settings），名字与说明是界面自己的文字
-const TOGGLES = [
-  { key: "compaction.enabled", label: () => m.config_compaction(), desc: () => m.config_compaction_desc() },
-] as const;
-
-/**
- * 通用：语言与外观（只存在这台设备）、自动压缩开关（一改就写）、记忆服务的连接状态（只读）。
- * 工具结果上限、各种时限不在界面里（原型已精简，仍可在配置文件里改）。
- */
+/** 通用：外观与语言、通知（都只管这台设备），时区，账号与登录过的设备。 */
 export function GeneralSection() {
   const { locale, locales, select } = useLocale();
   const [theme, selectTheme] = useTheme();
   const settings = useConfigSettings();
   const edit = useConfigEdit();
-
+  const timezone = settings.data?.settings.find((setting) => setting.key === TIMEZONE_KEY);
   return (
     <>
       <SectionHead title={m.settings_sec_general()} />
-      <SettingsCard>
-        <CardRow
-          title={m.language_label()}
-          desc={m.general_language_desc()}
-          control={<Segmented label={m.language_label()} value={locale} onChange={select} options={locales.map((code) => ({ value: code, label: NAMES[code]() }))} />}
-        />
-      </SettingsCard>
-      <SettingsCard>
-        <CardRow
-          title={m.theme_label()}
-          desc={m.theme_desc()}
-          control={<Segmented label={m.theme_label()} value={theme} onChange={selectTheme} options={THEMES.map((value) => ({ value, label: THEME_NAMES[value]() }))} />}
-        />
-      </SettingsCard>
-      <PushRow />
-      <EditNoticeView notice={edit.notice} />
-      {settings.isError ? (
-        <BlockError message={m.config_load_error({ message: errorText(settings.error) })} onRetry={() => void settings.refetch()} />
-      ) : !settings.data ? (
-        <SkeletonRows count={2} className="h-16" />
-      ) : (
-        TOGGLES.map(({ key, label, desc }) => {
-          const setting = settings.data.settings.find((x) => x.key === key);
-          if (!setting) return null;
-          return (
-            <SettingsCard key={key}>
-              <CardRow
-                inline
-                title={label()}
-                desc={desc()}
-                control={
-                  <Switch
-                    checked={setting.effective === true}
-                    label={label()}
-                    disabled={edit.busy !== ""}
-                    onChange={(next) => void edit.run(key, (version) => putSetting(key, version, next), m.config_done_set({ label: label() }))}
-                  />
-                }
-              />
-              {edit.failure?.key === key && <FormError>{edit.failure.text}</FormError>}
-            </SettingsCard>
-          );
-        })
+      <Group title={m.settings_group_look()}>
+        <SettingsCard>
+          <CardRow inline title={<label htmlFor="set-theme">{m.theme_name()}</label>} control={<Pick id="set-theme" value={theme} options={THEMES.map((value) => ({ value, label: THEME_NAMES[value]() }))} onChange={selectTheme} />} />
+        </SettingsCard>
+        <SettingsCard>
+          <CardRow inline title={<label htmlFor="set-language">{m.language_label()}</label>} control={<Pick id="set-language" value={locale} options={locales.map((code) => ({ value: code, label: NAMES[code]() }))} onChange={select} />} />
+        </SettingsCard>
+      </Group>
+      <Group title={m.push_title()}>
+        <PushRow />
+      </Group>
+      {(timezone || settings.isError) && (
+        <Group title={m.settings_group_time()}>
+          {settings.isError ? (
+            <BlockError message={m.config_load_error({ message: errorText(settings.error) })} onRetry={() => void settings.refetch()} />
+          ) : (
+            <TimezoneRow setting={timezone} edit={edit} />
+          )}
+        </Group>
       )}
-      {settings.data && <TimezoneRow setting={settings.data.settings.find((x) => x.key === TIMEZONE_KEY)} edit={edit} />}
-      <MemoryServiceRow />
+      <Group title={m.account_title()}>
+        <AccountRow />
+        <DevicesRow />
+      </Group>
     </>
+  );
+}
+
+/** 靠右的窄下拉：选项短，一改就生效。 */
+function Pick<T extends string>({ id, value, options, onChange }: { id: string; value: T; options: { value: T; label: string }[]; onChange: (next: T) => void }) {
+  return (
+    <NativeSelect id={id} value={value} onChange={(event) => onChange(event.target.value as T)} className="min-w-32">
+      {options.map((option) => (
+        <option key={option.value} value={option.value}>
+          {option.label}
+        </option>
+      ))}
+    </NativeSelect>
   );
 }
 
@@ -134,34 +116,6 @@ function TimezoneRow({ setting, edit }: { setting: ConfigSetting | undefined; ed
         }
       />
       {edit.failure?.key === TIMEZONE_KEY && <FormError>{edit.failure.text}</FormError>}
-    </SettingsCard>
-  );
-}
-
-/** 记忆服务（Hindsight）的连接状态：地址只读（来自 config.toml），连得上与否、存了多少条。 */
-function MemoryServiceRow() {
-  const status = useMemoryStatus();
-  const first = status.data;
-  const desc = status.isError ? (
-    <span className="text-negative">{m.memory_service_error({ message: errorText(status.error) })}</span>
-  ) : !first ? (
-    " "
-  ) : !first.provider ? (
-    <span className="text-pill-wait-ink">{m.memory_service_none()}</span>
-  ) : first.error ? (
-    <span className="text-negative">{m.memory_service_down({ url: first.url ?? "", message: first.error })}</span>
-  ) : (
-    m.memory_service_ok({ url: first.url ?? "", total: formatNumber(Number(first.total)) })
-  );
-  return (
-    <SettingsCard>
-      <CardRow
-        title={m.memory_service_title()}
-        desc={desc}
-        control={
-          (status.isError || first?.error) && <TextButton onClick={() => void status.refetch()}>{m.retry()}</TextButton>
-        }
-      />
     </SettingsCard>
   );
 }

@@ -17,9 +17,11 @@ TUI 与聊天渠道之外的第三个入口，给电脑上的长会话用，之�
 - **侧栏**（`features/layout/sidebar.tsx`）只有 bot：顶上靠右是收起、搜索、新建 bot；居中一张小卡是默认 bot，下面是其他 bot（名字、最后一句话或状态）；底下是设置和「连接应用」（设置 › 连接）。可收成只剩头像的窄栏。
 - **没有收件箱和事项页**。要用户处理的都在对应 bot 的主对话末尾（`features/session/pending-cards.tsx`）：它和它派出去的任务问的问题（选项标 A、B、C、D，点标题进那个任务）、停住等定夺的运行、建议。侧栏头像上的琥珀点告诉你是哪个 bot 在等。后端的事项照旧，由 bot 用 `komo item` 管，要看要改直接跟它说。
 - **老地址**：`/goals/$id`（推送和 Telegram 里提问的链接）转到提问的那段对话，没有在问的转到负责它的 bot；`/chats/$id` 转到 `/sessions/$id`；`/goals`、`/activity` 回首页，`/activity/worker/$session` 转到任务的对话。
-- **对话**（`features/conversation/`）：两边都是气泡（`bubble.tsx`、`user-bubble.tsx`），隔了 15 分钟以上才在中间写一次时间（`time-gap.ts`）。输入框平时一行，写长了变两行卡片（`composer/expanded.ts`）。
+- **对话**（`features/conversation/`）：两边都是气泡（`bubble.tsx`、`user-bubble.tsx`），隔了 15 分钟以上才在中间写一次时间（`time-gap.ts`）。只留说的话、任务卡片、要用户答的问题和出错原因：思考、调用、召回、压缩、唤醒抬头都不画（`visible.ts`），在跑时写一行「正在处理」。执行步骤没删，从会话页「⋯」的「执行步骤」或 bot 设置最下面的「排查问题」进（地址带 `#steps`）。输入框平时一行，写长了变两行卡片（`composer/expanded.ts`）。
 - **默认 bot 的名字**：没起过名字（配置里是 `assistant` 或 `Komo`）时显示 Komo Bot（`packages/api/src/bot-name.ts`），只管显示；用户起过的照用。
-- **bot 资料页**（`features/bots/bot-panel.tsx`）：点对话顶上的名字打开。先是菜单，点进去才是任务、对话、定时、记忆、最近往来、用量、运行记录；「编辑」进设置。
+- **bot 资料页**（`features/bots/bot-panel.tsx`）：点对话顶上的名字打开。大头像、名字、可以就地改的简介（`bot.toml` 的 `card`），下面是任务、对话、定时、记忆四行，点进去才是列表。左上角齿轮进这个 bot 的设置。
+- **bot 设置页**（`/bots/$id/settings`，`features/bots/bot-settings-page.tsx`）：整页，一组一张卡：基本、连接、主动、来往、用量、删除，最下面是「排查问题」（运行记录与执行步骤）。右上角或 Esc 关闭，回到对话。
+- **设置弹窗**（`features/settings/`）：通用、模型、记忆、连接、高级五类。平时用不到的（Gateway 地址与版本、长对话自动精简、记忆服务、配置检查、环境变量）都在「高级」。没设记忆服务不算问题，不亮黄点。
 - **任务页**（`/sessions/$id`）：标题居中，左上返回；要用户答复的提问与介入固定在输入框上方（`features/session/pinned-actions.tsx`）。
 - **窄屏**（≤900）：没有底部标签栏。`/` 去 `/bots`，也就是铺满一屏的侧栏，其余页面左上角返回。
 - **外观**：默认深色，设置 › 通用可换浅色或跟随系统（`lib/theme.ts`，存在本机 `komo.theme`）。
@@ -82,6 +84,8 @@ TUI 与聊天渠道之外的第三个入口，给电脑上的长会话用，之�
 
 
 ## 4. 对话
+
+> **2026-12-26 起**：对话里不再画过程行、带上的记忆、改动卡片和「看过程」，见 §2。过程面板保留，只从「⋯ › 执行步骤」和「排查问题」进。
 
 > 新版：`apps/client/src/features/conversation/`（`model.ts` 事件 fold、`process.ts` 过程分组、`turn.tsx` 一轮、`tools.tsx` 回复下的悬停工具、`recall.tsx` 带上的记忆、`steps.tsx` 过程行、`inline-process.tsx` 回复里的过程与在跑时的标志、`thread.tsx` 正文、`reply.tsx` 投进来的话与答复按钮）、`features/process/process-panel.tsx`（过程面板）、`features/trace/`（轨迹）、`features/changes/`（改动卡片与对比）；数据 hook 在 `packages/api/src/queries.ts` 的 `useSessionEvents`、`useSessionChanges`；对话页 `features/session/session-page.tsx`。
 
@@ -266,6 +270,8 @@ TUI 与聊天渠道之外的第三个入口，给电脑上的长会话用，之�
 
 ## 15. 设置
 
+> **2026-12-26 起**：分成通用、模型、记忆、连接、高级五类（`settings-dialog.tsx`，旧地址 `/settings/about`、`/settings/env` 等转到高级）。左栏只有带图标的分类，去掉搜索框；右边是大标题，下面一组一张卡、一行一项（`controls.tsx` 的 `Group`）；没有顶栏，关闭按钮浮在右上角。「关于」并进「高级」，账号与设备移到「通用」，自动压缩与记忆服务移到「高级」。下面各条凡与此冲突的以此为准。
+
 > 新版（4b，2026-11-14，**没编译、没在浏览器里点过**）：`features/settings/`——外壳 `settings-dialog.tsx`（Radix Dialog 封装在 `components/ui/dialog.tsx`）与开关 / 当前节的小 store `store.ts`（`openSettings(节)`），四个节在 `sections/{general,models,connect,about}-section.tsx`（模型节的表单在 `models/`；环境变量视图 `sections/env-section.tsx`，从"关于"进；桌面壳的连接设置 `sections/desktop-connection.tsx`），表单控件在 `controls.tsx`，带 `version` 的写入与回执在 `use-config-edit.ts`；数据在 `packages/api/src/{config,config-models}.ts`。弹窗挂在 `features/layout/app-shell.tsx`，图标栏的设置图标调 `openSettings()`。`/settings[/节]` 路由只当入口：打开对应节，再把地址换回 `/`；旧节名（`config`、`index`、`env`、`gateway`、`mcp`、`channels`）落到现在的节（依次是通用、通用、关于、关于、连接、连接，`store.ts` 的 `settingsSectionOf`）。
 
 设置是弹窗，不是页：开着它，底下的会话或页面照旧，不换地址、不断事件流。尺寸固定（960 × 680，屏幕放不下时四周各留 16），换节时外框不动，只换右边的内容，长了在右边滚。左边是浅灰底上一个搜索框（按分节名与各项的名字筛分节）和一列分节：**通用、模型、连接、关于**（灰药丸标当前节；有一项要处理的分节名右边带黄点：模型里有提供商缺密钥、连接里有启用的服务器要登录或连不上、关于里配置有提醒或连不上 Gateway——判断是 `settings-dialog.tsx` 的 `useSectionWarnings` 现算出来的布尔值）。节标题吸顶，右上角关闭，点遮罩或按 Esc 也关，关掉时丢下没提交的表单与删除确认。每次打开都重读一遍。手机上铺满全屏，分节变成顶上一条横着滑的药丸（搜索框收起）。界面不显示配置文件与 `.env` 在磁盘上的路径，只说"配置""环境变量"。
@@ -418,7 +424,7 @@ C1 的原则是行为以本文为准、只搬不改、只修 bug；下面是有�
 
 ## 20. Bots 主页（`docs/lean.md` §9.7，2026-12-06）
 
-> **2026-12-26 起**：侧栏的对话树、面板的四个标签改成了资料页菜单（§2）；下面的接口和归档、删除规则不变。
+> **2026-12-26 起**：侧栏的对话树、面板的四个标签改成了资料页菜单，bot 的设置、用量、最近往来和运行记录都在 bot 设置页（§2）；下面的接口和归档、删除规则不变。
 
 > **2026-12-10 起（第一期改版，docs/redesign-product.md §4、§5、§10「一」）**：
 > - **bot 面板**取代活动面板与 bot 设置页（`bot-panel.tsx`，开关状态在 `bot-panel-store.ts`）：对话顶栏的 bot 按钮打开，默认收起；四个标签——概况（需要你 → 在做的事 → 定时，内置的主动看看与整理合成一行带「现在看」 → 最近整理，空块不画）、记忆（SOUL / MEMORY、按需文件、搜 Hindsight，原设置页的内容）、设置（定义、主动看看、删除）、用量（这段对话的上下文与本轮已花；按 bot / 7 天 / 缓存命中要等用量接口）。**2026-12 二期**：用量标签下面加「近 7 天」（`GET /v1/usage?bot=&days=7`，`@komo/api` 的 `useUsage`）：请求、输入、缓存读、命中率、缓存写入、输出、推理；每天一行横条（输入 · 命中，按用户时区切日）；最耗的会话与 worker（按输入排，点进会话）。provider 没报的项写「未知」，部分报了的写「几次里报了几次」，不当 0。原来那行「要等二期」的说明不再显示。`/bots/$id/settings` 改为打开面板的设置标签。`activity-panel.tsx`、`bot-column.tsx` 已删。

@@ -60,7 +60,7 @@ function useRefreshDocs(owner: DocOwner) {
 }
 
 /** `MEMORY.md`（bot 的或共享的）：逐行改、加一行、用量、历史。 */
-export function MemoryDoc({ owner, title, hint }: { owner: DocOwner; title: string; hint: string }) {
+export function MemoryDoc({ owner, title, hint }: { owner: DocOwner; title: string; hint?: string }) {
   const doc = useDocument(owner, "MEMORY.md");
   const refresh = useRefreshDocs(owner);
   const [busy, setBusy] = useState(false);
@@ -90,7 +90,7 @@ export function MemoryDoc({ owner, title, hint }: { owner: DocOwner; title: stri
   const usage = doc.data?.limit ? m.mem_usage({ bytes: new TextEncoder().encode(content).length, limit: doc.data.limit }) : undefined;
   return (
     <Section title={title} count={doc.data ? items : undefined} action={usage && <span className="text-small text-muted tabular-nums">{usage}</span>}>
-      <Hint className="mt-0 mb-2">{hint}</Hint>
+      {hint && <Hint className="mt-0 mb-2">{hint}</Hint>}
       {doc.isError ? (
         <BlockError message={m.mem_doc_error({ message: errorText(doc.error) })} onRetry={() => void doc.refetch()} />
       ) : !doc.data ? (

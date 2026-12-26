@@ -29,9 +29,9 @@ export function EnvSection({ onBack }: { onBack?: () => void }) {
   const head = (
     <>
       {onBack && (
-        <TextButton quiet onClick={onBack} className="mt-4 -mb-1 inline-flex items-center gap-1">
+        <TextButton quiet onClick={onBack} className="mt-8 -mb-6 ml-5 inline-flex items-center gap-1 max-[600px]:mt-2 max-[600px]:mb-1 max-[600px]:ml-4">
           <Icon name="left" />
-          {m.settings_sec_about()}
+          {m.settings_sec_advanced()}
         </TextButton>
       )}
       <SectionHead title={m.settings_sec_env()} description={m.env_desc()} />
@@ -79,7 +79,7 @@ export function EnvSection({ onBack }: { onBack?: () => void }) {
       {head}
       <EditNoticeView notice={edit.notice} />
       {vars.length > 0 && (
-        <ul>
+        <ul className="m-0 list-none rounded-card bg-card px-5 py-1 shadow-ring max-[600px]:px-4">
           {vars.map((variable) => (
             <EnvRow
               key={variable.name}
@@ -259,7 +259,7 @@ function AddForm({ busy, failure, onCancel, onSave }: { busy: boolean; failure: 
 
   return (
     <form
-      className="mt-3 rounded-card bg-ground p-4 max-[600px]:p-3"
+      className="mt-3 rounded-card bg-card p-4 shadow-ring max-[600px]:p-3"
       onSubmit={(event) => {
         event.preventDefault();
         const items = pairs.map((p) => ({ name: p.name.trim(), value: p.value })).filter((p) => p.name || p.value);

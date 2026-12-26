@@ -1,36 +1,92 @@
-import { reloadConfig, useConfigCheck, useConfigEnv, useGatewayHealth } from "@komo/api";
+import { putSetting, reloadConfig, useConfigCheck, useConfigEnv, useConfigSettings, useGatewayHealth, useMemoryStatus } from "@komo/api";
 import type { ConfigReloadResponse } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { BlockError, SkeletonRows } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { errorText } from "@/lib/errors";
-import { formatDateTime } from "@/lib/format";
+import { formatDateTime, formatNumber } from "@/lib/format";
 import { m } from "@/paraglide/messages.js";
-import { CardRow, FormError, KState, KeyValues, Panel, Pill, SettingsCard, TextInput } from "../controls";
-import { editErrorText } from "../use-config-edit";
+import { CardRow, FormError, Group, KState, KeyValues, Pill, SettingsCard, Switch, TextButton, TextInput } from "../controls";
+import { editErrorText, useConfigEdit } from "../use-config-edit";
 import { withCode } from "../rich";
 import { SectionHead } from "../section-head";
-import { AccountRow, DevicesRow } from "./account-section";
 import { DesktopConnectionRow, desktopConnection } from "./desktop-connection";
 import { EnvSection } from "./env-section";
 
 /**
- * 关于：Gateway 地址与连接状态、账号与退出、已登录的设备、版本与启动时间、配置检查、环境变量入口。
+ * 高级：平时用不到的都在这里。Gateway 地址与版本、长对话自动压缩、记忆服务的连接状态、配置检查、环境变量入口。
  * 点"环境变量"的"管理"，这一节整块换成环境变量视图，左上角返回。
  */
-export function AboutSection() {
-  const [view, setView] = useState<"about" | "env">("about");
-  if (view === "env") return <EnvSection onBack={() => setView("about")} />;
+export function AdvancedSection() {
+  const [view, setView] = useState<"list" | "env">("list");
+  if (view === "env") return <EnvSection onBack={() => setView("list")} />;
   return (
     <>
-      <SectionHead title={m.settings_sec_about()} />
-      <GatewayRows />
-      <AccountRow />
-      <DevicesRow />
-      <ConfigCheckRow />
-      <EnvRow onManage={() => setView("env")} />
+      <SectionHead title={m.settings_sec_advanced()} description={m.settings_advanced_desc()} />
+      <Group title={m.settings_group_server()}>
+        <GatewayRows />
+      </Group>
+      <Group title={m.settings_sec_memory()}>
+        <CompactionRow />
+        <MemoryServiceRow />
+      </Group>
+      <Group title={m.settings_group_config()}>
+        <ConfigCheckRow />
+        <EnvRow onManage={() => setView("env")} />
+      </Group>
     </>
+  );
+}
+
+const COMPACTION = "compaction.enabled";
+
+/** 自动压缩的开关，一改就写。 */
+function CompactionRow() {
+  const setting = useConfigSettings().data?.settings.find((row) => row.key === COMPACTION);
+  const edit = useConfigEdit();
+  if (!setting) return null;
+  const label = m.config_compaction();
+  return (
+    <SettingsCard>
+      <CardRow
+        inline
+        title={label}
+        desc={m.config_compaction_desc()}
+        control={
+          <Switch checked={setting.effective === true} label={label} disabled={edit.busy !== ""} onChange={(next) => void edit.run(COMPACTION, (version) => putSetting(COMPACTION, version, next), m.config_done_set({ label }))} />
+        }
+      />
+      {edit.failure?.key === COMPACTION && <FormError>{edit.failure.text}</FormError>}
+    </SettingsCard>
+  );
+}
+
+/** 记忆服务（Hindsight）的连接状态：地址只读（来自 config.toml），连得上与否、存了多少条。 */
+function MemoryServiceRow() {
+  const status = useMemoryStatus();
+  const first = status.data;
+  const desc = status.isError ? (
+    <span className="text-negative">{m.memory_service_error({ message: errorText(status.error) })}</span>
+  ) : !first ? (
+    " "
+  ) : !first.provider ? (
+    m.memory_service_none()
+  ) : first.error ? (
+    <span className="text-negative">{m.memory_service_down({ url: first.url ?? "", message: first.error })}</span>
+  ) : (
+    m.memory_service_ok({ url: first.url ?? "", total: formatNumber(Number(first.total)) })
+  );
+  return (
+    <SettingsCard>
+      <CardRow
+        title={m.memory_service_title()}
+        desc={desc}
+        control={
+          (status.isError || first?.error) && <TextButton onClick={() => void status.refetch()}>{m.retry()}</TextButton>
+        }
+      />
+    </SettingsCard>
   );
 }
 
@@ -55,14 +111,12 @@ function GatewayRows() {
       ) : !h ? (
         <SkeletonRows count={2} className="h-10" />
       ) : (
-        <Panel>
           <KeyValues
             rows={[
               [m.gateway_version(), <span className="tabular-nums">{m.gateway_version_value({ version: h.version, protocol: h.protocol_version })}</span>],
               [m.gateway_started(), <span className="tabular-nums">{formatDateTime(h.started_at)}</span>],
             ]}
           />
-        </Panel>
       )}
     </>
   );

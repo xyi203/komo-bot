@@ -24,3 +24,6 @@ export function PanelShell({ label, children }: { label: string; children: React
 /** 面板标题栏里的小按钮（上一轮 / 下一轮 / 关闭）。 */
 export const panelNavClass =
   "grid size-7 max-[900px]:size-11 cursor-pointer place-items-center rounded-control text-muted transition-colors hover:bg-hover-on-white hover:text-text disabled:cursor-default disabled:opacity-35 disabled:hover:bg-transparent";
+
+/** 圆底的图标按钮：资料页的齿轮、返回、关闭，设置页的关闭。 */
+export const roundButton = "size-10 rounded-full bg-card text-text shadow-ring transition-colors hover:bg-hover-on-white narrow:size-11";

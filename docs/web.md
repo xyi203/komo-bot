@@ -270,6 +270,8 @@ TUI 与聊天渠道之外的第三个入口，给电脑上的长会话用，之�
 
 ## 15. 设置
 
+> **第一次打开**（2026-12-26，`features/setup/`）：一把模型密钥都没填时，外壳整页换成「先连一个模型」：选服务商（四家预设或兼容 OpenAI 的接口）、填密钥，点「下一步」拿它取模型列表并挑好默认的，点「开始聊」一次 `PUT /v1/config/model-providers/{id}` 写完。改的是 `komo init` 生成的占位服务商，模型别名不变，bot 不用跟着改。
+
 > **2026-12-26 起**：分成通用、模型、记忆、连接、高级五类（`settings-dialog.tsx`，旧地址 `/settings/about`、`/settings/env` 等转到高级）。左栏只有带图标的分类，去掉搜索框；右边是大标题，下面一组一张卡、一行一项（`controls.tsx` 的 `Group`）；没有顶栏，关闭按钮浮在右上角。「关于」并进「高级」，账号与设备移到「通用」，自动压缩与记忆服务移到「高级」。下面各条凡与此冲突的以此为准。
 
 > 新版（4b，2026-11-14，**没编译、没在浏览器里点过**）：`features/settings/`——外壳 `settings-dialog.tsx`（Radix Dialog 封装在 `components/ui/dialog.tsx`）与开关 / 当前节的小 store `store.ts`（`openSettings(节)`），四个节在 `sections/{general,models,connect,about}-section.tsx`（模型节的表单在 `models/`；环境变量视图 `sections/env-section.tsx`，从"关于"进；桌面壳的连接设置 `sections/desktop-connection.tsx`），表单控件在 `controls.tsx`，带 `version` 的写入与回执在 `use-config-edit.ts`；数据在 `packages/api/src/{config,config-models}.ts`。弹窗挂在 `features/layout/app-shell.tsx`，图标栏的设置图标调 `openSettings()`。`/settings[/节]` 路由只当入口：打开对应节，再把地址换回 `/`；旧节名（`config`、`index`、`env`、`gateway`、`mcp`、`channels`）落到现在的节（依次是通用、通用、关于、关于、连接、连接，`store.ts` 的 `settingsSectionOf`）。

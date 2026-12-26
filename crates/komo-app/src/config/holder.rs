@@ -205,6 +205,10 @@ impl ConfigHolder {
         let next = load_config(&options)?;
 
         let previous = self.current.load_full();
+        let lost = super::validate::lost_credentials(&previous.snapshot, &next.snapshot);
+        if !lost.is_empty() {
+            return Err(ConfigError::Invalid { issues: lost });
+        }
         let changed = previous.snapshot.diff(&next.snapshot);
         let start_only = previous.snapshot.start_only_changes(&next.snapshot);
         let report = ReloadReport {

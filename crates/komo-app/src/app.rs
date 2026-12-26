@@ -562,19 +562,60 @@ fn build_llm(
     }
 }
 
-/// Durable 模式的无状态模型后端（`ModelStream`），按配置路由。
-pub fn build_stream(
-    snapshot: &ConfigSnapshot,
+/// 对话用的无状态模型后端（`ModelStream`）：按配置路由，**每次请求用当前这份凭证**。
+///
+/// `DurableCore` 先于 `App` 造好，拿走的后端换不掉，所以由它自己跟着配置走：重载会换一份新的凭证，
+/// 发现不是造实例时的那份就重建。在网页里填或换密钥因此不用重启；请求里冻结的模型与 effort 不受影响。
+pub struct ConfiguredStream {
+    config: Arc<ConfigHolder>,
+    caps: EffortCapabilities,
+    built: std::sync::Mutex<(Arc<komo_llm::Secrets>, Arc<dyn komo_llm::ModelStream>)>,
+}
+
+impl ConfiguredStream {
+    pub fn new(config: Arc<ConfigHolder>, caps: EffortCapabilities) -> Self {
+        let secrets = config.secrets();
+        let stream = build_stream(&config, &caps);
+        ConfiguredStream {
+            config,
+            caps,
+            built: std::sync::Mutex::new((secrets, stream)),
+        }
+    }
+
+    fn current(&self) -> Arc<dyn komo_llm::ModelStream> {
+        let secrets = self.config.secrets();
+        let mut built = self.built.lock().expect("锁没中毒");
+        if !Arc::ptr_eq(&built.0, &secrets) {
+            *built = (secrets, build_stream(&self.config, &self.caps));
+        }
+        Arc::clone(&built.1)
+    }
+}
+
+#[async_trait::async_trait]
+impl komo_llm::ModelStream for ConfiguredStream {
+    async fn stream(
+        &self,
+        request: &komo_llm::ModelRequest<'_>,
+        progress: &mut (dyn for<'m> FnMut(&'m komo_kernel::durable::AssistantMessage) + Send),
+    ) -> Result<komo_kernel::durable::AssistantMessage, komo_kernel::types::turn::LlmError> {
+        self.current().stream(request, progress).await
+    }
+}
+
+fn build_stream(
     config: &ConfigHolder,
     caps: &EffortCapabilities,
 ) -> Arc<dyn komo_llm::ModelStream> {
-    let factory = llm_factory(snapshot, config, caps);
-    match komo_llm::RoutingStream::from_snapshot(snapshot, factory) {
+    let snapshot = config.current();
+    let factory = llm_factory(&snapshot, config, caps);
+    match komo_llm::RoutingStream::from_snapshot(&snapshot, factory) {
         Ok(routing) => Arc::new(routing),
         Err(error) => {
             tracing::warn!(%error, "模型后端造不出来：Gateway 照常启动，模型调用会报这个错");
             Arc::new(komo_llm::RoutingStream::lazy(llm_factory(
-                snapshot, config, caps,
+                &snapshot, config, caps,
             )))
         }
     }
@@ -606,4 +647,30 @@ fn auto_title_enabled(home: &std::path::Path) -> bool {
         .expect("起标题开关表")
         .iter()
         .any(|path| path == home)
+}
+
+#[cfg(test)]
+mod configured_stream_tests {
+    use super::*;
+    use crate::config::testing::{Fixture, write};
+
+    /// 填或换密钥之后，下一次请求就用新的；没重载时沿用同一个实例。
+    #[test]
+    fn a_reload_rebuilds_the_chat_backend_with_the_new_credentials() {
+        let fixture = Fixture::valid();
+        write(&fixture.sources().env, "");
+        let config = Arc::new(fixture.holder());
+        let stream = ConfiguredStream::new(Arc::clone(&config), EffortCapabilities::builtin());
+        let before = stream.current();
+        assert!(Arc::ptr_eq(&before, &stream.current()));
+
+        write(&fixture.sources().env, &Fixture::env_text());
+        config.reload().unwrap();
+        let after = stream.current();
+        assert!(!Arc::ptr_eq(&before, &after));
+        assert!(Arc::ptr_eq(
+            &stream.built.lock().unwrap().0,
+            &config.secrets()
+        ));
+    }
 }

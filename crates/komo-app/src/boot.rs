@@ -27,7 +27,7 @@ use crate::config::{BotMigrationState, ConfigHolder};
 use crate::durable::DurableCore;
 use crate::notify::Notifier;
 use crate::runtime::assemble::{AppSlot, build_hooks, build_orchestration, new_slot, wire};
-use crate::{AUX_DB_FILE, App, AppAssembly, build_stream, protected_paths};
+use crate::{AUX_DB_FILE, App, AppAssembly, ConfiguredStream, protected_paths};
 
 #[derive(Debug, thiserror::Error)]
 pub enum BootError {
@@ -103,10 +103,12 @@ impl Boot {
         // 钩子要等 `App` 造好才找得到它，环用槽断开（`runtime::assemble`）。
         let slot = new_slot();
         let caps = EffortCapabilities::builtin();
-        let stream = options
-            .stream
-            .clone()
-            .unwrap_or_else(|| build_stream(&snapshot, &options.config, &caps));
+        let stream = options.stream.clone().unwrap_or_else(|| {
+            Arc::new(ConfiguredStream::new(
+                Arc::clone(&options.config),
+                caps.clone(),
+            ))
+        });
         let core = DurableCore::open(
             &options.home,
             Arc::clone(&options.clock),

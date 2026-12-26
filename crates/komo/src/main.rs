@@ -546,6 +546,14 @@ fn command_of(cli: Cli) -> Command {
 /// 或者 Gateway 是还没有这个接口的旧版本）就只打开地址，登录由网页走 OIDC。
 async fn web(home: &Path, no_open: bool) -> Result<Option<String>, String> {
     init_tracing(None, None);
+    // 全新的机器：先生成一份能起来的配置，密钥到网页里填。连远程的不需要。
+    if komo_client::remote::read_remote(home)?.is_none()
+        && komo_gateway::config::init_if_fresh(home)
+            .map_err(|error| error.to_string())?
+            .is_some()
+    {
+        eprintln!("第一次用，已在 {} 生成配置。", home.display());
+    }
     let client = connect::connect_or_start(home).await?;
     let base = client.base_url();
     let (url, note) = match client.local_link().await {
@@ -618,6 +626,17 @@ async fn dispatch(cli: Cli, home: &Path) -> Result<Option<String>, String> {
                 SkillsCommand::Disable { name } => SkillsAction::Disable(name),
             };
             commands::skills(home, action).map(Some)
+        }
+        // Gateway 没在跑也要能查：配置有错时它起不来。
+        Command::Config {
+            action: ConfigCommand::Check,
+        } if komo_client::remote::read_remote(home)?.is_none()
+            && matches!(
+                komo_client::discovery::discover(home).await,
+                Err(error) if error.is_not_running()
+            ) =>
+        {
+            commands::config_check_offline(home).map(Some)
         }
         // 在 Run 里派活 / 挂监听：只连本机已经在跑的 Gateway，不去启动它（调用方就是它起的）。
         other if runs_in_a_run(&other) => {

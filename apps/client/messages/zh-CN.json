@@ -1098,5 +1098,16 @@
   "settings_group_time": "时间",
   "settings_group_server": "服务器",
   "settings_group_config": "配置",
-  "theme_name": "主题"
+  "theme_name": "主题",
+  "setup_title": "先连一个模型",
+  "setup_body": "选一家模型服务，填上它的密钥，就能开始聊。以后可以在设置里改。",
+  "setup_provider": "模型服务",
+  "setup_custom": "其他（兼容 OpenAI 的接口）",
+  "setup_key_hint": "只存在你自己的 Komo 里，不会再显示。",
+  "setup_model": "模型",
+  "setup_next": "下一步",
+  "setup_checking": "正在连接…",
+  "setup_start": "开始聊",
+  "setup_retry": "再试一次",
+  "setup_key_rejected": "这把密钥没通过，检查一下是不是填错了，或者选错了服务商。"
 }

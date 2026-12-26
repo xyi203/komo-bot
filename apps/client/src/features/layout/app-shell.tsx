@@ -1,8 +1,11 @@
+import { useConfigModels } from "@komo/api";
 import { Outlet, useRouterState } from "@tanstack/react-router";
 import { useEffect } from "react";
 import { Toaster } from "@/components/toaster";
 import { Palette } from "@/features/palette/palette";
 import { togglePalette } from "@/features/palette/store";
+import { SetupPage } from "@/features/setup/setup-page";
+import { needsSetup } from "@/features/setup/setup";
 import { useNarrow } from "@/lib/hooks";
 import { useServiceWorker } from "@/lib/pwa";
 import { useViewportVars } from "@/lib/viewport";
@@ -52,6 +55,9 @@ export function AppShell() {
   useViewportVars(narrow);
   const [collapsed, setCollapsed] = useSidebarCollapsed();
   const page = <Outlet />;
+  // 一把模型密钥都没有：先连模型，别的都用不了。读不到配置（连不上、旧 Gateway）照常进
+  const models = useConfigModels().data;
+  if (models && needsSetup(models)) return <SetupPage config={models} />;
   return (
     <>
       {/* 桌面壳的拖窗口条（只在 macOS 桌面壳里显示，见 styles.css）：要排在最前，后面的按钮才能从拖动区里挖出来 */}

@@ -1098,5 +1098,16 @@
   "settings_group_time": "Time",
   "settings_group_server": "Server",
   "settings_group_config": "Configuration",
-  "theme_name": "Theme"
+  "theme_name": "Theme",
+  "setup_title": "Connect a model",
+  "setup_body": "Pick a model provider and add your key to start chatting. You can change this later in Settings.",
+  "setup_provider": "Model provider",
+  "setup_custom": "Other (OpenAI-compatible API)",
+  "setup_key_hint": "Stored only in your own Komo and never shown again.",
+  "setup_model": "Model",
+  "setup_next": "Next",
+  "setup_checking": "Connecting…",
+  "setup_start": "Start chatting",
+  "setup_retry": "Try again",
+  "setup_key_rejected": "That key was rejected. Check that it is correct and belongs to this provider."
 }

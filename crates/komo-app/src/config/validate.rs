@@ -88,6 +88,31 @@ pub fn validate_with(snapshot: &ConfigSnapshot, caps: &EffortCapabilities) -> Ve
     issues
 }
 
+/// 重载时原来有凭证、现在没有了的模型：各报一条错，免得一次手误让在跑的模型断掉。
+/// 本来就没填过密钥的、新加进来的模型不算。
+pub fn lost_credentials(previous: &ConfigSnapshot, next: &ConfigSnapshot) -> Vec<ConfigIssue> {
+    let missing = |snapshot: &ConfigSnapshot, alias: &str| {
+        let model = snapshot.model_catalog.completion(alias)?;
+        (model.auth.is_none() && !snapshot.credentials.contains_key(&model.api_key_env))
+            .then_some(model.api_key_env.clone())
+    };
+    next.model_catalog
+        .entries
+        .keys()
+        .filter(|alias| previous.model_catalog.get(alias).is_some())
+        .filter(|alias| missing(previous, alias).is_none())
+        .filter_map(|alias| {
+            let name = missing(next, alias)?;
+            Some(error(
+                &format!("model.{alias}.api_key_env"),
+                format!(
+                    "`{name}` 在 .env / 环境里没有值了，而这个模型正在用它；凭证只放 .env，config.toml 里写变量名"
+                ),
+            ))
+        })
+        .collect()
+}
+
 /// 有没有致命问题——有就**不装上**（§3 第 1 步）。
 pub fn has_errors(issues: &[ConfigIssue]) -> bool {
     issues
@@ -389,10 +414,12 @@ fn check_model(
                     "要写凭证所在的**变量名**（凭证本身放 .env）",
                 ));
             } else if !snapshot.credentials.contains_key(&model.api_key_env) {
-                issues.push(error(
+                // 只是警告：还没填密钥时 Gateway 也要起得来，好让人在网页里填。原来有值、重载后没了的
+                // 由 `lost_credentials` 拦下，不装上。
+                issues.push(warning(
                     &format!("{key}.api_key_env"),
                     format!(
-                        "`{}` 在 .env / 环境里没有值；凭证只放 .env，config.toml 里写变量名",
+                        "`{}` 还没有值，这个模型用不了；在网页「设置 › 模型」里填密钥，或写进 .env",
                         model.api_key_env
                     ),
                 ));

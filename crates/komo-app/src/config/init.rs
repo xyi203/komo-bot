@@ -76,6 +76,18 @@ pub fn init_home(home: &Path) -> Result<InitReport, InitError> {
     })
 }
 
+/// 直接跑 `komo` 时用：全新的机器（没有 `config.toml`，也没有任何旧数据）就生成一份。
+/// 有旧数据却没有 `config.toml` 多半是目录指错了或文件丢了，不替人新建，返回 `None`。
+pub fn init_if_fresh(home: &Path) -> Result<Option<InitReport>, InitError> {
+    let used = ["config.toml", "durable.db", "aux.db", "bots", ".env"]
+        .iter()
+        .any(|name| home.join(name).exists());
+    if used {
+        return Ok(None);
+    }
+    init_home(home).map(Some)
+}
+
 fn default_bot_id(config_path: &Path) -> String {
     std::fs::read_to_string(config_path)
         .ok()
@@ -190,7 +202,7 @@ pub fn env_template() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{ConfigError, ConfigHolder, LoadOptions};
+    use crate::config::{ConfigHolder, LoadOptions};
     use komo_kernel::protocol::config::IssueSeverity;
 
     fn filled_env(key: &str) -> String {
@@ -235,23 +247,35 @@ mod tests {
         );
     }
 
-    /// 没填 key 就加载：校验把缺的变量名说出来，操作者照着填。
+    /// 没填 key 也装得上（好让人进网页填），警告里说出缺的变量名。
     #[test]
-    fn the_untouched_template_asks_for_the_api_key_by_name() {
+    fn the_untouched_template_loads_and_asks_for_the_api_key_by_name() {
         let home = tempfile::tempdir().unwrap();
         init_home(home.path()).unwrap();
-        let Err(error) = ConfigHolder::load(&LoadOptions::at(home.path())) else {
-            panic!("没有 key 不该装得上");
-        };
-        let ConfigError::Invalid { issues } = &error else {
-            panic!("{error:?}");
-        };
+        let holder = ConfigHolder::load(&LoadOptions::at(home.path())).expect("装得上");
         assert!(
-            issues
+            holder
+                .warnings()
                 .iter()
                 .any(|issue| issue.message.contains(API_KEY_VARIABLE)),
-            "{issues:?}"
+            "{:?}",
+            holder.warnings()
         );
+    }
+
+    /// 只有全新的目录才自动生成；有旧数据、没 config.toml 的不碰。
+    #[test]
+    fn only_a_fresh_home_is_set_up_automatically() {
+        let root = tempfile::tempdir().unwrap();
+        let fresh = root.path().join("fresh");
+        assert!(init_if_fresh(&fresh).unwrap().is_some());
+        assert!(fresh.join("config.toml").exists());
+        assert!(init_if_fresh(&fresh).unwrap().is_none());
+
+        let lost = root.path().join("lost");
+        std::fs::create_dir_all(lost.join("bots")).unwrap();
+        assert!(init_if_fresh(&lost).unwrap().is_none());
+        assert!(!lost.join("config.toml").exists());
     }
 
     /// 已有 config.toml：拒绝，原文件一个字节都不动，也不顺手建 `.env`。

@@ -567,6 +567,17 @@ pub async fn config_check(client: &KomoClient) -> Outcome {
     Ok(render::config_check(&response))
 }
 
+/// Gateway 没在跑时直接校验磁盘上的那份：配置有错 Gateway 起不来，正是要查的时候。
+pub fn config_check_offline(home: &Path) -> Outcome {
+    use komo_gateway::config::{ConfigHolder, LoadOptions};
+    let holder = ConfigHolder::load(&LoadOptions::at(home)).map_err(|error| error.to_string())?;
+    let mut out = String::from("Gateway 没在跑，校验的是磁盘上的配置：没有错误");
+    for issue in holder.warnings() {
+        out.push_str(&format!("\n警告  {}: {}", issue.key, issue.message));
+    }
+    Ok(out)
+}
+
 pub async fn config_reload(client: &KomoClient) -> Outcome {
     match client.config_reload().await {
         Ok(response) => Ok(render::config_reload(&response)),
@@ -641,15 +652,10 @@ pub fn init(home: &Path) -> Outcome {
     } else {
         format!("{} 已存在，没有改动", report.env.display())
     };
-    let fill_key = if report.env_created {
-        format!("在 {} 里填上 {key}=你的 API key", report.env.display())
-    } else {
-        format!("确认 {} 里有 {key}=你的 API key", report.env.display())
-    };
     Ok(format!(
-        "已生成 {}\n{env_line}\n\n下一步：\n  1. 编辑 {}：把 [model_providers.default] 的 base_url 与 [model.chat] 的 model 换成你的服务和模型\n  2. {fill_key}\n  3. 运行 `komo config check` 校验；通过后直接运行 `komo`",
+        "已生成 {}\n{env_line}\n\n下一步：运行 `komo`，在打开的网页里选模型服务、填 API key 就能开始聊。\n想直接改文件：密钥是 {} 里的 {key}，模型在 config.toml，改完用 `komo config check` 校验",
         report.config.display(),
-        report.config.display(),
+        report.env.display(),
     ))
 }
 

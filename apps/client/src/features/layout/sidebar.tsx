@@ -20,7 +20,7 @@ import { botRowLink, onMainChat } from "./tree";
 
 /*
  * 侧栏（docs/web.md §2）：只有默认 bot（大头像，点进它的主对话）和其余 bot，顶上是收起、搜索、新建，底下是设置和连接应用。一个 bot 的任务、支线对话、定时、
- * 记忆都在它的资料页里（点对话顶上的名字），不在这里列。收起后剩一条只有图标和头像的窄栏；窄屏上它就是首页，铺满一屏。
+ * 记忆都在它的资料页里（点对话顶上的名字），不在这里列。收起后剩一条只有图标和头像的窄栏；窄屏上它垫在对话下面，从左边拉出来。
  */
 
 const COLLAPSED_KEY = "komo.sidebar.collapsed";
@@ -46,7 +46,7 @@ function useCurrentBot(pathname: string, bots: readonly BotRow[]): string | unde
   return bots.find((bot) => bot.session === home || (chat && ownedBy(chat, bot)))?.id;
 }
 
-/** `full`：窄屏首页。`collapsed`：窄栏。 */
+/** `full`：窄屏的抽屉，默认 bot 也是一行，放在「置顶」下。`collapsed`：窄栏。 */
 export function Sidebar({ full = false, collapsed = false, onCollapse }: { full?: boolean; collapsed?: boolean; onCollapse?: (collapsed: boolean) => void }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const { data } = useBots();
@@ -76,16 +76,31 @@ export function Sidebar({ full = false, collapsed = false, onCollapse }: { full?
 
   return (
     <nav aria-label={m.nav_label()} className={cn("flex min-h-0 flex-col bg-ground px-3 pt-3 pb-3", full && "flex-1 px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,var(--safe-bottom))]")}>
-      {/* 靠右排：macOS 桌面壳的红绿灯在同一行左边 */}
+      {full ? (
+        <div className="flex h-11 shrink-0 items-center justify-between">
+          <IconButton name="search" label={m.nav_search()} onClick={openPalette} className={round} />
+          <IconButton name="plus" label={m.bots_new()} onClick={() => setCreating(true)} className={round} />
+        </div>
+      ) : (
+      /* 靠右排：macOS 桌面壳的红绿灯在同一行左边 */
       <div className="flex h-10 shrink-0 items-center justify-end gap-1.5">
         {onCollapse && <IconButton name="sidebar" label={m.nav_sidebar_hide()} onClick={() => onCollapse(true)} className="size-9 hover:bg-hover" />}
         <IconButton name="search" label={m.nav_search()} title={`${m.nav_search()} (⌘K)`} onClick={openPalette} className={round} />
         <IconButton name="plus" label={m.bots_new()} onClick={() => setCreating(true)} className={round} />
       </div>
+      )}
 
       <div className="-mx-1 flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-1 pb-2">
-        {main && <MainBot bot={main} current={current === main.id} />}
-        <div className="mt-5 flex flex-col gap-1">
+        {main &&
+          (full ? (
+            <div className="mt-6 border-b border-rule pb-2">
+              <p className="m-0 mb-1.5 px-2.5 text-label text-muted">{m.nav_pinned()}</p>
+              <BotLink bot={main} current={current === main.id} />
+            </div>
+          ) : (
+            <MainBot bot={main} current={current === main.id} />
+          ))}
+        <div className={cn("flex flex-col gap-1", full ? "mt-2" : "mt-5")}>
           {others.map((bot) => (
             <BotLink key={bot.id} bot={bot} current={current === bot.id} />
           ))}
@@ -93,7 +108,7 @@ export function Sidebar({ full = false, collapsed = false, onCollapse }: { full?
       </div>
 
       <div className="flex shrink-0 items-center gap-2 pt-2">
-        <SettingsButton />
+        <SettingsButton home={full} />
         <button type="button" onClick={() => openSettings("connect")} className="h-10 min-w-0 flex-1 cursor-pointer truncate rounded-full bg-card px-4 text-label font-medium text-text shadow-ring transition-colors hover:bg-hover-on-white narrow:h-11">
           {m.nav_connect_apps()}
         </button>
@@ -154,11 +169,12 @@ function RailBot({ bot, current }: { bot: BotRow; current: boolean }) {
   );
 }
 
-function SettingsButton() {
+/** `home`：手机上每次都从设置首页开始，不停在上次看的那一类。 */
+function SettingsButton({ home }: { home?: boolean }) {
   const { open } = useSettingsState();
   const { problem, label } = useSettingsProblem();
   return (
-    <IconButton label={label} aria-pressed={open} onClick={() => openSettings()} className={cn(round, "relative")}>
+    <IconButton label={label} aria-pressed={open} onClick={() => openSettings(home ? "general" : undefined)} className={cn(round, "relative")}>
       <Icon name="sliders" />
       {problem && <span aria-hidden="true" className={cn("absolute top-1.5 right-1.5 size-2 rounded-full", problem === "down" ? "bg-negative" : "bg-wait-dot")} />}
     </IconButton>

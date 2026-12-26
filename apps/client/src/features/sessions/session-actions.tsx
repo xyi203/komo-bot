@@ -139,7 +139,7 @@ export function SessionMenu({ target, onGone, onSteps }: { target: SessionTarget
     <>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <IconButton label={m.session_more()}>
+          <IconButton label={m.session_more()} className="narrow:size-11 narrow:bg-card narrow:text-text narrow:shadow-ring narrow:after:inset-0">
             <Icon name="more" />
           </IconButton>
         </DropdownMenuTrigger>

@@ -796,7 +796,6 @@
   "automation_look_focus": "关注重点",
   "automation_look_focus_hint": "可选；留空按默认项检查",
   "nav_bots": "助手",
-  "nav_back_bots": "返回助手",
   "nav_back_bot": "返回这个助手",
   "nav_connect_apps": "连接应用",
   "bots_new": "新建助手",
@@ -1109,5 +1108,10 @@
   "setup_checking": "正在连接…",
   "setup_start": "开始聊",
   "setup_retry": "再试一次",
-  "setup_key_rejected": "这把密钥没通过，检查一下是不是填错了，或者选错了服务商。"
+  "setup_key_rejected": "这把密钥没通过，检查一下是不是填错了，或者选错了服务商。",
+  "nav_pinned": "置顶",
+  "nav_drawer_open": "打开助手列表",
+  "nav_drawer_open_waiting": "打开助手列表，有助手在等你",
+  "nav_drawer_close": "收起助手列表",
+  "settings_back": "返回设置"
 }

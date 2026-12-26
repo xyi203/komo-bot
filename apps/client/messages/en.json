@@ -796,7 +796,6 @@
   "automation_look_focus": "Focus",
   "automation_look_focus_hint": "Optional; leave blank for default checks",
   "nav_bots": "Assistants",
-  "nav_back_bots": "Back to assistants",
   "nav_back_bot": "Back to the assistant",
   "nav_connect_apps": "Connect apps",
   "bots_new": "New assistant",
@@ -1109,5 +1108,10 @@
   "setup_checking": "Connecting…",
   "setup_start": "Start chatting",
   "setup_retry": "Try again",
-  "setup_key_rejected": "That key was rejected. Check that it is correct and belongs to this provider."
+  "setup_key_rejected": "That key was rejected. Check that it is correct and belongs to this provider.",
+  "nav_pinned": "Pinned",
+  "nav_drawer_open": "Open assistant list",
+  "nav_drawer_open_waiting": "Open assistant list, an assistant is waiting for you",
+  "nav_drawer_close": "Close assistant list",
+  "settings_back": "Back to settings"
 }

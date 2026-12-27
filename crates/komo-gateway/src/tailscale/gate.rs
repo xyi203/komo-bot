@@ -1,43 +1,41 @@
-//! 单独那个监听的入口：核对请求确实由 `tailscale serve` 转来、来人是本人，再交给同一张路由表。
+//! 单独那个监听的入口：核对请求确实由 `komo-tailscale` 转来、来人是本人，再交给同一张路由表。
 
-use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{OriginalUri, Request, State};
-use axum::http::uri::PathAndQuery;
-use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt;
 use tokio::sync::watch;
 
-use super::{Saved, TailscaleCaller};
+use super::TailscaleCaller;
+use super::sidecar::{self, Report};
 use crate::auth::constant_time_eq;
 use crate::http::mcp::result_page;
 use crate::web::hostname;
 
+const SECRET: &str = "komo-tailscale-secret";
+const LOGIN: &str = "komo-tailscale-login";
+
 struct Gate {
-    login: String,
-    dns_name: String,
     secret: String,
-    main_listen: SocketAddr,
+    /// Komo 这台设备现在的名字和账号，跟着 `komo-tailscale` 报的走。
+    report: watch::Receiver<Report>,
     stopped: watch::Receiver<bool>,
 }
 
-/// 给路由表套上入口。外层路由器自己没有路由，一切走 fallback，所以这一层改写路径在内层匹配之前。
 pub(super) fn wrap(
     router: Router,
-    saved: &Saved,
-    main_listen: SocketAddr,
+    secret: &str,
+    report: watch::Receiver<Report>,
     stopped: watch::Receiver<bool>,
 ) -> Router {
     let gate = Arc::new(Gate {
-        login: saved.login.clone(),
-        dns_name: saved.dns_name.clone(),
-        secret: saved.secret.clone(),
-        main_listen,
+        secret: secret.to_string(),
+        report,
         stopped,
     });
     Router::new()
@@ -52,24 +50,21 @@ pub(super) async fn until(mut stopped: watch::Receiver<bool>) {
 
 async fn check(State(gate): State<Arc<Gate>>, mut request: Request, next: Next) -> Response {
     // 没有密钥的一律当没有这个地方，不解释。
-    let Some(uri) = strip_secret(request.uri(), &gate.secret) else {
+    let known = only(request.headers(), SECRET)
+        .is_some_and(|secret| constant_time_eq(secret.as_bytes(), gate.secret.as_bytes()));
+    if !known {
         return StatusCode::NOT_FOUND.into_response();
-    };
-    if *gate.stopped.borrow() || !allowed(request.headers(), &gate) {
+    }
+    let Some(login) = allowed(request.headers(), &gate) else {
         return result_page(
             StatusCode::FORBIDDEN,
             "这里进不去",
-            &format!(
-                "这个地址只给打开它的那个 Tailscale 账号用。确认这台设备登录的是同一个账号；如果就在运行 Komo 的电脑上，直接打开 http://{}。",
-                gate.main_listen
-            ),
+            "这个地址只给打开它的那个 Tailscale 账号用。确认这台设备登录的是同一个账号。",
         );
-    }
-    *request.uri_mut() = uri.clone();
-    request.extensions_mut().insert(OriginalUri(uri));
-    request.extensions_mut().insert(TailscaleCaller {
-        login: gate.login.clone(),
-    });
+    };
+    request.headers_mut().remove(SECRET);
+    request.headers_mut().remove(LOGIN);
+    request.extensions_mut().insert(TailscaleCaller { login });
     let mut response = next.run(request).await;
     // 身份是自动带上的，不许别的网站把 Komo 嵌进页面里骗点击。
     response
@@ -88,54 +83,20 @@ async fn check(State(gate): State<Arc<Gate>>, mut request: Request, next: Next) 
     response
 }
 
-/// `/<密钥>/路径?参数` → `/路径?参数`；不是以密钥开头就是 `None`。
-fn strip_secret(uri: &Uri, secret: &str) -> Option<Uri> {
-    let path = uri.path().strip_prefix('/')?;
-    let (first, rest) = match path.find('/') {
-        Some(end) => path.split_at(end),
-        None => (path, "/"),
-    };
-    if secret.is_empty() || !constant_time_eq(first.as_bytes(), secret.as_bytes()) {
-        return None;
-    }
-    let target = match uri.query() {
-        Some(query) => format!("{rest}?{query}"),
-        None => rest.to_string(),
-    };
-    let mut parts = uri.clone().into_parts();
-    parts.path_and_query = Some(target.parse::<PathAndQuery>().ok()?);
-    Uri::from_parts(parts).ok()
+/// 是本人就给出账号。
+fn allowed(headers: &HeaderMap, gate: &Gate) -> Option<String> {
+    let owner = gate.report.borrow();
+    let ok = !*gate.stopped.borrow()
+        && owner.state == sidecar::State::Ready
+        && !owner.login.is_empty()
+        && only(headers, "host").is_some_and(|host| hostname(host) == owner.name)
+        && only(headers, LOGIN).is_some_and(|login| login.eq_ignore_ascii_case(&owner.login));
+    ok.then(|| owner.login.clone())
 }
 
-fn allowed(headers: &HeaderMap, gate: &Gate) -> bool {
-    let only = |name: &str| {
-        let mut values = headers.get_all(name).iter();
-        let first = values.next()?.to_str().ok()?;
-        values.next().is_none().then_some(first)
-    };
-    !headers.contains_key("tailscale-funnel-request")
-        && only("host").is_some_and(|host| hostname(host) == gate.dns_name)
-        && only("tailscale-user-login").is_some_and(|login| login.eq_ignore_ascii_case(&gate.login))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_secret_is_taken_off_and_nothing_else_changes() {
-        let strip =
-            |uri: &str| strip_secret(&uri.parse().unwrap(), "s3cret").map(|uri| uri.to_string());
-        assert_eq!(strip("/s3cret").as_deref(), Some("/"));
-        assert_eq!(strip("/s3cret/").as_deref(), Some("/"));
-        assert_eq!(strip("/s3cret?a=1").as_deref(), Some("/?a=1"));
-        assert_eq!(
-            strip("/s3cret/v1/x%2Fy?a=1&b=%20").as_deref(),
-            Some("/v1/x%2Fy?a=1&b=%20")
-        );
-        for bad in ["/", "/v1/bots", "/s3cretx/v1", "/s3cre/v1", "/a/s3cret/v1"] {
-            assert_eq!(strip(bad), None, "{bad}");
-        }
-        assert_eq!(strip_secret(&"//v1".parse().unwrap(), ""), None);
-    }
+/// 恰好出现一次的头；重复了不猜哪个是真的。
+fn only<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let mut values = headers.get_all(name).iter();
+    let first = values.next()?.to_str().ok()?;
+    values.next().is_none().then_some(first)
 }

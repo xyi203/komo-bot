@@ -818,7 +818,7 @@ async fn gateway(
                 // 那一份（§5.6）。
                 shared_home: None,
                 telemetry: telemetry.as_ref().map(|_| status),
-                tailscale_cli: None,
+                tailscale_bin: None,
             })
             .await
             .map_err(|error| error.to_string());

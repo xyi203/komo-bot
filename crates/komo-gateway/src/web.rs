@@ -143,7 +143,7 @@ pub async fn host_guard(
     request: Request,
     next: Next,
 ) -> Result<Response, ApiFailure> {
-    // 经 `tailscale serve` 进来的：Host 已经在 `crate::tailscale` 的入口核对过。
+    // 经内置的 Tailscale 进来的：Host 已经在 `crate::tailscale` 的入口核对过。
     if request.extensions().get::<TailscaleCaller>().is_some() {
         return Ok(next.run(request).await);
     }

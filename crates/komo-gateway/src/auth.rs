@@ -16,7 +16,7 @@
 //! （`runtime/gateway.json`，0600）＝人在这台机器上。
 //!
 //! 还有一种来路不带凭据：**设置里的 Tailscale 开关**（`crate::tailscale`）。它有自己的监听，入口核对过
-//! 请求确实由 `tailscale serve` 转来、来人是打开开关的那个账号，再把 [`TailscaleCaller`] 放进请求扩展。
+//! 请求确实由 `komo-tailscale` 转来、来人是 Komo 登录的那个账号，再把 [`TailscaleCaller`] 放进请求扩展。
 //!
 //! 设备令牌与会话 cookie 都落在 `aux.db` 的 `auth_sessions`，**只存令牌的 SHA-256**，重启后仍有效；
 //! 网页会话 30 天滑动续期（用一次、距上次记录超过 10 分钟就续，并重发 cookie 把浏览器那一侧也续上）。
@@ -79,7 +79,7 @@ pub enum Credential {
     Web {
         id: String,
     },
-    /// 经 `tailscale serve` 进来的本人（`crate::tailscale`）；每个请求现认，没有存下来的登录状态。
+    /// 经内置的 Tailscale 进来的本人（`crate::tailscale`）；每个请求现认，没有存下来的登录状态。
     Tailscale,
 }
 
@@ -371,7 +371,7 @@ impl AuthService {
         Ok(None)
     }
 
-    /// [`Self::authenticate`] 之外再认 `tailscale serve` 核对过的来人（只能由 `crate::tailscale` 的
+    /// [`Self::authenticate`] 之外再认经 Tailscale 进来、核对过的来人（只能由 `crate::tailscale` 的
     /// 入口放进请求扩展，请求头伪造不出来）。
     ///
     /// 它和 cookie 一样是浏览器自动带上的身份，所以别的网站借这台设备发来的请求要挡：修改请求核对

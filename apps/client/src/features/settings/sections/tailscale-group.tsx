@@ -1,4 +1,4 @@
-import { keys, setTailscale, useAuthMe, useTailscale } from "@komo/api";
+import { keys, setTailscale, signOutTailscale, useAuthMe, useTailscale } from "@komo/api";
 import type { TailscaleStatus } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
@@ -8,11 +8,9 @@ import { errorText } from "@/lib/errors";
 import { m } from "@/paraglide/messages.js";
 import { CardRow, FormError, Group, SettingsCard, Switch } from "../controls";
 
-const DOWNLOAD = "https://tailscale.com/download";
-
 /**
- * 通用里的「用手机访问」：一个开关，打开后 Gateway 自己配好 Tailscale，登录了同一个账号的设备直接能打开。
- * 状态以 Gateway 问到的为准，每次打开设置、切回这个窗口都重取（人常常是去装 Tailscale 或开 HTTPS 再回来的）。
+ * 通用里的「用手机访问」：一个开关，打开后 Komo 自己加入用户的 Tailscale 网络，登录了同一个账号的设备直接能打开。
+ * 登录、开启 HTTPS 都在 Tailscale 的网页上做，做完这里自己往下走。
  */
 export function TailscaleGroup() {
   const queryClient = useQueryClient();
@@ -24,11 +22,13 @@ export function TailscaleGroup() {
   // 旧 Gateway 没有这个接口、或连不上：整组不画
   if (!status) return null;
 
-  const set = async (enabled: boolean) => {
+  const run = async (change: () => Promise<TailscaleStatus>) => {
     setBusy(true);
     setError("");
     try {
-      queryClient.setQueryData<TailscaleStatus>(keys.tailscale, await setTailscale(enabled));
+      // 先停下正在路上的那次查询，免得旧状态盖回来
+      await queryClient.cancelQueries({ queryKey: keys.tailscale });
+      queryClient.setQueryData<TailscaleStatus>(keys.tailscale, await change());
     } catch (failure) {
       setError(errorText(failure));
       void queryClient.invalidateQueries({ queryKey: keys.tailscale });
@@ -36,57 +36,43 @@ export function TailscaleGroup() {
     setBusy(false);
   };
 
-  const problem = problemText(status);
+  const step = nextStep(status);
   return (
-    <Group title={m.tailscale_group()} hint={status.app === "ready" && !status.enabled ? m.tailscale_name_public() : undefined}>
+    <Group title={m.tailscale_group()}>
       <SettingsCard>
         <CardRow
           inline
           title={m.tailscale_title()}
-          desc={busy && !status.enabled ? m.tailscale_working() : describe(status, remote)}
+          desc={describe(status, remote)}
           control={
-            status.app === "missing" && !status.enabled ? (
-              <LinkButton href={DOWNLOAD}>{m.tailscale_download()}</LinkButton>
-            ) : // 正经它连着的设备关掉就断了自己，也打不开第二次，所以只给看
-            remote ? null : (
-              <Switch checked={status.enabled} label={m.tailscale_title()} disabled={busy || (!status.enabled && status.app !== "ready")} onChange={(next) => void set(next)} />
+            // 正经它连着的设备关掉就断了自己，也打不开第二次，所以只给看
+            remote || (status.phase === "missing" && !status.enabled) ? null : (
+              <Switch checked={status.enabled} label={m.tailscale_title()} disabled={busy} onChange={(next) => void run(() => setTailscale(next))} />
             )
           }
         />
-        {error && <FormError>{error}</FormError>}
+        {(error || status.message) && <FormError>{error || status.message}</FormError>}
       </SettingsCard>
-      {status.consent_url && (
+      {step && (
         <SettingsCard>
-          <CardRow
-            title={m.tailscale_consent_title()}
-            desc={m.tailscale_consent_desc()}
-            control={
-              <>
-                <LinkButton href={status.consent_url}>{m.tailscale_consent_open()}</LinkButton>
-                <Button size="sm" disabled={busy} onClick={() => void set(true)}>
-                  {m.tailscale_consent_done()}
-                </Button>
-              </>
-            }
-          />
+          <CardRow title={step.title} desc={step.desc} control={<LinkButton href={step.url}>{step.open}</LinkButton>} />
         </SettingsCard>
       )}
-      {status.enabled && status.url && (
+      {status.url && (
         <SettingsCard>
           <CardRow inline title={m.tailscale_address()} desc={<span className="font-mono [overflow-wrap:anywhere] select-all">{status.url}</span>} control={<CopyButton text={status.url} />} />
         </SettingsCard>
       )}
-      {problem && (
+      {status.login && !remote && (
         <SettingsCard>
           <CardRow
-            title={m.tailscale_problem()}
-            desc={problem}
+            inline
+            title={m.tailscale_account()}
+            desc={<span className="[overflow-wrap:anywhere]">{status.login}</span>}
             control={
-              !remote && (
-                <Button size="sm" disabled={busy} onClick={() => void set(true)}>
-                  {m.tailscale_reconnect()}
-                </Button>
-              )
+              <Button size="sm" disabled={busy} onClick={() => void run(signOutTailscale)}>
+                {m.tailscale_sign_out()}
+              </Button>
             }
           />
         </SettingsCard>
@@ -96,32 +82,35 @@ export function TailscaleGroup() {
 }
 
 function describe(status: TailscaleStatus, remote: boolean): string {
-  switch (status.app) {
+  const login = status.login ?? m.tailscale_your_account();
+  switch (status.phase) {
     case "missing":
       return m.tailscale_missing();
-    case "stopped":
-      return m.tailscale_stopped();
-    case "signed_out":
-      return m.tailscale_signed_out();
-    default: {
-      const login = status.login ?? m.tailscale_your_account();
-      if (remote) return m.tailscale_on_remote({ login });
-      return status.enabled ? m.tailscale_on({ login }) : m.tailscale_off({ login });
-    }
+    case "starting":
+      return m.tailscale_starting();
+    case "sign_in":
+      return m.tailscale_waiting_sign_in();
+    case "approval":
+      return m.tailscale_approval();
+    case "https":
+      return m.tailscale_waiting_https();
+    case "certificate":
+      return m.tailscale_certificate();
+    case "ready":
+      return remote ? m.tailscale_on_remote({ login }) : m.tailscale_on({ login });
+    case "failed":
+      return m.tailscale_failed();
+    default:
+      return m.tailscale_off();
   }
 }
 
-function problemText(status: TailscaleStatus): string {
-  switch (status.problem) {
-    case "account_changed":
-      return m.tailscale_problem_account();
-    case "not_serving":
-      return m.tailscale_problem_serving();
-    case "public":
-      return m.tailscale_problem_public();
-    default:
-      return "";
-  }
+/** 要用户去 Tailscale 网页上做的那一步。 */
+function nextStep({ phase, action_url: url }: TailscaleStatus) {
+  if (!url) return null;
+  if (phase === "sign_in") return { url, title: m.tailscale_sign_in_title(), desc: m.tailscale_sign_in_desc(), open: m.tailscale_sign_in_open() };
+  if (phase === "https") return { url, title: m.tailscale_https_title(), desc: m.tailscale_https_desc(), open: m.tailscale_https_open() };
+  return null;
 }
 
 /** 样子和小按钮一样的外链。 */

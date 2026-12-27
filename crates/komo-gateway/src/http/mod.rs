@@ -96,8 +96,7 @@ impl Api {
         ));
         let tailscale = Arc::new(crate::tailscale::Tailscale::new(
             &state.home,
-            state.tailscale_cli.get().cloned(),
-            listen,
+            state.tailscale_bin.get().cloned(),
         ));
         Api {
             state,
@@ -229,7 +228,12 @@ fn shared_routes() -> Router<Api> {
         .route("/v1/mcp/{name}", put(mcp::set_server))
         .route("/v1/mcp/{name}/oauth/start", post(mcp::oauth_start))
         .route("/v1/mcp/{name}/tools/{tool}", put(mcp::set_tool))
-        .route("/v1/tailscale", get(tailscale::status).put(tailscale::set))
+        .route(
+            "/v1/tailscale",
+            get(tailscale::status)
+                .put(tailscale::set)
+                .delete(tailscale::sign_out),
+        )
         .route("/v1/push/key", get(push::key))
         .route(
             "/v1/push/subscriptions",

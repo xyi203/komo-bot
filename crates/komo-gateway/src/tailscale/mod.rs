@@ -1,40 +1,40 @@
-//! 设置里的 Tailscale 开关：手机等设备经 Tailscale 直接打开 Komo，不用登录链接。
+//! 设置里的 Tailscale 开关：手机等设备经 Tailscale 直接打开 Komo，不用登录链接，电脑上也不用装 Tailscale。
 //!
-//! 电脑上装着 Tailscale 应用，Komo 只调它的命令行：`tailscale serve` 给出一个只有自己 tailnet 能到的
-//! https 地址，转到这里**单独开的一个回环监听**；主监听（`[gateway] listen`）的行为一点不变。
+//! 开着时拉起随 `komo` 一起装的 `komo-tailscale`（源码在仓库根的 `tailscale/`），它让 Komo 自己作为一台
+//! 设备加入用户的 tailnet，把 https 请求转到这里**单独开的一个回环监听**；主监听（`[gateway] listen`）的
+//! 行为一点不变。登录在它给的 Tailscale 网页上完成，Komo 不经手密码。
 //!
-//! `tailscale serve` 会带上 `Tailscale-User-Login`，但请求头谁都能写，所以一个请求要同时满足（[`gate`]）：
+//! 请求头谁都能写，所以一个请求要同时满足（[`gate`]）：
 //!
-//! 1. **路径以一段随机密钥开头**。密钥只写在 serve 的转发目标里（`http://127.0.0.1:端口/<密钥>`），
-//!    tailscaled 转发时拼上；本机别的程序、别的反向代理直接连这个端口，没有密钥就是 404。
-//!    看得到密钥的只有能读 serve 配置或 `runtime/tailscale.json`（0600）的人；Linux 上本机其他用户也能
-//!    读 serve 配置，多人共用的 Linux 主机不要打开；
-//! 2. **`Host` 是这台电脑的 tailnet 名字**；
-//! 3. **账号等于打开开关时这台电脑登录的那个**。它存下来，不跟着应用里换账号走；
-//! 4. **不是 Funnel 来的**。公网请求没有账号头，另带 `Tailscale-Funnel-Request`，一律 403，静态文件也不给。
+//! 1. **带着这次启动随机生成的密钥**。密钥只经标准输入交给 `komo-tailscale`，不落盘、不进命令行，
+//!    本机别的程序直接连这个端口就是 404；
+//! 2. **`Host` 是 Komo 在 tailnet 里的名字**；
+//! 3. **账号等于 Komo 这台设备登录的那个**。账号由 `komo-tailscale` 按连接向 Tailscale 问，来人自己写的不算。
 //!
-//! 开着与否、账号、密钥存在 `runtime/tailscale.json`，不进 `config.toml`：它决定谁能进来，而 `edit`
-//! 工具写不了运行时状态。
+//! 开着与否、上次的账号存在 `runtime/tailscale.json`，登录状态在 `runtime/tailscale/`（目录 0700）。都不进
+//! `config.toml`：它们决定谁能进来，而 `edit` 工具写不了运行时状态。
 
-mod cli;
 mod gate;
+mod sidecar;
 
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use komo_kernel::protocol::http::{ErrorCode, TailscaleApp, TailscaleProblem, TailscaleStatus};
+use komo_kernel::protocol::http::{ErrorCode, TailscalePhase, TailscaleStatus};
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, watch};
 
 use crate::http::error::ApiFailure;
-use cli::{Applied, Cli, Machine};
+use sidecar::{Launch, Report, State};
 
-/// 按顺序挑第一个没被占用的 https 端口：443 的地址最短，别的程序占着就往后。
-const HTTPS_PORTS: [u16; 3] = [443, 8443, 10000];
+/// 随 `komo` 一起装的程序名。
+const BINARY: &str = "komo-tailscale";
+
+/// 出错退出后隔多久再拉起来（秒），用完以后一直按最后一个。
+const RETRY: [u64; 5] = [2, 5, 15, 30, 60];
 
 /// 入口核对过的来人。只有 [`gate`] 会把它放进请求扩展。
 #[derive(Debug, Clone)]
@@ -42,35 +42,19 @@ pub struct TailscaleCaller {
     pub login: String,
 }
 
-/// `runtime/tailscale.json`。关掉以后密钥与端口还留着：再开时认得出自己上次配的那一条。
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// `runtime/tailscale.json`。
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Saved {
     enabled: bool,
-    login: String,
-    /// 不带结尾的点。
-    dns_name: String,
-    https_port: u16,
-    local_port: u16,
-    secret: String,
+    /// 上次登录的账号；没登录过、或退出登录以后是空的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    login: Option<String>,
 }
 
-impl Saved {
-    fn url(&self) -> String {
-        match self.https_port {
-            443 => format!("https://{}", self.dns_name),
-            port => format!("https://{}:{port}", self.dns_name),
-        }
-    }
-
-    /// serve 的转发目标。
-    fn target(&self) -> String {
-        format!("http://127.0.0.1:{}/{}", self.local_port, self.secret)
-    }
-}
-
-/// 开着的那个监听。丢掉或 `stop` 都会让它停止接受请求，并掐断还开着的事件流。
-struct Listening {
+/// 开着的那一份：监听、`komo-tailscale` 进程和看着它的任务。
+struct Running {
     stop: watch::Sender<bool>,
+    report: watch::Receiver<Report>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -78,15 +62,15 @@ struct Listening {
 struct Inner {
     /// 同一张路由表；[`Tailscale::start`] 给，[`Tailscale::stop`] 拿走（它反过来持有 `Tailscale`）。
     router: Option<Router>,
-    saved: Option<Saved>,
-    listening: Option<Listening>,
+    running: Option<Running>,
 }
 
 pub struct Tailscale {
-    path: PathBuf,
-    cli: Cli,
-    main_listen: SocketAddr,
-    /// 开、关、开机补配一次只做一件。
+    record: Record,
+    /// 登录状态所在的目录。
+    dir: PathBuf,
+    bin: PathBuf,
+    /// 开、关、退出登录一次只做一件。
     inner: Mutex<Inner>,
 }
 
@@ -97,307 +81,272 @@ impl std::fmt::Debug for Tailscale {
 }
 
 impl Tailscale {
-    pub fn new(home: &Path, cli: Option<PathBuf>, main_listen: SocketAddr) -> Self {
+    /// `bin` 是 `komo-tailscale` 的位置，测试注入；`None` = 与 `komo` 同目录的那个。
+    pub fn new(home: &Path, bin: Option<PathBuf>) -> Self {
+        let runtime = home.join("runtime");
         Tailscale {
-            path: home.join("runtime/tailscale.json"),
-            cli: Cli::new(cli),
-            main_listen,
+            record: Record::open(runtime.join("tailscale.json")),
+            dir: runtime.join("tailscale"),
+            bin: bin.or_else(beside_komo).unwrap_or_else(|| BINARY.into()),
             inner: Mutex::default(),
         }
     }
 
-    /// Gateway 起来时调一次：上次开着就把监听接着开起来，再在后台核对 serve 那一条还在不在
-    /// （开机时 Tailscale 可能比 Komo 起得晚，所以隔一会儿再试）。
-    pub async fn start(self: &Arc<Self>, router: Router) {
+    /// Gateway 起来时调一次：上次开着就接着开。
+    pub async fn start(&self, router: Router) {
         let mut inner = self.inner.lock().await;
         inner.router = Some(router);
-        inner.saved = read_saved(&self.path);
-        let Some(mut saved) = inner.saved.clone().filter(|saved| saved.enabled) else {
-            return;
-        };
-        if let Err(error) = self.listen(&mut inner, &mut saved).await {
+        if self.record.get().enabled
+            && self.bin.is_file()
+            && let Err(error) = self.launch(&mut inner).await
+        {
             tracing::warn!(%error, "Tailscale 入口没开起来");
-            return;
         }
-        inner.saved = Some(saved);
-        drop(inner);
-        let service = Arc::downgrade(self);
-        tokio::spawn(async move {
-            for wait in [0, 5, 15, 30, 60, 120, 300, 600] {
-                tokio::time::sleep(Duration::from_secs(wait)).await;
-                let Some(service) = service.upgrade() else {
-                    return;
-                };
-                if service.restore().await {
-                    return;
-                }
-            }
-        });
     }
 
-    /// Gateway 停机：关监听、放开路由表。serve 那一条留着，下次起来接着用。
+    /// Gateway 停机：关监听和进程、放开路由表。开关的状态留着，下次起来接着用。
     pub async fn stop(&self) {
         let mut inner = self.inner.lock().await;
         inner.router = None;
         close(&mut inner).await;
     }
 
-    /// 核对一次；返回是不是不用再试了。
-    async fn restore(&self) -> bool {
-        let mut inner = self.inner.lock().await;
-        let Some(saved) = inner.saved.clone().filter(|saved| saved.enabled) else {
-            return true;
-        };
-        if inner.listening.is_none() {
-            return true;
-        }
-        let Some((bin, machine)) = self.ready().await else {
-            return false;
-        };
-        if !machine.is(&saved) {
-            tracing::warn!("Tailscale 换了账号或电脑名，Komo 的开关要重新打开一次");
-            return true;
-        }
-        let Ok(config) = self.cli.serve_config(&bin).await else {
-            return false;
-        };
-        if config.serves(&saved) {
-            // 开机换过本机端口的话，文件里的也跟上。
-            return self.save(&mut inner, saved).is_ok();
-        }
-        // 端口后来被别的程序占了就不抢，设置里会显示「没有接上」。
-        if !config.available(saved.https_port, &saved) {
-            return true;
-        }
-        match self.cli.serve(&bin, &saved).await {
-            Ok(Applied::Done) => self.save(&mut inner, saved).is_ok(),
-            Ok(Applied::Consent(_)) => true,
-            Err(error) => {
-                tracing::warn!(%error, "Tailscale 没有接上");
-                false
-            }
-        }
+    pub async fn status(&self) -> TailscaleStatus {
+        self.describe(&*self.inner.lock().await)
     }
 
-    pub async fn status(&self) -> TailscaleStatus {
-        let saved = self.inner.lock().await.saved.clone();
-        let saved = saved.filter(|saved| saved.enabled);
-        let found = self.cli.find().await;
-        let (app, machine) = match &found {
-            None => (TailscaleApp::Missing, None),
-            Some((_, state)) => state.app(),
-        };
+    fn describe(&self, inner: &Inner) -> TailscaleStatus {
+        let saved = self.record.get();
         let mut status = TailscaleStatus {
-            app,
-            enabled: saved.is_some(),
-            url: saved.as_ref().map(Saved::url),
-            login: saved
-                .as_ref()
-                .map(|saved| saved.login.clone())
-                .or_else(|| machine.and_then(|machine| machine.login.clone())),
-            consent_url: None,
-            problem: None,
+            phase: TailscalePhase::Off,
+            enabled: saved.enabled,
+            url: None,
+            login: saved.login,
+            action_url: None,
+            message: None,
         };
-        if let (Some(saved), Some(machine), Some((bin, _))) = (&saved, machine, &found) {
-            status.problem = if !machine.is(saved) {
-                Some(TailscaleProblem::AccountChanged)
-            } else {
-                match self.cli.serve_config(bin).await {
-                    Ok(config) if !config.serves(saved) => Some(TailscaleProblem::NotServing),
-                    Ok(config) if config.public(saved) => Some(TailscaleProblem::Public),
-                    Ok(_) => None,
-                    Err(error) => {
-                        tracing::warn!(%error, "读不到 Tailscale 的转发配置");
-                        Some(TailscaleProblem::NotServing)
-                    }
+        if !self.bin.is_file() {
+            status.phase = TailscalePhase::Missing;
+        } else if saved.enabled {
+            match &inner.running {
+                Some(running) => {
+                    let report = running.report.borrow().clone();
+                    report.describe(&mut status);
                 }
-            };
+                None => status.phase = TailscalePhase::Failed,
+            }
         }
         status
     }
 
-    /// 打开：认准当前账号 → 开本机监听 → 让 Tailscale 转过来 → 存盘。哪步不成就当没开。
+    /// 打开：马上返回，登录和办证书的进展看 [`Self::status`]。开着再开一次只在出错时重来。
     pub async fn enable(&self) -> Result<TailscaleStatus, ApiFailure> {
-        {
-            let mut inner = self.inner.lock().await;
-            let Some((bin, state)) = self.cli.find().await else {
-                return Err(conflict("这台电脑上没有找到 Tailscale，先装好并登录"));
-            };
-            let machine = match state.app() {
-                (TailscaleApp::Ready, Some(machine)) => machine,
-                (TailscaleApp::SignedOut, _) => {
-                    return Err(conflict("Tailscale 还没有登录，先在它的应用里登录"));
-                }
-                _ => return Err(conflict("Tailscale 没有在运行或没有连接，先打开它")),
-            };
-            // 带标签的设备不属于任何人，没有「自己的账号」可认。
-            let Some(login) = machine.login.clone() else {
-                return Err(conflict(
-                    "这台电脑在 Tailscale 里是带标签（tag）的设备，不属于某个账号，不能打开",
-                ));
-            };
-            let previous = inner.saved.clone();
-            let mut saved = Saved {
-                enabled: true,
-                login,
-                dns_name: machine.dns_name.clone(),
-                https_port: 0,
-                local_port: previous.as_ref().map_or(0, |saved| saved.local_port),
-                secret: previous
-                    .as_ref()
-                    .map_or_else(|| crate::lock::random_token(), |saved| saved.secret.clone()),
-            };
-            let config = self.cli.serve_config(&bin).await.map_err(conflict)?;
-            saved.https_port = HTTPS_PORTS
-                .into_iter()
-                .find(|port| config.available(*port, &saved))
-                .ok_or_else(|| {
-                    conflict("Tailscale 的 443、8443、10000 端口都被别的服务占用了，先腾出一个")
-                })?;
-            self.listen(&mut inner, &mut saved)
-                .await
-                .map_err(|error| ApiFailure::new(ErrorCode::Internal, error))?;
-            let applied = match self.cli.serve(&bin, &saved).await {
-                // 命令说成了还不算，配置里真有、而且没放到公网，才算。
-                Ok(Applied::Done) => match self.cli.serve_config(&bin).await {
-                    Ok(config) if config.serves(&saved) && !config.public(&saved) => {
-                        Ok(Applied::Done)
-                    }
-                    Ok(config) => {
-                        // 配成了别的样子（比如仍在公网上）：是自己那一条就收回来。
-                        if config.available(saved.https_port, &saved) {
-                            let _ = self.cli.unserve(&bin, saved.https_port).await;
-                        }
-                        Err("Tailscale 没有保存这次设置，请再试一次".to_string())
-                    }
-                    Err(error) => Err(error),
-                },
-                other => other,
-            };
-            match applied {
-                Ok(Applied::Done) => self.save(&mut inner, saved)?,
-                Ok(Applied::Consent(url)) => {
-                    self.turned_off(&mut inner, saved).await?;
-                    return Ok(TailscaleStatus {
-                        app: TailscaleApp::Ready,
-                        enabled: false,
-                        url: None,
-                        login: machine.login.clone(),
-                        consent_url: Some(url),
-                        problem: None,
-                    });
-                }
-                Err(error) => {
-                    self.turned_off(&mut inner, saved).await?;
-                    return Err(conflict(error));
-                }
-            }
+        let mut inner = self.inner.lock().await;
+        if !self.bin.is_file() {
+            return Err(ApiFailure::new(
+                ErrorCode::Conflict,
+                format!("找不到 {}，重新安装一次 Komo", self.bin.display()),
+            ));
         }
-        Ok(self.status().await)
+        let working = inner
+            .running
+            .as_ref()
+            .is_some_and(|running| running.report.borrow().state != State::Failed);
+        if !working {
+            self.launch(&mut inner).await.map_err(internal)?;
+        }
+        if let Err(error) = self.record.update(|saved| saved.enabled = true) {
+            close(&mut inner).await;
+            return Err(internal(error));
+        }
+        Ok(self.describe(&inner))
     }
 
-    /// 关掉：先关自己的入口（这一步一定成，已经打开的页面立刻断开），再去掉 Tailscale 里那一条。
+    /// 关掉：入口和进程一起停，已经打开的页面立刻断开。登录还留着，再开不用重新登录。
     pub async fn disable(&self) -> Result<TailscaleStatus, ApiFailure> {
+        let mut inner = self.inner.lock().await;
+        close(&mut inner).await;
+        self.record
+            .update(|saved| saved.enabled = false)
+            .map_err(internal)?;
+        Ok(self.describe(&inner))
+    }
+
+    /// 退出登录：关掉，再把这台设备从 tailnet 注销。注销后目录里只剩认得出这台机器的标识，留着它，
+    /// 重新登录时还是原来的名字和地址；没能注销就把目录整个删掉，免得还能凭它连上。
+    pub async fn sign_out(&self) -> Result<TailscaleStatus, ApiFailure> {
+        let mut inner = self.inner.lock().await;
+        close(&mut inner).await;
+        let mut message = None;
+        if self.dir.is_dir()
+            && let Err(error) = sidecar::logout(&self.bin, &self.dir).await
         {
-            let mut inner = self.inner.lock().await;
-            if let Some(saved) = inner.saved.clone() {
-                self.turned_off(&mut inner, saved.clone()).await?;
-                if let Some((bin, machine)) = self.ready().await
-                    && machine.dns_name == saved.dns_name
-                    && let Ok(config) = self.cli.serve_config(&bin).await
-                    && config.serves(&saved)
-                    && let Err(error) = self.cli.unserve(&bin, saved.https_port).await
-                {
-                    // 留着的那一条指向一个已经关掉的端口，进不来；下次打开会认出来接着用。
-                    tracing::warn!(%error, "Tailscale 里的转发没去掉");
-                }
-            }
+            tracing::warn!(%error, "没能在 Tailscale 注销这台设备");
+            tokio::fs::remove_dir_all(&self.dir)
+                .await
+                .map_err(|error| internal(format!("删不掉 {}：{error}", self.dir.display())))?;
+            message = Some(
+                "这台电脑上已经退出，但没能通知 Tailscale。可以到 Tailscale 的设备页删掉 komo。"
+                    .to_string(),
+            );
         }
-        Ok(self.status().await)
+        self.record
+            .update(|saved| *saved = Saved::default())
+            .map_err(internal)?;
+        let mut status = self.describe(&inner);
+        status.message = message;
+        Ok(status)
     }
 
-    async fn turned_off(&self, inner: &mut Inner, saved: Saved) -> Result<(), ApiFailure> {
-        close(inner).await;
-        self.save(
-            inner,
-            Saved {
-                enabled: false,
-                ..saved
-            },
-        )
-    }
-
-    async fn ready(&self) -> Option<(PathBuf, Machine)> {
-        let (bin, state) = self.cli.find().await?;
-        match state.app() {
-            (TailscaleApp::Ready, Some(machine)) => Some((bin, machine.clone())),
-            _ => None,
-        }
-    }
-
-    /// 换上按 `saved` 开的监听。上次的端口被占了就换一个，写回 `saved`。
-    async fn listen(&self, inner: &mut Inner, saved: &mut Saved) -> Result<(), String> {
+    /// 换上一份新的：开监听，再由后台任务拉起进程、跟着它报的状态走。
+    async fn launch(&self, inner: &mut Inner) -> Result<(), String> {
         close(inner).await;
         let router = inner.router.clone().ok_or("Gateway 正在停机")?;
-        let listener = match TcpListener::bind(("127.0.0.1", saved.local_port)).await {
-            Ok(listener) => listener,
-            Err(_) => TcpListener::bind(("127.0.0.1", 0))
-                .await
-                .map_err(|error| format!("开不了本机端口：{error}"))?,
-        };
-        saved.local_port = listener
+        let listener = TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .map_err(|error| format!("开不了本机端口：{error}"))?;
+        let port = listener
             .local_addr()
             .map_err(|error| error.to_string())?
             .port();
+        let secret = crate::lock::random_token();
         let (stop, stopped) = watch::channel(false);
-        let app = gate::wrap(router, saved, self.main_listen, stopped.clone());
+        let (tell, report) = watch::channel(Report::default());
+        let app = gate::wrap(router, &secret, report.clone(), stopped.clone());
+        let launch = Launch {
+            bin: self.bin.clone(),
+            dir: self.dir.clone(),
+            target: format!("http://127.0.0.1:{port}"),
+            secret,
+        };
+        let record = self.record.clone();
         let task = tokio::spawn(async move {
-            let serving = axum::serve(listener, app).with_graceful_shutdown(gate::until(stopped));
-            if let Err(error) = serving.await {
-                tracing::error!(%error, "Tailscale 入口退出");
-            }
+            let serving =
+                axum::serve(listener, app).with_graceful_shutdown(gate::until(stopped.clone()));
+            let serving = async {
+                if let Err(error) = serving.await {
+                    tracing::error!(%error, "Tailscale 入口退出");
+                }
+            };
+            tokio::join!(serving, supervise(launch, tell, record, stopped));
         });
-        inner.listening = Some(Listening { stop, task });
-        Ok(())
-    }
-
-    fn save(&self, inner: &mut Inner, saved: Saved) -> Result<(), ApiFailure> {
-        write_saved(&self.path, &saved).map_err(|error| {
-            ApiFailure::new(
-                ErrorCode::Internal,
-                format!("写不了 {}：{error}", self.path.display()),
-            )
-        })?;
-        inner.saved = Some(saved);
+        inner.running = Some(Running { stop, report, task });
         Ok(())
     }
 }
 
-/// 停掉监听并等它让出端口；个别连接不肯走也不多等（入口已经一律拒绝）。
-async fn close(inner: &mut Inner) {
-    if let Some(Listening { stop, task }) = inner.listening.take() {
-        let _ = stop.send(true);
-        let _ = tokio::time::timeout(Duration::from_secs(1), task).await;
-    }
-}
-
-fn conflict(message: impl Into<String>) -> ApiFailure {
-    ApiFailure::new(ErrorCode::Conflict, message)
-}
-
-fn read_saved(path: &Path) -> Option<Saved> {
-    let text = std::fs::read_to_string(path).ok()?;
-    match serde_json::from_str::<Saved>(&text) {
-        Ok(saved) if !saved.secret.is_empty() => Some(saved),
-        _ => {
-            tracing::warn!(path = %path.display(), "Tailscale 开关的记录读不懂，当作关着");
-            None
+/// 进程退了就再拉起来，直到开关关掉。
+async fn supervise(
+    launch: Launch,
+    tell: watch::Sender<Report>,
+    record: Record,
+    stopped: watch::Receiver<bool>,
+) {
+    let mut failures = 0;
+    while !*stopped.borrow() {
+        let mut was_ready = false;
+        let ended = launch
+            .run(gate::until(stopped.clone()), |report| {
+                if report.state == State::Ready {
+                    was_ready = true;
+                    if let Err(error) =
+                        record.update(|saved| saved.login = Some(report.login.clone()))
+                    {
+                        tracing::warn!(%error, "没记下 Tailscale 账号");
+                    }
+                }
+                // 出错重试时又从 starting 走起，先留着错误给人看。
+                let retrying =
+                    report.state == State::Starting && tell.borrow().state == State::Failed;
+                if !retrying {
+                    tell.send_replace(report);
+                }
+            })
+            .await;
+        if *stopped.borrow() {
+            return;
         }
+        if was_ready {
+            failures = 0;
+        }
+        let known = tell.borrow().state == State::Failed && ended.is_ok();
+        if !known {
+            let message = match ended {
+                Ok(()) => "komo-tailscale 意外退出，正在重试".to_string(),
+                Err(error) => error,
+            };
+            tracing::warn!(%message, "Tailscale 断开");
+            tell.send_replace(Report::failed(message));
+        }
+        let wait = RETRY[failures.min(RETRY.len() - 1)];
+        failures += 1;
+        tokio::select! {
+            () = tokio::time::sleep(Duration::from_secs(wait)) => {}
+            () = gate::until(stopped.clone()) => return,
+        }
+    }
+}
+
+/// 停掉并等它收尾；个别连接不肯走也不多等（入口已经一律拒绝，进程随任务一起结束）。
+async fn close(inner: &mut Inner) {
+    if let Some(Running { stop, mut task, .. }) = inner.running.take() {
+        let _ = stop.send(true);
+        let waited = tokio::time::timeout(sidecar::GRACE + Duration::from_secs(1), &mut task);
+        if waited.await.is_err() {
+            task.abort();
+        }
+    }
+}
+
+fn beside_komo() -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.join(BINARY))
+}
+
+fn internal(message: impl Into<String>) -> ApiFailure {
+    ApiFailure::new(ErrorCode::Internal, message)
+}
+
+/// `runtime/tailscale.json` 和它在内存里的那一份。
+#[derive(Clone)]
+struct Record {
+    path: PathBuf,
+    saved: Arc<std::sync::Mutex<Saved>>,
+}
+
+impl Record {
+    fn open(path: PathBuf) -> Self {
+        let saved = match std::fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str(&text).unwrap_or_else(|error| {
+                tracing::warn!(%error, path = %path.display(), "Tailscale 开关的记录读不懂，当作关着");
+                Saved::default()
+            }),
+            Err(_) => Saved::default(),
+        };
+        Record {
+            path,
+            saved: Arc::new(std::sync::Mutex::new(saved)),
+        }
+    }
+
+    fn get(&self) -> Saved {
+        self.saved.lock().expect("不会中毒").clone()
+    }
+
+    fn update(&self, change: impl FnOnce(&mut Saved)) -> Result<(), String> {
+        let mut saved = self.saved.lock().expect("不会中毒");
+        let mut next = saved.clone();
+        change(&mut next);
+        if next != *saved {
+            write_private(&self.path, &next)
+                .map_err(|error| format!("写不了 {}：{error}", self.path.display()))?;
+            *saved = next;
+        }
+        Ok(())
     }
 }
 
 /// 先写 0600 的临时文件再改名。
-fn write_saved(path: &Path, saved: &Saved) -> std::io::Result<()> {
+fn write_private(path: &Path, saved: &Saved) -> std::io::Result<()> {
     use std::io::Write;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;

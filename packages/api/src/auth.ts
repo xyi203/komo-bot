@@ -18,10 +18,13 @@ export const fetchAuthSessions = () => get<AuthSessionsResponse>("/v1/auth/sessi
 /** 吊销一条；吊销的是当前这条就等于退出登录。 */
 export const revokeAuthSession = (id: string) => del<AuthRevokeResponse>(`/v1/auth/sessions/${encodeURIComponent(id)}`);
 
-/** 设置里的 Tailscale 开关：打开着再开一次 = 重新配一遍。 */
+/** 设置里的 Tailscale 开关。打开马上返回，登录和办证书的进展由 `useTailscale` 接着看。 */
 export const setTailscale = (enabled: boolean) => put<TailscaleStatus>("/v1/tailscale", { enabled });
 
-/** Tailscale 现在怎样：每次打开设置、切回窗口都重取。 */
+/** 退出 Komo 自己的 Tailscale 登录，顺带关掉开关。 */
+export const signOutTailscale = () => del<TailscaleStatus>("/v1/tailscale");
+
+/** Tailscale 现在怎样：打开了还没好的时候一直跟着，好了以后慢慢看一眼（登录会过期）。 */
 export function useTailscale() {
   return useQuery({
     queryKey: keys.tailscale,
@@ -29,6 +32,7 @@ export function useTailscale() {
     retry: false,
     staleTime: 0,
     refetchOnWindowFocus: "always",
+    refetchInterval: ({ state: { data } }) => (!data?.enabled || data.phase === "missing" ? false : data.phase === "ready" ? 15_000 : 1_500),
   });
 }
 

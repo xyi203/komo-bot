@@ -12,7 +12,7 @@ pub async fn status(State(api): State<Api>) -> Json<TailscaleStatus> {
     Json(api.tailscale.status().await)
 }
 
-/// `PUT /v1/tailscale`：打开或关掉。打开着再开一次 = 重新配一遍。
+/// `PUT /v1/tailscale`：打开或关掉。打开马上返回，登录的进展接着用 `GET` 看。
 pub async fn set(
     State(api): State<Api>,
     Json(request): Json<EnabledRequest>,
@@ -23,4 +23,9 @@ pub async fn set(
         api.tailscale.disable().await?
     };
     Ok(Json(status))
+}
+
+/// `DELETE /v1/tailscale`：退出 Tailscale 登录，顺带关掉。
+pub async fn sign_out(State(api): State<Api>) -> ApiResult<Json<TailscaleStatus>> {
+    Ok(Json(api.tailscale.sign_out().await?))
 }

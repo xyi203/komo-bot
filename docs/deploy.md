@@ -25,7 +25,7 @@
 
 ### 1.1 装二进制
 
-用发布包（`komo-linux-amd64.tar.gz` / `-arm64`，包里是 `komo` 与网页壳目录 `web/`）或 `scripts/install.sh`。装好后：
+用发布包（`komo-linux-amd64.tar.gz` / `-arm64`，包里是 `komo`、内置 Tailscale 用的 `komo-tailscale` 与网页壳目录 `web/`）或 `scripts/install.sh`。装好后：
 
 ```bash
 komo --version

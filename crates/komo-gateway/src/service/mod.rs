@@ -86,8 +86,8 @@ pub struct ServiceOptions {
     pub shared_home: Option<PathBuf>,
     /// bin 里 OTLP 导出层记结果的地方；`/healthz` 读它。`None` = 没接遥测。
     pub telemetry: Option<Arc<crate::telemetry::TelemetryStatus>>,
-    /// 测试注入的 `tailscale` 命令；`None` = 按常见安装位置找。
-    pub tailscale_cli: Option<PathBuf>,
+    /// 测试注入的 `komo-tailscale`；`None` = 与 `komo` 同目录的那个。
+    pub tailscale_bin: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for ServiceOptions {
@@ -105,6 +105,7 @@ pub struct Running {
     pub addr: SocketAddr,
     pub base_url: String,
     pub shutdown: Shutdown,
+    tailscale: Arc<crate::tailscale::Tailscale>,
     discovery: DiscoveryFile,
     lock: InstanceLock,
 }
@@ -121,8 +122,12 @@ impl Running {
     /// 正常停机（§8.7）：**先停止接收新执行**，给手上的收尾时间，再删发现文件、放锁。
     pub async fn stop(self) {
         self.shutdown.cancel();
-        // 引擎收尾（先停监听进程组、封住受理、等 invocation 走完、关库）在 app 那边。
-        komo_app::boot::close_durable(&self.state.durable, DRAIN).await;
+        tokio::join!(
+            // 引擎收尾（先停监听进程组、封住受理、等 invocation 走完、关库）在 app 那边。
+            komo_app::boot::close_durable(&self.state.durable, DRAIN),
+            // 等它的进程退干净再放锁：两个进程同时用一份登录状态会互相顶掉。
+            self.tailscale.stop(),
+        );
         self.discovery.remove();
         self.lock.release();
         tracing::info!("Gateway 已停止");
@@ -211,8 +216,8 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
     if let Some(telemetry) = options.telemetry {
         let _ = state.telemetry.set(telemetry);
     }
-    if let Some(cli) = options.tailscale_cli {
-        let _ = state.tailscale_cli.set(cli);
+    if let Some(bin) = options.tailscale_bin {
+        let _ = state.tailscale_bin.set(bin);
     }
 
     // 引擎恢复：订阅与看客先就位，再 `core.resume()`（次序见 `Booted::recover`）。
@@ -274,7 +279,6 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
             while !serving.is_cancelled() {
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             }
-            tailscale.stop().await;
         });
         if let Err(error) = graceful.await {
             tracing::error!(%error, "HTTP 监听退出");
@@ -288,6 +292,7 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
         addr,
         base_url,
         shutdown,
+        tailscale,
         discovery,
         lock,
     })

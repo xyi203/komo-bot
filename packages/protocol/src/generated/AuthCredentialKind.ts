@@ -3,4 +3,4 @@
 /**
  * 这次请求是用哪种凭据认出来的。
  */
-export type AuthCredentialKind = "web" | "device" | "local";
+export type AuthCredentialKind = "web" | "device" | "local" | "tailscale";

@@ -190,6 +190,8 @@ pub enum AuthCredentialKind {
     Device,
     /// 本机令牌（`runtime/gateway.json`，机器上的命令行用）。
     Local,
+    /// 经内置的 Tailscale 进来、账号与 Komo 登录的那个一致（没有登录状态可退）。
+    Tailscale,
 }
 
 /// `GET /auth/me`（不需要登录，网页据此判断要不要跳去 `/auth/login`）：当前登录状态。永远是 200。
@@ -293,6 +295,52 @@ pub struct DeviceTokenResponse {
 pub struct LocalLinkResponse {
     /// `/auth/local?code=…`：一次性，两分钟内有效。
     pub path: String,
+}
+
+// ---- /v1/tailscale：手机经 Tailscale 访问（docs/komo_bot.md §13.1） ----
+
+/// 内置的 Tailscale 走到了哪一步。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum TailscalePhase {
+    Off,
+    /// 安装里没有带上 `komo-tailscale`。
+    Missing,
+    /// 正在启动或连接。
+    Starting,
+    /// 等用户在 `action_url` 登录。登录过期了也会回到这里。
+    SignIn,
+    /// 登录了，等 tailnet 的管理员批准这台设备。
+    Approval,
+    /// 等用户在 `action_url` 给 tailnet 开启 HTTPS；开了会自己接着走。
+    Https,
+    /// 正在办 https 证书；`message` 是上一次没办成的原因。
+    Certificate,
+    /// 可以用了，地址是 `url`。
+    Ready,
+    /// 出错了，原因在 `message`，后台会接着重试。
+    Failed,
+}
+
+/// `/v1/tailscale` 的响应：`GET` 看状态，`PUT`（请求体是 [`EnabledRequest`]）开关，`DELETE` 退出登录。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
+pub struct TailscaleStatus {
+    pub phase: TailscalePhase,
+    pub enabled: bool,
+    /// 可以用时，别的设备打开的地址。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Komo 登录的账号，只有它的设备能进来。关着时是上次登录的那个；没登录过就没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<String>,
+    /// 这一步要用户打开的网页。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 // ---- /v1/sessions ----

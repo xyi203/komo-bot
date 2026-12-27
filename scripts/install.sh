@@ -239,6 +239,14 @@ if tar -tzf "${TMP_DIR}/${ASSET}" | grep -q '^web/'; then
         komo-web/*) run_install_cmd rm -rf "${INSTALL_DIR}/${previous_web}" ;;
     esac
 fi
+# 内置的 Tailscale（docs/komo_bot.md §13.1）。旧版本的发布包没有它，那就不动现有的。
+if tar -tzf "${TMP_DIR}/${ASSET}" | grep -qx 'komo-tailscale'; then
+    tar -xzf "${TMP_DIR}/${ASSET}" -C "$TMP_DIR" komo-tailscale
+    run_install_cmd cp "${TMP_DIR}/komo-tailscale" "${INSTALL_DIR}/komo-tailscale.new"
+    run_install_cmd chmod +x "${INSTALL_DIR}/komo-tailscale.new"
+    run_install_cmd mv -f "${INSTALL_DIR}/komo-tailscale.new" "${INSTALL_DIR}/komo-tailscale"
+    xattr -c "${INSTALL_DIR}/komo-tailscale" >/dev/null 2>&1 || true
+fi
 # The web shell is ready before the atomic main-binary replacement.
 run_install_cmd cp "${TMP_DIR}/komo" "${INSTALL_DIR}/komo.new"
 run_install_cmd chmod +x "${INSTALL_DIR}/komo.new"

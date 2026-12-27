@@ -95,7 +95,7 @@ Komo 是 Rust 个人 Agent 框架。`CLAUDE.md` 是本文件的符号链接，�
 - `scripts/install-local.sh` 构建并替换本机二进制、网页，默认重启 Gateway。`--web-only` 仅更新网页，`--no-web` 跳过网页。
 - 发布标签必须匹配 `[workspace.package].version`。仓库名、`komo-<os>-<arch>.tar.gz` 和 `SHA256SUMS` 在
   `.github/workflows/release.yml`、`scripts/install.sh`、`crates/komo/src/update.rs` 三处保持一致。
-  压缩包只含 `komo` 和 `web/`。桌面产物 `Komo-*`、`latest-mac.yml` 共用标签，单独分发。
+  压缩包只含 `komo`、`komo-tailscale` 和 `web/`。`komo-tailscale` 是 Go 程序，源码在 `tailscale/`，用 `scripts/build-tailscale.sh` 编译，改了跑 `go vet` 和 `go test`。桌面产物 `Komo-*`、`latest-mac.yml` 共用标签，单独分发。
 
 ## 按需查阅
 

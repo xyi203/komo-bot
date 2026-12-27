@@ -8,6 +8,7 @@ pub mod oidc;
 pub mod push;
 pub mod service;
 pub mod sse;
+pub mod tailscale;
 pub mod telegram;
 pub mod telemetry;
 pub mod web;

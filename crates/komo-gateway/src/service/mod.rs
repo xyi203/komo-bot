@@ -86,6 +86,8 @@ pub struct ServiceOptions {
     pub shared_home: Option<PathBuf>,
     /// bin 里 OTLP 导出层记结果的地方；`/healthz` 读它。`None` = 没接遥测。
     pub telemetry: Option<Arc<crate::telemetry::TelemetryStatus>>,
+    /// 测试注入的 `komo-tailscale`；`None` = 与 `komo` 同目录的那个。
+    pub tailscale_bin: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for ServiceOptions {
@@ -103,6 +105,7 @@ pub struct Running {
     pub addr: SocketAddr,
     pub base_url: String,
     pub shutdown: Shutdown,
+    tailscale: Arc<crate::tailscale::Tailscale>,
     discovery: DiscoveryFile,
     lock: InstanceLock,
 }
@@ -119,8 +122,12 @@ impl Running {
     /// 正常停机（§8.7）：**先停止接收新执行**，给手上的收尾时间，再删发现文件、放锁。
     pub async fn stop(self) {
         self.shutdown.cancel();
-        // 引擎收尾（先停监听进程组、封住受理、等 invocation 走完、关库）在 app 那边。
-        komo_app::boot::close_durable(&self.state.durable, DRAIN).await;
+        tokio::join!(
+            // 引擎收尾（先停监听进程组、封住受理、等 invocation 走完、关库）在 app 那边。
+            komo_app::boot::close_durable(&self.state.durable, DRAIN),
+            // 等它的进程退干净再放锁：两个进程同时用一份登录状态会互相顶掉。
+            self.tailscale.stop(),
+        );
         self.discovery.remove();
         self.lock.release();
         tracing::info!("Gateway 已停止");
@@ -209,6 +216,9 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
     if let Some(telemetry) = options.telemetry {
         let _ = state.telemetry.set(telemetry);
     }
+    if let Some(bin) = options.tailscale_bin {
+        let _ = state.tailscale_bin.set(bin);
+    }
 
     // 引擎恢复：订阅与看客先就位，再 `core.resume()`（次序见 `Booted::recover`）。
     let shutdown = Shutdown::new();
@@ -258,7 +268,11 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
             "未配置登录（config.toml 的 [auth.oidc]）：网页没法登录，桌面端 / CLI 也换不到设备令牌；机器上的命令行仍用本机令牌"
         );
     }
-    let app = crate::http::router(Api::new(Arc::clone(&state), addr));
+    let api = Api::new(Arc::clone(&state), addr);
+    let tailscale = Arc::clone(&api.tailscale);
+    let app = crate::http::router(api);
+    // 设置里的 Tailscale 开关上次开着就接着开（单独一个监听，同一张路由表）。
+    tailscale.start(app.clone()).await;
     let serving = shutdown.clone();
     tokio::spawn(async move {
         let graceful = axum::serve(listener, app).with_graceful_shutdown(async move {
@@ -278,6 +292,7 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
         addr,
         base_url,
         shutdown,
+        tailscale,
         discovery,
         lock,
     })

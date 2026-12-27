@@ -6,7 +6,7 @@
 //! 所以校验和试跑都赶在旧文件还在的时候做。
 //!
 //! 资产名（`komo-<os>-<arch>.tar.gz`）、校验和文件名（`SHA256SUMS`）、仓库名与包里的
-//! `web/` 目录是三处共同约定：这里、`.github/workflows/release.yml`、`scripts/install.sh`。
+//! `web/`、`komo-tailscale` 是三处共同约定：这里、`.github/workflows/release.yml`、`scripts/install.sh`。
 //! 改一处就得改另外两处。
 
 use std::path::Path;
@@ -19,8 +19,10 @@ use tokio::io::AsyncWriteExt;
 
 /// 发布仓库；`scripts/install.sh` 的默认值必须与它一致。
 const REPO: &str = "xyi203/komo-bot";
-/// 主程序成员名；同一包另含网页壳目录 `web/`，没有别的可执行文件。
+/// 主程序成员名；同一包另含 [`TAILSCALE`] 与网页壳目录 `web/`。
 const BINARY: &str = "komo";
+/// 内置的 Tailscale（§13.1），装到二进制旁，Gateway 从那里拉起它。
+const TAILSCALE: &str = "komo-tailscale";
 /// 包里网页壳的目录名（`docs/clients.md` D5）；装到二进制旁，Gateway 默认从那里读。
 const WEB: &str = "web";
 /// 所有资产共用一份校验和，格式就是 `sha256sum` 的输出。
@@ -110,6 +112,7 @@ async fn install(
     match outcome {
         Ok(()) => {
             install_web(&staged, directory, tag)?;
+            install_tailscale(&staged, directory)?;
             std::fs::rename(&staged, dest).map_err(|error| {
                 format!(
                     "换不上去（{} → {}）：{error}。看看 {} 你能不能写",
@@ -120,7 +123,8 @@ async fn install(
             })
         }
         Err(error) => {
-            let _ = std::fs::remove_dir_all(staged.with_extension("web"));
+            let _ = std::fs::remove_dir_all(staged.with_extension(WEB));
+            let _ = std::fs::remove_file(staged.with_extension(TAILSCALE));
             let _ = std::fs::remove_file(&staged);
             Err(error)
         }
@@ -151,6 +155,17 @@ async fn stage(
     set_executable(staged)?;
     probe(staged, tag)?;
     Ok(())
+}
+
+/// 旧版本的包没有它，那就不动现有的。
+fn install_tailscale(staged: &Path, directory: &Path) -> Result<(), String> {
+    let source = staged.with_extension(TAILSCALE);
+    if !source.is_file() {
+        return Ok(());
+    }
+    set_executable(&source)?;
+    std::fs::rename(&source, directory.join(TAILSCALE))
+        .map_err(|error| format!("换不上 {TAILSCALE}：{error}"))
 }
 
 /// 网页壳：解到 `komo-web/<代次>/`，再把 `<目录>/web` 这个符号链接用一次 `rename` 指过去
@@ -382,7 +397,7 @@ fn sum_for(sums: &str, asset: &str) -> Option<String> {
     })
 }
 
-/// 只解出主程序与 `web/` 下的成员；拒绝重复成员和符号链接。
+/// 只解出主程序、[`TAILSCALE`] 与 `web/` 下的成员；拒绝重复成员和符号链接。
 /// 不按包内路径直接 unpack，避免把更新器变成任意路径写入口。
 fn extract(archive: &Path, into: &Path) -> Result<(), String> {
     let file = std::fs::File::open(archive).map_err(|e| e.to_string())?;
@@ -396,13 +411,15 @@ fn extract(archive: &Path, into: &Path) -> Result<(), String> {
             extract_web_entry(&mut entry, &path, &into.with_extension(WEB))?;
             continue;
         }
-        if name != BINARY {
-            continue;
-        }
+        let out = match name {
+            BINARY => into.to_path_buf(),
+            TAILSCALE => into.with_extension(TAILSCALE),
+            _ => continue,
+        };
         if !entry.header().entry_type().is_file() || !found.insert(name.to_owned()) {
             return Err(format!("发布包成员 {name} 不是唯一的普通文件"));
         }
-        let mut out = std::fs::File::create(into).map_err(|e| e.to_string())?;
+        let mut out = std::fs::File::create(out).map_err(|e| e.to_string())?;
         std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
         out.sync_all().map_err(|e| e.to_string())?;
     }
@@ -600,7 +617,7 @@ mod tests {
         builder.into_inner().expect("收尾").finish().expect("压缩")
     }
 
-    /// 同 [`release_archive`]，另带 `web/`（一个目录成员、两个文件）。
+    /// 同 [`release_archive`]，另带 `web/`（一个目录成员、两个文件）和 [`TAILSCALE`]。
     fn release_archive_with_web(binary: &str) -> Vec<u8> {
         let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
         let mut builder = tar::Builder::new(encoder);
@@ -619,7 +636,11 @@ mod tests {
         builder
             .append_data(&mut dir, "web/", std::io::empty())
             .expect("目录");
-        for (name, body) in [("web/_shell.html", "<html>"), ("web/assets/app.js", "x")] {
+        for (name, body) in [
+            ("web/_shell.html", "<html>"),
+            ("web/assets/app.js", "x"),
+            (TAILSCALE, "新的"),
+        ] {
             let mut header = tar::Header::new_gnu();
             header.set_size(body.len() as u64);
             header.set_mode(0o644);
@@ -694,7 +715,7 @@ mod tests {
     /// 包里有 `web/` 时，装到二进制旁：`web` 是指向 `komo-web/<代次>` 的符号链接，再更新一次换成新的一代并清掉旧的。
     #[cfg(unix)]
     #[tokio::test]
-    async fn the_web_shell_is_installed_next_to_the_binary() {
+    async fn the_web_shell_and_tailscale_are_installed_next_to_the_binary() {
         let tag = "v99.0.0";
         let archive = release_archive_with_web(&fake_binary(tag));
         let asset = format!("{BINARY}-{}.tar.gz", asset_suffix().expect("本机平台"));
@@ -714,6 +735,12 @@ mod tests {
         update_against(home.path(), &client().expect("客户端"), &fake.api(), &dest)
             .await
             .expect("换得上");
+
+        use std::os::unix::fs::PermissionsExt;
+        let tailscale = dir.path().join(TAILSCALE);
+        assert_eq!(std::fs::read_to_string(&tailscale).unwrap(), "新的");
+        let mode = std::fs::metadata(&tailscale).unwrap().permissions().mode();
+        assert_eq!(mode & 0o111, 0o111, "能执行");
 
         let web = dir.path().join(WEB);
         assert!(web.is_symlink(), "web 是符号链接");

@@ -32,6 +32,7 @@ use crate::auth::{
 };
 use crate::http::Api;
 use crate::http::error::{ApiFailure, ApiResult};
+use crate::tailscale::TailscaleCaller;
 use crate::web::{cookie_value, same_origin};
 
 #[derive(Debug, Deserialize)]
@@ -161,10 +162,14 @@ pub async fn logout(State(api): State<Api>, headers: HeaderMap) -> ApiResult<Res
 }
 
 /// `GET /auth/me`
-pub async fn me(State(api): State<Api>, headers: HeaderMap) -> ApiResult<Response> {
+pub async fn me(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    caller: Option<axum::Extension<TailscaleCaller>>,
+) -> ApiResult<Response> {
     let authed = api
         .auth
-        .authenticate(&headers, &axum::http::Method::GET)
+        .identify(&headers, &axum::http::Method::GET, caller.as_deref())
         .await?;
     let body = match authed {
         Some(authed) => AuthMeResponse {

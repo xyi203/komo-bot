@@ -201,6 +201,8 @@ export type { Suggestion } from "./Suggestion";
 export type { SuggestionActReply } from "./SuggestionActReply";
 export type { SuggestionListResponse } from "./SuggestionListResponse";
 export type { SuggestionStatus } from "./SuggestionStatus";
+export type { TailscalePhase } from "./TailscalePhase";
+export type { TailscaleStatus } from "./TailscaleStatus";
 export type { TaskGoal } from "./TaskGoal";
 export type { TaskListResponse } from "./TaskListResponse";
 export type { TaskOutcome } from "./TaskOutcome";

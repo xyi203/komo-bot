@@ -5,6 +5,8 @@
 @theme {
   /* 2026-12 改版参考 Claude Duet：灰底侧栏 + 1px 细线 + 全幅白底主区，边线极淡 */
   --color-ground: #f5f5f5;
+  /* 窄屏垫在对话下面的 bot 列表：深色里比主区再暗一档，对话像盖在它上面 */
+  --color-under: #f5f5f5;
   --color-surface: #ffffff;
   /* 浮在底上的一块：卡片、按钮、菜单、弹窗。浅色里和底同色靠描边分，深色里亮一档 */
   --color-card: #ffffff;
@@ -90,6 +92,7 @@
 :root:not([data-theme="light"]) {
   color-scheme: dark;
   --color-ground: #1b1b1d;
+  --color-under: #0c0c0d;
   --color-surface: #131314;
   --color-card: #1f1f22;
   --color-thumb: #3a3a3f;

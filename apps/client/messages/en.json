@@ -1135,5 +1135,10 @@
   "tailscale_https_desc": "Approve it on Tailscale's site and this page continues on its own. You only do this once.",
   "tailscale_https_open": "Turn on",
   "tailscale_account": "Tailscale account",
-  "tailscale_sign_out": "Sign out"
+  "tailscale_sign_out": "Sign out",
+  "nav_filter": "Filter assistants",
+  "nav_filter_all": "All",
+  "nav_filter_waiting": "Waiting for you",
+  "nav_filter_running": "Running",
+  "nav_filter_empty": "No matching assistants"
 }

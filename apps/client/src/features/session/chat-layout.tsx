@@ -69,8 +69,8 @@ export function ChatLayout({
       <div className="relative flex min-h-0 min-w-0 flex-col">
         <div
           className={cn(
-            "pointer-events-none absolute inset-x-0 top-0 z-20 grid h-20 grid-cols-[minmax(max-content,1fr)_minmax(0,auto)_minmax(max-content,1fr)] items-center gap-2 bg-linear-to-b from-surface from-60% to-transparent px-4 pb-4 *:pointer-events-auto narrow:h-[calc(5rem+env(safe-area-inset-top))] narrow:px-3 narrow:pt-[env(safe-area-inset-top)]",
-            tall && "narrow:h-[calc(7.5rem+env(safe-area-inset-top))] narrow:items-start narrow:pt-[calc(0.75rem+env(safe-area-inset-top))]",
+            "pointer-events-none absolute inset-x-0 top-0 z-20 grid h-20 grid-cols-[minmax(max-content,1fr)_minmax(0,auto)_minmax(max-content,1fr)] items-center gap-2 bg-linear-to-b from-surface from-60% to-transparent px-4 pb-4 *:pointer-events-auto narrow:h-[calc(max(0.75rem,env(safe-area-inset-top))+3.75rem)] narrow:pt-[max(0.75rem,env(safe-area-inset-top))]",
+            tall && "narrow:h-[calc(max(0.75rem,env(safe-area-inset-top))+6.75rem)] narrow:items-start",
           )}
         >
           {/* 任务、支线对话总有返回；主对话在窄屏上是菜单 */}
@@ -94,7 +94,7 @@ export function ChatLayout({
                 const el = event.currentTarget;
                 onScroll?.(el);
               }}
-              className={cn("min-h-0 flex-1 overflow-auto px-8 pt-20 pb-6 max-[600px]:px-4 max-[600px]:pb-4", tall ? "narrow:pt-[calc(7.5rem+env(safe-area-inset-top))]" : "narrow:pt-[calc(5rem+env(safe-area-inset-top))]")}
+              className={cn("min-h-0 flex-1 overflow-auto px-8 pt-20 pb-6 max-[600px]:px-4 max-[600px]:pb-4", tall ? "narrow:pt-[calc(max(0.75rem,env(safe-area-inset-top))+6.75rem)]" : "narrow:pt-[calc(max(0.75rem,env(safe-area-inset-top))+4.25rem)]")}
             >
               <div className="mx-auto max-w-180">{children}</div>
             </div>

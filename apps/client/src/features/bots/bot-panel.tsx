@@ -40,7 +40,7 @@ export function BotPanel({ bot, onClose }: { bot: BotRow; onClose: () => void })
   const { tab } = useBotPanel();
   return (
     <PanelShell label={m.bot_panel_title({ name: bot.name })}>
-      <header className="grid h-16 shrink-0 grid-cols-[2.75rem_minmax(0,1fr)_2.75rem] items-center px-3">
+      <header className="grid h-16 shrink-0 grid-cols-[2.75rem_minmax(0,1fr)_2.75rem] items-center px-3 narrow:h-auto narrow:px-4 narrow:pt-[max(0px,calc(0.75rem-env(safe-area-inset-top)))] narrow:pb-3">
         {tab === "overview" ? (
           <Link to="/bots/$id/settings" params={{ id: bot.id }} aria-label={m.bot_settings_open()} title={m.bot_settings_open()} className={cn(roundButton, "grid place-items-center")}>
             <Icon name="gear" className="size-4.5" />

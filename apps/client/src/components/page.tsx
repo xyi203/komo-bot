@@ -25,7 +25,7 @@ export function Page({
     document.title = title + " · " + m.app_name();
   }, [title]);
   return (
-    <section aria-label={title} className="px-8 pt-7 pb-10 max-[600px]:px-4 max-[600px]:pt-4 narrow:pb-[calc(2rem+var(--safe-bottom))]">
+    <section aria-label={title} className="px-8 pt-7 pb-10 max-[600px]:px-4 max-[600px]:pt-4 narrow:pt-[max(1rem,env(safe-area-inset-top))] narrow:pb-[calc(2rem+var(--safe-bottom))]">
       <header hidden={bare} className={cn("mb-6 grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3", !wide && "mx-auto max-w-190")}>
         <HomeLink />
         <div className="col-start-2 min-w-0">

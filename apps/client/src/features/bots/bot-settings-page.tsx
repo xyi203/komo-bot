@@ -43,7 +43,7 @@ export function BotSettingsPage({ id }: { id: string }) {
   return (
     <div className="relative min-h-full pb-[max(3rem,var(--safe-bottom))]">
       <div aria-hidden="true" className="h-36 bg-card narrow:h-28" style={{ backgroundImage: `linear-gradient(120deg, color-mix(in oklab, ${color} 55%, #101012), color-mix(in oklab, ${color} 16%, #101012))` }} />
-      <Link ref={close} to="/bots/$id" params={{ id }} aria-label={m.bot_settings_close()} title={m.bot_settings_close()} className={cn(roundButton, "fixed top-3 right-3 z-20 grid place-items-center")}>
+      <Link ref={close} to="/bots/$id" params={{ id }} aria-label={m.bot_settings_close()} title={m.bot_settings_close()} className={cn(roundButton, "fixed top-[max(0.75rem,env(safe-area-inset-top))] right-3 narrow:right-4 z-20 grid place-items-center")}>
         <Icon name="x" className="size-4.5" />
       </Link>
       <div className="mx-auto max-w-200 px-8 max-[600px]:px-4">

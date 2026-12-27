@@ -34,6 +34,11 @@ final class WebController: UIViewController, WKNavigationDelegate, WKUIDelegate 
         // 网页自己用 safe-area-inset 留边、自己管滚动。
         web.scrollView.contentInsetAdjustmentBehavior = .never
         web.scrollView.bounces = false
+        // iOS 26 起滚动视图默认会把状态栏和底部那一条糊掉，网页的顶栏和左侧列表的圆角会缺一块。
+        if #available(iOS 26.0, *) {
+            web.scrollView.topEdgeEffect.isHidden = true
+            web.scrollView.bottomEdgeEffect.isHidden = true
+        }
         #if DEBUG
         web.isInspectable = true
         #endif

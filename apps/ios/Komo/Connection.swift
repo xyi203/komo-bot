@@ -79,7 +79,7 @@ final class Connection: ObservableObject {
         }
     }
 
-    private func run(_ body: @escaping (Connection) async throws -> Void) {
+    private func run(_ body: @escaping @MainActor (Connection) async throws -> Void) {
         work?.cancel()
         work = Task { [weak self] in
             guard let self else { return }

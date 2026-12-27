@@ -16,7 +16,7 @@ Komo 是 Rust 个人 Agent 框架。`CLAUDE.md` 是本文件的符号链接，�
 | Bot、对话、事项、Worker、自动化、记忆、活动、配置、Agent 策略 | `komo-app/src/` 下对应模块。通过 `komo-app/src/runtime/` 的 hook 和装配代码接入执行引擎 |
 | HTTP、SSE、鉴权、静态资源、Telegram、推送 | `komo-gateway`。handler 解析请求、调用 App、转换响应。App 返回 `OperationError`，Gateway 映射为 `ApiFailure` |
 | 模型适配、工具执行、存储实现 | 分别在 `komo-llm`、`komo-tools`、`komo-store` |
-| CLI 与界面 | `komo` 做命令分发，`komo-client` 负责 HTTP/SSE 与命令输出。网页和桌面壳在 `apps/client/`、`apps/desktop/` |
+| CLI 与界面 | `komo` 做命令分发，`komo-client` 负责 HTTP/SSE 与命令输出。网页、桌面壳和 iPhone 壳在 `apps/client/`、`apps/desktop/`、`apps/ios/` |
 | Task 调度、Agent Loop、检查点、重试与恢复 | `komo-runtime`。保持执行、提交和恢复语义一致 |
 | 共享值类型、Task 状态机、上下文推导、存储契约、跨端协议 | `komo-kernel`。协议在 `src/protocol/`，只改展示时先检查客户端能否用已有字段完成 |
 
@@ -83,6 +83,7 @@ Komo 是 Rust 个人 Agent 框架。`CLAUDE.md` 是本文件的符号链接，�
 | 共享协议 | `cargo test -p komo-kernel --features ts`。需要更新时加 `KOMO_UPDATE_TS=1` 生成 `packages/protocol/src/generated/`，再去掉变量复验并提交生成物 |
 | 网页与共享包 | 根目录用 `pnpm install` 安装依赖，运行 `pnpm lint`、`pnpm typecheck`、`pnpm test`、`pnpm build`。`pnpm dev` 代理到本地 Gateway |
 | 桌面端 | `pnpm desktop:dev` 开发，`pnpm desktop:build` 生成未签名应用做本机冒烟测试，`pnpm desktop:dist` 打包 |
+| iPhone App | `apps/ios/tailnet` 里跑 `go vet ./...`、`go test ./...`。要 macOS 与 Xcode：`apps/ios/scripts/simulator-check.sh` 在模拟器里走完登录到打开网页 |
 | 阶段验收 | `cargo build --timings`，冷编预算 ≤ 60 秒。将结果记入 §13.4，已核实的验收结论写回 §14 |
 | 纯文档 | 检查引用路径、命令与实现是否一致，运行 `git diff --check` |
 

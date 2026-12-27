@@ -1135,5 +1135,10 @@
   "tailscale_https_desc": "在 Tailscale 的网页上同意开启，这里会自动继续。只需要做一次。",
   "tailscale_https_open": "去开启",
   "tailscale_account": "Tailscale 账号",
-  "tailscale_sign_out": "退出登录"
+  "tailscale_sign_out": "退出登录",
+  "nav_filter": "筛选助手",
+  "nav_filter_all": "全部",
+  "nav_filter_waiting": "等你处理",
+  "nav_filter_running": "运行中",
+  "nav_filter_empty": "没有符合的助手"
 }

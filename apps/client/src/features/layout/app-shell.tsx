@@ -15,6 +15,7 @@ import { ViewportDebug } from "@/lib/viewport-debug";
 import { SettingsDialog } from "@/features/settings/settings-dialog";
 import { openSettings, settingsSectionOf } from "@/features/settings/store";
 import { closeDrawer, openDrawer, useDrawer } from "./drawer";
+import { DrawerSidebar } from "./drawer-sidebar";
 import { Sidebar, useSidebarCollapsed } from "./sidebar";
 import { useSwipe } from "./swipe";
 
@@ -91,13 +92,13 @@ function NarrowShell({ children }: { children: ReactNode }) {
   useEffect(() => closeDrawer(), [pathname]);
   const swipe = useSwipe((direction) => (direction === "right" ? openDrawer() : closeDrawer()));
   return (
-    <div data-app-shell {...swipe} className="fixed inset-x-0 top-[var(--app-top,0px)] h-[var(--app-height,100dvh)] overflow-hidden bg-ground">
+    <div data-app-shell {...swipe} className="fixed inset-x-0 top-[var(--app-top,0px)] h-[var(--app-height,100dvh)] overflow-hidden bg-under">
       {/* 点当前这个 bot 地址不变，也要收起来 */}
       <div inert={!open} onClick={(event) => (event.target as Element).closest("a") && closeDrawer()} className={cn("absolute inset-y-0 left-0 flex w-[min(82vw,22rem)] pl-[env(safe-area-inset-left)]", !open && "invisible delay-300 [transition-property:visibility]")}>
-        <Sidebar full />
+        <DrawerSidebar />
       </div>
       {/* 收着时不留 translate：留着的话里面 fixed 的面板会改按这个盒子定位 */}
-      <div className={cn("absolute inset-0 flex flex-col overflow-hidden bg-surface pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] transition-[translate,border-radius] duration-300 ease-out", open && "translate-x-[min(82vw,22rem)] rounded-[32px] shadow-[0_0_0_1px_var(--color-rule)]")}>
+      <div className={cn("absolute inset-0 flex flex-col overflow-hidden bg-surface pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] transition-[translate,border-radius] duration-300 ease-out", open && "translate-x-[min(82vw,22rem)] rounded-[55px] shadow-[0_0_0_1px_var(--color-rule),-8px_0_24px_rgb(0_0_0/0.18)]")}>
         <main inert={open} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain bg-surface">
           {children}
         </main>

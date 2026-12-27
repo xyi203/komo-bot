@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+		<key>UISceneConfigurations</key>
+		<dict>
+			<key>UIWindowSceneSessionRoleApplication</key>
+			<array>
+				<dict>
+					<key>UISceneConfigurationName</key>
+					<string>Default</string>
+					<key>UISceneDelegateClassName</key>
+					<string>$(PRODUCT_MODULE_NAME).SceneDelegate</string>
+				</dict>
+			</array>
+		</dict>
+	</dict>
+	<key>UILaunchScreen</key>
+	<dict>
+		<key>UIColorName</key>
+		<string>LaunchBackground</string>
+	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>和电脑在同一个 Wi-Fi 时直接相连，更快。</string>
+	<key>NSCameraUsageDescription</key>
+	<string>在对话里拍照发给 Komo。</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>在对话里录视频发给 Komo。</string>
+	<key>UIApplicationShortcutItems</key>
+	<array>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>choose</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>换一台电脑</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>desktopcomputer</string>
+		</dict>
+	</array>
+</dict>
+</plist>

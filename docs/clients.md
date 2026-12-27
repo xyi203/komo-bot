@@ -31,7 +31,7 @@ macOS 应用和手机端，需要一套标准的前端栈，以及一份所有�
 | D5 | 网页由谁提供 | Gateway 同源提供 SPA 产物：`/v1/*` 是 API，其余路径先找静态文件，找不到回落 `_shell.html`（已拍板，同 Hermes） | 去掉 `serve.mjs`；浏览器、PWA、手机都只认 Gateway 一个地址（web.md §9 第 1 条）。网页跟 Gateway 一起发布，协议不会错位；同源时 cookie 鉴权可用。不放到 Cloudflare Worker：浏览器反正要连到 Gateway，放在 Worker 上只多一处部署，还会跨域、版本错位 |
 | D6 | 浏览器怎么鉴权 | **（2026-11-14 改写，原配对码方案已删，P21）** OIDC 登录换 cookie：网页没登录时跳 `/auth/login`，Gateway 走 OIDC 授权码 + PKCE 到操作者自建的身份提供方，回调里核对允许名单后种 `komo_session`（`HttpOnly; SameSite=Lax`，公开地址是 https 时带 `Secure`），会话落 `aux.db`、重启不掉；`auth` 层认本机令牌 / 设备令牌（Bearer）与这个 cookie；会改东西的 cookie 请求另外核对 `Origin`（同 `Host` 或等于 `public_url` 的源）。**Host 校验**不变：只接受回环地址、监听地址、`[gateway] trusted_hosts` 与 `public_url` 的主机，其余一律 403（同 DeepSeek Harness）。细节见 §9 | `EventSource` 带不了请求头，cookie 能带；`HttpOnly` 让 JS 拿不到；自己不存密码、不做登录失败限制，那是身份提供方的事。Host 校验挡的是 DNS 重绑定：恶意网页把自己的域名改解析到 `127.0.0.1`，就能以"同源"身份读 Gateway 的响应。不需要鉴权的路由（静态文件、`/healthz`、`/auth/*`）照样暴露，所以 `/auth/*` 里不放任何不经校验就能用的东西。校验只负责放行，鉴权仍靠令牌和 cookie |
 | D7 | macOS | **Electron**（已拍板），用 electron-builder 打包和自动更新；两种连接（2026-11-15）：**本机**（默认，读 `runtime/gateway.json` 的本机令牌，不登录，没在跑就拉起）与**远程**（点「登录」跳系统浏览器走 OIDC，换设备令牌，§4、§9）。2026-11-14 曾按 P20 删掉本机模式，因本机使用离不开 OIDC 配置而加回 | 跟网页同一套代码。见 §4 |
-| D8 | 手机 | 先做 PWA；PWA 不够用时再用 Capacitor 套壳 | 见 §5 |
+| D8 | 手机 | 先做 PWA；要在手机上内置 Tailscale 时用 `apps/ios` 的薄壳（2026-12-27，取代原先的 Capacitor 设想） | 见 §5 |
 | D9 | 多语言 | 新版从第一行界面代码起就走文案表，先做 `zh-CN` 与 `en`；文案表用 Paraglide JS（编译期生成带类型的消息函数）。语言偏好**只存在各端**（已拍板）：浏览器与 PWA 存 `localStorage`，Electron 存在自己的设置里，Capacitor 存在 App 偏好里；没选过就跟系统语言（`zh*` 用中文，其余用英文） | 原型里几百处写死的中文不再搬第二次：C1 迁移一节就抽一节的文案。消息函数带类型，漏翻、键名写错在编译期报错，没用到的文案不进产物。偏好不进 Gateway：语言是看界面的人的事，同一个 Gateway 可以有人用中文、有人用英文；代价是换设备要重选一次 |
 
 ## 3. 共用部分
@@ -98,8 +98,16 @@ macOS 应用和手机端，需要一套标准的前端栈，以及一份所有�
 2. **设备令牌**（2026-11-14 已做服务端，§9）：不再用二维码配对。桌面端 / CLI 走「跳系统浏览器登录再跳回」换一个只属于这台设备的长期令牌，可以单独吊销；令牌哈希与设备清单落在 `aux.db` 的 `auth_sessions`（原先「放进 `config.toml` / `.env`」的设想作废）。手机 PWA 直接用网页的 OIDC 登录。
 3. **PWA**：manifest、图标、service worker。推送用 Web Push：Gateway 拿 VAPID 密钥直接推，不需要自建推送服务。**服务端 2026-11-14 已做（未编译、未对真实推送服务实测）**：`GET /v1/push/key`、`POST` / `DELETE /v1/push/subscriptions`，订阅在 `aux.db` 的 `push_subscriptions`，VAPID 密钥在 `runtime/vapid.json`，加密与签名用 `ring` 手写（`docs/komo_bot.md` §13.1「浏览器推送」）；service worker 与订阅界面在网页一侧。推送要求 https。
    iOS 要先"添加到主屏幕"才能收推送（16.4 起支持）。
-4. **原生壳（按需）**：碰到 PWA 的硬限制再做，比如 iOS 推送不够稳，要分享扩展、小组件、快捷指令，或者要读位置、
-   健康数据（roadmap-muse P5）。用 Capacitor 套同一份 SPA 产物，令牌存钥匙串，原生能力写成插件。
+4. **iPhone App（2026-12-27，`apps/ios/`；真机与真的 Tailscale 未实测）**：薄壳，界面仍是 Gateway 提供的网页，不重写、不打包。
+   它补的是网页做不到的一件事：内置 Tailscale，手机不用另装 Tailscale 应用。
+   - **联网**：`tailnet/` 用 Go 的 `tsnet`，App 自己作为一台设备（`komo-iphone`）加入操作者的 tailnet。只在 App 里联网，不建系统 VPN，
+     所以不要 Network Extension 权限，免费 Apple 账号也能签名。登录在系统浏览器组件里完成，状态存在 App 目录，不进备份。
+   - **打开网页**：`WKWebView` 经本机 SOCKS5 代理访问 `https://<设备名>.<tailnet>.ts.net/`，源、`Host`、`Origin` 都和浏览器一样，Gateway 不用为它开特例，
+     身份只靠 Tailscale 账号。代理要口令，而且只连选中的那台 Komo：手机上别的 App 也连得到回环地址，不能让它们借道。
+   - **找电脑**：在同账号的在线设备里逐台问 `/healthz`，答得出 `protocol_version` 的就是 Komo，不靠设备名。
+   - **后台**：iOS 会收走后台 App 的套接字，回到前台时重绑并在原端口重开代理，网页不用重新加载。App 在后台时不联网，也没有系统通知。
+   - **不用 Capacitor**：没有要打包的网页，也没有插件要用，它只会多一层。
+   - 安装方法与免费账号的限制见 `apps/ios/README.md`。
 
 ## 6. 阶段
 
@@ -109,7 +117,7 @@ macOS 应用和手机端，需要一套标准的前端栈，以及一份所有�
 | C1（**已做**，§6.2） | 按 §3 的顺序逐节迁移，对齐原型；每节的文案同时进中英文两份 | web.md 每一节都有新版对应，且两种语言下都检查过；`apps/web` 与 `serve.mjs` 删除 |
 | C2（**已做**，§6.3；连接部分 2026-11-14 改成登录远程，§9） | Electron 壳（§4） | 签名后的 `.app` 能登录远程 Gateway，通知与托盘可用 |
 | C3 | 远程访问（Tailscale 或 Tunnel，`public_url` / `trusted_hosts`）、设备令牌（服务端 2026-11-14 已做，§9）、PWA 与 Web Push（§5 的 1–3） | iPhone 主屏幕上的 PWA 能聊天、收确认卡推送 |
-| C4 | Capacitor 原生壳（§5 的 4） | 按需 |
+| C4 | iPhone App（§5 的 4） | 装到真机，登录一次后能聊天 |
 
 ### 6.1 C0 实际做了什么（2026-11-02）
 

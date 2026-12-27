@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1b1b1d">
+<title>Komo 自查页</title>
+<style>
+  body { margin: 0; min-height: 100dvh; box-sizing: border-box; padding: calc(env(safe-area-inset-top) + 16px) 20px env(safe-area-inset-bottom); background: #131314; color: #f4f3f0; font: 17px -apple-system; }
+  /* 顶到屏幕边缘的圆角框：状态栏和底部那一条被系统盖了模糊的话，截图里这条线会断。 */
+  body::before { content: ""; position: fixed; inset: 0 0 0 60%; border: 2px solid #f4f3f0; border-right: 0; border-radius: 48px 0 0 48px; pointer-events: none; }
+</style>
+<h2>Komo 自查页</h2>
+<p>这是流水线用的假网页，经内置 Tailscale 打开。</p>
+<pre id="out"></pre>
+<script>
+  localStorage.setItem("check", "1");
+  const report = { secure: isSecureContext, stored: localStorage.getItem("check") === "1", events: 0, outside: null, standalone: innerHeight + "/" + screen.height };
+  // 每次报告只数上次之后收到的事件：从后台回来后事件流没接上，数就是 0，不报。
+  let events = 0;
+  new EventSource("/events").onmessage = () => events++;
+  const image = new Image();
+  image.onload = () => (report.outside = true);
+  image.onerror = () => (report.outside = false);
+  image.src = "https://github.githubassets.com/favicons/favicon.png";
+  setInterval(() => {
+    if (events < 3) return;
+    report.events = events;
+    events = 0;
+    document.getElementById("out").textContent = JSON.stringify(report, null, 2);
+    fetch("/report", { method: "POST", body: JSON.stringify(report) });
+  }, 2500);
+</script>

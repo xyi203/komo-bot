@@ -1,0 +1,308 @@
+// Package tailnet 是 iPhone App 里内置的 Tailscale：App 自己作为一台设备加入操作者的网络，不建系统 VPN。
+//
+// 网页视图的流量经 [Node.Proxy] 给出的本机 SOCKS5 代理出去。代理只肯连 [Node.SetTarget] 指定的那台 Komo，
+// 而且要口令：本机回环地址别的 App 也连得到，不能让它们借道进操作者的网络。
+package tailnet
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"tailscale.com/client/local"
+	"tailscale.com/envknob"
+	"tailscale.com/ipn"
+	"tailscale.com/ipn/ipnstate"
+	"tailscale.com/net/socks5"
+	"tailscale.com/tsnet"
+)
+
+// 找 Komo 时每台设备最多等这么久；离线或没开 443 的设备靠它收场。
+const probeTimeout = 6 * time.Second
+
+// Config 里除 Dir、Hostname 外都只给测试用。
+type Config struct {
+	Dir        string `json:"dir"`
+	Hostname   string `json:"hostname"`
+	ControlURL string `json:"control_url,omitempty"`
+}
+
+// Node 是 App 在 tailnet 里的那台设备。
+type Node struct {
+	srv *tsnet.Server
+	lc  *local.Client
+	// roots 只在测试里设；正式用系统的根证书。
+	roots *x509.CertPool
+
+	mu       sync.Mutex
+	target   string // 代理唯一肯连的 host:port，小写
+	listener net.Listener
+	addr     string // 上一次监听的地址；重开时先试同一个端口，网页视图就不用换代理
+	password string
+}
+
+// Start 启动设备。只有第一次要登录；登录状态存在 cfg.Dir。
+func Start(cfg Config) (*Node, error) {
+	if err := os.MkdirAll(cfg.Dir, 0o700); err != nil {
+		return nil, err
+	}
+	// 不把运行日志传给 Tailscale。
+	envknob.SetNoLogsNoSupport()
+	srv := &tsnet.Server{Dir: cfg.Dir, Hostname: cfg.Hostname, ControlURL: cfg.ControlURL, UserLogf: func(string, ...any) {}}
+	if err := srv.Start(); err != nil {
+		srv.Close()
+		return nil, err
+	}
+	lc, err := srv.LocalClient()
+	if err != nil {
+		srv.Close()
+		return nil, err
+	}
+	secret := make([]byte, 16)
+	if _, err := rand.Read(secret); err != nil {
+		srv.Close()
+		return nil, err
+	}
+	return &Node{srv: srv, lc: lc, password: hex.EncodeToString(secret)}, nil
+}
+
+func (n *Node) Close() error {
+	n.mu.Lock()
+	if n.listener != nil {
+		n.listener.Close()
+	}
+	n.mu.Unlock()
+	return n.srv.Close()
+}
+
+// Status 是登录进行到哪一步。
+type Status struct {
+	// State 是 "starting"、"signed_out"、"needs_approval"（tailnet 要管理员批准新设备）或 "ready"。
+	State string `json:"state"`
+	// AuthURL 是要在浏览器里打开的登录地址，只在 signed_out 时可能有。
+	AuthURL string `json:"auth_url,omitempty"`
+	Login   string `json:"login,omitempty"`
+}
+
+func (n *Node) Status(ctx context.Context) (Status, error) {
+	st, err := n.lc.StatusWithoutPeers(ctx)
+	if err != nil {
+		return Status{}, err
+	}
+	out := Status{State: "starting"}
+	switch st.BackendState {
+	case ipn.Running.String():
+		out.State = "ready"
+		if st.Self != nil {
+			out.Login = st.User[st.Self.UserID].LoginName
+		}
+	case ipn.NeedsLogin.String():
+		out.State, out.AuthURL = "signed_out", st.AuthURL
+	case ipn.NeedsMachineAuth.String():
+		out.State = "needs_approval"
+	}
+	return out, nil
+}
+
+// Login 要一个新的登录地址，过一会儿出现在 [Status.AuthURL] 里。登录到期之后要调它。
+func (n *Node) Login(ctx context.Context) error { return n.lc.StartLoginInteractive(ctx) }
+
+// Logout 把这台设备从 tailnet 里退出，删掉存下的登录状态，并关掉 n；要再用就重新 [Start]。
+//
+// 不留着 n 接着用：退出会把设置清空，再登录时设备名和控制服务器都不对了。
+func (n *Node) Logout(ctx context.Context) error {
+	// 没网时服务器那边退不掉，本机照样清干净；那台设备要到 Tailscale 后台去删。
+	n.lc.Logout(ctx)
+	n.Close()
+	return os.RemoveAll(n.srv.Dir)
+}
+
+// Computer 是一台跑着 Komo 的电脑。
+type Computer struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
+}
+
+// Find 在同一个账号名下的在线设备里找 Komo：`/healthz` 答得出协议版本的就是。
+func (n *Node) Find(ctx context.Context) ([]Computer, error) {
+	st, err := n.lc.Status(ctx)
+	if err != nil {
+		return nil, err
+	}
+	client := n.httpClient()
+	defer client.CloseIdleConnections()
+	var (
+		wg    sync.WaitGroup
+		mu    sync.Mutex
+		found = []Computer{}
+	)
+	for _, host := range candidates(st) {
+		wg.Go(func() {
+			if !isKomo(ctx, client, "https://"+host) {
+				return
+			}
+			name, _, _ := strings.Cut(host, ".")
+			mu.Lock()
+			defer mu.Unlock()
+			found = append(found, Computer{Name: name, URL: "https://" + host + "/"})
+		})
+	}
+	wg.Wait()
+	slices.SortFunc(found, func(a, b Computer) int { return strings.Compare(a.Name, b.Name) })
+	return found, nil
+}
+
+func (n *Node) httpClient() *http.Client {
+	return &http.Client{
+		Timeout:   probeTimeout,
+		Transport: &http.Transport{DialContext: n.srv.Dial, TLSClientConfig: &tls.Config{RootCAs: n.roots}},
+		// 被转去登录页的不是能直接用的 Komo。
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+// candidates 是同一个账号的在线设备。带标签的设备不属于任何人，别人共享过来的设备账号不同，都不算。
+func candidates(st *ipnstate.Status) []string {
+	var hosts []string
+	if st.Self == nil {
+		return hosts
+	}
+	for _, peer := range st.Peer {
+		if !peer.Online || peer.UserID != st.Self.UserID || (peer.Tags != nil && peer.Tags.Len() > 0) {
+			continue
+		}
+		if host := strings.TrimSuffix(peer.DNSName, "."); host != "" {
+			hosts = append(hosts, host)
+		}
+	}
+	slices.Sort(hosts)
+	return hosts
+}
+
+func isKomo(ctx context.Context, client *http.Client, base string) bool {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/healthz", nil)
+	if err != nil {
+		return false
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	var health struct {
+		ProtocolVersion *int `json:"protocol_version"`
+	}
+	err = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&health)
+	return resp.StatusCode == http.StatusOK && err == nil && health.ProtocolVersion != nil
+}
+
+// SetTarget 指定代理肯连的那台 Komo，比如 "https://yis-macbook-komo.example.ts.net/"。
+func (n *Node) SetTarget(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return err
+	}
+	if u.Scheme != "https" || u.Hostname() == "" {
+		return errors.New("地址要以 https:// 开头")
+	}
+	port := u.Port()
+	if port == "" {
+		port = "443"
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.target = strings.ToLower(net.JoinHostPort(u.Hostname(), port))
+	return nil
+}
+
+func (n *Node) dialTarget(ctx context.Context, network, addr string) (net.Conn, error) {
+	n.mu.Lock()
+	target := n.target
+	n.mu.Unlock()
+	if target == "" || subtle.ConstantTimeCompare([]byte(strings.ToLower(addr)), []byte(target)) != 1 {
+		return nil, fmt.Errorf("代理只连 Komo，不连 %s", addr)
+	}
+	return n.srv.Dial(ctx, network, addr)
+}
+
+// ProxyInfo 是网页视图要用的本机 SOCKS5 代理。
+type ProxyInfo struct {
+	Host     string `json:"host"`
+	Port     int    `json:"port"`
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+// Proxy 返回代理，没有或已经断掉就重开。
+//
+// App 退到后台一阵子，iOS 会收走监听的套接字，所以每次回到前台都要调一次。重开时尽量用回原来的端口。
+func (n *Node) Proxy() (ProxyInfo, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.listener == nil || !alive(n.addr) {
+		if err := n.listen(); err != nil {
+			return ProxyInfo{}, err
+		}
+	}
+	tcp := n.listener.Addr().(*net.TCPAddr)
+	return ProxyInfo{Host: tcp.IP.String(), Port: tcp.Port, Username: "komo", Password: n.password}, nil
+}
+
+func (n *Node) listen() error {
+	if n.listener != nil {
+		n.listener.Close()
+		n.listener = nil
+	}
+	var (
+		ln  net.Listener
+		err = errors.New("还没有用过的端口")
+	)
+	if n.addr != "" {
+		ln, err = net.Listen("tcp", n.addr)
+	}
+	if err != nil {
+		if ln, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
+			return err
+		}
+	}
+	n.listener, n.addr = ln, ln.Addr().String()
+	server := &socks5.Server{Logf: func(string, ...any) {}, Dialer: n.dialTarget, Username: "komo", Password: n.password}
+	go server.Serve(ln)
+	return nil
+}
+
+// alive 要等到 SOCKS5 握手的回话才算数：套接字被收走后，端口可能还连得上，只是没人应。
+func alive(addr string) bool {
+	conn, err := net.DialTimeout("tcp", addr, time.Second)
+	if err != nil {
+		return false
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(time.Second))
+	if _, err := conn.Write([]byte{5, 1, 2}); err != nil {
+		return false
+	}
+	reply := make([]byte, 2)
+	_, err = io.ReadFull(conn, reply)
+	return err == nil && reply[0] == 5 && reply[1] == 2
+}
+
+// Resume 在 App 回到前台时调：后台时 iOS 收走了 UDP 套接字、网络也可能换过，重绑并重新探路。
+func (n *Node) Resume(ctx context.Context) error {
+	return errors.Join(n.lc.DebugAction(ctx, "rebind"), n.lc.DebugAction(ctx, "restun"))
+}

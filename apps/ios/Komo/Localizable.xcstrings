@@ -1,0 +1,193 @@
+{
+  "sourceLanguage": "zh-Hans",
+  "strings": {
+    "正在连接": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connecting"
+          }
+        }
+      }
+    },
+    "正在找你的电脑": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Looking for your computer"
+          }
+        }
+      }
+    },
+    "连上你的 Komo": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect to your Komo"
+          }
+        }
+      }
+    },
+    "用电脑上 Komo 登录的那个 Tailscale 账号登录，只要一次，手机不用另装 Tailscale。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign in with the Tailscale account Komo uses on your computer. You only do this once, and you don't need the Tailscale app."
+          }
+        }
+      }
+    },
+    "登录 Tailscale": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign in to Tailscale"
+          }
+        }
+      }
+    },
+    "等管理员批准": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for approval"
+          }
+        }
+      }
+    },
+    "你的 Tailscale 网络要先批准新设备。在 Tailscale 后台批准后，这里会自动继续。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your Tailscale network has to approve new devices. Approve this one in the Tailscale admin console and this screen will continue by itself."
+          }
+        }
+      }
+    },
+    "没找到 Komo": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Komo not found"
+          }
+        }
+      }
+    },
+    "确认电脑开着，Komo 的“设置 › 通用 › 用手机访问”已打开，两边登录的是同一个 Tailscale 账号。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check that your computer is on, that phone access is turned on in Komo under Settings › General, and that both use the same Tailscale account."
+          }
+        }
+      }
+    },
+    "再找一次": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Look again"
+          }
+        }
+      }
+    },
+    "打开哪一台": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Which computer?"
+          }
+        }
+      }
+    },
+    "连不上 Komo": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Can't reach Komo"
+          }
+        }
+      }
+    },
+    "再试一次": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Try again"
+          }
+        }
+      }
+    },
+    "换一台电脑": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch computer"
+          }
+        }
+      }
+    },
+    "退出 Tailscale 登录": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign out of Tailscale"
+          }
+        }
+      }
+    },
+    "电脑上的 Komo 没让这个账号进。两边要登录同一个 Tailscale 账号。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Komo on your computer didn't let this account in. Both sides need the same Tailscale account."
+          }
+        }
+      }
+    },
+    "电脑上的 Komo 还没准备好，过一会儿再试。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Komo on your computer isn't ready yet. Try again in a moment."
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

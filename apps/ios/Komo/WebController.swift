@@ -1,0 +1,118 @@
+import Network
+import UIKit
+import WebKit
+
+/// 占满屏幕的 Komo 网页。只有去 Komo 那台电脑的流量走内置代理，网页里别的地址照常直连。
+final class WebController: UIViewController, WKNavigationDelegate, WKUIDelegate {
+    var onFailure: ((String) -> Void)?
+
+    private let url: URL
+    private let web: WKWebView
+    private var watching: NSKeyValueObservation?
+
+    init(url: URL, proxy: Tailnet.Proxy) {
+        self.url = url
+        var route = ProxyConfiguration(socksv5Proxy: .hostPort(host: .init(proxy.host), port: .init(rawValue: proxy.port)!))
+        route.applyCredential(username: proxy.username, password: proxy.password)
+        route.matchDomains = [url.host() ?? ""]
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .default()
+        configuration.websiteDataStore.proxyConfigurations = [route]
+        configuration.allowsInlineMediaPlayback = true
+        web = WKWebView(frame: .zero, configuration: configuration)
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func loadView() {
+        web.navigationDelegate = self
+        web.uiDelegate = self
+        web.isOpaque = false
+        web.backgroundColor = .komoSurface
+        // 网页自己用 safe-area-inset 留边、自己管滚动。
+        web.scrollView.contentInsetAdjustmentBehavior = .never
+        web.scrollView.bounces = false
+        #if DEBUG
+        web.isInspectable = true
+        #endif
+        view = web
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        watching = web.observe(\.themeColor) { [weak self] _, _ in
+            DispatchQueue.main.async { self?.setNeedsStatusBarAppearanceUpdate() }
+        }
+        web.load(URLRequest(url: url))
+    }
+
+    /// 网页切换浅色时会改 `theme-color`；它默认是深色。
+    override var preferredStatusBarStyle: UIStatusBarStyle {
+        var white: CGFloat = 0
+        web.themeColor?.getWhite(&white, alpha: nil)
+        return white > 0.5 ? .darkContent : .lightContent
+    }
+
+    // MARK: 链接
+
+    private func isKomo(_ target: URL?) -> Bool {
+        target?.scheme == url.scheme && target?.host() == url.host() && target?.port == url.port
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+        guard let target = action.request.url, action.targetFrame?.isMainFrame == true, !isKomo(target), target.scheme != "about" else { return .allow }
+        await UIApplication.shared.open(target)
+        return .cancel
+    }
+
+    /// 新窗口：外面的地址交给系统浏览器；Komo 自己的系统浏览器连不到，在上面盖一层打开。
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        guard let target = action.request.url else { return nil }
+        if isKomo(target) {
+            present(UINavigationController(rootViewController: PopupController(url: target, configuration: web.configuration)), animated: true)
+        } else {
+            UIApplication.shared.open(target)
+        }
+        return nil
+    }
+
+    // MARK: 出错
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        // 取消不算：点外部链接、连续跳转都会走到这里。
+        let error = error as NSError
+        if error.domain == NSURLErrorDomain, error.code == NSURLErrorCancelled { return }
+        if error.domain == "WebKitErrorDomain", error.code == 102 { return }
+        onFailure?(error.localizedDescription)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+        if response.isForMainFrame, let http = response.response as? HTTPURLResponse, http.statusCode == 403 || http.statusCode >= 500 {
+            onFailure?(http.statusCode == 403
+                ? String(localized: "电脑上的 Komo 没让这个账号进。两边要登录同一个 Tailscale 账号。")
+                : String(localized: "电脑上的 Komo 还没准备好，过一会儿再试。"))
+            return .cancel
+        }
+        return .allow
+    }
+
+    /// 后台时 iOS 可能收走网页进程，不重新加载就是一片空白。
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        webView.reload()
+    }
+}
+
+private final class PopupController: UIViewController {
+    init(url: URL, configuration: WKWebViewConfiguration) {
+        super.init(nibName: nil, bundle: nil)
+        let web = WKWebView(frame: .zero, configuration: configuration)
+        web.load(URLRequest(url: url))
+        view = web
+        navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in self?.dismiss(animated: true) })
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+}

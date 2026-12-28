@@ -927,6 +927,15 @@ impl KomoClient {
             .await
     }
 
+    /// `session` 给了只列那个会话能用的。
+    pub async fn vault(&self, session: Option<&SessionId>) -> ClientResult<VaultResponse> {
+        let params: Vec<(&str, String)> = session
+            .map(|session| ("session", session.to_string()))
+            .into_iter()
+            .collect();
+        self.get_with("/v1/vault", &params).await
+    }
+
     pub async fn item_ask(
         &self,
         item: &ItemId,

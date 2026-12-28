@@ -119,6 +119,10 @@ pub enum GoalCommand {
         /// 推荐项：写某个选项的原文。
         #[arg(long, requires = "ask")]
         recommend: Option<String>,
+        /// 向用户要一个密钥：写它在保险库里的名字（如 GITHUB_TOKEN），不给选项。用户在网页的卡片里直接存进
+        /// 保险库，你拿到的只是「存好了」或「先不给」。
+        #[arg(long, value_name = "NAME", requires = "ask", conflicts_with_all = ["options", "recommend"])]
+        secret: Option<String>,
         /// 撤掉这条还没答的问题（如 q1），换成这一条。
         #[arg(long, value_name = "QUESTION", requires = "ask")]
         replace: Option<String>,
@@ -230,8 +234,9 @@ pub async fn goal(client: &KomoClient, action: GoalCommand) -> Outcome {
             ask: Some(question),
             options,
             recommend,
+            secret,
             replace,
-        } => ask(client, &id, question, options, recommend, replace).await,
+        } => ask(client, &id, question, options, recommend, secret, replace).await,
         GoalCommand::Comment { id, .. } => note(client, &id).await,
         GoalCommand::Done {
             target,
@@ -332,10 +337,17 @@ async fn ask(
     question: String,
     options: Vec<String>,
     recommend: Option<String>,
+    secret: Option<String>,
     replace: Option<String>,
 ) -> Outcome {
+    let asked = (id, &question, &options, &recommend, &replace);
     let request = ItemAskRequest {
-        request_key: command_key(&(id, &question, &options, &recommend, &replace))?,
+        // 不要密钥的问题，请求键和加它之前一样：升级前后重发仍是同一条。
+        request_key: match &secret {
+            None => command_key(&asked)?,
+            Some(secret) => command_key(&(asked, secret))?,
+        },
+        secret,
         question,
         options,
         recommend,

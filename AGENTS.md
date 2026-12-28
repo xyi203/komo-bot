@@ -104,6 +104,7 @@ Komo 是 Rust 个人 Agent 框架。`CLAUDE.md` 是本文件的符号链接，�
 
 - 命令与生命周期见 `docs/komo_bot.md` §3 和 `komo <子命令> --help`。架构和 App 验收见 `docs/crate.md` §4、§6。
 - 写代码的任务的沙箱见 `docs/sandbox.md`。宿主不能直接在任务的代码副本里跑 git 或按路径读文件，做法在 §2、§3。
+- 保险库（给 Bot 用的密钥）见 `docs/vault.md`。密钥的值不进日志、记录、错误信息和任何接口的响应。
 - 事项、自动化、Worker 和后台作业以 `docs/slim.md` 为准，优先于 `docs/monitor.md`、`docs/redesign*.md` 中的旧方案。
 - 会话树和读写优化见 `docs/session-tree.md`、`docs/session-optimization.md`。工具见 `docs/codemode.md`、`docs/codemode-bash.md`、`docs/mcp.md`。
 - Agent 装配见 `komo-app/src/agent/`，记忆后端见 `komo-app/src/memory/`。旧文档中的 Gateway 路径可能已迁入 App。

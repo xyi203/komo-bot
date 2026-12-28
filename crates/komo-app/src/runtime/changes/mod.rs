@@ -32,6 +32,7 @@ use komo_kernel::types::resource::TargetRef;
 use komo_kernel::types::tool::{
     ToolContext, ToolDefinition, ToolError, ToolExposure, ToolNamespace, ToolOutput,
 };
+use komo_tools::vault::MaskedWriter;
 use tokio::sync::Notify;
 
 use git::{Repo, Store};
@@ -513,7 +514,7 @@ fn labels(abs: &Path, cwd: &Path, repo: Option<&Repo>, home: Option<&Path>) -> (
 // ---------------------------------------------------------------- 工具外面包一层
 
 /// 包在每个工具外面：执行之前先让记录器开这一轮（拍基线），写目标先存一份改前的整文件，
-/// 再交给原工具。记录器出什么事都不影响工具本身。
+/// 再交给原工具。记录器出什么事都不影响工具本身。工具交出来的东西过一遍保险库的遮挡（`docs/vault.md` §4）。
 pub struct Recording {
     inner: Arc<dyn Tool>,
     state: Weak<crate::App>,
@@ -567,7 +568,18 @@ impl Tool for Recording {
                 }
             }
         }
-        self.inner.execute(plan, ctx, sink).await
+        // 写进结果的先遮掉保险库里的值：命令可能把它写进了文件，再用别的工具读出来。
+        let Some(state) = self.state.upgrade() else {
+            return self.inner.execute(plan, ctx, sink).await;
+        };
+        let masker = state.vault.masker();
+        drop(state);
+        let mut masked = MaskedWriter::new(sink, &masker);
+        let result = self.inner.execute(plan, ctx, &mut masked).await;
+        masked.finish().await.map_err(|error| ToolError::Failed {
+            message: error.to_string(),
+        })?;
+        masker.outcome(result)
     }
 
     fn replay(&self) -> Replay {

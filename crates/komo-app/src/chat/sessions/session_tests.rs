@@ -1485,6 +1485,7 @@ mod task_list {
             goals: Vec::new(),
             workdir: None,
             keep_secs: None,
+            secrets: Vec::new(),
             session: None,
         };
         let root = record.root_conversation;

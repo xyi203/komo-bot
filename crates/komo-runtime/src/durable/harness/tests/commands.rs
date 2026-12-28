@@ -36,6 +36,7 @@ fn spawn_request(prompt: &str, title: &str) -> task::Request {
         item: None,
         workdir: None,
         keep_secs: None,
+        secrets: Vec::new(),
     }
 }
 
@@ -266,6 +267,7 @@ async fn a_command_line_follow_up_reaches_only_a_worker_this_session_started() {
         item: None,
         workdir: None,
         keep_secs: None,
+        secrets: Vec::new(),
     };
 
     let sent = world

@@ -31,6 +31,7 @@ use super::process::{ChildRegistration, ChildSpec, Driven, ProcessError, run_chi
 use super::protect::Protected;
 use super::{normalized, parse_args, plan_time};
 use crate::jail::{Jail, Jails};
+use crate::vault::{Masker, SecretEnv, SecretSource};
 
 /// 一条命令默认跑多久。
 pub const DEFAULT_TIMEOUT_SECS: u64 = 120;
@@ -54,6 +55,9 @@ pub struct BashArgs {
     pub cwd: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<u64>,
+    /// 要用的保险库密钥的名字。计划会落盘，所以这里只有名字，值在起进程时才取。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secrets: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +149,8 @@ pub struct BashTool {
     detach: Option<Arc<DetachSlot>>,
     /// 写代码的任务的沙箱（`docs/sandbox.md`）：工作目录是任务的代码副本时换成它，不看上面的档位。
     jails: Option<Jails>,
+    /// 保险库（`docs/vault.md`）。`None` = 没有接，点名要密钥的命令报错。
+    vault: Option<Arc<dyn SecretSource>>,
 }
 
 /// 用 bwrap 按 Agent 的沙箱档位包一层再跑命令（`docs/lean.md` §2.3）。
@@ -362,7 +368,35 @@ impl BashTool {
             komo_home: None,
             detach: None,
             jails: None,
+            vault: None,
         }
+    }
+
+    pub fn with_vault(mut self, vault: Arc<dyn SecretSource>) -> Self {
+        self.vault = Some(vault);
+        self
+    }
+
+    fn masker(&self) -> Arc<Masker> {
+        self.vault
+            .as_ref()
+            .map(|vault| vault.masker())
+            .unwrap_or_default()
+    }
+
+    async fn secrets(&self, ctx: &ToolContext, names: &[String]) -> Result<SecretEnv, ToolError> {
+        if names.is_empty() {
+            return Ok(SecretEnv::default());
+        }
+        let Some(vault) = &self.vault else {
+            return Err(ToolError::Failed {
+                message: "这里没有接保险库，用不了 secrets".into(),
+            });
+        };
+        vault
+            .reveal(ctx, names)
+            .await
+            .map_err(|message| ToolError::Failed { message })
     }
 
     pub fn jailing(mut self, jails: Jails) -> Self {
@@ -435,6 +469,8 @@ impl BashTool {
             args,
             cwd,
             env,
+            secrets: SecretEnv::default(),
+            masker: self.masker(),
             timeout,
             output_limit: u64::MAX,
             register: None,
@@ -458,14 +494,17 @@ impl Tool for BashTool {
                  跑完时退出码和输出尾部会作为一条消息交回这个会话。拿到「已转后台」就先回复用户、结束这一轮\
                  ——别 sleep 等它，也别再发命令去查；要停用 komo bg stop <id>。\n\
                  要接着做一串事、最后给结论用 komo worker start 派 worker。\n\
-                 你自己就是后台任务时不会转后台，也可以 sleep 轮询，照常在这里等。"
+                 你自己就是后台任务时不会转后台，也可以 sleep 轮询，照常在这里等。\n\
+                 命令要用密钥（发版、登录别的服务）时在 secrets 里写名字，值会放进这条命令的同名环境变量，\
+                 命令里写 \"$名字\"；有哪些用 komo vault list 查。值在输出里会被遮掉，别去打印它，也别写进文件。"
                     .into(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
                     "command": { "type": "string", "description": "要执行的命令，交给 bash -c（没有 bash 的机器上是 /bin/sh -c）" },
                     "cwd": { "type": "string", "description": "工作目录；相对路径按会话工作目录解析" },
-                    "timeout_secs": { "type": "integer", "minimum": 1, "description": "时限，秒，按预计时长给足；省略 = 120，上限是 [execution] call_timeout_secs。到点终止进程组（转到后台之后同样从调用开始算）" }
+                    "timeout_secs": { "type": "integer", "minimum": 1, "description": "时限，秒，按预计时长给足；省略 = 120，上限是 [execution] call_timeout_secs。到点终止进程组（转到后台之后同样从调用开始算）" },
+                    "secrets": { "type": "array", "items": { "type": "string" }, "description": "这条命令要用的保险库密钥的名字，如 [\"GITHUB_TOKEN\"]" }
                 },
                 "required": ["command"],
                 "additionalProperties": false
@@ -479,7 +518,9 @@ impl Tool for BashTool {
         ctx: &ToolContext,
     ) -> Result<ExecutionPlan, ToolError> {
         let args: BashArgs = parse_args(args, "bash")?;
-        if ctx.look_around && check_look_around_command(&args.command).is_err() {
+        if ctx.look_around
+            && (!args.secrets.is_empty() || check_look_around_command(&args.command).is_err())
+        {
             return Err(ToolError::Failed {
                 message: LOOK_AROUND_REFUSAL.into(),
             });
@@ -512,6 +553,7 @@ impl Tool for BashTool {
             .map_or(self.default_timeout, Duration::from_secs)
             .min(ctx.call_timeout);
 
+        let secrets = self.secrets(ctx, &args.secrets).await?;
         let roots = writable_roots(ctx);
         let ro_roots = read_only_roots(ctx);
         let jail = self.jail(ctx, &cwd)?;
@@ -541,6 +583,8 @@ impl Tool for BashTool {
             env: jail
                 .as_ref()
                 .map_or_else(|| self.environment(ctx), Jail::env),
+            secrets,
+            masker: self.masker(),
             timeout,
             output_limit: self.output_limit,
             register: self.register.clone(),
@@ -1343,6 +1387,111 @@ mod tests {
             stopped: stopped.clone(),
         }));
         (BashTool::new().detaching(slot), rx, stopped)
+    }
+
+    const SECRET: &str = "fake-secret-0123456789";
+
+    /// 只认 `TOKEN` 的保险库。
+    struct OneSecret;
+
+    #[async_trait]
+    impl SecretSource for OneSecret {
+        async fn reveal(&self, _: &ToolContext, names: &[String]) -> Result<SecretEnv, String> {
+            match names.iter().find(|name| *name != "TOKEN") {
+                Some(name) => Err(format!("没有 {name}")),
+                None => Ok(SecretEnv::new([("TOKEN".to_owned(), SECRET.to_owned())])),
+            }
+        }
+
+        fn masker(&self) -> Arc<Masker> {
+            Arc::new(Masker::new(&[("TOKEN".to_owned(), SECRET.to_owned())]))
+        }
+    }
+
+    async fn run_with_vault(
+        args: serde_json::Value,
+    ) -> (ExecutionPlan, Result<ToolOutput, ToolError>, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = context(dir.path());
+        let tool = BashTool::new().with_vault(Arc::new(OneSecret));
+        let mut sink = writer(&ctx);
+        let plan = tool.prepare(args, &ctx).await.unwrap();
+        let result = tool.execute(plan.clone(), &ctx, &mut sink).await;
+        let stored = String::from_utf8(sink.stdout).unwrap();
+        (plan, result, stored)
+    }
+
+    /// 命令真的拿到了值，而落盘的、交给模型的、计划里的都没有它，哪怕它分两次打印出来。
+    #[tokio::test]
+    async fn a_named_secret_reaches_the_command_but_not_its_output_or_plan() {
+        let (plan, result, stored) = run_with_vault(serde_json::json!({
+            "command": "echo ${#TOKEN}; printf %s \"${TOKEN%6789}\"; sleep 0.3; echo 6789; echo \"$TOKEN\" >&2",
+            "secrets": ["TOKEN"],
+        }))
+        .await;
+        let output = result.unwrap();
+        assert_eq!(
+            shell_result(&output).stdout_excerpt,
+            format!("{}\n［TOKEN 已遮掉］\n", SECRET.len())
+        );
+        for text in [
+            serde_json::to_string(&plan).unwrap(),
+            serde_json::to_string(&output).unwrap(),
+            stored,
+        ] {
+            assert!(!text.contains("fake-secret"), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_command_that_does_not_name_a_secret_does_not_get_it() {
+        let (_, result, _) =
+            run_with_vault(serde_json::json!({ "command": "echo [$TOKEN]" })).await;
+        assert_eq!(shell_result(&result.unwrap()).stdout_excerpt, "[]\n");
+        let (_, result, stored) = run_with_vault(
+            serde_json::json!({ "command": "echo ran", "secrets": ["TOKEN", "OTHER"] }),
+        )
+        .await;
+        assert!(result.unwrap_err().to_string().contains("OTHER"));
+        assert_eq!(stored, "", "拿不到就不跑");
+    }
+
+    #[tokio::test]
+    async fn output_after_detaching_is_masked_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = context(dir.path());
+        ctx.detach_after = Some(Duration::from_millis(400));
+        let (tool, done, _) = adopting();
+        let tool = tool.with_vault(Arc::new(OneSecret));
+        let mut sink = writer(&ctx);
+        // 转后台的那一刻，值刚好打印了一半。
+        let command = "printf %s \"${TOKEN%6789}\"; sleep 1; echo 6789; echo \"$TOKEN\"";
+        let args = serde_json::json!({ "command": command, "secrets": ["TOKEN"] });
+        let plan = tool.prepare(args, &ctx).await.unwrap();
+        let output = tool.execute(plan, &ctx, &mut sink).await.unwrap();
+        assert!(shell_result(&output).detached.is_some());
+        assert!(
+            !serde_json::to_string(&output)
+                .unwrap()
+                .contains("fake-secret")
+        );
+        let outcome = done.await.unwrap();
+        assert_eq!(
+            outcome.stdout_excerpt,
+            "［TOKEN 已遮掉］\n［TOKEN 已遮掉］\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn looking_around_cannot_use_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = context(dir.path());
+        ctx.look_around = true;
+        let tool = BashTool::new().with_vault(Arc::new(OneSecret));
+        let ok = serde_json::json!({ "command": "git status" });
+        tool.prepare(ok, &ctx).await.unwrap();
+        let refused = serde_json::json!({ "command": "git status", "secrets": ["TOKEN"] });
+        assert!(tool.prepare(refused, &ctx).await.is_err());
     }
 
     /// 跑过阈值：这次调用立刻带着「已转后台」收尾（不等命令），进程接着在接手方手里跑完，

@@ -13,3 +13,4 @@ pub mod mcp_auth;
 pub mod recovery;
 pub mod spawn;
 pub mod tools;
+pub mod vault;

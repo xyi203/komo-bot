@@ -153,6 +153,7 @@ fn push(
         body,
         options: extra.note.options.clone(),
         recommend: extra.note.recommend.clone(),
+        secret: extra.note.secret.clone(),
         answer_of: extra.note.answer_of.clone(),
         session,
         created_at: clock(at),
@@ -184,6 +185,7 @@ fn blank(key: Option<String>) -> Stored {
             body: String::new(),
             options: Vec::new(),
             recommend: None,
+            secret: None,
             answer_of: None,
             session: None,
             created_at: Timestamp::UNIX_EPOCH,
@@ -270,6 +272,8 @@ pub struct Ask {
     pub question: String,
     pub options: Vec<String>,
     pub recommend: Option<String>,
+    /// 要的是保险库里的这个密钥（那时没有选项）。
+    pub secret: Option<String>,
     /// 撤掉这条还没答的，换成这一条。
     pub replace: Option<String>,
 }
@@ -381,6 +385,7 @@ pub async fn item_ask(
                 let mut stored = blank(Some(key));
                 stored.note.options = ask.options;
                 stored.note.recommend = ask.recommend;
+                stored.note.secret = ask.secret;
                 stored.asker = Some(who.conversation);
                 stored.run = Some(who.run);
                 let note = push(
@@ -578,6 +583,7 @@ mod tests {
 
     fn ask(question: &str, replace: Option<&str>) -> Ask {
         Ask {
+            secret: None,
             author: "agent:sess-1".into(),
             session: SessionId::from_raw("sess-1"),
             question: question.into(),

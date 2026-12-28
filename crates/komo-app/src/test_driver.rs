@@ -549,6 +549,7 @@ mod tests {
                 worktree: false,
                 cwd: None,
                 keep_secs: None,
+                secrets: Vec::new(),
             })
             .await
             .expect("start worker");
@@ -694,6 +695,7 @@ mod tests {
             .ask(
                 item.id.clone(),
                 ItemAskRequest {
+                    secret: None,
                     question: "是否现在放量？".into(),
                     options: vec!["放量".into(), "先等".into()],
                     recommend: Some("放量".into()),

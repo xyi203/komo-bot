@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 长按图标的「换一台电脑」：网页占满整个屏幕，外壳自己的操作只能从这里进。 -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="choose"
+        android:icon="@mipmap/icon"
+        android:shortcutShortLabel="@string/switch_computer">
+        <intent
+            android:action="dev.komo.android.CHOOSE"
+            android:targetClass="dev.komo.android.MainActivity"
+            android:targetPackage="dev.komo.android" />
+    </shortcut>
+</shortcuts>

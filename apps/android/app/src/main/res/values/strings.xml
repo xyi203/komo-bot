@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="connecting">Connecting</string>
+    <string name="searching">Looking for your computer</string>
+    <string name="sign_in_title">Connect to your Komo</string>
+    <string name="sign_in_detail">Sign in with the same Tailscale account Komo uses on your computer. You only do this once, and you don’t need the Tailscale app on your phone.</string>
+    <string name="sign_in">Sign in to Tailscale</string>
+    <string name="approval_title">Waiting for approval</string>
+    <string name="approval_detail">Your Tailscale network approves new devices first. Approve this one in the Tailscale admin console and this screen continues by itself.</string>
+    <string name="none_title">Komo not found</string>
+    <string name="none_detail">Check that your computer is on, that phone access is turned on in Komo under Settings › General, and that both use the same Tailscale account.</string>
+    <string name="search_again">Look again</string>
+    <string name="choose_title">Which computer?</string>
+    <string name="failed_title">Can’t reach Komo</string>
+    <string name="retry">Try again</string>
+    <string name="switch_computer">Switch computer</string>
+    <string name="sign_out">Sign out of Tailscale</string>
+    <string name="forbidden">Komo on your computer didn’t let this account in. Both sides need the same Tailscale account.</string>
+    <string name="not_ready">Komo on your computer isn’t ready yet. Try again in a moment.</string>
+    <string name="unreachable">Your computer may be asleep, or your phone is offline. (%1$s)</string>
+    <string name="webview_old">Android System WebView on this phone is too old. Update it, then open Komo again.</string>
+    <string name="no_browser">No app can open this link.</string>
+</resources>

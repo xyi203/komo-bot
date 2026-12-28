@@ -1,7 +1,8 @@
-// capi 把 tailnet 包成给 Swift 用的 C 函数，编成静态库（../../scripts/build-tailnet.sh）。
+// capi 把 tailnet 包成C 函数。iPhone App 编成静态库（apps/ios/scripts/build-tailnet.sh），
+// 安卓 App 编成动态库，再由 jni_android.c 转给 Kotlin（apps/android/scripts/build-tailnet.sh）。
 //
 // 每个函数都返回一段 JSON：成功是 {"ok": …}，失败是 {"error": "…"}；用完要交给 KomoTailnetFree。
-// 除 KomoTailnetFree 外都可能等网络，Swift 那边不要在主线程调。
+// 除 KomoTailnetFree 外都可能等网络，App 那边不要在主线程调。
 package main
 
 // #include <stdlib.h>

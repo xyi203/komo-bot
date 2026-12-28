@@ -154,8 +154,15 @@ class Connection(private val context: Context) {
         fun waitUntilReady(): Boolean {
             var asked = false
             var waited = 0
+            var failures = 0
             while (true) {
-                val status = Tailnet.status()
+                val status = try {
+                    Tailnet.status().also { failures = 0 }
+                } catch (error: Tailnet.Failure) {
+                    // 手机刚醒来时偶尔答得慢，一次超时不算连不上。
+                    if (++failures > 5) throw error
+                    Tailnet.Status(Tailnet.State.STARTING, null)
+                }
                 when (status.state) {
                     Tailnet.State.READY -> return asked.also { check() }
                     Tailnet.State.STARTING -> {}

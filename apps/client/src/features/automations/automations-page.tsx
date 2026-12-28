@@ -3,15 +3,13 @@ import {
   deleteAutomation,
   keys,
   runAutomation,
-  setLookAround,
-  setTidyUp,
   useAutomation,
   useAutomationRuns,
   useAutomations,
   useBots,
   uuid,
 } from "@komo/api";
-import type { AutomationSummary, BotRow, LookAroundFrequency } from "@komo/protocol";
+import type { AutomationSummary, BotRow } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useMemo, useState, type FormEvent, type ReactNode } from "react";
@@ -33,27 +31,19 @@ import {
   Pill,
   rowClass,
   SectionTitle,
-  Select,
   SubHeading,
   Textarea,
   TextButton,
 } from "@/features/items/parts";
-import { browserZone, CronRunRow, ScheduleFields, Switch } from "./schedule-fields";
+import { browserZone, CronRunRow, ScheduleFields } from "./schedule-fields";
 import { scheduleText } from "@/lib/cron-text";
 import { useNow } from "@/lib/hooks";
 import { exprOf, nextSlot, parseSchedule, slotLabel, type ScheduleFreq } from "./schedule";
 import { errorText } from "@/lib/errors";
-import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 
 const ROW = "grid grid-cols-[20px_minmax(0,1fr)_auto] items-start gap-x-3";
-// 内置的默认提示（同 Gateway look_around.rs 的 summary_prompt）；2026-12-10 前写的是「待主人处理」，旧定时同步前两种都认。
-const DEFAULT_LOOK_AROUND_PROMPTS = [
-  "主动看看：检查待用户处理、卡住检查、未答问题与闲置 Item",
-  "主动看看：检查待主人处理、卡住检查、未答问题与闲置 Item",
-];
-
 function splitCronSchedule(raw: string): { expr: string; tz: string } | null {
   const trimmed = raw.trim();
   const match = /^(.+?)\s+([A-Za-z_][A-Za-z0-9_/+.-]*)$/.exec(trimmed);
@@ -65,7 +55,6 @@ function splitCronSchedule(raw: string): { expr: string; tz: string } | null {
 
 function formatAutomationSchedule(item: AutomationSummary): string {
   if (item.kind === "once") return formatWhen(item.next ?? item.schedule) || item.schedule;
-  if (item.kind === "built-in" && item.id.startsWith("tidy-up:")) return m.automation_tidy_schedule();
   if (item.schedule.startsWith("@at ")) {
     const at = item.schedule.slice(4).trim();
     if (!Number.isNaN(Date.parse(at))) return scheduleText({ kind: "at", at });
@@ -77,7 +66,6 @@ function formatAutomationSchedule(item: AutomationSummary): string {
 
 function nextLabel(item: AutomationSummary) {
   if (!item.next || item.kind === "once" || item.state !== "active") return null;
-  if (tidyUpAgent(item.id)) return m.au_earliest({ when: formatWhen(item.next) });
   const zone = splitCronSchedule(item.schedule)?.tz;
   if (zone && zone !== browserZone()) {
     try {
@@ -90,7 +78,6 @@ function nextLabel(item: AutomationSummary) {
 }
 
 function kindLabel(item: AutomationSummary): string {
-  if (item.builtin || item.kind === "built-in") return m.automation_kind_builtin();
   return item.kind === "once" ? m.automation_kind_once() : m.automation_kind_every();
 }
 
@@ -110,88 +97,26 @@ function stateLabel(state: string): string | null {
 }
 
 function rowIcon(item: AutomationSummary): IconName {
-  if (item.id.startsWith("look-around:")) return "eye";
-  if (item.id.startsWith("tidy-up:")) return "tidy";
   return item.kind === "once" ? "clock" : "loop";
 }
 
-function lookAroundAgent(id: string): string | null {
-  return id.startsWith("look-around:") ? id.slice("look-around:".length) : null;
-}
-
-function tidyUpAgent(id: string): string | null {
-  return id.startsWith("tidy-up:") ? id.slice("tidy-up:".length) : null;
-}
-
-function parseLookAround(schedule: string, prompt: string): { every: LookAroundFrequency; weekdaysOnly: boolean; focus: string } {
-  const parsed = splitCronSchedule(schedule);
-  const expr = parsed?.expr ?? schedule.trim();
-  const weekdaysOnly = expr.endsWith(" 1-5");
-  const every: LookAroundFrequency = expr.includes("*/4")
-    ? "4h"
-    : expr.includes("*/2")
-      ? "2h"
-      : expr.includes("9,13,18")
-        ? "work-hours"
-        : expr.includes("9,18")
-          ? "twice-daily"
-          : "mornings";
-  const prefix = "主动看看：";
-  const focus =
-    prompt.startsWith(prefix) && !DEFAULT_LOOK_AROUND_PROMPTS.includes(prompt.trim())
-      ? prompt.slice(prefix.length).trim()
-      : "";
-  return { every, weekdaysOnly, focus };
-}
-
 /**
- * automation 列表页（docs/lean.md §9.4、§9.5）：一次性定时唤醒、重复定时与内置项（主动看看、Tidy-up）放在一起，
- * 并列出还没定时的旧领域供决定去留。
+ * automation 列表页（docs/lean.md §9.4、§9.5）：一次性定时唤醒与重复定时放在一起，按 bot 分组。
+ * 内置的主动看看与记忆整理由后台按默认跑，不在这里列，也没有开关。
  */
 export function AutomationsPage() {
-  const queryClient = useQueryClient();
   const [showAll, setShowAll] = useState(false);
   const [creating, setCreating] = useState(false);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [toggling, setToggling] = useState<string | null>(null);
+  // `#<id>`：从资料页点某一条进来的，直接打开它的详情
+  const [selectedId, setSelectedId] = useState<string | null>(() => decodeURIComponent(window.location.hash.slice(1)) || null);
 
   const query = useAutomations(showAll);
-  const items = query.data ?? [];
+  const items = (query.data ?? []).filter((item) => !item.builtin);
   // 按 bot 分组：归属由 Gateway 在清单行里给出（`bot`），不再按 bot 逐个拉活动反推。
   const bots = useBots().data?.bots ?? [];
   const botOf = (item: AutomationSummary) => item.bot ?? (bots.length === 1 ? bots[0]!.id : null);
-  const groups = bots.map((bot) => {
-    const mine = items.filter((item) => botOf(item) === bot.id);
-    // Gateway 只列开启的整理，关掉后仍要能为同一个助手重新开启。
-    if (!mine.some((item) => tidyUpAgent(item.id))) {
-      mine.push({ id: `tidy-up:${bot.id}`, title: m.au_tidy(), kind: "built-in", builtin: true, state: "paused", schedule: "", bot: bot.id });
-    }
-    return { bot, rows: [...mine.filter((item) => !item.builtin), ...mine.filter((item) => item.builtin)] };
-  });
+  const groups = bots.map((bot) => ({ bot, rows: items.filter((item) => botOf(item) === bot.id) })).filter((group) => group.rows.length > 0);
   const others = items.filter((item) => !groups.some((group) => group.bot.id === botOf(item)));
-
-  const refresh = () =>
-    Promise.all([
-      queryClient.invalidateQueries({ queryKey: keys.automations }),
-      queryClient.invalidateQueries({ queryKey: keys.bots }),
-      queryClient.invalidateQueries({ queryKey: keys.activity }),
-    ]);
-
-  const toggleBuiltin = async (item: AutomationSummary) => {
-    if (toggling) return;
-    setToggling(item.id);
-    try {
-      const la = lookAroundAgent(item.id);
-      const tu = tidyUpAgent(item.id);
-      if (la) await setLookAround({ agent: la, enabled: item.state !== "active" });
-      else if (tu) await setTidyUp({ agent: tu, enabled: item.state !== "active" });
-      await refresh();
-    } catch (error) {
-      showToast(serverText(error));
-    } finally {
-      setToggling(null);
-    }
-  };
 
   const pendingCount = items.filter((item) => item.state === "active" || item.state === "pending").length;
   const finding = query.isSuccess
@@ -231,7 +156,7 @@ export function AutomationsPage() {
         ) : (
           <>
             <section aria-label={m.nav_automations()}>
-              {items.length === 0 && !groups.length && (
+              {items.length === 0 && (
                 <>
                   <SectionTitle count={0}>{m.automation_list_title()}</SectionTitle>
                   <EmptyFrame className="mt-2">{m.automation_empty()}</EmptyFrame>
@@ -240,26 +165,14 @@ export function AutomationsPage() {
               {groups.map(({ bot, rows }) => (
                 <BotGroup key={bot.id} bot={bot} count={rows.length}>
                   {rows.map((item) => (
-                    <AutomationRow
-                      key={item.id}
-                      item={item}
-                      toggling={toggling !== null}
-                      onOpen={() => setSelectedId(item.id)}
-                      onToggle={() => void toggleBuiltin(item)}
-                    />
+                    <AutomationRow key={item.id} item={item} onOpen={() => setSelectedId(item.id)} />
                   ))}
                 </BotGroup>
               ))}
               {others.length > 0 && (
                 <BotGroup count={others.length}>
                   {others.map((item) => (
-                    <AutomationRow
-                      key={item.id}
-                      item={item}
-                      toggling={toggling !== null}
-                      onOpen={() => setSelectedId(item.id)}
-                      onToggle={() => void toggleBuiltin(item)}
-                    />
+                    <AutomationRow key={item.id} item={item} onOpen={() => setSelectedId(item.id)} />
                   ))}
                 </BotGroup>
               )}
@@ -274,7 +187,7 @@ export function AutomationsPage() {
   );
 }
 
-/** 一个 bot 的定时：小标题是头像与名字，用户建的在前，内置的各有自己的开关；没归到 bot 的（多个 bot 时认领不到）单独一组。 */
+/** 一个 bot 的定时：小标题是头像与名字；没归到 bot 的（多个 bot 时认领不到）单独一组。 */
 function BotGroup({ bot, count, children }: { bot?: BotRow; count: number; children: ReactNode }) {
   return (
     <div className="mt-7 first:mt-0">
@@ -288,22 +201,7 @@ function BotGroup({ bot, count, children }: { bot?: BotRow; count: number; child
   );
 }
 
-function AutomationRow({
-  item,
-  toggling,
-  onOpen,
-  onToggle,
-}: {
-  item: AutomationSummary;
-  toggling: boolean;
-  onOpen: () => void;
-  onToggle: () => void;
-}) {
-  const isLookAround = !!lookAroundAgent(item.id);
-  const isTidyUp = !!tidyUpAgent(item.id);
-  const hasSwitch = isLookAround || isTidyUp;
-  const switchOn = item.state === "active";
-  const title = isTidyUp ? m.au_tidy() : item.title;
+function AutomationRow({ item, onOpen }: { item: AutomationSummary; onOpen: () => void }) {
   const ended = item.state === "fired" || item.state === "cancelled" || item.state === "done";
   const pillText = stateLabel(item.state);
   const next = nextLabel(item);
@@ -315,8 +213,8 @@ function AutomationRow({
       </span>
       <button type="button" onClick={onOpen} className="flex min-w-0 cursor-pointer flex-col gap-1 text-left text-text">
         <span className="flex flex-wrap items-center gap-x-2 gap-y-1 leading-5.5">
-          <span className="[overflow-wrap:anywhere]">{title}</span>
-          <Pill tone={item.builtin ? undefined : item.kind === "once" ? "wait" : undefined}>{kindLabel(item)}</Pill>
+          <span className="[overflow-wrap:anywhere]">{item.title}</span>
+          <Pill tone={item.kind === "once" ? "wait" : undefined}>{kindLabel(item)}</Pill>
           {pillText && <Pill tone="off">{pillText}</Pill>}
         </span>
         <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-small text-muted">
@@ -325,16 +223,7 @@ function AutomationRow({
         </span>
       </button>
       <span className="flex items-center justify-end gap-2 narrow:min-h-11">
-        {hasSwitch ? (
-          <Switch
-            on={switchOn}
-            busy={toggling}
-            label={title}
-            onToggle={onToggle}
-          />
-        ) : (
-          <IconButton name="right" size="sm" label={item.title} onClick={onOpen} className="size-7 rounded-full text-faint" />
-        )}
+        <IconButton name="right" size="sm" label={item.title} onClick={onOpen} className="size-7 rounded-full text-faint" />
       </span>
     </li>
   );
@@ -463,8 +352,8 @@ function AutomationDetailDialog({ id, onClose }: { id: string | null; onClose: (
 function DetailBody({ id, onClose }: { id: string; onClose: () => void }) {
   const queryClient = useQueryClient();
   const detailQuery = useAutomation(id);
-  const runsQuery = useAutomationRuns(id, !tidyUpAgent(id));
-  const [busy, setBusy] = useState<"run" | "remove" | "toggle" | "look" | null>(null);
+  const runsQuery = useAutomationRuns(id);
+  const [busy, setBusy] = useState<"run" | "remove" | null>(null);
   const [showInstructions, setShowInstructions] = useState(false);
   const [sure, setSure] = useState(false);
   const [fail, setFail] = useState("");
@@ -473,10 +362,7 @@ function DetailBody({ id, onClose }: { id: string; onClose: () => void }) {
   const detail = detailQuery.data;
   const next = detail && nextLabel(detail);
   const runs = runsQuery.data ?? [];
-  const laAgent = lookAroundAgent(id);
-  const tuAgent = tidyUpAgent(id);
   const hasInstructions = !!(detail?.prompt || detail?.precheck);
-  const isActive = detail?.state === "active";
 
   const refresh = () =>
     Promise.all([
@@ -486,20 +372,6 @@ function DetailBody({ id, onClose }: { id: string; onClose: () => void }) {
       queryClient.invalidateQueries({ queryKey: keys.bots }),
       queryClient.invalidateQueries({ queryKey: keys.activity }),
     ]);
-
-  const toggleState = async () => {
-    if (!detail || (!laAgent && !tuAgent)) return;
-    setBusy("toggle");
-    setFail("");
-    try {
-      if (laAgent) await setLookAround({ agent: laAgent, enabled: !isActive });
-      else if (tuAgent) await setTidyUp({ agent: tuAgent, enabled: !isActive });
-      await refresh();
-    } catch (error) {
-      setFail(serverText(error));
-    }
-    setBusy(null);
-  };
 
   const runNow = async () => {
     setBusy("run");
@@ -558,7 +430,7 @@ function DetailBody({ id, onClose }: { id: string; onClose: () => void }) {
       ) : (
         <>
           <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-label text-muted">
-            <Pill tone={detail.builtin ? undefined : detail.kind === "once" ? "wait" : undefined}>{kindLabel(detail)}</Pill>
+            <Pill tone={detail.kind === "once" ? "wait" : undefined}>{kindLabel(detail)}</Pill>
             {stateLabel(detail.state) && <Pill tone="off">{stateLabel(detail.state)}</Pill>}
             <span>{formatAutomationSchedule(detail)}</span>
             {next && <span className="tabular-nums">· {next}</span>}
@@ -619,145 +491,44 @@ function DetailBody({ id, onClose }: { id: string; onClose: () => void }) {
           )}
 
           <div className="mt-4 flex flex-wrap items-center gap-2">
-            {(detail.kind === "every" || tuAgent) && (
+            {detail.kind === "every" && (
               <Button disabled={busy !== null} className="h-8 px-3.5 text-label shadow-ring" onClick={() => void runNow()}>
                 {busy === "run" ? m.cron_run_busy() : m.cron_run_now()}
               </Button>
             )}
-            {(laAgent || tuAgent) && (
-              <Button
-                disabled={busy !== null}
-                className={cn(
-                  "h-8 px-3.5 text-label shadow-ring",
-                  isActive && "text-negative hover:bg-negative-pale",
-                )}
-                onClick={() => void toggleState()}
-              >
-                {busy === "toggle" ? m.automation_pause_busy() : isActive ? m.automation_pause() : m.automation_resume()}
-              </Button>
-            )}
-            {!detail.builtin && (
-              <span className="ml-auto">
-                <TextButton tone="danger" disabled={busy !== null} onClick={() => void remove()}>
-                  {sure ? m.goal_schedule_remove_sure() : m.automation_delete()}
-                </TextButton>
-              </span>
-            )}
+            <span className="ml-auto">
+              <TextButton tone="danger" disabled={busy !== null} onClick={() => void remove()}>
+                {sure ? m.goal_schedule_remove_sure() : m.automation_delete()}
+              </TextButton>
+            </span>
           </div>
-
-          {laAgent && (
-            <LookAroundSettingsForm
-              key={`${detail.schedule}:${detail.prompt}`}
-              agent={laAgent}
-              schedule={detail.schedule}
-              prompt={detail.prompt}
-              busy={busy !== null}
-              onBusy={(value) => setBusy(value ? "look" : null)}
-              onSaved={() => void refresh()}
-              onError={setFail}
-            />
-          )}
 
           {fail && <FormError>{fail}</FormError>}
           {receipt && <Notice>{receipt}</Notice>}
 
-          {!tuAgent && (
-            <>
-              <SubHeading count={runsQuery.data ? runs.length : undefined}>{m.goal_runs()}</SubHeading>
-              {runsQuery.isError && !runsQuery.data ? (
-                <BlockError message={m.goal_runs_error({ message: errorText(runsQuery.error) })} onRetry={() => void runsQuery.refetch()} />
-              ) : !runsQuery.data ? (
-                <SkeletonRows count={2} className="h-9" />
-              ) : runs.length ? (
-                <div className="relative z-0 divide-y divide-rule">
-                  {runs.map((run, index) => (
-                    <CronRunRow
-                      key={`${run.at}:${index}`}
-                      at={run.at}
-                      status={run.status}
-                      session={run.session}
-                      error={run.error}
-                      onNavigate={onClose}
-                    />
-                  ))}
-                </div>
-              ) : (
-                <Hint>{m.cron_never_ran()}</Hint>
-              )}
-            </>
+          <SubHeading count={runsQuery.data ? runs.length : undefined}>{m.goal_runs()}</SubHeading>
+          {runsQuery.isError && !runsQuery.data ? (
+            <BlockError message={m.goal_runs_error({ message: errorText(runsQuery.error) })} onRetry={() => void runsQuery.refetch()} />
+          ) : !runsQuery.data ? (
+            <SkeletonRows count={2} className="h-9" />
+          ) : runs.length ? (
+            <div className="relative z-0 divide-y divide-rule">
+              {runs.map((run, index) => (
+                <CronRunRow
+                  key={`${run.at}:${index}`}
+                  at={run.at}
+                  status={run.status}
+                  session={run.session}
+                  error={run.error}
+                  onNavigate={onClose}
+                />
+              ))}
+            </div>
+          ) : (
+            <Hint>{m.cron_never_ran()}</Hint>
           )}
         </>
       )}
     </div>
-  );
-}
-
-function LookAroundSettingsForm({
-  agent,
-  schedule,
-  prompt,
-  busy,
-  onBusy,
-  onSaved,
-  onError,
-}: {
-  agent: string;
-  schedule: string;
-  prompt: string;
-  busy: boolean;
-  onBusy: (busy: boolean) => void;
-  onSaved: () => void;
-  onError: (message: string) => void;
-}) {
-  const initial = parseLookAround(schedule, prompt);
-  const [every, setEvery] = useState<LookAroundFrequency>(initial.every);
-  const [weekdaysOnly, setWeekdaysOnly] = useState(initial.weekdaysOnly);
-  const [focus, setFocus] = useState(initial.focus);
-
-  const dirty = every !== initial.every || weekdaysOnly !== initial.weekdaysOnly || focus.trim() !== initial.focus;
-
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!dirty || busy) return;
-    onBusy(true);
-    onError("");
-    try {
-      await setLookAround({
-        agent,
-        every,
-        weekdays_only: weekdaysOnly,
-        focus: focus.trim(),
-      });
-      onSaved();
-    } catch (error) {
-      onError(serverText(error));
-    }
-    onBusy(false);
-  };
-
-  return (
-    <form onSubmit={(event) => void submit(event)} className="mt-4 border-t border-rule pt-3">
-      <Label htmlFor="la-every">{m.automation_look_every()}</Label>
-      <Select id="la-every" value={every} onChange={(e) => setEvery(e.target.value as LookAroundFrequency)}>
-        <option value="work-hours">{m.automation_look_work_hours()}</option>
-        <option value="2h">{m.automation_look_2h()}</option>
-        <option value="4h">{m.automation_look_4h()}</option>
-        <option value="twice-daily">{m.automation_look_twice_daily()}</option>
-        <option value="mornings">{m.automation_look_mornings()}</option>
-      </Select>
-      <label className="mt-3 flex cursor-pointer items-center gap-2 text-label">
-        <input type="checkbox" checked={weekdaysOnly} onChange={(e) => setWeekdaysOnly(e.target.checked)} className="accent-primary" />
-        {m.automation_look_weekdays()}
-      </label>
-      <Label htmlFor="la-focus">{m.automation_look_focus()}</Label>
-      <Input id="la-focus" value={focus} onChange={(e) => setFocus(e.target.value)} placeholder={m.automation_look_focus_hint()} />
-      {dirty && (
-        <div className="mt-3">
-          <Button type="submit" variant="primary" disabled={busy}>
-            {busy ? m.goal_schedule_saving() : m.matter_save()}
-          </Button>
-        </div>
-      )}
-    </form>
   );
 }

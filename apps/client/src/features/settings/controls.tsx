@@ -1,4 +1,5 @@
 import type { ComponentProps, ReactNode } from "react";
+import { Icon } from "@/components/icon";
 import { cn } from "@/lib/utils";
 
 // 设置各节共用的表单控件与行（原型 styles.css 的 .switch / .input / .select / .tag / .kstate / .notice）。
@@ -35,6 +36,19 @@ export function CardRow({ title, desc, control, inline, mono }: { title: ReactNo
       </div>
       {control && <div className="flex shrink-0 items-center gap-2 max-[600px]:[&_select]:min-w-0 max-[600px]:[&_select]:flex-1">{control}</div>}
     </div>
+  );
+}
+
+/** 点进下一页的一行：名字、一句说明，右边一个箭头，整行都能点。 */
+export function LinkRow({ title, desc, onClick, expanded }: { title: ReactNode; desc?: ReactNode; onClick: () => void; expanded?: boolean }) {
+  return (
+    <button type="button" aria-expanded={expanded} onClick={onClick} className="flex w-full min-w-0 cursor-pointer items-center gap-3 border-b border-rule py-4 text-left last:border-b-0 max-[600px]:py-3.5">
+      <span className="min-w-0 flex-1">
+        <span className="block text-read leading-5.5">{title}</span>
+        {desc && <span className="mt-1 block text-label leading-5 text-muted">{desc}</span>}
+      </span>
+      <Icon name="right" className={cn("size-4 shrink-0 text-faint transition-transform", expanded && "rotate-90")} />
+    </button>
   );
 }
 

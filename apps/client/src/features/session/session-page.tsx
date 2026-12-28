@@ -20,7 +20,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { IconButton } from "@/components/ui/icon-button";
 import { BotHeader } from "@/features/bots/bot-header";
 import { BotPanel } from "@/features/bots/bot-panel";
-import { closeBotPanel, openBotPanel, toggleBotPanel, useBotPanel } from "@/features/bots/bot-panel-store";
+import { closeBotPanel, openBotPanel, toggleBotPanel, useBotPanelOpen } from "@/features/bots/bot-panel-store";
 import { userBubble } from "@/features/bots/face";
 import { rememberChat } from "@/features/bots/last-chat";
 import { BrowserPane, desktopBrowser, useBrowserOpen } from "@/features/browser/browser-pane";
@@ -237,8 +237,8 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   // 已加载的消息里建议卡带着的建议：末尾的待处理卡片不再重复列它们
   const panelBotId = panelBot?.id;
   const carried = useMemo(() => (view && panelBotId ? carriedSuggestionIds(view.items, panelBotId) : new Set<string>()), [view, panelBotId]);
-  const botPanel = useBotPanel();
-  const botPanelShown = !!panelBot && botPanel.open && !sideOpen;
+  const botPanelOpen = useBotPanelOpen();
+  const botPanelShown = !!panelBot && botPanelOpen && !sideOpen;
   // 会话树很大，首屏不取：只在过程面板打开时取（轨迹里的系统提示要它）。
   const tree = useSessionTree(sessionId, !!panel);
   const onBotName = () => {

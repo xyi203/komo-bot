@@ -15,12 +15,6 @@ function forget(session: string) {
   }
 }
 
-/** 往某个会话的输入框预填一句话（目标页「和 Komo 聊这件事」）：写进同一个键，输入框挂上来时读到；框里已经有没发的字就不覆盖。 */
-export function presetDraft(session: string, text: string) {
-  if (readStored<string>(keyOf(session), (raw) => (typeof raw === "string" ? raw : undefined), "")) return;
-  writeStored(keyOf(session), JSON.stringify(text));
-}
-
 // 挂着的输入框各自登记一个"换成这段文字"的回调：空对话的起手（`fillDraft`）点了就直接换进框里。
 const fillers = new Map<string, (text: string) => void>();
 
@@ -29,6 +23,11 @@ export function fillDraft(session: string, text: string) {
   const fill = fillers.get(session);
   if (fill) return fill(text);
   writeStored(keyOf(session), JSON.stringify(text));
+}
+
+/** 同 `fillDraft`，但框里已经有没发的字就不动它。 */
+export function presetDraft(session: string, text: string) {
+  if (!readStored<string>(keyOf(session), (raw) => (typeof raw === "string" ? raw : undefined), "")) fillDraft(session, text);
 }
 
 /** 某个会话的文字草稿：初值从 localStorage 读，每次改动写回。 */

@@ -1,5 +1,5 @@
 import { configKeys, isApiError, reconnectMcp, setMcpServerEnabled, setMcpToolEnabled, setSkillEnabled, startMcpOauth, useMcp, useSkills } from "@komo/api";
-import type { McpServersResponse, McpServerView, SkillsResponse, SkillView } from "@komo/protocol";
+import type { McpServersResponse, McpServerView, SkillsResponse } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
 import { Icon } from "@/components/icon";
@@ -15,9 +15,8 @@ import { SectionHead } from "../section-head";
 
 type Tab = "tools" | "skills";
 
-// 一行：名字（带说明）| 类型 | 状态 | 开关；≤600 类型与状态挪到名字下面
-const TOOL_GRID = "grid grid-cols-[minmax(0,1fr)_104px_112px_44px] items-center gap-x-4 max-[600px]:grid-cols-[minmax(0,1fr)_44px] max-[600px]:gap-y-1";
-const SKILL_GRID = "grid grid-cols-[minmax(0,1fr)_96px_44px] items-center gap-x-4 max-[600px]:grid-cols-[minmax(0,1fr)_44px] max-[600px]:gap-y-1";
+// 一行：名字（下面一句状态或说明）| 开关
+const ROW = "grid min-h-14 grid-cols-[minmax(0,1fr)_44px] items-center gap-x-4 px-3";
 
 const exposureText = (exposure: string) =>
   exposure === "codemode" ? m.mcp_exposure_codemode() : exposure === "direct" ? m.mcp_exposure_direct() : exposure === "hidden" ? m.mcp_exposure_hidden() : exposure;
@@ -45,9 +44,9 @@ function StateLine({ server }: { server: McpServerView }) {
 }
 
 /**
- * 连接（docs/web.md §15）：工具（MCP 服务器）与技能两张表，渠道随 P17 去掉了。
- * 工具：一台一行（名字、在哪、类型、状态、整台开关），点名字展开它的工具逐个开关；整台关着时工具开关置灰。
- * 技能：名字、说明、来源、开关，`unavailable` 有值时写出原因。增删服务器与技能目录仍在配置文件里。
+ * 连接（docs/web.md §15）：工具（MCP 服务器）与技能两张表。
+ * 工具：一台一行（名字、几个工具或状态、整台开关），点名字展开看它在哪、工具逐个开关、登录和重连；整台关着时工具开关置灰。
+ * 技能：名字、说明、开关，`unavailable` 有值时写出原因。增删服务器与技能目录仍在配置文件里。
  */
 export function ConnectSection() {
   const [tab, setTab] = useState<Tab>("tools");
@@ -96,14 +95,14 @@ function ToolsTable() {
     }
     setBusy("");
   };
-  const reconnect = async (names: string[]) => {
-    setReconnecting(names[0] ?? "*");
+  const reconnect = async (name: string) => {
+    setReconnecting(name);
     setFailure(null);
     try {
-      await reconnectMcp(names);
+      await reconnectMcp([name]);
       await queryClient.invalidateQueries({ queryKey: configKeys.mcp });
     } catch (error) {
-      setFailure({ key: names[0] ?? "*", text: m.mcp_reconnect_failed({ message: errorText(error) }) });
+      setFailure({ key: name, text: m.mcp_reconnect_failed({ message: errorText(error) }) });
     }
     setReconnecting("");
   };
@@ -154,17 +153,9 @@ function ToolsTable() {
       </Panel>
     );
   }
-  const live = servers.some((s) => s.enabled);
   return (
     <>
-      {failure?.key === "*" && <FormError className="mt-0 mb-3">{failure.text}</FormError>}
       <div className="-mx-3 max-[600px]:-mx-2">
-        <div aria-hidden="true" className={cn(TOOL_GRID, "h-9 border-b border-border px-3 text-small text-muted max-[600px]:hidden")}>
-          <span>{m.mcp_col_server()}</span>
-          <span>{m.mcp_col_way()}</span>
-          <span>{m.mcp_col_state()}</span>
-          <span />
-        </div>
         {servers.map((server) => (
           <ServerRows
             key={server.name}
@@ -178,18 +169,11 @@ function ToolsTable() {
             onOpen={() => setOpen(open === server.name ? null : server.name)}
             onServer={(next) => void toggle(server.name, () => setMcpServerEnabled(server.name, next))}
             onTool={(tool, next) => void toggle(`${server.name}/${tool}`, () => setMcpToolEnabled(server.name, tool, next))}
-            onReconnect={() => void reconnect([server.name])}
+            onReconnect={() => void reconnect(server.name)}
             onLogin={() => void startLogin(server)}
           />
         ))}
       </div>
-      {live && (
-        <div className="flex justify-end border-t border-rule py-3">
-          <Button size="sm" disabled={reconnecting !== ""} onClick={() => void reconnect([])}>
-            {reconnecting === "*" ? m.mcp_reconnecting() : m.mcp_reconnect_all()}
-          </Button>
-        </div>
-      )}
     </>
   );
 }
@@ -226,18 +210,10 @@ function ServerRows({
   // 整台关着时也能展开看工具（开关置灰）：关着的服务器不连，没有工具列表可看就不给展开
   const expandable = tools.length > 0 || (server.enabled && server.state !== "connected");
   const exposureTag = (exposure: string): ReactNode => (exposure === server.exposure ? null : <Tag className="ml-0">{exposureText(exposure)}</Tag>);
-  const sub = !server.enabled
-    ? m.mcp_state_disabled()
-    : server.state === "needs_auth"
-      ? m.connect_login_expired()
-      : server.state === "connected"
-        ? enabledTools === tools.length
-          ? m.mcp_tool_count({ count: tools.length })
-          : m.connect_tool_ratio({ on: enabledTools, total: tools.length })
-        : null;
+  const count = enabledTools === tools.length ? m.mcp_tool_count({ count: tools.length }) : m.connect_tool_ratio({ on: enabledTools, total: tools.length });
   return (
     <div className={cn("border-t border-rule first:border-t-0", !server.enabled && "opacity-70")}>
-      <div className={cn(TOOL_GRID, "min-h-14 px-3 py-2")}>
+      <div className={cn(ROW, "py-2.5")}>
         <button
           type="button"
           aria-expanded={open}
@@ -248,32 +224,18 @@ function ServerRows({
           <Icon name={server.transport === "http" ? "globe" : "term"} className="text-muted" />
           <span className="min-w-0">
             <span className="block truncate font-mono">{server.name}</span>
-            <span className="block truncate text-small text-muted">
-              {server.endpoint && <span className="font-mono">{server.endpoint}</span>}
-              {server.endpoint && sub && <span className="mx-1.5 text-faint">·</span>}
-              {sub}
-            </span>
+            <span className="flex items-center gap-1.5 text-small text-muted">{server.state === "connected" ? count : <StateLine server={server} />}</span>
           </span>
           {expandable && <Icon name="right" className={cn("ml-auto shrink-0 text-faint transition-transform", open && "rotate-90")} />}
         </button>
-        <span className="inline-flex items-center gap-1.5 text-label text-muted max-[600px]:col-start-1 max-[600px]:row-start-2">
-          {server.transport === "http" ? m.mcp_way_remote() : m.mcp_way_local()}
-          {server.oauth && <Tag className="ml-0">OAuth</Tag>}
-          <span className="hidden max-[600px]:inline">
-            <span className="mx-1 text-faint">·</span>
-            <StateLine server={server} />
-          </span>
-        </span>
-        <span className="max-[600px]:hidden">
-          <StateLine server={server} />
-        </span>
-        <span className="justify-self-end max-[600px]:col-start-2 max-[600px]:row-span-2 max-[600px]:row-start-1">
+        <span className="justify-self-end">
           <Switch checked={server.enabled} label={server.name} disabled={busy !== ""} onChange={onServer} />
         </span>
       </div>
       {failure?.key === server.name && <FormError className="mt-0 mb-2 px-3">{failure.text}</FormError>}
       {open && expandable && (
         <div className="mb-2 px-3 pl-9">
+          {server.endpoint && <p className="font-mono text-small leading-5 text-faint [overflow-wrap:anywhere]">{server.endpoint}</p>}
           {server.description && <p className="text-label leading-5 text-muted">{server.description}</p>}
           {server.state === "needs_auth" ? (
             <Hint>{withCode(m.mcp_needs_auth_hint({ command: `komo auth mcp login ${server.name}` }))}</Hint>
@@ -328,9 +290,6 @@ function ServerRows({
   );
 }
 
-const sourceText = (source: SkillView["source"]) =>
-  source === "komo" ? m.connect_source_komo() : source === "shared" ? m.connect_source_shared() : m.connect_source_configured();
-
 function SkillsTable() {
   const skills = useSkills();
   const queryClient = useQueryClient();
@@ -367,14 +326,9 @@ function SkillsTable() {
   }
   return (
     <div className="-mx-3 max-[600px]:-mx-2">
-      <div aria-hidden="true" className={cn(SKILL_GRID, "h-9 border-b border-border px-3 text-small text-muted max-[600px]:hidden")}>
-        <span>{m.connect_tab_skills()}</span>
-        <span>{m.connect_col_source()}</span>
-        <span />
-      </div>
       {list.map((skill) => (
         <div key={skill.name} className={cn("border-t border-rule first:border-t-0", !skill.enabled && "opacity-70")}>
-          <div className={cn(SKILL_GRID, "min-h-14 px-3 py-2.5")}>
+          <div className={cn(ROW, "py-2.5")}>
             <span className="flex min-w-0 items-start gap-2.5">
               <Icon name="file" className="mt-1 text-muted" />
               <span className="min-w-0">
@@ -385,8 +339,7 @@ function SkillsTable() {
                 {skill.enabled && skill.unavailable && <span className="mt-0.5 block text-small leading-4.5 text-pill-wait-ink">{m.connect_skill_unavailable({ reason: skill.unavailable })}</span>}
               </span>
             </span>
-            <span className="text-label text-muted max-[600px]:col-start-1 max-[600px]:row-start-2 max-[600px]:pl-6.5">{sourceText(skill.source)}</span>
-            <span className="justify-self-end max-[600px]:col-start-2 max-[600px]:row-span-2 max-[600px]:row-start-1">
+            <span className="justify-self-end">
               <Switch checked={skill.enabled} label={skill.name} disabled={busy !== ""} onChange={(next) => void toggle(skill.name, next)} />
             </span>
           </div>

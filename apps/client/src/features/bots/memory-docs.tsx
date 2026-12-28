@@ -1,26 +1,24 @@
-import { editMemory, isApiError, keys, ownerKey, putDocument, restoreDocument, useDocument, useDocuments, useRevision, useRevisions, type DocOwner } from "@komo/api";
+import { editMemory, keys, ownerKey, restoreDocument, useDocument, useRevision, useRevisions, type DocOwner } from "@komo/api";
 import type { BotMemoryEdit, DocumentRevisionView } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
-import { useState, type FormEvent } from "react";
-import { Icon } from "@/components/icon";
+import { useState } from "react";
 import { BlockError, EmptyFrame, SkeletonRows } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { serverText } from "@/features/items/model";
-import { FormError, Hint, Input, listClass, Notice, rowClass, Section, Textarea, TextButton } from "@/features/items/parts";
+import { FormError, Hint, Input, listClass, rowClass, Section, TextButton } from "@/features/items/parts";
 import { errorText } from "@/lib/errors";
 import { formatRelative } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 
-// bot 的文档与共享记忆（docs/memory-redesign.md §9）：MEMORY.md 逐行改（带日期、用户决定、来源、到期的标签），
-// SOUL.md 与主题整份改（带期望 revision，bot 中途改过就提示），每份文档都能看修订历史、恢复任一版。
-// bot 资料页与设置里的「共享记忆」共用这里。
+// 设置里的「共享记忆」（docs/memory-redesign.md §9）：MEMORY.md 逐行改（带日期、用户决定、来源、到期的标签），能看修订历史、恢复任一版。
+// 一行事实的显示（`FactText`）对话里的记忆回执也用。
 
 /** `MEMORY.md` 里的一行是"一件事"：非空、不是标题（同 Gateway 的 `is_item`）；标题只是排版。 */
 /** 决定标记：新写的是「（用户决定）」，旧行是「（主人决定）」。 */
 const DECIDED = /（(?:用户|主人)决定）/;
 
-export const isItem = (line: string) => line.trim() !== "" && !line.trim().startsWith("#");
+const isItem = (line: string) => line.trim() !== "" && !line.trim().startsWith("#");
 
 /** 一行事实拆成正文与标签：行首日期、`（用户决定）`（2026-12-10 前写作 `（主人决定）`，两种都认）、`· from:`、`· until:`（同 Gateway 的行格式，§3）。 */
 export function parseFact(line: string) {
@@ -182,87 +180,6 @@ function MemoryLine({ line, busy, onForget, onReplace }: { line: string; busy: b
   );
 }
 
-/**
- * 整份改的一份文档（SOUL.md、主题）：存时带打开时的 revision，bot 中途改过就 409，提示看一下再存；
- * 第二次点保存不带期望值，直接覆盖（OpenBot 的做法）。
- */
-export function WholeDocEditor({ owner, path, label, placeholder, rows = 8 }: { owner: DocOwner; path: string; label: string; placeholder?: string; rows?: number }) {
-  const doc = useDocument(owner, path);
-  const refresh = useRefreshDocs(owner);
-  const loaded = doc.data?.content;
-  const [text, setText] = useState<string | undefined>(undefined);
-  const [base, setBase] = useState<number | undefined>(undefined);
-  const [busy, setBusy] = useState(false);
-  const [fail, setFail] = useState("");
-  const [conflict, setConflict] = useState(false);
-  const [saved, setSaved] = useState(false);
-  const value = text ?? loaded ?? "";
-  const dirty = loaded !== undefined && value.trimEnd() !== loaded.trimEnd();
-
-  const save = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!dirty || busy) return;
-    setBusy(true);
-    setFail("");
-    setSaved(false);
-    try {
-      await putDocument(owner, path, { text: value, expected: conflict ? undefined : (base ?? doc.data?.revision) });
-      await refresh();
-      setText(undefined);
-      setBase(undefined);
-      setConflict(false);
-      setSaved(true);
-    } catch (error) {
-      if (isApiError(error) && error.status === 409) {
-        setConflict(true);
-        void refresh();
-      } else {
-        setFail(m.bots_save_error({ message: serverText(error) }));
-      }
-    }
-    setBusy(false);
-  };
-
-  if (doc.isError) return <BlockError message={m.mem_doc_error({ message: errorText(doc.error) })} onRetry={() => void doc.refetch()} />;
-  if (loaded === undefined) return <SkeletonRows count={2} className="h-9" />;
-  return (
-    <form onSubmit={(event) => void save(event)}>
-      <Textarea
-        aria-label={label}
-        value={value}
-        rows={rows}
-        maxLength={64000}
-        onChange={(event) => {
-          if (text === undefined) setBase(doc.data?.revision);
-          setText(event.target.value);
-          setSaved(false);
-        }}
-        className="font-mono text-label"
-        placeholder={placeholder}
-      />
-      {conflict && <FormError>{m.mem_conflict()}</FormError>}
-      {fail && <FormError>{fail}</FormError>}
-      {saved && !dirty && <Notice>{m.bots_saved()}</Notice>}
-      {dirty && (
-        <div className="mt-3 flex gap-2">
-          <Button type="submit" variant="primary" disabled={busy}>
-            {busy ? m.goal_schedule_saving() : m.matter_save()}
-          </Button>
-          <Button
-            onClick={() => {
-              setText(undefined);
-              setConflict(false);
-            }}
-          >
-            {m.bots_discard()}
-          </Button>
-        </div>
-      )}
-      <History owner={owner} path={path} current={doc.data?.revision ?? 0} />
-    </form>
-  );
-}
-
 const AUTHORS: Record<string, () => string> = {
   owner: () => m.mem_author_owner(),
   model: () => m.mem_author_model(),
@@ -271,7 +188,7 @@ const AUTHORS: Record<string, () => string> = {
 };
 
 /** 一份文档的修订历史：点开才取；每一版看正文、恢复成新的一版（带期望 revision）。 */
-export function History({ owner, path, current }: { owner: DocOwner; path: string; current: number }) {
+function History({ owner, path, current }: { owner: DocOwner; path: string; current: number }) {
   const [open, setOpen] = useState(false);
   const revisions = useRevisions(owner, path, open);
   const [viewing, setViewing] = useState<number | null>(null);
@@ -332,97 +249,6 @@ function RevisionRow({ owner, path, revision, current, open, onToggle }: { owner
             </Button>
           )}
           {fail && <FormError>{fail}</FormError>}
-        </div>
-      )}
-    </li>
-  );
-}
-
-/** 共享记忆在 bot 资料页上：折叠的一行，展开只读，去设置里改。 */
-export function SharedSummary({ onEdit }: { onEdit: () => void }) {
-  const doc = useDocument("shared", "MEMORY.md");
-  const [open, setOpen] = useState(false);
-  const lines = (doc.data?.content ?? "").split("\n").filter(isItem);
-  return (
-    <div className="mb-3 rounded-control px-3 py-2 shadow-ring">
-      <div className="flex items-center gap-3">
-        <button type="button" className="cursor-pointer text-left text-label font-medium" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
-          {m.mem_shared_title({ count: lines.length })} <Icon name="right" className={open ? "inline-block size-3.5 rotate-90 align-[-3px] transition-transform" : "inline-block size-3.5 align-[-3px] transition-transform"} />
-        </button>
-        <TextButton tone="quiet" className="ml-auto" onClick={onEdit}>
-          {m.mem_shared_edit()}
-        </TextButton>
-      </div>
-      {open &&
-        (lines.length === 0 ? (
-          <p className="mt-2 text-label text-muted">{m.mem_shared_empty()}</p>
-        ) : (
-          <ul className="m-0 mt-2 list-none space-y-1 p-0 text-label">
-            {lines.map((line, index) => (
-              <li key={`${index}:${line}`}>
-                <FactText line={line} />
-              </li>
-            ))}
-          </ul>
-        ))}
-    </div>
-  );
-}
-
-/** 用到时查：主题文档（点开看、改）与换掉的行（archive，只读）。 */
-export function OnDemandSection({ owner }: { owner: DocOwner }) {
-  const docs = useDocuments(owner);
-  const [open, setOpen] = useState<string | null>(null);
-  const topics = (docs.data?.documents ?? []).filter((doc) => doc.path.startsWith("memory/") && doc.path !== "memory/archive.md");
-  const archive = (docs.data?.documents ?? []).find((doc) => doc.path === "memory/archive.md");
-  return (
-    <Section title={m.mem_on_demand()}>
-      <Hint className="mt-0 mb-2">{m.mem_on_demand_hint()}</Hint>
-      {docs.isError ? (
-        <BlockError message={m.mem_doc_error({ message: errorText(docs.error) })} onRetry={() => void docs.refetch()} />
-      ) : !docs.data ? (
-        <SkeletonRows count={2} className="h-9" />
-      ) : (
-        <ul className={cn(listClass, "m-0 list-none p-0")}>
-          {topics.length === 0 && <li className="list-none py-2 text-label text-muted">{m.mem_topics_empty()}</li>}
-          {topics.map((doc) => {
-            const name = doc.path.slice("memory/".length, -".md".length);
-            const expanded = open === doc.path;
-            return (
-              <li key={doc.path} className={cn(rowClass, "list-none")}>
-                <button type="button" className="grid w-full cursor-pointer grid-cols-[auto_minmax(0,1fr)_auto] gap-x-3 text-left text-label" aria-expanded={expanded} onClick={() => setOpen(expanded ? null : doc.path)}>
-                  <span className="font-medium">{name}</span>
-                  <span className="truncate text-muted">{doc.title.replace(/^#+\s*/, "")}</span>
-                  <span className="text-small text-muted tabular-nums">{m.mem_topic_bytes({ bytes: doc.bytes })}</span>
-                </button>
-                {expanded && (
-                  <div className="mt-2">
-                    <WholeDocEditor owner={owner} path={doc.path} label={doc.path} rows={10} />
-                  </div>
-                )}
-              </li>
-            );
-          })}
-          {archive && <ArchiveRow owner={owner} open={open === archive.path} onToggle={() => setOpen(open === archive.path ? null : archive.path)} />}
-        </ul>
-      )}
-    </Section>
-  );
-}
-
-function ArchiveRow({ owner, open, onToggle }: { owner: DocOwner; open: boolean; onToggle: () => void }) {
-  const doc = useDocument(owner, "memory/archive.md");
-  const lines = (doc.data?.content ?? "").split("\n").filter((line) => line.trim());
-  return (
-    <li className={cn(rowClass, "list-none")}>
-      <button type="button" className="grid w-full cursor-pointer grid-cols-[auto_minmax(0,1fr)] gap-x-3 text-left text-label" aria-expanded={open} onClick={onToggle}>
-        <span className="font-medium">{m.mem_archive()}</span>
-        <span className="text-muted">{m.mem_archive_count({ count: lines.length })}</span>
-      </button>
-      {open && (
-        <div className="mt-2">
-          <pre className="max-h-72 overflow-auto rounded-control bg-raised p-2 font-mono text-small leading-5 whitespace-pre-wrap shadow-ring">{doc.data?.content || m.mem_archive_empty()}</pre>
-          <History owner={owner} path="memory/archive.md" current={doc.data?.revision ?? 0} />
         </div>
       )}
     </li>

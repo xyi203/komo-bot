@@ -265,7 +265,7 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
           <>
             <WaitingPopover sessionId={sessionId} kids={kids} />
             {main && panelBot && (
-              <IconButton name="more" label={m.bot_panel_open()} aria-expanded={botPanelShown} onClick={onBotName} className="hidden bg-card text-text shadow-ring narrow:grid narrow:size-11 narrow:after:inset-0" />
+              <IconButton name="more" label={m.bot_panel_open()} aria-expanded={botPanelShown} onClick={onBotName} className="hidden bg-float text-text shadow-ring-control narrow:grid narrow:size-11 narrow:after:inset-0" />
             )}
             {menuTarget && <SessionMenu target={menuTarget} onGone={leave} onSteps={lastRun ? showSteps : undefined} />}
             {browserApi && (

@@ -146,9 +146,9 @@ export function Composer({
         onDragOver={(event) => event.dataTransfer.types.includes("Files") && event.preventDefault()}
         onDrop={onDrop}
         className={cn(
-          "mx-auto max-w-180 shadow-[0_0_0_1px_var(--color-ring),0_2px_10px_rgb(0_0_0/0.03)] transition-[box-shadow,border-radius] focus-within:shadow-[0_0_0_1px_var(--color-ring-strong),0_2px_12px_rgb(0_0_0/0.05)]",
+          "mx-auto max-w-180 shadow-[0_0_0_1px_var(--color-ring-strong),0_2px_10px_rgb(0_0_0/0.03)] transition-[box-shadow,border-radius] focus-within:shadow-[0_0_0_1px_var(--color-ring-strong),0_2px_12px_rgb(0_0_0/0.05)]",
           expanded ? "rounded-[24px] p-2" : "rounded-[28px] p-2 max-[600px]:p-1",
-          disabled ? "bg-raised" : "bg-card",
+          disabled ? "bg-raised" : "bg-float",
         )}
       >
         {drafts.length > 0 && <DraftList drafts={drafts} onRemove={remove} />}
@@ -280,4 +280,4 @@ function DraftList({ drafts, onRemove }: { drafts: readonly Draft[]; onRemove: (
 }
 
 const plusClass =
-  "relative grid size-8 shrink-0 cursor-pointer place-items-center rounded-full bg-raised text-text transition-colors hover:bg-active disabled:cursor-not-allowed disabled:opacity-35 max-[600px]:m-1.5 narrow:after:absolute narrow:after:-inset-1.5";
+  "relative grid size-8 shrink-0 cursor-pointer place-items-center rounded-full text-muted transition-colors hover:bg-active hover:text-text disabled:cursor-not-allowed disabled:opacity-35 max-[600px]:m-1.5 narrow:after:absolute narrow:after:-inset-1.5";

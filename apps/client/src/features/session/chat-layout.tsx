@@ -109,7 +109,7 @@ export function ChatLayout({
   );
 }
 
-const roundLink = "grid size-9 shrink-0 place-items-center rounded-full bg-card text-text no-underline shadow-ring transition-colors hover:bg-hover-on-white narrow:size-11";
+const roundLink = "grid size-9 shrink-0 place-items-center rounded-full bg-float text-text no-underline shadow-ring-control transition-colors hover:bg-hover-on-white narrow:size-11";
 
 /** 窄屏左上角的菜单：拉出 bot 列表。别的 bot 在等你时带一个点。 */
 function MenuButton() {

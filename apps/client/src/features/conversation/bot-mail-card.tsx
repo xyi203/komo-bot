@@ -12,7 +12,7 @@ import { m } from "@/paraglide/messages.js";
 export function BotMailCard({ mail, className }: { mail: BotMail; className?: string }) {
   const bot = useBots().data?.bots.find((row) => isBotNamed(row, mail.from));
   return (
-    <div className={cn("mb-3.5 min-w-0 rounded-[16px] border border-border bg-card px-4 py-3", className)}>
+    <div className={cn("mb-3.5 min-w-0 rounded-[22px] bot-bubble px-4 py-3", className)}>
       <div className="flex min-w-0 items-center gap-2.5">
         <BotAvatar bot={bot ?? { name: mail.from }} />
         <span className="min-w-0 truncate text-label font-semibold">{bot?.name ?? mail.from}</span>

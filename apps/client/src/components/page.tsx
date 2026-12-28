@@ -42,7 +42,7 @@ export function Page({
 /** 窄屏页头左边的返回：回默认 bot 的对话。宽屏侧栏常在，不画。 */
 export function HomeLink() {
   return (
-    <Link to="/" aria-label={m.nav_back_home()} title={m.nav_back_home()} className="hidden size-11 place-items-center rounded-full bg-card text-text no-underline shadow-ring narrow:grid">
+    <Link to="/" aria-label={m.nav_back_home()} title={m.nav_back_home()} className="hidden size-11 place-items-center rounded-full bg-float text-text no-underline shadow-ring-control narrow:grid">
       <Icon name="left" className="size-5" />
     </Link>
   );

@@ -44,7 +44,7 @@ export function AskCard({ matter, question }: { matter: string; question: ItemNo
   const row = "flex w-full cursor-pointer items-center gap-3 rounded-control px-1.5 py-1.5 text-left text-read leading-6 transition-colors hover:bg-hover-on-white disabled:cursor-not-allowed disabled:opacity-50 narrow:min-h-11";
   const box = "grid size-7 shrink-0 place-items-center rounded-control bg-raised text-label text-muted shadow-ring";
   return (
-    <section aria-label={question.body} aria-busy={busy} className="min-w-0 rounded-[22px] bg-card px-4 py-3.5 shadow-ring">
+    <section aria-label={question.body} aria-busy={busy} className="min-w-0 rounded-[22px] bot-bubble px-4 py-3.5">
       <p className="m-0 text-read leading-6 text-text [overflow-wrap:anywhere]">{question.body}</p>
       {!!question.options?.length && (
         <div className="-mx-1.5 mt-2.5 flex flex-col gap-0.5">

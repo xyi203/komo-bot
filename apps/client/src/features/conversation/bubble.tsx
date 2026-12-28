@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 /** bot 说的一段话：靠左的气泡。宽度跟着内容，最宽留出右边一截，和靠右的用户气泡错开。 */
 export function BotBubble({ text, className, streaming = false }: { text: string; className?: string; streaming?: boolean }) {
   return (
-    <div className={cn("bot-width w-fit rounded-[22px] bg-card px-4 py-2.5 shadow-ring", className)}>
+    <div className={cn("bot-width w-fit rounded-[22px] bot-bubble px-4 py-2.5", className)}>
       <Markdown text={text} className={streaming ? "streaming" : undefined} />
     </div>
   );

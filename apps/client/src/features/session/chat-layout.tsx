@@ -1,6 +1,6 @@
 import { useBots } from "@komo/api";
 import { Link, useRouterState } from "@tanstack/react-router";
-import { type ReactNode, type RefObject } from "react";
+import { type CSSProperties, type ReactNode, type RefObject } from "react";
 import { Icon } from "@/components/icon";
 import { needsOwner } from "@/features/bots/model";
 import { openDrawer } from "@/features/layout/drawer";
@@ -29,6 +29,7 @@ export function ChatLayout({
   composer,
   hero,
   tall,
+  bubble,
   children,
 }: {
   name: string;
@@ -51,10 +52,13 @@ export function ChatLayout({
   tall?: boolean;
   /** 居中的空状态：标题在上、输入框紧跟在下，整组略高于正中。 */
   hero?: ReactNode;
+  /** 用户气泡的底色，跟着 bot 走（face.ts 的 `userBubble`）；不给用默认的。 */
+  bubble?: string;
   children?: ReactNode;
 }) {
   return (
     <div
+      style={bubble ? ({ "--color-bubble": bubble } as CSSProperties) : undefined}
       className={cn(
         "grid h-full min-h-0 overflow-hidden",
         aside

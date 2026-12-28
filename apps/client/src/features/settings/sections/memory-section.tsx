@@ -3,7 +3,7 @@ import { m } from "@/paraglide/messages.js";
 import { Group } from "../controls";
 import { SectionHead } from "../section-head";
 
-/** 设置 → 记忆：共享记忆（「关于你」，所有 bot 共用），逐行改、看历史（docs/memory-redesign.md §9）。 */
+/** 设置 → 通用 → 记忆：共享记忆（「关于你」，所有 bot 共用），逐行改、看历史（docs/memory-redesign.md §9）。 */
 export function MemorySection() {
   return (
     <>

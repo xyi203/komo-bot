@@ -15,10 +15,10 @@ import { SectionHead } from "../section-head";
 import { useConfigEdit } from "../use-config-edit";
 
 /**
- * 环境变量（docs/web.md §15）：API key 与其他凭证。**值只能写入，任何地方都不显示**：
+ * 密钥（docs/web.md §15，从「模型」最下面一行进）：`.env` 里的 API key 与其他凭证。**值只能写入，任何地方都不显示**：
  * Gateway 的 `GET /v1/config/env` 本来就不带值，输入框都是密码框。
  */
-export function EnvSection({ onBack }: { onBack?: () => void }) {
+export function EnvSection() {
   const env = useConfigEnv();
   const edit = useConfigEdit();
   // 正在改值的变量名 / 正在确认删除的变量名 / 添加表单是否展开
@@ -26,17 +26,7 @@ export function EnvSection({ onBack }: { onBack?: () => void }) {
   const [confirming, setConfirming] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
 
-  const head = (
-    <>
-      {onBack && (
-        <TextButton quiet onClick={onBack} className="mt-8 -mb-6 ml-5 inline-flex items-center gap-1 max-[600px]:mt-2 max-[600px]:mb-1 max-[600px]:ml-4">
-          <Icon name="left" />
-          {m.settings_sec_advanced()}
-        </TextButton>
-      )}
-      <SectionHead title={m.settings_sec_env()} description={m.env_desc()} />
-    </>
-  );
+  const head = <SectionHead title={m.settings_sec_env()} description={m.env_desc()} />;
   if (env.isError) {
     return (
       <>

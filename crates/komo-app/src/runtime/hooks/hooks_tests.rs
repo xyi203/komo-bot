@@ -1442,8 +1442,11 @@ async fn compaction_setup_maps_config_and_komo_agent_prompt() {
         Some(&*format!("c{conversation}"))
     );
 
-    // 热重载：关掉。
-    world.write_config_and_reload(&config_with("", NO_MEMORY));
+    // 热重载：关掉（不写是开着的）。
+    world.write_config_and_reload(&format!(
+        "{}\n[compaction]\nenabled = false\n",
+        config_with("", NO_MEMORY)
+    ));
     let off = hooks.compaction(conversation).await.unwrap();
     assert!(!off.enabled);
     assert_eq!(off.settings.window_ratio, 0.85);

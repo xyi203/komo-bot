@@ -165,6 +165,7 @@ async fn worker_for(
         goals: goals.iter().map(|id| id.as_str().to_owned()).collect(),
         workdir: None,
         keep_secs: None,
+        secrets: Vec::new(),
         session: None,
     };
     let root = record.root_conversation;

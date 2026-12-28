@@ -61,6 +61,9 @@ pub enum WorkerCommand {
         /// 交回后留多久再自动归档，例如 2h、3d；never = 不自动归档。省略按配置（默认 3 天）。
         #[arg(long)]
         keep: Option<String>,
+        /// 准它用的保险库密钥，可重复，只能给你自己能用的。带 --cwd 的 worker 默认一个密钥都拿不到。
+        #[arg(long = "secret", value_name = "NAME")]
+        secrets: Vec<String>,
         /// 同一条命令再派一个新的（默认重发同一条命令得到的是同一个 worker）。
         #[arg(long)]
         again: bool,
@@ -236,6 +239,7 @@ pub async fn worker(client: &KomoClient, command: WorkerCommand) -> Outcome {
             cwd,
             worktree,
             keep,
+            secrets,
             again,
         } => {
             let who = Identity::require("komo worker start")?;
@@ -253,6 +257,9 @@ pub async fn worker(client: &KomoClient, command: WorkerCommand) -> Outcome {
             if let Some(cwd) = &cwd {
                 asked["cwd"] = cwd.as_str().into();
             }
+            if !secrets.is_empty() {
+                asked["secrets"] = secrets.clone().into();
+            }
             let key = who.key(&asked, again)?;
             let reply = client
                 .worker_start(&WorkerStartRequest {
@@ -268,6 +275,7 @@ pub async fn worker(client: &KomoClient, command: WorkerCommand) -> Outcome {
                     worktree,
                     cwd,
                     keep_secs,
+                    secrets,
                 })
                 .await
                 .map_err(|e| e.to_string())?;

@@ -78,6 +78,13 @@ pub async fn bg_list(client: &KomoClient, all: bool) -> Outcome {
     Ok(render::job_list(&response, jiff::Timestamp::now()))
 }
 
+/// `komo vault list`：在 Run 里只列这个会话能用的。
+pub async fn vault_list(client: &KomoClient) -> Outcome {
+    let session = env_value("KOMO_SESSION").map(SessionId::from_raw);
+    let vault = client.vault(session.as_ref()).await.map_err(failed)?;
+    Ok(render::vault(&vault))
+}
+
 /// `komo bg stop`：停一个后台作业（等进程组退出后才返回），回显停下之后的那一行。
 pub async fn bg_stop(client: &KomoClient, handle: &str) -> Outcome {
     let job = client.stop_job(handle).await.map_err(failed)?;

@@ -97,11 +97,11 @@ impl Boot {
 
         // 转后台的接手方要等整份状态才造得出来：`bash` 先拿着空槽，`wire` 再接上。
         let detach_slot = Arc::new(DetachSlot::default());
-        let (tools, codemode, mcp) =
-            build_tools(&options.config, &options.instance_id, &detach_slot);
-
-        // 钩子要等 `App` 造好才找得到它，环用槽断开（`runtime::assemble`）。
+        // 钩子、保险库要等 `App` 造好才找得到它，环用槽断开（`runtime::assemble`）。
         let slot = new_slot();
+        let (tools, codemode, mcp) =
+            build_tools(&options.config, &options.instance_id, &detach_slot, &slot);
+
         let caps = EffortCapabilities::builtin();
         let stream = options.stream.clone().unwrap_or_else(|| {
             Arc::new(ConfiguredStream::new(
@@ -310,6 +310,7 @@ fn build_tools(
     config: &Arc<ConfigHolder>,
     instance_id: &str,
     detach_slot: &Arc<DetachSlot>,
+    slot: &AppSlot,
 ) -> (
     Vec<Arc<dyn Tool>>,
     Option<komo_tools::codemode::Worker>,
@@ -342,6 +343,7 @@ fn build_tools(
                 .protecting(protected.clone())
                 .with_komo_home(config.home().to_path_buf())
                 .detaching(Arc::clone(detach_slot))
+                .with_vault(crate::runtime::vault::VaultSource::new(slot))
                 .jailing(config.jails()),
         ),
     ];

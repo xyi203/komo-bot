@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use komo_kernel::durable::SessionKind;
 use komo_kernel::protocol::http::{
-    ActivityWaiting, ErrorCode, InterventionSummary, ItemAsk, ItemAttention, ItemNote, TaskOutcome,
-    TaskSource, TaskState, TaskSummary,
+    ActivityWaiting, ErrorCode, InterventionSummary, ItemAsk, ItemAttention, ItemNote,
+    SECRET_DECLINED, SECRET_SAVED, TaskOutcome, TaskSource, TaskState, TaskSummary,
 };
 use komo_kernel::types::handle::short_handle;
 use komo_kernel::types::ids::{ItemId, SessionId};
@@ -374,7 +374,35 @@ pub async fn answer_question(
     key: Option<String>,
 ) -> OperationResult<Answered> {
     let core = items.base.core()?;
+    check_secret_answer(items, id, question, answer).await?;
     answer_question_with(core, &items.base.items, id, question, answer, key).await
+}
+
+/// 要密钥的问题只收填写卡的两句答复：别的可能就是密钥本身，记下来它就进了对话。
+async fn check_secret_answer(
+    items: &Items,
+    id: &ItemId,
+    question: &str,
+    answer: &str,
+) -> OperationResult<()> {
+    let question = question.trim_start_matches('#');
+    let open = store(notes::open_asks(&*items.base.core()?.storage).await)?;
+    let asked = open
+        .into_iter()
+        .find(|(item, note)| item == id.as_str() && note.id == question)
+        .and_then(|(_, note)| note.secret);
+    let Some(name) = asked else { return Ok(()) };
+    match answer.trim() {
+        SECRET_DECLINED => Ok(()),
+        SECRET_SAVED if items.base.vault.value(&name).is_some() => Ok(()),
+        SECRET_SAVED => Err(OperationError::new(
+            ErrorCode::Conflict,
+            format!("保险库里还没有 {name}"),
+        )),
+        _ => Err(OperationError::invalid(format!(
+            "{name} 请在网页上的卡片里填，别发在这里。不想给就答「{SECRET_DECLINED}」"
+        ))),
+    }
 }
 
 /// [`answer_question`] 的可测内核：写答复并唤醒后，只要该 Item 没有其余未答提问，就把 `needs_you`
@@ -431,7 +459,10 @@ pub(crate) fn notify_question(items: &Items, item: &Item, question: &ItemNote) {
         item_id: item.id.clone(),
         item_title: item.title.clone(),
         question_id: question.id.clone(),
-        question: question.body.clone(),
+        question: match &question.secret {
+            Some(_) => format!("{}（密钥在网页上填，别发在这里）", question.body),
+            None => question.body.clone(),
+        },
         options: question.options.clone(),
     });
 }
@@ -465,6 +496,7 @@ mod tests {
             body: body.into(),
             options: Vec::new(),
             recommend: None,
+            secret: None,
             answer_of: None,
             session: None,
             created_at: Timestamp::UNIX_EPOCH,

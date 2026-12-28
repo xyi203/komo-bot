@@ -80,7 +80,7 @@ axum = "0.8.9"
 # §13.4：仅 bin。
 clap = { version = "4.6.10", features = ["derive"] }
 
-# §13.4：仅 komo-gateway（OIDC ID token 的签名校验：RS256 / ES256 / EdDSA）。**已在依赖树里**
+# §13.4：komo-gateway（OIDC ID token 的签名校验：RS256 / ES256 / EdDSA）与 komo-store（保险库文件的 AES-256-GCM）。**已在依赖树里**
 # （rustls 的 ring provider 拉进来的同一个 0.17.14），不新增包也不新增重复版本；只开 `alloc`
 # （`RsaPublicKeyComponents` 要它）。
 ring = { version = "0.17.14", default-features = false, features = ["alloc"] }

@@ -43,7 +43,9 @@ pub use edit::{
     set_env_values, set_mcp_server_enabled, set_mcp_tool_enabled, set_provider_models,
     upsert_model, upsert_provider,
 };
-pub use env::{HomeError, KOMO_HOME, KOMO_LISTEN, resolve_home, secrets_from_text, user_home};
+pub use env::{
+    HomeError, KOMO_HOME, KOMO_LISTEN, env_override, resolve_home, secrets_from_text, user_home,
+};
 pub use error::ConfigError;
 pub use file::{DEFAULT_LISTEN, Sources};
 pub use holder::{ConfigHolder, ReloadReport};

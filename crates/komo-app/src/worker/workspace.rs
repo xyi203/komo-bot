@@ -282,7 +282,13 @@ pub(crate) async fn deliver_quietly(base: &Base, path: &Path) {
 }
 
 /// 接在任务说明后面的工作区交代：在哪、能动什么、交回时写什么。
-pub(crate) fn brief(dir: &Path, worktree: Option<&Worktree>, sandboxed: bool) -> String {
+/// `secrets` 是准它用的密钥，每个一行「名字：说明」。
+pub(crate) fn brief(
+    dir: &Path,
+    worktree: Option<&Worktree>,
+    sandboxed: bool,
+    secrets: &[String],
+) -> String {
     let place = match worktree {
         Some(worktree) => format!(
             "你在自己的 git 工作区 {} 里干活，分支 {}，别人不会动它。改动提交到这个分支，不要改分支名：\
@@ -295,14 +301,29 @@ pub(crate) fn brief(dir: &Path, worktree: Option<&Worktree>, sandboxed: bool) ->
             dir.display()
         ),
     };
-    let sandbox = if sandboxed {
-        "你在沙箱里：只写得了工作区、家目录和 /tmp；没有任何登录信息，推不了代码；只连得上代码托管和装依赖的\
-         网站，走 HTTPS；用不了 komo 命令和外部服务。碰到做不了的别绕，写清缺什么，用「状态：受阻」交回。\n"
+    let login = if secrets.is_empty() {
+        "没有任何登录信息，推不了代码"
     } else {
-        ""
+        "除了下面列的密钥没有别的登录信息"
+    };
+    let sandbox = if sandboxed {
+        format!(
+            "你在沙箱里：只写得了工作区、家目录和 /tmp；{login}；只连得上代码托管和装依赖的\
+             网站，走 HTTPS；用不了 komo 命令和外部服务。碰到做不了的别绕，写清缺什么，用「状态：受阻」交回。\n"
+        )
+    } else {
+        String::new()
+    };
+    let secrets = if secrets.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "准你用的密钥（bash 的 secrets 里写名字，值在同名环境变量里，别打印、别写进文件或提交）：\n{}\n",
+            secrets.join("\n")
+        )
     };
     format!(
-        "【工作区】{place}\n{sandbox}\
+        "【工作区】{place}\n{sandbox}{secrets}\
          先看项目规范和相关代码再动手；改完跑项目自己的检查，没过就接着修。\
          任务没让推送、开 PR 或合并，就不要做。\n\
          交回时写清：改了什么、跑了哪些检查和结果、哪些没验证。"

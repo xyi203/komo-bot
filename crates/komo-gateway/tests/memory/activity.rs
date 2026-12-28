@@ -93,6 +93,7 @@ async fn activity_aggregates_needs_you_without_duplication_and_workers_bypass_tr
             worktree: false,
             cwd: None,
             keep_secs: None,
+            secrets: Vec::new(),
         })
         .unwrap()
     };

@@ -61,6 +61,9 @@ pub struct ItemNote {
     /// 问题的推荐项（是 `options` 之一）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recommend: Option<String>,
+    /// 问题要的是一个密钥：它在保险库里的名字（`docs/vault.md` §5）。用户在卡片里直接存进保险库，答复里没有值。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
     /// 答复所对的问题的句柄。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer_of: Option<String>,
@@ -120,6 +123,9 @@ pub struct ItemAskRequest {
     pub options: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recommend: Option<String>,
+    /// `--secret NAME`：要用户往保险库里存一个密钥，不给选项。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
     /// `--replace q1`：撤掉还没答的 q1，换成这一条。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replace: Option<String>,

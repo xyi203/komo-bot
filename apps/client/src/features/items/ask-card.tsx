@@ -1,4 +1,4 @@
-import { answerMatter, keys, uuid } from "@komo/api";
+import { answerMatter, keys, SECRET_DECLINED, SECRET_SAVED, uuid } from "@komo/api";
 import type { ItemNote } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
@@ -9,11 +9,12 @@ import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { serverText } from "./model";
 import { FormError, Input } from "./parts";
+import { SecretForm } from "./secret-form";
 
-/** bot 问你的一句：和它说的话同样的气泡，选项一行一个，前面标 A、B、C、D，最后一行自己填写。点选就答复，答复会唤醒提问的会话。 */
+/** bot 问你的一句：和它说的话同样的气泡，选项一行一个，前面标 A、B、C、D，最后一行自己填写。点选就答复，答复会唤醒提问的会话。要的是密钥时换成填写的一格。 */
 export function AskCard({ matter, question }: { matter: string; question: ItemNote }) {
   const queryClient = useQueryClient();
-  const [custom, setCustom] = useState(!question.options?.length);
+  const [custom, setCustom] = useState(!question.options?.length && !question.secret);
   const [busy, setBusy] = useState(false);
   const [fail, setFail] = useState("");
   const [text, setText] = useState("");
@@ -24,7 +25,8 @@ export function AskCard({ matter, question }: { matter: string; question: ItemNo
     setFail("");
     try {
       const { note } = await answerMatter(matter, { question: question.id, answer, request_key: `web:matter-answer:${matter}:${question.id}:${uuid()}` });
-      showToast(m.ask_saved({ answer: note.body }), 3000);
+      const said = answer === SECRET_SAVED ? m.vault_card_saved() : answer === SECRET_DECLINED ? m.vault_card_decline() : note.body;
+      showToast(m.ask_saved({ answer: said }), 3000);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: keys.matters }),
         queryClient.invalidateQueries({ queryKey: keys.bots }),
@@ -61,6 +63,7 @@ export function AskCard({ matter, question }: { matter: string; question: ItemNo
           </button>
         </div>
       )}
+      {question.secret && <SecretForm name={question.secret} busy={busy} onAnswer={send} />}
       {custom && (
         <form onSubmit={submit} className="mt-2.5 flex gap-2">
           <Input aria-label={m.ask_custom()} disabled={busy} className="min-w-0 flex-1 rounded-full px-3.5 narrow:h-11 narrow:text-[16px]" value={text} maxLength={500} placeholder={m.goal_ask_other()} onChange={(event) => setText(event.target.value)} />

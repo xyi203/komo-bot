@@ -2047,9 +2047,11 @@ name = "komo-store"
 version = "0.8.1"
 dependencies = [
  "async-trait",
+ "base64 0.23.1",
  "jiff",
  "komo-kernel",
  "proptest",
+ "ring",
  "serde",
  "serde_json",
  "tempfile",

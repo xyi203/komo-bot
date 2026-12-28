@@ -40,6 +40,8 @@ pub struct Request {
     pub workdir: Option<String>,
     /// `--keep`：交回后留几秒再自动归档（0 = 不自动归档）。只有派出时用；追问时忽略。
     pub keep_secs: Option<u64>,
+    /// `--secret`：准这个任务用的保险库密钥的名字（App 已核对派出方自己能用）。只有派出时用。
+    pub secrets: Vec<String>,
 }
 
 /// 任务那条输入的正文：任务，带契约时后面补契约段。
@@ -226,6 +228,7 @@ pub(super) async fn spawn_in_tx(
         item,
         workdir,
         keep_secs,
+        secrets,
         ..
     } = request;
     let now = tx.now();
@@ -319,6 +322,7 @@ pub(super) async fn spawn_in_tx(
         workdir,
         session: Some(task_session),
         keep_secs,
+        secrets,
     };
     if let Some(contract) = contract {
         doc.contracts.insert(first.to_string(), contract);

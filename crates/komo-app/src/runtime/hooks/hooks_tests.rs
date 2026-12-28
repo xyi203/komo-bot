@@ -146,6 +146,7 @@ impl World {
                         goals: Vec::new(),
                         workdir: None,
                         keep_secs: None,
+                        secrets: Vec::new(),
                         session: None,
                     });
                     store_task_doc(tx, record.id, &doc).await?;

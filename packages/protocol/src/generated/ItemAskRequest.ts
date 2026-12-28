@@ -8,6 +8,10 @@ import type { SessionId } from "./SessionId";
  */
 export type ItemAskRequest = { question: string, options?: Array<string>, recommend?: string, 
 /**
+ * `--secret NAME`：要用户往保险库里存一个密钥，不给选项。
+ */
+secret?: string, 
+/**
  * `--replace q1`：撤掉还没答的 q1，换成这一条。
  */
 replace?: string, session?: SessionId, run?: RunId, request_key?: RequestKey, };

@@ -404,6 +404,7 @@ mod tests {
             author: "agent:s".into(),
             body: "回滚吗？".into(),
             options: Vec::new(),
+            secret: None,
             recommend: None,
             answer_of: None,
             session: None,

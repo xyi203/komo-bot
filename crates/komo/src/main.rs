@@ -122,6 +122,11 @@ enum Command {
         #[command(subcommand)]
         action: orchestrate::ContextCommand,
     },
+    /// 保险库：用户给你用的密钥（docs/vault.md）。只有名字和说明，看不到值。
+    Vault {
+        #[command(subcommand)]
+        action: VaultCommand,
+    },
     /// bot 的记忆：MEMORY.md 与主题文档的增改读（add / replace / forget / read / write），以及 Hindsight 的召回、记下、翻看、迁移。
     Memory {
         #[command(subcommand)]
@@ -320,6 +325,13 @@ enum TidyUpCommand {
         #[arg(long)]
         off: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum VaultCommand {
+    /// 能用的密钥：名字和做什么用。用的时候在 bash 的 secrets 里写名字，值在同名环境变量里。
+    /// 没有的向用户要：komo item comment <事项> --ask '为什么要' --secret <名字>。
+    List,
 }
 
 #[derive(Subcommand)]
@@ -769,6 +781,9 @@ async fn operator(command: Command, client: &komo_client::KomoClient) -> Result<
             BgCommand::Wait { handle, timeout } => {
                 commands::bg_wait(client, &handle, timeout).await
             }
+        },
+        Command::Vault { action } => match action {
+            VaultCommand::List => commands::vault_list(client).await,
         },
         Command::Worker { action } => orchestrate::worker(client, action).await,
         Command::Bot { action } => bot_mail::bot(client, action).await,

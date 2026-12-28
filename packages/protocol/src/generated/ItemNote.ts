@@ -23,6 +23,10 @@ options?: Array<string>,
  */
 recommend?: string, 
 /**
+ * 问题要的是一个密钥：它在保险库里的名字（`docs/vault.md` §5）。用户在卡片里直接存进保险库，答复里没有值。
+ */
+secret?: string, 
+/**
  * 答复所对的问题的句柄。
  */
 answer_of?: string, 

@@ -50,6 +50,7 @@ fn spawn_request(prompt: &str, title: &str) -> task::Request {
         item: None,
         workdir: None,
         keep_secs: None,
+        secrets: Vec::new(),
     }
 }
 

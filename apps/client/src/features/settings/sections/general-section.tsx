@@ -1,15 +1,17 @@
-import { putSetting, useConfigSettings } from "@komo/api";
-import type { ConfigSetting } from "@komo/protocol";
-import { useState, type ReactNode } from "react";
-import { BlockError } from "@/components/page";
-import { errorText } from "@/lib/errors";
+import { putSetting, useConfigSettings, useGatewayHealth } from "@komo/api";
+import type { ReactNode } from "react";
+import { Button } from "@/components/ui/button";
 import { useLocale } from "@/lib/i18n";
 import { THEMES, useTheme, type Theme } from "@/lib/theme";
+import { sameClock } from "@/lib/timezone";
 import { m } from "@/paraglide/messages.js";
-import { CardRow, FormError, Group, NativeSelect, SettingsCard, TextButton, TextInput } from "../controls";
+import { CardRow, FormError, Group, LinkRow, NativeSelect, SettingsCard } from "../controls";
 import { SectionHead } from "../section-head";
+import { selectSettingsSection } from "../store";
 import { useConfigEdit } from "../use-config-edit";
 import { AccountRow, DevicesRow } from "./account-section";
+import { DesktopConnectionRow, desktopConnection } from "./desktop-connection";
+import { ProblemGroup } from "./problem-group";
 import { PushRow } from "./push-row";
 import { TailscaleGroup } from "./tailscale-group";
 
@@ -17,31 +19,35 @@ const NAMES = { "zh-CN": () => m.language_zh_cn(), en: () => m.language_en() } a
 
 const THEME_NAMES: Record<Theme, () => string> = { dark: m.theme_dark, light: m.theme_light, system: m.theme_system };
 
-/** 通用：外观与语言、通知（都只管这台设备），用手机访问，时区，账号与登录过的设备。 */
+/** 通用：要处理的（平时没有）、外观、通知与手机、共享记忆、账号。外观和通知只管这台设备。 */
 export function GeneralSection() {
   return (
     <>
       <SectionHead title={m.settings_sec_general()} />
+      <ProblemGroup />
       <GeneralGroups />
       <Group title={m.account_title()}>
         <AccountRow />
         <DevicesRow />
+        <ServerRows />
       </Group>
     </>
   );
 }
 
-/** 手机上的设置首页：账号，几个大类的入口（`children`），再是通用里的几组。 */
+/** 手机上的设置首页：账号，要处理的，另外几类的入口（`children`），再是通用里的几组。 */
 export function PhoneHome({ children }: { children: ReactNode }) {
   return (
     <>
       <Group>
         <AccountRow />
       </Group>
+      <ProblemGroup />
       <Group>{children}</Group>
       <GeneralGroups />
       <Group>
         <DevicesRow />
+        <ServerRows />
       </Group>
     </>
   );
@@ -50,9 +56,6 @@ export function PhoneHome({ children }: { children: ReactNode }) {
 function GeneralGroups() {
   const { locale, locales, select } = useLocale();
   const [theme, selectTheme] = useTheme();
-  const settings = useConfigSettings();
-  const edit = useConfigEdit();
-  const timezone = settings.data?.settings.find((setting) => setting.key === TIMEZONE_KEY);
   return (
     <>
       <Group title={m.settings_group_look()}>
@@ -63,18 +66,27 @@ function GeneralGroups() {
           <CardRow inline title={<label htmlFor="set-language">{m.language_label()}</label>} control={<Pick id="set-language" value={locale} options={locales.map((code) => ({ value: code, label: NAMES[code]() }))} onChange={select} />} />
         </SettingsCard>
       </Group>
-      <Group title={m.push_title()}>
+      <Group title={m.settings_group_bots()}>
         <PushRow />
+        <TimezoneRow />
+        <LinkRow title={m.settings_sec_memory()} desc={m.mem_shared_hint()} onClick={() => selectSettingsSection("memory")} />
       </Group>
       <TailscaleGroup />
-      {(timezone || settings.isError) && (
-        <Group title={m.settings_group_time()}>
-          {settings.isError ? (
-            <BlockError message={m.config_load_error({ message: errorText(settings.error) })} onRetry={() => void settings.refetch()} />
-          ) : (
-            <TimezoneRow setting={timezone} edit={edit} />
-          )}
-        </Group>
+    </>
+  );
+}
+
+/** 版本；桌面壳里还有连着哪一台，去壳的连接设置改。连不上时外壳自己会说，这里不再写状态。 */
+function ServerRows() {
+  const health = useGatewayHealth().data;
+  const desktop = desktopConnection();
+  return (
+    <>
+      {desktop && <DesktopConnectionRow api={desktop} />}
+      {health && (
+        <SettingsCard>
+          <CardRow inline title={m.gateway_version()} control={<span className="text-muted tabular-nums">{health.version}</span>} />
+        </SettingsCard>
       )}
     </>
   );
@@ -96,49 +108,25 @@ function Pick<T extends string>({ id, value, options, onChange }: { id: string; 
 const TIMEZONE_KEY = "owner.timezone";
 
 /**
- * 用户时区（config.toml 的 `[owner] timezone`）：主动看看的时刻、整理的「今天」、新建定时不给时区时都按它。
- * 没写时生效值是系统时区；选项是 IANA 名，输入框带补全，回车或点保存才写。
+ * 用户时区（config.toml 的 `[owner] timezone`，没写时跟系统）：主动看看、每日整理和新建定时都按它。
+ * 平时不用管，只有和这台设备的时区不一样（Komo 装在容器里常是 UTC，或者人出了远门）才画这一行，一个按钮改成这台设备的。
  */
-function TimezoneRow({ setting, edit }: { setting: ConfigSetting | undefined; edit: ReturnType<typeof useConfigEdit> }) {
+function TimezoneRow() {
+  const setting = useConfigSettings().data?.settings.find((row) => row.key === TIMEZONE_KEY);
+  const edit = useConfigEdit();
+  const here = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const current = typeof setting?.effective === "string" ? setting.effective : "";
-  const [draft, setDraft] = useState<string | null>(null);
-  if (!setting) return null;
-  const written = typeof setting.value === "string" ? setting.value : null;
-  const value = draft ?? current;
+  if (!current || !here || sameClock(current, here)) return null;
   const label = m.owner_timezone_title();
-  const save = (next: string | null) =>
-    void edit.run(TIMEZONE_KEY, (version) => putSetting(TIMEZONE_KEY, version, next), m.config_done_set({ label })).then(() => setDraft(null));
-  const dirty = draft !== null && draft.trim() !== "" && draft.trim() !== current;
   return (
     <SettingsCard>
       <CardRow
-        title={<label htmlFor="owner-timezone">{label}</label>}
-        desc={written ? m.owner_timezone_desc() : m.owner_timezone_desc_system({ zone: current })}
+        title={label}
+        desc={m.owner_timezone_mismatch({ zone: current, here })}
         control={
-          <form
-            className="flex items-center gap-2"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (dirty) save((draft ?? "").trim());
-            }}
-          >
-            <TextInput id="owner-timezone" mono list="owner-timezone-options" value={value} onChange={(e) => setDraft(e.target.value)} className="w-56" />
-            <datalist id="owner-timezone-options">
-              {(setting.options ?? []).map((zone) => (
-                <option key={zone} value={zone} />
-              ))}
-            </datalist>
-            {dirty && (
-              <TextButton type="submit" disabled={edit.busy !== ""}>
-                {m.owner_timezone_save()}
-              </TextButton>
-            )}
-            {written && !dirty && (
-              <TextButton type="button" quiet disabled={edit.busy !== ""} onClick={() => save(null)}>
-                {m.owner_timezone_follow_system()}
-              </TextButton>
-            )}
-          </form>
+          <Button size="sm" disabled={edit.busy !== ""} onClick={() => void edit.run(TIMEZONE_KEY, (version) => putSetting(TIMEZONE_KEY, version, here), m.config_done_set({ label }))}>
+            {m.owner_timezone_use({ here })}
+          </Button>
         }
       />
       {edit.failure?.key === TIMEZONE_KEY && <FormError>{edit.failure.text}</FormError>}

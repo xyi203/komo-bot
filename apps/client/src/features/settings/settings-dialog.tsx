@@ -1,4 +1,4 @@
-import { actionableIssues, memoryProblem, useConfigCheck, useConfigModels, useHealth, useMcp, useMemoryStatus } from "@komo/api";
+import { actionableIssues, memoryProblem, useConfigCheck, useConfigModels, useMcp, useMemoryStatus, useVault } from "@komo/api";
 import type { ReactNode } from "react";
 import { Icon, type IconName } from "@/components/icon";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -6,19 +6,20 @@ import { IconButton } from "@/components/ui/icon-button";
 import { usePhone } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
-import { AdvancedSection } from "./sections/advanced-section";
+import { TextButton } from "./controls";
 import { ConnectSection } from "./sections/connect-section";
+import { EnvSection } from "./sections/env-section";
 import { GeneralSection, PhoneHome } from "./sections/general-section";
 import { MemorySection } from "./sections/memory-section";
 import { ModelsSection } from "./sections/models-section";
-import { closeSettings, SETTINGS_SECTIONS, selectSettingsSection, useSettingsState, type SettingsSection } from "./store";
+import { VaultSection } from "./sections/vault-section";
+import { closeSettings, SETTINGS_SECTIONS, selectSettingsSection, settingsCategoryOf, settingsParentOf, useSettingsState, type SettingsCategory, type SettingsSection } from "./store";
 
-const ICONS: Record<SettingsSection, IconName> = {
+const ICONS: Record<SettingsCategory, IconName> = {
   general: "gear",
   models: "model",
-  memory: "memory",
   connect: "plug",
-  advanced: "sliders",
+  vault: "vault",
 };
 
 const LABELS: Record<SettingsSection, () => string> = {
@@ -26,7 +27,8 @@ const LABELS: Record<SettingsSection, () => string> = {
   models: () => m.settings_sec_models(),
   memory: () => m.settings_sec_memory(),
   connect: () => m.settings_sec_connect(),
-  advanced: () => m.settings_sec_advanced(),
+  vault: () => m.settings_sec_vault(),
+  env: () => m.settings_sec_env(),
 };
 
 const BODIES: Record<SettingsSection, () => ReactNode> = {
@@ -34,18 +36,20 @@ const BODIES: Record<SettingsSection, () => ReactNode> = {
   models: () => <ModelsSection />,
   memory: () => <MemorySection />,
   connect: () => <ConnectSection />,
-  advanced: () => <AdvancedSection />,
+  vault: () => <VaultSection />,
+  env: () => <EnvSection />,
 };
 
 /**
- * 设置（docs/web.md §15）：居中的弹窗，左边几个大类，右边大标题和一组一组的卡片，一行一项。常用的在前四类，
- * 平时用不到的（Gateway 地址、配置检查、环境变量……）都在「高级」。单个 bot 的设置不在这里，从它的资料页进。
+ * 设置（docs/web.md §15）：居中的弹窗，左边四类，右边大标题和一组一组的卡片，一行一项。
+ * 只放要人定的：能自己定的不给开关，出了问题才在「通用」最上面写一行（`problem-group.tsx`）。单个 bot 的设置不在这里，从它的资料页进。
  * 弹窗关着时不挂载内容，所以每次打开都重读、没提交的表单随关闭丢掉。手机上从底部升起，先是一张列表（账号、几个大类的入口、通用的几项），点进去一类一屏，左上角返回。
  */
 export function SettingsDialog() {
   const { open, section } = useSettingsState();
   const phone = usePhone();
   const home = phone && section === "general";
+  const parent = settingsParentOf(section);
   return (
     <Dialog open={open} onOpenChange={(next) => !next && closeSettings()}>
       {open && (
@@ -65,7 +69,7 @@ export function SettingsDialog() {
               {home ? (
                 <IconButton name="x" label={m.settings_close()} onClick={closeSettings} className={sheetButton} />
               ) : (
-                <IconButton name="left" label={m.settings_back()} onClick={() => selectSettingsSection("general")} className={sheetButton} />
+                <IconButton name="left" label={m.settings_back()} onClick={() => selectSettingsSection(parent ?? "general")} className={sheetButton} />
               )}
               <span aria-hidden="true" className="truncate text-center text-body font-semibold">{home ? m.settings_title() : LABELS[section]()}</span>
             </header>
@@ -74,7 +78,7 @@ export function SettingsDialog() {
               <div className="absolute top-5 right-5 z-10">
                 <IconButton name="x" label={m.settings_close()} onClick={closeSettings} className="size-9 bg-surface" />
               </div>
-              <Side section={section} />
+              <Side section={settingsCategoryOf(section)} />
             </>
           )}
           <div
@@ -87,7 +91,15 @@ export function SettingsDialog() {
                 <SectionRows />
               </PhoneHome>
             ) : (
-              BODIES[section]()
+              <>
+                {parent && !phone && (
+                  <TextButton quiet onClick={() => selectSettingsSection(parent)} className="mt-8 -mb-6 ml-5 inline-flex items-center gap-1">
+                    <Icon name="left" />
+                    {LABELS[parent]()}
+                  </TextButton>
+                )}
+                {BODIES[section]()}
+              </>
             )}
           </div>
         </DialogContent>
@@ -96,19 +108,18 @@ export function SettingsDialog() {
   );
 }
 
-/** 哪几类有一项要处理：模型里有提供商缺密钥，连接里有服务器要登录或连不上，高级里记忆服务连不上、配置有提醒或连不上 Gateway。 */
-function useSectionWarnings(): Record<SettingsSection, boolean> {
+/** 哪几类有一项要处理：模型里有提供商缺密钥，连接里有服务器要登录或连不上，保险库里有打不开的，通用里记忆服务连不上或配置有提醒。 */
+function useSectionWarnings(): Record<SettingsCategory, boolean> {
   const check = useConfigCheck();
   const models = useConfigModels();
   const mcp = useMcp();
-  const health = useHealth();
   const memory = useMemoryStatus();
+  const vault = useVault();
   return {
-    general: false,
-    memory: false,
+    general: memoryProblem(memory.data) === "down" || actionableIssues(check.data?.issues ?? []).length > 0,
     models: !!models.data?.providers.some((p) => !p.key_set && !p.auth),
+    vault: !!vault.data?.secrets.some((s) => s.sealed),
     connect: !!mcp.data?.servers.some((s) => s.enabled && (s.state === "needs_auth" || s.state === "failed")),
-    advanced: memoryProblem(memory.data) === "down" || actionableIssues(check.data?.issues ?? []).length > 0 || health.isError,
   };
 }
 
@@ -129,7 +140,7 @@ function SectionRows() {
   ));
 }
 
-function Side({ section }: { section: SettingsSection }) {
+function Side({ section }: { section: SettingsCategory }) {
   const warnings = useSectionWarnings();
   return (
     <nav

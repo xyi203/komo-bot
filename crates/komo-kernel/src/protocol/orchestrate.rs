@@ -51,6 +51,9 @@ pub struct WorkerStartRequest {
     /// `--keep`：交回后留几秒再自动归档，0 = 不自动归档；不给用 `[execution] worker_retention_days`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_secs: Option<u64>,
+    /// `--secret`：准它用的保险库密钥的名字（`docs/vault.md` §3），只能给派出方自己能用的。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secrets: Vec<String>,
 }
 
 /// `POST /v1/tasks/{handle}/inputs`：给自己派出去的 worker 再说一句。

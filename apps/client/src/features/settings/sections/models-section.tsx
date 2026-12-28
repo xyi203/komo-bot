@@ -2,6 +2,7 @@ import {
   configKeys,
   deleteProvider,
   putProvider,
+  useConfigEnv,
   useConfigModels,
 } from "@komo/api";
 import type { ProviderEntry } from "@komo/protocol";
@@ -12,10 +13,11 @@ import { BlockError, SkeletonRows } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { errorText } from "@/lib/errors";
 import { m } from "@/paraglide/messages.js";
-import { AddCard, Group, KState, Notice, TextButton, Tag } from "../controls";
+import { AddCard, Group, KState, LinkRow, Notice, TextButton, Tag } from "../controls";
 import { isCustomProvider } from "../models/defs";
 import { ProviderForm, type ProviderSubmit } from "../models/provider-form";
 import { SectionHead } from "../section-head";
+import { selectSettingsSection } from "../store";
 import { useConfigEdit } from "../use-config-edit";
 
 type Editing = { kind: "provider"; id: string } | { kind: "new-provider" };
@@ -198,8 +200,22 @@ export function ModelsSection() {
         <Icon name="plus" className="size-3.5" />
         {m.models_add_provider()}
       </AddCard>
+      <div className="mt-8">
+        <Group>
+          <EnvRow />
+        </Group>
+      </div>
     </>
   );
+}
+
+/** 密钥页的入口：服务商的密钥在各自的「编辑」里填，这里是全部，连接和技能要用的也在。 */
+function EnvRow() {
+  const env = useConfigEnv();
+  const vars = env.data?.vars ?? [];
+  const missing = vars.filter((v) => !v.set).length;
+  const desc = env.isError ? errorText(env.error) : !env.data ? " " : missing ? m.about_env_count_missing({ count: vars.length, missing }) : m.about_env_count({ count: vars.length });
+  return <LinkRow title={m.settings_sec_env()} desc={desc} onClick={() => selectSettingsSection("env")} />;
 }
 
 function providerDotTitle(provider: ProviderEntry): string {

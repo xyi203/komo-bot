@@ -1,35 +1,26 @@
 import { useSyncExternalStore } from "react";
 
-// bot 面板（docs/redesign-product.md §4.3）的开关与当前标签，照设置弹窗的 store：对话顶栏的名字只管调这里。设置是单独的一页（`/bots/$id/settings`）。
-// `overview` 是资料页的菜单，其余是点进去的那一屏；不指定打开哪一屏就回菜单。默认收起；换对话不关，同一个 bot 的几段对话之间来回切时面板留着。
-const BOT_PANEL_TABS = ["overview", "tasks", "chats", "automations", "memory"] as const;
-export type BotPanelTab = (typeof BOT_PANEL_TABS)[number];
-
-interface State {
-  open: boolean;
-  tab: BotPanelTab;
-}
-
-let state: State = { open: false, tab: "overview" };
+// bot 资料页的开关，照设置弹窗的 store：对话顶栏的名字只管调这里。设置是单独的一页（`/bots/$id/settings`）。
+// 默认收起；换对话不关，同一个 bot 的几段对话之间来回切时资料页留着。
+let open = false;
 const listeners = new Set<() => void>();
 
-function set(next: State) {
-  state = next;
+function set(next: boolean) {
+  open = next;
   for (const listener of listeners) listener();
 }
 
-export const openBotPanel = () => set({ open: true, tab: "overview" });
-export const closeBotPanel = () => set({ ...state, open: false });
-export const toggleBotPanel = () => set({ open: !state.open, tab: "overview" });
-export const setBotPanelTab = (tab: BotPanelTab) => set({ ...state, tab });
+export const openBotPanel = () => set(true);
+export const closeBotPanel = () => set(false);
+export const toggleBotPanel = () => set(!open);
 
-export function useBotPanel(): State {
+export function useBotPanelOpen(): boolean {
   return useSyncExternalStore(
     (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    () => state,
-    () => state,
+    () => open,
+    () => open,
   );
 }

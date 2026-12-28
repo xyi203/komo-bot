@@ -9,11 +9,13 @@
 //! | `env` | 工具执行环境（`ToolEnv`）：根与挂载、投影、时限、Session 目录上的输出存储 |
 //! | `surface` | 能力面（`surface_for`）与工具资源（`tool_resources`） |
 //! | `project_files` | 项目规范文件（`AGENTS.md` / `CLAUDE.md`）的查找 |
+//! | `secrets` | 能用保险库里的哪些密钥 |
 //! | `windows` | provider `/models` 报的上下文窗口缓存 |
 
 pub(crate) mod env;
 pub(crate) mod project_files;
 mod resolved;
+pub mod secrets;
 pub(crate) mod surface;
 pub mod windows;
 

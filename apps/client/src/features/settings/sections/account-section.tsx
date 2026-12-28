@@ -6,10 +6,10 @@ import { Button } from "@/components/ui/button";
 import { errorText } from "@/lib/errors";
 import { formatRelative } from "@/lib/format";
 import { m } from "@/paraglide/messages.js";
-import { CardRow, FormError, Pill, SettingsCard } from "../controls";
+import { CardRow, FormError, LinkRow, Pill, SettingsCard } from "../controls";
 import { DesktopSignOut, desktopConnection } from "./desktop-connection";
 
-/** 关于里的「账号」：当前账号与退出登录。本机令牌（`pnpm dev` 的代理、命令行、桌面端的本机连接）没有账号，写「本机访问」。 */
+/** 通用里的「账号」：当前账号与退出登录。本机令牌（`pnpm dev` 的代理、命令行、桌面端的本机连接）没有账号，写「本机访问」。 */
 export function AccountRow() {
   const me = useAuthMe().data;
   const queryClient = useQueryClient();
@@ -52,16 +52,17 @@ export function AccountRow() {
   );
 }
 
-/** 关于里的「已登录的设备」：网页会话与桌面端设备令牌，每行可吊销；吊销当前这条等于退出登录，要再点一次确认。 */
+/** 通用里的「已登录的设备」，两台以上才有，点开是列表：网页会话与桌面端设备令牌，每行可吊销；吊销当前这条等于退出登录，要再点一次确认。 */
 export function DevicesRow() {
   const sessions = useAuthSessions();
   const queryClient = useQueryClient();
   const desktop = desktopConnection();
+  const [open, setOpen] = useState(false);
   const [confirming, setConfirming] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState("");
 
-  // 取不到（旧 Gateway 没有这个接口、连不上）：整块不画，免得在关于里多一条红字
+  // 取不到（旧 Gateway 没有这个接口、连不上）：整块不画，免得多一条红字
   if (sessions.isError || !sessions.data) return null;
 
   const revoke = async (item: AuthSessionView) => {
@@ -89,11 +90,13 @@ export function DevicesRow() {
   };
 
   const list = sessions.data.sessions;
+  // 只有这一台时没什么好管的（退出登录在上面一行）
+  if (list.length < 2) return null;
   return (
-    <SettingsCard>
-      <CardRow title={m.devices_title()} desc={list.length ? m.devices_hint() : m.devices_empty()} />
-      {list.length > 0 && (
-        <ul className="mt-3">
+    <>
+      <LinkRow title={m.devices_title()} desc={m.devices_count({ count: list.length })} expanded={open} onClick={() => setOpen(!open)} />
+      {open && (
+        <ul className="pb-2">
           {list.map((item) => (
             <li key={item.id} className="flex items-center gap-3 border-t border-rule py-2.5 first:border-t-0 max-[600px]:flex-wrap">
               <div className="min-w-0 flex-1">
@@ -126,10 +129,10 @@ export function DevicesRow() {
           ))}
         </ul>
       )}
-      {confirming && sessions.data.sessions.some((x) => x.id === confirming && x.current) && (
+      {open && confirming && sessions.data.sessions.some((x) => x.id === confirming && x.current) && (
         <p className="mt-1 text-label leading-5 text-muted">{m.devices_revoke_current_hint()}</p>
       )}
       {error && <FormError>{error}</FormError>}
-    </SettingsCard>
+    </>
   );
 }

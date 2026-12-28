@@ -12,7 +12,7 @@ export function UserBubble({ text, at }: { text: string; at?: string }) {
         {/* 复制的是用户写的话；只有附件时复制整段（含存放路径） */}
         <CopyButton text={words.trim() ? words : text} className="shrink-0 text-faint opacity-0 transition-opacity group-hover/user:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:hidden" />
         {words.trim() && (
-          <div title={at ? formatStamp(at) : undefined} className="bot-width rounded-[22px] bg-bubble px-4 py-2.5 text-read text-on-bubble leading-6 break-words whitespace-pre-wrap">
+          <div title={at ? formatStamp(at) : undefined} className="bot-width rounded-[22px] user-bubble px-4 py-2.5 text-read leading-6 break-words whitespace-pre-wrap">
             {words}
           </div>
         )}

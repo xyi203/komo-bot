@@ -283,6 +283,13 @@
   list-style: square;
 }
 
+/* 用户的气泡。底色、字色跟着 bot 走（features/bots/face.ts 的 `userBubble`），很浅的底色带一圈细边 */
+@utility user-bubble {
+  background-color: var(--color-bubble);
+  color: var(--color-on-bubble);
+  box-shadow: inset 0 0 0 1px var(--color-bubble-edge, transparent);
+}
+
 /* bot 的气泡底。里面 `bg-raised` 的东西（代码块、字母格）换成更深一档，不然和气泡分不出来 */
 @utility bot-bubble {
   background-color: var(--color-bot-bubble);

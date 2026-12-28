@@ -1454,6 +1454,8 @@ mod tests {
                 "排查",
                 "--item",
                 "i-3",
+                "--cwd",
+                "/tmp",
                 "--worktree",
             ],
             &["worker", "send", "#k3x9qa"],

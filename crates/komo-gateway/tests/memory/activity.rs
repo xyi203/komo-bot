@@ -91,6 +91,7 @@ async fn activity_aggregates_needs_you_without_duplication_and_workers_bypass_tr
             contract: None,
             item: item.map(str::to_owned),
             worktree: false,
+            cwd: None,
             keep_secs: None,
         })
         .unwrap()

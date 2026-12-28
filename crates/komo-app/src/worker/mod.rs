@@ -11,6 +11,7 @@ pub(crate) mod jobs;
 pub(crate) mod task_list;
 pub(crate) mod tasks;
 pub(crate) mod workers;
+pub(crate) mod workspace;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,9 +29,9 @@ use komo_kernel::types::delegate::{DelegateContract, SchemaMode};
 use komo_kernel::types::handle::{parse_handle, short_handle};
 use komo_kernel::types::ids::{ItemId, SessionId};
 use komo_kernel::types::model::Effort;
-use komo_runtime::durable::harness::CliCaller;
 use komo_runtime::durable::harness::orchestration::jobs::{self as job_store, JobState};
 use komo_runtime::durable::harness::orchestration::{Reply, task};
+use komo_runtime::durable::harness::{CliCaller, task_doc};
 use komo_tools::tools::detach::DetachedWait;
 
 use crate::base::Base;
@@ -151,19 +152,22 @@ impl Workers {
             Some(raw) => Some(item_check::open_item(self, raw).await?.id.to_string()),
             None => None,
         };
-        let worktree = if request.worktree {
-            Some(
-                create_worktree(
-                    &self.base,
-                    core,
-                    caller.who.conversation,
-                    request.request_key.as_str(),
-                )
-                .await?,
-            )
-        } else {
-            None
-        };
+        let cwd = request.cwd.as_deref().map(str::trim);
+        let conversation = caller.who.conversation;
+        let mut workdir = None;
+        let mut prompt = request.prompt;
+        let mut worktree = None;
+        if request.worktree || cwd.is_some() {
+            let dir = workspace::start_dir(&self.base, core, conversation, cwd).await?;
+            if request.worktree {
+                let key = request.request_key.as_str();
+                worktree = Some(workspace::create_worktree(&self.base, &dir, key).await?);
+            }
+            let brief = workspace::brief(&dir, worktree.as_ref());
+            prompt = format!("{}\n\n{brief}", prompt.trim_end());
+            let place = worktree.as_ref().map_or(&dir, |worktree| &worktree.path);
+            workdir = Some(place.to_string_lossy().into_owned());
+        }
         let note = model_note(
             &self.chats,
             core,
@@ -179,7 +183,7 @@ impl Workers {
                 &core.engine,
                 &caller.who,
                 task::Request {
-                    prompt: request.prompt,
+                    prompt,
                     title: Some(title.clone()),
                     task_id: None,
                     model,
@@ -187,9 +191,7 @@ impl Workers {
                     contract,
                     fork: request.fork,
                     item,
-                    workdir: worktree
-                        .as_ref()
-                        .map(|(path, _)| path.to_string_lossy().into_owned()),
+                    workdir: workdir.clone(),
                     keep_secs: request.keep_secs,
                 },
                 request.request_key.as_str().to_owned(),
@@ -200,10 +202,14 @@ impl Workers {
         if let Some(note) = note {
             reply.text.push_str(&note);
         }
-        if let Some((path, branch)) = worktree {
-            reply
-                .text
-                .push_str(&format!("（独立工作区 {}，分支 {branch}）", path.display()));
+        match (&worktree, &workdir) {
+            (Some(worktree), _) => reply.text.push_str(&format!(
+                "（独立工作区 {}，分支 {}；交回后用 komo worker status 看改了哪些文件）",
+                worktree.path.display(),
+                worktree.branch
+            )),
+            (None, Some(dir)) => reply.text.push_str(&format!("（在 {dir} 里）")),
+            (None, None) => {}
         }
         // 这一轮回复下面出一行「派出 worker：…」，交回后原地变交回卡（`docs/redesign-product.md` §4.2）。
         if let Some(handle) = &reply.handle {
@@ -297,7 +303,30 @@ impl Workers {
             .worker_status(&core.engine, parent, handle.trim().trim_start_matches('#'))
             .await
             .map_err(SessionError::from)?;
-        command_reply(reply)
+        let mut reply = command_reply(reply)?;
+        if let Some(changes) = self.workspace_changes(core, handle).await? {
+            reply.text.push('\n');
+            reply.text.push_str(&changes);
+        }
+        Ok(reply)
+    }
+
+    /// 这个 worker 的独立工作区里改了什么；没开工作区的是 `None`。
+    async fn workspace_changes(
+        &self,
+        core: &DurableCore,
+        handle: &str,
+    ) -> OperationResult<Option<String>> {
+        let Some(record) = item_check::find_worker_session(core, handle).await? else {
+            return Ok(None);
+        };
+        let doc = task_doc(&*core.storage, record.root_conversation)
+            .await
+            .map_err(SessionError::from)?;
+        Ok(match doc.and_then(|doc| doc.workdir) {
+            Some(dir) => workspace::changes(std::path::Path::new(&dir)).await,
+            None => None,
+        })
     }
 
     /// `POST /v1/tasks/{id}/stop`：停下一个 Worker（只认 `SessionKind::Task`，不混入普通对话 / Cron）。
@@ -583,79 +612,6 @@ async fn model_note(
     Some(format!("（模型 {name}，effort {effort}）"))
 }
 
-/// `--worktree`：在 worker 的工作目录（得是 git 仓库）旁建一个独立工作区，分支 `komo/<名>`。
-/// 名字取请求键的摘要，重发同一条命令得到同一个目录（已经建好就沿用，不再 `git worktree add`）。
-/// worker 会话删除时不自动清理：目录与分支留给用户处理（`docs/lean.md` §7.5）。
-async fn create_worktree(
-    base: &Base,
-    core: &DurableCore,
-    conversation: ConversationId,
-    key: &str,
-) -> OperationResult<(std::path::PathBuf, String)> {
-    let config = base.snapshot();
-    let workspace = agent_env::resolve(base, &*core.storage, conversation, &config)
-        .await
-        .map_err(|error| OperationError::invalid(error.to_string()))?
-        .workspace;
-    let git = |args: Vec<String>| {
-        let workspace = workspace.clone();
-        async move {
-            tokio::process::Command::new("git")
-                .arg("-C")
-                .arg(&workspace)
-                .args(args)
-                .output()
-                .await
-        }
-    };
-    let not_git = || {
-        OperationError::invalid(format!(
-            "--worktree 要求 worker 的工作目录是 git 仓库：{} 不是。去掉 --worktree，或者先在那里 git init",
-            workspace.display()
-        ))
-    };
-    let top = git(vec!["rev-parse".into(), "--show-toplevel".into()])
-        .await
-        .map_err(|error| OperationError::invalid(format!("跑不了 git：{error}")))?;
-    if !top.status.success() {
-        return Err(not_git());
-    }
-    let digest = komo_kernel::types::digest::ContentHash::of_str(key).to_string();
-    let hex: String = digest
-        .rsplit(':')
-        .next()
-        .unwrap_or_default()
-        .chars()
-        .take(8)
-        .collect();
-    let name = format!("w-{hex}");
-    let path = config.start_only.data_dir.join("worktrees").join(&name);
-    let branch = format!("komo/{name}");
-    if !path.exists() {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| {
-                OperationError::invalid(format!("建不了 {}：{error}", parent.display()))
-            })?;
-        }
-        let added = git(vec![
-            "worktree".into(),
-            "add".into(),
-            "-b".into(),
-            branch.clone(),
-            path.to_string_lossy().into_owned(),
-        ])
-        .await
-        .map_err(|error| OperationError::invalid(format!("跑不了 git：{error}")))?;
-        if !added.status.success() {
-            return Err(OperationError::invalid(format!(
-                "git worktree add 失败：{}",
-                String::from_utf8_lossy(&added.stderr).trim()
-            )));
-        }
-    }
-    Ok((path, branch))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -700,7 +656,7 @@ mod tests {
         }
     }
 
-    async fn test_app(dir: &std::path::Path) -> Arc<App> {
+    pub(in crate::worker) async fn test_app(dir: &std::path::Path) -> Arc<App> {
         write_home(dir, &home_config(), DEFAULT_ENV);
         let config = Arc::new(ConfigHolder::load(&LoadOptions::at(dir)).unwrap());
         let db = Db::connect(&dir.join(crate::AUX_DB_FILE)).await.unwrap();

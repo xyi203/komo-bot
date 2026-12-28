@@ -42,4 +42,9 @@ goals?: Array<TaskGoal>,
  * 这段 worker 会话里最后一句话（截断过，同对话行的 `lastMessage`）。只有 `GET /v1/bots/{id}/activity`
  * 的 `workers` 填（侧栏 worker 行的预览）；别的清单与老 Gateway 缺省。
  */
-last_message?: string, };
+last_message?: string, 
+/**
+ * 在跑的 worker 最近一步在做什么（那次脚本的说明，如「跑测试」）。只有回执
+ * （`GET /v1/sessions/{id}/receipts`）填；别的清单与老 Gateway 缺省。
+ */
+doing?: string, };

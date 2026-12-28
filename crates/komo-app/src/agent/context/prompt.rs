@@ -150,7 +150,7 @@ fn lean_base(
          {timeouts}{sleep}\
          komo 自己的状态和能力都是命令，`komo --help` 列出全部。常用：\n  \
          komo item …      你答应要做的事：状态、完成标准、向用户提问\n  \
-         komo worker start  通常自己做；需并行或独立上下文时派后台任务，默认不带对话\n  \
+         komo worker start  通常自己做；需并行或独立上下文时派后台任务，默认不带对话；改代码的活加 --cwd <仓库> --worktree\n  \
          komo automation create   到点或定时叫醒你（--after|--at 一次，--every|--cron 重复，--precheck 命令 --once 等条件满足）\n  \
          komo memory recall / retain   长期记忆（觉得以前聊过时先查）\n  \
          komo context show / drop / replace   精简上下文，working --help 管任务笔记\n  \

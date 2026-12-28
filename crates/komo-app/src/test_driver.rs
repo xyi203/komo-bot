@@ -547,6 +547,7 @@ mod tests {
                 contract: None,
                 item: Some(item.id.as_str().to_owned()),
                 worktree: false,
+                cwd: None,
                 keep_secs: None,
             })
             .await

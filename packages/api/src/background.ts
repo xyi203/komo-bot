@@ -36,7 +36,8 @@ export function useRunReceipts(session: string | undefined) {
     enabled: !!session,
     // 每一轮各订一份、对话页还预取过：不设的话每挂一处都重取一次
     staleTime: 5000,
-    refetchInterval: (query) => (globalLive() ? false : query.state.data?.receipts.some((r) => r.task?.state === "running") ? 5000 : 30_000),
+    // 全局事件只在一轮开始、结束时来，worker 做到哪一步要自己问，所以有在跑的就一直 5 秒一次
+    refetchInterval: (query) => (query.state.data?.receipts.some((r) => r.task?.state === "running") ? 5000 : globalLive() ? false : 30_000),
     retry: false,
   });
 }

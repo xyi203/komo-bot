@@ -21,9 +21,9 @@ export function Counts({ file }: { file: ChangedFile }) {
   return <Totals added={file.added ?? 0} deleted={file.deleted ?? 0} />;
 }
 
-export function Totals({ added, deleted }: { added: number; deleted: number }) {
+export function Totals({ added, deleted, className }: { added: number; deleted: number; className?: string }) {
   return (
-    <span className="ml-auto flex shrink-0 gap-1.5 font-mono text-small">
+    <span className={cn("ml-auto flex shrink-0 items-baseline gap-1.5 font-mono text-small", className)}>
       <span className="text-diff-add-ink tabular-nums">+{added}</span>
       <span className="text-diff-del-ink tabular-nums">−{deleted}</span>
     </span>
@@ -41,3 +41,10 @@ export function ChangeTag({ file }: { file: ChangedFile }) {
 
 export const sumOf = (changes: RunChanges): [number, number] =>
   changes.files.reduce<[number, number]>((acc, f) => [acc[0] + (f.added ?? 0), acc[1] + (f.deleted ?? 0)], [0, 0]);
+
+/** 几轮合起来：文件按路径去重，增删数是各轮之和。 */
+export function sumFiles(runs: readonly RunChanges[]) {
+  const files = new Set(runs.flatMap((run) => run.files.map((file) => file.path)));
+  const [added, deleted] = runs.map(sumOf).reduce(([a, d], [plus, minus]) => [a + plus, d + minus], [0, 0]);
+  return { files: files.size, added, deleted };
+}

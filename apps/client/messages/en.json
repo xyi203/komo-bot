@@ -1036,6 +1036,7 @@
   "hero_summary": "Turn meeting notes into a checklist",
   "worker_rounds": "{count} tool rounds so far",
   "worker_rounds_done": "Completed {count} tool rounds",
+  "worker_changed": "Files changed: {count}",
   "worker_stop": "Stop task",
   "worker_stopping": "Stopping…",
   "worker_details": "Open task",

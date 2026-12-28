@@ -21,6 +21,7 @@ import { IconButton } from "@/components/ui/icon-button";
 import { BotHeader } from "@/features/bots/bot-header";
 import { BotPanel } from "@/features/bots/bot-panel";
 import { closeBotPanel, openBotPanel, toggleBotPanel, useBotPanel } from "@/features/bots/bot-panel-store";
+import { userBubble } from "@/features/bots/face";
 import { rememberChat } from "@/features/bots/last-chat";
 import { BrowserPane, desktopBrowser, useBrowserOpen } from "@/features/browser/browser-pane";
 import { Composer } from "@/features/composer/composer";
@@ -122,6 +123,7 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   const chatOwner = (home ? homeChat : allChats?.find((chat) => chat.id === sessionId))?.bot;
   const parentBotRow = homeBotRow ?? (chatOwner ? bots.data?.bots.find((candidate) => candidate.id === chatOwner) : undefined);
   const parentBot = parentBotRow?.id;
+  const bubble = useMemo(() => userBubble(bots.data?.bots ?? [], botId ?? parentBot), [bots.data, botId, parentBot]);
   // 记下这个 bot 开着哪段对话，切走再回来接着它；归档的不记（回来时也不在清单里）
   const chatBot = botId ?? (home ? undefined : chatOwner);
   useEffect(() => {
@@ -250,6 +252,7 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   return (
     <ConversationProvider value={conversation}>
       <ChatLayout
+        bubble={bubble}
         name={name}
         title={<BotHeader bot={panelBot} title={name} main={main} task={worker ? { handle, tone: taskTone } : undefined} open={botPanelShown} onOpen={onBotName} />}
         backBot={bot ? undefined : parentBot}

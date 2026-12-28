@@ -2,7 +2,7 @@ import { useBots } from "@komo/api";
 import type { BotRow } from "@komo/protocol";
 import { useMemo } from "react";
 import { cn } from "@/lib/utils";
-import { assignFaces } from "./face";
+import { assignFaces, avatarUrl } from "./face";
 import { FaceSvg } from "./face-svg";
 
 const SIZE = { sm: "size-6", md: "size-9", lg: "size-14", xl: "size-22" } as const;
@@ -14,7 +14,7 @@ const SIZE = { sm: "size-6", md: "size-9", lg: "size-14", xl: "size-22" } as con
 export function BotAvatar({ bot, size = "md", className }: { bot: Pick<BotRow, "name" | "avatar"> & { id?: string }; size?: keyof typeof SIZE; className?: string }) {
   const bots = useBots().data?.bots;
   const faces = useMemo(() => assignFaces(bots ?? []), [bots]);
-  const url = bot.avatar && /^(https?:|data:image\/|\/)/.test(bot.avatar) ? bot.avatar : undefined;
+  const url = avatarUrl(bot.avatar);
   const box = cn("shrink-0", SIZE[size], className);
   if (url) return <img src={url} alt="" className={cn("rounded-full object-cover", box)} />;
   const id = bot.id ?? bots?.find((row) => row.name === bot.name)?.id;

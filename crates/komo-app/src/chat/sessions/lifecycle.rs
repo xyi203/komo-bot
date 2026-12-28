@@ -385,6 +385,17 @@ impl DurableCore {
             else {
                 continue;
             };
+            if let Some(source) = komo_tools::jail::Source::of(std::path::Path::new(&path)) {
+                let state = komo_tools::jail::state_dir(std::path::Path::new(&path));
+                notices.push(format!(
+                    "这个 worker 的独立工作区没有自动清理：{path}（分支 komo/{name}）。不要了就手动清理：\
+                     rm -rf {path} {} && git -C {} branch -D komo/{name}",
+                    state.display(),
+                    source.repo.display()
+                ));
+                continue;
+            }
+            // 2026-12-28 之前派的，用的是 `git worktree`。
             notices.push(format!(
                 "这个 worker 的独立工作区没有自动清理：{path}（分支 komo/{name}）。不要了就手动清理：\
                  git worktree remove {path} && git branch -D komo/{name}"

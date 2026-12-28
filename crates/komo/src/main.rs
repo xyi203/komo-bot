@@ -31,6 +31,14 @@ enum Command {
     /// （`docs/codemode.md` §3）。不给人用，不进 `--help`。
     #[command(name = "__codemode-worker", hide = true)]
     CodemodeWorker,
+    /// 写代码的任务的沙箱里，把本机端口转给 Gateway 的代理再跑命令（`docs/sandbox.md`）。不给人用。
+    #[command(name = "__task-net", hide = true)]
+    TaskNet {
+        sock: std::path::PathBuf,
+        port: u16,
+        #[arg(last = true)]
+        command: Vec<String>,
+    },
     /// 在浏览器里打开网页版：连本机 Gateway 时打开一条已登录的一次性链接（两分钟内有效，不需要
     /// `[auth.oidc]`）；连远程 Gateway 时打开它的地址，没登录时网页会跳去 OIDC 登录（`docs/clients.md` §9）。
     Web {
@@ -579,6 +587,11 @@ async fn web(home: &Path, no_open: bool) -> Result<Option<String>, String> {
 async fn dispatch(cli: Cli, home: &Path) -> Result<Option<String>, String> {
     match command_of(cli) {
         Command::CodemodeWorker => std::process::exit(komo_tools::codemode::worker::run()),
+        Command::TaskNet {
+            sock,
+            port,
+            command,
+        } => std::process::exit(komo_tools::jail::net::run(&sock, port, &command).await),
         Command::Web { no_open } => web(home, no_open).await,
         // 不经本机 Gateway：登录与退出都直接对远程那台说话。
         Command::Login { url, name, no_open } => login::login(home, &url, name.as_deref(), no_open)

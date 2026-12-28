@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use komo_tools::jail::{Jail, Jails};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
@@ -38,6 +39,8 @@ pub struct Repo {
     pub git_dir: PathBuf,
     /// 对象库所在的公共 git 目录。
     pub common_dir: PathBuf,
+    /// 写代码的任务的代码副本：git 只能在它的沙箱里跑（`docs/sandbox.md` §3）。
+    pub jail: Option<Jail>,
 }
 
 /// 快照用的私有存储：会话自己的临时目录。
@@ -47,8 +50,13 @@ pub struct Store {
 }
 
 impl Store {
+    /// git 写的东西单独放一层：沙箱里只挂它，整文件副本与 `--no-index` 的工作目录不给任务碰。
+    fn git(&self) -> PathBuf {
+        self.dir.join("git")
+    }
+
     fn objects(&self) -> PathBuf {
-        self.dir.join("objects")
+        self.git().join("objects")
     }
 }
 
@@ -75,6 +83,21 @@ pub enum GitError {
 fn command(dir: &Path) -> Command {
     let mut command = Command::new("git");
     command.current_dir(dir);
+    prepared(command)
+}
+
+/// 在 `repo` 里跑的 git；`store` 给了就连同它的 git 目录一起可写。
+fn repo_command(repo: &Repo, store: Option<&Store>) -> Command {
+    match &repo.jail {
+        Some(jail) => {
+            let writable: Vec<PathBuf> = store.map(Store::git).into_iter().collect();
+            prepared(jail.command(&repo.top, "git", &[], &writable))
+        }
+        None => command(&repo.top),
+    }
+}
+
+fn prepared(mut command: Command) -> Command {
     for name in SCRUB {
         command.env_remove(name);
     }
@@ -122,9 +145,20 @@ fn text(bytes: &[u8]) -> String {
 }
 
 /// `cwd` 所在的仓库。不在仓库里、没有 git（macOS 上只有开发者工具桩程序也算）都是 `None`。
-pub async fn locate(cwd: &Path) -> Option<Repo> {
+pub async fn locate(cwd: &Path, jails: &Jails) -> Option<Repo> {
+    let jail = match jails.for_dir(cwd) {
+        Ok(jail) => jail,
+        Err(error) => {
+            tracing::warn!(%error, "任务的沙箱起不来，不记它的改动");
+            return None;
+        }
+    };
+    let git = match &jail {
+        Some(jail) => prepared(jail.command(cwd, "git", &[], &[])),
+        None => command(cwd),
+    };
     let output = run(
-        command(cwd),
+        git,
         &[
             "rev-parse",
             "--show-toplevel",
@@ -145,6 +179,7 @@ pub async fn locate(cwd: &Path) -> Option<Repo> {
         top,
         git_dir,
         common_dir,
+        jail,
     })
 }
 
@@ -152,16 +187,24 @@ pub async fn locate(cwd: &Path) -> Option<Repo> {
 /// 只落进 `store`。读不出来的文件跳过——git 以退出码 1 报告，照样认。
 pub async fn snapshot(repo: &Repo, store: &Store, name: &str) -> Result<String, GitError> {
     tokio::fs::create_dir_all(store.objects()).await?;
-    let index = store.dir.join(format!("index-{name}"));
-    match tokio::fs::copy(repo.git_dir.join("index"), &index).await {
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let _ = tokio::fs::remove_file(&index).await;
+    let index = store.git().join(format!("index-{name}"));
+    if let Some(jail) = &repo.jail {
+        // 副本里的 index 是任务写的，可能是指向别处的符号链接：在沙箱里复制，读不到外面的。
+        let mut copy = jail.command(&repo.top, "cp", &["--"], &[store.git()]);
+        copy.arg(repo.git_dir.join("index")).arg(&index);
+        copy.stdout(Stdio::piped()).stderr(Stdio::null());
+        run(copy, &[], &[0, 1]).await?;
+    } else {
+        match tokio::fs::copy(repo.git_dir.join("index"), &index).await {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let _ = tokio::fs::remove_file(&index).await;
+            }
+            Err(error) => return Err(error.into()),
         }
-        Err(error) => return Err(error.into()),
     }
     let scoped = || {
-        let mut command = command(&repo.top);
+        let mut command = repo_command(repo, Some(store));
         command
             .env("GIT_INDEX_FILE", &index)
             .env("GIT_OBJECT_DIRECTORY", store.objects())
@@ -178,7 +221,7 @@ pub async fn snapshot(repo: &Repo, store: &Store, name: &str) -> Result<String, 
 }
 
 fn in_store(repo: &Repo, store: &Store) -> Command {
-    let mut command = command(&repo.top);
+    let mut command = repo_command(repo, Some(store));
     command.env("GIT_OBJECT_DIRECTORY", store.objects()).env(
         "GIT_ALTERNATE_OBJECT_DIRECTORIES",
         repo.common_dir.join("objects"),
@@ -308,7 +351,7 @@ pub async fn ignored(repo: &Repo, path: &Path) -> bool {
         return false;
     };
     run(
-        command(&repo.top),
+        repo_command(repo, None),
         &["check-ignore", "-q", "--no-index", "--", path],
         &[0, 1],
     )

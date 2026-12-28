@@ -468,11 +468,19 @@ fn atomic_replace(path: &Path, bytes: &[u8]) -> Result<(), ToolError> {
         message: format!("创建 {} 失败：{error}", parent.display()),
     })?;
 
-    let temp = parent.join(format!("{TEMP_PREFIX}{}", super::unique_suffix()));
+    // 后面的动作都经这个描述符走：写到一半目录被换成指向别处的符号链接，也还是写在原来那个目录里。
+    let dir = super::paths::open_real(parent).map_err(|error| ToolError::Failed {
+        message: format!("打开 {} 失败：{error}", parent.display()),
+    })?;
+    let within = super::paths::handle_dir(&dir, parent);
+    let target = path.file_name().map(|name| within.join(name));
+    let target = target.as_deref().unwrap_or(path);
+
+    let temp = within.join(format!("{TEMP_PREFIX}{}", super::unique_suffix()));
     // 失败路径上不留垃圾：守卫在任何一次 `?` 上都会把它删掉。
     let guard = TempGuard(temp.clone());
 
-    let mut file = std::fs::File::create(&temp).map_err(|error| ToolError::Failed {
+    let mut file = std::fs::File::create_new(&temp).map_err(|error| ToolError::Failed {
         message: format!("在 {} 创建临时文件失败：{error}", parent.display()),
     })?;
     file.write_all(bytes).map_err(|error| ToolError::Failed {
@@ -483,7 +491,7 @@ fn atomic_replace(path: &Path, bytes: &[u8]) -> Result<(), ToolError> {
     })?;
     // 新的临时文件按 umask 建（通常 0644）；rename 过去会把原文件的权限一起换掉——
     // 可执行脚本丢 x 位、0600 的私密文件变成人人可读。覆盖已有文件时照原样带过去。
-    if let Ok(metadata) = std::fs::metadata(path) {
+    if let Ok(metadata) = std::fs::metadata(target) {
         file.set_permissions(metadata.permissions())
             .map_err(|error| ToolError::Failed {
                 message: format!("给临时文件设权限失败：{error}"),
@@ -495,18 +503,15 @@ fn atomic_replace(path: &Path, bytes: &[u8]) -> Result<(), ToolError> {
     })?;
     drop(file);
 
-    std::fs::rename(&temp, path).map_err(|error| ToolError::Failed {
+    std::fs::rename(&temp, target).map_err(|error| ToolError::Failed {
         message: format!("替换 {} 失败：{error}", path.display()),
     })?;
     guard.keep();
 
     // 目录项本身也要落盘；同步失败不掩盖。
-    if let Ok(dir) = std::fs::File::open(parent) {
-        dir.sync_all().map_err(|error| ToolError::Failed {
-            message: format!("同步目录 {} 失败：{error}", parent.display()),
-        })?;
-    }
-    Ok(())
+    dir.sync_all().map_err(|error| ToolError::Failed {
+        message: format!("同步目录 {} 失败：{error}", parent.display()),
+    })
 }
 
 /// 临时文件的前缀，测试按它断言"没留下垃圾"。

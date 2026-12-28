@@ -51,10 +51,11 @@ pub enum WorkerCommand {
         /// 这个 worker 为哪个 Item 工作（必须是未结案的）；交回时往那个 Item 写一条 report 评论。
         #[arg(long)]
         item: Option<String>,
-        /// 在哪个目录里干活，改代码时指到仓库；它会读那里的 AGENTS.md / CLAUDE.md。省略用你的工作目录。
+        /// 在哪个目录里干活，改代码时指到 git 仓库；它会读那里的 AGENTS.md / CLAUDE.md。
+        /// 开着任务沙箱时它在那个仓库的一份副本里改，提交取回原仓库的 komo/… 分支。省略用你的工作目录。
         #[arg(long, value_name = "DIR")]
         cwd: Option<PathBuf>,
-        /// 在它自己的 git worktree 里干活（工作目录得是 git 仓库；分支 komo/…，不自动清理）。
+        /// 在仓库的一份副本里干活（工作目录得是 git 仓库；分支 komo/…，不自动清理）。
         #[arg(long)]
         worktree: bool,
         /// 交回后留多久再自动归档，例如 2h、3d；never = 不自动归档。省略按配置（默认 3 天）。

@@ -41,7 +41,7 @@ pub struct WorkerStartRequest {
     /// `--item`：这个 worker 为哪个 Item 工作（必须是未结案的）；交回时往那个 Item 写 report 评论。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<String>,
-    /// `--worktree`：在 worker 自己的 git worktree 里干活（`docs/lean.md` §7.5）。
+    /// `--worktree`：在仓库的一份副本里干活（`docs/sandbox.md` §3）；开着任务沙箱时给了 `cwd` 就是这样。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub worktree: bool,
     /// `--cwd`：在哪个目录（通常是一个仓库）里干活，绝对路径；不给用派它的会话的工作目录。

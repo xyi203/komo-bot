@@ -31,6 +31,18 @@ fn repo() -> tempfile::TempDir {
     dir
 }
 
+/// 不沾沙箱的记录器：工作目录都在数据目录外面。
+fn recorder_at(root: &Path) -> ChangeRecorder {
+    let data_dir = root.to_path_buf();
+    let jails = komo_tools::jail::Jails::new(move || komo_tools::jail::JailSettings {
+        enabled: true,
+        data_dir: data_dir.clone(),
+        memory_mib: 0,
+        cpus: 0,
+    });
+    ChangeRecorder::new(root.join("changes"), jails)
+}
+
 fn ids() -> (SessionId, RunId) {
     (SessionId::from_raw("s1"), RunId::from_raw("7"))
 }
@@ -39,7 +51,7 @@ fn ids() -> (SessionId, RunId) {
 async fn a_run_in_a_repo_lists_shell_and_tool_changes_but_not_earlier_dirty_work() {
     let work = repo();
     let root = tempfile::tempdir().unwrap();
-    let recorder = ChangeRecorder::new(root.path().join("changes"));
+    let recorder = recorder_at(root.path());
     let (session, run) = ids();
     // 这一轮开始之前就没提交的改动不算这一轮的
     std::fs::write(work.path().join("dirty.txt"), "x\ny\n").unwrap();
@@ -98,7 +110,7 @@ async fn a_run_in_a_repo_lists_shell_and_tool_changes_but_not_earlier_dirty_work
 async fn outside_a_repo_only_file_tool_edits_are_listed() {
     let work = tempfile::tempdir().unwrap();
     let root = tempfile::tempdir().unwrap();
-    let recorder = ChangeRecorder::new(root.path().join("changes"));
+    let recorder = recorder_at(root.path());
     let (session, run) = ids();
     std::fs::write(work.path().join("keep.txt"), "a\n").unwrap();
     std::fs::write(work.path().join("shell.txt"), "a\n").unwrap();
@@ -125,7 +137,7 @@ async fn outside_a_repo_only_file_tool_edits_are_listed() {
 async fn asking_for_an_open_run_waits_until_it_finishes() {
     let work = tempfile::tempdir().unwrap();
     let root = tempfile::tempdir().unwrap();
-    let recorder = std::sync::Arc::new(ChangeRecorder::new(root.path().join("changes")));
+    let recorder = std::sync::Arc::new(recorder_at(root.path()));
     let (session, run) = ids();
     recorder.begin(&session, &run, work.path()).await;
     recorder
@@ -149,7 +161,7 @@ async fn asking_for_an_open_run_waits_until_it_finishes() {
 async fn a_run_that_changed_nothing_has_no_record() {
     let work = repo();
     let root = tempfile::tempdir().unwrap();
-    let recorder = ChangeRecorder::new(root.path().join("changes"));
+    let recorder = recorder_at(root.path());
     let (session, run) = ids();
     recorder.begin(&session, &run, work.path()).await;
     recorder.finish(&run).await;

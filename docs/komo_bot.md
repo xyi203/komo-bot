@@ -94,7 +94,7 @@ Gateway 持有模型连接、数据库与提交线、工具环境和运行状态
 | `komo worker archive ID [--stop]` | 归档一个 worker（`POST /v1/sessions/{id}/archive`）：逻辑删除，内容不动，收进网页 bot 下的「已归档」，`worker list` 不再列。还在跑（没跑完的 Run 或排着的输入）就拒绝并说明，加 `--stop` 先停下再归档。主对话、对话、定时会话报「是主对话 / 是对话 / 是定时会话，不是 worker」（2026-12-10） |
 | `komo worker unarchive ID` | 取消归档（`POST /v1/sessions/{id}/restore`）：归档或删除了的 worker 回到清单（2026-12-10） |
 | `komo worker delete ID` | 删除一个 worker（`POST /v1/sessions/{id}/remove`）：在跑的立刻停下，逻辑删除并记 `removed`，之后哪个列表都不列，只有 `komo worker list --all`（状态「已删除」）看得到，`unarchive` 能拿回来；不 purge（2026-12-10） |
-| `komo worker start/send/status/list`          | 编排命令（`docs/lean.md` §2.2）：`start --keep 2h|3d|never` 定交回后留多久再自动归档（不给按 `[execution] worker_retention_days`，默认 3 天；`docs/web.md` §21，2026-12-11）；`start --cwd <目录>` 定它在哪个仓库里干活，加 `--worktree` 开独立工作区（`docs/lean.md` §7.5）；`start` / `send` 只在 Run 里跑，Gateway 核对 `KOMO_RUN` 是当前 Run；请求键 `cli:{run}:{sha256}`，同键重发不再产生效果。`status` / `send` 认不出短号时说清它是什么：调用方自己所在的会话、对话、定时会话、主对话（「不是 worker」），或别的会话派的 worker（「是 #yy（标题）派的 worker，只有派它的会话能查或追问」）；认领规则不变 |
+| `komo worker start/send/status/list`          | 编排命令（`docs/lean.md` §2.2）：`start --keep 2h|3d|never` 定交回后留多久再自动归档（不给按 `[execution] worker_retention_days`，默认 3 天；`docs/web.md` §21，2026-12-11）；`start --cwd <仓库>` 让它在那个仓库的一份副本里、在沙箱里改代码，提交取回原仓库的 `komo/…` 分支（`docs/sandbox.md`）；`start` / `send` 只在 Run 里跑，Gateway 核对 `KOMO_RUN` 是当前 Run；请求键 `cli:{run}:{sha256}`，同键重发不再产生效果。`status` / `send` 认不出短号时说清它是什么：调用方自己所在的会话、对话、定时会话、主对话（「不是 worker」），或别的会话派的 worker（「是 #yy（标题）派的 worker，只有派它的会话能查或追问」）；认领规则不变 |
 | `komo worker list [--all]`                    | worker 清单（2026-12-10 起）：读 `GET /v1/tasks`（接口语义不变，仍列对话与定时会话），命令行只留 `source = dispatched` 的行——对话与定时会话不是 worker（DESIGN.md「对话与 worker」：定时运行归「运行记录」）。每行 `#短号 状态 · 「标题」 · 派出方 · N 轮 · M 个监听`；派出方在 Run 里是自己所在会话的标「你派的」，别的标「由 #短号「标题」派」（主对话标「由主对话派」，清单里认不出的逐个查 `GET /v1/sessions/{id}` 补，查不到写会话 id）。终端里没有 `KOMO_SESSION`，不标「你派的」 |
 | `komo automation create/list/show/remove/run/runs` | 一次性（`--after`/`--at`，`komo.wakes` 与 `wake.fire`）与重复（`--every`/`--cron`，Cron，独立的 `automations` 表，`--item` 可选关联，`--precheck '<命令>'` 到点先跑、退出码 0 才触发：别的退出码记成 `skipped`，找不到命令、超过 60 秒记成 `error`，手动 `run` 不问；环境同默认 bot 的 `bash`）；取代 `komo goal`/`area` 的 `schedule` / `unschedule` / `run` |
 | `komo session delete/purge SESSION_ID`       | 逻辑删除（`closing` → `deleted`）与回收（`purged`）。**删除只有这一条路**：`--now` 把未完成 Run 各写一条明确取消，`purge` 前先算引用（§8.10） |
@@ -1222,6 +1222,11 @@ call_timeout_secs = 1800
 # 定时任务每次运行最多跑几轮模型，到了就停下并按失败报告。任务自己写了 max_rounds 以它为准；
 # 对话与 worker 不受它管。热生效。0 = 不限。省略 = 100。
 cron_max_rounds = 100
+# 写代码的任务的沙箱（docs/sandbox.md）：起不来就报错，不会不隔离地跑
+task_sandbox = true
+task_hosts = []         # 除内置名单外还能连的网站
+task_memory_mib = 4096  # 一条命令的内存上限，0 = 不限
+task_cpus = 4           # 一条命令能用几个核，0 = 不限
 # 对话会话里的 bash 跑过这么久还没完，就自动转到后台：这次调用先返回「已转后台 #id」，跑完时
 # 退出码与输出尾部作为一条消息交回会话（docs/monitor.md §8）。任务会话与 Cron 的 Run 不转。
 # `shell` 提交（原 TUI 的 `!` 命令）用同一个阈值转后台，跑完以一条 shell.command 进历史（不交回、不起模型 Run）。

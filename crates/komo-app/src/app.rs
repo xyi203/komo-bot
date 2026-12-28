@@ -238,8 +238,10 @@ impl App {
         let max_rounds = None;
         let max_retries = RetryPolicy::default().max_attempts;
 
-        let changes =
-            crate::runtime::changes::ChangeRecorder::new(home.join("runtime").join("changes"));
+        let changes = crate::runtime::changes::ChangeRecorder::new(
+            home.join("runtime").join("changes"),
+            config.jails(),
+        );
         let started_at = clock.now();
         // `reloader` 要弱引用回 `App` 自己：`new_cyclic` 的闭包里只存 `Weak`，不升级，所以不会 panic。
         // 闭包里只做同步的构造（不能 `?` / `.await`）：`Base` 先于各子系统，子系统由低层到高层。

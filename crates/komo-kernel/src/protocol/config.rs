@@ -427,6 +427,18 @@ pub struct ExecutionConfig {
     /// 转圈会一直花钱。0 = 不限。对话与 worker 不受它管。
     #[serde(default = "default_cron_max_rounds")]
     pub cron_max_rounds: u32,
+    /// 写代码的任务（`komo worker start --cwd` / `--worktree`）在沙箱里跑（`docs/sandbox.md`）。起不来时任务
+    /// 报错，不会改成不隔离地跑；没有 bwrap 的机器（macOS）要用就显式关掉。
+    #[serde(default = "default_task_sandbox")]
+    pub task_sandbox: bool,
+    /// 沙箱里除内置名单外还能连的主机名（只有 HTTPS）；`*.example.com` 是它的所有子域名。
+    #[serde(default)]
+    pub task_hosts: Vec<String>,
+    /// 沙箱里一条命令（连同它起的进程）最多用多少内存（MiB）、几个 CPU 核。0 = 不限。
+    #[serde(default = "default_task_memory_mib")]
+    pub task_memory_mib: u64,
+    #[serde(default = "default_task_cpus")]
+    pub task_cpus: u32,
 }
 
 impl ExecutionConfig {
@@ -505,6 +517,21 @@ fn default_cron_max_rounds() -> u32 {
     DEFAULT_CRON_MAX_ROUNDS
 }
 
+pub const DEFAULT_TASK_MEMORY_MIB: u64 = 4096;
+pub const DEFAULT_TASK_CPUS: u32 = 4;
+
+fn default_task_sandbox() -> bool {
+    true
+}
+
+fn default_task_memory_mib() -> u64 {
+    DEFAULT_TASK_MEMORY_MIB
+}
+
+fn default_task_cpus() -> u32 {
+    DEFAULT_TASK_CPUS
+}
+
 fn default_detach_after_secs() -> u64 {
     DEFAULT_DETACH_AFTER_SECS
 }
@@ -533,6 +560,10 @@ impl Default for ExecutionConfig {
             hidden_run_retention_days: DEFAULT_HIDDEN_RUN_RETENTION_DAYS,
             worker_retention_days: DEFAULT_WORKER_RETENTION_DAYS,
             cron_max_rounds: DEFAULT_CRON_MAX_ROUNDS,
+            task_sandbox: true,
+            task_hosts: Vec::new(),
+            task_memory_mib: DEFAULT_TASK_MEMORY_MIB,
+            task_cpus: DEFAULT_TASK_CPUS,
         }
     }
 }

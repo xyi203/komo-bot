@@ -105,9 +105,15 @@ impl ExpectedVersion {
 
 /// 当前磁盘上这个文件的正文与版本。文件不存在 → `Ok(None)`。
 pub fn current(path: &Path) -> Result<Option<(Vec<u8>, FileVersion)>, ToolError> {
-    match std::fs::read(path) {
-        Ok(bytes) => {
-            let metadata = std::fs::metadata(path).ok();
+    let read = || {
+        use std::io::Read as _;
+        let mut file = paths::open_real(path)?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok::<_, std::io::Error>((bytes, file.metadata().ok()))
+    };
+    match read() {
+        Ok((bytes, metadata)) => {
             let version = FileVersion::of(&bytes, metadata.as_ref());
             Ok(Some((bytes, version)))
         }

@@ -304,6 +304,10 @@ pub(super) struct ExecutionSection {
     pub hidden_run_retention_days: Option<u32>,
     pub worker_retention_days: Option<u32>,
     pub cron_max_rounds: Option<u32>,
+    pub task_sandbox: Option<bool>,
+    pub task_hosts: Option<Vec<String>>,
+    pub task_memory_mib: Option<u64>,
+    pub task_cpus: Option<u32>,
 }
 
 impl ExecutionSection {
@@ -332,6 +336,10 @@ impl ExecutionSection {
                 .worker_retention_days
                 .unwrap_or(base.worker_retention_days),
             cron_max_rounds: self.cron_max_rounds.unwrap_or(base.cron_max_rounds),
+            task_sandbox: self.task_sandbox.unwrap_or(base.task_sandbox),
+            task_hosts: self.task_hosts.unwrap_or(base.task_hosts),
+            task_memory_mib: self.task_memory_mib.unwrap_or(base.task_memory_mib),
+            task_cpus: self.task_cpus.unwrap_or(base.task_cpus),
         }
     }
 }

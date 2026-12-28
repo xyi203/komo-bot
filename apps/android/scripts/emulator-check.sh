@@ -36,6 +36,8 @@ wait_for() {
   "$adb" logcat -d -t 400 >"$out/logcat.txt"
   exit 1
 }
+# 模拟器慢的时候会弹“没有响应”，挡住截图。
+"$adb" shell settings put global hide_error_dialogs 1
 launch() { "$adb" shell am start -W -n "$app/.MainActivity" >/dev/null; }
 again() { mv -f "$out/report.json" "$out/report-$1.json"; }
 

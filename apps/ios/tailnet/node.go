@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -37,11 +38,13 @@ import (
 // 找 Komo 时每台设备最多等这么久；离线或没开 443 的设备靠它收场。
 const probeTimeout = 6 * time.Second
 
-// Config 是启动设备要的东西。ControlURL 只给测试用。
+// Config 是启动设备要的东西。ControlURL、CAFile 只给测试用。
 type Config struct {
 	Dir        string `json:"dir"`
 	Hostname   string `json:"hostname"`
 	ControlURL string `json:"control_url,omitempty"`
+	// CAFile 是找 Komo 时认的根证书，空的就用系统的。
+	CAFile string `json:"ca_file,omitempty"`
 	// HTTPProxy 让 [Node.Proxy] 开 HTTP CONNECT 代理，不开 SOCKS5。
 	HTTPProxy bool `json:"http_proxy,omitempty"`
 }
@@ -67,8 +70,21 @@ func Start(cfg Config) (*Node, error) {
 	if err := os.MkdirAll(cfg.Dir, 0o700); err != nil {
 		return nil, err
 	}
+	if runtime.GOOS == "android" {
+		// 安卓上它默认要写的几个目录 App 都进不去，找不到就直接崩溃。
+		os.Setenv("TS_LOGS_DIR", cfg.Dir)
+	}
 	// 不把运行日志传给 Tailscale。
 	envknob.SetNoLogsNoSupport()
+	var roots *x509.CertPool
+	if cfg.CAFile != "" {
+		pem, err := os.ReadFile(cfg.CAFile)
+		if err != nil {
+			return nil, err
+		}
+		roots = x509.NewCertPool()
+		roots.AppendCertsFromPEM(pem)
+	}
 	srv := &tsnet.Server{Dir: cfg.Dir, Hostname: cfg.Hostname, ControlURL: cfg.ControlURL, UserLogf: func(string, ...any) {}}
 	if err := srv.Start(); err != nil {
 		srv.Close()
@@ -84,7 +100,7 @@ func Start(cfg Config) (*Node, error) {
 		srv.Close()
 		return nil, err
 	}
-	return &Node{srv: srv, lc: lc, http: cfg.HTTPProxy, password: hex.EncodeToString(secret)}, nil
+	return &Node{srv: srv, lc: lc, http: cfg.HTTPProxy, roots: roots, password: hex.EncodeToString(secret)}, nil
 }
 
 func (n *Node) Close() error {

@@ -32,6 +32,8 @@ class WebPage(
     private val activity: Activity,
     private val page: Connection.Phase.Browsing,
     private val onFailure: (String) -> Unit,
+    /** 网页进程没了，这一页不能再用。 */
+    private val onGone: () -> Unit,
     /** 网页的 `theme-color` 变了；状态栏图标的深浅跟着它。 */
     private val onThemeColor: (Int) -> Unit,
     private val pickFiles: (Intent, ValueCallback<Array<Uri>>) -> Unit,
@@ -152,7 +154,7 @@ class WebPage(
 
         /** 内存紧张时系统会收走网页进程；不处理的话整个 App 跟着退出。 */
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-            post { if (!closed) activity.recreate() }
+            if (!closed) onGone()
             return true
         }
     }

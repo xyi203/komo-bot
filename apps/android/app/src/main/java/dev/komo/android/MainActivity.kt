@@ -9,6 +9,7 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.webkit.ValueCallback
@@ -32,6 +33,7 @@ class MainActivity : Activity() {
     private var shown: Phase? = null
     private var signingIn = false
     private var visible = false
+    private var pageOpened = 0L
     private var picking: ValueCallback<Array<Uri>>? = null
 
     override fun onCreate(state: Bundle?) {
@@ -57,6 +59,10 @@ class MainActivity : Activity() {
         super.onStart()
         visible = true
         signingIn = false
+        if (web == null) {
+            shown = null
+            show()
+        }
         connection.resume()
     }
 
@@ -80,7 +86,8 @@ class MainActivity : Activity() {
             web?.destroy()
             root.removeAllViews()
             connect = null
-            web = WebPage(this, phase, connection::pageFailed, ::matchBars, ::pickFiles).also { root.addView(it, MATCH_PARENT, MATCH_PARENT) }
+            pageOpened = SystemClock.elapsedRealtime()
+            web = WebPage(this, phase, connection::pageFailed, ::pageGone, ::matchBars, ::pickFiles).also { root.addView(it, MATCH_PARENT, MATCH_PARENT) }
         } else {
             if (connect == null) {
                 web?.destroy()
@@ -96,6 +103,23 @@ class MainActivity : Activity() {
         if (signingIn && phase !is Phase.SignedOut) {
             signingIn = false
             if (!visible) startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+        }
+    }
+
+    /** 网页进程没了：在后台被收走的等回来再开；刚打开就崩溃的不反复试，停下来让人看。 */
+    private fun pageGone() {
+        root.post {
+            web?.destroy()
+            web = null
+            root.removeAllViews()
+            when {
+                !visible -> {}
+                SystemClock.elapsedRealtime() - pageOpened < 10_000 -> connection.pageFailed(getString(R.string.page_crashed))
+                else -> {
+                    shown = null
+                    show()
+                }
+            }
         }
     }
 

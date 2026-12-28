@@ -142,11 +142,11 @@ func (s *simnet) phoneWith(t testing.TB, cfg Config) *Node {
 	t.Helper()
 	cfg.Dir, cfg.Hostname, cfg.ControlURL = t.TempDir(), "komo-phone", s.url
 	// Go 在 Linux 与 macOS 上都认不到测试根证书，find 的 https 客户端要显式带上。
+	cfg.CAFile = filepath.Join(t.TempDir(), "ca.pem")
+	must(t, os.WriteFile(cfg.CAFile, s.caPEM(), 0o600))
 	node, err := Start(cfg)
 	must(t, err)
 	t.Cleanup(func() { node.Close() })
-	node.roots = x509.NewCertPool()
-	node.roots.AddCert(s.ca)
 	return node
 }
 

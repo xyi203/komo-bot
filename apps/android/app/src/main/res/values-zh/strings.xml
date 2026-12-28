@@ -20,4 +20,5 @@
     <string name="unreachable">电脑可能睡着了，或者手机没连上网。（%1$s）</string>
     <string name="webview_old">手机里的 Android System WebView 太旧，更新它再打开 Komo。</string>
     <string name="no_browser">没有能打开这个地址的应用。</string>
+    <string name="page_crashed">网页崩溃了。总这样的话，更新手机里的 Android System WebView。</string>
 </resources>

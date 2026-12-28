@@ -6,10 +6,10 @@ import android.net.LinkProperties
 import android.net.Network
 import android.os.Handler
 import android.os.Looper
-import android.system.Os
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+import org.json.JSONObject
 
 /** 从打开 App 到看见网页的整个过程：联网、登录、找到电脑、开代理。除 [run] 里的代码外都在主线程。 */
 class Connection(private val context: Context) {
@@ -33,6 +33,8 @@ class Connection(private val context: Context) {
     private val background = Executors.newCachedThreadPool()
     private val generation = AtomicInteger()
     private var started = false
+    /** 系统当前的默认网卡，断网时为空。 */
+    @Volatile private var network = ""
     private val settings = context.getSharedPreferences("komo", Context.MODE_PRIVATE)
 
     private var saved: String?
@@ -117,11 +119,16 @@ class Connection(private val context: Context) {
 
         fun connect() {
             val dir = File(context.filesDir, "tailnet").apply { mkdirs() }
-            // 给模拟器检查用（scripts/emulator-check.sh）：连到模拟的网络，认它的证书。
-            val control = if (BuildConfig.DEBUG) File(context.filesDir, "control-url").takeIf { it.exists() }?.readText()?.trim() else null
-            if (control != null) Os.setenv("SSL_CERT_FILE", File(context.filesDir, "ca.pem").path, true)
-            Tailnet.start(dir.path, "komo-android", control)
+            Tailnet.start(dir.path, "komo-android", if (BuildConfig.DEBUG) testing() else null)
+            // 启动之前系统报来的网卡，那时还没处可说。
+            Tailnet.networkChanged(network)
             check()
+        }
+
+        /** 给模拟器检查用（scripts/emulator-check.sh）：连到模拟的网络，认它的证书。 */
+        private fun testing(): JSONObject? {
+            val control = File(context.filesDir, "control-url").takeIf { it.exists() } ?: return null
+            return JSONObject().put("control_url", control.readText().trim()).put("ca_file", File(context.filesDir, "ca.pem").path)
         }
 
         fun browse(url: String) = show(Phase.Browsing(url, Tailnet.proxy(url)))
@@ -189,12 +196,12 @@ class Connection(private val context: Context) {
     /** 内置的 Tailscale 在安卓上收不到网络变化，Wi-Fi 和流量互换时要告诉它。 */
     private fun watchNetwork() {
         val manager = context.getSystemService(ConnectivityManager::class.java)
-        val names = Executors.newSingleThreadExecutor()
-        var last: String? = null
-        fun changed(name: String) = names.execute {
-            if (name == last) return@execute
-            // 还没启动时会报错，之后再有变化还会来。
-            if (runCatching { Tailnet.networkChanged(name) }.isSuccess) last = name
+        val telling = Executors.newSingleThreadExecutor()
+        fun changed(name: String) {
+            if (name == network) return
+            network = name
+            // 还没启动时会报错；启动后 connect 会再说一遍。
+            telling.execute { runCatching { Tailnet.networkChanged(name) } }
         }
         manager.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
             override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) = changed(properties.interfaceName.orEmpty())

@@ -16,9 +16,9 @@ object Tailnet {
         System.loadLibrary("komotailnet")
     }
 
-    fun start(dir: String, hostname: String, controlUrl: String?) {
+    fun start(dir: String, hostname: String, testing: JSONObject?) {
         val config = JSONObject().put("dir", dir).put("hostname", hostname).put("http_proxy", true)
-        controlUrl?.let { config.put("control_url", it) }
+        testing?.keys()?.forEach { config.put(it, testing.get(it)) }
         call(nativeStart(config.toString().toByteArray()))
     }
 

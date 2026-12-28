@@ -15,10 +15,11 @@ import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { botKeyOf } from "./paths";
 import { useSettingsProblem } from "./settings-problem";
-import { botRowLink, onMainChat } from "./tree";
+import { BotMenu } from "./bot-menu";
+import { botRowLink, onMainChat, splitPinned } from "./tree";
 
 /*
- * 侧栏（docs/web.md §2）：只有默认 bot（大头像，点进它的主对话）和其余 bot，顶上是收起、搜索、新建，底下是设置和连接应用。一个 bot 的任务、支线对话、定时、
+ * 侧栏（docs/web.md §2）：只有置顶的 bot（大头像，点进它的主对话）和其余 bot，右键能置顶和取消，顶上是收起、搜索、新建，底下是设置和连接应用。一个 bot 的任务、支线对话、定时、
  * 记忆都在它的资料页里（点对话顶上的名字），不在这里列。收起后剩一条只有图标和头像的窄栏；窄屏上换成 `drawer-sidebar.tsx`，垫在对话下面，从左边拉出来。
  */
 
@@ -45,17 +46,16 @@ function useCurrentBot(pathname: string, bots: readonly BotRow[]): string | unde
   return bots.find((bot) => bot.session === home || (chat && (chat.bot ? chat.bot === bot.id : bot.default)))?.id;
 }
 
-/** 左侧栏里要的 bot：默认的一个、其余的、现在开着谁的对话。 */
+/** 左侧栏里要的 bot：置顶的、其余的、现在开着谁的对话。 */
 export function useSidebarBots() {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const list = useBots().data?.bots ?? [];
-  const main = list.find((bot) => bot.default) ?? list[0];
-  return { main, others: list.filter((bot) => bot !== main), current: useCurrentBot(pathname, list) };
+  return { ...splitPinned(list), current: useCurrentBot(pathname, list) };
 }
 
 /** 宽屏的侧栏。`collapsed`：窄栏。窄屏的在 `drawer-sidebar.tsx`。 */
 export function Sidebar({ collapsed = false, onCollapse }: { collapsed?: boolean; onCollapse?: (collapsed: boolean) => void }) {
-  const { main, others, current } = useSidebarBots();
+  const { pinned, others, current } = useSidebarBots();
   const [creating, setCreating] = useState(false);
   const dialog = <NewBotDialog open={creating} onOpenChange={setCreating} />;
 
@@ -63,9 +63,8 @@ export function Sidebar({ collapsed = false, onCollapse }: { collapsed?: boolean
     return (
       <nav aria-label={m.nav_label()} className="flex min-h-0 flex-col items-center gap-1.5 bg-ground px-2 py-3">
         <IconButton name="sidebar" label={m.nav_sidebar_show()} onClick={() => onCollapse?.(false)} className="rail-logo size-9 hover:bg-hover" />
-        {main && <RailBot bot={main} current={current === main.id} />}
         <div className="mt-1 flex min-h-0 flex-1 flex-col items-center gap-1.5 overflow-y-auto">
-          {others.map((bot) => (
+          {[...pinned, ...others].map((bot) => (
             <RailBot key={bot.id} bot={bot} current={current === bot.id} />
           ))}
           <IconButton name="plus" label={m.bots_new()} onClick={() => setCreating(true)} className="mt-1 size-9 bg-raised hover:bg-hover" />
@@ -86,7 +85,13 @@ export function Sidebar({ collapsed = false, onCollapse }: { collapsed?: boolean
       </div>
 
       <div className="-mx-1 flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-1 pb-2">
-        {main && <MainBot bot={main} current={current === main.id} />}
+        {pinned.length > 0 && (
+          <div className="mt-5 flex shrink-0 flex-wrap justify-center gap-y-1">
+            {pinned.map((bot) => (
+              <PinnedBot key={bot.id} bot={bot} current={current === bot.id} alone={pinned.length === 1} />
+            ))}
+          </div>
+        )}
         <div className="mt-5 flex flex-col gap-1">
           {others.map((bot) => (
             <BotLink key={bot.id} bot={bot} current={current === bot.id} />
@@ -116,31 +121,35 @@ const botLine = (bot: BotRow) => {
   return isSilentReply(bot.last_message) ? m.reply_silent() : bot.last_message || statusLabel(bot.status);
 };
 
-/** 默认 bot：居中的一张小卡，大头像、名字，点进它的主对话。在等你、在跑看头像角上的点，悬停有字。 */
-function MainBot({ bot, current }: { bot: BotRow; current: boolean }) {
+/** 置顶的 bot：居中的一张小卡，大头像、名字，点进它的主对话，一行最多三张。在等你、在跑看头像角上的点，悬停有字。 */
+function PinnedBot({ bot, current, alone }: { bot: BotRow; current: boolean; alone: boolean }) {
   return (
-    <Link {...botRowLink(bot.id)} title={botLine(bot)} aria-current={current ? "page" : undefined} className={cn("mx-auto mt-5 flex w-28 flex-col items-center rounded-dialog px-2 pt-3 pb-2.5 text-center text-text no-underline transition-colors hover:bg-hover", current && on)}>
-      <span className="relative">
-        <BotAvatar bot={bot} size="lg" className="size-16" />
-        <StatusDot bot={bot} className="absolute right-0 bottom-0.5 size-3.5" />
-      </span>
-      <span className="mt-2 max-w-full truncate text-body leading-5">{bot.name}</span>
-    </Link>
+    <BotMenu bot={bot}>
+      <Link {...botRowLink(bot.id)} title={botLine(bot)} aria-current={current ? "page" : undefined} className={cn("flex min-w-0 flex-col items-center rounded-dialog px-2 pt-3 pb-2.5 text-center text-text no-underline transition-colors hover:bg-hover", alone ? "w-28" : "w-1/3", current && on)}>
+        <span className="relative">
+          <BotAvatar bot={bot} size="lg" className={alone ? "size-16" : "size-14"} />
+          <StatusDot bot={bot} className="absolute right-0 bottom-0.5 size-3.5" />
+        </span>
+        <span className="mt-2 max-w-full truncate text-body leading-5">{bot.name}</span>
+      </Link>
+    </BotMenu>
   );
 }
 
 function BotLink({ bot, current }: { bot: BotRow; current: boolean }) {
   return (
-    <Link {...botRowLink(bot.id)} aria-current={current ? "page" : undefined} className={cn(row, current && on)}>
-      <span className="relative shrink-0">
-        <BotAvatar bot={bot} />
-        <StatusDot bot={bot} className="absolute -right-0.5 -bottom-0.5" />
-      </span>
-      <span className="min-w-0 flex-1">
-        <span className="block truncate text-read leading-5 text-text">{bot.name}</span>
-        <span className="block truncate text-small text-muted">{botLine(bot)}</span>
-      </span>
-    </Link>
+    <BotMenu bot={bot}>
+      <Link {...botRowLink(bot.id)} aria-current={current ? "page" : undefined} className={cn(row, current && on)}>
+        <span className="relative shrink-0">
+          <BotAvatar bot={bot} />
+          <StatusDot bot={bot} className="absolute -right-0.5 -bottom-0.5" />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-read leading-5 text-text">{bot.name}</span>
+          <span className="block truncate text-small text-muted">{botLine(bot)}</span>
+        </span>
+      </Link>
+    </BotMenu>
   );
 }
 
@@ -149,10 +158,12 @@ const railItem = "relative grid size-12 shrink-0 place-items-center rounded-card
 function RailBot({ bot, current }: { bot: BotRow; current: boolean }) {
   const label = needsOwner(bot.status) || bot.running ? `${bot.name} · ${statusLabel(bot.status)}` : bot.name;
   return (
-    <Link {...botRowLink(bot.id)} aria-label={label} title={label} aria-current={current ? "page" : undefined} className={cn(railItem, current && on)}>
-      <BotAvatar bot={bot} />
-      <StatusDot bot={bot} className="absolute right-1 bottom-1" />
-    </Link>
+    <BotMenu bot={bot}>
+      <Link {...botRowLink(bot.id)} aria-label={label} title={label} aria-current={current ? "page" : undefined} className={cn(railItem, current && on)}>
+        <BotAvatar bot={bot} />
+        <StatusDot bot={bot} className="absolute right-1 bottom-1" />
+      </Link>
+    </BotMenu>
   );
 }
 

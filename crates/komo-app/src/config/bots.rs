@@ -26,6 +26,7 @@ pub struct BotPatch {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub sandbox: Option<String>,
+    pub pinned: Option<bool>,
     /// 「别的 bot 怎么看它」；`Some("")` = 删掉。
     pub card: Option<String>,
     pub accept_bot_messages: Option<bool>,
@@ -38,6 +39,8 @@ pub(super) struct BotFile {
     pub id: String,
     pub name: String,
     pub avatar: Option<String>,
+    /// 在左栏置顶；缺省时只有默认 bot 置顶。
+    pub pinned: Option<bool>,
     pub model: String,
     pub effort: Option<String>,
     pub tools: Option<Vec<String>>,
@@ -79,6 +82,7 @@ impl BotFile {
                 .avatar
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty()),
+            pinned: self.pinned,
             model: self.model.trim().to_owned(),
             effort: self
                 .effort
@@ -274,6 +278,9 @@ pub fn render_bot_toml(profile: &AgentProfile) -> String {
         };
         doc["sandbox"] = value(word);
     }
+    if let Some(pinned) = profile.pinned {
+        doc["pinned"] = value(pinned);
+    }
     if !profile.tidy_up {
         doc["tidy_up"] = value(false);
     }
@@ -378,6 +385,7 @@ pub fn create_bot_toml(
         id,
         name,
         dir_name,
+        pinned: patch.pinned,
         avatar: patch
             .avatar
             .as_deref()
@@ -449,6 +457,10 @@ pub fn patch_bot_toml_text(toml_text: &str, patch: &BotPatch) -> Result<String, 
                 table.insert("sandbox", value(word));
             }
         }
+    }
+    // 默认值随它是不是默认 bot 而变，所以设过就写明
+    if let Some(pinned) = patch.pinned {
+        table.insert("pinned", value(pinned));
     }
     if let Some(card) = &patch.card {
         let card = check_card(card)?;
@@ -606,6 +618,7 @@ mod tests {
             name: "测试 Bot".into(),
             dir_name: "bot".into(),
             avatar: None,
+            pinned: None,
             model: "opus".into(),
             effort: None,
             tools: None,
@@ -657,6 +670,20 @@ mod tests {
         assert!(!reset.contains("sandbox"));
         assert!(reset.contains("id = \"019a0000-0000-7000-8000-000000000001\""));
         assert!(reset.contains("name = \"改个新名字\""));
+    }
+
+    #[test]
+    fn pinning_is_written_either_way_because_the_default_depends_on_the_bot() {
+        let base =
+            "id = \"019a0000-0000-7000-8000-000000000001\"\nname = \"记账\"\nmodel = \"opus\"\n";
+        for (pinned, line) in [(true, "pinned = true"), (false, "pinned = false")] {
+            let patch = BotPatch {
+                pinned: Some(pinned),
+                ..BotPatch::default()
+            };
+            let set = patch_bot_toml_text(base, &patch).unwrap();
+            assert!(set.contains(line), "{set}");
+        }
     }
 
     #[test]

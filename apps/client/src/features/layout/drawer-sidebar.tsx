@@ -12,13 +12,14 @@ import { openPalette } from "@/features/palette/store";
 import { openSettings } from "@/features/settings/store";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
+import { BotMenu } from "./bot-menu";
 import { useSettingsProblem } from "./settings-problem";
 import { StatusDot, useSidebarBots } from "./sidebar";
 import { botRowLink } from "./tree";
 
 /*
- * 窄屏的 bot 列表（docs/web.md §2）：垫在对话下面，从左边拉出来。顶上搜索、筛选、新建，中间置顶的默认 bot 和其他 bot，
- * 一行只有头像和名字；底下左边是账号（点开设置），右边是连着的应用。
+ * 窄屏的 bot 列表（docs/web.md §2）：垫在对话下面，从左边拉出来。顶上搜索、筛选、新建，中间置顶的 bot 和其他 bot，
+ * 一行只有头像和名字，长按能置顶和取消；底下左边是账号（点开设置），右边是连着的应用。
  */
 
 const FILTERS = {
@@ -33,7 +34,7 @@ const round = "size-11 bg-raised text-text shadow-ring hover:bg-hover narrow:aft
 const icon = "size-5 stroke-2";
 
 export function DrawerSidebar() {
-  const { main, others, current } = useSidebarBots();
+  const { pinned, others, current } = useSidebarBots();
   const [creating, setCreating] = useState(false);
   const [filter, setFilter] = useState<Filter>("all");
   const shown = others.filter(FILTERS[filter].match);
@@ -66,10 +67,12 @@ export function DrawerSidebar() {
       </div>
 
       <div className="mt-6 flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain pb-2">
-        {main && (
+        {pinned.length > 0 && (
           <>
             <p className="m-0 mb-2 px-2 text-section-title text-muted">{m.nav_pinned()}</p>
-            <BotRowLink bot={main} current={current === main.id} />
+            {pinned.map((bot) => (
+              <BotRowLink key={bot.id} bot={bot} current={current === bot.id} />
+            ))}
             <div aria-hidden="true" className="mx-2 my-2 h-px shrink-0 bg-rule" />
           </>
         )}
@@ -91,13 +94,15 @@ export function DrawerSidebar() {
 function BotRowLink({ bot, current }: { bot: BotRow; current: boolean }) {
   const label = needsOwner(bot.status) || bot.running ? `${bot.name} · ${statusLabel(bot.status)}` : bot.name;
   return (
-    <Link {...botRowLink(bot.id)} aria-label={label} aria-current={current ? "page" : undefined} className={cn("flex h-12 min-w-0 shrink-0 items-center gap-3 rounded-card px-2 text-text no-underline transition-colors", current ? "bg-active" : "active:bg-hover")}>
-      <span className="relative shrink-0">
-        <BotAvatar bot={bot} className="size-8" />
-        <StatusDot bot={bot} className={cn("absolute -right-0.5 -bottom-0.5", current ? "shadow-[0_0_0_2.5px_var(--color-active)]" : "shadow-[0_0_0_2.5px_var(--color-under)]")} />
-      </span>
-      <span className="truncate text-[17px] leading-6">{bot.name}</span>
-    </Link>
+    <BotMenu bot={bot}>
+      <Link {...botRowLink(bot.id)} aria-label={label} aria-current={current ? "page" : undefined} className={cn("flex h-12 min-w-0 shrink-0 items-center gap-3 rounded-card px-2 text-text no-underline transition-colors", current ? "bg-active" : "active:bg-hover")}>
+        <span className="relative shrink-0">
+          <BotAvatar bot={bot} className="size-8" />
+          <StatusDot bot={bot} className={cn("absolute -right-0.5 -bottom-0.5", current ? "shadow-[0_0_0_2.5px_var(--color-active)]" : "shadow-[0_0_0_2.5px_var(--color-under)]")} />
+        </span>
+        <span className="truncate text-[17px] leading-6">{bot.name}</span>
+      </Link>
+    </BotMenu>
   );
 }
 

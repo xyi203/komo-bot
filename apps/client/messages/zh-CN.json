@@ -1010,5 +1010,7 @@
   "config_reload_done": "重新加载好了。",
   "owner_timezone_mismatch": "现在按 {zone} 算，这台设备在 {here}。定时和提醒会按错的时间来。",
   "owner_timezone_use": "改成 {here}",
-  "devices_count": "{count} 台"
+  "devices_count": "{count} 台",
+  "nav_pin": "置顶",
+  "nav_unpin": "取消置顶"
 }

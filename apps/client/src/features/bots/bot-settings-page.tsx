@@ -1,5 +1,5 @@
-import { deleteBot, keys, setLookAround, setTidyUp, updateBot, useBot, useBots, useModels } from "@komo/api";
-import type { BotDetail, LookAroundFrequency } from "@komo/protocol";
+import { deleteBot, keys, updateBot, useBot, useBots, useModels } from "@komo/api";
+import type { BotDetail } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
@@ -23,7 +23,7 @@ import { RunRecords } from "./run-records";
 
 /**
  * 一个 bot 的设置页（`/bots/$id/settings`，docs/web.md §2），从资料页左上角的齿轮进来：顶上一条它颜色的底、头像和名字，
- * 下面是基本、主动、连接三张卡，其余收在「更多设置」里。记忆不在网页上列，在对话里让 bot 看和改。
+ * 下面是基本、连接两张卡，其余收在「更多设置」里。主动看看和记忆整理由后台默认处理，没有开关；记忆不在网页上列，在对话里让 bot 看和改。
  */
 export function BotSettingsPage({ id }: { id: string }) {
   const bot = useBot(id);
@@ -56,7 +56,6 @@ export function BotSettingsPage({ id }: { id: string }) {
             {bot.data.card && <p className="mt-1 mb-0 text-body text-muted">{bot.data.card}</p>}
             <div className="mt-7">
               <BasicForm key={JSON.stringify([bot.data.name, bot.data.model, bot.data.effort ?? ""])} detail={bot.data} />
-              <ProactiveSection detail={bot.data} />
               <Group
                 title={m.settings_sec_connect()}
                 action={
@@ -265,73 +264,6 @@ function RunForm({ detail }: { detail: BotDetail }) {
     </Group>
   );
 }
-
-// ---- 主动看看与 Tidy-up ----
-
-/** 两个开关，一改就生效。主动看看的频率、仅工作日、关注重点和「立即跑」在定时页它自己的详情里。 */
-function ProactiveSection({ detail }: { detail: BotDetail }) {
-  const queryClient = useQueryClient();
-  const [busy, setBusy] = useState(false);
-  const [fail, setFail] = useState("");
-  const act = async (change: () => Promise<unknown>) => {
-    setBusy(true);
-    setFail("");
-    try {
-      await change();
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: keys.bot(detail.id) }),
-        queryClient.invalidateQueries({ queryKey: keys.bots }),
-        queryClient.invalidateQueries({ queryKey: keys.automations }),
-      ]);
-    } catch (error) {
-      setFail(m.bots_save_error({ message: serverText(error) }));
-    }
-    setBusy(false);
-  };
-  return (
-    <Group title={m.bots_proactive()}>
-      <SettingsCard>
-        <CardRow
-          inline
-          title={m.bots_look_around()}
-          desc={
-            detail.look_around_enabled ? (
-              <Link to="/automations" hash={`look-around:${detail.id}`} className="relative text-muted no-underline hover:text-text narrow:after:absolute narrow:after:-inset-2">
-                {LOOK_EVERY[detail.look_around_every]()} · {m.bot_look_adjust()}
-              </Link>
-            ) : (
-              m.bots_look_around_hint()
-            )
-          }
-          control={
-            <Switch
-              checked={detail.look_around_enabled}
-              disabled={busy}
-              label={m.bots_look_around()}
-              onChange={(next) => void act(() => setLookAround({ agent: detail.id, enabled: next }))}
-            />
-          }
-        />
-      </SettingsCard>
-      <SettingsCard>
-        <CardRow
-          inline
-          title={m.au_tidy()}
-          control={<Switch checked={detail.tidy_up} disabled={busy} label={m.au_tidy()} onChange={(next) => void act(() => setTidyUp({ agent: detail.id, enabled: next }))} />}
-        />
-      </SettingsCard>
-      {fail && <FormError>{fail}</FormError>}
-    </Group>
-  );
-}
-
-const LOOK_EVERY: Record<LookAroundFrequency, () => string> = {
-  "2h": m.automation_look_2h,
-  "4h": m.automation_look_4h,
-  "twice-daily": m.automation_look_twice_daily,
-  mornings: m.automation_look_mornings,
-  "work-hours": m.automation_look_work_hours,
-};
 
 /**
  * 和别的 bot 来往（docs/redesign-bots.md §3）：接不接受别的 bot 的消息（开关，一改就生效）；

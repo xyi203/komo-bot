@@ -98,7 +98,7 @@ function Block({ title, action, children }: { title: string; action?: ReactNode;
 
 const line = "flex min-h-11 w-full min-w-0 cursor-pointer items-center gap-3 rounded-control px-2.5 py-1.5 text-left text-read text-text no-underline transition-colors hover:bg-hover-on-white";
 
-/** 这个 bot 的定时。在做的任务看对话里的任务卡片，这里不再列一遍；主动看看与整理的开关在设置页。 */
+/** 这个 bot 的定时。在做的任务看对话里的任务卡片，这里不再列一遍；内置的主动看看与记忆整理由后台默认跑，不列。 */
 function Automations({ bot }: { bot: BotRow }) {
   const activity = useBotActivity(bot.id);
   const navigate = useNavigate();

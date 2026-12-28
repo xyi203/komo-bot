@@ -1,6 +1,7 @@
-// Package tailnet 是 iPhone App 里内置的 Tailscale：App 自己作为一台设备加入操作者的网络，不建系统 VPN。
+// Package tailnet 是 iPhone 与安卓 App 里内置的 Tailscale：App 自己作为一台设备加入操作者的网络，不建系统 VPN。
 //
-// 网页视图的流量经 [Node.Proxy] 给出的本机 SOCKS5 代理出去。代理只肯连 [Node.SetTarget] 指定的那台 Komo，
+// 网页视图的流量经 [Node.Proxy] 给出的本机代理出去：iPhone 用 SOCKS5，安卓用 HTTP CONNECT
+// （安卓的网页视图不会给 SOCKS5 交口令）。代理只肯连 [Node.SetTarget] 指定的那台 Komo，
 // 而且要口令：本机回环地址别的 App 也连得到，不能让它们借道进操作者的网络。
 package tailnet
 
@@ -15,10 +16,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -35,17 +38,23 @@ import (
 // 找 Komo 时每台设备最多等这么久；离线或没开 443 的设备靠它收场。
 const probeTimeout = 6 * time.Second
 
-// Config 里除 Dir、Hostname 外都只给测试用。
+// Config 是启动设备要的东西。ControlURL、CAFile 只给测试用。
 type Config struct {
 	Dir        string `json:"dir"`
 	Hostname   string `json:"hostname"`
 	ControlURL string `json:"control_url,omitempty"`
+	// CAFile 是找 Komo 时认的根证书，空的就用系统的。
+	CAFile string `json:"ca_file,omitempty"`
+	// HTTPProxy 让 [Node.Proxy] 开 HTTP CONNECT 代理，不开 SOCKS5。
+	HTTPProxy bool `json:"http_proxy,omitempty"`
 }
 
 // Node 是 App 在 tailnet 里的那台设备。
 type Node struct {
 	srv *tsnet.Server
 	lc  *local.Client
+	// http 是代理用 HTTP CONNECT，不用 SOCKS5。
+	http bool
 	// roots 只在测试里设；正式用系统的根证书。
 	roots *x509.CertPool
 
@@ -61,8 +70,21 @@ func Start(cfg Config) (*Node, error) {
 	if err := os.MkdirAll(cfg.Dir, 0o700); err != nil {
 		return nil, err
 	}
+	if runtime.GOOS == "android" {
+		// 安卓上它默认要写的几个目录 App 都进不去，找不到就直接崩溃。
+		os.Setenv("TS_LOGS_DIR", cfg.Dir)
+	}
 	// 不把运行日志传给 Tailscale。
 	envknob.SetNoLogsNoSupport()
+	var roots *x509.CertPool
+	if cfg.CAFile != "" {
+		pem, err := os.ReadFile(cfg.CAFile)
+		if err != nil {
+			return nil, err
+		}
+		roots = x509.NewCertPool()
+		roots.AppendCertsFromPEM(pem)
+	}
 	srv := &tsnet.Server{Dir: cfg.Dir, Hostname: cfg.Hostname, ControlURL: cfg.ControlURL, UserLogf: func(string, ...any) {}}
 	if err := srv.Start(); err != nil {
 		srv.Close()
@@ -78,7 +100,7 @@ func Start(cfg Config) (*Node, error) {
 		srv.Close()
 		return nil, err
 	}
-	return &Node{srv: srv, lc: lc, password: hex.EncodeToString(secret)}, nil
+	return &Node{srv: srv, lc: lc, http: cfg.HTTPProxy, roots: roots, password: hex.EncodeToString(secret)}, nil
 }
 
 func (n *Node) Close() error {
@@ -240,7 +262,7 @@ func (n *Node) dialTarget(ctx context.Context, network, addr string) (net.Conn, 
 	return n.srv.Dial(ctx, network, addr)
 }
 
-// ProxyInfo 是网页视图要用的本机 SOCKS5 代理。
+// ProxyInfo 是网页视图要用的本机代理。
 type ProxyInfo struct {
 	Host     string `json:"host"`
 	Port     int    `json:"port"`
@@ -254,7 +276,7 @@ type ProxyInfo struct {
 func (n *Node) Proxy() (ProxyInfo, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if n.listener == nil || !alive(n.addr) {
+	if n.listener == nil || !n.alive() {
 		if err := n.listen(); err != nil {
 			return ProxyInfo{}, err
 		}
@@ -281,28 +303,38 @@ func (n *Node) listen() error {
 		}
 	}
 	n.listener, n.addr = ln, ln.Addr().String()
+	if n.http {
+		// 代理的连接要一直开着，只限制读请求头的时间。
+		server := &http.Server{Handler: http.HandlerFunc(n.serveConnect), ReadHeaderTimeout: 10 * time.Second, ErrorLog: log.New(io.Discard, "", 0)}
+		go server.Serve(ln)
+		return nil
+	}
 	server := &socks5.Server{Logf: func(string, ...any) {}, Dialer: n.dialTarget, Username: "komo", Password: n.password}
 	go server.Serve(ln)
 	return nil
 }
 
-// alive 要等到 SOCKS5 握手的回话才算数：套接字被收走后，端口可能还连得上，只是没人应。
-func alive(addr string) bool {
-	conn, err := net.DialTimeout("tcp", addr, time.Second)
+// alive 要等到代理的回话才算数：套接字被收走后，端口可能还连得上，只是没人应。
+func (n *Node) alive() bool {
+	conn, err := net.DialTimeout("tcp", n.addr, time.Second)
 	if err != nil {
 		return false
 	}
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(time.Second))
-	if _, err := conn.Write([]byte{5, 1, 2}); err != nil {
+	hello, want := "\x05\x01\x02", "\x05\x02"
+	if n.http {
+		hello, want = "OPTIONS * HTTP/1.1\r\nHost: komo\r\n\r\n", "HTTP"
+	}
+	if _, err := io.WriteString(conn, hello); err != nil {
 		return false
 	}
-	reply := make([]byte, 2)
+	reply := make([]byte, len(want))
 	_, err = io.ReadFull(conn, reply)
-	return err == nil && reply[0] == 5 && reply[1] == 2
+	return err == nil && string(reply) == want
 }
 
-// Resume 在 App 回到前台时调：后台时 iOS 收走了 UDP 套接字、网络也可能换过，重绑并重新探路。
+// Resume 在 App 回到前台时调：后台时系统可能收走 UDP 套接字、网络也可能换过，重绑并重新探路。
 func (n *Node) Resume(ctx context.Context) error {
 	return errors.Join(n.lc.DebugAction(ctx, "rebind"), n.lc.DebugAction(ctx, "restun"))
 }

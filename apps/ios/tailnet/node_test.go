@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -134,12 +135,18 @@ func waitFor(t testing.TB, what string, ok func() bool) {
 
 func (s *simnet) phone(t testing.TB) *Node {
 	t.Helper()
+	return s.phoneWith(t, Config{})
+}
+
+func (s *simnet) phoneWith(t testing.TB, cfg Config) *Node {
+	t.Helper()
+	cfg.Dir, cfg.Hostname, cfg.ControlURL = t.TempDir(), "komo-phone", s.url
 	// Go 在 Linux 与 macOS 上都认不到测试根证书，find 的 https 客户端要显式带上。
-	node, err := Start(Config{Dir: t.TempDir(), Hostname: "komo-iphone", ControlURL: s.url})
+	cfg.CAFile = filepath.Join(t.TempDir(), "ca.pem")
+	must(t, os.WriteFile(cfg.CAFile, s.caPEM(), 0o600))
+	node, err := Start(cfg)
 	must(t, err)
 	t.Cleanup(func() { node.Close() })
-	node.roots = x509.NewCertPool()
-	node.roots.AddCert(s.ca)
 	return node
 }
 
@@ -237,6 +244,50 @@ func TestProxyReopensOnSamePort(t *testing.T) {
 		body, err := net.get(t, after, after.Password, url)
 		return err == nil && body == "hello"
 	})
+}
+
+// 安卓的网页视图用 HTTP CONNECT：口令、只连 Komo、断了在原端口重开，都和 SOCKS5 一样。
+func TestHTTPProxy(t *testing.T) {
+	net := newSimnet(t)
+	net.computer(t, "mac-komo", komoHandler("hello"))
+	net.computer(t, "nas", komoHandler("nas"))
+	phone := net.phoneWith(t, Config{HTTPProxy: true})
+	waitFor(t, "联网", func() bool { return status(t, phone).State == "ready" })
+	target := "https://mac-komo." + domain + "/"
+	must(t, phone.SetTarget(target))
+	info, err := phone.Proxy()
+	must(t, err)
+	get := func(password, target string) (string, error) {
+		roots := x509.NewCertPool()
+		roots.AddCert(net.ca)
+		via := &url.URL{Scheme: "http", Host: fmt.Sprintf("%s:%d", info.Host, info.Port), User: url.UserPassword(info.Username, password)}
+		client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(via), TLSClientConfig: &tls.Config{RootCAs: roots}}}
+		defer client.CloseIdleConnections()
+		resp, err := client.Get(target)
+		if err != nil {
+			return "", err
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		return string(body), err
+	}
+	waitFor(t, "经代理打开网页", func() bool { body, err := get(info.Password, target); return err == nil && body == "hello" })
+	if _, err := get("wrong", target); err == nil || !strings.Contains(err.Error(), "Proxy Authentication Required") {
+		t.Errorf("口令不对时得到 %v", err)
+	}
+	if _, err := get(info.Password, "https://nas."+domain+"/"); err == nil {
+		t.Error("代理连到了 Komo 以外的设备")
+	}
+	if again, _ := phone.Proxy(); again != info {
+		t.Fatalf("没断也换了代理：%v → %v", info, again)
+	}
+	phone.listener.Close()
+	if after, err := phone.Proxy(); err != nil || after != info {
+		t.Fatalf("重开后代理变了：%v → %v、%v", info, after, err)
+	}
+	if body, err := get(info.Password, target); err != nil || body != "hello" {
+		t.Fatalf("重开后得到 %q、%v", body, err)
+	}
 }
 
 // 退出后存下的登录状态要删掉，用同一个目录能重新登录。

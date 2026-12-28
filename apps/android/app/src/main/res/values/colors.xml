@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 与 apps/client/src/styles.css 的 color-surface、color-text、color-muted 同值；深色在 values-night。 -->
+<resources>
+    <color name="surface">#FDFDFD</color>
+    <color name="text">#0A0A0A</color>
+    <color name="muted">#5C5C5C</color>
+</resources>

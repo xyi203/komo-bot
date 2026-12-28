@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 和 iPhone App 的图标同一个图形，缩进安卓图标的安全区里。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:pathData="M63.26,36.71a6.65,6.65 0 1,0 13.30,0a6.65,6.65 0 1,0 -13.30,0z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:endColor="#BEC7B6" android:endX="74.57" android:endY="41.37" android:startColor="#CAD1C0" android:startX="65.26" android:startY="32.05" android:type="linear" />
+        </aapt:attr>
+    </path>
+    <path android:pathData="M59.27,67.30a11.97,11.97 0 1,0 23.94,0a11.97,11.97 0 1,0 -23.94,0z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:endColor="#909D82" android:endX="79.62" android:endY="75.68" android:startColor="#A0B190" android:startX="62.86" android:startY="58.92" android:type="linear" />
+        </aapt:attr>
+    </path>
+    <path android:pathData="M24.69,50.01a21.28,21.28 0 1,0 42.56,0a21.28,21.28 0 1,0 -42.56,0z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:endColor="#476031" android:endX="60.87" android:endY="64.91" android:startColor="#5B7C42" android:startX="31.08" android:startY="35.11" android:type="linear" />
+        </aapt:attr>
+    </path>
+</vector>

@@ -14,9 +14,6 @@ function TabsTrigger({ className, ...props }: ComponentProps<typeof Primitive.Tr
   return <Primitive.Trigger className={cn("cursor-pointer whitespace-nowrap", className)} {...props} />;
 }
 
-/** 资料页、bot 设置页的两个标签：选中的有一层灰底，没选中的只有字。 */
-const pillTab = "h-9 rounded-full px-4 text-read text-muted transition-colors hover:text-text data-[state=active]:bg-active data-[state=active]:text-text narrow:h-11";
-
 const TabsContent = Primitive.Content;
 
-export { pillTab, Tabs, TabsContent, TabsList, TabsTrigger };
+export { Tabs, TabsContent, TabsList, TabsTrigger };

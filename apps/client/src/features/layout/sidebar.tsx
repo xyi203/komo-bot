@@ -13,7 +13,6 @@ import { isSilentReply } from "@/lib/silent-reply";
 import { readStored, writeStored } from "@/lib/storage";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
-import { ownedBy } from "./bot-chat-list";
 import { botKeyOf } from "./paths";
 import { useSettingsProblem } from "./settings-problem";
 import { botRowLink, onMainChat } from "./tree";
@@ -43,7 +42,7 @@ function useCurrentBot(pathname: string, bots: readonly BotRow[]): string | unde
   const home = useSessionSummary(session, !!session && !direct).data?.home;
   if (direct || !session) return direct;
   const chat = chats?.find((row) => row.id === (home ?? session));
-  return bots.find((bot) => bot.session === home || (chat && ownedBy(chat, bot)))?.id;
+  return bots.find((bot) => bot.session === home || (chat && (chat.bot ? chat.bot === bot.id : bot.default)))?.id;
 }
 
 /** 左侧栏里要的 bot：默认的一个、其余的、现在开着谁的对话。 */

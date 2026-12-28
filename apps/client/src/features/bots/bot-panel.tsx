@@ -1,16 +1,12 @@
 import { keys, updateBot, useBot, useBotActivity } from "@komo/api";
-import type { BotRow, TaskSummary } from "@komo/protocol";
+import type { BotRow } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
 import { Icon } from "@/components/icon";
 import { IconButton } from "@/components/ui/icon-button";
-import { pillTab, Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { presetDraft } from "@/features/composer/draft";
 import { serverText } from "@/features/items/model";
-import { ArchivedChats, SideChatRows, useNewChat, useSideChats } from "@/features/layout/bot-chat-list";
-import { expandId } from "@/features/layout/expand-memory";
-import { flatSingleWorkers } from "@/features/layout/tree";
 import { PanelShell, roundButton } from "@/features/process/panel-shell";
 import { automationWhen } from "@/lib/cron-text";
 import { errorText } from "@/lib/errors";
@@ -19,15 +15,13 @@ import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { BotAvatar } from "./bot-avatar";
-import { closeBotPanel, setBotPanelTab, useBotPanel, type BotPanelTab } from "./bot-panel-store";
-import { Fold, TaskRow } from "./task-row";
+import { closeBotPanel } from "./bot-panel-store";
 
 /**
  * bot 资料页（docs/web.md §2）：点对话顶上的名字打开，在对话右侧，手机上盖满整屏。
- * 大头像、名字，下面两个标签：「动态」是简介和定时；「对话」是支线对话和任务。左上角的齿轮去它的设置页，记忆也在那里。
+ * 大头像、名字，下面是简介和定时。左上角的齿轮去它的设置页。
  */
 export function BotPanel({ bot, onClose }: { bot: BotRow; onClose: () => void }) {
-  const { tab } = useBotPanel();
   return (
     <PanelShell label={m.bot_panel_title({ name: bot.name })}>
       <header className="flex h-16 shrink-0 items-center justify-between px-3 narrow:h-auto narrow:px-4 narrow:pt-[max(0px,calc(0.75rem-env(safe-area-inset-top)))] narrow:pb-3">
@@ -36,27 +30,14 @@ export function BotPanel({ bot, onClose }: { bot: BotRow; onClose: () => void })
         </Link>
         <IconButton name="x" label={m.bot_panel_close()} onClick={onClose} className={roundButton} />
       </header>
-      <Tabs value={tab} onValueChange={(next) => setBotPanelTab(next as BotPanelTab)} className="min-h-0 flex-1 overflow-y-auto px-4 pb-[max(2rem,var(--safe-bottom))]">
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-[max(2rem,var(--safe-bottom))]">
         <div className="flex flex-col items-center pt-1 pb-6 text-center">
           <BotAvatar bot={bot} size="xl" />
           <p className="mt-3 mb-0 max-w-full truncate text-dialog-title font-semibold">{bot.name}</p>
-          <TabsList aria-label={m.bot_panel_title({ name: bot.name })} className="mt-4 gap-1">
-            <TabsTrigger value="activity" className={pillTab}>
-              {m.bot_panel_tab_activity()}
-            </TabsTrigger>
-            <TabsTrigger value="chats" className={pillTab}>
-              {m.sidebar_chats()}
-            </TabsTrigger>
-          </TabsList>
         </div>
-        <TabsContent value="activity" className="outline-none">
-          <About key={bot.id} id={bot.id} />
-          <Activity bot={bot} />
-        </TabsContent>
-        <TabsContent value="chats" className="outline-none">
-          <BotChats bot={bot} />
-        </TabsContent>
-      </Tabs>
+        <About key={bot.id} id={bot.id} />
+        <Automations bot={bot} />
+      </div>
     </PanelShell>
   );
 }
@@ -118,7 +99,7 @@ function Block({ title, action, children }: { title: string; action?: ReactNode;
 const line = "flex min-h-11 w-full min-w-0 cursor-pointer items-center gap-3 rounded-control px-2.5 py-1.5 text-left text-read text-text no-underline transition-colors hover:bg-hover-on-white";
 
 /** 这个 bot 的定时。在做的任务看对话里的任务卡片，这里不再列一遍；主动看看与整理的开关在设置页。 */
-function Activity({ bot }: { bot: BotRow }) {
+function Automations({ bot }: { bot: BotRow }) {
   const activity = useBotActivity(bot.id);
   const navigate = useNavigate();
   const follow = useNarrow() ? closeBotPanel : undefined;
@@ -154,37 +135,5 @@ function Activity({ bot }: { bot: BotRow }) {
         {m.automation_new_button()}
       </button>
     </Block>
-  );
-}
-
-/** 对话：主对话之外随手开的几段，折起来的任务，和归档了的。定时、终端派出的任务在主对话里没有卡片，只能从这里找到，所以没做完的也列。 */
-function BotChats({ bot }: { bot: BotRow }) {
-  const pathname = useRouterState({ select: (s) => s.location.pathname });
-  const sides = useSideChats(bot);
-  const newChat = useNewChat(bot, sides);
-  const tasks = flatSingleWorkers(useBotActivity(bot.id).data?.workers ?? []);
-  const narrow = useNarrow();
-  const taskRow = (worker: TaskSummary, archived = false) => <TaskRow key={worker.session} bot={bot} worker={worker} archived={archived} current={pathname === "/sessions/" + worker.session} />;
-  return (
-    // 手机上点进一段对话就收起资料页；菜单、改名不是链接，不受影响
-    <div className="flex flex-col gap-0.5" onClick={(event) => narrow && (event.target as Element).closest("a") && closeBotPanel()}>
-      <button
-        type="button"
-        className={line}
-        disabled={newChat.busy}
-        onClick={() => {
-          if (narrow) closeBotPanel();
-          void newChat.start();
-        }}
-      >
-        <Icon name="plus" className="size-4 shrink-0 text-muted" />
-        {m.chat_new()}
-      </button>
-      <SideChatRows bot={bot} sides={sides} pathname={pathname} />
-      <Fold id={expandId("tasks", bot.id)} title={m.bot_panel_tasks({ count: tasks.length })} inside={tasks.some((worker) => pathname === "/sessions/" + worker.session)}>
-        {tasks.map((worker) => taskRow(worker))}
-      </Fold>
-      <ArchivedChats bot={bot} pathname={pathname} workerRow={(worker) => taskRow(worker, true)} />
-    </div>
   );
 }

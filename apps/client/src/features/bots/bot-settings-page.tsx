@@ -6,7 +6,6 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "rea
 import { Icon } from "@/components/icon";
 import { BlockError, SkeletonRows } from "@/components/page";
 import { Button } from "@/components/ui/button";
-import { pillTab, Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { serverText } from "@/features/items/model";
 import { FormError, Notice } from "@/features/items/parts";
 import { roundButton } from "@/features/process/panel-shell";
@@ -16,7 +15,6 @@ import { errorText } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { BotAvatar } from "./bot-avatar";
-import { BotMemoryTab } from "./bot-memory";
 import { closeBotPanel } from "./bot-panel-store";
 import { assignFaces, FACE_COLOR } from "./face";
 import { BotUsage } from "./bot-usage";
@@ -26,7 +24,7 @@ import { RunRecords } from "./run-records";
 
 /**
  * 一个 bot 的设置页（`/bots/$id/settings`，docs/web.md §2），从资料页左上角的齿轮进来：顶上一条它颜色的底、头像和名字，
- * 下面两个标签：「设置」是基本、主动、连接三张卡，其余收在「更多设置」里；「记忆」是它的 SOUL.md、MEMORY.md 和 Hindsight 搜索。
+ * 下面是基本、主动、连接三张卡，其余收在「更多设置」里。记忆不在网页上列，在对话里让 bot 看和改。
  */
 export function BotSettingsPage({ id }: { id: string }) {
   const bot = useBot(id);
@@ -57,36 +55,23 @@ export function BotSettingsPage({ id }: { id: string }) {
             <BotAvatar bot={bot.data} size="xl" className="-mt-11" />
             <h1 className="mt-3 mb-0 text-page-title font-semibold break-words">{bot.data.name}</h1>
             {bot.data.card && <p className="mt-1 mb-0 text-body text-muted">{bot.data.card}</p>}
-            <Tabs defaultValue="settings" className="mt-5">
-              <TabsList aria-label={m.bot_settings_open()} className="-ml-2 gap-1">
-                <TabsTrigger value="settings" className={pillTab}>
-                  {m.bot_settings_open()}
-                </TabsTrigger>
-                <TabsTrigger value="memory" className={pillTab}>
-                  {m.bot_panel_tab_memory()}
-                </TabsTrigger>
-              </TabsList>
-              <TabsContent value="settings" className="mt-7 outline-none">
-                <BasicForm key={JSON.stringify([bot.data.name, bot.data.model, bot.data.effort ?? ""])} detail={bot.data} />
-                <ProactiveSection detail={bot.data} />
-                <Group
-                  title={m.settings_sec_connect()}
-                  action={
-                    <button type="button" onClick={() => openSettings("connect")} className="relative cursor-pointer hover:text-text narrow:after:absolute narrow:after:-inset-3">
-                      {m.nav_connect_apps()}
-                    </button>
-                  }
-                >
-                  <SettingsCard>
-                    <CardRow title={m.bot_connect_shared()} />
-                  </SettingsCard>
-                </Group>
-                <More detail={bot.data} />
-              </TabsContent>
-              <TabsContent value="memory" className="mt-7 outline-none [&>section:first-child]:mt-0">
-                <BotMemoryTab id={id} />
-              </TabsContent>
-            </Tabs>
+            <div className="mt-7">
+              <BasicForm key={JSON.stringify([bot.data.name, bot.data.model, bot.data.effort ?? ""])} detail={bot.data} />
+              <ProactiveSection detail={bot.data} />
+              <Group
+                title={m.settings_sec_connect()}
+                action={
+                  <button type="button" onClick={() => openSettings("connect")} className="relative cursor-pointer hover:text-text narrow:after:absolute narrow:after:-inset-3">
+                    {m.nav_connect_apps()}
+                  </button>
+                }
+              >
+                <SettingsCard>
+                  <CardRow title={m.bot_connect_shared()} />
+                </SettingsCard>
+              </Group>
+              <More detail={bot.data} />
+            </div>
           </>
         )}
       </div>

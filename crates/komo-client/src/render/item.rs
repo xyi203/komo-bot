@@ -492,6 +492,7 @@ mod tests {
             jobs: 0,
             goals: Vec::new(),
             last_message: None,
+            doing: None,
         }
     }
 

@@ -658,6 +658,7 @@ komo item ask i-3 --question "要不要现在回滚？" --option "A. 立即回�
 - 派完即结束本轮：回执里写"这一轮可以结束"，不进提示。
 - 一个 worker 只为一个 Item 工作：`worker send #12 --item i-5` 而 #12 已带 i-3 时拒绝：
   `#12 已经在为 i-3 工作，不能再派 i-5 的活。新开一个：komo worker start --item i-5 --title …（要沿用 #12 的上下文加 --fork）。`
+- **改指定仓库的代码**（2026-12-28）：`komo worker start --cwd <仓库> [--worktree]`。`--cwd` 定 worker 的工作目录（`komo.task.workdir`），那里的 `AGENTS.md` / `CLAUDE.md` 照常进提示；沙箱受限的 bot 只能指到自己工作目录里面。给了任一个，任务说明后面接一段【工作区】：在哪干活、改完跑检查、没让推送就不推送、交回写清改动和检查结果。独立工作区的起点提交记在 `branch.<分支>.komo-base`，`komo worker status` 按它现算提交数、改了哪些文件和没提交的，重启后照样有。实现在 `komo-app/src/worker/workspace.rs`。
 - **独立工作区**（评估结论：做成可选，默认关）：`--worktree` 在 worker 会话的 `workspace` 是 git 仓库时，于 `{data_dir}/worktrees/<task>` 建 `git worktree add -b komo/<task>`，任务 `cwd` 指向它；worker 会话删除时提示清理，不自动删分支。理由：komo 的任务多是查询和运维，不是代码；需要并行改代码时才值得。+200。
 - **worker 负责它开的 PR 直到可合并**：不加专门机制。worker 的契约（`--contract`，现有）里写"交回前 PR 必须 CI 绿"；worker 自己 `komo monitor start -- 'gh pr checks --watch'` 等 CI，监听事件唤醒 worker 自己（worker 会话里也能挂，`docs/monitor.md` §2）。父会话只收最终交回。
 - home 的 shell（D2，已定）：脚本里可以跑任意命令。主会话要能跑 `komo worker start`；"home 不亲自做代码活"不靠限制 shell，靠 Item 的展示状态和 `worker start` 回执引导。

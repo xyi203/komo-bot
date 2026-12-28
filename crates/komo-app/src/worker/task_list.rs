@@ -38,8 +38,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use komo_kernel::durable::storage::{SessionCursor, SessionQuery};
-use komo_kernel::durable::{ScanOrder, SessionKind, SessionLifecycle, SessionRecord};
+use komo_kernel::durable::storage::{EntryQuery, SessionCursor, SessionQuery};
+use komo_kernel::durable::{
+    ContentBlock, Message, ScanOrder, SessionKind, SessionLifecycle, SessionRecord,
+};
 use komo_kernel::protocol::http::{
     InterventionListQuery, InterventionSummary, TaskGoal, TaskOutcome, TaskSource, TaskState,
     TaskSummary,
@@ -49,6 +51,7 @@ use komo_kernel::types::ids::{ItemId, SessionId};
 use komo_runtime::durable::harness::orchestration::jobs;
 use komo_runtime::durable::harness::{Harness, task_doc};
 
+use crate::chat::chats::list::preview;
 use crate::chat::interventions::FaultIndex;
 use crate::chat::sessions::{SCAN_PAGE, SessionError, SessionPageCursor, time_of};
 use crate::durable::DurableCore;
@@ -249,6 +252,34 @@ impl DurableCore {
             tasks.push(self.task_summary(record, asking, live_jobs).await?);
         }
         Ok(tasks)
+    }
+
+    /// 在跑的 worker 最近一步在做什么：最近那次 `codemode` 调用的 `description`。往回只读一小段。
+    pub(crate) async fn doing(&self, task: &TaskSummary) -> Result<Option<String>, SessionError> {
+        const SCAN: usize = 16;
+        let Some(record) = self.storage.session(task.session.as_str()).await? else {
+            return Ok(None);
+        };
+        let mut query = EntryQuery::new(record.current_branch);
+        query.order = Some(ScanOrder::Descending);
+        let page = self.storage.scan_entries(&query, SCAN, None).await?;
+        Ok(page
+            .items
+            .iter()
+            .flat_map(|entry| entry.model.iter().flatten())
+            .find_map(|message| match message {
+                Message::Assistant(message) => {
+                    message.content.iter().rev().find_map(|block| match block {
+                        ContentBlock::ToolCall { arguments, .. } => {
+                            arguments.get("description")?.as_str()
+                        }
+                        _ => None,
+                    })
+                }
+                _ => None,
+            })
+            .map(preview)
+            .filter(|text| !text.is_empty()))
     }
 
     /// 单条任务会话的摘要（含是否停在待答复介入与后台作业计数），给 `GET /v1/workers/{id}` 直查详情用。
@@ -476,6 +507,7 @@ impl DurableCore {
             goals,
             // 逐个扫正文太贵：只有 bot 的 activity 给侧栏要预览时才补（`bot/bots.rs`）。
             last_message: None,
+            doing: None,
         })
     }
 }

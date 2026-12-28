@@ -7,7 +7,7 @@ use komo_kernel::durable::{SessionKind, SessionRecord};
 use komo_kernel::protocol::background::{
     RunReceipt, RunReceiptKind, RunReceiptsResponse, RunRecord, RunRecordsQuery, RunRecordsResponse,
 };
-use komo_kernel::protocol::http::CallerIdentity;
+use komo_kernel::protocol::http::{CallerIdentity, TaskState};
 use komo_kernel::types::ids::{RunId, SessionId};
 use komo_store::{NewRunReceipt, TursoRunReceiptRepo};
 
@@ -67,16 +67,22 @@ pub(crate) async fn receipts(
         .filter(|row| row.kind == "worker")
         .map(|row| row.target.as_str())
         .collect();
-    let tasks = if handles.is_empty() {
-        Vec::new()
-    } else {
-        workers
+    let mut tasks = Vec::new();
+    if !handles.is_empty() {
+        let core = workers
             .base
             .core()
-            .map_err(|error| SessionError::Internal(error.to_string()))?
+            .map_err(|error| SessionError::Internal(error.to_string()))?;
+        tasks = core
             .dispatched_tasks(&workers.chats.state.faults, session, &handles)
-            .await?
-    };
+            .await?;
+        // 读不出就不写这一行，不让整张回执失败。
+        for task in &mut tasks {
+            if task.state == TaskState::Running {
+                task.doing = core.doing(task).await.ok().flatten();
+            }
+        }
+    }
     let receipts = rows
         .into_iter()
         .filter_map(|row| {

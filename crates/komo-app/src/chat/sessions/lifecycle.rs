@@ -375,10 +375,16 @@ impl DurableCore {
                 continue;
             };
             let Some(path) = doc.workdir else { continue };
-            let name = std::path::Path::new(&path)
+            // `--cwd` 指的是用户自己的目录，不能提示清理。
+            let Some(name) = std::path::Path::new(&path)
                 .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default();
+                .and_then(|name| name.to_str())
+                .filter(|name| {
+                    name.starts_with("w-") && path.ends_with(&format!("worktrees/{name}"))
+                })
+            else {
+                continue;
+            };
             notices.push(format!(
                 "这个 worker 的独立工作区没有自动清理：{path}（分支 komo/{name}）。不要了就手动清理：\
                  git worktree remove {path} && git branch -D komo/{name}"

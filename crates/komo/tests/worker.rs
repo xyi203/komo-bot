@@ -64,6 +64,32 @@ impl LlmClient for WorkerLlm {
         let script = if input.starts_with("[后台任务") {
             self.events.lock().unwrap().push(input);
             Script::Reply("收到".into())
+        } else if let Some(gate) = input.strip_prefix("CODE ") {
+            // 写代码的 worker：等测试看完"正在做什么"再动手，改一个文件提交，另留一个没提交的。
+            assert!(input.contains("【工作区】"), "{input}");
+            let gate = gate.lines().next().unwrap_or_default();
+            Script::Call(
+                "bash",
+                serde_json::json!({
+                    "description": "改问候语",
+                    "command": format!(
+                        "while [ ! -e {gate} ]; do sleep 0.1; done; echo 你好 > hello.txt; \
+                         git -c user.name=w -c user.email=w@example.com commit -qam 改问候语; \
+                         echo 草稿 > draft.txt; pwd"
+                    ),
+                }),
+            )
+        } else if let Some(dirs) = input.strip_prefix("仓：") {
+            let exe = env!("CARGO_BIN_EXE_komo");
+            let (repo, gate) = dirs.split_once(' ').expect("仓库与闸门");
+            Script::Call(
+                "bash",
+                serde_json::json!({
+                    "command": format!(
+                        "cd {repo} && {exe} worker start --title 改代码 --cwd . --worktree <<'EOF'\nCODE {gate}\nEOF"
+                    )
+                }),
+            )
         } else if input.starts_with("SUB2") {
             Script::Call("bash", start_command("SUB3 孙任务"))
         } else if input.starts_with("SUB") {
@@ -158,6 +184,69 @@ async fn a_worker_started_from_the_command_line_reports_back_to_the_session() {
     assert!(events[0].starts_with("[后台任务 #"), "{}", events[0]);
     assert!(events[0].contains("做完了"), "{}", events[0]);
 
+    gateway.stop().await;
+}
+
+/// 派一个 worker 去指定的仓库改代码：它在自己的工作区里干活，跑着时回执说得出在做什么，`worker status`
+/// 列出改了哪些文件，原来的检出一个字没动。
+#[tokio::test]
+async fn a_coding_worker_changes_its_own_worktree_of_the_given_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let gate = dir.path().join("gate");
+    std::fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    git(&["init", "-q"]);
+    std::fs::write(repo.join("hello.txt"), "hi\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "初始"]);
+
+    let llm = WorkerLlm::new();
+    let mut gateway = start(&llm).await;
+    let session = open_session(&gateway).await;
+    let ask = format!("仓：{} {}", repo.display(), gate.display());
+    let receipt = say(&gateway, &session, "dispatch", &ask).await;
+    assert!(receipt.contains("独立工作区"), "{receipt}");
+
+    let receipts = format!("/v1/sessions/{session}/receipts");
+    let mut handle = String::new();
+    for _ in 0..200 {
+        let (_, body) = gateway.get_json(&receipts).await;
+        if body["receipts"][0]["task"]["doing"] == "改问候语" {
+            handle = body["receipts"][0]["target"].as_str().unwrap().to_owned();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!handle.is_empty(), "回执没说 worker 在做什么");
+    std::fs::write(&gate, "").unwrap();
+    wait_keyed(&gateway, "task-result:", Duration::from_secs(20)).await;
+
+    let (ok, text) = run_cli(&gateway, &["worker", "status", &handle]).await;
+    assert!(ok, "{text}");
+    assert!(text.contains("分支 komo/w-"), "{text}");
+    assert!(
+        text.contains("1 个提交，2 个文件 +1 -1，1 个文件没提交"),
+        "{text}"
+    );
+    assert!(text.contains("+1 -1 hello.txt"), "{text}");
+    assert!(text.contains("新文件 draft.txt"), "{text}");
+
+    assert_eq!(
+        std::fs::read_to_string(repo.join("hello.txt")).unwrap(),
+        "hi\n"
+    );
+    assert_eq!(git(&["status", "--porcelain"]), "");
     gateway.stop().await;
 }
 

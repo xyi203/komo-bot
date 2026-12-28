@@ -1567,6 +1567,18 @@ mod task_list {
             ),
             "{notices:?}"
         );
+
+        // `--cwd` 指到用户自己的仓库：不能提示去清理它。
+        let mut doc = komo_runtime::durable::harness::task_doc(&*core.storage, root)
+            .await
+            .unwrap()
+            .unwrap();
+        doc.workdir = Some("/home/me/repo".into());
+        core.engine
+            .commit(move |tx| Box::pin(async move { store_task_doc(tx, root, &doc).await }))
+            .await
+            .unwrap();
+        assert!(core.worktree_notices(&worker.id).await.unwrap().is_empty());
         assert!(
             core.worktree_notices(&plain_worker.id)
                 .await

@@ -51,6 +51,9 @@ pub enum WorkerCommand {
         /// 这个 worker 为哪个 Item 工作（必须是未结案的）；交回时往那个 Item 写一条 report 评论。
         #[arg(long)]
         item: Option<String>,
+        /// 在哪个目录里干活，改代码时指到仓库；它会读那里的 AGENTS.md / CLAUDE.md。省略用你的工作目录。
+        #[arg(long, value_name = "DIR")]
+        cwd: Option<PathBuf>,
         /// 在它自己的 git worktree 里干活（工作目录得是 git 仓库；分支 komo/…，不自动清理）。
         #[arg(long)]
         worktree: bool,
@@ -201,6 +204,13 @@ fn read_contract(path: Option<&PathBuf>) -> Result<Option<serde_json::Value>, St
         .map_err(|e| format!("--contract {} 不是合法 JSON：{e}", path.display()))
 }
 
+/// `--cwd`：按命令所在的目录解析成真实的绝对路径。
+fn real_dir(raw: &std::path::Path) -> Result<String, String> {
+    std::fs::canonicalize(raw)
+        .map(|dir| dir.to_string_lossy().into_owned())
+        .map_err(|e| format!("--cwd {} 打不开：{e}", raw.display()))
+}
+
 fn effort(raw: Option<String>) -> Option<Effort> {
     raw.map(Effort::new)
 }
@@ -222,6 +232,7 @@ pub async fn worker(client: &KomoClient, command: WorkerCommand) -> Outcome {
             fork,
             contract,
             item,
+            cwd,
             worktree,
             keep,
             again,
@@ -231,14 +242,17 @@ pub async fn worker(client: &KomoClient, command: WorkerCommand) -> Outcome {
             let prompt = read_prompt("worker start")?;
             let contract = read_contract(contract.as_ref())?;
             let effort = effort(effort_arg);
-            let key = who.key(
-                &serde_json::json!({
-                    "title": title, "prompt": prompt, "model": model,
-                    "effort": effort, "fork": fork, "contract": contract,
-                    "item": item, "worktree": worktree, "keep": keep_secs,
-                }),
-                again,
-            )?;
+            let cwd = cwd.as_deref().map(real_dir).transpose()?;
+            let mut asked = serde_json::json!({
+                "title": title, "prompt": prompt, "model": model,
+                "effort": effort, "fork": fork, "contract": contract,
+                "item": item, "worktree": worktree, "keep": keep_secs,
+            });
+            // 没给 --cwd 的命令，请求键和加它之前一样：升级前后重发仍是同一条。
+            if let Some(cwd) = &cwd {
+                asked["cwd"] = cwd.as_str().into();
+            }
+            let key = who.key(&asked, again)?;
             let reply = client
                 .worker_start(&WorkerStartRequest {
                     caller: who.caller(),
@@ -251,6 +265,7 @@ pub async fn worker(client: &KomoClient, command: WorkerCommand) -> Outcome {
                     contract,
                     item,
                     worktree,
+                    cwd,
                     keep_secs,
                 })
                 .await

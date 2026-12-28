@@ -44,6 +44,10 @@ pub struct WorkerStartRequest {
     /// `--worktree`：在 worker 自己的 git worktree 里干活（`docs/lean.md` §7.5）。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub worktree: bool,
+    /// `--cwd`：在哪个目录（通常是一个仓库）里干活，绝对路径；不给用派它的会话的工作目录。
+    /// 和 `worktree` 一起给时，从这个仓库开工作区。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
     /// `--keep`：交回后留几秒再自动归档，0 = 不自动归档；不给用 `[execution] worker_retention_days`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_secs: Option<u64>,

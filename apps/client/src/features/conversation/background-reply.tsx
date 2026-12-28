@@ -1,4 +1,4 @@
-import { cancelRun, deleteAutomation, fetchDocument, fetchSessionSummary, keys, putDocument, restoreDocument, useSuggestions } from "@komo/api";
+import { cancelRun, deleteAutomation, fetchDocument, fetchSessionSummary, keys, putDocument, restoreDocument, useSessionChanges, useSuggestions } from "@komo/api";
 import type { ReceiptDocument, ReplyCard, ReplyFrom, ReplyReceipt, RunReceipt, SessionSummary, TaskOutcome } from "@komo/protocol";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -7,6 +7,7 @@ import { Markdown } from "@/components/markdown";
 import { CopyButton } from "@/components/copy-button";
 import { Icon } from "@/components/icon";
 import type { ChatReceipt } from "./receipts";
+import { Totals, sumFiles } from "@/features/changes/parts";
 import { SuggestionCard } from "@/features/bots/suggestion-card";
 import { serverText } from "@/features/items/model";
 import { TextButton } from "@/features/items/parts";
@@ -219,6 +220,9 @@ function WorkerReceipt({ receipt, run }: { receipt: ChatReceipt; run?: string })
   const detail = unavailable ? undefined
     : running ? [formatStamp(task.started_at), rounds !== undefined && m.worker_rounds({ count: rounds })].filter(Boolean).join(" · ")
     : rounds !== undefined ? m.worker_rounds_done({ count: rounds }) : undefined;
+  // 改了哪些文件只在展开的交回卡上取：旧对话里收起的不多发请求
+  const { data: changes } = useSessionChanges(result && !collapsed && !unavailable ? task.session : undefined);
+  const changed = changes && changes.runs.length > 0 ? sumFiles(changes.runs) : undefined;
   const stop = async () => {
     if (!task || stopping) return;
     setStopping(true);
@@ -237,7 +241,16 @@ function WorkerReceipt({ receipt, run }: { receipt: ChatReceipt; run?: string })
   const head = (
     <>
       <WorkerMark tone={tone} ring="shadow-[0_0_0_1.5px_var(--color-surface)]" />
-      <span className="line-clamp-2 min-w-0 flex-1 font-medium [overflow-wrap:anywhere]">{title}</span>
+      <span className="min-w-0 flex-1">
+        <span className="line-clamp-2 font-medium [overflow-wrap:anywhere]">{title}</span>
+        {running && task.doing && <span className="block truncate text-label text-muted">{task.doing}</span>}
+        {changed && (
+          <span className="flex gap-1.5 text-label text-muted">
+            {m.worker_changed({ count: changed.files })}
+            <Totals added={changed.added} deleted={changed.deleted} className="ml-0" />
+          </span>
+        )}
+      </span>
       <span role="status" title={detail} className={`shrink-0 text-label ${unavailable || archived ? "text-muted" : workerToneText(tone)}`}>{state}</span>
     </>
   );

@@ -933,10 +933,10 @@ homelab 上 Hindsight 容器暴露了 8888（API）和 9999（它自带的控制
     model = "sonnet"
     avatar = "mascot:K2"
     ```
-    其余设置（用途、effort、沙箱档位、主动看看、Tidy-up）**只在和内置默认值不同时才写**，写法用同名的键或小表，例如 `sandbox = "workspace-write"`、`[look_around] every = "mornings"`。网页和 CLI 改回默认值时，就把那个键删掉。
+    其余设置（用途、effort、沙箱档位、主动看看、Tidy-up）**只在和内置默认值不同时才写**，写法用同名的键或小表，例如 `sandbox = "workspace-write"`、`[look_around] every = "work-hours"`。网页和 CLI 改回默认值时，就把那个键删掉。
   - `SOUL.md`、`MEMORY.md`、`memory/`：主题文件、`archive.md`、`journal/`、`.seen`。
 - **去掉 `instructions` 字段**（主人 2026-12-06 定）：bot 的身份和做事方式只写在 `SOUL.md`。迁移时，原 `instructions` 写进 `SOUL.md`；如果 `SOUL.md` 已有内容，就把它追加到末尾，并加一行说明来源。`bot.toml` 和代码里都不再有这个字段。
-- **没有全局默认值**（主人 2026-12-06 定）：bot 的设置只有两个来源，`bot.toml` 里写了的，和代码里的内置默认值（沙箱 `full`、主动看看开且 `twice-daily`、Tidy-up 开、effort 用模型自己的默认）。`config.toml` 不再写 `[agents.*]`，也不放任何 bot 级的默认值，只留 Gateway 级的东西：监听地址、模型与 provider 目录、Hindsight、MCP 服务器、脚本超时上限，以及 `default_bot`。`model` 没有默认值，每个 bot 必须写。默认 bot 在 `config.toml` 里用 `default_bot = "<uuid>"` 指定。
+- **没有全局默认值**（主人 2026-12-06 定）：bot 的设置只有两个来源，`bot.toml` 里写了的，和代码里的内置默认值（沙箱 `full`、主动看看开且 `mornings`、Tidy-up 开、effort 用模型自己的默认）。`config.toml` 不再写 `[agents.*]`，也不放任何 bot 级的默认值，只留 Gateway 级的东西：监听地址、模型与 provider 目录、Hindsight、MCP 服务器、脚本超时上限，以及 `default_bot`。`model` 没有默认值，每个 bot 必须写。默认 bot 在 `config.toml` 里用 `default_bot = "<uuid>"` 指定。
 - **迁移**：Gateway 启动时一次性完成，可重入。
   - 给现有的每个 Agent 生成一个 uuid；原来的 id 变成名字，建好目录。
   - 把 `[agents.<id>]` 写进 `bot.toml`（和内置默认相同的值不写；原来 `config.toml` 里 bot 级的全局默认值，比如全局模型，要先合并进每个 bot，再按"和内置默认不同才写"落盘），然后从 `config.toml` 删掉 `[agents.*]` 和这些 bot 级默认值，`[execution] max_cost_usd`、`daily_cost_usd` 直接删除；原来 `{data}/agents/<id>/` 下的 SOUL、MEMORY、memory 搬过来。

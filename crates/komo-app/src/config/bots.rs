@@ -719,7 +719,7 @@ mod tests {
             base,
             &LookAroundPatch {
                 enabled: Some(false),
-                every: Some(LookAroundFrequency::Mornings),
+                every: Some(LookAroundFrequency::TwiceDaily),
                 weekdays_only: Some(true),
                 focus: Some("PR".into()),
             },
@@ -730,7 +730,7 @@ mod tests {
             &la,
             &LookAroundPatch {
                 enabled: Some(true),
-                every: Some(LookAroundFrequency::WorkHours),
+                every: Some(LookAroundFrequency::Mornings),
                 weekdays_only: Some(false),
                 focus: Some(String::new()),
             },

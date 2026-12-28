@@ -881,7 +881,7 @@ pub enum LookAroundCommand {
         /// 关闭主动看看。
         #[arg(long, conflicts_with = "on")]
         off: bool,
-        /// 频率：4h / 2h / twice-daily / mornings / work-hours（默认：工作日 9、13、18 点）。
+        /// 频率：4h / 2h / twice-daily / mornings / work-hours（默认 mornings：每天 9 点）。
         #[arg(long, value_name = "4h|2h|twice-daily|mornings|work-hours")]
         every: Option<String>,
         /// 只在工作日（周一到周五）跑。

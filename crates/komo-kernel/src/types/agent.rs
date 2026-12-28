@@ -82,9 +82,10 @@ pub enum LookAroundFrequency {
     #[serde(rename = "2h")]
     TwoHours,
     TwiceDaily,
-    Mornings,
-    /// 用户时区的工作日 9:00、13:00、18:00（2026-12 起的默认；`weekdays_only` 对它不起作用）。
+    /// 用户时区每天 9:00（默认）。
     #[default]
+    Mornings,
+    /// 用户时区的工作日 9:00、13:00、18:00（`weekdays_only` 对它不起作用）。
     WorkHours,
 }
 
@@ -146,7 +147,7 @@ impl Default for LookAroundConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            every: LookAroundFrequency::WorkHours,
+            every: LookAroundFrequency::Mornings,
             weekdays_only: false,
             focus: None,
         }
@@ -688,14 +689,14 @@ mod tests {
     }
 
     #[test]
-    fn look_around_defaults_to_enabled_work_hours_and_roundtrips() {
+    fn look_around_defaults_to_enabled_every_morning_and_roundtrips() {
         let profile: AgentProfile =
             serde_json::from_str(r#"{"id":"assistant","name":"assistant"}"#).unwrap();
         assert!(profile.look_around.enabled);
-        assert_eq!(profile.look_around.every, LookAroundFrequency::WorkHours);
+        assert_eq!(profile.look_around.every, LookAroundFrequency::Mornings);
         assert!(!profile.look_around.weekdays_only);
         assert!(profile.look_around.focus.is_none());
-        assert_eq!(profile.look_around.cron_expr(), "0 9,13,18 * * 1-5");
+        assert_eq!(profile.look_around.cron_expr(), "0 9 * * *");
         assert_eq!(
             profile.revision(),
             AgentProfile::new("assistant").revision()

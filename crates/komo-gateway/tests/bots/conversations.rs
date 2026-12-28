@@ -104,7 +104,7 @@ async fn a_bot_gets_new_chats_of_its_own_that_can_be_renamed_and_archived() {
 }
 
 #[tokio::test]
-async fn a_template_writes_its_soul_and_leaves_look_around_off() {
+async fn a_template_writes_its_soul_and_keeps_the_default_look_around() {
     let gateway = start_with(FakeLlm::finisher("好")).await;
     let (status, list) = gateway.get_json("/v1/bot-templates").await;
     assert_eq!(status, 200, "{list}");
@@ -129,11 +129,12 @@ async fn a_template_writes_its_soul_and_leaves_look_around_off() {
         reading["soul"].as_str().unwrap().trim()
     );
     let (_, detail) = gateway.get_json(&format!("/v1/bots/{id}")).await;
-    assert_eq!(detail["look_around_enabled"], false, "{detail}");
+    assert_eq!(detail["look_around_enabled"], true, "{detail}");
+    assert_eq!(detail["look_around_every"], "mornings", "{detail}");
     let toml = std::fs::read_to_string(gateway.home.join("bots/bot/bot.toml")).unwrap();
-    assert!(toml.contains("enabled = false"), "{toml}");
+    assert!(!toml.contains("look_around"), "{toml}");
 
-    // 空白 bot 照旧：主动看看默认开着。
+    // 空白 bot 一样：主动看看默认开着，每天早上一次。
     let (_, plain) = gateway
         .post_json("/v1/bots", json!({"name": "plain"}))
         .await;
@@ -141,6 +142,7 @@ async fn a_template_writes_its_soul_and_leaves_look_around_off() {
         .get_json(&format!("/v1/bots/{}", plain["id"].as_str().unwrap()))
         .await;
     assert_eq!(detail["look_around_enabled"], true, "{detail}");
+    assert_eq!(detail["look_around_every"], "mornings", "{detail}");
 
     let (status, body) = gateway
         .post_json("/v1/bots", json!({"name": "x", "template": "nope"}))

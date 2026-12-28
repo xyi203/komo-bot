@@ -984,7 +984,7 @@
   "bots_template": "Start from a template",
   "bots_template_blank": "Blank",
   "bots_template_blank_hint": "Just a name; write SOUL.md later",
-  "bots_template_hint": "A template writes the start of SOUL.md and leaves Look around off. You can change both later.",
+  "bots_template_hint": "A template writes the start of SOUL.md. You can change it later.",
   "chat_archived_list": "Archived ({count})",
   "chat_restore": "Unarchive",
   "chat_restore_error": "Couldn'''t unarchive: {message}",

@@ -251,7 +251,7 @@ fn check_effort(bots: &Bots, model_alias: &str, effort: Option<&str>) -> Operati
 }
 
 /// 新建 bot：只填名字即可（省略 model 时继承 default_bot 的 model），建 `bots/<slug>/bot.toml` 并分配 uuid。
-/// 带 `template` 时同一次编辑里把主动看看关掉，建好再写模板的 `SOUL.md`；模板不存在报错。
+/// 带 `template` 时建好再写模板的 `SOUL.md`；模板不存在报错。
 pub(crate) async fn create(bots: &Bots, request: BotCreateRequest) -> OperationResult<BotRow> {
     let template = match request.template.as_deref().map(str::trim) {
         Some(id) if !id.is_empty() => Some(
@@ -287,23 +287,9 @@ pub(crate) async fn create(bots: &Bots, request: BotCreateRequest) -> OperationR
         ..BotPatch::default()
     };
     let now = bots.base.clock.now();
-    let quiet = template.is_some();
     let created = run_bot_edit(bots, |data_dir, _| {
         let bots_dir = std::path::Path::new(data_dir).join("bots");
-        let created = create_bot_toml(&bots_dir, now, &patch, &model)?;
-        if quiet {
-            let path = bots_dir.join(&created.dir_name).join("bot.toml");
-            edit_bot_toml_file(&path, |text| {
-                crate::config::set_bot_look_around_text(
-                    text,
-                    &crate::config::LookAroundPatch {
-                        enabled: Some(false),
-                        ..Default::default()
-                    },
-                )
-            })?;
-        }
-        Ok(created)
+        create_bot_toml(&bots_dir, now, &patch, &model)
     })
     .await?;
     if let Some(template) = template {

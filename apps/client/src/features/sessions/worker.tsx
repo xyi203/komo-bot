@@ -63,15 +63,3 @@ export function WorkerMark({ tone, className, ring = "shadow-[0_0_0_1.5px_var(--
     </span>
   );
 }
-
-/** 对话图标加状态点（只有运行中、在等你时有点）。 */
-export function ChatMark({ running, waiting, className, ring = "shadow-[0_0_0_1.5px_var(--color-ground)]" }: { running?: boolean; waiting?: boolean; className?: string; ring?: string }) {
-  const tone = waiting ? "waiting" : running ? "running" : "idle";
-  const label = waiting ? `${m.chat_label()} · ${m.goal_task_waiting()}` : running ? `${m.chat_label()} · ${m.goal_task_running()}` : m.chat_label();
-  return (
-    <span role="img" aria-label={label} className={cn("relative inline-grid size-4 shrink-0 place-items-center text-muted", className)}>
-      <Icon name="chat" className="size-3.5" />
-      <Dot tone={tone} ring={ring} />
-    </span>
-  );
-}

@@ -9,27 +9,6 @@ import type { ScheduleFreq, ScheduleMode } from "./schedule";
 
 // Automation 页的「新建」弹层与运行记录要用的定时表单件（原来在 features/items/schedule.tsx，Item 不再自己管定时后只剩这里用）。
 
-/** 开关：暂停 / 恢复定时。 */
-export function Switch({ on, busy, label, onToggle }: { on: boolean; busy: boolean; label: string; onToggle: () => void }) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={on}
-      aria-label={label}
-      title={label}
-      disabled={busy}
-      onClick={onToggle}
-      className={cn(
-        "relative mt-0.5 h-5 w-9 narrow:after:absolute narrow:after:-inset-y-3 narrow:after:-inset-x-1 shrink-0 cursor-pointer rounded-full transition-colors disabled:cursor-progress disabled:opacity-60",
-        on ? "bg-primary" : "bg-control",
-      )}
-    >
-      <span className={cn("absolute top-0.5 left-0.5 size-4 rounded-full shadow-sm transition-transform", on ? "translate-x-4 bg-on-primary" : "bg-white")} />
-    </button>
-  );
-}
-
 export const browserZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 
 function timeZones(): string[] {

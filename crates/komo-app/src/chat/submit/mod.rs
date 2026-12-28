@@ -311,7 +311,10 @@ impl DurableCore {
             .iter()
             .find(|(key, _)| key == SECTION_PROJECT)
             .map(|(_, text)| text.clone());
-        let found = crate::chat::agent_env::project_files::discover(&resolved.workspace);
+        let found = crate::chat::agent_env::project_files::discover(
+            &resolved.workspace,
+            &config.start_only.data_dir,
+        );
         let current = project_update_block(&found);
         let attached = view
             .messages

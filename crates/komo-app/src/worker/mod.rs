@@ -159,11 +159,14 @@ impl Workers {
         let mut worktree = None;
         if request.worktree || cwd.is_some() {
             let dir = workspace::start_dir(&self.base, core, conversation, cwd).await?;
-            if request.worktree {
+            // 沙箱里的任务只写得了自己的代码目录，所以给了 `--cwd` 也是开一份副本。
+            let jails = self.base.config.jails();
+            jails.check().await.map_err(OperationError::invalid)?;
+            if request.worktree || jails.enabled() {
                 let key = request.request_key.as_str();
                 worktree = Some(workspace::create_worktree(&self.base, &dir, key).await?);
             }
-            let brief = workspace::brief(&dir, worktree.as_ref());
+            let brief = workspace::brief(&dir, worktree.as_ref(), jails.enabled());
             prompt = format!("{}\n\n{brief}", prompt.trim_end());
             let place = worktree.as_ref().map_or(&dir, |worktree| &worktree.path);
             workdir = Some(place.to_string_lossy().into_owned());
@@ -204,7 +207,7 @@ impl Workers {
         }
         match (&worktree, &workdir) {
             (Some(worktree), _) => reply.text.push_str(&format!(
-                "（独立工作区 {}，分支 {}；交回后用 komo worker status 看改了哪些文件）",
+                "（独立工作区 {}，分支 {}；提交的改动会取回原仓库的同名分支，交回后用 komo worker status 看改了哪些文件）",
                 worktree.path.display(),
                 worktree.branch
             )),
@@ -324,7 +327,7 @@ impl Workers {
             .await
             .map_err(SessionError::from)?;
         Ok(match doc.and_then(|doc| doc.workdir) {
-            Some(dir) => workspace::changes(std::path::Path::new(&dir)).await,
+            Some(dir) => workspace::changes(&self.base, std::path::Path::new(&dir)).await,
             None => None,
         })
     }
@@ -634,7 +637,7 @@ mod tests {
     use crate::durable::DurableCore;
     use crate::notify::NoopNotifier;
     use crate::runtime::assemble::{build_hooks, build_orchestration, new_slot, wire};
-    use crate::test_support::{DEFAULT_ENV, FakeLlm, home_config, write_home};
+    use crate::test_support::{DEFAULT_ENV, FakeLlm, config_toml, write_home};
 
     #[derive(Debug)]
     struct FixedClock;
@@ -657,7 +660,11 @@ mod tests {
     }
 
     pub(in crate::worker) async fn test_app(dir: &std::path::Path) -> Arc<App> {
-        write_home(dir, &home_config(), DEFAULT_ENV);
+        test_app_with(dir, "").await
+    }
+
+    pub(in crate::worker) async fn test_app_with(dir: &std::path::Path, extra: &str) -> Arc<App> {
+        write_home(dir, &config_toml(extra), DEFAULT_ENV);
         let config = Arc::new(ConfigHolder::load(&LoadOptions::at(dir)).unwrap());
         let db = Db::connect(&dir.join(crate::AUX_DB_FILE)).await.unwrap();
         let clock: Arc<dyn Clock> = Arc::new(FixedClock);

@@ -31,23 +31,29 @@ const CANDIDATES: [&str; 5] = [
 ///
 /// `workspace` 应当是解析过的真实路径；相对路径一个都不找——往上走到空路径就成了"网关
 /// 进程的当前目录"，那不是这条 Run 的目录。
-pub(crate) fn discover(workspace: &Path) -> Vec<ProjectFile> {
+///
+/// `data_dir` 用来认出写代码的任务自己的代码副本：里面的文件是任务写的，不许用符号链接把别处的内容带进提示。
+pub(crate) fn discover(workspace: &Path, data_dir: &Path) -> Vec<ProjectFile> {
     if !workspace.is_absolute() {
         return Vec::new();
     }
-    let mut found: Vec<ProjectFile> = workspace.ancestors().filter_map(in_dir).collect();
+    let copy = komo_tools::jail::root_of(data_dir, workspace);
+    let mut found: Vec<ProjectFile> = workspace
+        .ancestors()
+        .filter_map(|dir| in_dir(dir, copy.as_deref().filter(|copy| dir.starts_with(copy))))
+        .collect();
     found.reverse();
     found
 }
 
 /// 这一层的那一份（[`CANDIDATES`] 里第一个读得出来的普通文件）。
-fn in_dir(dir: &Path) -> Option<ProjectFile> {
+fn in_dir(dir: &Path, within: Option<&Path>) -> Option<ProjectFile> {
     CANDIDATES.iter().find_map(|name| {
         let path = dir.join(name);
         if !path.is_file() {
             return None;
         }
-        match std::fs::read(&path) {
+        match read(&path, within) {
             Ok(bytes) => {
                 let text = String::from_utf8_lossy(&bytes);
                 Some(ProjectFile {
@@ -65,6 +71,21 @@ fn in_dir(dir: &Path) -> Option<ProjectFile> {
             }
         }
     })
+}
+
+/// `within` 给了就只读真实路径在它里面的。
+fn read(path: &Path, within: Option<&Path>) -> std::io::Result<Vec<u8>> {
+    use std::io::Read as _;
+    let Some(within) = within else {
+        return std::fs::read(path);
+    };
+    let real = std::fs::canonicalize(path)?;
+    if !real.starts_with(within) {
+        return Err(std::io::Error::other("指向代码目录外面，不读"));
+    }
+    let mut bytes = Vec::new();
+    komo_tools::tools::paths::open_real(&real)?.read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -95,7 +116,7 @@ mod tests {
         std::fs::write(inner.join("AGENTS.md"), "子目录").unwrap();
 
         assert_eq!(
-            under(&root, discover(&inner)),
+            under(&root, discover(&inner, Path::new("/no/data"))),
             vec![
                 (PathBuf::from("AGENTS.md"), "外层".to_string()),
                 (PathBuf::from("repo/CLAUDE.md"), "仓库".to_string()),
@@ -114,7 +135,7 @@ mod tests {
         std::fs::write(root.join("AGENTS.override.md"), "本地覆盖").unwrap();
 
         assert_eq!(
-            under(&root, discover(&root)),
+            under(&root, discover(&root, Path::new("/no/data"))),
             vec![(PathBuf::from("AGENTS.override.md"), "本地覆盖".to_string())],
             "同一层只取第一个候选，其余不读"
         );
@@ -129,13 +150,13 @@ mod tests {
         std::fs::write(root.join("CLAUDE.md"), "\u{feff}正文").unwrap();
 
         assert_eq!(
-            under(&root, discover(&root)),
+            under(&root, discover(&root, Path::new("/no/data"))),
             vec![(PathBuf::from("CLAUDE.md"), "正文".to_string())]
         );
     }
 
     #[test]
     fn a_relative_workspace_finds_nothing() {
-        assert!(discover(Path::new("relative/dir")).is_empty());
+        assert!(discover(Path::new("relative/dir"), Path::new("/no/data")).is_empty());
     }
 }

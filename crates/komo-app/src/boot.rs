@@ -254,6 +254,25 @@ impl Booted {
         }
         crate::automation::look_around::sync_jobs(self.app.automations()).await;
         crate::runtime::background::spawn(&self.app, shutdown);
+        self.serve_task_net(shutdown).await;
+    }
+
+    /// 写代码的任务联网用的代理（`docs/sandbox.md` §4）。起不来时任务连不上网，不影响别的。
+    async fn serve_task_net(&self, shutdown: &Shutdown) {
+        let config = Arc::clone(&self.app.config);
+        let sock = config.jails().socket();
+        let hosts = Arc::new(move || config.current().execution.task_hosts.clone());
+        let shutdown = shutdown.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                () = komo_tools::cancel::cancelled(&shutdown) => {}
+                result = komo_tools::jail::net::serve(sock, hosts) => {
+                    if let Err(error) = result {
+                        tracing::warn!(%error, "任务的联网代理起不来，沙箱里的任务连不上网");
+                    }
+                }
+            }
+        });
     }
 }
 
@@ -296,6 +315,7 @@ fn build_tools(
     Option<komo_tools::codemode::Worker>,
     Arc<komo_tools::mcp::McpHub>,
 ) {
+    use komo_tools::jail::Confined;
     use komo_tools::tools::{BashTool, EditTool, ReadTool};
 
     let snapshot = config.current();
@@ -311,14 +331,18 @@ fn build_tools(
     // 目录与 start-only 的路径，启动时算一次就够——热重载换不动它们。
     let protected = protected_paths(&snapshot, config.home());
     let mut tools: Vec<Arc<dyn Tool>> = vec![
-        Arc::new(ReadTool::new()),
-        Arc::new(EditTool::new().protecting(protected.clone())),
+        Arc::new(Confined::new(Arc::new(ReadTool::new()), config.jails())),
+        Arc::new(Confined::new(
+            Arc::new(EditTool::new().protecting(protected.clone())),
+            config.jails(),
+        )),
         Arc::new(
             BashTool::new()
                 .registered(registration.clone())
                 .protecting(protected.clone())
                 .with_komo_home(config.home().to_path_buf())
-                .detaching(Arc::clone(detach_slot)),
+                .detaching(Arc::clone(detach_slot))
+                .jailing(config.jails()),
         ),
     ];
     // MCP（`docs/mcp.md` §2.2）：启动时每台服务器后台连，**不等握手**，这里一个 MCP 工具也不挂。

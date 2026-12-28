@@ -84,6 +84,46 @@ pub fn real_root(path: &Path) -> PathBuf {
     real_path(path).unwrap_or_else(|_| lexical(path))
 }
 
+/// 打开一个**解析过的**真实路径，并核对打开的就是它：从解析到打开之间，路径上哪一段被换成了指向别处的
+/// 符号链接，这里报错。只有 Linux 问得到描述符的真实路径，别的系统照常打开。
+pub fn open_real(path: &Path) -> std::io::Result<std::fs::File> {
+    let file = std::fs::File::open(path)?;
+    match descriptor_path(&file) {
+        Some(real) if real != path => Err(std::io::Error::other(format!(
+            "它现在指向 {}，不读",
+            real.display()
+        ))),
+        _ => Ok(file),
+    }
+}
+
+/// 描述符打开的是哪个文件。打开之后被改名替换掉的，仍按打开时的路径算。
+#[cfg(target_os = "linux")]
+fn descriptor_path(file: &std::fs::File) -> Option<PathBuf> {
+    let real = std::fs::read_link(handle_dir(file, Path::new(""))).ok()?;
+    let text = real
+        .to_str()
+        .and_then(|text| text.strip_suffix(" (deleted)"));
+    Some(text.map(PathBuf::from).unwrap_or(real))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn descriptor_path(_file: &std::fs::File) -> Option<PathBuf> {
+    None
+}
+
+/// 经已经打开的目录描述符走的路径：目录之后被换成符号链接也还是原来那个。别的系统用 `parent` 本身。
+#[cfg(target_os = "linux")]
+pub fn handle_dir(dir: &std::fs::File, _parent: &Path) -> PathBuf {
+    use std::os::fd::AsRawFd as _;
+    PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn handle_dir(_dir: &std::fs::File, parent: &Path) -> PathBuf {
+    parent.to_path_buf()
+}
+
 /// 纯词法的 `.` / `..` 折叠。只在文件系统什么都答不上来时用。
 fn lexical(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
@@ -104,6 +144,22 @@ fn lexical(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 解析之后被换成符号链接的路径，打开时认得出来。
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn opening_a_path_swapped_for_a_link_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir(root.join("a")).unwrap();
+        std::fs::create_dir(root.join("b")).unwrap();
+        std::fs::write(root.join("a/f"), "a").unwrap();
+        std::fs::write(root.join("b/f"), "b").unwrap();
+        assert!(open_real(&root.join("a/f")).is_ok());
+        std::fs::remove_dir_all(root.join("a")).unwrap();
+        std::os::unix::fs::symlink(root.join("b"), root.join("a")).unwrap();
+        assert!(open_real(&root.join("a/f")).is_err());
+    }
 
     #[test]
     fn a_relative_path_is_resolved_against_the_context_cwd() {

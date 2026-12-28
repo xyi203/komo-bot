@@ -118,6 +118,20 @@ impl ConfigHolder {
         Arc::clone(&self.current.load().snapshot)
     }
 
+    /// 写代码的任务的沙箱（`docs/sandbox.md`），设置每次现读。
+    pub fn jails(self: &Arc<Self>) -> komo_tools::jail::Jails {
+        let config = Arc::clone(self);
+        komo_tools::jail::Jails::new(move || {
+            let snapshot = config.current();
+            komo_tools::jail::JailSettings {
+                enabled: snapshot.execution.task_sandbox,
+                data_dir: snapshot.start_only.data_dir.clone(),
+                memory_mib: snapshot.execution.task_memory_mib,
+                cpus: snapshot.execution.task_cpus,
+            }
+        })
+    }
+
     /// 当前凭证。值只在这里，快照里只有指纹。
     pub fn secrets(&self) -> Arc<Secrets> {
         Arc::clone(&self.current.load().secrets)

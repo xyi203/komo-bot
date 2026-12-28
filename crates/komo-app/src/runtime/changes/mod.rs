@@ -110,16 +110,18 @@ struct SessionLog {
 /// 记录器：`App::changes`。
 pub struct ChangeRecorder {
     root: PathBuf,
+    jails: komo_tools::jail::Jails,
     sessions: Mutex<HashMap<SessionId, Arc<SessionLog>>>,
     owners: Mutex<HashMap<RunId, SessionId>>,
 }
 
 impl ChangeRecorder {
     /// `root` = `<home>/runtime/changes`。上一次进程留下的整个清掉：那些记录已经没人认了。
-    pub fn new(root: PathBuf) -> Self {
+    pub fn new(root: PathBuf, jails: komo_tools::jail::Jails) -> Self {
         let _ = std::fs::remove_dir_all(&root);
         ChangeRecorder {
             root,
+            jails,
             sessions: Mutex::new(HashMap::new()),
             owners: Mutex::new(HashMap::new()),
         }
@@ -158,7 +160,7 @@ impl ChangeRecorder {
         let repo = match inner.repos.get(&cwd) {
             Some(repo) => repo.clone(),
             None => {
-                let repo = git::locate(&cwd).await;
+                let repo = git::locate(&cwd, &self.jails).await;
                 if repo.is_none() {
                     tracing::debug!(cwd = %cwd.display(), "不在 git 仓库里（或没有 git）：只记文件工具的改动");
                 }
@@ -549,7 +551,7 @@ impl Tool for Recording {
         // `!` 命令没有输入 Run，不算哪一轮的
         if let (Some(run), Some(state)) = (&ctx.input_run, self.state.upgrade()) {
             if state.changes.begin(&ctx.session, run, &ctx.cwd).await {
-                watch(&state, &ctx.session);
+                watch(&state, &ctx.session, &ctx.cwd);
             }
             for target in plan
                 .targets
@@ -593,7 +595,8 @@ impl Tool for Recording {
 
 /// 一个会话一个看客（第一次有 Run 开始记录时挂上）：Run 的终态帧来了就收尾。落后丢了帧就把
 /// 还开着的、已经结算的 Run 都收一遍。
-fn watch(state: &Arc<crate::App>, session: &SessionId) {
+/// 写代码的任务每次收尾都把它提交的取回原仓库（`worker::workspace::deliver`）。
+fn watch(state: &Arc<crate::App>, session: &SessionId, cwd: &Path) {
     use komo_kernel::durable::legacy_ids;
     use komo_kernel::events::EventPayload;
     use komo_kernel::protocol::sse::SseEvent;
@@ -606,6 +609,7 @@ fn watch(state: &Arc<crate::App>, session: &SessionId) {
     let mut events = state.hub.subscribe(session);
     let weak = Arc::downgrade(state);
     let session = session.clone();
+    let cwd = cwd.to_path_buf();
     tokio::spawn(async move {
         loop {
             let received = events.recv().await;
@@ -623,6 +627,7 @@ fn watch(state: &Arc<crate::App>, session: &SessionId) {
                     );
                     if let (true, Some(run)) = (terminal, &event.run) {
                         state.changes.finish(run).await;
+                        crate::worker::workspace::deliver_quietly(&state.base, &cwd).await;
                     }
                 }
                 Err(RecvError::Lagged(_)) => {
@@ -637,6 +642,7 @@ fn watch(state: &Arc<crate::App>, session: &SessionId) {
                             .is_ok_and(|run_state| run_state.is_terminal())
                         {
                             state.changes.finish(&run).await;
+                            crate::worker::workspace::deliver_quietly(&state.base, &cwd).await;
                         }
                     }
                 }

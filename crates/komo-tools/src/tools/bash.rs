@@ -30,6 +30,7 @@ use super::detach::{DetachSlot, DetachedCall, long_sleep, tail_lines};
 use super::process::{ChildRegistration, ChildSpec, Driven, ProcessError, run_child_detachable};
 use super::protect::Protected;
 use super::{normalized, parse_args, plan_time};
+use crate::jail::{Jail, Jails};
 
 /// 一条命令默认跑多久。
 pub const DEFAULT_TIMEOUT_SECS: u64 = 120;
@@ -142,6 +143,8 @@ pub struct BashTool {
     komo_home: Option<PathBuf>,
     /// 转后台的接手方（Gateway 装配）。空 = 不转。
     detach: Option<Arc<DetachSlot>>,
+    /// 写代码的任务的沙箱（`docs/sandbox.md`）：工作目录是任务的代码副本时换成它，不看上面的档位。
+    jails: Option<Jails>,
 }
 
 /// 用 bwrap 按 Agent 的沙箱档位包一层再跑命令（`docs/lean.md` §2.3）。
@@ -358,7 +361,25 @@ impl BashTool {
             sandbox: Sandbox::probe(Protected::default()),
             komo_home: None,
             detach: None,
+            jails: None,
         }
+    }
+
+    pub fn jailing(mut self, jails: Jails) -> Self {
+        self.jails = Some(jails);
+        self
+    }
+
+    /// 这次调用该在哪个任务的沙箱里跑。先看会话的工作目录：任务用 `cwd` 指到别的任务也还是在自己的沙箱里。
+    fn jail(&self, ctx: &ToolContext, cwd: &Path) -> Result<Option<Jail>, ToolError> {
+        let Some(jails) = &self.jails else {
+            return Ok(None);
+        };
+        let jail = match jails.for_dir(&ctx.cwd) {
+            Ok(None) => jails.for_dir(cwd),
+            found => found,
+        };
+        jail.map_err(|message| ToolError::Failed { message })
     }
 
     /// 子进程里的 `komo` 靠 `KOMO_HOME` 找数据目录，没有它就落到 `~/.komo`，非默认数据目录的
@@ -493,18 +514,33 @@ impl Tool for BashTool {
 
         let roots = writable_roots(ctx);
         let ro_roots = read_only_roots(ctx);
-        let (program, child_args) = self
-            .sandbox
-            .as_ref()
-            .and_then(|sandbox| {
-                sandbox.wrap(ctx.sandbox, &roots, &ro_roots, &self.shell, &args.command)
-            })
-            .unwrap_or_else(|| (self.shell.clone(), vec!["-c".into(), args.command.clone()]));
+        let jail = self.jail(ctx, &cwd)?;
+        let (program, child_args) = match &jail {
+            Some(jail) => {
+                // 截断的输出给的是绝对路径，沙箱里也要读得到；只挂这个会话自己的。
+                let mounts = &ctx.mounts;
+                let own = mounts.session_root.iter();
+                let own = own.flat_map(|root| [root.join("tool-output"), root.join("artifacts")]);
+                let read_only: Vec<PathBuf> =
+                    own.chain(mounts.skill_dirs.iter().cloned()).collect();
+                let writable = ctx.sandbox != SandboxMode::ReadOnly;
+                jail.shell(&cwd, &self.shell, &args.command, &read_only, writable)
+            }
+            None => self
+                .sandbox
+                .as_ref()
+                .and_then(|sandbox| {
+                    sandbox.wrap(ctx.sandbox, &roots, &ro_roots, &self.shell, &args.command)
+                })
+                .unwrap_or_else(|| (self.shell.clone(), vec!["-c".into(), args.command.clone()])),
+        };
         let spec = ChildSpec {
             program,
             args: child_args,
             cwd: cwd.clone(),
-            env: self.environment(ctx),
+            env: jail
+                .as_ref()
+                .map_or_else(|| self.environment(ctx), Jail::env),
             timeout,
             output_limit: self.output_limit,
             register: self.register.clone(),

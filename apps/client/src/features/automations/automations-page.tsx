@@ -152,7 +152,8 @@ export function AutomationsPage() {
   const queryClient = useQueryClient();
   const [showAll, setShowAll] = useState(false);
   const [creating, setCreating] = useState(false);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  // `#<id>`：从资料页或 bot 设置里点某一条进来的，直接打开它的详情
+  const [selectedId, setSelectedId] = useState<string | null>(() => decodeURIComponent(window.location.hash.slice(1)) || null);
   const [toggling, setToggling] = useState<string | null>(null);
 
   const query = useAutomations(showAll);

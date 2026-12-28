@@ -26,7 +26,7 @@ const docTab =
   "h-8 rounded-full px-3.5 text-label text-muted transition-colors hover:text-text data-[state=active]:bg-thumb data-[state=active]:text-text data-[state=active]:shadow-[0_0_0_1px_var(--color-border)]";
 
 /**
- * bot 面板的「记忆」标签：**记忆归 bot**（docs/memory-redesign.md §9）。`SOUL.md` 与 `MEMORY.md` 用标签页切换（MEMORY.md 上面是每次都带的
+ * bot 设置页的「记忆」标签：**记忆归 bot**（docs/memory-redesign.md §9）。`SOUL.md` 与 `MEMORY.md` 用标签页切换（MEMORY.md 上面是每次都带的
  * 共享记忆，折叠，去设置改；逐行改，删与换的原行进 `memory/archive.md`）；再是用到时查的主题与 archive；每份都能看历史、恢复；最后按这个 bot 搜 Hindsight。
  */
 export function BotMemoryTab({ id }: { id: string }) {

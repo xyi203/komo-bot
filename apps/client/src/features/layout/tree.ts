@@ -26,12 +26,6 @@ export function visibleWorkers(workers: readonly TaskSummary[]): TaskSummary[] {
   return workers.filter((worker) => worker.source === "dispatched" && !HIDDEN_TITLES.has(worker.title.trim()));
 }
 
-/** 做完交回的 worker（交回或空闲、结论不是没做完 / 受阻）：收进折叠的「做完的」。没做完的留在上面。 */
-export function finishedWorker(worker: Pick<TaskSummary, "state" | "outcome">): boolean {
-  if (worker.state !== "returned" && worker.state !== "idle") return false;
-  return worker.outcome !== "not_completed" && worker.outcome !== "blocked";
-}
-
 function workerRank(worker: Pick<TaskSummary, "state" | "outcome">): number {
   if (worker.state === "waiting") return 0;
   if (worker.state === "running") return 1;

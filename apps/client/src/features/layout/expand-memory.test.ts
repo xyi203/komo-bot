@@ -11,7 +11,7 @@ const BOT = "01a2494e-f59d-773e-ae89-746c4de75451";
 
 test("键按 bot id 分：bot 行、已完成的后台任务、已归档各一条", () => {
   assert.equal(expandId("bot", BOT), "bot:" + BOT);
-  assert.notEqual(expandId("bot", BOT), expandId("finished", BOT));
+  assert.notEqual(expandId("bot", BOT), expandId("tasks", BOT));
   assert.notEqual(expandId("archived", "a"), expandId("archived", "b"));
 });
 
@@ -21,11 +21,11 @@ test("读写：点了展开 / 收起，刷新（重新读）后照旧；没记�
   assert.equal(readExpanded(id, store), undefined);
   writeExpanded(id, true, store);
   assert.equal(readExpanded(id, store), true);
-  writeExpanded(expandId("finished", BOT), true, store);
+  writeExpanded(expandId("tasks", BOT), true, store);
   writeExpanded(id, false, store);
   assert.equal(readExpanded(id, store), false);
-  assert.equal(readExpanded(expandId("finished", BOT), store), true);
-  assert.deepEqual(Object.keys(parseExpanded(store.map.get(EXPANDED_KEY) ?? null)), [expandId("finished", BOT), id]);
+  assert.equal(readExpanded(expandId("tasks", BOT), store), true);
+  assert.deepEqual(Object.keys(parseExpanded(store.map.get(EXPANDED_KEY) ?? null)), [expandId("tasks", BOT), id]);
 });
 
 test("刷新后：记过的优先；没记过用默认；路由落在它下面至少展开", () => {

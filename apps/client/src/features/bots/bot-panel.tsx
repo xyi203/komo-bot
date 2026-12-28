@@ -10,7 +10,7 @@ import { presetDraft } from "@/features/composer/draft";
 import { serverText } from "@/features/items/model";
 import { ArchivedChats, SideChatRows, useNewChat, useSideChats } from "@/features/layout/bot-chat-list";
 import { expandId } from "@/features/layout/expand-memory";
-import { finishedWorker, flatSingleWorkers } from "@/features/layout/tree";
+import { flatSingleWorkers } from "@/features/layout/tree";
 import { PanelShell, roundButton } from "@/features/process/panel-shell";
 import { automationWhen } from "@/lib/cron-text";
 import { errorText } from "@/lib/errors";
@@ -24,7 +24,7 @@ import { Fold, TaskRow } from "./task-row";
 
 /**
  * bot 资料页（docs/web.md §2）：点对话顶上的名字打开，在对话右侧，手机上盖满整屏。
- * 大头像、名字，下面两个标签：「动态」是简介、正在做的事、定时；「对话」是支线对话和做完的任务。左上角的齿轮去它的设置页，记忆也在那里。
+ * 大头像、名字，下面两个标签：「动态」是简介和定时；「对话」是支线对话和任务。左上角的齿轮去它的设置页，记忆也在那里。
  */
 export function BotPanel({ bot, onClose }: { bot: BotRow; onClose: () => void }) {
   const { tab } = useBotPanel();
@@ -117,14 +117,12 @@ function Block({ title, action, children }: { title: string; action?: ReactNode;
 
 const line = "flex min-h-11 w-full min-w-0 cursor-pointer items-center gap-3 rounded-control px-2.5 py-1.5 text-left text-read text-text no-underline transition-colors hover:bg-hover-on-white";
 
-/** 正在做的（等你、运行中、没做成；没有就不画）和这个 bot 的定时。做完的任务在「对话」里，主动看看与整理的开关在设置页。 */
+/** 这个 bot 的定时。在做的任务看对话里的任务卡片，这里不再列一遍；主动看看与整理的开关在设置页。 */
 function Activity({ bot }: { bot: BotRow }) {
   const activity = useBotActivity(bot.id);
-  const pathname = useRouterState({ select: (s) => s.location.pathname });
   const navigate = useNavigate();
   const follow = useNarrow() ? closeBotPanel : undefined;
   if (!activity.data) return <p className="m-0 px-4 text-label text-faint">{activity.isError ? m.activity_error({ message: errorText(activity.error) }) : m.sessions_loading()}</p>;
-  const doing = flatSingleWorkers(activity.data.workers).filter((worker) => !finishedWorker(worker));
   const automations = activity.data.automations.filter((automation) => !automation.builtin);
   // 新的定时直接跟 bot 说：话先填进主对话的输入框，发不发由用户
   const ask = () => {
@@ -134,46 +132,37 @@ function Activity({ bot }: { bot: BotRow }) {
     void navigate({ to: "/bots/$id", params: { id: bot.id } }).then(() => setTimeout(() => document.getElementById("composer-input")?.focus(), 100));
   };
   return (
-    <>
-      {doing.length > 0 && (
-        <Block title={m.bot_panel_doing()}>
-          {doing.map((worker) => (
-            <TaskRow key={worker.session} bot={bot} worker={worker} current={pathname === "/sessions/" + worker.session} onOpen={follow} />
-          ))}
-        </Block>
-      )}
-      <Block
-        title={m.bot_panel_automations()}
-        action={
-          <Link to="/automations" onClick={follow} className="relative text-muted no-underline hover:text-text narrow:after:absolute narrow:after:-inset-3">
-            {m.nav_filter_all()}
-          </Link>
-        }
-      >
-        {automations.map((automation) => (
-          <Link key={automation.id} to="/automations" hash={automation.id} onClick={follow} className={line}>
-            <Icon name="clock" className="size-4.5 shrink-0 text-muted" />
-            <span className="min-w-0 flex-1">
-              <span className="block truncate">{automation.title}</span>
-              <span className="block truncate text-small text-muted">{automationWhen(automation)}</span>
-            </span>
-          </Link>
-        ))}
-        <button type="button" onClick={ask} className={line}>
-          <Icon name="plus" className="size-4.5 shrink-0 text-muted" />
-          {m.automation_new_button()}
-        </button>
-      </Block>
-    </>
+    <Block
+      title={m.bot_panel_automations()}
+      action={
+        <Link to="/automations" onClick={follow} className="relative text-muted no-underline hover:text-text narrow:after:absolute narrow:after:-inset-3">
+          {m.nav_filter_all()}
+        </Link>
+      }
+    >
+      {automations.map((automation) => (
+        <Link key={automation.id} to="/automations" hash={automation.id} onClick={follow} className={line}>
+          <Icon name="clock" className="size-4.5 shrink-0 text-muted" />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate">{automation.title}</span>
+            <span className="block truncate text-small text-muted">{automationWhen(automation)}</span>
+          </span>
+        </Link>
+      ))}
+      <button type="button" onClick={ask} className={line}>
+        <Icon name="plus" className="size-4.5 shrink-0 text-muted" />
+        {m.automation_new_button()}
+      </button>
+    </Block>
   );
 }
 
-/** 对话：主对话之外随手开的几段，折起来的做完的任务，和归档了的。 */
+/** 对话：主对话之外随手开的几段，折起来的任务，和归档了的。定时、终端派出的任务在主对话里没有卡片，只能从这里找到，所以没做完的也列。 */
 function BotChats({ bot }: { bot: BotRow }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const sides = useSideChats(bot);
   const newChat = useNewChat(bot, sides);
-  const finished = flatSingleWorkers(useBotActivity(bot.id).data?.workers ?? []).filter(finishedWorker);
+  const tasks = flatSingleWorkers(useBotActivity(bot.id).data?.workers ?? []);
   const narrow = useNarrow();
   const taskRow = (worker: TaskSummary, archived = false) => <TaskRow key={worker.session} bot={bot} worker={worker} archived={archived} current={pathname === "/sessions/" + worker.session} />;
   return (
@@ -192,8 +181,8 @@ function BotChats({ bot }: { bot: BotRow }) {
         {m.chat_new()}
       </button>
       <SideChatRows bot={bot} sides={sides} pathname={pathname} />
-      <Fold id={expandId("finished", bot.id)} title={m.activity_done({ count: finished.length })} inside={finished.some((worker) => pathname === "/sessions/" + worker.session)}>
-        {finished.map((worker) => taskRow(worker))}
+      <Fold id={expandId("tasks", bot.id)} title={m.bot_panel_tasks({ count: tasks.length })} inside={tasks.some((worker) => pathname === "/sessions/" + worker.session)}>
+        {tasks.map((worker) => taskRow(worker))}
       </Fold>
       <ArchivedChats bot={bot} pathname={pathname} workerRow={(worker) => taskRow(worker, true)} />
     </div>

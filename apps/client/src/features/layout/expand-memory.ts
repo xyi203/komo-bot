@@ -11,7 +11,7 @@ export const EXPANDED_KEY = "komo.sidebar.expanded";
 /** 最多记这么多条，超了丢最久没点过的（bot 删了留下的不会越攒越多）。 */
 export const EXPANDED_LIMIT = 200;
 
-export type ExpandKind = "bot" | "finished" | "archived";
+export type ExpandKind = "bot" | "tasks" | "archived";
 
 export function expandId(kind: ExpandKind, bot: string): string {
   return kind + ":" + bot;

@@ -12,7 +12,7 @@ import { formatChatTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 
-/** 折起来的一组（做完的任务）：默认收起，展开 / 收起按 `id` 记住；`inside` 是正开着其中一个，那时展开。没有内容就不画。 */
+/** 折起来的一组（任务）：默认收起，展开 / 收起按 `id` 记住；`inside` 是正开着其中一个，那时展开。没有内容就不画。 */
 export function Fold({ id, title, inside, children }: { id: string; title: string; inside: boolean; children: readonly ReactNode[] }) {
   const [open, setOpen] = useExpanded(id, inside ? id : null);
   if (!children.length) return null;
@@ -33,7 +33,7 @@ export function Fold({ id, title, inside, children }: { id: string; title: strin
  * 资料页里的一个任务：图标带状态点、标题；要你管的（等你、没做成）行尾再写状态词，在跑的只看状态点。
  * 点进去就是这个任务的对话；右键或「⋯」归档、删除。
  */
-export function TaskRow({ bot, worker, current, archived = false, onOpen }: { bot: BotRow; worker: TaskSummary; current: boolean; archived?: boolean; onOpen?: () => void }) {
+export function TaskRow({ bot, worker, current, archived = false }: { bot: BotRow; worker: TaskSummary; current: boolean; archived?: boolean }) {
   const navigate = useNavigate();
   const [menu, setMenu] = useState(false);
   const tone = archived ? undefined : workerTone(worker.state, worker.outcome);
@@ -58,7 +58,6 @@ export function TaskRow({ bot, worker, current, archived = false, onOpen }: { bo
         params={{ sessionId: worker.session }}
         aria-current={current ? "page" : undefined}
         title={`${title}\n${formatChatTime(worker.ended_at ?? worker.started_at)}`}
-        onClick={onOpen}
         className={cn(chatRow, menuRoom("worker", menu), archived ? "text-faint" : "text-text", current && "bg-active text-text")}
       >
         <WorkerMark tone={tone} ring="shadow-[0_0_0_1.5px_var(--color-surface)]" className={cn(archived && "text-faint")} />

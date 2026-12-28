@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { TaskSummary } from "@komo/protocol";
-import { botRowLink, finishedWorker, flatSingleWorkers, onMainChat, visibleWorkers } from "./tree.ts";
+import { botRowLink, flatSingleWorkers, onMainChat, visibleWorkers } from "./tree.ts";
 
 const w = (session: string, dispatched_by: string | undefined, state: TaskSummary["state"], outcome?: TaskSummary["outcome"], extra: Partial<TaskSummary> = {}) =>
   ({ session, dispatched_by, state, outcome, source: "dispatched", title: session, ...extra }) as TaskSummary;
@@ -20,15 +20,6 @@ test("在主对话时 bot 行算选中：/bots/$id 与主会话的 /sessions/$id
   assert.equal(onMainChat("/bots/b", "a", "main-a"), false);
   assert.equal(onMainChat("/bots", "a", "main-a"), false);
   assert.equal(onMainChat("/automations", "a", "main-a"), false);
-});
-
-test("没做完 / 受阻的不算完成，留在上面看得见", () => {
-  assert.equal(finishedWorker({ state: "returned", outcome: "not_completed" }), false);
-  assert.equal(finishedWorker({ state: "idle", outcome: "blocked" }), false);
-  assert.equal(finishedWorker({ state: "returned", outcome: "done" }), true);
-  assert.equal(finishedWorker({ state: "idle" }), true);
-  assert.equal(finishedWorker({ state: "running" }), false);
-  assert.equal(finishedWorker({ state: "waiting" }), false);
 });
 
 test("主动看看、watchdog 与非派出的会话不列", () => {

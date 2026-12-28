@@ -17,7 +17,6 @@ import { m } from "@/paraglide/messages.js";
 import { BotAvatar } from "./bot-avatar";
 import { closeBotPanel } from "./bot-panel-store";
 import { assignFaces, FACE_COLOR } from "./face";
-import { BotUsage } from "./bot-usage";
 import { isSandbox, SANDBOXES, sandboxHint, sandboxLabel, type Sandbox } from "./model";
 import { RecentMail } from "./recent-mail";
 import { RunRecords } from "./run-records";
@@ -79,7 +78,7 @@ export function BotSettingsPage({ id }: { id: string }) {
   );
 }
 
-/** 平时不用动的收在这里，点开才画：推理强度与沙箱、和别的 bot 来往、用量、排查问题、删除（默认 bot 没有）。 */
+/** 平时不用动的收在这里，点开才画：推理强度与沙箱、和别的 bot 来往、排查问题、删除（默认 bot 没有）。 */
 function More({ detail }: { detail: BotDetail }) {
   const [open, setOpen] = useState(false);
   const id = detail.id;
@@ -93,9 +92,6 @@ function More({ detail }: { detail: BotDetail }) {
         <div className="mt-3">
           <RunForm key={JSON.stringify([detail.model, detail.effort ?? "", detail.sandbox])} detail={detail} />
           <PeersSection key={detail.bot_messages_per_day} detail={detail} />
-          <Group title={m.bot_usage_title()}>
-            <BotUsage botId={id} />
-          </Group>
           <Group title={m.bot_trouble()} hint={m.bot_trouble_hint()}>
             <Link to="/bots/$id" params={{ id }} hash="steps" className={cn(troubleRow, "border-b border-rule no-underline")}>
               <span className="flex-1">{m.bot_trouble_steps()}</span>

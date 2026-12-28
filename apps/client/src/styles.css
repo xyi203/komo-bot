@@ -7,7 +7,7 @@
   --color-ground: #f5f5f5;
   /* 窄屏垫在对话下面的 bot 列表：深色里比主区再暗一档，对话像盖在它上面 */
   --color-under: #f5f5f5;
-  --color-surface: #ffffff;
+  --color-surface: #fdfdfd;
   /* 浮在底上的一块：卡片、按钮、菜单、弹窗。浅色里和底同色靠描边分，深色里亮一档 */
   --color-card: #ffffff;
   /* 分段切换里选中的那一块 */
@@ -18,16 +18,21 @@
   --color-hover-on-white: #f3f3f3;
   --color-border: #e8e8e8;
   --color-rule: #efefef;
-  --color-control: #d4d4d8;
-  --color-text: #1a1a1a;
-  --color-muted: #5c5c61;
-  --color-faint: #6b6b70;
-  --color-primary: #1a1a1a;
-  --color-primary-hover: #36363a;
+  --color-control: #d4d4d4;
+  --color-text: #0a0a0a;
+  --color-muted: #5c5c5c;
+  --color-faint: #6e6e70;
+  --color-primary: #0b0b0b;
+  --color-primary-hover: #2e2e2e;
   --color-on-primary: #ffffff;
   /* 用户自己的话 */
-  --color-bubble: #f0f0f0;
-  --color-on-bubble: #1a1a1a;
+  --color-bubble: #0b0b0b;
+  --color-on-bubble: #ffffff;
+  /* 浮在对话上的：顶栏和面板的圆按钮、名字胶囊、输入框 */
+  --color-float: #ffffff;
+  /* bot 说的话，和气泡里再凹一档的（代码块、选项字母格） */
+  --color-bot-bubble: #f3f3f3;
+  --color-bubble-well: #e7e7e7;
   --color-accent: #b95736;
   --color-accent-pale: #f6e4dc;
   --color-negative: #b3261e;
@@ -48,8 +53,8 @@
   --color-pill-wait-ink: #6b4f0a;
   --color-pill-bad-bg: #fdecea;
   --color-pill-bad-ink: #8a1c15;
-  --color-wait-dot: #c98a12;
-  --color-on-wait: #ffffff;
+  --color-wait-dot: #eaa142;
+  --color-on-wait: #201a08;
   --color-focus: hsl(212 100% 48%);
 
   --radius-xs: 4px;
@@ -91,26 +96,29 @@
    只有"等你"用亮的琥珀，其余都压在灰阶里。 */
 :root:not([data-theme="light"]) {
   color-scheme: dark;
-  --color-ground: #1b1b1d;
-  --color-under: #0c0c0d;
-  --color-surface: #131314;
-  --color-card: #1f1f22;
-  --color-thumb: #3a3a3f;
-  --color-raised: #252528;
-  --color-active: #333338;
-  --color-hover: #28282b;
-  --color-hover-on-white: #2a2a2e;
-  --color-border: #2e2e32;
-  --color-rule: #262629;
-  --color-control: #4a4a50;
-  --color-text: #f4f3f0;
-  --color-muted: #a8a8ad;
-  --color-faint: #8e8e94;
-  --color-primary: #f4f3f0;
-  --color-primary-hover: #dcdbd7;
-  --color-on-primary: #161617;
-  --color-bubble: #3a3a3e;
-  --color-on-bubble: #f4f3f0;
+  --color-ground: #1b1b1b;
+  --color-under: #0e0e0e;
+  --color-surface: #161616;
+  --color-card: #222222;
+  --color-thumb: #3d3d3d;
+  --color-raised: #2a2a2a;
+  --color-active: #333333;
+  --color-hover: #2b2b2b;
+  --color-hover-on-white: #2e2e2e;
+  --color-border: #303030;
+  --color-rule: #282828;
+  --color-control: #4c4c4c;
+  --color-text: #ffffff;
+  --color-muted: #a9a9ab;
+  --color-faint: #8e8e90;
+  --color-primary: #ffffff;
+  --color-primary-hover: #dedede;
+  --color-on-primary: #0b0b0b;
+  --color-bubble: #5c5c5c;
+  --color-on-bubble: #ffffff;
+  --color-float: #363636;
+  --color-bot-bubble: #222222;
+  --color-bubble-well: #303030;
   --color-accent: #f0825f;
   --color-accent-pale: #3b2720;
   --color-negative: #ff8f85;
@@ -124,8 +132,8 @@
   --color-diff-del-gutter: #3c2422;
   --color-diff-del-hl: #66332f;
   --color-diff-del-ink: #ff9d94;
-  --color-pill-bg: #2c2c30;
-  --color-pill-ink: #d2d2d6;
+  --color-pill-bg: #2e2e2e;
+  --color-pill-ink: #d4d4d4;
   --color-pill-wait-bg: #3a301a;
   --color-pill-wait-ink: #f5cf6b;
   --color-pill-bad-bg: #3a2321;
@@ -273,6 +281,12 @@
 }
 .prose-komo ul ul ul {
   list-style: square;
+}
+
+/* bot 的气泡底。里面 `bg-raised` 的东西（代码块、字母格）换成更深一档，不然和气泡分不出来 */
+@utility bot-bubble {
+  background-color: var(--color-bot-bubble);
+  --color-raised: var(--color-bubble-well);
 }
 
 /* 气泡里最后一段不留段间，上下内边距才一样 */

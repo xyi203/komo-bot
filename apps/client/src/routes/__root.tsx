@@ -6,7 +6,7 @@ import { AuthGate } from "@/features/auth/auth-gate";
 import { ProtocolBanner } from "@/features/auth/protocol-banner";
 import { UpdateBanner } from "@/features/update/update-banner";
 import { LocaleProvider } from "@/lib/i18n";
-import { initTheme } from "@/lib/theme";
+import { THEME_BOOT, initTheme } from "@/lib/theme";
 import appCss from "@/styles.css?url";
 
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
@@ -16,7 +16,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       // viewport-fit=cover：env(safe-area-inset-*) 才有值（iPhone 的主屏幕横条）；
       // interactive-widget=resizes-content：Android Chrome 的软键盘缩小布局视口，输入框不被遮（iOS 靠 app-shell 的 visualViewport 定高）
       { name: "viewport", content: "width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" },
-      { name: "theme-color", content: "#1b1b1d" },
+      { name: "theme-color", content: "#1b1b1b" },
       // 添加到 iOS 主屏幕后以独立窗口打开；状态栏用 default（内容在状态栏下面，不用处理顶部安全区）
       { name: "apple-mobile-web-app-capable", content: "yes" },
       { name: "mobile-web-app-capable", content: "yes" },
@@ -49,6 +49,7 @@ function RootDocument({ children }: { children: ReactNode }) {
   return (
     <html suppressHydrationWarning>
       <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_BOOT }} />
         <HeadContent />
       </head>
       <body>

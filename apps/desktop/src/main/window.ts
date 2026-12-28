@@ -49,7 +49,7 @@ export class WindowManager {
       minHeight: 480,
       show: false,
       // 网页默认深色；和 apps/client styles.css 的 surface 同一个值，免得打开时闪一下白
-      backgroundColor: "#131314",
+      backgroundColor: "#161616",
       // macOS 不要系统标题栏：红绿灯嵌进界面 48px 高的顶栏，界面自己留位置、自己标拖动区（apps/client styles.css）
       ...(process.platform === "darwin" ? { titleBarStyle: "hidden" as const, trafficLightPosition: { x: 18, y: 17 } } : {}),
       webPreferences: {

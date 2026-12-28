@@ -183,7 +183,7 @@ export function RunReceipts({ receipts, kids }: { receipts: ChatReceipt[]; kids:
     <div className="bot-width mt-3 flex flex-col gap-2">
       {/* 同一轮派出的 worker 合成一组，一个一行：回执只是索引，不该把下面等你回答的问题挤出屏幕 */}
       {workers.length > 0 && (
-        <div className="divide-y divide-rule overflow-hidden rounded-card bg-card shadow-ring">
+        <div className="divide-y divide-rule overflow-hidden rounded-[22px] bot-bubble">
           {workers.map((receipt) => (
             <WorkerReceipt key={receipt.target} receipt={receipt} run={kids.find((kid) => kid.session === receipt.task?.session)?.current_run} />
           ))}

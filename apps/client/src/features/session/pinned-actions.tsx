@@ -21,7 +21,7 @@ export function PinnedActions({ session }: { session: string }) {
           item.kind === "ask" ? (
             <AskCard key={`${item.ask.matter}:${item.ask.question.id}`} matter={item.ask.matter} question={item.ask.question} />
           ) : item.kind === "intervention" ? (
-            <div key={item.intervention.handle} className="rounded-card bg-card px-5 py-4 shadow-lift">
+            <div key={item.intervention.handle} className="rounded-[22px] bot-bubble px-5 py-4">
               <p className="m-0 text-read leading-6 font-medium [overflow-wrap:anywhere]">{item.intervention.question}</p>
               <IssueActions key={item.intervention.handle} item={item.intervention} />
             </div>

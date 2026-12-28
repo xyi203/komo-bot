@@ -108,7 +108,7 @@ macOS 应用和手机端，需要一套标准的前端栈，以及一份所有�
    - **后台**：iOS 会收走后台 App 的套接字，回到前台时重绑并在原端口重开代理，网页不用重新加载。App 在后台时不联网，也没有系统通知。
    - **不用 Capacitor**：没有要打包的网页，也没有插件要用，它只会多一层。
    - 安装方法与免费账号的限制见 `apps/ios/README.md`。
-5. **安卓 App（2026-12-28，`apps/android/`）**：和 iPhone App 同一个设计，联网部分是同一份 Go 代码（`apps/ios/tailnet/`），设备名 `komo-android`。不同的地方：
+5. **安卓 App（2026-12-28，`apps/android/`；模拟器里走到经内置 Tailscale 连上电脑，网页显示与真机未实测）**：和 iPhone App 同一个设计，联网部分是同一份 Go 代码（`apps/ios/tailnet/`），设备名 `komo-android`。不同的地方：
    - **代理**：安卓的网页视图不会给 SOCKS5 代理交口令，所以用 HTTP CONNECT，口令和“只连选中的那台 Komo”两条不变。
    - **网络变化**：安卓不让 App 直接读网卡列表，也不通知内置的 Tailscale，由外壳用 `getifaddrs` 和系统的默认网络回调补上。
    - **安装**：直接装 APK，没有过期时间，不上应用商店。App 在后台时不联网，也没有系统通知。

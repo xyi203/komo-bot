@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # 在已经开着的安卓模拟器里把整条路走一遍：登录、找到电脑、经内置 Tailscale 打开网页、退到后台再回来、杀掉重开。
 # 对面是 ../ios/tailnet/node_test.go 里的模拟网络，不碰真的 Tailscale。截图和结果在 build/check/。
-# 模拟器没有硬件加速时很慢，用 KOMO_CHECK_SLOW=5 把等待时间放长到 5 倍。
+# 模拟器要有硬件加速：没有的话系统网页组件打开任何网页都会崩溃，只能走到连上电脑那一步。
+# 机器慢时用 KOMO_CHECK_SLOW=3 把等待时间放长到 3 倍。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

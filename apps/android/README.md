@@ -40,3 +40,4 @@ keyPassword=…
 - `app/`：Kotlin 外壳。
 - `../ios/tailnet/`：Go 写的联网部分，和 iPhone App 共用。`capi/jni_android.c` 把它接到 Kotlin。
 - `scripts/build-tailnet.sh`：把它编成动态库，由 Gradle 调用。
+- `scripts/emulator-check.sh`：在开着的模拟器里走完登录、打开网页、退到后台再回来、杀掉重开。

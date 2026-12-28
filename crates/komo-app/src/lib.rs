@@ -18,7 +18,7 @@
 //! | 3 | `automation`（含内置的主动看看、每日整理） |
 //! | 2 | `worker` |
 //! | 1 | `chat`（会话、提交、feed，以及 conversation 的 Agent 解析 `agent_env`、看客 `watch`） |
-//! | 0 叶子 | `base`（共用资源）、`llm`、`config`、`agent`、`durable`、`bot_files`、`owner_time`、`item_manager`、`builtin_jobs`、`read_cache`、`events`、`notify`、`error`、`secrets`、`evidence`、`idempotency`、`attachment` |
+//! | 0 叶子 | `base`（共用资源）、`llm`、`config`、`agent`、`durable`、`bot_files`、`owner_time`、`item_manager`、`builtin_jobs`、`read_cache`、`events`、`notify`、`error`、`secrets`、`vault`、`evidence`、`idempotency`、`attachment` |
 
 #[allow(clippy::module_inception)]
 pub mod activity;
@@ -55,6 +55,7 @@ pub mod secrets;
 mod test_driver;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
+pub mod vault;
 pub mod worker;
 
 pub use app::ConfiguredStream;

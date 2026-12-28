@@ -154,6 +154,19 @@ impl Workers {
         };
         let cwd = request.cwd.as_deref().map(str::trim);
         let conversation = caller.who.conversation;
+        // 只能把自己用得了的转交出去。
+        let mut secrets = request.secrets;
+        secrets.sort();
+        secrets.dedup();
+        let described = if secrets.is_empty() {
+            Vec::new()
+        } else {
+            let usable = agent_env::secrets::usable(&self.base, conversation).await?;
+            usable
+                .check(&self.base, &secrets)
+                .map_err(OperationError::invalid)?;
+            usable.describe(&secrets)
+        };
         let mut workdir = None;
         let mut prompt = request.prompt;
         let mut worktree = None;
@@ -166,7 +179,7 @@ impl Workers {
                 let key = request.request_key.as_str();
                 worktree = Some(workspace::create_worktree(&self.base, &dir, key).await?);
             }
-            let brief = workspace::brief(&dir, worktree.as_ref(), jails.enabled());
+            let brief = workspace::brief(&dir, worktree.as_ref(), jails.enabled(), &described);
             prompt = format!("{}\n\n{brief}", prompt.trim_end());
             let place = worktree.as_ref().map_or(&dir, |worktree| &worktree.path);
             workdir = Some(place.to_string_lossy().into_owned());
@@ -196,6 +209,7 @@ impl Workers {
                     item,
                     workdir: workdir.clone(),
                     keep_secs: request.keep_secs,
+                    secrets,
                 },
                 request.request_key.as_str().to_owned(),
             )
@@ -282,6 +296,7 @@ impl Workers {
                     item,
                     workdir: None,
                     keep_secs: None,
+                    secrets: Vec::new(),
                 },
                 request.request_key.as_str().to_owned(),
             )
@@ -749,6 +764,7 @@ mod tests {
             goals: Vec::new(),
             workdir: None,
             keep_secs: None,
+            secrets: Vec::new(),
             session: Some(worker.id.clone()),
         };
         let root = worker.root_conversation;

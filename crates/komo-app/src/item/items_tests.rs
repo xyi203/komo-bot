@@ -126,6 +126,7 @@ async fn answer_propagates_status_error_and_repeated_answer_heals_only_when_no_a
         &who,
         created.id.as_str(),
         Ask {
+            secret: None,
             author: format!("agent:{}", home.id),
             session: SessionId::from_raw(home.id.clone()),
             question: "回滚吗？".into(),
@@ -191,6 +192,7 @@ async fn answer_propagates_status_error_and_repeated_answer_heals_only_when_no_a
         &who,
         created.id.as_str(),
         Ask {
+            secret: None,
             author: format!("agent:{}", home.id),
             session: SessionId::from_raw(home.id.clone()),
             question: "再确认一次？".into(),
@@ -299,6 +301,7 @@ async fn an_answer_wakes_the_asking_session_with_the_wake_text_as_model_input() 
         .ask(
             item.id.clone(),
             ItemAskRequest {
+                secret: None,
                 question: "是否现在放量？".into(),
                 options: vec!["放量".into(), "先等".into()],
                 recommend: Some("放量".into()),

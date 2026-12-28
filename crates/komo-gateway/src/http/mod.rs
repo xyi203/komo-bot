@@ -22,6 +22,7 @@ pub mod push;
 pub mod skills;
 pub mod tailscale;
 pub mod v2;
+pub mod vault;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -215,6 +216,8 @@ fn shared_routes() -> Router<Api> {
         .route("/v1/config/settings/{key}", put(config::put_setting))
         .route("/v1/config/env", get(config::env).put(config::put_env))
         .route("/v1/config/env/{name}", delete(config::delete_env))
+        .route("/v1/vault", get(vault::list))
+        .route("/v1/vault/{name}", put(vault::put).delete(vault::remove))
         .route(
             "/v1/attachments",
             post(attachments::upload).layer(axum::extract::DefaultBodyLimit::max(

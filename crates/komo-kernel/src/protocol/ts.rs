@@ -205,6 +205,8 @@ pub fn export_all(dir: &Path) -> Result<(), String> {
     each(super::ItemAssignRequest::export_all(&cfg))?;
     // 动态页聚合与 Worker 详情。
     each(super::ActivityResponse::export_all(&cfg))?;
+    each(super::VaultResponse::export_all(&cfg))?;
+    each(super::VaultPutRequest::export_all(&cfg))?;
     each(super::WorkerDetailResponse::export_all(&cfg))?;
 
     let names: BTreeSet<String> = std::fs::read_dir(dir)

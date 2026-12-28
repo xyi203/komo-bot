@@ -23,6 +23,9 @@ jiff = { workspace = true }
 thiserror = { workspace = true }
 async-trait = { workspace = true }
 tracing = { workspace = true }
+# 保险库文件的加密（vault.rs，docs/vault.md §2）。
+ring = { workspace = true }
+base64 = { workspace = true }
 # 只在 `test-support` 下进入构建（见 [features]）。
 tempfile = { workspace = true, optional = true }
 

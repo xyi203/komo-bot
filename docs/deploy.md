@@ -32,7 +32,7 @@ komo --version
 komo init            # 写最小的 config.toml 与 0600 的 .env（不会覆盖已有的）
 ```
 
-数据目录默认 `~/.komo`（或 `KOMO_HOME`）。**状态都在这里**：`durable.db*`、`aux.db*`、`sessions/`、`runtime/`（含 `vapid.json`）、`mcp/<name>/credentials.json`、`.env`。
+数据目录默认 `~/.komo`（或 `KOMO_HOME`）。**状态都在这里**：`durable.db*`、`aux.db*`、`sessions/`、`runtime/`（含 `vapid.json`）、`mcp/<name>/credentials.json`、`.env`、`vault.json`。保险库的钥匙例外，在 `~/.config/komo/vault-*.key`（`docs/vault.md` §2）。
 
 ### 1.2 config.toml 要点
 
@@ -166,8 +166,11 @@ MCP 授权（`oauth = true` 的服务器）走同一个公开地址：网页里�
 
 ```bash
 systemctl --user stop komo                 # 或 komo gateway stop
-cp -a ~/.komo ~/.komo.bak-$(date +%Y%m%d)  # 含 durable.db* aux.db* sessions/ runtime/ mcp/ .env
+cp -a ~/.komo ~/.komo.bak-$(date +%Y%m%d)  # 含 durable.db* aux.db* sessions/ runtime/ mcp/ .env vault.json
 ```
+
+用了保险库的，把 `~/.config/komo/vault-*.key` 也备份一份，和数据目录**分开放**。没有它，备份里的密钥解不开，要重新填。
+Docker 镜像把钥匙放在 `/data/vault-key`，这样只挂 `/data` 也不会在换容器时丢；想分开放，另挂一个卷并设 `KOMO_VAULT_KEY_DIR`。
 
 升级：
 

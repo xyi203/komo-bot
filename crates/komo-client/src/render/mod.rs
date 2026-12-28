@@ -13,7 +13,7 @@ use komo_kernel::protocol::http::{
     InterventionDetail, InterventionKind, InterventionListResponse, InterventionSummary,
     InterventionVerdict, JobListResponse, McpReconnectResponse, McpServerState, McpServerStatus,
     ModelWindow, RunDetail, SessionListResponse, SessionSearchResponse, SessionSummary,
-    TelemetryHealth, ToolCallSummary, WindowSource,
+    TelemetryHealth, ToolCallSummary, VaultResponse, WindowSource,
 };
 use komo_kernel::types::memory::{Provenance, RecallDiagnostics, RetrievalMode};
 use komo_kernel::types::status::{RetryCause, RunState, SessionState, ToolCallState, WaitReason};
@@ -110,6 +110,26 @@ pub fn session_search(response: &SessionSearchResponse) -> String {
         }
     }
     out.join("\n")
+}
+
+/// `komo vault list`：一行一条，名字和做什么用。
+pub fn vault(response: &VaultResponse) -> String {
+    if response.secrets.is_empty() {
+        return "没有能用的密钥".into();
+    }
+    let lines = response.secrets.iter().map(|secret| {
+        let note = match secret.note.as_str() {
+            "" => String::new(),
+            note => format!("  {note}"),
+        };
+        let sealed = if secret.sealed {
+            "（打不开了，要用户重新填）"
+        } else {
+            ""
+        };
+        format!("{}{note}{sealed}", secret.name)
+    });
+    lines.collect::<Vec<_>>().join("\n")
 }
 
 /// `komo bg list`：一个后台作业一行——短号、状态、已跑多久、标题、挂它的会话；

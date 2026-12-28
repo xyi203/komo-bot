@@ -295,6 +295,10 @@ pub struct TaskDoc {
     /// `[execution] worker_retention_days`（`docs/web.md` §21）。附加字段：旧 document 没有，读成 `None`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_secs: Option<u64>,
+    /// `komo worker start --secret`：准这个任务用的保险库密钥的名字（`docs/vault.md` §3）。只有名字，值不落库。
+    /// 附加字段：旧 document 没有，读成空。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secrets: Vec<String>,
 }
 
 /// 提交里读 `komo.task`（document 读，不是表读：排在表写之后也行）。

@@ -15,6 +15,7 @@
 //! | `hooks` | `AgentHooks`：系统段 / 召回 / 压缩 / 工具表（按当前配置现解析，解析本身在 `chat::agent_env`） | W1b |
 //! | `orchestration` | `OrchestrationHooks`：`check_effort`、契约段、后台作业委托 `JobRunner` | W1b |
 //! | `changes` | 一轮改了哪些文件（工具包装与 `App::changes`） | — |
+//! | `vault` | `bash` 按名字拿保险库密钥的那一头（`docs/vault.md`） | — |
 //! | **`background`** | Durable 模式的后台循环 | W0b（W2b/W3 往里加） |
 //! | `background::jobs` | `JobRunner`：转后台命令与让出脚本的进程、泵、停、遗留进程核对 | W2c |
 //! | `background::global_watch` | 全局事件流的清单指纹比对（worker / 作业 / 定时 / 事项） | — |
@@ -30,6 +31,7 @@ pub mod background;
 pub mod changes;
 pub mod hooks;
 pub mod orchestration;
+pub(crate) mod vault;
 
 #[cfg(test)]
 mod perf_bench;

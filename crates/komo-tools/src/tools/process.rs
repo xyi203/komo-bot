@@ -20,6 +20,7 @@ use tokio::sync::{Semaphore, SemaphorePermit};
 
 use crate::cancel::cancelled;
 use crate::recovery::{ChildProcess, ChildRegistry};
+use crate::vault::{MaskStream, Masker, SecretEnv};
 
 mod build;
 pub use build::direct_build;
@@ -52,6 +53,10 @@ pub struct ChildSpec {
     pub cwd: PathBuf,
     /// **明确的**环境变量集合——继承整个环境等于把凭证交给任意脚本。
     pub env: BTreeMap<String, String>,
+    /// 保险库里按名字拿的值，盖在 `env` 上面。
+    pub secrets: SecretEnv,
+    /// 输出落盘和进摘录之前遮掉什么。
+    pub masker: Arc<Masker>,
     pub timeout: Duration,
     /// 写进 [`OutputWriter`] 的字节上限；超出后停止转发并置 `truncated`。
     pub output_limit: u64,
@@ -195,6 +200,9 @@ pub struct LiveChild {
     outcome: ChildOutcome,
     stdout_excerpt: Excerpt,
     stderr_excerpt: Excerpt,
+    /// 遮到一半的状态：转后台之后接着遮。
+    stdout_mask: MaskStream,
+    stderr_mask: MaskStream,
     exit_status: Option<std::process::ExitStatus>,
     /// 从**调用开始**算的截止（转后台不重置时限）。
     pub deadline: tokio::time::Instant,
@@ -245,6 +253,7 @@ pub async fn run_child_detachable(
         .current_dir(&spec.cwd)
         .env_clear()
         .envs(&spec.env)
+        .envs(spec.secrets.iter())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -332,6 +341,8 @@ pub async fn run_child_detachable(
         outcome: ChildOutcome::default(),
         stdout_excerpt: Excerpt::default(),
         stderr_excerpt: Excerpt::default(),
+        stdout_mask: MaskStream::new(Arc::clone(&spec.masker)),
+        stderr_mask: MaskStream::new(spec.masker),
         exit_status: None,
         deadline,
         build_slot,
@@ -371,6 +382,8 @@ pub async fn drive(
         mut outcome,
         mut stdout_excerpt,
         mut stderr_excerpt,
+        mut stdout_mask,
+        mut stderr_mask,
         mut exit_status,
         deadline,
         output_limit,
@@ -421,9 +434,10 @@ pub async fn drive(
                 match read {
                     Ok(0) | Err(_) => stdout = None,
                     Ok(n) => {
-                        outcome.stdout_bytes += n as u64;
-                        stdout_excerpt.push(&stdout_buf[..n]);
-                        forward(sink, output_limit, &mut outcome, &stdout_buf[..n], true).await?;
+                        let chunk = stdout_mask.push(&stdout_buf[..n]);
+                        outcome.stdout_bytes += chunk.len() as u64;
+                        stdout_excerpt.push(&chunk);
+                        forward(sink, output_limit, &mut outcome, &chunk, true).await?;
                     }
                 }
             }
@@ -433,9 +447,10 @@ pub async fn drive(
                 match read {
                     Ok(0) | Err(_) => stderr = None,
                     Ok(n) => {
-                        outcome.stderr_bytes += n as u64;
-                        stderr_excerpt.push(&stderr_buf[..n]);
-                        forward(sink, output_limit, &mut outcome, &stderr_buf[..n], false).await?;
+                        let chunk = stderr_mask.push(&stderr_buf[..n]);
+                        outcome.stderr_bytes += chunk.len() as u64;
+                        stderr_excerpt.push(&chunk);
+                        forward(sink, output_limit, &mut outcome, &chunk, false).await?;
                     }
                 }
             }
@@ -460,6 +475,8 @@ pub async fn drive(
             outcome,
             stdout_excerpt,
             stderr_excerpt,
+            stdout_mask,
+            stderr_mask,
             exit_status,
             deadline,
             output_limit,
@@ -479,6 +496,16 @@ pub async fn drive(
                 .map_err(|e| ProcessError::Io(e.to_string()))?,
         );
     }
+
+    // 遮挡压着没放的尾巴。
+    let tail = stdout_mask.finish();
+    outcome.stdout_bytes += tail.len() as u64;
+    stdout_excerpt.push(&tail);
+    forward(sink, output_limit, &mut outcome, &tail, true).await?;
+    let tail = stderr_mask.finish();
+    outcome.stderr_bytes += tail.len() as u64;
+    stderr_excerpt.push(&tail);
+    forward(sink, output_limit, &mut outcome, &tail, false).await?;
 
     outcome.exit_code = exit_status.and_then(|status| status.code());
     outcome.stdout_excerpt = stdout_excerpt.into_string();
@@ -528,6 +555,9 @@ async fn forward(
     chunk: &[u8],
     is_stdout: bool,
 ) -> Result<(), ProcessError> {
+    if chunk.is_empty() {
+        return Ok(());
+    }
     if sink.bytes_written() >= output_limit {
         outcome.truncated = true;
         return Ok(());
@@ -625,6 +655,8 @@ mod tests {
             args: vec!["-c".into(), command.into()],
             cwd: std::env::temp_dir(),
             env: BTreeMap::from([("PATH".to_string(), "/usr/bin:/bin".to_string())]),
+            secrets: SecretEnv::default(),
+            masker: Arc::default(),
             timeout: Duration::from_secs(30),
             output_limit: 1 << 20,
             register: None,

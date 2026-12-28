@@ -11,8 +11,8 @@ export function Said({ text, at, className }: { text: string; at?: string; class
   const answer = answeredQuestion(text);
   if (answer) {
     return (
-      <div className="bot-width mt-4 ml-auto w-fit rounded-[22px] bg-bubble px-4 py-2.5 text-on-bubble [overflow-wrap:anywhere]">
-        <p className="text-label whitespace-pre-wrap opacity-65">{answer.question}</p>
+      <div className="bot-width mt-4 ml-auto w-fit rounded-[22px] user-bubble px-4 py-2.5 [overflow-wrap:anywhere]">
+        <p className="text-label whitespace-pre-wrap opacity-75">{answer.question}</p>
         <p className="mt-0.5 text-read leading-6 whitespace-pre-wrap">{answer.answer}</p>
       </div>
     );

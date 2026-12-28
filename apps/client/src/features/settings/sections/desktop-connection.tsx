@@ -17,8 +17,8 @@ function ipcError(error: unknown): string {
   return String((error as Error)?.message ?? error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "");
 }
 
-/** 桌面端的"连接"一行：当前地址与状态，右边一个按钮去桌面壳的连接设置（本机 / 远程、登录都在那里做）。 */
-export function DesktopConnectionRow({ api, status }: { api: Full; status: React.ReactNode }) {
+/** 桌面端的"连接"一行：当前地址，右边一个按钮去桌面壳的连接设置（本机 / 远程、登录都在那里做）。 */
+export function DesktopConnectionRow({ api }: { api: Full }) {
   const [url, setUrl] = useState("");
   useEffect(() => {
     void api.get().then((info) => setUrl(info.baseUrl ?? info.remote?.url ?? ""));
@@ -27,13 +27,7 @@ export function DesktopConnectionRow({ api, status }: { api: Full; status: React
     <SettingsCard>
       <CardRow
         title={m.gateway_connection()}
-        desc={
-          <>
-            <span className="font-mono">{url || location.origin}</span>
-            <span className="mx-1.5 text-faint">·</span>
-            {status}
-          </>
-        }
+        desc={<span className="font-mono [overflow-wrap:anywhere]">{url || location.origin}</span>}
         control={
           <Button size="sm" onClick={() => void api.openSettings()}>
             {m.desktop_open_connection()}

@@ -283,6 +283,11 @@
   list-style: square;
 }
 
+/* 浮在正文上的顶栏底：到按钮和名字的下沿都是实底，只在最下面 `--fade` 那一段渐隐。按离底边的距离算，和安全区多高无关 */
+@utility header-fade {
+  background-image: linear-gradient(to bottom, var(--color-surface) calc(100% - var(--fade, 1.5rem)), transparent);
+}
+
 /* 用户的气泡。底色、字色跟着 bot 走（features/bots/face.ts 的 `userBubble`），很浅的底色带一圈细边 */
 @utility user-bubble {
   background-color: var(--color-bubble);

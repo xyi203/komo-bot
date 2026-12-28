@@ -13,6 +13,7 @@
 //! durable::TursoStorage   durable.db：Line（串行提交线）+ blob 先落后引用
 //! db::Db ─ models/        aux.db：Turso + toasty；repos/ 是各 trait 的实现
 //! FileToolOutputStore     tool-output/<conversation>/<task>/<attempt>/
+//! vault::VaultFile        vault.json：加密的密钥（`docs/vault.md`），不在数据库里
 //! ```
 
 pub mod db;
@@ -22,6 +23,7 @@ pub mod purge;
 pub mod repos;
 pub mod session_dir;
 pub mod tool_output;
+pub mod vault;
 
 pub use db::{Db, DbOptions, RetryConfig};
 pub use repos::auth::{AuthKind, AuthSessionRecord, NewAuthSession, TursoAuthRepo};

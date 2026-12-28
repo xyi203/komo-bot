@@ -110,6 +110,7 @@ Gateway 持有模型连接、数据库与提交线、工具环境和运行状态
 | `komo memory add`                            | 手动记一条（§9.3）；在 Run 里（带 `KOMO_SESSION` / `KOMO_RUN`）记成未确认、引用户原话，终端里直接记成已确认；`--application convention --applies-when "条件"` 记成长期约定，省略记成线索；`--for <事项 id>` 记明为哪件目标或领域记的（事项要存在且未结案） |
 | `komo memory confirm/forget`                 | 确认具体版本或停用自动记忆；不删除 Memos 原文                               |
 | `komo item add/set/comment/done/cancel/link/reassign/list/show`（旧名 `komo goal`） | Item（`docs/slim.md` §6；原目标与领域合成一种）：六个状态 planned / in_progress / waiting / needs_you / done / canceled，`set --status waiting` 必须 `--note`，`comment --ask` 向用户提问（Item 进 needs_you），`link` 挂 worker / url / file；没有 next / due / park / schedule，定时叫醒用 `komo automation create --item`；`komo area` 已删 |
+| `komo vault list`                            | 列出保险库里的密钥（名字、说明，没有值）；在 Run 里只列这个 Bot 或任务能用的。填写和修改在网页（`docs/vault.md`） |
 | `komo memory classify`                       | 操作者给指定 revision 定使用方式（约定 / 线索）、条件与归属，升一版；`--for <事项 id\|none>` 改挂 / 清空归属（事项要存在且未结案；带 private / off 会话被拒），`--application` 可省；存量分类用 |
 | `komo memory consolidate`                    | 离线整理（§9.8）：对已有记忆去重、取代、标冲突，不新增正文；`--scope` `--kind` `--instruction`，默认预演，`--apply` 才写 |
 | `komo memory index status/rebuild`           | 查看索引覆盖率或重建当前向量索引                                            |
@@ -1356,9 +1357,9 @@ komo-kernel    值类型、`durable/` 模块（entry / conversation / task / sub
 
 komo-store     `durable/`：`Line`（一条提交线，唯一写连接）、Turso `Storage` 实现、新库 DDL 与字节对等测试、
                `blob`（先写文件后提交引用）、`ids`（取号器与高水位）——**裸 `turso`，不经 toasty**；
-               `aux.db` 的 toasty 模型 + `*_TABLE_DDL` + 仓库（cron / 投递 / Memory / 登录状态 `auth_sessions` / 推送订阅 `push_subscriptions`）、tool_output（输出存储）、
+               `aux.db` 的 toasty 模型 + `*_TABLE_DDL` + 仓库（cron / 投递 / Memory / 登录状态 `auth_sessions` / 推送订阅 `push_subscriptions`）、tool_output（输出存储）、vault（保险库文件的加解密，`docs/vault.md`）、
                session_dir（`SessionPaths` 与落盘小工具）、purge（回收前的引用检查与删目录）。
-               唯一依赖 toasty/turso 的 crate。deps: kernel, toasty(turso only), turso, tokio(fs, sync)
+               唯一依赖 toasty/turso 的 crate。deps: kernel, toasty(turso only), turso, tokio(fs, sync), ring（保险库的 AES-256-GCM）, base64
 
 komo-llm       模型这一层：生成协议适配器（无状态 `ModelStream` + `RoutingStream`、ChatGPT OAuth 的 `codex_auth`）、
                模型调用的埋点（`telemetry`）、effort 声明表、凭证的值（`Secrets`）、从模型回复取 JSON 的帮手
@@ -1394,7 +1395,7 @@ komo-app       Komo 应用层（`docs/crate.md`；2026-12-20 抽出，并入原 
                `base`（无业务规则的共用资源 `Base`）、`durable`（`DurableCore`）、`bot_files`、`owner_time`、`builtin_jobs`、`read_cache`、`llm` 等叶子，
                `app` / `boot`（启动序列，§8.7）/ `reload` / `config_ops` / `runtime/`（hooks 装配、后台循环、编排；Item 产品规则不在这里，只留
                `wake_with_user_answer` 与 `OrchestrationHooks::worker_reported`）组成装配层，`attachment`、`idempotency`、
-               `secrets`（凭证识别与遮挡）、`evidence`（"这个 Run 里用户说过的话"）、`error`。
+               `secrets`（凭证识别与遮挡）、`vault`（保险库的规则，`docs/vault.md`）、`evidence`（"这个 Run 里用户说过的话"）、`error`。
                结构：`Base` 之上是 `Chats / Workers / Jobs / Automations / Memories / Items / Bots / Activity`，各自只持有更下层的子系统；
                `App` 只做装配并 `Deref<Target = Base>`，只有装配层能引用 `App`。顶层模块线性分层
                `chat → worker → automation → memory → item → bot → activity → 装配层`，由 `layering.rs` 单测守着，新增顶层模块要在那里登记。
@@ -1455,8 +1456,8 @@ gateway 除了 app 也仍直接引用少量下层类型（`auth` / `push` 的 re
 | `croner` | `default-features = false`（W2 确认无 chrono 时的时刻表达） | 工作区只有 jiff 一套日期时间库；croner 默认特性拉进 chrono；5.0 起不再依赖 derive_builder / darling / strum |
 | `grep`（原 `grep` + `ignore`） | `0.4`，`default-features = false`；现只剩 komo-llm（上下文超长的报错匹配）。`rg` 工具与 `ignore` 已于 2026-12-06（`a951e8c4`）随旧工具删除，下面是当时引入的理由 | 内嵌 ripgrep 的搜索与遍历，不起子进程：外部 `rg` 要么没装、要么各家版本不同，而遍历规则（隐藏文件、`.gitignore`、覆盖 glob）本来就该用这套实现。默认特性集是空的，写出来是钉住两件事：**不开 `pcre2`**（"正则语法 = Rust regex"是对模型可见的契约）与不引 SIMD 的 `avx-accel`。带进来的 13 个包（`globset`、`walkdir`、`termcolor`、`crossbeam-deque`、`encoding_rs_io`、`memmap2`、`bstr` 等）全是纯 Rust、无 C 工具链，且没有新的重复版本（2026-09-21 对 `cargo tree -d` 核过） |
 | `jiff` | `1.0`，默认特性（系统 tzdb + 系统时区）+ `serde`；全部 crate（含 `komo-app`） | **工作区唯一的日期时间库**（2026-11-20 起取代 `time` 0.3）：时刻 `Timestamp`、时长 `SignedDuration`、民用日期 `civil::Date`。`Timestamp` 自带的 serde 输出 RFC 3339，与原先 `time::serde::rfc3339` 逐字节相同（UTC、小数秒去尾零），旧 durable.db / 协议数据照读；截止日期仍只认 `YYYY-MM-DD`（`types::matter::iso_date`）。时区：runtime 的 cron `ZoneResolver`（IANA 区名 → 偏移，§10）；memory、gateway：Gateway 本地的今天；client：CLI 的时刻一律印成本机墙钟 + 偏移（`2026-09-25 14:00:00 +08:00`），偏移按每个时刻各自取。kernel 只用时刻、民用时间与固定偏移，不查 tzdb。2026-11-24 移除 `monty-types` 后 `jiff 0.2` 重复版本彻底消失；`time` 0.3 经 `tracing-appender`（bin 与 turso）间接留在树里，工作区代码不直接用 |
-| `ring` | `0.17.14`，`default-features = false, features = ["alloc"]`；仅 komo-gateway | **Web Push（2026-11-14）也手写在它上面，不引 web-push crate**：RFC 8291 的 ECDH P-256（`agreement`）、HKDF-SHA256（`hkdf`）、AES-128-GCM（`aead`），RFC 8292 的 ES256 JWT（`ECDSA_P256_SHA256_FIXED_SIGNING`，签名正好是 JWT 要的 r‖s），无新依赖。OIDC ID token 的验签（RS256 `RSA_PKCS1_2048_8192_SHA256` / ES256 / EdDSA），`ring::signature` 直接验 JWK 里的公钥，不引 JWT / OIDC 库（`jsonwebtoken`、`openidconnect` 都要另选密码后端或再拉一串依赖）。**已在依赖树里**：rustls 的 ring provider 拉进来的同一个包，Cargo.lock 只在 komo-gateway 的依赖列表里多一行，不新增包也不新增重复版本 |
-| `base64` | `0.23.1`（工作区那份）；komo-app（`activity`）与 komo-gateway 直接依赖 | 解 JWT 的三段与 JWKS 的 `n` / `e` / `x` / `y` 以及分页游标（base64url）；不新增包 |
+| `ring` | `0.17.14`，`default-features = false, features = ["alloc"]`；komo-gateway 与 komo-store | **保险库（2026-12-28）**：store 用 `aead` 的 AES-256-GCM 加密密钥的值，不新增包。**Web Push（2026-11-14）也手写在它上面，不引 web-push crate**：RFC 8291 的 ECDH P-256（`agreement`）、HKDF-SHA256（`hkdf`）、AES-128-GCM（`aead`），RFC 8292 的 ES256 JWT（`ECDSA_P256_SHA256_FIXED_SIGNING`，签名正好是 JWT 要的 r‖s），无新依赖。OIDC ID token 的验签（RS256 `RSA_PKCS1_2048_8192_SHA256` / ES256 / EdDSA），`ring::signature` 直接验 JWK 里的公钥，不引 JWT / OIDC 库（`jsonwebtoken`、`openidconnect` 都要另选密码后端或再拉一串依赖）。**已在依赖树里**：rustls 的 ring provider 拉进来的同一个包，Cargo.lock 只在 komo-gateway 的依赖列表里多一行，不新增包也不新增重复版本 |
+| `base64` | `0.23.1`（工作区那份）；komo-app（`activity`）、komo-store（保险库）与 komo-gateway 直接依赖 | 解 JWT 的三段与 JWKS 的 `n` / `e` / `x` / `y` 以及分页游标（base64url）；不新增包 |
 | `uuid` | 工作区特性加 `v4`（原有 `v7`、`serde`） | `komo-kernel::pkce::random_token` 用 `Uuid::new_v4` 取操作系统随机数拼 32 字节令牌（Gateway 的 `lock::random_token` 早就这么用，只是靠别的 crate 把 `v4` 带进来；kernel 单独编译时要自己声明）。不新增包 |
 | `arc-swap` | 默认；komo-app（`ConfigHolder` / `SwappableLlm`）、komo-runtime（harness 钩子）与 komo-gateway | §3 热重载的唯一 `Arc<ConfigSnapshot>` 原子替换 |
 | `toml_edit` | `0.25`，默认特性；仅 komo-app（`config::edit`） | §3「从 Web 改模型配置」：在 `config.toml` 原文上改并保留注释与键序。与 `toml 1.1` 共用 `toml_parser` / `toml_datetime` / `toml_writer`，不多出重复版本 |

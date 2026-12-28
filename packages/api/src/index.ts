@@ -9,6 +9,7 @@ export { isBotNamed } from "./bot-name";
 export * from "./bots";
 export { keys } from "./keys";
 export { uuid } from "./uuid";
+export * from "./vault";
 export { subscribeSession, type StreamState, type SubscribeOptions } from "./sse";
 export { followGlobalStream, globalLive, startGlobalStream, useGlobalLive } from "./global-stream";
 export {

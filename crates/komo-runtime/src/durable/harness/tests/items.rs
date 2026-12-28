@@ -28,6 +28,7 @@ fn spawn_request(prompt: &str, title: &str, item: Option<&str>) -> task::Request
         item: item.map(str::to_owned),
         workdir: None,
         keep_secs: None,
+        secrets: Vec::new(),
     }
 }
 

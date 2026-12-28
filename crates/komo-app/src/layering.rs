@@ -33,6 +33,7 @@ const LAYERS: &[(&str, u8)] = &[
     ("notify", 0),
     ("error", 0),
     ("secrets", 0),
+    ("vault", 0),
     ("evidence", 0),
     ("idempotency", 0),
     ("attachment", 0),

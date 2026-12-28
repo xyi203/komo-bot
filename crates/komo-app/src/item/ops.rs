@@ -497,7 +497,13 @@ pub(crate) async fn ask(
         .iter()
         .map(|option| items::clean_text("选项", option, MAX_OPTION_CHARS))
         .collect::<OperationResult<Vec<_>>>()?;
-    if !(2..=5).contains(&options.len()) {
+    let secret = request.secret.as_deref().map(str::trim).map(str::to_owned);
+    if secret.is_some() && !(options.is_empty() && request.recommend.is_none()) {
+        return Err(OperationError::invalid(
+            "要密钥时不给选项：用户在卡片里填，或者点「先不给」",
+        ));
+    }
+    if secret.is_none() && !(2..=5).contains(&options.len()) {
         return Err(OperationError::invalid(format!(
             "选项要 2–5 个，收到 {} 个：--option \"A. …\" --option \"B. …\"",
             options.len()
@@ -517,6 +523,17 @@ pub(crate) async fn ask(
     };
     let core = items.base.core()?;
     let who = resolve_cli_caller(core, &identity).await?;
+    if let Some(name) = &secret {
+        crate::vault::check_name(name)?;
+        let usable = agent_env::secrets::usable(&items.base, who.conversation).await?;
+        let known = items.base.vault.entries()?;
+        if usable.get(name).is_none() && known.iter().any(|entry| &entry.name == name) {
+            return Err(OperationError::new(
+                ErrorCode::Conflict,
+                format!("保险库里已经有 {name}，只是没准你用：请用户在设置的「保险库」里改"),
+            ));
+        }
+    }
     let author = session_author(core, &identity.session).await?;
     let key = request
         .request_key
@@ -537,6 +554,7 @@ pub(crate) async fn ask(
             question,
             options,
             recommend,
+            secret,
             replace,
         },
         key,

@@ -39,6 +39,8 @@ pub struct Base {
     /// 目标与领域（现在的 Item）：`/v1/matters`。
     pub items: Arc<ItemManager>,
     pub llm: Arc<SwappableLlm>,
+    /// 给 Bot 用的密钥（`docs/vault.md`）。
+    pub vault: Arc<crate::vault::Vault>,
     /// 纯业务通知出口（不含 URL、按钮、HTTP、Telegram、Push）。
     pub notifier: Arc<dyn Notifier>,
     /// 改完配置立刻重载的入口（`reload::AppReloader`，握着 `Weak<App>`）：业务层在装配层之下，

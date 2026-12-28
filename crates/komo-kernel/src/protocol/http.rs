@@ -78,6 +78,10 @@ pub use memory::*;
 pub mod config_api;
 pub use config_api::*;
 
+#[path = "vault.rs"]
+pub mod vault;
+pub use vault::*;
+
 #[path = "bots.rs"]
 pub mod bots;
 pub use bots::*;

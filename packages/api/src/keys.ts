@@ -9,6 +9,7 @@ export const keys = {
   authMe: ["auth", "me"] as const,
   authSessions: ["auth", "sessions"] as const,
   tailscale: ["tailscale"] as const,
+  vault: ["vault"] as const,
   // 都在 `bots` 前缀下：失效 `keys.bots` 一次，列表、设置、活动一起重取
   bots: ["bots"] as const,
   bot: (id: string) => ["bots", "detail", id] as const,

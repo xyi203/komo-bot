@@ -9,116 +9,144 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { IconButton } from "@/components/ui/icon-button";
 import { errorText } from "@/lib/errors";
 import { formatList } from "@/lib/format";
-import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
-import { Field, FormError, KState, SettingsCard, TextInput } from "../controls";
+import { AddCard, Field, FormError, Group, KState, Segmented, SettingsCard, TextInput } from "../controls";
+import { EditNoticeView } from "../rich";
 import { SecretInput } from "../secret-input";
 import { SectionHead } from "../section-head";
+import { useConfigEdit } from "../use-config-edit";
+import { AddServiceKeys, ServiceKeys } from "./service-keys";
 
-/** 正在做的一件事：添加、改哪一条、确认删哪一条。 */
-type Doing = { kind: "add" } | { kind: "edit" | "delete"; name: string } | null;
-
-/** 保险库（docs/vault.md §6）：给 Bot 用的密钥，一行一个，只看得到名字和做什么用。 */
-export function VaultSection() {
-  const vault = useVault();
+/** 存、删一条给 Bot 用的密钥，成功就把新清单放进缓存。 */
+function useVaultWrite() {
   const queryClient = useQueryClient();
-  const [doing, setDoing] = useState<Doing>(null);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
-
-  const start = (next: Doing) => {
-    setDoing(next);
-    setFailure("");
-  };
-  const write = async (action: () => Promise<VaultResponse>) => {
-    if (busy) return;
+  const write = async (action: () => Promise<VaultResponse>): Promise<boolean> => {
+    if (busy) return false;
     setBusy(true);
     setFailure("");
     try {
       queryClient.setQueryData(keys.vault, await action());
-      setDoing(null);
+      return true;
     } catch (error) {
       setFailure(m.vault_failed({ message: errorText(error) }));
+      return false;
+    } finally {
+      setBusy(false);
     }
-    setBusy(false);
   };
+  return { busy, failure, setFailure, write };
+}
 
-  const head = <SectionHead title={m.settings_sec_vault()} description={m.vault_desc()} />;
-  if (vault.isError && !vault.data) {
-    return (
-      <>
-        {head}
-        <BlockError message={m.vault_load_error({ message: errorText(vault.error) })} onRetry={() => void vault.refetch()} />
-      </>
-    );
-  }
-  if (!vault.data) {
-    return (
-      <>
-        {head}
-        <SkeletonRows count={3} />
-      </>
-    );
-  }
-  const secrets = vault.data.secrets;
-  const form = (known?: VaultSecret) => (
-    <SecretForm
-      key={known?.name ?? ""}
-      known={known}
-      taken={secrets.map((secret) => secret.name)}
-      busy={busy}
-      failure={failure}
-      onCancel={() => start(null)}
-      onSave={(name, body) => void write(() => putSecret(name, body))}
-    />
-  );
+/** 保险库（docs/vault.md §6）：Komo 自己用的和给 Bot 用的密钥，两组分开放。存进去就看不到值了。 */
+export function VaultSection() {
+  const edit = useConfigEdit();
+  // `""` = 表单开着，还没选给谁用
+  const [adding, setAdding] = useState<"" | "komo" | "bots" | null>(null);
+  const done = () => setAdding(null);
   return (
     <>
-      {head}
-      {secrets.length > 0 && (
-        <div className="overflow-hidden rounded-card bg-card px-5 shadow-ring max-[600px]:px-4">
-          {secrets.map((secret) => (
-            <SettingsCard key={secret.name}>
-              {doing?.kind === "edit" && doing.name === secret.name ? (
-                form(secret)
-              ) : (
-                <SecretRow secret={secret} onEdit={() => start({ kind: "edit", name: secret.name })} onDelete={() => start({ kind: "delete", name: secret.name })} />
-              )}
-              {doing?.kind === "delete" && doing.name === secret.name && (
-                <div className="mt-3">
-                  <p className="m-0 text-label leading-5">{m.vault_delete_ask()}</p>
-                  <div className="mt-2.5 flex gap-2">
-                    <Button variant="danger" size="sm" disabled={busy} onClick={() => void write(() => deleteSecret(secret.name))}>
-                      {m.vault_delete()}
-                    </Button>
-                    <Button size="sm" onClick={() => start(null)}>
-                      {m.cancel()}
-                    </Button>
-                  </div>
-                  {failure && <FormError>{failure}</FormError>}
-                </div>
-              )}
-            </SettingsCard>
-          ))}
-        </div>
-      )}
-      {secrets.length === 0 && doing?.kind !== "add" && (
-        <div className="rounded-card bg-card px-5 py-10 text-center shadow-ring">
-          <p className="m-0 text-read">{m.vault_empty()}</p>
-          <p className="mt-1.5 mb-0 text-label leading-5 text-muted">{m.vault_empty_hint()}</p>
-        </div>
-      )}
-      {doing?.kind === "add" ? (
-        <div className={cn("rounded-card bg-card p-5 shadow-ring max-[600px]:p-4", secrets.length > 0 && "mt-4")}>{form()}</div>
+      <SectionHead title={m.settings_sec_vault()} description={m.vault_desc()} />
+      <EditNoticeView notice={edit.notice} />
+      <ServiceKeys edit={edit} />
+      <BotKeys />
+      {adding === null ? (
+        <AddCard
+          onClick={() => {
+            edit.setFailure(null);
+            edit.setNotice(null);
+            setAdding("");
+          }}
+        >
+          <Icon name="plus" className="size-3.5" />
+          {m.vault_add()}
+        </AddCard>
       ) : (
-        <div className={cn("mt-4 flex", secrets.length === 0 && "justify-center")}>
-          <Button onClick={() => start({ kind: "add" })}>
-            <Icon name="plus" />
-            {m.vault_add()}
-          </Button>
+        <div className="mt-4 flex flex-col gap-4 rounded-card bg-card p-5 shadow-ring max-[600px]:p-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="text-label font-medium">{m.vault_for()}</span>
+            <Segmented
+              label={m.vault_for()}
+              value={adding}
+              options={[
+                { value: "komo", label: m.vault_group_komo() },
+                { value: "bots", label: m.vault_group_bots() },
+              ]}
+              onChange={setAdding}
+            />
+            {adding === "" && (
+              <Button size="sm" className="ml-auto" onClick={done}>
+                {m.cancel()}
+              </Button>
+            )}
+          </div>
+          {adding === "komo" && <AddServiceKeys edit={edit} onDone={done} />}
+          {adding === "bots" && <AddBotKey onDone={done} />}
         </div>
       )}
     </>
+  );
+}
+
+function AddBotKey({ onDone }: { onDone: () => void }) {
+  const secrets = useVault().data?.secrets ?? [];
+  const { busy, failure, write } = useVaultWrite();
+  return (
+    <SecretForm
+      taken={secrets.map((secret) => secret.name)}
+      busy={busy}
+      failure={failure}
+      onCancel={onDone}
+      onSave={async (name, body) => {
+        if (await write(() => putSecret(name, body))) onDone();
+      }}
+    />
+  );
+}
+
+function BotKeys() {
+  const vault = useVault();
+  const { busy, failure, setFailure, write } = useVaultWrite();
+  const [doing, setDoing] = useState<{ kind: "edit" | "delete"; name: string } | null>(null);
+  const start = (next: typeof doing) => {
+    setDoing(next);
+    setFailure("");
+  };
+  const run = async (action: () => Promise<VaultResponse>) => {
+    if (await write(action)) setDoing(null);
+  };
+
+  if (vault.isError && !vault.data) return <BlockError message={m.vault_load_error({ message: errorText(vault.error) })} onRetry={() => void vault.refetch()} />;
+  if (!vault.data) return <SkeletonRows count={3} />;
+  const secrets = vault.data.secrets;
+  return (
+    <Group title={m.vault_group_bots()}>
+      {secrets.length === 0 && <p className="m-0 py-4 text-label leading-5 text-muted">{m.vault_empty_hint()}</p>}
+      {secrets.map((secret) => (
+        <SettingsCard key={secret.name}>
+          {doing?.kind === "edit" && doing.name === secret.name ? (
+            <SecretForm known={secret} taken={[]} busy={busy} failure={failure} onCancel={() => start(null)} onSave={(name, body) => void run(() => putSecret(name, body))} />
+          ) : (
+            <SecretRow secret={secret} onEdit={() => start({ kind: "edit", name: secret.name })} onDelete={() => start({ kind: "delete", name: secret.name })} />
+          )}
+          {doing?.kind === "delete" && doing.name === secret.name && (
+            <div className="mt-3">
+              <p className="m-0 text-label leading-5">{m.vault_delete_ask()}</p>
+              <div className="mt-2.5 flex gap-2">
+                <Button variant="danger" size="sm" disabled={busy} onClick={() => void run(() => deleteSecret(secret.name))}>
+                  {m.vault_delete()}
+                </Button>
+                <Button size="sm" onClick={() => start(null)}>
+                  {m.cancel()}
+                </Button>
+              </div>
+              {failure && <FormError>{failure}</FormError>}
+            </div>
+          )}
+        </SettingsCard>
+      ))}
+    </Group>
   );
 }
 

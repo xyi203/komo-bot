@@ -1268,3 +1268,88 @@ fn model_price_loads_and_validates() {
     let keys: Vec<_> = err.issues().iter().map(|i| i.key.as_str()).collect();
     assert!(keys.contains(&"model.priced.price.input"), "{keys:?}");
 }
+
+fn sealed_and_plain(fixture: &Fixture) -> String {
+    let read = |path| std::fs::read_to_string(path).unwrap_or_default();
+    read(&fixture.sources().sealed) + &read(&fixture.sources().env)
+}
+
+/// `.env` 里的密钥收走之后磁盘上没有明文；再往里写一行，照样收走并盖过原来的。
+#[test]
+fn keys_in_the_env_file_are_sealed_and_later_lines_replace_them() {
+    let fixture = Fixture::valid();
+    let holder = fixture.holder();
+    holder.import_env().unwrap();
+    assert!(!holder.changed_since(), "自己收走的不算有人改了配置");
+    assert!(!sealed_and_plain(&fixture).contains(SECRET_VALUE));
+    let loaded = load_config(&fixture.options()).unwrap();
+    assert_eq!(loaded.secrets.get("KOMO_LLM_API_KEY"), Some(SECRET_VALUE));
+    assert_eq!(loaded.issues, []);
+
+    let tricky = "it's $HOME \\n \"quoted\"\n第二行 # 不是注释";
+    let line = tricky
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('$', "\\$")
+        .replace('\n', "\\n");
+    let text = format!("KOMO_LLM_API_KEY=sk-rotated-9999\nTRICKY=\"{line}\"\nEMPTY=\n");
+    write(&fixture.sources().env, &text);
+    holder.reload().unwrap();
+    let check = |secrets: &komo_llm::Secrets| {
+        assert_eq!(secrets.get("KOMO_LLM_API_KEY"), Some("sk-rotated-9999"));
+        assert_eq!(secrets.get("TRICKY"), Some(tricky));
+        let memory = format!("{SECRET_VALUE}-memory");
+        assert_eq!(secrets.get("KOMO_MEMORY_API_KEY"), Some(memory.as_str()));
+    };
+    check(&holder.secrets());
+    holder.import_env().unwrap();
+    holder.reload().unwrap();
+    check(&holder.secrets());
+    assert!(!sealed_and_plain(&fixture).contains("sk-rotated-9999"));
+}
+
+/// 命令行也要读配置，但只读：搬密钥是 Gateway 的事。
+#[test]
+fn loading_the_config_does_not_move_keys_out_of_the_env_file() {
+    let fixture = Fixture::valid();
+    fixture.holder();
+    env_text(fixture.path()).unwrap();
+    let env = std::fs::read_to_string(&fixture.sources().env).unwrap();
+    assert_eq!(env, Fixture::env_text());
+    assert!(!fixture.sources().sealed.exists());
+}
+
+/// 存不下密文时明文原样留着，否则密钥两头都没有。
+#[test]
+fn an_env_file_that_cannot_be_sealed_is_left_alone() {
+    let fixture = Fixture::valid();
+    write(
+        &fixture.path().join(".config"),
+        "占着位置，钥匙目录建不出来",
+    );
+    let holder = fixture.holder();
+    assert!(holder.import_env().is_err());
+    let env = std::fs::read_to_string(&fixture.sources().env).unwrap();
+    assert_eq!(env, Fixture::env_text());
+    assert!(!fixture.sources().sealed.exists());
+}
+
+/// 钥匙丢了：照样起得来并说清楚；把密钥重新写进 `.env` 就恢复。
+#[test]
+fn losing_the_key_is_reported_and_writing_the_env_file_again_recovers() {
+    let fixture = Fixture::valid();
+    fixture.holder().import_env().unwrap();
+    std::fs::remove_dir_all(fixture.path().join(".config")).unwrap();
+
+    let loaded = load_config(&fixture.options()).unwrap();
+    assert!(!loaded.secrets.has("KOMO_LLM_API_KEY"));
+    let locked = |issues: &[ConfigIssue]| issues.iter().any(|i| i.key.as_str() == SEALED_ENV_FILE);
+    assert!(locked(&loaded.issues), "{:?}", loaded.issues);
+    assert!(env_text(fixture.path()).is_err());
+
+    write(&fixture.sources().env, &Fixture::env_text());
+    fixture.holder().import_env().unwrap();
+    let loaded = load_config(&fixture.options()).unwrap();
+    assert_eq!(loaded.secrets.get("KOMO_LLM_API_KEY"), Some(SECRET_VALUE));
+    assert!(!locked(&loaded.issues));
+}

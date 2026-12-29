@@ -6,6 +6,7 @@ use std::sync::{Arc, RwLock};
 
 use jiff::Timestamp;
 use komo_kernel::protocol::http::{ErrorCode, VaultPutRequest, VaultResponse, VaultSecret};
+use komo_llm::Secrets;
 use komo_store::vault::{Entry, VaultError, VaultFile};
 use komo_tools::vault::Masker;
 
@@ -42,22 +43,14 @@ const RESERVED_PREFIXES: &[&str] = &["KOMO_", "LD_", "DYLD_", "BASH_", "LC_", "G
 pub struct Vault {
     /// `Err` = 文件读不懂：照常启动，读写都报这个原因，不把它盖掉。
     file: Result<VaultFile, String>,
+    /// Komo 自己用的密钥里要遮的。Bot 不能点名用它们，只是同样不许露出来。
+    service: RwLock<Vec<(String, String)>>,
     masker: RwLock<Arc<Masker>>,
 }
 
 impl std::fmt::Debug for Vault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Vault").finish_non_exhaustive()
-    }
-}
-
-/// 钥匙放哪：数据目录外面。`KOMO_VAULT_KEY_DIR` 指定，默认 `~/.config/komo`；`home` 是测试给的家目录。
-pub fn key_dir(home: Option<&Path>) -> Option<PathBuf> {
-    match home {
-        Some(home) => Some(home.join(".config/komo")),
-        None => crate::config::env_override("KOMO_VAULT_KEY_DIR")
-            .map(PathBuf::from)
-            .or_else(|| Some(crate::config::user_home().ok()?.join(".config/komo"))),
     }
 }
 
@@ -72,6 +65,7 @@ impl Vault {
         }
         let vault = Self {
             file,
+            service: RwLock::default(),
             masker: RwLock::default(),
         };
         vault.refresh();
@@ -85,12 +79,27 @@ impl Vault {
     }
 
     fn refresh(&self) {
-        if let Ok(file) = &self.file {
-            *self.masker.write().expect("遮挡表") = Arc::new(Masker::new(&file.values()));
-        }
+        let mut values = self
+            .file
+            .as_ref()
+            .map(VaultFile::values)
+            .unwrap_or_default();
+        values.extend(self.service.read().expect("服务密钥").iter().cloned());
+        *self.masker.write().expect("遮挡表") = Arc::new(Masker::new(&values));
     }
 
-    /// 保险库里全部的值，此刻要遮的。
+    /// 配置装上时调：Komo 自己用的密钥从此也遮。
+    pub fn mask_service(&self, secrets: &Secrets) {
+        let values = secrets
+            .names()
+            .filter_map(|name| Some((name.to_owned(), secrets.get(name)?.to_owned())))
+            .filter(|(_, value)| value.trim().len() >= MIN_VALUE && !is_plain_address(value))
+            .collect();
+        *self.service.write().expect("服务密钥") = values;
+        self.refresh();
+    }
+
+    /// 此刻要遮的全部值。
     pub fn masker(&self) -> Arc<Masker> {
         Arc::clone(&self.masker.read().expect("遮挡表"))
     }
@@ -163,6 +172,15 @@ pub(crate) fn respond(entries: Vec<Entry>) -> VaultResponse {
             })
             .collect(),
     }
+}
+
+/// `.env` 里也放服务地址。只有主机和端口的不是秘密，遮了反而看不懂输出。
+fn is_plain_address(value: &str) -> bool {
+    let value = value.trim();
+    ["http://", "https://"]
+        .iter()
+        .find_map(|scheme| value.strip_prefix(scheme))
+        .is_some_and(|rest| !rest.trim_end_matches('/').contains(['/', '@', '?', '#']))
 }
 
 fn failed(error: VaultError) -> OperationError {
@@ -238,7 +256,7 @@ mod tests {
     use super::*;
 
     fn vault(dir: &Path) -> Vault {
-        Vault::open(dir, key_dir(Some(&dir.join("home"))))
+        Vault::open(dir, Some(dir.join("home/.config/komo")))
     }
 
     fn request(value: &str) -> VaultPutRequest {
@@ -310,6 +328,35 @@ mod tests {
         vault.remove("TOKEN").unwrap();
         assert!(vault.masker().is_empty());
         assert!(vault.remove("TOKEN").is_err());
+    }
+
+    /// Komo 自己用的也遮；太短的和只有主机的服务地址不遮。
+    #[test]
+    fn komos_own_keys_are_masked_but_plain_addresses_are_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = vault(dir.path());
+        let mut secrets = Secrets::default();
+        for (name, value) in [
+            ("OWN_TOKEN", "fake-0123456789"),
+            ("HOOK_URL", "https://hooks.example.com/T0/fake"),
+            ("HA_URL", "http://ha.example.com:8123/"),
+            ("FLOOR", "0.3"),
+        ] {
+            secrets.insert(name, value);
+        }
+        vault.mask_service(&secrets);
+        let masker = vault.masker();
+        assert_eq!(masker.text("fake-0123456789"), "［OWN_TOKEN 已遮掉］");
+        assert_eq!(
+            masker.text("https://hooks.example.com/T0/fake"),
+            "［HOOK_URL 已遮掉］"
+        );
+        let open = "http://ha.example.com:8123/ 0.3";
+        assert_eq!(masker.text(open), open);
+        assert!(
+            vault.list().unwrap().secrets.is_empty(),
+            "不进给 Bot 的清单"
+        );
     }
 
     #[test]

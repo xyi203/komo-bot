@@ -45,7 +45,7 @@ pub enum McpAuthError {
     Timeout,
     #[error("{path}：{message}")]
     Io { path: PathBuf, message: String },
-    #[error("`.env` 里没有 {0}")]
+    #[error("没有存过密钥 {0}")]
     MissingSecret(String),
 }
 

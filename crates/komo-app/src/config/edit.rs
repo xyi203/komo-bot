@@ -686,7 +686,12 @@ pub fn set_env_value(env_text: &str, name: &str, secret: &str) -> Result<String,
             "`{name}` 的值里不能有单引号或换行"
         )));
     }
-    let wanted = format!("{name}='{secret}'");
+    Ok(put_line(env_text, name, &format!("'{secret}'")))
+}
+
+/// 同 [`set_env_value`]，值已经写成 `.env` 里的样子（一行）。
+pub(super) fn put_line(env_text: &str, name: &str, value: &str) -> String {
+    let wanted = format!("{name}={value}");
     let names_it = |l: &str| assigns(l, name);
     let mut out = String::with_capacity(env_text.len() + wanted.len() + 1);
     let mut placed = false;
@@ -709,7 +714,7 @@ pub fn set_env_value(env_text: &str, name: &str, secret: &str) -> Result<String,
         out.push_str(&wanted);
         out.push('\n');
     }
-    Ok(out)
+    out
 }
 
 /// 一行是不是在给 `name` 赋值（`NAME=`、`export NAME =` 都算）。
@@ -768,7 +773,7 @@ pub fn remove_env_value(
         out.push_str(l);
     }
     if !found {
-        return Err(EditError::NotFound(format!(".env 里没有 `{name}`")));
+        return Err(EditError::NotFound(format!("没有存过 `{name}`")));
     }
     Ok(out)
 }

@@ -6,10 +6,10 @@
 //!
 //! 「`status` 与 `stop` **不隐式启动服务**。」
 //!
-//! **单元里只有 `KOMO_HOME` 与 `PATH`，没有任何凭证。** `.env` 由 Gateway 自己读（§12），
+//! **单元里只有 `KOMO_HOME` 与 `PATH`，没有任何凭证。** 凭证由 Gateway 自己读（§12），
 //! 要用的时候按名解析（`ConfigHolder::secrets`）。理由有三条，每一条
 //! 单独就够：launchd 没有 `EnvironmentFile` 的等价物，只能把值逐字抄进 plist；一旦抄进去，
-//! `.env` 的热重载就失效了，旧值活到下一次重装单元为止；而进了进程环境的东西，这台
+//! 凭证的热重载就失效了，旧值活到下一次重装单元为止；而进了进程环境的东西，这台
 //! 机器上每一个子进程与每一条 `/proc/<pid>/environ` 都看得见。
 //!
 //! `PATH` 取自**写单元的那个进程**（操作者的 CLI），每次 start / restart 重写单元时随之
@@ -167,7 +167,7 @@ pub fn unit_text(
     <string>gateway</string>
     <string>--foreground</string>
   </array>
-  <!-- 只有 KOMO_HOME 与 PATH。凭证在 {home}/.env，由 Gateway 自己读取，不进本文件。
+  <!-- 只有 KOMO_HOME 与 PATH。凭证由 Gateway 自己从数据目录读取，不进本文件。
        PATH 抄自写本文件的 CLI，bash 工具的子进程继承它；每次 start / restart 重写。 -->
   <key>EnvironmentVariables</key>
   <dict><key>KOMO_HOME</key><string>{home}</string>{path_entry}</dict>
@@ -192,7 +192,7 @@ After=network.target
 
 [Service]
 Type=simple
-# 只有 KOMO_HOME 与 PATH。凭证在 {home}/.env，由 Gateway 自己读取，不进本文件。
+# 只有 KOMO_HOME 与 PATH。凭证由 Gateway 自己从数据目录读取，不进本文件。
 # PATH 抄自写本文件的 CLI，bash 工具的子进程继承它；每次 start / restart 重写。
 Environment=KOMO_HOME={home}
 {path_line}ExecStart={exe} gateway --foreground
@@ -555,7 +555,7 @@ mod tests {
                 "一次设置 + 一次注释里提到它，再多就是别处又设了一遍：{text}"
             );
             assert!(
-                text.contains("/.env，由 Gateway 自己读取，不进本文件"),
+                text.contains("凭证由 Gateway 自己从数据目录读取，不进本文件"),
                 "{text}"
             );
         }

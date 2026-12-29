@@ -4,12 +4,12 @@ import { useSyncExternalStore } from "react";
 // 弹窗本身（`settings-dialog.tsx`）渲染在 `app-shell.tsx` 里。弹窗关着时节内容不挂载，所以每次打开都重新取数、丢掉没提交的表单。
 export const SETTINGS_SECTIONS = ["general", "models", "connect", "vault"] as const;
 // 从某一类里的一行点进去的页，左上角返回那一类，左栏仍停在那一类上
-const PARENTS = { memory: "general", env: "models" } as const;
+const PARENTS = { memory: "general" } as const;
 export type SettingsCategory = (typeof SETTINGS_SECTIONS)[number];
 export type SettingsSection = SettingsCategory | keyof typeof PARENTS;
 
-export const settingsCategoryOf = (section: SettingsSection): SettingsCategory => (section === "memory" || section === "env" ? PARENTS[section] : section);
-export const settingsParentOf = (section: SettingsSection): SettingsCategory | undefined => (section === "memory" || section === "env" ? PARENTS[section] : undefined);
+export const settingsCategoryOf = (section: SettingsSection): SettingsCategory => (section === "memory" ? PARENTS[section] : section);
+export const settingsParentOf = (section: SettingsSection): SettingsCategory | undefined => (section === "memory" ? PARENTS[section] : undefined);
 
 // 旧的几节（`/settings/mcp` 一类的存量链接、桌面壳菜单传来的节名）落到现在的哪一节
 const LEGACY: Record<string, SettingsSection> = {
@@ -20,9 +20,10 @@ const LEGACY: Record<string, SettingsSection> = {
   advanced: "general",
   mcp: "connect",
   channels: "connect",
+  env: "vault",
 };
 
-/** 节名认现在的四类和两个子页，也认旧的；认不出是 `undefined`。 */
+/** 节名认现在的四类和一个子页，也认旧的；认不出是 `undefined`。 */
 export function settingsSectionOf(value: string | undefined): SettingsSection | undefined {
   if (!value) return undefined;
   if ((SETTINGS_SECTIONS as readonly string[]).includes(value) || Object.hasOwn(PARENTS, value)) return value as SettingsSection;

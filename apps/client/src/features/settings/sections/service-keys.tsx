@@ -9,108 +9,63 @@ import { errorText } from "@/lib/errors";
 import { formatList } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
-import { AddCard, FormError, KState, TextButton, TextInput } from "../controls";
-import { EditNoticeView } from "../rich";
-import { SectionHead } from "../section-head";
-import { useConfigEdit } from "../use-config-edit";
+import { FormError, Group, KState, TextButton, TextInput } from "../controls";
+import type { useConfigEdit } from "../use-config-edit";
+
+type ConfigEdit = ReturnType<typeof useConfigEdit>;
 
 /**
- * 密钥（docs/web.md §15，从「模型」最下面一行进）：`.env` 里的 API key 与其他凭证。**值只能写入，任何地方都不显示**：
+ * 保险库里「Komo 自己用」的那组（docs/vault.md §6）：模型、连接、登录要用的密钥。**值只能写入，任何地方都不显示**：
  * Gateway 的 `GET /v1/config/env` 本来就不带值，输入框都是密码框。
  */
-export function EnvSection() {
+export function ServiceKeys({ edit }: { edit: ConfigEdit }) {
   const env = useConfigEnv();
-  const edit = useConfigEdit();
-  // 正在改值的变量名 / 正在确认删除的变量名 / 添加表单是否展开
+  // 正在改值的变量名 / 正在确认删除的变量名
   const [editing, setEditing] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
-  const [adding, setAdding] = useState(false);
-
-  const head = <SectionHead title={m.settings_sec_env()} description={m.env_desc()} />;
-  if (env.isError) {
-    return (
-      <>
-        {head}
-        <BlockError message={m.env_load_error({ message: errorText(env.error) })} onRetry={() => void env.refetch()} />
-      </>
-    );
-  }
-  if (!env.data) {
-    return (
-      <>
-        {head}
-        <SkeletonRows count={4} />
-      </>
-    );
-  }
-  const vars = env.data.vars;
-  const disabled = edit.busy !== "";
 
   const saveOne = async (name: string, value: string) => {
     const ok = await edit.run(`env:${name}`, (version) => putEnv(version, [{ name, value }]), m.env_done_set({ name }));
     if (ok) setEditing(null);
   };
-  const saveMany = async (items: { name: string; value: string }[]) => {
-    const ok = await edit.run(
-      "env:new",
-      (version) => putEnv(version, items),
-      items.length === 1 ? m.env_done_set({ name: items[0].name }) : m.env_done_set_many({ count: items.length }),
-    );
-    if (ok) setAdding(false);
-  };
   const remove = async (name: string) => {
-    // 失败原因（还有谁在用它）是 Gateway 给的：写在这一节顶上的回执里，收起确认
+    // 失败原因（还有谁在用它）是 Gateway 给的：写在这一页顶上的回执里，收起确认
     await edit.run(`env-del:${name}`, (version) => deleteEnv(version, name), m.env_done_delete({ name }), { failAsNotice: true });
     setConfirming(null);
   };
 
+  if (env.isError) return <BlockError message={m.env_load_error({ message: errorText(env.error) })} onRetry={() => void env.refetch()} />;
+  if (!env.data) return <SkeletonRows count={4} />;
+  if (!env.data.vars.length) return null;
   return (
-    <>
-      {head}
-      <EditNoticeView notice={edit.notice} />
-      {vars.length > 0 && (
-        <ul className="m-0 list-none rounded-card bg-card px-5 py-1 shadow-ring max-[600px]:px-4">
-          {vars.map((variable) => (
-            <EnvRow
-              key={variable.name}
-              variable={variable}
-              editing={editing === variable.name}
-              confirming={confirming === variable.name}
-              busy={edit.busy}
-              failure={edit.failure}
-              disabled={disabled}
-              onEdit={() => {
-                setEditing(variable.name);
-                setConfirming(null);
-                edit.setFailure(null);
-              }}
-              onCancelEdit={() => setEditing(null)}
-              onSave={(value) => void saveOne(variable.name, value)}
-              onAskDelete={() => {
-                setConfirming(variable.name);
-                setEditing(null);
-              }}
-              onCancelDelete={() => setConfirming(null)}
-              onDelete={() => void remove(variable.name)}
-            />
-          ))}
-        </ul>
-      )}
-      {adding ? (
-        <AddForm busy={edit.busy === "env:new"} failure={edit.failure?.key === "env:new" ? edit.failure.text : ""} onCancel={() => setAdding(false)} onSave={(items) => void saveMany(items)} />
-      ) : (
-        <AddCard
-          onClick={() => {
-            setAdding(true);
-            setConfirming(null);
-            edit.setFailure(null);
-          }}
-        >
-          <Icon name="plus" className="size-3.5" />
-          {m.env_add()}
-        </AddCard>
-      )}
-    </>
+    <Group title={m.vault_group_komo()} hint={m.vault_group_komo_hint()}>
+      <ul className="m-0 list-none py-1">
+        {env.data.vars.map((variable) => (
+          <EnvRow
+            key={variable.name}
+            variable={variable}
+            editing={editing === variable.name}
+            confirming={confirming === variable.name}
+            busy={edit.busy}
+            failure={edit.failure}
+            disabled={edit.busy !== ""}
+            onEdit={() => {
+              setEditing(variable.name);
+              setConfirming(null);
+              edit.setFailure(null);
+            }}
+            onCancelEdit={() => setEditing(null)}
+            onSave={(value) => void saveOne(variable.name, value)}
+            onAskDelete={() => {
+              setConfirming(variable.name);
+              setEditing(null);
+            }}
+            onCancelDelete={() => setConfirming(null)}
+            onDelete={() => void remove(variable.name)}
+          />
+        ))}
+      </ul>
+    </Group>
   );
 }
 
@@ -227,7 +182,14 @@ export function parseEnvText(text: string): { name: string; value: string }[] {
     });
 }
 
-function AddForm({ busy, failure, onCancel, onSave }: { busy: boolean; failure: string; onCancel: () => void; onSave: (items: { name: string; value: string }[]) => void }) {
+/** 添加「Komo 自己用」的密钥，一次能加几个。 */
+export function AddServiceKeys({ edit, onDone }: { edit: ConfigEdit; onDone: () => void }) {
+  const busy = edit.busy === "env:new";
+  const failure = edit.failure?.key === "env:new" ? edit.failure.text : "";
+  const save = async (items: { name: string; value: string }[]) => {
+    const done = items.length === 1 ? m.env_done_set({ name: items[0].name }) : m.env_done_set_many({ count: items.length });
+    if (await edit.run("env:new", (version) => putEnv(version, items), done)) onDone();
+  };
   const next = useRef(1);
   const [pairs, setPairs] = useState<Pair[]>([{ id: 0, name: "", value: "" }]);
   const patch = (id: number, change: Partial<Pair>) => setPairs((current) => current.map((p) => (p.id === id ? { ...p, ...change } : p)));
@@ -249,11 +211,10 @@ function AddForm({ busy, failure, onCancel, onSave }: { busy: boolean; failure: 
 
   return (
     <form
-      className="mt-3 rounded-card bg-card p-4 shadow-ring max-[600px]:p-3"
       onSubmit={(event) => {
         event.preventDefault();
         const items = pairs.map((p) => ({ name: p.name.trim(), value: p.value })).filter((p) => p.name || p.value);
-        if (items.length) onSave(items);
+        if (items.length) void save(items);
       }}
     >
       {pairs.map((pair) => (
@@ -302,8 +263,8 @@ function AddForm({ busy, failure, onCancel, onSave }: { busy: boolean; failure: 
       </div>
       {failure && <FormError>{failure}</FormError>}
       <div className="mt-4 flex justify-end gap-2">
-        <Button onClick={onCancel}>{m.cancel()}</Button>
-        <Button variant="primary" type="submit" disabled={busy}>
+        <Button onClick={onDone}>{m.cancel()}</Button>
+        <Button variant="primary" type="submit" disabled={edit.busy !== ""}>
           {busy ? m.controls_saving() : m.controls_save()}
         </Button>
       </div>

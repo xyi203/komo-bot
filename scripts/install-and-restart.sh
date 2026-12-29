@@ -216,6 +216,24 @@ restore_backup() {
   fi
 }
 
+# 不认 env.sealed 的旧版本只读明文 .env：换回去之前，用现在这份二进制把密钥写回去（docs/vault.md §2）。
+# 先停服务，不然在跑的新版本一秒内又会收走。
+restore_keys() {
+  local home
+  home="$(systemctl show -p Environment --value "${unit}" 2>/dev/null | tr ' ' '\n' | sed -n 's/^KOMO_HOME=//p')"
+  home="${home:-${HOME}/.komo}"
+  { [ -f "${home}/env.sealed" ] && [ -f "${backup}/komo" ]; } || return 0
+  if "${backup}/komo" config export-env --help >/dev/null 2>&1; then return 0; fi
+  sudo -n systemctl stop "${unit}" || true
+  if (umask 077; KOMO_HOME="${home}" "${prefix}/komo" config export-env > "${home}/.env.rollback") \
+    && mv -f "${home}/.env.rollback" "${home}/.env"; then
+    echo "$(date -Is) 旧版本不认加密存放的密钥，已写回 ${home}/.env"
+  else
+    rm -f "${home}/.env.rollback"
+    echo "$(date -Is) 密钥没能写回 ${home}/.env：旧版本会缺密钥，要人手动填"
+  fi
+}
+
 # ---------------------------------------------------------------- 核对
 verify() {
   [ -d "${backup}" ] || die "没有这个备份目录：${backup}"
@@ -319,6 +337,7 @@ finish() {
   local outcome restart_ok=1
   if [ "${finish_what}" = rollback ]; then
     echo "$(date -Is) 按要求回滚到 ${backup}"
+    restore_keys
     restore_backup
     date +%s > "${backup}/restart-at"
     if sudo -n systemctl restart "${unit}" && poll; then outcome=ROLLBACK_OK; else outcome=ROLLBACK_FAILED; fi
@@ -340,6 +359,7 @@ finish() {
     else
       echo "$(date -Is) 新版本没起来，回滚"
       journal -n 30 || true
+      restore_keys
       restore_backup
       date +%s > "${backup}/restart-at"
       sudo -n systemctl restart "${unit}" || echo "$(date -Is) 回滚时 systemctl restart 也失败了"

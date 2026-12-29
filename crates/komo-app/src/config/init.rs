@@ -79,9 +79,16 @@ pub fn init_home(home: &Path) -> Result<InitReport, InitError> {
 /// 直接跑 `komo` 时用：全新的机器（没有 `config.toml`，也没有任何旧数据）就生成一份。
 /// 有旧数据却没有 `config.toml` 多半是目录指错了或文件丢了，不替人新建，返回 `None`。
 pub fn init_if_fresh(home: &Path) -> Result<Option<InitReport>, InitError> {
-    let used = ["config.toml", "durable.db", "aux.db", "bots", ".env"]
-        .iter()
-        .any(|name| home.join(name).exists());
+    let used = [
+        "config.toml",
+        "durable.db",
+        "aux.db",
+        "bots",
+        ".env",
+        super::SEALED_ENV_FILE,
+    ]
+    .iter()
+    .any(|name| home.join(name).exists());
     if used {
         return Ok(None);
     }

@@ -81,7 +81,7 @@ pub struct ConfigReloadResponse {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct ConfigModelsResponse {
-    /// `config.toml` 与 `.env` 内容的哈希；写的时候原样带回来，对不上就 409。
+    /// `config.toml` 与服务密钥内容的哈希；写的时候原样带回来，对不上就 409。
     pub version: String,
     pub providers: Vec<ProviderEntry>,
     /// 只有 completion 类。
@@ -167,7 +167,7 @@ pub struct ProviderUpsertRequest {
     /// 这个 provider 的整份模型目录：给了就按它增改、删掉目录外原来挂在它上面的模型；省略 = 不动模型。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub models: Option<Vec<ProviderModelRequest>>,
-    /// 要写进 `.env` 的 key。省略 = 不动现有的值。
+    /// 要存下的 key。省略 = 不动现有的值。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
 }
@@ -359,9 +359,9 @@ pub struct ConfigEnvResponse {
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct EnvVarEntry {
     pub name: String,
-    /// `.env` 里有这一行。没有的是配置引用了却缺的名字。
+    /// 存过这一项。没有的是配置引用了却缺的名字。
     pub in_file: bool,
-    /// `.env` 或进程环境里有非空值。
+    /// 存着的或进程环境里有非空值。
     pub set: bool,
     /// 引用它的配置项，如 `provider magpie`、`MCP linear`。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

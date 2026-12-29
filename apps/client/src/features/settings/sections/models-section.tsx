@@ -209,13 +209,13 @@ export function ModelsSection() {
   );
 }
 
-/** 密钥页的入口：服务商的密钥在各自的「编辑」里填，这里是全部，连接和技能要用的也在。 */
+/** 保险库的入口：服务商的密钥在各自的「编辑」里填，那边是全部，连接要用的也在。 */
 function EnvRow() {
   const env = useConfigEnv();
   const vars = env.data?.vars ?? [];
   const missing = vars.filter((v) => !v.set).length;
   const desc = env.isError ? errorText(env.error) : !env.data ? " " : missing ? m.about_env_count_missing({ count: vars.length, missing }) : m.about_env_count({ count: vars.length });
-  return <LinkRow title={m.settings_sec_env()} desc={desc} onClick={() => selectSettingsSection("env")} />;
+  return <LinkRow title={m.settings_sec_env()} desc={desc} onClick={() => selectSettingsSection("vault")} />;
 }
 
 function providerDotTitle(provider: ProviderEntry): string {

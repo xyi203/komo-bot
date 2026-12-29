@@ -19,6 +19,6 @@ name?: string, base_url?: string, api_backend?: string, env_key?: string, auth?:
  */
 models?: Array<ProviderModelRequest>, 
 /**
- * 要写进 `.env` 的 key。省略 = 不动现有的值。
+ * 要存下的 key。省略 = 不动现有的值。
  */
 api_key?: string, };

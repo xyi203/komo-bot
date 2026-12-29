@@ -44,7 +44,7 @@ disabled_tools   = ["delete_issue"]    # 单独关掉的工具（原名，§2.8�
 ```
 
 - `command`、`url`、`builtin` 恰好写一个（`builtin` 目前只有 `"outlook"`，§2.10）；`args` / `env` 只配 `command`，`bearer_token_env` 只配 `url`。
-- 凭证只在 `.env`。**stdio 子进程不继承 Gateway 的环境**：先清空，只放回 `PATH`、`HOME`、`USER`、
+- 凭证只在保险库「Komo 自己用」那组（本文写作 `.env` 变量，`docs/vault.md` §2）。**stdio 子进程不继承 Gateway 的环境**：先清空，只放回 `PATH`、`HOME`、`USER`、
   `LANG`、`TMPDIR`、`SHELL`，再加 `env` 列出的变量。HTTP 的 token 同理。
 - 整段**热重载即生效**（`ConfigSnapshot.mcp`，2026-10-17 起；之前在 `start_only` 里、要重启）：
   增删改服务器不用 `komo gateway restart`，见 §2.3。
@@ -90,7 +90,7 @@ oauth_scopes            = ["https://www.googleapis.com/auth/gmail.readonly"]   #
 - **预先登记的客户端**（2026-12-29）：Google、Slack 的授权服务器没有动态注册。写了 `oauth_client_id` 就跳过注册；
   secret 登录和刷新时都要带，只从 `.env` 取，不进凭证文件。发往 `accounts.google.com` 的授权地址另带
   `access_type=offline` 与 `prompt=consent`，否则拿不到 refresh token，每小时要重新登录。
-  换 secret 要先改 `.env`、再动这台服务器的配置（或重启）：配置没变的服务器不会重新取 secret。
+  换 secret 要先在保险库里改值、再动这台服务器的配置（或重启）：配置没变的服务器不会重新取 secret。
 - 登录时 rmcp 拒绝解析到保留地址的授权服务器。本机代理开了 fake-ip DNS（`198.18.0.0/15`）时，公网服务也会被拒，
   报 `is allowed for OAuth requests`；让这些域名返回真实地址，或在没有 fake-ip 的 Gateway 上登录。
 - `komo auth mcp status`：每个 `oauth = true` 的服务器一行——登录与否、过期时间、能否自动刷新；

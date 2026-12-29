@@ -117,6 +117,35 @@ async fn a_secret_is_used_by_name_and_its_value_stays_nowhere() {
     gw.stop().await;
 }
 
+/// Komo 自己用的密钥：Bot 点不了名、清单里没有，从别处读到了也遮掉。
+#[tokio::test]
+async fn komos_own_keys_cannot_be_asked_for_and_are_masked() {
+    let home = Home::new();
+    let env = home.path().join(".env");
+    std::fs::write(&env, format!("KOMO_LLM_API_KEY={VALUE}\n")).unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let copy = outside.path().join("copy");
+    std::fs::write(&copy, VALUE).unwrap();
+    let cat = format!("echo ran; cat {}", copy.display());
+    let llm = FakeLlm::new(vec![vec![
+        call_round(1, "c1", "bash", bash("echo ran", &["KOMO_LLM_API_KEY"])),
+        call_round(2, "c2", "bash", bash(&cat, &[])),
+        text_round(3, "好了"),
+    ]]);
+    let gw = home.start(llm.clone()).await;
+    let app = gw.state();
+    let secrets = app.config.secrets();
+    assert_eq!(secrets.get("KOMO_LLM_API_KEY"), Some(VALUE));
+    assert!(app.vault.list().unwrap().secrets.is_empty());
+
+    let seen = run(&gw, &llm, "k1").await;
+    assert!(seen[0].contains("Komo 自己用的密钥"), "{seen:?}");
+    assert!(seen[1].contains("［KOMO_LLM_API_KEY 已遮掉］"), "{seen:?}");
+    assert!(!seen.concat().contains(VALUE), "{seen:?}");
+    gw.stop().await;
+    assert_eq!(found_in(home.path(), VALUE), Vec::<String>::new());
+}
+
 /// 没有的、没准这个 Bot 用的，命令不跑，报错说清下一步。
 #[tokio::test]
 async fn a_bot_only_gets_what_it_was_allowed() {

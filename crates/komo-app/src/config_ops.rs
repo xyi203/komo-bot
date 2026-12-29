@@ -118,7 +118,7 @@ impl ConfigOps {
     ///
     /// **校验不过走 `ErrorBody` 的 `config_invalid`，旧快照原样保留**（§3 第 1 步）。
     pub async fn reload(&self) -> OperationResult<ConfigReloadResponse> {
-        crate::reload::reload(&self.app).await
+        crate::reload::reload_from_disk(&self.app).await
     }
 
     // ------------------------------------------------------------ 从 Web 改模型配置
@@ -448,6 +448,8 @@ impl ConfigOps {
         let holder = &self.app.config;
         // 编辑锁一直持有到重载与写回完成，别的写入者不会插进两步之间。
         let _writing = holder.edit_lock().lock().await;
+        // 收不走就不能改：留在 `.env` 里的旧值会盖过新写的。
+        holder.import_env().map_err(io_failure)?;
         let (config, env) = holder.read_texts().map_err(io_failure)?;
         if let Some(version) = version
             && crate::config::config_version(&config, &env) != version

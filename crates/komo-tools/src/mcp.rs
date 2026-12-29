@@ -69,7 +69,7 @@ const INHERITED_ENV: &[&str] = &["PATH", "HOME", "USER", "LANG", "TMPDIR", "SHEL
 
 #[derive(Debug, thiserror::Error)]
 pub enum McpError {
-    #[error("`.env` 里没有 {0}")]
+    #[error("没有存过密钥 {0}")]
     MissingSecret(String),
     #[error("还没登录：跑 `komo auth mcp login {0}`（登录完不用重启 Gateway）")]
     NotLoggedIn(String),

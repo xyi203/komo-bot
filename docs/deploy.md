@@ -32,7 +32,7 @@ komo --version
 komo init            # 写最小的 config.toml 与 0600 的 .env（不会覆盖已有的）
 ```
 
-数据目录默认 `~/.komo`（或 `KOMO_HOME`）。**状态都在这里**：`durable.db*`、`aux.db*`、`sessions/`、`runtime/`（含 `vapid.json`）、`mcp/<name>/credentials.json`、`.env`、`vault.json`。保险库的钥匙例外，在 `~/.config/komo/vault-*.key`（`docs/vault.md` §2）。
+数据目录默认 `~/.komo`（或 `KOMO_HOME`）。**状态都在这里**：`durable.db*`、`aux.db*`、`sessions/`、`runtime/`（含 `vapid.json`）、`mcp/<name>/credentials.json`、`env.sealed`、`vault.json`。解开这两个加密文件的钥匙例外，在 `~/.config/komo/vault-*.key`（`docs/vault.md` §2）。
 
 ### 1.2 config.toml 要点
 
@@ -56,7 +56,7 @@ enabled = true                      # 默认开
 # subject = "mailto:me@example.com" # 省略时用 [auth.oidc] public_url
 ```
 
-`.env` 里放模型 API key 与 `KOMO_OIDC_CLIENT_SECRET`（Pocket ID 的客户端密钥；公开客户端可不放）。改完跑 `komo config check`，**`[web]`、`[gateway]`、`[auth.oidc]`、`[push]` 都是启动期键**，改了要 `komo gateway restart`。
+`.env` 里放模型 API key 与 `KOMO_OIDC_CLIENT_SECRET`（Pocket ID 的客户端密钥；公开客户端可不放）。Gateway 一读到就加密存进 `env.sealed`，把 `.env` 清空。改完跑 `komo config check`，**`[web]`、`[gateway]`、`[auth.oidc]`、`[push]` 都是启动期键**，改了要 `komo gateway restart`。
 
 ### 1.3 systemd 示例（用户级单元，未实测）
 
@@ -166,10 +166,10 @@ MCP 授权（`oauth = true` 的服务器）走同一个公开地址：网页里�
 
 ```bash
 systemctl --user stop komo                 # 或 komo gateway stop
-cp -a ~/.komo ~/.komo.bak-$(date +%Y%m%d)  # 含 durable.db* aux.db* sessions/ runtime/ mcp/ .env vault.json
+cp -a ~/.komo ~/.komo.bak-$(date +%Y%m%d)  # 含 durable.db* aux.db* sessions/ runtime/ mcp/ env.sealed vault.json
 ```
 
-用了保险库的，把 `~/.config/komo/vault-*.key` 也备份一份，和数据目录**分开放**。没有它，备份里的密钥解不开，要重新填。
+把 `~/.config/komo/vault-*.key` 也备份一份，和数据目录**分开放**。没有它，备份里的密钥解不开，模型、连接和网页登录都不能用，要在机器上重新写 `.env`。
 Docker 镜像把钥匙放在 `/data/vault-key`，这样只挂 `/data` 也不会在换容器时丢；想分开放，另挂一个卷并设 `KOMO_VAULT_KEY_DIR`。
 
 升级：
@@ -194,6 +194,8 @@ cp ~/.local/bin/komo ~/.local/bin/komo.new      # 想留着新版就先存一份
 rm -rf ~/.komo && cp -a ~/.komo.bak-<日期> ~/.komo   # 数据也退回升级前（升级后的对话会丢）
 systemctl --user start komo
 ```
+
+只换回不认 `env.sealed` 的旧二进制（2026-12-29 之前的）时，先停 Gateway，再用新二进制把密钥写回去：`komo config export-env > ~/.komo/.env`。`scripts/install-and-restart.sh` 回滚时会自己做这一步。
 
 只回退二进制、不回退数据是否可行取决于那次升级有没有改库结构：新版只追加表与列，旧二进制通常能读，**但回填过的定时任务（`cron_jobs` → `matters`）旧版不认**，所以涉及回填的那次升级回滚要连数据一起退。网页那边回滚就是 Pages 上回到上一个部署。
 

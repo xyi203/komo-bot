@@ -191,7 +191,7 @@ impl VaultFile {
                 // 钥匙文件在开着的时候被删掉：照旧用它加密，重启后就打不开了。
                 let key = match &state.key {
                     Some((id, key)) if key_file(&self.key_dir, id).is_file() => (id.clone(), *key),
-                    _ => self.new_key()?,
+                    _ => new_key(&self.key_dir)?,
                 };
                 let sealed = seal(&key.1, name, value)?;
                 let id = key.0.clone();
@@ -231,18 +231,18 @@ impl VaultFile {
         let bytes = serde_json::to_vec_pretty(document).expect("保险库文件可序列化");
         write_private(&self.path, &bytes)
     }
+}
 
-    fn new_key(&self) -> Result<(String, [u8; KEY_LEN]), VaultError> {
-        let random = SystemRandom::new();
-        let mut key = [0u8; KEY_LEN];
-        let mut id = [0u8; 6];
-        random.fill(&mut key).map_err(|_| VaultError::Crypto)?;
-        random.fill(&mut id).map_err(|_| VaultError::Crypto)?;
-        let id: String = id.iter().map(|byte| format!("{byte:02x}")).collect();
-        create_private_dir(&self.key_dir)?;
-        write_private(&key_file(&self.key_dir, &id), &key)?;
-        Ok((id, key))
-    }
+pub(crate) fn new_key(key_dir: &Path) -> Result<(String, [u8; KEY_LEN]), VaultError> {
+    let random = SystemRandom::new();
+    let mut key = [0u8; KEY_LEN];
+    let mut id = [0u8; 6];
+    random.fill(&mut key).map_err(|_| VaultError::Crypto)?;
+    random.fill(&mut id).map_err(|_| VaultError::Crypto)?;
+    let id: String = id.iter().map(|byte| format!("{byte:02x}")).collect();
+    create_private_dir(key_dir)?;
+    write_private(&key_file(key_dir, &id), &key)?;
+    Ok((id, key))
 }
 
 fn parse(path: &Path, bytes: &[u8]) -> Result<Document, VaultError> {
@@ -258,13 +258,13 @@ fn parse(path: &Path, bytes: &[u8]) -> Result<Document, VaultError> {
     Ok(document)
 }
 
-fn key_file(dir: &Path, id: &str) -> PathBuf {
+pub(crate) fn key_file(dir: &Path, id: &str) -> PathBuf {
     // `id` 来自文件：只留十六进制，拼不出别的路径。
     let id: String = id.chars().filter(char::is_ascii_hexdigit).collect();
     dir.join(format!("vault-{id}.key"))
 }
 
-fn read_key(path: &Path) -> Option<[u8; KEY_LEN]> {
+pub(crate) fn read_key(path: &Path) -> Option<[u8; KEY_LEN]> {
     std::fs::read(path).ok()?.try_into().ok()
 }
 
@@ -273,7 +273,7 @@ fn cipher(key: &[u8; KEY_LEN]) -> LessSafeKey {
 }
 
 /// 名字作为附加数据：把一条的密文挪到另一个名字下面解不开。
-fn seal(key: &[u8; KEY_LEN], name: &str, value: &str) -> Result<String, VaultError> {
+pub(crate) fn seal(key: &[u8; KEY_LEN], name: &str, value: &str) -> Result<String, VaultError> {
     let mut nonce = [0u8; NONCE_LEN];
     SystemRandom::new()
         .fill(&mut nonce)
@@ -291,7 +291,7 @@ fn seal(key: &[u8; KEY_LEN], name: &str, value: &str) -> Result<String, VaultErr
     Ok(BASE64.encode(out))
 }
 
-fn unseal(key: &[u8; KEY_LEN], name: &str, sealed: &str) -> Option<String> {
+pub(crate) fn unseal(key: &[u8; KEY_LEN], name: &str, sealed: &str) -> Option<String> {
     let bytes = BASE64.decode(sealed).ok()?;
     let (nonce, data) = bytes.split_first_chunk::<NONCE_LEN>()?;
     let mut data = data.to_vec();
@@ -316,7 +316,7 @@ fn create_private_dir(dir: &Path) -> Result<(), VaultError> {
     })
 }
 
-fn write_private(path: &Path, bytes: &[u8]) -> Result<(), VaultError> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), VaultError> {
     let failed = |source| VaultError::Io {
         path: path.to_path_buf(),
         source,

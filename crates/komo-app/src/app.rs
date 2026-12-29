@@ -242,10 +242,12 @@ impl App {
             home.join("runtime").join("changes"),
             config.jails(),
         );
+        config.try_import_env();
         let vault = Arc::new(crate::vault::Vault::open(
             &home,
-            crate::vault::key_dir(shared_home.as_deref()),
+            crate::config::key_dir(&home),
         ));
+        vault.mask_service(&config.secrets());
         let started_at = clock.now();
         // `reloader` 要弱引用回 `App` 自己：`new_cyclic` 的闭包里只存 `Weak`，不升级，所以不会 panic。
         // 闭包里只做同步的构造（不能 `?` / `.await`）：`Base` 先于各子系统，子系统由低层到高层。
@@ -517,6 +519,7 @@ pub fn protected_paths(snapshot: &ConfigSnapshot, home: &std::path::Path) -> Vec
         home.join(AUX_DB_FILE),
         snapshot.paths.runtime_dir.clone(),
         home.join(".env"),
+        home.join(crate::config::SEALED_ENV_FILE),
         home.join(komo_store::vault::VAULT_FILE),
     ]
 }

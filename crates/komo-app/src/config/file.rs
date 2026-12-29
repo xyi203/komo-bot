@@ -583,11 +583,16 @@ pub(super) struct RetiredChannelSection {}
 
 // ---------------------------------------------------------------- 装配
 
-/// 来源文件的位置（`config.toml`、`.env` 与 `{data}/bots/*/bot.toml`）。
+/// Komo 自己用的密钥加密后的文件名（在数据目录里）。
+pub const SEALED_ENV_FILE: &str = "env.sealed";
+
+/// 来源文件的位置（`config.toml`、`.env` 与它的密文、 `{data}/bots/*/bot.toml`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sources {
     pub config: PathBuf,
     pub env: PathBuf,
+    /// 加密存着的密钥（[`super::env::EnvStore`]）。
+    pub sealed: PathBuf,
     pub bots_dir: PathBuf,
 }
 
@@ -596,12 +601,13 @@ impl Sources {
         Sources {
             config: home.join("config.toml"),
             env: home.join(".env"),
+            sealed: home.join(SEALED_ENV_FILE),
             bots_dir: home.join("bots"),
         }
     }
 
     pub fn all(&self) -> Vec<PathBuf> {
-        let mut paths = vec![self.config.clone(), self.env.clone()];
+        let mut paths = vec![self.config.clone(), self.env.clone(), self.sealed.clone()];
         paths.extend(bot_toml_files(&self.bots_dir));
         paths
     }

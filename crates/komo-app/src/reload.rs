@@ -47,10 +47,18 @@ impl ConfigReload for AppReloader {
 /// 每秒看一眼三个文件的 mtime。
 pub const POLL: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// 有人在外面改了文件：先把 `.env` 里新写的密钥收走，再重载。
+pub async fn reload_from_disk(app: &Arc<App>) -> OperationResult<ConfigReloadResponse> {
+    let _writing = app.config.edit_lock().lock().await;
+    app.config.try_import_env();
+    reload(app).await
+}
+
 /// 走一遍 §3 的四步（应用层入口）。
 pub async fn reload(app: &Arc<App>) -> OperationResult<ConfigReloadResponse> {
     match app.config.reload() {
         Ok(report) => {
+            app.vault.mask_service(&app.config.secrets());
             tracing::info!(
                 changed = report.changed.len(),
                 start_only = report.start_only.len(),
@@ -132,7 +140,7 @@ pub async fn watch(app: Arc<App>, shutdown: komo_kernel::traits::Shutdown) {
             continue;
         }
         tracing::info!("配置文件变了，重新解析");
-        let _ = reload(&app).await;
+        let _ = reload_from_disk(&app).await;
     }
 }
 
@@ -152,7 +160,7 @@ pub async fn on_sighup(app: Arc<App>, shutdown: komo_kernel::traits::Shutdown) {
             return;
         }
         tracing::info!("收到 SIGHUP，重载配置");
-        let _ = reload(&app).await;
+        let _ = reload_from_disk(&app).await;
     }
 }
 

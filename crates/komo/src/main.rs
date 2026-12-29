@@ -460,6 +460,8 @@ enum ConfigCommand {
     Check,
     /// 让 Gateway 立即重载配置；校验失败则保留旧配置并返回错误。
     Reload,
+    /// 打印 Komo 自己用的密钥，`.env` 格式的明文；换回不认密文的旧版本前用（docs/vault.md §2）。
+    ExportEnv,
 }
 
 #[derive(Subcommand)]
@@ -652,6 +654,9 @@ async fn dispatch(cli: Cli, home: &Path) -> Result<Option<String>, String> {
             };
             commands::skills(home, action).map(Some)
         }
+        Command::Config {
+            action: ConfigCommand::ExportEnv,
+        } => commands::config_export_env(home).map(Some),
         // Gateway 没在跑也要能查：配置有错时它起不来。
         Command::Config {
             action: ConfigCommand::Check,
@@ -798,6 +803,7 @@ async fn operator(command: Command, client: &komo_client::KomoClient) -> Result<
         Command::Config { action } => match action {
             ConfigCommand::Check => commands::config_check(client).await,
             ConfigCommand::Reload => commands::config_reload(client).await,
+            ConfigCommand::ExportEnv => Err("没有这条命令".into()),
         },
         Command::Mcp { action } => match action {
             McpCommand::Reconnect { servers } => commands::mcp_reconnect(client, servers).await,

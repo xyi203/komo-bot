@@ -585,6 +585,14 @@ pub fn config_check_offline(home: &Path) -> Outcome {
     Ok(out)
 }
 
+/// Bot 的命令里不给：它不该点名就拿到 Komo 自己的密钥。
+pub fn config_export_env(home: &Path) -> Outcome {
+    if env_value("KOMO_SESSION").is_some() {
+        return Err("Bot 的命令里不能导出 Komo 自己用的密钥".into());
+    }
+    komo_gateway::config::env_text(home)
+}
+
 pub async fn config_reload(client: &KomoClient) -> Outcome {
     match client.config_reload().await {
         Ok(response) => Ok(render::config_reload(&response)),

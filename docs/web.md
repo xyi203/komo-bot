@@ -285,7 +285,7 @@ TUI 与聊天渠道之外的第三个入口，给电脑上的长会话用，之�
 > - **模型**：最下面一行「服务密钥」点进子页，就是原来的环境变量。
 > - **连接**：去掉表头、方式、来源三列和「重连全部」；服务器在哪、逐个工具的开关、登录和重连，点开那一行才有。
 > - **不在界面里的**：长对话自动精简（`[compaction] enabled`）、手动重新检查配置、改 Gateway 地址（直接打开另一台的网址）、Gateway 的启动时间与往返时间（`GET /healthz`）、记忆服务的地址与条数。前两项改 `config.toml`，存盘后自动装上。
-> - **保险库**（`vault-section.tsx`，`docs/vault.md` §6）：Bot 能用的密钥，一行一个。对话里 Bot 来要密钥时是填写卡（`features/items/secret-form.tsx`）。
+> - **保险库**（`vault-section.tsx`，`docs/vault.md` §6）：两组，「Komo 自己用」（`service-keys.tsx`，原来的服务密钥页，2026-12-29 并进来）和「给 Bot 用」，一行一个。对话里 Bot 来要密钥时是填写卡（`features/items/secret-form.tsx`）。
 > - 子页（记忆、服务密钥）左上角返回所属的那一类，左栏仍停在那一类上；旧地址 `/settings/advanced`、`/settings/about` 转到通用。
 
 > **2026-12-26 起**：分成通用、模型、记忆、连接、高级五类（`settings-dialog.tsx`，旧地址 `/settings/about`、`/settings/env` 等转到高级）。左栏只有带图标的分类，去掉搜索框；右边是大标题，下面一组一张卡、一行一项（`controls.tsx` 的 `Group`）；没有顶栏，关闭按钮浮在右上角。「关于」并进「高级」，账号与设备移到「通用」，自动压缩与记忆服务移到「高级」。下面各条凡与此冲突的以此为准。

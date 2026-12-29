@@ -307,7 +307,6 @@ async fn edit_refuses_komo_s_own_state() {
 
     let home = Home::new();
     let env = home.path().join(".env");
-    let before = std::fs::read_to_string(&env).expect(".env");
     let llm = FakeLlm::new(vec![vec![
         call_round(
             1,
@@ -321,6 +320,7 @@ async fn edit_refuses_komo_s_own_state() {
         text_round(2, "写不了。"),
     ]]);
     let gateway = home.start(Arc::clone(&llm)).await;
+    let before = std::fs::read_to_string(&env).expect(".env");
     let session = gateway.open_session().await;
     let run = gateway.submit(&session, "d7-1", "改一下 .env").await.run;
     let detail = gateway.wait_terminal(&run).await;
@@ -1137,7 +1137,7 @@ async fn model_settings_are_edited_through_the_gateway_and_reloaded() {
     let proxy = after.providers.iter().find(|p| p.id == "proxy").unwrap();
     assert_eq!(proxy.env_key.as_deref(), Some("PROXY_API_KEY"));
     assert!(proxy.key_set);
-    let env = std::fs::read_to_string(home.join(".env")).unwrap();
+    let env = komo_app::config::env_text(&home).unwrap();
     assert!(env.contains("PROXY_API_KEY='sk-web-secret'"), "{env}");
     assert!(
         env.contains("KOMO_LLM_API_KEY=test-key"),
@@ -1210,7 +1210,7 @@ async fn model_settings_are_edited_through_the_gateway_and_reloaded() {
     assert_eq!(status, 200, "没人用的模型可以删：{body}");
 }
 
-/// 常用设置与环境变量：改一项热装上、白名单外 404；变量只写 `.env`，列表与响应里没有任何值，
+/// 常用设置与环境变量：改一项热装上、白名单外 404；变量加密存下，列表与响应里没有任何值，
 /// 还被引用的删不掉。
 #[tokio::test]
 async fn settings_and_env_vars_are_edited_through_the_gateway_without_values_leaking() {
@@ -1220,7 +1220,7 @@ async fn settings_and_env_vars_are_edited_through_the_gateway_without_values_lea
 
     let gateway = TestGateway::configured(&config_toml("")).await;
     let home = gateway.state().home.clone();
-    let env_file = || std::fs::read_to_string(home.join(".env")).unwrap();
+    let stored = || komo_app::config::env_text(&home).unwrap();
     let edit = |body: &str| -> ConfigEditResponse { serde_json::from_str(body).expect(body) };
 
     let (status, body) = gateway.get("/v1/config/settings").await;
@@ -1281,7 +1281,11 @@ async fn settings_and_env_vars_are_edited_through_the_gateway_without_values_lea
     assert_eq!(status, 200, "{body}");
     assert!(!body.contains("tok-web-secret"), "响应里没有值：{body}");
     let after = edit(&body);
-    assert!(env_file().contains("WEB_TOKEN='tok-web-secret'"));
+    assert!(stored().contains("WEB_TOKEN='tok-web-secret'"));
+    for file in [".env", "env.sealed"] {
+        let raw = std::fs::read_to_string(home.join(file)).unwrap();
+        assert!(!raw.contains("tok-web-secret") && !raw.contains("test-key"));
+    }
     let (_, listed) = gateway.get("/v1/config/env").await;
     assert!(
         !listed.contains("tok-web-secret") && !listed.contains("test-key"),
@@ -1313,7 +1317,7 @@ async fn settings_and_env_vars_are_edited_through_the_gateway_without_values_lea
         )
         .await;
     assert_eq!(status, 200, "{body}");
-    assert!(!env_file().contains("WEB_TOKEN"));
+    assert!(!stored().contains("WEB_TOKEN"));
 }
 
 /// 全局事件流：订阅之后，**别的会话**里 Run 的状态变化推得到（游标续传、帧里带会话），定时建、删由指纹比对推出来。

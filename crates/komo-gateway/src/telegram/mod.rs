@@ -45,7 +45,7 @@ const BACKOFF_MAX: Duration = Duration::from_secs(60);
 /// Telegram 一条消息最多 4096 个字符；留点余量给分段标记。
 const MESSAGE_CHARS: usize = 4000;
 
-/// 配好了的 bot。没配 `[telegram]`、或 `.env` 里没有 token，Gateway 就没有它。
+/// 配好了的 bot。没配 `[telegram]`、或没存 token，Gateway 就没有它。
 pub struct Telegram {
     bot: Option<Bot>,
 }
@@ -81,7 +81,7 @@ impl Telegram {
         else {
             tracing::warn!(
                 env = %telegram.token_env,
-                "配了 [telegram]，但 .env 里没有 bot token：Telegram 备用入口不开"
+                "配了 [telegram]，但没有存 bot token：Telegram 备用入口不开"
             );
             return Telegram { bot: None };
         };

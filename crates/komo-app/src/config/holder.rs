@@ -15,6 +15,7 @@ use arc_swap::ArcSwap;
 use jiff::Timestamp;
 use komo_kernel::protocol::config::{ConfigIssue, ConfigSnapshot, KeyPath, SourceFile};
 
+use super::env::EnvStore;
 use super::error::ConfigError;
 use super::file::Sources;
 use super::{LoadOptions, Loaded, check_candidate, load_config};
@@ -172,15 +173,36 @@ impl ConfigHolder {
         &self.edit
     }
 
-    /// 两份文件此刻的原文；`.env` 不存在当空串。
+    fn env(&self) -> EnvStore {
+        EnvStore::new(&self.home, &self.sources)
+    }
+
+    /// 把 `.env` 里写着的密钥加密收走，只由 Gateway 调。
+    pub fn import_env(&self) -> std::io::Result<()> {
+        if !self.env().import()? {
+            return Ok(());
+        }
+        tracing::info!(".env 里的密钥已经加密存好，不再留明文");
+        // 是自己动的文件，不算「有人改了配置」。
+        let ours = [&self.sources.env, &self.sources.sealed];
+        let mut seen = self.seen.lock().expect("锁没中毒");
+        seen.retain(|file| !ours.contains(&&file.path));
+        let fresh = self.sources.stamps().into_iter();
+        seen.extend(fresh.filter(|file| ours.contains(&&file.path)));
+        Ok(())
+    }
+
+    /// 同 [`Self::import_env`]，收不走就先用着明文的那份，不耽误启动与重载。
+    pub fn try_import_env(&self) {
+        if let Err(error) = self.import_env() {
+            tracing::warn!(%error, ".env 里的密钥没能加密收走，照旧读明文");
+        }
+    }
+
+    /// `config.toml` 的原文，和 Komo 自己用的密钥（`.env` 格式的明文，没有就是空串）。
     pub fn read_texts(&self) -> std::io::Result<(String, String)> {
         let config = std::fs::read_to_string(&self.sources.config)?;
-        let env = match std::fs::read_to_string(&self.sources.env) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(e),
-        };
-        Ok((config, env))
+        Ok((config, self.env().read()?.text))
     }
 
     /// 还没落盘的两份文本走一遍加载时的解析 + 校验。
@@ -192,8 +214,8 @@ impl ConfigHolder {
         check_candidate(&self.home, config_text, Some(env_text), &self.caps)
     }
 
-    /// 原子地写回两份文件（给了才写）：同目录临时文件 → fsync → rename → fsync 目录。
-    /// `config.toml` 保留原来的权限，`.env` 一律 0600（§3：凭证文件）。
+    /// 原子地写回（给了才写）：同目录临时文件 → fsync → rename → fsync 目录。`config.toml` 保留原来的
+    /// 权限；密钥加密写进 `env.sealed`。
     pub fn write_texts(
         &self,
         config_text: Option<&str>,
@@ -203,7 +225,7 @@ impl ConfigHolder {
             write_atomic(&self.sources.config, text, None)?;
         }
         if let Some(text) = env_text {
-            write_atomic(&self.sources.env, text, Some(0o600))?;
+            self.env().write(text)?;
         }
         Ok(())
     }

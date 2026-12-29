@@ -13,6 +13,7 @@
 //! durable::TursoStorage   durable.db：Line（串行提交线）+ blob 先落后引用
 //! db::Db ─ models/        aux.db：Turso + toasty；repos/ 是各 trait 的实现
 //! FileToolOutputStore     tool-output/<conversation>/<task>/<attempt>/
+//! sealed                  env.sealed：Komo 自己用的密钥，整份加密
 //! vault::VaultFile        vault.json：加密的密钥（`docs/vault.md`），不在数据库里
 //! ```
 
@@ -21,6 +22,7 @@ pub mod durable;
 pub mod models;
 pub mod purge;
 pub mod repos;
+pub mod sealed;
 pub mod session_dir;
 pub mod tool_output;
 pub mod vault;

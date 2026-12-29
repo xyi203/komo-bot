@@ -2,11 +2,11 @@
 
 export type EnvVarEntry = { name: string, 
 /**
- * `.env` 里有这一行。没有的是配置引用了却缺的名字。
+ * 存过这一项。没有的是配置引用了却缺的名字。
  */
 in_file: boolean, 
 /**
- * `.env` 或进程环境里有非空值。
+ * 存着的或进程环境里有非空值。
  */
 set: boolean, 
 /**

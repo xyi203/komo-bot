@@ -8,7 +8,6 @@ import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { TextButton } from "./controls";
 import { ConnectSection } from "./sections/connect-section";
-import { EnvSection } from "./sections/env-section";
 import { GeneralSection, PhoneHome } from "./sections/general-section";
 import { MemorySection } from "./sections/memory-section";
 import { ModelsSection } from "./sections/models-section";
@@ -28,7 +27,6 @@ const LABELS: Record<SettingsSection, () => string> = {
   memory: () => m.settings_sec_memory(),
   connect: () => m.settings_sec_connect(),
   vault: () => m.settings_sec_vault(),
-  env: () => m.settings_sec_env(),
 };
 
 const BODIES: Record<SettingsSection, () => ReactNode> = {
@@ -37,7 +35,6 @@ const BODIES: Record<SettingsSection, () => ReactNode> = {
   memory: () => <MemorySection />,
   connect: () => <ConnectSection />,
   vault: () => <VaultSection />,
-  env: () => <EnvSection />,
 };
 
 /**

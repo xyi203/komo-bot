@@ -44,10 +44,11 @@ pub use edit::{
     upsert_model, upsert_provider,
 };
 pub use env::{
-    HomeError, KOMO_HOME, KOMO_LISTEN, env_override, resolve_home, secrets_from_text, user_home,
+    HomeError, KOMO_HOME, KOMO_LISTEN, env_override, key_dir, resolve_home, secrets_from_text,
+    user_home,
 };
 pub use error::ConfigError;
-pub use file::{DEFAULT_LISTEN, Sources};
+pub use file::{DEFAULT_LISTEN, SEALED_ENV_FILE, Sources};
 pub use holder::{ConfigHolder, ReloadReport};
 pub use init::{
     API_KEY_VARIABLE, InitError, InitReport, config_template, env_template, init_home,
@@ -100,13 +101,38 @@ pub struct Loaded {
 pub fn load_config(options: &LoadOptions) -> Result<Loaded, ConfigError> {
     let home = env::resolve_home(options.home.as_deref())?;
     let sources = Sources::under(&home);
-    let secrets = env::load_secrets(&sources.env).map_err(|e| ConfigError::Io {
+    let env_error = |e: std::io::Error| ConfigError::Io {
         path: sources.env.clone(),
         message: e.to_string(),
-    })?;
+    };
+    let stored = env::EnvStore::new(&home, &sources)
+        .read()
+        .map_err(env_error)?;
+    let secrets = env::secrets_from_text(Some(&stored.text), &sources.env).map_err(env_error)?;
 
     let (file, unknown) = read_config(&sources.config)?;
-    assemble_checked(file, unknown, home, sources, secrets, &options.caps)
+    let mut loaded = assemble_checked(file, unknown, home, sources, secrets, &options.caps)?;
+    loaded
+        .issues
+        .extend(stored.locked.map(|reason| ConfigIssue {
+            key: KeyPath::new(SEALED_ENV_FILE),
+            severity: IssueSeverity::Warning,
+            message: format!(
+                "Komo 自己用的密钥打不开（{reason}）。把钥匙文件放回去，或把密钥重新写进 .env"
+            ),
+        }));
+    Ok(loaded)
+}
+
+/// 现在存着的全部密钥，`.env` 格式的明文：`komo config export-env` 用。
+pub fn env_text(home: &Path) -> Result<String, String> {
+    let stored = env::EnvStore::new(home, &Sources::under(home))
+        .read()
+        .map_err(|error| error.to_string())?;
+    match stored.locked {
+        Some(reason) => Err(reason),
+        None => Ok(stored.text),
+    }
 }
 
 /// 拿**还没落盘**的两份文本走一遍与 [`load_config`] 相同的解析 + 校验：Web 改配置时先过

@@ -9,7 +9,7 @@ import type { ProviderEntry } from "./ProviderEntry";
  */
 export type ConfigModelsResponse = { 
 /**
- * `config.toml` 与 `.env` 内容的哈希；写的时候原样带回来，对不上就 409。
+ * `config.toml` 与服务密钥内容的哈希；写的时候原样带回来，对不上就 409。
  */
 version: string, providers: Array<ProviderEntry>, 
 /**

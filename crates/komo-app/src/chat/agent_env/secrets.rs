@@ -67,6 +67,9 @@ impl Usable {
                         "保险库里有 {name}，但没准这个 Bot 用：请用户在设置的「保险库」里改"
                     ));
                 }
+                None if base.config.secrets().has(name) => {
+                    return Err(format!("{name} 是 Komo 自己用的密钥，命令里用不了"));
+                }
                 None => return Err(format!("保险库里没有 {name}：{next}")),
             }
         }

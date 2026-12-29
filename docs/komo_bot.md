@@ -114,6 +114,7 @@ Gateway 持有模型连接、数据库与提交线、工具环境和运行状态
 | `komo memory classify`                       | 操作者给指定 revision 定使用方式（约定 / 线索）、条件与归属，升一版；`--for <事项 id\|none>` 改挂 / 清空归属（事项要存在且未结案；带 private / off 会话被拒），`--application` 可省；存量分类用 |
 | `komo memory consolidate`                    | 离线整理（§9.8）：对已有记忆去重、取代、标冲突，不新增正文；`--scope` `--kind` `--instruction`，默认预演，`--apply` 才写 |
 | `komo memory index status/rebuild`           | 查看索引覆盖率或重建当前向量索引                                            |
+| `komo config export-env`                     | 打印 Komo 自己用的密钥，`.env` 格式的明文，给换回旧版本前用；不经 Gateway，Bot 的命令里不给（`docs/vault.md` §2） |
 | `komo init`                                  | 在数据目录（`KOMO_HOME`，默认 `~/.komo`）生成带注释的最小 `config.toml`（`default_agent` 与 `[agents.assistant]` 在最前面、一个 `[model_providers.default]` 占位、一个 completion 模型、`[models] default`、`[memory.retrieval] mode = "keyword"`——没有 embedding 时默认的 hybrid 校验不过）和权限 600 的 `.env` 模板；已有 `config.toml` **拒绝覆盖**，已有 `.env` 不碰。打印下一步：运行 `komo`，在网页里填 API key。不经 Gateway。**2026-12-26 起**直接运行 `komo` / `komo web` 时，全新的数据目录（没有 `config.toml`，也没有旧数据）会自动做这一步；有旧数据却缺 `config.toml` 的不替人新建 |
 | `komo config check`                          | 校验各模型、effort、向量参数及其他配置；旧配置里留着的退役键（`[channels.*]` 等）每个报一条警告；只读，不改变运行中的 Gateway。数据目录里还留着 `policy.toml` 时报一句"已不再使用，可以删掉"（§7）。本机 Gateway 没在跑时直接校验磁盘上的文件（2026-12-26） |
 | `komo config reload`                         | 让 Gateway 立即重载配置（等价于文件保存后的自动重载或 `SIGHUP`）；校验失败则保留旧配置并返回错误 |
@@ -140,6 +141,8 @@ Gateway 对数据目录持有进程锁。多个 CLI 同时启动时，只允许�
 
 **就绪也不等模型探测。** §9.5 那一次"省略 `dimensions` 时先探一次维度"同样是网络 I/O，同样排在"Gateway 就绪"**之后**的后台：端点慢、或者在收连接却不回话时，这一次探测要等满模型超时（本机实测一个只收不回话的端点 = 120s），压在就绪前面就是 `komo gateway restart` 看上去卡住。探测落定前检索这一侧按 §9.4 如实降级——hybrid 走关键词并带降级说明，vector-only 报**不可用**；**不是** `VectorUnconfigured`：配了 alias 只是后端还没在手上，那是"这一刻不通"，不是"配置错了"。探到维度就把向量后端装上，同一台实例的向量臂立刻可用；探不到就一直空着，与端点本来就不通时同一个行为。
 
+**密钥加密存放（2026-12-29）。** Komo 自己用的密钥加密存在 `env.sealed`，`.env` 只是投递口：Gateway 启动和重载时把里面有值的行收走。本文其余地方说「`.env` 里的变量」，指的都是这份解开后的内容加上 `.env` 里还没收走的行。规则在 `docs/vault.md` §2。
+
 **配置热重载。** `config.toml`、`.env` 改了不用重启 Gateway（`policy.toml` 2026-10-11 起不再读，文件还在时启动日志与 `komo config check` 报一句，§7）。三个触发方式落到同一个函数：文件 mtime 变化（每秒轮询一次，不引入 inotify 依赖，编辑器的临时文件与原子替换都覆盖到）、`komo config reload`、`SIGHUP`。流程固定：
 
 1. 重新解析两个文件成一份**完整的**新快照，跑与 `komo config check` 相同的校验；任何错误 → 旧快照原样保留，错误写日志，重载命令返回该错误。**校验不过的配置永远不会被装上**，哪怕只错一个键。
@@ -151,12 +154,12 @@ Gateway 对数据目录持有进程锁。多个 CLI 同时启动时，只允许�
 
 重载事件带新旧快照的差异（键名，不带值，凭证更不带）写进 Gateway 日志；`komo doctor` 显示当前生效配置的加载时间与来源文件 mtime，两者不一致就是"文件改了但没装上"，把上一次校验错误一并印出来。
 
-**从 Web 改模型配置（2026-10-29，认可）。** 文件仍是唯一的配置权威，Web 客户端改的也是同一个文件：Gateway 代写 `config.toml` 与 `.env`，写完走上面同一个重载函数。先只开放模型这一组——`[model_providers.<id>]`、completion 类的 `[model.<alias>]` 与 `[models] default`；Agent、记忆等其余各节仍只能编辑文件。（2026-11-14 起 MCP 的整台 / 逐个工具开关也能从 Web 写，同一套写法但不带 `version`，见 `docs/mcp.md` §2.8。）
+**从 Web 改模型配置（2026-10-29，认可）。** 文件仍是唯一的配置权威，Web 客户端改的也是同一个文件：Gateway 代写 `config.toml` 与 `env.sealed`，写完走上面同一个重载函数。先只开放模型这一组——`[model_providers.<id>]`、completion 类的 `[model.<alias>]` 与 `[models] default`；Agent、记忆等其余各节仍只能编辑文件。（2026-11-14 起 MCP 的整台 / 逐个工具开关也能从 Web 写，同一套写法但不带 `version`，见 `docs/mcp.md` §2.8。）
 
 - **读**：`GET /v1/config/models` 返回文件里写着的 provider 与模型（不是展开后的快照：看到的就是要改的），每个 provider 带"凭证在不在"（`env_key` 指向的变量在当前 `.env` / 进程环境里有没有值、`auth = "chatgpt"` 不用变量），**不返回任何凭证值**；另带一个 `version`（`config.toml` 与 `.env` 内容的哈希）。
 - **写**：provider 与模型的增、改、删，改默认模型。每次写都带读到的 `version`，文件此刻的哈希对不上（有人在编辑器里改过、或另一个窗口先写了）就 409，什么都不写。
-- **先校验后落盘**：Gateway 用 `toml_edit` 在原文上改（注释、空行、键序原样保留），把改后的文本连同 `.env` 交给与加载**同一个**解析 + 校验函数；有错误就 422 带问题清单，文件一个字节不动。通过后原子写（同目录临时文件 → fsync → rename → fsync 目录），`.env` 保持 0600，然后调用重载；重载若仍失败（两次之间文件被外部改了）就把两份文件写回改前的内容并报错。同一时刻只有一个写在进行。
-- **API key 只写进 `.env`**：provider 表单里填的 key 写成 `env_key` 指向的那一行（provider 没写 `env_key` 时用 `<ID 大写，非字母数字换成 _>_API_KEY` 并写回 provider），值用单引号原样保存（含单引号或换行的拒绝）；留空 = 不动现有的值。`config.toml` 里不出现凭证，日志、重载报告、响应都只出键名。
+- **先校验后落盘**：Gateway 用 `toml_edit` 在原文上改（注释、空行、键序原样保留），把改后的文本连同 `.env` 交给与加载**同一个**解析 + 校验函数；有错误就 422 带问题清单，文件一个字节不动。通过后原子写（同目录临时文件 → fsync → rename → fsync 目录），`env.sealed` 是 0600，然后调用重载；重载若仍失败（两次之间文件被外部改了）就把两份文件写回改前的内容并报错。同一时刻只有一个写在进行。
+- **API key 只写进 `env.sealed`**：provider 表单里填的 key 写成 `env_key` 指向的那一行（provider 没写 `env_key` 时用 `<ID 大写，非字母数字换成 _>_API_KEY` 并写回 provider），值用单引号原样保存（含单引号或换行的拒绝）；留空 = 不动现有的值。`config.toml` 里不出现凭证，日志、重载报告、响应都只出键名。
 - **删除有守卫**：还有模型引用的 provider、作为 `[models] default` 的模型、被 `[memory] model` 或某个 Agent 的 `model` 指着的模型，删除 409 并列出引用方。
 - 这几条接口与 `confirm` / `classify` 一样是操作者那一侧（回环 + bearer），不是对 Agent 的硬边界（§7 没有 Policy）。
 - **实现（2026-10-29）。** kernel `protocol::http` 的 `ConfigModelsResponse` / `ProviderEntry` / `ConfigModelEntry` / `ProviderUpsertRequest` / `ModelUpsertRequest` / `DefaultModelRequest` / `ConfigVersionRequest` / `ConfigEditResponse`；runtime `config::edit`（纯文本进、纯文本出：`models_view`、`upsert_provider`、`remove_provider`、`upsert_model`、`remove_model`、`set_default_model`、`set_env_value`、`config_version`）、`config::check_candidate`（与 `load_config` 共用 `assemble_checked`，不碰磁盘）、`env::secrets_from_text`、`ConfigHolder::{edit_lock, read_texts, check_texts, write_texts}`；gateway `http::config` 的六个 handler 共用一个 `edit`（锁 → 比版本 → 改 → 校验 → 原子写 → `reload::reload`，重载失败写回原文）。provider 表单的 `api_backend` 下拉只给 `responses` / `chat_completions` / `anthropic_messages`。测试：runtime `config::edit::tests` 十条（保留注释与键序、凭证只进 `.env`、变量名推导与旧拼法、`auth` 与 key 互斥、引用守卫、`.env` 就地替换与单引号原样）、`holder::tests::edited_texts_are_checked_before_they_touch_the_disk`（校验不碰文件、写后重载、`.env` 仍 0600）；gateway `service::tests::model_settings_are_edited_through_the_gateway_and_reloaded`（读 → 建 provider → 挂模型 → 改默认逐步热装上，旧版本 409、校验不过 422 且文件不动、在用的删不掉、响应里没有凭证值）。另在临时数据目录起一个前台 Gateway，经 Web 设置页真实走了一遍添加 provider（带 key）、添加模型、改默认、删默认模型被拒，核对了两份文件；没有碰真实的 `~/.komo`。`cargo test --workspace`：2519 通过、0 失败、12 忽略；`cargo fmt --check` 通过；`cargo tree -d` 里 toml 一族没有多出版本。未做：没装二进制、正在跑的 Gateway 还是旧版本，所以 5180 那份网页的模型一节在装上之前读不到。
@@ -565,7 +568,7 @@ project_files = false              # 省略 = true
 
 ### 7.2 唯一的硬限制：不写 komo 自己的状态
 
-`write` / `edit`（含 `then_run` 的改动那一步）在 `prepare` 里拒绝目标落在 komo 自己的状态里：数据目录下的 `sessions/`、`durable.db*`、`aux.db*`、`runtime/`、`.env`（2026-10-25 起新库；留在盘上的旧 `state.db*` 不再被打开，名单里仍保留它，别让手滑改了留着的旧数据）。拒绝是 `ToolError::Denied`，结果状态 `denied`，理由点名那条路径并指向 §8.10（会话只有 `komo session delete/purge` 一条删法）。名单由 Gateway 算好经 `ToolContext` 传入，kernel 不读机器路径。
+`write` / `edit`（含 `then_run` 的改动那一步）在 `prepare` 里拒绝目标落在 komo 自己的状态里：数据目录下的 `sessions/`、`durable.db*`、`aux.db*`、`runtime/`、`.env`、`env.sealed`、`vault.json`（2026-10-25 起新库；留在盘上的旧 `state.db*` 不再被打开，名单里仍保留它，别让手滑改了留着的旧数据）。拒绝是 `ToolError::Denied`，结果状态 `denied`，理由点名那条路径并指向 §8.10（会话只有 `komo session delete/purge` 一条删法）。名单由 Gateway 算好经 `ToolContext` 传入，kernel 不读机器路径。
 
 这条留下来的理由：`durable.db` 是唯一权威、Session 目录里是它引用的 blob（§8.2），模型一次手滑改了它们，坏的是 komo 自己的恢复能力——库没了或 blob 对不上，§8.4 那张表无从判起。别的写入坏了是用户的文件，这一类坏了是 komo 自己失忆。
 
@@ -948,7 +951,8 @@ Cron Job 有一个 `command: Option<String>` 字段，与 `prompt` 二选一（�
 ```text
 ~/.komo/
 ├── config.toml          # 行为配置：模型、渠道的 allow_from / home_chat / allow_tenant 等
-├── .env                 # 凭证：飞书 app secret、Telegram bot token、模型 key
+├── env.sealed           # Komo 自己用的密钥，整份加密（docs/vault.md §2）；钥匙在数据目录外面
+├── .env                 # 投递口：写在这里的密钥会被收进 env.sealed
 ├── durable.db           # Turso（WAL）；会话内容、Run / 调用状态、可变状态、生命周期的唯一权威（§8.2）
 ├── aux.db               # Turso + toasty；投递记录、Cron、Memory 与它们的索引
 ├── sessions/
@@ -972,7 +976,7 @@ Session 内容以目录为单位管理和归档，不再使用顶层 tool-output
 
 数据目录可通过配置或 KOMO_HOME 改变。配置项中的相对路径按配置文件所在目录解析；entry 与 `output.json` 中的 blob 引用统一按对应 Session 目录解析。每个实例独占自己的数据库（`durable.db`、`aux.db`）；Turso 对 db 文件持进程独占锁，文件放在运行机器的本地磁盘，不能作为多机器共享数据库。
 
-备份要同时覆盖 `durable.db`（连同 `-wal`，建议 `VACUUM INTO` 快照）、`aux.db`（连同 `-log`）和各 Session 目录里被引用的 blob（`tool-output/`、`artifacts/`）：blob 先于引用写入，所以先取库快照、再拷目录，不会出现引用指向还没拷到的文件的相反情形；不能只备份 `durable.db`，也不能把不同时间点的库和目录随意拼接。`komo session export` 另给每个会话一份 pi v3 JSONL（带 blob 引用）作可读备份。渠道的身份匹配（`allow_from` / `home_chat`）不在数据库，备份 config.toml 与 .env 即可。旧 `state.db*` 与 `sessions/*/events.jsonl` 若还留在盘上，新版本不读，要不要留自己决定。
+备份要同时覆盖 `durable.db`（连同 `-wal`，建议 `VACUUM INTO` 快照）、`aux.db`（连同 `-log`）和各 Session 目录里被引用的 blob（`tool-output/`、`artifacts/`）：blob 先于引用写入，所以先取库快照、再拷目录，不会出现引用指向还没拷到的文件的相反情形；不能只备份 `durable.db`，也不能把不同时间点的库和目录随意拼接。`komo session export` 另给每个会话一份 pi v3 JSONL（带 blob 引用）作可读备份。渠道的身份匹配（`allow_from` / `home_chat`）不在数据库，备份 config.toml、env.sealed 和它的钥匙（`docs/deploy.md` §6）即可。旧 `state.db*` 与 `sessions/*/events.jsonl` 若还留在盘上，新版本不读，要不要留自己决定。
 
 ## 13. 通信、技术栈与项目结构
 
@@ -1020,7 +1024,7 @@ CLI 通过 HTTP 发命令，通过 SSE 观察运行。Gateway 内部采用函数
 | GET /v1/config/check             | 当前配置的校验结果（与热重载同一个函数）       |
 | POST /v1/config/reload           | 热重载；校验不过 422 并保留原配置               |
 | GET /v1/config/models            | 文件里写着的 provider、completion 模型与默认模型，另列只读的 embedding 模型；每个 provider 带凭证在不在，不带值；带 `version`（§3「从 Web 改模型配置」） |
-| PUT /v1/config/model-providers/{id} | 新建或整份改一个 provider（含显示名称 `name`）；可带 API key（只写 `.env`）；可带 `rename` 改名（同步改挂在它上面的模型）；可带 `models` 整份写它的模型目录（目录外的同类模型删掉，引用守卫照常）；带 `version`，对不上 409，校验不过 422 不落盘 |
+| PUT /v1/config/model-providers/{id} | 新建或整份改一个 provider（含显示名称 `name`）；可带 API key（只写 `env.sealed`）；可带 `rename` 改名（同步改挂在它上面的模型）；可带 `models` 整份写它的模型目录（目录外的同类模型删掉，引用守卫照常）；带 `version`，对不上 409，校验不过 422 不落盘 |
 | POST /v1/config/provider-models | 用给的地址、协议、key（或已有 provider 的）问 provider 有哪些模型，交回 id 列表；不写任何东西 |
 | DELETE /v1/config/model-providers/{id} | 删 provider；还有模型引用它 409 |
 | PUT /v1/config/models/{alias}    | 新建或整份改一个 completion 模型 |
@@ -1029,9 +1033,9 @@ CLI 通过 HTTP 发命令，通过 SSE 观察运行。Gateway 内部采用函数
 | GET /v1/config/settings          | 常用设置白名单：每项的种类、文件里写的值、生效值、选项或范围；带 `version`（§3「从 Web 改常用设置与环境变量」） |
 | PUT /v1/config/settings/{key}    | 改一项常用设置，`value: null` 删掉回默认；不在白名单 404 |
 | GET /v1/config/env               | `.env` 里的变量名与配置引用却缺的名字：在不在文件、有没有值、谁在用；不返回任何值 |
-| PUT /v1/config/env               | 一次设一批变量（只写 `.env`）|
+| PUT /v1/config/env               | 一次设一批变量（只写 `env.sealed`）|
 | DELETE /v1/config/env/{name}     | 删一个变量；还被引用 409 |
-| PUT /v1/config/embedding-models/{alias} | 新建或整份改一个 embedding 模型项；可带 API key（只写 `.env`）；可带 `rename` 改名（同步改 `[memory] embedding`）（§3「从 Web 加改向量模型」） |
+| PUT /v1/config/embedding-models/{alias} | 新建或整份改一个 embedding 模型项；可带 API key（只写 `env.sealed`）；可带 `rename` 改名（同步改 `[memory] embedding`）（§3「从 Web 加改向量模型」） |
 | DELETE /v1/config/embedding-models/{alias} | 删 embedding 模型项；记忆在用 409 |
 | GET /v1/mcp                      | 每台 MCP 服务器此刻的状态、传输方式与最近一次握手列出的工具；不等握手、不重连（§3「Web 看 MCP 服务器与向量模型」） |
 | POST /v1/mcp/reconnect           | 点名的 MCP 服务器（空 = 全部）断开重连，等握手完交回各自状态；名字不在配置里 400（`docs/mcp.md` §2.5） |

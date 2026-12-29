@@ -106,7 +106,7 @@ pub fn lost_credentials(previous: &ConfigSnapshot, next: &ConfigSnapshot) -> Vec
             Some(error(
                 &format!("model.{alias}.api_key_env"),
                 format!(
-                    "`{name}` 在 .env / 环境里没有值了，而这个模型正在用它；凭证只放 .env，config.toml 里写变量名"
+                    "`{name}` 没有值了，而这个模型正在用它；密钥在「设置 › 保险库」里填，config.toml 里只写变量名"
                 ),
             ))
         })
@@ -411,7 +411,7 @@ fn check_model(
             if model.api_key_env.trim().is_empty() {
                 issues.push(error(
                     &format!("{key}.api_key_env"),
-                    "要写凭证所在的**变量名**（凭证本身放 .env）",
+                    "要写凭证所在的**变量名**，不是凭证本身",
                 ));
             } else if !snapshot.credentials.contains_key(&model.api_key_env) {
                 // 只是警告：还没填密钥时 Gateway 也要起得来，好让人在网页里填。原来有值、重载后没了的

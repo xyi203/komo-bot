@@ -122,6 +122,8 @@ export type { LookAroundFrequency } from "./LookAroundFrequency";
 export type { LookAroundSetRequest } from "./LookAroundSetRequest";
 export type { ManualCronRunResponse } from "./ManualCronRunResponse";
 export type { McpExposure } from "./McpExposure";
+export type { McpIssue } from "./McpIssue";
+export type { McpIssueKind } from "./McpIssueKind";
 export type { McpReconnectRequest } from "./McpReconnectRequest";
 export type { McpReconnectResponse } from "./McpReconnectResponse";
 export type { McpServerState } from "./McpServerState";

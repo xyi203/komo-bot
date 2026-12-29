@@ -221,6 +221,16 @@ Web 设置页要一张服务器表，而不是"点重连才看得到状态"。`G
 `adopt` 时记下，重连连上时换成新的那份；没连上过就是空的。变量名不返回；命令参数与 URL 在
 2026-11-14 起作为 `endpoint` 返回（URL 去掉账号与查询串），见 §2.8（`docs/komo_bot.md` §3「Web 看 MCP 服务器与向量模型」）。
 
+**连不上的原因**（2026-12-30，`komo-tools/src/mcp_issue.rs`）：`failed` 时多一个 `issue`——`kind`（缺密钥、程序起不来、到不了、
+超时、403、别的 HTTP 错误、凭证用不了、其他）、`status`、`reason`（服务方或系统的原话，至多 400 字）、`link`（原话里第一个 https 链接）。
+网页按 `kind` 用界面语言说原因和下一步，原话另起一行；`detail` 是同一件事的一句中文，给命令行和模型。rmcp 的类型名、整段响应正文
+都不往外给。
+- **403 却没说原因**：Google 的 API 没启用时，`tools/list` 的 403 正文是整份工具清单，只有 `tools/call` 才说"没启用，去哪里开"。所以
+  列工具被 403 又找不到原因时，空着参数调一个工具问（`ask_why_forbidden`）：只碰配置 `read_only` 里点名、又没关掉的，至多 3 个，每个
+  5 秒；没有这样的工具就不调，照实说没给原因。
+- **登录发不起来**（`POST /v1/mcp/{name}/oauth/start`）：正文是最外层的话加最底层的原因，网页原样显示，不再换成"Gateway 出错了"。
+- 测试：`komo-gateway/tests/mcp/issue.rs`、`mcp_issue::tests`、`apps/client/src/features/settings/mcp-issue.test.ts`。
+
 ### 2.7 手动断开：`POST /v1/mcp/disconnect`（2026-10-30）
 
 设置页的服务器详情里"断开连接"。请求同重连（`{"servers": [...]}`，空 = 全部；名字不在配置里 400，一台也不动），交回断开后的状态。断开 = 放掉会话（stdio 子进程在最后一个在途调用返回后退出），停在新状态 `disconnected`：后台不再隔一阵重连，调用也不当场重连，直接报"已手动断开，这次调用没有执行"并指出怎么重连。工具名照旧挂着（下一条 Run 还看得见，调了得到那句原因），不撤下——撤下要动已受理 Run 的工具面。重连（`POST /v1/mcp/reconnect` 或 `komo mcp reconnect`）把它带回正常的连接流程。只在内存里，不写配置：Gateway 重启、或配置重载换掉这台服务器后照常连上；要长期不用用 §2.8 的持久关闭（`enabled = false`）。`McpServerState` 多一个 `disconnected`（CLI 的 `komo mcp` 列表写"已断开"）。测试 `mcp::tests::disconnect_stays_down_until_reconnected`。

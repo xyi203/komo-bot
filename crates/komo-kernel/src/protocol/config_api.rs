@@ -407,6 +407,68 @@ pub struct McpServerStatus {
     pub detail: Option<String>,
 }
 
+/// 一台服务器连不上的原因：种类由客户端按界面语言说成人话，`reason` 是服务方或系统的原话（不翻译）。
+/// `Display` 是给命令行、日志与模型看的一句中文。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields))]
+pub struct McpIssue {
+    pub kind: McpIssueKind,
+    /// 服务器回的 HTTP 状态码。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    /// 原话，已截短；`missing_secret` 时是密钥的名字。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// 原话里的第一个 https 链接（例如去哪里启用这个 API）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum McpIssueKind {
+    /// 配置里点名的密钥没存过。
+    MissingSecret,
+    /// 本机进程起不来。
+    Spawn,
+    /// 网络上到不了：域名解析不了、连接被拒。
+    Unreachable,
+    Timeout,
+    /// 403：认得出你是谁，但不让用。
+    Forbidden,
+    /// 别的 HTTP 错误状态。
+    Http,
+    /// OAuth 凭证用不了（不是"还没登录"，那个是 `needs_auth` 状态）。
+    Auth,
+    Other,
+}
+
+impl std::fmt::Display for McpIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let status = self.status.map(|status| format!("（HTTP {status}）"));
+        let status = status.as_deref().unwrap_or_default();
+        match self.kind {
+            McpIssueKind::MissingSecret => f.write_str("没有存过密钥")?,
+            McpIssueKind::Spawn => f.write_str("程序起不来")?,
+            McpIssueKind::Unreachable => f.write_str("连不到服务器")?,
+            McpIssueKind::Timeout => f.write_str("等太久没连上")?,
+            McpIssueKind::Forbidden => write!(f, "服务器拒绝访问{status}")?,
+            McpIssueKind::Http => write!(f, "服务器返回错误{status}")?,
+            McpIssueKind::Auth => f.write_str("登录凭证用不了")?,
+            McpIssueKind::Other => f.write_str("连接没成功")?,
+        }
+        match (&self.reason, self.kind) {
+            (Some(reason), _) => write!(f, "：{reason}"),
+            (None, McpIssueKind::Forbidden) => {
+                f.write_str("，没说原因；多半是服务没启用，或账号没有权限")
+            }
+            (None, _) => Ok(()),
+        }
+    }
+}
+
 /// `POST /v1/mcp/reconnect`：点名的 MCP 服务器断开重连（`docs/mcp.md` §2.5）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -445,6 +507,9 @@ pub struct McpServerView {
     pub state: McpServerState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// `failed` 时的原因，拆开给客户端按界面语言显示；`detail` 是同一件事的一句中文。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<McpIssue>,
     pub transport: McpTransportKind,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(feature = "ts", ts(as = "Option<bool>"))]

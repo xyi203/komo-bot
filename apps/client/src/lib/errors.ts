@@ -2,6 +2,15 @@ import { isApiError } from "@komo/api";
 import { m } from "@/paraglide/messages.js";
 
 /**
+ * 同 `errorText`，但 Gateway 说了具体原因就用它的原话：给"原因就是全部信息"的地方用（MCP 登录发不起来），
+ * 那里只说"Gateway 出错了"等于没说。
+ */
+export function errorReason(error: unknown): string {
+  if (isApiError(error) && error.status !== 0 && (error.code === "internal" || error.code === "invalid_request") && error.message) return error.message;
+  return errorText(error);
+}
+
+/**
  * 界面上显示的错误文字：按 `code` 映射成译文；不认识的 `code` 回落到 Gateway 原样给的 `message`
  * （那句话是机器返回的，不翻译，docs/clients.md D9）。
  */

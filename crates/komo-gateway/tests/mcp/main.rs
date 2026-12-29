@@ -168,6 +168,7 @@ async fn mounted(gw: &Gw) -> Vec<String> {
 }
 
 mod durable;
+mod issue;
 mod outlook;
 mod switches;
 mod web_auth;

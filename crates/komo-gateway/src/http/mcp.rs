@@ -14,6 +14,7 @@ use komo_kernel::protocol::http::{
     EnabledRequest, ErrorCode, McpReconnectRequest, McpReconnectResponse, McpServersResponse,
 };
 use komo_tools::mcp_auth::{self, WebAuthorizationSession};
+use komo_tools::mcp_issue;
 use komo_tools::outlook;
 
 use jiff::{SignedDuration, Timestamp};
@@ -237,8 +238,11 @@ pub async fn oauth_start(
         mcp_auth::RegisteredClient::resolve(client, &secrets)
             .map_err(|error| ApiFailure::invalid(error.to_string()))
     };
-    let failed =
-        |error: String| ApiFailure::new(ErrorCode::Internal, format!("发起授权失败：{error}"));
+    // 网页会接在"登录没发起："后面原样显示，所以只给原因
+    let failed = |error: String| {
+        tracing::warn!(server = %name, %error, "MCP 登录没发起");
+        ApiFailure::new(ErrorCode::Internal, error)
+    };
     let (session, authorization_url, state) = match &config.transport {
         McpTransport::Outlook { client, tenant } => {
             let client = resolve(Some(client))?.expect("给了客户端");
@@ -257,7 +261,7 @@ pub async fn oauth_start(
             let session =
                 mcp_auth::begin_session(url, &path, &redirect_uri, client.as_ref(), oauth_scopes)
                     .await
-                    .map_err(|error| failed(error.to_string()))?;
+                    .map_err(|error| failed(mcp_issue::reason(&error)))?;
             let url = session.auth_url.clone();
             let state = mcp_auth::authorization_state(&url)
                 .ok_or_else(|| failed("授权地址里没有 state，无法对回调".into()))?;

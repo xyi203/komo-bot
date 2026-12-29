@@ -10,6 +10,7 @@ pub mod jail;
 pub mod limits;
 pub mod mcp;
 pub mod mcp_auth;
+pub mod mcp_issue;
 mod mcp_oauth_http;
 pub mod outlook;
 pub mod recovery;

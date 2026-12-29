@@ -6,10 +6,11 @@ import { Icon } from "@/components/icon";
 import { BlockError, SkeletonRows } from "@/components/page";
 import { Spinner } from "@/components/spinner";
 import { Button } from "@/components/ui/button";
-import { errorText } from "@/lib/errors";
+import { errorReason, errorText } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { FormError, Group, Hint, KState, Panel, Pill, Segmented, Switch, Tag } from "../controls";
+import { issueLink, issueReason, issueText } from "../mcp-issue";
 import { SectionHead } from "../section-head";
 
 type Tab = "tools" | "skills";
@@ -130,7 +131,7 @@ function ToolsTable() {
       setLogin({ name: server.name, from: server.state });
     } catch (error) {
       // 没配 public_url 等：Gateway 的原话
-      setFailure({ key: server.name, text: m.mcp_login_failed({ message: errorText(error) }) });
+      setFailure({ key: server.name, text: m.mcp_login_failed({ message: errorReason(error) }) });
     }
   };
 
@@ -206,6 +207,7 @@ function ServerRows({
 }) {
   const tools = server.tools ?? [];
   const enabledTools = tools.filter((tool) => tool.enabled).length;
+  const link = server.issue ? issueLink(server.issue) : null;
   // 整台关着时也能展开看工具（开关置灰）：关着的服务器不连，没有工具列表可看就不给展开
   const expandable = tools.length > 0 || (server.enabled && server.state !== "connected");
   const exposureTag = (exposure: string): ReactNode => (exposure === server.exposure ? null : <Tag className="ml-0">{exposureText(exposure)}</Tag>);
@@ -238,6 +240,16 @@ function ServerRows({
           {server.description && <p className="text-label leading-5 text-muted">{server.description}</p>}
           {server.state === "needs_auth" ? (
             <Hint>{m.mcp_needs_auth_hint()}</Hint>
+          ) : server.issue ? (
+            <>
+              <Hint bad>{issueText(server.issue)}</Hint>
+              {issueReason(server.issue) && <p className="mt-1 text-small leading-5 text-muted [overflow-wrap:anywhere]">{issueReason(server.issue)}</p>}
+              {link && (
+                <a href={link.href} target="_blank" rel="noopener noreferrer" className="mt-1 inline-block text-label text-primary underline">
+                  {m.mcp_issue_link({ host: link.host })}
+                </a>
+              )}
+            </>
           ) : server.detail ? (
             <Hint bad>{server.detail}</Hint>
           ) : null}

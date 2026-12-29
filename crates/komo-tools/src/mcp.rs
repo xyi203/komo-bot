@@ -29,7 +29,8 @@ use komo_kernel::traits::Tool;
 
 use komo_kernel::protocol::config::{McpExposure, McpServerConfig, McpTransport};
 use komo_kernel::protocol::http::{
-    McpServerState, McpServerStatus, McpServerView, McpToolView, McpTransportKind,
+    McpIssue, McpIssueKind, McpServerState, McpServerStatus, McpServerView, McpToolView,
+    McpTransportKind,
 };
 use komo_kernel::types::tool::{ToolExposure, ToolNamespace};
 use rmcp::model::{CallToolRequestParams, CallToolResult, JsonObject, ProtocolVersion};
@@ -61,6 +62,9 @@ pub const RETRY_FIRST: Duration = Duration::from_secs(5);
 /// 后台重连间隔的上限：服务器起来之后至多这么久工具就挂得上。
 pub const RETRY_MAX: Duration = Duration::from_secs(60);
 
+/// 问 403 原因的那次调用最多等这么久。
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// 模型侧工具名的长度上限（OpenAI 的 function name 是 64）。
 const MAX_TOOL_NAME: usize = 64;
 
@@ -80,10 +84,9 @@ pub enum McpError {
     AuthRequired(String),
     #[error("起不来：{0}")]
     Spawn(String),
-    #[error("握手失败：{0}")]
-    Handshake(String),
-    #[error("列不出工具：{0}")]
-    ListTools(String),
+    /// 握手没成，或连上了却列不出工具。
+    #[error("{0}")]
+    Failed(McpIssue),
     #[error("{}s 内没连上", CONNECT_TIMEOUT.as_secs())]
     Timeout,
 }
@@ -92,6 +95,20 @@ impl McpError {
     /// 要人登录才好得了：重试没有用，等凭证文件变了再连。
     fn needs_login(&self) -> bool {
         matches!(self, McpError::NotLoggedIn(_) | McpError::AuthRequired(_))
+    }
+
+    fn into_issue(self) -> McpIssue {
+        use crate::mcp_issue::issue;
+        match self {
+            McpError::Failed(issue) => issue,
+            McpError::MissingSecret(name) => issue(McpIssueKind::MissingSecret, Some(&name)),
+            McpError::Spawn(error) => issue(McpIssueKind::Spawn, Some(&error)),
+            McpError::Timeout => issue(McpIssueKind::Timeout, None),
+            McpError::Auth(error) | McpError::AuthRequired(error) => {
+                issue(McpIssueKind::Auth, Some(&error))
+            }
+            McpError::NotLoggedIn(_) => issue(McpIssueKind::Auth, Some(&self.to_string())),
+        }
     }
 }
 
@@ -180,7 +197,7 @@ async fn connect_inner(
                 .map_err(|error| McpError::Auth(error.to_string()))?;
             let manager = crate::mcp_auth::authorized_manager(url, &path, client.as_ref())
                 .await
-                .map_err(|error| McpError::Auth(error.to_string()))?
+                .map_err(|error| McpError::Auth(crate::mcp_issue::reason(&error)))?
                 .ok_or_else(|| McpError::NotLoggedIn(name.to_string()))?;
             let client = AuthClient::new(reqwest::Client::new(), manager);
             let transport_config = StreamableHttpClientTransportConfig::with_uri(url.clone());
@@ -222,13 +239,22 @@ async fn connect_inner(
             ().serve(io).await.map_err(handshake_error)?
         }
     };
-    let tools = service.list_all_tools().await.map_err(|error| {
-        if auth_required(&error) {
-            McpError::AuthRequired(error.to_string())
-        } else {
-            McpError::ListTools(error.to_string())
+    let tools = match service.list_all_tools().await {
+        Ok(tools) => tools,
+        Err(error) if auth_required(&error) => {
+            return Err(McpError::AuthRequired(error.to_string()));
         }
-    })?;
+        Err(error) => {
+            let mut issue = crate::mcp_issue::from_service(&error);
+            if issue.kind == McpIssueKind::Forbidden
+                && issue.reason.is_none()
+                && let Some(told) = ask_why_forbidden(&service, config).await
+            {
+                issue = told;
+            }
+            return Err(McpError::Failed(issue));
+        }
+    };
     let instructions = service
         .peer_info()
         .and_then(|info| info.instructions.clone())
@@ -239,6 +265,34 @@ async fn connect_inner(
         tools,
         instructions,
     })
+}
+
+/// 列工具被 403 又没说原因时，空着参数调一个工具问出来：Google 的 API 没启用时，`tools/list` 的 403
+/// 正文是整份工具清单，只有 `tools/call` 才说"没启用，去哪里开"。只碰操作者在 `read_only` 里认定
+/// 只读、又没关掉的工具，至多试 3 个；问不出来就算了。
+async fn ask_why_forbidden(
+    service: &RunningService<RoleClient, ()>,
+    config: &McpServerConfig,
+) -> Option<McpIssue> {
+    let allowed = |tool: &&String| {
+        !tool.contains('*')
+            && !config.disabled_tools.contains(tool)
+            && config
+                .tools
+                .as_ref()
+                .is_none_or(|tools| tools.contains(tool))
+    };
+    for tool in config.read_only.iter().filter(allowed).take(3) {
+        let call = service.call_tool(CallToolRequestParams::new(tool.clone()));
+        let Ok(Err(error)) = tokio::time::timeout(PROBE_TIMEOUT, call).await else {
+            continue;
+        };
+        let issue = crate::mcp_issue::from_service(&error);
+        if issue.kind == McpIssueKind::Forbidden && issue.reason.is_some() {
+            return Some(issue);
+        }
+    }
+    None
 }
 
 /// HTTP 先用 `server/discover` 试没有握手的新协议，服务器不认再退回 `initialize`。stdio 不这样：
@@ -254,7 +308,7 @@ fn handshake_error(error: rmcp::service::ClientInitializeError) -> McpError {
     if error.is_authorization_required() {
         McpError::AuthRequired(error.to_string())
     } else {
-        McpError::Handshake(error.to_string())
+        McpError::Failed(crate::mcp_issue::from_handshake(&error))
     }
 }
 
@@ -406,7 +460,7 @@ enum Link {
     },
     /// 连不上，不是登录的问题。第一次连接就到这里的，后台隔一阵再连
     /// （[`McpConnection::retry_while_failed`]）；连上过、后来断了的，下一次用到时再连。
-    Failed(String),
+    Failed(McpIssue),
     /// 已从配置移除（[`McpConnection::close`]）。hub 手里的会话放掉了，在途调用握着的那份
     /// 用完才断开。
     Closed,
@@ -731,7 +785,7 @@ impl McpConnection {
                     Link::Connecting => (McpServerState::Connecting, None),
                     Link::Connected(_) => (McpServerState::Connected, None),
                     Link::NeedsAuth { .. } => (McpServerState::NeedsAuth, Some(self.login_hint())),
-                    Link::Failed(error) => (McpServerState::Failed, Some(error.clone())),
+                    Link::Failed(error) => (McpServerState::Failed, Some(error.to_string())),
                     Link::Closed => (McpServerState::Failed, Some(self.removed_message())),
                     Link::Disconnected => (McpServerState::Disconnected, None),
                     Link::Disabled => (McpServerState::Disabled, None),
@@ -752,6 +806,12 @@ impl McpConnection {
             name: status.name,
             state: status.state,
             detail: status.detail,
+            issue: match self.link.try_lock().as_deref() {
+                Ok(Link::Failed(issue)) if status.state == McpServerState::Failed => {
+                    Some(issue.clone())
+                }
+                _ => None,
+            },
             transport: match self.config.transport {
                 McpTransport::Stdio { .. } => McpTransportKind::Stdio,
                 McpTransport::Http { .. } | McpTransport::Outlook { .. } => McpTransportKind::Http,
@@ -907,7 +967,7 @@ impl McpConnection {
                 Link::NeedsAuth { tokens }
             }
             Err(error) => {
-                let error = error.to_string();
+                let error = error.into_issue();
                 // 后台重连隔一阵就来一次：同一个原因只 warn 第一次，免得一台一直起不来的服务器
                 // 每分钟刷一条。
                 if matches!(&*link, Link::Failed(previous) if *previous == error) {

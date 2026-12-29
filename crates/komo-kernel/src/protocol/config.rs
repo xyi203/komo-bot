@@ -568,15 +568,14 @@ impl Default for ExecutionConfig {
     }
 }
 
-/// `[compaction]`：在线上下文压缩（§6）。**默认关**——要先在真实会话上核对触发频率与
-/// 省下的量（§14），再打开。
+/// `[compaction]`：在线上下文压缩（§6）。默认开：对话长了自己收拾，不用人记得去打开。
 ///
 /// 主会话空闲时可提前压缩。请求时另有窗口保护（上下文到窗口的 `window_ratio` 与
 /// `max_context_tokens` 先到的那个）与超长（不看这里的开关）。每到一次决策就读当前快照，不随 Run
 /// 冻结：决定本身连同全部中间量记进 `context.compacted`，回放只认那条事件，不重算。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CompactionConfig {
-    #[serde(default)]
+    #[serde(default = "default_compaction_enabled")]
     pub enabled: bool,
     /// 主会话空闲多久才尝试提前压缩。0 关闭空闲压缩。
     #[serde(default = "default_idle_secs")]
@@ -615,6 +614,10 @@ fn default_idle_secs() -> u64 {
     300
 }
 
+fn default_compaction_enabled() -> bool {
+    true
+}
+
 fn default_idle_context_tokens() -> u64 {
     100_000
 }
@@ -643,7 +646,7 @@ fn default_worker_max_context_tokens() -> u64 {
 impl Default for CompactionConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: default_compaction_enabled(),
             idle_secs: default_idle_secs(),
             idle_context_tokens: default_idle_context_tokens(),
             keep_recent_tokens: default_keep_recent_tokens(),

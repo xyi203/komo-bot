@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use komo_kernel::durable::records::SessionKind;
+use komo_kernel::types::agent::LookAroundFrequency;
 use komo_kernel::types::digest::ContentHash;
 use serde::{Deserialize, Serialize};
 
@@ -84,7 +85,12 @@ pub async fn precheck(automations: &Automations, agent: &str, now: Timestamp) ->
             st.quiet_runs = st.quiet_runs.saturating_add(1);
             if st.quiet_runs >= QUIET_STREAK && !st.throttled {
                 st.throttled = true;
-                announce_throttle(base, agent, st.quiet_runs).await;
+                // 本来就每天一次的，降频没有变化，不说
+                if snapshot.agent.get(agent).is_some_and(|profile| {
+                    profile.look_around.every != LookAroundFrequency::Mornings
+                }) {
+                    announce_throttle(base, agent, st.quiet_runs).await;
+                }
             }
         }
     }

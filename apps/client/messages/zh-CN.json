@@ -865,7 +865,7 @@
   "bots_template": "从模板开始",
   "bots_template_blank": "空白",
   "bots_template_blank_hint": "只有名字，SOUL.md 之后自己写",
-  "bots_template_hint": "模板写好 SOUL.md 的开头，主动看看默认关着；之后都能改。",
+  "bots_template_hint": "模板写好 SOUL.md 的开头，之后都能改。",
   "chat_restore": "取消归档",
   "chat_restore_error": "没能取消归档：{message}",
   "bot_mail_recent": "最近往来",

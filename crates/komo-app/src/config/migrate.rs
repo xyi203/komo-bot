@@ -852,7 +852,7 @@ tidy_up = false
 
 [agents.research.look_around]
 enabled = true
-every = "mornings"
+every = "twice-daily"
 weekdays_only = true
 focus = "arxiv"
 "#,
@@ -918,7 +918,7 @@ focus = "arxiv"
         assert!(research_toml.contains("sandbox = \"read-only\""));
         assert!(research_toml.contains("tidy_up = false"));
         assert!(research_toml.contains("[look_around]"));
-        assert!(research_toml.contains("every = \"mornings\""));
+        assert!(research_toml.contains("every = \"twice-daily\""));
 
         // 文件搬进新目录，旧 agents/ 已清理，instructions 并进 SOUL.md（已有内容的追加在注释行之后，空/缺的直接写）。
         assert!(!home.join("agents").exists());

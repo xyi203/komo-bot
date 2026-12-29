@@ -22,7 +22,7 @@ pub struct AuthSessionRow {
     pub label: String,
     pub created_at: i64,
     pub last_used_at: i64,
-    /// `0` = 不过期（设备令牌）；网页会话有滑动的过期时间。
+    /// 滑动的过期时间；`0` = 不过期（旧版本签发、之后没再用过的设备令牌）。
     pub expires_at: i64,
 }
 

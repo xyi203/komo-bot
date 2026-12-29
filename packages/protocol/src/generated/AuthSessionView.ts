@@ -10,7 +10,7 @@ export type AuthSessionView = { id: string, kind: AuthSessionKind,
  */
 label: string, subject: string, email?: string, created_at: string, last_used_at: string, 
 /**
- * 设备令牌不过期（`None`）；网页会话滑动续期。
+ * 滑动续期，7 天没用就失效；`None` = 不过期（旧版本签发、之后没再用过的设备令牌）。
  */
 expires_at: string | null, 
 /**

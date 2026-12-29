@@ -448,7 +448,7 @@ async fn a_web_login_signs_the_browser_in_and_a_logout_signs_it_out() {
         cookies.contains("Secure"),
         "公开地址是 https：带 Secure：{cookies}"
     );
-    assert!(cookies.contains("Max-Age=2592000"), "{cookies}");
+    assert!(cookies.contains("Max-Age=604800"), "{cookies}");
     assert!(
         cookies.contains("komo_oidc=;") && cookies.contains("Max-Age=0"),
         "临时 cookie 用完即清：{cookies}"
@@ -922,10 +922,8 @@ async fn a_device_login_exchanges_a_one_time_code_for_a_revocable_token() {
     assert_eq!(listed["sessions"][0]["label"], "桌面");
     assert_eq!(listed["sessions"][0]["current"], true);
     assert!(
-        listed["sessions"][0]
-            .get("expires_at")
-            .is_none_or(Value::is_null),
-        "设备令牌不过期"
+        listed["sessions"][0]["expires_at"].is_string(),
+        "设备令牌也有滑动的过期时间"
     );
 
     // 同一个码再换：401（用一次就作废）。

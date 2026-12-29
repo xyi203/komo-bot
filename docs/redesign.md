@@ -222,7 +222,7 @@
 - [x] 登录接 OIDC（操作者 2026-11-13 定）：komo 作为接入方，走授权码流程（带 PKCE）。**服务端 2026-11-14 已做（5a），未对真实 Pocket ID 实测**，实测步骤见 `docs/clients.md` §9.1；网页一侧见本条下面单独的未勾条目
   - 配置：签发方地址、客户端 ID、客户端密钥（放 `.env`）、允许登录的账号（邮箱或 subject，单人就一个）、回调地址。（已做：`[auth.oidc]` 的 `issuer` / `client_id` / `client_secret_env`（默认 `KOMO_OIDC_CLIENT_SECRET`）/ `allowed_subjects` / `allowed_emails` / `public_url`，回调地址 = `<public_url>/auth/callback`）
   - 路由：发起登录、回调（校验签名、签发方、受众、nonce、有效期，再核对允许名单）、退出。（已做：`GET /auth/login`、`GET /auth/callback`、`POST /auth/logout`，另有 `GET /auth/me`）
-  - 登录成功后发 komo 自己的会话 cookie（`HttpOnly`），会话要落盘，服务重启不掉登录。（已做：`aux.db` 的 `auth_sessions`，只存令牌哈希，30 天滑动续期，可列出可吊销）
+  - 登录成功后发 komo 自己的会话 cookie（`HttpOnly`），会话要落盘，服务重启不掉登录。（已做：`aux.db` 的 `auth_sessions`，只存令牌哈希，7 天滑动续期，可列出可吊销）
   - 网页：没登录或会话过期时显示登录页（点「登录」才跳 `/auth/login`，不自动跳）；设置的「关于」里显示当前账号与退出。（服务端接口：`GET /auth/me`、`POST /auth/logout`、`GET /v1/auth/sessions`；**网页一侧已做（5e），未编译、未点过**，见 `docs/web.md` §19）
   - 身份提供方：自己搭的 Pocket ID（操作者 2026-11-13 定）。在它那边建一个客户端，回调地址填 komo 的回调路由；komo 这边签发方地址填 Pocket ID 的地址。它对 PKCE、发现文档的支持情况未核实，落地前看它的文档（**仍未核实**：komo 按标准发现文档与 PKCE S256 接，没有写任何 Pocket ID 专有路径；ID token 只认 RS256 / ES256 / EdDSA）
   - **配对码去掉**（操作者 2026-11-13 定）：删 `komo web` 的配对链接、`/pair` 页面与 `routes/pair.tsx`、`/v1/web/pair-code`、`/v1/web/session` 里换 cookie 的那条路、未配对时的提示组件。桌面端现在怎么鉴权未核实，若走配对要一并改。（**服务端部分已删（5a）**：`komo web` 只打开地址、两个接口、`PairCodeResponse` / `PairRequest`、内存会话表与对应测试、文档；`/pair` 页面与 `routes/pair.tsx`、未配对提示组件在网页一侧，**5e 已删**。桌面端不走配对，不受影响。存量：配对出来的 cookie 本来只在内存里，升级重启即失效，没有需要迁移的；本机令牌不变）

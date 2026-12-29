@@ -242,7 +242,7 @@ pub struct AuthSessionView {
     pub created_at: Timestamp,
     #[cfg_attr(feature = "ts", ts(type = "string"))]
     pub last_used_at: Timestamp,
-    /// 设备令牌不过期（`None`）；网页会话滑动续期。
+    /// 滑动续期，7 天没用就失效；`None` = 不过期（旧版本签发、之后没再用过的设备令牌）。
     #[cfg_attr(feature = "ts", ts(type = "string | null"))]
     #[serde(default)]
     pub expires_at: Option<Timestamp>,
@@ -265,7 +265,7 @@ pub struct AuthRevokeResponse {
     pub revoked: bool,
 }
 
-/// `POST /auth/device/token` 的请求体：用设备登录回跳带回来的一次性授权码换长期设备令牌。
+/// `POST /auth/device/token` 的请求体：用设备登录回跳带回来的一次性授权码换设备令牌。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct DeviceTokenRequest {

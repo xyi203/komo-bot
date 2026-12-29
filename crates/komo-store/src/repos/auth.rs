@@ -19,7 +19,7 @@ use crate::models::AuthSessionRow;
 pub enum AuthKind {
     /// 浏览器的会话 cookie。
     Web,
-    /// 桌面端 / CLI 的长期设备令牌（Bearer）。
+    /// 桌面端 / CLI 的设备令牌（Bearer）。
     Device,
 }
 

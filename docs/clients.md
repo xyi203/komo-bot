@@ -95,7 +95,7 @@ macOS 应用和手机端，需要一套标准的前端栈，以及一份所有�
    `--trusted-host`）：`[auth.oidc] public_url` 告诉 Gateway 对外地址（OIDC 回调、cookie 的 `Secure`、`Origin` 核对都看它，它的主机自动进 D6 的 Host 校验；2026-11-14 取代原先设想的 `[gateway] public_url`）；
    `trusted_hosts` 仍可再加别的域名。代理要原样转发 `Host`，不要改写成 `127.0.0.1:7777`（改写了也行：`Origin` 另认 `public_url` 的源）。浏览器那一段
    必须是 HTTPS，否则令牌和 cookie 都是明文；cookie 在 `public_url` 是 https 时加 `Secure`。
-2. **设备令牌**（2026-11-14 已做服务端，§9）：不再用二维码配对。桌面端 / CLI 走「跳系统浏览器登录再跳回」换一个只属于这台设备的长期令牌，可以单独吊销；令牌哈希与设备清单落在 `aux.db` 的 `auth_sessions`（原先「放进 `config.toml` / `.env`」的设想作废）。手机 PWA 直接用网页的 OIDC 登录。
+2. **设备令牌**（2026-11-14 已做服务端，§9）：不再用二维码配对。桌面端 / CLI 走「跳系统浏览器登录再跳回」换一个只属于这台设备的令牌（7 天没用就失效，用着就续），可以单独吊销；令牌哈希与设备清单落在 `aux.db` 的 `auth_sessions`（原先「放进 `config.toml` / `.env`」的设想作废）。手机 PWA 直接用网页的 OIDC 登录。
 3. **PWA**：manifest、图标、service worker。推送用 Web Push：Gateway 拿 VAPID 密钥直接推，不需要自建推送服务。**服务端 2026-11-14 已做（未编译、未对真实推送服务实测）**：`GET /v1/push/key`、`POST` / `DELETE /v1/push/subscriptions`，订阅在 `aux.db` 的 `push_subscriptions`，VAPID 密钥在 `runtime/vapid.json`，加密与签名用 `ring` 手写（`docs/komo_bot.md` §13.1「浏览器推送」）；service worker 与订阅界面在网页一侧。推送要求 https。
    iOS 要先"添加到主屏幕"才能收推送（16.4 起支持）。
 4. **iPhone App（2026-12-27，`apps/ios/`；真机与真的 Tailscale 未实测）**：薄壳，界面仍是 Gateway 提供的网页，不重写、不打包。
@@ -328,4 +328,4 @@ Telegram 链接、推送 subject、MCP 授权回调只用它；`extra_public_url
 8. **safeStorage 不可用**（Linux 无钥匙串）：点「登录」直接报「系统钥匙串不可用」，不开浏览器。
 9. 旧版 `connection.json`（`{mode:"remote", remote:{…}}`）升级后：地址与额外请求头保留，处于未登录。
 
-**已知没有的东西**：登录失败次数限制（交给身份提供方）、`next` 之外的登录后落点、多用户、会话的绝对寿命上限（网页会话只要 30 天内用过就一直续）、设备令牌过期（要靠吊销）。
+**已知没有的东西**：登录失败次数限制（交给身份提供方）、`next` 之外的登录后落点、多用户、登录的绝对寿命上限（网页会话和设备令牌只要 7 天内用过就一直续）。

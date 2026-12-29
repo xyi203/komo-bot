@@ -7,7 +7,7 @@
 //! | `POST /auth/logout` | 不要 | 吊销当前会话、清 cookie |
 //! | `GET /auth/me` | 不要 | 当前登录状态（永远 200），网页据此决定要不要跳登录 |
 //! | `GET /auth/device/authorize` | 不要 | 桌面端 / CLI 发起设备登录（浏览器里打开），完成后带一次性码跳回 |
-//! | `POST /auth/device/token` | 不要（码即凭据） | 一次性码 + PKCE verifier 换长期设备令牌 |
+//! | `POST /auth/device/token` | 不要（码即凭据） | 一次性码 + PKCE verifier 换设备令牌 |
 //! | `POST /v1/auth/local-link` | 本机令牌 | 发一条一次性的本机登录链接（`komo web` 用） |
 //! | `GET /auth/local?code=…[&next=/路径]` | 不要（码即凭据） | 核销链接、种会话 cookie、跳回网页 |
 //! | `GET /v1/auth/sessions` | 要 | 登录状态清单（网页会话与设备令牌） |

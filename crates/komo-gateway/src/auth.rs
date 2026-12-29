@@ -5,7 +5,7 @@
 //! - **本机令牌**（`Authorization: Bearer <token>`，令牌在 `runtime/gateway.json`，每次启动重生成）：
 //!   机器上的命令行用，不经 OIDC——这也是身份提供方不可用时的后路；
 //! - **设备令牌**（同样是 Bearer，`komodev_…`）：桌面端 / `komo login` 经「跳系统浏览器登录再跳回」
-//!   换来，长期有效、可列出可吊销；
+//!   换来，7 天没用就失效，可列出可吊销；
 //! - **网页会话 cookie**（`komo_session`，HttpOnly + SameSite=Lax，公开地址是 https 时带 Secure）：
 //!   OIDC 登录成功后签发。带 cookie 的**非 GET / HEAD** 请求另外核对 `Origin`（同 `Host` 或等于公开
 //!   地址的源），否则 403。
@@ -19,7 +19,8 @@
 //! 请求确实由 `komo-tailscale` 转来、来人是 Komo 登录的那个账号，再把 [`TailscaleCaller`] 放进请求扩展。
 //!
 //! 设备令牌与会话 cookie 都落在 `aux.db` 的 `auth_sessions`，**只存令牌的 SHA-256**，重启后仍有效；
-//! 网页会话 30 天滑动续期（用一次、距上次记录超过 10 分钟就续，并重发 cookie 把浏览器那一侧也续上）。
+//! 两种都是 7 天滑动续期（用一次、距上次记录超过 10 分钟就续；网页会话还重发 cookie 把浏览器那一侧也续上），
+//! 一周没用就失效，过期的行在下一次登录时清掉。
 //! 登录过程中的临时状态（`state` / `nonce` / PKCE verifier、设备登录的一次性授权码）只在内存里，
 //! 短 TTL、用一次作废，重启丢了就重新登录。
 //!
@@ -55,8 +56,8 @@ pub const SESSION_COOKIE: &str = "komo_session";
 pub const LOGIN_COOKIE: &str = "komo_oidc";
 /// 设备令牌的前缀，给人认（日志、泄露扫描）；Gateway 只靠哈希查。
 pub const DEVICE_PREFIX: &str = "komodev_";
-/// 网页会话的滑动有效期。
-pub const WEB_TTL: SignedDuration = SignedDuration::from_hours(24 * 30);
+/// 登录状态（网页会话与设备令牌）多久没用就失效；用着就一直往后续。
+pub const IDLE_TTL: SignedDuration = SignedDuration::from_hours(24 * 7);
 /// 距上次记录超过这么久才写库续期（别每个请求都写）。
 const TOUCH_AFTER: SignedDuration = SignedDuration::from_mins(10);
 /// 一次登录从跳出去到回调最多多久。
@@ -264,7 +265,7 @@ impl AuthService {
     pub fn session_cookie(&self, token: &str) -> String {
         format!(
             "{SESSION_COOKIE}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={}{}",
-            WEB_TTL.as_secs(),
+            IDLE_TTL.as_secs(),
             self.secure_attr()
         )
     }
@@ -328,7 +329,7 @@ impl AuthService {
                 .await
                 .map_err(internal)?;
             if let Some(record) = found {
-                self.touch(&record, now, None).await;
+                self.touch(&record, now, Some(now + IDLE_TTL)).await;
                 return Ok(Some(Authed {
                     credential: Credential::Device {
                         id: record.id.clone(),
@@ -355,7 +356,7 @@ impl AuthService {
                     ));
                 }
                 let renewed = self
-                    .touch(&record, now, Some(now + WEB_TTL))
+                    .touch(&record, now, Some(now + IDLE_TTL))
                     .await
                     .then(|| cookie);
                 return Ok(Some(Authed {
@@ -517,7 +518,7 @@ impl AuthService {
                 email: email.map(str::to_string),
                 label: browser_label(user_agent),
                 now,
-                expires_at: Some(now + WEB_TTL),
+                expires_at: Some(now + IDLE_TTL),
             })
             .await?;
         // 顺手清掉过期的行（登录是写库的少数时机；清不掉不影响这次登录）。
@@ -596,7 +597,7 @@ impl AuthService {
         code
     }
 
-    /// 授权码 + PKCE verifier 换长期设备令牌。**码用一次就作废**，不管成不成。
+    /// 授权码 + PKCE verifier 换设备令牌。**码用一次就作废**，不管成不成。
     pub async fn redeem_code(
         &self,
         code: &str,
@@ -630,7 +631,7 @@ impl AuthService {
                 email: entry.email,
                 label: entry.request.name,
                 now,
-                expires_at: None,
+                expires_at: Some(now + IDLE_TTL),
             })
             .await?;
         Ok((token, record))
@@ -1016,7 +1017,7 @@ mod tests {
         assert_eq!(list[0].label, "网页 · Chrome");
         assert_eq!(list[0].kind, AuthSessionKind::Web);
         assert!(list[0].current);
-        assert_eq!(list[0].expires_at, Some(f.clock.now() + WEB_TTL));
+        assert_eq!(list[0].expires_at, Some(f.clock.now() + IDLE_TTL));
         assert!(!format!("{list:?}").contains(&token), "清单里没有令牌");
         assert!(!f.auth.list(None).await.unwrap()[0].current);
     }
@@ -1058,8 +1059,8 @@ mod tests {
         assert_eq!(anyone.credential, Credential::Local);
     }
 
-    /// 网页会话 30 天滑动续期：10 分钟内不写库不重发 cookie；超过 10 分钟的下一次请求续期并要求重发 cookie；
-    /// 距上次续期超过 30 天才过期。
+    /// 网页会话 7 天滑动续期：10 分钟内不写库不重发 cookie；超过 10 分钟的下一次请求续期并要求重发 cookie；
+    /// 距上次续期超过 7 天才过期。
     #[tokio::test]
     async fn a_web_session_slides_and_finally_expires() {
         let f = fixture("t").await;
@@ -1071,7 +1072,7 @@ mod tests {
         let early = authenticate().await.unwrap().unwrap();
         assert!(early.reissue_cookie.is_none(), "5 分钟：不续");
         let created = f.auth.list(None).await.unwrap()[0].expires_at.unwrap();
-        assert_eq!(created, TestClock::fixed().now() + WEB_TTL, "也没写库");
+        assert_eq!(created, TestClock::fixed().now() + IDLE_TTL, "也没写库");
 
         f.clock.advance(SignedDuration::from_mins(6));
         let renewed = authenticate().await.unwrap().unwrap();
@@ -1082,7 +1083,7 @@ mod tests {
         );
         assert_eq!(
             f.auth.list(None).await.unwrap()[0].expires_at,
-            Some(f.clock.now() + WEB_TTL)
+            Some(f.clock.now() + IDLE_TTL)
         );
         assert!(
             authenticate()
@@ -1094,13 +1095,13 @@ mod tests {
             "续完马上再来不重复"
         );
 
-        // 每隔不到 30 天用一次就一直有效。
+        // 每隔不到 7 天用一次就一直有效。
         for _ in 0..3 {
-            f.clock.advance(SignedDuration::from_hours(24 * 29));
+            f.clock.advance(SignedDuration::from_hours(24 * 6));
             assert!(authenticate().await.unwrap().is_some());
         }
-        // 超过 30 天没用：过期，清单里也没了。
-        f.clock.advance(SignedDuration::from_hours(24 * 31));
+        // 超过 7 天没用：过期，清单里也没了。
+        f.clock.advance(SignedDuration::from_hours(24 * 8));
         assert!(authenticate().await.unwrap().is_none());
         assert!(f.auth.list(None).await.unwrap().is_empty());
         assert_eq!(f.auth.purge_expired().await.unwrap(), 1);
@@ -1181,7 +1182,7 @@ mod tests {
             .unwrap()
     }
 
-    /// 授权码：一次性、两分钟、PKCE 与 redirect_uri 都要对；换到的设备令牌不过期。
+    /// 授权码：一次性、两分钟、PKCE 与 redirect_uri 都要对；换到的设备令牌用着就续，7 天没用就失效。
     #[tokio::test]
     async fn a_device_code_is_single_use_short_lived_and_bound_to_pkce_and_redirect() {
         let f = fixture("t").await;
@@ -1199,7 +1200,7 @@ mod tests {
             (record.label.as_str(), record.subject.as_str()),
             ("桌面", "u-1")
         );
-        assert!(record.expires_at.is_none());
+        assert_eq!(record.expires_at, Some(f.clock.now() + IDLE_TTL));
         assert!(matches!(
             f.auth.redeem_code(&code, &verifier, redirect).await,
             Err(AuthError::BadRequest(_))
@@ -1237,8 +1238,17 @@ mod tests {
             Err(AuthError::BadRequest(_))
         ));
 
-        // 设备令牌长期有效，且不会要求重发 cookie。
-        f.clock.advance(SignedDuration::from_hours(24 * 400));
+        // 设备令牌用着就一直有效，且不会要求重发 cookie。
+        for _ in 0..3 {
+            f.clock.advance(SignedDuration::from_hours(24 * 6));
+            assert!(
+                f.auth
+                    .authenticate(&bearer_header(&token), &Method::GET)
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+        }
         let found = f
             .auth
             .authenticate(&bearer_header(&token), &Method::GET)
@@ -1255,6 +1265,16 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+        // 超过 7 天没用：失效，清单里也没了。
+        f.clock.advance(SignedDuration::from_hours(24 * 8));
+        assert!(
+            f.auth
+                .authenticate(&bearer_header(&token), &Method::GET)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(f.auth.list(None).await.unwrap().is_empty());
     }
 
     /// 吊销：按 id、按退出；清单按最近使用排序；吊销了就认不出，再吊销答没有。

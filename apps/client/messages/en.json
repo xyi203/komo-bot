@@ -1011,6 +1011,8 @@
   "owner_timezone_mismatch": "Komo uses {zone}, but this device is in {here}. Schedules and reminders will run at the wrong time.",
   "owner_timezone_use": "Use {here}",
   "devices_count": "{count} devices",
+  "nav_pin": "Pin",
+  "nav_unpin": "Unpin",
   "settings_sec_vault": "Vault",
   "vault_desc": "Keys for your bots. Once saved, the value is never shown again.",
   "vault_empty": "No keys yet",

@@ -29,6 +29,9 @@ pub struct BotRow {
     pub avatar: Option<String>,
     /// 是配置里的 `default_bot`（`/` 跳到它）。
     pub default: bool,
+    /// 在左栏置顶；没设过的只有默认 bot 置顶。旧 Gateway 不带。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<bool>,
     /// 模型 alias（每个 bot 必配）。
     pub model: String,
     /// 推理强度覆盖；未设则沿用模型默认。
@@ -102,6 +105,9 @@ pub struct BotUpdateRequest {
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<String>,
+    /// 在左栏置顶或取消。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<bool>,
     /// 「别的 bot 怎么看它」一行；空串 = 清掉（回到取 `SOUL.md` 第一句）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card: Option<String>,

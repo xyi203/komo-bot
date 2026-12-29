@@ -460,6 +460,7 @@ fn build_migrated_profile(
             name: old_id.to_owned(),
             dir_name: slug.to_owned(),
             avatar: None,
+            pinned: None,
             model: fallback_model.to_owned(),
             effort: None,
             tools: None,
@@ -497,6 +498,7 @@ fn build_migrated_profile(
         id: uuid.to_owned(),
         name: old_id.to_owned(),
         dir_name: slug.to_owned(),
+        pinned: None,
         avatar: section
             .avatar
             .as_deref()

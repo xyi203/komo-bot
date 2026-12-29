@@ -1011,6 +1011,8 @@
   "owner_timezone_mismatch": "现在按 {zone} 算，这台设备在 {here}。定时和提醒会按错的时间来。",
   "owner_timezone_use": "改成 {here}",
   "devices_count": "{count} 台",
+  "nav_pin": "置顶",
+  "nav_unpin": "取消置顶",
   "settings_sec_vault": "保险库",
   "vault_desc": "给 Bot 用的密钥。保存后不再显示内容。",
   "vault_empty": "还没有密钥",

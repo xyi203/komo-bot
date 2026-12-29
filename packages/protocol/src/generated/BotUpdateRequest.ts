@@ -5,6 +5,10 @@
  */
 export type BotUpdateRequest = { name?: string, avatar?: string, model?: string, effort?: string, sandbox?: string, 
 /**
+ * 在左栏置顶或取消。
+ */
+pinned?: boolean, 
+/**
  * 「别的 bot 怎么看它」一行；空串 = 清掉（回到取 `SOUL.md` 第一句）。
  */
 card?: string, 

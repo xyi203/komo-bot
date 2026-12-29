@@ -14,7 +14,8 @@ TUI 与聊天渠道之外的第三个入口，给电脑上的长会话用，之�
 
 **2026-12-26 当前界面**（下面各节凡与这里冲突的，以这里为准）
 
-- **侧栏**（`features/layout/sidebar.tsx`）只有 bot：顶上靠右是收起、搜索、新建 bot；居中一张小卡是默认 bot，下面是其他 bot（名字、最后一句话或状态）；底下是设置和「连接应用」（设置 › 连接）。可收成只剩头像的窄栏。
+- **侧栏**（`features/layout/sidebar.tsx`）只有 bot：顶上靠右是收起、搜索、新建 bot；居中的小卡是置顶的 bot（一行最多三张），下面是其他 bot（名字、最后一句话或状态）；右键（手机上长按）一个 bot 能置顶、取消置顶、进设置（`bot-menu.tsx`）；底下是设置和「连接应用」（设置 › 连接）。可收成只剩头像的窄栏。
+- **置顶**存在 `bot.toml` 的 `pinned`，各设备一致；没写时只有默认 bot 置顶，也可以取消。不限个数；默认 bot 排最前，其余按名字，不随活动变动（`tree.ts` 的 `splitPinned`）。
 - **没有收件箱和事项页**。要用户处理的都在对应 bot 的主对话末尾（`features/session/pending-cards.tsx`）：它和它派出去的任务问的问题（选项标 A、B、C、D，点标题进那个任务）、停住等定夺的运行、建议。侧栏头像上的琥珀点告诉你是哪个 bot 在等。后端的事项照旧，由 bot 用 `komo item` 管，要看要改直接跟它说。
 - **老地址**：`/goals/$id`（推送和 Telegram 里提问的链接）转到提问的那段对话，没有在问的转到负责它的 bot；`/chats/$id` 转到 `/sessions/$id`；`/goals`、`/activity` 回首页，`/activity/worker/$session` 转到任务的对话。
 - **对话**（`features/conversation/`）：两边都是气泡（`bubble.tsx`、`user-bubble.tsx`），隔了 15 分钟以上才在中间写一次时间（`time-gap.ts`）。只留说的话、任务卡片、要用户答的问题和出错原因：思考、调用、召回、压缩、唤醒抬头都不画（`visible.ts`），在跑时写一行「正在处理」。执行步骤没删，从会话页「⋯」的「执行步骤」或 bot 设置最下面的「排查问题」进（地址带 `#steps`）。输入框平时一行，写长了变两行卡片（`composer/expanded.ts`）。

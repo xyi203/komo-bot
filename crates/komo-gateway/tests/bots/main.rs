@@ -134,6 +134,38 @@ async fn creating_a_bot_allows_duplicate_names_and_rejects_invalid_inputs() {
     assert_eq!(ids(&list).len(), 2);
 }
 
+/// 没设过时只有默认 bot 置顶；两边都能改，写进各自的 `bot.toml`。
+#[tokio::test]
+async fn only_the_default_bot_is_pinned_until_someone_changes_it() {
+    let gateway = start().await;
+    let (_, created) = gateway
+        .post_json("/v1/bots", json!({"name": "Code Helper"}))
+        .await;
+    let bot_id = created["id"].as_str().unwrap().to_owned();
+    let pinned = |list: &Value, id: &str| {
+        list["bots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap()["pinned"]
+            .clone()
+    };
+    let (_, list) = gateway.get_json("/v1/bots").await;
+    assert_eq!(pinned(&list, DEFAULT_BOT_ID), true);
+    assert_eq!(pinned(&list, &bot_id), false);
+
+    for (id, next) in [(DEFAULT_BOT_ID, false), (bot_id.as_str(), true)] {
+        let (status, body) =
+            put_json(&gateway, &format!("/v1/bots/{id}"), json!({"pinned": next})).await;
+        assert_eq!(status, 200, "{body}");
+        let (_, list) = gateway.get_json("/v1/bots").await;
+        assert_eq!(pinned(&list, id), next);
+    }
+    let raw = std::fs::read_to_string(gateway.home.join("bots/code-helper/bot.toml")).unwrap();
+    assert!(raw.contains("pinned = true"), "{raw}");
+}
+
 #[tokio::test]
 async fn renaming_keeps_uuid_and_directory_and_clearing_drops_default_keys() {
     let gateway = start().await;

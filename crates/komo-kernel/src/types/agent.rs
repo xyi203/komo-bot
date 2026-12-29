@@ -225,6 +225,9 @@ pub struct AgentProfile {
     /// 可选头像标识 / 路径。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar: Option<String>,
+    /// 在左栏置顶。`None` = 没设过：默认 bot 置顶，其余不置顶。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<bool>,
     /// 模型 alias（进 `model_catalog` 解析；每个 bot 必填，没有全局默认模型）。
     #[serde(default)]
     pub model: String,
@@ -272,6 +275,7 @@ impl AgentProfile {
             name: id.clone(),
             id,
             avatar: None,
+            pinned: None,
             model: String::new(),
             effort: None,
             tools: None,

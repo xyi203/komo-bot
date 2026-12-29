@@ -19,6 +19,10 @@ name: string, avatar?: string,
  */
 default: boolean, 
 /**
+ * 在左栏置顶；没设过的只有默认 bot 置顶。旧 Gateway 不带。
+ */
+pinned?: boolean, 
+/**
  * 模型 alias（每个 bot 必配）。
  */
 model: string, 

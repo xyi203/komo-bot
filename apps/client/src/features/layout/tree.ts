@@ -1,3 +1,4 @@
+import type { BotRow } from "@komo/protocol";
 import { botKeyOf } from "./paths.ts";
 
 /*
@@ -17,4 +18,13 @@ export function onMainChat(pathname: string, bot: string, mainSession: string): 
   const path = pathname.replace(/\/$/, "");
   if (path === "/sessions/" + mainSession) return true;
   return botKeyOf(path) === bot && path.split("/").length === 3;
+}
+
+/** 置顶的和其余的。没设过、或旧 Gateway 不带这个字段时，只有默认 bot 置顶。置顶的位置要稳：默认 bot 在前，其余按名字，不随谁刚说过话而动；其余的照服务端的次序。 */
+export function splitPinned(bots: readonly BotRow[]): { pinned: BotRow[]; others: BotRow[] } {
+  const isPinned = (bot: BotRow) => bot.pinned ?? bot.default;
+  return {
+    pinned: bots.filter(isPinned).sort((a, b) => Number(b.default) - Number(a.default) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id)),
+    others: bots.filter((bot) => !isPinned(bot)),
+  };
 }

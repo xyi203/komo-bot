@@ -1,7 +1,8 @@
 import type { BotRow } from "@komo/protocol";
 import { useAllChats, useBots, useSessionSummary } from "@komo/api";
+import * as HoverCard from "@radix-ui/react-hover-card";
 import { Link, useRouterState } from "@tanstack/react-router";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Icon } from "@/components/icon";
 import { IconButton } from "@/components/ui/icon-button";
 import { BotAvatar } from "@/features/bots/bot-avatar";
@@ -76,7 +77,7 @@ export function Sidebar({ collapsed = false, onCollapse }: { collapsed?: boolean
   }
 
   return (
-    <nav aria-label={m.nav_label()} className="flex min-h-0 flex-col bg-ground px-3 pt-3 pb-3">
+    <nav aria-label={m.nav_label()} className="flex min-h-0 min-w-0 flex-col bg-ground px-3 pt-3 pb-3">
       {/* 靠右排：macOS 桌面壳的红绿灯在同一行左边 */}
       <div className="flex h-10 shrink-0 items-center justify-end gap-1.5">
         {onCollapse && <IconButton name="sidebar" label={m.nav_sidebar_hide()} onClick={() => onCollapse(true)} className="size-9 hover:bg-hover" />}
@@ -121,18 +122,50 @@ const botLine = (bot: BotRow) => {
   return isSilentReply(bot.last_message) ? m.reply_silent() : bot.last_message || statusLabel(bot.status);
 };
 
-/** 置顶的 bot：居中的一张小卡，大头像、名字，点进它的主对话，一行最多三张。在等你、在跑看头像角上的点，悬停有字。 */
+/**
+ * 置顶的 bot：居中的一张小卡，大头像、名字，点进它的主对话，一行最多三张。在等你、在跑看头像角上的点；
+ * 卡上放不下的那句话（普通一行的第二行），鼠标停上去或键盘走到时浮在右边。
+ */
 function PinnedBot({ bot, current, alone }: { bot: BotRow; current: boolean; alone: boolean }) {
+  const [open, setOpen] = useState(false);
+  // 按下（点进去、开菜单）就收起，鼠标离开前不再浮出来，免得盖住对话和菜单
+  const pressed = useRef(false);
+  const line = botLine(bot);
   return (
-    <BotMenu bot={bot}>
-      <Link {...botRowLink(bot.id)} title={botLine(bot)} aria-current={current ? "page" : undefined} className={cn("flex min-w-0 flex-col items-center rounded-dialog px-2 pt-3 pb-2.5 text-center text-text no-underline transition-colors hover:bg-hover", alone ? "w-28" : "w-1/3", current && on)}>
-        <span className="relative">
-          <BotAvatar bot={bot} size="lg" className={alone ? "size-16" : "size-14"} />
-          <StatusDot bot={bot} className="absolute right-0 bottom-0.5 size-3.5" />
-        </span>
-        <span className="mt-2 max-w-full truncate text-body leading-5">{bot.name}</span>
-      </Link>
-    </BotMenu>
+    <HoverCard.Root open={open} onOpenChange={(next) => setOpen(next && !pressed.current)} openDelay={250} closeDelay={80}>
+      <BotMenu bot={bot}>
+        <HoverCard.Trigger asChild>
+          <Link
+            {...botRowLink(bot.id)}
+            aria-description={line}
+            aria-current={current ? "page" : undefined}
+            onPointerDown={() => {
+              pressed.current = true;
+              setOpen(false);
+            }}
+            onPointerLeave={() => {
+              pressed.current = false;
+            }}
+            className={cn("flex min-w-0 flex-col items-center rounded-dialog px-2 pt-3 pb-2.5 text-center text-text no-underline transition-colors hover:bg-hover", alone ? "w-28" : "w-1/3", current && on)}
+          >
+            <span className="relative">
+              <BotAvatar bot={bot} size="lg" className={alone ? "size-16" : "size-14"} />
+              <StatusDot bot={bot} className="absolute right-0 bottom-0.5 size-3.5" />
+            </span>
+            <span className="mt-2 max-w-full truncate text-body leading-5">{bot.name}</span>
+          </Link>
+        </HoverCard.Trigger>
+      </BotMenu>
+      <HoverCard.Portal>
+        <HoverCard.Content side="right" align="start" sideOffset={8} collisionPadding={8} className="pointer-events-none z-30 w-65 rounded-card bg-card px-3 py-2.5 shadow-[0_0_0_1px_var(--color-ring-strong),0_8px_24px_rgb(0_0_0/0.12)]">
+          <span className="flex items-center gap-2">
+            <BotAvatar bot={bot} size="sm" className="size-4.5" />
+            <span className="min-w-0 truncate text-label font-medium text-text">{bot.name}</span>
+          </span>
+          <span className="mt-1 line-clamp-2 text-label leading-5 text-muted">{line}</span>
+        </HoverCard.Content>
+      </HoverCard.Portal>
+    </HoverCard.Root>
   );
 }
 

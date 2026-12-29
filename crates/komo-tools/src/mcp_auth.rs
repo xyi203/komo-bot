@@ -3,7 +3,8 @@
 //!
 //! - **登录不经 Gateway**（§3）：`komo auth mcp login <name>` 在本机跑授权码 + PKCE，
 //!   回调只听 `127.0.0.1` 的一个随机端口，同 `komo auth codex login` 的先例直接落盘。
-//! - 客户端靠动态注册（RFC 7591）拿 `client_id`，与 token 存在同一份文件里。
+//! - 客户端靠动态注册（RFC 7591）拿 `client_id`，与 token 存在同一份文件里；配了 `oauth_client_id` 就用
+//!   那个预先登记的，client secret 只在 `.env`，登录与刷新时都带上。
 //! - **取用与刷新交给 rmcp**：Gateway 连接时用 [`authorized_manager`] 装好的管理器，每次请求
 //!   从文件读 token，快过期时用 refresh token 换新并写回。服务器不发 refresh token 时，
 //!   过期了就要重新登录——新 token 写进同一份文件，在跑的 Gateway 下一次请求就读到。
@@ -13,10 +14,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use komo_kernel::protocol::config::McpOauthClient;
+use komo_llm::Secrets;
 pub use rmcp::transport::auth::AuthorizationSession as WebAuthorizationSession;
 use rmcp::transport::auth::{
     AuthError, AuthorizationManager, AuthorizationRequest, AuthorizationSession, CredentialStore,
-    StoredCredentials,
+    OAuthClientConfig, StoredCredentials,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -42,6 +45,38 @@ pub enum McpAuthError {
     Timeout,
     #[error("{path}：{message}")]
     Io { path: PathBuf, message: String },
+    #[error("`.env` 里没有 {0}")]
+    MissingSecret(String),
+}
+
+/// 预先登记的客户端，secret 已从 `.env` 取出。不实现 `Debug`，免得 secret 进日志。
+pub struct RegisteredClient {
+    pub(crate) id: String,
+    pub(crate) secret: Option<String>,
+}
+
+impl RegisteredClient {
+    pub fn resolve(
+        client: Option<&McpOauthClient>,
+        secrets: &Secrets,
+    ) -> Result<Option<Self>, McpAuthError> {
+        let Some(client) = client else {
+            return Ok(None);
+        };
+        let secret = match &client.secret_env {
+            Some(key) => Some(
+                secrets
+                    .get(key)
+                    .ok_or_else(|| McpAuthError::MissingSecret(key.clone()))?
+                    .to_string(),
+            ),
+            None => None,
+        };
+        Ok(Some(Self {
+            id: client.id.clone(),
+            secret,
+        }))
+    }
 }
 
 /// 一份凭证文件，实现 rmcp 的 [`CredentialStore`]：读写都整份进出，写是临时文件 + rename
@@ -90,24 +125,26 @@ impl CredentialStore for FileCredentialStore {
 }
 
 fn save_file(path: &Path, credentials: &StoredCredentials) -> Result<(), AuthError> {
-    let dir = path
-        .parent()
-        .ok_or_else(|| store_error(path, "没有父目录"))?;
-    std::fs::create_dir_all(dir).map_err(|error| store_error(path, error))?;
     let body = serde_json::to_vec_pretty(credentials)
         .map_err(|error| store_error(path, format!("序列化失败：{error}")))?;
-    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|error| store_error(path, error))?;
+    write_private(path, &body).map_err(|error| store_error(path, error))
+}
+
+/// 写一份只有自己能读的文件（0600）：临时文件 + rename。
+pub(crate) fn write_private(path: &Path, body: &[u8]) -> std::io::Result<()> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("没有父目录"))?;
+    std::fs::create_dir_all(dir)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         tmp.as_file()
-            .set_permissions(std::fs::Permissions::from_mode(0o600))
-            .map_err(|error| store_error(path, error))?;
+            .set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }
-    tmp.write_all(&body)
-        .map_err(|error| store_error(path, error))?;
-    tmp.persist(path)
-        .map_err(|error| store_error(path, error.error))?;
+    tmp.write_all(body)?;
+    tmp.persist(path).map_err(|error| error.error)?;
     Ok(())
 }
 
@@ -116,32 +153,68 @@ fn save_file(path: &Path, credentials: &StoredCredentials) -> Result<(), AuthErr
 pub async fn authorized_manager(
     url: &str,
     path: &Path,
+    client: Option<&RegisteredClient>,
 ) -> Result<Option<AuthorizationManager>, AuthError> {
     let mut manager = AuthorizationManager::new(url).await?;
     manager.set_credential_store(FileCredentialStore::new(path));
-    Ok(manager.initialize_from_store().await?.then_some(manager))
+    if !manager.initialize_from_store().await? {
+        return Ok(None);
+    }
+    // 凭证文件里只有 client_id：不补上 secret，刷新会被授权服务器拒掉。
+    if let Some(RegisteredClient {
+        id,
+        secret: Some(secret),
+    }) = client
+    {
+        manager.configure_client(OAuthClientConfig::new(id, url).with_client_secret(secret))?;
+    }
+    Ok(Some(manager))
 }
 
-/// 发现授权服务器 → 动态注册 → 备好一次授权会话（含授权地址）。本机命令行（回调听本机随机端口）与
+/// 发现授权服务器 → 动态注册（`client` 有就不注册）→ 备好一次授权会话（含授权地址）。本机命令行（回调听本机随机端口）与
 /// Gateway 的网页登录（回调是 `<public_url>/v1/mcp/<name>/oauth/callback`）共用；之后拿浏览器带回来的
 /// 回调地址调 [`AuthorizationSession::handle_callback_url`] 换 token，token 经 `path` 的凭证文件落盘。
 pub async fn begin_session(
     url: &str,
     path: &Path,
     redirect_uri: &str,
+    client: Option<&RegisteredClient>,
+    scopes: &[String],
 ) -> Result<AuthorizationSession, McpAuthError> {
     let mut manager = AuthorizationManager::new(url).await?;
     manager.set_credential_store(FileCredentialStore::new(path));
     let resolution = manager.resolve_metadata().await?;
     manager.set_metadata(resolution.metadata);
-    AuthorizationSession::new(
-        manager,
-        AuthorizationRequest::new(redirect_uri)
-            .with_client_name("komo")
-            .with_application_type(application_type(redirect_uri)),
-    )
-    .await
-    .map_err(|(_manager, error)| McpAuthError::from(error))
+    let mut request = AuthorizationRequest::new(redirect_uri)
+        .with_client_name("komo")
+        .with_application_type(application_type(redirect_uri))
+        .with_scopes(scopes);
+    if let Some(client) = client {
+        request = request.with_preregistered_client(&client.id);
+        if let Some(secret) = &client.secret {
+            request = request.with_client_secret(secret);
+        }
+    }
+    let mut session = AuthorizationSession::new(manager, request)
+        .await
+        .map_err(|(_manager, error)| McpAuthError::from(error))?;
+    session.auth_url = ask_google_for_offline(&session.auth_url);
+    Ok(session)
+}
+
+/// Google 不在元数据里声明 `offline_access`，rmcp 就不会要：得自己带 `access_type=offline` 才拿得到
+/// refresh token，同一个客户端第二次登录时还要 `prompt=consent`。少了它们每小时要重新登录。
+/// 别家的授权地址原样返回。
+fn ask_google_for_offline(auth_url: &str) -> String {
+    match reqwest::Url::parse(auth_url) {
+        Ok(mut url) if url.host_str() == Some("accounts.google.com") => {
+            url.query_pairs_mut()
+                .append_pair("access_type", "offline")
+                .append_pair("prompt", "consent");
+            url.into()
+        }
+        _ => auth_url.to_string(),
+    }
 }
 
 /// 动态注册时报的应用类型：回调在本机是 `native`，在公开地址是 `web`。按 OIDC 核对的授权服务器会拒掉
@@ -171,6 +244,8 @@ pub fn authorization_state(auth_url: &str) -> Option<String> {
 pub async fn login(
     url: &str,
     path: &Path,
+    client: Option<&RegisteredClient>,
+    scopes: &[String],
     out: &mut dyn std::io::Write,
 ) -> Result<(), McpAuthError> {
     let listener = TcpListener::bind("127.0.0.1:0")
@@ -182,7 +257,7 @@ pub async fn login(
         .port();
     let redirect_uri = format!("http://127.0.0.1:{port}/callback");
 
-    let session = begin_session(url, path, &redirect_uri).await?;
+    let session = begin_session(url, path, &redirect_uri, client, scopes).await?;
 
     let auth_url = session.get_authorization_url();
     writeln!(
@@ -340,6 +415,16 @@ mod tests {
         ] {
             assert_eq!(application_type(redirect_uri), expected, "{redirect_uri}");
         }
+    }
+
+    #[test]
+    fn only_google_is_asked_for_offline_access() {
+        assert_eq!(
+            ask_google_for_offline("https://accounts.google.com/o/oauth2/v2/auth?state=s"),
+            "https://accounts.google.com/o/oauth2/v2/auth?state=s&access_type=offline&prompt=consent"
+        );
+        let other = "https://mcp.linear.app/authorize?state=s";
+        assert_eq!(ask_google_for_offline(other), other);
     }
 
     #[test]

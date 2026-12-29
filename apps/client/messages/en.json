@@ -264,7 +264,7 @@
   "mcp_exposure_direct": "Direct (the tool table is codemode alone, so same as in-script)",
   "mcp_exposure_hidden": "Hidden",
   "mcp_load_error": "Couldn't load MCP servers: {message}.",
-  "mcp_needs_auth_hint": "Click “Sign in” to authorize in your browser, and it connects automatically afterwards; or run {command} in a terminal.",
+  "mcp_needs_auth_hint": "Click “Sign in” to authorize in your browser, and it connects automatically afterwards.",
   "mcp_no_tools": "This server lists no tools.",
   "mcp_none": "No MCP servers configured.",
   "mcp_old_gateway": "The running Gateway has no server list endpoint yet; after updating, each server and its tools are listed here.",

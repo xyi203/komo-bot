@@ -11,8 +11,8 @@ use jiff::Timestamp;
 use komo_kernel::protocol::config::{
     CompactionConfig, ConfigSnapshot, DEFAULT_HINDSIGHT_MIN_RERANKER, DEFAULT_OIDC_SECRET_ENV,
     DEFAULT_TELEGRAM_TOKEN_ENV, ExecutionConfig, HINDSIGHT_MIN_RERANKER_ENV, HindsightConfig,
-    KeyPath, McpExposure, McpServerConfig, McpTransport, MemoryConfig, OidcConfig, PathsConfig,
-    PushConfig, SourceFile, StartOnly, TelegramConfig,
+    KeyPath, McpExposure, McpOauthClient, McpServerConfig, McpTransport, MemoryConfig, OidcConfig,
+    PathsConfig, PushConfig, SourceFile, StartOnly, TelegramConfig,
 };
 use komo_kernel::types::agent::{AgentConfig, LookAroundConfig, LookAroundFrequency};
 use komo_kernel::types::memory::{MemoryScope, MemoryScopeParseError};
@@ -433,6 +433,14 @@ pub(super) struct McpServerSection {
     pub bearer_token_env: Option<String>,
     #[serde(default)]
     pub oauth: bool,
+    /// komo 自带的服务器，代替 `command` / `url`。
+    pub builtin: Option<BuiltinServer>,
+    pub oauth_client_id: Option<String>,
+    pub oauth_client_secret_env: Option<String>,
+    #[serde(default)]
+    pub oauth_scopes: Vec<String>,
+    /// 只给 `builtin = "outlook"`；不写是个人账号。
+    pub oauth_tenant: Option<String>,
     pub tools: Option<Vec<String>>,
     #[serde(default)]
     pub read_only: Vec<String>,
@@ -450,6 +458,12 @@ pub(super) struct McpServerSection {
     pub disabled_tools: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum BuiltinServer {
+    Outlook,
+}
+
 fn default_enabled() -> bool {
     true
 }
@@ -460,7 +474,53 @@ impl McpServerSection {
             path: base.join("config.toml"),
             message: format!("[mcp.servers.{name}] {message}"),
         };
+        if self.builtin.is_none() && self.oauth_tenant.is_some() {
+            return Err(invalid("oauth_tenant 只用于 builtin = \"outlook\""));
+        }
+        if self.builtin.is_none()
+            && !self.oauth
+            && (self.oauth_client_id.is_some()
+                || self.oauth_client_secret_env.is_some()
+                || !self.oauth_scopes.is_empty())
+        {
+            return Err(invalid(
+                "oauth_client_id / oauth_client_secret_env / oauth_scopes 要与 oauth = true 一起写",
+            ));
+        }
+        if self.oauth_client_secret_env.is_some() && self.oauth_client_id.is_none() {
+            return Err(invalid(
+                "写了 oauth_client_secret_env 就要写 oauth_client_id",
+            ));
+        }
         let transport = match (self.command, self.url) {
+            (None, None) if let Some(BuiltinServer::Outlook) = self.builtin => {
+                if !self.args.is_empty()
+                    || !self.env.is_empty()
+                    || self.bearer_token_env.is_some()
+                    || !self.oauth_scopes.is_empty()
+                {
+                    return Err(invalid(
+                        "builtin 不能与 args / env / bearer_token_env / oauth_scopes 一起写",
+                    ));
+                }
+                let id = self
+                    .oauth_client_id
+                    .map(|id| id.trim().to_string())
+                    .filter(|id| !id.is_empty())
+                    .ok_or_else(|| invalid("builtin = \"outlook\" 要写 oauth_client_id"))?;
+                McpTransport::Outlook {
+                    client: McpOauthClient {
+                        id,
+                        secret_env: self.oauth_client_secret_env,
+                    },
+                    tenant: self
+                        .oauth_tenant
+                        .unwrap_or_else(|| komo_tools::outlook::PERSONAL_TENANT.to_string()),
+                }
+            }
+            _ if self.builtin.is_some() => {
+                return Err(invalid("builtin 不能与 command / url 一起写"));
+            }
             (Some(command), None) => {
                 if self.bearer_token_env.is_some() || self.oauth {
                     return Err(invalid("bearer_token_env / oauth 只用于 url"));
@@ -482,9 +542,14 @@ impl McpServerSection {
                     url,
                     bearer_token_env: self.bearer_token_env,
                     oauth: self.oauth,
+                    oauth_client: self.oauth_client_id.map(|id| McpOauthClient {
+                        id,
+                        secret_env: self.oauth_client_secret_env,
+                    }),
+                    oauth_scopes: self.oauth_scopes,
                 }
             }
-            _ => return Err(invalid("command 与 url 要恰好写一个")),
+            _ => return Err(invalid("command、url、builtin 要恰好写一个")),
         };
         Ok(McpServerConfig {
             transport,

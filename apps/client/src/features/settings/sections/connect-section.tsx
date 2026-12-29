@@ -10,7 +10,6 @@ import { errorText } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { FormError, Group, Hint, KState, Panel, Pill, Segmented, Switch, Tag } from "../controls";
-import { withCode } from "../rich";
 import { SectionHead } from "../section-head";
 
 type Tab = "tools" | "skills";
@@ -238,7 +237,7 @@ function ServerRows({
           {server.endpoint && <p className="font-mono text-small leading-5 text-faint [overflow-wrap:anywhere]">{server.endpoint}</p>}
           {server.description && <p className="text-label leading-5 text-muted">{server.description}</p>}
           {server.state === "needs_auth" ? (
-            <Hint>{withCode(m.mcp_needs_auth_hint({ command: `komo auth mcp login ${server.name}` }))}</Hint>
+            <Hint>{m.mcp_needs_auth_hint()}</Hint>
           ) : server.detail ? (
             <Hint bad>{server.detail}</Hint>
           ) : null}

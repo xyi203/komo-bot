@@ -3,7 +3,7 @@
 //! 没登录先去登录且不烧掉 state、错误页转义、成功后凭证落盘并重连。授权服务器是 `oauth_server.py`（带动态
 //! 注册与换 token）。
 
-use komo_gateway::service::test_support::harness::{FakeLlm, Gw, Home, config_toml};
+use komo_gateway::service::test_support::harness::{DEFAULT_ENV, FakeLlm, Gw, Home, config_toml};
 use komo_kernel::types::digest::ContentHash;
 use komo_store::{AuthKind, NewAuthSession, TursoAuthRepo};
 use serde_json::Value;
@@ -12,7 +12,7 @@ use super::OAuthServer;
 
 const PUBLIC_URL: &str = "https://komo.example.com";
 
-fn oidc_block() -> String {
+pub(super) fn oidc_block() -> String {
     format!(
         "[auth.oidc]\nissuer = \"https://id.example.com\"\nclient_id = \"komo\"\n\
          allowed_subjects = [\"u-1\"]\npublic_url = \"{PUBLIC_URL}\"\n"
@@ -43,7 +43,7 @@ async fn device_token(gw: &Gw, label: &str) -> String {
     token
 }
 
-async fn start_as(gw: &Gw, token: Option<&str>, name: &str) -> (u16, Value) {
+pub(super) async fn start_as(gw: &Gw, token: Option<&str>, name: &str) -> (u16, Value) {
     let mut request =
         reqwest::Client::new().post(format!("{}/v1/mcp/{name}/oauth/start", gw.base_url()));
     request = request.bearer_auth(token.unwrap_or(&gw.state().token));
@@ -52,7 +52,7 @@ async fn start_as(gw: &Gw, token: Option<&str>, name: &str) -> (u16, Value) {
     (status, response.json().await.unwrap_or(Value::Null))
 }
 
-async fn callback_as(
+pub(super) async fn callback_as(
     gw: &Gw,
     token: Option<&str>,
     name: &str,
@@ -72,7 +72,7 @@ async fn callback_as(
     (response.status().as_u16(), response.text().await.unwrap())
 }
 
-fn param(url: &str, name: &str) -> String {
+pub(super) fn param(url: &str, name: &str) -> String {
     reqwest::Url::parse(url)
         .unwrap()
         .query_pairs()
@@ -266,4 +266,60 @@ async fn a_web_login_started_on_one_device_completes_in_another_logged_in_browse
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     panic!("授权完成之后没有重连上");
+}
+
+/// Google 这类不支持动态注册的授权服务器：用操作者登记的客户端与点名的权限，secret 只在 `.env`；access
+/// token 过期之后带着 secret 刷新，不用人重新登录。
+#[tokio::test]
+async fn a_registered_client_logs_in_and_refreshes_with_its_secret() {
+    let server = OAuthServer::start("tok-registered");
+    let extra = format!(
+        "{}\n{}oauth_client_id = \"registered-app\"\noauth_client_secret_env = \"APP_SECRET\"\n\
+         oauth_scopes = [\"mail.read\", \"mail.draft\"]\n",
+        oidc_block(),
+        secure_block(server.port)
+    );
+    let home = Home::with_config(&config_toml(&extra));
+
+    // `.env` 里缺 secret：发起时就说缺哪个。
+    let gw = home.start(FakeLlm::finisher("好")).await;
+    let (status, body) = start_as(&gw, None, "secure").await;
+    assert_eq!(status, 400, "{body}");
+    assert!(body.to_string().contains("APP_SECRET"), "{body}");
+    gw.stop().await;
+
+    std::fs::write(
+        home.path().join(".env"),
+        format!("{DEFAULT_ENV}APP_SECRET=app-s3cret\n"),
+    )
+    .unwrap();
+    let gw = home.start(FakeLlm::finisher("好")).await;
+    let (status, started) = start_as(&gw, None, "secure").await;
+    assert_eq!(status, 200, "{started}");
+    let url = started["authorization_url"].as_str().unwrap();
+    assert_eq!(param(url, "client_id"), "registered-app");
+    assert_eq!(param(url, "scope"), "mail.read mail.draft");
+    let state = param(url, "state");
+    let (status, page) = callback_as(
+        &gw,
+        None,
+        "secure",
+        &[("code", "the-code"), ("state", &state)],
+    )
+    .await;
+    assert_eq!(status, 200, "{page}");
+
+    for _ in 0..200 {
+        let (_, body) = gw.get_json("/v1/mcp").await;
+        if body["servers"][0]["state"] == "connected" {
+            let credentials = komo_tools::mcp_auth::credentials_path(home.path(), "secure");
+            let saved = std::fs::read_to_string(credentials).unwrap();
+            assert!(saved.contains("tok-registered"), "没有刷新过：{saved}");
+            assert!(!saved.contains("app-s3cret"), "secret 不该落进凭证文件");
+            gw.stop().await;
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("预先登记的客户端没有刷新 token 连上");
 }

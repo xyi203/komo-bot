@@ -686,6 +686,8 @@ mod tests {
                 url: "http://127.0.0.1:1/mcp".into(),
                 bearer_token_env: None,
                 oauth: false,
+                oauth_client: None,
+                oauth_scopes: vec![],
             },
             tools: tools.map(|tools| tools.into_iter().map(String::from).collect()),
             read_only: read_only.into_iter().map(String::from).collect(),

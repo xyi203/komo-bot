@@ -264,7 +264,7 @@
   "mcp_exposure_direct": "直接声明（工具表只剩 codemode，实际同脚本里调用）",
   "mcp_exposure_hidden": "不挂",
   "mcp_load_error": "MCP 没取到：{message}。",
-  "mcp_needs_auth_hint": "点“登录”在浏览器里授权，完成后自动连上；也可以在终端跑 {command}。",
+  "mcp_needs_auth_hint": "点“登录”在浏览器里授权，完成后自动连上。",
   "mcp_no_tools": "这台服务器没有列出工具。",
   "mcp_none": "没有配 MCP 服务器。",
   "mcp_old_gateway": "在跑的 Gateway 还没有服务器列表的接口；装上新版后这里列出每台服务器和它的工具。",

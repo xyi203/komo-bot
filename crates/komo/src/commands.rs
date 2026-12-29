@@ -682,26 +682,32 @@ pub fn auth_codex_status(home: &Path) -> Outcome {
     Ok(line)
 }
 
-/// `oauth = true` 的那个 MCP 服务器的地址；没配或不是 OAuth 就说清楚。
-fn oauth_server_url(home: &Path, server: &str) -> Result<String, String> {
-    use komo_kernel::protocol::config::McpTransport;
-    let loaded = load_config(&LoadOptions::at(home)).map_err(failed)?;
-    match loaded.snapshot.mcp.get(server).map(|c| &c.transport) {
-        Some(McpTransport::Http {
-            url, oauth: true, ..
-        }) => Ok(url.clone()),
-        Some(_) => Err(format!("[mcp.servers.{server}] 没写 oauth = true")),
-        None => Err(format!("config.toml 里没有 [mcp.servers.{server}]")),
-    }
-}
-
 /// `komo auth mcp login <server>`：浏览器授权，凭证直接落盘，不经 Gateway（同
 /// `komo auth codex login`）。
 pub async fn auth_mcp_login(home: &Path, server: &str) -> Outcome {
-    let url = oauth_server_url(home, server)?;
-    let path = komo_gateway::mcp_auth::credentials_path(home, server);
+    use komo_gateway::mcp_auth;
+    use komo_kernel::protocol::config::McpTransport;
+    let loaded = load_config(&LoadOptions::at(home)).map_err(failed)?;
+    let (url, client, scopes) = match loaded.snapshot.mcp.get(server).map(|c| &c.transport) {
+        Some(McpTransport::Http {
+            url,
+            oauth: true,
+            oauth_client,
+            oauth_scopes,
+            ..
+        }) => (url, oauth_client.as_ref(), oauth_scopes),
+        Some(McpTransport::Outlook { .. }) => {
+            return Err(format!(
+                "{server} 在 Komo 网页的「设置 → 连接」里登录，不走命令行"
+            ));
+        }
+        Some(_) => return Err(format!("[mcp.servers.{server}] 没写 oauth = true")),
+        None => return Err(format!("config.toml 里没有 [mcp.servers.{server}]")),
+    };
+    let client = mcp_auth::RegisteredClient::resolve(client, &loaded.secrets).map_err(failed)?;
+    let path = mcp_auth::credentials_path(home, server);
     let mut out = std::io::stderr();
-    komo_gateway::mcp_auth::login(&url, &path, &mut out)
+    mcp_auth::login(url, &path, client.as_ref(), scopes, &mut out)
         .await
         .map_err(failed)?;
     Ok(format!(

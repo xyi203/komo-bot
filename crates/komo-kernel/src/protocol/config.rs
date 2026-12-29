@@ -358,7 +358,28 @@ pub enum McpTransport {
         /// 数据目录，不在 `.env`。与 `bearer_token_env` 互斥。
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         oauth: bool,
+        /// 在授权服务器上预先登记好的客户端；没有就动态注册。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        oauth_client: Option<McpOauthClient>,
+        /// 登录时要的权限；空 = 服务器声明的全部。
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        oauth_scopes: Vec<String>,
     },
+    /// komo 自带的 Outlook 邮箱（`docs/mcp.md` §2.10）：在 Gateway 进程内跑，网页登录。
+    Outlook {
+        client: McpOauthClient,
+        /// 微软的租户：`consumers` 是个人账号。
+        tenant: String,
+    },
+}
+
+/// 操作者在授权服务器上登记的 OAuth 客户端（Google、Slack 这类不支持动态注册的要它）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpOauthClient {
+    pub id: String,
+    /// client secret 的 `.env` 变量名。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_env: Option<String>,
 }
 
 /// `[memory]`（§13.3）：记忆整个交给 Hindsight（`[memory.hindsight]`，在 [`StartOnly`] 里），这里只剩 retain 泵的节奏。

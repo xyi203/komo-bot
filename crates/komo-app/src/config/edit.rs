@@ -807,8 +807,8 @@ pub fn env_view(
     Ok(ConfigEnvResponse { version, vars })
 }
 
-/// 配置里按名字指向 `.env` 的地方：provider / 模型的凭证变量、MCP 的 `bearer_token_env`
-/// 与 `env`。名字 → 引用方（"provider magpie" 这样的短语）。
+/// 配置里按名字指向 `.env` 的地方：provider / 模型的凭证变量、MCP 的 `bearer_token_env`、
+/// `oauth_client_secret_env` 与 `env`。名字 → 引用方（"provider magpie" 这样的短语）。
 fn env_references(doc: &DocumentMut) -> BTreeMap<String, Vec<String>> {
     let mut refs: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut add = |name: &str, who: String| {
@@ -845,8 +845,10 @@ fn env_references(doc: &DocumentMut) -> BTreeMap<String, Vec<String>> {
     {
         for (server, item) in servers.iter() {
             let Some(t) = item.as_table() else { continue };
-            if let Some(name) = str_of(t, "bearer_token_env") {
-                add(&name, format!("MCP {server}"));
+            for key in ["bearer_token_env", "oauth_client_secret_env"] {
+                if let Some(name) = str_of(t, key) {
+                    add(&name, format!("MCP {server}"));
+                }
             }
             for name in t.get("env").and_then(Item::as_array).into_iter().flatten() {
                 if let Some(name) = name.as_str() {

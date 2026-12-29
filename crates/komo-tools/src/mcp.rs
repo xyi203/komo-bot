@@ -41,6 +41,7 @@ use rmcp::transport::streamable_http_client::{
 use rmcp::transport::{StreamableHttpClientTransport, TokioChildProcess};
 use rmcp::{ClientLifecycleMode, ClientServiceExt, ServiceExt};
 
+use crate::mcp_auth::RegisteredClient;
 use crate::tools::McpTool;
 use komo_llm::Secrets;
 
@@ -169,10 +170,15 @@ async fn connect_inner(
             ().serve(transport).await.map_err(handshake_error)?
         }
         McpTransport::Http {
-            url, oauth: true, ..
+            url,
+            oauth: true,
+            oauth_client,
+            ..
         } => {
             let path = crate::mcp_auth::credentials_path(data_dir, name);
-            let manager = crate::mcp_auth::authorized_manager(url, &path)
+            let client = RegisteredClient::resolve(oauth_client.as_ref(), secrets)
+                .map_err(|error| McpError::Auth(error.to_string()))?;
+            let manager = crate::mcp_auth::authorized_manager(url, &path, client.as_ref())
                 .await
                 .map_err(|error| McpError::Auth(error.to_string()))?
                 .ok_or_else(|| McpError::NotLoggedIn(name.to_string()))?;
@@ -189,6 +195,7 @@ async fn connect_inner(
             url,
             bearer_token_env,
             oauth: false,
+            ..
         } => {
             let mut transport_config = StreamableHttpClientTransportConfig::with_uri(url.clone());
             if let Some(key) = bearer_token_env {
@@ -203,6 +210,16 @@ async fn connect_inner(
             )
             .await
             .map_err(handshake_error)?
+        }
+        McpTransport::Outlook { client, tenant } => {
+            let path = crate::mcp_auth::credentials_path(data_dir, name);
+            let client = RegisteredClient::resolve(Some(client), secrets)
+                .map_err(|error| McpError::Auth(error.to_string()))?
+                .expect("给了客户端");
+            let io = crate::outlook::serve(client, tenant, path)
+                .map_err(|error| McpError::Auth(error.to_string()))?
+                .ok_or_else(|| McpError::NotLoggedIn(name.to_string()))?;
+            ().serve(io).await.map_err(handshake_error)?
         }
     };
     let tools = service.list_all_tools().await.map_err(|error| {
@@ -737,7 +754,7 @@ impl McpConnection {
             detail: status.detail,
             transport: match self.config.transport {
                 McpTransport::Stdio { .. } => McpTransportKind::Stdio,
-                McpTransport::Http { .. } => McpTransportKind::Http,
+                McpTransport::Http { .. } | McpTransport::Outlook { .. } => McpTransportKind::Http,
             },
             oauth: self.is_oauth(),
             description: self.config.description.clone(),
@@ -763,6 +780,7 @@ impl McpConnection {
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| command.clone()),
+            McpTransport::Outlook { .. } => "graph.microsoft.com".into(),
             McpTransport::Http { url, .. } => {
                 let without_query = url.split(['?', '#']).next().unwrap_or(url);
                 match without_query.split_once("://") {
@@ -812,8 +830,12 @@ impl McpConnection {
     fn is_oauth(&self) -> bool {
         matches!(
             self.config.transport,
-            McpTransport::Http { oauth: true, .. }
+            McpTransport::Http { oauth: true, .. } | McpTransport::Outlook { .. }
         )
+    }
+
+    fn is_outlook(&self) -> bool {
+        matches!(self.config.transport, McpTransport::Outlook { .. })
     }
 
     /// 凭证文件此刻的内容；不是 OAuth 服务器、或文件不在，就是 `None`。
@@ -829,6 +851,12 @@ impl McpConnection {
     }
 
     fn login_hint(&self) -> String {
+        if self.is_outlook() {
+            return format!(
+                "{} 要登录：请用户在 Komo 网页的「设置 → 连接」里点「登录」，登录完下一次调用自动连上",
+                self.name
+            );
+        }
         format!(
             "MCP 服务器 {name} 要登录：跑 `komo auth mcp login {name}`，登录完下一次调用自动连上，不用重启 Gateway",
             name = self.name
@@ -995,7 +1023,10 @@ impl McpConnection {
         let server = self.ready().await.map_err(CallError::NotSent)?;
         match server.call(tool, arguments).await {
             Ok(result) => Ok(result),
-            Err(error) if auth_required(&error) => {
+            Err(error)
+                if auth_required(&error)
+                    || (self.is_outlook() && crate::outlook::needs_login(&error)) =>
+            {
                 if self.is_oauth() {
                     self.lost_auth(&server).await;
                     Err(CallError::NotSent(format!(
@@ -1511,6 +1542,8 @@ mod tests {
                 url: "http://x".into(),
                 bearer_token_env: None,
                 oauth: false,
+                oauth_client: None,
+                oauth_scopes: vec![],
             },
             tools: Some(vec!["b".into(), "ghost".into()]),
             read_only: Vec::new(),
@@ -1653,6 +1686,8 @@ server.serve_forever()
             url: format!("http://127.0.0.1:{}/mcp", port.trim()),
             bearer_token_env: None,
             oauth: false,
+            oauth_client: None,
+            oauth_scopes: vec![],
         };
         let connected = connect("http", &config, &Secrets::new(), dir.path())
             .await
@@ -2531,6 +2566,8 @@ server.serve_forever()
                 url: url.into(),
                 bearer_token_env: None,
                 oauth: false,
+                oauth_client: None,
+                oauth_scopes: vec![],
             },
             enabled: false,
             ..fixture.server("x", &[])

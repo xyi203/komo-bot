@@ -870,6 +870,8 @@ fn an_oauth_mcp_server_loads_and_refuses_a_bearer_token_beside_it() {
             url: "https://mcp.example.com/mcp".into(),
             bearer_token_env: None,
             oauth: true,
+            oauth_client: None,
+            oauth_scopes: vec![],
         }
     );
 
@@ -877,6 +879,77 @@ fn an_oauth_mcp_server_loads_and_refuses_a_bearer_token_beside_it() {
     write(&fixture.sources().config, &text);
     let error = load_config(&fixture.options()).unwrap_err();
     assert!(error.to_string().contains("只能写一个"), "{error}");
+}
+
+#[test]
+fn a_registered_oauth_client_loads_and_needs_oauth_and_an_id() {
+    let fixture = Fixture::valid();
+    let base = Fixture::config_text("chat-a", "medium");
+    let server = "\n[mcp.servers.gmail]\nurl = \"https://mcp.example.com/mcp\"\n";
+    let load = |keys: &str| {
+        write(&fixture.sources().config, &format!("{base}{server}{keys}"));
+        load_config(&fixture.options())
+    };
+
+    let loaded = load(
+        "oauth = true\noauth_client_id = \"app\"\noauth_client_secret_env = \"APP_SECRET\"\n\
+         oauth_scopes = [\"mail.read\"]\n",
+    )
+    .unwrap();
+    assert_eq!(
+        loaded.snapshot.mcp["gmail"].transport,
+        komo_kernel::protocol::config::McpTransport::Http {
+            url: "https://mcp.example.com/mcp".into(),
+            bearer_token_env: None,
+            oauth: true,
+            oauth_client: Some(komo_kernel::protocol::config::McpOauthClient {
+                id: "app".into(),
+                secret_env: Some("APP_SECRET".into()),
+            }),
+            oauth_scopes: vec!["mail.read".into()],
+        }
+    );
+
+    let error = load("oauth_client_id = \"app\"\n").unwrap_err();
+    assert!(error.to_string().contains("oauth = true"), "{error}");
+    let error = load("oauth = true\noauth_client_secret_env = \"APP_SECRET\"\n").unwrap_err();
+    assert!(error.to_string().contains("oauth_client_id"), "{error}");
+}
+
+#[test]
+fn the_builtin_outlook_server_needs_only_a_client_id() {
+    use komo_kernel::protocol::config::{McpOauthClient, McpTransport};
+    let fixture = Fixture::valid();
+    let base = Fixture::config_text("chat-a", "medium");
+    let load = |keys: &str| {
+        let text = format!("{base}\n[mcp.servers.outlook]\nbuiltin = \"outlook\"\n{keys}");
+        write(&fixture.sources().config, &text);
+        load_config(&fixture.options())
+    };
+
+    let loaded = load("oauth_client_id = \"app\"\n").unwrap();
+    assert_eq!(
+        loaded.snapshot.mcp["outlook"].transport,
+        McpTransport::Outlook {
+            client: McpOauthClient {
+                id: "app".into(),
+                secret_env: None,
+            },
+            tenant: "consumers".into(),
+        }
+    );
+
+    for (keys, reason) in [
+        ("", "oauth_client_id"),
+        (
+            "oauth_client_id = \"app\"\nurl = \"https://x\"\n",
+            "command / url",
+        ),
+        ("oauth_client_id = \"app\"\nargs = [\"x\"]\n", "args"),
+    ] {
+        let error = load(keys).unwrap_err().to_string();
+        assert!(error.contains(reason), "{error}");
+    }
 }
 
 #[test]

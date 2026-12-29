@@ -43,7 +43,7 @@ enabled          = false               # 整台关闭（§2.8）；省略 = 开
 disabled_tools   = ["delete_issue"]    # 单独关掉的工具（原名，§2.8）；省略 = 都开
 ```
 
-- `command` 与 `url` 恰好写一个；`args` / `env` 只配 `command`，`bearer_token_env` 只配 `url`。
+- `command`、`url`、`builtin` 恰好写一个（`builtin` 目前只有 `"outlook"`，§2.10）；`args` / `env` 只配 `command`，`bearer_token_env` 只配 `url`。
 - 凭证只在 `.env`。**stdio 子进程不继承 Gateway 的环境**：先清空，只放回 `PATH`、`HOME`、`USER`、
   `LANG`、`TMPDIR`、`SHELL`，再加 `env` 列出的变量。HTTP 的 token 同理。
 - 整段**热重载即生效**（`ConfigSnapshot.mcp`，2026-10-17 起；之前在 `start_only` 里、要重启）：
@@ -60,6 +60,13 @@ disabled_tools   = ["delete_issue"]    # 单独关掉的工具（原名，§2.8�
 [mcp.servers.devops-mcp-prod]
 url   = "https://devops-mcp-mdw.shoplazza.site/mcp"
 oauth = true                           # 与 bearer_token_env 只能写一个
+
+[mcp.servers.gmail]                    # 不支持动态注册的：用自己登记的客户端（2026-12-29）
+url                     = "https://gmailmcp.googleapis.com/mcp/v1self"
+oauth                   = true
+oauth_client_id         = "….apps.googleusercontent.com"
+oauth_client_secret_env = "GOOGLE_MCP_CLIENT_SECRET"   # .env 里的变量名；公开客户端可以不写
+oauth_scopes            = ["https://www.googleapis.com/auth/gmail.readonly"]   # 省略 = 服务器声明的全部
 ```
 
 - `komo auth mcp login <name>`：**不经 Gateway**（同 `komo auth codex login`），在本机发现授权
@@ -80,6 +87,12 @@ oauth = true                           # 与 bearer_token_env 只能写一个
   授权服务器那边登记的回调是动态注册时带上的 `<public_url>/v1/mcp/{name}/oauth/callback`，无需操作者手填。
   注册时的 `application_type` 看回调（2026-12-22）：本机回调报 `native`，公开地址报 `web`；按 OIDC 核对的授权服务器
   会拒掉两者对不上的注册，以前网页登录也报 `native`。
+- **预先登记的客户端**（2026-12-29）：Google、Slack 的授权服务器没有动态注册。写了 `oauth_client_id` 就跳过注册；
+  secret 登录和刷新时都要带，只从 `.env` 取，不进凭证文件。发往 `accounts.google.com` 的授权地址另带
+  `access_type=offline` 与 `prompt=consent`，否则拿不到 refresh token，每小时要重新登录。
+  换 secret 要先改 `.env`、再动这台服务器的配置（或重启）：配置没变的服务器不会重新取 secret。
+- 登录时 rmcp 拒绝解析到保留地址的授权服务器。本机代理开了 fake-ip DNS（`198.18.0.0/15`）时，公网服务也会被拒，
+  报 `is allowed for OAuth requests`；让这些域名返回真实地址，或在没有 fake-ip 的 Gateway 上登录。
 - `komo auth mcp status`：每个 `oauth = true` 的服务器一行——登录与否、过期时间、能否自动刷新；
   不打印 token。
 - Gateway 连接时用这份文件装 rmcp 的 `AuthorizationManager`（`FileCredentialStore`，
@@ -247,6 +260,66 @@ instructions。只认新协议的服务器会拒掉握手，两种都要会说�
 - 注册客户端仍用动态注册。新协议已弃用它、改推 Client ID Metadata Documents，但最早 2027-07-28 之后的版本才移除；
   后者要在公开的 https 地址上托管一份客户端说明，暂不做。
 
+### 2.10 邮箱：Gmail 与 Outlook（2026-12-29，未用真实账号实测）
+
+Gmail 只开到「读信、写草稿」；Outlook 另有发送。
+
+**Gmail** 用 Google 官方的服务器：
+
+1. 在 Google Cloud 控制台的 Personal mode onboarding 建 Web application 客户端，保留 “Use this client for an AI-powered agent”，
+   回调填 `<public_url>/v1/mcp/gmail/oauth/callback`。
+2. `.env` 写 `GOOGLE_MCP_CLIENT_SECRET`，再加配置，然后在网页「连接」里点登录：
+
+```toml
+[mcp.servers.gmail]
+url                     = "https://gmailmcp.googleapis.com/mcp/v1self"
+oauth                   = true
+oauth_client_id         = "….apps.googleusercontent.com"
+oauth_client_secret_env = "GOOGLE_MCP_CLIENT_SECRET"
+oauth_scopes            = ["https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/gmail.compose"]
+tools                   = ["search_threads", "get_thread", "get_message", "list_labels", "list_drafts", "get_draft", "create_draft", "update_draft"]
+read_only               = ["search_threads", "get_thread", "get_message", "list_labels", "list_drafts", "get_draft"]
+description             = "Gmail：搜索、读信、写草稿（不能发送）"
+```
+
+`/mcp/v1self` 给不支持 elicitation 的客户端用，没有发送、回复、转发三个工具；`/mcp/v1` 有，但要客户端能弹确认表单，
+komo 没有（§6）。`gmail.compose` 本身允许发送，限制来自端点与 `tools`，不来自权限。
+
+**Outlook** 用 komo 自带的服务器（`builtin = "outlook"`，在 Gateway 进程内跑，直接调 Microsoft Graph，代码在
+`komo-tools/src/outlook/`）。微软官方的 Work IQ MCP 只收工作 / 学校账号，要管理员同意并按量付费，所以没用它。它走
+`[mcp.servers]` 而不是内置工具：基础工具只有六个（`docs/komo_bot.md` §4），外部服务一律从 MCP 接进来，只读、对外、
+恢复方式也就都沿用现成的规则。
+
+1. 在 Microsoft Entra 登记一个应用：账号类型按要登录的账号选（个人账号选 “Personal accounts only”）。Authentication 里
+   加平台 **Mobile and desktop applications**，自定义回调填 `<public_url>/v1/mcp/outlook/oauth/callback`（`outlook` 是
+   配置里的名字，大小写要一致）。记下 Application (client) ID，它不是秘密。
+2. 加配置（热重载即生效），然后在网页「连接」里点登录：
+
+```toml
+[mcp.servers.outlook]
+builtin         = "outlook"
+oauth_client_id = "<Application (client) ID>"
+read_only       = ["list_messages", "search_messages", "get_message"]
+outward         = ["send_draft"]    # 必须写：无人值守的 Run 不许直接发信（docs/confirm.md）
+description     = "Outlook 邮箱：搜索、读信、写草稿、发送"
+```
+
+- 工作账号加 `oauth_tenant = "<租户 ID>"`（默认 `consumers`，即个人账号），可能要管理员同意。
+- 平台类型决定要不要 secret：上面那种是公开客户端，不能带 secret，靠 PKCE。登记成 **Web** 平台的必须带，写
+  `oauth_client_secret_env`，值放 `.env`，最长 24 个月要换一次。别选 SPA：它的 refresh token 24 小时就过期。
+- 登录走的是 §2.1 的两个接口（`/v1/mcp/{name}/oauth/start` 与回调），流程自己实现：微软不是 MCP 授权服务器，
+  没有 rmcp 要的那套发现文档。没有命令行登录，`komo auth mcp login outlook` 会指回网页。
+- 工具：`list_messages`、`search_messages`、`get_message`、`create_draft`、`create_reply_draft`、`update_draft`、`send_draft`。
+  权限只要 `Mail.ReadWrite` 与 `Mail.Send`。没有删除、移动、标记已读和附件上传 / 下载（`get_message` 只列附件名）。
+- **发信只有 `send_draft` 一个口子**，收草稿 ID。发之前先核对它还是草稿，所以同一封重复调用不会再发一次。
+  有人值守时 komo 不拦：“给用户看过再发”写在工具说明里，靠模型遵守。想让发送完全由自己点，把它写进 `disabled_tools`。
+- 写请求发出去却没收到明确答复（断线、5xx）时回协议级错误，komo 按“结果不明”交给模型（§4），不当普通失败。
+- 凭证与其他 MCP 服务器放在一起（§2.1，0600），只存 refresh token；access token 只在内存里。每次刷新都换新的
+  refresh token，90 天没用过才要重新登录。登录失效时这台服务器变回“要登录”，这次调用判失败（没有执行）。
+  换了客户端 ID 或租户，旧登录不算数，要重新登录。
+
+邮件正文是外部内容，可能夹带给模型的指令。Gmail 那边默认不给发送、Outlook 这边把 `send_draft` 列为对外，都是为了这个。
+
 ## 3. 暴露方式（2026-10-14，照 pi）
 
 MCP 工具默认**不声明给模型**，只在 codemode 脚本里调：一台服务器几十个工具的 schema 每次请求都带，
@@ -339,6 +412,14 @@ journal，已交付的写结果原样接回，不会重做（`docs/codemode.md` 
   `an_http_server_with_only_the_handshake_still_connects`（只认旧握手的，探测后退回）（§2.9）；
   `mcp_auth::tests::a_local_callback_registers_as_native_and_a_public_one_as_web`（§2.1）。`oauth_server.py` 的注册端点
   也按这条规矩拒。
+- 预先登记的客户端（§2.1）：`komo-gateway/tests/mcp` 的 `a_registered_client_logs_in_and_refreshes_with_its_secret`、
+  `komo-app` 的 `a_registered_oauth_client_loads_and_needs_oauth_and_an_id`、
+  `mcp_auth::tests::only_google_is_asked_for_offline_access`。
+- Outlook（§2.10）：`komo-tools` 的 `outlook::tests`（假的登录服务与 Graph：PKCE 与 0600、secret 可有可无、token 复用与轮换、
+  回复草稿保留引文、`sending_the_same_draft_twice_sends_it_once`、
+  `over_mcp_a_refused_send_and_an_unclear_send_are_told_apart`）；`komo-gateway/tests/mcp` 的
+  `outlook_connects_by_web_sign_in_and_asks_again_when_the_sign_in_dies`（真 Gateway：网页登录、调通、失效、重新登录）；
+  `komo-app` 的 `the_builtin_outlook_server_needs_only_a_client_id`。
 - `komo-gateway/tests/mcp` 的热重载四条（§2.3）：`a_server_added_by_reload_is_seen_by_the_next_run`、
   `a_server_removed_by_reload_is_gone_for_the_next_run`、`a_running_run_is_told_the_server_was_removed`
   （在跑的 Run 停在 `gate` 上时删掉服务器，之后再调拿到"已从配置移除"、Run 照常完成）、

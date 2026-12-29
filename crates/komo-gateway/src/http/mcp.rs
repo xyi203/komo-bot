@@ -14,6 +14,7 @@ use komo_kernel::protocol::http::{
     EnabledRequest, ErrorCode, McpReconnectRequest, McpReconnectResponse, McpServersResponse,
 };
 use komo_tools::mcp_auth::{self, WebAuthorizationSession};
+use komo_tools::outlook;
 
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -108,9 +109,42 @@ const LOGIN_TTL: SignedDuration = SignedDuration::from_mins(10);
 /// 同时挂着的上限：满了先丢最早的。
 const MAX_PENDING: usize = 16;
 
+/// 一次等回调的授权：一般的 MCP 服务器，或自带的 Outlook（微软不是 MCP 授权服务器，流程自己走）。
+enum LoginSession {
+    Mcp(WebAuthorizationSession),
+    Outlook(outlook::Login),
+}
+
+impl LoginSession {
+    async fn complete(&self, code: &str, state: &str, iss: Option<&str>) -> Result<(), String> {
+        match self {
+            LoginSession::Outlook(login) => login
+                .complete(code)
+                .await
+                .map_err(|error| error.to_string()),
+            LoginSession::Mcp(session) => {
+                // 用会话自己记的回调地址拼出完整的回跳地址（授权服务器带回来的参数照原样放进去）。
+                let mut callback = reqwest::Url::parse(&session.redirect_uri)
+                    .map_err(|_| "回调地址不合法".to_string())?;
+                {
+                    let mut pairs = callback.query_pairs_mut();
+                    pairs.append_pair("code", code);
+                    pairs.append_pair("state", state);
+                    if let Some(iss) = iss {
+                        pairs.append_pair("iss", iss);
+                    }
+                }
+                mcp_auth::complete_session(session, callback.as_str())
+                    .await
+                    .map_err(|error| error.to_string())
+            }
+        }
+    }
+}
+
 struct PendingLogin {
     server: String,
-    session: Arc<WebAuthorizationSession>,
+    session: Arc<LoginSession>,
     expires: Timestamp,
 }
 
@@ -144,12 +178,7 @@ impl McpLogins {
     }
 
     /// 取走（用一次作废）。过期或服务器名对不上都当没有。
-    fn take(
-        &self,
-        state: &str,
-        server: &str,
-        now: Timestamp,
-    ) -> Option<Arc<WebAuthorizationSession>> {
+    fn take(&self, state: &str, server: &str, now: Timestamp) -> Option<Arc<LoginSession>> {
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         let login = pending.remove(state)?;
         (login.server == server && login.expires > now).then_some(login.session)
@@ -170,7 +199,7 @@ fn path_safe(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
-/// `POST /v1/mcp/{name}/oauth/start`：只对 `oauth = true` 的 HTTP 服务器；回调地址要有公开地址
+/// `POST /v1/mcp/{name}/oauth/start`：只对 `oauth = true` 的 HTTP 服务器与自带的 Outlook；回调地址要有公开地址
 /// （`[auth.oidc] public_url`），没有就 400——没有公开地址的本机用法继续用 `komo auth mcp login`。
 pub async fn oauth_start(
     State(api): State<Api>,
@@ -180,14 +209,14 @@ pub async fn oauth_start(
     let Some(config) = snapshot.mcp.get(&name) else {
         return Err(ApiFailure::not_found(format!("MCP 服务器 `{name}`")));
     };
-    let McpTransport::Http {
-        url, oauth: true, ..
-    } = &config.transport
-    else {
+    if !matches!(
+        config.transport,
+        McpTransport::Http { oauth: true, .. } | McpTransport::Outlook { .. }
+    ) {
         return Err(ApiFailure::invalid(format!(
             "[mcp.servers.{name}] 不是 oauth = true 的 HTTP 服务器"
         )));
-    };
+    }
     let Some(oidc) = &snapshot.start_only.oidc else {
         return Err(ApiFailure::invalid(
             "没有公开地址（[auth.oidc] public_url）：网页登录的回调回不到这台 Gateway；本机请用 komo auth mcp login",
@@ -203,15 +232,38 @@ pub async fn oauth_start(
         oidc.public_url.trim_end_matches('/')
     );
     let path = mcp_auth::credentials_path(&snapshot.start_only.data_dir, &name);
-    let session = mcp_auth::begin_session(url, &path, &redirect_uri)
-        .await
-        .map_err(|error| ApiFailure::new(ErrorCode::Internal, format!("发起授权失败：{error}")))?;
-    let authorization_url = session.auth_url.clone();
-    let Some(state) = mcp_auth::authorization_state(&authorization_url) else {
-        return Err(ApiFailure::new(
-            ErrorCode::Internal,
-            "授权地址里没有 state，无法对回调",
-        ));
+    let secrets = api.state.config.secrets();
+    let resolve = |client| {
+        mcp_auth::RegisteredClient::resolve(client, &secrets)
+            .map_err(|error| ApiFailure::invalid(error.to_string()))
+    };
+    let failed =
+        |error: String| ApiFailure::new(ErrorCode::Internal, format!("发起授权失败：{error}"));
+    let (session, authorization_url, state) = match &config.transport {
+        McpTransport::Outlook { client, tenant } => {
+            let client = resolve(Some(client))?.expect("给了客户端");
+            let login = outlook::Login::begin(client, tenant, path, &redirect_uri)
+                .map_err(|error| failed(error.to_string()))?;
+            let (url, state) = (login.authorization_url.clone(), login.state.clone());
+            (LoginSession::Outlook(login), url, state)
+        }
+        McpTransport::Http {
+            url,
+            oauth_client,
+            oauth_scopes,
+            ..
+        } => {
+            let client = resolve(oauth_client.as_ref())?;
+            let session =
+                mcp_auth::begin_session(url, &path, &redirect_uri, client.as_ref(), oauth_scopes)
+                    .await
+                    .map_err(|error| failed(error.to_string()))?;
+            let url = session.auth_url.clone();
+            let state = mcp_auth::authorization_state(&url)
+                .ok_or_else(|| failed("授权地址里没有 state，无法对回调".into()))?;
+            (LoginSession::Mcp(session), url, state)
+        }
+        McpTransport::Stdio { .. } => unreachable!("上面拒掉了"),
     };
     let now = api.state.clock.now();
     api.mcp_logins.insert(
@@ -276,24 +328,8 @@ pub async fn oauth_callback(
             "这次授权过期了、已经用过，或不是在这台 Gateway 上发起的；回到 Komo 重新点「登录」",
         );
     };
-    // 用会话自己记的回调地址拼出完整的回跳地址（授权服务器带回来的参数照原样放进去）。
-    let Ok(mut callback) = reqwest::Url::parse(&session.redirect_uri) else {
-        return result_page(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "授权没有完成",
-            "回调地址不合法",
-        );
-    };
-    {
-        let mut pairs = callback.query_pairs_mut();
-        pairs.append_pair("code", code);
-        pairs.append_pair("state", state);
-        if let Some(iss) = &query.iss {
-            pairs.append_pair("iss", iss);
-        }
-    }
-    if let Err(error) = mcp_auth::complete_session(&session, callback.as_str()).await {
-        return result_page(StatusCode::BAD_GATEWAY, "授权没有完成", &error.to_string());
+    if let Err(error) = session.complete(code, state, query.iss.as_deref()).await {
+        return result_page(StatusCode::BAD_GATEWAY, "授权没有完成", &error);
     }
     // 凭证已落盘：后台重连，工具从下一条 Run 起可用。
     let state = Arc::clone(&api.state);

@@ -2,12 +2,16 @@
 # argv[1]：服务器此刻认的 token 放在这个文件里（测试改它来模拟"token 作废"）。
 # argv[2]：每次真的执行 whoami 往这里追加一行。
 # 起来后往 stdout 打一行端口号。
+import base64
 import json
 import sys
+from urllib.parse import parse_qs
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 VALID = sys.argv[1]
 CALLS = sys.argv[2]
+# 预先登记的客户端：换 token 与刷新都要带 secret，发的 token 立刻过期，逼着客户端用刷新。
+REGISTERED = "Basic " + base64.b64encode(b"registered-app:app-s3cret").decode()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -76,6 +80,19 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/token":
             with open(VALID) as f:
                 valid = f.read().strip()
+            form = parse_qs(body.decode())
+            refreshing = form["grant_type"] == ["refresh_token"]
+            if self.headers.get("Authorization") == REGISTERED:
+                self.send_json(200, {
+                    "access_token": valid if refreshing else "expired",
+                    "refresh_token": "refresh-1",
+                    "expires_in": 3600 if refreshing else 1,
+                    "token_type": "Bearer",
+                })
+                return
+            if refreshing or form.get("client_id") == ["registered-app"]:
+                self.send_json(401, {"error": "invalid_client"})
+                return
             self.send_json(200, {"access_token": valid, "token_type": "Bearer"})
             return
         with open(VALID) as f:

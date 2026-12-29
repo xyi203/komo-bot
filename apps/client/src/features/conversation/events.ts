@@ -101,12 +101,13 @@ export function thinkingOf(blocks: unknown[] | undefined): string {
     .trim();
 }
 
-const WAKE_PREFIX = /^\[(?:唤醒\s*·|后台任务\s*#|监听\s*#)/;
+const WAKE_PREFIX = /^\[(?:唤醒\s*·|后台(?:任务|命令|脚本|作业)\s*#|监听\s*#)/;
 /** Gateway 自己发给 bot 的长提示（「主动看看」的巡检说明，见 komo-gateway service/look_around.rs）：不是用户写的话，一样折成一行。 */
 const BUILTIN_PROMPT = /^这是一次只读的「主动看看」/;
 
 /**
- * 唤醒抬头（`[唤醒 · …]` / `[后台任务 #…]` / `[监听 #…]`）与内置巡检提示：取首行，在对话里显示成一行可展开的小卡；
+ * 唤醒抬头（`[唤醒 · …]` / `[后台任务 #…]` / `[后台命令 #…]` / `[后台脚本 #…]` / `[监听 #…]`）与内置巡检提示：
+ * 对话里不画，执行步骤里取首行显示；
  * 普通用户消息返回 null。
  */
 export function wakeHeaderOf(text: string): string | null {

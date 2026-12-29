@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { WireEvent } from "@komo/protocol";
-import { cutAt, fullArguments } from "./events.ts";
+import { cutAt, fullArguments, wakeHeaderOf } from "./events.ts";
 
 const ev = (type: string, data: unknown) => ({ seq: 1, event_id: "evt-1", run_id: "r1", at: "2026-12-15T00:00:00Z", type, data }) as unknown as WireEvent;
 
@@ -25,4 +25,11 @@ test("fullArguments 按 call_id 找完整参数", () => {
   assert.deepEqual(fullArguments(e, "b"), { code: "全文" });
   assert.equal(fullArguments(e, "x"), undefined);
   assert.equal(fullArguments(undefined, "b"), undefined);
+});
+
+test("系统交回的结果认得出来，不当成用户说的话", () => {
+  assert.equal(wakeHeaderOf("[后台脚本 #cidt0v「跑全量测试」结束] 转后台后又跑了 2 分 26 秒\n\nfmt exit=0"), "[后台脚本 #cidt0v「跑全量测试」结束] 转后台后又跑了 2 分 26 秒");
+  assert.equal(wakeHeaderOf("[后台脚本 #cidt0v「跑全量测试」中断] 转后台后又跑了 3 秒"), "[后台脚本 #cidt0v「跑全量测试」中断] 转后台后又跑了 3 秒");
+  assert.equal(wakeHeaderOf("[后台命令 #a1b2c3「make」结束] 退出码 4，用时 5 秒\n\n输出末尾：\nboom"), "[后台命令 #a1b2c3「make」结束] 退出码 4，用时 5 秒");
+  assert.equal(wakeHeaderOf("后台脚本跑完了吗"), null);
 });

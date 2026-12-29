@@ -2,7 +2,7 @@ import { useBots } from "@komo/api";
 import type { BotRow } from "@komo/protocol";
 import { useMemo } from "react";
 import { cn } from "@/lib/utils";
-import { assignFaces, avatarUrl } from "./face";
+import { avatarUrl, botLooks, pickedLook } from "./face";
 import { FaceSvg } from "./face-svg";
 
 const SIZE = { sm: "size-6", md: "size-9", lg: "size-14", xl: "size-22" } as const;
@@ -13,13 +13,13 @@ const SIZE = { sm: "size-6", md: "size-9", lg: "size-14", xl: "size-22" } as con
  */
 export function BotAvatar({ bot, size = "md", className }: { bot: Pick<BotRow, "name" | "avatar"> & { id?: string }; size?: keyof typeof SIZE; className?: string }) {
   const bots = useBots().data?.bots;
-  const faces = useMemo(() => assignFaces(bots ?? []), [bots]);
+  const looks = useMemo(() => botLooks(bots ?? []), [bots]);
   const url = avatarUrl(bot.avatar);
   const box = cn("shrink-0", SIZE[size], className);
   if (url) return <img src={url} alt="" className={cn("rounded-full object-cover", box)} />;
   const id = bot.id ?? bots?.find((row) => row.name === bot.name)?.id;
-  const face = id ? faces.get(id) : undefined;
-  if (face) return <FaceSvg face={face} className={box} />;
+  const look = pickedLook(bot.avatar) ?? (id ? looks.get(id) : undefined);
+  if (look) return <FaceSvg look={look} className={box} />;
   return (
     <span aria-hidden="true" className={cn("grid place-items-center rounded-full bg-active text-small font-semibold text-pill-ink", box)}>
       {Array.from(bot.name.trim())[0]?.toUpperCase() ?? "?"}

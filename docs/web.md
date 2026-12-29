@@ -16,6 +16,8 @@ TUI 与聊天渠道之外的第三个入口，给电脑上的长会话用，之�
 
 - **侧栏**（`features/layout/sidebar.tsx`）只有 bot：顶上靠右是收起、搜索、新建 bot；居中的小卡是置顶的 bot（一行最多三张，鼠标停上去右边浮出它的最后一句话或状态），下面是其他 bot（名字、最后一句话或状态）；右键（手机上长按）一个 bot 能置顶、取消置顶、进设置（`bot-menu.tsx`）；底下是设置和「连接应用」（设置 › 连接）。可收成只剩头像的窄栏。
 - **置顶**存在 `bot.toml` 的 `pinned`，各设备一致；没写时只有默认 bot 置顶，也可以取消。不限个数；默认 bot 排最前，其余按名字，不随活动变动（`tree.ts` 的 `splitPinned`）。
+- **新建 bot**（`features/bots/new-bot-dialog.tsx`）：一个弹窗，大头像、名字、挑头像（`face-picker.tsx`，十二张脸、十种颜色），取消和创建；没填名字不能创建。打开时先选好一张别的 bot 没用的脸和颜色。其他设置建好后再改。触屏上不自动弹键盘。
+- **头像**：挑好的脸存在 `bot.toml` 的 `avatar`，写成 `face:cat:pink`；设置页点头像能换（默认 bot 也能）。没挑过的 bot 仍按 id 分一张，也可以在 `avatar` 写图片地址。旧网页不认 `face:` 写法，照样按 id 分。
 - **没有收件箱和事项页**。要用户处理的都在对应 bot 的主对话末尾（`features/session/pending-cards.tsx`）：它和它派出去的任务问的问题（选项标 A、B、C、D，点标题进那个任务）、停住等定夺的运行、建议。侧栏头像上的琥珀点告诉你是哪个 bot 在等。后端的事项照旧，由 bot 用 `komo item` 管，要看要改直接跟它说。
 - **老地址**：`/goals/$id`（推送和 Telegram 里提问的链接）转到提问的那段对话，没有在问的转到负责它的 bot；`/chats/$id` 转到 `/sessions/$id`；`/goals`、`/activity` 回首页，`/activity/worker/$session` 转到任务的对话。
 - **对话**（`features/conversation/`）：两边都是气泡（`bubble.tsx`、`user-bubble.tsx`），隔了 15 分钟以上才在中间写一次时间（`time-gap.ts`）。只留说的话、任务卡片、要用户答的问题和出错原因：思考、调用、召回、压缩、唤醒抬头、后台命令和脚本跑完交回的输出都不画（`visible.ts`），在跑时写一行「正在处理」。执行步骤没删，从会话页「⋯」的「执行步骤」或 bot 设置最下面的「排查问题」进（地址带 `#steps`）。输入框平时一行，写长了变两行卡片（`composer/expanded.ts`）。
@@ -463,7 +465,7 @@ C1 的原则是行为以本文为准、只搬不改、只修 bug；下面是有�
 >   - 命令行对应 `komo worker archive [--stop] / unarchive / delete`，对不是 worker 的会话报「是对话 / 是主对话 / 是定时会话，不是 worker」。
 > - **支线对话页**按对话行上的 `bot`（`GET /v1/chats`）认它归谁：顶栏 bot 名胶囊、bot 面板、空对话头像都用它。
 > - **⌘K**：对话组先按标题在本地配 `GET /v1/chats` 的支线（含还没说过话的新对话，第二行是 bot 名与最后一句），再接全文检索的命中，去重后最多 8 条。
-> - **新建 bot 弹窗**可「从模板开始」（`GET /v1/bot-templates`，五个：日常助手、阅读与剪藏、学习教练、家居与设备、代码与仓库，文案自写）：选了模板而名字空着或还是上一个模板名时，名字跟着填模板名；建的时候带 `template`，Gateway 写好 SOUL.md 开头。老 Gateway 没有这个接口时不出这一组。
+> - **新建 bot 弹窗**曾可「从模板开始」（`GET /v1/bot-templates`）。2026-12-29 起弹窗里去掉了（见 §2），接口和 `POST /v1/bots` 的 `template` 还在。
 > - **空会话**：bot 头像、一句开场、2–3 条起手胶囊（`GET /v1/bots/{id}/greeting`，`useBotGreeting`，5 分钟内不重取）；点起手只把那句话换进输入框（`fillDraft`，覆盖框里的字），不发送。拿不到（没写 SOUL.md、出错、老 Gateway）就只有「有什么要我做的？」。
 
 > 代码：`apps/client/src/features/bots/`（`bot-column.tsx` 列表、`bot-page.tsx` 主会话页、`activity-panel.tsx` 活动面板、`bot-settings-page.tsx` 设置、`new-bot-dialog.tsx` 新建）；路由 `routes/_app/bots/`；会话页仍是 `features/session/session-page.tsx`。

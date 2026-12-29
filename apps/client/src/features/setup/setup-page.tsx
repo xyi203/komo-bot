@@ -1,6 +1,7 @@
 import { fetchProviderModels, putProvider } from "@komo/api";
 import type { ConfigModelsResponse } from "@komo/protocol";
 import { useId, useState, type FormEvent } from "react";
+import { DEFAULT_LOOK } from "@/features/bots/face";
 import { FaceSvg } from "@/features/bots/face-svg";
 import { Button } from "@/components/ui/button";
 import { Field, FormError, NativeSelect, TextButton, TextInput } from "@/features/settings/controls";
@@ -70,7 +71,7 @@ export function SetupPage({ config }: { config: ConfigModelsResponse }) {
     <main className="h-full min-h-dvh overflow-y-auto bg-surface px-5 pt-[max(3rem,env(safe-area-inset-top))] pb-10">
       <form onSubmit={submit} className="mx-auto w-full max-w-md">
         <div className="flex flex-col items-center text-center">
-          <FaceSvg face="bubble" className="size-20" />
+          <FaceSvg look={DEFAULT_LOOK} className="size-20" />
           <h1 className="mt-5 mb-0 text-page-title font-semibold">{m.setup_title()}</h1>
           <p className="mt-2 mb-0 text-read text-balance text-muted">{m.setup_body()}</p>
         </div>

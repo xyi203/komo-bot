@@ -16,8 +16,9 @@ import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { BotAvatar } from "./bot-avatar";
 import { closeBotPanel } from "./bot-panel-store";
-import { assignFaces, FACE_COLOR } from "./face";
+import { botLooks, COLORS, DEFAULT_LOOK } from "./face";
 import { isSandbox, SANDBOXES, sandboxHint, sandboxLabel, type Sandbox } from "./model";
+import { AvatarDialog } from "./new-bot-dialog";
 import { RecentMail } from "./recent-mail";
 import { RunRecords } from "./run-records";
 
@@ -29,7 +30,8 @@ export function BotSettingsPage({ id }: { id: string }) {
   const bot = useBot(id);
   const bots = useBots().data?.bots;
   // 顶上那条底色取它那张脸的颜色，压暗
-  const color = FACE_COLOR[assignFaces(bots ?? []).get(id) ?? "bubble"];
+  const color = COLORS[(botLooks(bots ?? []).get(id) ?? DEFAULT_LOOK).color].hex;
+  const [picking, setPicking] = useState(false);
   const close = useRef<HTMLAnchorElement>(null);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -51,7 +53,13 @@ export function BotSettingsPage({ id }: { id: string }) {
           <SkeletonRows count={4} />
         ) : (
           <>
-            <BotAvatar bot={bot.data} size="xl" className="-mt-11" />
+            <button type="button" onClick={() => setPicking(true)} aria-label={m.bot_avatar_change()} title={m.bot_avatar_change()} className="relative -mt-11 block cursor-pointer rounded-full">
+              <BotAvatar bot={bot.data} size="xl" />
+              <span aria-hidden="true" className="absolute right-0 bottom-0 grid size-7 place-items-center rounded-full bg-card text-text shadow-ring">
+                <Icon name="edit" className="size-3.5" />
+              </span>
+            </button>
+            <AvatarDialog bot={bot.data} open={picking} onOpenChange={setPicking} />
             <h1 className="mt-3 mb-0 text-page-title font-semibold break-words">{bot.data.name}</h1>
             {bot.data.card && <p className="mt-1 mb-0 text-body text-muted">{bot.data.card}</p>}
             <div className="mt-7">

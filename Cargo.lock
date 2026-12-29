@@ -2079,6 +2079,7 @@ dependencies = [
  "djs-core",
  "djs-prelude",
  "futures-util",
+ "http",
  "image",
  "jiff",
  "komo-kernel",

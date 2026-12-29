@@ -54,6 +54,8 @@ reqwest = { version = "0.13.5", default-features = false, features = [
     # ChatGPT OAuth 的 token 端点要 `application/x-www-form-urlencoded`（§13.3、komo_bot.md）。
     "form",
 ] }
+# 与 reqwest、rmcp 用的是同一份。
+http = "1.6.0"
 rustls = { version = "0.23.49", default-features = false, features = ["ring"] }
 # §13.4：MCP 客户端（docs/mcp.md）。只开客户端与两种传输；HTTP 走工作区同一个
 # reqwest 0.13（rustls-no-provider）。`server`：自带的 Outlook 服务器（docs/mcp.md §2.10），不带宏。`auth`：OAuth 授权码 + PKCE

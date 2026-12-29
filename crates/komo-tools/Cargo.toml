@@ -18,6 +18,8 @@ komo-kernel = { workspace = true }
 komo-llm = { workspace = true }
 # MCP 的 HTTP 传输与 OAuth 登录（mcp_auth）。
 reqwest = { workspace = true }
+# rmcp 的 OAuth 客户端接口用 http 的请求与响应类型（mcp_oauth_http）。
+http = { workspace = true }
 # "net"：`komo auth mcp login` 的本机回调（mcp_auth）。
 tokio = { workspace = true, features = ["rt-multi-thread", "fs", "process", "io-util", "net", "sync"] }
 # MCP 客户端（docs/mcp.md）。

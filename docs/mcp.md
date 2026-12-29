@@ -91,8 +91,9 @@ oauth_scopes            = ["https://www.googleapis.com/auth/gmail.readonly"]   #
   secret 登录和刷新时都要带，只从 `.env` 取，不进凭证文件。发往 `accounts.google.com` 的授权地址另带
   `access_type=offline` 与 `prompt=consent`，否则拿不到 refresh token，每小时要重新登录。
   换 secret 要先在保险库里改值、再动这台服务器的配置（或重启）：配置没变的服务器不会重新取 secret。
-- 登录时 rmcp 拒绝解析到保留地址的授权服务器。本机代理开了 fake-ip DNS（`198.18.0.0/15`）时，公网服务也会被拒，
-  报 `is allowed for OAuth requests`；让这些域名返回真实地址，或在没有 fake-ip 的 Gateway 上登录。
+- 登录与刷新的请求不连解析到内网或保留地址的授权服务器（规则照 rmcp）。例外是 fake-ip DNS 的 `198.18.0.0/15`
+  （2026-12-29）：本机代理开了 fake-ip 时公网域名都解析到这一段，rmcp 自带的客户端会全拒掉且没有开关，所以换成
+  `komo-tools/src/mcp_oauth_http.rs`。只放行域名解析出来的，URL 里直接写这种地址的仍拒。
 - `komo auth mcp status`：每个 `oauth = true` 的服务器一行——登录与否、过期时间、能否自动刷新；
   不打印 token。
 - Gateway 连接时用这份文件装 rmcp 的 `AuthorizationManager`（`FileCredentialStore`，

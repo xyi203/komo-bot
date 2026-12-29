@@ -155,7 +155,7 @@ pub async fn authorized_manager(
     path: &Path,
     client: Option<&RegisteredClient>,
 ) -> Result<Option<AuthorizationManager>, AuthError> {
-    let mut manager = AuthorizationManager::new(url).await?;
+    let mut manager = crate::mcp_oauth_http::manager(url).await?;
     manager.set_credential_store(FileCredentialStore::new(path));
     if !manager.initialize_from_store().await? {
         return Ok(None);
@@ -181,7 +181,7 @@ pub async fn begin_session(
     client: Option<&RegisteredClient>,
     scopes: &[String],
 ) -> Result<AuthorizationSession, McpAuthError> {
-    let mut manager = AuthorizationManager::new(url).await?;
+    let mut manager = crate::mcp_oauth_http::manager(url).await?;
     manager.set_credential_store(FileCredentialStore::new(path));
     let resolution = manager.resolve_metadata().await?;
     manager.set_metadata(resolution.metadata);

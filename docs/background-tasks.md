@@ -168,6 +168,8 @@ task(prompt, title, task_id?, model?, effort?, contract?, context?)   context: "
   登记（任务会话、Cron、子 Run 不顶掉宿主那一份）；一次插话只换一次转后台（`take`）；没给阈值的调用
   （`0`、非对话）不转；受理成的那条 Run 自己已经开跑时不举。只有 HTTP 插话举旗——`bash-done:` /
   `task-result:` 这类交回不打断前台命令。
+  2026-12-30 起 codemode 脚本也看这面旗（同样 3 秒宽限、一次插话只换一次）：模型只看得到 `codemode`，
+  而内层 `bash` 不看旗，原来插话要等脚本跑满 `timeout_s`（最长 600 秒）。
 - **完成通知能插话（2026-10-20 修正）。** `watch_detached` 用 `submit_interjecting` 交回
   `bash-done:{call_id}`，沿用已有的模型快照/对端资格检查：宿主仍在对话时，在下一次工具轮次
   收尾的边界合入并重新装配；没有合适宿主时照常排队。不打断已经在飞的模型请求或工具，最终

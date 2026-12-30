@@ -151,7 +151,7 @@ impl DurableCore {
         }
     }
 
-    /// 用户往忙着的对话会话里插话了：前台的长 `bash` 提前转后台，别让这句话等它跑完。
+    /// 用户往忙着的对话会话里插话了：前台的长 `bash` 或脚本提前转后台，别让这句话等它跑完。
     pub fn interject(&self, conversation: ConversationId) {
         self.interjection(conversation).raise();
     }

@@ -41,8 +41,8 @@ pub const LOOK_AROUND_REFUSAL: &str =
 /// 默认把输出完整写进已有的 `tool-output`；模型视图的 30 KiB / 2000 行限制在 kernel
 /// 投影里执行。
 pub const DEFAULT_OUTPUT_LIMIT: u64 = u64::MAX;
-/// 用户插话后，前台命令至少跑这么久才提前转后台：几秒就完的命令照常跑完。
-const INTERJECT_GRACE: Duration = Duration::from_secs(3);
+/// 用户插话后，前台命令（与 codemode 脚本）至少跑这么久才提前转后台：几秒就完的照常跑完。
+pub const INTERJECT_GRACE: Duration = Duration::from_secs(3);
 
 /// 交给子进程的**明确**环境变量。继承整个环境等于把 API key 交给任意脚本。
 const INHERITED: &[&str] = &["PATH", "HOME", "LANG", "LC_ALL", "TZ", "USER", "TMPDIR"];

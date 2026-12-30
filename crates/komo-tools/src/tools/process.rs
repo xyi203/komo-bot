@@ -360,7 +360,7 @@ pub async fn run_child_detachable(
 }
 
 /// 多久看一眼插话信号。只在给了插话信号、而且命令安静没有输出时才靠它醒。
-const INTERJECT_POLL: Duration = Duration::from_millis(250);
+pub const INTERJECT_POLL: Duration = Duration::from_millis(250);
 
 /// 接着收一个 [`LiveChild`] 的输出直到它收尾（或，给了 `detach_at` 时，到点交出去；再给了
 /// `interjected` = (信号, 最早时刻) 时，过了最早时刻、信号举着也交出去）。

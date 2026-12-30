@@ -34,10 +34,12 @@ use komo_kernel::protocol::nested::bounded_args;
 use komo_kernel::traits::OutputWriter;
 use komo_kernel::types::plan::Replay;
 use komo_kernel::types::refs::{ImageRef, ToolResultStatus};
-use komo_kernel::types::tool::{ToolContext, ToolError, ToolImage, ToolOutput};
+use komo_kernel::types::tool::{InterjectSignal, ToolContext, ToolError, ToolImage, ToolOutput};
 use komo_tools::codemode::{ScriptCatalog, ScriptOutcome, ScriptTool, Streamed};
+use komo_tools::tools::bash::INTERJECT_GRACE;
 use komo_tools::tools::codemode::NOT_IN_SCRIPTS;
 use komo_tools::tools::detach::{DetachedScript, Detacher};
+use komo_tools::tools::process::INTERJECT_POLL;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -191,18 +193,23 @@ pub(super) async fn execute(
             }
         })
     };
+    let started = Instant::now();
     let finished = tokio::select! {
-        joined = &mut handle => Some(joined),
-        _ = tokio::time::sleep(yield_after), if detacher.is_some() => None,
+        joined = &mut handle => Ok(joined),
+        _ = tokio::time::sleep(yield_after), if detacher.is_some() => Err(YieldReason::Deadline(yield_after)),
+        _ = interjected(&ctx.interjected), if detacher.is_some() => Err(YieldReason::Interjected(started.elapsed())),
     };
-    let Some(joined) = finished else {
-        let detacher = detacher.expect("只有有接手方时才让出");
-        let result = yield_script(
-            &script, handle, &streamed, &names, outer, ctx, sink, &*detacher, set,
-        )
-        .await;
-        guard.disarm();
-        return result;
+    let joined = match finished {
+        Ok(joined) => joined,
+        Err(reason) => {
+            let detacher = detacher.expect("只有有接手方时才让出");
+            let result = yield_script(
+                &script, handle, &streamed, &names, outer, ctx, sink, &*detacher, set, reason,
+            )
+            .await;
+            guard.disarm();
+            return result;
+        }
     };
     let outcome = match joined {
         Ok(Some(outcome)) => outcome,

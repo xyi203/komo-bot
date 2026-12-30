@@ -125,7 +125,7 @@ worker → 宿主   {"call": name, "args": {…}, "id", "defer": true}（不等�
 
 | 限制 | 由谁管 | 到限的样子 |
 |---|---|---|
-| 让出：`timeout_s`（默认 home 45 秒、worker 600 秒，含等工具返回的时间） | 宿主 | 不杀，整段转后台（§8）；转后台后再跑满 30 分钟（且不短于 `timeout_s` 上限）才 SIGKILL |
+| 让出：`timeout_s`（默认 home 45 秒、worker 600 秒，含等工具返回的时间） | 宿主 | 不杀，整段转后台（§8）；对话里用户插话时，跑过 3 秒就提前转；转后台后再跑满 30 分钟（且不短于 `timeout_s` 上限）才 SIGKILL |
 | 单段计算燃料与墙钟 | djs（每片 `200_000` 燃料 + `max_turn_ms` 检查） | 脚本报错退出（进程内测试 worker 与真实 worker 均生效） |
 | 内存：默认 1 GiB（测试可调小） | djs 硬堆上限（`max_heap_bytes` + `fatal_out_of_memory = true`，不可被脚本 `try/catch`）+ 宿主每 100 ms 读 worker RSS 看门狗兜底 | `OutOfMemory` / `脚本内存超限（…），已终止` |
 | 取消 | 宿主：丢掉执行 future，`kill_on_drop` SIGKILL worker | 在途子调用沿用 §7 的恢复规则 |

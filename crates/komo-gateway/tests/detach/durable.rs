@@ -106,7 +106,7 @@ fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
 }
 
 /// 这个 conversation 里全部 entry 的 JSON 文本（找回执里的某句话用）。
-async fn entries_text(gateway: &TestGateway, conversation: ConversationId) -> String {
+pub(super) async fn entries_text(gateway: &TestGateway, conversation: ConversationId) -> String {
     let page = core(gateway)
         .storage
         .scan_entries(&EntryQuery::new(conversation), 10_000, None)
@@ -117,6 +117,42 @@ async fn entries_text(gateway: &TestGateway, conversation: ConversationId) -> St
         .map(|stored| serde_json::to_string(stored).unwrap_or_default())
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// 等这个会话里的 `tool` 开跑。
+pub(super) async fn wait_running(gateway: &TestGateway, conversation: ConversationId, tool: &str) {
+    let storage = Arc::clone(&core(gateway).storage);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let live = Harness::live(&*storage, conversation).await.unwrap();
+            if live
+                .tools
+                .iter()
+                .flatten()
+                .any(|slot| slot.name == tool && slot.status == SlotStatus::Running)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{tool} 没开跑"));
+}
+
+/// 用户趁这个会话忙着插一句话。
+pub(super) async fn interject(gateway: &TestGateway, session: &str) {
+    let aside = core(gateway)
+        .submit_input(
+            session,
+            komo_gateway::service::test_support::InputRequest::new("顺便说一句")
+                .request_id("aside")
+                .when_busy(WhenBusy::Steer)
+                .interject(true),
+        )
+        .await
+        .expect("插话受理得了");
+    assert!(!aside.deduplicated);
 }
 
 /// 端到端：跑过阈值的命令这次调用立刻返回「已转后台」，进程接着跑完，结束时交回带退出码、
@@ -202,34 +238,8 @@ async fn an_interjection_moves_the_foreground_command_to_the_background() {
         "跑：echo before; for i in 1 2 3; do sleep 5; done; echo after",
     )
     .await;
-    let storage = Arc::clone(&core(&gateway).storage);
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let live = Harness::live(&*storage, host.conversation).await.unwrap();
-            if live
-                .tools
-                .iter()
-                .flatten()
-                .any(|slot| slot.name == "bash" && slot.status == SlotStatus::Running)
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("命令没开跑");
-    let aside = core(&gateway)
-        .submit_input(
-            &session,
-            komo_gateway::service::test_support::InputRequest::new("顺便说一句")
-                .request_id("aside")
-                .when_busy(WhenBusy::Steer)
-                .interject(true),
-        )
-        .await
-        .expect("插话受理得了");
-    assert!(!aside.deduplicated);
+    wait_running(&gateway, host.conversation, "bash").await;
+    interject(&gateway, &session).await;
 
     let _ = reply_of(&gateway, &host.run).await;
     let took = started.elapsed();

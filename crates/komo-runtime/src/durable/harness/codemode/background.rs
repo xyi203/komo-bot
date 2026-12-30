@@ -1,4 +1,4 @@
-//! 到点让出与转后台（`docs/codemode.md` §5）：脚本跑过 `timeout_s` 还没完，整段交给接手方接着跑；让出那一刻
+//! 让出与转后台（`docs/codemode.md` §5）：脚本跑过 `timeout_s` 还没完，或用户插话了，整段交给接手方接着跑；让出那一刻
 //! 交给模型的正文、让出之后跑完的正文，以及嵌套 bash 转后台的时刻。
 
 use super::*;
@@ -17,7 +17,24 @@ pub(super) fn detach_at(limit: Duration) -> Option<u64> {
 /// 让出之后脚本最多还能跑多久（home；worker 取它自己的上限，取大的）：到了照旧杀。
 pub(super) const BACKGROUND_LIMIT: Duration = Duration::from_secs(1800);
 
-/// 到点让出：把还在跑的脚本交给接手方，这次调用带着已有输出结算。接手方不收（停机中、写不进
+/// 为什么让出。
+#[derive(Clone, Copy)]
+pub(super) enum YieldReason {
+    /// 跑满了 `timeout_s`。
+    Deadline(Duration),
+    /// 用户插话了，到这时跑了多久。
+    Interjected(Duration),
+}
+
+/// 等到该为插话让出：先给够宽限，再看信号。`take` 让一次插话只换一次转后台。
+pub(super) async fn interjected(signal: &InterjectSignal) {
+    tokio::time::sleep(INTERJECT_GRACE).await;
+    while !signal.take() {
+        tokio::time::sleep(INTERJECT_POLL).await;
+    }
+}
+
+/// 让出：把还在跑的脚本交给接手方，这次调用带着已有输出结算。接手方不收（停机中、写不进
 /// 登记）就按到点被杀收场。
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn yield_script(
@@ -30,6 +47,7 @@ pub(super) async fn yield_script(
     sink: &mut dyn OutputWriter,
     detacher: &dyn Detacher,
     set: &ToolSet,
+    reason: YieldReason,
 ) -> Result<ToolOutput, ToolError> {
     let shown = streamed.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let title = outer.arguments["description"]
@@ -72,7 +90,7 @@ pub(super) async fn yield_script(
         .await;
     let (text, result) = match adopted {
         Ok(handle) => (
-            yielded_text(&shown, ctx.call_timeout, &handle.short_id),
+            yielded_text(&shown, reason, &handle.short_id),
             json!({ "yielded": handle.id, "yielded_short": handle.short_id }),
         ),
         Err(message) => {
@@ -106,15 +124,21 @@ pub(super) async fn yield_script(
 }
 
 /// 让出那一刻交给模型的正文：已有输出，然后一句话说明去向与注意事项。
-pub(super) fn yielded_text(shown: &[String], limit: Duration, short: &str) -> String {
+pub(super) fn yielded_text(shown: &[String], reason: YieldReason, short: &str) -> String {
     let mut text = join_outputs(shown);
     if text.trim().is_empty() {
         text = "（还没有输出）".into();
     }
+    let (why, next) = match reason {
+        YieldReason::Deadline(limit) => (format!("脚本到点 {}s", limit.as_secs()), ""),
+        YieldReason::Interjected(ran) => (
+            format!("用户插话了，脚本跑了 {}s 还没完", ran.as_secs()),
+            "先回用户这句话。",
+        ),
+    };
     text.push_str(&format!(
-        "\n\n[脚本到点 {}s，已转后台 #{short}] 脚本和它在跑的命令都没被杀，会接着跑完；跑完后最终输出作为一条消息交回这个会话。\
-         结果回来之前，别改它正在写的文件，也别重跑它。同一轮里真要等结果：tools.task({{ action: \"wait\", id: \"{short}\" }})；要停：同样写法的 stop。",
-        limit.as_secs()
+        "\n\n[{why}，已转后台 #{short}] {next}脚本和它在跑的命令都没被杀，会接着跑完；跑完后最终输出作为一条消息交回这个会话。\
+         结果回来之前，别改它正在写的文件，也别重跑它。同一轮里真要等结果：tools.task({{ action: \"wait\", id: \"{short}\" }})；要停：同样写法的 stop。"
     ));
     text
 }

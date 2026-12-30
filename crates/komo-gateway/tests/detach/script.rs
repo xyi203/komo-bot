@@ -6,12 +6,15 @@
 use std::time::{Duration, Instant};
 
 use komo_gateway::service::test_support::driver_stream::{
-    open_session, submissions_keyed, wait_keyed,
+    open_session, reply_of, submissions_keyed, submit, wait_keyed,
 };
 use komo_runtime::durable::harness::orchestration::jobs::JobState;
 
 use super::DetachLlm;
-use super::durable::{assert_stopped, ended_reason, handle_of, registry, start, timed_say};
+use super::durable::{
+    assert_stopped, ended_reason, entries_text, handle_of, interject, registry, start, timed_say,
+    wait_running,
+};
 
 fn script(code: &str, timeout_s: u64) -> String {
     format!(
@@ -54,6 +57,61 @@ async fn a_slow_script_yields_and_its_final_output_wakes_the_session() {
     let records = registry(&gateway).await;
     assert!(records[0].script && records[0].detached, "{records:?}");
     assert_eq!(ended_reason(&records[0]), Some("exit"), "{records:?}");
+    gateway.stop().await;
+}
+
+/// 用户插话：离 `timeout_s` 还远，在跑的脚本也转后台，宿主先回这句话；脚本接着跑完，结果照常交回。
+#[tokio::test]
+async fn an_interjection_moves_a_running_script_to_the_background() {
+    let llm = DetachLlm::new();
+    let mut gateway = start(&llm, 30, None).await;
+    let session = open_session(&gateway).await;
+
+    let release = gateway.home.join("release-script");
+    let code = format!(
+        "text('让出前');\nconst r = await $`while [ ! -e {} ]; do sleep 0.1; done; echo 命令跑完`;\ntext('最终：' + r.text.trim());",
+        release.display()
+    );
+    let host = submit(&gateway, &session, "host", &script(&code, 600)).await;
+    wait_running(&gateway, host.conversation, "codemode").await;
+    interject(&gateway, &session).await;
+
+    // 脚本要等测试放行才跑完，所以宿主收得了尾就说明没等它。
+    tokio::time::timeout(Duration::from_secs(20), reply_of(&gateway, &host.run))
+        .await
+        .expect("插话还在等脚本跑完");
+    let text = entries_text(&gateway, host.conversation).await;
+    assert!(text.contains("[用户插话了，"), "回执说清是插话：{text}");
+    assert!(!text.contains("[脚本到点"), "没到时限：{text}");
+    assert!(text.contains("让出前"), "已有输出也给了：{text}");
+    assert!(llm.handbacks().is_empty(), "{:?}", llm.handbacks());
+    std::fs::write(&release, "").expect("放行脚本");
+
+    wait_keyed(&gateway, "monitor-end:", Duration::from_secs(20)).await;
+    let ends = llm.handbacks();
+    assert_eq!(ends.len(), 1, "{ends:#?}");
+    assert!(ends[0].contains("最终：命令跑完"), "{}", ends[0]);
+    let records = registry(&gateway).await;
+    assert_eq!(ended_reason(&records[0]), Some("exit"), "{records:?}");
+    gateway.stop().await;
+}
+
+/// 插话时几秒内就能跑完的脚本照常跑完，不转后台。
+#[tokio::test]
+async fn an_interjection_leaves_a_short_script_in_the_foreground() {
+    let llm = DetachLlm::new();
+    let mut gateway = start(&llm, 30, None).await;
+    let session = open_session(&gateway).await;
+
+    let code = "await $`sleep 1`;\ntext('短脚本跑完');";
+    let host = submit(&gateway, &session, "host", &script(code, 600)).await;
+    wait_running(&gateway, host.conversation, "codemode").await;
+    interject(&gateway, &session).await;
+
+    let _ = reply_of(&gateway, &host.run).await;
+    let text = entries_text(&gateway, host.conversation).await;
+    assert!(text.contains("短脚本跑完"), "{text}");
+    assert!(registry(&gateway).await.is_empty(), "不该转后台");
     gateway.stop().await;
 }
 

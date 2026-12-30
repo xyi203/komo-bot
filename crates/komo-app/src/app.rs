@@ -20,6 +20,7 @@ use crate::activity::Activity;
 use crate::automation::Automations;
 use crate::base::Base;
 use crate::bot::Bots;
+use crate::card::Cards;
 use crate::chat::Chats;
 use crate::events::{EventHub, SharedHub};
 use crate::item::Items;
@@ -52,6 +53,7 @@ pub struct App {
     automations: Arc<Automations>,
     memories: Arc<Memories>,
     item_ops: Arc<Items>,
+    cards: Arc<Cards>,
     bots: Arc<Bots>,
     activity: Arc<Activity>,
     /// 共享 agent 目录按哪个家目录算（§5.6）。见 [`AppAssembly::shared_home`]。
@@ -296,11 +298,13 @@ impl App {
                 Arc::clone(&chats),
                 Arc::clone(&automations),
             ));
+            let cards = Arc::new(Cards::new(Arc::clone(&base), Arc::clone(&mcp)));
             let bots = Arc::new(Bots::new(
                 Arc::clone(&base),
                 Arc::clone(&chats),
                 Arc::clone(&automations),
                 Arc::clone(&memories),
+                Arc::clone(&cards),
             ));
             let activity = Arc::new(Activity::new(
                 Arc::clone(&base),
@@ -316,6 +320,7 @@ impl App {
                 automations,
                 memories,
                 item_ops,
+                cards,
                 bots,
                 activity,
                 shared_home,
@@ -361,6 +366,11 @@ impl App {
         &self.item_ops
     }
 
+    /// 等用户点的卡片。
+    pub fn cards(&self) -> &Arc<Cards> {
+        &self.cards
+    }
+
     /// Bot 子系统。
     pub fn bots(&self) -> &Arc<Bots> {
         &self.bots
@@ -399,6 +409,18 @@ impl App {
             );
             self.refresh_skills_prompt();
         }
+        self.settle_connect_cards().await;
+    }
+
+    /// 连上了的应用：收起在等它的「连接」卡片。
+    async fn settle_connect_cards(&self) {
+        for status in self.mcp.statuses() {
+            if status.state == komo_kernel::protocol::http::McpServerState::Connected
+                && let Err(error) = self.cards.connected(&status.name).await
+            {
+                tracing::warn!(server = %status.name, error = %error.0.message, "连接卡片没能收起");
+            }
+        }
     }
 
     /// 热重载换了 `[mcp.servers]`（`docs/mcp.md` §2.2）。
@@ -431,6 +453,7 @@ impl App {
             );
             self.refresh_skills_prompt();
         }
+        self.settle_connect_cards().await;
         Ok(statuses)
     }
 

@@ -242,6 +242,12 @@ pub struct AgentProfile {
     /// 允许出现的 Skill（名字或来源）。`None` = 全部来源。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skills: Option<Vec<String>>,
+    /// 这个 bot 不能用的应用（`[mcp.servers]` 里的名字）。不在这里的都能用，新加的也是。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apps_off: Vec<String>,
+    /// 这个 bot 看不到的 skill（名字）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills_off: Vec<String>,
     /// 工作目录。`None` = `[paths] workspaces_dir`；相对路径按数据目录解析。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<PathBuf>,
@@ -281,6 +287,8 @@ impl AgentProfile {
             effort: None,
             tools: None,
             skills: None,
+            apps_off: Vec::new(),
+            skills_off: Vec::new(),
             workspace: None,
             memory_scope: None,
             memory: MemoryMode::Shared,

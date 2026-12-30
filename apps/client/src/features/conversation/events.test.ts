@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { WireEvent } from "@komo/protocol";
-import { cutAt, fullArguments, wakeHeaderOf } from "./events.ts";
+import { answeredQuestion, cutAt, fullArguments, wakeHeaderOf } from "./events.ts";
 
 const ev = (type: string, data: unknown) => ({ seq: 1, event_id: "evt-1", run_id: "r1", at: "2026-12-15T00:00:00Z", type, data }) as unknown as WireEvent;
 
@@ -32,4 +32,11 @@ test("系统交回的结果认得出来，不当成用户说的话", () => {
   assert.equal(wakeHeaderOf("[后台脚本 #cidt0v「跑全量测试」中断] 转后台后又跑了 3 秒"), "[后台脚本 #cidt0v「跑全量测试」中断] 转后台后又跑了 3 秒");
   assert.equal(wakeHeaderOf("[后台命令 #a1b2c3「make」结束] 退出码 4，用时 5 秒\n\n输出末尾：\nboom"), "[后台命令 #a1b2c3「make」结束] 退出码 4，用时 5 秒");
   assert.equal(wakeHeaderOf("后台脚本跑完了吗"), null);
+});
+
+test("确认卡片与提问的答复都带上问题画成用户的话", () => {
+  for (const id of ["#q12", "#c12"]) {
+    assert.deepEqual(answeredQuestion(`[唤醒 · 用户答复 确认 ${id}] 问：推送代码\n答：允许这次`), { question: "推送代码", answer: "允许这次" });
+  }
+  assert.equal(answeredQuestion("[唤醒 · 用户答复 确认 #x12] 问：a\n答：b"), undefined);
 });

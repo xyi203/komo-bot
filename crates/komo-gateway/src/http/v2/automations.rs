@@ -5,7 +5,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use komo_kernel::protocol::http::{
     AutomationCreateRequest, AutomationDetail, AutomationListQuery, AutomationListResponse,
-    AutomationRunsResponse, CommandReply, TidyUpSetRequest,
+    AutomationRunsResponse, AutomationSummary, CommandReply, EnabledRequest, TidyUpSetRequest,
 };
 use komo_kernel::types::ids::{RunId, SessionId};
 
@@ -16,7 +16,10 @@ pub fn routes() -> Router<Api> {
     Router::new()
         .route("/v1/automations", get(list).post(create))
         .route("/v1/tidy-up", post(tidy_up_set))
-        .route("/v1/automations/{id}", get(show).delete(remove))
+        .route(
+            "/v1/automations/{id}",
+            get(show).put(set_enabled).delete(remove),
+        )
         .route("/v1/automations/{id}/run", post(run))
         .route("/v1/automations/{id}/runs", get(runs))
 }
@@ -46,6 +49,15 @@ async fn create(
 
 async fn show(State(api): State<Api>, Path(id): Path<String>) -> ApiResult<Json<AutomationDetail>> {
     Ok(Json(api.state.app.automations().show(&id).await?))
+}
+
+async fn set_enabled(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    Json(request): Json<EnabledRequest>,
+) -> ApiResult<Json<AutomationSummary>> {
+    let automations = api.state.app.automations();
+    Ok(Json(automations.set_enabled(&id, request.enabled).await?))
 }
 
 /// `DELETE /v1/automations/{id}` 的调用方：在 Run 里的命令带自己的会话与 Run（query 里）。

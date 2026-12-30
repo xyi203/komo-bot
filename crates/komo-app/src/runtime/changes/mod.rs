@@ -35,6 +35,7 @@ use komo_kernel::types::tool::{
 use komo_tools::vault::MaskedWriter;
 use tokio::sync::Notify;
 
+use super::guard;
 use git::{Repo, Store};
 
 /// 整文件副本与对比读的上限：更大的文件只知道改了，给不出行数和对比。
@@ -514,7 +515,7 @@ fn labels(abs: &Path, cwd: &Path, repo: Option<&Repo>, home: Option<&Path>) -> (
 // ---------------------------------------------------------------- 工具外面包一层
 
 /// 包在每个工具外面：执行之前先让记录器开这一轮（拍基线），写目标先存一份改前的整文件，
-/// 再交给原工具。记录器出什么事都不影响工具本身。工具交出来的东西过一遍保险库的遮挡（`docs/vault.md` §4）。
+/// 再交给原工具。要用户同意的动作在 `prepare` 就拦下（[`guard`]）。记录器出什么事都不影响工具本身。工具交出来的东西过一遍保险库的遮挡（`docs/vault.md` §4）。
 pub struct Recording {
     inner: Arc<dyn Tool>,
     state: Weak<crate::App>,
@@ -540,7 +541,11 @@ impl Tool for Recording {
         args: serde_json::Value,
         ctx: &ToolContext,
     ) -> Result<ExecutionPlan, ToolError> {
-        self.inner.prepare(args, ctx).await
+        let plan = self.inner.prepare(args, ctx).await?;
+        if let Some(state) = self.state.upgrade() {
+            guard::before(&state, &plan, ctx, self.inner.outward()).await?;
+        }
+        Ok(plan)
     }
 
     async fn execute(
@@ -574,12 +579,17 @@ impl Tool for Recording {
         };
         let masker = state.vault.masker();
         drop(state);
+        let operation = plan.operation.clone();
         let mut masked = MaskedWriter::new(sink, &masker);
         let result = self.inner.execute(plan, ctx, &mut masked).await;
         masked.finish().await.map_err(|error| ToolError::Failed {
             message: error.to_string(),
         })?;
-        masker.outcome(result)
+        let result = masker.outcome(result);
+        match self.state.upgrade() {
+            Some(state) => guard::after(&state, &operation, ctx, result).await,
+            None => result,
+        }
     }
 
     fn replay(&self) -> Replay {
@@ -598,8 +608,9 @@ impl Tool for Recording {
         self.inner.namespace()
     }
 
+    /// 对外的动作由 [`guard`] 出卡片问用户，不再按有没有人值守拒绝。
     fn outward(&self) -> bool {
-        self.inner.outward()
+        false
     }
 }
 

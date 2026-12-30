@@ -526,6 +526,9 @@ pub enum McpTransportKind {
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct McpToolView {
     pub name: String,
+    /// 服务器给人看的名字；没给就由客户端把 `name` 写成人话。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// 服务器给的说明，只取第一行。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
@@ -540,6 +543,35 @@ pub struct McpToolView {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(feature = "ts", ts(as = "Option<bool>"))]
     pub read_only: bool,
+    /// 只是查看：操作者写进了 `read_only`，或服务器自己这么标。没标的算会修改。
+    #[serde(default)]
+    pub reads: bool,
+    #[serde(default)]
+    pub permission: ToolPermission,
+}
+
+/// 应用里的一个工具，Bot 能不能直接用（`docs/confirm.md` §1）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ToolPermission {
+    /// 直接做，有风险也不问。
+    Allow,
+    /// 有风险的先问（默认）。
+    #[default]
+    Risky,
+    /// 每次先问。
+    Ask,
+    /// 不许用。
+    Off,
+}
+
+/// `PUT /v1/mcp/{name}/permissions`：这几个工具都改成这一档。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ToolPermissionRequest {
+    pub tools: Vec<String>,
+    pub permission: ToolPermission,
 }
 
 /// 照 pi 的 `connecting / connected / needs-auth / failed`。
@@ -555,7 +587,7 @@ pub enum McpServerState {
     Disabled,
 }
 
-/// `PUT /v1/mcp/{name}`、`PUT /v1/mcp/{name}/tools/{tool}`、`PUT /v1/skills/{name}` 的请求体：开或关。
+/// `PUT /v1/mcp/{name}`、`PUT /v1/skills/{name}` 的请求体：开或关。
 /// 不带 `version`——一项开关，重复写同一个值无害（MCP 的写 `config.toml`，与别的设置同一把锁）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]

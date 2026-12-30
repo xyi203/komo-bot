@@ -307,6 +307,7 @@ artifact://<conversation>/<task>/<attempt>/<stdout|stderr|result>      （三段
 
   ```text
   skill://                    → 虚拟：列出 skills（`skill://名字 — frontmatter 的 description`，同名前面的根赢，没有 SKILL.md 的目录不列）
+                                 关掉的（总设置里，或 `bot.toml` 的 `skills_off`）不列，读它也拒
   skill://<skill>[/<path…>]   → <skill 根>/<skill>/<path…>，不给 path 就是 SKILL.md（只读，链接跳出 skill 目录就拒）
   tool://                     → 虚拟：列出这次能力面里的工具（名字 — description 第一行）
   tool://<tool>[/doc|/schema] → 虚拟：`Tool::doc()`（没有就是 description）/ 参数 JSON Schema；默认 doc
@@ -528,7 +529,7 @@ project_files = false              # 省略 = true
 
 没有第三层。委派、派任务、追问、更新计划、MCP 调用、codemode、Memory 内部变更都走同一条路。cron 命令 Job 不再在 `cron add` 时签授权（§10.1）。
 
-**例外只有一条（2026-10-29，[`docs/confirm.md`](confirm.md)）**：由触发器起的 Run（Cron、monitor 事件、任务回报，或任务会话里的 Run）调一个**声明为对外**的工具（`Tool::outward`；MCP 由操作者在服务器配置里写 `outward = [...]`），`prepare` 之后先停在 `confirm` 阶段，发一张确认卡，操作者答 `approve` 才执行，`reject` 或到点（`[execution] confirm_timeout_mins`，默认 24 小时）就不执行、结果交给模型。操作者自己发起的 Run 不受影响；bash 不在内（它能对外，这里挡不住，§7.3）。这不是规则表：没有"总是允许"，一张卡只管那一次调用。
+**例外只有一条（2026-12-30 改，[`docs/confirm.md`](confirm.md)）**：收不回或对外的动作（推送、发布、`sudo`、删工作目录以外的文件、往外发数据、应用里的删除和发送等）在 `prepare` 之后由 App 拦下，不执行，在对话里出一张卡片。用户允许后 Bot 被叫醒，照原样再做一次，只放行那一次；多数动作可以选「以后都允许」。有没有人值守都一样。脚本文件里面做的事看不到，挡不住（§7.3）。
 
 `policy.toml` 不再读：文件还在时 Gateway 启动日志**报一句**"policy.toml 已不再使用，可以删掉"——与 start-only 键同一条规则（§3），报出来，不静默忽略。
 
@@ -558,7 +559,7 @@ project_files = false              # 省略 = true
 - **blob 引用损坏**（被引用的 `output.json` / stdout / stderr 读不到或对不上，§8.9）：该工具任务写成 **faulted**（pi-durable spec §10.1"用户代码只让自己那个单元失败"），run 的输入 `unanswered`，原因写明缺哪个文件。
 - **崩溃循环保护停住的任务**（2026-11-10，§8.4）：一个任务连续 5 次在执行中被 Gateway 崩溃打断，就不再自动恢复。它还是活任务（`pending`），所在会话一直忙着；清单里同样是 `Blocked`，句柄 = 任务 ID，问题写明被打断了几次，结论两个：`resolve` 放行（计数归零、照常调度，再崩到上限还会停住）、`abandon` 放弃（先记 ack，再不跑任务代码直接写 `faulted`，run 照 faulted 收尾）。它是调度器的派生状态（`Engine::inspect` 的 `Blocked { RestartLimit }`），不在 `FaultIndex` 里；只在开库时出现，所以 NeedsAttention 在 Gateway 启动时投一次（键按任务与起跑时刻，幂等）。
 
-**无人值守的对外调用**按 `docs/confirm.md` 处理。被标记为对外的工具会拒绝这次调用并提示用 `item.ask` 提问，答复唤醒的 Run 按有人值守处理。运行时不会挂起一个工具调用等批准。
+**要用户同意的动作**按 `docs/confirm.md` 处理：不执行、出卡片、这一轮照常结束，用户点了再唤醒。运行时不会挂起一个工具调用等批准。
 
 **故障清单**由 `GET /v1/interventions` 提供，在网页或 Telegram 里答复。已经终止的 `faulted` 任务只有 `abandon` 选项，表示确认已知晓。确认记录在会话的 `komo.interventions.ack` 文档里，原任务的结局保持不变。只有崩溃保护停住的活任务能用 `resolve` 重试。
 
@@ -1002,7 +1003,8 @@ CLI 通过 HTTP 发命令，通过 SSE 观察运行。Gateway 内部采用函数
 | GET /v1/mcp                      | 每台 MCP 服务器此刻的状态、传输方式与最近一次握手列出的工具；不等握手、不重连（§3「Web 看 MCP 服务器与向量模型」） |
 | POST /v1/mcp/reconnect           | 点名的 MCP 服务器（空 = 全部）断开重连，等握手完交回各自状态；名字不在配置里 400（`docs/mcp.md` §2.5） |
 | PUT /v1/mcp/{name}               | 整台持久开 / 关（体 `{"enabled": bool}`，写 `[mcp.servers.<name>] enabled`，热重载生效）；回 `McpServersResponse`（`docs/mcp.md` §2.8） |
-| PUT /v1/mcp/{name}/tools/{tool}  | 逐个工具持久开 / 关（写 `disabled_tools`，不重连服务器）；回 `McpServersResponse`（`docs/mcp.md` §2.8） |
+| PUT /v1/mcp/{name}/permissions   | 几个工具一起改成直接做、有风险先问、每次先问或不许用；回 `McpServersResponse`（`docs/confirm.md` §1） |
+| POST /v1/mcp/{name}/disconnect   | 整台关掉并删掉存着的登录；回 `McpServersResponse`（`docs/mcp.md` §2.8） |
 | POST /v1/mcp/{name}/oauth/start  | 网页里登录一台 `oauth = true` 的 MCP 服务器（`docs/mcp.md` §2.1）：在 Gateway 里备好授权会话（动态注册 + PKCE，内存、10 分钟、用一次），回 `{ "authorization_url" }`；没有 `[auth.oidc] public_url`（没有公开地址）400 |
 | GET /v1/mcp/{name}/oauth/callback | 授权服务器跳回 `<public_url>/v1/mcp/{name}/oauth/callback`：按 `state` 对号（必须是发起它的那条登录状态），换 token 写进凭证文件，后台重连这台服务器，回一张 HTML 页 |
 | GET /v1/push/key                 | 浏览器推送：服务端的 VAPID 公钥 `{ "public_key" }`（未压缩 P-256 点的 base64url；密钥对首次需要时生成，落 `runtime/vapid.json`，0600） |

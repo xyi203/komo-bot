@@ -413,6 +413,23 @@ impl SkillRegistry {
         })
     }
 
+    /// 全局关掉的加上 `also` 里的，各自所在的目录（`<真实的 skill 根>/<目录名>`，同 `skill://` 的挂载点）。
+    pub fn hidden_dirs(&self, also: &[String]) -> BTreeSet<PathBuf> {
+        let mut names = self.disabled();
+        names.extend(also.iter().cloned());
+        if names.is_empty() {
+            return BTreeSet::new();
+        }
+        self.list()
+            .into_iter()
+            .filter(|skill| skill.shadowed_by.is_none() && names.contains(&skill.name))
+            .filter_map(|skill| {
+                let dir = skill.path.parent()?;
+                Some(komo_tools::tools::paths::real_root(dir.parent()?).join(dir.file_name()?))
+            })
+            .collect()
+    }
+
     pub fn is_disabled(&self, name: &str) -> bool {
         self.disabled().contains(name)
     }

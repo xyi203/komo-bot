@@ -137,7 +137,7 @@ fn fresh(
         workspace: resolved.workspace.clone(),
         skills_dirs,
         bot_dir: files.dir().to_path_buf(),
-        services: super::tools::services(tools),
+        services: super::tools::services(state, resolved, tools),
         // worker 不带 SOUL（`docs/lean.md` §7.9）：身份是 bot 的，worker 只做派给它的事。
         soul_file: (!resolved.is_task()).then(|| files.read_soul()),
         shared_memory: Some(shared.read_memory()),

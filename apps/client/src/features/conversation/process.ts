@@ -85,9 +85,9 @@ export function stepsListClass(capped: boolean): string {
 }
 
 export type Step = { kind: "think"; id: string; text: string; cut?: string } | { kind: "call"; id: string; call: Call };
-export type Segment = { kind: "steps"; id: string; steps: Step[] } | Extract<ProcessItem, { kind: "steer" | "recall" | "text" }>;
+export type Segment = { kind: "steps"; id: string; steps: Step[] } | Extract<ProcessItem, { kind: "steer" | "text" }>;
 
-/** 把一轮的过程切成段：相邻的思考与调用并成一组，回复、插话、召回把组截断。 */
+/** 把一轮的过程切成段：相邻的思考与调用并成一组，回复、插话把组截断。 */
 export function segments(process: ProcessItem[]): Segment[] {
   const out: Segment[] = [];
   for (const item of process) {

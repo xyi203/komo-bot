@@ -7,6 +7,7 @@ export { del, get, post, put, request } from "./http";
 export * from "./automations";
 export { isBotNamed } from "./bot-name";
 export * from "./bots";
+export * from "./cards";
 export { keys } from "./keys";
 export { uuid } from "./uuid";
 export * from "./vault";
@@ -16,7 +17,6 @@ export {
   fetchHealth,
   fetchSessionPage,
   fetchSessions,
-  fetchSuggestions,
   SESSION_PAGE,
   sessionUnfinished,
   useHealth,
@@ -24,14 +24,11 @@ export {
   useModels,
   useRunDiff,
   useSessionChanges,
-  useSessionModel,
   useFullEvent,
   useSessionEvents,
   useSessionSearch,
   useSessions,
   useSessionTree,
-  useSuggestions,
-  prefetchSuggestions,
   type Delta,
   type SessionPages,
   type EventsStatus,

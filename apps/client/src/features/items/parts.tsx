@@ -53,15 +53,6 @@ export function Kv({ rows, className }: { rows: (readonly [string, ReactNode] | 
   );
 }
 
-export function SubHeading({ children, count }: { children: ReactNode; count?: number }) {
-  return (
-    <h3 className="mt-6 mb-1 text-label font-semibold">
-      {children}
-      {count !== undefined && <span className="ml-1 font-normal text-muted tabular-nums">{count}</span>}
-    </h3>
-  );
-}
-
 export const Hint = ({ children, className }: { children: ReactNode; className?: string }) => (
   <p className={cn("mt-2.5 text-label leading-5 text-muted", className)}>{children}</p>
 );
@@ -113,9 +104,6 @@ const control =
 export const Input = ({ className, ...props }: ComponentProps<"input">) => <input className={cn("h-9", control, className)} {...props} />;
 export const Textarea = ({ className, ...props }: ComponentProps<"textarea">) => (
   <textarea className={cn("min-h-20 resize-y py-2 leading-5", control, className)} {...props} />
-);
-export const Select = ({ className, ...props }: ComponentProps<"select">) => (
-  <select className={cn("h-9 cursor-pointer px-2", control, className)} {...props} />
 );
 
 /** 单选一行：原生 radio，选中色跟主色。 */

@@ -7,7 +7,7 @@
 //! 说过什么，操作者回一句「发吧」才接得上。它是 write submission（不是输入）：**不启动 Run**；对话空闲时
 //! 立刻落，对话正忙（有 Run 在跑）时排进收件箱、在下一个 boundary 落（write 的通常规则）。
 //!
-//! `data`：`text`（界面上那句话）、`at`（落下的时刻，事件投影读它）、`source`（`intervention` / `cron`）、
+//! `data`：`text`（界面上那句话）、`at`（落下的时刻，事件投影读它）、`source`（`intervention` / `cron` / `receipt`）、
 //! `key`（关联键，同时是请求键）与调用方给的别的关联字段（介入的 `handle`、定时任务 `job` / `firing`）。
 //! `model` 里的文字比 `text` 多一行只给模型看的附注（内部句柄、能答什么），界面不显示。
 //!
@@ -37,7 +37,9 @@ pub enum SaySource {
     Intervention,
     /// 定时任务的结果。
     Cron,
-    /// 只留给 bot 看的记录（用户自己在网页上做的改动）：对话里不画，也不推送。
+    /// 用户在卡片上处理完一件事留下的一行（邮件已发送）：画成一行小字，不推送。
+    Receipt,
+    /// 只留给 bot 看的记录（用户自己在网页上做的改动、每日整理的结果）：对话里不画，也不推送。
     Quiet,
 }
 
@@ -46,6 +48,7 @@ impl SaySource {
         match self {
             SaySource::Intervention => "intervention",
             SaySource::Cron => "cron",
+            SaySource::Receipt => "receipt",
             SaySource::Quiet => "quiet",
         }
     }
@@ -162,7 +165,7 @@ impl DurableCore {
     /// 这句话是要操作者看的（停住的提问、定时结果）：发出纯业务通知，由注入的 `Notifier` 渲染。
     /// 后台发，失败不影响投递。
     async fn push_say(&self, session: &str, (source, text, key): (SaySource, String, String)) {
-        if source == SaySource::Quiet {
+        if matches!(source, SaySource::Quiet | SaySource::Receipt) {
             return;
         }
         let Some(base) = self.base() else { return };
@@ -184,7 +187,7 @@ impl DurableCore {
                 origin,
                 chat_kind,
             },
-            SaySource::Quiet => return,
+            SaySource::Quiet | SaySource::Receipt => return,
         };
         base.notify(event);
     }

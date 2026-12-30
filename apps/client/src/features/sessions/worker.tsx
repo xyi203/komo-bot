@@ -1,6 +1,3 @@
-import type { TaskOutcome, TaskState } from "@komo/protocol";
-import { Icon } from "@/components/icon";
-import { cn } from "@/lib/utils";
 import { isSilentReply } from "@/lib/silent-reply";
 import { m } from "@/paraglide/messages.js";
 
@@ -15,13 +12,6 @@ import { m } from "@/paraglide/messages.js";
 
 /** worker 在界面上的状态（由 `TaskSummary` 的 state 与 outcome 读出）。 */
 export type WorkerTone = "running" | "waiting" | "failed" | "done";
-
-export function workerTone(state: TaskState, outcome?: TaskOutcome): WorkerTone {
-  if (state === "running") return "running";
-  if (state === "waiting") return "waiting";
-  if (outcome === "not_completed" || outcome === "blocked") return "failed";
-  return "done";
-}
 
 /** 存量标题可能带 CLI 的「任务·#短号 」前缀（后端存的标题不改，界面上去掉，短号另作次要信息）。 */
 const TASK_PREFIX = /^\s*(?:任务|task)\s*[·・.]?\s*#[0-9a-z]+\s*/i;
@@ -43,23 +33,3 @@ export const workerToneLabel = (tone: WorkerTone) =>
 
 /** 状态词的字色：颜色留给状态点，字只有没做完用红，其余都是灰。 */
 export const workerToneText = (tone: WorkerTone | undefined) => (tone === "failed" ? "text-negative" : "text-muted");
-
-/** 叠在图标右下角的小状态点；`ring` 是点外圈的底色（落在什么底上）。 */
-function Dot({ tone, ring }: { tone: WorkerTone | "idle"; ring: string }) {
-  if (tone === "idle") return null;
-  const base = cn("absolute -right-0.5 -bottom-0.5 size-[7px] rounded-full", ring);
-  if (tone === "running") return <span aria-hidden="true" className={cn(base, "animate-breathe bg-accent")} />;
-  if (tone === "waiting") return <span aria-hidden="true" className={cn(base, "border-[1.5px] border-wait-dot bg-surface")} />;
-  if (tone === "failed") return <span aria-hidden="true" className={cn(base, "bg-negative")} />;
-  return <span aria-hidden="true" className={cn(base, "bg-control")} />;
-}
-
-/** worker 图标加状态点；读屏读出「worker · 状态」。 */
-export function WorkerMark({ tone, className, ring = "shadow-[0_0_0_1.5px_var(--color-ground)]" }: { tone?: WorkerTone; className?: string; ring?: string }) {
-  return (
-    <span role="img" aria-label={tone ? `${m.worker_label()} · ${workerToneLabel(tone)}` : m.worker_label()} className={cn("relative inline-grid size-4 shrink-0 place-items-center text-muted", className)}>
-      <Icon name="worker" className="size-3.5" />
-      {tone && <Dot tone={tone} ring={ring} />}
-    </span>
-  );
-}

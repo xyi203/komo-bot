@@ -6,6 +6,8 @@ use serde_json::{Value, json};
 
 use super::OutlookError;
 use super::auth::TokenSource;
+use super::quote::{self, insert_before_quote};
+use crate::mail::Address;
 
 const SUMMARY_FIELDS: &str =
     "id,subject,from,toRecipients,receivedDateTime,isRead,isDraft,hasAttachments,bodyPreview";
@@ -13,7 +15,7 @@ const MESSAGE_FIELDS: &str = "id,subject,from,toRecipients,ccRecipients,bccRecip
 
 /// 正文要纯文本还是 HTML。
 #[derive(Clone, Copy)]
-enum BodyFormat {
+pub(super) enum BodyFormat {
     Text,
     Html,
 }
@@ -166,32 +168,68 @@ impl Graph {
     pub(super) async fn update_draft(
         &self,
         id: &str,
-        draft: DraftFields,
+        mut draft: DraftFields,
     ) -> Result<Value, OutlookError> {
-        let updated = self
-            .request(
-                Method::PATCH,
-                self.url(&["messages", id]),
-                Some(draft_body(draft)),
-                BodyFormat::Text,
-            )
-            .await?;
+        let text = draft.body.take();
+        let mut patch = draft_body(draft);
+        if let Some(text) = text {
+            let current = self.draft(id, "body", BodyFormat::Html).await?;
+            let content = current["body"]["content"].as_str().unwrap_or_default();
+            patch["body"] = match quote::split(content) {
+                Some(split) if current["body"]["contentType"] != "text" => {
+                    json!({ "contentType": "html", "content": split.replace(&text) })
+                }
+                _ => json!({ "contentType": "text", "content": text }),
+            };
+        }
+        let updated = self.patch(id, patch).await?;
         Ok(draft_view(&updated))
     }
 
-    /// 发出一封草稿。先核对它还是草稿：已经发出的那封 ID 不变，重复调用不会再发一次。
-    pub(super) async fn send_draft(&self, id: &str) -> Result<Value, OutlookError> {
+    /// 读一封草稿；不在了单独说。
+    pub(super) async fn draft(
+        &self,
+        id: &str,
+        fields: &str,
+        format: BodyFormat,
+    ) -> Result<Value, OutlookError> {
+        let mut url = self.url(&["messages", id]);
+        url.query_pairs_mut().append_pair("$select", fields);
+        match self.answer(Method::GET, url, None, format).await? {
+            (StatusCode::NOT_FOUND, _) => Err(OutlookError::Failed(
+                "草稿不在了（可能已经发出或删掉）".into(),
+            )),
+            (_, answer) => answer,
+        }
+    }
+
+    pub(super) async fn attachment_names(&self, id: &str) -> Result<Vec<String>, OutlookError> {
+        let mut url = self.url(&["messages", id, "attachments"]);
+        url.query_pairs_mut().append_pair("$select", "name");
+        let page = self
+            .request(Method::GET, url, None, BodyFormat::Text)
+            .await?;
+        Ok(items(&page)
+            .filter_map(|file| file["name"].as_str().map(str::to_string))
+            .collect())
+    }
+
+    /// 发出一封草稿。先核对它还是草稿（已经发出的那封 ID 不变，重复调用不会再发一次），
+    /// 再让 `check` 看一眼刚读到的收件人。
+    pub(super) async fn send_draft(
+        &self,
+        id: &str,
+        check: impl FnOnce(&Value) -> Result<(), OutlookError>,
+    ) -> Result<(), OutlookError> {
         let draft = self
-            .fetch(
-                id,
-                "id,subject,isDraft,toRecipients,ccRecipients,bccRecipients",
-            )
+            .draft(id, "id,isDraft,toRecipients,ccRecipients", BodyFormat::Text)
             .await?;
         if draft["isDraft"] != true {
             return Err(OutlookError::Failed(
                 "这封不是草稿（可能已经发出），没有发送".into(),
             ));
         }
+        check(&draft)?;
         self.request(
             Method::POST,
             self.url(&["messages", id, "send"]),
@@ -199,9 +237,7 @@ impl Graph {
             BodyFormat::Text,
         )
         .await?;
-        let mut view = draft_view(&draft);
-        view["sent"] = json!(true);
-        Ok(view)
+        Ok(())
     }
 
     async fn fetch(&self, id: &str, fields: &str) -> Result<Value, OutlookError> {
@@ -210,7 +246,7 @@ impl Graph {
         self.request(Method::GET, url, None, BodyFormat::Text).await
     }
 
-    fn url(&self, segments: &[&str]) -> Url {
+    pub(super) fn url(&self, segments: &[&str]) -> Url {
         let mut url = self.base.clone();
         url.path_segments_mut()
             .expect("Graph 地址是 https")
@@ -220,13 +256,24 @@ impl Graph {
         url
     }
 
-    async fn request(
+    pub(super) async fn request(
         &self,
         method: Method,
         url: Url,
         body: Option<Value>,
         format: BodyFormat,
     ) -> Result<Value, OutlookError> {
+        self.answer(method, url, body, format).await?.1
+    }
+
+    /// 外层 `Err` = 没拿到响应；拿到了就连状态码一起交回。
+    async fn answer(
+        &self,
+        method: Method,
+        url: Url,
+        body: Option<Value>,
+        format: BodyFormat,
+    ) -> Result<(StatusCode, Result<Value, OutlookError>), OutlookError> {
         let mut retried = false;
         loop {
             let token = self.tokens.access_token().await?;
@@ -277,7 +324,7 @@ impl Graph {
             };
             let value: Value = serde_json::from_str(&text).unwrap_or_default();
             if status.is_success() {
-                return Ok(value);
+                return Ok((status, Ok(value)));
             }
             let mut message = format!(
                 "Microsoft Graph 返回 {}：{} {}",
@@ -288,7 +335,8 @@ impl Graph {
             if let Some(seconds) = retry_after {
                 message.push_str(&format!("（{seconds} 秒后再试）"));
             }
-            return Err(failure(&method, status.is_server_error(), message));
+            let error = failure(&method, status.is_server_error(), message);
+            return Ok((status, Err(error)));
         }
     }
 }
@@ -325,20 +373,16 @@ fn draft_body(draft: DraftFields) -> Value {
     body
 }
 
-fn insert_before_quote(body: &str, quoted: &str) -> String {
-    let escaped = body
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace("\r\n", "\n")
-        .replace('\n', "<br>");
-    let block = format!("<div>{escaped}</div><br>");
-    let lower = quoted.to_ascii_lowercase();
-    let at = lower
-        .find("<body")
-        .and_then(|start| lower[start..].find('>').map(|end| start + end + 1))
-        .unwrap_or(0);
-    format!("{}{block}{}", &quoted[..at], &quoted[at..])
+pub(super) fn recipients(list: &[Address]) -> Value {
+    list.iter()
+        .map(|Address { name, email }| {
+            let mut address = json!({ "address": email });
+            if !name.is_empty() {
+                address["name"] = json!(name);
+            }
+            json!({ "emailAddress": address })
+        })
+        .collect()
 }
 
 fn items(page: &Value) -> impl Iterator<Item = &Value> {

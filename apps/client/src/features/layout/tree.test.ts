@@ -16,7 +16,7 @@ test("在主对话时 bot 行算选中：/bots/$id 与主会话的 /sessions/$id
   assert.equal(onMainChat("/bots/a/settings", "a", "main-a"), false);
   assert.equal(onMainChat("/bots/b", "a", "main-a"), false);
   assert.equal(onMainChat("/bots", "a", "main-a"), false);
-  assert.equal(onMainChat("/automations", "a", "main-a"), false);
+  assert.equal(onMainChat("/settings", "a", "main-a"), false);
 });
 
 test("置顶：没设过时只有默认 bot；默认 bot 在前、其余按名字，不跟着服务端的活动次序；一个都不置顶也行", () => {

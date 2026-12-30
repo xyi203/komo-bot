@@ -373,6 +373,11 @@ fn target_of(raw: &str, ctx: &ToolContext) -> Result<PlanTarget, ToolError> {
                 .ok_or_else(|| ToolError::Failed {
                     message: format!("{uri}：没有叫 {name} 的 skill，read(\"skill://\") 看有哪些"),
                 })?;
+            if ctx.mounts.skills_off.contains(&root) {
+                return Err(ToolError::Failed {
+                    message: format!("{uri}：用户把 {name} 这个 skill 关掉了，不要用它"),
+                });
+            }
             let path = root.join(path);
             (root, path)
         }
@@ -456,7 +461,9 @@ fn virtual_text(uri: &ResourceUri, ctx: &ToolContext) -> Result<String, ToolErro
                     .collect();
                 names.sort();
                 for name in names {
-                    if !seen.insert(name.clone()) {
+                    if !seen.insert(name.clone())
+                        || ctx.mounts.skills_off.contains(&dir.join(&name))
+                    {
                         continue;
                     }
                     let text = std::fs::read_to_string(dir.join(&name).join(SKILL_FILE))
@@ -703,6 +710,7 @@ mod tests {
                 inherited: Default::default(),
                 session_root: Some(std::fs::canonicalize(&self.session).unwrap()),
                 skill_dirs: vec![std::fs::canonicalize(&skills).unwrap()],
+                skills_off: Default::default(),
                 tools: std::sync::Arc::new(tools),
             }
         }
@@ -1305,6 +1313,7 @@ mod resource_entry_tests {
                 std::fs::canonicalize(&first).unwrap(),
                 std::fs::canonicalize(&second).unwrap(),
             ],
+            skills_off: Default::default(),
             tools: std::sync::Arc::new(tools),
         };
         Mounted { _dir: dir, ctx }
@@ -1356,6 +1365,22 @@ mod resource_entry_tests {
             !list.contains("被前面的盖住") && !list.contains("notes"),
             "{list}"
         );
+    }
+
+    /// 关掉的 skill 不列也不读，被它盖住的同名那份也不顶上来。
+    #[tokio::test]
+    async fn a_skill_switched_off_is_neither_listed_nor_read() {
+        let mut m = mounted();
+        let review = m.ctx.mounts.skill_dirs[0].join("review");
+        m.ctx.mounts.skills_off.insert(review);
+
+        let list = read_text(&m.ctx, "skill://").await.unwrap();
+        assert!(!list.contains("skill://review"), "{list}");
+        assert!(list.contains("skill://deploy"), "{list}");
+        for path in ["skill://review", "skill://review/checklist.md"] {
+            let error = read_text(&m.ctx, path).await.expect_err("关掉了");
+            assert!(message(&error).contains("关掉了"), "{error:?}");
+        }
     }
 
     /// 指出 skill 目录的链接、不存在的 skill / 文件：都给能照着改的话。

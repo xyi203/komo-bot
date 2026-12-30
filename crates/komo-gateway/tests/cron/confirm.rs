@@ -1,6 +1,5 @@
-//! 被点名的对外工具在无人值守的 Run 里直接拒绝（`docs/lean.md` 第二次修订 §2、D5）：Cron 触发的 Run
-//! 调一个声明为对外的 MCP 工具（`tests/mcp/server.py` 的 `bump`，每执行一次往计数文件写一行），
-//! 不执行、不挂确认卡，报错告诉模型先 `item.ask`；有人值守的 Run 照常执行。
+//! 声明为对外的 MCP 工具（`tests/mcp/server.py` 的 `bump`，每执行一次往计数文件写一行）先问用户
+//! （`docs/confirm.md`）：定时触发的 Run 和用户自己的 Run 一样，不执行、出一张确认卡，点了才做。
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -71,47 +70,58 @@ fn tool_results(llm: &FakeLlm) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn a_cron_run_is_refused_an_outward_mcp_call_and_told_to_ask_the_owner_first() {
+async fn a_cron_run_leaves_a_card_and_the_outward_call_runs_once_the_user_agrees() {
     let (home, counter) = home_with_outward();
-    let llm = bump_then("那我先问用户");
+    let bump = |call: &str| {
+        vec![
+            call_round(1, call, "mcp__demo__bump", serde_json::json!({})),
+            text_round(2, "好"),
+        ]
+    };
+    let llm = FakeLlm::new(vec![bump("pc-1"), bump("pc-2")]);
     let gw = home.start(Arc::clone(&llm)).await;
     let job = gw.add_job(daily()).await;
     gw.make_due(&job.id).await;
     let run = gw.tick().await.fired[0].run.clone();
-
     gw.wait_state(&run, |s| s.is_terminal(), "终态").await;
-    assert_eq!(lines(&counter), 0, "无人值守时不执行");
+    assert_eq!(lines(&counter), 0, "点之前不执行");
     let results = tool_results(&llm);
     assert!(
-        results
-            .iter()
-            .any(|text| text.contains("mcp__demo__bump 需要用户同意")),
+        results.iter().any(|text| text.contains("要用户同意")),
         "{results:?}"
     );
-    assert!(
-        results
-            .iter()
-            .any(|text| text.contains(r#"tools.item({ action: "ask""#)),
-        "{results:?}"
-    );
-    assert!(
-        gw.interventions().await.is_empty(),
-        "不再挂确认卡：{:?}",
-        gw.interventions().await
-    );
-    let (_, chats) = gw.get_json("/v1/chats").await;
-    assert_eq!(chats["waitingCount"], 0, "没有停在确认上的 Run：{chats}");
+
+    let activity = format!("/v1/bots/{DEFAULT_BOT_ID}/activity");
+    let (_, body) = gw.get_json(&activity).await;
+    let cards = body["cards"].as_array().unwrap();
+    assert_eq!(cards.len(), 1, "{body}");
+    assert_eq!(cards[0]["content"]["kind"], "confirm");
+    let path = format!("/v1/cards/{}", cards[0]["id"].as_str().unwrap());
+    let (status, body) = gw
+        .post_json(&path, serde_json::json!({ "choice": "once" }))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    for _ in 0..200 {
+        if lines(&counter) == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(lines(&counter), 1);
+    let (status, _) = gw
+        .post_json(&path, serde_json::json!({ "choice": "once" }))
+        .await;
+    assert_eq!(status, 409);
     gw.stop().await;
 }
 
 #[tokio::test]
-async fn a_user_run_calls_the_same_outward_tool_without_a_card() {
+async fn a_user_run_asks_before_the_same_outward_tool() {
     let (home, counter) = home_with_outward();
-    let gw = home.start(bump_then("加好了")).await;
+    let gw = home.start(bump_then("等你点")).await;
     let session = gw.open_session().await;
     let run = gw.submit(&session, "bump-1", "加一").await.run;
     gw.wait_state(&run, |s| s.is_terminal(), "终态").await;
-    assert_eq!(lines(&counter), 1);
-    assert!(gw.interventions().await.is_empty());
+    assert_eq!(lines(&counter), 0);
     gw.stop().await;
 }

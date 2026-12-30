@@ -6,9 +6,11 @@
 //! 全新 head（还没展示过系统段）不补：`sections::build` 刚把现在的清单放进系统段。fork 任务沿用父的
 //! 段，也不补。
 
+use crate::App;
 use crate::agent::context::{
     SECTION_SERVICES, SERVICES_UPDATE_HEAD, services_section, services_update_block,
 };
+use crate::chat::agent_env::Resolved;
 use komo_kernel::durable::{Content, HOST_ORIGIN_KEY, Message, UserMessage};
 use komo_runtime::durable::EntryDraft;
 use komo_runtime::durable::harness::ContextRequest;
@@ -18,6 +20,8 @@ use serde_json::Value;
 pub(crate) const SERVICES_SYNC_ENTRY_KIND: &str = "komo.services.sync";
 
 pub(super) fn entries(
+    state: &App,
+    resolved: &Resolved,
     request: &ContextRequest<'_>,
     shown: &[(String, String)],
     tools: &ToolSet,
@@ -25,7 +29,7 @@ pub(super) fn entries(
     if shown.is_empty() {
         return Vec::new();
     }
-    let current = super::tools::services(tools);
+    let current = super::tools::services(state, resolved, tools);
     let block = services_update_block(&current);
     let attached = request
         .view

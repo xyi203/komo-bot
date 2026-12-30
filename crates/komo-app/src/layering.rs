@@ -43,6 +43,7 @@ const LAYERS: &[(&str, u8)] = &[
     ("automation", 3),
     ("memory", 4),
     ("item", 5),
+    ("card", 5),
     ("bot", 6),
     ("activity", 7),
 ];

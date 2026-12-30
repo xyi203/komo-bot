@@ -2,6 +2,8 @@
 
 > **`komo …` 子命令已删除（2026-12-30）**，下文出现的都是当时的写法；对照表见 `docs/komo_bot.md` §3。
 
+> **对话精简（2026-12-30）**：建议卡、回执行、整理记忆回执、派出与交回卡都不再画，现行写法见 `docs/web.md` §21。
+
 > 状态：**已认可（2026-12-10）**。§11 的 D1–D6 已定；不分 Simple / Advanced 两种模式，信息全量显示（§6）。
 > 定位由操作者确认：产品形态对照 OpenMausBot 与 Orca Bots；**唯一的根本不同是 komo 自带 harness**，bot 跑在 komo 自己的 agent 循环上，不依赖 Claude Code / Codex 等 CLI。
 > 参照：Orca（`stablyai/orca` 的 `docs/site/content/docs/bots/*`、`activity.mdx`、`notifications.mdx`、`cli/automations.mdx`）；

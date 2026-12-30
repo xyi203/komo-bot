@@ -210,7 +210,7 @@ retain 泵与 recall 照旧；作用域沿用 bot 的 `memory = shared / private
 ```
 
 - 对话里：每轮回执一行（§7）；Tidy-up 摘要卡带撤销。
-- 设置 → 记忆：共享记忆整页、Hindsight 连接、各 bot 用量一览。
+- 设置 → 记忆：共享记忆整页、Hindsight 连接、各 bot 用量一览。（2026-12-30 去掉，网页上不再显示记忆，`docs/web.md` §15。）
 
 ## 10. 接口
 

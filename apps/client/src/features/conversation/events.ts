@@ -118,7 +118,7 @@ export function wakeHeaderOf(text: string): string | null {
 
 // 旧事件流把 item.answer 和 task.result 都投成 message.user，只在匹配网关完整格式时替换显示。
 export function answeredQuestion(text: string) {
-  const match = /^\[唤醒 · 用户答复 .+ #q\d+\] 问：([\s\S]+?)\n答：([\s\S]+)$/.exec(text);
+  const match = /^\[唤醒 · 用户答复 .+ #[qc]\d+\] 问：([\s\S]+?)\n答：([\s\S]+)$/.exec(text);
   if (match) return { question: match[1]!, answer: match[2]!.replace(/（推荐项）$/, "") };
 }
 

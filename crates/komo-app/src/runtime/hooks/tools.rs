@@ -11,7 +11,7 @@
 //!   缓存作废，而 fork 存在的理由就是共用父的前缀；runtime 照样拒绝任务里再派任务。
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use async_trait::async_trait;
 use komo_kernel::protocol::config::ConfigSnapshot;
@@ -22,16 +22,19 @@ use komo_kernel::types::tool::{
     ToolContext, ToolDefinition, ToolError, ToolExposure, ToolNamespace, ToolOutput,
 };
 use komo_runtime::durable::harness::{HookError, ToolSet};
+use komo_tools::mcp::namespace_name;
 
 use crate::App;
 use crate::chat::agent_env::surface::{Registry, Resources, surface_for, tool_resources};
 use crate::chat::agent_env::{Resolved, env};
+use crate::runtime::guard;
 
 /// 撤掉 / 没连上的工具的桩：名字还在能力面里，模型调它就拿到原因。不进模型的 schema（声明里
 /// 本来就没有它：撤掉之后的下一次系统段规划把它从已展示的工具里删掉）。
 struct WithdrawnTool {
     name: String,
     reason: String,
+    app: Weak<App>,
 }
 
 #[async_trait]
@@ -47,11 +50,18 @@ impl Tool for WithdrawnTool {
     async fn prepare(
         &self,
         _args: serde_json::Value,
-        _ctx: &ToolContext,
+        ctx: &ToolContext,
     ) -> Result<ExecutionPlan, ToolError> {
-        Err(ToolError::Failed {
-            message: self.reason.clone(),
-        })
+        let mut message = self.reason.clone();
+        if let Some(app) = self.app.upgrade()
+            && let Some(server) = app.cards().disconnected().into_iter().find(|server| {
+                self.name
+                    .starts_with(&format!("mcp__{}__", namespace_name(server)))
+            })
+        {
+            message = guard::connect_note(&app, &server, ctx, message).await;
+        }
+        Err(ToolError::Failed { message })
     }
 
     async fn execute(
@@ -72,8 +82,9 @@ impl Tool for WithdrawnTool {
 
 /// 这个 conversation 此刻能调的外部服务：能力面里、执行器此刻装着的工具所属的组（一台 MCP 服务器
 /// 一个），按名字排、去重。系统提示的 `services` 段与会话中途的服务变更提示都用它，两边口径一致。
-/// 撤掉 / 还没连上的服务器不算（桩没有组）。
-pub(super) fn services(tools: &ToolSet) -> Vec<ToolNamespace> {
+/// 撤掉 / 还没连上的服务器不算（桩没有组）；等用户登录的列出来，Bot 才知道可以请用户连。
+/// 不给这个 bot 用的（`apps_off`）也不列。
+pub(super) fn services(state: &App, resolved: &Resolved, tools: &ToolSet) -> Vec<ToolNamespace> {
     if tools.get("codemode").is_none() {
         return Vec::new();
     }
@@ -81,6 +92,23 @@ pub(super) fn services(tools: &ToolSet) -> Vec<ToolNamespace> {
     for name in tools.surface().names() {
         if let Some(namespace) = tools.get(name).and_then(|tool| tool.namespace()) {
             found.entry(namespace.name.clone()).or_insert(namespace);
+        }
+    }
+    // 沙箱里的任务没有 `context`，请不了用户。
+    if tools.get("context").is_some() {
+        for server in state.cards().disconnected() {
+            if resolved.profile.apps_off.contains(&server) {
+                continue;
+            }
+            let name = namespace_name(&server);
+            found.entry(name.clone()).or_insert_with(|| ToolNamespace {
+                name,
+                description: Some(format!(
+                    "还没连接，要用就 tools.context({{ action: \"connect\", app: \"{server}\" }})"
+                )),
+                server,
+                instructions: None,
+            });
         }
     }
     found.into_values().collect()
@@ -177,6 +205,7 @@ pub(super) async fn build(
                 Arc::new(WithdrawnTool {
                     name: name.clone(),
                     reason: (*reason).to_owned(),
+                    app: Arc::downgrade(state),
                 }),
             );
         }

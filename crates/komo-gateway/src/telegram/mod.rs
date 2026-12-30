@@ -208,6 +208,15 @@ fn render_telegram(
             Some(origin),
             None,
         ),
+        NotifyEvent::CardPosted {
+            bot, text, origin, ..
+        } => (
+            "Komo 在等你",
+            format!("{text}（在网页上点）"),
+            format!("/bots/{bot}"),
+            Some(origin),
+            None,
+        ),
         NotifyEvent::BotLoopExceeded { notice } => (
             "bot 之间来回太多次",
             notice.clone(),

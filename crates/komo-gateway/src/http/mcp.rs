@@ -1,5 +1,6 @@
 //! `GET /v1/mcp`（`docs/mcp.md` §2.6）与 `POST /v1/mcp/reconnect`（§2.5），
-//! 以及设置页的两个持久开关：`PUT /v1/mcp/{name}`（整台）、`PUT /v1/mcp/{name}/tools/{tool}`（逐个工具）。
+//! 以及设置页改的几项：`PUT /v1/mcp/{name}`（整台开关）、`POST /v1/mcp/{name}/disconnect`（断开并退出登录）、
+//! `PUT /v1/mcp/{name}/permissions`（工具要不要先问、能不能用）。
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -12,6 +13,7 @@ use axum::response::{IntoResponse, Response};
 use komo_kernel::protocol::config::McpTransport;
 use komo_kernel::protocol::http::{
     EnabledRequest, ErrorCode, McpReconnectRequest, McpReconnectResponse, McpServersResponse,
+    ToolPermissionRequest,
 };
 use komo_tools::mcp_auth::{self, WebAuthorizationSession};
 use komo_tools::mcp_issue;
@@ -25,10 +27,8 @@ use super::error::{ApiFailure, ApiResult};
 use crate::tailscale::TailscaleCaller;
 
 /// 每台服务器此刻的样子：不等握手、不重连，给设置页的服务器表。
-pub async fn list(State(api): State<Api>) -> Json<McpServersResponse> {
-    Json(McpServersResponse {
-        servers: api.state.mcp.views(),
-    })
+pub async fn list(State(api): State<Api>) -> ApiResult<Json<McpServersResponse>> {
+    Ok(Json(api.state.app.config_ops().apps().await?))
 }
 
 /// 点名的服务器断开重连（空 = 全部），**等握手**：人手动敲的命令要当场看到连没连上。点了配置里
@@ -61,18 +61,27 @@ pub async fn set_server(
     ))
 }
 
-/// 逐个工具开 / 关（持久，写 `disabled_tools`，不重连服务器）。关一个工具要求服务器列出过它（`GET /v1/mcp`
-/// 看得到）；开不查，好让操作者清掉服务器已经没有的名字。
-pub async fn set_tool(
+/// 断开：整台关掉，并删掉存着的登录。
+pub async fn disconnect(
     State(api): State<Api>,
-    Path((name, tool)): Path<(String, String)>,
-    Json(request): Json<EnabledRequest>,
+    Path(name): Path<String>,
+) -> ApiResult<Json<McpServersResponse>> {
+    Ok(Json(
+        api.state.app.config_ops().disconnect_app(&name).await?,
+    ))
+}
+
+/// 几个工具一起改成某一档。工具要是服务器列出过的（`GET /v1/mcp` 看得到）。
+pub async fn set_permissions(
+    State(api): State<Api>,
+    Path(name): Path<String>,
+    Json(request): Json<ToolPermissionRequest>,
 ) -> ApiResult<Json<McpServersResponse>> {
     Ok(Json(
         api.state
             .app
             .config_ops()
-            .set_mcp_tool_enabled(&name, &tool, request.enabled)
+            .set_tool_permission(&name, &request.tools, request.permission)
             .await?,
     ))
 }

@@ -1,9 +1,10 @@
-import { keys, updateBot, useBot, useBotActivity } from "@komo/api";
-import type { BotRow } from "@komo/protocol";
+import { deleteAutomation, keys, setAutomationEnabled, useBotActivity } from "@komo/api";
+import type { AutomationSummary, BotRow } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import { Icon } from "@/components/icon";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { IconButton } from "@/components/ui/icon-button";
 import { presetDraft } from "@/features/composer/draft";
 import { serverText } from "@/features/items/model";
@@ -14,6 +15,7 @@ import { useNarrow } from "@/lib/hooks";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
+import { BotAbout } from "./bot-about";
 import { BotAvatar } from "./bot-avatar";
 import { closeBotPanel } from "./bot-panel-store";
 
@@ -35,77 +37,28 @@ export function BotPanel({ bot, onClose }: { bot: BotRow; onClose: () => void })
           <BotAvatar bot={bot} size="xl" />
           <p className="mt-3 mb-0 max-w-full truncate text-dialog-title font-semibold">{bot.name}</p>
         </div>
-        <About key={bot.id} id={bot.id} />
+        <div className="mb-6">
+          <label htmlFor="bot-about" className="mb-2 block px-4 text-label text-muted">
+            {m.bot_about()}
+          </label>
+          <BotAbout key={bot.id} id={bot.id} inputId="bot-about" className="min-h-12 w-full rounded-card bg-card px-4 py-3 shadow-ring focus:shadow-[0_0_0_1px_var(--color-ring-strong)]" />
+        </div>
         <Automations bot={bot} />
       </div>
     </PanelShell>
   );
 }
 
-/** 简介：一句话，点进去就能写，离开或回车时存。别的 bot 也据此决定找不找它（`bot.toml` 的 `card`）。 */
-function About({ id }: { id: string }) {
-  const detail = useBot(id).data;
-  const queryClient = useQueryClient();
-  const [draft, setDraft] = useState<string>();
-  const saved = detail?.card ?? "";
-  const save = async () => {
-    const text = draft?.trim();
-    if (text === undefined || text === saved) return setDraft(undefined);
-    try {
-      await updateBot(id, { card: text });
-      await queryClient.invalidateQueries({ queryKey: keys.bot(id) });
-      setDraft(undefined);
-    } catch (error) {
-      // 没存上就把写的字留在框里
-      showToast(m.bots_save_error({ message: serverText(error) }));
-    }
-  };
-  return (
-    <div className="mb-6">
-      <label htmlFor="bot-about" className="mb-2 block px-4 text-label text-muted">
-        {m.bot_about()}
-      </label>
-      <textarea
-        id="bot-about"
-        rows={1}
-        maxLength={120}
-        disabled={!detail}
-        value={draft ?? saved}
-        placeholder={m.bot_about_placeholder()}
-        onChange={(event) => setDraft(event.target.value.replace(/\n/g, ""))}
-        onBlur={() => void save()}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" && !event.nativeEvent.isComposing) event.currentTarget.blur();
-        }}
-        className="block field-sizing-content min-h-12 w-full resize-none rounded-card bg-card px-4 py-3 text-read leading-6 text-text shadow-ring outline-none placeholder:text-faint focus:shadow-[0_0_0_1px_var(--color-ring-strong)]"
-      />
-    </div>
-  );
-}
+const line = "flex min-h-11 w-full min-w-0 items-center gap-3 rounded-control px-2.5 py-1.5 text-left text-read text-text";
 
-/** 一节：灰色小标题（右边可带一个小动作），下面一张卡。 */
-function Block({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
-  return (
-    <section aria-label={title} className="mb-6">
-      <div className="mb-2 flex items-baseline gap-3 px-4 text-label text-muted">
-        <h3 className="m-0 min-w-0 flex-1 font-normal">{title}</h3>
-        {action}
-      </div>
-      <div className="overflow-hidden rounded-card bg-card p-1.5 shadow-ring">{children}</div>
-    </section>
-  );
-}
-
-const line = "flex min-h-11 w-full min-w-0 cursor-pointer items-center gap-3 rounded-control px-2.5 py-1.5 text-left text-read text-text no-underline transition-colors hover:bg-hover-on-white";
-
-/** 这个 bot 的定时。在做的任务看对话里的任务卡片，这里不再列一遍；内置的主动看看与记忆整理由后台默认跑，不列。 */
+/** 这个 bot 的定时：暂停、继续、删除。新建和改时间直接跟 bot 说。在做的任务看对话里的任务卡片；内置的由后台默认跑，不列。 */
 function Automations({ bot }: { bot: BotRow }) {
   const activity = useBotActivity(bot.id);
   const navigate = useNavigate();
   const follow = useNarrow() ? closeBotPanel : undefined;
   if (!activity.data) return <p className="m-0 px-4 text-label text-faint">{activity.isError ? m.activity_error({ message: errorText(activity.error) }) : m.sessions_loading()}</p>;
   const automations = activity.data.automations.filter((automation) => !automation.builtin);
-  // 新的定时直接跟 bot 说：话先填进主对话的输入框，发不发由用户
+  // 话先填进主对话的输入框，发不发由用户
   const ask = () => {
     presetDraft(bot.session, m.bot_panel_automation_draft());
     follow?.();
@@ -113,27 +66,72 @@ function Automations({ bot }: { bot: BotRow }) {
     void navigate({ to: "/bots/$id", params: { id: bot.id } }).then(() => setTimeout(() => document.getElementById("composer-input")?.focus(), 100));
   };
   return (
-    <Block
-      title={m.bot_panel_automations()}
-      action={
-        <Link to="/automations" onClick={follow} className="relative text-muted no-underline hover:text-text narrow:after:absolute narrow:after:-inset-3">
-          {m.nav_filter_all()}
-        </Link>
-      }
-    >
-      {automations.map((automation) => (
-        <Link key={automation.id} to="/automations" hash={automation.id} onClick={follow} className={line}>
-          <Icon name="clock" className="size-4.5 shrink-0 text-muted" />
-          <span className="min-w-0 flex-1">
-            <span className="block truncate">{automation.title}</span>
-            <span className="block truncate text-small text-muted">{automationWhen(automation)}</span>
-          </span>
-        </Link>
-      ))}
-      <button type="button" onClick={ask} className={line}>
-        <Icon name="plus" className="size-4.5 shrink-0 text-muted" />
-        {m.automation_new_button()}
-      </button>
-    </Block>
+    <section aria-label={m.bot_panel_automations()} className="mb-6">
+      <h3 className="mt-0 mb-2 px-4 text-label font-normal text-muted">{m.bot_panel_automations()}</h3>
+      <div className="overflow-hidden rounded-card bg-card p-1.5 shadow-ring">
+        {automations.map((automation) => (
+          <AutomationLine key={automation.id} automation={automation} />
+        ))}
+        <button type="button" onClick={ask} className={cn(line, "cursor-pointer transition-colors hover:bg-hover-on-white")}>
+          <Icon name="plus" className="size-4.5 shrink-0 text-muted" />
+          {m.automation_new_button()}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function AutomationLine({ automation }: { automation: AutomationSummary }) {
+  const queryClient = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  const [sure, setSure] = useState(false);
+  const paused = automation.state === "paused";
+  const act = async (write: () => Promise<unknown>) => {
+    setBusy(true);
+    try {
+      await write();
+      await Promise.all([keys.bots, keys.activity].map((queryKey) => queryClient.invalidateQueries({ queryKey })));
+    } catch (error) {
+      showToast(m.bots_save_error({ message: serverText(error) }));
+    }
+    setBusy(false);
+  };
+  return (
+    <div className={line}>
+      <Icon name="clock" className="size-4.5 shrink-0 text-muted" />
+      <span className={cn("min-w-0 flex-1", paused && "text-muted")}>
+        <span className="block truncate" title={automation.title}>
+          {automation.title}
+        </span>
+        <span className="block truncate text-small text-muted">
+          {paused ? `${m.cron_paused()} · ` : ""}
+          {automationWhen(automation)}
+        </span>
+      </span>
+      <DropdownMenu onOpenChange={() => setSure(false)}>
+        <DropdownMenuTrigger asChild>
+          <IconButton name="more" size="sm" label={m.automation_actions({ title: automation.title })} disabled={busy} className="shrink-0 text-muted" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-40">
+          {automation.kind === "every" && (
+            <DropdownMenuItem onSelect={() => void act(() => setAutomationEnabled(automation.id, paused))}>
+              <Icon name={paused ? "play" : "pause"} />
+              {paused ? m.automation_resume() : m.automation_pause()}
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuItem
+            danger
+            onSelect={(event) => {
+              if (sure) return void act(() => deleteAutomation(automation.id));
+              event.preventDefault();
+              setSure(true);
+            }}
+          >
+            <Icon name="trash" />
+            {sure ? m.goal_schedule_remove_sure() : m.automation_delete()}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
   );
 }

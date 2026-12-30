@@ -8,7 +8,7 @@ const chats = [chat("main-a", "a", true), chat("s1", "a"), chat("s2", "b")];
 
 test("切回一个 bot 回到它上次开着的支线", () => {
   assert.equal(resumeChat("a", { a: "s1" }, chats, "/bots/b"), "s1");
-  assert.equal(resumeChat("a", { a: "s1" }, chats, "/automations"), "s1");
+  assert.equal(resumeChat("a", { a: "s1" }, chats, "/settings"), "s1");
 });
 
 test("没记过、已经不在、归了别的 bot、清单没取到，都回主对话", () => {

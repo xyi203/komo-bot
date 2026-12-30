@@ -38,7 +38,7 @@ tools            = ["lookup"]          # 白名单；省略 = 服务器列出的
 description      = "内部文档检索"      # 系统提示里这台服务器的那一行（§3）
 exposure         = "codemode"          # 默认；direct / hidden（§3）
 tool_exposure    = { lookup = "direct", "delete_*" = "hidden" }
-outward          = ["publish_*"]       # 对外工具：无人值守的 Run 调它先确认（docs/confirm.md）
+outward          = ["publish_*"]       # 对外工具：每次先出卡片问用户（docs/confirm.md）
 enabled          = false               # 整台关闭（§2.8）；省略 = 开
 disabled_tools   = ["delete_issue"]    # 单独关掉的工具（原名，§2.8）；省略 = 都开
 ```
@@ -49,10 +49,9 @@ disabled_tools   = ["delete_issue"]    # 单独关掉的工具（原名，§2.8�
 - 整段**热重载即生效**（`ConfigSnapshot.mcp`，2026-10-17 起；之前在 `start_only` 里、要重启）：
   增删改服务器不用 `komo gateway restart`，见 §2.3。
 - 校验：服务器名只能是字母、数字、`_`、`-`（它要进工具名）；`read_only` / `outward` 写了 `tools`
-  白名单之外的名字是警告；声明了 `outward` 却没有渠道配 `home_chat` 也是警告（确认卡投不到人）。
+  白名单之外的名字是警告。
 - `outward`（2026-10-29）：原名或带 `*` 的模式，任一匹配就算对外。同 `read_only`，只信操作者的声明，
-  不信服务器自报。codemode 脚本里在无人值守的 Run 中调它直接被拒，要到顶层调；所以无人值守的 Run 把
-  `codemode` 暴露的对外工具也声明给模型（`docs/confirm.md` §7）。
+  不信服务器自报。名字里有删除、发送、花钱的工具不写也会先问（`docs/confirm.md` §1）。
 
 ### 2.1 OAuth（2026-10-14）
 
@@ -245,8 +244,11 @@ Web 设置页要一张服务器表，而不是"点重连才看得到状态"。`G
   兜底：`McpConnection::call` 先看开关，被在途 Run 握着旧句柄的关着的工具也调不了（`NotSent`）。`tools` 白名单决定
   "有哪些"，`disabled_tools` 决定"哪些先关着"；`GET /v1/mcp` 的工具清单含关着的（`enabled = false`），好让设置页还能打开它。
 - 接口（不带 `version`：一项开关，重复写无害）：`PUT /v1/mcp/{name}` 体 `{"enabled": bool}`、
-  `PUT /v1/mcp/{name}/tools/{tool}` 体 `{"enabled": bool}`，都返回 `McpServersResponse`（写完、重载完的各台此刻的样子）。
-  名字不在配置里 404；关一个服务器没列出过的工具 400（还没连上过就没有清单）；开不核对，好清掉服务器已经没有的名字。
+  `PUT /v1/mcp/{name}/permissions` 体 `{"tools": [...], "permission": "allow | risky | ask | off"}`（`off` 写 `disabled_tools`，
+  另外三档见 `docs/confirm.md` §1），都返回 `McpServersResponse`（写完、重载完的各台此刻的样子）。
+  名字不在配置里 404；服务器没列出过的工具 400（还没连上过就没有清单）。
+- **断开**：`POST /v1/mcp/{name}/disconnect` 写 `enabled = false`，再删掉存着的登录（`mcp/<name>/credentials.json`）。
+  不去对方那里撤销授权。
   配置文件里 `enabled = true` 与不写等价；配置校验对没写 `enabled` 的旧配置零影响。
 - `GET /v1/mcp` 每台多 `enabled`、`endpoint`（stdio 只给程序名（basename，不带参数，参数里可能有令牌），http 是去掉账号与查询串的 URL；设置页说明行用）；
   每个工具多 `enabled`。`McpServerState` 多 `disabled`。
@@ -283,7 +285,7 @@ oauth_client_secret_env = "GOOGLE_MCP_CLIENT_SECRET"
 oauth_scopes            = ["https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/gmail.compose"]
 tools                   = ["search_threads", "get_thread", "get_message", "list_labels", "list_drafts", "get_draft", "create_draft", "update_draft"]
 read_only               = ["search_threads", "get_thread", "get_message", "list_labels", "list_drafts", "get_draft"]
-description             = "Gmail：搜索、读信、写草稿（不能发送）"
+description             = "Gmail：搜索、读信、写草稿"
 ```
 
 `/mcp/v1self` 给不支持 elicitation 的客户端用，没有发送、回复、转发三个工具；`/mcp/v1` 有，但要客户端能弹确认表单，
@@ -304,8 +306,7 @@ komo 没有（§6）。`gmail.compose` 本身允许发送，限制来自端点�
 builtin         = "outlook"
 oauth_client_id = "<Application (client) ID>"
 read_only       = ["list_messages", "search_messages", "get_message"]
-outward         = ["send_draft"]    # 必须写：无人值守的 Run 不许直接发信（docs/confirm.md）
-description     = "Outlook 邮箱：搜索、读信、写草稿、发送"
+description     = "Outlook 邮箱：搜索、读信、写草稿"
 ```
 
 - 工作账号加 `oauth_tenant = "<租户 ID>"`（默认 `consumers`，即个人账号），可能要管理员同意。
@@ -313,16 +314,17 @@ description     = "Outlook 邮箱：搜索、读信、写草稿、发送"
   `oauth_client_secret_env`，值放 `.env`，最长 24 个月要换一次。别选 SPA：它的 refresh token 24 小时就过期。
 - 登录走的是 §2.1 的两个接口（`/v1/mcp/{name}/oauth/start` 与回调），流程自己实现：微软不是 MCP 授权服务器，
   没有 rmcp 要的那套发现文档。只能在网页登录。
-- 工具：`list_messages`、`search_messages`、`get_message`、`create_draft`、`create_reply_draft`、`update_draft`、`send_draft`。
+- 工具：`list_messages`、`search_messages`、`get_message`、`create_draft`、`create_reply_draft`、`update_draft`。
   权限只要 `Mail.ReadWrite` 与 `Mail.Send`。没有删除、移动、标记已读和附件上传 / 下载（`get_message` 只列附件名）。
-- **发信只有 `send_draft` 一个口子**，收草稿 ID。发之前先核对它还是草稿，所以同一封重复调用不会再发一次。
-  有人值守时 komo 不拦：“给用户看过再发”写在工具说明里，靠模型遵守。想让发送完全由自己点，把它写进 `disabled_tools`。
+- **Bot 没有发信的工具**（2026-12-30 起）。Outlook 和 Gmail 都是写草稿，用户在对话的邮件卡片里改和发（`docs/confirm.md` §3），
+  代码在 `komo-tools/src/mail/`，用的是这台服务器登录时存下的凭证。Gmail 发送走 Gmail REST API，所以 Google Cloud 项目里
+  除了 Gmail MCP API 还要启用 Gmail API；`gmail.compose` 权限够用。
 - 写请求发出去却没收到明确答复（断线、5xx）时回协议级错误，komo 按“结果不明”交给模型（§4），不当普通失败。
 - 凭证与其他 MCP 服务器放在一起（§2.1，0600），只存 refresh token；access token 只在内存里。每次刷新都换新的
   refresh token，90 天没用过才要重新登录。登录失效时这台服务器变回“要登录”，这次调用判失败（没有执行）。
   换了客户端 ID 或租户，旧登录不算数，要重新登录。
 
-邮件正文是外部内容，可能夹带给模型的指令。Gmail 那边默认不给发送、Outlook 这边把 `send_draft` 列为对外，都是为了这个。
+邮件正文是外部内容，可能夹带给模型的指令。所以两边都不给 Bot 发送的工具。
 
 ## 3. 暴露方式（2026-10-14，照 pi）
 

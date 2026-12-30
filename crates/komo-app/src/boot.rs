@@ -239,6 +239,9 @@ impl Booted {
         crate::chat::sessions::lifecycle::boot(app.chats()).await;
         crate::chat::watch::reattach(app.chats()).await;
         self.core.resume();
+        if let Err(error) = app.cards().recover().await {
+            tracing::warn!(error = %error.0.message, "上次没发完的邮件没能收尾");
+        }
         // 窗口探测放后台，不挡 `Gateway 就绪`。
         app.spawn_window_probes();
         feed_started

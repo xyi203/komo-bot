@@ -395,6 +395,8 @@ pub struct ResourceMounts {
     pub inherited: std::sync::Arc<InheritedFiles>,
     /// skill 根，按配置顺序；同名的 skill 前面的赢（与注册表一致）。
     pub skill_dirs: Vec<PathBuf>,
+    /// 关掉的 skill 所在的目录（`<skill 根>/<目录名>`）：`skill://` 不列也不读。
+    pub skills_off: std::collections::BTreeSet<PathBuf>,
     /// 这一次能力面里的工具（名字 → 文档与 schema），`tool://` 从这里答。
     pub tools: std::sync::Arc<std::collections::BTreeMap<String, ToolResource>>,
 }

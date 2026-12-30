@@ -1,19 +1,18 @@
 import {
   fetchSessionSummary,
+  fetchBotActivity,
   keys,
   useRunReceipts,
-  prefetchSuggestions,
   useAllChats,
   useBots,
   useInterventions,
-  useMemoryChanges,
   useQueuedInputs,
   useSessionChanges,
   useSessionEvents,
   useSessions,
   useSessionTree,
 } from "@komo/api";
-import type { BotRow, InterventionSummary, RunChanges, RunMemoryChanges } from "@komo/protocol";
+import type { BotRow, InterventionSummary, RunChanges } from "@komo/protocol";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
@@ -25,9 +24,9 @@ import { userBubble } from "@/features/bots/face";
 import { rememberChat } from "@/features/bots/last-chat";
 import { Composer } from "@/features/composer/composer";
 import { useSend } from "@/features/composer/use-send";
+import { BackgroundWork } from "@/features/conversation/background-work";
 import { ConversationProvider, type ConversationContext, type ProcessTab } from "@/features/conversation/context";
 import { foldEvents, type Turn } from "@/features/conversation/model";
-import { carriedSuggestionIds } from "@/features/conversation/suggestion-cards";
 import { queuedRuns } from "@/features/conversation/queue";
 import { Thread } from "@/features/conversation/thread";
 import { ProcessPanel } from "@/features/process/process-panel";
@@ -42,10 +41,9 @@ import { setStreamStatus } from "@/lib/stream-status";
 import { m } from "@/paraglide/messages.js";
 import { ChatLayout, SkeletonThread } from "./chat-layout";
 import { SessionHero } from "./session-hero";
-import { ModelChip } from "./model-chip";
 import { PendingCards } from "./pending-cards";
 import { PinnedActions } from "./pinned-actions";
-import { WaitingPopover } from "./waiting-popover";
+import { pickTypedAsk } from "./typed-ask";
 
 const NO_INTERVENTIONS: readonly InterventionSummary[] = [];
 
@@ -66,11 +64,6 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   const pendingInterventions = useInterventions();
   const { events, hasOlder, olderLoading, olderError, loadOlder, status, error, delta, nestedCalls, stream, reload } = useSessionEvents(sessionId);
   const changesQuery = useSessionChanges(sessionId);
-  // 记忆回执只取正文窗口里的那几轮（往上翻出来的再补取）
-  const runKey = useMemo(() => [...new Set((events ?? []).flatMap((event) => (event.run_id ? [event.run_id] : [])))].join(","), [events]);
-  const windowRuns = useMemo(() => (runKey ? runKey.split(",") : []), [runKey]);
-  const memoryQuery = useMemoryChanges(sessionId, windowRuns);
-  // 各轮下的回执与主对话末尾的建议卡要等正文画出来才挂上：先取，不排在正文后面
   const queryClient = useQueryClient();
   const botId = bot?.id;
   const { data: receipts, refetch: refreshReceipts } = useRunReceipts(sessionId);
@@ -86,9 +79,6 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
     seenStates.current = workerStates;
     if (!first) void queryClient.invalidateQueries({ queryKey: keys.sessions.all });
   }, [workerStates, queryClient]);
-  useEffect(() => {
-    if (botId) prefetchSuggestions(queryClient, botId);
-  }, [queryClient, sessionId, botId]);
   const trace = useTraceUi();
 
   const listed = sessions.data?.find((s) => s.session === sessionId);
@@ -101,7 +91,20 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   const summary = listed ?? detail.data;
   const archived = !!summary && isArchived(summary);
   const view = useMemo(() => (events ? foldEvents(events, nestedCalls) : undefined), [events, nestedCalls]);
-  const { pending, send, retry, stop } = useSend(sessionId, events, view?.runs ?? new Map());
+  // 「正在输入」只给真在跑的 Run；停住等你答复的（`waiting`）由投进对话的提问和对话列的黄点表示
+  const busy = [...(view?.runs.values() ?? [])].some((run) => !run.waiting);
+  // 输入框在答哪条提问（只有主对话）；`useBotActivity` 不能停用，这里同键自己订。在跑时发的是插话，卡片保留自己的填写行
+  const activity = useQuery({
+    queryKey: keys.botActivity(botId ?? ""),
+    queryFn: () => fetchBotActivity(botId ?? ""),
+    enabled: !!botId,
+    staleTime: 5000,
+    retry: false,
+  }).data;
+  const asks = activity?.asks;
+  const cards = activity?.cards;
+  const answering = bot && !busy ? pickTypedAsk(asks ?? [], bot.session) : undefined;
+  const { pending, send, retry, stop } = useSend(sessionId, events, view?.runs ?? new Map(), answering);
   const kids = useMemo(() => waitingFor({ sessions: sessions.data }, isLive, sessionId).kids, [sessions.data, sessionId]);
 
   // 任务（bot 派出去干活的后台会话，kind = task；代码里叫 worker）：顶栏标短号与状态，返回到派它那段对话，没有开场白
@@ -147,7 +150,6 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   // 过程面板：开着、看哪一轮、哪个标签。换对话整页重挂，状态跟着清掉
   const [panel, setPanel] = useState<{ run: string; tab: ProcessTab } | null>(null);
   const changes = useMemo(() => new Map((changesQuery.data?.runs ?? []).map((r): [string, RunChanges] => [r.run, r])), [changesQuery.data]);
-  const memoryChanges = useMemo(() => new Map((memoryQuery.data?.runs ?? []).map((r): [string, RunMemoryChanges] => [r.run, r])), [memoryQuery.data]);
   const [openFiles, setOpenFiles] = useState<Record<string, boolean>>({});
   const inspect = useCallback(
     (resultEvent: string) => {
@@ -164,8 +166,8 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   // 主对话的介入在末尾的待处理卡片里定，正文里那句话不再重复给按钮
   const threadInterventions = main ? NO_INTERVENTIONS : interventions;
   const conversation = useMemo<ConversationContext>(
-    () => ({ memoryChanges, inspect, interventions: threadInterventions, session: sessionId }),
-    [memoryChanges, inspect, threadInterventions, sessionId],
+    () => ({ inspect, interventions: threadInterventions, session: sessionId }),
+    [inspect, threadInterventions, sessionId],
   );
 
   // 滚动：对话在底部时跟着长；第一次出内容落到底
@@ -192,13 +194,11 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
       el.scrollTop = el.scrollHeight;
       opened.current = true;
     }
-  }, [view, delta, pending, receipts]);
+  }, [view, delta, pending]);
 
   // 正在换页（比如点了对话列的加号，新页面的代码还在加载）时旧输入框立刻不再收话：否则这时敲的字会发进这段对话
   const navigating = useRouterState({ select: (state) => state.status === "pending" });
   const ready = status === "ready" && !archived && !navigating;
-  // 「正在输入」只给真在跑的 Run；停住等你答复的（`waiting`）由投进对话的提问和对话列的黄点表示
-  const busy = [...(view?.runs.values() ?? [])].some((run) => !run.waiting);
   // 只有排队、还没有话的那几轮：向 Gateway 要原话，刷新后、别的设备发的也画成气泡
   const waitingRuns = useMemo(() => (view ? queuedRuns(view.items.filter((item): item is Turn => item.kind === "turn")) : []), [view]);
   const queuedInputs = useQueuedInputs(sessionId, waitingRuns).data?.items;
@@ -229,9 +229,6 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
   }, [wantsSteps, lastRun, navigate]);
   // bot 面板与过程面板共用右栏：默认收起；过程面板开着时让位，关掉它又回来。worker 等会话给派它的那个 bot 的面板
   const panelBot = bot ?? parentBotRow;
-  // 已加载的消息里建议卡带着的建议：末尾的待处理卡片不再重复列它们
-  const panelBotId = panelBot?.id;
-  const carried = useMemo(() => (view && panelBotId ? carriedSuggestionIds(view.items, panelBotId) : new Set<string>()), [view, panelBotId]);
   const botPanelOpen = useBotPanelOpen();
   const botPanelShown = !!panelBot && botPanelOpen && !sideOpen;
   // 会话树很大，首屏不取：只在过程面板打开时取（轨迹里的系统提示要它）。
@@ -254,14 +251,13 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
         backTo={back?.session}
         backLabel={back ? m.worker_back_to({ title: back.label }) : undefined}
         tall={main}
-        hero={empty && !worker && !bot?.asks && !bot?.needs_you && !archived ? <SessionHero bot={panelBot} session={sessionId} /> : undefined}
+        hero={empty && !worker && !bot?.asks && !bot?.needs_you && !cards?.length && !archived ? <SessionHero bot={panelBot} session={sessionId} /> : undefined}
         scroller={scroller}
         onScroll={(el) => {
           atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
         }}
         corner={
           <>
-            <WaitingPopover sessionId={sessionId} kids={kids} />
             {main && panelBot && (
               <IconButton name="more" label={m.bot_panel_open()} aria-expanded={botPanelShown} onClick={onBotName} className="hidden bg-float text-text shadow-ring-control narrow:grid narrow:size-11 narrow:after:inset-0" />
             )}
@@ -298,7 +294,7 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
             <Composer
               sessionId={sessionId}
               to={main ? name : undefined}
-              model={<ModelChip sessionId={sessionId} busy={busy} bot={panelBotId} />}
+              placeholder={answering ? m.composer_answer() : undefined}
               disabled={!ready}
               archived={archived}
               busy={busy}
@@ -324,9 +320,10 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
           view && (
             <>
               {hasOlder && <OlderHistory scroller={scroller} loading={olderLoading} error={olderError} onLoad={showOlder} />}
-              <Thread receipts={receipts?.receipts ?? []} view={view} delta={delta} pending={pending} known={queuedInputs} kids={kids} isHome={main} busy={busy} onRetry={retry} />
+              <Thread view={view} delta={delta} pending={pending} known={queuedInputs} isHome={main} busy={busy} onRetry={retry} />
               <Tail scroller={scroller} atBottom={atBottom}>
-                {main && panelBot && <PendingCards bot={panelBot} carried={carried} />}
+                <BackgroundWork kids={kids} cards={cards} />
+                {main && panelBot && <PendingCards bot={panelBot} typed={answering} />}
               </Tail>
             </>
           )

@@ -136,6 +136,15 @@ pub fn render_push(event: &NotifyEvent) -> PushMessage {
             tag: Some(format!("reply:{}", run.as_str())),
             question: None,
         },
+        NotifyEvent::CardPosted {
+            card, bot, text, ..
+        } => PushMessage {
+            title: "Komo 在等你".to_owned(),
+            body: text.clone(),
+            url: format!("/bots/{bot}"),
+            tag: Some(format!("card:{card}")),
+            question: None,
+        },
         NotifyEvent::BotLoopExceeded { notice } => PushMessage {
             title: "bot 之间来回太多次".to_owned(),
             body: notice.clone(),

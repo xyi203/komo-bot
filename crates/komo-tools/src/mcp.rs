@@ -30,7 +30,7 @@ use komo_kernel::traits::Tool;
 use komo_kernel::protocol::config::{McpExposure, McpServerConfig, McpTransport};
 use komo_kernel::protocol::http::{
     McpIssue, McpIssueKind, McpServerState, McpServerStatus, McpServerView, McpToolView,
-    McpTransportKind,
+    McpTransportKind, ToolPermission,
 };
 use komo_kernel::types::tool::{ToolExposure, ToolNamespace};
 use rmcp::model::{CallToolRequestParams, CallToolResult, JsonObject, ProtocolVersion};
@@ -42,6 +42,7 @@ use rmcp::transport::streamable_http_client::{
 use rmcp::transport::{StreamableHttpClientTransport, TokioChildProcess};
 use rmcp::{ClientLifecycleMode, ClientServiceExt, ServiceExt};
 
+use crate::mail::Mailbox;
 use crate::mcp_auth::RegisteredClient;
 use crate::tools::McpTool;
 use komo_llm::Secrets;
@@ -395,7 +396,7 @@ fn clean(raw: &str) -> String {
 
 /// 这个模型侧工具名照 [`tool_name`] 的规则可能出自这台服务器：`mcp__<server>__` 开头、后面还有
 /// 东西。工具还没列出来之前只能这么认。
-fn claims(server: &str, tool: &str) -> bool {
+pub fn claims(server: &str, tool: &str) -> bool {
     tool.strip_prefix("mcp__")
         .and_then(|rest| rest.strip_prefix(clean(server).as_str()))
         .and_then(|rest| rest.strip_prefix("__"))
@@ -942,6 +943,10 @@ impl McpConnection {
         };
     }
 
+    fn marked_read_only(&self, tool: &str) -> bool {
+        self.config.read_only.iter().any(|name| name == tool)
+    }
+
     /// 刚连上：记下 instructions 与工具清单，配置里对不上服务器的名字报出来。
     fn adopt(&self, connected: &Connected) {
         let (selected, missing) = select(&self.config, &connected.tools);
@@ -974,6 +979,10 @@ impl McpConnection {
             .iter()
             .map(|tool| McpToolView {
                 name: tool.name.to_string(),
+                title: tool
+                    .title
+                    .clone()
+                    .or_else(|| tool.annotations.as_ref()?.title.clone()),
                 description: tool
                     .description
                     .as_deref()
@@ -983,11 +992,14 @@ impl McpConnection {
                 // 开关此刻的值在读的时候（`view`）按 `disabled_tools` 填
                 enabled: true,
                 outward: self.config.outward_of(&tool.name),
-                read_only: self
-                    .config
-                    .read_only
-                    .iter()
-                    .any(|name| name == tool.name.as_ref()),
+                read_only: self.marked_read_only(&tool.name),
+                reads: self.marked_read_only(&tool.name)
+                    || tool
+                        .annotations
+                        .as_ref()
+                        .is_some_and(|hints| hints.read_only_hint == Some(true)),
+                // 谁能直接用由上层定，这里只知道有没有关着
+                permission: ToolPermission::default(),
             })
             .collect();
         *self.pending.lock().expect("MCP 待挂工具") = connected.tools.clone();
@@ -1197,6 +1209,22 @@ impl McpHub {
 
     pub fn is_empty(&self) -> bool {
         self.connections.lock().expect("MCP 连接表").is_empty()
+    }
+
+    /// 这台服务器背后能发草稿的邮箱。不是邮箱、没配置、关着或已移除时是 `None`；
+    /// 有没有登录要到读写时才知道。
+    pub fn mailbox(&self, server: &str) -> Option<Mailbox> {
+        let connections = self.connections.lock().expect("MCP 连接表");
+        let connection = connections.get(server)?;
+        if connection.is_closed() || !connection.config.enabled {
+            return None;
+        }
+        Mailbox::of(
+            server,
+            &connection.config.transport,
+            &connection.secrets,
+            &connection.data_dir,
+        )
     }
 
     /// 此刻的连接，按名字排。拿的是快照：之后 [`Self::reconcile`] 换掉的不影响它。
@@ -2255,11 +2283,14 @@ server.serve_forever()
             demo.tools,
             vec![McpToolView {
                 name: "echo".into(),
+                title: None,
                 description: None,
                 exposure: McpExposure::Direct,
                 enabled: true,
                 outward: true,
                 read_only: true,
+                reads: true,
+                permission: ToolPermission::Risky,
             }],
             "白名单外的 slow 不列；交出工具之后清单还在"
         );

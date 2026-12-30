@@ -90,7 +90,7 @@ pub struct BotCreateRequest {
 }
 
 /// `PUT /v1/bots/{id}`：改名字、头像、模型、effort、沙箱档位；给了才改，空串 = 回到默认（`name`/`model` 不可为空）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
@@ -117,6 +117,12 @@ pub struct BotUpdateRequest {
     /// 每天最多发给别的 bot 几条（1–500）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot_messages_per_day: Option<u32>,
+    /// 不给它用的应用，整份名单（配置里的名字）；空数组 = 都能用。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apps_off: Option<Vec<String>>,
+    /// 不给它看的 skill，整份名单；空数组 = 都能用。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills_off: Option<Vec<String>>,
 }
 
 /// bot 设置页读的：一个 bot 的定义与主动看看、Tidy-up 的现状。
@@ -151,6 +157,12 @@ pub struct BotDetail {
     /// 每天最多发给别的 bot 几条（默认 30）。
     #[serde(default = "default_per_day")]
     pub bot_messages_per_day: u32,
+    /// 不给它用的应用（配置里的名字）。
+    #[serde(default)]
+    pub apps_off: Vec<String>,
+    /// 不给它看的 skill。
+    #[serde(default)]
+    pub skills_off: Vec<String>,
 }
 
 fn default_accept() -> bool {
@@ -324,6 +336,9 @@ pub struct MemoryChangesResponse {
 pub struct BotActivity {
     /// Needs you：这个 bot 提的、还没答复的 `item comment --ask`，最早的在前。
     pub asks: Vec<ItemAsk>,
+    /// 等用户点的卡片（确认、邮件、连接应用），最早的在前。
+    #[serde(default)]
+    pub cards: Vec<Card>,
     /// 停住等你的运行（介入）。
     pub interventions: Vec<InterventionSummary>,
     /// Workers：它派出去的会话，在跑的在前、再按最近。

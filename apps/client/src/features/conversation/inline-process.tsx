@@ -7,7 +7,7 @@ import { Said } from "./said";
 
 /**
  * 一轮中间说的话：bot 边做边说的几句，和用户在跑时插进来的话，按时间顺序排在回复上面。
- * 思考、工具调用、召回不进对话（Grok Bot 的做法），要看去执行记录（`features/process/`）。
+ * 思考、工具调用不进对话（Grok Bot 的做法），要看去执行记录（`features/process/`）。
  */
 export function InlineProcess({ turn }: { turn: Turn }) {
   return segments(turn.process).map((part) =>

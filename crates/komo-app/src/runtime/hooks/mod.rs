@@ -165,7 +165,9 @@ async fn additions(
         tools.for_call("bash", true).is_some(),
     )
     .await;
-    drafts.extend(services_sync::entries(&request, shown, tools));
+    drafts.extend(services_sync::entries(
+        state, resolved, &request, shown, tools,
+    ));
     drafts.extend(recall::entries(state, resolved, request, &records).await);
     drafts
 }

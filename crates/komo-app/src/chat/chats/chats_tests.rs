@@ -306,6 +306,18 @@ async fn a_long_last_line_is_cut_and_a_chat_with_a_live_run_is_running() {
     gw.stop().await;
 }
 
+/// bot 静默处理的一轮（整段只回 `NO_REPLY`）没说话，列表里不把记号当最后一句。
+#[tokio::test]
+async fn a_silent_reply_is_not_the_last_line_of_a_chat() {
+    let home = Home::new();
+    let gw = home.start(FakeLlm::finisher("NO_REPLY")).await;
+    let session = side_chat(&gw, "a", "不用回我").await;
+    let list = chats(&gw).await;
+    let row = list.chats.iter().find(|row| row.id == session).unwrap();
+    assert_eq!(row.last_message, "不用回我");
+    gw.stop().await;
+}
+
 // ------------------------------------------------------------------ 最后一句话的时间
 
 /// 用户输入受理、Run 以最终回复结束、往对话里投一句话，三处都更新 `last_message_at`；

@@ -18,17 +18,6 @@ export function formatWhen(iso: string, now = new Date()): string {
   return `${prefix} ${formatClock(at)}`;
 }
 
-/** 一次触发的结果（Automation 运行记录的 `status`，Gateway 给字符串）。 */
-export type FiringStatus = "queued" | "ok" | "error" | "waiting" | "skipped";
-const FIRING_LABEL: Record<FiringStatus, () => string> = {
-  queued: m.cron_firing_queued,
-  ok: m.cron_firing_ok,
-  error: m.cron_firing_error,
-  waiting: m.cron_firing_waiting,
-  skipped: m.cron_firing_skipped,
-};
-export const firingLabel = (status: FiringStatus) => FIRING_LABEL[status]();
-
 /** 错误文字：校验失败（时区不对、表达式写错……）时 Gateway 的原话指出了支持值，比通用译文有用。 */
 export function serverText(error: unknown): string {
   return isApiError(error) && error.code === "invalid_request" && error.message ? error.message : errorText(error);

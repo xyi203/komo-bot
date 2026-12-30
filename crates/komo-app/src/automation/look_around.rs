@@ -190,11 +190,9 @@ pub async fn build_prompt(automations: &Automations, agent_id: &str) -> String {
     let mut dismissed = Vec::new();
     for item in history {
         match item.status {
-            SuggestionStatus::Pending => {
-                pending.push(format!(
-                    "- [{}] {}（原因：{}）",
-                    item.handle, item.title, item.why
-                ));
+            // 用户打字回答，没有按钮把它标成采纳或否掉，说过的会一直停在 pending：只带最近的。
+            SuggestionStatus::Pending if pending.len() < 20 => {
+                pending.push(format!("- {}（原因：{}）", item.title, item.why));
             }
             SuggestionStatus::Accepted if accepted.len() < 20 => {
                 accepted.push(format!("- {}", item.title));
@@ -217,7 +215,7 @@ pub async fn build_prompt(automations: &Automations, agent_id: &str) -> String {
     );
 
     if !pending.is_empty() {
-        out.push_str("\n\n仍在建议列表里（情况仍成立才用同一标题再提）：\n");
+        out.push_str("\n\n已经跟用户提过的（不要重复提，换措辞也不行；只有情况有了新变化才再说，并说清变在哪）：\n");
         out.push_str(&pending.join("\n"));
     }
     if !accepted.is_empty() {
@@ -267,9 +265,7 @@ pub(crate) async fn post_card(
             &main.id,
             crate::chat::chats::say::Say {
                 text,
-                model_note: Some(
-                    "（这是主动看看提的建议；用户采纳时会把建议里的那句话发给你）".to_owned(),
-                ),
+                model_note: Some(card_note(&mine)),
                 source: crate::chat::chats::say::SaySource::Cron,
                 key: format!("look-around-card:{}", watched.run),
                 data: serde_json::json!({
@@ -293,12 +289,34 @@ pub(crate) async fn post_card(
     }
 }
 
-/// 卡的正文（旧客户端与模型看到的那段）：每条一行标题与为什么。
+/// 对话里画成 bot 的一条普通消息，用户打字回答，所以不提功能名与按钮。
 fn card_text(suggestions: &[komo_kernel::types::suggestion::Suggestion]) -> String {
-    let mut out = format!("主动看看提了 {} 条建议：", suggestions.len());
+    let (lead, close) = if suggestions.len() == 1 {
+        (
+            "我留意到一件事，可能现在该处理：",
+            "要我做的话，跟我说一声就行。",
+        )
+    } else {
+        ("我留意到几件事，可能现在该处理：", "想做哪个，直接跟我说。")
+    };
+    let mut out = lead.to_owned();
     for s in suggestions {
         out.push_str(&format!("\n- {}：{}", s.title, s.why));
     }
+    // 空一行，不然 Markdown 把这句并进最后一条
+    out.push_str("\n\n");
+    out.push_str(close);
+    out
+}
+
+/// 只给模型看：序号与 [`card_text`] 的行序一致，用户说「做第一个」才对得上。
+fn card_note(suggestions: &[komo_kernel::types::suggestion::Suggestion]) -> String {
+    let mut out = "（上面是你自己刚向用户提的建议，用户会直接用话回答。同意哪条，就照那条后面的请求去做；没同意的不要动手。"
+        .to_owned();
+    for (index, s) in suggestions.iter().enumerate() {
+        out.push_str(&format!("\n{}. {}：{}", index + 1, s.title, s.ask));
+    }
+    out.push('）');
     out
 }
 
@@ -493,4 +511,92 @@ pub(crate) async fn dismiss_suggestion(
         session: None,
         run: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use komo_kernel::types::suggestion::Suggestion;
+
+    fn suggestion(title: &str, why: &str, ask: &str) -> Suggestion {
+        Suggestion {
+            id: title.into(),
+            handle: "s1".into(),
+            agent: "assistant".into(),
+            run_id: "run".into(),
+            title: title.into(),
+            why: why.into(),
+            ask: ask.into(),
+            link: None,
+            item: None,
+            item_title: None,
+            status: SuggestionStatus::Pending,
+            created_at: Timestamp::UNIX_EPOCH,
+            decided_at: None,
+        }
+    }
+
+    #[test]
+    fn one_suggestion_reads_as_a_single_thing_without_naming_the_feature() {
+        let text = card_text(&[suggestion("评审 PR", "等了两天", "帮我看 PR")]);
+        assert_eq!(
+            text,
+            "我留意到一件事，可能现在该处理：\n- 评审 PR：等了两天\n\n要我做的话，跟我说一声就行。"
+        );
+    }
+
+    #[test]
+    fn several_suggestions_are_listed_in_order_and_ask_which_one() {
+        let text = card_text(&[
+            suggestion("评审 PR", "等了两天", "帮我看 PR"),
+            suggestion("修检查", "挂了", "帮我修检查"),
+        ]);
+        assert_eq!(
+            text,
+            "我留意到几件事，可能现在该处理：\n- 评审 PR：等了两天\n- 修检查：挂了\n\n想做哪个，直接跟我说。"
+        );
+    }
+
+    #[test]
+    fn the_model_note_carries_each_ask_under_the_same_number_as_the_message() {
+        let note = card_note(&[
+            suggestion("评审 PR", "等了两天", "帮我看 PR"),
+            suggestion("修检查", "挂了", "帮我修检查"),
+        ]);
+        assert!(note.contains("\n1. 评审 PR：帮我看 PR"), "{note}");
+        assert!(note.contains("\n2. 修检查：帮我修检查"), "{note}");
+        assert!(!note.contains("采纳"), "{note}");
+    }
+
+    /// 没有按钮之后说过的建议一直是 pending：提示里要说明别再提，且只带最近的，不随时间越长越长。
+    #[tokio::test]
+    async fn the_prompt_lists_only_recent_suggestions_as_already_mentioned() {
+        use crate::test_support::harness::{DEFAULT_BOT_ID, TestGateway};
+        let gateway = TestGateway::start().await;
+        let automations = gateway.state().automations();
+        for index in 0..25 {
+            automations
+                .base
+                .suggestions
+                .add(
+                    &format!("key-{index}"),
+                    DEFAULT_BOT_ID,
+                    &format!("run-{index}"),
+                    &format!("建议<{index}>"),
+                    "等了两天",
+                    "帮我看看",
+                    None,
+                    None,
+                    MAX_SUGGESTIONS_PER_RUN,
+                    Timestamp::now(),
+                )
+                .await
+                .unwrap();
+        }
+        let prompt = build_prompt(automations, DEFAULT_BOT_ID).await;
+        assert!(prompt.contains("已经跟用户提过的（不要重复提"), "{prompt}");
+        assert!(prompt.contains("建议<24>"), "{prompt}");
+        assert!(!prompt.contains("建议<4>"), "{prompt}");
+        assert_eq!(prompt.matches("建议<").count(), 20, "{prompt}");
+    }
 }

@@ -1,9 +1,8 @@
 import { IssueActions } from "@/features/activity/issue-actions";
-import { ReplySource, SuggestionsCardView, TidyReceiptView } from "./background-reply";
+import { ReplySource } from "./background-reply";
 import { BotBubble } from "./bubble";
 import { useConversation } from "./context";
 import type { Item } from "./model";
-import { suggestionsCardOf } from "./suggestion-cards";
 import { ReplyTools } from "./tools";
 
 /**
@@ -19,32 +18,11 @@ export function ReplyView({
   text: string;
   always: boolean;
   intervention?: string;
-  /** 后台工作投进来的（带种类）：按 docs/redesign-product.md §4.2 的表画。 */
+  /** 后台工作投进来的（带种类）：定时结果多一行来源，其余和普通的话一样画。 */
   item?: Extract<Item, { kind: "reply" }>;
 }) {
   const { interventions } = useConversation();
   const open = intervention ? interventions.find((item) => item.handle === intervention) : undefined;
-  // 回执：一行小字（来源 + 计数 + 详情 / 撤销），正文只给旧客户端与模型看；整理记忆同一次提的建议挂在下面（一条消息）
-  if (item?.reply === "receipt" && item.receipt?.type === "tidy_up") {
-    const card = suggestionsCardOf(item);
-    return (
-      <section className={card ? "mb-5" : "mb-4"}>
-        {item.from && <ReplySource from={item.from} />}
-        <TidyReceiptView receipt={item.receipt} />
-        {card && <SuggestionsCardView card={card} titled={!item.from} />}
-      </section>
-    );
-  }
-  // 建议卡：来源一行（写明是谁提的），下面一张卡
-  const card = item?.reply === "card" ? suggestionsCardOf(item) : undefined;
-  if (item && card) {
-    return (
-      <section className="mb-5">
-        {item.from && <ReplySource from={item.from} />}
-        <SuggestionsCardView card={card} titled={!item.from} />
-      </section>
-    );
-  }
   if (item?.reply === "routine_result" && item.from) {
     // 定时结果：正文上面一行来源小字；正文开头给旧客户端看的「定时任务「名」：」不再重复
     const body = text.replace(/^定时任务「[^」]*」：/, "");
@@ -60,7 +38,7 @@ export function ReplyView({
   return (
     <section className="group/msg mb-5">
       <BotBubble text={text} className="mt-4" />
-      {/* 投进来的话没有"过程"，也不挂记忆：只有复制 */}
+      {/* 投进来的话没有"过程"：只有复制 */}
       <ReplyTools text={text} always={always} />
       {open && <IssueActions key={open.handle} item={open} />}
     </section>

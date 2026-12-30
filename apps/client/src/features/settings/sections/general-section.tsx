@@ -5,9 +5,8 @@ import { useLocale } from "@/lib/i18n";
 import { THEMES, useTheme, type Theme } from "@/lib/theme";
 import { sameClock } from "@/lib/timezone";
 import { m } from "@/paraglide/messages.js";
-import { CardRow, FormError, Group, LinkRow, NativeSelect, SettingsCard } from "../controls";
+import { CardRow, FormError, Group, NativeSelect, SettingsCard } from "../controls";
 import { SectionHead } from "../section-head";
-import { selectSettingsSection } from "../store";
 import { useConfigEdit } from "../use-config-edit";
 import { AccountRow, DevicesRow } from "./account-section";
 import { ProblemGroup } from "./problem-group";
@@ -18,7 +17,7 @@ const NAMES = { "zh-CN": () => m.language_zh_cn(), en: () => m.language_en() } a
 
 const THEME_NAMES: Record<Theme, () => string> = { dark: m.theme_dark, light: m.theme_light, system: m.theme_system };
 
-/** 通用：要处理的（平时没有）、外观、通知与手机、共享记忆、账号。外观和通知只管这台设备。 */
+/** 通用：要处理的（平时没有）、外观和通知、手机、账号。外观和通知只管这台设备。 */
 export function GeneralSection() {
   return (
     <>
@@ -64,11 +63,8 @@ function GeneralGroups() {
         <SettingsCard>
           <CardRow inline title={<label htmlFor="set-language">{m.language_label()}</label>} control={<Pick id="set-language" value={locale} options={locales.map((code) => ({ value: code, label: NAMES[code]() }))} onChange={select} />} />
         </SettingsCard>
-      </Group>
-      <Group title={m.settings_group_bots()}>
         <PushRow />
         <TimezoneRow />
-        <LinkRow title={m.settings_sec_memory()} desc={m.mem_shared_hint()} onClick={() => selectSettingsSection("memory")} />
       </Group>
       <TailscaleGroup />
     </>

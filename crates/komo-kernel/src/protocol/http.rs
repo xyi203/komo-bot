@@ -29,6 +29,8 @@
 //! | `PUT /v1/config/env` | [`EnvSetRequest`] | [`ConfigEditResponse`] |
 //! | `DELETE /v1/config/env/{name}` | [`ConfigVersionRequest`] | [`ConfigEditResponse`] |
 //! | `GET /v1/mcp` | — | [`McpServersResponse`] |
+//! | `PUT /v1/mcp/{name}/permissions` | [`ToolPermissionRequest`] | [`McpServersResponse`] |
+//! | `POST /v1/mcp/{name}/disconnect` | — | [`McpServersResponse`] |
 //! | `POST /v1/config/provider-models` | [`ProviderModelsRequest`] | [`ProviderModelsResponse`] |
 //!
 
@@ -81,6 +83,10 @@ pub use vault::*;
 #[path = "bots.rs"]
 pub mod bots;
 pub use bots::*;
+
+#[path = "cards.rs"]
+pub mod cards;
+pub use cards::*;
 
 use super::config::{ConfigIssue, KeyPath, McpExposure, SourceFile};
 use crate::types::ids::{CronJobId, ItemId, RequestKey, RunId, Seq, SessionId};

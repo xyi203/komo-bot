@@ -14,6 +14,7 @@ import type {
   HealthResponse,
   McpReconnectResponse,
   McpServersResponse,
+  ToolPermissionRequest,
   SkillsResponse,
 } from "@komo/protocol";
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
@@ -55,9 +56,11 @@ export const startMcpOauth = (name: string) => post<{ authorization_url: string 
 /** MCP 整台开关（持久，写 `enabled`）：回应是所有服务器此刻的样子。 */
 export const setMcpServerEnabled = (name: string, enabled: boolean) =>
   request<McpServersResponse>("PUT", `/v1/mcp/${enc(name)}`, { body: { enabled } });
-/** MCP 逐个工具开关（持久，写 `disabled_tools`，不重连）：回应同上。 */
-export const setMcpToolEnabled = (name: string, tool: string, enabled: boolean) =>
-  request<McpServersResponse>("PUT", `/v1/mcp/${enc(name)}/tools/${enc(tool)}`, { body: { enabled } });
+/** 断开一个应用：整台关掉，登录也删掉。回应同上。 */
+export const disconnectMcp = (name: string) => post<McpServersResponse>(`/v1/mcp/${enc(name)}/disconnect`);
+/** 这几个工具都改成这一档（直接做、有风险先问、每次先问、不许用）。回应同上。 */
+export const setToolPermission = (name: string, body: ToolPermissionRequest) =>
+  request<McpServersResponse>("PUT", `/v1/mcp/${enc(name)}/permissions`, { body });
 /** 技能开关（持久）：回应是整张技能表。 */
 export const setSkillEnabled = (name: string, enabled: boolean) =>
   request<SkillsResponse>("PUT", `/v1/skills/${enc(name)}`, { body: { enabled } });

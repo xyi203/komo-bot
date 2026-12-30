@@ -29,7 +29,7 @@ export function prefetchRunReceipts(queryClient: QueryClient, session: string) {
   void queryClient.prefetchQuery(runReceipts(session));
 }
 
-/** 有在跑的 worker 时 5 秒一次（交回后回执行要原地变成交回卡），否则 30 秒。 */
+/** 有在跑的 worker 时 5 秒一次（worker 的状态变了，对话页要重取会话列表），否则 30 秒。 */
 export function useRunReceipts(session: string | undefined) {
   return useQuery({
     ...runReceipts(session ?? ""),

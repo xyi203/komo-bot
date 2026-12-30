@@ -42,7 +42,7 @@ use super::{
     SessionLifecycleResponse, SessionListResponse, SessionModel, SetSessionModelRequest,
     SettingRequest, SkillsResponse, SseFrame, SubmitRunRequest, SubmitRunResponse,
     SuggestionActReply, SuggestionListResponse, TailscaleStatus, TaskListResponse,
-    UploadAttachmentResponse,
+    ToolPermissionRequest, UploadAttachmentResponse,
 };
 use super::{
     BotActivity, BotCreateRequest, BotDetail, BotListResponse, BotMemoryEdit, BotUpdateRequest,
@@ -120,6 +120,8 @@ pub fn export_all(dir: &Path) -> Result<(), String> {
     each(ProviderMemoryList::export_all(&cfg))?;
     each(BotListResponse::export_all(&cfg))?;
     each(BotActivity::export_all(&cfg))?;
+    each(super::CardActRequest::export_all(&cfg))?;
+    each(super::PermissionsResponse::export_all(&cfg))?;
     each(BotCreateRequest::export_all(&cfg))?;
     each(BotUpdateRequest::export_all(&cfg))?;
     each(BotDetail::export_all(&cfg))?;
@@ -168,6 +170,7 @@ pub fn export_all(dir: &Path) -> Result<(), String> {
     each(McpReconnectRequest::export_all(&cfg))?;
     each(McpReconnectResponse::export_all(&cfg))?;
     each(EnabledRequest::export_all(&cfg))?;
+    each(ToolPermissionRequest::export_all(&cfg))?;
     each(SkillsResponse::export_all(&cfg))?;
     each(SuggestionListResponse::export_all(&cfg))?;
     each(SuggestionActReply::export_all(&cfg))?;

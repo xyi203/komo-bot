@@ -24,6 +24,7 @@ use komo_kernel::protocol::http::{
 
 use crate::automation::Automations;
 use crate::base::Base;
+use crate::card::Cards;
 use crate::chat::Chats;
 use crate::error::OperationResult;
 use crate::memory::Memories;
@@ -36,6 +37,7 @@ pub struct Bots {
     pub(crate) chats: Arc<Chats>,
     pub(crate) automations: Arc<Automations>,
     pub(crate) memories: Arc<Memories>,
+    pub(crate) cards: Arc<Cards>,
 }
 
 impl Bots {
@@ -44,12 +46,14 @@ impl Bots {
         chats: Arc<Chats>,
         automations: Arc<Automations>,
         memories: Arc<Memories>,
+        cards: Arc<Cards>,
     ) -> Self {
         Self {
             base,
             chats,
             automations,
             memories,
+            cards,
         }
     }
 

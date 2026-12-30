@@ -1216,6 +1216,94 @@ async fn a_withdrawn_mcp_tool_fails_with_its_reason() {
     assert!(error.to_string().contains("已从配置移除"), "{error}");
 }
 
+/// 设置页里给这个 bot 关掉的应用和 skill：应用的工具不在它的能力面里，skill 在 `skill://` 里藏起来；
+/// 打开就回来，别的应用不受影响。全局关掉的 skill 一样藏。
+#[tokio::test]
+async fn apps_and_skills_switched_off_for_a_bot_are_out_of_its_reach() {
+    struct Named(&'static str);
+    #[async_trait]
+    impl Tool for Named {
+        fn definition(&self) -> ToolDefinition {
+            ToolDefinition {
+                name: self.0.into(),
+                description: "演示".into(),
+                parameters: serde_json::json!({ "type": "object" }),
+            }
+        }
+        async fn prepare(
+            &self,
+            _args: serde_json::Value,
+            _ctx: &ToolContext,
+        ) -> Result<ExecutionPlan, ToolError> {
+            unreachable!()
+        }
+        async fn execute(
+            &self,
+            _plan: ExecutionPlan,
+            _ctx: &ToolContext,
+            _sink: &mut dyn OutputWriter,
+        ) -> Result<ToolOutput, ToolError> {
+            unreachable!()
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = komo_tools::tools::paths::real_root(dir.path());
+    for name in ["review", "deploy"] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+        std::fs::write(
+            root.join(name).join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: 演示\n---\n正文\n"),
+        )
+        .unwrap();
+    }
+    let config =
+        config_with("", NO_MEMORY) + &format!("\n[paths]\nskill_dirs = [\"{}\"]\n", root.display());
+    let world = World::new(&config, finisher()).await;
+    let state = world.gateway.state();
+    state.chats().tool_executor.install(vec![
+        Arc::new(Named("mcp__mail__send")),
+        Arc::new(Named("mcp__mail2__send")),
+    ]);
+    let conversation = world.conversation(None).await;
+    let bot = state.snapshot().agent.default_bot.clone();
+    let switch = |apps: &[&str], skills: &[&str]| {
+        let own = |names: &[&str]| Some(names.iter().map(ToString::to_string).collect());
+        let request = komo_kernel::protocol::http::BotUpdateRequest {
+            apps_off: own(apps),
+            skills_off: own(skills),
+            ..Default::default()
+        };
+        let bot = bot.clone();
+        async move { state.bots().update(&bot, request).await.unwrap() }
+    };
+
+    let detail = switch(&["mail"], &["review"]).await;
+    assert_eq!(detail.apps_off, ["mail"]);
+    let off = world.hooks().tools(conversation).await.unwrap();
+    assert!(!off.surface().allows("mcp__mail__send"));
+    assert!(off.surface().allows("mcp__mail2__send"), "名字相近的不误伤");
+    assert_eq!(
+        off.env.mounts.skills_off,
+        [root.join("review")].into_iter().collect()
+    );
+
+    let detail = switch(&[], &[]).await;
+    assert!(detail.apps_off.is_empty() && detail.skills_off.is_empty());
+    state
+        .chats()
+        .skills
+        .read()
+        .unwrap()
+        .disable("deploy")
+        .unwrap();
+    let on = world.hooks().tools(conversation).await.unwrap();
+    assert!(on.surface().allows("mcp__mail__send"));
+    assert_eq!(
+        on.env.mounts.skills_off,
+        [root.join("deploy")].into_iter().collect()
+    );
+}
+
 fn tool_context(set: &komo_runtime::durable::harness::ToolSet) -> ToolContext {
     use komo_kernel::types::ids::{AttemptId, RunId, ToolCallId};
     use komo_kernel::types::tool::{CancelToken, InterjectSignal};

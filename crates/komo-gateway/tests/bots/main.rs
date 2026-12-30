@@ -618,6 +618,45 @@ async fn the_activity_of_a_bot_holds_only_what_belongs_to_it() {
     assert_eq!(status, 404);
 }
 
+/// 资料页上暂停的定时还列着、没有下一次，继续之后重新排上；只响一次的和内置的不能暂停。
+#[tokio::test]
+async fn a_schedule_can_be_paused_and_resumed_from_the_bot_page() {
+    let gateway = start().await;
+    let (status, created) = gateway
+        .post_json(
+            "/v1/automations",
+            json!({"request_key": "k1", "every": "1h", "title": "巡检", "prompt": "看一眼"}),
+        )
+        .await;
+    assert_eq!(status, 200, "{created}");
+    let id = created["handle"].as_str().unwrap().to_owned();
+    let path = format!("/v1/automations/{id}");
+    let row = async || {
+        let (_, activity) = gateway
+            .get_json(&format!("/v1/bots/{DEFAULT_BOT_ID}/activity"))
+            .await;
+        let rows = activity["automations"].as_array().unwrap().clone();
+        rows.into_iter().find(|row| row["id"] == id.as_str())
+    };
+    assert_eq!(row().await.unwrap()["state"], "active");
+
+    let (status, paused) = put_json(&gateway, &path, json!({"enabled": false})).await;
+    assert_eq!(status, 200, "{paused}");
+    let paused = row().await.expect("暂停的还列着");
+    assert_eq!(paused["state"], "paused");
+    assert!(paused.get("next").is_none(), "{paused}");
+
+    let (status, _) = put_json(&gateway, &path, json!({"enabled": true})).await;
+    assert_eq!(status, 200);
+    let resumed = row().await.unwrap();
+    assert_eq!(resumed["state"], "active");
+    assert!(resumed["next"].is_string(), "{resumed}");
+
+    let builtin = format!("/v1/automations/tidy-up:{DEFAULT_BOT_ID}");
+    let (status, refused) = put_json(&gateway, &builtin, json!({"enabled": false})).await;
+    assert!((400..500).contains(&status), "{status} {refused}");
+}
+
 /// 一个 bot 的 Run 里 `item ask` 了：这个 bot 读成「等你回答」、排到最前，导航上的数字加一；答复之后恢复。
 /// 提问归哪个 bot 由发起它的会话定（这里是 ledger 的主会话，不是默认的 assistant）。
 #[tokio::test]

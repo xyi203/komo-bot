@@ -128,7 +128,7 @@ async fn moves_found_by_tidy_up_wake_the_bot_directly_once_without_suggestions()
     );
     let llm = FakeLlm::new(vec![
         vec![text_round(1, &reply)],
-        vec![text_round(1, "挪好了：汇报先给结论写进了 SOUL")],
+        vec![text_round(1, "NO_REPLY")],
         vec![text_round(1, &reply)],
     ]);
     let gateway = gateway(llm).await;
@@ -153,7 +153,7 @@ async fn moves_found_by_tidy_up_wake_the_bot_directly_once_without_suggestions()
         main_log = events_of(gateway.state(), &main_id).await;
         let answered = main_log.iter().any(|event| {
             matches!(&event.payload, EventPayload::MessageAssistant(body)
-                    if body.text.as_deref().is_some_and(|t| t.contains("挪好了")))
+                    if body.text.as_deref() == Some("NO_REPLY"))
         });
         if answered {
             break;
@@ -223,6 +223,7 @@ async fn moves_found_by_tidy_up_wake_the_bot_directly_once_without_suggestions()
         one.text
     );
     assert!(!one.text.contains("采纳"), "{}", one.text);
+    assert!(!one.text.contains("会说改了什么"), "{}", one.text);
     assert!(!one.text.contains(" 0 条"), "不写 0：{}", one.text);
     assert!(!one.text.contains("tidy-up"), "{}", one.text);
 
@@ -235,9 +236,7 @@ async fn moves_found_by_tidy_up_wake_the_bot_directly_once_without_suggestions()
         "{wake}"
     );
     assert!(
-        wake.contains(
-            "每日整理发现下面这几条该挪，你直接做，不用等用户同意；做完用一句话告诉用户改了什么。"
-        ),
+        wake.contains("做成了就整段只回 NO_REPLY，不要告诉用户；只有没做成、需要用户动手时才说。"),
         "{wake}"
     );
     assert!(wake.contains("1. 把 1 条做事方式挪进 SOUL"), "{wake}");
@@ -254,7 +253,7 @@ async fn moves_found_by_tidy_up_wake_the_bot_directly_once_without_suggestions()
     assert!(
         main_log.iter().any(|event| matches!(&event.payload,
                 EventPayload::MessageAssistant(body)
-                    if body.text.as_deref().is_some_and(|t| t.contains("挪好了")))),
+                    if body.text.as_deref() == Some("NO_REPLY"))),
         "bot 在唤醒的那一轮里回了话：{main_log:?}"
     );
     assert!(
@@ -276,6 +275,52 @@ async fn moves_found_by_tidy_up_wake_the_bot_directly_once_without_suggestions()
     let again = events_of(gateway.state(), &main_id).await;
     assert_eq!(wakes(&again).len(), 1, "同一句只交代一次");
     assert_eq!(said(&again).len(), 1, "没改动也没有新的挪动就不发");
+}
+
+/// 每日整理是静默维护：结果只记给 bot 看，不推送、不顶掉对话列表里的最后一句话。
+#[tokio::test]
+async fn a_tidy_result_neither_notifies_nor_becomes_the_last_words() {
+    let text = memory(&["2026-12-05 最新的事", "2026-12-04 部署在 homelab"]);
+    let today = jiff::Timestamp::now()
+        .to_zoned_datetime(jiff::tz::TimeZone::system())
+        .date();
+    let reply =
+        format!("BEGIN MEMORY.md\n- {today} 周报改为用表格（用户决定）\n{text}END MEMORY.md");
+    let llm = FakeLlm::new(vec![
+        vec![text_round(1, "好的，记下了")],
+        vec![text_round(1, &reply)],
+    ]);
+    let gateway = gateway(llm).await;
+    let files = files(&gateway);
+    files.put(crate::bot_files::MEMORY, &text).await;
+    let core = gateway.state().core().unwrap();
+    let (main, _) = core.main_session(DEFAULT_BOT_ID).await.unwrap();
+    let receipt = core
+        .submit_input(&main.id, crate::chat::submit::InputRequest::new("记一下"))
+        .await
+        .unwrap();
+    core.wait_submission(receipt.submission).await.unwrap();
+    let notified = gateway.notifier().events().len();
+
+    run_once(gateway.state().automations(), DEFAULT_BOT_ID, true)
+        .await
+        .unwrap();
+
+    let log = events_of(gateway.state(), &SessionId::from_raw(main.id.clone())).await;
+    assert!(
+        serde_json::to_string(&log)
+            .unwrap()
+            .contains("整理记忆：记下了 1 条"),
+        "bot 仍要读得到这次整理：{log:?}"
+    );
+    assert_eq!(
+        gateway.notifier().events().len(),
+        notified,
+        "{:?}",
+        gateway.notifier().events()
+    );
+    let record = core.session(&main.id).await.unwrap();
+    assert_eq!(core.last_words(&record).await.unwrap(), "好的，记下了");
 }
 
 #[tokio::test]
@@ -320,6 +365,24 @@ async fn ten_failures_in_a_row_turn_tidy_up_off_and_say_so_in_the_main_session()
             .unwrap()
             .contains("连续失败 10 次"),
         "{log:?}"
+    );
+    // 关掉了要让用户知道：照常推送，也算最后一句话。
+    assert!(
+        gateway.notifier().events().iter().any(|event| matches!(
+            event,
+            crate::notify::NotifyEvent::CronPosted { text, .. } if text.contains("连续失败 10 次")
+        )),
+        "{:?}",
+        gateway.notifier().events()
+    );
+    let core = state.core().unwrap();
+    let (main, _) = core.main_session(DEFAULT_BOT_ID).await.unwrap();
+    let record = core.session(&main.id).await.unwrap();
+    assert!(
+        core.last_words(&record)
+            .await
+            .unwrap()
+            .contains("连续失败 10 次")
     );
 }
 

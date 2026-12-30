@@ -32,7 +32,7 @@ Komo 是 Rust 个人 Agent 框架。`CLAUDE.md` 是本文件的符号链接，�
 - Kernel 无 I/O、无 tokio，`lib.rs` 只声明模块。Runtime 不依赖 App，仅在测试中依赖 Store。
 - 只有 Store 接触 toasty / turso。App 不依赖 Gateway、axum、ring 或 flate2。接入层负责把业务通知渲染成渠道消息。
 - 子系统只取所需资源，默认用 `pub(crate)`。有独立依赖、编译或复用需求时才新增 crate。
-- `komo-app` 内部是线性分层：`chat → worker → automation → memory → item → bot → activity → 装配层`，叶子（`Base`、`config`、`durable` 等）在最下面，
+- `komo-app` 内部是线性分层：`chat → worker → automation → memory → item、card → bot → activity → 装配层`，叶子（`Base`、`config`、`durable` 等）在最下面，
   依赖只能指向更低的层，`layering.rs` 单测守着，新增顶层模块要先在那里登记。各子系统结构体（`Chats`、`Workers` …）只持有下层，
   只有装配层（`app`、`boot`、`reload`、`config_ops`、`runtime/`）能引用 `App`。业务启动序列在 `boot.rs`，Gateway 与 App 测试共用。
 
@@ -60,9 +60,9 @@ Komo 是 Rust 个人 Agent 框架。`CLAUDE.md` 是本文件的符号链接，�
 
 - 模型只看到 `codemode`。djs 在可终止的 `komo __codemode-worker` 子进程中执行，外部 I/O 走 `tools.*`。
   编排走 `memory` / `item` / `task` / `context` 四个工具。`edit` 禁写数据目录下的会话、数据库、运行时状态和密钥文件。此限制不隔离 bash。
-- 工具通过能力检查和 `prepare` 后按 `ExecutionPlan` 执行。保留 `docs/confirm.md` 的无人值守规则：
-  触发器启动的 Run 拒绝 `outward` 工具，引导使用 `item` 的 `ask`。用户答复唤醒新的有人值守 Run。
-  不新增通用审批表、确认卡或阻塞等待。
+- 工具通过能力检查和 `prepare` 后按 `ExecutionPlan` 执行。收不回或对外的动作按 `docs/confirm.md` 先问用户：
+  App 在 `prepare` 拦下并出卡片，用户点了再叫醒 Bot 照原样做一次。规则写在 `komo-app/src/card/`，不改 Runtime，不阻塞等待。
+  Bot 不能自己加「不用问」的规则。
 - 工具结果只在 `komo-kernel/src/projection.rs` 投影一次，收尾时把 `model` 存入结果 Entry，回放直接读取。
   全文上限 30 KiB、2000 行，超限时默认保留头尾各 12 KiB，标明省略量和可读回原文的路径或 `artifact://` 引用。
   `model_result_bytes` 只能调小，且只影响新结果。衰减只改视图，完整 blob 保留。

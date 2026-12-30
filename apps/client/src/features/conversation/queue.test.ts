@@ -13,7 +13,6 @@ const turn = (run: string, status: Turn["status"], users = 0): Turn => ({
   start: "",
   end: null,
   status,
-  recall: [],
 });
 
 test("一轮在跑、两条排队：只有在跑的那一轮带加载指示，排队的轮不画", () => {

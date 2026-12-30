@@ -53,6 +53,13 @@ pub enum NotifyEvent {
         origin: ChatOrigin,
         chat_kind: ChatKind,
     },
+    /// 对话里出了一张等用户点的卡片。在网页上点，别的渠道只提醒。
+    CardPosted {
+        card: String,
+        bot: String,
+        text: String,
+        origin: ChatOrigin,
+    },
     /// bot 之间来回消息超过深度上限。
     BotLoopExceeded { notice: String },
 }

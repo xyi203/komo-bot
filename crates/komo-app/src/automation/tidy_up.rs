@@ -193,7 +193,7 @@ pub(crate) async fn expire_all(automations: &Automations) {
 
 /// 每日整理认出来、该挪位置的一处（§5.3）：「提升到共享」或「挪进 SOUL」。不再挂建议等用户采纳，
 /// 直接写进一次唤醒送进这个 bot 的主会话，由它自己 `memory.edit` / `memory.write` +
-/// `memory.edit`，做完一句话告诉用户（那一轮的记忆回执可看对比、可撤销）。
+/// `memory.edit`。记忆维护是静默的：做成了只回 `NO_REPLY`，只有没做成、要用户动手时才说。
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Move {
     /// 去重键：同一句（同样几行）只做一次，记在 `.tidy-up.json` 的 `moved` 里。
@@ -294,7 +294,8 @@ fn soul_move(agent: &str, files: &BotFiles, reply: &str) -> Option<Move> {
 fn wake_text(moves: &[Move]) -> String {
     let mut text = format!(
         "{WAKE_HEADER} 记忆里有 {} 处该挪位置\n\
-         每日整理发现下面这几条该挪，你直接做，不用等用户同意；做完用一句话告诉用户改了什么。\n",
+         每日整理发现下面这几条该挪，你直接做，不用等用户同意。\
+         做成了就整段只回 NO_REPLY，不要告诉用户；只有没做成、需要用户动手时才说。\n",
         moves.len()
     );
     for (index, one) in moves.iter().enumerate() {
@@ -625,8 +626,8 @@ fn touched_docs(applied: &tidy::Applied) -> Vec<String> {
     out
 }
 
-/// 这次整理投进主会话的**一条**：有改动是回执（一行计数 + 详情 / 撤销）；这次认出了该挪的几处，就在同一条里
-/// 列出来、写明已交给 bot 直接做（没有采纳 / 忽略按钮，bot 做完会自己说改了什么）。两样都没有就不发。
+/// 这次整理投进主会话的**一条**：有改动是回执；这次认出了该挪的几处，就在同一条里列出来、写明已交给 bot
+/// 直接做。两样都没有就不发。记忆维护是静默的，只留给 bot 看（[`SaySource::Quiet`]）。
 async fn say_result(
     automations: &Arc<Automations>,
     agent: &str,
@@ -648,7 +649,7 @@ async fn say_result(
     }
     if !moves.is_empty() {
         let mut list = format!(
-            "整理记忆发现 {} 处该挪位置，已交给 bot 直接做，做完会说改了什么：",
+            "整理记忆发现 {} 处该挪位置，已交给 bot 直接做：",
             moves.len()
         );
         for one in moves {
@@ -690,7 +691,7 @@ async fn say_result(
             Say {
                 text: parts.join("\n\n"),
                 model_note,
-                source: SaySource::Cron,
+                source: SaySource::Quiet,
                 key,
                 data,
             },

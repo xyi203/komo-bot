@@ -11,6 +11,7 @@ pub mod activity;
 pub mod attachments;
 pub mod auth;
 pub mod bots;
+pub mod cards;
 pub mod config;
 pub mod documents;
 pub mod error;
@@ -206,6 +207,9 @@ fn shared_routes() -> Router<Api> {
         .route("/v1/config/settings/{key}", put(config::put_setting))
         .route("/v1/config/env", get(config::env).put(config::put_env))
         .route("/v1/config/env/{name}", delete(config::delete_env))
+        .route("/v1/cards/{id}", post(cards::act))
+        .route("/v1/permissions", get(cards::permissions))
+        .route("/v1/permissions/{id}", delete(cards::forget))
         .route("/v1/vault", get(vault::list))
         .route("/v1/vault/{name}", put(vault::put).delete(vault::remove))
         .route(
@@ -219,7 +223,8 @@ fn shared_routes() -> Router<Api> {
         .route("/v1/mcp/reconnect", post(mcp::reconnect))
         .route("/v1/mcp/{name}", put(mcp::set_server))
         .route("/v1/mcp/{name}/oauth/start", post(mcp::oauth_start))
-        .route("/v1/mcp/{name}/tools/{tool}", put(mcp::set_tool))
+        .route("/v1/mcp/{name}/permissions", put(mcp::set_permissions))
+        .route("/v1/mcp/{name}/disconnect", post(mcp::disconnect))
         .route(
             "/v1/tailscale",
             get(tailscale::status)

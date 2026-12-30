@@ -25,6 +25,14 @@ pub fn credentials_path(data_dir: &Path, server: &str) -> PathBuf {
     data_dir.join("mcp").join(server).join("credentials.json")
 }
 
+/// 退出登录：删掉存着的凭证。没登录过也算成。
+pub fn forget(data_dir: &Path, server: &str) -> std::io::Result<()> {
+    match std::fs::remove_file(credentials_path(data_dir, server)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum McpAuthError {
     #[error("{0}")]

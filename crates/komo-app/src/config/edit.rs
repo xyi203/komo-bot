@@ -630,13 +630,13 @@ pub fn set_mcp_server_enabled(
     Ok(doc.to_string())
 }
 
-pub fn set_mcp_tool_enabled(
+pub fn set_mcp_tools_enabled(
     config_text: &str,
     name: &str,
-    tool: &str,
+    tools: &[String],
     enabled: bool,
 ) -> Result<String, EditError> {
-    if tool.trim().is_empty() {
+    if tools.iter().any(|tool| tool.trim().is_empty()) {
         return Err(EditError::Invalid("工具名不能是空的".into()));
     }
     let mut doc = parse(config_text)?;
@@ -654,9 +654,9 @@ pub fn set_mcp_tool_enabled(
             .filter_map(|v| v.as_str().map(str::to_string))
             .collect(),
     };
-    disabled.retain(|existing| existing != tool);
+    disabled.retain(|existing| !tools.contains(existing));
     if !enabled {
-        disabled.push(tool.to_string());
+        disabled.extend_from_slice(tools);
     }
     disabled.sort();
     if disabled.is_empty() {
@@ -1349,42 +1349,42 @@ enabled = false
     /// 单个工具：关 = 加进 `disabled_tools`（去重、排序），开 = 摘掉，摘空了连键一起删；注释保留。
     #[test]
     fn switching_a_tool_off_and_on_edits_the_disabled_list_and_drops_it_when_empty() {
-        let more = set_mcp_tool_enabled(MCP_CONFIG, "search", "mid", false).unwrap();
+        let more = set_mcp_tools_enabled(MCP_CONFIG, "search", &["mid".into()], false).unwrap();
         assert!(
             more.contains(r#"disabled_tools = ["alpha", "mid", "zeta"]"#),
             "{more}"
         );
         assert_eq!(
-            set_mcp_tool_enabled(&more, "search", "mid", false).unwrap(),
+            set_mcp_tools_enabled(&more, "search", &["mid".into()], false).unwrap(),
             more,
             "不重复加"
         );
         assert!(more.contains("# 内部搜索：别删") && more.contains("# 行尾注释"));
 
-        let less = set_mcp_tool_enabled(&more, "search", "alpha", true).unwrap();
+        let less = set_mcp_tools_enabled(&more, "search", &["alpha".into()], true).unwrap();
         assert!(
             less.contains(r#"disabled_tools = ["mid", "zeta"]"#),
             "{less}"
         );
-        let none = set_mcp_tool_enabled(&less, "search", "zeta", true).unwrap();
-        let none = set_mcp_tool_enabled(&none, "search", "mid", true).unwrap();
+        let none = set_mcp_tools_enabled(&less, "search", &["zeta".into()], true).unwrap();
+        let none = set_mcp_tools_enabled(&none, "search", &["mid".into()], true).unwrap();
         assert!(!none.contains("disabled_tools"), "摘空了连键一起删：{none}");
         assert_eq!(
-            set_mcp_tool_enabled(&none, "search", "mid", true).unwrap(),
+            set_mcp_tools_enabled(&none, "search", &["mid".into()], true).unwrap(),
             none,
             "本来就开着"
         );
 
         // 第一个关着的工具：键从无到有。
-        let first = set_mcp_tool_enabled(MCP_CONFIG, "docs", "fetch", false).unwrap();
+        let first = set_mcp_tools_enabled(MCP_CONFIG, "docs", &["fetch".into()], false).unwrap();
         assert!(first.contains(r#"disabled_tools = ["fetch"]"#), "{first}");
 
         assert!(matches!(
-            set_mcp_tool_enabled(MCP_CONFIG, "nope", "x", false),
+            set_mcp_tools_enabled(MCP_CONFIG, "nope", &["x".into()], false),
             Err(EditError::NotFound(_))
         ));
         assert!(matches!(
-            set_mcp_tool_enabled(MCP_CONFIG, "search", "  ", false),
+            set_mcp_tools_enabled(MCP_CONFIG, "search", &["  ".into()], false),
             Err(EditError::Invalid(_))
         ));
         let broken = MCP_CONFIG.replace(
@@ -1392,7 +1392,7 @@ enabled = false
             "disabled_tools = 3",
         );
         assert!(matches!(
-            set_mcp_tool_enabled(&broken, "search", "x", false),
+            set_mcp_tools_enabled(&broken, "search", &["x".into()], false),
             Err(EditError::Invalid(message)) if message.contains("不是数组")
         ));
     }

@@ -1,45 +1,23 @@
-import type { RunReceipt } from "@komo/protocol";
-import { answeredQuestion, workerReport } from "./events";
+import { answeredQuestion, workerReport } from "./events.ts";
 import type { Item, View } from "./model";
 
-export type ChatReceipt = RunReceipt & { result?: string };
-
-/** 只在对话正文合并交回，执行记录仍能看到原始轮次。发起轮还未加载时保留交回轮。 */
-export function chatItems(view: View, receipts: readonly RunReceipt[]) {
-  const byRun = new Map<string, ChatReceipt[]>();
-  const workers = new Map<string, ChatReceipt>();
-  for (const receipt of receipts) {
-    if (!view.turns.has(receipt.run)) continue;
-    const row = { ...receipt };
-    const rows = byRun.get(row.run) ?? [];
-    rows.push(row);
-    byRun.set(row.run, rows);
-    if (row.task) workers.set(row.task.handle, row);
-  }
-
-  let lastResult: string | undefined;
-  const items: Item[] = [];
-  for (const item of view.items) {
-    const previous = lastResult;
-    lastResult = undefined;
-    if (item.kind !== "turn") {
-      items.push(item);
-      continue;
-    }
+/**
+ * 对话正文看到的各项：任务交回的原文是写给 bot 的，那条「用户的话」不画，留 bot 的回答。
+ * 执行记录仍能看到原始轮次。
+ */
+export function chatItems(view: View): Item[] {
+  let reported: string | undefined;
+  return view.items.map((item) => {
+    const previous = reported;
+    reported = undefined;
+    if (item.kind !== "turn") return item;
     const first = item.users[0]?.text ?? "";
-    const report = workerReport(first);
-    const receipt = report && workers.get(report.handle);
-    if (receipt && !receipt.result && item.users.length === 1 && item.status === "done" && item.answer && !item.process.some((p) => p.kind === "steer")) {
-      receipt.result = item.answer.text;
-      lastResult = receipt.result;
-      items.push({ ...item, users: [], answer: null });
-    } else if (report) {
-      items.push({ ...item, users: item.users.slice(1) });
-    } else if (previous && answeredQuestion(first) && item.answer?.text === previous) {
-      items.push({ ...item, answer: null });
-    } else {
-      items.push(item);
+    if (workerReport(first)) {
+      if (item.status === "done") reported = item.answer?.text;
+      return { ...item, users: item.users.slice(1) };
     }
-  }
-  return { items, byRun, workers };
+    // 紧接着的答复唤醒有时把交回那轮的话原样再说一遍
+    if (previous && answeredQuestion(first) && item.answer?.text === previous) return { ...item, answer: null };
+    return item;
+  });
 }

@@ -1,301 +1,68 @@
-import { configKeys, isApiError, reconnectMcp, setMcpServerEnabled, setMcpToolEnabled, setSkillEnabled, startMcpOauth, useMcp, useSkills } from "@komo/api";
-import type { McpServersResponse, McpServerView, SkillsResponse } from "@komo/protocol";
+import { configKeys, isApiError, setSkillEnabled, useMcp, useSkills } from "@komo/api";
+import type { SkillsResponse } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState, type ReactNode } from "react";
+import { useState } from "react";
 import { Icon } from "@/components/icon";
 import { BlockError, SkeletonRows } from "@/components/page";
-import { Spinner } from "@/components/spinner";
-import { Button } from "@/components/ui/button";
-import { errorReason, errorText } from "@/lib/errors";
+import { errorText } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
-import { FormError, Group, Hint, KState, Panel, Pill, Segmented, Switch, Tag } from "../controls";
-import { issueLink, issueReason, issueText } from "../mcp-issue";
+import { appName } from "../app-tools";
+import { FormError, Group, Panel, Segmented, Switch } from "../controls";
 import { SectionHead } from "../section-head";
+import { selectSettingsSection } from "../store";
+import { AppIcon, AppState } from "./app-page";
 
-type Tab = "tools" | "skills";
+type Tab = "apps" | "skills";
 
-// 一行：名字（下面一句状态或说明）| 开关
+// 一行：名字（下面一句说明）| 开关
 const ROW = "grid min-h-14 grid-cols-[minmax(0,1fr)_44px] items-center gap-x-4 px-3";
 
-const exposureText = (exposure: string) =>
-  exposure === "codemode" ? m.mcp_exposure_codemode() : exposure === "direct" ? m.mcp_exposure_direct() : exposure === "hidden" ? m.mcp_exposure_hidden() : exposure;
-
-function StateLine({ server }: { server: McpServerView }) {
-  switch (server.state) {
-    case "connected":
-      return <KState tone="ok">{m.mcp_state_connected()}</KState>;
-    case "connecting":
-      return (
-        <span className="inline-flex items-center gap-1.5 text-small text-muted">
-          <Spinner small />
-          {m.mcp_state_connecting()}
-        </span>
-      );
-    case "needs_auth":
-      return <KState tone="warn">{m.mcp_state_needs_auth()}</KState>;
-    case "disabled":
-      return <KState>{m.mcp_state_disabled()}</KState>;
-    default:
-      return <KState tone="bad">{m.mcp_state_failed()}</KState>;
-  }
-}
-
-/**
- * 连接（docs/web.md §15）：工具（MCP 服务器）与技能两张表。
- * 工具：一台一行（名字、几个工具或状态、整台开关），点名字展开看它在哪、工具逐个开关、登录和重连；整台关着时工具开关置灰。
- * 技能：名字、说明、开关，`unavailable` 有值时写出原因。增删服务器与技能目录仍在配置文件里。
- */
+/** 连接（docs/web.md §15）：应用一行一个，点进去是它的详情页；技能一行一个开关。加应用和技能目录在配置文件里。 */
 export function ConnectSection() {
-  const [tab, setTab] = useState<Tab>("tools");
+  const [tab, setTab] = useState<Tab>("apps");
   const tabs = (
     <Segmented
       label={m.settings_sec_connect()}
       value={tab}
       onChange={setTab}
       options={[
-        { value: "tools", label: m.connect_tab_tools() },
+        { value: "apps", label: m.connect_tab_apps() },
         { value: "skills", label: m.connect_tab_skills() },
       ]}
     />
   );
   return (
     <>
-      <SectionHead title={m.settings_sec_connect()} description={tab === "tools" ? m.mcp_desc() : m.connect_skills_desc()} right={tabs} />
-      <Group>{tab === "tools" ? <ToolsTable /> : <SkillsTable />}</Group>
+      <SectionHead title={m.settings_sec_connect()} description={tab === "apps" ? m.connect_apps_desc() : m.connect_skills_desc()} right={tabs} />
+      <Group>{tab === "apps" ? <Apps /> : <SkillsTable />}</Group>
     </>
   );
 }
 
-// 授权会话在 Gateway 里最多挂 10 分钟（LOGIN_TTL），网页的轮询也到此为止
-const LOGIN_WATCH_MS = 10 * 60_000;
-
-function ToolsTable() {
-  // 点了「登录」的服务器与点时的状态：授权在别的窗口里完成，回调落到 Gateway 后状态才变，所以先一直 2 秒取一次
-  const [login, setLogin] = useState<{ name: string; from: McpServerView["state"] } | null>(null);
-  const [loginLink, setLoginLink] = useState<{ name: string; url: string } | null>(null);
-  const mcp = useMcp({ poll: login !== null });
-  const queryClient = useQueryClient();
-  const [open, setOpen] = useState<string | null>(null);
-  // 正在写的开关（`服务器` 或 `服务器/工具`）与各自的失败原因
-  const [busy, setBusy] = useState("");
-  const [failure, setFailure] = useState<{ key: string; text: string } | null>(null);
-  const [reconnecting, setReconnecting] = useState("");
-
-  const put = (data: McpServersResponse) => queryClient.setQueryData(configKeys.mcp, data);
-  const toggle = async (key: string, write: () => Promise<McpServersResponse>) => {
-    setBusy(key);
-    setFailure(null);
-    try {
-      put(await write());
-    } catch (error) {
-      setFailure({ key, text: m.connect_toggle_failed({ message: errorText(error) }) });
-    }
-    setBusy("");
-  };
-  const reconnect = async (name: string) => {
-    setReconnecting(name);
-    setFailure(null);
-    try {
-      await reconnectMcp([name]);
-      await queryClient.invalidateQueries({ queryKey: configKeys.mcp });
-    } catch (error) {
-      setFailure({ key: name, text: m.mcp_reconnect_failed({ message: errorText(error) }) });
-    }
-    setReconnecting("");
-  };
-
-  const watched = login ? mcp.data?.servers.find((s) => s.name === login.name) : undefined;
-  const loginDone = login !== null && (!watched || watched.state !== login.from);
-  useEffect(() => {
-    if (!login) return;
-    if (loginDone) {
-      setLogin(null);
-      setLoginLink(null);
-      return;
-    }
-    const timer = setTimeout(() => setLogin(null), LOGIN_WATCH_MS);
-    return () => clearTimeout(timer);
-  }, [login, loginDone]);
-  const startLogin = async (server: McpServerView) => {
-    setFailure(null);
-    setLoginLink(null);
-    try {
-      const { authorization_url } = await startMcpOauth(server.name);
-      // 新标签打开。被拦了就把地址摆出来让人自己点
-      if (!window.open(authorization_url, "_blank", "noopener,noreferrer")) {
-        setLoginLink({ name: server.name, url: authorization_url });
-      }
-      setLogin({ name: server.name, from: server.state });
-    } catch (error) {
-      // 没配 public_url 等：Gateway 的原话
-      setFailure({ key: server.name, text: m.mcp_login_failed({ message: errorReason(error) }) });
-    }
-  };
-
-  // 404 = 在跑的 Gateway 早于 GET /v1/mcp：说清楚，别只甩一个状态码
-  if (mcp.isError && isApiError(mcp.error) && mcp.error.status === 404) {
-    return (
-      <Panel>
-        <p className="text-label text-muted">{m.mcp_old_gateway()}</p>
-      </Panel>
-    );
-  }
+function Apps() {
+  const mcp = useMcp();
   if (mcp.isError) return <BlockError message={m.mcp_load_error({ message: errorText(mcp.error) })} onRetry={() => void mcp.refetch()} />;
   if (!mcp.data) return <SkeletonRows count={3} />;
-  const servers = mcp.data.servers;
-  if (servers.length === 0) {
+  if (mcp.data.servers.length === 0) {
     return (
-      <Panel>
-        <p className="text-label text-muted">{m.mcp_none()}</p>
+      <Panel className="py-4">
+        <p className="m-0 text-label text-muted">{m.mcp_none()}</p>
       </Panel>
     );
   }
-  return (
-    <>
-      <div className="-mx-3 max-[600px]:-mx-2">
-        {servers.map((server) => (
-          <ServerRows
-            key={server.name}
-            server={server}
-            open={open === server.name}
-            busy={busy}
-            reconnecting={reconnecting === server.name}
-            loggingIn={login?.name === server.name}
-            loginLink={loginLink?.name === server.name ? loginLink.url : null}
-            failure={failure?.key.split("/")[0] === server.name ? failure : null}
-            onOpen={() => setOpen(open === server.name ? null : server.name)}
-            onServer={(next) => void toggle(server.name, () => setMcpServerEnabled(server.name, next))}
-            onTool={(tool, next) => void toggle(`${server.name}/${tool}`, () => setMcpToolEnabled(server.name, tool, next))}
-            onReconnect={() => void reconnect(server.name)}
-            onLogin={() => void startLogin(server)}
-          />
-        ))}
-      </div>
-    </>
-  );
-}
-
-function ServerRows({
-  server,
-  open,
-  busy,
-  reconnecting,
-  loggingIn,
-  loginLink,
-  failure,
-  onOpen,
-  onServer,
-  onTool,
-  onReconnect,
-  onLogin,
-}: {
-  server: McpServerView;
-  open: boolean;
-  busy: string;
-  reconnecting: boolean;
-  loggingIn: boolean;
-  loginLink: string | null;
-  failure: { key: string; text: string } | null;
-  onOpen: () => void;
-  onServer: (next: boolean) => void;
-  onTool: (tool: string, next: boolean) => void;
-  onReconnect: () => void;
-  onLogin: () => void;
-}) {
-  const tools = server.tools ?? [];
-  const enabledTools = tools.filter((tool) => tool.enabled).length;
-  const link = server.issue ? issueLink(server.issue) : null;
-  // 整台关着时也能展开看工具（开关置灰）：关着的服务器不连，没有工具列表可看就不给展开
-  const expandable = tools.length > 0 || (server.enabled && server.state !== "connected");
-  const exposureTag = (exposure: string): ReactNode => (exposure === server.exposure ? null : <Tag className="ml-0">{exposureText(exposure)}</Tag>);
-  const count = enabledTools === tools.length ? m.mcp_tool_count({ count: tools.length }) : m.connect_tool_ratio({ on: enabledTools, total: tools.length });
-  return (
-    <div className={cn("border-t border-rule first:border-t-0", !server.enabled && "opacity-70")}>
-      <div className={cn(ROW, "py-2.5")}>
-        <button
-          type="button"
-          aria-expanded={open}
-          disabled={!expandable}
-          onClick={onOpen}
-          className="flex min-w-0 cursor-pointer items-center gap-2.5 border-0 bg-transparent p-0 text-left text-text disabled:cursor-default"
-        >
-          <Icon name={server.transport === "http" ? "globe" : "term"} className="text-muted" />
-          <span className="min-w-0">
-            <span className="block truncate font-mono">{server.name}</span>
-            <span className="flex items-center gap-1.5 text-small text-muted">{server.state === "connected" ? count : <StateLine server={server} />}</span>
-          </span>
-          {expandable && <Icon name="right" className={cn("ml-auto shrink-0 text-faint transition-transform", open && "rotate-90")} />}
-        </button>
-        <span className="justify-self-end">
-          <Switch checked={server.enabled} label={server.name} disabled={busy !== ""} onChange={onServer} />
-        </span>
-      </div>
-      {failure?.key === server.name && <FormError className="mt-0 mb-2 px-3">{failure.text}</FormError>}
-      {open && expandable && (
-        <div className="mb-2 px-3 pl-9">
-          {server.endpoint && <p className="font-mono text-small leading-5 text-faint [overflow-wrap:anywhere]">{server.endpoint}</p>}
-          {server.description && <p className="text-label leading-5 text-muted">{server.description}</p>}
-          {server.state === "needs_auth" ? (
-            <Hint>{m.mcp_needs_auth_hint()}</Hint>
-          ) : server.issue ? (
-            <>
-              <Hint bad>{issueText(server.issue)}</Hint>
-              {issueReason(server.issue) && <p className="mt-1 text-small leading-5 text-muted [overflow-wrap:anywhere]">{issueReason(server.issue)}</p>}
-              {link && (
-                <a href={link.href} target="_blank" rel="noopener noreferrer" className="mt-1 inline-block text-label text-primary underline">
-                  {m.mcp_issue_link({ host: link.host })}
-                </a>
-              )}
-            </>
-          ) : server.detail ? (
-            <Hint bad>{server.detail}</Hint>
-          ) : null}
-          {loggingIn && <Hint>{m.mcp_login_waiting()}</Hint>}
-          {loginLink && (
-            <Hint>
-              <a href={loginLink} target="_blank" rel="noopener noreferrer" className="text-primary underline">
-                {m.mcp_login_blocked()}
-              </a>
-            </Hint>
-          )}
-          {tools.length ? (
-            <ul className="mt-1">
-              {tools.map((tool) => (
-                <li key={tool.name} className="flex items-center gap-4 border-t border-rule py-2.5 first:border-t-0">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                      <span className={cn("font-mono font-medium [overflow-wrap:anywhere]", !tool.enabled && "text-muted")}>{tool.name}</span>
-                      {exposureTag(tool.exposure)}
-                      {tool.outward && <Pill tone="wait">{m.mcp_tool_outward()}</Pill>}
-                      {tool.read_only && <Pill>{m.mcp_tool_read_only()}</Pill>}
-                    </div>
-                    {tool.description && <p className="mt-0.5 text-small leading-4.5 text-muted">{tool.description}</p>}
-                    {failure?.key === `${server.name}/${tool.name}` && <FormError className="mt-1">{failure.text}</FormError>}
-                  </div>
-                  <Switch checked={tool.enabled} label={tool.name} disabled={busy !== "" || !server.enabled} onChange={(next) => onTool(tool.name, next)} />
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="mt-1 text-label text-muted">{server.state === "connected" ? m.mcp_no_tools() : m.mcp_tools_after_connect()}</p>
-          )}
-          {server.enabled && (
-            <div className="mt-2 flex justify-end gap-2">
-              {server.oauth && (server.state === "needs_auth" || server.state === "failed") && (
-                <Button size="sm" variant={server.state === "needs_auth" ? "primary" : "default"} disabled={loggingIn} onClick={onLogin}>
-                  {m.mcp_login()}
-                </Button>
-              )}
-              <Button size="sm" disabled={reconnecting} onClick={onReconnect}>
-                {reconnecting ? m.mcp_reconnecting() : m.mcp_reconnect()}
-              </Button>
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  );
+  // 断开的排在后面
+  const apps = [...mcp.data.servers].sort((a, b) => Number(b.enabled) - Number(a.enabled));
+  return apps.map((app) => (
+    <button key={app.name} type="button" onClick={() => selectSettingsSection("connect", app.name)} className="flex min-h-16 w-full cursor-pointer items-center gap-3.5 border-b border-rule py-3 text-left last:border-b-0">
+      <AppIcon name={app.name} />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-read leading-5.5">{appName(app.name)}</span>
+        <AppState app={app} />
+      </span>
+      <Icon name="right" className="size-4 shrink-0 text-faint" />
+    </button>
+  ));
 }
 
 function SkillsTable() {

@@ -40,7 +40,7 @@ pub use bots::{
 pub use edit::{
     CatalogRow, EditError, LookAroundPatch, ModelFields, ProviderFields, config_version, env_view,
     models_view, remove_env_value, remove_model, remove_provider, rename_provider, set_env_value,
-    set_env_values, set_mcp_server_enabled, set_mcp_tool_enabled, set_provider_models,
+    set_env_values, set_mcp_server_enabled, set_mcp_tools_enabled, set_provider_models,
     upsert_model, upsert_provider,
 };
 pub use env::{

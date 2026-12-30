@@ -13,7 +13,6 @@ import type { ProcessTab } from "@/features/conversation/context";
 import { formatDuration } from "@/features/conversation/duration";
 import type { Turn, View } from "@/features/conversation/model";
 import { segments } from "@/features/conversation/process";
-import { RecallLine } from "@/features/conversation/recall";
 import { StepsFold } from "@/features/conversation/steps";
 import { sessionTitle } from "@/features/sessions/title";
 import type { TraceUi } from "@/features/trace/state";
@@ -25,7 +24,7 @@ import { PanelShell, panelNavClass as nav } from "./panel-shell";
 
 /**
  * 过程面板（docs/redesign.md P5，docs/web.md §4）：对话右侧滑出，默认宽 380、拖左边缘可调并记住（`resize.tsx`；≤1180 浮在对话上面；窄屏 ≤900 是盖住整屏、从右滑入的全屏层）。
- * 标题栏：当前看的是第几轮（上一轮 / 下一轮来回切）与关闭；三个标签：步骤（这一轮的思考、工具调用、召回、插话，
+ * 标题栏：当前看的是第几轮（上一轮 / 下一轮来回切）与关闭；三个标签：步骤（这一轮的思考、工具调用、插话，
  * 这段对话派出的后台任务）、改动（这一轮的文件对比）、轨迹（整段对话的轨迹，定位到这一轮）。
  */
 export function ProcessPanel({
@@ -99,7 +98,6 @@ export function ProcessPanel({
             <p className="mt-2 flex items-center gap-1.5 text-small text-faint tabular-nums">
               {live && <Spinner small />}
               {m.proc_meta({ time: spent, steps })}
-              {turn.recall.length > 0 && <> · {m.reply_memories({ count: turn.recall.length })}</>}
             </p>
           )}
           <TabsList aria-label={m.proc_title()} className="mt-3 mb-3 gap-0.5 rounded-control bg-ground p-0.5">
@@ -149,7 +147,6 @@ function StepsTab({ turn, parts, streaming, kids }: { turn: Turn; parts: ReturnT
       {parts.length === 0 && <p className="text-label text-muted">{m.proc_empty_steps()}</p>}
       {parts.map((part, i) => {
         if (part.kind === "steps") return <StepsFold key={part.id} seg={part} live={live && i === lastIndex && !turn.answer && !streaming} defaultOpen capped={false} />;
-        if (part.kind === "recall") return <RecallLine key={part.id} uses={part.uses} />;
         if (part.kind === "steer") {
           const wake = wakeHeaderOf(part.text);
           if (wake) {

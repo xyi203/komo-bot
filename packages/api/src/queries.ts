@@ -1,5 +1,4 @@
 import type {
-  MemoryChangesResponse,
   FileDiff,
   HealthResponse,
   ModelsResponse,
@@ -7,7 +6,6 @@ import type {
   SessionChanges,
   SessionListResponse,
   SessionSummary,
-  SuggestionListResponse,
   WireEvent,
 } from "@komo/protocol";
 import { useInfiniteQuery, useQuery, useQueryClient, type InfiniteData, type QueryClient } from "@tanstack/react-query";
@@ -20,12 +18,10 @@ import {
   fetchRunChanges,
   fetchRunDiff,
   fetchSessionChanges,
-  fetchSessionModel,
   searchSessions,
   fetchTree,
   fetchEvent,
 } from "./actions";
-import { fetchMemoryChanges, mergeMemoryChanges } from "./bots";
 import { get } from "./http";
 import { keys } from "./keys";
 import type { NestedCallView } from "@komo/protocol";
@@ -35,9 +31,6 @@ import { nestedFinished, SIDE_TOOL, sideScope } from "./side-scope";
 import { subscribeSession, type StreamState } from "./sse";
 import type { SessionTree } from "./types";
 
-/** 主动看看的建议；给了 `agent` 只要这个 bot 的。 */
-/** `all`：连已采纳 / 不用了的一起（对话里的建议卡要把处理过的留成一行）。 */
-export const fetchSuggestions = (agent?: string, all?: boolean) => get<SuggestionListResponse>("/v1/suggestions", { agent, all: all || undefined });
 export const fetchHealth = () => get<HealthResponse>("/healthz");
 /** 全部会话，一次取完（不带 `limit`）。 */
 export const fetchSessions = (all = false) =>
@@ -263,15 +256,6 @@ export function useSessionEvents(session: string) {
             finished.clear();
             void queryClient.invalidateQueries({ queryKey: keys.session(session).tree });
             if (event.run_id && event.type !== "run.abandoned") void mergeRunChanges(queryClient, session, event.run_id);
-            // 这一轮记了 / 改了什么记忆：只取这一轮的回执，并进已有的（还没取过首屏的就等首屏一起取）
-            if (event.run_id) {
-              const run = event.run_id;
-              void fetchMemoryChanges(session, [run])
-                .then((fresh) =>
-                  queryClient.setQueryData<MemoryChangesResponse>(keys.session(session).memory, (previous) => previous && mergeMemoryChanges(previous, fresh, [run])),
-                )
-                .catch(() => undefined);
-            }
           }
           // 对话列的最后一句话与状态：Run 的进展、用户发的话、投进对话的话（`line.reply`）、助手消息/成本更新都会改它
           const scope = sideScope(event.type);
@@ -354,43 +338,6 @@ export function useSessionEvents(session: string) {
     stream,
     reload: () => void query.refetch(),
   };
-}
-
-/**
- * 一个 bot 的建议只取一份（连处理过的，`all=true`）：对话里的建议卡要处理过的那几行，待处理卡片与 bot 面板只要
- * 待处理的，由 `select` 筛——不再同一个 bot 取两份。不给 `agent`（全部 bot）的照旧只取待处理的。
- */
-const suggestions = (agent?: string) => ({
-  queryKey: [...keys.suggestions, agent ?? "", agent ? "all" : "pending"],
-  queryFn: () => fetchSuggestions(agent, !!agent),
-});
-
-const pendingOnly = (data: SuggestionListResponse): SuggestionListResponse => ({ ...data, suggestions: data.suggestions.filter((s) => s.status === "pending") });
-
-/** 主对话一挂上就取：待处理卡片在正文末尾，等正文取完再取就晚了一个来回。 */
-export function prefetchSuggestions(queryClient: QueryClient, agent: string) {
-  void queryClient.prefetchQuery(suggestions(agent));
-}
-
-export function useSuggestions(agent?: string, all?: boolean) {
-  return useQuery({
-    ...suggestions(agent),
-    select: all ? undefined : pendingOnly,
-    // 待处理卡片、建议卡、bot 面板各订一份，主对话还预取过：不设的话每挂一处都重取一次
-    staleTime: 5000,
-    refetchInterval: 30_000,
-  });
-}
-
-/** 这个会话下一轮用的模型（输入框的模型胶囊）；一轮进终态、bot 设置改了时随 `session` / `bots` 失效重取。旧 Gateway 没有：不显示。 */
-export function useSessionModel(session: string | undefined) {
-  return useQuery({
-    queryKey: keys.session(session ?? "").model,
-    queryFn: () => fetchSessionModel(session!),
-    enabled: !!session,
-    retry: false,
-    staleTime: 10_000,
-  });
 }
 
 /**

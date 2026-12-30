@@ -8,6 +8,7 @@ pub mod executor;
 pub mod images;
 pub mod jail;
 pub mod limits;
+pub mod mail;
 pub mod mcp;
 pub mod mcp_auth;
 pub mod mcp_issue;

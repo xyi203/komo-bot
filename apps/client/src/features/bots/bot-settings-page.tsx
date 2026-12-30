@@ -1,30 +1,32 @@
-import { deleteBot, keys, updateBot, useBot, useBots, useModels } from "@komo/api";
-import type { BotDetail } from "@komo/protocol";
+import { deleteBot, keys, memoryProblem, putSessionModel, updateBot, useBot, useBots, useMcp, useMemoryStatus, useModels, useSkills } from "@komo/api";
+import type { BotDetail, BotUpdateRequest, McpServerView } from "@komo/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Icon } from "@/components/icon";
 import { BlockError, SkeletonRows } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { serverText } from "@/features/items/model";
-import { FormError, Notice } from "@/features/items/parts";
+import { FormError } from "@/features/items/parts";
 import { roundButton } from "@/features/process/panel-shell";
-import { CardRow, Group, NativeSelect, SettingsCard, Switch, TextInput } from "@/features/settings/controls";
+import { appName } from "@/features/settings/app-tools";
+import { CardRow, Group, LinkRow, NativeSelect, SettingsCard, Switch, TextButton, TextInput } from "@/features/settings/controls";
 import { openSettings } from "@/features/settings/store";
 import { errorText } from "@/lib/errors";
+import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
+import { BotAbout } from "./bot-about";
 import { BotAvatar } from "./bot-avatar";
 import { closeBotPanel } from "./bot-panel-store";
 import { botLooks, COLORS, DEFAULT_LOOK } from "./face";
-import { isSandbox, SANDBOXES, sandboxHint, sandboxLabel, type Sandbox } from "./model";
 import { AvatarDialog } from "./new-bot-dialog";
 import { RecentMail } from "./recent-mail";
 import { RunRecords } from "./run-records";
 
 /**
  * 一个 bot 的设置页（`/bots/$id/settings`，docs/web.md §2），从资料页左上角的齿轮进来：顶上一条它颜色的底、头像和名字，
- * 下面是基本、连接两张卡，其余收在「更多设置」里。主动看看和记忆整理由后台默认处理，没有开关；记忆不在网页上列，在对话里让 bot 看和改。
+ * 下面是名字、简介、模型，它能用的应用和技能，删除。改了就存，没有保存按钮。推理强度、沙箱、和别的 bot 来往的上限只在 `bot.toml` 里改。
  */
 export function BotSettingsPage({ id }: { id: string }) {
   const bot = useBot(id);
@@ -61,22 +63,12 @@ export function BotSettingsPage({ id }: { id: string }) {
             </button>
             <AvatarDialog bot={bot.data} open={picking} onOpenChange={setPicking} />
             <h1 className="mt-3 mb-0 text-page-title font-semibold break-words">{bot.data.name}</h1>
-            {bot.data.card && <p className="mt-1 mb-0 text-body text-muted">{bot.data.card}</p>}
             <div className="mt-7">
-              <BasicForm key={JSON.stringify([bot.data.name, bot.data.model, bot.data.effort ?? ""])} detail={bot.data} />
-              <Group
-                title={m.settings_sec_connect()}
-                action={
-                  <button type="button" onClick={() => openSettings("connect")} className="relative cursor-pointer hover:text-text narrow:after:absolute narrow:after:-inset-3">
-                    {m.nav_connect_apps()}
-                  </button>
-                }
-              >
-                <SettingsCard>
-                  <CardRow title={m.bot_connect_shared()} />
-                </SettingsCard>
-              </Group>
-              <More detail={bot.data} />
+              <Identity detail={bot.data} />
+              <Apps detail={bot.data} />
+              <Skills detail={bot.data} />
+              <Trouble id={id} />
+              {!bot.data.default && <DeleteSection id={id} />}
             </div>
           </>
         )}
@@ -85,36 +77,193 @@ export function BotSettingsPage({ id }: { id: string }) {
   );
 }
 
-/** 平时不用动的收在这里，点开才画：推理强度与沙箱、和别的 bot 来往、排查问题、删除（默认 bot 没有）。 */
-function More({ detail }: { detail: BotDetail }) {
-  const [open, setOpen] = useState(false);
-  const id = detail.id;
+/** 改一项存一项；没存上弹一句。`then` 是存上后还要做的一步，它失败算没存成。 */
+function useSaveBot(id: string) {
+  const queryClient = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  const save = async (body: BotUpdateRequest, then?: () => Promise<unknown>) => {
+    setBusy(true);
+    try {
+      await updateBot(id, body);
+      await then?.();
+    } catch (error) {
+      showToast(m.bots_save_error({ message: serverText(error) }));
+    }
+    await queryClient.invalidateQueries({ queryKey: keys.bots });
+    setBusy(false);
+  };
+  return { busy, save };
+}
+
+/** 名字、简介、模型。 */
+function Identity({ detail }: { detail: BotDetail }) {
+  const { busy, save } = useSaveBot(detail.id);
+  const models = useModels().data ?? [];
+  const [name, setName] = useState<string>();
+  const saveName = async () => {
+    const next = name?.trim();
+    if (next && next !== detail.name) await save({ name: next });
+    setName(undefined);
+  };
+  const saveModel = (model: string) => {
+    // 原来的推理强度新模型不认就清掉；主对话上可能还留着单独选的模型，不清掉换 bot 的模型看起来没生效
+    const efforts = models.find((entry) => entry.id === model)?.efforts ?? [];
+    const drop = !!detail.effort && !efforts.includes(detail.effort);
+    void save({ model, ...(drop && { effort: "" }) }, () => putSessionModel(detail.session, { model: "", effort: "" }));
+  };
+  const field = "w-75 max-[600px]:w-auto max-[600px]:flex-1";
   return (
-    <div className="mt-8">
-      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="flex min-h-11 cursor-pointer items-center gap-2 px-5 text-label text-muted transition-colors hover:text-text max-[600px]:px-4">
-        {m.bot_settings_more()}
-        <Icon name={open ? "chev-up" : "down"} className="size-3.5" />
-      </button>
-      {open && (
-        <div className="mt-3">
-          <RunForm key={JSON.stringify([detail.model, detail.effort ?? "", detail.sandbox])} detail={detail} />
-          <PeersSection key={detail.bot_messages_per_day} detail={detail} />
-          <Group title={m.bot_trouble()} hint={m.bot_trouble_hint()}>
-            <Link to="/bots/$id" params={{ id }} hash="steps" className={cn(troubleRow, "border-b border-rule no-underline")}>
-              <span className="flex-1">{m.bot_trouble_steps()}</span>
-              <Icon name="right" className="size-3.5 text-faint" />
-            </Link>
-            <Reveal title={m.bg_runs_tab()}>
-              <RunRecords id={id} />
-            </Reveal>
-            <Reveal title={m.bot_mail_recent()}>
-              <RecentMail id={id} />
-            </Reveal>
-          </Group>
-          {!detail.default && <DeleteSection id={id} />}
-        </div>
+    <Group>
+      <SettingsCard>
+        <CardRow
+          title={<label htmlFor="bs-name">{m.bots_field_name()}</label>}
+          control={
+            <TextInput
+              id="bs-name"
+              value={name ?? detail.name}
+              maxLength={60}
+              onChange={(event) => setName(event.target.value)}
+              onBlur={() => void saveName()}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.nativeEvent.isComposing) event.currentTarget.blur();
+              }}
+              className={field}
+            />
+          }
+        />
+      </SettingsCard>
+      <SettingsCard>
+        <CardRow
+          title={<label htmlFor="bs-about">{m.bot_about()}</label>}
+          control={<BotAbout id={detail.id} inputId="bs-about" className={cn(field, "min-h-9 rounded-control bg-surface px-3 py-1.5 shadow-ring-control focus:shadow-[0_0_0_1px_var(--color-text)]")} />}
+        />
+      </SettingsCard>
+      <SettingsCard>
+        <CardRow
+          title={<label htmlFor="bs-model">{m.bots_field_model()}</label>}
+          control={
+            <NativeSelect id="bs-model" value={detail.model} disabled={busy} onChange={(event) => saveModel(event.target.value)} className={field}>
+              {models.map((entry) => (
+                <option key={entry.id} value={entry.id}>
+                  {entry.name || entry.id}
+                </option>
+              ))}
+              {!models.some((entry) => entry.id === detail.model) && <option value={detail.model}>{detail.model}</option>}
+            </NativeSelect>
+          }
+        />
+      </SettingsCard>
+    </Group>
+  );
+}
+
+const toggled = (off: readonly string[], name: string, on: boolean) => (on ? off.filter((other) => other !== name) : [...off, name]);
+
+const appState = (server: McpServerView) =>
+  server.state === "needs_auth" ? m.mcp_state_needs_auth() : server.state === "failed" ? m.mcp_state_failed() : undefined;
+
+/** 它能用的应用：连好的默认都能用，在这里单独给它关掉。整台关着的不列。 */
+function Apps({ detail }: { detail: BotDetail }) {
+  const { busy, save } = useSaveBot(detail.id);
+  const mcp = useMcp();
+  const servers = mcp.data?.servers.filter((server) => server.enabled) ?? [];
+  return (
+    <Group
+      title={m.bot_apps()}
+      action={
+        <button type="button" onClick={() => openSettings("connect")} className="relative cursor-pointer hover:text-text narrow:after:absolute narrow:after:-inset-3">
+          {m.nav_connect_apps()}
+        </button>
+      }
+    >
+      {servers.map((server) => (
+        <SettingsCard key={server.name}>
+          <CardRow
+            inline
+            title={appName(server.name)}
+            desc={appState(server)}
+            control={
+              <Switch
+                checked={!detail.apps_off.includes(server.name)}
+                disabled={busy}
+                label={server.name}
+                onChange={(on) => void save({ apps_off: toggled(detail.apps_off, server.name, on) })}
+              />
+            }
+          />
+        </SettingsCard>
+      ))}
+      {servers.length === 0 && (
+        <p className="m-0 py-4 text-label text-muted">{mcp.isError ? m.mcp_load_error({ message: errorText(mcp.error) }) : mcp.data ? m.bot_apps_empty() : m.sessions_loading()}</p>
       )}
-    </div>
+    </Group>
+  );
+}
+
+/** 它能用的技能：平时收着，只写开着几个。全局关着的不列。 */
+function Skills({ detail }: { detail: BotDetail }) {
+  const { busy, save } = useSaveBot(detail.id);
+  const [open, setOpen] = useState(false);
+  const skills = useSkills().data?.skills.filter((skill) => skill.enabled) ?? [];
+  if (!skills.length) return null;
+  const on = skills.filter((skill) => !detail.skills_off.includes(skill.name)).length;
+  return (
+    <Group title={m.connect_tab_skills()}>
+      <LinkRow title={m.bot_skills_count({ on, total: skills.length })} expanded={open} onClick={() => setOpen(!open)} />
+      {open &&
+        skills.map((skill) => (
+          <SettingsCard key={skill.name}>
+            <CardRow
+              inline
+              title={skill.name}
+              desc={<span className="line-clamp-2">{skill.description}</span>}
+              control={
+                <Switch
+                  checked={!detail.skills_off.includes(skill.name)}
+                  disabled={busy}
+                  label={skill.name}
+                  onChange={(next) => void save({ skills_off: toggled(detail.skills_off, skill.name, next) })}
+                />
+              }
+            />
+          </SettingsCard>
+        ))}
+    </Group>
+  );
+}
+
+/** 出了错才来看的：执行步骤、运行记录、和别的 bot 的往来。平时收着，记忆服务连不上时在这一行上写出来。 */
+function Trouble({ id }: { id: string }) {
+  const [open, setOpen] = useState(false);
+  const memory = useMemoryStatus();
+  const memoryDown = memoryProblem(memory.data) === "down";
+  return (
+    <Group>
+      <LinkRow title={m.bot_trouble()} desc={memoryDown ? m.bot_trouble_memory() : undefined} expanded={open} onClick={() => setOpen(!open)} />
+      {open && (
+        <>
+          {memoryDown && (
+            <SettingsCard>
+              <CardRow
+                title={m.memory_service_title()}
+                desc={<span className="text-negative [overflow-wrap:anywhere]">{m.memory_service_down({ url: memory.data?.url ?? "", message: memory.data?.error ?? "" })}</span>}
+                control={<TextButton onClick={() => void memory.refetch()}>{m.retry()}</TextButton>}
+              />
+            </SettingsCard>
+          )}
+          <Link to="/bots/$id" params={{ id }} hash="steps" className={cn(troubleRow, "border-b border-rule no-underline")}>
+            <span className="flex-1">{m.bot_trouble_steps()}</span>
+            <Icon name="right" className="size-3.5 text-faint" />
+          </Link>
+          <Reveal title={m.bg_runs_tab()}>
+            <RunRecords id={id} />
+          </Reveal>
+          <Reveal title={m.bot_mail_recent()}>
+            <RecentMail id={id} />
+          </Reveal>
+        </>
+      )}
+    </Group>
   );
 }
 
@@ -131,223 +280,6 @@ function Reveal({ title, children }: { title: string; children: ReactNode }) {
       </button>
       {open && <div className="-mx-2 pb-4">{children}</div>}
     </div>
-  );
-}
-
-// ---- 定义 ----
-
-/** 存 bot 定义里的几项；`saved` 在改动存上后亮一下。 */
-function useSaveBot(id: string) {
-  const queryClient = useQueryClient();
-  const [busy, setBusy] = useState(false);
-  const [fail, setFail] = useState("");
-  const [saved, setSaved] = useState(false);
-  const save = async (body: Parameters<typeof updateBot>[1]) => {
-    if (busy) return;
-    setBusy(true);
-    setFail("");
-    setSaved(false);
-    try {
-      await updateBot(id, body);
-      await Promise.all([queryClient.invalidateQueries({ queryKey: keys.bot(id) }), queryClient.invalidateQueries({ queryKey: keys.bots })]);
-      setSaved(true);
-    } catch (error) {
-      setFail(m.bots_save_error({ message: serverText(error) }));
-    }
-    setBusy(false);
-  };
-  return { busy, fail, saved, save };
-}
-
-/** 表单末尾：出错、存上了、或有改动时的保存按钮。 */
-function SaveBar({ form, dirty }: { form: ReturnType<typeof useSaveBot>; dirty: boolean }) {
-  return (
-    <>
-      {form.fail && <FormError>{form.fail}</FormError>}
-      {form.saved && !dirty && <Notice>{m.bots_saved()}</Notice>}
-      {dirty && (
-        <div className="py-4">
-          <Button type="submit" variant="primary" disabled={form.busy}>
-            {form.busy ? m.goal_schedule_saving() : m.matter_save()}
-          </Button>
-        </div>
-      )}
-    </>
-  );
-}
-
-function BasicForm({ detail }: { detail: BotDetail }) {
-  const models = useModels().data ?? [];
-  const form = useSaveBot(detail.id);
-  const [name, setName] = useState(detail.name);
-  const [model, setModel] = useState(detail.model);
-  const dirty = name.trim() !== detail.name.trim() || model !== detail.model;
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    if (!dirty) return;
-    // 换了模型，原来的推理强度新模型不认就清掉
-    const efforts = models.find((entry) => entry.id === model)?.efforts ?? [];
-    const drop = model !== detail.model && !!detail.effort && !efforts.includes(detail.effort);
-    void form.save({ name: name.trim(), model, ...(drop && { effort: "" }) });
-  };
-  return (
-    <Group title={m.bot_settings_basic()}>
-      <form onSubmit={submit}>
-        <SettingsCard>
-          <CardRow
-            title={<label htmlFor="bs-name">{m.bots_field_name()}</label>}
-            control={<TextInput id="bs-name" value={name} required maxLength={60} onChange={(event) => setName(event.target.value)} className="w-55 max-[600px]:w-auto max-[600px]:flex-1" />}
-          />
-        </SettingsCard>
-        <SettingsCard>
-          <CardRow
-            title={<label htmlFor="bs-model">{m.bots_field_model()}</label>}
-            control={
-              <NativeSelect id="bs-model" value={model} onChange={(event) => setModel(event.target.value)}>
-                {models.map((entry) => (
-                  <option key={entry.id} value={entry.id}>
-                    {entry.name || entry.id}
-                  </option>
-                ))}
-                {model && !models.some((entry) => entry.id === model) && <option value={model}>{model}</option>}
-              </NativeSelect>
-            }
-          />
-        </SettingsCard>
-        <SaveBar form={form} dirty={dirty} />
-      </form>
-    </Group>
-  );
-}
-
-/** 推理强度（模型支持才有）与沙箱。 */
-function RunForm({ detail }: { detail: BotDetail }) {
-  const efforts = useModels().data?.find((entry) => entry.id === detail.model)?.efforts ?? [];
-  const form = useSaveBot(detail.id);
-  const [effort, setEffort] = useState(detail.effort ?? "");
-  const [sandbox, setSandbox] = useState<Sandbox>(isSandbox(detail.sandbox) ? detail.sandbox : "full");
-  const dirty = effort !== (detail.effort ?? "") || sandbox !== detail.sandbox;
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    if (dirty) void form.save({ effort, sandbox });
-  };
-  return (
-    <Group title={m.bot_settings_run()}>
-      <form onSubmit={submit}>
-        {(efforts.length > 0 || effort !== "") && (
-          <SettingsCard>
-            <CardRow
-              title={<label htmlFor="bs-effort">{m.bots_field_effort()}</label>}
-              control={
-                <NativeSelect id="bs-effort" value={effort} onChange={(event) => setEffort(event.target.value)}>
-                  <option value="">{m.effort_default()}</option>
-                  {efforts.map((level) => (
-                    <option key={level} value={level}>
-                      {level}
-                    </option>
-                  ))}
-                  {effort && !efforts.includes(effort) && <option value={effort}>{effort}</option>}
-                </NativeSelect>
-              }
-            />
-          </SettingsCard>
-        )}
-        <SettingsCard>
-          <CardRow
-            title={<label htmlFor="bs-sandbox">{m.bots_field_sandbox()}</label>}
-            desc={sandboxHint(sandbox)}
-            control={
-              <NativeSelect id="bs-sandbox" value={sandbox} onChange={(event) => setSandbox(event.target.value as Sandbox)}>
-                {SANDBOXES.map((value) => (
-                  <option key={value} value={value}>
-                    {sandboxLabel(value)}
-                  </option>
-                ))}
-              </NativeSelect>
-            }
-          />
-        </SettingsCard>
-        <SaveBar form={form} dirty={dirty} />
-      </form>
-    </Group>
-  );
-}
-
-/**
- * 和别的 bot 来往（docs/redesign-bots.md §3）：接不接受别的 bot 的消息（开关，一改就生效）；
- * 每天最多发几条（改了才出保存）。别的 bot 怎么看它写在资料页的简介里。
- */
-function PeersSection({ detail }: { detail: BotDetail }) {
-  const queryClient = useQueryClient();
-  const [perDay, setPerDay] = useState(String(detail.bot_messages_per_day));
-  const [busy, setBusy] = useState(false);
-  const [fail, setFail] = useState("");
-  const dirty = Number(perDay) !== detail.bot_messages_per_day;
-
-  const save = async (body: Parameters<typeof updateBot>[1]) => {
-    setBusy(true);
-    setFail("");
-    try {
-      await updateBot(detail.id, body);
-      await Promise.all([queryClient.invalidateQueries({ queryKey: keys.bot(detail.id) }), queryClient.invalidateQueries({ queryKey: keys.bots })]);
-    } catch (error) {
-      setFail(m.bots_save_error({ message: serverText(error) }));
-    }
-    setBusy(false);
-  };
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    if (!dirty || busy) return;
-    void save({ bot_messages_per_day: Number(perDay) });
-  };
-
-  return (
-    <Group title={m.bots_peers_title()}>
-      <SettingsCard>
-        <CardRow
-          inline
-          title={m.bots_accept_messages()}
-          desc={m.bots_accept_messages_hint()}
-          control={
-            <Switch
-              checked={detail.accept_bot_messages}
-              disabled={busy}
-              label={m.bots_accept_messages()}
-              onChange={(next) => void save({ accept_bot_messages: next })}
-            />
-          }
-        />
-      </SettingsCard>
-      <form onSubmit={submit}>
-        <SettingsCard>
-          <CardRow
-            title={<label htmlFor="bs-per-day">{m.bots_per_day()}</label>}
-            desc={<span id="bs-per-day-hint">{m.bots_per_day_hint()}</span>}
-            control={
-              <TextInput
-                id="bs-per-day"
-                type="number"
-                min={1}
-                max={500}
-                required
-                value={perDay}
-                onChange={(event) => setPerDay(event.target.value)}
-                aria-describedby="bs-per-day-hint"
-                className="w-24"
-              />
-            }
-          />
-        </SettingsCard>
-        {dirty && (
-          <div className="mt-2">
-            <Button type="submit" variant="primary" disabled={busy}>
-              {busy ? m.goal_schedule_saving() : m.matter_save()}
-            </Button>
-          </div>
-        )}
-      </form>
-      {fail && <FormError>{fail}</FormError>}
-    </Group>
   );
 }
 

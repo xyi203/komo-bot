@@ -10,6 +10,7 @@ export const keys = {
   authSessions: ["auth", "sessions"] as const,
   tailscale: ["tailscale"] as const,
   vault: ["vault"] as const,
+  permissions: ["permissions"] as const,
   // 都在 `bots` 前缀下：失效 `keys.bots` 一次，列表、设置、活动一起重取
   bots: ["bots"] as const,
   bot: (id: string) => ["bots", "detail", id] as const,
@@ -20,11 +21,6 @@ export const keys = {
   activityOf: (bot?: string) => ["activity", bot ?? "all"] as const,
   workers: ["workers"] as const,
   worker: (id: string) => ["workers", id] as const,
-  // 文档按归属（bot uuid 或 `shared`）：失效 `docs(owner)` 前缀一次，清单、各份文档、历史一起重取
-  docs: (owner: string) => ["docs", owner] as const,
-  doc: (owner: string, path: string) => ["docs", owner, "doc", path] as const,
-  docRevisions: (owner: string, path: string) => ["docs", owner, "revisions", path] as const,
-  docRevision: (owner: string, path: string, revision: number) => ["docs", owner, "revision", path, revision] as const,
   botRecall: (id: string, query: string) => ["bots", "recall", id, query] as const,
   models: ["models"] as const,
   memoryStatus: ["memories", "status"] as const,
@@ -35,11 +31,6 @@ export const keys = {
   matter: (id: string) => ["matters", "detail", id] as const,
   jobs: ["jobs"] as const,
   jobsAll: ["jobs", "all"] as const,
-  automations: ["automations"] as const,
-  automationsAll: ["automations", "all"] as const,
-  automation: (id: string) => ["automations", "detail", id] as const,
-  automationRuns: (id: string) => ["automations", "runs", id] as const,
-  suggestions: ["suggestions"] as const,
   sessionSearch: (query: string, limit: number) => ["session-search", query, limit] as const,
   sessions: {
     all: ["sessions"] as const,
@@ -50,9 +41,7 @@ export const keys = {
     events: ["session", id, "events"] as const,
     tree: ["session", id, "tree"] as const,
     changes: ["session", id, "changes"] as const,
-    memory: ["session", id, "memory"] as const,
     queue: ["session", id, "queue"] as const,
-    model: ["session", id, "model"] as const,
   }),
   runs: {
     diff: (run: string, index: number) => ["runs", run, "diff", index] as const,

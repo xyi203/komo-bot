@@ -1,7 +1,7 @@
 //! automation 的清单行（`AutomationSummary`）：一次性唤醒（durable 登记）、重复定时（cron 表）、内置的
 //! Tidy-up。HTTP（`/v1/automations`、Item 详情）与 bot 活动面板共用，业务层不反过来调 HTTP 层。
 
-use komo_kernel::cron::{CronJob, Trigger};
+use komo_kernel::cron::{CronJob, JobStatus, Trigger};
 use komo_kernel::protocol::http::AutomationSummary;
 use komo_kernel::types::ids::SessionId;
 use komo_runtime::durable::harness::orchestration::automation::{
@@ -28,7 +28,7 @@ pub(crate) fn cron_summary(job: &CronJob) -> AutomationSummary {
         kind: "every".into(),
         title: job.name.clone(),
         schedule: schedule_text(&job.trigger),
-        next: job.next_run_at,
+        next: job.next_run_at.filter(|_| job.status == JobStatus::Active),
         state: job.status.as_str().to_owned(),
         item: job.item.as_ref().map(ToString::to_string),
         session: None,
@@ -97,7 +97,7 @@ pub(crate) async fn summaries(
         }
     }
     for job in automations.base.cron.list().await? {
-        if all || job.status != komo_kernel::cron::JobStatus::Done {
+        if all || job.status != JobStatus::Done {
             let mut summary = cron_summary(&job);
             // 条件等待（`--once`）叫醒的是登记它的会话：按那段会话认 bot，同一次性唤醒。
             if let Some(conversation) = job.wake {

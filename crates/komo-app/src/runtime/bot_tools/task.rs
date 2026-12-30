@@ -275,6 +275,13 @@ impl Action for Task {
                 call.app.workers().start(request).await
             }
             Task::Schedule(schedule) => {
+                if let Some(precheck) = &schedule.precheck
+                    && crate::runtime::guard::asks(&call.app, precheck, &call.ctx)
+                {
+                    return Err(OperationError::invalid(
+                        "precheck 到点自己跑，没人能点同意：只用来看条件，要用户同意的动作放到叫醒之后做",
+                    ));
+                }
                 let after_secs = schedule.after.as_deref().map(seconds).transpose()?;
                 // 原样写进到点的抬头，让被叫醒的那一轮知道当时登记的是什么。
                 let command = format!(

@@ -1,4 +1,4 @@
-//! `tools.context`：任务笔记、精简自己的上下文，以及看有哪些密钥能用。
+//! `tools.context`：任务笔记、精简自己的上下文，看有哪些密钥能用，以及连接应用、发出允许直接发的邮件。
 
 use async_trait::async_trait;
 use komo_kernel::durable::context_edit::{EditOp, EditRequest, render_listing};
@@ -30,6 +30,12 @@ pub(super) enum Context {
         summary: Option<String>,
     },
     Secrets,
+    Connect {
+        app: String,
+    },
+    SendMail {
+        card: String,
+    },
 }
 
 #[async_trait]
@@ -39,14 +45,16 @@ impl Action for Context {
         - notes {}：读任务笔记；{ write: { goal, constraints, facts, decisions, todo, next } } 整份覆盖，最多 4096 字节；{ clear: true } 换任务时清空\n\
         - show { from? }：列出能精简的条目，每条有编号\n\
         - edit { from, to?, summary? }：删掉编号 from 到 to 的条目，给了 summary 就换成这段摘要；下一轮生效\n\
-        - secrets {}：你能用的保险库密钥的名字";
+        - secrets {}：你能用的保险库密钥的名字\n\
+        - connect { app }：应用没连接时，给用户一张「连接」卡片\n\
+        - send_mail { card }：发出你写的草稿，只在结果里说可以这样发时用";
 
     fn parameters() -> serde_json::Value {
         let lines = |what: &str| serde_json::json!({ "type": "array", "items": { "type": "string" }, "description": what });
         serde_json::json!({
             "type": "object",
             "properties": {
-                "action": { "type": "string", "enum": ["notes", "show", "edit", "secrets"] },
+                "action": { "type": "string", "enum": ["notes", "show", "edit", "secrets", "connect", "send_mail"] },
                 "write": {
                     "type": "object",
                     "description": "整份笔记",
@@ -71,7 +79,9 @@ impl Action for Context {
                 "clear": { "type": "boolean" },
                 "from": { "type": "integer", "description": "起始编号，来自 show" },
                 "to": { "type": "integer", "description": "结束编号（含）；省略就只动 from 这一条" },
-                "summary": { "type": "string", "description": "写清之后还要用的事实" }
+                "summary": { "type": "string", "description": "写清之后还要用的事实" },
+                "app": { "type": "string", "description": "应用的名字，如 gmail" },
+                "card": { "type": "string", "description": "邮件卡片的编号，如 c12" }
             },
             "required": ["action"],
             "additionalProperties": false
@@ -86,7 +96,10 @@ impl Action for Context {
             }
             | Context::Show { .. }
             | Context::Secrets => Effect::Read,
-            Context::Notes { .. } | Context::Edit { .. } => Effect::Write,
+            Context::Notes { .. }
+            | Context::Edit { .. }
+            | Context::Connect { .. }
+            | Context::SendMail { .. } => Effect::Write,
         }
     }
 
@@ -127,6 +140,15 @@ impl Action for Context {
                 };
                 text(core.register_context_edit(session, edit).await?.message)
             }
+            Context::Connect { app } => {
+                text(call.app.cards().connect(&call.who.session, &app).await?)
+            }
+            Context::SendMail { card } => text(
+                call.app
+                    .cards()
+                    .send_known(&call.who.session, &card)
+                    .await?,
+            ),
             Context::Secrets => {
                 let usable = secrets::list(&call.app.base, Some(&call.who.session)).await?;
                 text(render::secrets(&usable))

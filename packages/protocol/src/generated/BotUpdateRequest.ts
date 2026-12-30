@@ -19,4 +19,12 @@ accept_bot_messages?: boolean,
 /**
  * 每天最多发给别的 bot 几条（1–500）。
  */
-bot_messages_per_day?: number, };
+bot_messages_per_day?: number, 
+/**
+ * 不给它用的应用，整份名单（配置里的名字）；空数组 = 都能用。
+ */
+apps_off?: Array<string>, 
+/**
+ * 不给它看的 skill，整份名单；空数组 = 都能用。
+ */
+skills_off?: Array<string>, };

@@ -20,11 +20,17 @@ pub(crate) fn surface_for(
     resolved: &Resolved,
     catalog: &[String],
 ) -> AgentSurface {
-    crate::agent::surface_of(
+    let surface = crate::agent::surface_of(
         &resolved.profile,
         catalog,
         &crate::bot_files::bot_dir_of(config, &resolved.agent_id).join("bot.toml"),
-    )
+    );
+    let off = &resolved.profile.apps_off;
+    if off.is_empty() {
+        return surface;
+    }
+    let usable = |name: &&String| !off.iter().any(|app| komo_tools::mcp::claims(app, name));
+    AgentSurface::new(surface.names().iter().filter(usable).cloned())
 }
 
 pub(crate) fn tool_resources(present: &Registry, surface: &AgentSurface) -> Resources {

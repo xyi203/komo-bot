@@ -21,3 +21,9 @@ test("挂在一轮下的说明排进这一轮的过程，恢复后的回答在�
   assert.deepEqual(turn?.process, [{ kind: "text", id: "3", text: "额度用完了" }]);
   assert.equal(turn?.answer?.text, "答案");
 });
+
+test("卡片处理完的那一行带着 source = receipt", () => {
+  const view = foldEvents([event("1", "line.reply", { text: "已发送", source: "receipt" })] as unknown as Events);
+  const item = view.items[0];
+  assert.equal(item?.kind === "reply" && item.source, "receipt");
+});

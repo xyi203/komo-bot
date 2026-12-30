@@ -11,7 +11,7 @@ use komo_kernel::protocol::http::{
     ConfigCheckResponse, ConfigEditResponse, ConfigEnvResponse, ConfigModelsResponse,
     ConfigReloadResponse, ConfigSettingsResponse, ConfigVersionRequest, EnvSetRequest, ErrorCode,
     McpServersResponse, ModelMenuEntry, ModelsResponse, ProviderModelsRequest,
-    ProviderModelsResponse, ProviderUpsertRequest, SettingRequest,
+    ProviderModelsResponse, ProviderUpsertRequest, SettingRequest, ToolPermission,
 };
 use komo_kernel::types::model::{CatalogModel, ModelConfig};
 
@@ -336,45 +336,63 @@ impl ConfigOps {
             ))
         })
         .await?;
-        Ok(self.mcp_servers())
+        self.apps().await
     }
 
-    /// `PUT /v1/mcp/{name}/tools/{tool}`：逐个工具开 / 关（持久，写 `disabled_tools`，不重连服务器）。
-    /// 关一个工具要求服务器列出过它；开不查，好让操作者清掉服务器已经没有的名字。
-    pub async fn set_mcp_tool_enabled(
+    /// `POST /v1/mcp/{name}/disconnect`：整台关掉，并删掉存着的登录。
+    pub async fn disconnect_app(&self, name: &str) -> OperationResult<McpServersResponse> {
+        self.set_mcp_server_enabled(name, false).await?;
+        let data_dir = &self.app.snapshot().start_only.data_dir;
+        komo_tools::mcp_auth::forget(data_dir, name).map_err(io_failure)?;
+        self.apps().await
+    }
+
+    /// `PUT /v1/mcp/{name}/permissions`：这几个工具都改成这一档（`docs/confirm.md` §1）。
+    /// 不许用写 `disabled_tools`（不重连服务器），另外三档记在 `durable.db`，Bot 改不了。
+    pub async fn set_tool_permission(
         &self,
         name: &str,
-        tool: &str,
-        enabled: bool,
+        tools: &[String],
+        permission: ToolPermission,
     ) -> OperationResult<McpServersResponse> {
-        if !enabled {
-            let views = self.app.mcp.views();
-            let server = views
-                .iter()
-                .find(|server| server.name == name)
-                .ok_or_else(|| OperationError::not_found(format!("MCP 服务器 `{name}`")))?;
-            if !server.tools.iter().any(|listed| listed.name == tool) {
-                return Err(OperationError::invalid(format!(
+        let views = self.app.mcp.views();
+        let server = views
+            .iter()
+            .find(|server| server.name == name)
+            .ok_or_else(|| OperationError::not_found(format!("MCP 服务器 `{name}`")))?;
+        let mut switch = false;
+        let enabled = permission != ToolPermission::Off;
+        for tool in tools {
+            let listed = server.tools.iter().find(|listed| listed.name == *tool);
+            let listed = listed.ok_or_else(|| {
+                OperationError::invalid(format!(
                     "MCP 服务器 `{name}` 没有列出过工具 `{tool}`（还没连上，或名字不对）"
-                )));
-            }
+                ))
+            })?;
+            switch |= listed.enabled != enabled;
         }
-        self.write_config(None, |config, _| {
-            Ok((
-                Some(crate::config::set_mcp_tool_enabled(
-                    config, name, tool, enabled,
-                )?),
-                None,
-            ))
-        })
-        .await?;
-        Ok(self.mcp_servers())
+        // 先收紧再放开：打开一个工具之前，它要不要问已经记下了。
+        if enabled {
+            self.app.cards().set_tools(name, tools, permission).await?;
+        }
+        if switch {
+            self.write_config(None, |config, _| {
+                let next = crate::config::set_mcp_tools_enabled(config, name, tools, enabled)?;
+                Ok((Some(next), None))
+            })
+            .await?;
+        }
+        if !enabled {
+            self.app.cards().set_tools(name, tools, permission).await?;
+        }
+        self.apps().await
     }
 
-    fn mcp_servers(&self) -> McpServersResponse {
-        McpServersResponse {
-            servers: self.app.mcp.views(),
-        }
+    /// `GET /v1/mcp`，也是上面几个改完之后的回应。
+    pub async fn apps(&self) -> OperationResult<McpServersResponse> {
+        Ok(McpServersResponse {
+            servers: self.app.cards().apps().await?,
+        })
     }
 
     // ------------------------------------------------------------ 写入主体

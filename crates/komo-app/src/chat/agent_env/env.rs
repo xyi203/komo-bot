@@ -124,6 +124,7 @@ pub(crate) fn build(
     let cwd = resolved.workspace.clone();
     let skills = chats.skills.read().expect("skills 注册表");
     let skill_dirs = skills.dirs().to_vec();
+    let skills_off = skills.hidden_dirs(&resolved.profile.skills_off);
     let look_around = resolved.is_look_around();
     // `{bot_dir}` 对谁都是只读根：文档存在库里，目录里是投影（`docs/memory-redesign.md` §4），
     // 改走 `tools.memory` / `memory.write`，权限由 Gateway 按会话判断。bwrap 只绑存在的目录，先建出来。
@@ -149,6 +150,7 @@ pub(crate) fn build(
             .filter(|dir| dir.is_dir())
             .map(|dir| paths::real_root(dir))
             .collect(),
+        skills_off,
         tools,
     };
     drop(skills);

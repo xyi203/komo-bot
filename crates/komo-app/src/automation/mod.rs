@@ -24,14 +24,14 @@ pub(crate) mod watch;
 
 use std::sync::Arc;
 
-use komo_kernel::cron::CronJob;
+use komo_kernel::cron::{CronJob, JobStatus};
 use komo_kernel::durable::legacy_ids::submission_of;
 use komo_kernel::durable::{InputState, SessionKind, SubmissionKind, legacy_ids};
 use komo_kernel::protocol::background::RunReceiptKind;
 use komo_kernel::protocol::http::{
     AutomationCreateRequest, AutomationDetail, AutomationListResponse, AutomationRun,
-    AutomationRunsResponse, BOT_MESSAGE_ENTRY, BOT_REPLY_ENTRY, CallerIdentity, CommandReply,
-    ErrorCode, ScheduleSpec, TidyUpSetRequest,
+    AutomationRunsResponse, AutomationSummary, BOT_MESSAGE_ENTRY, BOT_REPLY_ENTRY, CallerIdentity,
+    CommandReply, ErrorCode, ScheduleSpec, TidyUpSetRequest,
 };
 use komo_kernel::traits::CronCreateOutcome;
 use komo_kernel::types::agent::{MemoryMode, SandboxMode};
@@ -485,6 +485,36 @@ impl Automations {
                 })
             }
         }
+    }
+
+    /// 暂停或继续一条重复的定时。继续时从现在起重算下一次，停着的那些不补。
+    pub async fn set_enabled(&self, id: &str, enabled: bool) -> OperationResult<AutomationSummary> {
+        let mut job = match self.find(id).await? {
+            Found::Cron(job) if !crate::builtin_jobs::is_builtin_job(job.id.as_str()) => job,
+            Found::Wake(_) => {
+                return Err(OperationError::invalid(
+                    "只响一次的定时不能暂停：不要了就删掉",
+                ));
+            }
+            _ => return Err(OperationError::invalid("内置的定时不能暂停")),
+        };
+        if job.status == JobStatus::Done {
+            return Err(OperationError::invalid("这个定时已经结束了"));
+        }
+        if enabled {
+            job.status = JobStatus::Active;
+            let zones = komo_runtime::cron::JiffZoneResolver::new();
+            job.advance(self.base.clock.now(), &zones)
+                .map_err(|error| OperationError::invalid(error.to_string()))?;
+        } else {
+            job.status = JobStatus::Paused;
+        }
+        self.base
+            .cron
+            .advance(&job.id, job.next_run_at, job.status, job.last_error.clone())
+            .await
+            .map_err(internal)?;
+        Ok(cron_summary(&job))
     }
 
     pub async fn run(self: &Arc<Self>, id: &str) -> OperationResult<CommandReply> {

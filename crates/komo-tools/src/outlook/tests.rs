@@ -8,6 +8,7 @@ use rmcp::ServiceError;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::mail::MailError;
 
 #[derive(Clone, Debug)]
 struct Seen {
@@ -500,35 +501,12 @@ async fn updating_a_draft_touches_only_the_given_fields() {
 }
 
 #[tokio::test]
-async fn sending_the_same_draft_twice_sends_it_once() {
-    let fake = mailbox(|request, nth| {
-        if request.is("POST", "/graph/me/messages/d1/send") {
-            return (202, Value::Null);
-        }
-        (200, draft(nth == 0))
-    })
-    .await;
-    let server = fake.signed_in().await;
-    let args = json!({ "draft_id": "d1" });
-
-    let sent = server.run("send_draft", args.clone()).await.unwrap();
-    let again = server.run("send_draft", args).await.unwrap_err();
-
-    assert_eq!(sent["sent"], true);
-    assert_eq!(sent["to"][0], "Ann <ann@example.com>");
-    assert!(matches!(again, OutlookError::Failed(_)), "{again}");
-    let sends = fake.requests("POST", "/graph/me/messages/d1/send");
-    assert_eq!(sends.len(), 1);
-    assert!(sends[0].has_length);
-}
-
-#[tokio::test]
 async fn an_empty_id_never_reaches_graph() {
     let fake = mailbox(|_, _| (200, Value::Null)).await;
     let server = fake.signed_in().await;
     for (tool, args) in [
         ("get_message", json!({ "message_id": "" })),
-        ("send_draft", json!({ "draft_id": " " })),
+        ("update_draft", json!({ "draft_id": " " })),
     ] {
         assert!(server.run(tool, args).await.is_err());
     }
@@ -543,10 +521,10 @@ async fn an_empty_id_never_reaches_graph() {
 
 /// 经真的 MCP 往返：被拒是工具错误（确定没发），5xx 是协议错误（komo 记成结果不明）。
 #[tokio::test]
-async fn over_mcp_a_refused_send_and_an_unclear_send_are_told_apart() {
+async fn over_mcp_a_refused_write_and_an_unclear_write_are_told_apart() {
     for (status, unclear) in [(403, false), (503, true)] {
         let fake = mailbox(move |request, _| {
-            if request.method == Method::POST {
+            if request.method == Method::PATCH {
                 return (
                     status,
                     json!({ "error": { "code": "Nope", "message": "no" } }),
@@ -568,9 +546,12 @@ async fn over_mcp_a_refused_send_and_an_unclear_send_are_told_apart() {
         });
         let client = ().serve(client_io).await.unwrap();
 
-        let args = json!({ "draft_id": "d1" }).as_object().cloned().unwrap();
+        let args = json!({ "draft_id": "d1", "subject": "x" })
+            .as_object()
+            .cloned()
+            .unwrap();
         let result = client
-            .call_tool(CallToolRequestParams::new("send_draft").with_arguments(args))
+            .call_tool(CallToolRequestParams::new("update_draft").with_arguments(args))
             .await;
 
         match result {
@@ -587,4 +568,238 @@ async fn over_mcp_a_refused_send_and_an_unclear_send_are_told_apart() {
         client.cancel().await.unwrap();
         serving.await.unwrap();
     }
+}
+
+#[test]
+fn there_is_no_send_tool() {
+    assert!(tools().iter().all(|tool| !tool.name.starts_with("send")));
+}
+
+const QUOTED: &str = "<html><head><style>p{}</style></head><body dir=\"ltr\"><div>old &amp; 旧<br>line</div><br><hr tabindex=\"-1\"><div id=\"divRplyFwdMsg\" dir=\"ltr\"><b>From:</b> Ann</div></body></html>";
+const REPLACED: &str = "<html><head><style>p{}</style></head><body dir=\"ltr\"><div>新的<br>两行</div><br><hr tabindex=\"-1\"><div id=\"divRplyFwdMsg\" dir=\"ltr\"><b>From:</b> Ann</div></body></html>";
+
+fn people(addresses: &[&str]) -> Value {
+    addresses
+        .iter()
+        .map(|address| json!({ "emailAddress": { "address": address, "name": address } }))
+        .collect()
+}
+
+/// 假的草稿：PATCH 改得动它，GET 读到改后的样子。`text` 是纯文本正文。
+async fn drafts(html: &'static str, send_status: u16) -> Microsoft {
+    let state = Arc::new(Mutex::new(json!({
+        "id": "d1", "subject": "报价", "isDraft": true, "hasAttachments": false,
+        "from": { "emailAddress": { "name": "Me", "address": "me@x.com" } },
+        "toRecipients": people(&["ann@x.com"]),
+        "ccRecipients": people(&["bo@x.com"]),
+        "bccRecipients": people(&["hidden@x.com"]),
+    })));
+    mailbox(move |request, _| {
+        let mut draft = state.lock().unwrap();
+        if request.path.ends_with("/send") {
+            if send_status == 202 {
+                draft["isDraft"] = json!(false);
+            }
+            return (send_status, Value::Null);
+        }
+        if request.method == Method::PATCH {
+            for (key, value) in request.json.as_object().unwrap() {
+                draft[key] = value.clone();
+            }
+            return (200, draft.clone());
+        }
+        let mut view = draft.clone();
+        view["body"] = if request.prefer.contains(r#"content-type="html""#) {
+            json!({ "contentType": "html", "content": html })
+        } else {
+            json!({ "contentType": "text", "content": "正文\r\n" })
+        };
+        (200, view)
+    })
+    .await
+}
+
+async fn outlook(fake: &Microsoft) -> super::mailbox::Outlook {
+    super::mailbox::Outlook {
+        graph: fake.signed_in().await.graph,
+    }
+}
+
+fn edit(to: &[&str], cc: &[&str], subject: &str, body: Option<&str>) -> crate::mail::Edit {
+    let list = |list: &[&str]| {
+        list.iter()
+            .map(|a| crate::mail::Address::parse(a).unwrap())
+            .collect()
+    };
+    crate::mail::Edit {
+        to: list(to),
+        cc: list(cc),
+        subject: subject.into(),
+        body: body.map(str::to_string),
+    }
+}
+
+const D1: &str = "/graph/me/messages/d1";
+const SEND: &str = "/graph/me/messages/d1/send";
+
+#[tokio::test]
+async fn a_draft_reads_without_its_quote_and_sends_untouched() {
+    let fake = drafts(QUOTED, 202).await;
+    let mail = outlook(&fake).await;
+
+    let draft = mail.read("d1").await.unwrap();
+    assert_eq!(draft.from.as_deref(), Some("Me <me@x.com>"));
+    assert_eq!(draft.to, ["ann@x.com"]);
+    assert_eq!(draft.bcc, ["hidden@x.com"]);
+    assert_eq!(draft.body, "old & 旧\nline");
+    assert!(draft.quoted && draft.body_locked.is_none());
+
+    let same = edit(
+        &["Ann <ANN@x.com>"],
+        &["bo@x.com"],
+        "报价",
+        Some(&draft.body),
+    );
+    mail.send("d1", &same).await.unwrap();
+    assert!(fake.requests("PATCH", D1).is_empty());
+    let sends = fake.requests("POST", SEND);
+    assert_eq!(sends.len(), 1);
+    assert!(sends[0].has_length);
+
+    let again = mail.send("d1", &same).await.unwrap_err();
+    assert!(matches!(again, MailError::Failed(_)), "{again}");
+    assert_eq!(fake.requests("POST", SEND).len(), 1);
+}
+
+#[tokio::test]
+async fn edits_are_patched_and_the_quote_survives() {
+    let fake = drafts(QUOTED, 202).await;
+    let mail = outlook(&fake).await;
+
+    mail.send(
+        "d1",
+        &edit(&["Cy <cy@x.com>"], &[], "新主题", Some("新的\n两行")),
+    )
+    .await
+    .unwrap();
+
+    let patch = &fake.requests("PATCH", D1)[0].json;
+    assert_eq!(
+        patch["toRecipients"],
+        json!([{ "emailAddress": { "address": "cy@x.com", "name": "Cy" } }])
+    );
+    assert_eq!(patch["ccRecipients"], json!([]));
+    assert_eq!(patch["subject"], "新主题");
+    assert_eq!(patch["body"]["contentType"], "html");
+    assert_eq!(patch["body"]["content"], REPLACED);
+    assert!(patch.get("bccRecipients").is_none());
+    assert_eq!(fake.requests("POST", SEND).len(), 1);
+}
+
+#[tokio::test]
+async fn a_body_without_a_quote_is_read_and_written_as_text() {
+    let fake = drafts(
+        "<html><body><div class=\"PlainText\">正文</div></body></html>",
+        202,
+    )
+    .await;
+    let mail = outlook(&fake).await;
+
+    let draft = mail.read("d1").await.unwrap();
+    assert_eq!(draft.body, "正文\r\n");
+    assert!(!draft.quoted && draft.body_locked.is_none());
+
+    mail.send(
+        "d1",
+        &edit(&["ann@x.com"], &["bo@x.com"], "报价", Some("改过")),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        fake.requests("PATCH", D1)[0].json,
+        json!({ "body": { "contentType": "text", "content": "改过" } })
+    );
+}
+
+#[tokio::test]
+async fn a_rich_body_cannot_be_edited() {
+    let fake = drafts(
+        "<html><body><table><tr><td>1</td></tr></table></body></html>",
+        202,
+    )
+    .await;
+    let mail = outlook(&fake).await;
+    assert!(mail.read("d1").await.unwrap().body_locked.is_some());
+    let error = mail
+        .send("d1", &edit(&["ann@x.com"], &[], "报价", Some("x")))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, MailError::Failed(_)), "{error}");
+    assert!(fake.requests("PATCH", D1).is_empty() && fake.requests("POST", SEND).is_empty());
+}
+
+#[tokio::test]
+async fn only_an_unanswered_send_is_uncertain() {
+    let fake = drafts(QUOTED, 503).await;
+    let mail = outlook(&fake).await;
+    let error = mail
+        .send("d1", &edit(&["ann@x.com"], &["bo@x.com"], "报价", None))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, MailError::Uncertain(_)), "{error}");
+
+    let fake = mailbox(|request, _| {
+        if request.method == Method::PATCH {
+            return (503, Value::Null);
+        }
+        (200, draft(true))
+    })
+    .await;
+    let mail = outlook(&fake).await;
+    let error = mail
+        .send("d1", &edit(&["ann@example.com"], &[], "别的", None))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, MailError::Failed(_)), "{error}");
+}
+
+#[tokio::test]
+async fn recipients_that_did_not_take_stop_the_send() {
+    let fake = mailbox(|_, _| (200, draft(true))).await;
+    let mail = outlook(&fake).await;
+    let error = mail
+        .send("d1", &edit(&["other@x.com"], &[], "报价", None))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, MailError::Failed(_)), "{error}");
+    assert!(fake.requests("POST", SEND).is_empty());
+}
+
+#[tokio::test]
+async fn a_missing_draft_is_named_and_a_401_is_retried_once() {
+    let fake = mailbox(|_, _| (404, json!({ "error": { "code": "ErrorItemNotFound" } }))).await;
+    let error = outlook(&fake).await.read("d1").await.unwrap_err();
+    assert!(error.to_string().contains("草稿不在了"), "{error}");
+
+    let fake = mailbox(|_, _| (401, Value::Null)).await;
+    let error = outlook(&fake).await.read("d1").await.unwrap_err();
+    assert!(matches!(error, MailError::Failed(_)), "{error}");
+    assert_eq!(fake.requests("GET", D1).len(), 2, "401 换一次 token 再试");
+}
+
+#[tokio::test]
+async fn updating_a_reply_drafts_body_keeps_the_quote() {
+    let fake = drafts(QUOTED, 202).await;
+    let server = fake.signed_in().await;
+    server
+        .run(
+            "update_draft",
+            json!({ "draft_id": "d1", "body": "新的\n两行" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        fake.requests("PATCH", D1)[0].json["body"]["content"],
+        REPLACED
+    );
 }

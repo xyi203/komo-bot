@@ -1,4 +1,4 @@
-import { actionableIssues, memoryProblem, useConfigCheck, useConfigModels, useMcp, useMemoryStatus, useVault } from "@komo/api";
+import { actionableIssues, useConfigCheck, useConfigModels, useMcp, useVault } from "@komo/api";
 import type { ReactNode } from "react";
 import { Icon, type IconName } from "@/components/icon";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -6,47 +6,49 @@ import { IconButton } from "@/components/ui/icon-button";
 import { usePhone } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
+import { appName } from "./app-tools";
 import { TextButton } from "./controls";
+import { AppPage } from "./sections/app-page";
 import { ConnectSection } from "./sections/connect-section";
 import { GeneralSection, PhoneHome } from "./sections/general-section";
-import { MemorySection } from "./sections/memory-section";
 import { ModelsSection } from "./sections/models-section";
+import { PermissionsSection } from "./sections/permissions-section";
 import { VaultSection } from "./sections/vault-section";
-import { closeSettings, SETTINGS_SECTIONS, selectSettingsSection, settingsCategoryOf, settingsParentOf, useSettingsState, type SettingsCategory, type SettingsSection } from "./store";
+import { closeSettings, SETTINGS_SECTIONS, selectSettingsSection, useSettingsState, type SettingsSection } from "./store";
 
-const ICONS: Record<SettingsCategory, IconName> = {
+const ICONS: Record<SettingsSection, IconName> = {
   general: "gear",
   models: "model",
   connect: "plug",
+  permissions: "shield",
   vault: "vault",
 };
 
 const LABELS: Record<SettingsSection, () => string> = {
   general: () => m.settings_sec_general(),
   models: () => m.settings_sec_models(),
-  memory: () => m.settings_sec_memory(),
   connect: () => m.settings_sec_connect(),
+  permissions: () => m.settings_sec_permissions(),
   vault: () => m.settings_sec_vault(),
 };
 
 const BODIES: Record<SettingsSection, () => ReactNode> = {
   general: () => <GeneralSection />,
   models: () => <ModelsSection />,
-  memory: () => <MemorySection />,
   connect: () => <ConnectSection />,
+  permissions: () => <PermissionsSection />,
   vault: () => <VaultSection />,
 };
 
 /**
- * 设置（docs/web.md §15）：居中的弹窗，左边四类，右边大标题和一组一组的卡片，一行一项。
+ * 设置（docs/web.md §15）：居中的弹窗，左边几类，右边大标题和一组一组的卡片，一行一项。
  * 只放要人定的：能自己定的不给开关，出了问题才在「通用」最上面写一行（`problem-group.tsx`）。单个 bot 的设置不在这里，从它的资料页进。
  * 弹窗关着时不挂载内容，所以每次打开都重读、没提交的表单随关闭丢掉。手机上从底部升起，先是一张列表（账号、几个大类的入口、通用的几项），点进去一类一屏，左上角返回。
  */
 export function SettingsDialog() {
-  const { open, section } = useSettingsState();
+  const { open, section, app } = useSettingsState();
   const phone = usePhone();
   const home = phone && section === "general";
-  const parent = settingsParentOf(section);
   return (
     <Dialog open={open} onOpenChange={(next) => !next && closeSettings()}>
       {open && (
@@ -66,21 +68,21 @@ export function SettingsDialog() {
               {home ? (
                 <IconButton name="x" label={m.settings_close()} onClick={closeSettings} className={sheetButton} />
               ) : (
-                <IconButton name="left" label={m.settings_back()} onClick={() => selectSettingsSection(parent ?? "general")} className={sheetButton} />
+                <IconButton name="left" label={m.settings_back()} onClick={() => selectSettingsSection(app ? section : "general")} className={sheetButton} />
               )}
-              <span aria-hidden="true" className="truncate text-center text-body font-semibold">{home ? m.settings_title() : LABELS[section]()}</span>
+              <span aria-hidden="true" className="truncate text-center text-body font-semibold">{home ? m.settings_title() : app ? appName(app) : LABELS[section]()}</span>
             </header>
           ) : (
             <>
               <div className="absolute top-5 right-5 z-10">
                 <IconButton name="x" label={m.settings_close()} onClick={closeSettings} className="size-9 bg-surface" />
               </div>
-              <Side section={settingsCategoryOf(section)} />
+              <Side section={section} />
             </>
           )}
           <div
             id="settings-main"
-            key={section}
+            key={`${section}/${app ?? ""}`}
             className="min-h-0 min-w-0 overflow-y-auto overscroll-contain px-10 pb-10 max-[900px]:px-6 max-[600px]:px-4 max-[600px]:pb-[calc(1.5rem+var(--safe-bottom))]"
           >
             {home ? (
@@ -89,13 +91,13 @@ export function SettingsDialog() {
               </PhoneHome>
             ) : (
               <>
-                {parent && !phone && (
-                  <TextButton quiet onClick={() => selectSettingsSection(parent)} className="mt-8 -mb-6 ml-5 inline-flex items-center gap-1">
+                {app && !phone && (
+                  <TextButton quiet onClick={() => selectSettingsSection(section)} className="mt-8 -mb-6 ml-5 inline-flex items-center gap-1">
                     <Icon name="left" />
-                    {LABELS[parent]()}
+                    {LABELS[section]()}
                   </TextButton>
                 )}
-                {BODIES[section]()}
+                {app ? <AppPage name={app} /> : BODIES[section]()}
               </>
             )}
           </div>
@@ -105,18 +107,18 @@ export function SettingsDialog() {
   );
 }
 
-/** 哪几类有一项要处理：模型里有提供商缺密钥，连接里有服务器要登录或连不上，保险库里有打不开的，通用里记忆服务连不上或配置有提醒。 */
-function useSectionWarnings(): Record<SettingsCategory, boolean> {
+/** 哪几类有一项要处理：模型里有提供商缺密钥，连接里有应用要登录或连不上，保险库里有打不开的，通用里配置有提醒。 */
+function useSectionWarnings(): Record<SettingsSection, boolean> {
   const check = useConfigCheck();
   const models = useConfigModels();
   const mcp = useMcp();
-  const memory = useMemoryStatus();
   const vault = useVault();
   return {
-    general: memoryProblem(memory.data) === "down" || actionableIssues(check.data?.issues ?? []).length > 0,
+    general: actionableIssues(check.data?.issues ?? []).length > 0,
     models: !!models.data?.providers.some((p) => !p.key_set && !p.auth),
     vault: !!vault.data?.secrets.some((s) => s.sealed),
     connect: !!mcp.data?.servers.some((s) => s.enabled && (s.state === "needs_auth" || s.state === "failed")),
+    permissions: false,
   };
 }
 
@@ -137,7 +139,7 @@ function SectionRows() {
   ));
 }
 
-function Side({ section }: { section: SettingsCategory }) {
+function Side({ section }: { section: SettingsSection }) {
   const warnings = useSectionWarnings();
   return (
     <nav

@@ -31,6 +31,9 @@ pub struct BotPatch {
     pub card: Option<String>,
     pub accept_bot_messages: Option<bool>,
     pub bot_messages_per_day: Option<u32>,
+    /// 整份名单；空的 = 删掉这一项。
+    pub apps_off: Option<Vec<String>>,
+    pub skills_off: Option<Vec<String>>,
 }
 
 /// `{data}/bots/<slug>/bot.toml` 的磁盘结构。只有 `id`、`name`、`model` 必写，其余缺省即内置默认。
@@ -45,6 +48,11 @@ pub(super) struct BotFile {
     pub effort: Option<String>,
     pub tools: Option<Vec<String>>,
     pub skills: Option<Vec<String>>,
+    /// 不给它用的应用与 skill；缺省都能用。
+    #[serde(default)]
+    pub apps_off: Vec<String>,
+    #[serde(default)]
+    pub skills_off: Vec<String>,
     pub workspace: Option<PathBuf>,
     pub memory_scope: Option<String>,
     #[serde(default)]
@@ -90,6 +98,8 @@ impl BotFile {
                 .filter(|e| !e.as_str().is_empty()),
             tools: self.tools,
             skills: self.skills,
+            apps_off: self.apps_off,
+            skills_off: self.skills_off,
             workspace: self.workspace.map(|path| resolve(base, path)),
             memory_scope,
             memory: self.memory,
@@ -253,6 +263,8 @@ pub fn render_bot_toml(profile: &AgentProfile) -> String {
         let array: Array = skills.iter().map(String::as_str).collect();
         doc["skills"] = value(array);
     }
+    set_names(doc.as_table_mut(), "apps_off", &profile.apps_off);
+    set_names(doc.as_table_mut(), "skills_off", &profile.skills_off);
     if let Some(workspace) = &profile.workspace {
         doc["workspace"] = value(workspace.to_string_lossy().into_owned());
     }
@@ -400,6 +412,8 @@ pub fn create_bot_toml(
             .filter(|e| !e.as_str().is_empty()),
         tools: None,
         skills: None,
+        apps_off: Vec::new(),
+        skills_off: Vec::new(),
         workspace: None,
         memory_scope: None,
         memory: MemoryMode::Shared,
@@ -489,7 +503,27 @@ pub fn patch_bot_toml_text(toml_text: &str, patch: &BotPatch) -> Result<String, 
             table.insert("bot_messages_per_day", value(i64::from(per_day)));
         }
     }
+    if let Some(names) = &patch.apps_off {
+        set_names(table, "apps_off", names);
+    }
+    if let Some(names) = &patch.skills_off {
+        set_names(table, "skills_off", names);
+    }
     Ok(doc.to_string())
+}
+
+/// 写一份名单：去掉空的和重复的；一个都不剩就不写这一项。
+fn set_names(table: &mut toml_edit::Table, key: &str, names: &[String]) {
+    let names: std::collections::BTreeSet<&str> = names
+        .iter()
+        .map(|name| name.trim())
+        .filter(|name| !name.is_empty())
+        .collect();
+    if names.is_empty() {
+        table.remove(key);
+    } else {
+        table.insert(key, value(names.into_iter().collect::<Array>()));
+    }
 }
 
 /// 每天条数上限能设的最大值。
@@ -623,6 +657,8 @@ mod tests {
             effort: None,
             tools: None,
             skills: None,
+            apps_off: Vec::new(),
+            skills_off: Vec::new(),
             workspace: None,
             memory_scope: None,
             memory: MemoryMode::Shared,

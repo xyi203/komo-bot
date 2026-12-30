@@ -14,7 +14,6 @@ import type {
   SetSessionModelRequest,
   SubmitRunRequest,
   SubmitRunResponse,
-  SuggestionActReply,
   UploadAttachmentResponse,
 } from "@komo/protocol";
 import { get, post, put, request } from "./http";
@@ -44,8 +43,6 @@ export const searchSessions = (q: string, limit: number, signal?: AbortSignal) =
 export const fetchRunDiff = (run: string, index: number) => get<FileDiff>(`/v1/runs/${enc(run)}/changes/${index}`);
 
 // 写
-/** 这个会话下一轮用的模型与 effort（输入框的模型胶囊）。 */
-export const fetchSessionModel = (session: string) => get<SessionModel>(`/v1/sessions/${enc(session)}/model`);
 /** 改这个会话用的模型 / effort：给了才改，空串 = 回到 bot 的设置；下一轮起生效（在跑的这一轮不变）。 */
 export const putSessionModel = (session: string, body: SetSessionModelRequest) => put<SessionModel>(`/v1/sessions/${enc(session)}/model`, body);
 export const submitRun = (session: string, body: SubmitRunRequest) =>
@@ -57,7 +54,5 @@ export const uploadAttachment = (file: Blob, name?: string, signal?: AbortSignal
 export const answerIntervention = (handle: string, body: InterventionAnswerRequest) =>
   post<InterventionAnswerResponse>(`/v1/interventions/${enc(handle)}/answer`, body);
 export const cancelRun = (run: string) => post<CancelRunResponse>(`/v1/runs/${enc(run)}/cancel`);
-export const acceptSuggestion = (id: string) => post<SuggestionActReply>(`/v1/suggestions/${enc(id)}/accept`);
-export const dismissSuggestion = (id: string) => post<SuggestionActReply>(`/v1/suggestions/${enc(id)}/dismiss`);
 
 const enc = encodeURIComponent;

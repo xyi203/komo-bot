@@ -451,6 +451,11 @@ impl Projection {
             .and_then(|data| data.get("handle"))
             .and_then(Value::as_str)
             .map(str::to_owned);
+        let source = data
+            .and_then(|data| data.get("source"))
+            .and_then(Value::as_str)
+            .filter(|source| *source == "receipt")
+            .map(str::to_owned);
         // 等额度、换备用模型的那句说明（runtime `harness/{quota,fallback}.rs`）是这一轮中途说的，挂在那一轮下：网页把它排进
         // 过程，恢复后的回答才不会显示在它上面。别的投进来的话不属于任何一轮。
         let run = data
@@ -471,6 +476,7 @@ impl Projection {
                 origin,
                 task,
                 intervention,
+                source,
                 // 后台投进来的种类与来源（`types::reply`）：形状不对就当没有，照普通的一句话显示。
                 kind: data_field(data, "kind"),
                 from: data_field(data, "from"),
@@ -503,6 +509,7 @@ impl Projection {
                 origin: None,
                 task: None,
                 intervention: None,
+                source: None,
                 kind: None,
                 from: None,
                 receipt: None,

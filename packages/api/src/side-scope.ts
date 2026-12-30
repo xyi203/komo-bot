@@ -16,7 +16,6 @@ const LIVE_CHATS: SideKey = {
 const SESSIONS: SideKey = { queryKey: keys.sessions.all };
 const INTERVENTIONS: SideKey = { queryKey: keys.interventions };
 const MATTERS: SideKey = { queryKey: keys.matters };
-const AUTOMATIONS: SideKey = { queryKey: keys.automations };
 const JOBS: SideKey = { queryKey: keys.jobs };
 const ACTIVITY: SideKey = { queryKey: keys.activity };
 const WORKERS: SideKey = { queryKey: keys.workers };
@@ -34,7 +33,7 @@ export const SIDE_TALK: readonly SideKey[] = [BOT_LIST, LIVE_CHATS, SESSIONS];
  * 一个工具调用（或脚本里的一个子调用）做完：这一轮中途可能挂了监听、建了定时、派了 worker、改了事项。
  * 「等待中」角标、侧栏 worker 行、动态「追踪中」、派出的 worker（会话列表里的 kids）不等这一轮结束就重取。
  */
-export const SIDE_TOOL: readonly SideKey[] = [AUTOMATIONS, JOBS, WORKERS, ACTIVITY, BOT_ACTIVITY, MATTERS, SESSIONS];
+export const SIDE_TOOL: readonly SideKey[] = [JOBS, WORKERS, ACTIVITY, BOT_ACTIVITY, MATTERS, SESSIONS];
 
 /**
  * Run 的进展（`run.*`）：说话与工具两档的并集，再加介入（停住等你）。这些别处有各自的轮询，这里让当前会话
@@ -52,14 +51,15 @@ export function sideScope(type: string): readonly SideKey[] | undefined {
 
 /** 全局流断开又连上、游标续不上（`resync`）：侧栏、右栏、动态与回执全部重取。 */
 export const SIDE_ALL: readonly SideKey[] = [
-  BOT_LIST, LIVE_CHATS, SESSIONS, INTERVENTIONS, MATTERS, AUTOMATIONS, JOBS, ACTIVITY, WORKERS, BOT_ACTIVITY, RECEIPTS, RUN_RECORDS,
+  BOT_LIST, LIVE_CHATS, SESSIONS, INTERVENTIONS, MATTERS, JOBS, ACTIVITY, WORKERS, BOT_ACTIVITY, RECEIPTS, RUN_RECORDS,
 ];
 
 const GLOBAL_RUN: readonly SideKey[] = [BOT_LIST, LIVE_CHATS, SESSIONS, INTERVENTIONS, WORKERS, ACTIVITY, BOT_ACTIVITY, RECEIPTS, RUN_RECORDS];
 const GLOBAL_WORKERS: readonly SideKey[] = [WORKERS, ACTIVITY, BOT_ACTIVITY, RECEIPTS, SESSIONS];
 const GLOBAL_JOBS: readonly SideKey[] = [JOBS, ACTIVITY, MATTERS];
-const GLOBAL_AUTOMATIONS: readonly SideKey[] = [AUTOMATIONS, ACTIVITY, RECEIPTS, MATTERS];
-const GLOBAL_ITEMS: readonly SideKey[] = [MATTERS, ACTIVITY];
+const GLOBAL_AUTOMATIONS: readonly SideKey[] = [BOT_ACTIVITY, ACTIVITY, RECEIPTS, MATTERS];
+// 卡片有变化发的也是 `items`：活动里的卡片与 bot 列表的状态跟着重取
+const GLOBAL_ITEMS: readonly SideKey[] = [MATTERS, ACTIVITY, BOT_ACTIVITY, BOT_LIST];
 
 /**
  * 全局流的一帧要重取哪些（`kind` 见 `GlobalChange`）。Run 帧不连带监听 / 定时 / 事项：那几样各有自己的帧，

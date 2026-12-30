@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent, type MouseEvent } from "react";
 import { Icon } from "@/components/icon";
 import { ImageZoom } from "@/components/image-zoom";
 import { Spinner } from "@/components/spinner";
@@ -21,7 +21,7 @@ const MORPH_MS = 180;
  * 输入框（docs/web.md §5，2026-12-15 起两态，见 `expanded.ts`）：
  * - 窄屏没聚焦、没内容时是一行胶囊：左「+」、居中的占位、右边发送（在跑时是停止）；
  * - 聚焦或有内容时（桌面一直是）长成两行卡片：上面多行文字（随内容长高，到上限在框里滚），
- *   下面工具行：左边只有「+」，右边依次是模型胶囊（`model`，点开原地选这个会话的模型）与发送 / 停止。
+ *   下面工具行：左边「+」，右边发送 / 停止。
  * 图片与文件可粘贴或拖进来：先传给 Gateway，发送时把每个附件的那行说明拼在文字前面。
  * 有 Run 在跑时发送就是插话。没发出去的文字和附件按会话留着（`draft.ts`、`use-attachments.ts`）。
  * 两态共用同一组元素（只换 grid 区域），切换时文字框不重新挂载，焦点与输入法不丢。
@@ -29,7 +29,7 @@ const MORPH_MS = 180;
 export function Composer({
   sessionId,
   to,
-  model,
+  placeholder,
   disabled,
   archived,
   busy = false,
@@ -39,8 +39,8 @@ export function Composer({
   sessionId: string;
   /** 主对话里在跟谁说话，写进占位；支线、任务不写。 */
   to?: string;
-  /** 工具行里的模型胶囊（`ModelChip`）。 */
-  model?: ReactNode;
+  /** 换掉「和某某说话」的占位（输入框在答提问时）；归档的占位仍优先。 */
+  placeholder?: string;
   disabled: boolean;
   archived: boolean;
   /** 这段对话有 Run 在跑：框里没东西时发送键换成停止（有字照样发，算插话）。 */
@@ -86,11 +86,11 @@ export function Composer({
     animation.oncancel = done;
   });
 
-  // 焦点离开整块（文字框、按钮、模型菜单都算）才收回胶囊；菜单开着时焦点在 portal 里的 [role=menu]
+  // 焦点离开整块（文字框、按钮都算）才收回胶囊
   const onBlur = () => {
     window.setTimeout(() => {
       const active = document.activeElement;
-      if (active && (form.current?.contains(active) || active.closest('[role="menu"]'))) return;
+      if (active && form.current?.contains(active)) return;
       setFocused(false);
     }, 120);
   };
@@ -106,8 +106,7 @@ export function Composer({
     if (drafts.some((d) => d.state === "failed")) return showToast(m.composer_attach_blocked());
     // 说明在前、用户的话在后
     const body = [...drafts.map((d) => d.note ?? ""), text.trim() ? text : ""].filter(Boolean).join("\n");
-    // 模型与 effort 不跟着消息走：胶囊里选的已经存在会话上（`PUT /v1/sessions/{id}/model`）
-    onSend(body, {});
+    onSend(body, { attached: drafts.length > 0 });
     setText("");
     clear();
     if (area.current) area.current.style.height = "auto";
@@ -133,7 +132,6 @@ export function Composer({
   };
   const sendClass =
     "relative grid size-8 shrink-0 cursor-pointer place-items-center justify-self-end rounded-full bg-primary text-on-primary transition-[transform,opacity] hover:opacity-90 active:scale-95 max-[600px]:m-1.5 narrow:after:absolute narrow:after:-inset-1.5";
-  const fadeIn = "animate-[fade-in_180ms_cubic-bezier(0.16,1,0.3,1)]";
 
   return (
     <div className="shrink-0 px-8 pb-3 max-[600px]:px-3 narrow:pb-[max(0.5rem,var(--safe-bottom))]">
@@ -153,8 +151,8 @@ export function Composer({
       >
         {drafts.length > 0 && <DraftList drafts={drafts} onRemove={remove} />}
         <div
-          className={cn("grid items-center", expanded ? "grid-cols-[auto_minmax(0,1fr)_auto_auto]" : narrow ? "grid-cols-[auto_minmax(0,1fr)_auto]" : "grid-cols-[auto_minmax(0,1fr)_auto_auto] gap-x-1")}
-          style={{ gridTemplateAreas: expanded ? '"text text text text" "plus gap model send"' : narrow ? '"plus text send"' : '"plus text model send"' }}
+          className={cn("grid grid-cols-[auto_minmax(0,1fr)_auto] items-center", !expanded && !narrow && "gap-x-1")}
+          style={{ gridTemplateAreas: expanded ? '"text text text" "plus . send"' : '"plus text send"' }}
         >
           <input
             ref={picker}
@@ -187,7 +185,7 @@ export function Composer({
             rows={1}
             value={text}
             disabled={disabled}
-            placeholder={archived ? m.composer_archived() : to ? m.composer_talk_to({ name: to }) : m.chat_message()}
+            placeholder={archived ? m.composer_archived() : (placeholder ?? (to ? m.composer_talk_to({ name: to }) : m.chat_message()))}
             onChange={(event) => {
               setText(event.target.value);
               event.target.style.height = "auto";
@@ -204,11 +202,6 @@ export function Composer({
               expanded ? "px-2.5 pt-1.5 pb-2 max-[600px]:pt-2.5" : "px-1.5 py-1.5 max-[600px]:min-h-11 max-[600px]:py-3",
             )}
           />
-          {(expanded || !narrow) && model && (
-            <div className={cn("flex min-w-0 items-center justify-end pr-1", narrow && fadeIn)} style={{ gridArea: "model" }}>
-              {model}
-            </div>
-          )}
           {busy && onStop && !text.trim() && drafts.length === 0 ? (
             <button type="button" aria-label={m.composer_stop()} title={m.composer_stop()} onMouseDown={keepFocus} onClick={onStop} style={{ gridArea: "send" }} className={sendClass}>
               <span aria-hidden="true" className="size-2.5 rounded-[2px] bg-current" />

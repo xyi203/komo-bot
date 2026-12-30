@@ -13,7 +13,7 @@
 //! | 9 装配 | `app`、`boot`、`reload`、`config_ops`、`runtime`（钩子、后台循环、编排、装配） |
 //! | 7 | `activity`（动态与用量的只读聚合） |
 //! | 6 | `bot` |
-//! | 5 | `item`（事项的业务操作） |
+//! | 5 | `item`（事项的业务操作）、`card`（等用户点的卡片） |
 //! | 4 | `memory` |
 //! | 3 | `automation`（含内置的主动看看、每日整理） |
 //! | 2 | `worker` |
@@ -31,6 +31,7 @@ pub mod boot;
 pub mod bot;
 pub mod bot_files;
 pub mod builtin_jobs;
+pub mod card;
 pub mod chat;
 pub mod config;
 pub mod config_ops;

@@ -565,7 +565,7 @@ async fn a_rejected_token_asks_for_login_and_the_next_login_reconnects() {
     assert!(
         results
             .last()
-            .is_some_and(|text| text.contains("secure 要登录")),
+            .is_some_and(|text| text.contains("「连接 Secure」的卡片")),
         "{results:?}"
     );
     assert_eq!(secure.calls(), "");

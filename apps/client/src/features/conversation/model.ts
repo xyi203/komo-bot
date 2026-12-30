@@ -2,18 +2,16 @@ import type { NestedCallView } from "@komo/protocol";
 import type { WireEvent } from "@komo/protocol";
 import type { ReplyCard, ReplyFrom, ReplyKind, ReplyReceipt } from "@komo/protocol";
 import {
-  injectedUses,
   payload,
   thinkingOf,
   cutAt,
   type AssistantPayload,
-  type MemoryUse,
   type RunPayload,
   type ToolCallPayload,
   type ToolResultPayload,
 } from "./events.ts";
 
-// 会话正文 = 事件流的 fold：一轮 = 一条 Run，用户的话在上，过程（召回、过程中的说明、工具调用、插话）
+// 会话正文 = 事件流的 fold：一轮 = 一条 Run，用户的话在上，过程（过程中的说明、工具调用、插话）
 // 收进"用时"那一行，最终回答在下。纯函数，输入是已按 seq 排好的事件，输出每次重算（刷新即重建）。
 
 export type CallStatus = "planned" | "running" | "completed" | "failed" | "uncertain";
@@ -39,7 +37,6 @@ export interface Call {
 
 export type ProcessItem =
   | { kind: "steer"; id: string; text: string; at: string }
-  | { kind: "recall"; id: string; uses: MemoryUse[] }
   | { kind: "text"; id: string; text: string }
   | { kind: "think"; id: string; text: string; /** 推理在 lean 页里被截短：展开时按这条事件取全文。 */ cut?: string }
   | { kind: "tools"; id: string; calls: Call[] };
@@ -56,7 +53,6 @@ export interface Turn {
   start: string;
   end: string | null;
   status: TurnStatus;
-  recall: MemoryUse[];
   reason?: string;
 }
 
@@ -70,6 +66,8 @@ export type Item =
       text: string;
       at: string;
       intervention?: string;
+      /** `receipt`：卡片处理完记下的一行。 */
+      source?: string;
       /** 后台工作投进来的种类（docs/redesign-product.md §4.2）：回执、卡、定时结果；普通的话没有。 */
       reply?: ReplyKind;
       from?: ReplyFrom;
@@ -85,8 +83,6 @@ export interface View {
   /** 还没进终态的 Run。 */
   runs: Map<string, { since: string; waiting: boolean }>;
   stats: { output: number; input: number; cache: number; steps: number };
-  /** 最近一次 `memory.injected` 带上的记忆（右栏"带上的记忆"）；那一次什么都没带就是空。 */
-  recall: MemoryUse[];
 }
 
 export function foldEvents(events: readonly WireEvent[], liveNested?: Readonly<Record<string, NestedCallView[]>>): View {
@@ -96,7 +92,6 @@ export function foldEvents(events: readonly WireEvent[], liveNested?: Readonly<R
     calls: new Map(),
     runs: new Map(),
     stats: { output: 0, input: 0, cache: 0, steps: 0 },
-    recall: [],
   };
   for (const event of events) apply(view, event);
   if (liveNested) {
@@ -122,7 +117,6 @@ function turnOf(view: View, event: WireEvent): Turn | null {
       start: event.at,
       end: null,
       status: "queued",
-      recall: [],
     };
     view.turns.set(event.run_id, turn);
     view.items.push(turn);
@@ -143,8 +137,9 @@ function apply(view: View, event: WireEvent): void {
     case "line.reply": {
       // Router 时代的展示消息，现在是 Komo 往对话里投一句话的载体（docs/redesign.md §2.1）；
       // 停住的运行的提问带 `intervention`（介入句柄），这句话下面放答复按钮
-      const { text = "", intervention, kind: reply, from, receipt, card } = payload<{
+      const { text = "", source, intervention, kind: reply, from, receipt, card } = payload<{
         text: string;
+        source?: string;
         intervention?: string;
         kind?: ReplyKind;
         from?: ReplyFrom;
@@ -154,21 +149,12 @@ function apply(view: View, event: WireEvent): void {
       if (!text.trim()) break;
       // 挂在某一轮下的（额度用完的说明）按时间排进这一轮的过程，恢复后的回答在它下面
       if (turn) turn.process.push({ kind: "text", id: event.event_id, text });
-      else view.items.push({ kind: "reply", id: event.event_id, text, at: event.at, intervention, reply, from, receipt, card });
+      else view.items.push({ kind: "reply", id: event.event_id, text, at: event.at, source, intervention, reply, from, receipt, card });
       break;
     }
     case "host.note":
       // 宿主附注（meter 等）只给模型与轨迹看，对话正文不渲染。
       break;
-    case "memory.injected": {
-      const uses = injectedUses(event);
-      view.recall = uses;
-      if (turn && uses.length) {
-        turn.recall = uses;
-        turn.process.unshift({ kind: "recall", id: event.event_id, uses });
-      }
-      break;
-    }
     case "message.assistant": {
       const d = payload<AssistantPayload>(event);
       view.stats.output += d.output_tokens ?? 0;

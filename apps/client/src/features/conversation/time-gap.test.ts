@@ -4,7 +4,7 @@ import type { Item, Turn } from "./model.ts";
 import { timeDividers } from "./time-gap.ts";
 
 const turn = (id: string, start: string, end: string, rest: Partial<Turn> = {}): Turn => ({
-  kind: "turn", id, run: id, users: [{ text: "hi", at: start }], process: [], answer: { id: `${id}-a`, text: "ok", at: end }, start, end, status: "done", recall: [], ...rest,
+  kind: "turn", id, run: id, users: [{ text: "hi", at: start }], process: [], answer: { id: `${id}-a`, text: "ok", at: end }, start, end, status: "done", ...rest,
 });
 const at = (clock: string) => `2026-12-26T${clock}:00Z`;
 

@@ -25,6 +25,7 @@ use komo_kernel::durable::{
     EntryRecord, Message, ScanOrder, SessionCursor, SessionKind, SessionLifecycle, SessionRecord,
 };
 use komo_kernel::protocol::http::{ChatListResponse, ChatRow};
+use komo_kernel::types::chat::is_silent_reply;
 use komo_kernel::types::ids::SessionId;
 use komo_runtime::durable::harness::{Harness, is_trigger_input};
 
@@ -86,7 +87,8 @@ fn words(entry: &EntryRecord) -> Option<String> {
                         })
                         .collect::<Vec<_>>()
                         .join("\n");
-                    (!text.trim().is_empty()).then_some(text)
+                    // 静默的一轮没说话：NO_REPLY 不是最后一句
+                    (!text.trim().is_empty() && !is_silent_reply(&text)).then_some(text)
                 }
                 _ => None,
             });

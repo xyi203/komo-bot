@@ -421,6 +421,9 @@ pub struct LineReply {
     /// 这句话是停住的运行投进对话的提问：那条介入的句柄（`/v1/interventions/{handle}`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intervention: Option<String>,
+    /// `receipt`：用户在卡片上处理完一件事留下的一行，界面画成一行小字。别的来源不带。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     /// 消息种类（`docs/redesign-product.md` §4.2）：回执、卡片、定时结果；普通的一句话为空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<crate::types::reply::ReplyKind>,

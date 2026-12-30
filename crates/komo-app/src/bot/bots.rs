@@ -56,14 +56,14 @@ fn status_of(needs_you: u32, asks: u32, running: bool) -> BotStatus {
     }
 }
 
-/// 还排着的 automation，按 bot 分好（已触发、已取消、暂停、结束的不在里面）。
+/// 还排着的 automation，按 bot 分好（暂停的也在，没有下一次；已触发、已取消、结束的不在里面）。
 async fn automations_by_bot(
     bots: &Bots,
     default: &str,
 ) -> OperationResult<HashMap<String, Vec<AutomationSummary>>> {
     let mut out: HashMap<String, Vec<AutomationSummary>> = HashMap::new();
     for summary in crate::automation::summaries(&bots.automations, false).await? {
-        if !matches!(summary.state.as_str(), "pending" | "active") {
+        if !matches!(summary.state.as_str(), "pending" | "active" | "paused") {
             continue;
         }
         // 归属在清单行里已经算好（`automations::owner`）。
@@ -86,7 +86,7 @@ fn next_of(by_bot: &HashMap<String, Vec<AutomationSummary>>) -> HashMap<String, 
         .collect()
 }
 
-/// 各 bot 名下未答的 `item comment --ask` 条数：提问的会话归哪个 bot（读不出会话的算默认 bot）。
+/// 各 bot 名下等用户的条数：没点的卡片，加未答的 `item comment --ask`。提问的会话归哪个 bot（读不出会话的算默认 bot）。
 async fn asks_by_bot(
     bots: &Bots,
     core: &DurableCore,
@@ -107,6 +107,10 @@ async fn asks_by_bot(
             default,
         )
         .await;
+        *out.entry(bot).or_default() += 1;
+    }
+    for card in bots.cards.open().await? {
+        let bot = bot_of_session(core, Some(card.session.as_str()), default).await;
         *out.entry(bot).or_default() += 1;
     }
     Ok(out)
@@ -339,6 +343,8 @@ pub(crate) async fn update(
         card: request.card,
         accept_bot_messages: request.accept_bot_messages,
         bot_messages_per_day: request.bot_messages_per_day,
+        apps_off: request.apps_off,
+        skills_off: request.skills_off,
     };
     let id_owned = id.to_owned();
     run_bot_edit(bots, |_, snapshot| {
@@ -424,6 +430,8 @@ pub(crate) async fn detail(bots: &Bots, id: &str) -> OperationResult<BotDetail> 
         card: profile.peers.card.clone(),
         accept_bot_messages: profile.peers.accept,
         bot_messages_per_day: profile.peers.per_day,
+        apps_off: profile.apps_off.clone(),
+        skills_off: profile.skills_off.clone(),
     })
 }
 
@@ -452,6 +460,13 @@ pub(crate) async fn activity(bots: &Bots, id: &str) -> OperationResult<BotActivi
             == id
         {
             asks.push(ask);
+        }
+    }
+
+    let mut cards = Vec::new();
+    for card in bots.cards.open().await? {
+        if bot_of_session(core, Some(card.session.as_str()), &default).await == id {
+            cards.push(card);
         }
     }
 
@@ -489,12 +504,13 @@ pub(crate) async fn activity(bots: &Bots, id: &str) -> OperationResult<BotActivi
         .await?
         .remove(id)
         .unwrap_or_default();
-    automations.sort_by_key(|summary| summary.next);
+    automations.sort_by_key(|summary| (summary.next.is_none(), summary.next));
     let archived = core
         .archived_count_of(id, &default, usize::MAX, ARCHIVED_SHOWN)
         .await?;
     Ok(BotActivity {
         asks,
+        cards,
         interventions,
         workers,
         automations,

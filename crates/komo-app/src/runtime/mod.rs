@@ -16,6 +16,7 @@
 //! | `orchestration` | `OrchestrationHooks`：`check_effort`、契约段、后台作业委托 `JobRunner` | W1b |
 //! | `bot_tools` | Bot 操作 Komo 自己的工具：`memory` / `item` / `task` / `context` | — |
 //! | `changes` | 一轮改了哪些文件（工具包装与 `App::changes`） | — |
+//! | `guard` | 先问再做：工具执行前后接上 `card` 的卡片 | — |
 //! | `vault` | `bash` 按名字拿保险库密钥的那一头（`docs/vault.md`） | — |
 //! | **`background`** | Durable 模式的后台循环 | W0b（W2b/W3 往里加） |
 //! | `background::jobs` | `JobRunner`：转后台命令与让出脚本的进程、泵、停、遗留进程核对 | W2c |
@@ -31,6 +32,7 @@ pub mod assemble;
 pub mod background;
 pub(crate) mod bot_tools;
 pub mod changes;
+pub(crate) mod guard;
 pub mod hooks;
 pub mod orchestration;
 pub(crate) mod vault;

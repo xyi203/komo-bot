@@ -25,7 +25,7 @@ export function ReplyView({
   const { interventions } = useConversation();
   const open = intervention ? interventions.find((item) => item.handle === intervention) : undefined;
   // 回执：一行小字（来源 + 计数 + 详情 / 撤销），正文只给旧客户端与模型看；整理记忆同一次提的建议挂在下面（一条消息）
-  if (item?.reply === "receipt" && (item.receipt?.type === "tidy_up" || item.receipt?.type === "soul")) {
+  if (item?.reply === "receipt" && item.receipt?.type === "tidy_up") {
     const card = suggestionsCardOf(item);
     return (
       <section className={card ? "mb-5" : "mb-4"}>

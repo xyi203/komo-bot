@@ -41,8 +41,8 @@ fn only(mut changes: Vec<RunMemoryChanges>, runs: Option<&[&str]>) -> Vec<RunMem
     changes
 }
 
-/// 用户在对话之外改了 `SOUL.md`（网页编辑或终端 `memory.write`，不在任何一轮里）：在这个 bot 的主会话里放一行「改了身份说明」回执，
-/// 带对比与撤销（`ReplyReceipt::Soul`）。只给人看、不推送；投不进去只记日志。
+/// 用户在对话之外改了 `SOUL.md`（网页编辑或终端 `memory.write`，不在任何一轮里）：在这个 bot 的主会话里记一条「改了身份说明」
+/// （`ReplyReceipt::Soul`，带改前改后两版）。只给 bot 看，网页不画、不推送；投不进去只记日志。
 pub(crate) async fn say_soul_changed(
     memories: &Memories,
     bot: &str,

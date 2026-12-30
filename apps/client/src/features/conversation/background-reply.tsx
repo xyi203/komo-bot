@@ -71,8 +71,7 @@ export function SuggestionsCardView({ card, titled = false }: { card: Extract<Re
 }
 
 /** 整理记忆的回执：一行「新记 2 条 · 归档 1 条」（只写不是 0 的），「详情」逐份看对比，「撤销」恢复整理前那一版；之后又改过就报冲突。 */
-/** 整理记忆的回执与「改了身份说明」（用户在网页 / 终端改 SOUL.md）的回执：同一套看对比、撤销（恢复改前那版，之后又改过就报冲突、不动）。 */
-export function TidyReceiptView({ receipt }: { receipt: ReplyReceipt }) {
+export function TidyReceiptView({ receipt }: { receipt: Extract<ReplyReceipt, { type: "tidy_up" }> }) {
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [state, setState] = useState<"idle" | "busy" | "done">("idle");
@@ -100,15 +99,12 @@ export function TidyReceiptView({ receipt }: { receipt: ReplyReceipt }) {
     void queryClient.invalidateQueries({ queryKey: keys.docs(receipt.bot) });
   };
   const parts: string[] = [];
-  if (receipt.type === "soul") parts.push(m.rcpt_soul());
-  else {
-    // 只写不是 0 的项；一项都没有（只去掉了几行之类）就说整理过了
-    if (receipt.learned) parts.push(m.bg_tidy_learned({ count: receipt.learned }));
-    if (receipt.merged) parts.push(m.bg_tidy_merged({ count: receipt.merged }));
-    if (receipt.filed) parts.push(m.bg_tidy_filed({ count: receipt.filed }));
-    if (receipt.archived) parts.push(m.bg_tidy_archived({ count: receipt.archived }));
-    if (parts.length === 0) parts.push(m.bg_tidy_done());
-  }
+  // 只写不是 0 的项；一项都没有（只去掉了几行之类）就说整理过了
+  if (receipt.learned) parts.push(m.bg_tidy_learned({ count: receipt.learned }));
+  if (receipt.merged) parts.push(m.bg_tidy_merged({ count: receipt.merged }));
+  if (receipt.filed) parts.push(m.bg_tidy_filed({ count: receipt.filed }));
+  if (receipt.archived) parts.push(m.bg_tidy_archived({ count: receipt.archived }));
+  if (parts.length === 0) parts.push(m.bg_tidy_done());
   return (
     <div className="mt-1 text-label text-muted">
       <span>{parts.join(" · ")}</span>

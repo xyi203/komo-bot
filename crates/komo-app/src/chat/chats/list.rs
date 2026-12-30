@@ -31,6 +31,7 @@ use komo_runtime::durable::harness::{Harness, is_trigger_input};
 use super::super::interventions::FaultIndex;
 use super::super::sessions::tree::content_text;
 use super::super::sessions::{SessionError, time_of};
+use super::say::SaySource;
 use super::{Route, is_channel_session};
 use crate::durable::DurableCore;
 
@@ -59,7 +60,9 @@ fn words(entry: &EntryRecord) -> Option<String> {
     if kind == MAIN_REPLY_ENTRY {
         return entry
             .data
-            .as_ref()?
+            .as_ref()
+            // 用户自己改动的记录，对话里不画，也不算一句话。
+            .filter(|data| data["source"] != SaySource::Quiet.as_str())?
             .get("text")?
             .as_str()
             .map(str::to_owned)

@@ -7,14 +7,14 @@ import type { Item } from "./model";
 export type SuggestionsCard = Extract<ReplyCard, { type: "suggestions" }>;
 
 /**
- * 这条投进来的话在对话里画成的建议卡（reply.tsx 按它画）：整理记忆 / 改身份说明的回执下面挂的那张，或主动看看投进来的建议卡。
+ * 这条投进来的话在对话里画成的建议卡（reply.tsx 按它画）：整理记忆的回执下面挂的那张，或主动看看投进来的建议卡。
  * 别的种类即使带了 card 也不画，所以不算承载。
  */
 export function suggestionsCardOf(item: Extract<Item, { kind: "reply" }>): SuggestionsCard | undefined {
   const card = item.card;
   if (card?.type !== "suggestions") return undefined;
   if (item.reply === "card") return card;
-  if (item.reply === "receipt" && (item.receipt?.type === "tidy_up" || item.receipt?.type === "soul")) return card;
+  if (item.reply === "receipt" && item.receipt?.type === "tidy_up") return card;
   return undefined;
 }
 

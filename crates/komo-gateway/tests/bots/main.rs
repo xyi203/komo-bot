@@ -1264,7 +1264,7 @@ async fn deleting_a_bot_moves_its_directory_aside_and_closes_its_sessions() {
 
 mod conversations;
 
-/// 网页上改 `SOUL.md`：主会话里出一行「改了身份说明」回执（from → to 两版，撤销就是恢复 from）。
+/// 网页上改 `SOUL.md`：主会话里记一条「改了身份说明」（from → to 两版，撤销就是恢复 from），网页不画，也不算最后一句话。
 #[tokio::test]
 async fn editing_the_soul_on_the_web_leaves_a_receipt_in_the_main_chat() {
     use komo_kernel::events::EventPayload;
@@ -1309,6 +1309,8 @@ async fn editing_the_soul_on_the_web_leaves_a_receipt_in_the_main_chat() {
         (documents[0].from_revision, documents[0].to_revision),
         (1, 2)
     );
+    let (_, bots) = gateway.get_json("/v1/bots").await;
+    assert_eq!(bots["bots"][0]["last_message"], "", "{bots}");
 
     // 撤销 = 恢复第 1 版，带期望 revision；之后又改过就 409、不动。
     let (status, body) = gateway

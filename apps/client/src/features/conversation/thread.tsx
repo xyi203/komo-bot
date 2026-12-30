@@ -23,7 +23,7 @@ import { TurnView } from "./turn";
 import { TimeDivider } from "./bubble";
 import { timeDividers } from "./time-gap";
 import { Said } from "./said";
-import { hasSomethingToShow } from "./visible";
+import { hasSomethingToShow, isOwnerEdit } from "./visible";
 import { liveLayout, type KnownQueued } from "./queue";
 
 /** 给模型看的唤醒提示：对话里不画。用户对提问的答复、别的 bot 的来信也从唤醒来，那是要画的。 */
@@ -70,11 +70,11 @@ export function Thread({
   // 最后一条 Komo 的话（一轮的回复或投进来的话）：它下面的工具常显
   const { memoryChanges } = useConversation();
   const { items: all, byRun, workers } = useMemo(() => chatItems(view, receipts), [view, receipts]);
-  // 没有东西可画的（唤醒提示、没话要说的一轮、上下文压缩）先去掉，时间也就不会孤零零地留着
+  // 没有东西可画的（唤醒提示、没话要说的一轮、上下文压缩、用户自己改身份说明的记录）先去掉，时间也就不会孤零零地留着
   const items = useMemo(
     () =>
       all.filter((item) =>
-        item.kind === "turn" ? hasSomethingToShow(item, byRun.has(item.run) || memoryChanges.has(item.run), isPrompt) : item.kind === "user" ? !isPrompt(item.text) : item.kind !== "note",
+        item.kind === "turn" ? hasSomethingToShow(item, byRun.has(item.run) || memoryChanges.has(item.run), isPrompt) : item.kind === "user" ? !isPrompt(item.text) : item.kind !== "note" && !isOwnerEdit(item),
       ),
     [all, byRun, memoryChanges],
   );

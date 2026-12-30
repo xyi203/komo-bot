@@ -27,7 +27,7 @@ export interface PushPayload {
   body: string;
   url: string;
   tag?: string;
-  /** Item 的提问（`komo item ask`）：选项做成通知按钮，点一个就 `POST /v1/matters/{matter}/answer`。 */
+  /** Item 的提问（`item.ask`）：选项做成通知按钮，点一个就 `POST /v1/matters/{matter}/answer`。 */
   question?: PushQuestion;
 }
 

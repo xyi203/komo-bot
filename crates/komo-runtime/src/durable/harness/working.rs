@@ -129,7 +129,7 @@ pub(super) fn checkpoint(
         }),
     );
     lines.push(format!(
-        "[komo] 已做 {} 轮。如果还有后续步骤，用 komo context working --write 更新目标、约束、已验证事实和下一步。facts 只逐字引用成功的工具结果。",
+        "[komo] 已做 {} 轮。如果还有后续步骤，用 tools.context 的 notes 更新目标、约束、已验证事实和下一步。facts 只逐字引用成功的工具结果。",
         run.rounds
     ));
 }

@@ -28,7 +28,7 @@ pub mod tool_output;
 pub mod vault;
 
 pub use db::{Db, DbOptions, RetryConfig};
-pub use repos::auth::{AuthKind, AuthSessionRecord, NewAuthSession, TursoAuthRepo};
+pub use repos::auth::{AuthSessionRecord, NewAuthSession, TursoAuthRepo};
 pub use repos::automation::{
     AuxBotRewriteCounts, TursoAutomationRepo, migrate_schedules_into_automations,
     rewrite_bot_ids_in_aux_db,

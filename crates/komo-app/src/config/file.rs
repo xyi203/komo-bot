@@ -612,7 +612,7 @@ impl Sources {
         paths
     }
 
-    /// 存在的那些文件的 mtime——`komo doctor` 与 `changed_since` 比的就是它（§3）。
+    /// 存在的那些文件的 mtime——`changed_since` 比的就是它（§3）。
     pub fn stamps(&self) -> Vec<SourceFile> {
         self.all()
             .into_iter()

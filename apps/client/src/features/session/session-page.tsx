@@ -23,7 +23,6 @@ import { BotPanel } from "@/features/bots/bot-panel";
 import { closeBotPanel, openBotPanel, toggleBotPanel, useBotPanelOpen } from "@/features/bots/bot-panel-store";
 import { userBubble } from "@/features/bots/face";
 import { rememberChat } from "@/features/bots/last-chat";
-import { BrowserPane, desktopBrowser, useBrowserOpen } from "@/features/browser/browser-pane";
 import { Composer } from "@/features/composer/composer";
 import { useSend } from "@/features/composer/use-send";
 import { ConversationProvider, type ConversationContext, type ProcessTab } from "@/features/conversation/context";
@@ -40,7 +39,6 @@ import { workerTitle, type WorkerTone } from "@/features/sessions/worker";
 import { useTraceUi } from "@/features/trace/state";
 import { errorText } from "@/lib/errors";
 import { setStreamStatus } from "@/lib/stream-status";
-import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 import { ChatLayout, SkeletonThread } from "./chat-layout";
 import { SessionHero } from "./session-hero";
@@ -92,9 +90,6 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
     if (botId) prefetchSuggestions(queryClient, botId);
   }, [queryClient, sessionId, botId]);
   const trace = useTraceUi();
-  const browserApi = desktopBrowser();
-  const [browserOpen, setBrowserOpen] = useBrowserOpen();
-  const showBrowser = !!browserApi && browserOpen;
 
   const listed = sessions.data?.find((s) => s.session === sessionId);
   const detail = useQuery({
@@ -271,18 +266,8 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
               <IconButton name="more" label={m.bot_panel_open()} aria-expanded={botPanelShown} onClick={onBotName} className="hidden bg-float text-text shadow-ring-control narrow:grid narrow:size-11 narrow:after:inset-0" />
             )}
             {menuTarget && <SessionMenu target={menuTarget} onGone={leave} onSteps={lastRun ? showSteps : undefined} />}
-            {browserApi && (
-              <IconButton
-                name="globe"
-                label={showBrowser ? m.browser_close() : m.browser_title()}
-                aria-pressed={showBrowser}
-                onClick={() => setBrowserOpen(!showBrowser)}
-                className={cn("narrow:size-11 narrow:after:inset-0", showBrowser && "bg-active text-text")}
-              />
-            )}
           </>
         }
-        aside={showBrowser && browserApi ? <BrowserPane api={browserApi} sessionId={sessionId} onClose={() => setBrowserOpen(false)} /> : undefined}
         panel={
           panel && view && events ? (
             <ProcessPanel

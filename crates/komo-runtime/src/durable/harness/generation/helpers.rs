@@ -119,7 +119,7 @@ pub(super) fn nudge_text(count: usize, tool: &str, repeated_error: bool) -> Stri
         format!("用完全相同的参数调用 `{tool}`")
     };
     format!(
-        "[komo] 你已经连续 {count} 次{reason}。请核对结果是否有变化。若在等条件满足，可用 komo automation create --every 5m --precheck '<命令>' --once 登记条件等待；否则换个办法，或者说明卡在哪里、需要什么。"
+        "[komo] 你已经连续 {count} 次{reason}。请核对结果是否有变化。若在等条件满足，可用 tools.task 的 schedule（every、precheck、once: true）登记条件等待；否则换个办法，或者说明卡在哪里、需要什么。"
     )
 }
 

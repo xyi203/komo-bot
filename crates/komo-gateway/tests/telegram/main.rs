@@ -16,7 +16,7 @@ use komo_gateway::service::test_support::harness::{
     DEFAULT_ENV, FakeLlm, Gw, Home, call_round, config_toml, text_round,
 };
 use komo_kernel::traits::Tool;
-use komo_kernel::types::ids::SessionId;
+use komo_kernel::types::ids::{ItemId, SessionId};
 use serde_json::{Value, json};
 
 const TOKEN: &str = "test-token";
@@ -427,16 +427,13 @@ async fn replying_to_a_question_card_answers_it() {
         .await
         .run;
     gate.wait_entered(1).await;
-    let (status, asked) = gw
-        .post(
-            &format!("/v1/matters/{id}/ask"),
-            json!({
-                "session": session, "run": run, "request_key": "q-1",
-                "question": "要不要回滚？", "options": ["回滚", "再等等"],
-            }),
-        )
-        .await;
-    assert_eq!(status, 200, "{asked}");
+    let request = json!({
+        "session": session, "run": run, "request_key": "q-1",
+        "question": "要不要回滚？", "options": ["回滚", "再等等"],
+    });
+    let request = serde_json::from_value(request).unwrap();
+    let items = gw.state().item_ops();
+    items.ask(ItemId::from_raw(&id), request).await.unwrap();
     gate.release();
 
     let card = bot.sent_id("要不要回滚？").await;

@@ -16,7 +16,8 @@ Komo 是 Rust 个人 Agent 框架。`CLAUDE.md` 是本文件的符号链接，�
 | Bot、对话、事项、Worker、自动化、记忆、活动、配置、Agent 策略 | `komo-app/src/` 下对应模块。通过 `komo-app/src/runtime/` 的 hook 和装配代码接入执行引擎 |
 | HTTP、SSE、鉴权、静态资源、Telegram、推送 | `komo-gateway`。handler 解析请求、调用 App、转换响应。App 返回 `OperationError`，Gateway 映射为 `ApiFailure` |
 | 模型适配、工具执行、存储实现 | 分别在 `komo-llm`、`komo-tools`、`komo-store` |
-| CLI 与界面 | `komo` 做命令分发，`komo-client` 负责 HTTP/SSE 与命令输出。网页、桌面壳、iPhone 壳和安卓壳在 `apps/client/`、`apps/desktop/`、`apps/ios/`、`apps/android/` |
+| Bot 操作 Komo 自己 | `komo-app/src/runtime/bot_tools/` 的四个工具：`memory`、`item`、`task`、`context`。只做参数转换，规则留在业务模块。新能力优先加成其中一个的动作，不加 `komo` 子命令 |
+| 启动与界面 | `komo` 只有 `komo gateway` 的起停。网页、iPhone 壳和安卓壳在 `apps/client/`、`apps/ios/`、`apps/android/` |
 | Task 调度、Agent Loop、检查点、重试与恢复 | `komo-runtime`。保持执行、提交和恢复语义一致 |
 | 共享值类型、Task 状态机、上下文推导、存储契约、跨端协议 | `komo-kernel`。协议在 `src/protocol/`，只改展示时先检查客户端能否用已有字段完成 |
 
@@ -27,7 +28,7 @@ Komo 是 Rust 个人 Agent 框架。`CLAUDE.md` 是本文件的符号链接，�
 
 箭头表示左侧依赖右侧。完整依赖见各 crate 的 `Cargo.toml`。
 
-- `gateway → app → runtime → tools → llm → kernel`，另有 `app → store → kernel` 和 `client → kernel`。
+- `gateway → app → runtime → tools → llm → kernel`，另有 `app → store → kernel`。
 - Kernel 无 I/O、无 tokio，`lib.rs` 只声明模块。Runtime 不依赖 App，仅在测试中依赖 Store。
 - 只有 Store 接触 toasty / turso。App 不依赖 Gateway、axum、ring 或 flate2。接入层负责把业务通知渲染成渠道消息。
 - 子系统只取所需资源，默认用 `pub(crate)`。有独立依赖、编译或复用需求时才新增 crate。
@@ -39,7 +40,7 @@ Komo 是 Rust 个人 Agent 框架。`CLAUDE.md` 是本文件的符号链接，�
 
 ### 状态与恢复（§6、§8，`docs/storage-durable.md` §5）
 
-- 生产环境只有 Gateway 进程打开状态。CLI 和网页走 HTTP/SSE。会话内容、执行状态和生命周期以 `durable.db` 为准。
+- 生产环境只有 Gateway 进程打开状态。网页走 HTTP/SSE。会话内容、执行状态和生命周期以 `durable.db` 为准。
   `events.jsonl` 只用于导出。不读取旧 `state.db*`、旧会话日志或遥测来恢复状态。
 - Entry 不可变。取消、插话、压缩、衰减都追加记录。用 `edits` 改模型视图，用 `head` 改上下文起点。
 - 一条提交线，一次提交一个事务，提交前不可见。提交闭包内不等待模型、子进程、文件或用户。存储错误使整条提交线失败。
@@ -58,9 +59,9 @@ Komo 是 Rust 个人 Agent 框架。`CLAUDE.md` 是本文件的符号链接，�
 ### 工具、模型与配置（§3、§4、§7、§8.3）
 
 - 模型只看到 `codemode`。djs 在可终止的 `komo __codemode-worker` 子进程中执行，外部 I/O 走 `tools.*`。
-  编排走 `komo` 子命令。`edit` 禁写数据目录下的会话、数据库、运行时状态和密钥文件。此限制不隔离 bash。
+  编排走 `memory` / `item` / `task` / `context` 四个工具。`edit` 禁写数据目录下的会话、数据库、运行时状态和密钥文件。此限制不隔离 bash。
 - 工具通过能力检查和 `prepare` 后按 `ExecutionPlan` 执行。保留 `docs/confirm.md` 的无人值守规则：
-  触发器启动的 Run 拒绝 `outward` 工具，引导使用 `komo item comment --ask`。用户答复唤醒新的有人值守 Run。
+  触发器启动的 Run 拒绝 `outward` 工具，引导使用 `item` 的 `ask`。用户答复唤醒新的有人值守 Run。
   不新增通用审批表、确认卡或阻塞等待。
 - 工具结果只在 `komo-kernel/src/projection.rs` 投影一次，收尾时把 `model` 存入结果 Entry，回放直接读取。
   全文上限 30 KiB、2000 行，超限时默认保留头尾各 12 KiB，标明省略量和可读回原文的路径或 `artifact://` 引用。
@@ -82,34 +83,33 @@ Komo 是 Rust 个人 Agent 框架。`CLAUDE.md` 是本文件的符号链接，�
 | Rust | `cargo fmt --check`、`cargo check --workspace`、`cargo test --workspace`。单包测试不能代替全工作区测试。通过 Komo 的 bash 工具跑全量测试时设 `timeout_secs ≥ 900` |
 | 共享协议 | `cargo test -p komo-kernel --features ts`。需要更新时加 `KOMO_UPDATE_TS=1` 生成 `packages/protocol/src/generated/`，再去掉变量复验并提交生成物 |
 | 网页与共享包 | 根目录用 `pnpm install` 安装依赖，运行 `pnpm lint`、`pnpm typecheck`、`pnpm test`、`pnpm build`。`pnpm dev` 代理到本地 Gateway |
-| 桌面端 | `pnpm desktop:dev` 开发，`pnpm desktop:build` 生成未签名应用做本机冒烟测试，`pnpm desktop:dist` 打包 |
 | iPhone App | `apps/ios/tailnet` 里跑 `go vet ./...`、`go test ./...`。要 macOS 与 Xcode：`apps/ios/scripts/simulator-check.sh` 在模拟器里走完登录到打开网页 |
 | 安卓 App | 联网部分与 iPhone 共用，照上一行测。`apps/android` 里跑 `./gradlew lintRelease assembleRelease`，要 Go 与 Android SDK |
 | 阶段验收 | `cargo build --timings`，冷编预算 ≤ 60 秒。将结果记入 §13.4，已核实的验收结论写回 §14 |
 | 纯文档 | 检查引用路径、命令与实现是否一致，运行 `git diff --check` |
 
-提交信息用简洁的中文动词短句，不加 `Co-Authored-By`。PR 写明改动和验证命令，CLI 行为变化时附终端输出。
+提交信息用简洁的中文动词短句，不加 `Co-Authored-By`。PR 写明改动和验证命令。
 报告时分清已验证、未验证和失败项。
 
 ## 安装与发布（§13.6）
 
 - `scripts/install-local.sh` 构建并替换本机二进制、网页，默认重启 Gateway。`--web-only` 仅更新网页，`--no-web` 跳过网页。
 - 发布标签必须匹配 `[workspace.package].version`。仓库名、`komo-<os>-<arch>.tar.gz` 和 `SHA256SUMS` 在
-  `.github/workflows/release.yml`、`scripts/install.sh`、`crates/komo/src/update.rs` 三处保持一致。
-  压缩包只含 `komo`、`komo-tailscale` 和 `web/`。`komo-tailscale` 是 Go 程序，源码在 `tailscale/`，用 `scripts/build-tailscale.sh` 编译，改了跑 `go vet` 和 `go test`。桌面产物 `Komo-*`、`latest-mac.yml` 共用标签，单独分发。
+  `.github/workflows/release.yml`、`scripts/install.sh` 两处保持一致。升级就是重跑 `install.sh`，再 `komo gateway restart`。
+  压缩包只含 `komo`、`komo-tailscale` 和 `web/`。`komo-tailscale` 是 Go 程序，源码在 `tailscale/`，用 `scripts/build-tailscale.sh` 编译，改了跑 `go vet` 和 `go test`。
 
 ## 按需查阅
 
 文档开头注明状态。区分现行规格、实施记录和草案。已废弃的设计由 Git 历史保留，代码仍引用的路径除外。
 
-- 命令与生命周期见 `docs/komo_bot.md` §3 和 `komo <子命令> --help`。架构和 App 验收见 `docs/crate.md` §4、§6。
+- 启动、配置和 Bot 工具见 `docs/komo_bot.md` §3。架构和 App 验收见 `docs/crate.md` §4、§6。
 - 写代码的任务的沙箱见 `docs/sandbox.md`。宿主不能直接在任务的代码副本里跑 git 或按路径读文件，做法在 §2、§3。
 - 保险库（Komo 自己用的和给 Bot 用的密钥，加密存放）见 `docs/vault.md`。密钥的值不进日志、记录、错误信息和任何接口的响应。
-- 事项、自动化、Worker 和后台作业以 `docs/slim.md` 为准，优先于 `docs/monitor.md`、`docs/redesign*.md` 中的旧方案。
+- 事项、自动化、Worker 和后台作业以 `docs/slim.md` 为准，优先于 `docs/redesign*.md` 中的旧方案。长 bash 转后台见 `docs/background-tasks.md` §7。
 - 会话树和读写优化见 `docs/session-tree.md`、`docs/session-optimization.md`。工具见 `docs/codemode.md`、`docs/codemode-bash.md`、`docs/mcp.md`。
 - Agent 装配见 `komo-app/src/agent/`，记忆后端见 `komo-app/src/memory/`。旧文档中的 Gateway 路径可能已迁入 App。
-- 网页、桌面与视觉规范见 `docs/web.md`、`docs/clients.md`、`DESIGN.md`。Telegram 备用入口见 `docs/telegram.md`。
+- 网页、手机与视觉规范见 `docs/web.md`、`docs/clients.md`、`DESIGN.md`。Telegram 备用入口见 `docs/telegram.md`。
 - 可观测性见 `docs/observability.md`。部署见 `docs/deploy.md`。
-- Lean 设计见 `docs/lean.md`，调研见 `docs/lean-research/`。涵盖常驻个人助手的命令编排、同一 Gateway 上的 Bot 协作、
+- Lean 设计见 `docs/lean.md`，里面的 `komo …` 命令已换成工具。涵盖常驻个人助手的编排、同一 Gateway 上的 Bot 协作、
   Hindsight 与 MEMORY.md / SOUL.md。后台会话用 Worker，承诺用 Item，定时和一次性唤醒用 Automation。未落地的设想不视为已批准的任务。
-- 多机方案 `docs/nodes.md` 是未批准草案，依赖 Lean 的命令编排。节点主动连接 NAS 上的 Gateway，在本机执行完整任务会话并回传结果，进度同步留待后续。
+- 多机方案 `docs/nodes.md` 是未批准草案，依赖已删除的命令行，恢复前要重做。节点主动连接 NAS 上的 Gateway，在本机执行完整任务会话并回传结果，进度同步留待后续。

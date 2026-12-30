@@ -1,5 +1,7 @@
 # 存储重设计：整套采用 pi-durable 的提交模型
 
+> **`komo …` 子命令已删除（2026-12-30）**，下文出现的都是当时的写法；对照表见 `docs/komo_bot.md` §3。
+
 > 状态：已实施的方案记录（现行规格是 `docs/komo_bot.md` §6、§8；本文 §5 的恢复表与 §13 的偏离清单仍是事实来源）。**D7（旧存储代码全部删除）已完成（2026-10-25，D7a gateway / bin、D7b runtime / store / kernel / agent，分支 `d7b`）；本文是设计与推导记录**。以下是此前的进度：D0–D3、D4a、D4b 已完成并合入 `main`；**D4c 已完成**，在集成分支 `d4c`（未合入 `main`）：工具任务 `probe` 阶段与 `komo.live.tools[].pid`、生成 / 工具任务在 Turso 上的接线测试、压缩（`komo.compaction` 阻塞与后台、衰减写成 `edits`、上下文超长时压缩重试）、codemode 嵌套调用（外层脚本任务、名下的嵌套工具任务、`komo.nested` 槽位、时钟 / 随机数 memo）、编排工具 `task` / `monitor` 的执行路径（owned、background 的子 conversation，交回结果，监听登记与对账）。**D5 已完成（2026-10-25，W0–W5，分支 `d5-w5`，生产默认已是 Durable）**：gateway 的 HTTP / SSE / 渠道 / cron / memory / 生命周期全部跑在新存储上，`TursoStorage` 读改 4 条连接的池，本机真模型冒烟通过（见 `docs/komo_bot.md` §14）。进度与实现中的偏离见 §13；`docs/komo_bot.md` §8 已按新存储改写，本文留作推导记录。
 >
 > 对照基线：本机 `../pi` 提交 `8efd314fa` 的 `packages/durable`（`docs/spec.md` 为规范，`README.md`）。

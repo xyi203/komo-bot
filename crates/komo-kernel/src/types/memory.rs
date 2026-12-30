@@ -135,7 +135,7 @@ pub enum RetrievalMode {
     Vector,
 }
 
-/// `komo memory recall` 在 Run 里输出的首行：retain 泵构建窗口时认这一行，把以它开头的工具结果挡在窗口外——
+/// `memory.recall` 在 Run 里输出的首行：retain 泵构建窗口时认这一行，把以它开头的工具结果挡在窗口外——
 /// 查到的是已有记忆，不是新观察。认输出标记而不认命令行，命令可能经过管道、别名或脚本。CLI 与泵各在一端，
 /// 只共享 kernel，所以串定义在这里。
 pub const MEMORY_QUERY_MARKER: &str = "〔komo 记忆查询结果：已有记忆，不是新证据〕";

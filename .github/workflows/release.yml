@@ -11,9 +11,7 @@ permissions:
   contents: read
 
 jobs:
-  # `komo update` 换上去之前会试跑 `--version`，要求它报的版本**就是标签版本**
-  # （update.rs 的 probe）。标签与 Cargo.toml 的版本不一致时，谁更新到这一版谁就被挡在
-  # "版本对不上" 上——所以在打包之前先拦下来，别把这样的包发出去。
+  # 二进制报的版本取自 Cargo.toml，和标签对不上就分不清装的是哪一版，所以发布之前先拦下来。
   guard:
     name: Tag matches Cargo.toml
     if: startsWith(github.ref, 'refs/tags/')
@@ -28,8 +26,7 @@ jobs:
             jq -r '.packages[] | select(.name == "komo") | .version')"
           if [[ "v${version}" != "${GITHUB_REF_NAME}" ]]; then
             echo "标签 ${GITHUB_REF_NAME} 与 [workspace.package].version ${version} 对不上。" >&2
-            echo "先把 Cargo.toml 的版本改成 ${GITHUB_REF_NAME#v}，再打这个标签——" >&2
-            echo "否则 komo update 会在试跑那一步拒绝这一版（它按标签版本核对二进制自己报的版本）。" >&2
+            echo "先把 Cargo.toml 的版本改成 ${GITHUB_REF_NAME#v}，再打这个标签。" >&2
             exit 1
           fi
 
@@ -68,7 +65,7 @@ jobs:
       # 不挂 rust-cache：标签各自是一个 ref，存下的缓存别的标签读不到，只白占仓库 10 GB 配额。
 
       # 网页壳（docs/clients.md D5）：静态文件，打进发布包的 `web/`，Gateway 从二进制旁读它。
-      # scripts/install.sh 与 crates/komo/src/update.rs 按 `web/` 这个名字取。
+      # scripts/install.sh 按 `web/` 这个名字取。
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
 
@@ -87,8 +84,7 @@ jobs:
         run: |
           cargo build --release --locked -p komo --target ${{ matrix.target }}
 
-      # 发布包只含主程序和网页壳目录 `web/`，安装器与 updater 一起验证、安装。
-      # scripts/install.sh 与 crates/komo/src/update.rs 按这些名字取。
+      # 发布包只含主程序和网页壳目录 `web/`，scripts/install.sh 按这些名字取。
       - name: Package
         run: |
           set -euo pipefail
@@ -107,57 +103,9 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # macOS 桌面端（docs/clients.md §6.2）：与 komo 同一个 tag、同一个 Release，版本号取
-  # [workspace.package].version（scripts/package.mjs 同步）。产物名是 Komo-<版本>-<架构>.dmg/.zip 与
-  # latest-mac.yml（electron-updater 读），与 komo-<系统>-<架构>.tar.gz / SHA256SUMS（komo update 读）互不重名，
-  # 所以 release job 里的 `sha256sum komo-*.tar.gz` 不会把它们算进去。
-  # 没配签名 secrets 时 CSC_LINK 等是空串，脚本照常出未签名包；公证只在签名且有 APPLE_* 时做。
-  desktop:
-    name: Package macOS desktop
-    runs-on: macos-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-
-      - name: Build
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm build
-
-      - name: Package (arm64 + x64)
-        working-directory: apps/desktop
-        env:
-          CSC_LINK: ${{ secrets.CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: node scripts/package.mjs
-
-      - name: Upload desktop package
-        uses: actions/upload-artifact@v4
-        with:
-          name: komo-desktop-macos
-          path: |
-            apps/desktop/release/Komo-*.dmg
-            apps/desktop/release/Komo-*.zip
-            apps/desktop/release/*.blockmap
-            apps/desktop/release/latest-mac.yml
-          if-no-files-found: error
-          retention-days: 1
-
   release:
     name: Publish Release
-    needs: [guard, package, desktop]
+    needs: [guard, package]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:
@@ -171,8 +119,8 @@ jobs:
           path: dist
           merge-multiple: true
 
-      # 一行一个资产，格式就是 sha256sum 的默认输出——scripts/install.sh 的 awk 与 update.rs 的
-      # sum_for 都按 `<hex>  <文件名>` 读它。
+      # 一行一个资产，格式就是 sha256sum 的默认输出——scripts/install.sh 的 awk
+      # 按 `<hex>  <文件名>` 读它。
       - name: Generate checksums
         run: |
           set -euo pipefail

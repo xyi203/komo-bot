@@ -69,21 +69,16 @@ oauth_client_secret_env = "GOOGLE_MCP_CLIENT_SECRET"   # .env 里的变量名；
 oauth_scopes            = ["https://www.googleapis.com/auth/gmail.readonly"]   # 省略 = 服务器声明的全部
 ```
 
-- `komo auth mcp login <name>`：**不经 Gateway**（同 `komo auth codex login`），在本机发现授权
-  服务器（RFC 9728 / 8414）→ 动态注册客户端（RFC 7591，`client_name = "komo"`）→ 打开浏览器走
-  授权码 + PKCE → 回调只听 `127.0.0.1` 的一个随机端口（5 分钟超时，`/callback` 以外的路径回 404）
-  → 换 token。`client_id` 与 token 写进 `<数据目录>/mcp/<name>/credentials.json`（临时文件 +
-  rename，0600），不进 `.env`。不用重启 Gateway（§2.2）。
-- **网页里登录**（2026-11-14，未对真实授权服务器实测）：Gateway 跑在远程机器上、操作者只用网页时，上面本机随机端口的回调回不来。
-  `POST /v1/mcp/{name}/oauth/start`（登录之后）在 Gateway 里做同一套发现 + 动态注册 + PKCE（`mcp_auth::begin_session`，与命令行共用），
+- 凭证（`client_id` 与 token）写进 `<数据目录>/mcp/<name>/credentials.json`（临时文件 + rename，0600），不进 `.env`。
+  命令行登录（本机随机端口收回调）2026-12-30 删除，只在网页登录。不用重启 Gateway（§2.2）。
+- **网页里登录**（2026-11-14，未对真实授权服务器实测）：`POST /v1/mcp/{name}/oauth/start`（登录之后）在 Gateway 里发现授权服务器（RFC 9728 / 8414）、动态注册客户端
+  （RFC 7591，`client_name = "komo"`）、走授权码 + PKCE（`mcp_auth::begin_session`），
   回 `{ "authorization_url" }`，浏览器去授权；授权服务器跳回 `<[auth.oidc] public_url>/v1/mcp/{name}/oauth/callback`，
   Gateway 按 `state` 找回等着的会话（内存、10 分钟、用一次）、换 token，
-  写进**同一份**凭证文件，再后台重连这台服务器。
-  回调是公开路由、自己认人（2026-11-17 修订）：要求是这台 Gateway 的登录用户，但**不要求是发起它的那条凭据**——桌面端用设备令牌发起、
-  再打开系统浏览器，回调带的是网页会话；没登录就 303 去 `/auth/login?next=<回调地址>`，登录完回来，state 这时还没被取走。
-  拿到授权地址的外人能在授权服务器上用自己的账号授权，但过不了这里的登录，换不成 token。原先绑定「发起的那条凭据」
-  挡不住任何登录用户自己完成回调（凭证整台 Gateway 共用），却把桌面端到浏览器的交接挡死了，所以去掉。要有公开地址（`public_url`），没有就 400；服务器名只认字母、数字、`-`、`_`、`.`。
-  网页的「连接」里「登录」按钮调 start、跳到返回的地址即可；没有公开地址的本机用法仍是 `komo auth mcp login`。
+  写进凭证文件，再后台重连这台服务器。
+  回调是公开路由、自己认人（2026-11-17 修订）：要求是这台 Gateway 的登录用户，但**不要求是发起它的那条凭据**：没登录就 303 去 `/auth/login?next=<回调地址>`，登录完回来，state 这时还没被取走。
+  拿到授权地址的外人能在授权服务器上用自己的账号授权，但过不了这里的登录，换不成 token。要有公开地址（`public_url`），没有就 400；服务器名只认字母、数字、`-`、`_`、`.`。
+  网页的「连接」里「登录」按钮调 start、跳到返回的地址即可；只在本机用、没有公开地址时登录不了，要先配一个（Tailscale 开关给的地址也行）。
   授权服务器那边登记的回调是动态注册时带上的 `<public_url>/v1/mcp/{name}/oauth/callback`，无需操作者手填。
   注册时的 `application_type` 看回调（2026-12-22）：本机回调报 `native`，公开地址报 `web`；按 OIDC 核对的授权服务器
   会拒掉两者对不上的注册，以前网页登录也报 `native`。
@@ -94,10 +89,8 @@ oauth_scopes            = ["https://www.googleapis.com/auth/gmail.readonly"]   #
 - 登录与刷新的请求不连解析到内网或保留地址的授权服务器（规则照 rmcp）。例外是 fake-ip DNS 的 `198.18.0.0/15`
   （2026-12-29）：本机代理开了 fake-ip 时公网域名都解析到这一段，rmcp 自带的客户端会全拒掉且没有开关，所以换成
   `komo-tools/src/mcp_oauth_http.rs`。只放行域名解析出来的，URL 里直接写这种地址的仍拒。
-- `komo auth mcp status`：每个 `oauth = true` 的服务器一行——登录与否、过期时间、能否自动刷新；
-  不打印 token。
 - Gateway 连接时用这份文件装 rmcp 的 `AuthorizationManager`（`FileCredentialStore`，
-  `komo-tools/src/mcp_auth.rs`）；没登录过就记 warn、这台服务器等登录（§2.2），报错指名要跑的命令。
+  `komo-tools/src/mcp_auth.rs`）；没登录过就记 warn、这台服务器等登录（§2.2），报错说明要去网页登录。
   取用与刷新交给 rmcp：每次请求从文件取 token，快过期时用 refresh token 换新并写回；服务器拒绝
   token 时静默刷新重试一次。服务器不发 refresh token 时，过期后要重新 `login`。
 
@@ -110,12 +103,12 @@ oauth_scopes            = ["https://www.googleapis.com/auth/gmail.readonly"]   #
 - **状态**：已连上 / 等登录 / 连不上。只有 `oauth = true` 的服务器会进"等登录"；bearer token 在
   `.env` 里，改它走配置。断开不单列：会话自己报已关闭，下一次调用时重连（pi 的 `getClient`）。
 - **进"等登录"时记下凭证文件此刻的内容**（pi 的 `tokensAtSignIn`）。**每条 Run 受理之前**比一次
-  （pi 在每个 turn 开始时）：文件变了 = 有人跑过 `komo auth mcp login`，当场重连；连上了就把工具追加
+  （pi 在每个 turn 开始时）：文件变了 = 有人登录过，当场重连；连上了就把工具追加
   进执行器的工具目录，这条 Run 的能力面里就有它们。没人登录时只是读一下文件。
 - **工具目录追加与撤销**：挂着的名字不换（`ToolExecutor::install`）；只有服务器从配置删掉或改了配置
   时才撤（`ToolExecutor::withdraw`，§2.3）。已经受理的 Run 能力面已冻结；新名字从下一条 Run 起才进来。
 - **运行中凭证被拒**（401，或 token 过期又刷新不了）：这台服务器转成"等登录"，这次调用报
-  `failed`，正文指名 `komo auth mcp login <name>`。401 说明服务器没处理这个请求，所以判"没执行"、
+  `failed`，正文让人去网页的「连接」登录。401 说明服务器没处理这个请求，所以判"没执行"、
   不判"结果不明"；**也不在登录后自动重试**（照 pi），要不要再调由模型决定。之后登录了，下一次调用
   （或下一条 Run 受理时）重连。
 - **服务器段（现在是 `services` 段，2026-12-10）**：系统提示每个服务一行（名字 + 一句简介），一个 head 内钉住不换；会话中途清单变了，下一轮补一条 host 提示列现在的清单，不改前缀（`docs/codemode.md` §6）。签名在脚本里用 `api("<服务>")` 查。下面写的是 lean 之前的做法，保留作历史：新连上的服务器从下一条 Run 起出现在系统提示里，这个会话的前缀缓存因此失效一次（同
@@ -127,14 +120,14 @@ oauth_scopes            = ["https://www.googleapis.com/auth/gmail.readonly"]   #
   记 debug。连上了，工具在下一条 Run 受理时挂进来，同登录后连上的一样。Run 受理时仍不重试——每条 Run
   都去连一台坏掉的服务器，会让受理平白多等一个握手超时。以前没有这一条：它的工具没挂上、没人调得到，
   "下一次用到时再连"永远不会发生，只能 `komo gateway restart`（实测：magpie 代理晚 13 分钟起来，
-  devops-mcp-prod 与 cloudflare 一直不可用）。配置一字未改的 `komo config reload` 仍不重连它，也不需要。
+  devops-mcp-prod 与 cloudflare 一直不可用）。配置一字未改的重载 仍不重连它，也不需要。
   连上过、后来断了的不走这条：工具已经挂着，调用时自己重连。
 - 实现：`komo-tools/src/mcp.rs`（`McpHub` / `McpConnection`）、`GatewayState::refresh_mcp`。
 
 ### 2.3 改 `[mcp.servers]` 热重载即生效（2026-10-17，照 pi）
 
 照 pi 的 `mcp_servers_change`（`packages/coding-agent/src/extensions/mcp/index.ts`）。配置重载（文件
-mtime、`komo config reload`、`SIGHUP`）的变化键有 `mcp` / `mcp.*` 时，`McpHub::reconcile` 按服务器名
+mtime、`POST /v1/config/reload`、`SIGHUP`）的变化键有 `mcp` / `mcp.*` 时，`McpHub::reconcile` 按服务器名
 比对新旧配置：
 
 - **新增**：建 `McpConnection`，**后台**连（pi 的 `session_start` 不 await 连接），重载不等握手。
@@ -144,7 +137,7 @@ mtime、`komo config reload`、`SIGHUP`）的变化键有 `mcp` / `mcp.*` 时，
 - 配置没变的服务器原样留着，连接不动。校验不过的配置整份不装（`docs/komo_bot.md` §3 第 1 步），
   服务器一台也不动。
 - 增删之后接着重渲 skills 目录行：`requires_tools` 按撤完 / 挂上之后的工具名门控。
-- `komo config reload` 的回应多一段 `mcp`：每台服务器此刻的状态（连接中 / 已连上 / 要登录 / 失败）。
+- `POST /v1/config/reload` 的回应多一段 `mcp`：每台服务器此刻的状态（连接中 / 已连上 / 要登录 / 失败）。
   因为不等握手，刚加的、刚改的多半是"连接中"。
 
 **受理 Run 时**（照 pi 的 `waitForDirectServers`）：只等还在连、而且有工具挂得上（不全是 `hidden`）的
@@ -198,18 +191,18 @@ mtime、`komo config reload`、`SIGHUP`）的变化键有 `mcp` / `mcp.*` 时，
 
 不做"第一次调用才起子进程"的完全懒加载：直出工具的 schema 受理时就要知道。
 
-### 2.5 手动重连：`komo mcp reconnect`（2026-10-21）
+### 2.5 手动重连：`POST /v1/mcp/reconnect`（2026-10-21）
 
 后台重连（§2.2）至多隔 60 秒才连一次；连上过的服务器断了也要等下一次调用才发现。人知道服务器刚好了
 （本机代理刚重启、刚换了上游）时不该等，也不该为此重启 Gateway。
 
-- `komo mcp reconnect [SERVER...]` → `POST /v1/mcp/reconnect {"servers": [...]}`，空 = 全部配置过的服务器。
+- `POST /v1/mcp/reconnect {"servers": [...]}`，空 = 全部配置过的服务器。
   点了配置里没有的名字 400，一台也不动。
 - 每台**不管此刻什么状态**都断开重连一次（`McpConnection::reconnect`，拿连接锁，正在连的那次连完再连），
   几台一起连，**等握手**（每台至多 30 秒）后交回各自的状态——与热重载不同，人手动敲的命令要当场看到连没连上。
 - 连着的会话换掉：在途调用握着旧的那份，返回之后才断开（同 §2.3）。工具名照旧挂着，不撤；重连后新列出来
   的工具挂进执行器，从下一条 Run 起可用（`GatewayState::reconnect_mcp`），并重渲 skills 目录行。
-- 要登录的服务器重连之后还是"要登录"，提示照旧指向 `komo auth mcp login`。没连上的同第一次没连上一样后台
+- 要登录的服务器重连之后还是"要登录"，提示照旧指向网页的「登录」。没连上的同第一次没连上一样后台
   隔一阵再连（§2.2）；同一台同一时刻只有一个后台重连在跑。
 - instructions 仍只记第一次连上时的（§2.2），重连不换。
 
@@ -223,7 +216,7 @@ Web 设置页要一张服务器表，而不是"点重连才看得到状态"。`G
 
 **连不上的原因**（2026-12-30，`komo-tools/src/mcp_issue.rs`）：`failed` 时多一个 `issue`——`kind`（缺密钥、程序起不来、到不了、
 超时、403、别的 HTTP 错误、凭证用不了、其他）、`status`、`reason`（服务方或系统的原话，至多 400 字）、`link`（原话里第一个 https 链接）。
-网页按 `kind` 用界面语言说原因和下一步，原话另起一行；`detail` 是同一件事的一句中文，给命令行和模型。rmcp 的类型名、整段响应正文
+网页按 `kind` 用界面语言说原因和下一步，原话另起一行；`detail` 是同一件事的一句中文，给模型。rmcp 的类型名、整段响应正文
 都不往外给。
 - **403 却没说原因**：Google 的 API 没启用时，`tools/list` 的 403 正文是整份工具清单，只有 `tools/call` 才说"没启用，去哪里开"。所以
   列工具被 403 又找不到原因时，空着参数调一个工具问（`ask_why_forbidden`）：只碰配置 `read_only` 里点名、又没关掉的，至多 3 个，每个
@@ -231,13 +224,13 @@ Web 设置页要一张服务器表，而不是"点重连才看得到状态"。`G
 - **登录发不起来**（`POST /v1/mcp/{name}/oauth/start`）：正文是最外层的话加最底层的原因，网页原样显示，不再换成"Gateway 出错了"。
 - 测试：`komo-gateway/tests/mcp/issue.rs`、`mcp_issue::tests`、`apps/client/src/features/settings/mcp-issue.test.ts`。
 
-### 2.7 手动断开：`POST /v1/mcp/disconnect`（2026-10-30）
+### 2.7 手动断开（已删除，2026-12-30）
 
-设置页的服务器详情里"断开连接"。请求同重连（`{"servers": [...]}`，空 = 全部；名字不在配置里 400，一台也不动），交回断开后的状态。断开 = 放掉会话（stdio 子进程在最后一个在途调用返回后退出），停在新状态 `disconnected`：后台不再隔一阵重连，调用也不当场重连，直接报"已手动断开，这次调用没有执行"并指出怎么重连。工具名照旧挂着（下一条 Run 还看得见，调了得到那句原因），不撤下——撤下要动已受理 Run 的工具面。重连（`POST /v1/mcp/reconnect` 或 `komo mcp reconnect`）把它带回正常的连接流程。只在内存里，不写配置：Gateway 重启、或配置重载换掉这台服务器后照常连上；要长期不用用 §2.8 的持久关闭（`enabled = false`）。`McpServerState` 多一个 `disconnected`（CLI 的 `komo mcp` 列表写"已断开"）。测试 `mcp::tests::disconnect_stays_down_until_reconnected`。
+`POST /v1/mcp/disconnect` 只在内存里断开、重启就恢复，网页没有用它。不想用一台服务器时关掉它的开关（§2.8）。
 
 ### 2.8 持久关闭与逐个工具开关（2026-11-14，设置页，`docs/redesign.md` P10）
 
-`disconnect`（§2.7）只管到重启。设置页要的是**持久**的两层开关，都写进 `config.toml`（与别的常用设置同一条路：
+设置页要的是**持久**的两层开关，都写进 `config.toml`（与别的常用设置同一条路：
 `toml_edit` 改原文、与加载同一个校验、原子写、重载；注释与键序保留），不另起存储：
 
 - **整台**：`[mcp.servers.<name>] enabled = false`。关着的服务器**不连接**（`McpConnection` 初始就是
@@ -254,7 +247,7 @@ Web 设置页要一张服务器表，而不是"点重连才看得到状态"。`G
 - 接口（不带 `version`：一项开关，重复写无害）：`PUT /v1/mcp/{name}` 体 `{"enabled": bool}`、
   `PUT /v1/mcp/{name}/tools/{tool}` 体 `{"enabled": bool}`，都返回 `McpServersResponse`（写完、重载完的各台此刻的样子）。
   名字不在配置里 404；关一个服务器没列出过的工具 400（还没连上过就没有清单）；开不核对，好清掉服务器已经没有的名字。
-  配置文件里 `enabled = true` 与不写等价；`komo config check` 对没写 `enabled` 的旧配置零影响。
+  配置文件里 `enabled = true` 与不写等价；配置校验对没写 `enabled` 的旧配置零影响。
 - `GET /v1/mcp` 每台多 `enabled`、`endpoint`（stdio 只给程序名（basename，不带参数，参数里可能有令牌），http 是去掉账号与查询串的 URL；设置页说明行用）；
   每个工具多 `enabled`。`McpServerState` 多 `disabled`。
 - 被接续的 Run（Gateway 重启后）调到整台关着或单个关着的工具：`await_tools` 给"已在设置里关闭"的原因，不是一句
@@ -319,7 +312,7 @@ description     = "Outlook 邮箱：搜索、读信、写草稿、发送"
 - 平台类型决定要不要 secret：上面那种是公开客户端，不能带 secret，靠 PKCE。登记成 **Web** 平台的必须带，写
   `oauth_client_secret_env`，值放 `.env`，最长 24 个月要换一次。别选 SPA：它的 refresh token 24 小时就过期。
 - 登录走的是 §2.1 的两个接口（`/v1/mcp/{name}/oauth/start` 与回调），流程自己实现：微软不是 MCP 授权服务器，
-  没有 rmcp 要的那套发现文档。没有命令行登录，`komo auth mcp login outlook` 会指回网页。
+  没有 rmcp 要的那套发现文档。只能在网页登录。
 - 工具：`list_messages`、`search_messages`、`get_message`、`create_draft`、`create_reply_draft`、`update_draft`、`send_draft`。
   权限只要 `Mail.ReadWrite` 与 `Mail.Send`。没有删除、移动、标记已读和附件上传 / 下载（`get_message` 只列附件名）。
 - **发信只有 `send_draft` 一个口子**，收草稿 ID。发之前先核对它还是草稿，所以同一封重复调用不会再发一次。
@@ -418,7 +411,7 @@ journal，已交付的写结果原样接回，不会重做（`docs/codemode.md` 
   `logging_in_after_start_mounts_the_tools_on_the_next_run`（启动时没登录、工具不在；写进凭证后同一台
   Gateway 的下一条 Run 调得到，服务器执行一次）、
   `a_rejected_token_asks_for_login_and_the_next_login_reconnects`（服务器换 token 后调用记 `failed`、
-  正文指名 `komo auth mcp login secure`、服务器没执行；重新登录后下一条 Run 调通）。
+  正文说明 secure 要登录、服务器没执行；重新登录后下一条 Run 调通）。
 - `komo-tools`：`mcp::tests` 的 `an_http_server_without_the_handshake_connects`（只认 2026-07-28 的服务器）、
   `an_http_server_with_only_the_handshake_still_connects`（只认旧握手的，探测后退回）（§2.9）；
   `mcp_auth::tests::a_local_callback_registers_as_native_and_a_public_one_as_web`（§2.1）。`oauth_server.py` 的注册端点

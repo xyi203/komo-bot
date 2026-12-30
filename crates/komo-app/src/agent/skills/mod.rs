@@ -21,7 +21,7 @@ pub use frontmatter::FrontMatter;
 
 /// 系统提示里那份目录的总量上限——**兜底**，不是控长度的手段。
 ///
-/// 照 pi 的做法：每条都带完整描述（模型靠描述判断何时该读），长度靠 `komo skills disable`
+/// 照 pi 的做法：每条都带完整描述（模型靠描述判断何时该读），长度靠 `PUT /v1/skills/{name}`
 /// 把不常用的拿出目录来控，而不是压掉描述。
 ///
 /// **实测值（2026-10-09，本机）**：166 个 skill 里 disable 掉 134 个，剩下 32 个带描述是
@@ -279,7 +279,7 @@ impl SkillRegistry {
     }
 
     /// 全部 skills，按搜索路径顺序，**同名先到先得**。被盖住的那一份也在列表里，带着
-    /// `shadowed_by`——`komo skills list` 要说得出"你改的是哪一个文件"。
+    /// `shadowed_by`——`GET /v1/skills` 要说得出"你改的是哪一个文件"。
     pub fn list(&self) -> Vec<Skill> {
         let mut found: Vec<Skill> = Vec::new();
         for dir in &self.dirs {
@@ -304,7 +304,7 @@ impl SkillRegistry {
             .find(|skill| skill.name == name && skill.shadowed_by.is_none())
     }
 
-    /// 连正文一起读出来。**`disable` 与门控都不影响它**——`komo skills inspect` 要看得到。
+    /// 连正文一起读出来。**`disable` 与门控都不影响它**——设置页要看得到。
     pub fn inspect(&self, name: &str) -> Option<SkillDocument> {
         let skill = self.find(name)?;
         let text = std::fs::read_to_string(&skill.path).ok()?;

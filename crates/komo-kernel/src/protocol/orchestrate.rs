@@ -1,9 +1,7 @@
-//! 编排命令的 HTTP 类型：`komo worker start|send|status`、`komo monitor start`
-//! （`docs/lean.md` §2.2、§6.5）。
+//! 编排请求的类型：`tools.task` 的 start / send / wait（`docs/lean.md` §2.2、§6.5）。
 //!
-//! 命令在 Run 里跑时带 [`CallerIdentity`]（来自 shell 的 `KOMO_SESSION` / `KOMO_RUN` / `KOMO_CALL`）：
-//! Gateway 核对 `run` 是那个会话此刻的 Run。身份只防误用，不是安全边界——脚本里的 shell 可以改
-//! 环境变量。写请求都带命令行定的请求键，同键重发返回第一次的回话，不产生第二遍效果。
+//! 请求带 [`CallerIdentity`]，核对 `run` 是那个会话此刻的 Run。写请求都带请求键，同键重发返回第一次的
+//! 回话，不产生第二遍效果。
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -21,7 +19,7 @@ pub struct CallerIdentity {
     pub call: Option<String>,
 }
 
-/// `POST /v1/tasks`：派一个后台 worker。
+/// 派一个后台 worker。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkerStartRequest {
     pub caller: CallerIdentity,
@@ -56,7 +54,7 @@ pub struct WorkerStartRequest {
     pub secrets: Vec<String>,
 }
 
-/// `POST /v1/tasks/{handle}/inputs`：给自己派出去的 worker 再说一句。
+/// 给自己派出去的 worker 再说一句。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkerSendRequest {
     pub caller: CallerIdentity,
@@ -83,20 +81,13 @@ pub struct CommandReply {
     pub handle: Option<String>,
 }
 
-/// `POST /v1/bg/{handle}/wait`（`komo bg wait`）：等转后台的命令或脚本结束，至多
+/// `task.wait`：等转后台的命令或脚本结束，至多
 /// `timeout_secs`。对话会话里上限 9 秒（同 `bash` 的 sleep 限制），worker 会话 600 秒。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JobWaitRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<u64>,
-}
-
-/// `GET /v1/tasks/{handle}` 的 query：在 Run 里跑的命令带自己的会话，只查自己派出去的；不带是操作者。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkerStatusQuery {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session: Option<SessionId>,
 }
 
 // ---------------------------------------------------------------- automation

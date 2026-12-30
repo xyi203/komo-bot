@@ -46,7 +46,7 @@ pub struct Api {
     pub idempotency: Arc<Idempotency>,
     /// Host 策略 / 静态目录（`docs/clients.md` D5、D6）。
     pub web: Arc<WebAuth>,
-    /// 登录：OIDC、网页会话、设备令牌（`docs/redesign.md` §2.9）。
+    /// 登录：OIDC、网页会话（`docs/redesign.md` §2.9）。
     pub auth: Arc<AuthService>,
     /// 等回调的网页 MCP 登录（`mcp::oauth_start` / `oauth_callback`）。
     pub mcp_logins: Arc<mcp::McpLogins>,
@@ -118,15 +118,13 @@ impl Api {
 pub fn router(api: Api) -> Router {
     let auth = Arc::clone(&api.auth);
     let hosts = Arc::clone(&api.web);
-    // 登录相关的路由与健康检查不要求登录（`/auth/device/token` 的凭据是一次性授权码本身）。
+    // 登录相关的路由与健康检查不要求登录。
     let open = Router::new()
         .route("/healthz", get(healthz))
         .route("/auth/login", get(auth::login))
         .route("/auth/callback", get(auth::callback))
         .route("/auth/logout", post(auth::logout))
         .route("/auth/me", get(auth::me))
-        .route("/auth/device/authorize", get(auth::device_authorize))
-        .route("/auth/device/token", post(auth::device_token))
         .route("/auth/local", get(auth::local_login))
         // MCP 授权回调自己认人（没登录跳去登录再回来），发起它的凭据与回调的浏览器常常不是同一条。
         .route("/v1/mcp/{name}/oauth/callback", get(mcp::oauth_callback));
@@ -187,10 +185,6 @@ fn shared_routes() -> Router<Api> {
         )
         .route("/v1/memory-provider", get(memory::provider))
         .route("/v1/memory/recall", post(memory::recall))
-        .route("/v1/memory/retain", post(memory::retain))
-        .route("/v1/memory/forget", post(memory::forget))
-        .route("/v1/memory/edit", post(memory::edit))
-        .route("/v1/memory/read", post(memory::read))
         .route("/v1/memory/migrate", post(memory::migrate))
         .route("/v1/matters", get(items::list).post(items::add))
         .route("/v1/matters/{id}", get(items::show))
@@ -206,10 +200,6 @@ fn shared_routes() -> Router<Api> {
         .route(
             "/v1/config/model-providers/{id}",
             put(config::put_provider).delete(config::delete_provider),
-        )
-        .route(
-            "/v1/config/models/{alias}",
-            put(config::put_model).delete(config::delete_model),
         )
         .route("/v1/config/provider-models", post(config::provider_models))
         .route("/v1/config/settings", get(config::settings))
@@ -227,7 +217,6 @@ fn shared_routes() -> Router<Api> {
         .route("/v1/attachments/{inbox}/{name}", get(attachments::image))
         .route("/v1/mcp", get(mcp::list))
         .route("/v1/mcp/reconnect", post(mcp::reconnect))
-        .route("/v1/mcp/disconnect", post(mcp::disconnect))
         .route("/v1/mcp/{name}", put(mcp::set_server))
         .route("/v1/mcp/{name}/oauth/start", post(mcp::oauth_start))
         .route("/v1/mcp/{name}/tools/{tool}", put(mcp::set_tool))

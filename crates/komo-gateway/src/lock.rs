@@ -12,8 +12,7 @@
 // 而"查不出来"按"还在"处理（`Liveness::Unknown`，§8.7 的保守方向）。若以后引入
 // `flock`，换掉这个文件即可，接口不动。)
 //!
-//! 发现文件是 `runtime/gateway.json`（[`komo_client::discovery::DISCOVERY_PATH`] 的那一
-//! 个），退出时删除。token 写在里面，文件权限 0600：客户端与 Gateway 共用同一个数据
+//! 发现文件是 `runtime/gateway.json`（[`crate::discovery`] 读它），退出时删除。token 写在里面，文件权限 0600：客户端与 Gateway 共用同一个数据
 //! 目录，能读这个目录就已经能读 state.db 与全部会话正文了，把令牌放在别处不会多挡住
 //! 任何人。
 
@@ -25,8 +24,7 @@ use jiff::Timestamp;
 use komo_tools::recovery::{ChildProcess, Liveness, ProcessProbe, SysProcessProbe};
 use serde::{Deserialize, Serialize};
 
-/// 发现文件在数据目录下的相对路径。与 `komo_client::discovery::DISCOVERY_PATH` 是同
-/// 一个串——客户端读的就是它。
+/// 发现文件在数据目录下的相对路径。
 pub const DISCOVERY_PATH: &str = "runtime/gateway.json";
 /// 锁文件在数据目录下的相对路径。
 pub const LOCK_PATH: &str = "runtime/gateway.lock";
@@ -249,8 +247,7 @@ fn restrict(_path: &Path) -> Result<(), LockError> {
     Ok(())
 }
 
-/// 发现文件的内容。字段与 `komo_client::discovery::GatewayDiscovery` 逐字对应——
-/// 客户端按那个结构读，这里按同一组字段写。
+/// 发现文件的内容。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GatewayDiscovery {
     pub instance_id: String,

@@ -1,5 +1,5 @@
-//! PKCE（RFC 7636）与登录里用的随机令牌：Gateway 的 OIDC 登录、设备登录和 CLI 的 `komo login`
-//! 共用这一份，免得三处各写一遍 base64url 与 S256。
+//! PKCE（RFC 7636）与登录里用的随机令牌：Gateway 的 OIDC 登录与 Outlook 登录
+//! 共用这一份，免得各写一遍 base64url 与 S256。
 
 use crate::types::digest::sha256;
 

@@ -477,7 +477,7 @@ async fn a_script_timeout_kills_the_in_flight_call_and_hands_back_the_output_so_
     assert!(view.contains("到了时限 timeout_s=1"), "{view}");
     // 文案写明这个会话没写 timeout_s 时的默认值（home 会话 45 秒）。
     assert!(view.contains("没写 timeout_s 时默认 45 秒"), "{view}");
-    assert!(view.contains("komo worker start"), "{view}");
+    assert!(view.contains("tools.task 的 start"), "{view}");
     let tasks = world.tasks("komo.tool").await;
     let children = nested(&tasks);
     assert_eq!(children.len(), 1);
@@ -570,8 +570,8 @@ async fn the_cap_a_script_hits_names_the_session_type_and_the_next_step() {
     let (_, view) = only_result(&world).await;
     assert!(view.contains("[killed after 1s]"), "{view}");
     assert!(view.contains("超过 home 会话的上限（1 秒）"), "{view}");
-    assert!(view.contains("komo worker start"), "{view}");
-    assert!(view.contains("komo worker start"), "{view}");
+    assert!(view.contains("tools.task 的 start"), "{view}");
+    assert!(view.contains("tools.task 的 start"), "{view}");
 
     world.hooks.set_script_limits(limits(true));
     script_round_with(&world, "await tools.read({ path: 'b' });", 1);
@@ -581,7 +581,7 @@ async fn the_cap_a_script_hits_names_the_session_type_and_the_next_step() {
     let view = text_of(&results[1].model.as_ref().unwrap()[0]);
     assert!(view.contains("超过 worker 会话的上限（1 秒）"), "{view}");
     assert!(view.contains("受阻"), "{view}");
-    assert!(!view.contains("komo worker start"), "{view}");
+    assert!(!view.contains("tools.task 的 start"), "{view}");
     engine.close().await.unwrap();
 }
 
@@ -628,7 +628,7 @@ async fn a_timeout_beyond_the_session_cap_description_and_zero_are_refused_befor
         "{}",
         views[0]
     );
-    assert!(views[0].contains("komo worker start"), "{}", views[0]);
+    assert!(views[0].contains("tools.task 的 start"), "{}", views[0]);
     assert!(views[1].contains("description"), "{}", views[1]);
     assert!(views[2].contains("timeout_s 至少是 1 秒"), "{}", views[2]);
     assert_eq!(read.runs(), 0, "被拒的脚本一个子调用都没有");
@@ -1147,7 +1147,7 @@ async fn an_outward_sub_call_in_an_unattended_run_is_refused_without_running() {
     let (status, view) = only_result(&world).await;
     assert_eq!(status, "completed");
     assert!(view.contains("send 需要用户同意"), "{view}");
-    assert!(view.contains("komo item comment"), "{view}");
+    assert!(view.contains(r#"tools.item({ action: "ask""#), "{view}");
     assert_eq!(send.runs(), 0);
     engine.close().await.unwrap();
 }

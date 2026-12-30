@@ -3,7 +3,7 @@ import type { McpIssueKind } from "./McpIssueKind";
 
 /**
  * 一台服务器连不上的原因：种类由客户端按界面语言说成人话，`reason` 是服务方或系统的原话（不翻译）。
- * `Display` 是给命令行、日志与模型看的一句中文。
+ * `Display` 是给日志与模型看的一句中文。
  */
 export type McpIssue = { kind: McpIssueKind, 
 /**

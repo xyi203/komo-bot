@@ -2,7 +2,7 @@
 
 /**
  * `POST /v1/auth/local-link` 的响应（只认本机令牌）：浏览器打开 `path`（相对 Gateway 根地址）就种上
- * 网页会话。给 `komo web` 用：没配 `[auth.oidc]` 的本机也能用网页。
+ * 网页会话。给 `komo gateway start` 用：没配 `[auth.oidc]` 的本机也能用网页。
  */
 export type LocalLinkResponse = { 
 /**

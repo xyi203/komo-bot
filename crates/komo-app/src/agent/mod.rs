@@ -17,4 +17,4 @@ pub mod context;
 pub mod skills;
 pub mod surface;
 
-pub use surface::surface_of;
+pub use surface::{BOT_TOOLS, surface_of};

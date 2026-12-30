@@ -5,7 +5,7 @@
 //!
 //! **交出去什么**：窗口里的用户话、可验证的工具结果、助手的回答，一行一条；任务交回单独标明。
 //! **不交什么**：cron 的 Run、后台任务（worker）会话、`memory = off` 的 Agent；宿主追加的东西
-//! （`komo.*` 一类 entry 不进事件投影，所以召回块、附注、唤醒抬头本来就不在窗口里）；`komo memory recall`
+//! （`komo.*` 一类 entry 不进事件投影，所以召回块、附注、唤醒抬头本来就不在窗口里）；`memory.recall`
 //! 的输出（带宿主标记，查到的是已有记忆，不是新证据）。疑似密钥的片段在交出前遮掉。
 //!
 //! **失败不推进游标**：Hindsight 连不上，这批 Run 放回 `pending`，下一拍按同一个键再交（覆盖，不是再存一份）。
@@ -304,29 +304,6 @@ pub struct Report {
 impl Report {
     pub fn is_quiet(&self) -> bool {
         *self == Report::default()
-    }
-}
-
-/// 窗口归哪个作用域：`memory = private` 的 Agent 是 `agent:<id>`；共享的写了 `memory_scope` 就是它，
-/// 否则 personal（召回时共享会话放行 `memory_scope` 与 personal，`scopes::scopes_for`）。
-pub(crate) fn retain_scope(
-    config: &ConfigHolder,
-    mode: MemoryMode,
-    agent_id: &str,
-) -> Option<MemoryScope> {
-    match mode {
-        MemoryMode::Off => None,
-        MemoryMode::Private => Some(MemoryScope::Agent {
-            agent_id: agent_id.to_owned(),
-        }),
-        MemoryMode::Shared => Some(
-            config
-                .current()
-                .agent
-                .get(agent_id)
-                .and_then(|profile| profile.memory_scope.clone())
-                .unwrap_or(MemoryScope::Personal),
-        ),
     }
 }
 

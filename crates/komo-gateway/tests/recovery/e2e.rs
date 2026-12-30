@@ -5,8 +5,7 @@ use komo_gateway::service::test_support::driver_stream::{open_session, submit};
 use komo_gateway::service::test_support::harness::{
     FakeLlm, call_round, multi_call_round, text_round,
 };
-use komo_kernel::types::ids::{RunId, SessionId};
-use komo_kernel::types::status::RunState;
+use komo_kernel::types::ids::RunId;
 
 use crate::{entries_json, start, until};
 
@@ -96,18 +95,20 @@ async fn the_first_end_to_end_acceptance() {
         "文件还是原来那一份"
     );
 
-    // ── 3. 现在才看原会话的结果——走 CLI 那条路（`KomoClient`）。
-    let base = gateway.base_url().to_owned();
-    let client =
-        komo_client::KomoClient::new(&base, Some(gateway.token().to_owned())).expect("客户端");
-    let session_id = SessionId::from_raw(session.clone());
-    let shown = client.session(&session_id).await.expect("读得到会话详情");
-    assert_eq!(shown.summary.session, session_id);
-    assert!(shown.unfinished.is_empty(), "没有没结束的 run：{shown:?}");
-    assert!(shown.pending.is_empty(), "没有待处理的：{shown:?}");
-    let detail = client.run(&run).await.expect("读得到运行详情");
-    assert_eq!(detail.summary.state, RunState::Completed);
-    assert_eq!(detail.final_message.as_deref(), Some("报告写好了。"));
+    // ── 3. 现在才看原会话的结果。
+    let (status, shown) = gateway.get_json(&format!("/v1/sessions/{session}")).await;
+    assert_eq!(status, 200, "{shown}");
+    assert_eq!(shown["session"], session.as_str(), "{shown}");
+    assert_eq!(
+        shown["unfinished"],
+        serde_json::json!([]),
+        "没有没结束的 run"
+    );
+    assert_eq!(shown["pending"], serde_json::json!([]), "没有待处理的");
+    let (status, detail) = gateway.get_json(&format!("/v1/runs/{run}")).await;
+    assert_eq!(status, 200, "{detail}");
+    assert_eq!(detail["state"], "completed", "{detail}");
+    assert_eq!(detail["final_message"], "报告写好了。");
 
     // ── 4. 再让模型 `read` 读出原文件——文件真的在，内容真的是那一份。
     let read_run: RunId = submit(&gateway, &session, "e2e-2", "把那份报告读出来")

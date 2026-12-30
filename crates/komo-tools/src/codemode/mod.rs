@@ -41,7 +41,7 @@ pub fn engine_version() -> String {
 }
 
 /// worker 启动后的第一行：它是哪一版。宿主与 worker 是同一个可执行文件，但磁盘上的二进制会在
-/// Gateway 重启之前被换掉（`komo update` / `scripts/install-local.sh`），新起的 worker 就可能
+/// Gateway 重启之前被换掉（安装脚本），新起的 worker 就可能
 /// 不是 Gateway 的那一版：协议或引擎构建号对不上就干净地失败，只差 `komo` 版本号照常跑
 /// （`docs/codemode.md` §4）。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -60,7 +60,7 @@ impl Hello {
         }
     }
 
-    /// 能不能把脚本交给这个 worker：只看协议号与引擎构建标识。`komo` 版本不同（`komo update`
+    /// 能不能把脚本交给这个 worker：只看协议号与引擎构建标识。`komo` 版本不同（装了新版
     /// 换了磁盘上的二进制、Gateway 还没重启）只要协议与引擎没变就照常跑——会改 worker 行为的变化
     /// 都要升 [`WORKER_PROTOCOL`]。
     pub fn compatible_with(&self, ours: &Hello) -> bool {

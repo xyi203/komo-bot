@@ -1,12 +1,13 @@
 //! 主页 = bot（`docs/lean.md` §9.7、§9.8）：`/v1/bots` 的列表与状态、新建（只填名字、中文与空格、英文 slug）、
 //! 改名（uuid 与目录不变）、设置（稀疏 `bot.toml`），以及每个 bot 的 `SOUL.md` / `MEMORY.md`。
 
+use komo_app::memory::docs;
 use komo_gateway::service::test_support::harness::{
-    DEFAULT_BOT_ID, FakeLlm, GatewayBuilder, Home, TestGateway, call_round, config_toml,
+    DEFAULT_BOT_ID, FakeLlm, GatewayBuilder, Home, TestGateway, call_round, config_toml, outcome,
     text_round, wait_run,
 };
 use komo_gateway::service::test_support::{BotFiles, Gate, PROJECTION_HEADER, write_bot};
-use komo_kernel::types::ids::SessionId;
+use komo_kernel::types::ids::{ItemId, SessionId};
 use serde_json::{Value, json};
 
 mod messages;
@@ -32,6 +33,18 @@ fn ids(list: &Value) -> Vec<String> {
         .iter()
         .map(|bot| bot["id"].as_str().unwrap().to_owned())
         .collect()
+}
+
+async fn memory_edit(gateway: &TestGateway, request: Value) -> (u16, Value) {
+    let request = serde_json::from_value(request).unwrap();
+    let edited = docs::edit(gateway.state().memories(), request).await;
+    outcome(edited.map(|text| json!({ "text": text })))
+}
+
+async fn memory_read(gateway: &TestGateway, request: Value) -> (u16, Value) {
+    let request = serde_json::from_value(request).unwrap();
+    let read = docs::read(gateway.state().memories(), request).await;
+    outcome(read.map(|text| json!({ "text": text })))
 }
 
 fn files_of(gateway: &TestGateway) -> BotFiles {
@@ -349,18 +362,11 @@ async fn memory_edits_archive_what_they_remove_and_project_the_file() {
     assert_eq!(files.revision("MEMORY.md"), 4);
 }
 
-/// 终端里的 `komo memory add / write / read`、`komo soul edit`（不带会话 = 用户）。
+/// `memory` 工具底下的几个动作（不带会话 = 用户）。
 #[tokio::test]
-async fn the_memory_commands_edit_and_read_the_documents_as_the_owner() {
+async fn memory_edits_and_reads_go_to_the_documents_as_the_owner() {
     let gateway = start().await;
-    let edit = |op: Value| {
-        let gateway = &gateway;
-        async move {
-            gateway
-                .post_json("/v1/memory/edit", json!({"op": op}))
-                .await
-        }
-    };
+    let edit = async |op: Value| memory_edit(&gateway, json!({"op": op})).await;
 
     let (status, body) = edit(json!({"kind": "add", "text": "2026-12-01 用 pnpm"})).await;
     assert_eq!(status, 200, "{body}");
@@ -385,19 +391,15 @@ async fn the_memory_commands_edit_and_read_the_documents_as_the_owner() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(files_of(&gateway).read_soul(), "我是管家。\n");
 
-    let (status, body) = gateway.post_json("/v1/memory/read", json!({})).await;
+    let (status, body) = memory_read(&gateway, json!({})).await;
     assert_eq!(status, 200, "{body}");
     let listing = body["text"].as_str().unwrap();
     assert!(listing.contains("- 2026-12-01 用 pnpm"), "{listing}");
     assert!(listing.contains("tooling"), "{listing}");
-    let (status, body) = gateway
-        .post_json("/v1/memory/read", json!({"topic": "tooling"}))
-        .await;
+    let (status, body) = memory_read(&gateway, json!({"topic": "tooling"})).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["text"], "# 工具\n- 用 uv\n");
-    let (status, _) = gateway
-        .post_json("/v1/memory/read", json!({"topic": "nope"}))
-        .await;
+    let (status, _) = memory_read(&gateway, json!({"topic": "nope"})).await;
     assert_eq!(status, 400);
 
     // apply：几行一次做完，一条不成就都不做。
@@ -420,16 +422,15 @@ async fn the_memory_commands_edit_and_read_the_documents_as_the_owner() {
     );
 }
 
-/// 共享记忆（「关于用户」）：`--shared` 的命令与 `/v1/shared/…` 改的是同一份，各 bot 的不受影响。
+/// 共享记忆（「关于用户」）：工具带 `shared` 与 `/v1/shared/…` 改的是同一份，各 bot 的不受影响。
 #[tokio::test]
 async fn shared_memory_is_one_document_for_every_bot() {
     let gateway = start().await;
-    let (status, body) = gateway
-        .post_json(
-            "/v1/memory/edit",
-            json!({"op": {"kind": "add", "text": "用户叫 Yi"}, "shared": true}),
-        )
-        .await;
+    let (status, body) = memory_edit(
+        &gateway,
+        json!({"op": {"kind": "add", "text": "用户叫 Yi"}, "shared": true}),
+    )
+    .await;
     assert_eq!(status, 200, "{body}");
     assert!(body["text"].as_str().unwrap().contains("共享"), "{body}");
     assert_eq!(
@@ -438,12 +439,11 @@ async fn shared_memory_is_one_document_for_every_bot() {
     );
     assert_eq!(files_of(&gateway).read_memory(), "");
 
-    let (status, body) = gateway
-        .post_json(
-            "/v1/memory/edit",
-            json!({"op": {"kind": "write", "topic": "x", "text": "y"}, "shared": true}),
-        )
-        .await;
+    let (status, body) = memory_edit(
+        &gateway,
+        json!({"op": {"kind": "write", "topic": "x", "text": "y"}, "shared": true}),
+    )
+    .await;
     assert_eq!(status, 400, "共享记忆没有主题：{body}");
 
     let (status, body) = gateway.get_json("/v1/shared/documents/MEMORY.md").await;
@@ -457,9 +457,7 @@ async fn shared_memory_is_one_document_for_every_bot() {
         .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["content"], "");
-    let (status, body) = gateway
-        .post_json("/v1/memory/read", json!({"shared": true, "archive": true}))
-        .await;
+    let (status, body) = memory_read(&gateway, json!({"shared": true, "archive": true})).await;
     assert_eq!(status, 200, "{body}");
     assert!(
         body["text"].as_str().unwrap().contains("用户叫 Yi"),
@@ -669,15 +667,20 @@ async fn an_open_question_makes_the_asking_bot_wait_for_you_and_sorts_it_first()
         .await
         .run;
     gate.wait_entered(1).await;
-    let (status, asked) = gateway
-        .post_json(
-            &format!("/v1/matters/{item}/ask"),
-            json!({
-                "session": ledger, "run": run, "request_key": "q-1",
-                "question": "要不要现在回滚？", "options": ["A. 回滚", "B. 观察"], "recommend": "B. 观察",
-            }),
-        )
-        .await;
+    let request = json!({
+        "session": ledger, "run": run, "request_key": "q-1",
+        "question": "要不要现在回滚？", "options": ["A. 回滚", "B. 观察"], "recommend": "B. 观察",
+    });
+    let (status, asked) = outcome(
+        gateway
+            .state()
+            .item_ops()
+            .ask(
+                ItemId::from_raw(&item),
+                serde_json::from_value(request).unwrap(),
+            )
+            .await,
+    );
     assert_eq!(status, 200, "{asked}");
 
     let (_, list) = gateway.get_json("/v1/bots").await;

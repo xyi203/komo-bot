@@ -1,7 +1,7 @@
 # komo
 
-Rust 写的个人 Agent 框架：一个持有数据目录的 Gateway 进程，加上网页（`komo web`）作为对话入口（飞书 / Telegram /
-微信聊天渠道已于 2026-11-13 删除）。
+Rust 写的个人 Agent 框架：一个常驻的 Gateway 服务，用网页对话和设置，手机 App 装的也是这个网页。
+命令行只管服务的起停。
 
 设计文档是唯一真相：[`docs/komo_bot.md`](docs/komo_bot.md)。
 
@@ -29,11 +29,15 @@ cargo run -- gateway --foreground
 `scripts/install-and-restart.sh`：先拿安装锁（另一次安装没做完就报错，`--queue` 排队），备份到 `~/komo-backup-<时间>-<标签>/`，
 装完把重启与核对交给临时单元跑完（网页不到 200 就自动回滚），结论写进备份目录的 `result`，`--wait` 等它、打印回滚命令。
 
-装好之后直接运行 `komo`：第一次会在数据目录（`KOMO_HOME`，默认 `~/.komo`）生成一份配置，启动 Gateway，
-打开已登录的网页。在网页里选一家模型服务、填 API key，就能开始聊，不用手改文件。
+装好之后启动服务：
 
-想自己写配置就先 `komo init`：它生成带注释的最小 `config.toml` 和权限 600 的 `.env` 模板，已有 `config.toml`
-不会被覆盖。改完用 `komo config check` 校验，Gateway 没在跑时也能用。
+```bash
+komo gateway start
+```
 
-升级用 `komo update`：它从 GitHub release 下同一套发布包，核对 sha256、解包、试跑
-`--version`，最后才把磁盘上那份换掉（详见 [`docs/komo_bot.md`](docs/komo_bot.md) §13.6）。
+第一次会在数据目录（`KOMO_HOME`，默认 `~/.komo`）生成一份配置，然后打印一条一次性网页链接，打开就已登录。
+在网页里选一家模型服务、填 API key，就能开始聊，不用手改文件。链接两分钟内有效、只能用一次，要新的就再运行一遍。
+
+其余命令：`komo gateway stop`、`restart`、`status`，以及给服务管理器和容器用的 `komo gateway --foreground`。
+
+升级是重跑一遍安装脚本，再 `komo gateway restart`（详见 [`docs/komo_bot.md`](docs/komo_bot.md) §13.6）。

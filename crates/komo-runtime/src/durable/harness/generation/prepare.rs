@@ -120,7 +120,7 @@ impl GenerationTask {
             &setup.tools.definitions(),
             now,
         );
-        // 模型自己登记的上下文编辑（`komo context`）：转成一条 write entry，与这一圈的 checkpoint
+        // 模型自己登记的上下文编辑（`tools.context`）：转成一条 write entry，与这一圈的 checkpoint
         // 同一次提交追加；登记在同一次提交里清掉。
         let pending_edits = context_edit::read_pending(rt, conversation).await?;
         let mut edit_lines: Vec<String> = Vec::new();
@@ -423,7 +423,7 @@ impl GenerationTask {
         Ok(true)
     }
 
-    /// 模型 API 拒收了请求，而上下文里有一条还没被接受过的自管编辑（`komo context`，
+    /// 模型 API 拒收了请求，而上下文里有一条还没被接受过的自管编辑（`tools.context`，
     /// `docs/lean.md` §4.7）：追加失败的 assistant entry 与一条退回编辑的 write entry（每个目标
     /// 恢复到编辑之前的视图），附注说明，回到 `prepare` 重发——这次不占重试预算。退回过的不再退
     /// （拒收一直拒收就照常失败，不转圈）。返回 `true` = 已退回。

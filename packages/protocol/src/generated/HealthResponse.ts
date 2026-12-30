@@ -7,6 +7,6 @@ export type HealthResponse = {
  */
 instance_id: string, version: string, protocol_version: number, started_at: string, data_dir: string, 
 /**
- * 遥测导出状态（docs/observability.md §4）；`komo doctor` 显示。
+ * 遥测导出状态（docs/observability.md §4）。
  */
 telemetry: TelemetryHealth, };

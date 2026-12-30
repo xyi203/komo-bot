@@ -265,7 +265,7 @@ pub async fn start(options: ServiceOptions) -> Result<Running, ServiceError> {
     // 9. HTTP。
     if snapshot.start_only.oidc.is_none() {
         tracing::warn!(
-            "未配置登录（config.toml 的 [auth.oidc]）：网页没法登录，桌面端 / CLI 也换不到设备令牌；机器上的命令行仍用本机令牌"
+            "未配置登录（config.toml 的 [auth.oidc]）：只能用 `komo gateway start` 给的一次性链接登录"
         );
     }
     let api = Api::new(Arc::clone(&state), addr);

@@ -63,7 +63,7 @@ export function Sidebar({ collapsed = false, onCollapse }: { collapsed?: boolean
   if (collapsed) {
     return (
       <nav aria-label={m.nav_label()} className="flex min-h-0 flex-col items-center gap-1.5 bg-ground px-2 py-3">
-        <IconButton name="sidebar" label={m.nav_sidebar_show()} onClick={() => onCollapse?.(false)} className="rail-logo size-9 hover:bg-hover" />
+        <IconButton name="sidebar" label={m.nav_sidebar_show()} onClick={() => onCollapse?.(false)} className="size-9 hover:bg-hover" />
         <div className="mt-1 flex min-h-0 flex-1 flex-col items-center gap-1.5 overflow-y-auto">
           {[...pinned, ...others].map((bot) => (
             <RailBot key={bot.id} bot={bot} current={current === bot.id} />
@@ -78,7 +78,6 @@ export function Sidebar({ collapsed = false, onCollapse }: { collapsed?: boolean
 
   return (
     <nav aria-label={m.nav_label()} className="flex min-h-0 min-w-0 flex-col bg-ground px-3 pt-3 pb-3">
-      {/* 靠右排：macOS 桌面壳的红绿灯在同一行左边 */}
       <div className="flex h-10 shrink-0 items-center justify-end gap-1.5">
         {onCollapse && <IconButton name="sidebar" label={m.nav_sidebar_hide()} onClick={() => onCollapse(true)} className="size-9 hover:bg-hover" />}
         <IconButton name="search" label={m.nav_search()} title={`${m.nav_search()} (⌘K)`} onClick={openPalette} className={round} />

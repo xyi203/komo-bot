@@ -467,7 +467,7 @@ pub trait Tool: Send + Sync {
 
 // ---------------------------------------------------------------- 后台作业
 
-/// 后台作业（`komo bg …`，`docs/slim.md` §5）操作的失败。
+/// 后台作业（`tools.task`，`docs/slim.md` §5）操作的失败。
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum JobError {
     /// 起不来、记不上、停不掉。

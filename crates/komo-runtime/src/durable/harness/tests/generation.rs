@@ -476,7 +476,7 @@ async fn different_arguments_are_not_a_streak() {
     assert_eq!(checkpoints.len(), 1);
     assert_eq!(checkpoints[0]["rounds"], 6);
     assert_eq!(checkpoints[0]["results"].as_array().unwrap().len(), 6);
-    assert!(last_user_text(&world.script.requests()[6]).contains("komo context working --write"));
+    assert!(last_user_text(&world.script.requests()[6]).contains("tools.context 的 notes"));
     assert!(world.entries_of("komo.working").await.is_empty());
     engine.close().await.unwrap();
 }

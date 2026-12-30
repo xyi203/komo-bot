@@ -53,7 +53,7 @@ impl LlmClient for SwappableLlm {
 /// 没有配置模型 / 配置不可用时的后端：每次调用都报同一个明确的错误。
 ///
 /// 它存在只是为了让应用**起得来**——介入、恢复扫描与操作命令都不依赖模型，
-/// 而一个连 `komo doctor` 都跑不起来的进程什么都诊断不了。
+/// 而一个起不来的进程什么都诊断不了。
 #[derive(Debug)]
 pub struct UnconfiguredLlm {
     reason: String,

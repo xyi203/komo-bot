@@ -1,8 +1,7 @@
-//! Durable 模式的 `/v1/interventions` 与 `/v1/reconcile`（`docs/storage-durable-d5.md` §4 W4a）。
+//! Durable 模式的 `/v1/interventions`（`docs/storage-durable-d5.md` §4 W4a）。
 //!
 //! 协议冻结：清单里只有 faulted 任务，映射成 `blocked`，可答只有 `abandon`（决定 13）。别的结论是 422，
-//! 已经答过的原样返回（`already_answered`）。`/v1/reconcile` 只查 blob 引用并推进 `closing`
-//! （`app::chat::sessions::lifecycle`）。
+//! 已经答过的原样返回（`already_answered`）。
 
 use axum::extract::{Path, Query, State};
 use axum::routing::{get, post};
@@ -10,7 +9,7 @@ use axum::{Json, Router};
 use komo_kernel::protocol::http::ErrorCode;
 use komo_kernel::protocol::http::{
     InterventionAnswerRequest, InterventionAnswerResponse, InterventionDetail,
-    InterventionListQuery, InterventionListResponse, ReconcileResponse,
+    InterventionListQuery, InterventionListResponse,
 };
 use komo_kernel::traits::GatewayError;
 
@@ -23,7 +22,6 @@ pub fn routes() -> Router<Api> {
         .route("/v1/interventions", get(list))
         .route("/v1/interventions/{handle}", get(show))
         .route("/v1/interventions/{handle}/answer", post(answer))
-        .route("/v1/reconcile", post(reconcile))
 }
 
 async fn list(
@@ -59,7 +57,7 @@ async fn answer(
     if request.session.is_some() || request.run.is_some() {
         return Err(ApiFailure::new(
             ErrorCode::Denied,
-            "介入的答复只能由用户给出：在网页上点选，或在终端里 komo intervention answer（不是在 komo 起的那一轮里）",
+            "介入的答复只能由用户给出：在网页上点选",
         ));
     }
     let hash = body_hash(&request);
@@ -81,10 +79,4 @@ async fn answer(
     api.idempotency
         .remember(request.request_key.as_ref(), &hash, &response);
     Ok(Json(response))
-}
-
-/// `POST /v1/reconcile`：只查 blob 引用、推进 `closing → deleted`、收掉墓碑已落的目录。幂等。
-async fn reconcile(State(api): State<Api>) -> ApiResult<Json<ReconcileResponse>> {
-    let report = api.state.chats().reconcile().await?;
-    Ok(Json(report.response(api.state.clock.now())))
 }

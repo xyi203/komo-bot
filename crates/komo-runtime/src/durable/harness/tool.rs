@@ -15,7 +15,7 @@
 //! ```
 //!
 //! 被点名的对外工具在无人值守的 Run 里不执行（`call` 里的 `needs_owner`，`docs/confirm.md`）：不挂起、
-//! 不等确认，报错让模型先 `komo item comment --ask`。
+//! 不等确认，报错让模型先 `item.ask`。
 //!
 //! # effect sandwich
 //!

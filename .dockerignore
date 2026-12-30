@@ -2,7 +2,6 @@
 target
 **/node_modules
 **/dist
-apps/desktop/release
 .env
 .env.local
 .komo

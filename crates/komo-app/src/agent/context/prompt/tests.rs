@@ -47,7 +47,7 @@ fn the_lean_base_stays_under_650_tokens() {
         &["/home/yi/.komo/skills".to_string()],
     );
     let tokens = komo_kernel::compaction::estimate_tokens(&base);
-    // 650 → 665：命令表加了 `komo bot` 一行（bot 之间来往，docs/redesign-bots.md §3）。
+    // 650 → 665：加了 bot 之间来往一行（bot 之间来往，docs/redesign-bots.md §3）。
     // 665 → 715：SOUL 从「只在用户要求时改」改成主动更新的规则（docs/memory-redesign.md §5.2）。
     // 715 → 830：写出真实的超时数字、对话里 sleep 的规则、「环境问题」出口与用量行的读法（unhobbling 第一批）。
     // 830 不变：加了「独立步骤并进一个脚本」，sleep 那句同时缩短（codemode 第一批第 9 条）。
@@ -56,19 +56,17 @@ fn the_lean_base_stays_under_650_tokens() {
     // 段快照：命令表与行为约定都在。
     for needle in [
         "工具只有一个：codemode",
-        "komo item",
-        "komo worker start",
+        "tools.item({ action",
         "需并行或独立上下文",
-        "komo automation create",
-        "--precheck 命令 --once",
-        "komo memory recall",
-        "komo context show / drop / replace",
+        "到点、定时或等条件满足",
+        "先 recall 或 search",
+        "精简上下文",
         "/home/yi/.komo/bots/assistant 下是只读投影",
-        "komo memory add",
-        "komo memory replace",
-        "komo memory write <主题>",
-        "komo soul edit",
-        "komo memory forget --fact",
+        "{ add: \"一行\" }",
+        "{ replace: [",
+        "write { topic, text }",
+        "topic: \"soul\"",
+        "{ forget: \"原文\" }",
         "开头的「- 日期 」可以不写",
         "NO_REPLY",
         "完整内容在给出的路径里",
@@ -78,7 +76,7 @@ fn the_lean_base_stays_under_650_tokens() {
         assert!(base.contains(needle), "{needle}：{base}");
     }
     assert!(
-        base.contains("komo bot list / send / reply"),
+        base.contains("和别的 bot 来往"),
         "bot 之间来往（docs/redesign-bots.md §3）：{base}"
     );
 }
@@ -106,7 +104,7 @@ fn the_home_base_states_the_script_limits_and_the_sleep_rule() {
     );
     assert!(
         base.contains(
-            "对话里 bash 不能 sleep 10 秒以上；等状态用 komo automation（--precheck --once）"
+            "对话里 bash 不能 sleep 10 秒以上；等状态用 tools.task 的 schedule（precheck 加 once）"
         ),
         "{base}"
     );
@@ -132,7 +130,7 @@ fn the_worker_base_states_its_limits_and_compaction_threshold() {
         "{base}"
     );
     assert!(
-        base.contains("上下文到 150,000 token 会被压缩成摘要，细节会丢；长任务把中间结论记进 komo context working --write。"),
+        base.contains("上下文到 150,000 token 会被压缩成摘要，细节会丢；长任务把中间结论记进 tools.context 的 notes。"),
         "{base}"
     );
     assert!(base.contains("单列一行「环境问题：…」"), "{base}");
@@ -175,19 +173,23 @@ fn the_skills_line_names_the_directories_in_search_order() {
     assert!(!two.contains("Skills（"), "不再列目录行：{two}");
 }
 
-/// 主 Agent 的 lean 提示教的是 komo 命令，不是旧的 `komo` 工具动作。
+/// 主 Agent 的 lean 提示教的是四个工具，不提已经没有的 `komo` 命令。
 #[test]
-fn the_main_prompt_teaches_komo_commands_not_tool_actions() {
+fn the_main_prompt_teaches_tools_not_commands() {
     let prompt = build(Path::new("/tmp/w"), &[], &[]);
     for old in [
         "goal.schedule",
         "memory.search",
         "tool://komo/doc",
         "komo 工具",
+        "komo item",
+        "komo worker",
+        "komo memory",
+        "komo soul",
+        "--help",
     ] {
         assert!(!prompt.contains(old), "{old}：{prompt}");
     }
-    assert!(prompt.contains("`komo --help` 列出全部"), "{prompt}");
     assert_eq!(
         prompt,
         build(Path::new("/tmp/w"), &[], &[]),

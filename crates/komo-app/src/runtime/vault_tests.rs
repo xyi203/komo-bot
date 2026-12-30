@@ -136,6 +136,12 @@ async fn komos_own_keys_cannot_be_asked_for_and_are_masked() {
     let app = gw.state();
     let secrets = app.config.secrets();
     assert_eq!(secrets.get("KOMO_LLM_API_KEY"), Some(VALUE));
+    let loaded_at = app.config.current().loaded_at;
+    let newer = |file: &komo_kernel::protocol::config::SourceFile| file.mtime > loaded_at;
+    assert!(
+        !app.config.sources().stamps().iter().any(newer),
+        "启动时收走密钥不该报成「文件改了但没装上」"
+    );
     assert!(app.vault.list().unwrap().secrets.is_empty());
 
     let seen = run(&gw, &llm, "k1").await;
@@ -179,7 +185,7 @@ async fn a_bot_only_gets_what_it_was_allowed() {
 
     let seen = run(&gw, &llm, "k1").await;
     assert!(
-        seen[0].contains("没有 ABSENT") && seen[0].contains("--secret"),
+        seen[0].contains("没有 ABSENT") && seen[0].contains("secret: 名字"),
         "{seen:?}"
     );
     assert!(seen[1].contains("没准这个 Bot 用"), "{seen:?}");

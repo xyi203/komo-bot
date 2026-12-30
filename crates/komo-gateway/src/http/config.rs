@@ -9,8 +9,8 @@ use axum::extract::{Path, State};
 use komo_kernel::protocol::http::{
     ConfigCheckResponse, ConfigEditResponse, ConfigEnvResponse, ConfigModelsResponse,
     ConfigReloadResponse, ConfigSettingsResponse, ConfigVersionRequest, EnvSetRequest,
-    ModelUpsertRequest, ModelsResponse, ProviderModelsRequest, ProviderModelsResponse,
-    ProviderUpsertRequest, SettingRequest,
+    ModelsResponse, ProviderModelsRequest, ProviderModelsResponse, ProviderUpsertRequest,
+    SettingRequest,
 };
 
 use super::Api;
@@ -74,36 +74,6 @@ pub async fn delete_provider(
             .app
             .config_ops()
             .delete_provider(&id, &request)
-            .await?,
-    ))
-}
-
-/// `PUT /v1/config/models/{alias}`
-pub async fn put_model(
-    State(api): State<Api>,
-    Path(alias): Path<String>,
-    Json(request): Json<ModelUpsertRequest>,
-) -> ApiResult<Json<ConfigEditResponse>> {
-    Ok(Json(
-        api.state
-            .app
-            .config_ops()
-            .put_model(&alias, &request)
-            .await?,
-    ))
-}
-
-/// `DELETE /v1/config/models/{alias}`
-pub async fn delete_model(
-    State(api): State<Api>,
-    Path(alias): Path<String>,
-    Json(request): Json<ConfigVersionRequest>,
-) -> ApiResult<Json<ConfigEditResponse>> {
-    Ok(Json(
-        api.state
-            .app
-            .config_ops()
-            .delete_model(&alias, &request)
             .await?,
     ))
 }

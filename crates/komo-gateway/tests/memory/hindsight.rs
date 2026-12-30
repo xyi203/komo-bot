@@ -1,11 +1,10 @@
-//! 记忆切到 Hindsight 之后的三个入口与一次迁移（`docs/lean.md` §5、§10 阶段 5）：recall、retain、migrate，
+//! 记忆切到 Hindsight 之后（`docs/lean.md` §5、§10 阶段 5）：召回、空闲后自动记下、一次迁移，
 //! 走真 Gateway（真数据目录、真 durable.db / aux.db、真 HTTP），Hindsight 是 [`Fake`] 替身。
 //!
 //! | 要证明的事 | 测试 |
 //! |---|---|
 //! | 作用域由会话决定：操作者查全部、共享会话 personal、私有会话只有自己的 | `scopes_follow_the_session` |
-//! | CLI 传 scope 被拒；`memory = off` 的会话不能用记忆 | `a_scope_in_the_request_is_refused_and_an_off_session_cannot_recall` |
-//! | 手动记：长度、密钥、键、作用域 | `retain_checks_length_and_secrets_and_keys_the_text` |
+//! | 请求里传 scope 被拒；`memory = off` 的会话不能用记忆 | `a_scope_in_the_request_is_refused_and_an_off_session_cannot_recall` |
 //! | 没配 / 连不上：命令报错，Run 不受影响 | `without_hindsight_or_with_it_down_the_commands_fail_and_runs_do_not` |
 //! | 会话空闲后窗口交给后端，幂等键 `会话:最后一个 Run` | `an_idle_session_is_handed_over_once` |
 //! | 迁移：生效的与候选的，幂等键、标签、创建时间、可重跑 | `migration_sends_active_and_candidate_with_stable_keys_and_reruns_cleanly` |
@@ -247,18 +246,16 @@ async fn a_scope_in_the_request_is_refused_and_an_off_session_cannot_recall() {
     let fake = Arc::new(Fake::default());
     let (gateway, session, run) = with_agent(MUTE_ID, &fake).await;
 
-    for path in ["/v1/memory/recall", "/v1/memory/retain"] {
-        let body = if path.ends_with("recall") {
-            json!({"query": "q", "scope": "agent:helper"})
-        } else {
-            json!({"text": "x", "scope": "personal"})
-        };
-        let (status, _) = gateway.post_json(path, body).await;
-        assert!(
-            (400..500).contains(&status),
-            "{path}：多给一个 scope 字段要被拒，收到 {status}"
-        );
-    }
+    let (status, _) = gateway
+        .post_json(
+            "/v1/memory/recall",
+            json!({"query": "q", "scope": "agent:helper"}),
+        )
+        .await;
+    assert!(
+        (400..500).contains(&status),
+        "多给一个 scope 字段要被拒，收到 {status}"
+    );
     assert!(fake.recalled.lock().unwrap().is_empty());
 
     let (status, body) = gateway
@@ -275,13 +272,6 @@ async fn a_scope_in_the_request_is_refused_and_an_off_session_cannot_recall() {
             .contains("memory = off"),
         "{body}"
     );
-    let (status, body) = gateway
-        .post_json(
-            "/v1/memory/retain",
-            json!({"text": "x", "session": session, "run": run}),
-        )
-        .await;
-    assert_eq!(status, 400, "{body}");
     // session 与 run 要么都给、要么都不给。
     let (status, _) = gateway
         .post_json(
@@ -290,82 +280,6 @@ async fn a_scope_in_the_request_is_refused_and_an_off_session_cannot_recall() {
         )
         .await;
     assert_eq!(status, 400);
-}
-
-#[tokio::test]
-async fn retain_checks_length_and_secrets_and_keys_the_text() {
-    let fake = Arc::new(Fake::default());
-    let gateway = start(
-        &config_for(ASSISTANT_ID),
-        &fake,
-        ScriptedLlm::new(vec![vec![text_round(1, "好")]]),
-    )
-    .await;
-
-    let (status, body) = gateway
-        .post_json("/v1/memory/retain", json!({"text": "  客厅空调设 26 度  "}))
-        .await;
-    assert_eq!(status, 200, "{body}");
-    let key = body["key"].as_str().unwrap().to_owned();
-    assert!(key.starts_with("manual:cli:"), "{key}");
-    // 同一段话再记，键相同（后端按它覆盖）。
-    let (_, again) = gateway
-        .post_json("/v1/memory/retain", json!({"text": "客厅空调设 26 度"}))
-        .await;
-    assert_eq!(again["key"], key);
-    {
-        let sent = fake.sent.lock().unwrap();
-        assert_eq!(sent.len(), 2);
-        assert_eq!(sent[0].scope, MemoryScope::Personal);
-        assert_eq!(sent[0].text, "客厅空调设 26 度", "首尾空白去掉");
-        assert!(sent[0].context.contains("操作者"), "{}", sent[0].context);
-    }
-
-    let (status, body) = gateway
-        .post_json("/v1/memory/retain", json!({"text": "x".repeat(2001)}))
-        .await;
-    assert_eq!(status, 400, "{body}");
-    assert!(
-        body["error"]["message"].as_str().unwrap().contains("2000"),
-        "{body}"
-    );
-    let (status, body) = gateway
-        .post_json(
-            "/v1/memory/retain",
-            json!({"text": "token 是 sk-abcdef0123456789"}),
-        )
-        .await;
-    assert_eq!(status, 400, "{body}");
-    assert_eq!(body["error"]["message"], "看起来含密钥，去掉后再记");
-    let (status, _) = gateway
-        .post_json("/v1/memory/retain", json!({"text": "   "}))
-        .await;
-    assert_eq!(status, 400);
-    assert_eq!(fake.sent.lock().unwrap().len(), 2, "被拒的没交出去");
-
-    // 在 Run 里记：带会话与 Run，键里是这个 Run，context 写明是 Agent 主动记的。
-    let (session, run) = a_run(&gateway, "rk-r", "你好").await;
-    wait_for_terminal(&gateway, &run).await;
-    let (status, body) = gateway
-        .post_json(
-            "/v1/memory/retain",
-            json!({"text": "发布工单都选 saas", "session": session, "run": run}),
-        )
-        .await;
-    assert_eq!(status, 200, "{body}");
-    assert!(
-        body["key"]
-            .as_str()
-            .unwrap()
-            .starts_with(&format!("manual:{run}:")),
-        "{body}"
-    );
-    let sent = fake.sent.lock().unwrap().clone();
-    assert!(
-        sent[2].context.contains(&format!("Run {run}")),
-        "{}",
-        sent[2].context
-    );
 }
 
 #[tokio::test]

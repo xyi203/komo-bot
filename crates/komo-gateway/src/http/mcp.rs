@@ -1,4 +1,4 @@
-//! `GET /v1/mcp`（`docs/mcp.md` §2.6）、`POST /v1/mcp/reconnect`（§2.5）与 `POST /v1/mcp/disconnect`，
+//! `GET /v1/mcp`（`docs/mcp.md` §2.6）与 `POST /v1/mcp/reconnect`（§2.5），
 //! 以及设置页的两个持久开关：`PUT /v1/mcp/{name}`（整台）、`PUT /v1/mcp/{name}/tools/{tool}`（逐个工具）。
 
 use std::collections::HashMap;
@@ -45,19 +45,6 @@ pub async fn reconnect(
     Ok(Json(McpReconnectResponse { servers }))
 }
 
-/// 点名的服务器断开（空 = 全部），停到人重连为止；名字不在配置里 400，一台也不动。
-pub async fn disconnect(
-    State(api): State<Api>,
-    Json(request): Json<McpReconnectRequest>,
-) -> ApiResult<Json<McpReconnectResponse>> {
-    let servers = api
-        .state
-        .disconnect_mcp(&request.servers)
-        .await
-        .map_err(ApiFailure::invalid)?;
-    Ok(Json(McpReconnectResponse { servers }))
-}
-
 /// 整台开 / 关（持久，写 `[mcp.servers.<name>] enabled`，热重载生效）：关 = 断开、撤工具、重启后仍关着；
 /// 开 = 后台连，工具连上后从下一条 Run 起可用。交回所有服务器此刻的样子。
 pub async fn set_server(
@@ -92,13 +79,12 @@ pub async fn set_tool(
 
 // ------------------------------------------------------------------ 网页里的 MCP 登录（OAuth）
 //
-// 命令行的 `komo auth mcp login` 在本机起随机端口收回调；Gateway 在远程机器上、操作者只用网页时那条路
-// 走不通。网页的做法：`POST /v1/mcp/{name}/oauth/start` 在 Gateway 里备好授权会话（动态注册 + PKCE），
+// `POST /v1/mcp/{name}/oauth/start` 在 Gateway 里备好授权会话（动态注册 + PKCE），
 // 返回授权地址；浏览器去授权；授权服务器跳回 `<public_url>/v1/mcp/{name}/oauth/callback`，Gateway 换 token、
-// 落进与命令行相同的凭证文件（`<数据目录>/mcp/<name>/credentials.json`），再后台重连这台服务器。
+// 落进凭证文件（`<数据目录>/mcp/<name>/credentials.json`），再后台重连这台服务器。
 // 会话只在内存里（10 分钟、用一次），按授权地址里的 `state` 对号。
 //
-// 发起要登录；回调是公开路由，在处理函数里自己认人：桌面端用设备令牌发起、再打开系统浏览器，回调落在
+// 发起要登录；回调是公开路由，在处理函数里自己认人：手机 App 里发起、授权页开在系统浏览器，回调落在
 // 浏览器里，带的是网页会话（或者还没登录），与发起时不是同一条凭据。所以回调只要求「是这台 Gateway 的
 // 登录用户」——任一条凭据都行，没登录先跳 `/auth/login?next=` 登录再回来（state 这时还没取走）。
 // 这一步仍挡得住授权地址泄露：拿到地址的人能在授权服务器上用他的账号授权，但他的浏览器过不了这里的
@@ -201,7 +187,7 @@ fn path_safe(name: &str) -> bool {
 }
 
 /// `POST /v1/mcp/{name}/oauth/start`：只对 `oauth = true` 的 HTTP 服务器与自带的 Outlook；回调地址要有公开地址
-/// （`[auth.oidc] public_url`），没有就 400——没有公开地址的本机用法继续用 `komo auth mcp login`。
+/// （`[auth.oidc] public_url`），没有就 400。
 pub async fn oauth_start(
     State(api): State<Api>,
     Path(name): Path<String>,
@@ -220,7 +206,7 @@ pub async fn oauth_start(
     }
     let Some(oidc) = &snapshot.start_only.oidc else {
         return Err(ApiFailure::invalid(
-            "没有公开地址（[auth.oidc] public_url）：网页登录的回调回不到这台 Gateway；本机请用 komo auth mcp login",
+            "没有公开地址（[auth.oidc] public_url）：网页登录的回调回不到这台 Gateway，先在 config.toml 里配上",
         ));
     };
     if !path_safe(&name) {

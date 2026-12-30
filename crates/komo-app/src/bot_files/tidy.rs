@@ -36,7 +36,7 @@ pub fn system_prompt(today: Date) -> String {
            只下放 MEMORY.md 原来就有的行（原样复制），新事实直接写进 MEMORY.md。\n\
          - 说同一件事的行合并成一行，用更清楚的措辞和最早的日期。\n\
          - 新行取代了旧行时，从 MEMORY.md 去掉旧行，并把旧行原样列在 REPLACED 块里。\n\
-         - PR 号、SHA、worker id、pending / merged 这类临时工作状态属于 komo item 或 memory/journal/，\
+         - PR 号、SHA、worker id、pending / merged 这类临时工作状态属于事项（item）或 memory/journal/，\
            不要留在长期索引 MEMORY.md 里，请去掉。\n\
          - 一次最多去掉五分之一（1/5）的行；MEMORY.md 超过 60 行时优先把最老的细节下放到主题文件。\
            所有被去掉的行 Gateway 都会带日期和原因记入 memory/archive.md。\n\

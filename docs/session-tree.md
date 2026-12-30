@@ -21,7 +21,7 @@ pi 的"一个文件里多分支"在 pi-durable 里没有原生对应，对应物
 | 压缩 | `komo.compaction` entry，`head` = 第一条保留的 entry；`/new` 是 `komo.reset`（`head: "self"`） |
 | 网页会话菜单的"分叉"（`POST …/fork`；`/fork [id]`、`/clone` 已删除） | **复制**：新 `sessions` 行 + 新根 conversation，可见 entry 逐条复制（`head` / `edits` 目标按 ID 重写）、blob 先复制并同步再提交；不复制 task、submission、live。原会话被回收后新会话仍可读，所以跨 Session 永远没有 `parent.at` 共享，purge 的判据只有一条 |
 
-`komo_kernel::session` 里的 pi v3 `SessionEntry` / `SessionTree` 词汇留着，作为 `pi_tree` 的输出形状与导出（`komo session export`，`docs/komo_bot.md` §3）的读回验证用；存储与上下文推导不再经过它。**上下文推导**是 kernel 的纯函数（`komo-kernel/src/durable/context.rs`，pi-durable spec §2.1 规则：最新 head 起、edits 后者赢、结果挪到调用后、缺结果补错误、去掉 aborted / error），从当前分支的 conversation 沿 fork 链读。
+`komo_kernel::session` 里的 pi v3 `SessionEntry` / `SessionTree` 词汇留着，作为 `pi_tree` 的输出形状与导出（`docs/komo_bot.md` §8.10）的读回验证用；存储与上下文推导不再经过它。**上下文推导**是 kernel 的纯函数（`komo-kernel/src/durable/context.rs`，pi-durable spec §2.1 规则：最新 head 起、edits 后者赢、结果挪到调用后、缺结果补错误、去掉 aborted / error），从当前分支的 conversation 沿 fork 链读。
 
 ## 2. 用户行为
 
@@ -43,7 +43,7 @@ pi 的"一个文件里多分支"在 pi-durable 里没有原生对应，对应物
 | `GET /v1/sessions/{id}/tree` | 网页右栏的上下文构成（沿 `leafId` 读，`web.md` §6）、导出 |
 | `POST …/fork`（无请求体：从当前位置复制整条路径；末条是用户输入时复制到它的上一条） | 网页会话菜单"分叉" |
 | `POST …/name` | 网页顶栏改名 |
-| `GET …/export` | `komo session export`（pi v3 JSONL，leaf 落在文件末尾） |
+| `GET …/export` | 只有接口（pi v3 JSONL，leaf 落在文件末尾） |
 
 **已删除（2026-11-12）**：`POST …/navigate`（`/tree <id> [--summarize]`）、`POST …/context-edit`、`POST …/label`（`/label`）、`POST …/compact`（`/compact`）、`/fork [id]` 与 `/clone`（`fork` 路由的 `target_id` / `clone` 字段）、`POST …/resume`、`POST …/boundary`（渠道的 `/new` 走服务层，不经 HTTP）。这些路由的调用方只有 `komo-client` 的 TUI，网页 `packages/api` 没有。
 

@@ -1,4 +1,4 @@
-//! `komo init`（`docs/komo_bot.md` §3）：在数据目录写一份带注释的最小 `config.toml`，再建一个
+//! 第一次启动（`docs/komo_bot.md` §3）：在数据目录写一份带注释的最小 `config.toml`，再建一个
 //! 权限 600 的 `.env` 模板。
 //!
 //! 只做"第一次能跑起来"需要的最小集合：一个助手、一个模型提供方占位、一个对话模型、
@@ -154,10 +154,10 @@ fn create_env(path: &Path) -> Result<bool, InitError> {
 pub fn config_template() -> String {
     let bot_id = komo_kernel::types::ids::uuid_v7_at(jiff::Timestamp::now()).to_string();
     format!(
-        r#"# komo 配置（`komo init` 生成）。保存后 Gateway 自动热重载；改完先 `komo config check`。
+        r#"# komo 配置（Gateway 第一次启动时生成）。保存后自动热重载；有错就沿用旧的，原因写在 Gateway 日志里。
 # 完整说明：docs/komo_bot.md §3（配置）、docs/lean.md §9.8（bot 目录）。凭证写在同目录的 .env。
 
-# 没有归属的入口（CLI、Automation、Telegram）走哪个 bot。这一行留在文件最前面。
+# 没有归属的入口（Automation、Telegram）走哪个 bot。这一行留在文件最前面。
 default_bot = "{bot_id}"
 
 # 模型服务：换成你实际用的。api_backend 可选 responses / chat_completions / anthropic_messages。
@@ -177,8 +177,8 @@ model = "gpt-5"
 # [memory.hindsight]
 # url = "http://localhost:8888"
 
-# 登录（部署成服务时用）：接标准 OIDC（Pocket ID、Cloudflare Access、公司 SSO 都行）。不配时网页登不了，
-# 机器上的命令行仍用本机令牌。客户端密钥写在 .env 的 KOMO_OIDC_CLIENT_SECRET，不写在这里。
+# 登录（部署成服务时用）：接标准 OIDC（Pocket ID、Cloudflare Access、公司 SSO 都行）。不配时只能在
+# 这台机器上用 `komo gateway start` 给的链接登录。客户端密钥写在 .env 的 KOMO_OIDC_CLIENT_SECRET，不写在这里。
 # [auth.oidc]
 # issuer = "https://id.example.com"
 # client_id = "komo"
@@ -197,7 +197,7 @@ model = "gpt-5"
     )
 }
 
-/// `.env` 模板：只有模型凭证一行，值留空（空值按"没配"处理，`komo config check` 会指出来）。
+/// `.env` 模板：只有模型凭证一行，值留空（空值按"没配"处理，配置校验会指出来）。
 pub fn env_template() -> String {
     format!(
         "# komo 的凭证，只放在这里（权限 600，别提交到仓库）。\n\

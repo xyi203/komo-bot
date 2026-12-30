@@ -3,7 +3,7 @@
 //! 迁生效的与候选的；已遗忘、被取代、归档的不迁（那是内置记忆自己的生命周期，不是事实了）。
 //! 每条的幂等键是 `builtin:<id>@<revision>`：重跑只是覆盖，不会存两份，所以失败的几条可以直接再跑一遍。
 //! 标签 `scope:<作用域>`、`origin:builtin`，`timestamp` 用创建时间；使用方式与条件、种类与来源写进 `context`，
-//! 归属的目标写进元数据。**读 `aux.db`，不改它**：`memory_items` 表留 30 天再由 `komo doctor` 提示清理。
+//! 归属的目标写进元数据。**读 `aux.db`，不改它**：`memory_items` 表留着。
 
 use komo_kernel::protocol::http::MemoryMigrateResponse;
 use komo_kernel::traits::StoreError;

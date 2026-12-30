@@ -4,7 +4,7 @@
 //! 值类型放在这里，理由与 [`super::delegate`] 一样：编排操作（`Operation::Task`，以及只为
 //! 旧计划保留的 `Operation::Dispatch` / `Operation::Follow`）要能落进
 //! [`super::plan::ExecutionPlan`]，而 kernel 不依赖 runtime / gateway。任务短号
-//! （[`short_id`]）也放这里，`komo session list` 与客户端共用同一份取法。
+//! （[`short_id`]）也放这里，`GET /v1/sessions` 与客户端共用同一份取法。
 
 use std::fmt::Write as _;
 

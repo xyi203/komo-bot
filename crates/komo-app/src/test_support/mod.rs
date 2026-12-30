@@ -228,6 +228,7 @@ pub fn multi_call_round(
 /// 脚本化的 `LlmClient` / `ModelStream`：每次 `begin_turn` 或新回合取一段脚本。
 pub struct FakeLlm {
     scripts: Mutex<std::collections::VecDeque<Vec<Result<Round, LlmError>>>>,
+    on_text: Mutex<std::collections::BTreeMap<String, Vec<Result<Round, LlmError>>>>,
     fallback: Mutex<Vec<Result<Round, LlmError>>>,
     turns: AtomicUsize,
     pub requests: Mutex<Vec<TurnRequest>>,
@@ -241,6 +242,7 @@ impl FakeLlm {
     pub fn new(scripts: Vec<Vec<Result<Round, LlmError>>>) -> Arc<FakeLlm> {
         Arc::new(FakeLlm {
             scripts: Mutex::new(scripts.into_iter().collect()),
+            on_text: Mutex::new(std::collections::BTreeMap::new()),
             fallback: Mutex::new(vec![text_round(99, "（没有别的要做了）")]),
             turns: AtomicUsize::new(0),
             requests: Mutex::new(Vec::new()),
@@ -257,6 +259,41 @@ impl FakeLlm {
 
     pub fn finisher(text: &str) -> Arc<FakeLlm> {
         FakeLlm::always(vec![text_round(1, text)])
+    }
+
+    /// 用户说出 `text` 之后演这一段；别的会话与后来的回合（派出去的任务、被叫醒的）不会抢走它。
+    pub fn when(&self, text: &str, rounds: Vec<Result<Round, LlmError>>) {
+        let mut on_text = self.on_text.lock().expect("脚本模型");
+        on_text.insert(text.to_owned(), rounds);
+    }
+
+    /// [`FakeLlm::when`] 排的那一段演到哪：数用户那句话之后模型已经说了几次。连同最近一次工具结果返回。
+    #[allow(clippy::type_complexity)]
+    fn planned(
+        &self,
+        messages: &[Message],
+    ) -> Option<(Result<Round, LlmError>, Vec<ToolResultForModel>)> {
+        let on_text = self.on_text.lock().expect("脚本模型");
+        let (at, rounds) = messages
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(at, message)| {
+                let Message::User(user) = message else {
+                    return None;
+                };
+                Some((at, on_text.get(&content_text(&user.content))?))
+            })?;
+        let since = &messages[at..];
+        let said = since
+            .iter()
+            .filter(|message| matches!(message, Message::Assistant(_)));
+        let last = since.iter().rev().find_map(|message| match message {
+            Message::ToolResult(result) => Some(tool_result_of(result)),
+            _ => None,
+        });
+        let round = rounds.get(said.count()).cloned()?;
+        Some((round, last.into_iter().collect()))
     }
 
     pub fn turns(&self) -> usize {
@@ -300,6 +337,14 @@ impl ModelStream for FakeLlm {
         request: &ModelRequest<'_>,
         _progress: &mut (dyn for<'m> FnMut(&'m AssistantMessage) + Send),
     ) -> Result<AssistantMessage, LlmError> {
+        if let Some((round, results)) = self.planned(request.messages) {
+            let mut inputs = self.inputs.lock().expect("脚本模型");
+            inputs.push(RoundInput::ToolResults {
+                results,
+                revised: Vec::new(),
+            });
+            return Ok(assistant_of(request.model, &round?));
+        }
         let key = stream_key(request);
         let continuing = matches!(
             request

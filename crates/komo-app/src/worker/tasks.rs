@@ -13,7 +13,7 @@
 //! - [`DurableCore::task_label`]：任务会话里那些"需要你判断"的消息前面挂的标签
 //!   `后台任务 #12「查空调」`，操作者在聊天里同时看着几个任务时靠它分清是哪一个在问。
 //!
-//! `komo session list` 的"任务·#短号"由 `SessionSummary.task` 带过去（2026-10-31 起与这里同一个短号）；
+//! `GET /v1/sessions` 的"任务·#短号"由 `SessionSummary.task` 带过去（2026-10-31 起与这里同一个短号）；
 //! 老 Gateway 不带这一格时客户端仍按会话 ID 后四位算。
 
 use komo_kernel::durable::{ConversationId, SessionKind, SessionLifecycle};

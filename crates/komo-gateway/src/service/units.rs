@@ -62,8 +62,8 @@ pub fn same_home(a: &Path, b: &Path) -> bool {
 ///
 /// 单元名是**全局**的（`komo-gateway.service` / `dev.komo.gateway`）：让一个非默认的
 /// `KOMO_HOME` 去写它，不是"多装一个服务"，而是**把现役服务改写成指向自己**。
-/// 2026-09-21 实测过一次——`KOMO_HOME=/tmp/komo-cfg-upgrade komo config check` 走
-/// `connect_or_start` → `units::start`，把现役单元换成了 debug 构建 + 沙箱数据目录，
+/// 2026-09-21 实测过一次——在临时 `KOMO_HOME` 下跑一条顺手拉起服务的命令，
+/// 走到 `units::start`，把现役单元换成了 debug 构建 + 沙箱数据目录，
 /// 现役服务随即下线。所以非默认 home 一律不碰服务管理器。
 pub fn owns_unit(home_dir: &Path, komo_home: &Path) -> bool {
     same_home(komo_home, &default_home(home_dir))

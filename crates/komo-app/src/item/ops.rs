@@ -474,7 +474,7 @@ pub(crate) async fn ask(
         return Err(OperationError::new(
             ErrorCode::Denied,
             "item comment --ask 是模型向用户提问，只能在 komo 起的那一轮的 shell 里跑（要有 KOMO_SESSION / KOMO_RUN）；\
-             你是用户本人的话，直接 komo item comment 记一条",
+             你是用户本人的话，直接 comment 记一条",
         ));
     };
     gate(items, &identity.session).await?;
@@ -483,7 +483,7 @@ pub(crate) async fn ask(
         return Err(OperationError::new(
             ErrorCode::Conflict,
             format!(
-                "{id} 现在是 {}，已经结案：问不了。需要的话先 komo item set {id} --status in_progress",
+                "{id} 现在是 {}，已经结案：问不了。需要的话先把状态改回 in_progress",
                 item.status
             ),
         ));
@@ -595,7 +595,7 @@ pub(crate) async fn answer(
     if request.session.is_some() || request.run.is_some() {
         return Err(OperationError::new(
             ErrorCode::Denied,
-            "答复只能由用户给出：在网页上点选，或在终端里 komo item answer（不是在 komo 起的那一轮里）",
+            "答复只能由用户给出：在网页上点选",
         ));
     }
     let done = items::answer_question(
@@ -783,7 +783,7 @@ async fn journal_close(items: &Items, caller: &Caller, item: &Item, verb: ItemVe
 }
 
 /// 结案（done / cancel）时收尾名下「等你」的 worker：受阻交回后在等派它的会话回话的，事项都结了就不会
-/// 再有人回，留着只会让事项一直挂在「追踪中」。对每个走一遍 `komo worker stop` 的同一条路
+/// 再有人回，留着只会让事项一直挂在「追踪中」。对每个走一遍 `task.stop` 的同一条路
 /// （[`DurableCore::stop_task`]：标成已停、撤回排着的输入、停名下监听与定时，之后晚到的事件不再起
 /// 轮次），worker 清单里就是「已交回」（结局「没有完成」），不另造状态；再在事项时间线记一条备注，
 /// 写明收尾了哪个 worker，不悄悄改。
@@ -843,7 +843,7 @@ async fn try_settle_blocked_workers(
         core.stop_task(session.root_conversation).await?;
         let body = format!(
             "结案时自动收尾 worker #{}「{}」：它受阻交回后一直在「等你」（等派它的会话回话），事项已{closed}，\
-             按 komo worker stop 停下，转为已交回",
+             按停止任务处理，转为已交回",
             worker.handle, worker.title
         );
         notes::item_note(

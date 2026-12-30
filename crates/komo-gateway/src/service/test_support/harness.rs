@@ -463,6 +463,22 @@ impl Home {
     }
 }
 
+/// 直接调 App 的操作，按 HTTP 那一层的规矩记成「状态码 + 正文」，好和走接口的断言写在一起。
+pub fn outcome<T: serde::Serialize>(
+    result: Result<T, impl Into<crate::http::error::ApiFailure>>,
+) -> (u16, serde_json::Value) {
+    match result {
+        Ok(value) => (200, serde_json::json!(value)),
+        Err(error) => {
+            let failure = error.into();
+            (
+                failure.status.as_u16(),
+                serde_json::json!({ "error": failure.error }),
+            )
+        }
+    }
+}
+
 /// 一台起着的 Gateway（`Home` 起的那一种）。
 pub struct Gw {
     pub running: Running,

@@ -24,7 +24,7 @@ pub enum ChatKind {
 /// 一条需要操作者知道的业务事件。**不含任何 URL、按钮文本或渠道格式。**
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotifyEvent {
-    /// Item 上有一个待用户回答的问题（`komo item comment --ask`）。
+    /// Item 上有一个待用户回答的问题（`item.ask`）。
     ItemAsked {
         item_id: ItemId,
         item_title: String,

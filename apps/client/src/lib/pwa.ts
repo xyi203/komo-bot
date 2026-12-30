@@ -2,15 +2,13 @@ import { useRouter } from "@tanstack/react-router";
 import { useEffect } from "react";
 
 /**
- * 能不能用 service worker：浏览器支持、安全上下文（https 或 localhost），并且是普通网页。
- * 桌面壳（`app://komo`）里不注册：那个协议没有开 service worker，桌面端的通知由壳自己管。
+ * 能不能用 service worker：浏览器支持、安全上下文（https 或 localhost）。
  */
 export function serviceWorkerUsable(): boolean {
   return (
     typeof window !== "undefined" &&
     "serviceWorker" in navigator &&
     window.isSecureContext &&
-    !window.komoDesktop &&
     (location.protocol === "https:" || location.protocol === "http:")
   );
 }

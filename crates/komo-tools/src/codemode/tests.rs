@@ -540,7 +540,7 @@ async fn a_worker_from_another_engine_build_is_refused_before_the_script_runs() 
     assert!(outcome.outputs.is_empty());
 }
 
-/// `komo update` 换了磁盘上的二进制、Gateway 还没重启：协议与引擎构建号没变就照常跑。
+/// 安装脚本换了磁盘上的二进制、Gateway 还没重启：协议与引擎构建号没变就照常跑。
 #[tokio::test]
 async fn a_worker_from_another_komo_build_on_the_same_protocol_still_runs() {
     let newer = Hello {

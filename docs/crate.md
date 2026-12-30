@@ -9,10 +9,10 @@ Runtime   如何可靠地执行（Durable Task 引擎 + harness）
 Kernel    基础类型与契约
 ```
 
-llm / tools / store 是独立的能力实现，client 与 bin 是用户入口。以后加产品能力默认在 app 加模块；
+llm / tools / store 是独立的能力实现，bin 是启动入口。以后加产品能力默认在 app 加模块；
 只有真需要独立的依赖、编译或复用边界才加 crate。
 
-本文替代当天早些时候的"产品能力全部并入 gateway"版本；问题清单见 `docs/architecture-review.md`。
+本文替代当天早些时候的"产品能力全部并入 gateway"版本。
 
 ## 1. 为什么要 App
 
@@ -39,7 +39,6 @@ gateway 里分目录的原因。**编译上不图收益**：app → gateway 串�
 | `komo-runtime` | 让任务可靠地执行 | kernel, llm, tools（store 只剩 dev 依赖，见步骤 6） |
 | `komo-app` | Komo 是一款什么产品 | kernel, runtime, store, llm, tools |
 | `komo-gateway` | 让外部能访问 Komo | app, kernel，以及鉴权、推送等确需的依赖 |
-| `komo-client` | HTTP + SSE 客户端（bin 不连 gateway 一起编） | kernel |
 | `komo` | CLI 入口 | client, gateway, tools（`__codemode-worker`） |
 
 去掉的：**komo-items**（已并入）、**komo-config**、**komo-agent**（都并入 app）。
@@ -115,7 +114,7 @@ komo-gateway/src/
 | 步 | 内容 | crate 数 |
 |---|---|---|
 | 1 | **提交 items 并入 gateway**：`item/`、`secrets.rs`、`evidence.rs` 与文档同步（已完成，`5893505c`） | 10 |
-| 2 | **`docs/architecture-review.md` 行为修复**，各自带测试：手动关联 Worker 时校验目标；Automation 创建幂等改为持久化；Item 状态更新失败不再只打 warn（已完成，`8bc433af`） | 10 |
+| 2 | **行为修复**，各自带测试：手动关联 Worker 时校验目标；Automation 创建幂等改为持久化；Item 状态更新失败不再只打 warn（已完成，`8bc433af`） | 10 |
 | 3 | **在 gateway 内建 `app/` 模块并解开接入层耦合**：`SharedHub` 移入 `app/events`；通知改为业务通知，URL / 按钮由 push、telegram 各自渲染；拆 `GatewayState` 为 App 与 GatewayState（已完成，`f8c27fe9`） | 10 |
 | 4 | **子系统逐个搬进 `app/`**：memory → item → automation → activity → worker → bot → chat → runtime，同时收接口、收回 handler 里的产品逻辑并补上 app 级无端口测试驱动（已完成，`5fd32b96`..`db7c3d95`） | 10 |
 | 5 | **提取 `komo-app` crate，并入 config 与 agent**：`app/` 对接入层引用为零；整体搬成 crate，`crates/komo-config/src` → `config/`，`crates/komo-agent/src` → `agent/`；gateway 转导 `config` / `skills`；删 runtime 死 dev 依赖（已完成，`49fd1e65`） | 11 → 9 |

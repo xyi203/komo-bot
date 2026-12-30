@@ -1,6 +1,5 @@
-//! 共享记忆（「关于用户」，`docs/memory-redesign.md` §5.2）的写权限：模型在 Run 的 shell 里跑**真的
-//! `komo memory add --shared`**（bash 工具注入 `KOMO_SESSION` / `KOMO_RUN`）。用户发起的一轮能写；
-//! 任务交回唤醒的一轮（不是用户发起的）也能写，不要用户审批，同一轮里写 bot 自己的 `MEMORY.md` 照常。
+//! 共享记忆（「关于用户」，`docs/memory-redesign.md` §5.2）的写权限：`tools.memory` 写 `shared_facts`。用户发起的
+//! 一轮能写；任务交回唤醒的一轮（不是用户发起的）也能写，不要用户审批，同一轮里写 bot 自己的 `MEMORY.md` 照常。
 //!
 //! 真数据目录、真 `service::start`、真子进程；模型是按输入分流的脚本。
 
@@ -19,8 +18,8 @@ use komo_kernel::types::turn::{LlmError, Round, RoundInput, TurnRequest};
 
 /// 按这一段最后一条用户输入分流：
 ///
-/// - `共享：<一句>` → 调 `bash` 跑 `komo memory add --shared`；
-/// - `派：<任务>` → 调 `bash` 跑 `komo worker start`（任务以 `SUB` 开头）；
+/// - `共享：<一句>` → `tools.memory` 往共享记忆里加一行；
+/// - `派：<任务>` → `tools.task` 派出去（任务以 `SUB` 开头）；
 /// - `SUB…` → worker 先等测试放行（`release`），再交回：保证交回是派发那一轮结束后**单独唤醒**的一轮，
 ///   不会作为插话并进用户发起的那一轮；
 /// - `[后台任务…` → 唤醒的这一轮里先写共享记忆、再写自己的 `MEMORY.md`；
@@ -41,33 +40,34 @@ fn last_user_text(req: &TurnRequest) -> String {
         .unwrap_or_default()
 }
 
-fn bash(command: String) -> Script {
-    Script::Call(serde_json::json!({ "command": command }))
+fn remember(line: &str, shared: bool) -> (&'static str, serde_json::Value) {
+    let args = serde_json::json!({ "action": "edit", "ops": [{ "add": line }], "shared": shared });
+    ("memory", args)
 }
 
 #[async_trait::async_trait]
 impl LlmClient for MemoryLlm {
     async fn begin_turn(&self, req: TurnRequest) -> Result<Box<dyn TurnDriver>, LlmError> {
-        let exe = env!("CARGO_BIN_EXE_komo");
         let input = last_user_text(&req);
         let script = if input.starts_with("[后台任务") {
-            bash(format!(
-                "{exe} memory add --shared '住在杭州'; {exe} memory add '周三晚上打羽毛球'"
-            ))
+            Script::Calls(vec![
+                remember("住在杭州", true),
+                remember("周三晚上打羽毛球", false),
+            ])
         } else if input.starts_with("SUB") {
             self.release.notified().await;
             Script::Reply("做完了\n状态：完成".into())
         } else if let Some(line) = input.strip_prefix("共享：") {
-            bash(format!("{exe} memory add --shared '{line}'"))
+            Script::Calls(vec![remember(line, true)])
         } else if let Some(task) = input.strip_prefix("派：") {
-            bash(format!(
-                "{exe} worker start --title 子任务 <<'EOF'\n{task}\nEOF"
-            ))
+            let args = serde_json::json!({ "action": "start", "title": "子任务", "prompt": task });
+            Script::Calls(vec![("task", args)])
         } else {
             Script::Reply(input)
         };
         Ok(Box::new(ScriptDriver {
             script,
+            step: 0,
             seen: Arc::clone(&self.seen),
         }))
     }
@@ -75,30 +75,31 @@ impl LlmClient for MemoryLlm {
 
 enum Script {
     Reply(String),
-    Call(serde_json::Value),
+    /// 一轮调一个，依次调完。
+    Calls(Vec<(&'static str, serde_json::Value)>),
 }
 
 struct ScriptDriver {
     script: Script,
+    step: usize,
     seen: Arc<Mutex<Vec<String>>>,
 }
 
 #[async_trait::async_trait]
 impl TurnDriver for ScriptDriver {
     async fn next(&mut self, input: RoundInput) -> Result<Round, LlmError> {
-        match (&self.script, input) {
-            (Script::Reply(text), _) => text_round(1, text),
-            (Script::Call(args), RoundInput::First) => {
-                call_round(1, "pc-bash", "bash", args.clone())
-            }
-            (Script::Call(_), RoundInput::ToolResults { results, .. }) => {
-                let text = results
-                    .first()
-                    .map(|result| result.content.clone())
-                    .unwrap_or_default();
-                self.seen.lock().unwrap().push(text.clone());
-                text_round(2, &text)
-            }
+        if let RoundInput::ToolResults { results, .. } = input {
+            let text = results.first().map(|result| result.content.clone());
+            self.seen.lock().unwrap().push(text.unwrap_or_default());
+            self.step += 1;
+        }
+        let round = self.step as u32 + 1;
+        match &self.script {
+            Script::Reply(text) => text_round(round, text),
+            Script::Calls(calls) => match calls.get(self.step) {
+                Some((tool, args)) => call_round(round, &format!("pc-{round}"), tool, args.clone()),
+                None => text_round(round, "好"),
+            },
         }
     }
 
@@ -127,7 +128,7 @@ async fn shared_memory(gateway: &TestGateway) -> String {
     body["content"].as_str().unwrap_or_default().to_owned()
 }
 
-/// 用户发起的一轮：`komo memory add --shared` 写进共享记忆，修订记着是 bot 在哪个会话写的。
+/// 用户发起的一轮写进共享记忆，修订记着是 bot 在哪个会话写的。
 #[tokio::test]
 async fn a_run_the_owner_started_can_write_shared_memory() {
     let (mut gateway, llm) = start().await;
@@ -165,18 +166,14 @@ async fn a_run_woken_by_a_task_result_can_write_shared_memory() {
     llm.release.notify_one();
     wait_keyed(&gateway, "task-result:", Duration::from_secs(20)).await;
 
-    let seen = llm.seen.lock().unwrap().clone();
-    let woken = seen
-        .iter()
-        .find(|text| text.contains("住在杭州"))
-        .unwrap_or_else(|| panic!("唤醒的一轮没跑写记忆的命令：{seen:#?}"));
+    let seen = llm.seen.lock().unwrap().join("\n");
     assert!(
-        woken.contains("已记进 共享 MEMORY.md"),
-        "共享记忆照常写：{woken}"
+        seen.contains("已记进 共享 MEMORY.md"),
+        "共享记忆照常写：{seen}"
     );
     assert!(
-        woken.contains("已记进 MEMORY.md"),
-        "自己的记忆照常写：{woken}"
+        seen.contains("已记进 MEMORY.md"),
+        "自己的记忆照常写：{seen}"
     );
     assert!(
         shared_memory(&gateway).await.contains("住在杭州"),

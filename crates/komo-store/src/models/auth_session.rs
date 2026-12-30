@@ -1,6 +1,6 @@
 //! `auth_sessions`：登录状态（`docs/redesign.md` §2.9）。耐久表。
 //!
-//! 网页的会话 cookie 与桌面端 / CLI 的设备令牌各占一行，`kind` 区分。**只存令牌的 SHA-256**
+//! 网页的会话 cookie 一条一行。**只存令牌的 SHA-256**
 //! （`token_hash`），明文只在签发那一刻出现在响应里；列表与吊销用不含令牌信息的 `id`。
 //! 注意与 `durable.db` 的 `sessions`（对话会话）不是一回事。
 
@@ -11,18 +11,18 @@ use super::{ColumnSpec, TableSpec};
 pub struct AuthSessionRow {
     #[key]
     pub id: String,
-    /// `web` / `device`。
+    /// 恒为 `web`；旧库里还可能有 `device`（已去掉的设备令牌）。
     pub kind: String,
     /// 令牌的 SHA-256 十六进制；唯一索引 `auth_sessions_token`。
     pub token_hash: String,
     /// OIDC 的 `sub`。
     pub subject: String,
     pub email: Option<String>,
-    /// 给人看的名字：网页是 User-Agent 摘要，设备是客户端报的名字（`komo-cli` / `Komo Desktop` …）。
+    /// 给人看的名字：User-Agent 摘要。
     pub label: String,
     pub created_at: i64,
     pub last_used_at: i64,
-    /// 滑动的过期时间；`0` = 不过期（旧版本签发、之后没再用过的设备令牌）。
+    /// 滑动的过期时间；`0` = 不过期。
     pub expires_at: i64,
 }
 

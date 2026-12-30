@@ -26,7 +26,7 @@ pub async fn create(
     Ok(Json(api.state.app.bots().create(request).await?))
 }
 
-/// `GET /v1/bot-templates`：新建 bot 弹窗里「从模板开始」的几项。
+/// `GET /v1/bot-templates`：新建 bot 时 `template` 可以填的几项。
 pub async fn templates(State(api): State<Api>) -> Json<BotTemplateListResponse> {
     Json(api.state.app.bots().templates())
 }

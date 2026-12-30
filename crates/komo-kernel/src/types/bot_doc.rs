@@ -68,7 +68,7 @@ pub struct BotDoc {
 pub enum DocAuthor {
     /// 用户：网页或不在 Run 里的 CLI。
     Owner,
-    /// 模型：Run 里的 `komo memory` / `komo soul`。
+    /// 模型：Run 里的 `tools.memory` / `memory.write`。
     Model,
     TidyUp,
     /// komo 自己：迁移。

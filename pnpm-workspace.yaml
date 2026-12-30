@@ -1,12 +1,6 @@
 packages:
   - apps/client
-  - apps/desktop
   - packages/*
-# electron-winstaller 只给 Windows 的 Squirrel 安装包用，这里只出 macOS，不跑它的构建脚本。
-# electron 的 postinstall 负责下载二进制，必须跑。
-allowBuilds:
-  electron: true
-  electron-winstaller: false
 # pnpm 12 起依赖可以附带 agent skills，要逐个批准；这里不装，和 pnpm 11 时一样。
 permissions:
   '@tanstack/react-router':

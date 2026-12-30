@@ -1,10 +1,10 @@
 //! 进程内唯一的 `Arc<ConfigSnapshot>` 与它的热重载（§3、§13.2）。
 //!
-//! 四步流程（§3）在这里各占一段：重新解析成**完整的**新快照并跑与 `komo config check`
+//! 四步流程（§3）在这里各占一段：重新解析成**完整的**新快照并跑与配置校验接口
 //! **相同**的校验 → 任何错误就原样保留旧快照 → 通过则 arc-swap 原子替换并报告差异
 //! （只出键名）→ 只在启动时生效的那几个键单列出来。
 //!
-//! 触发方式（mtime 轮询、`SIGHUP`、`komo config reload`）不在这里：它们是 Gateway 的
+//! 触发方式（mtime 轮询、`SIGHUP`、`POST /v1/config/reload`）不在这里：它们是 Gateway 的
 //! 事，这里只提供两个入口——[`ConfigHolder::changed_since`] 和
 //! [`ConfigHolder::reload`]。
 
@@ -177,10 +177,10 @@ impl ConfigHolder {
         EnvStore::new(&self.home, &self.sources)
     }
 
-    /// 把 `.env` 里写着的密钥加密收走，只由 Gateway 调。
-    pub fn import_env(&self) -> std::io::Result<()> {
+    /// 把 `.env` 里写着的密钥加密收走，只由 Gateway 调；返回收没收。
+    pub fn import_env(&self) -> std::io::Result<bool> {
         if !self.env().import()? {
-            return Ok(());
+            return Ok(false);
         }
         tracing::info!(".env 里的密钥已经加密存好，不再留明文");
         // 是自己动的文件，不算「有人改了配置」。
@@ -189,14 +189,15 @@ impl ConfigHolder {
         seen.retain(|file| !ours.contains(&&file.path));
         let fresh = self.sources.stamps().into_iter();
         seen.extend(fresh.filter(|file| ours.contains(&&file.path)));
-        Ok(())
+        Ok(true)
     }
 
     /// 同 [`Self::import_env`]，收不走就先用着明文的那份，不耽误启动与重载。
-    pub fn try_import_env(&self) {
-        if let Err(error) = self.import_env() {
+    pub fn try_import_env(&self) -> bool {
+        self.import_env().unwrap_or_else(|error| {
             tracing::warn!(%error, ".env 里的密钥没能加密收走，照旧读明文");
-        }
+            false
+        })
     }
 
     /// `config.toml` 的原文，和 Komo 自己用的密钥（`.env` 格式的明文，没有就是空串）。

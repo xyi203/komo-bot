@@ -8,10 +8,10 @@
 
 | 名字 | 作用 |
 |---|---|
-| `` $`命令` `` | 跑 bash（含 `komo …`）。`${}` 插进去的值自动按 shell 单词转义（数组逐项转义、空格连接），模板里的反斜杠原样交给 shell。返回 `{ status, text, result }`：`text` 是 stdout，stderr 非空时接在 `[stderr]` 后，非零退出时开头一行 `exit=N`。非零退出不抛错、不算工具失败：`status: "failed"`，退出码在 `result.exit_code` |
+| `` $`命令` `` | 跑 bash。`${}` 插进去的值自动按 shell 单词转义（数组逐项转义、空格连接），模板里的反斜杠原样交给 shell。返回 `{ status, text, result }`：`text` 是 stdout，stderr 非空时接在 `[stderr]` 后，非零退出时开头一行 `exit=N`。非零退出不抛错、不算工具失败：`status: "failed"`，退出码在 `result.exit_code` |
 | `read(path, options?)` | 读文件，能看图；返回 `{ status, text, result }`，文件不存在时 `status: "failed"`、不抛错；读图片时 `text` 是一行说明，图片附在结果里（宽于 1280 像素的默认缩到 1280 宽；看细节用 `read(p, { crop: { x, y, width, height } })` 裁一块，或 `{ maxWidth: 0 }` 看原图）；大文件截断并列出没读的行范围。除了本地路径还认资源入口：`skill://`（列 skills）、`skill://<名字>[/文件]`（默认 SKILL.md）、`tool://`（列工具）、`tool://<工具>[/doc\|/schema]`、`artifact://…`（本会话的工具输出与产物） |
 | `edit({ path, edits: [{ match_text, replace_text }] })` | 改文件。同一文件多处放进一次 edit；**原子**：有一处不匹配就整批不改 |
-| `await tools.<名字>(args)` | 调外部服务（MCP 等）。参数是单个对象；名字里的 `-` 写成 `_`；写错名字立即抛带候选的 `ToolError` |
+| `await tools.<名字>(args)` | 调外部服务（MCP 等）和 komo 自己的四个工具 `item`、`task`、`memory`、`context`。参数是单个对象；名字里的 `-` 写成 `_`；写错名字立即抛带候选的 `ToolError` |
 | `await api(...)` | 查工具签名，见下节 |
 | `text(value)` | 加一段输出：字符串原样；子调用结果 `{ status, text, result }` 只打它的 `text`（失败前加 `[失败] `，bash 非零退出不加）；其他值转缩进 2 的 JSON（支持 Map / Set / BigInt / Error）。没调过 `text()` 时，非 undefined 的顶层 `return` 值当输出 |
 | `console.log / warn / error / info / debug` | 附在输出末尾 |
@@ -49,8 +49,8 @@
 - 脚本里不能再调 `codemode`。
 - `timeout_s` 是**让出时间**，不是杀掉的时限。默认：用户开的对话 45 秒、worker 600 秒；上限：对话 600 秒、worker 7200 秒（以系统提示里的数为准）。
 - 到点脚本不被杀：这次调用带着已有输出和「[脚本到点 Ns，已转后台 #短号]」结束，JS 和在跑的子调用继续跑，跑完作为一条「[后台脚本 #短号 …结束]」消息唤醒你，里面是让出之后的输出和调用摘要（让出后读到的图不附，要看再 read）。转后台的脚本最多再跑 30 分钟。
-- 慢的就让它转后台，不要 sleep 轮询，也不用重跑。同一轮就要结果：`komo bg wait 短号 --timeout 秒`（对话会话最多等 9 秒，worker 600 秒）；拿到了就不会再作为消息交回，没等到就说还在跑，结束时照常交回。不要循环反复 wait。
-- 要停：`komo bg stop 短号`。结果回来之前不要改它正在写的文件。
+- 慢的就让它转后台，不要 sleep 轮询，也不用重跑。同一轮就要结果：`tools.task({ action: "wait", id: 短号, timeout_s })`（对话会话最多等 9 秒，worker 600 秒）；拿到了就不会再作为消息交回，没等到就说还在跑，结束时照常交回。不要循环反复 wait。
+- 要停：`tools.task({ action: "stop", id: 短号 })`。结果回来之前不要改它正在写的文件。
 - Gateway 重启时转后台的脚本没法续跑：唤醒里列出已执行的子调用，不会自动重跑。
 
 ## 结果与失败

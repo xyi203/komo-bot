@@ -47,7 +47,7 @@ pub(crate) const MAX_EVENT_LINES: usize = 40;
 pub(crate) const HEAD_LINES: usize = 10;
 /// 结束消息里带 stderr 的最后几行。
 pub(crate) const STDERR_TAIL_LINES: usize = 20;
-/// `komo bg wait` 晚到时还拿得到的最近结果条数。
+/// `task.wait` 晚到时还拿得到的最近结果条数。
 const RECENT_RESULTS: usize = 32;
 /// 停机时等泵收尾的上限（`run_child` 自己 TERM → KILL 各等 5 秒）。
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(12);
@@ -63,7 +63,7 @@ pub(crate) enum Ending {
     TimedOut,
     /// 起不来、读不了输出。
     Failed(String),
-    /// 操作者 `komo bg stop`：登记已经是 `ended{stopped}`（先停进程、再写登记），不再交回结束消息。
+    /// 操作者 `task.stop`：登记已经是 `ended{stopped}`（先停进程、再写登记），不再交回结束消息。
     Stopped,
     /// Gateway 停机：登记留给下一代启动时对账。
     Shutdown,
@@ -121,7 +121,7 @@ pub struct GatewayJobRunner {
     slot: AppSlot,
     pub(crate) me: Weak<GatewayJobRunner>,
     running: Mutex<HashMap<u64, Live>>,
-    /// `komo bg wait` 在等的（[`Self::hand_over`]）。锁序：先它，再 `recent`。
+    /// `task.wait` 在等的（[`Self::hand_over`]）。锁序：先它，再 `recent`。
     waiters: Mutex<HashMap<u64, Vec<tokio::sync::oneshot::Sender<String>>>>,
     /// 最近结束的交回正文：wait 晚到时直接给。至多 [`RECENT_RESULTS`] 条。
     recent: Mutex<std::collections::VecDeque<(u64, String)>>,
@@ -185,7 +185,7 @@ impl GatewayJobRunner {
         taken
     }
 
-    /// `komo bg wait`：见 [`Detacher::wait`]。
+    /// `task.wait`：见 [`Detacher::wait`]。
     pub(crate) async fn wait_for(&self, id: u64, timeout: Duration) -> DetachedWait {
         let receiver = {
             let mut waiters = self.waiters.lock().expect("等待表");

@@ -1,5 +1,5 @@
 //! 写代码的 worker 在哪里干活（`docs/lean.md` §7.5、`docs/sandbox.md` §3）：核对 `--cwd`、给它一份代码副本、开工前
-//! 交代的规矩、把它提交的取回原仓库，以及 `komo worker status` 里从 git 现算的改动。
+//! 交代的规矩、把它提交的取回原仓库，以及 `task.list` 里从 git 现算的改动。
 //!
 //! 副本从哪来、起点是哪个提交，记在 [`Source`] 里。副本归任务随便写，里面的 git 一律经 [`Copy::git`] 跑。
 
@@ -110,7 +110,7 @@ pub(crate) async fn start_dir(
     let dir = real_root(&dir);
     if jail::root_of(&config.start_only.data_dir, &dir).is_some() {
         return Err(OperationError::invalid(format!(
-            "{cwd} 是另一个 worker 的工作区：要接着改就 komo worker send 给它，要新派就指到原来的仓库"
+            "{cwd} 是另一个 worker 的工作区：要接着改就用 send 告诉它，要新派就指到原来的仓库"
         )));
     }
     if !caller.profile.sandbox.is_full() && !dir.starts_with(&caller.workspace) {
@@ -274,7 +274,7 @@ async fn output_to_file(mut command: tokio::process::Command) -> Result<(), Stri
     Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
 }
 
-/// 收尾时顺手取一次；没取成只记日志，`komo worker status` 会再取并说出原因。
+/// 收尾时顺手取一次；没取成只记日志，`task.list` 会再取并说出原因。
 pub(crate) async fn deliver_quietly(base: &Base, path: &Path) {
     if let Err(error) = deliver(base, path).await {
         tracing::warn!(%error, path = %path.display(), "任务的提交没取回原仓库");
@@ -330,7 +330,7 @@ pub(crate) fn brief(
     )
 }
 
-/// 独立工作区相对起点的改动（提交了的和没提交的一起算），给 `komo worker status` 用；顺手把新提交取回原仓库。
+/// 独立工作区相对起点的改动（提交了的和没提交的一起算），给 `task.list` 用；顺手把新提交取回原仓库。
 /// 不是 worker 的工作区或工作区已经清掉时是 `None`。
 pub(crate) async fn changes(base: &Base, path: &Path) -> Option<String> {
     let branch = branch_of(path)?;
@@ -393,7 +393,7 @@ pub(crate) async fn changes(base: &Base, path: &Path) -> Option<String> {
         Ok(()) => {}
     }
     if dirty > 0 {
-        text.push_str("\n没提交的不会交回：要就 komo worker send 让它提交");
+        text.push_str("\n没提交的不会交回：要就用 send 让它提交");
     }
     Some(text)
 }

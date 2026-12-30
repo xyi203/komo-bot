@@ -75,7 +75,7 @@ const INHERITED_ENV: &[&str] = &["PATH", "HOME", "USER", "LANG", "TMPDIR", "SHEL
 pub enum McpError {
     #[error("没有存过密钥 {0}")]
     MissingSecret(String),
-    #[error("还没登录：跑 `komo auth mcp login {0}`（登录完不用重启 Gateway）")]
+    #[error("{0} 还没登录：在 Komo 网页的「设置 → 连接」里登录")]
     NotLoggedIn(String),
     #[error("OAuth：{0}")]
     Auth(String),
@@ -452,8 +452,8 @@ enum Link {
     /// 热重载刚加进来、后台还没轮到连。先用到它的调用当场连，后台那次就不再连。
     Connecting,
     Connected(Arc<McpServer>),
-    /// 要人登录。`tokens` 是进入这个状态之前凭证文件的内容：文件变了 = 有人跑过
-    /// `komo auth mcp login`，该重连了（pi 的 `tokensAtSignIn`）。只有 `oauth = true` 的服务器
+    /// 要人登录。`tokens` 是进入这个状态之前凭证文件的内容：文件变了 = 有人在
+    /// 网页上登录过，该重连了（pi 的 `tokensAtSignIn`）。只有 `oauth = true` 的服务器
     /// 会到这里——bearer token 在 `.env` 里，改它走配置。
     NeedsAuth {
         tokens: Option<Vec<u8>>,
@@ -464,11 +464,8 @@ enum Link {
     /// 已从配置移除（[`McpConnection::close`]）。hub 手里的会话放掉了，在途调用握着的那份
     /// 用完才断开。
     Closed,
-    /// 人手动断开（[`McpConnection::disconnect`]）。和 `Failed` 不同：后台不再连，用到时也不
-    /// 当场连，直到人点重连（或 Gateway 重启）。会话同样放掉，在途调用用完才断。
-    Disconnected,
-    /// 配置里整台关着（`enabled = false`）：从来没连过，也不会连。和 `Disconnected` 不同，这是
-    /// 持久的——重启之后仍是这样；打开它是改配置，热重载换上一个新的连接。
+    /// 配置里整台关着（`enabled = false`）：从来没连过，也不会连，重启之后仍是
+    /// 这样；打开它是改配置，热重载换上一个新的连接。
     Disabled,
 }
 
@@ -626,7 +623,7 @@ impl McpConnection {
         }
     }
 
-    /// 人要求重连（`komo mcp reconnect`，`docs/mcp.md` §2.5）：不管此刻是什么状态都断开重连一次，
+    /// 人要求重连（`POST /v1/mcp/reconnect`，`docs/mcp.md` §2.5）：不管此刻是什么状态都断开重连一次，
     /// 等到有结果，交回这时的状态。连着的会话换掉——在途调用握着旧的那份，返回之后才断开。没连上
     /// 就同第一次没连上一样，后台隔一阵再连。
     async fn reconnect(self: &Arc<Self>) -> McpServerStatus {
@@ -665,33 +662,6 @@ impl McpConnection {
 
     fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
-    }
-
-    /// 人要求断开：放掉会话（stdio 子进程在最后一个在途调用返回后退出），停在
-    /// [`Link::Disconnected`]，后台不再连、用到时也不连。正在连的那次连完才拿得到锁，连完照样
-    /// 断开。交回断开后的状态。
-    async fn disconnect(&self) -> McpServerStatus {
-        // 整台关着的本来就没连：别把"已关闭"盖成"已断开"
-        if !self.config.enabled {
-            return self.status();
-        }
-        {
-            let mut link = self.link.lock().await;
-            if !self.is_closed() {
-                tracing::info!(server = %self.name, "MCP 服务器按要求断开");
-                *link = Link::Disconnected;
-            }
-        }
-        // 第一次还没连出结果就被断开：状态别一直报"连接中"
-        self.settled.send_replace(true);
-        self.status()
-    }
-
-    fn disconnected_message(&self) -> String {
-        format!(
-            "MCP 服务器 {} 已手动断开，这次调用没有执行；在设置页或用 `komo mcp reconnect {}` 重连",
-            self.name, self.name
-        )
     }
 
     fn disabled_message(&self) -> String {
@@ -765,7 +735,6 @@ impl McpConnection {
             Link::Connecting => Err(reconnecting()),
             Link::NeedsAuth { .. } => Err(self.login_hint()),
             Link::Closed => Err(self.removed_message()),
-            Link::Disconnected => Err(self.disconnected_message()),
             Link::Disabled => Err(self.disabled_message()),
             Link::Failed(error) => Err(format!(
                 "MCP 服务器 {} 连接失败（{error}），这次调用没有执行",
@@ -787,7 +756,6 @@ impl McpConnection {
                     Link::NeedsAuth { .. } => (McpServerState::NeedsAuth, Some(self.login_hint())),
                     Link::Failed(error) => (McpServerState::Failed, Some(error.to_string())),
                     Link::Closed => (McpServerState::Failed, Some(self.removed_message())),
-                    Link::Disconnected => (McpServerState::Disconnected, None),
                     Link::Disabled => (McpServerState::Disabled, None),
                 },
             }
@@ -911,15 +879,9 @@ impl McpConnection {
     }
 
     fn login_hint(&self) -> String {
-        if self.is_outlook() {
-            return format!(
-                "{} 要登录：请用户在 Komo 网页的「设置 → 连接」里点「登录」，登录完下一次调用自动连上",
-                self.name
-            );
-        }
         format!(
-            "MCP 服务器 {name} 要登录：跑 `komo auth mcp login {name}`，登录完下一次调用自动连上，不用重启 Gateway",
-            name = self.name
+            "{} 要登录：请用户在 Komo 网页的「设置 → 连接」里点「登录」，登录完下一次调用自动连上",
+            self.name
         )
     }
 
@@ -1044,7 +1006,7 @@ impl McpConnection {
             Link::Connecting | Link::Failed(_) => true,
             Link::Connected(server) => server.is_closed(),
             Link::NeedsAuth { tokens } => self.stored_tokens() != *tokens,
-            Link::Closed | Link::Disconnected | Link::Disabled => false,
+            Link::Closed | Link::Disabled => false,
         };
         // 等锁的时候被移除了：不再连。
         if self.is_closed() {
@@ -1059,7 +1021,6 @@ impl McpConnection {
             Link::NeedsAuth { .. } => Err(self.login_hint()),
             Link::Failed(error) => Err(format!("MCP 服务器 {} 连不上：{error}", self.name)),
             Link::Closed => Err(self.removed_message()),
-            Link::Disconnected => Err(self.disconnected_message()),
             Link::Disabled => Err(self.disabled_message()),
             // `connect_into` 总会写一个结果，走不到这里；真走到了也只是这次调用报错。
             Link::Connecting => Err(format!("MCP 服务器 {} 还在连", self.name)),
@@ -1356,23 +1317,13 @@ impl McpHub {
         change
     }
 
-    /// `komo mcp reconnect`（`docs/mcp.md` §2.5）：点名的几台（不点名就是全部）一起重连，等到都有
+    /// `POST /v1/mcp/reconnect`（`docs/mcp.md` §2.5）：点名的几台（不点名就是全部）一起重连，等到都有
     /// 结果，交回各自此刻的状态。新连上的工具照常由 [`Self::new_tools`] 交出去。点了配置里没有的
     /// 名字就一台也不动，交回 `Err`。
     pub async fn reconnect(&self, names: &[String]) -> Result<Vec<McpServerStatus>, String> {
         let chosen = self.chosen(names)?;
         Ok(
             futures_util::future::join_all(chosen.iter().map(|connection| connection.reconnect()))
-                .await,
-        )
-    }
-
-    /// 点名的几台（不点名就是全部）断开，停到人重连为止；交回断开后的状态。名字的规矩同
-    /// [`Self::reconnect`]。工具还挂着，调用报"已手动断开"。
-    pub async fn disconnect(&self, names: &[String]) -> Result<Vec<McpServerStatus>, String> {
-        let chosen = self.chosen(names)?;
-        Ok(
-            futures_util::future::join_all(chosen.iter().map(|connection| connection.disconnect()))
                 .await,
         )
     }
@@ -2235,7 +2186,7 @@ server.serve_forever()
         assert_eq!(hub.statuses()[0].state, McpServerState::Connected);
     }
 
-    /// `komo mcp reconnect`：连着的也断开重连（换一个子进程，旧的退掉），等到有结果才交回；
+    /// `POST /v1/mcp/reconnect`：连着的也断开重连（换一个子进程，旧的退掉），等到有结果才交回；
     /// 工具名照旧挂着，不重复交出。点了没有的名字一台也不动。
     #[tokio::test]
     async fn reconnect_replaces_the_session_and_reports_each_result() {
@@ -2278,54 +2229,6 @@ server.serve_forever()
                 .unwrap(),
         );
         assert!(connection.call("echo", JsonObject::new()).await.is_ok());
-    }
-
-    /// 手动断开：子进程退掉，状态报"已断开"，调用报原因且不当场重连；点名的才断，点错名字
-    /// 一台也不动；重连之后恢复。
-    #[tokio::test]
-    async fn disconnect_stays_down_until_reconnected() {
-        let fixture = Fixture::new();
-        let hub = fixture
-            .hub(&[
-                ("demo", fixture.server("a", &[])),
-                ("other", fixture.server("b", &[])),
-            ])
-            .await;
-        let pid = fixture.pid("a").await;
-        std::fs::remove_file(fixture.prefix("a").with_extension("pid")).unwrap();
-        assert!(hub.disconnect(&["nope".into()]).await.is_err());
-
-        let statuses = hub.disconnect(&["demo".into()]).await.unwrap();
-        assert_eq!(statuses.len(), 1);
-        assert_eq!(statuses[0].state, McpServerState::Disconnected);
-        wait_exit(pid).await;
-        let connection =
-            |name: &str| Arc::clone(hub.connections().iter().find(|c| c.name() == name).unwrap());
-        let Err(CallError::NotSent(error)) =
-            connection("demo").call("echo", JsonObject::new()).await
-        else {
-            panic!("断开的服务器调用应当没发出去");
-        };
-        assert!(error.contains("手动断开"), "{error}");
-        assert!(
-            !fixture.prefix("a").with_extension("pid").exists(),
-            "调用不当场重连"
-        );
-        assert!(
-            connection("other")
-                .call("echo", JsonObject::new())
-                .await
-                .is_ok()
-        );
-
-        let statuses = hub.reconnect(&["demo".into()]).await.unwrap();
-        assert_eq!(statuses[0].state, McpServerState::Connected);
-        assert!(
-            connection("demo")
-                .call("echo", JsonObject::new())
-                .await
-                .is_ok()
-        );
     }
 
     /// 设置页的服务器表（`GET /v1/mcp`）：连上的列出按 `tools` 挑过的工具，带实际 exposure、
@@ -2459,7 +2362,7 @@ server.serve_forever()
         );
     }
 
-    /// 整台关着（`enabled = false`）：从不起进程；状态是 `disabled`（不是 `disconnected`，重连与断开都改不了它）；
+    /// 整台关着（`enabled = false`）：从不起进程；状态是 `disabled`，重连改不了它；
     /// 调用一律没执行；打开 / 关上是改配置，热重载换一个新连接。
     #[tokio::test]
     async fn a_server_switched_off_in_config_is_never_started_and_reads_disabled() {
@@ -2483,10 +2386,6 @@ server.serve_forever()
             other => panic!("关着的服务器不该调得通：{other:?}"),
         }
         assert_eq!(connection.reconnect().await.state, McpServerState::Disabled);
-        assert_eq!(
-            connection.disconnect().await.state,
-            McpServerState::Disabled
-        );
         let view = &hub.views()[0];
         assert!(!view.enabled);
         assert_eq!(view.state, McpServerState::Disabled);

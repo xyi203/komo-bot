@@ -102,6 +102,20 @@ impl Chats {
         session_ops::search(self, query).await
     }
 
+    /// 一次对话的原文，一页（[`DurableCore::read_session`]）。
+    pub async fn read_session(
+        &self,
+        id: &str,
+        query: Option<&str>,
+        from: Option<usize>,
+    ) -> OperationResult<String> {
+        let agents = &self.base.snapshot().agent;
+        let core = self.base.core()?;
+        Ok(core
+            .read_session(&self.state.search, id, query, from, agents)
+            .await?)
+    }
+
     /// 待处理清单（§7.5）：faulted 的任务。
     pub async fn interventions(
         &self,
@@ -126,13 +140,6 @@ impl Chats {
             .durable
             .answer_intervention(&self.state.faults, handle, verdict)
             .await
-    }
-
-    /// 一次 reconcile（检查 blob 引用、推进 closing、清理已 purged 目录）。
-    pub async fn reconcile(
-        self: &Arc<Self>,
-    ) -> Result<sessions::lifecycle::ReconcileReport, SessionError> {
-        sessions::lifecycle::reconcile(self).await
     }
 
     /// 永久清除一个已 `deleted` 的会话。

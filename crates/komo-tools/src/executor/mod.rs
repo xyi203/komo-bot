@@ -93,7 +93,7 @@ impl ToolExecutor {
         unresolved
     }
 
-    /// 全局工具目录：**发现与构造**用它（`komo skills` 的 `requires_tools` 门控也问它）。
+    /// 全局工具目录：**发现与构造**用它（skills 的 `requires_tools` 门控也问它）。
     ///
     /// 它**不是**执行时查找的表——执行看的是 [`CallEnv::surface`]。这两件事分开正是为了
     /// 让"目录里有"不等于"这次能用"（§4 末）。

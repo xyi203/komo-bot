@@ -89,7 +89,7 @@ impl FromStr for ItemStatus {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ItemLink {
-    /// 一个 worker：`handle` 是 `komo worker start` 回执里的短号（去掉 `#`）。
+    /// 一个 worker：`handle` 是 `task.start` 回执里的短号（去掉 `#`）。
     Worker {
         handle: String,
     },
@@ -304,7 +304,7 @@ impl NewItem {
     }
 }
 
-/// `POST /v1/matters/{id}/{action}` 的 action：`komo item` 的动词。
+/// `POST /v1/matters/{id}/{action}` 的 action：`tools.item` 的动词。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ItemVerb {

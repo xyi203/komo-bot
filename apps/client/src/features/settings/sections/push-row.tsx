@@ -37,7 +37,7 @@ export function PushRow() {
     setBusy(false);
   };
 
-  // 这里收不了通知（没有 https、桌面 App）：不占一行
+  // 这里收不了通知（没有 https）：不占一行
   if (state === "unsupported") return null;
   const desc =
     state === "ios-install"

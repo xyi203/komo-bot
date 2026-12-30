@@ -2,7 +2,7 @@
 //! submit，加 `/v1/home-session`。`resume` 与 `boundary` 两条路由只有 TUI 调，2026-11-12 随 TUI 删除
 //! （`DurableCore::boundary` 现在没有生产调用方）。
 //!
-//! delete / purge（W4a，`app::chat::sessions::lifecycle`）；`/v1/reconcile` 在 `interventions`；事件流是 W2b 的。
+//! delete / purge（W4a，`app::chat::sessions::lifecycle`）；事件流是 W2b 的。
 //!
 //! 状态码映射在 `http::error`（`SessionError`）：`NotFound` 404、`Invalid` 400、`NotOpen` /
 //! `Busy` / `Conflict` 409（`NotOpen` 说清是哪种状态）、请求键冲突 409、`Internal` 500。
@@ -10,14 +10,13 @@
 use axum::extract::{Path, Query, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use komo_kernel::durable::context_edit::ContextListing;
 use komo_kernel::durable::legacy_ids;
 use komo_kernel::protocol::http::{
-    ArchiveSessionRequest, ChatListResponse, ContextEditRequest, ContextEditResponse,
-    CreateSessionRequest, DeleteSessionRequest, PurgeBlocked, PurgeSessionRequest,
-    PurgeSessionResponse, QueuedInputs, SessionDetail, SessionLifecycleResponse, SessionListQuery,
-    SessionListResponse, SessionModel, SessionSearchQuery, SessionSearchResponse, SessionSummary,
-    SetSessionModelRequest, SubmitRunRequest, SubmitRunResponse, WorkingMemory, WorkingRequest,
+    ArchiveSessionRequest, ChatListResponse, CreateSessionRequest, DeleteSessionRequest,
+    PurgeBlocked, PurgeSessionRequest, PurgeSessionResponse, QueuedInputs, SessionDetail,
+    SessionLifecycleResponse, SessionListQuery, SessionListResponse, SessionModel,
+    SessionSearchQuery, SessionSearchResponse, SessionSummary, SetSessionModelRequest,
+    SubmitRunRequest, SubmitRunResponse,
 };
 use komo_kernel::types::ids::{RunId, Seq, SessionId};
 use komo_kernel::types::model::Effort;
@@ -48,13 +47,7 @@ pub fn routes() -> Router<Api> {
             "/v1/sessions/{id}/model",
             get(session_model).put(set_session_model),
         )
-        .route("/v1/sessions/{id}/context", get(context))
         .route("/v1/sessions/{id}/queue", get(queue))
-        .route(
-            "/v1/sessions/{id}/context/working",
-            get(working).post(update_working),
-        )
-        .route("/v1/sessions/{id}/context/edits", post(context_edit))
         .route("/v1/sessions/{id}/delete", post(delete))
         .route("/v1/sessions/{id}/purge", post(purge))
         .route("/v1/sessions/{id}/restore", post(restore))
@@ -99,7 +92,7 @@ async fn list(
     Ok(Json(api.state.app.chats().list_sessions(query).await?))
 }
 
-/// `GET /v1/session-search?q=…&limit=…`：跨会话找回（`komo session search`，roadmap-muse S3）。
+/// `GET /v1/session-search?q=…&limit=…`：跨会话找回（`memory.search`，roadmap-muse S3）。
 /// 只读；可见性与次序见 `service::durable::search`。空关键词 400。
 async fn search(
     State(api): State<Api>,
@@ -425,51 +418,10 @@ async fn submit(
     receipt(core, accepted).await
 }
 
-/// `GET /v1/sessions/{id}/context`：这个会话当前上下文里的可见条目（`komo context show`，`docs/lean.md`
-/// §4.7）：编号、种类、token 数、一行摘要、是否受保护。只读。
-async fn context(
-    State(api): State<Api>,
-    Path(id): Path<String>,
-) -> ApiResult<Json<ContextListing>> {
-    let core = api.state.core()?;
-    Ok(Json(core.context_listing(&id).await?))
-}
-
 /// `GET /v1/sessions/{id}/queue`：还在排队的用户输入的原话（[`QueuedInputs`]）。
 async fn queue(State(api): State<Api>, Path(id): Path<String>) -> ApiResult<Json<QueuedInputs>> {
     let core = api.state.core()?;
     Ok(Json(core.queued_inputs(&id).await?))
-}
-
-/// `POST /v1/sessions/{id}/context/edits`（`komo context drop` / `replace`）：登记一条编辑，下一圈
-/// `prepare` 采用。先对着当前上下文校验，不合法 400（报错写明原因与改法）。
-async fn context_edit(
-    State(api): State<Api>,
-    Path(id): Path<String>,
-    Json(request): Json<ContextEditRequest>,
-) -> ApiResult<Json<ContextEditResponse>> {
-    if let Some(caller) = &request.caller
-        && caller.session.as_str() != id
-    {
-        return Err(ApiFailure::invalid(format!(
-            "KOMO_SESSION `{}` 和要改的会话 `{id}` 不是同一个：komo context 只改自己所在会话的上下文",
-            caller.session
-        )));
-    }
-    let hash = body_hash(&request);
-    if let Some(previous) = api
-        .idempotency
-        .lookup_operation::<ContextEditResponse>(request.request_key.as_ref(), &hash)?
-    {
-        return Ok(Json(previous));
-    }
-    let core = api.state.core()?;
-    let response = core
-        .register_context_edit(&id, request.edit.clone())
-        .await?;
-    api.idempotency
-        .remember(request.request_key.as_ref(), &hash, &response);
-    Ok(Json(response))
 }
 
 /// `POST /v1/sessions/{id}/delete`（§8.10）：`closing` → 撤回排队输入（含内部输入）→（`now`）abort →
@@ -589,23 +541,4 @@ async fn purge(
             blockers,
         })),
     }
-}
-
-async fn working(
-    State(api): State<Api>,
-    Path(id): Path<String>,
-) -> ApiResult<Json<Option<WorkingMemory>>> {
-    Ok(Json(api.state.core()?.working(&id).await?))
-}
-
-async fn update_working(
-    State(api): State<Api>,
-    Path(id): Path<String>,
-    Json(request): Json<WorkingRequest>,
-) -> ApiResult<Json<()>> {
-    if request.caller.session.as_str() != id {
-        return Err(ApiFailure::invalid("只能更新当前会话的工作记忆"));
-    }
-    api.state.core()?.update_working(request).await?;
-    Ok(Json(()))
 }

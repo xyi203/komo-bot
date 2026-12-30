@@ -950,16 +950,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "filetime"
-version = "0.2.30"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e1255e7a9f1902190d4c10a75f2f7f495d3d3ce13e9ba26e6c48683a0f4dbed7"
-dependencies = [
- "cfg-if",
- "libc",
-]
-
-[[package]]
 name = "find-msvc-tools"
 version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1879,26 +1869,19 @@ name = "komo"
 version = "0.8.1"
 dependencies = [
  "async-trait",
- "axum",
  "clap",
- "flate2",
  "jiff",
- "komo-client",
  "komo-gateway",
  "komo-kernel",
  "komo-llm",
  "komo-runtime",
- "komo-store",
  "komo-tools",
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
  "reqwest",
  "rustls",
- "serde",
  "serde_json",
- "sha2 0.11.3",
- "tar",
  "tempfile",
  "tokio",
  "tracing",
@@ -1938,24 +1921,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "komo-client"
-version = "0.8.1"
-dependencies = [
- "futures-util",
- "jiff",
- "komo-kernel",
- "proptest",
- "reqwest",
- "rustls",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
-]
-
-[[package]]
 name = "komo-gateway"
 version = "0.8.1"
 dependencies = [
@@ -1967,7 +1932,6 @@ dependencies = [
  "futures-util",
  "jiff",
  "komo-app",
- "komo-client",
  "komo-gateway",
  "komo-kernel",
  "komo-llm",
@@ -3631,17 +3595,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "55937e1799185b12863d447f42597ed69d9928686b8d88a1df17376a097d8369"
 
 [[package]]
-name = "tar"
-version = "0.4.47"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "371538b942cd836601a670383ddda29bd103594ebfeec5b0aa66e3de8365287c"
-dependencies = [
- "filetime",
- "libc",
- "xattr",
-]
-
-[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4940,16 +4893,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "05f360fc0b24296329c78fda852a1e9ae82de9cf7b27dae4b7f62f118f77b9ed"
 dependencies = [
  "tap",
-]
-
-[[package]]
-name = "xattr"
-version = "1.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "963d6fab92d5504b971dc8bd90ca743c2575e590bc8071ea5bc571598667ae08"
-dependencies = [
- "libc",
- "rustix 1.1.7",
 ]
 
 [[package]]

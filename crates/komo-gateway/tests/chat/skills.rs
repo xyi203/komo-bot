@@ -105,7 +105,7 @@ async fn a_resumed_segment_keeps_the_system_prompt_it_was_accepted_with() {
 }
 
 /// `GET /v1/skills` 与 `PUT /v1/skills/{name}`（设置页的技能表）：来源与门控说明；开关落进 `skills-disabled.json`
-/// （与 `komo skills disable` 同一个文件），重启后仍在，不删 SKILL.md；被关的从新会话的系统提示里消失；
+/// （与 `PUT /v1/skills/{name}` 同一个文件），重启后仍在，不删 SKILL.md；被关的从新会话的系统提示里消失；
 /// 不存在的 skill 404。
 #[tokio::test]
 async fn the_skills_table_lists_sources_and_switches_persist() {

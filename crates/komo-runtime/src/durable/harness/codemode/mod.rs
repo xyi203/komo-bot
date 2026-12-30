@@ -105,7 +105,7 @@ pub(super) struct Script {
     admitted: tokio::sync::watch::Sender<usize>,
     /// 嵌套 bash 的转后台时刻（Unix 毫秒）：脚本到点前 [`DETACH_MARGIN`]。脚本能整段让出时没有。
     detach_at: Option<u64>,
-    /// 脚本该收场了：外层在让出前被取消，或让出后被 `komo bg stop`。
+    /// 脚本该收场了：外层在让出前被取消，或让出后被 `task.stop`。
     stop: CancellationToken,
 }
 

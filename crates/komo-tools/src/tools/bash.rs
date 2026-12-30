@@ -37,7 +37,7 @@ use crate::vault::{Masker, SecretEnv, SecretSource};
 pub const DEFAULT_TIMEOUT_SECS: u64 = 120;
 /// 主动看看里拒绝不在白名单或含管道/`$(...)`/重定向的命令时的提示（`docs/lean.md` §7.6）。
 pub const LOOK_AROUND_REFUSAL: &str =
-    "这是只读的主动看看，这条命令不能跑，不要重试；需要就写成建议（komo suggest add）";
+    "这是只读的主动看看，这条命令不能跑，不要重试；需要就写成建议（tools.item 的 suggest）";
 /// 默认把输出完整写进已有的 `tool-output`；模型视图的 30 KiB / 2000 行限制在 kernel
 /// 投影里执行。
 pub const DEFAULT_OUTPUT_LIMIT: u64 = u64::MAX;
@@ -79,7 +79,7 @@ pub struct BashResult {
     /// 命令转到了后台，值是它的 id（和后台作业登记同一个 id 空间）。这次调用没有退出码。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detached: Option<String>,
-    /// 转后台时的短号（`komo bg stop <短号>`），codemode 脚本的正文里用。
+    /// 转后台时的短号（`task.stop`），codemode 脚本的正文里用。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detached_short: Option<String>,
 }
@@ -488,15 +488,15 @@ impl Tool for BashTool {
                 "在自己的进程组里跑一条 bash 命令，返回退出码与输出。默认在会话工作目录里跑，\
                  换目录给 cwd。git、构建、测试、跑程序走它。\n\
                  构建、下载、部署这类慢事照常写成一条命令，timeout_secs 按预计时长给足（省略 = 120）。\
-                 要等一个状态（流水线、工单、部署进度）别在这里 sleep 轮询——用 komo automation create \
-                 --every 5m --precheck '<命令>' --once 登记条件等待；对话会话里 10 秒以上的 sleep 会被拒绝。\n\
+                 要等一个状态（流水线、工单、部署进度）别在这里 sleep 轮询——用 tools.task({ action: \"schedule\", \
+                 every: \"5m\", precheck: \"命令\", once: true, prompt }) 登记条件等待；对话会话里 10 秒以上的 sleep 会被拒绝。\n\
                  在跟用户对话的会话里，命令跑过 2 分钟还没完会自动转到后台：这次调用先返回「已转后台 #id」，\
                  跑完时退出码和输出尾部会作为一条消息交回这个会话。拿到「已转后台」就先回复用户、结束这一轮\
-                 ——别 sleep 等它，也别再发命令去查；要停用 komo bg stop <id>。\n\
-                 要接着做一串事、最后给结论用 komo worker start 派 worker。\n\
+                 ——别 sleep 等它，也别再发命令去查；要停用 tools.task 的 stop。\n\
+                 要接着做一串事、最后给结论用 tools.task 的 start 派后台任务。\n\
                  你自己就是后台任务时不会转后台，也可以 sleep 轮询，照常在这里等。\n\
                  命令要用密钥（发版、登录别的服务）时在 secrets 里写名字，值会放进这条命令的同名环境变量，\
-                 命令里写 \"$名字\"；有哪些用 komo vault list 查。值在输出里会被遮掉，别去打印它，也别写进文件。"
+                 命令里写 \"$名字\"；有哪些用 tools.context 的 secrets 查。值在输出里会被遮掉，别去打印它，也别写进文件。"
                     .into(),
             parameters: serde_json::json!({
                 "type": "object",
@@ -531,7 +531,7 @@ impl Tool for BashTool {
             return Err(ToolError::Failed {
                 message: format!(
                     "对话会话里不在 bash 里 sleep 等（命令里有 `{sleep}`）。等一个状态（流水线、工单、\
-                     部署进度）就用 komo automation create --every 5m --precheck '<命令>' --once 登记条件等待；登记完这一轮先\
+                     部署进度）就用 tools.task 的 schedule（every、precheck、once: true）登记条件等待；登记完这一轮先\
                      回复用户。短于 10 秒的 sleep（等服务起来之类）可以留在 bash 里。"
                 ),
             });
@@ -653,7 +653,7 @@ impl Tool for BashTool {
                 let preview = format!(
                     "已转后台 #{short}：命令跑了 {elapsed} 秒还没完（{why}），\
                      仍在运行；结束时退出码和输出尾部会作为一条消息交回这个会话，要停用 \
-                     komo bg stop {short}。先回复用户、结束这一轮，别 sleep 等它，也别再发命令去查。\n\
+                     tools.task({{ action: \"stop\", id: \"{short}\" }})。先回复用户、结束这一轮，别 sleep 等它，也别再发命令去查。\n\
                      到现在的输出（stdout={stdout_bytes}B stderr={stderr_bytes}B，只列末尾）：\n{}{stderr_part}",
                     tail_lines(&stdout_excerpt, 40),
                     short = handle.short_id,
@@ -969,12 +969,7 @@ fn tokenize_segment(segment: &str) -> Result<Vec<String>, &'static str> {
 fn is_look_around_whitelisted(words: &[String]) -> bool {
     let w: Vec<&str> = words.iter().map(String::as_str).collect();
     match w.as_slice() {
-        ["komo", "item", "list" | "show", ..]
-        | ["komo", "worker", "list" | "status", ..]
-        | ["komo", "automation", "list" | "show", ..]
-        | ["komo", "bg", "list", ..]
-        | ["komo", "suggest", "add", ..]
-        | ["git", "log" | "show" | "diff" | "status", ..]
+        ["git", "log" | "show" | "diff" | "status", ..]
         | ["gh", "pr", "view" | "list" | "checks" | "diff", ..]
         | ["gh", "issue" | "run", "view" | "list", ..] => true,
         _ => false,
@@ -1314,7 +1309,7 @@ mod tests {
         );
     }
 
-    /// 对话会话里 10 秒以上的字面量 sleep 在 prepare 就被拒，提示用 automation；短 sleep、
+    /// 对话会话里 10 秒以上的字面量 sleep 在 prepare 就被拒，提示登记条件等待；短 sleep、
     /// 非字面量放行；任务会话与 Cron 的 Run（`conversation = false`）照常能 sleep。
     #[tokio::test]
     async fn a_long_sleep_is_refused_in_a_conversation_only() {
@@ -1333,7 +1328,7 @@ mod tests {
                 .await
                 .unwrap_err();
             assert!(
-                matches!(&error, ToolError::Failed { message } if message.contains("automation")),
+                matches!(&error, ToolError::Failed { message } if message.contains("schedule")),
                 "{command}: {error:?}"
             );
             tool.prepare(serde_json::json!({ "command": command }), &elsewhere)
@@ -1522,7 +1517,7 @@ mod tests {
         assert_eq!(output.result["detached"], "0199-abcd");
         let preview = output.preview.unwrap();
         assert!(preview.starts_with("已转后台 #abcd"), "{preview}");
-        assert!(preview.contains("komo bg stop abcd"), "{preview}");
+        assert!(preview.contains(r#"id: "abcd""#), "{preview}");
         assert!(preview.contains("before"), "{preview}");
 
         let outcome = done.await.expect("接手方跑完了它");
@@ -2085,13 +2080,10 @@ mod tests {
         let tool = BashTool::new();
 
         for allowed in [
-            "komo item list",
-            "komo item show i-1 && komo worker list; komo worker status #12 || komo bg list",
-            "komo automation list && komo automation show a1",
             "git status && git log -n 5 && git show HEAD && git diff HEAD~1",
             "gh pr view 1 && gh pr list && gh pr checks 1 && gh pr diff 1",
             "gh issue list && gh issue view 2 && gh run list && gh run view 3",
-            r#"komo suggest add --title "CI | failed" --why "check > 0" --ask "look at it""#,
+            r#"git log --grep "CI | failed" && gh issue list --search "check > 0""#,
         ] {
             let plan = tool
                 .prepare(serde_json::json!({ "command": allowed }), &ctx)
@@ -2103,14 +2095,13 @@ mod tests {
             "ls -la",
             "cat .env",
             "rm -rf /tmp/x",
-            "komo item add --title x --done-means y",
-            "komo worker start --title x",
-            "komo item list | grep foo",
+            "komo item list",
+            "git log | grep foo",
             "git log $(pwd)",
             r#"echo "$(whoami)""#,
             "git status `pwd`",
             "git status > /tmp/out",
-            "komo item list < /tmp/in",
+            "git log < /tmp/in",
             "git status &",
             "(git status)",
         ] {

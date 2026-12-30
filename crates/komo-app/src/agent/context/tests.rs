@@ -59,7 +59,7 @@ fn a_task_session_ends_its_base_with_the_task_mode() {
 }
 
 /// `SOUL.md` 是 `base` 之后的一段，正文原样；空白或没有就不出现。
-/// worker 的 `base` 不再说"新增直接写进去 / komo memory forget"，也不提 SOUL。
+/// worker 的 `base` 不再说"新增直接写进去 / memory.edit"，也不提 SOUL。
 #[test]
 fn the_soul_is_a_section_after_base_and_empty_ones_are_skipped() {
     let sections = system_sections(&ContextInput {
@@ -77,7 +77,7 @@ fn the_soul_is_a_section_after_base_and_empty_ones_are_skipped() {
     let soul = &sections[1].1;
     assert!(soul.starts_with("SOUL（/tmp/bot/SOUL.md"), "{soul}");
     assert!(soul.ends_with("# 灵魂\n说话简短，不寒暄。"), "{soul}");
-    assert!(sections[0].1.contains("komo memory forget"));
+    assert!(sections[0].1.contains("{ forget: "));
 
     for blank in [None, Some(String::new()), Some("  \n".into())] {
         let keys: Vec<String> = system_sections(&ContextInput {
@@ -105,7 +105,7 @@ fn a_worker_prompt_says_memory_is_read_only_and_never_offers_forget() {
     let base = &sections[0].1;
     assert!(base.contains("你只能读"), "{base}");
     assert!(base.contains("写进交回结果"), "{base}");
-    for said in ["komo memory forget", "新增直接写进", "SOUL"] {
+    for said in ["{ forget: ", "新增直接写进", "SOUL"] {
         assert!(!base.contains(said), "{said}：{base}");
     }
 }
@@ -244,7 +244,7 @@ fn the_lean_prompt_is_byte_stable_across_twenty_assemblies() {
 fn the_worker_line_keeps_the_status_endings_and_says_nobody_can_answer() {
     assert!(TASK_MODE_BLOCK.contains("没人能回答"), "{TASK_MODE_BLOCK}");
     assert!(
-        TASK_MODE_BLOCK.contains("komo item comment <事项ID> --ask"),
+        TASK_MODE_BLOCK.contains("tools.item({ action: \"ask\""),
         "{TASK_MODE_BLOCK}"
     );
 }
@@ -276,18 +276,18 @@ fn the_memory_file_is_a_section_after_project_and_empty_ones_are_skipped() {
         "{memory}"
     );
     assert!(sections[0].1.contains("/tmp/bot 下是只读投影"));
-    assert!(sections[0].1.contains("当轮就 `komo memory add"));
+    assert!(sections[0].1.contains("当轮就 edit { ops: [{ add: "));
     assert!(sections[0].1.contains("（用户决定）"));
-    assert!(sections[0].1.contains("komo memory read [主题]"));
-    assert!(sections[0].1.contains("--shared"));
-    assert!(sections[0].1.contains("--until"));
+    assert!(sections[0].1.contains("read { topic } 读全文"));
+    assert!(sections[0].1.contains("shared: true"));
+    assert!(sections[0].1.contains("until: YYYY-MM-DD"));
     assert!(sections[0].1.contains("/tmp/bot/memory/journal/"));
-    assert!(sections[0].1.contains("komo soul edit"));
+    assert!(sections[0].1.contains("topic: \"soul\""));
     // SOUL 可以主动改（持久的做事方式、职责、汇报方式变了，或同类纠正第二次），Never 段原样保留
     assert!(
         sections[0]
             .1
-            .contains("同类纠正第二次出现时，当轮 `komo soul edit` 更新")
+            .contains("同类纠正第二次出现时，当轮用 write { topic: \"soul\"")
     );
     assert!(
         sections[0]
@@ -299,9 +299,9 @@ fn the_memory_file_is_a_section_after_project_and_empty_ones_are_skipped() {
     assert!(sections[0].1.contains("改完用一句话告诉用户改了什么"));
     assert!(sections[0].1.contains("不存密钥、工作状态"));
     assert!(sections[0].1.contains("只存学到的东西"));
-    assert!(sections[0].1.contains("komo memory forget --fact"));
-    assert!(sections[0].1.contains("komo memory replace"));
-    assert!(sections[0].1.contains("komo memory write <主题>"));
+    assert!(sections[0].1.contains("{ forget: \"原文\" }"));
+    assert!(sections[0].1.contains("{ replace: ["));
+    assert!(sections[0].1.contains("write { topic, text }"));
 
     for blank in [None, Some(String::new()), Some("  \n".into())] {
         let keys: Vec<String> = system_sections(&ContextInput {
@@ -329,8 +329,8 @@ fn a_look_around_prompt_omits_bot_file_maintenance_rules() {
     let base = &sections[0].1;
     assert!(base.contains("当前只读，不要修改"), "{base}");
     for omitted in [
-        "komo memory forget",
-        "komo soul edit",
+        "{ forget: ",
+        "topic: \"soul\"",
         "同类纠正第二次",
         "保持 ",
         "当轮就写进",
@@ -395,7 +395,7 @@ fn a_short_soul_without_how_i_work_needs_filling_in_once() {
     let block = soul_fill_in_block(Path::new("/tmp/bot"));
     for needle in [
         "只出现这一次",
-        "komo soul edit",
+        "topic: \"soul\"",
         "/tmp/bot/SOUL.md",
         "## How I work",
         "## Never",

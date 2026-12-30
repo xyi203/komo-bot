@@ -31,14 +31,14 @@ impl DurableCore {
         })
     }
 
-    /// 当前上下文里的可见条目（`komo context show`）。
+    /// 当前上下文里的可见条目（`context.show`）。
     pub async fn context_listing(&self, session: &str) -> Result<ContextListing, SessionError> {
         let conversation = self.context_conversation(session).await?;
         let view = self.engine.context(conversation, None).await?;
         Ok(list(&view))
     }
 
-    /// 登记一条编辑（`komo context drop` / `replace`）：先对着当前上下文校验，合法才登记。
+    /// 登记一条编辑（`context.edit`）：先对着当前上下文校验，合法才登记。
     pub async fn register_context_edit(
         &self,
         session: &str,

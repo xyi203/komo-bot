@@ -245,9 +245,9 @@ async fn moves_found_by_tidy_up_wake_the_bot_directly_once_without_suggestions()
         wake.contains("\n2026-12-03 汇报先给结论（用户决定）\n"),
         "{wake}"
     );
-    assert!(wake.contains("komo soul edit"), "{wake}");
+    assert!(wake.contains("topic: \"soul\""), "{wake}");
     assert!(
-        wake.contains("komo memory forget --fact '2026-12-03 汇报先给结论（用户决定）'"),
+        wake.contains(r#"{ forget: "2026-12-03 汇报先给结论（用户决定）" }"#),
         "{wake}"
     );
     assert!(!wake.contains("用户同意把"), "不再写成用户同意：{wake}");

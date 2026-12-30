@@ -2,13 +2,15 @@
 
 > 状态：现行规格。新版（C1 完成，2026-11-03），代码在 `apps/client/`（TanStack Start SPA 模式），接真实 Gateway、无样例数据。W0 原型（`apps/web`、`serve.mjs`）已删除。2026-11-14（5e）加了网页登录（§19）。2026-11-14 起外壳、路由、对话页顶部按 `docs/redesign.md` §1.1、§1.2 重做（2b-1：图标栏 + 对话列、`/` 是主对话、支线 `/chats/$id`），旧的会话列表、右栏、待处理页已删，下面 §2–§6、§14 已按新样子写；2b-2（2026-11-14）又换了 §4 的正文渲染（悬停工具、「正在输入」、右侧的过程面板）、§5 的输入框（加号菜单）与 ⌘K 搜索弹窗；4b、4c（2026-11-14）重做了 §11 记忆页与 §15 设置弹窗（四节），图标栏的记忆图标、设置图标带提示点。**2026-12-06 起主页是 bot（§20，`docs/lean.md` §9.7）**：§2、§3 里的对话列、`/chats*`、支线与「新建对话」，§11 的顶层记忆页都被它取代，只作历史记录。本文是界面行为的规格：每一节标出新版代码的位置；原型有、新版有意不搬或改了的，写在 §17。与 `docs/komo_bot.md` 冲突处以设计文档为准。
 
+> **2026-12-30：桌面壳和 `komo …` 子命令已删除**（命令对照见 `docs/komo_bot.md` §3），网页里专为它写的分支（`window.komoDesktop`、红绿灯让位、内置浏览器窗格、连接设置）也一起删了。下文还提到桌面壳的地方是当时的记录。
+
 ## 1. 定位
 
 > 代码：`apps/client`，入口 `src/routes/_app.tsx`；Gateway 同源托管，见 `docs/clients.md` §6.1、§6.2。
 
-TUI 与聊天渠道之外的第三个入口，给电脑上的长会话用，之后扩展到 macOS 与手机（`docs/clients.md`）。它是 Gateway 的 HTTP 客户端，不持有状态：会话正文是事件流的 fold，刷新即重建。
+Komo 的主要入口，电脑和手机用同一个网页（`docs/clients.md`）。它是 Gateway 的 HTTP 客户端，不持有状态：会话正文是事件流的 fold，刷新即重建。
 
-运行：生产里网页由 Gateway 同源托管（`komo web` 只打开 Gateway 的地址，网页自己走 OIDC 登录换 cookie，§19），所以浏览器里换 Gateway 就是换地址，界面里没有"改连接"。开发：`KOMO_HOME=<数据目录> pnpm --filter @komo/client dev`，`apps/client/vite-gateway-proxy.ts` 把 `/v1/*`、`/healthz` 转给本机 Gateway 并在服务端带令牌（每次请求现读 `runtime/gateway.json`），不需要登录（`/auth/me` 也经代理，带令牌回 `credential: local`）。界面文案走 Paraglide（中文 / 英文），语言偏好只存在本机（`docs/clients.md` D9）。
+运行：生产里网页由 Gateway 同源托管（`komo gateway start` 打印一次性登录链接；别的设备由网页走 OIDC 登录换 cookie，§19），所以浏览器里换 Gateway 就是换地址，界面里没有"改连接"。开发：`KOMO_HOME=<数据目录> pnpm --filter @komo/client dev`，`apps/client/vite-gateway-proxy.ts` 把 `/v1/*`、`/healthz` 转给本机 Gateway 并在服务端带令牌（每次请求现读 `runtime/gateway.json`），不需要登录（`/auth/me` 也经代理，带令牌回 `credential: local`）。界面文案走 Paraglide（中文 / 英文），语言偏好只存在本机（`docs/clients.md` D9）。
 
 ## 2. 布局
 
@@ -68,7 +70,6 @@ TUI 与聊天渠道之外的第三个入口，给电脑上的长会话用，之�
 - 目标链到 `/goals`；记忆链到 `/memory`，**有等你过目的记忆时图标右上角带一个黄点**（`usePendingMemories`：`GET /v1/memories?state=candidate`，去掉你已确认过的；一分钟取一次，记忆页上记住 / 不用记之后立即重取，过完就消失）。当前所在的图标带灰底。
 - 设置：打开设置弹窗；Gateway 连不上（红点）或事件流重连中（黄点）时图标上带一个点，悬停写出原因（判断在 `src/lib/connection.ts`，对话页的提示共用：健康检查或 `GET /v1/chats` 失败算连不上；`/healthz` 失败后每 5 秒探一次，连上后点自己消失）；连接没问题但配置检查有提醒时带黄点（`useConfigIssueCount`，几分钟取一次，悬停写条数；没配登录的 `auth.oidc` 那条不算，只列在「关于」里）；再没有，记忆服务没配或连不上时也带黄点（`memoryProblem`，2026-12-24 起），设置弹窗里点落在「通用」。旧侧栏底部的版本号与连接行没有了。
 - 没有「待处理」「正在做的事」「定时」入口（P2）；`/cron` 页与路由已删（3a-1）。
-- macOS 桌面壳里红绿灯（x 18–78）比 64 宽的图标栏宽：图标栏在桌面壳里加宽到 92（`--rail-width`），红绿灯整个落在图标栏里，分隔线从顶画到底（2026-11-20；之前那版把分隔线截在红绿灯下面，看着像断了一截）。顶上 48px 仍是标题栏带，标志与对话列的「对话」标题一起往下挪 36px。
 
 **对话列**（264 宽，只在对话页出现）：
 - 顶上"对话"和一个加号（新支线，见下）。主对话固定在最上，标题写"主对话"；下面"支线对话"，在等你的在前、再按最后一句话的时间倒序（顺序就是 `GET /v1/chats` 给的）。没有支线时一句说明和"新支线对话"按钮。
@@ -167,7 +168,6 @@ TUI 与聊天渠道之外的第三个入口，给电脑上的长会话用，之�
 - **框里：** 图片是方形缩略图，文件是带名字的标签；传着的半透明，传失败的标红，悬停看原因。还在传时不让发；有传失败的要先移除，不会悄悄丢掉。
 - **发：** 每个附件的说明一行，排在用户文字前面，一起作为 `text` 提交。消息结构、受理、回放都不认识附件，模型自己用 `read` 去看。
 - **消息里：** 用户消息开头的这些说明行拆出来显示：收件箱里的图片从 `GET /v1/attachments/{收件箱}/{文件名}` 取缩略图（聊天渠道收的图也能看；图在上、文件标签在下：只有一张图时按原比例放大，宽高都不过 320；多张是一样大的方块，两张 160、三张起 120，靠右换行），点缩略图看大图（输入框里待发的图也一样，`components/image-zoom.tsx`：暗色遮罩上按比例缩进视口，点任意处、关闭键或 Esc 关），文件是名字标签，悬停看完整路径；复制按钮只复制用户写的话。临时标题跳过这些说明行，只有附件时叫「图片」「文件 a.md」。
-- **桌面壳：** 走同一个 app:// 代理，不需要额外处理。浏览器拿不到本机文件路径，所以不发路径；即使能拿到，远程 Gateway 上也没有那个文件。
 
 停止（"正在输入"旁的按钮）逐个 `POST /v1/runs/{id}/cancel`；Run 在跑时输入了文字或附件则是插话（`interject: true`）。发送先显示一个淡色的待发气泡，失败标红并给重试，同一请求键重发。
 
@@ -251,7 +251,7 @@ TUI 与聊天渠道之外的第三个入口，给电脑上的长会话用，之�
 
 ## 12. 事项页（原目标页）
 
-> **2026-12-26 起**：网页没有事项页，本节是历史记录；事项由 bot 用 `komo item` 管，提问在对话里答（§2）。
+> **2026-12-26 起**：网页没有事项页，本节是历史记录；事项由 bot 用 `item` 工具管，提问在对话里答（§2）。
 
 > **2026-12 起按 `docs/slim.md` §6、§7 重写**：goal 与 area 合成一种 Item，没有「没有终点的目标」、下一步 / 截止 / 搁置 / 定时 / 监听这些东西；定时归 Automation 页（§13）。代码在 `features/items/`（原 `features/goals/`，路由仍是 `/goals`，接口路径仍是 `/v1/matters`，线上键 `matter`，TS 类型名是 `Item*`）。列表并进动态（`/activity`，下文），`/goals` 只剩跳转。
 
@@ -279,7 +279,7 @@ TUI 与聊天渠道之外的第三个入口，给电脑上的长会话用，之�
 
 > **2026-12-28 起**：只有通用、模型、连接、保险库四类（`store.ts` 的 `SETTINGS_SECTIONS`），「高级」去掉。下面各条凡与此冲突的以此为准。
 >
-> - **通用**：外观（主题、语言）、通知、记忆（所有 bot 共用的那份，点进子页）、用手机访问、账号、已登录的设备（两台以上才有，点开才列）、版本；桌面壳里多一行连着哪一台。
+> - **通用**：外观（主题、语言）、通知、记忆（所有 bot 共用的那份，点进子页）、用手机访问、账号、已登录的设备（两台以上才有，点开才列）、版本。
 > - **要处理**（`problem-group.tsx`）：平时不画。配置有提醒、改过的配置没装上（给「重新加载」）、记忆服务连不上时出现在通用最上面。
 > - **你的时区**：平时不画。Komo 用的时区和这台设备不是同一个钟时（`lib/timezone.ts`）才出一行，一个按钮改成这台设备的。
 > - **模型**：最下面一行「服务密钥」点进子页，就是原来的环境变量。
@@ -427,7 +427,6 @@ C1 的原则是行为以本文为准、只搬不改、只修 bug；下面是有�
 | `authenticated: true`（含 `credential: local` 的本机令牌，如 `pnpm dev` 的代理；桌面端的设备令牌） | 正常进入 |
 | 未登录、`oidc_configured: true`（浏览器） | 登录页：居中的标志、一句说明、一个「登录」按钮，点了才 `location.assign('/auth/login?next=' + 当前路径与查询串)`；**不自动跳转**，登录失败时才不会来回循环。窄屏居中、左右留 24 |
 | 未登录、`oidc_configured: false` | 「这台 Komo 还没有配置登录」的说明页：写出要配 `[auth.oidc]`、指向部署文档（`docs/clients.md` §9），带「重新检查」 |
-| 未登录、桌面壳里（`window.komoDesktop` 存在） | 网页不显示自己的登录页，只一句「请在桌面端登录」加「打开连接设置」（`komoDesktop.connection.openSettings()`，没有就只有文字）。桌面壳的请求带设备令牌，正常是 `authenticated: true`、`credential: "device"`，走不到这里；令牌失效时桌面端自己会回它的连接设置页 |
 | `/auth/me` 取不到（连不上、旧 Gateway 没有这个接口） | 照常进入，由各页自己的「连不上」提示说话 |
 
 **401**。`request`（`packages/api/src/http.ts`）收到任何 `/v1/**` 的 401，调 `notifyUnauthorized()`；`router.tsx` 注册的处理函数（`markSignedOut`）把 `/auth/me` 的缓存就地标成未登录（守卫立刻换成登录页）并作废它取真实状态。已经是未登录不再动。SSE（`sse.ts`）断开后、重连前先取一次 `/auth/me`：未登录就通知并停止重连，`/auth/me` 本身连不上（Gateway 在重启）按没失效处理，照常退避重连。「连不上」提示（`lib/connection.ts`）不把 401 当成连不上。
@@ -457,12 +456,11 @@ C1 的原则是行为以本文为准、只搬不改、只修 bug；下面是有�
 > - **改名、归档、删除**：支线行右键或悬停出的「⋯」：改名就地改（回车 / 失焦存，Esc 放弃，`POST /v1/sessions/{id}/name`），另有归档与删除（规则见下一条，和 worker 一样）。主对话没有菜单。
 > - **归档与删除（对话与 worker 同一套，2026-12-10）**：菜单项与确认弹窗在 `features/sessions/session-actions.tsx`（`useSessionActions` / `SessionMenu`），侧栏的对话行、worker 行（悬停「⋯」与右键）和会话页顶栏的「⋯」（worker 与支线对话；桌面与手机同一格）共用。
 >   - **归档** `POST /v1/sessions/{id}/archive`：逻辑删除，内容都在。还在跑（没跑完的 Run 或排着的输入）回 409，菜单在跑的行上直接给「停下并归档」，二次确认后带 `{"stop": true}` 先停再归档；直接归档碰上 409 也改弹这一问。主对话回 400。
->   - **删除** `POST /v1/sessions/{id}/remove`：二次确认；立刻停下、逻辑删除并在会话记录上记 `removed`。删了的不进 `GET /v1/chats?archived=true`、`GET /v1/bots/{id}/archived-workers`、`/v1/tasks` 与 ⌘K，只有 `komo worker list --all`（状态「已删除」）看得到。网页不给 purge。
+>   - **删除** `POST /v1/sessions/{id}/remove`：二次确认；立刻停下、逻辑删除并在会话记录上记 `removed`。删了的不进 `GET /v1/chats?archived=true`、`GET /v1/bots/{id}/archived-workers`、`/v1/tasks` 与 ⌘K，哪里都不再列出。网页不给 purge。
 >   - **取消归档** `POST /v1/sessions/{id}/restore`（同时清掉 `removed`）。
->   - **到期自动归档**（2026-12-11）：已交回的 worker 不用手动收——最近一次交回或说话过了保留期，Gateway 每小时一扫替你归档（同上面的「归档」，进「已归档」，能取消归档）。保留期由派出时的 `komo worker start --keep` 定，没给就用 `[execution] worker_retention_days`（默认 3 天，0 = 不自动归档）。在跑的、在等你（受阻或有未答的介入）的、挂着监听的、从没交回过的不动；主对话与支线对话不归它管。见 §21。
+>   - **到期自动归档**（2026-12-11）：已交回的 worker 不用手动收——最近一次交回或说话过了保留期，Gateway 每小时一扫替你归档（同上面的「归档」，进「已归档」，能取消归档）。保留期由派出时的 `keep` 定，没给就用 `[execution] worker_retention_days`（默认 3 天，0 = 不自动归档）。在跑的、在等你（受阻或有未答的介入）的、挂着监听的、从没交回过的不动；主对话与支线对话不归它管。见 §21。
 >   - **已归档组**：`ArchivedChats` 把 `GET /v1/chats?bot=&archived=true` 的对话和 `GET /v1/bots/{id}/archived-workers`（`useArchivedWorkers`，名下已归档的 worker，最多 50 条，不轮询）合成一组「已归档（n）」，默认折起。三个动作成功后失效 `bots` 与 `sessions` 两个前缀。
 >   - 归档或删除的正是当前这段：worker 回派它的对话，对话回 bot 主对话（顶栏菜单里没有派它的对话时回所属 bot）。
->   - 命令行对应 `komo worker archive [--stop] / unarchive / delete`，对不是 worker 的会话报「是对话 / 是主对话 / 是定时会话，不是 worker」。
 > - **支线对话页**按对话行上的 `bot`（`GET /v1/chats`）认它归谁：顶栏 bot 名胶囊、bot 面板、空对话头像都用它。
 > - **⌘K**：对话组先按标题在本地配 `GET /v1/chats` 的支线（含还没说过话的新对话，第二行是 bot 名与最后一句），再接全文检索的命中，去重后最多 8 条。
 > - **新建 bot 弹窗**曾可「从模板开始」（`GET /v1/bot-templates`）。2026-12-29 起弹窗里去掉了（见 §2），接口和 `POST /v1/bots` 的 `template` 还在。
@@ -480,7 +478,7 @@ C1 的原则是行为以本文为准、只搬不改、只修 bug；下面是有�
 - **空会话**：居中的大标题、输入框与一排常用操作（`features/session/session-hero.tsx`），点常用操作只把文字填进输入框。
 - **设置页**（`bot-settings-page.tsx`）：照设置弹窗一行一项；主动看看、仅工作日、整理 MEMORY.md 是开关；SOUL.md 与 MEMORY.md 在「身份与记忆」里用标签页切换。
 - **活动面板**（右栏，宽屏 >1180 默认开着，窄屏由顶栏的按钮打开；和过程面板共用右栏，它开着时让位）：Needs you（`AskCard` 问题卡可直接点选；停住的运行链回对话答复）→ Items（追踪中的事项，要你回答的在前）→ 建议（主动看看提的，采纳 = 发进这个 bot 的主会话）→ Automations（带「现在看」「立即跑」）→ Workers。Items 与 Automations 的「全部」进 `/goals`、`/automations`；其余块超过 4 条折叠。**事项属于操作者本人，不分 bot**，所以 Items 在每个 bot 的面板里一样；其余几块只放归这个 bot 的。
-- **记忆归 bot**：设置页里有 `SOUL.md`（整份编辑）、`MEMORY.md`（逐行加 / 忘掉 / 换）和「搜这个 bot 的 Hindsight」。**`MEMORY.md` 不整份覆盖**：忘掉与换走 `komo memory forget` 的语义（原行进 `memory/archive.md`），否则下次装配提示时会被「放回」；疑似密钥的行不写。设置页还有主动看看与 Tidy-up 的开关与参数。
+- **记忆归 bot**：设置页里有 `SOUL.md`（整份编辑）、`MEMORY.md`（逐行加 / 忘掉 / 换）和「搜这个 bot 的 Hindsight」。**`MEMORY.md` 不整份覆盖**：忘掉与换走 `memory.edit` 的语义（原行进 `memory/archive.md`），否则下次装配提示时会被「放回」；疑似密钥的行不写。设置页还有主动看看与 Tidy-up 的开关与参数。
 
 > **bot 之间来往与事项负责人（二三期，`docs/redesign-bots.md` §3、§4）**：
 > - 对话里别的 bot 发来的提问 / 交接 / 告知 / 答复画成一张卡（`features/conversation/bot-mail-card.tsx`，解析在 `features/bots/mail.ts`）：头像、名字、类型标签，注明不是用户说的；发件方是一行「已问 X：…」（`line.reply`，首行 `[已发给 bot X · 种类 id]`）。
@@ -524,7 +522,7 @@ Gateway 侧新增（`crates/komo-gateway/src/http/bots.rs`、`service/bots.rs`�
 
 **运行记录**：每次定时运行（含主动看看）的会话建成看不见的后台对话（会话行 `hidden` + `auto_delete`），`GET /v1/sessions` 不列；bot 面板多一个「运行记录」标签（`GET /v1/run-records?agent=&limit=`），按时间倒序列出，点开看过程，在跑的那行写「在跑」（陶土橙）。新建的到 `[execution] hidden_run_retention_days`（默认 14，0 = 不删）天后逻辑删除（每小时一扫，跳过还在跑的）；启动时把存量的主动看看与 watchdog 会话幂等迁成 `hidden`，不设 `auto_delete`，不自动删。
 
-**worker 到期归档**（2026-12-11，`service/durable/background/workers.rs` → `DurableCore::archive_expired_workers`）：worker 不是隐藏会话，留在侧栏与 `komo worker list` 里。任务清单上是「已交回」（`/v1/tasks` 的 `state = returned`：完成、没说做完、没有完成、被停下的都算）、没挂活着的监听的，最近一次交回（`lastRun.endedAt`）与最近一句话里晚的那个过了保留期，就走 `archive_session`（不带 `stop`）归档：逻辑删除、不记 `removed`，进 bot 下的「已归档」，能取消归档。保留期是派出时 `komo worker start --keep`（如 `2h`、`3d`，`never` = 不自动归档）记在 `komo.task` 的 `keepSecs`，没给就取 `[execution] worker_retention_days`（默认 3，热生效，0 = 不自动归档）。每小时一扫，扫完到归档之间又跑起来的被拒（`Busy`）、跳过。受阻（等你）、在跑、从没交回过的不动；交回之后又和它聊过，从聊的那时重新算。与上面「运行记录」的清理是两条：那条管隐藏的定时运行，按创建时刻算，逻辑删除；这条管 worker，按交回时刻算，归档。
+**worker 到期归档**（2026-12-11，`service/durable/background/workers.rs` → `DurableCore::archive_expired_workers`）：worker 不是隐藏会话，留在侧栏里。任务清单上是「已交回」（`/v1/tasks` 的 `state = returned`：完成、没说做完、没有完成、被停下的都算）、没挂活着的监听的，最近一次交回（`lastRun.endedAt`）与最近一句话里晚的那个过了保留期，就走 `archive_session`（不带 `stop`）归档：逻辑删除、不记 `removed`，进 bot 下的「已归档」，能取消归档。保留期是派出时 `komo worker start --keep`（如 `2h`、`3d`，`never` = 不自动归档）记在 `komo.task` 的 `keepSecs`，没给就取 `[execution] worker_retention_days`（默认 3，热生效，0 = 不自动归档）。每小时一扫，扫完到归档之间又跑起来的被拒（`Busy`）、跳过。受阻（等你）、在跑、从没交回过的不动；交回之后又和它聊过，从聊的那时重新算。与上面「运行记录」的清理是两条：那条管隐藏的定时运行，按创建时刻算，逻辑删除；这条管 worker，按交回时刻算，归档。
 
 | 路由 | 作用 |
 |---|---|

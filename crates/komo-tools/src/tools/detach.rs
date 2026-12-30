@@ -25,7 +25,7 @@ pub struct DetachedCall {
     pub live: LiveChild,
 }
 
-/// 接手之后的句柄：和后台作业登记同一个 id 空间，`komo bg stop #短号` 停得掉它。
+/// 接手之后的句柄：和后台作业登记同一个 id 空间，`task.stop` 停得掉它。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Detached {
     pub id: String,
@@ -66,7 +66,7 @@ pub trait Detacher: Send + Sync {
         Err("这里接不了转后台的脚本".into())
     }
 
-    /// `komo bg wait`：等转到后台的命令或脚本 `id` 结束，至多 `timeout`。结束时等着的人
+    /// `task.wait`：等转到后台的命令或脚本 `id` 结束，至多 `timeout`。结束时等着的人
     /// 当场拿走交回正文，接手方就只登记结束、不再交回消息。
     async fn wait(&self, _id: u64, _timeout: Duration) -> DetachedWait {
         DetachedWait::Gone

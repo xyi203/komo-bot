@@ -382,7 +382,7 @@ impl NotifyPolicy {
 /// 一次触发跑成了什么样（§10「更新本次触发状态」）。
 ///
 /// **跳过也是一种状态**：重叠跳过、这个计划时间已经有记录、错过太久——每一种都要在
-/// `komo cron list` 上看得见，否则一个天天被跳过的 Job 和一个天天跑成的 Job 长得一样。
+/// `GET /v1/automations` 上看得见，否则一个天天被跳过的 Job 和一个天天跑成的 Job 长得一样。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]

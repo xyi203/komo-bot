@@ -1,5 +1,7 @@
 # Komo 精简：Item / Automation / Worker 三分
 
+> **`komo …` 子命令已删除（2026-12-30）**，下文出现的都是当时的写法；对照表见 `docs/komo_bot.md` §3。
+
 > 状态：**已落地**（2026-12-17，分支 `feature/slim`；P0–P6 均已提交，执行记录见 §9）。与 `docs/goals.md`、`docs/monitor.md`、`docs/lean.md`、`docs/redesign-*.md` 冲突处以本文为准；P6 时把那些文档改成与代码一致。
 
 ## 0. 定位与原则
@@ -198,7 +200,7 @@ P2 已拆 codemode 生命周期与 `generation.rs`。P3、P4 之后重新量一�
 
 - 做了：`komo monitor` 整组、`item wait -- 脚本`、`item link|unlink` 的 monitor、普通监听的 runner / 逐行交回 / 合批 / 背压、前端监听页与 Activity 监听行都删了；运行时类型改名 `BackgroundJob` / `jobs::*` / `JobRunner`，CLI 是 `komo bg list|wait|stop`（无别名），HTTP 是 `/v1/bg*`；存量非 detached 登记启动时写成 `ended{removed}`。codemode 生命周期拆成 `codemode/{mod,background,cancel,recover,deliver,calls}.rs`，`generation.rs` 拆成 `generation/{mod,prepare,request,finish,helpers}.rs`（纯移动）。
 - 偏离：存储名全部保留（`komo.monitors`、`monitor-end:` 请求键、`monitor.end` / `monitor.event` entry 类型、`runtime/monitors/children/`），代码注释里说明了；与 §5 「存储名不改」一致，只是范围比文中举例更宽。
-- 没做：`docs/monitor.md` 没有移到 `docs/archive/`（见 P6）。
+- `docs/monitor.md` 当时没有移走；2026-12-30 删除，仍有效的「长 bash 转后台」搬到 `docs/background-tasks.md` §7。
 
 ### P3 Item 精简（`fdc210fa`）
 

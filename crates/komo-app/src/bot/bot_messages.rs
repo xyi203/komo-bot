@@ -4,7 +4,7 @@
 //!
 //! 全部消息在 `durable.db` 的一份 document 里（`komo.bot_mail`，Session 级单例）：`{ nextSeq, messages }`，
 //! 只追加、答复就地写进原消息，超过 [`MAX_KEPT`] 条丢最早的。放在引擎这边而不是 `aux.db`，是因为记下消息与
-//! 往收件方对话里投那条输入要在**同一次提交**里（同 `komo item answer`），重发同一个请求键只认第一次。
+//! 往收件方对话里投那条输入要在**同一次提交**里（同 `POST /v1/matters/{id}/answer`），重发同一个请求键只认第一次。
 //!
 //! # 投递
 //!
@@ -274,13 +274,16 @@ fn resolve<'a>(agents: &'a AgentConfig, query: &str) -> OperationResult<&'a Agen
         .map_err(|error| match error {
             ResolveBotError::NotFound { .. } => OperationError::new(
                 ErrorCode::NotFound,
-                format!("没有叫「{}」的 bot：komo bot list 看有哪些", query.trim()),
+                format!(
+                    "没有叫「{}」的 bot：tools.task 的 list 看有哪些",
+                    query.trim()
+                ),
             ),
             other => OperationError::invalid(other.to_string()),
         })
 }
 
-/// 调用方这一轮还是不是活着的那一轮（同 `komo item comment --ask`）。
+/// 调用方这一轮还是不是活着的那一轮（同 `item.ask`）。
 async fn run_is_live(
     tx: &mut Tx,
     conversation: ConversationId,
@@ -307,9 +310,7 @@ async fn present(tx: &mut Tx, conversation: ConversationId) -> Result<bool, Dura
 fn check_text(body: &str, subject: Option<&str>) -> OperationResult<(String, Option<String>)> {
     let body = body.trim();
     if body.is_empty() {
-        return Err(OperationError::invalid(
-            "正文是空的：从 stdin 给，例如 komo bot send ops --type question <<'EOF' …",
-        ));
+        return Err(OperationError::invalid("正文是空的：写在 text 里"));
     }
     if body.chars().count() > MAX_BODY {
         return Err(OperationError::invalid(format!(
@@ -335,7 +336,7 @@ pub struct Sent {
     pub repeated: bool,
 }
 
-/// `komo bot send`。外层 `Err` 是请求本身的问题；内层 `Err` 是护栏拒绝（回给模型看）。
+/// `task.message`。外层 `Err` 是请求本身的问题；内层 `Err` 是护栏拒绝（回给模型看）。
 pub async fn send(bots: &Bots, request: BotSendRequest) -> OperationResult<Result<Sent, String>> {
     let BotSendRequest {
         caller: identity,
@@ -350,7 +351,9 @@ pub async fn send(bots: &Bots, request: BotSendRequest) -> OperationResult<Resul
     let to = to.as_str();
     let key = request_key.to_string();
     if kind == BotMessageKind::Reply {
-        return Err(OperationError::invalid("答复用 komo bot reply <消息 id>"));
+        return Err(OperationError::invalid(
+            "答复用 message { reply: 消息 id, text }",
+        ));
     }
     let (body, subject) = check_text(&body, subject.as_deref())?;
     let core = bots.base.core()?.clone();
@@ -419,7 +422,7 @@ pub async fn send(bots: &Bots, request: BotSendRequest) -> OperationResult<Resul
                             && kind != BotMessageKind::Status
                         {
                             return Ok(Err(Refusal::Plain(format!(
-                                "这一轮是回答 {} 的提问，只能 komo bot reply {}（可以发 status）；要别人帮忙就在答复里说「这个要问 X」，由发问方决定",
+                                "这一轮是回答 {} 的提问，只能 message {{ reply: \"{}\", text }}（可以发 status）；要别人帮忙就在答复里说「这个要问 X」，由发问方决定",
                                 data["fromName"].as_str().unwrap_or("对方"),
                                 data["id"].as_str().unwrap_or("<消息 id>"),
                             ))));
@@ -577,11 +580,11 @@ fn wake_text(from_name: &str, mail: &Mail, item: Option<&(String, String)>) -> S
     text.push_str(&mail.body);
     match mail.kind {
         BotMessageKind::Question => text.push_str(&format!(
-            "\n\n（答复：komo bot reply {} < 正文。这一轮只能答复，不能再向别的 bot 提问或交办。）",
+            "\n\n（答复：tools.task({{ action: \"message\", reply: \"{}\", text }})。这一轮只能答复，不能再向别的 bot 提问或交办。）",
             mail.id
         )),
         BotMessageKind::Handoff => text.push_str(&format!(
-            "\n\n（做完用 komo bot reply {} < 正文 回一句结果。）",
+            "\n\n（做完用 tools.task({{ action: \"message\", reply: \"{}\", text }}) 回一句结果。）",
             mail.id
         )),
         _ => {}
@@ -589,7 +592,7 @@ fn wake_text(from_name: &str, mail: &Mail, item: Option<&(String, String)>) -> S
     text
 }
 
-/// `komo bot reply`：答复发给自己的 question / handoff，唤醒发件方。
+/// `task.message`：答复发给自己的 question / handoff，唤醒发件方。
 pub async fn reply(
     bots: &Bots,
     identity: &CallerIdentity,
@@ -610,7 +613,7 @@ pub async fn reply(
             Box::pin(async move {
                 let mut mailbox = load(tx).await?;
                 let Some(at) = mailbox.messages.iter().position(|mail| mail.id == id) else {
-                    return Ok(Err(format!("没有消息 {id}：komo bot inbox 看收到的消息")));
+                    return Ok(Err(format!("没有消息 {id}：用收到那条消息里写的 id")));
                 };
                 let mail = mailbox.messages[at].clone();
                 if let Some(done) = &mail.reply {
@@ -721,7 +724,7 @@ pub async fn bot_of_caller(bots: &Bots, identity: &CallerIdentity) -> OperationR
     Ok(caller_of(&bots.base, identity).await?.bot)
 }
 
-/// `komo bot list`：所有 bot 与「别的 bot 怎么看它」（没填取 `SOUL.md` 第一句）。
+/// `task.list`：所有 bot 与「别的 bot 怎么看它」（没填取 `SOUL.md` 第一句）。
 pub fn peers(bots: &Bots, me: Option<&str>) -> Vec<BotPeer> {
     let agents = bots.base.snapshot().agent.clone();
     agents
@@ -812,7 +815,7 @@ pub async fn assign(
                     text.push_str(note);
                 }
                 text.push_str(&format!(
-                    "\n\n（先 komo item show {item_id} 看来龙去脉；需要用户决定的用 komo item comment --ask。）"
+                    "\n\n（先用 tools.item({{ action: \"list\", id: \"{item_id}\" }}) 看来龙去脉；需要用户决定的用 ask。）"
                 ));
                 let key = format!("item-handoff:{item_id}:{id}");
                 let draft = SubmissionDraft::Input {

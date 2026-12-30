@@ -2,6 +2,6 @@
 
 /**
  * `MEMORY.md` 的一次改动（`POST /v1/bots/{id}/memory`、`POST /v1/shared/memory`），回这份 `MEMORY.md` 的 [`DocumentView`]。
- * **不整份覆盖**：删与换走 `komo memory forget` 的语义，原行进 `memory/archive.md`。
+ * **不整份覆盖**：删与换走 `memory.edit` 的语义，原行进 `memory/archive.md`。
  */
 export type BotMemoryEdit = { "op": "add", text: string, } | { "op": "forget", line: string, } | { "op": "replace", line: string, text: string, } | { "op": "revert", remove?: string, restore?: string, expected?: number, };

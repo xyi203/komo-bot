@@ -347,6 +347,7 @@ fn build_tools(
                 .jailing(config.jails()),
         ),
     ];
+    tools.extend(crate::runtime::bot_tools::tools(slot));
     // MCP（`docs/mcp.md` §2.2）：启动时每台服务器后台连，**不等握手**，这里一个 MCP 工具也不挂。
     // 连上的工具在受理 Run 时挂进同一份目录（`App::refresh_mcp`），之后与内置工具走
     // 同一条落账的路；被接续的 Run 调到时执行器自己等（`ToolExecutor::await_mcp`）。

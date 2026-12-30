@@ -1,5 +1,7 @@
 # Session 读写路径优化方案（存储重写之后）
 
+> **`komo …` 子命令已删除（2026-12-30）**，下文出现的都是当时的写法；对照表见 `docs/komo_bot.md` §3。
+
 > 状态：部分实施。**A–G 大部分已实施**（2026-11-10，分支 `feature/optimize`；E 的列表分页同日在 `feature/hardening` 补上），逐项见下面的进度表；未做的部分写了原因。
 > 方案写于 2026-10-28，基线 HEAD `799d5e4f`。
 > 与 `docs/storage-durable-perf.md` 的关系：那份是存储层优化清单（P1 上下文读取已做）；本文只收 **Gateway 的 session 层**
@@ -44,8 +46,8 @@ hub，HTTP 先订阅再取，重叠靠 seq 去重。游标在覆盖范围内时�
 翻页期间被删 / 状态变了的只是不再出现。`SessionQuery` 加 `lifecycles`（"几种之一"）：Turso 每种生命周期各走一次
 `sessions_by_lifecycle (lifecycle, id)`（`EXPLAIN QUERY PLAN` 是 `SEARCH … USING INDEX sessions_by_lifecycle (lifecycle=? AND id<?)`；
 `IN (…)` 会退成排序器、读全部匹配行）、各取 `limit + 1` 再归并，一页最多读 3 ×（limit + 1）行，与总会话数无关，**不加索引**。
-概览（live / inbox / tail）只对当页做。内部调用方（`komo session search`、任务清单、监听对账）仍调 `list_sessions` 读全量，
-渠道的 `ensure_session` 走自己的条件扫描，都不受分页影响。客户端：CLI `komo session list` 默认 `--limit 50`，还有更多时末尾印出
+概览（live / inbox / tail）只对当页做。内部调用方（`memory.search`、任务清单、监听对账）仍调 `list_sessions` 读全量，
+渠道的 `ensure_session` 走自己的条件扫描，都不受分页影响。客户端（已删除的 CLI）：`komo session list` 默认 `--limit 50`，还有更多时末尾印出
 带 `--cursor` 的下一条命令，`--limit 0` 一次列完；web 侧栏按页取（`useInfiniteQuery`），末尾"加载更早的会话"。（TUI 已于 2026-11-12 删除；它当时没有会话选择
 列表，只有 `komo resume SESSION_ID`。）**取舍**：服务端次序是创建序，web 侧栏默认按"最近更新"排，所以一个很早创建、
 最近才动过的会话要等翻到它那一页才出现；按更新时间分页要给 `changed_at` 抽列加索引，这次没做。

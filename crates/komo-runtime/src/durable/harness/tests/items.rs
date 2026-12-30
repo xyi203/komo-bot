@@ -374,13 +374,11 @@ async fn a_worker_cannot_be_rebound_to_another_item() {
         refused.text
     );
     assert!(
-        refused
-            .text
-            .contains("komo worker start --item i-5 --title …"),
+        refused.text.contains(r#"用 start 带上 item: "i-5""#),
         "{}",
         refused.text
     );
-    assert!(refused.text.contains("加 --fork"), "{}", refused.text);
+    assert!(refused.text.contains("加 fork: true"), "{}", refused.text);
 
     let mut same = spawn_request("再查一下", "", Some("i-3"));
     same.task_id = Some(worker.clone());

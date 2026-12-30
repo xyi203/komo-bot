@@ -113,7 +113,7 @@ pub(super) fn yielded_text(shown: &[String], limit: Duration, short: &str) -> St
     }
     text.push_str(&format!(
         "\n\n[脚本到点 {}s，已转后台 #{short}] 脚本和它在跑的命令都没被杀，会接着跑完；跑完后最终输出作为一条消息交回这个会话。\
-         结果回来之前，别改它正在写的文件，也别重跑它。同一轮里真要等结果：komo bg wait {short}（带 --timeout）；要停：komo bg stop {short}。",
+         结果回来之前，别改它正在写的文件，也别重跑它。同一轮里真要等结果：tools.task({{ action: \"wait\", id: \"{short}\" }})；要停：同样写法的 stop。",
         limit.as_secs()
     ));
     text

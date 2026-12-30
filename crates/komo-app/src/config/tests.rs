@@ -96,7 +96,7 @@ fn auth_chatgpt_without_its_credential_file_refuses_the_whole_load() {
     assert_eq!(issues.len(), 1, "{issues:?}");
     assert_eq!(issues[0].key.as_str(), "model.chat.auth");
     assert!(
-        issues[0].message.contains("komo auth codex login"),
+        issues[0].message.contains("改用填 API key 的模型服务"),
         "{:?}",
         issues[0]
     );
@@ -349,7 +349,7 @@ fn an_unknown_key_inside_a_table_is_reported_with_its_full_path() {
 }
 
 /// Router 删除后 `router_model` 与 `[execution] stall_*` 不再认识：旧配置里留着它们照常加载，
-/// 只是各一条"不认识这个键，已忽略"的警告（`komo config check` 会列出来）。
+/// 只是各一条"不认识这个键，已忽略"的警告（配置校验会列出来）。
 #[test]
 fn keys_retired_with_the_router_still_load_with_a_warning() {
     let fixture = Fixture::valid();
@@ -371,7 +371,7 @@ fn keys_retired_with_the_router_still_load_with_a_warning() {
 }
 
 /// 聊天渠道删除后（P17）`[channels.*]` 整段退役：旧配置里留着它们照常加载，里面每个键各一条
-/// "不认识这个键，已忽略"的警告（`komo config check` 会列出来），值一个都不读，`.env` 里的渠道凭证
+/// "不认识这个键，已忽略"的警告（配置校验会列出来），值一个都不读，`.env` 里的渠道凭证
 /// 也不再被引用。
 #[test]
 fn keys_retired_with_the_chat_channels_still_load_with_a_warning() {

@@ -1,7 +1,7 @@
 //! 到点让出的 codemode 脚本（`docs/codemode.md` §8，codemode 第二批）在真 Gateway 上：跑过
 //! `timeout_s` 不被杀，这次调用带着已有输出和「已转后台 #短号」结束，JS 接着跑完，结束时以
-//! `[后台脚本 #短号 …]` 唤醒会话（请求键 `monitor-end:{id}`）；`komo bg stop` 停得掉；
-//! `komo bg wait` 同一轮拿结果、拿到之后不再唤醒；重启时交回已执行的子调用清单。
+//! `[后台脚本 #短号 …]` 唤醒会话（请求键 `monitor-end:{id}`）；`task.stop` 停得掉；
+//! `task.wait` 同一轮拿结果、拿到之后不再唤醒；重启时交回已执行的子调用清单。
 
 use std::time::{Duration, Instant};
 
@@ -52,7 +52,7 @@ async fn a_slow_script_yields_and_its_final_output_wakes_the_session() {
     gateway.stop().await;
 }
 
-/// 操作者 `komo bg stop`：脚本与在跑的命令一起停下，登记 `stopped`，交回一条「已停」。
+/// 操作者 `task.stop`：脚本与在跑的命令一起停下，登记 `stopped`，交回一条「已停」。
 #[tokio::test]
 async fn stopping_a_yielded_script_stops_its_running_command() {
     let llm = DetachLlm::new();
@@ -85,7 +85,7 @@ async fn stopping_a_yielded_script_stops_its_running_command() {
     gateway.stop().await;
 }
 
-/// `komo bg wait`：没跑完时说还在跑；跑完当场拿到正文，之后不再作为消息唤醒（登记 `waited`）。
+/// `task.wait`：没跑完时说还在跑；跑完当场拿到正文，之后不再作为消息唤醒（登记 `waited`）。
 /// 对话会话里要等的秒数超过 9 秒时封顶。
 #[tokio::test]
 async fn waiting_on_a_yielded_script_takes_its_result_in_place() {
@@ -97,29 +97,21 @@ async fn waiting_on_a_yielded_script_takes_its_result_in_place() {
     let (reply, _) = timed_say(&gateway, &session, "run", &script(code, 1)).await;
     let id = handle_of(&reply);
 
-    let (status, body) = gateway
-        .post(
-            &format!("/v1/bg/{id}/wait"),
-            serde_json::json!({ "timeoutSecs": 0 }),
-        )
-        .await;
-    assert_eq!(status, 200, "{body}");
-    assert!(body.contains("还在跑"), "{body}");
+    let wait = async |timeout_secs| {
+        let request =
+            serde_json::from_value(serde_json::json!({ "timeoutSecs": timeout_secs })).unwrap();
+        let jobs = gateway.state().jobs();
+        jobs.wait(&id, request).await.unwrap().text
+    };
+    let text = wait(Some(0)).await;
+    assert!(text.contains("还在跑"), "{text}");
 
     let started = Instant::now();
-    let (status, body) = gateway
-        .post(
-            &format!("/v1/bg/{id}/wait"),
-            serde_json::json!({ "timeoutSecs": 60 }),
-        )
-        .await;
-    assert_eq!(status, 200, "{body}");
+    let text = wait(Some(60)).await;
     assert!(
         started.elapsed() < Duration::from_secs(10),
         "对话会话里封顶 9 秒"
     );
-    let reply: serde_json::Value = serde_json::from_str(&body).unwrap();
-    let text = reply["text"].as_str().unwrap();
     assert!(
         text.contains(&format!("[后台脚本 #{id}「慢脚本」结束]")),
         "{text}"
@@ -135,10 +127,8 @@ async fn waiting_on_a_yielded_script_takes_its_result_in_place() {
     assert_eq!(ended_reason(&records[0]), Some("waited"), "{records:?}");
 
     // 晚到的 wait 也拿得到（注明当时的处理）。
-    let (_, body) = gateway
-        .post(&format!("/v1/bg/{id}/wait"), serde_json::json!({}))
-        .await;
-    assert!(body.contains("等到的结果"), "{body}");
+    let text = wait(None).await;
+    assert!(text.contains("等到的结果"), "{text}");
     gateway.stop().await;
 }
 

@@ -62,7 +62,7 @@ impl WindowCache {
             })
     }
 
-    /// `komo config check` 那一行。
+    /// 配置校验里的那一行。
     pub fn describe(&self, alias: &str, config: &ModelConfig) -> ModelWindow {
         let unknown = |detail: &str| ModelWindow {
             alias: alias.to_string(),

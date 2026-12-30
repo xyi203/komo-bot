@@ -37,7 +37,8 @@ const WAKE_MAIL: [RegExp, BotMessageKind][] = [
   [/^\[来自 bot (.+) 的告知 (m\d+)，不用回，不是(?:用户|主人)说的\]$/, "status"],
   [/^\[唤醒 · bot (.+) 答复了你的(?:提问|交办) (m\d+)，不是(?:用户|主人)说的\]$/, "reply"],
 ];
-const MODEL_HINT = /\n\n（(?:答复：|做完用 )komo bot reply[\s\S]*$/;
+// `komo bot reply` 是 2026-12-30 前的写法，旧对话里还留着。
+const MODEL_HINT = /\n\n（(?:答复：|做完用 )(?:tools\.task\(|komo bot reply)[\s\S]*$/;
 
 /** 用户消息位置上的文字是不是 bot 发来的（提问、交接、告知、答复）；不是返回 null。 */
 export function botMailOf(text: string): BotMail | null {

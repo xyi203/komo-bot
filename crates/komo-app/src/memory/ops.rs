@@ -1,4 +1,4 @@
-//! 记忆的三个入口与一次迁移（`docs/lean.md` §5.4、§5.5、§5.7）：HTTP 与 CLI 共用。
+//! 记忆的召回、清单与一次迁移（`docs/lean.md` §5.4、§5.5、§5.7）。
 //!
 //! 作用域**只由会话决定**：请求里没有 scope 字段（多给一个字段是 400），带 `session` + `run` 的调用方按这个
 //! 会话的 Agent 定放行哪些作用域，不带的是操作者、查全部。这只防误用，不是安全边界——身份来自环境变量，
@@ -8,20 +8,14 @@ use super::Memories;
 use super::scopes;
 use crate::chat::agent_env;
 use crate::error::{OperationError, OperationResult};
-use crate::secrets::looks_like_secret;
 use komo_kernel::protocol::http::{
     ErrorCode, MemoryMigrateRequest, MemoryMigrateResponse, MemoryRecallHit, MemoryRecallRequest,
-    MemoryRecallResponse, MemoryRetainRequest, MemoryRetainResponse, ProviderMemory,
-    ProviderMemoryList, ProviderMemoryQuery,
+    MemoryRecallResponse, ProviderMemory, ProviderMemoryList, ProviderMemoryQuery,
 };
-use komo_kernel::types::agent::MemoryMode;
-use komo_kernel::types::digest::ContentHash;
 use komo_kernel::types::ids::SessionId;
-use komo_kernel::types::memory::MemoryScope;
 
 use super::MemoryService;
-use super::backend::{Backend, BackendError, Fact, Retain, Scopes};
-use super::retain::retain_scope;
+use super::backend::{Backend, BackendError, Fact, Scopes};
 
 /// 召回默认几条、最多几条。
 const RECALL_DEFAULT: u32 = 8;
@@ -29,8 +23,6 @@ const RECALL_MAX: u32 = 50;
 /// 清单一页默认几条、最多几条。
 const LIST_DEFAULT: u32 = 50;
 const LIST_MAX: u32 = 200;
-/// 手动记一段话的长度上限（字符）。
-pub(crate) const RETAIN_MAX_CHARS: usize = 2000;
 
 fn unavailable(error: BackendError) -> OperationError {
     OperationError::new(ErrorCode::MemoryUnavailable, error.to_string())
@@ -64,31 +56,6 @@ fn caller(
             "session 与 run 要么都给（Agent 在 Run 里调），要么都不给（操作者自己调）",
         )),
     }
-}
-
-/// 一个会话的 Agent：记忆模式、id。`memory = off` 的会话不能用记忆。
-async fn session_agent(
-    memories: &Memories,
-    session: &SessionId,
-) -> OperationResult<(MemoryMode, String)> {
-    let core = memories.base.core()?;
-    let record = core.session(session.as_str()).await?;
-    let snapshot = memories.base.snapshot();
-    let resolved = agent_env::resolve(
-        &memories.base,
-        &*core.storage,
-        record.current_branch,
-        &snapshot,
-    )
-    .await
-    .map_err(|error| OperationError::invalid(error.to_string()))?;
-    if resolved.profile.memory == MemoryMode::Off {
-        return Err(OperationError::invalid(format!(
-            "这个会话的 Agent（{}）的记忆是关着的（memory = off），不能用记忆",
-            resolved.agent_id
-        )));
-    }
-    Ok((resolved.profile.memory, resolved.agent_id))
 }
 
 pub async fn recall(
@@ -164,69 +131,10 @@ fn hit(fact: Fact) -> MemoryRecallHit {
     }
 }
 
-pub async fn retain(
-    memories: &Memories,
-    request: MemoryRetainRequest,
-) -> OperationResult<MemoryRetainResponse> {
-    let backend = memories.service.require()?;
-    let text = request.text.trim();
-    if text.is_empty() {
-        return Err(OperationError::invalid("要记什么：写一句话或一段话"));
-    }
-    let chars = text.chars().count();
-    if chars > RETAIN_MAX_CHARS {
-        return Err(OperationError::invalid(format!(
-            "{chars} 字，超过 {RETAIN_MAX_CHARS}：拆成几段，每段说一件事"
-        )));
-    }
-    if looks_like_secret(text) {
-        return Err(OperationError::invalid("看起来含密钥，去掉后再记"));
-    }
-    let hash = ContentHash::of_str(text);
-    let (scope, run_label, context, metadata) =
-        match caller(request.session.clone(), request.run.as_ref())? {
-            Caller::Operator => (
-                MemoryScope::Personal,
-                "cli".to_owned(),
-                "操作者用 komo memory retain 记下".to_owned(),
-                Vec::new(),
-            ),
-            Caller::Run { session } => {
-                let (mode, agent_id) = session_agent(memories, &session).await?;
-                let run = request
-                    .run
-                    .as_ref()
-                    .map(ToString::to_string)
-                    .unwrap_or_default();
-                (
-                    retain_scope(&memories.base.config, mode, &agent_id)
-                        .unwrap_or(MemoryScope::Personal),
-                    run.clone(),
-                    format!("由 Agent 在 Run {run} 主动记下"),
-                    vec![("session".to_owned(), session.to_string())],
-                )
-            }
-        };
-    let key = format!("manual:{run_label}:{}", hash.as_str());
-    backend
-        .retain(&Retain {
-            key: key.clone(),
-            text,
-            scope,
-            tags: Vec::new(),
-            context,
-            at: memories.base.clock.now(),
-            metadata,
-        })
-        .await
-        .map_err(unavailable)?;
-    Ok(MemoryRetainResponse { key })
-}
-
 /// worker 改 bot 文档的拒绝文本（`docs/lean.md` §7.9：记忆只由 bot 自己写）。
 pub(crate) const WORKER_FORGET_DENIED: &str = "记忆归 bot，worker 不能改；要记的写进交回结果。";
 
-/// 在 Run 里改 bot 文档（`komo memory add / forget …`、`komo soul edit`）的会话归哪个 Agent；
+/// 在 Run 里改 bot 文档（`memory.edit`、`memory.write`）的会话归哪个 Agent；
 /// worker（任务会话，含 fork）与主动看看一律拒绝（`docs/memory-redesign.md` §5.2）。
 pub async fn writing_agent(
     memories: &Memories,

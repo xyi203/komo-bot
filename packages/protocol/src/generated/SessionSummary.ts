@@ -13,7 +13,7 @@ export type SessionSummary = { session: SessionId, title: string,
  */
 state: SessionState, workdir?: string, current_run?: RunId, current_state?: RunState, 
 /**
- * **当前这条 Run 在等什么**（§8.4）。`komo session list` 的"为什么它不动"全靠这一格；
+ * **当前这条 Run 在等什么**（§8.4）。`GET /v1/sessions` 的"为什么它不动"全靠这一格；
  * 它只在 `current_state == Some(Waiting)` 时有值。
  */
 current_wait?: WaitReason, applied_seq: Seq, created_at: string, updated_at: string, 

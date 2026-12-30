@@ -177,7 +177,7 @@ async fn a_failed_firing_emits_its_span_and_counts_a_failure() {
     gw.stop().await;
 }
 
-/// `komo cron add --command` 与 `--prompt` 二选一：都给或都不给，HTTP 层当场拒绝，
+/// `command` 与 `prompt` 二选一：都给或都不给，HTTP 层当场拒绝，
 /// 不创建任何 Job（§10）。
 #[tokio::test]
 async fn prompt_and_command_are_mutually_exclusive() {

@@ -5,20 +5,20 @@
 ## 0. 拓扑
 
 ```text
-浏览器 / 手机 PWA / 桌面端
+浏览器 / 手机 PWA
         │ https://komo.example.com          （同一个域名）
         ▼
    Cloudflare ── 按路径分流 ─┬─ /v1/*  /auth/*  /healthz ──► cloudflared 隧道 ──► Gateway（虚拟机上，127.0.0.1:7777）
                             └─ 其余（/、/assets/…、/chats/…）──► 静态网页（Cloudflare Pages，或同一台机器上的静态目录）
 
-   你的电脑 ──Tailscale──► 虚拟机（ssh、直连 Gateway 调试、命令行 komo login）
+   你的电脑 ──Tailscale──► 虚拟机（ssh、直连 Gateway 调试）
    Pocket ID（身份提供方）── Gateway 走标准 OIDC 接它
 ```
 
 要点：
 
 - **同域名、按路径分流，所以不做 CORS**。网页与接口永远同源，`komo_session` cookie（`HttpOnly; SameSite=Lax; Path=/`，公开地址是 https 时带 `Secure`）、`Origin` 核对、登录回跳都按「同一个域名」成立（读代码核对过，未实测）。
-- Gateway 只认三种凭据：本机令牌（虚拟机上的命令行）、设备令牌（桌面端 / `komo login`）、登录 cookie；`/healthz`、`/auth/*` 不要登录。**公网这条路上登录是唯一的墙**（命令执行没有别的限制），身份提供方要可靠。
+- Gateway 只认两种凭据：本机令牌（虚拟机上的 `komo gateway start`）、登录 cookie；`/healthz`、`/auth/*` 不要登录。**公网这条路上登录是唯一的墙**（命令执行没有别的限制），身份提供方要可靠。
 - 推送（Web Push）要求页面是 **https**；iOS 要先「添加到主屏幕」才收得到。
 
 ## 1. 虚拟机上跑 Gateway
@@ -29,7 +29,7 @@
 
 ```bash
 komo --version
-komo init            # 写最小的 config.toml 与 0600 的 .env（不会覆盖已有的）
+komo gateway start   # 第一次会写最小的 config.toml 与 0600 的 .env，再打印登录链接
 ```
 
 数据目录默认 `~/.komo`（或 `KOMO_HOME`）。**状态都在这里**：`durable.db*`、`aux.db*`、`sessions/`、`runtime/`（含 `vapid.json`）、`mcp/<name>/credentials.json`、`env.sealed`、`vault.json`。解开这两个加密文件的钥匙例外，在 `~/.config/komo/vault-*.key`（`docs/vault.md` §2）。
@@ -56,11 +56,11 @@ enabled = true                      # 默认开
 # subject = "mailto:me@example.com" # 省略时用 [auth.oidc] public_url
 ```
 
-`.env` 里放模型 API key 与 `KOMO_OIDC_CLIENT_SECRET`（Pocket ID 的客户端密钥；公开客户端可不放）。Gateway 一读到就加密存进 `env.sealed`，把 `.env` 清空。改完跑 `komo config check`，**`[web]`、`[gateway]`、`[auth.oidc]`、`[push]` 都是启动期键**，改了要 `komo gateway restart`。
+`.env` 里放模型 API key 与 `KOMO_OIDC_CLIENT_SECRET`（Pocket ID 的客户端密钥；公开客户端可不放）。Gateway 一读到就加密存进 `env.sealed`，把 `.env` 清空。改完看网页的设置里有没有报错，**`[web]`、`[gateway]`、`[auth.oidc]`、`[push]` 都是启动期键**，改了要 `komo gateway restart`。
 
 ### 1.3 systemd 示例（用户级单元，未实测）
 
-`komo gateway` 在 Linux 上本身支持 `systemd --user`（见 `crates/komo/src/connect.rs`）；下面是手写单元，想完全自己管进程时用。放 `~/.config/systemd/user/komo.service`：
+`komo gateway` 在 Linux 上本身支持 `systemd --user`（单元由 Komo 自己写，见 `crates/komo-gateway/src/service/units.rs`）；下面是手写单元，想完全自己管进程时用。放 `~/.config/systemd/user/komo.service`：
 
 ```ini
 [Unit]
@@ -122,7 +122,7 @@ ingress:
 虚拟机与你的电脑都装 Tailscale，ssh 与调试走 tailnet 名字，不开公网端口。Komo 跑在自己电脑上、只想用手机打开的，用设置里的 Tailscale 开关就行（`docs/komo_bot.md` §13.1），不用看这一节。
 
 - 直连 Gateway 调试：Gateway 默认只听回环；要经 tailnet 访问，最省事的是 `ssh -L 7777:127.0.0.1:7777 <虚拟机>` 端口转发，浏览器开 `http://127.0.0.1:7777`（回环地址 Host 校验放行）。要让 Gateway 直接听 tailnet 地址，把 `[gateway] listen` 改成 tailnet IP 并把 tailnet 主机名加进 `trusted_hosts`，但这样 `http` 明文、cookie 无 `Secure`——**不推荐**，只在你确认 tailnet 可信时用。
-- 虚拟机上的命令行（`komo session list` 等）永远用本机令牌，不需要登录；别的机器上的命令行用 `komo login <地址>`（设备令牌，存 `remote.json`）。**Pocket ID 不可用时的唯一后路：ssh 到虚拟机处理。**
+- **Pocket ID 不可用时的后路**：ssh 到虚拟机跑 `komo gateway start`，用它打印的一次性链接登录（要能从浏览器直连那台机器）。
 
 ## 3. 网页放哪
 
@@ -175,9 +175,9 @@ Docker 镜像把钥匙放在 `/data/vault-key`，这样只挂 `/data` 也不会�
 升级：
 
 ```bash
-komo update        # 从 GitHub release 换二进制（§13.6；tag 必须等于 workspace 版本，包里的 web/ 一并换）
+# 重跑安装脚本换二进制和网页（§13.6）
+curl -fsSL https://raw.githubusercontent.com/xyi203/komo-bot/main/scripts/install.sh | bash
 systemctl --user start komo
-komo config check
 curl -s http://127.0.0.1:7777/healthz      # 看 version 与 protocol_version
 ```
 
@@ -190,12 +190,12 @@ curl -s http://127.0.0.1:7777/healthz      # 看 version 与 protocol_version
 ```bash
 systemctl --user stop komo
 cp ~/.local/bin/komo ~/.local/bin/komo.new      # 想留着新版就先存一份
-# 换回旧二进制（旧的发布包 / 上一次 komo update 前备份的二进制）
+# 换回旧二进制（旧的发布包 / 升级前备份的二进制）
 rm -rf ~/.komo && cp -a ~/.komo.bak-<日期> ~/.komo   # 数据也退回升级前（升级后的对话会丢）
 systemctl --user start komo
 ```
 
-只换回不认 `env.sealed` 的旧二进制（2026-12-29 之前的）时，先停 Gateway，再用新二进制把密钥写回去：`komo config export-env > ~/.komo/.env`。`scripts/install-and-restart.sh` 回滚时会自己做这一步。
+只换回不认 `env.sealed` 的旧二进制（2026-12-29 之前的）时，要先停 Gateway，再在机器上重新写一份 `.env`。
 
 只回退二进制、不回退数据是否可行取决于那次升级有没有改库结构：新版只追加表与列，旧二进制通常能读，**但回填过的定时任务（`cron_jobs` → `matters`）旧版不认**，所以涉及回填的那次升级回滚要连数据一起退。网页那边回滚就是 Pages 上回到上一个部署。
 

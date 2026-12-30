@@ -33,7 +33,7 @@ pub enum WindowSource {
     Unknown,
 }
 
-/// `komo config check` 里一个 completion alias 的上下文窗口。
+/// 配置校验里一个 completion alias 的上下文窗口。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
@@ -187,26 +187,6 @@ impl std::fmt::Debug for ProviderUpsertRequest {
             .field("api_key", &self.api_key.as_ref().map(|_| "<set>"))
             .finish()
     }
-}
-
-/// `PUT /v1/config/models/{alias}`：整份写这个模型的几个键，表里别的键与注释不动。
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(optional_fields))]
-pub struct ModelUpsertRequest {
-    pub version: String,
-    pub provider: String,
-    pub model: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub efforts: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context_window: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub price: Option<ModelPrice>,
 }
 
 /// provider 表单模型目录里的一行。`alias` 是 `[model.<alias>]` 的名字，`model` 是上游 id。
@@ -408,7 +388,7 @@ pub struct McpServerStatus {
 }
 
 /// 一台服务器连不上的原因：种类由客户端按界面语言说成人话，`reason` 是服务方或系统的原话（不翻译）。
-/// `Display` 是给命令行、日志与模型看的一句中文。
+/// `Display` 是给日志与模型看的一句中文。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
@@ -479,7 +459,6 @@ pub struct McpReconnectRequest {
     pub servers: Vec<String>,
 }
 
-/// `POST /v1/mcp/disconnect` 也用这两个：点名的几台（空 = 全部）断开，交回断开后的状态。
 /// 重连等握手：每台服务器连完之后的状态。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -572,9 +551,6 @@ pub enum McpServerState {
     Connected,
     NeedsAuth,
     Failed,
-    /// 操作者手动断开（`POST /v1/mcp/disconnect`）：重连之前不自动再连，调它的工具报错。
-    /// 只管到重启；要持久关闭用 [`McpServerState::Disabled`]。
-    Disconnected,
     /// 配置里整台关着（`enabled = false`，`PUT /v1/mcp/{name}`）：不连接、工具不挂，重启后仍是这样。
     Disabled,
 }

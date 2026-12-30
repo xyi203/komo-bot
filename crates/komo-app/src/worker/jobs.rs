@@ -1,4 +1,4 @@
-//! 后台作业（`komo bg`，`docs/slim.md` §5）的清单行：把 `komo.monitors` 的登记翻成协议类型、补上挂它的会话。
+//! 后台作业（`tools.task`，`docs/slim.md` §5）的清单行：把 `komo.monitors` 的登记翻成协议类型、补上挂它的会话。
 //! HTTP（`/v1/bg`）与 Activity 的 worker 详情共用。
 
 use std::collections::{HashMap, hash_map::Entry};
@@ -14,7 +14,7 @@ use crate::durable::DurableCore;
 /// 清单里脚本最多留几个字。
 const COMMAND_CHARS: usize = 120;
 
-/// 后台作业清单（`GET /v1/bg`、`komo bg list`）：还在跑的在前（按开始时刻），`all` 时已结束的接在后面。
+/// 后台作业清单（`GET /v1/bg`、`task.list`）：还在跑的在前（按开始时刻），`all` 时已结束的接在后面。
 pub(crate) async fn summaries(
     core: &DurableCore,
     all: bool,

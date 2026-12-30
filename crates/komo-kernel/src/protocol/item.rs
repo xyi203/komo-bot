@@ -21,9 +21,9 @@ use crate::types::model::{Effort, ModelConfig};
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum NoteKind {
-    /// 备注：模型（`komo item comment`）或操作者（网页）写的。
+    /// 备注：模型（`item.comment`）或操作者（网页）写的。
     Note,
-    /// 向用户提问（`komo item comment --ask`）：一行问题、2–5 个选项、可带推荐项。
+    /// 向用户提问（`item.ask`）：一行问题、2–5 个选项、可带推荐项。
     Question,
     /// 用户的答复：`answer_of` 指向那条问题。
     Answer,
@@ -48,7 +48,7 @@ impl NoteKind {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct ItemNote {
-    /// 句柄：种类首字母 + 这个 Item 里的序号（`q2`）；`komo item answer <item> q2 …` 用它。
+    /// 句柄：种类首字母 + 这个 Item 里的序号（`q2`）；`POST /v1/matters/{id}/answer` 用它。
     pub id: String,
     pub kind: NoteKind,
     /// `operator` / `agent:<会话 id>` / `task:<worker 短号>`。
@@ -112,7 +112,7 @@ pub struct ItemNoteRequest {
     pub request_key: Option<RequestKey>,
 }
 
-/// `POST /v1/matters/{id}/ask`：向用户提问，只能在 Run 里（答复唤醒这个会话）。
+/// `item.ask`：向用户提问，只能在 Run 里（答复唤醒这个会话）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
@@ -162,7 +162,7 @@ pub struct ItemNoteReply {
     pub note: ItemNote,
 }
 
-/// 一个定时的配置（`komo automation create` 重复型登记时造 Cron Job 用）：**给出的字段才改**。
+/// 一个定时的配置（`task.schedule` 重复型登记时造 Cron Job 用）：**给出的字段才改**。
 ///
 /// `prompt` 与 `command` 二选一（命令直跑，不经模型）；都不给时到点做的事取目标的说明。
 /// 时区与 effort 在请求前校验，并指出支持值。

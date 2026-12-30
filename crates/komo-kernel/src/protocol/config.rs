@@ -77,7 +77,7 @@ pub struct StartOnly {
     /// `[gateway] trusted_hosts`：除回环与监听地址外还接受哪些 `Host`（经反向代理 / 隧道访问时填域名）。
     #[serde(default)]
     pub trusted_hosts: Vec<String>,
-    /// `[auth.oidc]`：网页与设备登录接的 OIDC 身份提供方（`docs/redesign.md` §2.9）。`None` = 没配登录：
+    /// `[auth.oidc]`：网页登录接的 OIDC 身份提供方（`docs/redesign.md` §2.9）。`None` = 没配登录：
     /// 网页没法登录，命令行仍用本机令牌（`runtime/gateway.json`）。
     #[serde(default)]
     pub oidc: Option<OidcConfig>,
@@ -354,7 +354,7 @@ pub enum McpTransport {
         /// `Authorization: Bearer` 用的 `.env` 变量名。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bearer_token_env: Option<String>,
-        /// 走 MCP 的 OAuth（授权码 + PKCE）：token 由 `komo auth mcp login <name>` 写进
+        /// 走 MCP 的 OAuth（授权码 + PKCE）：token 由网页登录写进
         /// 数据目录，不在 `.env`。与 `bearer_token_env` 互斥。
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         oauth: bool,
@@ -416,7 +416,7 @@ pub struct ExecutionConfig {
     /// TUI 的 `!` 命令整个用它当时限（会转后台，不用 `bash` 默认的 120 秒）。
     #[serde(default = "default_call_timeout_secs")]
     pub call_timeout_secs: u64,
-    /// 对话会话里的 `bash` 跑过这么久还没完，就自动转到后台（`docs/monitor.md` §8）。
+    /// 对话会话里的 `bash` 跑过这么久还没完，就自动转到后台（`docs/background-tasks.md` §7）。
     /// 0 = 不转。任务会话与 Cron 的 Run 不受它管。
     #[serde(default = "default_detach_after_secs")]
     pub detach_after_secs: u64,
@@ -448,7 +448,7 @@ pub struct ExecutionConfig {
     /// 转圈会一直花钱。0 = 不限。对话与 worker 不受它管。
     #[serde(default = "default_cron_max_rounds")]
     pub cron_max_rounds: u32,
-    /// 写代码的任务（`komo worker start --cwd` / `--worktree`）在沙箱里跑（`docs/sandbox.md`）。起不来时任务
+    /// 写代码的任务（`task.start` 的 `cwd` / `--worktree`）在沙箱里跑（`docs/sandbox.md`）。起不来时任务
     /// 报错，不会改成不隔离地跑；没有 bwrap 的机器（macOS）要用就显式关掉。
     #[serde(default = "default_task_sandbox")]
     pub task_sandbox: bool,
@@ -700,7 +700,7 @@ pub struct PathsConfig {
     pub workspaces_dir: PathBuf,
 }
 
-/// 一个来源文件及其 mtime——`komo doctor` 拿它和"当前生效配置的加载时间"比对，
+/// 一个来源文件及其 mtime——拿它和"当前生效配置的加载时间"比对，
 /// 不一致就是"文件改了但没装上"（§3）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -793,7 +793,7 @@ fn diff_value(
     }
 }
 
-/// 配置校验的一条问题。`komo config check` 与重载共用同一套校验（§11.2）。
+/// 配置校验的一条问题。校验接口与重载共用同一套（§11.2）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]

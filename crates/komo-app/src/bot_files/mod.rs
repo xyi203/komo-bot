@@ -2,7 +2,7 @@
 //! 存在 `aux.db`（`bot_documents` + 每一版的 `bot_document_revisions`），**库里的为准**；
 //! `{bot_dir}`（`<数据目录>/bots/<slug>`）下的同名文件是投影，给 worker、`cat` 与下载看，直接改不会生效。
 //!
-//! 写入只走这里（`komo memory` / `komo soul`、网页、Tidy-up）：读改写过同一把进程内的锁，
+//! 写入只走这里（`tools.memory` / `memory.write`、网页、Tidy-up）：读改写过同一把进程内的锁，
 //! 一次保存是一个事务、每份文档带期望 revision；存完更新缓存、再写投影。读走缓存，同步、不碰库，
 //! 所以装配提示（同步的 `sections::build`）照旧能读。
 //!
@@ -51,7 +51,10 @@ pub fn shared_dir(data_dir: &Path) -> PathBuf {
 
 /// 投影文件的第一行：`cat` 的人和模型一眼知道改它没用。
 pub const PROJECTION_HEADER: &str =
-    "<!-- komo 生成：直接改这个文件不会生效，用 komo memory / komo soul 改 -->";
+    "<!-- komo 生成：直接改这个文件不会生效，用 tools.memory 改 -->";
+
+/// 认投影说明行只看开头：说明的措辞改过，旧文件里的那一行也要认得。
+pub const PROJECTION_MARK: &str = "<!-- komo 生成";
 
 /// 这个 bot 的 `{bot_dir}`（`bots/<dir_name>`）。
 pub fn bot_dir(data_dir: &Path, dir_name: &str) -> PathBuf {
@@ -94,7 +97,7 @@ pub enum DocError {
 
 fn not_found_text(dir: &str, near: &[String]) -> String {
     let mut text = format!(
-        "MEMORY.md 里没有这一行（开头的「- 日期 」可以不写，其余要一字不差）：先 komo memory read（或 cat {dir}/MEMORY.md）复制原文"
+        "MEMORY.md 里没有这一行（开头的「- 日期 」可以不写，其余要一字不差）：先 read（或 cat {dir}/MEMORY.md）复制原文"
     );
     if !near.is_empty() {
         text.push_str("。最像的几行：");
@@ -351,7 +354,7 @@ pub struct BotFiles {
     dir: PathBuf,
 }
 
-/// `MEMORY.md` 的一个行操作（`komo memory add / replace / forget / apply`）。
+/// `MEMORY.md` 的一个行操作（`memory.edit`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LineOp {
     Add(String),
@@ -516,7 +519,7 @@ impl BotFiles {
         fixed
     }
 
-    /// `komo memory add`：加一行到 `MEMORY.md` 顶部（标题之后）。没写日期补上 `date`；已经有同一句只刷新日期。
+    /// `memory.edit`：加一行到 `MEMORY.md` 顶部（标题之后）。没写日期补上 `date`；已经有同一句只刷新日期。
     /// 返回实际写下的那一行；`None` = 已经有一模一样的了。
     pub async fn add_memory_line(
         &self,
@@ -531,7 +534,7 @@ impl BotFiles {
         Ok(changes.into_iter().next().and_then(|c| c.new))
     }
 
-    /// `komo memory forget`：对上的那一行移到 `memory/archive.md`（怎么算对上见 [`find_line`]）。
+    /// `memory.edit`：对上的那一行移到 `memory/archive.md`（怎么算对上见 [`find_line`]）。
     /// 返回移走的那一行（`MEMORY.md` 里的原样）。
     pub async fn forget(
         &self,
@@ -549,7 +552,7 @@ impl BotFiles {
             .ok_or(DocError::Empty)
     }
 
-    /// `komo memory replace`：旧行（怎么算对上见 [`find_line`]）进 `memory/archive.md`（原因 `replace`），
+    /// `memory.edit`：旧行（怎么算对上见 [`find_line`]）进 `memory/archive.md`（原因 `replace`），
     /// 新行写在原位。新行没写日期补上 `date`，写了照原样。返回写下的新行。
     pub async fn replace_memory_line(
         &self,
@@ -576,7 +579,7 @@ impl BotFiles {
             .ok_or(DocError::Empty)
     }
 
-    /// 一次做完几个行操作（`komo memory apply`）：按顺序作用在同一份 `MEMORY.md` 上，全成或全不成，
+    /// 一次做完几个行操作（`memory.edit`）：按顺序作用在同一份 `MEMORY.md` 上，全成或全不成，
     /// 换掉、忘掉的原行进 archive。结果超过 [`Self::memory_limit`] 且比原来大就拒绝。
     /// 返回每个实际生效的改动（已经有了的加不算）。
     pub async fn apply_lines(
@@ -669,7 +672,7 @@ impl BotFiles {
                     let which = if shared { "共享 MEMORY.md" } else { "MEMORY.md" };
                     return Err(DocError::Invalid(format!(
                         "{which} 会变成 {} 字节，超过上限 {limit}：先合并相近的行、用 replace 写短，\
-                         或把细节下放到主题文档（komo memory write），可以在同一次 komo memory apply 里删旧加新",
+                         或把细节下放到主题文档（write），可以在同一次 edit 的 ops 里删旧加新",
                         next.len()
                     )));
                 }
@@ -862,7 +865,7 @@ impl BotFiles {
             .await
     }
 
-    /// `komo memory write <主题>`：整份写一份主题文档。
+    /// `memory.write`：整份写一份主题文档。
     pub async fn write_topic(
         &self,
         topic: &str,
@@ -1184,10 +1187,12 @@ fn projection(content: &str) -> String {
 
 /// 读回来的文件去掉投影说明那一行（导入旧文件、或有人把投影内容原样贴回来时）。
 fn strip_header(text: &str) -> String {
-    text.strip_prefix(PROJECTION_HEADER)
-        .map(|rest| rest.strip_prefix('\n').unwrap_or(rest))
-        .unwrap_or(text)
-        .to_owned()
+    if !text.starts_with(PROJECTION_MARK) {
+        return text.to_owned();
+    }
+    text.split_once('\n')
+        .map(|(_, body)| body.to_owned())
+        .unwrap_or_default()
 }
 
 fn project(dir: &Path, doc: &BotDoc) -> std::io::Result<()> {

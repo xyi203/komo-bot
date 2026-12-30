@@ -1,6 +1,6 @@
 //! 配置校验（§3、§11.2、§13.3）。
 //!
-//! **`komo config check` 与热重载共用这一个函数。**两条性质写在结构里：每个问题都带
+//! **配置校验接口与热重载共用这一个函数。**两条性质写在结构里：每个问题都带
 //! **键路径**（错在哪一行，不是"配置有问题"），以及**一次报全**——遇到第一个错误不停，
 //! 因为改配置的人希望一次改完。
 //!
@@ -19,7 +19,7 @@ use komo_llm::EffortCapabilities;
 /// 向量维度的可信范围。小于 1 是结构错误，大得离谱的是打字错误——两者都会在第一次
 /// 建索引时才炸，而那时人已经走了。
 
-/// 校验一份快照。**`komo config check` 与重载共用它**（§3 第 1 步）。
+/// 校验一份快照。**配置校验接口与重载共用它**（§3 第 1 步）。
 pub fn validate(snapshot: &ConfigSnapshot) -> Vec<ConfigIssue> {
     validate_with(snapshot, &EffortCapabilities::builtin())
 }
@@ -391,7 +391,7 @@ fn check_model(
                 issues.push(error(
                     &format!("{key}.auth"),
                     format!(
-                        "找不到 ChatGPT 凭证文件（{}）；先跑 `komo auth codex login`",
+                        "找不到 ChatGPT 凭证文件（{}）；去掉 auth，改用填 API key 的模型服务",
                         komo_llm::codex_auth::credentials_path(&snapshot.start_only.data_dir)
                             .display()
                     ),
@@ -1022,7 +1022,7 @@ mod tests {
         let issues = validate(&snapshot);
         assert_eq!(keys(&issues), vec!["model.chat.auth"]);
         assert!(
-            issues[0].message.contains("komo auth codex login"),
+            issues[0].message.contains("改用填 API key 的模型服务"),
             "{:?}",
             issues[0]
         );

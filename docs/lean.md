@@ -1,8 +1,10 @@
 # komo 精简统一方案（lean 形态，定稿）
 
+> **`komo …` 子命令已删除（2026-12-30）**，下文出现的都是当时的写法；对照表见 `docs/komo_bot.md` §3。
+
 > 状态：设计定稿，待实施。2026-12-03；2026-12-05 目标修订（见"目标"一节）；同日工具形态修订（只留一个工具）；同日下午第二次修订（见"2026-12-05 第二次修订"一节）。
 > 对象：`/Users/xyi/01-code/komo-bot` HEAD `e6034ad5`（与上一版报告同一提交，行号可互相对照）。
-> 前置材料（都在 `docs/lean-research/`）：`komo-modes-report.md`、`komo-slim-report.md`（下称"上一版"，Q1–Q12 出自这里）、
+> 前置材料（调研稿，2026-12-30 起只在 Git 历史里，原路径 `docs/lean-research/`）：`komo-modes-report.md`、`komo-slim-report.md`（下称"上一版"，Q1–Q12 出自这里）、
 > `freehand-harness-design.md`、`freehand-vs-hermes-loop-context.md`、`hermes-2026-09-to-12.md`。
 > 行数全部 `wc -l` 实测；Rust 文件内联了 `#[cfg(test)]`，数字含单元测试。
 > 放进仓库时建议路径 `docs/lean.md`，并在 `docs/komo_bot.md` §4、`docs/tasks.md` §4.4、`docs/memory.md` 附录 G、`docs/goals.md` 加指针（设计文档是权威，AGENTS.md）。
@@ -141,7 +143,7 @@ komo 的 Agent（`AgentProfile`）就是 bot：各有身份、模型、工作目
 1. **模型只看到一个工具 `codemode`，外加一段约 200 词的环境描述。** shell、文件、外部服务都在脚本里调用；komo 自己的状态和编排全部是 `komo <子命令>`，
    在脚本里用 `` $`komo …` `` 调用，由 Gateway 校验、落账、唤醒。规则不写进提示，写进命令的校验和报错（第 7 节 7.6）。
 2. **"派出去、等事情发生再回来"不需要新机制，只缺一种唤醒。** worker 交回（`task.result`）、监听事件（`monitor.event`）、监听结束（`komo monitor start --on-exit`，见第二次修订）
-   本来就会起新的一轮（`harness/orchestration/report.rs`、`docs/monitor.md` §2）。新增的只有**一次性定时唤醒**（`komo automation create --after|--at`，与已有的重复定时合成一个命令），
+   本来就会起新的一轮（`harness/orchestration/report.rs`）。新增的只有**一次性定时唤醒**（`komo automation create --after|--at`，与已有的重复定时合成一个命令），
    用 durable 现成的 `sleep_until`（`komo-runtime/src/durable/runtime.rs:125`）实现；再加一种**回答唤醒**（主人答复 needs-you 问题，第 7 节）。
 3. **agent loop 不重写，按 Freehand 的单圈顺序重新排它的职责。** komo 的 checkpoint 状态机（`generation.rs` 1833 行）是多会话常驻服务的
    原子提交基础，保留；保留效果三明治和 probe；放弃 codemode 嵌套重放和 safe 重跑；出错修复统一成一条 `[komo]` 宿主附注。

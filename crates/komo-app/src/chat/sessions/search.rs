@@ -1,4 +1,4 @@
-//! 跨会话找回（`komo session search`，roadmap-muse S3；`docs/komo_bot.md` §8.11「跨会话找回」）。
+//! 跨会话找回（`memory.search`，roadmap-muse S3；`docs/komo_bot.md` §8.11「跨会话找回」）。
 //!
 //! 会话之间彼此看不到；记忆提取不保证带上链接、ID 这类细节。这里给一个
 //! 只读的入口：在会话标题与 entry 正文（用户的话、助手的回答、工具结果）里按关键词找，返回命中的会话、
@@ -38,6 +38,8 @@ const SNIPPETS: usize = 3;
 const BEFORE: usize = 30;
 const AFTER: usize = 90;
 const SCAN_PAGE: usize = 256;
+/// [`DurableCore::read_session`] 一页的字节数：在工具结果的全文上限之内。
+const PAGE_BYTES: usize = 24 * 1024;
 
 impl DurableCore {
     /// 在会话标题与正文里找 `query`（见模块文档）。`agents` 是当前配置里的 Agent，用来判可见性。
@@ -55,6 +57,72 @@ impl DurableCore {
         let records = self.list_sessions(false).await?;
         search_in(&*self.storage, Some(cache), &records, &terms, limit, agents).await
     }
+
+    /// 一个会话的原文，从第 `from` 条消息起一页；给了 `query` 就从最近一处命中的前两条起。能读的范围与
+    /// [`Self::search_sessions`] 相同。
+    pub async fn read_session(
+        &self,
+        cache: &SearchCache,
+        id: &str,
+        query: Option<&str>,
+        from: Option<usize>,
+        agents: &AgentConfig,
+    ) -> Result<String, SessionError> {
+        let records = self.list_sessions(false).await?;
+        let by_id: HashMap<&str, &SessionRecord> =
+            records.iter().map(|r| (r.id.as_str(), r)).collect();
+        let record = by_id
+            .get(id.trim())
+            .filter(|record| visible(record, &by_id, agents))
+            .ok_or_else(|| SessionError::Invalid(format!("没有能读的会话 {id}")))?;
+        let mut messages = Vec::new();
+        for conversation in cache
+            .session_conversations(&*self.storage, &record.id)
+            .await?
+        {
+            let texts = conversation_texts(&*self.storage, Some(cache), conversation).await?;
+            messages.extend(
+                texts
+                    .iter()
+                    .map(|item| (item.at, item.role.clone(), item.text.clone())),
+            );
+        }
+        messages.sort_by_key(|message| message.0);
+        let start = match (from, query.map(terms).filter(|terms| !terms.is_empty())) {
+            (Some(from), _) => from.saturating_sub(1),
+            (None, Some(terms)) => messages
+                .iter()
+                .rposition(|(_, _, text)| matches_all(text, &terms))
+                .ok_or_else(|| SessionError::Invalid("这个会话里没有这几个词".into()))?
+                .saturating_sub(2),
+            (None, None) => 0,
+        };
+        Ok(page_of(&messages, start))
+    }
+}
+
+/// 从 `start` 起一页原文，每条 `#编号 时刻 谁：正文`；没读完就写明从哪接着读。
+fn page_of(messages: &[(i64, String, String)], start: usize) -> String {
+    let mut out = String::new();
+    let mut next = start;
+    for (at, role, text) in messages.iter().skip(start) {
+        if !out.is_empty() && out.len() + text.len() > PAGE_BYTES {
+            break;
+        }
+        next += 1;
+        out.push_str(&format!("#{next} {} {role}：{text}\n", time_of(*at)));
+    }
+    if out.is_empty() {
+        return format!("共 {} 条消息，第 {} 条起没有了", messages.len(), start + 1);
+    }
+    if next < messages.len() {
+        out.push_str(&format!(
+            "（共 {} 条，接着读：from: {}）",
+            messages.len(),
+            next + 1
+        ));
+    }
+    out
 }
 
 /// [`DurableCore::search_sessions`] 的主体：在 `records`（已列出的会话）里找 `terms`。

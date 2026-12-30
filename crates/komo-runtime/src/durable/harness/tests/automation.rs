@@ -1,4 +1,4 @@
-//! 一次性定时唤醒（`komo automation create --after|--at`，`docs/lean.md` §6.2、§6.4）：到点触发、取消、
+//! 一次性定时唤醒（`task.schedule`，`docs/lean.md` §6.2、§6.4）：到点触发、取消、
 //! 重启后过期的立刻触发、只交回一次、限额、删会话级联、唤醒起的 Run 算无人值守。
 //!
 //! 父的 Run 靠一个卡住的写工具 `slow` 保持在跑（登记要在 Run 里）；时间用 tokio 的暂停时钟。
@@ -309,8 +309,7 @@ async fn wakes_over_the_limits_are_refused_with_the_next_step() {
         .unwrap();
     assert!(over.is_error, "{over:?}");
     assert!(
-        over.text
-            .contains(&format!("komo automation remove {first}")),
+        over.text.contains(&format!("先停掉 {first}")),
         "报错要指出最早的一个：{}",
         over.text
     );

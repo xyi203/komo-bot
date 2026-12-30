@@ -51,7 +51,7 @@ async fn nothing_waits_for_confirmation(world: &World) {
     }
 }
 
-/// Cron 起的 Run 调被点名的对外工具：不执行、不等确认，结果是失败，告诉模型先 `komo item ask`。
+/// Cron 起的 Run 调被点名的对外工具：不执行、不等确认，结果是失败，告诉模型先 `item.ask`。
 #[tokio::test(start_paused = true)]
 async fn a_cron_run_is_refused_an_outward_call_and_told_to_ask_the_owner_first() {
     let world = World::new();
@@ -67,10 +67,7 @@ async fn a_cron_run_is_refused_an_outward_call_and_told_to_ask_the_owner_first()
     let (data, view) = result_view(&world).await;
     assert_eq!(data["status"], "failed");
     assert!(view.contains("send 需要用户同意"), "{view}");
-    assert!(
-        view.contains(r#"komo item comment <item> --ask "…" --option 同意 --option 不同意"#),
-        "{view}"
-    );
+    assert!(view.contains(r#"options: ["同意", "不同意"]"#), "{view}");
     assert!(view.contains("答复会唤醒你，那一轮可以直接调用"), "{view}");
     nothing_waits_for_confirmation(&world).await;
     engine.close().await.unwrap();

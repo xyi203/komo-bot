@@ -1,5 +1,7 @@
 # 重设计：个人 bot 团队（对齐 Orca Bots）
 
+> **`komo …` 子命令已删除（2026-12-30）**，下文出现的都是当时的写法；对照表见 `docs/komo_bot.md` §3。
+
 > 状态：**草案，待操作者确认**（2026-12-09）。2026-12-10 起 §2、§5.2、§5.3、§5.7、§5.8 由 [`redesign-product.md`](redesign-product.md) 取代，其余照旧。定位由操作者口头确认：komo 是「帮我处理个人事情的一组 bot」，
 > 照 Orca Bots 的设计——每个 bot 一份 `SOUL.md` + `MEMORY.md`，bot 之间可以互相发消息。
 > 本文是产品与界面方案，不含实现细节；确认后再拆进 `docs/web.md`、`docs/bot.md` 与代码。

@@ -1,11 +1,13 @@
 # 后台任务：结果交回 home
 
+> **`komo …` 子命令已删除（2026-12-30）**，下文出现的都是当时的写法；对照表见 `docs/komo_bot.md` §3。
+
 > 状态：现行规格，已落地（2026-10-08），2026-10-25 起跑在新存储（pi-durable 提交模型）上。取代 `docs/home-dispatcher.md` 那套"home 改成分发器"的设计；
 > 与 `docs/komo_bot.md` 冲突处以本文为准。
 > 2026-10-16 定并落地：`dispatch` + `follow` 合成 `task`，同步 `delegate` 删掉，加 `model` / `effort` / `contract`，交回的结果在宿主还在跑时并入（§2a）。
 > 2026-10-23 定并落地：`context: "fork"`，任务带着父会话的上下文起步、复用父的提示缓存（§2b）。
 > 新存储上：任务是父 conversation 派生的**子 conversation**，交回是子 run 收尾的**同一次提交**里往父 conversation 提交一条输入（runtime 的 `report`，`crates/komo-runtime/src/durable/harness/orchestration/`）；旧的 `run_watch` / `report_to_parent` / 请求键 `task-result:{run}` 的看客路径已在 v0.8 存储重写中移除，见 `docs/storage-durable.md` §4.6、§13.2。
-> **lean 阶段 6（2026-12）**：`task` 工具已删，派 worker / 追问 / 查进度是 `komo worker start|send|status` 命令（`docs/lean.md` §2.2）；下文凡写"`task` 工具"处读作这些命令，工具三明治与 `orchestrate` checkpoint 随之删除，结果交回、续跑与状态行的规则不变。
+> **lean 阶段 6（2026-12）**：`task` 工具已删，派 worker / 追问 / 查进度改成命令，2026-12-30 又从命令改回工具 `task` 的 start / send / list（`docs/komo_bot.md` §3）；下文的参数写法是当年的，工具三明治与 `orchestrate` checkpoint 随之删除，结果交回、续跑与状态行的规则不变。
 
 ## 1. 问题
 
@@ -43,12 +45,12 @@
 - **交回 = runtime 的 `report`，同一次提交。** 子 conversation 的 run 每个出口（回答、模型失败、预算、abort、调度器写的 faulted / orphaned）都经 `report::end_run` / `end_answered_run` / `end_run_abnormal`：在结束 run 的**同一次提交**里往父 conversation 受理一条 steer 输入——entry kind `task.result`，请求键 `task-result:{子 conversation}:{这条 run 的首个输入}`，在父里按请求键去重，所以原子、幂等，没有"终态了、交回之前崩溃"那个旧窗口。正文是 `[后台任务 #12「标题」<结局> · <轮数> 轮工具调用 · <用时>] …`（任务的最终回复，或失败 / 取消的原因）；结局与自动续跑见 §2c。
 - **内部输入。** 交回的输入（以及监听的 `monitor.event` / `monitor.end`）带 `internal` 标记，规则三条：①取消父的 run 时 `abort_conversation` 只撤用户输入，**不撤内部输入**；②父的 run 非正常收尾（取消、失败、预算、fault、orphan）时，同一次提交里按 final boundary 放置收件箱里排着的全部输入、起后继 run——父照旧跑一轮把结论转告用户；③显式的单条 `Harness::withdraw` 对内部输入仍有效。**删除会话**时先撤回全部排队的输入（含内部输入）再 abort，不会再起后继 run（`docs/komo_bot.md` §8.10）。
 - **父忙时并入。** 交回的输入是 steer：父的 run 在跑，就在它的 postTools boundary 并进当前 run（旧实现的"插话并入"）；父空闲就直接放置、起新 run。回复由宿主那一轮投回来源对端——来源对端取"当前路径上最近一条带 peer 的用户输入"的 peer，没有就退回 home chat（只有主会话；TUI / HTTP 开的会话不投）。任务自己的最终回复不再直接投给渠道。
-- **父会话不在了**（删掉、purge）：`report` 在受理之前就返回，结果不交（任务会话本身仍在，`komo session list` 看得到）。
+- **父会话不在了**（删掉、purge）：`report` 在受理之前就返回，结果不交（任务会话本身仍在，网页上看得到）。
 - **任务会话里不能再派任务**：调用方 conversation 自己有 `komo.task` 就拒绝，结果只交回一层。fresh 任务的能力面里没有 `task`（2026-10-31 起有 `monitor` / `monitor_stop`，§2e）；fork 任务保留父的（见 §2b）。
 - **接着做**：`task(prompt, task_id)` 往已有的任务 conversation 提交一条输入，它带着自己的历史接着做；结果同样交回。不带 `contract` 的追问是 steer（任务正忙时并进当前 run），带 `contract` 的排在后面。
 - **查进度**：`task(task_id)` 不带 `prompt`，只读那个任务的 `komo.live`、entry 与 `komo.task`，不提交任何东西：状态、已跑多久、正在执行的调用及其输出尾部；已收尾的 run 的终态来自 `komo.task.lastRun`。
 - **取消**：模型没有取消子任务的工具；显式取消是 `Harness::abort_conversation(engine, 子 conversation)`（子 run 以 `aborted` 收尾，照常交回一条"没有完成"）。`/cancel` 只停 home 当前这一轮（`abort_run`），不动任务。
-- **"需要你判断"**：任务里的调用没有审批，也没有结果不明的等待；会让任务停下的只有 faulted 的任务（blob 引用损坏），出现在 `komo intervention list` 里，句柄前挂上 `后台任务 #12「标题」：`，同时看着几个任务时分得清是哪一个在问（`docs/komo_bot.md` §7.5）。
+- **"需要你判断"**：任务里的调用没有审批，也没有结果不明的等待；会让任务停下的只有 faulted 的任务（blob 引用损坏），出现在介入清单（`GET /v1/interventions`）里，句柄前挂上 `后台任务 #12「标题」：`，同时看着几个任务时分得清是哪一个在问（`docs/komo_bot.md` §7.5）。
 
 ## 2c. 状态行与自动续跑（2026-10-28 定并落地）
 
@@ -130,3 +132,78 @@ task(prompt, title, task_id?, model?, effort?, contract?, context?)   context: "
 - 长任务的主动进度提示（任务自己隔一阵说一句）：按需查询已做（§2，`task(task_id)`），主动报仍未做。
 - ~~交回的那一轮允许模型不说话（hermes 的 NO_REPLY，只对内部输入开放）~~：已做，§2d。
 - 登记里的已结束监听只留最近 64 条；`komo.task` 随子 conversation 一直在，没有按时间清理。
+
+## 7. 长 `bash` 自动转后台（2026-10-19）
+
+> 本节 2026-12-30 从已删除的 `docs/monitor.md` §8 搬来，那份文档里的独立监听（`monitor`）早已没有。下文的 `monitor_stop` 现在是 `task.stop`，
+> 「改挂 `monitor`」现在是用 `task.schedule` 带 `precheck`；TUI 已删，插话来自网页。登记仍叫 `komo.monitors`，对账是 `Harness::reconcile_jobs`（runtime `harness/orchestration/jobs.rs`）。
+
+**问题（实测，本机 2862 次 bash 调用）：** 224 次跑过 60 s，45 次过 300 s，18 次过 600 s（最长 960 s），
+全在 TUI / home 这类对话会话里，多半是等 CI / 工单的轮询循环和 release 构建；其中 65 次命令里带
+`sleep`，跑过 60 s 的 224 次里 35 次带 `sleep`。会话严格串行，用户要等十几分钟才说得上话。
+
+**形状：** 转后台就是一个**不发行事件、只在结束时交回一条消息**的监听。
+
+```text
+对话会话里的 bash ── 跑过 [execution] detach_after_secs（默认 120，0 = 不转）还没完
+   │ 这次调用立刻结算：「已转后台 #3f2a」+ 到现在的输出末尾（状态 completed，结果体 `detached: <id>`）
+   ▼
+活子进程（管道、进程组、已收到的字节）交给 Gateway 的 `GatewayMonitorRunner`（`monitor_runner/detached.rs`，经 runtime 的 `Detacher` 槽，
+   runtime 不依赖 gateway；接手后 `Harness::register_monitor` 登记进 `komo.monitors`）；同一个 id 空间，`monitor_stop #3f2a` 停得掉它
+   │ 退出 / 超时 / 被停
+   ▼
+内部输入 `bash-done:{call_id}`：`[后台命令 #3f2a「命令首行」结束] 退出码 N，用时 …` + 输出末尾
+（开头 10 + 最新 30 行，stderr 另带末 20 行）+ `artifact://…/background`
+```
+
+- **只对对话会话。** 任务会话（`kind = task`）、Cron 的 Run、子 Run、codemode 里的内层调用都不转
+  （`ToolContext.detach_after = None`）；配置为 0 也不转。`CallEnv.detach_after` 由 `GatewaySegments`
+  按当前快照填，热生效，与 `call_timeout_secs` 同一条路。阈值不早于这次调用的时限时不转。
+- **调用已结算。** 转后台那一刻调用就有结果（不是 started 而无结果），所以重启恢复不会把它判成
+  `uncertain`、更不会重跑。没有新增状态值。
+- **用户插话提前转后台（2026-10-20）。** 阈值之前用户在 TUI 里插话（`interject: true`、不是重发命中），
+  Gateway 举起这个对话会话当前一段的 `InterjectSignal`；前台 `bash` 跑满 3 秒宽限后看到它就转后台，
+  回执写「用户插话了」，于是这一轮马上收尾、插话在下一次请求模型前并进去。起因是 session `01a15358`
+  seq 973→976：插话等前台 CI 轮询跑完才被吸收，等了 240.685s。规则：信号每段装配换新，只有对话会话
+  登记（任务会话、Cron、子 Run 不顶掉宿主那一份）；一次插话只换一次转后台（`take`）；没给阈值的调用
+  （`0`、非对话）不转；受理成的那条 Run 自己已经开跑时不举。只有 HTTP 插话举旗——`bash-done:` /
+  `task-result:` 这类交回不打断前台命令。
+- **完成通知能插话（2026-10-20 修正）。** `watch_detached` 用 `submit_interjecting` 交回
+  `bash-done:{call_id}`，沿用已有的模型快照/对端资格检查：宿主仍在对话时，在下一次工具轮次
+  收尾的边界合入并重新装配；没有合适宿主时照常排队。不打断已经在飞的模型请求或工具，最终
+  回答没有工具边界时也仍排在后面。起因是 session `01a157e3`：#8b08 在 14:50:03 已结束，
+  普通通知却排到 14:52:34 才跑，宿主期间仍拿旧回执调用 monitor_stop。新回归
+  `a_detached_completion_interjects_into_the_still_running_host` 用可控子进程复现，确认完成通知
+  以 `absorbed` 合入原 Run。完成与停止仍可能竞态；竞态时 `monitor_stop` 答「不用停了：…已结束」。
+- **输出。** `stdout.txt` / `stderr.txt` 在结算时已按哈希封口，不能再追加；转后台之后的输出（两路按到达
+  顺序混写）进同一尝试目录的 `background.log`，入口 `artifact://<run>/<call>/<attempt>/background`
+  （`OutputFile::Background`）。转后台之前的输出在那次调用的结果里。
+- **时限。** 原 `timeout_secs`（受 `call_timeout_secs` 收紧）从调用开始算，到点在后台终止进程组，结束消息
+  报「超时」。
+- **结束消息**与 worker 交回同一条投递路径（steer 输入，来源对端同上）。`monitor_stop` 停掉它
+  时与监听不同：**会**交回一条「已被 monitor_stop 停止」（监听是模型自己停的、不再交回）。
+- **重启。** 子进程随 Gateway 停机终止，登记（`komo.monitors`）留着；子进程
+  另在 `runtime/monitors/children/` 在册，崩溃遗留的进程组按监听同一套核对身份后终止。下一代启动给会话
+  交回「Gateway 重启，后台命令中断，结果不明」+ `background.log` 里已有的末尾，登记删掉。不重跑。
+- **记忆。** `monitor:` / `monitor-end:` / `bash-done:` 与 `task-result:` 一样渲染为「任务交回」，不能引为
+  `user_statement`。
+- **TUI 的 `!` 命令（2026-11-01）。** 用同一个阈值 `detach_after_secs`，但**不走上面这条路**：不登记
+  `komo.monitors`、没有 `#短号`、`monitor_stop` 停不掉、结束时不交回 `bash-done:` 输入、不起模型 Run。
+  整条命令本来就跑在 Gateway 的后台任务里（`service/durable/submit/shell.rs`），HTTP 请求到点先回一张
+  `detached: true` 的回执，TUI 显示「已转后台」；命令跑完照常提交那条 `shell.command` write（下一轮模型
+  看得见）。起因：TUI 里 `!scripts/install-local.sh` 的 release 构建超过 120 s，被同步时限杀掉、什么都没装上。
+  硬上限是整个 `call_timeout_secs`（默认 1800，`!` 给 `bash` 传 `timeout_secs`，与模型能要到的上限同一个），
+  不是 `bash` 默认的 120 秒。
+  没有崩溃重放：正常停机时终止进程组并在历史里留一条「Gateway 停机时它还没跑完」带已有输出；崩溃时丢了，
+  历史里没有它（`docs/storage-durable-d5.md` 决定 9）。
+
+**对话会话里禁 `sleep` 等待。** `bash` 的 `prepare` 在对话会话里拒绝命令中任何一个字面量、不短于 10 秒的
+`sleep`（`sleep 20`、`sleep 1m`、`sleep 0.5h`，含循环体里的；`sleep $N` 这类非字面量不管，短 sleep 放行），
+提示改挂 `monitor`（脚本只在完成或出错时打一行，间隔不短于 15 秒）并先回复用户。任务会话与 Cron 的 Run
+照常能 sleep（任务会话不转后台；2026-10-31 起任务会话也能挂 `monitor`）。判断是词法的，引号里的 `sleep 20` 也会被拒——代价是偶尔多问一次，
+换来不用解析 shell。
+
+验收：`crates/komo-gateway/tests/detach/main.rs`（真数据目录、真子进程）——转后台立刻返回且进程跑完后交回
+退出码 / 尾部 / 引用、`0` 不转、后台超时终止进程组、`monitor_stop` 停掉并说明、重启交回「结果不明」且原 Run
+仍 Completed、对话里长 sleep 被拒；单元：`tools::bash`（阈值、时限从调用开始算、无接手方不转、禁 sleep 的
+会话范围）、`tools::detach`（sleep 解析）、`service::segment`（谁算对话会话）、`memory::tests`。

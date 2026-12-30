@@ -2,7 +2,6 @@
 // 读与三份视图的缓存在 `config.ts`；这里每个写都返回 `ConfigEditResponse`，调用方用 `applyConfigEdit` 写回缓存。
 import type {
   ConfigEditResponse,
-  ModelUpsertRequest,
   ProviderModelsRequest,
   ProviderModelsResponse,
   ProviderUpsertRequest,

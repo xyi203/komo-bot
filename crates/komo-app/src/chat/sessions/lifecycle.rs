@@ -11,9 +11,9 @@
 //!   `now = false`：撤回排队的，其余让在跑的 run 跑完，空了才 `deleted`（后台补做按判定推进，不是时钟）。
 //! - **restore**（网页的「恢复」）：`deleted` / `closing` 回到 `active`。逻辑删除就是网页上的「归档」：
 //!   内容不动，所以能原样回来；删除时停掉的监听、撤回的排队输入、取消的 Run 不会跟着回来。`purged` 回不来。
-//! - **archive**（网页的「归档」、`komo worker archive`）：就是上面的逻辑删除，多两条规矩：主对话不能归档；
+//! - **archive**（网页的「归档」）：就是上面的逻辑删除，多两条规矩：主对话不能归档；
 //!   还在跑（有在跑的 Run 或排着的输入）的拒掉（`Busy`），除非 `stop`——那就是 `now = true` 的删除，先停再归档。
-//! - **remove**（网页的「删除」、`komo worker delete`）：`now = true` 的逻辑删除，再在行上记 `removed`：
+//! - **remove**（网页的「删除」）：`now = true` 的逻辑删除，再在行上记 `removed`：
 //!   内容照样不动，只是「已归档」里不再列；`--all` 的清单仍列，`restore` 能拿回来（同时清掉 `removed`）。
 //!   主对话不能删。网页不暴露 purge。
 //! - **purge**：要求已 `deleted`（旧 komo 会自动先删；新存储不——purge 是破坏性的，不替人做上一步）。
@@ -23,7 +23,7 @@
 //! - **启动补做**：[`boot`] 在引擎恢复之前查工具任务的 blob 引用、收掉墓碑已落而目录还在的会话；
 //!   [`spawn`] 之后一直（启动一次 + 每 `CLOSING_TICK`）把停在 `closing` 的推进到 `deleted`。
 //!
-//! # reconcile（`POST /v1/reconcile`、启动）
+//! # reconcile（启动时一次）
 //!
 //! 新存储的恢复由引擎开库时的 reconciliation 做，gateway 的 reconcile 只剩**blob 引用**一件事：还没
 //! 终结的工具任务（checkpoint 在 `execute` / `probe`）的尝试目录里有 `output.json`，却解析不了、或它引用的
@@ -41,7 +41,7 @@ use komo_kernel::durable::{
     ConversationId, ConversationRecord, SessionCursor, SessionKind, SessionLifecycle,
     SessionRecord, TaskState, TaskStatus,
 };
-use komo_kernel::protocol::http::{PurgeBlocker, ReconcileResponse};
+use komo_kernel::protocol::http::PurgeBlocker;
 use komo_kernel::traits::Shutdown;
 use komo_kernel::types::handle::short_handle;
 use komo_kernel::types::ids::{RunId, SessionId};
@@ -102,19 +102,6 @@ pub struct Deleted {
 #[derive(Debug, Clone, Copy)]
 pub struct Purged {
     pub removed_bytes: u64,
-}
-
-/// 一次 reconcile 判定了什么（对应 [`ReconcileResponse`]）。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ReconcileReport {
-    /// 看了几个在 `execute` / `probe` 的工具任务。
-    pub checked: u32,
-    /// 因 blob 引用读不到而 `faulted` 的工具任务。
-    pub blocked: u32,
-    /// `closing → deleted` 推进的会话数。
-    pub closed: u32,
-    /// 墓碑已落、目录还在，这次收掉的会话数。
-    pub purged: u32,
 }
 
 impl DurableCore {
@@ -242,7 +229,7 @@ impl DurableCore {
     /// 再登记 `ended{stopped}`。`why` 是原因的一句话（进登记与结束消息）。
     ///
     /// 某个作业到点进程还没退出（[`Self::stop_job`] 报错）：只记一笔、继续停别的，不挡删会话 / 停任务的
-    /// 后续步骤；它的登记留在 running，`komo bg list` 看得见，重启对账再收。
+    /// 后续步骤；它的登记留在 running，`task.list` 看得见，重启对账再收。
     ///
     /// 结束消息交不交回由挂它的会话定：删会话时会话已经 `closing`，任务"停下"时 `komo.task` 已标成已停
     /// （[`Harness::mark_stopped`]），两种情况 `finish_in_tx` 都只登记、不交回，所以不会再起 run。
@@ -357,10 +344,9 @@ impl DurableCore {
             .map(|record| PurgeBlocker {
                 what: "job".into(),
                 detail: format!(
-                    "后台作业 #{}「{}」还在跑；先 komo bg stop {} 或等它结束",
+                    "后台作业 #{}「{}」还在跑；先停下它，或等它结束",
                     record.handle(),
-                    record.title,
-                    record.handle()
+                    record.title
                 ),
             })
             .collect())
@@ -853,8 +839,7 @@ pub async fn boot(chats: &Arc<Chats>) {
     }
 }
 
-/// 一次 reconcile（`POST /v1/reconcile` 与启动共用）。幂等。
-pub async fn reconcile(chats: &Arc<Chats>) -> Result<ReconcileReport, SessionError> {
+async fn reconcile(chats: &Arc<Chats>) -> Result<(), SessionError> {
     let core = chats
         .base
         .core()
@@ -863,30 +848,10 @@ pub async fn reconcile(chats: &Arc<Chats>) -> Result<ReconcileReport, SessionErr
     let (checked, blocked) = core.check_blobs(&sessions_dir).await?;
     let closed = core.finish_closing().await?;
     let purged = finish_purged(core, &sessions_dir).await?;
-    let report = ReconcileReport {
-        checked,
-        blocked,
-        closed,
-        purged,
-    };
     if blocked + closed + purged > 0 {
-        tracing::info!(?report, "reconcile 判定了");
+        tracing::info!(checked, blocked, closed, purged, "reconcile 判定了");
     }
-    Ok(report)
-}
-
-impl ReconcileReport {
-    pub fn response(self, finished_at: jiff::Timestamp) -> ReconcileResponse {
-        ReconcileResponse {
-            checked: self.checked,
-            resumed: 0,
-            blocked: self.blocked,
-            reclaimed: 0,
-            closed: self.closed,
-            purged: self.purged,
-            finished_at,
-        }
-    }
+    Ok(())
 }
 
 /// 后台：启动一次、之后每 [`CLOSING_TICK`] 把停在 `closing` 的会话推进到 `deleted`（W4a）。

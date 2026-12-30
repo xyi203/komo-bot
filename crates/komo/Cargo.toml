@@ -5,26 +5,19 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
-# §13.4：clap 分发；`komo` / `komo web` → 打开 Gateway 地址；`komo login` / `logout` → 远程设备登录；操作子命令 → client；
-# `komo gateway` → gateway。rustls 只为在 main 里安装 ring provider。
+# §13.4：只有起停 Gateway 与两个隐藏的子进程入口。rustls 只为在 main 里安装 ring provider。
 [[bin]]
 name = "komo"
 path = "src/main.rs"
 
 [dependencies]
-# 协议类型（请求 / 响应体）——client 的每个方法都收发它们。kernel 是叶子 crate，
-# 加这一条不改变依赖图的形状（§13.4 的两条支线仍在 bin 汇合）。
-komo-kernel = { workspace = true }
-komo-client = { workspace = true }
 komo-gateway = { workspace = true }
-# 隐藏子命令 `__codemode-worker` 的函数体在 komo-tools（`codemode::worker::run`）；bin 只分发。
+# 隐藏子命令 `__codemode-worker` 与 `__task-net` 的函数体在 komo-tools；bin 只分发。
 komo-tools = { workspace = true }
 jiff = { workspace = true }
 clap = { workspace = true }
 rustls = { workspace = true }
-# "fs" / "io-util" 是 `komo update` 下载落盘要的；"net" 只有测试里的假服务端用。
-# 三者都已在图里（store 要 fs、gateway 要 net），这里只是把话说全。
-tokio = { workspace = true, features = ["rt-multi-thread", "signal", "fs", "io-util", "net"] }
+tokio = { workspace = true, features = ["rt-multi-thread"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 opentelemetry = { workspace = true }
@@ -33,25 +26,15 @@ opentelemetry-otlp = { workspace = true }
 tracing-opentelemetry = { workspace = true }
 tracing-appender = { workspace = true }
 
-# `komo update`（§13.6）：发 HTTP、校验 sha256、解 tar.gz。**只进这一条命令的图**——
-# gateway 与 runtime 谁也不更新自己，那两边的依赖清单不动。
-reqwest = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
-sha2 = { workspace = true }
-flate2 = { workspace = true }
-tar = { workspace = true }
-
 [dev-dependencies]
-# `tests/monitor/`：真 Gateway（`service::test_support`）+ 真 `komo` 二进制（CARGO_BIN_EXE_komo）跑监听命令。
+# `tests/`：真 Gateway（`service::test_support`）+ 真 `komo __codemode-worker` 子进程（CARGO_BIN_EXE_komo）。
 komo-gateway = { workspace = true, features = ["test-support"] }
-komo-store = { workspace = true, features = ["test-support"] }
 # `tests/codemode_nested.rs`：新存储的 harness 跑真 worker，要 kernel 的内存替身与 `async_trait`
 # 来写测试用的工具 / 模型 / 钩子（都已在工作区里，不是新 crate）。
 async-trait = { workspace = true }
 komo-kernel = { workspace = true, features = ["test-support"] }
 komo-llm = { workspace = true }
 komo-runtime = { workspace = true }
-# 假 GitHub：一个真的 HTTP 服务端，跑在 loopback 上（与渠道的 fake 同一种做法）。
-axum = { workspace = true }
+reqwest = { workspace = true }
+serde_json = { workspace = true }
 tempfile = { workspace = true }

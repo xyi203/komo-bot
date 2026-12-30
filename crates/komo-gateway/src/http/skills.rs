@@ -1,6 +1,6 @@
 //! `GET /v1/skills` 与 `PUT /v1/skills/{name}`：设置页「连接 → 技能」那张表。
 //!
-//! 启停落在 `runtime/skills-disabled.json`（`komo skills enable|disable` 同一个文件，`docs/komo_bot.md`
+//! 启停落在 `runtime/skills-disabled.json`（`PUT /v1/skills/{name}` 同一个文件，`docs/komo_bot.md`
 //! §5.6）：关掉只是不进系统提示的目录行、`skill://` 不再挂它，**不删文件**。
 
 use std::path::Path as FsPath;

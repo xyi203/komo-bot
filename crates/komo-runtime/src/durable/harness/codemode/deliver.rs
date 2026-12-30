@@ -104,7 +104,7 @@ pub(super) fn timed_out_text(
     if secs < max {
         text.push_str(&format!(
             "到了时限 timeout_s={secs}（这个会话没写 timeout_s 时默认 {default} 秒），在跑的命令已先 SIGTERM、5 秒后 SIGKILL 整个进程组。\
-             需要更久就调大 timeout_s（上限 {max} 秒）；更久的事交给 worker（komo worker start）。"
+             需要更久就调大 timeout_s（上限 {max} 秒）；更久的事派后台任务（tools.task 的 start）。"
         ));
     } else if limits.worker {
         text.push_str(&format!(
@@ -114,7 +114,7 @@ pub(super) fn timed_out_text(
     } else {
         text.push_str(&format!(
             "这段脚本超过 home 会话的上限（{max} 秒），在跑的命令已先 SIGTERM、5 秒后 SIGKILL 整个进程组。\
-             要跑完：交给 worker（komo worker start）。"
+             要跑完：派后台任务（tools.task 的 start）。"
         ));
     }
     text
@@ -136,7 +136,7 @@ pub(super) fn detached_note(calls: &[NestedCall], shown: &str) -> String {
             out.push('\n');
         }
         out.push_str(&format!(
-            "—— {} {} 已转后台 #{short}：跑完退出码和输出尾部会作为一条消息交回这个会话（komo bg stop {short} 可停）——",
+            "—— {} {} 已转后台 #{short}：跑完退出码和输出尾部会作为一条消息交回这个会话（tools.task 的 stop 可停）——",
             call.id, call.tool
         ));
         if let Some(left) = call

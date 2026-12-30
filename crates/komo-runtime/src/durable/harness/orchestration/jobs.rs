@@ -1,7 +1,7 @@
 //! 后台作业（转后台的 `bash` 命令与让出的 codemode 脚本）的登记与结束交回（`docs/slim.md` §5）。
 //!
 //! 这里**不是**业务概念：模型只管 Item / Automation / Worker，后台作业是运行时内部的进程托管——
-//! `komo bg list|wait|stop` 看它、停它，结束时把结果作为一条消息交回原会话。独立的"持续监听脚本
+//! `task.list|wait|stop` 看它、停它，结束时把结果作为一条消息交回原会话。独立的"持续监听脚本
 //! stdout、每行交回会话"的 `komo monitor` 已经删除，业务上的盯法是 Automation + precheck。
 //!
 //! # 边界：谁做什么
@@ -25,7 +25,7 @@
 //!
 //! # 停
 //!
-//! `komo bg stop`（`DurableCore::stop_job`）：先停进程并等进程组确认退出，再登记 `ended{stopped}`；
+//! `task.stop`（`DurableCore::stop_job`）：先停进程并等进程组确认退出，再登记 `ended{stopped}`；
 //! 停掉的作业**不交回**结束消息（是操作者停的）。已经结束的不算失败。
 
 use komo_kernel::durable::{ConversationId, DocumentAddress, DocumentScope, Storage};
@@ -131,7 +131,7 @@ pub struct BackgroundJob {
 }
 
 impl BackgroundJob {
-    /// 短号（6 位字母数字，`komo_kernel::types::handle`）：回执、结束消息、`komo bg stop` 都用它。
+    /// 短号（6 位字母数字，`komo_kernel::types::handle`）：回执、结束消息、`task.stop` 都用它。
     pub fn handle(&self) -> String {
         short_handle(self.id)
     }
@@ -232,7 +232,7 @@ impl From<&str> for JobEnd {
     }
 }
 
-/// `komo bg wait` 当场拿走了结果的结束原因：只登记，不再交回消息。
+/// `task.wait` 当场拿走了结果的结束原因：只登记，不再交回消息。
 pub const WAITED: &str = "waited";
 
 impl JobEnd {

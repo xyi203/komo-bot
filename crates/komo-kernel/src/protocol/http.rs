@@ -10,7 +10,6 @@
 //! | 端点 | 请求体 | 响应体 |
 //! |---|---|---|
 //! | `GET /auth/me` | — | [`AuthMeResponse`] |
-//! | `POST /auth/device/token` | [`DeviceTokenRequest`] | [`DeviceTokenResponse`] |
 //! | `POST /v1/auth/local-link` | — | [`LocalLinkResponse`] |
 //! | `GET /v1/auth/sessions` | — | [`AuthSessionsResponse`] |
 //! | `DELETE /v1/auth/sessions/{id}` | — | [`AuthRevokeResponse`] |
@@ -23,8 +22,6 @@
 //! | `GET /v1/config/models` | — | [`ConfigModelsResponse`] |
 //! | `PUT /v1/config/model-providers/{id}` | [`ProviderUpsertRequest`] | [`ConfigEditResponse`] |
 //! | `DELETE /v1/config/model-providers/{id}` | [`ConfigVersionRequest`] | [`ConfigEditResponse`] |
-//! | `PUT /v1/config/models/{alias}` | [`ModelUpsertRequest`] | [`ConfigEditResponse`] |
-//! | `DELETE /v1/config/models/{alias}` | [`ConfigVersionRequest`] | [`ConfigEditResponse`] |
 //! | `PUT /v1/config/default-model` | [`DefaultModelRequest`] | [`ConfigEditResponse`] |
 //! | `GET /v1/config/settings` | — | [`ConfigSettingsResponse`] |
 //! | `PUT /v1/config/settings/{key}` | [`SettingRequest`] | [`ConfigEditResponse`] |
@@ -33,7 +30,6 @@
 //! | `DELETE /v1/config/env/{name}` | [`ConfigVersionRequest`] | [`ConfigEditResponse`] |
 //! | `GET /v1/mcp` | — | [`McpServersResponse`] |
 //! | `POST /v1/config/provider-models` | [`ProviderModelsRequest`] | [`ProviderModelsResponse`] |
-//! | `POST /v1/mcp/disconnect` | [`McpReconnectRequest`] | [`McpReconnectResponse`] |
 //!
 
 use jiff::Timestamp;
@@ -162,7 +158,7 @@ pub struct HealthResponse {
     #[cfg_attr(feature = "ts", ts(type = "string"))]
     pub started_at: Timestamp,
     pub data_dir: String,
-    /// 遥测导出状态（docs/observability.md §4）；`komo doctor` 显示。
+    /// 遥测导出状态（docs/observability.md §4）。
     #[serde(default)]
     pub telemetry: TelemetryHealth,
 }
@@ -190,9 +186,7 @@ pub struct TelemetryHealth {
 pub enum AuthCredentialKind {
     /// 浏览器的会话 cookie（OIDC 登录换来的）。
     Web,
-    /// 桌面端 / CLI 的设备令牌（Bearer）。
-    Device,
-    /// 本机令牌（`runtime/gateway.json`，机器上的命令行用）。
+    /// 本机令牌（`runtime/gateway.json`，`komo gateway start` 用）。
     Local,
     /// 经内置的 Tailscale 进来、账号与 Komo 登录的那个一致（没有登录状态可退）。
     Tailscale,
@@ -218,22 +212,13 @@ pub struct AuthMeResponse {
     pub session_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
-pub enum AuthSessionKind {
-    Web,
-    Device,
-}
-
-/// 一条登录状态（网页会话或设备令牌）。不含令牌，也不含令牌的哈希。
+/// 一条登录状态（网页会话）。不含令牌，也不含令牌的哈希。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct AuthSessionView {
     pub id: String,
-    pub kind: AuthSessionKind,
-    /// 给人看的名字：网页是浏览器的 User-Agent 摘要，设备是客户端报的名字。
+    /// 给人看的名字：浏览器的 User-Agent 摘要。
     pub label: String,
     pub subject: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -242,7 +227,7 @@ pub struct AuthSessionView {
     pub created_at: Timestamp,
     #[cfg_attr(feature = "ts", ts(type = "string"))]
     pub last_used_at: Timestamp,
-    /// 滑动续期，7 天没用就失效；`None` = 不过期（旧版本签发、之后没再用过的设备令牌）。
+    /// 滑动续期，7 天没用就失效；`None` = 不过期。
     #[cfg_attr(feature = "ts", ts(type = "string | null"))]
     #[serde(default)]
     pub expires_at: Option<Timestamp>,
@@ -258,42 +243,15 @@ pub struct AuthSessionsResponse {
     pub sessions: Vec<AuthSessionView>,
 }
 
-/// `DELETE /v1/auth/sessions/{id}`：吊销一条（该 cookie / 令牌立刻失效）。id 不存在是 404。
+/// `DELETE /v1/auth/sessions/{id}`：吊销一条（该 cookie 立刻失效）。id 不存在是 404。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct AuthRevokeResponse {
     pub revoked: bool,
 }
 
-/// `POST /auth/device/token` 的请求体：用设备登录回跳带回来的一次性授权码换设备令牌。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-pub struct DeviceTokenRequest {
-    pub code: String,
-    /// 发起登录时那个 `code_challenge` 的原像。
-    pub code_verifier: String,
-    /// 与发起登录时的 `redirect_uri` 完全相同。
-    pub redirect_uri: String,
-}
-
-/// `POST /auth/device/token` 的响应。令牌只在这里出现一次，Gateway 只存它的哈希。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(optional_fields))]
-pub struct DeviceTokenResponse {
-    /// 当 `Authorization: Bearer <token>` 用。
-    pub token: String,
-    /// 恒为 `Bearer`。
-    pub token_type: String,
-    /// 对应 `GET /v1/auth/sessions` 里的 `id`，吊销用。
-    pub session_id: String,
-    pub subject: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub email: Option<String>,
-}
-
 /// `POST /v1/auth/local-link` 的响应（只认本机令牌）：浏览器打开 `path`（相对 Gateway 根地址）就种上
-/// 网页会话。给 `komo web` 用：没配 `[auth.oidc]` 的本机也能用网页。
+/// 网页会话。给 `komo gateway start` 用：没配 `[auth.oidc]` 的本机也能用网页。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct LocalLinkResponse {
@@ -390,7 +348,7 @@ pub struct SessionSummary {
     pub current_run: Option<RunId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_state: Option<RunState>,
-    /// **当前这条 Run 在等什么**（§8.4）。`komo session list` 的"为什么它不动"全靠这一格；
+    /// **当前这条 Run 在等什么**（§8.4）。`GET /v1/sessions` 的"为什么它不动"全靠这一格；
     /// 它只在 `current_state == Some(Waiting)` 时有值。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_wait: Option<WaitReason>,
@@ -506,9 +464,9 @@ pub struct ChatListResponse {
     pub waiting_count: u32,
 }
 
-// ---- /v1/tasks ----
+// ---- 任务清单 ----
 
-/// `GET /v1/tasks` 的 query。分页同 [`SessionListQuery`]：不带 `limit` 就是全部。
+/// 任务清单的条件。分页同 [`SessionListQuery`]：不带 `limit` 就是全部。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskListQuery {
     /// 把已归档的（会话 `closing` / `deleted`）也列出来。
@@ -647,22 +605,7 @@ pub enum WorkingUpdate {
     Clear,
 }
 
-/// `POST /v1/sessions/{id}/context/edits` 的请求体（`komo context drop` / `replace`，`docs/lean.md` §4.7）：
-/// 一条 [`crate::durable::context_edit::EditRequest`] 加上命令行在 Run 里带的调用方身份与请求键
-/// （同键重发——模型重跑脚本——返回第一次的回话，不登记第二遍）。两个附加字段都可省，只发编辑也行。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ContextEditRequest {
-    #[serde(flatten)]
-    pub edit: crate::durable::context_edit::EditRequest,
-    /// `KOMO_SESSION` / `KOMO_RUN` / `KOMO_CALL`；给了就要和路径里的会话一致。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub caller: Option<CallerIdentity>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub request_key: Option<RequestKey>,
-}
-
-/// `POST /v1/sessions/{id}/context/edits` 的回答；`GET /v1/sessions/{id}/context` 回
-/// [`crate::durable::context_edit::ContextListing`]。
+/// `context.edit` 的回答；`context.show` 回 [`crate::durable::context_edit::ContextListing`]。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextEditResponse {
     /// 登记号（会话内单调）。
@@ -673,7 +616,7 @@ pub struct ContextEditResponse {
     pub message: String,
 }
 
-/// `GET /v1/session-search` 的 query（`komo session search`，roadmap-muse S3）。
+/// `GET /v1/session-search` 的 query（`memory.search`，roadmap-muse S3）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionSearchQuery {
     /// 关键词；空白分开的几个词要在同一条消息里都出现（不分大小写）。
@@ -711,7 +654,7 @@ pub struct SessionSearchResponse {
     pub hits: Vec<SessionSearchHit>,
 }
 
-/// `GET /v1/bg` 的 query（`komo bg list`）。
+/// `GET /v1/bg` 的 query（`task.list`）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JobListQuery {
     /// 带上已结束的（登记里留着的最近几十条）；默认只列还在跑的。
@@ -724,7 +667,7 @@ pub struct JobListQuery {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields))]
 pub struct JobSummary {
-    /// 短号（`komo bg stop` 用它）。
+    /// 短号（`task.stop` 用它）。
     pub handle: String,
     pub title: String,
     /// 挂它的会话；那个 conversation 没登记 Session 时为空。
@@ -858,24 +801,6 @@ pub struct PurgeBlocker {
     /// 哪一类（`memory_evidence` / `checkpoint` / `delivery` / `cron_firing` / `unfinished_run`）。
     pub what: String,
     pub detail: String,
-}
-
-/// `POST /v1/reconcile`：立刻跑一次对账（§8.9）。幂等。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReconcileResponse {
-    /// 看了多少条非终态 Run。
-    pub checked: u32,
-    /// 交给 §8.4 决策表继续的。
-    pub resumed: u32,
-    /// 停成 `blocked` Intervention 的。
-    pub blocked: u32,
-    /// 无主的 `running` 回收成 `interrupted` 的。
-    pub reclaimed: u32,
-    /// `closing → deleted` 推进的会话数。
-    pub closed: u32,
-    /// 墓碑已落、内容还没删完，这次补齐的会话数。
-    pub purged: u32,
-    pub finished_at: Timestamp,
 }
 
 // ---- GET /v1/sessions/{id}/events ----

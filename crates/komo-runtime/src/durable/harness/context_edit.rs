@@ -1,6 +1,6 @@
 //! 模型自管上下文：登记与采用（`docs/lean.md` §4.7；纯逻辑在 `komo_kernel::durable::context_edit`）。
 //!
-//! `komo context drop / replace` 只做一件事：往会话级 document `komo.context_edits` 里**登记**一条
+//! `context.edit` 只做一件事：往会话级 document `komo.context_edits` 里**登记**一条
 //! 编辑（[`register_in`]，gateway 的 HTTP 入口在一次提交里调）。真正生效在下一圈 `prepare`：
 //! [`adopt`] 把登记的编辑按次序对着当前上下文过一遍，合法的转成一条
 //! [`CONTEXT_EDIT_ENTRY_KIND`](komo_kernel::durable::context_edit::CONTEXT_EDIT_ENTRY_KIND) write

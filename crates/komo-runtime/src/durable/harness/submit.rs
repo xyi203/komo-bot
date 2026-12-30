@@ -214,7 +214,7 @@ impl Harness {
     }
 
     /// 后台作业结束了（命令退出 / 脚本跑完，gateway 的泵调）：登记 `ended` 与结束消息
-    /// `monitor-end:{id}` 同一次提交。只有第一个结束它的人赢：已经结束的（`komo bg stop` 停掉
+    /// `monitor-end:{id}` 同一次提交。只有第一个结束它的人赢：已经结束的（`task.stop` 停掉
     /// 的、对账判过的）返回 `false`，什么都不写、不重复交回。见 [`orchestration::jobs`]。
     pub async fn finish_job(
         &self,
@@ -247,7 +247,7 @@ impl Harness {
     }
 
     /// 登记一个转后台的作业（`bash` 转后台的命令、让出的 codemode 脚本，`docs/slim.md` §5）：gateway
-    /// 接手进程之后调。之后 `komo bg stop`、[`Harness::finish_job`]、重启对账都认它。
+    /// 接手进程之后调。之后 `task.stop`、[`Harness::finish_job`]、重启对账都认它。
     /// 见 [`jobs::register_in_tx`]。
     pub async fn register_job(
         &self,

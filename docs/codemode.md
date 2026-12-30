@@ -1,5 +1,7 @@
 # codemode：djs 里的 TypeScript / JavaScript 脚本
 
+> **`komo …` 子命令已删除（2026-12-30）**，下文出现的都是当时的写法；对照表见 `docs/komo_bot.md` §3。
+
 > 状态：现行规格。2026-11-24 起脚本引擎由 pydantic Monty（Python 子集）切换为 **djs**（纯 `no_std` Rust 的
 > TypeScript / JavaScript 引擎；此前的 Monty 与更早的 CPython + OS 沙箱实现见 git 历史）。脚本在 komo 自己起的
 > worker 子进程里跑，工具调用由宿主执行；允许 `read` / `rg`、`write` / `edit`、`bash`、有副作用 MCP 与只读 `komo`；
@@ -97,7 +99,7 @@ djs 的关键收益：
 `--help`；函数体在 `komo-tools` 的 `codemode::worker`，bin 只分发）。可执行文件是 Gateway 启动时
 `current_exe()` 解析一次的路径。每次独立起子进程，换来每段脚本独立的内存与崩溃边界。
 
-版本握手：`komo update` / `scripts/install-local.sh` 原子换掉磁盘上的二进制之后、Gateway 重启之前，这台 Gateway
+版本握手：安装脚本原子换掉磁盘上的二进制之后、Gateway 重启之前，这台 Gateway
 起的 worker 是新版本（路径没变）。所以 worker 的**第一行输出**是握手 `{"hello": {protocol, engine, komo}}`，
 宿主比协议号（`WORKER_PROTOCOL = 7`）与引擎构建 ID（`engine`，如 `djs-<8hex>`）：`komo` 版本号不同照常跑，
 只记一条 warn 提示重启 Gateway——所以凡是会改 worker 行为的变化都要升 `WORKER_PROTOCOL`。

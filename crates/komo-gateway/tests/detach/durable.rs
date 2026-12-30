@@ -290,7 +290,7 @@ async fn the_original_timeout_still_applies_in_the_background() {
     gateway.stop().await;
 }
 
-/// 操作者的 `komo bg stop`（`POST /v1/bg/{handle}/stop`）停得掉转后台的命令。
+/// 操作者的 `task.stop`（`POST /v1/bg/{handle}/stop`）停得掉转后台的命令。
 ///
 /// 先把登记写成 `ended{stopped}`、再停进程；同一笔提交排上一条"已停"的结束消息交回挂它的会话
 /// （`DurableCore::stop_job`，让模型知道它被停了）。所以这里断言：登记 `stopped`、进程组没了、
@@ -388,9 +388,9 @@ async fn a_restart_reports_an_unfinished_detached_command_as_unknown() {
     second.stop().await;
 }
 
-/// 对话会话里 10 秒以上的字面量 sleep 在 `prepare` 就被拒绝，提示用 automation。
+/// 对话会话里 10 秒以上的字面量 sleep 在 `prepare` 就被拒绝，提示登记条件等待。
 #[tokio::test]
-async fn a_long_sleep_in_a_conversation_is_refused_with_the_automation_hint() {
+async fn a_long_sleep_in_a_conversation_is_refused_with_the_schedule_hint() {
     let llm = DetachLlm::new();
     let mut gateway = start(&llm, 120, None).await;
     let session = open_session(&gateway).await;
@@ -403,11 +403,11 @@ async fn a_long_sleep_in_a_conversation_is_refused_with_the_automation_hint() {
     )
     .await;
     assert!(
-        reply.contains("automation") && reply.contains("sleep 20"),
+        reply.contains("schedule") && reply.contains("sleep 20"),
         "{reply}"
     );
     let (reply, _) = timed_say(&gateway, &session, "minute", "跑：sleep 1m").await;
-    assert!(reply.contains("automation"), "{reply}");
+    assert!(reply.contains("schedule"), "{reply}");
     let (reply, _) = timed_say(&gateway, &session, "short", "跑：sleep 2 && echo up").await;
     assert!(reply.contains("up"), "短 sleep 放行：{reply}");
 

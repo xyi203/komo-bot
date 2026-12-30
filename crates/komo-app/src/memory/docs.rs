@@ -1,4 +1,4 @@
-//! `komo memory add / replace / forget / read / write` 与 `komo soul edit`（`docs/memory-redesign.md` §5.1）：
+//! `memory.edit / read / write` 与 `memory.write`（`docs/memory-redesign.md` §5.1）：
 //! 改的是 bot 的文档（[`crate::bot_files`]，库为准），不经 Hindsight，所以没配记忆服务、`memory = off` 的 bot 也能用。
 //!
 //! 谁能改什么（§5.2）由这里按调用会话定，不靠提示词也不靠沙箱：
@@ -13,7 +13,7 @@
 
 use crate::secrets::looks_like_secret;
 use komo_kernel::protocol::http::{
-    MemoryEditOp, MemoryEditRequest, MemoryForgetRequest, MemoryLineOp, MemoryReadRequest,
+    MemoryEditOp, MemoryEditRequest, MemoryLineOp, MemoryReadRequest,
 };
 use komo_kernel::types::bot_doc::{DocAuthor, DocChange};
 use komo_kernel::types::ids::{RunId, SessionId};
@@ -142,34 +142,6 @@ fn refuse_secret(text: &str, what: &str) -> OperationResult<()> {
     Ok(())
 }
 
-/// `komo memory forget --fact`：`MEMORY.md` 里对上的那一行移到 `memory/archive.md`（可以不带开头的「- 日期 」，
-/// 见 [`crate::bot_files`] 的 `find_line`）。回执写出移走的是哪一行。
-pub async fn forget(memories: &Memories, request: MemoryForgetRequest) -> OperationResult<String> {
-    let writer = writer(
-        memories,
-        request.session.as_ref(),
-        request.run.as_ref(),
-        request.agent.as_deref(),
-    )
-    .await?;
-    let gone = target(memories, &writer, request.shared)?
-        .forget(
-            &request.fact,
-            tidy_up::today(&memories.automations),
-            writer.change("忘掉一行"),
-            memories.base.clock.now(),
-        )
-        .await
-        .map_err(failure)?;
-    Ok(describe(
-        &[LineChange {
-            old: Some(gone),
-            new: None,
-        }],
-        request.shared,
-    ))
-}
-
 fn where_archive(shared: bool) -> String {
     if shared {
         format!("共享的 {ARCHIVE}")
@@ -210,7 +182,7 @@ fn describe(changes: &[LineChange], shared: bool) -> String {
     out.join("\n")
 }
 
-/// `komo memory add / replace / write`、`komo soul edit`。
+/// `memory.edit / write`、`memory.write`。
 pub async fn edit(memories: &Memories, request: MemoryEditRequest) -> OperationResult<String> {
     let writer = writer(
         memories,
@@ -257,7 +229,7 @@ pub async fn edit(memories: &Memories, request: MemoryEditRequest) -> OperationR
     Ok(describe(&changes, shared))
 }
 
-/// `komo memory write <主题>`、`komo soul edit`：整份写这个 bot 的一份文档。
+/// `memory.write`、`memory.write`：整份写这个 bot 的一份文档。
 async fn edit_whole(
     memories: &Memories,
     writer: &Writer,
@@ -309,7 +281,7 @@ async fn edit_whole(
     }
 }
 
-/// `komo memory read`：谁都能读（worker 也能），读的是调用会话那个 bot 的。
+/// `memory.read`：谁都能读（worker 也能），读的是调用会话那个 bot 的。
 pub async fn read(memories: &Memories, request: MemoryReadRequest) -> OperationResult<String> {
     let (agent, _) = agent_of(
         memories,
@@ -348,7 +320,7 @@ pub async fn read(memories: &Memories, request: MemoryReadRequest) -> OperationR
     }
 }
 
-/// 共享 `MEMORY.md` 的全文（`komo memory read --shared`）。
+/// 共享 `MEMORY.md` 的全文（`memory.read`）。
 fn shared_listing(files: &BotFiles) -> String {
     let memory = files.read_memory();
     let mut out = format!(
@@ -386,9 +358,9 @@ fn listing(files: &BotFiles) -> String {
     out.push('\n');
     let topics = files.topics();
     if topics.is_empty() {
-        out.push_str("还没有主题文档；komo memory write <主题> 写一份");
+        out.push_str("还没有主题文档；write { topic, text } 写一份");
     } else {
-        out.push_str("主题（komo memory read <主题> 读全文）：\n");
+        out.push_str("主题（read { topic } 读全文）：\n");
         for (name, text) in topics {
             let title = text
                 .lines()

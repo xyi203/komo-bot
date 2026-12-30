@@ -11,7 +11,7 @@ export type SettingsSection = SettingsCategory | keyof typeof PARENTS;
 export const settingsCategoryOf = (section: SettingsSection): SettingsCategory => (section === "memory" ? PARENTS[section] : section);
 export const settingsParentOf = (section: SettingsSection): SettingsCategory | undefined => (section === "memory" ? PARENTS[section] : undefined);
 
-// 旧的几节（`/settings/mcp` 一类的存量链接、桌面壳菜单传来的节名）落到现在的哪一节
+// 旧的几节（`/settings/mcp` 一类的存量链接）落到现在的哪一节
 const LEGACY: Record<string, SettingsSection> = {
   config: "general",
   index: "general",

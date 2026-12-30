@@ -1,5 +1,5 @@
 //! OTLP 导出的现状（docs/observability.md §4）：bin 里包着 span exporter 的那一层把每次导出
-//! 的结果记到这里，`/healthz` 读出来给 `komo doctor`。只是状态，没有任何功能读它。
+//! 的结果记到这里，`/healthz` 读出来。只是状态，没有任何功能读它。
 
 use std::sync::Mutex;
 

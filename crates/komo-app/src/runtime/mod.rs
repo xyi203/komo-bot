@@ -14,6 +14,7 @@
 //! | `assemble` | 钩子与编排的装配、与 `App` 的断环（槽类型 `AppSlot`） | W0b（W1b 填） |
 //! | `hooks` | `AgentHooks`：系统段 / 召回 / 压缩 / 工具表（按当前配置现解析，解析本身在 `chat::agent_env`） | W1b |
 //! | `orchestration` | `OrchestrationHooks`：`check_effort`、契约段、后台作业委托 `JobRunner` | W1b |
+//! | `bot_tools` | Bot 操作 Komo 自己的工具：`memory` / `item` / `task` / `context` | — |
 //! | `changes` | 一轮改了哪些文件（工具包装与 `App::changes`） | — |
 //! | `vault` | `bash` 按名字拿保险库密钥的那一头（`docs/vault.md`） | — |
 //! | **`background`** | Durable 模式的后台循环 | W0b（W2b/W3 往里加） |
@@ -28,6 +29,7 @@
 
 pub mod assemble;
 pub mod background;
+pub(crate) mod bot_tools;
 pub mod changes;
 pub mod hooks;
 pub mod orchestration;

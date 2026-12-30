@@ -44,7 +44,7 @@ use crate::error::{OperationError, OperationResult};
 
 /// 任务清单单页上限：再大就按它给。
 const MAX_PAGE: u32 = 500;
-/// 对话会话里 `komo bg wait` 最多等几秒：同 `bash` 拒绝 10 秒以上 sleep 的限制，对话里不长时间阻塞。
+/// 对话会话里 `task.wait` 最多等几秒：同 `bash` 拒绝 10 秒以上 sleep 的限制，对话里不长时间阻塞。
 const CONVERSATION_WAIT_SECS: u64 = 9;
 /// worker 会话里最多等几秒（不超过 worker 脚本默认的让出时间）。
 const WORKER_WAIT_SECS: u64 = 600;
@@ -102,12 +102,12 @@ impl Workers {
         Ok(tasks)
     }
 
-    /// `GET /v1/tasks` 任务清单投影（含分页与目标过滤），并补上关联目标的标题。
+    /// 任务清单投影（含分页与目标过滤），并补上关联目标的标题。
     pub async fn list_tasks(&self, query: TaskListQuery) -> OperationResult<TaskListResponse> {
         list_tasks(self, query).await
     }
 
-    /// `POST /v1/tasks`：Run 里的命令行派一个 worker（`komo worker start`）。
+    /// `task.start`：派一个 worker。
     pub async fn start(&self, request: WorkerStartRequest) -> OperationResult<CommandReply> {
         let core = self.base.core()?;
         let caller = resolve_caller(core, &request.caller).await?;
@@ -119,9 +119,7 @@ impl Workers {
             ));
         }
         if request.prompt.trim().is_empty() {
-            return Err(OperationError::invalid(
-                "prompt 不能是空的：worker 只看得见它，从 stdin 写进来（`komo worker start --title T <<'EOF' …`）",
-            ));
+            return Err(OperationError::invalid("prompt 不能是空的：任务只看得见它"));
         }
         let title = request.title.trim().to_owned();
         if title.is_empty() {
@@ -221,7 +219,7 @@ impl Workers {
         }
         match (&worktree, &workdir) {
             (Some(worktree), _) => reply.text.push_str(&format!(
-                "（独立工作区 {}，分支 {}；提交的改动会取回原仓库的同名分支，交回后用 komo worker status 看改了哪些文件）",
+                "（独立工作区 {}，分支 {}；提交的改动会取回原仓库的同名分支，交回后用 tools.task({{ action: \"list\", id }}) 看改了哪些文件）",
                 worktree.path.display(),
                 worktree.branch
             )),
@@ -244,7 +242,7 @@ impl Workers {
         Ok(reply)
     }
 
-    /// `POST /v1/tasks/{id}/inputs`：给自己派出去的 worker 再说一句（`komo worker send`）。
+    /// `task.send`：给自己派出去的 worker 再说一句。
     pub async fn send(
         &self,
         handle: &str,
@@ -254,7 +252,7 @@ impl Workers {
         let caller = resolve_caller(core, &request.caller).await?;
         if request.prompt.trim().is_empty() {
             return Err(OperationError::invalid(
-                "prompt 不能是空的：从 stdin 写要告诉 worker 的话；只想看进度用 `komo worker status`",
+                "prompt 不能是空的：写要告诉任务的话；只想看进度用 list { id }",
             ));
         }
         let model = request
@@ -305,7 +303,7 @@ impl Workers {
         command_reply(reply)
     }
 
-    /// `GET /v1/tasks/{id}`：一个 worker 此刻在做什么（`komo worker status`）；带 `session` 只认自己派出去的。
+    /// `task.list` 点名一个时：它此刻在做什么；带 `session` 只认自己派出去的。
     pub async fn status(
         &self,
         handle: &str,
@@ -347,7 +345,7 @@ impl Workers {
         })
     }
 
-    /// `POST /v1/tasks/{id}/stop`：停下一个 Worker（只认 `SessionKind::Task`，不混入普通对话 / Cron）。
+    /// `task.stop`：停下一个 Worker（只认 `SessionKind::Task`，不混入普通对话 / Cron）。
     ///
     /// `id` 是 Worker 的会话 id 或短号（`k3x9qa` / `#k3x9qa`）。撤回排队的输入、停掉名下的
     /// 后台作业、取消当前一轮，之后晚到的事件不再起轮次。幂等：已停的再停一次照样返回它现在的摘要。
@@ -388,7 +386,7 @@ impl Workers {
     }
 }
 
-/// 后台作业（`komo bg`，`docs/slim.md` §5）的操作门面。
+/// 后台作业（`tools.task`，`docs/slim.md` §5）的操作门面。
 pub struct Jobs {
     pub(crate) base: Arc<Base>,
 }
@@ -406,7 +404,7 @@ impl Jobs {
         })
     }
 
-    /// `POST /v1/bg/{handle}/wait`：等转后台的命令或脚本结束（`komo bg wait`）。
+    /// `task.wait`：等转后台的命令或脚本结束。
     /// 对话会话最多等 9 秒，worker 会话最多等 600 秒。
     pub async fn wait(
         &self,
@@ -469,9 +467,7 @@ impl Jobs {
                 JobState::Ended { reason, .. } => {
                     format!("#{short} 已经结束（{reason}），结果当时已交回；这里没留正文。")
                 }
-                _ => format!(
-                    "#{short} 现在这一代 Gateway 没有在管它，等不了；要停用 komo bg stop {short}。"
-                ),
+                _ => format!("#{short} 现在这一代 Gateway 没有在管它，等不了；要停用 stop。"),
             },
         };
         Ok(CommandReply {

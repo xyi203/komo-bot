@@ -115,12 +115,15 @@ pub(super) async fn build(
         }
     }
     let mut surface = surface_for(config, resolved, &catalog);
-    // MCP 在 Gateway 这边执行，带着用户的登录：沙箱里的任务不给用（`docs/sandbox.md` §5）。
+    // MCP 与 Bot 自己的工具在 Gateway 这边执行，带着用户的登录、管得到整个 Komo：沙箱里的任务不给用
+    // （`docs/sandbox.md` §5）。
     if config.execution.task_sandbox
         && komo_tools::jail::root_of(&config.start_only.data_dir, &resolved.workspace).is_some()
     {
         let names = surface.names().iter();
-        surface = AgentSurface::new(names.filter(|name| !name.starts_with("mcp__")).cloned());
+        let ours =
+            |name: &str| name.starts_with("mcp__") || crate::agent::BOT_TOOLS.contains(&name);
+        surface = AgentSurface::new(names.filter(|name| !ours(name)).cloned());
     }
 
     // 能力面里有、目录里还没有的 MCP 工具：有超时地等（至多 `STARTUP_WAIT`）。

@@ -14,7 +14,7 @@ use komo_kernel::protocol::http::{
     ActivityAttention, ActivityResponse, CallerIdentity, TaskState as HttpTaskState,
     WorkerDetailResponse, WorkerStartRequest,
 };
-use komo_kernel::types::ids::RequestKey;
+use komo_kernel::types::ids::{ItemId, RequestKey};
 use komo_runtime::durable::harness::TOOL_KIND;
 use serde_json::{Value, json};
 
@@ -24,6 +24,17 @@ async fn post_ok(gateway: &TestGateway, path: &str, body: Value) -> Value {
     let (status, value) = gateway.post_json(path, body).await;
     assert_eq!(status, 200, "POST {path} -> {status}: {value}");
     value
+}
+
+async fn start_worker(gateway: &TestGateway, request: Value) -> Value {
+    let request = serde_json::from_value(request).unwrap();
+    json!(gateway.state().workers().start(request).await.unwrap())
+}
+
+async fn ask(gateway: &TestGateway, item: &str, request: Value) -> Value {
+    let request = serde_json::from_value(request).unwrap();
+    let items = gateway.state().item_ops();
+    json!(items.ask(ItemId::from_raw(item), request).await.unwrap())
 }
 
 async fn create_goal(gateway: &TestGateway, title: &str) -> String {
@@ -97,15 +108,14 @@ async fn activity_aggregates_needs_you_without_duplication_and_workers_bypass_tr
         })
         .unwrap()
     };
-    let wa = post_ok(&gw, "/v1/tasks", spawn("w-a", "worker-a", Some(&goal_a))).await;
+    let wa = start_worker(&gw, spawn("w-a", "worker-a", Some(&goal_a))).await;
     let wa_handle = wa["handle"].as_str().unwrap().to_owned();
 
     // 再派 14 个松散 worker（总数 15 > WORKERS_SHOWN=12），验证不被截断且可查早期/归档详情。
     let mut loose_handles = Vec::new();
     for i in 0..14 {
-        let resp = post_ok(
+        let resp = start_worker(
             &gw,
-            "/v1/tasks",
             spawn(&format!("w-loose-{i}"), &format!("松散任务-{i:02}"), None),
         )
         .await;
@@ -113,9 +123,9 @@ async fn activity_aggregates_needs_you_without_duplication_and_workers_bypass_tr
     }
 
     // 在 caller_run 还活着时给 Goal B 写一条未答 Ask（顶层 session / run 字段）。
-    post_ok(
+    ask(
         &gw,
-        &format!("/v1/matters/{goal_b}/ask"),
+        &goal_b,
         json!({
             "question": "要继续发版吗？",
             "options": ["继续", "回滚"],
@@ -417,9 +427,8 @@ async fn activity_filtered_by_bot_keeps_children_of_unassigned_items() {
     gate.wait_entered(1).await;
     let id = create_goal(&gateway, "未分配事项").await;
     let caller = json!({"session":session,"run":run});
-    let worker = post_ok(
+    let worker = start_worker(
         &gateway,
-        "/v1/tasks",
         json!({
             "caller": caller, "request_key":"worker", "title":"后台", "prompt":"待命","item":id
         }),
@@ -477,9 +486,9 @@ async fn an_ask_moves_an_item_through_needs_you_and_back() {
         .run;
     gate.wait_entered(1).await;
 
-    let asked = post_ok(
+    let asked = ask(
         &gw,
-        &format!("/v1/matters/{id}/ask"),
+        &id,
         json!({
             "question": "要回滚吗？",
             "options": ["A. 回滚", "B. 再观察"],

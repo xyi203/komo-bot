@@ -41,7 +41,7 @@ pub struct ReplyFrom {
     /// 内置的是哪一种：`look_around`（主动看看）、`tidy_up`（整理记忆）；用户建的定时为空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub builtin: Option<String>,
-    /// 定时的 id（`komo automation show` 认的那个）；整理记忆没有。
+    /// 定时的 id（`GET /v1/automations/{id}` 认的那个）；整理记忆没有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routine: Option<String>,
     /// 显示用的名字：定时名、「主动看看」、「整理记忆」。

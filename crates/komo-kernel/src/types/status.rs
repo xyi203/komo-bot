@@ -126,7 +126,7 @@ pub enum SessionState {
     /// 默认。接受新输入，Run 正常排队。
     Active,
     /// 逻辑删除已受理：不再接受新输入，未完成的 Run 照 §8.4 走完或停在等待，**内容不动**。
-    /// 由 `komo session delete` 置入；由 reconcile 在"已无未完成 Run"时推进到 `Deleted`。
+    /// 由 `POST /v1/sessions/{id}/delete` 置入；由 reconcile 在"已无未完成 Run"时推进到 `Deleted`。
     Closing,
     /// 逻辑删除已完成：内容仍在，但不再服务——列出默认隐藏、resume 拒绝、输入拒绝。
     Deleted,

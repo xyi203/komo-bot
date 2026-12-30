@@ -10,7 +10,6 @@ import { SectionHead } from "../section-head";
 import { selectSettingsSection } from "../store";
 import { useConfigEdit } from "../use-config-edit";
 import { AccountRow, DevicesRow } from "./account-section";
-import { DesktopConnectionRow, desktopConnection } from "./desktop-connection";
 import { ProblemGroup } from "./problem-group";
 import { PushRow } from "./push-row";
 import { TailscaleGroup } from "./tailscale-group";
@@ -76,19 +75,14 @@ function GeneralGroups() {
   );
 }
 
-/** 版本；桌面壳里还有连着哪一台，去壳的连接设置改。连不上时外壳自己会说，这里不再写状态。 */
+/** 版本。连不上时外壳自己会说，这里不再写状态。 */
 function ServerRows() {
   const health = useGatewayHealth().data;
-  const desktop = desktopConnection();
+  if (!health) return null;
   return (
-    <>
-      {desktop && <DesktopConnectionRow api={desktop} />}
-      {health && (
-        <SettingsCard>
-          <CardRow inline title={m.gateway_version()} control={<span className="text-muted tabular-nums">{health.version}</span>} />
-        </SettingsCard>
-      )}
-    </>
+    <SettingsCard>
+      <CardRow inline title={m.gateway_version()} control={<span className="text-muted tabular-nums">{health.version}</span>} />
+    </SettingsCard>
   );
 }
 

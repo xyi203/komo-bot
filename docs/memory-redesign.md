@@ -1,5 +1,7 @@
 # 记忆系统设计（个人 bot 团队）
 
+> **`komo …` 子命令已删除（2026-12-30）**，下文出现的都是当时的写法；对照表见 `docs/komo_bot.md` §3。
+
 > 状态：**草案，待操作者确认**（2026-12-09）。是 [`redesign-bots.md`](redesign-bots.md) 的 D5–D7 与 §5.4–§5.6 的完整版，
 > 那边的调研与三家对比（Orca / Rakazo / OpenBot，§10）不在这里重复。
 > 现状依据 `main` `aab02e49`：`crates/komo-gateway/src/bot_files/`、`memory/`、`service/durable/hooks/recall.rs`、

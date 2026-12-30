@@ -1,17 +1,14 @@
-//! `komo context`（`docs/lean.md` §4.7）的 HTTP 入口：看当前上下文、登记 `drop` / `replace`。
+//! `context` 工具底下的几个操作（`docs/lean.md` §4.7）：看当前上下文、登记 `drop` / `replace`、工作记忆。
 //! 只登记，下一圈 `prepare` 才采用（采用、重启、退回的用例在 `komo-runtime` 的
 //! `harness/tests/context_edit.rs`）；这里验的是入口：条目清单的形状与保护标记，合法的登记、
-//! 不合法的当场 400 并说清原因。
-//!
-//! `komo context` 这个 CLI 命令的外壳依赖阶段 4 的命令基础设施（`KOMO_SESSION` 等调用方身份），
-//! 留给集成；这里直接带会话 ID 调 HTTP。
+//! 不合法的当场拒绝并说清原因。
 
 use std::sync::Arc;
 
 use komo_kernel::types::status::RunState;
 use serde_json::{Value, json};
 
-use crate::harness::{FakeLlm, Home, call_round, config_toml, text_round};
+use crate::harness::{FakeLlm, Home, call_round, config_toml, outcome, text_round};
 
 fn first_of<'a>(entries: &'a [Value], kind: &str) -> &'a Value {
     entries
@@ -44,11 +41,12 @@ async fn context_show_lists_entries_and_edits_are_validated_before_they_are_regi
     let detail = gw.wait_terminal(&run).await;
     assert_eq!(detail.summary.state, RunState::Completed, "{detail:?}");
 
-    let base = format!("/v1/sessions/{session}/context");
-    let (code, listing) = gw.get_json(&base).await;
-    assert_eq!(code, 200, "{listing}");
-    let entries = listing["entries"].as_array().expect("条目清单").clone();
-    assert!(listing["total_tokens"].as_u64().unwrap() > 0, "{listing}");
+    let core = gw.state().core().unwrap();
+    let listing = async |session: &str| outcome(core.context_listing(session).await);
+    let (code, listed) = listing(session.as_str()).await;
+    assert_eq!(code, 200, "{listed}");
+    let entries = listed["entries"].as_array().expect("条目清单").clone();
+    assert!(listed["total_tokens"].as_u64().unwrap() > 0, "{listed}");
     assert_eq!(entries[0]["kind"], "user");
     assert_eq!(entries[0]["protected"], true, "首条输入不能动");
     assert_eq!(
@@ -62,12 +60,10 @@ async fn context_show_lists_entries_and_edits_are_validated_before_they_are_regi
     let result = first_of(&entries, "tool_result");
     let (call_id, result_id) = (call["id"].as_u64().unwrap(), result["id"].as_u64().unwrap());
     assert_ne!(call["protected"], true, "{call}");
-    let edits = format!("{base}/edits");
-
-    let post = |body: Value| {
-        let gw = &gw;
-        let edits = edits.clone();
-        async move { gw.request(reqwest::Method::POST, &edits, Some(body)).await }
+    let post = async |body: Value| {
+        let edit = serde_json::from_value(body).unwrap();
+        let (code, body) = outcome(core.register_context_edit(session.as_str(), edit).await);
+        (code, body.to_string())
     };
 
     // 调用与结果必须一起处理。
@@ -107,11 +103,11 @@ async fn context_show_lists_entries_and_edits_are_validated_before_they_are_regi
     );
 
     // 只是登记：现在的清单还是原样，条目没少。
-    let (_, after) = gw.get_json(&base).await;
+    let (_, after) = listing(session.as_str()).await;
     assert_eq!(after["entries"].as_array().unwrap().len(), entries.len());
 
     // 不存在的会话。
-    let (code, _) = gw.get_json("/v1/sessions/no-such-session/context").await;
+    let (code, _) = listing("no-such-session").await;
     assert_eq!(code, 404);
     gw.stop().await;
 }
@@ -132,17 +128,24 @@ async fn working_memory_accepts_only_the_current_run_and_stays_in_its_session() 
     let gw = home.start(llm).await;
     let session = gw.open_session().await;
     let other = gw.open_session().await;
-    let path = format!("/v1/sessions/{session}/context/working");
-    let other_path = format!("/v1/sessions/{other}/context/working");
     let run = gw.submit(&session, "work-1", "start").await.run;
-    let body = json!({"caller":{"session":session,"run":run},"op":"write","memory":{"goal":"task-A","next":"verify"}});
-    let (code, text) = gw.post(&path, body.clone()).await;
+    let core = gw.state().core().unwrap();
+    let write = async || {
+        let request = json!({
+            "caller": {"session": session, "run": run},
+            "op": "write",
+            "memory": {"goal": "task-A", "next": "verify"}
+        });
+        core.update_working(serde_json::from_value(request).unwrap())
+            .await
+    };
+    let written = write().await;
     std::fs::write(gate, "").unwrap();
-    assert_eq!(code, 200, "{text}");
+    written.unwrap();
     gw.wait_terminal(&run).await;
-    assert_eq!(gw.get_json(&path).await.1["goal"], "task-A");
-    assert_eq!(gw.get_json(&other_path).await, (200, Value::Null));
-    assert_eq!(gw.post(&other_path, body.clone()).await.0, 400);
-    assert_eq!(gw.post(&path, body).await.0, 400);
+    let kept = core.working(session.as_str()).await.unwrap();
+    assert_eq!(kept.unwrap().goal, "task-A");
+    assert!(core.working(other.as_str()).await.unwrap().is_none());
+    assert_eq!(outcome(write().await).0, 400, "那一轮已经结束");
     gw.stop().await;
 }

@@ -8,7 +8,7 @@ use komo_kernel::protocol::http::{VaultListQuery, VaultPutRequest, VaultResponse
 use super::Api;
 use super::error::ApiResult;
 
-/// `GET /v1/vault`；带 `session` 时只列那个会话能用的（`komo vault list` 在 Run 里这样查）。
+/// `GET /v1/vault`；带 `session` 时只列那个会话能用的（`context.secrets` 在 Run 里这样查）。
 pub async fn list(
     State(api): State<Api>,
     Query(query): Query<VaultListQuery>,

@@ -6,7 +6,7 @@ import type { SessionId } from "./SessionId";
  */
 export type JobSummary = { 
 /**
- * 短号（`komo bg stop` 用它）。
+ * 短号（`task.stop` 用它）。
  */
 handle: string, title: string, 
 /**

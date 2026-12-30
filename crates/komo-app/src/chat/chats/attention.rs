@@ -14,8 +14,7 @@
 //!
 //! # 怎么答
 //!
-//! 操作者在对话里回一句话，由这段对话里的模型在脚本里跑 `komo intervention answer <handle> <结论>`
-//! （走现有的答复路径 [`DurableCore::answer_intervention`]）：不认的答复报错，答过的返回原结论。
+//! 操作者在网页上点，或在 Telegram 里发命令，都走 [`DurableCore::answer_intervention`]：不认的答复报错，答过的返回原结论。
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -42,7 +41,7 @@ use crate::durable::DurableCore;
 /// 轮询停机旗子的间隔（`Shutdown` 只是个标志，不能 await）。
 const SHUTDOWN_POLL: std::time::Duration = std::time::Duration::from_millis(250);
 
-/// 一个答复用人话怎么说（话里列「你可以回复……」）。
+/// 一个答复用人话怎么说（话里列「你可以选……」）。
 fn verdict_phrase(verdict: InterventionVerdict) -> &'static str {
     match verdict {
         InterventionVerdict::Resolve => "「重试」",
@@ -58,7 +57,7 @@ fn choices(verdicts: &[InterventionVerdict]) -> String {
         .map(|verdict| verdict_phrase(*verdict))
         .collect::<Vec<_>>()
         .join("、");
-    format!("你可以回复：{list}。")
+    format!("你可以选：{list}。")
 }
 
 /// 给界面看的话：停在哪、要你决定什么、能怎么答。`origin` 是它从哪来（「定时任务「早报」」之类；就在这段
@@ -100,8 +99,7 @@ fn model_note(summary: &InterventionSummary) -> String {
         .join(" / ");
     format!(
         "（内部信息，别念给操作者。待答复事项：handle={}，类型 {}，可答 {verdicts}。\
-         只有操作者在回复里明确回答了上面这个问题，才在脚本里跑 komo intervention answer <handle> <结论> 提交；\
-         没说清就先问清楚，不要替操作者做决定。）",
+         只能由操作者在网页上点选；他要是在回复里回答了，告诉他去网页上点，不要替他做决定。）",
         summary.handle,
         summary.kind.as_str(),
     )

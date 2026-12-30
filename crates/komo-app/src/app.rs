@@ -242,7 +242,12 @@ impl App {
             home.join("runtime").join("changes"),
             config.jails(),
         );
-        config.try_import_env();
+        // 收走密钥动了文件，重载一次，免得配置检查报「文件改了但没装上」。
+        if config.try_import_env()
+            && let Err(error) = config.reload()
+        {
+            tracing::warn!(%error, "收走 .env 之后没能重载配置");
+        }
         let vault = Arc::new(crate::vault::Vault::open(
             &home,
             crate::config::key_dir(&home),
@@ -412,15 +417,7 @@ impl App {
         self.mcp.statuses()
     }
 
-    /// 手动断开点名的 MCP 服务器（空 = 全部）；工具还挂着，调用报"已手动断开"。
-    pub async fn disconnect_mcp(
-        &self,
-        servers: &[String],
-    ) -> Result<Vec<komo_kernel::protocol::http::McpServerStatus>, String> {
-        self.mcp.disconnect(servers).await
-    }
-
-    /// `komo mcp reconnect`（`docs/mcp.md` §2.5）：点名的服务器（空 = 全部）断开重连。
+    /// `POST /v1/mcp/reconnect`（`docs/mcp.md` §2.5）：点名的服务器（空 = 全部）断开重连。
     pub async fn reconnect_mcp(
         &self,
         servers: &[String],

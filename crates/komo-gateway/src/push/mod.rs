@@ -51,8 +51,8 @@ pub enum PushError {
     Io(String),
 }
 
-/// 通知里带的问题（`komo item comment --ask`）：service worker 把选项做成通知按钮，点一个就调
-/// `POST /v1/matters/{matter}/answer`，等同于 `komo item answer`。
+/// 通知里带的问题（`item.ask`）：service worker 把选项做成通知按钮，点一个就调
+/// `POST /v1/matters/{matter}/answer`，等同于 `POST /v1/matters/{id}/answer`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PushQuestion {
     // 线上与存盘的键不动：代码里叫 `item`，序列化仍是 `matter`。

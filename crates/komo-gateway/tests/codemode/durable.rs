@@ -95,7 +95,7 @@ text(e.status);
 }
 
 /// 脚本里不能再调 `codemode`：字面写着 `tools.codemode(` 的脚本在运行前就被拒，前面那句 `text` 也没机会跑；
-/// 旧的 `task` / `write` / `rg` 工具已经删了，脚本的工具表里没有它们，`tools["task"]` 也调不到。
+/// 旧的 `write` / `rg` 工具已经删了，脚本的工具表里没有它们，`tools["write"]` 也调不到。
 #[tokio::test]
 async fn a_recursive_script_is_refused_literally_and_removed_tools_are_not_there() {
     let home = Home::new();
@@ -109,21 +109,18 @@ async fn a_recursive_script_is_refused_literally_and_removed_tools_are_not_there
 
     let code = r#"
 try {
-  await tools["task"]({ prompt: "x" });
+  await tools["write"]({ path: "x" });
 } catch (error) {
   text("refused: " + (error as Error).message);
 }
-text([TOOLS.includes("task"), TOOLS.includes("write"), TOOLS.includes("rg"), TOOLS.includes("bash")]);
+text([TOOLS.includes("write"), TOOLS.includes("rg"), TOOLS.includes("bash")]);
 "#;
     let (_, _, result) = run_script(&home, code).await;
     assert!(
-        result.contains("refused: ") && result.contains("没有叫 task 的工具"),
+        result.contains("refused: ") && result.contains("没有叫 write 的工具"),
         "{result}"
     );
-    assert!(
-        result.contains("false,\n  false,\n  false,\n  true"),
-        "{result}"
-    );
+    assert!(result.contains("false,\n  false,\n  true"), "{result}");
 }
 
 /// 工作区外的读取在脚本里照样放行（D8：内层只看计划是不是只读，与 auto 一致），不会停下来等人。
@@ -152,7 +149,7 @@ async fn a_runaway_script_yields_at_its_timeout_s() {
     .await;
     assert!(result.contains("[脚本到点 2s，已转后台 #"), "{result}");
     assert!(result.contains("别改它正在写的文件"), "{result}");
-    assert!(result.contains("komo bg wait"), "{result}");
+    assert!(result.contains(r#"action: "wait""#), "{result}");
     assert!(
         result.contains("开始"),
         "让出之前的输出要还给模型：{result}"
@@ -169,7 +166,7 @@ async fn a_timeout_beyond_the_home_cap_is_refused_with_the_next_step() {
     )
     .await;
     assert!(result.contains("超过 home 会话的上限 30 秒"), "{result}");
-    assert!(result.contains("komo worker start"), "{result}");
+    assert!(result.contains("tools.task 的 start"), "{result}");
     assert!(!result.contains("不该跑"), "{result}");
 }
 

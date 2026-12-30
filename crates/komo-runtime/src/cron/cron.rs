@@ -65,7 +65,7 @@ pub trait CronTarget: Send + Sync {
     /// 一次定时触发。
     async fn fire(&self, spec: FireSpec) -> Result<FiredRef, CronError>;
 
-    /// 手动触发（`komo cron run`）：不写触发记录，由调用方保证（`spec.slot` 为 `None`）。
+    /// 手动触发（`POST /v1/automations/{id}/run`）：不写触发记录，由调用方保证（`spec.slot` 为 `None`）。
     async fn run_now(&self, spec: FireSpec) -> Result<FiredRef, CronError> {
         self.fire(spec).await
     }
@@ -221,7 +221,7 @@ impl CronScheduler {
         Ok(tick)
     }
 
-    /// 手动触发（`komo cron run JOB_ID`）。
+    /// 手动触发（`POST /v1/automations/{id}/run`）。
     ///
     /// §10：「手动 run 使用独立请求幂等键，**不冒充定时触发**」——所以它既不写
     /// `cron_firings`，也不推进槽位，键里带一个此刻的时间戳。
@@ -432,7 +432,7 @@ impl CronScheduler {
     /// 更新本次触发的状态（§10 流程的最后一步）。
     ///
     /// `waiting` 既不是跑成也不是失败：那是任务在**问**。调用方按 `NotifyPolicy` 决定
-    /// 投不投，这里只负责让它在 `komo cron list` 上看得见。
+    /// 投不投，这里只负责让它在 `GET /v1/automations` 上看得见。
     pub async fn settle(
         &self,
         job: &CronJobId,

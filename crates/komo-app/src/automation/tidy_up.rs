@@ -192,8 +192,8 @@ pub(crate) async fn expire_all(automations: &Automations) {
 }
 
 /// 每日整理认出来、该挪位置的一处（§5.3）：「提升到共享」或「挪进 SOUL」。不再挂建议等用户采纳，
-/// 直接写进一次唤醒送进这个 bot 的主会话，由它自己 `komo memory add --shared` / `komo soul edit` +
-/// `komo memory forget`，做完一句话告诉用户（那一轮的记忆回执可看对比、可撤销）。
+/// 直接写进一次唤醒送进这个 bot 的主会话，由它自己 `memory.edit` / `memory.write` +
+/// `memory.edit`，做完一句话告诉用户（那一轮的记忆回执可看对比、可撤销）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Move {
     /// 去重键：同一句（同样几行）只做一次，记在 `.tidy-up.json` 的 `moved` 里。
@@ -213,8 +213,9 @@ const WAKE_HEADER: &str = "[唤醒 · 每日整理]";
 /// `moved` 最多记这么多个键（旧的先丢）。
 const MOVED_KEEP: usize = 500;
 
-fn shell_quote(text: &str) -> String {
-    text.replace('\'', "'\\''")
+/// 写进脚本里的字符串字面量，带引号。
+fn script_quote(text: &str) -> String {
+    serde_json::Value::from(text).to_string()
 }
 
 /// 「提升到共享」（§5.3）：这个 bot 的 `MEMORY.md` 里有、别的 bot 也有、共享记忆里还没有的事实，各一处。
@@ -249,13 +250,13 @@ fn promotion_moves(automations: &Automations, agent: &str) -> Vec<Move> {
         }
         let line = line.trim();
         let title: String = body.chars().take(40).collect();
-        let quoted = shell_quote(line);
+        let quoted = script_quote(line);
         moves.push(Move {
             key: format!("promote-shared:{}", ContentHash::of_str(body)),
             title: format!("提升到共享记忆：{title}"),
             todo: format!(
                 "这一条在 {} 个 bot 的 MEMORY.md 里都有，放进共享记忆（关于用户）后所有 bot 都会带上：\n{line}\n\
-                 先 `komo memory add --shared '{quoted}'`，再从你的 MEMORY.md 去掉它：`komo memory forget --fact '{quoted}'`。",
+                 先 tools.memory({{ action: \"edit\", shared: true, ops: [{{ add: {quoted} }}] }})，再从你的 MEMORY.md 去掉它：tools.memory({{ action: \"edit\", ops: [{{ forget: {quoted} }}] }})。",
                 others + 1
             ),
         });
@@ -274,17 +275,17 @@ fn soul_move(agent: &str, files: &BotFiles, reply: &str) -> Option<Move> {
     let list = lines.join("\n");
     let quoted: Vec<String> = lines
         .iter()
-        .map(|line| format!("`komo memory forget --fact '{}'`", shell_quote(line)))
+        .map(|line| format!("{{ forget: {} }}", script_quote(line)))
         .collect();
     Some(Move {
         key: format!("soul-move:{agent}:{}", ContentHash::of_str(&list)),
         title: format!("把 {} 条做事方式挪进 SOUL", lines.len()),
         todo: format!(
             "MEMORY.md 里这几条是怎么做事的长期规矩，挪进 SOUL.md 的 `## How I work`（MEMORY 留给事实）：\n{list}\n\
-             先 `komo soul edit`（新全文走 stdin，以现在的 SOUL.md 为底稿）：把它们写成 `## How I work` 段里的条目\
+             先 tools.memory({{ action: \"write\", topic: \"soul\", text }})（text 是新全文，以现在的 SOUL.md 为底稿）：把它们写成 `## How I work` 段里的条目\
              （去掉日期、行尾「（用户决定）」这类决定标记与 `· from:` 标记），没有这一段就新建在 `## Never` 之前；其余内容与\
-             `## Never` 段原样保留。再从 MEMORY.md 去掉这几行：{}。",
-            quoted.join("、")
+             `## Never` 段原样保留。再从 MEMORY.md 去掉这几行：tools.memory({{ action: \"edit\", ops: [{}] }})。",
+            quoted.join(", ")
         ),
     })
 }
@@ -385,7 +386,7 @@ async fn agent_idle(automations: &Automations, agent: &str) -> Result<bool, Stri
 /// 这次整理做了什么，给日志和 `automation run` 的回执。
 pub(crate) type Outcome = String;
 
-/// 跑一次整理。`force` 跳过"开着吗、没有变化就不问"的检查（`komo automation run`）。
+/// 跑一次整理。`force` 跳过"开着吗、没有变化就不问"的检查（`POST /v1/automations/{id}/run`）。
 pub async fn run_once(
     automations: &Arc<Automations>,
     agent: &str,
@@ -715,7 +716,7 @@ async fn say_off(automations: &Arc<Automations>, agent: &str) {
             Say {
                 text: format!(
                     "MEMORY.md 的每日整理（Tidy-up）连续失败 {MAX_FAILURES} 次，我先把它关了。\
-                     要再开：komo tidy-up set --agent {agent} --on"
+                     要再开，去网页的 bot 设置里打开"
                 ),
                 model_note: None,
                 source: SaySource::Cron,

@@ -67,7 +67,7 @@ impl BotMessageKind {
     }
 }
 
-/// `POST /v1/bot-messages`：`komo bot send`。
+/// `task.message`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BotSendRequest {
     pub caller: CallerIdentity,
@@ -80,14 +80,6 @@ pub struct BotSendRequest {
     pub item: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
-    pub body: String,
-}
-
-/// `POST /v1/bot-messages/{id}/reply`：`komo bot reply`。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BotReplyRequest {
-    pub caller: CallerIdentity,
-    pub request_key: RequestKey,
     pub body: String,
 }
 
@@ -125,14 +117,14 @@ pub struct BotMessageView {
     pub reply: Option<BotMessageReply>,
 }
 
-/// `GET /v1/bots/{id}/messages` 与 `komo bot inbox`：新的在前。
+/// `GET /v1/bots/{id}/messages` 与 `task.list`：新的在前。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct BotMessagesResponse {
     pub messages: Vec<BotMessageView>,
 }
 
-/// `komo bot list` 的一行：别的 bot 的名字与「别的 bot 怎么看它」。
+/// `task.list` 的一行：别的 bot 的名字与「别的 bot 怎么看它」。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BotPeer {
     pub id: String,
@@ -144,11 +136,6 @@ pub struct BotPeer {
     /// 是调用方自己。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub me: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BotPeersResponse {
-    pub bots: Vec<BotPeer>,
 }
 
 /// `POST /v1/items/{id}/assignee`：换负责人。`assignee` 是 bot（名字或 id）或 `owner`；转给 bot 会给它发一条带事项的

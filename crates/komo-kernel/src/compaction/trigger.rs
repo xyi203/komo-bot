@@ -4,7 +4,7 @@
 //!   不够再压成摘要；
 //! - **超长**：provider 报上下文超长，强制压一次。
 //!
-//! 不再看缓存账：lean 下平时由模型自己管上下文（`komo context`，§4.7），这里只兜底，所以也没有
+//! 不再看缓存账：lean 下平时由模型自己管上下文（`tools.context`，§4.7），这里只兜底，所以也没有
 //! "缓存已冷就改写""后台预备摘要""冷却期"这些旋钮。`CompactionDecision` 与 [`CompactionReason`]
 //! 仍是 `komo.compaction` / `komo.decay` entry 与旧事件日志里记的那份线格式（旧 entry 里的经济账
 //! 字段读得出来，新写的留空）。

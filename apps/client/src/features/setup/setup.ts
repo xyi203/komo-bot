@@ -1,7 +1,7 @@
 import type { ProviderRequestBody } from "@komo/api";
 import type { ConfigModelsResponse } from "@komo/protocol";
 
-// 第一次用：一个模型服务的密钥都没填时，先把 `komo init` 生成的那个占位服务商改成用户选的这家（docs/web.md §15）。
+// 第一次用：一个模型服务的密钥都没填时，先把 Gateway 第一次启动生成的那个占位服务商改成用户选的这家（docs/web.md §15）。
 
 /** 一把密钥都没有，bot 没法说话。自己写了端点的模型（standalone）不归网页管，有就不拦。 */
 export function needsSetup(config: ConfigModelsResponse): boolean {

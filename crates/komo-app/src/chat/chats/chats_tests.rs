@@ -601,7 +601,7 @@ async fn a_stalled_run_speaks_in_its_own_chat_once_even_across_a_restart() {
     assert_eq!(posted[0]["key"], format!("intervention:blocked:{handle}"));
     let text = posted[0]["text"].as_str().unwrap();
     assert!(text.starts_with("这段对话里有一步出错了："), "{text}");
-    assert!(text.contains("你可以回复：「放弃」"), "{text}");
+    assert!(text.contains("你可以选：「放弃」"), "{text}");
 
     // 主对话里停住的投主对话（不是支线）。
     let main = home_session_of(gw.state()).await;

@@ -166,7 +166,7 @@ pub(crate) async fn resolve_worker_for_link(
     let record = match matches.as_slice() {
         [] => {
             return Err(OperationError::not_found(format!(
-                "worker #{trimmed} 不存在（`komo worker list` 看现有的）"
+                "worker #{trimmed} 不存在（tools.task 的 list 看现有的）"
             )));
         }
         [only] if only.kind != SessionKind::Task => {

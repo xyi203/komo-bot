@@ -467,7 +467,7 @@ pub(super) async fn plan_follow(
     {
         return Ok(Err(Reply::error(format!(
             "#{} 已经在为 {bound} 工作，不能再派 {want} 的活。新开一个：\
-             komo worker start --item {want} --title …（要沿用 #{} 的上下文加 --fork）。",
+             用 start 带上 item: \"{want}\"（要沿用 #{} 的上下文加 fork: true）。",
             raw.trim_start_matches('#'),
             raw.trim_start_matches('#'),
         ))));

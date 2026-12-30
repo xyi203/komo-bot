@@ -1,14 +1,13 @@
-//! ChatGPT 账号 OAuth：给 Codex 模型用，`auth = "chatgpt"`（§13.3、§3 的
-//! `komo auth codex login|status`）。
+//! ChatGPT 账号 OAuth：给 Codex 模型用，`auth = "chatgpt"`（§13.3）。只取用和刷新已经存着的凭证，
+//! 没有登录入口。
 //!
 //! 三条硬性质：
 //!
 //! - **不碰 `~/.codex/auth.json`**。那是 Codex CLI 自己的凭证文件，`refresh_token`
 //!   单次有效会轮换——写它一次就可能把 Codex CLI 挤下线。komo 自己的凭证落在
 //!   `<数据目录>/codex/auth.json`（[`credentials_path`]）。
-//! - **凭证不进任何 Debug / 日志**。[`CodexAuth`] 不派生 `Debug`；对外只暴露账号、
-//!   邮箱、套餐与过期时间（[`CodexStatus`]），access_token / refresh_token 永远不
-//!   经这条路印出去。
+//! - **凭证不进任何 Debug / 日志**。[`CodexAuth`] 不派生 `Debug`；access_token /
+//!   refresh_token 永远不印出去。
 //! - **JWT 只解不验签**：account id、套餐、邮箱、过期时间都在服务端签发的
 //!   access_token / id_token 里，本地只 base64url 解 payload 读字段，不做签名校验
 //!   （校验是服务端在下一次请求时做的事）。
@@ -22,24 +21,17 @@ use base64::Engine as _;
 use jiff::Timestamp;
 use komo_kernel::types::digest::ContentHash;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::sync::Mutex;
 
 use super::transport::{HttpRequest, HttpTransport, TransportError};
 
-/// Codex CLI 的公开 OAuth client（同一个 client id，登录与刷新都用它）。
+/// Codex CLI 的公开 OAuth client（凭证是用它签发的，刷新也要用它）。
 pub const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 const TOKEN_ENDPOINT: &str = "https://auth.openai.com/oauth/token";
-const DEVICE_USERCODE_ENDPOINT: &str = "https://auth.openai.com/api/accounts/deviceauth/usercode";
-const DEVICE_TOKEN_ENDPOINT: &str = "https://auth.openai.com/api/accounts/deviceauth/token";
-const REDIRECT_URI: &str = "https://auth.openai.com/deviceauth/callback";
-/// 操作者要在浏览器里打开的那个地址（配对码显示在这上面）。
-pub const DEVICE_AUTH_URL: &str = "https://auth.openai.com/codex/device";
 
 /// 快过期的余量：剩余寿命小于它就在下一次取用前刷新（§13.3）。
 const REFRESH_MARGIN: jiff::SignedDuration = jiff::SignedDuration::from_mins(5);
-/// 设备码登录最多等这么久（§13.3 背景：约 10 分钟）。
-const DEVICE_LOGIN_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// `credential_fingerprints` 里这一条的键名（§3：校验只看快照里有没有这一行）。
 pub const CREDENTIAL_FINGERPRINT_KEY: &str = "chatgpt:codex/auth.json";
@@ -49,11 +41,11 @@ pub fn credentials_path(data_dir: &Path) -> PathBuf {
     data_dir.join("codex").join("auth.json")
 }
 
-/// 登录 / 刷新这条路能出的岔子。
+/// 取用 / 刷新凭证能出的岔子。
 #[derive(Debug, thiserror::Error)]
 pub enum CodexAuthError {
-    /// 没有登录，或者登录状态已经失效——都要重新跑 `komo auth codex login`。
-    #[error("{0}；跑 `komo auth codex login`")]
+    /// 没有凭证，或者凭证已经失效：刷新救不回来。
+    #[error("{0}；ChatGPT 登录已失效，请在网页的设置里换用填 API key 的模型服务")]
     NeedsLogin(String),
     /// 429：额度问题，**不是**登录失效（§13.3）。
     #[error("刷新受限（429）：{0}")]
@@ -114,14 +106,6 @@ impl std::fmt::Debug for CodexAuth {
             .field("expires_at", &self.expires_at)
             .finish()
     }
-}
-
-/// 状态展示用的一份**窄**投影：不带 access_token / refresh_token / id_token。
-pub struct CodexStatus {
-    pub account_id: String,
-    pub email: Option<String>,
-    pub plan: Option<String>,
-    pub expires_at: Timestamp,
 }
 
 // ---------------------------------------------------------------- JWT
@@ -239,13 +223,13 @@ pub fn save(path: &Path, creds: &CodexAuth) -> Result<(), CodexAuthError> {
     Ok(())
 }
 
-/// `komo config check` 的凭证指纹：文件不存在就没有这一行（§3 的口径与 `.env` 一致）。
+/// 配置校验用的凭证指纹：文件不存在就没有这一行（§3 的口径与 `.env` 一致）。
 pub fn fingerprint(path: &Path) -> Option<ContentHash> {
     let data = std::fs::read_to_string(path).ok()?;
     (!data.trim().is_empty()).then(|| ContentHash::of_str(&data))
 }
 
-// ---------------------------------------------------------------- 刷新 / 换码
+// ---------------------------------------------------------------- 刷新
 
 #[derive(Debug, Deserialize)]
 struct TokenResponse {
@@ -293,196 +277,6 @@ pub async fn refresh(
     }
 }
 
-/// 设备码登录第一步：申请一个 `user_code`。
-#[derive(Debug, Clone)]
-pub struct DeviceLogin {
-    pub device_auth_id: String,
-    pub user_code: String,
-    pub interval_secs: u64,
-}
-
-#[derive(Debug, Deserialize)]
-struct UserCodeResponse {
-    device_auth_id: String,
-    user_code: String,
-    #[serde(default = "default_interval", deserialize_with = "number_or_string")]
-    interval: u64,
-}
-
-fn default_interval() -> u64 {
-    5
-}
-
-/// 服务端把 `interval` 发成字符串（`"5"`），也可能是数字——两种都收。
-fn number_or_string<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Interval {
-        Number(u64),
-        Text(String),
-    }
-    match Interval::deserialize(deserializer)? {
-        Interval::Number(n) => Ok(n),
-        Interval::Text(s) => s.trim().parse().map_err(serde::de::Error::custom),
-    }
-}
-
-pub async fn start_device_login(
-    transport: &dyn HttpTransport,
-) -> Result<DeviceLogin, CodexAuthError> {
-    let request = HttpRequest::new(DEVICE_USERCODE_ENDPOINT, json!({ "client_id": CLIENT_ID }))
-        .with_timeout(Duration::from_secs(30));
-    let response = transport.post(request).await.map_err(transport_error)?;
-    let status = response.status;
-    let text = response.text().await.map_err(transport_error)?;
-    if !(200..300).contains(&status) {
-        return Err(CodexAuthError::Transport(format!(
-            "申请设备码失败（{status}）：{text}"
-        )));
-    }
-    let parsed: UserCodeResponse = serde_json::from_str(&text)
-        .map_err(|error| CodexAuthError::Transport(format!("设备码响应解不出来：{error}")))?;
-    Ok(DeviceLogin {
-        device_auth_id: parsed.device_auth_id,
-        user_code: parsed.user_code,
-        interval_secs: parsed.interval,
-    })
-}
-
-/// 一次轮询的结果：还没确认，或者拿到了换令牌用的 `authorization_code`。
-enum PollOutcome {
-    Pending,
-    Ready {
-        authorization_code: String,
-        code_verifier: String,
-    },
-}
-
-#[derive(Debug, Deserialize)]
-struct DeviceTokenResponse {
-    authorization_code: String,
-    code_verifier: String,
-}
-
-async fn poll_device_login(
-    transport: &dyn HttpTransport,
-    login: &DeviceLogin,
-) -> Result<PollOutcome, CodexAuthError> {
-    let body = json!({
-        "device_auth_id": login.device_auth_id,
-        "user_code": login.user_code,
-    });
-    let request =
-        HttpRequest::new(DEVICE_TOKEN_ENDPOINT, body).with_timeout(Duration::from_secs(30));
-    let response = transport.post(request).await.map_err(transport_error)?;
-    match response.status {
-        // 403 / 404：手机上还没确认，继续等（背景§的原话）。
-        403 | 404 => Ok(PollOutcome::Pending),
-        200..=299 => {
-            let text = response.text().await.map_err(transport_error)?;
-            let parsed: DeviceTokenResponse = serde_json::from_str(&text).map_err(|error| {
-                CodexAuthError::Transport(format!("设备码轮询响应解不出来：{error}"))
-            })?;
-            Ok(PollOutcome::Ready {
-                authorization_code: parsed.authorization_code,
-                code_verifier: parsed.code_verifier,
-            })
-        }
-        status => {
-            let text = response.text().await.unwrap_or_default();
-            Err(CodexAuthError::Transport(format!(
-                "设备码轮询失败（{status}）：{text}"
-            )))
-        }
-    }
-}
-
-/// 拿 `authorization_code` + `code_verifier` 换第一份凭证。
-pub async fn exchange_code(
-    transport: &dyn HttpTransport,
-    authorization_code: &str,
-    code_verifier: &str,
-) -> Result<CodexAuth, CodexAuthError> {
-    let form = vec![
-        ("grant_type".to_string(), "authorization_code".to_string()),
-        ("client_id".to_string(), CLIENT_ID.to_string()),
-        ("code".to_string(), authorization_code.to_string()),
-        ("code_verifier".to_string(), code_verifier.to_string()),
-        ("redirect_uri".to_string(), REDIRECT_URI.to_string()),
-    ];
-    let request = HttpRequest::form(TOKEN_ENDPOINT, form).with_timeout(Duration::from_secs(30));
-    let response = transport.post(request).await.map_err(transport_error)?;
-    let status = response.status;
-    let text = response.text().await.map_err(transport_error)?;
-    if !(200..300).contains(&status) {
-        return Err(CodexAuthError::NeedsLogin(format!(
-            "换取令牌失败（{status}）：{text}"
-        )));
-    }
-    let parsed: TokenResponse = serde_json::from_str(&text)
-        .map_err(|error| CodexAuthError::Transport(format!("令牌响应解不出来：{error}")))?;
-    build(
-        parsed.access_token,
-        parsed.refresh_token.unwrap_or_default(),
-        parsed.id_token,
-    )
-}
-
-/// 整个设备码登录流程：申请配对码 → 提示操作者 → 轮询 → 换令牌 → 落盘。
-///
-/// `out` 只用来打这一句提示；真正的凭证只经 [`save`] 落盘，不经它。
-pub(crate) async fn login_with(
-    transport: &dyn HttpTransport,
-    path: &Path,
-    out: &mut dyn std::io::Write,
-) -> Result<CodexAuth, CodexAuthError> {
-    let device = start_device_login(transport).await?;
-    writeln!(
-        out,
-        "打开 {DEVICE_AUTH_URL} ，输入这个码：{}",
-        device.user_code
-    )
-    .ok();
-
-    let interval = Duration::from_secs(device.interval_secs.max(1) + 3);
-    let deadline = tokio::time::Instant::now() + DEVICE_LOGIN_TIMEOUT;
-    loop {
-        tokio::time::sleep(interval).await;
-        match poll_device_login(transport, &device).await? {
-            PollOutcome::Pending => {
-                if tokio::time::Instant::now() >= deadline {
-                    return Err(CodexAuthError::NeedsLogin("登录超时（10 分钟）".into()));
-                }
-            }
-            PollOutcome::Ready {
-                authorization_code,
-                code_verifier,
-            } => {
-                let creds = exchange_code(transport, &authorization_code, &code_verifier).await?;
-                save(path, &creds)?;
-                writeln!(out, "登录成功：账号 {}", creds.account_id).ok();
-                return Ok(creds);
-            }
-        }
-    }
-}
-
-/// `komo auth codex login`：不经 Gateway，凭证直接落盘（与其他登录命令一样）。
-pub async fn login(path: &Path, out: &mut dyn std::io::Write) -> Result<CodexAuth, CodexAuthError> {
-    login_with(super::default_transport().as_ref(), path, out).await
-}
-
-/// `komo auth codex status`：账号、邮箱、套餐、过期时间——**不打印 token**。
-pub fn status(path: &Path) -> Result<CodexStatus, CodexAuthError> {
-    let creds = load(path)?;
-    Ok(CodexStatus {
-        account_id: creds.account_id,
-        email: creds.email,
-        plan: creds.plan,
-        expires_at: creds.expires_at,
-    })
-}
-
 // ---------------------------------------------------------------- 请求时取用
 
 /// 每次请求前取 token：不过期就直接用文件里那份；快过期时加锁、锁内重读（可能另一个
@@ -522,6 +316,8 @@ impl CodexTokenSource {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::super::transport::testing::{Reply, ScriptedTransport};
     use super::super::transport::{HttpResponse, RequestBody};
     use super::*;
@@ -728,15 +524,5 @@ mod tests {
             fields.contains(&("client_id".to_string(), CLIENT_ID.to_string())),
             "{fields:?}"
         );
-    }
-
-    #[tokio::test]
-    async fn a_device_code_interval_sent_as_a_string_still_parses() {
-        let transport = ScriptedTransport::new(vec![Reply::json(
-            200,
-            r#"{"device_auth_id":"d","user_code":"ABCD-1234","interval":"5"}"#,
-        )]);
-        let device = start_device_login(&transport).await.unwrap();
-        assert_eq!(device.interval_secs, 5);
     }
 }

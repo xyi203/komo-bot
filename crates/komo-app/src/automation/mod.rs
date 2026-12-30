@@ -117,18 +117,18 @@ impl Automations {
         .count();
         if given != 1 {
             return Err(OperationError::invalid(
-                "时间要给一个：一次性用 --after 20m 或 --at <RFC3339 时刻>，重复用 --every 1h 或 --cron \"<表达式>\"",
+                "时间要给一个：一次性用 after（20m）或 at（RFC3339 时刻），重复用 every（1h）或 cron",
             ));
         }
         if request.after_secs.is_some() || request.at.is_some() {
             if request.precheck.is_some() {
                 return Err(OperationError::invalid(
-                    "--precheck 只用在重复的 automation 上（--every / --cron）：一次性的到点就该叫醒你",
+                    "precheck 只用在重复的定时上（every / cron）：一次性的到点就该叫醒你",
                 ));
             }
             if request.once || request.until.is_some() {
                 return Err(OperationError::invalid(
-                    "--once / --until 只用在重复的 automation 上（--every / --cron + --precheck）",
+                    "once / until 只用在重复的定时上（every / cron 加 precheck）",
                 ));
             }
             return self.create_once(request).await;
@@ -420,7 +420,7 @@ impl Automations {
                     summary: tidy_summary(listed),
                     prompt:
                         "内置：每天一次，Agent 空闲时整理 MEMORY.md（合并重复、退休过期、细节挪到主题文件），\
-                         被移走的进 memory/archive.md；komo tidy-up set --off 关掉。"
+                         被移走的进 memory/archive.md；在网页的 bot 设置里关掉。"
                             .into(),
                     precheck: None,
                     origin: None,
@@ -459,13 +459,13 @@ impl Automations {
                 })
             }
             Found::TidyUp(agent) => Err(OperationError::invalid(format!(
-                "这是内置项，不能删：komo tidy-up set --agent {agent} --off 关掉它"
+                "{agent} 的 Tidy-up 是内置项，不能删：在网页的 bot 设置里关掉"
             ))),
             Found::Cron(job) => {
                 if crate::builtin_jobs::is_builtin_job(job.id.as_str()) {
                     return Err(OperationError::new(
                         ErrorCode::Denied,
-                        "内置 automation 不能删：停用主动看看用 `komo look-around set --off`",
+                        "内置的定时不能删：在网页的 bot 设置里关掉主动看看",
                     ));
                 }
                 let caller =
@@ -501,7 +501,7 @@ impl Automations {
             }
             Found::Wake(_) => {
                 return Err(OperationError::invalid(
-                    "一次性的 automation 不能 run：等它到点，或 komo automation remove 之后重建",
+                    "一次性的 automation 不能 run：等它到点，或去掉之后重建",
                 ));
             }
         };
@@ -586,7 +586,7 @@ impl Automations {
             return Ok(Found::Cron(matched.remove(0).clone()));
         }
         Err(OperationError::not_found(format!(
-            "automation #{wanted}（`komo automation list` 看现有的）"
+            "automation #{wanted}（tools.task 的 list 看现有的）"
         )))
     }
 }

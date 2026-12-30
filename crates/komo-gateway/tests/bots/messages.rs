@@ -1,7 +1,10 @@
-//! bot 之间发消息（`docs/redesign-bots.md` §3）与用户换事项负责人（§4）经 HTTP 往返。
+//! bot 之间发消息（`docs/redesign-bots.md` §3）与用户换事项负责人（§4）。
 
-use komo_gateway::service::test_support::harness::Gw;
+use komo_app::bot::bot_messages::{self, Sent};
+use komo_app::error::OperationResult;
+use komo_gateway::service::test_support::harness::{Gw, outcome};
 use komo_kernel::durable::legacy_ids;
+use komo_kernel::protocol::http::CallerIdentity;
 use komo_runtime::durable::harness::Harness;
 
 use super::*;
@@ -45,15 +48,24 @@ async fn send(
     kind: &str,
     body: &str,
 ) -> (u16, Value) {
-    gateway
-        .post_json(
-            "/v1/bot-messages",
-            json!({
-                "caller": {"session": session, "run": run},
-                "request_key": key, "to": to, "kind": kind, "body": body,
-            }),
-        )
-        .await
+    let request = json!({
+        "caller": {"session": session, "run": run},
+        "request_key": key, "to": to, "kind": kind, "body": body,
+    });
+    let request = serde_json::from_value(request).unwrap();
+    mail(bot_messages::send(gateway.state().bots(), request).await)
+}
+
+/// 护栏拒掉的（内层 `Err`）记成 403，发出去的回消息编号与是不是重发。
+fn mail(result: OperationResult<Result<Sent, String>>) -> (u16, Value) {
+    match result {
+        Ok(Ok(sent)) => (
+            200,
+            json!({ "handle": sent.view.id, "repeated": sent.repeated }),
+        ),
+        Ok(Err(text)) => (403, json!(text)),
+        Err(error) => outcome::<()>(Err(error)),
+    }
 }
 
 /// 提问唤醒收件方；护栏（自己、不存在、不接受、答复轮只答复、每天条数）都拒并说原因；答复写回原消息；
@@ -131,10 +143,7 @@ async fn a_question_wakes_the_other_bot_and_the_guards_refuse_with_reasons() {
     )
     .await;
     assert_eq!(status, 200, "{again}");
-    assert!(
-        again["text"].as_str().unwrap().contains("之前已经发过"),
-        "{again}"
-    );
+    assert_eq!(again["repeated"], true, "{again}");
     // 发件方对话里那一行（bot.sent → line.reply），网页据首行画成「已问 assistant：…」。
     let shown =
         serde_json::to_string(&gateway.events(&SessionId::from_raw(&ledger)).await).unwrap();
@@ -160,17 +169,11 @@ async fn a_question_wakes_the_other_bot_and_the_guards_refuse_with_reasons() {
         .await;
     assert_eq!(status, 403, "bot 发起的轮次不能改设置：{body}");
 
-    let reply = |key: &'static str, text: &'static str| {
-        let (assistant, woken) = (assistant.clone(), woken.clone());
-        let gateway = &gateway;
-        async move {
-            gateway
-                .post_json(
-                    "/v1/bot-messages/m1/reply",
-                    json!({"caller": {"session": assistant, "run": woken}, "request_key": key, "body": text}),
-                )
-                .await
-        }
+    let caller: CallerIdentity =
+        serde_json::from_value(json!({"session": assistant, "run": woken})).unwrap();
+    let reply = async |key: &str, text: &str| {
+        let bots = gateway.state().bots();
+        mail(bot_messages::reply(bots, &caller, key.into(), "m1", text.into()).await)
     };
     let (status, body) = reply("r1", "交了，12 号").await;
     assert_eq!(status, 200, "{body}");
@@ -197,8 +200,7 @@ async fn a_question_wakes_the_other_bot_and_the_guards_refuse_with_reasons() {
     assert_eq!(status, 403, "{body}");
     assert!(body.to_string().contains("上限 3"), "{body}");
 
-    let (_, peers) = gateway.get_json("/v1/bot-peers").await;
-    assert_eq!(peers["bots"].as_array().unwrap().len(), 3, "{peers}");
+    assert_eq!(bot_messages::peers(gateway.state().bots(), None).len(), 3);
     gate.release();
 }
 

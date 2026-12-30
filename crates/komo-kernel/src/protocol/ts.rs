@@ -29,21 +29,20 @@ use super::{
     ArchiveSessionRequest, AuthMeResponse, AuthRevokeResponse, AuthSessionsResponse,
     CancelRunResponse, ChatListResponse, ConfigCheckResponse, ConfigEditResponse,
     ConfigEnvResponse, ConfigModelsResponse, ConfigReloadResponse, ConfigSettingsResponse,
-    ConfigVersionRequest, CreateSessionRequest, DeleteSessionRequest, DeviceTokenRequest,
-    DeviceTokenResponse, EnabledRequest, EnvSetRequest, ErrorBody, EventPage, EventQuery, FileDiff,
-    ForkSessionResponse, GlobalFrame, HealthResponse, InterventionAnswerRequest,
-    InterventionAnswerResponse, InterventionListResponse, ItemActionRequest, ItemAddRequest,
-    ItemAnswerRequest, ItemAskRequest, ItemChatResponse, ItemDetail, ItemListResponse,
-    ItemNoteReply, ItemNoteRequest, JobListResponse, LocalLinkResponse, ManualCronRunResponse,
-    McpReconnectRequest, McpReconnectResponse, McpServersResponse, MemoryMigrateRequest,
-    MemoryMigrateResponse, MemoryRecallHit, MemoryRecallRequest, MemoryRecallResponse,
-    MemoryRetainRequest, MemoryRetainResponse, ModelUpsertRequest, ModelsResponse,
-    NameSessionRequest, ProviderMemoryList, ProviderMemoryQuery, ProviderModelsRequest,
-    ProviderModelsResponse, ProviderUpsertRequest, PurgeBlocked, PurgeSessionResponse,
-    QueuedInputs, SessionChanges, SessionLifecycleResponse, SessionListResponse, SessionModel,
-    SetSessionModelRequest, SettingRequest, SkillsResponse, SseFrame, SubmitRunRequest,
-    SubmitRunResponse, SuggestionActReply, SuggestionListResponse, TailscaleStatus,
-    TaskListResponse, UploadAttachmentResponse,
+    ConfigVersionRequest, CreateSessionRequest, DeleteSessionRequest, EnabledRequest,
+    EnvSetRequest, ErrorBody, EventPage, EventQuery, FileDiff, ForkSessionResponse, GlobalFrame,
+    HealthResponse, InterventionAnswerRequest, InterventionAnswerResponse,
+    InterventionListResponse, ItemActionRequest, ItemAddRequest, ItemAnswerRequest, ItemAskRequest,
+    ItemChatResponse, ItemDetail, ItemListResponse, ItemNoteReply, ItemNoteRequest,
+    JobListResponse, LocalLinkResponse, ManualCronRunResponse, McpReconnectRequest,
+    McpReconnectResponse, McpServersResponse, MemoryMigrateRequest, MemoryMigrateResponse,
+    MemoryRecallHit, MemoryRecallRequest, MemoryRecallResponse, ModelsResponse, NameSessionRequest,
+    ProviderMemoryList, ProviderMemoryQuery, ProviderModelsRequest, ProviderModelsResponse,
+    ProviderUpsertRequest, PurgeBlocked, PurgeSessionResponse, QueuedInputs, SessionChanges,
+    SessionLifecycleResponse, SessionListResponse, SessionModel, SetSessionModelRequest,
+    SettingRequest, SkillsResponse, SseFrame, SubmitRunRequest, SubmitRunResponse,
+    SuggestionActReply, SuggestionListResponse, TailscaleStatus, TaskListResponse,
+    UploadAttachmentResponse,
 };
 use super::{
     BotActivity, BotCreateRequest, BotDetail, BotListResponse, BotMemoryEdit, BotUpdateRequest,
@@ -91,8 +90,6 @@ pub fn export_all(dir: &Path) -> Result<(), String> {
     each(AuthMeResponse::export_all(&cfg))?;
     each(AuthSessionsResponse::export_all(&cfg))?;
     each(AuthRevokeResponse::export_all(&cfg))?;
-    each(DeviceTokenRequest::export_all(&cfg))?;
-    each(DeviceTokenResponse::export_all(&cfg))?;
     each(LocalLinkResponse::export_all(&cfg))?;
     each(TailscaleStatus::export_all(&cfg))?;
     each(WireEvent::export_all(&cfg))?;
@@ -141,8 +138,6 @@ pub fn export_all(dir: &Path) -> Result<(), String> {
     each(MemoryRecallRequest::export_all(&cfg))?;
     each(MemoryRecallResponse::export_all(&cfg))?;
     each(MemoryRecallHit::export_all(&cfg))?;
-    each(MemoryRetainRequest::export_all(&cfg))?;
-    each(MemoryRetainResponse::export_all(&cfg))?;
     each(MemoryMigrateRequest::export_all(&cfg))?;
     each(MemoryMigrateResponse::export_all(&cfg))?;
     each(ProviderMemoryQuery::export_all(&cfg))?;
@@ -165,7 +160,6 @@ pub fn export_all(dir: &Path) -> Result<(), String> {
     each(ConfigEnvResponse::export_all(&cfg))?;
     each(ConfigVersionRequest::export_all(&cfg))?;
     each(ProviderUpsertRequest::export_all(&cfg))?;
-    each(ModelUpsertRequest::export_all(&cfg))?;
     each(ProviderModelsRequest::export_all(&cfg))?;
     each(ProviderModelsResponse::export_all(&cfg))?;
     each(SettingRequest::export_all(&cfg))?;

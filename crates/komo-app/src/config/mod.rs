@@ -4,10 +4,10 @@
 //!
 //! - [`load_config`]：两个文件 → 一份 kernel [`ConfigSnapshot`] + 一份留在进程里的
 //!   [`Secrets`]。凭证只以**变量名**出现在快照里，值不进快照（§3）。
-//! - [`validate`]：`komo config check` 与热重载共用的**同一个**校验函数。
+//! - [`validate`]：配置校验接口与热重载共用的**同一个**校验函数。
 //! - [`ConfigHolder`]：进程内唯一的 `Arc<ConfigSnapshot>`，arc-swap 原子替换；
 //!   [`ConfigHolder::changed_since`] 与 [`ConfigHolder::reload`] 是 Gateway 接热重载
-//!   的两个入口（mtime 轮询 / `SIGHUP` / `komo config reload` 都落到它们上）。
+//!   的两个入口（mtime 轮询 / `SIGHUP` / `POST /v1/config/reload` 都落到它们上）。
 //!
 //! **这是整个 crate 里唯一读环境变量的地方**（§13.4 的编码规则），而其中
 //! `KOMO_HOME` 是唯一被直接读的那一个（§12）。
@@ -124,7 +124,8 @@ pub fn load_config(options: &LoadOptions) -> Result<Loaded, ConfigError> {
     Ok(loaded)
 }
 
-/// 现在存着的全部密钥，`.env` 格式的明文：`komo config export-env` 用。
+/// 现在存着的全部密钥，`.env` 格式的明文，给测试核对用。
+#[cfg(any(test, feature = "test-support"))]
 pub fn env_text(home: &Path) -> Result<String, String> {
     let stored = env::EnvStore::new(home, &Sources::under(home))
         .read()
@@ -186,7 +187,7 @@ fn assemble_checked(
 /// 不认识的键不让加载失败：新旧版本之间多一个、少一个键是常态（升级后旧配置里留着已经
 /// 退役的键，或者先写好下一版才认识的键），为此整份配置装不上、连带聊天入口一起停摆，
 /// 代价远大于忽略一个键。但**忽略不等于沉默**：每个被忽略的键都变成一条警告，
-/// `komo config check` 与 `komo doctor` 都会列出来——拼错的键（或者写到了错误的表下面，
+/// 配置校验（`GET /v1/config/check`）会列出来——拼错的键（或者写到了错误的表下面，
 /// 比如 `default_agent` 落进了前面那个 `[agents.x]`）照样看得见。
 ///
 /// 键认识、值的类型不对仍然是解析错误：那种情况没有"忽略"这个安全的解释。
@@ -194,7 +195,7 @@ fn read_config(path: &Path) -> Result<(file::FileConfig, Vec<String>), ConfigErr
     if !path.exists() {
         return Err(ConfigError::Io {
             path: path.to_path_buf(),
-            message: "配置文件不存在（`komo init` 会生成一份）".into(),
+            message: "配置文件不存在".into(),
         });
     }
     let text = std::fs::read_to_string(path).map_err(|e| ConfigError::Io {
@@ -229,7 +230,7 @@ fn unknown_key(key: &str) -> ConfigIssue {
 pub const RETIRED_POLICY_FILE: &str = "policy.toml";
 
 /// 文件还在就报一句（警告，配置照常装上）：不读它，但也**不静默忽略**——操作者以为它还
-/// 管着什么，就得有地方告诉他不管了。与被忽略的键走同一条路，`komo config check`、
+/// 管着什么，就得有地方告诉他不管了。与被忽略的键走同一条路，配置校验、
 /// 启动日志与热重载报告都看得见。
 fn retired_policy(home: &Path) -> Option<ConfigIssue> {
     let path = home.join(RETIRED_POLICY_FILE);

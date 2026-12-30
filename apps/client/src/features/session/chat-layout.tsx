@@ -11,7 +11,7 @@ import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 
 /**
- * 对话页的外框：顶上居中的名字，正文区，下面的输入框；`aside` 是桌面壳的内置浏览器（有才出现）。
+ * 对话页的外框：顶上居中的名字，正文区，下面的输入框。
  * 顶栏浮在正文上：左边返回、中间名字（`title` 给了就用它代替纯文字，见 bot-header.tsx）、右边几个按钮；
  * 名字胶囊那一带是实底，再往下才渐隐，滚过的字不会从胶囊后面透出来。
  * 给了 `hero`（还没说过话的新对话）就不画正文，标题与输入框一起居中，发出第一句话后由调用方去掉它，回到输入框在底部的样子。
@@ -24,7 +24,6 @@ export function ChatLayout({
   backLabel,
   scroller,
   onScroll,
-  aside,
   panel,
   corner,
   composer,
@@ -43,10 +42,9 @@ export function ChatLayout({
   backLabel?: string;
   scroller?: RefObject<HTMLDivElement | null>;
   onScroll?: (el: HTMLDivElement) => void;
-  aside?: ReactNode;
   /** 过程面板（有才出现）：占一列，宽度由面板自己定（默认 380，可拖）；≤1180 时面板自己浮在上面，不占列。 */
   panel?: ReactNode;
-  /** 右上角的小按钮（桌面壳的浏览器开关）。 */
+  /** 右上角的小按钮。 */
   corner?: ReactNode;
   composer: ReactNode;
   /** 主对话：窄屏上顶栏高一截，放大头像；左上角是打开 bot 列表的菜单，不是返回。 */
@@ -62,13 +60,7 @@ export function ChatLayout({
       style={bubble as CSSProperties | undefined}
       className={cn(
         "grid h-full min-h-0 overflow-hidden",
-        aside
-          ? panel
-            ? "grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] max-[1180px]:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]"
-            : "grid-cols-[minmax(0,1fr)_minmax(0,1fr)]"
-          : panel
-            ? "grid-cols-[minmax(0,1fr)_auto] max-[1180px]:grid-cols-[minmax(0,1fr)]"
-            : "grid-cols-[minmax(0,1fr)]",
+        panel ? "grid-cols-[minmax(0,1fr)_auto] max-[1180px]:grid-cols-[minmax(0,1fr)]" : "grid-cols-[minmax(0,1fr)]",
       )}
     >
       <div className="relative flex min-h-0 min-w-0 flex-col">
@@ -108,7 +100,6 @@ export function ChatLayout({
           </>
         )}
       </div>
-      {aside}
       {panel}
     </div>
   );

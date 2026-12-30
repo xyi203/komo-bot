@@ -27,7 +27,7 @@ pub const SUMMARY_INSTRUCTIONS: &str = "\
 
 /// 接在每份摘要后面的固定说明：压掉的原文没有删，告诉接手的模型去哪找回。
 pub const SUMMARY_FOOTER: &str = "（压缩前的原文没有删除：工具输出可以按上面保留的 artifact:// 引用用 read 读回完整内容；\
-对话原话仍在会话记录里，可以用 komo session search 按关键词找回。）";
+对话原话仍在会话记录里，可以用 tools.memory 的 search 按关键词找回。）";
 
 /// 摘要少于这么多字就当退化的回复、退避再要（Grok Build 的同类闸门是 500 个英文字符；
 /// 中文信息密度高，按上面九节的最低限度取 200）。

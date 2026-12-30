@@ -50,7 +50,7 @@ impl Usable {
             let next = if self.task {
                 "这个任务自己要不到，写清缺什么，用「状态：受阻」交回"
             } else {
-                "用 komo item comment <事项> --ask '<为什么要>' --secret <名字> 向用户要，别让用户把密钥发在对话里"
+                "用 tools.item({ action: \"ask\", id, question: 为什么要, secret: 名字 }) 向用户要，别让用户把密钥发在对话里"
             };
             let known = base
                 .vault
@@ -103,7 +103,7 @@ impl Usable {
     }
 }
 
-/// `GET /v1/vault`：带 `session` 的（Run 里的 `komo vault list`）只列那个会话能用的。
+/// `GET /v1/vault`：带 `session` 的（Run 里的 `context.secrets`）只列那个会话能用的。
 pub async fn list(base: &Base, session: Option<&SessionId>) -> OperationResult<VaultResponse> {
     let Some(session) = session else {
         return base.vault.list();

@@ -13,16 +13,12 @@ import { useServiceWorker } from "@/lib/pwa";
 import { useViewportVars } from "@/lib/viewport";
 import { ViewportDebug } from "@/lib/viewport-debug";
 import { SettingsDialog } from "@/features/settings/settings-dialog";
-import { openSettings, settingsSectionOf } from "@/features/settings/store";
 import { closeDrawer, openDrawer, useDrawer } from "./drawer";
 import { DrawerSidebar } from "./drawer-sidebar";
 import { Sidebar, useSidebarCollapsed } from "./sidebar";
 import { useSwipe } from "./swipe";
 
-// C2（Electron 壳）给界面的约定见 `komo-desktop.d.ts`：`window.komoDesktop?.onCommandPalette(fn)` 返回取消函数；也会在 window 上派发
-// DOM 事件 `komo-desktop:command-palette`。没有桌面壳（`komoDesktop` 不存在）时什么也不做。
-
-/** ⌘K（Windows / Linux 上 Ctrl+K）开关搜索弹窗，并接上桌面壳的菜单命令。 */
+/** ⌘K（Windows / Linux 上 Ctrl+K）开关搜索弹窗。 */
 function usePaletteShortcut() {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -32,17 +28,7 @@ function usePaletteShortcut() {
       }
     };
     window.addEventListener("keydown", onKey);
-    window.addEventListener("komo-desktop:command-palette", togglePalette);
-    const desktop = window.komoDesktop;
-    const cancel = desktop?.onCommandPalette?.(togglePalette);
-    // 桌面壳的 ⌘, 与菜单栏图标"设置…"：开这里的设置弹窗，不再跳到壳的连接设置页
-    const cancelSettings = desktop?.onOpenSettings?.((section) => openSettings(settingsSectionOf(section)));
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener("komo-desktop:command-palette", togglePalette);
-      cancel?.();
-      cancelSettings?.();
-    };
+    return () => window.removeEventListener("keydown", onKey);
   }, []);
 }
 
@@ -63,12 +49,9 @@ export function AppShell() {
   if (models && needsSetup(models)) return <SetupPage config={models} />;
   return (
     <>
-      {/* 桌面壳的拖窗口条（只在 macOS 桌面壳里显示，见 styles.css）：要排在最前，后面的按钮才能从拖动区里挖出来 */}
-      <div aria-hidden="true" className="titlebar" />
       {narrow ? <NarrowShell>{page}</NarrowShell> : (
         <div className="grid h-svh grid-cols-[auto_minmax(0,1fr)] overflow-hidden bg-surface">
-          {/* 收起后剩一条窄栏；macOS 桌面壳里红绿灯排到 78，窄栏要更宽才装得下 */}
-          <div className={collapsed ? "grid min-h-0 w-16 mac:w-[92px]" : "grid min-h-0 w-72"}>
+          <div className={collapsed ? "grid min-h-0 w-16" : "grid min-h-0 w-72"}>
             <Sidebar collapsed={collapsed} onCollapse={setCollapsed} />
           </div>
           <main className="flex min-h-0 min-w-0 flex-col overflow-y-auto bg-surface">{page}</main>

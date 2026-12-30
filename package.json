@@ -1,7 +1,7 @@
 {
   "name": "komo-clients",
   "private": true,
-  "description": "komo 的客户端 workspace（docs/clients.md）：apps/client 是 Gateway 托管的网页壳，apps/desktop 是它的 macOS（Electron）壳，packages/* 是各端共用的协议类型与 API 层。",
+  "description": "komo 的客户端 workspace（docs/clients.md）：apps/client 是 Gateway 托管的网页，packages/* 是它用的协议类型与 API 层。",
   "packageManager": "pnpm@12.16.1",
   "engines": {
     "node": ">=22"
@@ -11,9 +11,6 @@
     "build": "pnpm -r --if-present build",
     "lint": "pnpm -r --if-present lint",
     "typecheck": "pnpm -r --if-present typecheck",
-    "test": "pnpm -r --if-present test",
-    "desktop:dev": "pnpm --filter @komo/client build && pnpm --filter @komo/desktop dev",
-    "desktop:build": "pnpm --filter @komo/desktop run pack",
-    "desktop:dist": "pnpm --filter @komo/desktop run dist"
+    "test": "pnpm -r --if-present test"
   }
 }

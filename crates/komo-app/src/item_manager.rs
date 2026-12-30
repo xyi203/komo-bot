@@ -1,4 +1,4 @@
-//! Item 的操作（`docs/slim.md` §6）：`komo item` 经 Gateway 落到这里。
+//! Item 的操作（`docs/slim.md` §6）：`tools.item` 经 Gateway 落到这里。
 //!
 //! 状态机在 kernel（[`transition`]），这一层只做三件事：把请求的文字规整成一次
 //! [`ItemChange`]（长度、凭证、哪个动词认哪些字段），按调用方决定要不要用户原话作证据，
@@ -349,7 +349,7 @@ impl ItemManager {
         if evidence.is_empty() {
             return Err(ItemFailure::Invalid(format!(
                 "会话 {session} 的 Run {run} 里没有用户说的话：done 要带一句核对说明，写清对着完成标准\
-                 核对了什么，例如 komo item done ID --checked '推到 main，CI run 49083338527 通过'"
+                 核对了什么，例如 checked: \"推到 main，CI 通过\""
             )));
         }
         Ok(evidence)
@@ -406,7 +406,7 @@ fn change_of(verb: ItemVerb, request: &ItemActionRequest) -> Result<ItemChange, 
                 }
             } else if request.note.is_some() {
                 return Err(ItemFailure::Invalid(
-                    "--note 只在 --status waiting 时用；要记别的用 `komo item comment`".into(),
+                    "note 只在 status 为 waiting 时用；要记别的用 comment".into(),
                 ));
             }
             ItemChange::Set {
@@ -615,7 +615,7 @@ mod tests {
             manager
                 .apply(&item.id, ItemVerb::Done, &ItemActionRequest::default(), &silent)
                 .await,
-            Err(ItemFailure::Invalid(message)) if message.contains("--checked")
+            Err(ItemFailure::Invalid(message)) if message.contains("checked:")
         ));
         // 空白的核对说明不算。
         assert!(matches!(

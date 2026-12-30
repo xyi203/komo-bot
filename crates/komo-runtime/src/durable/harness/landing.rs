@@ -99,7 +99,7 @@ pub(crate) fn script_timeout_too_long(asked: u64, limits: &super::hooks::ScriptL
     } else {
         format!(
             "timeout_s={asked} 超过 home 会话的上限 {max} 秒，脚本没有运行。要跑更久：\
-             交给 worker（komo worker start），或把命令放进后台（bash 超时会自动转后台）。"
+             派后台任务（tools.task 的 start），或把命令放进后台（bash 超时会自动转后台）。"
         )
     }
 }

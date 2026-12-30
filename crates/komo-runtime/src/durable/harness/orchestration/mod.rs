@@ -291,11 +291,11 @@ pub struct TaskDoc {
     /// 附加字段：旧 document 没有，读成 `None`（评论就不带会话链接）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
-    /// `komo worker start --keep`：交回后留几秒再自动归档（0 = 不自动归档）；没有就按
+    /// `task.start` 的 `keep`：交回后留几秒再自动归档（0 = 不自动归档）；没有就按
     /// `[execution] worker_retention_days`（`docs/web.md` §21）。附加字段：旧 document 没有，读成 `None`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_secs: Option<u64>,
-    /// `komo worker start --secret`：准这个任务用的保险库密钥的名字（`docs/vault.md` §3）。只有名字，值不落库。
+    /// `task.start` 的 `secret`：准这个任务用的保险库密钥的名字（`docs/vault.md` §3）。只有名字，值不落库。
     /// 附加字段：旧 document 没有，读成空。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secrets: Vec<String>,

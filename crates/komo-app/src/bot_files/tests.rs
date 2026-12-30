@@ -447,7 +447,7 @@ async fn forgetting_a_line_that_is_not_there_says_how_to_copy_it() {
         .await
         .unwrap_err();
 
-    assert!(error.to_string().contains("komo memory read"), "{error}");
+    assert!(error.to_string().contains("先 read"), "{error}");
     assert_eq!(
         files.forget("  ", DAY, by(DocAuthor::Model), now()).await,
         Err(DocError::Empty)
@@ -1180,4 +1180,13 @@ async fn shared_memory_forget_and_replace_match_without_the_date_too() {
         shared.read_archive(),
         "[2026-12-05 replace] - 2026-12-05 住在深圳\n[2026-12-05 forget] - 2026-12-05 叫我靓仔\n"
     );
+}
+
+#[test]
+fn an_older_header_line_is_still_taken_off() {
+    let old =
+        "<!-- komo 生成：直接改这个文件不会生效，用 komo memory / komo soul 改 -->\n- 用 pnpm\n";
+    assert_eq!(strip_header(old), "- 用 pnpm\n");
+    assert_eq!(strip_header(&projection("- 用 pnpm\n")), "- 用 pnpm\n");
+    assert_eq!(strip_header("- 用 pnpm\n"), "- 用 pnpm\n");
 }

@@ -2,7 +2,7 @@
 import type { WindowSource } from "./WindowSource";
 
 /**
- * `komo config check` 里一个 completion alias 的上下文窗口。
+ * 配置校验里一个 completion alias 的上下文窗口。
  */
 export type ModelWindow = { alias: string, window: number | null, source: WindowSource, 
 /**

@@ -3,8 +3,6 @@ WORKDIR /src
 RUN corepack enable
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY apps/client apps/client
-# 只要清单：frozen-lockfile 要求 workspace 成员齐全，但 --filter 不装它的依赖（electron）。
-COPY apps/desktop/package.json apps/desktop/package.json
 COPY packages packages
 RUN pnpm install --frozen-lockfile --filter "@komo/client..." \
     && pnpm --filter @komo/client build

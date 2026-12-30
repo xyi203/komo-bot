@@ -1,27 +1,25 @@
 //! 登录与鉴权（`docs/redesign.md` §2.9、`docs/clients.md` D6）。
 //!
-//! 三种凭据，**主监听上的 `/v1/**` 只认这三种**，`/healthz` 与 `/auth/*` 不要求登录：
+//! 两种凭据，**主监听上的 `/v1/**` 只认这两种**，`/healthz` 与 `/auth/*` 不要求登录：
 //!
 //! - **本机令牌**（`Authorization: Bearer <token>`，令牌在 `runtime/gateway.json`，每次启动重生成）：
-//!   机器上的命令行用，不经 OIDC——这也是身份提供方不可用时的后路；
-//! - **设备令牌**（同样是 Bearer，`komodev_…`）：桌面端 / `komo login` 经「跳系统浏览器登录再跳回」
-//!   换来，7 天没用就失效，可列出可吊销；
+//!   `komo gateway start` 发登录链接用，不经 OIDC——这也是身份提供方不可用时的后路；
 //! - **网页会话 cookie**（`komo_session`，HttpOnly + SameSite=Lax，公开地址是 https 时带 Secure）：
 //!   OIDC 登录成功后签发。带 cookie 的**非 GET / HEAD** 请求另外核对 `Origin`（同 `Host` 或等于公开
 //!   地址的源），否则 403。
 //!
 //! 网页会话还有一条不经 OIDC 的来路：**本机令牌换一次性链接**（`POST /v1/auth/local-link` →
-//! 浏览器打开 `/auth/local?code=…`），给 `komo web` 用，没配 `[auth.oidc]` 的本机也能用网页。
+//! 浏览器打开 `/auth/local?code=…`），给 `komo gateway start` 用，没配 `[auth.oidc]` 的本机也能用网页。
 //! 不按「请求来自回环地址」放行：隧道 / 反向代理转进来的请求也是回环地址，靠的是拿得到本机令牌
 //! （`runtime/gateway.json`，0600）＝人在这台机器上。
 //!
 //! 还有一种来路不带凭据：**设置里的 Tailscale 开关**（`crate::tailscale`）。它有自己的监听，入口核对过
 //! 请求确实由 `komo-tailscale` 转来、来人是 Komo 登录的那个账号，再把 [`TailscaleCaller`] 放进请求扩展。
 //!
-//! 设备令牌与会话 cookie 都落在 `aux.db` 的 `auth_sessions`，**只存令牌的 SHA-256**，重启后仍有效；
-//! 两种都是 7 天滑动续期（用一次、距上次记录超过 10 分钟就续；网页会话还重发 cookie 把浏览器那一侧也续上），
-//! 一周没用就失效，过期的行在下一次登录时清掉。
-//! 登录过程中的临时状态（`state` / `nonce` / PKCE verifier、设备登录的一次性授权码）只在内存里，
+//! 会话 cookie 落在 `aux.db` 的 `auth_sessions`，**只存令牌的 SHA-256**，重启后仍有效；7 天滑动续期
+//! （用一次、距上次记录超过 10 分钟就续，并重发 cookie 把浏览器那一侧也续上），一周没用就失效，过期的行在
+//! 下一次登录时清掉。
+//! 登录过程中的临时状态（`state` / `nonce` / PKCE verifier、本机登录链接的一次性码）只在内存里，
 //! 短 TTL、用一次作废，重启丢了就重新登录。
 //!
 //! 失败一律 [`ErrorCode::Unauthorized`]，不区分"没带"与"带错了"。
@@ -37,12 +35,10 @@ use jiff::{SignedDuration, Timestamp};
 use komo_app::config::ConfigHolder;
 use komo_kernel::pkce::{random_token, s256_challenge};
 use komo_kernel::protocol::config::OidcConfig;
-use komo_kernel::protocol::http::{
-    AuthCredentialKind, AuthSessionKind, AuthSessionView, ErrorCode,
-};
+use komo_kernel::protocol::http::{AuthCredentialKind, AuthSessionView, ErrorCode};
 use komo_kernel::traits::Clock;
 use komo_kernel::types::digest::ContentHash;
-use komo_store::{AuthKind, AuthSessionRecord, Db, NewAuthSession, TursoAuthRepo};
+use komo_store::{AuthSessionRecord, Db, NewAuthSession, TursoAuthRepo};
 
 use crate::http::error::ApiFailure;
 use crate::oidc::{IdentityClaims, OidcClient, OidcError};
@@ -54,19 +50,17 @@ pub const SESSION_COOKIE: &str = "komo_session";
 /// 登录过程中把浏览器与 `state` 绑在一起的短命 cookie（防登录 CSRF：别人拿自己的 code + state 做成
 /// 链接骗你点，没有这个 cookie 回调就不认）。只在 `/auth` 下发送。
 pub const LOGIN_COOKIE: &str = "komo_oidc";
-/// 设备令牌的前缀，给人认（日志、泄露扫描）；Gateway 只靠哈希查。
-pub const DEVICE_PREFIX: &str = "komodev_";
-/// 登录状态（网页会话与设备令牌）多久没用就失效；用着就一直往后续。
+/// 网页会话多久没用就失效；用着就一直往后续。
 pub const IDLE_TTL: SignedDuration = SignedDuration::from_hours(24 * 7);
 /// 距上次记录超过这么久才写库续期（别每个请求都写）。
 const TOUCH_AFTER: SignedDuration = SignedDuration::from_mins(10);
 /// 一次登录从跳出去到回调最多多久。
 const LOGIN_TTL: SignedDuration = SignedDuration::from_mins(10);
-/// 设备登录的一次性授权码、本机登录链接多久失效。
+/// 本机登录链接多久失效。
 const CODE_TTL: SignedDuration = SignedDuration::from_mins(2);
 /// 本机登录链接换出来的网页会话记在哪个账号下（`/v1/auth/sessions` 里显示）。
 pub const LOCAL_SUBJECT: &str = "local";
-/// 内存里同时挂着的待完成登录 / 授权码上限：满了先丢最早的。
+/// 内存里同时挂着的待完成登录 / 登录链接上限：满了先丢最早的。
 const MAX_PENDING: usize = 256;
 
 /// 这个请求是用哪种凭据过的鉴权（放进请求扩展里，handler 要知道「当前是哪一条」时读它）。
@@ -74,9 +68,6 @@ const MAX_PENDING: usize = 256;
 pub enum Credential {
     /// 本机令牌；空令牌的 Gateway（测试或显式关掉鉴权）也算这一档。
     Local,
-    Device {
-        id: String,
-    },
     Web {
         id: String,
     },
@@ -88,7 +79,6 @@ impl Credential {
     pub fn kind(&self) -> AuthCredentialKind {
         match self {
             Credential::Local => AuthCredentialKind::Local,
-            Credential::Device { .. } => AuthCredentialKind::Device,
             Credential::Web { .. } => AuthCredentialKind::Web,
             Credential::Tailscale => AuthCredentialKind::Tailscale,
         }
@@ -97,7 +87,7 @@ impl Credential {
     pub fn session_id(&self) -> Option<&str> {
         match self {
             Credential::Local | Credential::Tailscale => None,
-            Credential::Device { id } | Credential::Web { id } => Some(id),
+            Credential::Web { id } => Some(id),
         }
     }
 }
@@ -112,40 +102,13 @@ pub struct Authed {
     pub reissue_cookie: Option<String>,
 }
 
-/// 登录完成之后去哪。
-#[derive(Debug, Clone)]
-pub enum Purpose {
-    /// 网页：种 cookie，跳回 `next`（本站内的相对路径）。
-    Web { next: String },
-    /// 桌面端 / CLI：带一次性授权码跳回客户端给的 `redirect_uri`。
-    Device(DeviceRequest),
-}
-
-/// 设备登录请求（已经过白名单校验）。
-#[derive(Debug, Clone)]
-pub struct DeviceRequest {
-    /// 客户端的 PKCE challenge（S256）。
-    pub challenge: String,
-    pub redirect_uri: String,
-    /// 客户端自己的 `state`，原样带回去。
-    pub state: Option<String>,
-    /// 设备名（设置页清单里显示）。
-    pub name: String,
-}
-
 struct PendingLogin {
     nonce: String,
     verifier: String,
     /// 发起时给提供方的回调地址；换令牌时要原样再给一次。
     redirect_uri: String,
-    purpose: Purpose,
-    expires: Timestamp,
-}
-
-struct DeviceCode {
-    request: DeviceRequest,
-    subject: String,
-    email: Option<String>,
+    /// 登录完成之后跳回哪（本站内的相对路径）。
+    next: String,
     expires: Timestamp,
 }
 
@@ -187,7 +150,7 @@ impl From<komo_kernel::traits::StoreError> for AuthError {
     }
 }
 
-/// 登录状态服务：持久的会话 / 设备令牌 + 内存里的登录临时状态 + OIDC 客户端。
+/// 登录状态服务：持久的会话 + 内存里的登录临时状态 + OIDC 客户端。
 pub struct AuthService {
     repo: TursoAuthRepo,
     config: Arc<ConfigHolder>,
@@ -197,7 +160,6 @@ pub struct AuthService {
     /// 启动时按 `[auth.oidc]` 造；没配就是 `None`（改了要重启，与启动期键一致）。
     oidc: Option<OidcClient>,
     pending: Mutex<HashMap<String, PendingLogin>>,
-    codes: Mutex<HashMap<String, DeviceCode>>,
     /// 本机登录链接里的一次性码 → 到期时间。
     local_links: Mutex<HashMap<String, Timestamp>>,
 }
@@ -230,7 +192,6 @@ impl AuthService {
             local_token,
             oidc,
             pending: Mutex::new(HashMap::new()),
-            codes: Mutex::new(HashMap::new()),
             local_links: Mutex::new(HashMap::new()),
         }
     }
@@ -306,7 +267,7 @@ impl AuthService {
 
     // ------------------------------------------------------------ 鉴权
 
-    /// 从请求头认人：本机令牌 → 设备令牌 → 会话 cookie。都不是就 `Ok(None)`。
+    /// 从请求头认人：本机令牌 → 会话 cookie。都不是就 `Ok(None)`。
     ///
     /// 带 cookie 的非 GET / HEAD 请求，`Origin` 不对是 `Err(Denied)`。库读写失败是 `Err(Internal)`
     /// ——不能把它当成"没登录"，否则一次库抖动就把人踢回登录页。
@@ -319,31 +280,15 @@ impl AuthService {
             return Ok(Some(local()));
         }
         let now = self.now();
-        if let Some(token) = bearer(headers) {
-            if constant_time_eq(token.as_bytes(), self.local_token.as_bytes()) {
-                return Ok(Some(local()));
-            }
-            let found = self
-                .repo
-                .find(AuthKind::Device, &hash(&token), now)
-                .await
-                .map_err(internal)?;
-            if let Some(record) = found {
-                self.touch(&record, now, Some(now + IDLE_TTL)).await;
-                return Ok(Some(Authed {
-                    credential: Credential::Device {
-                        id: record.id.clone(),
-                    },
-                    subject: Some(record.subject),
-                    email: record.email,
-                    reissue_cookie: None,
-                }));
-            }
+        if let Some(token) = bearer(headers)
+            && constant_time_eq(token.as_bytes(), self.local_token.as_bytes())
+        {
+            return Ok(Some(local()));
         }
         if let Some(cookie) = cookie_value(headers, SESSION_COOKIE) {
             let found = self
                 .repo
-                .find(AuthKind::Web, &hash(&cookie), now)
+                .find(&hash(&cookie), now)
                 .await
                 .map_err(internal)?;
             if let Some(record) = found {
@@ -432,7 +377,7 @@ impl AuthService {
     /// 都种在浏览器正在用的那个入口。
     pub async fn begin(
         &self,
-        purpose: Purpose,
+        next: String,
         host: Option<&str>,
     ) -> Result<(String, String), AuthError> {
         let oidc = self.oidc.as_ref().ok_or(AuthError::NotConfigured)?;
@@ -451,7 +396,7 @@ impl AuthService {
                 nonce,
                 verifier,
                 redirect_uri,
-                purpose,
+                next,
                 expires: now + LOGIN_TTL,
             },
             now,
@@ -460,13 +405,13 @@ impl AuthService {
         Ok((url, state))
     }
 
-    /// 回调：核对 state（含浏览器 cookie 绑定）、换令牌、验 ID token、核对允许名单。
+    /// 回调：核对 state（含浏览器 cookie 绑定）、换令牌、验 ID token、核对允许名单；交回身份与要跳回的路径。
     pub async fn finish(
         &self,
         state: &str,
         cookie_state: Option<&str>,
         code: &str,
-    ) -> Result<(IdentityClaims, Purpose), AuthError> {
+    ) -> Result<(IdentityClaims, String), AuthError> {
         let oidc = self.oidc.as_ref().ok_or(AuthError::NotConfigured)?;
         let now = self.now();
         // **先取走**：不管后面成不成，一个 state 只能用一次。
@@ -498,7 +443,7 @@ impl AuthService {
             tracing::warn!(subject = %claims.subject, "不在允许名单里的账号尝试登录，已拒绝");
             return Err(AuthError::Denied);
         }
-        Ok((claims, pending.purpose))
+        Ok((claims, pending.next))
     }
 
     /// 签发网页会话，交回要写进 cookie 的令牌。
@@ -512,7 +457,6 @@ impl AuthService {
         let token = random_token();
         self.repo
             .create(NewAuthSession {
-                kind: AuthKind::Web,
                 token_hash: hash(&token),
                 subject: subject.to_string(),
                 email: email.map(str::to_string),
@@ -528,27 +472,10 @@ impl AuthService {
         Ok(token)
     }
 
-    /// 已登录的浏览器（有效的会话 cookie）：拿它的身份。给 `/auth/device/authorize` 跳过提供方用。
-    pub async fn web_identity(
-        &self,
-        headers: &HeaderMap,
-    ) -> Result<Option<(String, Option<String>)>, AuthError> {
-        let Some(cookie) = cookie_value(headers, SESSION_COOKIE) else {
-            return Ok(None);
-        };
-        let found = self
-            .repo
-            .find(AuthKind::Web, &hash(&cookie), self.now())
-            .await?;
-        Ok(found.map(|record| (record.subject, record.email)))
-    }
-
     /// 退出：吊销这个 cookie 对应的会话（没有或已失效也算成功）。
     pub async fn logout(&self, headers: &HeaderMap) -> Result<(), AuthError> {
         if let Some(cookie) = cookie_value(headers, SESSION_COOKIE) {
-            self.repo
-                .revoke_by_hash(AuthKind::Web, &hash(&cookie))
-                .await?;
+            self.repo.revoke_by_hash(&hash(&cookie)).await?;
         }
         Ok(())
     }
@@ -576,67 +503,6 @@ impl AuthService {
         expires.is_some_and(|expires| expires > now)
     }
 
-    // ------------------------------------------------------------ 设备登录
-
-    /// 登录成功后给设备发一次性授权码（两分钟、用一次）。
-    pub fn issue_code(&self, request: DeviceRequest, subject: &str, email: Option<&str>) -> String {
-        let now = self.now();
-        let code = random_token();
-        insert_bounded(
-            &self.codes,
-            code.clone(),
-            DeviceCode {
-                request,
-                subject: subject.to_string(),
-                email: email.map(str::to_string),
-                expires: now + CODE_TTL,
-            },
-            now,
-            |entry| entry.expires,
-        );
-        code
-    }
-
-    /// 授权码 + PKCE verifier 换设备令牌。**码用一次就作废**，不管成不成。
-    pub async fn redeem_code(
-        &self,
-        code: &str,
-        verifier: &str,
-        redirect_uri: &str,
-    ) -> Result<(String, AuthSessionRecord), AuthError> {
-        let now = self.now();
-        let entry = self.codes.lock().expect("授权码表").remove(code);
-        let Some(entry) = entry.filter(|entry| entry.expires > now) else {
-            return Err(AuthError::BadRequest(
-                "授权码无效或已过期，请重新登录".into(),
-            ));
-        };
-        if entry.request.redirect_uri != redirect_uri
-            || !constant_time_eq(
-                s256_challenge(verifier).as_bytes(),
-                entry.request.challenge.as_bytes(),
-            )
-        {
-            return Err(AuthError::BadRequest(
-                "授权码与 code_verifier / redirect_uri 对不上".into(),
-            ));
-        }
-        let token = format!("{DEVICE_PREFIX}{}", random_token());
-        let record = self
-            .repo
-            .create(NewAuthSession {
-                kind: AuthKind::Device,
-                token_hash: hash(&token),
-                subject: entry.subject,
-                email: entry.email,
-                label: entry.request.name,
-                now,
-                expires_at: Some(now + IDLE_TTL),
-            })
-            .await?;
-        Ok((token, record))
-    }
-
     // ------------------------------------------------------------ 清单与吊销
 
     pub async fn list(&self, current: Option<&str>) -> Result<Vec<AuthSessionView>, AuthError> {
@@ -646,10 +512,6 @@ impl AuthService {
             .map(|record| AuthSessionView {
                 current: current == Some(record.id.as_str()),
                 id: record.id,
-                kind: match record.kind {
-                    AuthKind::Web => AuthSessionKind::Web,
-                    AuthKind::Device => AuthSessionKind::Device,
-                },
                 label: record.label,
                 subject: record.subject,
                 email: record.email,
@@ -746,41 +608,6 @@ fn bearer(headers: &HeaderMap) -> Option<String> {
     (!token.is_empty()).then(|| token.to_string())
 }
 
-/// 设备登录回跳地址的白名单：`komo://auth/callback`（桌面端深链），或本机回环地址上的任意端口
-/// （`http://127.0.0.1:<port>/…`、`localhost`、`[::1]`；CLI 与桌面端的回环回跳）。不带账号、不带
-/// fragment。其余一律不认——否则登录完成的授权码会被送去别人手里。
-pub fn redirect_allowed(uri: &str) -> bool {
-    let Ok(url) = reqwest::Url::parse(uri) else {
-        return false;
-    };
-    if !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
-        return false;
-    }
-    match url.scheme() {
-        "komo" => {
-            url.host_str() == Some("auth") && url.path() == "/callback" && url.port().is_none()
-        }
-        "http" => {
-            matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
-                && url.port().is_some()
-        }
-        _ => false,
-    }
-}
-
-/// 把授权码（与客户端的 `state`）拼进回跳地址。
-pub fn redirect_with_code(redirect_uri: &str, code: &str, state: Option<&str>) -> Option<String> {
-    let mut url = reqwest::Url::parse(redirect_uri).ok()?;
-    {
-        let mut query = url.query_pairs_mut();
-        query.append_pair("code", code);
-        if let Some(state) = state {
-            query.append_pair("state", state);
-        }
-    }
-    Some(url.into())
-}
-
 /// 登录后跳回的路径：只认本站内的相对路径，别的一律回 `/`（防开放重定向）。
 pub fn safe_next(next: Option<&str>) -> String {
     match next {
@@ -809,7 +636,7 @@ pub async fn check(
     let Some(authed) = authed else {
         return Err(ApiFailure::new(
             ErrorCode::Unauthorized,
-            "需要登录：浏览器走 /auth/login，桌面端 / CLI 用设备令牌（Authorization: Bearer），机器上的命令行用 runtime/gateway.json 里的本机令牌",
+            "需要登录：浏览器走 /auth/login，在 Gateway 那台机器上用 komo gateway start 给的链接",
         ));
     };
     request.extensions_mut().insert(authed.credential.clone());
@@ -829,40 +656,6 @@ mod props;
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_loopback_and_the_deep_link_may_receive_a_device_code() {
-        for ok in [
-            "http://127.0.0.1:53211/callback",
-            "http://localhost:8765/cb",
-            "http://[::1]:9000/callback",
-            "komo://auth/callback",
-        ] {
-            assert!(redirect_allowed(ok), "{ok}");
-        }
-        for bad in [
-            "http://127.0.0.1/callback",
-            "https://127.0.0.1:53211/callback",
-            "http://evil.example.com:53211/callback",
-            "http://127.0.0.1.evil.com:80/callback",
-            "http://user@127.0.0.1:53211/callback",
-            "http://127.0.0.1:53211/callback#frag",
-            "komo://session/abc",
-            "komo://auth/other",
-            "javascript:alert(1)",
-            "not a url",
-        ] {
-            assert!(!redirect_allowed(bad), "{bad}");
-        }
-    }
-
-    #[test]
-    fn the_code_and_state_are_appended_to_the_redirect() {
-        let url = redirect_with_code("http://127.0.0.1:1234/callback", "c1", Some("s 1")).unwrap();
-        assert_eq!(url, "http://127.0.0.1:1234/callback?code=c1&state=s+1");
-        let url = redirect_with_code("komo://auth/callback", "c1", None).unwrap();
-        assert_eq!(url, "komo://auth/callback?code=c1");
-    }
 
     #[test]
     fn next_must_be_a_local_path() {
@@ -900,8 +693,8 @@ mod tests {
     }
 
     #[test]
-    fn the_device_token_hash_is_stable_and_not_the_token() {
-        let token = format!("{DEVICE_PREFIX}{}", random_token());
+    fn the_token_hash_is_stable_and_not_the_token() {
+        let token = random_token();
         assert_eq!(hash(&token), hash(&token));
         assert!(!hash(&token).contains(&token));
         assert_eq!(hash(&token).len(), 64);
@@ -956,16 +749,7 @@ mod tests {
         headers(&[("authorization", &format!("Bearer {token}"))])
     }
 
-    fn device_request(verifier: &str) -> DeviceRequest {
-        DeviceRequest {
-            challenge: s256_challenge(verifier),
-            redirect_uri: "http://127.0.0.1:5000/cb".into(),
-            state: Some("s".into()),
-            name: "桌面".into(),
-        }
-    }
-
-    /// 签发 → 查找：只认对的令牌与对的种类；库里没有令牌本身；清单里带名字与账号。
+    /// 签发 → 查找：只认对的令牌，而且只认放在 cookie 里的；库里没有令牌本身；清单里带名字与账号。
     #[tokio::test]
     async fn an_issued_web_session_is_found_by_its_token_and_only_as_a_cookie() {
         let f = fixture("local-token").await;
@@ -1015,7 +799,6 @@ mod tests {
         let list = f.auth.list(found.credential.session_id()).await.unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].label, "网页 · Chrome");
-        assert_eq!(list[0].kind, AuthSessionKind::Web);
         assert!(list[0].current);
         assert_eq!(list[0].expires_at, Some(f.clock.now() + IDLE_TTL));
         assert!(!format!("{list:?}").contains(&token), "清单里没有令牌");
@@ -1147,11 +930,10 @@ mod tests {
                 .await;
             assert!(same.unwrap().is_some(), "{method} 同源");
         }
-        // 设备令牌（Bearer）不被 CSRF 影响，不核对 Origin。
-        let (device, _) = redeem_device(&f).await;
+        // 本机令牌（Bearer）不被 CSRF 影响，不核对 Origin。
         assert!(
             f.auth
-                .authenticate(&bearer_header(&device), &Method::POST)
+                .authenticate(&bearer_header("t"), &Method::POST)
                 .await
                 .unwrap()
                 .is_some()
@@ -1171,129 +953,22 @@ mod tests {
         assert!(!f.auth.redeem_local_link(&late), "过期");
     }
 
-    async fn redeem_device(f: &Fixture) -> (String, AuthSessionRecord) {
-        let verifier = random_token();
-        let code = f
-            .auth
-            .issue_code(device_request(&verifier), "u-1", Some("me@example.com"));
-        f.auth
-            .redeem_code(&code, &verifier, "http://127.0.0.1:5000/cb")
-            .await
-            .unwrap()
-    }
-
-    /// 授权码：一次性、两分钟、PKCE 与 redirect_uri 都要对；换到的设备令牌用着就续，7 天没用就失效。
-    #[tokio::test]
-    async fn a_device_code_is_single_use_short_lived_and_bound_to_pkce_and_redirect() {
-        let f = fixture("t").await;
-        let redirect = "http://127.0.0.1:5000/cb";
-        let verifier = random_token();
-
-        let code = f.auth.issue_code(device_request(&verifier), "u-1", None);
-        let (token, record) = f
-            .auth
-            .redeem_code(&code, &verifier, redirect)
-            .await
-            .unwrap();
-        assert!(token.starts_with(DEVICE_PREFIX));
-        assert_eq!(
-            (record.label.as_str(), record.subject.as_str()),
-            ("桌面", "u-1")
-        );
-        assert_eq!(record.expires_at, Some(f.clock.now() + IDLE_TTL));
-        assert!(matches!(
-            f.auth.redeem_code(&code, &verifier, redirect).await,
-            Err(AuthError::BadRequest(_))
-        ));
-
-        // 错的 verifier、错的 redirect_uri、过期：都拒，而且码作废。
-        for (name, verifier_used, redirect_used, wait) in [
-            ("verifier", "x".repeat(43), redirect, 0),
-            ("redirect", verifier.clone(), "http://127.0.0.1:5001/cb", 0),
-            ("过期", verifier.clone(), redirect, 3),
-        ] {
-            let code = f.auth.issue_code(device_request(&verifier), "u-1", None);
-            f.clock.advance(SignedDuration::from_mins(wait));
-            assert!(
-                matches!(
-                    f.auth
-                        .redeem_code(&code, &verifier_used, redirect_used)
-                        .await,
-                    Err(AuthError::BadRequest(_))
-                ),
-                "{name}"
-            );
-            assert!(
-                matches!(
-                    f.auth.redeem_code(&code, &verifier, redirect).await,
-                    Err(AuthError::BadRequest(_))
-                ),
-                "{name}：码已作废"
-            );
-        }
-        assert!(matches!(
-            f.auth
-                .redeem_code("never-issued", &verifier, redirect)
-                .await,
-            Err(AuthError::BadRequest(_))
-        ));
-
-        // 设备令牌用着就一直有效，且不会要求重发 cookie。
-        for _ in 0..3 {
-            f.clock.advance(SignedDuration::from_hours(24 * 6));
-            assert!(
-                f.auth
-                    .authenticate(&bearer_header(&token), &Method::GET)
-                    .await
-                    .unwrap()
-                    .is_some()
-            );
-        }
-        let found = f
-            .auth
-            .authenticate(&bearer_header(&token), &Method::GET)
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(matches!(found.credential, Credential::Device { .. }));
-        assert!(found.reissue_cookie.is_none());
-        // 设备令牌放在 cookie 里不认。
-        assert!(
-            f.auth
-                .authenticate(&cookie(&token), &Method::GET)
-                .await
-                .unwrap()
-                .is_none()
-        );
-        // 超过 7 天没用：失效，清单里也没了。
-        f.clock.advance(SignedDuration::from_hours(24 * 8));
-        assert!(
-            f.auth
-                .authenticate(&bearer_header(&token), &Method::GET)
-                .await
-                .unwrap()
-                .is_none()
-        );
-        assert!(f.auth.list(None).await.unwrap().is_empty());
-    }
-
     /// 吊销：按 id、按退出；清单按最近使用排序；吊销了就认不出，再吊销答没有。
     #[tokio::test]
     async fn revoking_and_logging_out_end_a_session_and_the_list_orders_by_last_use() {
         let f = fixture("t").await;
         let web = f.auth.issue_web("u-1", None, "Firefox/130").await.unwrap();
         f.clock.advance(SignedDuration::from_mins(1));
-        let (device, device_record) = redeem_device(&f).await;
+        let other = f.auth.issue_web("u-1", None, "Chrome/130").await.unwrap();
         let list = f.auth.list(None).await.unwrap();
-        assert_eq!(list.len(), 2);
-        assert_eq!(list[0].kind, AuthSessionKind::Device, "后用的在前");
-        assert_eq!(list[1].label, "网页 · Firefox");
+        let labels: Vec<_> = list.iter().map(|row| row.label.as_str()).collect();
+        assert_eq!(labels, ["网页 · Chrome", "网页 · Firefox"], "后用的在前");
 
-        assert!(f.auth.revoke(&device_record.id).await.unwrap());
-        assert!(!f.auth.revoke(&device_record.id).await.unwrap());
+        assert!(f.auth.revoke(&list[0].id).await.unwrap());
+        assert!(!f.auth.revoke(&list[0].id).await.unwrap());
         assert!(
             f.auth
-                .authenticate(&bearer_header(&device), &Method::GET)
+                .authenticate(&cookie(&other), &Method::GET)
                 .await
                 .unwrap()
                 .is_none()
@@ -1341,12 +1016,7 @@ mod tests {
             .issue_web("u-1", Some("me@example.com"), "")
             .await
             .unwrap();
-        let verifier = random_token();
-        let code = first.issue_code(device_request(&verifier), "u-1", None);
-        let (device, _) = first
-            .redeem_code(&code, &verifier, "http://127.0.0.1:5000/cb")
-            .await
-            .unwrap();
+        let link = first.issue_local_link();
         drop(first);
 
         let second = make().await;
@@ -1357,21 +1027,9 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
-        assert!(
-            second
-                .authenticate(&bearer_header(&device), &Method::GET)
-                .await
-                .unwrap()
-                .is_some()
-        );
-        assert_eq!(second.list(None).await.unwrap().len(), 2);
-        // 内存里的临时状态（授权码、待完成的登录）不跟着走：重启后换不了。
-        assert!(
-            second
-                .redeem_code(&code, &verifier, "http://127.0.0.1:5000/cb")
-                .await
-                .is_err()
-        );
+        assert_eq!(second.list(None).await.unwrap().len(), 1);
+        // 内存里的临时状态（登录链接、待完成的登录）不跟着走：重启后换不了。
+        assert!(!second.redeem_local_link(&link));
     }
 
     /// 没配 `[auth.oidc]`：发起与回调都是 NotConfigured，cookie 不加 Secure。
@@ -1383,7 +1041,7 @@ mod tests {
         assert!(!f.auth.secure_cookies());
         assert!(f.auth.public_origins().is_empty());
         assert!(matches!(
-            f.auth.begin(Purpose::Web { next: "/".into() }, None).await,
+            f.auth.begin("/".into(), None).await,
             Err(AuthError::NotConfigured)
         ));
         assert!(matches!(

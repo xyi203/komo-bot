@@ -88,13 +88,13 @@ async fn without_a_login_the_api_is_closed_and_me_says_so() {
         .await
         .expect("请求");
     assert_eq!(forged.status(), 401);
-    let device = client()
+    let bearer = client()
         .get(format!("{base}/v1/sessions"))
-        .bearer_auth("komodev_forged")
+        .bearer_auth("forged")
         .send()
         .await
         .expect("请求");
-    assert_eq!(device.status(), 401);
+    assert_eq!(bearer.status(), 401);
 
     // /auth/me 不要登录，永远 200；没配 OIDC 就这么说。
     let me: serde_json::Value = client()
@@ -121,7 +121,7 @@ async fn without_a_login_the_api_is_closed_and_me_says_so() {
     assert_eq!(me["authenticated"], true);
     assert_eq!(me["credential"], "local");
 
-    // 没配 OIDC：发起登录是一张 404 页，设备登录同理。
+    // 没配 OIDC：发起登录是一张 404 页。
     let login = client()
         .get(format!("{base}/auth/login"))
         .send()
@@ -249,22 +249,18 @@ async fn with_serve_off_only_the_api_answers() {
 }
 
 /// 没配 `[auth.oidc]` 的本机（`docs/clients.md` §9）：本机令牌换一次性链接，浏览器打开就登录；
-/// 链接只能用一次；设备 / 网页凭据换不到链接，没凭据更换不到。
+/// 链接只能用一次；网页凭据换不到链接，没凭据更换不到。
 #[tokio::test]
 async fn the_local_token_mints_a_one_time_link_that_signs_a_browser_in() {
     let (gateway, _web) = start("").await;
     let base = gateway.base_url();
+    // `komo gateway start` 走的就是这条路：按发现文件找到它，换一条链接。
+    let found = komo_gateway::discovery::discover(&gateway.home)
+        .await
+        .expect("发现文件指着它");
     let mint = || async {
-        let response = client()
-            .post(format!("{base}/v1/auth/local-link"))
-            .bearer_auth(gateway.token())
-            .json(&serde_json::json!({}))
-            .send()
-            .await
-            .expect("请求");
-        assert_eq!(response.status(), 200);
-        let body: serde_json::Value = response.json().await.unwrap();
-        body["path"].as_str().unwrap().to_string()
+        let link = found.login_link().await.expect("换得到链接");
+        link.strip_prefix(base).expect("同一个地址").to_string()
     };
 
     let path = mint().await;

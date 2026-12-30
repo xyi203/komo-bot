@@ -1,11 +1,11 @@
 //! 网页里完成 MCP 的 OAuth（`POST /v1/mcp/{name}/oauth/start` → 浏览器授权 → `GET …/oauth/callback`）：
-//! 发起的 400 / 404 分支、state 单次使用、回调要求登录但不要求是发起的那条凭据（桌面端发起、浏览器收尾）、
+//! 发起的 400 / 404 分支、state 单次使用、回调要求登录但不要求是发起的那条凭据（手机 App 发起、浏览器收尾）、
 //! 没登录先去登录且不烧掉 state、错误页转义、成功后凭证落盘并重连。授权服务器是 `oauth_server.py`（带动态
 //! 注册与换 token）。
 
 use komo_gateway::service::test_support::harness::{DEFAULT_ENV, FakeLlm, Gw, Home, config_toml};
 use komo_kernel::types::digest::ContentHash;
-use komo_store::{AuthKind, NewAuthSession, TursoAuthRepo};
+use komo_store::{NewAuthSession, TursoAuthRepo};
 use serde_json::Value;
 
 use super::OAuthServer;
@@ -25,12 +25,11 @@ fn secure_block(port: u16) -> String {
     )
 }
 
-/// 直接在 `auth_sessions` 里放一条设备令牌（登录过程本身由 `tests/web/oidc.rs` 覆盖），返回令牌。
-async fn device_token(gw: &Gw, label: &str) -> String {
-    let token = format!("komodev_{label}_{}", komo_kernel::pkce::random_token());
+/// 直接在 `auth_sessions` 里放一条网页会话（登录过程本身由 `tests/web/oidc.rs` 覆盖），返回令牌。
+async fn web_session(gw: &Gw, label: &str) -> String {
+    let token = format!("{label}_{}", komo_kernel::pkce::random_token());
     TursoAuthRepo::new(gw.state().db.clone())
         .create(NewAuthSession {
-            kind: AuthKind::Device,
             token_hash: ContentHash::of_str(&token).as_str().to_string(),
             subject: "u-1".into(),
             email: None,
@@ -43,10 +42,23 @@ async fn device_token(gw: &Gw, label: &str) -> String {
     token
 }
 
-pub(super) async fn start_as(gw: &Gw, token: Option<&str>, name: &str) -> (u16, Value) {
-    let mut request =
-        reqwest::Client::new().post(format!("{}/v1/mcp/{name}/oauth/start", gw.base_url()));
-    request = request.bearer_auth(token.unwrap_or(&gw.state().token));
+/// 带上这条网页会话的 cookie（写请求还要同源的 `Origin`）；不给就用本机令牌。
+fn signed_in(
+    gw: &Gw,
+    session: Option<&str>,
+    request: reqwest::RequestBuilder,
+) -> reqwest::RequestBuilder {
+    match session {
+        Some(session) => request
+            .header("cookie", format!("komo_session={session}"))
+            .header("origin", gw.base_url()),
+        None => request.bearer_auth(&gw.state().token),
+    }
+}
+
+pub(super) async fn start_as(gw: &Gw, session: Option<&str>, name: &str) -> (u16, Value) {
+    let url = format!("{}/v1/mcp/{name}/oauth/start", gw.base_url());
+    let request = signed_in(gw, session, reqwest::Client::new().post(url));
     let response = request.send().await.unwrap();
     let status = response.status().as_u16();
     (status, response.json().await.unwrap_or(Value::Null))
@@ -54,7 +66,7 @@ pub(super) async fn start_as(gw: &Gw, token: Option<&str>, name: &str) -> (u16, 
 
 pub(super) async fn callback_as(
     gw: &Gw,
-    token: Option<&str>,
+    session: Option<&str>,
     name: &str,
     query: &[(&str, &str)],
 ) -> (u16, String) {
@@ -63,12 +75,8 @@ pub(super) async fn callback_as(
         query,
     )
     .unwrap();
-    let response = reqwest::Client::new()
-        .get(url)
-        .bearer_auth(token.unwrap_or(&gw.state().token))
-        .send()
-        .await
-        .unwrap();
+    let request = signed_in(gw, session, reqwest::Client::new().get(url));
+    let response = request.send().await.unwrap();
     (response.status().as_u16(), response.text().await.unwrap())
 }
 
@@ -85,7 +93,7 @@ pub(super) fn param(url: &str, name: &str) -> String {
 #[tokio::test]
 async fn starting_a_web_login_refuses_what_cannot_work() {
     let server = OAuthServer::start("tok-1");
-    // 没配公开地址：400，并指路 `komo auth mcp login`。
+    // 没配公开地址：400，说清缺什么。
     let home = Home::with_config(&config_toml(&secure_block(server.port)));
     let gw = home.start(FakeLlm::finisher("好")).await;
     let (status, body) = start_as(&gw, None, "secure").await;
@@ -94,7 +102,7 @@ async fn starting_a_web_login_refuses_what_cannot_work() {
         body["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("komo auth mcp login"),
+            .contains("config.toml"),
         "{body}"
     );
     gw.stop().await;
@@ -139,8 +147,8 @@ async fn a_web_login_started_on_one_device_completes_in_another_logged_in_browse
     assert!(!credentials.exists());
 
     // 发起：授权地址指向授权服务器，回调地址由公开地址拼成，带 PKCE 与 state。
-    let alice = device_token(&gw, "alice").await;
-    let bob = device_token(&gw, "bob").await;
+    let alice = web_session(&gw, "alice").await;
+    let bob = web_session(&gw, "bob").await;
     let (status, started) = start_as(&gw, Some(&alice), "secure").await;
     assert_eq!(status, 200, "{started}");
     let url = started["authorization_url"].as_str().unwrap().to_string();
@@ -203,7 +211,7 @@ async fn a_web_login_started_on_one_device_completes_in_another_logged_in_browse
     assert_eq!(status, 400, "state 已经被取走作废");
     assert!(!credentials.exists());
 
-    // 重新发起（alice = 桌面端的设备令牌）。浏览器还没登录：先跳去登录，回来的地址就是这个回调，
+    // 重新发起（alice = 发起的那个浏览器）。浏览器还没登录：先跳去登录，回来的地址就是这个回调，
     // 而且 state 不被烧掉——拿到授权地址的外人也就卡在这一步。
     let (_, started) = start_as(&gw, Some(&alice), "secure").await;
     let state = param(started["authorization_url"].as_str().unwrap(), "state");

@@ -6,14 +6,12 @@
 //! | `GET /auth/callback` | 不要 | 提供方回调：校验、核对名单、种会话 cookie、跳回网页 |
 //! | `POST /auth/logout` | 不要 | 吊销当前会话、清 cookie |
 //! | `GET /auth/me` | 不要 | 当前登录状态（永远 200），网页据此决定要不要跳登录 |
-//! | `GET /auth/device/authorize` | 不要 | 桌面端 / CLI 发起设备登录（浏览器里打开），完成后带一次性码跳回 |
-//! | `POST /auth/device/token` | 不要（码即凭据） | 一次性码 + PKCE verifier 换设备令牌 |
-//! | `POST /v1/auth/local-link` | 本机令牌 | 发一条一次性的本机登录链接（`komo web` 用） |
+//! | `POST /v1/auth/local-link` | 本机令牌 | 发一条一次性的本机登录链接（`komo gateway start` 用） |
 //! | `GET /auth/local?code=…[&next=/路径]` | 不要（码即凭据） | 核销链接、种会话 cookie、跳回网页 |
-//! | `GET /v1/auth/sessions` | 要 | 登录状态清单（网页会话与设备令牌） |
+//! | `GET /v1/auth/sessions` | 要 | 登录状态清单 |
 //! | `DELETE /v1/auth/sessions/{id}` | 要 | 吊销一条 |
 //!
-//! 浏览器直接打开的几条（login / callback / device/authorize）出错时回一张简单的 HTML 页，不回
+//! 浏览器直接打开的几条（login / callback）出错时回一张简单的 HTML 页，不回
 //! JSON：人看得懂比机器读得懂要紧。
 
 use axum::Json;
@@ -21,15 +19,11 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use komo_kernel::protocol::http::{
-    AuthMeResponse, AuthRevokeResponse, AuthSessionsResponse, DeviceTokenRequest,
-    DeviceTokenResponse, ErrorCode, LocalLinkResponse,
+    AuthMeResponse, AuthRevokeResponse, AuthSessionsResponse, ErrorCode, LocalLinkResponse,
 };
 use serde::Deserialize;
 
-use crate::auth::{
-    AuthError, Credential, DeviceRequest, LOCAL_SUBJECT, LOGIN_COOKIE, Purpose, redirect_allowed,
-    redirect_with_code, safe_next,
-};
+use crate::auth::{AuthError, Credential, LOCAL_SUBJECT, LOGIN_COOKIE, safe_next};
 use crate::http::Api;
 use crate::http::error::{ApiFailure, ApiResult};
 use crate::tailscale::TailscaleCaller;
@@ -40,24 +34,16 @@ pub struct LoginQuery {
     next: Option<String>,
 }
 
-/// `GET /auth/login`
+/// `GET /auth/login`：记下临时状态，种绑定浏览器的 cookie，跳去提供方（回调落在请求进来的那个公开地址）。
 pub async fn login(
     State(api): State<Api>,
     headers: HeaderMap,
     Query(query): Query<LoginQuery>,
 ) -> Response {
-    let purpose = Purpose::Web {
-        next: safe_next(query.next.as_deref()),
-    };
-    start(&api, &headers, purpose).await
-}
-
-/// 发起 OIDC：记下临时状态，种绑定浏览器的 cookie，跳去提供方（回调落在请求进来的那个公开地址）。
-async fn start(api: &Api, headers: &HeaderMap, purpose: Purpose) -> Response {
     let host = headers
         .get(header::HOST)
         .and_then(|value| value.to_str().ok());
-    match api.auth.begin(purpose, host).await {
+    match api.auth.begin(safe_next(query.next.as_deref()), host).await {
         Ok((url, state)) => {
             let mut response = redirect(&url);
             append_cookie(&mut response, &api.auth.login_cookie(&state));
@@ -100,7 +86,7 @@ pub async fn callback(
     let bound = cookie_value(&headers, LOGIN_COOKIE);
     let finished = api.auth.finish(state, bound.as_deref(), code).await;
     let mut response = match finished {
-        Ok((claims, Purpose::Web { next })) => {
+        Ok((claims, next)) => {
             let user_agent = headers
                 .get(header::USER_AGENT)
                 .and_then(|value| value.to_str().ok())
@@ -118,29 +104,11 @@ pub async fn callback(
                 Err(error) => error_page(&error),
             }
         }
-        Ok((claims, Purpose::Device(request))) => {
-            device_redirect(&api, request, &claims.subject, claims.email.as_deref())
-        }
         Err(error) => error_page(&error),
     };
     // 临时 cookie 用完即清，不管成败。
     append_cookie(&mut response, &api.auth.clear_login_cookie());
     response
-}
-
-/// 发码并跳回客户端。
-fn device_redirect(
-    api: &Api,
-    request: DeviceRequest,
-    subject: &str,
-    email: Option<&str>,
-) -> Response {
-    let (uri, state) = (request.redirect_uri.clone(), request.state.clone());
-    let code = api.auth.issue_code(request, subject, email);
-    match redirect_with_code(&uri, &code, state.as_deref()) {
-        Some(target) => redirect(&target),
-        None => page(StatusCode::BAD_REQUEST, "登录没有完成", "回跳地址不合法"),
-    }
 }
 
 /// `POST /auth/logout`
@@ -194,100 +162,8 @@ pub async fn me(
     Ok(response)
 }
 
-#[derive(Debug, Deserialize)]
-pub struct AuthorizeQuery {
-    code_challenge: Option<String>,
-    code_challenge_method: Option<String>,
-    redirect_uri: Option<String>,
-    state: Option<String>,
-    name: Option<String>,
-}
-
-/// `GET /auth/device/authorize`：客户端在系统浏览器里打开它。
-///
-/// 这个浏览器已经登录过（有效会话 cookie）就直接发码；否则走一遍 OIDC，回调里再发码。
-pub async fn device_authorize(
-    State(api): State<Api>,
-    headers: HeaderMap,
-    Query(query): Query<AuthorizeQuery>,
-) -> Response {
-    // 回跳地址必须先过白名单，**才**有任何一种形式的跳转——不能把码送去没校验过的地址。
-    let Some(redirect_uri) = query.redirect_uri.filter(|uri| redirect_allowed(uri)) else {
-        return page(
-            StatusCode::BAD_REQUEST,
-            "不能发起设备登录",
-            "redirect_uri 不在白名单里（只认 komo://auth/callback 与本机回环地址 http://127.0.0.1:端口/…）",
-        );
-    };
-    if query
-        .code_challenge_method
-        .as_deref()
-        .is_some_and(|method| method != "S256")
-    {
-        return page(
-            StatusCode::BAD_REQUEST,
-            "不能发起设备登录",
-            "只支持 code_challenge_method=S256",
-        );
-    }
-    let Some(challenge) = query.code_challenge.filter(|c| {
-        c.len() == 43
-            && c.chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
-    }) else {
-        return page(
-            StatusCode::BAD_REQUEST,
-            "不能发起设备登录",
-            "code_challenge 缺失或不是 S256（43 个 base64url 字符）",
-        );
-    };
-    let state = query.state.filter(|s| !s.is_empty() && s.len() <= 512);
-    let name = query
-        .name
-        .map(|name| name.trim().chars().take(60).collect::<String>())
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| "设备".to_string());
-    let request = DeviceRequest {
-        challenge,
-        redirect_uri,
-        state,
-        name,
-    };
-    match api.auth.web_identity(&headers).await {
-        Ok(Some((subject, email))) => device_redirect(&api, request, &subject, email.as_deref()),
-        Ok(None) => start(&api, &headers, Purpose::Device(request)).await,
-        Err(error) => error_page(&error),
-    }
-}
-
-/// `POST /auth/device/token`
-pub async fn device_token(
-    State(api): State<Api>,
-    Json(request): Json<DeviceTokenRequest>,
-) -> ApiResult<Response> {
-    let (token, record) = api
-        .auth
-        .redeem_code(&request.code, &request.code_verifier, &request.redirect_uri)
-        .await
-        .map_err(|error| match error {
-            // 码错了 / 过期 / 对不上都是 401：凭据（授权码）不成立。
-            AuthError::BadRequest(message) => ApiFailure::new(ErrorCode::Unauthorized, message),
-            other => api_failure(other),
-        })?;
-    let mut response = Json(DeviceTokenResponse {
-        token,
-        token_type: "Bearer".into(),
-        session_id: record.id,
-        subject: record.subject,
-        email: record.email,
-    })
-    .into_response();
-    no_store(&mut response);
-    Ok(response)
-}
-
-/// `POST /v1/auth/local-link`：只认本机令牌。设备令牌与网页会话不能再铸一条网页会话出来——
-/// 否则远程的设备凭据就能绕过 OIDC 名单，给任意浏览器开会话。
+/// `POST /v1/auth/local-link`：只认本机令牌。网页会话不能再铸一条网页会话出来——
+/// 否则远程的登录就能绕过 OIDC 名单，给任意浏览器开会话。
 pub async fn local_link(
     State(api): State<Api>,
     axum::Extension(credential): axum::Extension<Credential>,
@@ -313,7 +189,7 @@ pub struct LocalQuery {
     next: Option<String>,
 }
 
-/// `GET /auth/local?code=…`：浏览器打开 `komo web` 给的链接，换一个网页会话。
+/// `GET /auth/local?code=…`：浏览器打开 `komo gateway start` 给的链接，换一个网页会话。
 pub async fn local_login(
     State(api): State<Api>,
     headers: HeaderMap,
@@ -327,7 +203,7 @@ pub async fn local_login(
         return page(
             StatusCode::UNAUTHORIZED,
             "登录链接无效",
-            "这条链接已经用过或过期了（两分钟内有效）。在跑 Gateway 的机器上重新运行 komo web。",
+            "这条链接已经用过或过期了（两分钟内有效）。在跑 Gateway 的机器上重新运行 komo gateway start。",
         );
     }
     let user_agent = headers

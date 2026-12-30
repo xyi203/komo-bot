@@ -1,4 +1,4 @@
-//! Item 的评论日志与向用户提问（`komo item comment|answer`，`docs/lean.md` §7.2、§7.3、§7.5）。
+//! Item 的评论日志与向用户提问（`item.comment`，`docs/lean.md` §7.2、§7.3、§7.5）。
 //!
 //! 评论存在 `durable.db` 的 document 里，不在 `aux.db`：两处要求"同一次提交"——[`item_answer`] 写答复评论的
 //! 同时往提问的会话放唤醒输入；worker 交回时 report 评论与 `task.result` 同在一次提交。`aux.db` 与
@@ -289,7 +289,7 @@ pub struct Answered {
     pub repeated: bool,
 }
 
-/// `komo item comment` / 网页上的备注。`key` 相同不重复写。
+/// `item.comment` / 网页上的备注。`key` 相同不重复写。
 pub async fn item_note(
     core: &DurableCore,
     item: &str,
@@ -327,7 +327,7 @@ pub async fn item_note(
         .await
 }
 
-/// `komo item comment --ask`：记一条问题，登进"等你"。`Err(text)` 是被拒绝的原因（给模型看）。
+/// `item.ask`：记一条问题，登进"等你"。`Err(text)` 是被拒绝的原因（给模型看）。
 pub async fn item_ask(
     core: &DurableCore,
     who: &CliCaller,
@@ -357,7 +357,7 @@ pub async fn item_ask(
                 if let Some(open) = open_question_of(&notes).map(|stored| stored.note.id.clone()) {
                     if ask.replace.as_deref() != Some(open.as_str()) {
                         return Ok(Err(format!(
-                            "{item} 已有未答的 #{open}，先等答复或 komo item comment {item} --ask … --replace {open}"
+                            "{item} 已有未答的 #{open}，先等答复，或在 ask 里加 replace: \"{open}\" 换掉它"
                         )));
                     }
                     push(
@@ -379,7 +379,7 @@ pub async fn item_ask(
                         .retain(|entry| !(entry.item == item && entry.id == open));
                 } else if let Some(replace) = &ask.replace {
                     return Ok(Err(format!(
-                        "{item} 没有未答的 #{replace}：直接 komo item comment {item} --ask …"
+                        "{item} 没有未答的 #{replace}：去掉 replace 直接 ask"
                     )));
                 }
                 let mut stored = blank(Some(key));
@@ -423,7 +423,7 @@ pub(super) fn wake_text(
     )
 }
 
-/// `komo item answer` / 网页点选：写答复评论，并往提问的会话放 `item.answer`（同一次提交）。
+/// `POST /v1/matters/{id}/answer` / 网页点选：写答复评论，并往提问的会话放 `item.answer`（同一次提交）。
 /// `label` 是唤醒抬头里写的 Item（id 加标题）。`Err(text)` 是被拒绝的原因。
 pub async fn item_answer(
     core: &DurableCore,
@@ -450,7 +450,7 @@ pub async fn item_answer(
                     .cloned()
                 else {
                     return Ok(Err(format!(
-                        "{item} 没有问题 #{question}：komo item show {item} 看评论里的问题句柄"
+                        "{item} 没有问题 #{question}：看事项详情里评论的问题句柄"
                     )));
                 };
                 if let Some(done) = answer_of(&notes, &question) {
@@ -636,7 +636,7 @@ mod tests {
         .unwrap()
         .expect_err("同一个 Item 同时只有一个未答的问题");
         assert!(refused.contains("i-3 已有未答的 #q1"), "{refused}");
-        assert!(refused.contains("--replace q1"), "{refused}");
+        assert!(refused.contains(r#"replace: "q1""#), "{refused}");
 
         let open = open_asks(&*core.storage).await.unwrap();
         assert_eq!(open.len(), 1);

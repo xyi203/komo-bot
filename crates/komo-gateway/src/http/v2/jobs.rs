@@ -3,9 +3,7 @@
 use axum::extract::{Path, Query, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use komo_kernel::protocol::http::{
-    CommandReply, JobListQuery, JobListResponse, JobSummary, JobWaitRequest,
-};
+use komo_kernel::protocol::http::{JobListQuery, JobListResponse, JobSummary};
 
 use crate::http::Api;
 use crate::http::error::ApiResult;
@@ -14,15 +12,6 @@ pub fn routes() -> Router<Api> {
     Router::new()
         .route("/v1/bg", get(list))
         .route("/v1/bg/{handle}/stop", post(stop))
-        .route("/v1/bg/{handle}/wait", post(wait))
-}
-
-async fn wait(
-    State(api): State<Api>,
-    Path(handle): Path<String>,
-    Json(request): Json<JobWaitRequest>,
-) -> ApiResult<Json<CommandReply>> {
-    Ok(Json(api.state.app.jobs().wait(&handle, request).await?))
 }
 
 async fn stop(State(api): State<Api>, Path(handle): Path<String>) -> ApiResult<Json<JobSummary>> {

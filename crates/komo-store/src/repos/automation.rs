@@ -16,8 +16,7 @@
 //! [`migrate_schedules_into_automations`] 在 Gateway 启动时跑一次：把 `matters` 行上还留着的定时搬成
 //! 这张表的行（`id` 与 `item_id` 都沿用事项 id，所以 `cron_firings` 的历史不用改键），再清掉 `matters`
 //! 上那几列——所以它可重入，第二遍什么都不做，被去掉的 automation 也不会因为旧列复活。领域（area）
-//! 并进 automation：有定时的转成 automation（标准写进提示词），没有定时的留在原处，由
-//! `komo automation migrate-areas` 列出来给用户决定转 Item 还是丢弃。
+//! 并进 automation：有定时的转成 automation（标准写进提示词），没有定时的留在原处。
 
 use async_trait::async_trait;
 use jiff::Timestamp;

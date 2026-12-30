@@ -28,7 +28,7 @@ fn approx_tokens(text: &str) -> u32 {
 }
 
 /// Item 块：每个 Run 首条输入后附上的、只有事项组的 user 消息。不是记忆——记忆由模型
-/// 用 `komo memory recall` 主动查，不再自动注入。`items` 是此刻该带的事项（调用方已筛过状态、减去了本段已
+/// 用 `memory.recall` 主动查，不再自动注入。`items` 是此刻该带的事项（调用方已筛过状态、减去了本段已
 /// 展示的）；花 `item_tokens`，放不下的按更新时间从旧到新截掉。一条都没有返回空注入。
 pub fn render_items(items: &[Item], item_tokens: u32) -> Injection {
     let (item_lines, over) = fit_items(items, item_tokens);

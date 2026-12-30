@@ -12,7 +12,7 @@
 //! - **命令**：`/status`、`/bots`、`/pending`、`/resolve` `/abandon`（可带句柄，只有一条能答时省略）。
 //!
 //! 不做群聊、话题、图片——2026-11-13 删掉的那套渠道里这些都有，备用入口用不上（`docs/redesign.md` P17）。
-//! 唯一的按钮是问题卡（`komo item comment --ask`）的选项：点一个等同于 `komo item answer`。
+//! 唯一的按钮是问题卡（`item.ask`）的选项：点一个等同于 `POST /v1/matters/{id}/answer`。
 
 pub mod api;
 mod routes;
@@ -445,7 +445,7 @@ fn bot_list(agents: &AgentConfig) -> String {
         .join("\n")
 }
 
-/// 回复了一张问题卡：文字就是答复，等同于 `komo item answer`。
+/// 回复了一张问题卡：文字就是答复，等同于 `POST /v1/matters/{id}/answer`。
 async fn answer_card(
     state: &Arc<GatewayState>,
     update_id: i64,
@@ -468,7 +468,7 @@ async fn answer_card(
     }
 }
 
-/// 点了问题卡上的一个选项：等同于 `komo item answer`。只认操作者本人，别人点了不理也不回。
+/// 点了问题卡上的一个选项：等同于 `POST /v1/matters/{id}/answer`。只认操作者本人，别人点了不理也不回。
 async fn handle_callback(state: &Arc<GatewayState>, operator: i64, callback: CallbackQuery) {
     let Some(bot) = &state.telegram.bot else {
         return;

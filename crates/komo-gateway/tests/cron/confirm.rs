@@ -1,6 +1,6 @@
 //! 被点名的对外工具在无人值守的 Run 里直接拒绝（`docs/lean.md` 第二次修订 §2、D5）：Cron 触发的 Run
 //! 调一个声明为对外的 MCP 工具（`tests/mcp/server.py` 的 `bump`，每执行一次往计数文件写一行），
-//! 不执行、不挂确认卡，报错告诉模型先 `komo item ask`；有人值守的 Run 照常执行。
+//! 不执行、不挂确认卡，报错告诉模型先 `item.ask`；有人值守的 Run 照常执行。
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -91,7 +91,7 @@ async fn a_cron_run_is_refused_an_outward_mcp_call_and_told_to_ask_the_owner_fir
     assert!(
         results
             .iter()
-            .any(|text| text.contains("komo item comment")),
+            .any(|text| text.contains(r#"tools.item({ action: "ask""#)),
         "{results:?}"
     );
     assert!(

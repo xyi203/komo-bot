@@ -1,10 +1,10 @@
 //! 到点让出、转到后台的 codemode 脚本（`docs/codemode.md` §5）在 Gateway 这边：和转后台的 `bash`
 //! 命令同一套登记（`komo.monitors`，`script` 为真，`id` 取那次 codemode 调用的
-//! 工具任务 ID），所以 `komo bg stop`、停机、重启对账、`komo bg wait` 都认它。
+//! 工具任务 ID），所以 `task.stop`、停机、重启对账、`task.wait` 都认它。
 //!
 //! - 脚本的 JS 与在跑的子调用由 runtime 那边的 future（[`DetachedScript::run`]）接着跑，这里只等它
 //!   交回正文；
-//! - 停（`komo bg stop`）：登记已经写成 `ended{stopped}`，这里调 `stop` 让脚本收场，不再交回；
+//! - 停（`task.stop`）：登记已经写成 `ended{stopped}`，这里调 `stop` 让脚本收场，不再交回；
 //! - 停机：同样 `stop`，登记留着 `running` 给下一代；
 //! - 重启对账：JS 没法续跑，交回已执行的子调用清单（[`codemode::interrupted_after_yield`]）。
 

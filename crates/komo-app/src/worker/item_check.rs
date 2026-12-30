@@ -16,7 +16,7 @@ use crate::error::{OperationError, OperationResult};
 use crate::item_manager::failure;
 use crate::worker::Workers;
 
-/// `--item` 要是一个未结案的 Item（`komo worker start --item`）。
+/// `--item` 要是一个未结案的 Item（`task.start` 的 `item`）。
 pub(crate) async fn open_item(workers: &Workers, raw: &str) -> OperationResult<Item> {
     let id = ItemId::from_raw(raw.trim());
     let item = workers.base.items.get(&id).await.map_err(failure)?;
@@ -24,7 +24,7 @@ pub(crate) async fn open_item(workers: &Workers, raw: &str) -> OperationResult<I
         return Err(OperationError::new(
             ErrorCode::Conflict,
             format!(
-                "--item {id} 现在是 {}，已经结案：先 komo item set {id} --status in_progress 重开，或者去掉 --item",
+                "事项 {id} 现在是 {}，已经结案：先把状态改回 in_progress，或者不关联它",
                 item.status
             ),
         ));

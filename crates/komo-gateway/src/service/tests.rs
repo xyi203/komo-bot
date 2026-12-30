@@ -146,7 +146,7 @@ async fn the_same_request_key_with_other_content_is_a_conflict() {
 // ---------------------------------------------------------------- §7 没有 Policy
 
 /// **还留着的 `policy.toml` 报一句，但不读**（§7、D13）：一份"shell 一律要问"的旧规则表
-/// 放在数据目录里，命令照样直接跑；`komo config check` 说它可以删了，删掉之后不再说。
+/// 放在数据目录里，命令照样直接跑；配置校验说它可以删了，删掉之后不再说。
 #[tokio::test]
 async fn a_leftover_policy_file_is_reported_but_never_read() {
     use crate::service::test_support::harness::{FakeLlm, Home, call_round, text_round};
@@ -209,7 +209,7 @@ async fn a_leftover_policy_file_is_reported_but_never_read() {
 #[allow(dead_code)]
 fn unused(_: RequestKey) {}
 
-/// `komo session list` / TUI 列表那一列的标题：第一条消息的前 60 个字符，后来改不掉。
+/// `GET /v1/sessions` / TUI 列表那一列的标题：第一条消息的前 60 个字符，后来改不掉。
 ///
 /// 没有它，列表里每一行都是「（无标题）」——今晚一排 8 个会话全是这样，认不出哪个是哪个。
 #[tokio::test]
@@ -349,7 +349,7 @@ async fn edit_refuses_komo_s_own_state() {
 /// 回收——三句话对操作者意味着三件不同的事，所以 409 的正文要说得出是哪一种。
 ///
 /// Durable 版（W4a）：前一条停在 `gate` 工具上（旧版用"结果不明"的 waiting，新存储没有那种停等），这样
-/// `closing` 期间**手里还有活**；跑完之后由 reconcile / 后台补做推进到 `deleted`（判定，不是时钟）。
+/// `closing` 期间**手里还有活**；跑完之后由后台补做推进到 `deleted`（判定，不是时钟）。
 #[tokio::test]
 async fn a_logically_deleted_session_refuses_new_input_and_names_the_state() {
     use crate::service::test_support::Gate;
@@ -409,11 +409,9 @@ async fn a_logically_deleted_session_refuses_new_input_and_names_the_state() {
         "closing 只是不收新活，手里的活要跑完"
     );
 
-    // 活做完了：reconcile（或后台补做，谁先到）把 `closing` 推进到 `deleted`。
-    let (code, body) = gateway
-        .post_json("/v1/reconcile", serde_json::json!({}))
-        .await;
-    assert_eq!(code, 200, "{body}");
+    // 活做完了：后台那一圈把 `closing` 推进到 `deleted`，这里替它走一步。
+    let core = gateway.state().core().unwrap();
+    core.finish_closing().await.unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
         let (_, body) = gateway.get_json(&format!("/v1/sessions/{session}")).await;
@@ -778,7 +776,7 @@ async fn a_failed_run_reports_why() {
     assert!(reason.contains("额度用完了"), "{reason}");
 }
 
-/// 被删掉的东西（`delegate` / `dispatch` / `follow` 工具、审批式的 `y`）没有踪影。
+/// 被删掉的东西（`delegate` / `dispatch` / `follow` 这些工具、审批式的 `y`）没有踪影。
 ///
 /// - `the_catalog_has_none_of_the_retired_names`：读的是 `tool_names()`（`ToolExecutor` 目录）；
 /// - `a_bare_yes_with_nothing_pending_is_just_a_message`：`y` / `n` 走普通消息那条路；"有介入挂着时 `y`
@@ -795,7 +793,6 @@ mod retired {
             "delegate",
             "dispatch",
             "follow",
-            "task",
             "monitor",
             "monitor_stop",
             "komo",
@@ -1099,7 +1096,7 @@ mod submit {
     }
 }
 
-/// 从 Web 改模型配置（§3）：读 → 建 provider（key 只进 .env）→ 挂模型 → 改默认，每一步都
+/// 从 Web 改模型配置（§3）：读 → 建 provider（key 加密存下）→ 挂模型 → 去掉模型 → 删 provider，每一步都
 /// 热装上；旧版本 409、校验不过 422 且文件不动、还在用的不让删。
 #[tokio::test]
 async fn model_settings_are_edited_through_the_gateway_and_reloaded() {
@@ -1145,25 +1142,24 @@ async fn model_settings_are_edited_through_the_gateway_and_reloaded() {
     );
     assert!(!config_file().contains("sk-web-secret"));
 
+    let put_models = async |version: &str, models: serde_json::Value| {
+        gateway
+            .request(
+                reqwest::Method::PUT,
+                "/v1/config/model-providers/proxy",
+                Some(serde_json::json!({
+                    "version": version, "base_url": "https://proxy.example.com/v1",
+                    "api_backend": "responses", "env_key": "PROXY_API_KEY", "models": models
+                })),
+            )
+            .await
+    };
     // 拿着旧版本再写：409，什么都不动。
-    let (status, body) = gateway
-        .request(
-            reqwest::Method::PUT,
-            "/v1/config/models/fast",
-            Some(serde_json::json!({ "version": v1, "provider": "proxy", "model": "m-fast" })),
-        )
-        .await;
+    let fast = serde_json::json!([{ "alias": "fast", "model": "m-fast", "name": "Fast" }]);
+    let (status, body) = put_models(&v1, fast.clone()).await;
     assert_eq!(status, 409, "{body}");
 
-    let (status, body) = gateway
-        .request(
-            reqwest::Method::PUT,
-            "/v1/config/models/fast",
-            Some(serde_json::json!({
-                "version": after.version, "provider": "proxy", "model": "m-fast", "name": "Fast"
-            })),
-        )
-        .await;
+    let (status, body) = put_models(&after.version, fast.clone()).await;
     assert_eq!(status, 200, "{body}");
     let after = edit(&body).models;
     let (_, menu) = gateway.get("/v1/models").await;
@@ -1171,43 +1167,29 @@ async fn model_settings_are_edited_through_the_gateway_and_reloaded() {
 
     // 校验不过：422，文件一个字节不动。
     let before = config_file();
-    let (status, body) = gateway
-        .request(
-            reqwest::Method::PUT,
-            "/v1/config/models/fast",
-            Some(serde_json::json!({
-                "version": after.version, "provider": "proxy", "model": "m-fast", "effort": "ultra"
-            })),
-        )
-        .await;
+    let bad = serde_json::json!([{ "alias": "fast", "model": "m-fast", "effort": "ultra" }]);
+    let (status, body) = put_models(&after.version, bad).await;
     assert_eq!(status, 422, "{body}");
     assert_eq!(config_file(), before);
 
-    // 还在被 bot 用的模型不让删；没人用的可以删。
-    let (status, body) = gateway
-        .request(
-            reqwest::Method::DELETE,
-            "/v1/config/model-providers/proxy",
-            Some(serde_json::json!({ "version": after.version })),
-        )
-        .await;
+    // 还挂着模型的提供商不让删；目录里去掉的模型随这次写一起删掉。
+    let delete = async |version: &str| {
+        gateway
+            .request(
+                reqwest::Method::DELETE,
+                "/v1/config/model-providers/proxy",
+                Some(serde_json::json!({ "version": version })),
+            )
+            .await
+    };
+    let (status, body) = delete(&after.version).await;
     assert_eq!(status, 409, "{body}");
-    let (status, body) = gateway
-        .request(
-            reqwest::Method::DELETE,
-            "/v1/config/models/main",
-            Some(serde_json::json!({ "version": after.version })),
-        )
-        .await;
-    assert_eq!(status, 409, "bot 在用的模型不让删：{body}");
-    let (status, body) = gateway
-        .request(
-            reqwest::Method::DELETE,
-            "/v1/config/models/fast",
-            Some(serde_json::json!({ "version": after.version })),
-        )
-        .await;
+    let (status, body) = put_models(&after.version, serde_json::json!([])).await;
     assert_eq!(status, 200, "没人用的模型可以删：{body}");
+    let after = edit(&body).models;
+    assert!(after.models.iter().all(|m| m.alias != "fast"));
+    let (status, body) = delete(&after.version).await;
+    assert_eq!(status, 200, "{body}");
 }
 
 /// 常用设置与环境变量：改一项热装上、白名单外 404；变量加密存下，列表与响应里没有任何值，

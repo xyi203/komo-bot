@@ -4,7 +4,7 @@
 //! 放在记忆这个测试二进制里：用的是同一套带记忆、带多个 Agent 的配置，少链接一个二进制。
 
 use komo_kernel::test_support::ScriptedLlm;
-use komo_kernel::types::ids::{RunId, SessionId};
+use komo_kernel::types::ids::{ItemId, RunId, SessionId};
 use serde_json::{Value, json};
 
 use super::{Scripted, a_run, text_round, wait_for_terminal};
@@ -236,7 +236,7 @@ async fn a_run_without_user_words_can_progress_but_not_commit() {
         )
         .await;
     assert_eq!(status, 400, "{body}");
-    assert!(message_of(&body).contains("--checked"), "{body}");
+    assert!(message_of(&body).contains("checked:"), "{body}");
     let done = post(
         &gateway,
         &format!("/v1/matters/{id}/done"),
@@ -327,16 +327,14 @@ async fn notes_are_logged_and_an_ask_from_a_finished_run_is_refused() {
 
     // 提问只能在它所属的、还活着的那一轮里：这一轮已经跑完了，被拒。提问 → needs_you → 答复回 in_progress
     // 的整条路在 `activity::an_ask_moves_an_item_through_needs_you_and_back`（那里有一轮卡住的 Run）。
-    let (status, body) = gateway
-        .post_json(
-            &format!("/v1/matters/{id}/ask"),
-            in_run(
-                json!({"question": "要回滚吗？", "options": ["A. 回滚", "B. 再观察"], "request_key": "cli:3"}),
-                &session,
-                &run,
-            ),
-        )
-        .await;
+    let request = in_run(
+        json!({"question": "要回滚吗？", "options": ["A. 回滚", "B. 再观察"], "request_key": "cli:3"}),
+        &session,
+        &run,
+    );
+    let request = serde_json::from_value(request).unwrap();
+    let items = gateway.state().item_ops();
+    let (status, body) = outcome(items.ask(ItemId::from_raw(&id), request).await);
     assert_eq!(status, 409, "{body}");
     assert!(body.to_string().contains("Run 已结束"), "{body}");
     let shown = gateway.get_json(&format!("/v1/matters/{id}")).await.1;

@@ -2,8 +2,7 @@
 # 从 GitHub release 装上 komo（darwin / linux 的 arm64 与 amd64）。
 #
 # 资产名（komo-<os>-<arch>.tar.gz）与校验和文件（SHA256SUMS）由
-# .github/workflows/release.yml 产出，`komo update` 认的是同一套——
-# 这里、那里、还有 crates/komo/src/update.rs 三处必须一致。
+# .github/workflows/release.yml 产出，两处必须一致。升级也是再跑一遍这个脚本，然后 `komo gateway restart`。
 
 set -euo pipefail
 
@@ -96,7 +95,7 @@ require_cmd() {
 require_cmd curl
 require_cmd tar
 
-# 与 release.yml 的矩阵一一对应；`komo update` 里那份映射在 update.rs。
+# 与 release.yml 的矩阵一一对应。
 detect_platform() {
     local os
     local arch
@@ -263,4 +262,4 @@ if [[ ":$PATH:" != *":${INSTALL_DIR}:"* ]]; then
     warn "${INSTALL_DIR} 不在 PATH 里，先把下面这行加进 shell 配置（~/.zshrc 或 ~/.bashrc），再开一个新终端："
     printf '  export PATH="%s:$PATH"\n' "$INSTALL_DIR"
 fi
-info "下一步：运行 komo，会打开网页，选模型服务、填 API key 就能开始聊。"
+info "下一步：运行 komo gateway start，打开它给的链接，选模型服务、填 API key 就能开始聊。升级的话运行 komo gateway restart。"

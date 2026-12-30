@@ -10,7 +10,7 @@ import type { SessionId } from "./SessionId";
  */
 export type MemoryRecallRequest = { query: string, limit?: number, session?: SessionId, run?: RunId, 
 /**
- * 操作者按某个 bot 查：只看这个 bot 自己召回得到的作用域（与它在 Run 里 `komo memory recall` 看到的
+ * 操作者按某个 bot 查：只看这个 bot 自己召回得到的作用域（与它在 Run 里 `memory.recall` 看到的
  * 一样）。不给 = 操作者看全部作用域。与 `session` / `run` 互斥（在 Run 里 bot 由会话决定）。
  */
 agent?: string, };

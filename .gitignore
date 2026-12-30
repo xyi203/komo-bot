@@ -28,7 +28,5 @@ build/
 # 本机运行目录，不提交生成内容
 /.komo/
 
-# Electron 打包产物
-/apps/desktop/release/
 # proptest 失败时落的种子；反例另写成具名测试（docs/invariants.md）
 proptest-regressions/

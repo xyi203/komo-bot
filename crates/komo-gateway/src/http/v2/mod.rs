@@ -10,14 +10,13 @@
 //! | `tree` | tree / navigate / fork / context-edit / label / name / compact | W2a |
 //! | `runs` | run detail / cancel | W2a |
 //! | `events` | 事件 JSON 分页与 SSE | W2b |
-//! | `interventions` | 待处理清单、详情、答复、reconcile | W4a |
+//! | `interventions` | 待处理清单、详情、答复 | W4a |
 //! | `export` | `GET /v1/sessions/{id}/export` | W4c |
-//! | `jobs` | `/v1/bg`（后台作业清单、停、等） | S4 |
-//! | `tasks` | `GET /v1/tasks`（任务清单，只读投影）、`POST /v1/tasks`（派 worker）、`POST /v1/tasks/{h}/inputs`、`GET /v1/tasks/{h}`（进度） | T1、S4b |
-//! | `automations` | `komo automation`：一次性（定时唤醒）与重复（Cron）的 create / list / show / remove / run / runs | S4c |
-//! | `items` | `komo item comment|answer`（Item 的评论日志、向用户提问与答复） | 5c |
+//! | `jobs` | `/v1/bg`（后台作业清单、停） | S4 |
+//! | `automations` | `/v1/automations`：一次性（定时唤醒）与重复（Cron）的 create / list / show / remove / run / runs | S4c |
+//! | `items` | Item 的评论日志与用户的答复 | 5c |
 //! | `changes` | 每轮改了哪些文件与逐文件对比（只活在进程里） | — |
-//! | `bot_messages` | `komo bot send|reply|inbox|list`、bot 面板的往来、事项换负责人（`docs/redesign-bots.md` §3、§4） | — |
+//! | `bot_messages` | bot 面板的往来、事项换负责人（`docs/redesign-bots.md` §3、§4） | — |
 
 pub mod automations;
 pub mod background;
@@ -31,7 +30,6 @@ pub mod jobs;
 pub mod look_around;
 pub mod runs;
 pub mod sessions;
-pub mod tasks;
 pub mod tree;
 pub mod usage;
 
@@ -53,7 +51,6 @@ pub fn routes() -> Router<Api> {
         .merge(interventions::routes())
         .merge(export::routes())
         .merge(jobs::routes())
-        .merge(tasks::routes())
         .merge(automations::routes())
         .merge(items::routes())
         .merge(look_around::routes())

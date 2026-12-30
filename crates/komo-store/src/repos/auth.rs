@@ -1,7 +1,7 @@
-//! 登录状态仓储（`docs/redesign.md` §2.9）：网页会话 cookie 与设备令牌，落在 `aux.db` 的
+//! 登录状态仓储（`docs/redesign.md` §2.9）：网页会话 cookie，落在 `aux.db` 的
 //! `auth_sessions`。
 //!
-//! 只认**令牌的哈希**：Gateway 签发时算一次 SHA-256 交进来，之后每次请求拿 cookie / Bearer 重算
+//! 只认**令牌的哈希**：Gateway 签发时算一次 SHA-256 交进来，之后每次请求拿 cookie 重算
 //! 再查。表里没有明文，库文件被读走也换不出登录状态。列表与吊销用 `id`（UUIDv7，与令牌无关）。
 //!
 //! 过期是读时判的：[`TursoAuthRepo::find`] 对过期的行答 `None`，不顺手删（读不抢写锁）；清理走
@@ -14,37 +14,13 @@ use komo_kernel::types::ids::uuid_v7_at;
 use crate::db::{BoxFuture, Db, from_ts, from_ts_opt, map_toasty, to_ts, to_ts_opt};
 use crate::models::AuthSessionRow;
 
-/// 登录状态的种类。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AuthKind {
-    /// 浏览器的会话 cookie。
-    Web,
-    /// 桌面端 / CLI 的设备令牌（Bearer）。
-    Device,
-}
-
-impl AuthKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            AuthKind::Web => "web",
-            AuthKind::Device => "device",
-        }
-    }
-
-    fn parse(raw: &str) -> Option<AuthKind> {
-        match raw {
-            "web" => Some(AuthKind::Web),
-            "device" => Some(AuthKind::Device),
-            _ => None,
-        }
-    }
-}
+/// 只剩浏览器会话这一种；旧库里的 `device` 行（已去掉的设备令牌）读不出来，也就登录不了。
+const WEB: &str = "web";
 
 /// 一条登录状态（不含令牌，也不含哈希）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthSessionRecord {
     pub id: String,
-    pub kind: AuthKind,
     pub subject: String,
     pub email: Option<String>,
     pub label: String,
@@ -57,7 +33,6 @@ pub struct AuthSessionRecord {
 /// 新建一条要的东西。
 #[derive(Debug, Clone)]
 pub struct NewAuthSession {
-    pub kind: AuthKind,
     /// 令牌的 SHA-256 十六进制。
     pub token_hash: String,
     pub subject: String,
@@ -87,7 +62,7 @@ impl TursoAuthRepo {
                 Box::pin(async move {
                     toasty::create!(AuthSessionRow {
                         id: id.clone(),
-                        kind: new.kind.as_str(),
+                        kind: WEB,
                         token_hash: new.token_hash.clone(),
                         subject: new.subject.clone(),
                         email: new.email.clone(),
@@ -101,7 +76,6 @@ impl TursoAuthRepo {
                     .map_err(map_toasty)?;
                     Ok(AuthSessionRecord {
                         id,
-                        kind: new.kind,
                         subject: new.subject,
                         email: new.email,
                         label: new.label,
@@ -114,10 +88,9 @@ impl TursoAuthRepo {
             .await
     }
 
-    /// 按令牌哈希找一条**没过期、种类对得上**的。
+    /// 按令牌哈希找一条没过期的。
     pub async fn find(
         &self,
-        kind: AuthKind,
         token_hash: &str,
         now: Timestamp,
     ) -> Result<Option<AuthSessionRecord>, StoreError> {
@@ -137,7 +110,7 @@ impl TursoAuthRepo {
                     Ok(rows
                         .iter()
                         .filter_map(record_of)
-                        .find(|record| record.kind == kind && !expired(record, now)))
+                        .find(|record| !expired(record, now)))
                 }) as BoxFuture<'_, Result<Option<AuthSessionRecord>, StoreError>>
             })
             .await
@@ -221,11 +194,7 @@ impl TursoAuthRepo {
     }
 
     /// 吊销令牌哈希对应的那条（退出登录用）。
-    pub async fn revoke_by_hash(
-        &self,
-        kind: AuthKind,
-        token_hash: &str,
-    ) -> Result<bool, StoreError> {
+    pub async fn revoke_by_hash(&self, token_hash: &str) -> Result<bool, StoreError> {
         let token_hash = token_hash.to_string();
         self.db
             .with_write_retry(move |ex| {
@@ -241,7 +210,7 @@ impl TursoAuthRepo {
                     .map_err(map_toasty)?;
                     let mut any = false;
                     for row in rows {
-                        if AuthKind::parse(&row.kind) == Some(kind) {
+                        if row.kind == WEB {
                             row.delete().exec(ex).await.map_err(map_toasty)?;
                             any = true;
                         }
@@ -277,11 +246,9 @@ fn expired(record: &AuthSessionRecord, now: Timestamp) -> bool {
     record.expires_at.is_some_and(|at| at <= now)
 }
 
-/// 读不出种类的行（别的版本写的）跳过，不让它把整张清单带走。
 fn record_of(row: &AuthSessionRow) -> Option<AuthSessionRecord> {
-    Some(AuthSessionRecord {
+    (row.kind == WEB).then(|| AuthSessionRecord {
         id: row.id.clone(),
-        kind: AuthKind::parse(&row.kind)?,
         subject: row.subject.clone(),
         email: row.email.clone(),
         label: row.label.clone(),
@@ -298,9 +265,12 @@ mod tests {
 
     const T0: Timestamp = jiff::Timestamp::constant(1793520000, 0) /* 2026-11-01T08:00:00Z */;
 
-    fn new(kind: AuthKind, hash: &str, expires: Option<Timestamp>) -> NewAuthSession {
+    fn days(n: i64) -> SignedDuration {
+        SignedDuration::from_hours(24 * n)
+    }
+
+    fn new(hash: &str, expires: Option<Timestamp>) -> NewAuthSession {
         NewAuthSession {
-            kind,
             token_hash: hash.into(),
             subject: "u-1".into(),
             email: None,
@@ -310,159 +280,88 @@ mod tests {
         }
     }
 
-    /// 找：哈希对得上且种类对得上才算；`expires_at` 正好等于现在就是过期（边界取过期）；
-    /// 续期只往后推；吊销的 id 再续期什么也不做。
+    /// `expires_at` 正好等于现在就是过期；续期只往后推；吊销的 id 再续期什么也不做。
     #[tokio::test]
-    async fn find_is_scoped_by_kind_and_expiry_and_touch_only_moves_forward() {
-        let db = Db::open_memory().await.unwrap();
-        let repo = TursoAuthRepo::new(db);
-        let web = repo
-            .create(new(
-                AuthKind::Web,
-                "h-web",
-                Some(T0 + SignedDuration::from_hours(24 * 30)),
-            ))
-            .await
-            .unwrap();
-        let device = repo
-            .create(new(AuthKind::Device, "h-dev", None))
-            .await
-            .unwrap();
+    async fn find_stops_at_expiry_and_touch_only_moves_forward() {
+        let repo = TursoAuthRepo::new(Db::open_memory().await.unwrap());
+        let edge = T0 + days(30);
+        let web = repo.create(new("h-web", Some(edge))).await.unwrap();
 
+        let find = async |hash: &str, now| repo.find(hash, now).await.unwrap();
+        assert!(find("h-web", T0).await.is_some());
+        assert!(find("nope", T0).await.is_none());
         assert!(
-            repo.find(AuthKind::Web, "h-web", T0)
+            find("h-web", edge - SignedDuration::from_secs(1))
                 .await
-                .unwrap()
                 .is_some()
         );
-        assert!(
-            repo.find(AuthKind::Device, "h-web", T0)
-                .await
-                .unwrap()
-                .is_none(),
-            "种类不符"
-        );
-        assert!(
-            repo.find(AuthKind::Web, "nope", T0)
-                .await
-                .unwrap()
-                .is_none()
-        );
-        let edge = T0 + SignedDuration::from_hours(24 * 30);
-        assert!(
-            repo.find(AuthKind::Web, "h-web", edge - SignedDuration::from_secs(1))
-                .await
-                .unwrap()
-                .is_some()
-        );
-        assert!(
-            repo.find(AuthKind::Web, "h-web", edge)
-                .await
-                .unwrap()
-                .is_none(),
-            "到点即过期"
-        );
-        assert!(
-            repo.find(
-                AuthKind::Device,
-                "h-dev",
-                T0 + SignedDuration::from_hours(24 * 9999)
-            )
-            .await
-            .unwrap()
-            .is_some()
-        );
+        assert!(find("h-web", edge).await.is_none(), "到点即过期");
 
-        // 续期：给了新的过期时间才动它；不给只记使用时刻。
+        // 给了新的过期时间才动它；不给只记使用时刻。
         let later = T0 + SignedDuration::from_hours(1);
         repo.touch(&web.id, later, None).await.unwrap();
-        let record = repo
-            .find(AuthKind::Web, "h-web", later)
-            .await
-            .unwrap()
-            .unwrap();
+        let record = find("h-web", later).await.unwrap();
         assert_eq!(record.last_used_at, later);
-        assert_eq!(
-            record.expires_at,
-            Some(T0 + SignedDuration::from_hours(24 * 30))
-        );
-        repo.touch(
-            &web.id,
-            later,
-            Some(later + SignedDuration::from_hours(24 * 30)),
-        )
+        assert_eq!(record.expires_at, Some(edge));
+        repo.touch(&web.id, later, Some(later + days(30)))
+            .await
+            .unwrap();
+        let record = find("h-web", later).await.unwrap();
+        assert_eq!(record.expires_at, Some(later + days(30)));
+
+        assert!(repo.revoke_by_hash("h-web").await.unwrap());
+        assert!(!repo.revoke_by_hash("h-web").await.unwrap());
+        repo.touch(&web.id, later, Some(later)).await.unwrap();
+        assert!(find("h-web", later).await.is_none());
+
+        let other = repo.create(new("h-2", None)).await.unwrap();
+        assert!(repo.revoke(&other.id).await.unwrap());
+        assert!(!repo.revoke(&other.id).await.unwrap());
+    }
+
+    /// 以前给桌面 App / 命令行签发、不过期的设备令牌：升级后认不出，清单里也没有。
+    #[tokio::test]
+    async fn a_device_row_from_an_older_version_no_longer_signs_in() {
+        let db = Db::open_memory().await.unwrap();
+        let repo = TursoAuthRepo::new(db.clone());
+        let row = repo.create(new("h-dev", None)).await.unwrap();
+        db.with_write_retry(move |ex| {
+            let id = row.id.clone();
+            Box::pin(async move {
+                let mut row = AuthSessionRow::filter_by_id(&id)
+                    .first()
+                    .exec(ex)
+                    .await
+                    .map_err(map_toasty)?
+                    .expect("刚建的那条");
+                row.update()
+                    .kind("device")
+                    .exec(ex)
+                    .await
+                    .map_err(map_toasty)
+            }) as BoxFuture<'_, Result<(), StoreError>>
+        })
         .await
         .unwrap();
-        let record = repo
-            .find(AuthKind::Web, "h-web", later)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            record.expires_at,
-            Some(later + SignedDuration::from_hours(24 * 30))
-        );
-        // 设备令牌没有过期时间，带不带 `expires_at` 以外都不会凭空长出一个。
-        repo.touch(&device.id, later, None).await.unwrap();
-        assert_eq!(
-            repo.find(AuthKind::Device, "h-dev", later)
-                .await
-                .unwrap()
-                .unwrap()
-                .expires_at,
-            None
-        );
-
-        // 按哈希吊销只动同种类的；吊销之后续期是空操作。
-        assert!(
-            !repo
-                .revoke_by_hash(AuthKind::Device, "h-web")
-                .await
-                .unwrap()
-        );
-        assert!(repo.revoke_by_hash(AuthKind::Web, "h-web").await.unwrap());
-        assert!(!repo.revoke_by_hash(AuthKind::Web, "h-web").await.unwrap());
-        repo.touch(&web.id, later, Some(later)).await.unwrap();
-        assert!(
-            repo.find(AuthKind::Web, "h-web", later)
-                .await
-                .unwrap()
-                .is_none()
-        );
-        assert!(repo.revoke(&device.id).await.unwrap());
-        assert!(!repo.revoke(&device.id).await.unwrap());
+        assert!(repo.find("h-dev", T0).await.unwrap().is_none());
+        assert!(repo.list(T0).await.unwrap().is_empty());
     }
 
     /// 清过期：到点的删、没到点与不过期的留；清单不含过期的。
     #[tokio::test]
     async fn purge_removes_only_what_has_expired() {
-        let db = Db::open_memory().await.unwrap();
-        let repo = TursoAuthRepo::new(db);
-        repo.create(new(
-            AuthKind::Web,
-            "a",
-            Some(T0 + SignedDuration::from_hours(24)),
-        ))
-        .await
-        .unwrap();
-        repo.create(new(
-            AuthKind::Web,
-            "b",
-            Some(T0 + SignedDuration::from_hours(24 * 3)),
-        ))
-        .await
-        .unwrap();
-        repo.create(new(AuthKind::Device, "c", None)).await.unwrap();
-        let now = T0 + SignedDuration::from_hours(24 * 2);
+        let repo = TursoAuthRepo::new(Db::open_memory().await.unwrap());
+        for (hash, expires) in [
+            ("a", Some(T0 + days(1))),
+            ("b", Some(T0 + days(3))),
+            ("c", None),
+        ] {
+            repo.create(new(hash, expires)).await.unwrap();
+        }
+        let now = T0 + days(2);
         assert_eq!(repo.list(now).await.unwrap().len(), 2, "清单不含过期的");
         assert_eq!(repo.purge_expired(now).await.unwrap(), 1);
         assert_eq!(repo.purge_expired(now).await.unwrap(), 0);
-        assert_eq!(
-            repo.list(T0 + SignedDuration::from_hours(24 * 4))
-                .await
-                .unwrap()
-                .len(),
-            1
-        );
+        assert_eq!(repo.list(T0 + days(4)).await.unwrap().len(), 1);
     }
 }

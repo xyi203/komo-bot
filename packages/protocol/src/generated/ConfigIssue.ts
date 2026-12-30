@@ -3,6 +3,6 @@ import type { IssueSeverity } from "./IssueSeverity";
 import type { KeyPath } from "./KeyPath";
 
 /**
- * 配置校验的一条问题。`komo config check` 与重载共用同一套校验（§11.2）。
+ * 配置校验的一条问题。校验接口与重载共用同一套（§11.2）。
  */
 export type ConfigIssue = { key: KeyPath, severity: IssueSeverity, message: string, };

@@ -3,9 +3,9 @@
 //! 这里把它**交回 Harness**：
 //!
 //! - 接手时 `Harness::register_job` 登记一条 `komo.monitors`（`id` 取那次 `bash` 调用的工具任务
-//!   ID），之后 `komo bg stop #id`、停机与重启收尾都认它；
+//!   ID），之后 `task.stop`、停机与重启收尾都认它；
 //! - 结束时 `Harness::finish_job`：登记 `ended` 与结束消息（`monitor-end:{id}` 的内部 steer
-//!   输入）同一次提交。`komo bg stop` 停的不再交回消息（停完才写登记 `ended{stopped}`，模型自己知道）；
+//!   输入）同一次提交。`task.stop` 停的不再交回消息（停完才写登记 `ended{stopped}`，模型自己知道）；
 //! - 重启：停机时登记留着 `running`，下一代启动时对账 对每个没结束的转后台命令
 //!   交回一条"结果不明"（带输出末尾与完整输出引用）。
 //!
@@ -32,7 +32,7 @@ use super::{
     Ctx, Ending, GatewayJobRunner, HEAD_LINES, MAX_EVENT_LINES, STDERR_TAIL_LINES, session_of,
 };
 
-/// 交回消息的末尾（`komo bg wait` 当场拿走时去掉它）。
+/// 交回消息的末尾（`task.wait` 当场拿走时去掉它）。
 pub(crate) const SYSTEM_NOTE: &str =
     "\n\n（这是系统消息，不是用户发来的。需要用户知道的由你转告；不值得转告就整段只回 NO_REPLY。）";
 

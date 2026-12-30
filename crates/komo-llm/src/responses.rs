@@ -88,7 +88,7 @@ fn codex_auth_error(error: CodexAuthError) -> LlmError {
         },
         CodexAuthError::Io { path, message } => LlmError::Rejected {
             status: 401,
-            message: format!("凭证文件 {path}：{message}；跑 `komo auth codex login`"),
+            message: format!("凭证文件 {path}：{message}"),
         },
         CodexAuthError::Transport(message) => LlmError::Transport(message),
     }

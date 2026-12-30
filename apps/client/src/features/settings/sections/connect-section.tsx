@@ -34,8 +34,6 @@ function StateLine({ server }: { server: McpServerView }) {
       );
     case "needs_auth":
       return <KState tone="warn">{m.mcp_state_needs_auth()}</KState>;
-    case "disconnected":
-      return <KState>{m.mcp_state_disconnected()}</KState>;
     case "disabled":
       return <KState>{m.mcp_state_disabled()}</KState>;
     default:
@@ -124,8 +122,8 @@ function ToolsTable() {
     setLoginLink(null);
     try {
       const { authorization_url } = await startMcpOauth(server.name);
-      // 新标签打开；桌面壳里 window.open 会交给系统浏览器。被拦了就把地址摆出来让人自己点
-      if (!window.open(authorization_url, "_blank", "noopener,noreferrer") && !window.komoDesktop) {
+      // 新标签打开。被拦了就把地址摆出来让人自己点
+      if (!window.open(authorization_url, "_blank", "noopener,noreferrer")) {
         setLoginLink({ name: server.name, url: authorization_url });
       }
       setLogin({ name: server.name, from: server.state });
@@ -261,7 +259,6 @@ function ServerRows({
               </a>
             </Hint>
           )}
-          {server.state === "disconnected" && <Hint>{m.mcp_disconnected_hint()}</Hint>}
           {tools.length ? (
             <ul className="mt-1">
               {tools.map((tool) => (
@@ -291,7 +288,7 @@ function ServerRows({
                 </Button>
               )}
               <Button size="sm" disabled={reconnecting} onClick={onReconnect}>
-                {reconnecting ? m.mcp_reconnecting() : server.state === "disconnected" ? m.mcp_connect() : m.mcp_reconnect()}
+                {reconnecting ? m.mcp_reconnecting() : m.mcp_reconnect()}
               </Button>
             </div>
           )}

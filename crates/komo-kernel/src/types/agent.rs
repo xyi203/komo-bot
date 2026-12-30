@@ -179,7 +179,7 @@ fn is_default_per_day(value: &u32) -> bool {
 /// `bot.toml` 里是顶层的 `card`、`accept_bot_messages`、`bot_messages_per_day`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeerConfig {
-    /// 「别的 bot 怎么看它」一行（`komo bot list` 列出，别的 bot 据此挑人）；没填时取 `SOUL.md` 第一句。
+    /// 「别的 bot 怎么看它」一行（`task.list` 列出，别的 bot 据此挑人）；没填时取 `SOUL.md` 第一句。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card: Option<String>,
     /// 接受其他 bot 的消息；关了别的 bot 发来直接报错。默认开。

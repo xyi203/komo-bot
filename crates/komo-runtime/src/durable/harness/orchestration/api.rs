@@ -1,4 +1,4 @@
-//! 编排的命令行入口（`komo worker start|send|status`、`komo automation create`）：不挂在某个工具任务上，
+//! 编排的命令行入口（`task.start|send|list`、`task.schedule`）：不挂在某个工具任务上，
 //! 一次引擎提交完成"校验调用方 → 查请求键 → 效果 → 记请求键"。
 //!
 //! 工具路径靠 checkpoint 推进到 `orchestrate { reply }` 保证效果只发生一次；这里没有任务，所以用
@@ -113,7 +113,7 @@ impl Harness {
         )
     }
 
-    /// `komo worker start`：派出一个后台任务。`key` 是命令行定的请求键。
+    /// `task.start`：派出一个后台任务。`key` 是命令行定的请求键。
     pub async fn worker_start(
         &self,
         engine: &Engine,
@@ -150,7 +150,7 @@ impl Harness {
             .await
     }
 
-    /// `komo worker send`：给自己派出去的任务再说一句。
+    /// `task.send`：给自己派出去的任务再说一句。
     pub async fn worker_send(
         &self,
         engine: &Engine,
@@ -188,7 +188,7 @@ impl Harness {
             .await
     }
 
-    /// `komo worker status`：`parent` 给了（Run 里）只认自己派出去的；`None` 是操作者。
+    /// `task.list`：`parent` 给了（Run 里）只认自己派出去的；`None` 是操作者。
     pub async fn worker_status(
         &self,
         engine: &Engine,
@@ -200,7 +200,7 @@ impl Harness {
 }
 
 impl Harness {
-    /// 条件等待（`komo automation create --once`）满足或到截止：往登记它的会话放一条 `wake.fire` 输入
+    /// 条件等待（`task.schedule`）满足或到截止：往登记它的会话放一条 `wake.fire` 输入
     /// （无人值守，同一次性唤醒）。会话已经不在、在删或任务已停下，返回 `None`，由调用方退回别的投递方式。
     /// 请求键 `request_id` 保证同一槽重发只交回一次。
     pub async fn wake_conversation(
@@ -230,7 +230,7 @@ impl Harness {
             .await
     }
 
-    /// `komo automation create --after|--at`：登记一次性定时唤醒（登记与睡到点的任务同一次提交）。
+    /// `task.schedule`：登记一次性定时唤醒（登记与睡到点的任务同一次提交）。
     pub async fn automation_create(
         &self,
         engine: &Engine,
@@ -262,7 +262,7 @@ impl Harness {
             .await
     }
 
-    /// `komo automation remove` 一个一次性的：`scope` 给了（Run 里）只认自己会话登记的。已经触发或取消的
+    /// `task.stop` 一个一次性的：`scope` 给了（Run 里）只认自己会话登记的。已经触发或取消的
     /// 不算失败，答它怎么结束的。
     pub async fn automation_cancel(
         &self,

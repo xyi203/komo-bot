@@ -19,8 +19,8 @@ const subscribe = (listener: () => void) => {
   return () => listeners.delete(listener);
 };
 
-/** 桌面壳的网页是打包在壳里的，和 Gateway 托管的那份不是一回事；开发模式没有构建号：都不检查。 */
-const enabled = () => typeof window !== "undefined" && !window.komoDesktop && CURRENT !== DEV_BUILD;
+/** 开发模式没有构建号，不检查。 */
+const enabled = () => typeof window !== "undefined" && CURRENT !== DEV_BUILD;
 
 let lastCheckAt: number | null = null;
 async function check(reason: CheckReason) {

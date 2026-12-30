@@ -210,9 +210,9 @@ pub async fn build_prompt(automations: &Automations, agent_id: &str) -> String {
         "这是一次只读的「主动看看」（Look around）。\n\
          {focus_block}\n\n\
          规则：\n\
-         1. 当前在 read-only 沙箱中，只允许白名单只读命令：komo item list|show、komo worker list|status、komo automation list|show、komo bg list、git log|show|diff|status、gh pr view|list|checks|diff、gh issue|run view|list，以及 komo suggest add；可用 ; && || 连接，禁用管道、$(...)、重定向。被拒不要重试。\n\
+         1. 当前在 read-only 沙箱中，能用的只有：tools.item 的 list 和 suggest、tools.task 的 list，以及只读命令 git log|show|diff|status、gh pr view|list|checks|diff、gh issue|run view|list；命令可用 ; && || 连接，禁用管道、$(...)、重定向。被拒不要重试。\n\
          2. 最多提 {MAX_SUGGESTIONS_PER_RUN} 条建议，每条用：\n\
-            komo suggest add --title \"短标题\" --why \"一句话说明为什么是现在\" --ask \"用户会发给你的那句话\" [--link URL] [--item ID]\n\
+            tools.item({{ action: \"suggest\", title: \"短标题\", why: \"一句话说明为什么是现在\", ask: \"用户会发给你的那句话\", link?: 网址, id?: 事项 }})\n\
          3. 没有值得现在提醒用户的事就直接回复 NO_REPLY 结束，不要凑数。"
     );
 
@@ -350,7 +350,7 @@ pub(crate) async fn add_suggestion(
     if !session.source.as_deref().is_some_and(is_look_around_source) {
         return Err(OperationError::new(
             ErrorCode::Denied,
-            "komo suggest add 只能在「主动看看」的 Run 里调用",
+            "建议只能在「主动看看」的 Run 里提",
         ));
     }
     let live = Harness::live(&*core.storage, caller.conversation)
@@ -359,7 +359,7 @@ pub(crate) async fn add_suggestion(
     if live.run.and_then(|run| run.inputs.first().copied()) != Some(caller.run) {
         return Err(OperationError::new(
             ErrorCode::Denied,
-            "调用方 Run 已结束：komo suggest add 只能在正在跑的「主动看看」Run 里调用",
+            "调用方 Run 已结束：建议只能在正在跑的「主动看看」Run 里提",
         ));
     }
 

@@ -11,7 +11,7 @@ export type ReplyFrom = {
  */
 builtin?: string, 
 /**
- * 定时的 id（`komo automation show` 认的那个）；整理记忆没有。
+ * 定时的 id（`GET /v1/automations/{id}` 认的那个）；整理记忆没有。
  */
 routine?: string, 
 /**

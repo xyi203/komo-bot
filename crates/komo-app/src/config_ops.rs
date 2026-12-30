@@ -10,13 +10,13 @@ use komo_kernel::protocol::config::{ConfigIssue, IssueSeverity, KeyPath};
 use komo_kernel::protocol::http::{
     ConfigCheckResponse, ConfigEditResponse, ConfigEnvResponse, ConfigModelsResponse,
     ConfigReloadResponse, ConfigSettingsResponse, ConfigVersionRequest, EnvSetRequest, ErrorCode,
-    McpServersResponse, ModelMenuEntry, ModelUpsertRequest, ModelsResponse, ProviderModelsRequest,
+    McpServersResponse, ModelMenuEntry, ModelsResponse, ProviderModelsRequest,
     ProviderModelsResponse, ProviderUpsertRequest, SettingRequest,
 };
 use komo_kernel::types::model::{CatalogModel, ModelConfig};
 
 use crate::App;
-use crate::config::{CatalogRow, EditError, ModelFields, ProviderFields};
+use crate::config::{CatalogRow, EditError, ProviderFields};
 use crate::error::{OperationError, OperationResult};
 
 impl App {
@@ -88,18 +88,18 @@ impl ConfigOps {
                 issues.push(warning);
             }
         }
-        // 没配登录是合法的（命令行用本机令牌），但网页因此登不了——提一句，免得操作者以为是网页坏了。
+        // 没配登录是合法的，但别的设备因此登不了——提一句，免得操作者以为是网页坏了。
         if snapshot.start_only.oidc.is_none() {
             issues.push(ConfigIssue {
                 key: KeyPath::new("auth.oidc"),
                 severity: IssueSeverity::Warning,
-                message: "未配置登录：网页没法登录，桌面端 / CLI 也换不到设备令牌（机器上的命令行仍用本机令牌）；要登录请写 [auth.oidc]，见 docs/clients.md「操作者怎么实测」".into(),
+                message: "未配置登录：只能用 `komo gateway start` 给的一次性链接在这台机器上登录；要从别的设备登录请写 [auth.oidc]，见 docs/clients.md「操作者怎么实测」".into(),
             });
         }
         ConfigCheckResponse {
             issues,
             loaded_at: snapshot.loaded_at,
-            // 「`komo doctor` 显示当前生效配置的加载时间与来源文件 mtime，两者不一致就是
+            // 「显示当前生效配置的加载时间与来源文件 mtime，两者不一致就是
             // "文件改了但没装上"」——所以这里给的是**文件此刻**的 mtime。
             sources: app.config.sources().stamps(),
             model_windows: snapshot
@@ -252,46 +252,6 @@ impl ConfigOps {
     ) -> OperationResult<ConfigEditResponse> {
         self.edit(&request.version, |config, _| {
             Ok((Some(crate::config::remove_provider(config, id)?), None))
-        })
-        .await
-    }
-
-    /// `PUT /v1/config/models/{alias}`
-    pub async fn put_model(
-        &self,
-        alias: &str,
-        request: &ModelUpsertRequest,
-    ) -> OperationResult<ConfigEditResponse> {
-        self.edit(&request.version, |config, _| {
-            let fields = ModelFields {
-                provider: &request.provider,
-                model: &request.model,
-                name: request.name.as_deref(),
-                effort: request.effort.as_deref(),
-                efforts: request.efforts.as_deref(),
-                context_window: request.context_window,
-                price: request.price,
-            };
-            Ok((
-                Some(crate::config::upsert_model(config, alias, &fields)?),
-                None,
-            ))
-        })
-        .await
-    }
-
-    /// `DELETE /v1/config/models/{alias}`
-    pub async fn delete_model(
-        &self,
-        alias: &str,
-        request: &ConfigVersionRequest,
-    ) -> OperationResult<ConfigEditResponse> {
-        let agents = self.app.snapshot().agent.clone();
-        self.edit(&request.version, |config, _| {
-            Ok((
-                Some(crate::config::remove_model(config, &agents, alias)?),
-                None,
-            ))
         })
         .await
     }

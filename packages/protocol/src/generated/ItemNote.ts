@@ -7,7 +7,7 @@ import type { SessionId } from "./SessionId";
  */
 export type ItemNote = { 
 /**
- * 句柄：种类首字母 + 这个 Item 里的序号（`q2`）；`komo item answer <item> q2 …` 用它。
+ * 句柄：种类首字母 + 这个 Item 里的序号（`q2`）；`POST /v1/matters/{id}/answer` 用它。
  */
 id: string, kind: NoteKind, 
 /**

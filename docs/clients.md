@@ -1,6 +1,6 @@
-# 客户端：网页、macOS、手机
+# 客户端：网页、手机
 
-> 状态：部分实施。草案（2026-11-01）；**C0 已实现（2026-11-02，§6.1）、C1 已实现（2026-11-03，§6.2）、C2 已实现（§6.3，未签名）**，C3（远程访问、PWA 与 Web Push）、C4 未做；**2026-11-14 起登录改成 OIDC（服务端已做、未对真实提供方实测，§9），D6 与「设备配对」按 §9 为准**。已由操作者拍板的有三条：前端栈用 TanStack Start、macOS 用 Electron、网页由 Gateway 托管
+> 状态：部分实施。草案（2026-11-01）；**C0 已实现（2026-11-02，§6.1）、C1 已实现（2026-11-03，§6.2）**，C2（桌面 App）做过、2026-12-30 删除（§4），C3（远程访问、PWA 与 Web Push）、C4 未做；**2026-11-14 起登录改成 OIDC（服务端已做、未对真实提供方实测，§9），D6 与「设备配对」按 §9 为准**。已由操作者拍板的有三条：前端栈用 TanStack Start、macOS 用 Electron、网页由 Gateway 托管
 > （借鉴 Hermes Agent 与 DeepSeek Harness，见 §7）；2026-11-02 补拍板：新版界面要多语言，语言偏好只存在各端（D9）；
 > 同日操作者认可按 §2 的建议做 D1–D6、D9（文案表用 Paraglide JS）。D7、D8 仍是建议。
 > 取代原路线草案（roadmap-muse，已删除）§4.4"手机端先用飞书，不做原生 App"。界面规格在 [`web.md`](web.md)（C1 起是新版的规格），
@@ -11,8 +11,7 @@
 `apps/web` 曾是 W0 原型（C1 已删除）：约 3500 行原生 JS/CSS，没有构建、没有类型，靠 `serve.mjs` 代理并替浏览器带令牌。要再往外长出
 macOS 应用和手机端，需要一套标准的前端栈，以及一份所有端共用的界面代码。
 
-一句话的边界：**所有端共用一份界面代码，都是 Gateway 的 HTTP / SSE 客户端，不持有状态；各端的壳只补系统能力
-（托盘、通知、推送、钥匙串），不复制界面。** Gateway 仍是唯一打开状态的进程（§3）。
+一句话的边界：**所有端共用一份界面代码，都是 Gateway 的 HTTP / SSE 客户端，不持有状态；手机的壳只补联网（内置 Tailscale），不复制界面。** Gateway 仍是唯一打开状态的进程（§3）。
 
 不做的：
 
@@ -24,15 +23,15 @@ macOS 应用和手机端，需要一套标准的前端栈，以及一份所有�
 
 | # | 问题 | 建议 | 理由 |
 |---|---|---|---|
-| D1 | 前端框架 | **React + TypeScript + Vite + TanStack Start（SPA 模式）**，路由用 TanStack Router 的文件路由，服务端数据用 TanStack Query（已拍板） | SPA 模式构建时只预渲染一个壳 `/_shell.html`，产物全是静态文件。Gateway、Electron、Capacitor 都能直接装，不需要 Node 服务端 |
+| D1 | 前端框架 | **React + TypeScript + Vite + TanStack Start（SPA 模式）**，路由用 TanStack Router 的文件路由，服务端数据用 TanStack Query（已拍板） | SPA 模式构建时只预渲染一个壳 `/_shell.html`，产物全是静态文件。Gateway 能直接装，不需要 Node 服务端 |
 | D2 | 组件与样式 | Tailwind CSS v4 + shadcn/ui（Radix 底座），⌘K 用 `cmdk`；DESIGN.md 的 token 原样搬进 `@theme` 的 CSS 变量 | 弹窗、菜单、焦点管理、键盘交互交给 Radix，不再手写；token 不变，视觉不漂移 |
 | D3 | 协议类型 | kernel `protocol::http` 生成 TypeScript 类型，提交进仓库，加一条测试确认生成物是最新的 | 前后端字段对不上的错误在编译期暴露。要给 kernel 加 `ts-rs`（放在 feature 后面），需先补 §13.4 的依赖表 |
-| D4 | 仓库结构 | 仓库根加 pnpm workspace：`apps/client`（Start SPA）、`apps/desktop`（Electron）、`packages/protocol`（生成的类型）、`packages/api`（HTTP + SSE 客户端与 Query hooks）；以后加 `apps/mobile` | 界面、协议、各端的壳各管一摊。原型 `apps/web` 留到新版对齐后再删（C1 已删） |
+| D4 | 仓库结构 | 仓库根加 pnpm workspace：`apps/client`（Start SPA）、`packages/protocol`（生成的类型）、`packages/api`（HTTP + SSE 客户端与 Query hooks） | 界面、协议、各端的壳各管一摊。原型 `apps/web` 留到新版对齐后再删（C1 已删） |
 | D5 | 网页由谁提供 | Gateway 同源提供 SPA 产物：`/v1/*` 是 API，其余路径先找静态文件，找不到回落 `_shell.html`（已拍板，同 Hermes） | 去掉 `serve.mjs`；浏览器、PWA、手机都只认 Gateway 一个地址（web.md §9 第 1 条）。网页跟 Gateway 一起发布，协议不会错位；同源时 cookie 鉴权可用。不放到 Cloudflare Worker：浏览器反正要连到 Gateway，放在 Worker 上只多一处部署，还会跨域、版本错位 |
 | D6 | 浏览器怎么鉴权 | **（2026-11-14 改写，原配对码方案已删，P21）** OIDC 登录换 cookie：网页没登录时跳 `/auth/login`，Gateway 走 OIDC 授权码 + PKCE 到操作者自建的身份提供方，回调里核对允许名单后种 `komo_session`（`HttpOnly; SameSite=Lax`，公开地址是 https 时带 `Secure`），会话落 `aux.db`、重启不掉；`auth` 层认本机令牌 / 设备令牌（Bearer）与这个 cookie；会改东西的 cookie 请求另外核对 `Origin`（同 `Host` 或等于 `public_url` 的源）。**Host 校验**不变：只接受回环地址、监听地址、`[gateway] trusted_hosts` 与 `public_url` 的主机，其余一律 403（同 DeepSeek Harness）。细节见 §9 | `EventSource` 带不了请求头，cookie 能带；`HttpOnly` 让 JS 拿不到；自己不存密码、不做登录失败限制，那是身份提供方的事。Host 校验挡的是 DNS 重绑定：恶意网页把自己的域名改解析到 `127.0.0.1`，就能以"同源"身份读 Gateway 的响应。不需要鉴权的路由（静态文件、`/healthz`、`/auth/*`）照样暴露，所以 `/auth/*` 里不放任何不经校验就能用的东西。校验只负责放行，鉴权仍靠令牌和 cookie |
-| D7 | macOS | **Electron**（已拍板），用 electron-builder 打包和自动更新；两种连接（2026-11-15）：**本机**（默认，读 `runtime/gateway.json` 的本机令牌，不登录，没在跑就拉起）与**远程**（点「登录」跳系统浏览器走 OIDC，换设备令牌，§4、§9）。2026-11-14 曾按 P20 删掉本机模式，因本机使用离不开 OIDC 配置而加回 | 跟网页同一套代码。见 §4 |
+| D7 | macOS | 不做桌面 App（2026-12-30 删除 Electron 壳，§4） | Komo 只做服务，网页够用 |
 | D8 | 手机 | 先做 PWA；要在手机上内置 Tailscale 时用 `apps/ios` 的薄壳（2026-12-27，取代原先的 Capacitor 设想） | 见 §5 |
-| D9 | 多语言 | 新版从第一行界面代码起就走文案表，先做 `zh-CN` 与 `en`；文案表用 Paraglide JS（编译期生成带类型的消息函数）。语言偏好**只存在各端**（已拍板）：浏览器与 PWA 存 `localStorage`，Electron 存在自己的设置里，Capacitor 存在 App 偏好里；没选过就跟系统语言（`zh*` 用中文，其余用英文） | 原型里几百处写死的中文不再搬第二次：C1 迁移一节就抽一节的文案。消息函数带类型，漏翻、键名写错在编译期报错，没用到的文案不进产物。偏好不进 Gateway：语言是看界面的人的事，同一个 Gateway 可以有人用中文、有人用英文；代价是换设备要重选一次 |
+| D9 | 多语言 | 新版从第一行界面代码起就走文案表，先做 `zh-CN` 与 `en`；文案表用 Paraglide JS（编译期生成带类型的消息函数）。语言偏好**只存在各端**（已拍板）：浏览器与 PWA 存 `localStorage`；没选过就跟系统语言（`zh*` 用中文，其余用英文） | 原型里几百处写死的中文不再搬第二次：C1 迁移一节就抽一节的文案。消息函数带类型，漏翻、键名写错在编译期报错，没用到的文案不进产物。偏好不进 Gateway：语言是看界面的人的事，同一个 Gateway 可以有人用中文、有人用英文；代价是换设备要重选一次 |
 
 ## 3. 共用部分
 
@@ -44,7 +43,7 @@ macOS 应用和手机端，需要一套标准的前端栈，以及一份所有�
   每搬完一节，在 web.md 里标出新版的位置。全部对齐后删掉 `apps/web` 和 `serve.mjs`，web.md 改成新版的规格（已做，§6.2）。
 - **构建**：`pnpm build` 产出 `apps/client/dist`。Rust 的冷构建不依赖 Node：Gateway 运行时从一个目录读静态文件
   （发布包里的 `web/`，开发时由 `[web] dir` 指过去），不嵌进二进制。发布包多出 `web/` 目录，会碰到 §13.6 的发布约定
-  （`release.yml`、`install.sh`、`update.rs` 三处一起改）。
+  （`release.yml`、`install.sh` 两处一起改）。
 
 - **多语言**（D9）：
   - **翻译范围**：只翻界面自己的文字，包括导航、按钮、提示、空状态、错误说明，以及界面按 key 渲染的东西（介入的答复选项、
@@ -57,29 +56,10 @@ macOS 应用和手机端，需要一套标准的前端栈，以及一份所有�
   - **检查**：加一条 lint，JSX 里出现中文字面量就报错，防止新写的界面绕过文案表。
   - **不影响的地方**：TUI、CLI 和渠道回执不受这个偏好影响，仍然由 Gateway 决定。原型 `apps/web` 保持只有中文，不补多语言（C1 已删除）。
 
-## 4. macOS：Electron
+## 4. 桌面 App（已删除，2026-12-30）
 
-- **加载**：用自定义协议 `app://` 加载打进包里的 SPA 产物，不用 `file://`。打开即用，不依赖 Gateway 先起来。
-- **连接**两种，连接设置页顶上的「连接方式」切换（2026-11-15 加回本机；2026-11-14 曾按 P19–P21 只留远程）：
-  - **本机**（默认；没有 `connection.json`、或旧文件里没地址时都是本机）：主进程读 `$KOMO_HOME/runtime/gateway.json`（默认 `~/.komo`）拿地址与本机令牌，转发时带 `Authorization: Bearer <本机令牌>`，与机器上的命令行同一条凭据（`Credential::Local`），不经 OIDC——能读这个 0600 文件的人本来就能用 komo。令牌只在主进程内存里，不进 `connection.json`。发现文件按 mtime 与大小缓存，每次转发前 stat 一次：Gateway 重启换了令牌或端口，下一条请求就用新的；正在途中的请求拿到 401 时，若发现文件里已是新令牌就换上重发一次（请求体已在内存，可重放）。仍然 401 就停在「连不上」提示页，不清任何东西。Gateway 没在跑（没有发现文件或 `/healthz` 不通）就拉起：找 `komo`（`KOMO_BIN` → PATH → `~/.local/bin` → `/opt/homebrew/bin` → `/usr/local/bin`），默认数据目录跑 `komo gateway`（装 / 起系统服务），非默认 `KOMO_HOME` 跑分离的 `komo gateway --foreground`；最多等 30 秒就绪。
-  - **远程**：下面几条。切到本机时远程的地址、额外请求头与登录原样保留，切回去不用重新登录；在远程那边完成一次登录会把连接方式切到远程。
-  - 连接设置只填 Gateway 地址（https；回环地址允许 http，开发时连 `http://127.0.0.1:端口` 当作普通远程地址、走同样的登录），可选再加几个额外请求头，给挡在前面的访问代理用（比如 Cloudflare Access 的 service token）。不再手填令牌。
-  - **登录**：点「登录」→ 主进程先测 `/healthz`、协议版本与 `GET /auth/me`（`oidc_configured` 为假就报「这台 Gateway 没有配置登录」，不开浏览器）→ 生成 `code_verifier` / S256 `code_challenge` / `state`（只在内存，5 分钟有效）→ `shell.openExternal(<gateway>/auth/device/authorize?…&redirect_uri=komo://auth/callback&name=…)` → 系统浏览器完成 OIDC → Gateway 303 到 `komo://auth/callback?code&state` → 系统唤回桌面端（macOS `open-url`；Windows / Linux 为 `second-instance` 的 argv，冷启动则在本进程的 argv）→ 校验 state 与有效期 → `POST /auth/device/token {code, code_verifier, redirect_uri}` → 设备令牌。state 不符、过期、没有进行中的登录、换令牌失败都在连接设置页给出原因。
-  - **令牌存放**：地址、`session_id`、`subject` / `email` 明文放 `userData/connection.json`（0600）；令牌与额外请求头用 `safeStorage` 加密后放同一文件。加密不可用（含 Linux 退到 `basic_text`）时**拒绝登录**，不退化成明文；这个检查在打开浏览器之前，免得换到令牌才发现存不了。
-  - **转发**：界面把 API 请求发到 `app://` 自己的 `/v1/*`（外加 `/healthz`、`/auth/me`），由主进程的协议处理器转给 Gateway，带 `Authorization: Bearer <设备令牌>` 和额外请求头（同 DeepSeek Harness）。界面看来一直是同源，不需要 CORS；渲染进程看不到令牌。SSE 也是 HTTP，原样接流。额外请求头不能覆盖 `Authorization`、`Cookie`、`Host`、`Origin`。其余 `/auth/*`（授权、回调、换令牌）只由主进程自己调，不转发。
-  - **401**：转发或托盘轮询拿到 Gateway 的 401，就清掉本地登录（保留地址与请求头）并回到连接设置页提示重新登录。
-  - **退出登录**：`DELETE /v1/auth/sessions/<session_id>` 吊销设备令牌，再清本地；网络失败也清本地，并提示服务端令牌可能仍然有效。
-  - 换登录（重新登录或换 Gateway）时整页重载，清掉跟上一个 Gateway 绑定的前端状态，让所有查询缓存失效。
-- **系统能力**：菜单栏图标（有待处理时带数字）、原生通知（确认卡、任务结束，来源是 SSE）、全局快捷键唤起 ⌘K、
-  `komo://` 深链（`komo://session/<id>` 打开某个会话；`komo://auth/callback` 是登录回跳，不是给人点的）。
-- **安全**：`contextIsolation` 开、`nodeIntegration` 关，preload 只暴露通知和窗口控制这几个函数；导航只允许 `app://`。
-- **分发**：需要 Apple Developer ID 签名和公证（操作者动作）。自动更新走 GitHub Release，跟 `komo update` 用同一个仓库，
-  但更新的是另一个产物。
-- **同版本发布**（同 DeepSeek Harness：界面、壳、后端只作为一个组合来测）：Electron 应用和 `komo` 用同一个 tag、在同一个
-  发布流程里出，版本号相同。跟 dsh 不同的是，komo 的 Gateway 是 launchd 常驻服务，App 关掉后渠道和定时任务也得接着跑，
-  所以 App 只连接 Gateway、不持有它，两边可能各自更新而错开。为此连接时读 `/healthz` 的 `protocol_version`：
-  跟 App 打包时的不一致就停在一个提示页，说清楚哪一边旧、怎么更新（`komo update` 或 App 自动更新），不带着不匹配的
-  协议往下跑。`version` 不同但协议相同时照常使用，只在设置页显示两边的版本。
+Komo 只做服务，桌面上用浏览器打开网页，或把它装成 PWA。原来的 Electron 壳（`apps/desktop`）、它的打包与自动更新、
+以及只有它和 `komo login` 用的设备登录（`/auth/device/*`、`komodev_…` 令牌）一起删除，设计与实施记录见 Git 历史。
 
 ## 5. 手机
 
@@ -95,7 +75,7 @@ macOS 应用和手机端，需要一套标准的前端栈，以及一份所有�
    `--trusted-host`）：`[auth.oidc] public_url` 告诉 Gateway 对外地址（OIDC 回调、cookie 的 `Secure`、`Origin` 核对都看它，它的主机自动进 D6 的 Host 校验；2026-11-14 取代原先设想的 `[gateway] public_url`）；
    `trusted_hosts` 仍可再加别的域名。代理要原样转发 `Host`，不要改写成 `127.0.0.1:7777`（改写了也行：`Origin` 另认 `public_url` 的源）。浏览器那一段
    必须是 HTTPS，否则令牌和 cookie 都是明文；cookie 在 `public_url` 是 https 时加 `Secure`。
-2. **设备令牌**（2026-11-14 已做服务端，§9）：不再用二维码配对。桌面端 / CLI 走「跳系统浏览器登录再跳回」换一个只属于这台设备的令牌（7 天没用就失效，用着就续），可以单独吊销；令牌哈希与设备清单落在 `aux.db` 的 `auth_sessions`（原先「放进 `config.toml` / `.env`」的设想作废）。手机 PWA 直接用网页的 OIDC 登录。
+2. **登录**：手机浏览器与 PWA 用网页的 OIDC 登录；iPhone / 安卓 App 靠内置的 Tailscale 认账号，不另发令牌（原先的设备令牌 2026-12-30 随桌面 App 删除）。
 3. **PWA**：manifest、图标、service worker。推送用 Web Push：Gateway 拿 VAPID 密钥直接推，不需要自建推送服务。**服务端 2026-11-14 已做（未编译、未对真实推送服务实测）**：`GET /v1/push/key`、`POST` / `DELETE /v1/push/subscriptions`，订阅在 `aux.db` 的 `push_subscriptions`，VAPID 密钥在 `runtime/vapid.json`，加密与签名用 `ring` 手写（`docs/komo_bot.md` §13.1「浏览器推送」）；service worker 与订阅界面在网页一侧。推送要求 https。
    iOS 要先"添加到主屏幕"才能收推送（16.4 起支持）。
 4. **iPhone App（2026-12-27，`apps/ios/`；真机与真的 Tailscale 未实测）**：薄壳，界面仍是 Gateway 提供的网页，不重写、不打包。
@@ -116,12 +96,14 @@ macOS 应用和手机端，需要一套标准的前端栈，以及一份所有�
 
 ## 6. 阶段
 
+> 6.1、6.2 是当时的实施记录，里面的桌面壳、设备令牌、`komo web`、`update.rs` 都已删除。
+
 | 阶段 | 内容 | 完成的标志 |
 |---|---|---|
-| C0（**已做**，§6.1） | workspace、协议类型生成、`packages/api`、Start SPA 壳与 token、多语言骨架（文案表、语言切换、lint）、Gateway 提供静态文件与 cookie 鉴权 | `komo web` 打开 7777 上的新壳，能列会话、能收 SSE，能在中英文之间切换 |
+| C0（**已做**，§6.1） | workspace、协议类型生成、`packages/api`、Start SPA 壳与 token、多语言骨架（文案表、语言切换、lint）、Gateway 提供静态文件与 cookie 鉴权 | 打开 7777 上的新壳，能列会话、能收 SSE，能在中英文之间切换 |
 | C1（**已做**，§6.2） | 按 §3 的顺序逐节迁移，对齐原型；每节的文案同时进中英文两份 | web.md 每一节都有新版对应，且两种语言下都检查过；`apps/web` 与 `serve.mjs` 删除 |
-| C2（**已做**，§6.3；连接部分 2026-11-14 改成登录远程，§9） | Electron 壳（§4） | 签名后的 `.app` 能登录远程 Gateway，通知与托盘可用 |
-| C3 | 远程访问（Tailscale 或 Tunnel，`public_url` / `trusted_hosts`）、设备令牌（服务端 2026-11-14 已做，§9）、PWA 与 Web Push（§5 的 1–3） | iPhone 主屏幕上的 PWA 能聊天、收确认卡推送 |
+| C2（**已删除**，2026-12-30，§4） | Electron 壳 | — |
+| C3 | 远程访问（Tailscale 或 Tunnel，`public_url` / `trusted_hosts`）、PWA 与 Web Push（§5 的 1–3） | iPhone 主屏幕上的 PWA 能聊天、收确认卡推送 |
 | C4 | iPhone App、安卓 App（§5 的 4、5） | 装到真机，登录一次后能聊天 |
 
 ### 6.1 C0 实际做了什么（2026-11-02）
@@ -164,50 +146,6 @@ macOS 应用和手机端，需要一套标准的前端栈，以及一份所有�
 - **原型删除**：`apps/web`（含 `serve.mjs`）删除；演示与截图工具挪到 `apps/client/scripts/`（`replay-model.mjs` 回放真实会话造演示对话，`shot.mjs` 按真实视口截图）。`AGENTS.md`、`web.md`、`DESIGN.md`、`PRODUCT.md`、`roadmap-muse.md` 里指向原型的说法已改；`komo_bot.md` 里的历史记录（2026-10-30 的实现流水）保持原文。
 - **遗留**：定时页已删（定时并进目标，2026-11-14），新建 / 修改走对话或 `komo goal|area schedule`；目标页要的服务端接口（详情 `overview`、运行历史、绑定支线、对话列表的 `goal`）3a-2 已做，`packages/protocol` 的生成类型待重新生成、页面是 3b；右栏"连接"卡还没接渠道与 MCP 状态（设置弹窗「连接」要的服务端接口 4a 已做：`GET /v1/mcp` 带开关与 `endpoint`，`PUT /v1/mcp/{name}`、`PUT /v1/mcp/{name}/tools/{tool}`、`GET /v1/skills`、`PUT /v1/skills/{name}`，`[models] main`，页面是 4b）；`WireEvent.data` 按 `type` 收窄的类型与错误 `code` 的完整译文表仍是按需补；移动端的会话切换入口、`/pair` 页面的失败重试体验（C0 遗留）；C2 的 `komoDesktop.connection.openSettings` 只有类型声明（`apps/client/src/komo-desktop.d.ts`），壳还没做。
 
-### 6.3 C2 实际做了什么（2026-11-02）
-
-位置 `apps/desktop`（`@komo/desktop`，TypeScript，Electron 45.2.1 + electron-builder 26.18.0 + electron-updater 6.8.11；
-均为 devDependencies，仅 electron-updater 是运行时依赖。前端依赖不进 §13.4 的 Rust 表，清单以 `apps/desktop/package.json` 为准）。
-
-| 项 | 实现 | 状态 |
-|---|---|---|
-| 加载 | 特权协议 `app://komo`（standard/secure/stream），`src/main/protocol.ts`：无扩展名回落 `_shell.html`，目录穿越拒绝；开发读 `apps/client/dist/client`，打包读 `Resources/client`（`KOMO_DESKTOP_CLIENT_DIR` 可覆盖）；壳 html 的 CSP 按内联脚本内容算 sha256（不开 `unsafe-inline` 脚本） | 完成，冒烟通过 |
-| 转发 | `/v1/*`、`/healthz`、`/auth/me` 由协议处理器转给当前 Gateway，加设备令牌与额外请求头；响应以流转发，渲染进程取消读取时上游随之断开；3xx（访问代理要登录）转成 502 的 `ErrorBody`；401 清本地登录（2026-11-14） | 转发的旧版完成并冒烟过（SSE 24 帧）；带设备令牌与 401 处理是 5b 改的，**未编译、未实测**。断开传播只按代码路径写，没有单独测 |
-| 本机连接 | `src/main/local.ts`（发现文件缓存、找 `komo`、拉起 Gateway）、`connection.ts` 的 `connectLocal` 与本机 401、`protocol.ts` 的换令牌重发一次；`connection.json` 多一个 `mode`（`local` / `remote`），没有 `mode` 的旧文件有地址就按远程读（已登录的人升级后不被切走）。2026-11-14 删过，2026-11-15 加回 | 2026-11-15 冒烟：空 userData 起来直接进 SPA，`/auth/me` 回 `credential: "local"`、`/v1/sessions` 200（本机 Gateway 没配 OIDC）；本机与远程来回切（含在设置页点单选）都对，`connection.json` 只记 `mode`。**未实测**：Gateway 没在跑时的拉起、Gateway 重启后换令牌 |
-| 登录 | 见 §4「连接」：`src/main/auth.ts`（PKCE、state、换令牌、吊销）、`connection.ts`（登录状态机、401 / 退出）、`store.ts`（`safeStorage` 加密存 `connection.json`；旧版 `{mode, remote}` 文件只沿用地址与额外请求头，旧令牌作废）、`pages/page.ts`（连接设置页：地址 + 额外请求头 + 登录 / 退出） | 2026-11-14（5b）写完，**未编译、未实测**（§9.1 第 5 步是实测清单） |
-| 切换连接 | 登录成功后主进程让窗口整页重载到 `app://komo/`（清 Query 缓存与前端状态），托盘通知基线同时作废 | 完成（代码路径），未端到端实测 |
-| 版本 | 构建时 `scripts/build-info.mjs` 从 `crates/komo-kernel/src/protocol/mod.rs` 的 `PROTOCOL_VERSION` 与根 `Cargo.toml` 读出，写进 `dist/build-info.json`（读不到就构建失败）；连接时与 `/healthz` 比，不一致停在提示页并说明哪边旧、怎么更新；`version` 不同而协议相同照常用 | 完成；提示页文案与布局做了，**不一致的真实场景没造出来**（只有一个 Gateway 版本） |
-| 托盘 / 通知 | **轮询**每 5 秒：`GET /v1/interventions`（托盘标题显示数字；新出现的条目发通知，覆盖 confirm/verify/blocked）与 `GET /v1/sessions`（`kind=task` 的会话由未终态变 `completed`/`failed` 发通知）。选轮询是因为 Gateway 的 SSE 只有每会话一条、没有全局流；第一轮只记基线；窗口在前台时不弹；点击通知打开对应会话 | 完成，**未实测**（没有真实的待处理与任务结束事件，也没点过托盘） |
-| 快捷键 | 全局 `CommandOrControl+Shift+K`（`KOMO_DESKTOP_SHORTCUT` 可改）唤起窗口并让界面开 ⌘K | 已注册，**未实测**（自动按键被系统权限挡住） |
-| 深链 | `komo://session/<id>`（id 只收 `[A-Za-z0-9._-]`）与登录回跳 `komo://auth/callback?code&state`，打包后注册协议；冷启动（macOS 的 `open-url` 先于 ready、Windows / Linux 的 argv）先记下，主进程就绪后处理；登录回跳冷启动时没有进行中的登录，会得到「没有正在进行的登录」 | 会话深链完成未实测；登录回跳 2026-11-14 新加，**未编译、未实测**（需要已安装的 .app；`pnpm desktop:dev` 没注册协议，收不到回跳） |
-| 安全 | `contextIsolation` 开、`nodeIntegration` 关、`sandbox` 开；preload 只 `require("electron")`；导航只允许 `app://`，外链（http/https/mailto）交给系统浏览器；权限请求一律拒绝；非 `app:/devtools:/data:/blob:` 的请求在会话层取消；IPC 校验发送方 frame 在 `app://komo`；CSP | 冒烟确认：`window` 上、cookie、storage、DOM 里都找不到令牌，`require/process` 不存在，跨源 fetch 被挡 |
-| 打包 | `electron-builder.yml`：macOS arm64 + x64 的 dmg 与 zip，`latest-mac.yml`，`komo://` 协议；`scripts/package.mjs` 把版本对齐 `[workspace.package].version`，签名与公证由环境变量驱动（`CSC_LINK`/`CSC_NAME`、`APPLE_ID`+`APPLE_APP_SPECIFIC_PASSWORD`+`APPLE_TEAM_ID` 或 `APPLE_API_*`），没有就关掉身份自动发现并出未签名包 | 未签名包本机出成（四个产物 + latest-mac.yml） |
-| 发布 | `release.yml` 新增 `desktop` job（macos-latest，同 tag），`release` 等它；产物名 `Komo-<版本>-<架构>.*` 与 `komo-*.tar.gz` / `SHA256SUMS` 不重名 | **CI 没法本地跑**；只核对了产物名与 `sha256sum komo-*.tar.gz` 的通配不会误收 |
-| 自动更新 | `electron-updater` 读同一 GitHub 仓库的 `latest-mac.yml`，每 6 小时与启动时检查，下载后弹窗询问重启；菜单「检查更新…」手动检查 | **无法本地验证**（需要已签名的包与新 Release；macOS 无人值守更新要求签名） |
-
-**与上文规格的偏离与取舍**
-
-- 通知与角标用轮询而非 SSE（理由见上表）；等 Gateway 有全局事件流再换。
-- `window` 控制 API 已暴露，但主窗口用系统标题栏，没做无边框；C1 若要自绘标题栏，改 `window.ts` 的 `titleBarStyle` 并在界面里留拖拽区。
-- 令牌保存时必须重填（渲染进程拿不到已存的令牌，设置页只显示地址与头的名字）。
-- `komo` 的查找路径多加了 Homebrew 两个目录（Finder 启动的 App 的 PATH 很短）。
-- `pnpm-workspace.yaml` 新增 `allowBuilds`：`electron: true`（postinstall 下载二进制）、`electron-winstaller: false`（只给 Windows 用）。没有新增 `minimumReleaseAgeExclude`（Electron 等本次没被拦）。
-- `pnpm build` 会同时编译 desktop 的 TS，但不下载 Electron 以外的东西；`pnpm desktop:build` 才出 `.app`。
-- 图标是 `scripts/make-icons.mjs` 生成的占位图，等设计稿。
-
-**界面接口约定**（C1 已接 ⌘K 事件与设置里的连接按钮）（类型在 `apps/desktop/src/shared/api.ts`，界面里按 `window.komoDesktop?` 判断是否在 Electron 里；浏览器里没有这个对象）
-
-- `window.komoDesktop`：`apiVersion: 1`、`platform`、`appVersion`、`protocolVersion`；
-  `connection.get()`（`ConnectionInfo`，不含令牌；`mode` 是 `local` / `remote`，本机时 `local.home` 是数据目录；`status` 多了 `signed-out`（只在远程出现）；`account` 是已登录账号，`signingIn` 表示在等浏览器，`notice` 是最近一次登录 / 退出 / 失效的说明）、`connection.test({url, headers})`、`connection.signIn({url, headers})`（只负责打开系统浏览器，结果靠整页重载通知）、`connection.cancelSignIn()`、`connection.setMode("local" | "remote")`（保存后重新探测并换页）、`connection.signOut()`（退的是远程登录；成功后主进程回到连接设置页）、`connection.retry()`、`connection.openSettings()`；
-  `notify({ title, body?, session? })`；`window.do("minimize" | "toggle-maximize" | "toggle-fullscreen" | "close")`；
-  `onCommandPalette(handler)` 与 `onOpenSession(handler)`，都返回取消订阅函数。
-- **⌘K**：全局快捷键触发后，主进程在窗口加载完的 SPA 上发事件。界面二选一：`window.komoDesktop.onCommandPalette(() => openPalette())`，或监听 DOM 事件 `komo-desktop:command-palette`（无 detail）。
-- **打开会话**：`onOpenSession(id => router.navigate(...))`。**登记过才会收到**；没登记时主进程退回整页跳转到 `app://komo/sessions/<id>`（现有 C0 路由），所以不接也能用，只是会整页重载。
-- **连接设置入口**：连接设置页是壳自带的 `app://komo/_desktop/page.html?kind=settings`（菜单 ⌘, 与托盘也能进）。界面的设置页放个按钮调 `komoDesktop.connection.openSettings()` 即可（要显示账号、做退出按钮可用 `connection.get()` 的 `account` 与 `connection.signOut()`），别再自己做一份登录表单；令牌不进 SPA。
-- **版本不一致/连不上**：主进程在进入 SPA 之前就拦在 `_desktop/page.html?kind=mismatch|error`，SPA 不需要处理；SPA 里 Gateway 掉线后的错误提示照常走 `ErrorBody`（转发失败会得到 502 + `error.code = "internal"`）。设置页可以用 `connection.get()` 显示两边版本。
-- 请求照旧用同源相对路径 `/v1/*`；Electron 里不走 cookie，带的是本机令牌或设备令牌（§9）。`GET /auth/me` 也转发（带令牌，所以回 `credential: "local"` 或 `"device"`；本机时账号区块写「本机访问」、不显示退出），网页的账号区块在桌面壳里可以照常用；网页的「退出」在桌面壳里要调 `komoDesktop.connection.signOut()`，不要 `POST /auth/logout`（那条只认 cookie 会话）。
-- 开发：`pnpm desktop:dev` 用的是 SPA 的构建产物，没有热更新；改界面仍用 `pnpm dev` 在浏览器里调。
-
 ## 7. 参考：Hermes Agent 与 DeepSeek Harness
 
 2026-11-01 读的 `NousResearch/hermes-agent` 仓库（`web/README.md`、`apps/desktop/README.md`）：
@@ -220,8 +158,7 @@ macOS 应用和手机端，需要一套标准的前端栈，以及一份所有�
   才保存，令牌用 `safeStorage` 加密；每个连接可以配额外请求头，给访问代理用，但 `Authorization`、`Cookie`、`Host`、
   `Origin` 这类请求头不让覆盖。切换连接时清掉绑定在旧 Gateway 上的状态，让查询缓存失效。macOS 用 electron-updater 更新。
 
-komo 照搬的：网页由 Gateway 托管、跟后端一起发布（D5）；界面与传输层各端共用（D4 的 `packages/api`）；Electron 的
-本机 / 远程两种连接、额外请求头和切换时清状态（§4）。不照搬的：Hermes 用 WebSocket JSON-RPC，komo 沿用现有的
+komo 照搬的：网页由 Gateway 托管、跟后端一起发布（D5）；界面与传输层各端共用（D4 的 `packages/api`）。不照搬的：Hermes 用 WebSocket JSON-RPC，komo 沿用现有的
 HTTP + SSE。
 
 DeepSeek Harness（`deepseek-ai/deepseek-harness`，同日读的公开部署文档与 `apps/desktop/README.md`）：
@@ -234,22 +171,20 @@ DeepSeek Harness（`deepseek-ai/deepseek-harness`，同日读的公开部署文�
   `dsh-app://app/` 加载打包好的网页，请求由主进程转发给后端，凭据只附加在自己的窗口上，渲染进程拿不到令牌。Electron
   壳与 dsh 永远同一个版本号，后端升级就是一次桌面发布。
 
-komo 照搬的：Host 校验（D6）、`public_url` / `trusted_hosts`（§5）、同版本
-发布（§4）。不照搬的：dsh 桌面版自己持有后端进程，komo 的 App 只连接常驻的 Gateway。
+komo 照搬的：Host 校验（D6）、`public_url` / `trusted_hosts`（§5）。
 
 ## 8. 待定
 
 - D2–D4、D6、D8 待认可；D9 里用 Paraglide JS 做文案表也待认可（备选 i18next，运行时加载、生态更大，但键名没有类型检查）。
 - 第三种语言要不要做、谁来维护译文（C1 前）。
 - D3 的新依赖（`ts-rs`）要先补 §13.4 的依赖表；不加的话，退路是用 `schemars` 出 JSON Schema 再转 TypeScript，依赖一样要登记。
-- 包管理器用 pnpm；Node 版本跟 Electron 内置的版本对齐。
-- Apple Developer 账号与签名证书（C2 前）。
+- 包管理器用 pnpm。
 - ~~设备清单与令牌放在哪（C3 前）~~：已定，`aux.db` 的 `auth_sessions`（§9）。
 - ~~远程访问先用 Tailscale 还是 Cloudflare Tunnel + Access（C3 前）~~：两个都用（2026-12-11）。Tunnel 域名是主地址；Tailscale 用 `tailscale serve` 挂 HTTPS 转到 Gateway，不加监听配置，登录靠 `extra_public_urls`（§9）。只在自己的设备上用时不必配这些：设置里有内置的 Tailscale 开关（2026-12-26，`docs/komo_bot.md` §13.1）。
 
-## 9. 登录：OIDC、设备令牌、操作者怎么实测（2026-11-14）
+## 9. 登录：OIDC、操作者怎么实测（2026-11-14）
 
-> 状态：**服务端已实现，未对真实的身份提供方实测**；网页（跳登录、「关于」里的账号与退出）、桌面端（连接页「登录」按钮、`komo://` 回跳）由各自的步骤做。设计在 `redesign.md` §2.9（P19–P21），接口与配置键的权威描述在 `komo_bot.md` §13.1「登录」。
+> 状态：**服务端已实现，未对真实的身份提供方实测**；网页（跳登录、「关于」里的账号与退出）由各自的步骤做。设计在 `redesign.md` §2.9（P19–P21），接口与配置键的权威描述在 `komo_bot.md` §13.1「登录」。
 
 **一图看流程**
 
@@ -258,22 +193,15 @@ komo 照搬的：Host 校验（D6）、`public_url` / `trusted_hosts`（§5）�
                                                         │ 303 带 code + state
           浏览器 ◀──303 + Set-Cookie komo_session── Gateway ◀── GET /auth/callback
 
-设备      客户端 起回跳端口 ─ 打开 /auth/device/authorize?code_challenge=…&redirect_uri=http://127.0.0.1:P/callback
-          └▶（同上走一遍 OIDC，已登录的浏览器可跳过）─▶ Gateway 303 到 redirect_uri?code=一次性码
-          客户端 ──POST /auth/device/token {code, code_verifier, redirect_uri}──▶ 设备令牌（Bearer）
 ```
 
-**凭据与权限**：所有 `/v1/**` 接受本机令牌、设备令牌或登录 cookie；`/healthz`、`/auth/*` 不要求登录。本机令牌（`runtime/gateway.json`）给机器上的命令行与桌面端的本机连接，不经 OIDC——身份提供方挂了，登到机器上处理。没配 `[auth.oidc]` 时设备登不了，网页只能在跑 Gateway 的机器上用 `komo web` 进：它用本机令牌换一条一次性登录链接（`POST /v1/auth/local-link` → `/auth/local?code=…`，两分钟、用一次）打开，浏览器拿到的是普通的网页会话（账号记为 `local`，2026-11-17）；直接打开地址会看到说明页（`GET /auth/me` 报 `oidc_configured: false`，`komo config check` 有警告）。
-
-**设备登录的回跳白名单**（`GET /auth/device/authorize` 的 `redirect_uri`）：`komo://auth/callback`（桌面端深链；注意这与现有的 `komo://session/<id>` 是另一种形状，桌面端要加一条处理）与本机回环地址的任意端口（`http://127.0.0.1:端口/…`、`localhost`、`[::1]`）。不在白名单里的地址 Gateway 页面报错，不跳转、不发码。
-
-**给网页 / 桌面端手写对接的协议类型**（`komo-kernel/src/protocol/http.rs`，TS 由 `KOMO_UPDATE_TS=1 cargo test -p komo-kernel --features ts` 重新生成到 `packages/protocol`）：`AuthMeResponse`、`AuthCredentialKind`（`web` / `device` / `local`）、`AuthSessionView`、`AuthSessionKind`（`web` / `device`）、`AuthSessionsResponse`、`AuthRevokeResponse`、`DeviceTokenRequest`、`DeviceTokenResponse`。网页的路由别占用 `/auth/*` 这几个路径（它们是 Gateway 的接口，不会回落到壳）。
+**凭据与权限**：所有 `/v1/**` 接受本机令牌或登录 cookie；`/healthz`、`/auth/*` 不要求登录。本机令牌（`runtime/gateway.json`）给 `komo gateway start` 与本机开发，不经 OIDC——身份提供方挂了，登到机器上处理。没配 `[auth.oidc]` 时网页只能在跑 Gateway 的机器上用 `komo gateway start` 打印的链接进：它用本机令牌换一条一次性登录链接（`POST /v1/auth/local-link` → `/auth/local?code=…`，两分钟、用一次）打开，浏览器拿到的是普通的网页会话（账号记为 `local`，2026-11-17）；直接打开地址会看到说明页（`GET /auth/me` 报 `oidc_configured: false`，`komo config check` 有警告）。
 
 ### 9.1 操作者怎么实测（**未实测**：本机没有真实的 Pocket ID，下面是照标准写的步骤，第一次跑要边做边核对）
 
 **1. 在 Pocket ID 里建 OIDC 客户端**（管理界面 → OIDC Clients → Add）
 
-- 回调地址（Callback URLs）：`<public_url>/auth/callback`，例如 `https://komo.example.com/auth/callback`。**只填这一个**；设备登录的回跳是 Gateway 与客户端之间的事，不经过 Pocket ID。
+- 回调地址（Callback URLs）：`<public_url>/auth/callback`，例如 `https://komo.example.com/auth/callback`。**只填这一个**。
 - 登出回调可不填。要用 client secret 就保持默认的机密客户端（记下 Client ID 与 Client Secret）；不想放 secret 就勾「公开客户端」并开启 PKCE（komo 两种都支持，没有 secret 时只靠 PKCE）。
 - 记下 Pocket ID 的地址作为 `issuer`（它的发现文档在 `<issuer>/.well-known/openid-configuration`，先 `curl` 一下确认 `issuer` 字段与你填的一致、`jwks_uri` 能打开）。
 - 在 Pocket ID 里查到你自己的 `sub`（用户的 ID），或确认你的邮箱已验证——二选一写进名单。
@@ -292,12 +220,12 @@ allowed_subjects = ["<你的 sub>"]      # 或 allowed_emails = ["me@example.com
 ```
 
 **多个入口**（2026-12-11）：同一台 Gateway 可以同时经隧道域名与 tailnet 地址访问。`public_url` 是主地址，
-Telegram 链接、推送 subject、MCP 授权回调只用它；`extra_public_urls` 列出其余入口。网页 / 设备登录按请求的
+Telegram 链接、推送 subject、MCP 授权回调只用它；`extra_public_urls` 列出其余入口。登录按请求的
 `Host`（只比主机名）选回调地址，选中的地址记在这次登录的临时状态里，换令牌时原样再给；认不出的 `Host`
 （经隧道被改写成内网地址）用主地址。每个入口的 `<地址>/auth/callback` 都要在提供方登记；这些地址的主机都自动
 放进 Host 校验，它们的源也都算 `Origin` 同源。会话 cookie 不跨入口：每个入口各登录一次。
 
-`.env`（权限 600）：`KOMO_OIDC_CLIENT_SECRET=<Client Secret>`（公开客户端不用写）。变量名可用 `client_secret_env` 改。`[auth.oidc]` 是启动期键：改完 `komo gateway restart`。再跑 `komo config check`：不应再有 `auth.oidc` 的「未配置登录」警告，也不应有 error。公开地址的域名要能打到 Gateway（Cloudflare 隧道 / Tailscale 已有，`public_url` 的主机会自动放进 Host 校验）。
+`.env`（权限 600）：`KOMO_OIDC_CLIENT_SECRET=<Client Secret>`（公开客户端不用写）。变量名可用 `client_secret_env` 改。`[auth.oidc]` 是启动期键：改完 `komo gateway restart`。设置页里不应再有 `auth.oidc` 的「未配置登录」警告，也不应有 error。公开地址的域名要能打到 Gateway（Cloudflare 隧道 / Tailscale 已有，`public_url` 的主机会自动放进 Host 校验）。
 
 **3. 验网页登录**
 
@@ -309,23 +237,4 @@ Telegram 链接、推送 subject、MCP 授权回调只用它；`extra_public_url
 6. **跨站写被挡**：带 cookie 但 `Origin` 不是 `public_url` 的 `POST /v1/sessions` 应 403。
 7. **没有 SSE 断流**：登录后打开一个会话，事件流（`/v1/sessions/{id}/events`）经 Cloudflare 隧道应照常（`docs/redesign.md` §2.9 里「事件流经过这层是否正常」仍待核实）。
 
-**4. 验设备登录（命令行）**
-
-1. 在**另一台机器**（或同一台，先 `KOMO_HOME` 指个空目录）：`komo login https://komo.example.com --name my-laptop`。命令会打印并打开 `…/auth/device/authorize?…`，在浏览器里登录（已登录网页的浏览器会直接跳回），终端应打印「已登录 …（账号 <sub>）」，数据目录里多了 `remote.json`（0600）。
-2. `komo session list` 之类的命令应连到远程 Gateway；`GET /v1/auth/sessions`（网页或 `curl -H 'Authorization: Bearer <设备令牌>'`）应列出这台设备（`kind: "device"`、`current: true`）。
-3. `komo logout`：服务端该设备消失（`DELETE /v1/auth/sessions/{id}`），`remote.json` 删除，命令回到连本机。
-4. **回跳白名单**：手工打开 `…/auth/device/authorize?code_challenge=<43 字符>&redirect_uri=https://evil.example.com/cb` 应得到「不能发起设备登录」页，不跳转。
-
-**5. 桌面端**（2026-11-14 5b 写完，**未编译、未实测**；要用打包产物验：`pnpm desktop:build` 出 `.app`，装到「应用程序」再开。`pnpm desktop:dev` 没注册 `komo://`，收不到回跳）
-
-1. 用一个全新的 userData 起（`KOMO_DESKTOP_USER_DATA=/tmp/komo-desktop-x` 或直接用 .app）：默认是「本机」，直接进主界面；在连接设置里切到「远程」，窗口停在远程的连接设置。
-2. 填 `https://komo.example.com` → 「只测试」：应看到 health、协议版本一致、「Gateway 已配置登录，可以登录」。填一台没配 `[auth.oidc]` 的 Gateway（含 `http://127.0.0.1:端口`）：应提示「这台 Gateway 没有配置登录」，且不会打开浏览器。填非回环的 `http://…`：应直接报必须用 https。
-3. 点「登录」：系统浏览器打开 `…/auth/device/authorize?…`，页面上等待态；在 Pocket ID 登完，浏览器 303 到 `komo://auth/callback?code=…&state=…`，**需确认**：macOS 上 Safari / Chrome 是否弹「要打开 komo 吗」、是否放行；桌面端被唤到前台、进入主界面；`connection.json` 里没有令牌明文（`secret` 是 base64 密文）；服务端 `GET /v1/auth/sessions` 多一条 `kind: "device"`、名字是「komo 桌面端 @ <主机名>」。
-4. **失败路径**：点「登录」后等 5 分钟不操作 → 设置页显示「登录超时」；点「登录」后手动打开 `komo://auth/callback?code=x&state=y`（`open 'komo://…'`）→ 「state 对不上」，原登录仍可完成；没点「登录」就打开 `komo://auth/callback?code=x&state=y` → 「没有正在进行的登录」；把 `code` 改坏或回跳两次 → 「Gateway 拒绝了授权码」。
-5. **冷启动由深链拉起**：登录途中把桌面端退出，再在浏览器里完成登录 → 桌面端被拉起，应显示「没有正在进行的登录…」而不是白屏或崩溃。已登录状态下冷启动打开 `komo://session/<id>` 应进该会话。
-6. **401**：已登录时在服务端吊销这台设备（`DELETE /v1/auth/sessions/{id}`）→ 几秒内（托盘轮询或下一次请求）窗口回到连接设置页，提示登录已失效，地址仍在。
-7. **退出**：在设置页点「退出登录」→ 服务端该设备消失、回到设置页；断网时退出 → 本地照样退出，页面提示服务端令牌可能仍有效。
-8. **safeStorage 不可用**（Linux 无钥匙串）：点「登录」直接报「系统钥匙串不可用」，不开浏览器。
-9. 旧版 `connection.json`（`{mode:"remote", remote:{…}}`）升级后：地址与额外请求头保留，处于未登录。
-
-**已知没有的东西**：登录失败次数限制（交给身份提供方）、`next` 之外的登录后落点、多用户、登录的绝对寿命上限（网页会话和设备令牌只要 7 天内用过就一直续）。
+**已知没有的东西**：登录失败次数限制（交给身份提供方）、`next` 之外的登录后落点、多用户、登录的绝对寿命上限（网页会话只要 7 天内用过就一直续）。

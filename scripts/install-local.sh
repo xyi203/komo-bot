@@ -16,7 +16,7 @@
 #      一起换（scripts/build-tailscale.sh，没装 Go 会自己下一份到 target/ 里）；它没编成不影响别的，
 #      只是设置里的 Tailscale 开关用不了。
 #   3. 网页壳（docs/clients.md D5）：pnpm 构建 apps/client，产物拷成 <prefix>/komo-web/local-<时间>/，
-#      再把 <prefix>/web 这个符号链接用一次 rename 指过去（与 install.sh、update.rs 同一布局），
+#      再把 <prefix>/web 这个符号链接用一次 rename 指过去（与 install.sh 同一布局），
 #      清掉被换下的那一代。Gateway 每次请求都读文件，换网页不用重启；--web-only 只做这一步。
 #      找不到 pnpm 时跳过并提示（--web-only 时报错）。
 #   4. komo gateway restart。在 komo 的 bash 工具里跑时，Gateway 会等这条命令的结果记进

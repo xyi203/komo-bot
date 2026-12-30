@@ -1,4 +1,4 @@
-//! 编排命令（`komo worker start|send|status`，`docs/lean.md` §2.2、§6.5）派出去的东西
+//! 编排命令（`task.start|send|list`，`docs/lean.md` §2.2、§6.5）派出去的东西
 //! 之后怎么走：子会话跑完怎么交回、父忙时怎么排队、取消与重启不丢内部输入、监听的登记与对账
 //! （设计 §4.6、§12.4；`docs/background-tasks.md`、`docs/slim.md`）。
 //!
@@ -1062,7 +1062,7 @@ async fn aborting_the_child_reports_that_it_did_not_finish() {
     engine.close().await.unwrap();
 }
 
-/// 查进度（`komo worker status`）：只读，不往子里提交任何东西；运行中与已完成都说得清。
+/// 查进度（`task.list`）：只读，不往子里提交任何东西；运行中与已完成都说得清。
 #[tokio::test(start_paused = true)]
 async fn a_status_query_reads_the_child_without_disturbing_it() {
     let world = World::new();

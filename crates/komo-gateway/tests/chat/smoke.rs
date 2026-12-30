@@ -106,10 +106,10 @@ fn start(home: &std::path::Path) -> Foreground {
     }
 }
 
-/// `/healthz` 不要认证；别的一律 Bearer；`komo session list` 连得上同一台。
+/// `/healthz` 不要认证；别的一律 Bearer；`komo gateway status` 认得出同一台。
 #[tokio::test]
 #[ignore = "要先 `cargo build -p komo`；起的是一个真进程"]
-async fn the_binary_serves_health_refuses_anonymous_and_answers_session_list() {
+async fn the_binary_serves_health_refuses_anonymous_and_answers_status() {
     crate::harness::install_crypto();
     let home = home();
     let gateway = start(home.path());
@@ -132,18 +132,14 @@ async fn the_binary_serves_health_refuses_anonymous_and_answers_session_list() {
         .expect("发得出去");
     assert_eq!(allowed.status(), 200);
 
-    // CLI 走发现文件找到同一台实例。
-    let listed = Command::new(binary())
-        .args(["session", "list"])
+    // `status` 走发现文件找到同一台实例。
+    let status = Command::new(binary())
+        .args(["gateway", "status"])
         .env("KOMO_HOME", home.path())
         .output()
         .expect("跑得起来");
-    assert!(
-        listed.status.success(),
-        "stdout={} stderr={}",
-        String::from_utf8_lossy(&listed.stdout),
-        String::from_utf8_lossy(&listed.stderr)
-    );
+    let text = String::from_utf8_lossy(&status.stdout).into_owned();
+    assert!(text.contains(&gateway.base_url), "{text}");
 
     // 第二台 Gateway 拿不到同一个数据目录的锁（§3）。
     let second = Command::new(binary())

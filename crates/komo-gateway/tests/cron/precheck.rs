@@ -1,4 +1,4 @@
-//! `komo automation create --precheck`：到点先跑一条命令，退出码 0 才起这一次。走真 Gateway、真 `bash`。
+//! `task.schedule`：到点先跑一条命令，退出码 0 才起这一次。走真 Gateway、真 `bash`。
 
 use std::sync::Arc;
 
@@ -136,6 +136,6 @@ async fn a_one_shot_refuses_a_precheck() {
         )
         .await;
     assert_eq!(status, 400, "{text}");
-    assert!(text.contains("--precheck"), "{text}");
+    assert!(text.contains("precheck 只用在重复的"), "{text}");
     gw.stop().await;
 }

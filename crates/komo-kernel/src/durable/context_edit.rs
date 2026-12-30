@@ -1,4 +1,4 @@
-//! 模型自管上下文的纯逻辑（`docs/lean.md` §4.7）：`komo context show / drop / replace` 背后那几个
+//! 模型自管上下文的纯逻辑（`docs/lean.md` §4.7）：`context.show / edit` 背后那几个
 //! 纯函数，没有 I/O。
 //!
 //! 命令本身只**登记**一条编辑（会话级 document `komo.context_edits`，runtime 管）；下一圈 `prepare`
@@ -142,8 +142,8 @@ impl fmt::Display for EditError {
             }
             EditError::NotFound { id } => write!(
                 f,
-                "#{id} 不在你现在的上下文里（编号来自 komo context show；已经删过、压缩掉的，\
-                 和系统提示都不是可编辑的条目）。先 komo context show 看现有的编号。"
+                "#{id} 不在你现在的上下文里（编号来自 show；已经删过、压缩掉的，\
+                 和系统提示都不是可编辑的条目）。先 show 看现有的编号。"
             ),
             EditError::Protected {
                 id,

@@ -74,7 +74,7 @@ pub struct MemoryRecallRequest {
     pub session: Option<SessionId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<RunId>,
-    /// 操作者按某个 bot 查：只看这个 bot 自己召回得到的作用域（与它在 Run 里 `komo memory recall` 看到的
+    /// 操作者按某个 bot 查：只看这个 bot 自己召回得到的作用域（与它在 Run 里 `memory.recall` 看到的
     /// 一样）。不给 = 操作者看全部作用域。与 `session` / `run` 互斥（在 Run 里 bot 由会话决定）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
@@ -104,45 +104,7 @@ pub struct MemoryRecallHit {
     pub at: Option<Timestamp>,
 }
 
-/// `POST /v1/memory/retain`：交一段话给 Hindsight 记下（`docs/lean.md` §5.4「手动」）。`session` 与 `run`
-/// 的规则同 [`MemoryRecallRequest`]；也没有 scope 字段。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(optional_fields))]
-pub struct MemoryRetainRequest {
-    pub text: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session: Option<SessionId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub run: Option<RunId>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-pub struct MemoryRetainResponse {
-    /// 交给 Hindsight 的幂等键（`document_id`）：同一段话再交一次是覆盖。
-    pub key: String,
-}
-
-/// `POST /v1/memory/forget`：把 `{bot_dir}/MEMORY.md` 里逐字匹配的一行移到 `memory/archive.md`（`docs/lean.md` §7.9）。
-/// 在 Run 里调的（带 `session` 与 `run`）按这个会话的 Agent；终端里的用 `agent`，不给就是默认 Agent。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MemoryForgetRequest {
-    pub fact: String,
-    /// 改共享记忆（「关于用户」）而不是这个 bot 的。
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub shared: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session: Option<SessionId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub run: Option<RunId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent: Option<String>,
-}
-
-/// `POST /v1/memory/edit`：改 bot 的文档（`docs/memory-redesign.md` §5.1）。谁能改什么由 Gateway 按调用会话定（§5.2）；
+/// `memory.edit` / `memory.write`：改 bot 的文档（`docs/memory-redesign.md` §5.1）。谁能改什么由 Gateway 按调用会话定（§5.2）；
 /// 在 Run 里调的（带 `session` 与 `run`）按这个会话的 bot，终端里用 `agent`，不给就是默认 bot。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -170,11 +132,11 @@ pub enum MemoryEditOp {
     Write { topic: String, text: String },
     /// 整份换掉 `SOUL.md`。
     Soul { text: String },
-    /// 几个行操作一次做完，全成或全不成（`komo memory apply`）。
+    /// 几个行操作一次做完，全成或全不成（`memory.edit`）。
     Apply { ops: Vec<MemoryLineOp> },
 }
 
-/// `komo memory apply` 的一行：`{"add": "…"}`、`{"replace": ["原文", "新的一行"]}`、`{"forget": "原文"}`。
+/// `memory.edit` 的一行：`{"add": "…"}`、`{"replace": ["原文", "新的一行"]}`、`{"forget": "原文"}`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum MemoryLineOp {
@@ -183,7 +145,7 @@ pub enum MemoryLineOp {
     Forget(String),
 }
 
-/// `POST /v1/memory/read`：读 bot 的文档。不给 `topic` 回 `MEMORY.md` 全文与主题列表；`archive` 读 `memory/archive.md`。
+/// `memory.read`：读 bot 的文档。不给 `topic` 回 `MEMORY.md` 全文与主题列表；`archive` 读 `memory/archive.md`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MemoryReadRequest {

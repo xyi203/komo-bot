@@ -1,7 +1,6 @@
 //! 内置记忆的只读取数（`docs/lean.md` §5.7）：迁移到 Hindsight 用。
 //!
-//! 内置记忆的存储、检索与整理已经下线，`memory_items` 表留在 `aux.db` 里不删（30 天后由 `komo doctor`
-//! 提示清理）。这里只把行读成一份平的值，迁移按它交给 Hindsight；不写、不建索引、不升 revision。
+//! 内置记忆的存储、检索与整理已经下线，`memory_items` 表留在 `aux.db` 里不删。这里只把行读成一份平的值，迁移按它交给 Hindsight；不写、不建索引、不升 revision。
 
 use jiff::Timestamp;
 use komo_kernel::traits::StoreError;

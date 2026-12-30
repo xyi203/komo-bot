@@ -244,7 +244,7 @@ pub struct DocumentRestoreRequest {
 }
 
 /// `MEMORY.md` 的一次改动（`POST /v1/bots/{id}/memory`、`POST /v1/shared/memory`），回这份 `MEMORY.md` 的 [`DocumentView`]。
-/// **不整份覆盖**：删与换走 `komo memory forget` 的语义，原行进 `memory/archive.md`。
+/// **不整份覆盖**：删与换走 `memory.edit` 的语义，原行进 `memory/archive.md`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]

@@ -4,7 +4,7 @@ import { serviceWorkerUsable } from "./pwa";
 
 /** 设置里「通知」一行的状态。 */
 export type PushState =
-  /** 这个浏览器 / 环境不支持（不是安全上下文、没有 PushManager、桌面壳）。 */
+  /** 这个浏览器 / 环境不支持（不是安全上下文、没有 PushManager）。 */
   | "unsupported"
   /** iOS 且没装到主屏幕：只有装到主屏幕的网页才能收推送。 */
   | "ios-install"
@@ -31,7 +31,7 @@ async function currentSubscription(): Promise<PushSubscription | null> {
 
 export async function readPushState(): Promise<PushState> {
   if (typeof window === "undefined") return "unsupported";
-  if (isIos() && !isStandalone() && !window.komoDesktop) return "ios-install";
+  if (isIos() && !isStandalone()) return "ios-install";
   if (!pushSupported()) return "unsupported";
   if (Notification.permission === "denied") return "denied";
   const subscription = await currentSubscription();

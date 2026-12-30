@@ -2,6 +2,6 @@
 import type { BotMessageView } from "./BotMessageView";
 
 /**
- * `GET /v1/bots/{id}/messages` 与 `komo bot inbox`：新的在前。
+ * `GET /v1/bots/{id}/messages` 与 `task.list`：新的在前。
  */
 export type BotMessagesResponse = { messages: Array<BotMessageView>, };

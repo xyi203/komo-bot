@@ -1084,10 +1084,10 @@ async fn the_main_session_carries_the_soul_and_a_worker_does_not() {
     );
     let base = section(&sections, "base").unwrap();
     assert!(base.contains("你只能读"), "{base}");
-    assert!(!base.contains("komo memory forget"), "{base}");
+    assert!(!base.contains("{ forget: "), "{base}");
 }
 
-/// worker 里 `komo memory forget` 被拒，主会话的会话照常解析出 Agent。
+/// worker 里 改记忆被拒，主会话的会话照常解析出 Agent。
 #[tokio::test]
 async fn forget_is_refused_in_a_worker_session() {
     let world = World::new(&config_with("", NO_MEMORY), finisher()).await;
@@ -1240,7 +1240,7 @@ fn tool_context(set: &komo_runtime::durable::harness::ToolSet) -> ToolContext {
     }
 }
 
-/// `{bot_dir}` 在哪个沙箱档都是只读根：文档存库里，目录是投影，改走 `komo memory` / `komo soul`
+/// `{bot_dir}` 在哪个沙箱档都是只读根：文档存库里，目录是投影，改走 `tools.memory`
 /// （`docs/memory-redesign.md` §4）。
 #[tokio::test]
 async fn the_bot_dir_is_a_read_only_root_in_every_sandbox() {
@@ -1344,7 +1344,7 @@ async fn worker_and_look_around_cannot_write_bot_dir_and_look_around_omits_rules
         assert!(err.to_string().contains("worker"), "{err}");
     }
 
-    // look-around 会话：`bot_dir` 只读、`base` 不带维护规则、`komo memory forget` 被拒。
+    // look-around 会话：`bot_dir` 只读、`base` 不带维护规则、改记忆被拒。
     let look_around = world
         .conversation(Some(AgentDoc {
             source: Some("cron:look-around:assistant".into()),
@@ -1368,8 +1368,38 @@ async fn worker_and_look_around_cannot_write_bot_dir_and_look_around_omits_rules
         .find(|s| s.key == "base")
         .map(|s| s.text.as_str())
         .unwrap();
-    assert!(!base.contains("komo memory forget"), "{base}");
+    assert!(!base.contains("{ forget: "), "{base}");
     assert!(!base.contains("只有用户要求时才改"), "{base}");
+
+    let ctx = tool_context(&setup.tools);
+    for (tool, args, allowed) in [
+        ("item", serde_json::json!({ "action": "list" }), true),
+        ("task", serde_json::json!({ "action": "list" }), true),
+        (
+            "item",
+            serde_json::json!({ "action": "suggest", "title": "t", "why": "w", "ask": "a" }),
+            true,
+        ),
+        (
+            "item",
+            serde_json::json!({ "action": "add", "title": "t" }),
+            false,
+        ),
+        (
+            "task",
+            serde_json::json!({ "action": "start", "title": "t", "prompt": "p" }),
+            false,
+        ),
+        ("memory", serde_json::json!({ "action": "read" }), false),
+        ("context", serde_json::json!({ "action": "secrets" }), false),
+    ] {
+        let plan = setup
+            .tools
+            .get(tool)
+            .expect("工具在")
+            .prepare(args.clone(), &ctx);
+        assert_eq!(plan.await.is_ok(), allowed, "{tool} {args}");
+    }
 
     let la_err = crate::memory::ops::writing_agent(
         world.gateway.state().memories(),
@@ -1746,7 +1776,7 @@ enabled = false
 
 // ---------------------------------------------------------------- SOUL / MEMORY 同步与缓存
 
-/// 外部修改 `SOUL.md` 与 `MEMORY.md`（网页、终端里的 `komo memory`）：下一轮带上新全文提示，但系统段
+/// 外部修改 `SOUL.md` 与 `MEMORY.md`（网页、终端里的 `tools.memory`）：下一轮带上新全文提示，但系统段
 /// 前缀逐字节不变、不触发 `revised_from`；再下一轮无新改动时不再重复提示。
 #[tokio::test]
 async fn external_bot_file_edits_notify_next_turn_without_busting_prefix_and_do_not_repeat() {
@@ -1918,7 +1948,7 @@ async fn bot_self_edits_merge_at_turn_end_and_do_not_trigger_external_notice() {
             };
             let (content, stop_reason) = match index {
                 0 => {
-                    // 这一轮里 bot 跑了 `komo soul edit` 与 `komo memory add`（单测里没有 komo 二进制，
+                    // 这一轮里 bot 跑了 `memory.write` 与 `memory.edit`（单测里没有 komo 二进制，
                     // 直接走同一个写入口），再调一次工具读投影文件。
                     use komo_kernel::types::bot_doc::{DocAuthor, DocChange};
                     let files = self.files.get().expect("files 已注入");
@@ -2610,4 +2640,36 @@ async fn a_session_pick_applies_next_turn_and_beats_the_task_model() {
     assert_eq!(model_of(task).await, "gpt-test");
     let resolved = hooks.setup(task, &[]).await.unwrap();
     assert_eq!(resolved.model.model, "gpt-test");
+}
+
+/// `komo` 命令以前有 bash 就能用：只点名了 bash 的 bot 照样有这四个工具，没有 bash 的不多给。
+/// 沙箱里的任务从来够不着 Komo 本身，也没有它们。
+#[tokio::test]
+async fn bot_tools_follow_bash_and_stay_out_of_the_sandbox() {
+    for (tools, given) in [("tools = [\"bash\"]", true), ("tools = [\"read\"]", false)] {
+        let world = World::new(&config_with(tools, NO_MEMORY), finisher()).await;
+        let conversation = world.conversation(Some(agent("assistant"))).await;
+        let set = world.hooks().tools(conversation).await.unwrap();
+        for name in crate::agent::BOT_TOOLS {
+            assert_eq!(set.surface().allows(name), given, "{tools} {name}");
+            assert_eq!(set.get(name).is_some(), given, "{tools} {name}");
+        }
+    }
+
+    let world = World::new(&config_with("", NO_MEMORY), finisher()).await;
+    let data_dir = world.gateway.state().snapshot().start_only.data_dir.clone();
+    let clone = data_dir.join("worktrees/w1");
+    std::fs::create_dir_all(&clone).unwrap();
+    let parent = world.conversation(Some(agent("assistant"))).await;
+    let worker = world
+        .task_conversation(parent, None, move |doc| TaskDoc {
+            workdir: Some(clone.display().to_string()),
+            ..doc
+        })
+        .await;
+    let set = world.hooks().tools(worker).await.unwrap();
+    assert!(set.surface().allows("bash"));
+    for name in crate::agent::BOT_TOOLS {
+        assert!(!set.surface().allows(name), "{name}");
+    }
 }

@@ -46,7 +46,7 @@
 - 命令行读得到，但从不搬。进程环境变量仍然优先于两者。
 - 钥匙丢了：Gateway 照常启动，配置检查里报 `env.sealed` 打不开，用到密钥的模型、连接和网页登录都不能用。把钥匙放回去，
   或把密钥重新写进 `.env`。打不开的那份改名为 `env.unreadable-<n>` 留着，不覆盖。
-- 换回不认密文的旧版本之前，先在机器上把明文写回去：`komo config export-env` 打印 `.env` 格式的明文，Bot 的命令里不给用。
+- 不认密文的旧版本（2026-12-29 之前的）读不到这些密钥，换回去要重新写 `.env`。
 
 代码：加密与文件在 `komo-store/src/{vault,sealed}.rs`，规则在 `komo-app/src/vault.rs`，收走 `.env` 在 `komo-app/src/config/env.rs`。
 
@@ -56,7 +56,7 @@
 ## 3. 谁能用
 
 - **Bot**：默认全部 Bot 都能用，包括以后新建的。可以在设置里限定几个。不逐次问用户。
-- **写代码的任务**（`--cwd` 派出、在沙箱里跑的）：默认一个都没有。派出时用 `komo worker start --secret 名字` 点名，
+- **写代码的任务**（`task.start` 带 `cwd` 派出、在沙箱里跑的）：默认一个都没有。派出时用 `secrets: ["名字"]` 点名，
   只能点派出方自己能用的，存进 `TaskDoc.secrets`，和派出在同一次提交里写入。
 - 每条命令执行前现查。用户改了权限或删了密钥，下一条命令就按新的来。
 
@@ -69,7 +69,7 @@ await tools.bash({ command: 'curl -H "Authorization: Bearer $GITHUB_TOKEN" …',
 `ExecutionPlan` 里只有名字，值在起子进程之前才取，不落进 `durable.db`。没有、不能用、打不开都在起命令之前报错，不会带着空变量去跑。
 转后台的命令同样能用。`--precheck` 和定时命令第一版不支持。
 
-用 `komo vault list` 看能用哪些（名字、说明，没有值）。派任务时点了名的，任务的说明里会写上名单。
+用 `context.secrets` 看能用哪些（名字、说明，没有值）。派任务时点了名的，任务的说明里会写上名单。
 
 ## 4. 遮挡
 
@@ -91,7 +91,7 @@ await tools.bash({ command: 'curl -H "Authorization: Bearer $GITHUB_TOKEN" …',
 
 没有任何接口返回值。命令行也只能看清单，不能写。Komo 自己用的那组走 `/v1/config/env`（`docs/komo_bot.md` §11），同样不返回值。
 
-Bot 缺密钥时用 `komo item comment <事项> --ask "要它做什么" --secret 名字` 来要，对话里出现填写卡。用户在卡上填，
+Bot 缺密钥时用 `item.ask` 带 `secret: "名字"` 来要，对话里出现填写卡。用户在卡上填，
 值直接走 `PUT /v1/vault/{name}`，不经过对话；存好后网页替用户答复「已存进保险库」，把 Bot 叫醒。不想给就点「先不给」。
 这种提问只收这两句答复，免得有人把密钥当答复发进记录里。Telegram 和系统通知只提醒去网页填。
 

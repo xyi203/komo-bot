@@ -28,13 +28,18 @@ async fn a_slow_script_yields_and_its_final_output_wakes_the_session() {
     let mut gateway = start(&llm, 30, None).await;
     let session = open_session(&gateway).await;
 
-    let code = "text('让出前');\nconst r = await $`sleep 3; echo 命令跑完`;\ntext('最终：' + r.text.trim());";
-    let (reply, took) = timed_say(&gateway, &session, "run", &script(code, 1)).await;
+    // 命令等到测试放行才结束，所以拿到回执就说明没等脚本跑完，不用卡秒数。
+    let release = gateway.home.join("release-script");
+    let code = format!(
+        "text('让出前');\nconst r = await $`while [ ! -e {} ]; do sleep 0.1; done; echo 命令跑完`;\ntext('最终：' + r.text.trim());",
+        release.display()
+    );
+    let (reply, _) = timed_say(&gateway, &session, "run", &script(&code, 1)).await;
     assert!(reply.contains("[脚本到点 1s，已转后台 #"), "{reply}");
     assert!(reply.contains("让出前"), "{reply}");
     assert!(reply.contains("别改它正在写的文件"), "{reply}");
-    assert!(took < Duration::from_millis(2800), "没等脚本跑完：{took:?}");
     let id = handle_of(&reply);
+    std::fs::write(&release, "").expect("放行脚本");
 
     wait_keyed(&gateway, "monitor-end:", Duration::from_secs(20)).await;
     let ends = llm.handbacks();

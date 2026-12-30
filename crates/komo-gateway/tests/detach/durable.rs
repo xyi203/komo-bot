@@ -128,24 +128,24 @@ async fn a_long_command_detaches_and_its_end_comes_back_as_an_input() {
     let mut gateway = start(&llm, 1, None).await;
     let session = open_session(&gateway).await;
 
-    let (reply, took) = timed_say(
-        &gateway,
-        &session,
-        "run",
-        "跑：echo before; sleep 4; echo after-line; exit 4",
-    )
-    .await;
+    // 命令等到测试放行才结束，所以拿到回执就说明没等它跑完，不用卡秒数。
+    let release = gateway.home.join("release-command");
+    let command = format!(
+        "跑：echo before; while [ ! -e {} ]; do sleep 0.1; done; echo after-line; exit 4",
+        release.display()
+    );
+    let (reply, _) = timed_say(&gateway, &session, "run", &command).await;
     assert!(reply.contains("已转后台 #"), "{reply}");
     assert!(reply.contains("before"), "到现在的输出也给了：{reply}");
-    assert!(took < Duration::from_millis(3500), "没等命令跑完：{took:?}");
     let id = handle_of(&reply);
+    std::fs::write(&release, "").expect("放行命令");
 
     wait_keyed(&gateway, "monitor-end:", Duration::from_secs(20)).await;
     let ends = llm.handbacks();
     assert_eq!(ends.len(), 1, "{ends:#?}");
     let end = &ends[0];
     assert!(
-        end.starts_with(&format!("[后台命令 #{id}「echo before; sleep 4")),
+        end.starts_with(&format!("[后台命令 #{id}「echo before; while")),
         "{end}"
     );
     assert!(end.contains("退出码 4"), "{end}");

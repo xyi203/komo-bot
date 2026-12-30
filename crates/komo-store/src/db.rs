@@ -47,8 +47,11 @@ pub struct RetryConfig {
     /// 首次冲突后的等待。
     pub base_delay: Duration,
     pub max_delay: Duration,
-    /// 除首次外还能重试几次。超限报 [`StoreError::Contended`]。
-    pub max_retries: u32,
+    /// 从第一次尝试算起，冲突满这么久才放弃，报 [`StoreError::Contended`]。
+    ///
+    /// 按时长而不是次数：输的一方约 2ms 就失败，赢的一方提交要等落盘（实测 10ms，机器忙时
+    /// 上百毫秒），数次数会在别人还没提交完时就用光。
+    pub give_up_after: Duration,
 }
 
 impl Default for RetryConfig {
@@ -56,7 +59,7 @@ impl Default for RetryConfig {
         Self {
             base_delay: Duration::from_millis(2),
             max_delay: Duration::from_millis(200),
-            max_retries: 12,
+            give_up_after: Duration::from_secs(30),
         }
     }
 }
@@ -232,6 +235,7 @@ impl Db {
         F: for<'a> FnMut(&'a mut dyn Executor) -> BoxFuture<'a, Result<T, StoreError>> + Send,
         T: Send,
     {
+        let started = tokio::time::Instant::now();
         let mut attempt = 0u32;
         loop {
             let mut handle = self.inner.clone();
@@ -246,7 +250,7 @@ impl Db {
             match outcome {
                 Ok(value) => return Ok(value),
                 // 竞争失败的第一手信号是错误而不是 0 行（§8.7）。
-                Err(StoreError::Contended) if attempt < self.retry.max_retries => {
+                Err(StoreError::Contended) if started.elapsed() < self.retry.give_up_after => {
                     let delay = self.retry.delay_for(attempt);
                     attempt += 1;
                     tracing::debug!(attempt, ?delay, "写入争用，退避重试");
@@ -1204,6 +1208,22 @@ mod tests {
         assert_eq!(to_ts_opt(None), 0);
         assert_eq!(from_ts_opt(0), None);
         assert_eq!(from_ts_opt(to_ts(at)), Some(at));
+    }
+
+    /// 冲突一直不消，到了时限就报 `Contended`，不会没完没了地重试。
+    #[tokio::test]
+    async fn a_write_that_never_wins_gives_up_after_the_time_limit() {
+        let (mut db, _dir) = temp().await;
+        db.retry.give_up_after = Duration::from_millis(50);
+        let mut tries = 0;
+        let outcome: Result<(), StoreError> = db
+            .with_write_retry(|_| {
+                tries += 1;
+                Box::pin(async { Err(StoreError::Contended) })
+            })
+            .await;
+        assert!(matches!(outcome, Err(StoreError::Contended)), "{outcome:?}");
+        assert!(tries > 1, "放弃之前应当重试过");
     }
 
     #[test]

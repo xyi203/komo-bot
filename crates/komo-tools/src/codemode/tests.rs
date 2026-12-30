@@ -850,15 +850,19 @@ text(msg);
 
 #[tokio::test]
 async fn a_script_killed_at_its_deadline_hands_back_the_text_it_had_already_produced() {
+    // 期限由测试自己拨到：脚本走到 `tools.slow` 时两段 `text()` 都已交出，这时才把时钟推过去。
+    // 靠真等的话，机器一忙，脚本还没起来期限就到了。
+    let deadline = Duration::from_secs(60);
     let outcome = Worker::in_process()
         .run(
             "text('第一步完成');\ntext('第二步完成');\nawait tools.slow({});\ntext('到不了');",
             &["slow".to_string()],
             &ScriptCatalog::default(),
-            Duration::from_millis(500),
-            |_, _| async {
-                tokio::time::sleep(Duration::from_secs(30)).await;
-                Ok(json!({}))
+            deadline,
+            |_, _| async move {
+                tokio::time::pause();
+                tokio::time::advance(deadline).await;
+                std::future::pending().await
             },
         )
         .await;

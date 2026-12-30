@@ -257,15 +257,19 @@ async fn store_persists_across_calls_and_commits_only_scripts_that_end_well() {
     let (reply, _) = timed_say(&gateway, &session, "s3", &say("text('n=' + load('n'))", 30)).await;
     assert!(reply.contains("n=1"), "失败的脚本不提交：{reply}");
 
-    let slow =
-        "store('y', '让出前写的');\nawait $`sleep 3`;\nstore('y', '跑完写的');\ntext('完了');";
-    let (reply, _) = timed_say(&gateway, &session, "s4", &say(slow, 1)).await;
+    let release = gateway.home.join("release-script");
+    let slow = format!(
+        "store('y', '让出前写的');\nawait $`while [ ! -e {} ]; do sleep 0.1; done`;\nstore('y', '跑完写的');\ntext('完了');",
+        release.display()
+    );
+    let (reply, _) = timed_say(&gateway, &session, "s4", &say(&slow, 1)).await;
     assert!(reply.contains("已转后台 #"), "{reply}");
     let (reply, _) = timed_say(&gateway, &session, "s5", &say("text('y=' + load('y'))", 30)).await;
     assert!(
         reply.contains("y=undefined"),
         "让出的脚本还没跑完，不提交：{reply}"
     );
+    std::fs::write(&release, "").expect("放行脚本");
     wait_keyed(&gateway, "monitor-end:", Duration::from_secs(20)).await;
     let (reply, _) = timed_say(&gateway, &session, "s6", &say("text('y=' + load('y'))", 30)).await;
     assert!(reply.contains("y=跑完写的"), "{reply}");

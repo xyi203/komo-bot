@@ -4,7 +4,7 @@ export type Face = (typeof FACES)[number];
 
 /**
  * 脸的颜色，按选择器里的次序。用户气泡和设置页顶上那条底色也用。
- * `eye`：眼睛不用白色的；`edge`：太浅的脸在浅色底上看不清气泡边界，加一圈同色系的细边。
+ * `eye`：太浅、配不了白色的，眼睛和用户气泡上的字都用它；`edge`：太浅的脸在浅色底上看不清气泡边界，加一圈同色系的细边。
  */
 export const COLOR_NAMES = ["coral", "amber", "green", "teal", "blue", "violet", "pink", "brown", "gray", "cream"] as const;
 export type Color = (typeof COLOR_NAMES)[number];
@@ -37,9 +37,6 @@ const REST: readonly Look[] = [
   { face: "egg", color: "cream" },
 ];
 
-/** 用户气泡上的字色。这些颜色上白字对比度都不够，一律近黑（不低于 6），深浅两套外观共用。 */
-export const BUBBLE_INK = "#0b0b0b";
-
 /** 挑好的脸存进 `bot.toml` 的 `avatar`：`face:cat:pink`。 */
 export const avatarOf = ({ face, color }: Look): string => `face:${face}:${color}`;
 
@@ -64,8 +61,8 @@ export function userBubble(bots: readonly { id: string; default: boolean; avatar
   const bot = bots.find((row) => row.id === id);
   const look = bot && !avatarUrl(bot.avatar) ? botLooks(bots).get(bot.id) : undefined;
   if (!look) return undefined;
-  const { hex, edge } = COLORS[look.color];
-  return { "--color-bubble": hex, "--color-on-bubble": BUBBLE_INK, "--color-bubble-edge": edge ?? "transparent" };
+  const { hex, eye, edge } = COLORS[look.color];
+  return { "--color-bubble": hex, "--color-on-bubble": eye ?? "#ffffff", "--color-bubble-edge": edge ?? "transparent" };
 }
 
 /** FNV-1a：同一个 id 每次、每台设备都落在同一张脸上。 */

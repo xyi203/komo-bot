@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { avatarOf, botLooks, BUBBLE_INK, COLORS, freshLook, pickedLook, userBubble } from "./face.ts";
+import { avatarOf, botLooks, COLORS, freshLook, pickedLook, userBubble } from "./face.ts";
 
 const bots = ["m", "a", "b", "c", "d", "e"].map((id) => ({ id, default: id === "m" }));
 
@@ -29,11 +29,11 @@ function luminance(hex: string): number {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
-test("每种颜色当气泡底，字都看得清", () => {
-  for (const [color, { hex }] of Object.entries(COLORS)) {
-    const ratio = (luminance(hex) + 0.05) / (luminance(BUBBLE_INK) + 0.05);
-    assert.ok(ratio >= 6, `${color} ${ratio.toFixed(2)}`);
-  }
+test("用户气泡用白字；米白底上看不见白字，用深色字", () => {
+  const ink = (color: string) => userBubble([{ id: "m", default: true, avatar: `face:cat:${color}` }], "m")!["--color-on-bubble"]!;
+  for (const color of Object.keys(COLORS)) if (color !== "cream") assert.equal(ink(color), "#ffffff", color);
+  const ratio = (luminance(COLORS.cream.hex) + 0.05) / (luminance(ink("cream")) + 0.05);
+  assert.ok(ratio >= 6, ratio.toFixed(2));
 });
 
 test("用户气泡和 bot 的脸同色；头像是图片或认不出 bot 时不给", () => {

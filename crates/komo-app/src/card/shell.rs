@@ -187,19 +187,21 @@ impl Scan<'_> {
                     self.add("停止或重启 Komo", once("komo gateway".into()));
                 }
             }
-            _ => self.reinstall(&[program.as_str()]),
+            _ => self.reinstall(&[&[program.as_str()], plain.as_slice()].concat()),
         }
     }
 
     fn reinstall(&mut self, words: &[&str]) {
-        let script = words
-            .iter()
-            .find(|word| !word.starts_with('-'))
-            .and_then(|word| word.rsplit('/').next());
-        if matches!(
-            script,
-            Some("install-local.sh" | "install-and-restart.sh" | "install.sh")
-        ) {
+        let Some(at) = words.iter().position(|word| !word.starts_with('-')) else {
+            return;
+        };
+        let help = matches!(words[at + 1..], ["--help" | "-h"]);
+        if !help
+            && matches!(
+                words[at].rsplit('/').next(),
+                Some("install-local.sh" | "install-and-restart.sh" | "install.sh")
+            )
+        {
             self.add("安装或更新程序", None);
         }
     }
@@ -865,6 +867,25 @@ mod tests {
             "安装或更新程序",
             None,
         );
+    }
+
+    #[test]
+    fn only_reading_an_install_scripts_help_does_not_ask() {
+        for command in [
+            "bash scripts/install-local.sh --help",
+            "./scripts/install.sh -h",
+            "ls ~/.local/bin; scripts/install-and-restart.sh --help | head -40",
+        ] {
+            assert_eq!(check(command), [], "{command}");
+        }
+        for command in [
+            "./scripts/install-local.sh --web-only --help",
+            "bash scripts/install-and-restart.sh --help --rollback x",
+            "scripts/install-local.sh --help; scripts/install-local.sh",
+            "echo --web-only | xargs scripts/install-local.sh",
+        ] {
+            asks(command, "安装或更新程序", None);
+        }
     }
 
     #[test]

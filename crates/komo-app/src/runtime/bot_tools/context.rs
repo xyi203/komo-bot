@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::{Action, Call, Effect, render, text};
 use crate::chat::agent_env::secrets;
 use crate::error::{OperationError, OperationResult};
+use crate::runtime::guard;
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
@@ -143,12 +144,11 @@ impl Action for Context {
             Context::Connect { app } => {
                 text(call.app.cards().connect(&call.who.session, &app).await?)
             }
-            Context::SendMail { card } => text(
-                call.app
-                    .cards()
-                    .send_known(&call.who.session, &card)
-                    .await?,
-            ),
+            Context::SendMail { card } => {
+                guard::refuse_read_only(&call.ctx, "发邮件")?;
+                let cards = call.app.cards();
+                text(cards.send_known(&call.who.session, &card).await?)
+            }
             Context::Secrets => {
                 let usable = secrets::list(&call.app.base, Some(&call.who.session)).await?;
                 text(render::secrets(&usable))

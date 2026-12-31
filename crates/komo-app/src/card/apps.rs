@@ -1,6 +1,6 @@
 //! 应用里每个工具的四档权限：直接做是「不用问」里的一条规则，每次先问另记一份，不许用是配置里的 `disabled_tools`。
 
-use komo_kernel::protocol::http::{McpServerView, PermissionKind, ToolPermission};
+use komo_kernel::protocol::http::{McpServerView, McpToolView, PermissionKind, ToolPermission};
 
 use super::store::{self, NewRule};
 use super::{Cards, app_title, failed};
@@ -65,7 +65,22 @@ fn tool_key(server: &str, tool: &str) -> String {
     format!("{server}/{tool}")
 }
 
+/// 只是查看。服务器自称只读、做的却是要先问的事，照会修改的算。
+fn reads(tool: &McpToolView) -> bool {
+    tool.read_only || tool.reads && !tool.outward && verb(&tool.name).is_none()
+}
+
 impl Cards {
+    /// 这个工具只是查看：只读的 Bot 能用。
+    pub(crate) fn only_reads(&self, server: &str, tool: &str) -> bool {
+        let views = self.mcp.views();
+        let view = views.iter().find(|view| view.name == server);
+        view.is_some_and(|view| {
+            let mut tools = view.tools.iter();
+            tools.any(|listed| listed.name == tool && reads(listed))
+        })
+    }
+
     /// 用户把这个工具设成了每次先问。
     pub(crate) async fn always_asks(&self, server: &str, tool: &str) -> OperationResult<bool> {
         let core = self.base.core()?;
@@ -80,9 +95,7 @@ impl Cards {
         let mut views = self.mcp.views();
         for view in &mut views {
             for tool in &mut view.tools {
-                // 服务器自称只读、做的却是要先问的事，照会修改的算
-                tool.reads =
-                    tool.read_only || tool.reads && !tool.outward && verb(&tool.name).is_none();
+                tool.reads = reads(tool);
                 tool.permission = if !tool.enabled {
                     ToolPermission::Off
                 } else if rules.ask.contains(&tool_key(&view.name, &tool.name)) {

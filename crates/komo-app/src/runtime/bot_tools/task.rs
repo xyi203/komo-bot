@@ -20,6 +20,7 @@ use super::{Action, Call, Effect, text};
 use crate::bot::bot_messages::{self, Sent};
 use crate::chat::sessions::task_handle;
 use crate::error::{OperationError, OperationResult};
+use crate::runtime::guard;
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
@@ -244,6 +245,10 @@ impl Action for Task {
         let request_key = call.key.clone();
         match self {
             Task::Start(start) => {
+                // 要复制一份仓库、开一条分支。
+                if start.worktree || start.cwd.is_some() {
+                    guard::refuse_read_only(&call.ctx, "派写代码的任务")?;
+                }
                 let keep_secs = start.keep.as_deref().map(keep_seconds).transpose()?;
                 let cwd = match &start.cwd {
                     None => None,
@@ -275,12 +280,8 @@ impl Action for Task {
                 call.app.workers().start(request).await
             }
             Task::Schedule(schedule) => {
-                if let Some(precheck) = &schedule.precheck
-                    && crate::runtime::guard::asks(&call.app, precheck, &call.ctx)
-                {
-                    return Err(OperationError::invalid(
-                        "precheck 到点自己跑，没人能点同意：只用来看条件，要用户同意的动作放到叫醒之后做",
-                    ));
+                if let Some(precheck) = &schedule.precheck {
+                    guard::check_precheck(&call.app, precheck, &call.ctx)?;
                 }
                 let after_secs = schedule.after.as_deref().map(seconds).transpose()?;
                 // 原样写进到点的抬头，让被叫醒的那一轮知道当时登记的是什么。

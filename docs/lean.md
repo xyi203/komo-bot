@@ -277,7 +277,7 @@ komo 的 Agent（`AgentProfile`）就是 bot：各有身份、模型、工作目
 |---|---|---|
 | `full` | 现状：整棵树可写，数据目录只读挂载（`bash.rs:141-190`） | 主 bot（要 ssh 管 homelab、OpenWrt） |
 | `workspace-write` | 根目录 `--ro-bind`；工作目录和 `/tmp` 可写；`~/.ssh` 挂空目录 | 调研、写代码这类 bot |
-| `read-only` | 根目录 `--ro-bind`；只有 `/tmp` 可写；`komo` 的写命令被拒（7.6） | 主动看看（7.8）。Tidy-up 不用沙箱：那个 Run 没有工具（7.9） |
+| `read-only` | 根目录 `--ro-bind`；只有 `/tmp` 可写；命令和应用另有名单，不靠 bwrap（`docs/confirm.md` §1.1） | Bot 设置里的「只读」、主动看看（7.8）。Tidy-up 不用沙箱：那个 Run 没有工具（7.9） |
 
 - 写代码的 worker（`--cwd`）不看这个档位，另有每个任务一份的沙箱：`docs/sandbox.md`。
 - 档位跟着 Agent 走：交接给别的 bot 的活，按接手那个 bot 的档位跑。

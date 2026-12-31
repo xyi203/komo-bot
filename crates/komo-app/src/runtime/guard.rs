@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use komo_kernel::protocol::http::{McpServerState, PermissionKind};
+use komo_kernel::protocol::http::{ErrorCode, McpServerState, PermissionKind};
 use komo_kernel::types::ContentHash;
 use komo_kernel::types::plan::{ExecutionPlan, Operation};
 use komo_kernel::types::refs::ToolResultStatus;
@@ -13,7 +13,7 @@ use serde_json::json;
 
 use crate::App;
 use crate::card::shell::{self, Place, Risk};
-use crate::card::{Ask, NewRule, Verdict, app_title, tool_rule, verb};
+use crate::card::{Ask, NewRule, Verdict, app_title, readonly, tool_rule, verb};
 use crate::error::OperationError;
 
 struct Need {
@@ -34,6 +34,13 @@ pub(super) async fn before(
     // 用户自己敲的 `!` 命令没有输入 Run。
     if ctx.input_run.is_none() {
         return Ok(());
+    }
+    if ctx.sandbox.is_read_only()
+        && let Err(what) = only_looks(app, plan, ctx)
+    {
+        return Err(ToolError::Denied {
+            reason: refusal(ctx, &what),
+        });
     }
     let failed = |message: String| ToolError::Failed { message };
     let always = match &plan.operation {
@@ -69,6 +76,41 @@ pub(super) async fn before(
     }
 }
 
+/// 只读的 Bot 能不能做这件事（`docs/confirm.md` §1.1）；不能就说是哪一处。
+fn only_looks(app: &App, plan: &ExecutionPlan, ctx: &ToolContext) -> Result<(), String> {
+    match &plan.operation {
+        // 主动看看的命令名单更窄，在 `bash` 自己的 `prepare` 里已经比过。
+        Operation::ShellCommand { command } if !ctx.look_around => readonly::check(command),
+        Operation::McpCall {
+            server,
+            tool,
+            read_only,
+        } if is_app(app, server) && !read_only && !app.cards().only_reads(server, tool) => {
+            Err(format!("{} 的 {tool}", app_title(server)))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn refusal(ctx: &ToolContext, what: &str) -> String {
+    if ctx.look_around {
+        return format!("没有执行：主动看看只读，不能用{what}。要做的事写成建议，等用户采纳");
+    }
+    format!(
+        "没有执行：用户把你设成了只读，{what}不在能做的事里。只是想查看，就换成单纯的查看命令\
+         （cat、rg、sed -n、git log、gh pr view 这类）；要改东西就别换写法绕过去，\
+         告诉用户你现在是只读，要做的话请用户在你的设置里把权限改成「自动」"
+    )
+}
+
+/// 不经过工具计划的动作（派写代码的任务、发邮件、登记预检）在只读时用它拒绝。
+pub(super) fn refuse_read_only(ctx: &ToolContext, what: &str) -> Result<(), OperationError> {
+    if ctx.sandbox.is_read_only() {
+        return Err(OperationError::new(ErrorCode::Denied, refusal(ctx, what)));
+    }
+    Ok(())
+}
+
 fn risks(app: &App, command: &str, cwd: &Path, ctx: &ToolContext) -> Vec<Risk> {
     let mut roots: Vec<PathBuf> = ctx
         .roots
@@ -89,9 +131,23 @@ fn risks(app: &App, command: &str, cwd: &Path, ctx: &ToolContext) -> Vec<Risk> {
     shell::risks(command, &place)
 }
 
-/// 这条命令里有没有要先问的。
-pub(super) fn asks(app: &App, command: &str, ctx: &ToolContext) -> bool {
-    !risks(app, command, &ctx.cwd, ctx).is_empty()
+/// 预检到点自己跑，不经过这里：登记时就看它能不能跑。
+pub(super) fn check_precheck(
+    app: &App,
+    command: &str,
+    ctx: &ToolContext,
+) -> Result<(), OperationError> {
+    if ctx.sandbox.is_read_only()
+        && let Err(what) = readonly::check(command)
+    {
+        return Err(OperationError::new(ErrorCode::Denied, refusal(ctx, &what)));
+    }
+    if !risks(app, command, &ctx.cwd, ctx).is_empty() {
+        return Err(OperationError::invalid(
+            "precheck 到点自己跑，没人能点同意：只用来看条件，要用户同意的动作放到叫醒之后做",
+        ));
+    }
+    Ok(())
 }
 
 /// `always`：用户把这个应用工具设成了每次先问。

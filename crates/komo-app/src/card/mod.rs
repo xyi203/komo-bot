@@ -7,6 +7,7 @@ mod apps;
 mod connect;
 mod lexer;
 mod mail;
+pub(crate) mod readonly;
 pub(crate) mod shell;
 mod store;
 

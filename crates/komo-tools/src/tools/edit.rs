@@ -154,7 +154,9 @@ impl Tool for EditTool {
         }
         if ctx.sandbox.is_read_only() {
             return Err(ToolError::Denied {
-                reason: "当前是只读沙箱（read-only），edit 不能修改文件".into(),
+                reason: "没有执行：用户把你设成了只读，不能改文件。别换写法绕过去，告诉用户你现在是只读，\
+                         要改的话请用户在你的设置里把权限改成「自动」"
+                    .into(),
             });
         }
         let mut args: EditArgs = parse_args(lenient(args), "edit")?;

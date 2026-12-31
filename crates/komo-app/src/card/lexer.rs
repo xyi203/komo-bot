@@ -8,7 +8,7 @@ use std::str::Chars;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Word {
     pub text: String,
-    /// 里面有展开（`$X`、`$(…)`），`text` 不是运行时的样子。
+    /// 里面有展开（`$X`、`$(…)`、`{a,b}`），`text` 不是运行时的样子。
     pub expands: bool,
 }
 
@@ -17,8 +17,21 @@ pub(super) type Command = Vec<Word>;
 /// 嵌套太深的不再往里看。
 const MAX_DEPTH: usize = 8;
 
+#[derive(Debug, Default)]
+pub(super) struct Script {
+    pub commands: Vec<Command>,
+    /// 有重定向写到了文件。
+    pub writes: bool,
+    /// 有没往里看的一段：套得太深、heredoc、`$'…'`。
+    pub unread: bool,
+}
+
 pub(super) fn commands(text: &str) -> Vec<Command> {
-    let mut out = Vec::new();
+    script(text).commands
+}
+
+pub(super) fn script(text: &str) -> Script {
+    let mut out = Script::default();
     parse(&mut text.chars().peekable(), false, 0, &mut out);
     out
 }
@@ -34,7 +47,23 @@ struct Current {
     word: Word,
     open: bool,
     /// 下一个词是重定向的目标，不是参数。
-    redirect: bool,
+    redirect: Option<Redirect>,
+}
+
+struct Redirect {
+    writes: bool,
+    /// `>&`、`<&`：目标可以是另一个文件描述符。
+    dup: bool,
+}
+
+impl Redirect {
+    fn changes(&self, target: &Word) -> bool {
+        let text = target.text.as_str();
+        let descriptor = text == "-" || text.chars().all(|ch| ch.is_ascii_digit());
+        self.writes
+            && !(self.dup && descriptor)
+            && !matches!(text, "/dev/null" | "/dev/stdout" | "/dev/stderr")
+    }
 }
 
 impl Current {
@@ -43,26 +72,27 @@ impl Current {
         self.open = true;
     }
 
-    fn end_word(&mut self) {
+    fn end_word(&mut self, out: &mut Script) {
         if !std::mem::take(&mut self.open) {
             return;
         }
         let word = std::mem::take(&mut self.word);
-        if !std::mem::take(&mut self.redirect) {
-            self.command.push(word);
+        match self.redirect.take() {
+            Some(redirect) => out.writes |= redirect.changes(&word),
+            None => self.command.push(word),
         }
     }
 
-    fn end_command(&mut self, out: &mut Vec<Command>) {
-        self.end_word();
-        self.redirect = false;
+    fn end_command(&mut self, out: &mut Script) {
+        self.end_word(out);
+        self.redirect = None;
         if !self.command.is_empty() {
-            out.push(std::mem::take(&mut self.command));
+            out.commands.push(std::mem::take(&mut self.command));
         }
     }
 }
 
-fn parse(chars: &mut Peekable<Chars>, nested: bool, depth: usize, out: &mut Vec<Command>) {
+fn parse(chars: &mut Peekable<Chars>, nested: bool, depth: usize, out: &mut Script) {
     let mut now = Current::default();
     let mut heredocs: Vec<Heredoc> = Vec::new();
     let mut parens = 0usize;
@@ -116,8 +146,11 @@ fn parse(chars: &mut Peekable<Chars>, nested: bool, depth: usize, out: &mut Vec<
             }
             '&' if chars.peek() == Some(&'>') => {
                 chars.next();
-                now.end_word();
-                now.redirect = true;
+                now.end_word(out);
+                now.redirect = Some(Redirect {
+                    writes: true,
+                    dup: false,
+                });
             }
             ';' | '|' | '&' => now.end_command(out),
             '(' => {
@@ -138,13 +171,15 @@ fn parse(chars: &mut Peekable<Chars>, nested: bool, depth: usize, out: &mut Vec<
                     now.word = Word::default();
                     now.open = false;
                 }
-                now.end_word();
+                now.end_word(out);
+                let mut redirect = Redirect {
+                    writes: ch == '>',
+                    dup: false,
+                };
                 match chars.peek() {
                     Some('(') => {
                         chars.next();
-                        if depth < MAX_DEPTH {
-                            parse(chars, true, depth + 1, out);
-                        }
+                        nest(chars, true, depth, out);
                         now.word.expands = true;
                         now.push('$');
                         continue;
@@ -154,40 +189,54 @@ fn parse(chars: &mut Peekable<Chars>, nested: bool, depth: usize, out: &mut Vec<
                         if chars.peek() == Some(&'<') {
                             chars.next();
                         } else {
+                            out.unread = true;
                             heredocs.push(heredoc(chars));
                             continue;
                         }
                     }
-                    Some('>' | '&' | '|') => {
+                    Some(next @ ('>' | '&' | '|')) => {
+                        redirect.writes |= *next == '>';
+                        redirect.dup = *next == '&';
                         chars.next();
                     }
                     _ => {}
                 }
-                now.redirect = true;
+                now.redirect = Some(redirect);
             }
-            ch if ch.is_whitespace() => now.end_word(),
+            ch if ch.is_whitespace() => now.end_word(out),
+            ',' | '.' if now.word.text.contains('{') => {
+                now.word.expands |= ch == ',' || now.word.text.ends_with('.');
+                now.push(ch);
+            }
             ch => now.push(ch),
         }
     }
     now.end_command(out);
 }
 
+fn nest(chars: &mut Peekable<Chars>, nested: bool, depth: usize, out: &mut Script) {
+    if depth < MAX_DEPTH {
+        parse(chars, nested, depth + 1, out);
+    } else {
+        out.unread = true;
+    }
+}
+
 /// `$` 后面：命令替换里的命令也要看；`$(mktemp)` 当作临时目录里的路径。
-fn dollar(chars: &mut Peekable<Chars>, now: &mut Current, depth: usize, out: &mut Vec<Command>) {
+fn dollar(chars: &mut Peekable<Chars>, now: &mut Current, depth: usize, out: &mut Script) {
     if chars.peek() != Some(&'(') {
+        out.unread |= chars.peek() == Some(&'\'');
         now.word.expands = true;
         now.push('$');
         return;
     }
     chars.next();
-    let from = out.len();
-    if depth < MAX_DEPTH {
-        parse(chars, true, depth + 1, out);
-    }
-    substituted(now, out.get(from));
+    let from = out.commands.len();
+    nest(chars, true, depth, out);
+    substituted(now, out.commands.get(from));
 }
 
-fn backtick(chars: &mut Peekable<Chars>, now: &mut Current, depth: usize, out: &mut Vec<Command>) {
+fn backtick(chars: &mut Peekable<Chars>, now: &mut Current, depth: usize, out: &mut Script) {
     let mut inner = String::new();
     while let Some(ch) = chars.next() {
         match ch {
@@ -196,11 +245,9 @@ fn backtick(chars: &mut Peekable<Chars>, now: &mut Current, depth: usize, out: &
             _ => inner.push(ch),
         }
     }
-    let from = out.len();
-    if depth < MAX_DEPTH {
-        parse(&mut inner.chars().peekable(), false, depth + 1, out);
-    }
-    substituted(now, out.get(from));
+    let from = out.commands.len();
+    nest(&mut inner.chars().peekable(), false, depth, out);
+    substituted(now, out.commands.get(from));
 }
 
 fn substituted(now: &mut Current, first: Option<&Command>) {

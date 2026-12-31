@@ -4,14 +4,16 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use komo_kernel::protocol::http::{Card, CardActRequest, CardChoice, CardContent, ErrorCode};
+use komo_kernel::protocol::http::{
+    BotUpdateRequest, Card, CardActRequest, CardChoice, CardContent, ErrorCode,
+};
 use komo_kernel::types::ids::SessionId;
 use serde_json::json;
 
 use crate::error::OperationError;
 use crate::notify::NotifyEvent;
 use crate::test_support::harness::{Gw, Home, TestGateway};
-use crate::test_support::{FakeLlm, call_round, config_toml, text_round};
+use crate::test_support::{DEFAULT_BOT_ID, FakeLlm, call_round, config_toml, text_round};
 
 type Script = Vec<Result<komo_kernel::types::turn::Round, komo_kernel::types::turn::LlmError>>;
 
@@ -227,4 +229,122 @@ async fn a_scheduled_check_may_not_do_what_needs_asking() {
     say(&gw, &session, "k1").await;
     assert!(heard(&llm).contains("没人能点同意"), "{}", heard(&llm));
     gw.stop().await;
+}
+
+async fn set_sandbox(gw: &Gw, sandbox: &str) {
+    let request = BotUpdateRequest {
+        sandbox: Some(sandbox.into()),
+        ..Default::default()
+    };
+    let bots = gw.state().bots();
+    bots.update(DEFAULT_BOT_ID, request).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_read_only_bot_looks_but_changes_nothing_until_it_is_set_back() {
+    let home = Home::new();
+    let ran = home.workspace().join("ran");
+    let seen = home.workspace().join("seen");
+    std::fs::create_dir_all(home.workspace()).unwrap();
+    std::fs::write(&seen, "看得到\n").unwrap();
+    let append = format!("echo ran >> {}", ran.display());
+    let edit = json!({
+        "path": seen,
+        "edits": [{ "match_text": "看得到", "replace_text": "改掉了" }],
+    });
+    let llm = FakeLlm::new(vec![
+        vec![
+            call_round(1, "c1", "bash", json!({ "command": append })),
+            call_round(2, "c2", "bash", json!({ "command": push(&ran) })),
+            call_round(3, "c3", "edit", edit),
+            call_round(
+                4,
+                "c4",
+                "bash",
+                json!({ "command": format!("cat {} | head -1", seen.display()) }),
+            ),
+            text_round(5, "好"),
+        ],
+        script("c5", &append),
+    ]);
+    let gw = home.start(Arc::clone(&llm)).await;
+    let session = gw.open_session().await;
+    set_sandbox(&gw, "read-only").await;
+    say(&gw, &session, "k1").await;
+    assert_eq!(runs(&ran), 0, "一条也没执行");
+    assert_eq!(std::fs::read_to_string(&seen).unwrap(), "看得到\n");
+    assert!(cards(&gw).await.is_empty(), "只读时直接拒绝，不出卡片");
+    let told = heard(&llm);
+    assert_eq!(told.matches("用户把你设成了只读").count(), 3, "{told}");
+    assert!(told.contains("看得到"), "查看的命令照常跑：{told}");
+
+    set_sandbox(&gw, "full").await;
+    say(&gw, &session, "k2").await;
+    assert_eq!(runs(&ran), 1, "改回自动，不用重启");
+    gw.stop().await;
+}
+
+#[tokio::test]
+async fn a_read_only_bot_can_plan_and_remember_but_not_hand_the_change_to_something_else() {
+    let home = Home::new();
+    let schedule = |precheck: &str| json!({ "action": "schedule", "every": "1h", "prompt": "看看", "precheck": precheck });
+    let refused = [
+        ("task", schedule("python3 fix.py")),
+        (
+            "task",
+            json!({ "action": "start", "title": "改", "prompt": "改", "cwd": "." }),
+        ),
+        ("context", json!({ "action": "send_mail", "card": "c1" })),
+    ];
+    let allowed = [
+        ("task", schedule("git status")),
+        (
+            "memory",
+            json!({ "action": "edit", "ops": [{ "add": "喜欢简短" }] }),
+        ),
+    ];
+    for (expect, calls) in [(true, &refused[..]), (false, &allowed[..])] {
+        for (tool, args) in calls {
+            let llm = FakeLlm::new(vec![vec![
+                call_round(1, "c1", tool, args.clone()),
+                text_round(2, "好"),
+            ]]);
+            let gw = home.start(Arc::clone(&llm)).await;
+            let session = gw.open_session().await;
+            set_sandbox(&gw, "read-only").await;
+            say(&gw, &session, &format!("{tool}{args}")).await;
+            let told = heard(&llm);
+            assert_eq!(told.contains("设成了只读"), expect, "{args}: {told}");
+            assert!(expect || told.contains("is_error: false"), "{args}: {told}");
+            gw.stop().await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn work_a_read_only_bot_hands_out_is_read_only_too() {
+    let home = Home::new();
+    let ran = home.workspace().join("ran");
+    let llm = FakeLlm::finisher("好");
+    let start = json!({ "action": "start", "title": "子任务", "prompt": "写一行" });
+    llm.when(
+        "派出去",
+        vec![call_round(1, "c1", "task", start), text_round(2, "派了")],
+    );
+    let append = format!("echo ran >> {}", ran.display());
+    llm.when("写一行", script("c2", &append));
+    let gw = home.start(Arc::clone(&llm)).await;
+    let session = gw.open_session().await;
+    set_sandbox(&gw, "read-only").await;
+    let accepted = gw.submit(&session, "k1", "派出去").await;
+    gw.wait_terminal(&accepted.run).await;
+    for _ in 0..400 {
+        if heard(&llm).contains("设成了只读") {
+            assert_eq!(runs(&ran), 0);
+            gw.stop().await;
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("派出去的任务没有被拦下：{}", heard(&llm));
 }

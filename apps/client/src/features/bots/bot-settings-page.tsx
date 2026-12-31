@@ -26,7 +26,7 @@ import { RunRecords } from "./run-records";
 
 /**
  * 一个 bot 的设置页（`/bots/$id/settings`，docs/web.md §2），从资料页左上角的齿轮进来：顶上一条它颜色的底、头像和名字，
- * 下面是名字、简介、模型，它能用的应用和技能，删除。改了就存，没有保存按钮。推理强度、沙箱、和别的 bot 来往的上限只在 `bot.toml` 里改。
+ * 下面是名字、简介、模型，它能用的应用和技能，权限，删除。改了就存，没有保存按钮。推理强度、和别的 bot 来往的上限只在 `bot.toml` 里改。
  */
 export function BotSettingsPage({ id }: { id: string }) {
   const bot = useBot(id);
@@ -67,6 +67,7 @@ export function BotSettingsPage({ id }: { id: string }) {
               <Identity detail={bot.data} />
               <Apps detail={bot.data} />
               <Skills detail={bot.data} />
+              <Mode detail={bot.data} />
               <Trouble id={id} />
               {!bot.data.default && <DeleteSection id={id} />}
             </div>
@@ -228,6 +229,32 @@ function Skills({ detail }: { detail: BotDetail }) {
             />
           </SettingsCard>
         ))}
+    </Group>
+  );
+}
+
+/** 权限：平常自己做主，还是只许看（`docs/confirm.md` §1.1）。`bot.toml` 里别的沙箱档位都算自动。 */
+function Mode({ detail }: { detail: BotDetail }) {
+  const { busy, save } = useSaveBot(detail.id);
+  const readOnly = detail.sandbox === "read-only";
+  const modes = [
+    { sandbox: "full", title: m.bot_mode_auto(), desc: m.bot_mode_auto_desc(), on: !readOnly },
+    { sandbox: "read-only", title: m.bot_mode_read(), desc: m.bot_mode_read_desc(), on: readOnly },
+  ];
+  return (
+    <Group title={m.bot_mode()}>
+      <div role="radiogroup" aria-label={m.bot_mode()}>
+        {modes.map((mode) => (
+          <label key={mode.sandbox} className="flex cursor-pointer items-center gap-3 border-b border-rule py-4 last:border-b-0 has-focus-visible:outline-2 has-focus-visible:outline-focus max-[600px]:py-3.5">
+            <input type="radio" name="bot-mode" checked={mode.on} disabled={busy} onChange={() => void save({ sandbox: mode.sandbox })} aria-label={mode.title} className="sr-only" />
+            <span className="min-w-0 flex-1">
+              <span className="block text-read leading-5.5">{mode.title}</span>
+              <span className="mt-1 block text-label leading-5 text-muted">{mode.desc}</span>
+            </span>
+            <Icon name="check" className={cn("size-4.5 shrink-0", !mode.on && "invisible")} />
+          </label>
+        ))}
+      </div>
     </Group>
   );
 }

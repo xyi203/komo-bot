@@ -292,6 +292,38 @@ outward = ["bump"]"#,
 }
 
 #[tokio::test]
+async fn a_read_only_bot_uses_only_the_tools_that_look() {
+    let (home, counter) = home_with_demo(r#"exposure = "direct""#);
+    let llm = FakeLlm::new(vec![vec![
+        call_round(1, "a", "mcp__demo__bump", json!({})),
+        call_round(2, "b", "mcp__demo__echo", json!({ "text": "看一眼" })),
+        text_round(3, "好"),
+    ]]);
+    let gw = home.start(Arc::clone(&llm)).await;
+    wait_mounted(&gw, "mcp__demo__bump").await;
+    // 「直接做」是自动档里的规则，只读时不算数。
+    permit(&gw, "demo", &["bump"], "allow").await;
+    let bots = gw.get_json("/v1/bots").await.1;
+    let bot = bots["bots"][0]["id"].as_str().unwrap();
+    let (status, body) = gw
+        .request(
+            reqwest::Method::PUT,
+            &format!("/v1/bots/{bot}"),
+            Some(json!({ "sandbox": "read-only" })),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let session = gw.open_session().await;
+    let run = gw.submit(&session, "ro", "加一").await.run;
+    gw.wait_terminal(&run).await;
+    assert!(!counter.exists(), "会修改的没有执行");
+    let told = super::tool_results(&llm);
+    assert!(told[0].contains("设成了只读"), "{told:?}");
+    assert!(told[1].contains("看一眼"), "{told:?}");
+    gw.stop().await;
+}
+
+#[tokio::test]
 async fn disconnecting_an_app_forgets_its_login() {
     let (home, _) = home_with_demo("");
     let gw = home.start(FakeLlm::finisher("好")).await;

@@ -19,24 +19,11 @@ export function InlineProcess({ turn }: { turn: Turn }) {
   );
 }
 
-/** 一轮在跑时末尾的 Komo 轨道：logo 的大中小三个圆有远近地一起绕中心转（`styles.css` 的 `.live-orbit`）；
- *  回复还没流出来时旁边写「正在处理」。
- *  每个圆外面那层 `<i>` 管左右与前后遮挡，里面的 `<span>` 管远近，两层动画才能各走各的节奏。 */
+/** 一轮在跑时末尾的一行「正在处理」；回复流出来以后只留给读屏。 */
 export function LiveMark({ working = true }: { working?: boolean }) {
   return (
-    <div role="status" className="mt-3 flex min-h-7 items-center gap-2.5 text-label text-muted">
-      <span aria-hidden="true" className="live-orbit block shrink-0">
-        <i>
-          <span />
-        </i>
-        <i>
-          <span />
-        </i>
-        <i>
-          <span />
-        </i>
-      </span>
-      <span className={cn(working ? "text-shimmer" : "sr-only")}>{m.live_working()}</span>
+    <div role="status" className={cn(working ? "mt-3 flex min-h-7 items-center text-label" : "sr-only")}>
+      <span className={cn(working && "text-shimmer")}>{m.live_working()}</span>
     </div>
   );
 }

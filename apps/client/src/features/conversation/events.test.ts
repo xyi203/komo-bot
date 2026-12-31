@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { WireEvent } from "@komo/protocol";
-import { answeredQuestion, cutAt, fullArguments, wakeHeaderOf } from "./events.ts";
+import { answeredQuestion, cardAnswer, cutAt, fullArguments, wakeHeaderOf } from "./events.ts";
 
 const ev = (type: string, data: unknown) => ({ seq: 1, event_id: "evt-1", run_id: "r1", at: "2026-12-15T00:00:00Z", type, data }) as unknown as WireEvent;
 
@@ -34,9 +34,17 @@ test("系统交回的结果认得出来，不当成用户说的话", () => {
   assert.equal(wakeHeaderOf("后台脚本跑完了吗"), null);
 });
 
-test("确认卡片与提问的答复都带上问题画成用户的话", () => {
+test("确认卡片与提问的答复都认得出问题和答案", () => {
   for (const id of ["#q12", "#c12"]) {
     assert.deepEqual(answeredQuestion(`[唤醒 · 用户答复 确认 ${id}] 问：推送代码\n答：允许这次`), { question: "推送代码", answer: "允许这次" });
   }
   assert.equal(answeredQuestion("[唤醒 · 用户答复 确认 #x12] 问：a\n答：b"), undefined);
+});
+
+test("点掉的卡片只留做什么和点了哪个，不带命令；对提问的答复不算", () => {
+  const said = (id: string, question: string, answer: string) => cardAnswer(`[唤醒 · 用户答复 确认 ${id}] 问：${question}\n答：${answer}`);
+  assert.deepEqual(said("#c1", "安装或更新程序：echo a；ls：b", "允许这次"), { title: "安装或更新程序", answer: "允许这次", declined: false });
+  assert.deepEqual(said("#c2", "推送代码：git push", "不允许"), { title: "推送代码", answer: "不允许", declined: true });
+  assert.deepEqual(said("#c3", "连接 Gmail", "先不连"), { title: "连接 Gmail", answer: "先不连", declined: true });
+  assert.equal(said("#q1", "推送代码：现在推吗", "推"), undefined);
 });

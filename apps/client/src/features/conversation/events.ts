@@ -126,3 +126,10 @@ export function workerReport(text: string) {
   const match = /^\[后台任务 #([\da-z]+)「(.+)」.+\]\n\n[\s\S]*（这是后台任务交回的结果，不是用户发来的消息；用户看不到上面这段，请把结论转告用户。）$/.exec(text);
   if (match) return { handle: match[1]!, title: match[2]! };
 }
+
+/** 点掉一张卡片（`#c…`）留下的记录：做的是什么、点了哪个。命令原文不带，要看去执行步骤。 */
+export function cardAnswer(text: string) {
+  if (!/^\[唤醒 · 用户答复 [^\]]+ #c\d+\] /.test(text)) return;
+  const said = answeredQuestion(text);
+  return said && { title: said.question.split("：", 1)[0]!, answer: said.answer, declined: /^(不允许|先不连)$/.test(said.answer) };
+}

@@ -285,7 +285,7 @@ function SessionBody({ sessionId, bot }: { sessionId: string; bot?: BotRow }) {
               onClose={closePanel}
             />
           ) : botPanelShown && panelBot ? (
-            <BotPanel bot={panelBot} onClose={closeBotPanel} />
+            <BotPanel key={panelBot.id} bot={panelBot} onClose={closeBotPanel} />
           ) : undefined
         }
         composer={

@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 
-// bot 资料页的开关，照设置弹窗的 store：对话顶栏的名字只管调这里。设置是单独的一页（`/bots/$id/settings`）。
+// bot 资料页的开关，照设置弹窗的 store：对话顶栏的名字只管调这里。设置也在资料页里。
 // 默认收起；换对话不关，同一个 bot 的几段对话之间来回切时资料页留着。
 let open = false;
 const listeners = new Set<() => void>();

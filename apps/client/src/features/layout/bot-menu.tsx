@@ -5,9 +5,11 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { Icon } from "@/components/icon";
+import { openBotPanel } from "@/features/bots/bot-panel-store";
 import { errorText } from "@/lib/errors";
 import { showToast } from "@/lib/toast";
 import { m } from "@/paraglide/messages.js";
+import { closeDrawer } from "./drawer";
 
 const item = "flex h-8.5 w-full cursor-pointer items-center gap-2.5 rounded-sm px-2.5 text-text outline-none select-none data-highlighted:bg-hover-on-white narrow:h-11 narrow:text-read";
 
@@ -23,6 +25,11 @@ export function BotMenu({ bot, children }: { bot: BotRow; children: ReactNode })
     }
     await queryClient.invalidateQueries({ queryKey: keys.bots });
   };
+  const openSettings = () => {
+    openBotPanel();
+    closeDrawer();
+    void navigate({ to: "/bots/$id", params: { id: bot.id } });
+  };
   return (
     <ContextMenu.Root>
       <ContextMenu.Trigger asChild>{children}</ContextMenu.Trigger>
@@ -35,7 +42,7 @@ export function BotMenu({ bot, children }: { bot: BotRow; children: ReactNode })
               {bot.pinned ? m.nav_unpin() : m.nav_pin()}
             </ContextMenu.Item>
           )}
-          <ContextMenu.Item className={item} onSelect={() => void navigate({ to: "/bots/$id/settings", params: { id: bot.id } })}>
+          <ContextMenu.Item className={item} onSelect={openSettings}>
             <Icon name="gear" />
             {m.bot_settings_open()}
           </ContextMenu.Item>

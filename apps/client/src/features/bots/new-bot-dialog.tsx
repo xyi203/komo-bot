@@ -1,5 +1,4 @@
-import { createBot, keys, updateBot, useBots } from "@komo/api";
-import type { BotDetail } from "@komo/protocol";
+import { createBot, keys, useBots } from "@komo/api";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useRef, useState, type FormEvent, type ReactNode } from "react";
@@ -9,7 +8,7 @@ import { IconButton } from "@/components/ui/icon-button";
 import { serverText } from "@/features/items/model";
 import { FormError, Input, Label } from "@/features/items/parts";
 import { m } from "@/paraglide/messages.js";
-import { avatarOf, botLooks, DEFAULT_LOOK, freshLook, pickedLook, type Look } from "./face";
+import { avatarOf, botLooks, freshLook, type Look } from "./face";
 import { FacePicker } from "./face-picker";
 import { FaceSvg } from "./face-svg";
 
@@ -21,15 +20,6 @@ export function NewBotDialog({ open, onOpenChange }: { open: boolean; onOpenChan
   return (
     <FaceDialog open={open} onOpenChange={onOpenChange}>
       <NewForm onClose={() => onOpenChange(false)} />
-    </FaceDialog>
-  );
-}
-
-/** 给建好的 bot 换头像（设置页点头像）。 */
-export function AvatarDialog({ bot, open, onOpenChange }: { bot: BotDetail; open: boolean; onOpenChange: (open: boolean) => void }) {
-  return (
-    <FaceDialog open={open} onOpenChange={onOpenChange}>
-      <AvatarForm bot={bot} onClose={() => onOpenChange(false)} />
     </FaceDialog>
   );
 }
@@ -93,28 +83,7 @@ function NewForm({ onClose }: { onClose: () => void }) {
   );
 }
 
-function AvatarForm({ bot, onClose }: { bot: BotDetail; onClose: () => void }) {
-  const queryClient = useQueryClient();
-  const bots = useBots().data?.bots;
-  const [look, setLook] = useState(() => pickedLook(bot.avatar) ?? botLooks(bots ?? []).get(bot.id) ?? DEFAULT_LOOK);
-  return (
-    <FaceForm
-      title={m.bot_avatar_change()}
-      look={look}
-      onLook={setLook}
-      ready
-      submit={{ label: m.matter_save(), busy: m.goal_schedule_saving(), failed: (message) => m.bots_save_error({ message }) }}
-      onClose={onClose}
-      onSubmit={async () => {
-        await updateBot(bot.id, { avatar: avatarOf(look) });
-        await Promise.all([queryClient.invalidateQueries({ queryKey: keys.bot(bot.id) }), queryClient.invalidateQueries({ queryKey: keys.bots })]);
-        onClose();
-      }}
-    />
-  );
-}
-
-/** 两个弹窗共用的样子：标题、大头像、（名字）、挑脸和颜色、取消和确定。 */
+/** 弹窗的样子：标题、大头像、（名字）、挑脸和颜色、取消和确定。 */
 function FaceForm({
   title,
   look,

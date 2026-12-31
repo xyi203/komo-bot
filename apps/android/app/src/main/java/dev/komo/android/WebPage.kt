@@ -107,11 +107,15 @@ class WebPage(
     fun handOverCookie() {
         val cookies = CookieManager.getInstance().getCookie(page.url).orEmpty().split(';').map { it.trim() }
         onCookie(cookies.firstOrNull { it.startsWith("komo_session=") }.orEmpty())
+        keepCookies()
     }
+
+    /** 系统攒半分钟才把 cookie 写下来，这之前 App 被划掉，登录就丢了。 */
+    fun keepCookies() = CookieManager.getInstance().flush()
 
     fun destroy() {
         closed = true
-        CookieManager.getInstance().flush()
+        keepCookies()
         while (pages.isNotEmpty()) close(pages.last())
     }
 

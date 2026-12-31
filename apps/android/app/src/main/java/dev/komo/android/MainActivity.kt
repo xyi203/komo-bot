@@ -69,6 +69,7 @@ class MainActivity : Activity() {
 
     override fun onStop() {
         visible = false
+        web?.keepCookies()
         connection.pause()
         super.onStop()
     }

@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Message
+import android.util.Base64
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.HttpAuthHandler
@@ -26,9 +27,11 @@ import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.concurrent.atomic.AtomicReference
 
-/** 占满屏幕的 Komo 网页。只有去 Komo 那台电脑的流量走内置代理，网页里别的地址照常直连。 */
+/** 占满屏幕的 Komo 网页。只有去 Komo 的流量走内置代理，网页里别的地址照常直连。 */
 class WebPage(
     private val activity: Activity,
     private val page: Connection.Phase.Browsing,
@@ -40,11 +43,17 @@ class WebPage(
     /** 网页的 `theme-color` 变了；状态栏图标的深浅跟着它。 */
     private val onThemeColor: (Int) -> Unit,
     private val pickFiles: (Intent, ValueCallback<Array<Uri>>) -> Unit,
+    /** 在浏览器里打开登录页。 */
+    private val openTab: (String) -> Unit,
+    /** 登录 cookie 可能变了，没登录时是空的。 */
+    private val onCookie: (String) -> Unit,
 ) : FrameLayout(activity) {
     private val home = Uri.parse(page.url)
     /** 最下面是 Komo 本身，上面盖着它自己打开的新窗口。 */
     private val pages = mutableListOf<WebView>()
     private var closed = false
+    /** 正在浏览器里进行的那次登录：[signedIn] 要用的口令，和登录完去哪。 */
+    private var signingIn: Pair<String, String?>? = null
     /** 只在刚打开时用一次：网页自己刷新是要新的。 */
     private val saved = AtomicReference(html)
 
@@ -73,6 +82,33 @@ class WebPage(
         return true
     }
 
+    /**
+     * Google 不许在 App 的网页里登录，所以在浏览器里登录，拿一次性的码回来换登录状态。
+     * 码只有和留在这里的口令一起才有用，被别的 App 截走也没事。
+     */
+    private fun signIn(login: Uri) {
+        val verifier = base64Url(ByteArray(32).also(SecureRandom()::nextBytes))
+        val challenge = base64Url(MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray()))
+        signingIn = verifier to login.getQueryParameter("next")
+        openTab(login.buildUpon().appendQueryParameter("app", challenge).toString())
+    }
+
+    /** 浏览器里登录完了，带着 [code] 回来。 */
+    fun signedIn(code: String) {
+        val (verifier, next) = signingIn ?: return
+        signingIn = null
+        val url = home.buildUpon().path("/auth/app").appendQueryParameter("code", code).appendQueryParameter("verifier", verifier)
+        if (next != null) url.appendQueryParameter("next", next)
+        pages.first().loadUrl(url.toString())
+    }
+
+    private fun base64Url(bytes: ByteArray) = Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+
+    fun handOverCookie() {
+        val cookies = CookieManager.getInstance().getCookie(page.url).orEmpty().split(';').map { it.trim() }
+        onCookie(cookies.firstOrNull { it.startsWith("komo_session=") }.orEmpty())
+    }
+
     fun destroy() {
         closed = true
         CookieManager.getInstance().flush()
@@ -89,6 +125,8 @@ class WebPage(
     private fun open(): WebView = WebView(activity).also { web ->
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
+        // 设备列表里靠它认出是 App。
+        web.settings.userAgentString += " KomoApp/1"
         web.settings.mediaPlaybackRequiresUserGesture = false
         web.settings.setSupportMultipleWindows(true)
         web.settings.javaScriptCanOpenWindowsAutomatically = true
@@ -122,6 +160,10 @@ class WebPage(
 
     private inner class Client : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+            if (request.isForMainFrame && isKomo(request.url) && request.url.path == "/auth/login") {
+                signIn(request.url)
+                return true
+            }
             if (!request.isForMainFrame || isKomo(request.url) || request.url.scheme == "about") return false
             openOutside(request.url)
             // 只为打开外面的地址而开的新窗口，本身没有内容。
@@ -142,7 +184,9 @@ class WebPage(
         }
 
         override fun onPageFinished(view: WebView, url: String) {
-            if (view === pages.firstOrNull()) view.evaluateJavascript(WATCH_THEME_COLOR, null)
+            if (view !== pages.firstOrNull()) return
+            view.evaluateJavascript(WATCH_THEME_COLOR, null)
+            handOverCookie()
         }
 
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
@@ -151,15 +195,15 @@ class WebPage(
 
         override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
             if (view !== pages.firstOrNull() || !request.isForMainFrame) return
-            if (response.statusCode == 403) onFailure(activity.getString(R.string.forbidden))
-            else if (response.statusCode >= 500) onFailure(activity.getString(R.string.not_ready))
+            if (response.statusCode == 403) onFailure(activity.getString(R.string.address_refused))
+            else if (response.statusCode >= 500) onFailure(activity.getString(R.string.no_answer))
         }
 
         /** 默认取消之后不会再报错，页面就停在空白上。 */
         @SuppressLint("WebViewClientOnReceivedSslError")
         override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
             // 模拟器检查用的假 Komo 是自己签的证书。
-            if (BuildConfig.DEBUG && java.io.File(activity.filesDir, "control-url").exists()) return handler.proceed()
+            if (Tailnet.testRoots != null) return handler.proceed()
             handler.cancel()
             if (view === pages.firstOrNull()) onFailure(activity.getString(R.string.unreachable, "SSL ${error.primaryError}"))
         }

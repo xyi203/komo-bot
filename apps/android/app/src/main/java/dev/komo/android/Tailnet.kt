@@ -1,49 +1,36 @@
 package dev.komo.android
 
-import org.json.JSONArray
+import java.io.File
 import org.json.JSONObject
 
-/** 内置 Tailscale 的 Kotlin 一侧。每个调用都可能等网络，不要在主线程调。实现在 `apps/ios/tailnet/`。 */
+/** 联网那部分的 Kotlin 一侧。每个调用都可能等网络，不要在主线程调。实现在 `apps/ios/tailnet/`。 */
 object Tailnet {
-    enum class State { STARTING, SIGNED_OUT, NEEDS_APPROVAL, READY }
-
-    data class Status(val state: State, val authUrl: String?)
-    data class Computer(val name: String, val url: String)
     data class Proxy(val host: String, val port: Int, val username: String, val password: String)
     class Failure(message: String) : Exception(message)
+
+    /** 模拟器检查用的假 Komo 的根证书（scripts/emulator-check.sh），平时是空的。 */
+    var testRoots: File? = null
 
     init {
         System.loadLibrary("komotailnet")
     }
 
-    fun start(dir: String, hostname: String, testing: JSONObject?) {
-        val config = JSONObject().put("dir", dir).put("hostname", hostname).put("http_proxy", true)
-        testing?.keys()?.forEach { config.put(it, testing.get(it)) }
-        call(nativeStart(config.toString().toByteArray()))
-    }
+    private fun account(url: String) = JSONObject().put("url", url).put("ca_file", testRoots?.path).toString().toByteArray()
 
-    fun status(): Status {
-        val status = call(nativeStatus()) as JSONObject
-        return Status(State.valueOf(status.getString("state").uppercase()), status.optString("auth_url").ifEmpty { null })
-    }
-
-    fun login() { call(nativeLogin()) }
-    fun logout() { call(nativeLogout()) }
-    fun resume() { call(nativeResume()) }
-    fun networkChanged(name: String) { call(nativeNetworkChanged(name.toByteArray())) }
-
-    fun find(): List<Computer> {
-        val found = call(nativeFind()) as JSONArray
-        return List(found.length()) { found.getJSONObject(it).run { Computer(getString("name"), getString("url")) } }
-    }
-
-    /** 把代理对准这台 Komo；没有或断掉了就重开。 */
-    fun proxy(url: String): Proxy = (call(nativeProxy(url.toByteArray())) as JSONObject).run {
+    /** 去这个地址的本机代理；没有或断掉了就重开。 */
+    fun proxy(url: String): Proxy = (call(nativeAccountProxy(account(url))) as JSONObject).run {
         Proxy(getString("host"), getInt("port"), getString("username"), getString("password"))
     }
 
-    /** Komo 的首页 HTML。 */
-    fun page(url: String) = call(nativePage(url.toByteArray())) as String
+    fun isKomo(url: String) = call(nativeAccountCheck(account(url))) as Boolean
+    fun page() = call(nativeAccountPage()) as String
+    /** Komo 换到的公开地址，没换就是空的。 */
+    fun newAddress() = (call(nativeAccountNewAddress()) as String).ifEmpty { null }
+
+    /** 交出网页的登录 cookie，底下拿它去连直连；空的是没登录。 */
+    fun signedIn(cookie: String) { call(nativeAccountSignedIn(cookie.toByteArray())) }
+    fun pause() { call(nativeAccountPause()) }
+    fun networkMoved() { call(nativeAccountNetworkMoved()) }
 
     private fun call(reply: ByteArray): Any {
         val body = JSONObject(String(reply))
@@ -51,13 +38,11 @@ object Tailnet {
         return body.get("ok")
     }
 
-    @JvmStatic private external fun nativeStart(config: ByteArray): ByteArray
-    @JvmStatic private external fun nativeStatus(): ByteArray
-    @JvmStatic private external fun nativeLogin(): ByteArray
-    @JvmStatic private external fun nativeLogout(): ByteArray
-    @JvmStatic private external fun nativeFind(): ByteArray
-    @JvmStatic private external fun nativeProxy(target: ByteArray): ByteArray
-    @JvmStatic private external fun nativePage(target: ByteArray): ByteArray
-    @JvmStatic private external fun nativeResume(): ByteArray
-    @JvmStatic private external fun nativeNetworkChanged(name: ByteArray): ByteArray
+    @JvmStatic private external fun nativeAccountProxy(config: ByteArray): ByteArray
+    @JvmStatic private external fun nativeAccountCheck(config: ByteArray): ByteArray
+    @JvmStatic private external fun nativeAccountPage(): ByteArray
+    @JvmStatic private external fun nativeAccountNewAddress(): ByteArray
+    @JvmStatic private external fun nativeAccountSignedIn(cookie: ByteArray): ByteArray
+    @JvmStatic private external fun nativeAccountPause(): ByteArray
+    @JvmStatic private external fun nativeAccountNetworkMoved(): ByteArray
 }

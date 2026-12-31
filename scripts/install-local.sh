@@ -12,9 +12,9 @@
 #      cargo 重编 workspace crate（第三方依赖不受影响）；同一个检出连续安装不 touch，增量照旧。
 #      cargo 不在 PATH 里（非交互 shell 常见）时，用 ${CARGO_HOME:-~/.cargo}/bin/cargo。
 #   2. 新二进制先试跑 --version，再复制成 <prefix>/komo.new、mv 换上——不覆写正在跑的
-#      Gateway 用着的那个 inode；旧的留一份 komo.bak。内置 Tailscale 的 komo-tailscale 一起编、
-#      一起换（scripts/build-tailscale.sh，没装 Go 会自己下一份到 target/ 里）；它没编成不影响别的，
-#      只是设置里的 Tailscale 开关用不了。
+#      Gateway 用着的那个 inode；旧的留一份 komo.bak。手机直连用的 komo-direct 一起编、
+#      一起换（scripts/build-direct.sh，没装 Go 会自己下一份到 target/ 里）；它没编成不影响别的，
+#      只是手机不能直连。
 #   3. 网页壳（docs/clients.md D5）：pnpm 构建 apps/client，产物拷成 <prefix>/komo-web/local-<时间>/，
 #      再把 <prefix>/web 这个符号链接用一次 rename 指过去（与 install.sh 同一布局），
 #      清掉被换下的那一代。Gateway 每次请求都读文件，换网页不用重启；--web-only 只做这一步。
@@ -123,18 +123,18 @@ built="${CARGO_TARGET_DIR}/release/komo"
 version="$("${built}" --version)"
 echo "    ${version}，用时 $(( $(date +%s) - started ))s"
 
-tailscale="${CARGO_TARGET_DIR}/release/komo-tailscale"
-echo "==> 编译 komo-tailscale（内置的 Tailscale）"
-if ! "${root}/scripts/build-tailscale.sh" "${tailscale}"; then
-  echo "==> komo-tailscale 没编成，跳过；设置里的 Tailscale 开关这次用不了新的" >&2
-  tailscale=""
+direct="${CARGO_TARGET_DIR}/release/komo-direct"
+echo "==> 编译 komo-direct（手机直连）"
+if ! "${root}/scripts/build-direct.sh" "${direct}"; then
+  echo "==> komo-direct 没编成，跳过；手机直连这次用不了新的" >&2
+  direct=""
 fi
 
 mkdir -p "${prefix}"
-if [ -n "${tailscale}" ]; then
-  cp "${tailscale}" "${prefix}/komo-tailscale.new"
-  chmod +x "${prefix}/komo-tailscale.new"
-  mv -f "${prefix}/komo-tailscale.new" "${prefix}/komo-tailscale"
+if [ -n "${direct}" ]; then
+  cp "${direct}" "${prefix}/komo-direct.new"
+  chmod +x "${prefix}/komo-direct.new"
+  mv -f "${prefix}/komo-direct.new" "${prefix}/komo-direct"
 fi
 target="${prefix}/komo"
 backup=""

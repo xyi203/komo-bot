@@ -241,7 +241,7 @@ async fn run_foreground(home: &Path) -> Result<(), Box<dyn std::error::Error>> {
         // 那一份（§5.6）。
         shared_home: None,
         telemetry: telemetry.as_ref().map(|_| status),
-        tailscale_bin: None,
+        direct_bin: None,
     })
     .await;
     if let Some(telemetry) = telemetry {

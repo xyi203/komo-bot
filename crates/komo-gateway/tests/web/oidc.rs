@@ -568,6 +568,13 @@ async fn a_login_started_on_an_extra_public_url_comes_back_to_it() {
     const TAILNET: &str = "https://komo.tail1.ts.net:8443";
     let env = start_with(false, &format!("extra_public_urls = [\"{TAILNET}/\"]\n")).await;
 
+    // 从哪个地址问，手机 App 得到的都是主地址。
+    let health = client()
+        .get(format!("{}/healthz", env.base))
+        .header("host", "komo.tail1.ts.net:8443");
+    let health: Value = health.send().await.unwrap().json().await.unwrap();
+    assert_eq!(health["public_url"], PUBLIC_URL);
+
     let response = client()
         .get(format!("{}/auth/login", env.base))
         .header("host", "komo.tail1.ts.net:8443")
@@ -802,4 +809,145 @@ async fn sessions_survive_a_gateway_restart() {
         "重启后 cookie 仍有效"
     );
     assert_eq!(env.me(&session).await["subject"], "u-1");
+}
+
+// ---------------------------------------------------------------- 第二家：Google
+
+/// 两家并列，各认各的：按钮列表、`provider` 选谁就去谁那里；Google 只看邮箱名单，不沿用另一家的 `sub`。
+#[tokio::test]
+async fn google_signs_in_next_to_the_other_provider_with_its_own_identities() {
+    let google = Provider::start(false).await;
+    let env = start_with(
+        false,
+        &format!(
+            "name = \"Pocket ID\"\n\n[auth.google]\nissuer = \"{}\"\nclient_id = \"komo\"\n\
+             client_secret_env = \"KOMO_OIDC_CLIENT_SECRET\"\n",
+            google.origin
+        ),
+    )
+    .await;
+    assert_eq!(
+        env.me("").await["providers"],
+        json!([{ "id": "google", "name": "Google" }, { "id": "oidc", "name": "Pocket ID" }])
+    );
+
+    let attempt = async |mint: Mint| {
+        let login = begin(&env.base, "/auth/login?provider=google&next=/chats/abc").await;
+        assert_eq!(
+            login.authorize_url.origin().ascii_serialization(),
+            google.origin
+        );
+        assert_eq!(
+            login.param("redirect_uri"),
+            format!("{PUBLIC_URL}/auth/callback")
+        );
+        let code = google.authorize(&login, mint);
+        callback(
+            &env.base,
+            Some(&code),
+            Some(&login.state),
+            Some(&login.cookie),
+        )
+        .await
+    };
+    let mine = attempt(Mint {
+        sub: "google-1".into(),
+        ..Mint::me()
+    })
+    .await;
+    assert_eq!(mine.status(), 303);
+    assert_eq!(location(&mine), "/chats/abc");
+    let session = cookie_pair(&mine, "komo_session").expect("会话 cookie");
+    assert_eq!(env.me(&session).await["email"], "me@example.com");
+
+    // `u-1` 是另一家名单里的 sub，在 Google 这边不算数。
+    let stranger = attempt(Mint {
+        email: Some("other@example.com".into()),
+        ..Mint::me()
+    })
+    .await;
+    assert_eq!(stranger.status(), 403);
+    assert!(cookie_pair(&stranger, "komo_session").is_none());
+
+    let (other, _) = env.web_login("/auth/login", Mint::me()).await;
+    assert_eq!(env.me(&other).await["subject"], "u-1");
+}
+
+/// 没配的那家发不起登录。
+#[tokio::test]
+async fn a_provider_that_is_not_configured_cannot_start_a_login() {
+    let env = start(false).await;
+    let response = client()
+        .get(format!("{}/auth/login?provider=google", env.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 404);
+}
+
+// ---------------------------------------------------------------- 手机 App
+
+/// 手机 App：在系统浏览器里登录，浏览器自己不登录，只拿到一个码带回 App；码要配上 App 手里的
+/// verifier 才能换会话，只能用一次。
+#[tokio::test]
+async fn an_app_login_hands_a_code_back_that_only_the_app_can_redeem() {
+    let env = start(false).await;
+    let verifier = random_token();
+    let path = format!("/auth/login?app={}", s256_challenge(&verifier));
+    let code = async || {
+        let login = begin(&env.base, &path).await;
+        let granted = env.provider.authorize(&login, Mint::me());
+        let response = callback(
+            &env.base,
+            Some(&granted),
+            Some(&login.state),
+            Some(&login.cookie),
+        )
+        .await;
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        assert!(cookie_pair(&response, "komo_session").is_none());
+        let page = response.text().await.unwrap();
+        let (_, rest) = page
+            .split_once("komo://signed-in?code=")
+            .expect("回 App 的链接");
+        rest.split('"').next().unwrap().to_string()
+    };
+    let redeem = async |code: &str, verifier: &str| {
+        client()
+            .get(format!(
+                "{}/auth/app?code={code}&verifier={verifier}&next=/chats/abc",
+                env.base
+            ))
+            .header("user-agent", "Mozilla/5.0 (iPhone) KomoApp/1")
+            .send()
+            .await
+            .unwrap()
+    };
+
+    let first = code().await;
+    let response = redeem(&first, &verifier).await;
+    assert_eq!(response.status(), 303);
+    assert_eq!(location(&response), "/chats/abc");
+    let session = cookie_pair(&response, "komo_session").expect("会话 cookie");
+    let list: Value = env
+        .get_with("/v1/auth/sessions", &session)
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(list["sessions"][0]["label"], "Komo App · iPhone");
+    assert_eq!(redeem(&first, &verifier).await.status(), 400, "用过了");
+
+    // 截到码的人没有 verifier；试错一次，码也作废。
+    let stolen = code().await;
+    assert_eq!(redeem(&stolen, &random_token()).await.status(), 400);
+    assert_eq!(redeem(&stolen, &verifier).await.status(), 400);
+
+    let malformed = client()
+        .get(format!("{}/auth/login?app=short", env.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(malformed.status(), 400);
 }

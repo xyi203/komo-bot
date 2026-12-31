@@ -14,6 +14,7 @@ pub mod bots;
 pub mod cards;
 pub mod config;
 pub mod documents;
+pub mod easytier;
 pub mod error;
 pub mod idempotency;
 pub mod items;
@@ -21,7 +22,6 @@ pub mod mcp;
 pub mod memory;
 pub mod push;
 pub mod skills;
-pub mod tailscale;
 pub mod v2;
 pub mod vault;
 
@@ -51,8 +51,8 @@ pub struct Api {
     pub auth: Arc<AuthService>,
     /// 等回调的网页 MCP 登录（`mcp::oauth_start` / `oauth_callback`）。
     pub mcp_logins: Arc<mcp::McpLogins>,
-    /// 设置里的 Tailscale 开关（`crate::tailscale`）。
-    pub tailscale: Arc<crate::tailscale::Tailscale>,
+    /// 手机直连（`crate::easytier`）。
+    pub easytier: Arc<crate::easytier::EasyTier>,
 }
 
 impl std::fmt::Debug for Api {
@@ -96,17 +96,17 @@ impl Api {
             Arc::clone(&state.clock),
             state.token.clone(),
         ));
-        let tailscale = Arc::new(crate::tailscale::Tailscale::new(
+        let easytier = Arc::new(crate::easytier::EasyTier::new(
             &state.home,
-            state.tailscale_bin.get().cloned(),
+            state.direct_bin.get().cloned(),
         ));
         Api {
+            easytier,
             state,
             idempotency: Arc::new(Idempotency::new()),
             web,
             auth,
             mcp_logins: Arc::new(mcp::McpLogins::default()),
-            tailscale,
         }
     }
 }
@@ -122,8 +122,13 @@ pub fn router(api: Api) -> Router {
     // 登录相关的路由与健康检查不要求登录。
     let open = Router::new()
         .route("/healthz", get(healthz))
+        .route(
+            "/.well-known/acme-challenge/{token}",
+            get(easytier::challenge),
+        )
         .route("/auth/login", get(auth::login))
         .route("/auth/callback", get(auth::callback))
+        .route("/auth/app", get(auth::app_login))
         .route("/auth/logout", post(auth::logout))
         .route("/auth/me", get(auth::me))
         .route("/auth/local", get(auth::local_login))
@@ -225,12 +230,9 @@ fn shared_routes() -> Router<Api> {
         .route("/v1/mcp/{name}/oauth/start", post(mcp::oauth_start))
         .route("/v1/mcp/{name}/permissions", put(mcp::set_permissions))
         .route("/v1/mcp/{name}/disconnect", post(mcp::disconnect))
-        .route(
-            "/v1/tailscale",
-            get(tailscale::status)
-                .put(tailscale::set)
-                .delete(tailscale::sign_out),
-        )
+        .route("/v1/direct", get(easytier::config))
+        .route("/v1/direct/relay", get(easytier::relay))
+        .route("/v1/direct/relay/{id}", post(easytier::relay_send))
         .route("/v1/push/key", get(push::key))
         .route(
             "/v1/push/subscriptions",
@@ -250,6 +252,7 @@ async fn healthz(State(api): State<Api>) -> Json<HealthResponse> {
         protocol_version: PROTOCOL_VERSION,
         started_at: api.state.started_at,
         data_dir: api.state.home.display().to_string(),
+        public_url: api.auth.oidc_config().map(|oidc| oidc.public_url.clone()),
         telemetry: api
             .state
             .telemetry

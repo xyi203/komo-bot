@@ -1,24 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="connecting">正在连接</string>
-    <string name="searching">正在找你的电脑</string>
     <string name="sign_in_title">连上你的 Komo</string>
-    <string name="sign_in_detail">用电脑上 Komo 登录的那个 Tailscale 账号登录，只要一次，手机不用另装 Tailscale。</string>
-    <string name="sign_in">登录 Tailscale</string>
-    <string name="approval_title">等管理员批准</string>
-    <string name="approval_detail">你的 Tailscale 网络要先批准新设备。在 Tailscale 后台批准后，这里会自动继续。</string>
-    <string name="none_title">没找到 Komo</string>
-    <string name="none_detail">确认电脑开着，Komo 的“设置 › 通用 › 用手机访问”已打开，两边登录的是同一个 Tailscale 账号。</string>
-    <string name="search_again">再找一次</string>
-    <string name="choose_title">打开哪一台</string>
     <string name="failed_title">连不上 Komo</string>
     <string name="retry">再试一次</string>
     <string name="switch_computer">换一台电脑</string>
-    <string name="sign_out">退出 Tailscale 登录</string>
-    <string name="forbidden">电脑上的 Komo 没让这个账号进。两边要登录同一个 Tailscale 账号。</string>
-    <string name="not_ready">电脑上的 Komo 还没准备好，过一会儿再试。</string>
-    <string name="unreachable">电脑可能睡着了，或者手机没连上网。（%1$s）</string>
+    <string name="unreachable">Komo 没开着，或者手机没连上网。（%1$s）</string>
     <string name="webview_old">手机里的 Android System WebView 太旧，更新它再打开 Komo。</string>
     <string name="no_browser">没有能打开这个地址的应用。</string>
     <string name="page_crashed">网页崩溃了。总这样的话，更新手机里的 Android System WebView。</string>
+    <string name="address">Komo 的地址</string>
+    <string name="address_detail">填上 Komo 的地址，下一步用你的账号登录。</string>
+    <string name="next">继续</string>
+    <string name="address_wrong">地址不对，要像 https://komo.example.com 这样。</string>
+    <string name="address_none">这个地址上没有找到 Komo。检查一下地址，或者稍后再试。</string>
+    <string name="address_refused">Komo 不接受这个地址。检查 Komo 设置里的公开地址。</string>
+    <string name="no_answer">Komo 现在没有回应，过一会儿再试。</string>
 </resources>

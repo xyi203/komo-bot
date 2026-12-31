@@ -661,6 +661,7 @@ mod tests {
 
     fn config() -> OidcConfig {
         OidcConfig {
+            name: "Pocket ID".into(),
             issuer: "https://id.example.com".into(),
             client_id: "komo".into(),
             client_secret_env: "KOMO_OIDC_CLIENT_SECRET".into(),

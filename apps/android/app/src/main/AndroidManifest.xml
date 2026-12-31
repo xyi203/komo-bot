@@ -3,7 +3,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
-    <!-- 登录状态是这台设备的私钥：不进备份，免得恢复到另一台手机上变成两台共用一个身份。 -->
+    <!-- 登录状态和存下的对话不进备份。 -->
     <application
         android:name=".KomoApp"
         android:allowBackup="false"
@@ -22,7 +22,13 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+            <!-- 在浏览器里登录完，从这里回到 App。 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="komo" android:host="signed-in" />
+            </intent-filter>
         </activity>
     </application>
 </manifest>

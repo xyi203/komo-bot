@@ -19,16 +19,24 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         window.rootViewController = RootController(connection: connection)
         window.makeKeyAndVisible()
         self.window = window
-        connection.start(choosing: options.shortcutItem != nil)
+        // 预先写入了地址的不给换，也就没有这一项。
+        UIApplication.shared.shortcutItems = Connection.preset != nil ? [] : [
+            UIApplicationShortcutItem(type: "choose", localizedTitle: String(localized: "换一台电脑"), localizedSubtitle: nil, icon: .init(systemImageName: "desktopcomputer")),
+        ]
+        if options.shortcutItem != nil { connection.welcome() } else { connection.start() }
     }
 
     func sceneWillEnterForeground(_ scene: UIScene) {
         connection.resume()
     }
 
+    func sceneDidEnterBackground(_ scene: UIScene) {
+        connection.pause()
+    }
+
     /// 长按图标的「换一台电脑」：网页占满整个屏幕，外壳自己的操作只能从这里进。
     func windowScene(_ scene: UIWindowScene, performActionFor item: UIApplicationShortcutItem, completionHandler: @escaping (Bool) -> Void) {
-        connection.choose()
+        connection.welcome()
         completionHandler(true)
     }
 }

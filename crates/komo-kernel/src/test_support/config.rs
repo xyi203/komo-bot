@@ -69,6 +69,8 @@ pub fn snapshot_fixture() -> ConfigSnapshot {
             web_dir: None,
             trusted_hosts: vec![],
             oidc: None,
+            google: None,
+            easytier: false,
             web_serve: true,
             push: Default::default(),
             telegram: None,

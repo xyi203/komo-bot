@@ -1,0 +1,3 @@
+// 预先写进安装包的 Komo 地址，默认没有。写法见 README。
+KOMO_ADDRESS =
+#include? "../address.xcconfig"

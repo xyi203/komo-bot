@@ -11,13 +11,12 @@ import { useConfigEdit } from "../use-config-edit";
 import { AccountRow, DevicesRow } from "./account-section";
 import { ProblemGroup } from "./problem-group";
 import { PushRow } from "./push-row";
-import { TailscaleGroup } from "./tailscale-group";
 
 const NAMES = { "zh-CN": () => m.language_zh_cn(), en: () => m.language_en() } as const;
 
 const THEME_NAMES: Record<Theme, () => string> = { dark: m.theme_dark, light: m.theme_light, system: m.theme_system };
 
-/** 通用：要处理的（平时没有）、外观和通知、手机、账号。外观和通知只管这台设备。 */
+/** 通用：要处理的（平时没有）、外观和通知、账号。外观和通知只管这台设备。 */
 export function GeneralSection() {
   return (
     <>
@@ -33,7 +32,7 @@ export function GeneralSection() {
   );
 }
 
-/** 手机上的设置首页：账号，要处理的，另外几类的入口（`children`），再是通用里的几组。 */
+/** 手机上的设置首页：账号，要处理的，另外几类的入口（`children`），再是外观和通知。 */
 export function PhoneHome({ children }: { children: ReactNode }) {
   return (
     <>
@@ -55,19 +54,16 @@ function GeneralGroups() {
   const { locale, locales, select } = useLocale();
   const [theme, selectTheme] = useTheme();
   return (
-    <>
-      <Group title={m.settings_group_look()}>
-        <SettingsCard>
-          <CardRow inline title={<label htmlFor="set-theme">{m.theme_name()}</label>} control={<Pick id="set-theme" value={theme} options={THEMES.map((value) => ({ value, label: THEME_NAMES[value]() }))} onChange={selectTheme} />} />
-        </SettingsCard>
-        <SettingsCard>
-          <CardRow inline title={<label htmlFor="set-language">{m.language_label()}</label>} control={<Pick id="set-language" value={locale} options={locales.map((code) => ({ value: code, label: NAMES[code]() }))} onChange={select} />} />
-        </SettingsCard>
-        <PushRow />
-        <TimezoneRow />
-      </Group>
-      <TailscaleGroup />
-    </>
+    <Group title={m.settings_group_look()}>
+      <SettingsCard>
+        <CardRow inline title={<label htmlFor="set-theme">{m.theme_name()}</label>} control={<Pick id="set-theme" value={theme} options={THEMES.map((value) => ({ value, label: THEME_NAMES[value]() }))} onChange={selectTheme} />} />
+      </SettingsCard>
+      <SettingsCard>
+        <CardRow inline title={<label htmlFor="set-language">{m.language_label()}</label>} control={<Pick id="set-language" value={locale} options={locales.map((code) => ({ value: code, label: NAMES[code]() }))} onChange={select} />} />
+      </SettingsCard>
+      <PushRow />
+      <TimezoneRow />
+    </Group>
   );
 }
 

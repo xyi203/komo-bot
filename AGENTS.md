@@ -83,7 +83,7 @@ Komo 是 Rust 个人 Agent 框架。`CLAUDE.md` 是本文件的符号链接，�
 | Rust | `cargo fmt --check`、`cargo check --workspace`、`cargo test --workspace`。单包测试不能代替全工作区测试。通过 Komo 的 bash 工具跑全量测试时设 `timeout_secs ≥ 900` |
 | 共享协议 | `cargo test -p komo-kernel --features ts`。需要更新时加 `KOMO_UPDATE_TS=1` 生成 `packages/protocol/src/generated/`，再去掉变量复验并提交生成物 |
 | 网页与共享包 | 根目录用 `pnpm install` 安装依赖，运行 `pnpm lint`、`pnpm typecheck`、`pnpm test`、`pnpm build`。`pnpm dev` 代理到本地 Gateway |
-| iPhone App | `apps/ios/tailnet` 里跑 `go vet ./...`、`go test ./...`。要 macOS 与 Xcode：`apps/ios/scripts/simulator-check.sh` 在模拟器里走完登录到打开网页 |
+| iPhone App | `apps/ios/tailnet` 里跑 `go vet ./...`、`go test ./...`。要 macOS 与 Xcode：`apps/ios/scripts/simulator-check.sh` 在模拟器里走完打开网页、退到后台再回来、杀掉重开 |
 | 安卓 App | 联网部分与 iPhone 共用，照上一行测。`apps/android` 里跑 `./gradlew lintRelease assembleRelease`，要 Go 与 Android SDK |
 | 阶段验收 | `cargo build --timings`，冷编预算 ≤ 60 秒。将结果记入 §13.4，已核实的验收结论写回 §14 |
 | 纯文档 | 检查引用路径、命令与实现是否一致，运行 `git diff --check` |
@@ -96,7 +96,7 @@ Komo 是 Rust 个人 Agent 框架。`CLAUDE.md` 是本文件的符号链接，�
 - `scripts/install-local.sh` 构建并替换本机二进制、网页，默认重启 Gateway。`--web-only` 仅更新网页，`--no-web` 跳过网页。
 - 发布标签必须匹配 `[workspace.package].version`。仓库名、`komo-<os>-<arch>.tar.gz` 和 `SHA256SUMS` 在
   `.github/workflows/release.yml`、`scripts/install.sh` 两处保持一致。升级就是重跑 `install.sh`，再 `komo gateway restart`。
-  压缩包只含 `komo`、`komo-tailscale` 和 `web/`。`komo-tailscale` 是 Go 程序，源码在 `tailscale/`，用 `scripts/build-tailscale.sh` 编译，改了跑 `go vet` 和 `go test`。
+  压缩包只含 `komo`、`komo-direct` 和 `web/`。`komo-direct` 是 Go 程序（手机直连用的 EasyTier），源码在 `direct/`，用 `scripts/build-direct.sh` 编译，改了跑 `go vet`，再跑 iPhone App 那行的 `go test`。
 
 ## 按需查阅
 

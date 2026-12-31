@@ -11,7 +11,7 @@
 `apps/web` 曾是 W0 原型（C1 已删除）：约 3500 行原生 JS/CSS，没有构建、没有类型，靠 `serve.mjs` 代理并替浏览器带令牌。要再往外长出
 macOS 应用和手机端，需要一套标准的前端栈，以及一份所有端共用的界面代码。
 
-一句话的边界：**所有端共用一份界面代码，都是 Gateway 的 HTTP / SSE 客户端，不持有状态；手机的壳只补联网（内置 Tailscale），不复制界面。** Gateway 仍是唯一打开状态的进程（§3）。
+一句话的边界：**所有端共用一份界面代码，都是 Gateway 的 HTTP / SSE 客户端，不持有状态；手机的壳只补联网（登录后直连），不复制界面。** Gateway 仍是唯一打开状态的进程（§3）。
 
 不做的：
 
@@ -30,7 +30,7 @@ macOS 应用和手机端，需要一套标准的前端栈，以及一份所有�
 | D5 | 网页由谁提供 | Gateway 同源提供 SPA 产物：`/v1/*` 是 API，其余路径先找静态文件，找不到回落 `_shell.html`（已拍板，同 Hermes） | 去掉 `serve.mjs`；浏览器、PWA、手机都只认 Gateway 一个地址（web.md §9 第 1 条）。网页跟 Gateway 一起发布，协议不会错位；同源时 cookie 鉴权可用。不放到 Cloudflare Worker：浏览器反正要连到 Gateway，放在 Worker 上只多一处部署，还会跨域、版本错位 |
 | D6 | 浏览器怎么鉴权 | **（2026-11-14 改写，原配对码方案已删，P21）** OIDC 登录换 cookie：网页没登录时跳 `/auth/login`，Gateway 走 OIDC 授权码 + PKCE 到操作者自建的身份提供方，回调里核对允许名单后种 `komo_session`（`HttpOnly; SameSite=Lax`，公开地址是 https 时带 `Secure`），会话落 `aux.db`、重启不掉；`auth` 层认本机令牌 / 设备令牌（Bearer）与这个 cookie；会改东西的 cookie 请求另外核对 `Origin`（同 `Host` 或等于 `public_url` 的源）。**Host 校验**不变：只接受回环地址、监听地址、`[gateway] trusted_hosts` 与 `public_url` 的主机，其余一律 403（同 DeepSeek Harness）。细节见 §9 | `EventSource` 带不了请求头，cookie 能带；`HttpOnly` 让 JS 拿不到；自己不存密码、不做登录失败限制，那是身份提供方的事。Host 校验挡的是 DNS 重绑定：恶意网页把自己的域名改解析到 `127.0.0.1`，就能以"同源"身份读 Gateway 的响应。不需要鉴权的路由（静态文件、`/healthz`、`/auth/*`）照样暴露，所以 `/auth/*` 里不放任何不经校验就能用的东西。校验只负责放行，鉴权仍靠令牌和 cookie |
 | D7 | macOS | 不做桌面 App（2026-12-30 删除 Electron 壳，§4） | Komo 只做服务，网页够用 |
-| D8 | 手机 | 先做 PWA；要在手机上内置 Tailscale 时用 `apps/ios` 的薄壳（2026-12-27，取代原先的 Capacitor 设想） | 见 §5 |
+| D8 | 手机 | 先做 PWA；要和 Gateway 直连时用 `apps/ios`、`apps/android` 的薄壳（2026-12-27，取代原先的 Capacitor 设想） | 见 §5 |
 | D9 | 多语言 | 新版从第一行界面代码起就走文案表，先做 `zh-CN` 与 `en`；文案表用 Paraglide JS（编译期生成带类型的消息函数）。语言偏好**只存在各端**（已拍板）：浏览器与 PWA 存 `localStorage`；没选过就跟系统语言（`zh*` 用中文，其余用英文） | 原型里几百处写死的中文不再搬第二次：C1 迁移一节就抽一节的文案。消息函数带类型，漏翻、键名写错在编译期报错，没用到的文案不进产物。偏好不进 Gateway：语言是看界面的人的事，同一个 Gateway 可以有人用中文、有人用英文；代价是换设备要重选一次 |
 
 ## 3. 共用部分
@@ -75,27 +75,52 @@ Komo 只做服务，桌面上用浏览器打开网页，或把它装成 PWA。�
    `--trusted-host`）：`[auth.oidc] public_url` 告诉 Gateway 对外地址（OIDC 回调、cookie 的 `Secure`、`Origin` 核对都看它，它的主机自动进 D6 的 Host 校验；2026-11-14 取代原先设想的 `[gateway] public_url`）；
    `trusted_hosts` 仍可再加别的域名。代理要原样转发 `Host`，不要改写成 `127.0.0.1:7777`（改写了也行：`Origin` 另认 `public_url` 的源）。浏览器那一段
    必须是 HTTPS，否则令牌和 cookie 都是明文；cookie 在 `public_url` 是 https 时加 `Secure`。
-2. **登录**：手机浏览器与 PWA 用网页的 OIDC 登录；iPhone / 安卓 App 靠内置的 Tailscale 认账号，不另发令牌（原先的设备令牌 2026-12-30 随桌面 App 删除）。
+2. **登录**：手机浏览器、PWA 和 iPhone / 安卓 App（§5.1）都用网页的 OIDC 登录，不另发令牌（原先的设备令牌 2026-12-30 随桌面 App 删除）。
 3. **PWA**：manifest、图标、service worker。推送用 Web Push：Gateway 拿 VAPID 密钥直接推，不需要自建推送服务。**服务端 2026-11-14 已做（未编译、未对真实推送服务实测）**：`GET /v1/push/key`、`POST` / `DELETE /v1/push/subscriptions`，订阅在 `aux.db` 的 `push_subscriptions`，VAPID 密钥在 `runtime/vapid.json`，加密与签名用 `ring` 手写（`docs/komo_bot.md` §13.1「浏览器推送」）；service worker 与订阅界面在网页一侧。推送要求 https。
    iOS 要先"添加到主屏幕"才能收推送（16.4 起支持）。
-4. **iPhone App（2026-12-27，`apps/ios/`；真机与真的 Tailscale 未实测）**：薄壳，界面仍是 Gateway 提供的网页，不重写、不打包。
-   它补的是网页做不到的一件事：内置 Tailscale，手机不用另装 Tailscale 应用。
-   - **联网**：`tailnet/` 用 Go 的 `tsnet`，App 自己作为一台设备（`komo-iphone`）加入操作者的 tailnet。只在 App 里联网，不建系统 VPN，
-     所以不要 Network Extension 权限，免费 Apple 账号也能签名。登录在系统浏览器组件里完成，状态存在 App 目录，不进备份。
-   - **打开网页**：`WKWebView` 经本机 SOCKS5 代理访问 `https://<设备名>.<tailnet>.ts.net/`，源、`Host`、`Origin` 都和浏览器一样，Gateway 不用为它开特例，
-     身份只靠 Tailscale 账号。代理要口令，而且只连选中的那台 Komo：手机上别的 App 也连得到回环地址，不能让它们借道。
-   - **找电脑**：在同账号的在线设备里逐台问 `/healthz`，答得出 `protocol_version` 的就是 Komo，不靠设备名。
+4. **iPhone App（2026-12-27，`apps/ios/`；真机未实测）**：薄壳，界面仍是 Gateway 提供的网页，不重写、不打包。
+   它补的是网页做不到的一件事：和 Gateway 直连，不绕公网（§5.2）。原先靠内置 Tailscale 联网，2026-12-31 去掉，只留账号登录（§5.1）。
+   - **打开网页**：`WKWebView` 经本机的 HTTP CONNECT 代理访问 Komo 的公开地址，源、`Host`、`Origin` 都和浏览器一样，Gateway 不用为它开特例。
+     代理要口令，而且只连那台 Komo：手机上别的 App 也连得到回环地址，不能让它们借道。
    - **先开网页，后连上网**（2026-12-31，安卓相同）：App 存着上次的首页（只有几 KB 的壳，网页的脚本在系统的网页缓存里，对话在网页自己的 IndexedDB 里）。
-     重开时用它马上打开，不等 Tailscale；这时经代理来的请求最多等 30 秒，连上就接着走。要重新登录时才换成登录页。连上后、每次回到前台后另取一份首页存着。
-     网页自己刷新照常去取新的。旧首页要的脚本已被新部署删掉时，网页自己重载一次（`apps/client/src/lib/build-version.ts`）。退出登录时连同网页存的对话一起删。
-   - **后台**：iOS 会收走后台 App 的套接字，回到前台时重绑并在原端口重开代理，网页不用重新加载。App 在后台时不联网，也没有系统通知。
+     重开时用它马上打开，经代理来的请求最多等 30 秒。每次打开、回到前台后另取一份首页存着。
+     网页自己刷新照常去取新的。旧首页要的脚本已被新部署删掉时，网页自己重载一次（`apps/client/src/lib/build-version.ts`）。
+   - **后台**：iOS 会收走后台 App 的套接字，回到前台时在原端口重开代理，网页不用重新加载。App 在后台时不联网，也没有系统通知。
    - **不用 Capacitor**：没有要打包的网页，也没有插件要用，它只会多一层。
    - 安装方法与免费账号的限制见 `apps/ios/README.md`。
-5. **安卓 App（2026-12-28，`apps/android/`；模拟器里走到经内置 Tailscale 连上电脑，网页显示与真机未实测）**：和 iPhone App 同一个设计，联网部分是同一份 Go 代码（`apps/ios/tailnet/`），设备名 `komo-android`。不同的地方：
-   - **代理**：安卓的网页视图不会给 SOCKS5 代理交口令，所以用 HTTP CONNECT，口令和“只连选中的那台 Komo”两条不变。
-   - **网络变化**：安卓不让 App 直接读网卡列表，也不通知内置的 Tailscale，由外壳用 `getifaddrs` 和系统的默认网络回调补上。
+5. **安卓 App（2026-12-28，`apps/android/`；2026-12-31 的改动未编译，真机未实测）**：和 iPhone App 同一个设计，联网部分是同一份 Go 代码（`apps/ios/tailnet/`）。
+   - **网卡地址**：安卓不让 App 用 Go 标准库列网卡，改用系统的 `getifaddrs`。
    - **安装**：直接装 APK，没有过期时间，不上应用商店。App 在后台时不联网，也没有系统通知。
    - 安装与编译见 `apps/android/README.md`。
+
+### 5.1 App 用账号登录（2026-12-31；iPhone 模拟器里用假的身份提供方走通，安卓未编译，真机未实测）
+
+打开就是网页自己的登录页，用账号登录。
+
+- **自己编的包可以预先写入地址**（`apps/address.xcconfig`，不进仓库），打开就是登录页，App 里也不能改。
+  没有预先写入的包，第一次打开要填 Komo 的公开地址：只收 https，问过 `/healthz` 确认是 Komo 才记下；长按图标可以换。
+- **换地址由服务器下发**：`/healthz` 带着 `public_url`，App 每次打开和回到前台时看一眼，变了就记下，下次打开换过去（新域名要重新登录一次）。
+  新地址要答得出来、而且是同一个 `instance_id` 才换。换过去的地址后来不能用了，就回到预先写入的那个。
+  所以换域名时，旧域名要留在 `extra_public_urls` 里，等每台手机都打开过一次。
+- **登录在系统浏览器里做**：Google 不许在 App 的网页视图里登录。外壳拦下去 `/auth/login` 的跳转，加上 `app=<口令的 SHA-256>`，
+  交给 iOS 的 `ASWebAuthenticationSession` / 安卓的 Custom Tab。登录完 Gateway 跳 `komo://signed-in?code=…`，外壳带着码和留在
+  App 里的口令打开 `/auth/app`，换来网页视图自己的登录 cookie。码两分钟、用一次；别的 App 抢到这个跳转，没有口令也换不了。
+- **设备清单**里显示成「Komo App · iPhone」这样：外壳在 User-Agent 末尾加 `KomoApp/1`。
+
+### 5.2 手机直连：内置 EasyTier（2026-12-31；模拟器与本机端到端测试走通，真机与外网未实测）
+
+公开地址要绕 Cloudflare。`[easytier] enabled = true` 时，App 登录后会自动和 Gateway 打洞直连，通了就不绕路，不通照常走公开地址。
+手机上不用设置，也不用公共节点。
+
+- **一直是同一个地址**：网页视图打开的始终是公开地址，底下的本机代理选路。所以登录、`Origin`、缓存都不受影响。
+  直连用的也是这个域名的真证书，由 `komo-direct` 向 Let's Encrypt 申请（HTTP-01，经公开地址的 80 端口或隧道来核对，
+  Gateway 把 `/.well-known/acme-challenge/*` 转给它），存在 `<data_dir>/runtime/easytier/certs`。证书办好之前手机拿不到配置。
+- **接头**：手机带着登录 cookie 取 `GET /v1/direct`（网络名、密钥、地址），再开 `GET /v1/direct/relay`（SSE，往手机）配
+  `POST /v1/direct/relay/{id}`（往回），两边合成 EasyTier 要的双向字节流。它只用来商量怎么打洞，对话不从这里走。
+- **服务器上有两个 EasyTier 节点**：`komo` 是真正的那个，`komo-relay` 只管接头。EasyTier 不会对已经连着的节点打洞，手机直接连前者就永远走中转。
+- **切换**：确认能经直连问到 `/healthz` 才切过去，然后断开闲着的公网连接，网页自己重连；直连断了就反过来。退到后台收起直连，回来再连。
+- **安全**：直连进来的请求转给主监听，登录、`Host`、`Origin` 照常查，拿到网络密钥的人也只走得到登录页。密钥每次启动随机生成，不落盘。
+- **代价**：App 多占约 200 MB 内存，服务器多一个约 320 MB 的进程（EasyTier 的 Go 库在 WebAssembly 里跑核心，编译结果常驻内存，没有释放的办法）。
 
 ## 6. 阶段
 
@@ -183,9 +208,11 @@ komo 照搬的：Host 校验（D6）、`public_url` / `trusted_hosts`（§5）�
 - D3 的新依赖（`ts-rs`）要先补 §13.4 的依赖表；不加的话，退路是用 `schemars` 出 JSON Schema 再转 TypeScript，依赖一样要登记。
 - 包管理器用 pnpm。
 - ~~设备清单与令牌放在哪（C3 前）~~：已定，`aux.db` 的 `auth_sessions`（§9）。
-- ~~远程访问先用 Tailscale 还是 Cloudflare Tunnel + Access（C3 前）~~：两个都用（2026-12-11）。Tunnel 域名是主地址；Tailscale 用 `tailscale serve` 挂 HTTPS 转到 Gateway，不加监听配置，登录靠 `extra_public_urls`（§9）。只在自己的设备上用时不必配这些：设置里有内置的 Tailscale 开关（2026-12-26，`docs/komo_bot.md` §13.1）。
+- ~~远程访问先用 Tailscale 还是 Cloudflare Tunnel + Access（C3 前）~~：两个都用（2026-12-11）。Tunnel 域名是主地址；Tailscale 用 `tailscale serve` 挂 HTTPS 转到 Gateway，不加监听配置，登录靠 `extra_public_urls`（§9）。设置里内置的 Tailscale 开关 2026-12-31 删除。
 
 ## 9. 登录：OIDC、操作者怎么实测（2026-11-14）
+
+> 2026-12-31：可以再配一个 Google 登录（§9.2），和 `[auth.oidc]` 的提供方并存，登录页上各一个按钮。
 
 > 状态：**服务端已实现，未对真实的身份提供方实测**；网页（跳登录、「关于」里的账号与退出）由各自的步骤做。设计在 `redesign.md` §2.9（P19–P21），接口与配置键的权威描述在 `komo_bot.md` §13.1「登录」。
 
@@ -239,5 +266,20 @@ Telegram 链接、推送 subject、MCP 授权回调只用它；`extra_public_url
 5. **退出**：`POST /auth/logout`（浏览器里带同源 Origin）后 cookie 作废，`/auth/me` 回 `authenticated: false`。
 6. **跨站写被挡**：带 cookie 但 `Origin` 不是 `public_url` 的 `POST /v1/sessions` 应 403。
 7. **没有 SSE 断流**：登录后打开一个会话，事件流（`/v1/sessions/{id}/events`）经 Cloudflare 隧道应照常（`docs/redesign.md` §2.9 里「事件流经过这层是否正常」仍待核实）。
+
+### 9.2 加上 Google 登录（2026-12-31；用假的提供方测过，未对真的 Google 实测）
+
+1. Google Cloud Console → Google Auth Platform → Clients → 新建，类型选 **Web application**。「Authorized redirect URIs」给每个入口各填一条
+   `<地址>/auth/callback`（`public_url` 和 `extra_public_urls` 里的都要）。
+2. `config.toml`（要先有 `[auth.oidc]`，公开地址用它的；都是启动期键）：
+
+   ```toml
+   [auth.google]
+   client_id = "<…>.apps.googleusercontent.com"
+   # allowed_emails = ["me@gmail.com"]                  # 省略时用 [auth.oidc] 的 allowed_emails
+   # client_secret_env = "KOMO_GOOGLE_CLIENT_SECRET"    # 默认
+   ```
+
+3. `.env` 里放 `KOMO_GOOGLE_CLIENT_SECRET=<Client secret>`，重启 Gateway。`[auth.oidc] name` 可以改另一个按钮上的名字，比如 `"Pocket ID"`。
 
 **已知没有的东西**：登录失败次数限制（交给身份提供方）、`next` 之外的登录后落点、多用户、登录的绝对寿命上限（网页会话只要 7 天内用过就一直续）。

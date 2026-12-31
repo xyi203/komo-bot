@@ -1,29 +1,8 @@
 import Foundation
 import KomoTailnet
 
-/// 内置 Tailscale 的 Swift 一侧。每个调用都可能等网络，所以都放到自己的队列上跑。实现在 `tailnet/`。
+/// 联网那部分（`tailnet/`）的 Swift 一侧。每个调用都可能等网络，所以都放到自己的队列上跑。
 enum Tailnet {
-    struct Config: Encodable {
-        var dir: String
-        var hostname: String
-        var control_url: String?
-    }
-
-    struct Status: Decodable {
-        enum State: String, Decodable {
-            case starting, ready
-            case signedOut = "signed_out"
-            case needsApproval = "needs_approval"
-        }
-        var state: State
-        var auth_url: String?
-    }
-
-    struct Computer: Decodable, Hashable {
-        var name: String
-        var url: URL
-    }
-
     struct Proxy: Decodable, Equatable {
         var host: String
         var port: UInt16
@@ -35,24 +14,34 @@ enum Tailnet {
         var errorDescription: String?
     }
 
-    static func start(_ config: Config) async throws {
-        let json = String(decoding: try JSONEncoder().encode(config), as: UTF8.self)
-        let _: Bool = try await call { json.withCString { KomoTailnetStart(UnsafeMutablePointer(mutating: $0)) } }
-    }
+    private struct Account: Encodable { var url: URL }
 
-    static func status() async throws -> Status { try await call { KomoTailnetStatus() } }
-    static func login() async throws { let _: Bool = try await call { KomoTailnetLogin() } }
-    static func logout() async throws { let _: Bool = try await call { KomoTailnetLogout() } }
-    static func find() async throws -> [Computer] { try await call { KomoTailnetFind() } }
-    static func resume() async throws { let _: Bool = try await call { KomoTailnetResume() } }
-
+    /// 去这个地址的本机代理。反复调没关系，App 回到前台时要调一次。
     static func proxy(to url: URL) async throws -> Proxy {
-        try await call { url.absoluteString.withCString { KomoTailnetProxy(UnsafeMutablePointer(mutating: $0)) } }
+        try await call(with: try JSONEncoder().encode(Account(url: url)), KomoAccountProxy)
     }
 
-    /// Komo 的首页 HTML。
-    static func page(of url: URL) async throws -> String {
-        try await call { url.absoluteString.withCString { KomoTailnetPage(UnsafeMutablePointer(mutating: $0)) } }
+    static func isKomo(_ url: URL) async throws -> Bool {
+        try await call(with: try JSONEncoder().encode(Account(url: url)), KomoAccountCheck)
+    }
+
+    static func page() async throws -> String { try await call { KomoAccountPage() } }
+    /// Komo 换到的公开地址，没换就是空的。
+    static func newAddress() async throws -> URL? {
+        let address: String = try await call { KomoAccountNewAddress() }
+        return URL(string: address)
+    }
+    static func pause() async throws { let _: Bool = try await call { KomoAccountPause() } }
+    static func networkMoved() async throws { let _: Bool = try await call { KomoAccountNetworkMoved() } }
+
+    /// 交出网页的登录 cookie，底下拿它去连直连；空的是没登录。
+    static func signedIn(_ cookie: String) async throws {
+        let _: Bool = try await call(with: Data(cookie.utf8), KomoAccountSignedIn)
+    }
+
+    private static func call<Value: Decodable>(with data: Data, _ body: @escaping (UnsafeMutablePointer<CChar>) -> UnsafeMutablePointer<CChar>?) async throws -> Value {
+        let text = String(decoding: data, as: UTF8.self)
+        return try await call { text.withCString { body(UnsafeMutablePointer(mutating: $0)) } }
     }
 
     private struct Reply<Value: Decodable>: Decodable {

@@ -51,17 +51,6 @@
           }
         }
       }
-    },
-    "换一台电脑": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Switch computer"
-          }
-        }
-      }
     }
   },
   "version": "1.0"

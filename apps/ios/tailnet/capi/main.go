@@ -19,11 +19,6 @@ import (
 	"komo/tailnet"
 )
 
-var (
-	mu   sync.Mutex
-	node *tailnet.Node
-)
-
 func main() {}
 
 func reply(value any, err error) *C.char {
@@ -38,94 +33,100 @@ func reply(value any, err error) *C.char {
 	return C.CString(string(raw))
 }
 
-func call(limit time.Duration, f func(context.Context, *tailnet.Node) (any, error)) *C.char {
-	mu.Lock()
-	n := node
-	mu.Unlock()
-	if n == nil {
+// 一次只开一个地址。
+var (
+	accountMu  sync.Mutex
+	account    *tailnet.Account
+	accountURL string
+)
+
+func withAccount(f func(*tailnet.Account) (any, error)) *C.char {
+	accountMu.Lock()
+	a := account
+	accountMu.Unlock()
+	if a == nil {
 		return reply(nil, errors.New("not started"))
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), limit)
-	defer cancel()
-	return reply(f(ctx, n))
+	return reply(f(a))
 }
 
-// KomoTailnetStart 收 Config 的 JSON。已经启动过就什么都不做。
+// KomoAccountProxy 收 AccountConfig 的 JSON，把代理对准那个地址并返回 ProxyInfo。
 //
-//export KomoTailnetStart
-func KomoTailnetStart(config *C.char) *C.char {
-	var cfg tailnet.Config
+//export KomoAccountProxy
+func KomoAccountProxy(config *C.char) *C.char {
+	var cfg tailnet.AccountConfig
 	if err := json.Unmarshal([]byte(C.GoString(config)), &cfg); err != nil {
 		return reply(nil, err)
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	if node != nil {
-		return reply(true, nil)
+	accountMu.Lock()
+	defer accountMu.Unlock()
+	if account == nil || accountURL != cfg.URL {
+		next, err := tailnet.OpenAccount(cfg)
+		if err != nil {
+			return reply(nil, err)
+		}
+		if account != nil {
+			account.Close()
+		}
+		account, accountURL = next, cfg.URL
 	}
-	n, err := tailnet.Start(cfg)
+	return reply(account.Proxy())
+}
+
+// KomoAccountCheck 看 AccountConfig 里的地址是不是 Komo，不影响正开着的那个。
+//
+//export KomoAccountCheck
+func KomoAccountCheck(config *C.char) *C.char {
+	var cfg tailnet.AccountConfig
+	if err := json.Unmarshal([]byte(C.GoString(config)), &cfg); err != nil {
+		return reply(nil, err)
+	}
+	a, err := tailnet.OpenAccount(cfg)
 	if err != nil {
 		return reply(nil, err)
 	}
-	node = n
-	return reply(true, nil)
-}
-
-//export KomoTailnetStatus
-func KomoTailnetStatus() *C.char {
-	return call(5*time.Second, func(ctx context.Context, n *tailnet.Node) (any, error) { return n.Status(ctx) })
-}
-
-//export KomoTailnetLogin
-func KomoTailnetLogin() *C.char {
-	return call(20*time.Second, func(ctx context.Context, n *tailnet.Node) (any, error) { return true, n.Login(ctx) })
-}
-
-// KomoTailnetLogout 退出后回到没启动的状态，要再用就重新 KomoTailnetStart。
-//
-//export KomoTailnetLogout
-func KomoTailnetLogout() *C.char {
-	mu.Lock()
-	defer mu.Unlock()
-	if node == nil {
-		return reply(true, nil)
-	}
+	defer a.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	err := node.Logout(ctx)
-	node = nil
-	return reply(true, err)
+	return reply(a.IsKomo(ctx), nil)
 }
 
-//export KomoTailnetFind
-func KomoTailnetFind() *C.char {
-	return call(20*time.Second, func(ctx context.Context, n *tailnet.Node) (any, error) { return n.Find(ctx) })
-}
-
-// KomoTailnetProxy 把代理对准 target（Komo 的 https 地址）并返回 ProxyInfo。
-//
-//export KomoTailnetProxy
-func KomoTailnetProxy(target *C.char) *C.char {
-	url := C.GoString(target)
-	return call(5*time.Second, func(_ context.Context, n *tailnet.Node) (any, error) {
-		if err := n.SetTarget(url); err != nil {
-			return nil, err
-		}
-		return n.Proxy()
+//export KomoAccountPage
+func KomoAccountPage() *C.char {
+	return withAccount(func(a *tailnet.Account) (any, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return a.Page(ctx)
 	})
 }
 
-// KomoTailnetPage 取 target 的首页 HTML。
+// KomoAccountNewAddress 返回 Komo 换到的公开地址，没换就是空的。
 //
-//export KomoTailnetPage
-func KomoTailnetPage(target *C.char) *C.char {
-	url := C.GoString(target)
-	return call(10*time.Second, func(ctx context.Context, n *tailnet.Node) (any, error) { return n.Page(ctx, url) })
+//export KomoAccountNewAddress
+func KomoAccountNewAddress() *C.char {
+	return withAccount(func(a *tailnet.Account) (any, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		return a.NewAddress(ctx), nil
+	})
 }
 
-//export KomoTailnetResume
-func KomoTailnetResume() *C.char {
-	return call(5*time.Second, func(ctx context.Context, n *tailnet.Node) (any, error) { return true, n.Resume(ctx) })
+// KomoAccountSignedIn 收网页的登录 cookie（`名字=值`），没登录时为空。
+//
+//export KomoAccountSignedIn
+func KomoAccountSignedIn(cookie *C.char) *C.char {
+	value := C.GoString(cookie)
+	return withAccount(func(a *tailnet.Account) (any, error) { a.SignedIn(value); return true, nil })
+}
+
+//export KomoAccountPause
+func KomoAccountPause() *C.char {
+	return withAccount(func(a *tailnet.Account) (any, error) { a.Pause(); return true, nil })
+}
+
+//export KomoAccountNetworkMoved
+func KomoAccountNetworkMoved() *C.char {
+	return withAccount(func(a *tailnet.Account) (any, error) { a.NetworkMoved(); return true, nil })
 }
 
 //export KomoTailnetFree

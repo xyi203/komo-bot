@@ -41,8 +41,8 @@ use super::{
     ProviderUpsertRequest, PurgeBlocked, PurgeSessionResponse, QueuedInputs, SessionChanges,
     SessionLifecycleResponse, SessionListResponse, SessionModel, SetSessionModelRequest,
     SettingRequest, SkillsResponse, SseFrame, SubmitRunRequest, SubmitRunResponse,
-    SuggestionActReply, SuggestionListResponse, TailscaleStatus, TaskListResponse,
-    ToolPermissionRequest, UploadAttachmentResponse,
+    SuggestionActReply, SuggestionListResponse, TaskListResponse, ToolPermissionRequest,
+    UploadAttachmentResponse,
 };
 use super::{
     BotActivity, BotCreateRequest, BotDetail, BotListResponse, BotMemoryEdit, BotUpdateRequest,
@@ -91,7 +91,6 @@ pub fn export_all(dir: &Path) -> Result<(), String> {
     each(AuthSessionsResponse::export_all(&cfg))?;
     each(AuthRevokeResponse::export_all(&cfg))?;
     each(LocalLinkResponse::export_all(&cfg))?;
-    each(TailscaleStatus::export_all(&cfg))?;
     each(WireEvent::export_all(&cfg))?;
     // C1：会话列表与菜单、对话、改动页用到的。
     each(CreateSessionRequest::export_all(&cfg))?;

@@ -13,9 +13,6 @@
 //! 不按「请求来自回环地址」放行：隧道 / 反向代理转进来的请求也是回环地址，靠的是拿得到本机令牌
 //! （`runtime/gateway.json`，0600）＝人在这台机器上。
 //!
-//! 还有一种来路不带凭据：**设置里的 Tailscale 开关**（`crate::tailscale`）。它有自己的监听，入口核对过
-//! 请求确实由 `komo-tailscale` 转来、来人是 Komo 登录的那个账号，再把 [`TailscaleCaller`] 放进请求扩展。
-//!
 //! 会话 cookie 落在 `aux.db` 的 `auth_sessions`，**只存令牌的 SHA-256**，重启后仍有效；7 天滑动续期
 //! （用一次、距上次记录超过 10 分钟就续，并重发 cookie 把浏览器那一侧也续上），一周没用就失效，过期的行在
 //! 下一次登录时清掉。
@@ -35,14 +32,15 @@ use jiff::{SignedDuration, Timestamp};
 use komo_app::config::ConfigHolder;
 use komo_kernel::pkce::{random_token, s256_challenge};
 use komo_kernel::protocol::config::OidcConfig;
-use komo_kernel::protocol::http::{AuthCredentialKind, AuthSessionView, ErrorCode};
+use komo_kernel::protocol::http::{
+    AuthCredentialKind, AuthProvider, AuthProviderView, AuthSessionView, ErrorCode,
+};
 use komo_kernel::traits::Clock;
 use komo_kernel::types::digest::ContentHash;
 use komo_store::{AuthSessionRecord, Db, NewAuthSession, TursoAuthRepo};
 
 use crate::http::error::ApiFailure;
 use crate::oidc::{IdentityClaims, OidcClient, OidcError};
-use crate::tailscale::TailscaleCaller;
 use crate::web::{cookie_value, same_origin};
 
 /// 网页会话 cookie 的名字。
@@ -58,6 +56,8 @@ const TOUCH_AFTER: SignedDuration = SignedDuration::from_mins(10);
 const LOGIN_TTL: SignedDuration = SignedDuration::from_mins(10);
 /// 本机登录链接多久失效。
 const CODE_TTL: SignedDuration = SignedDuration::from_mins(2);
+/// 手机 App 登录完从系统浏览器回到 App 用的地址。
+pub const APP_RETURN_URL: &str = "komo://signed-in";
 /// 本机登录链接换出来的网页会话记在哪个账号下（`/v1/auth/sessions` 里显示）。
 pub const LOCAL_SUBJECT: &str = "local";
 /// 内存里同时挂着的待完成登录 / 登录链接上限：满了先丢最早的。
@@ -71,8 +71,6 @@ pub enum Credential {
     Web {
         id: String,
     },
-    /// 经内置的 Tailscale 进来的本人（`crate::tailscale`）；每个请求现认，没有存下来的登录状态。
-    Tailscale,
 }
 
 impl Credential {
@@ -80,13 +78,12 @@ impl Credential {
         match self {
             Credential::Local => AuthCredentialKind::Local,
             Credential::Web { .. } => AuthCredentialKind::Web,
-            Credential::Tailscale => AuthCredentialKind::Tailscale,
         }
     }
 
     pub fn session_id(&self) -> Option<&str> {
         match self {
-            Credential::Local | Credential::Tailscale => None,
+            Credential::Local => None,
             Credential::Web { id } => Some(id),
         }
     }
@@ -103,13 +100,30 @@ pub struct Authed {
 }
 
 struct PendingLogin {
+    provider: AuthProvider,
     nonce: String,
     verifier: String,
     /// 发起时给提供方的回调地址；换令牌时要原样再给一次。
     redirect_uri: String,
     /// 登录完成之后跳回哪（本站内的相对路径）。
     next: String,
+    /// 手机 App 发起的：App 手里那串 verifier 的 S256。
+    app: Option<String>,
     expires: Timestamp,
+}
+
+/// 登录成功了，等 App 来领会话。
+struct AppCode {
+    challenge: String,
+    claims: IdentityClaims,
+    expires: Timestamp,
+}
+
+/// 走完一次登录：是谁、回哪、是不是手机 App 发起的。
+pub struct Finished {
+    pub claims: IdentityClaims,
+    pub next: String,
+    pub app: Option<String>,
 }
 
 /// 登录这一步失败的几种，由 handler 翻成页面或错误体。
@@ -159,7 +173,9 @@ pub struct AuthService {
     local_token: String,
     /// 启动时按 `[auth.oidc]` 造；没配就是 `None`（改了要重启，与启动期键一致）。
     oidc: Option<OidcClient>,
+    google: Option<OidcClient>,
     pending: Mutex<HashMap<String, PendingLogin>>,
+    app_codes: Mutex<HashMap<String, AppCode>>,
     /// 本机登录链接里的一次性码 → 到期时间。
     local_links: Mutex<HashMap<String, Timestamp>>,
 }
@@ -179,19 +195,18 @@ impl AuthService {
         clock: Arc<dyn Clock>,
         local_token: String,
     ) -> AuthService {
-        let oidc = config
-            .current()
-            .start_only
-            .oidc
-            .clone()
-            .map(OidcClient::new);
+        let start_only = &config.current().start_only;
+        let oidc = start_only.oidc.clone().map(OidcClient::new);
+        let google = start_only.google.clone().map(OidcClient::new);
         AuthService {
             repo: TursoAuthRepo::new(db),
             config,
             clock,
             local_token,
             oidc,
+            google,
             pending: Mutex::new(HashMap::new()),
+            app_codes: Mutex::new(HashMap::new()),
             local_links: Mutex::new(HashMap::new()),
         }
     }
@@ -202,6 +217,23 @@ impl AuthService {
 
     pub fn oidc_configured(&self) -> bool {
         self.oidc.is_some()
+    }
+
+    fn provider(&self, id: AuthProvider) -> Option<&OidcClient> {
+        match id {
+            AuthProvider::Oidc => self.oidc.as_ref(),
+            AuthProvider::Google => self.google.as_ref(),
+        }
+    }
+
+    pub fn providers(&self) -> Vec<AuthProviderView> {
+        [AuthProvider::Google, AuthProvider::Oidc]
+            .into_iter()
+            .filter_map(|id| {
+                let name = self.provider(id)?.config().name.clone();
+                Some(AuthProviderView { id, name })
+            })
+            .collect()
     }
 
     /// 公开地址是 https 才给 cookie 加 `Secure`（http 的本机开发下加了浏览器会丢）。
@@ -317,39 +349,6 @@ impl AuthService {
         Ok(None)
     }
 
-    /// [`Self::authenticate`] 之外再认经 Tailscale 进来、核对过的来人（只能由 `crate::tailscale` 的
-    /// 入口放进请求扩展，请求头伪造不出来）。
-    ///
-    /// 它和 cookie 一样是浏览器自动带上的身份，所以别的网站借这台设备发来的请求要挡：修改请求核对
-    /// `Origin`，浏览器标明跨站的只放行整页跳转（MCP 授权回调就是这种）。
-    pub async fn identify(
-        &self,
-        headers: &HeaderMap,
-        method: &Method,
-        caller: Option<&TailscaleCaller>,
-    ) -> Result<Option<Authed>, ApiFailure> {
-        let found = self.authenticate(headers, method).await?;
-        let (None, Some(caller)) = (&found, caller) else {
-            return Ok(found);
-        };
-        let hint = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
-        let foreign = matches!(hint("sec-fetch-site"), Some("cross-site" | "same-site"))
-            && hint("sec-fetch-mode") != Some("navigate");
-        let writes = !matches!(*method, Method::GET | Method::HEAD);
-        if foreign || (writes && !same_origin(headers, &[])) {
-            return Err(ApiFailure::new(
-                ErrorCode::Denied,
-                "经 Tailscale 访问时，只接受 Komo 自己的网页发来的请求",
-            ));
-        }
-        Ok(Some(Authed {
-            credential: Credential::Tailscale,
-            subject: Some(caller.login.clone()),
-            email: None,
-            reissue_cookie: None,
-        }))
-    }
-
     /// 超过 [`TOUCH_AFTER`] 才写库；返回是否写了。写失败不挡请求（登录状态本身是读到了的）。
     async fn touch(
         &self,
@@ -377,10 +376,15 @@ impl AuthService {
     /// 都种在浏览器正在用的那个入口。
     pub async fn begin(
         &self,
+        provider: AuthProvider,
         next: String,
         host: Option<&str>,
+        app: Option<String>,
     ) -> Result<(String, String), AuthError> {
-        let oidc = self.oidc.as_ref().ok_or(AuthError::NotConfigured)?;
+        let oidc = self.provider(provider).ok_or(AuthError::NotConfigured)?;
+        if app.as_deref().is_some_and(|challenge| !is_s256(challenge)) {
+            return Err(AuthError::BadRequest("app 参数不对".into()));
+        }
         let state = random_token();
         let nonce = random_token();
         let verifier = random_token();
@@ -393,10 +397,12 @@ impl AuthService {
             &self.pending,
             state.clone(),
             PendingLogin {
+                provider,
                 nonce,
                 verifier,
                 redirect_uri,
                 next,
+                app,
                 expires: now + LOGIN_TTL,
             },
             now,
@@ -411,8 +417,10 @@ impl AuthService {
         state: &str,
         cookie_state: Option<&str>,
         code: &str,
-    ) -> Result<(IdentityClaims, String), AuthError> {
-        let oidc = self.oidc.as_ref().ok_or(AuthError::NotConfigured)?;
+    ) -> Result<Finished, AuthError> {
+        if self.providers().is_empty() {
+            return Err(AuthError::NotConfigured);
+        }
         let now = self.now();
         // **先取走**：不管后面成不成，一个 state 只能用一次。
         let pending = self.pending.lock().expect("登录表").remove(state);
@@ -422,6 +430,9 @@ impl AuthService {
         if cookie_state != Some(state) {
             return Err(AuthError::BadState);
         }
+        let oidc = self
+            .provider(pending.provider)
+            .ok_or(AuthError::NotConfigured)?;
         let secret = self
             .config
             .secrets()
@@ -443,7 +454,41 @@ impl AuthService {
             tracing::warn!(subject = %claims.subject, "不在允许名单里的账号尝试登录，已拒绝");
             return Err(AuthError::Denied);
         }
-        Ok((claims, pending.next))
+        Ok(Finished {
+            claims,
+            next: pending.next,
+            app: pending.app,
+        })
+    }
+
+    /// 手机 App 在系统浏览器里登录完：给一个一次性码带回 App。码经过系统的链接跳转，别的 App 可能截到，
+    /// 所以光有它没用，还要 App 自己留着的 verifier。
+    pub fn issue_app_code(&self, claims: IdentityClaims, challenge: String) -> String {
+        let now = self.now();
+        let code = random_token();
+        insert_bounded(
+            &self.app_codes,
+            code.clone(),
+            AppCode {
+                challenge,
+                claims,
+                expires: now + CODE_TTL,
+            },
+            now,
+            |entry| entry.expires,
+        );
+        code
+    }
+
+    /// **先取走**：码只能用一次，verifier 不对也作废。
+    pub fn redeem_app_code(&self, code: &str, verifier: &str) -> Option<IdentityClaims> {
+        let now = self.now();
+        let entry = self.app_codes.lock().expect("内存表").remove(code)?;
+        let matches = constant_time_eq(
+            s256_challenge(verifier).as_bytes(),
+            entry.challenge.as_bytes(),
+        );
+        (entry.expires > now && matches).then_some(entry.claims)
     }
 
     /// 签发网页会话，交回要写进 cookie 的令牌。
@@ -545,6 +590,13 @@ fn internal(error: komo_kernel::traits::StoreError) -> ApiFailure {
     ApiFailure::new(ErrorCode::Internal, format!("读登录状态失败：{error}"))
 }
 
+fn is_s256(challenge: &str) -> bool {
+    challenge.len() == 43
+        && challenge
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 /// 令牌 → 库里存的哈希。
 fn hash(token: &str) -> String {
     ContentHash::of_str(token).as_str().to_string()
@@ -574,7 +626,7 @@ fn insert_bounded<V>(
 }
 
 /// 不因第一个不同的字节就提前返回（令牌比较）。
-pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -583,6 +635,16 @@ pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 
 /// User-Agent → 设置页里认得出的一个名字。
 fn browser_label(user_agent: &str) -> String {
+    if user_agent.contains("KomoApp/") {
+        let device = if user_agent.contains("Android") {
+            "安卓手机"
+        } else if user_agent.contains("iPad") {
+            "iPad"
+        } else {
+            "iPhone"
+        };
+        return format!("Komo App · {device}");
+    }
     let browser = if user_agent.contains("Edg/") {
         "Edge"
     } else if user_agent.contains("Firefox/") {
@@ -629,9 +691,8 @@ pub async fn check(
     mut request: Request,
     next: Next,
 ) -> Result<Response, ApiFailure> {
-    let caller = request.extensions().get::<TailscaleCaller>().cloned();
     let authed = auth
-        .identify(request.headers(), request.method(), caller.as_ref())
+        .authenticate(request.headers(), request.method())
         .await?;
     let Some(authed) = authed else {
         return Err(ApiFailure::new(
@@ -1041,7 +1102,9 @@ mod tests {
         assert!(!f.auth.secure_cookies());
         assert!(f.auth.public_origins().is_empty());
         assert!(matches!(
-            f.auth.begin("/".into(), None).await,
+            f.auth
+                .begin(AuthProvider::Oidc, "/".into(), None, None)
+                .await,
             Err(AuthError::NotConfigured)
         ));
         assert!(matches!(

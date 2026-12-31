@@ -5,8 +5,11 @@ import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.text.InputType
 import android.view.Gravity
 import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -15,12 +18,15 @@ import android.widget.TextView
 import dev.komo.android.Connection.Phase
 
 /** 网页打开之前的那几步。 */
-class ConnectView(context: Context, private val connection: Connection, private val signIn: (String) -> Unit) : ScrollView(context) {
+class ConnectView(context: Context, private val connection: Connection) : ScrollView(context) {
     private val column = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER
         setPadding(dp(28), dp(28), dp(28), dp(28))
     }
+
+    /** 上次填的地址：没连上回到这一页时还在。 */
+    private var typed: String? = null
 
     init {
         isFillViewport = true
@@ -40,38 +46,53 @@ class ConnectView(context: Context, private val connection: Connection, private 
     fun show(phase: Phase) {
         column.removeAllViews()
         when (phase) {
-            Phase.Connecting, is Phase.Browsing -> waiting(R.string.connecting)
-            Phase.Searching -> waiting(R.string.searching)
-            is Phase.SignedOut -> {
-                message(R.string.sign_in_title, text(R.string.sign_in_detail))
-                button(text(R.string.sign_in), enabled = phase.url != null) { phase.url?.let(signIn) }
+            is Phase.Welcome -> {
+                message(R.string.sign_in_title, text(R.string.address_detail))
+                val address = addressField()
+                button(text(R.string.next)) { submit(address) }
+                if (phase.problem != null) label(phase.problem, 16f, R.color.text, top = 16)
             }
-            Phase.NeedsApproval -> {
-                message(R.string.approval_title, text(R.string.approval_detail))
+            Phase.Connecting, is Phase.Browsing -> {
                 spinner()
-            }
-            is Phase.Choosing -> {
-                if (phase.computers.isEmpty()) {
-                    message(R.string.none_title, text(R.string.none_detail))
-                    button(text(R.string.search_again)) { connection.start() }
-                } else {
-                    message(R.string.choose_title, null)
-                    for (computer in phase.computers) button(computer.name) { connection.open(computer) }
-                }
-                link(R.string.sign_out) { connection.signOut() }
+                label(text(R.string.connecting), 16f, R.color.muted, top = 16)
             }
             is Phase.Failed -> {
                 message(R.string.failed_title, phase.reason)
                 button(text(R.string.retry)) { connection.start() }
-                link(R.string.switch_computer) { connection.choose() }
-                link(R.string.sign_out) { connection.signOut() }
+                if (connection.preset == null) link(R.string.switch_computer) { connection.welcome() }
             }
         }
     }
 
-    private fun waiting(title: Int) {
-        spinner()
-        label(text(title), 16f, R.color.muted, top = 16)
+    private fun submit(address: EditText) {
+        typed = address.text.toString()
+        connection.connectTo(address.text.toString())
+    }
+
+    private fun addressField(): EditText {
+        val view = EditText(context).apply {
+            setText(typed ?: connection.address?.removePrefix("https://")?.removeSuffix("/"))
+            hint = "komo.example.com"
+            contentDescription = context.getString(R.string.address)
+            textSize = 17f
+            setTextColor(context.getColor(R.color.text))
+            setHintTextColor(context.getColor(R.color.muted))
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            imeOptions = EditorInfo.IME_ACTION_GO
+            isSingleLine = true
+            minHeight = dp(50)
+            setPadding(dp(20), 0, dp(20), 0)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(25).toFloat()
+                setStroke(dp(1), context.getColor(R.color.muted))
+            }
+        }
+        view.setOnEditorActionListener { _, _, _ ->
+            submit(view)
+            true
+        }
+        add(view, top = 0)
+        return view
     }
 
     private fun message(title: Int, detail: String?) {

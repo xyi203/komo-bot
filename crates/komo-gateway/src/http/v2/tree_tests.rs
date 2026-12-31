@@ -217,7 +217,7 @@ impl Home {
             memory_backend: None,
             shared_home: Some(self.dir.path().to_path_buf()),
             telemetry: None,
-            tailscale_bin: None,
+            direct_bin: None,
         })
         .await
         .expect("Gateway 起得来")

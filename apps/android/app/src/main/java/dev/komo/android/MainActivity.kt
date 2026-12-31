@@ -31,7 +31,6 @@ class MainActivity : Activity() {
     private var connect: ConnectView? = null
     private var web: WebPage? = null
     private var shown: Phase? = null
-    private var signingIn = false
     private var visible = false
     private var pageOpened = 0L
     private var picking: ValueCallback<Array<Uri>>? = null
@@ -46,28 +45,31 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 33) onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, ::back)
         connection.onChange = ::show
         // 重建界面时意图还是上次那个，不能再当成刚点的。
-        if (state == null && intent.action == CHOOSE) connection.choose() else connection.startOnce()
+        connection.startOnce()
+        if (state == null && intent.action == CHOOSE) connection.welcome()
         show()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.action == CHOOSE) connection.choose()
+        if (intent.action == CHOOSE) connection.welcome()
+        if (intent.action == Intent.ACTION_VIEW) intent.data?.getQueryParameter("code")?.let { web?.signedIn(it) }
     }
 
     override fun onStart() {
         super.onStart()
         visible = true
-        signingIn = false
         if (web == null) {
             shown = null
             show()
         }
         connection.resume()
+        web?.handOverCookie()
     }
 
     override fun onStop() {
         visible = false
+        connection.pause()
         super.onStop()
     }
 
@@ -87,23 +89,18 @@ class MainActivity : Activity() {
             root.removeAllViews()
             connect = null
             pageOpened = SystemClock.elapsedRealtime()
-            web = WebPage(this, phase, connection.page, connection::pageFailed, ::pageGone, ::matchBars, ::pickFiles).also { root.addView(it, MATCH_PARENT, MATCH_PARENT) }
+            web = WebPage(this, phase, connection.page, connection::pageFailed, ::pageGone, ::matchBars, ::pickFiles, ::openTab, connection::signedIn).also { root.addView(it, MATCH_PARENT, MATCH_PARENT) }
         } else {
             if (connect == null) {
                 web?.destroy()
                 web = null
                 root.removeAllViews()
-                connect = ConnectView(this, connection, ::signIn).also { root.addView(it, MATCH_PARENT, MATCH_PARENT) }
+                connect = ConnectView(this, connection).also { root.addView(it, MATCH_PARENT, MATCH_PARENT) }
                 matchBars(getColor(R.color.surface))
             }
             connect?.show(phase)
         }
         ViewCompat.requestApplyInsets(root)
-        // 登录完成后浏览器页自己收起来：它盖在这个界面上面，叫一声自己就回来了。
-        if (signingIn && phase !is Phase.SignedOut) {
-            signingIn = false
-            if (!visible) startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
-        }
     }
 
     /** 网页进程没了：在后台被收走的等回来再开；刚打开就崩溃的不反复试，停下来让人看。 */
@@ -163,12 +160,11 @@ class MainActivity : Activity() {
     // endregion
 
     /** 登录页要用浏览器：Google 等账号不许在普通网页视图里登录。带上这个空会话，浏览器就开成盖在 App 上的一页。 */
-    private fun signIn(url: String) {
+    private fun openTab(url: String) {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).putExtras(Bundle().apply { putBinder("android.support.customtabs.extra.SESSION", null) })
         intent.putExtra("androidx.browser.customtabs.extra.COLOR_SCHEME", if (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES) 2 else 1)
         try {
             startActivity(intent)
-            signingIn = true
         } catch (_: ActivityNotFoundException) {
             Toast.makeText(this, R.string.no_browser, Toast.LENGTH_SHORT).show()
         }
@@ -210,8 +206,8 @@ class MainActivity : Activity() {
         if (web?.goBack() != true) moveTaskToBack(true)
     }
 
-    private companion object {
+    companion object {
         const val CHOOSE = "dev.komo.android.CHOOSE"
-        const val PICK = 1
+        private const val PICK = 1
     }
 }

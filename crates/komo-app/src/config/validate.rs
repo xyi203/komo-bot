@@ -173,6 +173,8 @@ fn check_start_only(snapshot: &ConfigSnapshot, issues: &mut Vec<ConfigIssue>) {
         ));
     }
     check_oidc(snapshot, issues);
+    check_google(snapshot, issues);
+    check_easytier(snapshot, issues);
     check_telegram(snapshot, issues);
     check_hindsight(snapshot, issues);
     if let Some(subject) = &snapshot.start_only.push.subject
@@ -277,7 +279,7 @@ fn check_public_url(public_url: &str, key: &str, issues: &mut Vec<ConfigIssue>) 
             if url.scheme() == "http" && !loopback(&url) {
                 issues.push(warning(
                     key,
-                    "公开地址是 http：会话 cookie 不带 Secure，令牌明文过网。经 Cloudflare / Tailscale 访问时应填 https 地址",
+                    "公开地址是 http：会话 cookie 不带 Secure，令牌明文过网。经反向代理或隧道访问时应填 https 地址",
                 ));
             }
         }
@@ -334,6 +336,46 @@ fn check_oidc(snapshot: &ConfigSnapshot, issues: &mut Vec<ConfigIssue>) {
                 "环境变量 {} 没有值：按公开客户端（只靠 PKCE、不带 secret）去换令牌，身份提供方那边的客户端要勾「公开客户端」",
                 oidc.client_secret_env
             ),
+        ));
+    }
+}
+
+/// `[auth.google]`：公开地址在 [`check_oidc`] 里查过了。
+fn check_google(snapshot: &ConfigSnapshot, issues: &mut Vec<ConfigIssue>) {
+    let Some(google) = &snapshot.start_only.google else {
+        return;
+    };
+    if google.client_id.is_empty() {
+        issues.push(error("auth.google.client_id", "client_id 不能是空的"));
+    }
+    if google.allowed_emails.is_empty() {
+        issues.push(error(
+            "auth.google.allowed_emails",
+            "写上你的 Google 邮箱，或在 [auth.oidc] 里写 allowed_emails：名单为空就没有人能用 Google 登录",
+        ));
+    }
+    if !snapshot.credentials.contains_key(&google.client_secret_env) {
+        issues.push(warning(
+            "auth.google.client_secret_env",
+            format!(
+                "环境变量 {} 没有值：Google 的网页客户端一定要密钥，没有就登不了",
+                google.client_secret_env
+            ),
+        ));
+    }
+}
+
+/// `[easytier]`：手机从公开地址拿配置、接头，直连也用它的证书。
+fn check_easytier(snapshot: &ConfigSnapshot, issues: &mut Vec<ConfigIssue>) {
+    let https = snapshot
+        .start_only
+        .oidc
+        .as_ref()
+        .is_some_and(|oidc| oidc.public_url.starts_with("https://"));
+    if snapshot.start_only.easytier && !https {
+        issues.push(error(
+            "easytier.enabled",
+            "要先配好 [auth.oidc]，而且 public_url 是 https 地址：手机登录以后才会直连",
         ));
     }
 }
@@ -748,6 +790,7 @@ mod tests {
 
     fn oidc() -> OidcConfig {
         OidcConfig {
+            name: "Pocket ID".into(),
             issuer: "https://id.example.com".into(),
             client_id: "komo".into(),
             client_secret_env: "KOMO_OIDC_CLIENT_SECRET".into(),
@@ -834,6 +877,15 @@ mod tests {
             true,
         );
         assert_eq!(issues, vec![]);
+    }
+
+    #[test]
+    fn easytier_needs_a_public_https_address() {
+        let mut snapshot = snapshot_fixture();
+        snapshot.start_only.easytier = true;
+        assert_eq!(keys(&validate(&snapshot)), vec!["easytier.enabled"]);
+        snapshot.start_only.oidc = Some(oidc());
+        assert!(!keys(&validate(&snapshot)).contains(&"easytier.enabled"));
     }
 
     #[test]

@@ -8,7 +8,6 @@ export const keys = {
   health: ["health"] as const,
   authMe: ["auth", "me"] as const,
   authSessions: ["auth", "sessions"] as const,
-  tailscale: ["tailscale"] as const,
   vault: ["vault"] as const,
   permissions: ["permissions"] as const,
   // 都在 `bots` 前缀下：失效 `keys.bots` 一次，列表、设置、活动一起重取

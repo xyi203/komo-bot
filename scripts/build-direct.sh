@@ -1,28 +1,28 @@
 #!/usr/bin/env bash
-# 编译 komo-tailscale（内置的 Tailscale，源码在 tailscale/，docs/komo_bot.md §13.1）。
+# 编译 komo-direct（手机直连，源码在 direct/，docs/clients.md §5.2）。
 #
-#   scripts/build-tailscale.sh 输出文件 [缓存目录]
+#   scripts/build-direct.sh 输出文件 [缓存目录]
 #
 # 机器上有够新的 Go 就用它；没有的话，从 Go 官方的模块代理下一份固定版本的工具链，核对 sha256 后放进
-# 缓存目录（默认 target/komo-tailscale），不往系统里装东西。交叉编译照常设 GOOS / GOARCH。
+# 缓存目录（默认 target/komo-direct），不往系统里装东西。交叉编译照常设 GOOS / GOARCH。
 # 发布流水线与 scripts/install-local.sh 都走这里。
 set -euo pipefail
 
-[ $# -ge 1 ] || { echo "用法：scripts/build-tailscale.sh 输出文件 [缓存目录]" >&2; exit 2; }
+[ $# -ge 1 ] || { echo "用法：scripts/build-direct.sh 输出文件 [缓存目录]" >&2; exit 2; }
 root="$(cd "$(dirname "$0")/.." && pwd)"
 mkdir -p "$(dirname "$1")"
 output="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
-cache="${2:-${CARGO_TARGET_DIR:-${root}/target}/komo-tailscale}"
+cache="${2:-${CARGO_TARGET_DIR:-${root}/target}/komo-direct}"
 
 GO_VERSION=1.27.5
 # 前一个连不上就换后一个；自己设过 GOPROXY 的照用自己的。
 proxies="https://proxy.golang.org https://goproxy.cn"
 
-# 本机的 Go 满足 tailscale/go.mod 要的版本吗。1.21 起的 Go 会自己换到够新的工具链。
+# 本机的 Go 满足 direct/go.mod 要的版本吗。1.21 起的 Go 会自己换到够新的工具链。
 usable_go() {
   command -v go >/dev/null 2>&1 || return 1
   local version
-  version="$(cd "${root}/tailscale" && go env GOVERSION 2>/dev/null)" || return 1
+  version="$(cd "${root}/direct" && go env GOVERSION 2>/dev/null)" || return 1
   version="${version#go1.}"
   version="${version%%[!0-9]*}"
   [ -n "${version}" ] && [ "${version}" -ge 27 ]
@@ -77,5 +77,5 @@ usable_go_with_proxy() {
 }
 
 usable_go_with_proxy || download_go
-cd "${root}/tailscale"
+cd "${root}/direct"
 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "${output}" .

@@ -48,7 +48,7 @@ pub struct GatewayBuilder {
     tools: Vec<Arc<dyn Tool>>,
     stream: Option<Arc<dyn ModelStream>>,
     auto_title: bool,
-    tailscale_bin: Option<PathBuf>,
+    direct_bin: Option<PathBuf>,
 }
 
 impl GatewayBuilder {
@@ -62,7 +62,7 @@ impl GatewayBuilder {
             tools: Vec::new(),
             stream: None,
             auto_title: false,
-            tailscale_bin: None,
+            direct_bin: None,
         }
     }
 
@@ -108,9 +108,9 @@ impl GatewayBuilder {
         self
     }
 
-    /// 用这个程序当 `komo-tailscale`（替身脚本）。
-    pub fn tailscale_bin(mut self, path: &Path) -> Self {
-        self.tailscale_bin = Some(path.to_path_buf());
+    /// 用这个程序当 `komo-direct`（替身脚本）。
+    pub fn direct_bin(mut self, path: &Path) -> Self {
+        self.direct_bin = Some(path.to_path_buf());
         self
     }
 
@@ -145,7 +145,7 @@ impl GatewayBuilder {
             // `~/.agents/skills` 里有什么，别的测试的断言就跟着变。
             shared_home: Some(home.clone()),
             telemetry: None,
-            tailscale_bin: self.tailscale_bin,
+            direct_bin: self.direct_bin,
         })
         .await
         .expect("Gateway 起得来");
@@ -442,7 +442,7 @@ impl Home {
             memory_backend: None,
             shared_home: Some(self.dir.path().to_path_buf()),
             telemetry: None,
-            tailscale_bin: None,
+            direct_bin: None,
         })
         .await
         .expect("Gateway 起得来");

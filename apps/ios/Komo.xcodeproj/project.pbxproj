@@ -6,6 +6,7 @@
 	objectVersion = 77;
 	objects = {
 
+		4B4F4D4F0000000000000012 /* Komo.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Komo.xcconfig; sourceTree = "<group>"; };
 		4B4F4D4F0000000000000003 /* Komo.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Komo.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		4B4F4D4F0000000000000011 /* Exceptions for "Komo" folder in "Komo" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
@@ -33,6 +34,7 @@
 			isa = PBXGroup;
 			children = (
 				4B4F4D4F0000000000000004 /* Komo */,
+				4B4F4D4F0000000000000012 /* Komo.xcconfig */,
 				4B4F4D4F0000000000000005 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -49,7 +51,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = 4B4F4D4F000000000000000C;
 			buildPhases = (
-				4B4F4D4F000000000000000A /* 编内置的 Tailscale */,
+				4B4F4D4F000000000000000A /* 编联网部分 */,
 				4B4F4D4F0000000000000007 /* Sources */,
 				4B4F4D4F0000000000000008 /* Frameworks */,
 				4B4F4D4F0000000000000009 /* Resources */,
@@ -97,7 +99,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		4B4F4D4F000000000000000A /* 编内置的 Tailscale */ = {
+		4B4F4D4F000000000000000A /* 编联网部分 */ = {
 			isa = PBXShellScriptBuildPhase;
 			alwaysOutOfDate = 1;
 			buildActionMask = 2147483647;
@@ -105,7 +107,7 @@
 			);
 			inputPaths = (
 			);
-			name = "编内置的 Tailscale";
+			name = "编联网部分";
 			outputPaths = (
 				"$(BUILT_PRODUCTS_DIR)/tailnet/libkomotailnet.a",
 				"$(BUILT_PRODUCTS_DIR)/tailnet/libkomotailnet.h",
@@ -124,6 +126,7 @@
 		};
 		4B4F4D4F000000000000000D /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 4B4F4D4F0000000000000012 /* Komo.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_MODULES = YES;
@@ -143,6 +146,7 @@
 		};
 		4B4F4D4F000000000000000E /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 4B4F4D4F0000000000000012 /* Komo.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_MODULES = YES;

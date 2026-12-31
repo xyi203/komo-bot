@@ -181,10 +181,21 @@ model = "gpt-5"
 # 这台机器上用 `komo gateway start` 给的链接登录。客户端密钥写在 .env 的 KOMO_OIDC_CLIENT_SECRET，不写在这里。
 # [auth.oidc]
 # issuer = "https://id.example.com"
+# name = "Pocket ID"                           # 登录按钮上写的名字，省略时写 issuer 的主机名
 # client_id = "komo"
 # public_url = "https://komo.example.com"      # 回调地址 = <public_url>/auth/callback
-# extra_public_urls = ["https://komo.<tailnet>.ts.net"]   # 另外能登录的入口；每个的 /auth/callback 都要在提供方登记
+# extra_public_urls = ["https://komo-lan.example.com"]   # 另外能登录的入口；每个的 /auth/callback 都要在提供方登记
 # allowed_subjects = ["<你的 sub>"]            # 或 allowed_emails = ["me@example.com"]；不在名单里一律拒绝
+# 登录页上再加一个「用 Google 登录」，要和 [auth.oidc] 一起写。密钥放 .env 的 KOMO_GOOGLE_CLIENT_SECRET；
+# 在 Google Cloud 的 OAuth 客户端里登记同样的回调地址。
+# [auth.google]
+# client_id = "….apps.googleusercontent.com"
+# allowed_emails = ["me@gmail.com"]            # 省略时用 [auth.oidc] 的
+
+# 手机 App 登录后和这台机器直连，不绕公开地址，快很多（内置 EasyTier，不用装别的）。打开后会替 public_url
+# 的域名向 Let's Encrypt 办一张证书，等于同意它的服务条款。
+# [easytier]
+# enabled = true
 
 # 网页：默认由 Gateway 托管；网页单独发布（Cloudflare Pages 等）时关掉。
 # [web]

@@ -18,7 +18,7 @@ v0.8 相对 v0.7 的变化：状态数据库改为 Turso + toasty（§8.2；2026
 | -------- | ------------------------------------------------------------------------------------------------ |
 | 部署     | Fedora Server 与 macOS 均可独立运行，每个实例保存自己的数据                                      |
 | 进程入口 | 单个可执行程序 `komo`，就是 Gateway；命令行只管它的起停（§3）                                  |
-| 聊天     | 网页（`komo gateway start` 给一次性登录链接，别的设备走 OIDC 或 Tailscale，§13.1）；Telegram 是备用入口（`docs/telegram.md`） |
+| 聊天     | 网页（`komo gateway start` 给一次性登录链接，别的设备走 OIDC，§13.1）；Telegram 是备用入口（`docs/telegram.md`） |
 | 执行方式 | LLM 原生 tool call，由 Rust 校验和执行；没有 Policy 与审批（§7）                                 |
 | 基础工具 | 严格保留 `read`、`write`、`edit`、`bash`、`codemode`（外加只读的 `rg`，§4）                      |
 | 能力扩展 | 可复用能力写成 Skill（`SKILL.md` + 脚本），由 `bash` 运行；没有 toolbox（2026-10-15 删除，§5.3）   |
@@ -954,7 +954,7 @@ CLI 通过 HTTP 发命令，通过 SSE 观察运行。Gateway 内部采用函数
 
 | 接口                             | 行为                                           |
 | -------------------------------- | ---------------------------------------------- |
-| GET /healthz                     | 最小健康检查与实例标识                         |
+| GET /healthz                     | 最小健康检查与实例标识；`public_url` 给手机 App 换地址用（`docs/clients.md` §5.1） |
 | POST /v1/sessions                | 创建会话                                       |
 | GET /v1/sessions                 | 列出会话，最新创建的在前（默认不含已逻辑删除的，`?all=1` 才列）。可选 `limit`（1–500）分页：响应在还有下一页时带不透明的 `next_cursor`，下一次放进 `cursor`；**不带 `limit` 返回全部**，与分页之前相同 |
 | GET /v1/sessions/{id}            | 会话详情与运行状态                             |
@@ -1015,12 +1015,15 @@ CLI 通过 HTTP 发命令，通过 SSE 观察运行。Gateway 内部采用函数
 | POST /v1/attachments             | 网页输入框的附件：请求体是原始字节（`?name=` 原文件名），存进 `{workspaces_dir}/inbox/web/`，交回路径、拼进正文的说明，图片另有缩略图地址；上限 20 MB，超了 413 |
 | GET /v1/attachments/{inbox}/{name} | 取回收件箱里按内容哈希命名的图片（网页缩略图；渠道删除前收进 `inbox/{平台}/` 的旧图也行）；别的名字一律 404，不是读文件的口子 |
 | GET /v1/home-session             | 操作者的 home session（§11.2）                 |
-| GET /auth/login[?next=/路径]     | 不要登录。发起 OIDC 登录：记下 state / nonce / PKCE verifier（内存，10 分钟），种绑定浏览器的短命 cookie `komo_oidc`，303 跳去提供方授权端点；`next` 只认本站相对路径 |
+| GET /auth/login[?provider=oidc\|google&next=/路径&app=…] | 不要登录。发起 OIDC 登录（省略 `provider` 用第一个配了的；`app` 是手机 App 的口令的 SHA-256，`docs/clients.md` §5.1）：记下 state / nonce / PKCE verifier（内存，10 分钟），种绑定浏览器的短命 cookie `komo_oidc`，303 跳去提供方授权端点；`next` 只认本站相对路径 |
 | GET /auth/callback               | 不要登录。提供方回调：核对 state（含 `komo_oidc` cookie）、用 code + verifier 换令牌、校验 ID token（签名 / iss / aud / exp / nonce）、核对允许名单，建登录会话并种 `komo_session`（HttpOnly + SameSite=Lax，公开地址是 https 时带 Secure），303 跳回 `next`。失败回一张 HTML 页 |
+| GET /auth/app?code=…&verifier=…[&next=] | 不要登录。手机 App 用系统浏览器带回来的一次性码和自己留着的口令换 `komo_session`；码两分钟、用一次，只在内存里 |
 | POST /auth/logout                | 不要登录。吊销当前 cookie 对应的会话并清 cookie；带 cookie 时核对 Origin |
-| GET /auth/me                     | 不要登录，永远 200：`AuthMeResponse`（`authenticated`、`oidc_configured`、`credential` = `web` / `local` / `tailscale`、`subject`、`email`、`session_id`）。网页据此决定要不要跳 `/auth/login` |
+| GET /auth/me                     | 不要登录，永远 200：`AuthMeResponse`（`authenticated`、`oidc_configured`、`providers`（登录页的按钮：`id`、`name`）、`credential` = `web` / `local`、`subject`、`email`、`session_id`）。网页据此决定要不要跳 `/auth/login` |
+| GET /v1/direct                   | 手机直连的配置（网络名、密钥、地址，`docs/clients.md` §5.2）；没开、或证书没办好时 404 |
+| GET /v1/direct/relay · POST /v1/direct/relay/{id} | 手机直连的接头：下行 SSE（首帧是编号，其余 base64），上行原始字节 |
+| GET /.well-known/acme-challenge/{token} | 不要登录。Let's Encrypt 核对域名，转给 `komo-direct` 回答 |
 | POST /v1/auth/local-link         | **只认本机令牌**（网页会话 403）。→ `LocalLinkResponse {path: "/auth/local?code=…"}`，码两分钟、用一次，只在内存里。给 `komo gateway start` 用 |
-| GET / PUT / DELETE /v1/tailscale | 设置里的 Tailscale 开关。PUT 收 `{enabled}`，打开马上返回，进展接着用 GET 看；DELETE 退出 Tailscale 登录并关掉。都回 `TailscaleStatus`（`phase` = `off` / `missing` / `starting` / `sign_in` / `approval` / `https` / `certificate` / `ready` / `failed`、`enabled`、`url`、`login`、`action_url`、`message`）。安装里没有 `komo-tailscale` 时打开回 409 |
 | GET /auth/local?code=…[&next=/路径] | 不要登录（码即凭据）。核销码，建一条网页会话（账号记为 `local`）并种 `komo_session`，303 跳回 `next`（只认站内路径）；码不对 / 用过 / 过期回 401 页 |
 | GET /v1/auth/sessions            | 没过期的登录状态：`AuthSessionsResponse`，每条 `id` / `label` / `subject` / `email` / `created_at` / `last_used_at` / `expires_at`/ `current`（设置页「通用」或「关于」的设备清单） |
 | DELETE /v1/auth/sessions/{id}    | 吊销一条（`AuthRevokeResponse`），该 cookie 立刻失效；id 不存在 404 |
@@ -1039,21 +1042,24 @@ client_id = "komo"
 public_url = "https://komo.example.com"            # 回调 = <public_url>/auth/callback；cookie 的 Secure 与 Origin 核对也看它
 allowed_subjects = ["<sub>"]                        # 与 allowed_emails 至少写一个；不在名单里一律拒绝
 allowed_emails = []                                 # 小写比较；提供方明说 email_verified=false 的不算
+# name = "Pocket ID"                                # 登录按钮上的名字，默认是 issuer 的主机名
+
+[auth.google]                                       # 可选，和上面并存；公开地址共用（docs/clients.md §9.2）
+client_id = "<…>.apps.googleusercontent.com"        # client_secret_env 默认 KOMO_GOOGLE_CLIENT_SECRET；allowed_emails 默认同上
+
+[easytier]                                          # 可选：手机 App 登录后直连（docs/clients.md §5.2）
+enabled = true                                      # 会替 public_url 的域名向 Let's Encrypt 申请证书，等于同意它的条款
 ```
 
-- **没配 `[auth.oidc]`**：配置照常装上，Gateway 起来 warn 一句、配置校验给 `auth.oidc` 一条警告「未配置登录」；网页只能经 `komo gateway start` 的本机登录链接（或 Tailscale）进（`/auth/login` 回 404 页，`/auth/me` 报 `oidc_configured: false`，网页的说明页会提示运行 `komo gateway start`）；本机开发（`pnpm dev` 的代理自己带本机令牌）照常用本机令牌。配了但填错（issuer 不是 https、没有名单 …）是配置错误，不装上。
+- **没配 `[auth.oidc]`**：配置照常装上，Gateway 起来 warn 一句、配置校验给 `auth.oidc` 一条警告「未配置登录」；网页只能经 `komo gateway start` 的本机登录链接进（`/auth/login` 回 404 页，`/auth/me` 报 `oidc_configured: false`，网页的说明页会提示运行 `komo gateway start`）；本机开发（`pnpm dev` 的代理自己带本机令牌）照常用本机令牌。配了但填错（issuer 不是 https、没有名单 …）是配置错误，不装上。
 - **登录状态落盘**：`aux.db` 的 `auth_sessions`，**只存令牌的 SHA-256**，重启后仍有效；7 天滑动续期（2026-12-29 起；距上次记录超 10 分钟才写库并重发 cookie），一周没用就失效，过期的行在下一次登录时清掉；可列出可吊销（`GET /v1/auth/sessions`、`DELETE /v1/auth/sessions/{id}`）。登录过程的临时状态（state / nonce / verifier）只在内存里，重启丢了重新登录即可。
 - **ID token 校验**：算法只认 RS256 / ES256 / EdDSA（拒 `none` 与 HS*），验签用工作区已有的 `ring`，JWKS 按 `kid` 取、对不上时（密钥轮换）强制重取一次（间隔至少 60 秒）；再核 `iss`、`aud`（含 `azp`）、`exp` / `nbf`（容 60 秒）、`nonce`，最后核允许名单。token 响应缺邮箱而名单是邮箱时，补问 `userinfo_endpoint`（只认同一个 `sub`）。
 - **防登录 CSRF**：`/auth/login` 种的 `komo_oidc` cookie（HttpOnly、SameSite=Lax、仅 `/auth` 路径、10 分钟）必须与回调的 `state` 一致，state 用一次作废。
-- **设备令牌已删除（2026-12-30）**：只有桌面 App 和 `komo login` 用它。库里留着的 `device` 行登录不了，也不出现在清单里。手机 App 装的是网页，用的是 cookie 或 Tailscale。
+- **设备令牌已删除（2026-12-30）**：只有桌面 App 和 `komo login` 用它。库里留着的 `device` 行登录不了，也不出现在清单里。手机 App 装的是网页，用的是 cookie。
 - **浏览器推送（Web Push，`docs/redesign.md` §1.8）**：`[push] enabled`（默认开）与 `subject`（VAPID `sub`，`mailto:` 或 `https:`；省略用 `[auth.oidc] public_url`，两个都没有就不发）。只推需要操作者看的：停住的运行往对话里问你、定时结果按 `notify` 投进对话（这两处都在 `say_in` 落下之后，判重挡掉的不推）、对话里不是操作者发起的那一轮（监听事件、任务交回触发）说的话；操作者自己发起的那一轮不推。负载 `{ title, body, url, tag? }`，`url` 是站内路径（主对话 `/`，支线 `/chats/<会话 id>`）。发送按 RFC 8291（`aes128gcm`）+ RFC 8292（VAPID，ES256），后台发、失败只记日志；推送服务回 404 / 410 删订阅。推送要求页面是 https。
 - **本机登录链接（2026-11-17）**：只在这台机器上用时不必搭身份提供方——`komo gateway start` 拿本机令牌换一次性链接，浏览器打开就有网页会话（7 天滑动，与 OIDC 签发的同一种，可在设备清单里吊销）。**不按「请求来自回环地址」放行**：Cloudflare 隧道 / 反向代理转进来的请求也来自回环地址；凭据是本机令牌（`runtime/gateway.json`，0600），拿得到它就是人在这台机器上。与删掉的配对码的区别：没有页面、没有人工抄码，打开命令行打印的链接就行。
-- **Tailscale 开关（2026-12-26，次日改成内置；`komo-gateway/src/tailscale/`、`tailscale/`）**：设置 › 通用 › 用手机访问。电脑上不用装 Tailscale 应用：Gateway 在开关开着时拉起同目录的 `komo-tailscale`，它让 Komo 自己作为一台叫 `komo` 的设备加入用户的 tailnet，提供 `https://komo.<tailnet>.ts.net`（443，80 只跳转过来；重名时 Tailscale 会加数字）。登录了同一个账号的设备直接打开，不用登录链接，也不用改 `trusted_hosts`。登录、第一次给 tailnet 开启 HTTPS 都在 Tailscale 的网页上点，`action_url` 就是那一页，做完自动往下走。
-  - **`komo-tailscale` 是 Go 写的小程序**（官方的 `tsnet`，约 22 MB），不是 Rust：官方的 Rust 版 `tailscale` 0.8.1 自称不安全、不要用于生产，也不支持 HTTPS 证书和 MagicDNS。它只做接入（登录、证书、按连接问来人是哪个账号、转发），放不放行由 Gateway 判断。标准输入第一行收配置，标准输出一行一个状态；标准输入一关就退出，所以 Gateway 被强杀它也不会留下。意外退出按 2、5、15、30、60 秒重试。环境变量只给它代理、证书目录这几项和 `TS_CONTROL_URL`（自建 headscale），不往 Tailscale 上传运行日志。
-  - **单独一个回环监听**，主监听不认这些头。请求要同时满足：带着这次启动随机生成的密钥（只经标准输入交给 `komo-tailscale`，不落盘；本机别的程序伪造账号头也进不来，回 404）、`Host` 是 Komo 的 tailnet 名字、账号等于 Komo 这台设备登录的那个。不满足一律 403，静态文件也不给。来人自己写的同名头会先去掉；带标签（tag）的设备没有账号，进不来。
-  - **每个请求现认**，不签发登录状态：`credential` 是 `tailscale`，关掉开关立刻失效，开着的事件流也断。和 cookie 一样是浏览器自动带上的身份，所以修改请求核对 `Origin`，浏览器标明跨站的请求只放行整页跳转，响应带 `X-Frame-Options: DENY`。
-  - 开关和上次的账号在 `runtime/tailscale.json`（0600），登录状态在 `runtime/tailscale/`（目录 0700，文件 0600），不进 `config.toml`。Gateway 重启后接着开。关掉只是断开，再开不用重新登录；退出登录会在 Tailscale 注销这台设备，通知不到时删掉本机的登录状态并提示去设备页删除。登录过期时谁都进不来，回到 `sign_in`；换账号登录后只认新的那个。
-  - 限制：Tailscale 的登录默认 180 天过期，到期要在电脑上再登录一次。`komo.<tailnet>.ts.net` 会进公开的 https 证书记录，里面没有电脑名。
+- **Tailscale 开关已删除（2026-12-31）**：手机改用账号登录，登录后自动直连（`docs/clients.md` §5）。数据目录里留下的 `runtime/tailscale.json`、`runtime/tailscale/`（那台设备的私钥）和二进制旁的 `komo-tailscale` 不再有人读，也不清理，可以手工删掉。
+- **`komo-direct` 是手机直连用的 Go 小程序**（EasyTier，约 19 MB；源码在 `direct/`），由 Gateway 从自己旁边拉起。标准输入第一行收配置，标准输出一行一个状态；标准输入一关就退出，所以 Gateway 被强杀它也不会留下。意外退出按 2、5、15、30、60 秒重试。环境变量只给它代理、证书目录这几项。
 - **上游已删**：配对码（配对链接、`POST /v1/web/pair-code`、`POST /v1/web/session`）整套删除，不留兼容；`state.db` 时代没有落盘的会话，所以存量的内存 cookie 在升级重启时本来就会失效，没有需要迁移的登录状态。
 
 创建会话、提交输入、介入答复、Cron 与 Memory 变更都支持幂等请求键；同一键对应不同内容则拒绝。创建会话的请求键与正文哈希持久保存，同键同内容重发返回原会话，同键不同内容返回 409 `request_key_conflict`，重启后仍有效。
@@ -1429,7 +1435,7 @@ gateway 除了 app 也仍直接引用少量下层类型（`auth` / `push` 的 re
 | `tracing-opentelemetry` | `0.34`，默认特性（含 `metrics`）；仅 bin | `OpenTelemetryLayer` + `MetricsLayer`（6.1s） |
 | `tracing-appender` | `0.2`，`default-features = false`；仅 bin | Gateway 日志按天轮转、留 7 个（`docs/observability.md` §6）（6.3s） |
 | `ts-rs` | `12`，`default-features = false, features = ["serde-compat", "no-serde-warnings"]`；仅 komo-kernel，且在 `ts` feature 后面（默认关，不进发布构建与冷编预算） | 协议类型 → TypeScript（`docs/clients.md` D3），生成物提交在 `packages/protocol/src/generated/`；`cargo test -p komo-kernel --features ts` 里有一条测试核对生成物是最新的，类型改了用 `KOMO_UPDATE_TS=1` 重新生成。只用 serde 属性兼容，不开 chrono / uuid 等类型适配（`Timestamp` / `Date` 与大整数在类型上显式标 `string` / `number`） |
-| `tailscale.com`（Go） | `v1.106.8`；不进 Rust 工作区，在 `tailscale/go.mod` | `komo-tailscale` 用它的 `tsnet` 让 Komo 自己加入 tailnet（§13.1）；不进冷编预算 |
+| `easytier-go`（Go） | `v0.0.0-20261230173229-4929a1419f96`；在 `direct/go.mod` 和 `apps/ios/tailnet/go.mod`，不进 Rust 工作区 | 手机直连（`docs/clients.md` §5.2）。EasyTier 官方的纯 Go 封装，内嵌 WebAssembly 核心，LGPL-3.0；还没有发布版本，所以钉在提交上，两边必须同一个 |
 | `clap` | `derive` | 仅 bin |
 | `flate2` | `default-features = false, features = ["rust_backend"]`（miniz_oxide）；仅 komo-gateway | 静态网页的 gzip 压缩。纯 Rust，不带 C 工具链；`tar` 随 `komo update` 于 2026-12-30 删除 |
 | `syntect` / `two-face`（代码高亮） | 可选，按编译预算实测再定 | 纯 UI 增强，不是需求 |
@@ -1629,11 +1635,11 @@ pub trait Clock: Send + Sync {
 
 ### 13.6 安装与升级
 
-发布产物由 `.github/workflows/release.yml` 在 `v*` 标签上构建，四个平台各一个包：`komo-darwin-arm64.tar.gz`、`komo-darwin-amd64.tar.gz`、`komo-linux-amd64.tar.gz`、`komo-linux-arm64.tar.gz`，外加一份共用的 `SHA256SUMS`（`sha256sum` 的默认两列格式）。**包内是 `komo`、内置 Tailscale 用的 `komo-tailscale`（§13.1，装在 `komo` 旁边；旧版本的包没有它就不动现有的），外加网页壳目录 `web/`**（2026-11-13 之前还有三个 `komo-channel-*` 插件，随聊天渠道删除）（`pnpm build` 的静态产物 `apps/client/dist/client`，`release.yml` 在每个平台的作业里构建；`install.sh` 把它解到 `komo-web/<代次>/`，`<安装目录>/web` 是指向它的符号链接，整份靠一次 `rename` 换上，旧一代随后清掉；旧版本的包没有 `web/` 就不动现有的）。Gateway 的 `[web] dir` 没配时读二进制旁的 `web/`。linux 包在 Ubuntu 22.04 上原生构建（ring 与 mimalloc 编 C，不走交叉编译），glibc 下限因此是 2.35；darwin 两个架构都在 arm64 runner 上出。
+发布产物由 `.github/workflows/release.yml` 在 `v*` 标签上构建，四个平台各一个包：`komo-darwin-arm64.tar.gz`、`komo-darwin-amd64.tar.gz`、`komo-linux-amd64.tar.gz`、`komo-linux-arm64.tar.gz`，外加一份共用的 `SHA256SUMS`（`sha256sum` 的默认两列格式）。**包内是 `komo`、手机直连用的 `komo-direct`（§13.1，装在 `komo` 旁边；旧版本的包没有它就不动现有的），外加网页壳目录 `web/`**（2026-11-13 之前还有三个 `komo-channel-*` 插件，随聊天渠道删除）（`pnpm build` 的静态产物 `apps/client/dist/client`，`release.yml` 在每个平台的作业里构建；`install.sh` 把它解到 `komo-web/<代次>/`，`<安装目录>/web` 是指向它的符号链接，整份靠一次 `rename` 换上，旧一代随后清掉；旧版本的包没有 `web/` 就不动现有的）。Gateway 的 `[web] dir` 没配时读二进制旁的 `web/`。linux 包在 Ubuntu 22.04 上原生构建（ring 与 mimalloc 编 C，不走交叉编译），glibc 下限因此是 2.35；darwin 两个架构都在 arm64 runner 上出。
 
-装与升级都是跑 `scripts/install.sh`（`curl -fsSL …/main/scripts/install.sh | bash`，认平台 → 问 `releases/latest` 或 `KOMO_VERSION` → 下包与 `SHA256SUMS` → `shasum`/`sha256sum` 核对 → `tar -xzf` → 落到 `komo.new` 再 `mv -f`；默认装到 `~/.local/bin`，不用 sudo，`--prefix` / `KOMO_INSTALL_DIR` 可改——2026-09-24 起，原来是 `/usr/local/bin`）。它只换磁盘上的文件，**不替操作者重启**：重启会打断正在跑的 Run，升级后自己跑 `komo gateway restart`。仓库名、资产名、校验和文件名与包里的 `komo-tailscale`、`web/` 要和 `release.yml` 一致。`komo update`（程序自己下载更新）2026-12-30 删除。
+装与升级都是跑 `scripts/install.sh`（`curl -fsSL …/main/scripts/install.sh | bash`，认平台 → 问 `releases/latest` 或 `KOMO_VERSION` → 下包与 `SHA256SUMS` → `shasum`/`sha256sum` 核对 → `tar -xzf` → 落到 `komo.new` 再 `mv -f`；默认装到 `~/.local/bin`，不用 sudo，`--prefix` / `KOMO_INSTALL_DIR` 可改——2026-09-24 起，原来是 `/usr/local/bin`）。它只换磁盘上的文件，**不替操作者重启**：重启会打断正在跑的 Run，升级后自己跑 `komo gateway restart`。仓库名、资产名、校验和文件名与包里的 `komo-direct`、`web/` 要和 `release.yml` 一致。`komo update`（程序自己下载更新）2026-12-30 删除。
 
-发布标签必须等于 `[workspace.package].version`，由 `release.yml` 的 `guard` 作业拦：对不上就分不清装着的是哪一版。`komo-tailscale` 由 `scripts/build-tailscale.sh` 编（不用 cgo，可以交叉编译；机器上没有 Go 1.27 时从 Go 官方的模块代理下一份固定版本、核对 sha256，不装进系统）。已有安装目录里旧版本留下的 `komo-plugins/` 不再有人读，也不清理，可以手工删掉。
+发布标签必须等于 `[workspace.package].version`，由 `release.yml` 的 `guard` 作业拦：对不上就分不清装着的是哪一版。`komo-direct` 由 `scripts/build-direct.sh` 编（不用 cgo，可以交叉编译；机器上没有 Go 1.27 时从 Go 官方的模块代理下一份固定版本、核对 sha256，不装进系统）。已有安装目录里旧版本留下的 `komo-plugins/` 不再有人读，也不清理，可以手工删掉。
 
 **从本地源码装**是另一个入口：`scripts/install-local.sh [--prefix DIR] [--no-restart]`——`cargo build --release --locked -p komo`、→ 试跑 `--version` → 复制成 `komo.new` 再 `mv -f`（旧的留 `komo.bak`）→ `komo gateway restart`。它**替操作者重启**：会跑它的人就是在本机改 komo 的人，装完不重启等于没装（实测会话里每次"本地重新安装"都以手动重启收尾）；在 komo 的 bash 工具里跑时重启照常推迟到这条命令的结果记进会话之后。在 git worktree 里跑、且没设 `CARGO_TARGET_DIR` 时共用主检出的 `target/`：实测（2026-10-14）在新 worktree 里冷编 release 用了 659 秒，而依赖本来可以共用。
 

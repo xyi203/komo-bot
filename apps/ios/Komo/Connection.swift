@@ -1,18 +1,14 @@
 import Combine
+import Network
 import UIKit
-import WebKit
 
-/// 从打开 App 到看见网页的整个过程：联网、登录、找到电脑、开代理。
+/// 从打开 App 到看见网页的整个过程：知道 Komo 的地址，就打开它的网页，在里面用账号登录。
 @MainActor
 final class Connection: ObservableObject {
     enum Phase: Equatable {
+        /// 填 Komo 的地址，只有没预先写入地址的包才有。文字是上一次没成的原因。
+        case welcome(String?)
         case connecting
-        /// 地址要等 Tailscale 给，刚开始是空的。
-        case signedOut(URL?)
-        case needsApproval
-        case searching
-        /// 空的就是没找到。
-        case choosing([Tailnet.Computer])
         case browsing(URL, Tailnet.Proxy)
         case failed(String)
     }
@@ -20,78 +16,124 @@ final class Connection: ObservableObject {
     @Published private(set) var phase = Phase.connecting
 
     private var work: Task<Void, Never>?
-    private static let savedKey = "komo.url"
+    private let network = NWPathMonitor()
+    private var interface: String?
+    private var online = false
+    private static let addressKey = "komo.account"
     private static let pageKey = "komo.page"
 
-    private var saved: URL? {
-        get { UserDefaults.standard.url(forKey: Self.savedKey) }
+    /// 预先写进安装包的地址（`apps/address.xcconfig`），没写就是空的。
+    static let preset = (Bundle.main.object(forInfoDictionaryKey: "KomoAddress") as? String).flatMap(address)
+
+    /// Komo 的地址。只存和预先写入的不一样的：人填的，或者 Komo 说自己换到了的。
+    private(set) var address: URL? {
+        get { UserDefaults.standard.string(forKey: Self.addressKey).flatMap(URL.init(string:)) ?? Self.preset }
         set {
-            guard newValue != saved else { return }
-            UserDefaults.standard.set(newValue, forKey: Self.savedKey)
+            guard newValue != address else { return }
+            UserDefaults.standard.set(newValue == Self.preset ? nil : newValue?.absoluteString, forKey: Self.addressKey)
             UserDefaults.standard.removeObject(forKey: Self.pageKey)
         }
+    }
+
+    init() {
+        network.pathUpdateHandler = { [weak self] path in
+            let name = path.status == .satisfied ? path.availableInterfaces.first?.name : nil
+            Task { @MainActor in self?.networkChanged(to: name) }
+        }
+        network.start(queue: .global(qos: .utility))
+        // 以前内置 Tailscale 时存的设备私钥。
+        try? FileManager.default.removeItem(at: .applicationSupportDirectory.appending(path: "tailnet"))
     }
 
     /// 上次存下的首页。有它就先开网页，连上网之前的请求在代理那边等着。
     var page: String? { UserDefaults.standard.string(forKey: Self.pageKey) }
 
-    func start(choosing: Bool = false) {
+    func start() {
+        guard let url = address else { return welcome() }
         run { connection in
-            connection.phase = .connecting
-            try await Tailnet.start(Self.config())
-            if let url = connection.saved, !choosing {
-                if connection.page != nil { try await connection.browse(url) }
-                try await connection.keep(url)
-            } else {
-                try await connection.waitUntilReady()
-                try await connection.search(openOnlyOne: !choosing)
+            if case .browsing = connection.phase {} else { connection.phase = .connecting }
+            try await connection.browse(url)
+            if let html = try? await Tailnet.page() {
+                try Task.checkCancellation()
+                UserDefaults.standard.set(html, forKey: Self.pageKey)
             }
+            // 先画的是存下的首页，网页自己不会报打不开。
+            if try await connection.returnToPreset(from: url) { return }
+            // 正开着的不打断，下次打开或回到前台时换过去。
+            if let next = try? await Tailnet.newAddress(), !Task.isCancelled { connection.address = next }
         }
     }
 
-    /// 换一台电脑：只找到一台也停下来让人看，不自动打开。
-    func choose() { start(choosing: true) }
-
-    func open(_ computer: Tailnet.Computer) {
-        run { connection in
-            try await connection.browse(computer.url)
-            connection.saved = computer.url
-            try await connection.savePage(of: computer.url)
-        }
+    /// 填地址的那一页。
+    func welcome() {
+        work?.cancel()
+        phase = .welcome(nil)
     }
 
-    func signOut() {
+    /// 填好了地址。确认那头真是 Komo 才记下来。
+    func connect(to text: String) {
         run { connection in
+            guard let url = Self.address(text) else {
+                connection.phase = .welcome(String(localized: "地址不对，要像 https://komo.example.com 这样。"))
+                return
+            }
             connection.phase = .connecting
-            connection.saved = nil
-            // 网页在这台手机上存了对话。
-            await WKWebsiteDataStore.default().removeData(ofTypes: [WKWebsiteDataTypeIndexedDBDatabases], modifiedSince: .distantPast)
-            try await Tailnet.logout()
+            guard try await Tailnet.isKomo(url) else {
+                connection.phase = .welcome(String(localized: "这个地址上没有找到 Komo。检查一下地址，或者稍后再试。"))
+                return
+            }
+            try Task.checkCancellation()
+            connection.address = url
             connection.start()
         }
     }
 
-    /// 网页打不开。登录可能到期了，也可能只是电脑睡了。
     func pageFailed(_ message: String) {
-        guard case .browsing = phase else { return }
+        guard case let .browsing(url, _) = phase else { return }
         run { connection in
-            connection.phase = .connecting
-            if try await connection.waitUntilReady() {
-                connection.start()
-            } else {
-                connection.phase = .failed(message)
-            }
+            if try await !connection.returnToPreset(from: url) { connection.phase = .failed(message) }
         }
     }
 
     /// 回到前台：iOS 可能已经收走了后台 App 的套接字，重开代理。端口没变的话 `phase` 不变，网页原地接着用。
     func resume() {
-        guard case let .browsing(url, _) = phase else { return }
-        run { connection in
-            try? await Tailnet.resume()
-            try await connection.browse(url)
-            try await connection.keep(url)
-        }
+        if case .browsing = phase { start() }
+    }
+
+    /// 退到后台：收起直连。回来时网页交 cookie 就会重连。
+    func pause() {
+        Task { try? await Tailnet.pause() }
+    }
+
+    /// Komo 给过的地址不能用了，回到预先写入的那个。返回是不是回去了。
+    private func returnToPreset(from url: URL) async throws -> Bool {
+        guard let preset = Self.preset, url != preset, try await !Tailnet.isKomo(url), try await Tailnet.isKomo(preset) else { return false }
+        try Task.checkCancellation()
+        address = preset
+        start()
+        return true
+    }
+
+    /// 没写协议的补上 https。登录要用 cookie，不接受没加密的地址。
+    private static func address(_ text: String) -> URL? {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let parts = URLComponents(string: text.contains("://") ? text : "https://\(text)"),
+              parts.scheme?.lowercased() == "https", let host = parts.host, !host.isEmpty else { return nil }
+        var url = URLComponents()
+        url.scheme = "https"
+        url.host = host.lowercased()
+        url.port = parts.port
+        url.path = "/"
+        return url.url
+    }
+
+    /// 旧的直连走的是旧网络，要重新来。
+    private func networkChanged(to name: String?) {
+        guard name != interface else { return }
+        interface = name
+        guard name != nil else { return }
+        if online { Task { try? await Tailnet.networkMoved() } }
+        online = true
     }
 
     private func run(_ body: @escaping @MainActor (Connection) async throws -> Void) {
@@ -111,91 +153,5 @@ final class Connection: ObservableObject {
         let next = Phase.browsing(url, try await Tailnet.proxy(to: url))
         try Task.checkCancellation()
         if phase != next { phase = next }
-    }
-
-    /// 等连上，中途要登录就换成登录页；连上后把首页存一份新的。
-    private func keep(_ url: URL) async throws {
-        try await waitUntilReady()
-        try await browse(url)
-        try await savePage(of: url)
-    }
-
-    private func savePage(of url: URL) async throws {
-        guard let html = try? await Tailnet.page(of: url) else { return }
-        try Task.checkCancellation()
-        UserDefaults.standard.set(html, forKey: Self.pageKey)
-    }
-
-    private func search(openOnlyOne: Bool) async throws {
-        phase = .searching
-        // 刚联网时别的设备可能还没显示在线；电脑刚打开开关时证书也要等一会儿。
-        for attempt in 0..<4 {
-            if attempt > 0 { try await Task.sleep(for: .seconds(2)) }
-            let found = try await Tailnet.find()
-            try Task.checkCancellation()
-            if found.count == 1, openOnlyOne {
-                try await browse(found[0].url)
-                saved = found[0].url
-                try await savePage(of: found[0].url)
-                return
-            }
-            if !found.isEmpty {
-                phase = .choosing(found)
-                return
-            }
-        }
-        phase = .choosing([])
-    }
-
-    /// 返回是不是等过；一问就连着的是 false。
-    @discardableResult
-    private func waitUntilReady() async throws -> Bool {
-        var held = false
-        var waited = 0
-        while true {
-            let status = try await Tailnet.status()
-            try Task.checkCancellation()
-            switch status.state {
-            case .ready:
-                return held
-            case .starting:
-                break
-            case .needsApproval:
-                if phase != .needsApproval { phase = .needsApproval }
-            case .signedOut:
-                let url = status.auth_url.flatMap(URL.init(string:))
-                if phase != .signedOut(url) { phase = .signedOut(url) }
-                Self.reportForTesting(url)
-                // 第一次启动会自己要登录地址；登录到期的要我们开口。
-                if url == nil {
-                    waited += 1
-                    if waited % 10 == 5 { try await Tailnet.login() }
-                }
-            }
-            held = true
-            try await Task.sleep(for: .milliseconds(500))
-        }
-    }
-
-    private static func config() throws -> Tailnet.Config {
-        var dir = URL.applicationSupportDirectory.appending(path: "tailnet", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        // 里面是这台设备的私钥：不进备份，免得恢复到另一台手机上变成两台共用一个身份。
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try dir.setResourceValues(values)
-        var config = Tailnet.Config(dir: dir.path(percentEncoded: false), hostname: UIDevice.current.userInterfaceIdiom == .pad ? "komo-ipad" : "komo-iphone")
-        #if DEBUG
-        config.control_url = ProcessInfo.processInfo.environment["KOMO_CONTROL_URL"]
-        #endif
-        return config
-    }
-
-    /// 流水线里没有人点登录，把登录地址写到指定的文件，由那边的模拟网络放行（scripts/simulator-check.sh）。
-    private static func reportForTesting(_ url: URL?) {
-        #if DEBUG
-        guard let path = ProcessInfo.processInfo.environment["KOMO_AUTH_FILE"], let url else { return }
-        try? url.absoluteString.write(toFile: path, atomically: true, encoding: .utf8)
-        #endif
     }
 }

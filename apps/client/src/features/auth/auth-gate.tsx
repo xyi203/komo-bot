@@ -1,4 +1,5 @@
 import { useAuthMe } from "@komo/api";
+import type { AuthProviderView } from "@komo/protocol";
 import type { ReactNode } from "react";
 import { Logo } from "@/components/logo";
 import { Button } from "@/components/ui/button";
@@ -15,7 +16,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const me = useAuthMe();
   if (me.isPending) return <div aria-busy="true" className="min-h-dvh bg-surface" />;
   if (me.isError || me.data.authenticated) return <>{children}</>;
-  return me.data.oidc_configured ? <LoginPage /> : <NotConfigured onRecheck={() => void me.refetch()} />;
+  return me.data.oidc_configured ? <LoginPage providers={me.data.providers ?? []} /> : <NotConfigured onRecheck={() => void me.refetch()} />;
 }
 
 function Centered({ title, body, children }: { title: string; body: string; children?: ReactNode }) {
@@ -25,20 +26,34 @@ function Centered({ title, body, children }: { title: string; body: string; chil
         <Logo className="size-12" />
         <h1 className="mt-2 text-dialog-title font-semibold">{title}</h1>
         <p className="text-read text-muted [overflow-wrap:anywhere]">{body}</p>
-        {children && <div className="mt-3 flex flex-wrap justify-center gap-2">{children}</div>}
+        {children && <div className="mt-3 flex w-full flex-col items-center gap-2">{children}</div>}
       </div>
     </main>
   );
 }
 
-function LoginPage() {
-  // `next` 只带路径与查询串（Gateway 只收站内的 `/路径`）。
-  const login = () => location.assign(`/auth/login?next=${encodeURIComponent(location.pathname + location.search)}`);
+/** 手机 App 认得 `/auth/login` 这个跳转，会改到系统浏览器里打开（Google 不许在 App 的网页里登录）。 */
+function LoginPage({ providers }: { providers: AuthProviderView[] }) {
+  const login = (provider?: string) => {
+    // `next` 只带路径与查询串（Gateway 只收站内的 `/路径`）。
+    const query = new URLSearchParams({ next: location.pathname + location.search });
+    if (provider) query.set("provider", provider);
+    location.assign(`/auth/login?${query}`);
+  };
   return (
     <Centered title={m.login_title()} body={m.login_body()}>
-      <Button variant="primary" onClick={login}>
-        {m.login_button()}
-      </Button>
+      {/* 刚失效时还不知道有哪几家，旧 Gateway 也不说：给一个不带名字的。 */}
+      {providers.length === 0 ? (
+        <Button variant="primary" onClick={() => login()}>
+          {m.login_button()}
+        </Button>
+      ) : (
+        providers.map(({ id, name }) => (
+          <Button key={id} variant="primary" className="w-full max-w-64" onClick={() => login(id)}>
+            {m.login_with({ name })}
+          </Button>
+        ))
+      )}
     </Centered>
   );
 }

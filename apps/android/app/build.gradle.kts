@@ -14,6 +14,11 @@ val komoVersion = rootDir.resolve("../../Cargo.toml").readLines()
 val signing = rootDir.resolve("signing.properties").takeIf { it.exists() }
     ?.let { file -> Properties().apply { file.inputStream().use(::load) } }
 
+// 预先写进安装包的 Komo 地址，和 iPhone App 共用一个文件，写法见 README。
+val komoAddress = rootDir.resolve("../address.xcconfig").takeIf { it.exists() }
+    ?.let { file -> Properties().apply { file.inputStream().use(::load) }.getProperty("KOMO_ADDRESS") }
+    .orEmpty().trim()
+
 android {
     namespace = "dev.komo.android"
     compileSdk = 37
@@ -24,6 +29,7 @@ android {
         minSdk = 26
         targetSdk = 36
         versionName = komoVersion
+        buildConfigField("String", "KOMO_ADDRESS", "\"$komoAddress\"")
         versionCode = komoVersion.substringBefore('-').split('.').fold(0) { sum, part -> sum * 1000 + part.toInt() }
     }
 
@@ -52,7 +58,7 @@ android {
     }
 }
 
-/** 用 Go 编出内置的 Tailscale。源码和 iPhone App 共用，在 ../ios/tailnet。 */
+/** 用 Go 编出联网部分。源码和 iPhone App 共用，在 ../ios/tailnet。 */
 abstract class BuildTailnet @Inject constructor(private val exec: ExecOperations) : DefaultTask() {
     @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE) abstract val sources: ConfigurableFileCollection
     @get:InputFile @get:PathSensitive(PathSensitivity.NONE) abstract val script: RegularFileProperty

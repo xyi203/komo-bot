@@ -5,10 +5,9 @@
 //! Origin、cookie 开 SSE、cookie 不能再铸别的凭据）已删除，待统一验证阶段改成「直接往 `auth_sessions`
 //! 写一条会话再带 cookie 请求」重写。
 
+mod easytier;
 mod oidc;
 #[cfg(unix)]
-mod tailscale;
-
 use komo_gateway::service::test_support::harness::{
     FakeLlm, GatewayBuilder, TestGateway, config_toml,
 };

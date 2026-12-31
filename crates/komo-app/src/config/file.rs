@@ -9,10 +9,11 @@ use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 use komo_kernel::protocol::config::{
-    CompactionConfig, ConfigSnapshot, DEFAULT_HINDSIGHT_MIN_RERANKER, DEFAULT_OIDC_SECRET_ENV,
-    DEFAULT_TELEGRAM_TOKEN_ENV, ExecutionConfig, HINDSIGHT_MIN_RERANKER_ENV, HindsightConfig,
-    KeyPath, McpExposure, McpOauthClient, McpServerConfig, McpTransport, MemoryConfig, OidcConfig,
-    PathsConfig, PushConfig, SourceFile, StartOnly, TelegramConfig,
+    CompactionConfig, ConfigSnapshot, DEFAULT_GOOGLE_SECRET_ENV, DEFAULT_HINDSIGHT_MIN_RERANKER,
+    DEFAULT_OIDC_SECRET_ENV, DEFAULT_TELEGRAM_TOKEN_ENV, ExecutionConfig, GOOGLE_ISSUER,
+    HINDSIGHT_MIN_RERANKER_ENV, HindsightConfig, KeyPath, McpExposure, McpOauthClient,
+    McpServerConfig, McpTransport, MemoryConfig, OidcConfig, PathsConfig, PushConfig, SourceFile,
+    StartOnly, TelegramConfig,
 };
 use komo_kernel::types::agent::{AgentConfig, LookAroundConfig, LookAroundFrequency};
 use komo_kernel::types::memory::{MemoryScope, MemoryScopeParseError};
@@ -35,6 +36,8 @@ pub(super) struct FileConfig {
     pub gateway: GatewaySection,
     #[serde(default)]
     pub web: WebSection,
+    #[serde(default)]
+    pub easytier: EasytierSection,
     #[serde(default)]
     pub push: PushSection,
     pub telegram: Option<TelegramSection>,
@@ -85,11 +88,47 @@ pub(super) struct GatewaySection {
 #[derive(Debug, Default, Deserialize)]
 pub(super) struct AuthSection {
     pub oidc: Option<OidcSection>,
+    pub google: Option<GoogleSection>,
+}
+
+/// `[auth.google]`：公开地址用 `[auth.oidc]` 的，回调地址也是同一个。
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct GoogleSection {
+    #[serde(default)]
+    pub client_id: String,
+    /// `.env` 里放客户端密钥的变量名；省略 = `KOMO_GOOGLE_CLIENT_SECRET`。
+    pub client_secret_env: Option<String>,
+    /// 省略 = 用 `[auth.oidc] allowed_emails`。`sub` 名单不沿用：两家的 `sub` 不是一回事。
+    pub allowed_emails: Option<Vec<String>>,
+    /// 只给测试换成假的 Google。
+    pub issuer: Option<String>,
+}
+
+impl GoogleSection {
+    fn into_config(self, oidc: &OidcConfig) -> OidcConfig {
+        OidcSection {
+            name: Some("Google".into()),
+            issuer: self.issuer.unwrap_or_else(|| GOOGLE_ISSUER.into()),
+            client_id: self.client_id,
+            client_secret_env: self
+                .client_secret_env
+                .or_else(|| Some(DEFAULT_GOOGLE_SECRET_ENV.into())),
+            allowed_subjects: Vec::new(),
+            allowed_emails: self
+                .allowed_emails
+                .unwrap_or_else(|| oidc.allowed_emails.clone()),
+            public_url: oidc.public_url.clone(),
+            extra_public_urls: oidc.extra_public_urls.clone(),
+        }
+        .into_config()
+    }
 }
 
 /// `[auth.oidc]`。
 #[derive(Debug, Default, Deserialize)]
 pub(super) struct OidcSection {
+    /// 登录按钮上写的名字；省略 = `issuer` 的主机名。
+    pub name: Option<String>,
     #[serde(default)]
     pub issuer: String,
     #[serde(default)]
@@ -115,8 +154,17 @@ impl OidcSection {
                 .filter(|item| !item.is_empty())
                 .collect()
         };
+        let issuer = self.issuer.trim().trim_end_matches('/').to_string();
         OidcConfig {
-            issuer: self.issuer.trim().trim_end_matches('/').to_string(),
+            name: self
+                .name
+                .map(|name| name.trim().to_string())
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| {
+                    let host = issuer.split_once("://").map_or(&*issuer, |(_, rest)| rest);
+                    host.split('/').next().unwrap_or_default().to_string()
+                }),
+            issuer,
             client_id: self.client_id.trim().to_string(),
             client_secret_env: self
                 .client_secret_env
@@ -132,6 +180,13 @@ impl OidcSection {
                 .collect(),
         }
     }
+}
+
+/// `[easytier]`：手机直连。
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct EasytierSection {
+    #[serde(default)]
+    pub enabled: bool,
 }
 
 /// `[web]`：网页壳（`docs/clients.md` D5）。
@@ -686,6 +741,17 @@ pub(super) fn assemble(
         .or(file.gateway.listen)
         .unwrap_or_else(|| DEFAULT_LISTEN.to_string());
 
+    let oidc = file.auth.oidc.map(OidcSection::into_config);
+    let google = file.auth.google;
+    if google.is_some() && oidc.is_none() {
+        return Err(ConfigError::Missing {
+            key: KeyPath::new("auth.oidc"),
+            file: sources.config.clone(),
+            message: format!(
+                "[auth.google] 的公开地址写在 [auth.oidc] 里。只用 Google 登录时不用 [auth.google]，把 [auth.oidc] 的 issuer 写成 {GOOGLE_ISSUER}"
+            ),
+        });
+    }
     let start_only = StartOnly {
         db_path: resolve(
             &base,
@@ -709,7 +775,11 @@ pub(super) fn assemble(
             .otlp_endpoint
             .map(|endpoint| endpoint.trim().to_string())
             .filter(|endpoint| !endpoint.is_empty()),
-        oidc: file.auth.oidc.map(OidcSection::into_config),
+        google: google
+            .zip(oidc.as_ref())
+            .map(|(google, oidc)| google.into_config(oidc)),
+        oidc,
+        easytier: file.easytier.enabled,
         web_serve: file.web.serve.unwrap_or(true),
         push: PushConfig {
             enabled: file.push.enabled.unwrap_or(true),
@@ -816,7 +886,7 @@ pub(super) fn assemble(
 
     let mut credentials = credential_fingerprints(&model_catalog, secrets, &data_dir);
     // OIDC 客户端密钥在不在，由 `validate` 靠这一行回答（值不进快照）。
-    if let Some(oidc) = &start_only.oidc {
+    for oidc in start_only.oidc.iter().chain(&start_only.google) {
         credentials.extend(secrets.fingerprints([oidc.client_secret_env.as_str()]));
     }
     let mut all_sources = sources.clone();

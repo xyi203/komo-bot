@@ -8,9 +8,9 @@ import (
 	"strings"
 )
 
-// serveConnect 是 HTTP CONNECT 代理：核对口令，接到 [Node.SetTarget] 指定的那台 Komo，之后原样转发。
-func (n *Node) serveConnect(w http.ResponseWriter, r *http.Request) {
-	if !n.authorized(r) {
+// serveConnect 是 HTTP CONNECT 代理：核对口令，接到 [localProxy.SetTarget] 指定的那台 Komo，之后原样转发。
+func (p *localProxy) serveConnect(w http.ResponseWriter, r *http.Request) {
+	if !p.authorized(r) {
 		w.Header().Set("Proxy-Authenticate", `Basic realm="komo"`)
 		http.Error(w, "proxy password required", http.StatusProxyAuthRequired)
 		return
@@ -19,7 +19,7 @@ func (n *Node) serveConnect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "only CONNECT", http.StatusMethodNotAllowed)
 		return
 	}
-	remote, err := n.dialTarget(r.Context(), "tcp", r.Host)
+	remote, err := p.dialTarget(r.Context(), "tcp", r.Host)
 	if err != nil {
 		http.Error(w, "cannot reach Komo", http.StatusBadGateway)
 		return
@@ -51,9 +51,9 @@ func forward(to net.Conn, from io.Reader, done chan<- struct{}) {
 	done <- struct{}{}
 }
 
-func (n *Node) authorized(r *http.Request) bool {
+func (p *localProxy) authorized(r *http.Request) bool {
 	// BasicAuth 只看 Authorization，代理的口令在 Proxy-Authorization 里，格式一样。
 	header := http.Header{"Authorization": {strings.TrimSpace(r.Header.Get("Proxy-Authorization"))}}
 	user, password, ok := (&http.Request{Header: header}).BasicAuth()
-	return ok && user == "komo" && subtle.ConstantTimeCompare([]byte(password), []byte(n.password)) == 1
+	return ok && user == "komo" && subtle.ConstantTimeCompare([]byte(password), []byte(p.password)) == 1
 }

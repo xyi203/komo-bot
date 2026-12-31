@@ -2,6 +2,7 @@
 
 pub mod auth;
 pub mod discovery;
+mod easytier;
 pub mod http;
 pub mod inbox;
 pub mod lock;
@@ -9,7 +10,6 @@ pub mod oidc;
 pub mod push;
 pub mod service;
 pub mod sse;
-pub mod tailscale;
 pub mod telegram;
 pub mod telemetry;
 pub mod web;

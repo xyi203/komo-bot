@@ -81,6 +81,12 @@ pub struct StartOnly {
     /// 网页没法登录，命令行仍用本机令牌（`runtime/gateway.json`）。
     #[serde(default)]
     pub oidc: Option<OidcConfig>,
+    /// `[auth.google]`：登录页上与 `oidc` 并列的「用 Google 登录」。公开地址与 `oidc` 相同，只在它配了时才有。
+    #[serde(default)]
+    pub google: Option<OidcConfig>,
+    /// `[easytier] enabled`：手机 App 登录后和这台 Gateway 直连（`docs/clients.md` §5.2）。
+    #[serde(default)]
+    pub easytier: bool,
     /// `[web] serve`：Gateway 是否托管网页静态文件（默认 `true`）。网页单独发布时关掉：Gateway 只剩
     /// `/v1/**`、`/auth/**`、`/healthz`，其余路径 404（`docs/redesign.md` §2.9、`docs/deploy.md`）。
     #[serde(default = "default_true")]
@@ -162,9 +168,17 @@ impl Default for PushConfig {
 /// `[auth.oidc]` 的默认客户端密钥变量名。
 pub const DEFAULT_OIDC_SECRET_ENV: &str = "KOMO_OIDC_CLIENT_SECRET";
 
+/// `[auth.google]` 的默认客户端密钥变量名。
+pub const DEFAULT_GOOGLE_SECRET_ENV: &str = "KOMO_GOOGLE_CLIENT_SECRET";
+/// Google 的签发方地址。
+pub const GOOGLE_ISSUER: &str = "https://accounts.google.com";
+
 /// OIDC 登录配置（只有变量名，没有密钥的值：值在 `.env`，见 [`OidcConfig::client_secret_env`]）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OidcConfig {
+    /// 登录按钮上写的名字。
+    #[serde(default)]
+    pub name: String,
     /// 签发方地址；按它的 `/.well-known/openid-configuration` 发现各端点，不写死任何提供方的路径。
     pub issuer: String,
     pub client_id: String,
@@ -181,7 +195,7 @@ pub struct OidcConfig {
     /// `<public_url>/auth/callback`，Pocket ID 那边的回调要填同一个值。
     /// Telegram 链接、推送 subject、MCP 授权回调只用这一个。
     pub public_url: String,
-    /// 另外几个能登录的入口（如 tailnet 地址）。从哪个入口发起登录，就回调到哪个入口，
+    /// 另外几个能登录的入口（如内网地址）。从哪个入口发起登录，就回调到哪个入口，
     /// 每个的 `<地址>/auth/callback` 都要在提供方登记。
     #[serde(default)]
     pub extra_public_urls: Vec<String>,
@@ -848,6 +862,8 @@ mod tests {
                 web_dir: None,
                 trusted_hosts: vec![],
                 oidc: None,
+                google: None,
+                easytier: false,
                 web_serve: true,
                 push: PushConfig::default(),
                 telegram: None,
@@ -1048,6 +1064,7 @@ mod tests {
     #[test]
     fn the_login_callback_follows_the_entry_the_request_came_in_on() {
         let oidc = OidcConfig {
+            name: String::new(),
             issuer: "https://id.example.com".into(),
             client_id: "komo".into(),
             client_secret_env: DEFAULT_OIDC_SECRET_ENV.into(),

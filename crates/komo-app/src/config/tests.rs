@@ -1096,6 +1096,40 @@ subject = "mailto:me@example.com"
     );
 }
 
+/// `[auth.google]`：公开地址和邮箱名单沿用 `[auth.oidc]`，`sub` 名单不沿用；单独写它拒绝加载。
+#[test]
+fn google_login_shares_the_public_address_but_not_the_subjects() {
+    let fixture = Fixture::valid();
+    let google = "\n[auth.google]\nclient_id = \"g\"\n";
+    let with = |auth: &str| {
+        let text = format!("{}\n{auth}", Fixture::config_text("chat-a", "medium"));
+        write(&fixture.sources().config, &text);
+        load_config(&fixture.options())
+    };
+    let loaded = with(&format!(
+        "[auth.oidc]\nissuer = \"https://id.example.com\"\nclient_id = \"komo\"\nallowed_subjects = [\"u-1\"]\n\
+         allowed_emails = [\"me@example.com\"]\npublic_url = \"https://komo.example.com\"\n{google}"
+    ))
+    .unwrap();
+    let start = &loaded.snapshot.start_only;
+    assert_eq!(start.oidc.as_ref().unwrap().name, "id.example.com");
+    let login = start.google.as_ref().expect("读到 [auth.google]");
+    assert_eq!(login.issuer, "https://accounts.google.com");
+    assert_eq!(login.public_url, "https://komo.example.com");
+    assert_eq!(login.allowed_emails, ["me@example.com"]);
+    assert!(login.allowed_subjects.is_empty());
+    assert!(
+        loaded
+            .issues
+            .iter()
+            .any(|issue| issue.key.as_str() == "auth.google.client_secret_env"),
+        "{:?}",
+        loaded.issues
+    );
+    let alone = with(google).unwrap_err();
+    assert!(alone.to_string().contains("auth.oidc"), "{alone}");
+}
+
 /// `[telegram]`（`docs/telegram.md`）：有这一节就开，token 变量名有默认值、端点去掉尾部斜杠；
 /// operator 不是正整数、端点不是 http(s) 地址都拒绝加载并点名键。
 #[test]

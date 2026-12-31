@@ -192,6 +192,7 @@ mod tests {
             protocol_version: protocol,
             started_at: "2026-09-16T08:00:00Z".parse().unwrap(),
             data_dir: data_dir.into(),
+            public_url: None,
             telemetry: Default::default(),
         }
     }

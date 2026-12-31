@@ -7,6 +7,10 @@ export type HealthResponse = {
  */
 instance_id: string, version: string, protocol_version: number, started_at: string, data_dir: string, 
 /**
+ * `[auth.oidc] public_url`。手机 App 照它换地址（`docs/clients.md` §5.1），没配就是空的。
+ */
+public_url: string | null, 
+/**
  * 遥测导出状态（docs/observability.md §4）。
  */
 telemetry: TelemetryHealth, };

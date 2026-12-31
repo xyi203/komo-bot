@@ -24,6 +24,8 @@ build/
 .vite/
 .turbo/
 .env.local
+# 自己编的手机 App 预先写入的 Komo 地址
+/apps/address.xcconfig
 
 # 本机运行目录，不提交生成内容
 /.komo/

@@ -27,12 +27,10 @@ static jbyteArray with_text(JNIEnv *env, jbyteArray value, char *(*call)(char *)
 
 #define EXPORT(name) JNIEXPORT jbyteArray JNICALL Java_dev_komo_android_Tailnet_##name
 
-EXPORT(nativeStart)(JNIEnv *env, jclass self, jbyteArray config) { return with_text(env, config, KomoTailnetStart); }
-EXPORT(nativeStatus)(JNIEnv *env, jclass self) { return reply(env, KomoTailnetStatus()); }
-EXPORT(nativeLogin)(JNIEnv *env, jclass self) { return reply(env, KomoTailnetLogin()); }
-EXPORT(nativeLogout)(JNIEnv *env, jclass self) { return reply(env, KomoTailnetLogout()); }
-EXPORT(nativeFind)(JNIEnv *env, jclass self) { return reply(env, KomoTailnetFind()); }
-EXPORT(nativeProxy)(JNIEnv *env, jclass self, jbyteArray target) { return with_text(env, target, KomoTailnetProxy); }
-EXPORT(nativePage)(JNIEnv *env, jclass self, jbyteArray target) { return with_text(env, target, KomoTailnetPage); }
-EXPORT(nativeResume)(JNIEnv *env, jclass self) { return reply(env, KomoTailnetResume()); }
-EXPORT(nativeNetworkChanged)(JNIEnv *env, jclass self, jbyteArray name) { return with_text(env, name, KomoTailnetNetworkChanged); }
+EXPORT(nativeAccountProxy)(JNIEnv *env, jclass self, jbyteArray config) { return with_text(env, config, KomoAccountProxy); }
+EXPORT(nativeAccountCheck)(JNIEnv *env, jclass self, jbyteArray config) { return with_text(env, config, KomoAccountCheck); }
+EXPORT(nativeAccountPage)(JNIEnv *env, jclass self) { return reply(env, KomoAccountPage()); }
+EXPORT(nativeAccountNewAddress)(JNIEnv *env, jclass self) { return reply(env, KomoAccountNewAddress()); }
+EXPORT(nativeAccountSignedIn)(JNIEnv *env, jclass self, jbyteArray cookie) { return with_text(env, cookie, KomoAccountSignedIn); }
+EXPORT(nativeAccountPause)(JNIEnv *env, jclass self) { return reply(env, KomoAccountPause()); }
+EXPORT(nativeAccountNetworkMoved)(JNIEnv *env, jclass self) { return reply(env, KomoAccountNetworkMoved()); }

@@ -59,8 +59,8 @@ pub struct GatewayState {
     pub token: String,
     /// OTLP 导出的状态，`run` 接上；`/healthz` 读。
     pub telemetry: std::sync::OnceLock<Arc<crate::telemetry::TelemetryStatus>>,
-    /// `komo-tailscale` 的位置，测试注入；没设就用与 `komo` 同目录的那个。
-    pub tailscale_bin: std::sync::OnceLock<std::path::PathBuf>,
+    /// `komo-direct` 的位置，测试注入；没设就用与 `komo` 同目录的那个。
+    pub direct_bin: std::sync::OnceLock<std::path::PathBuf>,
     /// 浏览器推送：订阅、VAPID 密钥与发送（`docs/redesign.md` §1.8）。
     pub push: Arc<crate::push::PushService>,
     /// Telegram 备用入口（`docs/telegram.md`）；没配就是一个什么都不做的空壳。
@@ -148,7 +148,7 @@ impl GatewayState {
             app,
             token,
             telemetry: std::sync::OnceLock::new(),
-            tailscale_bin: std::sync::OnceLock::new(),
+            direct_bin: std::sync::OnceLock::new(),
             push,
             telegram,
         })

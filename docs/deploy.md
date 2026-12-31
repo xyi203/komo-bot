@@ -25,7 +25,7 @@
 
 ### 1.1 装二进制
 
-用发布包（`komo-linux-amd64.tar.gz` / `-arm64`，包里是 `komo`、内置 Tailscale 用的 `komo-tailscale` 与网页壳目录 `web/`）或 `scripts/install.sh`。装好后：
+用发布包（`komo-linux-amd64.tar.gz` / `-arm64`，包里是 `komo`、手机直连用的 `komo-direct` 与网页壳目录 `web/`）或 `scripts/install.sh`。装好后：
 
 ```bash
 komo --version
@@ -56,7 +56,7 @@ enabled = true                      # 默认开
 # subject = "mailto:me@example.com" # 省略时用 [auth.oidc] public_url
 ```
 
-`.env` 里放模型 API key 与 `KOMO_OIDC_CLIENT_SECRET`（Pocket ID 的客户端密钥；公开客户端可不放）。Gateway 一读到就加密存进 `env.sealed`，把 `.env` 清空。改完看网页的设置里有没有报错，**`[web]`、`[gateway]`、`[auth.oidc]`、`[push]` 都是启动期键**，改了要 `komo gateway restart`。
+`.env` 里放模型 API key 与 `KOMO_OIDC_CLIENT_SECRET`（Pocket ID 的客户端密钥；公开客户端可不放）。Gateway 一读到就加密存进 `env.sealed`，把 `.env` 清空。改完看网页的设置里有没有报错，**`[web]`、`[gateway]`、`[auth.oidc]`、`[auth.google]`、`[easytier]`、`[push]` 都是启动期键**，改了要 `komo gateway restart`。
 
 ### 1.3 systemd 示例（用户级单元，未实测）
 
@@ -119,7 +119,7 @@ ingress:
 
 ## 2. Tailscale
 
-虚拟机与你的电脑都装 Tailscale，ssh 与调试走 tailnet 名字，不开公网端口。Komo 跑在自己电脑上、只想用手机打开的，用设置里的 Tailscale 开关就行（`docs/komo_bot.md` §13.1），不用看这一节。
+虚拟机与你的电脑都装 Tailscale，ssh 与调试走 tailnet 名字，不开公网端口。
 
 - 直连 Gateway 调试：Gateway 默认只听回环；要经 tailnet 访问，最省事的是 `ssh -L 7777:127.0.0.1:7777 <虚拟机>` 端口转发，浏览器开 `http://127.0.0.1:7777`（回环地址 Host 校验放行）。要让 Gateway 直接听 tailnet 地址，把 `[gateway] listen` 改成 tailnet IP 并把 tailnet 主机名加进 `trusted_hosts`，但这样 `http` 明文、cookie 无 `Secure`——**不推荐**，只在你确认 tailnet 可信时用。
 - **Pocket ID 不可用时的后路**：ssh 到虚拟机跑 `komo gateway start`，用它打印的一次性链接登录（要能从浏览器直连那台机器）。
@@ -150,6 +150,8 @@ ingress:
 3. 查你自己的 `sub`（或确认邮箱已验证）写进 `allowed_subjects` / `allowed_emails`；不在名单里一律拒绝。
 4. `[auth.oidc]` 照 §1.2；Secret 放 `.env` 的 `KOMO_OIDC_CLIENT_SECRET`。
 5. 验证：`komo gateway restart` → 浏览器开 `https://komo.example.com/auth/login` → Pocket ID 通行密钥 → 回到网页；`GET /auth/me` 应 `authenticated: true`。
+
+再加 Google 登录见 `docs/clients.md` §9.2，手机直连见同一份 §5.2。
 
 MCP 授权（`oauth = true` 的服务器）走同一个公开地址：网页里点「登录」→ Gateway 返回授权地址 → 浏览器授权 → 回调 `https://komo.example.com/v1/mcp/<名字>/oauth/callback`（要求浏览器仍带着登录 cookie，且是发起授权的同一个登录状态）。回调路径在 `/v1/*` 下，已经在 §1.4 的分流里。**未对真实授权服务器实测。**
 
